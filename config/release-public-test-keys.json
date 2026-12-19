@@ -262,39 +262,45 @@
     },
     {
       "volume_path": "DUKE3D/DEMO3.DMO",
+      "volume": "System/dos/UNIFIED.IMG",
       "member_sha256": "c86efbdef20dbdefbb1aa2480bc02e096225e9ef7f9f01fb5d970c382196ba6d",
       "size": 3759,
-      "provenance": "Duke Nukem 3D 1.3D shareware demo recording DEMO3.DMO, pinned by third_party/games/duke3d-shareware/UPSTREAM.json (3dduke13.zip, DN3DSW13.SHR), config/dos-titles.json and tests/dos-titles/games20.json title duke3d; installed as DUKE3D/DEMO3.DMO in the unified DOS volume (System/dos/UNIFIED.IMG). Its bytes merely fit the magic-less LZMA-alone header; fx-relaudit round 2 lead decision 3: one explicit row (FAT volume path, SHA-256, size, provenance), matched only for a direct member of a FAT volume and only while the digest is pinned at the built commit."
+      "provenance": "Duke Nukem 3D 1.3D shareware demo recording DEMO3.DMO, pinned by third_party/games/duke3d-shareware/UPSTREAM.json (3dduke13.zip, DN3DSW13.SHR), config/dos-titles.json and tests/dos-titles/games20.json title duke3d; installed as DUKE3D/DEMO3.DMO in the unified DOS volume (System/dos/UNIFIED.IMG). Its bytes merely fit the magic-less LZMA-alone header; fx-relaudit round 2 lead decision 3: one explicit row (FAT volume path, SHA-256, size, provenance), matched only for a direct member of that FAT volume (`volume`, round 3) and only while the digest is pinned at the built commit."
     },
     {
       "volume_path": "GAME/DUKE3D/DEMO3.DMO",
+      "volume": "System/dos/UNIFIED.IMG",
       "member_sha256": "c86efbdef20dbdefbb1aa2480bc02e096225e9ef7f9f01fb5d970c382196ba6d",
       "size": 3759,
-      "provenance": "Duke Nukem 3D 1.3D shareware demo recording DEMO3.DMO, pinned by third_party/games/duke3d-shareware/UPSTREAM.json (3dduke13.zip, DN3DSW13.SHR), config/dos-titles.json and tests/dos-titles/games20.json title duke3d; installed as GAME/DUKE3D/DEMO3.DMO by the Games-edition catalogue. Its bytes merely fit the magic-less LZMA-alone header; fx-relaudit round 2 lead decision 3: one explicit row (FAT volume path, SHA-256, size, provenance), matched only for a direct member of a FAT volume and only while the digest is pinned at the built commit."
+      "provenance": "Duke Nukem 3D 1.3D shareware demo recording DEMO3.DMO, pinned by third_party/games/duke3d-shareware/UPSTREAM.json (3dduke13.zip, DN3DSW13.SHR), config/dos-titles.json and tests/dos-titles/games20.json title duke3d; installed as GAME/DUKE3D/DEMO3.DMO by the Games-edition catalogue. Its bytes merely fit the magic-less LZMA-alone header; fx-relaudit round 2 lead decision 3: one explicit row (FAT volume path, SHA-256, size, provenance), matched only for a direct member of that FAT volume (`volume`, round 3) and only while the digest is pinned at the built commit."
     },
     {
       "volume_path": "GAME/DESCENT2/D2DEMO.DEM",
+      "volume": "System/dos/UNIFIED.IMG",
       "member_sha256": "8c6e2d43ba88166d17759d90e3817edd0c3ef0a33861ef35a51a8cd4db89c892",
       "size": 355173,
-      "provenance": "Descent II demo recording D2DEMO.DEM, pinned by tests/dos-titles/games20.json title descent2 (installed file D2DEMO.DEM); installed as GAME/DESCENT2/D2DEMO.DEM by the Games-edition catalogue. Its bytes merely fit the magic-less LZMA-alone header; fx-relaudit round 2 lead decision 3: one explicit row (FAT volume path, SHA-256, size, provenance), matched only for a direct member of a FAT volume and only while the digest is pinned at the built commit."
+      "provenance": "Descent II demo recording D2DEMO.DEM, pinned by tests/dos-titles/games20.json title descent2 (installed file D2DEMO.DEM); installed as GAME/DESCENT2/D2DEMO.DEM by the Games-edition catalogue. Its bytes merely fit the magic-less LZMA-alone header; fx-relaudit round 2 lead decision 3: one explicit row (FAT volume path, SHA-256, size, provenance), matched only for a direct member of that FAT volume (`volume`, round 3) and only while the digest is pinned at the built commit."
     },
     {
       "volume_path": "GAME/DUKE2/NUKEM2.-NM",
+      "volume": "System/dos/UNIFIED.IMG",
       "member_sha256": "81c611f35bff79491538b2f7cf201c7597a661a5c549633541c62bdc8af1613f",
       "size": 144,
-      "provenance": "Duke Nukem II shareware data file NUKEM2.-NM, pinned by tests/dos-titles/games20.json title duke2 (installed file NUKEM2.-NM); installed as GAME/DUKE2/NUKEM2.-NM by the Games-edition catalogue. Its bytes merely fit the magic-less LZMA-alone header; fx-relaudit round 2 lead decision 3: one explicit row (FAT volume path, SHA-256, size, provenance), matched only for a direct member of a FAT volume and only while the digest is pinned at the built commit."
+      "provenance": "Duke Nukem II shareware data file NUKEM2.-NM, pinned by tests/dos-titles/games20.json title duke2 (installed file NUKEM2.-NM); installed as GAME/DUKE2/NUKEM2.-NM by the Games-edition catalogue. Its bytes merely fit the magic-less LZMA-alone header; fx-relaudit round 2 lead decision 3: one explicit row (FAT volume path, SHA-256, size, provenance), matched only for a direct member of that FAT volume (`volume`, round 3) and only while the digest is pinned at the built commit."
     },
     {
       "volume_path": "GAME/HOCUS/HOCUS.SAV",
+      "volume": "System/dos/UNIFIED.IMG",
       "member_sha256": "c4f378ef9ba092cc59c0283638a54fca28e5589b566037a25e8c87319ed399f2",
       "size": 990,
-      "provenance": "Hocus Pocus shareware save file HOCUS.SAV, pinned by tests/dos-titles/games20.json title hocus (installed file HOCUS.SAV); installed as GAME/HOCUS/HOCUS.SAV by the Games-edition catalogue. Its bytes merely fit the magic-less LZMA-alone header; fx-relaudit round 2 lead decision 3: one explicit row (FAT volume path, SHA-256, size, provenance), matched only for a direct member of a FAT volume and only while the digest is pinned at the built commit."
+      "provenance": "Hocus Pocus shareware save file HOCUS.SAV, pinned by tests/dos-titles/games20.json title hocus (installed file HOCUS.SAV); installed as GAME/HOCUS/HOCUS.SAV by the Games-edition catalogue. Its bytes merely fit the magic-less LZMA-alone header; fx-relaudit round 2 lead decision 3: one explicit row (FAT volume path, SHA-256, size, provenance), matched only for a direct member of that FAT volume (`volume`, round 3) and only while the digest is pinned at the built commit."
     },
     {
       "volume_path": "GAME/WACKY/WACKY.CFG",
+      "volume": "System/dos/UNIFIED.IMG",
       "member_sha256": "f5e889e4346b716208a4e9a39c2074eef0fcb275cd44405b6cbbefa0f96973d3",
       "size": 2778,
-      "provenance": "Wacky Wheels shareware configuration WACKY.CFG, pinned by tests/dos-titles/games20.json title wacky (installed file WACKY.CFG); installed as GAME/WACKY/WACKY.CFG by the Games-edition catalogue. Its bytes merely fit the magic-less LZMA-alone header; fx-relaudit round 2 lead decision 3: one explicit row (FAT volume path, SHA-256, size, provenance), matched only for a direct member of a FAT volume and only while the digest is pinned at the built commit."
+      "provenance": "Wacky Wheels shareware configuration WACKY.CFG, pinned by tests/dos-titles/games20.json title wacky (installed file WACKY.CFG); installed as GAME/WACKY/WACKY.CFG by the Games-edition catalogue. Its bytes merely fit the magic-less LZMA-alone header; fx-relaudit round 2 lead decision 3: one explicit row (FAT volume path, SHA-256, size, provenance), matched only for a direct member of that FAT volume (`volume`, round 3) and only while the digest is pinned at the built commit."
     }
   ]
 }

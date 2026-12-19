@@ -19,6 +19,12 @@ above, the same bytes the Startup Disk used before (fx-bc-cp). FreeDOS 1.3
 ships no XCDROM package (its CD driver is UDVD2), so this is the upstream
 release archive rather than a FreeDOS 1.3 package.
 
+The owner's private driver pack holds the same bytes as
+`third_party/drivers/xcdrom.zip`. That copy stays private and unchanged; the
+release audit admits this public archive only through its explicit
+`private_duplicates` row in `config/release-sources.json` (fx-relaudit
+round 3, `docs/release-process.md`).
+
 `third_party/freedos/1.3/RESCUE.json` pins the archive and the members the
 image build installs: `scripts/build_image.py` (`startup_disk_payloads`)
 copies `XCDROM.SYS` to `/System/Rescue` and adds `README.TXT` and

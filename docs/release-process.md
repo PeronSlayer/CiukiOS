@@ -672,6 +672,11 @@ must equal the CD manifest's `boot_image.files` rows (physical path, SHA-256,
 size) as the Base volume's files equal the `build-manifest.json` payload rows,
 and a fixture matches only its exact `compressed_fixtures` row (`image_path`,
 `member_sha256`, `size`) with its same-volume `fixtures.json` declaration.
+The Setup CD's `COMPONEN/F*.BIN` copies of these boot-volume files (on the
+`6ee6fa421` CD, `F0001778.BIN` for `bad-dos-magic.exe` and `F0001850.BIN` for
+`fixture.cab`) are not read again when byte-identical to the boot-volume file
+at their `COMPONEN/SETUP.LST` destination; they carry no grant of their own
+(fx-relaudit round 3, see the Setup CD rule below).
 No other row, path or volume gains the exception (see the fx-relaudit rules
 below). An embedded FAT volume cannot enable the exception through its own
 manifest, including when wrapped in an archive. Only a direct installed member
@@ -828,7 +833,9 @@ the depth, path, duplicate-name, size and key guards of the other readers.
   32 KiB of output, at most 32 KiB decoded and 32 KiB + 12 bytes compressed
   ([[MS-MCI]](https://officeprotocoldoc.z19.web.core.windows.net/files/MS-MCI/%5bMS-MCI%5d.pdf),
   2016-10-17, section 2). A nonzero `csum` must match. Output is limited to
-  256 MiB per cabinet. Every member is then audited like a ZIP member.
+  256 MiB per cabinet, all folders together (fx-relaudit round 3: every
+  folder is decoded into the scratch before any member is read). Every member
+  is then audited like a ZIP member.
 - A cabinet whose folders cannot be decoded (Quantum, LZX, a damaged block or
   checksum) is refused, unless it is a build-declared image fixture: its exact
   `compressed_fixtures` row (`image_path`, `member_sha256`, `size`,
@@ -851,10 +858,15 @@ the depth, path, duplicate-name, size and key guards of the other readers.
   LZMA-alone header without being compressed (for example game demos and
   saves). There is no class rule (lead decision 3, fx-relaudit round 2): each
   such file needs its own `compressed_fixtures` row with `volume_path` (its
-  path inside the FAT volume that holds it, no leading slash), `member_sha256`,
-  `size` and `provenance` naming the pin. Only a direct member of a FAT volume
-  at exactly that path, with exactly that digest and size, whose digest is also
-  pinned at the built commit, matches; when its LZMA-alone probe fails it passes
+  path inside the FAT volume that holds it, no leading slash), `volume` (that
+  volume image's own path in its medium, fx-relaudit round 3), `member_sha256`,
+  `size` and `provenance` naming the pin. Only a direct member of that FAT
+  volume at exactly that path, with exactly that digest and size, whose digest
+  is also pinned at the built commit, matches. The volume is known only for a
+  FAT image that is a direct member of a top-level medium (the Base or Games
+  disk, the CD boot volume) and for a volume the Games audit extracts from its
+  known path (`/system/dos/UNIFIED.IMG`); a volume found inside a container, or
+  stored under another path, binds no row. When its LZMA-alone probe fails it passes
   as opaque bytes, listed in `public_test_key_hits` with `pinned_payload: true`.
   Successful decodes still recurse and their failures still refuse. A row
   cannot also name a repository, upstream or image identity. The six rows are
@@ -862,7 +874,8 @@ the depth, path, duplicate-name, size and key guards of the other readers.
   `third_party/games/duke3d-shareware/UPSTREAM.json`), and
   `GAME/DESCENT2/D2DEMO.DEM`, `GAME/DUKE2/NUKEM2.-NM`, `GAME/HOCUS/HOCUS.SAV`
   and `GAME/WACKY/WACKY.CFG` (Games-edition pins in
-  `tests/dos-titles/games20.json`).
+  `tests/dos-titles/games20.json`), all with `volume`
+  `System/dos/UNIFIED.IMG`.
 - The Setup CD's El Torito boot image is audited first: its raw bytes get the
   installed-byte checks, then its FAT volume is audited as a trusted top-level
   image against `boot_image.files` in physical paths (`physical_path`), with
@@ -875,6 +888,16 @@ the depth, path, duplicate-name, size and key guards of the other readers.
   compressed stream. A `COMPONEN/F*.BIN` file is not read a second time when it
   is byte-identical (size and SHA-256) to the boot-volume file at its
   `COMPONEN/SETUP.LST` destination, which was audited under its real name.
+  Under lead decision 4 this carries the boot volume's build-declared rows over
+  to those copies and to nothing else (fx-relaudit round 3): on the
+  `6ee6fa421` CD they are `COMPONEN/F0001778.BIN`
+  (`/System/Win32/Fixtures/bad-dos-magic.exe`, the `image_path` row),
+  `COMPONEN/F0001850.BIN` (`/System/Win32/Fixtures/fixture.cab`, decoded as a
+  cabinet in any case) and `COMPONEN/F0000032.BIN` (`/system/dos/UNIFIED.IMG`,
+  which holds the pinned `DUKE3D/DEMO3.DMO`). `build_cd.py` assigns the
+  `Fnnnnnnn.BIN` names, so they can change between builds; the rule is the
+  byte identity, not the name. A copy that differs from its boot-volume file is
+  read at ISO level, where no image or volume row applies.
   CD-only components in that catalogue (the optional SoundFont bank) join the
   CD eligibility check, as in `build_cd.py`.
 - Native layout 1 (`docs/validation/fx-layout.md`): Base and Games FAT audits
@@ -952,6 +975,42 @@ Lead decisions of 2026-12-19 on the round-1 questions:
   (or prefixes ending in `/`) to repository paths, by default
   `ciukios/<path>`; each mapping needs at least one member, and each member's
   Git blob id must equal the tracked file at the built commit.
+
+#### fx-relaudit round 3: public copies of private-root bytes
+
+The public XCDROM 2.2 archive `third_party/xcdrom-2.2/xcdrom22.zip` (round 2,
+decision 1) has the same bytes as `third_party/drivers/xcdrom.zip` in the
+owner's private driver pack, which stays unchanged. The audit refuses any
+payload with the bytes of a private-root file (`private payload content`), so
+`UNIDOS.TXZ`, which carries the public archive as corresponding source, would
+stop the release. The lead's round-3 rule (2026-12-19) admits such a public
+tracked file only by an explicit `private_duplicates` row in
+`config/release-sources.json`:
+
+- `repository_path` (the public file, outside every private root), `sha256`,
+  `size`, `provenance` (the upstream origin: a URL, or a package and version)
+  and `private_path` (the private file it duplicates, inside a private root).
+- At the built commit the public file must have exactly those bytes, and the
+  private file the audit indexes must exist with exactly those bytes.
+- The row matches only that file's own source member `ciukios/<repository_path>`
+  as a direct member of the decoded stream of a top-level `\SOURCES` archive,
+  with the row's SHA-256 and size, and only while the private files with those
+  bytes are exactly the one the row names. A renamed copy, another path, an
+  installed or top-level copy, a copy nested in another archive, or bytes that
+  a second or a different private file also holds stay refused. The admitted
+  archive's members keep every guard, and each admission is listed in
+  `public_test_key_hits` with `private_duplicate: true`.
+- Rows name whole public files only. The members of the SHSUCDX and XCDROM
+  archives, and their installed copies in `/System/Rescue`, get the plain
+  private-content check; none of them equals a private-root file.
+
+The one row is `third_party/xcdrom-2.2/xcdrom22.zip` (SHA-256
+`16d0b22bb687012bb48e098da2479ff5ee0d9a7643d4cb9ecd73b8502d2b0ddc`, 39605
+bytes, upstream
+<https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/dos/cdrom/xcdrom/xcdrom22.zip>)
+for `third_party/drivers/xcdrom.zip`. The FreeDOS 1.3 SHSUCDX package
+(`third_party/freedos/1.3/rescue/shsucdx.zip`) differs from the private
+`third_party/drivers/shsucdx.zip` and needs no row.
 
 ZIP path checks run on `ZipInfo.orig_filename` and on raw filename bytes from
 both the local and central headers before reading members, including empty

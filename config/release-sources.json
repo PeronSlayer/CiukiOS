@@ -270,5 +270,10 @@
     {"path": "/system/licenses/Mesa-21.3.9-NOTICE.txt", "sha256": "4828a209d8204620a6c94761914c8aa687988ac678df77cf1f5d7039713d412c", "size": 855351,
      "repository_path": "third_party/mesa-21.3.9/NOTICE.txt",
      "provenance": "Mesa 21.3.9 upstream notices shipped verbatim (fx-relaudit round 2, lead decision 5): the generated nv30/nv40 headers' upstream envytools rnndb source list names an upstream developer's home directory. Allowed only in this exact file (its copies on the disk, Games disk and CD boot volume, its \\LICENSES copy named by INDEX.TXT) and in the raw CD boot image only inside this file's extent."}
+  ],
+  "private_duplicates": [
+    {"repository_path": "third_party/xcdrom-2.2/xcdrom22.zip", "sha256": "16d0b22bb687012bb48e098da2479ff5ee0d9a7643d4cb9ecd73b8502d2b0ddc", "size": 39605,
+     "private_path": "third_party/drivers/xcdrom.zip",
+     "provenance": "XCDROM 2.2 by Jack R. Ellis, the unmodified upstream release archive https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/dos/cdrom/xcdrom/xcdrom22.zip (GPL-2.0, GNU_GPL.TXT; third_party/xcdrom-2.2/README.md). The owner's driver pack carries the same archive as third_party/drivers/xcdrom.zip, which stays private and unchanged (fx-relaudit round 3). Allowed only as this public file's own source member ciukios/third_party/xcdrom-2.2/xcdrom22.zip in a \\SOURCES archive (UNIDOS.TXZ), never installed, renamed or nested."}
   ]
 }

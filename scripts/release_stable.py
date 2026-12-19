@@ -898,6 +898,42 @@ def safe_name(name: str, *, source_member: bool = False) -> str:
     return "/".join(parts)
 
 
+PRIVATE_DUPLICATE_KEYS = {"repository_path", "sha256", "size", "provenance", "private_path"}
+# An upstream origin: a URL, or a package version such as "2.2" or "3.08a".
+UPSTREAM_ORIGIN = re.compile(r"https?://[^\s/]+/\S*|\b[0-9]+(?:\.[0-9]+)+[a-z]?\b")
+
+
+def under_root(path: str, roots, *, strict: bool = False) -> bool:
+    """`path` is a root or lies below one (strict: only below one)."""
+    folded = path.casefold()
+    return any((not strict and folded == r.casefold().rstrip("/")) or folded.startswith(r.casefold().rstrip("/") + "/")
+               for r in roots)
+
+
+def validate_private_duplicate(row, roots) -> None:
+    """fx-relaudit round 3: one explicit row for a public tracked file whose
+    bytes equal a private-root file. `repository_path` is the public file
+    (outside every private root), `private_path` the private file it
+    duplicates (inside one), with the SHA-256, size and upstream provenance
+    (URL or package and version) of those bytes."""
+    def relative(value):
+        return (isinstance(value, str) and value == value.strip() and not value.startswith("/")
+                and "\\" not in value and not any(ord(c) < 32 or ord(c) == 127 for c in value)
+                and all(p not in ("", ".", "..") for p in value.split("/")))
+    try:
+        public = (relative(row["repository_path"])
+                  and safe_name(row["repository_path"], source_member=True) == row["repository_path"])
+    except (Refusal, KeyError, TypeError):
+        public = False
+    require(isinstance(row, dict) and set(row) == PRIVATE_DUPLICATE_KEYS and public
+            and not under_root(row["repository_path"], roots)
+            and relative(row["private_path"]) and under_root(row["private_path"], roots, strict=True)
+            and isinstance(row["sha256"], str) and SHA256.fullmatch(row["sha256"])
+            and type(row["size"]) is int and row["size"] > 0
+            and isinstance(row["provenance"], str) and UPSTREAM_ORIGIN.search(row["provenance"]),
+            "invalid private-duplicate row (repository_path, sha256, size, provenance, private_path)")
+
+
 def records(rows: list[dict]) -> dict[str, dict]:
     require(isinstance(rows, list) and rows, "missing payload records")
     result = {}
@@ -1028,6 +1064,9 @@ def cabinet_layout(path: Path) -> tuple[list, list[dict], list[dict]]:
             files.append({"name": text.replace("\\", "/"), "length": length, "offset": offset,
                           "folder": folder})
         cursor = raw.tell()
+        # fx-relaudit round 3: one output budget for the whole cabinet, since
+        # the audit decodes every folder into scratch before reading members.
+        output = 0
         for folder in folders:
             require(folder["start"] == cursor, "cabinet data gap or overlap refused")
             for _ in range(folder["blocks"]):
@@ -1041,7 +1080,8 @@ def cabinet_layout(path: Path) -> tuple[list, list[dict], list[dict]]:
                         "invalid cabinet data block size")
                 folder["data"].append((cursor + 4, data, packed, checksum))
                 folder["size"] += unpacked
-                require(folder["size"] <= MAX_CAB_OUTPUT, "cabinet output limit exceeded")
+                output += unpacked
+                require(output <= MAX_CAB_OUTPUT, "cabinet output limit exceeded")
                 cursor = data + packed
                 require(cursor <= size, "truncated cabinet data block")
         require(cursor == size, "ignored bytes after cabinet data")
@@ -1258,7 +1298,8 @@ class PayloadAudit:
     def __init__(self, root: Path, private_roots: list[str], free: set[str],
                  allowed_text: dict[str, str] | None = None, *,
                  public_test_keys: dict | None = None,
-                 repository_sources: set[str] | None = None):
+                 repository_sources: set[str] | None = None,
+                 private_duplicates: list[dict] | None = None):
         self.root = root
         self.free = free
         # fx-relaudit round 2 (lead decision 5): upstream host-path text is
@@ -1271,7 +1312,8 @@ class PayloadAudit:
         self.findings: list[str] = []
         self.installed: set[str] = set()
         self.private: dict[int, list[Path]] = {}
-        self.private_digests: dict[int, set[str]] = {}
+        # size -> SHA-256 -> repository-relative private paths with those bytes
+        self.private_digests: dict[int, dict[str, set[str]]] = {}
         self.keyring_roots = release_signing.private_keyring_roots(root)
         self.public_test_keys = []
         self.compressed_fixtures = []
@@ -1321,10 +1363,15 @@ class PayloadAudit:
                     # fx-relaudit round 2 (lead decision 3): one explicit row per
                     # pinned public payload whose bytes merely fit the
                     # magic-less LZMA-alone header; never a class rule.
+                    # Round 3: `volume` names the FAT volume image that holds
+                    # it (its path in the top-level medium).
                     require(not any(k in row for k in ("repository_path", "archive_sha256", "member", "image_path"))
                             and isinstance(row["volume_path"], str)
                             and not row["volume_path"].startswith("/")
-                            and safe_name(row["volume_path"]) == row["volume_path"],
+                            and safe_name(row["volume_path"]) == row["volume_path"]
+                            and isinstance(row.get("volume"), str)
+                            and not row["volume"].startswith("/")
+                            and safe_name(row["volume"]) == row["volume"],
                             "invalid pinned-payload allowlist row")
                 elif "repository_path" in row:
                     require("archive_sha256" not in row and "member" not in row
@@ -1338,13 +1385,43 @@ class PayloadAudit:
                             and safe_name(row["member"], source_member=True) == row["member"],
                             "invalid upstream compressed-fixture allowlist row")
                 self.compressed_fixtures.append(row)
-        for relative in set(PRIVATE_ROOTS + build_dos_image.LOCAL_PAYLOAD_DIRS + tuple(private_roots)):
+        roots = set(PRIVATE_ROOTS + build_dos_image.LOCAL_PAYLOAD_DIRS + tuple(private_roots))
+        for relative in roots:
             require(not Path(relative).is_absolute() and ".." not in Path(relative).parts,
                     "private roots must be repository-relative")
             folder = root / relative
             for path in folder.rglob("*") if folder.is_dir() else ():
                 if path.is_file() and not path.is_symlink() and path.stat().st_size >= 64:
                     self.private.setdefault(path.stat().st_size, []).append(path)
+        # fx-relaudit round 3: a public tracked file whose bytes equal a
+        # private-root file passes the private-content guard only through its
+        # own row, and only as that file's source member (private_duplicate).
+        self.private_duplicates = list(private_duplicates or [])
+        for row in self.private_duplicates:
+            validate_private_duplicate(row, roots)
+        require(len({r["repository_path"] for r in self.private_duplicates}) == len(self.private_duplicates),
+                "duplicate private-duplicate row")
+        # Labels of the decoded stream of each top-level \SOURCES archive,
+        # mapped to that archive's SHA-256 (the container of its members).
+        self.decoded_sources: dict[str, str] = {}
+
+    def private_duplicate(self, name: str, where: str, sha: str, size: int, scan: bool,
+                          container_sha: str | None, owners: set[str]) -> bool:
+        """fx-relaudit round 3: a public tracked file with the bytes of a
+        private-root file passes only as itself: a direct source member
+        `ciukios/<repository_path>` of the decoded stream of a top-level
+        \\SOURCES archive (never installed, renamed or nested), with the row's
+        SHA-256 and size, and only when the private files with those bytes are
+        exactly the one the row names."""
+        if scan or container_sha is None or self.decoded_sources.get(where) != container_sha:
+            return False
+        row = next((r for r in self.private_duplicates
+                    if name == "ciukios/" + r["repository_path"] and r["sha256"] == sha
+                    and r["size"] == size and owners == {r["private_path"]}), None)
+        if row is None:
+            return False
+        self.allowlist_hits.append(dict(row, private_duplicate=True, path=where + name))
+        return True
 
     def tracked_fixture(self, name: str) -> bool:
         # Release assembly supplies the selected tree at the built commit.
@@ -1366,7 +1443,7 @@ class PayloadAudit:
              scan: bool = True, where: str = "", container_sha: str | None = None, *,
              repository_path: str | None = None, repository_tree: bool = False,
              archive_sha: str | None = None, image_fixture_sha: str | None = None,
-             interpret: bool = True, volume_member: bool = False,
+             interpret: bool = True, volume_member: bool = False, volume: str | None = None,
              host_text_extents: list[tuple[int, int]] | None = None) -> None:
         """Audit one payload. interpret=False keeps every identity and content
         check of the bytes but reads no container view: only for a structure
@@ -1374,6 +1451,7 @@ class PayloadAudit:
         top-level image the caller audits itself with fat() (fx-relaudit).
 
         volume_member: a direct member of a FAT volume (only fat() passes it).
+        volume: that volume's path in its medium, when fat() knows it.
         host_text_extents: byte ranges of the raw image that hold the allowed
         host-text file (only the CD boot-image caller passes them)."""
         require(depth <= MAX_AUDIT_DEPTH, "payload nesting limit exceeded")
@@ -1421,8 +1499,13 @@ class PayloadAudit:
         size = path.stat().st_size
         if size in self.private:
             if size not in self.private_digests:
-                self.private_digests[size] = {digest(p) for p in self.private[size]}
-            require(sha not in self.private_digests[size] or sha in self.free,
+                owners: dict[str, set[str]] = {}
+                for private in self.private[size]:
+                    owners.setdefault(digest(private), set()).add(private.relative_to(self.root).as_posix())
+                self.private_digests[size] = owners
+            owners = self.private_digests[size].get(sha)
+            require(not owners or sha in self.free
+                    or self.private_duplicate(name, where, sha, size, scan, container_sha, owners),
                     f"private payload content: {name}")
         if not interpret:
             return
@@ -1544,8 +1627,10 @@ class PayloadAudit:
             # the built commit whose bytes merely fit the LZMA-alone header
             # needs its own explicit row (path inside its FAT volume, SHA-256,
             # size, provenance), and only a direct volume member matches it.
+            # Round 3: and only inside the row's `volume` (see fat()).
             pinned_row = next((r for r in self.compressed_fixtures
                                if scan and alone and not signed_container and volume_member
+                               and volume is not None and volume.casefold() == r.get("volume", "").casefold()
                                and r.get("volume_path") == name and r["member_sha256"] == sha
                                and r["size"] == size and sha in self.free), None)
             handled = False
@@ -1565,6 +1650,10 @@ class PayloadAudit:
                     else:
                         if compression[0] == b"\x1f\x8b":
                             self.gzip_metadata(path, scratch, depth, scan, inner, sha)
+                        if depth == 0 and not scan and not where and name.casefold().startswith("sources/"):
+                            # fx-relaudit round 3: the members of this decoded
+                            # stream are the archive's own source members.
+                            self.decoded_sources[inner + child + ":"] = sha
                         with open_compressed(path, scratch, compression[0]) as source:
                             self.member(source, child, scratch, depth + 1, scan, inner, sha,
                                         repository_tree=repository_tree, archive_sha=member_sha)
@@ -1856,11 +1945,18 @@ class PayloadAudit:
 
     def fat(self, image: Path, scratch: Path, expected: list[dict] | None = None,
             depth: int = 0, scan: bool = True, where: str = "", *,
-            allow_image_fixtures: bool = False) -> dict[str, dict]:
+            allow_image_fixtures: bool = False, volume: str | None = None) -> dict[str, dict]:
         require(depth <= MAX_AUDIT_DEPTH, "FAT nesting limit exceeded")
-        volume = fat_volume(image)
-        require(volume is not None, "payload is not a FAT image")
-        listing = command("mdir", "-b", "-s", "-i", volume, "::/", root=self.root)
+        # fx-relaudit round 3: the volume's own path in its medium binds the
+        # pinned `volume_path` rows. It is known for a FAT image that is a
+        # direct member of a top-level medium (depth 1, the last label of
+        # `where`) and for a volume a trusted caller extracted from a known
+        # path (named explicitly); never for a volume nested in a container.
+        if volume is None and depth == 1:
+            volume = where[:-1].rpartition(":")[2]
+        device = fat_volume(image)
+        require(device is not None, "payload is not a FAT image")
+        listing = command("mdir", "-b", "-s", "-i", device, "::/", root=self.root)
         entries = {}
         for line in listing.splitlines():
             require(line.startswith("::/"), "unrecognised mtools listing")
@@ -1879,7 +1975,7 @@ class PayloadAudit:
                 and any("image_path" in r for r in self.compressed_fixtures)):
             with tempfile.TemporaryDirectory(dir=scratch, prefix="fixtures-") as temporary:
                 path = Path(temporary) / "fixtures.json"
-                command("mcopy", "-i", volume, "::/" + manifest, str(path), root=self.root)
+                command("mcopy", "-i", device, "::/" + manifest, str(path), root=self.root)
                 require(path.stat().st_size <= 1024 * 1024, "image fixture manifest size limit exceeded")
                 try:
                     declarations = json.loads(path.read_bytes())
@@ -1892,9 +1988,9 @@ class PayloadAudit:
         for key, name in entries.items():
             with tempfile.TemporaryDirectory(dir=scratch, prefix="fat-") as temporary:
                 path = Path(temporary) / "payload"
-                command("mcopy", "-i", volume, "::/" + name, str(path), root=self.root)
+                command("mcopy", "-i", device, "::/" + name, str(path), root=self.root)
                 found[key] = {"path": "/" + name, "size": path.stat().st_size, "sha256": digest(path)}
-                self.file(path, name, scratch, depth, scan, where, volume_member=True,
+                self.file(path, name, scratch, depth, scan, where, volume_member=True, volume=volume,
                           image_fixture_sha=image_fixtures.get(PurePosixPath(name).name))
         if expected is not None:
             wanted = records(expected)
@@ -2168,6 +2264,7 @@ def audit_inputs(info: dict, scratch: Path) -> tuple[Path, list[Path], list[Path
     inventory = load_inventory(info)
     info["private_roots"] = list(info["policy"].get("private_roots", [])) + list(inventory.get("private_roots", []))
     info["allowed_text"] = allowed_text_rows(info, inventory)
+    info["private_duplicates"] = private_duplicate_rows(info, inventory)
     # Exceptions belong to the built revision, just like the source catalogue.
     # A local edit of the allowlist must not bless an older built artifact.
     selected = source_files(root, info["commit"], config["source_tree"]["include"], config)
@@ -2176,7 +2273,8 @@ def audit_inputs(info: dict, scratch: Path) -> tuple[Path, list[Path], list[Path
                         else {"schema_version": 1, "keys": []})
     audit = PayloadAudit(root, info["private_roots"], free, host_text_labels(info["allowed_text"], disk["payloads"], layout=disk),
                          public_test_keys=public_test_keys,
-                         repository_sources={n.removeprefix("ciukios/") for n in selected})
+                         repository_sources={n.removeprefix("ciukios/") for n in selected},
+                         private_duplicates=info["private_duplicates"])
     audit.fat(info["image"], scratch, physical_payloads(disk, info["image"], scratch, root), allow_image_fixtures=True)
     tree = scratch / "iso"
     command("xorriso", "-osirrox", "on", "-indev", str(info["iso"]), "-extract", "/", str(tree), root=root)
@@ -2345,7 +2443,8 @@ def audit_games(info: dict, scratch: Path, free: set[str], base_notices: set[str
     audit = PayloadAudit(root, info.get("private_roots", info["policy"].get("private_roots", [])), free,
                          host_text_labels(info.get("allowed_text", []), disk["payloads"], layout=disk),
                          public_test_keys={"schema_version": 1, "keys": [],
-                                           "compressed_fixtures": image_fixtures or []})
+                                           "compressed_fixtures": image_fixtures or []},
+                         private_duplicates=info.get("private_duplicates", []))
     info["games_audit"] = audit
     audit.fat(info["games_image"], scratch, physical_payloads(disk, info["games_image"], scratch, root),
               allow_image_fixtures=True)
@@ -2355,11 +2454,13 @@ def audit_games(info: dict, scratch: Path, free: set[str], base_notices: set[str
     nested = scratch / "games-dos.img"
     command("mcopy", "-i", fat_volume(info["games_image"]), "::" + physical_path(disk, "/system/dos/UNIFIED.IMG"),
             str(nested), root=root)
-    installed = audit.fat(nested, scratch)
+    # Separately extracted volumes keep their medium path for pinned rows.
+    installed = audit.fat(nested, scratch, volume=physical_path(disk, "/system/dos/UNIFIED.IMG").lstrip("/"))
     original = scratch / "base-dos.img"
     command("mcopy", "-i", fat_volume(info["image"]), "::" + physical_path(info["disk"], "/system/dos/UNIFIED.IMG"),
             str(original), root=root)
-    original_rows = audit.fat(original, scratch)
+    original_rows = audit.fat(original, scratch,
+                              volume=physical_path(info["disk"], "/system/dos/UNIFIED.IMG").lstrip("/"))
     require(all(name in installed and all(installed[name][k] == row[k] for k in ("size", "sha256"))
                 for name, row in original_rows.items()), "games edition changes a base DOS payload")
     sidecar = scratch / "games-dos.sha"
@@ -2427,7 +2528,31 @@ def load_inventory(info: dict) -> dict:
         and isinstance(r["provenance"], str) and bool(r["provenance"].strip()) for r in rows)
         and len({r["path"].casefold() for r in rows}) == len(rows),
         "allowed_host_text rows need path, sha256, size, repository_path and provenance (one file each)")
+    duplicates = inventory.get("private_duplicates", [])
+    require(isinstance(duplicates, list), "invalid private-duplicate rows")
+    for row in duplicates:
+        validate_private_duplicate(row, PRIVATE_ROOTS + build_dos_image.LOCAL_PAYLOAD_DIRS
+                                   + tuple(inventory.get("private_roots", [])))
+    require(len({r["repository_path"] for r in duplicates}) == len(duplicates), "duplicate private-duplicate row")
     return inventory
+
+
+def private_duplicate_rows(info: dict, inventory: dict) -> list[dict]:
+    """The private-duplicate rows (fx-relaudit round 3), each bound to the
+    tracked public file at the built commit and to the private file the audit
+    indexes: both must have exactly the row's SHA-256 and size."""
+    rows = inventory.get("private_duplicates", [])
+    roots = PRIVATE_ROOTS + build_dos_image.LOCAL_PAYLOAD_DIRS + tuple(info["private_roots"])
+    for row in rows:
+        validate_private_duplicate(row, roots)
+        data = git_bytes(info["root"], info["commit"], row["repository_path"])
+        require(hashlib.sha256(data).hexdigest() == row["sha256"] and len(data) == row["size"],
+                f"private-duplicate row differs from its public source: {row['repository_path']}")
+        private = info["root"] / row["private_path"]
+        require(private.is_file() and not private.is_symlink() and private.stat().st_size == row["size"]
+                and digest(private) == row["sha256"],
+                f"private-duplicate row names an absent or different private file: {row['repository_path']}")
+    return rows
 
 
 def allowed_text_rows(info: dict, inventory: dict) -> list[dict]:

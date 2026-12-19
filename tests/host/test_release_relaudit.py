@@ -350,21 +350,26 @@ class PinnedLzmaTests(Base):
     """Lead decision 3 (fx-relaudit round 2): no class rule. A pinned public
     payload that merely fits the LZMA-alone header passes only through its
     own `volume_path` row (path in its FAT volume, SHA-256, size, provenance),
-    as a direct FAT volume member whose digest is pinned at the commit."""
+    as a direct FAT volume member whose digest is pinned at the commit.
+    Round 3: the row also names that volume (`volume`); see
+    test_release_relaudit_round3.PinnedVolumeTests for real nested volumes."""
+
+    VOLUME = "System/dos/UNIFIED.IMG"
 
     def setUp(self):
         super().setUp()
         spec = next(s for s in fixtures.manifests() if s["id"] == "bad-dos-magic")
         self.data = bytes(fixtures.synthetic(spec))
         self.assertTrue(release.lzma_alone_header(self.data[:512]))
-        self.row = {"volume_path": "GAME/DEMO.BIN", "member_sha256": sha(self.data), "size": len(self.data),
-                    "provenance": "test pin: tests/dos-titles/example.json"}
+        self.row = {"volume_path": "GAME/DEMO.BIN", "volume": self.VOLUME, "member_sha256": sha(self.data),
+                    "size": len(self.data), "provenance": "test pin: tests/dos-titles/example.json"}
 
-    def pinned(self, data, name="GAME/DEMO.BIN", *, rows=None, free=None, volume_member=True, scan=True):
+    def pinned(self, data, name="GAME/DEMO.BIN", *, rows=None, free=None, volume_member=True, scan=True,
+               volume=VOLUME):
         audit = self.auditor({sha(self.data)} if free is None else free, [self.row] if rows is None else rows)
         path = self.root / "payload"
         path.write_bytes(data)
-        audit.file(path, name, self.root, scan=scan, volume_member=volume_member)
+        audit.file(path, name, self.root, scan=scan, volume_member=volume_member, volume=volume)
         return audit
 
     def test_exact_row_passes_as_opaque_and_listed(self):
@@ -386,6 +391,8 @@ class PinnedLzmaTests(Base):
             "digest not pinned at the commit": dict(free=set()),
             "not a FAT volume member": dict(volume_member=False),
             "source scan": dict(scan=False),
+            "another volume": dict(volume="System/dos/OTHER.IMG"),
+            "volume unknown (nested)": dict(volume=None),
         }
         for label, kwargs in cases.items():
             with self.subTest(label), self.assertRaisesRegex(release.Refusal, "unreadable compressed"):
@@ -403,7 +410,9 @@ class PinnedLzmaTests(Base):
         for row in (dict(self.row, volume_path="/GAME/DEMO.BIN"), dict(self.row, volume_path="GAME/../DEMO.BIN"),
                     dict(self.row, volume_path="GAME//DEMO.BIN"), dict(self.row, image_path="/CiukiOS/x.bin"),
                     dict(self.row, member="x"), dict(self.row, repository_path="tests/x.bin"),
-                    dict(self.row, volume_path=7)):
+                    dict(self.row, volume_path=7),
+                    {k: v for k, v in self.row.items() if k != "volume"}, dict(self.row, volume="/System/dos/U.IMG"),
+                    dict(self.row, volume="System/../U.IMG"), dict(self.row, volume=None)):
             with self.subTest(row=row), self.assertRaisesRegex(release.Refusal, "invalid|unsafe path"):
                 self.auditor(rows=[row])
 
@@ -416,11 +425,11 @@ class PinnedLzmaTests(Base):
         source.write_bytes(self.data)
         subprocess.run(["mcopy", "-i", str(image), str(source), "::/GAME/DEMO.BIN"], check=True, capture_output=True)
         audit = self.auditor({sha(self.data)}, [self.row])
-        audit.fat(image, self.root, where="disk.img:")
+        audit.fat(image, self.root, where="disk.img:", volume=self.VOLUME)
         self.assertEqual([h["path"] for h in audit.allowlist_hits], ["disk.img:GAME/DEMO.BIN"])
         for rows in ([], [dict(self.row, volume_path="DEMO.BIN")]):
             with self.subTest(rows=rows), self.assertRaisesRegex(release.Refusal, "unreadable compressed"):
-                self.auditor({sha(self.data)}, rows).fat(image, self.root)
+                self.auditor({sha(self.data)}, rows).fat(image, self.root, volume=self.VOLUME)
 
 
 class CdTests(Base):
