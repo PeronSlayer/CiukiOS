@@ -648,6 +648,38 @@ class SectestModel(unittest.TestCase):
         self.assertIn('sectest saver result=0', blocks['saver'])
         self.assertIn('check=machine-setting expect=none result=0 verdict=skip reason=not_attempted_for_admin', blocks['admin'])
 
+    def test_raw_disk_probe_meets_the_per_request_authority(self):   # fx-secfix
+        """su-01 (19 Dec, image a2a28c93): `check=raw-disk expect=deny result=-29`. Since fx-diskmgmt an
+        administrator may open a raw node (table sectors only); read() is ESPIPE before any authority
+        check, so the probe must use pread of a data sector, which the kernel refuses (EPERM)."""
+        out = subprocess.run([str(self.binary), 'raw'], check=True, capture_output=True, text=True, timeout=60).stdout
+        blocks = dict(re.findall(r'== ([a-z ]+)\n((?:(?!== ).*\n)*)', out))
+        self.assertIn('sectest raw: ', out)
+        sec = load('sec-users.json')
+        regexes = [a['pattern'] for c in sec['cases'] for a in c.get('assertions', []) if 'check=raw-disk' in a['pattern']]
+        self.assertEqual(len(regexes), 2)   # su-01 admin-raw-disk-refused, su-04 stadmin2-raw-disk
+        admin = re.search(r'^sectest check=raw-disk .*$', blocks['raw admin'], re.M)[0]
+        self.assertEqual(admin, 'sectest check=raw-disk expect=deny result=-1 verdict=pass')
+        for regex in regexes:
+            self.assertRegex('[console] ' + admin, regex)
+            self.assertNotRegex('[console] sectest check=raw-disk expect=deny result=-29 verdict=fail reason=error', regex)
+        for role in ('standard', 'guest'):
+            self.assertIn('sectest check=raw-disk expect=deny result=-13 verdict=pass', blocks['raw ' + role])
+        self.assertIn('sectest check=raw-disk expect=deny result=0 verdict=fail reason=allowed', blocks['raw data readable'])
+        main = (ROOT / 'apps/systools/sectest_main.c').read_text()
+        body = main[main.index('static int raw_disk(void *ctx)'):]
+        body = body[:body.index('\n}\n')]
+        self.assertIn('st_raw_disk_probe(&io, "/dev/ata0")', body)
+        self.assertIn('pread(fd, buffer, bytes, (off_t)offset)', main)
+        self.assertNotRegex(main, r'\bread\(fd, sector')
+        files = (ROOT / 'src/kernel/proc/syscalls_file.c').read_text()
+        io = files[files.index('static int disk_byte_io('):]
+        self.assertLess(io.index('if (!positioned) return -ESPIPE;'), io.index('disk_node_io('))
+        lease = (ROOT / 'src/kernel/fs/disklease.c').read_text()
+        self.assertIn('if (!c || !c->pid || !c->administrator) return -EACCES;', lease)   # open: administrators only
+        editor = (ROOT / 'src/kernel/fs/partition_editor.inc').read_text()
+        self.assertIn('if (!e && !write) e=live ? EDITOR_IO(dev->read(dev,lba,1,buf)) : -EPERM;', editor)
+
     def test_table_follows_the_policy_sources(self):
         out = subprocess.run([str(self.binary), 'model'], check=True, capture_output=True, text=True, timeout=60).stdout
         table = {m[1]: dict(re.findall(r'(\w+)=(\w+)', m[2])) for m in re.finditer(r'^table ([a-z-]+) (.*)$', out, re.M)}

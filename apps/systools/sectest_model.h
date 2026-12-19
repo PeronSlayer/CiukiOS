@@ -92,4 +92,30 @@ int st_options_parse(int argc, char **argv, struct st_options *, int *saver);
  * 0 when every attempted check met its expectation. */
 int st_run(const struct st_ops *, const struct st_options *, struct st_summary *);
 int st_saver(const struct st_ops *);
+
+/* fx-secfix: the raw-disk check (st_ops.raw_disk) through the authority a
+ * read actually meets. Since fx-diskmgmt an administrator may open a raw
+ * node and read its live MBR/EBR table sectors (Disk Management, FDISK);
+ * every data sector of the managed system disk stays refused (K-Q4,
+ * src/kernel/fs/disklease.c storage_disk_io and editor_table_io).
+ * Standard and Guest are refused the open itself (EACCES). A plain read()
+ * of a raw node is ESPIPE before any authority check
+ * (src/kernel/proc/syscalls_file.c disk_byte_io), so it proves nothing.
+ * The probe opens the node read-only, reads sector 0 (a refusal there is
+ * the result), then reads the first sector of the first primary data
+ * partition, a volume boot sector, never a table: 0 when that data sector
+ * was returned, its negative errno otherwise, -ENOENT without a data
+ * partition and -ENODEV without the node. It never writes. */
+struct st_raw_io {
+    void *ctx;
+    int (*open)(void *, const char *path);   /* read-only: a descriptor or -errno */
+    int (*pread)(void *, int fd, void *buffer, uint32_t bytes, uint64_t offset);   /* bytes or -errno */
+    void (*close)(void *, int fd);
+};
+#define ST_SECTOR 512u
+/* The first primary partition entry that holds data (not empty, not an
+ * extended container 05h/0Fh/85h, not a GPT protective EEh): 0 and its
+ * first LBA, or -ENOENT (no 55AAh signature or no such entry). */
+int st_raw_data_sector(const unsigned char mbr[ST_SECTOR], uint64_t *lba);
+int st_raw_disk_probe(const struct st_raw_io *, const char *path);
 #endif

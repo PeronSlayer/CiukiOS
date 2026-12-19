@@ -207,6 +207,46 @@ static void scenario_control_accounts2(void)
          "\"ciao\" and with no password PASS");
 }
 
+/* fx-secfix: an acceptance case's keystrokes on the ready image's User
+ * Accounts page (CiukiUser, administrator with no password, automatic
+ * logon; uids 500, 501, 1000). stdin holds one runner chord per line (hex
+ * set-1 codes, built by test_control_panel_accounts.py from the suite with
+ * the runner's own acceptance.chord/text_chords) and "#" step markers. The
+ * page's [control] records (stderr) and the ACCOUNT service's [accounts]
+ * records (stdout) are matched by the suite's own wait patterns. */
+static void scenario_control_keys(void)
+{
+    boot(1); active(); CHECK(logon.session.blank);
+    service_records = 1;
+    control_start("users"); control_settle();
+    CHECK(cpt_find("CiukiUser") >= 0 && cpt_find("CiukiAdministrator") >= 0 && cpt_find("Guest") >= 0);
+    char line[128]; unsigned chords = 0;
+    while (fgets(line, sizeof(line), stdin)) {
+        if (line[0] == '#') {
+            line[strcspn(line, "\n")] = 0;
+            printf("  step%s: focus=%d task=%d\n", line + 1, cpt_focused(), cpt_task());
+            continue;
+        }
+        unsigned codes[4], n = 0; char *p = line, *end;
+        while (n < 4) {
+            unsigned long code = strtoul(p, &end, 16);
+            if (end == p) break;
+            CHECK(code && code <= 0x200);
+            codes[n++] = (unsigned)code; p = end;
+        }
+        CHECK(n);
+        int r = cpt_chord(codes, n);
+        if (r) printf("  chord %u settle=%d busy=%d\n", chords, r, cpt_busy());
+        CHECK(!r);
+        if (cpt_busy()) control_settle();
+        chords++;
+    }
+    printf("  replayed %u chords: focus=%d task=%d note=\"%s\"\n", chords, cpt_focused(), cpt_task(), cpt_note());
+    service_records = 0;
+    control_stop();
+    puts("H12 Control Panel keys: the suite's chords replayed through DESK_KEY on the production page PASS");
+}
+
 /* First-password cases expose a missing notice as LOGON still being blank.
  * Each is a fresh process/scenario, with real FIFO delivery and desktop dispatch. */
 static void scenario_control_completion(const char *mode)

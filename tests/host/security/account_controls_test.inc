@@ -592,6 +592,7 @@ static int h12_scenario(const char *name)
 #ifdef CIUKI_CONTROL_PANEL
     else if (!strcmp(name, "control-panel")) scenario_control_panel();
     else if (!strcmp(name, "control-panel-accounts2")) scenario_control_accounts2();   /* fx-accounts2 */
+    else if (!strcmp(name, "control-panel-keys")) scenario_control_keys();   /* fx-secfix */
     else if (!strncmp(name,"control-panel-",14)) scenario_control_completion(name+14);
 #endif
     else if (!strcmp(name, "saver")) scenario_saver();

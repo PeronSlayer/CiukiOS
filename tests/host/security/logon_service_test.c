@@ -30,6 +30,8 @@ void secure_test_native(bool firmware, gen_t generation);
 
 /* ---- boundary fakes (as H09) --------------------------------------------- */
 static int verbose;
+/* fx-secfix: the ACCOUNT service records (acct_sys_log) for a replayed suite case. */
+static int service_records;
 void klog(const char *fmt, ...)
 {
     char record[256]; va_list ap; va_start(ap, fmt);
@@ -164,8 +166,15 @@ static int l_pids(void *ctx, uint32_t *pids, unsigned capacity)
 }
 static unsigned logon_logs;
 static char volume_failure[160];
+/* fx-secfix: LOGON's interactive refusal records (sec-user-06), by status. */
+static unsigned refused_eacces, refused_eagain, refused_other;
 static void l_log(void *ctx, const char *line) {
     (void)ctx; logon_logs++;
+    if (!strncmp(line, "[logon] authentication refused ", 31)) {
+        if (!strcmp(line, "[logon] authentication refused action=2 status=-13")) refused_eacces++;
+        else if (!strcmp(line, "[logon] authentication refused action=2 status=-11")) refused_eagain++;
+        else refused_other++;
+    }
     if (strstr(line,"session start failed:") && strstr(line,"C: read-only"))
         snprintf(volume_failure,sizeof(volume_failure),"%s",line);
     if (verbose) printf("  %s\n", line);
@@ -237,7 +246,7 @@ int acct_sys_boot_flags(uint32_t *flags) { *flags = boot_flags_value; return 0; 
 int acct_sys_bootstrap_material(uint64_t volume, void *buffer, size_t bytes)
 { if (!volume) return -EINVAL; return acct_sys_entropy(buffer,bytes); }
 int acct_sys_file_present(const char *path) { return strstr(path, "/System/Assets/AccountPictures/") != NULL; }
-void acct_sys_log(const char *line) { if (verbose) printf("  %s\n", line); }
+void acct_sys_log(const char *line) { if (verbose || service_records) printf("  %s\n", line); }
 static struct acct_server acct_srv;
 static struct fake fake;
 static void account_step(void)
@@ -839,9 +848,14 @@ static void scenario_ready(void)
     CHECK(ui_list(names) == 1 && !strcmp(names[0], "CiukiUser"));
     uint8_t challenge[64];
     /* Generic refusal; the account service then holds every authentication
-     * request for its bounded 1 s retry delay (contract 3.2). */
+     * request for its bounded 1 s retry delay (contract 3.2). fx-secfix
+     * (su-03): each refused interactive attempt writes LOGON's record, also
+     * when ACCOUNT refuses the name at the challenge (no outcome follows). */
+    refused_eacces = refused_eagain = refused_other = 0;
     CHECK(ui_begin(2, 0, "Guest", 0, 0, challenge) == -EACCES);
+    CHECK(refused_eacces == 1 && !refused_eagain && !refused_other);
     CHECK(ui_begin(2, 0, "CiukiUser", 0, 0, challenge) == -EAGAIN);
+    CHECK(refused_eacces == 1 && refused_eagain == 1 && !refused_other);
     g_ticks += 1000;
     CHECK(ui_begin(2, 0, "CiukiAdministrator", 0, 0, challenge) == -EACCES);
     g_ticks += 1000;
@@ -849,12 +863,14 @@ static void scenario_ready(void)
     g_ticks += 1000;
     CHECK(ui_begin(2, 501, NULL, 0, 0, challenge) == -EACCES);
     g_ticks += 1000;
+    CHECK(refused_eacces == 4 && refused_eagain == 1 && !refused_other);
     struct acct_begin bad = { .action = 2, .selector = 2 }; strcpy(bad.name, "bad/name"); uint8_t body[64];
     /* fx-accounts2: spaces are allowed in names; '/' never is (MS-SAMR). */
     CHECK(acct_begin_encode(&bad, 0, body, 64) == -EINVAL && !lgn_name_syntax("bad/name") && lgn_name_syntax("good name"));
     CHECK(!logon.session.phase && gate_trusted());
     p = authenticate(2, 1000, NULL, "wrongpassword");
     CHECK(p.disposition == LGN_FAILED && p.status == -EACCES && p.retry_after_ms == 1000 && !logon.session.phase);
+    CHECK(refused_eacces == 5 && !refused_other);   /* the wrong password: the outcome's record, once */
     CHECK(authenticate(2, 1000, NULL, "").status == -EAGAIN && !logon.session.phase);
     g_ticks += 1000;
     p = authenticate(2, 0, "ciukiuser", "");

@@ -3,6 +3,7 @@
  * against the account service's acct_derive (apps/accounts/crypto.c).
  *   sectest_test model   one block of records per scenario on stdout
  *   sectest_test kdf     hex digests: pbkdf2_hmac_sha256, acct_derive
+ *   sectest_test raw     the raw-disk probe on a fake node (fx-secfix)
  * SPDX-License-Identifier: MIT */
 #include "sectest_model.h"
 #include "accounts.h"
@@ -141,6 +142,106 @@ static int model(void)
     return 0;
 }
 
+/* ---- fx-secfix: the raw-disk probe on a fake node ----------------------
+ * The fake follows the kernel's documented rules (src/kernel/fs/disklease.c
+ * storage_disk_open_locked, storage_disk_io, editor_table_io): Standard and
+ * Guest are refused the open (EACCES); an administrator opens the node and
+ * reads the live table sector 0, while every other sector of the managed
+ * system disk is EPERM. `data_readable` models a regression that exposes a
+ * data sector, `table_refused` a stricter product. */
+static struct {
+    int role, present, data_readable, table_refused, opens, closes, open_fd;
+    unsigned reads; uint64_t lbas[4];
+    unsigned char mbr[ST_SECTOR];
+} disk;
+static void disk_reset(int role)
+{
+    memset(&disk, 0, sizeof(disk));
+    disk.role = role; disk.present = 1; disk.open_fd = -1;
+    disk.mbr[510] = 0x55; disk.mbr[511] = 0xaa;
+}
+static void disk_entry(unsigned i, unsigned type, uint32_t start, uint32_t count)
+{
+    unsigned char *p = disk.mbr + 446 + 16 * i;
+    p[4] = (unsigned char)type;
+    for (int k = 0; k < 4; k++) { p[8 + k] = (unsigned char)(start >> 8 * k); p[12 + k] = (unsigned char)(count >> 8 * k); }
+}
+static int disk_open(void *ctx, const char *path)
+{
+    (void)ctx; disk.opens++;
+    CHECK(!strcmp(path, "/dev/ata0"));
+    if (!disk.present) return -ENOENT;
+    if (disk.role != ST_ADMIN) return -EACCES;
+    return disk.open_fd = 3;
+}
+static int disk_pread(void *ctx, int fd, void *buffer, uint32_t bytes, uint64_t offset)
+{
+    (void)ctx;
+    CHECK(fd == disk.open_fd && bytes == ST_SECTOR && offset % ST_SECTOR == 0 && disk.reads < 4);
+    uint64_t lba = offset / ST_SECTOR; disk.lbas[disk.reads++] = lba;
+    if (!lba) {
+        if (disk.table_refused) return -EPERM;
+        memcpy(buffer, disk.mbr, ST_SECTOR); return (int)bytes;
+    }
+    if (!disk.data_readable) return -EPERM;
+    memset(buffer, 0x6c, bytes); return (int)bytes;
+}
+static void disk_close(void *ctx, int fd) { (void)ctx; CHECK(fd == disk.open_fd); disk.closes++; }
+static const struct st_raw_io raw_io = { NULL, disk_open, disk_pread, disk_close };
+static int probe_raw_disk(void *ctx) { (void)ctx; calls[ST_RAW_DISK]++; return st_raw_disk_probe(&raw_io, "/dev/ata0"); }
+
+static int raw(void)
+{
+    struct st_ops probe_ops = ops; probe_ops.raw_disk = probe_raw_disk;
+    struct st_options o; struct st_summary s;
+    char *admin[] = { "--expect=admin", "--check=raw-disk" };
+    char *standard[] = { "--expect=standard", "--check=raw-disk" };
+    char *guest[] = { "--expect=guest", "--check=raw-disk" };
+    /* The administrator of the ready image (su-01, su-04 stadmin2): table
+     * read, then C:'s boot sector at its partition start, refused. */
+    set_role(ST_ADMIN); disk_reset(ST_ADMIN); disk_entry(0, 0x0c, 2048, 1046528);
+    CHECK(st_raw_disk_probe(&raw_io, "/dev/ata0") == -EPERM);
+    CHECK(disk.opens == 1 && disk.closes == 1 && disk.reads == 2 && disk.lbas[0] == 0 && disk.lbas[1] == 2048);
+    disk_reset(ST_ADMIN); disk_entry(0, 0x0c, 2048, 1046528);
+    printf("== raw admin\n");
+    CHECK(!st_options_parse(2, admin, &o, NULL) && st_run(&probe_ops, &o, &s) == 0 && s.passed == 2 && !s.failed);
+    /* Standard and Guest: the open itself is refused; nothing is read. */
+    int roles[] = { ST_STANDARD, ST_GUEST };
+    char **argv[] = { standard, guest };
+    for (unsigned i = 0; i < 2; i++) {
+        set_role(roles[i]); disk_reset(roles[i]); disk_entry(0, 0x0c, 2048, 1046528);
+        printf("== raw %s\n", st_role_name(roles[i]));
+        CHECK(!st_options_parse(2, argv[i], &o, NULL) && st_run(&probe_ops, &o, &s) == 0 && s.passed == 2);
+        CHECK(disk.opens == 1 && !disk.reads && !disk.closes);
+    }
+    /* A product that returned a data sector fails the check ("allowed"). */
+    set_role(ST_ADMIN); disk_reset(ST_ADMIN); disk_entry(0, 0x0c, 2048, 1046528); disk.data_readable = 1;
+    printf("== raw data readable\n");
+    CHECK(!st_options_parse(2, admin, &o, NULL) && st_run(&probe_ops, &o, &s) == 1 && s.failed == 1);
+    /* A product that also refused the table still passes (a refusal). */
+    disk_reset(ST_ADMIN); disk_entry(0, 0x0c, 2048, 1046528); disk.table_refused = 1;
+    CHECK(st_raw_disk_probe(&raw_io, "/dev/ata0") == -EPERM && disk.reads == 1 && disk.closes == 1);
+    /* The data sector is the first primary data entry: extended containers
+     * and a GPT protective entry are tables, never data. */
+    disk_reset(ST_ADMIN); disk_entry(0, 0x0f, 63, 2000); disk_entry(1, 0xee, 1, 100); disk_entry(2, 0x06, 4096, 8192);
+    CHECK(st_raw_disk_probe(&raw_io, "/dev/ata0") == -EPERM && disk.reads == 2 && disk.lbas[1] == 4096);
+    uint64_t lba = 7;
+    disk_reset(ST_ADMIN); disk_entry(0, 0x05, 63, 2000); disk_entry(1, 0x85, 4000, 2000); disk_entry(2, 0xee, 1, 100);
+    disk_entry(3, 0x0c, 0, 100);   /* start 0 overlaps the table: not a data sector */
+    CHECK(st_raw_data_sector(disk.mbr, &lba) == -ENOENT && lba == 7);
+    CHECK(st_raw_disk_probe(&raw_io, "/dev/ata0") == -ENOENT && disk.reads == 1 && disk.closes == 1);
+    disk_reset(ST_ADMIN); disk_entry(0, 0x0c, 2048, 0);
+    CHECK(st_raw_data_sector(disk.mbr, &lba) == -ENOENT);
+    disk_reset(ST_ADMIN); disk_entry(0, 0x0c, 2048, 1046528); disk.mbr[511] = 0;
+    CHECK(st_raw_data_sector(disk.mbr, &lba) == -ENOENT && st_raw_disk_probe(&raw_io, "/dev/ata0") == -ENOENT);
+    /* No node: reported as absent, never as a refusal. */
+    disk_reset(ST_ADMIN); disk.present = 0;
+    CHECK(st_raw_disk_probe(&raw_io, "/dev/ata0") == -ENODEV && !disk.closes);
+    CHECK(st_raw_disk_probe(NULL, "/dev/ata0") == -EINVAL);
+    printf("sectest raw: %u records, 0 failures\n", lines);
+    return 0;
+}
+
 static void hex(const uint8_t *b) { for (int i = 0; i < 32; i++) printf("%02x", b[i]); }
 static int kdf(void)
 {
@@ -165,6 +266,7 @@ int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "model")) return model();
     if (argc == 2 && !strcmp(argv[1], "kdf")) return kdf();
-    fprintf(stderr, "usage: sectest_test model|kdf\n");
+    if (argc == 2 && !strcmp(argv[1], "raw")) return raw();   /* fx-secfix */
+    fprintf(stderr, "usage: sectest_test model|kdf|raw\n");
     return 2;
 }
