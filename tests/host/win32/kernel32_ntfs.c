@@ -167,6 +167,10 @@ int main(int argc, char **argv)
   CHECK(!disk_request("E:\\", &disk_info));
   CHECK(!strcmp(disk_info.filesystem, "NTFS") && disk_info.cluster_bytes == 4096 &&
         (disk_info.free_low || disk_info.free_high) && disk_info.type == 3);
+  /* fx-ntfsbeta: $Volume's label (UTF-8 here) and the volume's FILE_* flags:
+   * case-preserved Unicode names, FILE_FILE_COMPRESSION, not read-only. */
+  CHECK(!strcmp(disk_info.label, "Ciuki Giochi \xc3\xa8") && disk_info.filesystem_flags == 0x16u);
+  puts("PASS fx-ntfsbeta Win32 NTFS volume label and filesystem flags");
   /* Read back through Win32 before unmounting. */
   h = w32_open("E:\\Games\\Half-Life Demo\\config settings.cfg", 0x80000000u, 3, &error); CHECK(!error && h);
   struct ciuki_w32_file_args r = {.action = W32_F_READ, .handle = h, .buffer = BUF, .bytes = 4096, .low = 100000, .flags = 0x10000};

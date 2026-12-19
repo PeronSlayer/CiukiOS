@@ -159,6 +159,27 @@ static void unmount_ntfs(struct fs_ro_volume *v)
  * A read-write mount is attempted first when the device has a qualified
  * flush; a dirty volume then stays read-only (chkdsk pending), as do Setup
  * media and devices without durable writes. */
+/* fx-ntfsbeta: what GetVolumeInformation and the shell show of a mounted
+ * volume. The label is $Volume's $VOLUME_NAME (Windows 2000/XP show it in
+ * Explorer and VOL); a malformed one reads as none, a device error fails the
+ * mount (fs_ro_mount then unmounts). The flags: case-preserved Unicode names, FILE_FILE_COMPRESSION
+ * (0x10: compressed files are read, and written on a writable volume; as
+ * libntfs-3g, only with clusters up to 4 KiB, MAX_COMPRESSION_CLUSTER_SIZE)
+ * and FILE_READ_ONLY_VOLUME (0x80000, Windows XP's flag for a volume mounted
+ * read-only, as iso9660.c reports it). Windows XP also reports ACLs,
+ * quotas, sparse files, reparse points, object ids, encryption and named
+ * streams (0x700FF); CiukiOS keeps those structures as they are but offers
+ * no API for them, so it does not claim them. */
+static int volume_details(struct fs_ro_volume *v, struct ntfs_fs *s)
+{
+    s->io_error = 0;
+    int e = ntfs_ro_label(s->lib, v->volume_label, sizeof(v->volume_label));
+    if (s->io_error) return result(s, e); /* fs_ro_mount unmounts */
+    if (e) v->volume_label[0] = 0;
+    v->filesystem_flags = 2u | 4u | (s->cluster_bytes && s->cluster_bytes <= 4096u ? 0x10u : 0u) |
+                          (v->writable ? 0u : 0x80000u);
+    return 0;
+}
 static int mount_ntfs(struct fs_ro_volume *v)
 {
     v->filesystem_flags = 2u | 4u; /* case-preserved Unicode names */
@@ -199,6 +220,7 @@ static int mount_ntfs(struct fs_ro_volume *v)
             uint8_t boot[512];
             e=cache_read(v->cache,v->dev,v->start,boot); if (e) return e;
             v->volume_identity=fs_rd32(boot+72)|(uint64_t)fs_rd32(boot+76)<<32;
+            if ((e = volume_details(v, s))) return e;
             ntfs_log("[ntfs] mount: read-write core_bytes=%u", (unsigned)total);
             v->diagnostic = "ntfs"; return 0;
         }
@@ -218,6 +240,7 @@ static int mount_ntfs(struct fs_ro_volume *v)
         uint8_t boot[512];
         e=cache_read(v->cache,v->dev,v->start,boot); if (e) return e;
         v->volume_identity=fs_rd32(boot+72)|(uint64_t)fs_rd32(boot+76)<<32;
+        if ((e = volume_details(v, s))) return e;
         if (reason==NTFS_RO_DIRTY) ntfs_log("[ntfs] dirty flag: accepted read-only after clean journal and hibernation checks");
         ntfs_log("[ntfs] mount: read-only reason=%s", v->ro_reason ? v->ro_reason : "unknown");
         v->diagnostic = "ntfs"; return 0;

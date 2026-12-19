@@ -1001,12 +1001,57 @@ static void ntfs_status_tests(void)
         n->present=true; n->disk=1; n->partition=i+1;
         n->error=i ? -FS_EUCLEAN : 0;
         n->ro.diagnostic=i==1 ? "ntfs_recovery_required" : i==2 ? "ntfs_hibernated" : "ntfs";
-        struct ciuki_ntfs_status r={.version=CIUKI_MEDIA_VERSION,.size=sizeof(r),.slot=i}; media_user=&r;
-        OK(media_devctl(&supervisor,fd,MEDIA_GET_NTFS_STATUS,1,sizeof(r)));
+        struct ciuki_ntfs_status r={.version=CIUKI_MEDIA_VERSION,.size=CIUKI_NTFS_STATUS_V1_SIZE,.slot=i}; media_user=&r;
+        OK(media_devctl(&supervisor,fd,MEDIA_GET_NTFS_STATUS,1,CIUKI_NTFS_STATUS_V1_SIZE));
         CHECK(r.disk==1 && r.partition==i+1 && r.error==n->error);
         CHECK(i==0 ? !r.reason[0] : strstr(r.reason,i==1 ? "needs recovery" : "hibernated")!=NULL);
+        CHECK(!r.drive && !r.flags && !r.code[0]); /* size 152: nothing past reason is written */
+        r=(struct ciuki_ntfs_status){.version=CIUKI_MEDIA_VERSION,.size=sizeof(r),.slot=i};
+        OK(media_devctl(&supervisor,fd,MEDIA_GET_NTFS_STATUS,1,sizeof(r)));
+        CHECK(r.error==n->error && r.drive==26 && !(r.flags&CIUKI_NTFS_STATUS_MOUNTED));
+        CHECK(i==0 ? !r.code[0] : !strcmp(r.code,n->ro.diagnostic));
         CHECK(!n->reads && !n->writes && !n->flushes);
         n->present=false;
+    }
+    /* fx-ntfsbeta: mounted read-only volumes say why (size 192 only); a
+     * read-write one, and every volume in Setup, has nothing to report. */
+    {
+        struct storage_ntfs *n=&s->ntfs[3];
+        static const char *codes[]={"ntfs_dirty","ntfs_unsupported_for_write","ntfs_device_flush_unqualified",
+                                    "ntfs_device_read_only","ntfs_rw_refused"};
+        static const char *words[]={"disk check","cannot write","cannot confirm","write-protected","could not be opened for writing"};
+        n->present=true; n->disk=2; n->partition=1; n->error=0; n->drive=5; n->writable_allowed=true;
+        n->ro.mounted=true; n->ro.diagnostic="ntfs";
+        for (unsigned k=0;k<5;k++) {
+            n->ro.writable=false; n->ro.ro_reason=codes[k];
+            struct ciuki_ntfs_status r={.version=CIUKI_MEDIA_VERSION,.size=CIUKI_NTFS_STATUS_V1_SIZE,.slot=3}; media_user=&r;
+            OK(media_devctl(&supervisor,fd,MEDIA_GET_NTFS_STATUS,1,CIUKI_NTFS_STATUS_V1_SIZE));
+            CHECK(!r.error && !r.reason[0]);              /* size 152 answers as before */
+            r=(struct ciuki_ntfs_status){.version=CIUKI_MEDIA_VERSION,.size=sizeof(r),.slot=3};
+            OK(media_devctl(&supervisor,fd,MEDIA_GET_NTFS_STATUS,1,sizeof(r)));
+            CHECK(!r.error && r.drive==5 && r.flags==CIUKI_NTFS_STATUS_MOUNTED && !strcmp(r.code,codes[k]));
+            CHECK(strstr(r.reason,words[k]) && strstr(r.reason,"read-only"));
+        }
+        n->ro.writable=true; n->ro.ro_reason=0;
+        struct ciuki_ntfs_status r={.version=CIUKI_MEDIA_VERSION,.size=sizeof(r),.slot=3}; media_user=&r;
+        OK(media_devctl(&supervisor,fd,MEDIA_GET_NTFS_STATUS,1,sizeof(r)));
+        CHECK(r.flags==(CIUKI_NTFS_STATUS_MOUNTED|CIUKI_NTFS_STATUS_WRITABLE) && !r.code[0] && !r.reason[0]);
+        n->ro.writable=false; n->ro.ro_reason="ntfs_device_read_only"; n->writable_allowed=false; /* Setup */
+        r=(struct ciuki_ntfs_status){.version=CIUKI_MEDIA_VERSION,.size=sizeof(r),.slot=3};
+        OK(media_devctl(&supervisor,fd,MEDIA_GET_NTFS_STATUS,1,sizeof(r)));
+        CHECK(r.flags==CIUKI_NTFS_STATUS_MOUNTED && !r.code[0] && !r.reason[0]);
+        static const struct fs_ro_ops other_ops={.name="exfat"}; /* another filesystem in the slot (an exFAT stick) */
+        n->writable_allowed=true; n->removable=true; n->ops=&other_ops; n->disk=UINT32_MAX;
+        r=(struct ciuki_ntfs_status){.version=CIUKI_MEDIA_VERSION,.size=sizeof(r),.slot=3};
+        OK(media_devctl(&supervisor,fd,MEDIA_GET_NTFS_STATUS,1,sizeof(r)));
+        CHECK(r.flags==(CIUKI_NTFS_STATUS_MOUNTED|CIUKI_NTFS_STATUS_REMOVABLE|CIUKI_NTFS_STATUS_NOT_NTFS) && !r.code[0]);
+        r=(struct ciuki_ntfs_status){.version=CIUKI_MEDIA_VERSION,.size=sizeof(r),.slot=3,.flags=1};
+        CHECK(media_devctl(&supervisor,fd,MEDIA_GET_NTFS_STATUS,1,sizeof(r))==-EINVAL);  /* outputs must be zero */
+        r=(struct ciuki_ntfs_status){.version=CIUKI_MEDIA_VERSION,.size=sizeof(r),.slot=3}; r.code[31]=1;
+        CHECK(media_devctl(&supervisor,fd,MEDIA_GET_NTFS_STATUS,1,sizeof(r))==-EINVAL);
+        r=(struct ciuki_ntfs_status){.version=CIUKI_MEDIA_VERSION,.size=CIUKI_NTFS_STATUS_V1_SIZE,.slot=3};
+        CHECK(media_devctl(&supervisor,fd,MEDIA_GET_NTFS_STATUS,1,sizeof(r))==-EINVAL); /* size must equal bytes */
+        *n=(struct storage_ntfs){0};
     }
     struct ciuki_ntfs_status r={.version=CIUKI_MEDIA_VERSION,.size=sizeof(r)}; media_user=&r;
     CHECK(media_devctl(&supervisor,fd,MEDIA_GET_NTFS_STATUS,1,sizeof(r))==-ENOENT);
@@ -1016,6 +1061,7 @@ static void ntfs_status_tests(void)
     CHECK(media_devctl(&supervisor,fd,MEDIA_GET_NTFS_STATUS,1,sizeof(r)-1)==-EINVAL);
     OK(file_close(&supervisor,fd)); namespace_stop(s,true);
     puts("PASS Round 2 NTFS status: mounted/replay/hibernation reasons, no disk I/O, absent slot and input bounds");
+    puts("PASS fx-ntfsbeta NTFS status v2: read-only mount reasons by code, size 152 unchanged, Setup and exFAT silent");
 }
 int main(int argc, char **argv)
 {

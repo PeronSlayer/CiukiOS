@@ -2835,8 +2835,24 @@ struct ciuki_pager_status {
     uint32_t max_kib;
     int32_t error;
 };
+/* NTFS mount status per slot (see the read-only mount diagnostics note
+ * above). error is the mount's: 0 mounted, negative refused; reason is
+ * English text for a refusal. fx-ntfsbeta: the record is 192 bytes; size
+ * 152 (CIUKI_NTFS_STATUS_V1_SIZE, the record up to reason) is still
+ * accepted and answered as before, devctl bytes equal to size. With size
+ * 192 the answer adds drive (0..25 while mounted, 26 otherwise), flags
+ * (CIUKI_NTFS_STATUS_*) and code, the stable reason identifier
+ * ("ntfs_dirty", "ntfs_hibernated", ...) of a refusal or of a volume
+ * mounted read-only, with reason then also set for a read-only mount
+ * (empty for a read-write one, and in Setup, where every volume is
+ * read-only by design). A removable volume has disk 0xffffffff. */
 #define MEDIA_GET_NTFS_STATUS 0x4d22u
 #define CIUKI_MEDIA_NTFS_SLOTS 8u
+#define CIUKI_NTFS_STATUS_V1_SIZE 152u
+#define CIUKI_NTFS_STATUS_MOUNTED 1u
+#define CIUKI_NTFS_STATUS_WRITABLE 2u
+#define CIUKI_NTFS_STATUS_REMOVABLE 4u
+#define CIUKI_NTFS_STATUS_NOT_NTFS 8u /* the slot holds another filesystem (exFAT) */
 struct ciuki_ntfs_status {
     uint32_t version;
     uint32_t size;
@@ -2845,8 +2861,12 @@ struct ciuki_ntfs_status {
     uint32_t partition;
     int32_t error;
     char reason[128];
+    uint32_t drive;             /* fx-ntfsbeta (size 192) */
+    uint32_t flags;             /* fx-ntfsbeta (size 192) */
+    char code[32];              /* fx-ntfsbeta (size 192): reason identifier with NUL */
 };
-_Static_assert(sizeof(struct ciuki_ntfs_status)==152, "NTFS status ABI");
+_Static_assert(sizeof(struct ciuki_ntfs_status)==192, "NTFS status ABI");
+_Static_assert(__builtin_offsetof(struct ciuki_ntfs_status, drive) == CIUKI_NTFS_STATUS_V1_SIZE, "NTFS status v1 prefix");
 #define CIUKI_MEDIA_SPACE_COUNTING 1u
 struct ciuki_media_space {
     uint32_t version;

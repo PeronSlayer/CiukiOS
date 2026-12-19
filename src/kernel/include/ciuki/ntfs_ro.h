@@ -72,6 +72,9 @@ void ntfs_ro_unmount(struct ntfs_ro *);
  * Serialized like other parser calls; outputs change only on success. */
 int ntfs_ro_space(struct ntfs_ro *, uint32_t *cluster_bytes,
                   uint64_t *total_clusters, uint64_t *free_clusters);
+/* fx-ntfsbeta: the volume label ($Volume's $VOLUME_NAME) in UTF-8, cut at a
+ * whole character to fit cap bytes with its NUL; "" when there is none. */
+int ntfs_ro_label(struct ntfs_ro *, char *out, size_t cap);
 int ntfs_ro_root(struct ntfs_ro *, struct ntfs_ro_node *);
 int ntfs_ro_open(struct ntfs_ro *, uint64_t reference, struct ntfs_ro_node *);
 /* Lookup accepts one UTF-8 component (up to 255 UTF-16 units). No ADS or

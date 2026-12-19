@@ -27,6 +27,14 @@ ntfs-3g tools (ntfsfix -n, ntfsresize --check) do not:
    256 KiB further, both copies inside $SDS's size; every $SII id in $SDH
    and the reverse (an $SII entry without its $SDH entry is an unused
    descriptor a cut leaves, reported as a leak);
+4. (fx-ntfsbeta) $Extend/$ObjId:$O and $Extend/$Reparse:$R, the view
+   indexes Windows 2000/XP keep of object ids and reparse points (B-tree
+   checks as for $Secure, COLLATION_NTOFS_ULONGS): every file holding an
+   $OBJECT_ID (key: its GUID, data: the file reference) or a
+   $REPARSE_POINT (key: the tag and the file reference) indexed once with
+   its reference, every entry naming an in-use record of that sequence
+   holding that key (an entry naming a record no longer in use, a delete
+   cut after its commit point, is reported as a leak: chkdsk deletes it);
 plus the volume dirty flag. check() returns (problems, minor): minor lists
 duplicated-information differences between an index entry and its record
 (Windows chkdsk corrects those as "minor file name errors"), the root's
@@ -409,6 +417,10 @@ def _check(v, problems, minor):
             ids = _check_secure(v, files.get(9, []), problems)
         except (Broken, struct.error, IndexError) as e:
             problems.append("$Secure: %s" % e)
+    try:
+        _check_extend(v, recs, files, problems)
+    except (Broken, struct.error, IndexError) as e:
+        problems.append("$Extend: %s" % e)
     for n, found in files.items():
         si = [q[b:b + u32(q, b + 4)] for m, q, b in found if u32(q, b) == 0x10]
         if not si: problems.append("record %d: no $STANDARD_INFORMATION" % n); continue
@@ -431,9 +443,10 @@ def sd_hash(d):
     return h
 
 
-def _view_index(v, found, name, keylen, rule, problems):
-    """[(key, data)] of view index `name` of $Secure in key order, with the
-    B-tree checks of the $I30 walk."""
+def _view_index(v, found, name, keylen, rule, problems, owner="$Secure", take=20):
+    """[(key, data)] of view index `name` of `owner` ($Secure, or
+    fx-ntfsbeta $ObjId and $Reparse) in key order, with the B-tree checks of
+    the $I30 walk; data is the first `take` bytes of each entry's data."""
     parts = [(q, b) for m, q, b in found if v.name(q, b) == name]
     roots = [q[b:b + u32(q, b + 4)] for q, b in parts if u32(q, b) == 0x90]
     if len(roots) != 1: raise Broken("%s: %d roots" % (name, len(roots)))
@@ -469,32 +482,76 @@ def _view_index(v, found, name, keylen, rule, problems):
                 if k in reach: raise Broken("%s: block %d reached twice" % (name, k))
                 reach.add(k)
                 b = unfix(alloc[c * unit:c * unit + block], b"INDX")
-                if u64(b, 16) != c: problems.append("$Secure %s: block %d VCN field %d" % (name, c, u64(b, 16)))
+                if u64(b, 16) != c: problems.append("%s %s: block %d VCN field %d" % (owner, name, c, u64(b, 16)))
                 node(b[24:], block - 24, depth + 1, "block %d" % c)
             if fl & 2:
-                if pos + ln != end: problems.append("$Secure %s %s: END not last" % (name, where))
+                if pos + ln != end: problems.append("%s %s %s: END not last" % (owner, name, where))
                 if not fl & 1: depths.add(depth)
                 return
-            if (u32(h, 12) & 1) != (fl & 1): problems.append("$Secure %s %s: node flag" % (name, where))
+            if (u32(h, 12) & 1) != (fl & 1): problems.append("%s %s %s: node flag" % (owner, name, where))
             doff, dlen = u16(e, 0), u16(e, 2)
-            if kl != keylen or doff < 16 + kl or dlen < 20 or doff + dlen > ln - (8 if fl & 1 else 0):
+            if kl != keylen or doff < 16 + kl or dlen < take or doff + dlen > ln - (8 if fl & 1 else 0):
                 raise Broken("%s %s: entry layout" % (name, where))
-            out.append((bytes(e[16:16 + kl]), bytes(e[doff:doff + 20])))
+            out.append((bytes(e[16:16 + kl]), bytes(e[doff:doff + take])))
             if not fl & 1: depths.add(depth)
             pos += ln
 
     node(rv[16:], len(rv) - 16, 0, "root")
-    if len(depths) > 1: problems.append("$Secure %s: leaves at depths %s" % (name, sorted(depths)))
+    if len(depths) > 1: problems.append("%s %s: leaves at depths %s" % (owner, name, sorted(depths)))
     if bits is not None:
         blocks = len(alloc) // block
         for k in range(len(bits) * 8):
             bit = bits[k >> 3] >> (k & 7) & 1
             if k >= blocks:
-                if bit: problems.append("$Secure %s: bitmap bit %d past the allocation" % (name, k))
-            elif bool(bit) != (k in reach): problems.append("$Secure %s: block %d bit %d reached %d" % (name, k, bit, k in reach))
+                if bit: problems.append("%s %s: bitmap bit %d past the allocation" % (owner, name, k))
+            elif bool(bit) != (k in reach): problems.append("%s %s: block %d bit %d reached %d" % (owner, name, k, bit, k in reach))
     keys = [struct.unpack("<%dI" % (keylen // 4), k) for k, d in out]
-    if any(keys[i - 1] >= keys[i] for i in range(1, len(keys))): problems.append("$Secure %s: keys out of order" % name)
+    if any(keys[i - 1] >= keys[i] for i in range(1, len(keys))): problems.append("%s %s: keys out of order" % (owner, name))
     return out
+
+
+def _extend_child(files, name):
+    """The record number of $Extend\\name (record 11's child), None if absent."""
+    for n, found in files.items():
+        for m, q, b in found:
+            if u32(q, b) != 0x30: continue
+            fn = q[b + u16(q, b + 20):b + u16(q, b + 20) + u32(q, b + 16)]
+            if u64(fn, 0) & MASK == 11 and bytes(fn[66:66 + fn[64] * 2]).decode("utf-16le", "replace") == name:
+                return n
+    return None
+
+
+def _check_extend(v, recs, files, problems):
+    """$Extend\\$ObjId:$O and $Extend\\$Reparse:$R against the files (module
+    docstring, 4). Keys: ntfs-3g layout.h OBJECT_ID_INDEX_KEY (the GUID, data
+    OBJECT_ID_INDEX_DATA: the file reference first) and REPARSE_INDEX_KEY
+    (le32 tag, then the file reference with its sequence number)."""
+    for fname, iname, keylen, take, kind in (("$ObjId", "$O", 16, 8, 0x40), ("$Reparse", "$R", 12, 0, 0xc0)):
+        want = {}
+        for m, found in files.items():
+            for q, b in [(q, b) for x, q, b in found if u32(q, b) == kind]:
+                val = v.value(q[b:b + u32(q, b + 4)]); ref = m | u16(recs[m], 16) << 48
+                if len(val) < (16 if kind == 0x40 else 8):
+                    problems.append("record %d: %#x value of %d bytes" % (m, kind, len(val))); continue
+                key = bytes(val[:16]) if kind == 0x40 else struct.pack("<IQ", u32(val, 0), ref)
+                if key in want: problems.append("%s: record %d repeats the key of record %d" % (fname, m, want[key] & MASK))
+                want[key] = ref
+        n = _extend_child(files, fname)
+        if n is None:
+            if want: problems.append("$Extend: no %s for %d files" % (fname, len(want)))
+            continue
+        got = {}
+        for key, data in _view_index(v, files[n], iname, keylen, 0x13, problems, owner=fname, take=take):
+            ref = u64(data, 0) if kind == 0x40 else u64(key, 4)
+            target = recs.get(ref & MASK)
+            if target is None or u16(target, 16) != ref >> 48 or u64(target, 32):
+                problems.append("%s %s: entry names record %d not in use (seq %d) (leak)" % (fname, iname, ref & MASK, ref >> 48))
+                continue
+            if want.get(key) != ref:
+                problems.append("%s %s: entry for record %d without that key" % (fname, iname, ref & MASK)); continue
+            got[key] = ref
+        for key, ref in want.items():
+            if key not in got: problems.append("%s %s: record %d not indexed" % (fname, iname, ref & MASK))
 
 
 def _check_secure(v, found, problems):

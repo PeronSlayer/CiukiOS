@@ -319,6 +319,26 @@ static const struct du_menu_item help_template[] = {
     {NC_("menu:files-help", "&Help Topics"), C_HELP, DU_KEY_F1, 0, 0}, {NULL, 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:files-help", "&About Files"), C_ABOUT, 0, 0, 0}};
 
 static const char *yes_no[] = {N_("&Yes"), N_("&No")};   /* translated once in files_setup */
+/* fx-ntfsbeta: why an NTFS volume was refused or mounted read-only, by the
+ * kernel's reason code (media_dev.c MEDIA_GET_NTFS_STATUS, the same English
+ * texts), in the user's language; an unknown code keeps the kernel's text. */
+static const struct { const char *code, *text; } ntfs_reasons[] = {
+    {"ntfs_recovery_required", N_("NTFS needs recovery. Start Windows and check this disk.")},
+    {"ntfs_hibernated", N_("Windows is hibernated. Resume Windows and shut it down fully.")},
+    {"ntfs_dirty", N_("Windows marked this NTFS volume for a disk check, so it is read-only. Check it in Windows, then shut Windows down.")},
+    {"ntfs_unsupported_for_write", N_("This NTFS volume uses features CiukiOS cannot write, so it is read-only.")},
+    {"ntfs_device_flush_unqualified", N_("This disk cannot confirm that data reached it, so its NTFS volume is read-only.")},
+    {"ntfs_device_read_only", N_("This disk is write-protected, so its NTFS volume is read-only.")},
+    {"ntfs_rw_refused", N_("This NTFS volume could not be opened for writing, so it is read-only.")},
+    {"", N_("NTFS could not be opened safely. Check this disk in Windows.")},
+};
+static const char *ntfs_reason_text(const struct ciuki_ntfs_status *st)
+{
+    for (size_t i=0;i<sizeof(ntfs_reasons)/sizeof(*ntfs_reasons);i++)
+        if (ntfs_reasons[i].code[0] ? !strcmp(st->code,ntfs_reasons[i].code) : !strcmp(st->reason,ntfs_reasons[i].text))
+            return _(ntfs_reasons[i].text);
+    return st->reason;
+}
 
 /* ---- formatting ---- */
 static void group(char *out, size_t n, uint64_t v)
@@ -3974,15 +3994,24 @@ static void *scan_run(void *arg)
                 (s->kind == SCAN_NAVIGATE && !a->model.history_count)) {
                 struct ciuki_media_state state = a->media;
                 if (a->ntfs_status && !a->ntfs_notified && !scan_cancelled(s)) {
-                    size_t used=0; a->ntfs_notice[0]=0;
+                    size_t used=0; a->ntfs_notice[0]=0; a->ntfs_refused=0;
                     for (unsigned slot=0;slot<CIUKI_MEDIA_NTFS_SLOTS;slot++) {
                         struct ciuki_ntfs_status status;
-                        if (a->ntfs_status(slot,&status) || !status.error) continue;
-                        status.reason[sizeof(status.reason)-1]=0;
-                        int n=snprintf(a->ntfs_notice+used,sizeof(a->ntfs_notice)-used,
-                            _("Disk %u, partition %u: %s\n"),status.disk,status.partition,status.reason);
+                        if (a->ntfs_status(slot,&status)) continue;
+                        status.reason[sizeof(status.reason)-1]=0; status.code[sizeof(status.code)-1]=0;
+                        /* fx-ntfsbeta: a volume mounted read-only says why too. */
+                        int readonly=!status.error && status.code[0] && (status.flags&CIUKI_NTFS_STATUS_MOUNTED) &&
+                                     !(status.flags&CIUKI_NTFS_STATUS_WRITABLE) && status.drive<26;
+                        if (!status.error && !readonly) continue;
+                        const char *why=ntfs_reason_text(&status);
+                        int n=readonly ? snprintf(a->ntfs_notice+used,sizeof(a->ntfs_notice)-used,
+                                                  _("Drive %c: %s\n"),'A'+(int)status.drive,why) :
+                              status.flags&CIUKI_NTFS_STATUS_REMOVABLE ? snprintf(a->ntfs_notice+used,sizeof(a->ntfs_notice)-used,
+                                                  _("Removable disk, partition %u: %s\n"),status.partition,why) :
+                              snprintf(a->ntfs_notice+used,sizeof(a->ntfs_notice)-used,
+                                       _("Disk %u, partition %u: %s\n"),status.disk,status.partition,why);
                         if (n<0 || (size_t)n>=sizeof(a->ntfs_notice)-used) break;
-                        used+=(size_t)n;
+                        used+=(size_t)n; if (!readonly) a->ntfs_refused=1;
                     }
                 }
                 if (a->media_read && !scan_cancelled(s) && !a->media_read(&state)) {
@@ -4577,7 +4606,7 @@ static int scan_submit(struct files_app *a, enum scan_kind kind, const char *pat
     b->media_read = a->media_read; b->media_label_key = a->media_label_key; b->media_label = a->media_label;
     b->media_mount = a->media_mount;
     b->media_autoplay = a->media_autoplay; b->volume_label = a->volume_label;
-    b->ntfs_status=a->ntfs_status; b->ntfs_notified=a->ntfs_notified;
+    b->ntfs_status=a->ntfs_status; b->ntfs_notified=a->ntfs_notified; b->ntfs_refused=a->ntfs_refused;
     memcpy(b->ntfs_notice,a->ntfs_notice,sizeof(b->ntfs_notice));
     b->media_load = a->media_load; b->model.drive_slots = a->model.drive_slots;
     b->view_loaded=a->view_loaded; b->attribute_column=a->attribute_column; b->view_generation=a->view_generation;
@@ -5381,7 +5410,7 @@ merged:         /* fx-bigfolders round 3: resumed with the merge complete (a->me
     char pending_favorite[FM_PATH]; strcpy(pending_favorite,a->pending_favorite);
     a->pending_command = 0;
     a->pending_favorite[0] = 0;
-    memcpy(a->ntfs_notice,b->ntfs_notice,sizeof(a->ntfs_notice));
+    memcpy(a->ntfs_notice,b->ntfs_notice,sizeof(a->ntfs_notice)); a->ntfs_refused=b->ntfs_refused;
     int select_ready=!s->error && s->revision==a->select_revision;
     int tree_action=a->tree_pending; a->tree_pending=0;
     int volumes_handoff=rest_deferred && b->volumes_valid;
@@ -5428,7 +5457,8 @@ merged:         /* fx-bigfolders round 3: resumed with the merge complete (a->me
     if (a->find_initial) { a->find_initial = 0; files_find(a); }
     if (!a->ntfs_notified && !a->model.path[0] && a->ntfs_notice[0] && !du_dialog_id(a->ui)) {
         a->ntfs_notified=1;
-        du_message(a->ui,D_INFO,_("Some NTFS volumes could not be opened"),a->ntfs_notice,DU_DLG_ICON_WARNING,NULL,0,0,0);
+        du_message(a->ui,D_INFO,a->ntfs_refused ? _("Some NTFS volumes could not be opened") : _("Some NTFS volumes are read-only"),
+                   a->ntfs_notice,DU_DLG_ICON_WARNING,NULL,0,0,0);
     }
     /* fx-explorerperf: the drive details the first rows went without (free space) are read now, in the background */
     /* fx-uiperf: the first rows are on the screen: the tree, Favorites and

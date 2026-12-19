@@ -608,6 +608,8 @@ static int mode_media(void)
 {
     rw_start(); struct storage_ntfs *n=volume();
     printf("M\t%d\t%u\t%s\n",n->error,n->ro.writable,n->ro.ro_reason ? n->ro.ro_reason : "none");
+    /* fx-ntfsbeta: GetVolumeInformation's flags and label of the mount. */
+    if (!n->error) printf("V\t%x\t%s\n",(unsigned)n->ro.filesystem_flags,n->ro.volume_label);
     zero_writes();
     if (!n->error) {
         tables();

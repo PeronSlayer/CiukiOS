@@ -1189,24 +1189,42 @@ static void file_drag_tests(void)
     files_destroy(&app); fake_assert_clean();
 }
 
+static int ntfs_readonly_only;
+/* The kernel's answers (media_dev.c, size 192): slot 0 read-write, 1 and 2
+ * refused, 3 mounted read-only on E: (dirty), 4 a refused removable disk. */
 static int ntfs_status(unsigned slot,struct ciuki_ntfs_status *r)
 {
-    if (slot>2) return -ENOENT;
-    *r=(struct ciuki_ntfs_status){.disk=1,.partition=slot+1,.error=slot ? -EUCLEAN : 0};
+    if (slot>4 || (ntfs_readonly_only && slot!=3)) return -ENOENT;
+    *r=(struct ciuki_ntfs_status){.disk=1,.partition=slot+1,.error=slot==1 || slot==2 || slot==4 ? -EUCLEAN : 0,.drive=26};
     snprintf(r->reason,sizeof(r->reason),"%s",slot==1 ? "NTFS needs recovery. Start Windows and check this disk." :
-             slot==2 ? "Windows is hibernated. Resume Windows and shut it down fully." : "");
+             slot==2 || slot==4 ? "Windows is hibernated. Resume Windows and shut it down fully." :
+             slot==3 ? "Windows marked this NTFS volume for a disk check, so it is read-only. Check it in Windows, then shut Windows down." : "");
+    snprintf(r->code,sizeof(r->code),"%s",slot==1 ? "ntfs_recovery_required" : slot==2 || slot==4 ? "ntfs_hibernated" : slot==3 ? "ntfs_dirty" : "");
+    if (!slot) { r->flags=CIUKI_NTFS_STATUS_MOUNTED|CIUKI_NTFS_STATUS_WRITABLE; r->drive=3; }
+    if (slot==3) { r->flags=CIUKI_NTFS_STATUS_MOUNTED; r->drive=4; }
+    if (slot==4) { r->flags=CIUKI_NTFS_STATUS_REMOVABLE; r->disk=UINT32_MAX; r->partition=1; }
     return 0;
 }
 static void ntfs_warning_tests(void)
 {
     fake_image_tree(); memset(&app,0,sizeof(app)); du_init(&ui,pixels,WIDTH,HEIGHT);
-    app.ntfs_status=ntfs_status;
+    app.ntfs_status=ntfs_status; ntfs_readonly_only=0;
     assert(!files_setup(&app,&ui,&fake_vfs,FM_COMPUTER));
     assert(app.ntfs_notified && strstr(ui.dialog.text,"Disk 1, partition 2") && strstr(ui.dialog.text,"needs recovery"));
-    assert(strstr(ui.dialog.text,"partition 3") && strstr(ui.dialog.text,"hibernated") && !strstr(ui.dialog.text,"partition 1"));
+    assert(strstr(ui.dialog.text,"partition 3") && strstr(ui.dialog.text,"hibernated") && !strstr(ui.dialog.text,"Disk 1, partition 1:"));
+    /* fx-ntfsbeta: the read-only volume and the removable disk, by drive and kind. */
+    assert(strstr(ui.dialog.text,"Drive E: Windows marked this NTFS volume for a disk check") && !strstr(ui.dialog.text,"Drive D:"));
+    assert(strstr(ui.dialog.text,"Removable disk, partition 1: Windows is hibernated") && !strstr(ui.dialog.text,"4294967295"));
+    assert(strstr(ui.dialog.title,"could not be opened"));
     du_dialog_close(&ui); key(DU_KEY_F5); assert(!du_dialog_id(&ui));
     files_destroy(&app); fake_assert_clean();
+    fake_image_tree(); memset(&app,0,sizeof(app)); du_init(&ui,pixels,WIDTH,HEIGHT);
+    app.ntfs_status=ntfs_status; ntfs_readonly_only=1;
+    assert(!files_setup(&app,&ui,&fake_vfs,FM_COMPUTER));
+    assert(app.ntfs_notified && strstr(ui.dialog.title,"Some NTFS volumes are read-only") && strstr(ui.dialog.text,"Drive E:"));
+    du_dialog_close(&ui); files_destroy(&app); fake_assert_clean(); ntfs_readonly_only=0;
     puts("PASS Round 2 Files: refused NTFS volumes carry plain-language recovery/hibernation reasons, shown once in Computer");
+    puts("PASS fx-ntfsbeta Files: read-only NTFS volumes say why, by drive; removable disks named as such");
 }
 static void system_name_tests(void)
 {

@@ -441,6 +441,7 @@ struct files_app {
     int (*ntfs_status)(unsigned slot, struct ciuki_ntfs_status *);
     char ntfs_notice[DU_DIALOG_TEXT];
     int ntfs_notified;
+    int ntfs_refused; /* fx-ntfsbeta: the notice lists a refused volume, not only read-only ones */
     int (*media_remove)(unsigned drive, uint32_t generation);
     int (*media_mount)(const char *path, unsigned *drive);
     int (*media_blockers)(unsigned drive, uint32_t generation, struct ciuki_media_blockers *);

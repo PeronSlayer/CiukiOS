@@ -194,7 +194,11 @@ static int walk_dir(const struct ntfs_ro_node *dir, const char *prefix, unsigned
         const struct ntfs_ro_entry *x=&l.v[i];
         if ((x->reference&0xffffffffffffULL)<24 || x->name_space==2) continue;
         char path[3072]; snprintf(path,sizeof(path),"%s/%s",prefix,x->name);
-        struct ntfs_ro_node n; e=ntfs_ro_open(vol,x->reference,&n); if (e) { printf("BAD %s %d\n",path,e); break; }
+        struct ntfs_ro_node n; e=ntfs_ro_open(vol,x->reference,&n);
+        /* fx-ntfsbeta: a reparse point or an EFS-encrypted file (index flags
+         * 0x400, 0x4000) is listed and never opened, as the kernel lists it. */
+        if (e==-95 && (x->file_attributes&0x4400)) { printf("LINK %s %x\n",path,x->file_attributes); e=0; continue; }
+        if (e) { printf("BAD %s %d\n",path,e); break; }
         if (n.directory) { printf("DIR %s %x\n",path,x->file_attributes); e=walk_dir(&n,path,depth+1); }
         else { char hex[65]; uint64_t size; e=hash_node(&n,hex,&size); if (e) { printf("BAD %s %d\n",path,e); break; }
                printf("FILE %s %llu %s %x %llx %llx %llx\n",path,(unsigned long long)size,hex,n.attributes,

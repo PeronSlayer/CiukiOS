@@ -387,12 +387,13 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
     }
     if (op==MEDIA_GET_NTFS_STATUS) {
         _Static_assert(STORAGE_NTFS==CIUKI_MEDIA_NTFS_SLOTS,"NTFS status slots");
-        struct ciuki_ntfs_status out;
-        if (bytes!=sizeof(out)) return -EINVAL;
+        struct ciuki_ntfs_status out={0};
+        if (bytes!=sizeof(out) && bytes!=CIUKI_NTFS_STATUS_V1_SIZE) return -EINVAL;
         int e=copy_from_user(&out,address,bytes); if (e) return e;
         if (out.version!=CIUKI_MEDIA_VERSION) return -EOPNOTSUPP;
-        if (out.size!=sizeof(out) || out.slot>=STORAGE_NTFS || out.disk || out.partition || out.error) return -EINVAL;
+        if (out.size!=bytes || out.slot>=STORAGE_NTFS || out.disk || out.partition || out.error || out.drive || out.flags) return -EINVAL;
         for (unsigned i=0;i<sizeof(out.reason);i++) if (out.reason[i]) return -EINVAL;
+        for (unsigned i=0;i<sizeof(out.code);i++) if (out.code[i]) return -EINVAL;
         if (!s || !s->ready) return -ENOENT;
         vfs_lock(&s->vfs,0);
         const struct storage_ntfs *n=&s->ntfs[out.slot];
@@ -404,7 +405,30 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
                 why && !strncmp(why,"ntfs_recovery_required",sizeof("ntfs_recovery_required")) ? "NTFS needs recovery. Start Windows and check this disk." :
                 why && !strncmp(why,"ntfs_hibernated",sizeof("ntfs_hibernated")) ? "Windows is hibernated. Resume Windows and shut it down fully." :
                 "NTFS could not be opened safely. Check this disk in Windows.";
+            /* fx-ntfsbeta (size 192): a volume mounted read-only says why,
+             * as Windows XP's chkdsk prompt and libntfs-3g 2026.9.28
+             * (mount.c, utils.c ntfs_mount_error) do; not in Setup, where
+             * every volume is read-only by design. */
+            bool ntfs=!n->ops || n->ops==&ntfs_ops, mounted=n->ro.mounted && !n->error;
+            const char *code=n->error ? why : mounted && ntfs && !n->ro.writable && n->writable_allowed ? n->ro.ro_reason : 0;
+            if (bytes==sizeof(out) && mounted && code) {
+                message=!strncmp(code,"ntfs_dirty",sizeof("ntfs_dirty")) ?
+                    "Windows marked this NTFS volume for a disk check, so it is read-only. Check it in Windows, then shut Windows down." :
+                    !strncmp(code,"ntfs_unsupported_for_write",sizeof("ntfs_unsupported_for_write")) ?
+                    "This NTFS volume uses features CiukiOS cannot write, so it is read-only." :
+                    !strncmp(code,"ntfs_device_flush_unqualified",sizeof("ntfs_device_flush_unqualified")) ?
+                    "This disk cannot confirm that data reached it, so its NTFS volume is read-only." :
+                    !strncmp(code,"ntfs_device_read_only",sizeof("ntfs_device_read_only")) ?
+                    "This disk is write-protected, so its NTFS volume is read-only." :
+                    "This NTFS volume could not be opened for writing, so it is read-only.";
+            }
             ksnprintf(out.reason,sizeof(out.reason),"%s",message);
+            if (bytes==sizeof(out)) {
+                out.drive=mounted && n->drive<26 ? n->drive : 26;
+                out.flags=(mounted ? CIUKI_NTFS_STATUS_MOUNTED : 0) | (mounted && n->ro.writable ? CIUKI_NTFS_STATUS_WRITABLE : 0) |
+                          (n->removable ? CIUKI_NTFS_STATUS_REMOVABLE : 0) | (ntfs ? 0 : CIUKI_NTFS_STATUS_NOT_NTFS);
+                if (code) ksnprintf(out.code,sizeof(out.code),"%s",code);
+            }
         }
         vfs_unlock(&s->vfs);
         return e ? e : copy_to_user(address,&out,bytes);

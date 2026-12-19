@@ -131,6 +131,9 @@ class NtfsWritePaths(unittest.TestCase):
                     writable=FIX.writable_fixture(item)
                     self.assertEqual(actual,[[str(i),str(-17 if i==1 else -13 if i>=11 else 0)] for i in range(13)] if writable else [])
                     self.assertIn(f"M\t{-117 if kind=='hibernated' else 0}\t{int(writable)}\t{'ntfs_dirty' if kind=='dirty' else 'ntfs_hibernated' if kind=='hibernated' else 'none'}",p.stdout)
+                    # fx-ntfsbeta: case-preserved Unicode names, compression
+                    # (4 KiB clusters), FILE_READ_ONLY_VOLUME when read-only.
+                    if kind!="hibernated": self.assertIn(f"V\t{'16' if writable else '80016'}\t\n",p.stdout)
                     initial=dict(wr_operations=0,wr_bytes=0,flush_operations=0)
                     final=dict(wr_operations=10,wr_bytes=5120,flush_operations=4) if writable else initial.copy()
                     FIX.verify_fixture(item,records,initial,final)
@@ -274,8 +277,11 @@ class NtfsWritePaths(unittest.TestCase):
         # fx-ntfswrite round 4: a sparse file of libntfs-3g (two islands of
         # one cluster each in 1 MiB): FILE_ATTRIBUTE_SPARSE_FILE.
         sparse_file(volume, "sparse.bin", ((70000, b"x" * 100), ((1 << 20) - 3, b"end")))
+        # fx-ntfsbeta: the label ntfs-3g's ntfslabel writes ($VOLUME_NAME).
+        subprocess.run(["ntfslabel", "-f", str(volume), "Ciuki Giochi è"], check=True, capture_output=True)
         p = self.run_bin("kernel32_ntfs", system, volume)
         self.assertIn("PASS fx-bc-ntfsw Win32", p.stdout)
+        self.assertIn("PASS fx-ntfsbeta Win32 NTFS volume label and filesystem flags", p.stdout)
         self.assertIn("PASS fx-ntfswrite round 4 Win32 FSCTL_GET/SET_COMPRESSION", p.stdout)
         self.assertIn("PASS fx-gap61 w32r4 NTFS change notification", p.stdout)
         self.ntfs3g_consistent(volume)
