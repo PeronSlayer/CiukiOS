@@ -94,7 +94,45 @@ struct drm_driver {
      * w32_render3d_drain). Under the service reservation and a user
      * reference, like poll. Absent: the family has nothing deferred. */
     int (*drain)(void *);
+    /* fx-drmrender (abi.h CIUKI_DRM_RENDER_TOKEN; Linux v6.1.100 drm_drv.c
+     * DRM_MINOR_RENDER, drm_file.c drm_open_helper), optional: a render
+     * client, the family's file on its render minor (never master, no lease,
+     * no window drawable). info: the family's layout of the request as for
+     * QUERY; the private state the open returns is the client's, and close,
+     * control and control_ref serve it as any client's: the family applies
+     * its upstream render permission (drm_ioctl_permit, DRM_RENDER_ALLOW) and
+     * refuses its private present (EACCES). drm.c sends a render client no
+     * other request and clears info's front, back, color_pitch and flags.
+     * NULL: the family has no render node (DRI1 and module families); the
+     * OPEN answers EOPNOTSUPP. */
+    int (*open_render)(struct render3d_service *,const struct ciuki_w32_render3d_args *,struct ciuki_drm_info *,void **);
 };
+/* fx-drmrender: the client table (render3d_service drm and drm_render).
+ * Linux v6.1.100 keeps one struct drm_file per open of a minor
+ * (drm_file.c drm_open_helper); the primary client keeps the semantics it
+ * had as the only client, and the render clients of abi.h
+ * CIUKI_DRM_RENDER_TOKEN sit beside it:
+ *  - the family's device is reserved at the first open of any client and
+ *    released at the last close (drm_file.c drm_open: dev->open_count,
+ *    drm_release -> drm_lastclose), so the backend's reserve/unreserve run
+ *    once for all of them;
+ *  - a render client is never the lease holder: present, scanout, mode set,
+ *    transfers, buffers, vblank and ages answer EACCES; CONTROL and
+ *    CONTROL_REF go to the family driver, whose upstream permission applies;
+ *  - a render client closes at its CLOSE, when its process is gone
+ *    (drm_reap, the transport's liveness: drm_release of a process's files),
+ *    and at the service's teardown or an owner's stop (drm_close_excluded,
+ *    drm_close_service); the primary's CLOSE, revoke, reap or desktop yield
+ *    never touches it; a generation change keeps it
+ *    only where the backend keeps the device's client state (lease_epoch,
+ *    drm_carry), otherwise the service closes with every client;
+ *  - the lifetime exclusion and user references of the primary cover the
+ *    render clients too (one closer at a time, never beside a user).
+ * drm_clients_open: any client (primary or render) is open; a read without
+ * a reference (the caller holds the service reservation). drm_render_count:
+ * the render clients open, under the same rule. */
+bool drm_clients_open(const struct render3d_service *);
+unsigned drm_render_count(const struct render3d_service *);
 /* fx-q3submit: the open client's drain (above) with the reap's client
  * checks; 0 without a client, without the hook or while a close, an OPEN or
  * a teardown is at work. A fault quarantines the service as a failed poll
@@ -211,6 +249,12 @@ int drm_ages(struct render3d_service *,uint32_t pid,const struct ciuki_w32_rende
 /* fx-q3cpu round 5: the bytes of a CONTROL record (or CONTROL_REF
  * argument) to copy back to the caller after the control (control_out). */
 uint32_t drm_control_out(const struct render3d_service *,uint32_t,const void *,uint32_t);
+/* The display worker's reap: the primary client is polled while its lease
+ * (lease_live(pid, token, generation)) is live and closed once it is not;
+ * fx-drmrender: each render client is closed once lease_live(pid,
+ * CIUKI_DRM_RENDER_TOKEN, generation) is false (its process is gone), and
+ * with no primary client the first render client's driver is polled (the
+ * family's polled progress, as the primary's poll). */
 void drm_reap(struct render3d_service *,bool (*)(uint32_t,uint32_t,uint32_t));
 /* fx-r300 c23 (design 21.37, the lease epoch of the shared 3D lease core).
  * A client opened while the backend answered a nonzero lease_epoch keeps
@@ -238,7 +282,9 @@ bool drm_client_kept(struct render3d_service *);
 /* fx-q3exit: the client's close under the DRM lifetime exclusion
  * (render3d_service drm_exclusive): drm_close_service takes it (-EBUSY when
  * another holder has it); drm_close_excluded is for a holder (render3d_close).
- * -EBUSY while a user still reads the client; a failed driver close keeps it. */
+ * -EBUSY while a user still reads the client; a failed driver close keeps it.
+ * fx-drmrender: both close every client of the device, the render clients
+ * first and the primary last; the first refusal leaves the rest open. */
 int drm_close_service(struct render3d_service *);
 CKM_EXPORT int drm_close_excluded(struct render3d_service *);
 /* fx-revokebusy: the client transactions (OPEN, CLOSE, the reap's close, the

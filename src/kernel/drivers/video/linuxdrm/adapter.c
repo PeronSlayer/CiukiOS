@@ -42,6 +42,10 @@ struct ldrm_client {
      * owner's display server (ld_open's DRI2 path), so it may open the new
      * names a re-queried layout gives (drm_gem_open_ioctl is DRM_AUTH). */
     bool primary;
+    /* fx-drmrender (ld_open_render): a render client's file, opened on the
+     * render minor only; never the lease holder, so nothing it sends
+     * presents (EACCES). */
+    bool render;
 };
 
 /* uapi drm.h (v6.1.100): DRM_IOCTL_GEM_CLOSE = DRM_IOW(0x09, struct
@@ -329,6 +333,7 @@ static int ld_present_window(void *priv, const struct fb_device *fb, uint32_t pl
 {
     struct ldrm_client *c = priv;
     const struct linuxdrm_ciuki_owner *o = c->owner;
+    if (c->render) return -EACCES;   /* fx-drmrender, as ld_present */
     if (!c->window || !o->present_window_bo) return -EOPNOTSUPP;
     if ((plane != CIUKI_DRM_FRONT && plane != CIUKI_DRM_BACK) || !w || !c->frame) return -EINVAL;
     if (!fb || c->front.cpp * 8u != fb->bpp) return -EACCES;
@@ -400,6 +405,10 @@ static int ld_private(struct ldrm_client *c, uint32_t request, void *argument, u
     case CIUKI_DRM_IOCTL_UNMAP:
         return bytes == sizeof(struct ciuki_drm_unmap) ? ld_unmap(c, argument) : -EINVAL;
     case CIUKI_DRM_IOCTL_PRESENT:
+        /* fx-drmrender: the private present is the lease holder's, as a
+         * KMS page flip or DRI2 swap is the master's: a render client gets
+         * drm_ioctl_permit's answer for an ioctl without DRM_RENDER_ALLOW. */
+        if (c->render) return -EACCES;
         return bytes == sizeof(struct ciuki_drm_present) ? ld_present_bo(c, argument) : -EINVAL;
     default:
         return -ENOTTY;
@@ -454,6 +463,43 @@ static int ld_open(struct render3d_service *s, const struct ciuki_w32_render3d_a
     return 0;
 }
 
+/* fx-drmrender (drm.h open_render; abi.h CIUKI_DRM_RENDER_TOKEN): a render
+ * client, the file a Linux process opens on /dev/dri/renderD128 (v6.1.100
+ * drm_drv.c DRM_MINOR_RENDER; drm_file.c drm_open_helper: a render file
+ * never becomes master, so drm_master_open is not called and it needs no
+ * authentication). The owner lays the request out as for QUERY: no back,
+ * front or scanout name is offered or granted (those belong to the lease
+ * holder's OPEN), and drm.c clears them anyway. The file is the render
+ * minor's or nothing (LINUXDRM_OPEN_RENDER_ONLY), so every ioctl reaches
+ * upstream drm_ioctl, whose drm_ioctl_permit admits exactly the
+ * DRM_RENDER_ALLOW entries of the core and family tables. The private
+ * requests keep their meaning: MAP and UNMAP map the client's own objects
+ * (a render node's mmap of a GEM offset), PRESENT is refused (ld_private). */
+static int ld_open_render(struct render3d_service *s, const struct ciuki_w32_render3d_args *a,
+                          struct ciuki_drm_info *info, void **priv)
+{
+    const struct linuxdrm_ciuki_owner *o = registered;
+    *priv = NULL;
+    if (!o || o->service != s) return -ENODEV;
+    struct ciuki_w32_render3d_args q = *a;
+    q.kind = CIUKI_DRM_QUERY;
+    int e = o->layout(o->ctx, s, &q, info);
+    if (e) return e;
+    info->front = info->back = info->color_pitch = info->flags = 0;
+    if (!o->device) return -ENODEV;   /* bound by the owner's reserve (adapter.h) */
+    struct ldrm_client *c = s->host.alloc(s->host.ctx, sizeof(*c));
+    if (!c) return -ENOMEM;
+    memset(c, 0, sizeof(*c));
+    c->owner = o;
+    c->service = s;
+    c->lease = *info;
+    c->render = true;
+    e = linuxdrm_open(o->device, 0, LINUXDRM_OPEN_RENDER_ONLY, &c->file);
+    if (e) { s->host.free(s->host.ctx, c); return e; }
+    *priv = c;
+    return 0;
+}
+
 /* fx-r300 c24 (drm.h buffers; abi.h CIUKI_DRM_BUFFERS; design
  * f7-family-radeon-r300.md 21.42): the owner's layout asked again for the
  * open client, as a DRI2 client's DRI2GetBuffers after the server's
@@ -470,6 +516,7 @@ static int ld_buffers(void *priv, const struct ciuki_w32_render3d_args *a, struc
     struct ldrm_client *c = priv;
     const struct linuxdrm_ciuki_owner *o = c->owner;
     struct render3d_service *s = c->service;
+    if (c->render) return -EACCES;   /* fx-drmrender: drm.c never sends it; no drawable */
     if (registered != o) return -ENODEV;
     bool was = s->window_open;
     s->window_open = c->window;
@@ -573,12 +620,14 @@ static int ld_transfer(void *priv, uint32_t format, uint32_t at, void *data, uin
 static int ld_present(void *priv, const struct fb_device *fb)
 {
     struct ldrm_client *c = priv;
+    if (c->render) return -EACCES;   /* fx-drmrender: the lease holder's (drm.c never sends it) */
     return c->owner->present ? c->owner->present(c->owner->ctx, c->file, fb) : -EOPNOTSUPP;
 }
 
 static int ld_present_plane(void *priv, const struct fb_device *fb, uint32_t plane)
 {
     struct ldrm_client *c = priv;
+    if (c->render) return -EACCES;   /* fx-drmrender, as ld_present */
     return c->owner->present_plane ? c->owner->present_plane(c->owner->ctx, c->file, fb, plane) : -EOPNOTSUPP;
 }
 
@@ -607,4 +656,5 @@ const struct drm_driver linuxdrm_ciuki_driver = {
     .control_ref = ld_control_ref,
     .control_out = ld_control_out,
     .buffers = ld_buffers,   /* fx-r300 c24 */
+    .open_render = ld_open_render,   /* fx-drmrender */
 };

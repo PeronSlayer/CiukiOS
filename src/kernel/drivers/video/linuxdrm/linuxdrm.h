@@ -444,7 +444,15 @@ struct drm_file *linuxdrm_drm_file(const struct linuxdrm_file *);
 /* A client file: the chrdev open of Linux (drm_stub_open: the minor, the
  * driver's file_operations, their open, i.e. drm_open) on the primary
  * minor, or on the render minor when render is nonzero and the driver has
- * DRIVER_RENDER. pid names the client in drm_file.pid. */
+ * DRIVER_RENDER. pid names the client in drm_file.pid.
+ * fx-drmrender: render LINUXDRM_OPEN_RENDER_ONLY opens the render minor or
+ * nothing (-EOPNOTSUPP without DRIVER_RENDER, as a driver without it has no
+ * /dev/dri/renderD node in Linux v6.1.100 drm_drv.c drm_dev_init). Such a
+ * file is a CiukiOS render client (abi.h CIUKI_DRM_RENDER_TOKEN): its
+ * ioctls get upstream drm_ioctl_permit's answer before the CiukiOS GEM name
+ * policy (GEM_FLINK and GEM_OPEN, which are not DRM_RENDER_ALLOW, answer
+ * -EACCES from drm_ioctl as on a Linux render node). */
+#define LINUXDRM_OPEN_RENDER_ONLY 2
 int linuxdrm_open(struct linuxdrm_device *, uint32_t pid, int render, struct linuxdrm_file **);
 /* Kernel DDX only: one primary current master on a KMS PROVIDER device.
  * Its GEM_FLINK names may be imported by authenticated files belonging to

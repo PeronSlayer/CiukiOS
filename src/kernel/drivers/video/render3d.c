@@ -19,6 +19,16 @@ extern int drm_close_excluded(struct render3d_service *) __attribute__((weak));
 /* fx-anim3d (drivers/video/drm/drm.c): the desktop's animation client gives
  * the device to a hardware context (weak for the fixtures without DRM). */
 extern int drm_yield_desktop(struct render3d_service *, const char *) __attribute__((weak));
+/* fx-drmrender (drm.h "client table"): no DRM client, the primary or a
+ * render client, is open. Read under the service reservation or the DRM
+ * lifetime exclusion, as s->drm. */
+static bool drm_none(const struct render3d_service *s)
+{
+    if (__atomic_load_n(&((struct render3d_service *)s)->drm,__ATOMIC_SEQ_CST)) return false;
+    for (unsigned i=0;i<CIUKI_DRM_RENDER_CLIENTS;i++)
+        if (__atomic_load_n(&((struct render3d_service *)s)->drm_render[i],__ATOMIC_SEQ_CST)) return false;
+    return true;
+}
 /* fx-trust-hw: the AUTO refusal records (160827ccf) are the only klog use in
  * this service. A weak reference keeps the family host harnesses, which link
  * render3d.c without a log sink, building; the kernel always defines klog. */
@@ -118,7 +128,7 @@ int render3d_create_context(struct render3d_service *s, uint32_t p, enum render3
      * keeps whatever client there is and this context goes on without it). */
     if (s->drm && policy!=R3D_SOFTWARE && drm_yield_desktop)
         (void)drm_yield_desktop(s,"context");
-    bool hw=!s->drm && policy!=R3D_SOFTWARE && usable(s) && s->heap_end>s->heap_first &&
+    bool hw=drm_none(s) && policy!=R3D_SOFTWARE && usable(s) && s->heap_end>s->heap_first &&
         (s->backend->features&R3D_FEATURES)==R3D_FEATURES;
     if (!hw && policy==R3D_HARDWARE_REQUIRED) return -EOPNOTSUPP;
     struct render3d_context *free=0; unsigned owned=0;
@@ -941,7 +951,7 @@ bool render3d_close_retained(const struct render3d_service *s,int error)
  * render3d_close_requalified. */
 bool render3d_close_refused_only(const struct render3d_service *s,int error)
 {
-    return render3d_close_retained(s,error) && s->close_refused && !s->faulted && !s->drm;
+    return render3d_close_retained(s,error) && s->close_refused && !s->faulted && drm_none(s);
 }
 static int close_excluded(struct render3d_service *);
 /* The quarantine lifted, a normal close: the hardware contexts and
@@ -978,7 +988,7 @@ int render3d_close(struct render3d_service *s)
 }
 static int close_excluded(struct render3d_service *s)
 {
-    if(s->drm && drm_close_excluded) { int e=drm_close_excluded(s); if(e) return e; }
+    if(!drm_none(s) && drm_close_excluded) { int e=drm_close_excluded(s); if(e) return e; }
     s->admission=false; /* synchronous close, no later enqueue */
     if (s->busy) return -EBUSY;
     /* Pending offscreen jobs are cancelled; an executing hook is synchronous

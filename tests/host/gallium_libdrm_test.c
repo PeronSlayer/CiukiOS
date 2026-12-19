@@ -25,6 +25,7 @@
 #include "tests/host/linuxdrm/ciukitest_drm.h"
 #include "tests/host/gallium_libdrm_test.h"
 
+#define CIUKI_TEST_DRM_BACK 3u   /* abi.h CIUKI_DRM_BACK (abi.h shares no unit with <unistd.h>) */
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s (errno %d)\n", __FILE__, __LINE__, #c, errno); exit(1); } } while (0)
 
 static void refusals(void)
@@ -42,20 +43,69 @@ static void refusals(void)
            "software display has no descriptor PASS\n");
 }
 
+/* fx-drmrender: a capability device opens a render client (Linux v6.1.100
+ * render nodes: drm_file.c drm_open_helper on a DRM_MINOR_RENDER minor, a
+ * file that is never master, needs no authentication and holds no lease).
+ * Its descriptor's ioctls reach the module under drm_ioctl_permit's render
+ * rule: DRM_RENDER_ALLOW requests run, the rest is -EACCES; upload, span
+ * and present stay refused before the kernel (sdk/mesa/device.c). */
 static void probe_device(void)
 {
     kernel_layout(CG_FAMILY_SVGA, 0);
     struct cm_device *p = t_device_open(1);
-    CHECK(p && kernel_files_open() == 0);
+    CHECK(p && kernel_files_open() == 1 && !kernel_client_open() && kernel_render_clients() == 1);
     const struct cm_display *d = t_device_context(p, 1, 0, 0);
-    CHECK(d && d->read_only && d->ioctl && !d->framebuffer && !d->aperture && !d->upload && !d->span);
+    CHECK(d && d->read_only && d->render && d->ioctl && !d->framebuffer && !d->aperture && !d->upload && !d->span &&
+          !d->buffers && !d->front && !d->back && !d->color_pitch && d->width == 640 && d->height == 480);
     int fd = cg_drm_open(d);
     CHECK(fd >= 0);
     unsigned before = kernel_controls();
-    CHECK(drmIoctl(fd, DRM_IOCTL_VERSION, &(drm_version_t){0}) == -1 && errno == EACCES && kernel_controls() == before);
+    drmVersionPtr v = drmGetVersion(fd);                  /* DRM_IOCTL_VERSION: DRM_RENDER_ALLOW */
+    CHECK(v && !strcmp(v->name, "ciukitest") && kernel_controls() == before + 2);
+    drmFreeVersion(v);
+    struct drm_ciukitest_info info;
+    memset(&info, 0xff, sizeof(info));
+    CHECK(drmCommandRead(fd, DRM_CIUKITEST_INFO, &info, sizeof(info)) == 0);
+    CHECK(info.render && !info.is_master && !info.authenticated && info.objects == 0);
+    struct drm_ciukitest_create c = { .size = 4096 };   /* the module's buffer-object request: admitted */
+    CHECK(drmCommandWriteRead(fd, DRM_CIUKITEST_CREATE, &c, sizeof(c)) == 0 && c.handle && kernel_objects() == 1);
+    /* DRM_MASTER and DRM_AUTH requests, global names, master, mode set and
+     * page flip: drm_ioctl_permit's -EACCES (the core table's flags). */
+    CHECK(drmCommandNone(fd, DRM_CIUKITEST_MASTER) == -EACCES);
+    CHECK(drmCommandNone(fd, DRM_CIUKITEST_AUTH) == -EACCES);
+    struct drm_gem_flink flink = { .handle = c.handle };
+    errno = 0;
+    CHECK(drmIoctl(fd, DRM_IOCTL_GEM_FLINK, &flink) == -1 && errno == EACCES && !flink.name);
+    errno = 0;
+    CHECK(drmIoctl(fd, DRM_IOCTL_SET_MASTER, NULL) == -1 && errno == EACCES);
+    struct drm_mode_crtc crtc = { .crtc_id = 1 };
+    errno = 0;
+    CHECK(drmIoctl(fd, DRM_IOCTL_MODE_SETCRTC, &crtc) == -1 && errno == EACCES);
+    struct drm_mode_crtc_page_flip flip = { .crtc_id = 1, .fb_id = 1 };
+    errno = 0;
+    CHECK(drmIoctl(fd, DRM_IOCTL_MODE_PAGE_FLIP, &flip) == -1 && errno == EACCES);
+    /* Present on a probe: refused before the kernel (no request sent). */
+    before = kernel_controls();
+    CHECK(t_device_present_window(p, CIUKI_TEST_DRM_BACK) == -EACCES && kernel_controls() == before);
+    printf("capability device: a render client (no lease, never master, unauthenticated, one Linux file), "
+           "VERSION and the module's DRM_RENDER_ALLOW requests admitted; DRM_MASTER/DRM_AUTH requests, "
+           "GEM_FLINK, SET_MASTER, MODE_SETCRTC and PAGE_FLIP EACCES (drm_ioctl_permit); present refused "
+           "before the kernel PASS\n");
+
+    /* The lease holder beside it: its own file, its CLOSE leaves the render
+     * client and its object. */
+    struct cm_device *dev = t_device_open(0);
+    CHECK(dev && kernel_files_open() == 2 && kernel_client_open() && kernel_render_clients() == 1);
+    t_device_close(dev);
+    CHECK(kernel_files_open() == 1 && !kernel_client_open() && kernel_render_clients() == 1 && kernel_objects() == 1);
+    info.objects = 0;
+    CHECK(drmCommandRead(fd, DRM_CIUKITEST_INFO, &info, sizeof(info)) == 0 && info.objects == 1);
     cg_drm_close(fd);
+    /* The capability device's close: CLOSE -> drm_release drops its object. */
     t_device_close(p);
-    printf("capability device (QUERY): no Linux file, its descriptor's ioctls refused (EACCES) before the kernel PASS\n");
+    CHECK(kernel_files_open() == 0 && kernel_render_clients() == 0 && kernel_objects() == 0);
+    printf("capability device beside the lease holder: two Linux files, the holder's close leaves the render "
+           "client and its object, cm_device_close -> CLOSE -> drm_release frees them PASS\n");
 }
 
 static void device_paths(void)

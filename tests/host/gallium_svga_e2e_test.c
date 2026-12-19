@@ -34,7 +34,14 @@
  * PRESENT_Y) on screen 0 (the GPU present, decision S11.2); the
  * "-readback" scenarios answer it -ENOTTY as a kernel without the request's
  * side does, so the family's CPU readback runs. One scenario per
- * invocation. */
+ * invocation.
+ *
+ * fx-drmrender: the "-probe" scenarios create WineD3D's capability screen
+ * (read_only, no plane, opengl32's cm_device_probe) on a render client: the
+ * Linux file is opened LINUXDRM_OPEN_RENDER_ONLY, so upstream drm_ioctl's
+ * drm_ioctl_permit (Linux v6.1.100) answers every request as for a
+ * /dev/dri/renderD file, and the private PRESENT is refused -EACCES as
+ * adapter.c ld_private refuses it to a render client. */
 #define _GNU_SOURCE
 #include "vmwgfx_svga_model.h"
 #include "vmw_port.h"
@@ -258,6 +265,9 @@ static bool kernel_present;
 enum { PRESENT_X = 32, PRESENT_Y = 16 };
 static unsigned presents_asked, presents_done;
 static struct cg_drm_present last_present;
+/* fx-drmrender: the client is a render client (-probe scenarios). */
+static bool render_only;
+static unsigned render_refused;
 
 static int channel(void *opaque, unsigned request, void *argument, size_t bytes)
 {
@@ -267,6 +277,7 @@ static int channel(void *opaque, unsigned request, void *argument, size_t bytes)
         CHECK_EQ(bytes, sizeof(*pr));
         presents_asked++;
         last_present = *pr;
+        if (render_only) return -EACCES;   /* adapter.c ld_private: the lease holder's request */
         if (!kernel_present || !file) return -ENOTTY;   /* drm_ioctl: a foreign ioctl type */
         struct vmw_port_present vp = {pr->handle, pr->offset, pr->pitch, pr->width, pr->height, pr->cpp,
                                       PRESENT_X, PRESENT_Y};
@@ -308,7 +319,8 @@ static int channel(void *opaque, unsigned request, void *argument, size_t bytes)
         return 0;
     }
     if (!file) {
-        int e = linuxdrm_open(vmw_port_device(port), (uint32_t)getpid(), 1, &file);
+        int e = linuxdrm_open(vmw_port_device(port), (uint32_t)getpid(), render_only ? LINUXDRM_OPEN_RENDER_ONLY : 1,
+                              &file);
         if (e) return e;
     }
     uint8_t k[4096];
@@ -318,6 +330,7 @@ static int channel(void *opaque, unsigned request, void *argument, size_t bytes)
     uint32_t out = linuxdrm_ioctl_out(vmw_port_device(port), request, (uint32_t)bytes);
     if (out) memcpy(argument, k, out);
     if (nreq < LOGN) { req_log[nreq] = request; req_ret[nreq] = r; }
+    if (r == -EACCES) render_refused++;   /* fx-drmrender: drm_ioctl_permit's refusal */
     if (r && verbose)
         fprintf(stderr, "e2e: request %u %#010x (nr %#x) -> %d (port log: %s)\n", nreq, request, _IOC_NR(request), r,
                 last_log);
@@ -454,6 +467,7 @@ static void port_up(enum model_profile p)
 typedef unsigned GLenum;
 typedef unsigned GLbitfield;
 typedef float GLfloat;
+typedef int GLint;
 static void (*glClearColor_)(GLfloat, GLfloat, GLfloat, GLfloat);
 static void (*glClear_)(GLbitfield);
 static void (*glFinish_)(void);
@@ -463,18 +477,21 @@ static void (*glBegin_)(GLenum);
 static void (*glEnd_)(void);
 static void (*glColor3f_)(GLfloat, GLfloat, GLfloat);
 static void (*glVertex2f_)(GLfloat, GLfloat);
+static void (*glGetIntegerv_)(GLenum, GLint *);   /* fx-drmrender */
 static void load_gl(void)
 {
 #define L(v, n) do { *(void **)&v = cm_get_proc(n); CHECK(v); } while (0)
     L(glClearColor_, "glClearColor"); L(glClear_, "glClear"); L(glFinish_, "glFinish");
     L(glGetString_, "glGetString"); L(glGetError_, "glGetError"); L(glBegin_, "glBegin"); L(glEnd_, "glEnd");
-    L(glColor3f_, "glColor3f"); L(glVertex2f_, "glVertex2f");
+    L(glColor3f_, "glColor3f"); L(glVertex2f_, "glVertex2f"); L(glGetIntegerv_, "glGetIntegerv");
 #undef L
 }
 #define GL_COLOR_BUFFER_BIT 0x00004000u
 #define GL_TRIANGLES 0x0004u
 #define GL_VENDOR 0x1F00u
 #define GL_RENDERER 0x1F01u
+#define GL_MAX_TEXTURE_SIZE 0x0D33u          /* fx-drmrender: Khronos gl.h */
+#define GL_MAX_TEXTURE_IMAGE_UNITS 0x8872u   /* glext.h (GL 2.0) */
 #define GL_VERSION 0x1F02u
 
 static void counts(const char *when)
@@ -487,9 +504,10 @@ static void counts(const char *when)
 
 static float f32(uint32_t w) { float f; memcpy(&f, &w, 4); return f; }
 
-static void scenario(enum model_profile profile, const char *name, bool gpu_present)
+static void scenario(enum model_profile profile, const char *name, bool gpu_present, bool probe)
 {
     kernel_present = gpu_present;
+    render_only = probe;
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_sigaction = on_segv;
@@ -526,6 +544,11 @@ static void scenario(enum model_profile profile, const char *name, bool gpu_pres
     d.front = FRONT; d.color_pitch = PITCH;
     d.opaque = &M;
     d.ioctl = channel;
+    if (probe) {   /* fx-drmrender: sdk/mesa/device.c bo_device_open's capability display */
+        d.framebuffer = NULL; d.framebuffer_bytes = 0;
+        d.front = 0; d.color_pitch = 0;
+        d.read_only = 1; d.render = 1;
+    }
 
     /* (1) screen and context */
     struct cm_context *ctx = cm_create(&d, NULL);
@@ -547,6 +570,24 @@ static void scenario(enum model_profile profile, const char *name, bool gpu_pres
     printf("  screen: vendor \"%s\", renderer \"%s\", version \"%s\", %u kernel requests, %u client maps\n",
            vendor, renderer, version, create_reqs, maps);
     counts("after cm_create");
+    unsigned compared = 0, frame_reqs = 0;
+    GLint max_texture = 0, texture_units = 0;
+    char probe_strings[3][128] = {{0}};   /* the GL strings live with the context */
+    if (probe) {
+        snprintf(probe_strings[0], sizeof(probe_strings[0]), "%s", vendor);
+        snprintf(probe_strings[1], sizeof(probe_strings[1]), "%s", renderer);
+        snprintf(probe_strings[2], sizeof(probe_strings[2]), "%s", version);
+        /* fx-drmrender: the capability screen's strings and limits, every
+         * request one a render node admits, the file a render file. */
+        glGetIntegerv_(GL_MAX_TEXTURE_SIZE, &max_texture);
+        glGetIntegerv_(GL_MAX_TEXTURE_IMAGE_UNITS, &texture_units);
+        CHECK_EQ(glGetError_(), 0);
+        CHECK(max_texture >= 2048 && texture_units >= 8);
+        CHECK_EQ(render_refused, 0);
+        CHECK_EQ(presents_asked, 0);
+        CHECK(file && !strcmp(vendor, "VMware, Inc."));
+        for (size_t i = 0; i < plane_bytes; i++) CHECK(plane[i] == 0xA5);
+    } else {
 
     /* (2) a clear and a triangle, presented */
     unsigned before = M.nlog;
@@ -598,7 +639,6 @@ static void scenario(enum model_profile profile, const char *name, bool gpu_pres
     uint32_t dgmr = dmap[0], doff = dmap[1], dpitch = dmap[2], dsid = dmap[3];
     CHECK(dpitch >= W * 4);
     CHECK(M.dma_readbacks >= 1);
-    unsigned compared = 0;
     for (unsigned y = 0; y < H; y++) {
         for (unsigned x = 0; x < W * 4; x += 4) {
             uint64_t at = (uint64_t)doff + (uint64_t)y * dpitch + x;
@@ -640,7 +680,7 @@ static void scenario(enum model_profile profile, const char *name, bool gpu_pres
         for (unsigned y = 0; y < H; y++)
             for (unsigned x = W * 4; x < PITCH; x++) CHECK(plane[FRONT + (size_t)y * PITCH + x] == 0xA5);
     }
-    unsigned frame_reqs = nreq - create_reqs;
+    frame_reqs = nreq - create_reqs;
     if (getenv("E2E_REQUESTS")) {
         /* DRM_VMW_* indices, include/uapi/drm/vmwgfx_drm.h:44-77 */
         static const char *const vmw[] = {
@@ -659,6 +699,7 @@ static void scenario(enum model_profile profile, const char *name, bool gpu_pres
         }
         printf("\n");
     }
+    }   /* fx-drmrender: !probe */
     unsigned mobs_peak = M.mob_live;
     (void)boot_log;
 
@@ -701,6 +742,14 @@ static void scenario(enum model_profile profile, const char *name, bool gpu_pres
     unsigned live_gmrs = 0;
     for (unsigned i = 0; i < MODEL_GMRS; i++) live_gmrs += M.gmr[i].live;
     CHECK_EQ(live_gmrs, 0);
+    if (probe)
+        printf("PASS e2e-%s: fx-drmrender capability screen on a render client (Linux 6.1.100 vmwgfx render "
+               "minor, drm_ioctl_permit): %s / %s / GL %s, max texture %d, %d texture image units; %u kernel "
+               "requests, none refused, %u client maps (%u unmapped), no present; teardown: no mapping, MOB, GMR, "
+               "heap block or DMA page left\n", name, probe_strings[0], probe_strings[1], probe_strings[2],
+               max_texture, texture_units,
+               create_reqs, maps, unmaps);
+    else
     printf("PASS e2e-%s: Mesa 21.3.9 svga (%s) on Linux 6.1.100 vmwgfx: %u kernel requests to create the screen "
            "and context, %u for clear+triangle+swap (%u EXECBUF, all verified), %u client maps (largest %u pages, "
            "%u from VRAM, %u unmapped by the winsys), %u revocations and %u re-faults, %u MOBs live at the frame "
@@ -721,12 +770,18 @@ static void scenario(enum model_profile profile, const char *name, bool gpu_pres
 
 int main(int argc, char **argv)
 {
-    if (argc < 2) { fprintf(stderr, "usage: %s vgpu10|legacy|vgpu10-readback|legacy-readback\n", argv[0]); return 2; }
+    if (argc < 2) {
+        fprintf(stderr, "usage: %s vgpu10|legacy|vgpu10-readback|legacy-readback|vgpu10-probe|legacy-probe\n", argv[0]);
+        return 2;
+    }
     verbose = getenv("E2E_VERBOSE") != NULL;
-    if (!strcmp(argv[1], "vgpu10")) scenario(PROFILE_VBOX_VGPU10, "vgpu10", true);
-    else if (!strcmp(argv[1], "legacy")) scenario(PROFILE_VBOX_LEGACY, "legacy", true);
-    else if (!strcmp(argv[1], "vgpu10-readback")) scenario(PROFILE_VBOX_VGPU10, "vgpu10-readback", false);
-    else if (!strcmp(argv[1], "legacy-readback")) scenario(PROFILE_VBOX_LEGACY, "legacy-readback", false);
+    if (!strcmp(argv[1], "vgpu10")) scenario(PROFILE_VBOX_VGPU10, "vgpu10", true, false);
+    else if (!strcmp(argv[1], "legacy")) scenario(PROFILE_VBOX_LEGACY, "legacy", true, false);
+    else if (!strcmp(argv[1], "vgpu10-readback")) scenario(PROFILE_VBOX_VGPU10, "vgpu10-readback", false, false);
+    else if (!strcmp(argv[1], "legacy-readback")) scenario(PROFILE_VBOX_LEGACY, "legacy-readback", false, false);
+    /* fx-drmrender: the capability screen on a render client */
+    else if (!strcmp(argv[1], "vgpu10-probe")) scenario(PROFILE_VBOX_VGPU10, "vgpu10-probe", false, true);
+    else if (!strcmp(argv[1], "legacy-probe")) scenario(PROFILE_VBOX_LEGACY, "legacy-probe", false, true);
     else { fprintf(stderr, "unknown scenario %s\n", argv[1]); return 2; }
     model_free(&M);
     return 0;

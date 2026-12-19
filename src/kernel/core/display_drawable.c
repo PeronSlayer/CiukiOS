@@ -24,6 +24,7 @@
 #include <ciuki/fbdev.h>
 #include <ciuki/present_abi.h>
 #include <ciuki/supervisor.h>
+#include <ciuki/security_device.h>
 #include "../drivers/video/render3d.h"
 #include "../drivers/video/drm/drm.h"
 
@@ -340,6 +341,24 @@ bool display_desktop_drm_live(uint32_t pid, uint32_t token, uint32_t generation)
     bool live=desktop_presentable(pid) && generation==fbdev_get()->generation;
     kmutex_unlock(&lock);
     return live;
+}
+/* fx-drmrender (abi.h CIUKI_DRM_RENDER_TOKEN; docs/directives/fx-drmrender.md
+ * item 3): a render client's authority. Linux v6.1.100 opens a render node
+ * (/dev/dri/renderD128, drm_drv.c DRM_MINOR_RENDER) for any process the
+ * node's file permission admits, without a master, lease or drawable; its
+ * files are released when the process exits. Here the node's permission is
+ * the device authority of the other user devices (com_native.c,
+ * media_dev.c): a live process of an interactive session, or a system
+ * process. The generation is the render3d service's, checked by drm.c; a
+ * full-screen lease, a revoke or a window's end does not change this
+ * answer, so the reap closes a render client only when its process is gone
+ * or has lost this authority. */
+bool display_render_drm_live(uint32_t pid, uint32_t token, uint32_t generation)
+{
+    (void)generation;
+    if (token!=CIUKI_DRM_RENDER_TOKEN || !pid) return false;
+    struct process *p=proc_find(pid);
+    return p && p->state==PROC_LIVE && (security_device_session(p) || security_device_system(p));
 }
 int display_desktop_drm_control(void *service, uint32_t pid, struct ciuki_w32_render3d_args *r,
     void *data, uint32_t bytes,

@@ -33,7 +33,12 @@
  * E7221 scenes: a wide mip-mapped map (the 915 layout), a non-mip-mapped
  * map whose MAX_LOD carries the whole chain (the sampler's mip filter), and
  * a rendering into mip level 1 through a framebuffer object (a drawing
- * offset: the drawing rectangle in buffer coordinates). */
+ * offset: the drawing rectangle in buffer coordinates).
+ * fx-drmrender: per chip, WineD3D's capability screen beside the lease
+ * holder: a render client (adapter.c ld_open_render, a render-minor file of
+ * the i915 module), the classic driver's read_only screen on it (no DRI2
+ * buffers), its strings and limits, every request answered by upstream
+ * drm_ioctl_permit for a render file without a refusal. */
 #include "i915_gpu_model.h"
 #define USE_MGL_NAMESPACE 1
 #define GL_GLEXT_PROTOTYPES             /* round 6: EXT_framebuffer_object (glapitemp.h static entry points) */
@@ -315,6 +320,8 @@ static void run(uint16_t device, uint16_t bridge, const char *name, uint32_t sca
     struct cm_context *ctx = cm_create(&d, NULL);
     if (!ctx) { fprintf(stderr, "%s: context creation failed (refused %u, %s, %s)\n", name, refused, M.error ? M.error : "-", M.lastlog); exit(1); }
     const char *renderer = (const char *)glGetString(GL_RENDERER);
+    char renderer_copy[128];   /* fx-drmrender: intelGetString's static buffer is reused */
+    snprintf(renderer_copy, sizeof(renderer_copy), "%s", renderer);
     glViewport(0, 0, (GLsizei)w, (GLsizei)h);
     glClearColor(0, 0, 1, 1); glClearDepth(1);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -462,6 +469,52 @@ static void run(uint16_t device, uint16_t bridge, const char *name, uint32_t sca
                 aps.failure ? aps.failure : "-");
         exit(1);
     }
+    /* fx-drmrender: the capability screen on a render client, beside the
+     * lease holder's file (still open). sdk/mesa/device.c gives the screen
+     * the QUERY's layout (classic path) and opens the render client with
+     * the same request. */
+    unsigned probe_ioctls = 0;
+    GLint probe_texture = 0, probe_units = 0;
+    {
+        struct ciuki_w32_render3d_args qa = {.kind = CIUKI_DRM_QUERY, .format = 32, .levels = 24, .width = 64, .height = 48};
+        struct ciuki_drm_info qinfo, rinfo;
+        void *none = NULL, *rclient = NULL;
+        CHECK(!linuxdrm_ciuki_driver.open(svc, &qa, &qinfo, &none) && !none);
+        struct ciuki_w32_render3d_args ra = qa;
+        ra.kind = CIUKI_DRM_OPEN;
+        CHECK(linuxdrm_ciuki_driver.open_render);
+        e = linuxdrm_ciuki_driver.open_render(svc, &ra, &rinfo, &rclient);
+        if (e) { fprintf(stderr, "%s: render OPEN %d %s\n", name, e, M.lastlog); exit(1); }
+        CHECK(rclient && rinfo.driver == qinfo.driver && rinfo.chipset == device && !rinfo.front && !rinfo.back &&
+              !rinfo.color_pitch && !rinfo.flags);
+        unsigned refused0 = refused, ioctls0 = ioctls, names0 = global_names, swaps0 = swaps;
+        struct cm_display pd = {.driver = qinfo.driver, .chipset = qinfo.chipset, .width = w, .height = h,
+            .color_bits = 32, .depth_bits = 24, .double_buffer = 1, .alpha_bits = 8, .stencil_bits = 8,
+            .color_pitch = qinfo.color_pitch, .depth_pitch = qinfo.depth_pitch, .read_only = 1, .render = 1,
+            .opaque = rclient, .ioctl = kernel_ioctl};
+        struct cm_context *pctx = cm_create(&pd, NULL);
+        if (!pctx) { fprintf(stderr, "%s: capability screen refused (refused %u, %s)\n", name, refused - refused0, M.lastlog); exit(1); }
+        const char *prenderer = (const char *)glGetString(GL_RENDERER);
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE, &probe_texture);
+        glGetIntegerv(GL_MAX_TEXTURE_UNITS, &probe_units);
+        CHECK(glGetError() == GL_NO_ERROR);
+        if (!prenderer || strcmp(prenderer, renderer_copy)) {
+            fprintf(stderr, "%s: capability renderer \"%s\", context renderer \"%s\"\n", name, prenderer ? prenderer : "-",
+                    renderer_copy);
+            exit(1);
+        }
+        /* i830_context.c 84-95 (I830_TEX_UNITS 4), i915_context.c 131-146 (I915_TEX_UNITS 8); MaxTextureLevels 12. */
+        CHECK(probe_texture == 2048 && probe_units == (gen3 ? 8 : 4));
+        cm_destroy(pctx);
+        probe_ioctls = ioctls - ioctls0;
+        if (refused != refused0 || global_names != names0 || swaps != swaps0 || !probe_ioctls) {
+            fprintf(stderr, "%s: capability screen: %u refused, %u names, %u presents, %u ioctls\n", name,
+                    refused - refused0, global_names - names0, swaps - swaps0, probe_ioctls);
+            exit(1);
+        }
+        e = linuxdrm_ciuki_driver.close(rclient);
+        if (e) { fprintf(stderr, "%s: render CLOSE %d %s\n", name, e, M.lastlog); exit(1); }
+    }
     e = linuxdrm_ciuki_driver.close(client);
     if (e) { fprintf(stderr, "%s: CLOSE %d %s\n", name, e, M.lastlog); exit(1); }
     /* drm.c: the backend's unreserve after the last close: unbind, take-back. */
@@ -485,14 +538,16 @@ static void run(uint16_t device, uint16_t bridge, const char *name, uint32_t sca
     printf("PASS mesa i915 %04x (%s): %s; hardware probe qualified the backend; reserve = intel2d hand-over + module bind, "
            "unreserve = unbind + take-back; %u verified batches (run from the shadow), %u ioctls through the layer's CiukiOS "
            "adapter (family %u; %u user reads, %u writes; DRI2 names process-local), 3D: %u primitives, %u triangles, %u pixels, "
-           "%u state packets; blits %u (%u mirrored: Mesa's flipped glCopyTexSubImage2D); glReadPixels and the kernel present "
+           "%u state packets; blits %u (%u mirrored: Mesa's flipped glCopyTexSubImage2D); fx-drmrender: the capability screen "
+           "on a render client beside it (same renderer, max texture %d, %d units, %u ioctls, none refused, no name, no "
+           "present); glReadPixels and the kernel present "
            "(round 9: present_bo by the blitter into the initial plane object, %u presents, %u scan-line waits; %u through the "
            "GTT) agree (scanout pitch %u); RAM budget %u pages%s; round 8: %u GTT maps "
            "(MAP of the module's mmap offsets), %u pages loaded through the aperture, %u written back, %u kernel faults after "
            "revokes, %u CPU spans through a fence, %u fenced blit spans, %u bit-6-swizzled tiled accesses (DCC %08x%s)\n",
-           device, name, renderer,
+           device, name, renderer_copy,
            st.verified_batches, ioctls, info.driver, user_reads, user_writes, prims, tris, pixels,
-           states, M.nblits, M.mirrored, st.blt_presents, st.scanline_waits, st.gtt_presents, scan_pitch, st.ram_pages,
+           states, M.nblits, M.mirrored, probe_texture, probe_units, probe_ioctls, st.blt_presents, st.scanline_waits, st.gtt_presents, scan_pitch, st.ram_pages,
            gen3 ? "; gen3: the classic i915 context, sequential indirect primitives from vertex buffers" : "",
            aps.maps - maps0, aps.aperture_pages, aps.writebacks, aps.kernel_faults, M.cpu_fenced_spans, M.fenced_spans,
            M.swizzled_spans, dcc, unreadable ? ", MCHBAR unreadable: Linux reports no swizzle and pins the pages" : "");

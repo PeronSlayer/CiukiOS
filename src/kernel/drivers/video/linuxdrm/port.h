@@ -78,6 +78,9 @@ struct linuxdrm_file {
     struct file file;
     struct inode inode;
     unsigned mappings;                  /* round 4: live linuxdrm_map mappings (each holds the file) */
+    /* fx-drmrender: opened with LINUXDRM_OPEN_RENDER_ONLY (linuxdrm.h): a
+     * CiukiOS render client, answered by the upstream permission alone. */
+    int render_only;
 };
 
 struct ldrm_state {

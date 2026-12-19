@@ -66,6 +66,12 @@ struct cm_driver {
      * its first upload, the bytes copied in for the replay). 0: the image is
      * allocated whole and the family writes texels into it before upload. */
     uint32_t agp_sparse;
+    /* fx-drmrender (abi.h CIUKI_DRM_RENDER_TOKEN), optional: the family's
+     * kernel driver serves render clients (a KMS-era module with a render
+     * node), so a capability device (cm_device_probe) opens one and its
+     * display gets the device's ioctl (cm_display.render). 0: the probe
+     * sends no device request (DRI1 and module families). */
+    uint32_t render_node;
 };
 extern const struct cm_driver *const cm_drivers[];
 int cm_option_set(void *,const char *,int);
