@@ -3372,7 +3372,7 @@ int vfs_read_identity_lent_locked(struct vfs *v,struct vfs_file_identity *id,str
         vfs_reserve_locked(v,mask);
         if (v->volumes[drive]==vol && vfs_identity_live(v,id)) {
             vol->ro_reasons|=view.ro_reasons;
-            fat_revoke_write(vol,view.readonly_reason,view.readonly_cluster);
+            fat_revoke_adopt(vol,&view);
         }
     }
     if (saved) vfs_reserve_locked(v,saved);
@@ -3895,7 +3895,7 @@ static int read_impl(struct vfs_table *t, int h, void *buf, size_t n, size_t *do
                 vol->dev->media_generation==media_generation) {
                 vol->ro_reasons|=view.ro_reasons;
                 if (!vol->readonly_reason) memcpy(vol->operation_file,view.operation_file,sizeof(vol->operation_file));
-                fat_revoke_write(vol,view.readonly_reason,view.readonly_cluster);
+                fat_revoke_adopt(vol,&view);
             }
         }
         (void)release_description(v,d);
@@ -4177,7 +4177,7 @@ int vfs_journal_read(struct vfs_table *t,int h,struct fat_cursor *cursor,uint32_
         vfs_reserve_locked(v,1u<<drive);
         if (v->volumes[drive]==vol && vfs_identity_live(v,d->node->identity)) {
             vol->ro_reasons|=view.ro_reasons;
-            fat_revoke_write(vol,view.readonly_reason,view.readonly_cluster);
+            fat_revoke_adopt(vol,&view);
         }
     }
     (void)release_description(v,d);

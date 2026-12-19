@@ -536,5 +536,9 @@ int fat_set_label(struct fat_volume *, const char label[11]);
 /* Useful to host/probe diagnostics; bounded, does not expose a private cache. */
 int fat_get_cluster(struct fat_volume *, uint32_t cluster, uint32_t *value);
 void fat_revoke_write(struct fat_volume *, const char *reason, uint32_t cluster);
+/* fx-fatchain: the owner of a private view (transaction view, reader
+ * workspace) takes over the view's revocation record, already logged by
+ * the view, without logging it again. ro_reasons stay the caller's. */
+void fat_revoke_adopt(struct fat_volume *, const struct fat_volume *view);
 const char *fat_readonly_reason(const struct fat_volume *);
 #endif

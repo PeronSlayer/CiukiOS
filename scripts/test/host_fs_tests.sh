@@ -304,6 +304,36 @@ if [[ ${1:-} == --bootlog || ${1:-} == --writer-wake ]]; then
     build/host/fs/bootlog_statistics_test
     exit 0
 fi
+# fx-fatchain: the pager's cache-accepted reservation against a save append
+# (deterministic: the guard's suspend runs the append), bounded concurrent
+# pager growth and Half-Life style saves, and the read-only reaction to a
+# chain running into a free cluster (one record, no writes, ScanDisk repair).
+# Round 2: allocate()'s 256-claim barrier against a save append (allocwin),
+# and the writer-turn yields of a 1 MiB data write (datayield).
+run_fatchain_tests() {
+    trap 'rm -f build/host/fs/fatchain.img build/host/fs/test_fatchain' EXIT
+    clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
+        -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+        -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c \
+        src/kernel/fs/partition.c src/kernel/fs/path.c src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c \
+        src/kernel/fs/iso9660.c src/kernel/fs/pagefile.c src/kernel/fs/scandisk.c \
+        tests/host/fs/fake.c tests/host/fs/scan.c tests/host/fs/test_fatchain.c -o build/host/fs/test_fatchain
+    local run
+    for run in interleave readonly allocwin datayield 'stress 1 0' 'stress 2 0' 'stress 1 1' 'stress 2 1'; do
+        rm -f build/host/fs/fatchain.img
+        truncate -s 288M build/host/fs/fatchain.img
+        mkfs.fat --invariant -F 32 -S 512 -s 8 -f 2 -i 00C1A051 build/host/fs/fatchain.img > /dev/null
+        local -a words=($run)
+        timeout 900 build/host/fs/test_fatchain "${words[0]}" build/host/fs/fatchain.img "${words[@]:1}"
+        fsck.fat -n build/host/fs/fatchain.img > /dev/null
+    done
+}
+if [[ ${1:-} == --fatchain ]]; then
+    ((missing == 0)) || exit 1
+    host_run_group fatchain run_fatchain_tests
+    host_summary filesystem-fatchain
+    exit
+fi
 # Focused entries keep the filesystem runner lock and sanitizer policy.
 run_memory_model_test() {
     clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
@@ -849,6 +879,7 @@ rm -f build/host/fs/pagergrow-t23.img
 
 }
 host_run_group pagefile group_pagefile
+host_run_group fatchain run_fatchain_tests
 
 group_pwst() {
 python3 -B tests/host/fs/pwst.py

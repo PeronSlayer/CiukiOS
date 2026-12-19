@@ -258,6 +258,21 @@ void fat_revoke_write(struct fat_volume *v, const char *reason, uint32_t cluster
         reason,v->readonly_file[0] ? v->readonly_file : "volume",cluster);
     if (blackbox_checkpoint) blackbox_checkpoint();
 }
+/* fx-fatchain: a view revokes writes and logs the record when the fault is
+ * seen, naming the file it was working on. Its owner adopts that record:
+ * before, fat_revoke_write(owner,...) logged a second record naming the
+ * owner's own operation file (trial boot 193: "file=SAVE", a directory the
+ * game had created earlier, after "file=c0a0b.HL1" for the same lost link),
+ * and storage_readonly_info reported that wrong file. */
+void fat_revoke_adopt(struct fat_volume *v, const struct fat_volume *view) {
+    v->readonly=true;
+    if (v->readonly_reason) return;
+    if (!view->readonly_reason) { fat_revoke_write(v,fat_readonly_reason(view),view->readonly_cluster); return; }
+    v->readonly_reason=view->readonly_reason;
+    memcpy(v->readonly_file,view->readonly_file,sizeof(v->readonly_file));
+    v->readonly_cluster=view->readonly_cluster;
+    v->diagnostic=view->readonly_reason;
+}
 static int corrupt(struct fat_volume *v, const char *reason, uint32_t cluster) {
     v->ro_reasons|=FAT_RO_CORRUPT;
     fat_revoke_write(v,reason,cluster);
@@ -564,11 +579,26 @@ static int writesec(struct fat_volume *v, uint64_t s, const void *b) {
         /* Seven prefix patches per metadata sector still fit the short
          * CPU-only publication turn; transport retains its 64-sector cap. */
         if (cost>1 && limit>4) limit=4;
-        if (i==limit) {
-            /* Not a C2 boundary: publish the chunk, no durability wait. */
-            int e=transaction_publish(v,false); if (e) return e; i=0;
-        }
         bool fill=v->publication_stage==FAT_P_DATA && s>=v->data_sector;
+        if (i==limit) {
+            /* Not a C2 boundary: publish the chunk, no durability wait.
+             * fx-fatchain: never give the writer turn up before a shared
+             * (non-fill) image arrives. The caller computed `b` from a read
+             * made under the turn; were the turn given up, another writer
+             * could publish this sector before the base below is taken, and
+             * the merge would read that writer's entries as ours and
+             * overwrite them with the stale bytes. Trial boot 193: a 1 MiB
+             * pagefile step (metadata write-behind, four sectors per chunk)
+             * zeroed live c0a0b.HL1 links in FAT copy 0. Round 2: an owned
+             * data (fill) image needs no base and is never merged, so its
+             * chunk still gives the turn up while the cache admits it
+             * (f1-89 A1 item 4: 133 yields per 1 MiB write, not 6). */
+            if (!fill) t->nosuspend++;
+            int e=transaction_publish(v,false);
+            if (!fill) t->nosuspend--;
+            if (e) return e;
+            i=0;
+        }
         if (i==t->count) {
             t->sectors[t->count++]=s;
             if (fill) t->fill|=(uint16_t)(1u<<i); else t->fill&=(uint16_t)~(1u<<i);
@@ -650,6 +680,15 @@ static void identity_changed(struct fat_volume *v, const struct fat_entry *befor
 static uint32_t offset(struct fat_volume *v, uint32_t c) { return v->type==12 ? c+c/2 : c*(v->type/8); }
 static int fat_bytes(struct fat_volume *v, unsigned copy, uint32_t off, uint8_t *p, unsigned n, bool wr) {
     uint8_t b[512];
+    /* fx-fatchain round 2: an entry split across two sectors (FAT12 at
+     * offset 511) is read in one turn. A cold second sector could otherwise
+     * give the turn up after the first byte was copied: the value would mix
+     * bytes from before and after another writer's publication, and
+     * set_cluster_copies would store the stale neighbour nibble (cluster
+     * c-1's high nibble for an odd c) back with its write. */
+    struct fat_transaction *held=!wr && off%512+n>512 ? v->transaction : 0;
+    if (held) held->nosuspend++;
+    int e=0;
     while (n) {
         uint32_t s=v->reserved+copy*v->fat_sectors+off/512;
         FS_WORK(FS_WORK_FAT_READ,v->dev->logical,1);
@@ -657,14 +696,15 @@ static int fat_bytes(struct fat_volume *v, unsigned copy, uint32_t off, uint8_t 
         /* A write stores bytes computed from an earlier read (a FAT12 pair
          * shares a nibble with its neighbour): no turn suspension between. */
         if (wr && v->transaction) v->transaction->nosuspend++;
-        int e=readsec(v,s,b);
+        e=readsec(v,s,b);
         if (wr && v->transaction) v->transaction->nosuspend--;
-        if (e) return e;
-        if (wr) { memcpy(b+off%512,p,take); if ((e=writesec(v,s,b))) return e; }
+        if (e) break;
+        if (wr) { memcpy(b+off%512,p,take); if ((e=writesec(v,s,b))) break; }
         else memcpy(p,b+off%512,take);
         off+=take; p+=take; n-=take;
     }
-    return 0;
+    if (held) held->nosuspend--;
+    return e;
 }
 /* Decode within resident 64 KiB runs. The census and ownership walk do not
  * copy a sector or acquire the shared cache mutex for each FAT entry. FAT12
@@ -1521,7 +1561,7 @@ static int allocate(struct fat_volume *v, uint32_t n, bool directory, uint32_t *
     if (n>v->free_clusters || (!v->transaction && n>available)) return -FS_ENOSPC;
     uint32_t tail=0, found=0, start=v->next_free, c=start;
     struct fat_link_reader r={.loaded=UINT64_MAX};
-    for (uint32_t scanned=0;scanned<v->clusters && found<n;scanned++) {
+    for (uint32_t scanned=0;scanned<v->clusters && found<n;) {
         if (!valid(v,c)) c=2;
         uint32_t val; int e=link_next(v,&r,c,&val); if (e) return write_error(v,e);
         if (!val && !reclaim_held(v,c) && !(directory && split12(v,c))) {
@@ -1529,17 +1569,25 @@ static int allocate(struct fat_volume *v, uint32_t n, bool directory, uint32_t *
             if (v->transaction && v->transaction->allocated==FAT_TX_CLUSTERS) {
                 /* allocate() consumes each claim immediately. Once this
                  * detached prefix is durable the FAT itself excludes reuse;
-                 * release its in-memory claims before the next bounded set. */
+                 * release its in-memory claims before the next bounded set.
+                 * fx-fatchain round 2: the barrier's merging publication may
+                 * give the writer turn up. Another writer can then claim c,
+                 * publish it and retire, so its claim no longer excludes c:
+                 * decide on c again from a read under the turn (val,
+                 * reclaim_held), without spending scan budget. Claiming the
+                 * stale "free" c cross-linked a >1 MiB truncate (replace)
+                 * with a concurrent append (test_fatchain allocwin). */
                 if ((e=barrier(v))) return e;
                 v->transaction->allocated=0;
+                continue;
             }
-            e=transaction_cluster(v,c); if (e==-FS_EBUSY) { c++; continue; } if (e) return e;
+            e=transaction_cluster(v,c); if (e==-FS_EBUSY) { c++; scanned++; continue; } if (e) return e;
             if ((e=set_cluster(v,c,mask(v)))) return e;
             if (tail && (e=set_cluster(v,tail,c))) return e;
             if (!*first) *first=c;
             tail=c; found++; v->free_clusters--;
         }
-        c++;
+        c++; scanned++;
     }
     hint_advance(v,start,c);
     if (found!=n) { int e=release_chain(v,*first); *first=0; return e ? e : -FS_ENOSPC; }
@@ -3956,8 +4004,12 @@ static void transaction_rebase(struct fat_transaction *t) {
             now->size!=old->size || now->chain_generation!=old->chain_generation) t->error=-FS_EAGAIN;
     }
 }
+/* fx-fatchain round 2: never inside a nosuspend window (writesec's chunk
+ * publication before a shared image, fat_bytes' read-modify-write and split
+ * reads), whichever call site asks: the caller holds bytes read under the
+ * turn. Callers that suspend use the result to resume (suspended). */
 static bool transaction_suspend(struct fat_transaction *t) {
-    if (!t->suspendable || !t->guard.suspend || !t->guard.resume) return false;
+    if (t->nosuspend || !t->suspendable || !t->guard.suspend || !t->guard.resume) return false;
     struct cost_probe *cost=fs_cost(); uint8_t phase=cost_switch(cost,COST_GUARD); /* fx-q3io */
     t->guard.suspend(t->guard.ctx);
     cost_switch(cost,phase); return true;
@@ -4070,10 +4122,14 @@ static int transaction_publish_images(struct fat_volume *v, bool durable) {
      * slots, credits, readers or another writer's barrier without the turn,
      * then merges its own nibbles onto what is pinned (f1-89 A1 item 4).
      * merging: all bases valid, so every pinned snapshot is merged (a no-op
-     * when nothing changed). suspending: the turn may be given up. */
+     * when nothing changed). suspending: the turn may be given up, never
+     * inside a nosuspend window (writesec's chunk publication before a
+     * shared image arrives, fx-fatchain); transaction_suspend refuses it
+     * too, and the flag gates every suspend/resume pair below. Held, the
+     * reservation waits as the non-merging and contended cases do. */
     uint16_t all=(uint16_t)((1u<<t->count)-1u);
     bool merging=(uint16_t)(t->based|t->fill)==all;
-    bool suspending=merging && t->suspendable && t->guard.suspend && t->guard.resume && t->guard.try_resume;
+    bool suspending=merging && !t->nosuspend && t->suspendable && t->guard.suspend && t->guard.resume && t->guard.try_resume;
     unsigned contended=0; /* resume attempts lost to another writer */
     uint32_t retry_start=fs_now_ms(),retry_reported=retry_start; unsigned retry_attempts=0;
     for (unsigned i=0;i<t->count;i++) {
@@ -4452,7 +4508,7 @@ static int transaction_run(struct fat_volume *source, const struct fat_transacti
         }
         if (v->readonly && !source->readonly && (current || (v->ro_reasons&FAT_RO_WRITE_ERROR)) && source->dev->media_generation==t->generation) {
             source->ro_reasons|=v->ro_reasons;
-            fat_revoke_write(source,v->readonly_reason,v->readonly_cluster);
+            fat_revoke_adopt(source,v);
         }
         struct fat_transaction **link=&source->transactions;
         while (*link && *link!=t) link=&(*link)->next;
