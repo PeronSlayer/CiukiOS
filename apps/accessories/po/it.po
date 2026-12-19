@@ -1909,12 +1909,12 @@ msgid "The Welcome screen"
 msgstr "La schermata di benvenuto"
 
 #: apps/accessories/help_topics.c
-msgid "Welcome;register;registration;tour;Discover CiukiOS;Maintain Your Computer;startup"
-msgstr "benvenuto;registrazione;registra;presentazione;Scopri CiukiOS;Manutenzione del computer;avvio"
+msgid "Welcome;tour;Discover CiukiOS;Maintain Your Computer;startup"
+msgstr "benvenuto;presentazione;Scopri CiukiOS;Manutenzione del computer;avvio"
 
 #: apps/accessories/help_topics.c
-msgid "The Welcome screen\n\nWelcome to CiukiOS opens when CiukiOS starts, until you clear \"Show this\nscreen each time CiukiOS starts\". Open it again from Programs >\nAccessories > System Tools > Welcome to CiukiOS.\n\n  Register Now      Records your name and organization; System\n                    Properties shows them. Nothing is sent.\n  Connect to the Internet   Opens Internet Properties.\n  Discover CiukiOS  A short tour of CiukiOS.\n  Maintain Your Computer    Opens the Maintenance Wizard.\n"
-msgstr "La schermata di benvenuto\n\nBenvenuti in CiukiOS si apre all'avvio di CiukiOS finché non si\ndeseleziona \"Visualizza questa schermata a ogni avvio di CiukiOS\".\nPer riaprirla: Programmi > Accessori > Utilità di sistema >\nBenvenuti in CiukiOS.\n\n  Registra ora      Registra il nome e la società; Proprietà -\n                    Sistema li mostra. Non viene inviato nulla.\n  Connessione a Internet    Apre Proprietà - Internet.\n  Scopri CiukiOS    Una breve presentazione di CiukiOS.\n  Manutenzione del computer Apre la Manutenzione guidata.\n"
+msgid "The Welcome screen\n\nWelcome to CiukiOS opens when CiukiOS starts, until you clear \"Show this\nscreen each time CiukiOS starts\". Open it again from Programs >\nAccessories > System Tools > Welcome to CiukiOS.\n\n  Connect to the Internet   Opens Internet Properties.\n  Discover CiukiOS  A short tour of CiukiOS.\n  Maintain Your Computer    Opens the Maintenance Wizard.\n"
+msgstr "La schermata di benvenuto\n\nBenvenuti in CiukiOS si apre all'avvio di CiukiOS finché non si\ndeseleziona \"Visualizza questa schermata a ogni avvio di CiukiOS\".\nPer riaprirla: Programmi > Accessori > Utilità di sistema >\nBenvenuti in CiukiOS.\n\n  Connessione a Internet    Apre Proprietà - Internet.\n  Scopri CiukiOS    Una breve presentazione di CiukiOS.\n  Manutenzione del computer Apre la Manutenzione guidata.\n"
 
 #: apps/accessories/help_topics.c apps/accessories/update_gui.c apps/accessories/update_view.c
 msgid "CiukiOS Update"
@@ -5679,10 +5679,6 @@ msgid "Approved"
 msgstr "Approvato"
 
 #: apps/accessories/welcome_view.c
-msgid "&Register Now"
-msgstr "&Registra ora"
-
-#: apps/accessories/welcome_view.c
 msgid "&Connect to the Internet"
 msgstr "&Connessione a Internet"
 
@@ -5693,10 +5689,6 @@ msgstr "&Scopri CiukiOS"
 #: apps/accessories/welcome_view.c
 msgid "&Maintain Your Computer"
 msgstr "&Manutenzione del computer"
-
-#: apps/accessories/welcome_view.c
-msgid "Register your copy of CiukiOS. System Properties shows your name and organization as the registered owner. CiukiOS is free: registration stays on this computer and sends nothing."
-msgstr "Registrare la propria copia di CiukiOS. Proprietà - Sistema mostra il nome e la società come proprietario registrato. CiukiOS è gratuito: la registrazione resta su questo computer e non invia nulla."
 
 #: apps/accessories/welcome_view.c
 msgid "Connect to the World Wide Web and the Internet. Internet Properties sets up the connection: a network card with DHCP or fixed addresses, a dial-up modem or a proxy server, and the browser's home page."
@@ -5756,44 +5748,12 @@ msgid "%s (%u of %u)\n\n%s"
 msgstr "%s (%u di %u)\n\n%s"
 
 #: apps/accessories/welcome_view.c
-msgid "Welcome to CiukiOS. Click one of the items on the left to begin."
-msgstr "Benvenuti in CiukiOS"
-
-#: apps/accessories/welcome_view.c
 msgid "The program could not be started."
 msgstr "Impossibile avviare il programma."
 
 #: apps/accessories/welcome_view.c
-msgid "Register Now"
-msgstr "Registra ora"
-
-#: apps/accessories/welcome_view.c
-msgid "Type your name (up to 63 characters); the organization is optional."
-msgstr "Digitare il nome (fino a 63 caratteri); la società è facoltativa."
-
-#: apps/accessories/welcome_view.c
-msgid "The registration could not be saved."
-msgstr "Impossibile salvare la registrazione."
-
-#: apps/accessories/welcome_view.c
-msgid "Thank you. CiukiOS is registered to you; System Properties shows it."
-msgstr "Grazie. CiukiOS è registrato a nome dell'utente; Proprietà - Sistema lo mostra."
-
-#: apps/accessories/welcome_view.c
 msgid "The setting could not be saved."
 msgstr "Impossibile salvare l'impostazione."
-
-#: apps/accessories/welcome_view.c
-msgid "&Name:"
-msgstr "&Nome:"
-
-#: apps/accessories/welcome_view.c
-msgid "&Organization:"
-msgstr "&Società:"
-
-#: apps/accessories/welcome_view.c
-msgid "&Register"
-msgstr "&Registra"
 
 #: apps/accessories/welcome_view.c
 msgid "&Contents"

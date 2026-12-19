@@ -55,11 +55,11 @@ Host evidence only: no QEMU, image build or hardware run belongs to this record.
    "CiukiOS Update" at the top with its separator, below any pinned items, and Settings shows
    "CiukiOS Update..." after Folder Options, both only when the program is installed. Active Desktop
    in Settings stays excluded with DT-10.
-2. **BT-14: Welcome to CiukiOS.** `/Programs/welcome` (System Tools, Run `welcome`) has the four items,
+2. **BT-14: Welcome to CiukiOS.** `/Programs/welcome` (System Tools, Run `welcome`) has three items
+   (the fourth, Register Now, was removed by fx-noregister: see the amendment at the end),
    a description of the item under the pointer or focus, and "Show this screen each time CiukiOS
-   starts". CiukiOS naming: Register Now records the user's name and organization in the Desktop root
-   (`Desktop\Registration`), which System Properties > General shows as "Registered to:"; nothing is
-   sent (there is no registration server). Connect to the Internet opens Internet Properties; Discover
+   starts". CiukiOS naming: System Properties > General shows "Registered to:" from the Desktop root
+   (`Desktop\Registration`) when it holds an owner. Connect to the Internet opens Internet Properties; Discover
    CiukiOS is a six-page tour in the window; Maintain Your Computer opens the Maintenance Wizard
    (`schedtask --maintenance`, new `stui_open_maintenance`). The desktop admits only these two launch
    requests from `welcome` (`desk_welcome_launch`) and forwards `--maintenance` to schedtask
@@ -103,8 +103,8 @@ Host evidence only: no QEMU, image build or hardware run belongs to this record.
 - `tests/host/desktop/update_test.c` (`test_accessories.AccessoriesTests.test_update`): header and
   manifest parsing, six malformed packages refused, classification, folder scan order, Browse,
   Install with restart prompt, administrator refusal, Cancel, Confirm, Restore; four frames.
-- `tests/host/desktop/welcome_test.c` (`test_welcome`): the launch policy, the four items, the focus
-  description, registration, the six-page tour, the Show setting persisted and reread; three frames.
+- `tests/host/desktop/welcome_test.c` (`test_welcome`): the launch policy, the three items, the focus
+  description, the six-page tour, the Show setting persisted and reread; three frames.
 - `tests/host/desktop/taskbar_test.c` (`ux1_shell`): CiukiOS Update at the top of Start and in Settings
   only when installed, Windows+E Explorer, the My Computer and Recycle Bin menus with their launches,
   and the erased client area replaced by the first frame (both frames equal to a full redraw).
@@ -114,7 +114,7 @@ Host evidence only: no QEMU, image build or hardware run belongs to this record.
   and the menu items do not exist, and Windows+E launched `files Computer`.
 
 Frames reviewed through the real toolkit (`CIUKI_FONT_REVIEW`): `update-empty`, `update-ready`,
-`update-admin`, `update-staged`, `welcome-home`, `welcome-register`, `welcome-tour`.
+`update-admin`, `update-staged`, `welcome-home`, `welcome-tour` (`welcome-register` existed until fx-noregister).
 
 ## Round 2 (2026-11-11): every Start-menu path, desktop host suites
 
@@ -193,3 +193,22 @@ Frames reviewed through the real toolkit (`CIUKI_FONT_REVIEW`): `update-empty`, 
 - `tests/host/netsurf/test_probe.py` `test_start_route_follows_the_shell_menu`: the probe route is
   Windows key, P, click, and the click lies in the NetSurf row of the model; the Display probe route
   uses only access keys.
+
+## Amendment fx-noregister (2026-12-19): Register Now removed
+
+Owner decision 2026-12-19: CiukiOS is free, registering a copy means nothing to its users and no server receives
+anything, so Welcome to CiukiOS no longer offers "Register Now". Welcome has three items (Connect to the
+Internet, Discover CiukiOS, Maintain Your Computer); the first, Connect to the Internet, is selected and its
+description shown when the window opens, and the buttons start at the top of the list (y = 80, pitch 46).
+Removed: the item and its page, the Name/Organization form, the Register button, the host's `save_registration`
+callback and the `welcome_registration` record, `WELCOME_FIELD`, the registration reads in `welcome_main.c`, the
+registration paragraph and keywords of the `welcome-screen` help topic, and the Italian catalog entries. Windows 98's
+own Resource Kit (wrkc03_2.htm) lets a setup script disable the Register Now option ("Do not show the Windows
+registration wizard") and takes the registered user and organization from Setup's `[NameAndOrg]` Name/Org, so the
+Welcome item is optional there and the registered owner does not depend on it.
+
+Kept: System Properties > General still reads `Desktop\Registration` (`Owner`, `Organization`) and shows
+"Registered to:" when an owner is there (`apps/control/main.c`, `registration_load`). Setup does not write these
+values (it asks for a user name only), and Welcome was their only writer, so the row stays hidden until something
+writes them. Host evidence: `welcome_test.c` (three items, first selected with its description, layout without a gap,
+unique mnemonics, no "register" text) and re-pinned `welcome-setupui-goldens.json`.

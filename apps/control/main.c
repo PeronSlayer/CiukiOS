@@ -34,7 +34,7 @@
 #include <ciuki/audio.h>
 #include <ciuki/proc.h>
 #include "../../sdk/sysroot-overlay/include/ciuki/registry.h" /* fx-accuninst: Programs root */
-#include "../desktop/welcome_policy.h"   /* fx-bc-ux1: registration keys */
+#include "../desktop/welcome_policy.h"   /* fx-bc-ux1: registered owner keys */
 #include <ciuki/devices.h>
 #include <ciuki/net.h>
 #include <ciuki/power.h>
@@ -2084,8 +2084,9 @@ static void panel_toolkit_attach(struct cp_main *m)
      * (Print and icon workers) must ring the same channel. */
     m->ui.wake = notify_completion; m->ui.wake_ctx = m;
 }
-/* fx-bc-ux1 (BT-14): the registered owner recorded by Welcome's Register
- * Now, shown on System Properties > General as Windows 98's "Registered to". */
+/* fx-bc-ux1 (BT-14): the registered owner of the user's Desktop root, shown on
+ * System Properties > General as Windows 98's "Registered to" (fx-noregister:
+ * Welcome no longer records it; the row appears when a value is present). */
 static void registration_load(struct cp_host *h)
 {
 #ifndef __i386__

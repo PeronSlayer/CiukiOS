@@ -332,7 +332,7 @@ struct cp_host {
     const uint32_t *portrait;                                         /* 256x256 or NULL */
     uint32_t screen_w, screen_h;
     char version[65], build[65], machine[65];
-    char registered_owner[64], registered_organization[64];   /* fx-bc-ux1: Welcome's Register Now (the user's Desktop root) */
+    char registered_owner[64], registered_organization[64];   /* the registered owner of the user's Desktop root, shown as "Registered to:" (Welcome no longer writes it, fx-noregister) */
     uint64_t mem_total_k, mem_free_k; unsigned processes;
     int fonts_async;
     void (*job_notify)(void *); /* completion notification; uses host.ctx */
