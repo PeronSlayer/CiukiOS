@@ -50,7 +50,8 @@ def main():
     listing = (ROOT / 'third_party/mesa-7.11.2/CORE-PATCHES.md').read_text()
     assert all(n in listing for n in names) and '`src/mesa/tnl_dd/t_dd_vbtmp.h`' in listing, names
     copy = mesa['core_patched'](REL)
-    root = mesa['core_headers']()
+    roots = mesa['core_headers']()   # one content-addressed root per listed header (review r1 finding 1)
+    root = next(r for r in roots if (r / 'tnl_dd/t_dd_vbtmp.h').is_file())
     assert copy == root / 'tnl_dd/t_dd_vbtmp.h' and copy.read_bytes() != vendored.read_bytes(), copy
     includes = mesa['includes']()
     assert includes.index(str(root)) < includes.index(str(mesa['MESA'] / 'src/mesa')), 'the patched root precedes src/mesa'

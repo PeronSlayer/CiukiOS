@@ -808,7 +808,8 @@ int gl_mesa_bind(struct gl_context *c) {
             device=cm_device_probe(exchange,0,&a);
             if(!device && reselect()) device=cm_device_probe(exchange,0,&a);
         }
-        if(!device) { caps_probe_record(open_transient(probe_error)?CAPS_TRANSIENT:CAPS_REFUSED,&a); return -1; }
+        /* fx-d3dbeta review r1: a kernel ENOMEM is a passing memory condition, not a property of the generation. */
+        if(!device) { caps_probe_record(open_transient(probe_error) || probe_error==-12 ?CAPS_TRANSIENT:CAPS_REFUSED,&a); return -1; }
         selected();
         struct shared_device *local=gl_alloc(sizeof(*local));
         m=gl_alloc(sizeof(*m));

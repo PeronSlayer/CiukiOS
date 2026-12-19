@@ -49,26 +49,26 @@ CORE_PATCHED = ROOT / 'build/external/mesa-7.11.2-core-ciuki'
 
 
 def core_patched(rel):
-    """The patched copy of a vendored core unit (CORE_PATCHES), rebuilt when
-    the vendored file or a patch changes."""
+    """The patched copy of a vendored core unit (CORE_PATCHES), content-addressed:
+    one directory per exact content of the vendored file and its patches, so a
+    path never changes content and worktrees sharing build/external never see
+    each other's copies (fx-d3dbeta review r1 finding 1)."""
     import hashlib
     import shutil
     src = MESA / rel
     patches = [HERE / 'patches' / n for n in CORE_PATCHES[rel]]
     key = hashlib.sha256(src.read_bytes() + b''.join(p.read_bytes() for p in patches)).hexdigest()
-    out = CORE_PATCHED / rel
-    stamp = out.with_name(out.name + '.stamp')
-    if out.is_file() and stamp.is_file() and json.loads(stamp.read_text()).get('key') == key:
+    out = CORE_PATCHED / key[:16] / rel
+    if out.is_file():
         return out
     out.parent.mkdir(parents=True, exist_ok=True)
-    # Builders of different archive folders may refresh the same copy.
+    # Builders of different archive folders may create the same copy.
     staging = out.with_name(f'{out.name}.{os.getpid()}.new')
     shutil.copyfile(src, staging)
     for patch in patches:
         subprocess.run(['patch', '--batch', '--fuzz=0', '--no-backup-if-mismatch', '-i', str(patch), str(staging)],
                        check=True, stdout=subprocess.DEVNULL)
     os.replace(staging, out)
-    stamp.write_text(json.dumps({'key': key}) + '\n')
     return out
 
 
@@ -245,20 +245,18 @@ def adapt_asm(folder, src):
 
 
 def core_headers():
-    """The root of the patched copies of the listed core headers
-    (CORE_PATCHES), each brought up to date. A unit's quoted include such as
-    "tnl_dd/t_dd_vbtmp.h" is not beside the unit, so the -I order decides:
-    this root precedes MESA/src/mesa in includes()."""
-    for rel in CORE_PATCHES:
-        if rel.endswith('.h'):
-            core_patched(rel)
-    return CORE_PATCHED / 'src/mesa'
+    """One root per listed core header (CORE_PATCHES), holding only that
+    header's patched copy. A unit's quoted include such as "tnl_dd/t_dd_vbtmp.h"
+    is not beside the unit, so the -I order decides: these roots precede
+    MESA/src/mesa in includes()."""
+    return [CORE_PATCHED / core_patched(rel).relative_to(CORE_PATCHED).parts[0] / 'src/mesa'
+            for rel in CORE_PATCHES if rel.endswith('.h')]
 
 
 def includes():
     return [str(p) for p in (HERE, HERE / 'compat', ROOT / 'third_party/libdrm-headers',
             ROOT / 'third_party/linux-savage-drm', ROOT / 'third_party/linux-dri1-drm/mga', MESA / 'src/mesa/drivers/dri/mga', MESA / 'src/mesa/drivers/dri/mga/server', MESA / 'include', MESA / 'src/mapi',
-            core_headers(), MESA / 'src/mesa', MESA / 'src/glsl', MESA / 'src/mesa/drivers/dri/common',
+            *core_headers(), MESA / 'src/mesa', MESA / 'src/glsl', MESA / 'src/mesa/drivers/dri/common',
             MESA / 'src/mesa/drivers/dri/sis', MESA / 'src/mesa/drivers/dri/sis/server',
             MESA / 'src/mesa/drivers/dri/savage', MESA / 'src/mesa/drivers/dri/savage/server',
             MESA / 'src/mesa/drivers/dri/i810', MESA / 'src/mesa/drivers/dri/i810/server',
