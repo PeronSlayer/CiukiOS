@@ -72,7 +72,7 @@
      "timeout": 60,
      "since": "case",
      "wait": "^\\[win32\\] load check=direct3d:requested module=ddraw\\.dll pid=<<d3d_pid>> ",
-     "note": "fx-wormsdd: no load-time classification; the program's QueryInterface(IID_IDirect3D7) on its pristine authored DirectDraw object is the Direct3D request that hands the object to Wine's DirectDraw (wineddraw.dll).",
+     "note": "fx-wormsdd: no load-time classification; the program's QueryInterface(IID_IDirect3D7) is the Direct3D request. fx-d3dquery round 2 (9fefc6aa5): the request keeps the public authored objects and hands nothing over; fx-d3dctx: the authored DirectDraw records it once per process (sdk/win32/ddraw/direct3d.c dd_direct3d_query), the process-use diagnostic of design record section 19.2.",
      "fail": [
       "^\\[win32\\] crash pid=<<d3d_pid>> ",
       "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
@@ -82,8 +82,8 @@
      "name": "provider-choice",
      "check": "selection",
      "timeout": 120,
-     "wait": "^\\[win32\\] load check=direct3d:(?P<d3d_choice>wined3d-gl|authored-fallback-gl-refused) module=wineddraw\\.dll pid=<<d3d_pid>> ",
-     "note": "Wine's DirectDraw decides once: WineD3D on the GL provider, or the authored DirectDraw when the provider refuses (QEMU: no nominated Mesa driver).",
+     "wait": "^\\[win32\\] load check=direct3d:(?P<d3d_choice>wined3d-gl|authored-fallback-gl-refused) module=ddraw\\.dll pid=<<d3d_pid>> ",
+     "note": "fx-d3dctx: the authored DirectDraw records the choice at the first open of its private Wine provider (sdk/win32/ddraw/provider.c dd_provider_open, the program's first Direct3D operation): WineD3D on the GL provider, or the authored Direct3D without a HAL when the provider refuses (QEMU: no nominated Mesa driver, so WineD3D's capability context cannot be made current, as in the D3D8 cases). Before fx-d3dquery round 2 Wine's DirectDraw (wineddraw.dll) wrote it at the QueryInterface handover.",
      "fail": [
       "^\\[win32\\] crash pid=<<d3d_pid>> ",
       "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
@@ -182,7 +182,7 @@
      "timeout": 60,
      "since": "case",
      "wait": "^\\[win32\\] load check=direct3d:requested module=ddraw\\.dll pid=<<d3d_pid>> ",
-     "note": "fx-wormsdd: no load-time classification; the program's QueryInterface(IID_IDirect3D7) on its pristine authored DirectDraw object is the Direct3D request that hands the object to Wine's DirectDraw (wineddraw.dll).",
+     "note": "fx-wormsdd: no load-time classification; the program's QueryInterface(IID_IDirect3D7) is the Direct3D request. fx-d3dquery round 2 (9fefc6aa5): the request keeps the public authored objects and hands nothing over; fx-d3dctx: the authored DirectDraw records it once per process (sdk/win32/ddraw/direct3d.c dd_direct3d_query), the process-use diagnostic of design record section 19.2.",
      "fail": [
       "^\\[win32\\] crash pid=<<d3d_pid>> ",
       "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
@@ -192,8 +192,8 @@
      "name": "provider-choice",
      "check": "selection",
      "timeout": 120,
-     "wait": "^\\[win32\\] load check=direct3d:(?P<d3d_choice>wined3d-gl|authored-fallback-gl-refused) module=wineddraw\\.dll pid=<<d3d_pid>> ",
-     "note": "Wine's DirectDraw decides once: WineD3D on the GL provider, or the authored DirectDraw when the provider refuses (QEMU: no nominated Mesa driver).",
+     "wait": "^\\[win32\\] load check=direct3d:(?P<d3d_choice>wined3d-gl|authored-fallback-gl-refused) module=ddraw\\.dll pid=<<d3d_pid>> ",
+     "note": "fx-d3dctx: the authored DirectDraw records the choice at the first open of its private Wine provider (sdk/win32/ddraw/provider.c dd_provider_open, the program's first Direct3D operation): WineD3D on the GL provider, or the authored Direct3D without a HAL when the provider refuses (QEMU: no nominated Mesa driver, so WineD3D's capability context cannot be made current, as in the D3D8 cases). Before fx-d3dquery round 2 Wine's DirectDraw (wineddraw.dll) wrote it at the QueryInterface handover.",
      "fail": [
       "^\\[win32\\] crash pid=<<d3d_pid>> ",
       "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
@@ -336,7 +336,7 @@
      "timeout": 60,
      "since": "case",
      "wait": "^\\[win32\\] load check=direct3d:requested module=ddraw\\.dll pid=<<d3d_pid>> ",
-     "note": "fx-wormsdd: no load-time classification; the program's QueryInterface(IID_IDirect3D7) on its pristine authored DirectDraw object is the Direct3D request that hands the object to Wine's DirectDraw (wineddraw.dll).",
+     "note": "fx-wormsdd: no load-time classification; the program's QueryInterface(IID_IDirect3D7) is the Direct3D request. fx-d3dquery round 2 (9fefc6aa5): the request keeps the public authored objects and hands nothing over; fx-d3dctx: the authored DirectDraw records it once per process (sdk/win32/ddraw/direct3d.c dd_direct3d_query), the process-use diagnostic of design record section 19.2.",
      "fail": [
       "^\\[win32\\] crash pid=<<d3d_pid>> ",
       "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "
@@ -346,8 +346,8 @@
      "name": "provider-choice",
      "check": "selection",
      "timeout": 120,
-     "wait": "^\\[win32\\] load check=direct3d:(?P<d3d_choice>wined3d-gl|authored-fallback-gl-refused) module=wineddraw\\.dll pid=<<d3d_pid>> ",
-     "note": "Wine's DirectDraw decides once: WineD3D on the GL provider, or the authored DirectDraw when the provider refuses (QEMU: no nominated Mesa driver).",
+     "wait": "^\\[win32\\] load check=direct3d:(?P<d3d_choice>wined3d-gl|authored-fallback-gl-refused) module=ddraw\\.dll pid=<<d3d_pid>> ",
+     "note": "fx-d3dctx: the authored DirectDraw records the choice at the first open of its private Wine provider (sdk/win32/ddraw/provider.c dd_provider_open, the program's first Direct3D operation): WineD3D on the GL provider, or the authored Direct3D without a HAL when the provider refuses (QEMU: no nominated Mesa driver, so WineD3D's capability context cannot be made current, as in the D3D8 cases). Before fx-d3dquery round 2 Wine's DirectDraw (wineddraw.dll) wrote it at the QueryInterface handover.",
      "fail": [
       "^\\[win32\\] crash pid=<<d3d_pid>> ",
       "^\\[user \\d+\\] \\[d3dsav\\] RESULT fail "

@@ -3249,6 +3249,10 @@ static unsigned pv_bridge;
 static const void *const pb_root_vt[];
 static DDRESULT pb_query(void *,const void *,void **);
 static unsigned pv_live, pv_roots, pv_views, pv_uploads, pv_downloads, pv_fail, pv_get_version;
+/* fx-d3dctx: pv_refuse makes the open answer as ciuki_provider_open does
+ * when the GL provider refuses WineD3D (its NO3D root released,
+ * DDERR_UNSUPPORTED); pv_opens counts the opens asked. */
+static unsigned pv_refuse, pv_opens;
 static uint64_t pv_upload_bytes,pv_download_bytes;
 static DD *pv_surface;
 static struct dd_provider_ops pv_ops;
@@ -3269,6 +3273,8 @@ static DDRESULT API pv_open(uintptr_t driver, uint32_t modern, const struct dd_p
   assert(driver == 0 && modern <= 1);
   assert(budget && budget->account && budget->context);
   *out = 0;
+  pv_opens++;
+  if (pv_refuse) return DDERR_UNSUPPORTED;
   if (pv_fail == 1) return DDERR_OUTOFMEMORY;
   struct provider_fake *p = calloc(1, sizeof(*p)); assert(p);
   p->vt = pb_root_vt; p->refs = 1; p->magic = 0xc10c1u; p->kind = 1; pv_live++; pv_roots++;
@@ -3549,6 +3555,143 @@ static void provider_concurrency(void) {
 
 #include "d3dbridge.inc"
 #include "resident_test.inc"
+/* fx-d3dctx: the process-use diagnostics of a Direct3D 3-7 process. The
+ * QEMU acceptance run a12a86a4 of acc-d3dsav-d3d7 (image a2a28c938ca2fdfd,
+ * 6ee6fa421) reached the authored fallback as designed (the GL provider
+ * refused WineD3D twice: wined3d_caps_gl_ctx_create's capability context
+ * found no nominated Mesa driver, exactly as in the passing D3D8 cases) but
+ * its log had neither "direct3d:requested" nor a provider choice: both went
+ * with fx-d3dquery round 2 (9fefc6aa5), whose public authored roots open
+ * the private Wine provider lazily (provider.c dd_provider_open) instead of
+ * handing the object over at QueryInterface. The case replays d3dsav.c
+ * run7's calls on that path, then the trial machine's (the provider
+ * accepted), a change of choice within a process (bounded), a missing
+ * provider module and a transient open failure. */
+static void records_reset(void) {
+  host_load_records[0] = 0;
+  dd_direct3d_requested = dd_provider_choice = 0;
+  pv_opens = pv_refuse = pv_fail = 0;
+}
+static unsigned records_count(const char *record) {
+  unsigned n = 0;
+  for (const char *p = host_load_records; (p = strstr(p, record)); p += strlen(record))
+    n++;
+  return n;
+}
+#define REC_REQUESTED "ddraw.dll/direct3d:requested;"
+#define REC_REFUSED "ddraw.dll/direct3d:authored-fallback-gl-refused;"
+#define REC_ACCEPTED "ddraw.dll/direct3d:wined3d-gl;"
+#define REC_ABSENT "ddraw.dll/direct3d:authored-fallback-no-provider;"
+#define REC_NO_HAL "ddraw.dll/direct3d:create-device-no-hal;"
+#define ENUM7(d3d) METHOD(d3d, 3, DDRESULT (*)(DD *, void *, void *))(d3d, (void *)no_hal_enum, 0)
+#define CREATE7(d3d, target, out) \
+  METHOD(d3d, 4, DDRESULT (*)(DD *, const DDGUID *, DD *, void **))(d3d, &pb_hal, target, (void **)(out))
+static void direct3d_records(void) {
+  void *(*saved)(const char *) = dd_wine_proc;
+  pv_setup();
+  /* 1. QEMU (run a12a86a4): QueryInterface(IID_IDirect3D7) right after
+   * DirectDrawCreateEx, EnumDevices (the first open: refused), the normal
+   * level and a 3DDEVICE target (another display: a second open, refused
+   * again), CreateDevice DDERR_OUTOFMEMORY. */
+  records_reset();
+  pv_refuse = 1;
+  {
+    DD *dd = device(), *d3d = 0, *again = 0, *other = device(), *other_d3d = 0;
+    host_fail_after = 0; /* QueryInterface stays allocation-free with its record */
+    assert(Q(dd, &dd_direct3d_iids[3], &d3d) == 0);
+    host_fail_after = -1;
+    assert(!strcmp(host_load_records, REC_REQUESTED) && !pv_opens);
+    /* Once per process: the same root again, another root. */
+    assert(Q(dd, &dd_direct3d_iids[3], &again) == 0 && again == d3d && RELEASE(again));
+    assert(Q(other, &dd_direct3d_iids[3], &other_d3d) == 0);
+    assert(!strcmp(host_load_records, REC_REQUESTED));
+    no_hal_devices = 0;
+    assert(ENUM7(d3d) == 0 && !no_hal_devices && pv_opens == 1);
+    assert(!strcmp(host_load_records, REC_REQUESTED REC_REFUSED));
+    /* The refusal is final for its display: no second GL attempt. */
+    assert(ENUM7(d3d) == 0 && pv_opens == 1);
+    assert(COOP(dd, 1, DDSCL_NORMAL) == 0);
+    DD *target = surface(dd, 13, 9, 32, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY | DDSCAPS_3DDEVICE);
+    void *device3d = (void *)1;
+    assert(CREATE7(d3d, target, &device3d) == DDERR_OUTOFMEMORY && !device3d && pv_opens == 2);
+    /* The second refusal repeats no record; the other root's neither. */
+    assert(ENUM7(other_d3d) == 0 && !no_hal_devices && pv_opens == 3);
+    assert(!strcmp(host_load_records, REC_REQUESTED REC_REFUSED REC_NO_HAL));
+    RELEASE(target); RELEASE(other_d3d); RELEASE(d3d); RELEASE(other); RELEASE(dd);
+    assert(!pv_live); exit_clean();
+  }
+  /* 2. The trial machine: the provider accepted at the first open; a second
+   * device and another root make the same choice and add nothing. */
+  records_reset();
+  pv_bridge = 1;
+  {
+    DD *dd = device(), *d3d = 0, *device3d = 0, *other = device(), *other_d3d = 0, *other_device = 0;
+    DD *target = surface(dd, 13, 9, 32, DDSCAPS_3DDEVICE | DDSCAPS_SYSTEMMEMORY);
+    DD *other_target = surface(other, 13, 9, 32, DDSCAPS_3DDEVICE | DDSCAPS_SYSTEMMEMORY);
+    assert(Q(dd, &dd_direct3d_iids[3], &d3d) == 0);
+    assert(CREATE7(d3d, target, &device3d) == 0 && device3d && pb_devices == 1 && pv_opens == 1);
+    assert(!strcmp(host_load_records, REC_REQUESTED REC_ACCEPTED));
+    assert(Q(other, &dd_direct3d_iids[3], &other_d3d) == 0);
+    assert(CREATE7(other_d3d, other_target, &other_device) == 0 && pb_devices == 2 && pv_opens == 2);
+    assert(!strcmp(host_load_records, REC_REQUESTED REC_ACCEPTED));
+    RELEASE(other_device); RELEASE(other_target); RELEASE(other_d3d); RELEASE(other);
+    RELEASE(device3d); RELEASE(target); RELEASE(d3d); RELEASE(dd);
+    assert(!pv_live && !pb_devices); exit_clean();
+  }
+  /* 3. A choice that changes within the process (a refused root, then an
+   * accepted one, and so on) is recorded at each change, at most eight
+   * lines: a program that alternates for ever cannot fill the log. */
+  records_reset();
+  for (unsigned i = 0; i < 12; i++) {
+    pv_refuse = !(i & 1);
+    DD *dd = device(), *d3d = 0, *device3d = 0;
+    DD *target = surface(dd, 13, 9, 32, DDSCAPS_3DDEVICE | DDSCAPS_SYSTEMMEMORY);
+    assert(Q(dd, &dd_direct3d_iids[3], &d3d) == 0);
+    DDRESULT r = CREATE7(d3d, target, &device3d);
+    assert(pv_refuse ? r == DDERR_OUTOFMEMORY && !device3d : r == 0 && device3d);
+    if (device3d) RELEASE(device3d);
+    RELEASE(target); RELEASE(d3d); RELEASE(dd);
+    assert(!pv_live && !pb_devices); exit_clean();
+    unsigned lines = i + 1 < 8 ? i + 1 : 8;
+    assert(records_count(REC_REQUESTED) == 1 && records_count(REC_REFUSED) == (lines + 1) / 2 &&
+           records_count(REC_ACCEPTED) == lines / 2);
+  }
+  static const char order[] = REC_REQUESTED REC_REFUSED REC_ACCEPTED REC_REFUSED;
+  assert(!strncmp(host_load_records, order, sizeof(order) - 1));
+  /* 4. No provider module (wineddraw.dll or its entry missing): the same
+   * fallback, its own record. */
+  records_reset();
+  dd_wine_proc = absent_proc;
+  {
+    DD *dd = device(), *d3d = 0;
+    assert(Q(dd, &dd_direct3d_iids[3], &d3d) == 0);
+    no_hal_devices = 0;
+    assert(ENUM7(d3d) == 0 && !no_hal_devices && !pv_opens);
+    assert(!strcmp(host_load_records, REC_REQUESTED REC_ABSENT));
+    RELEASE(d3d); RELEASE(dd); exit_clean();
+  }
+  /* 5. A transient failure (out of memory at the open) decides nothing and
+   * is retried: the open that succeeds records the choice. */
+  records_reset();
+  dd_wine_proc = pv_proc;
+  {
+    DD *dd = device(), *d3d = 0, *device3d = 0;
+    DD *target = surface(dd, 13, 9, 32, DDSCAPS_3DDEVICE | DDSCAPS_SYSTEMMEMORY);
+    assert(Q(dd, &dd_direct3d_iids[3], &d3d) == 0);
+    pv_fail = 1;
+    assert(CREATE7(d3d, target, &device3d) == DDERR_OUTOFMEMORY && !device3d && pv_opens == 1);
+    assert(!strcmp(host_load_records, REC_REQUESTED));
+    pv_fail = 0;
+    assert(CREATE7(d3d, target, &device3d) == 0 && device3d && pv_opens == 2);
+    assert(!strcmp(host_load_records, REC_REQUESTED REC_ACCEPTED));
+    RELEASE(device3d); RELEASE(target); RELEASE(d3d); RELEASE(dd);
+    assert(!pv_live && !pb_devices); exit_clean();
+  }
+  pv_bridge = 0; dd_wine_proc = saved;
+  puts("PASS fx-d3dctx Direct3D process records: direct3d:requested once at QueryInterface, the provider choice at "
+       "the first open (refused on QEMU, accepted on the trial machine), each later change up to 8 lines, "
+       "no provider, transient failures retried");
+}
 int main(int argc, char **argv) {
   assert(argc >= 2);
   if (!strcmp(argv[1],"resident")) { resident_ddraw_test(); return 0; }
@@ -3584,6 +3727,7 @@ int main(int argc, char **argv) {
   else if (!strcmp(argv[1],"caps-class")) caps_class();
   else if (!strcmp(argv[1],"direct3d-no-hal")) direct3d_no_hal();
   else if (!strcmp(argv[1],"direct3d-handover")) direct3d_handover();
+  else if (!strcmp(argv[1],"direct3d-records")) direct3d_records(); /* fx-d3dctx */
   else if (!strcmp(argv[1],"public-bridge")) public_bridge_fake();
   else if (!strcmp(argv[1],"provider-resources")) provider_resources();
   else if (!strcmp(argv[1],"provider-concurrency")) provider_concurrency();

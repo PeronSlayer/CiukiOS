@@ -2787,3 +2787,11 @@ false pending the lead's review, integration and exact-image gates. No public
 SDK/kernel ABI changed; no memory limit, hardware reservation or panic path was
 added. These qualification limits are separate from completion of the authorized
 implementation and its runnable host checks.
+
+### 19.12 Provider-choice records come from ddraw.dll (fx-d3dctx, 2026-12-19)
+
+Since fx-d3dquery the Direct3D decision is taken in `ddraw.dll` at the request (sdk/win32/ddraw/direct3d.c), so the
+records `load check=direct3d:requested`, the chosen provider and the fallback records named in sections 3 and 16 are
+now written with `module=ddraw.dll`, not `module=wineddraw.dll`. Their names and meaning are unchanged; at most one
+"requested" record and eight choice records per process. The acc-d3dsav D3D7 cases expect them from `ddraw.dll`
+(docs/validation/fx-d3dctx.md).

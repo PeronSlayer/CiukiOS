@@ -2228,21 +2228,38 @@ class D3dsavSuiteTests(Base):
     START = r'[win32] start pid=12 exe=C:\System\Win32\Fixtures\d3dsav.exe pe=00000000:0000a000 shims= tick_ms=53096'
     # fx-d3dsav round 13 (merge with fx-wormsdd): no load-time classification
     # records any more; the program's QueryInterface(IID_IDirect3D7) records
-    # the request (sdk/win32/ddraw/direct3d.c record_once).
+    # the request. fx-d3dctx: fx-d3dquery round 2 (9fefc6aa5) removed that
+    # record and Wine's provider-choice record with the QueryInterface
+    # handover; the authored DirectDraw writes both again (direct3d.c
+    # dd_direct3d_query, provider.c dd_provider_open), the choice from
+    # ddraw.dll. The QEMU rows below are the records of the QEMU runs
+    # a12a86a4 (d3d7), 56a480b5 (d3d7-2d) and 0d5bfb73 (d3d7-retarget) of
+    # image a2a28c938ca2fdfd (6ee6fa421) with those two records added where
+    # the fixed code writes them (BASE_A12A86A4 below is the d3d7 run as it was).
     REQUESTED = ['[win32] load check=direct3d:requested module=ddraw.dll pid=12 tid=36']
+    REFUSED = '[win32] load check=direct3d:authored-fallback-gl-refused module=ddraw.dll pid=12 tid=36'
+    NO_HAL = '[win32] load check=direct3d:create-device-no-hal module=ddraw.dll pid=12 tid=36'
     QEMU = {
         'acc-d3dsav-d3d7': ['[user 71] [d3dsav] start api=7 frames=120 windowed=0', '[user 71] [d3dsav] watchdog ms=180000',
-                            '[win32] load check=direct3d:no-hal module=ddraw.dll pid=12 tid=36',
-                            '[win32] load check=direct3d:authored-fallback-gl-refused module=wineddraw.dll pid=12 tid=36',
-                            '[win32] load check=direct3d:create-device-no-hal module=ddraw.dll pid=12 tid=36',
+                            REFUSED, NO_HAL,
                             '[user 71] [d3dsav] path=fallback api=7 reason=no-hal-device createdevice=8007000e',
                             '[user 71] [d3dsav] RESULT pass path=fallback api=7'],
+        # fx-d3dctx: "7 60 2" on the authored fallback (run 56a480b5): DirectDraw 2D at the normal level.
+        'acc-d3dsav-d3d7-2d': ['[user 71] [d3dsav] start api=7 frames=60 windowed=0',
+                               '[user 71] [d3dsav] normal2d requested api=7', '[user 71] [d3dsav] watchdog ms=150000',
+                               REFUSED,
+                               '[user 71] [d3dsav] normal2d path=fallback ddcaps2=00020800 judged=1',
+                               '[user 71] [d3dsav] normal2d offscreen bits=32 masks=00ff0000,0000ff00,000000ff lock=0 blt=0 '
+                               'stretch_fill=0',
+                               '[user 71] [d3dsav] frame=60 total_ms=998',
+                               '[user 71] [d3dsav] frames=60 ms=998 min_ms=1 max_ms=356 lost=0',
+                               '[user 71] [d3dsav] normal2d primary samples=260 mismatches=0',
+                               '[user 71] [d3dsav] normal2d window dc=1 samples=260 mismatches=0 judged=1',
+                               '[user 71] [d3dsav] RESULT pass path=fallback api=7 mode=normal2d judged=1'],
         # fx-d3dsav round 12: "7 60 r" on the authored fallback (no HAL device: the retarget steps skip).
         'acc-d3dsav-d3d7-retarget': ['[user 71] [d3dsav] start api=7 frames=60 windowed=0',
                                      '[user 71] [d3dsav] retarget7 requested api=7', '[user 71] [d3dsav] watchdog ms=150000',
-                                     '[win32] load check=direct3d:no-hal module=ddraw.dll pid=12 tid=36',
-                                     '[win32] load check=direct3d:authored-fallback-gl-refused module=wineddraw.dll pid=12 tid=36',
-                                     '[win32] load check=direct3d:create-device-no-hal module=ddraw.dll pid=12 tid=36',
+                                     REFUSED, NO_HAL,
                                      '[user 71] [d3dsav] path=fallback api=7 reason=no-hal-device createdevice=8007000e',
                                      '[user 71] [d3dsav] RESULT pass path=fallback api=7'],
         'acc-d3dsav-d3d8': ['[user 71] [d3dsav] start api=8 frames=120 windowed=0', '[user 71] [d3dsav] watchdog ms=180000',
@@ -2259,7 +2276,7 @@ class D3dsavSuiteTests(Base):
              '[user 71] [d3dsav] frames=120 ms=4000 min_ms=30 max_ms=40 fps_x10=300']
     SAVAGE = {
         'acc-d3dsav-d3d7': ['[user 71] [d3dsav] start api=7 frames=120 windowed=0',
-                            '[win32] load check=direct3d:wined3d-gl module=wineddraw.dll pid=12 tid=36',
+                            '[win32] load check=direct3d:wined3d-gl module=ddraw.dll pid=12 tid=36',
                             '[user 71] [d3dsav] device api=7 ops=0000104f stages=2 textures=2 raster=00000000 '
                             'ddcaps2=a0080000 dxt1=1',
                             '[user 71] [d3dsav] device7 windowed=0 width=640 height=480', *CASES,
@@ -2267,7 +2284,7 @@ class D3dsavSuiteTests(Base):
         # fx-d3dsav round 12: the records d3dsav.c writes in "r" mode on a HAL device.
         'acc-d3dsav-d3d7-retarget': [
             '[user 71] [d3dsav] start api=7 frames=60 windowed=0', '[user 71] [d3dsav] retarget7 requested api=7',
-            '[win32] load check=direct3d:wined3d-gl module=wineddraw.dll pid=12 tid=36',
+            '[win32] load check=direct3d:wined3d-gl module=ddraw.dll pid=12 tid=36',
             '[user 71] [d3dsav] device api=7 ops=0000104f stages=2 textures=2 raster=00000000 ddcaps2=a0000000 dxt1=1',
             '[user 71] [d3dsav] device7 windowed=0 width=640 height=480',
             '[user 71] [d3dsav] case=modulate validate=00000000 passes=1',
@@ -2296,11 +2313,11 @@ class D3dsavSuiteTests(Base):
     def setUpClass(cls):
         cls.cases = {c['id']: c for c in json.loads((ROOT / 'tests/suites/acc-d3dsav.json').read_text())['cases']}
 
-    def replay(self, case_id, program, mutate=None):
+    def replay(self, case_id, program, mutate=None, requested=True):
         c = copy.deepcopy(self.cases[case_id])
         if mutate:
             mutate(c)
-        rows = [self.START, *(self.REQUESTED if case_id in ('acc-d3dsav-d3d7', 'acc-d3dsav-d3d7-retarget') else []),
+        rows = [self.START, *(self.REQUESTED if case_id.startswith('acc-d3dsav-d3d7') and requested else []),
                 *program]
         # Every record arrives in the batch after the Run command's Enter,
         # the worst case for steps whose alternatives overlap.
@@ -2327,6 +2344,32 @@ class D3dsavSuiteTests(Base):
                 if case_id == 'acc-d3dsav-d3d8':
                     self.assertEqual(states['gamma'], 'skipped')
                 self.assertTrue(all(v in ('pass', 'skipped') for v in states.values()), states)
+
+    # fx-d3dctx: the D3D7 records of run a12a86a4 as the base code wrote them
+    # (serial.log lines 714-1281, the program's and DirectDraw's records):
+    # the authored fallback as designed, but no request and no choice record.
+    BASE_A12A86A4 = ['[user 71] [d3dsav] start api=7 frames=120 windowed=0', '[user 71] [d3dsav] watchdog ms=180000',
+                     NO_HAL, '[user 71] [d3dsav] path=fallback api=7 reason=no-hal-device createdevice=8007000e',
+                     '[user 71] [d3dsav] RESULT pass path=fallback api=7']
+
+    def test_a12a86a4_failure_reproduced_without_the_process_records(self):
+        """fx-d3dctx: the QEMU failure of acc-d3dsav-d3d7, -2d and -retarget on image a2a28c938ca2fdfd: the
+        program passed on the authored fallback, the case timed out at its first selection step."""
+        s = self.replay('acc-d3dsav-d3d7', self.BASE_A12A86A4, requested=False)
+        self.assertIn('step direct3d-request: timeout after 60 s', s.failed)
+        # The request record alone is not enough: the provider choice is the next step.
+        s = self.replay('acc-d3dsav-d3d7', self.BASE_A12A86A4)
+        self.assertIn('step provider-choice: timeout after 120 s', s.failed)
+        # The choice written as Wine's DirectDraw wrote it before fx-d3dquery (module=wineddraw.dll) is not
+        # the authored DirectDraw's record.
+        program = [*self.BASE_A12A86A4[:2], self.REFUSED.replace('module=ddraw.dll', 'module=wineddraw.dll'),
+                   *self.BASE_A12A86A4[2:]]
+        s = self.replay('acc-d3dsav-d3d7', program)
+        self.assertIn('step provider-choice: timeout', s.failed)
+        # The fixed code's records pass.
+        s = self.replay('acc-d3dsav-d3d7', self.QEMU['acc-d3dsav-d3d7'])
+        self.assertIsNone(s.failed, s.state)
+        self.assertEqual(s.vars['d3d_choice'], 'authored-fallback-gl-refused')
 
     def test_e50fc996_failure_reproduced_by_the_old_gamma_step(self):
         def old(c):

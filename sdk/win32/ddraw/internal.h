@@ -209,6 +209,10 @@ extern DWORD dd_direct3d_no_hal;
 /* Static supported-family QI; private Wine module export resolution. */
 DDRESULT dd_direct3d_query(DD *, unsigned index, const DDGUID *, void **);
 extern DWORD dd_direct3d_proven; /* explicit board diagnostic only */
+/* fx-d3dctx: process-use diagnostics, written once per process (direct3d.c
+ * direct3d:requested) and at each change of the provider choice
+ * (provider.c); host tests reset them between modelled processes. */
+extern DWORD dd_direct3d_requested, dd_provider_choice;
 extern void *(*dd_wine_proc)(const char *);
 /* provider.c: internal resource operations, called with the DD lock held.
  * Every call into Wine drops that lock. Views contain only private pointers. */
