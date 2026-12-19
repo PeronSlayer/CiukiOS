@@ -695,7 +695,12 @@
             ]
           ]
         ]
-      }
+      },
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["6720f705a9234bdf38a7a71e43fbcbaef06702b8e6d5ee0aab4d833142e9ecfb", [305]],
+         ["691fbd0687495041a436827e91705a95cb1df1207e15d7c0ac4400d1e0ed1e5e", [293]]
+       ]}
     ],
     "scripts/vm/ciukios-virtualbox.sh": [
       {
@@ -26914,6 +26919,15 @@
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
          ["73feb9f610bc43e8557e9dcdca25cebc351e614ca87d39413a9e1f0bac0badfb", [5]],
          ["d2c77acf063761460abcf7d2b73bc706a0b464b05600f28860d5ade419c5e2be", [6]]
+       ]}
+    ],
+    "sdk/win32/audio/active_graph.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["0a1284f33ceb3d10507638d76eb3d3257954d0003e71c45807a2ab097fafc7d3", [374]],
+         ["5818deb1376218b0646f05088400788df67400916ef87d20293293dc2dc79287", [371]],
+         ["46025ef198f84070e197a6122d24dbe211314d30f7a2bc0a80e326906656c8a1", [363]],
+         ["b9ed3875e7daf7483213dd6031c3466de0bcb7d238d065e26d37811a3dc61a22", [352]]
        ]}
     ],
     "sdk/win32/audio/compat98.c": [

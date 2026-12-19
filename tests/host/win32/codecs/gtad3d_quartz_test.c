@@ -68,9 +68,9 @@ struct posted {struct msg m;int hardware;};
 #define QUEUE 64
 struct uthread {uint32_t id;const char *name;struct sent *sent;struct posted queue[QUEUE];unsigned head,count;char doing[96];};
 static __thread struct uthread *self;
-static struct uthread threads[8];static unsigned thread_count;
+static struct uthread threads[16];static unsigned thread_count;
 static struct uthread *register_thread(const char *name){
-  pthread_mutex_lock(&big);CHECK(thread_count<8);struct uthread *t=&threads[thread_count++];t->id=thread_count;t->name=name;pthread_mutex_unlock(&big);
+  pthread_mutex_lock(&big);CHECK(thread_count<16);struct uthread *t=&threads[thread_count++];t->id=thread_count;t->name=name;pthread_mutex_unlock(&big);
   self=t;return t;
 }
 static void doing(const char *what){if(self)snprintf(self->doing,sizeof(self->doing),"%s",what);}
@@ -87,8 +87,9 @@ void EnterCriticalSection(void *p){pthread_mutex_lock((pthread_mutex_t *)((RTL_C
 void LeaveCriticalSection(void *p){pthread_mutex_unlock((pthread_mutex_t *)((RTL_CRITICAL_SECTION *)p)->DebugInfo);}
 void DeleteCriticalSection(void *p){pthread_mutex_t *m=(void *)((RTL_CRITICAL_SECTION *)p)->DebugInfo;pthread_mutex_destroy(m);free(m);}
 void *CreateEventA(void *s,int manual,int initial,const char *name){(void)s;(void)name;struct handle *h=calloc(1,sizeof(*h));CHECK(h);h->manual=manual;h->signaled=initial;return h;}
-int SetEvent(void *p){pthread_mutex_lock(&big);((struct handle *)p)->signaled=1;pthread_cond_broadcast(&changed);pthread_mutex_unlock(&big);return 1;}
-int ResetEvent(void *p){pthread_mutex_lock(&big);((struct handle *)p)->signaled=0;pthread_mutex_unlock(&big);return 1;}
+/* A null handle fails (ERROR_INVALID_HANDLE), as on Windows. */
+int SetEvent(void *p){if(!p)return 0;pthread_mutex_lock(&big);((struct handle *)p)->signaled=1;pthread_cond_broadcast(&changed);pthread_mutex_unlock(&big);return 1;}
+int ResetEvent(void *p){if(!p)return 0;pthread_mutex_lock(&big);((struct handle *)p)->signaled=0;pthread_mutex_unlock(&big);return 1;}
 static int take(struct handle *h){if(!h->signaled)return 0;if(!h->kind && !h->manual)h->signaled=0;return 1;}
 static uint32_t deadline(uint32_t timeout){return timeout==0xffffffffu?0xffffffffu:now_ms()+timeout;}
 static int expired(uint32_t until){return until!=0xffffffffu && (int32_t)(now_ms()-until)>=0;}
@@ -108,15 +109,18 @@ uint32_t WaitForMultipleObjects(uint32_t n,void *const *hs,int all,uint32_t time
 /* CIUKI_GTAD3D_ATTACH_FAIL=1: the second graph's worker ends before its
  * routine, as kernel32 thread_entry ends a thread whose DLL thread attach
  * failed (ExitThread(1114)). */
-static int attach_fail;static unsigned graph_threads;
+static int attach_fail;static unsigned graph_workers;
 static void *thread_start(void *p){struct handle *h=p;register_thread(h->name);if(!h->fail){h->start(h->arg);doing("exited");}else doing("exited (thread attach failed)");
   pthread_mutex_lock(&big);h->signaled=1;pthread_cond_broadcast(&changed);pthread_mutex_unlock(&big);return 0;}
-static const char *next_thread_name="graph worker";
+/* The graph starts its worker first (round 4), then its notification
+ * thread (round 5): threads are named by their routine. */
+static uint32_t (*worker_routine)(void *);
 void *CreateThread(void *s,uint32_t stack,uint32_t (*fn)(void *),void *arg,uint32_t flags,uint32_t *id){(void)s;(void)stack;(void)flags;(void)id;
-  struct handle *h=calloc(1,sizeof(*h));CHECK(h);h->kind=1;h->start=fn;h->arg=arg;h->name=next_thread_name;h->fail=attach_fail && ++graph_threads==2;
+  if(!worker_routine)worker_routine=fn;int worker=fn==worker_routine;
+  struct handle *h=calloc(1,sizeof(*h));CHECK(h);h->kind=worker?1:2;h->start=fn;h->arg=arg;h->name=worker?"graph worker":"graph notifier";h->fail=worker && attach_fail && ++graph_workers==2;
   CHECK(!pthread_create(&h->thread,0,thread_start,h));return h;}
-static unsigned threads_joined;
-int CloseHandle(void *p){struct handle *h=p;if(h->kind){pthread_join(h->thread,0);threads_joined++;}free(h);return 1;}
+static unsigned threads_joined,notifiers_joined;
+int CloseHandle(void *p){struct handle *h=p;if(h->kind){pthread_join(h->thread,0);if(h->kind==1)threads_joined++;else notifiers_joined++;}free(h);return 1;}
 uint32_t GetTickCount(void){return now_ms();}
 uint32_t GetCurrentThreadId(void){return self?self->id:0;}
 
@@ -129,15 +133,19 @@ uint32_t GetCurrentThreadId(void){return self?self->id:0;}
 #define WM_STYLECHANGING 0x007Cu
 #define WM_STYLECHANGED 0x007Du
 #define WM_WINDOWPOSCHANGING 0x0046u
+#define WM_SETCURSOR 0x0020u
+#define WM_MOUSEMOVE 0x0200u
+#define HTCLIENT 1u
+#define HWND_MESSAGE_ID ((uintptr_t)(intptr_t)-3)
 #define WM_GRAPHNOTIFY (0x0400u+13)
 #define WS_CHILD 0x40000000
 #define WS_POPUP ((int32_t)0x80000000)
 typedef intptr_t (*wndproc)(uintptr_t,uint32_t,uintptr_t,intptr_t);
 struct window {uintptr_t h;struct uthread *owner;uintptr_t parent;int32_t style;int visible,alive;void *drain;wndproc proc;};
-static struct window windows[8];static unsigned window_count;
+static struct window windows[16];static unsigned window_count;
 static struct window *window_of(uintptr_t h){for(unsigned i=0;i<window_count;i++)if(windows[i].h==h && windows[i].alive)return &windows[i];return 0;}
 static uintptr_t create_window(wndproc proc,int32_t style){
-  pthread_mutex_lock(&big);CHECK(window_count<8);struct window *w=&windows[window_count++];
+  pthread_mutex_lock(&big);CHECK(window_count<16);struct window *w=&windows[window_count++];
   *w=(struct window){.h=0x1000+window_count*0x10,.owner=self,.style=style,.alive=1,.proc=proc};uintptr_t h=w->h;pthread_mutex_unlock(&big);return h;
 }
 /* Deliver the messages other threads sent this thread (big held). */
@@ -159,9 +167,14 @@ intptr_t SendMessageA(uintptr_t h,uint32_t m,uintptr_t wp,intptr_t lp){
   while(!s.done){deliver_sent();if(!s.done)wait_changed(0xffffffffu);}
   memcpy(self->doing,was,sizeof(was));pthread_mutex_unlock(&big);return s.result;
 }
+/* A mouse move replaces a mouse move still queued for the same window, as
+ * Windows coalesces WM_MOUSEMOVE (Wine 10.0 server/queue.c merge_message). */
 static void post(uintptr_t h,uint32_t m,uintptr_t wp,intptr_t lp,int hardware){
   pthread_mutex_lock(&big);struct window *w=window_of(h);
-  if(w){struct uthread *t=w->owner;CHECK(t->count<QUEUE);t->queue[(t->head+t->count++)%QUEUE]=(struct posted){{h,m,wp,lp,now_ms(),{0,0}},hardware};pthread_cond_broadcast(&changed);}
+  if(w){struct uthread *t=w->owner;struct posted *last=t->count?&t->queue[(t->head+t->count-1)%QUEUE]:0;
+    if(hardware && m==0x0200u && last && last->hardware && last->m.message==m && last->m.window==h)last->m=(struct msg){h,m,wp,lp,now_ms(),{0,0}};
+    else{CHECK(t->count<QUEUE);t->queue[(t->head+t->count++)%QUEUE]=(struct posted){{h,m,wp,lp,now_ms(),{0,0}},hardware};}
+    pthread_cond_broadcast(&changed);}
   pthread_mutex_unlock(&big);
 }
 int PostMessageA(uintptr_t h,uint32_t m,uintptr_t wp,intptr_t lp){post(h,m,wp,lp,0);return 1;}
@@ -175,12 +188,15 @@ int PeekMessageA(struct msg *out,uintptr_t h,uint32_t lo,uint32_t hi,uint32_t fl
   if(flags&1){self->head=(self->head+1)%QUEUE;self->count--;}
   struct window *w=window_of(p.m.window);int32_t style=w?w->style:0;uintptr_t parent=w?w->parent:0;
   pthread_mutex_unlock(&big);*out=p.m;
-  if((flags&1) && p.hardware && p.m.message==WM_LBUTTONDOWN){
-    if(!click_retrieved){click_retrieved=now_ms();click_during_hold=__atomic_load_n(&decoder_holding,__ATOMIC_ACQUIRE);}
-    /* WM_PARENTNOTIFY for a button pressed over a child window (CiukiOS
-     * input.c u32_mouse_notify, Wine win32u send_parent_notify). */
-    if((style&(WS_CHILD|WS_POPUP))==WS_CHILD && parent)SendMessageA(parent,WM_PARENTNOTIFY,WM_LBUTTONDOWN,0);
-  }
+  if((flags&1) && p.hardware && p.m.message==WM_LBUTTONDOWN && !click_retrieved){click_retrieved=now_ms();click_during_hold=__atomic_load_n(&decoder_holding,__ATOMIC_ACQUIRE);}
+  /* Round 5: CiukiOS input.c u32_mouse_notify sends WM_SETCURSOR to the
+   * window of each mouse message it removes (DefWindowProc forwards it to the
+   * parent, windows.c), then WM_PARENTNOTIFY for a button pressed over a
+   * child window (Wine win32u send_parent_notify). */
+  if((flags&1) && p.hardware && p.m.message>=WM_MOUSEMOVE && p.m.message<=0x209u)
+    SendMessageA(p.m.window,WM_SETCURSOR,p.m.window,(intptr_t)(HTCLIENT|(p.m.message<<16)));
+  if((flags&1) && p.hardware && p.m.message==WM_LBUTTONDOWN && (style&(WS_CHILD|WS_POPUP))==WS_CHILD && parent)
+    SendMessageA(parent,WM_PARENTNOTIFY,WM_LBUTTONDOWN,0);
   return 1;
 }
 int TranslateMessage(const struct msg *m){(void)m;return 1;}
@@ -217,6 +233,15 @@ int SetWindowPos(uintptr_t h,uintptr_t after,int x,int y,int cx,int cy,uint32_t 
 int SetPropA(uintptr_t h,const char *name,void *value){CHECK(!strcmp(name,MCI_CIUKI_DRAIN_PROP));pthread_mutex_lock(&big);struct window *w=window_of(h);if(w)w->drain=value;pthread_mutex_unlock(&big);return !!w;}
 void *GetPropA(uintptr_t h,const char *name){CHECK(!strcmp(name,MCI_CIUKI_DRAIN_PROP));pthread_mutex_lock(&big);struct window *w=window_of(h);void *v=w?w->drain:0;pthread_mutex_unlock(&big);return v;}
 void *RemovePropA(uintptr_t h,const char *name){CHECK(!strcmp(name,MCI_CIUKI_DRAIN_PROP));pthread_mutex_lock(&big);struct window *w=window_of(h);void *v=w?w->drain:0;if(w)w->drain=0;pthread_mutex_unlock(&big);return v;}
+static void destroy_window(uintptr_t h);
+/* Round 5: the graph's notification thread creates a message-only STATIC
+ * window (HWND_MESSAGE) and destroys it at the end. */
+static unsigned message_windows,message_windows_destroyed;
+uintptr_t CreateWindowExA(uint32_t ex,const char *klass,const char *title,uint32_t style,int x,int y,int cx,int cy,uintptr_t parent,uintptr_t menu,void *instance,void *param){
+  (void)title;(void)x;(void)y;(void)cx;(void)cy;(void)menu;(void)instance;(void)param;
+  CHECK(!ex && !strcmp(klass,"STATIC") && !style && parent==HWND_MESSAGE_ID);
+  uintptr_t h=create_window(0,0);pthread_mutex_lock(&big);window_of(h)->parent=HWND_MESSAGE_ID;message_windows++;pthread_mutex_unlock(&big);return h;}
+int DestroyWindow(uintptr_t h){pthread_mutex_lock(&big);struct window *w=window_of(h);CHECK(w && w->parent==HWND_MESSAGE_ID);message_windows_destroyed++;pthread_mutex_unlock(&big);destroy_window(h);return 1;}
 /* DestroyWindow on the owner thread: a child notifies its parent first. */
 static void destroy_window(uintptr_t h){
   pthread_mutex_lock(&big);struct window *w=window_of(h);CHECK(w && w->owner==self);int32_t style=w->style;uintptr_t parent=w->parent;pthread_mutex_unlock(&big);
@@ -243,6 +268,11 @@ static intptr_t video_proc(uintptr_t h,uint32_t m,uintptr_t wp,intptr_t lp){
   if(m==WM_LBUTTONDOWN || m==WM_LBUTTONUP){void *drain=GetPropA(h,MCI_CIUKI_DRAIN_PROP);if(drain){PostMessageA((uintptr_t)drain,m,wp,lp);return 0;}}
   if(m==WM_CIUKI_AVI_DESTROY){destroy_window(h);return 0;}
   if(m==WM_CLOSE){pthread_mutex_lock(&mci_lock);for(unsigned i=0;i<4;i++)if(clips[i].id && clips[i].window==h)halt(&clips[i]);pthread_mutex_unlock(&mci_lock);ShowWindow(h,0);return 0;}
+  /* mciavi's window procedure leaves WM_SETCURSOR to DefWindowProc, which
+   * sends it to the parent first (CiukiOS windows.c, Microsoft Learn
+   * WM_SETCURSOR: "The DefWindowProc function passes the WM_SETCURSOR
+   * message to a parent window before processing"). */
+  if(m==WM_SETCURSOR){uintptr_t parent=GetParent(h);if(parent && parent!=HWND_MESSAGE_ID && SendMessageA(parent,m,wp,lp))return 1;return 0;}
   return 0;
 }
 static uintptr_t current_video;
@@ -291,12 +321,14 @@ uint32_t mciSendCommandW(uint32_t device,uint32_t message,uintptr_t flags,void *
  * request one pass is a slow frame: the lock stays held until the click has
  * been retrieved or 1500 ms passed. */
 static volatile int quit_service,hold_request;
+static volatile uint32_t hold_for_ms; /* round 5: a slow frame of this length (0: until the click) */
 static void *service_thread(void *p){(void)p;register_thread("MCI service");
   while(!__atomic_load_n(&quit_service,__ATOMIC_ACQUIRE)){
     doing("frame pass (MCI lock)");pthread_mutex_lock(&mci_lock);
     if(__atomic_exchange_n(&hold_request,0,__ATOMIC_ACQ_REL)){
       __atomic_store_n(&decoder_holding,1,__ATOMIC_RELEASE);uint32_t start=now_ms();
-      while(!click_retrieved && now_ms()-start<1500)sleep_ms(2);
+      uint32_t hold=__atomic_load_n(&hold_for_ms,__ATOMIC_ACQUIRE);
+      while(hold?now_ms()-start<hold:!click_retrieved && now_ms()-start<1500)sleep_ms(2);
       __atomic_store_n(&decoder_holding,0,__ATOMIC_RELEASE);
     }
     for(unsigned i=0;i<4;i++){struct clip *c=&clips[i];
@@ -330,11 +362,26 @@ typedef int32_t (*putpos_fn)(void *,int32_t,int32_t,int32_t,int32_t);
 typedef int32_t (*drain_fn)(void *,intptr_t);
 typedef int32_t (*event_fn)(void *,int32_t *,intptr_t *,intptr_t *,int32_t);
 typedef int32_t (*free_fn)(void *,int32_t,intptr_t,intptr_t);
+typedef int32_t (*wait_fn)(void *,int32_t,int32_t *);
+typedef int32_t (*handle_fn)(void *,uintptr_t *);
+typedef int32_t (*time_fn)(void *,int64_t *);
 static void *gb,*mc,*me,*ms,*vw;
 static uintptr_t game;
 static volatile int movie_done,skip,lease_held;
 static unsigned completes,drained_clicks,game_parent_notifies;
 static unsigned failed_creations;
+/* Round 5 scenarios. CIUKI_GTAD3D_WAIT=1/2/3: after Run, GTAtitles.mpg is
+ * waited for without pumping messages, in IMediaEvent::WaitForCompletion
+ * (1), GetEvent(INFINITE) (2) or a wait on the GetEventHandle event (3),
+ * while the mouse moves over the child video window. CIUKI_GTAD3D_NESTED=1:
+ * End Task's WM_CLOSE reaches the game window while the main thread is
+ * inside a graph call (IMediaSeeking::GetCurrentPosition), and the handler
+ * releases the graph. CIUKI_GTAD3D_NESTED=2: the same inside
+ * IMediaControl::Pause, a state transition that still updates the graph's
+ * events after the nested final Release ended its threads. */
+static int wait_mode,nested_mode;
+static volatile int waiting_unpumped,in_graph_call,closed_by_wm_close;
+static unsigned mouse_moves,game_setcursors,nested_refusals;
 /* PlayMovieInWindow; a failed CoCreateInstance leaves no clip (re3: the
  * program goes on without the movie). */
 static int play_movie(const char *file){
@@ -368,7 +415,19 @@ static void close_clip(void){
   METHOD(me,2,ref_fn)(me);METHOD(ms,2,ref_fn)(ms);METHOD(mc,2,ref_fn)(mc);METHOD(vw,2,ref_fn)(vw);METHOD(gb,2,ref_fn)(gb);
   gb=mc=me=ms=vw=0;doing("main loop");
 }
+/* The WM_CLOSE handler's CloseClip inside a graph call of the same thread:
+ * the calls that need the worker are refused (VFW_E_WRONG_STATE), and the
+ * releases end with the graph's final Release. */
+static void close_clip_nested(void){
+  doing("WM_CLOSE: CloseClip inside the graph call");
+  if(METHOD(mc,9,simple_fn)(mc)==(int32_t)0x80040227u)nested_refusals++;
+  METHOD(me,13,notify_fn)(me,0,0,0);
+  METHOD(me,2,ref_fn)(me);METHOD(ms,2,ref_fn)(ms);METHOD(mc,2,ref_fn)(mc);METHOD(vw,2,ref_fn)(vw);CHECK(!METHOD(gb,2,ref_fn)(gb));
+  gb=mc=me=ms=vw=0;closed_by_wm_close=1;
+}
 static intptr_t game_proc(uintptr_t h,uint32_t m,uintptr_t wp,intptr_t lp){(void)h;(void)lp;
+  if(m==WM_SETCURSOR){game_setcursors++;return 1;}
+  if(m==WM_CLOSE && nested_mode && gb && in_graph_call){close_clip_nested();return 0;}
   if(m==WM_GRAPHNOTIFY && me){int32_t code;intptr_t a,b;
     while(!METHOD(me,8,event_fn)(me,&code,&a,&b,0)){if(code==1){completes++;movie_done=1;}METHOD(me,12,free_fn)(me,code,a,b);}}
   if(m==WM_LBUTTONDOWN){drained_clicks++;skip=1;}
@@ -385,6 +444,17 @@ static void *input_thread(void *p){(void)p;register_thread("input");
   while(!__atomic_load_n(&decoder_holding,__ATOMIC_ACQUIRE))sleep_ms(1);
   sleep_ms(100);uintptr_t v=current_video;click_queued=now_ms();
   post(v,WM_LBUTTONDOWN,1,0x00100010,1);post(v,WM_LBUTTONUP,0,0x00100010,1);return 0;}
+/* The mouse moves over the video window while the program waits unpumped. */
+static void *mouse_thread(void *p){(void)p;register_thread("mouse");
+  while(!waiting_unpumped && stage<4)sleep_ms(1);
+  for(unsigned i=0;i<200 && waiting_unpumped && stage==2;i++){uintptr_t v=current_video;if(v){post(v,WM_MOUSEMOVE,0,0x00200020,1);mouse_moves++;}sleep_ms(10);}
+  return 0;}
+/* End Task: WM_CLOSE sent to the game window while the main thread waits
+ * inside a graph call that a slow frame holds up. */
+static void *end_task_thread(void *p){(void)p;register_thread("End Task");
+  while(!(in_graph_call && __atomic_load_n(&decoder_holding,__ATOMIC_ACQUIRE)) && stage<4)sleep_ms(1);
+  if(stage<4){sleep_ms(50);doing("SendMessage(WM_CLOSE) to the game window");SendMessageA(game,WM_CLOSE,0,0);doing("done");}
+  return 0;}
 static void *watchdog(void *p){(void)p;uint32_t last=main_progress,since=now_ms(),start=now_ms();
   for(;;){sleep_ms(50);if(stage==5)return 0;
     if(main_progress!=last){last=main_progress;since=now_ms();}
@@ -398,10 +468,15 @@ int main(void){
   setvbuf(stdout,0,_IOLBF,0);register_thread("main");doing("main loop");
   const char *keep=getenv("CIUKI_GTAD3D_KEEP_CHILD");keep_child=keep && *keep=='1';
   const char *fail=getenv("CIUKI_GTAD3D_ATTACH_FAIL");attach_fail=fail && *fail=='1';
+  const char *wait=getenv("CIUKI_GTAD3D_WAIT");wait_mode=wait && *wait>='1' && *wait<='3'?*wait-'0':0;
+  const char *nest=getenv("CIUKI_GTAD3D_NESTED");nested_mode=nest && (*nest=='1' || *nest=='2')?*nest-'0':0;
+  pthread_t helper;int have_helper=0;
   pthread_t service,input,dog;CHECK(!pthread_create(&service,0,service_thread,0));CHECK(!pthread_create(&dog,0,watchdog,0));
   game=create_window(game_proc,0);
   lease_held=1; /* the program's IDirect3D8::CreateDevice(fullscreen 640x480x16) holds the lease */
   CHECK(!pthread_create(&input,0,input_thread,0));
+  if(wait_mode){CHECK(!pthread_create(&helper,0,mouse_thread,0));have_helper=1;}
+  if(nested_mode){CHECK(!pthread_create(&helper,0,end_task_thread,0));have_helper=1;}
   play_movie("movies\\Logo.mpg");
   uint32_t click_checked=0,late=0;
   for(;;){
@@ -412,19 +487,48 @@ int main(void){
         printf("gtad3d-quartz: click retrieved %u ms after queueing, %s the slow frame held the MCI lock\n",click_retrieved-click_queued,click_during_hold?"while":"after");
         if(late)printf("gtad3d-quartz: CHECK click-late: the video window thread retrieved the click only after the service thread released the MCI lock\n");}
       stage=1;close_clip();stage=2;if(!play_movie("movies\\GTAtitles.mpg"))stage=4;
+    }else if(stage==2 && wait_mode && !movie_done){
+      /* Round 5 (item 3): the end must arrive while the program answers no
+       * message and the worker sits in WM_SETCURSOR sent to this thread. */
+      int32_t code=0,hr;intptr_t a,b;waiting_unpumped=1;
+      if(wait_mode==1){doing("WaitForCompletion(INFINITE), not pumping");hr=METHOD(me,9,wait_fn)(me,-1,&code);CHECK(!hr && code==1);}
+      else{
+        if(wait_mode==3){uintptr_t event=0;CHECK(!METHOD(me,7,handle_fn)(me,&event) && event);doing("wait on the GetEventHandle event, not pumping");CHECK(!WaitForSingleObject((void *)event,0xffffffffu));}
+        else doing("GetEvent(INFINITE), not pumping");
+        for(;;){hr=METHOD(me,8,event_fn)(me,&code,&a,&b,wait_mode==2?-1:0);CHECK(!hr);METHOD(me,12,free_fn)(me,code,a,b);if(code==1)break;}
+      }
+      waiting_unpumped=0;completes++;movie_done=1;doing("main loop");
+    }else if(stage==2 && nested_mode && !closed_by_wm_close && gb){
+      /* Round 5 (item 4): a graph call held up by a slow frame; End Task's
+       * WM_CLOSE arrives inside it and releases the graph. */
+      __atomic_store_n(&hold_for_ms,400,__ATOMIC_RELEASE);__atomic_store_n(&hold_request,1,__ATOMIC_RELEASE);
+      while(!__atomic_load_n(&decoder_holding,__ATOMIC_ACQUIRE))sleep_ms(1);
+      int64_t position=-1;int32_t hr;in_graph_call=1;
+      if(nested_mode==2){doing("IMediaControl::Pause");hr=METHOD(mc,8,simple_fn)(mc);position=0;}
+      else{doing("IMediaSeeking::GetCurrentPosition");hr=METHOD(ms,12,time_fn)(ms,&position);}
+      in_graph_call=0;doing("main loop");
+      CHECK(closed_by_wm_close && !gb && !hr && position>=0);stage=4;
     }else if(stage==2 && movie_done){stage=3;close_clip();stage=4;}
     else if(stage==4){CHECK(lease_held);frames++; /* IDirect3DDevice8::Present of the next frame */
       if(frames==3)break;}
     sleep_ms(1);
   }
-  stage=5;__atomic_store_n(&quit_service,1,__ATOMIC_RELEASE);pthread_join(service,0);pthread_join(input,0);pthread_join(dog,0);
-  printf("gtad3d-quartz: frames=%u completes=%u drained_clicks=%u parent_notify(game)=%u destroy_notify=%u window-thread MCI status calls=%u graph threads joined=%u failed creations=%u\n",
-    frames,completes,drained_clicks,game_parent_notifies,parent_destroy_notifies,mci_status_calls_by_window_thread,threads_joined,failed_creations);
+  stage=5;__atomic_store_n(&quit_service,1,__ATOMIC_RELEASE);pthread_join(service,0);pthread_join(input,0);if(have_helper)pthread_join(helper,0);pthread_join(dog,0);
+  printf("gtad3d-quartz: frames=%u completes=%u drained_clicks=%u parent_notify(game)=%u destroy_notify=%u window-thread MCI status calls=%u graph threads joined=%u notifiers joined=%u failed creations=%u mouse moves=%u game WM_SETCURSOR=%u nested refusals=%u message windows=%u/%u\n",
+    frames,completes,drained_clicks,game_parent_notifies,parent_destroy_notifies,mci_status_calls_by_window_thread,threads_joined,notifiers_joined,failed_creations,mouse_moves,game_setcursors,nested_refusals,message_windows,message_windows_destroyed);
   CHECK(!late);
   CHECK(keep_child?parent_destroy_notifies==(attach_fail?1u:2u):!parent_destroy_notifies);
-  CHECK(completes==(attach_fail?0u:1u) && failed_creations==(attach_fail?1u:0u) && drained_clicks>=1 && threads_joined==2);
-  CHECK(!DllCanUnloadNow() && allocated==0);
+  CHECK(completes==(attach_fail || nested_mode?0u:1u) && failed_creations==(attach_fail?1u:0u) && drained_clicks>=1 && threads_joined==2);
+  /* Round 5: each graph's notification thread ended with its window. */
+  CHECK(notifiers_joined==(attach_fail?1u:2u) && message_windows==notifiers_joined && message_windows_destroyed==message_windows);
+  if(wait_mode)CHECK(mouse_moves>=1 && game_setcursors>=1);
+  /* The nested final Release leaves the graph's memory allocated (the outer
+   * call still used it) and the DLL loaded. */
+  if(nested_mode)CHECK(nested_refusals==1 && allocated==1 && DllCanUnloadNow()==1);
+  else CHECK(!DllCanUnloadNow() && allocated==0);
   if(attach_fail)printf("PASS gtad3d-quartz: click skip of Logo.mpg, a graph whose worker ended fails CoCreateInstance, the main thread presents its next frames under the lease\n");
+  else if(wait_mode)printf("PASS gtad3d-quartz: GTAtitles.mpg ends while the program waits unpumped (mode %d) and the mouse moves over the video window, the main thread presents its next frames under the lease\n",wait_mode);
+  else if(nested_mode)printf("PASS gtad3d-quartz: End Task's WM_CLOSE inside a graph call (%s) releases the graph without a hang, the main thread presents its next frames under the lease\n",nested_mode==2?"Pause":"GetCurrentPosition");
   else printf("PASS gtad3d-quartz: click skip of Logo.mpg, GTAtitles.mpg ends with EC_COMPLETE, the main thread presents its next frames under the lease\n");
   return 0;
 }

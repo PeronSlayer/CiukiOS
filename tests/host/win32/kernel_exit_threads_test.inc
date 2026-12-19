@@ -335,9 +335,13 @@ static void test_stop_report(void)
     on_klog_line = stop_thread_klog;
     w32_process_stopping(p, 0);                     /* a normal exit: no record */
     CHECK(!stop_thread_records);
+    CHECK(host_flags & 0x200u);
+    stop_find_irq_on = 0;
     w32_process_stopping(p, 9);                     /* End Task */
     on_klog_line = 0;
     CHECK(stop_thread_records == 3 && stop_lines <= 24);
+    /* Round 5 (review r1 finding 9): the owner was looked up with IF clear. */
+    CHECK(!stop_find_irq_on);
     CHECK(stop_find("[win32] stop-thread ", worker[0]->tid, (const char *const[]){
           " state=blocked call=Wait:", " call_ms=5000", " args=00000001:0000002c:ffffffff:00000000", " holder=none#0", NULL}));
     /* Round 4: the waited address's place, the section's owner and state. */
@@ -359,6 +363,17 @@ static void test_stop_report(void)
     on_klog_line = 0;
     CHECK(stop_find("[win32] stop-site ", worker[1]->tid, (const char *const[]){" kind=wait module=private ", " offset=400", NULL}));
     for (unsigned i = 0; i < stop_lines && i < 24; i++) CHECK(strncmp(stop_line[i], "[win32] stop-lock ", 18));
+    /* Round 5 (review r1 finding 8): a key in a mapped view is named
+     * "mapped" (the copy reads only the literal's 7 bytes; ASan checks). */
+    struct ua_extent *view = (struct ua_extent *)ua_find(p->memory, vm.address + 0x400);
+    CHECK(view && view->kind == UA_W32 && view->w32_type == W32_MEM_PRIVATE);
+    view->w32_type = W32_MEM_MAPPED;
+    stop_lines = stop_thread_records = 0;
+    on_klog_line = stop_thread_klog;
+    w32_process_stopping(p, 9);
+    on_klog_line = 0;
+    view->w32_type = W32_MEM_PRIVATE;
+    CHECK(stop_find("[win32] stop-site ", worker[1]->tid, (const char *const[]){" kind=wait module=mapped ", " offset=400", NULL}));
     p->w32->exit_reason = W32_EXIT_NORMAL;
     k->w32_in_call = false; worker[0]->in_syscall = false; k->state = T_READY;
     waiter->w32_in_call = false; worker[1]->in_syscall = false; waiter->state = T_READY;
@@ -366,5 +381,5 @@ static void test_stop_report(void)
     CHECK(!ua_write(p->memory, p->w32_peb + 12, &saved_ldr, 4));
     stop_collect(p);
     g_current = &controller;
-    puts("w32 stop-thread: an ended process names each thread's call in progress (call, duration, arguments, holder), its code and waited address (module+offset), a critical section's owner, and threads in user code; normal exits write nothing PASS");
+    puts("w32 stop-thread: an ended process names each thread's call in progress (call, duration, arguments, holder), its code and waited address (module+offset), a critical section's owner, and threads in user code; normal exits write nothing; owner looked up with IF clear; mapped views named PASS");
 }

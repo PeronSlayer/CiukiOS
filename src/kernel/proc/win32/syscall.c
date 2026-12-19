@@ -495,10 +495,13 @@ static void stop_site(struct process *p, uint32_t tid, const char *kind, uint32_
     const struct ua_extent *e=u ? ua_find(u,address) : NULL;
     if (e && e->kind==UA_W32) {
         base=e->w32_allocation;
-        if (e->w32_type!=W32_MEM_IMAGE) memcpy(name,e->w32_type==W32_MEM_PRIVATE ? "private" : "mapped",8);
-        else if (!stop_module_name(u,p->w32_peb,base,name,sizeof(name))) memcpy(name,"image",6);
+        /* fx-gtad3d round 5 (review r1 finding 8): each literal is copied
+         * with its own length ("mapped" is 7 bytes with its NUL). */
+        if (e->w32_type==W32_MEM_PRIVATE) memcpy(name,"private",sizeof("private"));
+        else if (e->w32_type!=W32_MEM_IMAGE) memcpy(name,"mapped",sizeof("mapped"));
+        else if (!stop_module_name(u,p->w32_peb,base,name,sizeof(name))) memcpy(name,"image",sizeof("image"));
     } else if (e) {
-        base=e->base; memcpy(name,"native",7);
+        base=e->base; memcpy(name,"native",sizeof("native"));
     }
     irq_restore(flags);
     klog("[win32] stop-site pid=%u tid=%u kind=%s module=%s base=%08x offset=%x",p->pid,tid,kind,name,base,address-base);
@@ -547,15 +550,20 @@ static void stop_address(struct process *p, struct proc_thread *t, uint32_t addr
     uint32_t cs=address-12, head[4], back=0, flags=irq_save();
     bool read=u && address>=12 && !ua_user_read_resident(u,head,cs,sizeof(head));
     bool verified=read && head[0] && head[0]!=0xffffffffu && !ua_user_read_resident(u,&back,head[0]+4,4) && back==cs;
+    /* fx-gtad3d round 5 (review r1 finding 9): the owner's thread record and
+     * task state are read with interrupts off, as every other read of this
+     * report (the owner cannot exit or change state in between). */
+    const char *state="exited";
+    if (read && !head[3]) state="free";
+    else if (read) {
+        struct proc_thread *owner=proc_thread_find(p,head[3]);
+        if (owner && owner->task) {
+            struct task *ok=owner->task;
+            state=ok==g_current ? "running" : ok->state==T_BLOCKED ? "blocked" : owner->in_syscall && ok->w32_in_call ? "ready" : "user";
+        }
+    }
     irq_restore(flags);
     if (!read || !(verified || (head[0]==0xffffffffu && head[3] && head[3]==expected))) return;
-    const char *state="exited";
-    struct proc_thread *owner=head[3] ? proc_thread_find(p,head[3]) : NULL;
-    if (!head[3]) state="free";
-    else if (owner && owner->task) {
-        struct task *ok=owner->task;
-        state=ok==g_current ? "running" : ok->state==T_BLOCKED ? "blocked" : owner->in_syscall && ok->w32_in_call ? "ready" : "user";
-    }
     klog("[win32] stop-lock pid=%u tid=%u lock=%08x owner_tid=%u state=%s recursion=%d verified=%u",
          p->pid,t->tid,cs,head[3],state,(int32_t)head[2],verified ? 1u : 0u);
 }
