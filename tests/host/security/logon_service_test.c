@@ -168,8 +168,16 @@ static unsigned logon_logs;
 static char volume_failure[160];
 /* fx-secfix: LOGON's interactive refusal records (sec-user-06), by status. */
 static unsigned refused_eacces, refused_eagain, refused_other;
+#ifdef CIUKI_H12_ACCOUNTS
+/* fx-secusers: LOGON's automatic-logon decisions (sec-users su-01/12/13 match these records). */
+static unsigned autologon_requested, autologon_not_applicable;
+#endif
 static void l_log(void *ctx, const char *line) {
     (void)ctx; logon_logs++;
+#ifdef CIUKI_H12_ACCOUNTS
+    if (!strcmp(line, "[logon] automatic logon requested")) autologon_requested++;
+    if (!strncmp(line, "[logon] automatic logon not applicable ", 39)) autologon_not_applicable++;
+#endif
     if (!strncmp(line, "[logon] authentication refused ", 31)) {
         if (!strcmp(line, "[logon] authentication refused action=2 status=-13")) refused_eacces++;
         else if (!strcmp(line, "[logon] authentication refused action=2 status=-11")) refused_eagain++;

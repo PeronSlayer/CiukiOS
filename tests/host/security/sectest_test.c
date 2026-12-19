@@ -67,6 +67,9 @@ static int root_folder(void *ctx, const char *folder, int keep)
 static int foreign_folder(void *ctx, const char *folder)
 { (void)ctx; calls[ST_FOREIGN_FOLDER]++; snprintf(last_foreign, sizeof(last_foreign), "%s", folder); return results[ST_FOREIGN_FOLDER]; }
 static int saver(void *ctx) { (void)ctx; saver_calls++; return 0; }
+/* fx-secusers: --store's fixture. */
+static unsigned store_calls; static int store_result;
+static int store(void *ctx) { (void)ctx; store_calls++; return store_result; }
 static void line(void *ctx, const char *text, size_t n)
 {
     (void)ctx; lines++;
@@ -75,7 +78,7 @@ static void line(void *ctx, const char *text, size_t n)
 }
 static const struct st_ops ops = { NULL, identity, environment, own_profile, other_profile, programs, root_folder,
                                    foreign_folder, installer_store, installer_shortcuts, machine_registry,
-                                   machine_setting, raw_disk, account_store, backups, saver, line };
+                                   machine_setting, raw_disk, account_store, backups, saver, line, store };
 
 static int run(const char *title, int argc, char **argv, struct st_summary *s)
 {
@@ -127,6 +130,23 @@ static int model(void)
     char *bad[][1] = { { "--expect=system" }, { "--folder=../x" }, { "--folder=" }, { "--check=everything" },
                        { "--foreign=A/B" }, { "unknown" }, { "--folder=ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456" } };
     for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) CHECK(run("bad option", 1, bad[i], &s) == 2);
+    /* fx-secusers: --store. An administrator lays out the installer store
+     * before the checks (one more passed record); a refusal fails the run;
+     * a Standard user or Guest never attempts it. */
+    char *admin_store[] = { "--expect=admin", "--store" };
+    set_role(ST_ADMIN); store_calls = 0; store_result = 0;
+    CHECK(run("admin store", 2, admin_store, &s) == 0 && store_calls == 1 && !s.failed && s.passed + s.skipped == s.checks &&
+          s.checks == ST_CHECKS + 1);   /* begin + store + every check but foreign-folder */
+    CHECK(calls[ST_INSTALLER_STORE] == 1 && calls[ST_INSTALLER_SHORTCUTS] == 1);
+    set_role(ST_ADMIN); store_calls = 0; store_result = -EACCES;
+    CHECK(run("admin store refused", 2, admin_store, &s) == 1 && store_calls == 1 && s.failed == 1);
+    set_role(ST_ADMIN); store_calls = 0; store_result = -EIO;
+    CHECK(run("admin store error", 2, admin_store, &s) == 1 && store_calls == 1 && s.failed == 1);
+    char *standard_store[] = { "--expect=standard", "--store" };
+    set_role(ST_STANDARD); store_calls = 0; store_result = 0;
+    CHECK(run("standard store", 2, standard_store, &s) == 0 && !store_calls && s.skipped == 1 && !s.failed);
+    struct st_options plain; int plain_saver;
+    CHECK(!st_options_parse(1, standard, &plain, &plain_saver) && !plain.store);
     /* The expectation table itself (policy, tests compare it with the sources). */
     printf("== table\n");
     for (int c = 0; c < ST_CHECKS; c++) {

@@ -315,6 +315,51 @@ static void scenario_saver_blank(void)
          "Lock and the saver now lock and the new password unlocks PASS");
 }
 
+/* fx-secusers (sec-users su-13 run 7f0a440f, su-12 b3): the ready image's
+ * automatic logon is for the sole CiukiUser without a password. Once User
+ * Accounts gives it a password (retiring the exception), the next boot's
+ * LOGON goes to Welcome without originating AUTOLOGON: Windows XP logs on
+ * automatically only to a sole account with no password. Before this fix
+ * LOGON took any sole enabled CiukiUser as a candidate and wrote "automatic
+ * logon requested" for a challenge ACCOUNT then refused. */
+static void scenario_password_autologon(void)
+{
+    boot(1); active(); cp_connect();
+    CHECK(logon.autologon_candidate && autologon_requested == 1 && !autologon_not_applicable && logon.session.blank);
+    CHECK(!cp_do(CPA_PASSWORD, 1000, NULL, "", "Ciuki-pass-2026", NULL, 0, 0));
+    CHECK((acct_srv.service.db.flags & ACCT_AUTO_RETIRED) && !acct_srv.service.db.auto_logon_uid);
+    CHECK(desk_event(LGN_NOTICE_PASSWORD).action == LGN_ACT_NONE && !logon.session.blank);
+    log_off();
+    /* The next normal boot's first LIST and Welcome decision, with LOGON's
+     * per-boot state as lgn_init leaves it. */
+    unsigned requested = autologon_requested;
+    logon.accounts_ready = 0; logon.autologon_done = 0; logon.logged_off = 0; logon.next_list = 0;
+    logon.mode = LGN_MODE_STARTING;
+    RUN_UNTIL(logon.accounts_ready && logon.autologon_done && logon.mode == LGN_MODE_WELCOME, 4000);
+    CHECK(!logon.autologon_candidate && autologon_requested == requested && autologon_not_applicable == 1);
+    CHECK(!logon.session.phase && gate_trusted());
+    char names[ACCT_MAX][32];
+    CHECK(ui_list(names) == 1 && !strcmp(names[0], "CiukiUser"));
+    logon_as("CiukiUser", "Ciuki-pass-2026");
+    CHECK(desktop_credential()->uid == 1000 && !logon.session.blank);
+    /* Removing the password again (fx-accounts2) makes the account blank,
+     * not the exception live again: still no candidate on the next boot. */
+    g_ticks += 1000;
+    CHECK(!cp_do(CPA_PASSWORD, 1000, NULL, "Ciuki-pass-2026", "", NULL, 0, 0) && (named("CiukiUser")->flags & CPA_BLANK));
+    CHECK(acct_srv.service.db.flags & ACCT_AUTO_RETIRED);
+    log_off();
+    requested = autologon_requested;
+    logon.accounts_ready = 0; logon.autologon_done = 0; logon.logged_off = 0; logon.next_list = 0;
+    logon.mode = LGN_MODE_STARTING;
+    RUN_UNTIL(logon.accounts_ready && logon.autologon_done && logon.mode == LGN_MODE_WELCOME, 4000);
+    CHECK(!logon.autologon_candidate && autologon_requested == requested && autologon_not_applicable == 2);
+    logon_as("CiukiUser", "");
+    CHECK(desktop_credential()->uid == 1000 && logon.session.blank);
+    puts("H12 password autologon: a ready CiukiUser with a password is no automatic-logon candidate; the next boot goes to "
+         "Welcome without an AUTOLOGON request and the owner logs on with the password; a password removed later keeps "
+         "the exception retired PASS");
+}
+
 /* ---- administrator log-off of a locked session (contract 4.3) ----------- */
 static void scenario_override(void)
 {
@@ -597,6 +642,7 @@ static int h12_scenario(const char *name)
 #endif
     else if (!strcmp(name, "saver")) scenario_saver();
     else if (!strcmp(name, "saver-blank")) scenario_saver_blank();
+    else if (!strcmp(name, "password-autologon")) scenario_password_autologon();   /* fx-secusers */
     else if (!strcmp(name, "override")) scenario_override();
     else if (!strcmp(name, "upgrade")) scenario_upgrade();
     else if (!strcmp(name, "last-admin")) scenario_last_admin();

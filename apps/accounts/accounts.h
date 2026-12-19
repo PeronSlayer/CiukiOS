@@ -16,6 +16,12 @@
 #define ACCT_PASSWORD_SET 4u
 /* AUTH LIST hint only; authentication remains authoritative. */
 #define ACCT_PUBLIC_BLANK_LOGON 4u
+/* fx-secusers: AUTH LIST hint to LOGON only (no other subject sees it): the
+ * store still holds the ready image's automatic-logon exception for this
+ * record (uid 1000 with READY_BLANK, auto_logon_uid 1000, not retired).
+ * LOGON originates AUTOLOGON only for it; ACCOUNT still validates the whole
+ * section 4.2 tuple (acct_autologon_eligible). */
+#define ACCT_PUBLIC_AUTOLOGON 8u
 #define ACCT_READY_BLANK 8u
 #define ACCT_CHANGE_REQUIRED 16u
 /* fx-accounts2: the verifier is the empty password's (a blank password set
@@ -67,6 +73,13 @@ int acct_name_valid(const char *);
 int acct_name_new_valid(const char *);
 /* Blank password: ACCT_BLANK or the first-boot READY_BLANK account. */
 int acct_blank(const struct acct_record *);
+/* fx-secusers: the account may hold a session on this boot. A stored
+ * enabled account, or CiukiAdministrator (uid 500) with a password during a
+ * Safe Mode boot (M-Q1; Microsoft Learn "Local Accounts": in safe mode the
+ * disabled Administrator account is automatically enabled). The stored
+ * flag never changes; every service that admits a session's links (AUTH,
+ * the registry broker's LOOKUP) asks this one rule. */
+int acct_enabled_now(const struct acct_record *, int safe_mode);
 int acct_name_equal(const char *, const char *);
 int acct_reserved_name(const char *);
 int acct_picture_syntax(const char *);

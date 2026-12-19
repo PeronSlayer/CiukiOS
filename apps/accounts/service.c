@@ -255,14 +255,28 @@ static void snapshot(const struct acct_db *d, const struct acct_subject *subject
     int management = admin(subject) && subject->service!=ACCT_ENDPOINT_AUTH;
     for (unsigned i = 0; i < d->count; ++i) {
         const struct acct_record *r = &d->records[i];
-        if (!(r->flags & ACCT_ENABLED) && !management &&
-            !(subject->service==ACCT_ENDPOINT_AUTH && subject->safe_mode && r->uid == 500 && (r->flags & ACCT_PASSWORD_SET))) continue;
+        /* fx-secusers: outside User Accounts (management), the account as it
+         * is on this boot: a Safe Mode session of CiukiAdministrator is
+         * enabled for LOGON and for the services its programs use (the
+         * registry broker admits a link only for an enabled LOOKUP record;
+         * sec-users su-12 run 4c9c547c: every registry call of that session got
+         * ESRCH and Log Off stopped at "Registry changes could not be
+         * saved"). User Accounts keeps the stored state. */
+        int now = acct_enabled_now(r, subject->safe_mode);
+        if (!now && !management) continue;
         struct acct_public *p = &out->records[out->count++];
-        p->uid = r->uid; p->flags = (r->flags & ACCT_ENABLED) | (r->groups == ACCT_ADMIN ? 2u : 0u); p->groups = r->groups;
+        p->uid = r->uid; p->flags = (management ? (r->flags & ACCT_ENABLED) : ACCT_ENABLED) | (r->groups == ACCT_ADMIN ? 2u : 0u);
+        p->groups = r->groups;
         /* fx-accounts2: every blank-password account, for the Welcome
          * screen (log on with Enter), User Accounts (Remove Password) and
          * the network services (console logon only). */
         if (acct_blank(r)) p->flags |= ACCT_PUBLIC_BLANK_LOGON;
+        /* fx-secusers: LOGON's automatic-logon candidacy from the store's
+         * own state. A password set and later removed leaves the account
+         * blank (ACCT_BLANK) but the exception retired for good (contract
+         * 4.2), so the blank mark alone is not enough. */
+        if (subject->service == ACCT_ENDPOINT_AUTH && r->uid == 1000 && (r->flags & ACCT_READY_BLANK) && acct_blank(r) &&
+            d->auto_logon_uid == 1000 && !(d->flags & ACCT_AUTO_RETIRED)) p->flags |= ACCT_PUBLIC_AUTOLOGON;
         memcpy(p->name, r->name, 32); memcpy(p->picture, r->picture, 96);
     }
 }

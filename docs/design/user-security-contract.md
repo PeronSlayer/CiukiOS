@@ -884,6 +884,18 @@ exception: the Welcome tile submits the empty secret through the normal LOGON
 authentication exchange. This is a UI hint, never unlock or authorization proof.
 Management LIST/LOOKUP keep bits 0–1 only. Public records never include salts,
 verifiers or private paths. See [runtime conformance research](../validation/sec-runtime1.md).
+Amendment fx-secusers (2026-12-19, `docs/validation/fx-secusers.md`):
+- Since fx-accounts2, bit 2 marks every blank-password account. It is not an
+  automatic-logon hint.
+- AUTH LIST also sets flag bit 3 (`ACCT_PUBLIC_AUTOLOGON`) on the uid 1000
+  record while the store still holds the ready image's exception:
+  ready_blank_exception with the empty verifier, auto_logon_uid=1000 and
+  auto_logon_retired clear. LOGON originates AUTOLOGON only for that record;
+  ACCOUNT still validates the whole section 4.2 tuple.
+- Outside User Accounts (management), LIST/LOOKUP report each account as it is
+  on this boot. During a Safe Mode boot a CiukiAdministrator with a password is
+  enabled (M-Q1, already admitted by AUTH), so the registry broker's LOOKUP
+  admits that session. User Accounts keeps the stored state.
 Successful management mutations return one u64 new database generation.
 
 #### Complete authentication exchange (A2-1)

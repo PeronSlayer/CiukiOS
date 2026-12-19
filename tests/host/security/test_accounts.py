@@ -223,6 +223,10 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), expected)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_safe_mode_recovery_lookup(self):
+        """fx-secusers: the registry broker admits a Safe Mode CiukiAdministrator session (sec-users su-12)."""
+        self.run_case("safe-recovery-lookup")
+
     def test_retirement(self):
         self.run_case("retirement")
 

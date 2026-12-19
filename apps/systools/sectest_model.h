@@ -42,8 +42,10 @@ struct st_ops {
     void *ctx;
     int (*identity)(void *, struct st_identity *);
     /* The session's committed profile root (USERPROFILE) and its leaf
-     * (u%08x) in leaf; 0 when TMPDIR and HOME lie inside it, -EINVAL when
-     * one does not, -ENOENT without a profile (sec-user-05 A1-10). */
+     * (the account's folder name in the native layout, /CiukiOS/Users/<name>,
+     * fx-layout-l5; u%08x in the legacy one) in leaf; 0 when TMPDIR and HOME
+     * lie inside it, -EINVAL when one does not, -ENOENT without a profile
+     * (sec-user-05 A1-10). */
     int (*environment)(void *, char *leaf, size_t);
     int (*own_profile)(void *);
     /* Open another account's profile root for listing; -ENOENT: there is none. */
@@ -68,6 +70,14 @@ struct st_ops {
     int (*saver)(void *);
     /* One whole record, without its newline. */
     void (*line)(void *, const char *, size_t);
+    /* fx-secusers: --store, an administrator's preparation before the
+     * checks: the installer store and its presentation folder exist (an
+     * existing folder is kept, nothing else is written); 0 or -errno. The
+     * canonical image ships no bundled installer since fx-cdfit, so without
+     * it installer-store and installer-shortcuts find nothing to protect
+     * (verdict=skip reason=absent, sec-users su-04 run e7195ee7). Last
+     * member: older positional initializers that stop at line stay valid. */
+    int (*store)(void *);
 };
 struct st_options {
     int expect;            /* enum st_role, or -1: report the role only */
@@ -75,6 +85,7 @@ struct st_options {
     const char *foreign;   /* another account's root folder: foreign-folder runs */
     int keep;              /* keep the root folder (a later account checks it) */
     unsigned mask;         /* checks to run (1u << enum st_check); 0: all */
+    int store;             /* fx-secusers: --store (administrators only, st_ops.store) */
 };
 struct st_summary { unsigned checks, passed, failed, skipped; int role, system; };
 
@@ -86,7 +97,13 @@ int st_check_parse(const char *name);             /* -1 unknown */
 enum st_expect st_expect(int role, enum st_check);
 /* Refusals the policy produces: EACCES, EPERM and EROFS. */
 int st_denied(int result);
-/* Parses argv (after the program name); 0, or -1 with a usage record. */
+/* Parses argv (after the program name); 0, or -1 with a usage record.
+ * fx-secusers: --store prepares the installer store fixture (st_ops.store)
+ * after the begin record and before the checks, as one more record:
+ *   sectest store expect=allow result=%d verdict=pass|fail[ reason=...]
+ * For a Standard user or Guest it is not attempted (the policy refuses the
+ * store to them, which the checks themselves prove):
+ *   sectest store expect=none result=0 verdict=skip reason=not_attempted_for_<role> */
 int st_options_parse(int argc, char **argv, struct st_options *, int *saver);
 /* The whole run: begin record, one record per check, end record. Returns
  * 0 when every attempted check met its expectation. */

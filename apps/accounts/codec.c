@@ -14,6 +14,8 @@ int acct_name_valid(const char *s) { return s && acct_rule_name_stored(s); }
 int acct_name_new_valid(const char *s) { return s && acct_rule_name_new(s); }
 int acct_blank(const struct acct_record *r)
 { return r && (r->flags & ACCT_PASSWORD_SET) && (r->flags & (ACCT_BLANK | ACCT_READY_BLANK)); }
+int acct_enabled_now(const struct acct_record *r, int safe_mode)
+{ return r && ((r->flags & ACCT_ENABLED) || (r->uid == 500 && safe_mode && (r->flags & ACCT_PASSWORD_SET))); }
 int acct_reserved_name(const char *s)
 {
     static const char *const names[] = {"SYSTEM", "CiukiAdministrator", "CiukiUser",
