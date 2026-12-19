@@ -258,6 +258,21 @@ void fat_revoke_write(struct fat_volume *v, const char *reason, uint32_t cluster
         reason,v->readonly_file[0] ? v->readonly_file : "volume",cluster);
     if (blackbox_checkpoint) blackbox_checkpoint();
 }
+/* fx-fatchain: a view revokes writes and logs the record when the fault is
+ * seen, naming the file it was working on. Its owner adopts that record:
+ * before, fat_revoke_write(owner,...) logged a second record naming the
+ * owner's own operation file (trial boot 193: "file=SAVE", a directory the
+ * game had created earlier, after "file=c0a0b.HL1" for the same lost link),
+ * and storage_readonly_info reported that wrong file. */
+void fat_revoke_adopt(struct fat_volume *v, const struct fat_volume *view) {
+    v->readonly=true;
+    if (v->readonly_reason) return;
+    if (!view->readonly_reason) { fat_revoke_write(v,fat_readonly_reason(view),view->readonly_cluster); return; }
+    v->readonly_reason=view->readonly_reason;
+    memcpy(v->readonly_file,view->readonly_file,sizeof(v->readonly_file));
+    v->readonly_cluster=view->readonly_cluster;
+    v->diagnostic=view->readonly_reason;
+}
 static int corrupt(struct fat_volume *v, const char *reason, uint32_t cluster) {
     v->ro_reasons|=FAT_RO_CORRUPT;
     fat_revoke_write(v,reason,cluster);
@@ -565,8 +580,15 @@ static int writesec(struct fat_volume *v, uint64_t s, const void *b) {
          * CPU-only publication turn; transport retains its 64-sector cap. */
         if (cost>1 && limit>4) limit=4;
         if (i==limit) {
-            /* Not a C2 boundary: publish the chunk, no durability wait. */
-            int e=transaction_publish(v,false); if (e) return e; i=0;
+            /* Not a C2 boundary: publish the chunk, no durability wait.
+             * fx-fatchain: never give the writer turn up here. The caller
+             * computed `b` from a read made under the turn; were the turn
+             * given up, another writer could publish this sector before the
+             * base below is taken, and the merge would read that writer's
+             * entries as ours and overwrite them with the stale bytes. Trial
+             * boot 193: a 1 MiB pagefile step (metadata write-behind, four
+             * sectors per chunk) zeroed live c0a0b.HL1 links in FAT copy 0. */
+            t->nosuspend++; int e=transaction_publish(v,false); t->nosuspend--; if (e) return e; i=0;
         }
         bool fill=v->publication_stage==FAT_P_DATA && s>=v->data_sector;
         if (i==t->count) {
@@ -4070,10 +4092,12 @@ static int transaction_publish_images(struct fat_volume *v, bool durable) {
      * slots, credits, readers or another writer's barrier without the turn,
      * then merges its own nibbles onto what is pinned (f1-89 A1 item 4).
      * merging: all bases valid, so every pinned snapshot is merged (a no-op
-     * when nothing changed). suspending: the turn may be given up. */
+     * when nothing changed). suspending: the turn may be given up, never
+     * inside writesec's chunk publication (nosuspend, fx-fatchain). Held,
+     * the reservation waits as the non-merging and contended cases do. */
     uint16_t all=(uint16_t)((1u<<t->count)-1u);
     bool merging=(uint16_t)(t->based|t->fill)==all;
-    bool suspending=merging && t->suspendable && t->guard.suspend && t->guard.resume && t->guard.try_resume;
+    bool suspending=merging && !t->nosuspend && t->suspendable && t->guard.suspend && t->guard.resume && t->guard.try_resume;
     unsigned contended=0; /* resume attempts lost to another writer */
     uint32_t retry_start=fs_now_ms(),retry_reported=retry_start; unsigned retry_attempts=0;
     for (unsigned i=0;i<t->count;i++) {
@@ -4452,7 +4476,7 @@ static int transaction_run(struct fat_volume *source, const struct fat_transacti
         }
         if (v->readonly && !source->readonly && (current || (v->ro_reasons&FAT_RO_WRITE_ERROR)) && source->dev->media_generation==t->generation) {
             source->ro_reasons|=v->ro_reasons;
-            fat_revoke_write(source,v->readonly_reason,v->readonly_cluster);
+            fat_revoke_adopt(source,v);
         }
         struct fat_transaction **link=&source->transactions;
         while (*link && *link!=t) link=&(*link)->next;
