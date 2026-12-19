@@ -229,6 +229,28 @@ void cpt_type(int id, const char *text)
     }
 }
 
+static void cpt_key_edge(unsigned code, int down)
+{
+    struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=(int)code,.value=down};
+    /* As the desktop's route(): the event record through desk_queue, which
+     * frames it for the client's negotiated protocol (v3 window header). */
+    struct ciuki_message m; desk_event_message(&m,DESK_KEY,&e);
+    desk_queue(&shell,0,&m); desk_flush(&shell,0);
+}
+int cpt_chord(const unsigned *codes, unsigned n)
+{
+    assert(n && n<=4);
+    for (unsigned i=0;i<n;i++) { assert(codes[i] && codes[i]<=0x200); cpt_key_edge(codes[i],1); }
+    for (unsigned i=n;i--;) cpt_key_edge(codes[i],0);
+    return cpt_settle();
+}
+int cpt_focused(void)
+{
+    struct du_ui *u=&panel->ui;
+    if (u->dialog.kind) return u->dialog.focus>=0 && (unsigned)u->dialog.focus<u->dialog.count ? u->dialog.items[u->dialog.focus].id : -1;
+    return u->focus>=0 && (unsigned)u->focus<u->count ? u->widgets[u->focus].id : -1;
+}
+
 void cpt_request_close(void)
 {
     struct ciuki_message m; desk_message(&m,DESK_CLOSE_REQUEST,4);

@@ -160,17 +160,26 @@ static int machine_registry(void *ctx)
 /* The administrator check precedes any validation (syscalls_sysvc.c), so a
  * one-byte text proves the refusal without a valid performance record. */
 static int machine_setting(void *ctx) { (void)ctx; return ciuki_system_setting_set(CIUKI_SYSTEM_SETTING_PERFORMANCE, "x", 1) ? fail_errno() : 0; }
+/* fx-secfix: the raw node through the positioned read the kernel authorizes
+ * per request (sectest_model.h st_raw_disk_probe); read() is ESPIPE there. */
+static int raw_open(void *ctx, const char *path)
+{
+    (void)ctx;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    return fd < 0 ? fail_errno() : fd;
+}
+static int raw_pread(void *ctx, int fd, void *buffer, uint32_t bytes, uint64_t offset)
+{
+    (void)ctx;
+    ssize_t n = pread(fd, buffer, bytes, (off_t)offset);
+    return n < 0 ? fail_errno() : (int)n;
+}
+static void raw_close(void *ctx, int fd) { (void)ctx; close(fd); }
 static int raw_disk(void *ctx)
 {
     (void)ctx;
-    int fd = open("/dev/ata0", O_RDONLY);
-    if (fd < 0) return errno == ENOENT ? -ENODEV : fail_errno();
-    static unsigned char sector[512];
-    ssize_t n = read(fd, sector, sizeof(sector));
-    int e = n == (ssize_t)sizeof(sector) ? 0 : n < 0 ? fail_errno() : -EIO;
-    close(fd);
-    memset(sector, 0, sizeof(sector));
-    return e;
+    static const struct st_raw_io io = { NULL, raw_open, raw_pread, raw_close };
+    return st_raw_disk_probe(&io, "/dev/ata0");
 }
 static int open_listing(const char *path)
 {

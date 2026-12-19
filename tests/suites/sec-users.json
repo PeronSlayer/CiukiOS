@@ -873,10 +873,6 @@
        "pause": 2.5
       },
       {
-       "keys": "tab",
-       "pause": 0.4
-      },
-      {
        "text": "Ciuki-pass-2026"
       },
       {
@@ -890,7 +886,7 @@
        "keys": "ret"
       }
      ],
-     "note": "User Accounts: Change the password (current, new, confirm)"
+     "note": "User Accounts: Set Password for the administrator's own blank account (fx-accounts2: an account without a password has no Current field; New is focused, then Confirm; fx-secfix, as acc-t23 acc-accounts since 1a5255d49)"
     },
     {
      "name": "cp1-pw-done",
@@ -964,12 +960,12 @@
       },
       {
        "keys": [
-        "down"
+        "up"
        ],
        "pause": 2.5
       }
      ],
-     "note": "the list cursor starts at item 0 (CiukiAdministrator); Down selects Guest"
+     "note": "fx-accountsui: the list opens on the signed-in account (CiukiUser, uid order 500, 501, 1000, 1001 after Bob); Up selects Guest (fx-secfix, as acc-t23 acc-accounts since 14b88b7d1)"
     },
     {
      "name": "guest-selected",
@@ -1030,11 +1026,15 @@
      "settle": 3,
      "actions": [
       {
+       "keys": "alt+i",
+       "pause": 1.5
+      },
+      {
        "keys": "alt+o",
        "pause": 1.0
       }
      ],
-     "note": "User Accounts: Turn on the account, by its mnemonic"
+     "note": "fx-accountsui: Properties (Alt+I) holds the account tasks; Turn on the account by its mnemonic (Alt+O) (fx-secfix, as acc-t23 acc-accounts since 14b88b7d1)"
     },
     {
      "name": "guest-on-form",
@@ -1810,10 +1810,6 @@
        "pause": 2.5
       },
       {
-       "keys": "tab",
-       "pause": 0.4
-      },
-      {
        "text": "Ciuki-pass-2026"
       },
       {
@@ -1827,7 +1823,7 @@
        "keys": "ret"
       }
      ],
-     "note": "User Accounts: Change the password (current, new, confirm)"
+     "note": "User Accounts: Set Password for the administrator's own blank account (fx-accounts2: an account without a password has no Current field; New is focused, then Confirm; fx-secfix, as acc-t23 acc-accounts since 1a5255d49)"
     },
     {
      "name": "cp1-pw-done",
@@ -2238,10 +2234,6 @@
        "pause": 2.5
       },
       {
-       "keys": "tab",
-       "pause": 0.4
-      },
-      {
        "text": "Ciuki-pass-2026"
       },
       {
@@ -2255,7 +2247,7 @@
        "keys": "ret"
       }
      ],
-     "note": "User Accounts: Change the password (current, new, confirm)"
+     "note": "User Accounts: Set Password for the administrator's own blank account (fx-accounts2: an account without a password has no Current field; New is focused, then Confirm; fx-secfix, as acc-t23 acc-accounts since 1a5255d49)"
     },
     {
      "name": "cp1-pw-done",
@@ -2668,10 +2660,6 @@
        "pause": 2.5
       },
       {
-       "keys": "tab",
-       "pause": 0.4
-      },
-      {
        "text": "Ciuki-pass-2026"
       },
       {
@@ -2685,7 +2673,7 @@
        "keys": "ret"
       }
      ],
-     "note": "User Accounts: Change the password (current, new, confirm)"
+     "note": "User Accounts: Set Password for the administrator's own blank account (fx-accounts2: an account without a password has no Current field; New is focused, then Confirm; fx-secfix, as acc-t23 acc-accounts since 1a5255d49)"
     },
     {
      "name": "cp1-pw-done",
@@ -2713,7 +2701,7 @@
        "pause": 2.5
       }
      ],
-     "note": "Home keeps item 0, CiukiAdministrator (uid 500)"
+     "note": "fx-accountsui: the list opens on the signed-in account; Home selects item 0, CiukiAdministrator (uid 500)"
     },
     {
      "name": "admin-pw",
@@ -2721,16 +2709,7 @@
      "settle": 2,
      "actions": [
       {
-       "keys": [
-        "tab",
-        "tab",
-        "tab",
-        "tab"
-       ],
-       "pause": 0.4
-      },
-      {
-       "keys": "ret",
+       "keys": "alt+p",
        "pause": 2.5
       },
       {
@@ -2747,7 +2726,7 @@
        "keys": "ret"
       }
      ],
-     "note": "User Accounts: Reset the password"
+     "note": "User Accounts: Set Password by its mnemonic (Alt+P); four Tabs from the list now reach Remove Password, added by fx-accounts2, whose form has no password boxes (fx-secfix)"
     },
     {
      "name": "admin-pw-done",
@@ -3219,10 +3198,6 @@
        "pause": 2.5
       },
       {
-       "keys": "tab",
-       "pause": 0.4
-      },
-      {
        "text": "Ciuki-pass-2026"
       },
       {
@@ -3236,7 +3211,7 @@
        "keys": "ret"
       }
      ],
-     "note": "User Accounts: Change the password (current, new, confirm)"
+     "note": "User Accounts: Set Password for the administrator's own blank account (fx-accounts2: an account without a password has no Current field; New is focused, then Confirm; fx-secfix, as acc-t23 acc-accounts since 1a5255d49)"
     },
     {
      "name": "cp1-pw-done",
@@ -3503,10 +3478,6 @@
        "pause": 2.5
       },
       {
-       "keys": "tab",
-       "pause": 0.4
-      },
-      {
        "text": "Ciuki-pass-2026"
       },
       {
@@ -3520,7 +3491,7 @@
        "keys": "ret"
       }
      ],
-     "note": "User Accounts: Change the password (current, new, confirm)"
+     "note": "User Accounts: Set Password for the administrator's own blank account (fx-accounts2: an account without a password has no Current field; New is focused, then Confirm; fx-secfix, as acc-t23 acc-accounts since 1a5255d49)"
     },
     {
      "name": "cp1-pw-done",
@@ -3869,10 +3840,6 @@
        "pause": 2.5
       },
       {
-       "keys": "tab",
-       "pause": 0.4
-      },
-      {
        "text": "Ciuki-pass-2026"
       },
       {
@@ -3886,7 +3853,7 @@
        "keys": "ret"
       }
      ],
-     "note": "User Accounts: Change the password (current, new, confirm)"
+     "note": "User Accounts: Set Password for the administrator's own blank account (fx-accounts2: an account without a password has no Current field; New is focused, then Confirm; fx-secfix, as acc-t23 acc-accounts since 1a5255d49)"
     },
     {
      "name": "cp1-pw-done",

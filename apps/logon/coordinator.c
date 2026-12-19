@@ -655,7 +655,16 @@ void lgn_auth_reply(struct lgn *g, const struct lgn_auth_request *q, int status,
             return;
         }
         if (!link_waiting(g,q->link,q->attempt)) return;
-        if (e) (void)lgn_reply(g,q->link,e,NULL,0);
+        if (e) {
+            /* fx-secfix: ACCOUNT refuses an unknown or disabled name here,
+             * at the challenge (contract 4.1 step 2: generic EACCES, no
+             * attempt), before any outcome. The interactive attempt gets
+             * the same sec-user-06 record as a wrong password's outcome:
+             * BEGIN_AUTH's action (kept on the link: the relayed body is
+             * wiped once sent) and the status, never the typed name. */
+            lgn_note(g,"[logon] authentication refused action=%u status=%d",g->links[q->link].auth_action,e);
+            (void)lgn_reply(g,q->link,e,NULL,0);
+        }
         else (void)lgn_reply(g,q->link,0,body,64);
         return;
     }
@@ -729,7 +738,7 @@ static void begin_auth(struct lgn *g, unsigned i)
     if (!e) e=lgn_auth_queue(g,LGN_AUTH_CHALLENGE,0,relay,128,LGN_PURPOSE_CHALLENGE,i,attempt);
     lgn_wipe(relay,sizeof(relay));
     if (e) { (void)lgn_reply(g,i,e,NULL,0); return; }
-    l->attempt=attempt;
+    l->attempt=attempt; l->auth_action=action;
 }
 static void submit_auth(struct lgn *g, unsigned i)
 {

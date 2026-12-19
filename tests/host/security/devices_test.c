@@ -5,6 +5,7 @@
 #undef main
 #include "../../../src/kernel/drivers/disk_dev.c"
 #include "../../../src/kernel/proc/syscalls_recovery.c"
+#include "../../../apps/systools/sectest_model.h"   /* fx-secfix: the sectest raw-disk probe */
 
 static unsigned backend_calls, raw_reads, raw_writes, raw_flushes, config_calls;
 static bool busy_pagefile;
@@ -303,6 +304,64 @@ static void raw_tests(void)
     memset(s->raw,0,sizeof(s->raw));
     puts("H05 raw: managed data and alias denied, table-only admin I/O, inherited Standard/Guest editor ioctls without effects, actual issuer/lease/Setup role/boot/pagefile checks PASS");
 }
+/* fx-secfix: /System/tests/sectest's raw-disk probe (apps/systools/
+ * sectest_model.c st_raw_disk_probe) through the real native open, pread
+ * and close of the managed system disk ata0. su-01 (image a2a28c93) logged
+ * result=-29: the old probe's read() is ESPIPE before any authority check
+ * once fx-diskmgmt admits an administrator's open for its table sectors. */
+static uint8_t probe_mbr[512];
+static unsigned probe_table_reads,probe_data_reads;
+static int probe_device_read(struct blkdev *d,uint64_t lba,uint32_t count,void *out)
+{
+    (void)d;
+    if (!lba && count==1) { probe_table_reads++;memcpy(out,probe_mbr,512);return 0; }
+    probe_data_reads++;memset(out,0x6c,count*512);return 0;
+}
+static int probe_open(void *ctx,const char *path)
+{
+    (void)ctx;CHECK(!ua_write(client->memory,USER,path,strlen(path)+1));
+    return call(CIUKI_SYS_OPEN,USER,O_RDONLY,0,0,0);
+}
+static int probe_pread(void *ctx,int fd,void *buffer,uint32_t bytes,uint64_t offset)
+{
+    (void)ctx;
+    int r=call(CIUKI_SYS_PREAD,fd,USER,bytes,(uint32_t)offset,(uint32_t)(offset>>32));
+    if (r>0) CHECK(!ua_read(client->memory,buffer,USER,(uint32_t)r));
+    return r;
+}
+static void probe_close(void *ctx,int fd) { (void)ctx;CHECK(!call(CIUKI_SYS_CLOSE,fd,0,0,0,0)); }
+static void sectest_raw_tests(void)
+{
+    static const struct st_raw_io io={NULL,probe_open,probe_pread,probe_close};
+    struct storage *s=storage_get();
+    struct blkdev sys={.capacity=8192,.sector_size=512,.read=probe_device_read,.write=spy_write,.flush=spy_flush};
+    memset(probe_mbr,0,sizeof(probe_mbr));probe_mbr[510]=0x55;probe_mbr[511]=0xaa;
+    probe_mbr[446+4]=0x0c;probe_mbr[446+9]=0x08;probe_mbr[446+13]=0x10;   /* FAT32 LBA, start 2048, 4096 sectors */
+    s->raw[0].dev=&sys;CHECK(!s->setup_mode && s->system_disk==0);
+    unsigned effects=raw_writes+raw_flushes+backend_calls,descriptions=file_descriptions;
+    /* The stale probe on the ready image's administrator: open admitted,
+     * read() refused as unpositioned before the device is asked. */
+    identity(client,1000,true);
+    int fd=probe_open(NULL,"/dev/ata0");CHECK(fd>=0);
+    CHECK(call(CIUKI_SYS_READ,fd,USER,512,0,0)==-ESPIPE && !probe_table_reads && !probe_data_reads);
+    probe_close(NULL,fd);
+    /* The probe: the live table sector is returned, C:'s boot sector is not. */
+    CHECK(st_raw_disk_probe(&io,"/dev/ata0")==-EPERM);
+    CHECK(probe_table_reads>=1 && !probe_data_reads && st_denied(-EPERM));
+    CHECK(s->raw[0].lease.reads==1);   /* the table sector only */
+    /* Standard and Guest: the open itself is refused; the device is never asked. */
+    unsigned tables=probe_table_reads;
+    identity(client,1001,false);CHECK(st_raw_disk_probe(&io,"/dev/ata0")==-EACCES);
+    identity(client,501,false);CHECK(st_raw_disk_probe(&io,"/dev/ata0")==-EACCES);
+    CHECK(probe_table_reads==tables && !probe_data_reads);
+    /* An empty slot is ENXIO at the open: sectest reports it absent, never refused. */
+    identity(client,1000,true);
+    s->raw[0].dev=0;CHECK(st_raw_disk_probe(&io,"/dev/ata0")==-ENXIO);
+    s->raw[0].dev=&sys;
+    CHECK(raw_writes+raw_flushes+backend_calls==effects && file_descriptions==descriptions);
+    identity(client,0,true);memset(s->raw,0,sizeof(s->raw));
+    puts("H05 sectest raw-disk: administrator read() ESPIPE (the su-01 -29), probe reads the table and is refused C:'s data sector (EPERM), Standard/Guest refused at open, no data read or write PASS");
+}
 static void management_tests(void)
 {
     int fd=file_open(client,"/dev/media",O_RDONLY,0);CHECK(fd>=0);
@@ -521,7 +580,7 @@ int main(int argc,char **argv)
     client->cwd=space->root;px_retain(client->cwd);client->cwd_retain=px_retain;client->cwd_release=px_release;
     vfs_init(&media_observation.vfs);media_observation.ready=true;media_result=0;
     boot(60,civil(2026,1,15,12,0,0),1);
-    raw_open_tests();disk_path_tests();raw_tests();management_tests();
+    raw_open_tests();disk_path_tests();raw_tests();sectest_raw_tests();management_tests();
     identity(client,0,true);all_closed();stop_collect(client);
     CHECK(!vfs_detach(&vfs,2));vfs_destroy(&vfs);vfs_destroy(&media_observation.vfs);cache_destroy(&cache);
     fake_reset(&disk[0]);fake_close(&disk[0]);CHECK(heap_blocks==1 && !pages_used);free(ram);

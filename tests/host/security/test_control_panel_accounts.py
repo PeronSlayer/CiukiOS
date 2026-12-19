@@ -16,14 +16,22 @@ hang: idle() adopted results only on one-second pages). ASan/UBSan with leak
 detection throughout.
 """
 # SPDX-License-Identifier: MIT
+import copy
 import importlib.util
+import json
 import os
+import re
 import runpy
 from pathlib import Path
 import subprocess
+import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
+if str(ROOT / 'scripts/test') not in sys.path:
+    sys.path.insert(0, str(ROOT / 'scripts/test'))
+import acceptance  # noqa: E402  (the runner's own chord/text_chords)
+import dos_keys  # noqa: E402  (QMP qcode -> set-1 position, keycodemapdb)
 
 CONTROL_INCLUDES = runpy.run_path(str(ROOT / "tests/host/control_host.py"))["INCLUDES"]
 OUT = ROOT / 'build/host/security/control_panel_accounts'
@@ -154,6 +162,89 @@ class ControlPanelAccountsTests(unittest.TestCase):
                 print(result.stdout, end='')
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn('real desktop notification and LOGON state PASS', result.stdout)
+
+    # fx-secfix: the sec-users Control Panel steps replayed key by key on the
+    # production page (scenario_control_keys). The image failed su-04/09/11/
+    # 12/13/14 with "[control] accounts action=password result=-33": the
+    # suite still typed Tab past the Current password box that fx-accounts2
+    # (474aee39b) removed for an account without a password.
+    SUITE = ROOT / 'tests/suites/sec-users.json'
+    RECORD = re.compile(r'^\s*(\[(?:accounts|control)\] .*)$')
+
+    def steps(self, case, first, last):
+        steps = next(c for c in json.loads(self.SUITE.read_text())['cases'] if c['id'] == case)['steps']
+        names = [s.get('name') for s in steps]
+        return copy.deepcopy(steps[names.index(first):names.index(last) + 1])
+
+    def replay(self, steps):
+        """Runs the steps' chords; returns (waits, records, stdout)."""
+        lines, waits = [], []
+        for step in steps:
+            lines.append('# ' + step['name'])
+            for action in step.get('actions') or []:
+                if 'keys' in action:
+                    specs = action['keys'] if isinstance(action['keys'], list) else [action['keys']]
+                    chords = [acceptance.chord(spec) for spec in specs]
+                elif 'text' in action:
+                    chords = acceptance.text_chords(action['text'])
+                else:   # su-13's power cut after the request: the page has done its part
+                    self.assertTrue(set(action) <= {'sleep', 'power_cut'}, action)
+                    continue
+                lines += [' '.join('%x' % dos_keys.SET1[key] for key in chord) for chord in chords]
+            wait = step.get('wait')
+            for pattern in ([wait] if isinstance(wait, str) else wait or []):
+                prefix = '^\\[user \\d+\\] '
+                self.assertTrue(pattern.startswith(prefix + '\\[accounts\\] ') or pattern.startswith(prefix + '\\[control\\] '),
+                                'replayed steps wait only for page/service records: ' + pattern)
+                waits.append(re.compile('^' + pattern[len(prefix):]))
+        result = subprocess.run([str(self.program), 'control-panel-keys'], input='\n'.join(lines) + '\n',
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=self.env, timeout=900)
+        output = result.stdout
+        self.assertEqual(result.returncode, 0, output[-8000:])
+        self.assertIn('H12 Control Panel keys: ', output)
+        records = [m[1] for m in map(self.RECORD.match, output.splitlines()) if m]
+        return waits, records, output
+
+    def in_order(self, waits, records):
+        """The first wait not met in order (the runner reads the serial log forward), or None."""
+        at = 0
+        for wait in waits:
+            hit = next((i for i in range(at, len(records)) if wait.match(records[i])), None)
+            if hit is None:
+                return wait.pattern
+            at = hit + 1
+        return None
+
+    # Every sec-users case that drives User Accounts: its page steps, from the
+    # first key after the window is focused to the last before Alt+F4 (su-13
+    # cuts the power during newbob).
+    PAGE_STEPS = {'su-04-roles': ('cp1-pw', 'guest-on-done'), 'su-09-lock': ('cp1-pw', 'cp1-pw-done'),
+                  'su-11-logoff': ('cp1-pw', 'newbob-done'), 'su-12-recovery': ('cp1-pw', 'admin-pw-done'),
+                  'su-13-crash': ('cp1-pw', 'newbob'), 'su-14-shutdown': ('cp1-pw', 'newbob-done'),
+                  'su-r2-gate': ('cp1-pw', 'cp1-pw-done')}
+
+    def test_sec_users_control_panel_keys(self):
+        users = {c['id'] for c in json.loads(self.SUITE.read_text())['cases']
+                 if any(a.get('text') == 'control --panel=users' for st in c['steps'] for a in st.get('actions') or [])}
+        self.assertEqual(users, set(self.PAGE_STEPS), 'a sec-users case opens User Accounts without a replay')
+        for case, (first, last) in sorted(self.PAGE_STEPS.items()):
+            with self.subTest(case=case):
+                waits, records, output = self.replay(self.steps(case, first, last))
+                if case == 'su-13-crash':   # no wait before the cut: the create request itself
+                    waits.append(re.compile(r'^\[accounts\] manage op=create caller=1000 target=1001 type=standard result=0$'))
+                missing = self.in_order(waits, records)
+                self.assertIsNone(missing, '\n'.join(records) + '\n' + output[-4000:])
+                self.assertFalse([r for r in records if re.search(r' result=-\d+', r)], '\n'.join(records))
+
+    def test_stale_sec_users_keys_reproduce_the_image_failure(self):
+        """The keys before fx-secfix: Tab after New gives the image's EDOM (-33)."""
+        steps = self.steps('su-04-roles', 'cp1-pw', 'cp1-pw-done')
+        actions = steps[0]['actions']
+        self.assertEqual([a.get('text') for a in actions[2:5]], ['Ciuki-pass-2026', None, 'Ciuki-pass-2026'])
+        actions.insert(3, {'keys': 'tab', 'pause': 0.4})   # the removed Current-password Tab
+        waits, records, output = self.replay(steps)
+        self.assertIn('[control] accounts action=password result=-33', '\n'.join(records), output[-4000:])
+        self.assertIsNotNone(self.in_order(waits, records))
 
 
 if __name__ == '__main__':

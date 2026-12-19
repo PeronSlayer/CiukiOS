@@ -15,7 +15,8 @@ class DeviceTests(unittest.TestCase):
         subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py'), '--out', str(OUT / 'fat')], check=True)   # fx-redssys: a private set; fake.c writes the images in place
         sources = ['tests/host/security/devices_test.c', 'tests/host/proc/signal_legacy.c',
                    'tests/host/proc/desktop_legacy.c', 'tests/host/fs/fake.c',
-                   'src/kernel/probes/f2_probes_files.c'] + [
+                   'src/kernel/probes/f2_probes_files.c',
+                   'apps/systools/sectest_model.c'] + [   # fx-secfix: the sectest raw-disk probe on the real path
             f'src/kernel/fs/{name}.c' for name in ('fs_port', 'blkreq', 'cache', 'path',
                 'fat', 'vfs', 'fs_ro', 'iso9660', 'partition', 'disklease')]
         program = OUT / 'devices'
@@ -32,6 +33,7 @@ class DeviceTests(unittest.TestCase):
         print(r.stdout, end='')
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn('H05 devices: PASS', r.stdout)
+        self.assertIn('H05 sectest raw-disk:', r.stdout)   # fx-secfix
 
     def test_power_enforcement(self):
         OUT.mkdir(parents=True, exist_ok=True)
