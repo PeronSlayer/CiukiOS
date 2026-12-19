@@ -19,6 +19,9 @@
 #include <ciuki/dos_video_modes.h>
 #include <ciuki/pointer_track.h>   /* fx-hlcursor: the tracker's counters in the lease record */
 extern void w32_paint_store(struct proc_thread *,uint64_t,bool) __attribute__((weak));
+/* fx-gtamenu: a granted lease ends a secdrv program's protection-trace window
+ * (proc/win32/diagnostics.c); host lease harnesses link no Win32 layer. */
+extern void w32_trace_lease(uint32_t) __attribute__((weak));
 extern bool w32_service_desktop_client(struct process *, uint32_t);
 extern bool channel_connected(const struct process *, const struct process *);
 /* f7-14: a Win32 client holds a desktop service link; a native client holds
@@ -1290,6 +1293,7 @@ static int grant(struct process *d, struct ciuki_w32_display_args *a)
     klog("[display] mode-transition pid=%u call=grant token=%u mode=%u replace=%u mode_sets=%u desktop_composes=0 result=%d retained_mode=%u",
         a->pid,fresh,requested_mode,(unsigned)replacing,a->count,e,e && active ? f->mode_id : 0);
     if (!e && display_addin_display_event) display_addin_display_event(a->pid,"grant"); /* fx-voodoo12: another program's mode */
+    if (!e && w32_trace_lease) w32_trace_lease(a->pid);
     return e;
 }
 /* fx-selftest2: the display half of a Win32 lease without a client (the

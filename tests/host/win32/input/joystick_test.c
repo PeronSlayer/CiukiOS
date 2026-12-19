@@ -51,10 +51,12 @@ BOOL W32API SetEvent(HANDLE h) {
 DWORD W32API GetCurrentProcessId(void) { return 1; }
 DWORD W32API GetTickCount(void) { return 1234; }
 void W32API SetLastError(DWORD e) { (void)e; }
+/* fx-gtamenu round 2 (review r1 L3): the Pointer records DirectInput sent. */
+static unsigned pointer_records;
 void w32_diag(const char *a, const char *b, const char *c) {
-  (void)a;
   (void)b;
-  (void)c;
+  if (!strcmp(a, "dinput") && !strncmp(c, "Pointer:", 8))
+    pointer_records++;
 }
 BOOL W32API IsWindow(HWND h) { return h == (HWND)1; }
 LONG W32API GetWindowLongA(HWND h, int n) {
@@ -85,9 +87,10 @@ BOOL W32API CiukiUserInputSubscribe(W32_INPUT_SINK sink, void *ctx, BOOL add) {
 void W32API CiukiUserInputSnapshot(struct w32_input_snapshot *s) {
   *s = snapshot;
 }
+static unsigned pointer_flip, pointer_calls; /* fx-gtamenu round 2: USER alternates its answer */
 BOOL W32API CiukiUserInputPointer(HWND h, UINT flags) {
   assert(!h && !flags);
-  return 1;
+  return !pointer_flip || (++pointer_calls & 1);
 }
 int32_t w32_ciuki_call(void *p, uint32_t size) {
   struct ciuki_w32_system_args *a = p;
@@ -584,8 +587,18 @@ static void cxkeys_overflow(BOOL releases) {
     puts("PASS fx-cxkeys finding 3: release-only overflow is truncated success; next overflow preserves unread prefix");
   }
 }
+/* fx-gtamenu round 2 (review r1 L3): every pointer-mode change is a change
+ * of USER's answer here; forty of them send the process's first eight. */
+static void pointer_cap(void) {
+  pointer_flip = 1;
+  for (unsigned i = 0; i < 40; i++)
+    pointer();
+  assert(pointer_calls == 40 && pointer_records == DI_POINTER_RECORDS);
+  puts("PASS fx-gtamenu round 2 Pointer records: the first eight mode changes of a process");
+}
 int main(int argc, char **argv) {
   setvbuf(stdout, 0, _IONBF, 0);
+  if (argc==2 && !strcmp(argv[1],"pointer")) { pointer_cap(); return 0; }
   if (argc==2) { cxkeys_overflow(!strcmp(argv[1],"releases")); return 0; }
   check_factories();
   assert(!di_com_probe(probe_create,DllGetClassObject,DllCanUnloadNow,(HINSTANCE)1));

@@ -59,6 +59,7 @@ struct mesa_drm {
     void *capture_ctx;
     bool capture_frame;
     struct mesa_drm_stats stats;
+    struct mesa_drm_textures textures; /* fx-gtamenu */
     drm_savage_private_t upstream;
     drm_savage_dma_page_t pages[4];
     drm_local_map_t agp_map;  /* fx-agpport: savage_do_init_bci's agp_textures */
@@ -315,6 +316,29 @@ static unsigned image_size(unsigned w,unsigned h,unsigned bpp,int compressed) {
     if (w>=edge) return w*edge*bpp;
     return edge*h*bpp;
 }
+/* fx-gtamenu: one enabled unit of a texture-state validation (mesa_drm.h
+ * struct mesa_drm_textures). */
+static void texture_note(struct mesa_drm *m,unsigned unit,unsigned format,unsigned wlog,unsigned hlog,
+                         unsigned levels,uint32_t address) {
+    struct mesa_drm_textures *t=&m->textures;
+    unsigned heap=(address&7u)==3u;
+    t->unit[unit&1u]++;
+    for(unsigned i=0;i<MESA_DRM_TEX_KINDS;i++) {
+        struct mesa_drm_tex_kind *k=&t->kinds[i];
+        if(!k->count) {
+            *k=(struct mesa_drm_tex_kind){(uint8_t)unit,(uint8_t)format,(uint8_t)wlog,(uint8_t)hlog,(uint8_t)levels,(uint8_t)heap,1};
+            return;
+        }
+        if(k->unit==unit && k->format==format && k->wlog==wlog && k->hlog==hlog && k->levels==levels && k->heap==heap) {
+            k->count++; return;
+        }
+    }
+    t->other++;
+}
+void mesa_drm_take_textures(struct mesa_drm *m,struct mesa_drm_textures *out) {
+    *out=m->textures;
+    memset(&m->textures,0,sizeof(m->textures));
+}
 /* fx-savagefam: an enabled texture's whole footprint inside the client's
  * card or AGP texture heap. Location bits as savage_state.c
  * savage_verify_texaddr: bit 1 set, bit 2 clear; bit 0 selects AGP (Mesa
@@ -352,9 +376,10 @@ static int texture_in_heap(struct mesa_drm *m,uint32_t address,unsigned bytes) {
  * reaches. */
 static int texture_valid_s3d(struct mesa_drm *m) {
     uint32_t ctl=m->registers[SAVAGE_TEXCTRL_S3D];
-    if (!(ctl&SAVAGE_TEXCTRL_TEXEN_MASK)) return 1;
+    if (!(ctl&SAVAGE_TEXCTRL_TEXEN_MASK)) { m->textures.none++; return 1; }
     uint32_t desc=m->registers[SAVAGE_TEXDESCR_S3D];
     unsigned wlog=desc&15u,hlog=(desc>>8)&15u,fmt=(desc>>16)&7u;
+    texture_note(m,0,fmt,wlog,hlog,(ctl&4u) ? 1u : (wlog>hlog ? wlog : hlog)+1u,m->registers[SAVAGE_TEXADDR_S3D]);
     if (wlog>11 || hlog>11) return refuse(m,"texture_size_s3d","texDescr %08x texCtrl %08x size 2^%u x 2^%u",desc,ctl,wlog,hlog),0;
     unsigned bpp,compressed=0;
     switch(fmt) {
@@ -385,6 +410,7 @@ static int texture_valid(struct mesa_drm *m,unsigned unit) {
     unsigned shift=unit?12:0;
     unsigned wlog=(desc>>shift)&15,hlog=(desc>>(shift+4))&15,fmt=(desc>>(shift+8))&15;
     uint32_t ctl=m->registers[SAVAGE_TEXCTRL0_S4+unit];
+    texture_note(m,unit,fmt,wlog,hlog,((ctl&4u)?(ctl>>12)&15u:0)+1u,m->registers[SAVAGE_TEXADDR0_S4+unit]);
     if (wlog>11 || hlog>11)
         return refuse(m,"texture_size","unit %u texDescr %08x texCtrl %08x size 2^%u x 2^%u",unit,desc,ctl,wlog,hlog),0;
     unsigned bpp,compressed=0;
@@ -426,8 +452,12 @@ static int targets_valid(struct mesa_drm *m) {
     if (!(dest==front || dest==back) || z!=depth)
         return refuse(m,"draw_targets","destCtrl %08x zBufOffset %08x, client front %08x back %08x depth %08x",
             m->registers[SAVAGE_DESTCTRL_S4],z,front,back,depth),0;
-    if (S3_SAVAGE3D_SERIES(c->chipset)) return texture_valid_s3d(m);
-    return texture_valid(m,0) && texture_valid(m,1);
+    /* fx-gtamenu: the texture record (texture_note). */
+    m->textures.checks++;
+    if (!S3_SAVAGE3D_SERIES(c->chipset) && !(m->registers[SAVAGE_TEXDESCR_S4]&(3u<<25))) m->textures.none++;
+    int ok=S3_SAVAGE3D_SERIES(c->chipset) ? texture_valid_s3d(m) : texture_valid(m,0) && texture_valid(m,1);
+    if (!ok) m->textures.refused++;
+    return ok;
 }
 /* A vertex is valid when its position is within 4096 in magnitude
  * (including the hardware subpixel bias at the right edge; a NaN or an

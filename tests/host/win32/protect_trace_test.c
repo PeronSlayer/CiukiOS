@@ -93,15 +93,21 @@ static void import_metadata(void){
      * stack storage or issue a regular diagnostic under the loader lock. */
     strcpy(m.name,"KERNEL32.DLL");m.builtin=1;
     imports[1].name="w32_shim_current";
+    /* fx-gtamenu round 2 (review r1 M1): the heap gate's window check,
+     * called before the shim check on every heap call, is exempt too. */
+    imports[2]=(struct pe_import){.module="ntdll.dll",.name="w32_trace_active",.iat=0x48};
     w32_put32(image+0x40,0x200);w32_trace_imports(&l,&m);
-    w32_put32(image+0x40,0x500100);w32_put32(image+0x44,0x500110);w32_trace_bound(&l,&m);
-    assert(w32_u32(image+0x44)==0x500110);
+    w32_put32(image+0x40,0x500100);w32_put32(image+0x44,0x500110);w32_put32(image+0x48,0x500120);
+    w32_trace_bound(&l,&m);
+    assert(w32_u32(image+0x44)==0x500110&&w32_u32(image+0x48)==0x500120);
     assert(w32_u32(image+0x40)==(ULONG)(uintptr_t)trace_groups->code);
     w32_trace_drop(&l,&m);
     m.builtin=0;w32_put32(image+0x40,0x200);w32_trace_imports(&l,&m);
-    w32_put32(image+0x44,0x500110);w32_trace_bound(&l,&m);
+    w32_put32(image+0x44,0x500110);w32_put32(image+0x48,0x500120);w32_trace_bound(&l,&m);
     assert(w32_u32(image+0x44)==(ULONG)(uintptr_t)((uint8_t *)trace_groups->code+16));
+    assert(w32_u32(image+0x48)==(ULONG)(uintptr_t)((uint8_t *)trace_groups->code+32));
     w32_trace_drop(&l,&m);
+    imports[2]=(struct pe_import){.module="private.tmp",.ordinal=12,.iat=0x48};
     w32_put32(image+0x40,0x200);w32_trace_imports(&l,&m);fail_protect=1;
     w32_put32(image+0x40,0x500100);w32_trace_bound(&l,&m);
     assert(w32_u32(image+0x40)==0x500100&&!trace_groups&&!allocations&&!maps&&trace_lost==1);

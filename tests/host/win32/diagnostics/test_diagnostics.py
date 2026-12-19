@@ -87,6 +87,40 @@ class DiagnosticTests(unittest.TestCase):
         r=subprocess.run([self.kernel_program(),'resident-heap'],capture_output=True,text=True,env=os.environ)
         self.assertEqual(r.returncode,0,r.stdout+r.stderr)
 
+    def test_lease_dump_fits_boot_log(self):
+        """fx-gtamenu round 3 (review r2 N1): the production lease dump, replayed through the production boot log
+        (core/output.c, core/bootlog.c) as one burst on an emptied queue, loses no slice, and the records logged right
+        after it reach BOOT.LOG."""
+        out=ROOT/'build/host/win32/diagnostics';out.mkdir(parents=True,exist_ok=True)
+        program=out/'bootlog-lease'
+        subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
+            '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
+            '-DFS_HOST','-D_POSIX_C_SOURCE=200809L','-pthread','-I'+str(ROOT/'src/kernel/include'),
+            str(ROOT/'tests/host/win32/diagnostics/bootlog_lease_test.c'),str(ROOT/'src/kernel/lib/fmt.c'),
+            '-o',str(program)],check=True)
+        with tempfile.TemporaryDirectory(dir=out) as temp:
+            dump=Path(temp)/'lease-dump.txt'
+            r=subprocess.run([self.kernel_program(),'lease-bootlog',str(dump)],capture_output=True,text=True,timeout=300,
+                             env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
+            self.assertEqual(r.returncode,0,r.stdout[-4000:]+r.stderr[-4000:])
+            self.assertIn('fx-gtamenu round 3 lease dump file: lines=65 ',r.stdout)
+            r=subprocess.run([program,str(dump)],capture_output=True,text=True,timeout=300,
+                             env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
+            self.assertEqual(r.returncode,0,r.stdout[-4000:]+r.stderr[-4000:])
+            self.assertIn('PASS fixture: round 2',r.stdout)
+            self.assertIn('PASS fx-gtamenu round 3 lease dump in BOOT.LOG: 65 lines',r.stdout)
+
+    def test_exit_dump_bounded(self):
+        """fx-gtamenu round 4 (lead decision 2026-12-19): PID 1 writes the exit dump through the waiting sink, so
+        a window still open at exit, a ring a lease kept and a nonzero exit each write at most 512 lines."""
+        r=subprocess.run([self.kernel_program(),'exit-bound'],capture_output=True,text=True,timeout=300,
+                         env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
+        self.assertEqual(r.returncode,0,r.stdout[-4000:]+r.stderr[-4000:])
+        for case in (0,1):
+            self.assertIn(f'fx-gtamenu round 4 exit dump: case={case} lines=512 ',r.stdout)
+        self.assertIn('fx-gtamenu round 4 exit dump: case=2 lines=49 ',r.stdout)
+        self.assertIn('PASS fx-gtamenu round 4 exit dump bound',r.stdout)
+
     def test_kernel_faults_records_and_io(self):
         program=self.kernel_program()
         r=subprocess.run([program],capture_output=True,text=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
@@ -98,6 +132,12 @@ class DiagnosticTests(unittest.TestCase):
         self.assertIn('PASS d3d-query records',r.stdout)   # fx-gtad3d round 2
         self.assertIn('PASS fx-gtad3d round 3 hand-over dump',r.stdout)   # review r2 finding 2
         self.assertIn('PASS fx-gtad3d round 3 d3d-query reserve',r.stdout)   # review r2 finding 3
+        self.assertIn('PASS fx-gtamenu lease hand-over',r.stdout)   # fx-gtamenu
+        self.assertIn('PASS fx-gtamenu round 2 lease end',r.stdout)   # fx-gtamenu round 2 (review r1 H1, L2)
+        self.assertIn('PASS fx-gtamenu round 3 lease dump',r.stdout)   # fx-gtamenu round 3 (review r2 N1)
+        self.assertIn('PASS fx-gtamenu round 4 exit dump bound',r.stdout)   # fx-gtamenu round 4 (lead decision)
+        self.assertIn('PASS R18 trace checkpoints',r.stdout)   # round 4: the exit tail capped at 512
+        self.assertIn('PASS fx-gtamenu dinput records',r.stdout)   # fx-gtamenu
         (ROOT/'build/codex/f5-16-diagnostic-cases.log').write_text(r.stdout)
 
 

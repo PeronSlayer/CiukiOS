@@ -32928,6 +32928,7 @@
     "src/kernel/drivers/video/s3savage/mesa_drm.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["eb2eef762773e8d6c15e862445cc143d1bd1718b658f94712a4b006f1fb40e6c", [82]],
          ["8e4cc5214ea4f620f5237b9b34e8d1d86067aba5b8cc8104a345b39645efceec", [70]],
          ["f8dae700f2d2c596d61ff8b61fd6c81050f389acf7257c12f9f0abebdb9ebf5a", [24]],
          ["3a59d45f1bd05c44e034422d02c182327183df8ac0612fea9bba0a29baa1be95", [30]],
@@ -37715,14 +37716,14 @@
     "src/kernel/proc/win32/diagnostics.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["2e5b5e76d83843bd76e09d72644ea47badb2c58993b4452b9dd08757cc9c0777", [1636]],
+         ["fb85699c20cf24712cc6e17e3c44697c1c0bf74cfbba2c26043c5347b0122a01", [1699]],
          ["7bc17b261b37b257e19afcda0d027234db86cfa3836678ea2a42f80a6f59066d", [38]],
          ["1720a0f80c6af39018ce7073a402c21c42739f97659fb7c35f6a19474c551cf2", [40]],
-         ["ab73d9f5e687f6c2d655aaa2c45806f3245da844db1f2666f1058b1a9bbebdeb", [337]],
+         ["2858133b3e06ab67c926b4cafe2e86d090d5bddca3f7aa54c9eefacf4935a008", [690]],
          ["cf8c3958d6ef1d53f043cd9fb0789cbed30e7de62452710f43119b9f8674a411", [338]],
          ["80785b4a298d290aa9a884783ab759814881332a0d93e48fbfdcea52d363d86c", [545]],
          ["72958d34be30f8d9d48ed643f5a83983e1f7f7416a0c23d0156ca972a5c00215", [329]],
-         ["71dfb9aff9c510946d33119c6b5b9d2199c08d3be09317d840c5aaaf35da06aa", [332]],
+         ["5ff454852a18a461586baddbc557e6d5fd0e662f3f29a60e7bb5ff248091afcd", [695]],
          ["00c3da5bef32b44ec90947560077e63f436355cd841e393ae7561450ed8ec97f", [333]],
          ["2b6a1ebcb1e502f8521eb551ffbec79f340e0da9a3f96d46c523835cbcb52750", [513]],
          ["e3c0ffe4bcd3f55308935e272af5b3811126f9ef6c2b5e31c7d1b116fab41159", [530]],

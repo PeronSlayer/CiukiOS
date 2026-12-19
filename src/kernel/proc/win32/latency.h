@@ -48,6 +48,10 @@ static inline void w32_record_key(const void *record, uint32_t bytes, bool copie
     case W32_APC: *action=((const struct ciuki_w32_apc_args *)record)->action; break;
     case W32_CONTEXT: *action=((const struct ciuki_w32_context_args *)record)->action; break;
     case W32_VIEW: *action=((const struct ciuki_w32_view_args *)record)->action; break;
+    /* fx-gtamenu: the kind (1 text, 2 crash, 3 stub, CIUKI_W32_DIAG_UI 4,
+     * _TRACE 5, _PAINT 6), so `[3d] ops` names which diagnostic a program
+     * pays for (GTA III's menu: 11.0 x14826 a second on T23 boot 193). */
+    case W32_DIAGNOSTIC: *action=((const struct ciuki_w32_diagnostic *)record)->kind; break;
     }
 }
 static inline bool w32_latency_slow(const struct task *task, uint64_t elapsed, uint64_t blocked)

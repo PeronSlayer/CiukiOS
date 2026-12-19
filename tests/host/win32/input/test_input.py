@@ -53,6 +53,7 @@ class InputTests(unittest.TestCase):
         self.assertIn('PASS fx-cxkeys DirectInput full keyboard buffer preserves unread presses and taps',result.stdout)
         self.assertIn('PASS fx-q3keys Quake III session',result.stdout)
         self.assertIn('PASS fx-q3cin exclusive DirectInput mouse: one click is one K_MOUSE1',result.stdout)
+        self.assertIn('PASS fx-gtamenu non-exclusive foreground DirectInput mouse',result.stdout)
         self.assertIn('SKIP fx-hlmenu6 all: harness does not link the production GDI engine/export adapter',result.stdout)
         self.assertIn('PASS INPUT production USER/v3 DirectInput',result.stdout);print(result.stdout,end='')
 
@@ -67,6 +68,12 @@ class InputTests(unittest.TestCase):
 
     def test_overflow_releases(self):
         subprocess.run([self.joystick_fixture(), 'releases'], check=True)
+
+    def test_pointer_records_bounded(self):
+        """fx-gtamenu round 2 (review r1 L3): DirectInput bounds its Pointer records per process."""
+        p=subprocess.run([self.joystick_fixture(),'pointer'],capture_output=True,text=True,timeout=300)
+        self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+        self.assertIn('PASS fx-gtamenu round 2 Pointer records',p.stdout)
 
     def test_joystick(self):
         exe = self.joystick_fixture()

@@ -108,6 +108,7 @@ EXPORTS
     w32_put32 @1342
     w32_diag @1336
     w32_trace_begin @1360
+    w32_trace_active @1361
     w32_builtin_version @1332
     w32_ldr_authored_ddraw @1339
     w32_terminate @1359

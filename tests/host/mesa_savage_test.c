@@ -560,6 +560,11 @@ static void lost_context_state(struct mock *m,struct cm_context *ctx,unsigned s3
  * colour/Z tiles, 16-bit destination and Z formats, and the driconf
  * texture_depth default (DRI_CONF_TEXTURE_DEPTH_FB) choosing 16-bit
  * texels. This is the path the 512x384x16 trial mode now opens. */
+/* fx-gtamenu: the texture record's kind of UNIT, or NULL. */
+static const struct mesa_drm_tex_kind *tex_kind(const struct mesa_drm_textures *t,unsigned unit) {
+    for(unsigned i=0;i<MESA_DRM_TEX_KINDS && t->kinds[i].count;i++) if(t->kinds[i].unit==unit) return &t->kinds[i];
+    return NULL;
+}
 static void rgb565_frame(void) {
     struct mock m={0};
     struct mesa_drm_config c={.chipset=7,.width=640,.height=480,.color_bits=16,.depth_bits=16,
@@ -598,7 +603,22 @@ static void rgb565_frame(void) {
     assert(dest==(((c.back>>11)<<8)|10u) && z==((c.depth>>11)|(10u<<25)));
     unsigned format=(m.state[SAVAGE_TEXDESCR_S4]>>8)&15u;
     assert(format==4 || format==5 || format==6); /* a 2-byte texel at texture_depth FB */
+    /* fx-gtamenu: the texture record names both units as the hardware
+     * sees them: 256^2 and 8^2, one level, the card heap, the 2-byte
+     * format of TexDescr; nothing refused. */
+    struct mesa_drm_textures tx; mesa_drm_take_textures(m.drm,&tx);
+    const struct mesa_drm_tex_kind *k0=tex_kind(&tx,0),*k1=tex_kind(&tx,1);
+    assert(tx.checks>=1 && tx.unit[0]>=1 && tx.unit[1]>=1 && !tx.none && !tx.refused && !tx.other);
+    assert(k0 && k0->format==format && k0->wlog==8 && k0->hlog==8 && k0->levels==1 && !k0->heap);
+    assert(k1 && k1->wlog==3 && k1->hlog==3 && k1->levels==1 && !k1->heap);
+    mesa_drm_take_textures(m.drm,&tx); assert(!tx.checks && !tx.kinds[0].count);   /* taken: a new window */
     assert(!cm_swap(ctx) && m.swaps==1 && !m.rejected);
+    /* GL_TEXTURE_2D off on both units: the draws name no unit (the legacy
+     * texture environment's refusal in wined3d looks like this). */
+    for(unsigned unit=0;unit<2;unit++) { glActiveTextureARB(GL_TEXTURE0_ARB+unit); glDisable(GL_TEXTURE_2D); }
+    triangle(); glFinish(); assert(glGetError()==GL_NO_ERROR && !m.rejected);
+    mesa_drm_take_textures(m.drm,&tx);
+    assert(tx.checks>=1 && tx.none==tx.checks && !tx.unit[0] && !tx.unit[1] && !tx.kinds[0].count);
     glDeleteTextures(2,textures); cm_destroy(ctx);
     mesa_drm_destroy(m.drm); free(aperture); free(fb);
     printf("Mesa Savage RGB565/D16: complete driver at cpp=2, 16-bit destination/Z tiles, 16-bit texels, swap, no rejection PASS (%u words)\n",m.words);
@@ -744,6 +764,12 @@ static void agp_heap_frame(void) {
     assert(env.m.triangles==1 && env.m.rejected==rejected);
     uint32_t addr=env.m.state[SAVAGE_TEXADDR0_S4];
     assert((addr&7u)==3u && (addr&~7u)>=c.agp_texture && (addr&~7u)<c.agp_texture+c.agp_texture_bytes);
+    /* fx-gtamenu: the texture record names the AGP heap. */
+    {
+        struct mesa_drm_textures tx; mesa_drm_take_textures(env.m.drm,&tx);
+        const struct mesa_drm_tex_kind *k=tex_kind(&tx,0);
+        assert(tx.unit[0]>=1 && !tx.unit[1] && !tx.refused && k && k->heap==1 && k->wlog==9 && k->hlog==9 && k->format==3);
+    }
     /* The image Mesa tiled is in the AGP map's RAM image. */
     unsigned nonzero=0; for(uint32_t at=(addr&~7u)-c.agp_texture,k=0;k<4096;k++) nonzero+=agp[at+k]!=0;
     assert(nonzero);

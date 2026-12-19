@@ -5,11 +5,29 @@
 #include <stdarg.h>
 static char diagnostic_log[4*1024*1024];
 static size_t diagnostic_at;
-void klog(const char *format,...){
+/* fx-gtamenu round 2 (review r1 H1): the lines each sink took. klog stands
+ * for the waiting sinks (w32_log is klog in the fixture); w32_log_nowait is
+ * the kernel's non-waiting one (core/output.c), the same log text. */
+static unsigned waiting_lines,nowait_lines;
+/* fx-gtamenu round 3 (review r2 N1): when set, the non-waiting lines are
+ * also written here, as w32_line formats them, for bootlog_lease_test.c. */
+static FILE *nowait_copy;
+static void diagnostic_append(const char *format,va_list args){
     if(!diagnostic_log[0])diagnostic_at=0;
-    size_t at=diagnostic_at;va_list args;va_start(args,format);
-    int n=vsnprintf(diagnostic_log+at,sizeof(diagnostic_log)-at,format,args);va_end(args);
+    size_t at=diagnostic_at;
+    int n=vsnprintf(diagnostic_log+at,sizeof(diagnostic_log)-at,format,args);
     CHECK(n>=0&&(unsigned)n+at+2<sizeof(diagnostic_log));diagnostic_log[at+(unsigned)n]='\n';diagnostic_log[at+(unsigned)n+1]=0;diagnostic_at=at+(unsigned)n+1;
+}
+void klog(const char *format,...){
+    va_list args;va_start(args,format);waiting_lines++;diagnostic_append(format,args);va_end(args);
+}
+void w32_log_nowait(const char *format,...){
+    size_t at=diagnostic_log[0]?diagnostic_at:0;
+    va_list args;va_start(args,format);nowait_lines++;diagnostic_append(format,args);va_end(args);
+    if(nowait_copy)CHECK(fwrite(diagnostic_log+at,1,diagnostic_at-at,nowait_copy)==diagnostic_at-at);
+}
+static unsigned log_count(const char *needle){
+    unsigned n=0;for(const char *c=diagnostic_log;(c=strstr(c,needle));c++)n++;return n;
 }
 static struct proc_thread *new_win32_mode(struct process **p,int host){
     CHECK(!proc_prepare(proc_supervisor(),p));(*p)->personality=PROC_WIN32;(*p)->memory->win32=true;
@@ -382,6 +400,51 @@ static void wine_text_records(void){
     puts("PASS wine-text records: class, channel, function and the table line (with its numbers) of a WineD3D "
          "adapter-creation WARN/ERR, never the received text; unlisted otherwise; 32 per process");
 }
+/* fx-gtamenu: a DirectInput device call (sdk/win32/input/directinput.c di_record): the kernel's API name and
+ * five numbers; 64 per process and one suppression line; nothing else from dinput.dll or another module. */
+static void dinput_records(void){
+    struct process *p;struct proc_thread *t=new_win32(&p);diagnostic_log[0]=0;
+    struct ciuki_w32_diagnostic a={.kind=1};
+    static const char *const cases[][2]={
+        {"dinput check=CreateDevice:1:800:0:1:0 module=dinput.dll","api=CreateDevice device=1 arg=800 result=00000000 calls=1 extra=0"},
+        {"dinput check=SetCooperativeLevel:1:6:0:1:0 module=dinput.dll","api=SetCooperativeLevel device=1 arg=6 result=00000000 calls=1 extra=0"},
+        {"dinput check=Acquire:1:6:80070005:1d:2 module=dinput.dll","api=Acquire device=1 arg=6 result=80070005 calls=29 extra=2"},
+        {"dinput check=GetDeviceState:1:14:8007001e:3:0 module=dinput.dll","api=GetDeviceState device=1 arg=14 result=8007001e calls=3 extra=0"},
+        {"dinput check=FirstInput:1:1:0:5:3 module=dinput.dll","api=FirstInput device=1 arg=1 result=00000000 calls=5 extra=3"},
+        {"dinput check=Pointer:1:1:0:1:1 module=dinput.dll","api=Pointer device=1 arg=1 result=00000000 calls=1 extra=1"},
+    };
+    for(unsigned i=0;i<sizeof(cases)/sizeof(*cases);i++){
+        diagnostic_log[0]=0;strcpy((char *)a.payload,cases[i][0]);w32_diagnostic_record(t,&a);
+        char expect[240];snprintf(expect,sizeof(expect),"[win32] dinput pid=%u tid=%u %s\n",p->pid,t->tid,cases[i][1]);
+        if(strcmp(diagnostic_log,expect)){printf("payload: %s\nlog:    %sexpect: %s",cases[i][0],diagnostic_log,expect);CHECK(0);}
+    }
+    static const char *const refused[]={
+        "dinput check=Acquire:1:6:0:1:0 module=user32.dll",        /* not dinput.dll */
+        "dinput check=Poll:1:6:0:1:0 module=dinput.dll",           /* not a call of the table */
+        "dinput check=Acquire:1:6:0:1 module=dinput.dll",          /* four numbers */
+        "dinput check=Acquire:1:6:0:1:0:0 module=dinput.dll",      /* six */
+        "dinput check=Acquire:1:6:0:1:123456789 module=dinput.dll",/* nine digits */
+        "dinput check=Acquire:1:6:0:1:A module=dinput.dll",        /* upper case */
+        "dinput check=Acquire:1::0:1:0 module=dinput.dll",         /* empty number */
+        "dinput check=Acquire:1:secret:0:1:0 module=dinput.dll",
+        "dinput check=Acquire module=dinput.dll",
+    };
+    for(unsigned i=0;i<sizeof(refused)/sizeof(*refused);i++){
+        diagnostic_log[0]=0;strcpy((char *)a.payload,refused[i]);w32_diagnostic_record(t,&a);CHECK(!diagnostic_log[0]);
+    }
+    unsigned recorded=sizeof(cases)/sizeof(*cases);
+    CHECK(p->w32->diagnostics->dinput==recorded);
+    strcpy((char *)a.payload,"dinput check=GetDeviceData:2:10:0:1:0 module=dinput.dll");
+    for(unsigned i=recorded;i<70;i++){
+        diagnostic_log[0]=0;w32_diagnostic_record(t,&a);
+        CHECK((i<64)==!!strstr(diagnostic_log,"api=GetDeviceData device=2 arg=10 result=00000000 calls=1 extra=0"));
+        CHECK((i==64)==!!strstr(diagnostic_log," suppressed"));
+        CHECK((i>64)==!diagnostic_log[0]);
+    }
+    CHECK(p->w32->diagnostics->dinput==65);
+    destroy_win32(p);diagnostic_log[0]=0;
+    puts("PASS fx-gtamenu dinput records: a DirectInput device call as the kernel's API name and five numbers, 64 per process");
+}
 /* fx-gtad3d round 2 (review r1 finding 3): an IDirect3D8/9 answer (Wine 9 d3d8/d3d9 directx.c, platform patch
  * d3d8_ciuki_query): the kernel's API name and nine numbers; 128 per process and one suppression line. */
 static void d3d_query_records(void){
@@ -473,18 +536,18 @@ static void trace_request(struct proc_thread *t,struct ciuki_w32_diagnostic *a,s
 #ifdef TRACE_HEAP_RESULTS
             if(w32_heap_observation(a)){
                 unsigned at=(s->trace_ring->heap_next+TRACE_HEAP_RESULTS-1)%TRACE_HEAP_RESULTS;
-                trace_emit(t->process,&s->trace_ring->heaps[at]);return;
+                trace_emit(t->process,&s->trace_ring->heaps[at],trace_sink(true));return;
             }
 #endif
             unsigned at=(s->trace_ring->next+CIUKI_W32_TRACE_LIMIT-1)%CIUKI_W32_TRACE_LIMIT;
-            trace_emit(t->process,&s->trace_ring->chunks[at/TRACE_CHUNK][at%TRACE_CHUNK]);
+            trace_emit(t->process,&s->trace_ring->chunks[at/TRACE_CHUNK][at%TRACE_CHUNK],trace_sink(true));
         }
     }
 }
 static void preview_last_trace(struct proc_thread *t){
     struct trace_ring *ring=t->process->w32->diagnostics->trace_ring;
     unsigned at=(ring->next+CIUKI_W32_TRACE_LIMIT-1)%CIUKI_W32_TRACE_LIMIT;
-    trace_emit(t->process,&ring->chunks[at/TRACE_CHUNK][at%TRACE_CHUNK]);
+    trace_emit(t->process,&ring->chunks[at/TRACE_CHUNK][at%TRACE_CHUNK],trace_sink(true));
 }
 static void bounded_import_trace(void){
     struct process *p;struct proc_thread *t=new_win32(&p);diagnostic_log[0]=0;
@@ -613,6 +676,113 @@ static void bounded_import_trace(void){
         destroy_win32(p);diagnostic_log[0]=0;
     }
     puts("PASS fx-gtad3d round 3 hand-over dump: 512 lines, the newest kept; an ordinary end dumps the whole tail");
+    /* fx-gtamenu: a present lease granted to the secdrv program while its
+     * window is open ends the window, whatever order its modules were bound
+     * in: the next record (from any thread) dumps the capped tail with
+     * reason=lease and is answered OFF, so ntdll stops sending; later
+     * records are refused without a line. A grant before BEGIN does not
+     * stop the window from opening, and another process is untouched. */
+    {
+        t=new_win32(&p);CHECK(!w32_diagnostic_image(p,0,4096));p->w32->secdrv=true;
+        struct process *other;struct proc_thread *u=new_win32(&other);CHECK(!w32_diagnostic_image(other,0,4096));
+        other->w32->secdrv=true;
+        w32_trace_lease(p->pid); /* no window yet: nothing to end */
+        r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_BEGIN};trace_request(t,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_ON);
+        trace_request(u,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_ON);
+        r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_ENTER,.module="kernel32.dll",.symbol="VirtualProtect"};
+        for(unsigned n=1;n<=3000;n++){r.id=n;trace_request(t,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_ON);}
+        r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_ENTER,.module="ntdll.dll",.symbol="RtlEnterCriticalSection"};
+        trace_request(t,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_ON);
+        diagnostic_log[0]=0;w32_trace_lease(p->pid);CHECK(!diagnostic_log[0]&&p->w32->diagnostics->trace_state==1);
+        unsigned waited=waiting_lines,unwaited=nowait_lines;
+        trace_request(t,&a,&r); /* a hot counter record: no ON answer either */
+        unsigned dumped=0;for(const char *q=diagnostic_log;*q;q++)if(*q=='\n')dumped++;
+        char want[80];snprintf(want,sizeof(want),"[win32] trace pid=%u tid=%u event=lease\n",p->pid,t->tid);
+        CHECK(a.status==CIUKI_W32_TRACE_OFF&&p->w32->diagnostics->trace_state==2&&strstr(diagnostic_log,want));
+        CHECK(strstr(diagnostic_log,"reason=lease ")&&strstr(diagnostic_log,"id=3000 module=kernel32.dll"));
+        /* Round 3 (review r2 N1): the lease line and the newest 64 lines: the
+         * ring line, the hot counter and the 62 newest records. */
+        CHECK(dumped==65&&strstr(diagnostic_log,"id=2939 module=kernel32.dll")&&!strstr(diagnostic_log,"id=2938 module=kernel32.dll"));
+        /* Round 2 (review r1 H1): the game thread that pays the end never
+         * waits for the UART; every line took the non-waiting sink. */
+        CHECK(waiting_lines==waited&&nowait_lines-unwaited==65);
+        for(unsigned n=0;n<4;n++){
+            diagnostic_log[0]=0;r.event=n&1?CIUKI_W32_TRACE_LEAVE:CIUKI_W32_TRACE_ENTER;trace_request(t,&a,&r);
+            CHECK(!diagnostic_log[0]&&a.status==CIUKI_W32_TRACE_OFF);
+        }
+        r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_ENTER,.id=9,.module="kernel32.dll",.symbol="VirtualProtect"};
+        trace_request(u,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_ON&&other->w32->diagnostics->trace_state==1);
+        /* Round 3: the kept ring is written at exit, through the waiting
+         * sink, and only once. Round 4 (lead decision): PID 1 writes it,
+         * so only its newest 512 lines: the ring line, the counter and the
+         * 510 newest records (the 2491 older ones include BEGIN's). */
+        diagnostic_log[0]=0;waited=waiting_lines;unwaited=nowait_lines;w32_diagnostic_exit(p);
+        CHECK(log_count("reason=exit ")==1&&log_count("event=enter ")==510&&log_count("event=count ")==1);
+        CHECK(log_count("[win32] trace pid=")==512&&strstr(diagnostic_log,"records=510 overwritten=2491 hot=1 reason=exit "));
+        CHECK(strstr(diagnostic_log,"id=2491 module=kernel32.dll")&&!strstr(diagnostic_log,"id=2490 module=kernel32.dll"));
+        CHECK(strstr(diagnostic_log,"id=3000 module=kernel32.dll")&&waiting_lines-waited>=512&&nowait_lines==unwaited);
+        diagnostic_log[0]=0;w32_diagnostic_exit(p);CHECK(!strstr(diagnostic_log,"event=ring"));
+        destroy_win32(other);destroy_win32(p);diagnostic_log[0]=0;
+    }
+    puts("PASS fx-gtamenu lease hand-over: a granted lease ends an open window, capped dump, reason=lease, other processes untouched");
+    /* Round 2 (review r1 L2): a lease that arrives while a checkpoint dumps
+     * its frozen ring still ends the window on the next record (ntdll stops
+     * sending at the OFF answer, so a deferred end would leave the kernel's
+     * side open until exit); the fresh ring is dumped with reason=lease,
+     * without waiting, as a hand-over END during a checkpoint dumps it.
+     * A hand-over dump keeps the waiting sink. */
+    {
+        t=new_win32(&p);CHECK(!w32_diagnostic_image(p,0,4096));p->w32->secdrv=true;
+        r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_BEGIN};trace_request(t,&a,&r);
+        r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_ENTER,.id=41,.module="kernel32.dll",.symbol="VirtualProtect"};
+        trace_request(t,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_ON);
+        struct w32_diagnostic_state *ds=p->w32->diagnostics;
+        ds->trace_flushing=true; /* a checkpoint's frozen ring is being written */
+        w32_trace_lease(p->pid);
+        diagnostic_log[0]=0;unsigned waited=waiting_lines,unwaited=nowait_lines;
+        r.id=42;trace_request(t,&a,&r);
+        char want[80];snprintf(want,sizeof(want),"[win32] trace pid=%u tid=%u event=lease\n",p->pid,t->tid);
+        CHECK(a.status==CIUKI_W32_TRACE_OFF&&ds->trace_state==2&&strstr(diagnostic_log,want));
+        CHECK(strstr(diagnostic_log,"reason=lease ")&&strstr(diagnostic_log,"id=41 module=kernel32.dll"));
+        CHECK(waiting_lines==waited&&nowait_lines>unwaited);
+        ds->trace_flushing=false;
+        /* Round 3 (review r2 N1): the exit writes the kept ring, waiting. */
+        diagnostic_log[0]=0;waited=waiting_lines;unwaited=nowait_lines;w32_diagnostic_exit(p);
+        CHECK(strstr(diagnostic_log,"reason=exit ")&&strstr(diagnostic_log,"id=41 module=kernel32.dll"));
+        CHECK(waiting_lines>waited&&nowait_lines==unwaited);
+        destroy_win32(p);diagnostic_log[0]=0;
+        t=new_win32(&p);CHECK(!w32_diagnostic_image(p,0,4096));p->w32->secdrv=true;
+        r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_BEGIN};trace_request(t,&a,&r);
+        r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_END,.module="d3d8.dll",.symbol="handover"};
+        diagnostic_log[0]=0;waited=waiting_lines;unwaited=nowait_lines;trace_request(t,&a,&r);
+        CHECK(strstr(diagnostic_log,"reason=handover ")&&waiting_lines>waited&&nowait_lines==unwaited);
+        destroy_win32(p);diagnostic_log[0]=0;
+    }
+    puts("PASS fx-gtamenu round 2 lease end: non-waiting sink, ends during a checkpoint dump, hand-over unchanged");
+    /* Round 3 (review r2 N1): the lease dump is the newest 64 lines; at most
+     * 16 of them are call counters, so the records nearest the grant stay;
+     * the exit dump writes every counter and record of the kept ring. */
+    {
+        t=new_win32(&p);CHECK(!w32_diagnostic_image(p,0,4096));p->w32->secdrv=true;
+        r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_BEGIN};trace_request(t,&a,&r);
+        for(unsigned n=0;n<20;n++){
+            r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_ENTER,.symbol="memcpy"};
+            snprintf(r.module,sizeof(r.module),"hot%02u.dll",n);trace_request(t,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_ON);
+        }
+        r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_ENTER,.module="kernel32.dll",.symbol="VirtualProtect"};
+        for(unsigned n=1;n<=100;n++){r.id=n;trace_request(t,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_ON);}
+        w32_trace_lease(p->pid);
+        diagnostic_log[0]=0;unsigned waited=waiting_lines,unwaited=nowait_lines;
+        r.id=101;trace_request(t,&a,&r);
+        CHECK(a.status==CIUKI_W32_TRACE_OFF&&nowait_lines-unwaited==65&&waiting_lines==waited);
+        CHECK(log_count("event=count ")==16&&log_count("event=enter ")==47);
+        CHECK(strstr(diagnostic_log,"id=54 module=kernel32.dll")&&!strstr(diagnostic_log,"id=53 module=kernel32.dll"));
+        CHECK(strstr(diagnostic_log,"records=47 ")&&strstr(diagnostic_log,"hot=16 ")&&!strstr(diagnostic_log,"id=101 "));
+        diagnostic_log[0]=0;w32_diagnostic_exit(p);
+        CHECK(log_count("event=count ")==20&&log_count("event=enter ")==100&&strstr(diagnostic_log,"reason=exit "));
+        destroy_win32(p);diagnostic_log[0]=0;
+    }
+    puts("PASS fx-gtamenu round 3 lease dump: newest 64 lines, at most 16 counters, a small kept ring written whole at exit");
     /* A process exit flushes a window even without a dialog. */
     t=new_win32(&p);CHECK(!w32_diagnostic_image(p,0,4096));p->w32->secdrv=true;
     r.event=CIUKI_W32_TRACE_BEGIN;trace_request(t,&a,&r);
@@ -693,12 +863,16 @@ static void trace_decision_checkpoints(void){
     diagnostic_log[0]=0;w32_diagnostic_record(t,&a);CHECK(!diagnostic_log[0]);
     r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_ENTER,.module="private.tmp",.symbol="Tail"};
     for(unsigned n=0;n<8192;n++){r.id=n;memcpy(a.payload,&r,sizeof(r));w32_diagnostic_record(t,&a);}
+    CHECK(total==3072&&p->w32->diagnostics->trace_logged==3072);
     diagnostic_log[0]=0;trace_flush(p,p->w32->diagnostics,"exit");
     CHECK(strstr(diagnostic_log,"id=8191 ")&&strstr(diagnostic_log,"reason=exit"));
-    for(const char *q=diagnostic_log;*q;q++)total+=*q=='\n';
-    CHECK(total==4096);
+    /* fx-gtamenu round 4 (lead decision): 1024 lines of budget remain, but
+     * an exit tail is capped at the newest 512 (PID 1 writes it). */
+    unsigned tail=0;for(const char *q=diagnostic_log;*q;q++)tail+=*q=='\n';total+=tail;
+    CHECK(tail==512&&strstr(diagnostic_log,"id=7681 ")&&!strstr(diagnostic_log,"id=7680 "));
+    CHECK(total==3584&&p->w32->diagnostics->trace_logged==3584);
     destroy_win32(p);diagnostic_log[0]=0;
-    puts("PASS R18 trace checkpoints: immutable decision rings at child/unload/nonzero exit, resumed capture, zero exit ignored, final tail and shared 4096-line budget");
+    puts("PASS R18 trace checkpoints: immutable decision rings at child/unload/nonzero exit, resumed capture, zero exit ignored, final tail capped at 512 and shared 4096-line budget");
 }
 /* R22: use only the public note/trace entry points and emitted records,
  * so the identical fixture compiles against b04d3d76f for parent controls. */
@@ -768,9 +942,6 @@ static void r22_diagnostics(int budget){
  * and secdrv records, so the later information-class records were lost.
  * They now take one record per distinct service, class and status, outside
  * that budget, with a count in the exit summary. */
-static unsigned log_count(const char *needle){
-    unsigned n=0;for(const char *c=diagnostic_log;(c=strstr(c,needle));c++)n++;return n;
-}
 static void ntdll_protect(struct proc_thread *t,const char *reason){
     struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=1};
     snprintf((char *)a.payload,sizeof(a.payload),"protect check=%s module=ntdll.dll",reason);
@@ -830,10 +1001,10 @@ static void r22_dump_budget(void){
     r.event=CIUKI_W32_TRACE_ENTER;strcpy(r.module,"kernel32.dll");strcpy(r.symbol,"DeviceIoControl");r.id=1;trace_request(t,&a,&r);
     w32_protect_note(t,false,"nt-cdrom-ioctl","code-2402c:in-2:out-18:result-0");
     struct w32_diagnostic_state *s=p->w32->diagnostics;s->trace_logged=4094;
-    diagnostic_log[0]=0;trace_dump(p,s,s->trace_ring,"nonzero-exit",512);
+    diagnostic_log[0]=0;trace_dump(p,s,s->trace_ring,"nonzero-exit",512,trace_sink(true));
     unsigned lines=0;for(char *c=diagnostic_log;*c;c++)lines+=*c=='\n';
     CHECK(lines==2&&s->trace_logged==4096);
-    diagnostic_log[0]=0;trace_dump(p,s,s->trace_ring,"exit",512);CHECK(!diagnostic_log[0]&&s->trace_logged==4096);
+    diagnostic_log[0]=0;trace_dump(p,s,s->trace_ring,"exit",512,trace_sink(true));CHECK(!diagnostic_log[0]&&s->trace_logged==4096);
     destroy_win32(p);puts("PASS R22 stale trace allowance clamps to the live shared line budget");
 }
 static void r27_device_history(void){
@@ -1032,7 +1203,7 @@ static void resident_heap(void){
     r.value[4]=7;r.value[12]=1;memcpy(a.payload,&r,sizeof(r));
     for(unsigned i=0;i<20;i++)w32_diagnostic_record(t,&a);
     r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_ENTER,.module="fixture.dll",.symbol="AfterHeap"};
-    trace_request(t,&a,&r);diagnostic_log[0]=0;trace_dump(p,s,s->trace_ring,"test-budget",3);
+    trace_request(t,&a,&r);diagnostic_log[0]=0;trace_dump(p,s,s->trace_ring,"test-budget",3,trace_sink(true));
     CHECK(strstr(diagnostic_log,"records=2 overwritten=1"));
     CHECK(strstr(diagnostic_log,"module_records=0 module_dropped=1 heap_records=1 heap_dropped=19"));
     CHECK(strstr(diagnostic_log,"function=HeapAlloc")&&strstr(diagnostic_log,"function=AfterHeap"));
@@ -1215,7 +1386,7 @@ static void heap_origin_test(void){
     CHECK(strstr(diagnostic_log,"depth=4 returns=10001040:10001044:10001048:1000104c "));
     r.value[18]=bp+1;
     for(unsigned i=0;i<TRACE_HEAP_RESULTS+3;i++)heap_submit(p,&r,0);
-    trace_dump(p,s,s->trace_ring,"test-budget",3);
+    trace_dump(p,s,s->trace_ring,"test-budget",3,trace_sink(true));
     CHECK(strstr(diagnostic_log,"heap_records=2 heap_dropped=65")&&strstr(diagnostic_log,"depth=0 "));
     destroy_win32(p);diagnostic_log[0]=0;
     puts("PASS resident HeapAlloc origin, scoped registers, bounded stack, executable PE bytes and losses");
@@ -1539,12 +1710,12 @@ static void gtantdll_loader_reads(void){
     full->start=123;full->failure=124;full->count=READ_HITS;
     for(unsigned i=0;i<READ_HITS;i++)full->hits[i]=(struct loader_hit){READ_NAME,i,2};
     diagnostic_log[0]=0;
-    trace_dump(p,s,s->trace_ring,"unload",512);
+    trace_dump(p,s,s->trace_ring,"unload",512,trace_sink(true));
     CHECK(strstr(diagnostic_log,"samples=2048 missed=0 dropped=0"));
     CHECK(strstr(diagnostic_log,"event=loader-batch lookup_seq=123 count=8 reads=000d0000:00000002:"));
     CHECK(strstr(diagnostic_log,"000d07ff:00000002\n"));
     diagnostic_log[0]=0;
-    trace_dump(p,s,s->trace_ring,"unload",3);
+    trace_dump(p,s,s->trace_ring,"unload",3,trace_sink(true));
     CHECK(strstr(diagnostic_log,"samples=8 missed=0 dropped=2040"));
     full->failure=0;
     w32_diagnostic_record(t,&note);window=&s->trace_ring->reading;
@@ -1608,7 +1779,7 @@ static void gtantdll_proc_lookup(void){
     CHECK(e->r.value[4]==1&&e->r.value[6]==0x10010000&&!strcmp(e->r.symbol,"NtQueryPerformanceCounter"));
     /* Captured names and scalars survive producer mutation. */
     memset(a.payload,0,sizeof(a.payload));
-    trace_emit(p,e);
+    trace_emit(p,e,trace_sink(true));
     CHECK(strstr(diagnostic_log,"event=proc-address api=LdrGetProcedureAddress module=ntdll.dll function=NtQueryPerformanceCounter handle=00600000 address=70010000 status=00000000 error=123 ordinal=1 name_flags=0 caller=10010000"));
     diagnostic_log[0]=0;tf.ebx=0x600000;CHECK(w32_syscall(&tf)==-EFAULT);
     CHECK(!diagnostic_log[0]&&p->memory->backing==backing&&s->trace_ring->lookup_dropped==4);
@@ -1652,7 +1823,7 @@ static void gtasd_module_lookup(void){
     CHECK(e->r.value[0]==0x1234&&e->r.value[7]==0x400000&&e->r.value[9]==123);
     /* No re-read at dump: changing the image cannot rewrite past evidence. */
     put32(header+144,0xdeadbeef);CHECK(!ua_write(p->memory,0x400000,header,sizeof(header)));
-    diagnostic_log[0]=0;trace_emit(p,e);
+    diagnostic_log[0]=0;trace_emit(p,e,trace_sink(true));
     CHECK(strstr(diagnostic_log,"event=module-handle api=GetModuleHandleA module=provider.dll name_ptr=00001234 handle=00400000 status=00000000 error=123"));
     CHECK(strstr(diagnostic_log,"header_state=5 lfanew=00000040 image_base=00400000 image_size=00004000 headers=00000200 sections=3 export_rva=00002000 export_size=00000180 section_align=00001000 entry_rva=00001000 directories=16"));
     /* Missing, unreadable, malformed and wrapping headers are observations,
@@ -1739,6 +1910,109 @@ static void gtasd_module_lookup(void){
     destroy_win32(p);diagnostic_log[0]=0;g_ticks=before;
     puts("PASS gtasd module names, actual results, checked mapped headers, bounded late history");
 }
+/* fx-gtamenu round 4 (lead decision 2026-12-19): w32_diagnostic_exit runs
+ * in PID 1 (process.c close_resources, objects.c w32_process_died) and its
+ * dump waits for the UART, so no exit dump may write more than 512 lines,
+ * whatever the ring holds. Each case fills everything a dump can print:
+ * two laps of the widest records, every hot counter, every device tail
+ * entry at its widest and a loader failure with a full read sample. Case 0
+ * exits with the window still open (trace_flush "exit"), case 1 after a
+ * lease kept the ring, case 2 after a nonzero ExitProcess checkpoint (the
+ * program's thread, already capped at 512). The lines are counted from the
+ * log and from the shared budget; their wire bytes (one CR added a line)
+ * bound PID 1's wait for the UART. */
+static void exit_dump_bound(void){
+    unsigned widest=0,most=0;
+    for(unsigned mode=0;mode<3;mode++){
+        struct process *p;struct proc_thread *t=new_win32(&p);CHECK(!w32_diagnostic_image(p,0,4096));p->w32->secdrv=true;
+        struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_TRACE};
+        struct ciuki_w32_trace r={.event=CIUKI_W32_TRACE_BEGIN};trace_request(t,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_ON);
+        for(unsigned n=0;n<TRACE_HOT;n++){
+            r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_ENTER,.symbol="RtlTryEnterCriticalSection"};
+            memset(r.module,'m',sizeof(r.module)-1);snprintf(r.module,sizeof(r.module),"%02u",n);r.module[2]='m';
+            trace_request(t,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_ON);
+        }
+        struct w32_diagnostic_state *s=p->w32->diagnostics;CHECK(s->trace_ring->hot_count==TRACE_HOT);
+        for(unsigned n=0;n<2*CIUKI_W32_TRACE_LIMIT;n++){
+            r=(struct ciuki_w32_trace){.event=n&1?CIUKI_W32_TRACE_LEAVE:CIUKI_W32_TRACE_ENTER,.id=0xffffffffu-n};
+            memset(r.module,'m',sizeof(r.module)-1);memset(r.symbol,'f',sizeof(r.symbol)-1);
+            for(unsigned v=0;v<22;v++)r.value[v]=0xffffffffu;
+            trace_request(t,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_ON);
+        }
+        /* The BEGIN record is the first entry. */
+        CHECK(s->trace_ring->count==CIUKI_W32_TRACE_LIMIT&&s->trace_ring->overwritten==CIUKI_W32_TRACE_LIMIT+1);
+        static const uint32_t codes[DEVICE_KINDS]={0x2403eu,0xef002407u,0xffffffffu};
+        for(unsigned k=0;k<DEVICE_KINDS;k++){
+            for(unsigned n=0;n<DEVICE_TAIL;n++){
+                struct device_operation o;memset(&o,0xff,sizeof(o));o.kind=k+1;o.code=codes[k];o.command=W32_F_READ;
+                o.ms=g_ticks;s->device_tail[k][n]=o;
+            }
+            s->device_next[k]=0;s->device_count[k]=DEVICE_TAIL;s->device_dropped[k]=UINT64_MAX/2;
+        }
+        struct loader_result *reads=&s->trace_ring->reads;
+        *reads=(struct loader_result){.tid=0xffffffffu,.start=0xffffffffu,.failure=0xffffffffu,.count=READ_HITS,
+                                      .missed=0xffffffffu,.excluded=0xffffffffu};
+        for(unsigned n=0;n<READ_HITS;n++)reads->hits[n]=(struct loader_hit){.kind=READ_NAME,.index=0xffffu,.offset=0xffffffffu};
+        if(mode==1){
+            w32_trace_lease(p->pid);diagnostic_log[0]=0;unsigned unwaited=nowait_lines;
+            trace_request(t,&a,&r);
+            CHECK(a.status==CIUKI_W32_TRACE_OFF&&s->trace_state==2&&nowait_lines-unwaited==TRACE_LEASE_LINES+1);
+        }else if(mode==2){
+            r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_ENTER,.module="kernel32.dll",.symbol="ExitProcess"};
+            r.value[4]=1;r.value[0]=0xffffffffu;
+            /* Not trace_request: its preview would read the fresh ring. */
+            uint32_t logged=s->trace_logged;a.status=0;memcpy(a.payload,&r,sizeof(r));
+            diagnostic_log[0]=0;w32_diagnostic_record(t,&a);
+            CHECK(strstr(diagnostic_log,"reason=nonzero-exit ")&&s->trace_state==1&&s->trace_logged-logged==512);
+        }
+        uint32_t logged=s->trace_logged;unsigned waited=waiting_lines;
+        diagnostic_log[0]=0;w32_diagnostic_exit(p);
+        unsigned lines=0,bytes=0,longest=0;
+        for(const char *q=diagnostic_log;*q;){
+            const char *e=strchr(q,'\n');CHECK(e);unsigned n=(unsigned)(e-q)+1;
+            if(!strncmp(q,"[win32] trace pid=",18)){lines++;bytes+=n+1;if(n>longest)longest=n;}
+            q=e+1;
+        }
+        CHECK(lines==s->trace_logged-logged&&lines<=TRACE_EXIT_LINES&&waiting_lines-waited>=lines);
+        CHECK(log_count("reason=exit ")==1&&log_count("event=operation ")+log_count("event=optical-file ")==DEVICE_KINDS*DEVICE_TAIL);
+        if(mode<2)CHECK(lines==TRACE_EXIT_LINES&&log_count("event=count ")==TRACE_HOT&&log_count("event=loader-batch ")==READ_HITS/8);
+        CHECK(longest<=628);
+        if(bytes>most)most=bytes;
+        if(longest>widest)widest=longest;
+        printf("fx-gtamenu round 4 exit dump: case=%u lines=%u wire_bytes=%u longest=%u\n",mode,lines,bytes,longest);
+        diagnostic_log[0]=0;w32_diagnostic_exit(p);CHECK(!strstr(diagnostic_log,"event=ring"));
+        destroy_win32(p);diagnostic_log[0]=0;
+    }
+    printf("fx-gtamenu round 4 exit dump bound: lines<=%u longest=%u wire_bytes<=%u\n",TRACE_EXIT_LINES,widest,most);
+    puts("PASS fx-gtamenu round 4 exit dump bound: an open window, a lease-kept ring and a nonzero exit each write at most 512 lines at exit");
+}
+/* fx-gtamenu round 3 (review r2 N1): write the lease dump of a ring whose
+ * every line is as long as a trace line gets (the longest module and
+ * function names, every value at its widest) to `path`, line by line as
+ * the non-waiting sink formats it. bootlog_lease_test.c replays the file
+ * through the production boot log; it checks the size, this the shape. */
+static void lease_bootlog(const char *path){
+    struct process *p;struct proc_thread *t=new_win32(&p);CHECK(!w32_diagnostic_image(p,0,4096));p->w32->secdrv=true;
+    struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_TRACE};
+    struct ciuki_w32_trace r={.event=CIUKI_W32_TRACE_BEGIN};trace_request(t,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_ON);
+    for(unsigned n=0;n<4000;n++){
+        r=(struct ciuki_w32_trace){.event=n&1?CIUKI_W32_TRACE_LEAVE:CIUKI_W32_TRACE_ENTER,.id=0xffffffffu-n};
+        memset(r.module,'m',sizeof(r.module)-1);memset(r.symbol,'f',sizeof(r.symbol)-1);
+        for(unsigned v=0;v<22;v++)r.value[v]=0xffffffffu;
+        trace_request(t,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_ON);
+    }
+    w32_trace_lease(p->pid);
+    nowait_copy=fopen(path,"wb");CHECK(nowait_copy);
+    diagnostic_log[0]=0;unsigned unwaited=nowait_lines,waited=waiting_lines;
+    trace_request(t,&a,&r);
+    CHECK(!fclose(nowait_copy));nowait_copy=0;
+    CHECK(a.status==CIUKI_W32_TRACE_OFF&&waiting_lines==waited&&strstr(diagnostic_log,"reason=lease "));
+    unsigned longest=0,lines=0;
+    for(const char *q=diagnostic_log;*q;){const char *e=strchr(q,'\n');CHECK(e);unsigned n=(unsigned)(e-q)+1;if(n>longest)longest=n;q=e+1;lines++;}
+    CHECK(lines==nowait_lines-unwaited);
+    printf("fx-gtamenu round 3 lease dump file: lines=%u longest=%u\n",lines,longest);
+    destroy_win32(p);diagnostic_log[0]=0;
+}
 int main(int argc,char **argv){
     ram=calloc(HOST_PAGES,PAGE_SIZE);CHECK(ram);g_current=&controller;controller.state=T_RUNNING;proc_init();
     if(argc==2&&!strcmp(argv[1],"gtasd")){gtasd_clock();return 0;}
@@ -1757,12 +2031,14 @@ int main(int argc,char **argv){
     if(argc==2&&!strcmp(argv[1],"r22-exit")){r22_diagnostics(0);return 0;}
     if(argc==2&&!strcmp(argv[1],"r22")){r22_diagnostics(1);return 0;}
     if(argc==2&&!strcmp(argv[1],"gtasysinfo")){gtasysinfo_class_records();return 0;}
+    if(argc==3&&!strcmp(argv[1],"lease-bootlog")){lease_bootlog(argv[2]);return 0;}
+    if(argc==2&&!strcmp(argv[1],"exit-bound")){exit_dump_bound();return 0;}
     if(argc==2){
         if(!strcmp(argv[1],"cd-records"))cd_ioctl_numeric_records();
         else {CHECK(!strcmp(argv[1],"checkpoints"));trace_decision_checkpoints();}
     }else{
         gtantdll_loader_reads();
-        heap_scalar_history();heap_origin_test();resident_latency();resident_heap();gtantdll_proc_lookup();gtasd_module_lookup();gtasd_clock();r28_control_history();r27_device_history();r23_saturation(0);r23_saturation(1);r22_dump_budget();r22_diagnostics(1);gtasysinfo_class_records();cd_ioctl_numeric_records();trace_decision_checkpoints();bounded_import_trace();ui_evidence();module_records();winsock_records();wine_records();wine_text_records();d3d_query_records();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
+        heap_scalar_history();heap_origin_test();resident_latency();resident_heap();gtantdll_proc_lookup();gtasd_module_lookup();gtasd_clock();r28_control_history();r27_device_history();r23_saturation(0);r23_saturation(1);r22_dump_budget();r22_diagnostics(1);gtasysinfo_class_records();cd_ioctl_numeric_records();trace_decision_checkpoints();exit_dump_bound();bounded_import_trace();ui_evidence();module_records();winsock_records();wine_records();wine_text_records();d3d_query_records();dinput_records();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
     }
     printf("diagnostic teardown pages=%u mappings=%u heap=%u\n",pages_used,g_user_mappings,heap_blocks);
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;

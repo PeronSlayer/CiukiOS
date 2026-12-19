@@ -33,6 +33,8 @@ extern BOOL W32API CreateProcessW(const WCHAR *,WCHAR *,SECURITY_ATTRIBUTES *,SE
 extern BOOL W32API FreeLibrary(HANDLE);
 extern void W32API ExitProcess(DWORD);
 const struct ciuki_w32_compat *w32_shim_current(void){return &compat;}
+/* fx-gtamenu: HeapAlloc's boundary also needs ntdll's open window. */
+int w32_trace_active(void){return 1;}
 static void boundary(void) {
   assert(calls==!!(compat.mask&W32_SHIM_BIT(W32_SH_SECDRV)));
   assert(GetLastError()==123);operations++;

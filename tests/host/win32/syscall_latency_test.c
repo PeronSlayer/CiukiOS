@@ -83,6 +83,13 @@ int main(void) {
         struct ciuki_w32_file_args f={.header={1,sizeof(f),W32_FILE,0},.action=W32_F_READ};
         w32_record_key(&f,sizeof(f),true,true,&op,&act);
         CHECK(op==W32_FILE && act==W32_F_READ && !strcmp(w32_call_name(op,act),"ReadFile"));
+        /* fx-gtamenu: a diagnostic is keyed by its kind (11.5 = the
+         * protection trace), still named Diagnostic. */
+        struct ciuki_w32_diagnostic g={.header={1,sizeof(g),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_TRACE};
+        w32_record_key(&g,sizeof(g),true,true,&op,&act);
+        CHECK(op==W32_DIAGNOSTIC && act==CIUKI_W32_DIAG_TRACE && !strcmp(w32_call_name(op,act),"Diagnostic"));
+        g.kind=1;w32_record_key(&g,sizeof(g),true,true,&op,&act);
+        CHECK(op==W32_DIAGNOSTIC && act==1);
         task.w32_slow_count=0;
         w32_latency_record(&task,&thread,3000,3400,251,W32_REFUSED_RECORD,W32_DISPLAY);
         CHECK(strstr(last,"name=Refused op=65534 action=513"));
