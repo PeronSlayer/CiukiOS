@@ -134,6 +134,9 @@ struct cache_device {
     uint64_t accepted, durable, buffered_completions, durable_completions;
     uint32_t generation;
     bool barrier_active, durability_lost, barrier_pending;
+    /* fx-logonstall: the task (fs_task_token) running this device's
+     * barrier while barrier_active; waiters name it (FS_DEPEND_CACHE). */
+    uintptr_t barrier_owner;
     bool requested;
     uint32_t diagnostic_start, diagnostic_count;
     uint32_t ordered_bytes, ordered_since;

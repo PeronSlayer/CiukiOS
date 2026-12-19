@@ -328,10 +328,30 @@ run_fatchain_tests() {
         fsck.fat -n build/host/fs/fatchain.img > /dev/null
     done
 }
-if [[ ${1:-} == --fatchain ]]; then
+# fx-logonstall: a drive C turn holder inside a nosuspend chunk (the pager's
+# RESERVE step) meets another task's barrier held in its device flush, with
+# the storage writer parked in a boot-log write on a 128 KiB cache: the
+# writer is not woken while nothing changes, and both waiters name the
+# barrier's owner (FS_DEPEND_CACHE). Runs with the fatchain group.
+run_logonstall_tests() {
+    trap 'rm -f build/host/fs/logonstall.img build/host/fs/test_logonstall' EXIT
+    clang -DFS_HOST -D_POSIX_C_SOURCE=200809L -std=c17 -Wall -Wextra -Werror \
+        -g -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -pthread \
+        -Isrc/kernel/include -Isrc/kernel/fs src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c \
+        src/kernel/fs/partition.c src/kernel/fs/path.c src/kernel/fs/fat.c src/kernel/fs/vfs.c src/kernel/fs/fs_ro.c \
+        src/kernel/fs/iso9660.c src/kernel/fs/pagefile.c src/kernel/fs/scandisk.c \
+        tests/host/fs/fake.c tests/host/fs/scan.c tests/host/fs/test_logonstall.c -o build/host/fs/test_logonstall
+    rm -f build/host/fs/logonstall.img
+    truncate -s 288M build/host/fs/logonstall.img
+    mkfs.fat --invariant -F 32 -S 512 -s 8 -f 2 -i 00C1A051 build/host/fs/logonstall.img > /dev/null
+    timeout 300 build/host/fs/test_logonstall turnwait build/host/fs/logonstall.img
+    fsck.fat -n build/host/fs/logonstall.img > /dev/null
+}
+if [[ ${1:-} == --fatchain || ${1:-} == --logonstall ]]; then
     ((missing == 0)) || exit 1
-    host_run_group fatchain run_fatchain_tests
-    host_summary filesystem-fatchain
+    [[ ${1:-} == --logonstall ]] || host_run_group fatchain run_fatchain_tests
+    host_run_group logonstall run_logonstall_tests
+    host_summary filesystem-${1#--}
     exit
 fi
 # Focused entries keep the filesystem runner lock and sanitizer policy.
