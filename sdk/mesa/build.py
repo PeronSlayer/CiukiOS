@@ -270,7 +270,9 @@ def compile_flags(sdk=None, sanitize=False, pe=False, extra_flags=(), x86_asm=Fa
     for key in ('CPATH', 'C_INCLUDE_PATH', 'CPLUS_INCLUDE_PATH', 'LIBRARY_PATH'):
         env.pop(key, None)
     cc = 'clang'
-    flags = ['-O2','-g','-ffunction-sections','-fdata-sections','-fno-strict-aliasing',
+    # fx-relaudit round 2: -ffile-prefix-map keeps build-host paths out of
+    # __FILE__ (assert, _mesa_problem) and debug info; also for assembly.
+    flags = ['-O2','-g',f'-ffile-prefix-map={ROOT}=.','-ffunction-sections','-fdata-sections','-fno-strict-aliasing',
              '-ffp-contract=off','-DIN_DRI_DRIVER','-D__user=','-DUSE_MGL_NAMESPACE','-DMAPI_MODE_UTIL','-D_POSIX_C_SOURCE=200809L',
              '-D_DEFAULT_SOURCE','-D_XOPEN_SOURCE=700',
              '-DGLX_DIRECT_RENDERING','-DUSE_EXTERNAL_DXTN_LIB=1']
@@ -336,7 +338,7 @@ def asm_flags(pe, flags, extra_flags, matypes_dir):
     result += [f for f in flags if f.startswith(('-D', '-U'))]
     # GCC's preprocessor defines __STDC__ for .S files and clang's does not;
     # without it assyntax.h (80-86) pastes names with x/**/y.
-    result += ['-D__STDC__=1', '-Wno-builtin-macro-redefined', '-I', str(matypes_dir)]
+    result += ['-D__STDC__=1', '-Wno-builtin-macro-redefined', f'-ffile-prefix-map={ROOT}=.', '-I', str(matypes_dir)]
     return result + [a for p in includes() for a in ('-I', p)]
 
 

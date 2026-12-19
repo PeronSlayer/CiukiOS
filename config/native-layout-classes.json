@@ -12,6 +12,8 @@
     "config/release-public-test-keys.json": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-rcpkg: release-audit allowlist row naming a build-declared image fixture path as audit evidence; not an installed namespace operation.", "hits": [
+         ["f98883e02f20bbc44f35d78f929fdd77fae7c41b7500a33c0d2fc4352d52ef3b", [275]],
+         ["0b27b037fd1b6f6bbf3ccff9d28d81dde8d8e55400f83f24939e85b06c2e203a", [268]],
          ["bde1087709e4dfb74e69adf81249d4d11788237d7a4a512fb807fcbc57e5a3e1", [35]],
          ["3f78e6945a48f91e8e70a970f0605a50982b85f9132b4a6efd3cd50a4eb26ed5", [38]]
        ]}
@@ -6183,6 +6185,8 @@
     "apps/desktop/credits.inc": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["c3526f40eabba3408eaea0a4e9b729cf21e3442eaf77eeaa5114d96b8029e5f6", [121]],
+         ["dd8f1808ac911423082a387f4e7836c435bfaef78533e8186b351aa8ef2d3d88", [120]],
          ["1d7cbedf6c1bb8f3063cdb99a5e37f9d1b9ecfe254693c605f29b14f2cf80b52", [119]],
          ["3d41bc2bf63b7cefef178da496857d80dc3bde6de9a48e8d88cd3c6d3bc96eb5", [5]]
        ]}
@@ -20415,6 +20419,11 @@
     "config/release-sources.json": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Release-audit text (fx-relbeta): names installed paths, notices or third_party imports as audit evidence and source descriptions; not an installed namespace operation.", "hits": [
+         ["e3bc8a2cbd9829d17d2674b6d733c944a735ff1c35f37a8ad836911b3985c0f0", [270]],
+         ["c169ff36d2f79cffeb2805a1fdd490ed6976f1812e04c6af2c10400d3355ceee", [51]],
+         ["e526f719b2ae5f8138b5cf798475b9d04296dd4fb6b20fd51d70a38a97735fa3", [50]],
+         ["c3110a9efe32052510aa298babd04e9119cf949eed8db1f144e1190d4931763a", [40]],
+         ["0b0a01be9f4cfa2631779ad1c1f8ff76c31274461216edce060cc0053e750c66", [35]],
          ["a5c5bfedecd4d2333963097c164e0628c3f5987e68f2258834755a024a41d14e", [217]],
          ["e24d4dc16be2fb5585e31603c232fe35966aa601d006369afcf9028522ae43d9", [153]],
          ["b85c7de8277c88b957564a43b039ffb34b5b0da97287261b80d15710fe29583b", [151]],
@@ -20981,6 +20990,7 @@
     "scripts/build_image.py": [
       {"action": "move", "folders": ["SYSTEM"],
        "reason": "Point and Print trust-anchor provenance and notices are native installation payloads; follow the SYSTEM folder migration alongside the existing component licenses.", "hits": [
+         ["844474c2c8f02695ff7fd2440cfbac55589eb2187c55b08452a5d8123374bc71", [326]],
          ["7af21aaa98970a1e53e1f43e5346bf485727d0f6681555e0b68205692305d378", [532]],
          ["573df22dba7bc628c9a4f6ed9c938814712618ffd9b6f80a1edcd165fd48c5b8", [533]]
        ]},
@@ -21156,7 +21166,7 @@
          ["691f857dd4ea88e3e8fd14f7dc39bc3c26ddda032fa48cadb128d77eb50162f9", [385]],
          ["a42d8d7c18f30be17998c6d2f5c79248ea660fe1adcdd43da47384c1f9ca6f55", [386]],
          ["83590c432a73f8612ad62681ba5c8392ebc165d7deb8e49a15a811d00ad7501a", [441]],
-         ["8deb9d32497900bf44c9843093d10fcd5ec1769b6eff58a445047ae5fd3d7fc9", [349, 454]],
+         ["8deb9d32497900bf44c9843093d10fcd5ec1769b6eff58a445047ae5fd3d7fc9", [349, 454, 481]],
          ["1936c34308ab241d000453983790a4e6f01e4efd5b097e7538a18f3e5e23a914", [442]],
          ["79c22f24153413c2f6c6546942b1ddefa12dd9aa09d255ff12964b8a9e65b6cc", [443]],
          ["2e849a81b9144a2c9e6823e6fe93fef4d5d487b6eaf8c4e44af7f37424085da7", [444]],
@@ -22543,9 +22553,6 @@
        ]},
       {"action": "move", "folders": ["DOS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["40fab68e0572ffe4a98f3debe0c67c1c4c81f05efac2a5160bb4acfc022e1edf", [587]],
-         ["ba84a0072ba64faa437553e79f1cb8e97a8c41f14228e4472f4551194e7d69eb", [584]],
-         ["dd7d90b97ea1d267c0ce08ba8d436074f2972d87cfca3f3f1c83e5e6d89c4533", [592]]
        ]},
       {"action": "move", "folders": ["SYSTEM"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
@@ -22557,27 +22564,36 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["587a156e56ff960db2e0a55340004805f07108ef06a7bf080f4e2c9fefb7f728", [2497]],
+         ["3a5a9182c6ce8be06d4330477f6b6cafa833468b6083c12dd99d018fceca0b8d", [1991]],
+         ["19014dbe00cdf52d1fe69d57003a3b721d6b7bf7896d0a64d45f9f2e34781a3e", [1978]],
+         ["da4c82b86b5fe1ff4a405940f6a740b6ce92993bb6b81005fb70fed096e92525", [1959]],
+         ["06c82c04b12efb1c9ebd26dceab9c5796b6ac6486eea0d2a93b9eec1fde29a75", [1257]],
+         ["7b4830719a510dea9c18a712cf59fb0d514be7462089a824c0696344285ac511", [1244]],
+         ["1834ef5f95bd855460344651ddbc35d5205a4af69f4dd7dfce79e1932184fee3", [476]],
          ["106d2f0a879ebce13b2a602fe5c3e9f5f96402d5e4552b0de3b9c592242025a4", [44]],
          ["22e282efd7c05367801e3c6efaed52ff639097a1db671bb92abfe8415f7a832d", [893]],
-         ["58cee0d57409a7566b8e1249c916d135ba156f98489596a9b6d087706d5f1d97", [305]],
          ["86ed2313f11b17734ecf6fcc97958ed87ea41a820a8f7a9636c3655839a6341b", [1342]],
          ["a20f5deccdabed597bc5d89c529498f5fec9ec6dd69498267cef050e170d6d06", [87]],
          ["b423da670ab35d704ec44662ac25b0cf65dcb7fdae82c8a7014269e5df9344cb", [617]],
          ["c2edcb653d5584a8fa39da6a16801f09516a464c38ff7ec8ca07b9a7bee1b8da", [927]],
          ["cfdab28922e9f385ce25c991028973f556b668e32df39caf5e04b1d574d1ad65", [896]],
-         ["d06112f6d1ade9190ac701be45a662e625c6b8f112223bdf8347f3cad4d5279a", [621]],
          ["d975768634b8809e9d0370cfc9dc0d7d29fbfb5dc10b194ab919fe34acf1a814", [482]],
          ["e0185ab4107b2b1f7aa2e6a7111e2fff6afacc6f6a0d36adefb1fa4c4a76712d", [936]],
-         ["e73c761779fc482af1dd50e41a18412a881ddf998b53a0c590a110c0634297f6", [930]],
-         ["ede52d3dbcebbc1b4535021efd53a613822cabccb0b8c434a1e59e96b83426d6", [294]]
+         ["e73c761779fc482af1dd50e41a18412a881ddf998b53a0c590a110c0634297f6", [930]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Release-audit text (fx-relbeta): names installed paths, notices or third_party imports as audit evidence and source descriptions; not an installed namespace operation.", "hits": [
+         ["f86f7b914e1ebd1516d1c231c595be67129ed10bc36db55d800fd7dd82f55010", [2522]],
+         ["5caa5e01d5e430cd7f0cc44ef2c7cac66a44bb81b81622352a92e78ed6bbf88d", [2467]],
+         ["f654218b8aee79a2edee1f947a608fcd808e37f2b74ce73d6d167331f2155de4", [2463]],
+         ["daad5caaad9f763e79ffed1a49fb8fa70c039e2b316927145f5ad6af3eaefc8a", [2460]],
+         ["615e6e5393f721b0155f8da5d03a05d7adc608040e5559451b10544066cce978", [2458]],
+         ["1b2efe2011a0955316ad20c6df2e555df5385e75cd5292f5c86f1b293d689bfb", [2455]],
          ["5d78e109f149ba3b2c0dbdc950ad03b9c735de410c193d6802fd1da77c38a7f4", [650]],
          ["14f04efcbd112553ddbd3c423d2628817f1ef60a8ea73d2278b9f4764373e573", [550]],
          ["05d91b1b1fb74b0bd4fe3932768048fb026b7bedeab2e7d3e2f37a2749c5f6d0", [1380]],
          ["1ed61e56814fd3ae996a331ae4b94c12701f11e3c6d5586812779fee8df04985", [1384]],
-         ["ca2e6bf0076c309daf4cad3166f0c8f44d59fc0e41aaa2d8fb58189a536e22e1", [1389]],
          ["6ff6b4d41987056fbaa70fb93d480e8d330ffeab9e3de47db87390b43b8a9351", [943]]
        ]},
       {
@@ -24746,6 +24762,7 @@
     "sdk/gallium/profiles.py": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["0ffdce87ad2df2c15cd967f08c9f2524a47a32d056c9ccc099c6e0645bf303f9", [306]],
          ["623ca841e157231f70ec26e075d5077c29b9252c36bf7bb2ea7cc63cb986aa6b", [203]],
          ["57ef026dbc430588def9a9cd29a183c338618dd71cfb45786141b0108eae3d9b", [191]],
          ["713b3ce14b4e77a3e8dc2b2c335f0baae004e609f48502090fa63814b4872b82", [344]],
@@ -25480,7 +25497,6 @@
     "sdk/netsurf/build.py": [
       {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["4b898be14372402f1dd22a8cce03a31d45cea80ae47b36f14bc5a82670636042", [788]]
        ]},
       {"action": "move", "folders": ["FONTS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
@@ -25507,6 +25523,7 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
+         ["40c151aade64cf4557b5bdf635c077b0357bd9180fd30ac2a677a11b63778826", [792]],
          ["3b0090151f583152a7ced8e8ae4cfaff8d07be1a7c11e1cef7de2ca5309bbdce", [679]],
          ["8534a6bba4cacd5482a7fc3edcf61715da51429164c2a5a91e2c044a681d6d8b", [138]],
          ["bd3a191e98db16e6a950cae1cf727251ea4e7d07c867012eda8757b4d73ce35c", [682]]

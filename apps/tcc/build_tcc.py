@@ -148,7 +148,9 @@ def build():
     runtime = []
     for name in ("libtcc1.c", "alloca86.S", "alloca86-bt.S"):
         obj = work / (name + ".o")
-        run([OUT / "tcc-host", "-B" + str(target), "-c", work / "lib" / name, "-o", obj])
+        # Relative to cwd=work: tcc records the source path as given in the
+        # object's file symbol, and installed bytes carry no build-host path.
+        run([OUT / "tcc-host", "-B" + str(target), "-c", Path("lib") / name, "-o", obj])
         runtime.append(obj)
     sdk = json.loads((SDK / "manifest.json").read_text())
     run([sdk["tools"]["llvm-ar"]["path"], "rcsD", target / "lib/libtcc1.a", *runtime])

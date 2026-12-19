@@ -298,6 +298,15 @@ def resource_include(cc='clang'):
     return subprocess.check_output([cc, '-print-resource-dir'], text=True).strip() + '/include'
 
 
+def prefix_map_flags():
+    """fx-relaudit round 2: map the repository root (and with it build/, where the
+    recipes extract and generate their trees) to `.` in __FILE__, __builtin_FILE()
+    and debug info, so no build-host path reaches a shipped module (assert and
+    _mesa_problem strings). clang's -ffile-prefix-map implies -fmacro-prefix-map
+    and -fdebug-prefix-map (Clang command line reference)."""
+    return [f'-ffile-prefix-map={ROOT}=.']
+
+
 def target_flags(profile, lang):
     """Toolchain flags of a profile for a C (`c`) or C++ (`c++`) unit, after the unit's own."""
     cxx = lang == 'c++'
@@ -345,7 +354,7 @@ def target_flags(profile, lang):
         # C++ runtime for them. Statics need no thread-safe guard: the
         # front end serializes the module (one GL call at a time).
         flags += ['-fno-exceptions', '-fno-rtti', '-fno-threadsafe-statics']
-    return flags + ['-O2', '-g0' if profile == 'pe' else '-g']
+    return flags + prefix_map_flags() + ['-O2', '-g0' if profile == 'pe' else '-g']
 
 
 def unit_flags(profile, flags):

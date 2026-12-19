@@ -104,7 +104,10 @@ class ReleaseKeyPrivacyTests(unittest.TestCase):
                 self.configure("assets/release-gnupg")
                 path = self.archive({name: data})
                 sha = release.hashlib.sha256(data).hexdigest()
-                audit = release.PayloadAudit(self.root, [], {sha}, {sha})
+                # fx-relaudit round 2: the allowed host text is keyed by exact
+                # label; even an exact allowance never hides a key.
+                allowed = {"sources/upstream.txz": sha, name.casefold(): sha}
+                audit = release.PayloadAudit(self.root, [], {sha}, allowed)
                 with self.assertRaisesRegex(release.Refusal, "private.*(key|keyring)"):
                     audit.file(path, "SOURCES/UPSTREAM.TXZ", self.root, scan=False)
 
@@ -124,7 +127,8 @@ class ReleaseKeyPrivacyTests(unittest.TestCase):
         for source, name in ((path, "assets/backup.dat"),
                              (self.archive({"renamed/backup.dat": data}), "source.txz")):
             with self.subTest(name=name), self.assertRaisesRegex(release.Refusal, "private key"):
-                release.PayloadAudit(self.root, [], {sha}, {sha}).file(source, name, self.root, scan=False)
+                allowed = {name.casefold(): sha, "renamed/backup.dat": sha}
+                release.PayloadAudit(self.root, [], {sha}, allowed).file(source, name, self.root, scan=False)
 
     def test_binary_secret_key_and_subkey_packets_old_and_new(self):
         for tag in (5, 7):
@@ -194,8 +198,11 @@ class ReleaseKeyPrivacyTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaisesRegex(release.Refusal, "archive"):
                 path = self.archive({name: data})
                 release.PayloadAudit(self.root, [], set()).file(path, "source.txz", self.root, scan=False)
-        for data in (b"7z\xbc\xaf\x27\x1c", b"Rar!\x1a\x07\0", b"MSCF", b"!<arch>\n"):
-            with self.subTest(magic=data.hex()), self.assertRaisesRegex(release.Refusal, "unsupported archive"):
+        # fx-relaudit: a bare cabinet or ar signature is refused by its reader.
+        for data, refusal in ((b"7z\xbc\xaf\x27\x1c", "unsupported archive"),
+                              (b"Rar!\x1a\x07\0", "unsupported archive"),
+                              (b"MSCF", "unreadable cabinet archive"), (b"!<arch>\n", "empty ar archive")):
+            with self.subTest(magic=data.hex()), self.assertRaisesRegex(release.Refusal, refusal):
                 path = self.archive({"renamed.dat": data})
                 release.PayloadAudit(self.root, [], set()).file(path, "source.txz", self.root, scan=False)
 
@@ -368,10 +375,11 @@ class ReleaseKeyPrivacyTests(unittest.TestCase):
         for name in ("TEST0C.DEB", "plain.TBZ", "plain.tar", "plain.zip", "plain.7z"):
             path = self.archive({name: data})
             release.PayloadAudit(self.root, [], set()).file(path, "source.txz", self.root, scan=False)
-        # An actual ar container remains refused with or without a .deb name.
+        # An actual ar container is read by content with or without a .deb
+        # name (fx-relaudit): a damaged one is refused either way.
         for name in ("TEST0C.DEB", "opaque.bin"):
             path = self.archive({name: b"!<arch>\n" + b"x" * 64})
-            with self.assertRaisesRegex(release.Refusal, "unsupported archive"):
+            with self.assertRaisesRegex(release.Refusal, "invalid ar member header"):
                 release.PayloadAudit(self.root, [], set()).file(path, "source.txz", self.root, scan=False)
 
     def test_round6_public_test_key_requires_exact_container_member_and_bytes(self):

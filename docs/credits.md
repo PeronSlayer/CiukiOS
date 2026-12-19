@@ -136,6 +136,16 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 | DOS Navigator | 1.51 | RIT BSD-style | `third_party/DOSNavigator/README.TXT` | source only |
 | VSBHDA and DBOPL (OPL3) | 75fa4bb | GPL-2.0-or-later | `third_party/vsbhda/LICENSE` | image |
 | DOSFSCK (Startup Disk checker) | 2.11.DOS3 | GPL-2.0-or-later | `third_party/dosfsck/NOTICE.txt` | image |
+| XCDROM (Startup Disk IDE CD-ROM driver) | 2.2 | GPL-2.0 | `third_party/xcdrom-2.2/COPYING` | image |
+| SHSUCDX (Startup Disk CD-ROM redirector) | 3.08a | Freeware | `third_party/freedos/1.3/rescue/shsucdx.zip` | image |
+
+The Startup Disk CD-ROM drivers come from public upstream archives since
+fx-relaudit (2026-12-19): XCDROM 2.2 is the upstream `xcdrom22.zip`, and
+SHSUCDX is the FreeDOS 1.3 package (version 3.08a), which replaces the
+SHSUCDX 3.02 binary taken before from the private `third_party/drivers`
+collection. SHSUCDX's freeware notice is `DOC/SHSUCDX/SHSUCDX.TXT` inside that
+package; the image installs it with the XCDROM manual and licence as
+`/System/Rescue/CDNOTICE.TXT`.
 
 ## Windows compatibility
 

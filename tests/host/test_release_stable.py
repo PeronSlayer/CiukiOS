@@ -182,7 +182,9 @@ def fixture(root, stage="stable"):
                   "limit_bytes": release.build_cd.CD_LIMIT_SECTORS * 2048,
                   "headroom_bytes": release.build_cd.CD_LIMIT_SECTORS * 2048 - iso.stat().st_size},
           "iso_tree": [row(p, p.relative_to(tree).as_posix()) for p in tree.rglob("*") if p.is_file()],
-          "boot_image": {"iso_path": "CIUKBOOT.IMG", "files": deepcopy(disk["payloads"])},
+          # As build_cd records it: the boot image's bytes are bound to the ISO path.
+          "boot_image": {"iso_path": "CIUKBOOT.IMG", "sha256": release.digest(tree / "CIUKBOOT.IMG"),
+                         "bytes": (tree / "CIUKBOOT.IMG").stat().st_size, "files": deepcopy(disk["payloads"])},
           "archives": {p.name: row(p) for p in (tree / "SOURCES").iterdir()},
           "components": {"present": ["system"]}}
     policy = {"main": "suspended", "stable": {

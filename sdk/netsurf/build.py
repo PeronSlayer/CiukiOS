@@ -789,7 +789,7 @@ def _build(src, folder, host, clean):
     if not host:
         checker=module("netsurf_sdk_checker",ROOT / "sdk/tests/check_sdk.py")
         elf=checker.inspect(stage / "Programs/netsurf")
-        elf["size_output"]=elf["size_output"].replace(str(stage / "Programs/netsurf"),"/Programs/netsurf")
+        elf["size_output"]=elf["size_output"].replace(checker.repository_path(stage / "Programs/netsurf"),"/Programs/netsurf")
         symbols=subprocess.check_output(["llvm-nm","-u",stage / "Programs/netsurf"],text=True)
         # libfont's optional registry references (SystemLink) stay weak without libreg:
         # NetSurf keeps the default DejaVu Sans glyph fallback (check_sdk.OPTIONAL_WEAK).

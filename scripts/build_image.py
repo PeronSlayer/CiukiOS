@@ -323,6 +323,25 @@ def glmodules_recipe():
     return module
 
 
+# fx-relaudit round 2: /system/licenses name -> third_party/ notice (exact bytes).
+RELAUDIT_NOTICES = {
+    "dosfsck-NOTICE.txt": "dosfsck/NOTICE.txt",
+    "Linux-DRM-6.1.100-NOTICE.txt": "linux-drm-6.1.100/NOTICE.txt",
+    "Linux-netport2-6.12-NOTICE.txt": "linux-netport2-6.12/NOTICE.txt",
+    "Linux-netport2-6.12-PATCHES.md": "linux-netport2-6.12/PATCHES.md",
+    "Linux-PCMCIA-6.12-NOTICE.txt": "linux-pcmcia-6.12/NOTICE.txt",
+    "pcmciautils-018-COPYING.txt": "linux-pcmcia-6.12/pcmciautils/COPYING",
+    "I740-DDX-COPYING.txt": "xf86-video-i740-1.3.6/upstream/COPYING",
+    "MGA-DDX-NOTICE.txt": "xf86-video-mga-2.0.1/NOTICE.txt",
+    "MGA-DDX-COPYING.txt": "xf86-video-mga-2.0.1/upstream/COPYING",
+    "OpenChrome-DDX-NOTICE.txt": "xf86-video-openchrome-0.6.0/NOTICE.txt",
+    "OpenChrome-DDX-COPYING.txt": "xf86-video-openchrome-0.6.0/upstream/COPYING",
+    "R128-DDX-NOTICE.txt": "xf86-video-r128-6.12.1/NOTICE.txt",
+    "R128-DDX-COPYING.txt": "xf86-video-r128-6.12.1/upstream/COPYING",
+    "Trident-DDX-NOTICE.txt": "xf86-video-trident-1.4.0/NOTICE.txt",
+}
+
+
 def desktop_license_payloads(nouveau61_link=None):
     """Desktop dependencies' licence/notice/provenance inventory.
     nouveau61_link: the kernel switch the notices follow (None: the value in
@@ -455,6 +474,11 @@ def desktop_license_payloads(nouveau61_link=None):
                          ("vsbhda-DBOPL-GPL-2.txt", "vsbhda/LICENSE")):
         sources[f"/system/licenses/{name}"] = ROOT / "third_party" / source
     sources["/system/licenses/libdrm-intel-NOTICE.txt"] = ROOT / "third_party/libdrm-intel/NOTICE.txt"
+    # fx-relaudit round 2: the remaining notices config/release-sources.json
+    # declares for imports compiled into shipped binaries (VMM.ELF ports and
+    # DDX drivers, DOSFSCK in UNIFIED.IMG), installed byte for byte.
+    for name, source in RELAUDIT_NOTICES.items():
+        sources[f"/system/licenses/{name}"] = ROOT / "third_party" / source
     sources["/system/licenses/fatresz-NOTICE.txt"] = ROOT / "apps/fatresz/NOTICE"
     for name, source in (("I915-NOTICE.txt", "NOTICE.txt"),
                          ("I915-COPYING.txt", "COPYING"),
@@ -983,16 +1007,22 @@ def startup_disk_payloads(dos_image, identity, license_dir, rescue):
     (rescue/"COPYING.TXT").write_bytes(notice)
     sources["/system/rescue/COPYING.TXT"]=rescue/"COPYING.TXT"
     cd_notice=[]
+    # fx-relaudit round 2 (lead decision 1): XCDROM 2.2 and SHSUCDX come from
+    # public tracked archives (third_party/xcdrom-2.2, the FreeDOS 1.3
+    # package in third_party/freedos/1.3/rescue), never from the private
+    # third_party/drivers collection.
     pins=json.loads((ROOT/"third_party/freedos/1.3/RESCUE.json").read_text())
     for row in pins:
-        archive=ROOT/"third_party/drivers"/row["archive"]
+        require(row["archive"].startswith(("third_party/freedos/1.3/rescue/","third_party/xcdrom-2.2/"))
+                and ".." not in Path(row["archive"]).parts,"rescue CD archive must be a public tracked input")
+        archive=ROOT/row["archive"]
         require(sha256(archive)==row["sha256"],"rescue CD archive identity")
         with zipfile.ZipFile(archive) as z:
             for name,digest in row["members"].items():
                 data=z.read(name)
                 require(hashlib.sha256(data).hexdigest()==digest,"rescue CD member identity")
                 if name.lower().endswith((".sys",".com")):
-                    name=name.upper();(rescue/name).write_bytes(data)
+                    name=Path(name).name.upper();(rescue/name).write_bytes(data)
                     sources["/system/rescue/"+name]=rescue/name
                 else:cd_notice.append(data)
     (rescue/"CDNOTICE.TXT").write_bytes(b"\r\n\r\n".join(cd_notice))
@@ -1027,7 +1057,7 @@ def dos_payloads(out):
     metadata["system_disk"]=system_identity
     sources.update(dos_realmode_payloads(dos_image, Path(out).parent, conformance))
     identity=dos_manifest["identity"]
-    license_dir=Path(dos_manifest["licenses"])
+    license_dir=ROOT/dos_manifest["licenses"]
     sources.update(startup_disk_payloads(dos_image,identity,license_dir,dos_image.parent/"rescue"))
     directories.update(("/system/rescue","/system/rescue/IT"))
     for name in ("CIUKIDOS.TXT","FDK-GPL2.TXT","FREECOM.TXT","SUPPL.TXT","SHARE.TXT","CIUKIDOS.JSN"):
@@ -1096,7 +1126,7 @@ def verify_unified_payloads(candidate, manifest, placed=None):
         if path.startswith("/system/licenses/"):
             return conformance.read_file(candidate,physical(path),PART_LBA*SECTOR)
         return conformance.read_file(io.BytesIO(nested),path,conformance.reference_offset(nested))
-    notices={p.name:p.read_bytes() for p in Path(manifest["licenses"]).iterdir()}
+    notices={p.name:p.read_bytes() for p in (ROOT/manifest["licenses"]).iterdir()}
     unified.readback(read_unified,manifest["identity"],notices)
     for name in ("KERNEL.SYS", "COMMAND.COM"):
         require(conformance.read_file(candidate,physical("/system/dos/"+name),PART_LBA*SECTOR)==read_unified("/"+name),
@@ -2090,6 +2120,18 @@ def write_symbol_map(image, sources, kernel, image_sha):
           + " ".join(f"{k}={v}" for k, v in sorted(counts.items())))
 
 
+def repository_path(path):
+    """ROOT-relative POSIX path for a file under the checkout (build-manifest.json
+    records carry no build-host directory, fx-relaudit round 2); a path outside
+    the checkout (a host-test fixture) is kept as given."""
+    # Lexical first: a worktree may link build/ subfolders into another
+    # checkout, where resolve() would leave ROOT.
+    for candidate in (Path(os.path.normpath(os.path.abspath(path))), Path(path).resolve()):
+        if candidate.is_relative_to(ROOT):
+            return candidate.relative_to(ROOT).as_posix()
+    return str(path)
+
+
 def git_identity():
     """Commit and dirty state of the sources that produce the image."""
     from build_source_identity import rebuild_identity
@@ -2142,7 +2184,7 @@ def write_manifest(image, kernel, image_sha, payloads, metadata, *, directories=
         # kernel / kernel_full_*: the complete ELF (addr2line, build-clock.json).
         # kernel_sha256 / kernel_installed_bytes: /system/VMM.ELF on the disk
         # (debug sections removed), the file BUILD.TXT and the CD quote.
-        "kernel": str(kernel),
+        "kernel": repository_path(kernel),
         "kernel_sha256": installed_kernel_sha256,
         "kernel_installed_bytes": installed_kernel_bytes,
         "kernel_full_sha256": full_sha,

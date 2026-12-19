@@ -31,6 +31,18 @@ PERSONALITY = {"CIUKIDOS_EXTERNAL_XMS": 1, "STAGE1_SELFTEST_AUTORUN": 0,
                "CIUKIDOS_FIRMWARE_MOUSE": 1, "WOLF_RUNTIME_DIAG": 0}
 
 
+def repository_path(path):
+    """ROOT-relative POSIX path for a file under the checkout (build-manifest.json
+    records carry no build-host directory, fx-relaudit round 2); a path outside
+    the checkout (a host-test fixture) is kept as given."""
+    # Lexical first: a worktree may link build/ subfolders into another
+    # checkout, where resolve() would leave ROOT.
+    for candidate in (Path(os.path.normpath(os.path.abspath(path))), Path(path).resolve()):
+        if candidate.is_relative_to(ROOT):
+            return candidate.relative_to(ROOT).as_posix()
+    return str(path)
+
+
 def owned_run(*args, **kwargs):
     """Use runner ownership when imported for an in-process fixture build."""
     import sys
@@ -394,7 +406,7 @@ def build(out=None):
     files.update(guest_files)
     files["/D48/UNI.JSN"] = (json.dumps(identity,sort_keys=True,indent=2)+"\n").encode()
     manifest = {"schema_version": 1, "image_sha256": digest(out), "size": out.stat().st_size,
-                "kernel": "unified", "identity": identity, "licenses": str(licenses),
+                "kernel": "unified", "identity": identity, "licenses": repository_path(licenses),
                 "unified_dos": metadata,
                 "payloads": [{"path": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
                              for name, data in sorted(files.items())]}

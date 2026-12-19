@@ -35,6 +35,12 @@ def audit_code(path,m):
         if re.search(r'%(?:xmm|ymm|zmm|mm)[0-9]+',ins[2]):bad.append(line)
     assert not bad,'SSE/MMX audit: '+str(bad[:8])
 
+def repository_path(path):
+    """ROOT-relative POSIX path of a file under the checkout, else the path as given."""
+    for candidate in (Path(os.path.normpath(os.path.abspath(path))),Path(path).resolve()):
+        if candidate.is_relative_to(ROOT):return candidate.relative_to(ROOT).as_posix()
+    return str(path)
+
 OPTIONAL_WEAK={'reg_open_root','reg_get_binary','reg_close_root'}
 def inspect(path):
     b=path.read_bytes();h=struct.unpack_from('<16sHHIIIIIHHHHHH',b)
@@ -61,7 +67,10 @@ def inspect(path):
     sections=run([readelf,'--sections',path]);assert not re.search(r'\b(?:DYNAMIC|DYNSYM)\b',sections)
     audit_code(path,m)
     size=run([m['tools']['llvm-size']['path'],path]);print(size.strip())
-    return {'sha256':hashlib.sha256(b).hexdigest(),'file_bytes':len(b),'size_output':size.strip(),'load_memory_bytes':sum(z-a for a,z in loads)}
+    # The evidence names the ELF by its repository-relative path, so build-manifest.json
+    # carries no build-host directory (fx-relaudit round 2).
+    size=size.strip().replace(str(path),repository_path(path))
+    return {'sha256':hashlib.sha256(b).hexdigest(),'file_bytes':len(b),'size_output':size,'load_memory_bytes':sum(z-a for a,z in loads)}
 
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--self-test',action='store_true');args=parser.parse_args()

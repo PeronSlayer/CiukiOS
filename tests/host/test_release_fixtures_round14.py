@@ -122,8 +122,11 @@ class Round14Fixtures(unittest.TestCase):
     def test_real_utah_members_have_exact_upstream_pins(self):
         rows = [r for r in self.config['compressed_fixtures'] if r.get('member', '').startswith('utah-glx-')]
         self.assertEqual(len(rows), 13)
-        # fx-rcpkg adds one generated-image row to the 32 earlier fixtures.
-        self.assertEqual(len(self.config['compressed_fixtures']), 33)
+        # fx-rcpkg adds one generated-image row to the 32 earlier fixtures;
+        # fx-relaudit round 2 adds six explicit pinned-payload volume rows.
+        volume = [r for r in self.config['compressed_fixtures'] if 'volume_path' in r]
+        self.assertEqual(len(self.config['compressed_fixtures']) - len(volume), 33)
+        self.assertEqual(len(volume), 6)
         pin = json.loads((ROOT / 'third_party/utah-glx-historical/UPSTREAM.json').read_text())['archives'][0]['sha256']
         self.assertEqual({r['archive_sha256'] for r in rows}, {pin})
         path = ROOT / UTAH

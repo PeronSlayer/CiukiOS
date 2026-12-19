@@ -381,11 +381,23 @@ class PrivateDataScanTests(unittest.TestCase):
     def test_pinned_and_allowed_bytes_are_exempt(self):
         data = b"documentation example /home/user/ path\n" + b"." * 64
         sha = hashlib.sha256(data).hexdigest()
-        for audit in (release.PayloadAudit(self.work, [], {sha}),
-                      release.PayloadAudit(self.work, [], set(), {sha})):
-            audit.file(self.write("Games/X/HARDWARE.TXT", data), "Games/X/HARDWARE.TXT", self.work)
-            self.assertEqual(audit.findings, [])
-            self.assertIn(sha, audit.installed)
+        pinned = release.PayloadAudit(self.work, [], {sha})
+        pinned.file(self.write("Games/X/HARDWARE.TXT", data), "Games/X/HARDWARE.TXT", self.work)
+        self.assertEqual(pinned.findings, [])
+        self.assertIn(sha, pinned.installed)
+        # fx-relaudit round 2 (lead decision 5): allowed host text is bound to
+        # its exact installed path and SHA-256, not to the digest alone, and it
+        # excuses only the host-path kind.
+        allowed = release.PayloadAudit(self.work, [], set(), {"games/x/notice.txt": sha})
+        allowed.file(self.write("Games/X/NOTICE.TXT", data), "Games/X/NOTICE.TXT", self.work)
+        self.assertEqual(allowed.findings, [])
+        self.assertIn(sha, allowed.installed)
+        elsewhere = release.PayloadAudit(self.work, [], set(), {"games/x/notice.txt": sha})
+        elsewhere.file(self.write("Games/Y/NOTICE.TXT", data), "Games/Y/NOTICE.TXT", self.work)
+        self.assertEqual(elsewhere.findings, ["build-host home path in installed file: Games/Y/NOTICE.TXT"])
+        owner = release.PayloadAudit(self.work, [], set(), {"games/x/hardware.txt": sha})
+        owner.file(self.write("Games/X/HARDWARE.TXT", data), "Games/X/HARDWARE.TXT", self.work)
+        self.assertEqual(owner.findings, ["owner log on the media: Games/X/HARDWARE.TXT"])
 
 
 class TesterReadmeTests(unittest.TestCase):
