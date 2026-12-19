@@ -22690,6 +22690,8 @@
     "scripts/test/acceptance.py": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["7cdb5f12f8bab2da14ada46c53feba45d5a405ad1190ba0699fb051c56622a96", [2674]],
+         ["a3b91a333075b69c18629cb67b376dc84f74bd8c10177181b71b5e855c5c94b6", [1258]],
          ["f315cfcb9e6fcb2be026e158cd80c00dbbfe7eaca67133a45f1b7d9418176f4d", [1353]],
          ["d349a3fe1cd3b2827bc633636a43d03f3d62e2bb75654d795ac6dbd0f2eb6a29", [1338]],
          ["bf16c4e25afd67f2b5be5bf08a25661415c8b973fbe6b17ac84494b6cf610c6b", [1336]],
@@ -22764,8 +22766,7 @@
          ["e3c271c4bd37a91dd5c672d1c9e3fb9df08f881add870832c750e0dfae521723", [298]],
          ["fa0008b2fcfd6594a895a9cfcfa7f8cd168680bb0e5534e2de7d90f0c03f42cc", [424]],
          ["fd0f9252265f1583835734ba6f137bf576676e0e52229a64d70a521684f7cbec", [907]],
-         ["ff919bc5b4a0f708df1453534c906685be8efb0af064ef02ad45b6c06952bf6f", [1168]],
-         ["6655390d206cd9c4bc6e298cc9b911e55751874ed1cad2d775041a34531690be", [2637]]
+         ["ff919bc5b4a0f708df1453534c906685be8efb0af064ef02ad45b6c06952bf6f", [1168]]
        ]},
       {"action": "reference", "folders": ["PROFILE"],
        "reason": "Host evidence dictionary keys for committed profile allocation; no installed path construction.", "hits": [

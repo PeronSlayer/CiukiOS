@@ -1248,6 +1248,19 @@ def responsiveness_gap(hit, lines):
 
 
 DUMP_HOST_SECONDS = 10.0
+# fx-hlfinish: the task-dump request is QMP send-key Alt+SysRq+T with a hold-time of
+# SYSRQ_HOLD_MS. QEMU ui/input.c qmp_send_key queues every press and release behind a
+# delay of hold-time each, timed on QEMU_CLOCK_VIRTUAL (kbd_timer), while input-send-event,
+# which sends every other key of this runner, bypasses that queue. Under -icount the virtual
+# clock follows the guest's instructions (0.65 x host time in acc-hl 79aafa7d), so a fallback
+# Enter sent 0.72 s after the request reached the guest between the Alt make QEMU re-sends
+# when Print is released (hw/input/ps2.c: d4 b8 38) and the final Alt break. That Alt+Enter is
+# the desktop's full-screen shortcut for a Win32 window (apps/desktop/shell.c desk_shell_key),
+# so the installer's finish page never saw the key. Later stimuli wait until 2 x keys x
+# hold-time of guest time has passed, with a margin for the rate estimate.
+SYSRQ_KEYS = ('alt', 'print', 't')
+SYSRQ_HOLD_MS = 100
+SYSRQ_QUEUE_GUEST_SECONDS = 2 * len(SYSRQ_KEYS) * SYSRQ_HOLD_MS / 1000 + 0.4
 
 
 class Timeline:
@@ -1457,6 +1470,7 @@ class Session:
         # ends the screendump hold, and the QMP client holding it.
         self._private_values = set(); self.private_until = None; self._private_qmp = None
         self.timeout_dump = None
+        self.sysrq_hold = None   # fx-hlfinish: a task-dump request whose queued keys may still be pending
         self.case_timeout_reason = None
         self.programs = Programs()   # fx-endsession round 2: scanned only by the steps that name programs
 
@@ -1621,6 +1635,13 @@ class Session:
         if self.timeout_dump is not None:
             self._poll_timeout_dump(now, qmp)
             return
+        if self.sysrq_hold is not None:
+            # fx-hlfinish: no stimulus overtakes the task-dump request's queued releases.
+            hold = self.sysrq_hold
+            if not self._expired(hold['requested'] + SYSRQ_QUEUE_GUEST_SECONDS, SYSRQ_QUEUE_GUEST_SECONDS, now):
+                return
+            hold['record']['input_resumed'] = self._rel(now)
+            self.sysrq_hold = None
         try:
             self.events(qmp.events)
         except StepFailure as failure:
@@ -2648,10 +2669,11 @@ class Session:
         self.state[self.index].setdefault('timeout_dumps', []).append(record)
         self.timeout_dump = {'record': record, 'from': len(self.parser.lines), 'seq': None,
                              'deadline': now + DUMP_HOST_SECONDS, 'reason': reason,
-                             'kind': kind, 'fallback': fallback}
+                             'kind': kind, 'fallback': fallback, 'requested': now, 'queued': False}
         try:
-            qmp.command('send-key', {'keys': [{'type': 'qcode', 'data': k} for k in ('alt', 'print', 't')],
-                                     'hold-time': 100})
+            qmp.command('send-key', {'keys': [{'type': 'qcode', 'data': k} for k in SYSRQ_KEYS],
+                                     'hold-time': SYSRQ_HOLD_MS})
+            self.timeout_dump['queued'] = True
         except (OSError, RuntimeError, ValueError, TimeoutError) as error:
             record.update(status='qmp-error', error=str(error))
         self._poll_timeout_dump(now, qmp)
@@ -2679,6 +2701,8 @@ class Session:
             record['status'] = 'timeout'
         record['finished'] = self._rel(now)
         self.timeout_dump = None
+        if pending['queued']:
+            self.sysrq_hold = {'requested': pending['requested'], 'record': record}
         if pending['fallback']:
             step = self.steps[self.index]; ctx = self.ctx; fallback = step['fallback']
             ctx['fallback'] = True

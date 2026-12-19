@@ -8016,6 +8016,7 @@ static void test_production_gdi(void) {
 #include "deactivate_test.inc"
 #include "instfocus_test.inc"
 #include "b4inst_test.inc" /* fx-b4inst */
+#include "hlfinish_test.inc" /* fx-hlfinish */
 #include "msgboxindirect_test.inc" /* fx-pointprint c33 */
 #include "bksp_test.inc" /* fx-bksp */
 #include "modkeys_test.inc"
@@ -9481,6 +9482,11 @@ static void run(void) {
     CHECK(RedrawWindow(windows[i], 0, 0, 0x808 /* RDW_VALIDATE | RDW_NOFRAME */));
   }
   ui_kernel_switch(0);
+  if(getenv("CIUKI_HLFINISH_ONLY")){   /* fx-hlfinish: the finish-page case alone */
+    test_hlfinish();
+    for(UINT i=0;i<3;i++){ui_kernel_switch(i);CHECK(DestroyWindow(windows[i]));}
+    ui_kernel_switch(0);wr_destroy(&server);ui_kernel_finish();return;
+  }
   {
     HWND previous=GetFocus();
     HWND message=CreateWindowExA(0,"USER fixture","",WS_VISIBLE,0,0,0,0,U32_MESSAGE,0,0,0);
@@ -9654,6 +9660,7 @@ static void run(void) {
   test_imm();
   test_modal_prompt_wire();
   test_instfocus();
+  test_hlfinish(); /* fx-hlfinish */
   test_b4inst_show_after_create(); /* fx-b4inst */
   test_msgboxindirect(); /* fx-pointprint c33 */
   test_bksp(); /* fx-bksp */
