@@ -193,6 +193,7 @@ int gl_window_coord(struct gl_context *, double, int);
 unsigned gl_read_color(struct gl_context *, int, int);
 void gl_render_size(unsigned *, unsigned *);
 void gl_release_present(struct gl_context *);
+void gl_present_copy_release(void);
 BOOL gl_present(struct gl_context *, int);
 struct gl_context *gl_current(void);
 void *gl_wgl_extension(const char *);
