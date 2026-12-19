@@ -12,6 +12,7 @@
 #include <string.h>
 #include "xddx_objects.h"
 #include "xddx_fb.h"
+#include "miline.h" /* DEFAULTZEROLINEBIAS, miSetZeroLineBias */
 #include "xf86i2c.h"
 #include "xf86DDC.h"
 #include "vbe.h"
@@ -420,6 +421,101 @@ void FatalError(const char *format, ...)
 {
     va_list a; va_start(a, format); emit(X_ERROR, format, a); va_end(a);
     if (P && !P->fault) P->fault = "x_fatal_error";
+}
+/* os/log.c 1.7.7 LogVMessageVerb/LogMessage (fx-intelops round 3: the
+ * xf86-video-intel 2.21.15 UXA debug log, intel.h intel_debug_flush): the
+ * server's one message sink, as the xf86*Msg family above. */
+void LogVMessageVerb(MessageType type, int verb, const char *format, va_list args)
+{ (void)verb; emit(type, format, args); }
+void LogMessage(MessageType type, const char *format, ...)
+{ va_list a; va_start(a, format); emit(type, format, a); va_end(a); }
+/* hw/xfree86/common/xf86Option.c 1.7.7 457-482 GetBoolValue, which later
+ * servers export as xf86getBoolValue(Bool *, const char *), the form
+ * xf86-video-intel 2.21.15 calls (uxa/intel_driver.c 228, intel_dri.c
+ * 1536): an empty value is TRUE; 1/on/true/yes and 0/off/false/no by
+ * xf86NameCmp; anything else is not a boolean (FALSE, *val unchanged).
+ * The option parser's OPTV_BOOLEAN below uses it, as ParseOptionValue
+ * 548-549 uses GetBoolValue. */
+Bool xf86getBoolValue(Bool *val, const char *str)
+{
+    if (!val || !str) return FALSE;
+    if (!*str || !xf86NameCmp(str, "1") || !xf86NameCmp(str, "on") || !xf86NameCmp(str, "true") ||
+        !xf86NameCmp(str, "yes")) *val = TRUE;
+    else if (!xf86NameCmp(str, "0") || !xf86NameCmp(str, "off") || !xf86NameCmp(str, "false") ||
+             !xf86NameCmp(str, "no")) *val = FALSE;
+    else return FALSE;
+    return TRUE;
+}
+/* dix/window.c 1.7.7 3125-3250 (dixSaveScreens, SaveScreens) on the native
+ * server: XACE admits the server client, no external screen saver
+ * registers (ExternalScreenSaver NULL), ScreenSaverBlanking is the default
+ * PreferBlanking, and the native server has no window tree for a saver
+ * window, so TileScreenSaver fails and a screen whose DDX refuses to blank
+ * is SCREEN_ISNT_SAVED, as upstream after a failed tile. The saver timer is
+ * the session's blanking policy (no SetScreenSaverTimer). */
+int SaveScreens(int on, int mode)
+{
+    enum { IS_BLANKED = 0, ISNT_SAVED = 1 };   /* windowstr.h 217-218 */
+    if (!P) return BadImplementation;
+    int what, type, saved = P->screen_saved ? P->screen_saved - 1 : SCREEN_SAVER_OFF;
+    if (on == SCREEN_SAVER_FORCER) { what = mode == ScreenSaverReset ? SCREEN_SAVER_OFF : SCREEN_SAVER_ON; type = what; }
+    else { what = on; type = what == saved ? SCREEN_SAVER_CYCLE : what; }
+    for (int i = 0; i < screenInfo.numScreens && i < (int)XDDX_MAX_SCREENS; i++) {
+        ScreenPtr s = screenInfo.screens[i];
+        if (!s || !s->SaveScreen) continue;
+        if (on == SCREEN_SAVER_FORCER) (*s->SaveScreen)(s, on);
+        if (type == saved) continue;
+        switch (type) {
+        case SCREEN_SAVER_OFF:
+            if (P->saver_blanked[i] == IS_BLANKED) (*s->SaveScreen)(s, what);
+            break;
+        case SCREEN_SAVER_CYCLE:
+            if (P->saver_blanked[i] == IS_BLANKED) (*s->SaveScreen)(s, type);
+            break;
+        case SCREEN_SAVER_ON:
+            P->saver_blanked[i] = (*s->SaveScreen)(s, what) ? IS_BLANKED : ISNT_SAVED;
+            break;
+        }
+    }
+    P->screen_saved = what + 1;
+    return Success;
+}
+/* dix/window.c's screenIsSaved for the fb/mi GC layer (fbmi/native_fbmi_glue.h,
+ * window.c NotClippedByChildren): the state SaveScreens above keeps. */
+int xddx_screen_is_saved(void) { return P && P->screen_saved ? P->screen_saved - 1 : SCREEN_SAVER_OFF; }
+/* dix/dispatch.c 184 clientErrorValue and include/globals.h 22 WindowTable
+ * (no window tree: every root is NULL), read by the fb/mi GC layer. */
+XID clientErrorValue;
+WindowPtr WindowTable[MAXSCREENS];
+/* hw/xfree86/os-support/linux/lnx_kmod.c 1.7.7 xf86LoadKernelModule runs
+ * modprobe and answers 0 when the module cannot be loaded. CiukiOS loads a
+ * display family's module by PCI ID before its DDX runs (KM7); there is no
+ * on-demand loading by name, so a DDX's request is the failed modprobe and
+ * the caller keeps its own answer (intel_device.c re-checks KMS). */
+int xf86LoadKernelModule(const char *name) { (void)name; return 0; }
+/* ISO C 7.22.2.2's portable rand() (RAND_MAX 32767), the server's libc
+ * rand for driver caches (uxa-glyphs.c/uxa-render.c eviction slots), per
+ * server run. */
+static unsigned long xddx_rand_next = 1;
+int xddx_rand(void)
+{
+    xddx_rand_next = xddx_rand_next * 1103515245ul + 12345ul;
+    return (int)((xddx_rand_next / 65536ul) % 32768ul);
+}
+/* ISO C 7.22.5.2 qsort for driver code over the server's libdrm (libdrm
+ * 2.4.110 xf86drmMode.c drmModeAtomicCommit sorts its items): a bounded
+ * in-place insertion sort, as the nouveau port's private libdrm runtime;
+ * the inputs are a handful of atomic property items. */
+void xddx_qsort(void *data, size_t n, size_t size, int (*compare)(const void *, const void *))
+{
+    if (!data || !size || !compare || n > (size_t)-1 / size) return;
+    unsigned char *base = data;
+    for (size_t i = 1; i < n; i++)
+        for (size_t j = i; j && compare(base + (j - 1) * size, base + j * size) > 0; j--)
+            for (size_t k = 0; k < size; k++) {
+                unsigned char v = base[(j - 1) * size + k];
+                base[(j - 1) * size + k] = base[j * size + k]; base[j * size + k] = v;
+            }
 }
 /* hw/xfree86/loader/dlloader.c:136-142 (xorg-server 1.7.7) opens driver
  * modules RTLD_LAZY: a function reference that no loaded object defines
@@ -1308,8 +1404,7 @@ void xf86ProcessOptions(int scrnIndex, pointer options, OptionInfoPtr optinfo) /
             if ((o->value.str = xddx_strdup(v))) o->found = TRUE;
             break;
         case OPTV_BOOLEAN:
-            if (!*v || !xf86NameCmp(v, "1") || !xf86NameCmp(v, "on") || !xf86NameCmp(v, "true") || !xf86NameCmp(v, "yes")) { *option_bool(o) = TRUE; o->found = TRUE; }
-            else if (!xf86NameCmp(v, "0") || !xf86NameCmp(v, "off") || !xf86NameCmp(v, "false") || !xf86NameCmp(v, "no")) { *option_bool(o) = FALSE; o->found = TRUE; }
+            if (xf86getBoolValue(option_bool(o), v)) o->found = TRUE;
             break;
         case OPTV_FREQ: /* the port's option values are kHz */
             if (number(v, &n)) { o->value.freq.freq = (double)n; o->value.freq.units = OPTUNITS_KHZ; o->found = TRUE; }
@@ -1625,11 +1720,30 @@ int miGetDefaultVisualMask(int depth) { return depth == 8 ? PseudoColorMask | St
 Bool miCreateDefColormap(ScreenPtr pScreen) { return TRUE; }
 void miInitializeBackingStore(ScreenPtr pScreen) {}
 Bool miDCInitialize(ScreenPtr pScreen, miPointerScreenFuncPtr funcs) { return TRUE; }
-static Bool close_screen(int index, ScreenPtr pScreen) { return TRUE; }
+/* fb/fbscreen.c fbSetupScreen's registrations from the fb GC layer
+ * (xddx/build.py FBMI): present when the composition links it (the Intel
+ * UXA composition), NULL otherwise. */
+extern Bool fbCreateGC(GCPtr) __attribute__((weak));
+extern void fbGetSpans(DrawablePtr, int, DDXPointPtr, int *, int, char *) __attribute__((weak));
+extern void fbGetImage(DrawablePtr, int, int, int, int, unsigned int, unsigned long, char *) __attribute__((weak));
+extern Bool fbChangeWindowAttributes(WindowPtr, unsigned long) __attribute__((weak));
+DevPrivateKey fbGetScreenPrivateKey(void); /* fb/fballpriv.c (FB_SCREEN_PRIVATE) */
+static Bool close_screen(int index, ScreenPtr pScreen)
+{
+    /* fb/fbscreen.c fbCloseScreen 40-42: the fb screen private that
+     * fbAllocatePrivates allocated (fbScreenInit, with the fb GC layer). The
+     * native screen owns no depths, visuals or devPrivate to free. */
+    (void)index;
+    if (fbCreateGC && pScreen) {
+        xfree(dixLookupPrivate(&pScreen->devPrivates, fbGetScreenPrivateKey()));
+        dixSetPrivate(&pScreen->devPrivates, fbGetScreenPrivateKey(), NULL);
+    }
+    return TRUE;
+}
 void NoopDDA(void) {}
-/* mi/miline.h: the zero-width line bias is a GC-layer registration; no
- * CiukiOS client draws lines through XAA. */
-void miSetZeroLineBias(ScreenPtr pScreen, unsigned int bias) {}
+/* miSetZeroLineBias: the pinned mi/miscrinit.c (ciuki/fbmi/miscrinit.c),
+ * since fx-intelops round 3 the screen private the fb/mi zero-width lines
+ * read (miGetZeroLineBias). */
 void SetTimeSinceLastInputEvent(void) {}
 int xddx_pixmap_byte_pad(int width, int depth)
 {
@@ -1697,6 +1811,25 @@ Bool fbScreenInit(ScreenPtr pScreen, pointer bits, int xsize, int ysize, int dpi
     pScreen->pixmap.refcnt = 1;
     pScreen->GetImage = get_image;
     pScreen->CopyWindow = copy_window;
+    /* fb/fbscreen.c fbSetupScreen 111 and 125: QueryBestSize (dix/gc.c
+     * CreateDefaultTile asks it) and UnrealizeFont (dixfonts.c CloseFont). */
+    pScreen->QueryBestSize = fbQueryBestSize;
+    pScreen->UnrealizeFont = fbUnrealizeFont;
+    /* With the fb GC layer linked (the Intel UXA composition): the rest of
+     * fbSetupScreen 106-134 that layer serves (the fb GC and screen
+     * privates, CreateGC, GetSpans, GetImage, ChangeWindowAttributes) and
+     * miScreenInit's zero-line bias (mi/miscrinit.c 291), which its
+     * zero-width lines read. Without it no GC of the server has fb's
+     * private and nothing reads the bias, so the other ports' screens
+     * allocate nothing more. */
+    if (fbCreateGC && fbGetSpans && fbGetImage && fbChangeWindowAttributes) {
+        if (!fbAllocatePrivates(pScreen, NULL)) return FALSE;
+        pScreen->CreateGC = fbCreateGC;
+        pScreen->GetSpans = fbGetSpans;
+        pScreen->GetImage = fbGetImage;
+        pScreen->ChangeWindowAttributes = fbChangeWindowAttributes;
+        miSetZeroLineBias(pScreen, DEFAULTZEROLINEBIAS);
+    }
     pScreen->pixmap.devKind = width * bpp / 8;
     pScreen->pixmap.devPrivate.ptr = bits;
     s->visual.class = (short)scrn->defaultVisual;
@@ -2270,6 +2403,18 @@ int pci_device_cfg_write_u8(struct pci_device *dev, uint8_t v, pciaddr_t o)
 int xddx_no_file_open(const char *path, int flags, ...) { return -1; }
 int xddx_no_file_close(int fd) { return -1; }
 int xddx_no_file_ioctl(int fd, unsigned long request, ...) { return -1; }
+/* fx-intelops round 3: the rest of the file namespace xf86-video-intel
+ * 2.21.15 UXA names (sysfs backlight write, stat of a backlight interface,
+ * access(2) of a DRI driver path). Nothing exists to find: ENOENT, as on a
+ * system without sysfs, and a write to a descriptor open never returned is
+ * EBADF. */
+int *xddx_errno_location(void);
+long xddx_no_file_write(int fd, const void *buffer, size_t bytes)
+{ (void)fd; (void)buffer; (void)bytes; *xddx_errno_location() = 9; return -1; }
+int xddx_no_file_stat(const char *path, void *buffer)
+{ (void)path; (void)buffer; *xddx_errno_location() = 2; return -1; }
+int xddx_no_file_access(const char *path, int mode)
+{ (void)path; (void)mode; *xddx_errno_location() = 2; return -1; }
 
 /* The device section of the configuration being probed (fx-ddxmga: it carries
  * the measured videoRam); one native head serves every instance. */

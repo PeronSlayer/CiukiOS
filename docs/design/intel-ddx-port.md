@@ -1392,3 +1392,18 @@ DRI2 path) compiled and dispatched by the unified server for gen2/gen3; the
 i810/i815 DRI1 server side with GLX and the Linux i810 DRM DMA engine;
 operational composition of DDX, DRM, Mesa and WGL in INTEL.CKM and the
 family's admission as the operational 2D owner (support tiers stay partial).
+
+### Round 3 continuation (2026-12-19 23:40): the UXA server gap closed
+
+The 1.7.7 fb/mi GC layer that UXA calls is now in the server
+(`third_party/xorg-server-headers/ciuki/fbmi/`, `xddx/build.py` `FBMI`,
+deviations G1-G12 in `third_party/xorg-server-headers/PATCHES.md`;
+[xddx.md](xddx.md), "The 1.7.7 fb/mi GC layer"). The UXA composition
+(`intelddx/uxa_build.composition_sources()`) links with an empty
+`SERVER_GAP`. `tests/host/test_intel_uxa.py` runs the layer through
+`fbScreenInit`. The Linux 6.1.100 i810 DRM is ported whole
+([i810-drm-complete.md](i810-drm-complete.md)). Still open: the UXA
+activation on the i915 module and its owner in INTEL.CKM, real `WindowRec`
+records for DRI2 windows on UXA GC paths, scratch GCs through
+`screen->CreateGC` on UXA screens, the i810 DRI1 screen with GLX, the
+Mesa/WGL composition and admission.

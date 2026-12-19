@@ -326,6 +326,12 @@ struct xddx {
     bool poll_expired, toggle;
     const char *fault;
     unsigned engine_timeouts, retrace_timeouts, messages;
+    /* dix/window.c 1.7.7 screen-saver state (SaveScreens, fx-intelops
+     * round 3): screenIsSaved + 1 (0: never set, dix/globals.c's initial
+     * SCREEN_SAVER_OFF) and savedScreenInfo[i].blanked (windowstr.h values; zero, SCREEN_IS_BLANKED,
+     * as upstream's zero-initialised array). */
+    int screen_saved;
+    unsigned char saver_blanked[XDDX_MAX_SCREENS];
     /* f7-family-radeon-r300 21.22: the per-callback fault record of
      * xddx_leave. While LeaveVT runs, an earlier fault is held here and
      * `fault` starts empty, so a fault LeaveVT itself latches (a failed

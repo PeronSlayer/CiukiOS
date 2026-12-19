@@ -29,3 +29,4 @@ f17930e24df93762198635e215ce0cb75475ff346eecf8b634c22199bf202bef  upstream/newli
 160b0f6fc96c71150ffd33b6932a94c2425aa4ecd2a88b7facbb9dd09dcc5a53  upstream/newlib/libc/stdlib/gdtoa-hexnan.c
 b24c462f139e46a6523d8938408a305d18c7e89079179933e893092130c91f77  upstream/newlib/libc/stdlib/mprec.h
 ede5bb6000386fb2888bc9df129938fa6bfd8879a8d43129ed418d4dcddb802c  upstream/newlib/libc/stdlib/gdtoa.h
+3bdfdf268ef288762982540e02203fed9a52d6ec50f0fe01dc6ab85854fc57f3  upstream/newlib/libm/math/e_hypot.c

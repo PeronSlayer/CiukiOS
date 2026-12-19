@@ -182,6 +182,21 @@ pointer LookupIDByType(XID id, RESTYPE type)
         if (r->id == id && r->type == type && !r->pending) return r->value;
     return NULL;
 }
+/* dix/resource.c 1.7.7 857-885 dixLookupResourceByType over the native
+ * database (fx-intelops round 3: xf86-video-intel 2.21.15 uxa/intel_dri.c
+ * get_resource): an exact (id, type) match, BadValue when absent; with a
+ * client, its errorValue is the ID and XACE admits (no security
+ * extension). The value is stored only on success, as upstream. */
+int dixLookupResourceByType(pointer *result, XID id, RESTYPE rtype, ClientPtr client, Mask mode)
+{
+    (void)mode;
+    *result = NULL;
+    pointer value = LookupIDByType(id, rtype);
+    if (!value) return BadValue;
+    if (client) client->errorValue = id;
+    *result = value;
+    return Success;
+}
 /* Unlink before invoking arbitrary extension code. A callback can delete
  * other resources, allocate, or recursively free this ID. Keep no cursor
  * into a list a callback may have modified. */

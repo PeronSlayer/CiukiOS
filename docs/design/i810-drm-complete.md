@@ -1,0 +1,174 @@
+# i810 DRM module, complete (fx-intelops round 3 item 3)
+
+Status: implemented and host-tested on 2026-12-19 in
+`src/kernel/drivers/video/i810/i810_drm`; not linked into INTEL.CKM yet
+(section 6). Directive: `docs/directives/fx-intelops.md` round 3 item 3.
+
+## 1. Scope and sources
+
+The i810, i810-DC100, i810E and i815 (PCI 8086:7121, 7123, 7125, 1132; the
+module's `i810_PCI_IDS`) render 3D through a DRI1 stack: the X server's DDX
+(xf86-video-intel 2.21.15 `src/legacy/i810/i810_dri.c`) sets up maps, AGP
+memory, DMA buffers and the LP ring, and the kernel DRM module (Linux
+`drivers/gpu/drm/i810`) hands buffers to Mesa 7.11.2's i810 driver and
+dispatches them on the ring the DDX shares. This document covers the kernel
+module.
+
+Primary sources, all read for this work:
+
+- Linux stable v6.1.100 `drivers/gpu/drm/i810/i810_dma.c`, `i810_drv.c`,
+  `i810_drv.h`, `include/uapi/drm/i810_drm.h` (pinned in
+  `third_party/linux-dri1-drm/i810`, original SHA-256 in `SHA256SUMS`).
+  The module last shipped in v6.2.16 with identical bytes and was removed in
+  v6.3 by commit cab18866feade5ffa0cadc5e632528b2050e8e28.
+- Linux v6.1.100 legacy DRM core, restated in `services.c`:
+  `drm_bufs.c` (drm_map_handle 90-140, drm_addmap_core 147-378,
+  drm_legacy_findmap 393-402, drm_legacy_addbufs_agp 718-878),
+  `drm_dma.c` (setup, takedown, reclaim 44-178), `drm_lock.c`
+  (drm_lock_take 59-93, transfer 108-121, lock_free 123-150, drm_legacy_lock
+  164-247, drm_legacy_unlock 257-274, idlelock 290-326, i_have_hw_lock
+  329-337, lock_release 339-353), `drm_legacy_misc.c` (drm_legacy_setup
+  57-73, drm_legacy_dev_reinit 77-99), `drm_agpsupport.c`
+  (drm_legacy_agp_init 384-412, drm_legacy_agp_clear 427-449),
+  `drm_memory.c` (ioremap/ioremapfree 110-138), `drm_pci.c`
+  (drm_legacy_pci_agp_destroy 123-131), `drm_file.c` (drm_file_free
+  245-290, drm_lastclose 451-461), `drm_ioctl.c` (drm_ioctl_permit
+  531-553), `include/drm/drm_legacy.h` (LOCK_TEST_WITH_RETURN 194-203).
+- xf86-video-intel 2.21.15 `src/legacy/i810/i810_dri.c` (I810InitDma 87-140,
+  I810DRIScreenInit maps/AGP/buffers 375-845), `i810_common.h`
+  (I810_DMA_BUF_NR 256, I810_DMA_BUF_SZ 4096), `i810_ring.h` (the DDX's
+  QWord tail check).
+
+## 2. Structure
+
+`module.c` includes the in-tree `i810_dma.c` and `i810_drv.c` without
+`CIUKI_DRM_PORT`, so every upstream function is compiled: freelist in the
+hardware status page, buffer mapping, DMA init/cleanup, ring waits, state
+verification as emitted, vertex/clear/swap/flip/XvMC dispatch, quiescence,
+reclaim, overlay, load/lastclose/preclose, the 15-entry ioctl table and
+`i810_init`. Every change to those files is listed in
+`third_party/linux-dri1-drm/i810/PATCHES.md`.
+
+`include/ciuki_i810_linux.h` declares the Linux 6.1 kernel and DRM-core
+names the module uses; the module's angle includes resolve to one-line
+headers in `include/` that include it. `services.c` implements them over the
+owner platform of `ci810_drm.h` (MMIO mapping, aperture, page allocator,
+ioremap, clock, delay, logging). `build.py` links both units into one
+relocatable object whose only globals are `ci810_*`.
+
+## 3. Lifecycle (Linux order)
+
+- `ci810_create`: module init once (`i810_init` registers the driver and
+  its PCI table through `drm_legacy_pci_init`), then `i810_driver_load`
+  (AGP head from the owner's aperture, `pci_set_master`) when the device is
+  in that table.
+- First open runs `drm_legacy_setup` (DMA setup). One master file (the
+  owner or in-kernel DDX: authenticated, master, the only CAP_SYS_ADMIN
+  caller); client files are authenticated, not master. Each file gets a
+  context handle above DRM_KERNEL_CONTEXT.
+- Close runs `drm_file_free`'s order: `i810_driver_preclose` (page flip
+  restore, idlelock, buffer reclaim), `drm_legacy_lock_release`,
+  `drm_legacy_reclaim_buffers`, then the file's buffer views are unmapped.
+  After the last file: `i810_driver_lastclose` (DMA cleanup),
+  `drm_legacy_dev_reinit` (AGP clear, DMA takedown) and the maps.
+- Deviation: maps are removed at lastclose, not when the master goes away
+  (`drm_legacy_master_rmmaps`), so a client never sees a freed SAREA or
+  register map that `dev_private` still points at.
+
+## 4. D5 admission and the buffer mapping
+
+Linux maps each granted DMA buffer into the client (`vm_mmap` with the
+file's `f_op` switched to `i810_mmap_buffers`, `io_remap_pfn_range` of the
+AGP pages), and the hardware executes that memory as a protected batch.
+Under D5 a client mapping of memory the GPU executes is not admissible. The
+module's code path is kept: `vm_mmap` runs `i810_mmap_buffers` on a vma
+whose pages are a kernel staging view, and `io_remap_pfn_range` records the
+device range the view stands for (inside the aperture only). GETBUF's
+`virtual` is that view.
+
+At `I810_VERTEX`, before the upstream ioctl runs, the glue admits the
+buffer and copies the view into the DMA buffer:
+
+- the buffer belongs to the calling file (Linux dispatches any index);
+- content (`used` 1..4096) is dispatched only from a mapped buffer with a
+  live view of exactly that buffer, a whole number of dwords, at least 8
+  bytes and at most the buffer size (Linux re-dispatches stale content and
+  writes a malformed header for 1..7 bytes);
+- `used` outside 1..4096 dispatches nothing, as upstream.
+
+The batch is then the kernel-written `GFX_OP_PRIMITIVE` header (word 0),
+vertex data inside that packet, and the zero pad: no other opcode reaches
+the hardware from a client. Ring state comes from the SAREA through the
+upstream verifier (context and texture words must be single-dword 3D state;
+the destination must be the front or back buffer) or is generated by the
+module (clear, swap, flip, flush). `I810_MC` (XvMC batches) is master-only
+(`DRM_MASTER|DRM_ROOT_ONLY`); its content is the master's.
+
+Other admissions where Linux would dereference unset state or misbehave:
+ioctls before `I810_INIT` or without a SAREA are refused (-EINVAL); a
+second `I810_INIT_DMA_1_4` is -EBUSY (Linux leaks the first); the SAREA
+private offset must fit the SAREA; the ring size must be a power of two of
+at least a page (`tail_mask`); at most 1018 buffers (the freelist of 1019
+ends past the status page); after a cleanup the stale buffer mappings are
+forgotten so a failed init cannot unmap them twice; a buffer whose kernel
+mapping failed is never dispatched. `ci810_unlock` frees only the caller's
+own lock (Linux frees it for any caller). The DRM lock is the upstream
+algorithm; a contended `ci810_lock` waits within the caller's budget
+(-EBUSY after it) where Linux sleeps until a signal.
+
+Bounded waits: `i810_wait_ring` gives up after 3 s without head progress
+(HZ 250 jiffies from the owner's clock) and logs "lockup"; the glue then
+marks the device lost: every ring ioctl answers -EIO and `ci810_quiescent`
+reports it, until lastclose. One upstream fix was needed in the source: the
+flip emitted an odd dword count, leaving the ring tail off a QWord (section
+"PATCHES" entry for `i810_dma.c:828`).
+
+## 5. The master sequence
+
+`ci810_add_map`, `ci810_add_sarea`, `ci810_agp_bind`, `ci810_add_bufs`,
+`ci810_lock` and `ci810_ioctl(DRM_I810_INIT)` are the kernel half of
+`I810DRIScreenInit` and `I810InitDma`: register map of the MMIO BAR
+(`drmAddMap(MMIOAddr, I810_REG_SIZE, DRM_REGISTERS)`), the SAREA with the
+lock, the AGP zones the DDX allocates and binds (`drmAgpAlloc/Bind`), the
+back/depth/buffer/ring/texture AGP maps, `drmAddBufs(256, 4096,
+DRM_AGP_BUFFER, BufferMem.Start)` and the `I810_INIT_DMA_1_4` record with
+the DDX's ring, offsets, pitch and pitch bits. The map tokens are Linux's
+(the offset's page on 32 bits). The host test runs this sequence exactly.
+
+## 6. Composition still to do
+
+1. A libdrm provider for the shared server (`struct xddx_drm_ops` of
+   `xddx/drm.c`) that routes the legacy core ioctls (ADD_MAP, ADD_BUFS,
+   AGP_ACQUIRE/ENABLE/ALLOC/BIND/FREE, LOCK/UNLOCK, GET_UNIQUE, VERSION) and
+   `DRM_COMMAND_BASE + DRM_I810_*` to `ci810_*`, and the legacy libdrm calls
+   the DDX uses (`drmAddMap`, `drmAgp*`, `drmAddBufs`, `drmGetLock`).
+2. The X server's DRI1 screen (xorg-server 1.7.7 `hw/xfree86/dri/dri.c`)
+   and GLX DRI provider in `xddx/`, replacing the refusal in
+   `xddx/dri.c:DRIScreenInit`; then `legacy/i810/i810_dri.c` in the legacy
+   DDX recipe (`intelddx/build.py`).
+3. INTEL.CKM: stage `i810_drm` as a prebuilt object (as `via_drm` for
+   UNICHROM.CKM) and give the i810 owner a `ci810_platform` (MMIO, GTT
+   aperture, status page, ioremap of the aperture).
+4. Mesa 7.11.2 i810 over the module's GETBUF/VERTEX/CLEAR/SWAP/FLIP: a
+   client transport that copies the client's SAREA image and the bytes of
+   its granted buffer into the kernel view per call, in place of the
+   current wire personality (`sdk/mesa/drivers/i810`, `mesa_drm.c`).
+5. Hardware qualification on an i810/i815 board.
+
+## 7. Tests
+
+`tests/host/test_i810_drm.py` builds `tests/host/i810_drm_test.c` with
+ASan+UBSan (or `--ubsan`) against an i810 model: MMIO register file,
+aperture with ring and buffers, status page, and a ring executor that
+decodes every dword (an unknown opcode aborts), performs STORE_DWORD_INDEX,
+and checks each batch it runs (one primitive covering it, optional zero
+pad); the ring tail must stay on a QWord. Cases: probe of the four PCI ids,
+master sequence and second X generation, vertex dispatch with state
+verification and admission refusals, XvMC batch, clear/swap/flip with
+preclose restore and overlay, lock contention/QUIESCENT/close reclaim,
+lockup quarantine, and fault injection at every allocation of the master
+sequence plus status page and ioremap failures. Then the canonical i686
+objects are compiled with `scripts/build_kernel.py` flags, combined by the
+recipe (only `ci810_*` exported, undefined only memcpy/memset/stack
+protector), frames at most 4 KiB, and audited with the kernel's FPU/SIMD
+rule.

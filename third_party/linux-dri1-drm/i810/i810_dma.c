@@ -825,6 +825,7 @@ static void i810_dma_dispatch_flip(struct drm_device *dev)
 		dev_priv->current_page = 0;
 	}
 	OUT_RING(0);
+	OUT_RING(0);	/* CiukiOS: keep the LP ring tail on a QWord (TAIL_ADDR) */
 	ADVANCE_LP_RING();
 
 	BEGIN_LP_RING(2);

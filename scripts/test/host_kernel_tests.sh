@@ -451,6 +451,9 @@ python3 -B "$root/tests/host/test_mesa_unichrome_wgl.py"
 # fx-viadrm: the whole Linux v6.1.100 VIA DRM module (AGP ring, IRQ/vblank,
 # PCI DMA blit, XvMC futex) against a VIA hardware model; i686 objects.
 python3 -B "$root/tests/host/test_via_drm.py"
+# fx-intelops round 3 item 3: the whole Linux v6.1.100 i810 DRM module
+# against an i810 model (ring executor, status page); i686 objects.
+python3 -B "$root/tests/host/test_i810_drm.py"
 # fx-legacydrm: the shared DRI1 interrupt and vblank core (radeon, r128 interrupts).
 python3 -B "$root/tests/host/test_dri1_irq.py"
 python3 -B "$root/tests/host/test_mesa_r128.py"

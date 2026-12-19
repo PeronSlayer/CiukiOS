@@ -28,6 +28,7 @@
     "newlib/libm/math/s_atan.c",
     "newlib/libm/math/e_exp.c",
     "newlib/libm/math/ef_sqrt.c",
+    "newlib/libm/math/e_hypot.c",
     "newlib/libc/stdlib/strtod.c",
     "newlib/libc/stdlib/dtoa.c",
     "newlib/libc/stdlib/mprec.c",

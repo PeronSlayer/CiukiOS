@@ -81,11 +81,12 @@ struct backlight_method {
      * firmware change (`changes`). NULL: keys are not applied. */
     int (*hotkey)(void *ctx, uint32_t index);
 };
-/* First registration wins (ACPI video precedes the ThinkPad NVRAM level);
- * -EBUSY when a method is already registered, -EINVAL for a bad record.
- * fx-intelops round 2, addendum 2: NATIVE comes third: an ACPI or ThinkPad
- * registration replaces a registered NATIVE method (whose hooks are then
- * never called again), a NATIVE registration replaces nothing. */
+/* One method at a time, in Linux v6.1 acpi_video_get_backlight_type's
+ * order (fx-intelops round 3 lead decision, core/backlight.c prefers):
+ * ACPI video, then NATIVE (before ACPI video on Windows 8+ firmware), then
+ * the ThinkPad NVRAM level. A registration the order prefers replaces the
+ * registered method (whose hooks are then never called again); any other
+ * is -EBUSY. -EINVAL for a bad record. */
 int backlight_register(const struct backlight_method *);
 /* fx-brightset: a registered read-only method proved it can set the level
  * (ThinkPad \CMOS read-back, ciuki/thinkpad_cmos.h): CAN_SET and the

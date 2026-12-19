@@ -39,4 +39,6 @@ struct xddx_render_image {
 int xddx_pixman_composite(int op, const struct xddx_render_image *src, const struct xddx_render_image *mask,
                           const struct xddx_render_image *dst, int x_src, int y_src, int x_mask, int y_mask,
                           int x_dst, int y_dst, int width, int height);
+/* fbAddTraps's pixman half (fbtrap.c 36-52): traps are xTrap records. */
+int xddx_pixman_add_traps(const struct xddx_render_image *dst, int x_off, int y_off, int ntrap, const void *traps);
 #endif

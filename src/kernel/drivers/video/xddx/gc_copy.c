@@ -110,5 +110,13 @@ GCPtr GetScratchGC(unsigned depth, ScreenPtr screen)
     return gc;
 }
 void FreeScratchGC(GCPtr gc) { (void)xddx_gc_destroy(gc); }
+/* dix/gc.c 76-81 ValidateGC: the GC's funcs validate the accumulated
+ * changes, which are then cleared, and the GC records the drawable's serial
+ * (fb/fbgc.c fbValidateGC recomputes the composite clip when it differs). */
 void ValidateGC(DrawablePtr draw, GCPtr gc)
-{ if (gc && gc->funcs && gc->funcs->ValidateGC) gc->funcs->ValidateGC(gc, gc->stateChanges, draw); else fault(); }
+{
+    if (!gc || !gc->funcs || !gc->funcs->ValidateGC || !draw) { fault(); return; }
+    gc->funcs->ValidateGC(gc, gc->stateChanges, draw);
+    gc->stateChanges = 0;
+    gc->serialNumber = draw->serialNumber;
+}

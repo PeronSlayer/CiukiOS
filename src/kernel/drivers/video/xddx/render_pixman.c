@@ -139,3 +139,18 @@ int xddx_pixman_composite(int op, const struct xddx_render_image *src, const str
     if (d) pixman_image_unref(d);
     return e;
 }
+
+/* fbtrap.c 36-52 fbAddTraps after image_from_pict_18 (pPicture, FALSE, ...)
+ * (render.c): pixman_add_traps, then free_pixman_pict. xTrap and
+ * pixman_trap_t share their layout, as upstream's cast assumes. 0 done,
+ * negative when the image could not be created (nothing drawn, as
+ * upstream's early return). */
+int xddx_pixman_add_traps(const struct xddx_render_image *dst, int x_off, int y_off, int ntrap, const void *traps)
+{
+    int image_xoff = 0, image_yoff = 0;
+    pixman_image_t *image = image_from_record(dst, 0, &image_xoff, &image_yoff);
+    if (!image) return -12;
+    pixman_add_traps(image, (int16_t)x_off, (int16_t)y_off, ntrap, (const pixman_trap_t *)traps);
+    pixman_image_unref(image);
+    return 0;
+}

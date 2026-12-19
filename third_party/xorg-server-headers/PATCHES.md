@@ -1457,3 +1457,45 @@ including `EXA_TWO_BITBLT_DIRECTIONS`, `exaMarkSync` and the
 only, so drawable offsets are zero. ATI's private copy-only GC is removed;
 every DDX uses these same scratch-GC entry points. Native synchronous
 providers can additionally fence through their `sync_pixmap` hook.
+
+## fb/mi GC layer (fx-intelops round 3)
+
+xf86-video-intel 2.21.15's UXA wraps the screen's CreateGC, GetImage,
+GetSpans, CopyWindow, ChangeWindowAttributes, BitmapToRegion and Composite
+and falls back to fb for every operation its acceleration declines, as an
+Xorg 1.7.7 server's libfb serves it. `ciuki/fbmi_generate.py` (`--check`
+verifies the committed output) generates `ciuki/fbmi/` from the pinned
+files listed in UPSTREAM.json (byte-identical, SHA256SUMS): fb/ (fb24_32.c,
+fballpriv.c, fbarc.c, fbbits.c, fbcopy.c, fbfill.c, fbgc.c, fbgetsp.c,
+fbglyph.c, fbimage.c, fbline.c, fbpoint.c, fbpush.c, fbseg.c, fbsetsp.c
+whole; fbwindow.c, fbscreen.c selected), mi/ (micopy.c, mipoly.c,
+mipolycon.c, mipolygen.c, mipolyutil.c, mipolyrect.c, mipolyseg.c,
+mifillarc.c, mipolytext.c, miwideline.c, mispans.c, mizerline.c,
+mizerclip.c, midash.c, mitrap.c, mitri.c whole; migc.c, mipict.c,
+miexpose.c, miscrinit.c selected), dix/ (gc.c, window.c, dixfonts.c,
+globals.c selected), with the font records of fontsproto 2.1.0
+(`third_party/fontsproto-2.1.0`) and libXfont 1.4.1's GetGlyphs and pattern
+cache (`third_party/libXfont-1.4.1`). Three units are server units of every
+port (`xddx/build.py` SHARED: fballpriv.c, fbscreen.c, miscrinit.c, the
+generator's SCREEN_UNITS); the others are `xddx/build.py` FBMI, linked only
+beside a composition that calls fb/mi (`intelddx/uxa_build.py`
+composition_sources). Evidence: `tests/host/test_intel_uxa.py`
+(`test_fbmi_views_current`; `test_fbmi_layer` runs
+`tests/host/xddx_fbmi_test.c`, fb's GC funcs and ops against an independent
+per-pixel model under ASan/UBSan; `test_compile_and_server_gap` compiles
+every unit at the kernel flags with no FPU/SIMD instruction).
+
+| ID | Adaptation | Rationale |
+| --- | --- | --- |
+| G1 | Every unit's `#include` lines are replaced by one `native_fbmi.h` (replaced lines become empty lines; `#line` keeps the original path and line numbers). fbbits.c keeps its four `#include "fbbits.h"` template instantiations, of the generated copy. | The pinned headers restate records the native server defines in its own form (xddx_dix.h); one generated vocabulary avoids conflicting definitions. |
+| G2 | `native_fbmi.h` is generated from pinned header text: the X.h constants (xorgproto 2024.1) and Xproto.h `#define`s; the `#define`s of gc.h, pixmap.h, windowstr.h, window.h, misc.h, servermd.h, mi.h, dixfontstr.h, scrnintstr.h, dix.h and resource.h, each guarded with `#ifndef` inside the header's own `#if` structure (servermd.h's architecture blocks select as upstream); the records ChangeGCVal, DevCursNodeRec, WindowOptRec and miCopyProc; fontsproto's font records; pixman.h's fixed-point macros and pixman_blt/pixman_fill declarations; render/picture.h's xFixedCeil and xTrapezoidValid; fb.h's GC section and declarations (without the fbcmap/fbpict/fbscreen/fbtrap sections and the pixman_image_t declarations, which are render_pixman.c's); the private mi headers whole (micoord.h, mifpoly.h, mispans.h, miwideline.h, miline.h, miscanfill.h, mipoly.h, mifillarc.h, mizerarc.h, mistruct.h; includes removed); the extern declarations of mi.h, migc.h, mipict.h, gc.h, window.h and dixfont.h for the names the units call. | The native definition of a name, where one exists, wins; every other name has its upstream text. |
+| G3 | `fbGetWindowPixmap` is the screen's GetWindowPixmap. | The native window view has no fb window private (fbCreateWindow is not part of the native server). |
+| G4 | Selections, verbatim with `#line`: fbwindow.c fbChangeWindowAttributes; fbscreen.c fbQueryBestSize, fbUnrealizeFont; migc.c miChangeGC, miCopyGC, miChangeClip, miCopyClip, miComputeCompositeClip; mipict.c miIsSolidAlpha; miexpose.c RECTLIMIT, miHandleExposures, miPaintWindow; miscrinit.c the zero-line key and miSetZeroLineBias; gc.c defaultFont's declaration, NEXTVAL, NEXT_PTR, DefaultDash, CreateDefaultTile, dixChangeGC, ChangeGC, DoChangeGC, FreeGC, CreateScratchGC; window.c NotClippedByChildren; dixfonts.c defaultFont's declaration, fpe_functions, patternCache, FreeFPE, CloseFont; globals.c defaultFont. | The rest of those files needs the DIX window tree, client dispatch or font path the native server does not run (miDestroyGC/miDestroyClip are the existing native_migc.c; ValidateGC/GetScratchGC/FreeScratchGC are xddx/gc_copy.c). |
+| G5 | fb24_32.c whole except fb24_32CreateScreenResources and its miScreenInitParmsRec (583-606), replaced by empty lines. | That function is a packed-24bpp screen's CreateScreenResources over miScreenInit's devPrivate (miCreateScreenResources); the native screen keeps its own screen pixmap and never installs it. |
+| G6 | `ciuki/fbmi/native_fbmi_glue.h` (hand-written): BITS32 (Xmd.h 120); clientErrorValue and WindowTable (dispatch.c 184, globals.h 22; defined in xddx/xserver.c, every root NULL); screenIsSaved from the native SaveScreens state; HasSaverWindow FALSE; xFixed_32_32; misc.h's standard C headers; malloc/free/rand mapped to the server heap and rand under the freestanding libc subset; assert as the server's contained process-fatal path (libdrm/assert.h). | xorg-server 1.7.7 is built without NDEBUG (configure.ac 449-451, 1213-1216), so gc.c's assertions stay live; the layer is linked only beside the UXA composition's DRM provider. |
+| G7 | Native records (xddx_dix.h): the window view gains windowstr.h's background, border, backgroundState, borderIsPixel, borderClip, winSize, backStorage and realized and types `optional` as WindowOptPtr; ScreenRec gains QueryBestSize and UnrealizeFont (after GetSpans, CreateGC, ChangeWindowAttributes); FontPtr/CharInfoPtr name fontsproto's `struct _Font`/`struct _CharInfo`. | The members the units read, appended (last members), upstream names and types. |
+| G8 | xddx/xserver.c fbScreenInit sets fbSetupScreen's QueryBestSize and UnrealizeFont; with the GC layer linked (weak references) also fbAllocatePrivates, CreateGC, GetSpans, GetImage, ChangeWindowAttributes and miScreenInit's `miSetZeroLineBias(pScreen, DEFAULTZEROLINEBIAS)`; close_screen frees the fb screen private (fbCloseScreen 40-42). The former no-op miSetZeroLineBias is the pinned setter. | fbSetupScreen 106-134 and miScreenInit 291; a port without the layer allocates nothing more. |
+| G9 | xddx/gc_copy.c ValidateGC clears stateChanges and records the drawable's serial after the funcs' ValidateGC. | dix/gc.c 76-81; fbValidateGC recomputes the composite clip when the serial differs. |
+| G10 | render.c exports fbComposite (fbpict.c) and fbAddTraps (fbtrap.c 36-52), split like fbComposite: the X half in render.c, pixman_add_traps in render_pixman.c `xddx_pixman_add_traps`. | UXA's Render fallbacks call both; pixman keeps its own configuration. |
+| G11 | `hypot` for miwideline.c: newlib e_hypot.c through xddx/math/entries.c (third_party/newlib-xddx-math PATCHES.md). | The server's one libm. |
+| G12 | `xddx/build.py server_flags` adds `-Werror=implicit-function-declaration -Werror=implicit-int`. | An undeclared call compiled into a reference to an undefined name that only a composition's link reported; every server unit is clean. |

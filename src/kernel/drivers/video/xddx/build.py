@@ -55,7 +55,20 @@ SHARED = (HERE / "xserver.c", HERE / "server.c", HERE / "softfloat.c", HERE / "c
           HERE / "randr.c", HERE / "randr_core.c",
           HERE / "regions.c", HERE / "damage.c", HERE / "shadow.c", HERE / "io.c", HERE / "timers.c", HERE / "events.c",
           HERE / "xv.c", HERE / "render.c", HERE / "rotate.c", HERE / "libdrm_runtime.c",
-          HERE / "numeric.c", *NUMERIC)
+          HERE / "numeric.c", *NUMERIC,
+          # fx-intelops round 3: the fb/mi units the server calls itself
+          # (fbScreenInit's fbAllocatePrivates, fbQueryBestSize and
+          # fbUnrealizeFont, miScreenInit's zero-line bias;
+          # third_party/xorg-server-headers/ciuki/fbmi_generate.py
+          # SCREEN_UNITS).
+          *(XSERVER / "ciuki/fbmi" / n for n in ("fballpriv.c", "fbscreen.c", "miscrinit.c")))
+# fx-intelops round 3: the xorg-server 1.7.7 fb/mi GC layer (dix/gc.c's
+# ChangeGC, fb's GC funcs and ops, the mi span/line/arc/polygon code and
+# libXfont's GetGlyphs; ciuki/fbmi_generate.py). A composition whose driver
+# calls fb/mi (xf86-video-intel's UXA, intelddx/uxa_build.py) links it
+# beside the server; no other port's link or hosted server build carries it.
+FBMI = tuple(p for p in sorted((XSERVER / "ciuki/fbmi").glob("*.c"))
+             if p.name not in ("fballpriv.c", "fbscreen.c", "miscrinit.c"))
 # What a driver's combined object may leave undefined: the kernel's C
 # library subset, 64-bit division and the stack protector.
 # fx-r300 continuation 20: render.c's weak reference to fbComposite's pixman
@@ -64,7 +77,12 @@ SHARED = (HERE / "xserver.c", HERE / "server.c", HERE / "softfloat.c", HERE / "c
 # without it composites nothing in software (design 21.31).
 ALLOWED_UNDEFINED = {"memcpy", "memmove", "memset", "memcmp", "strlen",
                      "__divdi3", "__udivdi3", "__moddi3", "__umoddi3",
-                     "__stack_chk_fail", "__stack_chk_guard", "xddx_pixman_composite"}
+                     "__stack_chk_fail", "__stack_chk_guard", "xddx_pixman_composite",
+                     "xddx_pixman_add_traps",
+                     # fx-intelops round 3: fbScreenInit's weak fbSetupScreen
+                     # registrations of the fb GC layer (FBMI), NULL in a
+                     # composition that does not link it.
+                     "fbCreateGC", "fbGetSpans", "fbGetImage", "fbChangeWindowAttributes"}
 
 
 def sources(driver_sources, shared=SHARED):
@@ -177,7 +195,12 @@ def driver_sources(files):
 
 
 def server_flags(frame_limit):
-    return [*flags(frame_limit), *SERVER_DEFINES, *SECTION_FLAGS]
+    """fx-intelops round 3: an undeclared call or implicit int is an error in
+    every server unit (after -Wno-everything, so the order matters): a
+    unit's missing declaration would otherwise compile into a call to an
+    undefined name that only the link of a composition reaching it reports."""
+    return [*flags(frame_limit), *SERVER_DEFINES, *SECTION_FLAGS,
+            "-Werror=implicit-function-declaration", "-Werror=implicit-int"]
 
 
 def server_includes(freestanding=True):

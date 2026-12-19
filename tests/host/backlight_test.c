@@ -16,6 +16,8 @@ static char log_line[256];
 void klog(const char *fmt, ...)
 { va_list ap; va_start(ap, fmt); vsnprintf(log_line, sizeof(log_line), fmt, ap); va_end(ap); }
 #include "../../src/kernel/core/backlight.c"
+static unsigned osi_caps; /* acpi/video.c fw_video_caps: bit 1 = Windows 8+ _OSI */
+unsigned fw_video_caps(void) { return osi_caps; }
 /* fx-idlework2: the /dev/session backlight serial (session_events.c). */
 static unsigned session_signals;
 void session_event_signal(enum session_source source) { if (source == SESSION_BACKLIGHT) session_signals++; }
@@ -181,11 +183,12 @@ static void test_session_signal(void)
     backlight_unregister(CIUKI_BACKLIGHT_ACPI); CHECK(session_signals == 8);
     backlight_unregister(CIUKI_BACKLIGHT_ACPI); CHECK(session_signals == 8);   /* nothing to withdraw */
 }
-/* fx-intelops round 2, addendum 2: NATIVE, the display driver's class
- * device published by the shared linuxdrm layer, is the third method:
- * ACPI video or the ThinkPad level replaces it (Linux v6.1 picks
- * acpi_video/vendor before native on pre-Windows 8 firmware), it replaces
- * neither, and a second NATIVE is refused. Brightness keys reported by
+/* fx-intelops round 3 (lead decision): NATIVE, the display driver's class
+ * device published by the shared linuxdrm layer, ranks as Linux v6.1
+ * __acpi_video_get_backlight_type: ACPI video replaces it on pre-Windows 8
+ * firmware and is replaced by it on Windows 8+ firmware; it replaces the
+ * ThinkPad (vendor) level, which is refused while it is registered; a
+ * second NATIVE is refused. Brightness keys reported by
  * the ACPI video bus without an ACPI output step it by index
  * (acpi_video_get_next_level's choices). */
 static unsigned hotkeys; static uint32_t last_hotkey; static int hotkey_result;
@@ -246,13 +249,33 @@ static void test_native(void)
     backlight_unregister(CIUKI_BACKLIGHT_NATIVE); backlight_snapshot(&r); CHECK(r.method == CIUKI_BACKLIGHT_ACPI);
     CHECK(backlight_register(&n) == -EBUSY && strstr(log_line, "method=native refused reason=busy owner=acpi"));
     backlight_unregister(CIUKI_BACKLIGHT_ACPI);
-    /* The ThinkPad level replaces it too. */
-    CHECK(!backlight_register(&n));
+    /* Without ACPI brightness (an 855GM ThinkPad): native over the vendor
+     * level, whichever registers first; the ThinkPad level stays off. */
     struct backlight_method tp = {.method = CIUKI_BACKLIGHT_THINKPAD, .flags = CIUKI_BACKLIGHT_HOTKEYS};
     tp.levels.count = 8; tp.levels.no_ac_battery = true; for (unsigned i = 0; i < 8; i++) tp.levels.level[i] = i; tp.levels.max = 7;
-    CHECK(!backlight_register(&tp)); backlight_snapshot(&r);
-    CHECK(r.method == CIUKI_BACKLIGHT_THINKPAD && r.flags == CIUKI_BACKLIGHT_HOTKEYS && r.levels == 8);
-    backlight_unregister(CIUKI_BACKLIGHT_THINKPAD);
+    CHECK(!backlight_register(&n));
+    CHECK(backlight_register(&tp) == -EBUSY && strstr(log_line, "method=thinkpad-nvram refused reason=busy owner=native"));
+    backlight_unregister(CIUKI_BACKLIGHT_NATIVE);
+    CHECK(!backlight_register(&tp));
+    CHECK(!backlight_register(&n)); backlight_snapshot(&r);
+    CHECK(r.method == CIUKI_BACKLIGHT_NATIVE && r.levels == 16);
+    CHECK(!backlight_set_index(3) && last_request == 3);                 /* the slider drives native */
+    backlight_report(CIUKI_BACKLIGHT_THINKPAD, 5, false, 0);              /* the replaced method: ignored */
+    backlight_snapshot(&r); CHECK(r.method == CIUKI_BACKLIGHT_NATIVE);
+    backlight_unregister(CIUKI_BACKLIGHT_THINKPAD); backlight_snapshot(&r); CHECK(r.method == CIUKI_BACKLIGHT_NATIVE);
+    backlight_unregister(CIUKI_BACKLIGHT_NATIVE);
+    /* Windows 8+ firmware (prefer_native_over_acpi_video): native over ACPI video. */
+    osi_caps = 2;
+    CHECK(!backlight_register(&a));
+    CHECK(!backlight_register(&n)); backlight_snapshot(&r);
+    CHECK(r.method == CIUKI_BACKLIGHT_NATIVE);
+    CHECK(backlight_register(&a) == -EBUSY && strstr(log_line, "method=acpi refused reason=busy owner=native"));
+    backlight_unregister(CIUKI_BACKLIGHT_NATIVE);
+    osi_caps = 0;
+    /* ACPI video over the vendor level, whichever registers first. */
+    CHECK(!backlight_register(&tp));
+    CHECK(!backlight_register(&a)); backlight_snapshot(&r); CHECK(r.method == CIUKI_BACKLIGHT_ACPI);
+    backlight_unregister(CIUKI_BACKLIGHT_ACPI);
     backlight_snapshot(&r); CHECK(r.method == CIUKI_BACKLIGHT_NONE);
 }
 int main(void)

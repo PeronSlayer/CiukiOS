@@ -15,8 +15,14 @@ GCPtr GetScratchGC(unsigned, ScreenPtr);
 void FreeScratchGC(GCPtr);
 void ValidateGC(DrawablePtr, GCPtr);
 extern ClientPtr serverClient;
-#define M_ANY 0
-#define DixWriteAccess (1u << 1)
+/* pixmap.h 1.7.7 line 65 and dixaccess.h line 25 (dix.h restates the
+ * same values for the Intel UXA port; dixLookupDrawable ignores the type). */
+#ifndef M_ANY
+#define M_ANY (-1)
+#endif
+#ifndef DixWriteAccess
+#define DixWriteAccess (1 << 1)
+#endif
 int dixLookupDrawable(DrawablePtr *, XID, ClientPtr, Mask, Mask);
 /* The wakeup handlers' read mask: native descriptor tokens, not POSIX
  * select bit positions (a provider's DRM file token may be any int). Both

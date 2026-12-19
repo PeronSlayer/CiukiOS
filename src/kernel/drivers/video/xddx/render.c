@@ -97,7 +97,7 @@
 #endif
 #define DixReadAccess (1 << 0) /* include/xace.h access modes */
 typedef XID Picture; /* X11/extensions/render.h */
-typedef struct { unsigned int type; unsigned int class; CARD32 color; } PictSolidFill; /* picturestr.h 68-72 */
+/* PictSolidFill (picturestr.h 68-72): xddx_render.h. */
 #ifndef RT_PIXMAP
 #define RT_PIXMAP 0
 #endif
@@ -482,6 +482,25 @@ static void fb_composite(CARD8 op, PicturePtr pSrc, PicturePtr pMask, PicturePtr
                                      width, height))
         software_composites++;
     xfree(clip);
+}
+/* fb/fbpict.c 146 fbComposite under its upstream name: xf86-video-intel
+ * 2.21.15's UXA calls it directly (uxa-unaccel.c uxa_check_composite). */
+void fbComposite(CARD8 op, PicturePtr pSrc, PicturePtr pMask, PicturePtr pDst, INT16 xSrc, INT16 ySrc,
+                 INT16 xMask, INT16 yMask, INT16 xDst, INT16 yDst, CARD16 width, CARD16 height)
+{
+    fb_composite(op, pSrc, pMask, pDst, xSrc, ySrc, xMask, yMask, xDst, yDst, width, height);
+}
+/* fb/fbtrap.c 36-52 fbAddTraps, split like fbComposite: the X half reads the
+ * picture (image_from_pict_18 (pPicture, FALSE, ...): describe), the pixman
+ * half is render_pixman.c xddx_pixman_add_traps (pixman_add_traps, then
+ * free_pixman_pict). Called by UXA's uxa_check_add_traps. */
+int xddx_pixman_add_traps(const struct xddx_render_image *, int, int, int, const void *) __attribute__((weak));
+void fbAddTraps(PicturePtr pPicture, INT16 x_off, INT16 y_off, int ntrap, xTrap *traps)
+{
+    struct xddx_render_image image, alpha;
+    struct xddx_render_box *none = NULL;
+    if (xddx_pixman_add_traps && describe(pPicture, FALSE, &image, &alpha, &none))
+        (void)xddx_pixman_add_traps(&image, x_off, y_off, ntrap, traps);
 }
 
 /* ---- exaComposite (exa_render.c 887-1083) on the native EXA ---- */

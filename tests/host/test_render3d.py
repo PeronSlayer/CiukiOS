@@ -601,6 +601,9 @@ class RenderTests(unittest.TestCase):
             # fx-r300: the staged Linux radeon KMS module (radeon_kms/) includes the pinned Linux units
             # through its recipe's paths; test_radeon_kms.py's kernel tier compiles it so.
             if rel.startswith('src/kernel/drivers/video/radeon_kms/'): continue
+            # fx-intelops round 3: fbComposite's pixman half and the pixman glue build only with
+            # pixman's headers (xddx/build.py server_library_units); test_xddx_pixman.py and test_intel_uxa.py compile them so.
+            if rel in ('src/kernel/drivers/video/xddx/render_pixman.c','src/kernel/drivers/video/xddx/pixman_glue.c'): continue
             obj=OUT/(rel.removeprefix('src/kernel/').replace('/','_')+'.o')
             extra=[]
             if rel.startswith('src/kernel/drivers/video/xddx/'):

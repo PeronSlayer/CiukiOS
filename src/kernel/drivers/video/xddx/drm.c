@@ -14,6 +14,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdarg.h>
+#include <poll.h>
 
 struct xddx_drm_file {
     struct xddx_drm_file *next;
@@ -51,6 +52,28 @@ int xddx_drm_ready(int fd)
     struct xddx_drm_file *f = lookup(fd);
     if (!f) return -9;
     return ops()->ready ? ops()->ready(xddx_current->sv->drm_ctx, f->file) : 1;
+}
+/* poll(2) over the server's libdrm descriptors (fx-intelops round 3:
+ * xf86-video-intel 2.21.15 uxa/intel_display.c has_pending_events, a
+ * zero-timeout readiness query). A DRM file is readable when its provider
+ * reports a queued event (Linux drm_poll: EPOLLIN | EPOLLRDNORM while
+ * event_list is non-empty); an unknown descriptor is POLLNVAL, as Linux
+ * do_pollfd for a closed fd. The server sleeps only at its block-handler
+ * boundary, so a caller's wait (timeout_ms != 0) is EINVAL, not a sleep. */
+int xddx_poll(struct pollfd *fds, nfds_t count, int timeout_ms)
+{
+    if (!fds || !count || count > 256 || timeout_ms != 0) return fail(22);
+    int ready = 0;
+    for (nfds_t i = 0; i < count; i++) {
+        fds[i].revents = 0;
+        if (fds[i].fd < 0) continue;
+        int r = xddx_drm_ready(fds[i].fd);
+        if (r == -9) fds[i].revents = POLLNVAL;
+        else if (r < 0) fds[i].revents = POLLERR;
+        else if (r > 0) fds[i].revents = (short)(fds[i].events & POLLIN);
+        if (fds[i].revents) ready++;
+    }
+    return ready;
 }
 int drmOpen(const char *name, const char *busid)
 {

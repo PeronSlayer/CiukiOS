@@ -3538,3 +3538,72 @@ mirror): `drivers/video/backlight/backlight.c`, `include/linux/backlight.h`,
 `intel_acpi.c`; systemd v256 `src/backlight/backlight.c` (`clamp_brightness`,
 `shall_clamp`);
 Intel IGD OpRegion Specification 2.0 (mailbox 2, SWSCI).
+
+## fx-intelops round 3 (2026-12-19): lead decisions on round 2, i810 version, UXA status
+
+**Correction: the i810 DRM in Linux 6.1.** Round 2 said Linux 6.1 no longer
+has the i810 DRM driver. It does: `drivers/gpu/drm/i810` is in stable
+v6.1.100 and was removed in v6.3. The DRI1 server side uses that module, vendored at
+`third_party/linux-dri1-drm/i810` and pinned to stable v6.1.100
+(`UPSTREAM.json`).
+
+**Brightness precedence (lead decision).** The kernel's brightness method
+follows `__acpi_video_get_backlight_type` (`drivers/acpi/video_detect.c`
+814-874) exactly: ACPI video when the firmware has a brightness output,
+unless a native device exists on Windows 8+ firmware; then native
+(`intel_backlight`); then the vendor method. On firmware without ACPI
+brightness control the native device replaces the ThinkPad NVRAM level and
+a ThinkPad registration is refused while it is registered, whichever comes
+first, so the Control Panel slider (call 73) drives `intel_backlight` on
+855GM ThinkPads. This replaces addendum 2's "third method after ThinkPad".
+Code: `src/kernel/core/backlight.c` `prefers`; host evidence
+`tests/host/backlight_test.c`; records in
+`third_party/linux-drm-6.1.100/PATCHES.md` and
+`third_party/linux-i915-6.1.100/PATCHES.md` (round 3).
+
+**Shared backlight class (lead decision).** `linuxdrm/backlight.c` is platform
+glue that restates `backlight.c` without sysfs, recorded as a CiukiOS
+layer, not an upstream copy (`third_party/linux-drm-6.1.100/UPSTREAM.json`
+`intelops_round3_backlight_class`, `PATCHES.md` round 3).
+
+**Two differences from nouveau (accepted by the lead).** (1) A lost port at
+the owner stop: `intel_i915_owner_stop` returns `-EIO`, so the 2D stop
+fails, where nouveau61 returns 0 because its own 2D stop has already
+stopped its engines; intel2d cannot prove that while the i915 module holds
+the engine, which stays quarantined with the module. (2) Qualification
+across an owner stop: the i915 platform keeps `qualified` (the next load
+probes the module again in `i915_port_create`); nouveau61 clears its own.
+
+**UXA/DRI2 (item 2), state at the end of round 3.** The whole UXA
+`intel_drv.la` of the KMS configuration, libdrm's mode wrapper and
+libdrm-intel compile at the kernel flags (`intelddx/uxa_build.py`,
+`tests/host/test_intel_uxa.py`). The composition is not linked into
+INTEL.CKM: 36 xorg-server 1.7.7 fb/mi entry points it calls are not in the
+server yet (`docs/design/xddx.md`, round 3; `uxa_build.SERVER_GAP`). The
+activation (PreInit/ScreenInit on the i915 module through
+`linuxdrm/native_ddx.c`), intel2d's dispatch of the UXA solid/copy hooks,
+the operational composition and admission (item 1) and the i810 DRI1
+server side with GLX (item 3) come after that import. The ledger is
+unchanged: 2D/OpenGL/Direct3D stay `partial`.
+
+**Round 3 continuation (2026-12-19 23:40): the gap closed, items 1 and 3
+still open.**
+
+- The 36 entry points now come from the 1.7.7 fb/mi GC layer, generated
+  from the pinned sources (`third_party/xorg-server-headers/ciuki/fbmi/`,
+  deviations G1-G12 in its `PATCHES.md`; `docs/design/xddx.md`, "The 1.7.7
+  fb/mi GC layer"). `uxa_build.SERVER_GAP` is empty and
+  `composition_sources()` links the driver, libdrm-intel and the server's
+  `FBMI` units. `tests/host/test_intel_uxa.py` checks the link set and runs
+  the layer (73 checks) through the real `fbScreenInit`.
+- Item 3: Linux v6.1.100 `drivers/gpu/drm/i810` is ported whole as a
+  CiukiOS module unit (`src/kernel/drivers/video/i810/i810_drm/`; record in
+  `docs/design/i810-drm-complete.md` and
+  `third_party/linux-dri1-drm/i810/PATCHES.md`). Host evidence:
+  `tests/host/test_i810_drm.py`. It is not staged in INTEL.CKM, and the
+  xddx DRI1 screen is still the refusing `DRIScreenInit`, so there is no
+  GLX on i810 yet.
+- Item 1: UXA activation on the i915 KMS provider, the INTEL.CKM owner, the
+  Mesa/WGL composition and admission are still open. The ledger stays
+  `partial` for 2D, OpenGL and Direct3D, because no host evidence yet shows
+  the operational path.

@@ -1139,7 +1139,7 @@ def render(sources, patches):
 
 MODE_HELPERS = ('xf86ModeHSync', 'xf86ModeVRefresh', 'xf86DuplicateMode',
                 'xf86ModesEqual', 'xf86ModeIsReduced', 'xf86ModesAdd',
-                'xf86PruneDuplicateModes', 'xf86ValidateModesSync',
+                'xf86PruneDuplicateModes', 'xf86ValidateModesSync', 'xf86ValidateModesSize',
                 'xf86ModeWidth', 'xf86ModeHeight', 'xf86ModeBandwidth')
 
 
@@ -1282,6 +1282,9 @@ def transform_helpers():
     return ''.join(parts).encode()
 
 
+OTHER_GENERATORS = frozenset({'libdrm_legacy.c.inc'})
+
+
 def write(folder, views, check):
     for name, content in views.items():
         path = folder / (name + '.inc')  # .inc: never picked up as a kernel source
@@ -1291,7 +1294,9 @@ def write(folder, views, check):
         else:
             path.write_bytes(content)
     if check:
-        extra = {p.name for p in folder.iterdir()} - {name + '.inc' for name in views}
+        # gen/libdrm_legacy.c.inc is drm_legacy_generate.py's view (checked
+        # there, test_xddx_drm_legacy.py); every other file is this script's.
+        extra = {p.name for p in folder.iterdir()} - {name + '.inc' for name in views} - OTHER_GENERATORS
         if extra:
             raise ValueError('unexpected files in ' + str(folder) + ': ' + ', '.join(sorted(extra)))
 

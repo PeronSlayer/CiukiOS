@@ -529,3 +529,29 @@ publishes the next one; what a module left registered is unlinked at the
 unbind with a record. Host evidence: `tests/host/linuxdrm/backlight_test.c`
 (test_linuxdrm.py), `tests/host/linuxdrm_kernel_test.c` (the NATIVE method)
 and the i915 `display-opregion` scenarios.
+
+## fx-intelops round 3 (2026-12-19): the backlight class is a CiukiOS layer; brightness precedence
+
+Lead decisions on round 2. The backlight class above is platform glue, not
+an upstream copy: `linuxdrm/backlight.c` and
+`include/ciuki_linuxdrm_backlight.h` restate
+`drivers/video/backlight/backlight.c` and `include/linux/backlight.h`
+(v6.1.100) without sysfs and with `ldrm_` names. No byte of them is listed in
+`UPSTREAM.json` `files` (its `intelops_round3_backlight_class` entry says so);
+where this file's addendum-2 text calls the class "one shared copy", read
+"one shared restatement". No upstream hunk.
+
+Brightness precedence follows `__acpi_video_get_backlight_type`
+(`drivers/acpi/video_detect.c` 814-874) exactly, replacing addendum 2's
+"NATIVE is the third method": with no command line, DMI quirk, nvidia-wmi-ec
+or Apple gmux on these machines, ACPI video wins when the firmware has a
+brightness output unless a native device exists and
+`prefer_native_over_acpi_video` holds (`acpi_osi_is_win8`; no ChromeOS EC);
+then native; then the vendor method (thinkpad_acpi's `brightness_init`
+registers only for `acpi_backlight_vendor`). The kernel's method service
+applies that order whichever registers first (`src/kernel/core/backlight.c`
+`prefers`, Windows 8 `_OSI` from `acpi/video.c fw_video_caps`): on firmware
+without ACPI brightness control the NATIVE device replaces the ThinkPad
+NVRAM level, and a ThinkPad registration is refused while NATIVE is
+registered, so call 73 (the Control Panel slider) drives `intel_backlight` on
+855GM ThinkPads. Host evidence: `tests/host/backlight_test.c` `test_native`.

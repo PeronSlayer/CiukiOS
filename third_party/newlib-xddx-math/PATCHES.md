@@ -95,3 +95,14 @@ formatter uses it for the original Intel decoder's `%f` formats. Host tests
 compare it bit/string exactly with independent libc conversions, including
 hex input, subnormals, extreme exponents, ties, negative zero and every
 allocation failure. This does not change the kernel logger's own formatter.
+
+## The fb/mi GC layer's wide lines (fx-intelops round 3)
+
+One more pristine member of the SAME retained archive: math/e_hypot.c
+(SHA256SUMS), for `hypot` in xorg-server 1.7.7 mi/miwideline.c (miRoundCap,
+miLineArc and the wide-line joins of the fb/mi GC layer,
+third_party/xorg-server-headers/ciuki/fbmi). Its IEEE core is reached through
+`src/kernel/drivers/video/xddx/math/entries.c` (`hypot`, as `sqrt` and
+`atan2` are), without the errno wrapper w_hypot.c. No algorithm, constant or
+rounding policy changes. tests/host/xddx_libm_test.c compares it with the
+host libm.

@@ -686,3 +686,14 @@ SWSCI configuration word (E8h) is written through the owner with the
 display lent (lead decision 4b; `glue.c`, `driver.c` admits only SCISEL and
 GSSCIE changes), and the firmware's IGD handlers reach the OpRegion and
 E4h/E8h through the ACPI runtime's grant (`src/kernel/acpi/regions.c`).
+
+## fx-intelops round 3 (2026-12-19): brightness precedence
+
+No upstream hunk. Addendum 2's "third after ACPI video and the ThinkPad NVRAM
+level" is superseded by the lead's round-3 decision: the kernel's method
+service ranks the published `intel_backlight` as
+`__acpi_video_get_backlight_type` does (ACPI video, unless Windows 8+
+firmware prefers native; then native; then the vendor method), so on
+firmware without ACPI brightness control `intel_backlight` replaces the
+ThinkPad NVRAM level and the ThinkPad level stays off
+(`third_party/linux-drm-6.1.100/PATCHES.md`, round 3).
