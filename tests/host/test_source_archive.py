@@ -83,7 +83,9 @@ class SourceArchiveTests(unittest.TestCase):
                   for name, data in self.blobs.items()}
         target = self.root / 'CIUKIOS.TXZ'
         entries = [('ciukios/' + name, data, False) for name, data in self.blobs.items() if name not in refs]
+        # The synthetic commit has no attributes: checkout bytes are the blobs.
         with patch.object(release, 'source_files', side_effect=lambda *args: dict(wanted)), \
+             patch.object(release, 'checkout_objects', side_effect=lambda root, commit, files: files), \
              patch.object(release, 'verify_source_closure', return_value={'findings': []}), \
              patch.object(release, 'git_bytes', side_effect=lambda root, commit, name: self.blobs[name]):
             source.write(target, sorted(entries + [(source.REFERENCE_MEMBER, source.reference_bytes(refs), False)]), 0)
@@ -144,6 +146,7 @@ class SourceArchiveTests(unittest.TestCase):
         entries.append((source.REFERENCE_MEMBER, source.reference_bytes(refs), False))
         source.write(target, sorted(entries), 0)
         with patch.object(release, 'source_files', return_value=wanted), \
+             patch.object(release, 'checkout_objects', side_effect=lambda root, commit, files: files), \
              patch.object(release, 'verify_source_closure', return_value={'findings': []}), \
              patch.object(release, 'git_bytes', side_effect=lambda root, commit, name: self.blobs[name]):
             with self.assertRaisesRegex(release.Refusal, 'entries differ from built commit'):

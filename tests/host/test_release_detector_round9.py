@@ -174,11 +174,16 @@ class ReleaseDetectorRound9Tests(unittest.TestCase):
                 self.audit(broken)
 
     def test_unsupported_magic_refused_and_suffix_alone_passes(self):
-        for magic in (b"7z\xbc\xaf\x27\x1c", b"Rar!\x1a\x07", b"MSCF", b"\x60\xea",
-                      b"LZIP", b"\x1f\x9d", b"!<arch>\n", b"!<thin>\n"):
+        # fx-relaudit: cabinets and common ar archives are read; damaged ones
+        # are refused by their readers in every wrapping, like the others.
+        for magic, refusal in ((b"7z\xbc\xaf\x27\x1c", "unsupported archive"),
+                               (b"Rar!\x1a\x07", "unsupported archive"),
+                               (b"MSCF", "unreadable cabinet archive"), (b"\x60\xea", "unsupported archive"),
+                               (b"LZIP", "unsupported archive"), (b"\x1f\x9d", "unsupported archive"),
+                               (b"!<arch>\n", "invalid ar member header"), (b"!<thin>\n", "unsupported archive")):
             for kind, wrapped in containers(magic + b"unsupported data"):
                 with self.subTest(magic=magic.hex(), kind=kind), \
-                     self.assertRaisesRegex(release.Refusal, "unsupported archive"):
+                     self.assertRaisesRegex(release.Refusal, refusal):
                     self.audit(wrapped)
         path = self.root / "input"
         path.write_bytes(b"plain public text")

@@ -664,8 +664,10 @@ pins this physical path only; the logical spelling grants no exception.
 The scanner grants this exception only when the trusted Base or Games image
 audit explicitly enables `allow_image_fixtures` for its top-level FAT volume
 (`depth == 0`). The flag defaults to false and is never passed by recursive
-container scans, the CD boot-volume audit or separately extracted DOS-volume
-audits. An embedded FAT volume cannot enable the exception through its own
+container scans or separately extracted DOS-volume audits. fx-relaudit also
+passes it for the Setup CD's El Torito boot volume, the CD's installation
+medium, whose bytes and file rows the CD manifest binds like the disk
+manifest binds the Base image (see the fx-relaudit rules below). An embedded FAT volume cannot enable the exception through its own
 manifest, including when wrapped in an archive. Only a direct installed member
 of the eligible top-level volume can match at the exact case-sensitive image
 path, whose digest also appears under its basename in that same FAT volume's
@@ -727,7 +729,8 @@ The recursive reader recognizes ZIP and tar containers by content. Its tar
 suffix aliases cover `.tar`, `.tar.gz`/`.tgz`, `.tar.bz2`/`.tbz`/`.tbz2`
 and `.tar.xz`/`.txz`, without case sensitivity; this includes `DROPBEAR.TBZ`.
 Suffixes are hints only: a DOS DEBUG script named `TEST0C.DEB` is plain data,
-while actual ar bytes starting with `!<arch>\n` are refused under any name.
+while actual ar bytes starting with `!<arch>\n` are read as an ar archive under
+any name (fx-relaudit, below); thin archives (`!<thin>\n`) are refused.
 Gzip, bzip2, xz, ZIP and tar ustar/GNU signatures identify container content;
 damaged streams with these signatures are refused. Unsupported signatures
 (including 7z and RAR) also cause refusal instead of bypassing recursion.
@@ -738,8 +741,7 @@ Known unsupported signatures are refused even after renaming, as defined by
 upstream libarchive's readers for
 [7z](https://raw.githubusercontent.com/libarchive/libarchive/master/libarchive/archive_read_support_format_7zip.c),
 [RAR](https://raw.githubusercontent.com/libarchive/libarchive/master/libarchive/archive_read_support_format_rar.c),
-[CAB](https://raw.githubusercontent.com/libarchive/libarchive/master/libarchive/archive_read_support_format_cab.c),
-[ar](https://raw.githubusercontent.com/libarchive/libarchive/master/libarchive/archive_read_support_format_ar.c),
+thin [ar](https://raw.githubusercontent.com/libarchive/libarchive/master/libarchive/archive_read_support_format_ar.c),
 [cpio](https://raw.githubusercontent.com/libarchive/libarchive/master/libarchive/archive_read_support_format_cpio.c)
 and [Zstandard](https://raw.githubusercontent.com/libarchive/libarchive/master/libarchive/archive_read_support_filter_zstd.c).
 Single-file [gzip](https://docs.python.org/3.13/library/gzip.html),
@@ -793,6 +795,85 @@ the unsupported-format refusals. Their signatures are recorded in the upstream
 [file magic database](https://raw.githubusercontent.com/file/file/master/magic/Magdir/archive)
 and libarchive's [compress reader](https://raw.githubusercontent.com/libarchive/libarchive/master/libarchive/archive_read_support_filter_compress.c).
 Plain data with an archive suffix still passes the container classification.
+
+#### fx-relaudit: cabinets, ar archives, pinned payloads and the Setup CD
+
+The release-candidate media carry Microsoft cabinets (the generated
+`/CiukiOS/System/Win32/Fixtures/fixture.cab`) and ar archives (the SDK's
+`/CiukiOS/System/sdk/lib/*.a`). Both are now containers the audit reads, with
+the depth, path, duplicate-name, size and key guards of the other readers.
+
+- Cabinet (`MSCF` at offset 0), following
+  [[MS-CAB]](https://download.microsoft.com/download/4/d/a/4da14f27-b4ef-4170-a6e6-5b1ef85b1baa/%5bms-cab%5d.pdf)
+  (2011-03-04) sections 2.1-2.5 and 3.1. Every byte is accounted for: the
+  header's reserved fields are zero, the version is 1.3, `cbCabinet` equals the
+  file size, and the header, folder table, file table and each folder's data
+  blocks are contiguous up to that size. Cabinet sets (`PREV`/`NEXT`), split
+  blocks (`cbUncomp` 0), continued files, unknown flags, attributes or
+  compression types, and folder bytes no file owns are refused. Reserve areas
+  are audited as metadata views. Names follow `_A_NAME_IS_UTF` (strict UTF-8,
+  otherwise ASCII); control characters, absolute names, `..`, private keyring
+  paths and case-insensitive duplicates are refused for every cabinet.
+  Stored and MSZIP folders are decoded into the audit scratch: each MSZIP block
+  is `CK` plus one complete RFC 1951 stream that may refer to the previous
+  32 KiB of output, at most 32 KiB decoded and 32 KiB + 12 bytes compressed
+  ([[MS-MCI]](https://officeprotocoldoc.z19.web.core.windows.net/files/MS-MCI/%5bMS-MCI%5d.pdf),
+  2016-10-17, section 2). A nonzero `csum` must match. Output is limited to
+  256 MiB per cabinet. Every member is then audited like a ZIP member.
+- A cabinet whose folders cannot be decoded (Quantum, LZX, a damaged block or
+  checksum) is refused, unless it is a build-declared image fixture: its exact
+  `compressed_fixtures` row (`image_path`, `member_sha256`, `size`,
+  `provenance`) and same-volume `fixtures.json` declaration, granted only by an
+  eligible top-level image audit as for `bad-dos-magic.exe`. It then passes as
+  opaque bytes, listed in `public_test_key_hits`. The row never excuses a layout
+  or name refusal, and a decodable cabinet with a row is still read member by
+  member.
+- ar (`!<arch>\n`), following [FreeBSD ar(5)](https://man.freebsd.org/cgi/man.cgi?query=ar&sektion=5):
+  60-byte headers ending in `` `\n ``, decimal and octal fields of digits padded
+  with spaces, a newline pad after odd members and no bytes after the last
+  member. GNU/SVR4 `/` and `/SYM64/` symbol tables and BSD `__.SYMDEF` tables are
+  accepted only first, the `//` long-name table only before every member, and
+  `/N` references only inside it; BSD `#1/N` names precede their data. Tables
+  are audited as metadata views; names follow the safe-path and duplicate rules.
+  A cabinet or ar file that a ZIP directory search also matches is refused as
+  ambiguous.
+- Installed bytes pinned by SHA-256 to a public upstream release at the built
+  commit (the shareware and Games-edition `UPSTREAM.json` pins, the same set
+  that already exempts them from the game-name and private-content rules) can
+  fit the magic-less LZMA-alone header without being compressed (for example
+  game demos and saves). When their LZMA-alone probe fails they pass as opaque
+  bytes and are listed in `public_test_key_hits` with `pinned_payload: true`.
+  Successful decodes still recurse and their failures still refuse; unpinned,
+  source or changed bytes are refused as before.
+- The Setup CD's El Torito boot image is audited first: its raw bytes get the
+  installed-byte checks, then its FAT volume is audited as a trusted top-level
+  image against `boot_image.files` in physical paths (`physical_path`), with
+  the image-fixture eligibility. The boot catalogue named by the ISO command's
+  `-c` must match `iso.catalog_file_sha256` and parse as one El Torito 1.0
+  validation entry (word sum zero, key `55 AA`) and one initial entry with zero
+  reserved bytes, as in the
+  [El Torito specification](https://pdos.csail.mit.edu/6.828/2018/readings/boot-cdrom.pdf)
+  (Phoenix/IBM, 1995-01-25) sections 2.1-2.2; it is never interpreted as a
+  compressed stream. A `COMPONEN/F*.BIN` file is not read a second time when it
+  is byte-identical (size and SHA-256) to the boot-volume file at its
+  `COMPONEN/SETUP.LST` destination, which was audited under its real name.
+  CD-only components in that catalogue (the optional SoundFont bank) join the
+  CD eligibility check, as in `build_cd.py`.
+- Native layout 1 (`docs/validation/fx-layout.md`): Base and Games FAT audits
+  compare physical paths, mapping every moved payload through
+  `native_layout.placement` and adding the boot marker bound by
+  `marker_sha256`; files read by name from those images use the same mapping.
+- The ready image's generated account seed and `bootstrap.state` (the
+  `provisioning` record, user-security contract 5.2) are disk-only system state,
+  checked against their payload rows and kept out of the component
+  eligibility check, as `build_cd.py` keeps them off the Setup medium.
+- The CIUKIOS source archive holds the working-tree bytes of the build. Where
+  the built commit's `.gitattributes` convert files on checkout (the FreeDOS
+  trees' `eol=crlf`, `working-tree-encoding`, `ident`), the expected blob ids
+  are those of Git's own conversion at that commit
+  ([gitattributes(5)](https://git-scm.com/docs/gitattributes)), with
+  `core.autocrlf`, `core.eol` and `core.attributesFile` pinned so personal
+  configuration cannot change them. External filter drivers are refused.
 
 ZIP path checks run on `ZipInfo.orig_filename` and on raw filename bytes from
 both the local and central headers before reading members, including empty

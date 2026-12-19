@@ -194,8 +194,11 @@ class ReleaseKeyPrivacyTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaisesRegex(release.Refusal, "archive"):
                 path = self.archive({name: data})
                 release.PayloadAudit(self.root, [], set()).file(path, "source.txz", self.root, scan=False)
-        for data in (b"7z\xbc\xaf\x27\x1c", b"Rar!\x1a\x07\0", b"MSCF", b"!<arch>\n"):
-            with self.subTest(magic=data.hex()), self.assertRaisesRegex(release.Refusal, "unsupported archive"):
+        # fx-relaudit: a bare cabinet or ar signature is refused by its reader.
+        for data, refusal in ((b"7z\xbc\xaf\x27\x1c", "unsupported archive"),
+                              (b"Rar!\x1a\x07\0", "unsupported archive"),
+                              (b"MSCF", "unreadable cabinet archive"), (b"!<arch>\n", "empty ar archive")):
+            with self.subTest(magic=data.hex()), self.assertRaisesRegex(release.Refusal, refusal):
                 path = self.archive({"renamed.dat": data})
                 release.PayloadAudit(self.root, [], set()).file(path, "source.txz", self.root, scan=False)
 
@@ -368,10 +371,11 @@ class ReleaseKeyPrivacyTests(unittest.TestCase):
         for name in ("TEST0C.DEB", "plain.TBZ", "plain.tar", "plain.zip", "plain.7z"):
             path = self.archive({name: data})
             release.PayloadAudit(self.root, [], set()).file(path, "source.txz", self.root, scan=False)
-        # An actual ar container remains refused with or without a .deb name.
+        # An actual ar container is read by content with or without a .deb
+        # name (fx-relaudit): a damaged one is refused either way.
         for name in ("TEST0C.DEB", "opaque.bin"):
             path = self.archive({name: b"!<arch>\n" + b"x" * 64})
-            with self.assertRaisesRegex(release.Refusal, "unsupported archive"):
+            with self.assertRaisesRegex(release.Refusal, "invalid ar member header"):
                 release.PayloadAudit(self.root, [], set()).file(path, "source.txz", self.root, scan=False)
 
     def test_round6_public_test_key_requires_exact_container_member_and_bytes(self):

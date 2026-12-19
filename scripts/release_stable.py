@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import argparse
 import bz2
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import fcntl
 import gzip
 import hashlib
@@ -73,9 +73,19 @@ TAR_FORMATS = {"tar": (".tar",), "gz": (".tar.gz", ".tgz"),
 TAR_SUFFIXES = tuple(suffix for aliases in TAR_FORMATS.values() for suffix in aliases)
 COMPRESSED_FORMATS = ((b"\x1f\x8b", gzip.open, ".gz"), (b"BZh", bz2.open, ".bz2"),
                       (b"\xfd7zXZ\0", lzma.open, ".xz"))
-UNSUPPORTED_ARCHIVE_MAGIC = (b"7z\xbc\xaf\x27\x1c", b"Rar!\x1a\x07", b"MSCF", b"!<arch>\n",
+UNSUPPORTED_ARCHIVE_MAGIC = (b"7z\xbc\xaf\x27\x1c", b"Rar!\x1a\x07",
                              b"!<thin>\n", b"\x28\xb5\x2f\xfd", b"070701", b"070702",
                              b"\x60\xea", b"LZIP", b"\x1f\x9d")  # ARJ, lzip, compress
+# fx-relaudit: Microsoft cabinets ([MS-CAB] 2011-03-04) and common-format ar
+# archives (FreeBSD ar(5); GNU/SVR4 and BSD names) are read and their members
+# audited. Thin ar archives name external files and stay unsupported.
+CABINET_MAGIC = b"MSCF"
+AR_MAGIC = b"!<arch>\n"
+CAB_BLOCK = 32768                      # [MS-MCI] 2: at most 32 KB per MSZIP block
+CAB_MSZIP_INPUT = CAB_BLOCK + 12       # [MS-MCI] 2: 32 KB + 12 bytes, signature included
+CAB_ATTRIBUTES = 0x01 | 0x02 | 0x04 | 0x20 | 0x40 | 0x80   # [MS-CAB] 2.3 R H S A E U
+MAX_CAB_OUTPUT = 256 * 1024 * 1024
+MAX_AR_NAME = 4096
 # fx-relbeta: tester-facing documents and the corresponding-source inventory,
 # both read from the built commit.
 TESTER_README = "docs/beta-testers.md"
@@ -872,6 +882,289 @@ def repository_fixture_name(name: str) -> bool:
             and not KEY_NAME.fullmatch(PurePosixPath(name).name))
 
 
+def cab_checksum(data: bytes, value: int = 0) -> int:
+    """[MS-CAB] 3.1: XOR of little-endian 32-bit words; the remainder word is
+    built from the last remainder byte backwards (libmspack cabd_checksum)."""
+    end = len(data) & ~3
+    for (word,) in struct.iter_unpack("<I", data[:end]):
+        value ^= word
+    return value ^ int.from_bytes(data[end:], "big")
+
+
+def member_text(raw: bytes, utf8: bool, kind: str) -> str:
+    """Decode an archive member name strictly; C0/C1 controls never pass."""
+    try:
+        text = raw.decode("utf-8" if utf8 else "ascii")
+    except UnicodeDecodeError as error:
+        raise Refusal(f"invalid {kind} name encoding") from error
+    require(text and not any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in text),
+            f"empty or control-character {kind} name")
+    return text
+
+
+def cabinet_layout(path: Path) -> tuple[list, list[dict], list[dict]]:
+    """Account for every byte of one [MS-CAB] cabinet; return (metadata views,
+    folders, files). The header, folder table, file table and the data blocks
+    of each folder are contiguous and end at cbCabinet, the file size. Reserved
+    fields must be zero; application reserve areas are returned as metadata
+    views. Cabinet sets (PREV/NEXT), split blocks, continued files, unknown
+    flags, attributes or compression types, and folder bytes no file owns are
+    refused. Quantum and LZX folders are laid out here but never decoded."""
+    size = path.stat().st_size
+    with path.open("rb") as raw:
+        def exact(length):
+            data = raw.read(length)
+            require(len(data) == length, "truncated cabinet archive")
+            return data
+
+        (signature, reserved1, total, reserved2, files_offset, reserved3, minor, major,
+         folder_count, file_count, flags, _set, _index) = struct.unpack("<4sIIIIIBBHHHHH", exact(36))
+        require(signature == CABINET_MAGIC and not (reserved1 or reserved2 or reserved3)
+                and (major, minor) == (1, 3), "invalid cabinet header")
+        require(total == size, "cabinet size differs from the file (ignored or missing bytes)")
+        require(not flags & ~0x0004, "cabinet set or unknown cabinet flags refused")
+        metadata, header_reserve, folder_reserve, data_reserve = [], 0, 0, 0
+        if flags & 0x0004:
+            header_reserve, folder_reserve, data_reserve = struct.unpack("<HBB", exact(4))
+            require(header_reserve <= 60000, "invalid cabinet reserve size")
+            metadata.append((raw.tell(), header_reserve))
+            exact(header_reserve)
+        require(folder_count and file_count, "empty cabinet refused")
+        folders = []
+        for _ in range(folder_count):
+            start, blocks, method = struct.unpack("<IHH", exact(8))
+            # typeCompress: NONE and MSZIP carry no parameters; Quantum (2) and
+            # LZX (3) keep their level/window in the high bits ([MS-CAB] 2.2).
+            require(method in (0, 1) or method & 0x000F in (2, 3), "unknown cabinet compression")
+            metadata.append((raw.tell(), folder_reserve))
+            exact(folder_reserve)
+            folders.append({"start": start, "blocks": blocks, "method": method, "data": [], "size": 0})
+        require(raw.tell() == files_offset, "cabinet gap or overlap before the file table")
+        files = []
+        for _ in range(file_count):
+            length, offset, folder, _date, _time, attributes = struct.unpack("<IIHHHH", exact(16))
+            start = raw.tell()
+            name, terminator, _ = raw.read(257).partition(b"\0")
+            require(terminator, "unterminated or oversized cabinet member name")
+            raw.seek(start + len(name) + 1)
+            require(folder < folder_count, "cabinet file continued across cabinets or invalid folder")
+            require(not attributes & ~CAB_ATTRIBUTES, "reserved cabinet file attributes refused")
+            text = member_text(name, bool(attributes & 0x80), "cabinet")
+            files.append({"name": text.replace("\\", "/"), "length": length, "offset": offset,
+                          "folder": folder})
+        cursor = raw.tell()
+        for folder in folders:
+            require(folder["start"] == cursor, "cabinet data gap or overlap refused")
+            for _ in range(folder["blocks"]):
+                raw.seek(cursor)
+                checksum, packed, unpacked = struct.unpack("<IHH", exact(8))
+                metadata.append((cursor + 8, data_reserve))
+                data = cursor + 8 + data_reserve
+                require(0 < unpacked <= CAB_BLOCK, "split or oversized cabinet data block")
+                require(packed == unpacked if folder["method"] == 0 else
+                        2 < packed <= CAB_MSZIP_INPUT if folder["method"] == 1 else packed > 0,
+                        "invalid cabinet data block size")
+                folder["data"].append((cursor + 4, data, packed, checksum))
+                folder["size"] += unpacked
+                require(folder["size"] <= MAX_CAB_OUTPUT, "cabinet output limit exceeded")
+                cursor = data + packed
+                require(cursor <= size, "truncated cabinet data block")
+        require(cursor == size, "ignored bytes after cabinet data")
+    for index, folder in enumerate(folders):
+        position = 0
+        for row in sorted((f for f in files if f["folder"] == index), key=lambda f: (f["offset"], f["length"])):
+            require(row["offset"] == position, "cabinet folder gap or overlap refused")
+            position += row["length"]
+        require(position == folder["size"], "cabinet folder bytes outside its files refused")
+    return [view for view in metadata if view[1]], folders, files
+
+
+def decode_cabinet_folder(path: Path, folder: dict, dest) -> None:
+    """Stored or MSZIP folder data, verified block by block ([MS-MCI] 2: one
+    complete RFC 1951 stream per block after the CK signature, history kept
+    across blocks). Every block must end exactly at its declared sizes."""
+    require(folder["method"] in (0, 1),
+            f"unsupported cabinet compression {folder['method']:#06x} (Quantum/LZX)")
+    window = b""
+    with path.open("rb") as raw:
+        for sizes, offset, packed, checksum in folder["data"]:
+            raw.seek(sizes)
+            header = raw.read(4)
+            raw.seek(offset)
+            data = raw.read(packed)
+            require(len(header) == 4 and len(data) == packed, "truncated cabinet data block")
+            unpacked = struct.unpack("<HH", header)[1]
+            require(not checksum or cab_checksum(header, cab_checksum(data)) == checksum,
+                    "cabinet data checksum mismatch")
+            if folder["method"] == 0:
+                output = data
+            else:
+                require(data[:2] == b"CK", "invalid MSZIP block signature")
+                decoder = zlib.decompressobj(-15, zdict=window) if window else zlib.decompressobj(-15)
+                output = decoder.decompress(data[2:], unpacked + 1)
+                require(decoder.eof and not decoder.unused_data and not decoder.unconsumed_tail
+                        and len(output) == unpacked, "invalid MSZIP block")
+            dest.write(output)
+            window = (window + output)[-CAB_BLOCK:]
+
+
+def ar_layout(path: Path, *, source_member: bool) -> tuple[list, list[tuple[str, int, int]]]:
+    """Common ar format (FreeBSD ar(5)): return (metadata views, members).
+
+    Header fields are left-aligned digits padded with spaces; odd members end
+    with a newline pad; the archive ends after the last member. GNU/SVR4 "/"
+    and "/SYM64/" symbol tables come first, the "//" name table before every
+    member; BSD "#1/N" names precede their data and "__.SYMDEF" tables come
+    first. Tables are audited as metadata views. Duplicate names are refused."""
+    size = path.stat().st_size
+    metadata, members, names, table = [], [], set(), None
+    symbol_tables = (b"/", b"/SYM64/", b"__.SYMDEF", b"__.SYMDEF SORTED", b"__.SYMDEF_64", b"__.SYMDEF_64 SORTED")
+    with path.open("rb") as raw:
+        require(raw.read(8) == AR_MAGIC, "invalid ar archive header")
+        cursor, index = 8, 0
+        while cursor < size:
+            raw.seek(cursor)
+            header = raw.read(60)
+            require(len(header) == 60 and header[58:] == b"`\n", "invalid ar member header")
+            for start, end, digits in ((16, 28, b"0123456789"), (28, 34, b"0123456789"),
+                                       (34, 40, b"0123456789"), (40, 48, b"01234567"), (48, 58, b"0123456789")):
+                value = header[start:end].rstrip(b" ")
+                require(all(c in digits for c in value) and (value or start != 48), "invalid ar header field")
+            length = int(header[48:58].rstrip(b" "))
+            data, end = cursor + 60, cursor + 60 + length
+            require(end <= size, "truncated ar member")
+            field, name = header[:16].rstrip(b" "), None
+            if field.startswith(b"#1/") and field[3:].isdigit():
+                count = int(field[3:])
+                require(count <= min(length, MAX_AR_NAME), "invalid BSD ar name length")
+                name = raw.read(count).rstrip(b"\0")
+                require(b"\0" not in name, "invalid BSD ar name")
+                data, length = data + count, length - count
+                if name in symbol_tables:
+                    require(index == 0, "misplaced ar symbol table")
+                    metadata.append((data, length))
+                    name = None
+            elif field in symbol_tables:
+                require(index == 0, "misplaced ar symbol table")
+                metadata.append((data, length))
+            elif field == b"//":
+                require(table is None and not members, "misplaced ar name table")
+                table = (data, length)
+                metadata.append(table)
+            elif field[:1] == b"/" and field[1:].isdigit():
+                offset = int(field[1:])
+                require(table is not None and offset < table[1], "ar long name outside the name table")
+                raw.seek(table[0] + offset)
+                name, separator, _ = raw.read(min(MAX_AR_NAME + 2, table[1] - offset)).partition(b"/\n")
+                require(separator, "unterminated ar long name")
+            else:
+                name = field[:-1] if field.endswith(b"/") else field
+                require(b"/" not in name, "invalid ar member name")
+            if name is not None:
+                text = member_text(name, True, "ar")
+                require(not text.startswith("/"), "absolute ar member name")
+                safe_name(text, source_member=source_member)
+                require(text not in names, "duplicate archive member")
+                names.add(text)
+                members.append((text, data, length))
+            cursor = end
+            if cursor & 1:
+                raw.seek(cursor)
+                require(raw.read(1) == b"\n", "invalid ar member padding")
+                cursor += 1
+            index += 1
+    require(members, "empty ar archive refused")
+    return [view for view in metadata if view[1]], members
+
+
+def el_torito_catalog(data: bytes) -> bool:
+    """A single-image El Torito 1.0 boot catalog (Phoenix/IBM, 1995, sections
+    2.1-2.2): validation entry with word sum zero and key 55 AA, one
+    initial/default entry with zero unused fields, then zero bytes only."""
+    if len(data) != 2048:
+        return False
+    validation, initial = data[:32], data[32:64]
+    return (validation[0] == 1 and validation[1] in (0, 1, 2, 0xEF) and validation[2:4] == b"\0\0"
+            and validation[30:32] == b"\x55\xaa" and sum(struct.unpack("<16H", validation)) & 0xFFFF == 0
+            and initial[0] in (0x88, 0x00) and initial[1] <= 4 and initial[5] == 0
+            and not initial[12:].strip(b"\0") and not data[64:].strip(b"\0"))
+
+
+def physical_path(disk: dict, logical: str) -> str:
+    """Physical FAT path of a logical manifest path (fx-layout R3-4 placement)."""
+    layout = disk.get("native_layout") or {}
+    placement = layout.get("placement", {}) if layout.get("active_layout") else {}
+    folded = {k.casefold(): v for k, v in placement.items()}
+    return folded.get(logical.casefold(), logical)
+
+
+def physical_payloads(disk: dict, image: Path, scratch: Path, root: Path = ROOT) -> list[dict]:
+    """FAT records of a disk manifest in its image's physical layout.
+
+    Layout-1 images keep logical names in the manifest and move the bytes:
+    native_layout.placement names each moved payload, and the boot marker is
+    an image file outside the payload list bound by marker_sha256. Layout 0
+    returns the manifest rows unchanged (docs/validation/fx-layout.md R3-4)."""
+    layout = disk.get("native_layout") or {}
+    rows = disk["payloads"]
+    if not layout.get("active_layout"):
+        require(not layout.get("placement"), "native placement without an active layout")
+        return rows
+    placement, marker = layout.get("placement"), layout.get("marker")
+    require(layout["active_layout"] == 1 and isinstance(placement, dict) and isinstance(marker, str)
+            and isinstance(layout.get("marker_sha256"), str) and SHA256.fullmatch(layout["marker_sha256"]),
+            "invalid native layout record")
+    logical = {safe_name(r["path"]).casefold() for r in rows}
+    moved = {}
+    for source, target in placement.items():
+        key = safe_name(source).casefold()
+        require(key in logical and key not in moved and isinstance(target, str),
+                "native placement does not name exactly one payload")
+        moved[key] = "/" + safe_name(target)
+    physical = [dict(r, path=moved.get(safe_name(r["path"]).casefold(), r["path"])) for r in rows]
+    with tempfile.TemporaryDirectory(dir=scratch, prefix="layout-") as temporary:
+        copy = Path(temporary) / "marker"
+        volume = fat_volume(image)
+        require(volume is not None, "payload is not a FAT image")
+        command("mcopy", "-i", volume, "::/" + safe_name(marker), str(copy), root=root)
+        require(digest(copy) == layout["marker_sha256"], "native layout marker differs from the manifest")
+        physical.append({"path": "/" + safe_name(marker), "sha256": layout["marker_sha256"],
+                         "size": copy.stat().st_size})
+    return physical
+
+
+def iso_catalog_name(cd: dict) -> str | None:
+    """The El Torito catalog path given to xorriso (-c), if recorded."""
+    arguments = cd.get("iso_command") or []
+    if "-c" not in arguments:
+        return None
+    position = arguments.index("-c") + 1
+    require(position < len(arguments), "invalid ISO command record")
+    return safe_name(arguments[position]).casefold()
+
+
+def component_catalogue(path: Path | None) -> dict[str, str]:
+    """COMPONEN/SETUP.LST file records: ISO name -> logical install path
+    (the CIUKICMP1 format checked by build_cd.iso_manifest_records)."""
+    if path is None:
+        return {}
+    try:
+        lines = path.read_text(encoding="ascii").splitlines()
+    except UnicodeDecodeError as error:
+        raise Refusal("invalid ISO component catalogue") from error
+    require(lines and lines[0] == "CIUKICMP1", "unsupported ISO component catalogue")
+    result = {}
+    for line in lines[1:]:
+        fields = line.split("\t")
+        if fields[0] != "F":
+            continue
+        require(len(fields) == 6 and re.fullmatch(r"F[0-9]{7}\.BIN", fields[2]), "invalid ISO component file record")
+        name = ("componen/" + fields[2]).casefold()
+        require(name not in result, "duplicate ISO component file")
+        result[name] = fields[5]
+    return result
+
+
 class PayloadAudit:
     """Read live payloads, including nested FAT/ZIP/tar containers, fail closed.
 
@@ -982,7 +1275,12 @@ class PayloadAudit:
     def file(self, path: Path, name: str, scratch: Path, depth: int = 0,
              scan: bool = True, where: str = "", container_sha: str | None = None, *,
              repository_path: str | None = None, repository_tree: bool = False,
-             archive_sha: str | None = None, image_fixture_sha: str | None = None) -> None:
+             archive_sha: str | None = None, image_fixture_sha: str | None = None,
+             interpret: bool = True) -> None:
+        """Audit one payload. interpret=False keeps every identity and content
+        check of the bytes but reads no container view: only for a structure
+        the caller has already validated (the El Torito catalog) or a trusted
+        top-level image the caller audits itself with fat() (fx-relaudit)."""
         require(depth <= MAX_AUDIT_DEPTH, "payload nesting limit exceeded")
         name = safe_name(name, source_member=not scan and depth > 0)
         self.key_path(name)
@@ -1018,6 +1316,8 @@ class PayloadAudit:
                 self.private_digests[size] = {digest(p) for p in self.private[size]}
             require(sha not in self.private_digests[size] or sha in self.free,
                     f"private payload content: {name}")
+        if not interpret:
+            return
         inner = where + name + ":"
         # A compressed tar's members are pinned to the original archive, not
         # the intermediate uncompressed tar introduced by strict decoding.
@@ -1031,8 +1331,31 @@ class PayloadAudit:
         # end and recurses into actual members. A ZIP found only by the
         # backwards search must still pass the no-prefix physical layout.
         is_tar = compression is None and readable_tar(path)
+        # fx-relaudit: a cabinet or ar signature at offset zero selects its
+        # reader. A ZIP directory that ZipFile's backwards search also finds
+        # in the same bytes would be a second, unaudited view: refuse it.
+        signature = next((m for m in (CABINET_MAGIC, AR_MAGIC)
+                          if compression is None and not is_tar and magic.startswith(m)), None)
+        if signature is not None:
+            require(not zipfile.is_zipfile(path), f"ambiguous archive: {inner[:-1]}")
         # Detect containers before interpreting incidental bytes as a FAT BPB.
-        if compression is None and not is_tar and zipfile.is_zipfile(path):
+        if signature == AR_MAGIC:
+            metadata, members = ar_layout(path, source_member=not scan)
+            self.metadata_views(path, metadata, scratch, depth, scan, inner, member_sha)
+            with path.open("rb") as source:
+                for child, offset, length in members:
+                    self.key_path(child)
+                    source.seek(offset)
+                    self.member(source, child, scratch, depth + 1, scan, inner, member_sha, length=length)
+        elif signature == CABINET_MAGIC:
+            # As for a magic-less LZMA fixture, only the trusted top-level image
+            # audit supplies image_fixture_sha (fx-rcpkg); never nested children.
+            row = next((r for r in self.compressed_fixtures
+                        if scan and image_fixture_sha is not None and r.get("image_path") == "/" + name
+                        and r["member_sha256"] == sha == image_fixture_sha and r["size"] == path.stat().st_size),
+                       None)
+            self.cabinet(path, scratch, depth, scan, where + name, member_sha, row)
+        elif compression is None and not is_tar and zipfile.is_zipfile(path):
             with zipfile.ZipFile(path) as archive:
                 validate_zip_names(path, archive, source_member=not scan)
                 metadata, payloads = zip_layout(path, archive)
@@ -1115,8 +1438,21 @@ class PayloadAudit:
                 child = name[:-len(suffix)] if name.lower().endswith(suffix) else name + ".unpacked"
                 try:
                     if alone:
+                        # fx-relaudit: bytes pinned by SHA-256 to a public upstream
+                        # release at the built commit (shareware and Games-edition
+                        # pins, the free set) are not an archive because their
+                        # header fits LZMA-alone: a failed probe leaves them opaque
+                        # and listed. Successful decodes still recurse.
                         handled = self.lzma_members(path, child, scratch, depth + 1, scan, inner, sha,
-                                                    repository_probe=repository_probe)
+                                                    repository_probe=repository_probe,
+                                                    pinned=scan and not signed_container and sha in self.free)
+                        if handled is None:
+                            self.allowlist_hits.append({
+                                "pinned_payload": True, "member_sha256": sha, "size": size, "path": where + name,
+                                "provenance": "SHA-256 pinned public upstream payload at the built commit "
+                                              "(shareware or Games-edition pin); LZMA-alone probe failed, "
+                                              "audited as opaque data"})
+                            handled = True
                     else:
                         if compression[0] == b"\x1f\x8b":
                             self.gzip_metadata(path, scratch, depth, scan, inner, sha)
@@ -1330,18 +1666,66 @@ class PayloadAudit:
         self.metadata_views(path, metadata, scratch, depth, scan, where, sha)
 
     def lzma_members(self, path: Path, name: str, scratch: Path, depth: int,
-                     scan: bool, where: str, container_sha: str, *, repository_probe: bool = False) -> bool:
-        with open_lzma_alone(path, scratch, repository_probe=repository_probe) as decoded:
+                     scan: bool, where: str, container_sha: str, *, repository_probe: bool = False,
+                     pinned: bool = False) -> bool | None:
+        """True: decoded and audited; False: opaque data. None: a pinned payload
+        whose probe failed (decode, multi-stream or resource limit). Failures of
+        the decoded child are never part of the probe and always propagate."""
+        with ExitStack() as stack:
+            try:
+                decoded = stack.enter_context(open_lzma_alone(path, scratch, repository_probe=repository_probe))
+                # Inspecting combined output and individual streams misses content
+                # split across later boundaries. No release input needs multiple
+                # streams; only an exact upstream fixture pin may excuse refusal.
+                if decoded is not None and decoded[1].seek(0, os.SEEK_END) > 8:
+                    raise lzma.LZMAError("multi-stream LZMA archive refused")
+            except (OSError, EOFError, lzma.LZMAError, Refusal):
+                if not pinned:
+                    raise
+                return None
             if decoded is None:
                 return False
-            source, ends = decoded
-            # Inspecting combined output and individual streams misses content
-            # split across later boundaries. No release input needs multiple
-            # streams; only an exact upstream fixture pin may excuse refusal.
-            if ends.seek(0, os.SEEK_END) > 8:
-                raise lzma.LZMAError("multi-stream LZMA archive refused")
-            self.member(source, name, scratch, depth, scan, where, container_sha)
+            self.member(decoded[0], name, scratch, depth, scan, where, container_sha)
             return True
+
+    def cabinet(self, path: Path, scratch: Path, depth: int, scan: bool, label: str,
+                sha: str, row: dict | None) -> None:
+        """Audit every member of a single cabinet with the container guards.
+
+        The layout and every member name are validated unconditionally. Only
+        decoding (Quantum/LZX, a damaged MSZIP block or checksum) may be
+        excused, by the cabinet's exact top-level image row: the bytes then
+        pass as opaque data. Every folder is decoded before any member is
+        read; failures of decoded members always propagate."""
+        try:
+            metadata, folders, files = cabinet_layout(path)
+            names = set()
+            for entry in files:
+                require(not entry["name"].startswith("/"), "absolute cabinet member name")
+                entry["name"] = safe_name(entry["name"], source_member=not scan)
+                self.key_path(entry["name"])
+                require(entry["name"].casefold() not in names, "duplicate archive member")
+                names.add(entry["name"].casefold())
+        except (Refusal, OSError, EOFError, struct.error) as error:
+            raise Refusal(f"unreadable cabinet archive: {label} ({error})") from error
+        with tempfile.TemporaryDirectory(dir=scratch, prefix="cab-") as temporary:
+            decoded = []
+            try:
+                for index, folder in enumerate(folders):
+                    decoded.append(Path(temporary) / f"folder-{index}")
+                    with decoded[-1].open("wb") as dest:
+                        decode_cabinet_folder(path, folder, dest)
+            except (Refusal, OSError, EOFError, zlib.error, struct.error) as error:
+                if row is None:
+                    raise Refusal(f"unreadable cabinet archive: {label} ({error})") from error
+                self.allowlist_hits.append(dict(row, path=label))
+                return
+            self.metadata_views(path, metadata, scratch, depth, scan, label + ":", sha)
+            for entry in files:
+                with decoded[entry["folder"]].open("rb") as source:
+                    source.seek(entry["offset"])
+                    self.member(source, entry["name"], scratch, depth + 1, scan, label + ":", sha,
+                                length=entry["length"])
 
     def member(self, source, name: str, scratch: Path, depth: int,
                scan: bool = True, where: str = "", container_sha: str | None = None, *,
@@ -1433,8 +1817,51 @@ def source_files(root: Path, commit: str, includes: list[str], config=None) -> d
     return files
 
 
+# Checkout conversion follows the built commit's .gitattributes (gitattributes(5):
+# eol, ident, working-tree-encoding), with core.autocrlf, core.eol and
+# core.attributesFile pinned; the clone's info/attributes applies as it did to
+# the build's own checkout.
+CHECKOUT_GIT = ("git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "-c", "core.attributesFile=/dev/null")
+MAX_CHECKOUT_BYTES = 64 * 1024 * 1024
+
+
+def checkout_objects(root: Path, commit: str, files: dict[str, tuple[str, str]]) -> dict[str, tuple[str, str]]:
+    """Blob ids of the commit's checkout bytes (fx-relaudit).
+
+    build_cd archives the tracked files "as they are in the working tree that
+    built the binaries". Where the commit's attributes convert them (the
+    FreeDOS trees: `* text eol=crlf`, CP850 working-tree encodings), those
+    bytes differ from the stored blob. Git itself converts each such path,
+    one sequential process per path; external filter drivers are refused."""
+    names = sorted(n.removeprefix("ciukios/") for n in files)
+    attributes = subprocess.run([*CHECKOUT_GIT, f"--attr-source={commit}", "check-attr", "-z", "--stdin",
+                                 "eol", "ident", "filter", "working-tree-encoding"], cwd=root,
+                                input=b"".join(n.encode() + b"\0" for n in names),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    require(attributes.returncode == 0, "cannot read source attributes at the built commit")
+    fields = attributes.stdout.split(b"\0")
+    require(len(fields) % 3 == 1 and not fields[-1], "unexpected git check-attr output")
+    converted = set()
+    for index in range(0, len(fields) - 1, 3):
+        name, attribute, value = (f.decode() for f in fields[index:index + 3])
+        if value in ("unspecified", "unset") or (attribute == "eol" and value == "lf"):
+            continue
+        require(attribute != "filter", f"source filter driver unsupported: {name}")
+        converted.add(name)
+    result = dict(files)
+    for name in sorted(converted):
+        output = subprocess.run([*CHECKOUT_GIT, f"--attr-source={commit}", "cat-file", "--filters",
+                                 f"{commit}:{name}"], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        require(output.returncode == 0 and len(output.stdout) <= MAX_CHECKOUT_BYTES,
+                f"cannot convert source file at the built commit: {name}")
+        mode, _ = result["ciukios/" + name]
+        oid = hashlib.sha1(f"blob {len(output.stdout)}\0".encode() + output.stdout).hexdigest()
+        result["ciukios/" + name] = (mode, oid)
+    return result
+
+
 def verify_source_archive(path: Path, root: Path, commit: str, config: dict) -> dict:
-    wanted = source_files(root, commit, config["source_tree"]["include"], config)
+    wanted = checkout_objects(root, commit, source_files(root, commit, config["source_tree"]["include"], config))
     closure = verify_source_closure(root, commit, config, {n.removeprefix("ciukios/") for n in wanted})
     import source_archive
     available = {name: path.parent / name for name, row in config.get("archives", {}).items()
@@ -1641,7 +2068,7 @@ def audit_inputs(info: dict, scratch: Path) -> tuple[Path, list[Path], list[Path
     audit = PayloadAudit(root, info["private_roots"], free, info["allowed_text"],
                          public_test_keys=public_test_keys,
                          repository_sources={n.removeprefix("ciukios/") for n in selected})
-    audit.fat(info["image"], scratch, disk["payloads"], allow_image_fixtures=True)
+    audit.fat(info["image"], scratch, physical_payloads(disk, info["image"], scratch, root), allow_image_fixtures=True)
     tree = scratch / "iso"
     command("xorriso", "-osirrox", "on", "-indev", str(info["iso"]), "-extract", "/", str(tree), root=root)
     expected = records(cd["iso_tree"])
@@ -1653,19 +2080,67 @@ def audit_inputs(info: dict, scratch: Path) -> tuple[Path, list[Path], list[Path
             require(name.casefold() not in found, "duplicate ISO path")
             found[name.casefold()] = path
     require(found.keys() == expected.keys(), "ISO files differ from manifest (missing/unlisted files)")
-    for name, path in found.items():
+    # fx-relaudit: the El Torito boot image is the Setup CD's installation
+    # medium, bound by the CD manifest like the disk image by its manifest:
+    # scan its raw bytes, then audit its FAT as a trusted top-level image in
+    # its physical layout, before every other ISO file.
+    boot_name = safe_name(cd["boot_image"]["iso_path"]).casefold()
+    require(boot_name in found and expected[boot_name]["sha256"] == cd["boot_image"]["sha256"]
+            and expected[boot_name]["size"] == cd["boot_image"]["bytes"], "CD boot image differs from its record")
+    boot_rows = [dict(r, path=r.get("physical_path", r["path"])) for r in cd["boot_image"]["files"]]
+    boot_physical = {r["path"].casefold(): r.get("physical_path", r["path"]) for r in cd["boot_image"]["files"]}
+    catalog_name = iso_catalog_name(cd)
+    components = component_catalogue(found.get("componen/setup.lst"))
+    boot_found, copies = {}, 0
+    for name in sorted(found, key=lambda n: n != boot_name):
+        path = found[name]
         verify_file(path, expected[name])
+        if name == boot_name:
+            audit.file(path, name, scratch, interpret=False)
+            boot_found = audit.fat(path, scratch, boot_rows, where=name + ":", allow_image_fixtures=True)
+            continue
+        if name == catalog_name:
+            # Fully parsed: its only free bytes are the 24-byte ID string,
+            # scanned below with the other identity checks.
+            require(expected[name]["sha256"] == cd.get("iso", {}).get("catalog_file_sha256")
+                    and el_torito_catalog(path.read_bytes()), "invalid El Torito boot catalog")
+            audit.file(path, name, scratch, interpret=False)
+            continue
+        # A Setup component that is a byte-identical copy of the boot-image
+        # payload at its catalogue destination was audited there, under its
+        # real name; build_cd already requires such copies to be identical.
+        logical = components.get(name)
+        if logical is not None and logical.casefold() in boot_physical:
+            member = boot_found.get(safe_name(boot_physical[logical.casefold()]).casefold())
+            if member is not None and all(member[k] == expected[name][k] for k in ("sha256", "size")):
+                copies += 1
+                continue
         # Sources retain the unconditional GnuPG path/private-key-block guard;
         # installed-byte logs and host-path checks do not apply to source text.
         audit.file(path, name, scratch, scan=not name.startswith("sources/"),
                    repository_tree=name == ("sources/" + config["source_tree"].get("archive", "CIUKIOS.TXZ")).casefold())
-    boot = found[safe_name(cd["boot_image"]["iso_path"]).casefold()]
-    audit.fat(boot, scratch, cd["boot_image"]["files"])
+    info["iso_component_copies"] = copies
     # Enforce the component catalogue recorded at the built commit for both media.
+    # sec-user-02: the ready image's generated account seed and bootstrap.state
+    # (build_image.py, user-security-contract.md 5.2) are disk-only system
+    # state; build_cd keeps them off the Setup medium and outside the
+    # component catalogue. Their bytes were audited with the image above.
+    provisioning = disk.get("provisioning") or {}
+    rows = {r["path"]: r for r in disk["payloads"]}
+    ready_only = set()
+    if provisioning:
+        require(provisioning.get("kind") == "ready"
+                and all(isinstance(provisioning.get(k), str) and provisioning[k] in rows
+                        and rows[provisioning[k]]["sha256"] == provisioning.get(k + "_sha256")
+                        for k in ("seed", "state")), "invalid ready-image provisioning record")
+        ready_only = {provisioning["seed"], provisioning["state"]}
     try:
         packages = [p["name"] for p in disk.get("games", {}).get("packages", [])]
-        _, _, disk_required = build_cd.eligibility(config, [r["path"] for r in disk["payloads"]], packages)
-        _, present, cd_required = build_cd.eligibility(config, [r["path"] for r in cd["boot_image"]["files"]], packages)
+        _, _, disk_required = build_cd.eligibility(config, [p for p in rows if p not in ready_only], packages)
+        # As build_cd: CD-only Setup components (COMPONEN/SETUP.LST, e.g. the
+        # optional full SoundFont bank) join the CD's eligibility and sources.
+        cd_paths = sorted({r["path"] for r in cd["boot_image"]["files"]} | set(components.values()))
+        _, present, cd_required = build_cd.eligibility(config, cd_paths, packages)
     except SystemExit as error:
         raise Refusal(str(error)) from error
     require(set(cd["components"]["present"]) == set(present), "CD component catalogue differs from source")
@@ -1748,20 +2223,24 @@ def audit_games(info: dict, scratch: Path, free: set[str], base_notices: set[str
                          public_test_keys={"schema_version": 1, "keys": [],
                                            "compressed_fixtures": image_fixtures or []})
     info["games_audit"] = audit
-    audit.fat(info["games_image"], scratch, disk["payloads"], allow_image_fixtures=True)
+    audit.fat(info["games_image"], scratch, physical_payloads(disk, info["games_image"], scratch, root),
+              allow_image_fixtures=True)
     metadata = disk.get("games_edition", {})
     require(metadata.get("catalogue_sha256") == hashlib.sha256(git_bytes(root, commit, build_games_edition.CATALOG)).hexdigest(),
             "games catalogue differs from source commit")
     nested = scratch / "games-dos.img"
-    command("mcopy", "-i", fat_volume(info["games_image"]), "::/system/dos/UNIFIED.IMG", str(nested), root=root)
+    command("mcopy", "-i", fat_volume(info["games_image"]), "::" + physical_path(disk, "/system/dos/UNIFIED.IMG"),
+            str(nested), root=root)
     installed = audit.fat(nested, scratch)
     original = scratch / "base-dos.img"
-    command("mcopy", "-i", fat_volume(info["image"]), "::/system/dos/UNIFIED.IMG", str(original), root=root)
+    command("mcopy", "-i", fat_volume(info["image"]), "::" + physical_path(info["disk"], "/system/dos/UNIFIED.IMG"),
+            str(original), root=root)
     original_rows = audit.fat(original, scratch)
     require(all(name in installed and all(installed[name][k] == row[k] for k in ("size", "sha256"))
                 for name, row in original_rows.items()), "games edition changes a base DOS payload")
     sidecar = scratch / "games-dos.sha"
-    command("mcopy", "-i", fat_volume(info["games_image"]), "::/system/dos/UNIFIED.SHA", str(sidecar), root=root)
+    command("mcopy", "-i", fat_volume(info["games_image"]), "::" + physical_path(disk, "/system/dos/UNIFIED.SHA"),
+            str(sidecar), root=root)
     require(sidecar.read_bytes() == (digest(nested) + "\n").encode(), "games DOS sidecar mismatch")
     for title, _ in titles:
         for row in title["installed"]["files"]:
@@ -1790,7 +2269,7 @@ def audit_games(info: dict, scratch: Path, free: set[str], base_notices: set[str
             target = folder / name.removeprefix("system/licenses/")
             require(not target.exists() and not target.is_symlink(), "duplicate game notice path")
             target.parent.mkdir(parents=True, exist_ok=True)
-            command("mcopy", "-i", volume, "::/" + name, str(target), root=root)
+            command("mcopy", "-i", volume, "::" + physical_path(disk, "/" + name), str(target), root=root)
             verify_file(target, row)
             notices.append(target)
     hashes = base_notices | {digest(p) for p in notices}
