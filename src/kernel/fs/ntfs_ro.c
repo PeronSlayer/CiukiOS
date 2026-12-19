@@ -4033,12 +4033,6 @@ static int mount_impl(void *workspace, size_t bytes, const struct ntfs_ro_pages 
     if (err) return err;
     TRY(stream_assign(v,&v->mft,&v->data));
     if (v->mft.resident || v->mft.initialized!=v->mft.size) return IO;
-    /* Never repair/fallback to the mirror; verify its first base record. */
-    err=disk_bytes(v,v->mirror_lcn << v->cluster_shift,v->extension,v->record_size);
-    if (!err) err=record_header(v,v->extension,mft_ref,true);
-    if (err) return err;
-    err=record_read(v,0,v->record,false); if (err) return err;
-    if (!equal(v->record,v->extension,u32(v->record+24))) return IO;
     err=record_read(v,3,v->record,false); if (err) return err;
     err=find_attr(v->record,0x70,"",0,false,&a);
     if (err || !a || a[8] || u32(a+16)<12) return err ? err : IO;
@@ -4064,6 +4058,26 @@ static int mount_impl(void *workspace, size_t bytes, const struct ntfs_ro_pages 
     if (err==LOG_HIBERNATED) why=NTFS_RO_HIBERNATED;
     else if (err==UNSUP && why!=NTFS_RO_RECOVERY_REQUIRED) why=NTFS_RO_UNSUPPORTED; /* log geometry */
     else if (err) why=NTFS_RO_RECOVERY_REQUIRED;
+    /* fx-ntfslogmerge: a journal to replay (or a hibernated Windows) also
+     * names the refusal when a later check fails on the metadata it left
+     * behind (the root index of a crash image before its replay): rw_mount
+     * reports RECOVERY_REQUIRED, so ntfs_fs.c replays the log, as Linux
+     * v6.12 fs/ntfs3/super.c ntfs_fill_super does before it loads $UpCase,
+     * $Bitmap and the root directory. A device read error stays INVALID
+     * (ro_mount). */
+    if (reason && (why==NTFS_RO_RECOVERY_REQUIRED || why==NTFS_RO_HIBERNATED)) *reason=why;
+    /* Never repair/fallback to the mirror; verify its first base record.
+     * fx-ntfslogmerge: after the journal check, so that a replay cut
+     * between its $MFT write and its $MFTMirr update is refused as
+     * RECOVERY_REQUIRED and replayed again (the replay rewrites $MFTMirr;
+     * Linux v6.12 ntfs_fill_super reads $MFTMirr only for its size before
+     * ntfs_loadlog_and_replay). With a clean journal a mismatch is still
+     * malformed, as libntfs-3g ntfs_device_mount refuses it. */
+    err=disk_bytes(v,v->mirror_lcn << v->cluster_shift,v->extension,v->record_size);
+    if (!err) err=record_header(v,v->extension,mft_ref,true);
+    if (err) return err;
+    err=record_read(v,0,v->record,false); if (err) return err;
+    if (!equal(v->record,v->extension,u32(v->record+24))) return IO;
     err=record_read(v,10,v->record,false); if (err) return err;
     uint64_t up_ref=10 | (uint64_t)u16(v->record+16)<<48;
     err=build_stream(v,up_ref,0x80,"",&v->data);
@@ -4101,6 +4115,10 @@ static int ro_mount(void *workspace, size_t bytes, const struct ntfs_ro_pages *p
     int err=mount_impl(workspace,bytes,pages,read,opaque,sector,sectors,out,reason);
     if (err==UNSUP && reason) *reason=NTFS_RO_UNSUPPORTED;
     if (err==-NTFS_RO_ENOMEM && reason) *reason=NTFS_RO_INVALID;
+    /* A reason other than INVALID on a failure comes from past the journal
+     * check, where mount_impl has initialised the workspace. */
+    if (err && reason && *reason!=NTFS_RO_INVALID && *reason!=NTFS_RO_UNSUPPORTED &&
+        ((struct ntfs_ro *)workspace)->read_failed) *reason=NTFS_RO_INVALID;
     if (err && workspace && bytes>=CORE_BYTES && (!pages || (pages->alloc && pages->release)))
         mem_release_all((struct ntfs_ro *)workspace);
     return err;
