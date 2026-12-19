@@ -878,8 +878,13 @@ struct thread_start {
 static void W32API thread_entry(void *argument) {
   struct thread_start start = *(struct thread_start *)argument;
   k32_free(argument, sizeof(start));
-  if (!CiukiThreadAttach())
+  if (!CiukiThreadAttach()) {
+    /* fx-gtad3d round 4: the thread ends before its routine; name it (a
+     * creator waiting for the thread's first answer would otherwise wait
+     * with no record of why). */
+    w32_diag("warning", "kernel32.dll", "thread-attach-failed");
     ExitThread(1114);
+  }
   DWORD result = start.entry(start.argument);
   ExitThread(result);
 }

@@ -45,9 +45,9 @@ uint32_t WaitForSingleObject(void *p,uint32_t timeout){struct handle *h=p;if(h->
  deadline.tv_sec+=timeout/1000;deadline.tv_nsec+=(long)(timeout%1000)*1000000;if(deadline.tv_nsec>=1000000000){deadline.tv_sec++;deadline.tv_nsec-=1000000000;}
  while(!h->signaled && !error)error=timeout==0xffffffffu?pthread_cond_wait(&h->cond,&h->lock):pthread_cond_timedwait(&h->cond,&h->lock,&deadline);
  if(!error && !h->manual)h->signaled=0;pthread_mutex_unlock(&h->lock);return error?258:0;}
-static void *thread_start(void *p){struct handle *h=p;h->start(h->arg);return 0;}
-void *CreateThread(void *s,uint32_t stack,uint32_t (*fn)(void *),void *arg,uint32_t flags,uint32_t *id){(void)s;(void)stack;(void)flags;(void)id;struct handle *h=calloc(1,sizeof(*h));assert(h);h->kind=1;h->start=fn;h->arg=arg;assert(!pthread_create(&h->thread,0,thread_start,h));return h;}
-int CloseHandle(void *p){struct handle *h=p;if(!h->kind){pthread_mutex_destroy(&h->lock);pthread_cond_destroy(&h->cond);}free(h);return 1;}
+static void *thread_start(void *p){struct handle *h=p;h->start(h->arg);pthread_mutex_lock(&h->lock);h->signaled=1;pthread_mutex_unlock(&h->lock);return 0;}
+void *CreateThread(void *s,uint32_t stack,uint32_t (*fn)(void *),void *arg,uint32_t flags,uint32_t *id){(void)s;(void)stack;(void)flags;(void)id;struct handle *h=calloc(1,sizeof(*h));assert(h);h->kind=1;assert(!pthread_mutex_init(&h->lock,0));h->start=fn;h->arg=arg;assert(!pthread_create(&h->thread,0,thread_start,h));return h;}
+int CloseHandle(void *p){struct handle *h=p;if(h->kind && !h->joined){pthread_join(h->thread,0);h->joined=1;}pthread_mutex_destroy(&h->lock);if(!h->kind)pthread_cond_destroy(&h->cond);free(h);return 1;}
 uint32_t GetTickCount(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (uint32_t)((uint64_t)t.tv_sec*1000+(uint32_t)t.tv_nsec/1000000);}
 /* fx-d3d89 round 4: posted messages are logged (the graph worker posts the
  * IMediaEventEx notification, the avivideo window procedure the drained
@@ -63,21 +63,53 @@ void *GetPropA(uintptr_t w,const char *name){assert(!strcmp(name,MCI_CIUKI_DRAIN
 void *RemovePropA(uintptr_t w,const char *name){assert(w==1 && !strcmp(name,MCI_CIUKI_DRAIN_PROP));void *old=drain_prop;drain_prop=0;prop_removes++;return old;}
 uintptr_t GetParent(uintptr_t w){(void)w;return 42;}
 int32_t GetWindowLongA(uintptr_t w,int index){(void)w;(void)index;return 0x40000000;}
-int32_t SetWindowLongA(uintptr_t w,int index,int32_t value){(void)w;(void)index;return value;}
+static unsigned child_cleared,closed_as_child;
+int32_t SetWindowLongA(uintptr_t w,int index,int32_t value){if(w==1 && index==-16 && !(value&0x40000000))child_cleared++;return value;}
 int IsWindowVisible(uintptr_t w){(void)w;return 1;}
 int SetParent(uintptr_t w,uintptr_t p){assert(w==1 && p==42);parents++;return 1;}
 int ShowWindow(uintptr_t w,int n){assert(w==1 && n==5);visible++;return 1;}
 int SetWindowPos(uintptr_t w,uintptr_t after,int x,int y,int cx,int cy,uint32_t flags){(void)after;(void)flags;assert(w==1 && x==3 && y==4 && cx==320 && cy==200);positions++;return 1;}
-int PeekMessageA(void *p,uintptr_t w,uint32_t a,uint32_t b,uint32_t remove){(void)p;(void)w;(void)a;(void)b;(void)remove;return 0;}
-int TranslateMessage(const void *p){(void)p;return 1;}
-intptr_t DispatchMessageA(const void *p){(void)p;return 0;}
 uint32_t graph_mci_endpoint(uint32_t,uint32_t *);
 static uint32_t mode=MCI_MODE_STOP,position,end=80,start_tick;
 static int hold_play; /* fx-d3d89 round 4: the clip does not end while set */
+/* fx-gtad3d round 4: MCI_NOTIFY. A PLAY with MCI_NOTIFY ends in one
+ * MM_MCINOTIFY to its callback window (the video window, 1): successful at
+ * the clip's end, superseded by the next notify PLAY, aborted by STOP/SEEK
+ * (Microsoft Learn MM_MCINOTIFY); the worker retrieves it with PeekMessage.
+ * Only the thread that drives MCI (the graph worker) owns window 1. */
+static __thread int mci_thread;
+static uint32_t notify_pending,notify_queue[8],notify_count,aborted_notifications;
+static void notify_post(uint32_t status){assert(notify_count<8);notify_queue[notify_count++]=status;if(status==MCI_NOTIFY_ABORTED)aborted_notifications++;}
+static int user_close; /* WM_CLOSE on the video window: mciavi halts the clip (host->abort) */
+static void clip_end_check(void){
+ if(__atomic_exchange_n(&user_close,0,__ATOMIC_ACQ_REL) && mode==MCI_MODE_PLAY){mode=MCI_MODE_STOP;if(notify_pending){notify_pending=0;notify_post(MCI_NOTIFY_ABORTED);}}
+ if(mode==MCI_MODE_PLAY && !__atomic_load_n(&hold_play,__ATOMIC_ACQUIRE) && GetTickCount()-start_tick>=end-position){position=end;mode=MCI_MODE_STOP;
+ if(notify_pending){notify_pending=0;notify_post(MCI_NOTIFY_SUCCESSFUL);}}}
+int PeekMessageA(void *p,uintptr_t w,uint32_t a,uint32_t b,uint32_t remove){(void)w;(void)a;(void)b;
+ if(!mci_thread)return 0;clip_end_check();if(!notify_count)return 0;
+ struct {uintptr_t window;uint32_t message;uintptr_t wp;intptr_t lp;uint32_t time;int32_t point[2];} *m=p;
+ m->window=1;m->message=MM_MCINOTIFY;m->wp=notify_queue[0];m->lp=7;
+ if(remove&1){notify_count--;memmove(notify_queue,notify_queue+1,notify_count*sizeof(*notify_queue));}return 1;}
+int TranslateMessage(const void *p){(void)p;return 1;}
+intptr_t DispatchMessageA(const void *p){(void)p;return 0;}
+uint32_t GetCurrentThreadId(void){static uint32_t next;static __thread uint32_t id;if(!id)id=__atomic_add_fetch(&next,1,__ATOMIC_RELAXED);return id;}
+static int signaled_now(struct handle *h){pthread_mutex_lock(&h->lock);int on=h->signaled;if(on && !h->manual && !h->kind)h->signaled=0;pthread_mutex_unlock(&h->lock);return on;}
+/* Event waits poll in 1 ms steps; the worker's MsgWait also wakes for a due
+ * MM_MCINOTIFY (QS_ALLINPUT). */
+static uint32_t wait_any(uint32_t n,void *const *h,uint32_t timeout,int messages){
+ uint32_t start=GetTickCount();
+ for(;;){for(uint32_t i=0;i<n;i++)if(signaled_now(h[i]))return i;
+  if(messages && mci_thread){clip_end_check();if(notify_count)return n;}
+  if(timeout!=0xffffffffu && GetTickCount()-start>=timeout)return 258;
+  struct timespec t={0,1000000};nanosleep(&t,0);}}
+uint32_t WaitForMultipleObjects(uint32_t n,void *const *h,int all,uint32_t timeout){assert(!all && n<=2);return wait_any(n,h,timeout,0);}
+uint32_t MsgWaitForMultipleObjects(uint32_t n,void *const *h,int all,uint32_t timeout,uint32_t mask){assert(!all && n>=1 && n<=2 && (mask==0x40 || mask==0xff));
+ return wait_any(n,h,timeout,mask==0xff);}
 uint32_t mciSendCommandW(uint32_t device,uint32_t message,uintptr_t flags,void *params){
+ mci_thread=1;
  if(message==MCI_OPEN){struct mci_open *p=params;assert(!device && (flags&MCI_OPEN_ELEMENT));assert(((const WCHAR *)p->element)[0]=='f' || ((const WCHAR *)p->element)[0]=='m');audio_only=((const WCHAR *)p->element)[7]=='a';p->device=7;mode=MCI_MODE_STOP;position=0;open_calls++;return 0;}
  assert(device==7);
- if(message==MCI_CLOSE){close_calls++;return 0;}
+ if(message==MCI_CLOSE){close_calls++;if(!audio_only && !child_cleared)closed_as_child++;child_cleared=0;notify_pending=0;notify_count=0;return 0;}
  if(message==MCI_SET)return 0;
  if(message==MCI_GETDEVCAPS){struct mci_caps *p=params;assert(p->item==MCI_GETDEVCAPS_HAS_VIDEO);p->value=!audio_only;return 0;}
  if(message==MCI_WINDOW){if(flags&MCI_DGV_WINDOW_STATE){visible++;assert(((struct mci_window *)params)->show==5);}return 0;}
@@ -85,15 +117,18 @@ uint32_t mciSendCommandW(uint32_t device,uint32_t message,uintptr_t flags,void *
  if(message==MCI_SETAUDIO){struct mci_setaudio *p=params;assert(p->item==MCI_DGV_SETAUDIO_VOLUME && p->value<=1000);
   if(flags&MCI_DGV_SETAUDIO_LEFT)left_volume=p->value;if(flags&MCI_DGV_SETAUDIO_RIGHT)right_volume=p->value;return 0;}
 
- if(message==MCI_STATUS){struct mci_status *p=params;if(mode==MCI_MODE_PLAY && !__atomic_load_n(&hold_play,__ATOMIC_ACQUIRE) && GetTickCount()-start_tick>=end-position){position=end;mode=MCI_MODE_STOP;}
+ if(message==MCI_STATUS){struct mci_status *p=params;clip_end_check();
   switch(p->item){case MCI_STATUS_LENGTH:p->value=80;break;case MCI_STATUS_MODE:p->value=mode;break;case MCI_STATUS_POSITION:p->value=position;break;case MCI_DGV_STATUS_HWND:p->value=1;break;default:assert(0);}return 0;}
  if(message==MCI_PLAY){struct mci_play *p=params;uint32_t frame;
   if(!audio_only && (flags&MCI_TO)){uint32_t error=graph_mci_endpoint(p->to,&frame);if(error)return error;}
-  end=flags&MCI_TO?p->to:80;start_tick=GetTickCount();mode=MCI_MODE_PLAY;plays++;return 0;}
+  end=flags&MCI_TO?p->to:80;start_tick=GetTickCount();mode=MCI_MODE_PLAY;plays++;
+  /* A video clip's PLAY reports its end to the video window. */
+  assert(!!(flags&MCI_NOTIFY)==!audio_only && (!(flags&MCI_NOTIFY) || p->callback==1));
+  if(notify_pending)notify_post(MCI_NOTIFY_SUPERSEDED);notify_pending=!!(flags&MCI_NOTIFY);return 0;}
  if(message==MCI_PAUSE){mode=MCI_MODE_PAUSE;return 0;}
  if(message==MCI_RESUME){start_tick=GetTickCount();mode=MCI_MODE_PLAY;return 0;}
- if(message==MCI_STOP){mode=MCI_MODE_STOP;return 0;}
- if(message==MCI_SEEK){position=((struct mci_seek *)params)->to;mode=MCI_MODE_STOP;return 0;}
+ if(message==MCI_STOP){mode=MCI_MODE_STOP;if(notify_pending){notify_pending=0;notify_post(MCI_NOTIFY_ABORTED);}return 0;}
+ if(message==MCI_SEEK){position=((struct mci_seek *)params)->to;mode=MCI_MODE_STOP;if(notify_pending){notify_pending=0;notify_post(MCI_NOTIFY_ABORTED);}return 0;}
  if(message==MCI_WHERE){struct mci_put *p=params;p->rect=(struct mci_rect){3,4,320,200};return 0;}
  assert(0);return 1;
 }
@@ -217,6 +252,61 @@ static void gta3_movie(void *f){
  METHOD(s,2,ref_fn)(s);METHOD(w,2,ref_fn)(w);METHOD(e,2,ref_fn)(e);METHOD(c,2,ref_fn)(c);METHOD(g,2,ref_fn)(g);
  puts("PASS GTA III PlayMovieInWindow sequence and IVideoWindow message drain");
 }
+/* fx-gtad3d round 4: IMediaEvent beyond EC_COMPLETE. WaitForCompletion
+ * needs a running graph (VFW_E_WRONG_STATE) and returns E_ABORT at its
+ * time-out; a user-closed video window ends playback with EC_USERABORT
+ * (Microsoft Learn EC_USERABORT, IMediaEvent::WaitForCompletion); a Stop
+ * releases a waiter blocked in WaitForCompletion(INFINITE). */
+struct waiter {void *e;int32_t hr,code;int done;};
+static void *wait_thread(void *p){struct waiter *w=p;typedef int32_t (*wait_fn)(void *,int32_t,int32_t *);
+ w->hr=METHOD(w->e,9,wait_fn)(w->e,-1,&w->code);__atomic_store_n(&w->done,1,__ATOMIC_RELEASE);return 0;}
+static void graph_events(void *f){
+ typedef int32_t (*create_fn)(void *,void *,const void *,void **);
+ typedef int32_t (*render_fn)(void *,const WCHAR *,const WCHAR *);
+ typedef int32_t (*simple_fn)(void *);
+ typedef int32_t (*wait_fn)(void *,int32_t,int32_t *);
+ typedef int32_t (*state_fn)(void *,int32_t,int32_t *);
+ typedef int32_t (*event_fn)(void *,int32_t *,intptr_t *,intptr_t *,int32_t);
+ typedef int32_t (*notify_fn)(void *,uintptr_t,int32_t,intptr_t);
+ void *g=0,*c=0,*e=0;
+ assert(!METHOD(f,3,create_fn)(f,0,&builder,&g) && g);
+ const WCHAR clip[]={'m','o','v','i','e','s','\\','c','l','i','p','.','m','p','g',0};
+ assert(!METHOD(g,13,render_fn)(g,clip,0));
+ assert(!METHOD(g,0,query_fn)(g,&control,&c) && !METHOD(g,0,query_fn)(g,&events,&e));
+ int32_t code=-1,state=-1;
+ assert(METHOD(e,9,wait_fn)(e,0,&code)==(int32_t)0x80040227u && !code); /* stopped */
+ assert(!METHOD(e,13,notify_fn)(e,42,0x0400+13,0));
+ __atomic_store_n(&hold_play,1,__ATOMIC_RELEASE);
+ assert(!METHOD(c,7,simple_fn)(c));
+ assert(METHOD(e,9,wait_fn)(e,0,&code)==(int32_t)0x80004004u);       /* running: E_ABORT at once */
+ assert(METHOD(e,9,wait_fn)(e,30,&code)==(int32_t)0x80004004u);      /* and after its time-out */
+ /* A Stop releases an INFINITE waiter: the graph no longer runs. */
+ struct waiter w={.e=e,.code=-1};pthread_t t;assert(!pthread_create(&t,0,wait_thread,&w));
+ struct timespec pause={0,20000000};nanosleep(&pause,0);assert(!__atomic_load_n(&w.done,__ATOMIC_ACQUIRE));
+ assert(!METHOD(c,9,simple_fn)(c));
+ for(unsigned i=0;i<200 && !__atomic_load_n(&w.done,__ATOMIC_ACQUIRE);i++){struct timespec q={0,5000000};nanosleep(&q,0);}
+ assert(__atomic_load_n(&w.done,__ATOMIC_ACQUIRE));pthread_join(t,0);assert(w.hr==(int32_t)0x80040227u);
+ /* The user closes the video window while the clip plays: EC_USERABORT,
+  * one notify message, the graph stops; the graph's own Stop above posted
+  * no event. */
+ unsigned before=posted_count(),aborted=aborted_notifications;
+ assert(!METHOD(c,7,simple_fn)(c));
+ __atomic_store_n(&user_close,1,__ATOMIC_RELEASE);
+ assert(!METHOD(e,9,wait_fn)(e,2000,&code) && code==2);
+ assert(aborted_notifications==aborted+1 && posted_count()==before+1 && posts[before].message==0x0400+13);
+ assert(!METHOD(c,10,state_fn)(c,0,&state) && state==0);
+ intptr_t a1,a2;assert(METHOD(e,8,event_fn)(e,&code,&a1,&a2,0)==(int32_t)0x80004004u); /* consumed by the wait */
+ /* Run to the end: EC_COMPLETE through GetEvent, as the GTA III handler. */
+ assert(!METHOD(c,7,simple_fn)(c));
+ __atomic_store_n(&hold_play,0,__ATOMIC_RELEASE);
+ for(unsigned i=0;i<400 && posted_count()==before+1;i++){struct timespec q={0,5000000};nanosleep(&q,0);}
+ assert(posted_count()==before+2);
+ assert(!METHOD(e,8,event_fn)(e,&code,&a1,&a2,0) && code==1 && !a1 && !a2);
+ assert(METHOD(e,8,event_fn)(e,&code,&a1,&a2,0)==(int32_t)0x80004004u);
+ METHOD(e,2,ref_fn)(e);METHOD(c,2,ref_fn)(c);METHOD(g,2,ref_fn)(g);
+ assert(!closed_as_child); /* the final release cleared WS_CHILD before MCI_CLOSE (no WM_PARENTNOTIFY) */
+ puts("PASS graph events: WaitForCompletion state/time-out/Stop release, EC_USERABORT, EC_COMPLETE");
+}
 int main(void){
  graph_mci_boundaries();
  assert(!DllCanUnloadNow());void *f=0,*g=0,*c=0,*s=0,*e=0,*w=0,*a=0;
@@ -261,5 +351,7 @@ int main(void){
  METHOD(a,2,ref_fn)(a);METHOD(w,2,ref_fn)(w);METHOD(e,2,ref_fn)(e);METHOD(s,2,ref_fn)(s);METHOD(c,2,ref_fn)(c);METHOD(g,2,ref_fn)(g);METHOD(f,2,ref_fn)(f);
  assert(!DllCanUnloadNow());assert(allocated==0 && close_calls==3);puts("PASS ActiveMovie COM graph render/seek/run/event/window/lifecycle");
  f=0;assert(!DllGetClassObject(&clsid,&factory,&f));gta3_movie(f);METHOD(f,2,ref_fn)(f);
- assert(!DllCanUnloadNow() && allocated==0 && close_calls==4);return 0;
+ assert(!DllCanUnloadNow() && allocated==0 && close_calls==4);
+ f=0;assert(!DllGetClassObject(&clsid,&factory,&f));graph_events(f);METHOD(f,2,ref_fn)(f);
+ assert(!DllCanUnloadNow() && allocated==0 && close_calls==5 && !closed_as_child);return 0;
 }

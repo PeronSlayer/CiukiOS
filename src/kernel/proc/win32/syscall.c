@@ -451,6 +451,114 @@ void w32_native_call_end(uint32_t nr,uint64_t start,uint64_t blocked)
  * handle count and handles, or the address), its wait class, and the task a
  * kernel dependency names as the holder. */
 #define W32_STOP_REPORT_MAX 16u
+/* fx-gtad3d round 4 (item 3): where each stopped thread is. T23 boot 190:
+ * GTA III's main thread waited on an event for 112 s while the graph worker
+ * that sets it was in no call, and two WaitOnAddress waits were taken for
+ * critical sections; the record named neither code nor lock. Each location
+ * is the loaded module and the offset in it (the PEB loader list's
+ * BaseDllName of the image allocation, as a debugger names it), or the
+ * allocation kind and base outside images. Only resident memory with user
+ * read permission is read (ua_user_read_resident: no fault, pin or
+ * scheduling); no program data is copied into a record. */
+#define W32_STOP_MODULES 64u
+#define W32_STOP_RETURNS 3u
+static bool stop_module_name(const struct uaddr *u, uint32_t peb, uint32_t base, char *out, unsigned cap)
+{
+    uint32_t ldr, next;
+    if (!peb || ua_user_read_resident(u,&ldr,peb+12,4) || ua_user_read_resident(u,&next,ldr+12,4)) return false;
+    for (unsigned i=0; i<W32_STOP_MODULES && next && next!=ldr+12; i++) {
+        uint32_t entry[13];   /* LDR_DATA_TABLE_ENTRY through BaseDllName.Buffer (0x34 bytes) */
+        if (ua_user_read_resident(u,entry,next,sizeof(entry))) return false;
+        if (entry[6]==base) {  /* DllBase */
+            uint16_t name[32];
+            unsigned chars=(entry[11]&0xffffu)/2;
+            if (chars>=cap) chars=cap-1;
+            if (chars>ARRAY_SIZE(name)) chars=ARRAY_SIZE(name);
+            if (!chars || ua_user_read_resident(u,name,entry[12],chars*2)) return false;
+            for (unsigned k=0;k<chars;k++) {
+                uint16_t c=name[k];
+                bool plain=(c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='.'||c=='_'||c=='-';
+                out[k]=plain ? (char)c : '_';
+            }
+            out[chars]=0;
+            return true;
+        }
+        next=entry[0];
+    }
+    return false;
+}
+static void stop_site(struct process *p, uint32_t tid, const char *kind, uint32_t address)
+{
+    const struct uaddr *u=p->memory;
+    char name[32]="unmapped";
+    uint32_t base=0, flags=irq_save();
+    const struct ua_extent *e=u ? ua_find(u,address) : NULL;
+    if (e && e->kind==UA_W32) {
+        base=e->w32_allocation;
+        if (e->w32_type!=W32_MEM_IMAGE) memcpy(name,e->w32_type==W32_MEM_PRIVATE ? "private" : "mapped",8);
+        else if (!stop_module_name(u,p->w32_peb,base,name,sizeof(name))) memcpy(name,"image",6);
+    } else if (e) {
+        base=e->base; memcpy(name,"native",7);
+    }
+    irq_restore(flags);
+    klog("[win32] stop-site pid=%u tid=%u kind=%s module=%s base=%08x offset=%x",p->pid,tid,kind,name,base,address-base);
+}
+static bool stop_code(const struct uaddr *u, uint32_t address)
+{
+    const struct ua_extent *e=ua_find(u,address);
+    return e && e->kind==UA_W32 && e->w32_type==W32_MEM_IMAGE && (e->prot & PROT_EXEC);
+}
+/* The user instruction pointer where the thread entered the kernel (or was
+ * interrupted), the return address at its stack pointer when that is code
+ * (a call into a syscall stub), then the saved-EBP chain: at most
+ * W32_STOP_RETURNS return addresses, each in an executable image. */
+static void stop_frames(struct process *p, struct proc_thread *t)
+{
+    struct task *k=t->task;
+    const struct uaddr *u=p->memory;
+    if (!k->user || !k->kstack || !u) return;
+    uint32_t flags=irq_save();
+    const struct trap_frame *tf=(const struct trap_frame *)((const uint8_t *)k->kstack + KSTACK_SIZE - sizeof(*tf));
+    bool user=(tf->cs & 3)==3;
+    uint32_t eip=tf->eip, esp=tf->user_esp, ebp=tf->ebp, returns[W32_STOP_RETURNS], n=0, top;
+    if (user && !ua_user_read_resident(u,&top,esp,4) && stop_code(u,top)) returns[n++]=top;
+    for (unsigned i=0; user && n<W32_STOP_RETURNS && i<8 && ebp && !(ebp & 3); i++) {
+        uint32_t pair[2];
+        if (ua_user_read_resident(u,pair,ebp,8)) break;
+        if (stop_code(u,pair[1]) && (!n || returns[n-1]!=pair[1])) returns[n++]=pair[1];
+        if (pair[0]<=ebp) break;
+        ebp=pair[0];
+    }
+    irq_restore(flags);
+    if (!user) return;
+    stop_site(p,t->tid,"eip",eip);
+    for (unsigned i=0;i<n;i++) stop_site(p,t->tid,"return",returns[i]);
+}
+/* A wait on an address: the address's place and, when the word is a
+ * critical section's OwningThread (RTL_CRITICAL_SECTION + 12; ntdll
+ * critical.c waits there for the owner's tid), the section's owner. The
+ * section is verified by its debug block's back pointer
+ * (RTL_CRITICAL_SECTION_DEBUG.CriticalSection), or, for a section without
+ * one (DebugInfo -1), by the owner word holding the value waited for. */
+static void stop_address(struct process *p, struct proc_thread *t, uint32_t address, uint32_t expected)
+{
+    stop_site(p,t->tid,"wait",address);
+    const struct uaddr *u=p->memory;
+    uint32_t cs=address-12, head[4], back=0, flags=irq_save();
+    bool read=u && address>=12 && !ua_user_read_resident(u,head,cs,sizeof(head));
+    bool verified=read && head[0] && head[0]!=0xffffffffu && !ua_user_read_resident(u,&back,head[0]+4,4) && back==cs;
+    irq_restore(flags);
+    if (!read || !(verified || (head[0]==0xffffffffu && head[3] && head[3]==expected))) return;
+    const char *state="exited";
+    struct proc_thread *owner=head[3] ? proc_thread_find(p,head[3]) : NULL;
+    if (!head[3]) state="free";
+    else if (owner && owner->task) {
+        struct task *ok=owner->task;
+        state=ok==g_current ? "running" : ok->state==T_BLOCKED ? "blocked" : owner->in_syscall && ok->w32_in_call ? "ready" : "user";
+    }
+    klog("[win32] stop-lock pid=%u tid=%u lock=%08x owner_tid=%u state=%s recursion=%d verified=%u",
+         p->pid,t->tid,cs,head[3],state,(int32_t)head[2],verified ? 1u : 0u);
+}
 void w32_stop_report(struct process *p)
 {
     unsigned reported=0, omitted=0;
@@ -459,7 +567,7 @@ void w32_stop_report(struct process *p)
         if (!t || t->process!=p || !t->task || t->task==g_current) continue;
         struct task *k=t->task;
         uint32_t f=irq_save();
-        bool in=t->in_syscall && k->w32_in_call && task_alive(k);
+        bool alive=task_alive(k), in=t->in_syscall && k->w32_in_call && alive;
         uint32_t op=k->w32_call_op, action=k->w32_call_action, kind=k->w32_wait_kind, timeout=k->w32_wait_timeout;
         uint32_t words[4]={k->w32_call_words[0],k->w32_call_words[1],k->w32_call_words[2],k->w32_call_words[3]};
         uint64_t since=k->w32_call_since;
@@ -468,14 +576,26 @@ void w32_stop_report(struct process *p)
         char holder_name[16]="none"; uint32_t holder_id=0;
         if (holder) { memcpy(holder_name,holder->name,sizeof(holder_name)); holder_name[15]=0; holder_id=holder->id; }
         irq_restore(f);
-        if (!in) continue;
+        if (!alive) continue;
         if (reported==W32_STOP_REPORT_MAX) { omitted++; continue; }
         reported++;
+        if (!in) {
+            /* fx-gtad3d round 4: a thread in user code (T23 boot 190: the
+             * graph worker, tid 90, absent from the list) is named too,
+             * with the code it runs. */
+            klog("[win32] stop-thread pid=%u tid=%u task=%u state=%s call=none",
+                 p->pid,t->tid,k->id,blocked ? "blocked" : "user");
+            stop_frames(p,t);
+            continue;
+        }
         uint64_t now=w32_now();
         klog("[win32] stop-thread pid=%u tid=%u task=%u state=%s call=%s:%u:%u call_ms=%llu wait=%s timeout=%u args=%08x:%08x:%08x:%08x holder=%s#%u",
              p->pid,t->tid,k->id,blocked ? "blocked" : "ready",w32_call_name(op,action),op,action,
              (unsigned long long)(now>since ? now-since : 0),w32_wait_name(kind,blocked,op),timeout,
              words[0],words[1],words[2],words[3],holder_name,holder_id);
+        stop_frames(p,t);
+        if (op==W32_WORD || (op==W32_NATIVE_DIAGNOSTIC && action==CIUKI_SYS_WAIT_WORD))
+            stop_address(p,t,words[0],words[1]);
     }
     if (omitted) klog("[win32] stop-thread pid=%u omitted=%u",p->pid,omitted);
 }
