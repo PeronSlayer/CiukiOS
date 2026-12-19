@@ -12,36 +12,66 @@
 static struct ndis_pccard *cards;
 static void hex(char *out,unsigned v,unsigned digits)
 { for(unsigned i=0;i<digits;i++) out[i]="0123456789ABCDEF"[(v>>((digits-1u-i)*4u))&15u];out[digits]=0; }
-static unsigned product(char *out,const char *in)
+/* One byte of the name: PCCARD.VXD keeps 0x20-0x7E (a signed compare, so
+ * 0x80-0xFF go too); CONFIGMG _FixUpNameInPlace then uppercases a-z and
+ * turns blanks and commas into '_'. A backslash, kept by Windows, is dropped
+ * here: it would split the enumerator path (part 18, deviations). */
+static bool name_byte(char *out,unsigned *at,unsigned char c)
 {
-    unsigned at=0;
-    if(in) for(unsigned i=0;in[i] && i<64;i++) {
-        unsigned char c=(unsigned char)in[i];
-        if(c<32 || c>126 || c=='\\' || c==',') continue;
-        out[at++]=c==' '?'_':(char)c;
-    }
-    out[at]=0;return at;
+    if(c<0x20 || c>0x7e || c=='\\') return false;
+    out[(*at)++]=c>='a' && c<='z'?(char)(c-32):c==' ' || c==','?'_':(char)c;return true;
 }
-int ndis_pccard_identity(const struct pcc_state *s,struct ndis_isa_identity *id,struct ndp_device *key)
+/* _CreateDeviceID's name part from the raw VERS_1 body (data[length]=0):
+ * UNKNOWN_MANUFACTURER when there is no VERS_1, it has two bytes or fewer,
+ * or the first string is empty. One counter starts at 7 and counts every
+ * source byte, kept or not: the manufacturer is copied while it is below
+ * 116, the product (its raw bytes cut to 63 first) while it is below 120;
+ * the '-' between them is not counted. A raw product that is empty, or that
+ * starts at the manufacturer's end of data, gives no '-'. */
+static unsigned card_name(char *out,const struct pcc_windows_cis *w,bool *unknown)
 {
-    if(!s || !id || !key || s->socket>255 || s->func>255 || !s->has_manf_id || !s->has_card_id ||
-       s->manf_id>65535 || s->card_id>65535) return -EINVAL;
+    const uint8_t *v=w->vers1;const unsigned length=w->vers1_length;
+    *unknown=!w->has_vers1 || length<=2 || !v[2];
+    if(*unknown) { memcpy(out,"UNKNOWN_MANUFACTURER",20);return 20; }
+    const char *maker=(const char *)v+2;const size_t made=strlen(maker);
+    char raw[64];memset(raw,0,sizeof(raw));
+    if(made<length-2u) { const char *from=maker+made+1;for(unsigned i=0;i<63 && from[i];i++) raw[i]=from[i]; }
+    unsigned at=0,counter=7;
+    for(const unsigned char *p=(const unsigned char *)maker;*p && counter<116;p++,counter++) name_byte(out,&at,*p);
+    if(raw[0]) {
+        out[at++]='-';
+        for(const unsigned char *p=(const unsigned char *)raw;*p && counter<120;p++,counter++) name_byte(out,&at,*p);
+    }
+    return at;
+}
+int ndis_pccard_identity(const struct pcc_state *s,const struct pcc_windows_cis *w,struct ndis_isa_identity *id,struct ndp_device *key)
+{
+    if(!s || !w || !id || !key || s->socket>255 || s->func>255 || w->vers1_length>128) return -EINVAL;
     memset(id,0,sizeof(*id));id->origin=NDIS_ISA_PCCARD;
-    /* Microsoft's documented MANFID alternative is a hardware ID, not a
-     * guessed CRC of strings. Keep the complete identity in the multi-sz. */
-    char text[160];unsigned n=7;memcpy(text,"PCMCIA\\",7);
-    unsigned manufacturer=product(text+n,s->prod_id[0]);
-    if(!manufacturer) { memcpy(text+n,"UNKNOWN_MANUFACTURER",20);n+=20; }
-    else { n+=manufacturer;text[n++]='-';n+=product(text+n,s->prod_id[1]); }
+    /* PCMCIA\Name[-DEVn] (_CreateMfcDevID: every function of a card with
+     * two or more, function 0 included), then -CRC: the Windows device ID
+     * and first hardware ID (_SetupRegData, CONFIGMG_Add_ID). */
+    char text[160];unsigned n=7;bool unknown;memcpy(text,"PCMCIA\\",7);
+    n+=card_name(text+n,w,&unknown);
     if(s->functions>1 || s->func) {
         memcpy(text+n,"-DEV",4);n+=4;
         if(s->func>=100) text[n++]=(char)('0'+s->func/100);
         if(s->func>=10) text[n++]=(char)('0'+s->func/10%10);
         text[n++]=(char)('0'+s->func%10);
     }
-    text[n++]='-';hex(text+n,s->manf_id,4);n+=4;text[n++]='-';hex(text+n,s->card_id,4);n+=4;text[n]=0;
-    if(n+2>sizeof(id->hardware_ids)) return -E2BIG;
+    const unsigned prefix=n;
+    text[n++]='-';hex(text+n,w->crc,4);n+=4;text[n]=0;
     memcpy(id->hardware_ids,text,n+1);
+    /* The MANFID form replaces the CRC with the manufacturer and card codes
+     * (Microsoft's "Identifiers for PCMCIA Devices"); PCCARD adds it only
+     * for a known manufacturer whose code is not FFFF. It is dropped when
+     * the list would pass NDIS_ISA_ID_BYTES (names over about 80 bytes). */
+    if(!unknown && s->has_manf_id && s->has_card_id && s->manf_id<0xffffu && s->card_id<=0xffffu &&
+       n+1+prefix+10+2<=sizeof(id->hardware_ids)) {
+        char *second=id->hardware_ids+n+1;
+        memcpy(second,text,prefix);
+        second[prefix]='-';hex(second+prefix+1,s->manf_id,4);second[prefix+5]='-';hex(second+prefix+6,s->card_id,4);
+    }
     /* The inventory's old 64-byte display ID can be abbreviated; ranking
      * and package identity always use the complete multi-sz, above. */
     unsigned shown=n<sizeof(id->device_id)?n:sizeof(id->device_id)-1;
@@ -79,7 +109,8 @@ static int pccard_probe(struct pcc_dev *d,const struct pcc_state *state)
     if(!state->has_func_id || state->func_id!=6) return -ENODEV;
     struct ndis_pccard *c=kpages_alloc_owner(sizeof(*c),MM_NET);if(!c) return -ENOMEM;
     memset(c,0,sizeof(*c));c->device=d;c->generation=pcc_generation(d);c->state=*state;
-    if(ndis_pccard_identity(state,&c->identity,&c->key) || !pcc_retain(d,c->generation)) { kpages_free_owner(c,sizeof(*c),MM_NET);return -ENODEV; }
+    struct pcc_windows_cis cis;
+    if(pcc_windows_cis(d,c->generation,&cis) || ndis_pccard_identity(state,&cis,&c->identity,&c->key) || !pcc_retain(d,c->generation)) { kpages_free_owner(c,sizeof(*c),MM_NET);return -ENODEV; }
     c->present=true;
     /* Reuse a drained insertion's inventory position, never its leases or
      * callback state. A retained old host continues to block its own row. */
@@ -103,8 +134,12 @@ static void remove_card(struct pcc_dev *d)
     if(e) { c->retained=true;klog("[ndis] PC Card %s removal retains its host: %d",c->identity.device_id,e); }
     pcc_set_client(d,NULL);
 }
+/* fx-ndis round 2: standby with an installed card (PM_SUSPEND/PM_RESUME to
+ * its Card Services clients); installed.c decides and may refuse. */
 static int suspend_card(struct pcc_dev *d)
-{ struct ndis_pccard *c=pcc_client(d);return c && c->installed?-EBUSY:0; }
+{ struct ndis_pccard *c=pcc_client(d);return c?ndis_installed_pccard_suspend(c):0; }
+static void resumed_card(struct pcc_dev *d)
+{ struct ndis_pccard *c=pcc_client(d);if(c) ndis_installed_pccard_resumed(c); }
 /* Match functions in the fallback probe, rather than FUNC_ID matching,
  * which Linux deliberately disables until an administrator enables it. */
 static const struct pcc_device_id_layout ids[]={
@@ -112,7 +147,8 @@ static const struct pcc_device_id_layout ids[]={
     {.match_flags=0x08,.function=2},{.match_flags=0x08,.function=3},
     {.match_flags=0x08,.function=4},{.match_flags=0x08,.function=5},
     {.match_flags=0x08,.function=6},{.match_flags=0x08,.function=7},{0}};
-static struct pcc_driver driver={.name="ciuki-ndis",.id_table=ids,.probe=pccard_probe,.remove=remove_card,.suspend=suspend_card};
+static struct pcc_driver driver={.name="ciuki-ndis",.id_table=ids,.probe=pccard_probe,.remove=remove_card,.suspend=suspend_card,
+                                .resumed=resumed_card};
 int ndis_pccard_register(void) { return pcc_driver_register(&driver); }
 static int check_config(struct pcc_state *s,void *context)
 {

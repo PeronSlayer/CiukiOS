@@ -1,5 +1,6 @@
 /* Installed socket fallback with modeled controller and isolated callback
  * transport. The identity/ranking/import/start/stop policy is production. */
+#include <limits.h>
 struct pcc_dev { uint32_t generation;bool live,removing;unsigned refs;void *client;struct pcc_state state; };
 static struct pcc_driver *r15_driver;
 static bool r15_allocated,r15_gate;
@@ -30,6 +31,25 @@ bool pcc_irq_gate(struct pcc_dev *d,uint32_t g,bool mask)
 { if(!d || d->generation!=g || (!d->live && !d->removing)) return false;r15_gate=mask;return true; }
 int pcc_resource_lease(struct pcc_dev *d,uint32_t g,unsigned index,int *claim,uint32_t *generation)
 { if(d->generation!=g || (!d->live && !d->removing) || index || !d->state.resource[0].start) return -ENODEV;*claim=19;*generation=g;return 0; }
+/* The port's CIS read (pccard_client.c pcc_windows_cis): the VERS_1 body
+ * of the fixture's strings and the documented example's CRC. */
+static bool r15_cis_gone;
+static void r15_vers1(struct pcc_windows_cis *w,const char *const *strings,unsigned count)
+{
+    memset(w,0,sizeof(*w));
+    if(!count || !strings[0]) return;
+    unsigned n=2;w->vers1[0]=4;w->vers1[1]=1;
+    for(unsigned i=0;i<count && strings[i] && n<128;i++)
+        for(const char *c=strings[i];n<128;c++) { w->vers1[n++]=(uint8_t)*c;if(!*c) break; }
+    if(n<128) w->vers1[n++]=0xff;
+    w->vers1_length=(uint8_t)n;w->vers1[n]=0;w->has_vers1=true;w->crc=0xbf05;
+}
+int pcc_windows_cis(struct pcc_dev *d,uint32_t g,struct pcc_windows_cis *w)
+{
+    memset(w,0,sizeof(*w));
+    if(!pcc_owned(d,g) || r15_cis_gone) return -ENODEV;
+    r15_vers1(w,d->state.prod_id,2);w->crc=0xbf05;return 0;
+}
 static void *r15_pages_alloc(size_t bytes,enum mm_owner owner)
 {
     assert(owner==MM_NET);
@@ -48,6 +68,60 @@ int ndis_card_services_native(struct ndis_card_services *s,struct ndis_native *n
 int ndis_vxd_backend_open(struct ndis_vxd_backend *b,uint32_t g,const struct ndis_vxd_vm_owner *vm,const struct ndis_vxd_card_owner *owner)
 { assert(!vm && owner);b->provider.generation=g;return 1; }
 bool ndis_native_isa_setup(struct ndis_native *n) { return n->pccard && n->isa.count==2; }
+/* fx-ndis round 2: standby (installed.c ndis_installed_pccard_suspend/
+ * resumed). The Card Services engine is modeled: PM events queued, the
+ * number of polls its callbacks keep the engine busy, -EAGAIN retries. */
+uint64_t deadline_after_ms(uint32_t ms) { return clock_us/1000u+ms; }
+bool deadline_passed(uint64_t deadline) { return clock_us/1000u>=deadline; }
+static unsigned r15_power_calls,r15_power_busy,r15_power_again,r15_power_resumes;
+static int r15_power_error;
+int ndis_card_services_power(struct ndis_card_services *s,bool suspend)
+{
+    assert(cards && s==&cards->services);
+    if(r15_power_again) { r15_power_again--;return -EAGAIN; }
+    r15_power_calls++;if(!suspend) r15_power_resumes++;return r15_power_error;
+}
+bool ndis_card_services_busy(const struct ndis_card_services *s)
+{
+    assert(cards && s==&cards->services);
+    if(r15_power_busy && r15_power_busy!=UINT_MAX) r15_power_busy--;
+    return r15_power_busy!=0;
+}
+static void r15_standby(struct pcc_dev *d)
+{
+    struct netif standby_netif={0},*published=card.native.netif;
+    if(!published) card.native.netif=&standby_netif;
+    assert(card.native.host.state==NDIS_HOST_LIVE && r15_driver->resumed);
+    /* The network layer did not power the adapter down: refused. */
+    card.native.netif->suspended=false;assert(r15_driver->suspend(d)==-EBUSY);
+    card.native.netif->suspended=true;
+    /* No Card Services client (a PE miniport): nothing to notify. */
+    assert(!r15_driver->suspend(d) && !r15_power_calls);
+    r15_driver->resumed(d);assert(!r15_power_calls);
+    /* Clients: PM_SUSPEND queued (after an in-service retry), callbacks drained. */
+    cards->services.clients=(struct ndis_card_client *)(uintptr_t)1;
+    r15_power_again=2;r15_power_busy=3;
+    uint64_t before=clock_us;
+    assert(!r15_driver->suspend(d) && r15_power_calls==1 && !r15_power_busy && !r15_power_resumes && clock_us>before);
+    r15_driver->resumed(d);assert(r15_power_calls==2 && r15_power_resumes==1);
+    /* Callbacks that never return refuse the standby within 2 s and PM_RESUME
+     * follows (ds.c does not resume a function whose suspend failed). */
+    r15_power_busy=UINT_MAX;before=clock_us;
+    assert(r15_driver->suspend(d)==-ETIMEDOUT && r15_power_calls==4 && r15_power_resumes==2);
+    assert(clock_us-before>=1999000 && clock_us-before<2100000);
+    r15_power_busy=0;
+    /* A gone owner refuses; a queueing failure is the standby's error. */
+    r15_power_error=-ENODEV;assert(r15_driver->suspend(d)==-EBUSY);
+    r15_power_error=-ENOMEM;assert(r15_driver->suspend(d)==-ENOMEM);r15_power_error=0;
+    /* A retained card or one being attached refuses; a stopped host has nothing to run. */
+    cards->retained=true;assert(r15_driver->suspend(d)==-EBUSY);cards->retained=false;
+    cards->starting=true;assert(r15_driver->suspend(d)==-EBUSY);cards->starting=false;
+    const enum ndis_host_state state=card.native.host.state;
+    card.native.host.state=NDIS_HOST_STOPPED;unsigned calls=r15_power_calls;
+    assert(!r15_driver->suspend(d) && r15_power_calls==calls);card.native.host.state=state;
+    cards->services.clients=NULL;card.native.netif->suspended=false;r15_power_calls=r15_power_resumes=0;
+    card.native.netif=published;
+}
 static bool r15_discard_fail;
 static unsigned r15_discards;
 int ndis_native_discard(struct ndis_native *n)
@@ -140,7 +214,7 @@ static struct ndp_manifest *r15_import(const struct ndis_pccard *c)
     struct dp_plan *plan=calloc(1,sizeof(*plan));assert(plan);char why[160];
     int e=dp_parse_nonpci_media(plan,"modelpc.inf",&c->key,c->identity.hardware_ids,c->identity.compatible_ids,2,0x409,NULL,0,r15_fetch,NULL,why);
     if(e) fprintf(stderr,"PC Card importer: %s (%d)\n",why,e);
-    assert(!e && !strcmp(plan->manifest.service,"modelpc") && !strcmp(plan->manifest.hardware_id,c->identity.hardware_ids));
+    assert(!e && !strcmp(plan->manifest.service,"modelpc") && !strcmp(plan->manifest.hardware_id,c->identity.hardware_ids+strlen(c->identity.hardware_ids)+1));
     struct ndp_manifest *m=malloc(plan->manifest.size);assert(m);memcpy(m,&plan->manifest,plan->manifest.size);free(plan);
     m->enabled=1;m->files[m->binary].bytes=64;return m;
 }
@@ -166,15 +240,85 @@ static void round34_pccard_installed(void)
         .has_func_id=true,.has_manf_id=true,.has_card_id=true,.manf_id=0x128,.card_id=0x103,
         .prod_id={"MEGAHERTZ","CC10BT/2"}}};
     struct pcc_state identity_state=d.state;struct ndis_isa_identity identity;struct ndp_device identity_key;
-    identity_state.prod_id[0]=NULL;identity_state.functions=2;
-    assert(!ndis_pccard_identity(&identity_state,&identity,&identity_key) &&
-        !strcmp(identity.hardware_ids,"PCMCIA\\UNKNOWN_MANUFACTURER-DEV0-0128-0103"));
-    char long_product[65];memset(long_product,'A',64);long_product[64]=0;
-    identity_state.prod_id[0]=identity_state.prod_id[1]=long_product;
-    assert(!ndis_pccard_identity(&identity_state,&identity,&identity_key) && strlen(identity.hardware_ids)==151 && strlen(identity.device_id)==63);
+    struct pcc_windows_cis cis;
+    /* Windows 98SE PCCARD.VXD _CreateDeviceID/_SetupRegData and CONFIGMG
+     * _FixUpNameInPlace (ndis-fullmac-host.md, part 18). */
+    static const char ids_megahertz[]="PCMCIA\\MEGAHERTZ-CC10BT/2-BF05\0PCMCIA\\MEGAHERTZ-CC10BT/2-0128-0103\0";
+    r15_vers1(&cis,identity_state.prod_id,2);
+    assert(!ndis_pccard_identity(&identity_state,&cis,&identity,&identity_key) &&
+        !memcmp(identity.hardware_ids,ids_megahertz,sizeof(ids_megahertz)) &&
+        !strcmp(identity.device_id,"PCMCIA\\MEGAHERTZ-CC10BT/2-BF05") && !strcmp(identity.instance,"0000"));
     assert(identity_key.vendor==0x128 && identity_key.device==0x103 && ndp_device_valid(&identity_key));
+    assert(ndis_isa_id_rank(&identity,"pcmcia\\megahertz-cc10bt/2-bf05")==31 &&
+        ndis_isa_id_rank(&identity,"PCMCIA\\MEGAHERTZ-CC10BT/2-0128-0103")==30 &&
+        !ndis_isa_id_rank(&identity,"PCMCIA\\MEGAHERTZ-CC10BT/2"));
+    struct ndp_device other_key;cis.crc=0x1234;
+    assert(!ndis_pccard_identity(&identity_state,&cis,&identity,&other_key) && memcmp(&other_key,&identity_key,sizeof(other_key)) &&
+        other_key.vendor==0x128 && other_key.device==0x103);
+    /* A function of a multifunction card: -DEVn on both IDs. */
+    cis.crc=0xbf05;identity_state.functions=2;identity_state.func=1;
+    assert(!ndis_pccard_identity(&identity_state,&cis,&identity,&identity_key) &&
+        !memcmp(identity.hardware_ids,"PCMCIA\\MEGAHERTZ-CC10BT/2-DEV1-BF05\0PCMCIA\\MEGAHERTZ-CC10BT/2-DEV1-0128-0103\0",
+                sizeof("PCMCIA\\MEGAHERTZ-CC10BT/2-DEV1-BF05\0PCMCIA\\MEGAHERTZ-CC10BT/2-DEV1-0128-0103\0")) &&
+        !strcmp(identity.instance,"0001"));
+    /* No VERS_1, or one of two bytes, or an empty first string: the
+     * device ID only, without product or MANFID form. */
+    identity_state.func=0;
+    r15_vers1(&cis,NULL,0);cis.crc=0xbf05;
+    assert(!ndis_pccard_identity(&identity_state,&cis,&identity,&identity_key) &&
+        !memcmp(identity.hardware_ids,"PCMCIA\\UNKNOWN_MANUFACTURER-DEV0-BF05\0",sizeof("PCMCIA\\UNKNOWN_MANUFACTURER-DEV0-BF05\0")) &&
+        identity_key.vendor==0xffff && identity_key.device==0xffff && ndp_device_valid(&identity_key));
+    identity_state.functions=1;
+    const char *const empty_first[2]={"","CC10BT/2"};r15_vers1(&cis,empty_first,2);
+    assert(!ndis_pccard_identity(&identity_state,&cis,&identity,&identity_key) &&
+        !memcmp(identity.hardware_ids,"PCMCIA\\UNKNOWN_MANUFACTURER-BF05\0",sizeof("PCMCIA\\UNKNOWN_MANUFACTURER-BF05\0")));
+    cis.vers1_length=2;
+    assert(!ndis_pccard_identity(&identity_state,&cis,&identity,&identity_key) && !strcmp(identity.hardware_ids,"PCMCIA\\UNKNOWN_MANUFACTURER-BF05"));
+    /* Uppercase; blank and comma to '_'; control, 0x7F-0xFF and backslash
+     * bytes dropped. */
+    const char *const mixed[2]={"Xircom, inc\x01","Credit card\\ 10/100\x80\x7f"};r15_vers1(&cis,mixed,2);
+    assert(!ndis_pccard_identity(&identity_state,&cis,&identity,&identity_key) &&
+        !strcmp(identity.hardware_ids,"PCMCIA\\XIRCOM__INC-CREDIT_CARD_10/100-BF05") &&
+        !strcmp(identity.hardware_ids+strlen(identity.hardware_ids)+1,"PCMCIA\\XIRCOM__INC-CREDIT_CARD_10/100-0128-0103"));
+    /* No product string: one dash. A product whose bytes are all dropped
+     * keeps both. A manufacturer whose bytes are all dropped stays known. */
+    const char *const maker_only[2]={"Acme",""};r15_vers1(&cis,maker_only,2);
+    assert(!ndis_pccard_identity(&identity_state,&cis,&identity,&identity_key) &&
+        !memcmp(identity.hardware_ids,"PCMCIA\\ACME-BF05\0PCMCIA\\ACME-0128-0103\0",sizeof("PCMCIA\\ACME-BF05\0PCMCIA\\ACME-0128-0103\0")) &&
+        identity_key.vendor==0x128);
+    /* One string: the raw product is VERS_1's 0xFF end mark, not empty. */
+    r15_vers1(&cis,maker_only,1);
+    assert(!ndis_pccard_identity(&identity_state,&cis,&identity,&identity_key) && !strcmp(identity.hardware_ids,"PCMCIA\\ACME--BF05"));
+    const char *const dropped[2]={"Acme","\x01\x02"};r15_vers1(&cis,dropped,2);
+    assert(!ndis_pccard_identity(&identity_state,&cis,&identity,&identity_key) && !strcmp(identity.hardware_ids,"PCMCIA\\ACME--BF05"));
+    const char *const blank_maker[2]={"\x01","NIC"};r15_vers1(&cis,blank_maker,2);
+    assert(!ndis_pccard_identity(&identity_state,&cis,&identity,&identity_key) &&
+        !memcmp(identity.hardware_ids,"PCMCIA\\-NIC-BF05\0PCMCIA\\-NIC-0128-0103\0",sizeof("PCMCIA\\-NIC-BF05\0PCMCIA\\-NIC-0128-0103\0")));
+    /* MANFID code FFFF (or none): the CRC form only. */
+    identity_state.manf_id=0xffff;r15_vers1(&cis,identity_state.prod_id,2);
+    assert(!ndis_pccard_identity(&identity_state,&cis,&identity,&identity_key) &&
+        !memcmp(identity.hardware_ids,"PCMCIA\\MEGAHERTZ-CC10BT/2-BF05\0",sizeof("PCMCIA\\MEGAHERTZ-CC10BT/2-BF05\0")) &&
+        identity_key.vendor==0xffff);
+    identity_state.manf_id=0x128;identity_state.has_manf_id=false;
+    assert(!ndis_pccard_identity(&identity_state,&cis,&identity,&identity_key) && !identity.hardware_ids[strlen(identity.hardware_ids)+1]);
+    identity_state.has_manf_id=true;
+    /* 64-byte strings: the 128-byte VERS_1 read leaves 61 product bytes;
+     * the counter keeps 64 manufacturer and 49 product bytes (126-byte ID,
+     * 63 shown); the 131-byte MANFID form no longer fits the list. */
+    char long_maker[65],long_product[65];memset(long_maker,'A',64);memset(long_product,'B',64);long_maker[64]=long_product[64]=0;
+    const char *const longs[2]={long_maker,long_product};r15_vers1(&cis,longs,2);
+    assert(cis.vers1_length==128);
+    assert(!ndis_pccard_identity(&identity_state,&cis,&identity,&identity_key) && strlen(identity.hardware_ids)==126 &&
+        !identity.hardware_ids[127] && identity.hardware_ids[71]=='-' && identity.hardware_ids[72+48]=='B' && identity.hardware_ids[72+49]=='-' &&
+        strlen(identity.device_id)==63 && identity_key.vendor==0xffff);
+    /* Shorter strings keep the product's 63-byte cut. */
+    long_maker[8]=0;r15_vers1(&cis,longs,2);
+    assert(!ndis_pccard_identity(&identity_state,&cis,&identity,&identity_key) && strlen(identity.hardware_ids)==7+8+1+63+5);
+    assert(ndis_pccard_identity(&identity_state,NULL,&identity,&identity_key)==-EINVAL);
+    /* The CIS read fails once the card is gone: no inventory row. */
+    r15_cis_gone=true;assert(r15_driver->probe(&d,&d.state)==-ENODEV && !cards && d.refs==1 && !r15_schedules);r15_cis_gone=false;
     assert(!r15_driver->probe(&d,&d.state) && cards && d.refs==2 && r15_schedules==1);
-    assert(!strcmp(cards->identity.hardware_ids,"PCMCIA\\MEGAHERTZ-CC10BT/2-0128-0103"));
+    assert(!memcmp(cards->identity.hardware_ids,ids_megahertz,sizeof(ids_megahertz)));
     assert(cards->key.slot==NDIS_ISA_PCCARD && ndp_device_valid(&cards->key));
     struct kmod_device early,late;
     assert(!ndis_installed_isa_kmod_device(CIUKI_ISA_DEVICE_BASE+NDIS_ISA_DEVICES,&early));
@@ -238,6 +382,7 @@ static void round34_pccard_installed(void)
     assert(!ndis_installed_isa_query(&row) && row.device.id==stable_id && row.total==NDIS_ISA_DEVICES+1);
     r34_isa_nodes=0;
     r15_traffic();
+    r15_standby(&d);
     assert(ndis_installed_nonpci_stop(&cards->key)==0 && card.native.host.state==NDIS_HOST_STOPPED);
     assert(start(&card));r15_traffic();
     r15_held=installed_use(&card);assert(r15_held && card.users==1);test_sleep_hook=r15_release_sleep;

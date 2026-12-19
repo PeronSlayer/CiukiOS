@@ -660,6 +660,7 @@ static int digits(const char *p,unsigned n,unsigned base,uint32_t *out)
     }
     *out=v;return 1;
 }
+static size_t bounded_length(const char *s,size_t limit) { size_t n=0;while(n<limit && s[n]) n++;return n; }
 int ndis_isa_device_key(const struct ndis_isa_identity *d,uint32_t out[8])
 {
     if(!d || !out) return 0;
@@ -675,12 +676,17 @@ int ndis_isa_device_key(const struct ndis_isa_identity *d,uint32_t out[8])
         out[2]=ldn;out[5]=serial>>16;out[6]=serial&0xffffu;return 1;
     }
     if(d->origin==NDIS_ISA_PCCARD) {
-        uint32_t node,hash=2166136261u;
+        /* ndis_pccard_identity: the first ID is the Windows device ID,
+         * <prefix>-CRC; a second <prefix>-mmmm-cccc gives the manufacturer
+         * and card codes (FFFF without one). The hash names the first. */
+        uint32_t node,hash=2166136261u,crc,vendor=0xffffu,product=0xffffu,v,p;
         if(strncmp(d->device_id,"PCMCIA\\",7) || strlen(d->instance)!=4 || !digits(d->instance,4,16,&node)) return 0;
-        for(const unsigned char *p=(const unsigned char *)d->hardware_ids;*p;p++) hash=(hash^(uint32_t)upper(*p))*16777619u;
-        const char *id=d->hardware_ids;size_t len=strlen(id);
-        uint32_t vendor,product;
-        if(len<9 || id[len-5]!='-' || !digits(id+len-9,4,16,&vendor) || !digits(id+len-4,4,16,&product)) return 0;
+        const char *id=d->hardware_ids;size_t len=bounded_length(id,NDIS_ISA_ID_BYTES);
+        if(len>=NDIS_ISA_ID_BYTES-1 || len<12 || strncmp(id,"PCMCIA\\",7) || id[len-5]!='-' || !digits(id+len-4,4,16,&crc)) return 0;
+        for(const unsigned char *c=(const unsigned char *)id;*c;c++) hash=(hash^(uint32_t)upper(*c))*16777619u;
+        const char *second=id+len+1;
+        if(len+1+len+5<NDIS_ISA_ID_BYTES && bounded_length(second,len+6)==len+5 && !strncmp(second,id,len-5) &&
+           second[len-5]=='-' && second[len]=='-' && digits(second+len-4,4,16,&v) && digits(second+len+1,4,16,&p)) { vendor=v;product=p; }
         out[2]=node;out[3]=vendor;out[4]=product;out[5]=hash>>16;out[6]=hash&65535u;return 1;
     }
     uint32_t node;

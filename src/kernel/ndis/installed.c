@@ -3002,6 +3002,60 @@ int ndis_installed_pccard_remove(struct ndis_pccard *c)
     else pccard_unpublish(s); /* small host fixtures have no call-108 table */
     ndis_package_release(s->package);kpages_free_owner(s,sizeof(*s),MM_NET);return 0;
 }
+/* fx-ndis round 2: system standby of an installed 16-bit PC Card NIC, from
+ * pccard.c's suspend_card inside ds.c pcmcia_dev_suspend, after
+ * net_power_suspend has put the published adapter in D3. The host's Card
+ * Services clients receive PM_SUSPEND (event 0Ch, event mask bit 8) and
+ * every callback returns before ds.c releases the configuration, within
+ * the same 2 s bound as the adapter's own power change (netif.c). A live
+ * host the network layer did not power down, a host being stopped, or a
+ * retained host refuses: the PC Card stage resumes what it suspended and
+ * the standby is refused (power_quiesce.c). A stopped host has nothing to
+ * run. A refusal after PM_SUSPEND was queued queues PM_RESUME, because
+ * ds.c does not resume a function whose suspend failed. */
+int ndis_installed_pccard_suspend(struct ndis_pccard *c)
+{
+    if(!c) return 0;
+    if(c->starting) return -EBUSY; /* its host is being attached */
+    if(!c->installed) return 0;
+    struct installed *s __attribute__((cleanup(installed_unuse)))=installed_use(c->installed);
+    if(!s) return -EBUSY;
+    struct ndis_native *n=&s->native;
+    if(c->retained || n->retained || s->control_busy) return -EBUSY;
+    if(n->host.state==NDIS_HOST_STOPPED || (n->host.state==NDIS_HOST_NEW && !n->task)) return 0;
+    if(n->host.state!=NDIS_HOST_LIVE || !n->netif || !n->netif->suspended) return -EBUSY;
+    if(!c->services.clients) return 0;
+    const uint64_t end=deadline_after_ms(2000);
+    int e;
+    while((e=ndis_card_services_power(&c->services,true))==-EAGAIN) {
+        if(deadline_passed(end)) return -ETIMEDOUT;
+        task_sleep_ms(1);
+    }
+    if(e) return e==-ENODEV?-EBUSY:e;
+    while(ndis_card_services_busy(&c->services)) {
+        if(deadline_passed(end) || !ndis_host_live(&n->host)) {
+            klog("[ndis] PC Card %s: PM_SUSPEND callbacks did not return; standby refused",c->identity.device_id);
+            (void)ndis_card_services_power(&c->services,false);
+            return -ETIMEDOUT;
+        }
+        ndis_native_poll(n);task_sleep_ms(1);
+    }
+    return 0;
+}
+/* After ds.c's pcmcia_dev_resume requested the configuration again and
+ * pccard_client.c restored the explicit register values: PM_RESUME (0Bh)
+ * to the clients, delivered by the host's next polls (no wait: the adapter
+ * itself returns to D0 in net_power_resume, after this stage). */
+void ndis_installed_pccard_resumed(struct ndis_pccard *c)
+{
+    if(!c || !c->installed) return;
+    struct installed *s __attribute__((cleanup(installed_unuse)))=installed_use(c->installed);
+    if(!s || !c->services.clients) return;
+    const uint64_t end=deadline_after_ms(2000);
+    int e;
+    while((e=ndis_card_services_power(&c->services,false))==-EAGAIN && !deadline_passed(end)) task_sleep_ms(1);
+    if(e && e!=-ENODEV) klog("[ndis] PC Card %s: PM_RESUME not queued: %d",c->identity.device_id,e);
+}
 int ndis_installed_service_stop(const struct pci_func *p)
 {
     for(unsigned i=0;i<NDIS_HOST_MAX;i++) if(installed[i] && !installed[i]->native.nonpci && same(&installed[i]->pci,p))

@@ -5,10 +5,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <stdarg.h>
 #include "src/kernel/ndis/card_services.h"
 #include "src/kernel/drivers/pcmcia/pccard_client.h"
 struct pcc_dev { uint32_t generation;unsigned references;bool live; };
-struct pcc_tuple { struct pcc_dev *device;uint32_t generation;unsigned position; };
+struct pcc_tuple { struct pcc_dev *device;uint32_t generation;unsigned position;uint8_t code; };
 static struct pcc_dev device={.generation=9,.live=true};
 static unsigned cursors,records,writes,io_requests,io_releases,configures,config_releases;
 static bool cleanup_allowed=true,io_reserved,configuration_locked;
@@ -75,11 +76,42 @@ int pcc_modify_window_owned(struct pcc_dev *d,uint32_t g,struct pcc_state *s,uns
     assert(pcc_owned(d,g) && window_reserved[r] && flags==0x22 && speed==100);
     window_modifications++;*s=hardware;return 0;
 }
+/* fx-ndis round 2: the card-side operations of pccard_client.h, recorded.
+ * Each fails as the real one does without a configuration or insertion. */
+static uint16_t card_state=0x00c0;
+static int status_error,vpp_error,steering_error,reset_next;
+static unsigned vpp_calls,steering_calls,resets,reset_calls,applied_vpp;
+static bool steering=true;
+static uint8_t registers[256];
+int pcc_status_owned(struct pcc_dev *d,uint32_t g,uint16_t *card,uint16_t *socket)
+{ if(!pcc_owned(d,g))return -ENODEV;if(status_error)return status_error;*card=card_state;*socket=0;return 0; }
+int pcc_vpp_owned(struct pcc_dev *d,uint32_t g,struct pcc_state *s,unsigned vpp)
+{
+    assert(s);if(!pcc_owned(d,g))return -ENODEV;if(!configuration_locked)return -EACCES;
+    vpp_calls++;if(vpp_error)return vpp_error;applied_vpp=vpp;hardware.vpp=vpp;*s=hardware;return 0;
+}
+int pcc_irq_steering_owned(struct pcc_dev *d,uint32_t g,struct pcc_state *s,bool enable)
+{
+    assert(s);if(!pcc_owned(d,g))return -ENODEV;if(!configuration_locked)return -EACCES;
+    steering_calls++;if(steering_error)return steering_error;steering=enable;*s=hardware;return 0;
+}
+int pcc_config_register_owned(struct pcc_dev *d,uint32_t g,bool write,unsigned offset,uint8_t *value)
+{
+    if(!pcc_owned(d,g))return -ENODEV;if(!configuration_locked)return -EACCES;
+    assert(offset<256);if(write)registers[offset]=*value;else *value=registers[offset];return 0;
+}
+int pcc_reset_owned(struct pcc_dev *d,uint32_t g)
+{
+    if(!pcc_owned(d,g))return -ENODEV;
+    reset_calls++;int e=reset_next;reset_next=0;if(!e)resets++;return e;
+}
 int pcc_tuple_open(struct pcc_dev *d,uint32_t g,uint8_t code,unsigned attributes,struct pcc_tuple **out)
 {
-    *out=NULL;if(attributes>3 || code!=0x1b)return -EINVAL;
+    /* 1Bh: the packet tests' two-tuple chain; 01h/21h: one CISTPL_DEVICE
+     * and one CISTPL_FUNCID for GetConfigurationInfo (round 2). */
+    *out=NULL;if(attributes>3 || (code!=0x1b && code!=0x01 && code!=0x21))return -EINVAL;
     if(!pcc_retain(d,g))return -ENODEV;
-    struct pcc_tuple *t=calloc(1,sizeof(*t));assert(t);*t=(struct pcc_tuple){.device=d,.generation=g};
+    struct pcc_tuple *t=calloc(1,sizeof(*t));assert(t);*t=(struct pcc_tuple){.device=d,.generation=g,.code=code};
     *out=t;cursors++;return 0;
 }
 int pcc_tuple_clone(struct pcc_tuple *t,uint8_t code,unsigned attributes,struct pcc_tuple **out)
@@ -89,12 +121,18 @@ int pcc_tuple_clone(struct pcc_tuple *t,uint8_t code,unsigned attributes,struct 
 int pcc_tuple_next(struct pcc_tuple *t,uint8_t *code,uint8_t *length)
 {
     if(!pcc_owned(t->device,t->generation))return -ENODEV;
+    if(t->code!=0x1b) { if(t->position)return -ENOSPC;t->position=1;*code=t->code;*length=2;return 0; }
     if(t->position==2)return -ENOSPC;
     *code=0x1b;*length=(uint8_t)(2+t->position++);return 0;
 }
 int pcc_tuple_read(struct pcc_tuple *t,unsigned offset,void *out,size_t cap,size_t *copied,size_t *length)
 {
     if(!pcc_owned(t->device,t->generation))return -ENODEV;
+    if(t->code!=0x1b) {
+        static const uint8_t device_tuple[2]={0xd3,0x00},funcid[2]={0x06,0x01};
+        *length=2;if(offset>2)return -EINVAL;*copied=2-offset;if(*copied>cap)*copied=cap;
+        memcpy(out,(t->code==0x01?device_tuple:funcid)+offset,*copied);return 0;
+    }
     *length=1+t->position;if(offset>*length)return -EINVAL;
     *copied=*length-offset;if(*copied>cap)*copied=cap;
     for(size_t i=0;i<*copied;i++)((uint8_t *)out)[i]=(uint8_t)(t->position*10+offset+i);
@@ -114,7 +152,9 @@ static void release_memory(void *ctx,void *p,size_t bytes)
 { assert(ctx==guest && bytes && records);records--;free(p); }
 /* A token model with the same queued/active/completed distinction as the
  * isolated host. No callback executes on the model's kernel stack. */
-static struct { unsigned state;struct ndis_card_event event; } delivery[128];
+static struct { unsigned state;uint32_t status;struct ndis_card_event event; } delivery[256];
+static struct ndis_card_event evlog[256];
+static unsigned evcount;
 static unsigned issued;
 static bool queue_busy;
 static bool callable(void *ctx,uint32_t at) { return ctx==guest && at==0x12000; }
@@ -122,13 +162,14 @@ static bool enqueue(void *ctx,uint32_t fn,const struct ndis_card_event *e,uint32
 {
     assert(ctx==guest && fn==0x12000);
     if(queue_busy)return false;
-    assert(issued+1<128);*token=++issued;delivery[*token].event=*e;delivery[*token].state=1;return true;
+    assert(issued+1<256 && evcount<256);*token=++issued;delivery[*token].event=*e;delivery[*token].state=1;
+    delivery[*token].status=0;evlog[evcount++]=*e;return true;
 }
 static bool complete(void *ctx,uint32_t token,uint32_t *status)
 {
     assert(ctx==guest && token && token<=issued);
     if(delivery[token].state!=3)return false;
-    delivery[token].state=0;*status=0;return true;
+    delivery[token].state=0;*status=delivery[token].status;return true;
 }
 static bool cancel(void *ctx,uint32_t token)
 {
@@ -148,10 +189,15 @@ static unsigned register_client(struct ndis_vxd_backend *b,unsigned mask)
     struct ndis_vxd_card_call r=request(0x10,0,14);
     assert(b->provider.card_services(b,7,&r) && !r.status && r.client);return r.client;
 }
+/* The engine logs each function code that answers UNSUPPORTED_FUNCTION once. */
+static char klog_last[160];static unsigned klog_lines;
+void klog(const char *format,...) { va_list a;va_start(a,format);vsnprintf(klog_last,sizeof(klog_last),format,a);va_end(a);klog_lines++; }
 static void service(struct ndis_vxd_backend *b,unsigned fn,unsigned handle,unsigned bytes,unsigned status)
 {
     struct ndis_vxd_card_call r=request(fn,handle,bytes);
-    assert(b->provider.card_services(b,7,&r) && r.status==status);
+    bool done=b->provider.card_services(b,7,&r);
+    if(!done || r.status!=status) fprintf(stderr,"service %02x handle %u bytes %u: status %x, expected %x\n",fn,handle,bytes,r.status,status);
+    assert(done && r.status==status);
 }
 static struct ndis_card_services *waiting_engine;
 static unsigned pauses;
@@ -224,7 +270,7 @@ static void windows_test(struct ndis_card_services *s,struct ndis_vxd_backend *b
     assert(b->provider.card_services(b,7,&r) && !r.status && r.client!=handle);
     unsigned window=r.client;assert(value32(guest+8)==4096 && value32(guest+4)==0xd2000);
     service(b,2,handle,0,0x1e);
-    memset(guest,0,5);guest[0]=1;guest[4]=1;service(b,0x14,window,5,7);
+    memset(guest,0,5);guest[0]=1;guest[4]=1;service(b,0x14,window,5,8); /* BAD_PAGE 08h (pcmcia-cs cs.h) */
     guest[4]=0;service(b,0x14,window,5,0);assert(window_maps==1);
     guest[0]=0xa;guest[1]=0;guest[2]=4;service(b,0x17,window,3,0);assert(window_modifications==1);
     window_release_fault=true;service(b,0x1d,window,0,0x19);assert(s->windows);
@@ -324,6 +370,184 @@ static void removal_test(struct ndis_card_services *s,struct ndis_vxd_backend *b
     assert(!s->removing && !s->removal_queued);
     puts("PASS removal delivery: admission sealed on OOM, queue backpressure, exact token return, surprise loss, one notification and fresh owner");
 }
+/* fx-ndis round 2: GetStatus, GetConfigurationInfo, AccessConfigurationRegister,
+ * ModifyConfiguration, ResetCard, Request/ReleaseExclusive and PM events. */
+static uint8_t refuse_function;
+static uint32_t refuse_data,refuse_status;
+static void settle(struct ndis_card_services *s,struct ndis_vxd_backend *b)
+{
+    for(unsigned k=0;k<400;k++) {
+        b->provider.poll(b,7);
+        for(unsigned t=1;t<=issued;t++) if(delivery[t].state==1) {
+            const struct ndis_card_event *e=&delivery[t].event;
+            if(refuse_function && e->function==refuse_function && e->client_data==refuse_data) delivery[t].status=refuse_status;
+            delivery[t].state=3;
+        }
+        if(!ndis_card_services_busy(s) && !s->reset_phase && !s->exclusive_phase) return;
+    }
+    assert(!"Card Services events did not settle");
+}
+static int find(unsigned from,uint32_t data,uint8_t function,unsigned nth)
+{
+    for(unsigned i=from;i<evcount;i++) if(evlog[i].client_data==data && evlog[i].function==function && !nth--) return (int)i;
+    return -1;
+}
+static unsigned count(unsigned from,uint32_t data,uint8_t function)
+{ unsigned n=0;for(unsigned i=from;i<evcount;i++) n+=evlog[i].client_data==data && evlog[i].function==function;return n; }
+static unsigned register_as(struct ndis_vxd_backend *b,unsigned attributes,unsigned mask,uint32_t data)
+{
+    memset(guest,0,14);guest[0]=(uint8_t)attributes;guest[2]=(uint8_t)mask;guest[3]=(uint8_t)(mask>>8);
+    guest[4]=0x34;guest[5]=0x12;
+    guest[8]=(uint8_t)data;guest[9]=(uint8_t)(data>>8);guest[10]=(uint8_t)(data>>16);guest[11]=(uint8_t)(data>>24);
+    guest[12]=0x10;guest[13]=2;
+    struct ndis_vxd_card_call r=request(0x10,0,14);
+    assert(b->provider.card_services(b,7,&r) && !r.status && r.client);return r.client;
+}
+static void socket_packet(unsigned bytes) { memset(guest,0,bytes);guest[0]=2;guest[1]=1; }
+static void status_test(struct ndis_card_services *s,struct ndis_vxd_backend *b)
+{
+    const uint32_t A=0xa0a0a0a0u,B=0xb0b0b0b0u,C=0xc0c0c0c0u;
+    /* A: card detect, power management and reset classes; B: card detect
+     * and reset; both accept CARD_INSERTION for a shared card, B also for
+     * a card another client holds exclusively (RegisterClient bits 3/4). */
+    unsigned a=register_as(b,0x0c,0x0380,A),bb=register_as(b,0x1c,0x0280,B);
+    settle(s,b);
+    unsigned mark=evcount;int i;
+    /* GetStatus: 6 bytes, no client handle (SCO GetStatus/Status). */
+    socket_packet(6);service(b,0x0c,0,5,0x1b);
+    card_state=0x10c1;service(b,0x0c,0,6,0);
+    assert(guest[2]==0xc1 && guest[3]==0x10 && !guest[4] && !guest[5]);
+    guest[1]=2;service(b,0x0c,0,6,0x0b);guest[1]=1;
+    status_error=-EIO;service(b,0x0c,0,6,0x19);status_error=0;
+    device.live=false;service(b,0x0c,0,6,0x14);device.live=true;
+    /* GetConfigurationInfo of an unconfigured card: the socket's Vcc, the
+     * CIS device type and function ID, no client. */
+    socket_packet(37);
+    struct ndis_vxd_card_call r=request(0x04,0,37);r.client=99;
+    assert(b->provider.card_services(b,7,&r) && !r.status && !r.client);
+    assert(!guest[2] && !guest[3] && guest[4]==50 && guest[7]==1 && value32(guest+8)==hardware.config_base);
+    assert(guest[16]==(hardware.config_regs&15) && guest[17]==0x0d && guest[18]==6 && guest[19]==1 && !guest[24] && !guest[25]);
+    service(b,0x04,0,36,0x1b);
+    /* Register access and ModifyConfiguration need the locked configuration. */
+    socket_packet(7);guest[2]=4;service(b,0x27,a,7,0x1d);
+    socket_packet(5);service(b,0x36,0,5,0x1d);
+    uint8_t io[11],irq[8];
+    socket_packet(17);guest[4]=32;guest[5]=8;guest[10]=10;service(b,0x1f,a,11,0);memcpy(io,guest,11);
+    socket_packet(8);guest[2]=2;guest[5]=0x10;guest[6]=0x20;service(b,0x20,a,8,0);memcpy(irq,guest,8);
+    socket_packet(17);guest[2]=2;guest[4]=50;guest[5]=guest[6]=50;guest[7]=2;
+    guest[9]=4;guest[12]=0x12;guest[13]=0x34;guest[14]=0x56;guest[15]=0x41;guest[16]=15;
+    service(b,0x30,a,17,0);
+    socket_packet(37);r=request(0x04,0,37);
+    assert(b->provider.card_services(b,7,&r) && !r.status && r.client==a);
+    assert(guest[2]==2 && guest[3]==1 && guest[4]==50 && guest[5]==50 && guest[6]==50 && guest[7]==2 && value32(guest+8)==0x400);
+    assert(guest[12]==0x12 && guest[13]==0x34 && guest[14]==0x56 && guest[15]==0x41 && guest[16]==15 && guest[24]==15);
+    assert(guest[25]==5 && guest[26]==irq[2] && guest[27]==irq[3] && !memcmp(guest+28,io+2,9));
+    /* AccessConfigurationRegister: PC Card 2.1 5-byte packet and the
+     * longer 32-bit-value forms; offsets from the configuration base. */
+    socket_packet(9);guest[2]=1;guest[3]=2;guest[4]=0x40;service(b,0x36,0,5,0);assert(registers[2]==0x40);
+    guest[2]=0;guest[4]=0;service(b,0x36,0,5,0);assert(guest[4]==0x40);
+    guest[2]=2;service(b,0x36,0,5,0x1c);
+    service(b,0x36,0,6,0x1b);
+    socket_packet(9);guest[3]=2;service(b,0x36,0,8,0);assert(value32(guest+4)==0x40);
+    guest[2]=1;guest[4]=0x41;guest[5]=1;service(b,0x36,0,8,0x1c);
+    guest[5]=0;service(b,0x36,0,9,0);assert(registers[2]==0x41);
+    guest[8]=1;service(b,0x36,0,9,0x1c);
+    /* ModifyConfiguration (SCO): only the configuring client; reserved
+     * bits refused; Vcc and VSOVERRIDE bits ignored; DMA cannot be enabled. */
+    socket_packet(7);guest[2]=4;service(b,0x27,bb,7,0x21);
+    guest[2]=1;service(b,0x27,a,7,2);
+    guest[2]=0;guest[3]=1;service(b,0x27,a,7,2);
+    guest[3]=2;guest[2]=8;service(b,0x27,a,7,0);assert(!vpp_calls && !steering_calls);
+    guest[3]=0;guest[2]=0xc0;service(b,0x27,a,7,2);
+    guest[2]=0x80;service(b,0x27,a,7,0);
+    guest[2]=0x30;guest[5]=50;guest[6]=120;service(b,0x27,a,7,0x0f);
+    guest[5]=guest[6]=77;service(b,0x27,a,7,0x0f);
+    guest[2]=0x10;guest[5]=120;service(b,0x27,a,7,0x0f); /* Vpp2 stays 5 V: one supply */
+    guest[5]=50;service(b,0x27,a,7,0);assert(!vpp_calls);
+    guest[2]=0x30;guest[5]=guest[6]=120;service(b,0x27,a,7,0);assert(vpp_calls==1 && applied_vpp==120);
+    vpp_error=-EIO;guest[5]=guest[6]=0;service(b,0x27,a,7,0x0f);vpp_error=0;assert(vpp_calls==2 && applied_vpp==120);
+    guest[2]=4;service(b,0x27,a,7,0);assert(steering_calls==1 && !steering);
+    socket_packet(37);service(b,0x04,0,37,0);assert(!guest[2] && guest[3]==1 && guest[5]==120 && guest[6]==120);
+    socket_packet(7);guest[2]=6;service(b,0x27,a,7,0);assert(steering_calls==2 && steering);
+    /* All or nothing: a refused steering change puts the Vpp back. */
+    steering_error=-EIO;guest[2]=0x36;guest[5]=guest[6]=50;service(b,0x27,a,7,2);steering_error=0;
+    assert(vpp_calls==4 && applied_vpp==120 && steering);
+    socket_packet(37);service(b,0x04,0,37,0);assert(guest[2]==2 && guest[5]==120);
+    /* PM_SUSPEND/PM_RESUME (event mask bit 8) reach only A, in order. */
+    mark=evcount;
+    s->in_service=1;assert(ndis_card_services_power(s,true)==-EAGAIN);s->in_service=0;
+    assert(!ndis_card_services_power(s,true) && ndis_card_services_busy(s));settle(s,b);
+    assert(!ndis_card_services_power(s,false));settle(s,b);
+    assert(count(mark,A,0x0c)==1 && count(mark,A,0x0b)==1 && !count(mark,B,0x0c) && !count(mark,B,0x0b));
+    assert(find(mark,A,0x0c,0)<find(mark,A,0x0b,0));
+    device.live=false;assert(ndis_card_services_power(s,true)==-ENODEV);device.live=true;
+    /* ResetCard: RESET_REQUEST to the reset class, RESET_PHYSICAL, the
+     * socket reset (retried while pccardd holds the socket), CARD_RESET and
+     * RESET_COMPLETE to the requester. B cannot reset A's configuration. */
+    mark=evcount;socket_packet(4);
+    service(b,0x11,bb,4,0x1e);
+    guest[2]=1;service(b,0x11,a,4,2);guest[2]=0;
+    service(b,0x11,a,3,0x1b);
+    reset_next=-EAGAIN;service(b,0x11,a,4,0);
+    service(b,0x11,a,4,0x18);service(b,0x2c,bb,4,0x18);
+    settle(s,b);
+    assert(reset_calls==2 && resets==1);
+    for(unsigned k=0;k<2;k++) {
+        const uint32_t who=k?B:A;
+        assert(count(mark,who,0x10)==1 && count(mark,who,0x0f)==1 && count(mark,who,0x11)==1);
+        assert(find(mark,who,0x10,0)<find(mark,who,0x0f,0) && find(mark,who,0x0f,0)<find(mark,who,0x11,0));
+    }
+    i=find(mark,A,0x80,0);assert(i>find(mark,A,0x11,0) && !evlog[i].info && !count(mark,B,0x80));
+    /* A client refuses RESET_REQUEST: no reset, the refusal code returns. */
+    mark=evcount;refuse_function=0x10;refuse_data=B;refuse_status=0x1e;
+    service(b,0x11,a,4,0);settle(s,b);refuse_function=0;
+    i=find(mark,A,0x80,0);assert(i>=0 && evlog[i].info==0x1e && !count(mark,A,0x0f) && !count(mark,B,0x0f) && resets==1);
+    /* A failed socket reset reports its status in RESET_COMPLETE. */
+    mark=evcount;reset_next=-EIO;service(b,0x11,a,4,0);settle(s,b);
+    i=find(mark,A,0x80,0);assert(i>=0 && evlog[i].info==0x19 && resets==1 && reset_calls==3);
+    /* RequestExclusive: EXCLUSIVE_REQUEST to the others, then CARD_REMOVAL
+     * to them and CARD_INSERTION + EXCLUSIVE_COMPLETE to the requester. */
+    mark=evcount;socket_packet(4);
+    service(b,0x2d,a,4,0x1c);
+    service(b,0x2c,a,4,0);service(b,0x2c,a,4,0x18);service(b,0x2d,a,4,0x18);
+    settle(s,b);
+    assert(count(mark,B,0x0e)==1 && !count(mark,A,0x0e) && count(mark,B,0x05)==1 && find(mark,B,0x0e,0)<find(mark,B,0x05,0));
+    i=find(mark,A,0x0d,0);assert(i>find(mark,A,0x40,0) && find(mark,A,0x40,0)>=0 && !evlog[i].info);
+    service(b,0x11,bb,4,0x1e);service(b,0x2c,bb,4,0x1e);service(b,0x2c,a,4,0x1e);service(b,0x2d,bb,4,0x1e);
+    /* While A holds the card, a client without attribute bit 4 gets no
+     * CARD_INSERTION; ReleaseExclusive gives it one, A a removal first. */
+    mark=evcount;unsigned c=register_as(b,0x0c,0x80,C);settle(s,b);
+    assert(count(mark,C,0x82)==1 && !count(mark,C,0x40));
+    socket_packet(4);service(b,0x2d,a,4,0);settle(s,b);
+    assert(count(mark,A,0x05)==1 && count(mark,A,0x40)==1 && find(mark,A,0x05,0)<find(mark,A,0x40,0));
+    assert(count(mark,B,0x40)==1 && count(mark,C,0x40)==1);
+    memset(guest,0,6);guest[2]=0x80;service(b,0x31,c,6,0);settle(s,b);assert(count(mark,C,0x40)==1); /* not repeated */
+    /* A refusal of EXCLUSIVE_REQUEST returns to the requester. */
+    mark=evcount;refuse_function=0x0e;refuse_data=A;refuse_status=0x1e;
+    socket_packet(4);service(b,0x2c,bb,4,0);settle(s,b);refuse_function=0;
+    i=find(mark,B,0x0d,0);assert(i>=0 && evlog[i].info==0x1e && !count(mark,A,0x05) && !count(mark,B,0x40));
+    service(b,0x2d,bb,4,0x1c);
+    /* The owner cannot deregister before ReleaseExclusive. */
+    service(b,0x2c,c,4,0);settle(s,b);service(b,2,c,0,0x1e);
+    service(b,0x2d,c,4,0);settle(s,b);service(b,2,c,0,0);settle(s,b);
+    /* Removal during a reset: CARD_REMOVAL replaces the sequence. */
+    mark=evcount;socket_packet(4);service(b,0x11,a,4,0);
+    device.live=false;
+    int e=-EAGAIN;
+    for(unsigned k=0;k<64 && e==-EAGAIN;k++) {
+        e=ndis_card_services_remove(s,9);
+        for(unsigned t=1;t<=issued;t++) if(delivery[t].state==1) delivery[t].state=3;
+    }
+    assert(!e && !s->reset_phase && count(mark,A,0x05)==1 && !count(mark,A,0x0f) && !count(mark,A,0x80) && resets==1);
+    service(b,0x0c,0,6,0x14);
+    ndis_vxd_backend_revoke(b);
+    assert(!b->provider.cleanup(b,7) && b->provider.release(b,7));
+    assert(!records && !device.references && !configuration_locked && !io_reserved);
+    device.live=true;
+    struct ndis_vxd_card_owner owner;
+    assert(ndis_card_services_owner(s,&device,&s->memory,&owner) && ndis_vxd_backend_open(b,7,NULL,&owner));
+    puts("PASS Card Services status, configuration info, register access, ModifyConfiguration, reset and exclusive sequences, PM events and removal during a reset");
+}
 int main(void)
 {
     struct ndis_card_services engine={0};struct ndis_vxd_card_owner owner;
@@ -367,9 +591,12 @@ int main(void)
     assert(backend.provider.card_services(&backend,7,&call) && call.status==0x1c && records==allocated);
     memset(guest,0,14);guest[0]=4;call.bytes=14;call.function=0x10;
     assert(backend.provider.card_services(&backend,7,&call) && call.status==0x15); /* registration is not a success stub */
+    assert(klog_lines==1 && strstr(klog_last,"function 10 answers UNSUPPORTED_FUNCTION"));
+    assert(backend.provider.card_services(&backend,7,&call) && call.status==0x15 && klog_lines==1);
     clients_test(&engine,&backend);
     resources_test(&engine,&backend);
     removal_test(&engine,&backend);
+    status_test(&engine,&backend);
     device.live=false;call.function=7;call.bytes=18;
     guest[0]=2;guest[1]=1;guest[4]=0x1b;
     assert(backend.provider.card_services(&backend,7,&call) && call.status==0x14);

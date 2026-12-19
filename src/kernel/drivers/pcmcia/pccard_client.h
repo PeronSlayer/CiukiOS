@@ -55,6 +55,10 @@ struct pcc_driver {
     int (*suspend)(struct pcc_dev *);
     int (*resume)(struct pcc_dev *);
     void *port;                         /* the port's record (pcc_driver_register) */
+    /* Optional, fx-ndis: after a system resume, once ds.c's
+     * pcmcia_dev_resume has requested the configuration again and the
+     * explicit register values below are restored (resume runs before). */
+    void (*resumed)(struct pcc_dev *);
 };
 /* include/linux/mod_devicetable.h struct pcmcia_device_id, field for field
  * (52 bytes on i386): each environment checks its own against it. */
@@ -103,6 +107,34 @@ int pcc_tuple_clone(struct pcc_tuple *,uint8_t code,unsigned attributes,struct p
 int pcc_tuple_read(struct pcc_tuple *, unsigned offset, void *, size_t capacity,
                    size_t *copied, size_t *length);
 void pcc_tuple_close(struct pcc_tuple *);
+/* fx-ndis round 2: what Windows 98 PCCARD.VXD reads from the CIS to build a
+ * PC Card's device ID (docs/design/ndis-fullmac-host.md, part 18). Every
+ * read is Linux's tuple walker on function 0 with TUPLE_RETURN_COMMON:
+ * the common chain, then function 0's chain (PCCARD's fctx[0] for every
+ * function of the card). vers1 is the first CISTPL_VERS_1 body, at most 128
+ * bytes and NUL after them; crc is CONFIGMG_Get_CRC_CheckSum over the
+ * CISTPL_DEVICE, VERS_1, CONFIG, CFTABLE_ENTRY and MANFID tuples in CIS
+ * order (a VERS_1 up to its second string; an attribute-memory tuple stops
+ * at the configuration registers when they overlap it). -ENODEV once the
+ * insertion is gone. */
+struct pcc_windows_cis {
+    uint8_t vers1[129];
+    uint8_t vers1_length;
+    bool has_vers1;
+    uint16_t crc;
+};
+int pcc_windows_cis(struct pcc_dev *, uint32_t generation, struct pcc_windows_cis *);
+/* CONFIGMG_Get_CRC_CheckSum's step (Windows 95/98SE CONFIGMG.VXD and the
+ * DDK's DTPL.EXE): CRC-16/ARC nibble tables with the high table's last
+ * entry 0x4600 (0x4400 in CRC-16/ARC), seed carried over; "123456789"
+ * from 0 gives 0x593C. */
+uint16_t pcc_windows_crc16(uint16_t crc, const void *, size_t);
+/* The bytes of one tuple the CRC covers (PCCARD _GetCRC): at most 128; in
+ * attribute memory, data starting at attribute address start stops at the
+ * configuration registers base when start <= base < start + 2*length; a
+ * VERS_1 ends after its second string's NUL. */
+unsigned pcc_windows_tuple_bytes(uint8_t code, const uint8_t *data, unsigned length, bool attribute,
+                                 uint32_t start, uint32_t base);
 
 /* A native host borrows only a window assigned to this function. The
  * socket retains its registry claim until the host's mappings have drained.
@@ -123,8 +155,59 @@ int pcc_release_configuration(struct pcc_dev *,uint32_t generation,struct pcc_st
 int pcc_request_io_owned(struct pcc_dev *,uint32_t generation,struct pcc_state *);
 int pcc_enable_device_owned(struct pcc_dev *,uint32_t generation,struct pcc_state *);
 /* Explicit Windows configuration-register initial values: COR, CCSR,
- * PRR, SCR. One removal-protected operation, including the donor's wait. */
+ * PRR, SCR. One removal-protected operation, including the donor's wait.
+ * The values are kept with the configuration: after ds.c's resume (system
+ * standby) or a Card Services reset requests the configuration again, the
+ * same present registers are written again; pcc_release_configuration
+ * forgets them. */
 int pcc_configure_owned(struct pcc_dev *,uint32_t generation,struct pcc_state *,const uint8_t values[4]);
+/* fx-ndis round 2, Card Services on the exact insertion (each fails with
+ * -ENODEV once the insertion is gone, -EACCES while it is not configured).
+ *
+ * Status in the PC Card Standard GetStatus layout (SCO Status(D4pccard)),
+ * computed as Linux v2.6.35 pcmcia_resource.c pccard_get_status did: card
+ * detect from the socket; a configured I/O interface takes write protect,
+ * READY and the battery bits from the Pin Replacement Register when the
+ * card has one (always READY otherwise) and request attention from the
+ * Extended Status Register; a memory interface takes them from the socket.
+ * Bits 12-13 give the socket's Vcc (0 5 V, 1 3.3 V). Linux reports no
+ * latched socket changes and neither does this (socket_state 0). */
+#define PCC_CS_WRITE_PROTECT 0x0001u
+#define PCC_CS_BATTERY_DEAD 0x0010u
+#define PCC_CS_BATTERY_LOW 0x0020u
+#define PCC_CS_READY 0x0040u
+#define PCC_CS_DETECT 0x0080u
+#define PCC_CS_REQUEST_ATTENTION 0x0100u
+#define PCC_CS_VCC_33 0x1000u
+int pcc_status_owned(struct pcc_dev *,uint32_t generation,uint16_t *card_state,uint16_t *socket_state);
+/* Vpp of the locked configuration: Linux v6.12 pcmcia_fixup_vpp, with the
+ * socket's interrupt gate kept (a gated or unsteered line stays off). */
+int pcc_vpp_owned(struct pcc_dev *,uint32_t generation,struct pcc_state *,unsigned vpp);
+/* IRQ steering of the locked configuration (ModifyConfiguration, Linux
+ * v2.6.35 pcmcia_modify_configuration CONF_IRQ_CHANGE_VALID): the socket
+ * routes the card's line only while steering is on and no gate holds it. */
+int pcc_irq_steering_owned(struct pcc_dev *,uint32_t generation,struct pcc_state *,bool enable);
+/* One configuration register at `offset` from the configuration base
+ * (AccessConfigurationRegister): Linux v6.12 pcmcia_read_config_byte /
+ * pcmcia_write_config_byte, which require the locked configuration. */
+int pcc_config_register_owned(struct pcc_dev *,uint32_t generation,bool write,unsigned offset,uint8_t *value);
+/* Card Services ResetCard/ResetFunction: Linux v6.12 cs.c
+ * pcmcia_reset_card (every function of the socket is suspended, which
+ * releases its configuration, the card is reset and waited for READY, and
+ * each function is resumed, which requests the configuration again), with
+ * the insertion checked while skt_mutex is held so neither a removal nor a
+ * replacement card can run between the check and the reset. skt_mutex is
+ * only tried: -EAGAIN while pccardd holds it or the standby stage runs
+ * (try again later), -EBUSY while another reset of the socket runs or the
+ * socket is suspended, -EPERM for a CardBus card. The bound clients'
+ * suspend/resume callbacks are not called (this is no standby); the
+ * explicit register values and the interrupt gate are restored, and a
+ * function that held no configuration before the reset holds none after. */
+int pcc_reset_owned(struct pcc_dev *,uint32_t generation);
+/* pccard.c's standby stage (weak there): begin before the first function
+ * is suspended, waiting for a running Card Services reset; end when the
+ * stage is resumed or rolled back. */
+void pcc_power_transition(bool begin);
 int pcc_enable_device(struct pcc_dev *, struct pcc_state *);
 void pcc_disable_device(struct pcc_dev *, struct pcc_state *);
 int pcc_request_window(struct pcc_dev *, struct pcc_state *, unsigned resource, unsigned speed);

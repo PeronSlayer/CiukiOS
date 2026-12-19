@@ -1124,6 +1124,8 @@ Microsoft's documented MANFID alternative,
 nonprintable bytes are removed, and multifunction function zero keeps its
 DEV0 suffix. The Windows tuple-CRC ID remains to be implemented; Linux's
 product-string CRC32 is a different identifier and is not substituted.
+Part 18 (fx-ndis round 2) replaces this identity with Windows 98's CRC
+form followed by the MANFID form.
 
 The existing non-PCI package representation now has enumerator 5 for PC
 Card functions. The key carries socket/function, manufacturer/product IDs
@@ -1337,3 +1339,234 @@ attached when their physical miniport started without a legacy backend.
 These are implementation items; host-model success does not close them.
 The NDIS attribute entry now rejects wrapped/out-of-user-space buffer spans
 before accessing the socket, with read/write/short-transfer and fault tests.
+
+## Part 17: Card Services status, configuration, reset, exclusive use and standby
+
+Written 2026-12-19 (clock checked with `date`), fx-ndis final round 2. Lead
+decision 3 of that round accepts the earlier method for the packet layouts:
+the layouts the original Windows 98 VxDs pass, checked against SCO's
+OpenServer 6 / UnixWare HDK pages (June 2005), which were read again for
+this part:
+[GetStatus](http://uw714doc.sco.com/en/man/html.D3pccard/GetStatus.D3pccard.html) and
+[Status](http://uw714doc.sco.com/en/man/html.D4pccard/Status.D4pccard.html),
+[ModifyConfiguration (D3)](http://uw714doc.sco.com/en/man/html.D3pccard/ModifyConfiguration.D3pccard.html) and
+[(D4)](http://uw714doc.sco.com/en/man/html.D4pccard/ModifyConfiguration.D4pccard.html),
+[AccessConfigurationRegister (D3)](http://uw714doc.sco.com/en/man/html.D3pccard/AccessConfigurationRegister.D3pccard.html) and
+[(D4)](http://uw714doc.sco.com/en/man/html.D4pccard/AccessConfigurationRegister.D4pccard.html),
+[GetConfigurationInfo](http://uw714doc.sco.com/en/man/html.D3pccard/GetConfigurationInfo.D3pccard.html) and
+[ConfigurationInfo](http://uw714doc.sco.com/en/man/html.D4pccard/ConfigurationInfo.D4pccard.html),
+[ResetFunction (D3)](http://uw714doc.sco.com/en/man/html.D3pccard/ResetFunction.D3pccard.html) and
+[(D4)](http://uw714doc.sco.com/en/man/html.D4pccard/ResetFunction.D4pccard.html),
+[RequestExclusive](http://uw714doc.sco.com/en/man/html.D3pccard/RequestExclusive.D3pccard.html),
+[ReleaseExclusive](http://uw714doc.sco.com/en/man/html.D3pccard/ReleaseExclusive.D3pccard.html),
+[RelReqExclusive](http://uw714doc.sco.com/en/man/html.D4pccard/RelReqExclusive.D4pccard.html) and
+[RequestConfiguration (D4)](http://uw714doc.sco.com/en/man/html.D4pccard/RequestConfiguration.D4pccard.html).
+The return codes are the PC Card Standard values that Linux pcmcia-cs used
+(`cs.h`): BAD_OFFSET 07h, BAD_PAGE 08h and BAD_SPEED 17h correct the
+earlier table (07h, 0Ch), and MapMemPage's page check answers 08h. The
+hardware side is the pinned Linux v6.12 `drivers/pcmcia`
+(`pcmcia_resource.c`, `cs.c`, `ds.c`, `cistpl.c`) and, for the two
+services v6.12 no longer has, Linux v2.6.35 `pccard_get_status` and
+`pcmcia_modify_configuration`.
+
+Services (`src/kernel/ndis/card_services.c`, card side in
+`src/kernel/drivers/pcmcia/pccard_client.c`):
+
+* GetStatus (0Ch, 6 bytes, no client handle): card detect from the
+  socket; for a configured I/O card READY, write protect and both battery
+  bits from the Pin Replacement Register when present (READY otherwise, as
+  Linux) and request attention from the Extended Status Register; a memory
+  interface takes them from the socket. Bits 12-13 carry the applied Vcc
+  (0 for 5 V, 1 for 3.3 V). SocketState is 0: Linux keeps no latched
+  socket-change bits, and CiukiOS reports none it did not latch.
+* GetConfigurationInfo (04h, the 37-byte PC Card 2.1 layout): the locked
+  configuration as RequestConfiguration/ModifyConfiguration set it
+  (attributes with bit 8 "valid client", Vcc, Vpp, interface type,
+  configuration base, the four register values, present mask), the CIS
+  device type (CISTPL_DEVICE) and function ID (CISTPL_FUNCID), MANFID, the
+  assigned IRQ and I/O ranges; the configuring client's handle is returned.
+* AccessConfigurationRegister (36h): the PC Card 2.1 5-byte packet and the
+  longer 32-bit-value forms (a CardBus configuration-space register is
+  refused: this engine serves one 16-bit insertion). It needs the locked
+  configuration, as Linux `pcmcia_access_config` (-EACCES ->
+  CONFIGURATION_LOCKED). Writes use the donor `pcmcia_write_config_byte`;
+  reads (and the PRR/ESR reads of GetStatus) use the part-16 raw attribute
+  window, because v6.12 `pcmcia_read_cis_mem` refuses compacted addresses
+  above `CISTPL_MAX_CIS_SIZE` (0x200), a CIS-parser bound that would read a
+  register at configuration base 0xFD0 (KTI PE520) as FFh.
+* ModifyConfiguration (27h, 7 bytes): only the configuring client. Bit 1/2
+  switch IRQ steering (the socket routes the line only while steering is on
+  and no interrupt gate holds it; `CONF_ENABLE_IRQ` follows, so ds.c's next
+  `pcmcia_enable_device` keeps the choice). Bits 4/5 change Vpp through the
+  socket driver's `set_socket` as `pcmcia_fixup_vpp`; the socket has one
+  Vpp supply, so Vpp1 and Vpp2 must end equal (Linux). SCO marks bit 3
+  "ignored" and states the service "can not change ... VCC"; bit 9
+  (VSOVERRIDE) only matters when Vcc is applied: both are accepted and
+  change nothing. Bit 7 with bit 6 (enable DMA) answers BAD_ATTRIBUTE:
+  RequestConfiguration assigns no DMA channel; disabling it changes
+  nothing. A refused steering change puts a Vpp change of the same call
+  back (all or nothing).
+* ResetCard/ResetFunction (11h): IN_USE while another client's
+  configuration or exclusive use holds the card. The result arrives as
+  RESET_COMPLETE (SCO). Sequence, one step per quiet poll (every callback
+  of the previous step returned): RESET_REQUEST to the clients whose mask
+  selects reset events (bit 9); a nonzero callback result refuses and
+  returns its code in RESET_COMPLETE; otherwise RESET_PHYSICAL, the socket
+  reset, CARD_RESET and RESET_COMPLETE with the status. The socket reset is
+  Linux v6.12 `pcmcia_reset_card` for the exact insertion
+  (`up_cs.c` `pcl_reset_card_checked`): every function suspended through
+  ds.c (which releases its configuration), `socket_reset` waiting for
+  READY, every function resumed (configuration requested again), then the
+  explicit register values, the steering choice and the interrupt gate
+  restored. Differences from the donor: `skt_mutex` is only tried (-EAGAIN
+  retries later: pccardd may hold it while it waits for this host), the
+  insertion is checked under it, and the reset's error is returned.
+* RequestExclusive/ReleaseExclusive (2Ch/2Dh): EXCLUSIVE_REQUEST to every
+  other client; a refusal returns in EXCLUSIVE_COMPLETE; otherwise
+  CARD_REMOVAL to the others, CARD_INSERTION and EXCLUSIVE_COMPLETE to the
+  requester. While a client holds the card, only clients registered with
+  attribute bit 4 receive CARD_INSERTION. ReleaseExclusive sends
+  CARD_REMOVAL to the owner and CARD_INSERTION to every subscribed client;
+  a client that received its insertion this way does not receive it again
+  from SetEventMask. An owner or a waiting requester cannot deregister.
+
+Standby (PM_SUSPEND 0Ch, PM_RESUME 0Bh, event mask bit 8). The power path
+already suspends the network layer before the PC Card stage
+(`power_quiesce.c`). The ciuki-ndis socket driver's suspend, called by ds.c
+`pcmcia_dev_suspend` before it releases the configuration, used to refuse
+standby whenever a PC Card NIC was installed. Now `installed.c` decides:
+
+* a stopped host, or a card with no installed host, has nothing to run;
+* a live host whose adapter the network layer did not power down
+  (`netif->suspended`), a retained card, a host being attached or stopped:
+  refused (the stage resumes what it suspended, standby is refused);
+* a host with Card Services clients: PM_SUSPEND is queued and every
+  callback must return within 2 s (the adapter power change's bound in
+  `netif.c`); otherwise the standby is refused and PM_RESUME is queued,
+  because ds.c does not resume a function whose suspend failed.
+
+After resume, ds.c `pcmcia_dev_resume` requests the configuration again;
+`pccard_client.c` writes the explicit register values again and keeps the
+interrupt gate, then the driver's `resumed` hook queues PM_RESUME. ds.c
+requests a configuration for every bound function; a function that held
+none before the suspend (an installed card not started yet) gets it
+released again, in a reset as well. A system standby and a Card Services
+reset do not interleave: the stage waits for a running reset before it
+suspends a function, and a reset requested during the stage answers
+-EAGAIN and runs after resume. The suspend/resume callbacks a reset
+triggers are recognized by the resetting thread, not by a socket flag, so
+a standby on another thread is still a standby.
+
+Vcc. GetConfigurationInfo and GetStatus report the applied Vcc.
+RequestConfiguration accepts 0 or the applied value and answers BAD_VCC
+otherwise. The socket chose Vcc from the voltage-sense pins at insertion
+(Linux `socket_setup`: 3.3 V for a card whose VS pins allow it, otherwise
+5 V); the pins cannot tell a 3.3 V-keyed card from a dual-voltage one, so
+raising Vcc can damage the card. Linux `pcmcia_enable_device` allows no
+change ("We don't allow changes in Vcc"), and SCO's ModifyConfiguration
+cannot change it.
+
+Host tests: `tests/host/ndis/card_services_test.c` (every service above,
+the sequences with refusals, retry and failure, PM delivery, removal during
+a reset), `tests/host/pcmcia/drivers_test.c` on the simulated Ricoh socket
+with the unchanged Linux units (status from the PRR, register access at
+base 0xFD0, Vpp, steering on the ISA line, a real reset pulse with the
+registers restored, the standby fence, explicit values after standby, no
+configuration after standby for a function that had none) and
+`tests/host/ndis/r34_pccard_installed.inc` (the standby decisions, drain,
+retry, timeout and PM_RESUME). Runtime evidence with an original VxD
+Card Services client and a real socket remains the lead's QEMU/hardware
+step.
+
+## Part 18: Windows 98 PC Card hardware IDs (tuple CRC)
+
+fx-ndis round 2 (2026-12-19) replaces the MANFID-only identity of part 15
+with the IDs Windows 98 SE reports for a PC Card function, including the
+CRC form most Windows 98 network INFs list.
+
+Sources:
+
+- Microsoft, "Identifiers for PCMCIA Devices"
+  (https://learn.microsoft.com/windows-hardware/drivers/install/identifiers-for-pcmcia-devices):
+  `PCMCIA\Manufacturer-Product-Crc(4)`, the `-DEVd` multifunction form, the
+  `UNKNOWN_MANUFACTURER` forms and the INF-only MANFID form
+  `PCMCIA\MEGAHERTZ-CC10BT/2-0128-0103`.
+- "PCMCIA Card Services" Windows 95 paper, Table 2
+  (https://techshelps.github.io/MSDN/BACKGRND/html/msdn_pcmciaca.htm): the
+  CRC combines CISTPL_VERS_1 (only up through its first two strings),
+  CISTPL_MANFID, CISTPL_DEVICE, CISTPL_CONFIG and CISTPL_CFTABLE_ENTRY.
+- The Windows 98 DDK Display Tuple utility help, DTPL.HTM: the same five
+  tuples; the link value is the length, cut when the configuration
+  registers fall inside the tuple.
+- No published source has the CRC step itself. ReactOS (drivers/bus/pcmcia
+  is a stub), Wine, Linux ds.c (its own crc32 of each product string),
+  NetBSD, FreeBSD (if_ndis_pccard.c matches strings only; ndiscvt drops the
+  CRC) and ndiswrapper (PCI and USB IDs only) do not implement it, and the
+  Resource Kit (chapter 24) only says the CIS builds the ID. The routine and
+  its tables were therefore read, without running anything, from the
+  freely distributed DDK debug binaries: Windows 95 DDK `PCCARD.VXD`
+  (SHA-256 9cdaa16e...) and `CONFIGMG.VXD` (6c40cead...), Windows 98 SE DDK
+  `PCCARD.VXD` (1ec5ecfb...), `CONFIGMG.VXD` (8015b575...) with their
+  `.SYM` files, and `DTPL.EXE` 6.02.26 (5acf6764...). The leaked Windows XP
+  source was not opened.
+
+What Windows 98 SE does, and `pccard_client.c` (`pcc_windows_cis`,
+`pcc_windows_tuple_bytes`, `pcc_windows_crc16`) and `ndis/pccard.c`
+(`ndis_pccard_identity`) now do:
+
+1. CONFIGMG_Get_CRC_CheckSum (service 0x31): `t = (crc ^ b) & 0xff;
+   crc = (crc >> 8) ^ LO[t & 15] ^ HI[t >> 4]`, seed 0 carried from tuple to
+   tuple. The two tables are CRC-16/ARC's except HI[15] = 0x4600 (0x4400 in
+   CRC-16/ARC), byte for byte in both CONFIGMG.VXD files and DTPL.EXE
+   (checked with a table search). "123456789" gives 0x593C, not 0xBB3D.
+2. PCCARD `_GetCRC` walks function 0's view for every function of the
+   card: the common chain, then function 0's chain. Linux's walker gives
+   the same view with `TUPLE_RETURN_COMMON` on function 0. R, the
+   configuration register base, comes from the walk's first CISTPL_CONFIG
+   (four bytes at least, TPCC_RADR of (TPCC_SZ & 3) + 1 bytes); 0 without
+   one. Each DEVICE, VERS_1, CONFIG, CFTABLE_ENTRY and MANFID tuple, in CIS
+   order and every occurrence, contributes min(128, link) data bytes; an
+   attribute-memory tuple whose data overlaps R stops at R; a VERS_1 ends
+   after the NUL of its second string. Four uppercase hex digits.
+3. `_CreateDeviceID` takes the name from the first VERS_1 (read with a
+   128-byte buffer). No VERS_1, two bytes or fewer, or an empty first
+   string give `UNKNOWN_MANUFACTURER` without product. Otherwise a counter
+   starting at 7 counts every source byte: manufacturer bytes while it is
+   below 116, product bytes (the raw string cut to 63 first) while it is
+   below 120; only 0x20-0x7E are kept. The '-' before the product is
+   written when the raw product is not empty (a lone string's 0xFF end mark
+   counts as a product, as in PCCARD).
+4. `_CreateMfcDevID`: `-DEVn` on every function of a card with two or more
+   functions, function 0 included; the CRC is the card's.
+5. `_SetupRegData` adds the hardware IDs `PCMCIA\Name[-DEVn]-CRC` and, when
+   the MANFID manufacturer code is not FFFF, `PCMCIA\Name[-DEVn]-mmmm-cccc`;
+   neither for UNKNOWN_MANUFACTURER (the device ID alone remains). There is
+   no `PCMCIA\Manufacturer-Product` ID without a suffix: that text is only
+   the DeviceDesc. CONFIGMG `_FixUpNameInPlace` uppercases each ID and
+   turns blanks and commas into '_'.
+
+The identity list is the CRC form, then the MANFID form; INF ranking gives
+them 31 and 30. The package key keeps socket/function, takes the
+manufacturer and card codes from the MANFID form (FFFF without one) and
+hashes the first ID, so two cards with the same strings but different CIS
+contents get different keys.
+
+Deviations:
+
+- A backslash in a card string is dropped; Windows keeps it, which would
+  split the enumerator path of the instance.
+- Function numbers of 10 or more are written in decimal; PCCARD writes the
+  single character '0' + n.
+- The MANFID form is left out when the two IDs would pass the 200-byte
+  identity list (names longer than about 80 bytes).
+- The CIS is read through Linux's cache, so a replacement CIS a Linux
+  driver installed would be used; no NDIS client installs one.
+- The expected values in the host tests come from a separate model of the
+  disassembled routine (the KTI PE520 CIS gives 1EDF, its two-entry variant
+  4387). No CIS paired with the ID a real Windows 98 machine reported was
+  found; the first such card on hardware confirms or corrects this.
+
+Host tests: `tests/host/pcmcia/drivers_test.c` (`test_windows_id`, the
+CRC of both simulated client cards and removal), and
+`tests/host/ndis/r34_pccard_installed.inc` (every ID form, the counters,
+the 128-byte read, FFFF, ranks, keys and a CIS read that fails).

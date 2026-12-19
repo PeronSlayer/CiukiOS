@@ -1,6 +1,17 @@
 /* PCMCIA 2.1 tuple packets, checked against original Win98 OTCETH.VXD
  * object 5:3220/3260/32A0 and its PCCARD wrapper, object 6:005B.
  * CIS operations use unchanged Linux v6.12 through pccard_client.
+ * fx-ndis round 2: GetStatus, GetConfigurationInfo, ModifyConfiguration,
+ * AccessConfigurationRegister, ResetCard and Request/ReleaseExclusive, the
+ * PM events and the standard return codes. Packet layouts: SCO OpenServer 6
+ * / UnixWare HDK D3pccard/D4pccard pages (Status, ModifyConfiguration,
+ * AccessConfigurationRegister, ResetFunction, RelReqExclusive,
+ * ConfigurationInfo, RequestConfiguration), K. Sasaki's DOS Card Services
+ * tools (CS.H, CSK.C: GetStatus 6 bytes, GetConfigurationInfo 37 bytes,
+ * event and return codes) and IBM's OS/2 PCMCIA reference (function and
+ * event codes); sequences of the exclusive requests: Microsoft's Windows CE
+ * CardRequestExclusive/CardReleaseExclusive pages; hardware side: Linux
+ * (pccard_client.h). docs/design/ndis-fullmac-host.md, part 17.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "card_services.h"
 #include "../drivers/pcmcia/pccard_client.h"
@@ -14,6 +25,7 @@ struct ndis_card_cursor {
 };
 struct card_event {
     struct card_event *next;
+    struct ndis_card_client *client; /* recipient while staged */
     struct ndis_card_event registers;
 };
 struct ndis_card_client {
@@ -25,6 +37,7 @@ struct ndis_card_client {
     bool io_reserved,irq_reserved,configured;
     unsigned windows;
     bool socket_mask_valid,closing,insertion_pending;
+    uint8_t active; /* event function of the running token */
 };
 struct ndis_card_window {
     struct ndis_card_window *next;
@@ -34,12 +47,18 @@ struct ndis_card_window {
     unsigned resource;
     bool wait;
 };
+/* The PC Card Standard return codes (Sasaki CS.H E_*, the values Linux
+ * pcmcia-cs used): 07h is BAD_OFFSET, 08h BAD_PAGE, 17h BAD_SPEED. */
 enum { CS_SUCCESS=0,CS_BAD_ARGS=0x1c,CS_BAD_ARG_LENGTH=0x1b,
        CS_BAD_SOCKET=0x0b,CS_NO_CARD=0x14,CS_UNSUPPORTED_FUNCTION=0x15,
        CS_NO_MORE_ITEMS=0x1f,CS_OUT_OF_RESOURCE=0x20,CS_GENERAL_FAILURE=0x19,
        CS_BAD_ATTRIBUTE=2,CS_BAD_HANDLE=0x21,CS_BUSY=0x18,CS_IN_USE=0x1e,
        CS_CONFIGURATION_LOCKED=0x1d,CS_BAD_IRQ=6,CS_BAD_VCC=0x0e,CS_BAD_VPP=0x0f,
-       CS_BAD_PAGE=7,CS_BAD_SPEED=0x0c,CS_BAD_SIZE=0x0a };
+       CS_BAD_OFFSET=7,CS_BAD_PAGE=8,CS_BAD_SPEED=0x17,CS_BAD_SIZE=0x0a };
+/* Event codes (Sasaki CS.H EVENT_*, OS/2 PCMCIA reference). */
+enum { EV_CARD_REMOVAL=0x05,EV_PM_RESUME=0x0b,EV_PM_SUSPEND=0x0c,EV_EXCLUSIVE_COMPLETE=0x0d,
+       EV_EXCLUSIVE_REQUEST=0x0e,EV_RESET_PHYSICAL=0x0f,EV_RESET_REQUEST=0x10,EV_CARD_RESET=0x11,
+       EV_CARD_INSERTION=0x40,EV_RESET_COMPLETE=0x80,EV_REGISTRATION_COMPLETE=0x82 };
 static uint16_t get16(const uint8_t *p) { return (uint16_t)(p[0]|(unsigned)p[1]<<8); }
 static uint32_t get32(const uint8_t *p)
 { return p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24; }
@@ -64,17 +83,50 @@ static struct card_event *new_event(struct ndis_card_services *s,const struct nd
                                     uint8_t function,uint16_t socket,uint16_t info)
 {
     struct card_event *e=s->memory.allocate(s->memory.context,sizeof(*e));
-    if(e) *e=(struct card_event){.registers={function,socket,info,c->client_word,c->client_data}};
+    if(e) *e=(struct card_event){.client=(struct ndis_card_client *)c,
+                                 .registers={function,socket,info,c->client_word,c->client_data}};
     return e;
 }
 static void append_event(struct ndis_card_client *c,struct card_event *e)
 { if(c->tail) c->tail->next=e;else c->head=e;c->tail=e; }
-static unsigned subscriptions(const struct ndis_card_client *c,uint8_t function)
+/* RegisterClient attributes bit 3: CARD_INSERTION for a shared card;
+ * bit 4: for a card another client uses exclusively (SCO RegisterClient). */
+static bool insertion_allowed(const struct ndis_card_services *s,const struct ndis_card_client *c)
+{ return c->attributes&(s->exclusive_client && s->exclusive_client!=c?0x10:0x08); }
+static unsigned subscriptions(const struct ndis_card_services *s,const struct ndis_card_client *c,uint8_t function)
 {
-    /* CARD_INSERTION/REMOVAL are the card-detect event class. Masks
-     * select events, as in the original pcmcia-cs implementation. */
-    if(c->closing || (function==0x40 && !(c->attributes&0x18))) return 0;
-    return !!(c->mask&0x80)+(unsigned)(c->socket_mask_valid && (c->socket_mask&0x80));
+    /* Event mask classes (OS/2 PCMCIA reference, Windows CE EVENT_MASK_*):
+     * bit 7 card detect (insertion/removal), bit 8 power management, bit 9
+     * reset events. Masks select events, as in the original pcmcia-cs. */
+    unsigned bit;
+    if(c->closing || (function==EV_CARD_INSERTION && !insertion_allowed(s,c))) return 0;
+    if(function==EV_CARD_INSERTION || function==EV_CARD_REMOVAL) bit=0x80;
+    else if(function==EV_PM_RESUME || function==EV_PM_SUSPEND) bit=0x100;
+    else if(function==EV_RESET_PHYSICAL || function==EV_RESET_REQUEST || function==EV_CARD_RESET) bit=0x200;
+    else return 0;
+    return !!(c->mask&bit)+(unsigned)(c->socket_mask_valid && (c->socket_mask&bit));
+}
+static bool owned(void *context,uint32_t generation,uint32_t host);
+/* Every recipient's record is allocated before any event is published. */
+struct staged { struct card_event *head,**tail;bool ok; };
+static void stage(struct ndis_card_services *s,struct staged *t,struct ndis_card_client *c,uint8_t function,
+                  uint16_t info,unsigned count)
+{
+    for(unsigned i=0;t->ok && i<count;i++) {
+        struct card_event *e=new_event(s,c,function,s->socket,info);
+        if(!e) t->ok=false;else { *t->tail=e;t->tail=&e->next; }
+    }
+}
+static void stage_subscribed(struct ndis_card_services *s,struct staged *t,uint8_t function,uint16_t info)
+{ for(struct ndis_card_client *c=s->clients;t->ok && c;c=c->next) stage(s,t,c,function,info,subscriptions(s,c,function)); }
+static bool commit(struct ndis_card_services *s,struct staged *t)
+{
+    bool ok=t->ok && owned(s,s->generation,s->host_generation);
+    while(t->head) {
+        struct card_event *e=t->head;t->head=e->next;e->next=NULL;
+        if(ok) append_event(e->client,e);else s->memory.free(s->memory.context,e,sizeof(*e));
+    }
+    t->tail=&t->head;return ok;
 }
 static bool owned(void *context,uint32_t generation,uint32_t host)
 {
@@ -127,6 +179,7 @@ static void release(void *context,uint32_t generation,uint32_t host)
         struct ndis_card_client *c=s->clients;s->clients=c->next;
         free_events(s,c);s->memory.free(s->memory.context,c,sizeof(*c));
     }
+    s->reset_client=s->exclusive_client=s->exclusive_pending=NULL;s->reset_phase=s->exclusive_phase=0;
     pcc_release(s->device);s->pinned=false;s->host_generation=0;
 }
 static bool version(void *context,uint32_t generation,uint32_t *value)
@@ -137,7 +190,8 @@ static bool version(void *context,uint32_t generation,uint32_t *value)
 }
 static uint32_t status_of(int error)
 { return !error?CS_SUCCESS:error==-ENOMEM?CS_OUT_OF_RESOURCE:error==-ENOSPC?CS_NO_MORE_ITEMS:
-    error==-19?CS_NO_CARD:error==-EINVAL?CS_BAD_ARGS:CS_GENERAL_FAILURE; } /* Linux ENODEV */
+    error==-19?CS_NO_CARD:error==-EINVAL?CS_BAD_ARGS:error==-EACCES?CS_CONFIGURATION_LOCKED:
+    error==-EBUSY?CS_BUSY:CS_GENERAL_FAILURE; } /* Linux ENODEV; -EACCES: not locked (pcmcia-cs) */
 static struct ndis_card_cursor *cursor(struct ndis_card_services *s,const uint8_t packet[18])
 {
     if(get32(packet+12)!=s->host_generation) return NULL;
@@ -149,7 +203,7 @@ static uint32_t set_mask(struct ndis_card_services *s,struct ndis_card_client *c
 {
     struct card_event *e=NULL;
     unsigned interest=local?(c->mask|(valid?mask:0)):(mask|(c->socket_mask_valid?c->socket_mask:0));
-    if(!s->removing && c->insertion_pending && (interest&0x80) && pcc_owned(s->device,s->generation)) {
+    if(!s->removing && c->insertion_pending && (interest&0x80) && insertion_allowed(s,c) && pcc_owned(s->device,s->generation)) {
         e=new_event(s,c,0x40,s->socket,0);
         if(!e) return CS_OUT_OF_RESOURCE;
         if(!owned(s,s->generation,s->host_generation)) { s->memory.free(s->memory.context,e,sizeof(*e));return CS_NO_CARD; }
@@ -188,7 +242,7 @@ static uint32_t client_service(struct ndis_card_services *s,struct ndis_vxd_card
             .insertion_pending=!!(attributes&0x18)};
         struct card_event *e=new_event(s,c,0x82,0,0);
         if(e) append_event(c,e);
-        if(e && subscriptions(c,0x40)) {
+        if(e && subscriptions(s,c,0x40)) {
             e=new_event(s,c,0x40,(uint16_t)(state.socket|(state.func<<8)),0);
             if(e) { append_event(c,e);c->insertion_pending=false; }
         }
@@ -201,7 +255,8 @@ static uint32_t client_service(struct ndis_card_services *s,struct ndis_vxd_card
     struct ndis_card_client *c=client(s,call->client);
     if(!c) return CS_BAD_HANDLE;
     if(call->function==2) {
-        if(c->io_reserved || c->irq_reserved || c->configured || c->windows) return CS_IN_USE;
+        if(c->io_reserved || c->irq_reserved || c->configured || c->windows ||
+           c==s->reset_client || c==s->exclusive_client || c==s->exclusive_pending) return CS_IN_USE;
         /* Invalidate immediately, including when called from the client's
          * own callback. The active token owns its closing record. */
         c->closing=true;
@@ -338,7 +393,7 @@ static uint32_t resource_service(struct ndis_card_services *s,struct ndis_vxd_ca
         if(s->configuration_client!=c) return CS_BAD_HANDLE;
         int e=pcc_release_configuration(s->device,s->generation,&state);
         if(e) return status_of(e);
-        c->configured=false;s->configuration_client=NULL;return CS_SUCCESS;
+        c->configured=false;s->configuration_client=NULL;s->config_attributes=0;return CS_SUCCESS;
     }
     if(s->configuration_client) return CS_CONFIGURATION_LOCKED;
     if(call->function==0x30) {
@@ -354,7 +409,10 @@ static uint32_t resource_service(struct ndis_card_services *s,struct ndis_vxd_ca
         const uint8_t values[4]={packet[15],packet[12],packet[13],packet[14]};
         int e=pcc_configure_owned(s->device,s->generation,&state,values);
         if(e) return status_of(e);
-        c->configured=true;s->configuration_client=c;return CS_SUCCESS;
+        c->configured=true;s->configuration_client=c;
+        memcpy(s->config_values,values,4);s->config_int_type=packet[7];s->config_present=packet[16];
+        s->config_vpp=packet[5];s->config_attributes=(uint16_t)(0x100u|(attributes&2u));
+        return CS_SUCCESS;
     }
     if(call->function==0x1b) {
         if(!c->io_reserved || memcmp(c->io,packet,11)) return CS_BAD_ARGS;
@@ -422,6 +480,226 @@ static uint32_t resource_service(struct ndis_card_services *s,struct ndis_vxd_ca
     if(!s->memory.write(s->memory.context,call->buffer,packet,8)) return CS_BAD_ARGS;
     memcpy(c->irq,packet,8);c->irq_reserved=true;if(!s->irq_client) s->irq_client=c;return CS_SUCCESS;
 }
+/* fx-ndis round 2 ------------------------------------------------------- */
+/* First data bytes of the first tuple with this code; false when absent. */
+static bool tuple_bytes(struct ndis_card_services *s,uint8_t want,uint8_t *out,size_t bytes)
+{
+    struct pcc_tuple *t=NULL;uint8_t code=0,length=0;size_t copied=0,total=0;
+    bool ok=!pcc_tuple_open(s->device,s->generation,want,0,&t) && !pcc_tuple_next(t,&code,&length) &&
+        code==want && !pcc_tuple_read(t,0,out,bytes,&copied,&total) && copied==bytes;
+    if(t) pcc_tuple_close(t);
+    return ok;
+}
+static bool sequence_running(const struct ndis_card_services *s) { return s->reset_phase || s->exclusive_phase; }
+/* Write the whole packet back, or BAD_ARGS. */
+static uint32_t reply(struct ndis_card_services *s,struct ndis_vxd_card_call *call,const uint8_t *packet,unsigned length)
+{ return owned(s,s->generation,s->host_generation) && s->memory.write(s->memory.context,call->buffer,packet,length)?CS_SUCCESS:CS_BAD_ARGS; }
+/* GetConfigurationInfo 04h, GetStatus 0Ch, ResetCard 11h, ModifyConfiguration
+ * 27h, RequestExclusive 2Ch, ReleaseExclusive 2Dh, AccessConfigurationRegister 36h. */
+static uint32_t card_service(struct ndis_card_services *s,struct ndis_vxd_card_call *call)
+{
+    uint8_t packet[37]={0};unsigned length;
+    switch(call->function) {
+    case 0x04:length=37;break;
+    case 0x0c:length=6;break;
+    case 0x27:length=7;break;
+    case 0x36:length=call->bytes==5 || call->bytes==8 || call->bytes==9?call->bytes:5;break;
+    default:length=4;break; /* 11h, 2Ch, 2Dh */
+    }
+    if(call->bytes!=length) return CS_BAD_ARG_LENGTH;
+    if(call->buffer>UINT32_MAX-length || !s->memory.access(s->memory.context,call->buffer,length,true) ||
+       !s->memory.read(s->memory.context,call->buffer,packet,length)) return CS_BAD_ARGS;
+    struct ndis_card_client *c=client(s,call->client);
+    /* GetConfigurationInfo, GetStatus and AccessConfigurationRegister take
+     * no client handle (SCO D3pccard, Sasaki CSK.C); the others do. */
+    if(call->function!=0x04 && call->function!=0x0c && call->function!=0x36 && !c) return CS_BAD_HANDLE;
+    if(get16(packet)!=s->socket) return CS_BAD_SOCKET;
+    struct pcc_state state;
+    if(call->function==0x2d) {
+        /* SCO ReleaseExclusive: CARD_REMOVAL back to the client, then
+         * CARD_INSERTION to every registered client (attributes bit 3). */
+        if(get16(packet+2)) return CS_BAD_ATTRIBUTE;
+        if(s->exclusive_client!=c) return s->exclusive_pending==c?CS_BUSY:s->exclusive_client?CS_IN_USE:CS_BAD_ARGS;
+        if(s->removing) { s->exclusive_client=NULL;return CS_SUCCESS; }
+        s->exclusive_client=NULL;
+        struct staged t={NULL,&t.head,pcc_owned(s->device,s->generation)};
+        stage(s,&t,c,EV_CARD_REMOVAL,0,1);
+        for(struct ndis_card_client *p=s->clients;t.ok && p;p=p->next) stage(s,&t,p,EV_CARD_INSERTION,0,subscriptions(s,p,EV_CARD_INSERTION));
+        if(commit(s,&t)) {
+            /* each recipient has its insertion now (set_mask must not repeat it) */
+            for(struct ndis_card_client *p=s->clients;p;p=p->next) if(subscriptions(s,p,EV_CARD_INSERTION)) p->insertion_pending=false;
+            return CS_SUCCESS;
+        }
+        s->exclusive_client=c;return owned(s,s->generation,s->host_generation)?CS_OUT_OF_RESOURCE:CS_NO_CARD;
+    }
+    if(pcc_snapshot(s->device,s->generation,&state)) return CS_NO_CARD;
+    if(call->function==0x0c) {
+        uint16_t card=0,socket=0;
+        int e=pcc_status_owned(s->device,s->generation,&card,&socket);
+        if(e) return e==-19?CS_NO_CARD:CS_GENERAL_FAILURE;
+        put16(packet+2,card);put16(packet+4,socket);
+        return reply(s,call,packet,6);
+    }
+    if(call->function==0x04) {
+        const bool configured=!!s->configuration_client;
+        put16(packet+2,configured?s->config_attributes:0);
+        packet[4]=(uint8_t)state.vcc;
+        packet[5]=packet[6]=(uint8_t)(configured?s->config_vpp:state.vpp);
+        packet[7]=configured?s->config_int_type:1;
+        put32(packet+8,state.config_base);
+        if(configured) {
+            packet[12]=s->config_values[1];packet[13]=s->config_values[2];packet[14]=s->config_values[3];
+            packet[15]=s->config_values[0];packet[16]=s->config_present;
+        } else packet[16]=(uint8_t)(state.config_regs&0x0f);
+        uint8_t data[2]={0,0};
+        if(tuple_bytes(s,0x01,data,1)) packet[17]=data[0]>>4; /* CISTPL_DEVICE: device type code */
+        if(tuple_bytes(s,0x21,data,2)) { packet[18]=data[0];packet[19]=data[1]; } /* CISTPL_FUNCID */
+        put16(packet+20,state.has_manf_id?(uint16_t)state.manf_id:0);
+        put16(packet+22,state.has_card_id?(uint16_t)state.card_id:0);
+        packet[24]=configured?(uint8_t)(s->config_present&0x0f):0;
+        if(s->irq_client) { packet[25]=s->irq_client->irq[4];packet[26]=s->irq_client->irq[2];packet[27]=s->irq_client->irq[3]; }
+        if(s->io_client) memcpy(packet+28,s->io_client->io+2,9);
+        uint32_t status=reply(s,call,packet,37);
+        if(!status) call->client=configured?s->configuration_client->handle:0;
+        return status;
+    }
+    if(call->function==0x36) {
+        /* PC Card 2.1: Action, Offset (bytes from ConfigBase), Value; SCO's
+         * longer form has a 32-bit Value and a CardBus register number. */
+        const bool write=packet[2]==1;
+        if(packet[2]>1) return CS_BAD_ARGS;
+        if(length==9 && packet[8]) return CS_BAD_ARGS; /* CardBus configuration space */
+        if(write && length>5 && get32(packet+4)>0xff) return CS_BAD_ARGS;
+        if(!s->configuration_client) return CS_CONFIGURATION_LOCKED;
+        uint8_t value=packet[4];
+        int e=pcc_config_register_owned(s->device,s->generation,write,packet[3],&value);
+        if(e) return status_of(e);
+        if(write) return CS_SUCCESS;
+        if(length>5) put32(packet+4,value);else packet[4]=value;
+        return reply(s,call,packet,length);
+    }
+    if(call->function==0x27) {
+        /* SCO ModifyConfiguration(D3pccard/D4pccard): bit 1 enable IRQ
+         * steering, bit 2 IRQ change valid, bit 3 ignored (it "can not
+         * change ... VCC"), bits 4/5 Vpp1/Vpp2 change valid, bit 6 enable
+         * DMA, bit 7 DMA change valid, bit 9 VSOVERRIDE (it only matters
+         * when Vcc is applied, which this service cannot do); bits 0, 8 and
+         * 10-15 reserved. The socket has one Vpp supply (Linux
+         * socket_state_t), so Vpp1 and Vpp2 must end equal, as Linux
+         * pcmcia_modify_configuration requires. */
+        unsigned attributes=get16(packet+2);
+        if(attributes&~0x2feu) return CS_BAD_ATTRIBUTE;
+        if(!s->configuration_client) return CS_CONFIGURATION_LOCKED;
+        if(s->configuration_client!=c) return CS_BAD_HANDLE;
+        /* RequestConfiguration assigns no DMA channel: enabling one cannot
+         * be done; disabling the absent channel changes nothing. */
+        if((attributes&0xc0)==0xc0) return CS_BAD_ATTRIBUTE;
+        const bool irq=attributes&4,enable=attributes&2;
+        const uint8_t vpp1=attributes&0x10?packet[5]:s->config_vpp,vpp2=attributes&0x20?packet[6]:s->config_vpp;
+        const bool vpp=attributes&0x30;
+        if(vpp && (vpp1!=vpp2 || (vpp1!=0 && vpp1!=33 && vpp1!=50 && vpp1!=120))) return CS_BAD_VPP;
+        if(irq && enable && !c->irq_reserved) return CS_BAD_IRQ;
+        const uint8_t old=s->config_vpp;
+        if(vpp && vpp1!=old) {
+            int e=pcc_vpp_owned(s->device,s->generation,&state,vpp1);
+            if(e) return e==-EIO?CS_BAD_VPP:status_of(e);
+            s->config_vpp=vpp1;
+        }
+        if(irq) {
+            int e=pcc_irq_steering_owned(s->device,s->generation,&state,enable);
+            if(e) {
+                /* all or nothing: the Vpp set above is put back */
+                if(vpp && vpp1!=old && !pcc_vpp_owned(s->device,s->generation,&state,old)) s->config_vpp=old;
+                return e==-EINVAL?CS_BAD_IRQ:e==-EIO?CS_BAD_ATTRIBUTE:status_of(e);
+            }
+            s->config_attributes=(uint16_t)((s->config_attributes&~2u)|(enable?2u:0));
+        }
+        return CS_SUCCESS;
+    }
+    if(get16(packet+2)) return CS_BAD_ATTRIBUTE;
+    if(sequence_running(s)) return CS_BUSY;
+    if(s->exclusive_client && s->exclusive_client!=c) return CS_IN_USE;
+    struct staged t={NULL,&t.head,pcc_owned(s->device,s->generation)};
+    if(call->function==0x11) {
+        /* SCO ResetFunction: IN_USE while another client's configuration
+         * holds the card; the result arrives as RESET_COMPLETE. */
+        if(s->configuration_client && s->configuration_client!=c) return CS_IN_USE;
+        stage_subscribed(s,&t,EV_RESET_REQUEST,0);
+        if(!commit(s,&t)) return owned(s,s->generation,s->host_generation)?CS_OUT_OF_RESOURCE:CS_NO_CARD;
+        s->reset_client=c;s->reset_refusal=0;s->reset_status=0;s->reset_phase=1;
+        return CS_SUCCESS;
+    }
+    /* RequestExclusive: EXCLUSIVE_REQUEST to every other client (no event
+     * mask class covers it); the grant or denial is EXCLUSIVE_COMPLETE. */
+    if(s->exclusive_client==c) return CS_IN_USE;
+    for(struct ndis_card_client *p=s->clients;t.ok && p;p=p->next) if(p!=c) stage(s,&t,p,EV_EXCLUSIVE_REQUEST,0,!p->closing);
+    if(!commit(s,&t)) return owned(s,s->generation,s->host_generation)?CS_OUT_OF_RESOURCE:CS_NO_CARD;
+    s->exclusive_pending=c;s->exclusive_refusal=0;s->exclusive_phase=1;
+    return CS_SUCCESS;
+}
+/* A callback's nonzero return refuses RESET_REQUEST or EXCLUSIVE_REQUEST. */
+static void refused(struct ndis_card_services *s,uint8_t function,uint32_t status)
+{
+    uint32_t code=status&0xffff?status&0xffff:CS_GENERAL_FAILURE;
+    if(!status) return;
+    if(function==EV_RESET_REQUEST && s->reset_phase==1 && !s->reset_refusal) s->reset_refusal=code;
+    if(function==EV_EXCLUSIVE_REQUEST && s->exclusive_phase==1 && !s->exclusive_refusal) s->exclusive_refusal=code;
+}
+static bool quiet(const struct ndis_card_services *s)
+{
+    for(const struct ndis_card_client *c=s->clients;c;c=c->next) if(c->head || c->token) return false;
+    return true;
+}
+/* The PC Card Standard sequences, one step per quiet poll: every event of
+ * the previous step has been delivered and its callback has returned. */
+static void sequences(struct ndis_card_services *s)
+{
+    if(!sequence_running(s) || !quiet(s)) return;
+    const bool gone=s->removing || s->revoked || !owned(s,s->generation,s->host_generation);
+    struct staged t={NULL,&t.head,!gone};
+    if(s->reset_phase) {
+        struct ndis_card_client *c=s->reset_client;
+        if(gone) { s->reset_phase=0;s->reset_client=NULL;return; } /* CARD_REMOVAL replaces it */
+        if(s->reset_phase==1) {
+            if(s->reset_refusal) {
+                stage(s,&t,c,EV_RESET_COMPLETE,(uint16_t)s->reset_refusal,1);
+                if(commit(s,&t)) { s->reset_phase=0;s->reset_client=NULL; }
+                return;
+            }
+            stage_subscribed(s,&t,EV_RESET_PHYSICAL,0);
+            if(commit(s,&t)) s->reset_phase=2;
+            return;
+        }
+        if(s->reset_phase==2) {
+            /* Linux pcmcia_reset_card: the clients' suspend, the socket
+             * reset, then resume; the explicit configuration is rewritten. */
+            int e=pcc_reset_owned(s->device,s->generation);
+            if(e==-EAGAIN) return;
+            /* The engine serves one 16-bit insertion: -EPERM (CardBus)
+             * cannot occur and would be a general failure. */
+            s->reset_status=(uint16_t)status_of(e);s->reset_phase=3;
+            if(!owned(s,s->generation,s->host_generation)) { s->reset_phase=0;s->reset_client=NULL;return; }
+        }
+        stage_subscribed(s,&t,EV_CARD_RESET,0);
+        stage(s,&t,c,EV_RESET_COMPLETE,s->reset_status,1);
+        if(commit(s,&t)) { s->reset_phase=0;s->reset_client=NULL; }
+        return;
+    }
+    struct ndis_card_client *c=s->exclusive_pending;
+    if(gone) { s->exclusive_phase=0;s->exclusive_pending=NULL;return; }
+    if(s->exclusive_refusal) {
+        stage(s,&t,c,EV_EXCLUSIVE_COMPLETE,(uint16_t)s->exclusive_refusal,1);
+        if(commit(s,&t)) { s->exclusive_phase=0;s->exclusive_pending=NULL; }
+        return;
+    }
+    /* Windows CE CardRequestExclusive: CARD_REMOVAL to the other clients,
+     * then CARD_INSERTION and EXCLUSIVE_COMPLETE to the requester. */
+    for(struct ndis_card_client *p=s->clients;t.ok && p;p=p->next)
+        if(p!=c) stage(s,&t,p,EV_CARD_REMOVAL,0,subscriptions(s,p,EV_CARD_REMOVAL));
+    stage(s,&t,c,EV_CARD_INSERTION,0,1);
+    stage(s,&t,c,EV_EXCLUSIVE_COMPLETE,0,1);
+    if(commit(s,&t)) { s->exclusive_client=c;s->exclusive_pending=NULL;s->exclusive_phase=0;c->insertion_pending=false; }
+}
 bool ndis_card_services_cleanup(struct ndis_card_services *s)
 {
     if(!s || !s->pinned || !s->revoked || s->in_service) return false;
@@ -432,7 +710,7 @@ bool ndis_card_services_cleanup(struct ndis_card_services *s)
     while(s->windows && ok) ok=release_window(s,&s->windows);
     if(ok && s->configuration_client) {
         if(pcc_release_configuration(s->device,s->generation,&state)) ok=false;
-        else { s->configuration_client->configured=false;s->configuration_client=NULL; }
+        else { s->configuration_client->configured=false;s->configuration_client=NULL;s->config_attributes=0; }
     }
     if(ok && s->io_client) {
         if(pcc_release_io(s->device,s->generation,&state)) ok=false;
@@ -443,22 +721,27 @@ bool ndis_card_services_cleanup(struct ndis_card_services *s)
 }
 bool ndis_card_services_event(struct ndis_card_services *s,uint8_t function,uint16_t info)
 {
-    if(!s || s->in_service || (function!=0x40 && function!=5) || !owned(s,s->generation,s->host_generation)) return false;
+    if(!s || s->in_service || (function!=EV_CARD_INSERTION && function!=EV_CARD_REMOVAL &&
+       function!=EV_PM_RESUME && function!=EV_PM_SUSPEND) || !owned(s,s->generation,s->host_generation)) return false;
     s->in_service++;
-    bool ok=function==5 || pcc_owned(s->device,s->generation);
-    /* Stage every recipient before publishing any event. Reuse the
-     * temporary chain's client order; no extra recipient array or cap. */
-    struct card_event *head=NULL,**tail=&head;
-    for(struct ndis_card_client *c=s->clients;ok && c;c=c->next) for(unsigned i=0,n=subscriptions(c,function);ok && i<n;i++) {
-        struct card_event *e=new_event(s,c,function,s->socket,info);
-        if(!e) ok=false;else { *tail=e;tail=&e->next; }
-    }
-    ok=ok && owned(s,s->generation,s->host_generation);
-    if(ok) for(struct ndis_card_client *c=s->clients;c;c=c->next) for(unsigned i=0,n=subscriptions(c,function);i<n;i++) {
-        struct card_event *e=head;head=e->next;e->next=NULL;append_event(c,e);
-    }
-    while(head) { struct card_event *e=head;head=e->next;s->memory.free(s->memory.context,e,sizeof(*e)); }
+    /* Stage every recipient before publishing any event; no recipient cap. */
+    struct staged t={NULL,&t.head,function==EV_CARD_REMOVAL || pcc_owned(s->device,s->generation)};
+    stage_subscribed(s,&t,function,info);
+    bool ok=commit(s,&t);
     s->in_service--;return ok;
+}
+int ndis_card_services_power(struct ndis_card_services *s,bool suspend)
+{
+    if(!s) return -EINVAL;
+    if(s->in_service) return -EAGAIN;
+    if(s->removing || !owned(s,s->generation,s->host_generation) || !pcc_owned(s->device,s->generation)) return -ENODEV;
+    return ndis_card_services_event(s,suspend?EV_PM_SUSPEND:EV_PM_RESUME,0)?0:-ENOMEM;
+}
+bool ndis_card_services_busy(const struct ndis_card_services *s)
+{
+    if(!s) return false;
+    for(const struct ndis_card_client *c=s->clients;c;c=c->next) if(c->head || c->token) return true;
+    return false;
 }
 int ndis_card_services_remove(struct ndis_card_services *s,uint16_t info)
 {
@@ -484,21 +767,23 @@ void ndis_card_services_poll(struct ndis_card_services *s)
     s->in_service++;
     for(struct ndis_card_client **p=&s->clients;*p;) {
         struct ndis_card_client *c=*p;
-        uint32_t status;
-        if(c->token && (s->transport.complete(s->transport.context,c->token,&status) ||
-           ((s->revoked || c->closing) && s->transport.idle(s->transport.context,c->token)))) c->token=0;
+        uint32_t status=0;
+        if(c->token && s->transport.complete(s->transport.context,c->token,&status)) {
+            c->token=0;refused(s,c->active,status);
+        } else if(c->token && (s->revoked || c->closing) && s->transport.idle(s->transport.context,c->token)) c->token=0;
         if(c->closing && !c->token) {
             *p=c->next;free_events(s,c);s->memory.free(s->memory.context,c,sizeof(*c));continue;
         }
         if(!c->token && !c->closing && c->head && owned(s,s->generation,s->host_generation)) {
             struct card_event *e=c->head;uint32_t token=0;
             if(s->transport.enqueue(s->transport.context,c->callback,&e->registers,&token) && token) {
-                c->token=token;c->head=e->next;if(!c->head) c->tail=NULL;
+                c->token=token;c->active=e->registers.function;c->head=e->next;if(!c->head) c->tail=NULL;
                 s->memory.free(s->memory.context,e,sizeof(*e));
             }
         }
         p=&c->next;
     }
+    sequences(s);
     s->in_service--;
 }
 static void poll_owner(void *context,uint32_t generation,uint32_t host)
@@ -534,7 +819,8 @@ static bool services(void *context,uint32_t generation,uint32_t host,struct ndis
     uint32_t status=CS_UNSUPPORTED_FUNCTION;
     uint8_t packet[275]={0};
     if(s->removing && (call->function==0x10 || call->function==0x1f || call->function==0x20 ||
-       call->function==0x30 || call->function==0x21 || call->function==0x22)) {
+       call->function==0x30 || call->function==0x21 || call->function==0x22 || call->function==0x11 ||
+       call->function==0x2c || call->function==0x27 || call->function==0x36)) {
         status=CS_NO_CARD;goto done;
     }
     if(call->function==0x10 || call->function==2 || call->function==0x2e ||
@@ -547,6 +833,10 @@ static bool services(void *context,uint32_t generation,uint32_t host,struct ndis
     }
     if(call->function==0x21 || call->function==0x14 || call->function==0x17 || call->function==0x1d) {
         status=window_service(s,call);goto done;
+    }
+    if(call->function==0x04 || call->function==0x0c || call->function==0x11 || call->function==0x27 ||
+       call->function==0x2c || call->function==0x2d || call->function==0x36) {
+        status=card_service(s,call);goto done;
     }
     if(call->function==0x0b) {
         static const char vendor[]="CiukiOS Card Services";
@@ -616,6 +906,10 @@ static bool services(void *context,uint32_t generation,uint32_t host,struct ndis
         else { c->next=s->cursors;s->cursors=c; }
     }
  done:
+    if(status==CS_UNSUPPORTED_FUNCTION && !(s->unsupported_logged[call->function>>5]&(1u<<(call->function&31u)))) {
+        s->unsupported_logged[call->function>>5]|=1u<<(call->function&31u);
+        klog("[ndis] Card Services socket %u: function %02x answers UNSUPPORTED_FUNCTION",(unsigned)s->socket,(unsigned)call->function);
+    }
     call->status=status;s->in_service--;
     return owned(s,generation,host);
 }

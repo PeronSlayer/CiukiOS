@@ -44,3 +44,39 @@ void pcl_socket_resume_complete(struct device *dev)
 {
     WARN(__pcmcia_pm_op(dev, complete_rebind), "failed to complete resume");
 }
+
+/* fx-ndis round 2 (CiukiOS, outside the unchanged donor): Linux v6.12
+ * pcmcia_reset_card, above, for one exact insertion. Same steps (every
+ * function of the socket suspended through ds.c's callback, socket_reset
+ * waits for READY, the functions resumed), with three differences:
+ * skt_mutex is only tried (-EAGAIN when held) and the caller's insertion
+ * check runs after it is taken, so neither a removal nor a replacement
+ * card can run between the check and the reset (pccardd holds skt_mutex
+ * while it removes functions, and that removal can wait for the caller's
+ * isolated host, which must not block on the mutex); the reset's result
+ * is returned (the donor returns 0 even when socket_reset fails, leaving
+ * the functions suspended, as they stay here too); the caller's
+ * restoration runs after the resume, before skt_mutex is released. */
+int pcl_reset_card_checked(struct pcmcia_socket *skt, bool (*still)(void *), void *context,
+                           void (*restore)(struct pcmcia_socket *))
+{
+    int ret;
+    /* Never wait for skt_mutex: its holder (pccardd removing the card)
+     * can be waiting for the caller's own host. -EAGAIN: try again. */
+    if (!mutex_trylock(&skt->skt_mutex)) return -EAGAIN;
+    if (!still(context) || !(skt->state & SOCKET_PRESENT)) ret = -ENODEV;
+    else if (skt->state & SOCKET_SUSPEND) ret = -EBUSY;
+    else if (skt->state & SOCKET_CARDBUS) ret = -EPERM;
+    else {
+        if (skt->callback) skt->callback->suspend(skt);
+        mutex_lock(&skt->ops_mutex);
+        ret = socket_reset(skt);
+        mutex_unlock(&skt->ops_mutex);
+        if (ret == 0 && skt->callback) {
+            skt->callback->resume(skt);
+            if (restore) restore(skt);
+        }
+    }
+    mutex_unlock(&skt->skt_mutex);
+    return ret;
+}

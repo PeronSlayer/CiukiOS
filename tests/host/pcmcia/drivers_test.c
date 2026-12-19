@@ -300,6 +300,14 @@ static void client_card(struct mbridge *b, unsigned sock, unsigned irq, bool rep
     CHECKF(cl.manfid_len == 4 && cl.manfid[0] == 0x61 && cl.manfid[1] == 0x01 && cl.manfid[2] == 0x10 && !cl.manfid[3],
            "MANFID tuple %zu", cl.manfid_len);
     CHECKF(!cl.irq_result, "irq member %d", cl.irq_result);
+    /* fx-ndis round 2: Windows 98's device-ID inputs from the function-0
+     * walk. The CRCs come from an independent model of PCCARD _GetCRC and
+     * CONFIGMG_Get_CRC_CheckSum over the same CIS bytes (part 18). */
+    struct pcc_windows_cis wcis;
+    CHECK(pcc_windows_cis(cl.dev, pcc_generation(cl.dev), &wcis) == 0);
+    CHECKF(wcis.has_vers1 && wcis.vers1_length == 35 && !memcmp(wcis.vers1, cis_buf + 7, 35) && !wcis.vers1[35] &&
+           wcis.crc == (repeated ? 0x4387 : 0x1edf), "Windows CIS: VERS_1 %u bytes, CRC %04x", wcis.vers1_length, wcis.crc);
+    CHECK(pcc_windows_cis(cl.dev, pcc_generation(cl.dev) + 1, &wcis) == -ENODEV && !wcis.has_vers1 && !wcis.crc);
     card16.io[7] = 1;
     sim_card_irq(&card16, true);
     sim_sleep_ms(5);
@@ -359,6 +367,49 @@ static void test_client_bridge(void)
     snapshot.config_regs = 15;
     const uint8_t values[4] = { 0x41, 0x12, 0x34, 0x56 };
     CHECK(pcc_configure_owned(old, generation, &snapshot, values) == 0 && card16.cor[0] == 0x41);
+    /* fx-ndis round 2: Card Services' card-side operations on the unchanged
+     * units. GetStatus takes READY/WP/BVD from the PRR of a configured I/O
+     * card (Linux v2.6.35 pccard_get_status), card detect from the socket. */
+    uint16_t card_state = 0, socket_state = 1;
+    card16.prr[0] = 0x02;
+    CHECKF(pcc_status_owned(old, generation, &card_state, &socket_state) == 0 && (card_state & PCC_CS_DETECT) &&
+           (card_state & PCC_CS_READY) && !(card_state & PCC_CS_WRITE_PROTECT) && !socket_state,
+           "status %x/%x", card_state, socket_state);
+    card16.prr[0] = 0x0d;
+    CHECKF(pcc_status_owned(old, generation, &card_state, &socket_state) == 0 && !(card_state & PCC_CS_READY) &&
+           (card_state & (PCC_CS_WRITE_PROTECT | PCC_CS_BATTERY_LOW | PCC_CS_BATTERY_DEAD)) ==
+           (PCC_CS_WRITE_PROTECT | PCC_CS_BATTERY_LOW | PCC_CS_BATTERY_DEAD), "status %x", card_state);
+    card16.prr[0] = 0x02;
+    CHECK(pcc_status_owned(old, generation + 1, &card_state, &socket_state) == -ENODEV);
+    /* AccessConfigurationRegister: pcmcia_read/write_config_byte */
+    uint8_t reg = 0;
+    CHECK(pcc_config_register_owned(old, generation, false, 0, &reg) == 0 && reg == 0x41);
+    CHECK(pcc_config_register_owned(old, generation, false, 2, &reg) == 0 && reg == 0x12);
+    reg = 0x08;
+    CHECK(pcc_config_register_owned(old, generation, true, 2, &reg) == 0 && card16.ccsr[0] == 0x08);
+    CHECK(pcc_config_register_owned(old, generation + 1, false, 0, &reg) == -ENODEV);
+    /* ModifyConfiguration: Vpp through the socket driver's set_socket, IRQ
+     * steering on the Ricoh's ISA line (ExCA interrupt control, low nibble) */
+    CHECK(pcc_vpp_owned(old, generation, &snapshot, 120) == 0 && card16.vpp == 120 && snapshot.vpp == 120);
+    CHECK(pcc_vpp_owned(old, generation, &snapshot, 0) == 0 && card16.vpp == 0 && card16.vcc == 50);
+    CHECKF((ricoh->exca[0x03] & 0x0f) == 5, "steered line %x", ricoh->exca[0x03]);
+    CHECK(pcc_irq_steering_owned(old, generation, &snapshot, false) == 0 && !(ricoh->exca[0x03] & 0x0f));
+    /* ResetCard: one reset pulse, the READY wait, the configuration and the
+     * explicit register values written again, steering still off, no
+     * client suspend/resume (this is no standby) */
+    unsigned pulses = card16.reset_pulses;
+    card16.cor[0] = card16.ccsr[0] = 0;   /* what the card's reset clears */
+    CHECKF(pcc_reset_owned(old, generation) == 0 && card16.reset_pulses == pulses + 1 && card16.cor[0] == 0x41 &&
+           card16.ccsr[0] == 0x12 && card16.prr[0] == 0x34 && card16.scr[0] == 0x56 && !(ricoh->exca[0x03] & 0x0f) &&
+           !cl.suspends && !cl.resumes, "reset: pulses %u cor %x ccsr %x line %x suspends %u",
+           card16.reset_pulses - pulses, card16.cor[0], card16.ccsr[0], ricoh->exca[0x03] & 0x0f, cl.suspends);
+    CHECK(pcc_irq_steering_owned(old, generation, &snapshot, true) == 0 && (ricoh->exca[0x03] & 0x0f) == 5);
+    CHECK(pcc_reset_owned(old, generation + 1) == -ENODEV);
+    /* No reset starts inside the standby stage */
+    pcc_power_transition(true);
+    CHECK(pcc_reset_owned(old, generation) == -EAGAIN && card16.reset_pulses == pulses + 1);
+    pcc_power_transition(false);
+    card16.prr[0] = 0x02;
     cl.state = snapshot;
     CHECK(pcc_retain(old, generation));
     struct pcc_tuple *cursor = 0;
@@ -405,6 +456,23 @@ static void test_client_bridge(void)
     CHECK(pccard_resume_early() == -EIO && !pccard_suspended() && cl.resumes == 2);
     pccard_resume_complete();
     cl.resume_error = 0;
+    /* fx-ndis round 2: a function without a configuration before standby
+     * has none after it (pcmcia_dev_resume requests one for every bound
+     * function); a configured one gets its explicit register values back */
+    card16.cor[0] = 0;
+    CHECK(pccard_suspend() == 0);
+    sim_power_cycle();
+    CHECK(pccard_resume_early() == 0);
+    pccard_resume_complete();
+    CHECKF(card16.cor[0] == 0x41 && card16.ccsr[0] == 0x12, "explicit values after standby: cor %x ccsr %x",
+           card16.cor[0], card16.ccsr[0]);
+    CHECK(pcc_release_configuration(old, generation, &snapshot) == 0);
+    CHECK(pccard_suspend() == 0);
+    sim_power_cycle();
+    CHECK(pccard_resume_early() == 0);
+    pccard_resume_complete();
+    struct tprobe_device unlocked;
+    CHECKF(tprobe_device(ricoh_sock, 0, &unlocked) && !unlocked.locked, "configuration after standby: %d", unlocked.locked);
     sim_remove(ricoh);
     /* No cached presence can authorize work before pccardd handles CD. */
     CHECK(!pcc_owned(old, generation) && !pcc_retain(old, generation));
@@ -578,8 +646,30 @@ static void test_pata(void)
     sim_ata.card = 0;
 }
 
+/* fx-ndis round 2: CONFIGMG_Get_CRC_CheckSum and PCCARD's per-tuple bytes
+ * (expected values from the independent model, part 18). */
+static void test_windows_id(void)
+{
+    CHECK(pcc_windows_crc16(0, "123456789", 9) == 0x593c);        /* CRC-16/ARC gives 0xbb3d */
+    CHECK(pcc_windows_crc16(pcc_windows_crc16(0, "123", 3), "456789", 6) == 0x593c);
+    uint8_t data[40];
+    for (unsigned i = 0; i < sizeof(data); i++) data[i] = (uint8_t)(i + 1);
+    CHECK(pcc_windows_tuple_bytes(0x1b, data, 40, true, 0x40, 0x50) == 8 && pcc_windows_crc16(0, data, 8) == 0xc4f0);
+    CHECK(pcc_windows_tuple_bytes(0x1b, data, 40, false, 0x40, 0x50) == 40);     /* common memory */
+    CHECK(pcc_windows_tuple_bytes(0x1b, data, 40, true, 0x40, 0x40 + 80) == 40); /* registers after the data */
+    CHECK(pcc_windows_tuple_bytes(0x1b, data, 40, true, 0x40, 0x3e) == 40);      /* before it */
+    CHECK(pcc_windows_tuple_bytes(0x1b, data, 40, true, 0x40, 0x40) == 0);
+    CHECK(pcc_windows_tuple_bytes(0x1b, data, 40, true, 4, 0) == 40);            /* no CISTPL_CONFIG */
+    static const uint8_t vers1[] = { 4, 1, 'A', 'B', 0, 'C', 'D', 0, 'E', 'F', 0, 0xff };
+    CHECK(pcc_windows_tuple_bytes(0x15, vers1, sizeof(vers1), true, 4, 0) == 8 && pcc_windows_crc16(0, vers1, 8) == 0xf9a4);
+    CHECK(pcc_windows_tuple_bytes(0x15, vers1, 6, true, 4, 0) == 6);
+    CHECK(pcc_windows_tuple_bytes(0x20, vers1, sizeof(vers1), true, 4, 0) == sizeof(vers1));
+    static const uint8_t big[200];
+    CHECK(pcc_windows_tuple_bytes(0x01, big, sizeof(big), false, 0, 0) == 128);
+}
 static void body(void)
 {
+    test_windows_id();
     test_start();
     test_serial();
     test_serial_stop_and_standby();

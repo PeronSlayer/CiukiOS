@@ -51,6 +51,19 @@ struct ndis_card_services {
     unsigned in_service;
     bool pinned,revoked;
     bool removing,removal_queued;
+    /* fx-ndis round 2. ResetCard and Request/ReleaseExclusive run as the
+     * PC Card Standard's event sequences (phase 0: none runs). */
+    struct ndis_card_client *reset_client,*exclusive_client,*exclusive_pending;
+    uint32_t reset_refusal,exclusive_refusal;
+    uint16_t reset_status;
+    uint8_t reset_phase,exclusive_phase;
+    /* The locked configuration as RequestConfiguration/ModifyConfiguration
+     * set it, for GetConfigurationInfo: COR, CCSR, PRR, SCR as written. */
+    uint8_t config_values[4],config_int_type,config_present,config_vpp;
+    uint16_t config_attributes;
+    /* Function codes that answered UNSUPPORTED_FUNCTION, logged once each
+     * (the runtime evidence of a client request this engine lacks). */
+    uint32_t unsupported_logged[8];
 };
 /* Initializes kernel-owned zero storage; does not acquire until backend_open.
  * Set transport before opening to enable asynchronous client registration.
@@ -63,9 +76,19 @@ int ndis_card_services_native(struct ndis_card_services *,struct ndis_native *,
                               struct pcc_dev *,struct ndis_vxd_card_owner *);
 void ndis_card_services_poll(struct ndis_card_services *);
 /* Queue an actual socket event for this insertion, atomically for all
- * interested clients. False on allocation failure, stale owner or bad event.
+ * interested clients: CARD_INSERTION 40h and CARD_REMOVAL 05h (event mask
+ * bit 7, card detect), PM_RESUME 0Bh and PM_SUSPEND 0Ch (bit 8, power
+ * management). False on allocation failure, stale owner or bad event.
  * The socket caller must handle failure; it must not silently drop removal. */
 bool ndis_card_services_event(struct ndis_card_services *,uint8_t function,uint16_t info);
+/* True while a client still has a queued or running event callback. */
+bool ndis_card_services_busy(const struct ndis_card_services *);
+/* System standby (fx-ndis round 2): PM_SUSPEND 0Ch (suspend) or PM_RESUME
+ * 0Bh to every client whose global or socket mask selects power management
+ * (bit 8), published atomically as ndis_card_services_event. 0 queued (or
+ * no subscriber), -EAGAIN while a service call or poll runs (retry),
+ * -ENODEV when this owner or its insertion is gone, -ENOMEM. */
+int ndis_card_services_power(struct ndis_card_services *,bool suspend);
 /* Bound remove/Stop callback, before host revoke: publish removal once,
  * poll the isolated transport, and wait for every queued/running callback.
  * 0 means returned, -EAGAIN pending, -ENOMEM notification allocation failed,
