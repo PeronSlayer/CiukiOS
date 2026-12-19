@@ -2,8 +2,12 @@
 
 from contextlib import redirect_stdout
 from copy import deepcopy
+import fnmatch
+import importlib
+import inspect
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -288,6 +292,127 @@ class GateTests(unittest.TestCase):
             with self.assertRaisesRegex(release.Refusal, "unavailable"):
                 release.check_release_gates(info, False)
 
+    # fx-secusers2 (lead decision 3): a declared pending case counts through
+    # the host tests it names (host-sweep of the same source commit) and the
+    # recorded gates it names; anything else keeps the gate INCOMPLETE.
+    def pending_fixture(self, row=None, **pending):
+        declaration = {"directive": "H03", "reason": "fixture",
+                       "host_tests": ["tests/host/security/test_accounts.py"], **pending}
+        self.suite["cases"].append({"id": "pend", "pending": declaration})
+        save(self.root / "tests/suites/fixture.json", self.suite)
+        self.sweep = gate(gates.HOST_SWEEP)
+        self.hardware = gate("t23-standby-resume", "physical machine")
+        self.pending_data = {"schema_version": 1, "gates": [self.sweep, self.hardware, self.runner]}
+        evidence = {"outcome": "not_run", "reason": "pending H03: fixture",
+                    "image": {"sha256": self.hashes["disk_sha256"]}}
+        pend = {"case": "pend", "outcome": "not_run", "evidence": evidence, **(row or {})}
+        return {**self.summary, "cases": [*self.summary["cases"], pend]}
+
+    def runner_row(self, hashes=None):
+        return next(r for r in self.report(self.pending_data, hashes)["gates"] if r["id"] == "suite")
+
+    def test_pending_case_counts_through_the_host_sweep_of_its_commit(self):
+        path = self.runner_record(self.pending_fixture())
+        record = gates.read_json(path)
+        # The record keeps the runner's own verdict: the case did not run.
+        self.assertEqual(record["result"], "INCOMPLETE")
+        self.assertIn("pend: not_run (pending; the report counts it only through host-sweep)", record["problems"])
+        row = self.runner_row()
+        self.assertEqual(row["result"], "INCOMPLETE")   # missing evidence
+        self.assertIn("pend: pending, evidence not passed: host-sweep NOT RUN (missing evidence)", row["reason"])
+        self.record(self.sweep)
+        row = self.runner_row()
+        self.assertEqual(row["result"], "PASS")
+        self.assertIn("pending, counted through named evidence: pend", row["reason"])
+        self.record(self.hardware)   # the inventory's other required gate
+        self.assertTrue(self.report(self.pending_data)["ready"])
+        # A forged record cannot claim the PASS the runner did not give.
+        record["result"] = "PASS"
+        save(path, record)
+        self.assertIn("contradicts", self.runner_row()["reason"])
+
+    def test_pending_case_failed_or_incomplete_host_sweep_blocks(self):
+        self.runner_record(self.pending_fixture())
+        for result in ("FAIL", "INCOMPLETE", "NOT RUN"):
+            with self.subTest(result=result):
+                self.record(self.sweep, result)
+                row = self.runner_row()
+                self.assertEqual(row["result"], "INCOMPLETE")
+                self.assertIn(f"host-sweep {result} (fixture observation)", row["reason"])
+        self.record(self.sweep)
+        self.assertEqual(self.runner_row()["result"], "PASS")
+        self.record(self.sweep, "FAIL")   # a later failure supersedes the pass
+        self.assertEqual(self.runner_row()["result"], "INCOMPLETE")
+
+    def test_pending_case_needs_the_host_sweep_of_the_same_commit(self):
+        self.runner_record(self.pending_fixture())
+        other = {**self.hashes, "source_commit": "d" * 40}
+        self.record(self.sweep, hashes=other)
+        row = self.runner_row()
+        self.assertEqual(row["result"], "INCOMPLETE")
+        self.assertIn("host-sweep NOT RUN (stale evidence", row["reason"])
+        # The same media and runner record count for the commit whose sweep passed.
+        self.assertEqual(self.runner_row(other)["result"], "PASS")
+        # A changed host-sweep definition makes its old record stale as well.
+        changed = deepcopy(self.pending_data)
+        changed["gates"][0]["command"] = "another sweep"
+        row = next(r for r in self.report(changed, other)["gates"] if r["id"] == "suite")
+        self.assertEqual(row["result"], "INCOMPLETE")
+
+    def test_pending_case_hardware_record_missing_then_present(self):
+        self.runner_record(self.pending_fixture(evidence_gates=["t23-standby-resume"]))
+        self.record(self.sweep)
+        row = self.runner_row()
+        self.assertEqual(row["result"], "INCOMPLETE")
+        self.assertIn("t23-standby-resume NOT RUN (missing evidence)", row["reason"])
+        self.record(self.hardware, hashes={**self.hashes, "disk_sha256": "d" * 64})   # other media
+        self.assertIn("t23-standby-resume NOT RUN (stale evidence", self.runner_row()["reason"])
+        self.record(self.hardware, "FAIL")
+        self.assertIn("t23-standby-resume FAIL", self.runner_row()["reason"])
+        self.record(self.hardware)
+        row = self.runner_row()
+        self.assertEqual(row["result"], "PASS")
+        self.assertTrue(self.report(self.pending_data)["ready"])
+        # The hardware record alone never replaces the host sweep.
+        self.record(self.sweep, "FAIL")
+        self.assertEqual(self.runner_row()["result"], "INCOMPLETE")
+
+    def test_pending_evidence_never_weakens_other_outcomes(self):
+        cases = {
+            "fail row": ({"outcome": "fail"}, {}, "FAIL"),
+            "embedded fail": ({"evidence": {"outcome": "fail", "reason": "pending H03: fixture",
+                                            "image": {"sha256": "a" * 64}}}, {}, "FAIL"),
+            "not a pending end": ({"evidence": {"outcome": "not_run", "reason": "prerequisite failed",
+                                                "image": {"sha256": "a" * 64}}}, {}, "INCOMPLETE"),
+            "required pending": ({"evidence": {"outcome": "not_run", "reason": "required pending H03: fixture",
+                                               "image": {"sha256": "a" * 64}}}, {"blocking": True}, "INCOMPLETE"),
+            "blocking declaration": ({}, {"blocking": True}, "INCOMPLETE"),
+            "no host tests": ({}, {"host_tests": []}, "INCOMPLETE"),
+            "malformed host test": ({}, {"host_tests": ["tests/host/security/accounts_test.c"]}, "INCOMPLETE"),
+            "stale media": ({"evidence": {"outcome": "not_run", "reason": "pending H03: fixture",
+                                          "image": {"sha256": "d" * 64}}}, {}, "INCOMPLETE"),
+            "unknown gate": ({}, {"evidence_gates": ["absent-gate"]}, "INCOMPLETE"),
+            "runner gate": ({}, {"evidence_gates": ["suite"]}, "INCOMPLETE"),
+        }
+        for label, (row, pending, expected) in cases.items():
+            with self.subTest(case=label):
+                self.setUp()
+                summary = self.pending_fixture(row, **pending)
+                self.record(self.sweep)
+                self.record(self.hardware)
+                if expected == "FAIL":
+                    self.assertEqual(gates.runner_result(self.root, self.runner, summary, self.hashes)[0], "FAIL")
+                self.runner_record(summary)
+                self.assertEqual(self.runner_row()["result"], expected)
+        # The lookup is the report's: without it a pending case stays INCOMPLETE.
+        self.setUp()
+        summary = self.pending_fixture()
+        self.assertEqual(gates.runner_result(self.root, self.runner, summary, self.hashes)[0], "INCOMPLETE")
+        counted = []
+        self.assertEqual(gates.runner_result(self.root, self.runner, summary, self.hashes,
+                                             lookup=lambda name: ("PASS", "fixture"), counted=counted), ("PASS", []))
+        self.assertEqual(counted, ["pend"])
+
     def test_cli_record_and_report(self):
         save(self.root / gates.INVENTORY, {"schema_version": 1, "gates": [self.host]})
         args = ["--disk-sha256", self.hashes["disk_sha256"], "--iso-sha256", self.hashes["iso_sha256"],
@@ -317,6 +442,73 @@ class InventoryTests(unittest.TestCase):
         cases, _ = gates.suite_definition(ROOT, "acc-t23")
         self.assertEqual(len([c for c in cases if not c.get("_wan")]), 84)
         self.assertTrue(any("selftest" in c for c in cases))
+
+    def test_pending_host_tests_run_unskipped_in_the_host_sweep(self):
+        """fx-secusers2: this check is part of the host sweep, so a PASS
+        host-sweep record of a commit proves that every host test a pending
+        case names there exists, is collected by `make test-host` (unittest
+        discovery from tests/host: test*.py modules in regular packages) and
+        is not skipped (a skip still ends the run OK)."""
+        inventory = {g["id"]: g for g in gates.inventory(gates.read_json(ROOT / gates.INVENTORY))}
+        self.assertEqual(inventory[gates.HOST_SWEEP]["kind"], "host suite")
+        self.assertEqual(inventory[gates.HOST_SWEEP]["command"], "nice -n 19 make test-host")
+        target = (ROOT / "Makefile").read_text().split("\ntest-host:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("\t@python3 -m unittest discover -s tests/host\n", target + "\n")
+        host = ROOT / "tests/host"
+        if str(host) not in sys.path:
+            sys.path.insert(0, str(host))
+        named = 0
+        for path in sorted((ROOT / "tests/suites").glob("*.json")):
+            for case in gates.read_json(path)["cases"]:
+                pending = case.get("pending") or {}
+                if "host_tests" not in pending and "evidence_gates" not in pending:
+                    continue
+                with self.subTest(suite=path.stem, case=case.get("id")):
+                    self.assertIsNotNone(gates.pending_evidence(case))
+                    for name in pending.get("evidence_gates", []):
+                        self.assertIn(inventory[name]["kind"], gates.EVIDENCE_KINDS)
+                    for reference in pending["host_tests"]:
+                        named += 1
+                        self.check_host_test(host, reference)
+        self.assertGreaterEqual(named, 7)
+        # The check refuses what the sweep would not run: a missing module, a
+        # runtime skipTest and the opt-in H06 fork cell (h06-fork's own gate).
+        refused = ["tests/host/security/test_absent_fixture.py",
+                   "tests/host/test_cxw32zip.py::CxW32Zip.test_target_compilation"]
+        if os.environ.get("CIUKI_H06_FORK") != "1":
+            refused.append("tests/host/security/test_dos_identity.py::DosIdentityTests.test_absolute_sectors_on_the_fork")
+        for reference in refused:
+            with self.subTest(refused=reference), self.assertRaises(AssertionError):
+                self.check_host_test(host, reference)
+
+    def check_host_test(self, host, reference):
+        file, _, member = reference.partition("::")
+        module_path = ROOT / file
+        self.assertTrue(module_path.is_file(), reference)
+        self.assertTrue(fnmatch.fnmatch(module_path.name, "test*.py"), reference)
+        relative = module_path.relative_to(host)
+        directory = host
+        for part in relative.parts[:-1]:   # discovery enters regular packages only
+            directory = directory / part
+            self.assertTrue((directory / "__init__.py").is_file(), reference)
+        module_name = ".".join((*relative.parts[:-1], module_path.stem))
+        module = importlib.import_module(module_name)
+        self.assertFalse(hasattr(module, "load_tests"), reference)   # discovery would defer to it
+        suite = unittest.defaultTestLoader.loadTestsFromName(module_name + ("." + member if member else ""))
+
+        def flat(item):
+            for test in item:
+                yield from (flat(test) if isinstance(test, unittest.TestSuite) else (test,))
+        tests = list(flat(suite))
+        self.assertTrue(tests, reference)
+        for test in tests:
+            self.assertNotIsInstance(test, unittest.loader._FailedTest, reference)
+            cls, method = type(test), getattr(type(test), test._testMethodName)
+            self.assertFalse(getattr(cls, "__unittest_skip__", False), test.id())
+            self.assertFalse(getattr(method, "__unittest_skip__", False), test.id())
+            for code in (method, *(cls.__dict__[n] for n in ("setUp", "setUpClass") if n in cls.__dict__)):
+                source = inspect.getsource(getattr(code, "__func__", code))
+                self.assertNotRegex(source, r"skipTest|SkipTest", test.id())
 
     def test_complete_real_suite_shape_needs_live_gate_and_extender_certificates(self):
         hashes = gates.identity("a" * 64, "b" * 64, "c" * 40)

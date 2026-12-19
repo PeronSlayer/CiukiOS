@@ -157,3 +157,49 @@ fixture digest to equal the runner's tested image digest, even if a fixture
 claims the public disk digest directly. The paired ISO binding remains exact.
 This remains trusted local evidence under the existing operator trust boundary;
 the record is not an authenticated attestation. Payload details stay local.
+
+## Round 3: pending cases counted through named evidence (fx-secusers2)
+
+Lead decision 3 of fx-secusers2 (2026-12-19): a pending case of a QEMU suite
+counts for its gate only through the host tests it names
+(`pending.host_tests`), which must have passed in the `host-sweep` record of
+the same source commit, and through the further gates it names
+(`pending.evidence_gates`). The rule, its limits and the reasons are in
+[test architecture](../design/test-architecture.md#security-runtime-cases-amendment-sec-user-06-2026-10-28).
+The recorder change:
+
+- `runner_result` takes the report's evidence lookup. Without it (at
+  `record` time) such a case keeps the runner's own verdict, so a
+  `sec-users` record stays INCOMPLETE while its pending cases did not run.
+  `report` checks the stored verdict against the snapshot as before, then
+  applies the evidence of the identity it reports on. The PASS row names the
+  counted cases; a missing, failed, incomplete or stale evidence record names
+  the case and the gate.
+- Evidence gates are non-runner gates (host suite, static image check,
+  virtual machine import, physical machine). A runner gate or an unknown id is
+  never evidence.
+- The inventory gains two required gates: `t23-standby-resume` (physical
+  machine; sec-users su-10-resume) and `h06-fork` (host suite; sec-users
+  su-r1-dos, the INT 25h/26h/7305h cell that `make test-host` skips).
+
+Record them like any other host or manual gate, after reviewing the run:
+
+```bash
+python3 scripts/release_gates.py record \
+  --gate h06-fork --result PASS --by lead \
+  --disk-sha256 "$DISK_SHA" --iso-sha256 "$ISO_SHA" \
+  --source-commit "$SOURCE_COMMIT" --output "$H06_FORK_LOG"
+
+python3 scripts/release_gates.py record \
+  --gate t23-standby-resume --result PASS --by lead \
+  --disk-sha256 "$DISK_SHA" --iso-sha256 "$ISO_SHA" \
+  --source-commit "$SOURCE_COMMIT" \
+  --note 'T23 identity; password on resume armed, Stand by, wake; locked before any frame; wrong password refused, right one resumed; log lines'
+```
+
+`tests/host/test_release_gates.py` covers pass, missing, failed or incomplete
+host sweep, another commit, a changed sweep definition, the hardware record
+missing, on other media, failed and present, and the outcomes the evidence
+can never change (a failing row, a conflicting embedded verdict, a non-pending
+`not_run`, a required pending case, a declaration without host tests, stale
+media, an unknown or runner evidence gate).

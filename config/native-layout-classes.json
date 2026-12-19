@@ -491,6 +491,18 @@
         "reason": "Release commands, host VM files, source archives or published payload descriptions; these records do not perform installed folder lookup or grant migration ownership.",
         "hits": [
           [
+            "48f09b5a4033a86dbf24f9e3e34e89ba72668bd021e9a1cafd0ec6137dda8090",
+            [
+              95
+            ]
+          ],
+          [
+            "330e862fe2a5b7d436aa3813baaebd5092318d4d1d70406fdf4d89a03a8b14f1",
+            [
+              106
+            ]
+          ],
+          [
             "1cc304f3636cfa3b24dfb5f6159300022a8f421800e4c45e06838266a937f2f9",
             [
               84
@@ -17168,6 +17180,12 @@
        ]}
     ],
     "apps/systools/sectest_main.c": [
+      {"action": "reference", "folders": ["APPLICATIONS", "COMMON_DESKTOP", "PROGRAM_FILES"],
+       "reason": "fx-secusers2: usage comment of --store naming the installer fixture folders store() creates (that consumer is classified as move); no lookup.", "hits": [
+         ["aff9496f35c4d238457f61a861a1949ed87892207248b364cb6d7103405a0698", [10]],
+         ["92903a3930b6f4f35cc8118796266f2915bf6d5c733c2dc0e80d28e2af4e9b89", [11]],
+         ["34e72e5785a0670185b22cc9c7bab02a62ee3c3c27847900426c6289a157bcd9", [12]]
+       ]},
       {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["4f3563a6a580d7bedfe159eff66975ac2128397f6136dabf698daddec516140a", [114]],

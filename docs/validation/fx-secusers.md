@@ -206,7 +206,7 @@ part of `host-sweep` (`make test-host`):
 | su-r1-restart | H07 `test_registry_checker.py`, `test_win32_broker.py`; H09 `test_secure_gate.py` | runner: service kill/restart selector |
 | su-r1-console | H11 + H07; machine-registry half runs in su-04 | runner: console/libreg fault fixture |
 
-The lead decides how the gate should count them (see the report).
+The lead decided how the gate counts them (fx-secusers2, round 2 below).
 
 ## Deviations from Windows
 
@@ -214,10 +214,117 @@ The lead decides how the gate should count them (see the report).
   XP logs on automatically again whenever a sole account has no password
   (KB 282866). With fx-secusers a CiukiUser whose password was set and removed
   stays at Welcome, as the contract requires.
-- Safe Mode enables CiukiAdministrator only when it has a password (M-Q1).
-  Windows enables the built-in Administrator in Safe Mode when no other
-  account is enabled (Local Accounts), and XP Home keeps it for Safe Mode use
-  (KB 290109).
+- Safe Mode enables CiukiAdministrator only when it has a password (M-Q1),
+  whatever other accounts are enabled. Windows enables the built-in
+  Administrator in Safe Mode when no other account is enabled (Local
+  Accounts), and XP Home keeps it for Safe Mode use (KB 290109).
 - Start > Lock has a Start menu item (Win+L and the Ctrl+Alt+Del security menu
   as well). XP had no Start menu Lock item; it locks through Win+L and the
   Windows Security dialog (KB 294317).
+
+## Round 2 (fx-secusers2, 2026-12-19)
+
+Lead decisions on round 1: `sectest --store` stays; the Quake III Arena Demo
+anchor in `security_policy.c` stays for the beta; pending cases count through
+their named host evidence (decision 3); User Accounts shows CiukiAdministrator
+in Safe Mode as XP does (decision 4). Round 1 review (SHIP, seven Lows):
+`build/codex/evidence/secusers-review-r1.md` in the round 2 worktree.
+
+### Sources (round 2)
+
+- KB 290109 (XP Home, Microsoft text on an archive mirror,
+  <https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/290/109.HTM>,
+  read 2026-12-19): "The Administrator account is not displayed in User
+  Accounts unless the computer is in Safe mode."
+- Microsoft Learn, [Local Accounts](https://learn.microsoft.com/en-us/windows/security/identity-protection/access-control/local-accounts)
+  (read 2026-12-19): "If no other account is enabled, safe mode automatically
+  enables the Administrator account." and "When you start the computer in
+  normal mode instead of safe mode, the Administrator account is disabled."
+- Python, [unittest](https://docs.python.org/3/library/unittest.html) (read
+  2026-12-19), Test Discovery: "tests are not searched in subdirectories that
+  do not contain `__init__.py`" (3.14); Skipping tests: a skip decorator or
+  `TestCase.skipTest()`, and the example run of four skipped tests ends
+  "OK (skipped=4)".
+
+### Decision 3: pending cases through named evidence
+
+- Each sec-users pending case names its host tests (`pending.host_tests`):
+
+  | Case | Host tests (all in `make test-host`) | Further record |
+  | --- | --- | --- |
+  | su-02-setup | H08 `test_provisioning.py` | none (the CD install itself is the separate `f9-setup-install` gate) |
+  | su-10-resume | H12 `test_account_controls.py` | `t23-standby-resume` (physical machine) |
+  | su-r2-status | H01 `test_credentials.py`, H02 `test_owner_policy.py`, H03 `test_accounts.py` | none |
+  | su-r2-profile | H03 `test_accounts.py`, H11 `test_identity_facades.py`, `test_runtime_protocol.py` | none |
+  | su-r1-dos | H06 `test_dos_identity.py`: identity views and stores, title stores, VM lifecycle and INT 13h | `h06-fork` (host suite, `CIUKI_H06_FORK=1`) |
+  | su-r1-restart | H07 `test_win32_broker.py`, `test_registry_checker.py`, H09 `test_secure_gate.py` | none |
+  | su-r1-console | H11 `test_identity_facades.py`, H07 `test_win32_broker.py` | none |
+
+- su-r2-status and su-r2-profile now name every harness the contract maps to
+  their items (A2-4: H01/H03, A2-6: H02/H03, A2-8: H03/H11); round 1 named
+  H03 and H11 only.
+- su-r1-dos (A1-7) includes the exact INT 25h/26h and INT 21h/7305h failures.
+  Their only host check is the H57 `absolute-sectors` cell on the real fork
+  (`test_absolute_sectors_on_the_fork`), which `make test-host` skips unless
+  `CIUKI_H06_FORK=1` (it runs `tests/host/dos/run_unified_file.sh`, up to
+  5,400 s). A host-sweep PASS therefore does not cover it; the new `h06-fork`
+  gate records that run, and su-r1-dos counts only with it.
+- `scripts/release_gates.py` applies the rule; the design text is in
+  `docs/design/test-architecture.md` ("Pending cases in a release gate") and
+  the recorder notes in `docs/validation/fx-isogates.md` round 3.
+- Host tests: `tests/host/test_release_gates.py` (GateTests: pass, missing,
+  failed/incomplete, other commit, changed sweep definition, hardware record
+  missing/other media/failed/present, outcomes evidence never changes;
+  InventoryTests: every named test exists, is collected and is not skipped in
+  the sweep, with a missing module, a runtime `skipTest` and the fork cell
+  refused) and `test_runner_contract.py test_pending_cases_are_not_run_and_name_their_evidence`
+  (the suite fields, the schema refusals, the two evidence gates).
+
+### Decision 4: CiukiAdministrator in User Accounts during Safe Mode
+
+- `snapshot()` (`apps/accounts/service.c`) now reports the enabled bit from
+  `acct_enabled_now()` for management too. In a Safe Mode boot User Accounts
+  shows a passworded CiukiAdministrator as on; in a normal boot it shows the
+  stored state (off). Guest and an unset uid 500 stay as stored.
+- Nothing stored changes, and the enable/disable rules are unchanged. SSH's
+  PROFILE (`ssh_profile` subject) still reads the stored enabled bit, so SSH
+  still refuses uid 500 in Safe Mode.
+- Host test: `accounts_test safe-recovery-lookup` (H03,
+  `test_accounts.py test_safe_mode_recovery_lookup`). It now checks
+  User Accounts' LOOKUP and LIST in both boot modes, Guest, the return to a
+  normal boot, and SSH PROFILE: refused for uid 500, admitted for an enabled
+  administrator. It fails on 95d80b3bf at `accounts_test.c:449` (User
+  Accounts' Safe Mode LOOKUP).
+- In Safe Mode User Accounts offers "Turn off the account" for
+  CiukiAdministrator (it is shown on). The service rules are unchanged: while
+  CiukiAdministrator's own session runs the request is EBUSY (an active
+  account); from another administrator it commits with the stored flag still
+  off, and the page still shows it on until a normal boot. Turning it on is
+  offered only in a normal boot, as before. The host test checks both.
+
+### Review findings (round 1 review, Lows)
+
+- L1, fixed: `welcome-lists-no-other-account` (su-01) is now
+  `accounts=(?:[2-9]|\d{2,}) ` and `no-incoherent-store` (su-13)
+  `accounts=(?:[3-9]|\d{2,}) `. The product records `accounts=0` while a
+  refused first LIST waits for its one-second retry (`apps/logon/ui.c`
+  `list`: `u->count=0` on any failure; the retry in the UI step). The
+  `min 1` companions still require the real list. Runner-contract test
+  `test_welcome_count_assertions_tolerate_a_refused_list` renders the record
+  from `ui.c` for 0..18 accounts.
+- L2, fixed: the `ACCT_PUBLIC_AUTOLOGON` comment (`accounts.h`) names LOGON
+  and its sealed UI role (the AUTH endpoint).
+- L3, fixed: the `acct_enabled_now` comment states M-Q1 as the contract's own
+  decision and quotes Microsoft Learn's condition correctly.
+- L4, fixed: the `sectest_main.c` header says `--store` is for a test overlay
+  and what it leaves on an installation. No code change: su-04 needs it.
+- L5, fixed: the contract amendment defines management, says bit 2 is in
+  every LIST/LOOKUP reply, marks the old "bits 0-1 only" sentence as
+  superseded and records decision 4.
+- L6, fixed: the su-04 `stbob-done` capture is `(?!- )[^ ]+`, so `profile=-`
+  (no profile resolved) no longer satisfies it.
+- L7, fixed: `accounts.h` warns that public flag values coincide with stored
+  ones and must be built from scratch.
+- The review's out-of-scope point (a blank uid 500 password and M-Q1) is
+  unchanged; it remains an owner decision.
+

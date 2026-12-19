@@ -14,11 +14,19 @@
 #define ACCT_ENABLED 1u
 #define ACCT_BUILTIN 2u
 #define ACCT_PASSWORD_SET 4u
-/* AUTH LIST hint only; authentication remains authoritative. */
+/* Public record flags (struct acct_public, LIST/LOOKUP) share values with
+ * the stored flags around them (BLANK_LOGON == PASSWORD_SET,
+ * AUTOLOGON == READY_BLANK) but mean other things: every encoder builds them
+ * from scratch (service.c snapshot). Never copy stored bits into a public
+ * record (p->flags = r->flags & ...): that would publish READY_BLANK as
+ * the automatic-logon mark. */
+/* A blank-password account (fx-accounts2) in every LIST/LOOKUP reply; a hint
+ * only, authentication remains authoritative. */
 #define ACCT_PUBLIC_BLANK_LOGON 4u
-/* fx-secusers: AUTH LIST hint to LOGON only (no other subject sees it): the
- * store still holds the ready image's automatic-logon exception for this
- * record (uid 1000 with READY_BLANK, auto_logon_uid 1000, not retired).
+/* fx-secusers: set only on AUTH endpoint LIST records, which go to LOGON and
+ * its sealed UI role (the UI ignores it); the ACCOUNTS endpoint never sees
+ * it. The store still holds the ready image's automatic-logon exception for
+ * this record (uid 1000 with READY_BLANK, auto_logon_uid 1000, not retired).
  * LOGON originates AUTOLOGON only for it; ACCOUNT still validates the whole
  * section 4.2 tuple (acct_autologon_eligible). */
 #define ACCT_PUBLIC_AUTOLOGON 8u
@@ -75,10 +83,13 @@ int acct_name_new_valid(const char *);
 int acct_blank(const struct acct_record *);
 /* fx-secusers: the account may hold a session on this boot. A stored
  * enabled account, or CiukiAdministrator (uid 500) with a password during a
- * Safe Mode boot (M-Q1; Microsoft Learn "Local Accounts": in safe mode the
- * disabled Administrator account is automatically enabled). The stored
- * flag never changes; every service that admits a session's links (AUTH,
- * the registry broker's LOOKUP) asks this one rule. */
+ * Safe Mode boot. That is the contract's own decision M-Q1, whatever other
+ * accounts are enabled. Windows differs: Microsoft Learn "Local Accounts"
+ * says a disabled Administrator can still be used in safe mode, and "If no
+ * other account is enabled, safe mode automatically enables the
+ * Administrator account"; XP Home keeps it for Safe Mode (KB 290109). The
+ * stored flag never changes; AUTH, every LIST/LOOKUP (the registry broker's
+ * LOOKUP admits the session's links) and User Accounts ask this one rule. */
 int acct_enabled_now(const struct acct_record *, int safe_mode);
 int acct_name_equal(const char *, const char *);
 int acct_reserved_name(const char *);

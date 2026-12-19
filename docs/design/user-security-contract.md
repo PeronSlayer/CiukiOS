@@ -882,20 +882,38 @@ flags@8, reserved@12=0, name[32]@16, picture[96]@48). AUTH LIST hides ineligible
 accounts. AUTH LIST additionally exposes flag bit 2 for the existing ready blank-logon
 exception: the Welcome tile submits the empty secret through the normal LOGON
 authentication exchange. This is a UI hint, never unlock or authorization proof.
-Management LIST/LOOKUP keep bits 0–1 only. Public records never include salts,
+Management LIST/LOOKUP keep bits 0–1 only (superseded for bit 2 by fx-accounts2;
+see the amendment below). Public records never include salts,
 verifiers or private paths. See [runtime conformance research](../validation/sec-runtime1.md).
-Amendment fx-secusers (2026-12-19, `docs/validation/fx-secusers.md`):
-- Since fx-accounts2, bit 2 marks every blank-password account. It is not an
-  automatic-logon hint.
+Amendment fx-secusers (2026-12-19, `docs/validation/fx-secusers.md`; wording
+corrected by fx-secusers2):
+- "Management" in the service is any administrator subject on the ACCOUNTS
+  endpoint: User Accounts, and the advapi32 and libc account lookups of an
+  administrator session. Every other caller (AUTH, SYSTEM services such as the
+  registry broker and SSH, Standard and Guest sessions) gets the enabled
+  accounts only.
+- Since fx-accounts2, bit 2 marks every blank-password account, in every
+  LIST/LOOKUP reply, management replies included. It is not an automatic-logon
+  hint.
 - AUTH LIST also sets flag bit 3 (`ACCT_PUBLIC_AUTOLOGON`) on the uid 1000
   record while the store still holds the ready image's exception:
   ready_blank_exception with the empty verifier, auto_logon_uid=1000 and
-  auto_logon_retired clear. LOGON originates AUTOLOGON only for that record;
-  ACCOUNT still validates the whole section 4.2 tuple.
-- Outside User Accounts (management), LIST/LOOKUP report each account as it is
-  on this boot. During a Safe Mode boot a CiukiAdministrator with a password is
-  enabled (M-Q1, already admitted by AUTH), so the registry broker's LOOKUP
-  admits that session. User Accounts keeps the stored state.
+  auto_logon_retired clear. It reaches LOGON and its sealed UI role (the AUTH
+  endpoint), never the ACCOUNTS endpoint; the UI ignores it. LOGON originates
+  AUTOLOGON only for that record; ACCOUNT still validates the whole section 4.2
+  tuple.
+- LIST/LOOKUP report each account as it is on this boot. During a Safe Mode boot
+  a CiukiAdministrator with a password is enabled (M-Q1, already admitted by
+  AUTH), so the registry broker's LOOKUP admits that session. fx-secusers left
+  management on the stored state; fx-secusers2 below supersedes that.
+Amendment fx-secusers2 (2026-12-19, lead decision 4, `docs/validation/fx-secusers.md`
+round 2): management LIST/LOOKUP follow the same rule. During a Safe Mode boot,
+User Accounts shows a CiukiAdministrator with a password as on, as Windows XP
+Home shows its Administrator in User Accounts only in Safe Mode (KB 290109:
+"The Administrator account is not displayed in User Accounts unless the
+computer is in Safe mode"). Outside Safe Mode management shows the stored
+state. The stored flag never changes, the enable/disable rules are unchanged,
+and SSH PROFILE still requires the stored enabled bit, so SSH refuses uid 500.
 Successful management mutations return one u64 new database generation.
 
 #### Complete authentication exchange (A2-1)
@@ -2105,17 +2123,24 @@ and matches every awaited pattern to the record its source writes; no QEMU resul
 | su-03-refusal | SU-03, A2-1 generic refusal | wired |
 | su-04-roles | SU-04..08, R1 SU-05/08 installer store and DLL, A1-9 machine libreg | wired; 256 roots, second volume, USB, HKCU/GetUserName and installer runs as a Standard user stay host (H02, H07, H11, H08) |
 | su-09-lock | SU-09, A2-2 | wired; DOS/Win32 full-screen dismissal stays host (H09) |
-| su-10-resume | SU-10 | pending: no qualified virtual standby provider |
+| su-10-resume | SU-10 | pending: no qualified virtual standby provider (H12; release gate also needs the `t23-standby-resume` record) |
 | su-11-logoff | SU-11 | wired; Win32/DOS teardown stays host (H09/H10) |
 | su-12-recovery | SU-12, M-Q1/M-Q2 | wired; Setup CD repair stays host (H08) |
 | su-13-crash | SU-13 (power cut during a creation) | wired; service kill, stale v1 lock and per-stage cuts stay host (H02/H03/H08) |
 | su-14-shutdown | SU-14 | wired |
 | su-r2-gate | A2-2/A2-3 lock, attention, epochs | wired; challenge relays and service restarts stay host (H01/H09/H10) |
-| su-r2-status | A2-4/A2-6 | pending (H03) |
-| su-r2-profile | A2-8 | pending: G32 upgrade fixture (H11) |
-| su-r1-dos | A1-7 | pending: DOS-side record probe (H06) |
+| su-r2-status | A2-4/A2-6 | pending (H01, H02, H03) |
+| su-r2-profile | A2-8 | pending: G32 upgrade fixture (H03, H11) |
+| su-r1-dos | A1-7 | pending: DOS-side record probe (H06; INT 25h/26h/7305h on the fork: `h06-fork` record) |
 | su-r1-restart | A1-8 restart journals, role restarts | pending: no runtime fault selector (H07/H09) |
 | su-r1-console | A1-10 console backing | pending: Win32 console fixture (H11) |
+
+Amendment fx-secusers2 (2026-12-19, lead decision 3): each pending case names its host tests
+(`pending.host_tests`) and any further recorded gate (`pending.evidence_gates`). The `sec-users`
+release gate counts a pending case only when the host-sweep record of the same source commit is PASS
+and every named gate has a PASS record for the same media
+([test architecture](test-architecture.md#security-runtime-cases-amendment-sec-user-06-2026-10-28)).
+It is not a runtime pass: the runtime state above stays pending.
 
 The planned `--profile qemu-desktop-1998` runs are not wired: acceptance cases fix their profile and
 the directive asks for qemu-t23.

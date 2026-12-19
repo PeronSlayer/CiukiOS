@@ -412,6 +412,15 @@ static int lookup_one(struct acct_service *s, int endpoint, uint32_t uid, uint32
     if(!e) { assert(r.count==1 && r.records[0].uid==uid); *flags=r.records[0].flags; }
     return e;
 }
+/* fx-secusers2: the enabled bit User Accounts (peer 1, an administrator on
+ * the ACCOUNTS endpoint) gets for uid in its LIST; -1 when not listed. */
+static int management_on(struct acct_service *s, uint32_t uid)
+{
+    struct acct_request q; struct acct_response r;
+    fake_request(&q,ACCT_LIST,0,0,NULL,NULL); assert(!fake_run(s,1,&q,&r));
+    for(unsigned i=0;i<r.count;++i) if(r.records[i].uid==uid) return !!(r.records[i].flags&ACCT_ENABLED);
+    return -1;
+}
 static void safe_recovery_lookup(void)
 {
     struct fake f; fake_init(&f); struct acct_service s; fake_boot(&f,&s);
@@ -426,16 +435,39 @@ static void safe_recovery_lookup(void)
     assert(lookup_one(&s,BROKER,500,&flags)==-ESRCH);
     assert(lookup_one(&s,2,500,&flags)==-ESRCH);                          /* a Standard user's lookup */
     assert(!lookup_one(&s,BROKER,1000,&flags) && (flags&1u));
+    /* User Accounts (an administrator's management view) in a normal boot: the stored state, off. */
+    assert(!lookup_one(&s,1,500,&flags) && !(flags&1u) && (flags&2u));
+    struct acct_request q; struct acct_response r;
+    assert(management_on(&s,500)==0 && management_on(&s,501)==0 && management_on(&s,1000)==1);
     /* Safe Mode: enabled for this boot, for the broker and every non-management caller. */
     for(unsigned i=0;i<FAKE_PEERS;++i) f.peers[i].subject.safe_mode=1;
     assert(!lookup_one(&s,BROKER,500,&flags) && (flags&1u) && (flags&2u));
     assert(!lookup_one(&s,2,500,&flags) && (flags&1u));
-    /* User Accounts (an administrator's management view) keeps the stored state. */
-    assert(!lookup_one(&s,1,500,&flags) && !(flags&1u) && (flags&2u));
-    struct acct_request q; struct acct_response r;
+    /* fx-secusers2 (lead decision 4): User Accounts shows it on in Safe Mode
+     * too, as XP Home shows the Administrator in User Accounts only in Safe
+     * Mode (KB 290109); Guest keeps its stored state. */
+    assert(!lookup_one(&s,1,500,&flags) && (flags&1u) && (flags&2u));
+    assert(management_on(&s,500)==1 && management_on(&s,501)==0 && management_on(&s,1000)==1);
     fake_request(&q,ACCT_LIST,0,0,NULL,NULL); assert(!fake_run(&s,0,&q,&r));
     int listed=0; for(unsigned i=0;i<r.count;++i) if(r.records[i].uid==500) listed=!!(r.records[i].flags&1u);
     assert(listed);                                                        /* LOGON's Welcome list */
+    /* The enable rules are unchanged: turning it off while its Safe Mode
+     * session runs is EBUSY; from another administrator it keeps the stored
+     * state (already off), and the page still shows it on in Safe Mode. */
+    f.active_uid=500; fake_request(&q,ACCT_ENABLE,s.db.generation,500,NULL,NULL); q.flags=0;
+    assert(fake_run(&s,1,&q,&r)==-EBUSY);
+    f.active_uid=UINT32_MAX; fake_request(&q,ACCT_ENABLE,s.db.generation,500,NULL,NULL); q.flags=0;
+    assert(!fake_run(&s,1,&q,&r) && !(s.db.records[0].flags&ACCT_ENABLED) && management_on(&s,500)==1);
+    /* Nothing else changes: SSH's PROFILE (kernel-attested SYSTEM SSH
+     * lineage) still reads the stored flag and refuses uid 500 in Safe Mode. */
+    {
+        struct acct_subject saved=f.peers[4].subject;
+        f.peers[4].subject.uid=0; f.peers[4].subject.session_id=0; f.peers[4].subject.group_count=1;
+        f.peers[4].subject.groups[0]=0; f.peers[4].subject.role=0; f.peers[4].subject.ssh_profile=1;
+        fake_request(&q,ACCT_PROFILE,0,500,NULL,NULL); assert(fake_run(&s,4,&q,&r)==-EACCES);
+        fake_request(&q,ACCT_PROFILE,0,1000,NULL,NULL); assert(!fake_run(&s,4,&q,&r));   /* an enabled administrator: admitted */
+        f.peers[4].subject=saved;
+    }
     /* Guest and an unset recovery account are never enabled by Safe Mode. */
     assert(lookup_one(&s,BROKER,501,&flags)==-ESRCH);
     assert(acct_enabled_now(&s.db.records[0],1) && !acct_enabled_now(&s.db.records[0],0) && s.db.records[0].uid==500);
@@ -444,9 +476,14 @@ static void safe_recovery_lookup(void)
     struct acct_record guest=s.db.records[1]; guest.flags|=ACCT_PASSWORD_SET;
     assert(guest.uid==501 && !acct_enabled_now(&guest,1));
     assert((s.db.records[0].flags&ACCT_ENABLED)==0);                       /* nothing stored changed */
+    /* Back to a normal boot: User Accounts shows the stored state again. */
+    for(unsigned i=0;i<FAKE_PEERS;++i) f.peers[i].subject.safe_mode=0;
+    assert(management_on(&s,500)==0 && lookup_one(&s,BROKER,500,&flags)==-ESRCH);
     acct_service_close(&s); fake_destroy(&f);
     puts("PASS fx-secusers: Safe Mode enables a passworded CiukiAdministrator for LOOKUP by the registry broker and other "
-         "services, User Accounts keeps the stored state, normal boot/Guest/unset 500 stay disabled");
+         "services, normal boot/Guest/unset 500 stay disabled");
+    puts("PASS fx-secusers2: User Accounts shows CiukiAdministrator on in Safe Mode only (stored state otherwise), "
+         "SSH PROFILE still refuses uid 500");
 }
 
 static void setup_seed(void)

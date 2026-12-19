@@ -86,7 +86,29 @@
         "disk_sha256",
         "iso_sha256"
       ],
-      "required": true
+      "required": true,
+      "description": "Every case passes, or is a non-blocking pending case whose named host tests passed in the host-sweep record of the same source commit and whose other named gates (t23-standby-resume, h06-fork) have PASS records (fx-secusers2)."
+    },
+    {
+      "id": "t23-standby-resume",
+      "kind": "physical machine",
+      "command": "manual: SU-10 on the T23: arm the password on resume, Stand by, wake; no application frame or input before the trusted lock; a wrong password stays locked, the correct password resumes the session",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true,
+      "description": "sec-users su-10-resume counts only with this record: qemu-t23 has no qualified standby provider (contract SU-10). Run the canonical Setup ISO installation or the canonical disk; note the machine identity and the serial/boot-log lines of the suspend, the resume and the lock."
+    },
+    {
+      "id": "h06-fork",
+      "kind": "host suite",
+      "command": "CIUKI_H06_FORK=1 nice -n 19 python3 -B -m unittest discover -s tests/host/security -p test_dos_identity.py",
+      "bindings": [
+        "source_commit"
+      ],
+      "required": true,
+      "description": "H06 INT 25h/26h and INT 21h/7305h on the real CiukiDOS fork (H57 absolute-sectors, tests/host/dos/run_unified_file.sh): opt-in and skipped by make test-host. sec-users su-r1-dos (A1-7) counts only with this record."
     },
     {
       "id": "lan-t23",
