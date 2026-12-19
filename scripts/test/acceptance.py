@@ -161,7 +161,7 @@ ROOT = Path(__file__).resolve().parents[2]
 KIND = 'acceptance'
 CASE_KEYS = {'id', 'kind', 'probe', 'profile', 'timeout', 'expected', 'item', 'items', 'title', 'gate', 'devices',
              'media', 'resets', 'forbid', 'steps', 'assertions', 'figures', 'disk', 'pending', 'note',
-             'browser_download', '_browser_ports', 'blocking', '_run_id', '_prune_keep', 'dos_game', 'dos_install', 'guests', '_lan', 'lan_fixture', 'winsock_probe', 'disk_resize', 'selftest', 'dos_extenders', 'play_gate',
+             'browser_download', '_browser_ports', 'blocking', '_run_id', '_prune_keep', 'dos_game', 'dos_install', 'guests', '_lan', 'lan_fixture', 'winsock_probe', 'disk_resize', 'disk_grow', 'selftest', 'dos_extenders', 'play_gate',
              'base_image', 'serial_log_bytes', 'private_payloads', 'dos_batchpause', 'cfgloss', 'fixtures', 'fault',
              'update', '_update', '_update_ports', '_update_usb'}   # fx-updatedist round 3 (update_scenario.py)
 STEP_KEYS = {'name', 'check', 'wait', 'fail', 'since', 'timeout', 'wait_event', 'settle', 'actions',
@@ -780,6 +780,10 @@ def validate_case(case, root=ROOT):
     if 'disk_resize' in case:
         import disk_resize
         disk_resize.validate(case)
+    if 'disk_grow' in case:
+        # fx-hlspace: the run's own larger disk, staged before the first boot (disk_resize.stage_grow).
+        import disk_resize
+        disk_resize.validate_grow(case)
     media = case.get('media', {})
     refuse(isinstance(media, dict) and len(media) <= 6, 'media: at most 6 generated images')
     for name, spec in media.items():

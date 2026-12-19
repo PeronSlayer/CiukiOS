@@ -2339,6 +2339,12 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         if 'disk_resize' in case:
             import disk_resize
             result['disk_resize_fixture']=disk_resize.stage(host,case,image,overlay,directory,root,cancel_event)
+        if 'disk_grow' in case:
+            # fx-hlspace: the case's own larger disk (overlay grown, canonical C: extended by the
+            # production resizer) before the first boot; never on a shared overlay.
+            import disk_resize
+            if shared_overlay is not None:raise res.Refusal('disk_grow stages a new run overlay only')
+            result['disk_grow_fixture']=disk_resize.stage_grow(host,case,image,overlay,directory,root,cancel_event)
         result['fixtures']=prepare_fixtures(host,case,directory,image,result['image']['sha256'])
         if fault_arm.armed(case):
             spec=fault_arm.validate(case);sector=None
@@ -2929,7 +2935,12 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
                     if not overlay.is_file():raise EvidenceError('no overlay to inventory')
                     # fx-hlacc3 round 2: `image` is the disk the case ran on (its base_image when set);
                     # such a case is judged on that final disk, not on the run's delta.
-                    delta=win32_inventory.overlay_delta(host,image,overlay,directory,acceptance.disk_probe(case['disk'],case))
+                    # fx-hlspace: a grown run (disk_grow) reads its overlay's C: at the grown extent.
+                    grown=result.get('disk_grow_fixture');extent={}
+                    if grown:
+                        import disk_resize
+                        extent={'after':disk_resize.grown_extent(grown)}
+                    delta=win32_inventory.overlay_delta(host,image,overlay,directory,acceptance.disk_probe(case['disk'],case),**extent)
                 except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as e:
                     delta={'error':str(e)}
                 disk=acceptance.disk_check(case['disk'],delta,case)
