@@ -485,13 +485,35 @@ static const char *const trace_events[]={"","begin","end","enter","leave","excep
  * while the program is still running; flushing never reads its buffers. */
 /* fx-gtamenu round 2 (review r1 H1): the dump's sink. w32_log waits for
  * UART room (COM1 at 38400 baud, about 3.8 KB/s: a 512-line dump is about
- * 40 s of wire time); w32_log_nowait keeps every line in the disk boot log
- * and the black box and uses only the UART's spare capacity, never
- * waiting. Hosted fixtures that supply a single sink fall back to
- * w32_log. */
+ * 40 s of wire time); w32_log_nowait never waits, and the sinks then keep
+ * only what fits (round 3, review r2 N1). The disk boot log admits a burst
+ * into its 64 KB RAM queue (256 slices of 256 bytes, bootlog.h), which the
+ * storage writer empties every 250 ms at most, and drops the slices that
+ * find it full; the network log copies every line into its own 256 KB
+ * queue, dropping its oldest entries; the black box keeps the newest 64 KB
+ * of all output; the UART takes only its spare capacity, less the
+ * evidence reserve (core/serial.c). A non-waiting burst is therefore kept
+ * small (TRACE_LEASE_LINES). Hosted fixtures that supply a single sink
+ * fall back to w32_log. */
 extern void w32_log_nowait(const char *,...) __attribute__((weak));
 typedef void (*trace_log_fn)(const char *,...);
 static trace_log_fn trace_sink(bool wait){return wait||!w32_log_nowait?w32_log:w32_log_nowait;}
+/* fx-gtamenu round 3 (review r2 N1): the lease dump is one burst of
+ * non-waiting lines that never schedules, and the boot log's RAM queue is
+ * not emptied while it runs. Round 2's 512 lines (about 193 KB) overflowed
+ * the 64 KB queue: BOOT.LOG kept about the oldest 128 lines and dropped the
+ * newest, then every protected record until the next storage turn. The
+ * newest 64 lines are kept now: the ring line and 63 records or counters.
+ * A trace line is at most 628 bytes (3 slices; about 377 bytes, 2 slices,
+ * on boot 193), so with the event=lease line the burst takes at most 192
+ * of the 256 slices (about 24 KB typical, at most 40 KB), and an empty
+ * queue keeps it whole with room for the records that follow it
+ * (tests/host/win32/diagnostics/bootlog_lease_test.c). At most
+ * TRACE_LEASE_HOT of the lines are call counters, so the records nearest
+ * the grant are kept. The ring stays for the exit dump, which writes it
+ * whole through the waiting sink (w32_diagnostic_exit). */
+#define TRACE_LEASE_LINES 64u
+#define TRACE_LEASE_HOT 16u
 static void trace_emit(struct process *p,const struct trace_snapshot *e,trace_log_fn emit){
     struct ciuki_w32_trace r=e->r;const uint32_t *v=r.value;
     uint32_t seq=e->seq,tick=e->tick,tick_delta=e->tick_delta,published=e->published,
@@ -623,6 +645,7 @@ static void trace_dump(struct process *p,struct w32_diagnostic_state *s,struct t
         }
     }
     uint32_t hot=ring->hot_count;
+    if(!diag_cmp(reason,"lease")&&hot>TRACE_LEASE_HOT)hot=TRACE_LEASE_HOT; /* the records nearest the grant first */
     if(hot>lines-1-ops)hot=lines-1-ops;
     uint32_t budget=lines-1-hot-ops,count=ring->count+ring->lookup_count+ring->heap_count;
     const struct loader_result *reads=&ring->reads;
@@ -710,8 +733,8 @@ static void trace_flush(struct process *p,struct w32_diagnostic_state *s,const c
     s->trace_state=2;
     struct trace_ring *ring=s->trace_ring;
     uint32_t remaining=CIUKI_W32_TRACE_LIMIT-s->trace_logged;
-    if((!diag_cmp(reason,"handover")||!diag_cmp(reason,"lease"))&&remaining>TRACE_HANDOVER_LINES)
-        remaining=TRACE_HANDOVER_LINES;
+    if(!diag_cmp(reason,"handover")&&remaining>TRACE_HANDOVER_LINES)remaining=TRACE_HANDOVER_LINES;
+    if(!diag_cmp(reason,"lease")&&remaining>TRACE_LEASE_LINES)remaining=TRACE_LEASE_LINES;
     irq_restore(flags);
     trace_dump(p,s,ring,reason,remaining,trace_sink(diag_cmp(reason,"lease")!=0));
 }
@@ -783,7 +806,10 @@ static void trace_record_impl(struct proc_thread *t,struct ciuki_w32_diagnostic 
      * H1): that thread can be the game's render thread, which the
      * display's 10 s first-frame watchdog guards (display_present.c), or
      * hold the loader lock, so the line and the capped dump use the
-     * non-waiting sink: the disk boot log keeps every line, the UART only
+     * non-waiting sink, which keeps only what each sink has room for.
+     * Round 3 (review r2 N1): the dump is the newest TRACE_LEASE_LINES,
+     * which fit the boot log's RAM queue; the ring is kept, and the exit
+     * dump writes it whole through the waiting sink. The UART takes only
      * its spare capacity. Review r1 L2: a checkpoint dumping its frozen
      * ring does not defer the end (ntdll stops at the OFF answer, so no
      * later record would end the kernel's side); the lease dumps the
@@ -2405,6 +2431,13 @@ void w32_diagnostic_exit(struct process *p){
     if(s->trace_state==1) {
         /* The process can exit without a MessageBox or an END from NTDLL. */
         trace_flush(p,s,"exit");
+    }else if(s->trace_state==2&&s->trace_lease&&s->trace_ring){
+        /* fx-gtamenu round 3 (review r2 N1): a lease ended the window and
+         * printed only its newest TRACE_LEASE_LINES without waiting; the
+         * kept ring, unchanged since, is written whole here, pacing at the
+         * wire (the display lease was already released: process.c
+         * close_resources). Its newest lines repeat the lease dump's. */
+        trace_dump(p,s,s->trace_ring,"exit",CIUKI_W32_TRACE_LIMIT,trace_sink(true));
     }
     if(s->suppressed)klog("[win32] warning pid=%u suppressed=%u",p->pid,s->suppressed);
     if(s->demand_started)klog("[win32] demand pid=%u op=end count=%u dropped=%u",p->pid,s->demand_count,s->demand_overflow?1u:0u);
