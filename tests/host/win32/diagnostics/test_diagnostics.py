@@ -110,6 +110,17 @@ class DiagnosticTests(unittest.TestCase):
             self.assertIn('PASS fixture: round 2',r.stdout)
             self.assertIn('PASS fx-gtamenu round 3 lease dump in BOOT.LOG: 65 lines',r.stdout)
 
+    def test_exit_dump_bounded(self):
+        """fx-gtamenu round 4 (lead decision 2026-12-19): PID 1 writes the exit dump through the waiting sink, so
+        a window still open at exit, a ring a lease kept and a nonzero exit each write at most 512 lines."""
+        r=subprocess.run([self.kernel_program(),'exit-bound'],capture_output=True,text=True,timeout=300,
+                         env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
+        self.assertEqual(r.returncode,0,r.stdout[-4000:]+r.stderr[-4000:])
+        for case in (0,1):
+            self.assertIn(f'fx-gtamenu round 4 exit dump: case={case} lines=512 ',r.stdout)
+        self.assertIn('fx-gtamenu round 4 exit dump: case=2 lines=49 ',r.stdout)
+        self.assertIn('PASS fx-gtamenu round 4 exit dump bound',r.stdout)
+
     def test_kernel_faults_records_and_io(self):
         program=self.kernel_program()
         r=subprocess.run([program],capture_output=True,text=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
@@ -124,6 +135,8 @@ class DiagnosticTests(unittest.TestCase):
         self.assertIn('PASS fx-gtamenu lease hand-over',r.stdout)   # fx-gtamenu
         self.assertIn('PASS fx-gtamenu round 2 lease end',r.stdout)   # fx-gtamenu round 2 (review r1 H1, L2)
         self.assertIn('PASS fx-gtamenu round 3 lease dump',r.stdout)   # fx-gtamenu round 3 (review r2 N1)
+        self.assertIn('PASS fx-gtamenu round 4 exit dump bound',r.stdout)   # fx-gtamenu round 4 (lead decision)
+        self.assertIn('PASS R18 trace checkpoints',r.stdout)   # round 4: the exit tail capped at 512
         self.assertIn('PASS fx-gtamenu dinput records',r.stdout)   # fx-gtamenu
         (ROOT/'build/codex/f5-16-diagnostic-cases.log').write_text(r.stdout)
 

@@ -510,8 +510,8 @@ static trace_log_fn trace_sink(bool wait){return wait||!w32_log_nowait?w32_log:w
  * queue keeps it whole with room for the records that follow it
  * (tests/host/win32/diagnostics/bootlog_lease_test.c). At most
  * TRACE_LEASE_HOT of the lines are call counters, so the records nearest
- * the grant are kept. The ring stays for the exit dump, which writes it
- * whole through the waiting sink (w32_diagnostic_exit). */
+ * the grant are kept. The ring stays for the exit dump, which writes its
+ * newest TRACE_EXIT_LINES through the waiting sink (w32_diagnostic_exit). */
 #define TRACE_LEASE_LINES 64u
 #define TRACE_LEASE_HOT 16u
 static void trace_emit(struct process *p,const struct trace_snapshot *e,trace_log_fn emit){
@@ -586,7 +586,8 @@ static bool trace_hot_name(const char *s){
 }
 /* R18: detach a ring before the logger can schedule; no application
  * buffer is read during a flush. Checkpoints share the original 4096-line
- * budget, retaining 1024 lines for the final MessageBox/exit tail. */
+ * budget, retaining 1024 lines for the final MessageBox/exit tail (an exit
+ * tail writes at most TRACE_EXIT_LINES of them, fx-gtamenu round 4). */
 static void trace_ring_free(struct trace_ring *ring){
     if(!ring)return;
     for(unsigned i=0;i<TRACE_CHUNKS;i++)w32_free(ring->chunks[i],TRACE_CHUNK*sizeof(struct trace_snapshot));
@@ -727,6 +728,17 @@ static void trace_dump(struct process *p,struct w32_diagnostic_state *s,struct t
  * (about 1,400 lines on boot 187) would hold every other thread of the
  * program at the loader lock for tens of seconds. */
 #define TRACE_HANDOVER_LINES 512u
+/* fx-gtamenu round 4 (lead decision 2026-12-19): an exit dump runs in PID 1
+ * (process.c close_resources from proc_collect, objects.c
+ * w32_process_died) and paces at the wire: the whole remaining budget, up
+ * to about 4,000 lines (about 1.5 MB, about 6.5 minutes at 3,840 bytes/s),
+ * held PID 1 from reaping, security polling and role restarts, and
+ * signalled the program's process object only afterwards. Every exit dump
+ * (a window still open at exit, or the ring a lease kept) is capped like
+ * the hand-over, the newest lines kept: at most 512 lines of at most 629
+ * wire bytes, about 84 s of wire time (about 50 s for the boot 193 line
+ * shape; tests/host/win32/diagnostics/kernel_test.c exit_dump_bound). */
+#define TRACE_EXIT_LINES TRACE_HANDOVER_LINES
 static void trace_flush(struct process *p,struct w32_diagnostic_state *s,const char *reason){
     uint32_t flags=irq_save();
     if(s->trace_state!=1 || !s->trace_ring){irq_restore(flags);return;}
@@ -735,6 +747,7 @@ static void trace_flush(struct process *p,struct w32_diagnostic_state *s,const c
     uint32_t remaining=CIUKI_W32_TRACE_LIMIT-s->trace_logged;
     if(!diag_cmp(reason,"handover")&&remaining>TRACE_HANDOVER_LINES)remaining=TRACE_HANDOVER_LINES;
     if(!diag_cmp(reason,"lease")&&remaining>TRACE_LEASE_LINES)remaining=TRACE_LEASE_LINES;
+    if(!diag_cmp(reason,"exit")&&remaining>TRACE_EXIT_LINES)remaining=TRACE_EXIT_LINES;
     irq_restore(flags);
     trace_dump(p,s,ring,reason,remaining,trace_sink(diag_cmp(reason,"lease")!=0));
 }
@@ -809,11 +822,11 @@ static void trace_record_impl(struct proc_thread *t,struct ciuki_w32_diagnostic 
      * non-waiting sink, which keeps only what each sink has room for.
      * Round 3 (review r2 N1): the dump is the newest TRACE_LEASE_LINES,
      * which fit the boot log's RAM queue; the ring is kept, and the exit
-     * dump writes it whole through the waiting sink. The UART takes only
-     * its spare capacity. Review r1 L2: a checkpoint dumping its frozen
-     * ring does not defer the end (ntdll stops at the OFF answer, so no
-     * later record would end the kernel's side); the lease dumps the
-     * fresh ring, as a hand-over END does. */
+     * dump writes its newest TRACE_EXIT_LINES (round 4) through the
+     * waiting sink. The UART takes only its spare capacity. Review r1 L2:
+     * a checkpoint dumping its frozen ring does not defer the end (ntdll
+     * stops at the OFF answer, so no later record would end the kernel's
+     * side); the lease dumps the fresh ring, as a hand-over END does. */
     if(s->trace_lease){
         trace_sink(false)("[win32] trace pid=%u tid=%u event=lease",p->pid,t->tid);
         trace_flush(p,s,"lease");
@@ -2434,10 +2447,12 @@ void w32_diagnostic_exit(struct process *p){
     }else if(s->trace_state==2&&s->trace_lease&&s->trace_ring){
         /* fx-gtamenu round 3 (review r2 N1): a lease ended the window and
          * printed only its newest TRACE_LEASE_LINES without waiting; the
-         * kept ring, unchanged since, is written whole here, pacing at the
-         * wire (the display lease was already released: process.c
-         * close_resources). Its newest lines repeat the lease dump's. */
-        trace_dump(p,s,s->trace_ring,"exit",CIUKI_W32_TRACE_LIMIT,trace_sink(true));
+         * kept ring, unchanged since, is written here, pacing at the wire
+         * (the display lease was already released: process.c
+         * close_resources). Its newest lines repeat the lease dump's.
+         * Round 4: only its newest TRACE_EXIT_LINES, as trace_flush caps
+         * the exit of a window still open, because PID 1 runs this. */
+        trace_dump(p,s,s->trace_ring,"exit",TRACE_EXIT_LINES,trace_sink(true));
     }
     if(s->suppressed)klog("[win32] warning pid=%u suppressed=%u",p->pid,s->suppressed);
     if(s->demand_started)klog("[win32] demand pid=%u op=end count=%u dropped=%u",p->pid,s->demand_count,s->demand_overflow?1u:0u);
