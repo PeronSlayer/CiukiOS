@@ -133,6 +133,7 @@ static uint32_t mci_command(uint32_t device,uint32_t message,uintptr_t flags,voi
 uint32_t mciSendCommandW(uint32_t device,uint32_t message,uintptr_t flags,void *params){
  mci_thread=1;pthread_mutex_lock(&model);uint32_t r=mci_command(device,message,flags,params);pthread_mutex_unlock(&model);return r;}
 static unsigned audio_notify_plays;
+static unsigned seek_refused;
 static uint32_t mci_command(uint32_t device,uint32_t message,uintptr_t flags,void *params){
  if(message==MCI_OPEN){struct mci_open *p=params;assert(!device && (flags&MCI_OPEN_ELEMENT));assert(((const WCHAR *)p->element)[0]=='f' || ((const WCHAR *)p->element)[0]=='m');audio_only=((const WCHAR *)p->element)[7]=='a';p->device=7;mode=MCI_MODE_STOP;position=0;open_calls++;return 0;}
  assert(device==7);
@@ -163,6 +164,11 @@ static uint32_t mci_command(uint32_t device,uint32_t message,uintptr_t flags,voi
  if(message==MCI_PAUSE){mode=MCI_MODE_PAUSE;return 0;}
  if(message==MCI_RESUME){start_tick=GetTickCount();mode=MCI_MODE_PLAY;return 0;}
  if(message==MCI_STOP){mode=MCI_MODE_STOP;if(notify_pending){notify_pending=0;notify_post(MCI_NOTIFY_ABORTED);}return 0;}
+ /* fx-gtad3d round 6: as mciavi, a seek to the duration (or into the last
+  * frame) is refused before playback halts; MCI_SEEK_TO_END goes to the
+  * last frame. */
+ if(message==MCI_SEEK && (flags&MCI_TO) && ((struct mci_seek *)params)->to>=80){seek_refused++;return MCIERR_OUTOFRANGE;}
+ if(message==MCI_SEEK && (flags&MCI_SEEK_TO_END))((struct mci_seek *)params)->to=79;
  if(message==MCI_SEEK){position=((struct mci_seek *)params)->to;mode=MCI_MODE_STOP;if(notify_pending){notify_pending=0;notify_post(MCI_NOTIFY_ABORTED);}return 0;}
  if(message==MCI_WHERE){struct mci_put *p=params;p->rect=(struct mci_rect){3,4,320,200};return 0;}
  assert(0);return 1;
@@ -440,6 +446,35 @@ static void graph_cancel_default(void *f){
  r5_close(g,c,e,s);
  puts("PASS graph round 5: EC_COMPLETE reaches the application with default handling cancelled");
 }
+/* Round 6 (review r2 finding 1): a running graph seeked to its duration
+ * (mciavi refuses the MCI seek) still ends its stream: EC_COMPLETE arrives at
+ * once, the graph keeps running, and a second WaitForCompletion returns at
+ * once (Wine 10.0 MediaEvent_WaitForCompletion). A refused seek keeps the
+ * running PLAY's end live. */
+static void graph_seek_end(void *f){
+ void *g,*c,*e,*s;r5_open(f,&g,&c,&e,&s);
+ __atomic_store_n(&hold_play,1,__ATOMIC_RELEASE);
+ assert(!METHOD(c,7,r5_simple_fn)(c));
+ unsigned refused=seek_refused;
+ int64_t length=800000;int32_t hr=METHOD(s,14,r5_seek_fn)(s,&length,1,0,0);
+ EXPECT(!hr && seek_refused==refused+1,"seekend: SetPositions(duration) gave hr %#x (%u refused seeks)",(unsigned)hr,seek_refused-refused);
+ int32_t code=0;hr=METHOD(e,9,r5_wait_fn)(e,2000,&code);
+ EXPECT(!hr && code==1 && r5_state(c)==2,"seekend: WaitForCompletion gave hr %#x code %d state %d",(unsigned)hr,code,r5_state(c));
+ code=0;uint32_t t0=GetTickCount();hr=METHOD(e,9,r5_wait_fn)(e,2000,&code);
+ EXPECT(!hr && code==1 && GetTickCount()-t0<500,"seekend: a second WaitForCompletion gave hr %#x code %d after %u ms",(unsigned)hr,code,GetTickCount()-t0);
+ __atomic_store_n(&hold_play,0,__ATOMIC_RELEASE);
+ assert(!METHOD(c,9,r5_simple_fn)(c));
+ /* A refused seek of a playing clip: its natural end still completes. */
+ int64_t zero=0;assert(!METHOD(s,14,r5_seek_fn)(s,&zero,1,0,0));
+ assert(!METHOD(c,7,r5_simple_fn)(c));
+ struct mci_seek bad={.to=80};unsigned before=seek_refused;
+ assert(mciSendCommandW(7,MCI_SEEK,MCI_TO,&bad)==MCIERR_OUTOFRANGE && seek_refused==before+1);
+ code=0;hr=METHOD(e,9,r5_wait_fn)(e,2000,&code);
+ EXPECT(!hr && code==1,"seekend: natural end after a refused seek gave hr %#x code %d",(unsigned)hr,code);
+ assert(!METHOD(c,9,r5_simple_fn)(c));
+ r5_close(g,c,e,s);
+ puts("PASS graph round 6: a seek to the duration ends the running stream at once, a second WaitForCompletion returns at once");
+}
 /* Without a notification window (the thread could not create it) the worker
  * polls MCI and the clip still ends. */
 static void graph_no_notifier(void *f){
@@ -459,6 +494,7 @@ int main(void){
   if(!strcmp(only,"running"))graph_running_after_complete(f);
   else if(!strcmp(only,"cancel"))graph_cancel_default(f);
   else if(!strcmp(only,"fallback"))graph_no_notifier(f);
+  else if(!strcmp(only,"seekend"))graph_seek_end(f);
   else return 2;
   METHOD(f,2,ref_fn)(f);return 0;}
  assert(!DllCanUnloadNow());void *f=0,*g=0,*c=0,*s=0,*e=0,*w=0,*a=0;

@@ -95,6 +95,8 @@ class GtaD3dQuartz(unittest.TestCase):
 
 
 BASE5 = 'd4356355a'
+# Round 6 (review r2 finding 1): the round-5 commit loses the end of a running graph seeked to its duration.
+BASE6 = '7024872ce'
 GRAPH_TEST = ROOT / 'tests/host/win32/codecs/active_graph_test.c'
 GRAPH_ENDPOINT = ROOT / 'tests/host/win32/codecs/graph_mci_endpoint.c'
 # CIUKI_GTAD3D_WAIT: 1 WaitForCompletion(INFINITE), 2 GetEvent(INFINITE),
@@ -112,7 +114,8 @@ PASS_NESTED = ("PASS gtad3d-quartz: End Task's WM_CLOSE inside a graph call ({})
                'the main thread presents its next frames under the lease')
 GRAPH_PASS = {'running': 'PASS graph round 5: running after EC_COMPLETE',
               'cancel': 'PASS graph round 5: EC_COMPLETE reaches the application with default handling cancelled',
-              'fallback': 'PASS graph round 5: without a notification window the worker polls MCI'}
+              'fallback': 'PASS graph round 5: without a notification window the worker polls MCI',
+              'seekend': 'PASS graph round 6: a seek to the duration ends the running stream at once'}
 GRAPH_BASE = {'running': 'active-graph: EXPECT running: GetState after EC_COMPLETE is 0, not State_Running (2)',
               'cancel': 'active-graph: EXPECT cancel: 0 notify messages for EC_COMPLETE with default handling cancelled'}
 
@@ -191,6 +194,15 @@ class GtaD3dQuartzRound5(unittest.TestCase):
                 self.assertNotEqual(code, 0, out)
                 self.assertNotIn('PASS graph round 5', out)
                 self.assertIn(line, out)
+
+
+    @unittest.skipIf(os.environ.get('CIUKI_GTAD3D_SKIP_BASE') == '1', 'base run disabled')
+    def test_round6_base_fails(self):
+        graph = build_graph_test(base_source(BASE6, 'base6_active_graph.c'), 'graph-base6')
+        code, out = run_graph_case(graph, 'seekend')
+        self.assertNotEqual(code, 0, out)
+        self.assertNotIn('PASS graph round 6', out)
+        self.assertIn('active-graph: EXPECT seekend: SetPositions(duration) gave hr 0x80004005', out)
 
 
 if __name__ == '__main__':

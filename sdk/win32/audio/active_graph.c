@@ -345,13 +345,14 @@ static uint32_t W32API worker(void *context){
           if(!g->result && g->has_video){struct mci_status s={.item=MCI_DGV_STATUS_HWND};
             if(!(mciSendCommandW(g->device,MCI_STATUS,MCI_STATUS_ITEM,&s)&65535))g->video=s.value;}}
       }else{
-        uint32_t flags=g->flags,seq=0;uintptr_t target=g->notify_target;
+        uint32_t flags=g->flags,seq=0,saved_live=0,saved_active=0,saved_eos=0,saved_delivered=0;uintptr_t target=g->notify_target;
         /* A Play, Stop or Seek of the graph makes the previous PLAY's end not
          * live and flushes the cached end (Wine 10.0 strmbase renderer.c
          * sink_end_flush clears eos); a PLAY is active from its request, so
          * an end notified before the command returns is not lost. */
         if(msg==MCI_PLAY || msg==MCI_STOP || msg==MCI_SEEK){
           EnterCriticalSection(&g->event_guard);
+          saved_live=g->live;saved_active=g->active;saved_eos=g->eos;saved_delivered=g->delivered;
           g->live=0;g->eos=g->delivered=0;g->active=msg==MCI_PLAY;
           if(msg==MCI_PLAY && target)g->live=seq=++g->issued;
           LeaveCriticalSection(&g->event_guard);
@@ -364,6 +365,20 @@ static uint32_t W32API worker(void *context){
           EnterCriticalSection(&g->event_guard);
           if(seq){g->issued--;if(g->live==seq)g->live=0;}
           g->active=0;
+          LeaveCriticalSection(&g->event_guard);
+        }
+        /* fx-gtad3d round 6: a refused Stop or Seek changed nothing in MCI
+         * (mciavi checks the command before it halts playback), so the
+         * running PLAY's end stays live and the cached end stays. If that
+         * PLAY's notification arrived while its end was not live, the clip
+         * ended during the command: the stream ends now. */
+        else if((msg==MCI_STOP || msg==MCI_SEEK) && g->result){
+          EnterCriticalSection(&g->event_guard);
+          if(!g->live && !g->active && !g->eos){
+            g->eos=saved_eos;g->delivered=saved_delivered;
+            if(saved_live && g->received>=saved_live){if(saved_active)stream_end(g,EC_COMPLETE,0);}
+            else{g->live=saved_live;g->active=saved_active;}
+          }
           LeaveCriticalSection(&g->event_guard);
         }
       }
@@ -507,10 +522,20 @@ static int32_t W32API positions(void *p,int64_t *cur,uint32_t cf,int64_t *end,ui
    * MediaSeeking_SetPositions pauses a running graph, seeks and runs it
    * again (graph_start drops the queued EC_COMPLETE); here the graph stays
    * running and WaitForCompletion waiters stay. */
-  uint32_t state=g->state;int32_t hr=0;
+  uint32_t state=g->state;int32_t hr=0,at_end=0;
   if(state)state_begin(g,state==2);
-  if(cf&3){struct mci_seek s={.to=time_ms(target)};hr=send(g,MCI_SEEK,MCI_TO,&s);}
-  if(!hr){g->end=time_ms(stop);if(state==2)hr=play_graph(g);else if(state==1){
+  if(cf&3){struct mci_seek s={.to=time_ms(target)};hr=send(g,MCI_SEEK,MCI_TO,&s);
+    /* fx-gtad3d round 6: the duration and any time inside the last frame
+     * are valid positions (the range check above), but mciavi refuses a
+     * seek there (MCIERR_OUTOFRANGE). On Windows the renderer shows the last
+     * frame and its stream ends at once (a program that skips its movie
+     * with SetPositions(duration) gets EC_COMPLETE). Seek to the last frame
+     * instead; the stream has ended, nothing is played. */
+    if(hr && target>0){struct mci_seek e={0};if(!send(g,MCI_SEEK,MCI_SEEK_TO_END,&e)){hr=0;at_end=1;}}}
+  if(!hr && at_end){
+    g->end=time_ms(stop);
+    if(state){EnterCriticalSection(&g->event_guard);stream_end(g,EC_COMPLETE,0);LeaveCriticalSection(&g->event_guard);}
+  }else if(!hr){g->end=time_ms(stop);if(state==2)hr=play_graph(g);else if(state==1){
     /* RESUME retains MCI's old TO bound. Reprogram it even when only the
      * stop changed, then restore pause at the existing current position. */
     hr=play_graph(g);if(!hr)hr=send(g,MCI_PAUSE,0,0);
@@ -548,6 +573,11 @@ static int32_t W32API event_wait(void *p,int32_t timeout,int32_t *code){
     EnterCriticalSection(&g->event_guard);
     if(g->state!=2){LeaveCriticalSection(&g->event_guard);return HR_WRONG_STATE;}
     while(event_pop(g,&c,&param))if(c==EC_COMPLETE || c==EC_USERABORT || c==EC_ERRORABORT){LeaveCriticalSection(&g->event_guard);*code=c;return 0;}
+    /* fx-gtad3d round 6: a stream that already completed in this run ends
+     * the wait at once, also when its EC_COMPLETE was taken before (Wine
+     * 10.0 filtergraph.c MediaEvent_WaitForCompletion waits on the graph's
+     * completion event, set at EC_COMPLETE and reset by the next run). */
+    if(g->eos==EC_COMPLETE && g->delivered){LeaveCriticalSection(&g->event_guard);*code=EC_COMPLETE;return 0;}
     LeaveCriticalSection(&g->event_guard);
     uint32_t left=WAIT_INFINITE;
     if(timeout!=-1){uint32_t spent=GetTickCount()-start;if(spent>=(uint32_t)timeout)return HR_ABORT;left=(uint32_t)timeout-spent;}
