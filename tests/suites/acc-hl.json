@@ -354,6 +354,29 @@
      "note": "fx-gamesquit: the optional components page after the copy (Opzione1..9, < Indietro, Avanti >, Annulla; acc-hl 5ceebbb2 serial 7484): Enter = Avanti with the setup's default choices. It got no key before, and w-shutdown's Esc opened Esci dall'installazione over it"
     },
     {
+     "name": "finish",
+     "check": "engine",
+     "required": false,
+     "timeout": 300,
+     "wait": "^\\[win32\\] ui pid=<<engine>> hwnd=[0-9a-f]+ api=CreateDialog title=\"Installazione completa\" text=\"[^\"]*\" buttons=\\S+ result=pending$",
+     "settle": 3,
+     "actions": [
+      {
+       "screendump": "hl-finish"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 3,
+      "timeout": 60,
+      "small_px": 16384
+     },
+     "note": "fx-hlfinish (acc-hl 79aafa7d serial 25795-25846): after the components page the IS5 engine shows its finish page \"Installazione completa\" (a modeless #32770 created hidden, then shown; \"Esegui Half Life (DirectX deve essere installato)\" checked, < Indietro disabled, Fine the default button; ui buttons=80001002) and waits for the user, as SdFinish does on Windows 98. Enter = Fine with the default answers: the engine starts hl.exe (hl-setup-launch) and exits (engine-exit). No step answered it before: engine-exit's fallback Enter, sent 0.72 s after its task-dump request, arrived with Alt held (QEMU send-key releases queued on the virtual clock), the desktop took that Alt+Enter as its full-screen shortcut and the page stayed"
+    },
+    {
      "name": "engine-exit",
      "check": "engine",
      "timeout": 600,
@@ -371,7 +394,45 @@
       "timeout": 300,
       "counts_as": "pass"
      },
-     "note": "fx-gamesquit: the IS5 engine finishes by itself after the components page (acc-hl 5ceebbb2: IsUn0410.exe, 'Installazione completata.', exit code 0). Required now: Shut Down while the setup still runs is refused by it (WM_QUERYENDSESSION; desktop 'end-session cancelled at=0'), as Windows 98 refuses it, and the run then stopped without the files reaching the disk (acc-hl-play found no hl.exe). A finish page still waiting after 600 s gets Enter (Fine)"
+     "note": "fx-gamesquit, fx-hlfinish: the IS5 engine exits after Fine on its finish page (step finish), having started hl.exe with the default 'Esegui Half Life' (acc-hl c68b3d46: hl.exe pid 14 before the engine's exit); in 79aafa7d the finish page waited for Fine after the components page (5ceebbb2 had recorded IsUn0410.exe, 'Installazione completata.', exit code 0). Required: Shut Down while the setup still runs is refused by it (WM_QUERYENDSESSION; desktop 'end-session cancelled at=0'), as Windows 98 refuses it, and the run then stopped without the files reaching the disk (acc-hl-play found no hl.exe). A finish page still waiting after 600 s gets Enter (Fine); the runner holds that Enter until the task-dump request's queued keys reached the guest (acceptance.py SYSRQ_QUEUE_GUEST_SECONDS)"
+    },
+    {
+     "name": "hl-setup-launch",
+     "check": "game",
+     "since": "case",
+     "required": false,
+     "timeout": 120,
+     "wait": "^\\[win32\\] start pid=(?P<hl_setup>\\d+) exe=\\S*[Hh][Ll]\\.[Ee][Xx][Ee] ",
+     "note": "fx-hlfinish (as acc-hl-gl, fx-hlacc3): Fine with the finish page's default 'Esegui Half Life' starts hl.exe from the engine (acc-hl c68b3d46 pid 14, before the engine's exit: hence since case)"
+    },
+    {
+     "name": "hl-setup-key",
+     "check": "game",
+     "since": "case",
+     "required": false,
+     "requires": [
+      "hl-setup-launch"
+     ],
+     "timeout": 180,
+     "wait": "^\\[win32\\] ui pid=<<hl_setup>> hwnd=[0-9a-f]+ api=CreateDialog title=\"\" text=\"[^\"]*\" buttons=00000006 result=pending$",
+     "settle": 2,
+     "actions": [
+      {
+       "keys": "esc"
+      }
+     ],
+     "note": "fx-hlfinish (as acc-hl-gl): that first run shows Valve's CD-key prompt; Esc = Cancel and hl.exe exits 0 (c68b3d46). This case only installs: it types no key (acc-hl-gl and acc-hl-play type it at their Start-menu launch, acc-hl-play on its own image); w-leftovers closes whatever is still open"
+    },
+    {
+     "name": "hl-setup-exit",
+     "check": "game",
+     "since": "case",
+     "required": false,
+     "requires": [
+      "hl-setup-key"
+     ],
+     "timeout": 120,
+     "wait": "^\\[win32\\] exit pid=<<hl_setup>> "
     },
     {
      "name": "w-leftovers",
@@ -805,6 +866,29 @@
      "note": "fx-gamesquit: the optional components page after the copy (Opzione1..9, < Indietro, Avanti >, Annulla; acc-hl 5ceebbb2 serial 7484): Enter = Avanti with the setup's default choices. It got no key before, and w-shutdown's Esc opened Esci dall'installazione over it"
     },
     {
+     "name": "finish",
+     "check": "engine",
+     "required": false,
+     "timeout": 300,
+     "wait": "^\\[win32\\] ui pid=<<engine>> hwnd=[0-9a-f]+ api=CreateDialog title=\"Installazione completa\" text=\"[^\"]*\" buttons=\\S+ result=pending$",
+     "settle": 3,
+     "actions": [
+      {
+       "screendump": "hl-finish"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 3,
+      "timeout": 60,
+      "small_px": 16384
+     },
+     "note": "fx-hlfinish (acc-hl 79aafa7d serial 25795-25846): after the components page the IS5 engine shows its finish page \"Installazione completa\" (a modeless #32770 created hidden, then shown; \"Esegui Half Life (DirectX deve essere installato)\" checked, < Indietro disabled, Fine the default button; ui buttons=80001002) and waits for the user, as SdFinish does on Windows 98. Enter = Fine with the default answers: the engine starts hl.exe (hl-setup-launch) and exits (engine-exit). No step answered it before: engine-exit's fallback Enter, sent 0.72 s after its task-dump request, arrived with Alt held (QEMU send-key releases queued on the virtual clock), the desktop took that Alt+Enter as its full-screen shortcut and the page stayed"
+    },
+    {
      "name": "engine-exit",
      "check": "engine",
      "timeout": 600,
@@ -822,7 +906,7 @@
       "timeout": 300,
       "counts_as": "pass"
      },
-     "note": "fx-gamesquit: the IS5 engine finishes by itself after the components page (acc-hl 5ceebbb2: IsUn0410.exe, 'Installazione completata.', exit code 0). Required now: Shut Down while the setup still runs is refused by it (WM_QUERYENDSESSION; desktop 'end-session cancelled at=0'), as Windows 98 refuses it, and the run then stopped without the files reaching the disk (acc-hl-play found no hl.exe). A finish page still waiting after 600 s gets Enter (Fine)"
+     "note": "fx-gamesquit, fx-hlfinish: the IS5 engine exits after Fine on its finish page (step finish), having started hl.exe with the default 'Esegui Half Life' (acc-hl c68b3d46: hl.exe pid 14 before the engine's exit); in 79aafa7d the finish page waited for Fine after the components page (5ceebbb2 had recorded IsUn0410.exe, 'Installazione completata.', exit code 0). Required: Shut Down while the setup still runs is refused by it (WM_QUERYENDSESSION; desktop 'end-session cancelled at=0'), as Windows 98 refuses it, and the run then stopped without the files reaching the disk (acc-hl-play found no hl.exe). A finish page still waiting after 600 s gets Enter (Fine); the runner holds that Enter until the task-dump request's queued keys reached the guest (acceptance.py SYSRQ_QUEUE_GUEST_SECONDS)"
     },
     {
      "name": "hl-setup-launch",

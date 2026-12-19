@@ -541,6 +541,41 @@ class GuestTimeTests(Base):
         self.assertEqual(len(s.state[0]['timeout_dumps']), 2)
         self.assertEqual([c[0] for c in qmp.commands].count('send-key'), 2)
 
+    def test_stimuli_after_a_dump_wait_for_its_queued_key_releases(self):
+        """fx-hlfinish (acc-hl 79aafa7d, step engine-exit): QEMU queues the
+        send-key presses and releases of the dump request behind hold-time
+        delays on its virtual clock (ui/input.c qmp_send_key, kbd_timer on
+        QEMU_CLOCK_VIRTUAL), which follows the guest under -icount; every
+        other key goes through input-send-event, which bypasses that queue.
+        The fallback Enter, sent 0.72 s after the request on a guest at 0.65,
+        arrived with Alt held (Alt+Enter, which the desktop takes as its
+        full-screen shortcut) and the finish page never saw it. A stimulus now waits for
+        2 x 3 keys x 100 ms of guest time after the request (plus a margin)."""
+        queued = 2 * 3 * 0.1
+        for name, calibrate, rate in (('slow', self.slow, .5), ('fast', self.fast, 4)):
+            with self.subTest(guest=name):
+                s, qmp = self.session(case(steps=[{'name': 'finish', 'wait': '^never$', 'timeout': 1,
+                    'fallback': {'timeout': 60, 'actions': [{'keys': 'ret'}]}}]))
+                calibrate(s)
+                now = 2.0; requested = pressed = None
+                while now < 30 and pressed is None:
+                    s.parser.clock = lambda: now
+                    s.tick(now, qmp)
+                    if requested is None and s.state[0].get('timeout_dumps'):
+                        requested = now
+                    if qmp.pressed():
+                        pressed = now
+                    now = round(now + .05, 6)
+                self.assertIsNotNone(requested)
+                self.assertEqual(qmp.pressed(), ['ret'])
+                self.assertEqual([c[0] for c in qmp.commands].count('send-key'), 1)
+                dump = s.state[0]['timeout_dumps'][0]
+                self.assertEqual((dump['status'], dump['finished']), ('complete', s._rel(requested)))
+                self.assertGreaterEqual(pressed - requested, queued / rate - 1e-6)
+                self.assertLessEqual(pressed - requested, (queued + .4) / rate + .35)
+                self.assertGreaterEqual(dump['input_resumed'], s._rel(requested) + queued / rate - 1e-3)
+                self.assertIsNone(s.failed)
+
     def test_qmp_error_retains_timeout_and_private_screenshot_hold(self):
         s, qmp = self.session(case(steps=[{'name': 'hung', 'timeout': 1, 'wait': '^never$'}]))
         qmp.withhold_screendump = acceptance.PRIVATE_SCREEN
@@ -2018,36 +2053,58 @@ class SessionTests(Base):
     def test_hl_install_answers_the_post_copy_pages_by_their_buttons(self):
         """fx-gamesquit (acc-hl 5ceebbb2): after the copy the IS5 engine shows
         an OK-only MessageBox (DirectX is current), then the optional
-        components page, then ends by itself. OK gets Enter (N is no key of
-        an OK box), the components page gets Enter (Avanti), no N is pressed,
-        and the case waits for the engine's exit before it shuts down."""
+        components page. OK gets Enter (N is no key of an OK box), the
+        components page gets Enter (Avanti), no N is pressed, and the case
+        waits for the engine's exit before it shuts down. fx-hlfinish (acc-hl
+        79aafa7d): the engine then shows its finish page "Installazione
+        completa" and waits, as SdFinish does on Windows 98; Enter = Fine with
+        the default answers starts hl.exe and ends the engine. Both install
+        cases cancel that first run at its CD-key prompt."""
         raw = json.loads((ROOT / 'tests/suites/acc-hl.json').read_text())
+        # The 79aafa7d serial record of the finish page (serial 25845).
+        page = ('[win32] ui pid=16 hwnd=00000073 api=CreateDialog title="Installazione completa" text="L\'installazione '
+                'di Half-Life sul computer in dotazione   terminata." buttons=80001002 result=pending')
         for c in raw['cases'][:2]:
             names = [x.get('name') for x in c['steps']]
             self.assertNotIn('post-1', names, c['id'])
             at = names.index('post-info')
-            self.assertEqual(names[at:at + 4], ['post-info', 'post-question', 'post-components', 'engine-exit'], c['id'])
-            self.assertLess(at + 3, names.index('w-shutdown'), c['id'])
-            exit_step = c['steps'][at + 3]
+            self.assertEqual(names[at:at + 5], ['post-info', 'post-question', 'post-components', 'finish', 'engine-exit'], c['id'])
+            self.assertEqual(names[at + 5:at + 8], ['hl-setup-launch', 'hl-setup-key', 'hl-setup-exit'], c['id'])
+            self.assertLess(at + 7, names.index('w-shutdown'), c['id'])
+            finish = c['steps'][at + 3]
+            self.assertRegex(page, finish['wait'].replace('<<engine>>', '16'))
+            self.assertEqual(finish['actions'][-1], {'keys': 'ret'})
+            exit_step = c['steps'][at + 4]
             self.assertNotIn('required', exit_step)
             self.assertEqual(exit_step['fallback']['actions'][-1], {'keys': 'ret'})
+            self.assertEqual(c['steps'][at + 6]['actions'], [{'keys': 'esc'}])
         steps = raw['cases'][0]['steps']
         names = [x.get('name') for x in steps]
         start = names.index('engine-start')
-        chosen = [dict(steps[start])] + [dict(x) for x in steps[names.index('post-info'):names.index('engine-exit') + 1]]
+        chosen = [dict(steps[start])] + [dict(x) for x in steps[names.index('post-info'):names.index('hl-setup-exit') + 1]]
         for x in chosen:
             x.pop('screen_settle', None)
         E = '[win32] ui pid=13 hwnd=%s api=%s title="%s" text="%s" buttons=%s result=%s'
         lines = [(0.1, '[win32] start pid=13 exe=C:\\WINDOWS\\TEMP\\_INS0432._MP pe=1:2 shims= tick_ms=1'),
                  (1.0, E % ('0000005a', 'MessageBox', 'Informazioni', ' Il programma di setup ha rintracciato', '00000002', 'pending'))]
         s, qmp = self.session(case(steps=chosen, timeout=3000))
-        # The engine ends by itself some time after Avanti (5ceebbb2: IsUn0410.exe, then exit).
-        lines.append((90.0, '[win32] exit pid=13 code=00000000 reason=normal peak_commit=1 peak_handles=1 threads=1'))
         def answered(keys):
-            # OK closes the box and the components page opens.
             if keys == ['ret'] and len(sent) == 1:
+                # OK closes the box and the components page opens.
                 return [(E % ('0000005a', 'MessageBox', 'Informazioni', 'x', '00000002', '1')),
                         (E % ('0000005e', 'CreateDialog', 'Selezione componenti', 'Per favore', '80001202', 'pending'))]
+            if keys == ['ret'] and len(sent) == 2:
+                # Avanti: the components page goes, the finish page waits.
+                return [(E % ('0000005e', 'CreateDialog', 'Selezione componenti', 'Per favore', '80001202', '0')),
+                        (E % ('00000073', 'CreateDialog', 'Installazione completa', 'L installazione', '80001002', 'pending'))]
+            if keys == ['ret'] and len(sent) == 3:
+                # Fine: hl.exe starts, the engine ends, hl.exe asks for its key.
+                return [(E % ('00000073', 'CreateDialog', 'Installazione completa', 'L installazione', '80001002', '0')),
+                        '[win32] start pid=14 exe=C:\\SIERRA\\Half-Life\\hl.exe pe=1:2 shims= tick_ms=2',
+                        '[win32] exit pid=13 code=00000000 reason=normal peak_commit=1 peak_handles=1 threads=1',
+                        '[win32] ui pid=14 hwnd=00000085 api=CreateDialog title="" text="Static" buttons=00000006 result=pending']
+            if keys == ['esc']:
+                return ['[win32] exit pid=14 code=00000000 reason=normal peak_commit=1 peak_handles=1 threads=1']
             return []
         sent = []
         send = qmp.input_events
@@ -2061,10 +2118,11 @@ class SessionTests(Base):
         qmp.input_events = input_events
         drive(s, qmp, until=600, lines=lines)
         self.assertTrue(s.done, s.state)
-        self.assertEqual(qmp.pressed(), ['ret', 'ret'])
+        self.assertEqual(qmp.pressed(), ['ret', 'ret', 'ret', 'esc'])
         status = {r.get('name'): r.get('status') for r in s.state}
-        self.assertEqual((status['post-info'], status['post-components'], status['engine-exit']), ('pass', 'pass', 'pass'))
-        self.assertFalse(s.state[-1].get('fallback_used'))
+        self.assertEqual([status[n] for n in ('post-info', 'post-components', 'finish', 'engine-exit', 'hl-setup-launch',
+                                               'hl-setup-key', 'hl-setup-exit')], ['pass'] * 7)
+        self.assertFalse(any(r.get('fallback_used') for r in s.state))
 
     def test_screen_settle_waits_for_a_change_then_stillness(self):
         steps = [{'name': 'open', 'actions': [{'keys': 'meta_l+r'}], 'screen_settle': {'changed': True, 'stable': 1.5, 'timeout': 30}},
