@@ -35,6 +35,7 @@ void w32_diag(const char *event, const char *module, const char *detail) {
 struct channel { unsigned char flags; char name[15]; };
 extern int __wine_dbg_header(int, struct channel *, const char *);
 extern int __wine_dbg_output(const char *);
+extern unsigned char __wine_dbg_get_channel_flags(struct channel *);
 enum { FIXME, ERR, WARN, TRACE };
 static void message(int cls, struct channel *channel, const char *function, const char *text) {
     if (__wine_dbg_header(cls, channel, function) != -1)
@@ -115,17 +116,45 @@ int main(void) {
     char *page = mmap(NULL, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     assert(page != MAP_FAILED);
     records[0] = 0;
-    assert(__wine_dbg_header(WARN, &d3d, page) == 0);
+    /* fx-glcost: and the header answers -1, so the caller formats nothing. */
+    assert(__wine_dbg_header(WARN, &d3d, page) == -1);
     __wine_dbg_output("Not recorded.\n");
     assert(!records[0] && text_count == 32);
     assert(!munmap(page, 4096));
-    /* The flags are masked to FIXME, ERR and WARN (wine_debug.c
-     * __wine_dbg_get_channel_flags): WARN is formatted, TRACE is not. */
-    struct channel fresh = {0xff, "ddraw"};
-    assert(__wine_dbg_header(WARN, &fresh, "f") == 0 && fresh.flags == 7);
-    assert(__wine_dbg_header(TRACE, &fresh, "f") == -1);
+    /* fx-glcost (directive item 2): upstream's lazy channel flags (Wine
+     * 10.0 dlls/ntdll/unix/debug.c default_flags, __wine_dbg_get_channel_flags):
+     * a channel's first message resolves its flags and stores them, so the
+     * inline test of debug.h refuses every later message of a disabled class
+     * before its arguments are evaluated. ERR and FIXME everywhere; WARN only
+     * on d3d and winediag, whose adapter-creation lines the record above
+     * keeps (as WINEDEBUG=warn+d3d,warn+winediag); TRACE nowhere. */
+    struct channel fresh = {0xff, "ddraw"}, fresh_d3d = {0xff, "d3d"}, fresh_diag = {0xff, "winediag"};
+    struct channel near = {0xff, "d3d8"}, full = {0xff, {0}};
+    memcpy(full.name, "winediag_longer", 15); /* 15 characters, no terminator */
+    assert(__wine_dbg_header(WARN, &fresh, "f") == -1 && fresh.flags == 3);
+    assert(__wine_dbg_header(TRACE, &fresh, "f") == -1 && fresh.flags == 3);
+    assert(__wine_dbg_get_channel_flags(&fresh_d3d) == 7 && fresh_d3d.flags == 7);
+    assert(__wine_dbg_get_channel_flags(&fresh_diag) == 7 && fresh_diag.flags == 7);
+    assert(__wine_dbg_get_channel_flags(&near) == 3 && __wine_dbg_get_channel_flags(&full) == 3);
+    /* A resolved channel (INIT clear) is returned as it is, never resolved again. */
+    struct channel resolved = {0x01, "d3d"};
+    assert(__wine_dbg_get_channel_flags(&resolved) == 1 && resolved.flags == 1);
+    assert(__wine_dbg_header(ERR, &resolved, "wined3d_adapter_gl_init") == -1);
+    assert(!records[0]);
+    /* An enabled ERR or FIXME outside the adapter-creation sites is recorded
+     * by class, channel and function, and its text is not formatted (-1);
+     * a WARN of d3d outside the sites likewise, the second time from the
+     * miss cache. */
+    struct channel quartz = {0xff, "quartz"};
+    assert(__wine_dbg_header(FIXME, &quartz, "media_seeking_SetRate") == -1);
+    expect("wine quartz fixme:media_seeking_SetRate;");
+    struct channel draw = {0xff, "d3d"};
+    assert(__wine_dbg_header(WARN, &draw, "wined3d_device_context_draw") == -1);
+    assert(__wine_dbg_header(WARN, &draw, "wined3d_device_context_draw") == -1);
     assert(!records[0]);
     puts("PASS fx-gtad3d ntdll wine-text: WineD3D adapter-creation WARN/ERR text, sanitized, one per distinct line, "
          "32 per process, never another site, channel or thread's text; spent slots read no name");
+    puts("PASS fx-glcost ntdll debug channels: upstream lazy flags (ERR|FIXME, WARN on d3d/winediag only, no TRACE), "
+         "no text formatted for a message nothing keeps");
     return 0;
 }

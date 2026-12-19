@@ -308,10 +308,18 @@ a WARN or ERR when three conditions hold:
 - It is the formatted text that Wine 9 `include/wine/debug.h wine_dbg_vlog`
   passes to `__wine_dbg_output` after `__wine_dbg_header` on the same thread.
 
-`__wine_dbg_get_channel_flags` masks a channel's flags to FIXME|ERR|WARN, so
-every WARN is formatted, while TRACE is off. Upstream's default is ERR|FIXME
-(Wine 10 `dlls/ntdll/unix/debug.c` `default_flags`). The 32-line budget is
-tested before the function name is compared.
+Since fx-glcost, `__wine_dbg_get_channel_flags` resolves a channel once, as
+upstream does (Wine 10.0 `dlls/ntdll/unix/debug.c` and `dlls/ntdll/thread.c`
+`__wine_dbg_get_channel_flags`: the lazy-init bit, then the stored flags):
+ERR|FIXME, upstream's `default_flags` without `WINEDEBUG`, and WARN only on
+the `d3d` and `winediag` channels, as `WINEDEBUG=warn+d3d,warn+winediag`
+would set them. TRACE is off. `__wine_dbg_header` answers -1 for every
+message whose text nothing keeps (all but the sites above), so no other
+message is formatted; ERR and FIXME are still recorded by class, channel and
+function. Before, the flags were masked to FIXME|ERR|WARN at every call and
+every WARN of every channel was formatted and discarded. The 32-line budget
+is tested before the function name is compared; a function found not to be
+a site is remembered by address (64 slots).
 
 The kernel never prints the received text. `diagnostics.c` keeps a table,
 `wine_text_lines`, with every ERR and WARN of those functions on the two

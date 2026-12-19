@@ -252,9 +252,84 @@ void gl_unlock(int *unused) {
     s->wake_word(s->opaque, &mutex);
   }
 }
+/* fx-glcost: opengl32's own memory (contexts, the TinyGL engine's state and
+ * buffers, texture images, display lists, staging copies) comes from a
+ * private growable heap made once per process, as Wine 10.0's opengl32
+ * allocates with malloc/calloc/free (dlls/opengl32/wgl.c, unix_wgl.c) and
+ * the msvcrt.dll it links keeps its blocks in its own HeapCreate(0, 0, 0)
+ * heap (dlls/msvcrt/heap.c msvcrt_init_heap, _MSVCR_VER <= 100). Before,
+ * every gl_alloc was a W32_VM_ALLOC system call (services map, top-down
+ * reserve+commit of whole pages, `[3d] vm runtime=`) and every gl_dealloc a
+ * W32_VM_FREE, with a demand-zero fault per touched page. The heap is
+ * Wine 10.0's (ntdll/heap.c since fx-q3cpu): freed blocks are reused inside
+ * committed subheaps without entering the kernel, and blocks of
+ * HEAP_MIN_LARGE_BLOCK_SIZE (about 508 KiB) and more are mapped privately,
+ * as Windows' heap does above its VirtualMemoryThreshold. gdi32 does the
+ * same since fx-hlplay round 2 (objects.c gdi_heap). Blocks stay 16-byte
+ * aligned (the services pages gave 16 bytes past a page start; the packed
+ * SSE worker's MOVAPS depends on it) and zeroed (HEAP_ZERO_MEMORY). The
+ * allocator is chosen once per process, so a block is always freed by the
+ * allocator that made it; a host model without HeapCreate keeps the
+ * services allocator, whose fixtures count and fail allocations. */
+#if defined(_WIN32) && !defined(W32_HOST_MODEL)
+__declspec(dllimport) void *W32API HeapCreate(DWORD, DWORD, DWORD);
+__declspec(dllimport) BOOL W32API HeapDestroy(void *);
+__declspec(dllimport) void *W32API HeapAlloc(void *, DWORD, DWORD);
+__declspec(dllimport) BOOL W32API HeapFree(void *, DWORD, void *);
+#define GL_HEAP_LINKED 1
+#else
+extern void *W32API HeapCreate(DWORD, DWORD, DWORD) __attribute__((weak));
+extern BOOL W32API HeapDestroy(void *) __attribute__((weak));
+extern void *W32API HeapAlloc(void *, DWORD, DWORD) __attribute__((weak));
+extern BOOL W32API HeapFree(void *, DWORD, void *) __attribute__((weak));
+#define GL_HEAP_LINKED (HeapCreate && HeapDestroy && HeapAlloc && HeapFree)
+#endif
+static void *volatile gl_heap_handle;
+static volatile LONG gl_heap_mode; /* 0 undecided, 1 heap, 2 services */
+static volatile LONG gl_heap_live; /* blocks of the heap not freed yet */
+static void *gl_heap(void) {
+  LONG mode = __atomic_load_n(&gl_heap_mode, __ATOMIC_ACQUIRE);
+  if (!mode) {
+    void *heap = GL_HEAP_LINKED ? HeapCreate(0, 0, 0) : 0, *none = 0;
+    if (heap && !__atomic_compare_exchange_n(&gl_heap_handle, &none, heap, 0,
+                                             __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+      HeapDestroy(heap); /* another thread's heap won */
+    LONG expected = 0;
+    __atomic_compare_exchange_n(&gl_heap_mode, &expected,
+                                __atomic_load_n(&gl_heap_handle, __ATOMIC_ACQUIRE) ? 1 : 2, 0,
+                                __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    mode = __atomic_load_n(&gl_heap_mode, __ATOMIC_ACQUIRE);
+  }
+  return mode == 1 ? gl_heap_handle : 0;
+}
+/* FreeLibrary (DllMain detach, lpReserved NULL) after every context is
+ * deleted: the heap goes with the DLL when none of its blocks is live (as
+ * gdi32's gdi_heap_release), and a later load makes a new one. A block
+ * still live (a TinyGL global, a leaked list) keeps it: its owner may still
+ * free it. Process termination reclaims everything (Microsoft Learn,
+ * DllMain). */
+static void gl_heap_release(void) {
+  if (__atomic_load_n(&gl_heap_mode, __ATOMIC_ACQUIRE) != 1 ||
+      __atomic_load_n(&gl_heap_live, __ATOMIC_ACQUIRE))
+    return;
+  void *heap = __atomic_exchange_n(&gl_heap_handle, (void *)0, __ATOMIC_ACQ_REL);
+  __atomic_store_n(&gl_heap_mode, 0, __ATOMIC_RELEASE);
+  if (heap && GL_HEAP_LINKED)
+    HeapDestroy(heap);
+}
 void *gl_alloc(unsigned n) {
   if (!n || n > 64 * 1024 * 1024)
     return 0;
+  void *heap = gl_heap();
+  if (heap) {
+    uint8_t *raw = HeapAlloc(heap, 8 /* HEAP_ZERO_MEMORY */, n + 32);
+    if (!raw)
+      return 0;
+    uint8_t *v = (uint8_t *)(((uintptr_t)raw + 31) & ~(uintptr_t)15);
+    ((void **)v)[-1] = raw;
+    __atomic_fetch_add(&gl_heap_live, 1, __ATOMIC_RELAXED);
+    return v;
+  }
   const struct w32_services *s = w32_get_services();
   unsigned *p = s->alloc(s->opaque, n + 16);
   if (!p)
@@ -264,11 +339,17 @@ void *gl_alloc(unsigned n) {
   return p + 4;
 }
 void gl_dealloc(void *v) {
-  if (v) {
-    unsigned *p = (unsigned *)v - 4;
-    const struct w32_services *s = w32_get_services();
-    s->free(s->opaque, p, *p);
+  if (!v)
+    return;
+  void *heap = gl_heap();
+  if (heap) {
+    HeapFree(heap, 0, ((void **)v)[-1]);
+    __atomic_fetch_sub(&gl_heap_live, 1, __ATOMIC_RELAXED);
+    return;
   }
+  unsigned *p = (unsigned *)v - 4;
+  const struct w32_services *s = w32_get_services();
+  s->free(s->opaque, p, *p);
 }
 struct gl_context *gl_current(void) {
   unsigned t = tid();
@@ -771,6 +852,8 @@ BOOL W32API GlDllMain(void *m, DWORD why, void *reserved) {
       }
     gl_mesa_shutdown();
     gl_swap_shutdown();
+    gl_present_copy_release();
+    gl_heap_release();
   }
   return 1;
 }
