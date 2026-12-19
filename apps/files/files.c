@@ -460,6 +460,8 @@ static int media_image(int write,struct ciuki_floppy_image *r,void *buffer)
     close(fd); return e;
 }
 static int native_private_entry(struct ciuki_dosvm_private_entry *);
+static int native_link(const char *path,struct ciuki_file_link *link)
+{ return fm_dos_path(path) ? -EINVAL : ciuki_file_link(path,link) ? -errno : 0; }
 static int native_info(const char *path,struct ciuki_file_info *info)
 {
     if (!fm_dos_path(path)) return ciuki_file_info_get(path,info) ? -errno : 0;
@@ -765,7 +767,7 @@ static int files_window_start(struct files_request *r, struct files_main **out)
     a->zip_stage=files_zip_stage;   /* fx-explorerperf round 2: Copy, Copy To and drag out of a compressed folder */
     a->zip_update=files_zip_update; /* fx-explorerperf round 5: writable compressed folders */
     a->progress_delay_ns=1000000000ull;   /* fx-extractprogress: Explorer shows a progress dialog after about a second */
-    a->file_info=native_info; a->set_attributes=native_attributes; a->compression_step=native_compression_step; a->set_label=native_label; a->volume_label=native_volume_label; a->version_info=fm_native_version;
+    a->file_info=native_info; a->file_link=native_link; a->set_attributes=native_attributes; a->compression_step=native_compression_step; a->set_label=native_label; a->volume_label=native_volume_label; a->version_info=fm_native_version;
     a->dos_profile_read=native_dos_profile; a->dos_profile_write=native_dos_profile_save; a->dos_update=native_dos_update;
     a->dos_version=native_dos_version;
     a->dos_usage=native_dos_usage; a->set_dos_usage=native_set_dos_usage;

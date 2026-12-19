@@ -250,6 +250,7 @@ static void reserve_paths(struct px_namespace *s,struct px_node *cwd,const char 
 int px_error(int e)
 {
     if (e == -FS_EQUARANTINED || e == -FS_EUCLEAN || e == -FS_ELOOP) return -EIO;
+    if (e == -FS_ELINKS) return -ELOOP; /* fx-ntfsreparse */
     return e;
 }
 
@@ -426,11 +427,12 @@ void px_ro_changed(struct vfs *v, struct fs_ro_volume *ro, uint64_t id)
                 file_clock_now(CLOCK_REALTIME, 0, &n->ctime);
         }
 }
-/* Fresh size, attributes and alias of a node after a change. */
+/* Fresh size, attributes and alias of a node after a change; fx-ntfsreparse
+ * (review L9): an entry whose content is not opened too (fs_ro_refresh_entry). */
 static void ro_node_update(struct px_node *n)
 {
     struct fs_ro_node fresh;
-    if (VFS_IO(n->space->vfs,fs_ro_refresh(n->ro,n->ro_id,&fresh))) return;
+    if (VFS_IO(n->space->vfs,fs_ro_refresh_entry(n->ro,n->ro_id,&fresh))) return;
     n->ro_size=fresh.size; n->entry.size=fresh.size>UINT32_MAX ? UINT32_MAX : (uint32_t)fresh.size;
     n->entry.attr=fresh.attr; n->entry.provider_ext=(uint8_t)(fresh.ext & FS_RO_EXT_FILE_ATTRIBUTES);
     ro_entry_times(n,&fresh);
@@ -750,6 +752,58 @@ static int ro_entry_lookup(struct px_node *p,const char *name,struct px_node **o
     *out=ro_node_entry(s,p,&entry); return *out ? 0 : -ENOMEM;
 }
 
+/* ---- fx-ntfsreparse: junctions and symbolic links -----------------------
+ * Windows' I/O manager reparses a name each time the file system answers
+ * STATUS_REPARSE for a junction or symbolic link (IO_REPARSE_TAG_MOUNT_POINT,
+ * IO_REPARSE_TAG_SYMLINK), from the start of the new name, at most 63
+ * times (fs_ro.h). The walk does the same: a link met in the middle of a
+ * path, or at its end unless the caller names the entry itself
+ * (px_resolve_entry_as_locked: FILE_FLAG_OPEN_REPARSE_POINT, attributes,
+ * delete, rename), ends this walk with PX_EREPARSE and its target; the walk
+ * continues there with the components after the link, on the target's
+ * letter (a drive, a Volume{GUID} through the volume table, the root of the
+ * link's volume) or from the link's folder (a relative symbolic link). The
+ * subject's checks apply along the target path as along any path, and the
+ * target volume keeps its own read-only state. A letter the walk does not
+ * hold yet is taken without waiting while other letters are held; a walk
+ * that started holding none (outer) may release everything and take the
+ * union in order, as reserve_paths does. */
+#define PX_EREPARSE (-4097)
+struct px_hop {
+    struct fs_ro_link *link;
+    char *text;               /* the walk's next path, native form */
+    struct px_node *base;     /* a relative link's folder (retained) */
+    unsigned drive, count;
+    bool outer;
+};
+static __attribute__((noinline)) int hop_prepare(struct px_namespace *s,struct px_node *dir,uint64_t id,
+                                                  const char *after,bool trailing,struct px_hop *h)
+{
+    if(!h->link && !(h->link=kzalloc(sizeof(*h->link)))) return -ENOMEM;
+    if(!h->text && !(h->text=kzalloc(CIUKI_PATH_MAX))) return -ENOMEM;
+    unsigned target=26;
+    int err=vfs_link_locked(s->vfs,dir->drive,id,h->link,&target);
+    /* A target volume that is not mounted (a letter, an unknown volume
+     * name) is a hop that fails in hops_follow: path not found, counted. */
+    if(err==-FS_ENOENT) { target=26; err=0; }
+    if(err) { px_ro_check_locked(dir); return err==-FS_EOPNOTSUPP ? -EOPNOTSUPP : px_error(err); }
+    const char *t=h->link->path; size_t k=strlen(t), r=strlen(after), used=0;
+    if(k==1 && t[0]=='/' && r) k=0;
+    size_t sep=r && (!k || t[k-1]!='/') ? 1 : 0;
+    if(k+r+3>CIUKI_PATH_MAX) return -ENAMETOOLONG;
+    /* From the second hop on, after lies in h->text itself (the walk's
+     * current text): move it into place before the target is written. */
+    if(r) memmove(h->text+k+sep,after,r);
+    memcpy(h->text,t,k); if(sep) h->text[k]='/';
+    used=k+sep+r;
+    if(trailing && (!used || h->text[used-1]!='/')) h->text[used++]='/';
+    h->text[used]=0;
+    if(h->base) { px_release(h->base); h->base=0; }
+    if(h->link->kind==FS_RO_LINK_RELATIVE) { h->base=dir; px_retain(dir); }
+    h->drive=target;
+    return PX_EREPARSE;
+}
+
 /* f1-89: unguarded lookups report EAGAIN when a publication overlapped
  * them; the walk restarts from its start because any earlier component may
  * be stale. The last attempt looks up under the short guard (cache warm).
@@ -859,7 +913,59 @@ static __attribute__((noinline)) int layout_view(struct px_namespace *s,struct p
     *physical=mapped;
     return 1;
 }
+static int resolve_subject_once(struct px_namespace *,struct px_node *,const char *,bool,
+                                const struct security_subject *,struct px_path *,struct px_node *,unsigned);
+/* fx-ntfsreparse (px_hop): the letters of the next hop, held now or taken
+ * without waiting; an outer walk may release everything and take the
+ * union in order (nothing is borrowed but the retained base). */
+static int hop_letters(struct px_namespace *s,struct px_hop *h)
+{
+    uint32_t want=mount_aliases(s,vfs_drive_mask(h->drive));
+    if(!(want&~s->vfs->active) || !vfs_reserve_try_locked(s->vfs,want)) return 0;
+    if(!h->outer) return -EBUSY;
+    uint32_t held=s->vfs->active;
+    vfs_unlock(s->vfs); vfs_lock(s->vfs,0); vfs_reserve_locked(s->vfs,held|want);
+    return want&~s->vfs->active ? -EAGAIN : 0;
+}
+static int hops_follow(struct px_namespace *s,int err,bool missing,const struct security_subject *subject,
+                       unsigned mode,struct px_path *out)
+{
+    struct px_hop *h=out->hop;
+    while(err==PX_EREPARSE) {
+        if(++h->count>FS_RO_LINK_HOPS) { err=-ELOOP; break; }
+        if(h->drive>=26 || !vfs_drive_present(s->vfs,h->drive)) { err=-ENOENT; break; }
+        if((err=hop_letters(s,h))) break;
+        struct px_node *base=h->base; h->base=0;
+        struct px_node *root=mount_root(s,h->drive);
+        if(!root) err=-ENOENT;
+        else if(base && !node_available(base)) err=-ENOENT;
+        /* Scoped to the target volume: '..' stops at its root, as on Windows. */
+        else err=resolve_subject_once(s,base ? base : root,h->text,missing,subject,out,root,mode);
+        if(base) px_release(base);
+    }
+    return err;
+}
+static int hop_end(struct px_hop *h,struct px_path *out,int err)
+{
+    if(h->base) px_release(h->base);
+    if(h->link) kfree(h->link);
+    if(h->text) kfree(h->text);
+    out->hop=0; out->reparsed=(uint8_t)(h->count>255 ? 255 : h->count);
+    return err==PX_EREPARSE ? -EIO : err;
+}
+static int resolve_volume_once(struct px_namespace *,unsigned,struct px_node *,const char *,bool,bool,
+                               const struct security_subject *,unsigned,struct px_path *);
 static int resolve_subject_common(struct px_namespace *s,struct px_node *cwd,const char *path,
+                              bool missing_leaf,const struct security_subject *subject,struct px_path *out,struct px_node *root,
+                              unsigned mode)
+{
+    struct px_hop hop={0}; hop.outer=!s->vfs->active;
+    out->hop=&hop; out->reparsed=0;
+    int err=resolve_subject_once(s,cwd,path,missing_leaf,subject,out,root,mode);
+    err=hops_follow(s,err,missing_leaf,subject,mode,out);
+    return hop_end(&hop,out,err);
+}
+static int resolve_subject_once(struct px_namespace *s,struct px_node *cwd,const char *path,
                               bool missing_leaf,const struct security_subject *subject,struct px_path *out,struct px_node *root,
                               unsigned mode)
 {
@@ -907,8 +1013,9 @@ static int resolve_once(struct px_namespace *s, struct px_node *cwd, const char 
     int err;
     if(!root) reserve_paths(s,cwd,path,0); /* scoped walks reserved their mount before selecting root */
     bool probe = out->image_probe, entry_leaf = out->entry_leaf;
+    struct px_hop *hop = out->hop; uint8_t reparsed = out->reparsed;
     memset(out, 0, sizeof(*out));
-    out->image_probe = probe; out->entry_leaf = entry_leaf;
+    out->image_probe = probe; out->entry_leaf = entry_leaf; out->hop = hop; out->reparsed = reparsed;
     struct px_node *n = *path == '/' ? (root ? root : s->root) : cwd ? cwd : s->root;
     if (!node_available(n)) return -ENOENT;
     /* NULL is the legacy internal resolver only. New subject-aware callers
@@ -943,8 +1050,20 @@ static int resolve_once(struct px_namespace *s, struct px_node *cwd, const char 
                 err = root ? child_lookup_namespace(n,out->name,&n,guarded,false) : child_lookup(n,out->name,&n,guarded);
                 if (err == -ENOENT && fenced) negative_store(s, dir, out->name, &fence);
                 /* fx-ntfsbeta: a name operation's last component may be an
-                 * entry whose content is not opened; never a traversed one. */
-                if (err == -EOPNOTSUPP && entry_leaf && !*next && dir->ro) err = ro_entry_lookup(dir, out->name, &n);
+                 * entry whose content is not opened; never a traversed one.
+                 * fx-ntfsreparse: a junction or symbolic link anywhere else
+                 * is followed (px_hop). */
+                if (err == -EOPNOTSUPP && dir->ro) {
+                    struct px_node *entry = 0;
+                    int found = ro_entry_lookup(dir, out->name, &entry);
+                    bool link = !found && (entry->entry.provider_ext & FS_RO_EXT_REPARSE);
+                    if (link && hop && (*next || !entry_leaf)) {
+                        err = hop_prepare(s, dir, entry->ro_id, next, !*next && *p == '/', hop);
+                        if (err == PX_EREPARSE) return err;
+                        if (err != -EOPNOTSUPP || *next) return err;
+                    }
+                    if (err == -EOPNOTSUPP && entry_leaf && !*next) { err = found; if (!found) n = entry; }
+                }
             }
             if (err == -EINPROGRESS) { *busy = n; return err; }
             if (err) {
@@ -1619,6 +1738,15 @@ int px_table_rename_locked(struct vfs_table *t,const char *from,const char *to,
 static int resolve_volume_mode(struct px_namespace *s,unsigned drive,struct px_node *cwd,
     const char *input,bool win32,bool missing,const struct security_subject *subject,unsigned mode,struct px_path *out)
 {
+    struct px_hop hop={0}; hop.outer=!s->vfs->active;
+    out->hop=&hop; out->reparsed=0;
+    int err=resolve_volume_once(s,drive,cwd,input,win32,missing,subject,mode,out);
+    err=hops_follow(s,err,missing,subject,mode,out);
+    return hop_end(&hop,out,err);
+}
+static int resolve_volume_once(struct px_namespace *s,unsigned drive,struct px_node *cwd,
+    const char *input,bool win32,bool missing,const struct security_subject *subject,unsigned mode,struct px_path *out)
+{
     if(!s || !input || !subject || drive>=26) return -EACCES;
     const char *p=input; size_t length=0; while(length<CIUKI_PATH_MAX && p[length]) length++;
     if(length==CIUKI_PATH_MAX) return -ENAMETOOLONG;
@@ -1654,7 +1782,7 @@ static int resolve_volume_mode(struct px_namespace *s,unsigned drive,struct px_n
         native[used++]='/';
     }
     native[used]=0;
-    return resolve_subject_common(s,cwd,native,missing,subject,out,root,mode);
+    return resolve_subject_once(s,cwd,native,missing,subject,out,root,mode);
 }
 int px_resolve_volume_subject_locked(struct px_namespace *s,unsigned drive,struct px_node *cwd,
     const char *input,bool win32,bool missing,const struct security_subject *subject,struct px_path *out)
@@ -2340,11 +2468,12 @@ int px_file_info_get_locked(struct px_node *n, struct ciuki_file_info *out)
         out->modified=n->network->info.modified; out->mask=CIUKI_FILE_INFO_ATTRIBUTES|CIUKI_FILE_INFO_ALLOCATED|CIUKI_FILE_INFO_MODIFIED; return 0; }
     if (n->ro && n->ro->writable) {
         /* fx-bc-ntfsw: the node's own attributes and UTC times. */
-        struct fs_ro_node fresh; int e = px_error(VFS_IO(n->space->vfs,fs_ro_refresh(n->ro,n->ro_id,&fresh)));
+        /* fx-ntfsbeta: an entry whose node is not opened (an EFS file, a
+         * reparse point; px_resolve_entry_as_locked) reports its own
+         * attributes; fx-ntfsreparse (review L9): and its times and size,
+         * from its record (fs_ro_refresh_entry), as Windows does. */
+        struct fs_ro_node fresh; int e = px_error(VFS_IO(n->space->vfs,fs_ro_refresh_entry(n->ro,n->ro_id,&fresh)));
         if (e == -EOPNOTSUPP) {
-            /* fx-ntfsbeta: an entry whose node is not opened (an EFS file, a
-             * reparse point; px_resolve_entry_as_locked): its listed
-             * attributes, as Windows reports them from the directory. */
             memset(&fresh, 0, sizeof(fresh));
             fresh.attr = n->entry.attr; fresh.ext = n->entry.provider_ext; e = 0;
         }
@@ -2522,7 +2651,12 @@ int px_file_info_set_as_locked(struct px_namespace *s, struct px_node *cwd, cons
     uint32_t turn = 0;
     err = px_turn_take_path_locked(s, cwd, path, &turn);
     struct px_path r;
-    if (!err) err = px_resolve_as_locked(s, cwd, path, false, subject, &r);
+    /* fx-ntfsreparse (review L9): attributes and times of the name itself:
+     * an EFS file, a junction or a symbolic link (SetFileAttributes acts on
+     * the link, Microsoft Learn "Symbolic Link Effects on File Systems
+     * Functions"); compression still converts the object a path leads to. */
+    if (!err) err = in->mask & CIUKI_FILE_INFO_COMPRESSION ? px_resolve_as_locked(s, cwd, path, false, subject, &r)
+                                                          : px_resolve_entry_as_locked(s, cwd, path, false, subject, &r);
     if (!err && r.node->volume && !r.node->mountpoint) err = px_policy_check_locked(r.node, subject, POLICY_META);
     /* fx-ntfswrite round 3: FSCTL_SET_COMPRESSION needs read and write data
      * access on Windows; here the write right on the object. */
@@ -2616,7 +2750,14 @@ static int open_inner(struct px_namespace *s, struct px_node *cwd, const char *p
     vfs_site_locked(s->vfs,"native");
     struct px_path r;
     bool made = false; /* fx-dosclose: this open created or truncated a FAT file */
-    int err = px_resolve_as_locked(s, cwd, path, !!(flags & O_CREAT), subject, &r);
+    int err;
+    if (flags & PX_O_ENTRY) {
+        err = px_resolve_entry_as_locked(s, cwd, path, !!(flags & O_CREAT), subject, &r);
+        bool link = !err && r.node && r.node->ro && (r.node->entry.provider_ext & FS_RO_EXT_REPARSE);
+        if (!err && !link) flags &= ~PX_O_ENTRY; /* an ordinary object: an ordinary open */
+        else if (link && ((flags & O_ACCMODE) != O_RDONLY || (flags & O_TRUNC))) return -EACCES;
+    }
+    if (!(flags & PX_O_ENTRY)) err = px_resolve_as_locked(s, cwd, path, !!(flags & O_CREAT), subject, &r);
     if (err) return err;
     if (vfs_update_blocked()) return -EBUSY;
     /* Retained before any side effect; file_description_close releases it. */
@@ -3647,6 +3788,42 @@ bool px_volume_holder(struct vfs *v, struct fat_volume *vol, struct fs_ro_volume
     out->pid = 0; out->process[0] = 0;
     if (proc_object_holder) proc_object_holder(&found->object, hint, &out->pid, out->process);
     return true;
+}
+/* fx-ntfsreparse: call 98 LINK. The link is named as stat names it (an
+ * entry); the target text is the link's own print name, the native path the
+ * resolver's answer for the same name followed, when it has one. */
+int px_file_link_as_locked(struct px_namespace *s, struct px_node *cwd, const char *path,
+                           struct ciuki_file_link *out, const struct security_subject *subject)
+{
+    if (!subject) return -EACCES;
+    struct px_path r;
+    int err = px_resolve_entry_as_locked(s, cwd, path, false, subject, &r);
+    if (err) return err;
+    struct px_node *n = r.node;
+    if (!n->ro || !(n->entry.provider_ext & FS_RO_EXT_REPARSE)) return -EINVAL;
+    struct fs_ro_link *link = kzalloc(sizeof(*link));
+    char *text = kzalloc(CIUKI_PATH_MAX);
+    if (!link || !text) { kfree(link); kfree(text); return -ENOMEM; }
+    err = px_ro_check_locked(n);
+    if (!err) err = VFS_IO(s->vfs, fs_ro_link(n->ro, n->ro_id, link));
+    out->tag = link->tag;
+    if (err == -FS_EOPNOTSUPP && link->tag) { out->kind = CIUKI_LINK_OTHER; err = 0; }
+    else if (err == -FS_EIO || err == -FS_ENOMEM || err == -FS_EQUARANTINED) { px_ro_check_locked(n); err = px_error(err); }
+    else if (err) err = -EINVAL; /* no readable link data: nothing to describe */
+    else {
+        out->kind = link->tag == FS_RO_TAG_MOUNT_POINT ? CIUKI_LINK_JUNCTION : CIUKI_LINK_SYMBOLIC;
+        if (link->kind == FS_RO_LINK_RELATIVE || link->kind == FS_RO_LINK_ROOTED) out->flags |= CIUKI_LINK_RELATIVE;
+        size_t k = strlen(link->print);
+        if (k >= sizeof(out->target)) k = sizeof(out->target) - 1;
+        memcpy(out->target, link->print, k); out->target[k] = 0;
+        struct px_path t;
+        if (!px_resolve_as_locked(s, cwd, path, false, subject, &t) && t.node && !px_getcwd_locked(t.node, text) &&
+            strlen(text) < sizeof(out->path)) {
+            memcpy(out->path, text, strlen(text) + 1); out->flags |= CIUKI_LINK_REACHABLE;
+        }
+    }
+    kfree(link); kfree(text);
+    return err;
 }
 /* fx-inuse: call 98 HOLDER. READ through the subject's resolver, like
  * stat; the holder's pid and program are the caller's to see only when the

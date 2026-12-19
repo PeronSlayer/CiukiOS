@@ -85,6 +85,11 @@ int ntfs_ro_space(struct ntfs_ro *, uint32_t *cluster_bytes,
 int ntfs_ro_label(struct ntfs_ro *, char *out, size_t cap);
 int ntfs_ro_root(struct ntfs_ro *, struct ntfs_ro_node *);
 int ntfs_ro_open(struct ntfs_ro *, uint64_t reference, struct ntfs_ro_node *);
+/* fx-ntfsreparse: the node of an object whose content ntfs_ro_open refuses
+ * (EOPNOTSUPP: an EFS-encrypted file, a reparse point): times, flags and
+ * size from its base record, nothing of its content read. Only for the
+ * name operations' reports (attributes, times, listing), never to read. */
+int ntfs_ro_entry(struct ntfs_ro *, uint64_t reference, struct ntfs_ro_node *);
 /* Lookup accepts one UTF-8 component (up to 255 UTF-16 units). No ADS or
  * separators. Long names and DOS aliases identify the same MFT reference.
  * fx-ntfsbeta: a name whose node is not opened (EOPNOTSUPP: EFS content, a
@@ -99,4 +104,9 @@ int ntfs_ro_list(struct ntfs_ro *, const struct ntfs_ro_node *, ntfs_ro_emit, vo
  * is zero and the caller must discard buffer contents. No close I/O needed. */
 int ntfs_ro_pread(struct ntfs_ro *, const struct ntfs_ro_node *, uint64_t offset,
                   void *buffer, size_t n, size_t *read);
+/* fx-ntfsreparse: the raw $REPARSE_POINT value of reference (tag, length,
+ * reserved, data: Microsoft REPARSE_DATA_BUFFER), at most
+ * NTFS_RO_REPARSE_MAX bytes; ENOENT without one. Serialized like reads. */
+#define NTFS_RO_REPARSE_MAX 16384u
+int ntfs_ro_reparse(struct ntfs_ro *, uint64_t reference, void *buffer, size_t cap, size_t *length);
 #endif

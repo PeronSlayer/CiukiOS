@@ -1209,6 +1209,20 @@ msgstr "\nApri con:\t%s"
 
 #: apps/files/app.c
 #, c-format
+msgid "\nTarget:\t%s"
+msgstr "\nDestinazione:\t%s"
+
+#: apps/files/app.c
+msgid "Target:"
+msgstr "Destinazione:"
+
+#: apps/files/app.c
+#, c-format
+msgid "Reparse point %08X"
+msgstr "Punto di reparse %08X"
+
+#: apps/files/app.c
+#, c-format
 msgid "%s (%s bytes)"
 msgstr "%s (%s byte)"
 

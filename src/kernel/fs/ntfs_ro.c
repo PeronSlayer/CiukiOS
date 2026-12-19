@@ -899,8 +899,11 @@ static int node_info_into(struct ntfs_ro *v, uint64_t ref, struct ntfs_ro_node *
             const uint8_t *info=a+u16(a+20);
             created=u64(info); written=u64(info+8); accessed=u64(info+24);
             uint32_t flags=u32(info+32); attributes=flags;
-            /* fx-ntfswrite round 2: compressed files (0x800) are read. */
-            if (flags&(0x400|0x4000)) return UNSUP;
+            /* fx-ntfswrite round 2: compressed files (0x800) are read.
+             * fx-ntfsreparse (review L10): NTFS encrypts only $DATA, so a
+             * folder with "Encrypt contents" (0x4000 on a directory: what
+             * its new files inherit on Windows) is listed and entered. */
+            if ((flags&0x400) || ((flags&0x4000) && !directory)) return UNSUP;
         }
         off+=u32(a+4);
     }
@@ -920,6 +923,44 @@ static int node_info_into(struct ntfs_ro *v, uint64_t ref, struct ntfs_ro_node *
         .create_time=created,.access_time=accessed,.write_time=written,.allocated=allocated}; return 0;
 }
 static int node_info(struct ntfs_ro *v, uint64_t ref, struct ntfs_ro_node *n) { return node_info_into(v,ref,n,&v->data); }
+/* fx-ntfsreparse (review L9): what a name operation reports of an object
+ * whose content is not opened (an EFS-encrypted file, a reparse point):
+ * $STANDARD_INFORMATION's times and flags and the unnamed $DATA's size, the
+ * base record only (as node_info_into), no stream content read. */
+static int entry_info(struct ntfs_ro *v, uint64_t ref, struct ntfs_ro_node *n)
+{
+    TRY(record_read(v,ref,v->record,true));
+    if (u64(v->record+32)) return IO;
+    uint32_t off=u16(v->record+20), used=u32(v->record+24);
+    bool directory=(u16(v->record+22)&2)!=0, info=false, sized=false;
+    uint64_t created=0,accessed=0,written=0,size=0; uint32_t attributes=0;
+    for (uint32_t i=0;i<ATTR_MAX;i++) {
+        const uint8_t *a; TRY(attribute(v->record,used,off,&a));
+        if (!a) break;
+        if (u32(a)==0x10) {
+            if (a[8] || u32(a+16)<36) return IO;
+            const uint8_t *si=a+u16(a+20);
+            created=u64(si); written=u64(si+8); accessed=u64(si+24); attributes=u32(si+32); info=true;
+        }
+        /* The size from the unnamed $DATA's header (its first extent when
+         * non-resident), encrypted or not: its content is not read. */
+        if (u32(a)==0x80 && !a[9] && !directory) {
+            if (!a[8]) { size=u32(a+16); sized=true; }
+            else if (!u64(a+16) && u32(a+4)>=56) { size=u64(a+48); sized=true; }
+        }
+        off+=u32(a+4);
+    }
+    if (!info) return IO;
+    if (!directory && !sized) {
+        /* $DATA described in an extension record (an attribute list). */
+        int e=build_stream(v,ref,0x80,"",&v->scratch);
+        if (!e) size=v->scratch.size;
+        stream_clear(&v->scratch);
+        if (e && e!=-NTFS_RO_ENOENT && e!=UNSUP) return e;
+    }
+    *n=(struct ntfs_ro_node){.reference=ref,.size=size,.directory=directory,.attributes=attributes,
+        .create_time=created,.access_time=accessed,.write_time=written}; return 0;
+}
 /* fx-ntfswrite round 3: the public read calls go through a one-node cache:
  * the node and its $DATA run list (rdata) stay valid until a write
  * operation starts (generation). */
@@ -4180,6 +4221,8 @@ int ntfs_ro_root(struct ntfs_ro *v, struct ntfs_ro_node *out)
 { if (!v || !v->mounted || !out) return -NTFS_RO_EINVAL; streams_settle(v); return node_cached(v,v->root_ref,out); }
 int ntfs_ro_open(struct ntfs_ro *v, uint64_t ref, struct ntfs_ro_node *out)
 { if (!v || !v->mounted || !out) return -NTFS_RO_EINVAL; streams_settle(v); return node_cached(v,ref,out); }
+int ntfs_ro_entry(struct ntfs_ro *v, uint64_t ref, struct ntfs_ro_node *out)
+{ if (!v || !v->mounted || !out) return -NTFS_RO_EINVAL; streams_settle(v); return entry_info(v,ref,out); }
 int ntfs_ro_list(struct ntfs_ro *v, const struct ntfs_ro_node *dir, ntfs_ro_emit emit, void *opaque)
 {
     if (!v || !v->mounted || !dir || !emit) return -NTFS_RO_EINVAL;
@@ -4195,6 +4238,28 @@ int ntfs_ro_lookup(struct ntfs_ro *v, const struct ntfs_ro_node *dir,
     int e=node_cached(v,ref,out);
     if (e==UNSUP) out->reference=ref; /* fx-ntfsbeta: the name exists; its node is not opened */
     return e;
+}
+/* fx-ntfsreparse: the value of ref's $REPARSE_POINT (type 0xC0, unnamed),
+ * resident or not, in the base record or an extension record its
+ * $ATTRIBUTE_LIST names (build_stream). Windows bounds reparse data,
+ * header and tag included, to 16 KiB (Microsoft Learn "Reparse Points":
+ * "Reparse point data, including the tag and optional GUID, cannot exceed
+ * 16 kilobytes"; ntfs3 reparse.max_size, ntfs-3g valid_reparse_data). A
+ * value below the 8-byte header, above that bound or above cap is EIO /
+ * EINVAL; a node without the attribute is ENOENT. */
+int ntfs_ro_reparse(struct ntfs_ro *v, uint64_t ref, void *buf, size_t cap, size_t *length)
+{
+    if (length) *length=0;
+    if (!v || !v->mounted || !buf || !length) return -NTFS_RO_EINVAL;
+    streams_settle(v);
+    TRY(build_stream(v,ref,0xc0,"",&v->data));
+    /* Data no reparse point can hold is not interpreted (ntfs-3g reparse.c
+     * valid_reparse_data refuses it too); the entry stays unopened. */
+    if (v->data.size<8 || v->data.size>NTFS_RO_REPARSE_MAX) return UNSUP;
+    if (v->data.size>cap) return -NTFS_RO_EINVAL;
+    if (!v->data.resident && v->data.initialized<v->data.size) return UNSUP;
+    TRY(stream_read(v,&v->data,0,buf,(size_t)v->data.size));
+    *length=(size_t)v->data.size; return 0;
 }
 int ntfs_ro_pread(struct ntfs_ro *v, const struct ntfs_ro_node *n, uint64_t off,
                   void *buf, size_t size, size_t *read)
@@ -4722,23 +4787,9 @@ static int attr_evict(struct ntfs_ro *v, uint64_t ref, uint32_t type)
     if (e) { free_clusters(v,&v->work,0); return e; }
     return 0;
 }
-/* fx-ntfsbeta: the reparse tag a reparse point's $FILE_NAME carries at
- * offset 60 (FILE_NAME_ATTR reparse_point_tag; libntfs-3g inode.c
- * ntfs_inode_sync_file_name and Windows fill it, Linux v6.12 fs/ntfs3
- * ni_update_parent leaves it 0, "TODO: Fill reparse info"), from the
- * resident $REPARSE_POINT of the base record; 0 when the attribute lives in
- * an extension record (a deviation for that rare layout: the listing then
- * shows the flag without the tag, as fs/ntfs3 writes it). */
-static uint32_t dup_tag(const uint8_t *rec, uint32_t flags)
-{
-    const uint8_t *a;
-    if (!(flags&0x400) || find_attr(rec,0xc0,"",0,false,&a) || !a || a[8] || u32(a+16)<8 ||
-        (uint32_t)u16(a+20)+8>u32(a+4)) return 0;
-    return u32(a+u16(a+20));
-}
 /* Builds the entries of a new link of ref named units in dir (nothing
  * changes). x is open on dir (the alias must not collate with its names);
- * tag is the reparse tag of a reparse point (dup_tag), else 0. */
+ * tag is the reparse tag of a reparse point (rename_tag), else 0. */
 static int names_build(struct ntfs_ro *v, struct ix *x, uint64_t dir, uint64_t ref, const uint16_t *units,
                        uint32_t count, uint32_t flags, uint64_t alloc, uint64_t size, uint32_t tag, struct link *l)
 {
@@ -5768,6 +5819,22 @@ static void rename_undo(struct ntfs_ro *v, uint64_t ref, uint64_t from, uint64_t
     if (!e) e=wflush(v);
     if (e || lost) { v->ixbits_dirty=false; v->keep_dirty=true; }
 }
+/* fx-ntfsbeta: the reparse tag a reparse point's $FILE_NAME carries at
+ * offset 60 (FILE_NAME_ATTR reparse_point_tag; libntfs-3g inode.c
+ * ntfs_inode_sync_file_name and Windows fill it, Linux v6.12 fs/ntfs3
+ * ni_update_parent leaves it 0, "TODO: Fill reparse info"). fx-ntfsreparse
+ * (review L6): read from $REPARSE_POINT wherever it lives, resident or not,
+ * in the base record or an extension (xkeys_read, as the delete reads it for
+ * $Extend\$Reparse), so a renamed junction whose reparse data went
+ * non-resident keeps its tag in its names. v->filerec is reloaded. */
+static int rename_tag(struct ntfs_ro *v, uint64_t ref, uint32_t flags, uint32_t *tag)
+{
+    *tag=0;
+    if (!(flags&0x400)) return 0;
+    struct xkeys xk; TRY(xkeys_read(v,ref,&xk));
+    if (xk.tag_set) *tag=xk.tag;
+    return file_open_rw(v,ref);
+}
 int ntfs_rw_rename(struct ntfs_ro *v, const struct ntfs_ro_node *from_dir, const char *from,
                    const struct ntfs_ro_node *to_dir, const char *to)
 {
@@ -5793,7 +5860,7 @@ int ntfs_rw_rename(struct ntfs_ro *v, const struct ntfs_ro_node *from_dir, const
     /* The new name: sizes from the data attribute, flags from $STANDARD_INFORMATION. */
     uint64_t alloc=0,size=0; uint32_t off, flags=0;
     if (!rec_attr(v->filerec,0x10,"",&off)) flags=u32(v->filerec+off+u16(v->filerec+off+20)+32)&FN_DUP_FLAGS;
-    uint32_t tag=dup_tag(v->filerec,flags);
+    uint32_t tag; TRY(rename_tag(v,ref,flags,&tag));
     if (!is_dir) TRY(data_sizes(v,ref,v->filerec,&alloc,&size));
     /* Review fixes 2: link first, then unlink (ntfs-3g ntfs_fuse_rename):
      * the new names get their index room, then the record and the index

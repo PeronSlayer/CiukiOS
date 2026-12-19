@@ -182,7 +182,9 @@ void dos_file_error_from_fs(struct dos_file_error *e,int error,bool write) {
     case FS_EINVAL: case FS_ENAMETOOLONG: case FS_EILSEQ: case FS_ELOOP: case -BAD_POINTER:
         *e=(struct dos_file_error){87,7,4,1}; break;
     case FS_ENOENT: *e=(struct dos_file_error){2,8,3,2}; break;
-    case FS_ENOTDIR: case -BAD_PARENT: *e=(struct dos_file_error){3,8,3,2}; break;
+    /* fx-ntfsreparse: too many junctions or symbolic links; DOS has no
+     * code for it, so the path is reported as not found. */
+    case FS_ENOTDIR: case -BAD_PARENT: case FS_ELINKS: *e=(struct dos_file_error){3,8,3,2}; break;
     case FS_EMFILE: *e=(struct dos_file_error){4,1,4,1}; break;
     case FS_EBADF: *e=(struct dos_file_error){6,7,4,1}; break;
     case FS_ENOMEM: *e=(struct dos_file_error){8,1,4,5}; break;

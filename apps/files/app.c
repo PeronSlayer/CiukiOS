@@ -5811,6 +5811,18 @@ static int property_prepare(void *ctx)
     a->property_dos_page=-1; a->property_last_page=0;
     a->property_have_link=0; a->property_game=0; a->property_link_dos=0; a->property_link_console=0; a->property_opens[0]=0;
     a->property_have_owner=0; a->property_owner_page=-1;
+    /* fx-ntfsreparse: a junction or symbolic link shows its target (the text
+     * the link stores, "E:\\Games"); another reparse point its tag. */
+    a->property_reparse[0]=0;
+    if (have && j->count==1 && (info->attributes & CIUKI_FILE_ATTRIBUTE_REPARSE_POINT) && a->file_link) {
+        struct ciuki_file_link *link=calloc(1,sizeof(*link));
+        if (link && !a->file_link(path,link)) {
+            link->target[sizeof(link->target)-1]=0;
+            if (link->kind==CIUKI_LINK_OTHER) snprintf(a->property_reparse,sizeof(a->property_reparse),_("Reparse point %08X"),(unsigned)link->tag);
+            else snprintf(a->property_reparse,sizeof(a->property_reparse),"%s",link->target);
+        }
+        free(link);
+    }
     struct fm_meta owner;
     if (j->count==1 && !j->fs.stat_path(j->fs.ctx,path,&owner) && owner.owner_known) {
         a->property_have_owner=1;
@@ -6032,7 +6044,8 @@ static void property_paint(struct du_ui *u,void *ctx)
         for (unsigned k=0,shown=0;k<10;k++) {
             if (k==5 && !a->property_general[k+1][0]) continue;   /* fx-w98audit: no Contains: row for a file */
             int row=80+(int)shown++*23;
-            du_text_fit(c,x+24,y+row,138,_(labels[k]),DU_INK);
+            /* fx-ntfsreparse: a link's second row is its target. */
+            du_text_fit(c,x+24,y+row,138,k==1 && a->property_reparse[0] ? _("Target:") : _(labels[k]),DU_INK);
             if (k!=2) du_text_fit(c,x+166,y+row,408,a->property_general[k+1],DU_INK);
         }
         return;
@@ -6226,9 +6239,14 @@ static void properties_dialog(struct files_app *a)
         size_t used=strlen(a->property_text);
         snprintf(a->property_text+used,sizeof(a->property_text)-used,_("\nOpens with:\t%s"),a->property_opens);
     }
+    if (j->count==1 && a->property_reparse[0]) {   /* fx-ntfsreparse */
+        size_t used=strlen(a->property_text);
+        snprintf(a->property_text+used,sizeof(a->property_text)-used,_("\nTarget:\t%s"),a->property_reparse);
+    }
     snprintf(a->property_general[0],260,"%s",j->count==1 ? caption : _("Multiple items"));
     snprintf(a->property_general[1],260,"%s",kind);
-    snprintf(a->property_general[2],260,"%s",a->property_opens[0] ? a->property_opens : "-");
+    snprintf(a->property_general[2],260,"%s",j->count==1 && a->property_reparse[0] ? a->property_reparse :
+             a->property_opens[0] ? a->property_opens : "-");
     snprintf(a->property_general[4],260,_("%s (%s bytes)"),size,exact);
     if (j->allocated_unknown) snprintf(a->property_general[5],260,"%s",_("Unavailable"));
     else snprintf(a->property_general[5],260,_("%s (%s bytes)"),allocated,exact_allocated);

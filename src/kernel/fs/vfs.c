@@ -512,6 +512,24 @@ void vfs_reserve_locked(struct vfs *v,uint32_t mask) {
     (void)reserve_request(v,mask,0); fs_request_leave(&scope);
     legacy_read_baseline(v,prior,r);
 }
+/* fx-ntfsreparse: a walk that already holds letters (a junction to another
+ * volume met while the namespace and the link's letter are held) takes the
+ * new letters only when no other task is queued for, reading or changing
+ * them, so it never waits while holding (vfs.h lock order) and never meets
+ * reserve_file_request's late-reservation panic; -FS_EBUSY otherwise. */
+int vfs_reserve_try_locked(struct vfs *v,uint32_t mask) {
+    mask &= VFS_ALL_DRIVES & ~v->active;
+    if (!mask) return 0;
+    const struct vfs_request *request=fs_request_current();
+    char tag[12]; tag_copy(tag,request && request->operation ? request->operation : v->namespace_owner.op);
+    bool compatible=read_compatible(tag);
+    for (unsigned d=0;d<26;d++) if (mask&(1u<<d)) {
+        if (v->next[d]!=v->serving[d] || (v->readers[d] && !compatible) || ((v->mutating|v->reserved)&(1u<<d)) ||
+            (!v->active && ticket_gated(v,d,v->next[d]))) return -FS_EBUSY;
+    }
+    vfs_reserve_locked(v,mask);
+    return mask & ~v->active ? -FS_EBUSY : 0;
+}
 static int admit_request(struct vfs *v,uint32_t mask,const struct vfs_request *request) {
     if (!request) request=fs_request_current();
     if (!request) { vfs_lock(v,mask); return 0; }
@@ -1679,6 +1697,95 @@ void vfs_ro_expire_locked(struct vfs *v, unsigned d)
         memcpy(v->tables[i]->cwd[d], "/", 2); v->tables[i]->cwd_cluster[d] = 0;
     }
 }
+/* ---- fx-ntfsreparse: junctions and symbolic links (vfs.h) --------------- */
+void vfs_volume_id_set_locked(struct vfs *v, unsigned d, const void *id, unsigned length)
+{
+    if (d >= 26) return;
+    v->volume_id_length[d] = 0;
+    if (!id || !length || length > sizeof(v->volume_id[d])) return;
+    memcpy(v->volume_id[d], id, length); v->volume_id_length[d] = (uint8_t)length;
+    v->volume_id_generation[d] = v->generation[d];
+}
+/* The mount manager remote database (ReactOS drivers/filters/mountmgr
+ * database.c GetRemoteDatabaseEntry and mntmgr.h DATABASE_ENTRY): entries
+ * from offset 0, each EntrySize (4), EntryReferences (4),
+ * SymbolicNameOffset, SymbolicNameLength, UniqueIdOffset, UniqueIdLength
+ * (2 each, from the entry start), a zero EntrySize ending the list. The
+ * symbolic name is the mounted volume's "\??\Volume{GUID}" (QueryVolumeName:
+ * the mount point's substitute name without its final '\'), matched
+ * case-insensitively; its unique ID selects the letter (volume_id). */
+#define VFS_MOUNTDB_ENTRY 2040u
+#define VFS_MOUNTDB_ENTRIES 4096u
+static bool mountdb_name(const uint8_t *p, uint32_t bytes, const char *name)
+{
+    size_t n = strlen(name);
+    if (bytes != n * 2u) return false;
+    for (size_t i = 0; i < n; i++) {
+        uint16_t c = fs_rd16(p + i * 2u);
+        if (c >= 0x80 || path_upper((uint8_t)c) != path_upper((uint8_t)name[i])) return false;
+    }
+    return true;
+}
+static __attribute__((noinline)) int volume_name_drive(struct vfs *v, unsigned d, const char *name, unsigned *target)
+{
+    struct fs_ro_volume *ro = v->ro_volumes[d]; struct fs_ro_node n;
+    int e = VFS_IO(v, ro->ops->root(ro, &n));
+    if (!e) e = VFS_IO(v, fs_ro_lookup(ro, n.id, "System Volume Information", &n));
+    if (!e) e = VFS_IO(v, fs_ro_lookup(ro, n.id, "MountPointManagerRemoteDatabase", &n));
+    if (e) return e == -FS_ENOTDIR || e == -FS_EOPNOTSUPP ? -FS_ENOENT : e;
+    if (n.attr & FS_RO_DIRECTORY) return -FS_ENOENT;
+    uint8_t *entry = fs_alloc(VFS_MOUNTDB_ENTRY); if (!entry) return -FS_ENOMEM;
+    uint64_t at = 0; e = -FS_ENOENT;
+    for (unsigned i = 0; i < VFS_MOUNTDB_ENTRIES && at + 16u <= n.size; i++) {
+        size_t done = 0; int x = VFS_IO(v, fs_ro_read(ro, n.id, at, entry, 16, &done));
+        if (x) { e = x; break; }
+        uint32_t size = fs_rd32(entry);
+        if (done != 16 || size < 16u || size > VFS_MOUNTDB_ENTRY || at + size > n.size) break; /* end, as ReactOS truncates */
+        x = VFS_IO(v, fs_ro_read(ro, n.id, at, entry, size, &done));
+        if (x) { e = x; break; }
+        uint32_t so = fs_rd16(entry + 8), sl = fs_rd16(entry + 10), uo = fs_rd16(entry + 12), ul = fs_rd16(entry + 14);
+        if (done != size || so + sl > size || uo + ul > size) break;
+        if (mountdb_name(entry + so, sl, name)) {
+            for (unsigned k = 0; k < 26; k++)
+                if (v->volume_id_length[k] == ul && v->volume_id_generation[k] == v->generation[k] &&
+                    vfs_drive_present(v, k) && !memcmp(v->volume_id[k], entry + uo, ul)) { *target = k; e = 0; break; }
+            break; /* one entry per volume name; not mounted here: path not found */
+        }
+        at += size;
+    }
+    fs_free(entry); return e;
+}
+int vfs_find_reparse_tag(struct vfs *v, const struct vfs_find *f, const char *name, uint32_t *tag)
+{
+    *tag = 0;
+    if (!f->ro || f->drive >= 26) return -FS_EINVAL;
+    struct fs_ro_link *link = fs_alloc(sizeof(*link)); if (!link) return -FS_ENOMEM;
+    vfs_lock(v, vfs_drive_mask(f->drive));
+    struct fs_ro_volume *ro = v->ro_volumes[f->drive]; struct fs_ro_node n;
+    int e = !ro || f->generation != v->generation[f->drive] ? -FS_EIO : 0;
+    if (!e) e = VFS_IO(v, fs_ro_lookup_entry(ro, f->ro_directory, name, &n));
+    if (!e) e = VFS_IO(v, fs_ro_link(ro, n.id, link));
+    if (!e || e == -FS_EOPNOTSUPP) { *tag = link->tag; e = 0; } /* any tag, followed or not */
+    vfs_unlock(v); fs_free(link); return e;
+}
+int vfs_link_locked(struct vfs *v, unsigned d, uint64_t id, struct fs_ro_link *link, unsigned *target)
+{
+    if (d >= 26 || !v->ro_volumes[d] || !link || !target) return -FS_EINVAL;
+    int e = VFS_IO(v, fs_ro_link(v->ro_volumes[d], id, link));
+    if (e == -FS_EIO) vfs_ro_check_locked(v, d);
+    /* A reparse point without readable link data (no $REPARSE_POINT, a
+     * malformed buffer, another tag) is not followed: it answers as before
+     * (EOPNOTSUPP); only device and memory errors are reported. */
+    if (e && e != -FS_EIO && e != -FS_ENOMEM && e != -FS_EQUARANTINED) return -FS_EOPNOTSUPP;
+    if (e) return e;
+    switch (link->kind) {
+    case FS_RO_LINK_DRIVE: *target = link->drive; break;
+    case FS_RO_LINK_VOLUME: e = volume_name_drive(v, d, link->volume, target); if (e) return e; break;
+    case FS_RO_LINK_ROOTED: case FS_RO_LINK_RELATIVE: *target = d; break;
+    default: return -FS_EOPNOTSUPP; /* UNC: no remote symbolic links (yet) */
+    }
+    return *target < 26 && vfs_drive_present(v, *target) ? 0 : -FS_ENOENT;
+}
 /* ---- sec-k03: legacy-table subjects and authorization ---------------- */
 /* Weak: the standalone F1 harnesses link no credential implementation; a
  * subject table then cannot be bound and every subject check denies. */
@@ -1776,6 +1883,114 @@ static void ro_entry(const struct fs_ro_node *n, struct fat_entry *out)
     fs_filetime_dos(n->access_time,&out->times.access_date,&time,&tenths);
     fs_filetime_dos(n->write_time,&out->times.write_date,&out->times.write_time,&tenths);
 }
+/* ---- fx-ntfsreparse: the legacy tables (DOS INT 21h, Win16, kernel) ------
+ * Windows' I/O manager reparses a name whenever the file system answers
+ * STATUS_REPARSE for a junction or symbolic link on it, from the start of
+ * the new name, up to 63 times (fs_ro.h). These tables name files by text,
+ * so an operation first rewrites its path the same way: every junction or
+ * symbolic link it crosses (the last component too when follow_leaf: open,
+ * chdir; not for name operations, which act on the link itself: stat,
+ * attributes, delete, rename, mkdir, a search pattern) is replaced by its
+ * target and the walk restarts on the result, possibly on another letter.
+ * Only the reparse points CiukiOS follows are replaced (vfs_link_locked);
+ * any other entry, a missing name or an error stops the rewrite and the
+ * operation itself reports it on the text reached so far. Each step holds
+ * the namespace and one letter and borrows nothing across steps, so the
+ * letters are taken in order and never nested. The operation then
+ * authorizes and acts on the final text: the access checks are those of
+ * the target, and a read-only target volume stays read-only. *out is null
+ * when nothing was crossed, else an "X:/..." text the caller frees. */
+#define REPARSE_TEXT (FS_PATH_BYTES + 3u)
+static __attribute__((noinline)) int reparse_step(struct vfs_table *t, const char *cur, bool follow_leaf,
+                                                  struct fs_ro_link *link, char *full, char *next, bool *hop,
+                                                  bool *joined)
+{
+    *hop = false; *joined = false;
+    unsigned d = t->drive;
+    if (cur[0] && cur[1] == ':') d = (unsigned)(path_upper((uint8_t)cur[0]) - 'A');
+    if (d >= 26 || !__atomic_load_n(&t->vfs->ro_volumes[d], __ATOMIC_RELAXED)) return 0;
+    int e = vfs_admit(t->vfs, vfs_drive_mask(d), t->request); if (e) return e;
+    struct fs_ro_volume *ro = t->vfs->ro_volumes[d];
+    unsigned drive; struct fs_ro_node node;
+    if (!ro || path_normalize(cur, d, t->cwd[d], &drive, full) || vfs_ro_check_locked(t->vfs, d) ||
+        VFS_IO(t->vfs, ro->ops->root(ro, &node))) { vfs_unlock(t->vfs); return 0; }
+    const char *p = full + 1; char name[FS_NAME_BYTES]; size_t parent_end = 1, link_end = 0;
+    while (*p) {
+        const char *start = p; unsigned n = 0;
+        while (*p && *p != '/') { if (n + 1 >= sizeof(name)) { vfs_unlock(t->vfs); return 0; } name[n++] = *p++; }
+        name[n] = 0;
+        if (!(node.attr & FS_RO_DIRECTORY)) break;
+        uint64_t dir = node.id;
+        int x = VFS_IO(t->vfs, fs_ro_lookup(ro, dir, name, &node));
+        if (x == -FS_EOPNOTSUPP && (*p || follow_leaf)) {
+            struct fs_ro_node entry;
+            if (VFS_IO(t->vfs, fs_ro_lookup_entry(ro, dir, name, &entry)) || !(entry.ext & FS_RO_EXT_REPARSE)) break;
+            x = vfs_link_locked(t->vfs, d, entry.id, link, &drive);
+            if (x == -FS_EOPNOTSUPP) break;
+            if (x == -FS_ENOENT) x = -FS_ENOTDIR; /* target volume not mounted: path not found */
+            if (x) { e = x; break; }
+            parent_end = (size_t)(start - full) - 1; link_end = (size_t)(p - full);
+            *hop = true; break;
+        }
+        if (x) break;
+        if (*p) p++;
+    }
+    if (!e && !*hop) {
+        /* A relative name on an NTFS letter is passed on joined to the
+         * current directory, which may itself have been entered through a
+         * junction (chdir_link): the operation and its authorization then
+         * name the same absolute text. */
+        const char *q = cur[0] && cur[1] == ':' ? cur + 2 : cur;
+        size_t k = strlen(full);
+        if (*q != '/' && *q != '\\' && k + 3 <= REPARSE_TEXT) {
+            next[0] = (char)('A' + d); next[1] = ':'; memcpy(next + 2, full, k + 1); *joined = true;
+        }
+    }
+    if (*hop) {
+        /* The target, then the components after the link. A relative link
+         * continues from the link's folder; path_normalize folds its "..". */
+        const char *rest = full + link_end; size_t used = 0;
+        next[used++] = (char)('A' + drive); next[used++] = ':';
+        if (link->kind == FS_RO_LINK_RELATIVE) {
+            size_t k = parent_end ? parent_end : 1;
+            if (used + k + 1 >= REPARSE_TEXT) e = -FS_ENAMETOOLONG;
+            else { memcpy(next + used, full, k); used += k; if (next[used - 1] != '/') next[used++] = '/'; }
+        }
+        const char *target = link->path;
+        size_t k = strlen(target), r = strlen(rest);
+        if (k == 1 && target[0] == '/' && r) k = 0; /* the root, then "/rest" */
+        if (!e && used + k + r + 1 > REPARSE_TEXT) e = -FS_ENAMETOOLONG;
+        if (!e) { memcpy(next + used, target, k); used += k; memcpy(next + used, rest, r); used += r; next[used] = 0; }
+    }
+    vfs_unlock(t->vfs); return e;
+}
+static int reparse_rewrite(struct vfs_table *t, const char *path, bool follow_leaf, char **out)
+{
+    *out = 0;
+    if (!t || !path || !path[0] || ((path[0] == '/' || path[0] == '\\') && (path[1] == '/' || path[1] == '\\'))) return 0;
+    unsigned d = t->drive;
+    if (path[1] == ':') d = (unsigned)(path_upper((uint8_t)path[0]) - 'A');
+    bool any = false; /* no NTFS letter at all: nothing to cross */
+    for (unsigned i = 0; i < 26 && !any; i++) any = __atomic_load_n(&t->vfs->ro_volumes[i], __ATOMIC_RELAXED) != 0;
+    if (d >= 26 || !any) return 0;
+    struct fs_ro_link *link = fs_alloc(sizeof(*link)); char *full = fs_alloc(FS_PATH_BYTES);
+    char *text = fs_alloc(REPARSE_TEXT), *next = fs_alloc(REPARSE_TEXT);
+    int e = link && full && text && next ? 0 : -FS_ENOMEM; bool crossed = false;
+    for (unsigned hops = 0; !e;) {
+        bool hop = false, joined = false;
+        e = reparse_step(t, crossed ? text : path, follow_leaf, link, full, next, &hop, &joined);
+        if (!e && joined && !crossed) { memcpy(text, next, strlen(next) + 1); crossed = true; }
+        if (e || !hop) break;
+        if (++hops > FS_RO_LINK_HOPS) { e = -FS_ELINKS; break; }
+        memcpy(text, next, strlen(next) + 1); crossed = true;
+    }
+    if (link) fs_free(link);
+    if (full) fs_free(full);
+    if (next) fs_free(next);
+    if (!e && crossed) *out = text;
+    else if (text) fs_free(text);
+    return e;
+}
 /* ---- fx-bc-ntfsw: writable fs_ro volumes (NTFS) --------------------------
  * Mutations run under the namespace lock like every fs_ro call; the driver
  * orders its own durability. Names passed down are the view's long names,
@@ -1822,11 +2037,13 @@ static bool ro_open_id(struct vfs *v, struct fs_ro_volume *ro, uint64_t id)
     return false;
 }
 /* Size, times and attributes of every open node of one file after a change
- * through either layer (fx-bc-ntfsw round 3: one file object). */
+ * through either layer (fx-bc-ntfsw round 3: one file object); fx-ntfsreparse
+ * (review L9): an entry whose content is not opened (an EFS file, a reparse
+ * point) too, from its record (fs_ro_refresh_entry). */
 void vfs_ro_changed_locked(struct vfs *v, struct fs_ro_volume *ro, uint64_t id)
 {
     struct fs_ro_node fresh;
-    if (!ro || VFS_IO(v, fs_ro_refresh(ro, id, &fresh))) return;
+    if (!ro || VFS_IO(v, fs_ro_refresh_entry(ro, id, &fresh))) return;
     for (unsigned i = 0; i < VFS_NODES; i++) {
         struct vfs_node *n = &v->nodes[i];
         if (!n->refs || n->ro != ro || n->ro_id != id) continue;
@@ -2977,7 +3194,7 @@ int vfs_update_in_use(struct vfs_table *t,const char *path,char name[32])
     vfs_unlock(t->vfs);
     return e==-FS_ENOENT ? 0 : e;
 }
-static int open_claim(struct vfs_table *t, const char *path, unsigned flags, enum vfs_share deny, uint8_t attr, unsigned mode, unsigned *status, bool lfn, unsigned hint, bool access_date) {
+static int open_claim_path(struct vfs_table *t, const char *path, unsigned flags, enum vfs_share deny, uint8_t attr, unsigned mode, unsigned *status, bool lfn, unsigned hint, bool access_date) {
     if (vfs_update_blocked()) return -FS_EBUSY;
     if (!(flags&3) || flags&~63u || deny>VFS_DENY_ALL || (flags&VFS_TRUNCATE && !(flags&VFS_WRITE)) || (flags&VFS_EXCLUSIVE && !(flags&VFS_CREATE))) return -FS_EINVAL;
     if (mode>4 && mode!=255) return -FS_EINVAL;
@@ -3091,6 +3308,13 @@ static int open_claim(struct vfs_table *t, const char *path, unsigned flags, enu
      * still held by another transaction finishes the release itself. */
 undo: (void)release_description(v,d);
 out: writer_unlock(v,turn); return e;
+}
+/* fx-ntfsreparse: an open follows every junction and symbolic link. */
+static int open_claim(struct vfs_table *t, const char *path, unsigned flags, enum vfs_share deny, uint8_t attr, unsigned mode, unsigned *status, bool lfn, unsigned hint, bool access_date) {
+    char *link; int e = reparse_rewrite(t, path, true, &link); if (e) return e;
+    e = open_claim_path(t, link ? link : path, flags, deny, attr, mode, status, lfn, hint, access_date);
+    if (link) fs_free(link);
+    return e;
 }
 int vfs_open_claim(struct vfs_table *t,const char *path,unsigned flags,enum vfs_share deny,
                    uint8_t attr,unsigned mode,unsigned *status) {
@@ -4527,7 +4751,15 @@ int vfs_physical_read(struct vfs_table *t, int h, uint64_t lba, void *sector) {
     }
     vfs_unlock(t->vfs); return e;
 }
+static int stat_path(struct vfs_table *t, const char *path, struct fat_entry *out);
+/* fx-ntfsreparse: a name operation reports a final link itself (GetFileAttributes, INT 21h 4300h). */
 int vfs_stat(struct vfs_table *t, const char *path, struct fat_entry *out) {
+    char *link; int e = reparse_rewrite(t, path, false, &link); if (e) return e;
+    e = stat_path(t, link ? link : path, out);
+    if (link) fs_free(link);
+    return e;
+}
+static int stat_path(struct vfs_table *t, const char *path, struct fat_entry *out) {
     int handled=0,net=vn_stat_mutate(t,path,0,5,out,&handled); if(handled) return net;
     int ro=ro_target(t,path); if (ro<0) return ro;
     struct vfs_policy_target grant; /* sec-k03: READ through the subject's resolver */
@@ -4571,7 +4803,14 @@ static __attribute__((noinline)) int ro_metadata(struct vfs_table *t, const char
     }
     vfs_unlock(t->vfs); return e;
 }
+static int metadata_path(struct vfs_table *t, const char *path, int attr, const struct fat_times *times, unsigned mask);
 static int metadata(struct vfs_table *t, const char *path, int attr, const struct fat_times *times, unsigned mask) {
+    char *link; int e = reparse_rewrite(t, path, false, &link); if (e) return e; /* fx-ntfsreparse */
+    e = metadata_path(t, link ? link : path, attr, times, mask);
+    if (link) fs_free(link);
+    return e;
+}
+static int metadata_path(struct vfs_table *t, const char *path, int attr, const struct fat_times *times, unsigned mask) {
     int handled=0,net=vn_metadata(t,path,attr,times,mask,&handled); if(handled) return net;
     int ro=ro_target(t,path); if (ro<0) return ro;
     if (ro) return ro_metadata(t,path,attr,times,mask);
@@ -4779,7 +5018,16 @@ static __attribute__((noinline)) int find_parent(struct vfs_table *t,const char 
     r->parent=directory.first; memcpy(r->name,name,k+1);
     return 0;
 }
-static __attribute__((noinline)) int find_first_scan(struct vfs_table *t,const char *p,uint8_t mask,const char *original_leaf,struct vfs_find *f,struct fat_entry *ent,struct fat_dir_hint *hint) {
+static __attribute__((noinline)) int find_first_path(struct vfs_table *t,const char *p,uint8_t mask,const char *original_leaf,struct vfs_find *f,struct fat_entry *ent,struct fat_dir_hint *hint);
+/* fx-ntfsreparse: the folder of a search follows links; the pattern (a
+ * name that is a link included) is the link itself (FindFirstFile). */
+static int find_first_scan(struct vfs_table *t,const char *p,uint8_t mask,const char *original_leaf,struct vfs_find *f,struct fat_entry *ent,struct fat_dir_hint *hint) {
+    char *link; int e = reparse_rewrite(t, p, false, &link); if (e) return e;
+    e = find_first_path(t, link ? link : p, mask, original_leaf, f, ent, hint);
+    if (link) fs_free(link);
+    return e;
+}
+static __attribute__((noinline)) int find_first_path(struct vfs_table *t,const char *p,uint8_t mask,const char *original_leaf,struct vfs_find *f,struct fat_entry *ent,struct fat_dir_hint *hint) {
     if (hint) *hint=(struct fat_dir_hint){0};
     f->network=false; int handled=0,net=vn_find_first(t,p,mask,f,ent,&handled); if(handled) return net;
     int ro=ro_target(t,p); if (ro<0) return ro;
@@ -4915,7 +5163,15 @@ static __attribute__((noinline)) int ro_remove(struct vfs_table *t, const char *
     if (!e) namespace_changed();
     vfs_unlock(t->vfs); return e;
 }
+static int remove_link_path(struct vfs_table *t, const char *path, bool dir);
+/* fx-ntfsreparse: delete and rmdir act on a final link, never its target. */
 static int remove_path(struct vfs_table *t, const char *path, bool dir) {
+    char *link; int e = reparse_rewrite(t, path, false, &link); if (e) return e;
+    e = remove_link_path(t, link ? link : path, dir);
+    if (link) fs_free(link);
+    return e;
+}
+static int remove_link_path(struct vfs_table *t, const char *path, bool dir) {
     int handled=0,net=vn_stat_mutate(t,path,0,dir ? 2 : 1,0,&handled); if(handled) return net;
     int ro=ro_target(t,path); if (ro<0) return ro;
     if (ro) return ro_remove(t,path,dir);
@@ -4999,7 +5255,14 @@ static __attribute__((noinline)) int ro_mkdir(struct vfs_table *t, const char *p
     if (!e) namespace_changed();
     vfs_unlock(t->vfs); return e;
 }
+static int mkdir_path(struct vfs_table *t, const char *p, uint8_t attr);
 int vfs_mkdir(struct vfs_table *t, const char *p, uint8_t attr) {
+    char *link; int e = reparse_rewrite(t, p, false, &link); if (e) return e; /* fx-ntfsreparse */
+    e = mkdir_path(t, link ? link : p, attr);
+    if (link) fs_free(link);
+    return e;
+}
+static int mkdir_path(struct vfs_table *t, const char *p, uint8_t attr) {
     int handled=0,net=vn_stat_mutate(t,p,0,0,0,&handled); if(handled) return net;
     int ro=ro_target(t,p); if (ro<0) return ro;
     if (ro) return ro_mkdir(t,p,attr);
@@ -5037,7 +5300,17 @@ static __attribute__((noinline)) int ro_rename(struct vfs_table *t, const char *
     if (!e) namespace_changed();
     vfs_unlock(t->vfs); return e;
 }
+static int rename_path(struct vfs_table *t, const char *from, const char *to,bool relocate);
+/* fx-ntfsreparse: both names are entries (a link is renamed, not its target). */
 static int rename_entry(struct vfs_table *t, const char *from, const char *to,bool relocate) {
+    char *a, *b = 0; int e = reparse_rewrite(t, from, false, &a); if (e) return e;
+    e = reparse_rewrite(t, to, false, &b);
+    if (!e) e = rename_path(t, a ? a : from, b ? b : to, relocate);
+    if (a) fs_free(a);
+    if (b) fs_free(b);
+    return e;
+}
+static int rename_path(struct vfs_table *t, const char *from, const char *to,bool relocate) {
     int handled=0,net=vn_stat_mutate(t,from,to,3,0,&handled); if(handled) return net;
     int ro=ro_target(t,from); if (ro<0) return ro;
     int ro_to=ro_target(t,to); if (ro_to<0) return ro_to;
@@ -5080,7 +5353,33 @@ static __attribute__((noinline)) int cwd_logical(struct vfs_table *t,const char 
     if (dos) for (char *c=logical;*c;c++) if (*c>='a' && *c<='z') *c-=32;
     memcpy(canonical,logical,strlen(logical)+1); return 0;
 }
+static int chdir_path(struct vfs_table *t, const char *p);
+/* fx-ntfsreparse: a current directory reached through a junction keeps the
+ * name it was entered by (Windows keeps the text of SetCurrentDirectory);
+ * every later relative name is joined to it and reparsed again. The target
+ * must be a folder the subject may traverse. */
+static __attribute__((noinline)) int chdir_link(struct vfs_table *t, const char *p, const char *target) {
+    int admission=path_lock(t,target,p,0); if (admission) return admission; operation_tag(t->vfs,"chdir");
+    struct vfs_policy_target grant; char full[FS_PATH_BYTES]; unsigned d=t->drive, drive, td;
+    int e=table_authorize(t,target,0,POLICY_TRAVERSE,&grant);
+    if (!e) {
+        if (t->vfs->ro_volumes[path_upper((uint8_t)target[0])-'A']) {
+            struct fs_ro_node n; e=ro_path(t,target,&td,&n,0);
+            if (!e && !(n.attr&FS_RO_DIRECTORY)) e=-FS_ENOTDIR;
+        } else { struct resolved r; struct fat_entry ent; e=lookup(t,target,&r,&ent); if (!e && !(ent.attr&FAT_ATTR_DIR)) e=-FS_ENOTDIR; }
+    }
+    if (p[0] && p[1]==':') d=(unsigned)(path_upper((uint8_t)p[0])-'A');
+    if (!e) e=d<26 ? path_normalize(p,d,t->cwd[d],&drive,full) : -FS_EINVAL;
+    if (!e) { memcpy(t->cwd[drive],full,strlen(full)+1); t->cwd_cluster[drive]=0; }
+    vfs_unlock(t->vfs); return e;
+}
 int vfs_chdir(struct vfs_table *t, const char *p) {
+    char *link; int e = reparse_rewrite(t, p, true, &link); if (e) return e;
+    e = link ? chdir_link(t, p, link) : chdir_path(t, p);
+    if (link) fs_free(link);
+    return e;
+}
+static int chdir_path(struct vfs_table *t, const char *p) {
     int ro=ro_target(t,p); if (ro<0) return ro;
     if (ro) {
         int admission=path_lock(t,p,0,0); if (admission) return admission; char canonical[FS_PATH_BYTES]; struct fs_ro_node n; unsigned d;
