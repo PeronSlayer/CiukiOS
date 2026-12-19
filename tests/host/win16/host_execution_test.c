@@ -218,6 +218,19 @@ static void review_thunks(struct fixture *f,struct w16_host *h,unsigned task) {
     assert(m->usage==uses && !get(data+8,4));
     data[4]^=1;assert(!w16_host_thunk_connect32(h,base,base+128,path,"NATIVE.DLL",0x10000000,1) && m->usage==uses);data[4]^=1;
     assert(!w16_host_thunk_connect32(h,base,base+128,"C:\\Program Files\\App\\PATHDL.DLL","NATIVE.DLL",0x10000000,1) && f->path_tried==1);
+    /* fx-win16beta: USER.OpenDriver's module (w16_host_driver_load): LoadLibrary16 on the calling task and its
+     * DRIVERPROC; the driver list, not the task, owns the use, and CloseDriver's w16_host_driver_free releases it. A
+     * builtin has no DRIVERPROC; a thread without the Win16 lock gets no module. */
+    {
+        uint16_t module=0;uint32_t proc=0,task_uses=h->state[task].library_uses[slot];
+        assert(!w16_host_driver_load(h,"FIXDLL.DLL",&module,&proc) && module==m->handle && proc && m->usage==uses+1);
+        assert(h->state[task].library_uses[slot]==task_uses);
+        uint32_t bark=0;assert(!w16_ldr_entry(&h->loader,slot,1,&bark) && bark==proc);
+        assert(!w16_host_driver_free(h,module) && m->usage==uses && w16_host_driver_free(h,0x4444)==6);
+        assert(w16_host_driver_load(h,"KERNEL",&module,&proc)==127);
+        assert(w16_host_driver_load(h,"C:\\Program Files\\App\\PATHDL.DLL",&module,&proc)==2 && f->path_tried==2);
+        f->tid=owner+1;assert(w16_host_driver_load(h,"FIXDLL.DLL",&module,&proc)==5 && m->usage==uses);f->tid=owner;
+    }
     /* The bare SL form succeeds only for a registered table. */
     put(data+256,4,0x12345678);h->flat[0].used=1;h->flat[0].targets=base+256;
     struct ciuki_w32_win16_args saved_frame=h->state[task].frame;h->state[task].frame.edx=base+256;h->state[task].frame.ecx=0;
@@ -310,6 +323,20 @@ static void review(struct fixture *f,struct w16_host *h,unsigned task) {
         s->frame.event=W32_W16_EXCEPTION;s->frame.vector=13;s->frame.error_code=W16_GP_ERROR_CODE(vector);
         assert(!w16_host_event(h,task,&done));assert(s->frame.eip==224 && code[224]==0x9b && code[225]==(vector==0x3d?0x90:0xd8+vector-0x34));
     }
+    /* fx-win16beta: INT 3Ch, the segment-override form: Open Watcom's linker turned `9B <seg> D8+n` into `CD 3C b`
+     * with FIxRQQ at the FWAIT and FJxRQQ one byte later; the host takes both back. Built here the way the linker
+     * builds it, from the initemu.asm values, for every segment and ESC opcode. */
+    {
+        static const struct {uint8_t prefix;uint16_t fi,fj;} forms[4]={{0x26,0x1632,0},{0x2e,0x0e32,0xc000},{0x36,0x0632,0x8000},{0x3e,0xfe32,0x4000}};
+        for(unsigned k=0;k<4;k++)for(unsigned n=0;n<8;n++) {
+            uint16_t w0=(uint16_t)(0x9b|forms[k].prefix<<8)+forms[k].fi;code[224]=(uint8_t)w0;code[225]=(uint8_t)(w0>>8);
+            uint16_t w1=(uint16_t)(code[225]|(0xd8+n)<<8)+forms[k].fj;code[226]=(uint8_t)(w1>>8);code[227]=0x46;
+            assert(code[224]==0xcd && code[225]==0x3c);
+            s->frame.cs=handle;s->frame.eip=224;s->frame.event=W32_W16_EXCEPTION;s->frame.vector=13;s->frame.error_code=W16_GP_ERROR_CODE(0x3c);
+            assert(!w16_host_event(h,task,&done));
+            assert(s->frame.eip==224 && code[224]==0x9b && code[225]==forms[k].prefix && code[226]==0xd8+n && code[227]==0x46);
+        }
+    }
     s->frame=saved;
     /* INT 31h 000Ch cannot repoint a selector owned by the global heap. */
     uint32_t desc[2];assert(!w16_sel_descriptor(&h->selectors,saved.ds,desc,desc+1));
@@ -375,7 +402,24 @@ int main(int argc,char **argv){
         assert(!ne_parse(priority,(uint32_t)n,plan,&error));assert(ne_load_policy(plan,&error));
         assert(error.rule==NE_SEG_32BIT && error.file_offset==table+4 && error.segment==1);
         assert(!ne_load_policy_ex(plan,NE_POLICY_USE32,&error));
-        assert(w16_host_task(h,priority,(uint32_t)n,"PRIORITY.EXE","","A=B\0",1,&i)==11);
+        /* fx-win16beta: the host's own policy is Windows 98's (tasks.c): segment flag 2000h loads as a 32-bit
+         * segment without any launch opt-in, the descriptor's D/B bit set (Windows 98 SE GDI.EXE/DIBENG.DLL;
+         * Wine NE_CreateSegment LDT_FLAGS_32BIT); the other segments keep 16-bit descriptors. */
+        assert(h->load_policy&W16_LDR_ALLOW_USE32);
+        {
+            uint32_t slot,low,high;struct w16_load_error load_error;
+            assert(!w16_ldr_load(&h->loader,priority,(uint32_t)n,"PRIORITY.EXE",h->load_policy,&slot,&load_error));
+            assert(h->loader.modules[slot].policy&NE_POLICY_USE32);
+            assert(!w16_sel_descriptor(&h->selectors,h->loader.modules[slot].seg_selector[0],&low,&high));
+            assert(high&0x00400000u);
+            for(uint32_t s=1;s<h->loader.modules[slot].image->segment_count;s++)
+                if(h->loader.modules[slot].seg_selector[s] && !(h->loader.modules[slot].image->segments[s].flags&NE_SEG_FLAG_32BIT)) {
+                    assert(!w16_sel_descriptor(&h->selectors,h->loader.modules[slot].seg_selector[s],&low,&high));
+                    assert(!(high&0x00400000u));
+                }
+            assert(!w16_ldr_release(&h->loader,slot));
+            printf("PASS fx-win16beta NE 2000h: USE32 code descriptor by default, other segments 16-bit\n");
+        }
         free(plan);free(priority);
         /* fx-is5win16b: the acc-installshield5 stub (scripts/test/
          * iso_fixtures.py is5_ne_stub: a 256-byte Windows NE header, no
@@ -504,7 +548,7 @@ int main(int argc,char **argv){
         int done;
         if(cycle==100 || cycle==101 || cycle==102) {
             struct ciuki_w32_win16_args *r=&h->state[i].frame;unsigned vector=cycle==100?0x3c:cycle==101?0x3e:0x21;
-            uint8_t *op=address(f,r->cs,224,2);op[0]=0xcd;op[1]=(uint8_t)vector;r->eip=224;
+            uint8_t *op=address(f,r->cs,224,3);op[0]=0xcd;op[1]=(uint8_t)vector;op[2]=0xc0;r->eip=224;   /* 3Ch with C0h: no ESC */
             r->event=W32_W16_EXCEPTION;r->vector=13;r->error_code=W16_GP_ERROR_CODE(vector);
             if(cycle==102){r->eax=0x2521;r->ds=ds;r->edx=0;}
             assert(w16_host_event(h,i,&done)==(cycle==102?487u:50u));
@@ -538,5 +582,5 @@ int main(int argc,char **argv){
     assert(!f->mock.commit_bytes && !f->mock.meta_live);free(h);free(space);free(f);
     }
     free(image);free(dll);free(dep);
-    puts("PASS executable host: 100 normal/100 forced, nested and intra-level Throw, selector quarantine, chained vectors, x87 patches, reverse WEP dependencies, USE32 opt-in and full ESP API frames, zero ledgers");return 0;
+    puts("PASS executable host: 100 normal/100 forced, nested and intra-level Throw, selector quarantine, chained vectors, x87 patches, reverse WEP dependencies, INT 3Ch segment-override x87 forms, NE 2000h USE32 by default and full ESP API frames, zero ledgers");return 0;
 }

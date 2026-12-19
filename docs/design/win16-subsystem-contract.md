@@ -2724,3 +2724,23 @@ far pointer to the 18-byte Win16 HELPINFO in a guest temporary; Win16 SendMessag
 give USER32 a native HELPINFO for the call; posting it is refused (synchronous only). `records.c w16ui_helpinfo16/32` convert the
 record (shared with c34's MSGBOXCALLBACK). The builtin DIB engine's DIB_Enable answers DIBENG.DLL's GDIINFO word for word. No
 kernel ABI, syscall, frozen `abi16.h` record, LDT rule or `exports.json` change.
+
+## fx-win16beta amendment — 2026-12-19
+
+Owner decision 2026-12-19 15:15: Win16 enters the 1.0 Beta. Record: [fx-win16beta](../validation/fx-win16beta.md).
+
+- **NE segment flag 2000h** (supersedes the "Segment flag 2000h" research row and its `segment-32bit-unsupported`
+  default): a 32-bit (USE32) segment for every module, with no launch opt-in, as Windows 98's KRNL386 loads it.
+  Windows 98 SE's own GDI.EXE (segments 32, 36, 37, 39) and DIBENG.DLL carry the bit on code that decodes only as
+  32-bit instructions; Wine 10.0 `krnl386.exe16/ne_segment.c` NE_CreateSegment gives such a segment a 32-bit
+  descriptor. The bit selects the descriptor's D/B width, nothing else (`sdk/win16/host/tasks.c`).
+- **Groups**: every Win16 image started through CreateProcess (Explorer, the Run box, any Win32 program, including a
+  PE child of a Win16 program) starts a new group, as Wine's CreateProcessInternalW starts a new winevdm
+  (`dlls/kernelbase/process.c` create_vdm_process); WinExec/LoadModule between 16-bit tasks stays in the group. The
+  former `win16-member-launch` refusal is removed. Group or arena exhaustion fails CreateProcess with error 8.
+- **Builtins**: OLECLI and OLESVR join the builtin modules (Windows 3.1/9x SYSTEM libraries imported by Write,
+  Cardfile, Paintbrush, Sound Recorder and Packager). COMM's USER entries (200–215, 245) run on the KERNEL32 comm
+  functions; installable drivers (USER.250–257) load a 16-bit DRIVERPROC module through the host's LoadLibrary16;
+  DragObject delivers its messages straight to 16-bit window procedures.
+- **Closure rule**: the import-closure scan of Windows 3.1's and Windows 98 SE's own 16-bit programs is the
+  regression set for the bridge's export table; the record names what stays open.

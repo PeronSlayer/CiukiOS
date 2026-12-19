@@ -1137,6 +1137,23 @@ static void test_is5_spawn(void) {
         CHECK(head[0]=='M'&&head[1]=='Z'&&head[0x80]=='N'&&head[0x81]=='E');
         is5_stub=0;t->task->state=state;g_current=saved;
     }
+    /* fx-win16beta: a Windows NE started by a member of a Win16 group (here
+     * the host itself, as a 32-bit DLL in it would through CreateProcess)
+     * is a Win16 program like any other: a host of its own new group, no
+     * refusal (the old kernel answered win16-member-launch, error 50). Wine
+     * 10.0 CreateProcessInternalW -> create_vdm_process does the same for
+     * every caller. */
+    {
+        bool siblings=is5_siblings;is5_siblings=false;w32_fault_count=0;
+        struct proc_strings *ms=proc_strings_new();CHECK(ms);
+        CHECK(!proc_strings_add(ms,"/notepad.exe",13,false));
+        struct process *m=0;
+        CHECK(proc_spawn_file(p,&f,ms,0,0,0,0,&m)>0);
+        CHECK(m && w32_win16_host(m) && m->w32->w16_group && m->w32->w16_group!=p->w32->w16_group);
+        CHECK(m->w32->w16_group->host_pid==m->pid && p->w32->w16_group->members==1);
+        CHECK(w32_fault_count==0);
+        proc_stop(m,0,0);proc_collect();proc_strings_free(ms);is5_siblings=siblings;
+    }
     proc_stop(p,0,0);proc_collect();
     w16_host_present=false;is5_helper_missing=false;
     w32_fault_count=0;

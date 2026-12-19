@@ -79,7 +79,7 @@ class Execution(unittest.TestCase):
         dll=OUT/'fixdll.dll'
         dll.write_bytes(fixtures.synthetic({'model':{
             'header':{'flags':0x8001,'autodata':2,'heap':64,'stack':0,'cs':1,'ip':0,'ss':0,'sp':0},
-            'modules':['DEPDLL','KERNEL'],'resident':[['FIXDLL',0],['Bark',1],['WEP',2]],
+            'modules':['DEPDLL','KERNEL'],'resident':[['FIXDLL',0],['Bark',1],['WEP',2],['DRIVERPROC',1]],
             'entries':[{'kind':'fixed','segment':1,'offset':24,'flags':1},
                        {'kind':'fixed','segment':1,'offset':32,'flags':1}],
             'segments':[{'flags':0x40,'hex':('6800006800006840009a00000000b80100cb'+'90'*6+'b8efbecb'+'90'*4+'b80100ca0200'),

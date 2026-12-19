@@ -9043,7 +9043,7 @@
          ["b974417127cf50e58926d0a4353ac1f2e28bb4f8ca00e98a4ec87ae812007e0d", [2125, 2129, 2133, 2137, 2141, 2145]],
          ["ba730e771cc100cb08d14cf2ccb60341dcaa5d6bffc65c14f709fb7b1dd8f8c9", [2332]],
          ["bc1d6ff6c02d39614c3a1e5864c4a0edc4692ae3b7adf7ed251ea415b5f21e3b", [707]],
-         ["bde4b4a6ae1a334de70328b3cde3541e962e0d78af8b88931281d58e01b3d178", [363, 368, 372, 377, 382, 386, 405, 413, 421, 425, 430, 435, 439, 443, 447, 451, 455, 459, 464, 468, 472, 476, 480, 484, 488, 492, 496, 500, 504, 509, 514, 519, 523, 528, 532, 536, 540, 544, 548, 553, 558, 567, 571, 575, 579, 587, 591, 595, 599, 603, 607, 612, 617, 622, 626, 631, 636, 641, 646, 651, 655, 659, 663, 667, 671, 675, 680, 685, 689, 694, 699, 703]],
+         ["bde4b4a6ae1a334de70328b3cde3541e962e0d78af8b88931281d58e01b3d178", [363, 368, 372, 377, 382, 386, 405, 413, 421, 425, 430, 435, 439, 443, 447, 451, 455, 459, 464, 468, 472, 476, 480, 484, 488, 492, 496, 500, 504, 509, 514, 519, 523, 528, 532, 536, 540, 544, 548, 553, 558, 567, 571, 575, 579, 587, 591, 595, 599, 603, 607, 612, 617, 622, 626, 631, 636, 641, 646, 651, 655, 659, 663, 667, 671, 675, 680, 685, 689, 694, 699, 704, 708]],
          ["c08d28b1dda6d15e64b94e1ec87b200b072574c95a688049027dee79c044761a", [365]],
          ["c0fccc5eaec941c3313c5639446323988db851ffec4991a78a72827330b6f8ab", [1101]],
          ["c27242ac4e9e1f2b66eea98324c0c2bddd83e9fb40ad0b3dc69d217589150a6c", [3522, 3530, 3564, 3568, 3581, 3585, 3889]],
@@ -26745,6 +26745,13 @@
          ["65f4437968dc47b5a6e2809438073debd15beb86c662b1fdee2e3d8c9d506923", [648]]
        ]}
     ],
+    "sdk/win16/ui/win31api.c": [
+      {"action": "reference", "folders": ["REGISTRY", "COMPAT_WINDOWS"],
+       "reason": "fx-win16beta: Windows 3.1 OpenDriver reads the driver file from the SYSTEM.INI [Drivers] (or the named) section through kernel32 GetPrivateProfileStringA, the Windows INI compatibility file; not an installed native path operation.", "hits": [
+         ["3d633c066b41bd642973f3526e91c102ab79965917d94653e4429c26889814d8", [155]],
+         ["4e4349f9f635e5424d6266fa5b6d8c49ca918b86f708d9e0bc0ec02d1c72b929", [167]]
+       ]}
+    ],
     "sdk/win16/host/run.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
@@ -26768,7 +26775,11 @@
          ["b63cfe434c6d5a9829f5a8c41942e37fc4b1b2139f7568138efd358b037df523", [956]],
          ["bd8a6d7bd9ab15d65cd564b4b774d7a6faa0931ab94ed39b82a18e5130c71aea", [1385]],
          ["cdb0731fe7a09829553739b7d0ae5a5e7a4f5aeb4e8e10c80b20aa136ec76154", [957]],
-         ["ec185b5a81ed087b6ed45295b105407a0e7d286cc9f2a994779f80e68060c56a", [1436]]
+         ["ec185b5a81ed087b6ed45295b105407a0e7d286cc9f2a994779f80e68060c56a", [1436]],
+         ["0092589a904837fddeb953453a7acae7278db8516bb4e9f0474d86d0a8770117", [1317]],
+         ["905417ec8c787c64ef0ef2312bcc66afe44566a9ad6e8210158c55a41f095177", [1316]],
+         ["99f8d43858b83778fe5ba47a12bd421e2b7e58fa48cf6879ad58fcba1cbffb6a", [1314]],
+         ["cc58df086c437b9eca88c72edf30a877948e0c7ad4c147610f730979228e975e", [1313]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [

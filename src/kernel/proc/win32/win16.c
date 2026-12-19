@@ -349,7 +349,20 @@ int w32_win16_host_prepare(struct process *p, const char **check)
 {
     *check = 0;
     if (!p->w32 || p->w32->w16_host) { *check = "win16-host-record"; return -EINVAL; }
-    if (p->w32->w16_group) { *check = W32_WIN16_FAULT_MEMBER_LAUNCH; return -EPERM; }
+    /* fx-win16beta: a Win16 launch by a member of a group (a PE program a
+     * Win16 task started, or its descendants) starts a group of its own,
+     * exactly as a launch by a non-member does: Wine 10.0
+     * dlls/kernelbase/process.c CreateProcessInternalW hands every Win16
+     * image, whoever the caller, to create_vdm_process (a new winevdm
+     * process). The membership the spawn inherited (w32_win16_process_init)
+     * is given back first; attachment comes only after the spawn, so an
+     * attached member cannot reach this point. */
+    if (p->w32->w16_group) {
+        if (p->w32->w16_attached) { *check = "win16-host-record"; return -EINVAL; }
+        struct w16_group *inherited = p->w32->w16_group;
+        inherited->members--; p->w32->w16_group = 0;
+        w16k_group_release(inherited);
+    }
     struct w16_group *g = w16k_group_new();
     if (!g) { *check = "win16-group-limit"; return -EAGAIN; }
     struct w16_host *h = kzalloc(sizeof(*h));
@@ -372,7 +385,8 @@ int w32_win16_host_prepare(struct process *p, const char **check)
          W16_ARENA_BASE, W16_ARENA_BYTES);
     return 0;
 }
-/* Membership is set only at spawn: a process spawned by a member is a member. */
+/* Membership is set only at spawn: a process spawned by a member is a member
+ * (a Win16 host it spawns leaves that group for its own, w32_win16_host_prepare). */
 void w32_win16_process_init(struct process *p)
 {
     if (!p->w32 || p->w32->w16_group) return;

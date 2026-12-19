@@ -4409,11 +4409,17 @@ static void frames(const char *folder)
             assert(d.v3_dialog_kind==3);char name[32];snprintf(name,sizeof(name),"refuse-%u",reason);frame(folder,themes[t],name);
             key(0x1c,1);key(0x1c,0);assert(!d.v3_dialog_kind);flush();cleanup();
         }
-        /* fx-autorun: the 16-bit Windows refusal names the missing support. */
-        setup();{struct ciuki_w32_fault fault={.kind=W32_REPORT_REFUSE,.code=W32_REFUSE_WIN16,.pid=42};
+        /* fx-autorun, fx-win16beta: the 16-bit Windows refusal names the missing support files (193) or, when the
+         * Win16 group table or arena is exhausted (8), Windows 98's not-enough-memory wording. */
+        setup();{struct ciuki_w32_fault fault={.kind=W32_REPORT_REFUSE,.code=W32_REFUSE_WIN16,.pid=42,.offset=193};
             strcpy(fault.exe,"SETUP.EXE");desk_w32_fault_dialog(&d,&fault);
             assert(d.v3_dialog_kind==3&&!strcmp(d.sh.message_title,"Error Starting Program"));
-            assert(strstr(d.sh.message_text,"SETUP.EXE is a 16-bit Windows program. It needs 16-bit Windows support"));
+            assert(strstr(d.sh.message_text,"SETUP.EXE is a 16-bit Windows program, but the CiukiOS 16-bit Windows support files are missing."));
+            key(0x1c,1);key(0x1c,0);assert(!d.v3_dialog_kind);flush();cleanup();}
+        setup();{struct ciuki_w32_fault fault={.kind=W32_REPORT_REFUSE,.code=W32_REFUSE_WIN16,.pid=42,.offset=8};
+            strcpy(fault.exe,"WRITE.EXE");desk_w32_fault_dialog(&d,&fault);
+            assert(d.v3_dialog_kind==3&&!strcmp(d.sh.message_title,"Error Starting Program"));
+            assert(!strcmp(d.sh.message_text,"There is not enough memory to run WRITE.EXE. Quit one or more programs, and then try again."));
             key(0x1c,1);key(0x1c,0);assert(!d.v3_dialog_kind);flush();cleanup();}
         /* fx-peimage round 2: the system's "insert the disk" prompt: NT's {No Disk} / {Wrong Volume}
          * wording with Windows 95's serial number; Retry (Enter) and Cancel (Esc, the button) answer. */

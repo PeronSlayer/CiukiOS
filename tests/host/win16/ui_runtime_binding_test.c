@@ -96,6 +96,76 @@ int main(void) {
     ka[0]=0x87;ka[1]=temp;ka[2]=32;
     assert(ui.ops.kernel(&binding,49,ka,&kr) && kr==14);
     char path[32];assert(w16ui_read(&ui,temp,path,15) && !strcmp(path,"C:\\FIXTURE.EXE"));
+    /* fx-win16beta: the KRNL386 module and task identities of Windows 98's 16-bit programs (Wine 10.0
+     * krnl386.exe16: GetModuleName16, GetExePtrHelper, LongPtrAdd16, GetExeVersion16, GetTaskDS16,
+     * IsWinOldApTask16, GetInstanceData16). */
+    {
+        ka[0]=0x87;ka[1]=temp;ka[2]=5;
+        assert(ui.ops.kernel(&binding,27,ka,&kr) && kr==1 && w16ui_read(&ui,temp,path,5) && !strcmp(path,"FIXT"));
+        ka[2]=64;assert(ui.ops.kernel(&binding,27,ka,&kr) && kr==1 && w16ui_read(&ui,temp,path,8) && !strcmp(path,"FIXTURE"));
+        ka[0]=0;assert(ui.ops.kernel(&binding,27,ka,&kr) && !kr);
+        ka[0]=0x1234;assert(ui.ops.kernel(&binding,27,ka,&kr) && !kr);
+        tasks[0].module=0x97;tasks[0].psp=0x1f7;
+        tasks[1].instance=0;   /* the fixture's second instance is no block; a new block may take its selector */
+        ka[0]=0x87;assert(ui.ops.kernel(&binding,133,ka,&kr) && kr==0x97);   /* an instance */
+        ka[0]=0x97;assert(ui.ops.kernel(&binding,133,ka,&kr) && kr==0x97);   /* the module itself */
+        ka[0]=0x77;assert(ui.ops.kernel(&binding,133,ka,&kr) && kr==0x97);   /* the task */
+        ka[0]=0x1f7;assert(ui.ops.kernel(&binding,133,ka,&kr) && kr==0x97);  /* its PDB */
+        ka[0]=0;assert(ui.ops.kernel(&binding,133,ka,&kr) && !kr);
+        uint16_t owned,source,target;uint32_t source_far,target_far;
+        assert(!w16_global_alloc(&globals,0,64,0x77,&owned));
+        ka[0]=owned;assert(ui.ops.kernel(&binding,133,ka,&kr) && kr==0x97);  /* a block of the task: its owner's module */
+        assert(!w16_global_alloc(&globals,0,256,0x99,&source) && !w16_global_alloc(&globals,0,256,0x77,&target));
+        uint16_t stray;assert(!w16_global_alloc(&globals,0,16,0x99,&stray));
+        assert(stray!=0x97 && stray!=0x87 && stray!=0x77 && stray!=0x7f);   /* not one of the fixture's fixed handles */
+        ka[0]=stray;assert(ui.ops.kernel(&binding,133,ka,&kr) && !kr);      /* nobody's: 0 */
+        assert(!w16_global_free(&globals,stray));
+        assert(!w16_global_lock(&globals,source,&source_far) && !w16_global_lock(&globals,target,&target_far));
+        const char pattern[8]="DGROUP!";assert(w16ui_write(&ui,source_far+0x10,pattern,8));
+        uint16_t saved_ds=tasks[0].regs.ds;tasks[0].regs.ds=(uint16_t)(target_far>>16);
+        ka[0]=source;ka[1]=0x10;ka[2]=8;
+        assert(ui.ops.kernel(&binding,54,ka,&kr) && kr==8 && w16ui_read(&ui,target_far+0x10,path,8) && !strcmp(path,"DGROUP!"));
+        ka[2]=0;assert(ui.ops.kernel(&binding,54,ka,&kr) && !kr);
+        ka[0]=0x4444;ka[2]=8;assert(ui.ops.kernel(&binding,54,ka,&kr) && !kr);
+        tasks[0].regs.ds=saved_ds;
+        /* LongPtrAdd moves the selector's base, a negative add moves it back */
+        uint32_t before,after;assert(!w16_sel_get_base(&selectors,(uint16_t)(source_far>>16),&before));
+        ka[0]=source_far;ka[1]=0x20;assert(ui.ops.kernel(&binding,180,ka,&kr));
+        assert(!w16_sel_get_base(&selectors,(uint16_t)(source_far>>16),&after) && after==before+0x20);
+        ka[1]=(uint32_t)-0x20;assert(ui.ops.kernel(&binding,180,ka,&kr));
+        assert(!w16_sel_get_base(&selectors,(uint16_t)(source_far>>16),&after) && after==before);
+        assert(!w16_global_free(&globals,owned) && !w16_global_free(&globals,source) && !w16_global_free(&globals,target));
+        static struct ne_image image={.expected_version=0x030a};
+        loader.modules[0].image=&image;tasks[0].module=0x97;
+        assert(ui.ops.kernel(&binding,105,ka,&kr) && kr==0x030a);
+        loader.modules[0].image=0;
+        assert(ui.ops.kernel(&binding,155,ka,&kr) && kr==0x87);
+        ka[0]=0x77;assert(ui.ops.kernel(&binding,158,ka,&kr) && !kr);
+        /* fx-win16beta: SetSwapAreaSize (obtained, FFFFh most), LocalShrink (the DS heap's size; another segment 0),
+         * GlobalNotify (kept per task), GlobalLRUOldest/Newest (the discard order; -1 is DS), DirectResAlloc (a moveable
+         * block owned by the instance's module) */
+        ka[0]=0x40;assert(ui.ops.kernel(&binding,106,ka,&kr) && kr==0xffff0040u);
+        static uint8_t dgroup[4096];assert(!w16_local_init(&local,dgroup,sizeof(dgroup),0x87,0x200,0xe00));
+        uint16_t saved=tasks[0].regs.ds;tasks[0].regs.ds=0x87;
+        ka[0]=0;ka[1]=0x100;assert(ui.ops.kernel(&binding,121,ka,&kr) && kr==local.end-local.start && kr);
+        ka[0]=0x87;assert(ui.ops.kernel(&binding,121,ka,&kr) && kr==local.end-local.start);
+        ka[0]=0x8f;assert(ui.ops.kernel(&binding,121,ka,&kr) && !kr);
+        ka[0]=0x12340010;assert(ui.ops.kernel(&binding,154,ka,&kr) && binding.discard_notify[0]==0x12340010);
+        uint16_t older,newer;assert(!w16_global_alloc(&globals,0x0102,32,0x77,&older) && !w16_global_alloc(&globals,0x0102,32,0x77,&newer));
+        ka[0]=newer;assert(ui.ops.kernel(&binding,163,ka,&kr) && kr==newer && !globals.lru[w16_global_block_of(&globals,newer)-globals.blocks]);
+        ka[0]=older;assert(ui.ops.kernel(&binding,164,ka,&kr) && kr==older);
+        assert(globals.lru[w16_global_block_of(&globals,older)-globals.blocks]==globals.stamp);
+        ka[0]=0xffff;assert(ui.ops.kernel(&binding,164,ka,&kr) && kr==0x87);
+        assert(!w16_global_free(&globals,older) && !w16_global_free(&globals,newer));
+        tasks[0].regs.ds=saved;tasks[0].module=0x97;
+        ka[0]=0x87;ka[1]=0x10;ka[2]=48;assert(ui.ops.kernel(&binding,168,ka,&kr) && kr);
+        struct w16_global_block *resource=w16_global_block_of(&globals,(uint16_t)kr);
+        assert(resource && resource->owner==0x97 && w16_global_size(&globals,(uint16_t)kr)>=48);
+        assert(!w16_global_free(&globals,(uint16_t)kr));
+        ka[0]=0x1234;assert(ui.ops.kernel(&binding,168,ka,&kr) && !kr);   /* not an instance: no block */
+        local=(struct w16_local_heap){0};
+        tasks[0].module=0;tasks[0].psp=0;tasks[1].instance=0x8f;
+    }
     uint8_t bytes[512];memset(bytes,0xa5,sizeof(bytes));
     assert(w16ui_write(&ui,temp,bytes,512));memset(bytes,0,sizeof(bytes));assert(w16ui_read(&ui,temp,bytes,512) && bytes[511]==0xa5);
     uint32_t base;assert(!w16_sel_get_base(&selectors,temp>>16,&base));

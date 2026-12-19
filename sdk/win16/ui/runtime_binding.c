@@ -256,6 +256,27 @@ static int edit_handle(void *opaque,uintptr_t window,int set,uint16_t *value) {
     }
     b->edits[slot].window=window;b->edits[slot].selector=b->local->selector;return 1;
 }
+/* fx-win16beta: the calling task's DOS session and environment (KERNEL file functions, SHELL.DoEnvironmentSubst). */
+static int task_dos(void *opaque,struct w16ui_dos_regs *r) {
+    struct w16ui_binding *b=opaque;
+    return b->dos && b->current && b->dos(b->dos_cookie,b->current,r);
+}
+static uint32_t task_environment(void *opaque) {
+    struct w16ui_binding *b=opaque;
+    return b->environment && b->current?b->environment(b->dos_cookie,b->current):0;
+}
+static int builtin_proc(void *opaque,const char *module,uint16_t ordinal,uint32_t *far) {
+    struct w16ui_binding *b=opaque;*far=0;
+    return b->builtin_proc && b->builtin_proc(b->dos_cookie,module,ordinal,far);
+}
+static uint32_t driver_load(void *opaque,const char *file,uint16_t *module,uint32_t *proc) {
+    struct w16ui_binding *b=opaque;
+    return b->driver_load && b->current?b->driver_load(b->dos_cookie,file,module,proc):5;
+}
+static uint32_t driver_free(void *opaque,uint16_t module) {
+    struct w16ui_binding *b=opaque;
+    return b->driver_free && b->current?b->driver_free(b->dos_cookie,module):5;
+}
 int w16ui_runtime_bind(struct w16ui_binding *b,struct w16ui *c) {
     if(!b || !c || !b->selectors || !b->globals || !b->probe || b->task_count>W16_TASKS_MAX)return 0;
     b->ui=c;c->opaque=b;
@@ -269,6 +290,9 @@ int w16ui_runtime_bind(struct w16ui_binding *b,struct w16ui *c) {
     c->ops.toolhelp=w16ui_runtime_toolhelp;
     c->ops.kernel=w16ui_runtime_kernel;c->ops.invoke_words=invoke_words;c->ops.library_instance=library_instance;
     if(b->queue_count)c->ops.post_allowed=post_allowed;
+    if(b->dos){c->ops.task_dos=task_dos;c->ops.task_environment=task_environment;}
+    if(b->builtin_proc)c->ops.builtin_proc=builtin_proc;
+    if(b->driver_load && b->driver_free){c->ops.driver_load=driver_load;c->ops.driver_free=driver_free;}
     c->ops.extent=extent;c->ops.global_lock=global_lock;c->ops.global_unlock=global_unlock;
     if(!c->ops.callback && !c->ops.revoke) {
         c->ops.callback=w16ui_runtime_make_callback;c->ops.revoke=w16ui_runtime_revoke_callback;

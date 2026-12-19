@@ -120,9 +120,9 @@ struct w16_host {
     struct w16ui ui;
     struct w16ui_binding binding;
     struct w16_export exports[W16_HOST_EXPORTS];
-    struct w16_builtin builtins[16];
+    struct w16_builtin builtins[24];   /* fx-win16beta: 17 builtin modules (tasks.c) */
     uint32_t export_count, builtin_count;
-    uint32_t load_policy; /* explicit per-launch W16_LDR_ALLOW_USE32 opt-in */
+    uint32_t load_policy; /* W16_LDR_* for every module of the group (self-load, OSFIXUP, USE32: Windows 98's rules) */
     uint16_t interrupt_stubs;
     uint16_t init_order[W16_MODULES_MAX], init_count;
     uintptr_t clock;
@@ -261,6 +261,8 @@ void w16_host_service_end(struct w16_host *,unsigned task);
  * through the loader's open callback (the Windows 3.1 search order). slot receives the loader slot. */
 uint32_t w16_host_load_library(struct w16_host *,unsigned task,const char *path,uint32_t *slot);
 uint32_t w16_host_free_library(struct w16_host *,unsigned task,uint32_t slot);
+uint32_t w16_host_driver_load(struct w16_host *,const char *file,uint16_t *module,uint32_t *proc);
+uint32_t w16_host_driver_free(struct w16_host *,uint16_t module);
 /* A far call from the host to a 16-bit procedure on `task`'s stack (GDI calling a driver entry): block holds the Pascal
  * argument bytes as they lie on the stack (the last argument first), bytes even and at most W16_CALL16_BYTES. dx_ax
  * receives DX:AX. Errors: 5 (not the current task), 87 (bad target/block), 487 (stack), 1460 (the callee escaped). A guest

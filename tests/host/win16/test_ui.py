@@ -31,6 +31,51 @@ class UiTests(unittest.TestCase):
             *INCLUDES,*map(str,sources),'-o',str(binary)],check=True)
         subprocess.run(['nice','-n','19',str(binary)],check=True)
 
+    def test_win98api(self):
+        """fx-win16beta: the Windows 98 SE exports of win98api.c and the KERNEL.216-227 registry rows, through
+        w16ui_special over a model DOS session, mocked natives and a recording 16-bit callback entry."""
+        OUT.mkdir(parents=True,exist_ok=True)
+        binary=OUT/'win98api'
+        sources=[HERE/'ui_win98api_test.c',*[ui.DIRECTORY/name for name in ui.SOURCES]]
+        subprocess.run(['nice','-n','19','clang','-std=c17','-O1','-g','-DW32_HOST_MODEL',
+            '-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all',
+            *INCLUDES,*map(str,sources),'-o',str(binary)],check=True)
+        result=subprocess.run(['nice','-n','19',str(binary)],capture_output=True,text=True,timeout=300)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        for line in ('KERNEL files on the task\'s DOS session','KERNEL GetVersionEx/lstrcatn/FileCDR and KERNEL.216-227 registry','USER points, PostAppMessage',
+                     'GDI coordinate maps','USER.483 SystemParametersInfo: Windows 95/98',
+                     'USER.131/132 Get/SetClassLong','USER DlgDirList/DlgDirSelect on the task\'s directory',
+                     'win31api.c: DeletePathName, FlushCachedFileHandle','USER.606 FormatMessage'):
+            self.assertIn('PASS fx-win16beta '+line,result.stdout)
+
+    def test_ole1(self):
+        """fx-win16beta: the builtin OLECLI/OLESVR of ole1.c through w16ui_special: client documents and objects, the
+        [MS-OLEDS] OLESTREAM layouts byte for byte, drawing, the clipboard, Static conversion and OLESVR revocation."""
+        OUT.mkdir(parents=True,exist_ok=True)
+        binary=OUT/'ole1'
+        sources=[HERE/'ui_ole1_test.c',*[ui.DIRECTORY/name for name in ui.SOURCES]]
+        subprocess.run(['nice','-n','19','clang','-std=c17','-O1','-g','-DW32_HOST_MODEL',
+            '-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all',
+            *INCLUDES,*map(str,sources),'-o',str(binary)],check=True)
+        result=subprocess.run(['nice','-n','19',str(binary)],capture_output=True,text=True,timeout=300)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        for line in ('OLECLI client documents','OLECLI OLESTREAM save/load','OLECLI OleDraw','OLESVR server and document'):
+            self.assertIn('PASS fx-win16beta '+line,result.stdout)
+
+    def test_comm16(self):
+        """fx-win16beta: USER.200-215/245 of comm16.c over a model COM driver: DCB16 both ways, queues, errors, the
+        event block, WM_COMMNOTIFY from the notifier procedure, close and shutdown."""
+        OUT.mkdir(parents=True,exist_ok=True)
+        binary=OUT/'comm16'
+        sources=[HERE/'ui_comm16_test.c',*[ui.DIRECTORY/name for name in ui.SOURCES]]
+        subprocess.run(['nice','-n','19','clang','-std=c17','-O1','-g','-DW32_HOST_MODEL',
+            '-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all',
+            *INCLUDES,*map(str,sources),'-o',str(binary)],check=True)
+        result=subprocess.run(['nice','-n','19',str(binary)],capture_output=True,text=True,timeout=300)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        for line in ('OpenComm/CloseComm, GetCommState/SetCommState','ReadComm/WriteComm/UngetCommChar','SetCommEventMask/GetCommEventMask event block'):
+            self.assertIn('PASS fx-win16beta comm16.c '+line,result.stdout)
+
     def test_export_ordinals_match_wine(self):
         """fx-bc-w16c round 4: every (module, ordinal) of exports.json names
         the function Wine 10.0's 16-bit spec files give that ordinal (GDI.61
@@ -40,15 +85,23 @@ class UiTests(unittest.TestCase):
             if wine.exists():break
         else:self.skipTest('Wine 10.0 source tree (build/external/wine-10.0) not present')
         specs={'KERNEL':'krnl386.exe16','USER':'user.exe16','GDI':'gdi.exe16','SHELL':'shell.dll16','COMMDLG':'commdlg.dll16',
-               'MMSYSTEM':'mmsystem.dll16','VER':'ver.dll16','TOOLHELP':'toolhelp.dll16','DDEML':'ddeml.dll16'}
+               'MMSYSTEM':'mmsystem.dll16','VER':'ver.dll16','TOOLHELP':'toolhelp.dll16','DDEML':'ddeml.dll16',
+               'OLECLI':'olecli.dll16','OLESVR':'olesvr.dll16'}
         names={}
         for module,directory in specs.items():
             for line in (wine/directory/(directory+'.spec')).read_text().splitlines():
                 match=re.match(r'\s*(\d+)\s+\S+\s+(?:-\S+\s+)*(\w+)',line)
                 if match:names[(module,int(match[1]))]=match[2].lower()
         aliases={('USER',420):'_wsprintf'}
+        # fx-win16beta: the OLEOBJECTVTBL DoVerb slot of ole1.c; neither Wine's spec nor Windows 98 SE's OLECLI.DLL
+        # exports an ordinal for it (217 is the gap between LEACTIVATE 216 and LEUPDATE 218).
+        private={('OLECLI',217):'ledoverb'}
         for entry in json.loads((ui.DIRECTORY/'exports.json').read_text())['entries']:
             key=(entry['module'],entry['ordinal'])
+            if key in private:
+                self.assertNotIn(key,names,entry)
+                self.assertEqual(private[key],entry['name'].lower(),entry)
+                continue
             self.assertIn(key,names,entry)
             self.assertEqual(names[key],aliases.get(key,entry['name']).lower(),entry)
 
@@ -180,7 +233,7 @@ class UiTests(unittest.TestCase):
             key = row['module'],row['ordinal']
             self.assertNotIn(key,seen)
             seen.add(key)
-            size = sum(4 if code in 'lzarqPMovp' else 2 for code in row['arguments'])
+            size = sum(4 if code in 'lzarqPMoOvp' else 2 for code in row['arguments'])
             self.assertEqual(size,row['stack_bytes'],row['name'])
         by_name = {(r['module'],r['name']):r for r in rows}
         # Independent ordinal/argument byte facts from the original imports.

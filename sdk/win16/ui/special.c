@@ -52,8 +52,8 @@ typedef struct {
 } box_params;   /* USER32's MSGBOXPARAMSA */
 static uint32_t le32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 /* LoadString16 into a host buffer (resources.c's string-table walk): 1 with the string (at most cap - 1 bytes), 0 when
- * the module has no such string. */
-static int module_string(struct w16ui *c, uint16_t module, unsigned id, char *out, unsigned cap) {
+ * the module has no such string. Shared with USER.606 FormatMessage (win98api.c). */
+int w16ui_module_string(struct w16ui *c, uint16_t module, unsigned id, char *out, unsigned cap) {
     const uint8_t *bytes = 0; uint32_t size = 0, at = 0;
     out[0] = 0;
     if (!c->ops.resource || !module || !c->ops.resource(c->opaque,module,6,(id >> 4) + 1u,&bytes,&size) || !bytes) return 0;
@@ -103,9 +103,9 @@ static int message_box_indirect(struct w16ui *c, const uint32_t *a, struct w16ui
     if (!buffers) return w16ui_fail(c,8,"win16-messagebox-memory");
     const char *t = 0, *k = 0;
     if (text >> 16) { if (!(t = w16ui_scope_string(c,scope,text,1))) return 0; }
-    else if (text) { module_string(c,module,text & 0xffffu,buffers,256); t = buffers; }
+    else if (text) { w16ui_module_string(c,module,text & 0xffffu,buffers,256); t = buffers; }
     if (caption >> 16) { if (!(k = w16ui_scope_string(c,scope,caption,1))) return 0; }
-    else if (caption && module_string(c,module,caption & 0xffffu,buffers + 256,256)) k = buffers + 256;
+    else if (caption && w16ui_module_string(c,module,caption & 0xffffu,buffers + 256,256)) k = buffers + 256;
     typedef int (W32API *box_fn)(const box_params *);
     uintptr_t address = c->ops.resolve(c->opaque,"user32.dll","MessageBoxIndirectA");
     if (!address) return w16ui_fail(c,127,"win16-native-export-missing");
@@ -153,10 +153,14 @@ static int message_box_indirect(struct w16ui *c, const uint32_t *a, struct w16ui
 int w16ui_special(struct w16ui *c, const struct w16ui_export *e, const uint32_t *a,
                   struct w16ui_scope *scope, uintptr_t *result) {
     uintptr_t hwnd, instance;
+    if(w16ui_comm_owned(e))return w16ui_comm_export(c,e,a,scope,result);     /* fx-win16beta: comm16.c */
     if(w16ui_inst16_owned(e))return w16ui_inst16_export(c,e,a,scope,result);   /* fx-inst-win16 */
     if(w16ui_inst16b_owned(e))return w16ui_inst16b_export(c,e,a,scope,result);   /* fx-inst-win16 (ACME) */
     if(w16ui_transfer_owned(e))return w16ui_transfer_export(c,e,a,scope,result);
     if(w16ui_compat_owned(e))return w16ui_compat_export(c,e,a,scope,result);
+    if(w16ui_win98_owned(e))return w16ui_win98_export(c,e,a,scope,result);   /* fx-win16beta */
+    if(w16ui_win31_owned(e))return w16ui_win31_export(c,e,a,scope,result);   /* fx-win16beta: win31api.c */
+    if(e->module[0]=='O')return w16ui_ole1_export(c,e,a,scope,result);       /* fx-win16beta: OLECLI, OLESVR */
     if(e->module[0]=='K')return w16ui_kernel_export(c,e,a,scope,result);
     if(e->module[0]=='S')return w16ui_shell_export(c,e,a,scope,result);
     if(e->module[0]=='M')return w16ui_multimedia_export(c,e,a,scope,result);
@@ -252,7 +256,7 @@ int w16ui_special(struct w16ui *c, const struct w16ui_export *e, const uint32_t 
             if((uintptr_t)native.lpszClassName>65535) {unsigned n=0;while(native.lpszClassName[n] && n<255){c->class_menus[slot].name[n]=native.lpszClassName[n];n++;}c->class_menus[slot].name[n]=0;}
             if((uintptr_t)menu>65535){unsigned n=0;while(menu[n] && n<255){c->class_menus[slot].menu[n]=menu[n];n++;}c->class_menus[slot].menu[n]=0;}
             else c->class_menus[slot].menu_id=(uint16_t)(uintptr_t)menu;
-            c->class_menus[slot].instance=guest.instance;native.lpszMenuName=0;
+            c->class_menus[slot].instance=guest.instance;c->class_menus[slot].menu_far=guest.menu_name;native.lpszMenuName=0;
         }
         *result = call(&native);
         if(*result && slot<64)c->class_menus[slot].atom=(uint16_t)*result;
@@ -300,9 +304,23 @@ int w16ui_special(struct w16ui *c, const struct w16ui_export *e, const uint32_t 
         if (cy == -32768) cy = (int)0x80000000u;
         if (x == -32768) x = (int)0x80000000u;
         if (cx == -32768) cx = (int)0x80000000u;
+        /* fx-win16beta: an MDI client's creation parameter is a CLIENTCREATESTRUCT16 {HMENU16 hWindowMenu; UINT16
+         * idFirstChild}, widened for USER32's MDICLIENT class (Wine 10.0 user.exe16/message.c mdiclient_proc16
+         * converts it at WM_CREATE for a 16-bit instance). Any other class gets the 16-bit value unchanged. */
+        void *parameter=(void *)(uintptr_t)a[shift+10];
+        struct {uintptr_t window_menu;unsigned first_child;} client;
+        if(a[shift+10] && (uintptr_t)cls>65535) {
+            static const char mdi[]="MDICLIENT";unsigned n=0;
+            while(mdi[n] && cls[n] && ((cls[n]>='a' && cls[n]<='z')?cls[n]-32:cls[n])==mdi[n])n++;
+            if(!mdi[n] && !cls[n]) {
+                uint16_t guest[2];
+                if(!read(c,a[shift+10],guest,sizeof(guest)) || !get_handle(c,W16UI_MENU,guest[0],&client.window_menu))return 0;
+                client.first_child=guest[1];parameter=&client;
+            }
+        }
         RESOLVE("CreateWindowExA",HWND,(DWORD,const char *,const char *,DWORD,int,int,int,int,HWND,HANDLE,HINSTANCE,void *));
         HWND window = call(shift?a[0]:0,cls,text,a[shift+2],x,y,cx,cy,(HWND)hwnd,(HANDLE)menu,
-                           (HINSTANCE)instance,(void *)(uintptr_t)a[shift+10]);
+                           (HINSTANCE)instance,parameter);
         if(!window && automatic_menu) {
             uintptr_t destroy=c->ops.resolve(c->opaque,"user32.dll","DestroyMenu");
             if(destroy){typedef BOOL(W32API *fn)(HMENU);((fn)destroy)((HMENU)menu);}w16ui_forget(c,W16UI_MENU,automatic_menu);
@@ -321,6 +339,14 @@ int w16ui_special(struct w16ui *c, const struct w16ui_export *e, const uint32_t 
     case 107: case 110: case 111: case 122: {
         unsigned shift = e->ordinal == 122;
         struct w16ui_message m = {(uint16_t)a[shift],(uint16_t)a[shift+1],(uint16_t)a[shift+2],a[shift+3]};
+        /* fx-win16beta: DefWindowProc16's WM_DROPOBJECT/WM_QUERYDROPOBJECT answers (win31api.c), which the 16->32
+         * conversion would decline to 0: a window with WS_EX_ACCEPTFILES accepts a DragObject drop, as on Windows. */
+        if (e->ordinal == 107 && (m.message == 0x22a || m.message == 0x22b)) {
+            uint32_t value;
+            if (!w16ui_window32(c,m.hwnd,&hwnd) || !w16ui_drag_default(c,hwnd,m.message,&value)) return 0;
+            *result = value;
+            return 1;
+        }
         uintptr_t procedure = 0;
         if(e->ordinal==107) {procedure=c->ops.resolve(c->opaque,"user32.dll","DefWindowProcA");
             if(!procedure)return w16ui_fail(c,127,"win16-native-export-missing");}

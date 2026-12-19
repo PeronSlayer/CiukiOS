@@ -78,13 +78,18 @@ void w32_thread_cleanup(struct proc_thread *t)
 #include "is5boot.h"
 #include "dosagent.h"
 /* f5-19b P6: the single process-creation choke point classifies every MZ
- * image (w32_win16_classify, f5-19a names). A Windows NE launched by a
- * process outside any Win16 group starts the builtin host image (also the
- * retained snapshot ntdll binds as the EXE, fx-is5win16b); its image path
- * stays the NE's, so the host opens the NE through W32_LOADER; the kernel marks the process as the
- * host of a new group and reserves the arena before anything else is mapped.
- * A launch by a member of a group is refused by name (error 50); a missing
- * host image keeps today's Win16 refusal dialog (fx-autorun) by name. */
+ * image (w32_win16_classify, f5-19a names). A Windows NE started through
+ * CreateProcess (Explorer, the Run dialog, any Win32 program) starts the
+ * builtin host image (also the retained snapshot ntdll binds as the EXE,
+ * fx-is5win16b); its image path stays the NE's, so the host opens the NE
+ * through W32_LOADER; the kernel marks the process as the host of a new
+ * group and reserves the arena before anything else is mapped.
+ * fx-win16beta: that includes a launch by a member of a group (a PE child
+ * of a Win16 program): it starts its own group as Wine 10.0's
+ * CreateProcessInternalW starts a new winevdm for every Win16 image
+ * (dlls/kernelbase/process.c create_vdm_process); WinExec between Win16
+ * tasks stays inside the host (sdk/win16/host/run.c). A missing host image
+ * keeps the Win16 refusal dialog (fx-autorun) by name. */
 #define W16_HOST_IMAGE "/System/Win16/win16host.exe"
 int w32_spawn(struct process *p, const struct ciuki_file *file, const struct proc_strings *s, uint64_t mask)
 {
@@ -101,7 +106,7 @@ int w32_spawn(struct process *p, const struct ciuki_file *file, const struct pro
      * beside a Windows NE, or _ISDEL.EXE with its cleanup record) is a
      * Win16 program like any other. The substitute bootstrap starts only
      * when this kernel cannot hand the stub to the Win16 host (refused
-     * image, member launch, no host image); the host itself falls back
+     * image, no host image); the host itself falls back
      * when a builtin import is missing (win16 main.c). Either way one
      * record names the path: [win32] is5 path=win16|fallback reason=... */
     int is5 = is5_admitted(p, file, s);
@@ -110,11 +115,9 @@ int w32_spawn(struct process *p, const struct ciuki_file *file, const struct pro
     int kind = w32_win16_classify(file, &rule);
     if (!is5) {
         const char *reason = 0;
-        struct process *parent = p->ppid ? proc_find(p->ppid) : 0;
         struct ciuki_file probe = {0};
         const struct ciuki_file_ops *probe_ops = proc_get_file_ops();
         if (kind != W32_W16_CLASS_NE_WINDOWS) reason = "win16-refused";
-        else if (parent && w32_win16_member(parent)) reason = "win16-member-launch";
         else if (!probe_ops || (file_image_open_as ? file_image_open_as(p->cwd, p->subject, W16_HOST_IMAGE, false, &probe) :
                  probe_ops->open(p->cwd, W16_HOST_IMAGE, &probe))) reason = "win16-host-missing";
         if (probe.close) probe.close(probe.cookie);
@@ -134,12 +137,6 @@ int w32_spawn(struct process *p, const struct ciuki_file *file, const struct pro
     struct ciuki_file host = {0};
     const struct ciuki_file *image = file;
     if (win16) {
-        struct process *parent = p->ppid ? proc_find(p->ppid) : 0;
-        if (parent && w32_win16_member(parent)) {
-            klog("[win32] load check=%s error=50 pid=%u by=%u", W32_WIN16_FAULT_MEMBER_LAUNCH, p->pid, parent->pid);
-            w32_refusal_queue(p,W32_REFUSE_WIN16,p->name,50);
-            return -ENOTSUP;
-        }
         const struct ciuki_file_ops *ops = proc_get_file_ops();
         int e = !ops ? -ENOENT : file_image_open_as ? file_image_open_as(p->cwd, p->subject, W16_HOST_IMAGE, false, &host) :
             ops->open(p->cwd, W16_HOST_IMAGE, &host);
@@ -167,7 +164,15 @@ int w32_spawn(struct process *p, const struct ciuki_file *file, const struct pro
     if (win16) {
         const char *check = 0;
         err = w32_win16_host_prepare(p, &check);
-        if (err) { klog("[win32] load pid=%u check=%s error=%u", p->pid, check, err == -ENOTSUP ? 50u : 8u); goto done; }
+        /* fx-win16beta: the group table (16 groups) or the arena reservation
+         * is exhausted: CreateProcess fails with 8 and the user reads Windows'
+         * "not enough memory" message (Windows 3.1 WinExec answers 0, out of
+         * memory, in the same case), instead of a silent failure. */
+        if (err) {
+            klog("[win32] load pid=%u check=%s error=8", p->pid, check);
+            w32_refusal_queue(p,W32_REFUSE_WIN16,p->name,8);
+            err = -ENOMEM; goto done;
+        }
     }
     p->w32->gui = im->subsystem == 2;
     err=w32_diagnostic_image(p,im->timestamp,im->bytes);if(err)goto done;

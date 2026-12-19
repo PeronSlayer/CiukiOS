@@ -96,6 +96,7 @@ struct w16ui_resource_scope {
  * produce an executable ANSI thunk on the task's owning worker. A NULL hook
  * is a named failure, never a fake-success implementation. The runtime
  * supplies these hooks over P9; temporary buffers stay live across reentry. */
+struct w16ui_dos_regs { uint16_t ax, bx, cx, dx, si, di, ds, es, flags; };   /* fx-win16beta: one INT 21h frame */
 struct w16ui_ops {
     int (*read)(void *, uint32_t, void *, uint32_t);
     int (*write)(void *, uint32_t, const void *, uint32_t);
@@ -142,11 +143,24 @@ struct w16ui_ops {
     int (*poll)(void *);
     /* fx-inst-win16: whether INSTANCE is the instance or module handle of a loaded library (DLL). */
     int (*library_instance)(void *,uint16_t);
+    /* fx-win16beta: INT 21h for the calling task on its own DOS session (the current directories, search handles
+     * and name space its _lopen and DOS3Call use); 1 when the call ran (CF in flags), 0 when it could not. */
+    int (*task_dos)(void *,struct w16ui_dos_regs *);
+    /* fx-win16beta: the calling task's DOS environment block (KERNEL.GetDOSEnvironment), 0 for none. */
+    uint32_t (*task_environment)(void *);
+    /* fx-win16beta: the 16-bit entry (the stub GetProcAddress gives) of a builtin module's export, for the OLECLI
+     * object vtable; 1 with *far set, 0 when the module or ordinal is not builtin. */
+    int (*builtin_proc)(void *,const char *,uint16_t,uint32_t *);
+    /* fx-win16beta: USER.OpenDriver's LoadLibrary16 + GetProcAddress16("DRIVERPROC") on the calling task, the driver
+     * list owning the module use: 0 with *module and *proc set, else a load error (127: no DRIVERPROC). driver_free is
+     * CloseDriver's FreeLibrary16 of that use. */
+    uint32_t (*driver_load)(void *,const char *,uint16_t *,uint32_t *);
+    uint32_t (*driver_free)(void *,uint16_t);
 };
 #define W16UI_WAKE_MESSAGE 0x7ff0u
 #define W16UI_WAKE_PARAM 0x57313601u
 struct w16ui {
-    struct {char name[256],menu[256];uint16_t atom,instance,menu_id;} class_menus[64];
+    struct {char name[256],menu[256];uint16_t atom,instance,menu_id;uint32_t menu_far;} class_menus[64];   /* menu_far: fx-win16beta GCL_MENUNAME */
     /* fx-inst-win16 round 3: the string-named classes a guest module registered, to unregister a library's when it is
      * freed (Windows frees a module's window classes with it; a native class of instance 0 would otherwise outlive the
      * library and make the next load of the same DLL fail RegisterClass in its LibMain: OC25.DLL's AfxWnd). */
@@ -321,6 +335,25 @@ int w16ui_transfer_export(struct w16ui *,const struct w16ui_export *,const uint3
 int w16ui_transfer_owned(const struct w16ui_export *);
 /* fx-is5win16 (compat31.c): Windows 3.1 setup-stub USER/GDI exports. */
 int w16ui_compat_owned(const struct w16ui_export *);
+int w16ui_win98_owned(const struct w16ui_export *);   /* fx-win16beta: win98api.c */
+int w16ui_win98_export(struct w16ui *,const struct w16ui_export *,const uint32_t *,struct w16ui_scope *,uintptr_t *);
+int w16ui_win31_owned(const struct w16ui_export *);   /* fx-win16beta: win31api.c */
+int w16ui_comm_owned(const struct w16ui_export *);    /* fx-win16beta: comm16.c, USER.200-215/245 */
+int w16ui_comm_export(struct w16ui *,const struct w16ui_export *,const uint32_t *,struct w16ui_scope *,uintptr_t *);
+int w16ui_comm_poll(struct w16ui *);
+void w16ui_comm_shutdown(struct w16ui *);
+extern void (*w16ui_comm_shutdown_hook)(struct w16ui *);
+extern int (*w16ui_comm_poll_hook)(struct w16ui *);
+int w16ui_win31_export(struct w16ui *,const struct w16ui_export *,const uint32_t *,struct w16ui_scope *,uintptr_t *);
+/* fx-win16beta: DefWindowProc's WM_QUERYDROPOBJECT/WM_DROPOBJECT answers (win31api.c, used by DefWindowProc16). */
+int w16ui_drag_default(struct w16ui *,uintptr_t,unsigned,uint32_t *);
+int w16ui_module_string(struct w16ui *,uint16_t,unsigned,char *,unsigned);   /* special.c: LoadString16 into a host buffer */
+void w16ui_win98_shutdown(struct w16ui *);
+extern void (*w16ui_win98_shutdown_hook)(struct w16ui *);
+int w16ui_ole1_export(struct w16ui *,const struct w16ui_export *,const uint32_t *,struct w16ui_scope *,uintptr_t *);   /* fx-win16beta: ole1.c */
+void w16ui_ole1_shutdown(struct w16ui *);
+extern void (*w16ui_ole1_shutdown_hook)(struct w16ui *);
+int w16ui_registry16(struct w16ui *,const struct w16ui_export *,const uint32_t *,struct w16ui_scope *,uintptr_t *);
 int w16ui_compat_export(struct w16ui *,const struct w16ui_export *,const uint32_t *,struct w16ui_scope *,uintptr_t *);
 int w16ui_dde16(struct w16ui *,const struct w16ui_call *,struct w16ui_message *);
 void w16ui_dde_finish(struct w16ui *,const struct w16ui_call *);

@@ -91,6 +91,15 @@ const struct w16_export w16_host_kernel_exports[]={
     /* fx-inst-win16 round 3: what the Visual Basic 4.0 (16-bit) runtime, OC25.DLL and the OLE 2 DLLs import
      * from KERNEL (Wine 10.0 krnl386.exe16.spec: 320 IsTask, 334-337 IsBad*Ptr, 346/347 IsBadHuge*Ptr). */
     K(320,"IsTask",W16_CC_PASCAL,2,W16_RET_WORD),
+    /* fx-win16beta: KERNEL exports Windows 98 SE's own 16-bit programs import (Wine 10.0 krnl386.exe16.spec 46
+     * FreeModule(word), 360 OpenFileEx(str ptr word) = OpenFile16). 323 IsRomModule and 328 _DebugOutput follow
+     * Windows 98 SE KRNL386.EXE itself (disassembled from the owner's media): IsRomModule is "xor ax,ax; retf 6",
+     * six argument bytes (PROGMAN.EXE pushes a far pointer and a word; Wine's spec says one word), and the
+     * retail _DebugOutput is a bare RETF, cdecl, that prints nothing. */
+    K(46,"FreeModule",W16_CC_PASCAL,2,W16_RET_WORD),
+    K(360,"OpenFileEx",W16_CC_PASCAL,10,W16_RET_WORD),
+    K(323,"IsRomModule",W16_CC_PASCAL,6,W16_RET_WORD),
+    K(328,"_DebugOutput",W16_CC_CDECL,0,W16_RET_VOID),
     K(334,"IsBadReadPtr",W16_CC_PASCAL,6,W16_RET_WORD),
     K(335,"IsBadWritePtr",W16_CC_PASCAL,6,W16_RET_WORD),
     K(336,"IsBadCodePtr",W16_CC_PASCAL,4,W16_RET_WORD),
@@ -1292,6 +1301,39 @@ uint32_t w16_host_free_library(struct w16_host *h,unsigned i,uint32_t slot) {
     if(!h->state[i].library_uses[slot])return 6;
     h->state[i].library_uses[slot]--;return w16_host_release_module(h,i,slot);
 }
+/* fx-win16beta: USER.OpenDriver's module (Windows 3.1 SDK, "Installable Drivers"; Wine 10.0 mmsystem.dll16/driver.c
+ * DRIVER_TryOpenDriver16): LoadLibrary16 of FILE on the calling task, as KERNEL.95 does, then GetProcAddress16 of
+ * "DRIVERPROC". The driver list owns the module use, not the task (an installable driver is system-wide in Windows
+ * 3.x/9x and outlives the program that opened it), as a flat-thunk connection owns its NE partner (connect32_locked).
+ * 0 with *module and *proc set; 127 for a module without DRIVERPROC (the module is released again); a load error
+ * otherwise (2 for a module that is not found, 11 for a bad format, 5 off a Win16 task). A builtin has no DRIVERPROC. */
+uint32_t w16_host_driver_load(struct w16_host *h,const char *file,uint16_t *module,uint32_t *proc) {
+    if(!h || !file || !module || !proc)return 87;
+    int task=current_task(h);if(task<0)return 5;
+    char command[W16_MODULE_PATH+3];unsigned k=0;uint32_t handle=0,slot;command[0]='"';
+    while(file[k] && k+3<sizeof(command)){if(file[k]=='"')return 123;command[k+1]=file[k];k++;}
+    if(file[k] || !k)return 123;
+    command[k+1]='"';command[k+2]=0;
+    uint32_t error=load_command(h,(unsigned)task,command,0,0,0,1,&handle);
+    if(error)return error;
+    if(handle<32)return handle?handle:2;
+    for(slot=0;slot<W16_MODULES_MAX;slot++)if(h->loader.modules[slot].state && h->loader.modules[slot].handle==handle)break;
+    if(slot==W16_MODULES_MAX)return 127;
+    if(h->state[task].library_uses[slot])h->state[task].library_uses[slot]--;
+    if(w16_ldr_proc(&h->loader,slot,"DRIVERPROC",proc) || !*proc) {
+        if(!h->dying)(void)w16_host_release_module(h,(unsigned)task,slot);
+        return 127;
+    }
+    *module=(uint16_t)handle;return 0;
+}
+/* fx-win16beta: CloseDriver's FreeLibrary16 of a module w16_host_driver_load gave (the driver list's use). */
+uint32_t w16_host_driver_free(struct w16_host *h,uint16_t module) {
+    if(!h)return 87;
+    int task=current_task(h);if(task<0)return 5;
+    for(unsigned slot=0;slot<W16_MODULES_MAX;slot++)if(h->loader.modules[slot].state && h->loader.modules[slot].handle==module)
+        return h->dying?0:w16_host_release_module(h,(unsigned)task,slot);
+    return 6;
+}
 /* MapLS/UnMapLS/MapSL (KERNEL32 and KERNEL.357-359; Wine 10.0
  * krnl386.exe16/selector.c). MapLS gives a 16:16 alias of a flat pointer:
  * a pointer below 64 KiB is returned as is (Wine: !HIWORD gives LOWORD);
@@ -1400,9 +1442,10 @@ static uint32_t load_command(struct w16_host *h,unsigned i,char *command,uint32_
     const uint8_t *bytes;uint32_t size;uint32_t policy=h->load_policy;
     /* fx-pointprint c32: DIBENG is the builtin DIB engine unless the user installed Windows' own DIBENG.DLL from their
      * media into the Windows system directory: a Known16DLL, loaded from that directory only (MSBASE.INF
-     * HKLM\...\SessionManager\Known16DLLs DIBENG.DLL), with its 32-bit segments admitted for that module alone. */
+     * HKLM\...\SessionManager\Known16DLLs DIBENG.DLL). Its 32-bit segments load as every module's do (fx-win16beta:
+     * the host's policy admits NE 2000h, tasks.c). */
     if(!execute && builtin>=0 && same_text(h->builtins[builtin].name,"DIBENG") && user_dibeng(h,i,&bytes,&size,resolved,sizeof(resolved)))
-        {policy|=W16_LDR_ALLOW_USE32;goto library;}
+        goto library;
     if(!execute && builtin>=0){*result=0xff00u+(unsigned)builtin;return 0;}
     if(execute) {
         int extension=0;
@@ -1603,6 +1646,19 @@ static uint32_t kernel(struct w16_host *h,unsigned i,const struct w16_export *e)
         if(!error && e->ordinal!=95 && value>=32)w16_host_yield(h,0);
         break;
     }
+    /* FreeModule16 (Wine 10.0 ne_module.c): FreeLibrary's release of the module an instance or module handle names
+     * (GetExePtr); TRUE when it was a module. */
+    case 46:
+        for(unsigned slot=0;slot<W16_MODULES_MAX;slot++) {
+            struct w16_module *m=&h->loader.modules[slot];int match=m->state && word && m->handle==word;
+            for(unsigned k=0;m->state && word && !match && k<W16_TASKS_MAX;k++)match=m->instance[k]==word;
+            if(!match)continue;
+            error=w16_host_release_module(h,i,slot);
+            if(!error && s->library_uses[slot])s->library_uses[slot]--;
+            value=!error;error=0;break;
+        }
+        break;
+    case 323:case 328:value=0;break;
     case 96:
         for(unsigned slot=0;slot<W16_MODULES_MAX;slot++)if(h->loader.modules[slot].state && h->loader.modules[slot].handle==word) {
             error=w16_host_release_module(h,i,slot);
@@ -1647,7 +1703,7 @@ static uint32_t kernel(struct w16_host *h,unsigned i,const struct w16_export *e)
         }
         break;
     }
-    case 74: {
+    case 74:case 360: {
         uint32_t name,of;if((error=args(h,f,6,&name,4)) || (error=args(h,f,2,&of,4)))return error;
         value=(uint32_t)w16_host_openfile(h,i,name,of,word);break;
     }
@@ -2271,13 +2327,26 @@ dos3call:
     if(instruction[0]!=0xcd)return fail(h,i,"win16-protection-fault",11);
     vector=instruction[1];
     if(vector>=0x34 && vector<=0x3e) {
-        if(vector==0x3c || vector==0x3e)return fail(h,i,"x87-emulator-form-unsupported",50);
+        /* x87 emulator forms. The linker added FIxRQQ to the word at the FWAIT and, after a segment override, FJxRQQ
+         * to the word one byte later (Open Watcom bld/cg/intel/c/x86obj.c OutFPPatch; values in
+         * bld/fpuemu/i86/asm/initemu.asm, names in bld/watcom/h/fppatche.h): `9B D8+n` became `CD 34+n` (FIDRQQ
+         * 5C32h), `90 9B` became `CD 3D` (FIWRQQ A23Dh), and `9B <seg> D8+n` became `CD 3C b` (FIERQQ 1632h,
+         * FICRQQ 0E32h, FISRQQ 0632h, FIARQQ FE32h), b being D8h+n plus 0 for ES, C0h for CS (FJCRQQ), 80h for SS
+         * (FJSRQQ) or 40h for DS (FJARQQ). Every supported CPU has an x87, so the fixups are taken back in place and
+         * the native instruction runs (Wine 10.0 krnl386 fpu.c does so for 34h-3Bh and 3Dh). INT 3Eh is no FIxRQQ
+         * form (fppatche.h lists none) and a 3Ch byte whose bits 5-3 are not 011 is no ESC: both stay refused. */
+        uint8_t form=0;unsigned bytes=vector==0x3c?3u:2u;
+        if(vector==0x3e || (vector==0x3c && (memory(h,f->cs,f->eip+2,&form,1,0) || (form&0x38)!=0x18)))
+            return fail(h,i,"x87-emulator-form-unsupported",50);
         uint32_t linear;
-        if(w16_linear32(&h->selectors,(struct w16_address32){f->eip,f->cs,0},2,false,&linear) ||
-           !h->ops.probe(h->cookie,linear,2,1))return fail(h,i,"x87-emulator-patch-range",487);
-        uint8_t *patch=h->memory->pointer(h->memory_cookie,linear,2);
+        if(w16_linear32(&h->selectors,(struct w16_address32){f->eip,f->cs,0},bytes,false,&linear) ||
+           !h->ops.probe(h->cookie,linear,bytes,1))return fail(h,i,"x87-emulator-patch-range",487);
+        uint8_t *patch=h->memory->pointer(h->memory_cookie,linear,bytes);
         if(!patch)return fail(h,i,"x87-emulator-patch-range",487);
-        patch[0]=0x9b;patch[1]=vector==0x3d?0x90:(uint8_t)(0xd8+vector-0x34);
+        if(vector==0x3c) {
+            static const uint8_t prefix[4]={0x3e,0x36,0x2e,0x26};   /* DS, SS, CS, ES by bits 7-6 */
+            patch[0]=0x9b;patch[1]=prefix[form>>6];patch[2]=(uint8_t)(0xd8|(form&7u));
+        } else {patch[0]=0x9b;patch[1]=vector==0x3d?0x90:(uint8_t)(0xd8+vector-0x34);}
         return 0; /* retry the patched instruction at the same CS:EIP */
     }
 interrupt:
@@ -2527,7 +2596,7 @@ uint32_t w16_host_execute(struct w16_host *h,unsigned i) {
                 w16_sel_free(&h->selectors,W16_SEL_OF(j));
         if(h->locked==t->handle)h->locked=0;
         if(h->directed==t->handle)h->directed=0;
-        h->binding.native_threads[i]=0;h->binding.queue_capacity[i]=0;s->tid=0;
+        h->binding.native_threads[i]=0;h->binding.queue_capacity[i]=0;h->binding.discard_notify[i]=0;s->tid=0;
         h->binding.current=0;h->binding.local=0;t->flags=0;
     }
     w16_host_leave(h);return error;

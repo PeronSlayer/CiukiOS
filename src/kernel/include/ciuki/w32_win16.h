@@ -97,5 +97,5 @@ _Static_assert(sizeof(struct ciuki_w32_ldt_args) == 40 && sizeof(struct ciuki_w3
 #define W32_WIN16_FAULT_OUTSIDE_RUN "win16-outside-run"
 #define W32_WIN16_FAULT_FLAT_TRANSFER "win16-flat-transfer"
 #define W32_WIN16_FAULT_COPY_OUT "win16-run-copy-out"
-#define W32_WIN16_FAULT_MEMBER_LAUNCH "win16-member-launch"
+#define W32_WIN16_FAULT_MEMBER_LAUNCH "win16-member-launch" /* fx-win16beta: no longer produced (a member's launch starts its own group) */
 #endif

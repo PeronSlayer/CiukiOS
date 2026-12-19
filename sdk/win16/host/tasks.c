@@ -116,13 +116,44 @@ static int queue_count(void *p,uint16_t task,uint32_t *count) {
         return h->ops.queue_count && h->ops.queue_count(h->cookie,h->state[i].tid,count);
     return 0;
 }
+/* fx-win16beta: the bridge's INT 21h for a task, on the same DOS session as its _lopen and DOS3Call (files.c). */
+static int ui_dos(void *p,struct w16_task *task,struct w16ui_dos_regs *r) {
+    struct w16_host *h=p;
+    if(!h->ops.dos || task<h->tasks || task>=h->tasks+W16_TASKS_MAX)return 0;
+    struct ciuki_w32_win16_args f={.eax=r->ax,.ebx=r->bx,.ecx=r->cx,.edx=r->dx,.esi=r->si,.edi=r->di,.ds=r->ds,.es=r->es,.eflags=r->flags};
+    uint32_t error=h->ops.dos(h->cookie,task,&f);
+    if(error)return 0;
+    r->ax=(uint16_t)f.eax;r->bx=(uint16_t)f.ebx;r->cx=(uint16_t)f.ecx;r->dx=(uint16_t)f.edx;
+    r->si=(uint16_t)f.esi;r->di=(uint16_t)f.edi;r->ds=f.ds;r->es=f.es;r->flags=(uint16_t)f.eflags;return 1;
+}
+static uint32_t ui_environment(void *p,struct w16_task *task) {
+    struct w16_host *h=p;
+    if(task<h->tasks || task>=h->tasks+W16_TASKS_MAX)return 0;
+    return (uint32_t)h->state[task-h->tasks].env_block<<16;
+}
 extern const struct w16_export w16_host_kernel_exports[];
 extern const uint32_t w16_host_kernel_count;
 /* fx-inst-win16: DDEML and WIN87EM are builtins too (Windows 3.1/9x SYSTEM
  * modules; Wine 10.0 ddeml.dll16, win87em.dll16). fx-pointprint c32: DIBENG,
  * CiukiOS's DIB engine (dibeng.c), unless the user installed their own. */
-static const char *const modules[]={"KERNEL","USER","GDI","SHELL","COMMDLG","MMSYSTEM","VER","TOOLHELP","WINMEM32","LZEXPAND","SOUND","KEYBOARD","DDEML","WIN87EM","DIBENG"};
+/* fx-win16beta: OLECLI and OLESVR (ole1.c), the OLE 1.0 libraries of Windows 3.1 and 9x's SYSTEM directory: Write,
+ * Cardfile, Paintbrush, Sound Recorder and Packager import them and do not load without them. */
+static const char *const modules[]={"KERNEL","USER","GDI","SHELL","COMMDLG","MMSYSTEM","VER","TOOLHELP","WINMEM32","LZEXPAND","SOUND","KEYBOARD","DDEML","WIN87EM","DIBENG","OLECLI","OLESVR"};
+_Static_assert(sizeof(modules)/sizeof(modules[0])<=sizeof(((struct w16_host *)0)->builtins)/sizeof(struct w16_builtin),
+               "every builtin module has a slot");
 static int equal(const char *a,const char *b){while(*a && *a==*b){a++;b++;}return !*a && !*b;}
+/* fx-win16beta: ops.builtin_proc, the stub KERNEL.GetProcAddress gives for a builtin's export (run.c case 50). */
+static int ui_builtin_proc(void *p,const char *module,uint16_t ordinal,uint32_t *far) {
+    struct w16_host *h=p;*far=0;
+    for(unsigned b=0;b<h->builtin_count;b++)if(equal(module,h->builtins[b].name)) {
+        const struct w16_export *entry=w16_exports_find(h->builtins[b].exports,h->builtins[b].count,ordinal,"",0);
+        return entry && !w16_stubs_bind(&h->stubs,(uint16_t)b,entry,far);
+    }
+    return 0;
+}
+/* fx-win16beta: ops.driver_load/driver_free, USER.OpenDriver/CloseDriver's module (run.c w16_host_driver_load). */
+static uint32_t ui_driver_load(void *p,const char *file,uint16_t *module,uint32_t *proc){return w16_host_driver_load(p,file,module,proc);}
+static uint32_t ui_driver_free(void *p,uint16_t module){return w16_host_driver_free(p,module);}
 static uint32_t bios(struct w16_host *h) {
     uint32_t error=w16_global_alloc_ex(&h->globals,0,0x500,0,W16_GBLOCK_READONLY,&h->bios_ivt);
     if(error)return error;
@@ -189,15 +220,23 @@ uint32_t w16_host_init(struct w16_host *h,const struct w16_host_ops *ops,void *c
     h->loader.retire=w16_host_retire_module;h->loader.retire_cookie=h;
     h->loader.dynalink=W16_LDR_UNDEFINED_DYNALINK; /* Windows 3.x/9x import binding (fx-bc-w16c) */
     /* fx-inst-win16: self-loading modules run their own loader (Wine 10.0
-     * ne_segment.c NE_LoadAllSegments), as Windows 3.x/9x KERNEL does. */
-    h->load_policy|=W16_LDR_ALLOW_SELFLOAD|W16_LDR_ALLOW_OSFIXUP;
+     * ne_segment.c NE_LoadAllSegments), as Windows 3.x/9x KERNEL does.
+     * fx-win16beta: NE segment flag 2000h is a 32-bit (USE32) segment for
+     * every module, as Windows 98's KRNL386 loads it: Windows 98 SE's own
+     * GDI.EXE (segments 32, 36, 37, 39, flags 3D10h/3C10h/3D50h) and
+     * DIBENG.DLL (nine segments) carry it on code that decodes only as
+     * 32-bit instructions, and Wine 10.0 dlls/krnl386.exe16/ne_segment.c
+     * NE_CreateSegment gives such a segment LDT_FLAGS_32BIT. No launch
+     * opt-in: the bit selects the descriptor's D/B width, nothing else. */
+    h->load_policy|=W16_LDR_ALLOW_SELFLOAD|W16_LDR_ALLOW_OSFIXUP|W16_LDR_ALLOW_USE32;
     struct w16ui_ops uiops={.resolve=resolve,.yield=yield,.wake16=wake,.escaping=escaping,.poll=poll_events,.diagnostic=ui_diagnostic};
     w16ui_init(&h->ui,&uiops,&h->binding,0);
     h->ui.group_handles=1; /* Windows 9x USER/GDI identities span cooperative tasks. */
     h->binding=(struct w16ui_binding){.selectors=&h->selectors,.globals=&h->globals,.loader=&h->loader,
         .stubs=&h->stubs,.tasks=h->tasks,.task_count=W16_TASKS_MAX,.probe=ops->probe,.probe_cookie=cookie,
         .invoke=w16_host_callback,.invoke_cookie=h,.queue_count=queue_count,.queue_cookie=h,
-        .native_enter=callback_enter,.native_leave=callback_leave};
+        .native_enter=callback_enter,.native_leave=callback_leave,.dos=ui_dos,.environment=ui_environment,.dos_cookie=h,
+        .builtin_proc=ui_builtin_proc,.driver_load=ui_driver_load,.driver_free=ui_driver_free};
     if(!w16ui_runtime_bind(&h->binding,&h->ui)){e=87;goto failed;}
     return 0;
 failed:w16_host_destroy(h,1);return e;
@@ -335,7 +374,7 @@ failed:
     if(s->env_block)w16_global_dos_free(&h->globals,s->env_block);
     if(s->psp_block)w16_global_dos_free(&h->globals,s->psp_block);
     if(s->tdb)w16_global_free(&h->globals,s->tdb);
-    h->binding.native_threads[i]=0;w16_zero(t,sizeof(*t));w16_zero(s,sizeof(*s));return e;
+    h->binding.native_threads[i]=0;h->binding.discard_notify[i]=0;w16_zero(t,sizeof(*t));w16_zero(s,sizeof(*s));return e;
 }
 /* The driver modules the task still uses are released (their WEP runs) before its blocks go. */
 void w16_host_service_end(struct w16_host *h,unsigned i) {
@@ -352,7 +391,7 @@ void w16_host_service_end(struct w16_host *h,unsigned i) {
     w16_global_free_owner(&h->globals,owner);   /* what the driver allocated for this task */
     if(s->tdb)w16_global_free(&h->globals,s->tdb);
     if(h->binding.current==t)h->binding.current=0;
-    h->binding.native_threads[i]=0;w16_zero(t,sizeof(*t));w16_zero(s,sizeof(*s));
+    h->binding.native_threads[i]=0;h->binding.discard_notify[i]=0;w16_zero(t,sizeof(*t));w16_zero(s,sizeof(*s));
     w16_host_leave(h);
 }
 int w16_host_destroy(struct w16_host *h,int forced) {
