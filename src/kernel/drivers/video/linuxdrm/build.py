@@ -86,7 +86,23 @@ KMS_EXTRA = ("drivers/video/hdmi.c", "lib/sort.c", "lib/list_sort.c", "lib/llist
 PATCHES = {"drivers/gpu/drm/ttm/ttm_agp_backend.c": ("0001-ttm-agp-rebind-after-unbind.patch",),
            "drivers/gpu/drm/drm_drv.c": ("0002-drm-minor-failed-device.patch",)}
 PATCHED = ROOT / "build/external/linux-drm-6.1.100-ciuki"
-GLUE = ("port.c", "device.c", "excluded.c", "mem.c", "irq.c", "firmware.c", "agp.c", "map.c", "kms.c", "shmem.c", "dmi.c", "acpi.c")
+GLUE = ("port.c", "device.c", "excluded.c", "mem.c", "irq.c", "firmware.c", "agp.c", "map.c", "kms.c", "shmem.c", "dmi.c", "acpi.c",
+        "backlight.c")
+# fx-intelops round 2 (lead decisions 4c and item 5): the ACPI backlight-type
+# detection, drivers/acpi/video_detect.c of Linux v6.1.100 with its DMI quirk
+# table, compiled whole (drivers/acpi/Makefile: video-objs += acpi_video.o
+# video_detect.o; acpi_video.c, the ACPI video bus driver, is the kernel's:
+# src/kernel/acpi/video.c) from third_party/linux-acpi-6.1.100, with that
+# package's headers (acpi/video.h, linux/apple-gmux.h,
+# linux/platform_data/x86/nvidia-wmi-ec-backlight.h) and the layer's ACPI
+# glue headers (acpi_include: linux/acpi.h, linux/pci.h, linux/pnp.h,
+# linux/backlight.h) ahead of the layer's include path for that unit only.
+# CONFIG_ACPI_VIDEO is set for it (DRM_I915 selects ACPI_VIDEO with ACPI:
+# drivers/gpu/drm/i915/Kconfig 22-29); CONFIG_APPLE_GMUX is not (no gmux
+# driver: apple-gmux.h's own !CONFIG_APPLE_GMUX branch answers false).
+LINUX_ACPI = ROOT / "third_party/linux-acpi-6.1.100"
+ACPI_UNITS = ("drivers/acpi/video_detect.c",)
+ACPI_INCLUDE = HERE / "acpi_include"
 SEAM = ("linuxdrm_*",)
 
 
@@ -119,13 +135,15 @@ def _vendored_upstream():
     return ([DRM / n for n in CORE_UNITS] + [DRM / "ttm" / n for n in TTM_UNITS] +
             [DRM / n for n in TTM_HELPER_UNITS] + [LINUX / "mm" / n for n in MM_UNITS] +
             [DMABUF / n for n in FENCE_UNITS] + [LINUX / "lib" / n for n in LIB_UNITS] +
-            [DRM / n for n in KMS_UNITS + KMS_HELPER_UNITS] + [LINUX / n for n in KMS_EXTRA])
+            [DRM / n for n in KMS_UNITS + KMS_HELPER_UNITS] + [LINUX / n for n in KMS_EXTRA] +
+            [LINUX_ACPI / n for n in ACPI_UNITS])
 
 
 def upstream():
     """The upstream units, a patched copy in place of each unit PATCHES
     lists."""
-    return [patched(f) if f.relative_to(LINUX).as_posix() in PATCHES else f for f in _vendored_upstream()]
+    return [patched(f) if f.is_relative_to(LINUX) and f.relative_to(LINUX).as_posix() in PATCHES else f
+            for f in _vendored_upstream()]
 
 
 def sources():
@@ -163,6 +181,8 @@ def flags(source=None):
     # that defines Linux's swap() macro (PATCHES.md).
     if source is not None and Path(source).name == "sort.c":
         out.append("-DCIUKI_LDRM_NO_SWAP")
+    if source is not None and Path(source).resolve().is_relative_to(LINUX_ACPI):
+        out += ["-I", str(ACPI_INCLUDE), "-I", str(LINUX_ACPI / "include"), "-DCONFIG_ACPI_VIDEO=1"]
     # Kbuild force-includes include/linux/compiler_types.h into every unit
     # (scripts/Makefile.lib c_flags); drm_atomic_uapi.c's first header,
     # drm_atomic_uapi.h, relies on it for __must_check.

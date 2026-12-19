@@ -52,6 +52,8 @@ int ciuki_test_same_pid(void *);
 static uint64_t clock_ns = 1000000000ull;
 static uint64_t steps;
 static char last_log[256];
+const char *ciuki_last_log(void);
+const char *ciuki_last_log(void) { return last_log; }
 static unsigned logs;
 static unsigned fail_alloc;
 unsigned ciuki_dmi_alloc_count, ciuki_dmi_fail_at;
@@ -63,6 +65,22 @@ int ciuki_acpi_tests(void);
 void *ciuki_fw_map(void *, linuxdrm_u64, size_t);
 void ciuki_fw_unmap(void *, void *, size_t);
 unsigned ciuki_acpi_video(void *);
+/* fx-intelops round 2: the kernel's ACPI device nodes, WMI blocks,
+ * evaluation and PCI functions (linuxdrm/acpi_test.c fixtures); modes
+ * acpi-none (never settled) and acpi-quirk (video_detect.c DMI table). */
+int ciuki_acpi_node_tests(void), ciuki_acpi_none_tests(void), ciuki_acpi_quirk_tests(void);
+int ciuki_acpi_nodes(void *, unsigned *, unsigned *);
+int ciuki_acpi_node(void *, unsigned, struct linuxdrm_acpi_node *);
+int ciuki_acpi_wmi(void *, unsigned, struct linuxdrm_acpi_wmi *);
+int ciuki_acpi_evaluate(void *, unsigned, const char[4], const void *, size_t, unsigned, size_t, void *, size_t, size_t *,
+                        uint32_t *);
+int ciuki_pci_function(void *, unsigned, struct linuxdrm_pci_function *);
+/* fx-intelops round 2, addendum 2: the layer's backlight class and its
+ * publication (linuxdrm/backlight_test.c). */
+int ciuki_backlight_tests(void);
+int ciuki_bl_publish(void *, uint32_t, uint32_t, uint32_t);
+void ciuki_bl_report(void *, uint32_t, uint32_t, int);
+void ciuki_bl_withdraw(void *);
 static void *p_alloc(void *c, size_t n)
 {
     (void)c;
@@ -97,6 +115,9 @@ static const struct linuxdrm_platform platform = {
     .dmi_read = ciuki_dmi_read,
     .phys_wc_add = p_phys_wc_add, .phys_wc_del = p_phys_wc_del,
     .firmware_map = ciuki_fw_map, .firmware_unmap = ciuki_fw_unmap, .acpi_video = ciuki_acpi_video,
+    .acpi_nodes = ciuki_acpi_nodes, .acpi_node = ciuki_acpi_node, .acpi_wmi = ciuki_acpi_wmi,
+    .acpi_evaluate = ciuki_acpi_evaluate, .pci_function = ciuki_pci_function,
+    .backlight_publish = ciuki_bl_publish, .backlight_report = ciuki_bl_report, .backlight_withdraw = ciuki_bl_withdraw,
 };
 
 /* ---- the calling process's memory (the transport's ua_read/ua_write) ----- */
@@ -527,11 +548,34 @@ int main(int argc, char **argv)
         int acpi_result = ciuki_acpi_tests();
         if (acpi_result) fprintf(stderr, "ACPI services failed at line %d\n", -acpi_result);
         CHECK(!acpi_result);
-        puts("layer ACPI (fx-intelops): firmware memremap, notifier chain order/stop/queue bound, backlight type PASS");
+        puts("layer ACPI (fx-intelops): firmware memremap, notifier chain order/stop/queue bound PASS");
+        acpi_result = ciuki_acpi_node_tests();
+        if (acpi_result) fprintf(stderr, "ACPI device nodes failed at line %d\n", -acpi_result);
+        CHECK(!acpi_result);
+        puts("layer ACPI nodes (fx-intelops round 2): AcpiWalkNamespace order/depth/terminate/refusals, acpi_device ids "
+             "and LNXVIDEO, PCI companions (_STA scoring, root-bus _HID, behind a bridge), video_detect.c video/native, "
+             "_DSM and WMI evaluation with relocation PASS");
+        int bl_result = ciuki_backlight_tests();
+        if (bl_result) fprintf(stderr, "backlight class failed at line %d\n", -bl_result);
+        CHECK(!bl_result);
+        puts("layer backlight class (fx-intelops round 2, addendum 2): register/notifier/get_by_name/get_by_type, first "
+             "device published, requests applied at the owner's deferred work (newest wins, held binding waits, no held "
+             "mutex), range answer, force_update report, unregister publishes the next, refused publication, "
+             "quarantine -EIO, release of module leftovers PASS");
         upstream_suites();
         bind_refusals();
         generic_device();
         devm_device();
+    } else if (!strcmp(mode, "acpi-none")) {
+        int r = ciuki_acpi_none_tests();
+        if (r) fprintf(stderr, "ACPI acpi-none failed at line %d\n", -r);
+        CHECK(!r);
+        puts("layer ACPI nodes never settled: empty namespace recorded once, video_detect.c vendor then native PASS");
+    } else if (!strcmp(mode, "acpi-quirk")) {
+        int r = ciuki_acpi_quirk_tests();
+        if (r) fprintf(stderr, "ACPI acpi-quirk failed at line %d\n", -r);
+        CHECK(!r);
+        puts("layer ACPI video_detect.c DMI quirk (force vendor) over ACPI video and Windows 8 PASS");
     } else if (!strcmp(mode, "bug")) {
         bug_path();
     } else if (!strcmp(mode, "hang")) {

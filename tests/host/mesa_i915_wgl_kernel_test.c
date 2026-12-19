@@ -134,6 +134,7 @@ int intel2d_i915_handover(struct intel_handover *h)
     return e;
 }
 int intel2d_i915_takeback(void) { own.takebacks++; return intel_engine_takeback(&own.engine, o_now(0) + INTEL_WAIT_US); }
+int intel2d_i915_release(void) { return intel_engine_release(&own.engine); }   /* fx-intelops round 2 addendum: the owner stop */
 void intel2d_i915_quarantine(const char *why) { own.quarantines++; intel_engine_quarantine(&own.engine, why); }
 int fbdev_render3d_enter(uint32_t generation) { return generation == own.fb.generation ? 0 : -EBUSY; }
 void fbdev_render3d_leave(void) { }

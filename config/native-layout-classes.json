@@ -32180,6 +32180,13 @@
          ["73a63c65d379ef9bfb0615a2955e874c70199dcb04da8ed137918f8f86e00cf5", [70]]
        ]}
     ],
+    "src/kernel/drivers/video/linuxdrm/acpi.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-intelops round 2: comments naming Linux's acpi_backlight= kernel command line parameter (drivers/acpi/video_detect.c, utils.c), which CiukiOS does not have; no path, folder lookup or namespace operation.", "hits": [
+         ["00dffa3b46f259b54d159c0fd610ae7c539761d88a09385aed8d7550663f9ab8", [22]],
+         ["6b86619ede1f205bad8d8ef067fdc9ed5903d1435b8f9b4b0aacac1ac9771938", [575]]
+       ]}
+    ],
     "src/kernel/drivers/video/linuxdrm/adapter.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [

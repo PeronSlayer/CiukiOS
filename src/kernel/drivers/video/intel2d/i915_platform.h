@@ -60,6 +60,9 @@ uint64_t intel2d_i915_now_us(void);
  * take-back (takes the presenter itself, as the boot activation). */
 int intel2d_i915_handover(struct intel_handover *);
 int intel2d_i915_takeback(void);
+/* fx-intelops round 2 addendum: the take-back inside the owner's stop
+ * (under the presenter, which it does not take): the engine stays stopped. */
+int intel2d_i915_release(void);
 void intel2d_i915_quarantine(const char *why);
 int intel2d_i915_display_lease(bool acquire);
 int intel2d_i915_firmware_ports(bool release);
@@ -68,6 +71,12 @@ void intel2d_i915_port_write(uint16_t, uint8_t);
 void intel2d_i915_revoke(void);
 int intel_i915_bind(struct vfs *, const struct pci_func *) __attribute__((weak));
 int intel_i915_shutdown(void) __attribute__((weak));
+/* fx-intelops round 2 addendum: the owner's stop (driver.c runtime_stop,
+ * under the presenter) while the port holds the engine for a render client
+ * without the KMS provider: 0 once the client is closed and the module
+ * unloaded (the engine back, stopped); -EBUSY while a request is at work
+ * (the mode change retries). */
+int intel_i915_owner_stop(void) __attribute__((weak));
 struct xddx_services;
 struct linuxdrm_file_mapper;
 /* Borrow the persistent provider for the unified DDX. NULL selects the real

@@ -132,54 +132,12 @@ bool ciuki_i915_rom_read(const volatile void __iomem *address, unsigned bytes, u
     return true;
 }
 
-/* ---- the backlight class device (ciuki_i915_display.h) ---------------------- *
- * drivers/video/backlight/backlight.c backlight_device_register (v6.1.100
- * 373-440) without sysfs, the notifier chain and the fb notifier: the
- * device with its ops, properties and driver data, kept on the port's list
- * for the brightness seam (plan P4c). */
-static void backlight_release(struct device *dev)
-{ kfree(container_of(dev, struct backlight_device, dev)); }
-struct backlight_device *ciuki_i915_backlight_register(const char *name, struct device *parent, void *devdata,
-                                                       const struct backlight_ops *ops,
-                                                       const struct backlight_properties *props)
-{
-    struct i915_port *p = ciuki_i915_current;
-    (void)name;
-    if (!p) return ERR_PTR(-ENODEV);
-    struct backlight_device *bd = kzalloc(sizeof(*bd), GFP_KERNEL);
-    if (!bd) return ERR_PTR(-ENOMEM);
-    mutex_init(&bd->update_lock);
-    mutex_init(&bd->ops_lock);
-    bd->dev.parent = parent;
-    bd->dev.release = backlight_release;
-    device_initialize(&bd->dev);
-    dev_set_drvdata(&bd->dev, devdata);
-    /* "Set default properties": the type must be one of the three. */
-    if (props) {
-        memcpy(&bd->props, props, sizeof(struct backlight_properties));
-        if (props->type <= 0 || props->type >= BACKLIGHT_TYPE_MAX) {
-            WARN(1, "%s: invalid backlight type", name);
-            bd->props.type = BACKLIGHT_RAW;
-        }
-    } else {
-        bd->props.type = BACKLIGHT_RAW;
-    }
-    bd->ops = ops;
-    list_add(&bd->entry, &p->backlights);
-    p->stats.backlights++;
-    return bd;
-}
-void ciuki_i915_backlight_unregister(struct backlight_device *bd)
-{
-    struct i915_port *p = ciuki_i915_current;
-    if (!bd) return;
-    list_del(&bd->entry);
-    mutex_lock(&bd->ops_lock);
-    bd->ops = NULL;
-    mutex_unlock(&bd->ops_lock);
-    if (p && p->stats.backlights) p->stats.backlights--;
-    put_device(&bd->dev); /* initialization reference; release frees the container */
-}
+/* ---- the backlight class device ---------------------------------------------- *
+ * fx-intelops round 2, addendum 2: the shared layer's class
+ * (linuxdrm/backlight.c; ciuki_linuxdrm_backlight.h through the overlay),
+ * which display/intel_backlight.c registers with and the layer publishes to
+ * the kernel's backlight service. The port's seam (i915_port_backlight)
+ * reads the device this binding registered. */
 
 /* ---- interrupts (header 2) --------------------------------------------------- */
 int ciuki_i915_request_irq(unsigned int irq, irq_handler_t handler, unsigned long flags, const char *name, void *dev)
@@ -256,7 +214,6 @@ static void count_objects(struct i915_port *p)
 void ciuki_i915_display_early(struct i915_port *p)
 {
     struct drm_i915_private *i915 = p->i915;
-    INIT_LIST_HEAD(&p->backlights);
     mutex_init(&i915->display.backlight.lock);
     mutex_init(&i915->display.audio.mutex);
     mutex_init(&i915->display.wm.wm_mutex);
@@ -719,8 +676,8 @@ static int backlight_fn(void *arg)
     struct backlight_args *a = arg;
     struct i915_port *p = ciuki_i915_current;
     if (!p->display_registered || p->display_suspended) return -ENODEV;
-    if (list_empty(&p->backlights)) return -ENODEV;
-    struct backlight_device *bd = list_last_entry(&p->backlights, struct backlight_device, entry);
+    struct backlight_device *bd = ldrm_backlight_of(p->ldev);
+    if (!bd) return -ENODEV;
     if (a->set) {
         int rc = backlight_device_set_brightness(bd, a->level);
         if (rc) return rc == -ENXIO ? -ENODEV : rc;

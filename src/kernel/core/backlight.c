@@ -28,7 +28,10 @@ static bool record_differs(struct ciuki_backlight before)
 }
 
 static const char *name(uint32_t m)
-{ return m == CIUKI_BACKLIGHT_ACPI ? "acpi" : m == CIUKI_BACKLIGHT_THINKPAD ? "thinkpad-nvram" : "none"; }
+{
+    return m == CIUKI_BACKLIGHT_ACPI ? "acpi" : m == CIUKI_BACKLIGHT_THINKPAD ? "thinkpad-nvram" :
+           m == CIUKI_BACKLIGHT_NATIVE ? "native" : "none";
+}
 
 static uint32_t suggested(const struct backlight_levels *l, uint32_t value)
 {
@@ -59,12 +62,17 @@ static void log_method(const struct backlight_method *m)
 
 int backlight_register(const struct backlight_method *m)
 {
-    if (!m || (m->method != CIUKI_BACKLIGHT_ACPI && m->method != CIUKI_BACKLIGHT_THINKPAD) ||
+    if (!m || (m->method != CIUKI_BACKLIGHT_ACPI && m->method != CIUKI_BACKLIGHT_THINKPAD &&
+               m->method != CIUKI_BACKLIGHT_NATIVE) ||
         m->levels.count < 2 || m->levels.count > BACKLIGHT_MAX ||
         ((m->flags & CIUKI_BACKLIGHT_CAN_SET) && !m->request) ||
         (m->flags & ~(uint32_t)(CIUKI_BACKLIGHT_CAN_SET | CIUKI_BACKLIGHT_HOTKEYS))) return -EINVAL;
     uint32_t f = irq_save();
-    int e = registered ? -EBUSY : 0;
+    /* fx-intelops round 2, addendum 2: NATIVE (the display driver's class
+     * device) is the third method, after ACPI video and the ThinkPad NVRAM
+     * level: either replaces it, it replaces neither. */
+    bool replaces = registered && method.method == CIUKI_BACKLIGHT_NATIVE && m->method != CIUKI_BACKLIGHT_NATIVE;
+    int e = registered && !replaces ? -EBUSY : 0;
     if (!e) {
         method = *m; registered = true;
         record.method = m->method; record.flags = m->flags; record.levels = m->levels.count;
@@ -75,6 +83,7 @@ int backlight_register(const struct backlight_method *m)
     }
     irq_restore(f);
     if (e) { klog("[backlight] method=%s refused reason=busy owner=%s", name(m->method), name(method.method)); return e; }
+    if (replaces) klog("[backlight] method=%s replaces native", name(m->method));
     published();
     log_method(m);
     return 0;
@@ -93,6 +102,31 @@ int backlight_enable_set(uint32_t which, int (*request)(void *, uint32_t), void 
     } else if (!e) e = -EALREADY;
     irq_restore(f);
     if (!e) { published(); log_method(&now); }
+    return e;
+}
+
+int backlight_hotkey(uint32_t event)
+{
+    if (event < BACKLIGHT_NOTIFY_CYCLE || event > BACKLIGHT_NOTIFY_OFF) return -EINVAL;
+    uint32_t f = irq_save();
+    struct backlight_method m = method;
+    bool ok = registered && m.hotkey;
+    uint32_t current = record.current;
+    irq_restore(f);
+    if (!ok) return -ENOENT;
+    /* acpi_video_get_next_level's step (cycle, increase, decrease, zero,
+     * off) over the method's ascending, distinct steps by index: a native
+     * device's scale runs past the 0..255 that function assumes for _BCL
+     * values. From the current step (the top when unknown). */
+    uint32_t top = m.levels.count - 1, now = current <= top ? current : top, index;
+    switch (event) {
+    case BACKLIGHT_NOTIFY_CYCLE: index = now < top ? now + 1 : 0; break;
+    case BACKLIGHT_NOTIFY_INC: index = now < top ? now + 1 : top; break;
+    case BACKLIGHT_NOTIFY_DEC: index = now ? now - 1 : 0; break;
+    default: index = 0; break;   /* ZERO, OFF */
+    }
+    int e = m.hotkey(m.ctx, index);
+    if (e) klog("[backlight] method=%s hotkey=%02x refused error=%d", name(m.method), event, e);
     return e;
 }
 

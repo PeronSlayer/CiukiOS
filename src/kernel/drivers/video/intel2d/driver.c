@@ -13,6 +13,7 @@
 #include <ciuki/display.h>
 #include <ciuki/vga_ports.h>
 #include <ciuki/mtrr.h>
+#include <ciuki/acpi_nodes.h>
 #include <ciuki/timing.h>
 #include "../../../fs/vfs.h"
 #include "../../../fs/vfs_table_pages.h"
@@ -562,6 +563,13 @@ static int runtime_stop(void *ctx)
         int e=intel_i915_shutdown ? intel_i915_shutdown() : -EBUSY;
         if (e) return e;
     }
+    /* fx-intelops round 2 addendum: the port holds the engine for a render
+     * client (no KMS provider): its owner stop closes the client and
+     * unloads the module, which gives the engine back stopped. */
+    if (s->handed) {
+        int e=intel_i915_owner_stop ? intel_i915_owner_stop() : -EBUSY;
+        if (e) return e;
+    }
     if (s->handed) return -EBUSY;  /* fx-i915: the port holds the engine until its destroy */
     int e=intel_engine_stop(ctx);
     if (!e) e=release_all();
@@ -904,6 +912,12 @@ int intel2d_i915_config_write(unsigned function, unsigned where, uint32_t value,
     if (display_lent && function==1 && where==0x52 && bytes==2 && chip->gen2 &&
         (value|4u)==((original_ggc>>16)|4u)) { config_write(bridge,where,value,bytes); return 0; }
     if (display_lent && function==0 && where==0xf4 && bytes==1) { config_write(gpu,where,value,bytes); return 0; }
+    /* fx-intelops round 2 (lead decision 4b): intel_opregion.c swsci: the
+     * GPU's SWSCI word (E8h) with only SCISEL (bit 15) and GSSCIE (bit 0)
+     * changed, under the display lease (whose ACPI grant lets the
+     * firmware's SCI handler answer). */
+    if (display_lent && function==0 && where==0xe8 && bytes==2 && value<=0xffffu &&
+        !((value^(config(gpu,0xe8)&0xffffu))&~0x8001u)) { config_write(gpu,where,value,bytes); return 0; }
     if (chip->gen2) return -EPERM;
     if (function==1 && where==0x60 && bytes==4 && value==original_ifp && (value&1u)) {
         config_write(bridge,0x60,value,4); return 0;
@@ -957,6 +971,16 @@ int intel2d_i915_takeback(void)
     int e=fbdev_accel_probe(fbdev_get(),takeback_activation,&engine);
     return e==-EBUSY ? fbdev_accel_exclusive(fbdev_get(),takeback_activation,&engine) : e;
 }
+/* fx-intelops round 2 addendum: the take-back inside the owner's stop,
+ * which already holds the presenter and stops the engine next. */
+int intel2d_i915_release(void)
+{
+    if (!engine.handed) return -EINVAL;
+    if (!live(0)) { intel_engine_quarantine(&engine,"i915_release_lost"); return -EIO; }
+    int e=intel_engine_release(&engine);
+    if (e) intel_engine_quarantine(&engine,"i915_release_failed");
+    return e;
+}
 void intel2d_i915_quarantine(const char *why) { intel_engine_quarantine(&engine,why); }
 void intel2d_i915_revoke(void)
 {
@@ -1007,6 +1031,7 @@ int intel2d_i915_display_lease(bool acquire_lease)
         for (unsigned i=0;i<2;i++) { e=display_claim_drop(&display_gaps[i]); if (e) return e; }
         if (display_mmio) vmm_iounmap(display_mmio,MMIO_BYTES);
         display_mmio=0; display_lent=false;
+        acpi_igd_revoke();
         return 0;
     }
     if (!chip || display_lent || display_revoked) return -EBUSY;
@@ -1028,6 +1053,15 @@ int intel2d_i915_display_lease(bool acquire_lease)
     display_mmio=vmm_ioremap(gpu->bar[chip->gen2 ? 1 : 0]&~15u,MMIO_BYTES,VMM_CACHE_UC,&applied);
     if (!display_mmio) { e=-ENOMEM; goto failed; }
     display_lent=true;
+    /* fx-intelops round 2 (lead decision 4b): the firmware's IGD handlers
+     * (SWSCI and ASLE) may use the OpRegion (ASLS, config FCh: the IGD
+     * OpRegion spec's 8 KiB) and the E4h/E8h dwords while the module drives
+     * the display (src/kernel/acpi/regions.c). No OpRegion: no grant. */
+    uint32_t asls=config(gpu,0xfc);
+    if (asls && asls!=~0u) {
+        int g=acpi_igd_grant(gpu->bus,(unsigned)(gpu->dev<<3|gpu->fn),asls,8192u);
+        klog("[intel2d] acpi opregion grant asls=%08x result=%d",asls,g);
+    }
     return 0;
 failed:
     (void)intel2d_i915_display_lease(false);

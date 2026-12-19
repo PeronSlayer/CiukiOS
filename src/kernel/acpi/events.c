@@ -511,6 +511,7 @@ void fw_power_poll(void)
         if (__atomic_load_n(&s1_request,__ATOMIC_ACQUIRE)==1) {
             s1_result=-95; __atomic_store_n(&s1_request,2,__ATOMIC_RELEASE);
         }
+        fw_nodes_poll(); /* fx-intelops round 2: a pending request ends with AE_NOT_EXIST */
         return;
     }
     if (__atomic_load_n(&s1_request,__ATOMIC_ACQUIRE)==1) {
@@ -530,6 +531,7 @@ void fw_power_poll(void)
     fw_ec_poll();
     if (fw_ec_faulted()) { fw_power.error = AE_TIME; fw_power_request(); fw_power_stop(); return; }
     fw_video_poll(); /* fx-powerdisp: hotkeys and SET requests (each fw_eval is budgeted) */
+    fw_nodes_poll(); /* fx-intelops round 2: a display module's evaluation (_DSM, WMxx), budgeted */
     /* fx-3 follow-up 2: no fixed 100 ms thermal read; zones are read when
      * their _TZP period is due or they were notified (thermal.c). */
     uint64_t now = fw_os->clock();

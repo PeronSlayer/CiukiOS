@@ -759,7 +759,13 @@ struct ratelimit_state { int interval, burst, printed, missed; unsigned long beg
 
 /* ---- misc -------------------------------------------------------------- */
 #define UUID_STRING_LEN 36
-struct kobj_attribute { struct attribute attr; };
+/* include/linux/kobject.h 143-149 (v6.1.100); fx-intelops round 2: the
+ * show/store members i915_perf.c fills for its sysfs metrics files. */
+struct kobj_attribute {
+    struct attribute attr;
+    ssize_t (*show)(struct kobject *kobj, struct kobj_attribute *attr, char *buf);
+    ssize_t (*store)(struct kobject *kobj, struct kobj_attribute *attr, const char *buf, size_t count);
+};
 #define _RET_IP_ ((unsigned long)__builtin_return_address(0))
 #define _THIS_IP_ ({ __label__ __here; __here: (unsigned long)&&__here; })
 #define spin_trylock_irq(l) ({ local_irq_disable(); spin_trylock(l) ? 1 : ({ local_irq_enable(); 0; }); })
@@ -890,6 +896,200 @@ static inline bool irq_work_queue(struct irq_work *w) { return ldrm_irq_work_que
 #define mmap_write_lock_killable ldrm_mmap_write_lock_killable
 static inline void mmap_write_unlock(struct mm_struct *mm) { (void)mm; }
 #define find_vma ldrm_find_vma
+
+/* ---- fx-intelops round 2: what i915_perf.c, i915_query.c and gt/intel_sseu.c
+ * need (the complete units behind the I915_PERF_* and I915_QUERY ioctls;
+ * PATCHES.md "fx-intelops round 2"). Linux v6.1.100 semantics throughout. */
+/* lib/bitmap.c and include/linux/bitmap.h: bitmap_from_arr32 (32-bit:
+ * bitmap.h 274-280 and 295-302; 64-bit: bitmap.c 1457-1471),
+ * bitmap_intersects (bitmap.h 399-407, bitmap.c 306-318), bitmap_shift_right
+ * (bitmap.h 483-490, bitmap.c 103-132), for gt/intel_sseu.c. */
+static inline void bitmap_copy_clear_tail(unsigned long *dst, const unsigned long *src, unsigned int nbits)
+{
+    bitmap_copy(dst, src, nbits);
+    if (nbits % BITS_PER_LONG)
+        dst[nbits / BITS_PER_LONG] &= BITMAP_LAST_WORD_MASK(nbits);
+}
+#if BITS_PER_LONG == 64
+static inline void bitmap_from_arr32(unsigned long *bitmap, const u32 *buf, unsigned int nbits)
+{
+    unsigned int i, halfwords = DIV_ROUND_UP(nbits, 32);
+    for (i = 0; i < halfwords; i++) {
+        bitmap[i / 2] = (unsigned long)buf[i];
+        if (++i < halfwords)
+            bitmap[i / 2] |= ((unsigned long)buf[i]) << 32;
+    }
+    if (nbits % BITS_PER_LONG)
+        bitmap[(halfwords - 1) / 2] &= BITMAP_LAST_WORD_MASK(nbits);
+}
+#else
+#define bitmap_from_arr32(bitmap, buf, nbits) \
+    bitmap_copy_clear_tail((unsigned long *)(bitmap), (const unsigned long *)(buf), (nbits))
+#endif
+static inline bool __bitmap_intersects(const unsigned long *bitmap1, const unsigned long *bitmap2, unsigned int bits)
+{
+    unsigned int k, lim = bits / BITS_PER_LONG;
+    for (k = 0; k < lim; ++k)
+        if (bitmap1[k] & bitmap2[k])
+            return true;
+    if (bits % BITS_PER_LONG)
+        if ((bitmap1[k] & bitmap2[k]) & BITMAP_LAST_WORD_MASK(bits))
+            return true;
+    return false;
+}
+static inline bool bitmap_intersects(const unsigned long *src1, const unsigned long *src2, unsigned int nbits)
+{
+    if (small_const_nbits(nbits))
+        return ((*src1 & *src2) & BITMAP_LAST_WORD_MASK(nbits)) != 0;
+    return __bitmap_intersects(src1, src2, nbits);
+}
+static inline void __bitmap_shift_right(unsigned long *dst, const unsigned long *src, unsigned shift, unsigned nbits)
+{
+    unsigned k, lim = BITS_TO_LONGS(nbits);
+    unsigned off = shift / BITS_PER_LONG, rem = shift % BITS_PER_LONG;
+    unsigned long mask = BITMAP_LAST_WORD_MASK(nbits);
+    for (k = 0; off + k < lim; ++k) {
+        unsigned long upper, lower;
+        if (!rem || off + k + 1 >= lim)
+            upper = 0;
+        else {
+            upper = src[off + k + 1];
+            if (off + k + 1 == lim - 1)
+                upper &= mask;
+            upper <<= (BITS_PER_LONG - rem);
+        }
+        lower = src[off + k];
+        if (off + k == lim - 1)
+            lower &= mask;
+        lower >>= rem;
+        dst[k] = lower | upper;
+    }
+    if (off)
+        memset(&dst[lim - off], 0, off * sizeof(unsigned long));
+}
+static inline void bitmap_shift_right(unsigned long *dst, const unsigned long *src, unsigned int shift,
+                                      unsigned int nbits)
+{
+    if (small_const_nbits(nbits))
+        *dst = (*src & BITMAP_LAST_WORD_MASK(nbits)) >> shift;
+    else
+        __bitmap_shift_right(dst, src, shift, nbits);
+}
+/* kernel/time/hrtimer.c hrtimer_forward (1037-1069) and include/linux/
+ * hrtimer.h hrtimer_forward_now (505-509) on the overlay's hrtimers: the
+ * timer's clock is ktime_get; without CONFIG_HIGH_RES_TIMERS the resolution
+ * is LOW_RES_NSEC, one tick (hrtimer.h 327, include/vdso/jiffies.h 9: the
+ * layer's timers run at jiffies). "Enqueued" is the layer timer pending. */
+static inline u64 hrtimer_forward(struct hrtimer *timer, ktime_t now, ktime_t interval)
+{
+    u64 orun = 1;
+    ktime_t delta = now - timer->expires;
+    const ktime_t resolution = (NSEC_PER_SEC + HZ / 2) / HZ;
+    if (delta < 0)
+        return 0;
+    if (WARN_ON(timer_pending(&timer->timer_ciuki)))
+        return 0;
+    if (interval < resolution)
+        interval = resolution;
+    if (unlikely(delta >= interval)) {
+        s64 incr = interval;
+        orun = div64_u64((u64)delta, (u64)incr);
+        timer->expires += incr * (s64)orun;
+        if (timer->expires > now)
+            return orun;
+        orun++;
+    }
+    timer->expires += interval;
+    return orun;
+}
+#define hrtimer_forward_now(t, i) hrtimer_forward((t), (ktime_t)ktime_get_ns(), (i))
+/* include/linux/poll.h 42-46: poll_wait is a function (i915_perf.c calls
+ * a stream operation of that name, stream->ops->poll_wait(...), which the
+ * layer's function-like macro would expand). The layer's poll_table queues
+ * nothing (its drm_poll is the layer's), as its macro did. */
+#undef poll_wait
+static inline void poll_wait(struct file *filp, wait_queue_head_t *wait_address, poll_table *p)
+{ (void)filp; (void)wait_address; (void)p; }
+/* fs/anon_inodes.c __anon_inode_getfd (180-207) and anon_inode_getfd
+ * (226-230), over the descriptors this module gives (none: the overlay's
+ * get_unused_fd_flags above) and the layer's anon_inode_getfile. */
+static inline int anon_inode_getfd(const char *name, const struct file_operations *fops, void *priv, int flags)
+{
+    int error, fd;
+    struct file *file;
+    error = get_unused_fd_flags(flags);
+    if (error < 0)
+        return error;
+    fd = error;
+    file = anon_inode_getfile(name, fops, priv, flags);
+    if (IS_ERR(file)) {
+        error = PTR_ERR(file);
+        goto err_put_unused_fd;
+    }
+    fd_install(fd, file);
+    return fd;
+err_put_unused_fd:
+    put_unused_fd(fd);
+    return error;
+}
+/* lib/kobject.c (not compiled: excluded.c) and, without CONFIG_SYSFS (the
+ * layer's sysfs_create_link and device_create_file are the same
+ * configuration), include/linux/sysfs.h 58, 483-510; include/linux/stat.h
+ * 11 and include/uapi/linux/stat.h 30-40. */
+struct kobject *kobject_create_and_add(const char *name, struct kobject *parent);
+void kobject_put(struct kobject *kobj);
+#define sysfs_attr_init(attr) do {} while (0)
+static inline int sysfs_create_group(struct kobject *kobj, const struct attribute_group *grp) { return 0; }
+static inline void sysfs_remove_group(struct kobject *kobj, const struct attribute_group *grp) { }
+#ifndef S_IRUSR
+#define S_IRUSR 00400
+#define S_IRGRP 00040
+#define S_IROTH 00004
+#endif
+#ifndef S_IRUGO
+#define S_IRUGO (S_IRUSR | S_IRGRP | S_IROTH)
+#endif
+/* lib/uuid.c uuid_is_valid (88-102). */
+static inline bool uuid_is_valid(const char *uuid)
+{
+    unsigned int i;
+    for (i = 0; i < UUID_STRING_LEN; i++) {
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (uuid[i] != '-')
+                return false;
+        } else if (!isxdigit(uuid[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+/* include/linux/sysctl.h (v6.1.100) without CONFIG_SYSCTL: CiukiOS has no
+ * /proc/sys. The table type (135-145, without __randomize_layout, which
+ * CONFIG_RANDSTRUCT leaves empty), the shared bounds (41-56) and
+ * proc_dointvec_minmax (72) are kernel/sysctl.c's (excluded.c: its
+ * definitions without CONFIG_PROC_SYSCTL); register_sysctl and
+ * unregister_sysctl_table are the header's own inline functions (287-294). */
+struct ctl_table_header;
+struct ctl_table_poll;
+struct ctl_table;
+typedef int proc_handler(struct ctl_table *ctl, int write, void *buffer, size_t *lenp, loff_t *ppos);
+struct ctl_table {
+    const char *procname;
+    void *data;
+    int maxlen;
+    umode_t mode;
+    struct ctl_table *child;
+    proc_handler *proc_handler;
+    struct ctl_table_poll *poll;
+    void *extra1;
+    void *extra2;
+};
+extern const int sysctl_vals[];
+#define SYSCTL_ZERO ((void *)&sysctl_vals[0])
+#define SYSCTL_ONE ((void *)&sysctl_vals[1])
+int proc_dointvec_minmax(struct ctl_table *, int, void *, size_t *, loff_t *);
+static inline struct ctl_table_header *register_sysctl(const char *path, struct ctl_table *table) { return NULL; }
+static inline void unregister_sysctl_table(struct ctl_table_header *table) { }
 
 /* ---- the port's own seam into this header (glue.c) ----------------------- */
 void ciuki_i915_fault(const char *why);

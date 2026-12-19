@@ -27,6 +27,9 @@
 #include <ciuki/ledger.h>
 #include <ciuki/process.h>
 #include <ciuki/uaddr.h>
+#include <ciuki/acpi_nodes.h>
+#include <ciuki/registry.h>
+#include <ciuki/backlight.h>
 #include "src/kernel/drivers/video/linuxdrm/adapter.h"
 #include "src/kernel/drivers/video/linuxdrm/kernel.h"
 #include "src/kernel/drivers/video/historical/dma_pool.h"
@@ -148,6 +151,69 @@ void *vmm_map_mmio(uint32_t phys, uint32_t bytes, bool uncached)
 }
 static unsigned video_caps;
 unsigned fw_video_caps(void) { return video_caps; }
+/* fx-intelops round 2: the kernel's ACPI device nodes (acpi/video.c) and
+ * PCI list (core/registry.c) as fixtures, and the task's sleep. */
+static int nodes_pending;               /* -EAGAIN answers before the inventory settles; < 0: never */
+static bool still_pending(int *count) { if (*count < 0) return true; if (!*count) return false; --*count; return true; }
+static unsigned settle_polls, sleeps, slept_ms;
+void task_sleep_ms(uint32_t ms) { sleeps++; slept_ms += ms; }
+int acpi_nodes_count(unsigned *nodes, unsigned *wmi)
+{
+    settle_polls++;
+    if (still_pending(&nodes_pending)) return -EAGAIN;
+    *nodes = 2; *wmi = 1;
+    return 0;
+}
+static const char root_cids[][32] = {"PNP0A03"};
+int acpi_node_get(unsigned i, struct acpi_node *n)
+{
+    if (i >= 2) return -EINVAL;
+    *n = i ? (struct acpi_node){.path = "\\_SB_.PCI0.GFX0", .parent = 1, .methods = ACPI_NODE_M_DSM, .adr = 0x20000,
+                                .flags = ACPI_NODE_DEVICE | ACPI_NODE_ADR | ACPI_NODE_PRESENT | ACPI_NODE_ENABLED}
+           : (struct acpi_node){.path = "\\_SB_.PCI0", .hid = "PNP0A08", .cid = root_cids, .cid_count = 1, .bbn = 3,
+                                .flags = ACPI_NODE_DEVICE | ACPI_NODE_ROOT_BRIDGE | ACPI_NODE_PRESENT | ACPI_NODE_ENABLED};
+    return 0;
+}
+int acpi_wmi_block_get(unsigned i, struct acpi_wmi_block *b)
+{
+    if (i) return -EINVAL;
+    *b = (struct acpi_wmi_block){.node = 0, .object_id = {'A', 'B'}, .instance_count = 2, .flags = 2};
+    for (unsigned k = 0; k < 16; k++) b->guid[k] = (uint8_t)(k + 1);
+    return 0;
+}
+static int request_busy, result_pending;   /* answers before the slot frees / the worker answers; < 0: never */
+static unsigned requests, results, cancels;
+static uint32_t cancelled;
+int acpi_node_request(unsigned index, const char method[4], const void *args, size_t bytes, unsigned nargs,
+                      size_t object_size, uint32_t *ticket)
+{
+    requests++;
+    if (still_pending(&request_busy)) return -EBUSY;
+    if (index > 1) return -EINVAL;
+    CHECK(!memcmp(method, "_DSM", 4) && args && bytes == 64 && nargs == 2 && object_size == 24);
+    *ticket = 77;
+    return 0;
+}
+int acpi_node_result(uint32_t ticket, uint32_t *status, void *out, size_t bytes, size_t *used)
+{
+    results++;
+    CHECK(ticket == 77);
+    if (still_pending(&result_pending)) return -EINPROGRESS;
+    *status = 0x3003;
+    *used = 4;
+    if (bytes < 4) return -ENOSPC;
+    memcpy(out, "done", 4);
+    return 0;
+}
+void acpi_node_cancel(uint32_t ticket) { cancels++; cancelled = ticket; }
+static struct pci_func pci_list[2] = {
+    {.bus = 0, .dev = 2, .fn = 1, .vendor = 0x8086, .device = 0x3582, .class_code = 3, .subclass = 0x80, .prog_if = 1},
+    {.bus = 0, .dev = 0x1e, .fn = 0, .vendor = 0x8086, .device = 0x2448, .class_code = 6, .subclass = 4, .header_type = 0x81},
+};
+static int bridge_secondary = 2;
+unsigned pci_count(void) { return 2; }
+const struct pci_func *pci_get(unsigned i) { return i < 2 ? &pci_list[i] : NULL; }
+int pci_bridge_secondary(unsigned i) { CHECK(i == 1); return bridge_secondary; }
 int mm_pin(struct mm_pin *pin)
 {
     CHECK(pin->generation == 1 && pin->pages && pin->alignment >= pin->pages * 4096 &&
@@ -350,6 +416,26 @@ void klog(const char *fmt, ...)
     klogs++;
 }
 int udelay(uint32_t us) { (void)us; return 0; }
+/* fx-intelops round 2, addendum 2: the kernel service (core/backlight.c)
+ * and the layer seam the published class device goes through. */
+static struct backlight_method bl_method;
+static unsigned bl_registers, bl_reports, bl_unregisters, bl_wakes, bl_requests;
+static uint32_t bl_value, bl_req_value, bl_req_tag, bl_unregistered;
+static bool bl_requested;
+static int bl_error, bl_register_answer, bl_request_answer;
+int backlight_register(const struct backlight_method *m) { bl_registers++; bl_method = *m; return bl_register_answer; }
+void backlight_report(uint32_t which, uint32_t value, bool requested, int error)
+{
+    CHECK(which == CIUKI_BACKLIGHT_NATIVE);
+    bl_reports++; bl_value = value; bl_requested = requested; bl_error = error;
+}
+void backlight_unregister(uint32_t which) { bl_unregisters++; bl_unregistered = which; }
+void display_worker_wake(void) { bl_wakes++; }
+int linuxdrm_backlight_request(uint32_t brightness, uint32_t tag)
+{
+    bl_requests++; bl_req_value = brightness; bl_req_tag = tag;
+    return bl_request_answer;
+}
 void kpreempt_point(void) { }
 int linuxdrm_init(const struct linuxdrm_platform *p)
 {
@@ -409,18 +495,39 @@ static void reset(void)
 }
 static unsigned pool_used(void) { unsigned n = 0; for (unsigned i = 0; i < POOL_PAGES; i++) n += used[i]; return n; }
 
-int main(void)
+int main(int argc, char **argv)
 {
-    /* Initialisation: a refused linuxdrm_init installs nothing and may be
-     * retried; once installed, later calls are no-ops. */
     struct linuxdrm_kernel_stats st;
+    if (argc > 1 && !strcmp(argv[1], "acpi-unsettled")) {
+        /* fx-intelops round 2 (4c): an inventory that never settles: the
+         * wait ends at LDK_ACPI_SETTLE_MS with its record, the first probe
+         * goes on (the modules see no namespace), and nobody waits again. */
+        nodes_pending = -1;
+        CHECK(!linuxdrm_kernel_init() && installed);
+        linuxdrm_kernel_get_stats(&st);
+        CHECK(st.acpi_wait_ms == 15000 && sleeps == 1500 && slept_ms == 15000 && settle_polls == 1501);
+        const struct linuxdrm_platform *q = installed;
+        unsigned n = 0, w = 0;
+        CHECK(q->acpi_nodes(q->ctx, &n, &w) == -EAGAIN && settle_polls == 1502 && sleeps == 1500);
+        installed = NULL;
+        CHECK(!linuxdrm_kernel_init() && settle_polls == 1502);
+        puts("ACPI nodes never settled: bounded 15000 ms wait before the first probe, recorded, not repeated PASS");
+        return 0;
+    }
+    /* Initialisation: a refused linuxdrm_init installs nothing and may be
+     * retried; once installed, later calls are no-ops. fx-intelops round
+     * 2 (4c): the first call waits for the ACPI nodes (three -EAGAIN
+     * answers: 30 ms in 10 ms task sleeps), once. */
     linuxdrm_kernel_get_stats(&st);
     CHECK(st.init_result == 1);
     init_error = -ENOMEM;
+    nodes_pending = 3;
     CHECK(linuxdrm_kernel_init() == -ENOMEM && inits == 1 && !installed && strstr(last_log, "error=-12"));
+    linuxdrm_kernel_get_stats(&st);
+    CHECK(st.acpi_wait_ms == 30 && settle_polls == 4 && sleeps == 3 && slept_ms == 30);
     init_error = 0;
     CHECK(!linuxdrm_kernel_init() && inits == 2 && installed == linuxdrm_kernel_platform());
-    CHECK(!linuxdrm_kernel_init() && inits == 2);
+    CHECK(!linuxdrm_kernel_init() && inits == 2 && settle_polls == 4);
     const struct linuxdrm_platform *p = installed;
     CHECK(p->dmi_read);
     {
@@ -482,10 +589,125 @@ int main(void)
         CHECK(p->firmware_map(p->ctx, 0xf0007, 8) == dmi_bios + 7 && fw_window_maps == 1);
         p->firmware_unmap(p->ctx, dmi_bios + 7, 8);
         memset(&g_boot, 0, sizeof(g_boot));
-        video_caps = 3;
-        CHECK(p->acpi_video(p->ctx) == 3);
+        video_caps = 2;
+        CHECK(p->acpi_video(p->ctx) == 2);
         video_caps = 0;
         puts("firmware memremap: NVS/reserved only, no RAM page, alias check, window kept and reused, direct view; ACPI video facts PASS");
+    }
+    /* fx-intelops round 2: the ACPI device nodes, WMI blocks, evaluation
+     * and PCI functions the layer's Linux ACPI glue reads. */
+    {
+        CHECK(p->acpi_nodes && p->acpi_node && p->acpi_wmi && p->acpi_evaluate && p->pci_function);
+        unsigned n = 0, w = 0;
+        CHECK(!p->acpi_nodes(p->ctx, &n, &w) && n == 2 && w == 1);
+        struct linuxdrm_acpi_node node;
+        CHECK(!p->acpi_node(p->ctx, 0, &node) && !strcmp(node.path, "\\_SB_.PCI0") && !strcmp(node.hid, "PNP0A08") &&
+              node.cid_count == 1 && !strcmp(node.cid[0], "PNP0A03") && node.bbn == 3 && !node.parent &&
+              node.flags == (LINUXDRM_ACPI_NODE_DEVICE | LINUXDRM_ACPI_NODE_ROOT_BRIDGE | LINUXDRM_ACPI_NODE_PRESENT |
+                             LINUXDRM_ACPI_NODE_ENABLED));
+        CHECK(!p->acpi_node(p->ctx, 1, &node) && node.parent == 1 && node.adr == 0x20000 &&
+              node.methods == LINUXDRM_ACPI_M_DSM && !node.hid);
+        CHECK(p->acpi_node(p->ctx, 2, &node) == -EINVAL);
+        struct linuxdrm_acpi_wmi block;
+        CHECK(!p->acpi_wmi(p->ctx, 0, &block) && !block.node && block.guid[0] == 1 && block.guid[15] == 16 &&
+              block.object_id[0] == 'A' && block.object_id[1] == 'B' && block.instance_count == 2 && block.flags == 2);
+        CHECK(p->acpi_wmi(p->ctx, 1, &block) == -EINVAL);
+        /* Evaluation: the request retried while the slot is busy, the
+         * answer collected in 10 ms task sleeps; the AML status passed on. */
+        unsigned char args[64] = {0}, out[16];
+        size_t used = 0;
+        uint32_t status = 0;
+        request_busy = 2; result_pending = 3; sleeps = slept_ms = 0;
+        CHECK(!p->acpi_evaluate(p->ctx, 1, "_DSM", args, sizeof(args), 2, 24, out, sizeof(out), &used, &status));
+        CHECK(requests == 3 && results == 4 && sleeps == 5 && slept_ms == 50 && used == 4 && status == 0x3003 &&
+              !memcmp(out, "done", 4) && !cancels);
+        CHECK(p->acpi_evaluate(p->ctx, 1, "_DSM", args, sizeof(args), 2, 24, out, 2, &used, &status) == -ENOSPC &&
+              used == 4);
+        CHECK(p->acpi_evaluate(p->ctx, 5, "_DSM", args, sizeof(args), 2, 24, out, sizeof(out), &used, &status) == -EINVAL);
+        /* Bounds: a slot that never frees answers -EBUSY, a worker that
+         * never answers -ETIMEDOUT with the request cancelled and recorded,
+         * each after LDK_ACPI_EVAL_MS (5000 ms). */
+        request_busy = -1; sleeps = slept_ms = 0;
+        CHECK(p->acpi_evaluate(p->ctx, 1, "_DSM", args, sizeof(args), 2, 24, out, sizeof(out), &used, &status) == -EBUSY &&
+              slept_ms == 5000 && !cancels);
+        request_busy = 0; result_pending = -1; sleeps = slept_ms = 0;
+        CHECK(p->acpi_evaluate(p->ctx, 1, "_DSM", args, sizeof(args), 2, 24, out, sizeof(out), &used, &status) ==
+              -ETIMEDOUT && slept_ms == 5000 && cancels == 1 && cancelled == 77 && strstr(last_log, "_DSM of node 1") &&
+              strstr(last_log, "request cancelled"));
+        result_pending = 0;
+        /* PCI functions: devfn, class, a bridge's secondary bus. */
+        struct linuxdrm_pci_function fn;
+        CHECK(!p->pci_function(p->ctx, 0, &fn) && fn.vendor == 0x8086 && fn.device == 0x3582 && fn.bus == 0 &&
+              fn.devfn == 0x11 && fn.class_code == 0x038001 && !fn.bridge && !fn.secondary);
+        CHECK(!p->pci_function(p->ctx, 1, &fn) && fn.devfn == 0xf0 && fn.bridge && fn.secondary == 2 &&
+              fn.class_code == 0x060400);
+        bridge_secondary = -1;                  /* not readable: a bridge without a secondary bus */
+        CHECK(!p->pci_function(p->ctx, 1, &fn) && fn.bridge && !fn.secondary);
+        bridge_secondary = 2;
+        CHECK(p->pci_function(p->ctx, 2, &fn) == -ENOENT);
+        puts("ACPI nodes: settle wait before the first probe (bounded, once), node/WMI copies, evaluation retry/collect "
+             "in task sleeps with -EBUSY/-ETIMEDOUT bounds and cancel, PCI functions and bridges PASS");
+    }
+    {
+        /* fx-intelops round 2, addendum 2: the layer's published backlight
+         * class device as the kernel's NATIVE method. intel_backlight.c's
+         * 0..65535 (a PWM cycle): 16 steps max*(i+1)/16, never 0. */
+        CHECK(p->backlight_publish && p->backlight_report && p->backlight_withdraw);
+        CHECK(p->backlight_publish(p->ctx, 0, 0, 1) == -EINVAL && p->backlight_publish(p->ctx, 10, 11, 1) == -EINVAL);
+        CHECK(!bl_registers);
+        p->backlight_report(p->ctx, 5, 1, 0);           /* nothing published: nothing reported */
+        p->backlight_withdraw(p->ctx);
+        CHECK(!bl_reports && !bl_unregisters);
+        CHECK(!p->backlight_publish(p->ctx, 65535, 32768, 1));
+        CHECK(bl_registers == 1 && bl_method.method == CIUKI_BACKLIGHT_NATIVE &&
+              bl_method.flags == (CIUKI_BACKLIGHT_CAN_SET | CIUKI_BACKLIGHT_HOTKEYS) && bl_method.request &&
+              bl_method.hotkey && bl_method.levels.count == 16 && bl_method.levels.level[0] == 4095 &&
+              bl_method.levels.level[7] == 32767 && bl_method.levels.level[15] == 65535 &&
+              bl_method.levels.max == 65535 && bl_method.levels.ac == 65535 && bl_method.levels.battery == 65535 &&
+              bl_method.levels.no_ac_battery && !bl_method.levels.reversed);
+        for (unsigned i = 1; i < 16; i++) CHECK(bl_method.levels.level[i] > bl_method.levels.level[i - 1]);
+        CHECK(bl_reports == 1 && bl_value == 32768 && !bl_requested && !bl_error);   /* the initial value */
+        CHECK(strstr(klog_last, "backlight native type=1 max=65535 brightness=32768 steps=16 result=0"));
+        /* A SET (call 73) by index: the step's value to the layer, tag SET,
+         * the display worker woken; a key: tag KEY. */
+        CHECK(!bl_method.request(bl_method.ctx, 7) && bl_requests == 1 && bl_req_value == 32767 && bl_req_tag == 1 &&
+              bl_wakes == 1);
+        CHECK(!bl_method.hotkey(bl_method.ctx, 15) && bl_req_value == 65535 && bl_req_tag == 2 && bl_wakes == 2);
+        CHECK(bl_method.request(bl_method.ctx, 16) == -ERANGE && bl_requests == 2);
+        bl_request_answer = -EIO;                        /* a quarantined device: no wake */
+        CHECK(bl_method.request(bl_method.ctx, 0) == -EIO && bl_requests == 3 && bl_wakes == 2);
+        bl_request_answer = 0;
+        /* The layer's reports: tag SET answers the request, others are the
+         * device's own changes. */
+        p->backlight_report(p->ctx, 32767, 1, 0);
+        CHECK(bl_reports == 2 && bl_value == 32767 && bl_requested && !bl_error);
+        p->backlight_report(p->ctx, 65535, 2, 0);
+        CHECK(bl_reports == 3 && !bl_requested);
+        p->backlight_report(p->ctx, 4000, 1, -EINVAL);
+        CHECK(bl_reports == 4 && bl_requested && bl_error == -EINVAL);
+        p->backlight_withdraw(p->ctx);
+        CHECK(bl_unregisters == 1 && bl_unregistered == CIUKI_BACKLIGHT_NATIVE);
+        p->backlight_withdraw(p->ctx);
+        p->backlight_report(p->ctx, 1, 1, 0);
+        CHECK(bl_unregisters == 1 && bl_reports == 4);
+        /* A small scale: every value 1..max; a 0/1 switch keeps both. */
+        CHECK(!p->backlight_publish(p->ctx, 7, 7, 2) && bl_method.levels.count == 7 &&
+              bl_method.levels.level[0] == 1 && bl_method.levels.level[6] == 7);
+        p->backlight_withdraw(p->ctx);
+        CHECK(!p->backlight_publish(p->ctx, 1, 0, 1) && bl_method.levels.count == 2 &&
+              bl_method.levels.level[0] == 0 && bl_method.levels.level[1] == 1 && bl_value == 0);
+        p->backlight_withdraw(p->ctx);
+        /* The service refuses (another method holds it): not published. */
+        bl_register_answer = -EBUSY;
+        unsigned reports = bl_reports;
+        CHECK(p->backlight_publish(p->ctx, 100, 50, 1) == -EBUSY && bl_reports == reports);
+        CHECK(strstr(klog_last, "result=-16"));
+        p->backlight_withdraw(p->ctx);
+        CHECK(bl_unregisters == 3);
+        bl_register_answer = 0;
+        puts("backlight (fx-intelops round 2, addendum 2): the layer's class device as the NATIVE method, 16 even "
+             "steps never 0 (every value on a small scale), SET/key requests to the layer with the worker woken, "
+             "reports, withdraw once, refused publication PASS");
     }
     /* The 12.1 table: what the kernel provides and what it refuses. */
     CHECK(p->alloc && p->free && p->now_ns && p->delay_us && p->step && p->log && p->dma_alloc && p->dma_free &&

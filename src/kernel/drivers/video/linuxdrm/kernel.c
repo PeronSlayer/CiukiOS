@@ -32,6 +32,9 @@
 #include "irq_kernel.h"
 #include "firmware_kernel.h"
 #include "agp_kernel.h"
+#include <ciuki/acpi_nodes.h>
+#include <ciuki/registry.h>
+#include <ciuki/backlight.h>
 
 #if __STDC_HOSTED__
 /* tests/host/linuxdrm_kernel_test.c: the CPU's interrupt flag and the
@@ -89,6 +92,7 @@ static struct {
     uint32_t irq_line;
     const struct linuxdrm_platform *irq_attached;   /* round 6: the route the line is attached through */
     bool initialised;
+    bool acpi_settled;   /* fx-intelops round 2: the ACPI nodes were waited for (once) */
 } ldk = { .stats = { .init_result = 1 } };
 
 static void *ldk_alloc(void *ctx, size_t bytes)
@@ -585,6 +589,206 @@ static unsigned ldk_acpi_video(void *ctx)
     return fw_video_caps ? fw_video_caps() : 0;
 }
 
+/* ---- fx-intelops round 2: the kernel's ACPI device nodes --------------------
+ * (src/kernel/include/ciuki/acpi_nodes.h; the ACPI runtime, weak so
+ * inventories and fixtures without it link). */
+int acpi_nodes_count(unsigned *, unsigned *) __attribute__((weak));
+int acpi_node_get(unsigned, struct acpi_node *) __attribute__((weak));
+int acpi_wmi_block_get(unsigned, struct acpi_wmi_block *) __attribute__((weak));
+int acpi_node_request(unsigned, const char[4], const void *, size_t, unsigned, size_t, uint32_t *) __attribute__((weak));
+int acpi_node_result(uint32_t, uint32_t *, void *, size_t, size_t *) __attribute__((weak));
+void acpi_node_cancel(uint32_t) __attribute__((weak));
+unsigned pci_count(void) __attribute__((weak));
+const struct pci_func *pci_get(unsigned) __attribute__((weak));
+int pci_bridge_secondary(unsigned) __attribute__((weak));
+void task_sleep_ms(uint32_t) __attribute__((weak));
+
+static int ldk_acpi_nodes(void *ctx, unsigned *nodes, unsigned *wmi)
+{
+    (void)ctx;
+    if (!acpi_nodes_count) { *nodes = *wmi = 0; return 0; }
+    return acpi_nodes_count(nodes, wmi);
+}
+
+static int ldk_acpi_node(void *ctx, unsigned index, struct linuxdrm_acpi_node *out)
+{
+    (void)ctx;
+    struct acpi_node n;
+    if (!acpi_node_get) return -EINVAL;
+    int e = acpi_node_get(index, &n);
+    if (e) return e;
+    *out = (struct linuxdrm_acpi_node){.path = n.path, .hid = n.hid, .cid = n.cid, .cid_count = n.cid_count,
+                                       .parent = n.parent, .flags = n.flags, .methods = n.methods, .adr = n.adr,
+                                       .bbn = n.bbn};
+    return 0;
+}
+
+static int ldk_acpi_wmi(void *ctx, unsigned index, struct linuxdrm_acpi_wmi *out)
+{
+    (void)ctx;
+    struct acpi_wmi_block b;
+    if (!acpi_wmi_block_get) return -EINVAL;
+    int e = acpi_wmi_block_get(index, &b);
+    if (e) return e;
+    *out = (struct linuxdrm_acpi_wmi){.node = b.node, .object_id = {b.object_id[0], b.object_id[1]},
+                                      .instance_count = b.instance_count, .flags = b.flags};
+    memcpy(out->guid, b.guid, sizeof(out->guid));
+    return 0;
+}
+
+/* One evaluation in the ACPI worker (it polls every 20 ms; one AML call is
+ * capped at FW_WALL_CAP_MS, 2 s): the request is retried while another
+ * module's is pending and the answer collected in 10 ms steps, both within
+ * LDK_ACPI_EVAL_MS; past it the request is cancelled (acpi_node_cancel: a
+ * running evaluation completes and is discarded). */
+#define LDK_ACPI_EVAL_MS 5000u
+#define LDK_ACPI_STEP_MS 10u
+static void ldk_acpi_sleep(void)
+{
+    if (task_sleep_ms) task_sleep_ms(LDK_ACPI_STEP_MS);
+    else (void)hw_delay_us(LDK_ACPI_STEP_MS * 1000u, HW_DELAY_STEP_US, NULL);
+}
+
+static int ldk_acpi_evaluate(void *ctx, unsigned node, const char method[4], const void *args, size_t args_bytes,
+                             unsigned nargs, size_t object_size, void *out, size_t out_bytes, size_t *used,
+                             uint32_t *status)
+{
+    (void)ctx;
+    if (!acpi_node_request || !acpi_node_result || !acpi_node_cancel) return -EAGAIN;
+    uint32_t ticket = 0;
+    unsigned waited = 0;
+    int e;
+    /* The caller's objects are the layer's union acpi_object, ACPICA's
+     * layout (ciuki_linuxdrm_acpi.h); the kernel checks the size. */
+    while ((e = acpi_node_request(node, method, args, args_bytes, nargs, object_size, &ticket)) == -EBUSY) {
+        if (waited >= LDK_ACPI_EVAL_MS) return -EBUSY;
+        ldk_acpi_sleep(); waited += LDK_ACPI_STEP_MS;
+    }
+    if (e) return e;
+    while ((e = acpi_node_result(ticket, status, out, out_bytes, used)) == -EINPROGRESS) {
+        if (waited >= LDK_ACPI_EVAL_MS) {
+            acpi_node_cancel(ticket);
+            klog("[linuxdrm] acpi %.4s of node %u: no answer in %u ms, request cancelled", method, node, waited);
+            return -ETIMEDOUT;
+        }
+        ldk_acpi_sleep(); waited += LDK_ACPI_STEP_MS;
+    }
+    return e;
+}
+
+static int ldk_pci_function(void *ctx, unsigned index, struct linuxdrm_pci_function *out)
+{
+    (void)ctx;
+    if (!pci_count || !pci_get || index >= pci_count()) return -ENOENT;
+    const struct pci_func *f = pci_get(index);
+    if (!f) return -ENOENT;
+    *out = (struct linuxdrm_pci_function){.vendor = f->vendor, .device = f->device, .bus = f->bus,
+                                          .devfn = (uint8_t)(f->dev << 3 | f->fn),
+                                          .class_code = (uint32_t)f->class_code << 16 | (uint32_t)f->subclass << 8 | f->prog_if};
+    if ((f->header_type & 0x7f) == 1) {
+        out->bridge = 1;
+        int s = pci_bridge_secondary ? pci_bridge_secondary(index) : -1;
+        if (s > 0 && s <= 255) out->secondary = (uint8_t)s;
+    }
+    return 0;
+}
+
+/* fx-intelops round 2, lead decision 4c: Linux probes the display drivers
+ * after the ACPI subsystem enumerated the namespace (acpi_init is a
+ * subsys_initcall, the DRM drivers module_init/device_initcall), so
+ * video_detect.c's one-time walk sees every device. CiukiOS runs the
+ * inventory in its own task (acpi-power), so the first Linux DRM owner
+ * waits for it here, before its probe, bounded: the scan's own wall cap
+ * (FW_SCAN_WALL_MS, 10 s) plus the table load. Past the bound the record
+ * says so and the modules see an empty namespace (no video output, no
+ * companions: video_detect.c then answers native or vendor). Once. */
+#define LDK_ACPI_SETTLE_MS 15000u
+static void ldk_acpi_settle(void)
+{
+    unsigned nodes = 0, wmi = 0, waited = 0;
+    if (!acpi_nodes_count) return;
+    int e;
+    while ((e = acpi_nodes_count(&nodes, &wmi)) == -EAGAIN && waited < LDK_ACPI_SETTLE_MS) {
+        ldk_acpi_sleep(); waited += LDK_ACPI_STEP_MS;
+    }
+    ldk.stats.acpi_wait_ms = waited;
+    if (e) klog("[linuxdrm] acpi nodes not settled after %u ms: the display modules see no ACPI namespace", waited);
+    else klog("[linuxdrm] acpi nodes=%u wmi=%u waited_ms=%u", nodes, wmi, waited);
+}
+
+/* ---- fx-intelops round 2, addendum 2: the layer's backlight class -------------
+ * The published class device (linuxdrm/backlight.c) is the kernel's
+ * CIUKI_BACKLIGHT_NATIVE method (core/backlight.c, after ACPI video and the
+ * ThinkPad NVRAM level), the place Linux v6.1's user space gives the
+ * native device when drivers/acpi/video_detect.c chooses native (the
+ * module registers it only then: intel_backlight.c 958). Its steps: the
+ * device's 1..max_brightness in LDK_BACKLIGHT_STEPS even steps (every value
+ * when max_brightness is smaller), never 0, which switches some panels
+ * fully off (systemd v256 src/backlight/backlight.c clamp_brightness
+ * restores a backlight device to at least 1, by default 5 %, for that
+ * reason).
+ * A SET (call 73) or a brightness key (backlight_hotkey) hands the step's
+ * value to the layer (linuxdrm_backlight_request, applied at the owner's
+ * next deferred-work point) and wakes the display worker, whose poll is one
+ * such point; the layer reports the device's value back. Weak: kernel
+ * fixtures without the service link. */
+int backlight_register(const struct backlight_method *) __attribute__((weak));
+void backlight_report(uint32_t, uint32_t, bool, int) __attribute__((weak));
+void backlight_unregister(uint32_t) __attribute__((weak));
+void display_worker_wake(void) __attribute__((weak));
+#define LDK_BACKLIGHT_STEPS 16u
+#define LDK_BACKLIGHT_SET 1u
+#define LDK_BACKLIGHT_KEY 2u
+static struct backlight_levels ldk_bl_levels;
+static bool ldk_bl_published;
+static int ldk_bl_queue(uint32_t index, uint32_t tag)
+{
+    if (index >= ldk_bl_levels.count) return -ERANGE;
+    int e = linuxdrm_backlight_request(ldk_bl_levels.level[index], tag);
+    if (!e && display_worker_wake) display_worker_wake();
+    return e;
+}
+static int ldk_bl_request(void *ctx, uint32_t index) { (void)ctx; return ldk_bl_queue(index, LDK_BACKLIGHT_SET); }
+static int ldk_bl_hotkey(void *ctx, uint32_t index) { (void)ctx; return ldk_bl_queue(index, LDK_BACKLIGHT_KEY); }
+static int ldk_backlight_publish(void *ctx, uint32_t max, uint32_t brightness, uint32_t type)
+{
+    (void)ctx;
+    if (!backlight_register || !backlight_report) return -ENODEV;
+    if (!max || brightness > max) return -EINVAL;
+    struct backlight_levels l = {.no_ac_battery = true, .max = max};
+    if (max == 1) {
+        l.count = 2; l.level[0] = 0; l.level[1] = 1;
+    } else {
+        l.count = max < LDK_BACKLIGHT_STEPS ? max : LDK_BACKLIGHT_STEPS;
+        for (uint32_t i = 0; i < l.count; i++) l.level[i] = (uint32_t)((uint64_t)max * (i + 1u) / l.count);
+    }
+    l.ac = l.battery = max;
+    ldk_bl_levels = l;
+    struct backlight_method m = {.method = CIUKI_BACKLIGHT_NATIVE,
+                                 .flags = CIUKI_BACKLIGHT_CAN_SET | CIUKI_BACKLIGHT_HOTKEYS, .levels = l,
+                                 .request = ldk_bl_request, .hotkey = ldk_bl_hotkey};
+    int e = backlight_register(&m);
+    klog("[linuxdrm] backlight native type=%u max=%u brightness=%u steps=%u result=%d", type, max, brightness,
+         l.count, e);
+    if (e) return e;
+    ldk_bl_published = true;
+    backlight_report(CIUKI_BACKLIGHT_NATIVE, brightness, false, 0);
+    return 0;
+}
+static void ldk_backlight_report(void *ctx, uint32_t brightness, uint32_t tag, int error)
+{
+    (void)ctx;
+    if (ldk_bl_published && backlight_report)
+        backlight_report(CIUKI_BACKLIGHT_NATIVE, brightness, tag == LDK_BACKLIGHT_SET, error);
+}
+static void ldk_backlight_withdraw(void *ctx)
+{
+    (void)ctx;
+    if (!ldk_bl_published) return;
+    ldk_bl_published = false;
+    if (backlight_unregister) backlight_unregister(CIUKI_BACKLIGHT_NATIVE);
+}
+
 static const struct linuxdrm_platform platform = {
     .alloc = ldk_alloc, .free = ldk_free, .now_ns = ldk_now_ns, .delay_us = ldk_delay_us, .step = ldk_step,
     .log = ldk_log, .dma_alloc = ldk_dma_alloc, .dma_free = ldk_dma_free, .unmap = ldk_unmap,
@@ -608,11 +812,18 @@ static const struct linuxdrm_platform platform = {
     .phys_wc_add = ldk_phys_wc_add, .phys_wc_del = ldk_phys_wc_del,
     /* fx-intelops final round: memremap of firmware memory, ACPI video facts. */
     .firmware_map = ldk_firmware_map, .firmware_unmap = ldk_firmware_unmap, .acpi_video = ldk_acpi_video,
+    /* fx-intelops round 2: the ACPI device nodes, evaluation, PCI functions. */
+    .acpi_nodes = ldk_acpi_nodes, .acpi_node = ldk_acpi_node, .acpi_wmi = ldk_acpi_wmi,
+    .acpi_evaluate = ldk_acpi_evaluate, .pci_function = ldk_pci_function,
+    /* fx-intelops round 2, addendum 2: the backlight class's publication. */
+    .backlight_publish = ldk_backlight_publish, .backlight_report = ldk_backlight_report,
+    .backlight_withdraw = ldk_backlight_withdraw,
 };
 
 int linuxdrm_kernel_init(void)
 {
     if (ldk.initialised) return 0;
+    if (!ldk.acpi_settled) { ldk.acpi_settled = true; ldk_acpi_settle(); }
     /* A failed initialisation left nothing installed (device.c clears
      * ldrm.initialised): a later caller may try again. */
     int e = linuxdrm_init(&platform);

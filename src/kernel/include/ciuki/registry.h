@@ -54,6 +54,8 @@ CKM_EXPORT unsigned registry_count(void);
 CKM_EXPORT const struct resource *registry_get(unsigned i);
 CKM_EXPORT unsigned pci_count(void);
 CKM_EXPORT const struct pci_func *pci_get(unsigned i);
+/* fx-intelops round 2: config 19h of enumerated PCI-PCI bridge i, -1 otherwise. */
+int pci_bridge_secondary(unsigned i);
 /* Resource assignment and unique-primary proofs require the full census. */
 bool pci_inventory_complete(void);
 /* fx-gpuplat round 5: the size in bytes of BAR `bar` of the function with

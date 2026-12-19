@@ -65,6 +65,17 @@ static const void *map_window(uint32_t a, uint32_t n, bool reserved_tail)
 }
 static const void *map(uint32_t a, uint32_t n) { return map_window(a, n, false); }
 static void unmap(const void *p, uint32_t n) { vmm_revoke_mmio((void *)p, n); }
+/* fx-intelops round 2: the granted IGD OpRegion (regions.c), firmware
+ * memory (E820 reserved or NVS, never kernel RAM), mapped write-back and
+ * writable as Linux's acpi_os_ioremap (ioremap_cache) maps it. */
+static void *igd_map(uint32_t a, uint32_t n)
+{
+    if (!acpi_firmware_extent(g_boot.e820, g_boot.e820_count < CIUKI_E820_MAX ? g_boot.e820_count : CIUKI_E820_MAX,
+                              a, n, false)) return NULL;
+    for (uint64_t p = PAGE_ALIGN_DOWN(a); p < (uint64_t)a + n; p += PAGE_SIZE)
+        if (!pmm_is_reserved(p)) return NULL;
+    return vmm_map_mmio(a, n, false);
+}
 /* fx-acpioff: the same read-only firmware windows for core/power_acpi_s5.c
  * (its once-per-boot table parse); no ACPICA state is involved. sec-wire
  * (QEMU run of image ae977fbe: "[power] acpi s5 fallback unavailable
@@ -167,7 +178,27 @@ static ACPI_STATUS access(unsigned space, uint64_t a, unsigned width, UINT64 *va
 static ACPI_STATUS write_access(unsigned space, uint64_t a, unsigned width, UINT64 value, const ACPI_PCI_ID *pci)
 {
     /* No generic MMIO/PCI write grants: firmware AML cannot seize another
-     * native driver's registers. PM and EC access is exact SystemIO only. */
+     * native driver's registers. PM and EC access is exact SystemIO only,
+     * and (fx-intelops round 2, lead decision 4b) the bound IGD's OpRegion
+     * and its ASLE/SWSCI configuration dwords (regions.c). */
+    if (space == 2 && fw_igd_config(pci, a, width)) {
+        uint32_t f = irq_save();
+        if (!fw_igd_config(pci, a, width)) { irq_restore(f); return AE_ACCESS; }
+        uint32_t old = inl(0xcf8);
+        outl(0xcf8, 0x80000000u | pci->Bus << 16 | pci->Device << 11 | pci->Function << 8 | ((uint32_t)a & ~3u));
+        uint16_t port = (uint16_t)(0xcfc + (a & 3));
+        if (width == 8) outb(port, value); else if (width == 16) cpu_outw(port, value); else outl(port, value);
+        outl(0xcf8, old); irq_restore(f);
+        return AE_OK;
+    }
+    if (space == 1 && fw_igd_memory(a, width / 8)) {
+        volatile uint8_t *p = vmm_map_mmio(a, width / 8, false);
+        if (!p) return AE_NO_MEMORY;
+        if (width == 8) *p = (uint8_t)value; else if (width == 16) *(volatile uint16_t *)p = (uint16_t)value;
+        else if (width == 32) *(volatile uint32_t *)p = (uint32_t)value; else *(volatile uint64_t *)p = value;
+        vmm_revoke_mmio((void *)p, width / 8);
+        return AE_OK;
+    }
     if (space || !fw_region_check(space, a, width, pci)) return AE_ACCESS;
     uint32_t f = irq_save();
     if (!fw_region_check(space, a, width, pci)) { irq_restore(f); return AE_ACCESS; }
@@ -322,7 +353,7 @@ static void wake_finish(void)
 }
 const struct fw_ops fw_kernel_ops = {allocate, release, charge, map, unmap, clock100ns, pause_ms, udelay, thread, lock, unlock, access,
     write_access, claim_port, sci, unsci, finish, provider_reserve, provider_activate, provider_retire, provider_publish,
-    run_clock100ns, provider_sleep_request,wake_prepare,wake_finish,acpi_arch_sleep_enter, cmos_read};
+    run_clock100ns, provider_sleep_request,wake_prepare,wake_finish,acpi_arch_sleep_enter, cmos_read, igd_map};
 void *fw_inventory_storage(size_t bytes) { return kpages_alloc(bytes); }
 static void com_pnp_thread(void *unused)
 {

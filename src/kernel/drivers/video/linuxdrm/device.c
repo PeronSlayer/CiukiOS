@@ -150,7 +150,7 @@ int linuxdrm_bind(const struct linuxdrm_module *m, const struct linuxdrm_owner *
         /* A BUG during probe: the device stays allocated and quarantined
          * (doc section 6); it is never published. */
         ldrm.binding = NULL;
-        if (dev && !dev->quarantined) { dev->quarantined = 1; ldrm.stats.quarantined++; }
+        if (dev && !dev->quarantined) { dev->quarantined = 1; ldrm.stats.quarantined++; ldrm_backlight_lost(dev); }
         return ldrm_unwound(&f);
     }
     dev = ldrm_kmalloc(sizeof(*dev), GFP_KERNEL | __GFP_ZERO);
@@ -191,6 +191,7 @@ int linuxdrm_bind(const struct linuxdrm_module *m, const struct linuxdrm_owner *
         ldrm_synchronize_rcu();
         if (detached || ldrm_callbacks_pending() || dev->parent.refs_ciuki > 1) {
             dev->quarantined = 1;
+            ldrm_backlight_lost(dev);
             ldrm_record("[linuxdrm] failed probe retained: callbacks, device or interrupt");
             ldrm_leave_quiet(&f);
             return ret;
@@ -199,6 +200,7 @@ int linuxdrm_bind(const struct linuxdrm_module *m, const struct linuxdrm_owner *
         list_del_init(&dev->retained_ciuki);
         ldrm_dmi_release();
         ldrm_acpi_release();
+        ldrm_backlight_release(dev);
         ldrm_kfree(dev);
         ldrm_leave(&f);
         return ret;
@@ -231,6 +233,7 @@ int linuxdrm_unbind(struct linuxdrm_device *dev)
         /* Removal has crossed its commit point. Retain the device/module
          * and block all future dispatch rather than freeing callback data. */
         dev->quarantined=1;
+        ldrm_backlight_lost(dev);
         ldrm_record("[linuxdrm] unbind refused: retained callbacks, device or interrupt");
         ldrm_leave_quiet(&f);
         return -EBUSY;
@@ -240,6 +243,7 @@ int linuxdrm_unbind(struct linuxdrm_device *dev)
     ldrm.bound = NULL;
     ldrm_dmi_release();
     ldrm_acpi_release();
+    ldrm_backlight_release(dev);
     ldrm_kfree(dev);
     ldrm_leave(&f);
     ldrm_mem_unbind_check();
@@ -288,6 +292,7 @@ int linuxdrm_quarantine_by_owner(struct linuxdrm_device *dev, const char *reason
     dev->held = 0; /* permanent containment permits the existing teardown paths */
     if (first) ldrm.stats.owner_lost++;
     ldrm_irq_restore(flags);
+    ldrm_backlight_lost(dev);   /* fx-intelops round 2, addendum 2 */
     if (first) ldrm_record("[linuxdrm] device taken out of service by its owner: %.40s", reason ? reason : "lost");
     return 0;
 }

@@ -60,6 +60,8 @@ SCENARIOS += ('shmem-failure',)
 SCENARIOS += ('native-mmap',)
 SCENARIOS += ('display-dmi',)
 SCENARIOS += ('display-opregion',)   # fx-intelops final round: the ACPI OpRegion
+SCENARIOS += ('display-opregion-video',)   # fx-intelops round 2: video_detect.c on the kernel's ACPI nodes
+SCENARIOS += ('ioctl-table',)   # fx-intelops round 2: REG_READ, PERF and QUERY handlers
 
 
 def load(name, path):
@@ -170,7 +172,9 @@ IMPORT_DEFINERS = ('drivers/video/intel2d/driver.c', 'drivers/video/intel2d/engi
                    'drivers/video/linuxdrm/native_ddx.c',
                    'drivers/video/linuxdrm/native_vm_kernel.c',
                    'core/pmm.c', 'core/output.c', 'core/task.c', 'core/display.c', 'vm/biosvm.c',
-                   'drivers/video/attempt.c', 'core/render3d_transport.c', 'core/hangdiag.c')
+                   'drivers/video/attempt.c', 'core/render3d_transport.c', 'core/hangdiag.c',
+                   # fx-intelops round 2 addendum: the owner stop's client close.
+                   'drivers/video/drm/drm.c')
 
 
 def kernel_object():

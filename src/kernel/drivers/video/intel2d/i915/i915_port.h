@@ -283,6 +283,9 @@ struct i915_port_stats {
      * registered now (ARDY/DRDY set, the ACPI notifier on the chain); LBPC
      * (legacy backlight) configuration writes that reached the owner. */
     uint32_t opregion_version, opregion_mboxes, opregion_vbt, opregion_live, lbpc_writes;
+    /* fx-intelops round 2 (appended, lead decision 4b): SWSCI (E8h)
+     * configuration writes (intel_opregion.c swsci) that reached the owner. */
+    uint32_t swsci_writes;
 };
 struct i915_port;
 

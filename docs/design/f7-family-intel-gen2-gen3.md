@@ -3406,3 +3406,135 @@ ARDY 0 and the firmware handled the keys itself: a lead/owner decision
 (a native method in `core/backlight.c` is an ABI and power-display contract
 change); (d) SWSCI and AML access to the OpRegion need an ACPI-runtime grant
 decision before GSSCIE can be admitted.
+
+## fx-intelops round 2: the i915 ioctl table
+
+The port's `i915_ioctls[]` (`src/kernel/drivers/video/intel2d/i915/device.c`)
+had five NULL entries, which `drm_ioctl` answers `-EINVAL` ("no function"),
+where Linux 6.1 has handlers (fx-drmrender finding). They now name upstream's
+handlers with upstream's flags (`DRM_RENDER_ALLOW`), from four units compiled
+whole and unmodified: `I915_REG_READ` (`i915_reg_read_ioctl`,
+`drivers/gpu/drm/i915/i915_ioctl.c`), `I915_PERF_OPEN`, `I915_PERF_ADD_CONFIG`,
+`I915_PERF_REMOVE_CONFIG` (`drivers/gpu/drm/i915/i915_perf.c`) and
+`I915_QUERY` (`drivers/gpu/drm/i915/i915_query.c`, which reads the topology
+of `drivers/gpu/drm/i915/gt/intel_sseu.c`). `i915_perf_init`/`_fini`/
+`_register`/`_unregister` and the perf sysctl registration run at
+`i915_driver.c`'s and `i915_module.c`'s places (probe.c, device.c). Answers
+on gen2/gen3, as Linux 6.1 gives them: `REG_READ` `-EINVAL` (the whitelist
+starts at graphics version 4), the PERF ioctls `-ENOTSUPP` (no OA unit below
+Haswell: `perf->i915` stays NULL), `QUERY` engine info (RCS0) and memory
+regions (system memory; stolen is private) with data, `-ENODEV` for
+topology, perf configs, the hwconfig blob and geometry subslices; unknown
+query ids `-EINVAL` per item. CiukiOS is built without `CONFIG_SYSCTL` and
+`CONFIG_SYSFS`, whose header answers the overlay reproduces. Host scenario:
+`ioctl-table` of `tests/host/test_i915_port.py` (855GM and 915GM, primary and
+render files). Every change is listed in
+`third_party/linux-i915-6.1.100/PATCHES.md` ("fx-intelops round 2
+(2026-12-19)").
+
+Sources (tag v6.1.100 of the stable tree, fetched from the
+https://github.com/gregkh/linux mirror as
+`https://raw.githubusercontent.com/gregkh/linux/v6.1.100/<path>`, blob ids
+checked against the GitHub contents API): `drivers/gpu/drm/i915/i915_driver.c`
+(table 1834-1894, `i915_driver_hw_probe` 574-702, `i915_driver_register`
+725-761, `i915_driver_unregister` 767-791), `drivers/gpu/drm/i915/i915_module.c`
+(`init_funcs` 50-75), `drivers/gpu/drm/i915/i915_ioctl.c`,
+`drivers/gpu/drm/i915/i915_query.c`, `drivers/gpu/drm/i915/i915_perf.c`,
+`drivers/gpu/drm/i915/gt/intel_sseu.c`, and for the overlay
+`include/linux/bitmap.h`, `lib/bitmap.c`, `include/linux/hrtimer.h`,
+`kernel/time/hrtimer.c`, `include/linux/poll.h`, `fs/anon_inodes.c`,
+`lib/uuid.c`, `include/linux/kobject.h`, `include/linux/sysfs.h`,
+`include/linux/sysctl.h`, `kernel/sysctl.c`.
+
+## fx-intelops round 2: brightness, SWSCI, ACPI nodes and the owner stop
+
+Lead decisions of round 2 (directive `fx-intelops`, "Round 2", its addendum
+of 17:20 and addendum 2), as implemented.
+
+**4a and addendum 2: the native backlight method.** Linux v6.1 on
+pre-Windows 8 firmware (`drivers/acpi/video_detect.c`
+`__acpi_video_get_backlight_type` 814-874, compiled whole in the shared
+layer) answers ACPI video when an output has `_BCL` and `_BCM`, native when
+a native driver asked and none has, vendor otherwise; `intel_backlight.c`
+registers its class device only for native (958) and
+`asle_set_backlight` then ignores the firmware's ASLE requests
+(`intel_opregion.c` 470-474). The class is one shared copy of
+`drivers/video/backlight/backlight.c` in the layer (`linuxdrm/backlight.c`,
+`include/ciuki_linuxdrm_backlight.h`; record in
+`third_party/linux-drm-6.1.100/PATCHES.md`), family-neutral: i915 links
+`intel_backlight.c` to it unchanged, and the radeon and nouveau ports can
+link their own backlight code (`radeon_backlight`, `nv40_bl_ops`) to the
+same class. The layer publishes the oldest device of the bound module to
+the kernel (`linuxdrm/kernel.c`) as `CIUKI_BACKLIGHT_NATIVE` (abi.h, value
+3) in `core/backlight.c`, third after ACPI video and the ThinkPad NVRAM
+level: an ACPI or ThinkPad registration replaces a registered NATIVE method
+(`[backlight] method=... replaces native`); NATIVE replaces neither. Its
+levels are 1..`max_brightness` in at most 16 even steps (`max*(i+1)/16`),
+never 0, which switches some panels fully off (systemd v256
+`src/backlight/backlight.c` `clamp_brightness` 339-347 restores a backlight
+device to at least 1, by default 5 % of `max_brightness`, for that reason); a
+0/1 device keeps both values. A SET (call 73) or a brightness key queues the
+step's value to the layer (`linuxdrm_backlight_request`), which applies it
+with `backlight_device_set_brightness` at the owner's next deferred-work
+point with no layer lock held (the display watchdog's poll, woken by
+`display_worker_wake`) and reports the value read back; past
+`max_brightness` the answer is `-EINVAL` with the unchanged value. The
+ACPI video bus's brightness notifications 85h-89h, when no ACPI backlight
+output exists, step the NATIVE method by index (`backlight_hotkey`;
+Linux's `acpi_video_device_notify` 1640-1662 reports them as
+`KEY_BRIGHTNESS*` events that user space applies to the native device).
+
+**4b: SWSCI.** The module's SWSCI word (E8h: `intel_opregion.c` `swsci`
+315-325, SCISEL and GSSCIE) goes through the owner with the display lent;
+`driver.c` admits a write that changes only bits 15 and 0. While the display
+is lent, the ACPI runtime admits the firmware's IGD handlers' AML accesses
+to the OpRegion (ASLS, config FCh, 8 KiB) and to the device's E4h-EBh
+configuration dwords (`acpi_igd_grant`/`acpi_igd_revoke`,
+`src/kernel/acpi/regions.c`); every other refusal stays.
+
+**4c: probe order.** The kernel platform waits for the ACPI node inventory,
+bounded at 15000 ms in 10 ms task sleeps, before the first display probe
+(`ldk_acpi_settle`); an expired bound is recorded once
+(`[linuxdrm] acpi nodes not settled after ... ms`) and the modules see an
+empty namespace.
+
+**5: _DSM and the DMI quirk table.** `video_detect.c` runs whole, with its
+DMI quirk table matched by the layer's DMI services, over the kernel's ACPI
+device nodes (`src/kernel/include/ciuki/acpi_nodes.h`); `intel_acpi.c`'s
+`_DSM` evaluations (`intel_dsm_detect`'s `acpi_check_dsm` of
+`intel_dsm_guid`, `intel_dsm_get_bios_data_funcs_supported` of
+`intel_dsm_guid2`, both function 0, revision 1) and the connector fwnodes go
+through the layer's PCI companions.
+
+**Addendum 1: the 2D owner's stop with a render client.** Without the KMS
+provider the module is loaded at a render client's OPEN and holds the
+engine (`handed`); `runtime_stop` answered `-EBUSY` for it, which refused
+every mode change while a client was open. It now calls
+`intel_i915_owner_stop` (`i915_platform.c`), the sequence of
+`nv2d/nouveau61_platform.c nv2d_nv61_owner_stop`: the DRM exclusion taken
+(another holder: `-EBUSY`), a request at work refuses (`-EBUSY`, the mode
+change retries as for any busy owner), the client's CLOSE under
+`platform.stopping` (drm.c's unreserve unloads the module inside the
+caller's presenter section, `module_unload` skips its own section, and
+`end` takes the engine back stopped with `intel2d_i915_release`, the
+take-back's proofs without the restart, `intel_engine_release`), then
+`render3d_close`; a close that loses the port leaves it retained for the
+boot. The KMS provider keeps `intel_i915_shutdown`.
+
+Host evidence: `tests/host/test_linuxdrm.py` (`linuxdrm/backlight_test.c`),
+`tests/host/test_linuxdrm_kernel.py` (the NATIVE publication), the core
+service in `tests/host/backlight_test.c` (`scripts/test/host_kernel_tests.sh`),
+`tests/host/test_i915_port.py` scenarios `display-opregion` (native: the
+class device published, a request applied at the next poll, SWSCI answered
+by a modelled firmware handler, both `_DSM`s) and `display-opregion-video`
+(LCD0 with `_BCL`/`_BCM`: class device skipped, ASLE served, SWSCI
+unanswered), `tests/host/test_i915_owner.py` scenario `owner-stop-client`,
+`tests/host/acpi/run.py` (the grant).
+
+Sources (tag v6.1.100 of the stable tree, the https://github.com/gregkh/linux
+mirror): `drivers/video/backlight/backlight.c`, `include/linux/backlight.h`,
+`drivers/acpi/video_detect.c`, `drivers/acpi/acpi_video.c`,
+`drivers/gpu/drm/i915/display/intel_backlight.c`, `intel_opregion.c`,
+`intel_acpi.c`; systemd v256 `src/backlight/backlight.c` (`clamp_brightness`,
+`shall_clamp`);
+Intel IGD OpRegion Specification 2.0 (mailbox 2, SWSCI).

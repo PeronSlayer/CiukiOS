@@ -296,7 +296,10 @@ static int end(int lost)
     int e = lost || platform.lost ? -EIO : 0;
     /* Round 10: the module put the scanout lease back as leased. */
     if (!e && !lease_intact()) { e = -EBUSY; intel2d_i915_quarantine("i915_lease_not_restored"); }
-    else if (!e) e = intel2d_i915_takeback();
+    /* fx-intelops round 2 addendum: inside the owner's stop (which holds
+     * the presenter the take-back would take) the engine comes back
+     * stopped. */
+    else if (!e) e = platform.stopping ? intel2d_i915_release() : intel2d_i915_takeback();
     else intel2d_i915_quarantine("i915_port_lost");   /* the layer keeps the module's pages retained */
     platform.lease_pages = 0;
     klog("[3d] i915 end result=%d lost=%d", e, lost || platform.lost);
@@ -352,11 +355,13 @@ static int module_load(void)
 static int module_unload(void)
 {
     if (!platform.port) return 0;
-    int e = section_enter();
+    /* fx-intelops round 2 addendum: under the owner's stop the caller's
+     * presenter section is this one (nouveau61_platform.c module_down). */
+    int e = platform.stopping ? 0 : section_enter();
     if (e) return e;                                        /* refused: the module stays bound, untouched */
     int d = i915_port_destroy(platform.port);
     if (d == -ENODEV) (void)i915_port_abandon(platform.port);
-    section_leave();
+    if (!platform.stopping) section_leave();
     if (d == -EBUSY) {
         klog("[3d] i915 unload refused: not proven idle");
         return -EBUSY;
@@ -586,6 +591,64 @@ static void unreserve(void *dev)
     if (platform.persistent) return;
     if (module_unload() == -EBUSY && platform.port) platform.owner.device = i915_port_device(platform.port);
 }
+/* fx-intelops round 2 addendum (the lead, 2026-12-19 17:20): the 2D
+ * owner's stop (driver.c runtime_stop: a mode change, a recovery, the
+ * power or shutdown stop, all under the presenter) while the module holds
+ * the engine for a render client and no KMS provider runs, in the
+ * sequence of the Linux 6.1.100 nouveau port's owner stop
+ * (nv2d/nouveau61_platform.c nv2d_nv61_owner_stop): new DRM work excluded,
+ * a request at work refuses (-EBUSY: the caller retries, as for any busy
+ * owner), the client's CLOSE under `stopping` (drm.c's unreserve unloads
+ * the module inside the caller's presenter section and the engine comes
+ * back stopped, intel2d_i915_release), then the admission closes
+ * (render3d_close: the next OPEN attaches and reserves again). A close or
+ * unload that loses the port keeps it retained for the boot
+ * (render3d_close_retained; the owner stays quarantined). */
+static int owner_stop_refused(int e)
+{
+    klog("[3d] i915 owner stop refused error=%d", e);
+    return e;
+}
+int intel_i915_owner_stop(void)
+{
+    if (platform.persistent) return -EBUSY;                 /* the KMS provider: intel_i915_shutdown */
+    if (__atomic_load_n(&platform.probing, __ATOMIC_ACQUIRE)) return owner_stop_refused(-EBUSY);
+    struct render3d_service *s = platform.service;
+    bool client = false;
+    if (s && platform.lost) {
+        if (!s->quarantined) render3d_device_lost(s);
+        if (!render3d_close_retained(s, -EIO)) return owner_stop_refused(-EBUSY);
+        s->admission = false;
+    } else if (s) {
+        if (!render3d_drm_exclude(s)) return owner_stop_refused(-EBUSY);   /* an OPEN, a CLOSE or a teardown at work */
+        int e = __atomic_load_n(&s->drm_users, __ATOMIC_SEQ_CST) ? -EBUSY : 0;   /* a request at work */
+        if (!e) {
+            client = platform.port != NULL;
+            platform.stopping = true;
+            e = drm_close_excluded(s);   /* the client's CLOSE (unreserve: the module's unload); 0 without one */
+            platform.stopping = false;
+        }
+        render3d_drm_unexclude(s);
+        if (e && !render3d_close_retained(s, e)) return owner_stop_refused(e);
+        if (e) {
+            s->admission = false;        /* the close lost the port: retained for the boot */
+        } else {
+            int c = render3d_close(s);   /* the admission closes, the backend detaches */
+            if (c && !render3d_close_retained(s, c)) return owner_stop_refused(c);
+            if (c) s->admission = false;
+        }
+    }
+    int e = 0;
+    if (platform.port) {                 /* no client closed it (or its close kept it): unload here */
+        platform.stopping = true;
+        e = module_unload();
+        platform.stopping = false;
+        if (e == -EBUSY) return owner_stop_refused(e);
+    }
+    klog("[3d] i915 owner stop client=%d result=%d lost=%d", client, e, platform.lost);
+    return platform.lost ? -EIO : 0;
+}
+
 static const struct render3d_backend backend = {
     .drm = &linuxdrm_ciuki_driver, .features = 0, .qualified = qualified, .layout = no_layout,
     .validate = no_validate, .enter = unavailable, .leave = leave, .execute = no_execute, .idle = unavailable,

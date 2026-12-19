@@ -166,12 +166,17 @@ struct model {
     uint8_t bridge_clock_gate;
     /* fx-intelops final round: the GPU's ACPI OpRegion address (ASLS, FCh),
      * its legacy backlight byte (LBPC, F4h: written by the module in
-     * combination mode) and the SWSCI word (E8h: read only; a write is an
-     * error, the glue refuses it before the owner). */
+     * combination mode) and the SWSCI word (E8h; fx-intelops round 2,
+     * lead decision 4b: written as the owner admits it, with the display
+     * lent and only SCISEL (bit 15) and GSSCIE (bit 0) changing; any other
+     * write is an error). GSSCIE rising with SCISEL set is the software
+     * SCI: swsci_sci, when set, is the firmware's handler. */
     uint32_t asls;
     uint8_t lbpc;
     unsigned lbpc_writes;
     uint16_t swsci;
+    unsigned swsci_writes, swsci_scis;
+    void (*swsci_sci)(void);
     bool irq_attached;
     unsigned irq_attaches, irq_detaches, irq_delivered;
     unsigned outside_lease;        /* round 5: register accesses outside the owner's lease */
@@ -1383,6 +1388,12 @@ static int pci_write(void *ctx, unsigned function, unsigned where, uint32_t valu
         return 0;
     }
     if (function == 0 && where == 0xf4 && bytes == 1 && DM.on) { M.lbpc = (uint8_t)value; M.lbpc_writes++; return 0; }
+    if (function == 0 && where == 0xe8 && bytes == 2 && DM.on && value <= 0xffffu && !((value ^ M.swsci) & ~0x8001u)) {
+        bool sci = (value & 0x8001u) == 0x8001u && !(M.swsci & 1u);
+        M.swsci = (uint16_t)value; M.swsci_writes++;
+        if (sci) { M.swsci_scis++; if (M.swsci_sci) M.swsci_sci(); }
+        return 0;
+    }
     if (function == 0 && where == 0xc0 && bytes == 1) {
         M.gdrst = value;
         if (value & 1u) {

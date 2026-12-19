@@ -4107,13 +4107,21 @@ struct ciuki_power_events {
  * until the method answered); ENOTSUP without CAN_SET, ERANGE outside the
  * levels. Methods: ACPI video _BCL/_BCM/_BQC on an ACPI-owned machine
  * (ACPI Appendix B; Linux acpi_video.c), else the IBM ThinkPad CMOS NVRAM
- * level (byte 5Eh, read only; Linux thinkpad_acpi.c), else NONE. */
+ * level (byte 5Eh, read only; Linux thinkpad_acpi.c), else NONE.
+ * fx-intelops round 2: else NATIVE, the display driver's own panel
+ * backlight (the Linux backlight class device a display module registers,
+ * such as i915's intel_backlight, when drivers/acpi/video_detect.c chooses
+ * native: no ACPI backlight output), in evenly spaced steps of 1..its
+ * max_brightness (at most 16); `percent` is of that maximum; the brightness
+ * notifications of the ACPI video bus step it. An ACPI or ThinkPad method
+ * registered later replaces it. */
 #define CIUKI_POWER_BRIGHTNESS 14u
 #define CIUKI_POWER_BRIGHTNESS_SET 15u
 #define CIUKI_BACKLIGHT_VERSION 1u
 #define CIUKI_BACKLIGHT_NONE 0u
 #define CIUKI_BACKLIGHT_ACPI 1u
 #define CIUKI_BACKLIGHT_THINKPAD 2u
+#define CIUKI_BACKLIGHT_NATIVE 3u
 #define CIUKI_BACKLIGHT_CAN_SET 1u   /* BRIGHTNESS_SET is honoured */
 #define CIUKI_BACKLIGHT_HOTKEYS 2u   /* firmware brightness keys are reported in `changes` */
 #define CIUKI_BACKLIGHT_PENDING 4u   /* a SET request is queued */

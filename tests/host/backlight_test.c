@@ -181,9 +181,83 @@ static void test_session_signal(void)
     backlight_unregister(CIUKI_BACKLIGHT_ACPI); CHECK(session_signals == 8);
     backlight_unregister(CIUKI_BACKLIGHT_ACPI); CHECK(session_signals == 8);   /* nothing to withdraw */
 }
+/* fx-intelops round 2, addendum 2: NATIVE, the display driver's class
+ * device published by the shared linuxdrm layer, is the third method:
+ * ACPI video or the ThinkPad level replaces it (Linux v6.1 picks
+ * acpi_video/vendor before native on pre-Windows 8 firmware), it replaces
+ * neither, and a second NATIVE is refused. Brightness keys reported by
+ * the ACPI video bus without an ACPI output step it by index
+ * (acpi_video_get_next_level's choices). */
+static unsigned hotkeys; static uint32_t last_hotkey; static int hotkey_result;
+static int hotkey(void *ctx, uint32_t index) { (void)ctx; hotkeys++; last_hotkey = index; return hotkey_result; }
+static void test_native(void)
+{
+    struct ciuki_backlight r;
+    backlight_reset();
+    struct backlight_method n = {.method = CIUKI_BACKLIGHT_NATIVE, .flags = CIUKI_BACKLIGHT_CAN_SET | CIUKI_BACKLIGHT_HOTKEYS,
+                                 .request = request, .hotkey = hotkey};
+    n.levels.count = 16; n.levels.no_ac_battery = true; n.levels.max = 65535;
+    for (unsigned i = 0; i < 16; i++) n.levels.level[i] = (uint32_t)(65535ull * (i + 1) / 16);
+    n.levels.ac = n.levels.battery = 65535;
+    CHECK(backlight_hotkey(BACKLIGHT_NOTIFY_INC) == -ENOENT);           /* nothing registered */
+    CHECK(!backlight_register(&n) && strstr(log_line, "[backlight] method=native levels=16 min=4095 max=65535"));
+    CHECK(backlight_register(&n) == -EBUSY);                             /* one native method */
+    backlight_snapshot(&r);
+    CHECK(r.method == CIUKI_BACKLIGHT_NATIVE && r.levels == 16 && r.current == CIUKI_POWER_UNKNOWN &&
+          r.ac_level == CIUKI_POWER_UNKNOWN);
+    /* Keys: from the top while the level is unknown, then by index. */
+    CHECK(backlight_hotkey(0x84) == -EINVAL && backlight_hotkey(0x8a) == -EINVAL && !hotkeys);
+    CHECK(!backlight_hotkey(BACKLIGHT_NOTIFY_INC) && hotkeys == 1 && last_hotkey == 15);
+    backlight_report(CIUKI_BACKLIGHT_NATIVE, 32767, false, 0);           /* the initial value */
+    backlight_snapshot(&r); CHECK(r.current == 7 && r.percent == 50);
+    uint32_t changes = r.changes;                                        /* kept across methods */
+    CHECK(!backlight_hotkey(BACKLIGHT_NOTIFY_INC) && last_hotkey == 8);
+    CHECK(!backlight_hotkey(BACKLIGHT_NOTIFY_DEC) && last_hotkey == 6);
+    CHECK(!backlight_hotkey(BACKLIGHT_NOTIFY_CYCLE) && last_hotkey == 8);
+    CHECK(!backlight_hotkey(BACKLIGHT_NOTIFY_ZERO) && last_hotkey == 0);
+    CHECK(!backlight_hotkey(BACKLIGHT_NOTIFY_OFF) && last_hotkey == 0 && hotkeys == 6);
+    backlight_report(CIUKI_BACKLIGHT_NATIVE, 65535, false, 0);           /* the key's value: a change */
+    backlight_snapshot(&r); CHECK(r.current == 15 && r.changes == changes + 1 && strstr(log_line, "source=firmware"));
+    CHECK(!backlight_hotkey(BACKLIGHT_NOTIFY_INC) && last_hotkey == 15);
+    CHECK(!backlight_hotkey(BACKLIGHT_NOTIFY_CYCLE) && last_hotkey == 0);
+    backlight_report(CIUKI_BACKLIGHT_NATIVE, 4095, false, 0);
+    CHECK(!backlight_hotkey(BACKLIGHT_NOTIFY_DEC) && last_hotkey == 0);
+    hotkey_result = -EIO;
+    CHECK(backlight_hotkey(BACKLIGHT_NOTIFY_INC) == -EIO && strstr(log_line, "method=native hotkey=86 refused error=-5"));
+    hotkey_result = 0;
+    /* SET through the native method. */
+    requests = 0; request_result = 0;
+    CHECK(!backlight_set_index(9) && requests == 1 && last_request == 9);
+    backlight_report(CIUKI_BACKLIGHT_NATIVE, 40959, true, 0); backlight_snapshot(&r);
+    CHECK(!(r.flags & CIUKI_BACKLIGHT_PENDING) && r.current == 9 && strstr(log_line, "source=set"));
+    /* ACPI video replaces it; the native hooks are gone with it. */
+    struct backlight_method a = {.method = CIUKI_BACKLIGHT_ACPI, .flags = CIUKI_BACKLIGHT_CAN_SET | CIUKI_BACKLIGHT_HOTKEYS,
+                                 .request = request};
+    const uint64_t v[] = {100, 50, 10, 20, 30, 50, 70, 100};
+    CHECK(!parse(v, 8, &a.levels));
+    uint32_t seq = r.sequence;
+    CHECK(!backlight_register(&a)); backlight_snapshot(&r);
+    CHECK(r.method == CIUKI_BACKLIGHT_ACPI && r.levels == 6 && r.current == CIUKI_POWER_UNKNOWN && r.sequence > seq &&
+          r.ac_level == 5);
+    hotkeys = 0;
+    CHECK(backlight_hotkey(BACKLIGHT_NOTIFY_INC) == -ENOENT && !hotkeys);   /* ACPI keys are the firmware's */
+    backlight_report(CIUKI_BACKLIGHT_NATIVE, 65535, false, 0);           /* the replaced method: ignored */
+    backlight_snapshot(&r); CHECK(r.current == CIUKI_POWER_UNKNOWN);
+    backlight_unregister(CIUKI_BACKLIGHT_NATIVE); backlight_snapshot(&r); CHECK(r.method == CIUKI_BACKLIGHT_ACPI);
+    CHECK(backlight_register(&n) == -EBUSY && strstr(log_line, "method=native refused reason=busy owner=acpi"));
+    backlight_unregister(CIUKI_BACKLIGHT_ACPI);
+    /* The ThinkPad level replaces it too. */
+    CHECK(!backlight_register(&n));
+    struct backlight_method tp = {.method = CIUKI_BACKLIGHT_THINKPAD, .flags = CIUKI_BACKLIGHT_HOTKEYS};
+    tp.levels.count = 8; tp.levels.no_ac_battery = true; for (unsigned i = 0; i < 8; i++) tp.levels.level[i] = i; tp.levels.max = 7;
+    CHECK(!backlight_register(&tp)); backlight_snapshot(&r);
+    CHECK(r.method == CIUKI_BACKLIGHT_THINKPAD && r.flags == CIUKI_BACKLIGHT_HOTKEYS && r.levels == 8);
+    backlight_unregister(CIUKI_BACKLIGHT_THINKPAD);
+    backlight_snapshot(&r); CHECK(r.method == CIUKI_BACKLIGHT_NONE);
+}
 int main(void)
 {
-    test_parse(); test_steps(); test_service(); test_session_signal();
+    test_parse(); test_steps(); test_service(); test_session_signal(); test_native();
     printf("backlight model and service: %u checks, %u failures\n", checks, failures);
     return failures != 0;
 }

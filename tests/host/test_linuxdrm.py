@@ -223,7 +223,8 @@ def host_build(san, out):
              '-c', c, '-o', o])
         test_objs.append(o)
     for name, unit in (('runner.c', 'runner'), ('selftest_wrap.c', 'selftest'), ('test_driver.c', 'test_driver'),
-                       ('dmi_test.c', 'dmi_test'), ('acpi_test.c', 'acpi_test')):
+                       ('dmi_test.c', 'dmi_test'), ('acpi_test.c', 'acpi_test'),
+                       ('backlight_test.c', 'backlight_test')):
         o = out / ('t_' + Path(name).stem + '.o')
         flags = [f for f in upstream_flags if not f.startswith('-DCIUKI_LDRM_UNIT=')] + [f'-DCIUKI_LDRM_UNIT={unit}']
         run(['clang', *common, *linux_side, *flags, *test_inc, '-c', TESTS / name, '-o', o])
@@ -409,7 +410,7 @@ def main():
     if not ubsan and '--no-kernel' not in sys.argv:
         kernel_object()
     binary, r3_binary, kms_binary = host_build(san, out)
-    for mode in ('main', 'bug', 'hang'):
+    for mode in ('main', 'bug', 'hang', 'acpi-none', 'acpi-quirk'):
         run([binary, mode], cwd=ROOT, env=ENV)
     for mode in ('main', 'irqbug', 'vsyncstuck', 'vsyncbusy', 'detachbusy', 'probebusy'):
         run([r3_binary, mode], cwd=ROOT, env=ENV)

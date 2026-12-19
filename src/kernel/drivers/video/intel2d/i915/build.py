@@ -107,6 +107,14 @@ UPSTREAM_I915 += DISPLAY
 # 13.2), compiled into the module's own namespace, with display/intel_fbdev.c.
 FBDEV = ("display/intel_fbdev.c",)
 UPSTREAM_I915 += FBDEV
+# fx-intelops round 2: the handlers of i915_driver.c's ioctl table
+# (v6.1.100 1883-1891) the port's table left without one: I915_REG_READ
+# (i915_ioctl.c), I915_PERF_OPEN/ADD_CONFIG/REMOVE_CONFIG (i915_perf.c, with
+# its init/register/fini and sysctl calls at upstream's places: probe.c,
+# device.c) and I915_QUERY (i915_query.c, which reads the SSEU topology of
+# gt/intel_sseu.c), all from drivers/gpu/drm/i915/Makefile i915-y.
+IOCTLS = ("i915_ioctl.c", "i915_query.c", "i915_perf.c", "gt/intel_sseu.c")
+UPSTREAM_I915 += IOCTLS
 UPSTREAM_OTHER = ("drivers/char/agp/intel-gtt.c", "drivers/gpu/drm/drm_fb_helper.c")
 # Round 4: lib/rbtree.c and drivers/gpu/drm/drm_mm.c are the layer's units
 # (linuxdrm/build.py CORE_UNITS/LIB_UNITS; byte-identical in both imports).

@@ -135,16 +135,16 @@ int ciuki_i915_pci_bus_alloc_resource(struct resource *res, resource_size_t size
  * display/intel_backlight.c i9xx_set_backlight 231-237 writes it on gen2,
  * the 915GM and the 945GM when BLC_PWM_CTL has BLM_LEGACY_MODE, for the
  * class device and for the OpRegion's ASLE requests), which the owner admits
- * under the same lease (driver.c intel2d_i915_config_write). SWSCI (E8h,
- * intel_opregion.c swsci 315-325) stays refused and logged: its GSSCIE
- * bit raises an SCI whose firmware handler (an _Lxx GPE method) reads and
- * writes the OpRegion through AML SystemMemory accesses, which the
- * kernel's ACPI runtime refuses (src/kernel/acpi/osl.c
- * AcpiCiukiMemoryWrite), and a refused access in an event method stops the
- * OS's ACPI ownership (src/kernel/acpi/events.c fw_power_poll). swsci then
- * waits its DSLP and answers -ETIMEDOUT, upstream's path for firmware
- * that does not answer. */
+ * under the same lease (driver.c intel2d_i915_config_write).
+ * fx-intelops round 2 (lead decision 4b): SWSCI (E8h, intel_opregion.c
+ * swsci 315-325: the SCISEL/GSSCIE word) with the display lent, which the
+ * owner admits when only those two bits change. Its GSSCIE bit raises an
+ * SCI whose firmware handler (an _Lxx GPE method) reads and writes the
+ * OpRegion and the E4h/E8h dwords; the kernel's ACPI runtime admits
+ * exactly those accesses for the lent IGD (src/kernel/acpi/regions.c
+ * acpi_igd_grant, granted by the owner with the display). */
 #define CIUKI_I915_LBPC 0xf4
+#define CIUKI_I915_SWSCI 0xe8
 int ciuki_i915_pci_write(const struct pci_dev *d, int where, u32 v, unsigned bytes)
 {
     struct i915_port *p = ciuki_i915_current;
@@ -181,6 +181,13 @@ int ciuki_i915_pci_write(const struct pci_dev *d, int where, u32 v, unsigned byt
                 return p->io.pci_write(p->io.ctx, 1u, CIUKI_I830_GMCH_CTRL, v, 2);
             }
         }
+    }
+    if (ciuki_i915_has_display(p) && !p->fault && d == &p->gpu && where == CIUKI_I915_SWSCI && bytes == 2 &&
+        v <= 0xffffu && p->io.pci_write) {
+        int e = p->io.pci_write(p->io.ctx, 0u, CIUKI_I915_SWSCI, v, 2);
+        if (!e) p->stats.swsci_writes++;
+        else ciuki_i915_log("[i915] SWSCI write %x refused by the owner (%d)\n", (unsigned)v, e);
+        return e;
     }
     if (ciuki_i915_has_display(p) && !p->fault && d == &p->gpu && where == CIUKI_I915_LBPC && bytes == 1 &&
         v <= 0xffu && p->io.pci_write) {

@@ -2304,14 +2304,11 @@ int ldrm_register_acpi_notifier(struct notifier_block *);
 int ldrm_unregister_acpi_notifier(struct notifier_block *);
 #define register_acpi_notifier(nb) ldrm_register_acpi_notifier(nb)
 #define unregister_acpi_notifier(nb) ldrm_unregister_acpi_notifier(nb)
-/* include/acpi/video.h 71-82 (CONFIG_ACPI_VIDEO, which DRM_I915 selects
- * with ACPI: drivers/gpu/drm/i915/Kconfig 22-29):
- * __acpi_video_get_backlight_type (drivers/acpi/video_detect.c 814-874)
- * over the kernel's ACPI video facts (linuxdrm.h acpi_video). The answer is
- * an enum acpi_backlight_type value (include/acpi/video.h 45-53), whose
- * definition is the module's acpi/video.h (a module may vendor upstream's
- * header). */
-int ldrm_acpi_video_get_backlight_type(bool native, bool *auto_detect);
+/* fx-intelops round 2: the backlight type is upstream's
+ * __acpi_video_get_backlight_type (drivers/acpi/video_detect.c, compiled
+ * whole into the layer, build.py ACPI_UNITS) over the ACPI device
+ * interface of ciuki_linuxdrm_acpi.h; a module declares it through its
+ * acpi/video.h (include/acpi/video.h 71-82 with CONFIG_ACPI_VIDEO). */
 /* dynamic debug class maps (no CONFIG_DYNAMIC_DEBUG_CORE: empty). */
 #ifndef DECLARE_DYNDBG_CLASSMAP
 #define DECLARE_DYNDBG_CLASSMAP(...) struct ldrm_dyndbg_unused

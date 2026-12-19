@@ -21,6 +21,15 @@ void ldrm_dmi_release(void);
 bool ldrm_acpi_deliver(void);
 void ldrm_acpi_release(void);
 void ldrm_acpi_stats(unsigned *queued, unsigned *delivered, unsigned *dropped, unsigned *vetoed);
+/* fx-intelops round 2, addendum 2 (backlight.c): the queued brightness
+ * request on the published class device (false: none applied; run_deferred,
+ * no lock held); a binding quarantined or lost (its published device takes
+ * no more requests); what a module left registered at its unbind; the
+ * counters. */
+bool ldrm_backlight_apply(void);
+void ldrm_backlight_lost(const struct linuxdrm_device *);
+void ldrm_backlight_release(const struct linuxdrm_device *);
+void ldrm_backlight_stats(unsigned *applied, unsigned *replaced);
 
 /* An entry frame (linuxdrm.h header comment). The seam function keeps it
  * on its stack and calls __builtin_setjmp(frame.jmp) right after

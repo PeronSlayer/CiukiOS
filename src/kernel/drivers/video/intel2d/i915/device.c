@@ -20,10 +20,11 @@
  * The struct drm_driver is i915_driver.c's (v6.1.100, 1812-1938) minus what
  * the port does not provide, each listed in
  * third_party/linux-i915-6.1.100/PATCHES.md ("linuxdrm module overlay"):
- * DRIVER_SYNCOBJ and PRIME (refused by the layer, doc 4.2) and the ioctls
- * whose units the port does not compile (overlay until plan P4e, perf,
- * query, REG_READ): NULL entries, which upstream drm_ioctl answers with
- * -EINVAL ("no function"). Round 11 (port plan P4a, contract section 22):
+ * DRIVER_SYNCOBJ and PRIME (refused by the layer, doc 4.2). Every ioctl
+ * entry has upstream's handler and flags (fx-intelops round 2: REG_READ,
+ * the PERF ioctls and QUERY from the compiled i915_ioctl.c, i915_perf.c and
+ * i915_query.c; the overlay ioctls since fx-intelops round 2 of 2026-12-03,
+ * display/intel_overlay.c). Round 11 (port plan P4a, contract section 22):
  * DRIVER_MODESET/DRIVER_ATOMIC, the dumb buffers, the lastclose fbdev
  * restore and the display ioctls are upstream's; the module is the family's
  * mode provider (gpu-platform-complete.md D3: LINUXDRM_KMS_PROVIDER) when
@@ -54,6 +55,9 @@
 #include "gem/i915_gem_tiling.h"
 #include "gem/i915_gem_object.h"
 #include "i915_getparam.h"
+#include "i915_ioctl.h"
+#include "i915_perf.h"
+#include "i915_query.h"
 #include "i915_driver.h"
 #include "i915_irq.h"
 #include "i915_drm_client.h"
@@ -183,15 +187,15 @@ static const struct drm_ioctl_desc i915_ioctls[] = {
     DRM_IOCTL_DEF_DRV(I915_GEM_WAIT, i915_gem_wait_ioctl, DRM_RENDER_ALLOW),
     DRM_IOCTL_DEF_DRV(I915_GEM_CONTEXT_CREATE_EXT, i915_gem_context_create_ioctl, DRM_RENDER_ALLOW),
     DRM_IOCTL_DEF_DRV(I915_GEM_CONTEXT_DESTROY, i915_gem_context_destroy_ioctl, DRM_RENDER_ALLOW),
-    DRM_IOCTL_DEF_DRV(I915_REG_READ, NULL, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_REG_READ, i915_reg_read_ioctl, DRM_RENDER_ALLOW),
     DRM_IOCTL_DEF_DRV(I915_GET_RESET_STATS, i915_gem_context_reset_stats_ioctl, DRM_RENDER_ALLOW),
     DRM_IOCTL_DEF_DRV(I915_GEM_USERPTR, i915_gem_userptr_ioctl, DRM_RENDER_ALLOW),
     DRM_IOCTL_DEF_DRV(I915_GEM_CONTEXT_GETPARAM, i915_gem_context_getparam_ioctl, DRM_RENDER_ALLOW),
     DRM_IOCTL_DEF_DRV(I915_GEM_CONTEXT_SETPARAM, i915_gem_context_setparam_ioctl, DRM_RENDER_ALLOW),
-    DRM_IOCTL_DEF_DRV(I915_PERF_OPEN, NULL, DRM_RENDER_ALLOW),
-    DRM_IOCTL_DEF_DRV(I915_PERF_ADD_CONFIG, NULL, DRM_RENDER_ALLOW),
-    DRM_IOCTL_DEF_DRV(I915_PERF_REMOVE_CONFIG, NULL, DRM_RENDER_ALLOW),
-    DRM_IOCTL_DEF_DRV(I915_QUERY, NULL, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_PERF_OPEN, i915_perf_open_ioctl, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_PERF_ADD_CONFIG, i915_perf_add_config_ioctl, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_PERF_REMOVE_CONFIG, i915_perf_remove_config_ioctl, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_QUERY, i915_query_ioctl, DRM_RENDER_ALLOW),
     DRM_IOCTL_DEF_DRV(I915_GEM_VM_CREATE, i915_gem_vm_create_ioctl, DRM_RENDER_ALLOW),
     DRM_IOCTL_DEF_DRV(I915_GEM_VM_DESTROY, i915_gem_vm_destroy_ioctl, DRM_RENDER_ALLOW),
 };
@@ -234,6 +238,10 @@ static int i915_module_probe(struct linuxdrm_device *ldev, const struct linuxdrm
         err = drm_dev_register(&p->i915->drm, 0);
         if (!err) {
             p->registered = true;
+            /* fx-intelops round 2: i915_driver_register 747, after the
+             * device is exposed (nothing to expose on gen2/gen3: perf->i915
+             * stays NULL, i915_perf_init). */
+            i915_perf_register(p->i915);
             /* Round 11: i915_driver_register 745-750 (output polling,
              * power domains enabled). */
             if (ciuki_i915_has_display(p)) ciuki_i915_display_register(p);
@@ -252,7 +260,11 @@ static void i915_module_remove(struct linuxdrm_device *ldev)
     /* Round 11: i915_driver_unregister 775-787: the display first (polling
      * off, every CRTC off: drm_atomic_helper_shutdown), then the device. */
     ciuki_i915_display_unregister(p);
-    if (p->registered) { drm_dev_unregister(&p->i915->drm); p->registered = false; }
+    if (p->registered) {
+        i915_perf_unregister(p->i915);    /* fx-intelops round 2: i915_driver_unregister 784 */
+        drm_dev_unregister(&p->i915->drm);
+        p->registered = false;
+    }
     ciuki_i915_teardown(p);
 }
 /* Gen2 is served by the classic Mesa 7.11.2 i915 driver (registry id 15,
@@ -648,6 +660,8 @@ void i915_port_stats(const struct i915_port *p, struct i915_port_stats *out)
 {
     if (!p || !out) return;
     *out = p->stats;
+    /* fx-intelops round 2, addendum 2: the class devices are the layer's. */
+    out->backlights = p->ldev ? ldrm_backlight_count(p->ldev) : 0;
     struct linuxdrm_stats ls;
     linuxdrm_get_stats(p->ldev, &ls);
     out->layer_bugs = ls.bugs;

@@ -87,6 +87,20 @@ static void fixture(void)
     p = record(17, 32, memory, 2); p[16] = 1; p[17] = 2; p[18] = 0x18; put16(p + 12, 0x7fff); put32(p + 28, 1024);
     record(127, 4, NULL, 0); entry2(2, 6, 11);
 }
+/* fx-intelops round 2: the identity of video_detect.c's first DMI table
+ * entry (Acer KAV80, video_detect_force_vendor; an upstream quirk string,
+ * not a machine of this project) for linuxdrm/acpi_test.c, bound. */
+int ciuki_dmi_quirk_open(struct linuxdrm_device **dev);
+int ciuki_dmi_quirk_open(struct linuxdrm_device **dev)
+{
+    memset(bios, 0, sizeof(bios)); memset(table, 0, sizeof(table)); used = 0;
+    const char *system[] = {"Acer", "KAV80"};
+    u8 *p = record(1, 8, system, 2); p[4] = 1; p[5] = 2;
+    record(127, 4, NULL, 0); entry2(2, 6, 2);
+    enabled = true;
+    int e = opened(dev);
+    return e ? e : (dmi_match(DMI_SYS_VENDOR, "Acer") && dmi_match(DMI_PRODUCT_NAME, "KAV80")) ? 0 : -EINVAL;
+}
 int ciuki_dmi_tests(void)
 {
     struct linuxdrm_device *dev = NULL;

@@ -45,6 +45,46 @@ typedef unsigned long long linuxdrm_u64;
  * address space `mapping` (doc 4.3; drm_vma_node_unmap), may be NULL while
  * no client mapping exists. */
 struct linuxdrm_agp;
+/* fx-intelops round 2: the kernel's ACPI device node and WMI block
+ * (ciuki/acpi_nodes.h struct acpi_node and struct acpi_wmi_block, restated
+ * with the same fields and LINUXDRM_ACPI_NODE_* values; kernel.c copies
+ * them) and one PCI function of the kernel's list. */
+#define LINUXDRM_ACPI_NODE_DEVICE 1u
+#define LINUXDRM_ACPI_NODE_ADR 2u
+#define LINUXDRM_ACPI_NODE_ROOT_BRIDGE 4u
+#define LINUXDRM_ACPI_NODE_PRESENT 8u
+#define LINUXDRM_ACPI_NODE_ENABLED 16u
+#define LINUXDRM_ACPI_NODE_HAS_STA 32u
+#define LINUXDRM_ACPI_NODE_STA_FAILED 64u
+#define LINUXDRM_ACPI_M_DOD (1u << 0)
+#define LINUXDRM_ACPI_M_DOS (1u << 1)
+#define LINUXDRM_ACPI_M_ROM (1u << 2)
+#define LINUXDRM_ACPI_M_VPO (1u << 3)
+#define LINUXDRM_ACPI_M_GPD (1u << 4)
+#define LINUXDRM_ACPI_M_SPD (1u << 5)
+#define LINUXDRM_ACPI_M_BCM (1u << 6)
+#define LINUXDRM_ACPI_M_BCL (1u << 7)
+#define LINUXDRM_ACPI_M_DSM (1u << 8)
+#define LINUXDRM_ACPI_M_WDG (1u << 9)
+struct linuxdrm_acpi_node {
+    const char *path, *hid;
+    const char (*cid)[32];
+    unsigned cid_count, parent, flags, methods;
+    uint32_t adr;
+    uint8_t bbn;
+};
+struct linuxdrm_acpi_wmi {
+    unsigned node;
+    uint8_t guid[16];
+    char object_id[2];
+    uint8_t instance_count, flags;
+};
+struct linuxdrm_pci_function {
+    uint16_t vendor, device;
+    uint8_t bus, devfn;
+    uint8_t bridge, secondary;         /* a PCI-PCI bridge (header type 1) and its secondary bus */
+    uint32_t class_code;               /* class << 16 | subclass << 8 | prog-if */
+};
 struct linuxdrm_platform {
     void *ctx;
     void *(*alloc)(void *ctx, size_t bytes);
@@ -193,14 +233,80 @@ struct linuxdrm_platform {
      * NULL: memremap of such memory fails. */
     void *(*firmware_map)(void *ctx, linuxdrm_u64 physical, size_t bytes);
     void (*firmware_unmap)(void *ctx, void *mapping, size_t bytes);
-    /* The facts drivers/acpi/video_detect.c __acpi_video_get_backlight_type
-     * (v6.1.100 814-874) reads from ACPI, as LINUXDRM_ACPI_* bits: an ACPI
-     * video output with _BCL and _BCM (find_video's ACPI_VIDEO_BACKLIGHT),
-     * and acpi_osi_is_win8. NULL: neither. */
+    /* The ACPI facts outside the namespace that drivers/acpi/video_detect.c
+     * (v6.1.100) reads, as LINUXDRM_ACPI_* bits: acpi_osi_is_win8
+     * (drivers/acpi/osi.c). NULL: none. (fx-intelops round 2: the namespace
+     * facts, find_video's walk, come from acpi_nodes below; the former
+     * bit 1, an output with _BCL and _BCM, is gone.) */
     unsigned (*acpi_video)(void *ctx);
+    /* ---- fx-intelops round 2 (appended, optional) --------------------------
+     * The kernel's ACPI device nodes (src/kernel/include/ciuki/acpi_nodes.h),
+     * which the layer's Linux ACPI glue (acpi.c, ciuki_linuxdrm_acpi.h)
+     * serves the modules' and video_detect.c's acpi_walk_namespace,
+     * acpi_fetch_acpi_dev, ACPI companions and evaluations from.
+     * acpi_nodes answers the counts (0, -EAGAIN before the inventory
+     * settled: the kernel platform waits for it, bounded, before the first
+     * probe, linuxdrm_kernel_init); acpi_node and acpi_wmi fill one record (0, -EINVAL past the
+     * end). acpi_evaluate runs method `method` of node `node` in the
+     * kernel's ACPI worker and waits for it (a bounded wait): `args` holds
+     * `nargs` ACPICA external objects (union acpi_object, object_size its
+     * sizeof, which the kernel checks against ACPICA's; every pointer
+     * inside [args, args + args_bytes), one package level), the result is
+     * copied to out (*used bytes, relocated to out; 0 when the method
+     * returned nothing). Answer 0 with *status the ACPI status, or -EAGAIN
+     * (the OS does not own ACPI), -EBUSY (another evaluation stayed
+     * pending past the bound), -ETIMEDOUT (the worker did not answer in
+     * the bound; the request is cancelled), -ENOSPC (*used is the size
+     * needed), -EINVAL. Never called with a module lock held by the layer
+     * (the callers are probe and work paths). NULL: the kernel has no
+     * ACPI nodes (an empty namespace). pci_function enumerates the kernel's
+     * PCI functions (0, -ENOENT past the end) for pci_get_device and the
+     * companions' PCI devices. */
+    int (*acpi_nodes)(void *ctx, unsigned *nodes, unsigned *wmi_blocks);
+    int (*acpi_node)(void *ctx, unsigned index, struct linuxdrm_acpi_node *out);
+    int (*acpi_wmi)(void *ctx, unsigned index, struct linuxdrm_acpi_wmi *out);
+    int (*acpi_evaluate)(void *ctx, unsigned node, const char method[4], const void *args, size_t args_bytes,
+                         unsigned nargs, size_t object_size, void *out, size_t out_bytes, size_t *used,
+                         uint32_t *status);
+    int (*pci_function)(void *ctx, unsigned index, struct linuxdrm_pci_function *out);
+    /* ---- fx-intelops round 2, addendum 2 (appended, optional): the
+     * backlight class (linuxdrm/backlight.c, ciuki_linuxdrm_backlight.h) ----
+     * The class device a module registers on its binding
+     * (drivers/video/backlight/backlight.c backlight_device_register) is
+     * published to the kernel's backlight service: backlight_publish with
+     * its max_brightness, brightness and type (enum backlight_type:
+     * BACKLIGHT_RAW 1, PLATFORM 2, FIRMWARE 3); 0, or -errno when the
+     * kernel keeps another method (the device stays registered,
+     * unpublished, recorded). One device is published at a time: the first
+     * registered; at its unregister the next registered one, if any.
+     * backlight_report gives the published device's brightness
+     * (actual_brightness: get_brightness, else props.brightness) after a
+     * request of linuxdrm_backlight_request was applied (its tag, error the
+     * answer of backlight_device_set_brightness) or after
+     * backlight_force_update (tag 0, the module's hotkey or firmware
+     * change). backlight_withdraw: the published device is gone
+     * (unregistered, or its binding ended). Called inside a layer
+     * operation, interrupts enabled; they must not enter the layer.
+     * NULL backlight_publish: nothing is published. */
+    int (*backlight_publish)(void *ctx, uint32_t max_brightness, uint32_t brightness, uint32_t type);
+    void (*backlight_report)(void *ctx, uint32_t brightness, uint32_t tag, int error);
+    void (*backlight_withdraw)(void *ctx);
 };
-#define LINUXDRM_ACPI_VIDEO_BACKLIGHT 1u
 #define LINUXDRM_ACPI_OSI_WIN8 2u
+
+/* fx-intelops round 2, addendum 2: a brightness for the published backlight
+ * class device (the sysfs brightness_store of backlight.c 253-267): applied
+ * with backlight_device_set_brightness in the owner's context at its next
+ * deferred-work point without a held lock (the end of the next operation
+ * of the bound device: linuxdrm_poll, an ioctl), then reported through
+ * backlight_report with `tag`. A request not yet applied is replaced by a
+ * newer one. Any context but an interrupt; never waits. 0; -ENODEV when no
+ * device is published; -EIO when its binding is quarantined or its owner
+ * lost; -EINVAL for a tag outside 1..LINUXDRM_BACKLIGHT_TAG_MAX or a
+ * brightness of LINUXDRM_BACKLIGHT_LIMIT or more. */
+#define LINUXDRM_BACKLIGHT_TAG_MAX 3u
+#define LINUXDRM_BACKLIGHT_LIMIT (1u << 30)
+int linuxdrm_backlight_request(uint32_t brightness, uint32_t tag);
 
 /* fx-intelops final round: an ACPI notification for the modules' ACPI
  * notifier chain (drivers/acpi/event.c acpi_notifier_call_chain: the

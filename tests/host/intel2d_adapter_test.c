@@ -41,6 +41,12 @@ static uint32_t dma_memory[4096*4096/4];
 #include "../../src/kernel/drivers/video/intel2d/module.c"   /* fx-kmod K2: INTEL.CKM's records */
 #include "kmod_family_fixture.h"
 #include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
+/* fx-intelops round 2 (lead decision 4b): the ACPI runtime's IGD OpRegion
+ * grant the display lease takes (src/kernel/acpi/regions.c, tested in
+ * tests/host/acpi/events_test.c); this fixture lends no display. */
+int acpi_igd_grant(unsigned bus, unsigned devfn, uint32_t opregion, uint32_t bytes)
+{ (void)bus; (void)devfn; (void)opregion; (void)bytes; return 0; }
+void acpi_igd_revoke(void) { }
 
 void *(kmalloc)(size_t n) { return n<=KHEAP_MAX_REQUEST ? malloc(n) : 0; }
 void kfree(void *p) { free(p); }

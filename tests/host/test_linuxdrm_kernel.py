@@ -29,6 +29,7 @@ def main():
              VIDEO / 'historical/dma_pool.c',
              '-o', binary])
         run([binary])
+        run([binary, 'acpi-unsettled'])          # fx-intelops round 2: the bounded ACPI settle wait
         # Round 6 (N6): the kernel's firmware hook on a model of the
         # FIRMWARE folder, with the kernel's own SHA-256.
         fw = Path(tmp) / 'linuxdrm_firmware_kernel_test'

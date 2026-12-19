@@ -2602,7 +2602,7 @@ static void display_settle(struct i915_port *p, uint64_t ns);
 #define OPR_BCLP 0x310u
 #define OPR_CBLV 0x318u
 static uint8_t opregion[8192] __attribute__((aligned(4096)));
-static unsigned opr_maps, opr_unmaps, opr_video;
+static unsigned opr_maps, opr_unmaps;
 static bool opr_refuse;
 static void *opr_map(void *ctx, linuxdrm_u64 bus, size_t bytes)
 {
@@ -2617,7 +2617,6 @@ static void opr_unmap(void *ctx, void *view, size_t bytes)
     CHECK(view == opregion && bytes == sizeof(opregion) && opr_unmaps < opr_maps);
     opr_unmaps++;
 }
-static unsigned opr_acpi_video(void *ctx) { (void)ctx; return opr_video; }
 static uint32_t opr32(unsigned off) { uint32_t v; memcpy(&v, opregion + off, 4); return v; }
 static void opr_set32(unsigned off, uint32_t v) { memcpy(opregion + off, &v, 4); }
 /* Version 2.0 with mailboxes 1-3 and, in mailbox 4, a VBT without the TV
@@ -2635,103 +2634,252 @@ static void opregion_fixture(const char *signature)
     memset(DM.rom, 0, sizeof(DM.rom)); DM.rom_bytes = 0;
     M.asls = OPR_BUS;
 }
-static void scenario_display_opregion(void)
+/* fx-intelops round 2 (item 5): the kernel's ACPI device nodes of a 915GM
+ * notebook, as the layer's Linux ACPI glue serves them to video_detect.c's
+ * find_video walk and intel_acpi.c (ACPI_COMPANION, connector fwnodes,
+ * the GFX0 _DSM): the root bridge, GFX0 at _ADR 0x20000 (00:02.0) with
+ * _DOD/_DOS/_DSM, the panel LCD0 (_ADR 0x400) and the CRT (_ADR 0x100).
+ * display-opregion-video gives LCD0 _BCL and _BCM (a backlight-capable
+ * ACPI video output: video_detect.c answers acpi_video); display-opregion
+ * does not (native). video_detect.c decides once per boot, hence one
+ * process each. */
+enum { OPR_PCI0, OPR_GFX0, OPR_LCD0, OPR_CRT0, OPR_NODES };
+static bool opr_acpi_backlight;
+static const char opr_pci0_cid[][32] = {"PNP0A03"};
+static int opr_nodes(void *ctx, unsigned *nodes, unsigned *wmi)
+{ (void)ctx; *nodes = OPR_NODES; *wmi = 0; return 0; }
+static int opr_node(void *ctx, unsigned index, struct linuxdrm_acpi_node *out)
+{
+    (void)ctx;
+    const unsigned on = LINUXDRM_ACPI_NODE_DEVICE | LINUXDRM_ACPI_NODE_PRESENT | LINUXDRM_ACPI_NODE_ENABLED;
+    const unsigned adr = on | LINUXDRM_ACPI_NODE_ADR;
+    switch (index) {
+    case OPR_PCI0: *out = (struct linuxdrm_acpi_node){"\\_SB_.PCI0", "PNP0A08", opr_pci0_cid, 1, 0,
+                                                       on | LINUXDRM_ACPI_NODE_ROOT_BRIDGE, 0, 0, 0}; return 0;
+    case OPR_GFX0: *out = (struct linuxdrm_acpi_node){"\\_SB_.PCI0.GFX0", NULL, NULL, 0, OPR_PCI0 + 1, adr,
+                                                       LINUXDRM_ACPI_M_DOD | LINUXDRM_ACPI_M_DOS | LINUXDRM_ACPI_M_DSM,
+                                                       0x20000, 0}; return 0;
+    case OPR_LCD0: *out = (struct linuxdrm_acpi_node){"\\_SB_.PCI0.GFX0.LCD0", NULL, NULL, 0, OPR_GFX0 + 1, adr,
+                                                       opr_acpi_backlight ? LINUXDRM_ACPI_M_BCL | LINUXDRM_ACPI_M_BCM : 0,
+                                                       0x400, 0}; return 0;
+    case OPR_CRT0: *out = (struct linuxdrm_acpi_node){"\\_SB_.PCI0.GFX0.CRT0", NULL, NULL, 0, OPR_GFX0 + 1, adr, 0,
+                                                       0x100, 0}; return 0;
+    }
+    return -EINVAL;
+}
+static const struct linuxdrm_pci_function opr_functions[] = {
+    {0x8086, 0x2590, 0, 0x00, 0, 0, 0x060000},     /* 00:00.0 host bridge */
+    {0x8086, 0x2592, 0, 0x10, 0, 0, 0x030000},     /* 00:02.0 the 915GM: GFX0 */
+};
+static int opr_pci_function(void *ctx, unsigned index, struct linuxdrm_pci_function *out)
+{
+    (void)ctx;
+    if (index >= sizeof(opr_functions) / sizeof(opr_functions[0])) return -ENOENT;
+    *out = opr_functions[index];
+    return 0;
+}
+/* The GFX0 _DSMs (intel_acpi.c 16-28): intel_dsm_detect's acpi_check_dsm
+ * query (function 0) of intel_dsm_guid 7ed873d3-c2d0-4e4f-a854-
+ * 0f1317b01c2c at the module's load (display.c intel_register_dsm_handler)
+ * and intel_opregion_resume's intel_dsm_get_bios_data_funcs_supported
+ * (intel_dsm_guid2 3e5b41c6-eb1d-4260-9d15-c71fbadae414, function 0),
+ * both revision 1 (INTEL_DSM_REVISION_ID); the firmware returns nothing,
+ * so the query finds no mux functions. ACPICA's external objects as the
+ * layer packs them (a buffer: type, length, pointer; an integer: type,
+ * value). */
+static unsigned opr_dsm_query, opr_dsm_bios, opr_dsm_bad;
+struct opr_acpi_buffer { uint32_t type, length; const uint8_t *pointer; };
+struct opr_acpi_integer { uint32_t type; uint64_t value; };
+static int opr_evaluate(void *ctx, unsigned node, const char method[4], const void *args, size_t args_bytes,
+                        unsigned nargs, size_t object_size, void *out, size_t out_bytes, size_t *used, uint32_t *status)
+{
+    (void)ctx; (void)out; (void)out_bytes;
+    static const uint8_t guid[16] = {0xd3, 0x73, 0xd8, 0x7e, 0xd0, 0xc2, 0x4f, 0x4e,
+                                     0xa8, 0x54, 0x0f, 0x13, 0x17, 0xb0, 0x1c, 0x2c};
+    static const uint8_t guid2[16] = {0xc6, 0x41, 0x5b, 0x3e, 0x1d, 0xeb, 0x60, 0x42,
+                                      0x9d, 0x15, 0xc7, 0x1f, 0xba, 0xda, 0xe4, 0x14};
+    *used = 0; *status = 0;
+    struct opr_acpi_buffer b; struct opr_acpi_integer rev, fn;
+    if (memcmp(method, "_DSM", 4) || node != OPR_GFX0 || nargs != 4 || object_size < sizeof(b) ||
+        args_bytes < 4 * object_size) {
+        opr_dsm_bad++;
+        return 0;
+    }
+    memcpy(&b, args, sizeof(b));
+    memcpy(&rev, (const uint8_t *)args + object_size, sizeof(rev));
+    memcpy(&fn, (const uint8_t *)args + 2 * object_size, sizeof(fn));
+    bool inside = (uintptr_t)b.pointer >= (uintptr_t)args && b.length == 16 &&
+                  (uintptr_t)b.pointer + 16 <= (uintptr_t)args + args_bytes;
+    if (b.type != 3 || !inside || rev.type != 1 || rev.value != 1 || fn.type != 1 || fn.value != 0) opr_dsm_bad++;
+    else if (!memcmp(b.pointer, guid, 16)) opr_dsm_query++;
+    else if (!memcmp(b.pointer, guid2, 16)) opr_dsm_bios++;
+    else opr_dsm_bad++;
+    return 0;
+}
+/* The kernel side of the layer's backlight class (fx-intelops round 2,
+ * addendum 2): what the platform was handed. */
+static struct { unsigned publishes, reports, withdraws; uint32_t max, brightness, type, value, tag; int error; } opr_bl;
+static int opr_bl_publish(void *ctx, uint32_t max, uint32_t brightness, uint32_t type)
+{
+    (void)ctx;
+    opr_bl.publishes++; opr_bl.max = max; opr_bl.brightness = brightness; opr_bl.type = type;
+    return 0;
+}
+static void opr_bl_report(void *ctx, uint32_t value, uint32_t tag, int error)
+{ (void)ctx; opr_bl.reports++; opr_bl.value = value; opr_bl.tag = tag; opr_bl.error = error; }
+static void opr_bl_withdraw(void *ctx) { (void)ctx; opr_bl.withdraws++; }
+/* The firmware's SWSCI handler (the _Lxx method the GSSCIE SCI runs, in
+ * the native scenario): answers GBDA "supported calls" with bit 0 (the
+ * requested-callbacks call) and every other function with no bits, exit
+ * status success, the indicator cleared (IGD OpRegion 2.0, mailbox 2). */
+#define OPR_PARM 0x204u
+static unsigned opr_sci_calls;
+static void opr_swsci_handler(void)
+{
+    uint32_t scic = opr32(OPR_SCIC);
+    if (!(scic & 1u)) return;
+    opr_sci_calls++;
+    opr_set32(OPR_PARM, (scic & 0xfffeu) == 0x8u ? 1u : 0u);
+    opr_set32(OPR_SCIC, (scic & 0xff00u) | (1u << 5));
+}
+static void scenario_display_opregion(bool video)
 {
     const struct display_chip *chip = &display_gen3[2];   /* 915GM: mobile, the panel on pipe B */
-    /* Round 0: no ACPI video backlight: video_detect answers native (the
-     * class device registered), so an ASLE request is acknowledged and
-     * ignored (asle_set_backlight 470-474). Round 1: a backlight-capable
-     * ACPI video output: the class device is skipped (intel_backlight.c
-     * 958) and the request sets the panel through
-     * intel_backlight_set_acpi, in combination mode with the LBPC byte. */
-    for (unsigned round = 0; round < 2; round++) {
-        mark(round ? "opregion: ACPI video backlight" : "opregion: native backlight");
-        struct i915_port_config cfg = display_config(chip, true, 2048);
-        opregion_fixture("IntelGraphicsMem");
-        opr_video = round ? LINUXDRM_ACPI_VIDEO_BACKLIGHT : 0;
-        if (round) { M.regs[D_BLC_PWM_CTL / 4] |= 1u << 16; M.lbpc = 0xff; }   /* BLM_LEGACY_MODE */
-        unsigned maps = opr_maps;
-        struct i915_port *p = NULL;
-        CHECK(!i915_port_create(&IO_DISPLAY, &cfg, &p));
-        struct i915_port_stats st; i915_port_stats(p, &st);
-        CHECK(opr_maps == maps + 1 && opr_unmaps == maps);
-        CHECK(st.opregion_version == 0x020000u && st.opregion_mboxes == 7u && st.opregion_vbt == 1u && st.opregion_live);
-        CHECK(st.connectors == chip->connectors - 1u);    /* the OpRegion's VBT, not the defaults */
-        /* swsci_setup: SCISEL and GSSCIE refused (two configuration writes:
-         * E8h=8000h, E8h=8001h), the first
-         * request waits its DSLP and keeps its indicator, the next two
-         * answer -EBUSY at once. */
-        CHECK(opr32(OPR_SCIC) == 0x9u && st.refused_writes == 2u + 1u);   /* + IER without a routed line */
-        /* intel_opregion_register -> resume: the driver is ready. */
-        CHECK(opr32(OPR_CHPD) == 1u && opr32(OPR_DRDY) == 1u && !opr32(OPR_CSTS));
-        CHECK(opr32(OPR_ARDY) == 1u && opr32(OPR_TCHE) == 2u);
-        uint32_t d0 = opr32(OPR_DIDL), d1 = opr32(OPR_DIDL + 4);
-        CHECK(((d0 == 0x400u && d1 == 0x100u) || (d0 == 0x100u && d1 == 0x400u)) && !opr32(OPR_DIDL + 8));
-        CHECK(opr32(OPR_CADL) == d0 && opr32(OPR_CADL + 4) == d1 && !opr32(OPR_CADL + 8));
-        uint32_t level, max;
-        int bl = i915_port_backlight(p, &level, &max);
-        CHECK(round ? bl == -ENODEV : !bl);
-        uint32_t pwm = M.regs[D_BLC_PWM_CTL / 4];
-        unsigned lbpc_writes = M.lbpc_writes;
-        CHECK(lbpc_writes == st.lbpc_writes);
-        /* The firmware's request: BCLP 128/255 valid, ASLC_SET_BACKLIGHT,
-         * then the ASLE interrupt (IIR I915_ASLE_INTERRUPT). */
-        opr_set32(OPR_BCLP, 0x80000000u | 128u);
-        opr_set32(OPR_ASLC, 1u << 1);
-        dm_raise(1u << 0);
-        display_settle(p, 2000000);
-        CHECK(!opr32(OPR_ASLC));                          /* answered, no failure bit */
-        if (round) {
-            CHECK(opr32(OPR_CBLV) == (0x80000000u | 51u)); /* DIV_ROUND_UP(128 * 100, 255) */
-            CHECK(M.regs[D_BLC_PWM_CTL / 4] != pwm && M.lbpc_writes > lbpc_writes);
-            i915_port_stats(p, &st);
-            CHECK(st.lbpc_writes == M.lbpc_writes);
-        } else CHECK(M.regs[D_BLC_PWM_CTL / 4] == pwm && !opr32(OPR_CBLV) && M.lbpc_writes == lbpc_writes);
-        /* The ACPI video notifier (intel_opregion_video_event): another
-         * class leaves CSTS; a video event clears it. */
-        opr_set32(OPR_CSTS, 3);
-        CHECK(!linuxdrm_acpi_event("battery", "BAT0", 0x80, 0));
+    /* Native (no ACPI video backlight): video_detect answers native, the
+     * class device is registered and published as the kernel's NATIVE
+     * method, a request reaches the panel at the next poll, and an ASLE
+     * request is acknowledged and ignored (asle_set_backlight 470-474);
+     * the firmware answers SWSCI. ACPI video (LCD0 with _BCL/_BCM): the
+     * class device is skipped (intel_backlight.c 958) and the ASLE request
+     * sets the panel through intel_backlight_set_acpi, in combination mode
+     * with the LBPC byte; the firmware does not answer SWSCI. */
+    mark(video ? "opregion: ACPI video backlight" : "opregion: native backlight");
+    struct i915_port_config cfg = display_config(chip, true, 2048);
+    opregion_fixture("IntelGraphicsMem");
+    if (video) { M.regs[D_BLC_PWM_CTL / 4] |= 1u << 16; M.lbpc = 0xff; }   /* BLM_LEGACY_MODE */
+    else M.swsci_sci = opr_swsci_handler;
+    unsigned maps = opr_maps;
+    struct i915_port *p = NULL;
+    CHECK(!i915_port_create(&IO_DISPLAY, &cfg, &p));
+    struct i915_port_stats st; i915_port_stats(p, &st);
+    CHECK(opr_maps == maps + 1 && opr_unmaps == maps);
+    CHECK(st.opregion_version == 0x020000u && st.opregion_mboxes == 7u && st.opregion_vbt == 1u && st.opregion_live);
+    CHECK(st.connectors == chip->connectors - 1u);    /* the OpRegion's VBT, not the defaults */
+    CHECK(opr_dsm_query == 1u && opr_dsm_bios == 1u && !opr_dsm_bad);   /* the GFX0 _DSMs through the companion */
+    /* swsci_setup (lead decision 4b): the SWSCI word written as the owner
+     * admits it (SCISEL, then GSSCIE: the SCI). Native: the firmware
+     * answers all three setup calls (GBDA supported calls, its requested
+     * callbacks, SBCB supported callbacks), each its own SCI (the driver
+     * clears GSSCIE before raising it again). ACPI video: no answer: the
+     * first request waits its DSLP and keeps its indicator, the second is
+     * not supported (-EINVAL), the third answers -EBUSY at once. */
+    if (video) CHECK(opr32(OPR_SCIC) == 0x9u && M.swsci_scis == 1u && M.swsci_writes == 2u);
+    else CHECK(opr_sci_calls == 3u && M.swsci_scis == 3u && M.swsci_writes == 6u && !(opr32(OPR_SCIC) & 1u));
+    CHECK(M.swsci == 0x8001u && st.swsci_writes == M.swsci_writes && st.refused_writes == 1u);   /* IER without a routed line */
+    /* intel_opregion_register -> resume: the driver is ready. */
+    CHECK(opr32(OPR_CHPD) == 1u && opr32(OPR_DRDY) == 1u && !opr32(OPR_CSTS));
+    CHECK(opr32(OPR_ARDY) == 1u && opr32(OPR_TCHE) == 2u);
+    uint32_t d0 = opr32(OPR_DIDL), d1 = opr32(OPR_DIDL + 4);
+    CHECK(((d0 == 0x400u && d1 == 0x100u) || (d0 == 0x100u && d1 == 0x400u)) && !opr32(OPR_DIDL + 8));
+    CHECK(opr32(OPR_CADL) == d0 && opr32(OPR_CADL + 4) == d1 && !opr32(OPR_CADL + 8));
+    uint32_t level, max;
+    int bl = i915_port_backlight(p, &level, &max);
+    CHECK(video ? bl == -ENODEV : !bl);
+    if (video) CHECK(!opr_bl.publishes && linuxdrm_backlight_request(1, 1) == -ENODEV);
+    else {
+        /* The class device published (BACKLIGHT_RAW, its range and level);
+         * a SET's value applied at the owner's next poll and reported. */
+        CHECK(opr_bl.publishes == 1 && opr_bl.type == 1u && opr_bl.max == max && opr_bl.brightness == level);
+        uint32_t target = max / 3u ? max / 3u : 1u;
+        CHECK(target != level && !linuxdrm_backlight_request(target, 1));
         display_settle(p, 1000000);
-        CHECK(opr32(OPR_CSTS) == 3u);
-        opr_set32(OPR_CEVT, round);
-        CHECK(!linuxdrm_acpi_event("video", "VID_", 0x80, 0));
+        uint32_t now = 0;
+        CHECK(!i915_port_backlight(p, &now, &max) && now == target);
+        CHECK(opr_bl.reports >= 1 && opr_bl.value == target && opr_bl.tag == 1u && !opr_bl.error);
+        /* Past max_brightness: backlight_device_set_brightness's -EINVAL,
+         * reported with the device's unchanged value. */
+        CHECK(!linuxdrm_backlight_request(max + 1u, 1));
         display_settle(p, 1000000);
-        CHECK(!opr32(OPR_CSTS));
-        /* The hand-over to the firmware: ARDY and DRDY clear while it owns
-         * the display, set again at the return. */
-        CHECK(!i915_port_display_suspend(p));
+        CHECK(!i915_port_backlight(p, &now, &max) && now == target);
+        CHECK(opr_bl.value == target && opr_bl.tag == 1u && opr_bl.error == -EINVAL);
+        level = now;
+    }
+    uint32_t pwm = M.regs[D_BLC_PWM_CTL / 4];
+    unsigned lbpc_writes = M.lbpc_writes;
+    i915_port_stats(p, &st);
+    CHECK(lbpc_writes == st.lbpc_writes);
+    /* The firmware's request: BCLP 128/255 valid, ASLC_SET_BACKLIGHT,
+     * then the ASLE interrupt (IIR I915_ASLE_INTERRUPT). */
+    opr_set32(OPR_BCLP, 0x80000000u | 128u);
+    opr_set32(OPR_ASLC, 1u << 1);
+    dm_raise(1u << 0);
+    display_settle(p, 2000000);
+    CHECK(!opr32(OPR_ASLC));                          /* answered, no failure bit */
+    if (video) {
+        CHECK(opr32(OPR_CBLV) == (0x80000000u | 51u)); /* DIV_ROUND_UP(128 * 100, 255) */
+        CHECK(M.regs[D_BLC_PWM_CTL / 4] != pwm && M.lbpc_writes > lbpc_writes);
         i915_port_stats(p, &st);
-        CHECK(!opr32(OPR_ARDY) && !opr32(OPR_DRDY) && !st.opregion_live);
-        CHECK(!i915_port_display_resume(p));
-        i915_port_stats(p, &st);
-        CHECK(opr32(OPR_ARDY) == 1u && opr32(OPR_DRDY) == 1u && st.opregion_live);
-        CHECK(!i915_port_destroy(p));
-        CHECK(opr_unmaps == opr_maps && !opr32(OPR_ARDY) && !opr32(OPR_DRDY));
-        CHECK(linuxdrm_acpi_event("video", "VID_", 0x80, 0) == -ENODEV);   /* the notifier left with the module */
-        CHECK(!M.error && M.allocs == M.frees && !M.runs_live);
+        CHECK(st.lbpc_writes == M.lbpc_writes);
+    } else CHECK(M.regs[D_BLC_PWM_CTL / 4] == pwm && !opr32(OPR_CBLV) && M.lbpc_writes == lbpc_writes);
+    /* The ACPI video notifier (intel_opregion_video_event): another
+     * class leaves CSTS; a video event clears it. */
+    opr_set32(OPR_CSTS, 3);
+    CHECK(!linuxdrm_acpi_event("battery", "BAT0", 0x80, 0));
+    display_settle(p, 1000000);
+    CHECK(opr32(OPR_CSTS) == 3u);
+    opr_set32(OPR_CEVT, video);
+    CHECK(!linuxdrm_acpi_event("video", "VID_", 0x80, 0));
+    display_settle(p, 1000000);
+    CHECK(!opr32(OPR_CSTS));
+    /* The hand-over to the firmware: ARDY and DRDY clear while it owns
+     * the display, set again at the return. */
+    CHECK(!i915_port_display_suspend(p));
+    i915_port_stats(p, &st);
+    CHECK(!opr32(OPR_ARDY) && !opr32(OPR_DRDY) && !st.opregion_live);
+    CHECK(!i915_port_display_resume(p));
+    i915_port_stats(p, &st);
+    CHECK(opr32(OPR_ARDY) == 1u && opr32(OPR_DRDY) == 1u && st.opregion_live);
+    CHECK(!i915_port_destroy(p));
+    CHECK(opr_unmaps == opr_maps && !opr32(OPR_ARDY) && !opr32(OPR_DRDY));
+    CHECK(linuxdrm_acpi_event("video", "VID_", 0x80, 0) == -ENODEV);   /* the notifier left with the module */
+    /* The class device left with the module: withdrawn once. */
+    CHECK(opr_bl.withdraws == (video ? 0u : 1u) && linuxdrm_backlight_request(1, 1) == -ENODEV);
+    /* One allocation stays: the layer's PCI device of GFX0's companion
+     * (acpi_get_pci_dev, find_video's walk), kept for the boot as Linux's
+     * ACPI devices are. */
+    CHECK(!M.error && M.allocs == M.frees + 1u && !M.runs_live);
+    if (video) {
+        puts("PASS i915 OpRegion (ACPI video): LCD0 _BCL/_BCM in the kernel's nodes, video_detect.c acpi_video, class "
+             "device skipped, ASLE backlight served (CBLV, LBPC), SWSCI written as the owner admits it (unanswered: DSLP, "
+             "-EINVAL, -EBUSY), GFX0 _DSM, DIDL/CADL, ARDY/DRDY across the hand-over, the video notifier clears CSTS");
+        return;
     }
     /* No OpRegion (ASLS 0), a wrong signature, a refused mapping: the
      * module runs without one (intel_opregion_setup's answer is optional),
      * with the defaults' TV encoder, and gives back what it mapped. */
     for (unsigned failure = 0; failure < 3; failure++) {
-        struct i915_port_config cfg = display_config(chip, true, 2048);
+        cfg = display_config(chip, true, 2048);
         opregion_fixture(failure == 1 ? "IntelGraphicsMeM" : "IntelGraphicsMem");
         if (!failure) M.asls = 0;
         opr_refuse = failure == 2;
-        unsigned maps = opr_maps;
-        struct i915_port *p = NULL;
+        maps = opr_maps;
+        p = NULL;
         CHECK(!i915_port_create(&IO_DISPLAY, &cfg, &p));
-        struct i915_port_stats st; i915_port_stats(p, &st);
+        i915_port_stats(p, &st);
         CHECK(opr_maps == maps + (failure == 1 ? 1u : 0u) && opr_unmaps == opr_maps);
         CHECK(!st.opregion_version && !st.opregion_live && st.refused_writes == 1u && st.connectors == chip->connectors);
         CHECK(!opr32(OPR_ARDY) && !opr32(OPR_DRDY));
         CHECK(linuxdrm_acpi_event("video", "VID_", 0x80, 0) == -ENODEV);
         CHECK(!i915_port_display_suspend(p) && !i915_port_display_resume(p));
         CHECK(!i915_port_destroy(p));
-        CHECK(!M.error && M.allocs == M.frees && !M.runs_live);
+        CHECK(!M.error && M.allocs == M.frees && !M.runs_live);   /* counted from model_reset: the companion device is older */
         opr_refuse = false;
     }
-    puts("PASS i915 OpRegion: memremap of the firmware's NVS, VBT from mailbox 4, SWSCI refused (DSLP then -EBUSY), DIDL/CADL, ARDY/DRDY across the hand-over, ASLE backlight ignored when native and served (CBLV, LBPC) with ACPI video, the video notifier clears CSTS, unmapped at the unbind; no/invalid/unmappable OpRegion");
+    CHECK(opr_bl.publishes == 4u && opr_bl.withdraws == 4u);   /* each binding's class device, then gone */
+    puts("PASS i915 OpRegion (native): no ACPI video backlight in the kernel's nodes, video_detect.c native, the class "
+         "device published as the kernel's NATIVE method and a request applied at the next poll, ASLE backlight ignored, "
+         "SWSCI answered by the firmware (three setup calls), GFX0 _DSM, DIDL/CADL, ARDY/DRDY across the hand-over, the "
+         "video notifier clears CSTS, unmapped at the unbind; no/invalid/unmappable OpRegion");
 }
 /* The pipes that show a picture now, as a mask (bit 0 pipe A, bit 1 pipe
  * B): the pipe enabled with a primary plane enabled on it. The hardware
@@ -3694,6 +3842,122 @@ static void scenario_display_irq(bool routed)
            routed ? "proven attachment enables upstream IER and dispatches interrupts" : "missing route keeps IER clear and polls upstream");
 }
 
+/* fx-intelops round 2: the ioctl table's entries that answered -EINVAL ("no
+ * function" in drm_ioctl) have upstream's handlers (i915_driver.c 1883-1891):
+ * REG_READ (i915_ioctl.c), the PERF ioctls (i915_perf.c) and QUERY
+ * (i915_query.c with gt/intel_sseu.c), each DRM_RENDER_ALLOW. Their
+ * gen2/gen3 answers, on a primary and a render file: */
+static void ioctl_table_file(struct linuxdrm_file *c, const char *what)
+{
+    /* REG_READ: the whitelist (i915_ioctl.c 29-37) starts at graphics
+     * version 4: RING_TIMESTAMP(RENDER_RING_BASE) 0x2358 is -EINVAL. */
+    struct drm_i915_reg_read rr = { .offset = 0x2358 };
+    CHECK(ioc(c, DRM_IOCTL_I915_REG_READ, &rr) == -EINVAL && rr.val == 0);
+    rr.offset = 0x2358 | I915_REG_READ_8B_WA;
+    CHECK(ioc(c, DRM_IOCTL_I915_REG_READ, &rr) == -EINVAL && rr.val == 0);
+    /* PERF: i915_perf_init sets no OA operation below Haswell, perf->i915
+     * stays NULL and every PERF ioctl is -ENOTSUPP (include/linux/errno.h
+     * 524), not drm_ioctl's -EINVAL; the revision is i915_perf.c's own. */
+    struct drm_i915_perf_open_param po = { .flags = 0 };
+    CHECK(ioc(c, DRM_IOCTL_I915_PERF_OPEN, &po) == -524);
+    struct drm_i915_perf_oa_config oc = { .n_mux_regs = 0 };
+    CHECK(ioc(c, DRM_IOCTL_I915_PERF_ADD_CONFIG, &oc) == -524);
+    uint64_t config_id = 1;
+    CHECK(ioc(c, DRM_IOCTL_I915_PERF_REMOVE_CONFIG, &config_id) == -524);
+    int revision = 0;
+    CHECK(!getparam(c, I915_PARAM_PERF_REVISION, &revision) && revision == 5);
+    /* QUERY, first call: the lengths (i915_query.c copy_query_item). */
+    struct drm_i915_query_item items[7] = {
+        { .query_id = DRM_I915_QUERY_ENGINE_INFO },
+        { .query_id = DRM_I915_QUERY_MEMORY_REGIONS },
+        { .query_id = DRM_I915_QUERY_TOPOLOGY_INFO },       /* no slices below gen7.5: -ENODEV */
+        { .query_id = DRM_I915_QUERY_PERF_CONFIG, .flags = DRM_I915_QUERY_PERF_CONFIG_LIST },   /* no OA: -ENODEV */
+        { .query_id = DRM_I915_QUERY_HWCONFIG_BLOB },       /* no GuC table: -ENODEV */
+        { .query_id = DRM_I915_QUERY_GEOMETRY_SUBSLICES },  /* before 12.50: -ENODEV */
+        { .query_id = 99 },                                 /* unknown id: -EINVAL in the item */
+    };
+    struct drm_i915_query q = { .num_items = 7, .items_ptr = (uintptr_t)items };
+    CHECK(!ioc(c, DRM_IOCTL_I915_QUERY, &q));
+    const int32_t engine_len = (int32_t)(sizeof(struct drm_i915_query_engine_info) + sizeof(struct drm_i915_engine_info));
+    const int32_t region_len = (int32_t)(sizeof(struct drm_i915_query_memory_regions) + sizeof(struct drm_i915_memory_region_info));
+    if (items[0].length != engine_len || items[1].length != region_len)
+        fprintf(stderr, "%s query lengths: engines %d (expected %d), regions %d (expected %d)\n", what,
+                items[0].length, engine_len, items[1].length, region_len);
+    CHECK(items[0].length == engine_len);   /* one uAPI engine: RCS0 */
+    CHECK(items[1].length == region_len);   /* system memory; stolen is private (gem/i915_gem_stolen.c 883) */
+    CHECK(items[2].length == -ENODEV && items[3].length == -ENODEV && items[4].length == -ENODEV);
+    CHECK(items[5].length == -ENODEV && items[6].length == -EINVAL);
+    /* Second calls: the data. */
+    union { struct drm_i915_query_engine_info info; unsigned char bytes[256]; } engines;
+    memset(&engines, 0, sizeof(engines));
+    struct drm_i915_query_item item = { .query_id = DRM_I915_QUERY_ENGINE_INFO, .length = engine_len,
+                                        .data_ptr = (uintptr_t)&engines };
+    q = (struct drm_i915_query){ .num_items = 1, .items_ptr = (uintptr_t)&item };
+    CHECK(!ioc(c, DRM_IOCTL_I915_QUERY, &q) && item.length == engine_len);
+    CHECK(engines.info.num_engines == 1);
+    CHECK(engines.info.engines[0].engine.engine_class == I915_ENGINE_CLASS_RENDER);
+    CHECK(engines.info.engines[0].engine.engine_instance == 0);
+    CHECK(engines.info.engines[0].flags == I915_ENGINE_INFO_HAS_LOGICAL_INSTANCE);
+    CHECK(engines.info.engines[0].logical_instance == 0);
+    union { struct drm_i915_query_memory_regions info; unsigned char bytes[256]; } regions;
+    memset(&regions, 0, sizeof(regions));
+    item = (struct drm_i915_query_item){ .query_id = DRM_I915_QUERY_MEMORY_REGIONS, .length = region_len,
+                                         .data_ptr = (uintptr_t)&regions };
+    CHECK(!ioc(c, DRM_IOCTL_I915_QUERY, &q) && item.length == region_len);
+    const struct drm_i915_memory_region_info *r = &regions.info.regions[0];
+    CHECK(regions.info.num_regions == 1);
+    CHECK(r->region.memory_class == I915_MEMORY_CLASS_SYSTEM && r->region.memory_instance == 0);
+    CHECK(r->probed_size > 0 && r->probed_cpu_visible_size == r->probed_size);
+    CHECK(r->unallocated_size == r->probed_size);       /* !perfmon_capable(): the probed size (i915_query.c) */
+    /* Upstream's refusals: a short buffer, nonzero output fields, query
+     * flags, query id 0. */
+    memset(&engines, 0, sizeof(engines));
+    item = (struct drm_i915_query_item){ .query_id = DRM_I915_QUERY_ENGINE_INFO, .length = engine_len - 1,
+                                         .data_ptr = (uintptr_t)&engines };
+    CHECK(!ioc(c, DRM_IOCTL_I915_QUERY, &q) && item.length == -EINVAL);
+    engines.info.num_engines = 1;
+    item = (struct drm_i915_query_item){ .query_id = DRM_I915_QUERY_ENGINE_INFO, .length = engine_len,
+                                         .data_ptr = (uintptr_t)&engines };
+    CHECK(!ioc(c, DRM_IOCTL_I915_QUERY, &q) && item.length == -EINVAL);
+    q.flags = 1;
+    CHECK(ioc(c, DRM_IOCTL_I915_QUERY, &q) == -EINVAL);
+    q.flags = 0;
+    item = (struct drm_i915_query_item){ .query_id = 0 };
+    CHECK(ioc(c, DRM_IOCTL_I915_QUERY, &q) == -EINVAL);
+}
+static void ioctl_table_chip(uint16_t device, uint16_t bridge, bool gen3, const char *platform)
+{
+    model_reset(device, bridge, gen3);
+    struct i915_port_config cfg = config(device, bridge, gen3);
+    struct i915_port *p = NULL;
+    int e = i915_port_create(&IO, &cfg, &p);
+    if (e) fprintf(stderr, "create %04x: %d (%s) %s\n", device, e, M.error ? M.error : "", M.lastlog);
+    CHECK(!e && p);
+    struct i915_port_stats st;
+    i915_port_stats(p, &st);
+    CHECK(st.graphics_ver == (gen3 ? 3 : 2) && st.engine && !strcmp(st.platform, platform));
+    struct linuxdrm_file *f, *render;
+    CHECK(!file_open(p, 61, &f));
+    CHECK(!linuxdrm_open(i915_port_device(p), 62, 1, &render));
+    ioctl_table_file(f, "primary");
+    ioctl_table_file(render, "render");
+    i915_port_stats(p, &st);
+    CHECK(!st.faults && !M.error);
+    CHECK(!linuxdrm_close(render) && !linuxdrm_close(f));
+    e = i915_port_destroy(p);
+    if (e) fprintf(stderr, "destroy %04x: %d %s\n", device, e, M.lastlog);
+    CHECK(!e);
+    check_handback();
+    printf("PASS i915 port %04x (%s): REG_READ -EINVAL (whitelist from gen4), PERF_OPEN/ADD_CONFIG/REMOVE_CONFIG "
+           "-ENOTSUPP, PERF_REVISION 5, QUERY engine info (RCS0) and memory regions with data, topology/perf/"
+           "hwconfig/geometry -ENODEV, upstream refusals, on primary and render files\n", device, platform);
+}
+static void scenario_ioctl_table(void)
+{
+    ioctl_table_chip(0x3582, 0x3580, false, "I85X");     /* gen2: 855GM */
+    ioctl_table_chip(0x2592, 0x2590, true, "I915GM");    /* gen3: 915GM */
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -3703,8 +3967,13 @@ int main(int argc, char **argv)
     if (only && !strcmp(only, "display-dmi")) {
         platform.dmi_read = display_dmi_read;
         CHECK(!linuxdrm_init(&platform));
-    } else if (only && !strcmp(only, "display-opregion")) {
-        platform.firmware_map = opr_map; platform.firmware_unmap = opr_unmap; platform.acpi_video = opr_acpi_video;
+    } else if (only && (!strcmp(only, "display-opregion") || !strcmp(only, "display-opregion-video"))) {
+        platform.firmware_map = opr_map; platform.firmware_unmap = opr_unmap;
+        platform.acpi_nodes = opr_nodes; platform.acpi_node = opr_node; platform.acpi_evaluate = opr_evaluate;
+        platform.pci_function = opr_pci_function;
+        platform.backlight_publish = opr_bl_publish; platform.backlight_report = opr_bl_report;
+        platform.backlight_withdraw = opr_bl_withdraw;
+        opr_acpi_backlight = !strcmp(only, "display-opregion-video");
         CHECK(!linuxdrm_init(&platform));
     } else if (only && (!strcmp(only, "display-irq") || !strcmp(only, "display-reset-failure-irq"))) {
         platform.irq_attach = model_irq_attach; platform.irq_detach = model_irq_detach;
@@ -3734,7 +4003,8 @@ int main(int argc, char **argv)
     RUN("display-gen2", scenario_display_gen2());
     RUN("display-gen3", scenario_display_gen3());
     RUN("display-dmi", scenario_display_dmi());
-    if (only && !strcmp(only, "display-opregion")) scenario_display_opregion();   /* its own platform */
+    if (only && !strcmp(only, "display-opregion")) scenario_display_opregion(false);         /* its own platform */
+    if (only && !strcmp(only, "display-opregion-video")) scenario_display_opregion(true);    /* its own process */
     RUN("display-hotplug", scenario_display_hotplug());
     RUN("display-biosfb", scenario_display_biosfb());
     RUN("display-reset-gen2", scenario_display_reset(false));
@@ -3750,6 +4020,7 @@ int main(int argc, char **argv)
     RUN("display-overlay-gen3", scenario_display_overlay(true));
     RUN("display-irq", scenario_display_irq(true));
     RUN("display-irq-fallback", scenario_display_irq(false));
+    RUN("ioctl-table", scenario_ioctl_table());   /* fx-intelops round 2 */
     if (only && !strcmp(only, "display-fail")) scenario_display_fail();   /* leaves the device quarantined */
     if (only && !strcmp(only, "display-rollback-fail")) scenario_display_rollback_fail();
     if (only && !strcmp(only, "lost")) scenario_lost();   /* last: leaves the device quarantined */

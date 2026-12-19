@@ -474,3 +474,58 @@ window stays for the boot (the kernel's MMIO window allocator does not free).
 Host evidence: `tests/host/linuxdrm/acpi_test.c` (test_linuxdrm.py),
 `tests/host/linuxdrm_kernel_test.c` (firmware memremap) and the i915
 `display-opregion` scenario.
+
+## fx-intelops round 2 (2026-12-19): ACPI device nodes and the backlight class
+
+No upstream file of this tree changes.
+
+ACPI device nodes (lead item 5). `drivers/acpi/video_detect.c` (v6.1.100)
+is now compiled whole from `third_party/linux-acpi-6.1.100` (its notice,
+licence and hashes there) instead of being restated: its command-line
+parsing (empty `acpi_video_backlight_string`, no kernel command line), its
+DMI quirk table (through the layer's DMI services), the nvidia-wmi-ec and
+apple-gmux checks, the `find_video` walk and `__acpi_video_get_backlight_type`
+814-874. `linuxdrm/acpi.c` serves what it and the modules' ACPI code call
+(`include/ciuki_linuxdrm_acpi.h`, `acpi_include/linux/{acpi,pci,pnp,backlight}.h`)
+over the kernel's ACPI device nodes (platform `acpi_nodes`/`acpi_node`/
+`acpi_wmi`/`acpi_evaluate`/`pci_function`, `src/kernel/include/ciuki/acpi_nodes.h`):
+`acpi_walk_namespace` (drivers/acpi/acpica/nswalk.c order), `acpi_fetch_acpi_dev`,
+`acpi_match_device_ids`, `acpi_has_method`, `acpi_is_video_device` and
+`acpi_backlight_cap_match` (drivers/acpi/scan.c), PCI companions with
+`find_child_checks` scoring (drivers/acpi/glue.c), `acpi_get_pci_dev`,
+`pci_get_device` (drivers/pci/search.c), `acpi_evaluate_object`,
+`acpi_evaluate_dsm`, `acpi_check_dsm` (drivers/acpi/utils.c 742-768) and
+`wmi_evaluate_method`, the results relocated from the kernel's answer. The
+former platform bit "an output with _BCL and _BCM" is gone. The kernel
+platform waits for the node inventory, bounded at 15000 ms, before the first
+probe (`linuxdrm/kernel.c ldk_acpi_settle`, lead decision 4c).
+
+Backlight class (lead decision 4a, addendum 2). `linuxdrm/backlight.c` with
+the opt-in header `include/ciuki_linuxdrm_backlight.h` is one shared copy of
+`drivers/video/backlight/backlight.c` (v6.1.100, blob
+b788ff3d0f45ea0c1cd751a01b83762ad53a69d0) for every display module:
+`include/linux/backlight.h` 23-461 (enums, `backlight_ops`,
+`backlight_properties`, `struct backlight_device`, `backlight_update_status`,
+`bl_get_data`, the FB_BLANK helpers when the module has `<linux/fb.h>`),
+`backlight_device_register` 405-462 (props copied, an invalid type made
+`BACKLIGHT_RAW` with a WARN, `BACKLIGHT_REGISTERED` notified),
+`backlight_device_unregister` 520-549, `backlight_device_set_brightness`
+230-251 (`-EINVAL` past `max_brightness`), `backlight_force_update` 384-402,
+`backlight_device_get_by_name` (a reference) and `_by_type`,
+`backlight_register_notifier`/`_unregister_notifier` 574-595 and
+`actual_brightness_show` 288-305 for the value read back. The layer's
+names carry the `ldrm_` prefix behind the header's macros, so a module that
+still defines Linux's names (radeon's `excluded.c`) links unchanged. Its
+CiukiOS side: the oldest registered device of the bound module is published
+to the kernel through the optional platform callbacks `backlight_publish`,
+`backlight_report` and `backlight_withdraw` (the kernel's NATIVE method,
+`core/backlight.c`); `linuxdrm_backlight_request` (a seam, any context)
+queues one value (a newer one replaces it, counted), applied by
+`backlight_device_set_brightness` at the owner's next deferred-work point
+with no layer lock held (`port.c run_deferred`, as sysfs writes run in
+process context), and reported back with the device's value; a quarantined
+or lost binding answers `-EIO`; the unbind withdraws the device and
+publishes the next one; what a module left registered is unlinked at the
+unbind with a record. Host evidence: `tests/host/linuxdrm/backlight_test.c`
+(test_linuxdrm.py), `tests/host/linuxdrm_kernel_test.c` (the NATIVE method)
+and the i915 `display-opregion` scenarios.

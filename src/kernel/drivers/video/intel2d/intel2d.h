@@ -97,6 +97,9 @@ int intel_engine_handover(struct intel_engine *, struct intel_handover *);
  * window entries and HWS_PGA/HWSTAM, then starts the 2D ring again and runs
  * the 2D self-check. A refusal leaves the engine handed (not started). */
 int intel_engine_takeback(struct intel_engine *, uint64_t deadline);
+/* fx-intelops round 2 addendum: the same checks, the engine left stopped
+ * and no longer handed (the owner's stop proceeds to intel_engine_stop). */
+int intel_engine_release(struct intel_engine *);
 void intel_engine_quarantine(struct intel_engine *, const char *);
 extern const struct display_driver intel2d_gen2_driver, intel2d_gen3_driver;
 #endif

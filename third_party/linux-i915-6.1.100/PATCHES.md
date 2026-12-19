@@ -134,7 +134,10 @@ copies (the test checks it) but are compiled once, by the layer.
 - `src/kernel/drivers/video/intel2d/i915/device.c`: the seam
   (`i915_port.h`), `struct drm_driver` (`i915_driver.c` 1812-1938 minus KMS,
   syncobj, PRIME, dumb buffers, mmap and the ioctls of units not compiled:
-  NULL entries, which `drm_ioctl` answers `-EINVAL`), the
+  NULL entries, which `drm_ioctl` answers `-EINVAL`; later rounds restored
+  them: KMS, dumb buffers and mmap in rounds 8 and 11, the overlay ioctls in
+  fx-intelops round 2 of 2026-12-03, REG_READ, PERF and QUERY in fx-intelops
+  round 2 of 2026-12-19, so no entry is NULL any more), the
   `struct linuxdrm_module` and its probe/remove glue around `linuxdrm_bind`.
   Round 7's `i915_port_gtt_copy` (a software fence emulation behind the
   private GTT_COPY request) is gone in round 8: clients map objects through
@@ -341,7 +344,9 @@ copy.
   `device.c`: the `drm_driver` has `DRIVER_MODESET | DRIVER_ATOMIC`,
   `dumb_create`, `dumb_map_offset`, `lastclose` and the
   `GET_PIPE_FROM_CRTC_ID` and `SET_SPRITE_COLORKEY` ioctls as upstream; the
-  overlay ioctls stay NULL (plan P4e); the module record declares
+  overlay ioctls stayed NULL until plan P4e (since fx-intelops round 2 of
+  2026-12-03 they are `display/intel_overlay.c`'s, `DRM_MASTER`); the module
+  record declares
   `LINUXDRM_KMS_PROVIDER` with `LINUXDRM_SVC_KMS | LINUXDRM_SVC_VBLANK`.
 - **Glue** `excluded_display.c`: 216 functions of units not compiled, in
   three kinds: 133 EXCLUDED (a fault if reached), 70 ABSENT (the upstream
@@ -598,3 +603,86 @@ entry points at upstream's places: `intel_opregion_setup` after
 `intel_opregion_unregister` from `intel_display_driver_unregister` (or at a
 failed probe's teardown). The ASLE interrupt is upstream's
 (`i915_irq.c` I915_ASLE_INTERRUPT and the PIPESTAT BLC event).
+
+## fx-intelops round 2 (2026-12-19): the ioctl table's handlers, no new patch
+
+No upstream hunk; four whole units added, vendored byte-identical from tag
+v6.1.100 of https://github.com/gregkh/linux (bytes from
+`https://raw.githubusercontent.com/gregkh/linux/v6.1.100/<path>`, git blob ids
+equal to the GitHub contents API; `SHA256SUMS`, `UPSTREAM.json` record
+`intelops_round2_ioctls`): `drivers/gpu/drm/i915/i915_ioctl.c` (with
+`i915_ioctl.h`), `i915_query.c` (with `i915_query.h`), `i915_perf.c` and
+`gt/intel_sseu.c`, all `i915-y` units of the i915 Makefile, compiled by the
+recipe's `IOCTLS` list. `device.c`'s table now names upstream's handlers with
+upstream's flags (`i915_driver.c` 1883-1891): `I915_REG_READ`
+`i915_reg_read_ioctl`, `I915_PERF_OPEN`/`ADD_CONFIG`/`REMOVE_CONFIG`
+`i915_perf_*_ioctl`, `I915_QUERY` `i915_query_ioctl`, each
+`DRM_RENDER_ALLOW`. On gen2/gen3 they answer as Linux 6.1 does: `REG_READ`
+`-EINVAL` (its whitelist, `RING_TIMESTAMP`, starts at graphics version 4),
+the PERF ioctls `-ENOTSUPP` (`i915_perf_init` sets no OA operation below
+Haswell, so `perf->i915` stays NULL), `QUERY` the engine list (RCS0) and the
+system memory region with data, `-ENODEV` for topology (no slices),
+perf configs, the hwconfig blob and geometry subslices.
+
+CiukiOS glue at upstream's places: `i915_perf_init` before
+`intel_gt_assign_ggtt` (`i915_driver_hw_probe` 612, `probe.c`),
+`i915_perf_fini` where `i915_driver_hw_remove` runs (712, `probe.c`
+teardown, also the probe's `err_perf` unwinding), `i915_perf_register`
+after `drm_dev_register` and `i915_perf_unregister` before
+`drm_dev_unregister` (747, 784, `device.c`), and
+`i915_perf_sysctl_register`/`_unregister` in the module's init functions
+(`i915_module.c` 73-74, `probe.c`). `I915_PARAM_PERF_REVISION` now comes
+from `i915_perf.c`'s own `i915_perf_ioctl_version`.
+
+Overlay additions (`include/ciuki_i915_overlay.h`, upstream semantics):
+`lib/bitmap.c` `bitmap_from_arr32` (both word sizes), `bitmap_intersects`,
+`bitmap_shift_right` and `include/linux/bitmap.h` `bitmap_copy_clear_tail`;
+`kernel/time/hrtimer.c` `hrtimer_forward` and `hrtimer_forward_now` on the
+overlay's hrtimers (resolution one tick, `LOW_RES_NSEC` without
+`CONFIG_HIGH_RES_TIMERS`); `poll_wait` as `include/linux/poll.h`'s function
+instead of the layer's function-like macro, which would expand the stream
+operation call `stream->ops->poll_wait(...)`; `fs/anon_inodes.c`
+`anon_inode_getfd` over the overlay's descriptor policy (no descriptor to
+give: `-EOPNOTSUPP`, never reached on gen2/gen3); `lib/uuid.c`
+`uuid_is_valid`; `struct kobj_attribute` with its `show`/`store` members
+(`include/linux/kobject.h` 143-149); `include/linux/sysfs.h` without
+`CONFIG_SYSFS` (`sysfs_create_group` 0, `sysfs_remove_group` nothing,
+`sysfs_attr_init` empty) and `S_IRUGO`; `include/linux/sysctl.h` without
+`CONFIG_SYSCTL` (`struct ctl_table`, `register_sysctl` NULL,
+`unregister_sysctl_table` nothing).
+
+`excluded.c`: `kobject_create_and_add`/`kobject_put` (`lib/kobject.c`) and
+`intel_gt_clock_interval_to_ns`/`intel_gt_ns_to_clock_interval`
+(`gt/intel_gt_clock_utils.c`) are EXCLUDED: only `i915_perf.c`'s OA paths
+name them, after `perf->i915` is set; `sysctl_vals` and
+`proc_dointvec_minmax` (`-ENOSYS`) are `kernel/sysctl.c`'s definitions
+without `CONFIG_PROC_SYSCTL`. The former stubs of `intel_sseu.c`
+(`intel_sseu_info_init`, `intel_sseu_dump`, `intel_sseu_subslice_total`,
+`intel_sseu_get_hsw_subslices`, `intel_slicemask_from_xehp_dssmask`) and of
+`i915_perf_ioctl_version` are gone: the compiled units define them
+(`intel_sseu_info_init` has no branch below Haswell, so the topology stays
+empty, as before).
+
+## fx-intelops round 2, addendum 2 (2026-12-19): the layer's backlight class
+
+No upstream hunk. `CONFIG_BACKLIGHT_CLASS_DEVICE` stays on, but the class is
+no longer the overlay's private copy kept by `display.c`: `ciuki_i915_display.h`
+includes the shared layer's `ciuki_linuxdrm_backlight.h`
+(`src/kernel/drivers/video/linuxdrm/backlight.c`, Linux v6.1.100
+`drivers/video/backlight/backlight.c`, see
+`third_party/linux-drm-6.1.100/PATCHES.md`), and `display/intel_backlight.c`
+links to it unchanged: `intel_backlight_device_register` (941-1021)
+registers `intel_backlight` only when `acpi_video_backlight_use_native()`
+answers true (958, `drivers/acpi/video_detect.c` compiled whole in the
+layer), and `intel_backlight_device_unregister` (1023-1031) removes it. The port's
+backlight seam (`i915_port_backlight`, `_set`) finds the binding's device
+through the layer (`ldrm_backlight_of`), and `i915_port_stats` counts them
+(`ldrm_backlight_count`). The layer publishes the device to the kernel's
+NATIVE brightness method (`core/backlight.c`, third after ACPI video and
+the ThinkPad NVRAM level), so call 73 and the ACPI video bus's brightness
+notifications reach it; `asle_set_backlight` (`intel_opregion.c` 470-474)
+still ignores the firmware's ASLE requests when the type is native. The
+SWSCI configuration word (E8h) is written through the owner with the
+display lent (lead decision 4b; `glue.c`, `driver.c` admits only SCISEL and
+GSSCIE changes), and the firmware's IGD handlers reach the OpRegion and
+E4h/E8h through the ACPI runtime's grant (`src/kernel/acpi/regions.c`).

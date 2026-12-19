@@ -4040,3 +4040,22 @@ first is i915's OpRegion (family contract `f7-family-intel-gen2-gen3.md`,
 final-round section). Leftover mappings and notifiers are given back at the
 unbind with a record. Host evidence: `tests/host/test_linuxdrm.py`
 (`linuxdrm/acpi_test.c`), `tests/host/test_linuxdrm_kernel.py`.
+
+## fx-intelops round 2 (2026-12-19): the shared backlight class and ACPI nodes
+
+The layer's ACPI services now run over the kernel's ACPI device nodes
+(platform `acpi_nodes`, `acpi_node`, `acpi_wmi`, `acpi_evaluate`,
+`pci_function`; `src/kernel/include/ciuki/acpi_nodes.h`) and compile
+`drivers/acpi/video_detect.c` whole; the platform bit for an ACPI backlight
+output is gone. The layer adds the backlight class
+(`linuxdrm/backlight.c`, `include/ciuki_linuxdrm_backlight.h`: Linux v6.1.100
+`drivers/video/backlight/backlight.c` register, update, get and unregister,
+the notifier chain), opt-in for every family: a module that includes the
+header gets the layer's class under Linux's names. The bound module's oldest
+device is the kernel's `CIUKI_BACKLIGHT_NATIVE` brightness method (optional
+platform callbacks `backlight_publish`, `backlight_report`,
+`backlight_withdraw`; seam `linuxdrm_backlight_request`, applied at the
+owner's next deferred-work point). The radeon and nouveau ports link their
+upstream backlight code to it after their merge. Records:
+`third_party/linux-drm-6.1.100/PATCHES.md`, family contract
+`f7-family-intel-gen2-gen3.md` (round 2 section).

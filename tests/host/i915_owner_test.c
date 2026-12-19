@@ -69,9 +69,14 @@ void hangdiag_event(enum hd_event event,const char *source,const char *reason)
     gpu_faults++;
 }
 const struct fb_device *fbdev_get(void) { return &owner_fb; }
+/* fx-intelops round 2 addendum: set while the 2D owner's stop runs, which
+ * holds the presenter (fbdev.c change_admit): nothing under it may take the
+ * presenter again (a non-recursive kmutex: a deadlock in the kernel). */
+static bool presenter_held;
+static unsigned releases;
 int fbdev_accel_exclusive(const struct fb_device *fb,int (*fn)(void *),void *ctx)
-{ CHECK(fb==&owner_fb); return fn(ctx); }
-int fbdev_render3d_enter(uint32_t generation) { return generation==owner_fb.generation ? 0 : -EBUSY; }
+{ CHECK(fb==&owner_fb && !presenter_held); return fn(ctx); }
+int fbdev_render3d_enter(uint32_t generation) { CHECK(!presenter_held); return generation==owner_fb.generation ? 0 : -EBUSY; }
 void fbdev_render3d_leave(void) { }
 int fbdev_kms_begin(void) { CHECK(!guard); guard=true; can_draw=false; return 0; }
 int fbdev_kms_publish(const struct fb_device *fb)
@@ -135,6 +140,7 @@ bool intel2d_i915_live(void) { return !M.lost; }
 uint64_t intel2d_i915_now_us(void) { return M.clock/1000u; }
 int intel2d_i915_handover(struct intel_handover *h) { return intel_engine_handover(&owner_engine,h); }
 int intel2d_i915_takeback(void) { takebacks++;return intel_engine_takeback(&owner_engine,o_now(NULL)+INTEL_WAIT_US); }
+int intel2d_i915_release(void) { releases++;return intel_engine_release(&owner_engine); }
 void intel2d_i915_quarantine(const char *why) { intel_engine_quarantine(&owner_engine,why); }
 void intel2d_i915_revoke(void) { M.lost=true;revocations++; }
 int intel2d_i915_display_lease(bool acquire)
@@ -173,6 +179,29 @@ void render3d_init(struct render3d_service *s,const struct render3d_host *h,uint
     const struct render3d_backend *b,void *device,struct render3d_extent heap)
 { (void)heap; s->host=*h;s->generation=generation;s->backend=b;s->device=device;s->admission=true; }
 void render3d_device_lost(struct render3d_service *s) { s->quarantined=true;s->admission=false; }
+/* render3d.c is not linked: its close as this fixture's services need it,
+ * with no contexts or jobs (render3d.c render3d_close_retained 930-934,
+ * render3d_close 972-978 and close_excluded 979-1003). */
+bool render3d_close_retained(const struct render3d_service *s,int error)
+{
+    return s && error==-EIO && s->quarantined && !s->busy && !s->queued &&
+        !__atomic_load_n(&s->drm_exclusive,__ATOMIC_SEQ_CST) && !__atomic_load_n(&s->drm_users,__ATOMIC_SEQ_CST);
+}
+int render3d_close(struct render3d_service *s)
+{
+    if (!render3d_drm_exclude(s)) return -EBUSY;
+    int e=s->drm ? drm_close_excluded(s) : 0;
+    if (!e) {
+        s->admission=false;
+        if (s->busy) e=-EBUSY;
+        else {
+            if (!s->quarantined && s->backend && s->backend->detach) s->backend->detach(s,s->device);
+            e=s->quarantined && !s->hardware_retired ? -EIO : 0;
+        }
+    }
+    render3d_drm_unexclude(s);
+    return e;
+}
 static void *owner_alloc(void *ctx,size_t bytes) { (void)ctx;return calloc(1,bytes); }
 static void owner_free(void *ctx,void *p) { (void)ctx;free(p); }
 static int owner_ioctl(const struct drm_driver *driver,void *client,uint32_t cmd,void *arg)
@@ -194,7 +223,9 @@ int main(int argc,char **argv)
     bind_publish_failure=!strcmp(scenario,"bind-publish-failure");
     fail_publish=bind_publish_failure;
     model_memory_alloc();
-    if (!strncmp(scenario,"native-ddx",10)) model_platform_init();
+    /* The layer's boot-lifetime allocations (linuxdrm_init) before the
+     * model's counters start: these scenarios check the teardown's balance. */
+    if (!strncmp(scenario,"native-ddx",10) || !strcmp(scenario,"owner-stop-client")) model_platform_init();
     bool gpu_gen2=!strcmp(scenario,"gpu-error-gen2");
     bool gpu_failure=!strcmp(scenario,"gpu-error-failure");
     model_reset(gpu_gen2 ? 0x3582 : 0x27a2,gpu_gen2 ? 0x3580 : 0x27a0,!gpu_gen2);
@@ -210,6 +241,59 @@ int main(int argc,char **argv)
         WINDOW_BUS+RAM_PAGES*4096u,ENTRIES,M.device));
     CHECK(!intel_engine_start(&owner_engine));
     struct pci_func pci={.vendor=0x8086,.device=M.device};
+    if (!strcmp(scenario,"owner-stop-client")) {
+        /* fx-intelops round 2 addendum (the lead, 2026-12-19 17:20): no KMS
+         * provider (no intel_i915_bind): a render client's OPEN loads the
+         * module, which holds the engine (handed); the 2D owner's stop of a
+         * mode change (driver.c runtime_stop, under the presenter) closes
+         * the client and unloads the module inside the caller's section,
+         * the engine comes back stopped, and the change proceeds. */
+        const struct render3d_backend *backend=render3d_intel_i915_backend();
+        uint32_t gen=owner_fb.generation;
+        CHECK(!intel_i915_probe(gen) && takebacks==1 && !owner_engine.handed && !linuxdrm_bound());
+        CHECK(!intel_i915_owner_stop());                  /* nothing attached, nothing loaded: a no-op */
+        struct render3d_service *s=calloc(1,sizeof(*s));CHECK(s);
+        struct render3d_host host={.alloc=owner_alloc,.free=owner_free};
+        CHECK(!backend->attach(s,&host,gen));
+        struct ciuki_w32_render3d_args open={.kind=CIUKI_DRM_OPEN,.token=7,.generation=gen,.format=16,.levels=24,
+            .width=64,.height=48,.bytes=sizeof(struct ciuki_drm_info)};
+        struct ciuki_drm_info info;
+        int e=drm_dispatch(s,90,&open,&info,sizeof(info),&owner_fb,true);
+        if (e) fprintf(stderr,"owner-stop-client OPEN: %d\n",e);
+        CHECK(!e && drm_client_pid(s)==90 && owner_engine.handed && linuxdrm_bound());
+        struct linuxdrm_device *dev=linuxdrm_bound();
+        /* A request at work, or another holder of the DRM exclusion (an
+         * OPEN, a CLOSE, a teardown): refused transiently, nothing touched. */
+        s->drm_users=1;
+        presenter_held=true;
+        CHECK(intel_i915_owner_stop()==-EBUSY);
+        presenter_held=false;
+        s->drm_users=0;
+        CHECK(drm_client_pid(s)==90 && owner_engine.handed && linuxdrm_bound()==dev && s->admission);
+        s->drm_exclusive=true;
+        CHECK(intel_i915_owner_stop()==-EBUSY && drm_client_pid(s)==90 && owner_engine.handed);
+        s->drm_exclusive=false;
+        /* The stop under the presenter: the client's CLOSE, the module's
+         * unload, the engine released stopped (no take-back, no restart),
+         * the admission closed and the backend detached. */
+        unsigned before=takebacks;
+        presenter_held=true;
+        CHECK(!intel_i915_owner_stop());
+        CHECK(!drm_client_pid(s) && !s->admission && !owner_engine.handed && !linuxdrm_bound());
+        CHECK(takebacks==before && releases==1);
+        /* The rest of runtime_stop: the 2D engine stops and the change goes on. */
+        CHECK(!intel_engine_stop(&owner_engine));
+        presenter_held=false;
+        CHECK(backend->reserve(s->device)==-ENODEV || !linuxdrm_bound());
+        free(s);
+        CHECK(!M.error && !M.runs_live && M.allocs==M.frees);
+        model_memory_free();
+        puts("PASS i915 owner stop with a render client (no KMS provider): a request at work or another DRM holder "
+             "refuses (-EBUSY, nothing touched); the stop under the presenter closes the client, unloads the module "
+             "in the caller's section, releases the engine stopped (no take-back), closes the admission; the 2D stop "
+             "and the mode change proceed");
+        return 0;
+    }
     int bind_error=intel_i915_bind((struct vfs *)(uintptr_t)1,&pci);
     if (bind_publish_failure) {
         CHECK(bind_error==-ENOSPC && publication_failures==1 && revocations && !can_draw && !provider);

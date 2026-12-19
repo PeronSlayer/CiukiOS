@@ -31,6 +31,7 @@ scenarios = ('main', 'attempt-history', 'attempt-storage', 'late-failure', 'hold
              'firmware-publish-failure', 'firmware-retire-failure',
              'native-ddx', 'native-ddx-drop-failure', 'native-ddx-close-failure', 'native-kernel',
              'native-kernel-publish-failure',
-             'gpu-error-gen2', 'gpu-error-gen3', 'gpu-error-failure')
+             'gpu-error-gen2', 'gpu-error-gen3', 'gpu-error-failure',
+             'owner-stop-client')   # fx-intelops round 2 addendum: intel2d's stop with a render client
 for scenario in scenarios:
     subprocess.run([str(binary), scenario], env=port.ENV, check=True)

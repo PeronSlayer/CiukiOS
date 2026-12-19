@@ -225,6 +225,7 @@ static ACPI_STATUS device(ACPI_HANDLE handle, UINT32 level, void *ctx, void **re
     }
     text(r->reason, sizeof(r->reason), "Firmware description only; device and power ownership unchanged.", r);
     ids(handle, r);
+    fw_nodes_add(count - 1, handle, type, r); /* fx-intelops round 2: the display modules' device nodes */
     bool serial=matches(r,"PNP0500") || matches(r,"PNP0501");
     if (serial) {
         ACPI_BUFFER sta={ACPI_ALLOCATE_BUFFER,NULL}; ACPI_STATUS error=evaluate(handle,"_STA",&sta);
@@ -297,6 +298,7 @@ static ACPI_STATUS inventory_run(const struct fw_ops *ops, uint32_t rsdp, bool p
 {
     complete = false; count = 0; flags = 0; status = 0; memset(handles, 0, sizeof(handles));
     ddc_devices=0;ddc_complete=false;
+    fw_nodes_reset();
     fw_bind(ops); fw_runtime = power;
     fw_scan_begin();
     fw_classes_reset();
@@ -374,6 +376,7 @@ static ACPI_STATUS inventory_run(const struct fw_ops *ops, uint32_t rsdp, bool p
     if (!fw_owned) { fw_os_cleanup(); fw_runtime = false; }
     if (!power) { fw_power.error = status; fw_power.ownership = CIUKI_POWER_FIRMWARE; fw_power_publish(); }
     complete = true;
+    fw_nodes_settle();
     fw_ec_settle(); /* fx-3: ownership decided; a kernel EC quirk may attach */
     return status;
 }
@@ -383,7 +386,9 @@ void fw_inventory_unavailable(ACPI_STATUS error)
 {
     count = high_water = fw_table_count = 0;
     flags = CIUKI_FIRMWARE_INCOMPLETE; status = error; complete = true;
+    fw_nodes_reset();
     fw_classes_reset(); fw_power.error = error; fw_power.ownership = CIUKI_POWER_FIRMWARE; fw_power_publish();
+    fw_nodes_settle();
     fw_ec_settle(); /* fx-3: ownership decided (firmware) */
 }
 int firmware_inventory_page(struct ciuki_firmware_page *p)

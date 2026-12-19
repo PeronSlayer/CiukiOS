@@ -605,11 +605,15 @@ I915_KERNEL_IMPORTS = {"intel2d_i915_view", "intel2d_i915_mmio_ok", "intel2d_i91
                        # the existing kernel diagnostic recorder.
                        "hangdiag_event", "linuxdrm_kernel_platform", "linuxdrm_native_init",
                        "linuxdrm_native_fini", "linuxdrm_native_ops", "linuxdrm_native_context",
-                       "linuxdrm_native_kernel_mapper", "linuxdrm_native_kernel_call"}
+                       "linuxdrm_native_kernel_mapper", "linuxdrm_native_kernel_call",
+                       # fx-intelops round 2 addendum: the owner's stop with a
+                       # render client (the take-back without the restart,
+                       # the client's close and the admission's).
+                       "intel2d_i915_release", "drm_close_excluded", "render3d_close", "render3d_close_retained"}
 # Names the stage defines for the family module, besides i915_port_*.
 I915_EXPORTS = {"render3d_intel_i915_backend", "intel_i915_probe", "intel_i915_stats",
                 "intel_i915_bind", "intel_i915_shutdown", "intel_i915_desktop_presented", "intel_i915_ddx_services",
-                "intel_i915_ddx_call"}
+                "intel_i915_ddx_call", "intel_i915_owner_stop"}
 
 
 def stage_i915(obj_dir: Path, library, kernel_objects=None, pool_map=map) -> dict:

@@ -98,7 +98,6 @@ struct i915_port {
     void *upstream_irq_arg;
     const u8 *rom;
     u32 rom_bytes;
-    struct list_head backlights;
     /* Round 11 (contract 22.2 P4.1a): with the display, the present client
      * is an internal DRM client (drm_client_init: a file on
      * dev->filelist_internal, no open count, never the master), released

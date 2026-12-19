@@ -115,7 +115,7 @@ static void quarantine(int reason, const char *file, int line, const char *what)
     struct ldrm_frame *f = ldrm.frame;
     struct linuxdrm_device *dev = f && f->device ? f->device : ldrm.bound;
     if (dev) dev->held=0; /* permanent quarantine supersedes reversible exclusion */
-    if (dev && !dev->quarantined) { dev->quarantined = 1; ldrm.stats.quarantined++; }
+    if (dev && !dev->quarantined) { dev->quarantined = 1; ldrm.stats.quarantined++; ldrm_backlight_lost(dev); }
     const char *base = file;
     for (const char *p = file; *p; p++) if (*p == '/') base = p + 1;
     ldrm_snprintf(ldrm.stats.last_bug, sizeof(ldrm.stats.last_bug), "%s %s:%d", what, base, line);
@@ -1331,6 +1331,9 @@ static void run_deferred(int at_wait)
         /* fx-intelops final round (acpi.c): a queued ACPI event through the
          * blocking notifier chain, only without a held lock. */
         if (!ldrm.nlocks && ldrm_acpi_deliver()) continue;
+        /* fx-intelops round 2, addendum 2 (backlight.c): a brightness
+         * request on the published class device, only without a held lock. */
+        if (!ldrm.nlocks && ldrm_backlight_apply()) continue;
         struct kthread_work *kw = take_kthread_work();
         if (kw) {
             struct kthread_worker *worker = kw->worker;
