@@ -20,8 +20,10 @@ def compile_flags():
 
 def build_ntdll(out,map_file=None):
     """The first object defines the two fixed entry points of the XP shared page.
-    map_file (tests only, fx-gtasysinfo): also write lld-link's symbol map."""
+    map_file (fx-gtasysinfo tests): where lld-link's symbol map goes (default
+    OUT/ntdll.map; fx-hlfps: its functions become the .csym table)."""
     out=Path(out)
+    map_file=Path(map_file) if map_file else out/'ntdll.map'
     out.mkdir(parents=True,exist_ok=True)
     core=ROOT/'sdk/win32'
     flags=compile_flags()
@@ -48,8 +50,9 @@ def build_ntdll(out,map_file=None):
     subprocess.run(['lld-link','/machine:x86','/dll','/entry:CiukiDllMain@12','/nodefaultlib','/safeseh:no',
         '/base:0x70000000','/merge:.rdata=.text','/subsystem:windows,4.0','/osversion:4.0','/timestamp:0','/incremental:no',
         '/def:'+str(core/'ntdll/ntdll.def'),'/export:CiukiProcessStart=_CiukiProcessStart@4,@1318',
-        '/out:'+str(out/'ntdll.dll'),*objects,str(out/'version.res'),
-        *(['/map:'+str(map_file)] if map_file else [])],check=True)
+        '/out:'+str(out/'ntdll.dll'),*objects,str(out/'version.res'),'/map:'+str(map_file)],check=True)
+    from scripts.win32 import symtab  # fx-hlfps: the profiler's function names
+    symtab.embed(out/'ntdll.dll',map_file)
     raw=(out/'ntdll.dll').read_bytes()
     from scripts.win32.census import PE
     image=PE(raw)

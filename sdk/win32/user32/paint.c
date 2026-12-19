@@ -1249,10 +1249,25 @@ static DWORD paint_hold_elapsed(DWORD now, DWORD start) {
   DWORD elapsed=now-start;
   return (int32_t)elapsed<0 ? 0 : elapsed;
 }
+/* fx-hlfps: whether some window may have a paint wait. Only
+ * tree_paint_pending starts one (paint_wait_at from zero; the progress and
+ * pause stamps are set only while it is nonzero, and every clear zeroes the
+ * three together); a pass that finds none left clears it. Without a wait,
+ * the clears and the deadline scans below have nothing to visit. */
+static BOOL paint_waits;
 static void paint_wait_clear(struct u32_window *root) {
-  for (UINT i=0;i<u32_window_end;i++) {
-    struct u32_window *w=&u32_windows[i];
-    if (u32_root(w)==root) w->paint_wait_at=w->paint_wait_progress_at=w->paint_wait_paused_at=0;
+  /* fx-hlfps: only a window with a wait to clear needs its root (boot 190:
+   * u32_root was user32's largest bucket; every unpaintable top-level
+   * window ran this for every slot at every presenter pass). */
+  if (paint_waits) {
+    BOOL left=0;
+    U32_EACH_WINDOW(i) {
+      struct u32_window *w=&u32_windows[i];
+      if (!w->paint_wait_at && !w->paint_wait_progress_at && !w->paint_wait_paused_at) continue;
+      if (u32_root(w)==root) w->paint_wait_at=w->paint_wait_progress_at=w->paint_wait_paused_at=0;
+      else left=1;
+    }
+    paint_waits=left;
   }
   root->paint_build_since=0;
 }
@@ -1314,14 +1329,18 @@ static const struct u32_window *gl_completed_frame;
 static BOOL tree_paint_pending(struct u32_window *root, DWORD now, BOOL *holding, BOOL *expired) {
   /* These flags only hold 0/1. Keep scratch private to this invocation
    * (including reentrant publication) without four DWORDs per window. */
-  uint8_t open[U32_WINDOWS]={0}, pending_window[U32_WINDOWS]={0};
-  uint8_t waiting[U32_WINDOWS]={0}, paused[U32_WINDOWS]={0};
+  uint8_t open[U32_WINDOWS], pending_window[U32_WINDOWS];
+  uint8_t waiting[U32_WINDOWS], paused[U32_WINDOWS];
   struct { DWORD tid; UINT next; } threads[U32_THREADS];
   UINT count=0;
+  /* fx-hlfps: the slots in use only (every index below is a live window's,
+   * under u32_window_end), and the loops visit live windows only. */
+  UINT used=u32_window_end<U32_WINDOWS ? u32_window_end : U32_WINDOWS;
+  w32_fill(open,0,used);w32_fill(pending_window,0,used);w32_fill(waiting,0,used);w32_fill(paused,0,used);
   /* A synchronous erase often calls BeginPaint/EndPaint itself. Its
    * complete lifetime must be visible even when no presenter ran while
    * the DC was open, and until the callback has returned to USER. */
-  for (UINT i=0;i<u32_window_end;i++) {
+  U32_EACH_WINDOW(i) {
     struct u32_window *w=&u32_windows[i];
     if (w->handle && w->paint_callback_depth && w->redraw && u32_paintable(w) && !IsIconic(w->handle)) open[i]=1;
   }
@@ -1329,8 +1348,9 @@ static BOOL tree_paint_pending(struct u32_window *root, DWORD now, BOOL *holding
     struct u32_window *w=u32_window(dcs[i].hwnd);
     if (w && w->redraw && u32_paintable(w) && !IsIconic(w->handle)) open[w-u32_windows]=1;
   }
-  BOOL pending=0;
-  for (UINT i=0;i<u32_window_end;i++) {
+  BOOL pending=0,any_open=0;
+  U32_EACH_WINDOW(i) any_open|=open[i];
+  U32_EACH_WINDOW(i) {
     struct u32_window *w=&u32_windows[i];
     if (!w->handle || w->destroying || !w->redraw || (!open[i] && !u32_needs_paint(w)) ||
         !u32_paintable(w) || IsIconic(w->handle)) continue;
@@ -1342,8 +1362,9 @@ static BOOL tree_paint_pending(struct u32_window *root, DWORD now, BOOL *holding
     if (u32_root(w)==root) pending=1;
     if (open[i]) {waiting[i]=1;continue;}
     BOOL behind=0;
-    for (UINT j=0;j<u32_window_end;j++)
-      if (open[j] && u32_windows[j].tid==w->tid) {behind=1;break;}
+    if (any_open)
+      U32_EACH_WINDOW(j)
+        if (open[j] && u32_windows[j].tid==w->tid) {behind=1;break;}
     if (behind) {paused[i]=1;continue;}
     UINT t=0;
     while (t<count && threads[t].tid!=w->tid) t++;
@@ -1354,10 +1375,14 @@ static BOOL tree_paint_pending(struct u32_window *root, DWORD now, BOOL *holding
       threads[t].next=i; /* a newly invalidated sibling cannot displace the stopped window */
   }
   for (UINT t=0;t<count;t++) waiting[threads[t].next]=1;
-  for (UINT i=0;i<u32_window_end;i++) {
+  U32_EACH_WINDOW(i) {
     struct u32_window *w=&u32_windows[i];
     if (!w->handle) continue;
-    DWORD written=__atomic_exchange_n(&w->paint_write_at,0,__ATOMIC_ACQ_REL);
+    /* fx-hlfps: the exchange only when GDI wrote (a locked exchange per
+     * window per pass otherwise; a write after the load is taken by the next
+     * pass, as one after the exchange would be). */
+    DWORD written=__atomic_load_n(&w->paint_write_at,__ATOMIC_ACQUIRE) ?
+        __atomic_exchange_n(&w->paint_write_at,0,__ATOMIC_ACQ_REL) : 0;
     if (written) {
       struct u32_window *owner=u32_root(w);
       if (owner && owner->paint_hold_at) owner->paint_progress_at=written;
@@ -1367,7 +1392,12 @@ static BOOL tree_paint_pending(struct u32_window *root, DWORD now, BOOL *holding
       if (w->paint_wait_at && !w->paint_wait_paused_at) w->paint_wait_paused_at=now ? now : 1u;
       continue;
     }
-    if (!waiting[i]) {w->paint_wait_at=w->paint_wait_progress_at=w->paint_wait_paused_at=0;continue;}
+    if (!waiting[i]) {
+      /* fx-hlfps: no store to a record with no wait (every window, every pass) */
+      if (w->paint_wait_at || w->paint_wait_progress_at || w->paint_wait_paused_at)
+        w->paint_wait_at=w->paint_wait_progress_at=w->paint_wait_paused_at=0;
+      continue;
+    }
     if (w->paint_wait_paused_at) {
       DWORD pause=paint_hold_elapsed(now,w->paint_wait_paused_at);
       w->paint_wait_at+=pause;
@@ -1383,6 +1413,7 @@ static BOOL tree_paint_pending(struct u32_window *root, DWORD now, BOOL *holding
     }
     if (!w->paint_wait_at) {
       w->paint_wait_at=now ? now : 1u;
+      paint_waits=1; /* fx-hlfps */
       w->paint_wait_progress_at=0;
     }
   }
@@ -1390,10 +1421,10 @@ static BOOL tree_paint_pending(struct u32_window *root, DWORD now, BOOL *holding
    * runs. It inherits that scheduling dependency, never its deadline: once
    * it can run, its own remaining no-progress bound resumes. Inspect every
    * blocker so a stopped painter cannot release a progressing peer. */
-  for (UINT i=0;i<u32_window_end;i++) {
+  if (pending) U32_EACH_WINDOW(i) {
     struct u32_window *w=&u32_windows[i];
     if (!pending_window[i] || u32_root(w)!=root) continue;
-    for (UINT j=0;j<u32_window_end;j++) {
+    U32_EACH_WINDOW(j) {
       struct u32_window *blocker=&u32_windows[j];
       if (!waiting[j] || blocker->tid!=w->tid) continue;
       DWORD idle=paint_hold_elapsed(now,blocker->paint_wait_progress_at ?
@@ -1432,15 +1463,16 @@ void u32_paint_callback(HWND h, BOOL enter) {
   else if (w && w->paint_callback_depth) w->paint_callback_depth--;
   DWORD now=u32_ticks();
   BOOL active=0,open[U32_WINDOWS]={0};
-  for (UINT i=0;i<u32_window_end;i++)
+  U32_EACH_WINDOW(i)
     if (u32_windows[i].handle && u32_windows[i].tid==tid && u32_windows[i].paint_callback_depth)
       open[i]=active=1;
   for (UINT i=0;i<64;i++) if (dcs[i].dc && dcs[i].paint) {
     struct u32_window *p=u32_window(dcs[i].hwnd);
     if (p && p->tid==tid) open[p-u32_windows]=active=1;
   }
-  for (UINT i=0;i<u32_window_end;i++) {
+  U32_EACH_WINDOW(i) {
     struct u32_window *p=&u32_windows[i];
+    if (!paint_waits) break; /* fx-hlfps: no window waits */
     if (!p->handle || p->tid!=tid || !p->paint_wait_at || open[i]) continue;
     if (active) {
       if (!p->paint_wait_paused_at) p->paint_wait_paused_at=now ? now : 1u;
@@ -1575,7 +1607,7 @@ BOOL u32_paint_tree_ready(struct u32_window *w, DWORD now) {
    * post-unlock flush cannot run. Harvest before inspecting deadlines, also
    * for painters in other trees: their GUI thread may hold this tree too.
    * This collects damage only; it neither publishes nor dispatches paint. */
-  for (UINT i=0;i<u32_window_end;i++) {
+  U32_EACH_WINDOW(i) {
     struct u32_window *p=&u32_windows[i];
     if (p->handle && !p->parent && p->dcs && !harvest_held(p)) return 0;
   }
@@ -1584,8 +1616,18 @@ BOOL u32_paint_tree_ready(struct u32_window *w, DWORD now) {
 BOOL u32_paint_ready(void) {
   DWORD now=u32_ticks();
   BOOL ready=1;
-  for (UINT i=0;i<u32_window_end;i++)
+  /* fx-hlfps: one paint scan for the whole pass (display.c
+   * u32_display_obscured answers each top-level window once): the pass
+   * harvests GDI damage and times holds, it never places, restacks, shows
+   * or activates a window, releases USER or runs a window procedure, so
+   * no window is covered or uncovered while it lasts. Every child window
+   * of every tree asked again for its root before (boot 190, Half-Life:
+   * 2.2 million obscured tests in a host replay of 100,000 frames). */
+  BOOL scan=!u32_paint_scanning();
+  if (scan) u32_paint_scan(1);
+  U32_EACH_WINDOW(i) /* fx-hlfps: an empty slot is ready */
     if (!u32_paint_tree_ready(&u32_windows[i],now)) ready=0;
+  if (scan) u32_paint_scan(0);
   return ready;
 }
 /* Milliseconds until the first running hold runs out, or 0xffffffff when
@@ -1595,7 +1637,7 @@ BOOL u32_paint_ready(void) {
  * that tree still hold publication and contribute their own deadlines. */
 DWORD u32_paint_hold_due(void) {
   DWORD now = u32_ticks(), due = 0xffffffffu;
-  for (UINT i=0;i<u32_window_end;i++) {
+  U32_EACH_WINDOW(i) {
     const struct u32_window *w=&u32_windows[i];
     BOOL batch=w->paint_batch_depth && (w->damage.n || w->scroll_pending || w->dcs);
     if (w->handle && batch && !w->destroying && IsWindowVisible(w->handle) && !IsIconic(w->handle)) {
@@ -1609,8 +1651,9 @@ DWORD u32_paint_hold_due(void) {
     DWORD remaining=elapsed>=PAINT_HOLD_MS ? 0 : PAINT_HOLD_MS-elapsed;
     if (remaining<due) due=remaining;
   }
-  for (UINT i = 0; i < u32_window_end; i++) {
+  U32_EACH_WINDOW(i) {
     const struct u32_window *w = &u32_windows[i];
+    if (!paint_waits) break; /* fx-hlfps: no window waits */
     if (!w->handle || w->destroying || !w->paint_wait_at || w->paint_wait_paused_at)
       continue;
     const struct u32_window *root=u32_root((struct u32_window *)w);
@@ -1624,7 +1667,7 @@ DWORD u32_paint_hold_due(void) {
 }
 DWORD u32_presentation_due(void) {
   BOOL pending=0;
-  for (UINT i=0;i<u32_window_end;i++) {
+  U32_EACH_WINDOW(i) {
     const struct u32_window *w=&u32_windows[i];
     if (w->handle && !w->parent && !w->destroying && w->redraw &&
         !(w->paint_first_show && w->paint_show_pending && !w->paint_show_ready) &&
@@ -1647,7 +1690,7 @@ static void flush(BOOL force) {
   if (!force && (int32_t)(now - next_frame) < 0) {
     /* A callback can EndPaint and then block before the next paced frame.
      * Do not leave its first deadline unobserved until another GUI call. */
-    for (UINT i=0;i<u32_window_end;i++) {
+    U32_EACH_WINDOW(i) {
       const struct u32_window *w=&u32_windows[i];
       if (w->handle && !w->parent && !w->destroying &&
           !(w->paint_first_show && w->paint_show_pending && !w->paint_show_ready) &&
@@ -1662,13 +1705,13 @@ static void flush(BOOL force) {
   /* Observe queued work even when it has no damage yet. After CDS(NULL)
    * there is no leased presenter to do this scan: a hide/show can otherwise
    * lose an eligible wait behind another tree's open paint. */
-  for (UINT i=0;i<u32_window_end;i++) if (u32_windows[i].handle &&
+  U32_EACH_WINDOW(i) if (u32_windows[i].handle &&
       (u32_windows[i].paint_buffered || u32_windows[i].paint_first_show)) {
     (void)u32_paint_ready();
     break;
   }
   BOOL any = 0;
-  for (UINT i = 0; i < u32_window_end; i++) {
+  U32_EACH_WINDOW(i) {
     struct u32_window *w = &u32_windows[i];
     /* fx-turncost: a window with no update, no scroll and no DC (nothing to
      * harvest) sends nothing whatever its visibility; PeekMessage flushes
@@ -1760,7 +1803,7 @@ BOOL u32_held_drawn(void) {
   BOOL due = (int32_t)(now - next_frame) >= 0;
   if (due)
     flush(0);
-  else for (UINT i=0;i<u32_window_end;i++) {
+  else U32_EACH_WINDOW(i) {
     const struct u32_window *w=&u32_windows[i];
     if (w->handle && !w->parent && w->dcs && !w->destroying && w->redraw &&
         IsWindowVisible(w->handle) && !IsIconic(w->handle)) {
@@ -1941,8 +1984,42 @@ BOOL W32API UpdateWindow(HWND h) {
  * leased screen): Windows clips the update region to the visible region
  * (display.c u32_display_obscured). The update region is kept; the first
  * WM_PAINT follows what uncovers the window. */
+/* fx-hlfps: IsWindowVisible's walk over this process's own records, without
+ * the API's USER lock re-entry and its lookup of the window asked about
+ * (u32_paintable's callers hold USER: the obscured test below reads the
+ * window table unguarded). Every pass of the presenter and of the paint
+ * selection asks it for every window still to paint (a host replay of a
+ * GoldSrc frame with 26 hidden helper windows that keep their update
+ * regions: 416 of its 571 handle lookups and a USER lock entry each). A
+ * record whose handle is set is the one u32_window finds for it (runtime.c
+ * enters it in the index when CreateWindowEx sets the handle and removes it
+ * before u32_destroy clears it; host fixtures check that below). A parent
+ * that is not one of these records (another process's window, the desktop
+ * handle) is answered by the API itself, for the window asked about. */
+static BOOL record_visible(const struct u32_window *w) {
+  const struct u32_window *p = w;
+  for (UINT i = 0; i < U32_WINDOWS; i++) {
+    if (!(p->style & WS_VISIBLE))
+      return 0;
+    if (!p->parent)
+      return 1;
+    p = u32_window(p->parent);
+    if (!p)
+      break;
+  }
+  return IsWindowVisible(w->handle);
+}
 BOOL u32_paintable(struct u32_window *w) {
-  return IsWindowVisible(w->handle) && !u32_display_obscured(w);
+  if (!w->handle)
+    return 0; /* IsWindowVisible(NULL) */
+#ifdef W32_HOST_MODEL
+  {
+    extern BOOL u32_window_index_verify __attribute__((weak));
+    if (&u32_window_index_verify && u32_window_index_verify && u32_window(w->handle) != w)
+      __builtin_trap();
+  }
+#endif
+  return record_visible(w) && !u32_display_obscured(w);
 }
 /* Invalidate, in WINDOW's client coordinates, every visible child of
  * WINDOW but SKIP that meets R, and their children, whatever their parents'

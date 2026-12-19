@@ -26,6 +26,7 @@ struct w32_stub_record {struct w32_stub_record *next;char name[212];};
 #define TRACE_LOOKUPS 16u
 #include "heap_observation.h"
 #include "loader_reads.h"
+#include "csym.h"
 #define TRACE_HEAP_RESULTS 64u
 struct trace_snapshot {
     struct ciuki_w32_trace r;
@@ -460,6 +461,64 @@ bool w32_profile_resolve(uint32_t pid,uint32_t address,char name[64],uint32_t *b
 }
 static void demand_lost(struct proc_thread *t,struct w32_diagnostic_state *s){
     if(!s->demand_overflow){s->demand_overflow=true;klog("[win32] demand pid=%u op=overflow",t->process->pid);}
+}
+/* fx-hlfps: the .csym section of a mapped module (csym.h), read in the
+ * process's own context: the section table from the image headers, at most
+ * 32 sections. Its address and size, or false. Asked for by the hot list
+ * only (at most 8 addresses every 10 s), so the module map keeps its layout
+ * and profile_refresh reads no more than before. This code stays after
+ * demand_lost, outside the profile_refresh..demand_lost range that host
+ * fixtures copy verbatim (tests/host/test_hlmenu6_r12.py,
+ * test_hlmenu6_r13.py page_source). */
+static bool profile_symbols(struct process *p,uint32_t base,uint32_t bytes,uint32_t *sym,uint32_t *sym_bytes) {
+    uint32_t lfanew=0;uint16_t sections=0,optional=0;
+    if (bytes<64 || ua_read(p->memory,&lfanew,base+60,4) || lfanew>bytes-24 ||
+        ua_read(p->memory,&sections,base+lfanew+6,2) || ua_read(p->memory,&optional,base+lfanew+20,2))
+        return false;
+    uint32_t table=lfanew+24+optional;
+    if (sections>32 || table>bytes || sections*40u>bytes-table) return false;
+    for (unsigned i=0;i<sections;i++) {
+        uint32_t row[4];char name[8];
+        if (ua_read(p->memory,name,base+table+40*i,8) || ua_read(p->memory,row,base+table+40*i+8,16)) return false;
+        if (memcmp(name,".csym\0\0\0",8)) continue;
+        /* row: VirtualSize, VirtualAddress, SizeOfRawData, PointerToRawData */
+        if (row[1]>bytes || row[0]<16 || row[0]>bytes-row[1]) return false;
+        struct csym_header h;
+        if (ua_read(p->memory,&h,base+row[1],sizeof(h)) || !csym_header_valid(&h,row[0])) return false;
+        *sym=base+row[1];*sym_bytes=row[0];return true;
+    }
+    return false;
+}
+/* fx-hlfps: the lease profiler's hot list (core/lease_perf.inc) names
+ * ADDRESS: its module and base as w32_profile_resolve, and for a module with
+ * a .csym table the function and the offset into it. Only in the context of
+ * process PID (one of its own system calls): the table is read from its own
+ * memory, a bounded binary search (csym.h), nothing else of the program.
+ * True when the module is known; FUNCTION is empty without a name. */
+static int profile_read(void *context,void *dst,uint32_t address,uint32_t bytes) {
+    return ua_read(((struct process *)context)->memory,dst,address,bytes);
+}
+bool w32_profile_symbol(uint32_t pid,uint32_t address,char module[64],uint32_t *base,char function[48],uint32_t *offset) {
+    struct proc_thread *t=g_current ? proc_thread_for(g_current) : 0;
+    struct process *p=t ? t->process : 0;
+    function[0]=0;*offset=0;
+    if (!p || p->pid!=pid || p->state!=PROC_LIVE || !p->w32) return false;
+    struct w32_diagnostic_state *s=p->w32->diagnostics;
+    const struct w32_profile_modules *m=s ? s->profile_modules : 0;
+    uint32_t bytes=0,sym=0,sym_bytes=0;bool found=false;
+    uint32_t f=irq_save();
+    if (m && !m->building) for (unsigned i=0;i<m->count;i++) {
+        if (address>=m->entries[i].base && address-m->entries[i].base<m->entries[i].bytes) {
+            memcpy(module,m->entries[i].name,64);*base=m->entries[i].base;bytes=m->entries[i].bytes;
+            found=true;break;
+        }
+    }
+    irq_restore(f);
+    if (!found || !profile_symbols(p,*base,bytes,&sym,&sym_bytes)) return found;
+    struct csym_header h;
+    if (ua_read(p->memory,&h,sym,sizeof(h)) || !csym_header_valid(&h,sym_bytes)) return true;
+    if (!csym_find(profile_read,p,sym,sym_bytes,&h,address-*base,function,offset)) function[0]=0;
+    return true;
 }
 /* R12: the kernel owns the window and total record budget. Binary records
  * never pass through the text observer bridge. No allocation, memory read

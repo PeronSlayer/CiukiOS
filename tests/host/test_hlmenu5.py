@@ -105,6 +105,37 @@ void u32_defer_first_show(HWND h,DWORD tid,DWORD start,DWORD end,BOOL visible) {
         # no window (UINT64_MAX: none), as before that protocol bit existed.
         if name=='apps/desktop/client.c' and 'uint64_t desk_mode_show_deadline(' not in content:
             content+='\nuint64_t desk_mode_show_deadline(const struct desktop *d) {(void)d;return UINT64_MAX;}\n'
+        # fx-hlfps: today's units find windows through runtime.c's handle
+        # index and visit the slots in use through its live bits. A
+        # historical runtime searches every slot and never lowers the end:
+        # every slot below that end counts as in use, as its own loops did.
+        # A historical windows.c linked with today's runtime enters and
+        # removes its windows in the index where it sets and clears them.
+        if name=='sdk/win32/user32/runtime.c' and 'u32_window_live[' not in content:
+            content+='''
+uint32_t u32_window_live[U32_WINDOWS / 32] = {[0 ... U32_WINDOWS / 32 - 1] = 0xffffffffu};
+UINT u32_window_serial = 1;
+void u32_window_index_add(struct u32_window *w) {
+    UINT slot = (UINT)(w - u32_windows);
+    if (slot < U32_WINDOWS && slot + 1 > u32_window_end) u32_window_end = slot + 1;
+}
+void u32_window_index_drop(struct u32_window *w) {(void)w;}
+void u32_window_end_trim(void) {}
+'''
+        if name=='sdk/win32/user32/windows.c' and 'u32_window_index_add(' not in content:
+            create='w->handle = (HWND)(uintptr_t)r.key;'
+            destroy='u32_free(w->extra);\n  w32_fill(w, 0, sizeof(*w));'
+            assert content.count(create)==1 and content.count(destroy)==1, revision+': windows.c index hooks'
+            content=content.replace(create,create+' u32_window_index_add(w);')
+            content=content.replace(destroy,'u32_free(w->extra);\n  u32_window_index_drop(w);\n  w32_fill(w, 0, sizeof(*w));')
+        # fx-hlfps: today's paint.c asks whether a paint scan is open before
+        # it opens its own (display.c); a historical display.c answers from
+        # its scan state, or has none.
+        if name=='sdk/win32/user32/display.c' and 'BOOL u32_paint_scanning(' not in content:
+            if 'scan.active = begin' in content:
+                content+='\nBOOL u32_paint_scanning(void) {return scan.active;}\n'
+            else:
+                content+='\nBOOL u32_paint_scanning(void) {return 0;}\nvoid u32_paint_scan(BOOL begin) {(void)begin;}\n'
         for line in content.splitlines():
             if line.startswith('#include "'):
                 leaf=line.split('"')[1]

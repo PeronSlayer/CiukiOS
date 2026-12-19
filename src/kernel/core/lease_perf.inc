@@ -74,6 +74,46 @@ struct lease_prof_window {
     struct { uint32_t runtime,commit,reserve,app,release,decommit,failed,page,small,large,kib; } vm;
 };
 static struct lease_prof_window lease_prof;
+/* fx-hlfps item 4: every 10 s, the hottest code of the busiest thread, by
+ * name. The once-a-second user buckets (tid, 64-byte address) are merged
+ * here by the worker into a 10-second table (the same bounded replacement:
+ * 128 entries, replaced samples counted, never inherited). At the end of a
+ * window the worker takes the thread with the most samples and its 8
+ * largest buckets. Naming a bucket reads the module's .csym table
+ * (proc/win32/csym.h), which only the process's own context may do: the next
+ * Win32 system call of that process names them (lease_perf_syscall, at most
+ * 8 bounded binary searches), and the worker prints them at its next turn as
+ * "[prof-hot]" records: a header and one record per bucket with its module,
+ * RVA and function+offset (only modules CiukiOS builds carry a table; the
+ * program's own code is named by module and RVA, nothing of the program is
+ * read). A process that makes no system call for 2 s, or a lease that ends,
+ * gets the records with module and RVA alone. At most 9 records a window. */
+#define LEASE_HOT_MS 10000u
+#define LEASE_HOT_WAIT_MS 2000u
+#define LEASE_HOT_SLOTS 128u
+#define LEASE_HOT_THREADS 16u
+#define LEASE_HOT_PRINT 8u
+enum { LEASE_HOT_IDLE, LEASE_HOT_PENDING, LEASE_HOT_RESOLVING, LEASE_HOT_READY };
+extern bool w32_profile_symbol(uint32_t,uint32_t,char [64],uint32_t *,char [48],uint32_t *) __attribute__((weak));
+struct lease_hot_entry {
+    uint32_t address,count,base,offset;
+    bool mapped;
+    char module[64],function[48];
+};
+static struct {
+    /* The window being counted (the worker's alone). */
+    uint32_t pid;
+    uint64_t start;
+    struct { uint32_t tid,address,count; } buckets[LEASE_HOT_SLOTS];
+    struct { uint32_t tid,count; } threads[LEASE_HOT_THREADS];
+    uint32_t samples,user,replaced,threads_other;
+    /* The request: written by the worker in IDLE, named by the process in
+     * RESOLVING, printed by the worker in READY (changes under irq_save). */
+    volatile uint32_t state;
+    uint32_t asked_pid,tid,thread_samples,window_samples,window_user,window_ms,window_replaced,n;
+    uint64_t asked;
+    struct lease_hot_entry top[LEASE_HOT_PRINT];
+} lease_hot;
 static void lease_prof_page(uint32_t eip)
 {
     uint32_t page=eip&~0xFFFu;
@@ -169,6 +209,8 @@ void lease_perf_begin(uint32_t pid,uint32_t desktop,uint32_t token,uint32_t gene
     lease_cpu=(struct lease_cpu_window){.pid=pid,.desktop=desktop,.token=token,
         .generation=generation,.active=true,.start=g_ticks};
     memset(&lease_prof,0,sizeof(lease_prof));   /* in place: the window holds the 8 KiB region table */
+    lease_hot.pid=0;   /* fx-hlfps: a new 10-second window at the next merge */
+    if (lease_hot.state==LEASE_HOT_PENDING) lease_hot.state=LEASE_HOT_IDLE;
     irq_restore(f);
 }
 void lease_perf_end(uint32_t token)
@@ -203,6 +245,20 @@ void lease_perf_syscall(uint32_t pid,uint64_t elapsed,uint32_t operation,uint32_
         lease_prof.ops[slot].count++; lease_prof.ops[slot].ms+=ms;
     }
     irq_restore(f);
+    /* fx-hlfps: the hot list's names, in this process's own context. */
+    if (w32_profile_symbol && lease_hot.state==LEASE_HOT_PENDING && lease_hot.asked_pid==pid) {
+        f=irq_save();
+        bool mine=lease_hot.state==LEASE_HOT_PENDING && lease_hot.asked_pid==pid;
+        if (mine) lease_hot.state=LEASE_HOT_RESOLVING;
+        irq_restore(f);
+        if (mine) {
+            for (unsigned k=0;k<lease_hot.n;k++) {
+                struct lease_hot_entry *e=&lease_hot.top[k];
+                e->mapped=w32_profile_symbol(pid,e->address,e->module,&e->base,e->function,&e->offset);
+            }
+            f=irq_save();lease_hot.state=LEASE_HOT_READY;irq_restore(f);
+        }
+    }
 }
 void lease_perf_vm(uint32_t pid,uint32_t operation,uint32_t flags,uint32_t address,uint32_t bytes,int32_t status)
 {
@@ -254,6 +310,120 @@ void lease_perf_path(uint32_t pid,uint32_t action,uint32_t flags,const char *lea
         lease_cpu.leaf[i]=0;
     }
     irq_restore(f);
+}
+/* fx-hlfps: one second's user buckets into the 10-second table (128 x 128
+ * comparisons on the worker), before the second's report takes them. */
+static void lease_hot_merge(uint32_t pid,const struct lease_prof_window *p,uint64_t start)
+{
+    if (lease_hot.pid!=pid) {
+        memset(lease_hot.buckets,0,sizeof(lease_hot.buckets));
+        memset(lease_hot.threads,0,sizeof(lease_hot.threads));
+        lease_hot.samples=lease_hot.user=lease_hot.replaced=lease_hot.threads_other=0;
+        lease_hot.pid=pid;lease_hot.start=start;
+    }
+    lease_hot.samples+=p->samples;lease_hot.user+=p->user;lease_hot.replaced+=p->user_dropped;
+    for (unsigned i=0;i<LEASE_USER_SLOTS;i++) {
+        const uint32_t count=p->users[i].count,tid=p->users[i].tid,address=p->users[i].address;
+        if (!count) continue;
+        unsigned t=0;
+        while (t<LEASE_HOT_THREADS && lease_hot.threads[t].count && lease_hot.threads[t].tid!=tid) t++;
+        if (t<LEASE_HOT_THREADS) {lease_hot.threads[t].tid=tid;lease_hot.threads[t].count+=count;}
+        else lease_hot.threads_other+=count;
+        unsigned slot=LEASE_HOT_SLOTS,empty=LEASE_HOT_SLOTS,low=0;
+        for (unsigned j=0;j<LEASE_HOT_SLOTS && slot==LEASE_HOT_SLOTS;j++) {
+            if (lease_hot.buckets[j].count && lease_hot.buckets[j].tid==tid && lease_hot.buckets[j].address==address) slot=j;
+            else if (!lease_hot.buckets[j].count && empty==LEASE_HOT_SLOTS) empty=j;
+            else if (lease_hot.buckets[j].count<lease_hot.buckets[low].count) low=j;
+        }
+        if (slot==LEASE_HOT_SLOTS) {
+            if (empty<LEASE_HOT_SLOTS) slot=empty;
+            else if (lease_hot.buckets[low].count<count) {
+                slot=low;lease_hot.replaced+=lease_hot.buckets[low].count;
+            } else {lease_hot.replaced+=count;continue;}
+            lease_hot.buckets[slot].tid=tid;lease_hot.buckets[slot].address=address;lease_hot.buckets[slot].count=0;
+        }
+        lease_hot.buckets[slot].count+=count;
+    }
+}
+/* fx-hlfps: the records of a named (or timed-out) request. */
+static void lease_hot_print(void)
+{
+    klog_periodic("[prof-hot] pid=%u tid=%u window_ms=%u samples=%u user=%u thread=%u replaced=%u shown=%u",
+        lease_hot.asked_pid,lease_hot.tid,lease_hot.window_ms,lease_hot.window_samples,lease_hot.window_user,
+        lease_hot.thread_samples,lease_hot.window_replaced,lease_hot.n);
+    for (unsigned k=0;k<lease_hot.n;k++) {
+        const struct lease_hot_entry *e=&lease_hot.top[k];
+        char module[64];unsigned i=0;
+        for (;i<sizeof(module)-1 && e->mapped && e->module[i];i++) module[i]=e->module[i];
+        module[i]=0;
+        if (e->function[0])
+            klog_periodic("[prof-hot] pid=%u tid=%u rank=%u samples=%u module=%s rva=%08x function=%s+0x%x",
+                lease_hot.asked_pid,lease_hot.tid,k+1,e->count,module,e->address-e->base,e->function,e->offset);
+        else
+            klog_periodic("[prof-hot] pid=%u tid=%u rank=%u samples=%u module=%s rva=%08x function=-",
+                lease_hot.asked_pid,lease_hot.tid,k+1,e->count,i ? module : "unmapped",e->address-e->base);
+    }
+}
+/* fx-hlfps: the request's records once named; after LEASE_HOT_WAIT_MS
+ * without a system call of the process (or at the lease's end) with module
+ * and RVA from the kernel's module map alone. */
+static void lease_hot_poll(uint64_t now,bool ended)
+{
+    uint32_t f=irq_save();
+    uint32_t state=lease_hot.state;
+    bool late=state==LEASE_HOT_PENDING && (ended || !w32_profile_symbol || now-lease_hot.asked>=LEASE_HOT_WAIT_MS);
+    if (late) lease_hot.state=state=LEASE_HOT_RESOLVING;
+    irq_restore(f);
+    if (late) {
+        for (unsigned k=0;k<lease_hot.n;k++) {
+            struct lease_hot_entry *e=&lease_hot.top[k];
+            e->function[0]=0;e->offset=0;e->base=0;
+            e->mapped=w32_profile_resolve && w32_profile_resolve(lease_hot.asked_pid,e->address,e->module,&e->base);
+        }
+        state=LEASE_HOT_READY;
+    }
+    if (state!=LEASE_HOT_READY) return;
+    lease_hot_print();
+    f=irq_save();lease_hot.state=LEASE_HOT_IDLE;irq_restore(f);
+}
+/* fx-hlfps: at the end of a 10-second window, the request for the busiest
+ * thread's 8 largest buckets (repeated maximum, 8 x 128 comparisons). A
+ * request still waiting for its names is printed first with what it has. */
+static void lease_hot_select(uint64_t now)
+{
+    if (now-lease_hot.start<LEASE_HOT_MS) return;
+    if (lease_hot.state==LEASE_HOT_PENDING || lease_hot.state==LEASE_HOT_READY) lease_hot_poll(now,true);
+    if (lease_hot.state==LEASE_HOT_IDLE) {
+        unsigned busiest=LEASE_HOT_THREADS;
+        for (unsigned t=0;t<LEASE_HOT_THREADS;t++)
+            if (lease_hot.threads[t].count && (busiest==LEASE_HOT_THREADS || lease_hot.threads[t].count>lease_hot.threads[busiest].count))
+                busiest=t;
+        if (busiest<LEASE_HOT_THREADS) {
+            const uint32_t tid=lease_hot.threads[busiest].tid;
+            unsigned n=0;
+            for (;n<LEASE_HOT_PRINT;n++) {
+                unsigned best=LEASE_HOT_SLOTS;
+                for (unsigned i=0;i<LEASE_HOT_SLOTS;i++)
+                    if (lease_hot.buckets[i].count && lease_hot.buckets[i].tid==tid &&
+                        (best==LEASE_HOT_SLOTS || lease_hot.buckets[i].count>lease_hot.buckets[best].count)) best=i;
+                if (best==LEASE_HOT_SLOTS) break;
+                lease_hot.top[n]=(struct lease_hot_entry){.address=lease_hot.buckets[best].address,
+                                                          .count=lease_hot.buckets[best].count};
+                lease_hot.buckets[best].count=0;
+            }
+            lease_hot.asked_pid=lease_hot.pid;lease_hot.tid=tid;lease_hot.n=n;
+            lease_hot.thread_samples=lease_hot.threads[busiest].count;
+            lease_hot.window_samples=lease_hot.samples;lease_hot.window_user=lease_hot.user;
+            lease_hot.window_replaced=lease_hot.replaced;
+            lease_hot.window_ms=now-lease_hot.start>UINT32_MAX ? UINT32_MAX : (uint32_t)(now-lease_hot.start);
+            lease_hot.asked=now;
+            uint32_t f=irq_save();lease_hot.state=LEASE_HOT_PENDING;irq_restore(f);
+        }
+    }
+    memset(lease_hot.buckets,0,sizeof(lease_hot.buckets));
+    memset(lease_hot.threads,0,sizeof(lease_hot.threads));
+    lease_hot.samples=lease_hot.user=lease_hot.replaced=lease_hot.threads_other=0;
+    lease_hot.start=now;
 }
 /* Selection of the largest entries by repeated maximum: at most 10 x 64 and
  * 12 x 128 comparisons once a second on the cpustat thread, outside the IRQ. */
@@ -366,6 +536,10 @@ static void lease_perf_poll(void)
     klog_periodic("[3d] calls pid=%u syscalls=%llu wall_ms=%llu user_ms=%u kernel_ms=%u faults=%llu barriers=%llu barrier_us=%llu reads=%u writes=%u seeks=%u flushes=%u",
         w.pid,w.calls,w.wall_ms,w.user_ms,w.kernel_ms,w.faults,w.barriers,w.barrier_us,w.reads,w.writes,w.seeks,w.flushes);
     if (w.leaf[0]) klog_periodic("[3d] io pid=%u action=%u flags=%08x last_leaf=%s",w.pid,w.action,w.flags,w.leaf);
+    lease_hot_merge(w.pid,&prof,w.start);   /* fx-hlfps: before the report takes the buckets */
+    lease_hot_poll(end,w.ended);
+    lease_hot_select(end);
+    if (w.ended) lease_hot_poll(end,true);   /* no later turn names an ended lease's request */
     lease_prof_users_report(w.pid,&prof);
     lease_prof_report(w.pid,&prof);
     if (w32_render3d_submit_report) w32_render3d_submit_report(w.pid);

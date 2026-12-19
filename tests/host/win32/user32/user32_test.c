@@ -9365,6 +9365,7 @@ static void test_creation_round_trips(void) {
 }
 #include "modeseam_test.inc"
 #include "hlreturn_test.inc"
+#include "hlfps_test.inc" /* fx-hlfps */
 #ifdef HLMENU9_REPLAY
 extern void host_hm9_ddraw_release(void *);
 #include "hlmenu9_r5_test.inc"
@@ -9422,6 +9423,10 @@ static void run(void) {
 #endif
   if(getenv("CIUKI_HLRETURN_ONLY")){
     test_hlreturn(getenv("CIUKI_HLRETURN_ONLY"));
+    wr_destroy(&server);ui_kernel_finish();return;
+  }
+  if(getenv("CIUKI_HLFPS_ONLY")){ /* fx-hlfps: the GoldSrc frame replay */
+    test_hlfps(getenv("CIUKI_HLFPS_ONLY"));
     wr_destroy(&server);ui_kernel_finish();return;
   }
   if(getenv("CIUKI_HLMENU5_ONLY")){

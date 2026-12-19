@@ -82,7 +82,14 @@ static void test_g5b_handles(void)
   CHECK(!palette_entries(U32_PTR(got_pal),0,0,0) && !emf_bits(U32_PTR(got_emf),0,0));
   WCHAR upper[]={0x3a3,0x414,0xd801,0xdc00,0},lower[]={0x3c3,0x434,0xd801,0xdc28,0},name[16];
   UINT a=RegisterClipboardFormatW(upper),b=RegisterClipboardFormatW(lower);
-  CHECK(a>=0xc000 && a==b && GetClipboardFormatNameW(a,name,16)==4 && !memcmp(name,upper,sizeof(upper)));
+  /* fx-hlfps (pre-existing break of base 6ee6fa421): since fx-regcase the
+   * directory compares names one UTF-16 unit at a time with the Windows XP
+   * uppercase table (sdk/libreg/upcase.h), which folds Greek and Cyrillic but
+   * no surrogate: Deseret U+10400 and U+10428 name two formats, as on Windows. */
+  CHECK(a>=0xc000 && b>=0xc000 && a!=b && GetClipboardFormatNameW(a,name,16)==4 && !memcmp(name,upper,sizeof(upper)));
+  CHECK(GetClipboardFormatNameW(b,name,16)==4 && !memcmp(name,lower,sizeof(lower)));
+  WCHAR greek[]={0x3c3,0x434,0};
+  CHECK(RegisterClipboardFormatW(greek)==RegisterClipboardFormatW((WCHAR[]){0x3a3,0x414,0}));
   CHECK(OpenClipboard(windows[0]) && EmptyClipboard());
   SetLastError(0); CHECK(!SetClipboardData(CF_TEXT,0) && !GetLastError());
   CHECK(!SetClipboardData(CF_LOCALE,0) && !GetLastError() && CloseClipboard());

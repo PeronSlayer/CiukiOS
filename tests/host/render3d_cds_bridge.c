@@ -15,6 +15,10 @@ static DWORD query_address(void *p) { query_pointer=p; return 1; }
 
 struct u32_window u32_windows[U32_WINDOWS];
 UINT u32_window_end = U32_WINDOWS; /* fx-scperf round 2: slots filled directly, scanned whole */
+/* fx-hlfps: no handle index here (u32_window is the fixture's): every slot
+ * below the end counts as used and the table never changes its serial. */
+uint32_t u32_window_live[U32_WINDOWS / 32] = {[0 ... U32_WINDOWS / 32 - 1] = 0xffffffffu};
+UINT u32_window_serial = 1;
 BOOL u32_exiting;
 UINT u32_screen_w=1024,u32_screen_h=768;
 static unsigned locks;

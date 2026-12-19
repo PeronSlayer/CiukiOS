@@ -1,0 +1,147 @@
+/* fx-hlfps item 4: the lease profiler's 10-second hot list of the busiest
+ * thread, named in the process's own context, bounded, printed by the worker.
+ * SPDX-License-Identifier: GPL-2.0-only */
+#include <assert.h>
+#include <stdio.h>
+#include <stdarg.h>
+#include <string.h>
+#include <ciuki/kernel.h>
+#include <ciuki/process.h>
+volatile uint64_t g_ticks;
+static int in_irq, in_call;
+static unsigned symbols, resolves, hot;
+static char lines[64][256];
+static uint32_t irq_save(void) { return 0; }
+static void irq_restore(uint32_t f) { (void)f; }
+static uint64_t per_ms(void) { return 1000; }
+void cpu_account(void) {}
+static const char *module_of(uint32_t address, uint32_t *base)
+{
+    if (address >= 0x70000000u && address < 0x70100000u) { *base = 0x70000000u; return "ntdll.dll"; }
+    if (address >= 0x76000000u && address < 0x76100000u) { *base = 0x76000000u; return "user32.dll"; }
+    if (address >= 0x00400000u && address < 0x00500000u) { *base = 0x00400000u; return "hl.exe"; }
+    return 0;
+}
+bool w32_profile_resolve(uint32_t, uint32_t, char [64], uint32_t *) __attribute__((weak));
+bool w32_profile_symbol(uint32_t, uint32_t, char [64], uint32_t *, char [48], uint32_t *) __attribute__((weak));
+/* The worker's module map (proc/win32/diagnostics.c): never in the IRQ. */
+bool w32_profile_resolve(uint32_t pid, uint32_t address, char module[64], uint32_t *base)
+{
+    assert(!in_irq && pid == 62);
+    resolves++;
+    const char *m = module_of(address, base);
+    if (m) strcpy(module, m);
+    return m != 0;
+}
+/* The process-context names: only inside a system call of pid 62. */
+bool w32_profile_symbol(uint32_t pid, uint32_t address, char module[64], uint32_t *base, char function[48], uint32_t *offset)
+{
+    assert(!in_irq && in_call && pid == 62);
+    symbols++;
+    function[0] = 0; *offset = 0;
+    const char *m = module_of(address, base);
+    if (!m) return false;
+    strcpy(module, m);
+    if (!strcmp(m, "ntdll.dll")) { strcpy(function, "w32_ciuki_call"); *offset = address - 0x700372c0u; }
+    if (!strcmp(m, "user32.dll")) { strcpy(function, "u32_root"); *offset = address - 0x76012000u; }
+    return true; /* hl.exe: known module, no table */
+}
+void klog_periodic(const char *format, ...)
+{
+    assert(!in_irq);
+    char line[256];
+    va_list ap; va_start(ap, format);
+    int n = vsnprintf(line, sizeof(line), format, ap);
+    va_end(ap);
+    assert(n > 0 && n < 240);
+    if (strncmp(line, "[prof-hot] ", 11)) return;
+    assert(hot < 64);
+    strcpy(lines[hot++], line);
+    puts(line);
+}
+#include "../../src/kernel/core/lease_perf.inc"
+static struct process game = {.pid = 62}, other = {.pid = 63};
+static struct task a = {.id = 1, .process = &game}, b = {.id = 2, .process = &game}, c = {.id = 3, .process = &other};
+static struct proc_thread main_thread = {.tid = 109, .task = &a}, gdi_thread = {.tid = 112, .task = &b};
+static void second(unsigned spread)
+{
+    static unsigned shift; /* a new set of addresses every second */
+    in_irq = 1;
+    for (unsigned i = 0; i < 50; i++) lease_perf_sample(&a, true, 0x700372c4u);
+    for (unsigned i = 0; i < 30; i++) lease_perf_sample(&a, true, 0x76012010u);
+    for (unsigned i = 0; i < 20; i++) lease_perf_sample(&a, true, 0x00412344u);
+    for (unsigned i = 0; i < spread; i++) lease_perf_sample(&a, true, 0x00420000u + 64 * (i + shift));
+    shift += spread;
+    for (unsigned i = 0; i < 10; i++) lease_perf_sample(&b, true, 0x72088940u);
+    for (unsigned i = 0; i < 40; i++) lease_perf_sample(&c, true, 0x700372c4u);  /* another process */
+    in_irq = 0;
+    g_ticks += 1000;
+    lease_perf_poll();
+}
+static void call(uint32_t pid)
+{
+    in_call = 1;
+    lease_perf_syscall(pid, 0, W32_COUNTER, 0);
+    in_call = 0;
+}
+int main(void)
+{
+    setbuf(stdout, NULL);
+    a.proc_thread = &main_thread; b.proc_thread = &gdi_thread;
+    g_ticks = 5000;
+    lease_perf_begin(62, 9, 1, 1);
+    lease_perf_charge(&a, 1000);
+    /* Nothing before ten seconds; no name is asked in the IRQ or the worker. */
+    for (unsigned s = 0; s < 9; s++) { second(0); call(62); }
+    assert(!hot && !symbols && lease_hot.state == LEASE_HOT_IDLE);
+    second(0);
+    assert(!hot && lease_hot.state == LEASE_HOT_PENDING && lease_hot.tid == 109 && lease_hot.n == 3);
+    /* Another process's call names nothing. */
+    call(63);
+    assert(!symbols && lease_hot.state == LEASE_HOT_PENDING);
+    /* The game's next call names the three buckets, once. */
+    call(62);
+    assert(symbols == 3 && lease_hot.state == LEASE_HOT_READY);
+    call(62);
+    assert(symbols == 3);
+    second(0);
+    assert(hot == 4 && lease_hot.state == LEASE_HOT_IDLE);
+    assert(strstr(lines[0], "[prof-hot] pid=62 tid=109 window_ms=10000 samples=1100 user=1100 thread=1000 replaced=0 shown=3"));
+    assert(!strcmp(lines[1], "[prof-hot] pid=62 tid=109 rank=1 samples=500 module=ntdll.dll rva=000372c0 function=w32_ciuki_call+0x0"));
+    assert(!strcmp(lines[2], "[prof-hot] pid=62 tid=109 rank=2 samples=300 module=user32.dll rva=00012000 function=u32_root+0x0"));
+    assert(!strcmp(lines[3], "[prof-hot] pid=62 tid=109 rank=3 samples=200 module=hl.exe rva=00012340 function=-"));
+    /* A process that makes no system call: after 2 s, module and RVA from
+     * the worker's map, never the process's memory. */
+    for (unsigned s = 0; s < 9; s++) second(0);
+    assert(lease_hot.state == LEASE_HOT_PENDING && hot == 4);
+    second(0);
+    assert(lease_hot.state == LEASE_HOT_PENDING && hot == 4);
+    unsigned before = symbols;
+    second(0);
+    assert(lease_hot.state == LEASE_HOT_IDLE && hot == 8 && symbols == before && resolves);
+    assert(strstr(lines[4], "window_ms=10000") && strstr(lines[4], "shown=3"));
+    assert(!strcmp(lines[5], "[prof-hot] pid=62 tid=109 rank=1 samples=500 module=ntdll.dll rva=000372c0 function=-"));
+    assert(!strcmp(lines[7], "[prof-hot] pid=62 tid=109 rank=3 samples=200 module=hl.exe rva=00012340 function=-"));
+    /* Bounded: 120 more buckets a second on the main thread, still 8 records
+     * and a header, the dropped samples counted. */
+    while (lease_hot.state == LEASE_HOT_IDLE) second(120);
+    call(62);
+    assert(lease_hot.state == LEASE_HOT_READY);
+    second(0);
+    assert(hot == 17 && strstr(lines[8], "shown=8"));
+    unsigned replaced = 0;
+    assert(sscanf(strstr(lines[8], "replaced="), "replaced=%u", &replaced) == 1 && replaced > 0);
+    assert(strstr(lines[9], "rank=1 samples=500 module=ntdll.dll"));
+    /* A lease that ends prints its waiting request with what the map knows. */
+    for (unsigned s = 0; s < 10; s++) second(0);
+    assert(lease_hot.state == LEASE_HOT_PENDING);
+    lease_perf_end(1);
+    g_ticks += 1000;
+    lease_perf_poll();
+    assert(lease_hot.state == LEASE_HOT_IDLE && hot == 21);
+    g_ticks += 20000;
+    lease_perf_poll();
+    assert(hot == 21);
+    puts("PASS fx-hlfps 10-second hot list: busiest thread, names in the process's own call, 2 s fallback, bounded, lease end");
+    return 0;
+}

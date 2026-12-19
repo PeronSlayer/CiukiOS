@@ -145,7 +145,7 @@ static void visible_area(struct u32_window *w, struct u32_region *visible) {
       return;
   visible->r[0] = r;
   visible->n = 1;
-  for (UINT j = 0; j < u32_window_end; j++) {
+  U32_EACH_WINDOW(j) {
     struct u32_window *q = &u32_windows[j];
     if (q == root || !q->handle || q->parent || q->destroying ||
         !IsWindowVisible(q->handle) || IsIconic(q->handle))
@@ -183,7 +183,7 @@ static void visible_area(struct u32_window *w, struct u32_region *visible) {
  * screen counts only then. A window with a window region, a transparent or
  * a layered window covers nothing. */
 static BOOL lease_screen(RECT *out) {
-  for (UINT i = 0; i < u32_window_end; i++) {
+  U32_EACH_WINDOW(i) {
     const struct u32_window *w = &u32_windows[i];
     if (w->handle && !w->parent && !w->destroying && w->lease.active && w->lease.width &&
         w->lease.height) {
@@ -253,11 +253,15 @@ static struct u32_window *compose_peer(UINT *above) {
   /* A shown lease holder is WS_EX_TOPMOST (the desktop's band 3) and the
    * peer is not: the desktop lifts the peer into that band. */
   BOOL band = 0;
-  for (UINT i = 0; i < u32_window_end && !band && !(peer->exstyle & WS_EX_TOPMOST); i++) {
-    const struct u32_window *q = &u32_windows[i];
-    band = compose_shown(q) && lease_holder(q) && (q->exstyle & WS_EX_TOPMOST);
-  }
-  for (UINT i = 0; i < u32_window_end; i++) {
+  /* fx-hlfps: the windows in use only (compose_shown: an empty slot is never shown). */
+  if (!(peer->exstyle & WS_EX_TOPMOST))
+    U32_EACH_WINDOW(i) {
+      const struct u32_window *q = &u32_windows[i];
+      band = compose_shown(q) && lease_holder(q) && (q->exstyle & WS_EX_TOPMOST);
+      if (band)
+        break;
+    }
+  U32_EACH_WINDOW(i) {
     const struct u32_window *q = &u32_windows[i];
     if (q != peer && compose_shown(q) &&
         (lease_holder(q) || (band && (q->exstyle & WS_EX_TOPMOST) && !owned_by_tree(q, peer))) && q->z > *above)
@@ -318,7 +322,9 @@ struct u32_key_pass u32_display_keys_begin(BOOL open) {
   if (!pass.depth++) {
     pass.peer = compose_peer(&pass.above);
     UINT end = u32_window_end < U32_WINDOWS ? u32_window_end : U32_WINDOWS;
-    for (UINT i = 0; i < end; i++) { /* every window has a slot below the end */
+    /* fx-hlfps: empty slots are zero without reading their records. */
+    w32_fill(pass.key, 0, end * sizeof(pass.key[0]));
+    U32_EACH_WINDOW(i) { /* every window has a slot below the end */
       const struct u32_window *q = &u32_windows[i];
       pass.key[i] = q->handle && !q->parent ? compose_key(q, pass.peer, pass.above) : 0;
     }
@@ -365,7 +371,7 @@ static BOOL root_obscured(struct u32_window *root) {
     peer = 0;
   uint64_t key = key_of(root);
   BOOL covered = 0;
-  for (UINT j = 0; j < u32_window_end; j++) {
+  U32_EACH_WINDOW(j) {
     struct u32_window *q = &u32_windows[j];
     /* Top-level windows: visible and minimized are their own style bits. */
     if (q == root || !q->handle || q->parent || q->destroying || q->rgn || !(q->style & WS_VISIBLE) ||
@@ -410,6 +416,7 @@ void u32_paint_scan(BOOL begin) {
   if (begin)
     scan.serial++;
 }
+BOOL u32_paint_scanning(void) { return scan.active; }
 BOOL u32_display_obscured(struct u32_window *w) {
   struct u32_window *root = w ? u32_root(w) : 0;
   if (!root || !root->handle || root->destroying || root->parent)
@@ -446,6 +453,7 @@ static BOOL paint_prepare_lease(void);
 static void placement_drawn(struct u32_window *root); /* fx-hltrain */
 #ifdef W32_HOST_MODEL
 UINT u32_display_cache_writes; /* host tests: cache slots republished */
+UINT u32_display_cache_calls; /* fx-hlfps: host tests, u32_display_cache runs */
 #endif
 /* fx-q3fps4: true when slot c already holds what a reader would get from
  * this tuple (handle, lease words, visible count and rectangles: all that
@@ -468,6 +476,9 @@ static BOOL cache_same(const struct cached *c, uintptr_t handle, const DWORD *le
   return 1;
 }
 void u32_display_cache(void) {
+#ifdef W32_HOST_MODEL
+  u32_display_cache_calls++;
+#endif
   u32_geometry_touch(); /* fx-xprocwin: every placement and restacking comes here */
   gdi_leased = 0;
   gdi_buffering=0;
@@ -621,6 +632,15 @@ BOOL u32_gl_lease_eligible(struct u32_window *w, LONG cw, LONG ch) {
   return display_query(&d) && (DWORD)cw == d.width && (DWORD)ch == d.height;
 }
 static void mode_show_answered(void); /* fx-hlreturn round 7 */
+static BOOL lease_same(const struct dd_lease *a, const struct dd_lease *b) {
+  DWORD x[DD_LEASE_WORDS], y[DD_LEASE_WORDS];
+  w32_copy(x, a, sizeof(x));
+  w32_copy(y, b, sizeof(y));
+  for (UINT k = 0; k < DD_LEASE_WORDS; k++)
+    if (x[k] != y[k])
+      return 0;
+  return 1;
+}
 static int32_t display_lease(uintptr_t hwnd, DWORD width, DWORD height,
                              DWORD bpp, struct dd_lease *out, BOOL force) {
   U32_GUARD;
@@ -633,10 +653,26 @@ static int32_t display_lease(uintptr_t hwnd, DWORD width, DWORD height,
   }
   if (cds_mode.changing && w->handle != cds_mode.carrier) return DD_EXCLUSIVE;
   if (w->lease_pending) return DD_EXCLUSIVE;
-  registry_capture();
+  /* fx-hlfps: the registry mode is queried by the grant below, not by the
+   * per-frame answers (a borrowed or held tuple): each was a gate system
+   * call copying the whole mode list at every SwapBuffers (boot 190: the
+   * gate page was 12 % of Half-Life's samples). Its two readers, CDS(0)
+   * and ENUM_REGISTRY_SETTINGS, query it themselves. */
   struct u32_window *carrier = u32_window(cds_mode.carrier);
   if (cds_mode.active && carrier && carrier != w && carrier->lease.active) {
     if (width == cds_mode.width && height == cds_mode.height && bpp == cds_mode.bpp) {
+      /* fx-hlfps: the same borrowed tuple as the last frame changes nothing
+       * u32_display_cache publishes (the cache holds the lease words, which
+       * are the carrier's already; the geometry did not move), so it is not
+       * republished at every SwapBuffers. Every placement, restacking and
+       * lease change still calls u32_display_cache itself. Windows answers
+       * a present on an unchanged exclusive surface without touching the
+       * window manager (DirectDraw Flip on the primary chain). */
+      if (w->lease_carrier == carrier->handle && w->lease_cds && !w->lease_failed &&
+          lease_same(&w->lease, &carrier->lease)) {
+        *out = w->lease;
+        return 0;
+      }
       if (w->lease_carrier != carrier->handle || w->lease.token != carrier->lease.token ||
           w->lease.generation != carrier->lease.generation) {
         HWND helper=carrier->handle;
@@ -679,6 +715,7 @@ static int32_t display_lease(uintptr_t hwnd, DWORD width, DWORD height,
       w->lease_bpp == bpp) {
     *out = w->lease; return 0;
   }
+  registry_capture(); /* fx-hlfps: here, ahead of a grant (was ahead of every answer) */
   /* Review H2: the mode this window holds now, for a refused change. */
   struct dd_lease had = w->lease_wanted ? w->lease : (struct dd_lease){0};
   DWORD had_w = w->lease_w, had_h = w->lease_h, had_bpp = w->lease_bpp;
@@ -1432,7 +1469,7 @@ void W32API w32_user_display_presented(DWORD token, DWORD generation) {
 static BOOL gdi_lease(struct dd_lease *out) {
   if (!gdi_leased)
     return 0;
-  for (UINT i = 0; i < u32_window_end; i++) {
+  U32_EACH_WINDOW(i) {
     struct u32_window *w = &u32_windows[i];
     if (w->handle && !w->parent && !w->destroying && w->lease.active && w->lease.token) {
       *out = w->lease;
@@ -1936,7 +1973,19 @@ static struct {
   DWORD token, generation, width, height, bpp;
   const void *pixels, *ops;
   HWND peer; /* fx-ddrawtop round 2: the composition order's foreground peer */
+  UINT serial; /* fx-hlfps: u32_window_serial at the last pass */
 } primary_state;
+/* fx-hlfps: a record compared word by word (it is zero-filled before its
+ * fields are set, so its padding compares equal), not byte by byte. */
+_Static_assert(sizeof(struct primary_input) % 4 == 0, "primary_input words");
+static BOOL primary_input_same(const struct primary_input *a, const struct primary_input *b) {
+  typedef uint32_t __attribute__((may_alias)) word;
+  const word *x = (const word *)a, *y = (const word *)b;
+  for (UINT k = 0; k < sizeof(*a) / 4; k++)
+    if (x[k] != y[k])
+      return 0;
+  return 1;
+}
 static UINT primary_generation = 1;
 static struct { UINT generation; HWND root; } primary_root_memo;
 static UINT primary_none_memo; /* the generation in which no window qualified (0: none) */
@@ -1964,7 +2013,15 @@ static BOOL primary_inputs_changed(void) {
     primary_state.pixels = gdi.pixels; primary_state.ops = u32_gdi;
     changed = 1;
   }
-  for (UINT i = 0; i < u32_window_end && i < U32_WINDOWS; i++) {
+  /* fx-hlfps: boot 190 spent 3,354 samples of Half-Life's main thread here
+   * and in primary_qualifies, at every present. A slot can only become
+   * empty or used with a creation or a destruction, which changes
+   * u32_window_serial: while the serial stands, the empty slots still match
+   * their (empty) records and only the windows in use are compared. */
+  BOOL whole = primary_state.serial != u32_window_serial;
+  primary_state.serial = u32_window_serial;
+  UINT end = u32_window_end < U32_WINDOWS ? u32_window_end : U32_WINDOWS;
+  for (UINT i = whole ? 0 : u32_window_next(0); i < end; i = whole ? i + 1 : u32_window_next(i + 1)) {
     struct u32_window *w = &u32_windows[i];
     struct primary_input now;
     w32_fill(&now, 0, sizeof(now));
@@ -1977,10 +2034,7 @@ static BOOL primary_inputs_changed(void) {
       now.lease_generation = w->lease.generation; now.destroying = w->destroying; now.pixel_format = w->pixel_format;
       now.partial = drawn_part_of(w) != 0;
     }
-    const uint8_t *a = (const uint8_t *)&now, *b = (const uint8_t *)&primary_inputs[i];
-    BOOL same = 1;
-    for (UINT k = 0; k < sizeof(now) && same; k++) same = a[k] == b[k];
-    if (!same) { primary_inputs[i] = now; changed = 1; }
+    if (!primary_input_same(&now, &primary_inputs[i])) { primary_inputs[i] = now; changed = 1; }
   }
   if (changed && !++primary_generation) primary_generation = 1;
   return changed;
@@ -3211,7 +3265,7 @@ void u32_display_gdi_present(void) {
    * painting in retained RAM, but submit nothing through that old tuple. */
   if(cds_mode.changing)return;
   if(lease_waiting) {
-    for(UINT i=0;i<u32_window_end;i++)
+    U32_EACH_WINDOW(i)
       if(u32_windows[i].handle && !u32_windows[i].destroying && u32_windows[i].lease_pending)return;
     lease_waiting=0; /* all requests completed, or their windows were retired */
   }
@@ -3270,7 +3324,7 @@ void u32_display_gdi_present(void) {
   if (desktop_composes()) {
     /* The damage flush may have preceded the composition probe. Complete
      * only pages whose completed shared surface the desktop acknowledged. */
-    for (UINT i=0;i<u32_window_end;i++) {
+    U32_EACH_WINDOW(i) {
       struct u32_window *w=&u32_windows[i];
       if (w->handle && !w->parent && w->paint_measuring &&
           w->paint_desktop_epoch==w->paint_metric_epoch &&

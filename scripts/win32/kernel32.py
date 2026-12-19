@@ -103,7 +103,9 @@ def build(out,base,flags):
     image=out/'kernel32.dll'
     subprocess.run(['lld-link','/machine:x86','/dll','/noentry','/nodefaultlib','/safeseh:no','/timestamp:0',
         '/incremental:no','/fixed','/base:'+hex(base),'/def:'+str(definition),'/out:'+str(image),
-        *objects,str(resource),str(out/'ntdll.lib')],check=True)
+        '/map:'+str(out/'kernel32.map'),*objects,str(resource),str(out/'ntdll.lib')],check=True)
+    from scripts.win32 import symtab  # fx-hlfps: the profiler's function names
+    symtab.embed(image,out/'kernel32.map')
     raw=image.read_bytes();pe=struct.unpack_from('<I',raw,60)[0];size=struct.unpack_from('<I',raw,pe+80)[0]
     coverage=[]
     for name in sorted(imported):

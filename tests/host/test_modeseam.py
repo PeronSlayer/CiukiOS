@@ -137,6 +137,8 @@ class ModeseamTests(unittest.TestCase):
         # current flush's private-backing publication step is a no-op here.
         with target.open('a') as source:
             source.write('\nBOOL u32_display_publish(struct u32_window *w) {(void)w;return 1;}\n')
+            # fx-hlfps: today's paint.c asks whether a paint scan is open.
+            source.write('\nBOOL u32_paint_scanning(void) {return scan.active;}\n')
         round1=build_fixture(OUT/'user32-round1',extra_includes=(ROOT/'sdk/win32/user32',),
                              substitute={ROOT/'sdk/win32/user32/display.c':target})
         for case in ('m3','h2'):

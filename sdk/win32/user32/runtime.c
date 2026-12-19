@@ -4,10 +4,118 @@
 #include "../../../apps/desktop/high_contrast.h"
 struct u32_window u32_windows[U32_WINDOWS];
 UINT u32_window_end;
+/* fx-hlfps: a window is found from its handle without a search, as Wine
+ * and ReactOS find it. Windows 98 moved USER's structures from the 16-bit
+ * heap to 32-bit heaps and raised the window and menu handle limit from
+ * about 299 to 32 K (Windows 98 Resource Kit, chapter 26, "System Resource
+ * Capacity in Windows 98", Table 26.1), a table that size is not searched;
+ * Wine 10.0 indexes its per-process handle table with
+ * the handle's low word (dlls/win32u/window.c USER_HANDLE_TO_INDEX,
+ * get_user_handle_ptr) and ReactOS its shared table the same way (user32
+ * misc.c GetUser32Handle, ValidateHwnd), each entry checked against the
+ * whole handle. Here the window server (w32srv) issues the handles, so the
+ * index is a hash of the handle: 1,024 slot numbers (2 KiB), linear
+ * probing at a load of at most one half, every probe checked against the
+ * window's own handle. u32_window searched all 512 slots of 5,704 bytes (the
+ * i686 record) for every lookup instead (2.9 MB, one cache line and about one
+ * 4 KB page per slot, against the T23's 512 KB L2): on the
+ * T23, Half-Life's main thread spent 6,750 profiler samples of boot 190 in
+ * that search (u32_root and u32_window). The live bits name the slots that
+ * hold a window, for the loops that run at every PeekMessage and present
+ * (u32_window_next); u32_window_serial changes whenever a slot gains or
+ * loses its window. */
+#define U32_INDEX 1024u
+static uint16_t window_index[U32_INDEX]; /* slot + 1; 0: empty */
+static UINT index_used;
+uint32_t u32_window_live[U32_WINDOWS / 32];
+UINT u32_window_serial = 1;
+#ifdef W32_HOST_MODEL
+/* Host fixtures: every lookup is compared with a search of the slots (on by
+ * default; a timing loop turns it off), and the lookups and the probes they
+ * made are counted. */
+BOOL u32_window_index_verify = 1;
+unsigned long u32_window_lookups, u32_window_probes;
+#endif
+static UINT index_home(HWND h) {
+  return (UINT)(((uint32_t)U32_PTR(h) * 2654435761u) >> 22); /* Fibonacci hashing, 10 bits */
+}
+static void index_put(UINT slot) {
+  UINT i = index_home(u32_windows[slot].handle);
+  while (window_index[i]) {
+    if (window_index[i] == slot + 1)
+      return;
+    i = (i + 1) & (U32_INDEX - 1);
+  }
+  window_index[i] = (uint16_t)(slot + 1);
+  index_used++;
+}
+static void index_rebuild(void) {
+  w32_fill(window_index, 0, sizeof(window_index));
+  w32_fill(u32_window_live, 0, sizeof(u32_window_live));
+  index_used = 0;
+  for (UINT i = 0; i < U32_WINDOWS; i++)
+    if (u32_windows[i].handle) {
+      index_put(i);
+      u32_window_live[i / 32] |= 1u << (i % 32);
+    }
+  u32_window_serial++;
+}
+void u32_window_index_add(struct u32_window *w) {
+  UINT slot = (UINT)(w - u32_windows);
+  if (slot >= U32_WINDOWS || !w->handle)
+    return;
+  /* At most U32_WINDOWS entries are live; more can only be entries of
+   * windows that went without u32_window_index_drop: start again. */
+  if (index_used >= U32_INDEX * 3 / 4)
+    index_rebuild();
+  index_put(slot);
+  u32_window_live[slot / 32] |= 1u << (slot % 32);
+  u32_window_serial++;
+  if (slot + 1 > u32_window_end)
+    u32_window_end = slot + 1;
+}
+/* Before the slot's handle is cleared. Backward-shift deletion (Knuth, TAOCP
+ * vol. 3, 6.4 algorithm R): no tombstones, every remaining window keeps an
+ * unbroken probe sequence from its home. */
+void u32_window_index_drop(struct u32_window *w) {
+  UINT slot = (UINT)(w - u32_windows);
+  if (slot >= U32_WINDOWS)
+    return;
+  u32_window_live[slot / 32] &= ~(1u << (slot % 32));
+  u32_window_serial++;
+  if (!w->handle)
+    return;
+  UINT gap = index_home(w->handle), n = 0;
+  for (; n < U32_INDEX && window_index[gap] && window_index[gap] != slot + 1; n++)
+    gap = (gap + 1) & (U32_INDEX - 1);
+  if (n == U32_INDEX || window_index[gap] != slot + 1)
+    return;
+  window_index[gap] = 0;
+  index_used--;
+  for (UINT j = (gap + 1) & (U32_INDEX - 1); window_index[j]; j = (j + 1) & (U32_INDEX - 1)) {
+    UINT home = index_home(u32_windows[window_index[j] - 1].handle);
+    /* The entry moves into the gap unless its home lies after the gap. */
+    if (((j - home) & (U32_INDEX - 1)) >= ((j - gap) & (U32_INDEX - 1))) {
+      window_index[gap] = window_index[j];
+      window_index[j] = 0;
+      gap = j;
+    }
+  }
+}
+/* After a slot was emptied: the loops stop at the highest slot in use.
+ * CreateWindowEx takes the lowest free slot, so a program's first windows
+ * (a launcher's pages) leave the end high only while they live. */
+void u32_window_end_trim(void) {
+  UINT end = u32_window_end < U32_WINDOWS ? u32_window_end : U32_WINDOWS;
+  while (end && !u32_windows[end - 1].handle)
+    end--;
+  u32_window_end = end;
+}
 void u32_window_end_refresh(void) {
   for (UINT i = 0; i < U32_WINDOWS; i++)
     if (u32_windows[i].handle && i + 1 > u32_window_end)
       u32_window_end = i + 1;
+  index_rebuild(); /* fx-hlfps: host fixtures that fill slots directly */
 }
 struct u32_class u32_classes[U32_CLASSES];
 struct u32_timer u32_timers[U32_TIMERS];
@@ -717,10 +825,35 @@ void u32_keyboard_prune(UINT mask) {
   }
 }
 struct u32_window *u32_window(HWND h) {
-  for (UINT i = 0; i < U32_WINDOWS; i++)
-    if (h && u32_windows[i].handle == h)
-      return &u32_windows[i];
-  return 0;
+  struct u32_window *found = 0;
+  if (!h)
+    return 0;
+#ifdef W32_HOST_MODEL
+  u32_window_lookups++;
+#endif
+  for (UINT i = index_home(h), n = 0; n < U32_INDEX; n++, i = (i + 1) & (U32_INDEX - 1)) {
+    UINT e = window_index[i];
+#ifdef W32_HOST_MODEL
+    u32_window_probes++;
+#endif
+    if (!e)
+      break;
+    if (u32_windows[e - 1].handle == h) {
+      found = &u32_windows[e - 1];
+      break;
+    }
+  }
+#ifdef W32_HOST_MODEL
+  if (u32_window_index_verify) {
+    struct u32_window *scan = 0;
+    for (UINT i = 0; i < U32_WINDOWS && !scan; i++)
+      if (u32_windows[i].handle == h)
+        scan = &u32_windows[i];
+    if (scan != found)
+      __builtin_trap(); /* a slot's handle changed without u32_window_index_add/drop */
+  }
+#endif
+  return found;
 }
 struct u32_window *u32_root(struct u32_window *w) {
   for (UINT i = 0; w && w->parent && i < U32_WINDOWS; i++)

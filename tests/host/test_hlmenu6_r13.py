@@ -19,11 +19,15 @@ def page_source(source):
     def section(start, end):
         return source[source.index(start):source.index(end, source.index(start))]
     prefix = section('void w32_diagnostic_record(', '    if(a->kind==3)')
+    # fx-hlfps: since fx-gtad3d round 2 (0d59c368a) the diag_token range also
+    # carries the WineD3D text matcher, unused by these fixtures (clang
+    # -Wunneeded-internal-declaration under -Werror); older revisions lack it.
+    unused = '(void)wine_text_match;' if 'static bool wine_text_match(' in source else ''
     return (section('struct w32_profile_modules {', 'struct w32_diagnostic_state {') +
             section('static bool diag_token(', '/* fx-gamesquit round 4:') +
             section('static void profile_refresh(', 'static void demand_lost(') +
             section('void __attribute__((weak)) w32_paint_blocked(', 'void w32_diagnostic_record(') +
-            prefix + '    (void)p;(void)diag_token;\n}\n')
+            prefix + '    (void)p;(void)diag_token;' + unused + '\n}\n')
 
 
 class Hlmenu6Round13Tests(unittest.TestCase):
