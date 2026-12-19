@@ -2397,6 +2397,7 @@ struct savage_mesa_client {
     uint32_t agp_handle;
     const char *agp_reason;
     uint64_t agp_upload_bytes;
+    uint64_t agp_upload_base; /* fx-gtamenu: agp_upload_bytes at the window start */
     /* fx-savageagp: this client began the durable AGP attempt (cleared only
      * by its clean close), and the fetch gate's refusals. fx-q3cpu round 6:
      * the same for the shadow status page (savage_shadow_client). */
@@ -2579,10 +2580,32 @@ static void mesa_perf_emit(struct savage_mesa_client *m)
      * (xf86-video-savage savage_driver.c 1598-1602, commit 4629f97: "both
      * command and vertex DMA on SuperSavages lock up the engine"; Mesa
      * savage_xmesa.c 506-507), so dma=0. */
-    klog_periodic("[3d] queue pid=%u transport=fake-dma ring=%u ring_max=%u fifo_last=%u fifo_avg=%llu fifo_max=%u fifo_samples=%llu stalls=%llu dma=0 upload_bytes=%llu read_bytes=%llu cob_entries=%u",
+    /* fx-gtamenu: agp_upload_bytes, appended: the window's writes into the
+     * client's AGP texture heap (mesa_transfer), which upload_bytes (card
+     * planes and heap) never counted. */
+    klog_periodic("[3d] queue pid=%u transport=fake-dma ring=%u ring_max=%u fifo_last=%u fifo_avg=%llu fifo_max=%u fifo_samples=%llu stalls=%llu dma=0 upload_bytes=%llu read_bytes=%llu cob_entries=%u agp_upload_bytes=%llu",
         pid,s->drm_count,s->drm_high_water,s->fifo_used_last,
         s->fifo_samples ? s->fifo_used_sum/s->fifo_samples : 0,s->fifo_used_max,
-        s->fifo_samples,s->fifo_waits-m->stall_base,m->upload_bytes,m->read_bytes,s->cob_entries);
+        s->fifo_samples,s->fifo_waits-m->stall_base,m->upload_bytes,m->read_bytes,s->cob_entries,
+        m->agp_upload_bytes-m->agp_upload_base);
+    /* fx-gtamenu (directive item 4): the texture units the GPU was told to
+     * sample in the window, as the verifier saw them (mesa_drm.h struct
+     * mesa_drm_textures): kinds are unit:format:log2 width:log2 height:
+     * levels:heap(0 card, 1 AGP):validations, numbers only. */
+    if (m->drm) {
+        struct mesa_drm_textures tx;
+        mesa_drm_take_textures(m->drm,&tx);
+        char kinds[MESA_DRM_TEX_KINDS*32+2]; unsigned at=0; kinds[0]=0;
+        for (unsigned i=0;i<MESA_DRM_TEX_KINDS && tx.kinds[i].count;i++) {
+            const struct mesa_drm_tex_kind *k=&tx.kinds[i];
+            int r=ksnprintf(kinds+at,sizeof(kinds)-at,"%s%u:%u:%u:%u:%u:%u:%u",at ? "," : "",k->unit,k->format,
+                k->wlog,k->hlog,k->levels,k->heap,k->count);
+            if (r<0 || (unsigned)r>=sizeof(kinds)-at) break;
+            at+=(unsigned)r;
+        }
+        klog_periodic("[3d] tex pid=%u checks=%u none=%u unit0=%u unit1=%u refused=%u other=%u kinds=%s",
+            pid,tx.checks,tx.none,tx.unit[0],tx.unit[1],tx.refused,tx.other,at ? kinds : "-");
+    }
     /* fx-savage16: busy_us is time the engine provably held work (a lower
      * bound of GPU busy), pending_us adds the observation latency, which
      * depends on how often the worker polls (savage2d.h); wait_us is the
@@ -2701,6 +2724,7 @@ static void mesa_perf_emit(struct savage_mesa_client *m)
     m->busy_base=s->gpu_busy_us; m->pending_base=s->gpu_pending_us;
     drm_frame_perf_reset(&m->perf,now);
     m->control_us=m->upload_bytes=m->read_bytes=0;
+    m->agp_upload_base=m->agp_upload_bytes;
     m->controls=m->control_submit_us=m->event_wait_us=0;
     m->submit_base=m->submit_us; m->transfer_base=m->transfer_us; m->present_base=m->present_us;
     m->poll_base=s->poll_us; m->fifo_base=s->fifo_wait_us; m->stall_base=s->fifo_waits;

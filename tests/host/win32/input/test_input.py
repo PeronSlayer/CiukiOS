@@ -53,6 +53,7 @@ class InputTests(unittest.TestCase):
         self.assertIn('PASS fx-cxkeys DirectInput full keyboard buffer preserves unread presses and taps',result.stdout)
         self.assertIn('PASS fx-q3keys Quake III session',result.stdout)
         self.assertIn('PASS fx-q3cin exclusive DirectInput mouse: one click is one K_MOUSE1',result.stdout)
+        self.assertIn('PASS fx-gtamenu non-exclusive foreground DirectInput mouse',result.stdout)
         self.assertIn('SKIP fx-hlmenu6 all: harness does not link the production GDI engine/export adapter',result.stdout)
         self.assertIn('PASS INPUT production USER/v3 DirectInput',result.stdout);print(result.stdout,end='')
 

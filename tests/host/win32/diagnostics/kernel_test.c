@@ -382,6 +382,51 @@ static void wine_text_records(void){
     puts("PASS wine-text records: class, channel, function and the table line (with its numbers) of a WineD3D "
          "adapter-creation WARN/ERR, never the received text; unlisted otherwise; 32 per process");
 }
+/* fx-gtamenu: a DirectInput device call (sdk/win32/input/directinput.c di_record): the kernel's API name and
+ * five numbers; 64 per process and one suppression line; nothing else from dinput.dll or another module. */
+static void dinput_records(void){
+    struct process *p;struct proc_thread *t=new_win32(&p);diagnostic_log[0]=0;
+    struct ciuki_w32_diagnostic a={.kind=1};
+    static const char *const cases[][2]={
+        {"dinput check=CreateDevice:1:800:0:1:0 module=dinput.dll","api=CreateDevice device=1 arg=800 result=00000000 calls=1 extra=0"},
+        {"dinput check=SetCooperativeLevel:1:6:0:1:0 module=dinput.dll","api=SetCooperativeLevel device=1 arg=6 result=00000000 calls=1 extra=0"},
+        {"dinput check=Acquire:1:6:80070005:1d:2 module=dinput.dll","api=Acquire device=1 arg=6 result=80070005 calls=29 extra=2"},
+        {"dinput check=GetDeviceState:1:14:8007001e:3:0 module=dinput.dll","api=GetDeviceState device=1 arg=14 result=8007001e calls=3 extra=0"},
+        {"dinput check=FirstInput:1:1:0:5:3 module=dinput.dll","api=FirstInput device=1 arg=1 result=00000000 calls=5 extra=3"},
+        {"dinput check=Pointer:1:1:0:1:1 module=dinput.dll","api=Pointer device=1 arg=1 result=00000000 calls=1 extra=1"},
+    };
+    for(unsigned i=0;i<sizeof(cases)/sizeof(*cases);i++){
+        diagnostic_log[0]=0;strcpy((char *)a.payload,cases[i][0]);w32_diagnostic_record(t,&a);
+        char expect[240];snprintf(expect,sizeof(expect),"[win32] dinput pid=%u tid=%u %s\n",p->pid,t->tid,cases[i][1]);
+        if(strcmp(diagnostic_log,expect)){printf("payload: %s\nlog:    %sexpect: %s",cases[i][0],diagnostic_log,expect);CHECK(0);}
+    }
+    static const char *const refused[]={
+        "dinput check=Acquire:1:6:0:1:0 module=user32.dll",        /* not dinput.dll */
+        "dinput check=Poll:1:6:0:1:0 module=dinput.dll",           /* not a call of the table */
+        "dinput check=Acquire:1:6:0:1 module=dinput.dll",          /* four numbers */
+        "dinput check=Acquire:1:6:0:1:0:0 module=dinput.dll",      /* six */
+        "dinput check=Acquire:1:6:0:1:123456789 module=dinput.dll",/* nine digits */
+        "dinput check=Acquire:1:6:0:1:A module=dinput.dll",        /* upper case */
+        "dinput check=Acquire:1::0:1:0 module=dinput.dll",         /* empty number */
+        "dinput check=Acquire:1:secret:0:1:0 module=dinput.dll",
+        "dinput check=Acquire module=dinput.dll",
+    };
+    for(unsigned i=0;i<sizeof(refused)/sizeof(*refused);i++){
+        diagnostic_log[0]=0;strcpy((char *)a.payload,refused[i]);w32_diagnostic_record(t,&a);CHECK(!diagnostic_log[0]);
+    }
+    unsigned recorded=sizeof(cases)/sizeof(*cases);
+    CHECK(p->w32->diagnostics->dinput==recorded);
+    strcpy((char *)a.payload,"dinput check=GetDeviceData:2:10:0:1:0 module=dinput.dll");
+    for(unsigned i=recorded;i<70;i++){
+        diagnostic_log[0]=0;w32_diagnostic_record(t,&a);
+        CHECK((i<64)==!!strstr(diagnostic_log,"api=GetDeviceData device=2 arg=10 result=00000000 calls=1 extra=0"));
+        CHECK((i==64)==!!strstr(diagnostic_log," suppressed"));
+        CHECK((i>64)==!diagnostic_log[0]);
+    }
+    CHECK(p->w32->diagnostics->dinput==65);
+    destroy_win32(p);diagnostic_log[0]=0;
+    puts("PASS fx-gtamenu dinput records: a DirectInput device call as the kernel's API name and five numbers, 64 per process");
+}
 /* fx-gtad3d round 2 (review r1 finding 3): an IDirect3D8/9 answer (Wine 9 d3d8/d3d9 directx.c, platform patch
  * d3d8_ciuki_query): the kernel's API name and nine numbers; 128 per process and one suppression line. */
 static void d3d_query_records(void){
@@ -613,6 +658,39 @@ static void bounded_import_trace(void){
         destroy_win32(p);diagnostic_log[0]=0;
     }
     puts("PASS fx-gtad3d round 3 hand-over dump: 512 lines, the newest kept; an ordinary end dumps the whole tail");
+    /* fx-gtamenu: a present lease granted to the secdrv program while its
+     * window is open ends the window, whatever order its modules were bound
+     * in: the next record (from any thread) dumps the capped tail with
+     * reason=lease and is answered OFF, so ntdll stops sending; later
+     * records are refused without a line. A grant before BEGIN does not
+     * stop the window from opening, and another process is untouched. */
+    {
+        t=new_win32(&p);CHECK(!w32_diagnostic_image(p,0,4096));p->w32->secdrv=true;
+        struct process *other;struct proc_thread *u=new_win32(&other);CHECK(!w32_diagnostic_image(other,0,4096));
+        other->w32->secdrv=true;
+        w32_trace_lease(p->pid); /* no window yet: nothing to end */
+        r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_BEGIN};trace_request(t,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_ON);
+        trace_request(u,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_ON);
+        r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_ENTER,.module="kernel32.dll",.symbol="VirtualProtect"};
+        for(unsigned n=1;n<=3000;n++){r.id=n;trace_request(t,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_ON);}
+        r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_ENTER,.module="ntdll.dll",.symbol="RtlEnterCriticalSection"};
+        trace_request(t,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_ON);
+        diagnostic_log[0]=0;w32_trace_lease(p->pid);CHECK(!diagnostic_log[0]&&p->w32->diagnostics->trace_state==1);
+        trace_request(t,&a,&r); /* a hot counter record: no ON answer either */
+        unsigned dumped=0;for(const char *q=diagnostic_log;*q;q++)if(*q=='\n')dumped++;
+        char want[80];snprintf(want,sizeof(want),"[win32] trace pid=%u tid=%u event=lease\n",p->pid,t->tid);
+        CHECK(a.status==CIUKI_W32_TRACE_OFF&&p->w32->diagnostics->trace_state==2&&strstr(diagnostic_log,want));
+        CHECK(strstr(diagnostic_log,"reason=lease ")&&strstr(diagnostic_log,"id=3000 module=kernel32.dll"));
+        CHECK(dumped==513&&!strstr(diagnostic_log,"id=2000 module=kernel32.dll")); /* lease line + 512, as a hand-over */
+        for(unsigned n=0;n<4;n++){
+            diagnostic_log[0]=0;r.event=n&1?CIUKI_W32_TRACE_LEAVE:CIUKI_W32_TRACE_ENTER;trace_request(t,&a,&r);
+            CHECK(!diagnostic_log[0]&&a.status==CIUKI_W32_TRACE_OFF);
+        }
+        r=(struct ciuki_w32_trace){.event=CIUKI_W32_TRACE_ENTER,.id=9,.module="kernel32.dll",.symbol="VirtualProtect"};
+        trace_request(u,&a,&r);CHECK(a.status==CIUKI_W32_TRACE_ON&&other->w32->diagnostics->trace_state==1);
+        destroy_win32(other);destroy_win32(p);diagnostic_log[0]=0;
+    }
+    puts("PASS fx-gtamenu lease hand-over: a granted lease ends an open window, capped dump, reason=lease, other processes untouched");
     /* A process exit flushes a window even without a dialog. */
     t=new_win32(&p);CHECK(!w32_diagnostic_image(p,0,4096));p->w32->secdrv=true;
     r.event=CIUKI_W32_TRACE_BEGIN;trace_request(t,&a,&r);
@@ -1762,7 +1840,7 @@ int main(int argc,char **argv){
         else {CHECK(!strcmp(argv[1],"checkpoints"));trace_decision_checkpoints();}
     }else{
         gtantdll_loader_reads();
-        heap_scalar_history();heap_origin_test();resident_latency();resident_heap();gtantdll_proc_lookup();gtasd_module_lookup();gtasd_clock();r28_control_history();r27_device_history();r23_saturation(0);r23_saturation(1);r22_dump_budget();r22_diagnostics(1);gtasysinfo_class_records();cd_ioctl_numeric_records();trace_decision_checkpoints();bounded_import_trace();ui_evidence();module_records();winsock_records();wine_records();wine_text_records();d3d_query_records();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
+        heap_scalar_history();heap_origin_test();resident_latency();resident_heap();gtantdll_proc_lookup();gtasd_module_lookup();gtasd_clock();r28_control_history();r27_device_history();r23_saturation(0);r23_saturation(1);r22_dump_budget();r22_diagnostics(1);gtasysinfo_class_records();cd_ioctl_numeric_records();trace_decision_checkpoints();bounded_import_trace();ui_evidence();module_records();winsock_records();wine_records();wine_text_records();d3d_query_records();dinput_records();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
     }
     printf("diagnostic teardown pages=%u mappings=%u heap=%u\n",pages_used,g_user_mappings,heap_blocks);
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;

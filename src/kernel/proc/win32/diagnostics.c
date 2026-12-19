@@ -104,6 +104,7 @@ struct w32_diagnostic_state {
     uint32_t wine_text; /* fx-gtad3d: [win32] wine-text records (WineD3D adapter creation) */
     uint32_t d3d_query; /* fx-gtad3d round 2: [win32] d3d-query records (IDirect3D8/9 answers) */
     uint32_t d3d_query_reserved; /* fx-gtad3d round 3: deciding answers after the 128 */
+    uint32_t dinput; /* fx-gtamenu: [win32] dinput records (DirectInput device calls) */
     uint32_t protect,protect_faults; /* fx-safedisc round 6: [win32] protect records */
     uint32_t protect_access;         /* fx-safedisc round 10: delivered page faults */
     struct w32_protect_class protect_classes[W32_PROTECT_CLASSES]; /* fx-gtasysinfo */
@@ -116,6 +117,7 @@ struct w32_diagnostic_state {
     uint32_t trace_state,trace_count,trace_tick,trace_time_valid,trace_tick_valid;
     uint32_t trace_logged;
     bool trace_flushing,exit_checkpointed;
+    bool trace_lease; /* fx-gtamenu: a present lease was granted while the window was open */
     uint64_t trace_ms,trace_time[3];
     struct trace_ring *trace_ring;
     struct w32_profile_modules *profile_modules;
@@ -474,6 +476,10 @@ static const char *const trace_graphics[]={"ddraw.dll","wineddraw.dll","d3dim.dl
 static const char *const d3d_query_apis[]={"GetAdapterCount","GetAdapterIdentifier","GetAdapterModeCount",
     "EnumAdapterModes","GetAdapterDisplayMode","CheckDeviceType","CheckDeviceFormat",
     "CheckDeviceMultiSampleType","CheckDepthStencilMatch","GetDeviceCaps","CreateDevice"};
+/* fx-gtamenu: the DirectInput device calls a dinput record names
+ * (sdk/win32/input/directinput.c di_record_names). */
+static const char *const dinput_apis[]={"CreateDevice","SetDataFormat","SetCooperativeLevel","Acquire",
+    "Unacquire","GetDeviceState","GetDeviceData","FirstInput","Pointer"};
 static const char *const trace_events[]={"","begin","end","enter","leave","exception","handler","result","gap","trap","context"};
 /* R14: a bounded tail, not a first-N cutoff. Snapshot all derived values
  * while the program is still running; flushing never reads its buffers. */
@@ -694,7 +700,8 @@ static void trace_flush(struct process *p,struct w32_diagnostic_state *s,const c
     s->trace_state=2;
     struct trace_ring *ring=s->trace_ring;
     uint32_t remaining=CIUKI_W32_TRACE_LIMIT-s->trace_logged;
-    if(!diag_cmp(reason,"handover")&&remaining>TRACE_HANDOVER_LINES)remaining=TRACE_HANDOVER_LINES;
+    if((!diag_cmp(reason,"handover")||!diag_cmp(reason,"lease"))&&remaining>TRACE_HANDOVER_LINES)
+        remaining=TRACE_HANDOVER_LINES;
     irq_restore(flags);
     trace_dump(p,s,ring,reason,remaining);
 }
@@ -760,6 +767,16 @@ static void trace_record_impl(struct proc_thread *t,struct ciuki_w32_diagnostic 
         s->trace_ring=ring;s->trace_state=1;
     }
     if(s->trace_state!=1)return;
+    /* fx-gtamenu: the game's first full-screen frame ends the window (see
+     * w32_trace_lease); the next record of any of its threads pays the
+     * capped dump, never the display's grant path, and is answered OFF. */
+    if(s->trace_lease){
+        if(!s->trace_flushing){
+            w32_log("[win32] trace pid=%u tid=%u event=lease",p->pid,t->tid);
+            trace_flush(p,s,"lease");
+        }
+        return;
+    }
     struct trace_ring *ring=s->trace_ring;
     a->status=CIUKI_W32_TRACE_ON;
     if(!lookup&&(r.event==CIUKI_W32_TRACE_ENTER||r.event==CIUKI_W32_TRACE_LEAVE)&&trace_hot_name(r.symbol)){
@@ -883,6 +900,26 @@ static void trace_record_impl(struct proc_thread *t,struct ciuki_w32_diagnostic 
     }
 }
 static void trace_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a){trace_record_impl(t,a,0);}
+/* fx-gtamenu: the protection hands over to the game when the game starts
+ * its graphics. ntdll ends the window when the first graphics module is
+ * bound while it is open (protect_trace.c handover); a game whose graphics
+ * module was bound before the protection's first request kept the window
+ * open for the rest of its life, and with it one system call for every
+ * import call of its modules (two for most) and kernel32's heap boundaries:
+ * GTA III's menu ran at 25 frames with about 14800 W32_DIAGNOSTIC calls a
+ * second (T23 boot 193). The display grants a full-screen present lease
+ * (display_present.c) only to a program that has started its graphics, so
+ * a grant to a secdrv process ends an open window as well, whatever the
+ * order its modules were bound in. A window that opens after the grant
+ * is not ended here. Called by the display after a successful grant, with
+ * no display lock held. */
+void w32_trace_lease(uint32_t pid){
+    uint32_t flags=irq_save();
+    struct process *p=proc_find(pid);
+    struct w32_diagnostic_state *s=p && p->state==PROC_LIVE && p->w32 && p->w32->secdrv ? p->w32->diagnostics : 0;
+    if(s && s->trace_state==1)s->trace_lease=true;
+    irq_restore(flags);
+}
 /* A private observation whose user record is cold must remain visible as a
  * loss, even though its payload cannot be inspected without faulting. */
 void w32_observation_lost(struct proc_thread *t,bool heap){
@@ -1632,6 +1669,7 @@ void w32_diagnostic_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a)
      * IDirect3D9 to a program (Wine 9 d3d8/d3d9 directx.c, platform patch
      * d3d8_ciuki_query): "API:ADAPTER:A0:A1:A2:RESULT:V0:V1:V2:V3". */
     bool d3d_query=!diag_cmp(event,"d3d-query");
+    bool dinput=!diag_cmp(event,"dinput");
     bool gdi=!diag_cmp(event,"gdi-cpu"),frames=!diag_cmp(event,"frames");
     /* fx-safedisc round 6: "SITE:DETAIL" from KERNEL32 (k32_protect) in a
      * traced process; the answer tells the caller whether to keep sending. */
@@ -1642,7 +1680,7 @@ void w32_diagnostic_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a)
         a->status=w32_protect_traced(t->process)?CIUKI_W32_DIAG_PROTECT_TRACED:s->configured?CIUKI_W32_DIAG_PROTECT_UNTRACED:0;
         if(a->status!=CIUKI_W32_DIAG_PROTECT_TRACED)return;
     }
-    if(!demand&&!startup&&!is5&&!w16_stop&&!relocated&&!winsock&&!wine&&!wine_text&&!d3d_query&&!gdi&&!frames&&!protect&&!cd_request&&!cd_file&&!module_lookup&&diag_cmp(event,"load")&&diag_cmp(event,"warning"))return;
+    if(!demand&&!startup&&!is5&&!w16_stop&&!relocated&&!winsock&&!wine&&!wine_text&&!d3d_query&&!dinput&&!gdi&&!frames&&!protect&&!cd_request&&!cd_file&&!module_lookup&&diag_cmp(event,"load")&&diag_cmp(event,"warning"))return;
     if(strncmp(p+i," check=",7))return;p+=i+7;i=0;
     while(p[i]&&p[i]!=' '&&i+1<sizeof(reason)){reason[i]=p[i];i++;}reason[i]=0;
     if(strncmp(p+i," module=",8)||!diag_token(reason))return;
@@ -1837,6 +1875,40 @@ demand_overflow:
         } else s->d3d_query++;
         klog("[win32] d3d-query pid=%u tid=%u version=%u api=%s adapter=%u args=%x:%x:%x result=%08x values=%x:%x:%x:%x",
              t->process->pid,t->tid,version,d3d_query_apis[api],v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7],v[8]);
+        return;
+    }
+    if(dinput){
+        /* fx-gtamenu: bounded per process, 64 records, then one suppressed
+         * line (the DLL sends one per device, call and answer). The payload
+         * is untrusted: a call of the table above and five hexadecimal
+         * numbers of one to eight digits (device kind, argument, HRESULT,
+         * calls, extra); the record prints the table's name and the
+         * numbers, never received text. */
+        if(diag_cmp(module,"dinput.dll"))return;
+        unsigned colon=0;while(reason[colon]&&reason[colon]!=':')colon++;
+        if(!reason[colon])return;
+        reason[colon]=0;
+        int api=-1;
+        for(unsigned k=0;k<sizeof(dinput_apis)/sizeof(*dinput_apis);k++)if(!diag_cmp(reason,dinput_apis[k]))api=(int)k;
+        if(api<0)return;
+        uint32_t v[5];unsigned at=colon+1;
+        for(unsigned k=0;k<5;k++){
+            unsigned digits=0;uint32_t x=0;
+            for(;reason[at]&&reason[at]!=':';at++,digits++){
+                unsigned c=(uint8_t)reason[at];
+                if(digits>=8||!((c>='0'&&c<='9')||(c>='a'&&c<='f')))return;
+                x=x<<4|(c<='9'?c-'0':c-'a'+10);
+            }
+            if(!digits||(k<4&&reason[at]!=':')||(k==4&&reason[at]))return;
+            v[k]=x;at++;
+        }
+        if(s->dinput>=64){
+            if(s->dinput==64){s->dinput++;klog("[win32] dinput pid=%u suppressed",t->process->pid);}
+            return;
+        }
+        s->dinput++;
+        klog("[win32] dinput pid=%u tid=%u api=%s device=%u arg=%x result=%08x calls=%u extra=%x",
+             t->process->pid,t->tid,dinput_apis[api],v[0],v[1],v[2],v[3],v[4]);
         return;
     }
     if(wine_text){

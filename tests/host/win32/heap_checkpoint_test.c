@@ -1,4 +1,7 @@
 /* Production kernel32 heap boundaries: results, ordering and LastError.
+ * fx-gtamenu: a SECDRV process whose protection-trace window is not open
+ * (before BEGIN, after END or the graphics handover) makes no heap
+ * boundary system call at all.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/kernel32.h>
 #include <w32/shims.h>
@@ -9,9 +12,11 @@
 _Thread_local struct w32_teb *w32_model_teb;
 static struct w32_teb teb;
 static struct ciuki_w32_compat compat;
-static unsigned seen, operated, fail;
+static unsigned seen, operated, fail, window;
 static char api;
 const struct ciuki_w32_compat *w32_shim_current(void) { return &compat; }
+/* ntdll protect_trace.c: 1 only while the window is open. */
+int w32_trace_active(void) { return (int)window; }
 ULONG W32API RtlNtStatusToDosError(NTSTATUS s) { return s ? 87 : 0; }
 int32_t w32_ciuki_call(void *p,uint32_t n) { (void)p;(void)n;assert(!"ordinary syscall used by heap observer");return -1; }
 void w32_model_observe_resident(void *p,uint32_t bytes,uint32_t kind) {
@@ -37,7 +42,7 @@ void w32_model_observe_resident(void *p,uint32_t bytes,uint32_t kind) {
 }
 static void operation(void) {
     assert(GetLastError()==123);
-    assert(seen==((compat.mask&&(api=='R'||api=='F'))?1u:0u));
+    assert(seen==((compat.mask&&window&&(api=='R'||api=='F'))?1u:0u));
     operated++;SetLastError(fail?8:123);
 }
 void *W32API RtlAllocateHeap(void *h,ULONG f,uint32_t n) {
@@ -54,8 +59,11 @@ uint32_t W32API RtlSizeHeap(void *h,ULONG f,const void *p) {
 }
 int main(void) {
     w32_model_teb=&teb;teb.ProcessEnvironmentBlock=(void *)0x30000;
-    for(unsigned enabled=0;enabled<2;enabled++)for(fail=0;fail<2;fail++) {
+    /* enabled: 0 no SECDRV, 1 SECDRV with the window open, 2 SECDRV after
+     * the window closed (fx-gtamenu: GTA III ran its whole menu there). */
+    for(unsigned enabled=0;enabled<3;enabled++)for(fail=0;fail<2;fail++) {
         compat.mask=enabled?W32_SHIM_BIT(W32_SH_SECDRV):0;
+        window=enabled==1;
         const char apis[]="AFRS";
         for(unsigned i=0;i<4;i++) {
             api=apis[i];seen=operated=0;SetLastError(123);
@@ -63,9 +71,9 @@ int main(void) {
             if(api=='F')assert(HeapFree((void *)0x10000,0,fail?0:(void *)0x20000)==!fail);
             if(api=='R')assert(HeapReAlloc((void *)0x10000,0,(void *)0x20000,64)==(fail?0:(void *)0x21000));
             if(api=='S')assert(HeapSize((void *)0x10000,0,(void *)0x20000)==(fail?~0u:32));
-            assert(operated==1&&seen==(enabled?(api=='F'||api=='R'?2u:1u):0u));
+            assert(operated==1&&seen==(enabled==1?(api=='F'||api=='R'?2u:1u):0u));
             assert(GetLastError()==(fail?8u:123u));
         }
     }
-    puts("PASS heap boundaries: results, caller, pre-free/realloc ordering, errors, null, disabled");
+    puts("PASS heap boundaries: results, caller, pre-free/realloc ordering, errors, null, disabled, closed window");
 }

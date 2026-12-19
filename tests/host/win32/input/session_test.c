@@ -1216,6 +1216,76 @@ static void q3keys_session(HWND h) {
          events, clicks);
 }
 #include "wormscrash_test.inc"
+/* fx-gtamenu: GTA III's mouse (re3 src/skel/win/win.cpp, read only as a
+ * hint of the calls the original makes: _InputInitialiseMouse creates
+ * GUID_SysMouse with c_dfDIMouse2 at DISCL_NONEXCLUSIVE | DISCL_FOREGROUND
+ * and acquires it; each frame CPad::UpdateMouse reads GetDeviceState(20) and
+ * re-acquires on DIERR_INPUTLOST/NOTACQUIRED; the menu pointer takes its
+ * position from WM_MOUSEMOVE's lParam in the window procedure). Windows
+ * keeps the system mouse messages flowing to a window whose DirectInput
+ * mouse is non-exclusive (DirectInput "Cooperative Levels": only exclusive
+ * access suppresses them), so both paths must see one move and one click. */
+static unsigned gta_moves, gta_downs, gta_ups;
+static LPARAM gta_last;
+static LRESULT W32API gta_procedure(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  if (m == WM_MOUSEMOVE) { gta_moves++; gta_last = lp; }
+  if (m == WM_LBUTTONDOWN) gta_downs++;
+  if (m == WM_LBUTTONUP) gta_ups++;
+  return DefWindowProcA(h, m, wp, lp);
+}
+static void gta_pump(void) {
+  MSG msg;
+  while (PeekMessageA(&msg, 0, 0, 0, PM_REMOVE)) {
+    TranslateMessage(&msg);
+    DispatchMessageA(&msg);
+  }
+}
+static void gtamenu_session(void) {
+  WNDCLASSA cls = {.lpfnWndProc = gta_procedure, .lpszClassName = "Grand theft auto 3"};
+  CHECK(RegisterClassA(&cls));
+  HWND gta = CreateWindowExA(0, "Grand theft auto 3", "GTA3", WS_POPUP | WS_VISIBLE, 0, 0, 640, 480, 0, 0, 0, 0);
+  CHECK(gta);
+  UINT on[] = {1, 1};
+  event(u32_window(gta), DESK_V3_ACTIVATE, on, 2);
+  u32_pump();
+  u32_clear_input();
+  gta_pump();
+  IDirectInput *input = 0;
+  CHECK(DirectInput8Create(0, 0x800, &IID_IDirectInput8A, (void **)&input, 0) == DI_OK);
+  IDirectInputDevice *mouse = device(input, &GUID_SysMouse, &c_dfDIMouse2, gta, DISCL_NONEXCLUSIVE | DISCL_FOREGROUND);
+  CHECK(mouse->lpVtbl->Acquire(mouse) == DI_OK);
+  DIMOUSESTATE2 state;
+  CHECK(mouse->lpVtbl->GetDeviceState(mouse, sizeof(state), &state) == DI_OK);
+  gta_moves = gta_downs = gta_ups = 0;
+  DWORD stamp = 9000;
+  /* The desktop's client position record and the raw delta of one move,
+   * then a click (as fx-q3cin above). */
+  di_event(gta, DESK_MOTION, CIUKI_INPUT_MOTION, 0, 320, 200, stamp++);
+  di_event(gta, DESK_V3_RELATIVE_EVENT, CIUKI_INPUT_MOTION, 0, 6, -4, stamp++);
+  gta_pump();
+  CHECK(mouse->lpVtbl->GetDeviceState(mouse, sizeof(state), &state) == DI_OK);
+  if (!gta_moves || state.lX != 6 || state.lY != -4)
+    fprintf(stderr, "fx-gtamenu: moves=%u last=%ld,%ld state=%ld,%ld\n", gta_moves, (long)(short)((DWORD)gta_last & 0xffff),
+            (long)(short)((DWORD)gta_last >> 16), (long)state.lX, (long)state.lY);
+  CHECK(gta_moves >= 1 && ((DWORD)gta_last & 0xffff) == 320 && ((DWORD)gta_last >> 16) == 200);
+  CHECK(state.lX == 6 && state.lY == -4 && !(state.rgbButtons[0] & 0x80));
+  di_event(gta, DESK_BUTTON, CIUKI_INPUT_BUTTON, 1, 1, 0, stamp++);
+  gta_pump();
+  CHECK(mouse->lpVtbl->GetDeviceState(mouse, sizeof(state), &state) == DI_OK);
+  CHECK(gta_downs == 1 && (state.rgbButtons[0] & 0x80) && !state.lX && !state.lY);
+  di_event(gta, DESK_BUTTON, CIUKI_INPUT_BUTTON, 1, 0, 0, stamp++);
+  gta_pump();
+  CHECK(mouse->lpVtbl->GetDeviceState(mouse, sizeof(state), &state) == DI_OK);
+  CHECK(gta_ups == 1 && !(state.rgbButtons[0] & 0x80));
+  CHECK(mouse->lpVtbl->Unacquire(mouse) == DI_OK);
+  mouse->lpVtbl->Release(mouse);
+  input->lpVtbl->Release(input);
+  CHECK(DestroyWindow(gta));
+  CHECK(UnregisterClassA("Grand theft auto 3", 0));
+  u32_clear_input();
+  puts("PASS fx-gtamenu non-exclusive foreground DirectInput mouse: WM_MOUSEMOVE position, GetDeviceState motion "
+       "and the click both ways");
+}
 static void input_run(void) {
   ui_kernel_init();
   struct wr_io io;
@@ -1247,6 +1317,10 @@ static void input_run(void) {
   message_edges(h);
   gamekeys_session(h);
   q3keys_session(h);
+  gtamenu_session();
+  /* The fixture window is the foreground again for the sessions below. */
+  event(u32_window(h), DESK_V3_ACTIVATE, on, 2);
+  u32_pump();
   versions(h);
   stream(h);
   wormscrash_session(h);

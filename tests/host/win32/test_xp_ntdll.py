@@ -49,7 +49,7 @@ class XpNtdll(unittest.TestCase):
         pe = self.pe
         self.assertEqual(len(self.expected), 1315)
         base, count, named, table = pe.words(pe.dirs[0][0], 10)[4:8]
-        self.assertEqual((base, count, named), (1, 1360, len(self.exports)))
+        self.assertEqual((base, count, named), (1, 1361, len(self.exports)))
         self.assertEqual(pe.words(table, 1), (0,))
         self.assertEqual((pe.sa, pe.fa), (4096, 512))
         self.assertEqual([(s['name'], s['flags']) for s in pe.sections],
@@ -59,7 +59,7 @@ class XpNtdll(unittest.TestCase):
         self.assertEqual(list(self.exports), sorted(self.exports))
         self.assertEqual(len(self.exports), len(pe.exports()))
         self.assertFalse(any(e['forwarder'] for e in pe.exports()))
-        self.assertEqual(len(self.exports.keys() - self.expected.keys()), 45)
+        self.assertEqual(len(self.exports.keys() - self.expected.keys()), 46)
         self.assertEqual({row[3] for row in self.expected.values()}, set(range(1, 1316)))
         by_number = {ordinal: name for name, (ordinal, _) in self.exports.items()}
         for name, (kind, _, _, xp_ordinal, ordinal) in self.expected.items():

@@ -76,6 +76,23 @@ struct mesa_drm_config {
 /* fx-q3net2: host_buffers, flushes (and control starts) that took the
  * host's faked-DMA buffer (mesa_drm_set_dma_buffer). */
 struct mesa_drm_stats { uint64_t submissions,words,draws,rejected,vertex_checks,target_checks,copied_bytes,recopied_bytes,flushes,fences,partial,bounds,bounds_skipped,vertex_bytes,vertex_skipped,host_buffers; };
+/* fx-gtamenu (directive item 4: per texture, its format, size, levels,
+ * upload path and result): the texture units the verifier saw on draws
+ * since the last mesa_drm_take_textures. checks: texture-state validations
+ * (targets_valid, once per command buffer and STATE command that draws);
+ * none: of those, the ones with no unit enabled (Mesa clears a unit's
+ * enable when GL_TEXTURE_2D is off); unit[n]: the ones with unit n enabled;
+ * refused: the ones the texture checks refused. kinds: up to
+ * MESA_DRM_TEX_KINDS distinct enabled units by the hardware's own view:
+ * TexDescr format (Savage4 series: Mesa 7.11.2 savage_3d_reg.h TFT_*, 0
+ * S3TC4Bit (DXT1), 3 ARGB8888, 4 ARGB1555, 5 ARGB4444, 6 RGB565, 8 S3TC4A4Bit
+ * (DXT3), 9 S3TC4CA4Bit (DXT5), 12 L8, 14 I8, 15 A8; Savage3D series:
+ * savage_3d_reg.h TFT_S3D_*), log2 width and height, levels and heap (0
+ * card, 1 AGP: the texAddr location bits); other: validations whose kind
+ * found no free slot. Numbers only, no texel or address. */
+#define MESA_DRM_TEX_KINDS 8u
+struct mesa_drm_tex_kind { uint8_t unit,format,wlog,hlog,levels,heap; uint32_t count; };
+struct mesa_drm_textures { uint32_t checks,none,unit[2],refused,other; struct mesa_drm_tex_kind kinds[MESA_DRM_TEX_KINDS]; };
 /* fx-q3scanout (owner decision 2026-12-04; docs/validation/fx-q3scanout.md):
  * the front-plane hooks of a host (mesa_drm_set_front), kept out of
  * mesa_drm_host so its positional initializers stay valid. Both are called
@@ -129,6 +146,8 @@ struct ciuki_drm_cmdbuf_ref;
 int mesa_drm_wire_control_ref(struct mesa_drm *,unsigned,unsigned,const struct ciuki_drm_cmdbuf_ref *,
     int (*)(void *,void *,uintptr_t,uint32_t),void *,uint32_t *);
 void mesa_drm_get_stats(const struct mesa_drm *,struct mesa_drm_stats *);
+/* fx-gtamenu: copy the texture record and start a new one. */
+void mesa_drm_take_textures(struct mesa_drm *,struct mesa_drm_textures *);
 /* fx-hlstep (diagnostic only, driver rule 1): what refused the last control.
  * Mesa's savage driver ends the program on a refused command buffer
  * (savageioctl.c savageFlushCmdBufLocked: "cmdbuf ioctl returned", exit),
