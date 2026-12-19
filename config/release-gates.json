@@ -229,7 +229,7 @@
         "disk_sha256",
         "iso_sha256"
       ],
-      "required": true
+      "required": false
     },
     {
       "id": "acc-worms",

@@ -179,6 +179,10 @@ used (decision D3, section 7).
 - **D1 (owner).** `acc-starcraft` can pass only with a new, intact copy of the StarCraft disc's
   INSTALL.EXE in `legacy/local/starcraft`. Until then the required gate stays open (NOT_RUN,
   verdict INCOMPLETE).
+- **D1 superseded (owner, 2026-12-19 15:09).** The StarCraft CD install is not a release gate for the
+  1.0 Beta: `acc-starcraft` is `"required": false` in `config/release-gates.json`. Problems with the
+  installer will be fixed from the logs beta testers send. The suite stays and still runs when an
+  intact copy is present.
 - **D2.** A damaged copy declared in `pending.intact` is always required-pending, whatever
   `pending.blocking` says, so a damaged copy can never let an acceptance run be ACCEPTED.
 - **D3.** An illegal FAT label answers ERROR_LABEL_TOO_LONG (154), the Windows XP mapping of
