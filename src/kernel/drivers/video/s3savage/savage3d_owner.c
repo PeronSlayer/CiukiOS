@@ -2590,21 +2590,34 @@ static void mesa_perf_emit(struct savage_mesa_client *m)
         m->agp_upload_bytes-m->agp_upload_base);
     /* fx-gtamenu (directive item 4): the texture units the GPU was told to
      * sample in the window, as the verifier saw them (mesa_drm.h struct
-     * mesa_drm_textures): kinds are unit:format:log2 width:log2 height:
-     * levels:heap(0 card, 1 AGP):validations, numbers only. */
+     * mesa_drm_textures), numbers only. Round 2 (review r1 L1, M2): a
+     * record is at most 254 characters (klog_periodic's 256-byte line)
+     * and the tester-log filter keeps only declared values, so the kinds
+     * are not a composed text: [3d] tex counts them, and [3d] tex-kinds
+     * prints all MESA_DRM_TEX_KINDS slots in one fixed numeric format
+     * (at most 179 characters), slot = kind:validations, the kind packed
+     * one hexadecimal digit per field: unit, format, log2 width, log2
+     * height, highest level (levels-1), heap (0 card, 1 AGP); an empty
+     * slot is 000000:0. */
     if (m->drm) {
         struct mesa_drm_textures tx;
         mesa_drm_take_textures(m->drm,&tx);
-        char kinds[MESA_DRM_TEX_KINDS*32+2]; unsigned at=0; kinds[0]=0;
-        for (unsigned i=0;i<MESA_DRM_TEX_KINDS && tx.kinds[i].count;i++) {
+        uint32_t kind[MESA_DRM_TEX_KINDS],count[MESA_DRM_TEX_KINDS]; unsigned kinds=0;
+        for (unsigned i=0;i<MESA_DRM_TEX_KINDS;i++) {
             const struct mesa_drm_tex_kind *k=&tx.kinds[i];
-            int r=ksnprintf(kinds+at,sizeof(kinds)-at,"%s%u:%u:%u:%u:%u:%u:%u",at ? "," : "",k->unit,k->format,
-                k->wlog,k->hlog,k->levels,k->heap,k->count);
-            if (r<0 || (unsigned)r>=sizeof(kinds)-at) break;
-            at+=(unsigned)r;
+            kind[i]=count[i]=0;
+            if (!k->count) continue;
+            kind[i]=(uint32_t)(k->unit&15u)<<20|(uint32_t)(k->format&15u)<<16|(uint32_t)(k->wlog&15u)<<12|
+                (uint32_t)(k->hlog&15u)<<8|(uint32_t)((k->levels ? k->levels-1u : 0u)&15u)<<4|(k->heap&15u);
+            count[i]=k->count; kinds++;
         }
-        klog_periodic("[3d] tex pid=%u checks=%u none=%u unit0=%u unit1=%u refused=%u other=%u kinds=%s",
-            pid,tx.checks,tx.none,tx.unit[0],tx.unit[1],tx.refused,tx.other,at ? kinds : "-");
+        klog_periodic("[3d] tex pid=%u checks=%u none=%u unit0=%u unit1=%u refused=%u other=%u kinds=%u",
+            pid,tx.checks,tx.none,tx.unit[0],tx.unit[1],tx.refused,tx.other,kinds);
+        _Static_assert(MESA_DRM_TEX_KINDS==8u,"the kinds record prints eight slots");
+        if (kinds)
+            klog_periodic("[3d] tex-kinds pid=%u slots=%06x:%u:%06x:%u:%06x:%u:%06x:%u:%06x:%u:%06x:%u:%06x:%u:%06x:%u",
+                pid,kind[0],count[0],kind[1],count[1],kind[2],count[2],kind[3],count[3],
+                kind[4],count[4],kind[5],count[5],kind[6],count[6],kind[7],count[7]);
     }
     /* fx-savage16: busy_us is time the engine provably held work (a lower
      * bound of GPU busy), pending_us adds the observation latency, which

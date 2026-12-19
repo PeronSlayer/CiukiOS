@@ -99,6 +99,7 @@ class DiagnosticTests(unittest.TestCase):
         self.assertIn('PASS fx-gtad3d round 3 hand-over dump',r.stdout)   # review r2 finding 2
         self.assertIn('PASS fx-gtad3d round 3 d3d-query reserve',r.stdout)   # review r2 finding 3
         self.assertIn('PASS fx-gtamenu lease hand-over',r.stdout)   # fx-gtamenu
+        self.assertIn('PASS fx-gtamenu round 2 lease end',r.stdout)   # fx-gtamenu round 2 (review r1 H1, L2)
         self.assertIn('PASS fx-gtamenu dinput records',r.stdout)   # fx-gtamenu
         (ROOT/'build/codex/f5-16-diagnostic-cases.log').write_text(r.stdout)
 

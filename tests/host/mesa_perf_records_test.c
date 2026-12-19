@@ -10,7 +10,7 @@
 #include "../../src/kernel/drivers/video/xddx/include/dri1.h"
 static uint64_t clock_us;
 static unsigned records;
-static char lines[64][256];
+static char lines[80][256];
 static unsigned split_calls;
 static uint64_t split_now;
 /* fx-savage16: the engine's interval split lives in owner.c (savage_cob_test
@@ -20,9 +20,17 @@ static uint64_t clock_now(void *ctx) { (void)ctx;return clock_us; }
 uint32_t drm_client_pid(const struct render3d_service *s) { (void)s;return 77; }
 void klog_periodic(const char *format,...)
 {
-    assert(records<64);va_list args;va_start(args,format);
+    assert(records<80);va_list args;va_start(args,format);
     int n=vsnprintf(lines[records++],256,format,args);va_end(args);
     assert(n>0 && n<256);
+}
+/* fx-gtamenu round 2 (review r1 L1): the verifier's texture record of the
+ * window (mesa_drm.c), here the worst case for the line lengths. */
+static struct mesa_drm_textures textures;
+static unsigned texture_takes;
+void mesa_drm_take_textures(struct mesa_drm *d,struct mesa_drm_textures *out)
+{
+    assert(d); texture_takes++; *out=textures; memset(&textures,0,sizeof(textures));
 }
 #include "mesa_perf_production.inc"
 int main(void)
@@ -122,6 +130,39 @@ int main(void)
         unsigned path=0;
         for (unsigned i=49;i<58;i++) if (!strncmp(lines[i],"[3d] store-path ",16)) path=i;
         assert(path && !strcmp(lines[path],"[3d] store-path pid=77 path=uc method=pat line=8 wc_words=0 uc_words=2000 nmi_in_line=3 fence=lock"));
+    }
+    /* fx-gtamenu round 2 (review r1 L1, M2): with a verifier, the texture
+     * records follow the queue record; eight kinds with ten-digit counts
+     * still fit the 256-byte periodic line (klog_periodic above asserts
+     * n<256), and every value is a number. An empty window prints no
+     * kinds line. */
+    {
+        static char fake_drm;
+        m.drm=(struct mesa_drm *)(void *)&fake_drm;
+        textures=(struct mesa_drm_textures){.checks=4294967295u,.none=4294967295u,.unit={4294967295u,4294967295u},
+            .refused=4294967295u,.other=4294967295u};
+        for (unsigned i=0;i<MESA_DRM_TEX_KINDS;i++)
+            textures.kinds[i]=(struct mesa_drm_tex_kind){.unit=1,.format=15,.wlog=11,.hlog=11,.levels=16,.heap=1,.count=4294967295u};
+        textures.kinds[0]=(struct mesa_drm_tex_kind){.unit=0,.format=6,.wlog=8,.hlog=3,.levels=1,.heap=0,.count=203};
+        clock_us=8000100;unsigned first=records;mesa_perf_emit(&m);assert(texture_takes==1 && records==first+11);
+        unsigned tex=0,kinds=0;
+        for (unsigned i=first;i<records;i++) {
+            if (!strncmp(lines[i],"[3d] tex pid=",13)) tex=i;
+            if (!strncmp(lines[i],"[3d] tex-kinds ",15)) kinds=i;
+        }
+        assert(tex && kinds==tex+1);
+        assert(!strcmp(lines[tex],"[3d] tex pid=77 checks=4294967295 none=4294967295 unit0=4294967295 unit1=4294967295 refused=4294967295 other=4294967295 kinds=8"));
+        assert(!strcmp(lines[kinds],"[3d] tex-kinds pid=77 slots=068300:203:1fbbf1:4294967295:1fbbf1:4294967295:1fbbf1:4294967295:1fbbf1:4294967295:1fbbf1:4294967295:1fbbf1:4294967295:1fbbf1:4294967295"));
+        textures=(struct mesa_drm_textures){.checks=3,.none=3};
+        clock_us=9000100;first=records;mesa_perf_emit(&m);assert(texture_takes==2 && records==first+10);
+        tex=0;
+        for (unsigned i=first;i<records;i++) {
+            assert(strncmp(lines[i],"[3d] tex-kinds ",15));
+            if (!strncmp(lines[i],"[3d] tex pid=",13)) tex=i;
+        }
+        assert(tex && !strncmp(lines[tex-1],"[3d] queue pid=77 ",18));
+        assert(!strcmp(lines[tex],"[3d] tex pid=77 checks=3 none=3 unit0=0 unit1=0 refused=0 other=0 kinds=0"));
+        m.drm=NULL;
     }
     puts("Mesa second records: bounded actual-window/frame/driver/control/FIFO/GPU deltas, zero-frame gap, retained totals, fake-DMA identity, gpu/cpu/mixed bound, status-word feed (fed/starved sleeps, sleep/stall side); no MMIO observations added PASS");
 }

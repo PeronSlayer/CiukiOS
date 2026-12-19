@@ -69,6 +69,12 @@ class InputTests(unittest.TestCase):
     def test_overflow_releases(self):
         subprocess.run([self.joystick_fixture(), 'releases'], check=True)
 
+    def test_pointer_records_bounded(self):
+        """fx-gtamenu round 2 (review r1 L3): DirectInput bounds its Pointer records per process."""
+        p=subprocess.run([self.joystick_fixture(),'pointer'],capture_output=True,text=True,timeout=300)
+        self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+        self.assertIn('PASS fx-gtamenu round 2 Pointer records',p.stdout)
+
     def test_joystick(self):
         exe = self.joystick_fixture()
         p=subprocess.run([exe],capture_output=True,text=True)

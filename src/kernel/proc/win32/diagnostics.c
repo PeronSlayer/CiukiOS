@@ -483,7 +483,16 @@ static const char *const dinput_apis[]={"CreateDevice","SetDataFormat","SetCoope
 static const char *const trace_events[]={"","begin","end","enter","leave","exception","handler","result","gap","trap","context"};
 /* R14: a bounded tail, not a first-N cutoff. Snapshot all derived values
  * while the program is still running; flushing never reads its buffers. */
-static void trace_emit(struct process *p,const struct trace_snapshot *e){
+/* fx-gtamenu round 2 (review r1 H1): the dump's sink. w32_log waits for
+ * UART room (COM1 at 38400 baud, about 3.8 KB/s: a 512-line dump is about
+ * 40 s of wire time); w32_log_nowait keeps every line in the disk boot log
+ * and the black box and uses only the UART's spare capacity, never
+ * waiting. Hosted fixtures that supply a single sink fall back to
+ * w32_log. */
+extern void w32_log_nowait(const char *,...) __attribute__((weak));
+typedef void (*trace_log_fn)(const char *,...);
+static trace_log_fn trace_sink(bool wait){return wait||!w32_log_nowait?w32_log:w32_log_nowait;}
+static void trace_emit(struct process *p,const struct trace_snapshot *e,trace_log_fn emit){
     struct ciuki_w32_trace r=e->r;const uint32_t *v=r.value;
     uint32_t seq=e->seq,tick=e->tick,tick_delta=e->tick_delta,published=e->published,
         clock=e->clock,valid=e->valid,prior=e->prior;
@@ -491,7 +500,7 @@ static void trace_emit(struct process *p,const struct trace_snapshot *e){
         if(r.id){
             const struct heap_site *site=e->site;
             const uint32_t *c=site->code;
-            w32_log("[win32] trace pid=%u tid=%u seq=%u event=enter id=%u module=kernel32.dll function=HeapAlloc args=7:%08x:%08x:%08x:00000000 error=%u caller=%08x target=%08x known=1 entry_only=1 tick_ms=%llu regs=%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x live_seq=%u depth=%u returns=%08x:%08x:%08x:%08x code_start=%08x code_bytes=%u code_hex=%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x",
+            emit("[win32] trace pid=%u tid=%u seq=%u event=enter id=%u module=kernel32.dll function=HeapAlloc args=7:%08x:%08x:%08x:00000000 error=%u caller=%08x target=%08x known=1 entry_only=1 tick_ms=%llu regs=%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x live_seq=%u depth=%u returns=%08x:%08x:%08x:%08x code_start=%08x code_bytes=%u code_hex=%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x",
                 p->pid,e->tid,seq,r.id,v[0],v[1],v[2],v[9],v[10],v[11],(unsigned long long)e->ms,
                 v[14],v[15],v[5],v[6],v[16],v[17],v[18],v[19],v[20],site->live_seq,site->depth,
                 site->returns[0],site->returns[1],site->returns[2],site->returns[3],
@@ -500,7 +509,7 @@ static void trace_emit(struct process *p,const struct trace_snapshot *e){
             return;
         }
         const struct heap_match *m=&e->match;
-        w32_log("[win32] trace pid=%u tid=%u seq=%u event=%s id=0 module=kernel32.dll function=%s args=%x:%08x:%08x:%08x:%08x result=00000000:%08x error=%u caller=%08x known=1 entry_only=%u tick_ms=%llu peb=%08x history_wrapped=%u alloc_seq=%u alloc_ptr=%08x alloc_bytes=%08x released_seq=%u",
+        emit("[win32] trace pid=%u tid=%u seq=%u event=%s id=0 module=kernel32.dll function=%s args=%x:%08x:%08x:%08x:%08x result=00000000:%08x error=%u caller=%08x known=1 entry_only=%u tick_ms=%llu peb=%08x history_wrapped=%u alloc_seq=%u alloc_ptr=%08x alloc_bytes=%08x released_seq=%u",
             p->pid,e->tid,seq,trace_events[r.event],r.symbol,v[4],v[0],v[1],v[2],v[3],v[7],v[9],v[10],v[13],
             (unsigned long long)e->ms,v[11],!!(v[5]&HEAP_HISTORY_WRAPPED),
             m->seq,m->ptr,m->bytes,m->released);
@@ -508,35 +517,35 @@ static void trace_emit(struct process *p,const struct trace_snapshot *e){
     }
     uint64_t ms=e->ms,delta=e->delta,value=e->value,elapsed=e->elapsed;
     if(e->module_lookup==3){
-        w32_log("[win32] trace pid=%u tid=%u seq=%u event=proc-address api=LdrGetProcedureAddress module=%s function=%s handle=%08x address=%08x status=%08x error=%u ordinal=%u name_flags=%u caller=%08x tick_ms=%llu",
+        emit("[win32] trace pid=%u tid=%u seq=%u event=proc-address api=LdrGetProcedureAddress module=%s function=%s handle=%08x address=%08x status=%08x error=%u ordinal=%u name_flags=%u caller=%08x tick_ms=%llu",
             p->pid,e->tid,seq,r.module,r.symbol,v[0],v[1],v[2],v[3],v[4],v[5],v[6],(unsigned long long)e->ms);
     }else if(e->module_lookup){
-        w32_log("[win32] trace pid=%u tid=%u seq=%u event=module-handle api=%s module=%s name_ptr=%08x handle=%08x status=%08x error=%u name_flags=%u header_state=%u lfanew=%08x image_base=%08x image_size=%08x headers=%08x sections=%u export_rva=%08x export_size=%08x section_align=%08x entry_rva=%08x directories=%u tick_ms=%llu",
+        emit("[win32] trace pid=%u tid=%u seq=%u event=module-handle api=%s module=%s name_ptr=%08x handle=%08x status=%08x error=%u name_flags=%u header_state=%u lfanew=%08x image_base=%08x image_size=%08x headers=%08x sections=%u export_rva=%08x export_size=%08x section_align=%08x entry_rva=%08x directories=%u tick_ms=%llu",
             p->pid,e->tid,seq,e->module_lookup==1?"GetModuleHandleA":"LdrGetDllHandle",r.symbol,
             v[0],v[7],v[1],v[9],v[2],v[3],v[14],v[15],v[16],v[17],v[18],v[19],v[20],v[21],v[10],v[11],
             (unsigned long long)ms);
     }else if(r.event==CIUKI_W32_TRACE_ENTER||r.event==CIUKI_W32_TRACE_LEAVE){
-        w32_log("[win32] trace pid=%u tid=%u seq=%u event=%s id=%u module=%s function=%s args=%x:%08x:%08x:%08x:%08x ecx=%08x edx=%08x result=%08x:%08x error=%u caller=%08x target=%08x known=%u entry_only=%u tick_ms=%llu delta_ms=%llu kuser=%u delta_kuser=%u kuser_valid=%u clock=%u valid=%u prior=%u value=%llu delta=%llu",
+        emit("[win32] trace pid=%u tid=%u seq=%u event=%s id=%u module=%s function=%s args=%x:%08x:%08x:%08x:%08x ecx=%08x edx=%08x result=%08x:%08x error=%u caller=%08x target=%08x known=%u entry_only=%u tick_ms=%llu delta_ms=%llu kuser=%u delta_kuser=%u kuser_valid=%u clock=%u valid=%u prior=%u value=%llu delta=%llu",
             p->pid,e->tid,seq,trace_events[r.event],r.id,r.module,r.symbol,v[4],v[0],v[1],v[2],v[3],v[5],v[6],v[8],v[7],v[9],v[10],v[11],v[12],v[13],
             (unsigned long long)ms,(unsigned long long)delta,tick,tick_delta,published,clock,valid?1u:0u,prior,(unsigned long long)value,(unsigned long long)elapsed);
     }else if(r.event==CIUKI_W32_TRACE_CONTEXT){
-        w32_log("[win32] trace pid=%u tid=%u seq=%u event=context code=%08x address=%08x eip=%08x handler=%08x result=%08x changed=%02x segments=%08x:%08x:%08x:%08x:%08x:%08x old_segments=%08x:%08x:%08x:%08x:%08x:%08x x87_hash=%08x:%08x simd_hash=%08x:%08x tick_ms=%llu delta_ms=%llu kuser=%u delta_kuser=%u kuser_valid=%u",
+        emit("[win32] trace pid=%u tid=%u seq=%u event=context code=%08x address=%08x eip=%08x handler=%08x result=%08x changed=%02x segments=%08x:%08x:%08x:%08x:%08x:%08x old_segments=%08x:%08x:%08x:%08x:%08x:%08x x87_hash=%08x:%08x simd_hash=%08x:%08x tick_ms=%llu delta_ms=%llu kuser=%u delta_kuser=%u kuser_valid=%u",
             p->pid,e->tid,seq,v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7],v[8],v[9],v[10],v[11],v[12],v[13],v[14],v[15],v[16],v[17],v[18],v[19],v[20],v[21],
             (unsigned long long)ms,(unsigned long long)delta,tick,tick_delta,published);
     }else if(r.event>=CIUKI_W32_TRACE_EXCEPTION&&r.event!=CIUKI_W32_TRACE_GAP){
         const char *clean=r.module; uint32_t base=e->module_base;
-        w32_log("[win32] trace pid=%u tid=%u seq=%u event=%s code=%08x address=%08x module=%s offset=%08x eip=%08x handler=%08x result=%08x changed=%05x regs=%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x debug=%08x:%08x:%08x:%08x:%08x:%08x context=%08x tick_ms=%llu delta_ms=%llu kuser=%u delta_kuser=%u kuser_valid=%u",
+        emit("[win32] trace pid=%u tid=%u seq=%u event=%s code=%08x address=%08x module=%s offset=%08x eip=%08x handler=%08x result=%08x changed=%05x regs=%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x debug=%08x:%08x:%08x:%08x:%08x:%08x context=%08x tick_ms=%llu delta_ms=%llu kuser=%u delta_kuser=%u kuser_valid=%u",
             p->pid,e->tid,seq,trace_events[r.event],v[0],v[1],clean,v[1]-base,v[2],v[3],v[4],v[5],
             v[6],v[7],v[8],v[9],v[10],v[11],v[12],v[13],v[14],v[15],v[16],v[17],v[18],v[19],v[20],v[21],
             (unsigned long long)ms,(unsigned long long)delta,tick,tick_delta,published);
     }else if(r.event==CIUKI_W32_TRACE_GAP){
-        w32_log("[win32] trace pid=%u tid=%u seq=%u event=gap reason=%u tick_ms=%llu delta_ms=%llu kuser=%u delta_kuser=%u kuser_valid=%u",
+        emit("[win32] trace pid=%u tid=%u seq=%u event=gap reason=%u tick_ms=%llu delta_ms=%llu kuser=%u delta_kuser=%u kuser_valid=%u",
             p->pid,e->tid,seq,v[0],(unsigned long long)ms,(unsigned long long)delta,tick,tick_delta,published);
     }else if(r.event==CIUKI_W32_TRACE_END){
-        w32_log("[win32] trace pid=%u tid=%u seq=%u event=end records=%u tick_ms=%llu delta_ms=%llu kuser=%u delta_kuser=%u kuser_valid=%u",
+        emit("[win32] trace pid=%u tid=%u seq=%u event=end records=%u tick_ms=%llu delta_ms=%llu kuser=%u delta_kuser=%u kuser_valid=%u",
             p->pid,e->tid,seq,seq,(unsigned long long)ms,(unsigned long long)delta,tick,tick_delta,published);
     }else{
-        w32_log("[win32] trace pid=%u tid=%u seq=%u event=%s imports=%u lost=%u tick_ms=%llu delta_ms=%llu kuser=%u delta_kuser=%u kuser_valid=%u",
+        emit("[win32] trace pid=%u tid=%u seq=%u event=%s imports=%u lost=%u tick_ms=%llu delta_ms=%llu kuser=%u delta_kuser=%u kuser_valid=%u",
             p->pid,e->tid,seq,trace_events[r.event],v[0],v[1],(unsigned long long)ms,(unsigned long long)delta,tick,tick_delta,published);
     }
 
@@ -584,17 +593,18 @@ static const struct trace_snapshot *trace_next(struct trace_cursor *c){
  * checkpoint together with the lookup, failed call and device tail.
  * The schema accepts numeric tuples. Each pair is kind:index (16 bits
  * each in the first word), then byte offset. Unused pairs are zero. */
-static void loader_batch(uint32_t pid, const struct loader_result *r, unsigned first, unsigned count) {
+static void loader_batch(uint32_t pid, const struct loader_result *r, unsigned first, unsigned count, trace_log_fn emit) {
     uint32_t v[16]={0};
     for(unsigned i=0;i<count;i++) {
         const struct loader_hit *h=&r->hits[first+i];
         v[2*i]=((uint32_t)h->kind<<16)|h->index;
         v[2*i+1]=h->offset;
     }
-    w32_log("[win32] trace pid=%u tid=%u event=loader-batch lookup_seq=%u count=%u reads=%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x",
+    emit("[win32] trace pid=%u tid=%u event=loader-batch lookup_seq=%u count=%u reads=%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x:%08x",
             pid,r->tid,r->start,count,v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7],v[8],v[9],v[10],v[11],v[12],v[13],v[14],v[15]);
 }
-static void trace_dump(struct process *p,struct w32_diagnostic_state *s,struct trace_ring *ring,const char *reason,uint32_t lines){
+static void trace_dump(struct process *p,struct w32_diagnostic_state *s,struct trace_ring *ring,const char *reason,uint32_t lines,
+                       trace_log_fn emit){
     /* A checkpoint and process exit can reach this with allowances sampled
      * before either dump. Reserve against the live counter atomically. */
     uint32_t flags=irq_save(),remaining=CIUKI_W32_TRACE_LIMIT-s->trace_logged;
@@ -633,38 +643,38 @@ static void trace_dump(struct process *p,struct w32_diagnostic_state *s,struct t
     /* Reserve the lines before the first potentially scheduling log call. */
     s->trace_logged+=1+count+hot+ops+read_lines;
     irq_restore(flags);
-    w32_log("[win32] trace pid=%u event=ring records=%u overwritten=%llu hot=%u reason=%s module_records=%u module_dropped=%llu heap_records=%u heap_dropped=%llu cd_dropped=%llu secdrv_dropped=%llu file_dropped=%llu",
+    emit("[win32] trace pid=%u event=ring records=%u overwritten=%llu hot=%u reason=%s module_records=%u module_dropped=%llu heap_records=%u heap_dropped=%llu cd_dropped=%llu secdrv_dropped=%llu file_dropped=%llu",
         p->pid,count,(unsigned long long)(ring->overwritten+omitted-lookup_omitted-heap_omitted),hot,reason,
         cursor.lookups,(unsigned long long)(ring->lookup_dropped+lookup_omitted),
         cursor.heaps,(unsigned long long)(ring->heap_dropped+heap_omitted),
         (unsigned long long)device_dropped[0],(unsigned long long)device_dropped[1],(unsigned long long)device_dropped[2]);
-    for(unsigned n=0;n<count;n++)trace_emit(p,trace_next(&cursor));
+    for(unsigned n=0;n<count;n++)trace_emit(p,trace_next(&cursor),emit);
     if(read_lines){
         uint32_t emitted=(read_lines-1)*stride;
         if(emitted>reads->count)emitted=reads->count;
         static const char *const structures[]={"PEB","PEB_LDR_DATA","LDR_ENTRY","NTDLL_ENTRY","PE_HEADER","NTDLL_HEADER",
             "NTDLL_DOS","NTDLL_NT","NTDLL_SECTION","NTDLL_EXPORT","NTDLL_EAT","NTDLL_NAMES","NTDLL_ORDINALS",
             "NTDLL_NAME","NTDLL_DLL_NAME"};
-        w32_log("[win32] trace pid=%u tid=%u event=loader-window lookup_seq=%u failure_seq=%u samples=%u missed=%u dropped=%u excluded=%u",
+        emit("[win32] trace pid=%u tid=%u event=loader-window lookup_seq=%u failure_seq=%u samples=%u missed=%u dropped=%u excluded=%u",
                 p->pid,reads->tid,reads->start,reads->failure,emitted,reads->missed,
                 ring->read_dropped+reads->count-emitted,reads->excluded);
         for(unsigned n=0;n<emitted;n+=stride) {
             if(stride>1) {
-                loader_batch(p->pid,reads,n,emitted-n<stride?emitted-n:stride);
+                loader_batch(p->pid,reads,n,emitted-n<stride?emitted-n:stride,emit);
                 continue;
             }
             const struct loader_hit *h=&reads->hits[n];
             if(h->kind==READ_SECTION || (h->kind>=READ_EAT && h->kind<=READ_NAME))
-                w32_log("[win32] trace pid=%u tid=%u event=loader-read lookup_seq=%u structure=%s offset=%08x index=%u",
+                emit("[win32] trace pid=%u tid=%u event=loader-read lookup_seq=%u structure=%s offset=%08x index=%u",
                         p->pid,reads->tid,reads->start,structures[h->kind],h->offset,(unsigned)h->index);
             else
-                w32_log("[win32] trace pid=%u tid=%u event=loader-read lookup_seq=%u structure=%s offset=%08x",
+                emit("[win32] trace pid=%u tid=%u event=loader-read lookup_seq=%u structure=%s offset=%08x",
                         p->pid,reads->tid,reads->start,structures[h->kind],h->offset);
         }
     }
     for(unsigned n=0;n<hot;n++){
         struct trace_hot *h=&ring->hot[n];
-        w32_log("[win32] trace pid=%u event=count module=%s function=%s calls=%llu",
+        emit("[win32] trace pid=%u event=count module=%s function=%s calls=%llu",
             p->pid,h->module,h->symbol,(unsigned long long)h->calls);
     }
     for(unsigned n=0;n<ops;n++){
@@ -673,16 +683,16 @@ static void trace_dump(struct process *p,struct w32_diagnostic_state *s,struct t
          * mixing them can reverse the apparent order of nearby events. */
         unsigned long long ms=w32_shared_ms(o->ms),raw=o->ms;
         if(o->kind==3)
-            w32_log("[win32] trace pid=%u event=optical-file tid=%u api=%s handle=%08x drive=%u file_id=%llu offset=%llu requested=%u bytes=%u result=%u ms=%u tick_ms=%llu raw_tick=%llu",
+            emit("[win32] trace pid=%u event=optical-file tid=%u api=%s handle=%08x drive=%u file_id=%llu offset=%llu requested=%u bytes=%u result=%u ms=%u tick_ms=%llu raw_tick=%llu",
                 p->pid,o->tid,o->command==W32_F_READ?"ReadFile":"SetFilePointer",o->handle,o->drive,
                 (unsigned long long)o->file,(unsigned long long)o->offset,o->in,o->bytes,o->result,o->duration,ms,raw);
         else if(o->kind==1 && (o->code==0x2403e || o->code==0x4d004 || o->code==0x4d014))
-            w32_log("[win32] trace pid=%u event=operation device=cdrom code=%08x command=%08x in=%u out=%u result=%u tick_ms=%llu tid=%u handle=%08x bytes=%u ms=%u offset=%llu sectors=%u requested=%u transferred=%u scsi_status=%08x sense_bytes=%u key=%02x asc=%02x ascq=%02x raw_tick=%llu",
+            emit("[win32] trace pid=%u event=operation device=cdrom code=%08x command=%08x in=%u out=%u result=%u tick_ms=%llu tid=%u handle=%08x bytes=%u ms=%u offset=%llu sectors=%u requested=%u transferred=%u scsi_status=%08x sense_bytes=%u key=%02x asc=%02x ascq=%02x raw_tick=%llu",
                 p->pid,o->code,o->command,o->in,o->out,o->result,ms,o->tid,o->handle,o->bytes,o->duration,
                 (unsigned long long)o->offset,o->sectors,o->written,o->transferred,o->scsi_status,
                 o->answer>>24,(o->answer>>16)&15,(o->answer>>8)&255,o->answer&255,raw);
         else
-            w32_log("[win32] trace pid=%u event=operation device=%s code=%08x command=%08x in=%u out=%u result=%u tick_ms=%llu tid=%u handle=%08x bytes=%u ms=%u written=%u driver_value=%08x raw_tick=%llu",
+            emit("[win32] trace pid=%u event=operation device=%s code=%08x command=%08x in=%u out=%u result=%u tick_ms=%llu tid=%u handle=%08x bytes=%u ms=%u written=%u driver_value=%08x raw_tick=%llu",
                 p->pid,o->kind==1?"cdrom":"secdrv",o->code,o->command,o->in,o->out,o->result,ms,
                 o->tid,o->handle,o->bytes,o->duration,o->written,o->answer,raw);
     }
@@ -703,7 +713,7 @@ static void trace_flush(struct process *p,struct w32_diagnostic_state *s,const c
     if((!diag_cmp(reason,"handover")||!diag_cmp(reason,"lease"))&&remaining>TRACE_HANDOVER_LINES)
         remaining=TRACE_HANDOVER_LINES;
     irq_restore(flags);
-    trace_dump(p,s,ring,reason,remaining);
+    trace_dump(p,s,ring,reason,remaining,trace_sink(diag_cmp(reason,"lease")!=0));
 }
 static void trace_checkpoint(struct process *p,struct w32_diagnostic_state *s,const char *reason){
     bool decision=!diag_cmp(reason,"nonzero-exit")&&!s->exit_checkpointed;
@@ -722,7 +732,7 @@ static void trace_checkpoint(struct process *p,struct w32_diagnostic_state *s,co
     uint32_t lines=ceiling-s->trace_logged;
     if(lines>512)lines=512;
     irq_restore(flags);
-    trace_dump(p,s,frozen,reason,lines);
+    trace_dump(p,s,frozen,reason,lines,trace_sink(true));
     trace_ring_free(frozen);
     s->trace_flushing=false;
 }
@@ -768,13 +778,19 @@ static void trace_record_impl(struct proc_thread *t,struct ciuki_w32_diagnostic 
     }
     if(s->trace_state!=1)return;
     /* fx-gtamenu: the game's first full-screen frame ends the window (see
-     * w32_trace_lease); the next record of any of its threads pays the
-     * capped dump, never the display's grant path, and is answered OFF. */
+     * w32_trace_lease); the next record of any of its threads ends it and
+     * is answered OFF, never the display's grant path. Round 2 (review r1
+     * H1): that thread can be the game's render thread, which the
+     * display's 10 s first-frame watchdog guards (display_present.c), or
+     * hold the loader lock, so the line and the capped dump use the
+     * non-waiting sink: the disk boot log keeps every line, the UART only
+     * its spare capacity. Review r1 L2: a checkpoint dumping its frozen
+     * ring does not defer the end (ntdll stops at the OFF answer, so no
+     * later record would end the kernel's side); the lease dumps the
+     * fresh ring, as a hand-over END does. */
     if(s->trace_lease){
-        if(!s->trace_flushing){
-            w32_log("[win32] trace pid=%u tid=%u event=lease",p->pid,t->tid);
-            trace_flush(p,s,"lease");
-        }
+        trace_sink(false)("[win32] trace pid=%u tid=%u event=lease",p->pid,t->tid);
+        trace_flush(p,s,"lease");
         return;
     }
     struct trace_ring *ring=s->trace_ring;

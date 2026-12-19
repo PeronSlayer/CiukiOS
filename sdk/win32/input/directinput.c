@@ -300,6 +300,7 @@ static void play_input_notify(const struct device *, const char *, DWORD, DWORD,
  * size, bytes), the HRESULT, the device's calls of that API so far, and an
  * extra number. No handle, input value or program data. */
 enum { DI_CREATE, DI_FORMAT, DI_COOP, DI_ACQUIRE, DI_UNACQUIRE, DI_STATE, DI_DATA, DI_INPUT, DI_POINTER, DI_RECORDS };
+#define DI_POINTER_RECORDS 8u
 static const char *const di_record_names[DI_RECORDS] = {"CreateDevice", "SetDataFormat", "SetCooperativeLevel",
     "Acquire", "Unacquire", "GetDeviceState", "GetDeviceData", "FirstInput", "Pointer"};
 static DWORD di_kind(const struct device *d) { return !d ? 0 : d->keyboard ? 2 : d->joystick ? 3 : 1; }
@@ -362,13 +363,17 @@ static BOOL pointer(void) {
     }
   BOOL ok = CiukiUserInputPointer(window, flags);
   /* fx-gtamenu: the USER pointer mode DirectInput asks for (0 none, 1
-   * relative, 3 exclusive), once per change of mode or answer. */
+   * relative, 3 exclusive), once per change of mode or answer. Round 2
+   * (review r1 L3): bounded here too, like this DLL's other records: the
+   * process's first DI_POINTER_RECORDS changes (a program that acquires
+   * and loses its mouse every frame changes the mode twice a frame). */
   static UINT last = ~0u;
   UINT now = flags << 1 | (ok ? 1u : 0u);
   if (now != last) {
     static DWORD changes;
     last = now;
-    di_send(DI_POINTER, 1, flags, ok ? DI_OK : DIERR_OTHERAPPHASPRIO, ++changes, window ? 1u : 0u);
+    if (changes < DI_POINTER_RECORDS)
+      di_send(DI_POINTER, 1, flags, ok ? DI_OK : DIERR_OTHERAPPHASPRIO, ++changes, window ? 1u : 0u);
   }
   return ok;
 }

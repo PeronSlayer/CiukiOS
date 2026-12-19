@@ -282,9 +282,12 @@ void w32_trace_bound(struct w32_loader *l,struct w32_module *m){
         struct trace_import *d=&g->imports[n];
         /* The resident heap observer checks its scope under the loader
          * lock. Tracing that private check would itself allocate shadow
-         * storage and issue an ordinary diagnostic. Keep the bound call. */
-        if(m->builtin && !w32_stricmp(m->name,"kernel32.dll") &&
-           !w32_strcmp(d->module,"ntdll.dll") && !w32_strcmp(d->symbol,"w32_shim_current"))
+         * storage and issue an ordinary diagnostic. Keep the bound call.
+         * fx-gtamenu round 2 (review r1 M1): kernel32's heap gate asks
+         * ntdll whether the window is open (heap_trace.h, w32_trace_active)
+         * before the shim check, on every heap call: the same exemption. */
+        if(m->builtin && !w32_stricmp(m->name,"kernel32.dll") && !w32_strcmp(d->module,"ntdll.dll") &&
+           (!w32_strcmp(d->symbol,"w32_shim_current") || !w32_strcmp(d->symbol,"w32_trace_active")))
             continue;
         int executable=0;
         uintptr_t pc=(uintptr_t)d->target;
