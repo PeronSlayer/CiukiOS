@@ -2401,7 +2401,9 @@ def _run_boot(root,suite,case,profile,image,executable,firmware,host=None,keep=F
         remaining=res.run_budget()-max(res.usage(runs).values())-32*1024**2
         if remaining <= 0:raise res.Refusal('insufficient remaining artifact budget')
         (directory/'file-limit').write_text(str(remaining))
-        gate.write_text('verified')
+        # The scope's waiter polls for the gate and reads it at once: publish it
+        # complete (rename), never as an empty file that is still being written.
+        staged=gate.with_name(gate.name+'.tmp');staged.write_text('verified');os.replace(staged,gate)
         dirfd=os.open(directory,os.O_RDONLY)
         owner.close.append(lambda:os.close(dirfd) if dirfd is not None else None)
         def collect(source, observe_qmp=True):
