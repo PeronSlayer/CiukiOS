@@ -1118,8 +1118,10 @@ python3 tests/host/fs/kernel_compile.py
 host_run_group kernel-compile group_kernel_compile
 # fx-bc-ntfsw: NTFS write engine on mkntfs images, ntfs-3g read-back and
 # power cuts (needs the ntfs-3g tools; skipped by the test when absent).
+# fx-ntfslog: the $LogFile replay of unclean volumes (same tools).
 group_ntfs_rw() {
 python3 -B -m unittest tests.host.test_ntfs_rw
+python3 -B -m unittest tests.host.test_ntfs_fslog
 
 }
 host_run_group ntfs-rw group_ntfs_rw
