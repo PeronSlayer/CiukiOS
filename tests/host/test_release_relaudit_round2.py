@@ -477,6 +477,37 @@ class ManifestPathTests(unittest.TestCase):
         self.assertTrue(evidence["size_output"].endswith("\tbuild/apps/demo/demo"), evidence["size_output"])
         self.assertNotIn(str(work), evidence["size_output"])
 
+    def test_netsurf_size_evidence_names_the_install_path(self):
+        """fx-relaudit round 4 (review r2 finding 6): sdk/netsurf/build.py rewrites the stage path that
+        check_sdk.inspect actually prints (now repository-relative) to /Programs/netsurf. The statement
+        is taken from build.py and run against the real inspect, for a stage inside and outside the checkout."""
+        source = (ROOT / "sdk/netsurf/build.py").read_text()
+        lines = [l.strip() for l in source.splitlines() if l.strip().startswith('elf["size_output"]=')]
+        self.assertEqual(len(lines), 1, lines)
+        sdk = load("relaudit4_check_sdk_netsurf", "sdk/tests/check_sdk.py")
+
+        def run(cmd):
+            if cmd[0] == "llvm-size":
+                return f"   text\t   data\t    bss\t    dec\t    hex\tfilename\n     16\t      0\t      0\t     16\t     10\t{cmd[1]}\n"
+            return ""
+
+        with tempfile.TemporaryDirectory() as checkout, tempfile.TemporaryDirectory() as outside:
+            work = Path(checkout)
+            (work / "sdk").mkdir()
+            (work / "sdk/manifest.json").write_text(json.dumps({"tools": {
+                n: {"path": n} for n in ("llvm-readelf", "llvm-objdump", "llvm-size")}}))
+            for stage in (work / "build/external/netsurf-target/stage", Path(outside) / "stage"):
+                with self.subTest(stage=stage.relative_to(stage.parents[1])):
+                    (stage / "Programs").mkdir(parents=True)
+                    (stage / "Programs/netsurf").write_bytes(self.elf())
+                    with patch.object(sdk, "ROOT", work), patch.object(sdk, "SDK", work / "sdk"), \
+                            patch.object(sdk, "run", side_effect=run), patch.object(sdk, "audit_code"):
+                        scope = {"checker": sdk, "stage": stage, "elf": sdk.inspect(stage / "Programs/netsurf")}
+                        exec(lines[0], scope)
+                    size = scope["elf"]["size_output"]
+                    self.assertTrue(size.endswith("\t/Programs/netsurf"), size)
+                    self.assertNotIn("stage", size)
+
     @staticmethod
     def elf():
         """ELF32 i386 ET_EXEC: RX, R and RW PT_LOAD pages plus PT_GNU_STACK."""
