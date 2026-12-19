@@ -2618,7 +2618,50 @@
  },
  /* 20101109 - These are never returned by current Gallium radeon
   * drivers: R700, RV790, R680, RV535, RV516, R410, RS485, RV360, RV351. */
-@@ -3269,6 +3282,7 @@
+@@ -3253,6 +3266,42 @@
+ }
+
+ /* Context activation is done by the caller. */
++/* CiukiOS (fx-d3dbeta W12): classic Mesa 7.11.2 renderers below OpenGL 1.4
++ * whose blender has a hardware constant colour (W3 hides BLENDFACTOR from
++ * the others). nouveau, renderer "Mesa DRI nv%02X" (nouveau_driver.c
++ * nouveau_get_string): NV1x and NV2x emit NV10_3D_BLEND_COLOR
++ * (nv10_state_raster.c nv10_emit_blend_color, also nv20_context.c) and map
++ * GL_CONSTANT_* to hardware factors (nouveau_gldefs.h nvgl_blend_func); NV04
++ * and NV05 have no constant factors (nv04_state_raster.c get_blend_func).
++ * Intel gen2, the i830 context of the i915 driver (intel_context.c
++ * intelGetString; the 854 has no name there and reports "Unknown Intel
++ * Chipset", and gen3 and later report OpenGL 1.4 or above):
++ * i830_state.c i830BlendColor -> _3DSTATE_CONST_BLEND_COLOR_CMD, and
++ * intel_state.c intel_translate_blend_factor -> BLENDFACT_CONST_COLOR. */
++static BOOL ciuki_hardware_blend_color(const char *renderer)
++{
++    static const char * const intel_gen2[] =
++    {
++        "Mesa DRI Intel(R) 830M",
++        "Mesa DRI Intel(R) 845G",
++        "Mesa DRI Intel(R) 852GM/855GM",
++        "Mesa DRI Intel(R) 865G",
++        "Mesa DRI Unknown Intel Chipset",
++    };
++    unsigned int i;
++
++    /* "%02X": the second digit is 0-9 or A-F. */
++    if (!strncmp(renderer, "Mesa DRI nv", 11) && (renderer[11] == '1' || renderer[11] == '2')
++            && ((renderer[12] >= '0' && renderer[12] <= '9') || (renderer[12] >= 'A' && renderer[12] <= 'F')))
++        return TRUE;
++    for (i = 0; i < ARRAY_SIZE(intel_gen2); ++i)
++    {
++        if (!strncmp(renderer, intel_gen2[i], strlen(intel_gen2[i])))
++            return TRUE;
++    }
++    return FALSE;
++}
++
+ static BOOL wined3d_adapter_init_gl_caps(struct wined3d_adapter_gl *adapter_gl,
+         struct wined3d_caps_gl_ctx *caps_gl_ctx, unsigned int wined3d_creation_flags)
+ {
+@@ -3269,6 +3318,7 @@
          {ARB_TEXTURE_BORDER_CLAMP,         MAKEDWORD_VERSION(1, 3)},
          {ARB_TEXTURE_COMPRESSION,          MAKEDWORD_VERSION(1, 3)},
          {ARB_TEXTURE_CUBE_MAP,             MAKEDWORD_VERSION(1, 3)},
@@ -2626,7 +2669,7 @@
          {ARB_DEPTH_TEXTURE,                MAKEDWORD_VERSION(1, 4)},
          {ARB_POINT_PARAMETERS,             MAKEDWORD_VERSION(1, 4)},
          {ARB_SHADOW,                       MAKEDWORD_VERSION(1, 4)},
-@@ -3277,6 +3291,7 @@
+@@ -3277,6 +3327,7 @@
          {EXT_BLEND_FUNC_SEPARATE,          MAKEDWORD_VERSION(1, 4)},
          {EXT_BLEND_MINMAX,                 MAKEDWORD_VERSION(1, 4)},
          {EXT_BLEND_SUBTRACT,               MAKEDWORD_VERSION(1, 4)},
@@ -2634,7 +2677,7 @@
          {EXT_STENCIL_WRAP,                 MAKEDWORD_VERSION(1, 4)},
          {NV_POINT_SPRITE,                  MAKEDWORD_VERSION(1, 4)},
          {ARB_OCCLUSION_QUERY,              MAKEDWORD_VERSION(1, 5)},
-@@ -3436,6 +3451,31 @@
+@@ -3436,6 +3487,42 @@
          return FALSE;
      }
      gl_version = wined3d_parse_gl_version(gl_version_str);
@@ -2647,9 +2690,11 @@
 +     * fx-d3d89 round 2: the renderers whose blender has a hardware constant
 +     * colour below OpenGL 1.4 keep it: r200 (r200_state.c blend_factor ->
 +     * R200_BLEND_GL_CONST_COLOR, r200BlendColor -> RB3D_BLENDCOLOR; renderer
-+     * "Mesa DRI R200 (...)", radeon_common_context.c). */
++     * "Mesa DRI R200 (...)", radeon_common_context.c); fx-d3dbeta W12: and
++     * NV1x/NV2x nouveau and Intel gen2 (ciuki_hardware_blend_color). */
 +    gl_info->ciuki_imaging_blend_color = gl_version < MAKEDWORD_VERSION(1, 4)
-+            && !strstr(gl_renderer_str, "Mesa DRI R200 ");
++            && !strstr(gl_renderer_str, "Mesa DRI R200 ")
++            && !ciuki_hardware_blend_color(gl_renderer_str);
 +    /* The original Savage driver lacks same-color factors and SRCALPHASAT.
 +     * Keep this tied to the queried renderer, not Wine's guessed PCI identity. */
 +    gl_info->legacy_savage = strstr(gl_renderer_str, "Savage") != NULL;
@@ -2663,10 +2708,19 @@
 +    /* CiukiOS (fx-d3d89): Mesa 7.11.2 mga mgastate.c mgaDDBlendFuncSeparate:
 +     * GL_SRC_ALPHA_SATURATE with GL_ZERO is MGA_FALLBACK_BLEND (software). */
 +    gl_info->ciuki_mga_blend = strstr(gl_renderer_str, "Mesa DRI G200") || strstr(gl_renderer_str, "Mesa DRI G400");
++    /* CiukiOS (fx-d3dbeta W13): Mesa runs ARB vertex programs with undefined
++     * result registers, as GL_ARB_vertex_program allows (issue 16: "it was
++     * decided to leave these values uninitalized"): Mesa 7.11.2
++     * tnl/t_vb_program.c init_machine sets (0,0,0,1) only for NV programs,
++     * while its classic drivers also export GL_NV_vertex_program (mga:
++     * driconf nv_vertex_program). The ARB backend's output initialisation
++     * therefore does not depend on GL_NV_vertex_program here
++     * (arb_program_shader.c shader_arb_generate_vshader). */
++    gl_info->ciuki_arb_results_undefined = strstr(gl_version_str, "Mesa") != NULL;
 
      load_gl_funcs(gl_info);
 
-@@ -3834,7 +3874,16 @@
+@@ -3834,7 +3921,16 @@
      gl_vendor = wined3d_guess_gl_vendor(gl_info, gl_vendor_str, gl_renderer_str, gl_version_str);
      TRACE("Guessed GL vendor %#x.\n", gl_vendor);
 
@@ -2684,7 +2738,7 @@
      {
          enum wined3d_feature_level feature_level;
          struct fragment_caps fragment_caps;
-@@ -4209,6 +4258,10 @@
+@@ -4209,6 +4305,10 @@
 
              if (!DescribePixelFormat(dc, format_id, sizeof(pfd), &pfd))
                  continue;
@@ -2695,7 +2749,7 @@
 
              /* We only want HW acceleration using an OpenGL ICD driver.
               * PFD_GENERIC_FORMAT = slow OpenGL 1.1 GDI software rendering.
-@@ -4263,6 +4316,11 @@
+@@ -4263,6 +4363,11 @@
      struct wined3d_device_gl *device_gl;
      HRESULT hr;
 
@@ -2707,7 +2761,7 @@
      if (!(device_gl = heap_alloc_zero(sizeof(*device_gl))))
          return E_OUTOFMEMORY;
 
-@@ -4279,6 +4337,20 @@
+@@ -4279,6 +4384,20 @@
 
      wined3d_lock_init(&device_gl->allocator_cs, "wined3d_device_gl.allocator_cs");
 
@@ -2728,7 +2782,7 @@
      *device = &device_gl->d;
      return WINED3D_OK;
  }
-@@ -4286,9 +4358,14 @@
+@@ -4286,9 +4405,14 @@
  static void adapter_gl_destroy_device(struct wined3d_device *device)
  {
      struct wined3d_device_gl *device_gl = wined3d_device_gl(device);
@@ -2743,7 +2797,7 @@
 
      heap_free(device_gl->retired_blocks);
      heap_free(device_gl);
-@@ -4297,11 +4374,26 @@
+@@ -4297,11 +4421,26 @@
  static struct wined3d_context *adapter_gl_acquire_context(struct wined3d_device *device,
          struct wined3d_texture *texture, unsigned int sub_resource_idx)
  {
@@ -2770,7 +2824,7 @@
      return wined3d_context_gl_release(wined3d_context_gl(context));
  }
 
-@@ -4355,6 +4447,29 @@
+@@ -4355,6 +4494,29 @@
          caps->DestBlendCaps |= WINED3DPBLENDCAPS_BLENDFACTOR;
      }
 
@@ -2800,7 +2854,7 @@
      if (gl_info->supported[EXT_TEXTURE3D])
      {
          caps->TextureCaps |= WINED3DPTEXTURECAPS_VOLUMEMAP
-@@ -4472,6 +4587,27 @@
+@@ -4472,6 +4634,27 @@
      {
          caps->PS20Caps.temp_count = max(caps->PS20Caps.temp_count, gl_info->limits.arb_ps_temps);
      }
@@ -2828,7 +2882,7 @@
  }
 
  static BOOL wined3d_check_pixel_format_color(const struct wined3d_pixel_format *cfg,
-@@ -4574,6 +4710,14 @@
+@@ -4574,6 +4757,14 @@
  {
      TRACE("device %p.\n", device);
 
@@ -2843,7 +2897,7 @@
      wined3d_cs_init_object(device->cs, wined3d_device_gl_create_primary_opengl_context_cs, wined3d_device_gl(device));
      wined3d_cs_finish(device->cs, WINED3D_CS_QUEUE_DEFAULT);
      if (!device->context_count)
-@@ -4586,20 +4730,45 @@
+@@ -4586,20 +4777,45 @@
  {
      TRACE("device %p.\n", device);
 
@@ -2889,7 +2943,7 @@
      wined3d_context_gl_unmap_bo_address(wined3d_context_gl(context), data, range_count, ranges);
  }
 
-@@ -4607,12 +4776,27 @@
+@@ -4607,12 +4823,27 @@
          const struct wined3d_bo_address *dst, const struct wined3d_bo_address *src,
          unsigned int range_count, const struct wined3d_range *ranges, uint32_t map_flags)
  {
@@ -2917,7 +2971,7 @@
      wined3d_context_gl_flush_bo_address(wined3d_context_gl(context), data, size);
  }
 
-@@ -4627,6 +4811,11 @@
+@@ -4627,6 +4858,11 @@
      GLbitfield flags;
      GLsizeiptr size;
 
@@ -2929,7 +2983,7 @@
      wined3d_not_from_cs(device->cs);
      assert(device->context_count);
 
-@@ -4704,7 +4893,26 @@
+@@ -4704,7 +4940,26 @@
      if (!(swapchain_gl = heap_alloc_zero(sizeof(*swapchain_gl))))
          return E_OUTOFMEMORY;
 
@@ -2957,7 +3011,155 @@
      {
          WARN("Failed to initialise swapchain, hr %#lx.\n", hr);
          heap_free(swapchain_gl);
-@@ -5290,6 +5498,9 @@
+@@ -5267,8 +5522,146 @@
+     return -1.0f / 64.0f;
+ }
+
++/* CiukiOS (fx-d3dbeta, lead decision 2 of 2026-12-19): one GL capability
++ * probe per process and display generation. A capability context of a
++ * render-node family opens a kernel render client, and on families whose
++ * kernel module is not resident (i915 or radeon without a KMS provider,
++ * vmwgfx) the open loads and unloads the whole module. Upstream builds a new
++ * adapter, with its own capability context, for every wined3d object
++ * (wined3d_init: every Direct3DCreate8/9, DirectDrawCreate and
++ * DirectDrawEnumerate). On Windows the Direct3D and DirectDraw runtimes read
++ * the HAL capabilities the display driver reported (DrvGetDirectDrawInfo:
++ * DD_HALINFO, "the capabilities of the hardware and driver", with ddCaps
++ * and lpD3DGlobalDriverData, "the 3D capabilities of the driver and its
++ * device"; Microsoft Learn, winddi.h and ddrawint.h); no rendering context
++ * is created to answer. No Microsoft Learn page states when the driver is
++ * asked again; the answer is kept here per display mode and generation.
++ *
++ * Here the primary adapter's answer is kept per process: the GL capability
++ * state the probe produced (gl_info, d3d_info, driver_info, the pipes and
++ * backends, the pixel formats, the CiukiOS gamma and window answers) and the
++ * format tables of the front ends' creation-flag classes, all filled from
++ * one capability context, keyed by the display generation the kernel
++ * reports (opengl32 gl_caps_generation), the current display mode and the
++ * offscreen rendering mode. Each wined3d object still gets its own adapter
++ * (its own outputs, LUID, memory accounting and creation flags), copied from
++ * the kept answer. A refusal of the capability context is kept too when
++ * opengl32 reports it final (gl_caps_probes: one probe, CAPS_REFUSED; a
++ * refusal that may be transient, EBUSY, ETIMEDOUT or EAGAIN from the kernel,
++ * is asked again, as upstream asks at every adapter). An answer is kept only
++ * when the key is the same before and after the probe (a mode change during
++ * the probe, fx-gtad3d, leaves nothing behind). The 3D add-in board's
++ * adapter (ordinal 1) is not kept. */
++#define CIUKI_FORMAT_FLAGS (WINED3D_SRGB_READ_WRITE_CONTROL | WINED3D_LEGACY_UNBOUND_RESOURCE_COLOR \
++        | WINED3D_NORMALIZED_DEPTH_BIAS)
++/* The creation-flag bits format initialisation reads (utils.c
++ * init_format_texture_info, apply_format_fixups,
++ * init_format_depth_bias_scale), as the front ends set them. */
++static const uint32_t ciuki_format_classes[] =
++{
++    /* ddraw_private.h DDRAW_WINED3D_FLAGS; d3d8 directx.c d3d8_init. */
++    WINED3D_LEGACY_UNBOUND_RESOURCE_COLOR,
++    /* d3d9 directx.c d3d9_init. */
++    WINED3D_SRGB_READ_WRITE_CONTROL | WINED3D_LEGACY_UNBOUND_RESOURCE_COLOR | WINED3D_NORMALIZED_DEPTH_BIAS,
++};
++#define CIUKI_FORMAT_CLASSES (ARRAY_SIZE(ciuki_format_classes) + 1)
++
++struct ciuki_adapter_key
++{
++    DWORD generation;
++    DWORD width, height, bpp, frequency;
++    int orm;
++};
++
++struct ciuki_adapter_answer
++{
++    struct ciuki_adapter_key key;
++    /* NULL: the GL provider refused the adapter for this key. */
++    struct wined3d_adapter_gl *adapter;
++    unsigned int class_count;
++    uint32_t classes[CIUKI_FORMAT_CLASSES];
++    void *formats[CIUKI_FORMAT_CLASSES];
++};
++
++static struct ciuki_adapter_answer *ciuki_adapter_answer;
++
++static void ciuki_adapter_answer_free(struct ciuki_adapter_answer *answer)
++{
++    unsigned int i;
++
++    if (!answer)
++        return;
++    for (i = 0; i < answer->class_count; ++i)
++        heap_free(answer->formats[i]);
++    if (answer->adapter)
++        heap_free(answer->adapter->pixel_formats);
++    heap_free(answer->adapter);
++    heap_free(answer);
++}
++
++/* Takes formats. */
++static void ciuki_adapter_answer_add(struct ciuki_adapter_answer *answer, uint32_t flags, void *formats)
++{
++    if (answer->class_count == ARRAY_SIZE(answer->classes))
++    {
++        heap_free(formats);
++        return;
++    }
++    answer->classes[answer->class_count] = flags & CIUKI_FORMAT_FLAGS;
++    answer->formats[answer->class_count++] = formats;
++}
++
++static const void *ciuki_adapter_answer_formats(const struct ciuki_adapter_answer *answer, uint32_t flags)
++{
++    unsigned int i;
++
++    for (i = 0; i < answer->class_count; ++i)
++    {
++        if (answer->classes[i] == (flags & CIUKI_FORMAT_FLAGS))
++            return answer->formats[i];
++    }
++    return NULL;
++}
++
++static BOOL ciuki_adapter_key(struct ciuki_adapter_key *key)
++{
++    BOOL (WINAPI *generation)(DWORD *) = (void *)GetProcAddress(GetModuleHandleA("opengl32.dll"), "gl_caps_generation");
++    DEVMODEW mode;
++
++    memset(key, 0, sizeof(*key));
++    memset(&mode, 0, sizeof(mode));
++    mode.dmSize = sizeof(mode);
++    if (!generation || !generation(&key->generation)
++            || !EnumDisplaySettingsExW(NULL, ENUM_CURRENT_SETTINGS, &mode, 0))
++        return FALSE;
++    key->width = mode.dmPelsWidth;
++    key->height = mode.dmPelsHeight;
++    key->bpp = mode.dmBitsPerPel;
++    key->frequency = mode.dmDisplayFrequency;
++    key->orm = wined3d_settings.offscreen_rendering_mode;
++    return TRUE;
++}
++
++static BOOL ciuki_adapter_key_equal(const struct ciuki_adapter_key *a, const struct ciuki_adapter_key *b)
++{
++    return a->generation == b->generation && a->width == b->width && a->height == b->height
++            && a->bpp == b->bpp && a->frequency == b->frequency && a->orm == b->orm;
++}
++
++/* opengl32 mesa.c CAPS_REFUSED: the last probe's refusal is final. */
++#define CIUKI_CAPS_REFUSED 1
++
++static DWORD ciuki_caps_probes(DWORD *last)
++{
++    DWORD (WINAPI *probes)(DWORD *) = (void *)GetProcAddress(GetModuleHandleA("opengl32.dll"), "gl_caps_probes");
++
++    *last = 0;
++    return probes ? probes(last) : 0;
++}
++
+ static BOOL wined3d_adapter_gl_init(struct wined3d_adapter_gl *adapter_gl,
+-        unsigned int ordinal, unsigned int wined3d_creation_flags)
++        unsigned int ordinal, unsigned int wined3d_creation_flags,
++        struct ciuki_adapter_answer *answer)
+ {
+     static const unsigned int supported_gl_versions[] =
+     {
+@@ -5290,6 +5683,9 @@
 
      if (!wined3d_adapter_init(&adapter_gl->a, ordinal, luid, &wined3d_adapter_gl_ops))
          return FALSE;
@@ -2967,7 +3169,7 @@
 
      /* Dynamically load all GL core functions */
      {
-@@ -5340,6 +5551,15 @@
+@@ -5340,6 +5736,15 @@
          return FALSE;
      }
 
@@ -2983,7 +3185,7 @@
      gl_info->filling_convention_offset = wined3d_adapter_find_fill_offset(&caps_gl_ctx);
 
      wined3d_adapter_gl_init_d3d_info(adapter_gl, wined3d_creation_flags);
-@@ -5352,6 +5572,32 @@
+@@ -5352,6 +5757,32 @@
          gl_info->supported[ARB_TEXTURE_STORAGE] = FALSE;
      }
 
@@ -3016,7 +3218,7 @@
      if (!wined3d_driver_info_init(driver_info, caps_gl_ctx.gpu_description, adapter_gl->a.d3d_info.feature_level,
              caps_gl_ctx.vram_bytes, 0))
      {
-@@ -5384,6 +5630,28 @@
+@@ -5384,6 +5815,50 @@
          return FALSE;
      }
 
@@ -3042,23 +3244,243 @@
 +        adapter_gl->a.ciuki_window_rendering = caps_window && caps_window(caps_gl_ctx.dc);
 +    }
 +
++    /* CiukiOS (fx-d3dbeta): the format tables of the other front ends'
++     * creation-flag classes, on the same capability context, for the kept
++     * answer. Format initialisation reads only gl_info, the context and
++     * d3d_info's creation flags. */
++    if (answer)
++    {
++        uint32_t flags = adapter_gl->a.d3d_info.wined3d_creation_flags;
++        void *formats = adapter_gl->a.formats;
++
++        for (i = 0; i < ARRAY_SIZE(ciuki_format_classes); ++i)
++        {
++            if (ciuki_format_classes[i] == (flags & CIUKI_FORMAT_FLAGS))
++                continue;
++            adapter_gl->a.formats = NULL;
++            adapter_gl->a.d3d_info.wined3d_creation_flags = (flags & ~CIUKI_FORMAT_FLAGS) | ciuki_format_classes[i];
++            if (wined3d_adapter_gl_init_format_info(&adapter_gl->a, &caps_gl_ctx))
++                ciuki_adapter_answer_add(answer, ciuki_format_classes[i], adapter_gl->a.formats);
++        }
++        adapter_gl->a.formats = formats;
++        adapter_gl->a.d3d_info.wined3d_creation_flags = flags;
++    }
++
      wined3d_caps_gl_ctx_destroy(&caps_gl_ctx);
 
      wined3d_adapter_init_ffp_attrib_ops(adapter_gl);
-@@ -5400,6 +5668,10 @@
+@@ -5391,19 +5866,160 @@
+     return TRUE;
+ }
 
-     if (!wined3d_adapter_gl_init(adapter, ordinal, wined3d_creation_flags))
++/* CiukiOS (fx-d3dbeta): a wined3d object's own adapter from the kept
++ * answer: wined3d_adapter_init gives it its outputs and identifiers, the
++ * answer everything the capability probe produced. */
++static struct wined3d_adapter_gl *ciuki_adapter_copy(const struct ciuki_adapter_answer *answer,
++        const void *formats, unsigned int ordinal, unsigned int wined3d_creation_flags)
++{
++    const struct wined3d_adapter_gl *kept = answer->adapter;
++    size_t format_bytes = wined3d_adapter_format_table_size(&kept->a);
++    struct wined3d_adapter_gl *adapter;
++    LUID primary_luid, *luid = NULL;
++
++    if (!(adapter = heap_alloc(sizeof(*adapter))))
++        return NULL;
++    *adapter = *kept;
++    adapter->a.formats = NULL;
++    adapter->pixel_formats = NULL;
++
++    if (ordinal == 0 && wined3d_get_primary_adapter_luid(&primary_luid))
++        luid = &primary_luid;
++    if (!wined3d_adapter_init(&adapter->a, ordinal, luid, &wined3d_adapter_gl_ops))
++        goto fail;
++    /* wined3d_adapter_init clears them; the GL caps may have set them. */
++    adapter->a.driver_uuid = kept->a.driver_uuid;
++    adapter->a.device_uuid = kept->a.device_uuid;
++    adapter->a.d3d_info.wined3d_creation_flags = wined3d_creation_flags;
++    if (!(adapter->a.formats = heap_alloc(format_bytes))
++            || !(adapter->pixel_formats = heap_calloc(kept->pixel_format_count, sizeof(*adapter->pixel_formats))))
++        goto fail;
++    memcpy(adapter->a.formats, formats, format_bytes);
++    memcpy(adapter->pixel_formats, kept->pixel_formats, kept->pixel_format_count * sizeof(*adapter->pixel_formats));
++    return adapter;
++
++fail:
++    heap_free(adapter->pixel_formats);
++    wined3d_adapter_cleanup(&adapter->a);
++    heap_free(adapter);
++    return NULL;
++}
++
++/* CiukiOS (fx-d3dbeta): the answer of a successful probe, kept apart from the
++ * adapter handed out (which its wined3d object frees). Takes nothing from
++ * adapter; answer already holds the other classes' format tables. */
++static BOOL ciuki_adapter_answer_keep(struct ciuki_adapter_answer *answer, const struct wined3d_adapter_gl *adapter)
++{
++    size_t format_bytes = wined3d_adapter_format_table_size(&adapter->a);
++    struct wined3d_adapter_gl *kept;
++    void *formats;
++
++    if (!(kept = heap_alloc(sizeof(*kept))))
++        return FALSE;
++    *kept = *adapter;
++    kept->a.outputs = NULL;
++    kept->a.output_count = kept->a.outputs_size = 0;
++    kept->a.formats = NULL;
++    if (!(kept->pixel_formats = heap_calloc(adapter->pixel_format_count, sizeof(*kept->pixel_formats))))
++    {
++        heap_free(kept);
++        return FALSE;
++    }
++    memcpy(kept->pixel_formats, adapter->pixel_formats, adapter->pixel_format_count * sizeof(*kept->pixel_formats));
++    answer->adapter = kept;
++    if (!(formats = heap_alloc(format_bytes)))
++        return FALSE;
++    memcpy(formats, adapter->a.formats, format_bytes);
++    ciuki_adapter_answer_add(answer, adapter->a.d3d_info.wined3d_creation_flags, formats);
++    return TRUE;
++}
++
+ struct wined3d_adapter *wined3d_adapter_gl_create(unsigned int ordinal, unsigned int wined3d_creation_flags)
+ {
++    struct ciuki_adapter_answer *answer = NULL;
++    DWORD probes = 0, last = 0;
++    struct ciuki_adapter_key key, after;
+     struct wined3d_adapter_gl *adapter;
++    BOOL keyed = FALSE;
++    const void *formats;
++
++    /* CiukiOS (fx-d3dbeta): the primary adapter's kept answer. */
++    if (ordinal == 0)
++    {
++        wined3d_mutex_lock();
++        keyed = ciuki_adapter_key(&key);
++        if (keyed && ciuki_adapter_answer && ciuki_adapter_key_equal(&ciuki_adapter_answer->key, &key))
++        {
++            if (!ciuki_adapter_answer->adapter)
++            {
++                TRACE("The GL provider refused this display generation.\n");
++                wined3d_mutex_unlock();
++                return NULL;
++            }
++            if ((formats = ciuki_adapter_answer_formats(ciuki_adapter_answer, wined3d_creation_flags)))
++            {
++                adapter = ciuki_adapter_copy(ciuki_adapter_answer, formats, ordinal, wined3d_creation_flags);
++                wined3d_mutex_unlock();
++                TRACE("Created adapter %p from the kept answer.\n", adapter);
++                return adapter ? &adapter->a : NULL;
++            }
++        }
++        if (keyed && (answer = heap_alloc_zero(sizeof(*answer))))
++        {
++            answer->key = key;
++            probes = ciuki_caps_probes(&last);
++        }
++    }
+
+     if (!(adapter = heap_alloc_zero(sizeof(*adapter))))
++    {
++        heap_free(answer);
++        if (ordinal == 0)
++            wined3d_mutex_unlock();
+         return NULL;
++    }
+
+-    if (!wined3d_adapter_gl_init(adapter, ordinal, wined3d_creation_flags))
++    if (!wined3d_adapter_gl_init(adapter, ordinal, wined3d_creation_flags, answer))
      {
 +        /* CiukiOS fx-triwin32: upstream leaked the output and mode lists of
 +         * every adapter refused after wined3d_adapter_init, on each root
 +         * created without a GL provider. */
 +        wined3d_adapter_cleanup(&adapter->a);
          heap_free(adapter);
-         return NULL;
+-        return NULL;
++        adapter = NULL;
      }
+
++    if (answer)
++    {
++        /* Kept only when the probe answered for one display generation and
++         * mode throughout, under the offscreen rendering mode it left:
++         * wined3d_adapter_init_gl_caps may lower it, and the fill offset and
++         * the format tables were tested under the lowered one. */
++        BOOL same = ciuki_adapter_key(&after);
++
++        if (same)
++        {
++            key.orm = after.orm;
++            answer->key = after;
++            same = ciuki_adapter_key_equal(&after, &key);
++        }
++        if (same && (adapter ? ciuki_adapter_answer_keep(answer, adapter)
++                : ciuki_caps_probes(&last) == probes + 1 && last == CIUKI_CAPS_REFUSED))
++        {
++            ciuki_adapter_answer_free(ciuki_adapter_answer);
++            ciuki_adapter_answer = answer;
++        }
++        else
++        {
++            ciuki_adapter_answer_free(answer);
++        }
++    }
++    if (ordinal == 0)
++        wined3d_mutex_unlock();
++
++    if (!adapter)
++        return NULL;
++
+     TRACE("Created adapter %p.\n", adapter);
+
+     return &adapter->a;
 --- a/dlls/wined3d/arb_program_shader.c
 +++ b/dlls/wined3d/arb_program_shader.c
-@@ -4902,6 +4902,7 @@
+@@ -309,7 +309,7 @@
+         const struct wined3d_shader_reg_maps *reg_maps, const struct wined3d_gl_info *gl_info)
+ {
+     if (need_rel_addr_const(shader_data, reg_maps, gl_info)) return TRUE;
+-    if (!gl_info->supported[NV_VERTEX_PROGRAM]) return TRUE; /* Need to init colors. */
++    if (!gl_info->supported[NV_VERTEX_PROGRAM] || gl_info->ciuki_arb_results_undefined) return TRUE; /* Need to init colors. */
+     if (gl_info->quirks & WINED3D_QUIRK_ARB_VS_OFFSET_LIMIT) return TRUE; /* Load the immval offset. */
+     if (!use_nv_clip(gl_info)) return TRUE; /* Init the clip texcoord */
+     if (reg_maps->usesnrm) return TRUE; /* 0.0 */
+@@ -4242,11 +4242,35 @@
+      * coords, we have a flag in the opengl caps. Many cards do not require the texcoord being set, and
+      * this can eat a number of instructions, so skip it unless this cap is set as well
+      */
+-    if (!gl_info->supported[NV_VERTEX_PROGRAM])
++    if (!gl_info->supported[NV_VERTEX_PROGRAM] || gl_info->ciuki_arb_results_undefined)
+     {
+         const char *color_init = arb_get_helper_value(WINED3D_SHADER_TYPE_VERTEX, ARB_0001);
+         shader_addline(buffer, "MOV result.color.secondary, %s;\n", color_init);
+     }
++    /* CiukiOS (fx-d3dbeta W13): where the GL leaves ARB results undefined
++     * (Mesa), defined values for the primary colour and every texture
++     * coordinate the shader does not write completely. Direct3D draws an
++     * unwritten oD0 as 1.0 (d3d9 tests/visual.c test_uninitialized_varyings:
++     * 0xffffffff for a vs_1_1 that writes oPos only, 0xff7fffff after
++     * "mov oD0.x, 0.5"; glsl_shader.c writes vec4(1.0) there) and unwritten
++     * texture coordinate components as 0.0. q is 1.0: the GL fixed-function
++     * lookup divides s, t and r by q (OpenGL 1.2.1 section 3.8), which a
++     * Direct3D lookup without D3DTTFF_PROJECTED does not do, so a vs_1_1
++     * coordinate written in .xy needs q = 1; an undefined q drew NaN
++     * coordinates. */
++    if (gl_info->ciuki_arb_results_undefined)
++    {
++        const char *init = arb_get_helper_value(WINED3D_SHADER_TYPE_VERTEX, ARB_0001);
++
++        shader_addline(buffer, "MOV result.color.primary, %s;\n",
++                arb_get_helper_value(WINED3D_SHADER_TYPE_VERTEX, ARB_ONE));
++        for (i = 0; i < min(gl_info->limits.texture_coords, MAX_REG_TEXCRD); ++i)
++        {
++            if (reg_maps->shader_version.major < 3 && reg_maps->u.texcoord_mask[i] == WINED3DSP_WRITEMASK_ALL)
++                continue;
++            shader_addline(buffer, "MOV result.texcoord[%u], %s;\n", i, init);
++        }
++    }
+
+     /* The shader starts with the main function */
+     priv_ctx.in_main_func = TRUE;
+@@ -4902,6 +4926,7 @@
      priv->fragment_pipe->free_private(device, context);
      priv->vertex_pipe->vp_free(device, context);
      heap_free(device->shader_priv);
@@ -3066,7 +3488,7 @@
  }
 
  static BOOL shader_arb_allocate_context_data(struct wined3d_context *context)
-@@ -4914,7 +4915,7 @@
+@@ -4914,7 +4939,7 @@
      struct shader_arb_priv *priv;
 
      priv = context->device->shader_priv;
@@ -5832,7 +6254,21 @@
                  || texture->resource.pin_sysmem;
 --- a/dlls/wined3d/utils.c
 +++ b/dlls/wined3d/utils.c
-@@ -5995,21 +5995,15 @@
+@@ -4216,6 +4216,13 @@
+ }
+
+ /* Context activation is done by the caller. */
++/* CiukiOS (fx-d3dbeta): the bytes of an adapter's format table, for the
++ * per-process adapter cache of adapter_gl.c. */
++size_t wined3d_adapter_format_table_size(const struct wined3d_adapter *adapter)
++{
++    return (WINED3D_FORMAT_COUNT + ARRAY_SIZE(typeless_depth_stencil_formats)) * adapter->format_size;
++}
++
+ BOOL wined3d_adapter_gl_init_format_info(struct wined3d_adapter *adapter, struct wined3d_caps_gl_ctx *ctx)
+ {
+     struct wined3d_gl_info *gl_info = &wined3d_adapter_gl(adapter)->gl_info;
+@@ -5995,21 +6002,15 @@
 
  BOOL wined3d_get_primary_adapter_luid(LUID *luid)
  {
@@ -5840,12 +6276,12 @@
 -    D3DKMT_CLOSEADAPTER close_adapter_param;
 -
 -    if (!wined3d_get_primary_display(open_adapter_param.DeviceName))
--        return FALSE;
--
--    if (D3DKMTOpenAdapterFromGdiDisplayName(&open_adapter_param))
 +    WCHAR name[CCHDEVICENAME];
 +    if (!wined3d_get_primary_display(name))
          return FALSE;
+-
+-    if (D3DKMTOpenAdapterFromGdiDisplayName(&open_adapter_param))
+-        return FALSE;
 -
 -    *luid = open_adapter_param.AdapterLuid;
 -    close_adapter_param.hAdapter = open_adapter_param.hAdapter;
@@ -5859,7 +6295,7 @@
  uint32_t wined3d_format_pack(const struct wined3d_format *format, const struct wined3d_uvec4 *value)
  {
      uint32_t p = 0;
-@@ -6232,7 +6226,7 @@
+@@ -6232,7 +6233,7 @@
  void wined3d_format_get_float_color_key(const struct wined3d_format *format,
          const struct wined3d_color_key *key, struct wined3d_color *float_colors)
  {
@@ -5868,7 +6304,7 @@
 
      switch (format->id)
      {
-@@ -6254,10 +6248,14 @@
+@@ -6254,10 +6255,14 @@
          case WINED3DFMT_R8G8B8X8_UNORM:
          case WINED3DFMT_R16G16_UNORM:
          case WINED3DFMT_B10G10R10A2_UNORM:
@@ -5887,7 +6323,7 @@
 
              float_colors[0].r = color_to_float(key->color_space_low_value, format->red_size, format->red_offset)
                      - slop.r;
-@@ -6808,10 +6806,30 @@
+@@ -6808,10 +6813,30 @@
          return;
      if (sampler >= context->lowest_disabled_stage)
          return;
@@ -6739,7 +7175,7 @@
      NV_FENCE,
      NV_FOG_DISTANCE,
      NV_FRAGMENT_PROGRAM,
-@@ -346,6 +348,11 @@
+@@ -346,6 +348,12 @@
 
  struct wined3d_gl_info
  {
@@ -6748,10 +7184,11 @@
 +    BOOL ciuki_no_alpha_saturate;
 +    BOOL ciuki_mga_blend;
 +    BOOL ciuki_imaging_blend_color;
++    BOOL ciuki_arb_results_undefined;
      unsigned int selected_gl_version;
      unsigned int glsl_version;
      struct wined3d_gl_limits limits;
-@@ -366,6 +373,11 @@
+@@ -366,6 +374,11 @@
 
  void install_gl_compat_wrapper(struct wined3d_gl_info *gl_info, enum wined3d_gl_extension ext);
  void print_glsl_info_log(const struct wined3d_gl_info *gl_info, GLuint id, BOOL program);
@@ -6763,7 +7200,15 @@
  void set_tex_op_nvrc(const struct wined3d_gl_info *gl_info, const struct wined3d_state *state,
          BOOL is_alpha, int stage, enum wined3d_texture_op op, uint32_t arg1, uint32_t arg2, uint32_t arg3,
          int texture_idx, DWORD dst);
-@@ -883,6 +895,9 @@
+@@ -832,6 +845,7 @@
+ }
+
+ BOOL wined3d_adapter_gl_init_format_info(struct wined3d_adapter *adapter, struct wined3d_caps_gl_ctx *ctx);
++size_t wined3d_adapter_format_table_size(const struct wined3d_adapter *adapter);
+
+ struct wined3d_allocator_chunk_gl
+ {
+@@ -883,6 +897,9 @@
 
      HWND backup_wnd;
      HDC backup_dc;

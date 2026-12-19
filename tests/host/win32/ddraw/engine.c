@@ -318,6 +318,17 @@ static void abi(void) {
     for (DWORD k = sizes[i]; k < 400; k++)
       assert(caps[k] == 0xa5);
   }
+  /* fx-d3dbeta: the levels Windows accepts and refuses (Wine 9
+   * dlls/ddraw/tests/ddraw1.c 3494-3498 and 8386-8392, which pass on
+   * Windows; ddraw.c ddraw_set_cooperative_level): DDSCL_NORMAL |
+   * DDSCL_FULLSCREEN is the normal level, so a mode change still needs the
+   * exclusive level. */
+  assert(COOP(d, 1, 0) == DDERR_INVALIDPARAMS);
+  assert(COOP(d, 1, DDSCL_FULLSCREEN) == DDERR_INVALIDPARAMS);
+  assert(COOP(d, 1, DDSCL_EXCLUSIVE) == DDERR_INVALIDPARAMS);
+  assert(COOP(d, 1, DDSCL_NORMAL | DDSCL_EXCLUSIVE) == DDERR_INVALIDPARAMS);
+  assert(COOP(d, 1, DDSCL_NORMAL | DDSCL_FULLSCREEN) == 0);
+  assert(SETMODE(d, 640, 480, 16) == DDERR_NOEXCLUSIVEMODE);
   assert(COOP(d, 1, DDSCL_NORMAL) == 0);
   DD *s = surface(d, 13, 9, 16, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY);
   for (unsigned i = 0; i < 5; i++) {
@@ -343,7 +354,7 @@ static void abi(void) {
   assert(RELEASE(s) == 1);
   RELEASE(s);
   clean(d);
-  puts("PASS abi (IDirect3D/2/3 refused: E_NOINTERFACE)");
+  puts("PASS abi (IDirect3D/2/3 refused: E_NOINTERFACE; DDSCL_NORMAL | DDSCL_FULLSCREEN is the normal level)");
 }
 static void state(const char *path) {
   FILE *recording = fopen(path, "rb");
@@ -1018,6 +1029,14 @@ static struct {
   int library, loaded, frees, context_ok, answer, missing, registers, windows, destroyed, dcs, released;
   int deleted, probes, made, bits_seen, lock_checked;
   uintptr_t current_dc, current_rc;
+  /* fx-d3dbeta (lead decision 2): opengl32's probe-cost entries. kernel: the
+   * entries answer (else gl_caps_generation FALSE, as without a family);
+   * generation: the display generation now; recorded: gl_caps_recorded_window
+   * (-1: no record of this generation); bind: the capability bind's result
+   * (0 ready, 1 refused final, 2 refused transient); kernel_probes and last:
+   * gl_caps_probes; bump: the generation changes during the probe. */
+  int kernel, recorded, bind, kernel_probes, last, bump, recorded_bits;
+  DWORD generation;
 } glq;
 #define GLQ_WINDOW 0x99u
 #define GLQ_DC 0x55u
@@ -1042,8 +1061,20 @@ static BOOL W32API glq_caps_window(HDC dc) {
   return glq.answer && glq.bits_seen >= 24;
 }
 static BOOL W32API glq_make_current(HDC dc, HGLRC rc) {
-  glq.made++; glq.current_dc = (uintptr_t)dc; glq.current_rc = rc; return 1;
+  glq.made++;
+  if (rc == GLQ_RC) { /* opengl32 binds the capability context: the probe */
+    glq.kernel_probes++; glq.last = glq.bind;
+    if (glq.bump) glq.generation++;
+    if (glq.bind) return 0;
+  }
+  glq.current_dc = (uintptr_t)dc; glq.current_rc = rc; return 1;
 }
+static BOOL W32API glq_generation(DWORD *out) {
+  if (!glq.kernel) return 0;
+  *out = glq.generation; return 1;
+}
+static int W32API glq_recorded(DWORD bits) { glq.recorded_bits = (int)bits; return glq.kernel ? glq.recorded : -1; }
+static DWORD W32API glq_probes(DWORD *last) { *last = (DWORD)glq.last; return (DWORD)glq.kernel_probes; }
 static BOOL W32API glq_delete(HGLRC rc) { assert(rc == GLQ_RC && glq.current_rc != GLQ_RC); glq.deleted++; return 1; }
 static HGLRC W32API glq_current_rc(void) { return (HGLRC)glq.current_rc; }
 static HDC W32API glq_current_dc(void) { return (HDC)glq.current_dc; }
@@ -1082,6 +1113,9 @@ static void *glq_proc(const char *module, const char *name) {
   static const struct { const char *module, *name; void *proc; } table[] = {
       {"opengl32.dll", "gl_caps_context", (void *)glq_caps_context},
       {"opengl32.dll", "gl_caps_window", (void *)glq_caps_window},
+      {"opengl32.dll", "gl_caps_generation", (void *)glq_generation},
+      {"opengl32.dll", "gl_caps_recorded_window", (void *)glq_recorded},
+      {"opengl32.dll", "gl_caps_probes", (void *)glq_probes},
       {"opengl32.dll", "wglMakeCurrent", (void *)glq_make_current},
       {"opengl32.dll", "wglDeleteContext", (void *)glq_delete},
       {"opengl32.dll", "wglGetCurrentContext", (void *)glq_current_rc},
@@ -1119,6 +1153,7 @@ static DWORD glq_case(int library, int loaded, int context_ok, int answer, int m
   memset(&glq, 0, sizeof(glq));
   glq.library = library; glq.loaded = loaded; glq.context_ok = context_ok; glq.answer = answer;
   glq.missing = missing; glq.current_dc = 0x43; glq.current_rc = 0x42; /* the program's own context */
+  glq.recorded = -1;
   display_bits_override = bits;
   DD *d = device();
   DWORD first = glq_caps2(d), again = glq_caps2(d);
@@ -1156,6 +1191,60 @@ static void window_caps(void) {
   assert(!glq_case(0, 0, 1, 1, 0, 32));  /* no opengl32 */
   dd_gl_proc = proc; dd_gl_load = load; dd_gl_free = unload;
   puts("PASS fx-d3dsav authored DDCAPS2_CANRENDERWINDOWED: gl_caps_window per family and depth");
+}
+/* fx-d3dbeta (lead decision 2 of 2026-12-19, the probe cost): the authored
+ * DirectDraw asks the capability question once per process, display
+ * generation and depth (glcaps.c): opengl32's record of the generation
+ * answers without a capability window; else this module's own kept answer;
+ * else one probe, kept when it was the only probe of the question, not a
+ * transient refusal, and the generation did not change meanwhile. */
+static void glq_step(DWORD generation, DWORD bits, int recorded, int bind, int bump, int loaded,
+                     int expect_windows, int expect_answer, const char *what) {
+  int windows = glq.windows, probes = glq.kernel_probes, frees = glq.frees;
+  glq.generation = generation; glq.recorded = recorded; glq.bind = bind; glq.bump = bump; glq.loaded = loaded;
+  glq.current_dc = 0x43; glq.current_rc = 0x42;
+  display_bits_override = bits;
+  DD *d = device();
+  DWORD first = glq_caps2(d), again = glq_caps2(d);
+  assert(first == again);
+  clean(d);
+  assert(glq.windows - windows == expect_windows && glq.kernel_probes - probes == expect_windows);
+  assert(glq.recorded_bits == (int)bits);
+  assert(glq.frees - frees == (loaded ? 1 : 0)); /* opengl32 loaded for the question is unloaded after it */
+  assert(glq.current_dc == 0x43 && glq.current_rc == 0x42);
+  assert(!!(first & 0x00080000u) == expect_answer);
+  printf("GLCAPS-GENERATION generation=%u bits=%u recorded=%d bind=%d bump=%d windows=%d answer=%d %s\n",
+         (unsigned)generation, (unsigned)bits, recorded, bind, bump, expect_windows, expect_answer, what);
+}
+static void window_caps_generation(void) {
+  void *(*proc)(const char *, const char *) = dd_gl_proc;
+  void *(*load)(const char *, BOOL *) = dd_gl_load;
+  BOOL(W32API *unload)(void *) = dd_gl_free;
+  dd_gl_proc = glq_proc; dd_gl_load = glq_load; dd_gl_free = glq_free;
+  memset(&glq, 0, sizeof(glq));
+  glq.library = 1; glq.context_ok = 1; glq.answer = 1; glq.kernel = 1; glq.lock_checked = 1;
+  glq_step(5, 32, -1, 0, 0, 0, 1, 1, "first object: one probe");
+  glq_step(5, 32, -1, 0, 0, 0, 0, 1, "second object, same generation: kept answer, no probe");
+  glq_step(5, 32, -1, 0, 0, 1, 0, 1, "opengl32 loaded for the question: the module's kept answer");
+  glq_step(5, 16, -1, 0, 0, 0, 1, 0, "another depth: asked again");
+  glq_step(5, 32, -1, 0, 0, 0, 1, 1, "back to 32 bpp: the kept answer is the 16 bpp one, asked again");
+  glq_step(6, 32, -1, 0, 0, 0, 1, 1, "new display generation: asked again");
+  glq_step(6, 32, -1, 0, 0, 0, 0, 1, "same generation: kept");
+  glq_step(7, 32, 1, 0, 0, 0, 0, 1, "opengl32's record of this generation (WineD3D's probe): no window");
+  glq_step(7, 32, 0, 0, 0, 0, 0, 0, "opengl32's record without window presents: no window");
+  glq_step(8, 32, -1, 2, 0, 0, 1, 0, "transient refusal: answer 0, not kept");
+  glq_step(8, 32, -1, 2, 0, 0, 1, 0, "transient refusal again: asked again");
+  glq_step(8, 32, -1, 0, 0, 0, 1, 1, "the provider answers now");
+  glq_step(9, 32, -1, 1, 0, 0, 1, 0, "final refusal: answer 0, kept");
+  glq_step(9, 32, -1, 0, 0, 0, 0, 0, "final refusal of this generation: no probe");
+  glq_step(10, 32, -1, 0, 1, 0, 1, 1, "the generation changed during the probe: not kept");
+  glq_step(11, 32, -1, 0, 0, 0, 1, 1, "after the change: asked");
+  glq.kernel = 0;
+  glq_step(12, 32, -1, 0, 0, 0, 1, 1, "an opengl32 without the generation: every object asks (round 14)");
+  glq_step(12, 32, -1, 0, 0, 0, 1, 1, "an opengl32 without the generation: asked again");
+  display_bits_override = 0;
+  dd_gl_proc = proc; dd_gl_load = load; dd_gl_free = unload;
+  puts("PASS fx-d3dbeta authored DDCAPS2_CANRENDERWINDOWED once per process, display generation and depth");
 }
 /* fx-d3d89 round 2: GetDeviceIdentifier names the display adapter the
  * kernel reports (opengl32 gl_adapter_query, glcaps.c dd_gl_adapter), the
@@ -3735,6 +3824,7 @@ int main(int argc, char **argv) {
   else if (!strcmp(argv[1],"surface-parents")) surface_parents();
   else if (!strcmp(argv[1],"palette-parents")) palette_parents();
   else if (!strcmp(argv[1],"window-caps")) window_caps();
+  else if (!strcmp(argv[1],"window-caps-generation")) window_caps_generation();
   else if (!strcmp(argv[1], "clipboard")) clipboard_capture();
   else if (!strcmp(argv[1], "games")) {
     assert(argc == 3);

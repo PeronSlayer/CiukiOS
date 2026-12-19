@@ -212,6 +212,22 @@ static int close_device(void *p) {
     g->streams+=streams;g->dwords+=dwords;g->refusals+=refusals;
     model.closes++;return 0;
 }
+/* fx-d3dbeta: the client's swap packets (i740_context.c i740_swap_buffers:
+ * the 12-dword 2D BLT copy of the back plane into the front plane), counted
+ * with their planes from each accepted stream by the grammar's instruction
+ * lengths, for D3D7's windowed Blt (mesa_common.inc d3d_native_window_blt). */
+static unsigned i740_swaps;
+static uint32_t i740_swap_source,i740_swap_destination;
+static void count_swaps(const uint32_t *p,unsigned n) {
+    for(unsigned at=0;at<n;) {
+        unsigned len=i740_3d_insn_dwords(p+at,n-at);
+        assert(len); /* the verifier accepted the stream: every header has a length */
+        if(p[at]==I740_3D_BLT && p[at+5]==I740_3D_BLT_COPY && p[at+7]==model.layout.back && p[at+8]==model.layout.front) {
+            i740_swaps++;i740_swap_source=p[at+7];i740_swap_destination=p[at+8];
+        }
+        at+=len;
+    }
+}
 static int command(void *p,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes) {
     struct i740_gpu *g=p;int e;
     switch(a->resource) {
@@ -220,6 +236,7 @@ static int command(void *p,struct ciuki_w32_render3d_args *a,void *data,uint32_t
         g->scope=data;g->scope_bytes=bytes;
         e=i740_3d_owner_submit(&g->owner,g->client,g->generation,data,bytes/4u);
         g->scope=NULL;g->scope_bytes=0;
+        if(!e) count_swaps(data,bytes/4u);
         return e;
     case I740_DRM_CMD_IDLE:
         return bytes?-EINVAL:0;
@@ -300,6 +317,13 @@ static void i740_cleanup(void) {
 #define D3D_LEGACY_TEXENV 1           /* no texture_env_combine: WineD3D's legacy fixed-function path */
 #define D3D_TEXENV_ADD 0              /* Mesa 6.5.3 leaves texture_env_add off; Intel's HAL has no ADD (TextureBlendCaps 0x7F) */
 #define D3D_PLANE_OFFSET(back) ((back)?model.layout.back:model.layout.front)
+/* fx-d3dbeta: plan() lays the session out at the current mode (owner.c
+ * i740_3d_open: gl3d_plan at the window size), so the scene's mode-change
+ * Reset runs here too (mesa_common.inc D3D_MODE_CHANGES). */
+#define D3D_MODE_CHANGES 1
+#define D3D_OPEN_SIZE(w,h) (*(w)=model.layout.width,*(h)=model.layout.height)
+#define D3D_SWAPS i740_swaps
+#define D3D_SWAP_PLANES(destination,source) (*(destination)=i740_swap_destination,*(source)=i740_swap_source)
 #define D3D_DRAW_OFFSET() (model.gpu.chip.colour_offset)
 #define D3D_REJECTED ((unsigned)model.gpu.owner.refusals+model.gpu.batch_errors+model.gpu.chip.violations)
 #define D3D_TEXTURE_UPLOADS model.uploaded

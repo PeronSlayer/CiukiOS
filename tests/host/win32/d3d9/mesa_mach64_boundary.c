@@ -137,6 +137,11 @@ static unsigned mach64_rejected(void) {
 #define D3D_LEGACY_TEXENV 1
 #define D3D_TEXENV_ADD 0
 #define D3D_PLANE_OFFSET(back) ((back)?current.back:current.front)
+/* fx-d3dbeta: the swaps the decoder counts (FRGD_SRC_BLIT back -> front) and
+ * their planes, so a windowed Direct3D 7 Blt is checked as on the other DRI1
+ * families (mesa_common.inc d3d_native_window_blt). */
+#define D3D_SWAPS model.gpu.swaps
+#define D3D_SWAP_PLANES(destination,source) (*(destination)=model.gpu.swap_destination,*(source)=model.gpu.swap_source)
 #define D3D_DRAW_OFFSET() ((model.gpu.last_dst&0xfffffu)*8u)
 #define D3D_REJECTED mach64_rejected()
 #define D3D_TEXTURE_UPLOADS (unsigned)model.gpu.uploaded

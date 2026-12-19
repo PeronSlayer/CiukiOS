@@ -39,7 +39,12 @@ def variables(path):
 # of a cache key."): _mesa_search_program_cache compared a cached key with
 # memcmp(.., keysize) of the caller's size, reading past a shorter cached
 # key (tests/host/test_mesa_prog_cache.py).
-CORE_PATCHES = {'src/mesa/program/prog_cache.c': ('0001-mesa-dont-memcmp-off-the-end-of-a-cache-key.patch',)}
+# fx-d3dbeta: tnl_dd/t_dd_vbtmp.h, the fake projective-texture clip
+# interpolation of the drivers without projective vertices (mga, i810): a
+# CiukiOS change, not a backport (CORE-PATCHES.md). A listed header is
+# found through includes(), whose patched root precedes MESA/src/mesa.
+CORE_PATCHES = {'src/mesa/program/prog_cache.c': ('0001-mesa-dont-memcmp-off-the-end-of-a-cache-key.patch',),
+                'src/mesa/tnl_dd/t_dd_vbtmp.h': ('0002-tnl_dd-fake-projective-texture-clip-interpolation.patch',)}
 CORE_PATCHED = ROOT / 'build/external/mesa-7.11.2-core-ciuki'
 
 
@@ -56,7 +61,8 @@ def core_patched(rel):
     if out.is_file() and stamp.is_file() and json.loads(stamp.read_text()).get('key') == key:
         return out
     out.parent.mkdir(parents=True, exist_ok=True)
-    staging = out.with_name(out.name + '.new')
+    # Builders of different archive folders may refresh the same copy.
+    staging = out.with_name(f'{out.name}.{os.getpid()}.new')
     shutil.copyfile(src, staging)
     for patch in patches:
         subprocess.run(['patch', '--batch', '--fuzz=0', '--no-backup-if-mismatch', '-i', str(patch), str(staging)],
@@ -238,10 +244,21 @@ def adapt_asm(folder, src):
     return copy
 
 
+def core_headers():
+    """The root of the patched copies of the listed core headers
+    (CORE_PATCHES), each brought up to date. A unit's quoted include such as
+    "tnl_dd/t_dd_vbtmp.h" is not beside the unit, so the -I order decides:
+    this root precedes MESA/src/mesa in includes()."""
+    for rel in CORE_PATCHES:
+        if rel.endswith('.h'):
+            core_patched(rel)
+    return CORE_PATCHED / 'src/mesa'
+
+
 def includes():
     return [str(p) for p in (HERE, HERE / 'compat', ROOT / 'third_party/libdrm-headers',
             ROOT / 'third_party/linux-savage-drm', ROOT / 'third_party/linux-dri1-drm/mga', MESA / 'src/mesa/drivers/dri/mga', MESA / 'src/mesa/drivers/dri/mga/server', MESA / 'include', MESA / 'src/mapi',
-            MESA / 'src/mesa', MESA / 'src/glsl', MESA / 'src/mesa/drivers/dri/common',
+            core_headers(), MESA / 'src/mesa', MESA / 'src/glsl', MESA / 'src/mesa/drivers/dri/common',
             MESA / 'src/mesa/drivers/dri/sis', MESA / 'src/mesa/drivers/dri/sis/server',
             MESA / 'src/mesa/drivers/dri/savage', MESA / 'src/mesa/drivers/dri/savage/server',
             MESA / 'src/mesa/drivers/dri/i810', MESA / 'src/mesa/drivers/dri/i810/server',

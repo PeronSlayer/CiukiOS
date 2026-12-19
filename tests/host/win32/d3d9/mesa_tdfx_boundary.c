@@ -176,6 +176,7 @@ int w32_render3d_host_exchange(struct ciuki_w32_render3d_args *a,void *payload) 
     return 0;
 }
 #define D3D_DRM_DRIVER (&tdfx_drm)
+#define D3D_NEXT_GENERATION (model.owner.generation++) /* fx-d3dbeta --probe-cost */
 #define D3D_SURFACE_SETUP do { \
     model.chip=chip_new(); \
     model.owner=(struct tdfx_mesa_owner){.ready=1,.generation=12,.device=TDFX_DEVICE,.scanout=0, \

@@ -53,11 +53,57 @@ static BOOL API free_default(void *module) { return FreeLibrary(module); }
 void *(*dd_gl_proc)(const char *module, const char *name) = proc_default;
 void *(*dd_gl_load)(const char *module, BOOL *loaded) = load_default;
 BOOL(API *dd_gl_free)(void *module) = free_default;
+/* fx-d3dbeta (lead decision 2 of 2026-12-19, the probe cost): a capability
+ * probe of a family with a render node opens a render client, and on i915
+ * and radeon without the KMS provider and on vmwgfx that loads and unloads
+ * the family's Linux module (src/kernel/drivers/video/drm/drm.h). Windows'
+ * DirectDraw reads this bit from the HAL information its display driver
+ * reported (DrvGetDirectDrawInfo "returns the capabilities of the graphics
+ * hardware": DD_HALINFO, whose ddCaps holds dwCaps2; Microsoft Learn,
+ * winddi.h and ddrawint.h), not from a 3D context per object. No Microsoft
+ * Learn page states when the driver is asked again. Here the answer is
+ * asked once per process, display depth and display generation (the
+ * kernel's frame-buffer generation, which a mode change replaces; opengl32
+ * gl_caps_generation: a read-only DRM QUERY):
+ *  - opengl32's record (gl_caps_recorded_window: 1 or 0, -1 for none of
+ *    this generation) holds what any capability context of the process
+ *    learned in this generation, WineD3D's adapter included;
+ *  - dd_caps_answer holds this module's own answer, for a process in which
+ *    opengl32 is loaded only for the question (and unloaded after it, its
+ *    record with it): bits 40-47 the display depth asked for, bit 33
+ *    valid, bit 32 the answer, the low word the generation it was asked in.
+ * The capability window below is created only when neither has an answer of
+ * the current generation. Its answer is kept when exactly one probe
+ * answered it (gl_caps_probes) and that probe was not a refusal that may be
+ * transient (opengl32 CAPS_TRANSIENT: EBUSY, ETIMEDOUT, EAGAIN, a local
+ * allocation or context failure); a final refusal is an answer (0) of its
+ * generation, as provider.c keeps a refusal for its display. */
+static uint64_t dd_caps_answer;
+#define DD_CAPS_VALID (1ull << 33)
+#define DD_CAPS_WINDOW (1ull << 32)
+#define DD_CAPS_BITS(bits) ((uint64_t)((bits) & 0xffu) << 40)
+#define DD_CAPS_TRANSIENT 2u /* opengl32 mesa.c CAPS_TRANSIENT */
 BOOL dd_gl_window_rendering(DWORD bits) {
   BOOL loaded = 0;
   void *opengl = dd_gl_load("opengl32.dll", &loaded);
   if (!opengl)
     return 0;
+  int(API *recorded)(DWORD) = dd_gl_proc("opengl32.dll", "gl_caps_recorded_window");
+  BOOL(API *generation_now)(DWORD *) = dd_gl_proc("opengl32.dll", "gl_caps_generation");
+  DWORD(API *probes)(DWORD *) = dd_gl_proc("opengl32.dll", "gl_caps_probes");
+  int known = recorded ? recorded(bits) : -1;
+  DWORD generation = 0, after = 0, last = 0, probes_before = 0;
+  BOOL current = known < 0 && generation_now && probes && generation_now(&generation);
+  if (current) {
+    uint64_t kept = __atomic_load_n(&dd_caps_answer, __ATOMIC_ACQUIRE);
+    if ((kept & DD_CAPS_VALID) && (DWORD)kept == generation && (kept & DD_CAPS_BITS(0xff)) == DD_CAPS_BITS(bits))
+      known = (kept & DD_CAPS_WINDOW) ? 1 : 0;
+  }
+  if (known >= 0) {
+    if (loaded)
+      dd_gl_free(opengl);
+    return known ? 1 : 0;
+  }
   HGLRC(API *caps_context)(HDC) = dd_gl_proc("opengl32.dll", "gl_caps_context");
   BOOL(API *caps_window)(HDC) = dd_gl_proc("opengl32.dll", "gl_caps_window");
   BOOL(API *make_current)(HDC, HGLRC) = dd_gl_proc("opengl32.dll", "wglMakeCurrent");
@@ -78,6 +124,8 @@ BOOL dd_gl_window_rendering(DWORD bits) {
       dd_gl_proc("gdi32.dll", "DescribePixelFormat");
   BOOL(API *set_format)(HDC, int, const PIXELFORMATDESCRIPTOR *) = dd_gl_proc("gdi32.dll", "SetPixelFormat");
   BOOL answer = 0;
+  if (current)
+    probes_before = probes(&last);
   if (!caps_context || !caps_window || !make_current || !delete_context || !current_context ||
       !current_dc || !register_class || !create_window || !destroy_window || !get_dc || !release_dc ||
       !metrics || !def_proc || !choose || !describe || !set_format)
@@ -114,6 +162,13 @@ BOOL dd_gl_window_rendering(DWORD bits) {
   destroy_window(window);
   if (switched && restore_context)
     make_current(restore_dc, restore_context);
+  /* Kept only when one final probe answered it and no mode change replaced
+   * the generation meanwhile. */
+  if (current && probes(&last) == probes_before + 1 && last != DD_CAPS_TRANSIENT &&
+      generation_now(&after) && after == generation)
+    __atomic_store_n(&dd_caps_answer,
+                     DD_CAPS_BITS(bits) | DD_CAPS_VALID | (answer ? DD_CAPS_WINDOW : 0) | generation,
+                     __ATOMIC_RELEASE);
 out:
   if (loaded)
     dd_gl_free(opengl);

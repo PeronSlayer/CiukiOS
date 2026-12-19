@@ -480,10 +480,16 @@ static DDRESULT API set_cooperative(DD *c, uintptr_t hwnd, DWORD flags) {
   BOOL normal = !!(flags & DDSCL_NORMAL),
        full = (flags & (DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN)) ==
               (DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN);
-  if (normal == full || (!normal && !full) ||
-      ((flags & DDSCL_EXCLUSIVE) && !full) ||
-      ((flags & DDSCL_FULLSCREEN) && !full))
+  /* fx-d3dbeta: a level is DDSCL_NORMAL or DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN.
+   * DDSCL_NORMAL | DDSCL_FULLSCREEN "behaves the same as just DDSCL_NORMAL"
+   * (Wine 9 dlls/ddraw/tests/ddraw1.c 3494-3498 and ddraw2/4/7, which pass on
+   * Windows; ddraw.c ddraw_set_cooperative_level takes its non-exclusive
+   * branch); DDSCL_EXCLUSIVE needs DDSCL_FULLSCREEN, and DDSCL_FULLSCREEN
+   * alone is no level. */
+  if (normal == full || ((flags & DDSCL_EXCLUSIVE) && !full))
     return DDERR_INVALIDPARAMS;
+  if (!full)
+    flags &= ~(DWORD)DDSCL_FULLSCREEN;
   if (full && !hwnd)
     return DDERR_INVALIDPARAMS;
   /* USER's CLOSED already revoked the real lease. A surviving DirectDraw

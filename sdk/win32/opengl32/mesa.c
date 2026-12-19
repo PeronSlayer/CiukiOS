@@ -12,6 +12,9 @@ BOOL W32API w32_gl_caps_format(HDC dc,int format) { (void)dc;(void)format;return
 BOOL W32API w32_gl_screen_format(HDC dc,int format) { (void)dc;(void)format;return 0; }
 BOOL W32API w32_gl_caps_gamma(HDC dc) { (void)dc;return 0; }
 BOOL W32API w32_gl_caps_window(HDC dc) { (void)dc;return 0; }
+BOOL W32API w32_gl_caps_generation(DWORD *out) { (void)out;return 0; } /* fx-d3dbeta */
+int W32API w32_gl_caps_recorded_window(DWORD bits) { (void)bits;return -1; } /* fx-d3dbeta */
+DWORD W32API w32_gl_caps_probes(DWORD *last) { if(last) *last=0;return 0; } /* fx-d3dbeta */
 int gl_mesa_bind(struct gl_context *c) { (void)c; return 0; }
 void gl_mesa_unbind(struct gl_context *c) { (void)c; }
 void gl_mesa_close(struct gl_context *c) { (void)c; }
@@ -98,6 +101,13 @@ void *gl_mesa_current_proc(const char *name) {
 static int open_error; /* fx-q3native: the kernel's answer to the last DRM_OPEN */
 static int query_error; /* fx-gtad3d round 2: the kernel's answer to the last DRM_QUERY */
 static uint32_t reply_family; /* fx-gpuplat round 4: the family of the last DRM OPEN/QUERY reply */
+/* fx-d3dbeta: the display generation the last DRM OPEN/QUERY reply named
+ * (ciuki_drm_info.generation, the kernel's frame-buffer generation: a mode
+ * change starts a new one). */
+static uint32_t reply_generation;
+/* fx-d3dbeta: the last kernel error of the current capability probe (any
+ * request; 0 when every request was answered). */
+static int probe_error;
 /* fx-d3d89 round 3: the flags of the last answered DRM OPEN (abi.h
  * ciuki_drm_info.flags; none from a record of an earlier SDK's size). */
 static uint32_t open_flags;
@@ -120,11 +130,14 @@ static int exchange(void *unused,struct ciuki_w32_render3d_args *a,void *payload
     if(pause) gate_pause(pause);
     if(a->kind==CIUKI_DRM_OPEN) open_error=e;
     if(a->kind==CIUKI_DRM_QUERY) query_error=e;
+    if(e) probe_error=e; /* fx-d3dbeta */
     if(!e && a->kind==CIUKI_DRM_OPEN)
         open_flags=payload && a->bytes==sizeof(struct ciuki_drm_info) ? ((const struct ciuki_drm_info *)payload)->flags : 0;
     if(!e && payload && (a->kind==CIUKI_DRM_OPEN || a->kind==CIUKI_DRM_QUERY) &&
-       a->bytes==sizeof(struct ciuki_drm_info))
+       a->bytes==sizeof(struct ciuki_drm_info)) {
         reply_family=((const struct ciuki_drm_info *)payload)->driver;
+        reply_generation=((const struct ciuki_drm_info *)payload)->generation; /* fx-d3dbeta */
+    }
     return e;
 }
 /* fx-gpuhist round 21: one metadata QUERY of the display at the desktop's size (never a client, never a layout that
@@ -331,6 +344,107 @@ BOOL W32API w32_gl_caps_window(HDC dc) {
     if(!m || m->board || !cm_device_window_present(m->shared->device)) return 0;
     int bits=GetDeviceCaps(dc,12 /* BITSPIXEL */);
     return bits>=24 || (bits==16 && gl_mesa_window_16bit_family(c));
+}
+/* fx-d3dbeta (lead decision 2 of 2026-12-19, the probe cost): the answer of
+ * the process's capability probes, kept for the display generation it was
+ * asked in. Since fx-drmrender a probe of a family with a render node opens
+ * a render client, and on i915 and radeon without the KMS provider and on
+ * vmwgfx that client's reservation loads the family's Linux module and its
+ * close unloads it (src/kernel/drivers/video/drm/drm.h). WineD3D asks it at
+ * every adapter creation (Direct3DCreate8/9, Wine's DirectDraw) and the
+ * authored DirectDraw at the first GetCaps of every object (ddraw glcaps.c).
+ * Windows' DirectDraw reads DDCAPS2_CANRENDERWINDOWED from the HAL
+ * information its display driver reported (DrvGetDirectDrawInfo: DD_HALINFO,
+ * "the capabilities of the hardware and driver", its ddCaps and
+ * lpD3DGlobalDriverData; Microsoft Learn, winddi.h and ddrawint.h), not by
+ * creating a 3D context per object; no Microsoft Learn page states when the
+ * driver is asked again. Here that information
+ * is the capability probe's, so it is kept per display generation: the
+ * kernel's frame-buffer generation (ciuki_drm_info.generation), which every
+ * mode change replaces. A capability context that binds records it (the
+ * family, and whether its kernel driver presents windows); the authored
+ * DirectDraw reads it through gl_caps_recorded_window while the generation
+ * is still the current one, and WineD3D keys its adapter cache on
+ * gl_caps_generation (Wine 9 platform patch, adapter_gl.c). A refused probe
+ * records nothing here. Its callers keep a refusal of their own only when
+ * gl_caps_probes reports it final: a refusal the kernel gave as EBUSY,
+ * ETIMEDOUT or EAGAIN (open_transient, as for window16 above), or a local
+ * allocation or Mesa context failure, may not hold for the next probe. */
+static struct {
+    unsigned valid,window;
+    uint32_t generation,levels;
+} caps_record;
+static void text(char *line,unsigned *at,const char *s);
+static void number(char *line,unsigned *at,const char *key,uint64_t n);
+/* Capability probes (capability-context binds that asked the kernel) of the
+ * process, and the last one's result: 0 ready, 1 refused (final), 2 refused
+ * (may be transient). Host tests read them, the log line below shows them on
+ * hardware. */
+unsigned gl_mesa_caps_probes;
+static unsigned caps_last;
+#define CAPS_READY 0
+#define CAPS_REFUSED 1
+#define CAPS_TRANSIENT 2
+static void caps_probe_record(int result,const struct ciuki_w32_render3d_args *a) {
+    static const char *const results[]={"ready","refused","transient"};
+    char line[160]; unsigned at=0;
+    gl_mesa_caps_probes++; caps_last=(unsigned)result;
+    text(line,&at,"[gl] mesa phase=caps result="); text(line,&at,results[result]);
+    number(line,&at," generation=",reply_generation); number(line,&at," family=",reply_family);
+    number(line,&at," size=",a->width); number(line,&at,"x",a->height); number(line,&at,"x",a->format);
+    number(line,&at," depth=",a->levels); number(line,&at," probes=",gl_mesa_caps_probes);
+    text(line,&at,"\n"); line[at]=0; gl_debug_write(line,at);
+}
+/* The current display generation, as a read-only DRM QUERY names it (no
+ * client, nothing reserved; drm.c QUERY: EINVAL above the frame buffer,
+ * EACCES without an admission): at the current mode's extent and colour
+ * depth, with the depth buffer the last capability probe used, else 16 and
+ * then 24 bits (every family's own formats include one of them). */
+static int caps_generation_now(uint32_t *generation) {
+    DWORD mode[4]={0,0,0,0};
+    if(!gl_screen_mode(mode) || !mode[0] || !mode[1]) return 0;
+    unsigned format=mode[2]==15 || mode[2]==16 ? 16u : mode[2]==24 || mode[2]==32 ? 32u : 0u;
+    if(!format) return 0;
+    const unsigned levels[3]={caps_record.valid?caps_record.levels:16u,16u,24u};
+    for(unsigned i=0;i<3;i++) {
+        if(i && levels[i]==levels[0]) continue;
+        struct ciuki_drm_info info={0};
+        struct ciuki_w32_render3d_args a={.header={1,sizeof(a),W32_RENDER3D,0},.action=CIUKI_R3D_DRM,
+            .kind=CIUKI_DRM_QUERY,.width=mode[0],.height=mode[1],.format=format,.levels=levels[i],.bytes=sizeof(info)};
+        if(!exchange(0,&a,&info) && info.version==CIUKI_DRM_VERSION) { *generation=info.generation; return 1; }
+    }
+    return 0;
+}
+/* Private Wine platform contract (fx-d3dbeta): the current display
+ * generation, for WineD3D's per-process adapter cache. FALSE when no family
+ * answers (no 3D: nothing to keep). */
+BOOL W32API w32_gl_caps_generation(DWORD *out) {
+    GL_GUARD;
+    uint32_t generation=0;
+    if(!out || !caps_generation_now(&generation)) return 0;
+    *out=generation;
+    return 1;
+}
+/* Private (fx-d3dbeta): gl_caps_window's answer from this process's
+ * capability record, when it was made in the current display generation:
+ * 1 or 0, as gl_caps_window answers on a screen of BITS bits per pixel; -1
+ * when the process has no answer of this generation (the caller then asks
+ * through a capability context, which records one). */
+int W32API w32_gl_caps_recorded_window(DWORD bits) {
+    GL_GUARD;
+    uint32_t generation=0;
+    if(!caps_record.valid || !caps_generation_now(&generation) || generation!=caps_record.generation) return -1;
+    if(!caps_record.window) return 0;
+    return bits>=24 || (bits==16 && gl_mesa_window_16bit_family(0)) ? 1 : 0;
+}
+/* Private (fx-d3dbeta): the process's capability probes so far, and in
+ * *LAST the last one's result (CAPS_READY, CAPS_REFUSED, CAPS_TRANSIENT).
+ * A caller that saw exactly one probe during its question, refused as
+ * CAPS_REFUSED, may keep the refusal for the generation. */
+DWORD W32API w32_gl_caps_probes(DWORD *last) {
+    GL_GUARD;
+    if(last) *last=caps_last;
+    return gl_mesa_caps_probes;
 }
 /* fx-d3d89 round 3 (item 4): the colour depth of the screen as USER reports
  * it now (gl_screen_mode: the desktop's mode, or the full-screen mode this
@@ -683,6 +797,7 @@ int gl_mesa_bind(struct gl_context *c) {
         preselect(&a);
         reply_family=0;
         query_error=0;
+        probe_error=0; /* fx-d3dbeta */
         struct cm_device *device=cm_device_probe(exchange,0,&a);
         if(!device && reselect()) device=cm_device_probe(exchange,0,&a);
         /* fx-gtad3d round 2: once more if the kernel refused the probe's
@@ -693,15 +808,20 @@ int gl_mesa_bind(struct gl_context *c) {
             device=cm_device_probe(exchange,0,&a);
             if(!device && reselect()) device=cm_device_probe(exchange,0,&a);
         }
-        if(!device) return -1;
+        if(!device) { caps_probe_record(open_transient(probe_error)?CAPS_TRANSIENT:CAPS_REFUSED,&a); return -1; }
         selected();
         struct shared_device *local=gl_alloc(sizeof(*local));
         m=gl_alloc(sizeof(*m));
-        if(!local || !m) { gl_dealloc(local);gl_dealloc(m);cm_device_close(device);return -1; }
+        if(!local || !m) { gl_dealloc(local);gl_dealloc(m);cm_device_close(device);caps_probe_record(CAPS_TRANSIENT,&a);return -1; }
         local->device=device;local->refs=1;m->shared=local;
         m->context=cm_device_context(device,0,c->doublebuffer,c->alpha_bits,c->stencil_bits);
-        if(!m->context) { cm_device_close(device);gl_dealloc(local);gl_dealloc(m);return -1; }
-        c->mesa_private=m;return 1;
+        if(!m->context) { cm_device_close(device);gl_dealloc(local);gl_dealloc(m);caps_probe_record(CAPS_TRANSIENT,&a);return -1; }
+        c->mesa_private=m;
+        /* fx-d3dbeta: the answer of this generation (caps_record). */
+        caps_record.valid=1; caps_record.generation=reply_generation; caps_record.levels=a.levels;
+        caps_record.window=cm_device_window_present(device)?1u:0u;
+        caps_probe_record(CAPS_READY,&a);
+        return 1;
     }
     int leased=gl_mesa_lease(c,&a);
     /* fx-voodoo12 round 2: the first context of a process with a board
@@ -1031,5 +1151,8 @@ int gl_mesa_present(struct gl_context *c,int front) {
     m->previous=now;
     return 1;
 }
-void gl_mesa_shutdown(void) { cm_platform_shutdown(); }
+void gl_mesa_shutdown(void) {
+    caps_record.valid=0; /* fx-d3dbeta: the process's answer ends with its GL */
+    cm_platform_shutdown();
+}
 #endif

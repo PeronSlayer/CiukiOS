@@ -224,6 +224,15 @@ int main(void)
     w32_glViewport(0, 0, 640, 480); w32_glBindTexture(GL_TEXTURE_2D, textures[0]); w32_glEnable(GL_TEXTURE_2D);
     triangle(); assert(w32_glGetError() == GL_NO_ERROR && w32_gl_swap(model.dc));
     assert(m->draws == 11 && model.initializes == 3); /* fx-gpuhist round 24: the window case opened one client too */
+    /* fx-d3dbeta: a double-buffered context drawing to GL_FRONT targets the front plane and GL_BACK the back
+     * plane (Mesa 7.11.2 mach64_state.c mach64DDDrawBuffer: drawOffset/drawPitch from the screen's front or back
+     * buffer, re-emitted as DST_OFF_PITCH); fx-d3d89 round 1 recorded Direct3D 7 flips drawn to GL_FRONT landing
+     * on the back plane while the flip chain was bound to selected planes. */
+    w32_glDrawBuffer(GL_FRONT); triangle(); w32_glFinish();
+    assert(w32_glGetError() == GL_NO_ERROR && m->draws == 12 && m->last_dst == mock_offset_pitch(m->config.front, m->config.pitch));
+    w32_glDrawBuffer(GL_BACK); triangle(); w32_glFinish();
+    assert(w32_glGetError() == GL_NO_ERROR && m->draws == 13 && m->last_dst == mock_offset_pitch(m->config.back, m->config.pitch));
+    puts("WGL double-buffered GL_FRONT and GL_BACK draws reach the front and back planes PASS");
     assert(wglMakeCurrent(model.dc, rc) && wglDeleteContext(peer));
     w32_glDeleteTextures(2, textures); assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc) && !model.service->drm);
     /* Single-buffered: draws go to the private front; flush presents it. */

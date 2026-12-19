@@ -150,6 +150,18 @@ void d3d_native_check_legacy(unsigned frame) {
     printf("PASS legacy GL environments frame=%u enabled=%x mode=%x\n",frame,enabled,mode);
 }
 void d3d_native_caps_only(void) { assert(!model.opens && !model.service->drm && !model.service->next_handle); }
+/* fx-d3dbeta (lead decision 2 of 2026-12-19, --probe-cost): opengl32's
+ * capability probes so far (mesa.c gl_mesa_caps_probes), and a new display
+ * generation, as a mode change's new frame buffer starts one (the boundary's
+ * family owner too, D3D_NEXT_GENERATION), with no GPU client open. */
+#ifndef D3D_NEXT_GENERATION
+#define D3D_NEXT_GENERATION ((void)0)
+#endif
+unsigned d3d_native_caps_probes(void) { extern unsigned gl_mesa_caps_probes; return gl_mesa_caps_probes; }
+void d3d_native_next_generation(void) {
+    assert(model.opens==model.closes && !model.service->drm);
+    model.generation++;model.service->generation++;D3D_NEXT_GENERATION;
+}
 /* fx-d3dsav round 9: no GPU client is open (every opened one closed again). */
 void d3d_native_no_gpu_client(void) { assert(model.opens==model.closes && !model.service->drm); }
 /* fx-d3dsav round 10: no hardware work between begin and end. While the
@@ -789,6 +801,9 @@ void *d3d_mesa_proc(const char *name) {
     extern BOOL W32API w32_gl_caps_gamma(HDC);
     extern BOOL W32API w32_gl_caps_window(HDC);
     extern BOOL W32API w32_gl_adapter_query(DWORD *,char *,DWORD);
+    extern BOOL W32API w32_gl_caps_generation(DWORD *);
+    extern int W32API w32_gl_caps_recorded_window(DWORD);
+    extern DWORD W32API w32_gl_caps_probes(DWORD *);
     if(d3d_caps_mode_change && !strcmp(name,"gl_adapter_query")) return (void *)adapter_query_then_mode_change;
     if(d3d_caps_mode_change && !strcmp(name,"gl_caps_context")) return (void *)caps_context_then_mode_change;
     if(!strcmp(name,"gl_adapter_query")) return (void *)w32_gl_adapter_query; /* fx-d3d89 round 2 */
@@ -798,6 +813,11 @@ void *d3d_mesa_proc(const char *name) {
     if(!strcmp(name,"gl_caps_format")) return (void *)w32_gl_caps_format;
     if(!strcmp(name,"gl_screen_format")) return (void *)w32_gl_screen_format;
     if(!strcmp(name,"gl_caps_context")) return (void *)w32_gl_caps_context;
+    /* fx-d3dbeta (lead decision 2): the probe-cost entries, WineD3D's adapter
+     * cache key and the authored DirectDraw's kept answer. */
+    if(!strcmp(name,"gl_caps_generation")) return (void *)w32_gl_caps_generation;
+    if(!strcmp(name,"gl_caps_recorded_window")) return (void *)w32_gl_caps_recorded_window;
+    if(!strcmp(name,"gl_caps_probes")) return (void *)w32_gl_caps_probes;
     if(!strcmp(name,"glAccum"))return (void *)w32_glAccum;
     if(!strcmp(name,"glAlphaFunc"))return (void *)w32_glAlphaFunc;
     if(!strcmp(name,"glAreTexturesResident"))return (void *)w32_glAreTexturesResident;
@@ -1192,7 +1212,9 @@ static void *authored_proc(const char *module, const char *name) {
 static void *authored_load(const char *module, BOOL *loaded) { assert(!strcmp(module, "opengl32.dll")); *loaded = 0; return (void *)1; }
 static BOOL W32API authored_free(void *module) { (void)module; abort(); }
 void *W32API GetModuleHandleA(const char *name) { (void)name; return 0; } /* glcaps.c's default resolver */
-int d3d_authored_window_caps(void) {
+/* fx-d3dbeta: EXPECTED capability windows (0 when the process already has
+ * this generation's answer, lead decision 2). */
+int d3d_authored_window_caps_windows(unsigned expected) {
     void *(*proc)(const char *, const char *) = dd_gl_proc;
     void *(*load)(const char *, BOOL *) = dd_gl_load;
     BOOL (W32API *unload)(void *) = dd_gl_free;
@@ -1201,10 +1223,15 @@ int d3d_authored_window_caps(void) {
     assert(!wglGetCurrentContext());
     BOOL windowed = dd_gl_window_rendering(D3D_COLOR_BITS);
     dd_gl_proc = proc; dd_gl_load = load; dd_gl_free = unload;
-    assert(authored_caps.windows == 1 && authored_caps.destroyed == 1 && authored_caps.dcs == 1 && authored_caps.released == 1);
+    assert(authored_caps.windows == expected && authored_caps.destroyed == expected && authored_caps.dcs == expected &&
+           authored_caps.released == expected);
     assert(!wglGetCurrentContext());
-    assert(!model.opens && !model.service->drm); /* the read-only capability context only */
+    assert(!model.service->drm); /* the read-only capability context only */
     return windowed ? 1 : 0;
+}
+int d3d_authored_window_caps(void) {
+    assert(!model.opens);
+    return d3d_authored_window_caps_windows(1);
 }
 
 unsigned d3d_host_window_create(void) {
