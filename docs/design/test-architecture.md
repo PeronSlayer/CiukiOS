@@ -334,7 +334,13 @@ owner's unchanged trial limit. See [the research and record contract](../validat
   and capture values (`<<name>>`); assertions count lines between steps;
   figures summarize (the `[dosvm] perf` window counters of the T23 logs).
   Installed files and Start-menu links are compared on the overlay after a
-  verified teardown (`win32_inventory.overlay_delta`). Screendumps only pace
+  verified teardown (`win32_inventory.overlay_delta`). fx-hlspace: a case whose
+  installer needs more room than the canonical C: has declares
+  `disk_grow` (`disk_mib`, `reason`): before the first boot its own overlay is
+  grown (`qemu-img resize`) and C: extended over the whole disk by the
+  production FAT32 resizer (`scripts/test/disk_resize.py` `stage_grow`); the
+  image, its size and the build stay canonical, and the inventory reads the
+  grown C: (acc-hl: 1 GiB, the hardware images' size). Screendumps only pace
   the input (`screen_settle`; an installer `wizard` presses its next key once
   the screen has been still for some seconds) and check geometry and the
   desktop layout colours of `observe_normal_boot_screen`. fx-acc1: a wizard

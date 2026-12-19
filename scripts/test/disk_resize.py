@@ -1140,6 +1140,121 @@ def verify_extend(host, case, overlay, directory, fixture):
             **({'error': '; '.join(problems)[:400]} if problems else {})}
 
 
+# ---- fx-hlspace: a case's own larger system disk -------------------------------------------------
+#
+# An acceptance case may declare `"disk_grow": {"disk_mib": N, "reason": "..."}`: before the first
+# boot its private qcow2 overlay is grown to an N MiB disk (`qemu-img resize`; the backing canonical
+# image is untouched) and the canonical C: (2048+1046528) is extended over every sector after it by
+# the production FAT32 resizer (src/kernel/fs/fatresize.c, the code behind Disk Management's
+# Resize/Move and DISKPART EXTEND, built for the host exactly as acc-disk-extend-big builds it).
+# The guest then boots the canonical image's own content on an N MiB disk, as the hardware images
+# (1 GiB) and a Setup CD install (the whole target disk) give it. No build variant, no image copy,
+# no product change: acc-hl's Half-Life setup needs about 400 MB, which the canonical 512 MiB image
+# never had free (docs/validation/fx-hlspace.md).
+
+GROW_KEY = 'disk_grow'
+GROW_MIN_MIB = 1024                  # the hardware images' size (owner 2026-11-16); at least twice C:
+GROW_MAX_MIB = 64 * 1024             # acc-disk-extend-big's 64 GiB sparse disk
+GROW_REASON_MAX = 600
+
+
+def validate_grow(case):
+    """The `disk_grow` declaration of an acceptance case (acceptance.validate_case calls it)."""
+    spec = case.get(GROW_KEY)
+    acceptance.refuse(isinstance(spec, dict) and set(spec) == {'disk_mib', 'reason'},
+                      'disk_grow: {"disk_mib": <MiB>, "reason": <text>}')
+    acceptance.refuse(type(spec['disk_mib']) is int and GROW_MIN_MIB <= spec['disk_mib'] <= GROW_MAX_MIB,
+                      'disk_grow.disk_mib: an integer from %d to %d' % (GROW_MIN_MIB, GROW_MAX_MIB))
+    acceptance.refuse(isinstance(spec['reason'], str) and spec['reason'].strip() and len(spec['reason']) <= GROW_REASON_MAX,
+                      'disk_grow.reason: a nonempty text of at most %d characters' % GROW_REASON_MAX)
+    # The canonical C: is what is extended: not a case's own base image, not a resize case's layout.
+    acceptance.refuse(not case.get('base_image'), 'disk_grow extends the canonical C:, not a base_image')
+    acceptance.refuse('disk_resize' not in case, 'disk_grow and disk_resize stage the disk differently')
+    return spec
+
+
+def grow_geometry(spec):
+    """(disk sectors, new C: sectors) of a disk_grow declaration: C: keeps its start and takes the rest."""
+    disk = spec['disk_mib'] * MIB
+    return disk, disk - C_START
+
+
+def grown_extent(fixture):
+    """(byte offset, byte size) of the grown C: of a staged run, for the readers of the overlay after
+    the run (win32_inventory.overlay_delta); None when the run was not grown."""
+    if not fixture:
+        return None
+    c = fixture['c']
+    return c['start'] * SECTOR, c['sectors'] * SECTOR
+
+
+def _census_row(census):
+    used = (census['clusters'] - census['free']) * census['cluster_sectors'] * SECTOR
+    return dict(census, free_bytes=census['free'] * census['cluster_sectors'] * SECTOR, used_bytes=used)
+
+
+def stage_grow(host, case, image, overlay, directory, root, cancel_event=None):
+    """The run's overlay grown to disk_grow.disk_mib and the canonical C: extended over it by the
+    production resizer (whole-disk FUSE slice), then checked: partition table, resize header gone,
+    fsck.fat -n, BPB, FSInfo equal to the FAT's free clusters, used clusters unchanged."""
+    spec = validate_grow(case)
+    directory = dos_fixtures.check_output(directory, root)
+    overlay = Path(overlay)
+    if overlay.resolve() != (directory / 'run.qcow2').resolve() or overlay.is_symlink():
+        raise res.Refusal('disk_grow staging requires the private run overlay')
+    if not shutil.which('clang'):
+        raise res.Refusal('disk_grow staging builds the production resizer for the host: clang is missing')
+    start, size = dos_games.partition(image)
+    if (start // SECTOR, size // SECTOR) != (C_START, C_SECTORS):
+        raise res.Refusal('canonical C: geometry changed: %d+%d' % (start // SECTOR, size // SECTOR))
+    disk_sectors, c_sectors = grow_geometry(spec)
+    began = time.monotonic()
+    with Path(image).open('rb') as stream:       # the overlay still reads its backing file here
+        before = fat_census(stream, start)
+    lifetime.run(['qemu-img', 'resize', '-f', 'qcow2', str(overlay), str(disk_sectors * SECTOR)],
+                 check=True, stdout=subprocess.DEVNULL, timeout=60)
+    if cancel_event is not None and cancel_event.is_set():
+        raise EvidenceError('peer failed during fixture staging')
+    try:
+        tool = build_resizer(directory / 'resizer')
+        with host.export_writable(overlay, directory, 0, disk_sectors * SECTOR) as disk:
+            grown = run_resizer(tool, disk, C_START, C_SECTORS, C_START, c_sectors, timeout=1800)
+    finally:
+        shutil.rmtree(directory / 'resizer', ignore_errors=True)
+    if grown['returncode'] or grown.get('result') != '0' or grown.get('leak') != '0':
+        raise res.Refusal('staging resize of the canonical C: failed: %s' % (grown.get('reason') or grown['_stderr'] or grown['_text'][-200:]))
+    table = parse_table(host.overlay_read(overlay, 0, SECTOR))
+    if (table[0][1], table[0][2], table[0][3]) != (before_type(image), C_START, c_sectors) or any(t[1] or t[2] or t[3] for t in table[1:]):
+        raise res.Refusal('staged partition table: %r' % (table,))
+    if host.overlay_read(overlay, 2047 * SECTOR, SECTOR) != bytes(SECTOR):
+        raise res.Refusal('the staging resize left its header in sector 2047')
+    with host.export_readonly(overlay, directory, C_START * SECTOR, c_sectors * SECTOR) as volume:
+        _run_long(['fsck.fat', '-n', volume], timeout=1800)
+        with Path(volume).open('rb') as stream:
+            after = fat_census(stream)
+    problems = []
+    if after['hidden'] != C_START or after['total'] > c_sectors or after['total'] <= C_SECTORS:
+        problems.append('BPB hidden=%d total=%d' % (after['hidden'], after['total']))
+    if after['cluster_sectors'] != before['cluster_sectors'] or after['reserved'] != before['reserved']:
+        problems.append('cluster size or reserved area changed')
+    if after['fsinfo_free'] != after['free']:
+        problems.append('FSInfo free %r, FAT free %d' % (after['fsinfo_free'], after['free']))
+    if after['clusters'] - after['free'] != before['clusters'] - before['free']:
+        problems.append('used clusters %d -> %d' % (before['clusters'] - before['free'], after['clusters'] - after['free']))
+    if problems:
+        raise res.Refusal('grown C: check failed: ' + '; '.join(problems))
+    return {'disk_mib': spec['disk_mib'], 'disk_sectors': disk_sectors, 'c': {'start': C_START, 'sectors': c_sectors},
+            'before': _census_row(before), 'after': _census_row(after),
+            'grow': {k: grown.get(k) for k in ('journal', 'runs', 'deferred', 'records', 'elapsed_ms', 'peak_kib', 'writes')},
+            'staging_seconds': round(time.monotonic() - began, 1)}
+
+
+def before_type(image):
+    """The canonical C:'s partition type (0x0b/0x0c), kept by the resizer."""
+    with Path(image).open('rb') as stream:
+        return stream.read(SECTOR)[450]
+
+
 if __name__ == '__main__':
     if sys.argv[1:] == ['write-suite']:
         print(write_suite())

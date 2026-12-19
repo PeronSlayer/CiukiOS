@@ -34,6 +34,10 @@
      "image": "build/lead-scratch/private-hl/hl.iso"
     }
    },
+   "disk_grow": {
+    "disk_mib": 1024,
+    "reason": "fx-hlspace: the Half-Life setup needs about 400 MB on C: (its components, pak0.pak included) and refuses the canonical 512 MiB image, whose C: has about 100 MiB free after boot (it never had 400 MB free); the run's overlay is grown to a 1 GiB disk, the size of the hardware images, and C: is extended over it by the production FAT32 resizer before the first boot (no build variant, no image copy)"
+   },
    "pending": {
     "directive": "fx-hlplay",
     "requires": [
@@ -480,6 +484,10 @@
      "image": "build/lead-scratch/private-hl/hl.iso",
      "env": "CIUKI_ACC_HL_CD"
     }
+   },
+   "disk_grow": {
+    "disk_mib": 1024,
+    "reason": "fx-hlspace: the Half-Life setup needs about 400 MB on C: (its components, pak0.pak included) and refuses the canonical 512 MiB image, whose C: has about 100 MiB free after boot (it never had 400 MB free); the run's overlay is grown to a 1 GiB disk, the size of the hardware images, and C: is extended over it by the production FAT32 resizer before the first boot (no build variant, no image copy)"
    },
    "pending": {
     "directive": "fx-hlplay",
@@ -2402,7 +2410,7 @@
    "base_image": {
     "path": "build/hw/ciukios-test1024-hl.img",
     "env": "CIUKI_ACC_HL_IMAGE",
-    "reason": "an image with Half-Life installed: a failed acc-hl-gl run's overlay converted to raw (qemu-img convert -O raw <run>/run.qcow2 build/hw/ciukios-test1024-hl.img), never tracked"
+    "reason": "an image with Half-Life installed: a failed acc-hl-gl run's overlay (a 1 GiB disk since fx-hlspace's disk_grow) converted to raw (qemu-img convert -O raw <run>/run.qcow2 build/hw/ciukios-test1024-hl.img), never tracked"
    }
   }
  ]

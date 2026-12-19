@@ -663,5 +663,166 @@ class ExtendStagingTests(unittest.TestCase):
             self.assertIn('error', result)
 
 
+def grow_case(**fields):
+    base = {'id': 'grow', 'kind': 'acceptance', 'probe': 'acceptance', 'profile': 'qemu-t23', 'item': 9, 'title': 'grow',
+            'timeout': 60, 'expected': {'evidence_kind': 'acceptance'}, 'steps': [{'name': 'a', 'wait': '^A$'}],
+            'disk_grow': {'disk_mib': 1024, 'reason': 'the title needs more than the canonical C: has free'}}
+    base.update(fields)
+    return base
+
+
+class GrowDeclarationTests(unittest.TestCase):
+    """fx-hlspace: the `disk_grow` declaration of an acceptance case."""
+
+    def test_geometry_is_the_hardware_image_disk(self):
+        self.assertEqual(dr.grow_geometry({'disk_mib': 1024, 'reason': 'r'}), (2097152, 2095104))
+        self.assertEqual(dr.grown_extent({'c': {'start': 2048, 'sectors': 2095104}}), (2048 * 512, 2095104 * 512))
+        self.assertIsNone(dr.grown_extent(None))
+        self.assertEqual(dr.validate_grow(grow_case()), {'disk_mib': 1024, 'reason': 'the title needs more than the canonical C: has free'})
+        self.assertEqual(acceptance.validate_case(grow_case()), acceptance.KIND)
+
+    def test_bad_declarations_are_refused(self):
+        bad = [{'disk_mib': 1024}, {'reason': 'r'}, {'disk_mib': 1024, 'reason': ''}, {'disk_mib': 1024, 'reason': '  '},
+               {'disk_mib': 1023, 'reason': 'r'}, {'disk_mib': 512, 'reason': 'r'}, {'disk_mib': 65537, 'reason': 'r'},
+               {'disk_mib': True, 'reason': 'r'}, {'disk_mib': '1024', 'reason': 'r'}, {'disk_mib': 1024.0, 'reason': 'r'},
+               {'disk_mib': 1024, 'reason': 'r', 'extra': 1}, {'disk_mib': 1024, 'reason': 'x' * 601}, [1024], None]
+        for spec in bad:
+            with self.subTest(spec=spec), self.assertRaises(res.Refusal):
+                acceptance.validate_case(grow_case(disk_grow=spec))
+        # A case's own base image is not the canonical C:; a resize case stages its own layout.
+        with self.assertRaises(res.Refusal):
+            acceptance.validate_case(grow_case(base_image={'path': 'build/x.img', 'reason': 'r'}))
+        with self.assertRaises(res.Refusal):
+            dr.validate_grow({**dr.case_recipe(), 'disk_grow': {'disk_mib': 1024, 'reason': 'r'}})
+
+    def test_staging_refuses_a_foreign_overlay_and_a_changed_canonical_c(self):
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as temp:
+            run = Path(temp) / 'run'
+            run.mkdir()
+            other = Path(temp) / 'other.qcow2'
+            other.write_bytes(b'x')
+            host = MagicMock()
+            with self.assertRaises(res.Refusal):
+                dr.stage_grow(host, grow_case(), Path(temp) / 'img', other, run, ROOT)
+            image = Path(temp) / 'img'
+            changed = bytearray(mbr([(2048, 1000000)]))
+            changed[450] = 0x0c
+            with image.open('wb') as stream:
+                stream.write(bytes(changed))
+                stream.truncate(600 * 1024 * 1024)
+            overlay = run / 'run.qcow2'
+            overlay.write_bytes(b'x')
+            with unittest.mock.patch.object(dr.shutil, 'which', return_value='/usr/bin/clang'), \
+                    self.assertRaises(res.Refusal):
+                dr.stage_grow(host, grow_case(), image, overlay, run, ROOT)
+            self.assertEqual(host.method_calls, [])   # nothing exported, nothing written
+
+
+def file_sha(path):
+    import hashlib
+    digest = hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for chunk in iter(lambda: stream.read(1 << 20), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+GROW_TOOLS = ('clang', 'mkfs.fat', 'fsck.fat', 'mcopy', 'mtype', 'qemu-img', 'qemu-io', 'qemu-storage-daemon')
+
+
+@unittest.skipUnless(all(shutil.which(t) for t in GROW_TOOLS) and Path('/dev/fuse').exists(),
+                     'clang, dosfstools, mtools, qemu-img/qemu-io/qemu-storage-daemon or FUSE absent')
+class GrowStagingTests(unittest.TestCase):
+    """stage_grow end to end with the runner's real Host (qemu-img, qemu-io, the FUSE slices) on a
+    sparse 512 MiB disk with the canonical C: (2048+1046528, FAT32, 4 KiB clusters, 160 reserved
+    sectors) and a qcow2 overlay backed by it, as acc-hl's run overlay is."""
+
+    FILES = (('/SYSTEM/KERNEL.BIN', 3 * 1024 * 1024 + 17, 'k'), ('/SYSTEM/SMALL.TXT', 9, 's'),
+             ('/PROGRAMS/APP/DATA.BIN', 700 * 1024 + 5, 'a'))
+
+    def test_canonical_c_grows_to_one_gib_and_keeps_every_file(self):
+        sys.path.insert(0, str(ROOT / 'scripts/test'))
+        import run as runner
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as temp:
+            temp = Path(temp).resolve()
+            image = temp / 'ciukios.img'
+            with image.open('wb') as stream:
+                table = bytearray(mbr([(dr.C_START, dr.C_SECTORS)]))
+                stream.write(bytes(table))
+                stream.truncate(1048576 * 512)
+            subprocess.run(['mkfs.fat', '--invariant', '--offset=%d' % dr.C_START, '-h', str(dr.C_START), '-F', '32',
+                            '-s', '8', '-R', '160', '-n', 'CIUKIOS', str(image), str(dr.C_SECTORS // 2)],
+                           check=True, capture_output=True)
+            env = {'MTOOLS_SKIP_CHECK': '1', 'PATH': '/usr/bin:/bin'}
+            volume = '%s@@%d' % (image, dr.C_START * 512)
+            for folder in ('/SYSTEM', '/PROGRAMS', '/PROGRAMS/APP'):
+                subprocess.run(['mmd', '-i', volume, '::' + folder], check=True, env=env)
+            expected = {}
+            for path, size, seed in self.FILES:
+                data = dr.content(seed, size)
+                source = temp / 'source.bin'
+                source.write_bytes(data)
+                subprocess.run(['mcopy', '-i', volume, str(source), '::' + path], check=True, env=env)
+                source.unlink()
+                expected[path] = hashlib_sha(data)
+            image_sha = file_sha(image)
+            run_dir = temp / 'run'
+            run_dir.mkdir()
+            overlay = run_dir / 'run.qcow2'
+            subprocess.run(['qemu-img', 'create', '-q', '-f', 'qcow2', '-b', str(image), '-F', 'raw', str(overlay)], check=True)
+            host = runner.Host()
+            fixture = dr.stage_grow(host, grow_case(), image, overlay, run_dir, ROOT)
+            # The overlay is a 1 GiB disk; the backing image is untouched.
+            info = json.loads(subprocess.run(['qemu-img', 'info', '--output=json', str(overlay)], check=True,
+                                             capture_output=True, text=True).stdout)
+            self.assertEqual(info['virtual-size'], 1024 * 1024 * 1024)
+            self.assertEqual(file_sha(image), image_sha)
+            self.assertEqual((fixture['disk_mib'], fixture['disk_sectors'], fixture['c']), (1024, 2097152, {'start': 2048, 'sectors': 2095104}))
+            table = dr.parse_table(host.overlay_read(overlay, 0, 512))
+            self.assertEqual(table[0][1:], (0x0c, 2048, 2095104))
+            before, after = fixture['before'], fixture['after']
+            self.assertEqual((after['cluster_sectors'], after['reserved'], after['hidden']), (8, 160, 2048))
+            self.assertEqual(after['fsinfo_free'], after['free'])
+            self.assertEqual(after['used_bytes'], before['used_bytes'])
+            self.assertGreater(after['free_bytes'] - before['free_bytes'], 500 * 1024 * 1024)
+            self.assertFalse((run_dir / 'resizer').exists())     # the host-built resizer is removed
+            with host.export_readonly(overlay, run_dir, *dr.grown_extent(fixture)) as view:
+                for path, sha in expected.items():
+                    self.assertEqual(host.file_digest(view, run_dir, path)['sha256'], sha, path)
+                self.assertEqual(subprocess.run(['fsck.fat', '-n', view], capture_output=True).returncode, 0)
+            print('PASS fx-hlspace disk_grow: canonical C: 2048+1046528 -> 2048+2095104 on a 1 GiB overlay, '
+                  'free %d -> %d MiB, used unchanged, files intact, %.1f s' %
+                  (before['free_bytes'] >> 20, after['free_bytes'] >> 20, fixture['staging_seconds']))
+
+
+class GrownInventoryTests(unittest.TestCase):
+    """overlay_delta reads a grown run's C: at the grown extent (fx-hlspace)."""
+
+    def test_the_after_view_uses_the_grown_extent(self):
+        import win32_inventory as inventory
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as temp:
+            image = Path(temp) / 'img'
+            image.write_bytes(mbr([(dr.C_START, dr.C_SECTORS)]))
+            views = []
+
+            @contextlib.contextmanager
+            def export(overlay, directory, offset, size):
+                views.append((offset, size))
+                yield str(image)
+            host = MagicMock()
+            host.export_readonly.side_effect = export
+            with unittest.mock.patch.object(inventory, 'FatVolume'), \
+                    unittest.mock.patch.object(inventory, 'delta', return_value={'added': []}):
+                inventory.overlay_delta(host, image, 'run.qcow2', temp)
+                inventory.overlay_delta(host, image, 'run.qcow2', temp, after=(2048 * 512, 2095104 * 512))
+                for wrong in ((4096 * 512, 2095104 * 512), (2048 * 512, 1000 * 512)):
+                    with self.assertRaises(ValueError):
+                        inventory.overlay_delta(host, image, 'run.qcow2', temp, after=wrong)
+            self.assertEqual(views, [(2048 * 512, dr.C_SECTORS * 512), (2048 * 512, 2095104 * 512)])
+
+
 if __name__ == '__main__':
     unittest.main()

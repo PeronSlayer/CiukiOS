@@ -2670,6 +2670,32 @@ class PrivateInputTests(Base):
         fails = gl['steps'][names.index('hl-key-done')]['fail']
         self.assertRegex(closed, fails[0].replace('<<hl>>', '14').replace('<<key_hwnd>>', '0000007e'))
 
+    def test_acc_hl_installs_on_its_own_one_gib_disk(self):
+        """fx-hlspace (acc-hl ae1ba497, image a2a28c93): on the canonical 512 MiB image the
+        Half-Life setup answered "Non avete abbastanza spazio libero" after the destination page:
+        it needs about 400 MB on C:, the canonical C: had about 100 MiB free after boot and never
+        had 400 MB. The installing cases grow their own run overlay to the hardware images' 1 GiB
+        and extend C: before the first boot (disk_grow); the play case starts from its own image."""
+        import disk_resize
+        suite = json.loads((ROOT / 'tests/suites/acc-hl.json').read_text())
+        self.assertEqual(suite['image'], 'full')
+        grown = {}
+        for c in suite['cases']:
+            acceptance.validate_case(c)
+            if 'disk_grow' in c:
+                grown[c['id']] = disk_resize.grow_geometry(c['disk_grow'])
+                self.assertEqual(c['disk_grow']['disk_mib'], 1024)
+                self.assertIn('fx-hlspace', c['disk_grow']['reason'])
+                self.assertNotIn('base_image', c)
+                # The disk evidence reads the grown C:, where the installed files are
+                # (required in acc-hl-install; acc-hl-gl's own verdict is the game).
+                self.assertEqual(c['disk']['required'], c['id'] == 'acc-hl-install')
+                self.assertIn('C:\\SIERRA\\Half-Life\\hl.exe', [f['path'] for f in c['disk']['files']])
+        self.assertEqual(grown, {'acc-hl-install': (2097152, 2095104), 'acc-hl-gl': (2097152, 2095104)})
+        play = next(c for c in suite['cases'] if c['id'] == 'acc-hl-play')
+        self.assertNotIn('disk_grow', play)
+        self.assertIn('1 GiB disk', play['base_image']['reason'])
+
     def test_acc_hl_launcher_new_game_by_mnemonic_then_skill(self):
         """fx-hlacc3 round 2 (acc-hl-play 802cca85): the launcher menu was on
         screen, but the case waited for the engine window without choosing New
@@ -4608,6 +4634,49 @@ class RunnerIntegrationTests(unittest.TestCase):
         with patch.object(runner.win32_inventory, 'overlay_delta', return_value={**good, 'menu_links': []}):
             result, _ = self.run_case(c, records=['L:CPU signature=1', DRAINED])
         self.assertEqual((result['outcome'], result['reason']), ('fail', 'acceptance checks failed: disk'))
+
+    def test_disk_grow_is_staged_before_boot_and_read_at_the_grown_extent(self):
+        """fx-hlspace: a disk_grow case stages its overlay once, before QEMU starts, records the
+        fixture, and its disk inventory reads the grown C: (2048+2095104), not the image's."""
+        import disk_resize
+        c = case(id='grow', timeout=60, disk=DiskAndSummaryTests.SPEC,
+                 disk_grow={'disk_mib': 1024, 'reason': 'the title needs more than the canonical C: has free'},
+                 steps=[{'name': 'go', 'check': 'install', 'wait': '^L:CPU signature='}])
+        good = {'added': [{'path': r'C:\Q3Ademo\quake3.exe', 'kind': 'file', 'size': 3, 'sha256': 'ab'},
+                          {'path': r'C:\Q3Ademo\demoq3\pak0.pk3', 'kind': 'file', 'size': 9, 'sha256': 'x'}],
+                'links': [{'path': 'C:\\WINDOWS\\Start Menu\\Programs\\Q\\quake3.lnk', 'target': '<foreign>'}],
+                'menu_links': ['C:\\WINDOWS\\Start Menu\\Programs\\Q\\quake3.lnk']}
+        fixture = {'disk_mib': 1024, 'disk_sectors': 2097152, 'c': {'start': 2048, 'sectors': 2095104}}
+        order = []
+
+        def stage(host, staged, image, overlay, directory, root, cancel_event=None):
+            order.append('stage')
+            self.assertTrue(Path(overlay).is_file())               # the run overlay exists already
+            self.assertFalse((Path(directory) / 'fake-qmp.jsonl').exists())   # QEMU has not started
+            self.assertEqual(staged['disk_grow'], c['disk_grow'])
+            return fixture
+        with patch.object(disk_resize, 'stage_grow', side_effect=stage) as staged, \
+                patch.object(runner.win32_inventory, 'overlay_delta', return_value=good) as delta:
+            result, directory = self.run_case(c, records=['L:CPU signature=1', DRAINED])
+        self.assertEqual(result['outcome'], 'pass', result['reason'])
+        self.assertEqual((staged.call_count, order), (1, ['stage']))
+        self.assertEqual(result['disk_grow_fixture'], fixture)
+        self.assertEqual(json.loads((directory / 'result.json').read_text())['disk_grow_fixture'], fixture)
+        self.assertEqual(delta.call_args.kwargs, {'after': (2048 * 512, 2095104 * 512)})
+        # Without the declaration nothing is staged and the inventory reads the image's own C:.
+        plain = {k: v for k, v in c.items() if k != 'disk_grow'}
+        with patch.object(disk_resize, 'stage_grow') as staged, \
+                patch.object(runner.win32_inventory, 'overlay_delta', return_value=good) as delta:
+            result, _ = self.run_case(plain, records=['L:CPU signature=1', DRAINED])
+        self.assertEqual(result['outcome'], 'pass', result['reason'])
+        self.assertEqual(staged.call_count, 0)
+        self.assertNotIn('disk_grow_fixture', result)
+        self.assertEqual(delta.call_args.kwargs, {})
+        # A staging refusal ends the case before QEMU starts.
+        with patch.object(disk_resize, 'stage_grow', side_effect=res.Refusal('clang is missing')):
+            result, directory = self.run_case(c, records=['L:CPU signature=1', DRAINED])
+        self.assertNotEqual(result['outcome'], 'pass')
+        self.assertFalse((directory / 'fake-qmp.jsonl').exists())
 
     def test_large_installer_diagnostics_keep_complete_lines_and_a_bound(self):
         # Wise emits normal, distinct file probes while copying thousands
