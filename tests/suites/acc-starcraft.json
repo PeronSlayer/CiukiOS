@@ -43,6 +43,12 @@
      "legacy/local/starcraft/SETUP.EXE",
      "legacy/local/starcraft/INSTALL.EXE"
     ],
+    "intact": [
+     {
+      "path": "legacy/local/starcraft/INSTALL.EXE",
+      "format": "mpq"
+     }
+    ],
     "reason": "local-only: the owner's StarCraft installer files (legacy/local/starcraft, never tracked)"
    },
    "figures": [
@@ -74,7 +80,7 @@
      }
     ]
    },
-   "note": "fx-scinst: LOCAL ONLY (not_run without legacy/local/starcraft); the ISO is mastered under build/test-runs from that directory in place. The CD key is typed from legacy/local/starcraft/cdkey (never tracked or logged). The disk row names the default destination (ProgramFilesDir\\Starcraft); the path is calibrated by the first run (sizes and hashes of commercial files are never stored).",
+   "note": "fx-scinst: LOCAL ONLY (not_run without legacy/local/starcraft); the ISO is mastered under build/test-runs from that directory in place. The CD key is typed from legacy/local/starcraft/cdkey (never tracked or logged). The disk row names the default destination (ProgramFilesDir\\Starcraft); the path is calibrated by the first run (sizes and hashes of commercial files are never stored). fx-scstart: pending.intact checks INSTALL.EXE's MoPaQ tables before anything is mastered; a damaged copy (the 23 November copy repeats one 2048-byte sector from byte 359,497,728 to its end, so its tables are lost and install.exe exits 1 before the licence) makes the case required-pending, not a failure of the system.",
    "steps": [
     {
      "template": "boot",

@@ -283,6 +283,22 @@ DWORD W32API GetDriveTypeW(const WCHAR *root) {
   ROOT(root, a) return 1;
   return GetDriveTypeA(a);
 }
+/* fx-scstart: the Unicode entry of SetVolumeLabelA (files.c). A label that
+ * does not convert to code page 1252 (or is longer than any label) cannot be
+ * a FAT label: it is sent as "?", which the drive checks still precede (an
+ * empty drive answers ERROR_NOT_READY, a CD-ROM ERROR_ACCESS_DENIED) and a
+ * FAT volume refuses with ERROR_LABEL_TOO_LONG (154), FastFAT's answer for
+ * an illegal label. */
+BOOL W32API SetVolumeLabelW(const WCHAR *root, const WCHAR *label) {
+  extern BOOL W32API SetVolumeLabelA(const char *, const char *);
+  ROOT(root, a) return 0;
+  char l[262];
+  if (label && !k32_narrow(label, l, sizeof(l), 154u)) {
+    l[0] = '?';
+    l[1] = 0;
+  }
+  return SetVolumeLabelA(a, label ? l : 0);
+}
 BOOL W32API GetVolumeInformationW(const WCHAR *root, WCHAR *label, DWORD label_size,
                                   DWORD *serial, DWORD *component, DWORD *flags, WCHAR *fs,
                                   DWORD fs_size) {

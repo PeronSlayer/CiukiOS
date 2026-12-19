@@ -414,6 +414,13 @@ owner's unchanged trial limit. See [the research and record contract](../validat
   other hosts are recorded.
 - A pending item (`pending`: directive, required paths, reason) is `not_run`
   and does not block.
+- `pending.intact` (fx-scstart) lists required private files with the format
+  the program reads (`mpq`: the MoPaQ archive of a Blizzard INSTALL.EXE,
+  `scripts/test/media_integrity.py`). A present but damaged copy ends the
+  case `not_run` as `required pending ...: damaged private copy ...` before
+  any image is mastered: it counts as missing (verdict INCOMPLETE), and its
+  release gate stays open until the copy is replaced
+  ([fx-scstart](../validation/fx-scstart.md)).
 - **Item 9** (fx-acc1) inserts a generated InstallShield 5 test medium
   (`iso_fixtures.is5_files`, media `content: "is5"`): an authored NE header
   as SETUP.EXE, SETUP.INS/INI/LID and a Stirling `_INST32I.EX_` of

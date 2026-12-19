@@ -948,6 +948,106 @@ BOOL W32API GetVolumeInformationA(const char *p, char *label, DWORD label_size,
   volume_record(&i, 0);
   return 1;
 }
+/* fx-scstart: SetVolumeLabelA (formerly a W21 stub answering
+ * ERROR_CALL_NOT_IMPLEMENTED). Microsoft Learn, SetVolumeLabelA (winbase.h):
+ * the root ends with a backslash, NULL is the root of the current directory,
+ * a NULL label deletes the label; "FAT filesystems: The maximum volume label
+ * length is 11 characters." Order and answers:
+ * 1. the root as GetVolumeInformationA takes it (disk_root, W32_F_DISK): an
+ *    empty CD-ROM or floppy drive fails with ERROR_NOT_READY (21), a letter
+ *    without a drive with the kernel's ERROR_INVALID_DRIVE (15). Storm (the
+ *    Blizzard library of 1998; the StarCraft disc's INSTALL.EXE, VA 0x408c90)
+ *    calls SetVolumeLabelA(root, root) on a removable or CD-ROM drive as its
+ *    drive-ready probe and prompts for the disc only on ERROR_NOT_READY, so
+ *    the drive is checked before the label (whose "X:\" is never valid);
+ * 2. a CD-ROM, a network drive and a volume CiukiOS cannot label (not FAT:
+ *    NTFS, an exFAT stick) fail with ERROR_ACCESS_DENIED, as Wine 10.0
+ *    dlls/kernel32/volume.c SetVolumeLabelW answers DRIVE_CDROM and
+ *    DRIVE_REMOTE ("we can't set the label on FAT or CDROM file systems");
+ * 3. a FAT volume gets the label through the kernel (/dev/media
+ *    MEDIA_SET_LABEL: root-directory volume entry and BS_VolLab, upper case;
+ *    "" deletes it, as Microsoft's FastFAT FatSetFsLabelInfo deletes the
+ *    volume-label entry for an empty label). More than 11 characters, a
+ *    character outside printable ASCII or one of * ? . , ; : / \ | + = < > [
+ *    ] " is STATUS_INVALID_VOLUME_LABEL in FastFAT (FsRtlIsAnsiCharacterLegalFat
+ *    and '.'), which Windows reports as ERROR_LABEL_TOO_LONG (154; Wine 10.0
+ *    dlls/ntdll/tests/error.c, the status mapping checked on Windows); a
+ *    write-protected medium ERROR_WRITE_PROTECT (19); a caller the kernel's
+ *    storage policy refuses (a fixed disk needs an administrator, the system
+ *    drive the storage broker, as Windows XP) ERROR_ACCESS_DENIED. */
+#ifdef W32_HOST_MODEL
+extern int32_t k32_media_host_gate(uint32_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t) __attribute__((weak));
+#endif
+static int32_t media_gate(uint32_t op, uintptr_t ebx, uintptr_t ecx, uintptr_t edx, uintptr_t esi) {
+#ifdef W32_HOST_MODEL
+  return k32_media_host_gate ? k32_media_host_gate(op, ebx, ecx, edx, esi) : -38;
+#else
+  int32_t result;
+  __asm__ volatile("pushl %%ebp; xorl %%ebp,%%ebp; int $0x80; popl %%ebp"
+                   : "=a"(result)
+                   : "a"(op), "b"(ebx), "c"(ecx), "d"(edx), "S"(esi), "D"(0)
+                   : "memory", "cc");
+  return result;
+#endif
+}
+static DWORD label_error(int32_t e, int fat_write_protect) {
+  switch (-e) {
+  case EINVAL: return 154;                              /* ERROR_LABEL_TOO_LONG */
+  case EROFS: return fat_write_protect ? 19u : 5u;      /* ERROR_WRITE_PROTECT */
+  case EPERM: case EACCES: return 5;                    /* ERROR_ACCESS_DENIED */
+  case ENOENT: return 21;                               /* the medium went away */
+  case EMFILE: case ENFILE: return 4;                   /* ERROR_TOO_MANY_OPEN_FILES */
+  case ENOMEM: return 8;                                /* ERROR_NOT_ENOUGH_MEMORY */
+  default: return 31;                                   /* ERROR_GEN_FAILURE */
+  }
+}
+BOOL W32API SetVolumeLabelA(const char *root, const char *label) {
+  char current[778], at[4];
+  if (!root || ((root[0] == '\\' || root[0] == '/') && !root[1])) {
+    DWORD n = GetCurrentDirectoryA(sizeof(current), current);
+    if (!n || n >= sizeof(current))
+      return 0;
+    if (current[1] == ':') {
+      at[0] = current[0]; at[1] = ':'; at[2] = '\\'; at[3] = 0;
+      root = at;
+    } else if (!root) {
+      root = "\\";               /* a UNC current directory: its network volume */
+    }
+  }
+  struct ciuki_w32_disk_info i;
+  if (!disk_root(root) || !disk_info(root, &i))
+    return 0;
+  const char *fs = i.filesystem;
+  int fat = fs[0] == 'F' && fs[1] == 'A' && fs[2] == 'T' && (!fs[3] || (fs[3] == '3' && fs[4] == '2' && !fs[5]));
+  char letter = root[1] == ':' ? root[0] : 0;
+  if (letter >= 'a' && letter <= 'z')
+    letter -= 32;
+  if (i.type == 5 || i.type == 4 || !fat || letter < 'A' || letter > 'Z') {
+    SetLastError(5);
+    return 0;
+  }
+  if (!label)
+    label = "";
+  DWORD n = w32_strlen(label);
+  struct ciuki_media_label r = {.version = CIUKI_MEDIA_VERSION, .size = sizeof(r), .drive = (uint32_t)(letter - 'A')};
+  if (n >= sizeof(r.label)) {
+    SetLastError(154);
+    return 0;
+  }
+  w32_copy(r.label, label, n + 1);
+  int32_t fd = media_gate(CIUKI_SYS_OPEN, (uintptr_t)"/dev/media", O_RDONLY | O_CLOEXEC, 0, 0);
+  if (fd < 0) {
+    SetLastError(label_error(fd, 0));
+    return 0;
+  }
+  int32_t e = media_gate(CIUKI_SYS_DEVCTL, (uint32_t)fd, MEDIA_SET_LABEL, (uintptr_t)&r, sizeof(r));
+  media_gate(CIUKI_SYS_CLOSE, (uint32_t)fd, 0, 0, 0);
+  if (e < 0) {
+    SetLastError(label_error(e, 1));
+    return 0;
+  }
+  return 1;
+}
 
 DWORD W32API GetShortPathNameA(const char *path, char *out, DWORD n) {
   return fullpath(path, out, n, W32_F_FULLPATH, 1);

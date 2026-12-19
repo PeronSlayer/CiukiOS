@@ -2486,6 +2486,129 @@ class D3dsavSuiteTests(Base):
                                          if st.get('name') == 'device-or-no-hal')['wait'], program[2]))
 
 
+def mpq_program(tables_at=0x6000, offset=0x1000):
+    """fx-scstart: a self-authored stand-in for a Blizzard disc's INSTALL.EXE
+    (no commercial bytes): an 'MZ' stub, then at OFFSET a MoPaQ 1.0 archive
+    whose file data fills it up to TABLES_AT, then a 16-entry hash table with
+    one file and a 1-entry block table, both encrypted with the standard keys."""
+    import media_integrity as mi
+    name, data = 'INSTALL.INS', bytes(range(256)) * ((tables_at - 32) // 256)
+    hashes = bytearray(b'\xff' * 16 * 16)
+    struct.pack_into('<IIHHI', hashes, (mi.mpq_hash(name, 0) & 15) * 16, mi.mpq_hash(name, 1), mi.mpq_hash(name, 2), 0, 0, 0)
+    hash_at = 32 + len(data)
+    block_at = hash_at + len(hashes)
+    size = block_at + 16
+    header = struct.pack('<4sIIHHIIII', b'MPQ\x1a', 32, size, 0, 3, hash_at, block_at, 16, 1)
+    blocks = struct.pack('<IIII', 32, len(data), len(data), 0x80000000)
+    body = header + data + mi.mpq_encrypt(bytes(hashes), mi.mpq_hash('(hash table)', 3)) + \
+        mi.mpq_encrypt(blocks, mi.mpq_hash('(block table)', 3))
+    return b'MZ' + bytes(offset - 2) + body
+
+
+def repeat_tail(raw, at, sector=2048):
+    """The damage of the owner's copy: one sector repeated from AT to the end."""
+    copy_of = raw[at:at + sector]
+    tail = (copy_of * ((len(raw) - at) // sector + 1))[:len(raw) - at]
+    return raw[:at] + tail
+
+
+class MediaIntegrityTests(Base):
+    """fx-scstart: `pending.intact` and scripts/test/media_integrity.py. The
+    acc-starcraft run on image 44d7c2bc failed at its licence step because the
+    owner's INSTALL.EXE copy repeats one 2048-byte sector over its last 266 MB:
+    the MoPaQ hash table at its end decrypts to nothing, install.exe finds no
+    file of its archive and exits 1. Such a copy now makes the case
+    required-pending before any image is mastered or QEMU starts."""
+    REL = 'legacy/local/sc/INSTALL.EXE'
+
+    def write(self, raw):
+        path = self.dir / 'root' / self.REL
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
+        return path
+
+    def starcraft_case(self, **pending):
+        return case(pending={'directive': 'fx-scinst', 'requires': [self.REL], 'reason': 'local-only',
+                             'intact': [{'path': self.REL, 'format': 'mpq'}], **pending},
+                    steps=[{'name': 'start', 'wait': '^start$'}])
+
+    def precheck(self, c):
+        acceptance.validate_case(c)
+        s = acceptance.Session(c, '00000000', self.dir, self.dir / 'root', read_ppm=runner.read_ppm,
+                               observe_screen=runner.observe_normal_boot_screen)
+        s.precheck()
+
+    def test_intact_and_damaged_archives(self):
+        import media_integrity as mi
+        raw = mpq_program()
+        self.assertIsNone(mi.check(self.write(raw), 'mpq'))
+        # The owner's damage: from a sector boundary before the tables to the end.
+        damaged = repeat_tail(raw, 0x4000)
+        self.assertEqual(len(damaged), len(raw))
+        hash_at = 0x1000 + struct.unpack_from('<I', raw, 0x1000 + 16)[0]
+        self.assertGreater(hash_at, 0x4000)
+        reason = mi.check(self.write(damaged), 'mpq')
+        self.assertRegex(reason, r'^MoPaQ tables do not decrypt: \d+ of 16 hash entries \(table at %d\)' % hash_at)
+        # Only what opening the archive needs is checked: a repeated sector inside a file's
+        # data, before the tables, is not seen (the program reads that file and decides).
+        self.assertIsNone(mi.check(self.write(raw[:0x2800] + raw[0x2000:0x2800] + raw[0x3000:]), 'mpq'))
+        self.assertIn('no MoPaQ archive header', mi.check(self.write(b'MZ' + bytes(0x3000)), 'mpq'))
+        # Header present but the file cut inside the archive: its size no longer reaches the end.
+        self.assertIn('no MoPaQ archive header', mi.check(self.write(raw[:-8]), 'mpq'))
+        header = bytearray(raw)
+        struct.pack_into('<I', header, 0x1000 + 16, 0x7fffffff)   # hash table position beyond the archive
+        self.assertIn('hash table at', mi.check(self.write(bytes(header)), 'mpq'))
+        self.assertRegex(mi.check(self.dir / 'absent.exe', 'mpq'), '^unreadable: ')
+        with self.assertRaises(ValueError):
+            mi.check(self.write(raw), 'zip')
+
+    def test_intact_copy_runs_and_damaged_copy_is_required_pending(self):
+        raw = mpq_program()
+        self.write(raw)
+        self.precheck(self.starcraft_case())
+        self.write(repeat_tail(raw, 0x4000))
+        for blocking in (False, True):
+            with self.subTest(blocking=blocking), self.assertRaises(EvidenceNotRun) as caught:
+                self.precheck(self.starcraft_case(blocking=blocking))
+            # Never a quiet pending: the verdict counts it (INCOMPLETE), the release gate stays open.
+            self.assertRegex(str(caught.exception), r'^required pending fx-scinst: damaged private copy '
+                             r'legacy/local/sc/INSTALL\.EXE \(mpq\): MoPaQ tables do not decrypt')
+            row = {'case': 'acc-starcraft-install', 'outcome': 'not_run', 'reason': str(caught.exception)}
+            self.assertEqual(acceptance.verdict([row])[0], 'INCOMPLETE')
+        # A missing file is still the ordinary pending declaration (checked before the structure).
+        (self.dir / 'root' / self.REL).unlink()
+        with self.assertRaises(EvidenceNotRun) as caught:
+            self.precheck(self.starcraft_case())
+        self.assertEqual(str(caught.exception), 'pending fx-scinst: local-only (missing %s)' % self.REL)
+
+    def test_intact_declarations_are_validated(self):
+        for intact in ([{'path': 'legacy/local/other/INSTALL.EXE', 'format': 'mpq'}],
+                       [{'path': self.REL, 'format': 'zip'}], [{'path': self.REL}], {'path': self.REL}):
+            with self.subTest(intact=intact), self.assertRaises(res.Refusal) as caught:
+                acceptance.validate_case(self.starcraft_case(intact=intact))
+            self.assertIn('pending.intact', str(caught.exception))
+        suite = json.loads((ROOT / 'tests/suites/acc-starcraft.json').read_text())
+        star = next(c for c in suite['cases'] if c['id'] == 'acc-starcraft-install')
+        acceptance.validate_case(star)
+        self.assertEqual(star['pending']['intact'], [{'path': 'legacy/local/starcraft/INSTALL.EXE', 'format': 'mpq'}])
+
+    @unittest.skipUnless(next((p for p in (ROOT, iso_fixtures.main_tree(ROOT))
+                               if (p / 'legacy/local/starcraft/INSTALL.EXE').is_file()), None),
+                         "local only: the owner's StarCraft copy (legacy/local/starcraft)")
+    def test_owner_copy_verdict(self):
+        """The owner's copy as acc-starcraft's precheck sees it (header search and tables only;
+        nothing of the file is kept or printed). The copy of 23 November is damaged; a new copy of
+        the disc passes and the case runs."""
+        import media_integrity as mi
+        main = iso_fixtures.main_tree(ROOT)
+        path = next(p / 'legacy/local/starcraft/INSTALL.EXE' for p in (ROOT, main)
+                    if (p / 'legacy/local/starcraft/INSTALL.EXE').is_file())
+        reason = mi.check(path, 'mpq')
+        if reason is None:
+            self.skipTest('the owner\'s copy is intact (replaced after fx-scstart)')
+        self.assertRegex(reason, r'^MoPaQ tables do not decrypt: ')
+
+
 class PrivatePayloadTests(Base):
     PATH = '/Programs/Example Installer/setup.exe'
 

@@ -149,6 +149,7 @@ import resources as res  # noqa: E402
 from evidence import EvidenceError, EvidenceNotRun  # noqa: E402
 from guest_time import GuestTime, GUEST_RATE_MIN, GUEST_RATE_MAX, GUEST_MS  # noqa: E402
 import iso_fixtures  # noqa: E402
+import media_integrity  # noqa: E402
 import dos_games  # noqa: E402
 import dos_output  # noqa: E402
 import dos_keys  # noqa: E402
@@ -823,9 +824,15 @@ def validate_case(case, root=ROOT):
             all(32 <= ord(c) <= 126 and c not in '\\:*?"<>|' for c in p) for p in payloads),
             'private_payloads: nonempty list of absolute /Programs/ file paths')
     if pending is not None:
-        refuse(isinstance(pending, dict) and set(pending) <= {'directive', 'requires', 'reason', 'blocking'} and pending.get('reason')
+        refuse(isinstance(pending, dict) and set(pending) <= {'directive', 'requires', 'reason', 'blocking', 'intact'} and pending.get('reason')
                and isinstance(pending.get('requires', []), list), 'pending: directive, requires (paths), reason')
         refuse(type(pending.get('blocking', False)) is bool, 'pending.blocking: boolean')
+        # fx-scstart: required private files whose structure is checked before the run.
+        intact = pending.get('intact', [])
+        refuse(isinstance(intact, list) and all(
+            isinstance(entry, dict) and set(entry) == {'path', 'format'} and entry['path'] in pending.get('requires', [])
+            and entry['format'] in media_integrity.FORMATS for entry in intact),
+            'pending.intact: [{"path": one of pending.requires, "format": %s}]' % '|'.join(media_integrity.FORMATS))
     base = case.get('base_image')
     if base is not None:
         # fx-hlacc3: a relative image path (never a workstation path in a
@@ -1529,6 +1536,18 @@ class Session:
                 prefix = 'required pending' if pending.get('blocking') else 'pending'
                 raise EvidenceNotRun('%s %s: %s%s' % (prefix, pending.get('directive', '-'), pending['reason'],
                                                             ' (missing %s)' % ', '.join(missing) if missing else ''))
+            # fx-scstart: a private copy that is present but damaged (the
+            # owner's StarCraft INSTALL.EXE: one sector repeated over its
+            # last 266 MB, MoPaQ tables lost) cannot produce evidence. It is
+            # never a quiet pending: the case is required-pending whatever
+            # `blocking` says, so the run is not ACCEPTED and its release
+            # gate stays open until the copy is replaced.
+            for entry in pending.get('intact', []):
+                path = self.root / entry['path'] if (self.root / entry['path']).exists() else main / entry['path']
+                reason = media_integrity.check(path, entry['format'])
+                if reason:
+                    raise EvidenceNotRun('required pending %s: damaged private copy %s (%s): %s' % (
+                        pending.get('directive', '-'), entry['path'], entry['format'], reason))
 
     def prepare(self):
         """Generate the case's ISO images in the run directory (never real media)."""

@@ -26,6 +26,7 @@ static DWORD injected_error, opened, closes, copied, stat_path, seek_method;
 static int mapped_drive;
 static int is5_large_volume;
 static int cd_joliet;
+static int cwd_unc;   /* fx-scstart: the current directory is on a share */
 static DWORD network_open_error,network_auth_error,network_prompts,network_opens;
 static int network_keep_error,capture_enabled,network_drive_offline;
 static char network_path[778];
@@ -269,10 +270,21 @@ int32_t w32_ciuki_call(void *record, uint32_t bytes) {
     memcpy((void *)(uintptr_t)a->buffer, full, a->result);
     break;
   }
+  case W32_F_CWD: {
+    /* fx-scstart: SetVolumeLabel's NULL root is the current directory's. */
+    const char *cwd = cwd_unc ? "\\\\server\\share\\dir" : "C:\\dir";
+    CHECK(!a->path);
+    a->result = (uint32_t)strlen(cwd) + 1;
+    CHECK(a->bytes >= a->result);
+    memcpy((void *)(uintptr_t)a->buffer, cwd, a->result);
+    break;
+  }
   case W32_F_DISK: {
     /* fx-emptydrive: the kernel's answers for C: (fixed), E: (empty CD-ROM:
      * ERROR_NOT_READY with the record copied) and F: (no drive). */
     char letter = a->path ? *(const char *)(uintptr_t)a->path : 'C';
+    if (letter >= 'a' && letter <= 'z')
+      letter -= 32;   /* fx-scstart: the kernel resolves the full path, drive letter upper case */
     struct ciuki_w32_disk_info info = {.drives = 0x1du | (mapped_drive ? (1u<<25) : 0), .sector_bytes = 512};
     CHECK(a->bytes == sizeof(info));
     if (a->flags==W32_DISK_DIRECTORY && a->path && strstr((const char *)(uintptr_t)a->path,"MISSING")) {
@@ -280,7 +292,14 @@ int32_t w32_ciuki_call(void *record, uint32_t bytes) {
     }
     if (letter == 'F') { a->error = 15; break; }
     if(letter=='Z' && mapped_drive) { info.type=4;a->error=50; }
+    else if (letter == '\\' && cwd_unc) { info.type = 4; memcpy(info.filesystem, "NTFS", 5); }   /* fx-scstart: a share */
     else if (letter == 'E') { info.type = 5; a->error = 21; }
+    else if (letter == 'A') { info.type = 2; a->error = 21; }   /* fx-scstart: an empty floppy drive */
+    else if (letter == 'G') {
+      /* fx-scstart: an NTFS volume (CiukiOS writes no NTFS label). */
+      info.type = 3; info.cluster_bytes = 4096; info.max_component = 255; info.serial = 0x9abc;
+      info.filesystem_flags = 0x700ffu; memcpy(info.label, "DATA", 5); memcpy(info.filesystem, "NTFS", 5);
+    }
     else if (letter == 'D') {
       /* fx-scrun: a mounted ISO 9660 disc, as files.c W32_F_DISK reports it
        * (CDFS, the device's 2048-byte sectors, no free space). */
@@ -411,6 +430,109 @@ static void empty_drive_facade(void) {
   SetLastError(0);
   CHECK(!GetVolumeInformationA("F:\\", label, sizeof(label), 0, 0, 0, 0, 0) && GetLastError() == 15);
   storm_cd_check();
+}
+/* fx-scstart: /dev/media MEDIA_SET_LABEL as src/kernel/drivers/media_dev.c
+ * answers it (media_label_encode: printable ASCII, at most 11 bytes, none of
+ * * ? . , ; : / \ | + = < > [ ] ", upper case; then the storage policy and
+ * the write protection). Only C: (2) is a FAT volume here. */
+static DWORD media_opens, media_closes, media_calls;
+static int media_denied, media_write_protected;
+static char media_label[12] = "CIUKIOS";
+int32_t k32_media_host_gate(uint32_t op, uintptr_t ebx, uintptr_t ecx, uintptr_t edx, uintptr_t esi) {
+  if (op == CIUKI_SYS_OPEN) {
+    CHECK(!strcmp((const char *)ebx, "/dev/media") && ecx == (O_RDONLY | O_CLOEXEC) && !edx && !esi);
+    media_opens++;
+    return 40;
+  }
+  if (op == CIUKI_SYS_CLOSE) {
+    CHECK(ebx == 40);
+    media_closes++;
+    return 0;
+  }
+  CHECK(op == CIUKI_SYS_DEVCTL && ebx == 40 && ecx == MEDIA_SET_LABEL && esi == sizeof(struct ciuki_media_label));
+  struct ciuki_media_label *r = (struct ciuki_media_label *)edx;
+  CHECK(r->version == CIUKI_MEDIA_VERSION && r->size == sizeof(*r) && !r->flags && !r->serial && r->drive == 2);
+  media_calls++;
+  unsigned n = 0;
+  for (; n < 12 && r->label[n]; n++) {
+    unsigned char c = (unsigned char)r->label[n];
+    if (n == 11 || c < 32 || c > 126 || strchr("*?.,;:/\\|+=<>[]\"", c))
+      return -EINVAL;
+  }
+  if (n == 12) return -EINVAL;
+  if (media_denied) return -EPERM;
+  if (media_write_protected) return -EROFS;
+  for (unsigned k = 0; k <= n; k++)
+    media_label[k] = (char)(r->label[k] >= 'a' && r->label[k] <= 'z' ? r->label[k] - 32 : r->label[k]);
+  return 0;
+}
+extern BOOL W32API SetVolumeLabelA(const char *, const char *);
+extern BOOL W32API SetVolumeLabelW(const WCHAR *, const WCHAR *);
+/* Storm's drive-ready probe, as the StarCraft disc's INSTALL.EXE runs it
+ * before it opens a file of a drive (VA 0x408c90; 0x408d70 prompts for the
+ * disc while it answers 0): unknown or absent drives are not ready, fixed
+ * ones are, and a removable or CD-ROM drive is ready unless
+ * SetVolumeLabelA(root, root) fails with ERROR_NOT_READY. */
+static BOOL storm_drive_ready(const char *root) {
+  DWORD type = GetDriveTypeA(root);
+  if (type == 0 || type == 1) return 0;
+  if (type != 2 && type != 5) return 1;
+  SetVolumeLabelA(root, root);
+  return GetLastError() != 21;
+}
+/* fx-scstart: SetVolumeLabelA/W (formerly the W21 stub: FALSE with
+ * ERROR_CALL_NOT_IMPLEMENTED, so an empty drive passed Storm's probe). */
+static void volume_label_facade(void) {
+  SetLastError(0);
+  CHECK(!SetVolumeLabelA("E:\\", "E:\\") && GetLastError() == 21);          /* empty CD-ROM drive */
+  CHECK(!SetVolumeLabelA("A:\\", "NEWLABEL") && GetLastError() == 21);      /* empty floppy drive */
+  CHECK(!SetVolumeLabelA("D:\\", "D:\\") && GetLastError() == 5);           /* a disc: ERROR_ACCESS_DENIED */
+  CHECK(!SetVolumeLabelA("d:\\", "VALID") && GetLastError() == 5);
+  CHECK(!storm_drive_ready("E:\\") && !storm_drive_ready("A:\\") && storm_drive_ready("D:\\"));
+  CHECK(storm_drive_ready("C:\\") && !storm_drive_ready("F:\\"));
+  CHECK(!SetVolumeLabelA("F:\\", "X") && GetLastError() == 15);             /* no such drive */
+  CHECK(!SetVolumeLabelA("C:", "X") && GetLastError() == 3);                /* not a root (as GetVolumeInformation) */
+  CHECK(!SetVolumeLabelA("C:\\dir\\", "X") && GetLastError() == 3);
+  CHECK(!SetVolumeLabelA("G:\\", "DATA2") && GetLastError() == 5);          /* NTFS: no label writer */
+  mapped_drive = 1;
+  CHECK(!SetVolumeLabelA("Z:\\", "NET") && GetLastError() == 50);           /* the network drive's own answer */
+  mapped_drive = 0;
+  cwd_unc = 1;
+  CHECK(!SetVolumeLabelA(0, "NET") && GetLastError() == 5);                 /* a share */
+  cwd_unc = 0;
+  CHECK(!media_opens && !media_calls);                                       /* none of these reached the device */
+  /* A FAT volume: the kernel writes the label, upper case. */
+  CHECK(SetVolumeLabelA("C:\\", "Ciuki 98") && !strcmp(media_label, "CIUKI 98"));
+  CHECK(SetVolumeLabelA(0, "games") && !strcmp(media_label, "GAMES"));      /* NULL: the current directory's root */
+  CHECK(SetVolumeLabelA("\\", "Root") && !strcmp(media_label, "ROOT"));
+  CHECK(SetVolumeLabelA("c:\\", "ELEVEN CHAR") && !strcmp(media_label, "ELEVEN CHAR"));
+  CHECK(SetVolumeLabelA("C:\\", 0) && !media_label[0]);                     /* NULL deletes the label */
+  CHECK(SetVolumeLabelA("C:\\", "KEEP") && SetVolumeLabelA("C:\\", "") && !media_label[0]);
+  CHECK(SetVolumeLabelA("C:\\", "KEEP"));
+  DWORD calls_before = media_calls;
+  /* Illegal labels: ERROR_LABEL_TOO_LONG, the label unchanged; Storm's own
+   * probe on a fixed FAT disk can never rename it. */
+  CHECK(!SetVolumeLabelA("C:\\", "C:\\") && GetLastError() == 154);
+  CHECK(!SetVolumeLabelA("C:\\", "A.B") && GetLastError() == 154);
+  CHECK(!SetVolumeLabelA("C:\\", "\x80uro") && GetLastError() == 154);
+  CHECK(!SetVolumeLabelA("C:\\", "TWELVE CHARS") && GetLastError() == 154 && media_calls == calls_before + 3);
+  CHECK(!strcmp(media_label, "KEEP"));
+  media_denied = 1;
+  CHECK(!SetVolumeLabelA("C:\\", "OTHER") && GetLastError() == 5);
+  media_denied = 0;
+  media_write_protected = 1;
+  CHECK(!SetVolumeLabelA("C:\\", "OTHER") && GetLastError() == 19);
+  media_write_protected = 0;
+  CHECK(!strcmp(media_label, "KEEP") && media_opens == media_closes);
+  /* The Unicode entry: code page 1252, a label outside it is illegal after the drive checks. */
+  WCHAR c_root[] = {'C', ':', '\\', 0}, d_root[] = {'D', ':', '\\', 0}, e_root[] = {'E', ':', '\\', 0};
+  WCHAR wide_label[] = {'w', 'i', 'd', 'e', 0}, cjk[] = {0x4e00, 0}, euro[] = {0x20ac, 0};
+  CHECK(SetVolumeLabelW(c_root, wide_label) && !strcmp(media_label, "WIDE"));
+  CHECK(!SetVolumeLabelW(e_root, cjk) && GetLastError() == 21);
+  CHECK(!SetVolumeLabelW(d_root, cjk) && GetLastError() == 5);
+  CHECK(!SetVolumeLabelW(c_root, cjk) && GetLastError() == 154);
+  CHECK(!SetVolumeLabelW(c_root, euro) && GetLastError() == 154);
+  CHECK(SetVolumeLabelW(0, 0) && !media_label[0] && media_opens == media_closes);
 }
 static void upper_files(void) {
   WIN32_FILE_ATTRIBUTE_DATA fa;
@@ -644,6 +766,7 @@ static void *run(void *unused) {
   CHECK(UnlockFileEx((HANDLE)4,0,8,1,&lock)&&!lock.internal);
   upper_files();
   empty_drive_facade();
+  volume_label_facade();
   compression_facade();
   mapped_drive=1;SetLastError(1234);
   CHECK((GetLogicalDrives()&(1u<<25))&&GetDriveTypeA("Z:\\")==4&&GetLastError()==1234);
@@ -668,6 +791,7 @@ int main(void) {
        "process ambiguity");
   puts("PASS file wrappers f5-20A attributes handle information size pointer device final path");
   puts("PASS file wrappers fx-emptydrive GetLogicalDrives GetDriveType DRIVE_CDROM ERROR_NOT_READY volume space");
+  puts("PASS file wrappers fx-scstart SetVolumeLabelA/W: empty drive ERROR_NOT_READY (Storm probe), CD/NTFS/share access denied, FAT label via MEDIA_SET_LABEL, illegal label 154");
   puts("PASS file wrappers fx-ntfswrite round 4 DeviceIoControl compression GetCompressedFileSize");
   return 0;
 }
