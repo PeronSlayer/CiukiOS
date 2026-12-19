@@ -332,10 +332,19 @@ static const struct { const char *code, *text; } ntfs_reasons[] = {
     {"ntfs_rw_refused", N_("This NTFS volume could not be opened for writing, so it is read-only.")},
     {"", N_("NTFS could not be opened safely. Check this disk in Windows.")},
 };
+/* fx-ntfslogmerge review r1: a volume that can be neither replayed nor read is
+ * refused (EUCLEAN) with the same codes; it has no drive, so it is not "read-only". */
+static const struct { const char *code, *text; } ntfs_refusals[] = {
+    {"ntfs_recovery_required", N_("Windows did not finish writing to this NTFS volume, and CiukiOS cannot open it as it is. Start Windows and check this disk.")},
+    {"ntfs_hibernated", N_("Windows is hibernated or was not shut down fully, and CiukiOS cannot open this NTFS volume. Start Windows and shut it down fully.")},
+};
 static const char *ntfs_reason_text(const struct ciuki_ntfs_status *st)
 {
+    if (st->error)
+        for (size_t i=0;i<sizeof(ntfs_refusals)/sizeof(*ntfs_refusals);i++)
+            if (!strcmp(st->code,ntfs_refusals[i].code)) return _(ntfs_refusals[i].text);
     for (size_t i=0;i<sizeof(ntfs_reasons)/sizeof(*ntfs_reasons);i++)
-        if (ntfs_reasons[i].code[0] ? !strcmp(st->code,ntfs_reasons[i].code) : !strcmp(st->reason,ntfs_reasons[i].text))
+        if (ntfs_reasons[i].code[0] ? !st->error && !strcmp(st->code,ntfs_reasons[i].code) : !strcmp(st->reason,ntfs_reasons[i].text))
             return _(ntfs_reasons[i].text);
     return st->reason;
 }

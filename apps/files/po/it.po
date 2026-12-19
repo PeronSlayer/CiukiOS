@@ -5098,3 +5098,9 @@ msgstr "Impossibile aprire la cartella di destinazione: %s"
 
 msgid "The item '%s' that this shortcut refers to has been changed or moved."
 msgstr "L'elemento '%s' a cui si riferisce questo collegamento è stato modificato o spostato."
+
+msgid "Windows did not finish writing to this NTFS volume, and CiukiOS cannot open it as it is. Start Windows and check this disk."
+msgstr "Windows non ha completato la scrittura su questo volume NTFS e CiukiOS non può aprirlo così com'è. Avviare Windows e controllare questo disco."
+
+msgid "Windows is hibernated or was not shut down fully, and CiukiOS cannot open this NTFS volume. Start Windows and shut it down fully."
+msgstr "Windows è in ibernazione o non è stato arrestato completamente e CiukiOS non può aprire questo volume NTFS. Avviare Windows e arrestarlo completamente."
