@@ -37,7 +37,9 @@ struct pcc_resource { uint32_t start, end, flags; };  /* struct resource on i386
 struct pcc_state {
     struct pcc_resource resource[PCC_RESOURCES];
     uint32_t card_addr, irq, vpp, config_flags, config_base, config_index, config_regs, io_lines;
+    uint32_t vcc; /* the socket's actual supply, in 0.1 volt units */
     uint32_t func_id, manf_id, card_id, func, device_no;
+    uint32_t socket, functions;
     bool has_manf_id, has_card_id, has_func_id, suspended;
     const char *prod_id[4];             /* the port's strings, valid while bound */
     const char *devname;
@@ -71,16 +73,73 @@ struct pcc_driver *pcc_driver_of(struct pcc_dev *);
 void *pcc_client(struct pcc_dev *);
 void pcc_set_client(struct pcc_dev *, void *);
 const char *pcc_name(struct pcc_dev *);  /* dev_name(&P->dev), "0.0" */
+/* A reference pins this exact insertion/function, including its Linux device
+ * and CIS storage. Removal invalidates the generation before remove(), but
+ * keeps the storage until the last reference is returned. A reference does
+ * not authorize hardware access after removal. Task context only. */
+uint32_t pcc_generation(struct pcc_dev *);
+unsigned pcc_socket_count(void);
+bool pcc_retain(struct pcc_dev *, uint32_t generation);
+bool pcc_owned(struct pcc_dev *, uint32_t generation);
+void pcc_release(struct pcc_dev *);
+int pcc_snapshot(struct pcc_dev *, uint32_t generation, struct pcc_state *);
+/* Resource cleanup is allowed during the bound driver's remove callback,
+ * including surprise loss, but never after that callback returns and a
+ * replacement insertion could have reused the socket's windows. */
+int pcc_cleanup_snapshot(struct pcc_dev *,uint32_t generation,struct pcc_state *);
 
+/* Stateful CIS iteration: repeated tuples and multifunction/link chains use
+ * Linux's real tuple walker, rather than repeatedly fetching the first tuple.
+ * Each cursor retains its insertion. No tuple state or kernel pointer comes
+ * from the guest. read returns the full tuple length separately from the
+ * bounded copied length. All operations fail with -ENODEV after removal. */
+struct pcc_tuple;
+int pcc_tuple_open(struct pcc_dev *, uint32_t generation, uint8_t code,
+                   unsigned attributes, struct pcc_tuple **);
+int pcc_tuple_next(struct pcc_tuple *, uint8_t *code, uint8_t *length);
+/* Copy a cursor's position for a caller that copied its Card Services
+ * packet. The copy retains the same insertion, never guest-owned state. */
+int pcc_tuple_clone(struct pcc_tuple *,uint8_t code,unsigned attributes,struct pcc_tuple **);
+int pcc_tuple_read(struct pcc_tuple *, unsigned offset, void *, size_t capacity,
+                   size_t *copied, size_t *length);
+void pcc_tuple_close(struct pcc_tuple *);
+
+/* A native host borrows only a window assigned to this function. The
+ * socket retains its registry claim until the host's mappings have drained.
+ * This proves the existing loan's lifetime even after detect loss; new
+ * hardware/resource admission still requires pcc_owned(). */
+int pcc_resource_lease(struct pcc_dev *,uint32_t generation,unsigned resource,int *claim,uint32_t *claim_generation);
+/* IRQ-safe socket-source gate. It never masks the shared physical PIC line.
+ * A multi-function socket is gated as one card; each gate must be returned
+ * before any of its functions can rearm. */
+bool pcc_irq_gate(struct pcc_dev *,uint32_t generation,bool masked);
 int pcc_loop_config(struct pcc_dev *, struct pcc_state *, int (*check)(struct pcc_state *, void *), void *);
+int pcc_loop_config_owned(struct pcc_dev *,uint32_t,struct pcc_state *,int (*)(struct pcc_state *,void *),void *);
 int pcc_request_io(struct pcc_dev *, struct pcc_state *);
+int pcc_release_io(struct pcc_dev *,uint32_t generation,struct pcc_state *);
+int pcc_release_configuration(struct pcc_dev *,uint32_t generation,struct pcc_state *);
+/* Foreign service callers pass their insertion generation. Removal closes
+ * new requests and waits for these sleeping operations before remove(). */
+int pcc_request_io_owned(struct pcc_dev *,uint32_t generation,struct pcc_state *);
+int pcc_enable_device_owned(struct pcc_dev *,uint32_t generation,struct pcc_state *);
+/* Explicit Windows configuration-register initial values: COR, CCSR,
+ * PRR, SCR. One removal-protected operation, including the donor's wait. */
+int pcc_configure_owned(struct pcc_dev *,uint32_t generation,struct pcc_state *,const uint8_t values[4]);
 int pcc_enable_device(struct pcc_dev *, struct pcc_state *);
 void pcc_disable_device(struct pcc_dev *, struct pcc_state *);
 int pcc_request_window(struct pcc_dev *, struct pcc_state *, unsigned resource, unsigned speed);
 int pcc_map_mem_page(struct pcc_dev *, struct pcc_state *, unsigned resource, unsigned offset);
 int pcc_release_window(struct pcc_dev *, struct pcc_state *, unsigned resource);
+int pcc_request_window_owned(struct pcc_dev *,uint32_t,struct pcc_state *,unsigned resource,unsigned speed);
+int pcc_release_window_owned(struct pcc_dev *,uint32_t,struct pcc_state *,unsigned resource);
+int pcc_map_mem_page_owned(struct pcc_dev *,uint32_t,struct pcc_state *,unsigned resource,unsigned offset);
+int pcc_modify_window_owned(struct pcc_dev *,uint32_t,struct pcc_state *,unsigned resource,unsigned flags,unsigned speed);
 int pcc_read_config_byte(struct pcc_dev *, struct pcc_state *, unsigned where, uint8_t *);
 int pcc_write_config_byte(struct pcc_dev *, struct pcc_state *, unsigned where, uint8_t);
+/* Compacted attribute-memory bytes (physical offset/2), including memory
+ * beyond the CIS tuple area. No cache; exact insertion, ops_mutex held. */
+unsigned pcc_attribute_transfer(struct pcc_dev *,uint32_t generation,bool write,
+                                 uint32_t offset,void *buffer,unsigned bytes);
 /* The first tuple of `code` copied into out (at most `max` bytes): its
  * length, 0 when there is none. */
 size_t pcc_get_tuple(struct pcc_dev *, uint8_t code, uint8_t *out, size_t max);

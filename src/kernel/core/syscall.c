@@ -8,6 +8,8 @@
 int pccard_syscall(uint32_t address, uint32_t bytes) __attribute__((weak));
 #include <ciuki/kmod_request.h>
 #pragma weak kmod_request_call   /* fx-kmod K1: host harnesses link syscall.c without the module loader */
+extern int32_t ndis_isa_syscall(uint32_t address,uint32_t bytes) __attribute__((weak));
+extern int32_t ndis_device_syscall(uint32_t address, uint32_t bytes) __attribute__((weak)); /* fx-ndis round 31: call 110 */
 #include <ciuki/files.h>
 #include <ciuki/cpu.h>
 #include <ciuki/task.h>
@@ -211,6 +213,12 @@ static void syscall_dispatch_inner(struct trap_frame *tf)
         break;
     case CIUKI_SYS_DRIVER_CONTROL:
         r = kmod_request_call ? kmod_request_call(tf->ebx, tf->ecx) : -ENOSYS;   /* KM13 */
+        break;
+    case CIUKI_SYS_ISA_DEVICE:
+        r = ndis_isa_syscall ? ndis_isa_syscall(tf->ebx,tf->ecx) : -ENOSYS;
+        break;
+    case CIUKI_SYS_NDIS_DEVICE:
+        r = ndis_device_syscall ? ndis_device_syscall(tf->ebx, tf->ecx) : -ENOSYS;   /* fx-ndis round 31 */
         break;
     case CIUKI_SYS_DISPLAY:
         r = display_syscall ? display_syscall(tf) : -ENOSYS;

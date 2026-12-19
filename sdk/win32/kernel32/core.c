@@ -232,7 +232,10 @@ extern int k32_native_std(HANDLE) __attribute__((weak));
 extern BOOL k32_native_close(HANDLE) __attribute__((weak));
 extern void k32_comm_forget(HANDLE) __attribute__((weak));
 extern void k32_toolhelp_forget(HANDLE) __attribute__((weak));
+extern int k32_ndisdev_handle(HANDLE) __attribute__((weak));   /* fx-ndis round 31 */
+extern BOOL k32_ndisdev_close(HANDLE) __attribute__((weak));
 BOOL W32API CloseHandle(HANDLE h) {
+  if(k32_ndisdev_handle && k32_ndisdev_handle(h))return k32_ndisdev_close(h);
   if(k32_comm_forget)k32_comm_forget(h);
   if(k32_toolhelp_forget)k32_toolhelp_forget(h);
   if(k32_native_std && k32_native_std(h)>=0)return k32_native_close(h);

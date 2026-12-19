@@ -184,9 +184,68 @@ static int user_import(void *ctx,const struct ndis_export *e,uint32_t *address)
     *address=bad_user_import?e->address:0x500000+(e->address-0xc2000000);
     return 1;
 }
-static int seal_code(void *ctx,const struct pe_image *p) { (void)ctx;(void)p;return 1; }
+static bool seal_ok=true;
+static int seal_code(void *ctx,const struct pe_image *p) { (void)ctx;(void)p;return seal_ok; }
 static struct ndis_flag_table flag_table;
 static struct ndis_flag_workspace flag_workspace;
+static unsigned discarded_pages;
+static int release_init_page(void *ctx,uint32_t page)
+{ (void)ctx;assert(page==0x2000 || page==0x3000);discarded_pages++;return 1; }
+static int discard_init_model(void *ctx,struct pe_image *p)
+{ return pe_discard(p,ctx,release_init_page); }
+static void executable_import_data(void)
+{
+    for(unsigned fallback=0;fallback<2;fallback++) {
+        fixture();import("NDIS.SYS","FixtureFunction",0,fallback,false);
+        put(T+76,0xe2000040);raw[512]=0x9c;raw[at(0x2f00)]=0x9d;
+        pe_put16(raw+at(0x2140),0x9d9c); /* hint bytes are data even inside executable INIT */
+        dir(5,0x2700,12);put(at(0x2700),0x2000);put(at(0x2704),12);
+        pe_put16(raw+at(0x2708),0x3600);put(at(0x2600),BASE+0x1234);
+        struct ntimage d={0};struct ntimage_platform p=platform();
+        p.user_host=true;p.user_import=user_import;mapped_base=0x100000;
+        p.flag_table=&flag_table;p.flag_workspace=&flag_workspace;p.seal_code=seal_code;p.discard_init=discard_init_model;
+        assert(ntimage_load(&d,raw,sizeof(raw),"imports-in-init.sys",&p));
+        assert(d.flags_prepared && flag_table.count==2 && d.pe.image[0x1000]==0xcc && d.pe.image[0x2f00]==0xcc);
+        assert(pe_u16(d.pe.image+0x2140)==0x9d9c && pe_u32(d.pe.image+0x2120)==0x501000);
+        assert(!strcmp((char *)d.pe.image+0x2142,"FixtureFunction") && !flag_workspace.prepared_image);
+        discarded_pages=0;assert(ntimage_discard_init(&d));
+        assert(discarded_pages==2 && d.init_discarded && flag_table.count==1 && d.pe.image[0x1000]==0xcc);
+        assert(!ntimage_executable(&d,0x102f00) && ndis_flags_valid(&d));
+        assert(ntimage_discard_init(&d) && discarded_pages==2 && ntimage_unload(&d));
+    }
+    mapped_base=BASE;
+}
+/* fx-ndis round 18: compiler data between functions in a code section
+ * (yk51x86.sys: ff ff ff ff ff ff 00 between int3 runs) is data when it
+ * follows an int3, ends at the next int3, holds no flag/input opcode and no
+ * relocation operand crosses it; otherwise the decoder's refusal stands. */
+static void data_islands(void)
+{
+    static const struct { const char *name; uint8_t before, poison; bool reloc, ok; } cases[]={
+        {"island.sys",0xcc,0,false,true},{"island-popf.sys",0xcc,0x9d,false,false},
+        {"island-pushf.sys",0xcc,0x9c,false,false},{"island-iret.sys",0xcc,0xcf,false,false},
+        {"island-ins.sys",0xcc,0x6d,false,false},{"island-no-int3.sys",0x90,0,false,false},
+        {"island-reloc.sys",0xcc,0,true,false}};
+    for(unsigned i=0;i<sizeof(cases)/sizeof(cases[0]);i++) {
+        fixture();
+        raw[512]=0xc3;raw[513]=cases[i].before;                 /* ret; int3 (or nop) */
+        memset(raw+514,0xff,6);raw[520]=0;raw[521]=0xcc;        /* the island, then int3 */
+        if(cases[i].poison) raw[517]=cases[i].poison;
+        /* The user host maps the image elsewhere: a data relocation, and
+         * for the last case an operand at 0x1004 inside the island. */
+        dir(5,0x2700,cases[i].reloc?24:12);put(at(0x2700),0x2000);put(at(0x2704),12);
+        pe_put16(raw+at(0x2708),0x3600);put(at(0x2600),BASE+0x1234);
+        if(cases[i].reloc) { put(at(0x270c),0x1000);put(at(0x2710),12);pe_put16(raw+at(0x2714),0x3004);put(516,BASE+0x1000); }
+        struct ntimage d={0};struct ntimage_platform p=platform();
+        p.user_host=true;p.user_import=user_import;mapped_base=0x100000;
+        p.flag_table=&flag_table;p.flag_workspace=&flag_workspace;p.seal_code=seal_code;
+        int loaded=ntimage_load(&d,raw,sizeof(raw),cases[i].name,&p);
+        if(loaded!=cases[i].ok) fprintf(stderr,"%s: loaded=%d reason=%s rva=0x%x\n",cases[i].name,loaded,d.error.reason?d.error.reason:"",d.scan_rva);
+        assert(loaded==cases[i].ok);
+        if(loaded) { assert(d.flags_prepared && !flag_table.count && d.pe.image[0x1002]==0xff);assert(ntimage_unload(&d)); }
+        else assert(d.scan_rva==0x1002 && !strncmp(d.error.reason,"instruction-",12) && !live && !flag_table.sealed);
+    }
+}
 static void user_policy(void)
 {
     struct ntimage d={0};struct ntimage_platform p=platform();
@@ -206,6 +265,28 @@ static void user_policy(void)
     bad_user_import=false;mapped_base=BASE;d=(struct ntimage){0};
     assert(!ntimage_load(&d,raw,sizeof(raw),"kernel-va.sys",&p));
     assert(!strcmp(d.error.reason,"image-not-user-pinned") && !live);
+    mapped_base=0x100000;fixture();dir(5,0x2700,12);
+    put(at(0x2700),0x2000);put(at(0x2704),12);pe_put16(raw+at(0x2708),0x3600);
+    put(at(0x2600),BASE+0x1234);
+    raw[512]=0x9c;raw[1023]=0x66;d=(struct ntimage){0};
+    assert(!ntimage_load(&d,raw,sizeof(raw),"truncated-flags.sys",&p));
+    assert(!strcmp(d.error.reason,"instruction-truncated") && d.scan_rva==0x11ff);
+    assert(!live && !d.flags_prepared && !flag_table.count && !flag_table.sealed);
+    raw[1023]=0;d=(struct ntimage){0};
+    assert(ntimage_load(&d,raw,sizeof(raw),"padded-flags.sys",&p));
+    assert(flag_table.count==1 && d.pe.image[0x1000]==0xcc && !d.pe.image[0x11ff]);
+    assert(ntimage_unload(&d) && !live && !flag_table.sealed && !flag_table.count);
+    seal_ok=false;d=(struct ntimage){0};
+    assert(!ntimage_load(&d,raw,sizeof(raw),"seal-failure.sys",&p));
+    assert(!strcmp(d.error.reason,"flag-code-seal-failed") && !live);
+    assert(!d.flags_prepared && !flag_table.count && !flag_table.sealed);
+    seal_ok=true;put(T+36,0xe0000020);d=(struct ntimage){0};
+    assert(ntimage_load(&d,raw,sizeof(raw),"writable-init.sys",&p));
+    assert(d.flags_prepared && flag_table.count==1 && d.pe.image[0x1000]==0xcc);
+    assert(ntimage_unload(&d) && !live);
+    executable_import_data();
+    data_islands();
+    mapped_base=BASE;
 }
 bool registry_valid(int handle,gen_t generation) { return claims_ok && handle==7 && generation==11; }
 int registry_quarantine(int handle,gen_t generation) { assert(handle==7 && generation==11);quarantines++;return 0; }
@@ -248,8 +329,142 @@ static void callbacks(void) {
         release(0,d.pe.image,d.pe.size);fence_ok=true;
     }
 }
+/* fx-ndis round 22 (lead decision 2): kernel export drivers. An exporter
+ * (DllInitialize, a decorated stdcall name, a gap, a forwarder), imports bound
+ * to it by name and ordinal through the host's module set, the refusals, the
+ * raw dependency walk and the dependency-first load plan (cycle, missing,
+ * limit, malformed). */
+static void exports_fixture(void) {
+    fixture();
+    dir(0,0x2200,0x100);
+    put(at(0x2200+12),0x22a0);put(at(0x2200+16),1);put(at(0x2200+20),4);put(at(0x2200+24),3);
+    put(at(0x2200+28),0x2240);put(at(0x2200+32),0x2250);put(at(0x2200+36),0x2260);
+    put(at(0x2240),0x1000);put(at(0x2244),0x1010);put(at(0x2248),0);put(at(0x224c),0x2280); /* ordinal 4: a forwarder */
+    put(at(0x2250),0x2270);put(at(0x2254),0x2290);put(at(0x2258),0x22b0);
+    pe_put16(raw+at(0x2260),0);pe_put16(raw+at(0x2262),1);pe_put16(raw+at(0x2264),3);
+    strcpy((char *)raw+at(0x2270),"DllInitialize");strcpy((char *)raw+at(0x2280),"OTHER.Thing");
+    strcpy((char *)raw+at(0x2290),"_Helper@4");strcpy((char *)raw+at(0x22a0),"EXPORT.SYS");
+    strcpy((char *)raw+at(0x22b0),"Forwarded");
+    put(O+28,0xc5000000u);   /* its own preferred base: no relocation directory */
+}
+static uint8_t *chain_file(const char *const *modules,unsigned count,uint32_t *bytes) {
+    fixture();
+    dir(1,0x2000,20u*(count+1u));
+    for(unsigned i=0;i<count;i++) {
+        uint32_t d=0x2000+20*i,name=0x2180+32*i;
+        put(at(d),0x2100);put(at(d+12),name);put(at(d+16),0x2120);
+        strcpy((char *)raw+at(name),modules[i]);
+    }
+    put(at(0x2100),0x2140);put(at(0x2120),0x2140);strcpy((char *)raw+at(0x2142),"Anything");
+    uint8_t *copy=malloc(sizeof(raw));assert(copy);memcpy(copy,raw,sizeof(raw));*bytes=sizeof(raw);return copy;
+}
+struct plan_files { const char *name[NDIS_HOST_MODULES+2]; uint8_t *file[NDIS_HOST_MODULES+2]; uint32_t bytes[NDIS_HOST_MODULES+2]; unsigned count,fetches; };
+static int plan_fetch(void *ctx,const char *module,const void **file,uint32_t *bytes) {
+    struct plan_files *f=ctx;f->fetches++;
+    for(unsigned i=0;i<f->count;i++) if(!strcmp(f->name[i],module)) { *file=f->file[i];*bytes=f->bytes[i];return 1; }
+    return 0;
+}
+static void plan_add(struct plan_files *f,const char *name,const char *const *imports,unsigned count) {
+    f->name[f->count]=name;f->file[f->count]=chain_file(imports,count,&f->bytes[f->count]);f->count++;
+}
+static void plan_free(struct plan_files *f) { for(unsigned i=0;i<f->count;i++) free(f->file[i]);memset(f,0,sizeof(*f)); }
+static int collect(void *ctx,const char *module) {
+    char *out=ctx;strcat(out,module);strcat(out,";");return 1;
+}
+static void modules(void) {
+    char name[NDIS_MODULE_NAME];
+    assert(ndis_module_name("C:\\WINDOWS\\SYSTEM32\\DRIVERS\\nvnrm.sys",name) && !strcmp(name,"NVNRM.SYS"));
+    assert(ndis_module_name("drivers/NvSnpu.Sys",name) && !strcmp(name,"NVSNPU.SYS"));
+    assert(!ndis_module_name("dir/",name) && !ndis_module_name("0123456789012345678901234567890123.sys",name));
+    /* The exporter. */
+    exports_fixture();mapped_base=0xc5000000u;
+    struct ntimage_platform p=platform();struct ntimage exporter={0};
+    assert(ntimage_load(&exporter,raw,sizeof(raw),"export.sys",&p));
+    uint32_t a=0;const char *why=0;
+    assert(ntimage_export(&exporter,"_Helper@4",0,&a,&why) && a==0xc5001010u && !why);
+    assert(ntimage_export(&exporter,0,1,&a,&why) && a==0xc5001000u);
+    assert(ntimage_export(&exporter,0,2,&a,&why) && a==0xc5001010u);
+    assert(!ntimage_export(&exporter,0,3,&a,&why) && !strcmp(why,"module-export-missing") && !a);   /* a gap */
+    assert(!ntimage_export(&exporter,0,5,&a,&why) && !strcmp(why,"module-export-missing"));
+    assert(!ntimage_export(&exporter,0,0,&a,&why) && !strcmp(why,"module-export-missing"));        /* below Base */
+    assert(!ntimage_export(&exporter,"Forwarded",0,&a,&why) && !strcmp(why,"module-export-forwarder"));
+    assert(!ntimage_export(&exporter,"dllinitialize",0,&a,&why) && !strcmp(why,"module-export-missing")); /* case-sensitive */
+    assert(!ntimage_export(&exporter,"Missing",0,&a,&why) && !strcmp(why,"module-export-missing"));
+    assert(ntimage_dll_initialize(&exporter)==0xc5001000u && !ntimage_dll_unload(&exporter));
+    struct ndis_module_set set={0};
+    assert(ndis_module_add(&set,&exporter,"C:\\drivers\\export.sys") && set.count==1 && !strcmp(set.module[0].name,"EXPORT.SYS"));
+    assert(!ndis_module_add(&set,&exporter,"EXPORT.SYS") && set.count==1);                         /* already present */
+    struct ntimage absent={0};assert(!ndis_module_add(&set,&absent,"OTHER.SYS"));                 /* not loaded */
+    /* Imports bound to it: by name, by ordinal, refused. */
+    const struct { const char *name; uint32_t ordinal,expect; const char *reason; } cases[]={
+        {"_Helper@4",0,0xc5001010u,0},{0,1,0xc5001000u,0},{"Missing",0,0,"module-export-missing"},
+        {0,3,0,"module-export-missing"},{"Forwarded",0,0,"module-export-forwarder"}};
+    for(unsigned i=0;i<sizeof(cases)/sizeof(cases[0]);i++) {
+        fixture();import("export.sys",cases[i].name,cases[i].ordinal,false,false);
+        mapped_base=BASE;struct ntimage importer={0};struct ntimage_platform q=platform();q.modules=&set;
+        last_record[0]=0;int loaded=ntimage_load(&importer,raw,sizeof(raw),"importer.sys",&q);
+        if(cases[i].expect) {
+            assert(loaded && pe_u32(importer.pe.image+0x2120)==cases[i].expect);
+            /* The host's code: the importer's and the export driver's sections. */
+            assert(ntimage_executable(&importer,BASE+0x1000) && ntimage_executable(&importer,0xc5001010u) &&
+                   !ntimage_executable(&importer,0xc5002000u) && !ntimage_executable(&exporter,BASE+0x1000));
+            assert(ntimage_unload(&importer));
+        }
+        else assert(!loaded && strstr(last_record,cases[i].reason) && strstr(last_record,"import=export.sys!"));
+    }
+    /* Without the set, the module is unknown to the host. */
+    fixture();import("EXPORT.SYS","_Helper@4",0,false,false);
+    { struct ntimage importer={0};struct ntimage_platform q=platform();assert(!ntimage_load(&importer,raw,sizeof(raw),"importer.sys",&q)); }
+    mapped_base=BASE;assert(ntimage_unload(&exporter));
+    /* The raw dependency walk, in import-directory order. */
+    { const char *const list[]={"NTOSKRNL.EXE","nvnrm.sys","HAL.DLL"};uint32_t n=0;uint8_t *f=chain_file(list,3,&n);
+      char seen[128]="";assert(ntimage_dependencies(f,n,collect,seen) && !strcmp(seen,"NTOSKRNL.EXE;nvnrm.sys;HAL.DLL;"));
+      assert(!ntimage_dependencies(f,100,collect,seen));                                            /* truncated */
+      pe_put16(f+0x84,0x200);assert(!ntimage_dependencies(f,n,collect,seen));free(f); }               /* not i386 */
+    /* The plan: nvefd -> NVNRM -> NVSNPU, with NDIS/NT/HAL from the host. */
+    struct plan_files files={0};struct ndis_module_plan plan;
+    { const char *const root[]={"NDIS.SYS","NTOSKRNL.EXE","NVNRM.SYS"};
+      const char *const nrm[]={"HAL.DLL","NTOSKRNL.EXE","NVSNPU.SYS"};const char *const snpu[]={"NTOSKRNL.EXE"};
+      plan_add(&files,"NVNRM.SYS",nrm,3);plan_add(&files,"NVSNPU.SYS",snpu,1);plan_add(&files,"ROOT.SYS",root,3);
+      assert(ndis_module_plan("nvefd2k.sys",files.file[2],files.bytes[2],plan_fetch,&files,&plan,&why));
+      assert(plan.count==2 && !strcmp(plan.name[0],"NVSNPU.SYS") && !strcmp(plan.name[1],"NVNRM.SYS") && files.fetches==2);
+      /* A module two images import is planned once. */
+      const char *const both[]={"NVSNPU.SYS","nvnrm.sys"};files.fetches=0;
+      plan_add(&files,"BOTH.SYS",both,2);
+      assert(ndis_module_plan("both.sys",files.file[3],files.bytes[3],plan_fetch,&files,&plan,&why) && plan.count==2 &&
+             !strcmp(plan.name[0],"NVSNPU.SYS") && !strcmp(plan.name[1],"NVNRM.SYS") && files.fetches==2);
+      /* No export driver needed. */
+      assert(ndis_module_plan("root.sys",files.file[1],files.bytes[1],plan_fetch,&files,&plan,&why) && !plan.count);
+      plan_free(&files); }
+    { const char *const a[]={"B.SYS"};const char *const b[]={"A.SYS"};const char *const root[]={"A.SYS"};
+      plan_add(&files,"A.SYS",a,1);plan_add(&files,"B.SYS",b,1);plan_add(&files,"R.SYS",root,1);
+      assert(!ndis_module_plan("r.sys",files.file[2],files.bytes[2],plan_fetch,&files,&plan,&why) && !strcmp(why,"module-import-cycle") &&
+             !strcmp(plan.failed,"A.SYS") && !plan.count);
+      plan_free(&files); }
+    { const char *const root[]={"NTOSKRNL.EXE","ABSENT.SYS"};plan_add(&files,"R.SYS",root,2);
+      assert(!ndis_module_plan("r.sys",files.file[0],files.bytes[0],plan_fetch,&files,&plan,&why) && !strcmp(why,"module-not-found") &&
+             !strcmp(plan.failed,"ABSENT.SYS"));
+      const char *const self[]={"R.SYS"};plan_add(&files,"S.SYS",self,1);
+      assert(!ndis_module_plan("r.sys",files.file[1],files.bytes[1],plan_fetch,&files,&plan,&why) && !strcmp(why,"module-import-cycle"));
+      const char *const folder[]={"..\\X.SYS"};plan_add(&files,"F.SYS",folder,1);
+      assert(!ndis_module_plan("f.sys",files.file[2],files.bytes[2],plan_fetch,&files,&plan,&why) && !strcmp(why,"module-name"));
+      plan_free(&files); }
+    { char text[NDIS_HOST_MODULES+1][16];const char *names[NDIS_HOST_MODULES+1];
+      for(unsigned i=0;i<=NDIS_HOST_MODULES;i++) { snprintf(text[i],sizeof(text[i]),"M%u.SYS",i);names[i]=text[i]; }
+      for(unsigned i=0;i<=NDIS_HOST_MODULES;i++) plan_add(&files,names[i],i<NDIS_HOST_MODULES?&names[i+1]:0,i<NDIS_HOST_MODULES);
+      const char *const root[]={"M1.SYS"};plan_add(&files,"R.SYS",root,1);
+      assert(!ndis_module_plan("m0.sys",files.file[0],files.bytes[0],plan_fetch,&files,&plan,&why) && !strcmp(why,"module-limit"));
+      /* The capacity boundary follows the host's supported image count. */
+      assert(ndis_module_plan("m1.sys",files.file[2],files.bytes[2],plan_fetch,&files,&plan,&why) && plan.count==NDIS_HOST_MODULES-2 &&
+             !strcmp(plan.name[0],names[NDIS_HOST_MODULES]) && !strcmp(plan.name[NDIS_HOST_MODULES-3],"M3.SYS"));
+      files.bytes[3]=64;
+      assert(!ndis_module_plan("m1.sys",files.file[2],files.bytes[2],plan_fetch,&files,&plan,&why) && !strcmp(why,"module-malformed") &&
+             !strcmp(plan.failed,"M3.SYS"));
+      plan_free(&files); }
+    puts("PASS round 22 export drivers: exports by name/ordinal (gap, forwarder, case), module-set binding and refusals, dependency walk, load plan (shared, cycle, missing, folder, limit, malformed)");
+}
 int main(void) {
-    policies();hostile();imports();modified_imports();relocations();user_policy();callbacks();
+    policies();hostile();imports();modified_imports();relocations();user_policy();callbacks();modules();
     assert(!live && allocations==frees && records && quarantines==6);
     puts("PASS shared PE/kernel policy imports ordinals data rollback fault nonreturn IRQL model");fflush(stdout);return 0;
 }

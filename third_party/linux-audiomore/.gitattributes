@@ -1,0 +1,2 @@
+# Unified patches retain the original sources' tabbed context and blank lines.
+ciuki.patch -whitespace

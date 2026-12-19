@@ -29,6 +29,8 @@ void nlc_isa_mask_fault(struct netif *) __attribute__((weak));
  * A slot is published before device_count covers it, so the IRQ walk never
  * sees an empty slot. Never image storage in the 16 MiB boot map. */
 static struct netif *devices[NETIF_MAX];
+/* External ISA names belong to the registration table, not the module-facing netif layout. */
+static char external_isa_instances[NETIF_MAX][96];
 static unsigned device_count;
 static bool initialized, shutting_down, net_sleeping;
 static struct task *worker;
@@ -130,6 +132,15 @@ static const struct netif_driver *find_driver(const struct pci_func *p)
     for (unsigned i = 0; i < ARRAY_SIZE(net_drivers); i++)
         if (net_drivers[i]->match(p) && system_admit(system_pci_id(p->bus, p->dev, p->fn), net_drivers[i]->name)) return net_drivers[i];
     return 0;
+}
+/* The installed binary path cannot claim a device handled by native code,
+ * including a native owner disabled by the current hardware profile. */
+bool net_native_preferred(const struct pci_func *p)
+{
+    if(!p) return false;
+    if(nlc_extra_match && nlc_extra_match(p)) return true;
+    for(unsigned i=0;i<ARRAY_SIZE(net_drivers);i++) if(net_drivers[i]->match(p)) return true;
+    return false;
 }
 
 uint32_t net_read(struct netif *d, unsigned reg, unsigned width)
@@ -732,9 +743,11 @@ void net_state_snapshot(struct ciuki_net_state *out)
 {
     *out = (struct ciuki_net_state){ .version = CIUKI_NET_VERSION, .size = sizeof(*out),
                                    .state = CIUKI_NET_STOPPED };
-    struct netif *d = net_get(0);
+    struct netif *d = NULL;
     for (unsigned i = 0; i < net_count(); i++) {
         struct netif *candidate = net_get(i);
+        if(!candidate || candidate->vacant || !candidate->driver) continue;
+        if(!d) d=candidate;
         if (candidate->running && !candidate->quarantined && !candidate->administratively_down) { d = candidate; break; }
     }
     if (!d) {
@@ -742,6 +755,9 @@ void net_state_snapshot(struct ciuki_net_state *out)
         return;
     }
     kmutex_lock(&d->mutex);
+    if(d->vacant || !d->driver) {
+        kmutex_unlock(&d->mutex);ksnprintf(out->reason,sizeof(out->reason),"%s","no_adapter");return;
+    }
     out->present = 1;
     ksnprintf(out->driver, sizeof(out->driver), "%s", d->driver->name);
     memcpy(out->mac, d->address, sizeof(out->mac));
@@ -1085,10 +1101,15 @@ void net_shutdown(void)
         task_reap(worker); worker = 0;
     }
 }
+/* fx-ndis round 10: \\Callback\\PowerState of the hosted NDIS miniports
+ * (ndis/native.c), before the system leaves S0 and after it re-enters S0.
+ * Weak for kernels and harnesses without the NDIS host. */
+extern void ndis_power_state_change(bool entering_s0) __attribute__((weak));
 int net_power_quiesce(void)
 {
     /* The general shutdown API is also used at initialization failure. S5
      * needs a bounded barrier and must observe every driver's stop result. */
+    if (ndis_power_state_change) ndis_power_state_change(false);
     uint64_t end = deadline_after_ms(2000);
     shutting_down = true; net_worker_kick();
     if (!kmutex_lock_until(&registration_mutex,end)) return -NET_EBUSY;
@@ -1184,12 +1205,15 @@ int net_power_resume(void)
      * registration_mutex (the bridge takes it while attaching). */
     if (initialized && nlc_pccard_net_resumed) nlc_pccard_net_resumed();
     net_state_changed();   /* fx-idlework2 */
-    net_worker_kick(); return first;
+    net_worker_kick();
+    if (ndis_power_state_change) ndis_power_state_change(true);
+    return first;
 }
 int net_power_suspend(void)
 {
     if (net_sleeping) return -NET_EBUSY;
     if (!net_power_resume_ready()) return -ENOTSUP;
+    if (ndis_power_state_change) ndis_power_state_change(false);
     if (initialized) kmutex_lock(&registration_mutex);
     net_sleeping=true;
     if (initialized) kmutex_unlock(&registration_mutex);
@@ -1258,7 +1282,7 @@ int net_control_driver(unsigned index, struct ciuki_net_control *out, bool apply
         if (!e) d->config_epoch++;
     } else {
         ksnprintf(out->name, sizeof(out->name), "en%u", index);
-        ksnprintf(out->driver, sizeof(out->driver), "%s", d->driver->name);
+        ksnprintf(out->driver, sizeof(out->driver), "%s", d->driver?d->driver->name:"");
         memcpy(out->mac, d->address, 6);
         out->generation = d->generation;
         out->pci_vendor = d->pci.vendor; out->pci_device = d->pci.device; out->irq = d->pci.irq_line;
@@ -1292,23 +1316,50 @@ struct netif *netif_publish_sibling(struct netif *parent,const struct netif_driv
     kmutex_unlock(&registration_mutex);return d;
 }
 
-struct netif *netif_publish_external(const struct pci_func *p,const struct netif_driver *driver,
+static bool external_slot_free(const struct netif *d)
+{
+    if(!d || d->running || d->quarantined || d->irq_attached || d->dma_phys || d->servicing || d->mmio) return false;
+    for(unsigned i=0;i<3;i++) if(d->claims[i]>=0) return false;
+    return true;
+}
+bool netif_retire_external(struct netif *d,void *context,gen_t generation)
+{
+    if(!initialized || !d || !context || !generation) return false;
+    kmutex_lock(&registration_mutex);kmutex_lock(&d->mutex);
+    bool retired=d->external_owner && d->vacant && !d->driver && !d->driver_context && external_slot_free(d);
+    if(!retired && d->external_owner && d->driver_context==context && d->generation==generation && external_slot_free(d)) {
+        d->ready=d->running=false;d->vacant=true;d->stopping=true;d->link=NET_LINK_DOWN;
+        d->driver=NULL;d->driver_context=NULL;d->external_fault=NULL;d->queue_count=0;
+        /* Zero revokes this published generation. Incrementing here could
+         * expose the very generation assigned to the next host insertion. */
+        d->generation=0;d->reason="removed";retired=true;
+    }
+    kmutex_unlock(&d->mutex);kmutex_unlock(&registration_mutex);
+    if(retired) net_state_changed();
+    return retired;
+}
+static struct netif *publish_external(const struct pci_func *p,const char *instance,const struct netif_driver *driver,
                                       void *context,const uint8_t mac[6],gen_t generation,bool carrier,
                                       void (*fault)(struct netif *,const char *))
 {
     if(!initialized || shutting_down || net_sleeping || !p || !driver || !context || !fault || !generation ||
        !valid_mac(mac) || (g_boot.flags&CBI_F_SAFE_MODE)) return 0;
-    if (!system_admit(system_pci_id(p->bus,p->dev,p->fn), NULL)) return 0;
+    if (!instance && !system_admit(system_pci_id(p->bus,p->dev,p->fn), NULL)) return 0;
+    if(instance && (!*instance || strlen(instance)>=sizeof(external_isa_instances[0]))) return 0;
     kmutex_lock(&registration_mutex);
     if (shutting_down || net_sleeping) {kmutex_unlock(&registration_mutex);return 0;}
     unsigned slot=device_count;
-    for(unsigned i=0;i<device_count;i++) if(devices[i]->pci.bus==p->bus && devices[i]->pci.dev==p->dev && devices[i]->pci.fn==p->fn) { slot=i;break; }
-    struct netif *d=slot<NETIF_MAX?netif_slot(slot):0;
-    if(d && slot<device_count) {
-        bool free=!d->running && !d->quarantined && !d->irq_attached && !d->dma_phys && !d->servicing;
-        for(unsigned i=0;i<3;i++) if(d->claims[i]>=0) free=false;
-        if(!free) d=0;
+    for(unsigned i=0;i<device_count;i++) {
+        const struct netif *d=devices[i];
+        bool match=instance?d->external_owner && d->isa && !strncmp(external_isa_instances[i],instance,sizeof(external_isa_instances[i])):
+            !d->isa && d->pci.bus==p->bus && d->pci.dev==p->dev && d->pci.fn==p->fn;
+        if(match) { slot=i;break; }
     }
+    if(slot==device_count) for(unsigned i=0;i<device_count;i++)
+        if(devices[i] && devices[i]->vacant && external_slot_free(devices[i])) { slot=i;break; }
+    struct netif *d=slot<NETIF_MAX?netif_slot(slot):0;
+    if(d && slot<device_count && !external_slot_free(d)) d=0;
+    if(d && slot<device_count && g_current && d->mutex.owner==g_current) d=0;
     bool start_worker=false;
     if(d && !worker) {
         worker_wait_init();
@@ -1316,17 +1367,42 @@ struct netif *netif_publish_external(const struct pci_func *p,const struct netif
         if(worker) start_worker=true;else d=0;
     }
     if(d) {
-        memset(d,0,sizeof(*d));kmutex_init(&d->mutex);
+        /* Queries/controls can still hold a retired row's mutex. Keep that
+         * live lock (and the sync subsystem's owner/list links) intact while
+         * reinitializing the rest of the row under both locks. */
+        if(slot==device_count) kmutex_init(&d->mutex);
+        kmutex_lock(&d->mutex);
+        const size_t lock_at=offsetof(struct netif,mutex),after_lock=lock_at+sizeof(d->mutex);
+        memset(d,0,lock_at);memset((uint8_t *)d+after_lock,0,sizeof(*d)-after_lock);
         d->pci=*p;d->driver=driver;d->driver_context=context;d->external_owner=true;d->external_fault=fault;
         d->generation=generation;d->ready=d->running=true;d->link=carrier?NET_LINK_UP:NET_LINK_DOWN;
-        d->reason="ndis_running";memcpy(d->address,mac,6);ksnprintf(d->owner,sizeof(d->owner),"ndis-%u:%u.%u",p->bus,p->dev,p->fn);
+        d->reason="ndis_running";memcpy(d->address,mac,6);
+        if(instance) {
+            d->isa=true;memcpy(external_isa_instances[slot],instance,strlen(instance)+1);
+            ksnprintf(d->owner,sizeof(d->owner),"ndis-isa%u",slot);
+            for(unsigned i=0;i<3;i++) d->isa_claims[i]=-1;
+        } else ksnprintf(d->owner,sizeof(d->owner),"ndis-%u:%u.%u",p->bus,p->dev,p->fn);
         for(unsigned i=0;i<3;i++) d->claims[i]=-1;
         d->io=(struct net_io){0,port_read,port_write,port_now,port_sleep,port_delay,mmio_read,mmio_write};
         if(slot==device_count) device_count++;
         if(start_worker) task_start(worker);
         if(d) record(d);
+        kmutex_unlock(&d->mutex);
     }
     kmutex_unlock(&registration_mutex);
     if(d) net_worker_kick(); /* fx-11: an external device without an IRQ needs the fallback poll */
     return d;
+}
+
+struct netif *netif_publish_external(const struct pci_func *p,const struct netif_driver *driver,
+                                    void *context,const uint8_t mac[6],gen_t generation,bool carrier,
+                                    void (*fault)(struct netif *,const char *))
+{ return publish_external(p,NULL,driver,context,mac,generation,carrier,fault); }
+struct netif *netif_publish_external_isa(const char *instance,unsigned irq,const struct netif_driver *driver,
+                                        void *context,const uint8_t mac[6],gen_t generation,bool carrier,
+                                        void (*fault)(struct netif *,const char *))
+{
+    if(!instance || !*instance || irq>=16) return NULL;
+    struct pci_func none={.irq_line=(uint8_t)irq};
+    return publish_external(&none,instance,driver,context,mac,generation,carrier,fault);
 }

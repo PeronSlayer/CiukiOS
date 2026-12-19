@@ -950,6 +950,11 @@ int pcp_space_claim(unsigned type, uint64_t start, uint64_t end, const char *own
     }
     return -12;
 }
+bool pcp_space_lease(int h,int *claim,uint32_t *generation)
+{
+    if(h<0 || h>=64 || !claims[h].type || !claim || !generation) return false;
+    *claim=h;*generation=1;return true;
+}
 void pcp_space_release(int h)
 {
     if (h < 0 || h >= 64 || !claims[h].type || claims[h].other) FAIL("release of handle %d", h);

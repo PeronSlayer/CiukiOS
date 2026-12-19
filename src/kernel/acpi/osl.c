@@ -168,7 +168,11 @@ ACPI_STATUS AcpiCiukiBudgetStep(void)
 void fw_alloc_stats(uint32_t *live, uint32_t *high) { *live = allocated; *high = peak; }
 void *AcpiOsAllocate(ACPI_SIZE n)
 {
-    if (!fw_os || !n || n > FW_ALLOC_MAX - sizeof(struct allocation)) return NULL;
+    /* ACPICA UtCopyEsimpleToIsimple allocates zero bytes for an empty
+     * external buffer (_OST's optional status data) and requires non-NULL.
+     * Linux's kmalloc(0) likewise supplies a non-NULL freeable pointer. */
+    if (!n) n=1;
+    if (!fw_os || n > FW_ALLOC_MAX - sizeof(struct allocation)) return NULL;
     uint32_t flags = fw_os->lock();
     size_t charge = fw_os->charge(n + sizeof(struct allocation));
     if (charge > FW_ALLOC_MAX - allocated) { fw_fail(AE_NO_MEMORY); fw_os->unlock(flags); return NULL; }

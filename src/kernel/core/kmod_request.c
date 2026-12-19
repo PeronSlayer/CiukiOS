@@ -245,6 +245,9 @@ static void run(void *arg)
 static int device_lookup(uint32_t id, struct kmod_device *dev)
 {
     memset(dev, 0, sizeof(*dev));
+    extern int ndis_installed_isa_kmod_device(uint32_t,struct kmod_device *) __attribute__((weak));
+    if((id&0xffff0000u)==CIUKI_ISA_DEVICE_BASE)
+        return ndis_installed_isa_kmod_device?ndis_installed_isa_kmod_device(id,dev):-ENODEV;
     if ((id & 0xffff0000u) != 0x10000u) {                 /* not the Device Manager id of a PCI function */
         unsigned bus = 0;
         int e = devices_control_target(id, &bus);

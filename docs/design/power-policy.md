@@ -369,6 +369,17 @@ At G11 allocation the highest call-73 action on `main` was STATUS (4). G11 adds:
 | `CIUKI_POWER_FORCE_REBOOT` (T23 c42f556e) | 9 | none | the forced end of a shutdown that cannot finish, after the user's Force: a 3 s best-effort flush, UNCERTAIN, reset; allowed beside a blocked REBOOT/OFF; desktop only; does not return |
 | `CIUKI_POWER_FORCE_OFF` (T23 c42f556e) | 10 | none | as above with a 2 s bounded device fence (`power_source_quiesce_dma`, ATA storage fence included); the provider's forced entry (`soft_off_forced`; APM `apm_backend_off_forced` on `forced_shutdown`) only on a proved fence (emergency latch, never the orderly proof): EBUSY otherwise, ENOTSUP without a forced entry, EIO if the machine stayed on |
 
+fx-ndis round 11: `CIUKI_POWER_POLICY` also accepts `struct ciuki_power_policy2`
+(version 2, 104 bytes): the same request plus the settings the desktop applies
+(the active scheme's standby, monitor and disk timers for AC and battery, the
+low and critical alarms, the machine's power button, lid and hibernation, the
+standby password). The kernel validates it (EINVAL), applies the drive timer
+as before and caches the settings, which NDIS miniports read as Windows'
+SYSTEM_POWER_POLICY (ZwPowerInformation levels 0, 1 and 8,
+[user host](ndis-user-host.md)). The desktop sends the record built by
+`pp_policy_record` whenever it changes (SDK `ciuki_power_policy2`, power.h
+version 6); version 1 records keep working and leave the cache unchanged.
+
 QUERY gains `CIUKI_POWER_CAN_STANDBY` (16). Actions 9 and 10 are specified in
 `execution-abi.md` ("Power control amendment") and modelled in
 `tests/host/power_runtime_test.c` (`test_forced`).

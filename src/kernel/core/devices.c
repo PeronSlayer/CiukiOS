@@ -358,6 +358,8 @@ static const char *legacy_name(const char *owner)
 }
 /* No driver callbacks or hardware access: only pinned boot NIC contexts.
  * IRQ quarantine updates status, so copy the fields under the same IRQ lock. */
+extern int ndis_installed_isa_record(unsigned,struct ciuki_device_record *) __attribute__((weak));
+extern void ndis_installed_device(const struct pci_func *,struct ciuki_device_record *) __attribute__((weak));
 static void network_binding(struct ciuki_device_record *d, const struct pci_func *p)
 {
     uint32_t flags = irq_save();
@@ -374,6 +376,7 @@ static void network_binding(struct ciuki_device_record *d, const struct pci_func
         break;
     }
     irq_restore(flags);
+    if(ndis_installed_device) ndis_installed_device(p,d);
 }
 static void usb_binding(struct ciuki_device_record *d, const struct pci_func *p)
 {
@@ -452,6 +455,9 @@ static void pccard_devices(struct ciuki_devices_info *out)
                 if (d) { d->vendor = f->manf_id; d->device = f->card_id; d->generation = info->generation; }
                 continue;
             }
+            /* The NDIS enumerator supplies the same function's INF name,
+             * package key and live control row below; do not duplicate it. */
+            if(equal(f->driver,"ciuki-ndis")) continue;
             bool bound = (f->flags & CIUKI_PCCARD_FN_BOUND) != 0, ready = bound && (f->flags & CIUKI_PCCARD_FN_CONFIGURED);
             /* 0x73000 + socket/function: 0x70000-0x70007 are the COM rows (round 2:
              * round 1 shared their range, so socket 0's functions took COM1-8's IDs) */
@@ -721,6 +727,13 @@ void devices_snapshot(struct ciuki_devices_info *out)
         l->type = r->type; l->state = r->state; l->generation = r->generation;
         l->start = r->start; l->end = r->end;
     }
+    if(ndis_installed_isa_record) for(unsigned i=0;;i++) {
+        struct ciuki_device_record row;
+        if(!ndis_installed_isa_record(i,&row)) break;
+        if(!row.id) continue; /* retired enumerator slot before later PC Cards */
+        if(out->count==CIUKI_DEVICES_MAX) { out->flags|=CIUKI_DEVICES_TRUNCATED;break; }
+        out->devices[out->count++]=row;
+    }
     for (unsigned k = 0; k < device_inventory.function_count; k++) {
         const struct pci_func *p = &device_inventory.functions[k];
         if (p->vendor == 0xffff) continue;   /* fx-cardbus: the slot of a CardBus function that left (registry.c) */
@@ -751,6 +764,9 @@ void devices_snapshot(struct ciuki_devices_info *out)
         }
         if (p->irq_pin && p->irq_line < 16) resource(d, RES_IRQ, p->irq_line, p->irq_line + 1, 0);
         if (p->class_code == 2) network_binding(d, p);
+        /* fx-ndis round 27: a WDM bus package's function (any class; the
+         * nForce networking functions are 06/80) shows its bus driver. */
+        else if (ndis_installed_device) ndis_installed_device(p, d);
         if (p->class_code == 0x0c && p->subclass == 3) usb_binding(d, p);
         if (p->class_code == 6 && p->subclass == 7) pccard_bridge_binding(d, p);
         module_binding(d,p);
@@ -960,6 +976,24 @@ _Static_assert(sizeof(struct ciuki_driver_catalog) != sizeof(struct ciuki_device
                sizeof(struct ciuki_driver_catalog) != sizeof(struct ciuki_firmware_page) &&
                sizeof(struct ciuki_driver_catalog) != sizeof(struct ciuki_resource_status),
                "call 76 size dispatch");
+/* fx-ndis round 27: the bus children query (installed.c), weak in harnesses. */
+extern int ndis_installed_children(struct ciuki_device_children *) __attribute__((weak));
+extern int ndis_installed_children_page(struct ciuki_device_children_page *) __attribute__((weak));
+static struct ciuki_device_children_page *children_page;
+_Static_assert(sizeof(struct ciuki_device_children_page) != sizeof(struct ciuki_devices_info) &&
+               sizeof(struct ciuki_device_children_page) != sizeof(struct ciuki_hardware_info) &&
+               sizeof(struct ciuki_device_children_page) != sizeof(struct ciuki_firmware_page) &&
+               sizeof(struct ciuki_device_children_page) != sizeof(struct ciuki_resource_status) &&
+               sizeof(struct ciuki_device_children_page) != sizeof(struct ciuki_driver_catalog) &&
+               sizeof(struct ciuki_device_children_page) != sizeof(struct ciuki_device_children),
+               "call 76 size dispatch (bus children page, fx-ndis round 30)");
+static struct ciuki_device_children *children_buffer;
+_Static_assert(sizeof(struct ciuki_device_children) != sizeof(struct ciuki_devices_info) &&
+               sizeof(struct ciuki_device_children) != sizeof(struct ciuki_hardware_info) &&
+               sizeof(struct ciuki_device_children) != sizeof(struct ciuki_firmware_page) &&
+               sizeof(struct ciuki_device_children) != sizeof(struct ciuki_resource_status) &&
+               sizeof(struct ciuki_device_children) != sizeof(struct ciuki_driver_catalog),
+               "call 76 size dispatch (bus children)");
 int devices_query(uint32_t address, uint32_t bytes)
 {
     if (bytes == sizeof(struct ciuki_resource_status)) {
@@ -1012,6 +1046,37 @@ int devices_query(uint32_t address, uint32_t bytes)
         int error = copy_from_user(&firmware_buffer, address, 5 * sizeof(uint32_t));
         if (!error) error = firmware_inventory_page(&firmware_buffer);
         return error ? error : copy_to_user(address, &firmware_buffer, sizeof(firmware_buffer));
+    }
+    if (bytes == sizeof(struct ciuki_device_children)) {   /* fx-ndis round 27: a bus driver's children */
+        struct process *p = proc_current();
+        if (!p || address > UINT32_MAX - bytes || !ua_range(p->memory, address, bytes, PROT_READ | PROT_WRITE)) return -EFAULT;
+        uint32_t header[5];
+        int error = copy_from_user(header, address, sizeof(header));
+        if (error) return error;
+        if (header[0] != CIUKI_DEVICE_CHILDREN_VERSION || header[1] != bytes || header[2] > 255 || header[3] > 31 || header[4] > 7)
+            return -EINVAL;
+        if (!children_buffer && !(children_buffer = kpages_alloc(sizeof(*children_buffer)))) return -ENOMEM;
+        memset(children_buffer, 0, sizeof(*children_buffer));
+        children_buffer->version = CIUKI_DEVICE_CHILDREN_VERSION; children_buffer->size = bytes;
+        children_buffer->bus = header[2]; children_buffer->slot = header[3]; children_buffer->function = header[4];
+        if (ndis_installed_children && (error = ndis_installed_children(children_buffer))) return error;
+        return copy_to_user(address, children_buffer, sizeof(*children_buffer));
+    }
+    if (bytes == sizeof(struct ciuki_device_children_page)) {   /* fx-ndis round 30: a page of a bus's devnodes */
+        struct process *p = proc_current();
+        if (!p || address > UINT32_MAX - bytes || !ua_range(p->memory, address, bytes, PROT_READ | PROT_WRITE)) return -EFAULT;
+        uint32_t header[6];
+        int error = copy_from_user(header, address, sizeof(header));
+        if (error) return error;
+        if (header[0] != CIUKI_DEVICE_CHILDREN_PAGE_VERSION || header[1] != bytes || header[2] > 255 || header[3] > 31 ||
+            header[4] > 7) return -EINVAL;
+        if (!children_page && !(children_page = kpages_alloc(sizeof(*children_page)))) return -ENOMEM;
+        memset(children_page, 0, sizeof(*children_page));
+        children_page->version = CIUKI_DEVICE_CHILDREN_PAGE_VERSION; children_page->size = bytes;
+        children_page->bus = header[2]; children_page->slot = header[3]; children_page->function = header[4];
+        children_page->first = header[5];
+        if (ndis_installed_children_page && (error = ndis_installed_children_page(children_page))) return error;
+        return copy_to_user(address, children_page, sizeof(*children_page));
     }
     if (bytes == sizeof(*catalog_buffer)) {   /* fx-kmod K1: the driver catalogue (KM13) */
         struct process *p = proc_current();

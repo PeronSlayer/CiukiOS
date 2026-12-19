@@ -181,7 +181,10 @@ def generate(out):
                      'init-failure', 'pts-failure', 'storm', 'thermal-change', 'global-lock',
                      'gpe-loop', 'shared-power', 'critical-battery', 'lid-open', 'battery-limit', 'eisa-button', 'cid-button', 'already-enabled',
                      'provider-busy', 't23-legacy', 'video', 'video-index', 'video-none', 'tzp-poll', 'tzp-zero', 'tzp-ec', 'sleep-button', 's1', 's1-timeout', 's1-pts-failure', 's3', 's3-timeout', 's3-vector-failure', 's4', 's4-timeout', 's4-no-bios', 's4-legacy', 's4-enable-timeout',
-                     'partial-load', 'apm-rule')
+                     'partial-load', 'apm-rule',
+                     'isa-srs', 'isa-disabled', 'isa-readback', 'isa-shape', 'isa-timeout', 'isa-ports', 'isa-conflict',
+                     'isa-check', 'isa-bus', 'isa-remove', 'isa-eject', 'isa-eject-veto', 'isa-eject-native', 'isa-eject-addressed', 'isa-eject-readback', 'isa-eject-dock', 'isa-arrival',
+                     'isa-inactive', 'isa-no-disable')
     for case in runtime_cases:
         battery_info = [integer(2 if case == 'unit' else 0), integer(6000), integer(5000), integer(1), integer(11000),
                         integer(500), integer(100), integer(1), integer(1)] + [string('fixture')] * 4
@@ -209,6 +212,43 @@ def generate(out):
             sb += device('EC00', name('_HID',string('PNP0C09')) + name('_CRS',buffer(crs)) + name('_GPE',integer(1)) +
                          region + field + method('_Q42', b'\x86\\\x2e_SB_PWRB\x0a\x80') + method('READ',b'\xa4REG0'))
         if case == 'init-failure': sb += device('BAD0', method('_INI',pkg(b'\xa2',b'\x01\xa3')))
+        if case.startswith('isa-'):
+            crs=b'\x47\x01\xf8\x02\xf8\x02\x08\x08\x23\x08\x00\x01\x47\x01\x30\x01\x30\x01\x08\x08\x2a\x02\x00\x79\x00'
+            prs=b'\x47\x01\xf8\x02\xf8\x03\x08\x08\x23\xa8\x00\x01\x47\x01\x30\x01\x78\x01\x08\x08\x2a\x0a\x00\x79\x00'
+            if case=='isa-disabled': crs=b'\x47\x01\x00\x00\x00\x00\x08\x00\x23\x00\x00\x01\x47\x01\x00\x00\x00\x00\x08\x00\x2a\x00\x00\x79\x00'
+            # Store Arg0 in the _CRS buffer, then set the enabled bit.
+            srs=b'\x70\x68_CRS\x70'+integer(15)+b'STAV'
+            if case=='isa-readback': srs=b'\x70'+integer(15)+b'STAV'  # firmware swallowed the setting
+            if case=='isa-timeout': srs=pkg(b'\xa2',b'\x01\xa3')
+            sio=b''
+            if case in ('isa-ports','isa-conflict'):
+                sio=b'\x5b\x80SIO_\x01'+integer(0x2e)+integer(2)+pkg(b'\x5b\x81',b'SIO_\x01INDX\x08DATA\x08')
+                srs=b'\x70'+integer(0x55)+b'INDX\x70'+integer(0xa5)+b'DATA'+srs
+            eject_body=b'\x70\x00STAV'
+            if case=='isa-eject-readback': eject_body=b'\xa3'  # firmware swallowed the request
+            if case=='isa-eject-dock': eject_body=b'\x70DCKVSTAV'  # succeeds only after _DCK(0)
+            events=(method('NCHK',b'\x86IRDA\x01')+method('NBUS',b'\x86\\_SB_\x00')+
+                    method('GONE',b'\x70\x00STAV\x86IRDA\x01')+
+                    method('BACK',b'\x70'+integer(15)+b'STAV\x86\\_SB_\x00')+
+                    method('NEJT',b'\x86IRDA\x0a\x03')+
+                    pkg(b'\x14',b'_EJ0\x01'+eject_body)+
+                    name('LCKV',integer(1))+pkg(b'\x14',b'_LCK\x01\x70\x68LCKV')+
+                    name('OSTV',integer(99))+pkg(b'\x14',b'_OST\x03\x70\x69OSTV'))
+            if case.startswith('isa-eject'):
+                events+=name('_EDL',package([b'\\\x2e_SB_DEP0']))
+            if case=='isa-eject-dock': events+=name('DCKV',integer(1))+pkg(b'\x14',b'_DCK\x01\x70\x68DCKV\xa4\x00')
+            disable=b'' if case=='isa-no-disable' else method('_DIS',b'\x70'+integer(13)+b'STAV')
+            hid=name('_HID',string('SMCF010'))
+            if case=='isa-remove': hid=method('_HID',pkg(b'\xa0',b'STAV\xa4'+string('SMCF010'))+b'\xa4'+buffer(b'\x00'))
+            sb+=device('IRDA',hid+name('_CID',string('PNP0510'))+
+                       name('STAV',integer(0 if case=='isa-arrival' else 13 if case=='isa-disabled' else 15))+method('_STA',b'\xa4STAV')+
+                       name('_CRS',buffer(crs))+name('_PRS',buffer(prs))+sio+pkg(b'\x14',b'_SRS\x01'+srs)+
+                       disable+events)
+            if case.startswith('isa-eject'):
+                # Sibling removal dependency, outside the ejected subtree.
+                sb+=device('DEP0',name('_HID',string('ACME0002'))+name('_EJD',string('\\_SB.IRDA'))+
+                           (name('_ADR',integer(0)) if case=='isa-eject-addressed' else b'')+
+                           method('_STA',b'\xa4\\\x2f\x03_SB_IRDASTAV'))
         if case.startswith('video'):
             # fx-powerdisp: ACPI Appendix B display adapter with _DOS and an
             # LCD output (_ADR 0110h) with _BCL/_BCM/_BQC, shaped like the

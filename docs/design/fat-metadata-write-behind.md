@@ -826,3 +826,40 @@ The [FAT 1.03 naming rules](https://www.pcjs.org/documents/papers/microsoft/MS_F
 and [Linux Win95 short-name predicate](https://github.com/torvalds/linux/blob/v6.12/fs/fat/namei_vfat.c#L421)
 remain unchanged. The original physical cancellation, logical DOS error-exit,
 crash-cut and live-reader tests remain required.
+## USB integration regression: partial batches and creation
+
+The merge-validation run of `tests/host/usb/storage_run.sh` exposed an
+outdated arithmetic bound in `f1_96_test.c`. The original [Microsoft FAT
+specification 1.03](https://www.pcjs.org/documents/papers/microsoft/MS_FAT_OVERVIEW_103-2000-12-06.pdf),
+FAT Long Directory Entries (pages 25-28), separates name entries from the
+short entry that carries the file's cluster and size. It specifies no
+write-behind barrier rate. Microsoft's [File Caching documentation](https://learn.microsoft.com/en-us/windows/win32/fileio/file-caching)
+describes explicit metadata flushing; its modern lazy-writer timing is not
+evidence for the Windows 98 scheduler. The phase ordering here remains
+CiukiOS's existing repairability contract.
+
+Repository comparison: `fat.c:publish` publishes NAMES before DIRECTORY;
+`cache.c:barrier` flushes each used phase and reports an ordered checkpoint
+before clearing its phase mask. For this single new-file copy, the real
+VFS/FAT/cache/BOT/UHCI fixture measured six checkpoints for 5,458,058 bytes,
+including the final partial MiB batch, and one checkpoint carrying NAMES.
+Both 64 KiB and 1 MiB application writes issue 199 WRITE(10)s and 25
+SYNCHRONIZE CACHE commands: 21 during writes, four at explicit commit,
+none at close; modeled time is identical at 6,239 ms. Default write-through
+removable policy stays at 336 versus 84 flushes.
+
+The corrected oracle retains equal time/write/flush counts across application
+chunk sizes and the fourfold default-policy comparison. It separately checks
+at most `ceil(bytes / MiB)` checkpoints, exactly one name-publication
+checkpoint, at most `4 * ceil(bytes / MiB) + 1` flushes and no close flush.
+The previous fractional-MiB rate incorrectly excluded both the partial
+batch and the creation phase. Only the test and its observations changed;
+no cache policy, durability boundary, phase or production limit changed.
+
+Final-round merge of fx-ndis onto the integration head (2026-12-19): since
+fx-fatalias, FAT creates an upper-case 8.3 name such as `CHUNK.BIN` without
+long-name slots, as Windows 98 does (see `vfs-storage-contract.md`), so this
+copy has no NAMES phase. Measured on the merged tree: 6 checkpoints, none
+carrying NAMES, 24 SYNCHRONIZE CACHE (4 per checkpoint) and 198 WRITE(10)
+for both chunk sizes. The oracle now requires zero name checkpoints and at
+most `4 * ceil(bytes / MiB)` flushes plus one per name checkpoint.

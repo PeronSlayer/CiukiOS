@@ -8,6 +8,9 @@
 extern int audio_power_quiesce(void);
 extern int usb_power_quiesce(void);
 extern int net_power_quiesce(void);
+/* NDIS Shutdown is terminal, before the hardware fence, never standby.
+ * Private optional bridge for kernels/harnesses without foreign drivers. */
+extern void ndis_native_system_shutdown(void) __attribute__((weak));
 extern bool input_power_resume_ready(void) __attribute__((weak));
 /* fx-cardbus round 2 (drivers/pcmcia/kernel_hooks.c; weak for the
  * harnesses without the PC Card port): Linux's PM core phases for the
@@ -83,6 +86,7 @@ int power_devices_quiesce(void)
     int e=terminal_begin();if(e)return e;
     e = display_prepare();
     if (!e && display_addin_power_down) display_addin_power_down();
+    if (!e && ndis_native_system_shutdown) ndis_native_system_shutdown();
     if (!e) e = net_power_quiesce();
     if (!e) e = audio_power_quiesce();
     if (!e) e = usb_power_quiesce();
@@ -111,7 +115,11 @@ int power_devices_quiesce_terminal(void)
      * state after the DOS owner returned it (core/power.c; never a refusal). */
     if (!e && power_shutdown_display) power_shutdown_display();
     if (!e && display_addin_power_down) display_addin_power_down();
-    if (!e) { stage("network"); e = refuse(CIUKI_POWER_COMPONENT_NETWORK, 0, net_power_quiesce()); }
+    if (!e) {
+        stage("network");
+        if (ndis_native_system_shutdown) ndis_native_system_shutdown();
+        e = refuse(CIUKI_POWER_COMPONENT_NETWORK, 0, net_power_quiesce());
+    }
     if (!e) { stage("audio"); e = refuse(CIUKI_POWER_COMPONENT_AUDIO, 0, audio_power_quiesce()); }
     if (!e) { stage("usb"); e = refuse(CIUKI_POWER_COMPONENT_USB, 0, usb_power_quiesce()); }
     if (!e) {

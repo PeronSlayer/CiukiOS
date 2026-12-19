@@ -15,6 +15,7 @@
  * with independent parsers. */
 #define _POSIX_C_SOURCE 200809L
 #include "../../../apps/w32srv/registry.h"
+#include "../../../apps/w32srv/driver_pack.h"
 #include <w32/base.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -356,6 +357,11 @@ static void source_tree(uint32_t root, const char *path, unsigned wide_keys)
     CODE(RegSetValueExA(k, "Binary", 0, 3, blob, sizeof(blob)), 0);
     CODE(RegSetValueExA(k, "Empty", 0, 3, NULL, 0), 0);
     CODE(RegSetValueExA(k, "None", 0, 0, blob, 2), 0);
+    static const uint8_t numeric[] = {0xff,0xee,0xdd,0xcc,0xbb,0xaa,0x99,0x88};
+    CODE(RegSetValueExA(k, "BigEndian", 0, 5, numeric, 4), 0);
+    CODE(RegSetValueExA(k, "Qword", 0, 11, numeric, 8), 0);
+    CODE(RegSetValueExA(k, "Opaque", 0, 65535, blob, sizeof(blob)), 0);
+    CODE(RegSetValueExA(k, "EmptyOpaque", 0, 0x38, NULL, 0), 0);
     set_dword(k, "Counter", 7);
     sub = create(k, "Software\\Microsoft\\Windows\\CurrentVersion\\Run"); set_text(sub, "Tray", "C:\\WINDOWS\\SYSTRAY.EXE"); RegCloseKey(sub);
     sub = create(k, "Empty Key"); RegCloseKey(sub);
@@ -535,6 +541,15 @@ static void import(const char *file)
     CODE(RegLoadKeyA(HKU, "Imported", file), 0);
     dump(HKU, "Imported", at("import.txt"));
     CODE(RegUnLoadKeyA(HKU, "Imported"), 0);
+    stop();
+}
+static void import_error(const char *file)
+{
+    start(at("store"), 0);
+    CODE(RegLoadKeyA(HKU, "Imported", file), 1009);
+    uint32_t key=0;
+    CODE(RegOpenKeyExA(HKU, "Imported", 0, 1, &key), 2);
+    CHECK(!leftovers());
     stop();
 }
 
@@ -737,6 +752,17 @@ static void replace(void)
     start(at("store"), 0);
     uint32_t k = create(HKLM, "Software\\OldMarker"); set_text(k, "v", "old"); RegCloseKey(k);
     k = create(HKLM, "Software\\NewMarker"); set_text(k, "v", "new"); RegCloseKey(k);
+    /* Trusted broker metadata, saved into the caller's replacement too.
+     * Ordinary whole-hive replacement must relinquish the old claim and
+     * must not import the image's copy, even if its bytes are identical. */
+    struct wr_key *software=wr_walk(&server,0,"Software"),*ciukios=wr_child(&server,software,"CiukiOS");CHECK(software);
+    if(!ciukios) ciukios=wr_add_key(&server,software,"CiukiOS",0);CHECK(ciukios);
+    struct wr_key *packs=wr_add_key(&server,ciukios,"DriverPacks",0);CHECK(packs);
+    struct wr_key *metadata=wr_add_key(&server,packs,"Ownership",0);CHECK(metadata);
+    struct { uint32_t version,size;struct ndp_reg_object object;uint8_t owner[32]; } claim={.version=1,.owner={1}};
+    claim.size=sizeof(claim);claim.object.root=NDP_HKLM;claim.object.kind=NDP_OBJECT_VALUE;
+    strcpy(claim.object.key,"Software\\OldMarker");strcpy(claim.object.name,"v");
+    CODE(wr_put(&server,metadata,"00000000",3,&claim,sizeof(claim)),0);
     /* the new machine hive: the current one with OldMarker removed */
     CODE(RegSaveKeyA(HKLM, at("system.new"), NULL), 0);
     CODE(RegLoadKeyA(HKLM, "Edit", at("system.new")), 0);
@@ -759,6 +785,7 @@ static void replace(void)
     start(at("store"), 0);
     CHECK(!key_exists(HKLM, "Software\\OldMarker"));
     CHECK(text_is(HKLM, "Software\\NewMarker", "v", "new"));
+    CHECK(!key_exists(HKLM,WR_RESERVED_DRIVER_PACKS));
     CHECK(size_of(record) == 0);
     stop();
     /* the replacement persisted through the commit */
@@ -1068,6 +1095,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "errors")) errors();
     else if (!strcmp(argv[1], "roundtrip")) roundtrip();
     else if (!strcmp(argv[1], "import")) { CHECK(argc == 4); import(argv[3]); }
+    else if (!strcmp(argv[1], "import-error")) { CHECK(argc == 4); import_error(argv[3]); }
     else if (!strcmp(argv[1], "concurrent")) concurrent();
     else if (!strcmp(argv[1], "atomic")) atomic();
     else if (!strcmp(argv[1], "secure")) secure();

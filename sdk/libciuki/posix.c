@@ -276,7 +276,12 @@ int ciuki_devices(struct ciuki_devices_info *i) { return RET(CU_CALL(DEVICES,CU_
 int ciuki_firmware_inventory(struct ciuki_firmware_page *i) { return RET(CU_CALL(DEVICES,CU_PTR(i),sizeof(*i),0,0,0,0)); }
 int ciuki_hardware_inventory(struct ciuki_hardware_info *i) { return RET(CU_CALL(DEVICES,CU_PTR(i),sizeof(*i),0,0,0,0)); }
 int ciuki_driver_catalog(struct ciuki_driver_catalog *i) { return RET(CU_CALL(DEVICES,CU_PTR(i),sizeof(*i),0,0,0,0)); }
+int ciuki_device_children(struct ciuki_device_children *i) { return RET(CU_CALL(DEVICES,CU_PTR(i),sizeof(*i),0,0,0,0)); }
+int ciuki_device_children_page(struct ciuki_device_children_page *i) { return RET(CU_CALL(DEVICES,CU_PTR(i),sizeof(*i),0,0,0,0)); }
 int ciuki_driver_control(struct ciuki_driver_control *i) { return RET(CU_CALL(DRIVER_CONTROL,CU_PTR(i),sizeof(*i),0,0,0,0)); }
+int ciuki_isa_device(struct ciuki_isa_device *i) { return RET(CU_CALL(ISA_DEVICE,CU_PTR(i),sizeof(*i),0,0,0,0)); }
+int ciuki_isa_resources(struct ciuki_isa_resources *i) { return RET(CU_CALL(ISA_DEVICE,CU_PTR(i),sizeof(*i),0,0,0,0)); }
+int ciuki_ndis_device(struct ciuki_ndis_device *i) { return RET(CU_CALL(NDIS_DEVICE,CU_PTR(i),sizeof(*i),0,0,0,0)); }   /* fx-ndis round 31 */
 int ciuki_pccard(struct ciuki_pccard_control *i) { return RET(CU_CALL(PCCARD,CU_PTR(i),sizeof(*i),0,0,0,0)); }   /* fx-cardbus: call 107 */
 int ciuki_display_recovery_query(struct ciuki_display_recovery *i) { return (int32_t)CU_CALL(DISPLAY,CIUKI_DISPLAY_RECOVERY_QUERY,CU_PTR(i),0,0,0,0); }
 int ciuki_display_recovery_retry(struct ciuki_display_recovery *i) { return (int32_t)CU_CALL(DISPLAY,CIUKI_DISPLAY_RECOVERY_RETRY,CU_PTR(i),0,0,0,0); }

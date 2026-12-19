@@ -207,6 +207,11 @@ static void device_protect(const char *name, DWORD access, HANDLE h) {
 }
 static HANDLE create_file(const char *name, DWORD access, DWORD share, SECURITY_ATTRIBUTES *sa, DWORD disposition,
                           DWORD flags);
+/* fx-ndis round 31 (lead decision 4): NDIS control devices (ndisdev.c). */
+extern int k32_ndisdev_name(const char *) __attribute__((weak));
+extern HANDLE k32_ndisdev_open(const char *, DWORD, DWORD, DWORD) __attribute__((weak));   /* round 32: + flags */
+extern int k32_ndisdev_handle(HANDLE) __attribute__((weak));
+extern BOOL k32_ndisdev_ioctl(HANDLE, DWORD, void *, DWORD, void *, DWORD, DWORD *, OVERLAPPED *) __attribute__((weak));
 HANDLE W32API CreateFileA(const char *name, DWORD access, DWORD share,
                           SECURITY_ATTRIBUTES *sa, DWORD disposition,
                           DWORD flags, HANDLE template) {
@@ -250,6 +255,11 @@ static HANDLE create_file(const char *name, DWORD access, DWORD share, SECURITY_
   if (ciuki_dos_device_name(name, &device) && device.kind >= CIUKI_DOSDEV_CON && k32_console_open &&
       k32_console_active && k32_console_active())
     return console_file(name, &device, access, disposition);
+  /* A \\.\ name an NDIS driver registered; any other falls through. */
+  if (k32_ndisdev_name && k32_ndisdev_name(name)) {
+    HANDLE ndis = k32_ndisdev_open(name, access, share, flags);
+    if (ndis != K32_INVALID || GetLastError() != 2) return ndis;
+  }
   if (k32_npipe_name && k32_npipe_name(name)) return k32_npipe_open(name, access, sa, flags);
   if (k32_mailslot_name && k32_mailslot_name(name)) return k32_mailslot_open(name, access, share, sa, flags);
   if (k32_ntdev_name && k32_ntdev_name(name)) return k32_ntdev_open(name, access, share, sa, disposition, flags);
@@ -1168,6 +1178,8 @@ BOOL W32API DeviceIoControl(HANDLE h, DWORD code, void *in, DWORD in_size,
   k32_trace_before("DeviceIoControl",code);
   if (ntdev_handle(h))   /* fx-safedisc round 4: \\.\Secdrv, the NT drive names */
     return k32_ntdev_ioctl(h, code, in, in_size, out, out_size, done, ov);
+  if (k32_ndisdev_handle && k32_ndisdev_handle(h))   /* fx-ndis round 31 */
+    return k32_ndisdev_ioctl(h, code, in, in_size, out, out_size, done, ov);
   if (done)
     *done = 0;
   if (code == W32_FSCTL_GET_COMPRESSION || code == W32_FSCTL_SET_COMPRESSION)

@@ -21,6 +21,8 @@ struct rb_kernel {
     uint64_t peer_queries;
 };
 int rb_kernel_init(struct rb_kernel *,struct rb_authority *);
+struct rb_ndp_store;
+void rb_kernel_ndp_init(struct rb_kernel *,struct rb_ndp_store *);
 int rb_kernel_accept(struct rb_kernel *,uintptr_t *lease,int *fd,uint32_t *generation);
 void rb_kernel_retire(struct rb_kernel *,uintptr_t lease);
 int rb_kernel_live(struct rb_kernel *,uintptr_t lease);

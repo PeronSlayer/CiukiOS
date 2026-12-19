@@ -259,6 +259,12 @@ MAP = {
         'CIUKI_SYS_MAILSLOT': ('live process; global mailslot names; own ends only', 'tests/host/proc/mailslot_test.c::mailslot_security'),
         # fx-kmod K1 (KM13): the driver control request; the kernel owns the request after submission.
         'CIUKI_SYS_DRIVER_CONTROL': ('administrator or SYSTEM (as call99 SETTING); QUERY/CANCEL the same', 'tests/host/kmod_request_test.c::kmod_request_call'),
+        # fx-ndis round 31 (lead decision 4): an NDIS driver's NdisMRegisterDevice control device;
+        # handles are bound to the opening process (EBADF for any other) and closed at its exit.
+        'CIUKI_SYS_NDIS_DEVICE': ('administrator or SYSTEM (as call 106); handles bound to the opening process',
+                                  'tests/host/ndis/r31_control_device.inc::r31_ioctl(k,8,buffered,in,2,out,2,&io)==-EBADF'),
+        'CIUKI_SYS_ISA_DEVICE': ('any live process: copied inventory/Resources reads; live administrator or SYSTEM: forced/automatic boot settings',
+                               'tests/host/ndis/isa_syscall_test.c::main'),
         # fx-cardbus: the PC Card sockets; Stop as USB safe removal (lead decision, round 2 item 4).
         'CIUKI_SYS_PCCARD': ('QUERY any live process; STOP the interactive session or SYSTEM (as USB safe removal)', 'tests/host/pcmcia/syscall_test.c::STOP for the interactive session or SYSTEM'),
         'CIUKI_SYS_BLOCK_JOB': ('private invocation grant: only the kernel-selected worker task; bounded journal I/O, revoked on completion',

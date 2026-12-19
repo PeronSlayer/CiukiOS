@@ -188,6 +188,14 @@ class KernelLatencyTests(unittest.TestCase):
             ('drivers/pcmcia/kernel_platform.c', 'isa_detach'): ['pic_mask(m->irq)'],
             ('drivers/com.c', 'pccard_line_attach'): ['pic_unmask(irq)'],
             ('drivers/com.c', 'pccard_line_detach'): ['pic_mask(irq)'],
+            # fx-ndis round 34 (lead decision 1: contain a faulting ISA card at the
+            # interrupt controller): an ISA network card has no INTx disable bit, so its
+            # line is the isolated host's source mask (userhost.c masks the source while
+            # the host's ISR/DPC run and rearms it after, as the PCI INTx disable bit; the
+            # host's stop/fault masks it). isa_original_fence masks the old line once
+            # while the configuration manager reprograms a card's resources.
+            ('ndis/native.c', 'isa_mask'): ['pic_mask(line)', 'pic_unmask(line)'],
+            ('ndis/native.c', 'isa_original_fence'): ['pic_mask(x->start==2?9:x->start)'],
         }
         actual = {}
         call = re.compile(r'\bpic_(?:mask|unmask)\s*\(')

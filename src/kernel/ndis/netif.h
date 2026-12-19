@@ -1,4 +1,4 @@
-/* Explicit publication after qualified initialization. GPL-2.0-only */
+/* Explicit publication after functional initialization and packet checks. GPL-2.0-only */
 #ifndef CIUKI_NDIS_NETIF_H
 #define CIUKI_NDIS_NETIF_H
 #include "native.h"

@@ -32,16 +32,21 @@ int ndis_channel_init(struct ndis_channel *c,struct ndis_channel_shared *s,uint3
     ndis_ring_init(&c->tx,&s->tx,gen,c,wake,tx_complete);
     return refill(c);
 }
+int ndis_channel_irda(struct ndis_channel *c)
+{
+    if(!c || !c->live || c->tx_published || c->rx.consumed || c->shared->rx.published) return 0;
+    c->rx.irda=c->tx.irda=true;return 1;
+}
 int ndis_channel_send(struct ndis_channel *c,const uint8_t *frame,unsigned length,uint32_t *token)
 {
-    if(!c || !c->live || !frame || !token || length<14 || length>NDIS_RING_FRAME ||
+    if(!c || !c->live || !frame || !token || length<(c->tx.irda?2u:14u) || length>(c->tx.irda?NDIS_RING_FRAME:NDIS_ETH_FRAME) ||
        c->tx.next_token==UINT32_MAX) return -1;
     /* The ring descriptor at the next publication index cannot be reused
      * until its previous token completed, even for out-of-order completions. */
     unsigned slot=c->tx_published%NDIS_RING_SLOTS;
     if(c->tx.slot[slot].busy) return 0;
     uint32_t id=++c->tx.next_token;c->tx.slot[slot].token=id;c->tx.slot[slot].busy=true;
-    unsigned wire=length<60?60:length;
+    unsigned wire=!c->tx.irda && length<60?60:length;
     memcpy(c->shared->tx.frames[slot],frame,length);
     if(wire>length) memset(c->shared->tx.frames[slot]+length,0,wire-length);
     c->shared->tx.descriptor[slot]=(struct ndis_ring_descriptor){c->tx.generation,id,slot,

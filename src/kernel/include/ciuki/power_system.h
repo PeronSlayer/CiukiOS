@@ -38,6 +38,13 @@ void power_system_slept(const struct process *caller, uint32_t action, int32_t r
  * console desktop re-reads the machine's power settings (buttons, lid,
  * hibernation). Weak: host harnesses of the service have no power.c. */
 void power_settings_changed(void) __attribute__((weak));
+/* fx-ndis round 11 (core/power.c): the power settings the console desktop
+ * last reported with POLICY version 2; false until one arrived. Weak: host
+ * harnesses without core/power.c use the CiukiOS defaults. */
+struct ciuki_power_policy2;
+bool power_settings_snapshot(struct ciuki_power_policy2 *out) __attribute__((weak));
+int power_settings_check(const struct ciuki_power_policy2 *p);
+void power_settings_store(const struct ciuki_power_policy2 *p);
 /* Call 73 B=SYSTEM (core/syscall.c): C=record, D=sizeof. */
 int32_t power_system_call(uint32_t address, uint32_t bytes) __attribute__((weak));
 /* The operation on a validated record, for `caller` (host tests). */

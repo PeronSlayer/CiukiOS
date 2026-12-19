@@ -3,6 +3,7 @@
 #include "internal.h"
 #include "acclib.h"
 #include <ciuki/registry.h>
+#include "device.h"
 static struct {
     bool used;
     unsigned space;
@@ -46,5 +47,65 @@ bool fw_region_check(unsigned space, uint64_t a, unsigned width, const ACPI_PCI_
             if (present && r->start <= 0xcf8 && r->end >= 0xd00) return true;
         } else if (r->start <= a && r->end >= end) return true;
     }
-    return false;
+    return space==0 && fw_device_port(a,width);
+}
+
+/* A CM _SRS/_DIS transaction may address firmware configuration ports
+ * outside the device's assigned I/O windows (for example Super I/O index
+ * and data ports). Lend only previously unowned bytes, on the worker that
+ * entered this scope. The ordinary region policy remains in effect for
+ * memory/PCI and for every other AML evaluation. */
+struct config_port { struct config_port *next;int handle;gen_t generation; };
+static struct config_port *config_ports;
+static bool configuring;
+static uint64_t configuring_thread;
+int registry_claim(enum res_type,uint32_t,uint32_t,const char *,bool) __attribute__((weak));
+int registry_activate(int,gen_t) __attribute__((weak));
+int registry_quiesce(int,gen_t,registry_idle_proof_fn) __attribute__((weak));
+int registry_release(int,gen_t) __attribute__((weak));
+int registry_quarantine(int,gen_t) __attribute__((weak));
+int fw_device_ports_begin(void)
+{
+    if(!fw_os) return -95;
+    uint32_t flags=fw_os->lock();
+    if(configuring || config_ports) { fw_os->unlock(flags);return -16; }
+    configuring=true;configuring_thread=fw_os->thread();fw_os->unlock(flags);return 0;
+}
+static bool config_idle(int handle,gen_t generation)
+{ (void)handle;(void)generation;return !configuring; /* synchronous PIO, worker has returned from AML */ }
+void fw_device_ports_end(bool safe)
+{
+    configuring=false;
+    while(config_ports) {
+        struct config_port *p=config_ports;config_ports=p->next;
+        if(safe && registry_quiesce && registry_release && !registry_quiesce(p->handle,p->generation,config_idle))
+            (void)registry_release(p->handle,p->generation);
+        else if(registry_quarantine) (void)registry_quarantine(p->handle,p->generation);
+        fw_os->free(p);
+    }
+}
+bool fw_device_port(uint64_t a,unsigned width)
+{
+    if(!configuring || configuring_thread!=fw_os->thread() || a>65535 ||
+       (width!=8 && width!=16 && width!=32) || width/8u>65536-a) return false;
+    /* A byte index write followed by a word/dword access must not collide
+     * with this same transaction's narrower lease. Claim each uncovered
+     * byte; the native operation still runs only after the whole span fits. */
+    if(width>8) {
+        for(unsigned i=0;i<width/8u;i++) if(!fw_device_port(a+i,8)) return false;
+        return true;
+    }
+    for(struct config_port *p=config_ports;p;p=p->next) {
+        const struct resource *r=registry_get((unsigned)p->handle);
+        if(registry_valid(p->handle,p->generation) && r && r->state==RS_ACTIVE && r->start<=a && r->end>=a+width/8u) return true;
+    }
+    if(!registry_claim || !registry_activate || !registry_release || !registry_quiesce || !registry_quarantine) return false;
+    struct config_port *p=fw_os->alloc(sizeof(*p));if(!p) return false;
+    int handle=registry_claim(RES_PORT,(uint32_t)a,(uint32_t)a+width/8u,"acpi-config",false);
+    if(handle<0) { fw_os->free(p);return false; }
+    const struct resource *r=registry_get((unsigned)handle);
+    if(!r) { fw_os->free(p);return false; }
+    p->handle=handle;p->generation=r->generation;p->next=config_ports;config_ports=p;
+    if(registry_activate(handle,p->generation)) return false;
+    return true;
 }

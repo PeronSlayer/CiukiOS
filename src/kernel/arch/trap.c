@@ -22,6 +22,7 @@ extern void ndis_execution_timer(struct trap_frame *) __attribute__((weak));
 extern void ndis_execution_irq_enter(void) __attribute__((weak));
 extern void ndis_execution_irq_leave(void) __attribute__((weak));
 extern bool ndis_user_trap(struct trap_frame *) __attribute__((weak));
+extern bool ndis_system_vm_native_trap(struct trap_frame *) __attribute__((weak));
 extern void ndis_user_timer(void) __attribute__((weak));
 
 extern char copy_user_fault_start[], copy_user_fault_end[], copy_user_fixup[];
@@ -162,7 +163,8 @@ void trap_dispatch(struct trap_frame *tf)
             if (cpu_irqoff_mark) cpu_irqoff_mark(CPU_IRQOFF_IRQ_EXIT);
             crit_end();
         }
-        if (!dosvm_trap || !dosvm_trap(tf)) biosvm_trap(tf);
+        if ((!ndis_system_vm_native_trap || !ndis_system_vm_native_trap(tf)) &&
+            (!dosvm_trap || !dosvm_trap(tf))) biosvm_trap(tf);
         cpu_user_return();
         return;
     }

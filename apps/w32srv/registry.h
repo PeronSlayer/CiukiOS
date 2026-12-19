@@ -232,6 +232,9 @@ struct wr_server {
         char path[W32R_PC_PATH], name[W32R_PC_NAME];
     } print_conn[W32R_PC_MAX];
     uint32_t print_conn_next;
+    /* Private prepared driver-pack batches; never an RPC-controlled token. */
+    uint64_t mutation;
+    int ownership_active;
 };
 /* The state of persistent or volatile hive h (h < WR_HIVE_MOUNT, or a
  * loaded mount); wr_hive_end bounds the indices in use. */
@@ -264,6 +267,9 @@ uint32_t wr_key_policy(struct wr_server *, struct wr_key *, uint32_t access);
  * writes it. RegReplaceKey's machine hive keeps the live subtree
  * (wr_hive_pending). */
 #define WR_RESERVED_RESTART "Software\\CiukiOS\\Restart"
+/* Driver-pack ownership records are protected by the same request policy.
+ * Whole-hive replacement drops these claims, including identical-byte data. */
+#define WR_RESERVED_DRIVER_PACKS "Software\\CiukiOS\\DriverPacks"
 int wr_reserved_key(const struct wr_key *);
 #define WR_CLIENT_MARKER "CiukiOS Win32 Client (f5-07B)"
 uint32_t wr_client_join(struct wr_server *, uint32_t pid);

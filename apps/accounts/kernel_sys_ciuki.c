@@ -16,6 +16,17 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include "../../sdk/private/ndis_store.h"
+
+int acct_sys_driver_store(struct nds_request *r,const void *manifest,const void *sources,const char *root,void *out)
+{
+    if(!r) return -EINVAL;
+    r->manifest=manifest?CU_PTR(manifest):0;r->sources=sources?CU_PTR(sources):0;
+    r->root=root?CU_PTR(root):0;r->buffer=out?CU_PTR(out):0;
+    uint32_t result=CU_CALL(RECOVERY,CIUKI_RECOVERY_DRIVER_PACK,CU_PTR(r),sizeof(*r),0,0,0);
+    r->manifest=r->sources=r->root=r->buffer=0;
+    int e=ciuki_error(result);return e?-e:0;
+}
 
 int acct_sys_security(struct ciuki_security_args *a, const void *input, uint32_t input_bytes,
                       void *output, uint32_t output_bytes)

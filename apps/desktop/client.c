@@ -4326,6 +4326,10 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         desk_message(&reply, DESK_TASK_RESULT, 16); desk_put32(reply.data + 4, p.serial);
         desk_put32(reply.data + 8, DESK_SETTINGS); desk_put32(reply.data + 12, (uint32_t)result);
         desk_queue(d, i, &reply);
+        /* fx-ndis round 33 (lead decision 7): the Control Panel's "System
+         * Settings Change" Yes restarts as Windows' RestartDialog does
+         * (ExitWindowsEx(EWX_REBOOT)): programs are asked first (G3). */
+        if (!result && p.request == DESK_SETTINGS_RESTART && c->program == DESK_APP_CONTROL) desk_session_begin(d, 1);
         break;
     }
     case DESK_SOUND:

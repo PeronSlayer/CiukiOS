@@ -737,7 +737,9 @@ int main(void)
         for name, value in (('TIME', 97), ('FILE_INFO', 98), ('RECOVERY', 99),
                             ('NET_INFO', 100), ('SECURITY', 101), ('NPIPE', 102),
                             ('SURFACE_REOPEN', 103), ('PRIORITY', 104),
-                            ('MAILSLOT', 105), ('DRIVER_CONTROL', 106)):
+                            ('MAILSLOT', 105), ('DRIVER_CONTROL', 106),
+                            ('PCCARD', 107), ('BLOCK_JOB', 108),     # fx-cardbus 107, main's block job 108
+                            ('ISA_DEVICE', 109), ('NDIS_DEVICE', 110)):  # fx-ndis
             self.assertEqual(re.findall(r'^\s*CIUKI_SYS_' + name + r'\s*=\s*(\d+)\s*,',
                                         syscalls, re.M), [str(value)], name)
         for name, value in (('REBOOT', 1), ('OFF', 2), ('QUERY', 3), ('CAN_REBOOT', 1), ('CAN_OFF', 2)):

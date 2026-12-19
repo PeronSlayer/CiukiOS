@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/shell.h>
 #include "../../../src/shared/native_locations.h"
+#include "../../private/csidl_folders.h"
 void *shell_alloc(DWORD n) { return HeapAlloc(GetProcessHeap(),8,n); }
 void shell_free(void *p) { if(p)HeapFree(GetProcessHeap(),0,p); }
 int shell_copy(char *out,DWORD cap,const char *s) {
@@ -69,27 +70,7 @@ int shell_mkdirs(const char *path) {
 /* Machine locations: the common (all-users) folders and, for a process
  * with no profile (SYSTEM tools, the pre-logon bootstrap), the Windows 98
  * single-user layout. */
-static const struct {unsigned id;const char *path;} folders[]={
- {0,"C:\\WINDOWS\\Desktop"},{2,"C:\\WINDOWS\\Start Menu\\Programs"},
- {6,"C:\\WINDOWS\\Favorites"},{21,"C:\\WINDOWS\\Templates"},
- {5,"C:\\Documents"},{7,"C:\\WINDOWS\\Start Menu\\Programs\\StartUp"},
- {8,"C:\\WINDOWS\\Recent"},{9,"C:\\WINDOWS\\SendTo"},
- {11,"C:\\WINDOWS\\Start Menu"},{16,"C:\\WINDOWS\\Desktop"},
- {20,"C:\\WINDOWS\\FONTS"},{22,"C:\\WINDOWS\\Start Menu"},
- {23,"C:\\WINDOWS\\Start Menu\\Programs"},{24,"C:\\WINDOWS\\Start Menu\\Programs\\StartUp"},
- {25,"C:\\WINDOWS\\Desktop"},{26,"C:\\WINDOWS\\Application Data"},
- {28,"C:\\WINDOWS\\Application Data"},
- {32,"C:\\WINDOWS\\Temporary Internet Files"},{33,"C:\\WINDOWS\\Cookies"},
- {34,"C:\\WINDOWS\\History"},
- {35,"C:\\WINDOWS\\Application Data"},{36,"C:\\WINDOWS"},
- {37,"C:\\WINDOWS\\SYSTEM"},{38,"C:\\Program Files"},
- {40,0},
- {13,"C:\\Documents\\Music"},{14,"C:\\Documents\\Videos"},
- {19,"C:\\WINDOWS\\NetHood"},{27,"C:\\WINDOWS\\PrintHood"},{39,"C:\\Documents\\Pictures"},
- {31,"C:\\WINDOWS\\Favorites"},{45,"C:\\WINDOWS\\Templates"},
- {53,"C:\\Documents\\Music"},{54,"C:\\Documents\\Pictures"},{55,"C:\\Documents\\Videos"},
- {43,"C:\\Program Files\\Common Files"},{46,"C:\\Documents"}
-};
+static const struct {unsigned id;const char *path;} folders[]={ CIUKI_CSIDL_MACHINE_FOLDERS };
 extern LONG W32API RegOpenKeyExA(DWORD,const char *,DWORD,DWORD,DWORD *);
 extern LONG W32API RegQueryValueExA(DWORD,const char *,void *,DWORD *,void *,DWORD *);
 extern LONG W32API RegCloseKey(DWORD);

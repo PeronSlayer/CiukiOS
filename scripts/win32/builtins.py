@@ -225,6 +225,9 @@ def build(out=None):
     # fx-dosfromwin: the DOS agent the kernel starts for MS-DOS programs.
     from scripts.win32 import dosagent
     dosagent.build(out)
+    # fx-ndis round 13: the device co-installer helper Device Manager starts.
+    from scripts.win32 import ndhelper
+    ndhelper.build(out)
     binary=struct.pack('<II',1,len(store['dlls']))
     for dll in store['dlls']:
         binary+=struct.pack('<64s65s3xII4H',dll['name'].encode(),dll['sha256'].encode(),dll['base'],dll['size'],*dll['version'])

@@ -174,6 +174,8 @@ _Static_assert(sizeof(struct test_id) == PCC_DEVICE_ID_SIZE, "pcmcia_device_id l
 static const struct test_id client_ids[] = {
     { .match_flags = 0x0010 | 0x0020 | 0x0200, .prod_id_hash = { 0xad180345, 0x9d58d392, 0, 0 },
       .prod_id = { "KTI", "PE520 PLUS", 0, 0 }, .cisfile = "cis/PE520.cis" },
+    /* Authored two-entry CIS below, without the replacement-CIS flag. */
+    { .match_flags = 0x0001 | 0x0002, .manf_id = 0x0161, .card_id = 0x0010 },
     { 0 },
 };
 static struct {
@@ -186,6 +188,9 @@ static struct {
     uint8_t manfid[8];
     size_t manfid_len;
 } cl;
+static bool reject_probe;
+static struct pcc_dev *rejected_dev;
+static uint32_t rejected_generation;
 static bool client_irq(unsigned irq, void *cookie)
 {
     (void)irq;
@@ -206,6 +211,11 @@ static int client_check(struct pcc_state *s, void *data)
 static int client_probe(struct pcc_dev *d, const struct pcc_state *s)
 {
     cl.dev = d; cl.probe = *s; cl.probes++;
+    if (reject_probe) {
+        rejected_dev = d; rejected_generation = pcc_generation(d);
+        CHECK(pcc_retain(d, rejected_generation));
+        return -ENOMEM;
+    }
     struct pcc_state st = *s;
     st.config_flags |= 0x0001 | 0x0800;  /* CONF_ENABLE_IRQ | CONF_AUTO_SET_IO */
     int e = pcc_loop_config(d, &st, client_check, 0);
@@ -216,16 +226,25 @@ static int client_probe(struct pcc_dev *d, const struct pcc_state *s)
     /* get_hwinfo's attribute window */
     st.resource[2].flags |= 0x20 | 0x01; /* WIN_MEMORY_TYPE_AM | WIN_ENABLE */
     st.resource[2].start = st.resource[2].end = 0;
-    cl.window_result = pcc_request_window(d, &st, 2, 0);
+    cl.window_result = pcc_request_window_owned(d, pcc_generation(d), &st, 2, 0);
     if (!cl.window_result) {
         void *v = pcc_ioremap(st.resource[2].start, st.resource[2].end - st.resource[2].start + 1);
         cl.attr_phys = st.resource[2].start;
-        (void)pcc_map_mem_page(d, &st, 2, 0);
+        CHECK(pcc_modify_window_owned(d, pcc_generation(d), &st, 2, 0x21, 250) == 0);
+        CHECK(pcc_map_mem_page_owned(d, pcc_generation(d), &st, 2, 0) == 0);
         cl.cis0 = pcp_mmio_read(v, 1);
         pcc_iounmap(v);
-        (void)pcc_release_window(d, &st, 2);
+        CHECK(pcc_release_window_owned(d, pcc_generation(d), &st, 2) == 0);
     }
     cl.manfid_len = pcc_get_tuple(d, 0x20, cl.manfid, sizeof(cl.manfid));   /* CISTPL_MANFID */
+    int lease;uint32_t lease_generation;
+    CHECK(pcc_resource_lease(d,pcc_generation(d),0,&lease,&lease_generation)==0 && lease>=0 && lease_generation);
+    CHECK(pcc_resource_lease(d,pcc_generation(d)+1,0,&lease,&lease_generation)==-ENODEV);
+    CHECK(pcc_resource_lease(d,pcc_generation(d),PCC_RESOURCES,&lease,&lease_generation)==-ENODEV);
+    CHECK(pcc_irq_gate(d,pcc_generation(d),true));
+    CHECK(pcc_irq_gate(d,pcc_generation(d),true));
+    CHECK(!pcc_irq_gate(d,pcc_generation(d)+1,false));
+    CHECK(pcc_irq_gate(d,pcc_generation(d),false));
     cl.irq_result = pcc_irq_attach(d, client_irq, &cl, "client");
     cl.state = st;
     return 0;
@@ -235,6 +254,10 @@ static void client_remove(struct pcc_dev *d)
     cl.removes++;
     cl.present_at_remove = pcc_dev_present(d);
     cl.detect_at_remove = pcc_card_detect(d);
+    struct pcc_state cleanup;
+    CHECK(pcc_cleanup_snapshot(d, pcc_generation(d), &cleanup) == 0);
+    CHECK(pcc_release_configuration(d, pcc_generation(d), &cl.state) == 0);
+    CHECK(pcc_release_io(d, pcc_generation(d), &cl.state) == 0);
     if (!cl.irq_result) pcc_irq_detach(d, &cl);
     pcc_disable_device(d, &cl.state);
     cl.dev = 0;
@@ -243,16 +266,26 @@ static int client_suspend(struct pcc_dev *d) { (void)d; cl.suspends++; return cl
 static int client_resume(struct pcc_dev *d) { (void)d; cl.resumes++; return cl.resume_error; }
 static struct pcc_driver client_driver = { .name = "test_cs", .id_table = client_ids, .probe = client_probe,
     .remove = client_remove, .suspend = client_suspend, .resume = client_resume };
-static void client_card(struct mbridge *b, unsigned sock, unsigned irq)
+static void client_card(struct mbridge *b, unsigned sock, unsigned irq, bool repeated)
 {
     memset(&cl, 0, sizeof(cl));
     make_card16("PE520.cis", 0x0fd0);
+    if (repeated) {
+        /* Preserve the real dump in the other case. This authored variant
+         * has two distinct CFTABLE_ENTRY tuples in the same CIS chain. */
+        cis_buf[0x11] = '1';
+        cis_buf[0x37] = 2;
+        memmove(cis_buf + 0x46 + 11, cis_buf + 0x46, card16.cis_len - 0x46);
+        memcpy(cis_buf + 0x46, cis_buf + 0x3b, 11);
+        cis_buf[0x48] = 0xc2;
+        card16.cis_len += 11;
+    }
     sim_insert(b, &card16);
     CHECK(wait_state(sock, T_SOCKET_PRESENT, T_SOCKET_PRESENT, 4000));
     sim_sleep_ms(500);
     CHECKF(cl.probes == 1 && cl.probe.manf_id == 0x0161 && cl.probe.card_id == 0x0010 && cl.probe.has_manf_id &&
            cl.probe.irq == irq && cl.probe.prod_id[0] && !strcmp(cl.probe.prod_id[0], "KTI") &&
-           cl.probe.prod_id[1] && !strcmp(cl.probe.prod_id[1], "PE520 PLUS") && cl.probe.config_base == 0x0fd0,
+           cl.probe.prod_id[1] && !strcmp(cl.probe.prod_id[1], repeated ? "PE521 PLUS" : "PE520 PLUS") && cl.probe.config_base == 0x0fd0,
            "probe %u manf %x card %x irq %u base %x", cl.probes, cl.probe.manf_id, cl.probe.card_id, cl.probe.irq, cl.probe.config_base);
     struct tprobe_device dev;
     CHECKF(cl.configured && cl.checks >= 1 && tprobe_device(sock, 0, &dev) && dev.locked && dev.bound &&
@@ -278,7 +311,83 @@ static void test_client_bridge(void)
 {
     CHECK(pcc_driver_register(&client_driver) == 0 && client_driver.port);
     /* the Ricoh: an ISA line from the autoprobe; surprise removal */
-    client_card(ricoh, ricoh_sock, 5);
+    client_card(ricoh, ricoh_sock, 5, true);
+    struct pcc_dev *old = cl.dev;
+    uint32_t generation = pcc_generation(old);
+    CHECK(generation && pcc_owned(old, generation) && !pcc_retain(old, generation + 1));
+    struct pcc_state snapshot;
+    CHECK(pcc_snapshot(old, generation, &snapshot) == 0 && snapshot.socket == ricoh_sock &&
+          snapshot.func == cl.state.func && snapshot.config_base == cl.state.config_base);
+    uint8_t attribute[12]={0};
+    CHECK(pcc_attribute_transfer(old,generation,false,0,attribute,sizeof(attribute))==sizeof(attribute));
+    CHECK(!memcmp(attribute,cis_buf,sizeof(attribute))); /* odd bytes omitted */
+    CHECK(!pcc_attribute_transfer(old,generation+1,false,0,attribute,sizeof(attribute)));
+    CHECK(!pcc_attribute_transfer(old,generation,false,UINT32_MAX,attribute,1));
+    CHECK(pcc_attribute_transfer(old,generation,false,0x7fc,attribute,sizeof(attribute))==sizeof(attribute));
+    for(unsigned i=0;i<sizeof(attribute);i++) CHECK(attribute[i]==0xff); /* cross a window, beyond CIS */
+    /* Configuration memory is outside the donor's 512-byte CIS guard. */
+    uint8_t original=card16.cor[0],written=(uint8_t)(original^0x40u),readback=0;
+    CHECK(card16.function_base[0]/2u>512);
+    CHECK(pcc_attribute_transfer(old,generation,true,card16.function_base[0]/2u,&written,1)==1);
+    CHECK(card16.cor[0]==written);
+    CHECK(pcc_attribute_transfer(old,generation,false,card16.function_base[0]/2u,&readback,1)==1 && readback==written);
+    CHECK(pcc_attribute_transfer(old,generation,true,card16.function_base[0]/2u,&original,1)==1);
+    snapshot.resource[2]=(struct pcc_resource){.flags=0x21};
+    CHECK(tprobe_mem_fail(ricoh_sock,true,false));
+    int window_error=pcc_request_window_owned(old,generation,&snapshot,2,250);
+    CHECKF(window_error == -EIO && !(snapshot.resource[2].flags&0x1c), "request error %d flags %x",window_error,snapshot.resource[2].flags);
+    CHECK(tprobe_mem_fail(ricoh_sock,true,true));
+    snapshot.resource[2]=(struct pcc_resource){.flags=0x21};
+    window_error=pcc_request_window_owned(old,generation,&snapshot,2,250);
+    CHECKF(window_error == -EIO && (snapshot.resource[2].flags&0x1c), "request error %d flags %x",window_error,snapshot.resource[2].flags);
+    CHECK(pcc_release_window_owned(old,generation,&snapshot,2) == -EIO && (snapshot.resource[2].flags&0x1c));
+    CHECK(tprobe_mem_fail(ricoh_sock,false,false));
+    CHECK(pcc_release_window_owned(old,generation,&snapshot,2) == 0 && !(snapshot.resource[2].flags&0x1c));
+    CHECK(pcc_release_io(old, generation, &snapshot) == -EBUSY);
+    CHECK(tprobe_configuration_fail(ricoh_sock,true,false));
+    CHECK(pcc_release_configuration(old,generation,&snapshot)==-EIO);
+    CHECK(pcc_release_io(old,generation,&snapshot)==-EBUSY);
+    CHECK(tprobe_configuration_fail(ricoh_sock,false,true));
+    CHECK(pcc_release_configuration(old,generation,&snapshot)==-EIO);
+    CHECK(pcc_release_io(old,generation,&snapshot)==-EBUSY);
+    CHECK(tprobe_configuration_fail(ricoh_sock,false,false));
+    CHECK(pcc_release_configuration(old, generation, &snapshot) == 0);
+    CHECK(pcc_release_io(old, generation, &snapshot) == 0);
+    snapshot.resource[0].end = 32;
+    CHECK(pcc_request_io_owned(old, generation + 1, &snapshot) == -ENODEV);
+    CHECK(pcc_request_io_owned(old, generation, &snapshot) == 0);
+    snapshot.config_regs = 15;
+    const uint8_t values[4] = { 0x41, 0x12, 0x34, 0x56 };
+    CHECK(pcc_configure_owned(old, generation, &snapshot, values) == 0 && card16.cor[0] == 0x41);
+    cl.state = snapshot;
+    CHECK(pcc_retain(old, generation));
+    struct pcc_tuple *cursor = 0;
+    CHECK(pcc_tuple_open(old, generation + 1, 0x1b, 0, &cursor) == -ENODEV && !cursor);
+    CHECK(pcc_tuple_open(old, generation, 0x1b, 4, &cursor) == -EINVAL && !cursor);
+    CHECK(pcc_tuple_open(old, generation, 0x1b, 0, &cursor) == 0 && cursor);
+    uint8_t code = 0, length = 0;
+    CHECK(pcc_tuple_next(cursor, &code, &length) == 0 && code == 0x1b && length);
+    uint8_t first[255], second[255]; size_t copied = 0, total = 0;
+    CHECK(pcc_tuple_read(cursor, 0, first, sizeof(first), &copied, &total) == 0 && copied == length && total == length);
+    struct pcc_tuple *copy = 0;
+    uint8_t first_length = length;
+    copy=(struct pcc_tuple *)(uintptr_t)1;
+    CHECK(pcc_tuple_clone(cursor, 0x1b, 4, &copy) == -EINVAL && !copy);
+    copy=(struct pcc_tuple *)(uintptr_t)1;
+    CHECK(pcc_tuple_clone(NULL, 0x1b, 0, &copy) == -EINVAL && !copy);
+    CHECK(pcc_tuple_clone(cursor, 0x1b, 0, &copy) == 0 && copy);
+    CHECK(pcc_tuple_next(copy, &code, &length) == 0 && code == 0x1b && length);
+    CHECK(pcc_tuple_read(copy, 0, second, sizeof(second), &copied, &total) == 0 && first[0] != second[0]);
+    pcc_tuple_close(copy);
+    length = first_length;
+    CHECK(pcc_tuple_read(cursor, 0, second, 1, &copied, &total) == 0 && copied == 1 && total == length && second[0] == first[0]);
+    CHECK(pcc_tuple_read(cursor, length, 0, 0, &copied, &total) == 0 && !copied && total == length);
+    CHECK(pcc_tuple_read(cursor, length + 1u, second, sizeof(second), &copied, &total) == -EINVAL);
+    CHECK(pcc_tuple_next(cursor, &code, &length) == 0 && code == 0x1b && length);
+    CHECK(pcc_tuple_read(cursor, 0, second, sizeof(second), &copied, &total) == 0 && copied == length && first[0] != second[0]);
+    code = length = 0xa5;
+    CHECK(pcc_tuple_next(cursor, &code, &length) == -ENOSPC && code == 0xa5 && length == 0xa5);
+    CHECK(pcc_tuple_next(cursor, &code, &length) == -ENOSPC && code == 0xa5 && length == 0xa5);
     cl.suspend_error = -EBUSY;
     CHECK(pccard_suspend() == -EBUSY && !pccard_suspended() && card16.vcc == 50 && !cl.resumes);
     cl.suspend_error = 0;
@@ -297,20 +406,63 @@ static void test_client_bridge(void)
     pccard_resume_complete();
     cl.resume_error = 0;
     sim_remove(ricoh);
+    /* No cached presence can authorize work before pccardd handles CD. */
+    CHECK(!pcc_owned(old, generation) && !pcc_retain(old, generation));
+    /* Existing resource lifetime is distinct from new hardware admission. */
+    int retained_claim;uint32_t retained_generation;
+    CHECK(pcc_resource_lease(old,generation,0,&retained_claim,&retained_generation)==0);
     CHECK(wait_state(ricoh_sock, T_SOCKET_PRESENT | T_SOCKET_INUSE, 0, 4000));
     CHECKF(cl.removes == 1 && !cl.detect_at_remove, "surprise removal: removes %u detect %d", cl.removes, cl.detect_at_remove);
+    CHECK(pcc_resource_lease(old,generation,0,&retained_claim,&retained_generation)==-ENODEV);
+    CHECK(!pcc_owned(old, generation) && !pcc_retain(old, generation));
+    memset(&snapshot, 0x5a, sizeof(snapshot));
+    CHECK(pcc_snapshot(old, generation, &snapshot) == -ENODEV && snapshot.socket == 0x5a5a5a5au);
+    CHECK(pcc_tuple_next(cursor, &code, &length) == -ENODEV);
+    copy = (void *)1;
+    CHECK(pcc_tuple_clone(cursor, 0x1b, 0, &copy) == -ENODEV && !copy);
+    memset(second, 0xa5, sizeof(second)); copied = total = 999;
+    CHECK(pcc_tuple_read(cursor, 0, second, sizeof(second), &copied, &total) == -ENODEV && !copied && !total);
+    for (unsigned i = 0; i < sizeof(second); i++) CHECK(second[i] == 0xa5);
+    CHECK(!pcc_driver_of(old) && !pcc_client(old));
+    CHECK(pcc_cleanup_snapshot(old, generation, &snapshot) == -ENODEV);
+    CHECK(pcc_release_configuration(old, generation, &snapshot) == -ENODEV);
+    CHECK(pcc_release_io(old, generation, &snapshot) == -ENODEV);
+    pcc_tuple_close(cursor);
     sim_sleep_ms(100);
     /* the TI: its PCI line; Stop with the card in */
-    client_card(ti, ti_sock, 11);
+    client_card(ti, ti_sock, 11, false);
+    CHECK(pcc_generation(cl.dev) != generation && !pcc_owned(cl.dev, generation));
+    /* A retained old function remains safe while a fresh insertion runs. */
+    CHECK(!pcc_owned(old, generation));
+    pcc_release(old);
+    old = cl.dev; generation = pcc_generation(old);
+    CHECK(pcc_retain(old, generation));
+    CHECK(pcc_tuple_open(old, generation, 0x20, 0, &cursor) == 0);
     CHECK(pccard_stop(ti_sock) == 0);
     /* ds.c's view is "not present" while it removes (pcmcia_bus_remove sets
      * socket->present 0 first), the card itself is still detected */
     CHECKF(cl.removes == 1 && !cl.present_at_remove && cl.detect_at_remove && card16.vcc == 0,
            "Stop: removes %u present %d detect %d vcc %u", cl.removes, cl.present_at_remove, cl.detect_at_remove, card16.vcc);
+    CHECK(!pcc_owned(old, generation) && !pcc_retain(old, generation));
+    CHECK(pcc_tuple_next(cursor, &code, &length) == -ENODEV);
+    pcc_tuple_close(cursor);
+    pcc_release(old);
     sim_remove(ti);
     sim_sleep_ms(200);
+    /* A failed asynchronous admission can hold its insertion while its
+     * owner unwinds. It must not retain a dangling driver/client pointer. */
+    reject_probe = true;
+    make_card16("PE520.cis", 0x0fd0);
+    sim_insert(ricoh, &card16);
+    CHECK(wait_state(ricoh_sock, T_SOCKET_PRESENT, T_SOCKET_PRESENT, 4000));
+    sim_sleep_ms(500);
+    CHECK(rejected_dev && !pcc_owned(rejected_dev, rejected_generation) &&
+          !pcc_driver_of(rejected_dev) && !pcc_client(rejected_dev));
+    sim_remove(ricoh);
+    CHECK(wait_state(ricoh_sock, T_SOCKET_PRESENT | T_SOCKET_INUSE, 0, 4000));
     pcc_driver_unregister(&client_driver);
     CHECK(!client_driver.port);
+    pcc_release(rejected_dev); rejected_dev = 0; reject_probe = false;
 }
 
 /* ------------------------------------------------- pata_pcmcia */

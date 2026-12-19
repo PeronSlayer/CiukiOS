@@ -171,52 +171,127 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_ACCESS, "Yes | Sì"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS, "You have finished the Accessibility Wizard. Text size: %u dpi. Click Finish to keep the settings, or Cancel to restore the previous ones. | La procedura Impostazione guidata Accesso facilitato è completata. Dimensioni del testo: %u dpi. Fare clic su Fine per mantenere le impostazioni o su Annulla per ripristinare quelle precedenti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ACCESS_WIZARD, "Accessibility Wizard | Accesso facilitato guidato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "\nAfter installation, check the adapter's Resources settings against its jumpers or setup utility. | \nDopo l’installazione, verificare che le impostazioni Risorse della scheda corrispondano ai ponticelli o al programma di configurazione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "\nDevice Manager shows the adapter's state after installation. | \nDopo l’installazione, lo stato della scheda è indicato in Gestione periferiche."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "\nIts notify object runs during the installation and may ask questions in its own window. | \nIl relativo oggetto di notifica viene eseguito durante l'installazione e potrebbe porre domande in una propria finestra."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "\nNative driver remains the default. | \nIl driver nativo rimane quello predefinito."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "%.96s is installed and bound to the running network adapters. | %.96s è installato e associato alle schede di rete in funzione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "%.96s is installed. | %.96s è installato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "< Back | < Indietro"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "A network adapter connects your computer to a network; here, a virtual adapter of an intermediate driver. | Una scheda di rete collega il computer a una rete; in questo caso, una scheda virtuale di un driver intermedio."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "A network client lets you connect to computers and use their files and printers. | Un client di rete consente di connettersi ad altri computer e di utilizzarne file e stampanti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "A network service lets you share your files, printers and other resources with other computers. | Un servizio di rete consente di condividere file, stampanti e altre risorse con altri computer."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "A protocol is the 'language' a computer uses. Computers must use the same protocol to communicate. | Un protocollo è il 'linguaggio' utilizzato da un computer. Per comunicare, i computer devono utilizzare lo stesso protocollo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Adapter | Scheda"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Add New Hardware | Installazione nuovo hardware"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Add... | Aggiungi..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "All adapters | Tutte le schede"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Back | Indietro"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Bindings | Associazioni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Built-in | Incorporato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Cancel | Annulla"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Cancelling the installation. The device co-installer is being stopped; no change will be made. | Annullamento dell'installazione in corso. Il co-installer della periferica viene arrestato; non verrà apportata alcuna modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Cancelling the removal. The device co-installer is being stopped; no change will be made. | Annullamento della rimozione in corso. Il co-installer della periferica viene arrestato; non verrà apportata alcuna modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Cancelling. The component's setup is being stopped; no change will be made. | Annullamento in corso. L'installazione del componente viene interrotta; non verrà apportata alcuna modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Click Next to choose a driver for the first device. | Fare clic su Avanti per scegliere un driver per la prima periferica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Click the network component that you want to install, then click OK. | Fare clic sul componente di rete da installare, quindi scegliere OK."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Click the type of network component you want to install: | Fare clic sul tipo di componente di rete da installare:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Client | Client"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Component: %s\n\nCannot install: %s | Componente: %s\n\nImpossibile installare: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Component: %s\nProvider: %s\nVersion: %s\nComponent ID: %s\nService: %s\nFiles:\n | Componente: %s\nFornitore: %s\nVersione: %s\nID componente: %s\nServizio: %s\nFile:\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Copy manufacturer's files from: | Copia file del produttore da:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Deleted: %s%s\n | Eliminato: %s%s\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Device installed | Periferica installata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Device | Periferica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Driver installation for this device is unavailable. | L'installazione del driver per questa periferica non è disponibile."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Driver pack | Pacchetto driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Driver package files | File del pacchetto di driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Driver recorded. Restart to take effect. | Driver registrato. Riavviare per renderlo effettivo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Driver | Driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_ADDHW, "Driver: %s\nProvider: %s\nVersion: %s\nMatching ID: %s\nService: %s\nQualification: %s\nFiles:\n | Driver: %s\nFornitore: %s\nVersione: %s\nID corrispondente: %s\nServizio: %s\nQualificazione: %s\nFile:\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Driver: %s\nProvider: %s\nVersion: %s\nMatching ID: %s\nService: %s\nStatus: %s\nFiles:\n | Driver: %s\nFornitore: %s\nVersione: %s\nID corrispondente: %s\nServizio: %s\nStato: %s\nFile:\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Driver: %s (%s) | Driver: %s (%s)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Files... | File..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Finish | Fine"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Folder or mounted CD containing the adapter's INF: | Cartella o CD montato contenente il file INF della scheda:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Hardware types | Tipi di hardware"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Have Disk... | Disco driver..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "INF: %s\n\nCannot install: %s | INF: %s\n\nImpossibile installare: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "INF: %s\nComponent: %s\n\nCannot install: %s | INF: %s\nComponente: %s\n\nImpossibile installare: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Insert Disk | Inserisci disco"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Install From Disk | Installazione da disco"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Install disabled | Installa disattivato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Install driver from pack | Installa driver dal pacchetto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Install | Installa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Installing the driver. A device co-installer may ask questions in its own window.\n\nChoose Cancel to stop the installation; no change will be made. | Installazione del driver in corso. Un co-installer della periferica potrebbe porre domande in una propria finestra.\n\nScegliere Annulla per interrompere l'installazione; non verrà apportata alcuna modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Manufacturer / Network adapter | Produttore / Scheda di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Models | Modelli"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Name | Nome"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Network Component Properties | Proprietà componente di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Network component installed | Componente di rete installato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Network component type | Tipo di componente di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Network component | Componente di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Network components | Componenti di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Next > | Avanti >"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Next INF | INF successivo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Next files | File successivi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "No driver is available for this type of hardware. Install a driver package first (Device Manager, Install driver from pack). | Nessun driver disponibile per questo tipo di hardware. Installare prima un pacchetto di driver (Gestione periferiche, Installa driver dal pacchetto)."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "No driver is installed for this device. | Per questa periferica non è installato alcun driver."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "No files. | Nessun file."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "No installed driver package is available. | Nessun pacchetto di driver installato disponibile."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "No installed network component from a driver pack has properties to set. | Nessun componente di rete installato da un pacchetto di driver ha proprietà da impostare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "No more INF packages in this location. Select another folder or CD. | Nessun altro pacchetto INF in questo percorso. Selezionare un'altra cartella o un altro CD."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "No more network components of this type in this location. | In questo percorso non ci sono altri componenti di rete di questo tipo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "No network adapter models were found in this location. Choose Have Disk to select another folder. | Nessun modello di scheda di rete trovato in questo percorso. Scegliere Disco driver per selezionare un’altra cartella."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "No network protocol or virtual adapter is installed from a driver pack. | Nessun protocollo di rete o scheda virtuale è stato installato da un pacchetto di driver."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "No readable INF packages found, or the folder exceeds the bounded scan limit. | Nessun pacchetto INF leggibile trovato oppure la cartella supera il limite di analisi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "No | No"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "No, I want to select the hardware from a list | No, selezionare l'hardware da un elenco"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Not enough memory to list the network adapters. | Memoria insufficiente per elencare le schede di rete."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Not enough memory to list the network components. | Memoria insufficiente per elencare i componenti di rete."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Not enough memory to preview the package. | Memoria insufficiente per l'anteprima del pacchetto."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Not enough memory. | Memoria insufficiente."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "OK | OK"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Pack folder or mounted CD location: | Cartella del pacchetto o percorso del CD montato:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Please insert the disk labeled '%s', and then click OK.\n\nThe Windows 98 file '%s' is needed. Choose Cancel to install the INF's Windows NT driver instead, if it has one.\n\nCopy files from: | Inserire il disco con etichetta '%s', quindi scegliere OK.\n\nÈ necessario il file di Windows 98 '%s'. Scegliere Annulla per installare invece il driver Windows NT del file INF, se presente.\n\nCopia file da:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Properties | Proprietà"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Protocol | Protocollo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Remove Network Component | Rimozione componente di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Remove driver package | Rimuovi pacchetto di driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Remove this adapter's driver? The device is stopped and its installed package is removed. | Rimuovere il driver della scheda? La periferica verrà arrestata e il pacchetto installato verrà rimosso."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Remove this adapter's imported package? The native driver remains the default. | Rimuovere il pacchetto importato per questa scheda? Il driver nativo rimane quello predefinito."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Remove this bus device's driver? The devices it found are removed with it; the parent bus driver keeps running. | Rimuovere il driver di questa periferica bus? Le periferiche da essa rilevate vengono rimosse insieme; il driver del bus padre resta in esecuzione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Remove this device's driver? The device is stopped first; the bus driver keeps running and the device stays listed without a driver. | Rimuovere il driver di questa periferica? La periferica verrà prima arrestata; il driver di bus resta in esecuzione e la periferica resta elencata senza driver."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Remove this network component? Its driver is unbound from the network adapters and unloaded. | Rimuovere questo componente di rete? Il relativo driver viene dissociato dalle schede di rete e scaricato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Remove this virtual adapter? Its intermediate driver's notify object removes it. | Rimuovere questa scheda virtuale? Viene rimossa dall'oggetto di notifica del suo driver intermedio."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Remove | Rimuovi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Removing the driver. A device co-installer may ask questions in its own window.\n\nChoose Cancel to stop the removal; no change will be made. | Rimozione del driver in corso. Un co-installer della periferica potrebbe porre domande in una propria finestra.\n\nScegliere Annulla per interrompere la rimozione; non verrà apportata alcuna modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Restart the computer for the change to take effect. | Riavviare il computer per rendere effettiva la modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Restart... | Riavvia..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Select Network Adapter | Seleziona scheda di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Select Network Client | Selezione client di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Select Network Component Type | Selezione tipo di componente di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Select Network Component | Selezione componente di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Select Network Protocol | Selezione protocollo di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Select Network Service | Selezione servizio di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Select Network adapters | Selezione schede di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Select the binding whose properties you want to set: | Selezionare l'associazione di cui impostare le proprietà:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Select the driver for this %s device: | Selezionare il driver per la periferica di tipo %s:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Select the driver for this hardware device: | Selezionare il driver per la periferica hardware:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Select the manufacturer and model of your legacy adapter: | Selezionare il produttore e il modello della scheda non Plug and Play:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Select the network component to remove: | Selezionare il componente di rete da rimuovere:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Select the network component whose properties you want to set: | Selezionare il componente di rete di cui impostare le proprietà:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Select the type of hardware you want to install: | Selezionare il tipo di hardware da installare:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Service | Servizio"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Source | Origine"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "System Settings Change | Modifica delle impostazioni di sistema"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "The component's own setup is running and may show its settings in its own window.\n\nChoose Cancel to stop it; no change will be made. | È in corso l'installazione propria del componente, che può mostrare le sue impostazioni in una finestra separata.\n\nScegliere Annulla per interromperla; non verrà apportata alcuna modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "The computer could not be restarted now. Restart it from the Start menu. | Impossibile riavviare il computer ora. Riavviarlo dal menu Start."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "The driver could not be recorded. | Impossibile registrare il driver."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "The driver for %.64s is installed. Device Manager shows its state. | Il driver per %.64s è installato. Gestione periferiche ne mostra lo stato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "The driver for this device is installed. Device Manager shows its state. | Il driver per questa periferica è installato. Gestione periferiche ne mostra lo stato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "The driver service was deleted by the installation of %s. Update or reinstall this driver.\n\n | Il servizio del driver è stato eliminato dall'installazione di %s. Aggiornare o reinstallare il driver.\n\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "The file '%s' on %s cannot be found in that location.\n\nInsert %s, or type the folder that holds the file, and then click OK. Choose Cancel to install the INF's Windows NT driver instead, if it has one. | Impossibile trovare il file '%s' su %s nel percorso indicato.\n\nInserire %s oppure digitare la cartella che contiene il file, quindi scegliere OK. Scegliere Annulla per installare invece il driver Windows NT del file INF, se presente."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "The legacy adapter is installed. Device Manager shows its state and resources. | La scheda non Plug and Play è installata. Lo stato e le risorse sono indicati in Gestione periferiche."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "The location is too long. | Il percorso è troppo lungo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "The package could not be installed. | Impossibile installare il pacchetto."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "The shutdown dialog could not be opened. | Impossibile aprire la finestra di chiusura della sessione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -225,6 +300,9 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_ADDHW, "The system found the following devices that have no working driver: | Sono state trovate le seguenti periferiche prive di un driver funzionante:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "The system is ready to record the driver for your hardware. | Il sistema è pronto a registrare il driver per l'hardware."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "The system is searching for new hardware. Please wait... | Ricerca di nuovo hardware in corso. Attendere..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "This location has no network component of the selected type. | In questo percorso non è presente alcun componente di rete del tipo selezionato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "This virtual adapter cannot be removed here: its driver marks it as not removable by the user. Remove it with its intermediate driver's properties in the Network control panel. | Impossibile rimuovere qui questa scheda virtuale: il suo driver la indica come non rimovibile dall'utente. Rimuoverla dalle proprietà del suo driver intermedio nel Pannello di controllo Rete."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "This virtual adapter's intermediate driver has no notify object to remove it. | Il driver intermedio di questa scheda virtuale non dispone di un oggetto di notifica per rimuoverla."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "This wizard helps you install a driver for hardware that is not working yet. | Questa procedura guidata consente di installare un driver per l'hardware che non funziona ancora."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "To continue, click Next. | Per continuare, fare clic su Avanti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "To record the driver, click Finish. You must restart the computer for it to take effect. | Per registrare il driver, fare clic su Fine. Per renderlo effettivo è necessario riavviare il computer."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -232,7 +310,10 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_ADDHW, "Unknown device | Periferica sconosciuta"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "When you click Next, the system looks for devices that have no working driver. This can take a moment. | Quando si fa clic su Avanti, il sistema cerca le periferiche prive di un driver funzionante. L'operazione può richiedere qualche istante."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "Yes (Recommended) | Sì (consigliato)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "Yes | Sì"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_ADDHW, "You can still choose the hardware from a list. Click Next to see the hardware types. | È comunque possibile scegliere l'hardware da un elenco. Fare clic su Avanti per visualizzare i tipi di hardware."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "You must restart your computer before the new settings will take effect.\n\nDo you want to restart your computer now? | Riavviare il computer per rendere effettive le nuove impostazioni.\n\nRiavviare il computer ora?"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_ADDHW, "the driver disk | il disco del driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_AUTOPLAY, "%u disk | %u disco"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_AUTOPLAY, "%u optical drive | %u unità ottica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_AUTOPLAY, "Action | Azione"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -614,105 +695,185 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DESKTOP_WEB, "Web page | Pagina Web"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_WEB, "Width: | Larghezza:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "\n\nRestart the computer for the change to take effect. | \n\nRiavviare il computer per rendere effettiva la modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "\nAfter installation, check the adapter's Resources settings against its jumpers or setup utility. | \nDopo l’installazione, verificare che le impostazioni Risorse della scheda corrispondano ai ponticelli o al programma di configurazione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "\nCurrent power values unknown; no takeover.\n | \nValori di alimentazione attuali sconosciuti; nessuna presa in carico.\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "\nDevice Manager shows the adapter's state after installation. | \nDopo l’installazione, lo stato della scheda è indicato in Gestione periferiche."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "\nIts notify object runs during the installation and may ask questions in its own window. | \nIl relativo oggetto di notifica viene eseguito durante l'installazione e potrebbe porre domande in una propria finestra."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "\nNative driver remains the default. | \nIl driver nativo rimane quello predefinito."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "  %s: 0x%llX-0x%llX (inclusive)\n |   %s: 0x%llX-0x%llX (inclusi)\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "  %s: base 0x%llX (extent unknown)\n |   %s: base 0x%llX (estensione sconosciuta)\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, " (truncated inventory) |  (inventario troncato)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "%.96s is installed and bound to the running network adapters. | %.96s è installato e associato alle schede di rete in funzione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "%.96s is installed. | %.96s è installato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "%s %llX..%llX (end exclusive)\n | %s %llX..%llX (fine esclusa)\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "%s Properties | Proprietà - %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "%s: %.64s\nID: %08X   Status: %s\nDriver: %.32s (%.48s)\nNext boot: %s   Reason: %.80s\nBus %u, %02X:%02X.%u   Hardware ID %04X:%04X\n | %s: %.64s\nID: %08X   Stato: %s\nDriver: %.32s (%.48s)\nProssimo avvio: %s   Motivo: %.80s\nBus %u, %02X:%02X.%u   ID hardware %04X:%04X\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "%u of %u  %s\n%s\nID %u  Parent %u  HID %s\n%s\n%s\n | %u di %u  %s\n%s\nID %u  Padre %u  HID %s\n%s\n%s\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "(removed, detected again after a restart)\n | (rimossa, verrà rilevata di nuovo dopo un riavvio)\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "A network adapter connects your computer to a network; here, a virtual adapter of an intermediate driver. | Una scheda di rete collega il computer a una rete; in questo caso, una scheda virtuale di un driver intermedio."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "A network client lets you connect to computers and use their files and printers. | Un client di rete consente di connettersi ad altri computer e di utilizzarne file e stampanti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "A network service lets you share your files, printers and other resources with other computers. | Un servizio di rete consente di condividere file, stampanti e altre risorse con altri computer."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "A protocol is the 'language' a computer uses. Computers must use the same protocol to communicate. | Un protocollo è il 'linguaggio' utilizzato da un computer. Per comunicare, i computer devono utilizzare lo stesso protocollo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Activation sequence: %u   Generation: %u\n | Sequenza di attivazione: %u   Generazione: %u\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Adapter | Scheda"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Add... | Aggiungi..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "All adapters | Tutte le schede"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "All devices and system summary | Tutte le periferiche e riepilogo di sistema"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Assigned resources are read-only. | Le risorse assegnate sono di sola lettura."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Back | Indietro"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Bindings | Associazioni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Built-in | Incorporato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Bus: %s   Channel/unit: %u/%u\n | Bus: %s   Canale/unità: %u/%u\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "CID %s\n | CID %s\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Cancel | Annulla"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Cancelling the installation. The device co-installer is being stopped; no change will be made. | Annullamento dell'installazione in corso. Il co-installer della periferica viene arrestato; non verrà apportata alcuna modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Cancelling the removal. The device co-installer is being stopped; no change will be made. | Annullamento della rimozione in corso. Il co-installer della periferica viene arrestato; non verrà apportata alcuna modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Cancelling. The component's setup is being stopped; no change will be made. | Annullamento in corso. L'installazione del componente viene interrotta; non verrà apportata alcuna modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "CiukiOS Device Manager\nInventory generation: %u%s\n\n | Gestione periferiche di CiukiOS\nGenerazione dell'inventario: %u%s\n\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Click the network component that you want to install, then click OK. | Fare clic sul componente di rete da installare, quindi scegliere OK."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Click the type of network component you want to install: | Fare clic sul tipo di componente di rete da installare:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Client | Client"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Close | Chiudi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Component: %s\n\nCannot install: %s | Componente: %s\n\nImpossibile installare: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Component: %s\nProvider: %s\nVersion: %s\nComponent ID: %s\nService: %s\nFiles:\n | Componente: %s\nFornitore: %s\nVersione: %s\nID componente: %s\nServizio: %s\nFile:\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Confirm Device Disable | Conferma disattivazione periferica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Confirm Device Removal | Conferma rimozione periferica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Copy manufacturer's files from: | Copia file del produttore da:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Deleted: %s%s\n | Eliminato: %s%s\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Described capabilities: | Funzionalità descritte:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Device Manager needs a restart to finish changing this driver (Code 14). | È necessario riavviare il computer per completare la modifica del driver in Gestione periferiche (codice 14)."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Device Manager report | Rapporto di Gestione periferiche"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Device Manager | Gestione periferiche"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Device installed | Periferica installata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Device settings saved. | Impostazioni della periferica salvate."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Disabling this device will cause it to stop functioning. Do you really want to disable it? | Se si disattiva la periferica, smetterà di funzionare. Disattivarla?"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Discovered | Rilevato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Driver change requested. Refresh Device Manager to see its state. | Modifica del driver richiesta. Aggiornare Gestione periferiche per visualizzarne lo stato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Driver installation for this device is unavailable. | L'installazione del driver per questa periferica non è disponibile."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Driver pack | Pacchetto driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Driver package files | File del pacchetto di driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Driver update pending: %s (loaded after a restart)\n | Aggiornamento driver in sospeso: %s (caricato dopo un riavvio)\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Driver | Driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DEVICES, "Driver: %s\nProvider: %s\nVersion: %s\nMatching ID: %s\nService: %s\nQualification: %s\nFiles:\n | Driver: %s\nFornitore: %s\nVersione: %s\nID corrispondente: %s\nServizio: %s\nQualificazione: %s\nFile:\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Driver: %s\nProvider: %s\nVersion: %s\nMatching ID: %s\nService: %s\nStatus: %s\nFiles:\n | Driver: %s\nFornitore: %s\nVersione: %s\nID corrispondente: %s\nServizio: %s\nStato: %s\nFile:\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Files... | File..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Firmware devices | Periferiche del firmware"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Firmware inventory changed or is invalid. Close and reopen to refresh. | L'inventario del firmware è cambiato o non è valido. Chiudere e riaprire per aggiornare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Firmware inventory is still being collected. Reopen to refresh. | Raccolta dell'inventario del firmware ancora in corso. Riaprire per aggiornare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Firmware inventory is unavailable. | L'inventario del firmware non è disponibile."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Folder or mounted CD containing the adapter's INF: | Cartella o CD montato contenente il file INF della scheda:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "General\n\n%s\nClass: %s\nDriver: %s\nStatus: %s\n | Generale\n\n%s\nClasse: %s\nDriver: %s\nStato: %s\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "General | Generale"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Hardware profile: %s | Profilo hardware: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "INF: %s\n\nCannot install: %s | INF: %s\n\nImpossibile installare: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "INF: %s\nComponent: %s\n\nCannot install: %s | INF: %s\nComponente: %s\n\nImpossibile installare: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Insert Disk | Inserisci disco"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Install From Disk | Installazione da disco"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Install disabled | Installa disattivato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Install driver from pack | Installa driver dal pacchetto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Install | Installa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Installing the driver. A device co-installer may ask questions in its own window.\n\nChoose Cancel to stop the installation; no change will be made. | Installazione del driver in corso. Un co-installer della periferica potrebbe porre domande in una propria finestra.\n\nScegliere Annulla per interrompere l'installazione; non verrà apportata alcuna modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Interrupt routing unqualified | Instradamento degli interrupt non qualificato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Inventory incomplete or truncated; unlisted facts are unknown. | Inventario incompleto o troncato; i dati non elencati sono sconosciuti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Later | In seguito"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Legacy | Legacy"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Loader | Loader"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Manufacturer / Network adapter | Produttore / Scheda di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Memory | Memoria"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Models | Modelli"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "More resources in the lease list. | Altre risorse nell'elenco delle assegnazioni."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Name | Nome"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Network Component Properties | Proprietà componente di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Network component installed | Componente di rete installato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Network component type | Tipo di componente di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Network component | Componente di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Network components | Componenti di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Next > | Avanti >"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Next INF | INF successivo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Next files | File successivi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Next | Successiva"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "No devices in the selected class.\n | Nessuna periferica nella classe selezionata.\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "No driver is installed for this device. | Per questa periferica non è installato alcun driver."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "No driver list is available for this device. Driver name: | Nessun elenco di driver disponibile per la periferica. Nome del driver:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "No files. | Nessun file."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "No firmware devices recorded. Firmware data may be absent or invalid. | Nessuna periferica del firmware registrata. I dati del firmware potrebbero mancare o non essere validi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "No installed driver package is available. | Nessun pacchetto di driver installato disponibile."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "No installed network component from a driver pack has properties to set. | Nessun componente di rete installato da un pacchetto di driver ha proprietà da impostare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "No more INF packages in this location. Select another folder or CD. | Nessun altro pacchetto INF in questo percorso. Selezionare un'altra cartella o un altro CD."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "No more network components of this type in this location. | In questo percorso non ci sono altri componenti di rete di questo tipo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "No network adapter models were found in this location. Choose Have Disk to select another folder. | Nessun modello di scheda di rete trovato in questo percorso. Scegliere Disco driver per selezionare un’altra cartella."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "No network protocol or virtual adapter is installed from a driver pack. | Nessun protocollo di rete o scheda virtuale è stato installato da un pacchetto di driver."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "No readable INF packages found, or the folder exceeds the bounded scan limit. | Nessun pacchetto INF leggibile trovato oppure la cartella supera il limite di analisi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "No resource assignment recorded. | Nessuna assegnazione di risorse registrata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "No resources are held while the device is disabled or removed. | Nessuna risorsa è trattenuta mentre la periferica è disattivata o rimossa."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "No | No"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "None bound | Nessuno associato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Not enough memory to list the network adapters. | Memoria insufficiente per elencare le schede di rete."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Not enough memory to list the network components. | Memoria insufficiente per elencare i componenti di rete."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Not enough memory to prepare the report. | Memoria insufficiente per preparare il rapporto."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Not enough memory to preview the package. | Memoria insufficiente per l'anteprima del pacchetto."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Not enough memory. | Memoria insufficiente."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "OK | OK"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Other... | Altro..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "PC Card | PC Card"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "PCI %02X:%02X.%u   ID %04X:%04X\nSubsystem %04X:%04X   Revision %02X\nClass %02X:%02X:%02X\n | PCI %02X:%02X.%u   ID %04X:%04X\nSottosistema %04X:%04X   Revisione %02X\nClasse %02X:%02X:%02X\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Pack folder or mounted CD location: | Cartella del pacchetto o percorso del CD montato:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Please insert the disk labeled '%s', and then click OK.\n\nThe Windows 98 file '%s' is needed. Choose Cancel to install the INF's Windows NT driver instead, if it has one.\n\nCopy files from: | Inserire il disco con etichetta '%s', quindi scegliere OK.\n\nÈ necessario il file di Windows 98 '%s'. Scegliere Annulla per installare invece il driver Windows NT del file INF, se presente.\n\nCopia file da:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "PnP BIOS | BIOS PnP"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Previous | Precedente"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Print Device Manager report | Stampa rapporto di Gestione periferiche"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Print... | Stampa..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Properties | Proprietà"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Protocol | Protocollo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Remove Network Component | Rimozione componente di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Remove driver package | Rimuovi pacchetto di driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Remove this adapter's driver? The device is stopped and its installed package is removed. | Rimuovere il driver della scheda? La periferica verrà arrestata e il pacchetto installato verrà rimosso."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Remove this adapter's imported package? The native driver remains the default. | Rimuovere il pacchetto importato per questa scheda? Il driver nativo rimane quello predefinito."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Remove this bus device's driver? The devices it found are removed with it; the parent bus driver keeps running. | Rimuovere il driver di questa periferica bus? Le periferiche da essa rilevate vengono rimosse insieme; il driver del bus padre resta in esecuzione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Remove this device's driver? The device is stopped first; the bus driver keeps running and the device stays listed without a driver. | Rimuovere il driver di questa periferica? La periferica verrà prima arrestata; il driver di bus resta in esecuzione e la periferica resta elencata senza driver."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Remove this network component? Its driver is unbound from the network adapters and unloaded. | Rimuovere questo componente di rete? Il relativo driver viene dissociato dalle schede di rete e scaricato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Remove this virtual adapter? Its intermediate driver's notify object removes it. | Rimuovere questa scheda virtuale? Viene rimossa dall'oggetto di notifica del suo driver intermedio."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Remove | Rimuovi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Removing the driver. A device co-installer may ask questions in its own window.\n\nChoose Cancel to stop the removal; no change will be made. | Rimozione del driver in corso. Un co-installer della periferica potrebbe porre domande in una propria finestra.\n\nScegliere Annulla per interrompere la rimozione; non verrà apportata alcuna modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Report uses the retained inventory; no hardware detection was performed.\n | Il rapporto usa l'inventario memorizzato; non è stato eseguito alcun rilevamento hardware.\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Report | Rapporto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Resources\n\n%s\n | Risorse\n\n%s\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Resources | Risorse"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Restart Computer | Riavvia il computer"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Restart... | Riavvia..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Select Network Adapter | Seleziona scheda di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Select Network Client | Selezione client di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Select Network Component Type | Selezione tipo di componente di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Select Network Component | Selezione componente di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Select Network Protocol | Selezione protocollo di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Select Network Service | Selezione servizio di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Select Network adapters | Selezione schede di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Select the binding whose properties you want to set: | Selezionare l'associazione di cui impostare le proprietà:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Select the driver to use for this device at the next start: | Selezionare il driver da usare per la periferica al prossimo avvio:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Select the manufacturer and model of your legacy adapter: | Selezionare il produttore e il modello della scheda non Plug and Play:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Select the network component to remove: | Selezionare il componente di rete da rimuovere:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Select the network component whose properties you want to set: | Selezionare il componente di rete di cui impostare le proprietà:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Selected class or device | Classe o periferica selezionata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Selected class: %s\n\n | Classe selezionata: %s\n\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "Service | Servizio"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Source | Origine"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "System Settings Change | Modifica delle impostazioni di sistema"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "System summary\nVersion: %.64s   Build: %.64s\nCPU: %.64s (%.16s)\nFamily %u, model %u, stepping %u\nRAM: %s   Available at applet start: %s\nDevices: %u   Drivers: %u   Retained resource leases: %u\n\n | Riepilogo di sistema\nVersione: %.64s   Build: %.64s\nCPU: %.64s (%.16s)\nFamiglia %u, modello %u, stepping %u\nRAM: %s   Disponibile all'avvio dell'applet: %s\nPeriferiche: %u   Driver: %u   Risorse assegnate trattenute: %u\n\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "System summary | Riepilogo di sistema"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "The component's own setup is running and may show its settings in its own window.\n\nChoose Cancel to stop it; no change will be made. | È in corso l'installazione propria del componente, che può mostrare le sue impostazioni in una finestra separata.\n\nScegliere Annulla per interromperla; non verrà apportata alcuna modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "The computer could not be restarted now. Restart it from the Start menu. | Impossibile riavviare il computer ora. Riavviarlo dal menu Start."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "The device is no longer in the inventory. Choose Refresh. | La periferica non è più presente nell'inventario. Scegliere Aggiorna."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "The driver change could not complete (%d). The saved hardware profile applies at restart. | Impossibile completare la modifica del driver (%d). Il profilo hardware salvato verrà applicato al riavvio."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "The driver for %.64s is installed. Device Manager shows its state. | Il driver per %.64s è installato. Gestione periferiche ne mostra lo stato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "The driver for this device is installed. Device Manager shows its state. | Il driver per questa periferica è installato. Gestione periferiche ne mostra lo stato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "The driver service was deleted by the installation of %s. Update or reinstall this driver.\n\n | Il servizio del driver è stato eliminato dall'installazione di %s. Aggiornare o reinstallare il driver.\n\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "The file '%s' on %s cannot be found in that location.\n\nInsert %s, or type the folder that holds the file, and then click OK. Choose Cancel to install the INF's Windows NT driver instead, if it has one. | Impossibile trovare il file '%s' su %s nel percorso indicato.\n\nInserire %s oppure digitare la cartella che contiene il file, quindi scegliere OK. Scegliere Annulla per installare invece il driver Windows NT del file INF, se presente."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "The location is too long. | Il percorso è troppo lungo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "The package could not be installed. | Impossibile installare il pacchetto."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "The report could not be opened for printing. | Impossibile aprire il rapporto per la stampa."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "This device is disabled.\n | La periferica è disattivata.\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "This location has no network component of the selected type. | In questo percorso non è presente alcun componente di rete del tipo selezionato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "This virtual adapter cannot be removed here: its driver marks it as not removable by the user. Remove it with its intermediate driver's properties in the Network control panel. | Impossibile rimuovere qui questa scheda virtuale: il suo driver la indica come non rimovibile dall'utente. Rimuoverla dalle proprietà del suo driver intermedio nel Pannello di controllo Rete."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "This virtual adapter's intermediate driver has no notify object to remove it. | Il driver intermedio di questa scheda virtuale non dispone di un oggetto di notifica per rimuoverla."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Unknown | Sconosciuto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Unsupported or incomplete | Non supportato o incompleto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Update Driver | Aggiorna driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -720,10 +881,12 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DEVICES, "Update | Aggiorna"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Warning: you are about to remove this device from your system. It is detected again at the next restart. Do you want to continue? | Avviso: la periferica sta per essere rimossa dal sistema. Verrà rilevata di nuovo al prossimo riavvio. Continuare?"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "Yes | Sì"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "You must restart your computer before the new settings will take effect.\n\nDo you want to restart your computer now? | Riavviare il computer per rendere effettive le nuove impostazioni.\n\nRiavviare il computer ora?"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "device | periferica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "disabled | disattivata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "enabled | attivata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEVICES, "redetect | nuovo rilevamento"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEVICES, "the driver disk | il disco del driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "%u Hz | %u Hz"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "(None) | (Nessuno)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "3D board settings saved. | Impostazioni della scheda 3D salvate."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -941,36 +1104,116 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DISPLAY, "Yellow on black, large fonts | Giallo su nero, caratteri grandi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "minutes | minuti"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "screen saver and icon sizes. Save As captures current choices. | screen saver e dimensioni delle icone. Salva con nome registra le scelte attuali."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "\nAfter installation, check the adapter's Resources settings against its jumpers or setup utility. | \nDopo l’installazione, verificare che le impostazioni Risorse della scheda corrispondano ai ponticelli o al programma di configurazione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "\nDevice Manager shows the adapter's state after installation. | \nDopo l’installazione, lo stato della scheda è indicato in Gestione periferiche."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "\nIts notify object runs during the installation and may ask questions in its own window. | \nIl relativo oggetto di notifica viene eseguito durante l'installazione e potrebbe porre domande in una propria finestra."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "\nNative driver remains the default. | \nIl driver nativo rimane quello predefinito."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "%.96s is installed and bound to the running network adapters. | %.96s è installato e associato alle schede di rete in funzione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "%.96s is installed. | %.96s è installato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "A network adapter connects your computer to a network; here, a virtual adapter of an intermediate driver. | Una scheda di rete collega il computer a una rete; in questo caso, una scheda virtuale di un driver intermedio."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "A network client lets you connect to computers and use their files and printers. | Un client di rete consente di connettersi ad altri computer e di utilizzarne file e stampanti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "A network service lets you share your files, printers and other resources with other computers. | Un servizio di rete consente di condividere file, stampanti e altre risorse con altri computer."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "A protocol is the 'language' a computer uses. Computers must use the same protocol to communicate. | Un protocollo è il 'linguaggio' utilizzato da un computer. Per comunicare, i computer devono utilizzare lo stesso protocollo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Adapter | Scheda"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Add... | Aggiungi..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "All adapters | Tutte le schede"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "Back | Indietro"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Bindings | Associazioni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "Built-in driver: %s\nKernel build: %s\nDevices bound: %u\nState: %s\n\nBoot policy:\n%s | Driver incorporato: %s\nBuild del kernel: %s\nPeriferiche associate: %u\nStato: %s\n\nCriteri di avvio:\n%s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "Cancel | Annulla"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Cancelling the installation. The device co-installer is being stopped; no change will be made. | Annullamento dell'installazione in corso. Il co-installer della periferica viene arrestato; non verrà apportata alcuna modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Cancelling the removal. The device co-installer is being stopped; no change will be made. | Annullamento della rimozione in corso. Il co-installer della periferica viene arrestato; non verrà apportata alcuna modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Cancelling. The component's setup is being stopped; no change will be made. | Annullamento in corso. L'installazione del componente viene interrotta; non verrà apportata alcuna modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Click the network component that you want to install, then click OK. | Fare clic sul componente di rete da installare, quindi scegliere OK."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Click the type of network component you want to install: | Fare clic sul tipo di componente di rete da installare:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Client | Client"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Component: %s\n\nCannot install: %s | Componente: %s\n\nImpossibile installare: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Component: %s\nProvider: %s\nVersion: %s\nComponent ID: %s\nService: %s\nFiles:\n | Componente: %s\nFornitore: %s\nVersione: %s\nID componente: %s\nServizio: %s\nFile:\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Copy manufacturer's files from: | Copia file del produttore da:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Deleted: %s%s\n | Eliminato: %s%s\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "Device installed | Periferica installata"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "Driver Details | Dettagli driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Driver installation for this device is unavailable. | L'installazione del driver per questa periferica non è disponibile."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "Driver package files | File del pacchetto di driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DRIVERS, "Driver: %s\nProvider: %s\nVersion: %s\nMatching ID: %s\nService: %s\nQualification: %s\nFiles:\n | Driver: %s\nFornitore: %s\nVersione: %s\nID corrispondente: %s\nServizio: %s\nQualificazione: %s\nFile:\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Driver: %s\nProvider: %s\nVersion: %s\nMatching ID: %s\nService: %s\nStatus: %s\nFiles:\n | Driver: %s\nFornitore: %s\nVersione: %s\nID corrispondente: %s\nServizio: %s\nStato: %s\nFile:\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "Drivers | Driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "Files... | File..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Folder or mounted CD containing the adapter's INF: | Cartella o CD montato contenente il file INF della scheda:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "INF: %s\n\nCannot install: %s | INF: %s\n\nImpossibile installare: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "INF: %s\nComponent: %s\n\nCannot install: %s | INF: %s\nComponente: %s\n\nImpossibile installare: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Insert Disk | Inserisci disco"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Install From Disk | Installazione da disco"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "Install disabled | Installa disattivato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "Install driver from pack | Installa driver dal pacchetto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "Install | Installa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Installing the driver. A device co-installer may ask questions in its own window.\n\nChoose Cancel to stop the installation; no change will be made. | Installazione del driver in corso. Un co-installer della periferica potrebbe porre domande in una propria finestra.\n\nScegliere Annulla per interrompere l'installazione; non verrà apportata alcuna modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Manufacturer / Network adapter | Produttore / Scheda di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Models | Modelli"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Network Component Properties | Proprietà componente di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Network component installed | Componente di rete installato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Network component type | Tipo di componente di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Network component | Componente di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Network components | Componenti di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Next > | Avanti >"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "Next INF | INF successivo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "Next files | File successivi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "No driver is installed for this device. | Per questa periferica non è installato alcun driver."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "No files. | Nessun file."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "No installed driver package is available. | Nessun pacchetto di driver installato disponibile."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "No installed network component from a driver pack has properties to set. | Nessun componente di rete installato da un pacchetto di driver ha proprietà da impostare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "No more INF packages in this location. Select another folder or CD. | Nessun altro pacchetto INF in questo percorso. Selezionare un'altra cartella o un altro CD."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "No more network components of this type in this location. | In questo percorso non ci sono altri componenti di rete di questo tipo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "No network adapter models were found in this location. Choose Have Disk to select another folder. | Nessun modello di scheda di rete trovato in questo percorso. Scegliere Disco driver per selezionare un’altra cartella."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "No network protocol or virtual adapter is installed from a driver pack. | Nessun protocollo di rete o scheda virtuale è stato installato da un pacchetto di driver."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "No readable INF packages found, or the folder exceeds the bounded scan limit. | Nessun pacchetto INF leggibile trovato oppure la cartella supera il limite di analisi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "No | No"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Not enough memory to list the network adapters. | Memoria insufficiente per elencare le schede di rete."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Not enough memory to list the network components. | Memoria insufficiente per elencare i componenti di rete."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "Not enough memory to preview the package. | Memoria insufficiente per l'anteprima del pacchetto."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "OK | OK"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "Owner: %s\nType: %s\nAssignment: %s\nState: %s\nGeneration: %u | Proprietario: %s\nTipo: %s\nAssegnazione: %s\nStato: %s\nGenerazione: %u"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "Pack folder or mounted CD location: | Cartella del pacchetto o percorso del CD montato:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Please insert the disk labeled '%s', and then click OK.\n\nThe Windows 98 file '%s' is needed. Choose Cancel to install the INF's Windows NT driver instead, if it has one.\n\nCopy files from: | Inserire il disco con etichetta '%s', quindi scegliere OK.\n\nÈ necessario il file di Windows 98 '%s'. Scegliere Annulla per installare invece il driver Windows NT del file INF, se presente.\n\nCopia file da:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Properties | Proprietà"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Protocol | Protocollo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Remove Network Component | Rimozione componente di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "Remove driver package | Rimuovi pacchetto di driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Remove this adapter's driver? The device is stopped and its installed package is removed. | Rimuovere il driver della scheda? La periferica verrà arrestata e il pacchetto installato verrà rimosso."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "Remove this adapter's imported package? The native driver remains the default. | Rimuovere il pacchetto importato per questa scheda? Il driver nativo rimane quello predefinito."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Remove this bus device's driver? The devices it found are removed with it; the parent bus driver keeps running. | Rimuovere il driver di questa periferica bus? Le periferiche da essa rilevate vengono rimosse insieme; il driver del bus padre resta in esecuzione."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Remove this device's driver? The device is stopped first; the bus driver keeps running and the device stays listed without a driver. | Rimuovere il driver di questa periferica? La periferica verrà prima arrestata; il driver di bus resta in esecuzione e la periferica resta elencata senza driver."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Remove this network component? Its driver is unbound from the network adapters and unloaded. | Rimuovere questo componente di rete? Il relativo driver viene dissociato dalle schede di rete e scaricato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Remove this virtual adapter? Its intermediate driver's notify object removes it. | Rimuovere questa scheda virtuale? Viene rimossa dall'oggetto di notifica del suo driver intermedio."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "Remove | Rimuovi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Removing the driver. A device co-installer may ask questions in its own window.\n\nChoose Cancel to stop the removal; no change will be made. | Rimozione del driver in corso. Un co-installer della periferica potrebbe porre domande in una propria finestra.\n\nScegliere Annulla per interrompere la rimozione; non verrà apportata alcuna modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "Resource Lease | Assegnazione risorsa"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Select Network Adapter | Seleziona scheda di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Select Network Client | Selezione client di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Select Network Component Type | Selezione tipo di componente di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Select Network Component | Selezione componente di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Select Network Protocol | Selezione protocollo di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Select Network Service | Selezione servizio di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Select Network adapters | Selezione schede di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Select the binding whose properties you want to set: | Selezionare l'associazione di cui impostare le proprietà:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Select the manufacturer and model of your legacy adapter: | Selezionare il produttore e il modello della scheda non Plug and Play:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Select the network component to remove: | Selezionare il componente di rete da rimuovere:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Select the network component whose properties you want to set: | Selezionare il componente di rete di cui impostare le proprietà:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Service | Servizio"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "System Settings Change | Modifica delle impostazioni di sistema"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "The component's own setup is running and may show its settings in its own window.\n\nChoose Cancel to stop it; no change will be made. | È in corso l'installazione propria del componente, che può mostrare le sue impostazioni in una finestra separata.\n\nScegliere Annulla per interromperla; non verrà apportata alcuna modifica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "The computer could not be restarted now. Restart it from the Start menu. | Impossibile riavviare il computer ora. Riavviarlo dal menu Start."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "The driver for %.64s is installed. Device Manager shows its state. | Il driver per %.64s è installato. Gestione periferiche ne mostra lo stato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "The driver for this device is installed. Device Manager shows its state. | Il driver per questa periferica è installato. Gestione periferiche ne mostra lo stato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "The driver service was deleted by the installation of %s. Update or reinstall this driver.\n\n | Il servizio del driver è stato eliminato dall'installazione di %s. Aggiornare o reinstallare il driver.\n\n"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "The file '%s' on %s cannot be found in that location.\n\nInsert %s, or type the folder that holds the file, and then click OK. Choose Cancel to install the INF's Windows NT driver instead, if it has one. | Impossibile trovare il file '%s' su %s nel percorso indicato.\n\nInserire %s oppure digitare la cartella che contiene il file, quindi scegliere OK. Scegliere Annulla per installare invece il driver Windows NT del file INF, se presente."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "The location is too long. | Il percorso è troppo lungo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DRIVERS, "The package could not be installed. | Impossibile installare il pacchetto."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "This location has no network component of the selected type. | In questo percorso non è presente alcun componente di rete del tipo selezionato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "This virtual adapter cannot be removed here: its driver marks it as not removable by the user. Remove it with its intermediate driver's properties in the Network control panel. | Impossibile rimuovere qui questa scheda virtuale: il suo driver la indica come non rimovibile dall'utente. Rimuoverla dalle proprietà del suo driver intermedio nel Pannello di controllo Rete."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "This virtual adapter's intermediate driver has no notify object to remove it. | Il driver intermedio di questa scheda virtuale non dispone di un oggetto di notifica per rimuoverla."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "Yes | Sì"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "You must restart your computer before the new settings will take effect.\n\nDo you want to restart your computer now? | Riavviare il computer per rendere effettive le nuove impostazioni.\n\nRiavviare il computer ora?"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DRIVERS, "the driver disk | il disco del driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_FONTS, "%u installed fonts; %u unavailable or beyond the list limit. | %u tipi di carattere installati; %u non disponibili o oltre il limite dell'elenco."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_FONTS, "%u of %u fonts. Preview at 96 dpi. | %u di %u tipi di carattere. Anteprima a 96 dpi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_FONTS, "%u of %u fonts; %u unavailable or beyond the list limit. | %u di %u tipi di carattere; %u non disponibili o oltre il limite dell'elenco."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1596,7 +1839,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NETWORK, "Auto negotiation | Negoziazione automatica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Auto | Automatico"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Back | Indietro"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_NETWORK, "Bindings | Binding"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Bindings | Associazioni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Blank scope uses DHCP option 47. The node type orders the lookup. | Un ambito vuoto usa l'opzione DHCP 47. Il tipo di nodo stabilisce l'ordine di ricerca."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Change Other Passwords - File and Printer Sharing | Cambia altre password - Condivisione file e stampanti"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Change Password | Cambia password"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -2086,9 +2329,11 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_SYSTEM, "Default | Predefinito"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Delete | Elimina"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Details... | Dettagli..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_SYSTEM, "Device Manager | Gestione periferiche"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Disable | Disattiva"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Disabled | Disattivato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Disk Management... | Gestione disco..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_SYSTEM, "Driver files... | File del driver..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Driver name: | Nome del driver:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Driver | Driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Drivers | Driver"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -2134,7 +2379,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_SYSTEM, "Refresh log | Aggiorna"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Refresh | Aggiorna"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Registered to: | Registrato a:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_SYSTEM, "Remove driver package... | Rimuovi pacchetto di driver..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_SYSTEM, "Remove package... | Rimuovi pacchetto..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Remove | Rimuovi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Rename Profile | Rinomina profilo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Rename... | Rinomina..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -2151,6 +2396,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_SYSTEM, "State | Stato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Status | Stato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "System | Sistema"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_SYSTEM, "The computer could not be restarted now. Restart it from the Start menu. | Impossibile riavviare il computer ora. Riavviarlo dal menu Start."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "The last hardware profile cannot be deleted. | Impossibile eliminare l'ultimo profilo hardware."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "The name is not valid. Use 1 to 31 printable characters, no \"=\", and no leading or trailing space. | Nome non valido. Usare da 1 a 31 caratteri stampabili, senza \"=\" e senza spazi iniziali o finali."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "The settings could not be saved: %s. | Impossibile salvare le impostazioni: %s."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -2164,6 +2410,8 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_SYSTEM, "Update Driver... | Aggiorna driver..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Uptime unavailable. | Tempo di attività non disponibile."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Version %s | Versione %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_SYSTEM, "View devices by connection | Visualizza periferiche per connessione"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_SYSTEM, "View devices by type | Visualizza periferiche per tipo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Wait until I select a hardware profile | Attendi la selezione di un profilo hardware"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "When CiukiOS starts | All'avvio di CiukiOS"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SYSTEM, "Yes | Sì"}, /* l10n-ignore: bilingual index from marked source text; never displayed */

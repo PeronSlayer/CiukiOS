@@ -4481,11 +4481,16 @@ static void shell_service(struct desktop *d)
             if (d->wake) shell_reads_request(SHELL_READ_POWER);
             else { power_machine_load(d); desk_shell_power_config(d); }
         }
-        uint32_t disks=pp_timer(&sh->power_cfg,&sh->power_summary,PP_DISKS);
-        if (disks!=sh->power_disk_sent && !sh->gate) {
-            struct ciuki_power_policy policy={.disk_seconds=disks};
+        /* fx-ndis round 11: the whole POLICY version 2 record (drive timer
+         * of the current source, both sources' timers, alarms, buttons), so
+         * the kernel can describe the settings in force to drivers. */
+        struct ciuki_power_policy2 policy;
+        pp_policy_record(&sh->power_cfg,&sh->power_summary,&policy);
+        if (!sh->gate && (sh->power_disk_sent==CIUKI_POWER_UNKNOWN || memcmp(&policy,&sh->power_policy_sent,sizeof(policy)))) {
+            sh->power_policy_sent=policy;
+            uint32_t disks=policy.policy.disk_seconds;
             desktop_wait("power-policy");
-            int r=ciuki_power_policy(&policy);
+            int r=ciuki_power_policy2(&policy);
             sh->power_disk_sent=disks;   /* sent once per value; refusals are kernel records */
             fprintf(stderr,"[desktop] power policy disk_seconds=%u result=%d\n",disks,r ? -errno : 0);
         }

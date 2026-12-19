@@ -81,6 +81,10 @@
   "driver-pack-removed": "40bcc39d9e742a7403cc2dee3fcac9ef0c9d06a4f8ec79def2c50ed17122d223",
   "firmware-devices": "edf5e910da1f0753c839c80cd0f49ca63b79c40006ffbc425a5acfcce21be4e2",
   "lease-details": "b5ab3581d1a789b7aa7791a8d1e948b309372837989fd54510036bbf422dae7f",
+  "network-component-binding": "95a3555843a139e517a6f2d1b66ccaca1815433ab7d1a4b01982d551fbe9995e",
+  "network-component-models": "c31892509f43a58e59cf6913686dbcd997793c546b0e621cb0e2802ad0f014a3",
+  "network-component-remove": "d77c275c1c4159395ff7af5a5219384747bad7cff886b326295172f83c7e44d5",
+  "network-component-type": "1f0e48d4bb9662e2c350428f74eba337aeab55b1caed7204a84e84522d6455f8",
   "positions-control-display-fill": "1e3e7471a27a03278987d725db0b73b4a154dbe2ce503fb7f352c05f47cb08ed",
   "positions-control-display-fit": "326a5326b1131bb5dacee26396c3d56a9cb3ffcf19246b7d3a29a88b62d4032a",
   "positions-control-display-migrated-fill": "6e04f1da31370d12c529b19fa6052a89b4b9a55a08a2f6bc156266fc5a256245",
@@ -90,5 +94,5 @@
   "positions-control-mouse-pointers": "5e0924b319b80b46ff0fa41dd1b38224e72c1dd5fddd2a0763049e328ce731a0",
   "positions-control-taskbar": "926f37de36e5015979f0dad5e5a7ff26d1143b0f6ba784cd5fe381ad8a21da52",
   "system-advanced": "ab4df4bb9255c0467d6c3b449c3a05adea7e56847876716960a56287579285c9",
-  "system-hardware": "00bd58221542f71cd62185521e47c6886f5120cc7a5b50ee72dc435f8f61374f"
+  "system-hardware": "4c9edc768406ecf05b13bc9468d6360947543dc21ad27887fe5af4c3985f0c97"
 }

@@ -15,6 +15,8 @@
 #include "certificates.h"
 #include "default_programs.h"
 #include "board_page.h"   /* fx-voodoo12 round 3, fx-integfix6: add-in board pages (DM12) */
+/* Private Resources dialog state; values retain every kernel attribute. */
+struct cp_isa_choice;
 struct cp_setup_result {
     struct cp_component rows[CP_COMPONENT_MAX];
     int count, error, action;
@@ -51,12 +53,44 @@ enum { CP_SETUP_TABS=8100, CP_SETUP_APPLY, CP_SETUP_REFRESH, CP_SETUP_PREV, CP_S
 #include "codecs.h"
 #include "../systools/systools.h"
 #include <ciuki/system_settings.h>
+/* fx-ndis round 33 (agent A, lead decision 7): Windows' "System Settings
+ * Change" restart prompt (shell32 RestartDialog) after a component change
+ * that completes after a restart, and a code-14 device's General page with
+ * its Restart Computer button (driver_pack_ui.c). 1448-1449 are free
+ * (network.inc ends at 1424). */
+#define CP_PACK_NEED_RESTART 1448
+#define CP_PACK_RESTART 1449
+#define CP_PACK_ROOT_MODELS 9860
+#define CP_PACK_ROOT_NEXT 9861
+#define CP_PACK_ROOT_HAVE_DISK 9862
 #define CP_PACK_INSTALL 1450
 #define CP_PACK_REMOVE 1451
 #define CP_PACK_LOCATION 1452
 #define CP_PACK_PREVIEW 1453
 #define CP_PACK_CONFIRM_REMOVE 1454
 #define CP_PACK_FILES 1455
+#define CP_PACK_DETAILS 1456
+#define CP_PACK_PROGRESS 1457   /* fx-ndis round 14: installation progress with Cancel */
+#define CP_PACK_DISK 1458       /* fx-ndis round 18: Windows 98 "Insert Disk" prompt */
+/* fx-ndis round 31 (lead decision 3): Network control panel Add/Remove of
+ * network components (driver_pack_ui.c). */
+#define CP_NETC_TYPE 1459       /* "Select Network Component Type" */
+#define CP_NETC_DISK 1460       /* "Install From Disk" */
+#define CP_NETC_PREVIEW 1461
+#define CP_NETC_REMOVE 1462     /* which installed component */
+#define CP_NETC_CONFIRM 1463
+#define CP_NETC_PROPERTIES 1464 /* fx-ndis round 32: which component's Properties */
+#define CP_NETC_BINDING 1465    /* fx-ndis round 32: which adapter's binding (the LAN connection's context) */
+/* fx-ndis round 33 (agent D, lead decision 5): Windows 98's "Select Network
+ * <class>" list of a folder's models, the list box control of the network
+ * component dialogs, and the location a component's SelectAndInstall asks
+ * the Control Panel to browse (Have Disk). */
+#define CP_NETC_MODELS 1466
+#define CP_NETC_LIST 1467
+#define CP_NETC_HAVEDISK 1468
+#define CP_NETC_HAVEMODELS 1469
+#define CP_NETC_LAST CP_NETC_HAVEMODELS
+#define CP_NETC_LABEL 192u
 #define CP_STARTUP_LIST 1470
 #define CP_STARTUP_ENABLED 1471
 #define CP_STARTUP_REFRESH 1472
@@ -105,7 +139,32 @@ struct cp_font_entry {
     char path[260], registration[160];
     int installed;
 };
-#define CP_TREE_MAX (1 + CIUKI_DEVICE_CLASSES + CIUKI_DEVICES_MAX)
+/* fx-ndis round 27: the children WDM bus drivers enumerated (call 76
+ * ciuki_device_children): at most CP_BUS_HOSTS functions with a bus driver,
+ * their children as rows under Network adapters (a driver installed) or
+ * "Other devices" (none: CM_PROB_FAILED_INSTALL), as Windows lists them. A
+ * child row's tree_device is CP_TREE_CHILD - code, code = child * 4 + host
+ * (round 30: any number of children per bus, read a page at a time with
+ * ciuki_device_children_page); the "Other devices" header is
+ * -(CIUKI_DEVICE_CLASSES + 2). CP_CHILD_ROWS bounds the rows the tree
+ * shows, as CIUKI_DEVICES_MAX bounds the device rows; the snapshot keeps
+ * every child. */
+#define CP_BUS_HOSTS 4u
+#define CP_CHILD_ROWS 128u
+#define CP_TREE_CHILD (-1000)
+/* fx-ndis round 31 (lead decision 3): the virtual adapters protocols'
+ * notify objects created (each installed protocol package's "instance/
+ * {GUID}" records), as rows under Network adapters; a row's tree_device is
+ * CP_TREE_VIRTUAL - index. */
+#define CP_VIRTUAL_ROWS 16u
+#define CP_TREE_VIRTUAL (-1000000)
+#define CP_TREE_MAX (2 + CIUKI_DEVICE_CLASSES + CIUKI_DEVICES_MAX + CP_CHILD_ROWS + CP_VIRTUAL_ROWS)
+/* fx-ndis round 32: package (its protocol package), characteristics (its
+ * NCF_* bits: NCF_NOT_USER_REMOVABLE refuses Device Manager's Remove, as
+ * Windows does), notify (its protocol has a notify object to remove it). */
+struct cp_virtual_adapter { char guid[39], name[128], protocol[128], component[96]; uint32_t bound;
+                            char package[64]; uint32_t characteristics, notify;
+                            uint32_t restart;   /* fx-ndis round 33: its driver waits for a restart (code 14) */ };
 #define CP_BOOT_MAX 128
 enum { CP_AREA_LABEL = 800, CP_AREA, CP_DEPTH_LABEL, CP_DEPTH, CP_APPLY, CP_MODE_NOTE,
        CP_REFRESH, CP_SUMMARY, CP_CONFIRM, CP_MODE_TIMER };
@@ -141,6 +200,16 @@ struct cp_game_result {
 enum { CP_TASKBAR_TABS=1970, CP_START_ADD, CP_START_REMOVE, CP_START_ADVANCED, CP_START_CLEAR, CP_START_LIST,
        CP_ADD_TARGET=2000, CP_ADD_ARGS, CP_ADD_FOLDER, CP_ADD_NAME, CP_REMOVE_CONFIRM };
 struct cp_menu_result { struct sh_folder_item entries[CP_MENU_MAX]; unsigned count; int error,operation; };
+/* fx-ndis round 31: an installed network component (protocol or virtual
+ * adapter package) as the Network control panel lists it. */
+#define CP_COMPONENTS 8u
+/* fx-ndis round 32: package names the component's package, notify is set
+ * when it has a notify object (its Properties), class_name its setup class. */
+struct cp_netc_component { uint32_t kind; char id[96], name[128]; char package[64], class_name[32]; uint32_t notify; };
+/* fx-ndis round 32: an installed adapter package's binding for a
+ * component's Properties: its name and its "{GUID}" (package.h
+ * ndp_adapter_guid, the bind name its host and the notify run use). */
+struct cp_netc_adapter { char name[128], guid[40]; };
 struct cp_host {
     int (*user_begin)(void *,const struct users_request *);
     int (*user_poll)(void *,struct users_view *,int *);
@@ -178,9 +247,82 @@ struct cp_host {
     int (*menu_explore)(void *,const char *);
 
     int (*pack_scan)(void *, const char *, char names[][192], unsigned);
-    int (*pack_preview)(void *, struct dp_plan *, const char *, const char *, const struct ndp_device *, char reason[160]);
+    /* fx-ndis round 18: disk, the location given at the "Insert Disk"
+     * prompt (NULL first); flags DP_MEDIA_CANCELLED after its Cancel.
+     * DP_NEED_MEDIA asks for that prompt (driver_pack.h dp_preview_media). */
+    int (*pack_preview)(void *, struct dp_plan *, const char *, const char *, const struct ndp_device *, const char *disk,
+                        unsigned flags, char reason[160]);
+    /* fx-ndis round 27: optional; the preview of a Net INF for a bus
+     * driver's child (driver_pack.h dp_parse_child_media): hardware and
+     * compatible are the child's ID lists (multi-sz). */
+    int (*pack_preview_child)(void *, struct dp_plan *, const char *, const char *, const struct ndp_device *,
+                              const char *hardware, const char *compatible, const char *disk, unsigned flags, char reason[160]);
+    /* Manual legacy ISA installation (private UI callbacks; no syscall ABI). */
+    int (*pack_root_models)(void *,const char *root,const char *inf,struct dp_root_model **,char reason[160]);
+    int (*pack_preview_root)(void *,struct dp_plan *,const char *root,const char *inf,const struct dp_root_model *,
+                             const char *disk,unsigned flags,char reason[160]);
     int (*pack_install)(void *, const struct dp_plan *, const char *, char reason[160]);
-    int (*pack_remove)(void *, const struct ndp_device *, char reason[160]);
+    /* fx-ndis round 14 (lead decision 2): optional. When set, Device
+     * Manager runs pack_install on a worker behind a progress dialog whose
+     * Cancel calls pack_cancel(ctx,1) (pack_cancel(ctx,0) clears it before
+     * each installation); a cancelled installation ends its co-installer
+     * and returns -ECANCELED with nothing installed. Called from the UI
+     * thread while pack_install runs on the worker: must be thread-safe. */
+    void (*pack_cancel)(void *, int request);
+    /* fx-ndis round 28: child non-zero removes the package installed on the
+     * function's bus child device (a Device Manager child row). */
+    int (*pack_remove)(void *, const struct ndp_device *, int child, char reason[160]);
+    /* fx-ndis round 32: optional; the same removal naming the package
+     * exactly (package.h struct ndp_removal_v2): package, a network
+     * component's package (Network panel; child its kind); else row, a
+     * devnode row a bus package drives (CIUKI_BUS_CHILD_BUS: the bus
+     * package installed on that devnode, matched by its IDs); else the
+     * package pack_remove selects for child. */
+    int (*pack_remove_exact)(void *, const struct ndp_device *, int child, const char *package,
+                             const struct ciuki_bus_child *row, char reason[160]);
+    /* out: a struct dp_plan manifest (DP_MANIFEST_CAPACITY bytes, NDP v8). */
+    int (*pack_details)(void *,const struct ndp_device *,struct ndp_manifest *);
+    /* fx-ndis round 11: 1 when another package's DelService deleted the
+     * adapter's driver service (by: that package). Optional. */
+    int (*pack_service_deleted)(void *,const struct ndp_device *,char by[64]);
+    int (*network_adapter_name)(void *,const struct ciuki_net_control *,char *,size_t);
+    /* fx-ndis round 31 (lead decision 3): the Network control panel's Add
+     * and Remove of network components (optional). component_models: the
+     * models of class ("Net", "NetTrans", "NetService") one INF of the
+     * folder offers (count or -errno); preview_component: dp_preview_component;
+     * components: the installed protocols and virtual adapters (count or
+     * -errno). pack_install/pack_remove install and remove them (remove:
+     * child = NDP_KIND_PROTOCOL or NDP_KIND_VIRTUAL, the all-zero device). */
+    int (*pack_component_models)(void *,const char *root,const char *inf,const char *class_name,struct dp_model *out,unsigned cap,char reason[160]);
+    int (*pack_preview_component)(void *,struct dp_plan *,const char *root,const char *inf,const char *component,char reason[160]);
+    int (*pack_components)(void *,struct cp_netc_component *out,unsigned cap);
+    /* The virtual adapters (count or -errno), at most cap. */
+    int (*pack_virtual_adapters)(void *,struct cp_virtual_adapter *out,unsigned cap);
+    /* fx-ndis round 32: an installed component's reconfiguration by its
+     * notify object (verb DP_CONFIGURE_PROPERTIES: its Properties, target
+     * NULL; DP_CONFIGURE_DEINSTALL: the removal of the virtual adapter
+     * target, a GUID): 0 done, -EALREADY nothing changed, or -errno. */
+    int (*pack_configure)(void *,const char *package,unsigned verb,const char *target,char reason[160]);
+    /* fx-ndis round 32: optional; the installed adapter packages a
+     * component's Properties may be shown for: at most cap written to out
+     * (out may be NULL with cap 0); returns how many there are (round 32,
+     * agent I: all of them, even past cap, as snprintf counts), or -errno. */
+    int (*pack_adapters)(void *,struct cp_netc_adapter *out,unsigned cap);
+    /* fx-ndis round 33 (agent D, lead decision 5): SelectAndInstall's Have
+     * Disk while a network component installs: 1 (once per request) and the
+     * class the helper asks for ("NetTrans", ...); the answer: the chosen
+     * component's staged plan (copied; NULL: cancelled). */
+    int (*pack_havedisk_pending)(void *,char cls[16]);
+    void (*pack_havedisk_answer)(void *,const struct dp_plan *);
+    int (*pack_control)(void *,const struct ciuki_device_record *,int enabled);
+    /* fx-ndis round 33 (agent A, lead decision 7), optional: pack_restart
+     * returns 1 (once) when the last network component transaction
+     * completes only after a restart (an image of its driver still held by
+     * device objects: NETCFG_S_REBOOT); restart restarts the computer as
+     * the "System Settings Change" Yes does (ExitWindowsEx(EWX_REBOOT):
+     * the shell asks the programs first). */
+    int (*pack_restart)(void *);
+    int (*restart)(void *);
     int (*load)(void *, char *text, size_t size, size_t *length); /* complete desktop.cfg; -1/errno on failure */
     int (*save)(void *, const char *text, size_t length);
     int save_async; /* save queued; main calls cp_settings_saved after durable completion */
@@ -216,6 +358,12 @@ struct cp_host {
     int (*joystick)(void *, const struct ciuki_joystick_control *);
     int (*joystick_save_game)(void *, unsigned, const struct ciuki_joystick_control *);
     int (*devices)(void *, struct ciuki_devices_info *);
+    int (*isa_resources)(void *, struct ciuki_isa_resources *);
+    /* fx-ndis round 27: optional; ciuki_device_children (abi.h). */
+    int (*device_children)(void *, struct ciuki_device_children *);
+    /* fx-ndis round 30: optional; ciuki_device_children_page (abi.h). When
+     * present the children are read a page at a time (no per-bus limit). */
+    int (*device_children_page)(void *, struct ciuki_device_children_page *);
     int (*pccard)(void *, struct ciuki_pccard_control *);   /* fx-cardbus: call 107; 0 or -errno */
     /* fx-cardbus round 2: Global Settings. pccard_setting saves the machine's pccard.cfg text through
      * SYSTEM SETTING 13 (0 or -errno; -EPERM for other accounts); pccard_config reads the saved file
@@ -501,15 +649,65 @@ struct cp_app {
     struct ciuki_net_config network_edit;
     struct du_menu_item saver_items[4];
     struct du_item network_items[2], network_tabs[4], network_frames[5];
-    char network_names[2][64], network_message[96], network_test_name[128];
+    char network_names[2][160], network_message[96], network_test_name[128];
     unsigned network_selected, network_tab, network_frame_type;
     int network_busy, network_loaded, building;
     int network_saving, network_accept, network_apply_next;
     struct dp_plan *pack;
     char pack_root[DP_PATH], pack_names[32][192], pack_reason[160];
-    int pack_count, pack_index, pack_valid;
+    int pack_count, pack_index, pack_valid, pack_show_installed;
     unsigned pack_file_page;
+    char pack_deleted_by[64]; /* fx-ndis round 11: Driver File Details status */
+    /* fx-ndis round 18: the "Insert Disk" answer for the INF being
+     * previewed: the location given, or pack_media_cancelled after Cancel. */
+    char pack_disk[DP_PATH];
+    int pack_media_cancelled;
+    /* fx-ndis round 14: the installation worker (host.pack_cancel set),
+     * its result, and whether the user chose Cancel. */
+    struct cp_job pack_job;
+    int pack_busy, pack_cancelled, pack_result, pack_removing;
+    char pack_job_reason[160];
     struct ndp_device pack_device;
+    int pack_remove_child;   /* fx-ndis round 28: the removal is a bus child's package */
+    /* fx-ndis round 32: the removal names a component's package, or the
+     * bus package of the devnode row copied in pack_child (pack_remove_row). */
+    char pack_remove_package[64];
+    int pack_remove_row;
+    /* fx-ndis round 27: Install from a bus driver's child row: the child's
+     * IDs (copied at the click) select its Net INF (pack_preview_child). */
+    struct ciuki_bus_child pack_child;
+    int pack_for_child,pack_for_root;
+    struct dp_root_model *pack_root_models;
+    unsigned pack_root_count,pack_root_selected;
+    /* fx-ndis round 31 (lead decision 3): the Network panel's component
+     * selection (Add > type > Have Disk: the folder's models of that class)
+     * and the installed components offered for removal. */
+    int pack_component;              /* the plan is a network component's */
+    const char *netc_class;          /* "Net", "NetTrans" or "NetService" */
+    struct cp_netc_model { unsigned inf; struct dp_model model; } *netc_models;
+    unsigned netc_count, netc_index;
+    struct cp_netc_component netc_installed[CP_COMPONENTS];
+    unsigned netc_installed_count, netc_remove;
+    /* fx-ndis round 32: the reconfiguration the worker runs (pack_removing
+     * 2): the package, DP_CONFIGURE_* verb and its target GUID. */
+    char pack_configure_package[64], pack_configure_target[40];
+    unsigned pack_configure_verb;
+    /* fx-ndis round 32: the component whose Properties wait for the
+     * binding's choice, and the adapters offered. */
+    unsigned netc_property, netc_adapter_count;
+    /* Round 32 (agent I): every installed adapter (malloc'ed, replaced at
+     * each Properties). */
+    struct cp_netc_adapter *netc_adapters;
+    /* fx-ndis round 33 (agent D, lead decision 5): the entries of the open
+     * list box (malloc'ed, as many as the choice has), and the one selected. */
+    struct du_item *netc_list_items;
+    char (*netc_list_text)[CP_NETC_LABEL];
+    unsigned netc_list_count;
+    int netc_list_choice;
+    /* Round 33: a Have Disk request being answered (its class, the staged
+     * plan of the component chosen from the location). */
+    int netc_havedisk;
+    struct dp_plan *netc_havedisk_plan;
     struct desk_uninstall_entry uninstall[CP_PROGRAM_MAX];
     struct du_item uninstall_items[CP_PROGRAM_MAX];
     unsigned uninstall_count, uninstall_selected;
@@ -639,7 +837,17 @@ struct cp_app {
     struct ciuki_devices_info devices;
     struct ciuki_firmware_page firmware;
     uint32_t firmware_index;
-    int devices_ok, system_tab, properties_device, detail_list;
+    struct ciuki_isa_resources isa_resources;
+    struct du_item isa_items[CIUKI_ISA_DEVICE_RESOURCES];
+    struct du_item isa_configs[16];
+    char isa_values[CIUKI_ISA_DEVICE_RESOURCES][64],isa_config_names[16][32];
+    unsigned isa_entry,isa_choice_count,isa_choice_selected;
+    struct cp_isa_choice *isa_choices;
+    struct du_item *isa_choice_items;
+    struct ciuki_isa_resource_item isa_current[CIUKI_ISA_DEVICE_RESOURCES];
+    unsigned isa_current_count;
+    int isa_automatic;
+    int devices_ok, system_tab, properties_device, properties_restart, detail_list;
     int settings_refresh_pending;
     unsigned detail_index;
     uint64_t snapshot_time;
@@ -649,6 +857,27 @@ struct cp_app {
     struct du_item tree_items[CP_TREE_MAX], driver_items[CIUKI_DRIVERS_MAX], lease_items[CIUKI_LEASES_MAX];
     int tree_device[CP_TREE_MAX]; unsigned tree_count;
     char device_names[CIUKI_DEVICES_MAX][96];
+    /* fx-ndis round 27: the bus children snapshots (bus_children_count of
+     * them, CP_BUS_HOSTS allocated at the first refresh), their row names,
+     * and the child row selected (0: none; else code + 1). Round 30: each
+     * host's header (children[] unused) with all its devnodes in
+     * bus_child[host] (bus_child_count[host] of them, grown as pages
+     * arrive) and their row names. */
+    struct ciuki_device_children *bus_children;
+    unsigned bus_children_count;
+    int selected_child;
+    int selected_virtual;          /* fx-ndis round 32: 1 + the selected virtual adapter row, 0 none */
+    struct ciuki_bus_child *bus_child[CP_BUS_HOSTS];
+    struct cp_virtual_adapter virtual_adapters[CP_VIRTUAL_ROWS];   /* fx-ndis round 31 */
+    unsigned virtual_count;
+    char virtual_names[CP_VIRTUAL_ROWS][160];
+    char (*bus_child_name[CP_BUS_HOSTS])[200];
+    /* fx-ndis round 32: each devnode's parent (the children page's parent[]:
+     * the parent devnode's index, CIUKI_BUS_CHILD_ROOT below the function's
+     * bus), and the Device Manager view (0 by type, 1 by connection). */
+    uint32_t *bus_child_parent[CP_BUS_HOSTS];
+    int dm_by_connection;
+    unsigned bus_child_count[CP_BUS_HOSTS],bus_child_capacity[CP_BUS_HOSTS];
     char driver_bound[CIUKI_DRIVERS_MAX][16], lease_range[CIUKI_LEASES_MAX][48], lease_gen[CIUKI_LEASES_MAX][16];
     char boot_text[CP_BOOT_MAX]; size_t boot_length;
     int boot_ok, serial_next;
@@ -761,6 +990,10 @@ int cp_hwid_lookup_json_subsys(const char *json, unsigned vendor, unsigned devic
 int cp_pci_name(struct cp_app *, unsigned vendor, unsigned device, unsigned sub_vendor, unsigned sub_device, char *out, size_t size);
 void cp_tree_build(struct cp_app *);
 const char *cp_device_class(unsigned);
+/* fx-ndis round 27: a PCI function's bus-children snapshot (NULL: no bus
+ * driver), and a child row's entry by code (host * 4 + child; parent set). */
+const struct ciuki_device_children *cp_bus_children(const struct cp_app *, const struct ciuki_device_record *);
+const struct ciuki_bus_child *cp_bus_child(const struct cp_app *, unsigned code, const struct ciuki_device_children **parent);
 const char *cp_device_state(unsigned);
 /* Preserve every other BOOT.CFG token, including test selectors. */
 int cp_boot_serial(const char *text, size_t length, int serial, char *out, size_t capacity);
@@ -803,4 +1036,17 @@ void cp_fonts_poll(struct cp_app *);
 void cp_fonts_close(struct cp_app *);
 int cp_pack_event(struct cp_app *, const struct du_event *);
 void cp_pack_buttons(struct cp_app *);
+void cp_pack_add_legacy(struct cp_app *);
+void cp_legacy_installed(struct cp_app *);
+/* fx-ndis round 14: adopt a finished installation worker (cp_jobs_poll). */
+void cp_pack_poll(struct cp_app *);
+/* fx-ndis round 33 (agent A): the "System Settings Change" restart prompt (CP_PACK_RESTART). */
+void cp_restart_prompt(struct cp_app *);
+/* fx-ndis round 31 (lead decision 3): Network control panel Add... and
+ * Remove (Windows 98's Network dialog: Add > Select Network Component Type
+ * > Have Disk; Remove of an installed component). */
+void cp_netc_add(struct cp_app *);
+void cp_netc_remove(struct cp_app *);
+void cp_netc_properties(struct cp_app *);   /* fx-ndis round 32 */
+int cp_netc_available(const struct cp_app *);
 #endif

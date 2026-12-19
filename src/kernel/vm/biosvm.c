@@ -24,9 +24,12 @@
 #include <ciuki/vbe_timing.h>
 #include <ciuki/sync.h>
 #include <ciuki/timing.h>
+#include <ciuki/kpages.h>
 #include "../fs/fs_port.h"
 #include "../arch/io_permissions.h"
 #include "../drivers/video/xddx/include/bios.h" /* fx-biosfast: struct xddx_bios_cost */
+#include "pnpbios.h"
+#include "../acpi/device.h"
 
 extern void v86_enter(const struct v86_frame *f, uint32_t *continuation);
 extern void v86_leave(uint32_t continuation) __attribute__((noreturn));
@@ -56,7 +59,7 @@ int biosvm_input_power_pause(bool pause)
 }
 /* Execution faults are terminal for their service, not the shared broker.
  * quarantined above is reserved for invalid shared initialization/ownership. */
-enum bios_family { BIOS_INPUT, BIOS_APM, BIOS_VIDEO, BIOS_FAMILIES };
+enum bios_family { BIOS_INPUT, BIOS_APM, BIOS_VIDEO, BIOS_PNP, BIOS_FAMILIES };
 static bool family_quarantined[BIOS_FAMILIES];
 static bool video_resetting;
 static bool fullscreen_video;
@@ -469,7 +472,7 @@ static void quarantine_family(enum bios_family family, const char *reason)
     if (family_quarantined[family]) return;
     family_quarantined[family] = true;
     klog("[biosvm] step=family_quarantine family=%s reason=%s",
-         family == BIOS_INPUT ? "input" : family == BIOS_APM ? "apm" : "video", reason);
+         family == BIOS_INPUT ? "input" : family == BIOS_APM ? "apm" : family==BIOS_PNP ? "pnp" : "video", reason);
     /* APM has no broker-owned hardware lease. Never reclaim an affected
      * input/video lease without reset, even though other services may run. */
     if (family == BIOS_INPUT)
@@ -834,6 +837,8 @@ void biosvm_last_failure(struct biosvm_failure *out)
     if (out) *out = last_failure;
 }
 static void apm_fault_record(void);
+static uint8_t pnp_stub[40];
+static unsigned pnp_stub_bytes;
 static int run_vm_body(struct biosvm_regs *regs, uint32_t ms, unsigned test)
 {
     int entry_irq = -1;
@@ -862,8 +867,8 @@ static int run_vm_body(struct biosvm_regs *regs, uint32_t ms, unsigned test)
                                          0xB0, 0x36, 0xE6, 0x43, 0xCD, 0x1C, 0xCF};
         static const uint8_t denied[] = {0xB0, 0, 0xE6, 0x81, 0xCF};
         static const uint8_t timeout[] = {0xFA, 0xF4, 0xEB, 0xFD};
-        const uint8_t *code = test == 1 ? policy : test == 2 ? denied : timeout;
-        unsigned size = test == 1 ? sizeof(policy) : test == 2 ? sizeof(denied) : sizeof(timeout);
+        const uint8_t *code = test==4?pnp_stub:test == 1 ? policy : test == 2 ? denied : timeout;
+        unsigned size = test==4?pnp_stub_bytes:test == 1 ? sizeof(policy) : test == 2 ? sizeof(denied) : sizeof(timeout);
         memcpy(P2V(BIOSVM_SCRATCH + 0x200), code, size);
         uint8_t *stack = P2V(BIOSVM_STACK + PAGE_SIZE - 6);
         uint16_t initial[] = {0, BIOSVM_SCRATCH >> 4, 0x202};
@@ -1075,11 +1080,21 @@ static int apm_io(void *arg, uint16_t port, unsigned width, bool write, uint32_t
     return 0;
 }
 
+static int pnp_io(void *arg,uint16_t port,unsigned width,bool write,uint32_t *value)
+{
+    if(port==0x20 || port==0x21 || port==0xa0 || port==0xa1 ||
+       (port>=0x40 && port<=0x43) || port==0x61) return -ENOSYS; /* virtual PIC/PIT */
+    if(port==0x80) return delay_io(arg,port,width,write,value);
+    if(!fw_device_port(port,width*8u)) return -V86_EPERM;
+    if(write) { if(width==1) outb(port,*value);else if(width==2) cpu_outw(port,*value);else outl(port,*value); }
+    else *value=width==1?inb(port):width==2?cpu_inw(port):inl(port);
+    return 0;
+}
 static int run_vm(struct biosvm_regs *regs, uint32_t ms, unsigned test)
 {
     bool apm = regs->interrupt == 0x15 &&
                ((regs->eax >= 0x5300 && regs->eax <= 0x5310) || regs->eax == 0x5380);
-    enum bios_family family = apm ? BIOS_APM : video_active ? BIOS_VIDEO : BIOS_INPUT;
+    enum bios_family family = test==4?BIOS_PNP:apm ? BIOS_APM : video_active ? BIOS_VIDEO : BIOS_INPUT;
     if (family_disabled(family)) return -V86_EIO;
     if (apm && firmware.io) return -EBUSY;
     if (apm && apm_deadline_active) {
@@ -1090,6 +1105,10 @@ static int run_vm(struct biosvm_regs *regs, uint32_t ms, unsigned test)
         if (left < ms) ms = (uint32_t)left;
     }
     uint32_t saved_limit = firmware.max_call_ms;
+    if(test==4) {
+        int scope=fw_device_ports_begin();if(scope) return scope;
+        firmware.io=pnp_io;firmware.max_call_ms=2000;
+    }
     if (apm) {
         apm_function = (uint16_t)regs->eax; firmware.io = apm_io;
         apm_call_running = true; apm_trace_head = apm_trace_total = 0;
@@ -1130,6 +1149,7 @@ static int run_vm(struct biosvm_regs *regs, uint32_t ms, unsigned test)
         }
     }
     if (apm) { firmware.io = 0; firmware.max_call_ms = saved_limit; apm_call_running = false; }
+    if(test==4) { firmware.io=0;firmware.max_call_ms=saved_limit;fw_device_ports_end(!e); }
     return e;
 }
 
@@ -1320,6 +1340,65 @@ int biosvm_apm_probe(struct biosvm_regs *out)
     if (!out) return -EINVAL;
     *out = (struct biosvm_regs){.interrupt = 0x15, .eax = 0x5300};
     return biosvm_apm_call(out, 100);
+}
+
+/* PnP BIOS 1.0A 4.1-4.3: real-mode far call, word arguments in C order,
+ * BIOS AX status, caller removes arguments. Reuse the reserved real-mode
+ * video work area only while request_mutex excludes every video sequence,
+ * and restore its bytes before releasing the broker. */
+int biosvm_pnp_call(const struct pnpbios_entry *entry,unsigned function,uint8_t *node,uint8_t *buffer,unsigned bytes,bool current)
+{
+    if(!entry || !buffer || function>4 || (!node && (function==1 || function==2)) ||
+       (!function && bytes<4) || (function>=3 && bytes<2)) return -EINVAL;
+    uint32_t address=(uint32_t)entry->segment*16u+entry->offset;
+    if(address<0xc0000 || address>=0x100000 || !g_current || !(read_eflags()&V86_IF)) return -V86_EPERM;
+    if(bytes>BIOSVM_VIDEO_STATE_SIZE) return -ENOMEM;
+    int e=biosvm_init_for(drivers_input_firmware());if(e) return e;
+    if(g_current==vm_thread || synthetic) return -EBUSY;
+    if(!kmutex_lock_until(&request_mutex,deadline_after_ms(2000))) return -EAGAIN;
+    if(family_disabled(BIOS_PNP) || firmware.io || video_claimed || fullscreen_video) { kmutex_unlock(&request_mutex);return -EBUSY; }
+    uint8_t *saved=kpages_alloc_owner(BIOSVM_VIDEO_STATE_SIZE,MM_NET);
+    if(!saved) { kmutex_unlock(&request_mutex);return -ENOMEM; }
+    memcpy(saved,P2V(BIOSVM_VIDEO_STATE),BIOSVM_VIDEO_STATE_SIZE);
+    memset(P2V(BIOSVM_VIDEO_STATE),0,BIOSVM_VIDEO_STATE_SIZE);
+    if(function==2) memcpy(P2V(BIOSVM_VIDEO_STATE),buffer,bytes);
+    uint16_t *value=P2V(BIOSVM_SCRATCH+0x600);value[0]=node?*node:0;value[1]=0;
+    uint16_t args[7];unsigned words;
+    if(!function) {
+        uint16_t init[]={0,0x600,BIOSVM_SCRATCH>>4,0x602,BIOSVM_SCRATCH>>4,entry->data_segment};
+        memcpy(args,init,sizeof(init));words=6;
+    } else if(function==1) {
+        uint16_t init[]={1,0x600,BIOSVM_SCRATCH>>4,0,BIOSVM_VIDEO_STATE>>4,current?1u:2u,entry->data_segment};
+        memcpy(args,init,sizeof(init));words=7;
+    } else if(function==2) {
+        uint16_t init[]={2,*node,0,BIOSVM_VIDEO_STATE>>4,current?1u:2u,entry->data_segment};
+        memcpy(args,init,sizeof(init));words=6;
+    } else if(function==3) {
+        uint16_t init[]={3,0x600,BIOSVM_SCRATCH>>4,entry->data_segment};
+        memcpy(args,init,sizeof(init));words=4;
+        value[0]=0xffff; /* AX may report event 4's reason while the message is valid. */
+    } else {
+        uint16_t message=(uint16_t)buffer[0]|((uint16_t)buffer[1]<<8);
+        uint16_t init[]={4,message,entry->data_segment};
+        memcpy(args,init,sizeof(init));words=3;
+    }
+    unsigned at=0;
+    for(unsigned i=words;i--;) { pnp_stub[at++]=0x68;memcpy(pnp_stub+at,&args[i],2);at+=2; }
+    pnp_stub[at++]=0x9a;memcpy(pnp_stub+at,&entry->offset,2);at+=2;memcpy(pnp_stub+at,&entry->segment,2);at+=2;
+    pnp_stub[at++]=0x83;pnp_stub[at++]=0xc4;pnp_stub[at++]=(uint8_t)(words*2);pnp_stub[at++]=0xcf;pnp_stub_bytes=at;
+    struct biosvm_regs regs={.ds=entry->data_segment};
+    e=submit(&regs,2000,4);
+    if(!e) {
+        e=(int)(regs.eax&65535u);
+        if(function==3) memcpy(buffer,value,2);
+        if(!e) {
+            if(!function) memcpy(buffer,value,4);
+            else if(function==1) { *node=(uint8_t)value[0];memcpy(buffer,P2V(BIOSVM_VIDEO_STATE),bytes); }
+        }
+    }
+    memcpy(P2V(BIOSVM_VIDEO_STATE),saved,BIOSVM_VIDEO_STATE_SIZE);
+    kpages_free_owner(saved,BIOSVM_VIDEO_STATE_SIZE,MM_NET);
+    kmutex_unlock(&request_mutex);return e;
 }
 
 static bool input_fallback_idle(int handle, gen_t generation)

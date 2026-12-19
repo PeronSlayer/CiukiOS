@@ -91,7 +91,9 @@ void bootlog_capture(const char *s, size_t n) { (void)s; (void)n; }
 bool supervisor_output(struct task *t, unsigned stream, const void *b, uint32_t n) { (void)t; (void)stream; (void)b; (void)n; return false; }
 void supervisor_set_io_ops(const struct supervisor_io_ops *ops) { (void)ops; }
 void grant_release(struct desktop_description *d) { (void)d; }
+#ifndef FILES_TEST_REAL_CHANNEL
 void channel_release(struct desktop_description *d) { (void)d; }
+#endif
 /* surface.c's batch/managed surfaces allocate direct-map runs (part C), and
  * net_dev.c's f6-07 driver-pack query walks PCI; this fixture has no PCI.
  * A including harness with its own PCI/contiguous allocator (audio_test.c)
