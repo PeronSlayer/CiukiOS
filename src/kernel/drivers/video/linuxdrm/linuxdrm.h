@@ -487,6 +487,23 @@ int linuxdrm_events_ready(struct linuxdrm_file *);
  * PRIME and syncobj, which the layer refuses (doc 4.2, section 3). */
 int linuxdrm_ioctl(struct linuxdrm_file *, uint32_t cmd, void *argument, uint32_t argument_bytes,
                    linuxdrm_u64 argument_address, const struct linuxdrm_user *user);
+/* fx-gpunv A9: DRM_IOCTL_WAIT_VBLANK (Linux v6.1.100 drm_vblank.c
+ * drm_wait_vblank_ioctl, DRM_UNLOCKED) for the lease holder's WGL client
+ * (V/drm/drm.h wait_vblank, the four words of abi.h ciuki_drm_wait_vblank),
+ * through drm_ioctl on its file; a render client's wait (refused there by
+ * drm_ioctl_permit) runs on the display server's file as the X server's
+ * DRI2 scheduler waits for its clients: the DDX master's, else the owner's
+ * in-kernel KMS client's. _DRM_VBLANK_EVENT is refused (-EINVAL, abi.h):
+ * no event is queued on a file the client cannot read. The caller holds
+ * the service reservation for this call only and sleeps outside it:
+ * restart 1 makes the vblank wait end after one wait step and one check as
+ * a signalled wait ends (ldrm_wait_restart); upstream's -EINTR then leaves the
+ * absolute request (RELATIVE and NEXTONMISS consumed) in the record and
+ * this call answers -EAGAIN, for the restart. restart 2 is the caller's
+ * 3 s bound: upstream's -EBUSY with the reply. 0 (or any other answer) is
+ * upstream's, the record holding the copied-back union (_IOWR). */
+struct linuxdrm_vblank { uint32_t type, sequence, tval_sec, tval_usec; };
+int linuxdrm_wait_vblank(struct linuxdrm_file *, struct linuxdrm_vblank *, int restart);
 /* The bytes of the argument the last linuxdrm_ioctl of cmd wrote back:
  * upstream drm_ioctl's copy_to_user of out_size bytes of its kdata after
  * the handler (also after a handler error), which lands in the transport's

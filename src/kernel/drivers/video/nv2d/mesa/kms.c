@@ -144,10 +144,38 @@ int drm_mode_page_flip_ioctl(struct drm_device *dev, void *data, struct drm_file
     return ret;
 }
 
+/* ---- vblank: Linux v3.3 drivers/gpu/drm/drm_irq.c --------------------------
+ * (sha256 cad86d61dbab1b310ab3a04abbe6b454841610345b9078ca720ba1c73de4b4ac,
+ * https://raw.githubusercontent.com/torvalds/linux/v3.3/drivers/gpu/drm/drm_irq.c)
+ * fx-gpunv A9: the counts, timestamps, waits and events of upstream, in the
+ * port's serialized context (spinlocks and atomics collapse). Recorded
+ * differences, none observable by a client of this driver:
+ *  - drm_vblank_offdelay is 0 (Linux's drm.vblankoffdelay=0 option):
+ *    drm_vblank_put never arms vblank_disable_fn, so an enabled CRTC
+ *    interrupt stays enabled until drm_vblank_cleanup;
+ *  - nouveau v3.3 has no get_vblank_timestamp (nouveau_drv.c 422-425), so
+ *    every timestamp is drm_get_last_vbltimestamp's do_gettimeofday
+ *    (738-753) and the precise-timestamp branches of vblank_disable_and_save
+ *    and drm_update_vblank_count never run; its get_vblank_counter is
+ *    drm_vblank_count itself, so drm_update_vblank_count adds nothing;
+ *  - the per-CRTC arrays are fixed for the two pre-NV50 CRTCs (count <= 2). */
+#define DRM_REDUNDANT_VBLIRQ_THRESH_NS 1000000 /* drm_irq.c 57 */
+/* drm_irq.c 46-48 vblanktimestamp(); drmP.h 687 DRM_VBLANKTIME_RBSIZE 2. */
+static struct timeval *vblanktimestamp(struct drm_device *dev, int crtc, u32 count)
+{ return &dev->vblank_time[crtc][count % 2u]; }
+static s64 timeval_ns(const struct timeval *t)
+{ return (s64)t->tv_sec * 1000000000LL + (s64)t->tv_usec * 1000LL; }
+/* drm_irq.c 90-94 */
+static void clear_vblank_timestamps(struct drm_device *dev, int crtc)
+{ memset(dev->vblank_time[crtc], 0, sizeof(dev->vblank_time[crtc])); }
 int drm_vblank_init(struct drm_device *dev, int count)
 {
     if (count < 0 || count > 2 || dev->num_crtcs) return -EINVAL;
+    if (!dev->vblank_event_list.next) INIT_LIST_HEAD(&dev->vblank_event_list);
+    else if (!list_empty(&dev->vblank_event_list)) return -EBUSY;
     memset(dev->vblank_sequence, 0, sizeof(dev->vblank_sequence));
+    memset(dev->vblank_time, 0, sizeof(dev->vblank_time));
+    memset(dev->last_vblank_wait, 0, sizeof(dev->last_vblank_wait));
     dev->num_crtcs = count;
     return 0;
 }
@@ -157,37 +185,87 @@ void drm_vblank_cleanup(struct drm_device *dev)
         if (dev->vblank_enabled[i]) dev->driver->disable_vblank(dev, i);
         dev->vblank_enabled[i] = 0;
         dev->vblank_refs[i] = dev->vblank_inmodeset[i] = 0;
+        clear_vblank_timestamps(dev, i);
+    }
+    /* Every file is released before the unload (drm_events_release took
+     * its queued events); an event left here has no reader. */
+    if (dev->vblank_event_list.next) {
+        struct drm_pending_vblank_event *e, *t;
+        list_for_each_entry_safe(e, t, &dev->vblank_event_list, base.link) {
+            list_del(&e->base.link);
+            ciuki_nv_event_destroy(&e->base);
+        }
     }
     dev->num_crtcs = 0;
 }
 u32 drm_vblank_count(struct drm_device *dev, int crtc)
 { return crtc >= 0 && crtc < dev->num_crtcs ? dev->vblank_sequence[crtc] : 0; }
-/* nouveau uses a software counter: each actual acknowledged CRTC IRQ is
- * counted once. No timer, poll or page-flip submission synthesizes vblank. */
+/* drm_irq.c 785-802 (the seqlock retry has no concurrent writer here). */
+u32 drm_vblank_count_and_time(struct drm_device *dev, int crtc, struct timeval *vblanktime)
+{
+    u32 cur = drm_vblank_count(dev, crtc);
+    *vblanktime = crtc >= 0 && crtc < dev->num_crtcs ? *vblanktimestamp(dev, crtc, cur) : (struct timeval){0, 0};
+    return cur;
+}
+/* drm_irq.c 1240-1272 */
+void drm_handle_vblank_events(struct drm_device *dev, int crtc)
+{
+    struct drm_pending_vblank_event *e, *t;
+    struct timeval now;
+    unsigned int seq = drm_vblank_count_and_time(dev, crtc, &now);
+    list_for_each_entry_safe(e, t, &dev->vblank_event_list, base.link) {
+        if (e->pipe != crtc) continue;
+        if ((seq - e->event.sequence) > (1 << 23)) continue;
+        e->event.sequence = seq;
+        e->event.tv_sec = now.tv_sec;
+        e->event.tv_usec = now.tv_usec;
+        drm_vblank_put(dev, e->pipe);
+        list_move_tail(&e->base.link, &e->base.file_priv->event_list);
+        wake_up_interruptible(&e->base.file_priv->event_wait);
+    }
+}
+/* drm_irq.c 1284-1350. nouveau counts in software: each acknowledged CRTC
+ * interrupt is one vblank (nv04_display.c 252-263); no timer, poll or page
+ * flip synthesizes one. The redundant-interrupt filter is upstream's. */
 bool drm_handle_vblank(struct drm_device *dev, int crtc)
 {
+    if (!dev->num_crtcs) return false;
     if (crtc < 0 || crtc >= dev->num_crtcs || !dev->vblank_enabled[crtc]) return false;
-    dev->vblank_sequence[crtc]++;
+    u32 vblcount = dev->vblank_sequence[crtc];
+    struct timeval tvblank;
+    do_gettimeofday(&tvblank);   /* drm_get_last_vbltimestamp(..., DRM_CALLED_FROM_VBLIRQ) */
+    s64 diff_ns = timeval_ns(&tvblank) - timeval_ns(vblanktimestamp(dev, crtc, vblcount));
+    if (diff_ns > DRM_REDUNDANT_VBLIRQ_THRESH_NS || diff_ns < -DRM_REDUNDANT_VBLIRQ_THRESH_NS) {
+        *vblanktimestamp(dev, crtc, vblcount + 1) = tvblank;
+        dev->vblank_sequence[crtc]++;
+    }
+    drm_handle_vblank_events(dev, crtc);
     return true;
 }
+/* drm_irq.c 880-917 (drm_update_vblank_count adds 0, see above). */
 int drm_vblank_get(struct drm_device *dev, int crtc)
 {
     if (crtc < 0 || crtc >= dev->num_crtcs) return -EINVAL;
-    if (!dev->vblank_enabled[crtc]) {
-        int ret = dev->driver->enable_vblank(dev, crtc);
-        if (ret) return ret;
-        dev->vblank_enabled[crtc] = 1;
+    int ret = 0;
+    if (++dev->vblank_refs[crtc] == 1) {
+        if (!dev->vblank_enabled[crtc]) {
+            ret = dev->driver->enable_vblank(dev, crtc);
+            if (ret) dev->vblank_refs[crtc]--;
+            else dev->vblank_enabled[crtc] = 1;
+        }
+    } else if (!dev->vblank_enabled[crtc]) {
+        dev->vblank_refs[crtc]--;
+        ret = -EINVAL;
     }
-    dev->vblank_refs[crtc]++;
-    return 0;
+    return ret;
 }
 void drm_vblank_put(struct drm_device *dev, int crtc)
 {
     if (crtc < 0 || crtc >= dev->num_crtcs || !dev->vblank_refs[crtc]) return;
     dev->vblank_refs[crtc]--;
-    /* Linux drm.vblankoffdelay=0 semantics: keep the IRQ enabled until
-     * cleanup, retaining a continuous software counter on these chips. */
+    /* drm_vblank_offdelay 0: no vblank_disable_timer (see above). */
 }
+/* drm_irq.c 982-1018 */
 void drm_vblank_pre_modeset(struct drm_device *dev, int crtc)
 {
     if (crtc < 0 || crtc >= dev->num_crtcs || dev->vblank_inmodeset[crtc]) return;
@@ -199,6 +277,127 @@ void drm_vblank_post_modeset(struct drm_device *dev, int crtc)
     if (crtc < 0 || crtc >= dev->num_crtcs) return;
     if (dev->vblank_inmodeset[crtc] & 2) drm_vblank_put(dev, crtc);
     dev->vblank_inmodeset[crtc] = 0;
+}
+/* drm_irq.c 1030-1061 (DRM_IOCTL_MODESET_CTL, drm_drv.c 130). */
+int drm_modeset_ctl(struct drm_device *dev, void *data, struct drm_file *file_priv)
+{
+    struct drm_modeset_ctl *modeset = data;
+    (void)file_priv;
+    if (!dev->num_crtcs) return 0;
+    unsigned int crtc = modeset->crtc;
+    if (crtc >= (unsigned int)dev->num_crtcs) return -EINVAL;
+    switch (modeset->cmd) {
+    case _DRM_PRE_MODESET: drm_vblank_pre_modeset(dev, crtc); return 0;
+    case _DRM_POST_MODESET: drm_vblank_post_modeset(dev, crtc); return 0;
+    default: return -EINVAL;
+    }
+}
+/* drm_irq.c 1063-1137 */
+static int drm_queue_vblank_event(struct drm_device *dev, int pipe, union drm_wait_vblank *vblwait,
+                                  struct drm_file *file_priv)
+{
+    struct timeval now;
+    unsigned int seq;
+    int ret;
+    struct drm_pending_vblank_event *e = kzalloc(sizeof *e, GFP_KERNEL);
+    if (e == NULL) { ret = -ENOMEM; goto err_put; }
+    e->pipe = pipe;
+    e->base.pid = file_priv->pid;   /* current->pid: the opener's */
+    e->event.base.type = DRM_EVENT_VBLANK;
+    e->event.base.length = sizeof e->event;
+    e->event.user_data = vblwait->request.signal;
+    e->base.event = &e->event.base;
+    e->base.file_priv = file_priv;
+    e->base.destroy = (void (*)(struct drm_pending_event *))kfree;
+    if (file_priv->event_space < (int)sizeof e->event) { ret = -EBUSY; goto err_unlock; }
+    file_priv->event_space -= sizeof e->event;
+    seq = drm_vblank_count_and_time(dev, pipe, &now);
+    if ((vblwait->request.type & _DRM_VBLANK_NEXTONMISS) && (seq - vblwait->request.sequence) <= (1 << 23)) {
+        vblwait->request.sequence = seq + 1;
+        vblwait->reply.sequence = vblwait->request.sequence;
+    }
+    e->event.sequence = vblwait->request.sequence;
+    if ((seq - vblwait->request.sequence) <= (1 << 23)) {
+        e->event.sequence = seq;
+        e->event.tv_sec = now.tv_sec;
+        e->event.tv_usec = now.tv_usec;
+        drm_vblank_put(dev, pipe);
+        list_add_tail(&e->base.link, &e->base.file_priv->event_list);
+        wake_up_interruptible(&e->base.file_priv->event_wait);
+        vblwait->reply.sequence = seq;
+    } else {
+        /* drm_handle_vblank_events will call drm_vblank_put */
+        list_add_tail(&e->base.link, &dev->vblank_event_list);
+        vblwait->reply.sequence = vblwait->request.sequence;
+    }
+    return 0;
+err_unlock:
+    kfree(e);
+err_put:
+    drm_vblank_put(dev, pipe);
+    return ret;
+}
+/* DRM_WAIT_ON(ret, vbl_queue, timeout, condition) of drm_wait_vblank. A WGL
+ * client's wait (device.c nv_mesa_wait_vblank) sleeps outside the presenter
+ * section: in that mode the port checks once (one wait step, which services
+ * a pending CRTC interrupt as the line would) and answers -EAGAIN, and the
+ * seam's caller sleeps and asks again with the absolute target; at its 3 s
+ * bound it asks once more (vblank_poll 2) and gets DRM_WAIT_ON's -EBUSY. */
+#define VBLANK_WAIT_ON(ret, timeout, condition) do {                                       \
+        struct ciuki_nv_port *_vp = ciuki_nv_current;                                       \
+        if (_vp && _vp->vblank_poll) {                                                      \
+            ciuki_nv_wait_step();                                                           \
+            (ret) = (condition) ? 0 : _vp->vblank_poll > 1 ? -EBUSY : -EAGAIN;              \
+        } else DRM_WAIT_ON(ret, unused, timeout, condition);                                \
+    } while (0)
+/* drm_irq.c 1153-1238 (DRM_IOCTL_WAIT_VBLANK, DRM_UNLOCKED: drm_drv.c 128). */
+int drm_wait_vblank(struct drm_device *dev, void *data, struct drm_file *file_priv)
+{
+    union drm_wait_vblank *vblwait = data;
+    int ret = 0;
+    unsigned int flags, seq, crtc, high_crtc;
+    if ((!drm_dev_to_irq(dev)) || (!dev->irq_enabled)) return -EINVAL;
+    if (vblwait->request.type & _DRM_VBLANK_SIGNAL) return -EINVAL;
+    if (vblwait->request.type & ~(_DRM_VBLANK_TYPES_MASK | _DRM_VBLANK_FLAGS_MASK | _DRM_VBLANK_HIGH_CRTC_MASK))
+        return -EINVAL;
+    flags = vblwait->request.type & _DRM_VBLANK_FLAGS_MASK;
+    high_crtc = (vblwait->request.type & _DRM_VBLANK_HIGH_CRTC_MASK);
+    if (high_crtc) crtc = high_crtc >> _DRM_VBLANK_HIGH_CRTC_SHIFT;
+    else crtc = flags & _DRM_VBLANK_SECONDARY ? 1 : 0;
+    if (crtc >= (unsigned int)dev->num_crtcs) return -EINVAL;
+    ret = drm_vblank_get(dev, crtc);
+    if (ret) return ret;
+    seq = drm_vblank_count(dev, crtc);
+    switch (vblwait->request.type & _DRM_VBLANK_TYPES_MASK) {
+    case _DRM_VBLANK_RELATIVE:
+        vblwait->request.sequence += seq;
+        vblwait->request.type &= ~_DRM_VBLANK_RELATIVE;
+        /* fall through */
+    case _DRM_VBLANK_ABSOLUTE:
+        break;
+    default:
+        ret = -EINVAL;
+        goto done;
+    }
+    if (flags & _DRM_VBLANK_EVENT) {
+        /* must hold on to the vblank ref until the event fires
+         * drm_vblank_put will be called asynchronously */
+        return drm_queue_vblank_event(dev, crtc, vblwait, file_priv);
+    }
+    if ((flags & _DRM_VBLANK_NEXTONMISS) && (seq - vblwait->request.sequence) <= (1 << 23))
+        vblwait->request.sequence = seq + 1;
+    dev->last_vblank_wait[crtc] = vblwait->request.sequence;
+    VBLANK_WAIT_ON(ret, 3 * DRM_HZ, (((drm_vblank_count(dev, crtc) - vblwait->request.sequence) <= (1 << 23)) ||
+                                     !dev->irq_enabled));
+    if (ret != -EINTR && ret != -EAGAIN) {
+        struct timeval now;
+        vblwait->reply.sequence = drm_vblank_count_and_time(dev, crtc, &now);
+        vblwait->reply.tval_sec = now.tv_sec;
+        vblwait->reply.tval_usec = now.tv_usec;
+    }
+done:
+    drm_vblank_put(dev, crtc);
+    return ret;
 }
 void drm_calc_timestamping_constants(struct drm_crtc *crtc)
 {
@@ -258,6 +457,18 @@ void ciuki_nv_events_release(struct drm_file *file)
 {
     struct drm_device *dev = file->minor->dev;
     struct drm_nouveau_private *priv = dev->dev_private;
+    /* fx-gpunv A9: Linux v3.3 drm_fops.c 441-447 (drm_events_release,
+     * sha256 aa14c366...af79d): a queued vblank event of this file is
+     * removed with the vblank reference it held. */
+    if (dev->vblank_event_list.next) {
+        struct drm_pending_vblank_event *v, *vt;
+        list_for_each_entry_safe(v, vt, &dev->vblank_event_list, base.link)
+            if (v->base.file_priv == file) {
+                list_del(&v->base.link);
+                drm_vblank_put(dev, v->pipe);
+                ciuki_nv_event_destroy(&v->base);
+            }
+    }
     /* A kernel-channel flip can outlive the client's file. Cancel just its
      * notification while leaving the flip state available to the original
      * hardware method, which must still update the scanout registers. */

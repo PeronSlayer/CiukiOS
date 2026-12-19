@@ -1562,11 +1562,11 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "complete nouveau 1.0.1 DDX on the retained v3.3 native KMS device: EXA fill/copy/sync, original KMS cursor and actual-front publication; stable movable GEM CPU views and original Render rotation with retained PM host-tested; native multihead/rotated publication, vblank/page-flip scheduling, UMA and whole-family services incomplete"
+     "basis": "complete nouveau 1.0.1 DDX on the retained v3.3 native KMS device: EXA fill/copy/sync, original KMS cursor and actual-front publication; stable movable GEM CPU views and original Render rotation with retained PM host-tested; v3.3 vblank/MSC/event waits and the client swap interval host-tested (fx-gpunv), nForce/nForce2 UMA by E820/top-of-memory proof host-tested, Aladdin TNT2 UMA declined (no upstream size reading); native multihead/rotated publication and whole-family services incomplete"
     },
     "opengl": {
      "tier": "partial",
-     "basis": "complete Mesa 7.11.2 nouveau_vieux + libdrm 2.4.33; Linux v3.3 3D/TTM/GEM plus VBIOS/clock/GPIO/I2C and NV04-NV2x PM; bounded ROM-copy/destructive-memory lease interfaces, rasterizing triangle model, automatic native/PE disposable-context bootstrap and software fallback host-tested; Mesa sub-owner unload hooks; client-bound kernel provisional admission, presentation gate and durable session/boot refusal host-tested; v3.3 AGP/TTM bridge with production requester binding and freeable acquired-aperture WC/UC mappings, sticky free/release errors and coherent rendered-AGP/hang/bus fixtures; shared requester-bound PCI ROM assignment in parent bridge windows, bound-primary VGA shadow and exact decoder restoration/quarantine; shared exclusive whole-BAR BIOS aperture service and serialized v3.3 IRQ personality through DRI1 with synchronous detach and K2 reference scanning; NVIDIA.CKM v3.3 packaging, versioned AGP service imports, declared 3D attempt and private unload/quarantine proof implemented; 93-unit v3.3 port builds original NV04-NV2x display/output, MXM and KMS object/mode/EDID helpers with LVDS ACPI _DDC EDID and lid services, with real-IRQ vblank and copy-checked event lifetime regressions; original CH7006/SIL164 encoders and device-scoped I2C binding plus explicit KMS allocation/unwind patches implemented; private native scanout BO/mode/flip/verified-restore transactions with original legacy/explicit DCB routing and allocation/fault fixtures; built native display provider with a distinct quiesced BAR0 grant, deferred post-BIOS heap/tail acquisition, atomic retained heap partition and alias-free fbdev publication/reacquisition; advertised native provider shares a retained KMS device/server with fresh drained GL drawables, client-bound admission and native presenter/stop; actual display/fbdev different- and same-layout console-return fixtures, native rendered reuse and held IRQ retries implemented; ordinary-render pre-claim console adoption with stale-grant refusal, native packed DOS leases and retained console sleep/resume implemented; bound PCI config/capability/header-control save/verified restore and D0/D3 services implemented with inaccessible-device I/O containment; whole original external I2C monitoring drivers, device-bound read-only PM/sensor attributes, cache-error rollback, and versioned existing-platform power/backlight snapshots with original synchronous PM notifier implemented; original retained-device PCI PM with bounded BO backups, complete CPU-alias/BAR1 retirement, retained requester AGP, drained IRQ, exclusive resume POST, fresh heap authority and fresh console/client generations implemented; all ten chip models pass retained cycles and transition faults, with fresh Mesa PCI/AGP rendering after resume (docs/validation/fx-nvvieux.md); trusted v3.3 display-file transport with original authentication/KMS, retained GEM/pin/TTM views, and complete nouveau 1.0.1 DDX KMS/EXA/DRI2/VT host composition implemented on ten direct and ten synthetic bridge models; production DDX front publication with exact GEM/pin/registry-view lifetimes, borrowed Mesa GL, native DOS/console return and retained PCI/AGP PM integration implemented; exact permanent-channel admission oracle and front/master withdrawal exclusion host-tested; complete original DRM/DDX/Mesa GPU composition and separate production display/fbdev/presenter fixtures pass on the ten discrete models; UMA backing ownership, same-mode hang recovery, remaining DDX/platform services and whole-family admission remain incomplete (docs/validation/fx-nvops.md)"
+     "basis": "complete Mesa 7.11.2 nouveau_vieux + libdrm 2.4.33; Linux v3.3 3D/TTM/GEM plus VBIOS/clock/GPIO/I2C and NV04-NV2x PM; bounded ROM-copy/destructive-memory lease interfaces, rasterizing triangle model, automatic native/PE disposable-context bootstrap and software fallback host-tested; Mesa sub-owner unload hooks; client-bound kernel provisional admission, presentation gate and durable session/boot refusal host-tested; v3.3 AGP/TTM bridge with production requester binding and freeable acquired-aperture WC/UC mappings, sticky free/release errors and coherent rendered-AGP/hang/bus fixtures; shared requester-bound PCI ROM assignment in parent bridge windows, bound-primary VGA shadow and exact decoder restoration/quarantine; shared exclusive whole-BAR BIOS aperture service and serialized v3.3 IRQ personality through DRI1 with synchronous detach and K2 reference scanning; NVIDIA.CKM v3.3 packaging, versioned AGP service imports, declared 3D attempt and private unload/quarantine proof implemented; 93-unit v3.3 port builds original NV04-NV2x display/output, MXM and KMS object/mode/EDID helpers with LVDS ACPI _DDC EDID and lid services, with real-IRQ vblank and copy-checked event lifetime regressions; original CH7006/SIL164 encoders and device-scoped I2C binding plus explicit KMS allocation/unwind patches implemented; private native scanout BO/mode/flip/verified-restore transactions with original legacy/explicit DCB routing and allocation/fault fixtures; built native display provider with a distinct quiesced BAR0 grant, deferred post-BIOS heap/tail acquisition, atomic retained heap partition and alias-free fbdev publication/reacquisition; advertised native provider shares a retained KMS device/server with fresh drained GL drawables, client-bound admission and native presenter/stop; actual display/fbdev different- and same-layout console-return fixtures, native rendered reuse and held IRQ retries implemented; ordinary-render pre-claim console adoption with stale-grant refusal, native packed DOS leases and retained console sleep/resume implemented; bound PCI config/capability/header-control save/verified restore and D0/D3 services implemented with inaccessible-device I/O containment; whole original external I2C monitoring drivers, device-bound read-only PM/sensor attributes, cache-error rollback, and versioned existing-platform power/backlight snapshots with original synchronous PM notifier implemented; original retained-device PCI PM with bounded BO backups, complete CPU-alias/BAR1 retirement, retained requester AGP, drained IRQ, exclusive resume POST, fresh heap authority and fresh console/client generations implemented; all ten chip models pass retained cycles and transition faults, with fresh Mesa PCI/AGP rendering after resume (docs/validation/fx-nvvieux.md); trusted v3.3 display-file transport with original authentication/KMS, retained GEM/pin/TTM views, and complete nouveau 1.0.1 DDX KMS/EXA/DRI2/VT host composition implemented on ten direct and ten synthetic bridge models; production DDX front publication with exact GEM/pin/registry-view lifetimes, borrowed Mesa GL, native DOS/console return and retained PCI/AGP PM integration implemented; exact permanent-channel admission oracle and front/master withdrawal exclusion host-tested; complete original DRM/DDX/Mesa GPU composition and separate production display/fbdev/presenter fixtures pass on the ten discrete models; WGL_EXT_swap_control on the v3.3 vblank wait host-tested; a hang follows upstream (no channel recovery before NV50: the client gets the error, the device stays retained and quarantined); remaining DDX/platform services and whole-family admission remain incomplete (docs/validation/fx-nvops.md)"
     },
     "direct3d": {
      "tier": "partial",
@@ -1628,11 +1628,11 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "complete nouveau 1.0.1 DDX on the retained v3.3 native KMS device: EXA fill/copy/sync, original KMS cursor and actual-front publication; stable movable GEM CPU views and original Render rotation with retained PM host-tested; native multihead/rotated publication, vblank/page-flip scheduling, UMA and whole-family services incomplete"
+     "basis": "complete nouveau 1.0.1 DDX on the retained v3.3 native KMS device: EXA fill/copy/sync, original KMS cursor and actual-front publication; stable movable GEM CPU views and original Render rotation with retained PM host-tested; v3.3 vblank/MSC/event waits and the client swap interval host-tested (fx-gpunv), nForce/nForce2 UMA by E820/top-of-memory proof host-tested, Aladdin TNT2 UMA declined (no upstream size reading); native multihead/rotated publication and whole-family services incomplete"
     },
     "opengl": {
      "tier": "partial",
-     "basis": "same nouveau_vieux client and v3.3 VBIOS/clock/GPIO/I2C/PM extension; rasterizing triangle model, automatic native/PE disposable-context bootstrap/software fallback and Mesa sub-owner unload hooks, ROM-copy/destructive-memory lease interfaces; v3.3 AGP/TTM bridge with production requester/aperture binding, sticky cleanup-error containment and coherent rendered-AGP/hang/bus fixtures; shared requester-bound PCI ROM assignment in parent bridge windows, bound-primary VGA shadow and exact decoder restoration/quarantine; shared exclusive whole-BAR BIOS aperture service and serialized v3.3 IRQ personality through DRI1 with synchronous detach and K2 reference scanning; NVIDIA.CKM v3.3 packaging, versioned AGP service imports, declared 3D attempt and private unload/quarantine proof implemented; 93-unit v3.3 port builds original NV04-NV2x display/output, MXM and KMS object/mode/EDID helpers with LVDS ACPI _DDC EDID and lid services, with real-IRQ vblank and copy-checked event lifetime regressions; original CH7006/SIL164 encoders and device-scoped I2C binding plus explicit KMS allocation/unwind patches implemented; private native scanout BO/mode/flip/verified-restore transactions with original legacy/explicit DCB routing and allocation/fault fixtures; built native display provider with a distinct quiesced BAR0 grant, deferred post-BIOS heap/tail acquisition, atomic retained heap partition and alias-free fbdev publication/reacquisition; advertised native provider shares a retained KMS device/server with fresh drained GL drawables, client-bound admission and native presenter/stop; actual display/fbdev different- and same-layout console-return fixtures, native rendered reuse and held IRQ retries implemented; ordinary-render pre-claim console adoption with stale-grant refusal, native packed DOS leases and retained console sleep/resume implemented; bound PCI config/capability/header-control save/verified restore and D0/D3 services implemented with inaccessible-device I/O containment; whole original external I2C monitoring drivers, device-bound read-only PM/sensor attributes, cache-error rollback, and versioned existing-platform power/backlight snapshots with original synchronous PM notifier implemented; original retained-device PCI PM with bounded BO backups, complete CPU-alias/BAR1 retirement, retained requester AGP, drained IRQ, exclusive resume POST, fresh heap authority and fresh console/client generations implemented; all ten chip models pass retained cycles and transition faults, with fresh Mesa PCI/AGP rendering after resume; client-bound provisional admission, presentation gate and durable session/boot refusal host-tested (docs/validation/fx-nvvieux.md); trusted v3.3 display-file transport with original authentication/KMS, retained GEM/pin/TTM views, and complete nouveau 1.0.1 DDX KMS/EXA/DRI2/VT host composition implemented on ten direct and ten synthetic bridge models; production DDX front publication with exact GEM/pin/registry-view lifetimes, borrowed Mesa GL, native DOS/console return and retained PCI/AGP PM integration implemented; exact permanent-channel admission oracle and front/master withdrawal exclusion host-tested; complete original DRM/DDX/Mesa GPU composition and separate production display/fbdev/presenter fixtures pass on the ten discrete models; UMA backing ownership, same-mode hang recovery, remaining DDX/platform services and whole-family admission remain incomplete (docs/validation/fx-nvops.md)"
+     "basis": "same nouveau_vieux client and v3.3 VBIOS/clock/GPIO/I2C/PM extension; rasterizing triangle model, automatic native/PE disposable-context bootstrap/software fallback and Mesa sub-owner unload hooks, ROM-copy/destructive-memory lease interfaces; v3.3 AGP/TTM bridge with production requester/aperture binding, sticky cleanup-error containment and coherent rendered-AGP/hang/bus fixtures; shared requester-bound PCI ROM assignment in parent bridge windows, bound-primary VGA shadow and exact decoder restoration/quarantine; shared exclusive whole-BAR BIOS aperture service and serialized v3.3 IRQ personality through DRI1 with synchronous detach and K2 reference scanning; NVIDIA.CKM v3.3 packaging, versioned AGP service imports, declared 3D attempt and private unload/quarantine proof implemented; 93-unit v3.3 port builds original NV04-NV2x display/output, MXM and KMS object/mode/EDID helpers with LVDS ACPI _DDC EDID and lid services, with real-IRQ vblank and copy-checked event lifetime regressions; original CH7006/SIL164 encoders and device-scoped I2C binding plus explicit KMS allocation/unwind patches implemented; private native scanout BO/mode/flip/verified-restore transactions with original legacy/explicit DCB routing and allocation/fault fixtures; built native display provider with a distinct quiesced BAR0 grant, deferred post-BIOS heap/tail acquisition, atomic retained heap partition and alias-free fbdev publication/reacquisition; advertised native provider shares a retained KMS device/server with fresh drained GL drawables, client-bound admission and native presenter/stop; actual display/fbdev different- and same-layout console-return fixtures, native rendered reuse and held IRQ retries implemented; ordinary-render pre-claim console adoption with stale-grant refusal, native packed DOS leases and retained console sleep/resume implemented; bound PCI config/capability/header-control save/verified restore and D0/D3 services implemented with inaccessible-device I/O containment; whole original external I2C monitoring drivers, device-bound read-only PM/sensor attributes, cache-error rollback, and versioned existing-platform power/backlight snapshots with original synchronous PM notifier implemented; original retained-device PCI PM with bounded BO backups, complete CPU-alias/BAR1 retirement, retained requester AGP, drained IRQ, exclusive resume POST, fresh heap authority and fresh console/client generations implemented; all ten chip models pass retained cycles and transition faults, with fresh Mesa PCI/AGP rendering after resume; client-bound provisional admission, presentation gate and durable session/boot refusal host-tested (docs/validation/fx-nvvieux.md); trusted v3.3 display-file transport with original authentication/KMS, retained GEM/pin/TTM views, and complete nouveau 1.0.1 DDX KMS/EXA/DRI2/VT host composition implemented on ten direct and ten synthetic bridge models; production DDX front publication with exact GEM/pin/registry-view lifetimes, borrowed Mesa GL, native DOS/console return and retained PCI/AGP PM integration implemented; exact permanent-channel admission oracle and front/master withdrawal exclusion host-tested; complete original DRM/DDX/Mesa GPU composition and separate production display/fbdev/presenter fixtures pass on the ten discrete models; WGL_EXT_swap_control on the v3.3 vblank wait host-tested; a hang follows upstream (no channel recovery before NV50: the client gets the error, the device stays retained and quarantined); remaining DDX/platform services and whole-family admission remain incomplete (docs/validation/fx-nvops.md)"
     },
     "direct3d": {
      "tier": "partial",
@@ -1929,11 +1929,11 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "xf86-video-nouveau 1.0.1 EXA on NVIDIA.CKM nouveau 6.1.100 DRM/KMS; pinned front-buffer production owner and original KMS cursor; original Render rotation and cached supply-policy service host-tested; bound PCI config/peer/save/restore/D-state services and complete original CH7006/SiI164 encoder drivers with shared I2C binding/lifetime/allocation-failure fixtures implemented; native rotated/multihead publication, vblank/page-flip scheduling, UMA ownership, movable NV61 CPU views, full retained NV61 console PM and remaining owner services incomplete (docs/validation/fx-nvops.md)"
+     "basis": "xf86-video-nouveau 1.0.1 EXA on NVIDIA.CKM nouveau 6.1.100 DRM/KMS; pinned front-buffer production owner and original KMS cursor; original Render rotation and cached supply-policy service host-tested; bound PCI config/peer/save/restore/D-state services and complete original CH7006/SiI164 encoder drivers with shared I2C binding/lifetime/allocation-failure fixtures implemented; vblank/MSC waits routed to the display file, the Gallium swap interval and C51 UMA ownership by E820 proof host-tested (fx-gpunv); native rotated/multihead publication, movable NV61 CPU views, full retained NV61 console PM and remaining owner services incomplete (docs/validation/fx-nvops.md)"
     },
     "opengl": {
      "tier": "partial",
-     "basis": "Mesa 21.3.9 Gallium nv30 + Linux 6.1.100 nouveau in NVIDIA.CKM; NOUVEAU61_LINK=True after accelerated X.Org nouveau DDX 2D integration; live bind/fence authorizes hardware, marker diagnostics never veto (docs/design/f7-family-nvidia-nv30.md); UMA IGP ownership remains incomplete"
+     "basis": "Mesa 21.3.9 Gallium nv30 + Linux 6.1.100 nouveau in NVIDIA.CKM; NOUVEAU61_LINK=True after accelerated X.Org nouveau DDX 2D integration; live bind/fence authorizes hardware, marker diagnostics never veto (docs/design/f7-family-nvidia-nv30.md); C51 UMA ownership by E820 proof host-tested, hardware evidence pending"
     },
     "direct3d": {
      "tier": "partial",
@@ -2478,7 +2478,7 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "xf86-video-nouveau 1.0.1 EXA on NVIDIA.CKM nouveau 6.1.100 DRM/KMS; pinned front-buffer production owner and original KMS cursor; original Render rotation and cached supply-policy service host-tested; bound PCI config/peer/save/restore/D-state services and complete original CH7006/SiI164 encoder drivers with shared I2C binding/lifetime/allocation-failure fixtures implemented; native rotated/multihead publication, vblank/page-flip scheduling, UMA ownership, movable NV61 CPU views, full retained NV61 console PM and remaining owner services incomplete (docs/validation/fx-nvops.md)"
+     "basis": "xf86-video-nouveau 1.0.1 EXA on NVIDIA.CKM nouveau 6.1.100 DRM/KMS; pinned front-buffer production owner and original KMS cursor; original Render rotation and cached supply-policy service host-tested; bound PCI config/peer/save/restore/D-state services and complete original CH7006/SiI164 encoder drivers with shared I2C binding/lifetime/allocation-failure fixtures implemented; vblank/MSC waits routed to the display file, the Gallium swap interval and C51 UMA ownership by E820 proof host-tested (fx-gpunv); native rotated/multihead publication, movable NV61 CPU views, full retained NV61 console PM and remaining owner services incomplete (docs/validation/fx-nvops.md)"
     },
     "opengl": {
      "tier": "partial",
@@ -2852,12 +2852,12 @@
    },
    "functions": {
     "2d": {
-     "tier": "absent",
-     "basis": "declined: uma_ownership_unproved (nv2d_uma; Linux nouveau has no ownership proof to port, f7-family-nvidia-nv30.md 17.5)"
+     "tier": "partial",
+     "basis": "xf86-video-nouveau 1.0.1 EXA on NVIDIA.CKM nouveau 6.1.100 DRM/KMS; pinned front-buffer production owner and original KMS cursor; original Render rotation and cached supply-policy service host-tested; bound PCI config/peer/save/restore/D-state services and complete original CH7006/SiI164 encoder drivers with shared I2C binding/lifetime/allocation-failure fixtures implemented; vblank/MSC waits routed to the display file, the Gallium swap interval and C51 UMA ownership by E820 proof host-tested (fx-gpunv); native rotated/multihead publication, movable NV61 CPU views, full retained NV61 console PM and remaining owner services incomplete (docs/validation/fx-nvops.md); UMA owned only with the E820/top-of-memory proof (nv2d_uma_stolen; size from PFB 0x10020c as Linux v6.1.100 ramnv44.c), hardware evidence pending (f7-family-nvidia-nv30.md 32.2)"
     },
     "opengl": {
      "tier": "absent",
-     "basis": "no 2D owner; Mesa 21.3.9 gives NV68 no 3D class"
+     "basis": "no IGP 3D path host-tested; Mesa 21.3.9 gives NV68 no 3D class"
     },
     "direct3d": {
      "tier": "absent",
@@ -2870,63 +2870,63 @@
      "vendor": "10de",
      "device": "03d0",
      "scope": "beyond-baseline",
-     "scope_basis": "nForce 4xx/6xx IGP (2005-2007); retained driver match, declined (uma_ownership_unproved)"
+     "scope_basis": "nForce 4xx/6xx IGP (2005-2007); retained driver match, UMA owned only with the E820 proof (f7-family-nvidia-nv30.md 32.2)"
     },
     {
      "bus": "pci",
      "vendor": "10de",
      "device": "03d1",
      "scope": "beyond-baseline",
-     "scope_basis": "nForce 4xx/6xx IGP (2005-2007); retained driver match, declined (uma_ownership_unproved)"
+     "scope_basis": "nForce 4xx/6xx IGP (2005-2007); retained driver match, UMA owned only with the E820 proof (f7-family-nvidia-nv30.md 32.2)"
     },
     {
      "bus": "pci",
      "vendor": "10de",
      "device": "03d2",
      "scope": "beyond-baseline",
-     "scope_basis": "nForce 4xx/6xx IGP (2005-2007); retained driver match, declined (uma_ownership_unproved)"
+     "scope_basis": "nForce 4xx/6xx IGP (2005-2007); retained driver match, UMA owned only with the E820 proof (f7-family-nvidia-nv30.md 32.2)"
     },
     {
      "bus": "pci",
      "vendor": "10de",
      "device": "03d5",
      "scope": "beyond-baseline",
-     "scope_basis": "nForce 4xx/6xx IGP (2005-2007); retained driver match, declined (uma_ownership_unproved)"
+     "scope_basis": "nForce 4xx/6xx IGP (2005-2007); retained driver match, UMA owned only with the E820 proof (f7-family-nvidia-nv30.md 32.2)"
     },
     {
      "bus": "pci",
      "vendor": "10de",
      "device": "0531",
      "scope": "beyond-baseline",
-     "scope_basis": "nForce 4xx/6xx IGP (2005-2007); retained driver match, declined (uma_ownership_unproved)"
+     "scope_basis": "nForce 4xx/6xx IGP (2005-2007); retained driver match, UMA owned only with the E820 proof (f7-family-nvidia-nv30.md 32.2)"
     },
     {
      "bus": "pci",
      "vendor": "10de",
      "device": "0533",
      "scope": "beyond-baseline",
-     "scope_basis": "nForce 4xx/6xx IGP (2005-2007); retained driver match, declined (uma_ownership_unproved)"
+     "scope_basis": "nForce 4xx/6xx IGP (2005-2007); retained driver match, UMA owned only with the E820 proof (f7-family-nvidia-nv30.md 32.2)"
     },
     {
      "bus": "pci",
      "vendor": "10de",
      "device": "053a",
      "scope": "beyond-baseline",
-     "scope_basis": "nForce 4xx/6xx IGP (2005-2007); retained driver match, declined (uma_ownership_unproved)"
+     "scope_basis": "nForce 4xx/6xx IGP (2005-2007); retained driver match, UMA owned only with the E820 proof (f7-family-nvidia-nv30.md 32.2)"
     },
     {
      "bus": "pci",
      "vendor": "10de",
      "device": "053b",
      "scope": "beyond-baseline",
-     "scope_basis": "nForce 4xx/6xx IGP (2005-2007); retained driver match, declined (uma_ownership_unproved)"
+     "scope_basis": "nForce 4xx/6xx IGP (2005-2007); retained driver match, UMA owned only with the E820 proof (f7-family-nvidia-nv30.md 32.2)"
     },
     {
      "bus": "pci",
      "vendor": "10de",
      "device": "053e",
      "scope": "beyond-baseline",
-     "scope_basis": "nForce 4xx/6xx IGP (2005-2007); retained driver match, declined (uma_ownership_unproved)"
+     "scope_basis": "nForce 4xx/6xx IGP (2005-2007); retained driver match, UMA owned only with the E820 proof (f7-family-nvidia-nv30.md 32.2)"
     }
    ],
    "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."

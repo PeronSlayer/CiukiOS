@@ -821,3 +821,91 @@ Not issued by a capability screen: `NOUVEAU_SETPARAM` (no render flag),
 for all three, as on a Linux render node. Host evidence:
 `tests/host/test_nv2d_render.py` (NV04 and NV20 models) in
 [the validation record](../validation/fx-nvops.md).
+
+## fx-gpunv: vblank, swap interval and UMA ownership (2026-12-19)
+
+Primary sources: Linux v3.3 `drivers/gpu/drm/drm_irq.c` (SHA-256
+`cad86d61dbab1b310ab3a04abbe6b454841610345b9078ca720ba1c73de4b4ac`,
+https://raw.githubusercontent.com/torvalds/linux/v3.3/drivers/gpu/drm/drm_irq.c),
+`drm_fops.c:441-447`, pinned `nouveau_display.c:320` (`drm_vblank_init`),
+`nv04_display.c:182-183,252-262` (CRTC0/1 vblank ISRs on PMC bits 24/25),
+`nouveau_mem.c:218-240`; Mesa 7.11.2 `src/mesa/drivers/dri/common/vblank.c:369-437`
+(`driWaitForVBlank`); xorg-server 1.11.0 `hw/xfree86/dri2/dri2.c:845-887`
+(`DRI2SwapBuffers`, SHA-256
+`8ef14dcc01f99dfce6aa3dc2dd87dcc63aebbdd3cf72f490c819da245a74b200`,
+https://gitlab.freedesktop.org/xorg/xserver/-/raw/xorg-server-1.11.0/hw/xfree86/dri2/dri2.c);
+xf86-video-nouveau 1.0.1 `nouveau_dri2.c:203-212,408-480`, `nv_driver.c:816-842`;
+xf86-video-nv 2.1.17 `nv_setup.c:290-320`; the `WGL_EXT_swap_control`
+specification (default interval 1).
+
+**Vblank core (A9).** The v3.3 port now carries upstream's vblank core
+(`drm_vblank_init/cleanup`, `drm_vblank_count[_and_time]`, `drm_handle_vblank`
+with its 1 ms redundant-interrupt filter, `drm_vblank_get/put`,
+`drm_vblank_pre/post_modeset`, `DRM_IOCTL_MODESET_CTL`, `drm_queue_vblank_event`
+and `DRM_IOCTL_WAIT_VBLANK`) in `nv2d/mesa/kms.c`, in the port's serialized
+context. Recorded differences, none visible to a client: `drm_vblank_offdelay`
+is 0 (Linux's `drm.vblankoffdelay=0`), timestamps are `do_gettimeofday` (v3.3
+nouveau has no `get_vblank_timestamp`), and the arrays hold the two pre-NV50
+CRTCs. A file's queued vblank events are released with their reference at
+close (`drm_fops.c:441-447`). Display-file reads take one wait point first, so
+an interrupt the line has not delivered yet completes its events before the
+nonblocking read, as the interrupt would have.
+
+**Waiting without holding the presenter.** `DRM_WAIT_ON` sleeps with the
+interrupt enabled; the CiukiOS port runs under the presenter section, which
+the desktop also needs. `nv_mesa_wait_vblank` therefore checks once per
+section (poll 1: one wait step, then `-EAGAIN` with the request rewritten to
+the absolute target and `_DRM_VBLANK_NEXTONMISS` cleared, as v6.1's
+`drm_wait_vblank_ioctl` restart does); the owner (`mesa_owner.c`
+`wait_vblank`) leaves the section, sleeps 1 ms (`owner.pause`,
+`task_sleep_ms`) and retries, and a busy presenter is retried the same way.
+The last attempt after 3 s is poll 2 and answers v3.3's `-EBUSY` (`DRM_WAIT_ON`
+3 * `DRM_HZ`) with the reply filled. Render files get `-EACCES` (v6.1
+`drm_ioctl_permit`: `WAIT_VBLANK` is not `DRM_RENDER_ALLOW`); an owner without
+`pause` answers `-EOPNOTSUPP`; a hang (`-EIO`) quarantines.
+
+**Swap interval.** Upstream the DRI2 swap interval is the X server's: it
+schedules at `last_swap_target + swap_interval`, re-based on the current MSC,
+through the DDX's `drmWaitVBlank`. Here the kernel performs the DRI2 copy
+(`CM_NOUVEAU_SWAP`), so `sdk/mesa/drivers/nouveau/nouveau.c` waits before it
+with Mesa 7.11.2's own `driWaitForVBlank` arithmetic (deadline = last vblank +
+interval) through `cm_dri_wait_swap`. `WGL_EXT_swap_control` is offered only
+after a `RELATIVE 0` probe answers (cached `-1` on `ENOTSUP`, `EINVAL`, `ENODEV`,
+`EBUSY`), so a board without the interrupt keeps unthrottled swaps instead of
+failing them; a wait that times out presents the frame and withdraws the
+extension. The default interval is the WGL specification's 1. On Linux the
+same game under the 1.0.1 DDX's defaults would not be synchronised
+(`GLXVBlank` defaults off); CiukiOS follows the WGL contract the games use.
+
+**DDX options.** `nouveau_ddx_start` no longer overrides `GLXVBlank` and
+`PageFlip` (see nouveau-ddx-port.md): the DDX takes the defaults of an X server
+without an xorg.conf Device section.
+
+**UMA ownership (A3, lead decision D4).** nForce (NV1A, `01a0`) and nForce2
+(NV1F, `01f0`) now bind. Their memory size is read as Linux v3.3 and
+xf86-video-nv read it: host bridge 0:0.1 dword `0x7c` bits 6-10 or `0x84`
+bits 4-10, plus 1 MiB (`nouveau_mem.c:218-240`, `nv_setup.c:290-316`). Linux
+reads only the size and relies on the firmware's reservation; CiukiOS requires
+a proof (`nv2d/engine.c` `nv2d_uma_stolen`). The firmware gives the CPU the
+lower part of the board's DRAM and the IGP the upper part ("The lower
+(TOTALMEM-VIDEOMEM) MB will be given to the CPU, and the upper memory will be
+available to the video hardware only", M. Steil, xbox-linux-devel,
+2005-08-01, https://xbox-linux-devel.narkive.com/BKYFQ4zT/xbox-linux-xbox-nforce-shared-memory-video-base-address),
+so the interval is `[top, top + size)`, `top` being the end of the highest
+DRAM-backed E820 entry (RAM, ACPI, NVS) below 4 GiB. It must start on a MiB,
+end at or below 4 GiB, meet no E820 entry but reserved ones, meet no PCI
+memory BAR, and have no kernel mapping other than uncached
+(`vmm_cache_alias_ok`). `pmm.c` hands out E820 RAM pages only and `vmm.c`'s
+direct map covers RAM pages only, so CiukiOS never allocates or caches it;
+the CPU reaches it only through BAR1, mapped as device memory by the
+existing claims. Every case logs one record,
+`[accel] driver=nv2d uma=owned|refused device= bytes= base= proof=`, and a
+refusal declines the bind (`uma_stolen_unproved`). The Aladdin TNT2 (`00a0`)
+has no size reading in either driver and stays declined
+(`uma_ownership_unproved`). The 2D layout uses the bridge size, clamped to
+256 MiB as `nv_setup.c:319-320`. The informal source above does not name the
+host-bridge register that holds the base; no base register is read, and a map
+that does not show the hole or reserved entry refuses the bind. This
+supersedes "UMA ownership" in the open lists of the earlier continuations
+above; same-mode recovery follows upstream (f7-family-nvidia-nv30.md 32.3)
+and multiple/different scanout publication stays open (nouveau-ddx-port.md).

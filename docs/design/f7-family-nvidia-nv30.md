@@ -3402,3 +3402,81 @@ of the registration failed in turn with no leak, NV3x skipped,
 removal leaving nothing); `DISPLAY_REPLACES` keeps the old hwmon/VGA
 no-ops from returning; `DISPLAY_SEAMS` records the iccsense refusal.
 
+
+## 32. fx-gpunv round after the restart: vblank, UMA, recorded boundaries (2026-12-19)
+
+Primary sources: Linux v6.1.100 `drivers/gpu/drm/drm_vblank.c`
+(`drm_wait_vblank_ioctl`, compiled unchanged in the shared layer),
+`drm_ioctl.c` (`drm_ioctl_permit`), `nvkm/subdev/fb/ramnv1a.c:27-56`,
+`ramnv44.c:27-30`, `nv4e.c:36`, `nv46.c:50`, `nvkm/engine/fifo/base.c:37-45`,
+`fifo/nv04.c:169-300,383` (https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/?h=v6.1.100);
+xorg-server 1.11.0 `hw/xfree86/dri2/dri2.c:845-887` (upstream the DRI2 swap
+interval is the X server's).
+
+**32.1 Vblank waits (A9).** The shared layer's `linuxdrm_wait_vblank` runs
+`DRM_IOCTL_WAIT_VBLANK` through `drm_ioctl` on a window of its own (nothing
+else of a user is read). Waits must not hold the render3d service reservation
+(`w32_render3d_locked`) the whole layer is serialized by, so the adapter's
+`ld_wait_vblank` loops: each attempt takes the reservation, enters a frame
+with `restart` 1 and calls the unchanged ioctl. `wait_event_interruptible_timeout`
+on a CRTC's vblank queue (only those: `ldrm_wait_restart`) takes one wait
+step and answers `-ERESTARTSYS` when the condition is false; upstream's
+`drm_wait_vblank_ioctl` then rewrites the request to the absolute target with
+`_DRM_VBLANK_RELATIVE` and `NEXTONMISS` cleared (libdrm's `EINTR` restart), the
+adapter releases the reservation, yields 1 ms (`render3d_host.yield`) and
+retries. After 3 s the attempt is `restart` 2, which answers the timeout
+(`-EBUSY`) at once. Without the host clock and yield the answer is
+`-EOPNOTSUPP`.
+
+Routing: the NV30 lease holder's file is a render-minor client (nouveau61 has
+no `.authenticate`), and v6.1 refuses `WAIT_VBLANK` to render files
+(`drm_ioctl_permit`). Upstream a DRI2 client's swaps are scheduled by the X
+server on its own primary file. `linuxdrm_wait_vblank` therefore answers a
+render client's wait on the display server's file: the DDX master
+(`linuxdrm_open_display`) first, else the owner's in-kernel KMS client
+(`ldrm_kms_wait_vblank`); alone, the render file gets upstream's `-EACCES`.
+Gallium's frontend (`sdk/gallium/frontend.c`) schedules swaps as
+`DRI2SwapBuffers` does (`target = max(last + interval, current + 1)`, re-based
+on the current MSC) with an absolute wait before the present, and offers
+swap control only after a `RELATIVE 0` probe answers (`cg_family.vblank`, the
+nv30 family sets it).
+
+**32.2 UMA ownership (A3, D4).** C51 (`0240`), C61 (`03d0`) and C67/C68
+(`0531-053e`) bind under the same proof as the nForce IGPs
+(f7-family-nvidia-nv04-nv20.md, "fx-gpunv: vblank, swap interval and UMA
+ownership"). Their size is PFB `0x10020c` as v6.1 reads it for every one of
+them (`nv4e.c` and `nv46.c` use `nv44_ram_new`: `& 0xff000000`); the owner
+takes the 2D donor's wider `& 0xfff00000` so the proved interval covers both.
+This supersedes the IGP refusal of section 17.5 (and its "IGP refusal" table
+row): the proof the earlier round asked for is now the E820 map itself.
+
+**32.3 Recorded boundaries (lead decisions of 2026-12-19).**
+
+- **D2 _DSM/_ROM/MXM (not implemented).** Optimus and _DSM hybrid laptops are
+  2009+, outside the 1998-2004 baseline (`hardware-baseline.md`). The module
+  stays built without `CONFIG_ACPI` (section 31). Remaining.
+- **D3 fbcon (intentional boundary).** `nouveau_fbcon.c` and `nv04_fbcon.c`
+  are not linked. CiukiOS has no Linux console; the scanout owner is the
+  CiukiOS display owner, and `nouveau_fbcon_init`'s
+  `drm_helper_disable_unused_functions` would switch off the CRTC the owner
+  scans out from at bind (section 31). `excluded_drm.c` keeps upstream's
+  answers for a driver without an fbdev.
+- **D4 A5 same-mode recovery (upstream behaviour).** Linux v6.1 has no
+  pre-NV50 channel recovery: `nvkm_fifo_recover_chan` WARNs and returns when
+  the FIFO has no `recover_chan` (`base.c:37-45`), and the NV04-family FIFO
+  (`nv04.c:383`) sets none; its cache and DMA-pusher error handlers report and
+  skip (`nv04.c:169-300`). The faulting channel's client gets the error; the
+  CiukiOS device is retained and quarantined as before.
+
+**32.4 A6 retained console PM (remaining).** The production
+`nv61_io.power_ready` is still not installed, and the NV61 platform has no
+system-sleep provider (`display_mode_provider.suspend/resume`); without it
+`pci_set_power_state` refuses state changes (`nouveau61/pci.c:311`).
+Installing it needs the whole transaction the v3.3 provider has
+(`mesa_platform.c` `native_suspend/resume`): the DDX paused and its front
+reclaimed, every client and the IRQ drained, CPU/BAR views and the AGP
+aperture revoked, then upstream `nouveau_pmops_suspend` ->
+`nouveau_do_suspend` and the PCI save/D3hot, and the reverse on resume with
+the front republished, plus NV61's movable native views (nouveau-ddx-port.md).
+That transaction was not built in this round; `power_ready` returning 0
+without it would be a no-op claim, which the contract forbids.

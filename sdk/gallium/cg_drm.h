@@ -98,4 +98,11 @@ int cg_drm_munmap(void *, size_t);
  * descriptor by drm_platform_ioctl.h (a forced include, listed in the
  * lane's PATCHES.md). */
 int cg_drm_ioctl(int, unsigned long, ...);
+
+/* fx-gpunv A9: one CIUKI_DRM_WAIT_VBLANK (abi.h ciuki_drm_wait_vblank,
+ * Linux drm_wait_vblank_ioctl semantics) through display->wait_vblank:
+ * type and sequence in, the reply's count in *count when it answers 0. 0 or
+ * the kernel's -errno; -95 (EOPNOTSUPP) without the hook. In drm_wire.c,
+ * the unit that includes abi.h. */
+int cg_drm_wait_vblank(const struct cm_display *, uint32_t type, uint32_t sequence, uint32_t *count);
 #endif

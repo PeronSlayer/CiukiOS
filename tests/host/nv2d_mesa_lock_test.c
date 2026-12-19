@@ -381,6 +381,10 @@ int nv_mesa_render_control_ref(struct nv_mesa_render *r,uint32_t command,void *a
 }
 uint32_t nv_mesa_reply_bytes(uint32_t command,const void *record,uint32_t bytes) { (void)command;(void)record;(void)bytes;return 0; }
 int nv_mesa_swap(struct nv_mesa *m) { return fail_swap ? fail_swap : submit(m,0xa); }
+/* fx-gpunv A9: this model's device has no vblank interrupt line (Linux v3.3
+ * drm_wait_vblank: !dev->irq_enabled -> -EINVAL); no client here waits. */
+int nv_mesa_wait_vblank(struct nv_mesa *nv,struct nv_mesa_vblank *v,int poll)
+{ (void)nv;(void)v;(void)poll;return -EINVAL; }
 int nv_mesa_present(struct nv_mesa *m) { return submit(m,0xb); }
 /* fx-gpuhist round 24: the window present (nv2d/mesa_owner.c present_window) reaches the same model. */
 int nv_mesa_present_window(struct nv_mesa *m,uint32_t back,const uint32_t (*rect)[6],unsigned count) {

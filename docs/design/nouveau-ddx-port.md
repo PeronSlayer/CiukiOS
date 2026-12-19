@@ -552,3 +552,30 @@ the DDX's mappings. Preserve the existing consumer/binding exclusion and
 failure propagation. The native lock fixture must enforce this private
 API refusal and count the sole display-map acquisition on a published
 mode change; successful standalone fixtures are not a substitute for it.
+
+## fx-gpunv: GLXVBlank and PageFlip on the DDX's own defaults (2026-12-19)
+
+`nouveau_ddx_start` passed `{"GLXVBlank","false"}` and `{"PageFlip","false"}`
+to every native start. It now passes no options, so the DDX takes the
+defaults an X server without an xorg.conf Device section gives
+(xf86-video-nouveau 1.0.1 `nv_driver.c:816-842`):
+
+- `GLXVBlank` stays `X_DEFAULT`: `pNv->glx_vblank` is only ever set by the
+  option, so it is false and `can_sync_to_vblank` (`nouveau_dri2.c:203-212`)
+  answers false; a DRI2 swap blits at once, as on Linux with that default.
+- `PageFlip` follows `NOUVEAU_GETPARAM_HAS_PAGEFLIP`, which both kernels
+  answer 1 (Linux v3.3 `nouveau_state.c:1232-1234`, v6.1.100
+  `nouveau_abi16.c:233-235`), so `has_pageflip` is true. `can_exchange`
+  (`nouveau_dri2.c:181-200`) also needs `DRI2CanFlip`, which the native server
+  answers false for its pixmap-only resources (`xddx/dri2.c`), so no DRI2
+  exchange or flip is scheduled.
+
+No production path issues DRI2 swaps through the DDX: GL and Direct3D
+clients talk to the kernel directly and pace their own swaps on the kernel's
+vblank (f7-family-nvidia-nv04-nv20.md and f7-family-nvidia-nv30.md section
+32). This supersedes the "forced GLXVBlank/PageFlip options" holds above.
+Native publication of rotated, non-origin or multi-front scanouts stays open:
+`ciuki_nv_display_target` publishes one front at origin (every lit CRTC on
+the same BO), because the common presenter has one scanout and no CiukiOS
+configuration surface asks for an extended, rotated or different-front
+layout; it needs the common multi-head/rotation display contract.

@@ -958,6 +958,7 @@ int drm_get_pci_dev(struct pci_dev *pdev, const struct pci_device_id *ent, struc
     INIT_LIST_HEAD(&dev->mode_config.connector_list);
     INIT_LIST_HEAD(&dev->mode_config.encoder_list);
     INIT_LIST_HEAD(&dev->mode_config.fb_list);
+    INIT_LIST_HEAD(&dev->vblank_event_list); /* fx-gpunv A9: drm_events_release walks it before any vblank init */
     spin_lock_init(&dev->count_lock);
     mutex_init(&dev->struct_mutex);
     dev->driver = driver;

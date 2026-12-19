@@ -352,7 +352,41 @@ static int open_render(struct render3d_service *s, const struct ciuki_w32_render
     return 0;
 }
 
+/* fx-gpunv A9: DRM_IOCTL_WAIT_VBLANK (drm.h wait_vblank; Linux v3.3
+ * drm_irq.c drm_wait_vblank, DRM_UNLOCKED) for the WGL client, in the
+ * calling thread after the transport released its reservation. Each check
+ * runs in one presenter section and the wait sleeps outside it, so the
+ * display worker, the cursor and other CONTROLs keep running: upstream
+ * DRM_WAIT_ON sleeps without the struct_mutex and the lock. The bound is
+ * DRM_WAIT_ON's 3 * DRM_HZ; its expiry is upstream's -EBUSY with the
+ * reply filled. The render file has no lease, so no vblank wait. */
+static int wait_vblank(void *ctx, struct ciuki_drm_wait_vblank *w)
+{
+    struct client *c = ctx;
+    struct nv_mesa_owner *o = c->owner;
+    if (c->render) return -EACCES;
+    if (!o->pause || !o->io || !o->io->now_ns) return -EOPNOTSUPP;
+    if (!c->checked || !c->admitted) return -EACCES;
+    struct nv_mesa_vblank v = {w->type, w->sequence, 0, 0};
+    uint64_t end = o->io->now_ns(o->io->ctx) + 3000000000ull;
+    for (;;) {
+        int last = o->io->now_ns(o->io->ctx) >= end;
+        int e = section(o);
+        /* The presenter busy (a 2D presenter draw, a mode change): the wait
+         * sleeps outside it as the IRQ-driven Linux wait does, within the
+         * same 3 s bound (DRM_WAIT_ON 3 * DRM_HZ). */
+        if (e == -EBUSY && !last) { o->pause(o->ctx); continue; }
+        if (e) return e;
+        e = nv_mesa_wait_vblank(c->nv, &v, last ? 2 : 1);
+        unsection(o);
+        if (e == -EAGAIN) { o->pause(o->ctx); continue; }
+        if (e == -EIO) quarantine(c);
+        if (!e || e == -EBUSY) *w = (struct ciuki_drm_wait_vblank){v.type, v.sequence, v.tval_sec, v.tval_usec};
+        return e;
+    }
+}
+
 const struct drm_driver nv_mesa_drm_driver = {.id = NV_MESA_DRIVER_ID, .open = open_device, .close = close_device,
     .control = control, .transfer = transfer, .present = present, .present_plane = present_plane, .poll = poll,
     .present_window = present_window, .control_ref = control_ref, .control_out = nv_mesa_reply_bytes,
-    .open_render = open_render};
+    .open_render = open_render, .wait_vblank = wait_vblank};

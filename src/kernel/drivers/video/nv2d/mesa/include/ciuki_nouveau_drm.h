@@ -232,7 +232,13 @@ struct drm_device {
     int vblank_enabled[2];
     int num_crtcs;
     unsigned vblank_refs[2], vblank_inmodeset[2];
-    u32 vblank_sequence[2];
+    u32 vblank_sequence[2];          /* v3.3 drmP.h _vblank_count (the cooked count) */
+    /* fx-gpunv A9, v3.3 drmP.h 1110-1127: the timestamp ring
+     * (_vblank_time, DRM_VBLANKTIME_RBSIZE 2 per CRTC), last_vblank_wait and
+     * vblank_event_list (queued DRM_EVENT_VBLANK records of drm_queue_vblank_event). */
+    struct timeval vblank_time[2][2];
+    u32 last_vblank_wait[2];
+    struct list_head vblank_event_list;
     struct drm_connector *published_connectors[16];
     u32 hotplug_generation;
     unsigned console_accel_blocked;
@@ -286,6 +292,14 @@ void drm_vblank_pre_modeset(struct drm_device *, int);
 void drm_vblank_post_modeset(struct drm_device *, int);
 int drm_vblank_get(struct drm_device *, int);
 void drm_vblank_put(struct drm_device *, int);
+/* fx-gpunv A9: Linux v3.3 drm_irq.c 785-802, 1030-1061, 1063-1137, 1153-1238,
+ * 1240-1272 (kms.c). drm_wait_vblank and drm_modeset_ctl are the
+ * DRM_IOCTL_WAIT_VBLANK (DRM_UNLOCKED) and DRM_IOCTL_MODESET_CTL (0) handlers
+ * of v3.3 drm_drv.c 128-130. */
+u32 drm_vblank_count_and_time(struct drm_device *, int, struct timeval *);
+int drm_wait_vblank(struct drm_device *, void *, struct drm_file *);
+int drm_modeset_ctl(struct drm_device *, void *, struct drm_file *);
+void drm_handle_vblank_events(struct drm_device *, int);
 void drm_core_reclaim_buffers(struct drm_device *, struct drm_file *);
 int drm_sysfs_connector_add(struct drm_connector *);
 void drm_sysfs_connector_remove(struct drm_connector *);

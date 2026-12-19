@@ -42,6 +42,11 @@ struct ciuki_nv_port {
     unsigned nwindows;
     int fault;
     int irq_installed, irq_routed, in_irq, in_step, in_work;
+    /* fx-gpunv A9: a WGL client's DRM_IOCTL_WAIT_VBLANK (nv_mesa_wait_vblank)
+     * sleeps outside the presenter section: drm_wait_vblank's DRM_WAIT_ON
+     * checks once per call (1: answer -EAGAIN until reached; 2: the 3 s bound
+     * expired, answer -EBUSY with the reply as upstream). 0: DRM_WAIT_ON. */
+    int vblank_poll;
     int lost;
     int in_bios, bios_error;
     void *rom_snapshot;

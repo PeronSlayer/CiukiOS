@@ -553,6 +553,27 @@ struct linuxdrm_kms {
     bool released;                    /* the client was released by drm_client_dev_unregister */
 };
 
+/* fx-gpunv A9: the CiukiOS display server's vblank wait for a lease
+ * holder whose file is a render client (linuxdrm_wait_vblank): upstream
+ * drm_wait_vblank_ioctl (DRM_UNLOCKED) on this client's file, as the X
+ * server's DRI2 scheduler waits on its own primary file
+ * (xf86-video-nouveau 1.0.1 nouveau_dri2.c nouveau_wait_vblank). The
+ * handler is called as drm_ioctl_kernel would (the file is the in-kernel
+ * client's, no struct file). */
+int ldrm_kms_wait_vblank(struct linuxdrm_device *ld, union drm_wait_vblank *u, int restart)
+{
+    struct linuxdrm_kms *k = ld ? ld->kms_client : NULL;
+    if (!k || k->released || !k->client.file) return -ENODEV;
+    struct ldrm_frame f;
+    int ret = ldrm_enter(&f, ld);
+    if (ret) return ret;
+    f.restart = restart;
+    if (__builtin_setjmp(f.jmp)) return ldrm_unwound(&f);
+    ret = drm_wait_vblank_ioctl(ld->drm, u, k->client.file);
+    ldrm_leave(&f);
+    return ret;
+}
+
 static void drop_buffer(struct linuxdrm_kms *k);
 static void release_client(struct linuxdrm_kms *k)
 {

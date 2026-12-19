@@ -86,6 +86,14 @@ struct nvgm {
     /* Explicit functional-triangle subset; complex command tests leave it off. */
     int raster_enabled, drop_triangles, smear_triangles;
     unsigned triangles, fragments, raster_errors;
+    /* fx-gpunv A9: the two PCRTC vblank interrupts (v3.3 nvreg.h 150-152
+     * NV_PCRTC_INTR_0 bit 0 latched at each vertical blank and cleared by
+     * writing 1, NV_PCRTC_INTR_EN_0; the second head at +0x2000;
+     * nouveau_reg.h 128-129 PMC_INTR_0 bits 24/25 = INTR & INTR_EN). A
+     * period of 0 (the default) never latches a vblank. */
+    uint64_t vblank_ns, vblank_due[2];
+    uint32_t crtc_intr[2];
+    unsigned vblanks[2];
 };
 
 static void nvgm_pump(struct nvgm *g);
@@ -633,9 +641,24 @@ out:
     g->in_pump = 0;
 }
 
+static void nvgm_vblank(struct nvgm *g)
+{
+    if (!g->vblank_ns) return;
+    for (unsigned h = 0; h < 2; h++) {
+        if (!g->vblank_due[h]) g->vblank_due[h] = g->now_ns + g->vblank_ns;
+        if (g->now_ns < g->vblank_due[h]) continue;
+        g->crtc_intr[h] |= 1u;   /* a level latch: missed blanks raise it once */
+        g->vblanks[h]++;
+        g->vblank_due[h] += ((g->now_ns - g->vblank_due[h]) / g->vblank_ns + 1u) * g->vblank_ns;
+    }
+}
+
 static uint32_t nvgm_pmc_intr(struct nvgm *g)
 {
     uint32_t v = 0;
+    nvgm_vblank(g);
+    if (g->crtc_intr[0] & g->regs[0x600140 / 4]) v |= 1u << 24;
+    if (g->crtc_intr[1] & g->regs[0x602140 / 4]) v |= 1u << 25;
     if (g->pfifo_intr & g->regs[NV03_PFIFO_INTR_EN_0 / 4]) v |= NV_PMC_INTR_0_PFIFO_PENDING;
     if (g->pgraph_intr & g->regs[NV03_PGRAPH_INTR_EN / 4]) v |= NV_PMC_INTR_0_PGRAPH_PENDING;
     return v;
@@ -659,6 +682,7 @@ static uint32_t nvgm_read(struct nvgm *g, uint32_t off)
     struct nvgm_chan *c = &g->chan[g->cur];
     switch (off) {
     case NV03_PMC_INTR_0: return nvgm_pmc_intr(g);
+    case 0x600100: case 0x602100: nvgm_vblank(g); return g->crtc_intr[off == 0x602100];
     case NV04_PTIMER_TIME_0: g->now_ns += 64; return (uint32_t)g->now_ns & ~0x1fu;
     case NV04_PTIMER_TIME_1: return (uint32_t)(g->now_ns >> 32);
     case NV03_PFIFO_INTR_0: return g->pfifo_intr;
@@ -719,6 +743,7 @@ static void nvgm_write(struct nvgm *g, uint32_t off, uint32_t v)
         g->regs[off / 4] = v;
         return;
     case NV03_PMC_INTR_0: return;
+    case 0x600100: case 0x602100: g->crtc_intr[off == 0x602100] &= ~v; return;
     case NV03_PFIFO_INTR_0: g->pfifo_intr &= ~v; nvgm_pump(g); return;
     case NV03_PGRAPH_INTR:
         g->pgraph_intr &= ~v;

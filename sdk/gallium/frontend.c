@@ -21,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "ciuki_gallium.h"
+#include "cg_drm.h" /* fx-gpunv A9: cg_drm_wait_vblank */
 #include "pipe/p_context.h"
 #include "pipe/p_defines.h"
 #include "pipe/p_screen.h"
@@ -54,6 +55,11 @@ struct cm_context {
     struct cm_display display;
     struct pipe_resource *textures[ST_ATTACHMENT_COUNT];
     struct cm_cost cost;
+    /* fx-gpunv A9 (cm_swap_control): the WGL swap interval, the kernel's
+     * vblank answer (0 not asked, 1 counting, -1 none or stopped) and the
+     * last swap's target vblank (the DRI2 server's last_swap_target). */
+    int interval, vblank;
+    uint32_t last_target;
 };
 
 static struct st_api *stapi;
@@ -339,6 +345,67 @@ int cm_finish(struct cm_context *c) {
     return c->cost.error;
 }
 
+/* fx-gpunv A9: WGL_EXT_swap_control's driver interval (the fx-cxwglswap
+ * boundary, sdk/mesa/ciuki_mesa.h) for a family whose kernel module answers
+ * DRM_IOCTL_WAIT_VBLANK (cg_family.vblank). Upstream a Gallium driver
+ * under X has no interval of its own: Mesa 21.3.9's DRI2 loader sends the
+ * swap to the X server, whose DRI2SwapBuffers (xserver 1.11.0
+ * hw/xfree86/dri2/dri2.c 845-887) targets last_swap_target + swap_interval,
+ * re-based when the CRTC's count is lower, and the DDX schedules it
+ * (xf86-video-nouveau 1.0.1 nouveau_dri2.c 408-480: the current count by
+ * DRM_VBLANK_RELATIVE 0, an event at max(current, target - 1) and the blit
+ * synchronised to the next vblank, so the frame shows at max(current + 1,
+ * target), which becomes the last target). Here the frontend is that
+ * server: it waits (CIUKI_DRM_WAIT_VBLANK, DRM_VBLANK_ABSOLUTE) for that
+ * vblank and presents. The kernel's answer decides as the DDX's first
+ * "get vblank counter" does: one RELATIVE 0 query; no support (-EOPNOTSUPP,
+ * -EINVAL, -ENODEV) or a wait the kernel ended after its 3 s bound
+ * (-EBUSY: the interrupt does not deliver vblanks) withdraws the control,
+ * as sdk/mesa/dri_platform.c drmWaitVBlank does for the classic families;
+ * the frame of that wait still presents. Literal errno values: the PE
+ * profile's <errno.h> is msvcrt's (cm_set_swap_interval below). */
+#define CM_VBLANK_ABSOLUTE 0x0u /* uapi drm.h _DRM_VBLANK_ABSOLUTE */
+#define CM_VBLANK_RELATIVE 0x1u /* uapi drm.h _DRM_VBLANK_RELATIVE */
+static int vblank_wait(struct cm_context *c, uint32_t type, uint32_t sequence, uint32_t *count) {
+    int e = cg_drm_wait_vblank(&c->display, type, sequence, count);
+    if (e == -16)
+        c->vblank = -1;
+    return e;
+}
+
+static int vblank_ready(struct cm_context *c) {
+    if (!c->family->vblank || c->display.read_only || !c->display.double_buffer || !c->display.wait_vblank)
+        return 0;
+    if (!c->vblank) {
+        uint32_t now = 0;
+        int e = vblank_wait(c, CM_VBLANK_RELATIVE, 0, &now);
+        if (!e) {
+            c->vblank = 1;
+            c->last_target = now;
+        } else if (e == -95 || e == -22 || e == -19 || e == -16)
+            c->vblank = -1; /* otherwise (a client not admitted yet) asked again */
+    }
+    return c->vblank > 0;
+}
+
+static int swap_wait(struct cm_context *c) {
+    if (!c->interval || c->vblank <= 0)
+        return 0;
+    uint32_t current = 0, shown = 0;
+    int e = vblank_wait(c, CM_VBLANK_RELATIVE, 0, &current);
+    if (!e) {
+        if ((int32_t)(current - c->last_target) < 0)
+            c->last_target = current;
+        uint32_t target = c->last_target + (uint32_t)c->interval;
+        if ((int32_t)(target - (current + 1u)) < 0)
+            target = current + 1u;
+        e = vblank_wait(c, CM_VBLANK_ABSOLUTE, target, &shown);
+        if (!e)
+            c->last_target = target;
+    }
+    return e == -16 ? 0 : e;
+}
+
 int cm_swap(struct cm_context *c) {
     if (!c || !bind(c))
         return -EINVAL;
@@ -348,6 +415,7 @@ int cm_swap(struct cm_context *c) {
     struct pipe_resource *back = c->textures[ST_ATTACHMENT_BACK_LEFT];
     if (!back || c->display.read_only)
         return c->cost.error; /* nothing drawn yet, or a capability context */
+    int waited = swap_wait(c); /* fx-gpunv A9: no wait at interval 0 */
     if (present(c, back))
         return c->cost.error;
     /* SwapBuffers exchanges the buffers: afterwards the front buffer holds
@@ -361,32 +429,44 @@ int cm_swap(struct cm_context *c) {
     struct pipe_box box;
     u_box_2d(0, 0, (int)c->display.width, (int)c->display.height, &box);
     c->st->pipe->resource_copy_region(c->st->pipe, front, 0, 0, 0, 0, back, 0, &box);
-    return c->cost.error;
+    return waited ? waited : c->cost.error;
 }
 
 /* WGL_EXT_swap_control's driver interval (fx-cxwglswap boundary,
- * sdk/mesa/ciuki_mesa.h; the classic loader is sdk/mesa/loader.c). No
- * Gallium family of this module waits for a vertical blank yet: the
- * kernel's vblank service is doc 12.5, and a family's winsys reaches it
- * when its lane wires DRM_IOCTL_WAIT_VBLANK. The module answers as the
- * classic loader answers for a driver without swap_interval/wait_swap: no
+ * sdk/mesa/ciuki_mesa.h; the classic loader is sdk/mesa/loader.c). A family
+ * without a kernel vblank wait (cg_family.vblank 0), a capability context,
+ * a single-buffered one or a kernel that answered no vblank gets the
+ * classic loader's answer for a driver without swap_interval/wait_swap: no
  * control, and the Linux numbers that loader returns (-22 for a negative
  * interval, -95 EOPNOTSUPP otherwise; literal, because the PE profile's
- * <errno.h> is msvcrt's). opengl32 then paces the swaps itself
- * (sdk/win32/opengl32/swap_control.c). */
+ * <errno.h> is msvcrt's). Otherwise fx-gpunv A9 (swap_wait above): -1 asks
+ * whether control exists, 0 stops waiting, n > 0 schedules each swap n
+ * vblanks after the last one; the first nonzero interval re-bases on the
+ * CRTC's count, as dri2.c's re-base does. */
 int cm_swap_control(struct cm_context *c) {
-    (void)c;
-    return 0;
+    return c && vblank_ready(c);
 }
 
 int cm_set_swap_interval(struct cm_context *c, int interval) {
-    (void)c;
-    return interval < 0 ? -22 : -95;
+    if (!cm_swap_control(c))
+        return interval < 0 ? -22 : -95;
+    if (interval == -1)
+        return 0;
+    if (interval < 0)
+        return -22;
+    if (interval && !c->interval) {
+        uint32_t now = 0;
+        int e = vblank_wait(c, CM_VBLANK_RELATIVE, 0, &now);
+        if (e)
+            return e == -16 ? -95 : e;
+        c->last_target = now;
+    }
+    c->interval = interval;
+    return 0;
 }
 
 int cm_wait_swap(struct cm_context *c) {
-    (void)c;
-    return -95;
+    return cm_swap_control(c) ? swap_wait(c) : -95;
 }
 
 void *cm_get_proc(const char *name) {

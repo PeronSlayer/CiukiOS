@@ -413,9 +413,10 @@ static void refusal(void)
     f.bpp=24; assert(nv2d_engine_init(&engine,&model_io,&f,0x0110,8<<20,m.tail)==-EOPNOTSUPP);
     f.bpp=32; f.red_pos=0; assert(!nv2d_format(&f)); f.red_pos=16;
     f.pitch++; assert(!nv2d_format(&f)); f.pitch--;
-    /* fx-nv30 round 5: GeForce 7 (016a, 0290) joined; G80 0191 stays out, the
-     * nForce IGPs (0240, 03d0, 0531) are refused by nv2d_uma */
-    const uint16_t excluded[]={0x0018,0x0329,0x0191,0x0240,0x032f,0x03d0,0x0531,0xffff,0x01a0,0x01f0,0x00a0};
+    /* fx-nv30 round 5: GeForce 7 (016a, 0290) joined; G80 0191 stays out.
+     * fx-gpunv A3: the sized IGPs (01a0, 01f0, 0240, 03d0, 0531) are the
+     * owner's proof (adapter.c uma_owned); the Aladdin TNT2 (00a0) stays out */
+    const uint16_t excluded[]={0x0018,0x0329,0x0191,0x032f,0xffff,0x00a0};
     for (unsigned i=0;i<ARRAY_SIZE(excluded);i++)
         assert(nv2d_engine_init(&engine,&model_io,&f,excluded[i],8<<20,m.tail)==-EOPNOTSUPP);
     assert(nv2d_engine_init(&engine,&model_io,&f,0x0110,128<<10,m.tail)==-EOPNOTSUPP);
@@ -469,8 +470,59 @@ static void resident_surfaces(uint16_t id)
     assert(engine.ops.fill_rect(&engine,&back,0)==-EOPNOTSUPP && m.methods==before);
     assert(!engine.ops.stop(&engine));
 }
+/* fx-gpunv A3: the IGP memory size as the original drivers read it and the
+ * E820 top-of-memory proof (engine.c nv2d_uma_bytes, nv2d_uma_stolen). */
+static void uma_proof(void)
+{
+    assert(nv2d_uma_sized(0x01a0) && nv2d_uma_sized(0x01f0) && nv2d_uma_sized(0x0240) && nv2d_uma_sized(0x03d0) &&
+           nv2d_uma_sized(0x0531) && !nv2d_uma_sized(0x00a0) && !nv2d_uma_sized(0x0110));
+    /* nForce 0:0.1 0x7c bits 6-10, nForce2 0:0.1 0x84 bits 4-10, + 1 MiB
+     * (nouveau_mem.c 230-236; the nForce readings 170f13d0 -> 16 MiB and
+     * 170f17d0 -> 32 MiB of the xbox-linux-devel post) */
+    assert(nv2d_uma_bytes(0x01a0,0x170f13d0u,0)==16u<<20 && nv2d_uma_bytes(0x01a0,0x170f17d0u,0)==32u<<20);
+    assert(nv2d_uma_bytes(0x01a0,0,0)==1u<<20 && nv2d_uma_bytes(0x01f0,0x7f0u,0)==128u<<20);
+    assert(nv2d_uma_bytes(0x01f0,0x70u,0)==8u<<20);
+    assert(nv2d_uma_bytes(0x0240,0,0x04000000u)==64u<<20 && nv2d_uma_bytes(0x0531,0,0x0410000fu)==65u<<20);
+    assert(!nv2d_uma_bytes(0x03d0,0,UINT32_MAX) && !nv2d_uma_bytes(0x00a0,0,8u<<20) && !nv2d_uma_bytes(0x0240,0,0));
+    struct ciuki_e820 map[4];
+    uint32_t base;
+    const char *proof;
+    /* A hole above the OS-visible map (RAM, ACPI data, NVS end at 512 MiB) */
+    map[0]=(struct ciuki_e820){0x100000,0x1fef0000,1,0};
+    map[1]=(struct ciuki_e820){0x1fff0000,0x8000,3,0};
+    map[2]=(struct ciuki_e820){0x1fff8000,0x8000,4,0};
+    map[3]=(struct ciuki_e820){0xfec00000,0x01400000,2,0};
+    assert(!nv2d_uma_stolen(32u<<20,map,4,&base,&proof) && base==0x20000000u && !strcmp(proof,"top_of_memory"));
+    /* The firmware's reserved entry over it */
+    map[3]=(struct ciuki_e820){0x20000000,0x02000000,2,0};
+    assert(!nv2d_uma_stolen(32u<<20,map,4,&base,&proof) && base==0x20000000u && !strcmp(proof,"e820_reserved"));
+    /* Larger than the reserved entry: the rest is the hole above it */
+    assert(!nv2d_uma_stolen(64u<<20,map,4,&base,&proof) && !strcmp(proof,"e820_reserved"));
+    /* Non-matching: an unusable (5) entry or RAM above it, an unaligned
+     * top, past 4 GiB, no map, a wrapped entry, a size that is no MiB */
+    map[3]=(struct ciuki_e820){0x20800000,0x100000,5,0};
+    assert(nv2d_uma_stolen(32u<<20,map,4,&base,&proof)==-EBUSY && !base && !strcmp(proof,"uma_e820_conflict"));
+    map[3]=(struct ciuki_e820){0x21000000,0x100000,7,0};
+    assert(nv2d_uma_stolen(32u<<20,map,4,&base,&proof)==-EBUSY);
+    assert(!nv2d_uma_stolen(16u<<20,map,4,&base,&proof));            /* ends where that entry begins */
+    map[2].length=0x7000;
+    assert(nv2d_uma_stolen(32u<<20,map,3,&base,&proof)==-ERANGE && !strcmp(proof,"uma_top_unaligned"));
+    map[2].length=0x8000;
+    map[0]=(struct ciuki_e820){0x100000,0xffe00000u,1,0};
+    assert(nv2d_uma_stolen(32u<<20,map,1,&base,&proof)==-ERANGE && !strcmp(proof,"uma_above_4g"));
+    map[0]=(struct ciuki_e820){0x100000,0x1fef0000,1,0};
+    map[3]=(struct ciuki_e820){0x100000000ull,0x40000000,1,0};       /* RAM above 4 GiB: not the top */
+    assert(!nv2d_uma_stolen(32u<<20,map,4,&base,&proof) && base==0x20000000u);
+    assert(nv2d_uma_stolen(32u<<20,map,0,&base,&proof)==-ENOENT && !strcmp(proof,"uma_map_absent"));
+    map[3]=(struct ciuki_e820){0xffffffffffff0000ull,0x20000,2,0};
+    assert(nv2d_uma_stolen(32u<<20,map,4,&base,&proof)==-EINVAL && !strcmp(proof,"uma_map_invalid"));
+    assert(nv2d_uma_stolen(0,map,3,&base,&proof)==-EINVAL && nv2d_uma_stolen(0x1800000u+4096u,map,3,&base,&proof)==-EINVAL);
+    puts("nv2d UMA: nForce/nForce2 bridge and C51-C68 PFB sizes, E820 top-of-memory proof (hole, reserved, "
+         "conflicts, unaligned, past 4 GiB, no map) PASS");
+}
 int main(void)
 {
+    uma_proof();
     const uint16_t devices[]={0x0020,0x0028,0x0100,0x0110,0x0150,0x0171,0x0200,0x0250,0x0280,
         0x0301,0x0311,0x0322,0x0330,0x0341,0x0040,0x00c1,0x0140,0x0161,0x0211,0x0221,
         0x016a,0x0091,0x01d1,0x0291,0x0391};   /* fx-nv30 round 5: GeForce 7 */

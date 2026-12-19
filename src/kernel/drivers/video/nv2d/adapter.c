@@ -167,6 +167,56 @@ static bool owns(const struct fb_device *f)
         !strncmp(r->owner,"fbdev",sizeof("fbdev")) &&
         r->start==f->phys && r->end==(uint64_t)f->phys+f->size;
 }
+/* fx-gpunv A3 (lead decision D4 A3, 2026-12-19): an IGP's memory is the top
+ * of the board's DRAM (engine.c nv2d_uma_stolen). Its size is read as the
+ * original drivers read it: the host bridge 0:0.1 for nForce/nForce2, which
+ * Linux requires ("no bridge device" -ENODEV, ramnv1a.c 41-45), PFB
+ * 0x10020c for C51/C61/C67/C68. The proved interval must also meet no PCI
+ * memory BAR and have no kernel mapping other than uncached
+ * (vmm_cache_alias_ok): the CPU reaches it only through BAR1, mapped as
+ * device memory by map_claim. One record either way. */
+#if __STDC_HOSTED__
+int nv2d_host_bridge_read(unsigned offset, uint32_t *value);   /* the host test's chipset */
+#else
+#include "mesa_pci.h"
+static int nv2d_host_bridge_read(unsigned offset, uint32_t *value)
+{ return nv2d_pci_read(false, 0x0001, offset, 4, value); }   /* 0:0.1, as pci_get_bus_and_slot(0, PCI_DEVFN(0, 1)) */
+#endif
+static uint32_t read32(void *ctx, uint32_t reg);
+static bool uma_owned(uint16_t chip, uint32_t *vram)
+{
+    uint32_t bridge=0, pfb=UINT32_MAX, bytes=0, base=0;
+    const char *proof="uma_bridge_absent";
+    bool bridged=chip==0x01a0 || chip==0x01f0, ok=false;
+    const struct pci_func *host=NULL;
+    for (unsigned i=0;i<pci_count();i++) {
+        const struct pci_func *p=pci_get(i);
+        if (p && !p->bus && !p->dev && p->fn==1) host=p;
+    }
+    if (bridged && (!host || nv2d_host_bridge_read(chip==0x01a0 ? 0x7c : 0x84,&bridge))) goto out;
+    if (!bridged) pfb=read32(NULL,0x10020c);
+    bytes=nv2d_uma_bytes(chip,bridge,pfb);
+    proof="uma_size_unread";
+    if (!bytes) goto out;
+    if (nv2d_uma_stolen(bytes,bootinfo_get()->e820,bootinfo_get()->e820_count,&base,&proof)) goto out;
+    for (unsigned i=0;i<pci_count();i++) {
+        const struct pci_func *p=pci_get(i);
+        for (unsigned b=0;p && b<6;b++) {
+            uint32_t at=p->bar[b]&~15u, n=pci_bar_bytes(p,b);
+            if (!(p->bar[b]&1) && at && n && (uint64_t)at<(uint64_t)base+bytes && (uint64_t)at+n>base) {
+                proof="uma_bar_conflict"; base=0; goto out;
+            }
+        }
+    }
+    if (!vmm_cache_alias_ok(base,bytes,PTE_PCD|PTE_PWT)) { proof="uma_cached_alias"; goto out; }
+    ok=true;
+    *vram=bytes>256u*1024*1024 ? 256u*1024*1024 : bytes;   /* nv_setup.c 319-320, as nv2d_vram */
+out:
+    klog("[accel] driver=nv2d uma=%s device=%04x bytes=%u base=0x%08x proof=%s",ok ? "owned" : "refused",
+         chip,bytes,base,proof);
+    if (!ok) declined="uma_stolen_unproved";
+    return ok;
+}
 static bool eligible(const struct fb_device *f)
 {
     const char *reason;
@@ -184,7 +234,7 @@ static bool eligible(const struct fb_device *f)
     else if (!transport_reviewed) declined="transport_review_required";
     else {
         const struct pci_func *p=display_driver_owner();
-        if (nv2d_uma(p->device))
+        if (nv2d_uma(p->device) && !nv2d_uma_sized(p->device))
             declined="uma_ownership_unproved";
         else if (!ring_transport_reviewed &&
                  (nv2d_architecture(p->device)>=0x30 || (p->device&0xfff0)==0x00f0 ||
@@ -349,8 +399,10 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *vfs)
     uint16_t chip=nv2d_chipset(&io,display_driver_owner()->device);
     board_port=nv2d_3d_port(read32(NULL,0));   /* round 8: the render3d family's port */
     unsigned arch=nv2d_architecture(chip);
-    if (!arch || nv2d_uma(chip)) { declined="chipset_unproved"; return NULL; }
-    uint32_t vram=nv2d_vram(&io,arch);
+    if (!arch || (nv2d_uma(chip) && !nv2d_uma_sized(chip))) { declined="chipset_unproved"; return NULL; }
+    uint32_t vram=0;
+    if (nv2d_uma(chip)) { if (!uma_owned(chip,&vram)) return NULL; }
+    else vram=nv2d_vram(&io,arch);
     /* Round 9 (design 21.1): the 2D window is the smallest of the VRAM,
      * the BAR1 aperture and the firmware's figure (aperture above), every
      * layout limit below derives from it as xf86-video-nv's from FbMapSize

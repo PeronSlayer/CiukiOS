@@ -55,6 +55,11 @@ struct nv_mesa_owner {
      * so no render node (OPEN with CIUKI_DRM_RENDER_TOKEN answers
      * EOPNOTSUPP); -ENODEV while none is published. */
     int (*render_device)(void *, struct nv_mesa **);
+    /* fx-gpunv A9: one scheduler tick outside the presenter section while
+     * a WGL vblank wait (drm.h wait_vblank) is pending; DRM_WAIT_ON sleeps
+     * on the queue the CRTC interrupt wakes. NULL: no wait_vblank
+     * (EOPNOTSUPP), as for a family without an interrupt. */
+    void (*pause)(void *);
 };
 extern const struct drm_driver nv_mesa_drm_driver;
 /* K2 sub-owner teardown, after provider entries have been drained and the

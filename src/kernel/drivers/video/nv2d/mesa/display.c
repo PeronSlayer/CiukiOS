@@ -297,6 +297,13 @@ int nv_mesa_display_ioctl(struct nv_mesa_display_file *f, uint32_t cmd, void *ar
     case DRM_IOCTL_GEM_OPEN:
         ret = file->authenticated && file->master == file->minor->master ? drm_gem_open_ioctl(p->dev, arg, file) : -EACCES;
         break;
+    /* fx-gpunv A9: Linux v3.3 drm_drv.c 128-130: WAIT_VBLANK is
+     * DRM_UNLOCKED and MODESET_CTL 0, neither needs authentication. The
+     * DDX's waits are queries (RELATIVE 0) and DRM_VBLANK_EVENT requests
+     * (nouveau_dri2.c nouveau_wait_vblank), which never sleep; an event is
+     * read by its wakeup handler (drm_read, nv_mesa_display_read). */
+    case DRM_IOCTL_WAIT_VBLANK: ret = drm_wait_vblank(p->dev, arg, file); break;
+    case DRM_IOCTL_MODESET_CTL: ret = drm_modeset_ctl(p->dev, arg, file); break;
     }
 done:
     p->stats.ioctls++;
@@ -408,7 +415,11 @@ long nv_mesa_display_read(struct nv_mesa_display_file *f, void *buffer, size_t b
     struct ciuki_nv_port *p = f->port;
     ciuki_nv_enter(p);
     p->display_copy = true;
-    long result = drm_read(f->file->filp, buffer, bytes, NULL);
+    /* fx-gpunv A9: one wait point first, so a CRTC interrupt the line has
+     * not delivered yet (or a polled owner) completes its vblank events
+     * before the nonblocking read, as the interrupt would have. */
+    ciuki_nv_wait_step();
+    long result = p->lost ? -EIO : drm_read(f->file->filp, buffer, bytes, NULL);
     ciuki_nv_leave();
     return result;
 }

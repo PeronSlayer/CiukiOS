@@ -837,6 +837,7 @@ static int attach_locked(struct render3d_service *s, const struct render3d_host 
      * native owner, and refuses until that owner has been published. */
     platform.owner.borrow = native_borrow; platform.owner.return_device = native_return;
     platform.owner.render_device = native_render_device;   /* fx-gpunv render minor */
+    platform.owner.pause = marker_pause;                    /* fx-gpunv A9 vblank wait */
     render3d_init(s, host, generation, render3d_nouveau_backend(), &platform.owner,
                   (struct render3d_extent){platform.heap_first, platform.heap_bytes});
     platform.consumer = s;

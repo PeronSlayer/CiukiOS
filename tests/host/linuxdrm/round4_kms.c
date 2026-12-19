@@ -131,10 +131,17 @@ static const struct drm_driver kms_driver = {
     .name = "ciukikms", .desc = "round 4 KMS test", .date = "20261125", .major = 1,
 };
 
-static int kms_probe(struct linuxdrm_device *ldev, const struct linuxdrm_owner *owner)
+/* fx-gpunv A9: the same display with a render node (DRIVER_RENDER), so a
+ * render client's WAIT_VBLANK is routed to the display server's file. */
+static const struct drm_driver kms_render_driver = {
+    .driver_features = DRIVER_GEM | DRIVER_MODESET | DRIVER_ATOMIC | DRIVER_RENDER,
+    .dumb_create = kms_dumb_create, .fops = &kms_fops,
+    .name = "ciukikms", .desc = "round 4 KMS test", .date = "20261125", .major = 1,
+};
+
+static int kms_probe_driver(struct linuxdrm_device *ldev, const struct drm_driver *driver)
 {
-    (void)owner;
-    struct kms_dev *d = devm_drm_dev_alloc(linuxdrm_parent_device(ldev), &kms_driver, struct kms_dev, drm);
+    struct kms_dev *d = devm_drm_dev_alloc(linuxdrm_parent_device(ldev), driver, struct kms_dev, drm);
     if (IS_ERR(d)) return (int)PTR_ERR(d);
     kd = d;
     int ret = drmm_mode_config_init(&d->drm);
@@ -150,6 +157,10 @@ static int kms_probe(struct linuxdrm_device *ldev, const struct linuxdrm_owner *
     drm_mode_config_reset(&d->drm);
     return drm_dev_register(&d->drm, 0);
 }
+static int kms_probe(struct linuxdrm_device *ldev, const struct linuxdrm_owner *owner)
+{ (void)owner; return kms_probe_driver(ldev, &kms_driver); }
+static int kms_render_probe(struct linuxdrm_device *ldev, const struct linuxdrm_owner *owner)
+{ (void)owner; return kms_probe_driver(ldev, &kms_render_driver); }
 static void kms_remove(struct linuxdrm_device *ldev)
 {
     struct drm_device *dev = linuxdrm_drm_device(ldev);
@@ -161,6 +172,10 @@ static void kms_remove(struct linuxdrm_device *ldev)
 const struct linuxdrm_module ciuki_kms_provider = {
     .name = "ciukikms", .family = 0x8005u, .driver = &kms_driver, .services = KMS_SERVICES, .probe = kms_probe,
     .remove = kms_remove, .kms = LINUXDRM_KMS_PROVIDER,
+};
+const struct linuxdrm_module ciuki_kms_render_provider = {
+    .name = "ciukikms-render", .family = 0x8005u, .driver = &kms_render_driver, .services = KMS_SERVICES,
+    .probe = kms_render_probe, .remove = kms_remove, .kms = LINUXDRM_KMS_PROVIDER,
 };
 const struct linuxdrm_module ciuki_kms_objects = {
     .name = "ciukikms-objects", .family = 0x8005u, .driver = &kms_driver, .services = KMS_SERVICES, .probe = kms_probe,

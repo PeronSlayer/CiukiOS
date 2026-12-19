@@ -66,4 +66,14 @@ static const struct cm_driver nv30 = CG_WIRE_DRIVER(CG_FAMILY_NV30);
 static const struct cm_driver svga = CG_WIRE_DRIVER(CG_FAMILY_SVGA);
 static const struct cm_driver i915 = CG_WIRE_DRIVER(CG_FAMILY_I915);
 
+int cg_drm_wait_vblank(const struct cm_display *d, uint32_t type, uint32_t sequence, uint32_t *count) {
+    if (!d || !d->wait_vblank || !count)
+        return -95;
+    struct ciuki_drm_wait_vblank w = {.type = type, .sequence = sequence};
+    int e = d->wait_vblank(d->opaque, &w);
+    if (!e)
+        *count = w.sequence;
+    return e;
+}
+
 const struct cm_driver *const cm_drivers[] = {&r300, &nv30, &svga, &i915, NULL};

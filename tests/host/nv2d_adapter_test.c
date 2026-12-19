@@ -2,6 +2,7 @@
  * Includes only Ciuki adaptation glue to exercise the private marker path.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <assert.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <ciuki/kernel.h>
@@ -61,8 +62,18 @@ const struct pci_func *pci_get(unsigned n) { return n<functions ? pci+n : NULL; 
 /* fx-nv30 round 9: the registry's BAR sizes (core/registry.c pci_size_bars);
  * BAR1 is the framebuffer aperture (0: not sized). */
 static uint32_t bar1_bytes;
+/* fx-gpunv A3: pci[1] is the nForce host bridge 0:0.1 when present */
+static uint32_t bridge_bar_bytes;
 uint32_t pci_bar_bytes(const struct pci_func *f,unsigned bar)
-{ assert(f==pci);return bar==1 ? bar1_bytes : 0; }
+{ assert(f==pci || f==pci+1);return f==pci ? (bar==1 ? bar1_bytes : 0) : (bar==0 ? bridge_bar_bytes : 0); }
+static uint32_t bridge_value, bridge_reads, bridge_offset;
+static int bridge_error;
+int nv2d_host_bridge_read(unsigned offset,uint32_t *value)
+{ bridge_reads++;bridge_offset=offset;*value=bridge_error ? UINT32_MAX : bridge_value;return bridge_error; }
+static bool cached_alias;
+static uint32_t alias_base, alias_bytes;
+bool vmm_cache_alias_ok(uint32_t phys,uint32_t bytes,uint32_t flags)
+{ assert(flags==(PTE_PCD|PTE_PWT));alias_base=phys;alias_bytes=bytes;return !cached_alias; }
 bool registry_valid(int h,gen_t gen)
 {
     const struct resource *r=h>=0 ? registry_get((unsigned)h) : NULL;
@@ -194,7 +205,12 @@ int fbdev_accel_diagnostic(struct vfs *v,uint64_t d,bool (*c)(void *),void *ctx,
 void framebuffer_write_drain(void) { }
 uint64_t ktime_cycles(void) { return 0; }
 int udelay(uint32_t us) { (void)us;return 0; }
-void klog(const char *fmt,...) { (void)fmt; }
+static char last_klog[256];   /* fx-gpunv A3: the last uma= record */
+void klog(const char *fmt,...)
+{
+    if (!strstr(fmt,"uma=")) return;
+    va_list a;va_start(a,fmt);vsnprintf(last_klog,sizeof(last_klog),fmt,a);va_end(a);
+}
 int vfs_table_init(struct vfs *v,struct vfs_table *t,unsigned drive)
 { assert(v==&filesystem && t==marker_table && drive==2);file_ops++;return init_error; }
 void vfs_table_destroy(struct vfs_table *t) { assert(t==marker_table);destroys++; }
@@ -305,10 +321,14 @@ static void policy_and_records(void)
     for (unsigned i=0;i<ARRAY_SIZE(approved);i++) {
         pci[0].device=approved[i];assert(eligible(&fb));
     }
-    const uint16_t uma[]={0x00a0,0x01a0,0x01f0,0x0240,0x0242,0x03d0,0x03d5,0x0531,0x053e};
-    for (unsigned i=0;i<ARRAY_SIZE(uma);i++) {
-        pci[0].device=uma[i];assert(!eligible(&fb) && !strcmp(declined,"uma_ownership_unproved"));
+    /* fx-gpunv A3: the sized IGPs are eligible, their memory is proved at
+     * activation (uma below); the Aladdin TNT2 has no proof */
+    const uint16_t uma_sized[]={0x01a0,0x01f0,0x0240,0x0242,0x03d0,0x03d5,0x0531,0x053e};
+    for (unsigned i=0;i<ARRAY_SIZE(uma_sized);i++) {
+        pci[0].device=uma_sized[i];assert(eligible(&fb));
     }
+    pci[0].device=0x00a0;assert(!eligible(&fb) && !strcmp(declined,"uma_ownership_unproved"));
+    pci[0].device=0x0250;
     g_boot.flags=CBI_F_SAFE_MODE;assert(!eligible(&fb) && !strcmp(declined,"safe_mode"));
     g_boot.flags=0;strcpy(g_boot.options,"accel=0");
     assert(!eligible(&fb) && !strcmp(declined,"boot_disabled"));
@@ -372,6 +392,66 @@ static void activation(uint16_t id)
     display_driver_info(&info);
     assert(info.ready && info.cpu_ready);
     assert(!engine.ops.stop(&engine));
+}
+/* fx-gpunv A3 (lead decision D4 A3): an IGP binds only when its memory,
+ * sized as the original drivers size it, is the E820 top-of-memory hole or
+ * a reserved entry, meets no PCI BAR and has no cached kernel alias; every
+ * other case refuses the bind with one record. */
+static void uma_map(bool reserved)
+{
+    g_boot.e820_count=4;
+    g_boot.e820[0]=(struct ciuki_e820){.base=0x100000,.length=0x1fef0000,.type=CBI_E820_RAM};
+    g_boot.e820[1]=(struct ciuki_e820){.base=0x1fff0000,.length=0x8000,.type=3};
+    g_boot.e820[2]=(struct ciuki_e820){.base=0x1fff8000,.length=0x8000,.type=4};
+    g_boot.e820[3]=reserved ? (struct ciuki_e820){.base=0x20000000,.length=8u<<20,.type=2}
+                            : (struct ciuki_e820){.base=0xfec00000,.length=0x1400000,.type=2};
+}
+static void uma_device(uint16_t id,bool reserved)
+{
+    device_baseline(id);allow_maps=true;exists=false;file_size=0;
+    functions=2;pci[1]=(struct pci_func){.vendor=0x10de,.device=0x01eb,.bus=0,.dev=0,.fn=1,.class_code=5};
+    bridge_value=id==0x01a0 ? 7u<<6 : 7u<<4;   /* 8 MiB */
+    bridge_reads=bridge_offset=0;bridge_error=0;bridge_bar_bytes=0;cached_alias=false;alias_base=alias_bytes=0;
+    last_klog[0]=0;uma_map(reserved);
+    assert(!attempt_begin(&filesystem));
+}
+static void uma_refused(const char *proof)
+{
+    assert(!start(&fb,&filesystem) && !engine.active && !strcmp(declined,"uma_stolen_unproved"));
+    assert(strstr(last_klog,"[accel] driver=nv2d uma=refused") && strstr(last_klog,proof));
+    assert(!attempt_end(&filesystem));
+}
+static void uma(uint16_t id)
+{
+    for (int reserved=0;reserved<2;reserved++) {
+        uma_device(id,reserved);
+        const struct accel_ops *ops=start(&fb,&filesystem);
+        assert(ops==&engine.ops && engine.active && !engine.quarantined && active_vram==(8u<<20));
+        assert(strstr(last_klog,"uma=owned") && strstr(last_klog,"bytes=8388608 base=0x20000000") &&
+               strstr(last_klog,reserved ? "proof=e820_reserved" : "proof=top_of_memory"));
+        assert(alias_base==0x20000000u && alias_bytes==(8u<<20));
+        if (id==0x01a0 || id==0x01f0) assert(bridge_reads==1 && bridge_offset==(id==0x01a0 ? 0x7cu : 0x84u));
+        else assert(!bridge_reads);
+        assert(!attempt_end(&filesystem) && !ops->stop(ops->ctx));
+    }
+    if (id==0x01a0 || id==0x01f0) {
+        uma_device(id,false);functions=1;uma_refused("proof=uma_bridge_absent");
+        uma_device(id,false);bridge_error=-ENODEV;uma_refused("proof=uma_bridge_absent");
+    } else {
+        uma_device(id,false);m.regs[0x10020c/4]=0;uma_refused("proof=uma_size_unread");
+    }
+    uma_device(id,false);g_boot.e820[3]=(struct ciuki_e820){.base=0x20400000,.length=0x1000,.type=5};
+    uma_refused("proof=uma_e820_conflict");
+    uma_device(id,false);g_boot.e820[2].length=0x7000;uma_refused("proof=uma_top_unaligned");
+    uma_device(id,false);g_boot.e820_count=0;uma_refused("proof=uma_map_absent");
+    uma_device(id,false);pci[1].bar[0]=0x20400000;bridge_bar_bytes=0x1000;uma_refused("proof=uma_bar_conflict");
+    uma_device(id,false);pci[1].bar[0]=0x20400001;bridge_bar_bytes=0x100;   /* an I/O BAR: no memory */
+    assert(start(&fb,&filesystem)==&engine.ops && !attempt_end(&filesystem) && !engine.ops.stop(&engine));
+    uma_device(id,false);cached_alias=true;uma_refused("proof=uma_cached_alias");
+    bridge_bar_bytes=0;cached_alias=false;functions=1;
+    printf("nv2d adapter UMA %04x: binds on the E820 top-of-memory hole and on a reserved entry (8 MiB at 512 MiB, "
+           "uncached), refuses with one record: bridge/size unread, E820 conflict, unaligned top, no map, BAR "
+           "conflict, cached alias PASS\n",id);
 }
 /* fx-nv30 round 6 (the DOS hand-off adopted by the v3.3 port; design
  * f7-family-nvidia-nv30.md 18.1-18.2): both ports lend the engines with
@@ -647,6 +727,7 @@ int main(void)
         activation(devices[i]);activation_refusals(devices[i]);
     }
     larger_than_bar(0x0040);larger_than_bar(0x0091);larger_than_bar(0x0291);larger_than_bar(0x0322);
+    uma(0x01a0);uma(0x01f0);uma(0x0240);uma(0x03d0);uma(0x0531);   /* fx-gpunv A3 */
     lend_and_heap(0x0250);   /* NV25: the Linux v3.3 port */
     lend_and_heap(0x0040);   /* NV40: the Linux 6.1.100 port */
     native_handoff(false);native_handoff(true);

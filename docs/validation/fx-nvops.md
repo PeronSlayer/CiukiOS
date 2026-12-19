@@ -829,3 +829,73 @@ Host results of this section are in the lane report
 (`build/codex/gpunv-report.md`, "Restart round"). Not shown by host
 fixtures: a probe on a physical NV04-NV2x board and wined3d's HAL choice
 from that probe.
+
+## Round after the restart 2026-12-19: vblank, swap interval, UMA (host evidence)
+
+Design: f7-family-nvidia-nv04-nv20.md ("fx-gpunv: vblank, swap interval and
+UMA ownership"), f7-family-nvidia-nv30.md section 32, nouveau-ddx-port.md
+("fx-gpunv: GLXVBlank and PageFlip on the DDX's own defaults").
+
+Host evidence (all under `nice -n 19`, 900 s cap, one at a time):
+
+- `tests/host/test_nouveau_port.py`: the v3.3 vblank core on the PCRTC model
+  (`nouveau_gpu_model.h`: CRTC0/1 vblank latch, W1C, PMC bits 24/25):
+  refusals (no IRQ line, bad types, the `HIGH_CRTC` field), `RELATIVE 0`,
+  poll `-EAGAIN` with the absolute rewrite and `NEXTONMISS` cleared, poll 2
+  `-EBUSY`, a blocking wait, the 3 s bound, the second CRTC, events (delivery,
+  read, immediate, `NEXTONMISS`, release at close, `-EBUSY` space, `-ENOMEM`),
+  `MODESET_CTL`, the redundant-interrupt filter, the counter wrap, cleanup
+  with a leftover event.
+- `tests/host/test_mesa_nouveau_wgl_kernel.py`: WGL end to end on the v3.3
+  port's interrupt: interval 1 gives 4 swaps over 4 CRTC0 vblanks, interval 2
+  over 8; interval 0 makes no kernel wait; the presenter busy 5 times at each
+  wait is retried outside it; a stopped interrupt answers after 3 s, the frame
+  is presented and `WGL_EXT_swap_control` is withdrawn.
+- `tests/host/test_gallium_nv30.py`: "NV34 swap control" (no control without
+  the kernel wait; the `RELATIVE 0` probe kept; interval 0 without a wait;
+  interval 1 and 2 targets; a late frame and the re-based target;
+  `cm_wait_swap`; an `EIO` wait reported with the frame presented; an `EBUSY`
+  wait presents and withdraws control).
+- `tests/host/test_linuxdrm.py`: the restart semantics on the unchanged v6.1
+  `drm_wait_vblank_ioctl` (interrupt and polled modes, the absolute rewrite,
+  restart 2 `-EBUSY`, `SIGNAL` `-EINVAL`), the adapter's refusals (no host
+  clock `-EOPNOTSUPP`, a render file without a display server `-EACCES`,
+  another process `-EACCES`) and the render-client routing on a
+  `DRIVER_RENDER` module (own file `-EACCES`, the DDX master's answer, then
+  the in-kernel client's, held `-EBUSY`, `EVENT` `-EINVAL` as `abi.h`
+  specifies, restart 3 `-EINVAL`, `-EACCES` again after the server's close).
+- `tests/host/test_nv2d.py`: the UMA size readings and the E820 proof
+  (`nv2d_test.c` `uma_proof`: hole, reserved entry, reserved plus hole,
+  unusable/other entries, unaligned top, past 4 GiB, RAM above 4 GiB ignored,
+  no map, wrapped entry, invalid size) and the bind on an E820 model
+  (`nv2d_adapter_test.c` `uma` for 01a0, 01f0, 0240, 03d0, 0531: binds on the
+  hole and on a reserved entry with one `uma=owned` record; refuses with one
+  `uma=refused` record for an absent or unreadable bridge, a zero PFB size,
+  an E820 conflict, an unaligned top, no map, a PCI BAR in the interval and a
+  cached alias; an I/O BAR does not conflict). 00a0 stays declined.
+
+What the lead must verify on hardware (QEMU has no NVIDIA board; the boot
+smoke and `acc-t23` run as usual):
+
+1. NV04-NV2x and NV30/NV40 boards: a GL game at the default interval runs at
+   the refresh rate with no tearing (Quake III Arena: `r_swapInterval 1`,
+   `cg_drawFPS 1`), `r_swapInterval 0` is uncapped; no `WAIT_VBLANK` refusal
+   in the log; dragging a desktop window beside a windowed GL program keeps
+   both responsive (busy-presenter retries).
+2. nForce/nForce2 (GeForce2/4 MX IGP) and C51/C61/C67/C68 (GeForce 6100-7150
+   IGP) boards: the boot log has one `[accel] driver=nv2d uma=owned ...
+   proof=top_of_memory` or `proof=e820_reserved` record whose base equals the
+   end of the boot log's highest E820 RAM/ACPI entry; the 2D desktop works,
+  and GL too except on NV68, which Mesa 21.3.9's `nv30_screen.c` gives no 3D
+  class.
+   A `uma=refused` record names the failed proof; attach the E820 map.
+
+Ledger: `scripts/hwledger.py` texts for `display.nvidia.nv04`,
+`display.nvidia.nv1x-nv2x`, `display.nvidia.nv3x-nv4x` and
+`display.nvidia.nforce-igp-nv4x` (2D now `partial`, owned only with the E820
+proof; GL and Direct3D stay `absent`, no IGP 3D path host-tested) and
+`config/hardware-support.json` regenerated; `hwledger.py check` and
+`tests/host/test_hwledger.py` pass. The vmwgfx owner fixture
+(`tests/host/vmwgfx_owner_test.c`) links the shared `linuxdrm/adapter.c`
+without the layer and got the new `linuxdrm_wait_vblank` seam as a
+must-not-be-called stub.

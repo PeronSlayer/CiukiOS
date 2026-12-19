@@ -1200,7 +1200,27 @@ void ldrm_wake_up(struct wait_queue_head *, unsigned int mode, int nr, void *key
 #define wait_event_timeout(wq, condition, timeout) \
     ((long)(timeout) >= (long)MAX_SCHEDULE_TIMEOUT ? ldrm_wait_cond(condition, LINUXDRM_UNBOUNDED_WAIT_MS, true) : \
      ldrm_wait_cond(condition, jiffies_to_msecs((unsigned long)(timeout)), false))
-#define wait_event_interruptible_timeout(wq, condition, timeout) wait_event_timeout(wq, condition, timeout)
+/* fx-gpunv A9: Linux ends an interruptible wait with -ERESTARTSYS when a
+ * signal is pending (prepare_to_wait_event after the first check), and
+ * drm_wait_vblank_ioctl then returns -EINTR with the request rewritten to
+ * the absolute target for the restart (libdrm drmWaitVBlank loops on
+ * EINTR). CiukiOS has no signals; ldrm_wait_restart answers 1 only for a
+ * vblank queue of the device inside linuxdrm_wait_vblank's restart frame,
+ * whose caller sleeps outside the service reservation and restarts: one
+ * wait step (the polled interrupt), one check, then -ERESTARTSYS. 2 is that
+ * caller's 3 s bound: the check, then a timed-out wait (0, upstream's
+ * -EBUSY with the reply). 0 everywhere else: the ordinary bounded wait. */
+int ldrm_wait_restart(const struct wait_queue_head *);
+#define wait_event_interruptible_timeout(wq, condition, timeout) ({                          \
+        int __restart = ldrm_wait_restart(&(wq));                                            \
+        long __waited;                                                                       \
+        if (!__restart) __waited = wait_event_timeout(wq, condition, timeout);              \
+        else if (condition) __waited = 1;                                                    \
+        else {                                                                               \
+            ldrm_wait_step();                                                                \
+            __waited = (condition) ? 1 : __restart > 1 ? 0 : -ERESTARTSYS;                   \
+        }                                                                                    \
+        __waited; })
 #define wait_event_lock_irq(wq, condition, lock) do { spin_unlock_irq(&(lock)); wait_event(wq, condition); spin_lock_irq(&(lock)); } while (0)
 #define wait_event_interruptible_locked(wq, condition) ({ wait_event(wq, condition); 0; })
 /* wait_bit.h: wait_var_event polls its condition like wait_event. */

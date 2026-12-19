@@ -1275,6 +1275,33 @@ int nv_mesa_render_control_ref(struct nv_mesa_render *r, uint32_t command, void 
     return p->lost ? -EIO : ret;
 }
 
+int nv_mesa_wait_vblank(struct nv_mesa *nv, struct nv_mesa_vblank *w, int poll)
+{
+    if (nv && nv->port.pm_sleep) return nv->port.lost ? -EIO : -EBUSY;
+    if (!nv || !w || (poll != 1 && poll != 2)) return -EINVAL;
+    struct ciuki_nv_port *p = &nv->port;
+    if (p->lost) return -EIO;
+    if (!nv->client || !p->dev || ((p->scanout || p->display_files) && !nv->borrowed)) return -EBUSY;
+    if (w->type & _DRM_VBLANK_EVENT) return -EINVAL;
+    union drm_wait_vblank u;
+    memset(&u, 0, sizeof(u));
+    u.request.type = (enum drm_vblank_seq_type)w->type;
+    u.request.sequence = w->sequence;
+    ciuki_nv_enter(p);
+    p->vblank_poll = poll;
+    int ret = drm_wait_vblank(p->dev, &u, nv->client);
+    p->vblank_poll = 0;
+    if (ret == -EAGAIN) {
+        *w = (struct nv_mesa_vblank){(uint32_t)u.request.type & ~(uint32_t)_DRM_VBLANK_NEXTONMISS, u.request.sequence, 0, 0};
+    } else {
+        *w = (struct nv_mesa_vblank){(uint32_t)u.reply.type, u.reply.sequence, (uint32_t)u.reply.tval_sec,
+                                     (uint32_t)u.reply.tval_usec};
+        if (ret) p->stats.refused++;
+    }
+    ciuki_nv_leave();
+    return p->lost ? -EIO : ret;
+}
+
 int nv_mesa_swap(struct nv_mesa *nv)
 {
     if (nv && nv->port.pm_sleep) return nv->port.lost ? -EIO : -EBUSY;

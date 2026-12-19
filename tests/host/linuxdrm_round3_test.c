@@ -638,6 +638,41 @@ static void vblank_round(struct linuxdrm_file *f, const char *mode)
     CHECK(ev.count == 1 && ev.user_data[0] == 0xfeed && ev.sequence[0] == base + 4);
     v = wait_vblank(f, _DRM_VBLANK_SIGNAL, 1, 0, &e);
     CHECK(e == -EINVAL);
+    /* fx-gpunv A9 (linuxdrm.h linuxdrm_wait_vblank): the WGL client's wait
+     * restarts outside the service reservation. A target ahead ends after
+     * one wait step as a signalled wait (upstream -EINTR) with the absolute
+     * request left for the restart; the restarts reach it; the caller's
+     * bound (restart 2) is upstream's -EBUSY with the reply, at once. */
+    {
+        struct linuxdrm_vblank k = {_DRM_VBLANK_RELATIVE, 0, 0, 0};
+        CHECK(!linuxdrm_wait_vblank(f, &k, 1));
+        uint32_t now = k.sequence, target = now + 3;
+        k = (struct linuxdrm_vblank){_DRM_VBLANK_RELATIVE, 3, 0, 0};
+        uint64_t t0 = clock_ns;
+        unsigned restarts = 0;
+        while ((e = linuxdrm_wait_vblank(f, &k, 1)) == -EAGAIN) {
+            CHECK(k.type == _DRM_VBLANK_ABSOLUTE && k.sequence == target && ++restarts < 400);
+            CHECK(!linuxdrm_poll(dev));
+        }
+        CHECK(!e && (int32_t)(k.sequence - target) >= 0 && (k.tval_sec || k.tval_usec) && restarts);
+        k = (struct linuxdrm_vblank){_DRM_VBLANK_ABSOLUTE | _DRM_VBLANK_NEXTONMISS, k.sequence - 1, 0, 0};
+        uint32_t seen = k.sequence + 1;
+        e = linuxdrm_wait_vblank(f, &k, 1);
+        CHECK(e == -EAGAIN ? k.type == _DRM_VBLANK_ABSOLUTE && (int32_t)(k.sequence - seen) >= 1 : !e);
+        k = (struct linuxdrm_vblank){_DRM_VBLANK_RELATIVE, 1000, 0, 0};
+        uint64_t t1 = clock_ns;
+        CHECK(linuxdrm_wait_vblank(f, &k, 2) == -EBUSY && (int32_t)(k.sequence - target) >= 0 &&
+              (int32_t)(target + 1000 - k.sequence) > 0 && clock_ns - t1 < 1000000000ull);
+        k = (struct linuxdrm_vblank){_DRM_VBLANK_SIGNAL, 1, 0, 0};
+        CHECK(linuxdrm_wait_vblank(f, &k, 1) == -EINVAL && linuxdrm_wait_vblank(f, &k, 3) == -EINVAL);
+        k = (struct linuxdrm_vblank){_DRM_VBLANK_RELATIVE | _DRM_VBLANK_EVENT, 1, 0, 0};   /* abi.h: no event */
+        CHECK(linuxdrm_wait_vblank(f, &k, 1) == -EINVAL);
+        /* Restart mode reaches no other wait: the module's own queue waits. */
+        fence_round(f, mode);
+        printf("%s vblank restart (linuxdrm_wait_vblank): %u restarts to the absolute target, NEXTONMISS, "
+               "bound -EBUSY with the reply in %llu ms PASS\n", mode, restarts,
+               (unsigned long long)((clock_ns - t0) / 1000000ull));
+    }
     RUN(ciuki_r3_vblank_work, &r);
     /* drm_vblank_put's off delay (drm_vblank_offdelay 5000 ms): the
      * interrupt is disabled again once the clock passes it. */

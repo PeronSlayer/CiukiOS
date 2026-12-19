@@ -63,6 +63,13 @@ static void t_delay(void *c, unsigned us) { (void)c; gpu.now_ns += (uint64_t)us 
 static void *t_dma_alloc(void *c, uint32_t *bus) { (void)c; return nvgm_page_alloc(&gpu, bus); }
 static void t_dma_free(void *c, void *p, uint32_t bus) { (void)c; nvgm_page_free(&gpu, p, bus); }
 static void t_step(void *c) { (void)c; gpu.now_ns += 1000; nvgm_pump(&gpu); }
+static unsigned pauses;
+static void t_pause(void *c) { (void)c; pauses++; gpu.now_ns += 1000000; } /* mesa_platform.c: task_sleep_ms(1) */
+/* fbdev_render3d_enter: -EBUSY while the desktop holds the presenter. */
+static unsigned busy_sections, sections;
+static int t_enter(void *c) { (void)c; sections++; if (busy_sections) { busy_sections--; return -EBUSY; } return 0; }
+static unsigned busy_at_wait;
+static void t_busy_at_wait(void) { busy_sections = busy_at_wait; }
 static void *t_cpu_reserve(void *ctx, uint32_t bytes)
 { (void)ctx; return nvgm_cpu_reserve(&gpu, bytes); }
 static int t_cpu_bind(void *ctx, void *view, const uint32_t *frames, uint32_t count, int iomem)
@@ -189,6 +196,79 @@ int main(void) {
     w32_glDeleteTextures(2,textures);
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));assert(!model.service->drm && model.ends==1);
     puts("WGL nouveau (kernel port): 10 GPU frames (2D-engine swap + present into the scanout), read-back, share group on one DRI screen, close PASS");
+    {
+        /* fx-gpunv A9 end to end: WGL_EXT_swap_control -> Mesa 7.11.2
+         * driWaitForVBlank -> libdrm drmWaitVBlank -> CIUKI_DRM_WAIT_VBLANK
+         * -> the transport's copy -> drm.c -> nv2d/mesa_owner.c wait_vblank
+         * (sleeping outside the presenter section) -> nv_mesa_wait_vblank ->
+         * v3.3 drm_wait_vblank; the model's CRTC0 vblank interrupt reaches
+         * nouveau_irq_handler -> nv04_vblank_crtc0_isr -> drm_handle_vblank
+         * at the wait steps. Without pause (above) the owner has no vblank
+         * path and WGL showed no swap control. */
+        const uint64_t period = 16683333u;
+        owner.pause = t_pause; gpu.vblank_ns = period;
+        gpu.raster_enabled = 1; /* the admission bootstrap's rendered check */
+        rc = wglCreateContext(model.dc);
+        assert(rc && wglMakeCurrent(model.dc, rc) && gl_current()->mesa_private);
+        gpu.raster_enabled = 0;
+        const char *(W32API *ext)(void) = wglGetProcAddress("wglGetExtensionsStringEXT");
+        BOOL (W32API *set_interval)(int) = wglGetProcAddress("wglSwapIntervalEXT");
+        int (W32API *get_interval)(void) = wglGetProcAddress("wglGetSwapIntervalEXT");
+        assert(ext && strstr(ext(), "WGL_EXT_swap_control") && set_interval && get_interval && get_interval() == 1);
+        w32_glViewport(0, 0, 640, 480);
+        for (int interval = 1; interval <= 2; interval++) {
+            assert(set_interval(interval) && get_interval() == interval);
+            triangle(); assert(w32_gl_swap(model.dc));
+            uint64_t last = gpu.now_ns;
+            unsigned kernel = drm_model.vblank_waits, vblanks = gpu.vblanks[0], blits = gpu.blits;
+            for (unsigned frame = 0; frame < 4; frame++) {
+                triangle(); assert(w32_gl_swap(model.dc));
+                /* driWaitForVBlank: at least interval vblanks since the last
+                 * swap's, each seen within a 1 ms pause of the latch. */
+                assert(gpu.now_ns - last + 2000000u >= (uint64_t)interval * period);
+                last = gpu.now_ns;
+            }
+            assert(drm_model.vblank_waits > kernel && gpu.vblanks[0] - vblanks >= 4u * (unsigned)interval);
+            assert(gpu.blits == blits + 8 && !gpu.pusher_errors && !gpu.dma_faults);
+            printf("WGL nouveau swap interval %d: 4 swaps over %u CRTC0 vblanks, %u kernel vblank waits PASS\n",
+                   interval, gpu.vblanks[0] - vblanks, drm_model.vblank_waits - kernel);
+        }
+        /* The presenter busy at the wait (the desktop draws): the owner
+         * sleeps outside it and retries, the swap still waits its vblank. */
+        owner.enter = t_enter;
+        drm_model.before_vblank = t_busy_at_wait;
+        {
+            busy_at_wait = 5;
+            unsigned before = pauses, waits = drm_model.vblank_waits, vb = gpu.vblanks[0], blits = gpu.blits;
+            sections = 0;
+            triangle(); assert(w32_gl_swap(model.dc) && !busy_sections && gpu.blits == blits + 2);
+            assert(pauses - before >= 5 && drm_model.vblank_waits > waits && gpu.vblanks[0] >= vb + 2);
+            printf("WGL nouveau swap interval 2 with the presenter busy 5 times at the vblank wait: %u sections, "
+                   "%u pauses over %u kernel waits, each retried outside the presenter PASS\n", sections, pauses - before,
+                   drm_model.vblank_waits - waits);
+        }
+        drm_model.before_vblank = NULL; busy_at_wait = 0;
+        owner.enter = NULL;
+        /* Interval 0: no wait at all. */
+        assert(set_interval(0));
+        unsigned kernel = drm_model.vblank_waits;
+        triangle(); assert(w32_gl_swap(model.dc) && drm_model.vblank_waits == kernel);
+        /* A vblank interrupt that stops: the owner's 3 s bound answers
+         * EBUSY, Mesa swaps that frame and swap control is withdrawn. */
+        assert(set_interval(1));
+        gpu.vblank_ns = 0;
+        uint64_t stalled = gpu.now_ns; unsigned blits = gpu.blits, before_pauses = pauses;
+        triangle(); assert(w32_gl_swap(model.dc) && gpu.blits == blits + 2);
+        assert(gpu.now_ns - stalled >= 3000000000ull && pauses - before_pauses >= 2900);
+        assert(!strstr(ext(), "WGL_EXT_swap_control") && !wglGetProcAddress("wglSwapIntervalEXT") && !set_interval(1));
+        kernel = drm_model.vblank_waits;
+        triangle(); assert(w32_gl_swap(model.dc) && drm_model.vblank_waits == kernel && gpu.blits == blits + 4);
+        assert(w32_glGetError() == GL_NO_ERROR);
+        assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc) && !model.service->drm);
+        owner.pause = NULL;
+        puts("WGL nouveau swap control end to end on the v3.3 port's vblank interrupt: interval 1/2/0, "
+             "stopped interrupt presents and withdraws PASS");
+    }
     /* Single buffer (XRGB8888 with the format's Z16, the desktop's 32 bpp lease): glFlush
      * presents the front buffer without a back-to-front copy. RGB565/Z16
      * is covered by test_mesa_nouveau.py (the lease follows the desktop). */
@@ -199,7 +279,7 @@ int main(void) {
     format=ChoosePixelFormat(model.dc,&pfd);assert(format && SetPixelFormat(model.dc,format,&pfd));
     gpu.raster_enabled=1;
     rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
-    assert(gl_current()->mesa_private && model.begins==2);
+    assert(gl_current()->mesa_private && model.begins==3 /* fx-gpunv A9: the swap control context opened the second */);
     gpu.raster_enabled=0;
     GLboolean double_buffer=1;w32_glGetBooleanv(GL_DOUBLEBUFFER,&double_buffer);assert(!double_buffer);
     unsigned blits=gpu.blits;

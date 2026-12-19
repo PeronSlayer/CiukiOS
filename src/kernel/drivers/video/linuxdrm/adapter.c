@@ -643,6 +643,42 @@ static int ld_poll(void *priv)
     return q ? q : e;
 }
 
+/* fx-gpunv A9: DRM_IOCTL_WAIT_VBLANK (drm.h wait_vblank: Linux v6.1.100
+ * drm_wait_vblank_ioctl, DRM_UNLOCKED) for the lease holder's WGL client,
+ * in the calling thread after the transport released its reservation. The
+ * layer is serialized by the service reservation (w32_render3d_locked, as
+ * the mapping fault path); each check takes it for one ioctl and the wait
+ * sleeps outside it (the service host's yield, one tick), so the display
+ * worker and other requests keep running, as upstream's wait holds no
+ * lock. A not-yet-reached target comes back as upstream's -EINTR restart
+ * (linuxdrm_wait_vblank) and is asked again; DRM_WAIT_ON's 3 s bound then
+ * asks once more for upstream's -EBUSY with the reply. Every other answer
+ * is the module's: no vblank support (-EOPNOTSUPP), a render file
+ * (drm_ioctl_permit -EACCES), the type checks (-EINVAL). Without the
+ * reservation service (host harnesses) there is no wait (-EOPNOTSUPP). */
+#pragma weak w32_render3d_locked
+struct ld_vblank { struct ldrm_client *c; struct linuxdrm_vblank v; int restart; };
+static int ld_vblank_locked(void *arg)
+{
+    struct ld_vblank *k = arg;
+    return linuxdrm_wait_vblank(k->c->file, &k->v, k->restart);
+}
+static int ld_wait_vblank(void *priv, struct ciuki_drm_wait_vblank *w)
+{
+    struct ldrm_client *c = priv;
+    const struct render3d_host *h = &c->service->host;
+    if (!w32_render3d_locked || !h->now_us || !h->yield) return -EOPNOTSUPP;
+    struct ld_vblank k = {c, {w->type, w->sequence, 0, 0}, 1};
+    uint64_t end = h->now_us(h->ctx) + 3000000u;
+    for (;;) {
+        k.restart = h->now_us(h->ctx) >= end ? 2 : 1;
+        int e = w32_render3d_locked(ld_vblank_locked, &k);
+        if (e == -EAGAIN && k.restart == 1) { h->yield(h->ctx); continue; }
+        *w = (struct ciuki_drm_wait_vblank){k.v.type, k.v.sequence, k.v.tval_sec, k.v.tval_usec};
+        return e;
+    }
+}
+
 const struct drm_driver linuxdrm_ciuki_driver = {
     .id = 0,   /* the family travels in ciuki_drm_info.driver (the owner's layout); drm.c never reads id */
     .open = ld_open,
@@ -657,4 +693,5 @@ const struct drm_driver linuxdrm_ciuki_driver = {
     .control_out = ld_control_out,
     .buffers = ld_buffers,   /* fx-r300 c24 */
     .open_render = ld_open_render,   /* fx-drmrender */
+    .wait_vblank = ld_wait_vblank,   /* fx-gpunv A9 */
 };

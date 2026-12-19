@@ -174,7 +174,10 @@ def kernel_object():
     # translation (V/drm/drm.c drm_window_boxes_check, drm_window_rects, CKM_EXPORT), built into the kernel
     # beside adapter.c as the framework that calls linuxdrm_ciuki_driver; nothing of the kernel platform.
     # Round 26 (lead decision 2): and its converted copy (drm_frame_conversion, drm_convert_copy: linuxdrm_ciuki_convert_frame).
-    framework = {'drm_window_boxes_check', 'drm_window_rects', 'drm_frame_conversion', 'drm_convert_copy'}
+    framework = {'drm_window_boxes_check', 'drm_window_rects', 'drm_frame_conversion', 'drm_convert_copy',
+                 # fx-gpunv A9: the WGL vblank wait's checks take the transport's service reservation
+                 # (render3d.h w32_render3d_locked, CKM_EXPORT; weak in adapter.c).
+                 'w32_render3d_locked'}
     leftover = set(combine.undefined(linked)) - ALLOWED_UNDEFINED - framework - {'ciuki_test_gpu_step', 'ciuki_r3_fail'}
     assert not leftover, sorted(leftover)
     size = sum(int(x) for x in subprocess.run(['llvm-size', '-B', lib], capture_output=True, text=True,

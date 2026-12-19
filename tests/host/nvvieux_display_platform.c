@@ -259,6 +259,10 @@ int nv_mesa_kms_output(struct nv_mesa *nv,uint32_t index,struct linuxdrm_kms_out
 int nv_mesa_idle(struct nv_mesa *nv) { assert(nv && instances);return 0; }
 int nv_mesa_poll(struct nv_mesa *nv) { assert(nv && instances);return 0; }
 int nv_mesa_swap(struct nv_mesa *nv) { (void)nv;return 0; }
+/* fx-gpunv A9: this model's device has no vblank interrupt line (Linux v3.3
+ * drm_wait_vblank: !dev->irq_enabled -> -EINVAL); no client here waits. */
+int nv_mesa_wait_vblank(struct nv_mesa *nv,struct nv_mesa_vblank *v,int poll)
+{ (void)nv;(void)v;(void)poll;return -EINVAL; }
 int nv_mesa_present(struct nv_mesa *nv) { assert(nv && borrowed);return 0; }
 /* fx-gpuhist rounds 24 and 26: mesa_owner.c's window present and its 16-bit CPU conversion; this NV04-NV2x
  * display test never presents a window, so both only check that a drawable is borrowed. */

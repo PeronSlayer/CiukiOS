@@ -247,17 +247,83 @@ unsigned nv2d_architecture(uint16_t device)
     default: return 0;
     }
 }
-/* The nForce integrated GPUs: their VRAM is system memory the firmware set
- * aside (nvkm fb/ramnv1a.c, ramnv4e.c: the size only, from the host bridge or
- * PFB 0x10020c). Linux nouveau marks them IGP (nvkm/engine/device/user.c:
- * 101-112) and relies on the firmware having reserved that memory; this owner
- * has no proof of the reservation, so they are declined (uma_ownership_unproved). */
+/* The integrated GPUs: their VRAM is system memory the firmware set aside
+ * (nvkm fb/ramnv1a.c, ramnv44.c: the size only, from the host bridge or PFB
+ * 0x10020c). Linux nouveau marks them IGP (nvkm/engine/device/user.c:
+ * 101-112) and relies on the firmware having reserved that memory. */
 bool nv2d_uma(uint16_t device)
 {
     switch (device&0xfff0) {
     case 0x0240: case 0x03d0: case 0x0530: return true;
     default: return device==0x01a0 || device==0x01f0 || device==0x00a0;
     }
+}
+/* fx-gpunv A3 (lead decision D4 A3, 2026-12-19): the IGPs whose memory
+ * size the original drivers read, so whose ownership can be proved
+ * (nv2d_uma_stolen): nForce (NV1A, 01a0) and nForce2 (NV1F, 01f0) from the
+ * host bridge 0:0.1 (Linux v3.3 nouveau_mem.c 218-240, v6.1.100
+ * nvkm/subdev/fb/ramnv1a.c 27-56, xf86-video-nv 2.1.17 nv_setup.c 290-316),
+ * C51/C61/C67/C68 from PFB 0x10020c (v6.1.100 ramnv44.c 27-30: nv4e.c and
+ * nv46.c both use nv44_ram_new). The Aladdin TNT2 (00a0, NV05 on an ALi
+ * chipset) has no such reading in either driver: Linux v3.3 sizes it as a
+ * discrete NV04 (nouveau_mem_detect_nv04), so it stays declined. */
+bool nv2d_uma_sized(uint16_t device)
+{
+    return nv2d_uma(device) && device!=0x00a0;
+}
+/* The IGP memory size as the original drivers compute it: bridge is 0:0.1's
+ * config dword 0x7c (NV1A) or 0x84 (NV1F), pfb PFB 0x10020c (the others;
+ * the 2D donor's mask 0xfff00000, which covers Linux's 0xff000000). */
+uint32_t nv2d_uma_bytes(uint16_t device, uint32_t bridge, uint32_t pfb)
+{
+    if (device==0x01a0) return (((bridge>>6)&31)+1)<<20;
+    if (device==0x01f0) return (((bridge>>4)&127)+1)<<20;
+    if (!nv2d_uma_sized(device) || pfb==UINT32_MAX) return 0;
+    return pfb&0xfff00000u;
+}
+/* The ownership proof. The firmware gives the CPU the lower part of the
+ * board's DRAM and the IGP the upper part, so the memory map the OS sees
+ * ends where the IGP's memory begins (nForce: "The lower (TOTALMEM-VIDEOMEM)
+ * MB will be given to the CPU, and the upper memory will be available to the
+ * video hardware only", xbox-linux-devel, 2005-08-01). The interval is
+ * [top, top + bytes), top the end of the highest DRAM-backed E820 entry
+ * (RAM 1, ACPI 3, NVS 4) below 4 GiB. It must start on a MiB (the sizes
+ * are whole MiB), end at or below 4 GiB and meet no E820 entry but reserved
+ * ones (type 2): pmm.c hands out E820 RAM pages only, and vmm.c's direct
+ * map covers RAM pages only, so CiukiOS never allocates or caches it. The
+ * GPU reaches it itself; the CPU through BAR1 as device memory (adapter.c).
+ * 0 and *base on proof; *proof names the case or the refusal. */
+int nv2d_uma_stolen(uint32_t bytes, const struct ciuki_e820 *map, unsigned count, uint32_t *base,
+                    const char **proof)
+{
+    *base=0;
+    *proof="uma_size_invalid";
+    if (!bytes || (bytes&0xfffffu)) return -EINVAL;
+    *proof="uma_map_absent";
+    if (!map || !count) return -ENOENT;
+    uint64_t top=0;
+    for (unsigned i=0;i<count;i++) {
+        uint64_t end=map[i].base+map[i].length;
+        *proof="uma_map_invalid";
+        if (end<map[i].base) return -EINVAL;
+        if ((map[i].type==1 || map[i].type==3 || map[i].type==4) && map[i].length &&
+            map[i].base<0x100000000ull && end>top) top=end;
+    }
+    *proof="uma_top_unaligned";
+    if (top<0x100000u || (top&0xfffffu)) return -ERANGE;
+    *proof="uma_above_4g";
+    if (top+bytes>0x100000000ull) return -ERANGE;
+    uint64_t end=top+bytes;
+    bool reserved=false;
+    for (unsigned i=0;i<count;i++)
+        if (map[i].length && map[i].base<end && map[i].base+map[i].length>top) {
+            *proof="uma_e820_conflict";
+            if (map[i].type!=2) return -EBUSY;
+            reserved=true;
+        }
+    *base=(uint32_t)top;
+    *proof=reserved ? "e820_reserved" : "top_of_memory";
+    return 0;
 }
 uint16_t nv2d_chipset(const struct nv2d_io *io, uint16_t device)
 {
@@ -677,7 +743,7 @@ int nv2d_engine_init(struct nv2d *s, const struct nv2d_io *io, const struct fb_d
     uint32_t reserved=nv2d_tail_bytes(arch);
     if (!nv2d_format(fb) || !tail || (uintptr_t)tail>UINTPTR_MAX-reserved || ((uintptr_t)tail&3) ||
         !nv2d_architecture(device) ||
-        nv2d_uma(device) ||
+        (nv2d_uma(device) && !nv2d_uma_sized(device)) ||   /* fx-gpunv A3: the owner proved the others */
         vram_bytes<reserved || (vram_bytes&(reserved-1)) || vram_bytes>256u*1024*1024 ||
         fb->size>vram_bytes-reserved) return -EOPNOTSUPP;
     if (s->quarantined) return -EIO;

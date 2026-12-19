@@ -244,7 +244,7 @@ void kfree(void *p) { free(p); }
 int nouveau_ddx_open(const struct xddx_pci *p,const struct xddx_services *s,
                      const struct xddx_option *o,unsigned n,struct xddx **out)
 {
-    assert(p->device==function.device && s->drm==&nouveau_ddx_drm_ops && s->drm_ctx==&nv.drm && o && n);
+    assert(p->device==function.device && s->drm==&nouveau_ddx_drm_ops && s->drm_ctx==&nv.drm && !o && !n);
     assert(port_bound && engine.lent && presenter_depth==1);
     ddx_opens++; *out=ddx_cookie; return 0;
 }
@@ -265,8 +265,7 @@ int nouveau_ddx_start(const struct xddx_pci *pci,const struct xddx_services *sv,
                       const struct xddx_layout *l,const struct xddx_mode *m,
                       struct xddx **out,struct nouveau_ddx_surface *front)
 {
-    const struct xddx_option option={"PageFlip","false"};
-    int e=nouveau_ddx_open(pci,sv,&option,1,out);
+    int e=nouveau_ddx_open(pci,sv,NULL,0,out);   /* nouveau_port.c: no option overrides */
     if (!e) e=nouveau_ddx_enter(*out,l,m);
     if (!e) e=nouveau_ddx_surface(*out,front);
     return e;

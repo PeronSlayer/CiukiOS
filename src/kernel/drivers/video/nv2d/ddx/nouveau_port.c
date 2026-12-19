@@ -156,8 +156,17 @@ int nouveau_ddx_start(const struct xddx_pci *pci, const struct xddx_services *se
 {
     if (!out || !surface) return -22;
     *out=NULL;
-    static const struct xddx_option options[]={{"GLXVBlank","false"},{"PageFlip","false"}};
-    int e=nouveau_ddx_open(pci,services,options,sizeof(options)/sizeof(*options),out);
+    /* fx-gpunv A9: no option overrides. The DDX takes its own defaults as
+     * an X server without an xorg.conf Device section gives them
+     * (xf86-video-nouveau 1.0.1 nv_driver.c 816-842): GLXVBlank stays its
+     * X_DEFAULT (disabled; can_sync_to_vblank answers false, so a DRI2
+     * swap blits at once), PageFlip follows NOUVEAU_GETPARAM_HAS_PAGEFLIP,
+     * which both kernels answer 1 (Linux v3.3 nouveau_state.c 1232-1234,
+     * v6.1.100 nouveau_abi16.c 233-235); can_exchange still needs
+     * DRI2CanFlip (xddx/dri2.c). GL clients pace their swaps on the
+     * kernel's vblank themselves (Mesa nouveau.c / Gallium frontend.c
+     * through CIUKI_DRM_WAIT_VBLANK). */
+    int e=nouveau_ddx_open(pci,services,NULL,0,out);
     if (!e) e=nouveau_ddx_enter(*out,layout,mode);
     if (!e) e=nouveau_ddx_surface(*out,surface);
     return e;
