@@ -4665,8 +4665,12 @@ void desk_receive_turn(struct desktop *d, int i,
     if ((d->animation.active || d->animation.hold.active) && d->time_ns && client_clock(d)>=d->next_frame_ns) return;
     if (c->launch_origin_pending && d->launch_pid_origin) {
         /* fx-areafix item 2: until this PID's own launch has recorded its
-         * origin (or no origin-recording launch is in flight). */
-        if (d->launch_pid_pending ? d->launch_pid_pending(d,c->pid) : !!d->launch_pid_origin(d,0)) return;
+         * origin (or no origin-recording launch is in flight); review r1:
+         * at most 2 s, then the origin is resolved from what is recorded. */
+        int owed=d->launch_pid_pending ? d->launch_pid_pending(d,c->pid) : !!d->launch_pid_origin(d,0);
+        uint64_t now=client_clock(d);
+        if (owed && c->launched_ns && now>=c->launched_ns && now-c->launched_ns<2000000000ull) return;
+        if (owed) fprintf(stderr,"[desktop] launch origin wait expired pid=%u\n",(unsigned)c->pid);
         c->launch_origin=d->launch_pid_origin(d,c->pid);
         if (!c->fg_grant_ns && d->launch_pid_granted) c->fg_grant_ns=d->launch_pid_granted(d,c->pid);
         c->launch_origin_pending=0;

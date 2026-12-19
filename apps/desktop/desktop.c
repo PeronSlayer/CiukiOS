@@ -6965,9 +6965,14 @@ int main(int argc, char **argv)
         fd_slot[nfds]=-1; fds[nfds++]=(struct pollfd){d->input,POLLIN,0};
         fd_slot[nfds]=-1; fds[nfds++]=(struct pollfd){desktop_completion.fd[0],POLLIN,0};
         desk_clip_tick(d);
+        int origin_owed=0;
         for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].channel>=0 && !d->clients[i].spawn_pending) {
             fd_slot[nfds]=i;
-            fds[nfds++]=(struct pollfd){d->clients[i].channel,POLLIN | (d->clients[i].tx_count ? POLLOUT : 0),0};
+            /* fx-areafix review r1: a client that owes its launch origin is not
+             * read until it is resolved; polling it for input would spin. */
+            int owed=d->clients[i].launch_origin_pending;
+            origin_owed|=owed;
+            fds[nfds++]=(struct pollfd){d->clients[i].channel,owed ? 0 : (POLLIN | (d->clients[i].tx_count ? POLLOUT : 0)),0};
         }
         /* fx-26: state-change watches (mixer master, drive namespace). */
         unsigned watched=nfds; int mixer_at=-1, media_at=-1;
@@ -7001,6 +7006,7 @@ int main(int argc, char **argv)
         unsigned links_n=gate || !desk_lease_watch_polled(lease_quiet,DESK_WATCH_LINKS) ? 0 :
             links_watch_poll_set(d,fds+nfds,LINKS_WATCH_MAX);
         if (links_n) { links_at=(int)nfds; nfds+=links_n; }
+        if (origin_owed && wait>DESK_FRAME_NS) wait=DESK_FRAME_NS;   /* fx-areafix r1: the 2 s bound and a missed wake are seen */
         desk_turn_due_sleep(&turn_due,sleep_now,wait);   /* fx-turncost: the sleep's deadline; a full wake until proven */
         uint64_t trace_wait_begin=d->workload_trace ? monotonic() : 0;
         turn_mark_sleep();
