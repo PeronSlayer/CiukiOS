@@ -7,6 +7,7 @@ profile trust store provide routing/trust without changing the collector.
 # SPDX-License-Identifier: MIT
 import email.parser
 import email.policy
+import datetime
 import hashlib
 import http.server
 import io
@@ -88,8 +89,14 @@ def certificates(directory):
     def run(*args):
         lifetime.run(['openssl', *map(str, args)], check=True, stdout=subprocess.DEVNULL,
                        stderr=subprocess.PIPE, timeout=30)
+    # Valid from a day ago, as public CAs backdate notBefore: the guest reads the RTC as local time (the
+    # Windows convention) while QEMU's RTC defaults to UTC, so a certificate made "now" is an hour or two
+    # in the guest's future and the client's date check answers verdict=clock.
+    now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+    valid = ('-not_before', (now - datetime.timedelta(days=1)).strftime('%Y%m%d%H%M%SZ'),
+             '-not_after', (now + datetime.timedelta(days=7)).strftime('%Y%m%d%H%M%SZ'))
     run('req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes',
-        '-sha256', '-days', '7', '-subj', '/CN=Ciuki ISO local fixture CA',
+        '-sha256', *valid, '-subj', '/CN=Ciuki ISO local fixture CA',
         '-addext', 'basicConstraints=critical,CA:TRUE', '-addext', 'keyUsage=critical,keyCertSign,cRLSign',
         '-addext', 'subjectKeyIdentifier=hash', '-addext', 'authorityKeyIdentifier=keyid:always',
         '-keyout', directory / 'ca.key', '-out', directory / 'ca.pem')
@@ -100,7 +107,7 @@ def certificates(directory):
                          'subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid:always\n'
                          'extendedKeyUsage=serverAuth\nsubjectAltName=DNS:ciukios.com\n')
     run('x509', '-req', '-in', directory / 'leaf.csr', '-CA', directory / 'ca.pem',
-        '-CAkey', directory / 'ca.key', '-CAcreateserial', '-days', '7', '-sha256',
+        '-CAkey', directory / 'ca.key', '-CAcreateserial', *valid, '-sha256',
         '-extfile', extension, '-out', directory / 'leaf.pem')
     run('x509', '-in', directory / 'ca.pem', '-outform', 'DER', '-out', directory / 'FIXTURE.CER')
     return hashlib.sha256((directory / 'FIXTURE.CER').read_bytes()).hexdigest()
