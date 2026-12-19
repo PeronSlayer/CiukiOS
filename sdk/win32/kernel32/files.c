@@ -255,6 +255,9 @@ static HANDLE create_file(const char *name, DWORD access, DWORD share, SECURITY_
   if (ciuki_dos_device_name(name, &device) && device.kind >= CIUKI_DOSDEV_CON && k32_console_open &&
       k32_console_active && k32_console_active())
     return console_file(name, &device, access, disposition);
+  /* NT device names first (\\.\Secdrv, \\.\CdRomN): the NDIS call refuses non-administrators before
+   * it looks the name up (fx-ndis review r1 finding 2). */
+  if (k32_ntdev_name && k32_ntdev_name(name)) return k32_ntdev_open(name, access, share, sa, disposition, flags);
   /* A \\.\ name an NDIS driver registered; any other falls through. */
   if (k32_ndisdev_name && k32_ndisdev_name(name)) {
     HANDLE ndis = k32_ndisdev_open(name, access, share, flags);
@@ -262,7 +265,6 @@ static HANDLE create_file(const char *name, DWORD access, DWORD share, SECURITY_
   }
   if (k32_npipe_name && k32_npipe_name(name)) return k32_npipe_open(name, access, sa, flags);
   if (k32_mailslot_name && k32_mailslot_name(name)) return k32_mailslot_open(name, access, share, sa, flags);
-  if (k32_ntdev_name && k32_ntdev_name(name)) return k32_ntdev_open(name, access, share, sa, disposition, flags);
   char captured[778];
   if (file_captured(name,captured)) name=captured;
   DWORD prepared=file_prepare_drive(name);

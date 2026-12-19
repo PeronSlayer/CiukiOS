@@ -640,8 +640,8 @@ static uint32_t card_service(struct ndis_card_services *s,struct ndis_vxd_card_c
 /* A callback's nonzero return refuses RESET_REQUEST or EXCLUSIVE_REQUEST. */
 static void refused(struct ndis_card_services *s,uint8_t function,uint32_t status)
 {
-    uint32_t code=status&0xffff?status&0xffff:CS_GENERAL_FAILURE;
-    if(!status) return;
+    if(!(status&0xffff)) return;   /* Card Services status codes are 16-bit (review r1 finding 4) */
+    uint32_t code=status&0xffff;
     if(function==EV_RESET_REQUEST && s->reset_phase==1 && !s->reset_refusal) s->reset_refusal=code;
     if(function==EV_EXCLUSIVE_REQUEST && s->exclusive_phase==1 && !s->exclusive_refusal) s->exclusive_refusal=code;
 }

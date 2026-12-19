@@ -36,6 +36,7 @@ struct pcc_dev {
      * or a Card Services reset). pcmcia_dev_resume requests one for every
      * bound function; a function that held none gets it released again. */
     bool locked_before;
+    bool pm_suspended;   /* the client's suspend ran and succeeded in this stage (review r1 finding 1) */
 };
 static uint32_t insertion_generation;
 /* steering_off: ModifyConfiguration turned IRQ steering off (until the
@@ -168,7 +169,9 @@ static int client_suspend(struct pcmcia_device *p)
     struct pcc_dev *d = p->priv;
     if (d) d->locked_before = p->_locked;   /* ds.c releases it after this */
     if (d && resetting(d)) return 0;  /* ds.c still releases the configuration */
-    return d && d->driver->client->suspend ? d->driver->client->suspend(d) : 0;
+    int e = d && d->driver->client->suspend ? d->driver->client->suspend(d) : 0;
+    if (d) d->pm_suspended = !e;
+    return e;
 }
 static int client_resume(struct pcmcia_device *p)
 {
@@ -713,7 +716,8 @@ void pcc_client_resumed(struct pcmcia_device *p)
 {
     if(!client_bound(p) || p->suspended) return;
     struct pcc_dev *d=p->priv;
-    if(!d || !d->live) return;
+    if(!d || !d->live || !d->pm_suspended) return;   /* not suspended by this stage, or refused */
+    d->pm_suspended=false;
     (void)restore_configuration(p);
     if(d->driver && d->driver->client->resumed) d->driver->client->resumed(d);
 }
