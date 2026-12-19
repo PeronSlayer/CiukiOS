@@ -4785,8 +4785,9 @@ static int stat_path(struct vfs_table *t, const char *path, struct fat_entry *ou
 static __attribute__((noinline)) int ro_metadata(struct vfs_table *t, const char *path, int attr, const struct fat_times *times, unsigned mask) {
     int admission=path_lock(t,path,0,0); if (admission) return admission; operation_tag(t->vfs,"attrib");
     struct vfs_policy_target grant; struct fs_ro_node n; unsigned d=26;
-    int e=table_authorize(t,path,0,POLICY_META,&grant);
-    if (!e) e=ro_path(t,path,&d,&n,0);
+    /* fx-ntfsreparse review F5: the link itself, as ro_remove resolves it. */
+    int e=table_authorize(t,path,VFS_POLICY_ENTRY,POLICY_META,&grant);
+    if (!e) { e=ro_path(t,path,&d,&n,0); if (e==-FS_EOPNOTSUPP) e=ro_leaf_entry(t,path,&d,&n); }
     if (!e && n.id==n.parent && n.name[0]=='/' && !n.name[1]) e=-FS_EACCES; /* the root */
     if (!e) e=VFS_IO(t->vfs,fs_ro_writable(t->vfs->ro_volumes[d]));
     if (!e && attr>=0) {
