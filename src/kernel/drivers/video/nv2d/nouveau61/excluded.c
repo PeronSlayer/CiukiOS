@@ -142,6 +142,14 @@ NV61_EXCLUDED_CTOR(gf100_fifo_new, nvkm_fifo)
 NV61_EXCLUDED_CTOR(gf100_fuse_new, nvkm_fuse)
 NV61_EXCLUDED_CTOR(gf100_gr_new, nvkm_gr)
 NV61_EXCLUDED_CTOR(gf100_iccsense_new, nvkm_iccsense)
+/* fx-nvops final round: nouveau_hwmon.c's power input (nouveau_hwmon.c:508)
+ * reads the current sensors of nvkm/subdev/iccsense, which the chip tables
+ * give only from nvc0_chipset on (device/base.c:1349). On NV30-NV6x
+ * nvxx_iccsense is NULL: nouveau_power_is_visible hides every power
+ * attribute (:246-252) and nouveau_power_read returns -EOPNOTSUPP before
+ * this call (:501-502). */
+int nvkm_iccsense_read_all(struct nvkm_iccsense *iccsense)
+{ (void)iccsense; return ciuki_nv61_excluded("nvkm_iccsense_read_all"); }
 NV61_EXCLUDED_CTOR(gf100_ltc_new, nvkm_ltc)
 NV61_EXCLUDED_CTOR(gf100_mc_new, nvkm_mc)
 NV61_EXCLUDED_CTOR(gf100_mmu_new, nvkm_mmu)

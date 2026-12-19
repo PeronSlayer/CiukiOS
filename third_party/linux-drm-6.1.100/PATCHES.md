@@ -15,8 +15,8 @@ and gpu-platform-complete.md document lifetimes and research.
 member of the same path in `linux-6.1.100.tar.xz` (`UPSTREAM.json`; the host
 tier `tests/host/test_linuxdrm.py` checks `SHA256SUMS`). The adaptations
 below live outside these files, in `src/kernel/drivers/video/linuxdrm/`
-(CiukiOS platform glue, GPL-2.0-only) and in the build. Since round 5 one
-unit is compiled with a listed change to its code (item 35: a patch applied
+(CiukiOS platform glue, GPL-2.0-only) and in the build. Since round 5 the TTM AGP unit, and since fx-nvops the encoder slave unit,
+are compiled with listed error/lifetime changes (item 35 and the I2C continuation: patches applied
 exactly to a copy in `build/external/linux-drm-6.1.100-ciuki`, never to the
 vendored file).
 
@@ -191,6 +191,8 @@ one compared byte for byte with `linux-6.1.100.tar.xz` on 2026-11-25).
     `i2c_del_adapter`, the bus lock operations, `__i2c_transfer`/`i2c_transfer` with
     `adapter->retries` and `adapter->timeout`, `drivers/i2c/i2c-core-base.c` semantics); no
     i2c client devices or drivers are instantiated (`drm_i2c_encoder_init` answers -ENODEV).
+    This round-4 limitation is superseded for explicit GPU clients by the
+    NVIDIA operational continuation below.
     `current_work()` reports the work item the deferred-work runner is executing
     (`drm_probe_helper.c` asks it inside its output-poll work).
 31. `excluded.c`: the round-3 empty-registry stand-ins (item 26) and the KMS ioctl refusals
@@ -297,3 +299,21 @@ admits only an acquired bridge's aperture and `mem.c` uses the platform
 ioremap/iounmap for it, rejecting cached requests and ranges crossing its
 end. No upstream file or interrupt-line masking policy changed. Full
 threaded Radeon line delivery still needs the shared kernel service.
+
+
+## NVIDIA operational continuation: explicit I2C clients
+
+The shared `kms.c` service now implements the device/driver lifetime requested
+in gpu-platform-complete.md section 23. Original registered probes, managed
+actions, ID matches and removals execute; refusals retain an unbound device.
+Last put owns client storage. Adapter deletion retires its clients, driver
+removal permits rebind, and active/retained pointers are scanned by the
+existing module-unload proof. The two Linux personalities stay separate.
+No vendor I2C or chip programming algorithm is recreated.
+
+`patches/0002-encoder-init-unwind.patch` applies with zero fuzz to a derived
+copy of `drm_encoder_slave.c`: a failed initializer clears the encoder's
+slave fields before the client is freed. The upstream path otherwise leaves
+`bus_priv` dangling. CH7006's matching error guards are listed by the
+nouveau donor. The complete original CH7006/SiI164 modules are linked there;
+all source hashes in this archive remain unchanged.

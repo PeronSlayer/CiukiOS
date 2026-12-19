@@ -119,6 +119,13 @@ struct nv_mesa_io {
      * reservation. Resume's heap_acquire must return that same VA with a
      * fresh mapping authority, after exclusive original POST. */
     int (*heap_release)(void *);
+    /* Native CPU virtual views, a complete optional group. Frames are owner
+     * physical addresses (x86 identity DMA), not arbitrary client bus values.
+     * bind validates live backing/cache authority; NULL frames revokes PTEs.
+     * A reservation survives backing changes/PM until its explicit release. */
+    void *(*cpu_reserve)(void *, uint32_t bytes);
+    int (*cpu_bind)(void *, void *, const uint32_t *frames, uint32_t count, int iomem);
+    void (*cpu_release)(void *, void *, uint32_t bytes);
 };
 
 /* The adapter as the owner found it. bar0/bar1 are bus addresses; irq is
@@ -143,6 +150,9 @@ struct nv_mesa_config {
     uint32_t debug;
     /* KMS server only: defer drawable BOs/client file until a GL borrow. */
     uint32_t display_only;
+    /* Resolved GPU programming identity for a 00f/02e bridge alias. Zero
+     * means pci_device on direct devices; PCI config/requester stays real. */
+    uint16_t engine_device;
 };
 
 struct nv_mesa_stats {
@@ -159,6 +169,29 @@ struct nv_mesa_stats {
 };
 
 struct nv_mesa;
+/* Kernel-private display files. The caller serializes with the retained
+ * device's owner reservation. These are never Linux records or process FDs.
+ * One trusted display file can create names; authenticated primary clients
+ * can import them only while that same master remains current. */
+struct nv_mesa_display_file;
+struct nv_mesa_display_map;
+struct nv_mesa_scanout;
+int nv_mesa_display_open(struct nv_mesa *, int display, struct nv_mesa_display_file **);
+int nv_mesa_display_close(struct nv_mesa_display_file *);
+int nv_mesa_display_ioctl(struct nv_mesa_display_file *, uint32_t, void *, uint32_t);
+int nv_mesa_display_map(struct nv_mesa_display_file *, uint64_t, size_t, void **,
+                        struct nv_mesa_display_map **);
+int nv_mesa_display_unmap(struct nv_mesa_display_map *);
+long nv_mesa_display_read(struct nv_mesa_display_file *, void *, size_t);
+/* Owner-serialized CPU view retirement/reacquisition. GEM references and
+ * retained pointer identities survive; no extra placement pin is taken.
+ * Original KMS/channel pins remain with their original owners.
+ * Resume requires the owner to have restored the exact backing mappings.
+ * A failed reacquisition quarantines and keeps every lease rooted. */
+int nv_mesa_display_cpu(struct nv_mesa *, int acquire);
+/* Snapshot of the actual DDX-programmed CRTC/front, with no CPU pointer.
+ * Refuses differing active fronts, an unowned framebuffer or lost device. */
+int nv_mesa_display_scanout(struct nv_mesa *, struct nv_mesa_scanout *);
 /* Kernel-private copied attribute view. IDs are monotonic for this retained
  * device and cannot name removed/replaced attributes. No store entry is
  * exported to clients; original stores stay private to the personality. */
@@ -257,6 +290,31 @@ int nv_mesa_control_ref(struct nv_mesa *, uint32_t command, void *argument, uint
  * drm_ioctl reads it), GEM_PUSHBUF's flattened buffer list (presumed
  * offsets) and BO_READ's bytes too on the inline record; 0 otherwise. */
 uint32_t nv_mesa_reply_bytes(uint32_t command, const void *record, uint32_t bytes);
+/* fx-gpunv render minor (render3d drm.h open_render; abi.h
+ * CIUKI_DRM_RENDER_TOKEN): a render file, the file a Linux process opens on
+ * the render node (v6.1.100 drm_drv.c DRM_MINOR_RENDER, drm_file.c
+ * drm_open_helper: never master, no authentication). It opens on a loaded
+ * device beside the server, the display files and a borrowed client and
+ * owns only what it creates: no DRI2 buffer, name, swap or present. Each
+ * request runs the original v3.3 handler after the v6.1.100 render-file
+ * permission (drm_ioctl.c drm_ioctl_permit 531-553 with the
+ * DRM_RENDER_ALLOW flags of nouveau_drm.c nouveau_ioctls[] 1183-1198 and
+ * drm_ioctl.c drm_ioctls[] 650-652): GEM_FLINK, GEM_OPEN and SETPARAM
+ * answer -EACCES, as do the private SWAP and ADMISSION (the lease holder's
+ * present and provisional check). BO_WRITE/BO_READ reach the file's own
+ * objects only, as a render node's mmap of its GEM offsets. Its channels
+ * and work are excluded from the borrowed client's admission evidence.
+ * close proves the file's channels idle, then releases it as drm_release
+ * (nouveau_preclose, GEM release); -EIO retains it with the lost device.
+ * nv_mesa_destroy and nv_mesa_suspend answer -EBUSY while one is open.
+ * Serialized with every other entry by the owner, as CONTROL. */
+struct nv_mesa_render;
+int nv_mesa_render_open(struct nv_mesa *, struct nv_mesa_render **);
+int nv_mesa_render_close(struct nv_mesa_render *);
+/* nv_mesa_wire and nv_mesa_control_ref of a render file. */
+int nv_mesa_render_wire(struct nv_mesa_render *, uint32_t command, void *record, uint32_t bytes);
+int nv_mesa_render_control_ref(struct nv_mesa_render *, uint32_t command, void *argument, uint32_t argument_bytes,
+                               uint32_t data_address, uint32_t data_bytes, const struct nv_mesa_user *);
 /* Back to front (DRI2 SWAP) and front to the leased scanout (PRESENT), both
  * with the 2D engine on the server's channel (xf86-video-nouveau copy). */
 int nv_mesa_swap(struct nv_mesa *);

@@ -275,6 +275,9 @@ static int ram_write(int bar)
 
 u32 ciuki_nv61_ioread32(const volatile void __iomem *addr)
 {
+    if (env() && (env()->pci_failed || env()->pci_d3)) {
+        (void)ldrm_io_fault("nouveau61_io_revoked"); return ~0u;
+    }
     int bar; u32 off;
     if (!is_cookie(addr))
         return *(const volatile u32 *)addr;
@@ -289,6 +292,9 @@ u32 ciuki_nv61_ioread32(const volatile void __iomem *addr)
 
 void ciuki_nv61_iowrite32(u32 v, volatile void __iomem *addr)
 {
+    if (env() && (env()->pci_failed || env()->pci_d3)) {
+        (void)ldrm_io_fault("nouveau61_io_revoked"); return ;
+    }
     int bar; u32 off;
     if (!is_cookie(addr)) {
         *(volatile u32 *)addr = v;
@@ -302,6 +308,9 @@ void ciuki_nv61_iowrite32(u32 v, volatile void __iomem *addr)
 
 u16 ciuki_nv61_ioread16(const volatile void __iomem *addr)
 {
+    if (env() && (env()->pci_failed || env()->pci_d3)) {
+        (void)ldrm_io_fault("nouveau61_io_revoked"); return ~0u;
+    }
     int bar; u32 off;
     if (!is_cookie(addr))
         return *(const volatile u16 *)addr;
@@ -315,6 +324,9 @@ u16 ciuki_nv61_ioread16(const volatile void __iomem *addr)
 
 void ciuki_nv61_iowrite16(u16 v, volatile void __iomem *addr)
 {
+    if (env() && (env()->pci_failed || env()->pci_d3)) {
+        (void)ldrm_io_fault("nouveau61_io_revoked"); return ;
+    }
     int bar; u32 off;
     if (!is_cookie(addr)) {
         *(volatile u16 *)addr = v;
@@ -328,6 +340,9 @@ void ciuki_nv61_iowrite16(u16 v, volatile void __iomem *addr)
 
 u8 ciuki_nv61_ioread8(const volatile void __iomem *addr)
 {
+    if (env() && (env()->pci_failed || env()->pci_d3)) {
+        (void)ldrm_io_fault("nouveau61_io_revoked"); return ~0u;
+    }
     int bar; u32 off;
     if (!is_cookie(addr))
         return *(const volatile u8 *)addr;
@@ -341,6 +356,9 @@ u8 ciuki_nv61_ioread8(const volatile void __iomem *addr)
 
 void ciuki_nv61_iowrite8(u8 v, volatile void __iomem *addr)
 {
+    if (env() && (env()->pci_failed || env()->pci_d3)) {
+        (void)ldrm_io_fault("nouveau61_io_revoked"); return ;
+    }
     int bar; u32 off;
     if (!is_cookie(addr)) {
         *(volatile u8 *)addr = v;
@@ -356,6 +374,9 @@ void ciuki_nv61_iowrite8(u8 v, volatile void __iomem *addr)
  * through the accessors above (a cookie never reaches the CPU). */
 void ciuki_nv61_memcpy_fromio(void *dst, const volatile void __iomem *src, size_t n)
 {
+    if (env() && (env()->pci_failed || env()->pci_d3)) {
+        (void)ldrm_io_fault("nouveau61_io_revoked"); return ;
+    }
     u8 *d = dst;
     size_t i;
     if (!is_cookie(src)) {
@@ -368,6 +389,9 @@ void ciuki_nv61_memcpy_fromio(void *dst, const volatile void __iomem *src, size_
 
 void ciuki_nv61_memcpy_toio(volatile void __iomem *dst, const void *src, size_t n)
 {
+    if (env() && (env()->pci_failed || env()->pci_d3)) {
+        (void)ldrm_io_fault("nouveau61_io_revoked"); return ;
+    }
     const u8 *s = src;
     size_t i;
     if (!is_cookie(dst)) {
@@ -380,6 +404,9 @@ void ciuki_nv61_memcpy_toio(volatile void __iomem *dst, const void *src, size_t 
 
 void ciuki_nv61_memset_io(volatile void __iomem *dst, int c, size_t n)
 {
+    if (env() && (env()->pci_failed || env()->pci_d3)) {
+        (void)ldrm_io_fault("nouveau61_io_revoked"); return ;
+    }
     size_t i;
     if (!is_cookie(dst)) {
         memset((void *)dst, c, n);
@@ -391,72 +418,21 @@ void ciuki_nv61_memset_io(volatile void __iomem *dst, int c, size_t n)
 
 u8 ciuki_nv61_inb(unsigned long port)
 {
+    if (env() && (env()->pci_failed || env()->pci_d3)) {
+        (void)ldrm_io_fault("nouveau61_io_revoked"); return ~0u;
+    }
     struct ciuki_nv61_env *e = env();
     return e->io.port_in ? e->io.port_in(e->io.ctx, (u16)port) : 0xff;
 }
 
 void ciuki_nv61_outb(u8 v, unsigned long port)
 {
+    if (env() && (env()->pci_failed || env()->pci_d3)) {
+        (void)ldrm_io_fault("nouveau61_io_revoked"); return ;
+    }
     struct ciuki_nv61_env *e = env();
     if (e->io.port_out)
         e->io.port_out(e->io.ctx, (u16)port, v);
-}
-
-/* ---- PCI function -------------------------------------------------------- */
-int ciuki_nv61_pci_read_config(const struct pci_dev *p, int where, u32 *val, int bytes)
-{
-    struct ciuki_nv61_env *e = env();
-    (void)p;
-    if (!e->io.config_read) {
-        *val = ~0u;
-        return -ENODEV;
-    }
-    return e->io.config_read(e->io.ctx, where, val, bytes);
-}
-
-int ciuki_nv61_pci_write_config(const struct pci_dev *p, int where, u32 val, int bytes)
-{
-    struct ciuki_nv61_env *e = env();
-    (void)p;
-    return e->io.config_write ? e->io.config_write(e->io.ctx, where, val, bytes) : -ENODEV;
-}
-
-/* drivers/pci/pci.c __pci_find_next_cap: the capability list from 0x34. */
-int ciuki_nv61_pci_find_capability(struct pci_dev *p, int cap)
-{
-    u32 status = 0, pos = 0, id = 0;
-    int ttl = 48;
-    if (pci_read_config_dword(p, 0x04, &status) || !(status & 0x00100000))
-        return 0;
-    pci_read_config_dword(p, 0x34, &pos);
-    pos &= 0xfc;
-    while (pos >= 0x40 && ttl--) {
-        pci_read_config_dword(p, (int)pos, &id);
-        if ((id & 0xff) == 0xff)
-            break;
-        if ((int)(id & 0xff) == cap)
-            return (int)pos;
-        pos = (id >> 8) & 0xfc;
-    }
-    return 0;
-}
-
-int ciuki_nv61_pci_enable_device(struct pci_dev *p)
-{
-    /* The owner enabled memory decoding when it claimed the function
-     * (round 7: the layer's struct pci_dev has no enable count; nothing of
-     * the module reads one). */
-    (void)p;
-    return 0;
-}
-
-void ciuki_nv61_pci_disable_device(struct pci_dev *p) { (void)p; }
-
-void ciuki_nv61_pci_set_master(struct pci_dev *p)
-{
-    struct ciuki_nv61_env *e = env();
-    if (e->io.bus_master && e->io.bus_master(e->io.ctx, 1) == 0)
-        p->is_busmaster = 1;   /* drivers/pci/pci.c __pci_set_master */
 }
 
 /* Round 7: pci_is_pcie of the layer's struct pci_dev (which has no pcie_cap):

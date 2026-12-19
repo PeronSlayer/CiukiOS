@@ -30,12 +30,14 @@ static void *allocate(void *x, size_t n) { (void)x; return calloc(1, n); }
 static void deallocate(void *x, void *p) { (void)x; free(p); }
 static bool qualified(void *x, uint32_t g) { (void)x; return g == 7; }
 static unsigned layouts;
+static uint32_t layout_kind;   /* fx-drmrender: the kind the owner's layout was asked for */
 static unsigned layout_bits = 32;   /* fx-gpuhist round 26: 16 for the converted window scenario */
 static int layout(void *ctx, const struct render3d_service *s, const struct ciuki_w32_render3d_args *a,
                   struct ciuki_drm_info *i)
 {
     (void)ctx; (void)s;
     layouts++;
+    layout_kind = a->kind;
     *i = (struct ciuki_drm_info){ .version = CIUKI_DRM_VERSION, .driver = 0x8002u, .generation = 7,
                                   .width = a->width, .height = a->height, .color_bits = layout_bits, .depth_bits = 24 };
     return 0;
@@ -141,6 +143,113 @@ static int control_ref(struct render3d_service *s, struct ciuki_w32_render3d_arg
     *out = drm_control_out(s, cmd, k, r.argument_bytes);
     if (*out) CHECK(!ciuki_u_write(NULL, uaddr, k, *out));
     return e;
+}
+
+/* fx-drmrender (abi.h CIUKI_DRM_RENDER_TOKEN, adapter.c ld_open_render): a
+ * render client on the bound test module, through the production drm.c and
+ * adapter to upstream drm_ioctl. Its file is the render minor's
+ * (LINUXDRM_OPEN_RENDER_ONLY): drm_ioctl_permit answers for every request,
+ * the CiukiOS name policy does not; the owner's layout is asked as for
+ * QUERY and names nothing of the lease; the private PRESENT is refused; the
+ * lease holder's CLOSE leaves it; the reap closes it when its process is
+ * gone (drm_release frees its objects). */
+static void render_client_tests(struct linuxdrm_device *dev)
+{
+    const struct render3d_backend backend = { .drm = &linuxdrm_ciuki_driver, .qualified = qualified };
+    struct render3d_service *s = calloc(1, sizeof(*s));
+    CHECK(s);
+    s->backend = &backend; s->generation = 7; s->admission = true;
+    s->host = (struct render3d_host){ .alloc = allocate, .free = deallocate };
+    struct linuxdrm_ciuki_owner owner = { .service = s, .device = dev, .layout = layout_back, .present_bo = present_bo,
+                                          .authenticate = authenticate };
+    CHECK(!linuxdrm_ciuki_register(&owner));
+    struct fb_device fb = { .width = 640, .height = 480, .bpp = 32, .generation = 7 };
+    struct ciuki_drm_info info;
+    memset(&info, 0xff, sizeof(info));
+    struct ciuki_w32_render3d_args r = { .action = CIUKI_R3D_DRM, .kind = CIUKI_DRM_OPEN, .token = CIUKI_DRM_RENDER_TOKEN,
+                                         .generation = 7, .width = 640, .height = 480, .format = 32, .levels = 24,
+                                         .bytes = sizeof(info) };
+    unsigned auths_before = auths;
+    CHECK(!drm_dispatch(s, 10, &r, &info, sizeof(info), &fb, true) && r.context && !s->drm && drm_render_count(s) == 1);
+    /* The owner's layout ran as for QUERY; the back layout_back names for
+     * every request is not the render client's (cleared), and nothing was
+     * authenticated: no primary file. */
+    CHECK(layout_kind == CIUKI_DRM_QUERY && !info.front && !info.back && !info.color_pitch && !info.flags);
+    CHECK(info.width == 640 && info.driver == 0x8002u && auths == auths_before);
+    struct linuxdrm_stats st;
+    linuxdrm_get_stats(dev, &st);
+    CHECK(st.files_open == 1);
+    uint32_t out = 0, va = 0x100f4000u, name = va + 0x100, ca = 0x100f5000u;
+    struct drm_version v = { .name = (char *)(uintptr_t)name, .name_len = 16 };
+    CHECK(!ciuki_u_write(NULL, va, &v, sizeof(v)));
+    CHECK(control_ref(s, &r, DRM_IOCTL_VERSION, va, &fb, &out) == 0 && out == sizeof(v));
+    struct drm_ciukitest_create c = { .size = 4096 };
+    CHECK(!ciuki_u_write(NULL, ca, &c, sizeof(c)));
+    CHECK(control_ref(s, &r, DRM_IOCTL_CIUKITEST_CREATE, ca, &fb, &out) == 0);
+    CHECK(!ciuki_u_read(NULL, &c, ca, sizeof(c)) && c.handle && ciuki_test_objects == 1);
+    /* drm_ioctl_permit: DRM_MASTER and DRM_AUTH requests without
+     * DRM_RENDER_ALLOW, the names (GEM_FLINK, GEM_OPEN), mode set, page flip
+     * and framebuffers: EACCES. */
+    CHECK(control_ref(s, &r, DRM_IOCTL_CIUKITEST_MASTER, 0, &fb, &out) == -EACCES && out == 0);
+    CHECK(control_ref(s, &r, DRM_IOCTL_CIUKITEST_AUTH, 0, &fb, &out) == -EACCES);
+    struct drm_gem_flink fl = { .handle = c.handle };
+    CHECK(!ciuki_u_write(NULL, ca, &fl, sizeof(fl)));
+    CHECK(control_ref(s, &r, DRM_IOCTL_GEM_FLINK, ca, &fb, &out) == -EACCES);
+    struct drm_gem_open go = { .name = 1 };
+    CHECK(!ciuki_u_write(NULL, ca, &go, sizeof(go)));
+    CHECK(control_ref(s, &r, DRM_IOCTL_GEM_OPEN, ca, &fb, &out) == -EACCES);
+    struct drm_mode_crtc crtc = { .crtc_id = 1 };
+    CHECK(!ciuki_u_write(NULL, ca, &crtc, sizeof(crtc)));
+    CHECK(control_ref(s, &r, DRM_IOCTL_MODE_SETCRTC, ca, &fb, &out) == -EACCES);
+    struct drm_mode_crtc_page_flip flip = { .crtc_id = 1, .fb_id = 1 };
+    CHECK(!ciuki_u_write(NULL, ca, &flip, sizeof(flip)));
+    CHECK(control_ref(s, &r, DRM_IOCTL_MODE_PAGE_FLIP, ca, &fb, &out) == -EACCES);
+    struct drm_mode_fb_cmd addfb = { .width = 64, .height = 64, .pitch = 256, .bpp = 32, .depth = 24, .handle = c.handle };
+    CHECK(!ciuki_u_write(NULL, ca, &addfb, sizeof(addfb)));
+    CHECK(control_ref(s, &r, DRM_IOCTL_MODE_ADDFB, ca, &fb, &out) == -EACCES);
+    CHECK(control_ref(s, &r, DRM_IOCTL_SET_MASTER, 0, &fb, &out) == -EACCES);
+    /* The private present (the scanout copy) is the lease holder's. */
+    struct ciuki_drm_present pr = { .handle = c.handle, .pitch = 256, .width = 64, .height = 16, .cpp = 4 };
+    CHECK(!ciuki_u_write(NULL, ca, &pr, sizeof(pr)));
+    unsigned presents_before = presents;
+    CHECK(control_ref(s, &r, CIUKI_DRM_IOCTL_PRESENT, ca, &fb, &out) == -EACCES && presents == presents_before);
+    /* drm.c: no PRESENT, PRESENT_PLANE or BUFFERS for a render client. */
+    r.kind = CIUKI_DRM_PRESENT; r.bytes = 0;
+    CHECK(drm_dispatch(s, 10, &r, NULL, 0, &fb, true) == -EACCES && presents == presents_before);
+    r.kind = CIUKI_DRM_PRESENT_PLANE; r.resource = CIUKI_DRM_BACK;
+    CHECK(drm_dispatch(s, 10, &r, NULL, 0, &fb, true) == -EACCES);
+    r.resource = 0;
+    /* The lease holder beside it: its own file (a DRI2 back: the primary
+     * minor, authenticated), its CLOSE leaves the render client. */
+    struct ciuki_w32_render3d_args a = { .action = CIUKI_R3D_DRM, .kind = CIUKI_DRM_OPEN, .token = 4, .generation = 7,
+                                         .width = 640, .height = 480, .bytes = sizeof(info) };
+    CHECK(!drm_dispatch_lease(s, 10, &a, &info, sizeof(info), &fb) && s->drm && info.back == 77);
+    linuxdrm_get_stats(dev, &st);
+    CHECK(st.files_open == 2 && auths == auths_before + 1);
+    CHECK(control_ref(s, &a, DRM_IOCTL_CIUKITEST_MASTER, 0, &fb, &out) == 0);   /* the lease holder is the master */
+    CHECK(control_ref(s, &r, DRM_IOCTL_CIUKITEST_MASTER, 0, &fb, &out) == -EACCES);
+    a.kind = CIUKI_DRM_CLOSE; a.bytes = 0;
+    CHECK(!drm_dispatch(s, 10, &a, NULL, 0, &fb, true) && !s->drm && drm_render_count(s) == 1);
+    linuxdrm_get_stats(dev, &st);
+    CHECK(st.files_open == 1 && ciuki_test_objects == 1);
+    CHECK(control_ref(s, &r, DRM_IOCTL_VERSION, va, &fb, &out) == 0);
+    /* The process is gone: the reap releases its file and objects. */
+    drm_reap(s, gone);
+    CHECK(!drm_render_count(s) && ciuki_test_objects == 0 && !s->quarantined);
+    linuxdrm_get_stats(dev, &st);
+    CHECK(st.files_open == 0);
+    /* An owner without a bound device refuses before opening anything. */
+    owner.device = NULL;
+    r.kind = CIUKI_DRM_OPEN; r.bytes = sizeof(info); r.context = 0;
+    CHECK(drm_dispatch(s, 10, &r, &info, sizeof(info), &fb, true) == -ENODEV && !drm_render_count(s));
+    linuxdrm_ciuki_unregister(&owner);
+    free(s);
+    puts("PASS fx-drmrender adapter render client: a render-minor file without lease or authentication, the owner's "
+         "layout asked as for QUERY with no lease object; VERSION and the module's DRM_RENDER_ALLOW requests admitted; "
+         "DRM_MASTER/DRM_AUTH requests, GEM_FLINK/GEM_OPEN, MODE_SETCRTC/PAGE_FLIP/ADDFB, SET_MASTER and the private "
+         "PRESENT EACCES (upstream drm_ioctl_permit); drm.c PRESENT/PRESENT_PLANE EACCES; the lease holder's own "
+         "authenticated file beside it, its CLOSE leaves the render client; the reap at process exit releases its "
+         "file and objects; no bound device ENODEV");
 }
 
 int ciuki_adapter_tests(struct linuxdrm_device *dev)
@@ -626,6 +735,7 @@ int ciuki_adapter_tests(struct linuxdrm_device *dev)
     linuxdrm_ciuki_unregister(&early);
     CHECK(!linuxdrm_references(elo, ehi));
     puts("PASS fx-kmod K2 adapter: the owner record counted in the module range, forgotten at the binding end, registered again");
+    render_client_tests(dev);   /* fx-drmrender */
     free(s);
     printf("adapter: linuxdrm_ciuki_driver behind V/drm/drm.c: QUERY/OPEN/CONTROL_REF/control_out/refusals/poll/CLOSE/reap, "
            "PRESENT to the owner with its lease (ENOTTY without), owner before its module PASS\n");

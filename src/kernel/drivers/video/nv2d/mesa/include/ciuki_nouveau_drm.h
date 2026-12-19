@@ -54,6 +54,13 @@ extern unsigned int drm_debug;
 #define DRM_ROOT_ONLY 0x4
 #define DRM_CONTROL_ALLOW 0x8
 #define DRM_UNLOCKED 0x10
+/* fx-gpunv render minor: render nodes came after v3.3. Linux v6.1.100
+ * include/drm/drm_ioctl.h (enum drm_ioctl_flags) DRM_RENDER_ALLOW = BIT(5);
+ * patches/nouveau_channel.c.patch puts it on the v3.3 nouveau_ioctls[] as
+ * v6.1.100 nouveau_drm.c nouveau_ioctls[] (1183-1198) has it, and
+ * mesa/device.c applies v6.1.100 drm_ioctl.c drm_ioctl_permit (531-553) to a
+ * file of the render minor. */
+#define DRM_RENDER_ALLOW 0x20
 struct drm_device;
 struct drm_file;
 typedef int drm_ioctl_t(struct drm_device *dev, void *data, struct drm_file *file_priv);
@@ -105,9 +112,23 @@ struct drm_gem_object {
 };
 #include "drm_crtc.h"
 #define DRM_MINOR_CONTROL 2
+/* v3.3 include/drm/drmP.h 933-936; v6.1.100 drm_file.h drm_is_render_client
+ * is minor->type == DRM_MINOR_RENDER. */
+#define DRM_MINOR_RENDER 3
 struct drm_minor { int index; int type; struct drm_device *dev; struct drm_master *master;
     struct drm_mode_group mode_group; };
-struct drm_master { struct kref refcount; struct drm_minor *minor; void *driver_priv; };
+struct drm_magic_entry {
+    struct list_head head;
+    struct drm_hash_item hash_item;
+    struct drm_file *priv;
+};
+struct drm_master {
+    struct kref refcount;
+    struct drm_minor *minor;
+    void *driver_priv;
+    struct drm_open_hash magiclist;
+    struct list_head magicfree;
+};
 struct drm_file {
     int authenticated;
     pid_t pid;
@@ -121,11 +142,15 @@ struct drm_file {
     void *driver_priv;
     int is_master;
     struct drm_master *master;
+    drm_magic_t magic;
     struct list_head fbs;
     wait_queue_head_t event_wait;
     struct list_head event_list;
     int event_space;
 };
+int drm_getmagic(struct drm_device *, void *, struct drm_file *);
+int drm_authmagic(struct drm_device *, void *, struct drm_file *);
+int drm_remove_magic(struct drm_master *, drm_magic_t);
 /* Original v3.3 drmP.h event records; lists belong to their DRM file. */
 struct drm_pending_event {
     struct drm_event *event;

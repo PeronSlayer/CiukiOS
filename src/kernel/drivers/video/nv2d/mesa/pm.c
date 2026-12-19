@@ -32,7 +32,7 @@ void ciuki_nv_pm_discard(struct ciuki_nv_port *p)
 }
 int ciuki_nv_pm_stage(struct ciuki_nv_port *p)
 {
-    if (p->pm || p->pm_sleep || p->pm_transition || !p->scanout || !p->cfg.display_only ||
+    if (p->pm || p->pm_sleep || p->pm_transition || (!p->scanout && !(p->display_files && p->display_paused)) || !p->cfg.display_only ||
         !p->io->heap_release || !p->io->heap_acquire || !p->io->pci_read || !p->io->pci_write) return -EOPNOTSUPP;
     struct drm_nouveau_private *priv = p->dev->dev_private;
     int ret = ciuki_nv_scanout_drain(p);
@@ -69,7 +69,7 @@ int ciuki_nv_pm_stage(struct ciuki_nv_port *p)
     if (ret) { ciuki_nv_pm_discard(p); return ret; }
     /* These maps must not survive original VRAM eviction. Pinned channel
      * maps stay until the original channel idle has emitted its last fence. */
-    ret = ciuki_nv_scanout_pm_detach(p);
+    ret = p->display_files ? 0 : ciuki_nv_scanout_pm_detach(p);
     if (ret) { ciuki_nv_pm_discard(p); return ret; }
     for (unsigned i = 0; i < pm->count; i++) {
         struct nouveau_bo *bo = nouveau_bo(pm->objects[i].bo);

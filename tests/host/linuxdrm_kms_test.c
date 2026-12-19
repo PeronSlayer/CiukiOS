@@ -35,7 +35,12 @@
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); exit(1); } } while (0)
 
 static long long allocs;
-static void *p_alloc(void *c, size_t n) { (void)c; void *p = calloc(1, n); if (p) allocs++; return p; }
+static bool fail_next_alloc;
+static void *p_alloc(void *c, size_t n) {
+    (void)c;
+    if (fail_next_alloc) { fail_next_alloc=false; return NULL; }
+    void *p = calloc(1, n); if (p) allocs++; return p;
+}
 static void p_free(void *c, void *p) { (void)c; if (p) allocs--; free(p); }
 static uint64_t clock_ns = 1000000000ull;
 static linuxdrm_u64 p_now(void *c) { (void)c; return clock_ns; }
@@ -474,6 +479,11 @@ int main(void)
 {
     CHECK(!linuxdrm_init(&platform));
     long long base = allocs;
+    CHECK(!linuxdrm_call(ciuki_kms_i2c_test,NULL) && allocs == base);
+    fail_next_alloc=true;
+    CHECK(!linuxdrm_call(ciuki_kms_i2c_oom,NULL) && !fail_next_alloc && allocs == base);
+    CHECK(!linuxdrm_call(ciuki_kms_i2c_test,NULL) && allocs == base);
+    printf("I2C explicit devices: late binding, probe/refusal/devres, detach/rebind, address modes, refs and OOM PASS\n");
     struct linuxdrm_device *d = NULL;
     struct linuxdrm_owner owner = { .size = sizeof(owner), .name = "0000:01:00.0" };
     unsigned enables = ciuki_kms_hw.enables;

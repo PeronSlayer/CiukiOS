@@ -56,6 +56,20 @@ struct nv61_io {
      * machine off. Without it the port records the event and quarantines. */
     const void *(*rom)(void *, int platform, size_t *bytes);
     void (*thermal_shutdown)(void *);
+    /* OS-owned ACPI video facts of this bound function. panel_edid copies
+     * bytes (or -errno); lid_open returns 1/0, or -errno if unknown. */
+    int (*panel_edid)(void *, uint8_t *, unsigned);
+    int (*lid_open)(void *);
+    /* Cached external supply: 0 battery, 1 external, -errno unknown/fault.
+     * Absent callback has Linux's no-power-class-device mains default. */
+    int (*system_supplied)(void *);
+    /* Read-only enumerated PCI peers, for the original chipset discovery.
+     * The owner checks the BDF and identity; no peer write is permitted. */
+    int (*peer_read)(void *, uint16_t bdf, unsigned offset, unsigned width, uint32_t *);
+    /* A retained PM owner must first drain clients/IRQ and revoke CPU/BAR
+     * views. 0 proves that boundary for the requested native D-state.
+     * Without this callback a state-changing request is refused. */
+    int (*power_ready)(void *, int state);
 };
 
 /* The adapter as the owner found it. bar_bus/bar_bytes are the PCI BARs
@@ -77,7 +91,7 @@ struct nv61_config {
 struct nv61_stats {
     uint64_t reads, writes, irqs, works, warnings, lock_faults, bugs;
     uint32_t excluded_calls;          /* constructors/functions of excluded.c reached */
-    uint32_t pm_calls;                /* round 4: recorded runtime-PM/PCI-PM no-ops */
+    uint32_t pm_calls;                /* runtime-PM calls with runtime PM disabled */
     uint32_t verified_pushes, refused_pushes; /* round 4: GEM_PUSHBUF ranges through the verifier */
     uint32_t verifier_syncs;          /* round 4: verified prefixes executed before a memory read */
     uint32_t owned_programs;          /* round 4: draws whose fragment program the GPU read from a kernel copy */
@@ -168,6 +182,30 @@ void nv61_cpu_release(struct nv61 *, void *pin);
 int nv61_cpu_release_checked(struct nv61 *, void *pin);
 /* Name of the n-th excluded entry point reached (NULL past the end). */
 const char *nv61_excluded_name(const struct nv61 *, unsigned n);
+
+/* fx-nvops final round: the original monitoring attributes. nouveau_hwmon.c
+ * (Linux v6.1.100, CONFIG_HWMON) registers its sensors with the module's
+ * hwmon class core (hwmon.c); this is the owner's read-only view of the
+ * files Linux would show under /sys/class/hwmon/hwmonN, the same contract
+ * as the v3.3 port's nv_mesa_attribute_next/read. Each call runs the
+ * original show callback in the layer's call context; a quarantined or
+ * unbound module refuses (-EIO/-ENODEV). next: 0 and the first attribute
+ * after `after`, -ENOENT at the end. read: the NUL-terminated text (at
+ * most bytes-1 bytes) and its length, or the callback's -errno. */
+struct nv61_attribute {
+    uint32_t id;
+    uint32_t mode;
+    char device[16];      /* hwmonN */
+    char name[32];        /* MAX_SYSFS_ATTR_NAME_LENGTH (hwmon.c) */
+};
+struct nv61_hwmon_stats {
+    uint32_t registered, unregistered, refused, bad_unregisters, leftovers;
+    uint32_t reads, read_errors;
+    uint32_t devices, files;          /* registered now */
+};
+int nv61_attribute_next(struct nv61 *, uint32_t after, struct nv61_attribute *);
+int nv61_attribute_read(struct nv61 *, uint32_t id, char *, uint32_t bytes);
+void nv61_hwmon_get_stats(struct nv61 *, struct nv61_hwmon_stats *);
 
 /* fx-nv30 round 9 (design 21.2): the VRAM nouveau's TTM range manager
  * covers, [0, ram_user), as nvkm computes it before the module is bound, so

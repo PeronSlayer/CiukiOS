@@ -273,7 +273,7 @@ uint16_t nv2d_chipset(const struct nv2d_io *io, uint16_t device)
     if ((id&0xffff)==0x10de) chip=id>>16;
     else if ((id&0xffff0000)==0xde100000) chip=((id<<8)&0xff00)|((id>>8)&0xff);
     else return 0;
-    return nv2d_architecture(chip)>=0x30 ? chip : 0;
+    return nv2d_architecture(chip) ? chip : 0;
 }
 int nv2d_3d_port(uint32_t boot0)
 {

@@ -21,4 +21,20 @@ struct nv30t_info {
  * are the layer's linuxdrm_map/linuxdrm_map_pages (the stand-in ops are
  * gone). */
 int nv30t_info_op(void *arg);
+struct nv30t_encoder_failure {
+    unsigned phase, point;
+    void (*fail_after)(unsigned); /* 1: next allocation; 0: disable */
+};
+int nv61_test_encoders_failure(void *arg);
+/* fx-nvops final round: nouveau_hwmon_fini then nouveau_hwmon_init on the
+ * bound device (the original pair of nouveau_drm_device_fini/_init), the
+ * init with its point-th allocation failed (0: none). Returns the init's
+ * answer; registered tells whether drm->hwmon holds a hwmon device. */
+struct nv30t_hwmon_cycle {
+    struct linuxdrm_device *device;
+    unsigned point;
+    void (*fail_after)(unsigned);
+    int registered;
+};
+int nv30t_hwmon_cycle_op(void *arg);
 #endif

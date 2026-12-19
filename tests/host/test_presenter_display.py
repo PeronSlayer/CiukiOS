@@ -2,8 +2,12 @@
 from pathlib import Path
 import os
 import subprocess
+import sys
 import unittest
 ROOT=Path(__file__).resolve().parents[2]
+# This suite is also invoked directly by the host scripts. Resolve its
+# shared fullscreen fixtures from the repository in that invocation too.
+sys.path.insert(0,str(ROOT))
 # fx-testfix: the 22 families of test_fullscreen_lifecycle_families take about
 # 55 s each, more than the 15-minute bound of one host command. A group of
 # tests/host/suite_groups.json selects a subset with this variable (comma

@@ -29,6 +29,17 @@ static LIST_HEAD(pending);
 static u64 fence_context;
 static atomic64_t fence_seqno;
 unsigned ciuki_test_objects, ciuki_test_postcloses, ciuki_test_fences_released;
+unsigned ciuki_test_io_after;
+int ciuki_test_io_outside(void) { return ldrm_io_fault("unframed_io_error"); }
+int ciuki_test_io_fault(void *arg)
+{
+    struct drm_file *file = linuxdrm_drm_file(arg);
+    mutex_lock(&file->minor->dev->struct_mutex);
+    int ret = ldrm_io_fault("pci_config_read");
+    ciuki_test_io_after++;
+    mutex_unlock(&file->minor->dev->struct_mutex);
+    return ret;
+}
 
 /* Check the actual DRM core's identity references across client switches. */
 int ciuki_test_current_pid_is(void *arg)

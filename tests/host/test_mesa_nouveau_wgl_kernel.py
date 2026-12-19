@@ -9,6 +9,7 @@ import importlib.util
 import os
 import subprocess
 import sys
+from types import SimpleNamespace
 import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -21,16 +22,30 @@ def module(name, path):
     return m
 
 
+def port_helpers():
+    """The port script's helpers, loaded without running its main(): this
+    test builds only its dependency (hashes, trap table, shared library) and
+    does not replay the port suite, whose own command owns the KMS/PM/fault
+    battery. Same helper-loading convention as test_gpuhist_window_present.py."""
+    path = ROOT / 'tests/host/test_nouveau_port.py'
+    source = path.read_text().rstrip()
+    assert source.endswith('main()')
+    namespace = {'__file__': str(path), '__name__': 'nv_port_helpers'}
+    exec(compile(source[:-len('main()')], str(path), 'exec'), namespace)
+    return SimpleNamespace(**namespace)
+
+
 def build_stack(ubsan=False):
     san = 'undefined' if ubsan else 'address,undefined'
-    # The port script is procedural. Run its unchanged checks in a child,
-    # without changing unittest's argv or performing work during import.
-    subprocess.run([sys.executable, '-B', str(ROOT / 'tests/host/test_nouveau_port.py'),
-                    '--no-kernel', *(['--ubsan'] if ubsan else [])], check=True)
+    port = port_helpers()
     mesa = module('mesa_build', 'sdk/mesa/build.py')
     tiny = module('tinygl_build', 'sdk/libgl/build.py')
     from scripts.win32 import gdi32
     pout = ROOT / 'build/host' / ('nouveau-port-ubsan' if ubsan else 'nouveau-port-sanitize')
+    pout.mkdir(parents=True, exist_ok=True)
+    port.check_hashes()
+    port.traps(pout / 'nouveau_traps.h')
+    port.host_build(san, pout)
     out = ROOT / 'build/host' / ('mesa-nouveau-wgl-kernel-ubsan' if ubsan else 'mesa-nouveau-wgl-kernel-sanitize')
     out.mkdir(parents=True, exist_ok=True)
     lib = mesa.build(ROOT / 'build/host' / ('mesa-r128-ubsan' if ubsan else 'mesa-r128-sanitize'), sanitize=san)

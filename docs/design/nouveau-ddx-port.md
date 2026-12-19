@@ -380,3 +380,175 @@ LP64 GPU models supplement the kernel i686 compile/link gates; they do not
 replace the i386 H1 adapter or hardware evidence. The existing primary-file
 authenticated DRI2 model remains separate from the SDK's render-file
 personality; this round makes no new userspace ABI.
+
+## fx-nvops continuation: v3.3 display-file composition
+
+The same complete 25-unit DDX and private libdrm 2.4.110 run against the
+separate retained v3.3 device through `nv2d/ddx_vieux.c`. That adapter
+aliases one private trusted display file, bounds descriptor/map lifetimes
+and preserves errors discarded by upstream void callbacks. Original
+v3.3 KMS/auth/GEM handlers, reference-counted master groups, native event
+reads and checked GEM/pin/TTM views live in `mesa/display.c`. Ordinary
+process controls keep their existing bounded user-copy policy.
+
+`test_nouveau_port.py --ddx-vieux` links the whole original DDX/server/
+libdrm composition beside the original DRM personality, preserving their
+separate symbol namespaces. Twenty direct/synthetic-bridge chip models
+exercise KMS, solid/copy pixels, authenticated DRI2 name imports and swaps,
+VT return and clean teardown. The model adds the GDI rectangle effect and
+keeps the original NV04 trapped software methods active. Host Clang's ELF
+registration guard stays shared across executable TUs before localization;
+sanitizer checks and ODR detection remain enabled.
+
+The production native-provider front publication and its GL/DOS/retained
+PM ownership are still separate integration work. The currently forced
+GLXVBlank/PageFlip/HWCursor options, native WFB and rotated-CRTC services
+remain outstanding whole-driver obligations. This section makes no
+operational-family admission claim.
+
+## fx-nvops continuation: native v3.3 production owner
+
+The older native mode provider now starts this complete DDX on its retained
+v3.3 device and publishes the DDX's own pinned root BO. The original CRTC
+graph remains authoritative; native GL borrows that exact front. Persistent
+TTM CPU views detach around registry front transfer and retained PCI PM,
+retaining references/pins and requiring identical virtual addresses on
+return. The fbdev delegation is a checked registry view with matching cache
+type, revoked before the parent's generation changes. EXA fill/copy/sync
+serve the native presenter; DOS and console return close DDX files before
+original saved-display restoration. The disposable GL admission check now
+requires the exact permanent channel identities, including the DDX channel.
+Master/CRTC/framebuffer withdrawal waits for borrower release.
+
+No additional upstream source is imported or patched. Linux v3.3
+`drm_crtc.c:1806-1967,2228-2268,3143-3220`, `nv04_display.c:188-277` and
+`nouveau_drv.c:169-380` remain the mode, handback and retained-PM authority.
+The model composes the original DDX/libdrm/DRM/Mesa paths; native registry,
+display/fbdev and presenter tests exercise the production glue separately.
+This closes that production integration hold on the tested discrete models;
+the forced GLXVBlank/PageFlip/HWCursor options and native WFB/rotated-shadow
+obligations above remain. Whole-family admission is still incomplete.
+
+## fx-nvops continuation: original KMS cursor
+
+The HWCursor override is removed. Original nouveau 1.0.1
+`drmmode_display.c:380-439,1242-1251` and both pinned dispnv04 backends
+(Linux v3.3 `nv04_crtc.c:892-1007`; v6.1.100
+`dispnv04/crtc.c:928-1040,1250-1251`) implement the cursor. Native
+`accel_ops` now call its registered image/colour/move/show path through
+the existing common CRTC cursor multiplexer. The private
+`nv2d/ddx_cursor.h` converts native bitmap order and colours only.
+
+Nouveau registers during ScreenInit before setting `vtSema`
+(`nv_driver.c:1186-1215`); native server registration now validates the
+CRTC graph without requiring that later runtime flag. Image/move/show
+callbacks and reload still require the appropriate active-VT authority.
+The original-driver models check actual programmed cursor positions before
+and after retained cycles; native presenter fixtures check bitmap order,
+colour conversion and the module wrapper calls. This supersedes only the
+HWCursor hold above. GLXVBlank/PageFlip, WFB and rotated shadows remain.
+
+Registration still executes the pinned initializer's hardware hide before
+VT entry. A registration-scoped flag permits only that hide; image/move/
+show and ordinary reload retain their runtime checks. The host regression
+registers with vtSema false, observes the original hide, then confirms
+that reload cannot upload, move or show before VT entry.
+
+## fx-nvops reachability correction: WFB
+
+The earlier generic WFB hold is not an NV04–NV40/G7x admission gap.
+Pinned 1.0.1 `nv_driver.c:804-808` assigns wfb_enabled only when
+Architecture >= NV_ARCH_50, and `nouveau_exa.c:157-165` similarly restricts
+the wrapped tiled-pixmap path. Every chipset in this directive selects an
+earlier architecture; the original WFB unit remains compiled unchanged.
+The native server's WFB refusal therefore remains an NV50+ service boundary.
+Rotated CRTC shadows, non-origin/different-front multihead publication and
+the forced GLXVBlank/PageFlip options remain actual gaps for this lane.
+
+## fx-nvops module composition
+
+NVIDIA.CKM includes the complete common DDX and private libdrm for both
+DRM personalities. With NOUVEAU61_LINK off, only the NV61-specific
+`ddx/drm_linux.c` platform transport is excluded; `ddx_vieux.c` supplies
+the retained v3.3 transport. The module recipe takes the actual selected
+prebuilt backends, imports the one common server through versioned library
+exports, and does not embed another server. The NV04-only real C-loader
+fixture and the canonical dual-backend module link both pass. Common
+DDX/libdrm notices and credits follow that composition; Linux v6.1.100
+notices and its credit remain conditional. No image was built.
+
+## fx-nvops continuation: rotated-view admission finding
+
+An attempted common Render opt-in reaches the original nouveau 1.0.1
+shadow/matrix/FB path, but the complete v3.3 model exposes a missing native
+CPU-view lifetime. Original explicit GEM placement can move a mapped BO
+between VRAM and GART; TTM_PL_FLAG_NO_EVICT is not immutable-address
+ownership. Native raw CPU pointers cannot follow that move, and later
+2D copy or retained-PM map reacquisition fails. The original strict map
+check quarantines the device on uncertainty.
+
+The attempted Render integration, matrix/RepeatNone changes and new host
+compositions are withdrawn from the operational diff. The driver keeps
+its previous Render configuration. A stable native virtual mapping of
+movable BO backing is required before enabling the whole rotation path,
+including original teardown, 2D reuse and retained PM. The failure evidence
+and a reviewable investigation patch are in build/codex/nvops-report.md.
+No whole-family admission claim is made.
+
+## fx-nvops continuation: movable native views and rotation lifetime
+
+The v3.3 display-file adapter now retains a native virtual reservation and
+a GEM reference per mapping, rather than a permanent TTM kmap and extra
+placement pin. Original Linux v3.3 `drm_gem.c:695-701` retains mmap by
+reference; `ttm_bo_util.c:505-543` requires arbitrary-page vmap, and
+`ttm_bo.c:354-436,1620-1639` invalidates mappings on relocation. The
+native serialized return boundary rebinds owned page aliases to the BO's
+current VRAM or TT backing. Original KMS/channel pins remain upstream.
+Temporary original TTM maps hold the required BO reservation. Native
+aliases detach for publication/sleep and preserve their VA when restored;
+the physical VRAM offset may change through original retained PM.
+
+`mesa_cpu_views.h` validates every pinned RAM page or live heap translation
+and its cache bits before using `vmm_replace_frames`. The VMM preflights
+the whole range and all alias types before changing PTEs; it adds no panic
+path. Original placement, GPU copying, fences and mode programming remain
+in the complete pinned drivers.
+
+The common Render hook now reaches original nouveau 1.0.1 rotated shadow,
+FB/modeset/redisplay/destruction callbacks and the complete server rotation
+view. G3/G4 correct the original RepeatNone edge constants through checked
+compile copies, preserving the original zero-border behavior and all
+pristine donor hashes. The Rankine generator includes the complete 8x16
+texture matrix stripe, retaining every draw-time memory check. Full host
+DDX compositions include all 32 original pixman units and the production
+Render bridge; `nm` checks external definitions before localization.
+
+The combined regression includes 90/180/270/reflection, unchanged outside
+pixels, retained same-size shadows, unrotation, ordinary 2D reuse, three
+original retained-PM cycles, cursor/DRI2/VT and final cleanup. Celsius
+textured quads have an explicit bounded test-model subset; the existing
+Mesa triangle model is unchanged. This supersedes the earlier withdrawn
+rotation implementation and contiguous-only vmap finding only where the
+new host results pass. Native publication of different rotated/multihead
+scanouts and vblank/MSC/event/page-flip scheduling remain open, as do NV61
+movable native views and retained PM. Full admission is still incomplete.
+
+## Integrated native mode replacement
+
+The [X.Org DDX mode-switch contract](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+delegates the new mode to the active screen driver. The pinned nouveau
+1.0.1 `nv_driver.c:302-307` likewise routes `NVSwitchMode` through
+`xf86SetSingleMode`. The retained DDX has display-file GEM mappings;
+`mesa/display.c` owns their pause/rebind transaction. The older private
+scanout CPU API in `mesa/device.c` deliberately returns `-EBUSY` while
+display files exist.
+
+The integrated serialized mode-replacement wrapper must reclaim native
+publication, mark it unpublished, then let `native_set_impl` acquire the
+DDX mappings through `native_ddx_cpu` exactly once before destroying and
+recreating the original DDX. Calling `nv_mesa_kms_cpu` in between crosses
+the private scanout/display-file ownership boundary and can never acquire
+the DDX's mappings. Preserve the existing consumer/binding exclusion and
+failure propagation. The native lock fixture must enforce this private
+API refusal and count the sole display-map acquisition on a published
+mode change; successful standalone fixtures are not a substitute for it.

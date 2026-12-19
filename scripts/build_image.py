@@ -443,6 +443,8 @@ def desktop_license_payloads(nouveau61_link=None):
     kernel_spec = importlib.util.spec_from_file_location("ciuki_build_kernel_switches", ROOT / "scripts/build_kernel.py")
     kernel_recipe = importlib.util.module_from_spec(kernel_spec)
     kernel_spec.loader.exec_module(kernel_recipe)
+    for name, source in kernel_recipe.NOUVEAU_DDX_NOTICES.items():
+        sources[f"/system/licenses/{name}"] = ROOT / source
     if kernel_recipe.NOUVEAU61_LINK if nouveau61_link is None else nouveau61_link:
         for name, source in kernel_recipe.NOUVEAU61_NOTICES.items():
             sources[f"/system/licenses/{name}"] = ROOT / source

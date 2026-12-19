@@ -386,6 +386,15 @@ static void dma_refusals(void)
     m.regs[0x1800/4]=0x03d010de;assert(nv2d_chipset(&model_io,0x02e0)==0x03d0 && nv2d_uma(0x03d0));
     m.regs[0x1800/4]=0xffffffff;assert(!nv2d_chipset(&model_io,0x00f1));
     m.regs[0x1800/4]=0x00401234;assert(!nv2d_chipset(&model_io,0x00f1));
+    const uint16_t older[]={0x0020,0x0028,0x0100,0x0110,0x0150,0x0170,0x0181,0x0200,0x0250,0x0280};
+    for (unsigned i=0;i<ARRAY_SIZE(older);i++) {
+        m.regs[0x1800/4]=(uint32_t)older[i]<<16 | 0x10de;
+        assert(nv2d_chipset(&model_io,0x00f1)==older[i]);
+        assert(nv2d_chipset(&model_io,0x02e0)==older[i]);
+        uint32_t swapped=(uint32_t)(older[i]&0xff)<<8 | older[i]>>8;
+        m.regs[0x1800/4]=0xde100000u | swapped;
+        assert(nv2d_chipset(&model_io,0x00f1)==older[i]);
+    }
     m.regs[0x10020c/4]=512u<<20;
     /* fx-nv30 round 9: the donor's 256 MiB clamp for every architecture
      * (xf86-video-nv nv_setup.c:319-320); the NV40 instance storage is

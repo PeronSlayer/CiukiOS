@@ -56,6 +56,7 @@ static const struct nv2d_nv61_operations nv61_hosted = {
 #if __STDC_HOSTED__
 void nv2d_mesa_bind_vfs(struct vfs *) __attribute__((weak));
 void nv2d_mesa_maintain(void) __attribute__((weak));
+void nv2d_mesa_desktop_presented(uint32_t) __attribute__((weak));
 int nv2d_mesa_unload_ready(void) __attribute__((weak));
 const struct accel_ops *nv2d_mesa_native_accel(const struct fb_device *) __attribute__((weak));
 bool nv2d_mesa_native_matches(const struct fb_device *) __attribute__((weak));
@@ -64,6 +65,7 @@ extern const struct display_mode_provider nv2d_native_modes __attribute__((weak)
 #else
 void nv2d_mesa_bind_vfs(struct vfs *);
 void nv2d_mesa_maintain(void);
+void nv2d_mesa_desktop_presented(uint32_t);
 int nv2d_mesa_unload_ready(void);
 #endif
 static int board_port;
@@ -458,6 +460,8 @@ static bool heap_split;
 static int heap_parts[3]={-1,-1,-1};
 static gen_t heap_part_generations[3];
 static uint32_t heap_hole_phys, heap_hole_bytes;
+static struct registry_mmio_view heap_front_view;
+static bool heap_front_live;
 volatile uint8_t *nv2d_mesa_heap(uint32_t first, uint32_t bytes)
 {
     if (heap_mapping) return heap_phys==activation_fb.phys+first && heap_bytes==bytes ? heap_mapping : NULL;
@@ -750,6 +754,18 @@ static void desktop_presented(uint32_t generation)
 #else
     nv2d_mesa_maintain();
 #endif
+    /* Notification only: the v3.3 provider queues its console transaction
+     * after the first real desktop frame. Never nest it in start's
+     * presenter or initialize another DRM device on a GL request. */
+    const struct fb_device *f=fbdev_get();
+    if (board_port==NV2D_3D_V33 && engine.active && persisted &&
+        f && f->present && f->generation==generation && eligible(f)) {
+#if __STDC_HOSTED__
+        if (nv2d_mesa_desktop_presented) nv2d_mesa_desktop_presented(generation);
+#else
+        nv2d_mesa_desktop_presented(generation);
+#endif
+    }
     if (NV61 && NV61->desktop_presented) NV61->desktop_presented(generation);
 }
 /* fx-kmod K2 (KM3, KM10.5, section 11). The 2D owner keeps its register and VRAM-tail claims and
@@ -810,7 +826,7 @@ int nv2d_mesa_native_begin(struct nv2d_mesa_view *v)
         !r->owner || strncmp(r->owner,"fbdev",sizeof("fbdev")) || r->start!=activation_fb.phys ||
         r->end!=(uint64_t)activation_fb.phys+activation_fb.size ||
         f->generation!=activation_fb.generation || f->phys!=activation_fb.phys ||
-        p->vendor!=0x10de || p->device!=engine.device || nv2d_architecture(engine.device)>=0x30)
+        p->vendor!=0x10de || nv2d_chipset(&engine.io,p->device)!=engine.device || nv2d_architecture(engine.device)>=0x30)
         return -EBUSY;
     /* Revoke the old 2D tail before allowing INIT_COMPUTE_MEM to map the
      * whole measured aperture. The old fbdev claim is already idle-proven;
@@ -940,6 +956,7 @@ int nv2d_mesa_native_publish(uint32_t offset, uint32_t bytes)
 }
 int nv2d_mesa_native_reclaim(void)
 {
+    if (heap_front_live) return -EBUSY;
     if (!heap_split || native_grant!=2 || !native_access_valid()) return -EINVAL;
     int h=heap_parts[1];gen_t g=heap_part_generations[1];
     const struct resource *r=registry_get((unsigned)h);
@@ -963,6 +980,38 @@ int nv2d_mesa_native_reclaim(void)
         registry_quarantine(h,heap_generation);return -EIO;
     }
     return 0;
+}
+static bool native_front_idle(void *ctx)
+{
+    (void)ctx;
+    vmm_revoke_mmio((uint8_t *)heap_window + (heap_hole_phys - heap_phys), heap_hole_bytes);
+    return true; /* caller drained DDX/GL and detached their CPU views */
+}
+int nv2d_mesa_native_cpu_begin(const struct fb_device *f)
+{
+    if (!f || !f->present || !heap_split || native_grant != 2 || !native_access_valid() ||
+        f->phys != heap_hole_phys || f->size != heap_hole_bytes || f->handle < 0 || !f->mapped) return -EINVAL;
+    if (heap_front_live) return registry_mmio_view_valid(&heap_front_view) &&
+        heap_front_view.parent == f->handle && heap_front_view.parent_generation == f->generation ? 0 : -EIO;
+    int e = registry_mmio_view_open(f->handle, f->generation, heap_hole_phys,
+        heap_hole_phys + heap_hole_bytes, &heap_front_view);
+    if (e) return e;
+    heap_front_live = true;
+    /* fbdev and this view select the same applied framebuffer cache type.
+     * The VMM's alias oracle rejects any incompatible existing alias. */
+    if (!vmm_replace_framebuffer((uint8_t *)heap_window + (heap_hole_phys - heap_phys),
+        heap_hole_bytes, heap_hole_phys, heap_hole_bytes)) {
+        (void)nv2d_mesa_native_cpu_end();
+        return -EIO;
+    }
+    return 0;
+}
+int nv2d_mesa_native_cpu_end(void)
+{
+    if (!heap_front_live) return 0;
+    int e = registry_mmio_view_close(&heap_front_view, native_front_idle, NULL);
+    if (!e) { heap_front_live = false; memset(&heap_front_view, 0, sizeof(heap_front_view)); }
+    return e;
 }
 extern void nv2d_mesa_module_release(void);
 static int mesa_idle(void)

@@ -470,6 +470,9 @@ void ldrm_dev_printk(const struct device *, const char *level, const char *fmt, 
 
 /* ---- BUG/WARN: quarantine + unwind, record + continue (doc section 6) ---- */
 void ldrm_bug(const char *file, int line) __attribute__((noreturn));
+/* A revoked I/O authority is a device error, not a BUG. Quarantine and
+ * unwind an active driver entry; outside an entry return -EIO safely. */
+int ldrm_io_fault(const char *reason);
 int ldrm_warn(const char *file, int line, const char *what);
 #define BUG() ldrm_bug(__FILE__, __LINE__)
 #define BUG_ON(condition) do { if (unlikely(condition)) BUG(); } while (0)
@@ -1479,7 +1482,8 @@ struct device { const char *init_name; void *driver_data; struct device *parent;
                 /* fx-i915 round 11 (listed for fx-gpuplat): include/linux/pm.h
                  * dev_pm_info.is_suspended, which i915's display power code
                  * reads (no system suspend: always false) */
-                struct { bool is_suspended; } power; };
+                struct { bool is_suspended; } power;
+                void *platform_data; };
 /* drivers/base/core.c reference counting: device_initialize takes the
  * first reference; the last put_device calls release. */
 void ldrm_device_initialize(struct device *);
@@ -2275,8 +2279,7 @@ struct work_struct *ldrm_current_work(void);
 #define request_module(...) (-ENOENT)
 /* i2c (drivers/i2c/i2c-core-base.c semantics, i2c.c): adapters a module
  * registers for DDC (i2c-algo-bit or its own algorithm) and i2c_transfer;
- * no i2c client devices or drivers are instantiated (encoder slaves such
- * as ch7006 are separate drivers: drm_i2c_encoder_init answers -ENODEV). */
+ * explicitly instantiated clients bind registered original drivers. */
 #include <uapi/linux/i2c.h>
 #define I2C_NAME_SIZE 20
 #define I2C_MODULE_PREFIX "i2c:"
@@ -2284,6 +2287,7 @@ struct work_struct *ldrm_current_work(void);
 #define I2C_CLASS_DDC (1 << 3)
 #define I2C_CLASS_SPD (1 << 7)
 #define I2C_CLIENT_TEN 0x10
+#define I2C_CLIENT_SLAVE 0x20
 #define I2C_LOCK_ROOT_ADAPTER 0x01
 #define I2C_LOCK_SEGMENT 0x02
 struct i2c_adapter;
@@ -2317,6 +2321,7 @@ struct i2c_adapter {
     char name[48];
     const struct i2c_adapter_quirks *quirks;
     struct list_head ldrm_node;        /* the layer's adapter list */
+    struct list_head ldrm_clients;
 };
 #define to_i2c_adapter(d) container_of(d, struct i2c_adapter, dev)
 struct i2c_client {
@@ -2325,6 +2330,7 @@ struct i2c_client {
     struct i2c_adapter *adapter;
     struct device dev;
     int init_irq, irq;
+    struct list_head ldrm_node;
 };
 #define to_i2c_client(d) container_of(d, struct i2c_client, dev)
 struct i2c_board_info {
@@ -2348,18 +2354,21 @@ struct i2c_driver {
     void (*shutdown)(struct i2c_client *client);
     struct device_driver driver;
     const struct i2c_device_id *id_table;
-    /* fx-nv30 amendment request 17 (doc section 21): Linux's detect
-     * callback (include/linux/i2c.h), which nouveau's
-     * nvkm/subdev/therm/ic.c:76 calls through to_i2c_driver; never reached
-     * here (i2c_new_client_device answers -ENODEV first). */
+    /* Explicit sensor candidates call the original detector through
+     * nvkm/subdev/therm/ic.c; no firmware-wide automatic I2C scan. */
     int (*detect)(struct i2c_client *client, struct i2c_board_info *info);
+    struct list_head ldrm_node;
 };
 #define to_i2c_driver(d) container_of(d, struct i2c_driver, driver)
 static inline void *i2c_get_adapdata(const struct i2c_adapter *a) { return dev_get_drvdata(&a->dev); }
 static inline void i2c_set_adapdata(struct i2c_adapter *a, void *data) { dev_set_drvdata(&a->dev, data); }
 static inline void *i2c_get_clientdata(const struct i2c_client *c) { return dev_get_drvdata(&c->dev); }
 static inline void i2c_set_clientdata(struct i2c_client *c, void *data) { dev_set_drvdata(&c->dev, data); }
-static inline bool i2c_client_has_driver(struct i2c_client *c) { (void)c; return false; }
+static inline bool i2c_client_has_driver(struct i2c_client *c)
+{
+    /* linux/err.h itself includes this service header through linux/types.h. */
+    return c && (uintptr_t)c < (uintptr_t)-4095 && c->dev.driver;
+}
 #define I2C_AQ_NO_CLK_STRETCH (1 << 4)
 #define I2C_AQ_NO_ZERO_LEN (I2C_AQ_NO_ZERO_LEN_READ | I2C_AQ_NO_ZERO_LEN_WRITE)
 #define I2C_AQ_NO_ZERO_LEN_READ (1 << 5)
@@ -2378,12 +2387,10 @@ int i2c_trylock_bus(struct i2c_adapter *adap, unsigned int flags);
 void i2c_unlock_bus(struct i2c_adapter *adap, unsigned int flags);
 static inline u32 i2c_get_functionality(struct i2c_adapter *a) { return a->algo->functionality(a); }
 static inline int i2c_check_functionality(struct i2c_adapter *a, u32 func) { return (func & i2c_get_functionality(a)) == func; }
-static inline struct i2c_client *i2c_new_client_device(struct i2c_adapter *a, struct i2c_board_info const *info)
-{ (void)a; (void)info; return (struct i2c_client *)(long)-ENODEV; }   /* ERR_PTR */
-static inline void i2c_unregister_device(struct i2c_client *c) { (void)c; }
-static inline int i2c_register_driver(struct module *owner, struct i2c_driver *driver)
-{ (void)owner; (void)driver; return -ENODEV; }
-static inline void i2c_del_driver(struct i2c_driver *driver) { (void)driver; }
+struct i2c_client *i2c_new_client_device(struct i2c_adapter *a, struct i2c_board_info const *info);
+void i2c_unregister_device(struct i2c_client *c);
+int i2c_register_driver(struct module *owner, struct i2c_driver *driver);
+void i2c_del_driver(struct i2c_driver *driver);
 #define i2c_add_driver(d) i2c_register_driver(THIS_MODULE, d)
 static inline int i2c_master_send(const struct i2c_client *c, const char *buf, int count)
 {

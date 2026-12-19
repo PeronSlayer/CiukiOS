@@ -69,6 +69,15 @@ struct cm_display {
      * color_pitch (a back is imported by name again, as after OPEN). 0 or
      * the kernel's negative errno. */
     int (*buffers)(void *opaque,uint32_t width,uint32_t height,uint32_t *front,uint32_t *back,uint32_t *color_pitch);
+    /* fx-drmrender (abi.h CIUKI_DRM_RENDER_TOKEN), last as registry: a
+     * read_only (capability) display whose ioctl reaches a render client of
+     * the family's device, the file a Linux process opens on the render node
+     * (/dev/dri/renderD128). Its requests are the family's DRM_RENDER_ALLOW
+     * ioctls (the kernel answers EACCES for the rest); it presents nothing
+     * and has no upload or span path. The family creates its screen on it
+     * as upstream creates one on a render node. 0: no device requests at
+     * all (every ioctl answers EACCES). */
+    uint32_t render;
 };
 void cm_platform_initialize(void);
 void cm_platform_shutdown(void);

@@ -229,6 +229,23 @@ int main(void)
     struct drm_minor minor = {.dev = &dev};
     struct drm_file file = {.minor = &minor, .event_space = 4096}; INIT_LIST_HEAD(&file.event_list); INIT_LIST_HEAD(&file.fbs);
     struct file filp = {.private_data = &file};
+    /* SETCRTC's mode is a temporary passed to set_config, never an owned
+     * mode-list entry. Check allocation refusal and both return paths. */
+    u32 connector_id = connector.base.id;
+    struct drm_mode_crtc modeset = {.crtc_id = crtc.base.id, .fb_id = fb[0].base.id,
+        .set_connectors_ptr = (uintptr_t)&connector_id, .count_connectors = 1, .mode_valid = 1,
+        .mode = {.clock = 25200, .hdisplay = 640, .hsync_start = 656, .hsync_end = 752, .htotal = 800,
+                 .vdisplay = 480, .vsync_start = 490, .vsync_end = 492, .vtotal = 525}};
+    unsigned before_modeset = live;
+    fail_at = calls + 1;
+    CHECK(drm_mode_setcrtc(&dev, &modeset, &file) == -ENOMEM && live == before_modeset);
+    fail_at = 0;
+    ciuki_nv_window(&connector_id, sizeof(connector_id), 0);
+    CHECK(!drm_mode_setcrtc(&dev, &modeset, &file) && live == before_modeset);
+    connector_id = UINT32_MAX;
+    CHECK(drm_mode_setcrtc(&dev, &modeset, &file) == -EINVAL && live == before_modeset);
+    ciuki_nv_windows_clear();
+    printf("v3.3 SETCRTC: temporary mode allocation refusal, success/error cleanup, no leaked mode ID PASS\n");
     struct drm_mode_crtc_page_flip req = {.crtc_id = crtc.base.id, .fb_id = fb[1].base.id,
         .flags = DRM_MODE_PAGE_FLIP_EVENT, .user_data = 0x123456789abcdef0ULL};
     CHECK(!drm_mode_page_flip_ioctl(&dev, &req, &file));

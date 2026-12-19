@@ -31,12 +31,18 @@
 #include "drm.h"
 #include "nouveau_drm.h"
 #include "sdk/mesa/drivers/nouveau/wire.h"
+#include "src/kernel/drivers/video/nv2d/ddx_vieux.h"
 
 static struct nvgm gpu;
 static long live_allocs;
 static unsigned bus_master;
 static int verbose, failed, unposted, pci_rom, compute_mem, refuse_mem;
 static int deferred_heap, deferred_refuse;
+static int display_test;
+static int bridge_test;
+#ifdef NVGM_DDX
+int nouveau_ddx_vieux_model_run(struct nv_mesa *, uint16_t, uint32_t (*)(void *,uint32_t),void *);
+#endif
 static unsigned heap_acquisitions;
 static int pm_test, pm_no_cap;
 static const char *pm_fault;
@@ -269,7 +275,15 @@ static void t_log(void *c, const char *line) {
     if (strstr(line, "MXM: no VBIOS data, nothing to do")) mxm_absent++;
     if (verbose) fprintf(stderr, "%s", line);
 }
+static unsigned cpu_reserve_refuse, cpu_bind_refuse;
+static void *t_cpu_reserve(void *ctx, uint32_t bytes)
+{ (void)ctx; if(cpu_reserve_refuse){cpu_reserve_refuse--;return NULL;}return nvgm_cpu_reserve(&gpu, bytes); }
+static int t_cpu_bind(void *ctx, void *view, const uint32_t *frames, uint32_t count, int iomem)
+{ (void)ctx; if(frames && cpu_bind_refuse){cpu_bind_refuse--;return -ENOMEM;}return nvgm_cpu_bind(&gpu, view, frames, count, iomem); }
+static void t_cpu_release(void *ctx, void *view, uint32_t bytes)
+{ (void)ctx; nvgm_cpu_release(&gpu, view, bytes); }
 static const struct nv_mesa_io io = {
+    .cpu_reserve = t_cpu_reserve, .cpu_bind = t_cpu_bind, .cpu_release = t_cpu_release,
     .alloc = t_alloc, .free = t_free, .read = t_read, .write = t_write, .read8 = t_read8, .write8 = t_write8,
     .now_ns = t_now, .delay_us = t_delay, .dma_alloc = t_dma_alloc, .dma_free = t_dma_free,
     .bus_master = t_bus_master, .step = t_step, .log = t_log,
@@ -416,12 +430,175 @@ static int pb_fire_ref(struct pb *p, int bad_reloc)
     return e;
 }
 
+static int display_ioctl(struct nv_mesa_display_file *f, uint32_t cmd, void *arg)
+{ return nv_mesa_display_ioctl(f, cmd, arg, (cmd >> 16) & 0x3fff); }
+static void display_relocate(struct nv_mesa_display_file *file, uint32_t handle, void *pixels, uint32_t bytes)
+{
+    struct drm_nouveau_channel_alloc channel = {.fb_ctxdma_handle=0xabcdef01,.tt_ctxdma_handle=0xabcdef02};
+    assert(!display_ioctl(file,DRM_IOCTL_NOUVEAU_CHANNEL_ALLOC,&channel));
+    struct drm_nouveau_gem_new pushbo={.info={.size=4096,.domain=NOUVEAU_GEM_DOMAIN_VRAM}};
+    assert(!display_ioctl(file,DRM_IOCTL_NOUVEAU_GEM_NEW,&pushbo));
+    struct nv_mesa_display_map *view=NULL;
+    void *commands=NULL;
+    assert(!nv_mesa_display_map(file,pushbo.info.map_handle,4096,&commands,&view));
+    memset(commands,0,4096);
+    struct drm_nouveau_gem_pushbuf suffix={.channel=(uint32_t)channel.channel};
+    assert(!display_ioctl(file,DRM_IOCTL_NOUVEAU_GEM_PUSHBUF,&suffix));
+    for (unsigned cycle=0;cycle<4;cycle++) {
+        memcpy((char *)commands+8,&suffix.suffix0,4);
+        memcpy((char *)commands+12,&suffix.suffix1,4);
+        uint32_t domain=cycle&1 ? NOUVEAU_GEM_DOMAIN_VRAM : NOUVEAU_GEM_DOMAIN_GART;
+        struct drm_nouveau_gem_pushbuf_bo buffers[2]={
+            {.handle=pushbo.info.handle,.read_domains=NOUVEAU_GEM_DOMAIN_VRAM,.valid_domains=NOUVEAU_GEM_DOMAIN_VRAM},
+            {.handle=handle,.read_domains=domain,.valid_domains=domain}};
+        struct drm_nouveau_gem_pushbuf_push push={.bo_index=0,.length=16};
+        struct drm_nouveau_gem_pushbuf submit={.channel=(uint32_t)channel.channel,.nr_buffers=2,
+            .buffers=(uintptr_t)buffers,.nr_push=1,.push=(uintptr_t)&push,
+            .suffix0=suffix.suffix0,.suffix1=suffix.suffix1};
+        assert(!display_ioctl(file,DRM_IOCTL_NOUVEAU_GEM_PUSHBUF,&submit));
+        suffix.suffix0=submit.suffix0;suffix.suffix1=submit.suffix1;
+        struct drm_nouveau_gem_cpu_prep prep={.handle=handle};
+        assert(!display_ioctl(file,DRM_IOCTL_NOUVEAU_GEM_CPU_PREP,&prep));
+        struct drm_nouveau_gem_info info={.handle=handle};
+        assert(!display_ioctl(file,DRM_IOCTL_NOUVEAU_GEM_INFO,&info) && info.domain==domain);
+        for (unsigned i=0;i<bytes;i++) assert(((uint8_t *)pixels)[i]==(uint8_t)(0x73+cycle));
+        memset(pixels,0x74+cycle,bytes);
+        struct drm_nouveau_gem_cpu_fini fini={.handle=handle};
+        assert(!display_ioctl(file,DRM_IOCTL_NOUVEAU_GEM_CPU_FINI,&fini));
+    }
+    memset(pixels,0x73,bytes);
+    assert(!nv_mesa_display_unmap(view));
+    struct drm_gem_close close={.handle=pushbo.info.handle};
+    assert(!display_ioctl(file,DRM_IOCTL_GEM_CLOSE,&close));
+    struct drm_nouveau_channel_free free_channel={.channel=channel.channel};
+    assert(!display_ioctl(file,DRM_IOCTL_NOUVEAU_CHANNEL_FREE,&free_channel));
+    puts("native display view: four original VRAM/GART placement moves, noncontiguous pages, stable VA, coherent CPU stores and GPU copies PASS");
+}
+static void display_files(struct nv_mesa *nv, uint16_t identity)
+{
+    struct nv_mesa_display_file *master = NULL, *client = NULL, *extra = NULL;
+    long baseline = live_allocs;
+    unsigned refused = 0;
+    for (unsigned point = 1; point < 12; point++) {
+        scanout_active = 1; scanout_allocations = 0; scanout_fail_point = point;
+        int ret = nv_mesa_display_open(nv, 1, &master);
+        scanout_active = 0; scanout_fail_point = 0;
+        if (!ret) { assert(!nv_mesa_display_close(master)); master = NULL; break; }
+        assert(ret == -ENOMEM && !master && live_allocs == baseline);
+        refused++;
+    }
+    assert(refused >= 5);
+    assert(nv_mesa_display_open(nv, 0, &client) == -EACCES && !client);
+    assert(!nv_mesa_display_open(nv, 1, &master) && master);
+    assert(nv_mesa_display_open(nv, 1, &extra) == -EBUSY && !extra);
+    assert(nv_mesa_destroy(nv) == -EBUSY);
+    assert(nv_mesa_suspend(nv) == -EBUSY);
+    struct nv_mesa_scanout frame;
+    assert(nv_mesa_kms_set(nv, 0, 640, 480, 4, &frame) == -EBUSY);
+    assert(nv_mesa_kms_flip(nv, 1, &frame) == -EBUSY);
+    assert(nv_mesa_kms_restore(nv) == -EBUSY);
+    assert(nv_mesa_kms_cpu(nv, 0, &frame) == -EBUSY);
+    char name[16] = {0};
+    struct drm_version version = {.name_len = sizeof(name), .name = name};
+    assert(!display_ioctl(master, DRM_IOCTL_VERSION, &version));
+    assert(!strcmp(name, "nouveau") && version.version_major == 0 && version.version_patchlevel == 16);
+    struct drm_nouveau_getparam pci_param = {.param = NOUVEAU_GETPARAM_PCI_DEVICE};
+    assert(!display_ioctl(master, DRM_IOCTL_NOUVEAU_GETPARAM, &pci_param) && pci_param.value == identity);
+    struct drm_mode_card_res res = {0};
+    assert(!display_ioctl(master, DRM_IOCTL_MODE_GETRESOURCES, &res));
+    assert(res.count_crtcs && res.count_connectors && res.count_encoders);
+    uint32_t crtcs[4] = {0}, connectors[8] = {0}, encoders[8] = {0};
+    res.crtc_id_ptr = (uintptr_t)crtcs; res.connector_id_ptr = (uintptr_t)connectors; res.encoder_id_ptr = (uintptr_t)encoders;
+    assert(!display_ioctl(master, DRM_IOCTL_MODE_GETRESOURCES, &res));
+    assert(crtcs[0] && connectors[0] && encoders[0]);
+    struct drm_mode_get_connector connector = {.connector_id = connectors[0]};
+    assert(!display_ioctl(master, DRM_IOCTL_MODE_GETCONNECTOR, &connector));
+    assert(connector.count_modes && connector.count_props);
+    assert(!nv_mesa_display_open(nv, 0, &client));
+    assert(display_ioctl(client, DRM_IOCTL_MODE_GETRESOURCES, &res) == -EACCES);
+    assert(display_ioctl(client, DRM_IOCTL_SET_MASTER, NULL) == -EACCES);
+    struct drm_auth auth = {0};
+    baseline = live_allocs;
+    scanout_active = 1; scanout_allocations = 0; scanout_fail_point = 1;
+    assert(display_ioctl(client, DRM_IOCTL_GET_MAGIC, &auth) == -ENOMEM && !auth.magic);
+    scanout_active = 0; scanout_fail_point = 0;
+    assert(live_allocs == baseline);
+    assert(!display_ioctl(client, DRM_IOCTL_GET_MAGIC, &auth) && auth.magic);
+    assert(!display_ioctl(master, DRM_IOCTL_AUTH_MAGIC, &auth));
+    assert(display_ioctl(master, DRM_IOCTL_AUTH_MAGIC, &auth) == -EINVAL);
+    struct drm_nouveau_gem_new bo = {.info = {.size = 12288, .domain = NOUVEAU_GEM_DOMAIN_VRAM}};
+    assert(!display_ioctl(master, DRM_IOCTL_NOUVEAU_GEM_NEW, &bo));
+    struct drm_gem_flink name_req = {.handle = bo.info.handle};
+    assert(!display_ioctl(master, DRM_IOCTL_GEM_FLINK, &name_req) && name_req.name);
+    struct drm_gem_open imported = {.name = name_req.name};
+    assert(!display_ioctl(client, DRM_IOCTL_GEM_OPEN, &imported) && imported.handle);
+    struct drm_gem_flink forbidden = {.handle = imported.handle};
+    assert(display_ioctl(client, DRM_IOCTL_GEM_FLINK, &forbidden) == -EACCES);
+    struct nv_mesa_display_map *map = NULL, *bad = NULL;
+    void *pixels = NULL, *no_pixels = NULL;
+    assert(nv_mesa_display_map(master, bo.info.map_handle, bo.info.size + 1, &no_pixels, &bad) == -EINVAL && !bad && !no_pixels);
+    assert(nv_mesa_display_map(master, bo.info.map_handle + 4096, 4096, &no_pixels, &bad) == -EINVAL && !bad);
+    baseline=live_allocs;
+    unsigned views=gpu.cpu_views;
+    cpu_reserve_refuse=1;
+    assert(nv_mesa_display_map(master,bo.info.map_handle,bo.info.size,&no_pixels,&bad)==-ENOMEM && !bad && !no_pixels);
+    assert(live_allocs==baseline && gpu.cpu_views==views);
+    cpu_bind_refuse=1;
+    assert(nv_mesa_display_map(master,bo.info.map_handle,bo.info.size,&no_pixels,&bad)==-ENOMEM && !bad && !no_pixels);
+    assert(live_allocs==baseline && gpu.cpu_views==views);
+    assert(!nv_mesa_display_map(master, bo.info.map_handle, bo.info.size, &pixels, &map) && pixels && map);
+    memset(pixels, 0x73, bo.info.size);
+    display_relocate(master,bo.info.handle,pixels,bo.info.size);
+    assert(nv_mesa_display_cpu(nv, 0) == -EBUSY); /* primary client must retire first */
+    struct drm_gem_close close_bo = {.handle = bo.info.handle};
+    assert(!display_ioctl(master, DRM_IOCTL_GEM_CLOSE, &close_bo));
+    assert(((uint8_t *)pixels)[4095] == 0x73); /* map's GEM reference survives handle close */
+    assert(nv_mesa_display_close(master) == -EBUSY);
+    assert(!display_ioctl(master, DRM_IOCTL_DROP_MASTER, NULL));
+    assert(display_ioctl(client, DRM_IOCTL_GEM_OPEN, &imported) == -EACCES);
+    assert(display_ioctl(master, DRM_IOCTL_MODE_GETRESOURCES, &res) == -EACCES);
+    assert(!display_ioctl(master, DRM_IOCTL_SET_MASTER, NULL));
+    assert(display_ioctl(client, DRM_IOCTL_GEM_OPEN, &imported) == -EACCES); /* fresh authentication required */
+    uint32_t old_magic = auth.magic;
+    assert(!display_ioctl(client, DRM_IOCTL_GET_MAGIC, &auth) && auth.magic && auth.magic != old_magic);
+    assert(!display_ioctl(master, DRM_IOCTL_AUTH_MAGIC, &auth));
+    assert(!nv_mesa_display_close(client));
+    assert(!nv_mesa_display_cpu(nv, 0));
+    assert(nv_mesa_display_cpu(nv, 0) == -EBUSY);
+    assert(display_ioctl(master, DRM_IOCTL_VERSION, &version) == -EBUSY);
+    assert(nv_mesa_display_unmap(map) == -EBUSY);
+    assert(nv_mesa_display_close(master) == -EBUSY);
+    assert(!nv_mesa_display_cpu(nv, 1));
+    assert(nv_mesa_display_cpu(nv, 1) == -EBUSY && ((uint8_t *)pixels)[4095] == 0x73);
+    assert(!nv_mesa_display_unmap(map));
+    assert(!nv_mesa_display_close(master));
+    /* Actual native descriptor aliases use the very same transport. */
+    struct nv2d_vieux_drm d = {.device = nv, .busid = "pci:0000:01:00.0"};
+    const struct xddx_drm_ops *ops = &nv2d_vieux_drm_ops;
+    void *fd = NULL, *alias = NULL;
+    assert(ops->open(&d, "other", d.busid, &fd) == -ENODEV && !fd);
+    assert(ops->open(&d, "nouveau", "pci:0000:02:00.0", &fd) == -ENODEV && !fd);
+    assert(!ops->open(&d, "nouveau", d.busid, &fd));
+    assert(!ops->open(&d, "nouveau", d.busid, &alias) && alias == fd && d.references == 2);
+    assert(!ops->ioctl(&d, fd, DRM_IOCTL_VERSION, &version, sizeof(version)));
+    assert(ops->ioctl(&d, fd, DRM_IOCTL_VERSION, &version, sizeof(version)-1) == -EINVAL);
+    char event[64];
+    assert(ops->read(&d, fd, event, sizeof(event)) == -EAGAIN);
+    assert(!ops->close(&d, alias) && d.references == 1);
+    assert(!ops->close(&d, fd) && !d.references && !d.file && !d.mappings && !d.failed);
+}
+
 static void run(const struct chip *chip)
 {
     if (getenv("NV_WATCHDOG")) alarm((unsigned)atoi(getenv("NV_WATCHDOG")));
     const uint32_t vram = chip->chipset < 0x10 ? 16u << 20 : 32u << 20;
     const uint32_t w = 160, h = 120, cpp = 4, pitch = 1024; /* scanout pitch of a 256-pixel-wide test mode */
     nvgm_init(&gpu, chip->chipset, chip->device, vram);
+    uint16_t pci_identity = bridge_test ? 0x00f1 : (uint16_t)chip->device;
+    if (bridge_test) {
+        gpu.device = pci_identity;
+        gpu.regs[0x1800 / 4] = chip->device << 16 | 0x10de;
+    }
     if (unposted) memset(gpu.crtc, 0, sizeof(gpu.crtc));
     rom_bytes = rom_copies = bios_maps = bios_unmaps = 0;
     mxm_absent = 0;
@@ -464,11 +641,11 @@ static void run(const struct chip *chip)
     }
     void *cookie = mmap(NULL, 16u << 20, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     assert(cookie != MAP_FAILED);
-    struct nv_mesa_config cfg = {.pci_device = (uint16_t)chip->device, .bar0 = 0xd0000000u, .bar1 = NVGM_BAR1,
+    struct nv_mesa_config cfg = {.pci_device = pci_identity, .bar0 = 0xd0000000u, .bar1 = NVGM_BAR1,
         .bar1_bytes = vram, .vram_bytes = vram, .irq = 11, .mmio_cookie = (uintptr_t)cookie, .heap = gpu.vram + (2u << 20),
         .heap_first = 2u << 20, .heap_bytes = vram - (3u << 20), .ram_budget = 32u << 20,
         .width = w, .height = h, .cpp = cpp, .zcpp = 4, .scanout_offset = 0, .scanout_pitch = pitch,
-        .debug = kms_fail_point != 0,.display_only=scanout_test};
+        .debug = kms_fail_point != 0,.display_only=scanout_test || display_test, .engine_device=(uint16_t)chip->device};
     /* The scanout holds the desktop: the port must never write it except
      * through PRESENT. */
     for (uint32_t i = 0; i < (2u << 20); i++) gpu.vram[i] = (uint8_t)(i * 7 + 3);
@@ -476,9 +653,21 @@ static void run(const struct chip *chip)
     heap_acquisitions=0; platform_ac=1;
     heap_live=heap_releases=0;
     memset(pm_config,0,sizeof(pm_config));
-    pm_config[0]=0x10deu | (uint32_t)chip->device<<16; pm_config[1]=0x00100002u;
+    pm_config[0]=0x10deu | (uint32_t)pci_identity<<16; pm_config[1]=0x00100002u;
     pm_config[4]=cfg.bar0; pm_config[5]=cfg.bar1; pm_config[0x34/4]=pm_no_cap ? 0 : 0x40; pm_config[0x40/4]=1;
     if (deferred_heap) cfg.heap=NULL;
+    if (bridge_test) {
+        struct nv_mesa_config bad = cfg;
+        bad.engine_device = 0;
+        assert(nv_mesa_create(&io, &bad, &nv) == -ENODEV && !nv);
+        bad.engine_device = cfg.engine_device ^ 1;
+        assert(nv_mesa_create(&io, &bad, &nv) == -ENODEV && !nv);
+        uint32_t alias = gpu.regs[0x1800 / 4];
+        gpu.regs[0x1800 / 4] = UINT32_MAX;
+        assert(nv_mesa_create(&io, &cfg, &nv) == -ENODEV && !nv);
+        gpu.regs[0x1800 / 4] = alias;
+        assert(!live_allocs && !gpu.pages_live && !bus_master);
+    }
     assert(!nv_mesa_unload_ready());
     struct nv_mesa_io run_io = io;
     if (pm_test) { run_io.pci_read=t_pci_read;run_io.pci_write=t_pci_write;run_io.heap_release=t_heap_release; }
@@ -571,6 +760,22 @@ static void run(const struct chip *chip)
     assert(st.boot_core_khz > 0 && st.boot_memory_khz > 0); /* original PM boot profile */
     assert(st.chipset == chip->chipset && st.vram_bytes == vram && st.fb_available == vram - (512u << 10));
     assert(bus_master == 1 && st.channels == 2); /* the kernel's and the server's */
+    if (display_test) {
+        display_files(nv, pci_identity);
+#ifdef NVGM_DDX
+        if (display_test == 2) {
+            unsigned solids = gpu.solids, blits = gpu.blits;
+            assert(!nouveau_ddx_vieux_model_run(nv, pci_identity,t_read,NULL));
+            assert(gpu.solids > solids && gpu.blits > blits && !gpu.dma_faults && !gpu.pusher_errors);
+        }
+#endif
+        assert(!nv_mesa_destroy(nv));
+        if (live_allocs || gpu.pages_live || bus_master || nv_mesa_unload_ready()) report_live();
+        assert(!live_allocs && !gpu.pages_live && !bus_master && !nv_mesa_unload_ready());
+        munmap(cookie, 16u << 20); nvgm_free(&gpu);
+        printf("%s: trusted v3.3 DRM/KMS nested copies, native aliases, master/auth/name/map lifetimes and unload exclusion PASS\n", chip->name);
+        return;
+    }
     if (scanout_test) {
         struct nv_mesa_scanout frame = {0}, guard;
         struct linuxdrm_kms_output output;
@@ -1008,6 +1213,34 @@ static void fault_case(const struct chip *chip, const char *kind)
         .heap = gpu.vram + (2u << 20), .heap_first = 2u << 20, .heap_bytes = 16u << 20,
         .ram_budget = 64u << 20, .width = 64, .height = 64, .cpp = 4, .zcpp = 4, .scanout_pitch = 256};
     struct nv_mesa *nv = NULL, *next = NULL;
+    if (!strncmp(kind, "display-", 8)) {
+        cfg.display_only = 1;
+        assert(!nv_mesa_create(&io, &cfg, &nv));
+        struct nv2d_vieux_drm d = {.device = nv};
+        const struct xddx_drm_ops *ops = &nv2d_vieux_drm_ops;
+        void *fd = NULL, *pixels = NULL, *mapping = NULL;
+        assert(!ops->open(&d, "nouveau", NULL, &fd));
+        struct drm_nouveau_gem_new bo = {.info = {.size = 4096, .domain = NOUVEAU_GEM_DOMAIN_VRAM}};
+        assert(!ops->ioctl(&d, fd, DRM_IOCTL_NOUVEAU_GEM_NEW, &bo, sizeof(bo)));
+        assert(!ops->map(&d, fd, bo.info.map_handle, bo.info.size, &pixels, &mapping));
+        assert(pixels && mapping && d.mappings == 1 && d.references == 1);
+        bool reclaim = strstr(kind,"reclaim") != NULL, pause = strstr(kind,"pause") != NULL;
+        if (reclaim) assert(!nv_mesa_display_cpu(nv,0));
+        if (strstr(kind,"bus")) gpu.bus_fault = 1;
+        else { assert(strstr(kind,"hang")); gpu.hung = 1; }
+        if (reclaim || pause) assert(nv_mesa_display_cpu(nv,reclaim ? 1 : 0)==-EIO);
+        assert(ops->unmap(&d, mapping) == -EIO && d.failed);
+        long allocations = live_allocs;
+        unsigned pages = gpu.pages_live;
+        assert(d.mappings == 1 && d.references == 1 && d.file && !bus_master);
+        assert(ops->close(&d, fd) < 0 && nv_mesa_destroy(nv) == -EIO);
+        assert(ops->unmap(&d, mapping) == -EIO);
+        assert(nv_mesa_create(&io, &cfg, &next) == -EIO && !next);
+        assert(live_allocs == allocations && gpu.pages_live == pages && allocations && pages);
+        assert(nv_mesa_unload_ready() == -EBUSY);
+        printf("%s %s: bounded mapping-release fault, DMA off, file/view/pin/GEM backing retained, reuse/unload refused PASS\n", chip->name, kind);
+        return;
+    }
     int mismatch = !strcmp(kind, "mismatch");
     if (!strncmp(kind, "aperture-", 9)) {
         aperture_fault = !strcmp(kind, "aperture-map") ? 1 : 2;
@@ -1195,12 +1428,16 @@ int main(int argc, char **argv)
         run(&chips[index]);return 0;
     }
     pci_rom = argc == 2 && !strcmp(argv[1], "--pci-rom");
+    display_test = argc == 2 && !strcmp(argv[1], "--display");
+    if (argc == 2 && !strcmp(argv[1], "--ddx-vieux")) display_test = 2;
+    if (argc == 2 && !strcmp(argv[1], "--ddx-vieux-bridge")) { display_test = 2; bridge_test = 1; }
     routed = argc == 2 && (!strcmp(argv[1], "--routed") || (!strcmp(argv[1], "--pm") || !strcmp(argv[1], "--pm-no-cap")));
     scanout_oom = argc == 2 && !strcmp(argv[1], "--scanout-oom");
     scanout_dcb = argc == 2 && !strcmp(argv[1], "--scanout-dcb");
     pm_no_cap = argc==2 && !strcmp(argv[1],"--pm-no-cap");
     pm_test = pm_no_cap || (argc == 2 && !strcmp(argv[1], "--pm"));
-    scanout_test = pm_test || scanout_oom || scanout_dcb || (argc == 2 && !strcmp(argv[1], "--scanout"));
+    if (display_test == 2) pm_test = 1;
+    scanout_test = display_test || pm_test || scanout_oom || scanout_dcb || (argc == 2 && !strcmp(argv[1], "--scanout"));
     refuse_mem = argc == 2 && !strcmp(argv[1], "--refuse-mem");
     deferred_refuse = argc==2 && !strcmp(argv[1],"--deferred-refuse");
     deferred_heap = pm_test || deferred_refuse || (argc==2 && !strcmp(argv[1],"--deferred-heap"));

@@ -6,9 +6,9 @@
 #include "port.h"
 /* ---- the nouveau DRM units' references outside the module ----------------
  * Each entry is a recorded refusal or the documented no-op of a service the
- * nv2d owner replaces (design section 16.3). Display, legacy VBIOS tables,
- * fbcon, hwmon and VGA switching stay with the owner (build.py
- * DISPLAY_OWNER); round 9 links the display units (build.py DISPLAY): the
+ * nv2d owner replaces (design section 16.3). Display, legacy VBIOS tables
+ * and fbcon stay with the owner (build.py DISPLAY_OWNER; the final round
+ * links hwmon and VGA switching); round 9 links the display units (build.py DISPLAY): the
  * module creates its CRTCs, encoders and connectors under the layer's
  * OBJECTS policy (never committed; gpu-platform-complete.md 13.2) and the
  * owner keeps the scanout. The NV50+ copy and fence classes are never reached on the
@@ -21,8 +21,6 @@
 #include "nouveau_display.h"
 #include "nouveau_fbcon.h"
 #include "nouveau_fence.h"
-#include "nouveau_hwmon.h"
-#include "nouveau_vga.h"
 #include "nouveau_connector.h"
 #include <core/tegra.h>
 #include <drm/drm_aperture.h>
@@ -100,16 +98,16 @@ void nouveau_bios_takedown(struct drm_device *dev)
     ciuki_nv61_bios_takedown_upstream(dev);
     ciuki_nv61_release_vram(nouveau_drm(dev));
 }
-/* No fbdev console (the owner's console), no hwmon class, no VGA arbiter or
- * switcheroo (the owner decodes legacy VGA). */
+/* No fbdev console: the owner keeps the console and the scanout (build.py
+ * DISPLAY_OWNER: nouveau_fbcon_init's drm_helper_disable_unused_functions,
+ * nouveau_fbcon.c:583, would switch off the CRTC the owner scans out from).
+ * These are upstream's answers for a driver whose fbcon_init created no
+ * fbdev (drm->fbcon NULL: nouveau_fbcon_fini and _set_suspend return at
+ * once, nouveau_fbcon.c:602-607, 475-480). fx-nvops final round:
+ * nouveau_hwmon.c and nouveau_vga.c are linked (build.py DISPLAY). */
 int nouveau_fbcon_init(struct drm_device *dev) { (void)dev; return 0; }
 void nouveau_fbcon_fini(struct drm_device *dev) { (void)dev; }
 void nouveau_fbcon_set_suspend(struct drm_device *dev, int state) { (void)dev; (void)state; }
-int nouveau_hwmon_init(struct drm_device *dev) { (void)dev; return 0; }
-void nouveau_hwmon_fini(struct drm_device *dev) { (void)dev; }
-void nouveau_vga_init(struct nouveau_drm *drm) { (void)drm; }
-void nouveau_vga_fini(struct nouveau_drm *drm) { (void)drm; }
-void nouveau_vga_lastclose(struct drm_device *dev) { (void)dev; }
 
 /* NV50+ copy engines and fences: never reached on NV30-NV4x/NV6x. */
 int nv50_bo_move_init(struct nouveau_channel *c, u32 h) { (void)c; (void)h; return ciuki_nv61_excluded("nv50_bo_move_init"); }

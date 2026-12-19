@@ -44,7 +44,14 @@
  * as radeon_gem_op_ioctl (radeon_gem.c 782-821: the initial domain); a
  * display that names the object presents by one blit stream that writes it
  * and no CG_DRM_IOCTL_PRESENT, and every refusal falls back to the CPU path
- * above. */
+ * above.
+ *
+ * fx-drmrender: a capability (read_only) display is a render client
+ * (Linux v6.1.100 render nodes): its requests pass drm_ioctl_permit's
+ * render rule first (tests/host/drm_render_allow.h, generated from
+ * drm_ioctl.c drm_ioctls[] and radeon_drv.c radeon_ioctls_kms[]), so a
+ * request a render-node file may not issue is refused -EACCES and counted
+ * instead of answered. */
 #define GL_GLEXT_PROTOTYPES 1
 #include "GL/gl.h"
 #include "GL/glext.h"
@@ -52,6 +59,7 @@
 #include "cg_drm.h"
 #include "drm.h"
 #include "radeon_drm.h"
+#include "drm_render_allow.h"
 #undef NDEBUG
 #include <assert.h>
 #include <dirent.h>
@@ -114,6 +122,11 @@ struct fake {
     unsigned gem_open, open_refused, gem_op;
     unsigned char bo_opened[HANDLES];
     uint32_t scanout_handle, scanout_read, scanout_write;
+    /* fx-drmrender: a render client's file (the capability display);
+     * refused counts what drm_ioctl_permit refused it, last_refused the
+     * latest such request. */
+    int render;
+    unsigned refused, last_refused;
 };
 
 /* include/drm/drm_vma_manager.h:40 (BITS_PER_LONG 32, the i686 kernel). */
@@ -582,7 +595,14 @@ static int dispatch(struct fake *f, unsigned request, void *arg, size_t size) {
 static int fake_ioctl(void *opaque, unsigned request, void *arg, size_t size) {
     struct fake *f = opaque;
     pthread_mutex_lock(&f->lock);
-    int r = dispatch(f, request, arg, size);
+    int r = f->render ? dra_render_permit(&dra_radeon_table, request) : 0;   /* fx-drmrender */
+    if (r) {
+        f->refused++;
+        f->last_refused = request;
+        pthread_mutex_unlock(&f->lock);
+        return r;
+    }
+    r = dispatch(f, request, arg, size);
     pthread_mutex_unlock(&f->lock);
     return r;
 }
@@ -622,6 +642,9 @@ static struct cm_display display(struct fake *f, int read_only, unsigned char *m
     d.stencil_bits = 8;
     d.double_buffer = 1;
     d.read_only = read_only;
+    d.render = read_only ? 1u : 0u;   /* fx-drmrender: a capability display is a render client */
+    if (f)
+        f->render = read_only;
     d.color_pitch = 64 * 4;
     d.framebuffer = memory;
     d.framebuffer_bytes = bytes;
@@ -658,8 +681,9 @@ static void family_case(const struct family *fam) {
     struct cm_context *c = cm_create(&d, NULL);
     if (!c) {
         fprintf(stderr, "cm_create failed for %04x: version %u info %u (EINVAL %u) gem_info %u create %u live %u "
-                "mmap %u other %u size_mismatch %u\n", fam->pci_id, f.version, f.info, f.info_einval, f.gem_info,
-                f.gem_create, f.live, f.mmap, f.other, f.size_mismatch);
+                "mmap %u other %u size_mismatch %u render-refused %u (last %#x)\n", fam->pci_id, f.version, f.info,
+                f.info_einval, f.gem_info, f.gem_create, f.live, f.mmap, f.other, f.size_mismatch, f.refused,
+                f.last_refused);
         abort();
     }
     glGetString_t *GetString = proc("glGetString");
@@ -687,6 +711,7 @@ static void family_case(const struct family *fam) {
     assert(f.version >= 2 && f.gem_info == 1);   /* glue probe + winsys do_winsys_init */
     assert(f.size_mismatch == 0 && f.other == 0);
     assert(f.gem_create >= 1 && f.live >= 1);    /* the drawable's attachments */
+    assert(d.render && f.render && f.refused == 0); /* fx-drmrender: every request DRM_RENDER_ALLOW */
     cm_destroy(c);
     assert(f.live == 0 && f.bad_close == 0);     /* every GEM handle closed with the screen */
     fake_fini(&f);
@@ -703,6 +728,7 @@ static void refused(uint32_t pci_id, uint32_t minor, uint32_t accel, const char 
            minor, accel, f.version, f.info, f.gem_info, f.gem_create);
     assert(!c);
     assert(f.gem_create == 0 && f.live == 0);
+    assert(f.refused == 0);   /* fx-drmrender: refused by the family's own checks, not the render permission */
     fake_fini(&f);
 }
 
@@ -1111,7 +1137,8 @@ int main(void) {
     printf("families:\n");
     for (unsigned i = 0; i < sizeof(families) / sizeof(families[0]); i++)
         family_case(&families[i]);
-    printf("PASS families: screen and context for %zu boards (names, GL 2.1, R3xx/R4xx shader limits)\n",
+    printf("PASS families: screen and context for %zu boards (names, GL 2.1, R3xx/R4xx shader limits) on a "
+           "render client (fx-drmrender: every request DRM_RENDER_ALLOW, none refused)\n",
            sizeof(families) / sizeof(families[0]));
 
     refused(0x4E44, 11, 1, "DRM 2.11 (radeon_drm_winsys.c needs 2.12)");

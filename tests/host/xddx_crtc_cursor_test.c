@@ -64,6 +64,19 @@ int main(void)
     xf86CrtcFuncsRec broken=argb_funcs;broken.hide_cursor=NULL;a->funcs=&broken;
     assert(!xf86_cursors_init(&screen->screen,64,64,0) && live==before);a->funcs=&argb_funcs;
     a->rotation=RR_Rotate_90|RR_Rotate_0;assert(!xf86_cursors_init(&screen->screen,64,64,0));a->rotation=RR_Rotate_0;
+    /* nouveau registers during ScreenInit before setting vtSema. The
+     * graph can register then; runtime cursor/reload authority cannot. */
+    scrn.vtSema=FALSE;
+    clear_counts();
+    /* xf86_crtc_hide_cursor only programs a cursor marked shown
+     * (xorg-server 1.7.7 xf86Cursors.c:258-264). Exercise that path. */
+    a->cursor_shown=TRUE;
+    assert(xf86_cursors_init(&screen->screen,32,32,0));
+    assert(hides[0]==1 && !a->cursor_shown);
+    clear_counts();xf86_reload_cursors(&screen->screen);
+    assert(!loads[0] && !moves[0] && !shows[0]);
+    assert(xddx_cursor_use(&port,0,0)<0);
+    scrn.vtSema=TRUE;xf86_cursors_fini(&screen->screen);
     /* Both release cursor geometries and every format the presenter realizes.
      * Pattern crosses 16/32-bit boundaries and ends at the last pixel/row. */
     const int formats[]={0,HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_1,HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_16,

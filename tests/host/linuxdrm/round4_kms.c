@@ -31,6 +31,7 @@
 #include <drm/drm_simple_kms_helper.h>
 #include "linuxdrm.h"
 #include "round4_kms.h"
+#include "i2c.inc"
 
 struct ciuki_kms_hw ciuki_kms_hw;
 struct kms_dev { struct drm_device drm; struct drm_simple_display_pipe pipe; struct drm_connector connector; };

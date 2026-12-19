@@ -48,6 +48,13 @@ struct nv_mesa_owner {
      * NULL for the ordinary independently loaded rendering lifetime. */
     int (*borrow)(void *, struct nv_mesa_config *, struct nv_mesa **);
     int (*return_device)(void *, struct nv_mesa *);
+    /* fx-gpunv render minor (drm.h open_render): the device a render
+     * client's file opens on, the one the owner retains (the native
+     * display's), inside the client's presenter section. A render client
+     * never loads, borrows or hands over a device. NULL: no retained device,
+     * so no render node (OPEN with CIUKI_DRM_RENDER_TOKEN answers
+     * EOPNOTSUPP); -ENODEV while none is published. */
+    int (*render_device)(void *, struct nv_mesa **);
 };
 extern const struct drm_driver nv_mesa_drm_driver;
 /* K2 sub-owner teardown, after provider entries have been drained and the

@@ -2600,6 +2600,8 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_drm_ages.count", (uint32_t)__builtin_offsetof(struct ciuki_drm_ages, count), 0u},
     {"offsetof.ciuki_drm_ages.age", (uint32_t)__builtin_offsetof(struct ciuki_drm_ages, age), 4u},
     {"constant.CIUKI_DRM_VOODOO_TOKEN", CIUKI_DRM_VOODOO_TOKEN, 0x3DF00012u},
+    {"constant.CIUKI_DRM_RENDER_TOKEN", CIUKI_DRM_RENDER_TOKEN, 0x3D4E0D01u},   /* fx-drmrender */
+    {"constant.CIUKI_DRM_RENDER_CLIENTS", CIUKI_DRM_RENDER_CLIENTS, 8u},       /* fx-drmrender */
     {"constant.CIUKI_R3D_D16", CIUKI_R3D_D16, 1u},
     {"constant.CIUKI_R3D_ARGB8888", CIUKI_R3D_ARGB8888, 1u},
     {"constant.CIUKI_R3D_RGB565", CIUKI_R3D_RGB565, 4u},

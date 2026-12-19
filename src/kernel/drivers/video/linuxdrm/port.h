@@ -78,6 +78,9 @@ struct linuxdrm_file {
     struct file file;
     struct inode inode;
     unsigned mappings;                  /* round 4: live linuxdrm_map mappings (each holds the file) */
+    /* fx-drmrender: opened with LINUXDRM_OPEN_RENDER_ONLY (linuxdrm.h): a
+     * CiukiOS render client, answered by the upstream permission alone. */
+    int render_only;
 };
 
 struct ldrm_state {
@@ -127,6 +130,8 @@ void ldrm_leave(struct ldrm_frame *);
 void ldrm_leave_quiet(struct ldrm_frame *);
 bool ldrm_callbacks_pending(void);
 bool ldrm_memory_callbacks_pending(void);
+unsigned ldrm_i2c_references(uint32_t lo, uint32_t hi);
+bool ldrm_i2c_callbacks_pending(void);
 int ldrm_unwound(struct ldrm_frame *);
 void ldrm_set_window(const struct linuxdrm_user *, uintptr_t arg_user, void *arg_kernel, uint32_t arg_bytes);
 int ldrm_set_pid(uint32_t pid);

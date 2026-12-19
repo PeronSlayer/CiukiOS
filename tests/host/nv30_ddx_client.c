@@ -18,14 +18,15 @@
 #include <stdio.h>
 #include <string.h>
 #define CHECK(c) do { if (!(c)) { fprintf(stderr,"nouveau DDX model: line %u: %s (fault %s)\n",__LINE__,#c,port?nouveau_ddx_fault(port):"closed");return -1;} } while(0)
+#include "nouveau_ddx_rotation.h"
 static int map_absent(void *ctx,enum xddx_map_kind k,uint64_t phys,uint32_t bytes,void **out)
 { (void)ctx;(void)k;(void)phys;(void)bytes;*out=NULL;return -95; }
 static void unmap_absent(void *ctx,enum xddx_map_kind k,void *p,uint32_t bytes)
 { (void)ctx;(void)k;(void)p;(void)bytes; }
-static uint32_t read_absent(void *ctx,uint32_t o,unsigned w) { (void)ctx;(void)o;(void)w;return ~0u; }
-static void write_absent(void *ctx,uint32_t o,unsigned w,uint32_t v) { (void)ctx;(void)o;(void)w;(void)v; }
-static uint8_t in_absent(void *ctx,uint16_t port) { (void)ctx;(void)port;return 0xff; }
-static void out_absent(void *ctx,uint16_t port,uint8_t value) { (void)ctx;(void)port;(void)value; }
+static uint32_t read_absent(void *ctx,uint32_t o,unsigned w) { (void)ctx;(void)o;(void)w;abort(); }
+static void write_absent(void *ctx,uint32_t o,unsigned w,uint32_t v) { (void)ctx;(void)o;(void)w;(void)v;abort(); }
+static uint8_t in_absent(void *ctx,uint16_t port) { (void)ctx;(void)port;abort(); }
+static void out_absent(void *ctx,uint16_t port,uint8_t value) { (void)ctx;(void)port;(void)value;abort(); }
 static void delay(void *ctx,unsigned us) { (void)ctx;(void)us; }
 static uint64_t clock_us(void *ctx) { (void)ctx;static uint64_t ticks;return ++ticks; }
 static void *allocate(void *ctx,size_t bytes) { (void)ctx;return calloc(1,bytes); }
@@ -52,7 +53,8 @@ static int verify_gray(PixmapPtr pix,int x,int y)
     return 0;
 }
 static void *retained_fixture;
-int nouveau_ddx_model_run(struct nv61 *device,uint16_t pci_device,void (*stall)(void *),void *stall_arg)
+int nouveau_ddx_model_run(struct nv61 *device,uint16_t pci_device,void (*stall)(void *),void *stall_arg,
+                          uint32_t (*read_register)(void *,uint32_t))
 {
     struct xddx *port=NULL;
     struct fixture { struct nouveau_ddx_drm drm;struct xddx_services services; } *fixture=calloc(1,sizeof(*fixture));
@@ -74,6 +76,19 @@ int nouveau_ddx_model_run(struct nv61 *device,uint16_t pci_device,void (*stall)(
     CHECK(published.pixels && published.width==640 && published.height==480 &&
           published.bpp==32 && published.depth==24 && published.pitch>=640*4 && published.bytes>=published.pitch*480);
     CHECK(port->current && port->current->exa && port->current->dri2);
+    CHECK(nouveau_ddx_cursor_capable(port));
+    uint8_t cursor_source[512]={1},cursor_mask[512]={3};
+    CHECK(!nouveau_ddx_cursor_image(port,cursor_source,cursor_mask,0x123456,0xabcdef));
+    CHECK(!nouveau_ddx_cursor_move(port,23,29) && !nouveau_ddx_cursor_show(port,true) && !nouveau_ddx_fault(port));
+    CHECK(read_register(stall_arg,0x680300)==0x001d0017 || read_register(stall_arg,0x682300)==0x001d0017);
+    uint32_t cursor0=read_register(stall_arg,0x680300),cursor1=read_register(stall_arg,0x682300);
+    port->engine_timeouts++;
+    CHECK(!nouveau_ddx_cursor_capable(port) && nouveau_ddx_cursor_move(port,99,77)==-5);
+    CHECK(nouveau_ddx_cursor_image(port,cursor_source,cursor_mask,0,0)==-5 && nouveau_ddx_cursor_show(port,true)==-5);
+    CHECK(read_register(stall_arg,0x680300)==cursor0 && read_register(stall_arg,0x682300)==cursor1);
+    port->engine_timeouts--; /* synthetic entry guard, not a hardware recovery */
+    CHECK(!nouveau_ddx_cursor_show(port,false));
+    CHECK(!nouveau_rotation_test(port));
     PixmapPtr screen=&port->current->screen.pixmap;
     CHECK(!nouveau_ddx_fill(port,3,5,32,16,0x00123456));
     uint32_t front_pixel=0;

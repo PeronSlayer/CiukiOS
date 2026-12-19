@@ -405,8 +405,8 @@ bool display_driver_binding(struct display_binding_ref *out);
  * binding first and leaves it afterwards. A built-in driver, or none: true
  * with *token zeroed and nothing counted. A module binding that is stopping
  * refuses; the caller then gives its built-in answer. Never waits. */
-bool display_driver_enter(struct display_binding_ref *token);
-void display_driver_leave(const struct display_binding_ref *token);
+CKM_EXPORT bool display_driver_enter(struct display_binding_ref *token);
+CKM_EXPORT void display_driver_leave(const struct display_binding_ref *token);
 /* KM10.6 step 9 (registry part): the bound module is gone. `bound`, `owner`,
  * the table slot, the record cache (rule 3) and the cached snapshot are
  * cleared and the software reason becomes `module_unloaded`. */

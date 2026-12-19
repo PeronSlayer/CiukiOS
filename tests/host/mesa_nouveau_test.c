@@ -7,7 +7,13 @@
  * format: context creation through the original screen/context code, no GL
  * error, no software rasterization fallback, hardware draw methods on the
  * chip's 3D class, object classes admitted by the Linux class table, BO
- * coherence (texture upload, ReadPixels read-back) and one swap per frame. */
+ * coherence (texture upload, ReadPixels read-back) and one swap per frame.
+ * fx-drmrender: the capability (read_only) screen on a render client: the
+ * stand-in answers only what Linux v6.1.100 drm_ioctl_permit admits for a
+ * render-node file (tests/host/drm_render_allow.h: nouveau_drm.c
+ * nouveau_ioctls[], whose ABI16 entries are the requests of libdrm 2.4.33,
+ * and drm_ioctl.c drm_ioctls[]). The kernel side of this family (nv2d,
+ * Linux 3.3 nouveau) has no render minor yet: this proves the SDK side. */
 #define USE_MGL_NAMESPACE 1
 #define GL_GLEXT_PROTOTYPES
 #include <GL/gl.h>
@@ -15,6 +21,7 @@
 #include "ciuki_mesa.h"
 #include "mesa_nouveau_mock.h"
 #include <ciuki/abi.h>
+#include "drm_render_allow.h"
 struct chip { uint32_t chipset,device;const char *name;uint32_t tri_class; };
 static const struct chip chips[]={
     {0x04,0x0020,"RIVA TNT (NV04)",0x55},{0x05,0x0028,"RIVA TNT2 (NV05)",0x55},
@@ -167,6 +174,60 @@ static void wire(void) {
     assert(exchanged==1);
     puts("nouveau wire: version, length, command and size bounds refused before any exchange PASS");
 }
+/* fx-drmrender: the wire's command indices (wire.h) as the Linux v6.1.100
+ * requests they stand for, under the render-node permission. */
+static unsigned render_refused;
+static unsigned long linux_request(unsigned command) {
+    if(command<=0x06u || (command>=0x40u && command<=0x44u)) return ('d'<<8)|(0x40u+command);   /* DRM_NOUVEAU_* */
+    switch(command) {
+    case CM_NOUVEAU_GEM_CLOSE: return ('d'<<8)|0x09u;   /* DRM_IOCTL_GEM_CLOSE */
+    case CM_NOUVEAU_GEM_FLINK: return ('d'<<8)|0x0au;   /* DRM_IOCTL_GEM_FLINK */
+    case CM_NOUVEAU_GEM_OPEN: return ('d'<<8)|0x0bu;    /* DRM_IOCTL_GEM_OPEN */
+    /* The CPU's access to the file's own objects (a Linux client maps them). */
+    case CM_NOUVEAU_BO_WRITE: case CM_NOUVEAU_BO_READ: return CIUKI_DRM_IOCTL_MAP;
+    default: return CIUKI_DRM_IOCTL_PRESENT;            /* SWAP, ADMISSION: the lease holder's */
+    }
+}
+static int render_request(void *opaque,unsigned command,void *data,size_t bytes) {
+    int permit=dra_render_permit(&dra_nouveau_table,linux_request(command));
+    if(permit) { render_refused++;fprintf(stderr,"render client: command %#x refused %d\n",command,permit);return permit; }
+    return nouveau_mock_request(opaque,command,data,bytes);
+}
+static void probe(const struct chip *chip,GLint texture_size,GLint units) {
+    struct nouveau_mock m;nvm_init(&m,chip->chipset,chip->device,64,64,4,4);
+    struct cm_display d={.driver=CM_NOUVEAU_DRIVER_ID,.chipset=chip->device,.width=64,.height=64,.color_bits=32,.depth_bits=24,
+        .double_buffer=1,.alpha_bits=8,.stencil_bits=8,.color_pitch=256,.depth_pitch=256,.read_only=1,.render=1,.opaque=&m,
+        .ioctl=render_request};
+    render_refused=0;
+    struct cm_context *ctx=cm_create(&d,NULL);
+    if(!ctx) { fprintf(stderr,"%s: capability screen refused (%u render refusals, %u stand-in refusals)\n",chip->name,render_refused,m.refused);abort(); }
+    char renderer[128],expect[16];
+    snprintf(renderer,sizeof(renderer),"%s",(const char *)glGetString(GL_RENDERER));
+    snprintf(expect,sizeof(expect),"Mesa DRI nv%02X",chip->chipset);
+    const char *vendor=(const char *)glGetString(GL_VENDOR);
+    GLint max_texture=0,max_units=0;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE,&max_texture);glGetIntegerv(GL_MAX_TEXTURE_UNITS,&max_units);
+    assert(glGetError()==GL_NO_ERROR);
+    if(strncmp(renderer,expect,strlen(expect)) || !vendor || strcmp(vendor,"Nouveau") || max_texture!=texture_size ||
+       max_units!=units || render_refused || m.refused || m.channels_live!=1 || m.swaps) {
+        fprintf(stderr,"%s capability screen: \"%s\" / \"%s\", max texture %d units %d, %u render refusals, %u stand-in "
+                "refusals, %u channels, %u swaps\n",chip->name,renderer,vendor?vendor:"-",max_texture,max_units,render_refused,
+                m.refused,m.channels_live,m.swaps);
+        abort();
+    }
+    unsigned live=0;
+    for(unsigned i=0;i<NVM_BOS;i++) live+=m.bos[i].live;
+    assert(live>=3+3);   /* the kernel's three DRI2 buffers and the adapter's own three */
+    printf("%s capability screen on a render client: %s / %s, max texture %d, %d texture units; every request DRM_RENDER_ALLOW "
+           "(no GEM_OPEN/FLINK of the lease holder's names), the adapter's own three buffers, no swap PASS\n",
+           chip->name,renderer,vendor,max_texture,max_units);
+    cm_destroy(ctx);
+    assert(!m.channels_live && !render_refused);
+    live=0;
+    for(unsigned i=0;i<NVM_BOS;i++) live+=m.bos[i].live;
+    assert(live==3);     /* the adapter closed its own buffers with the device; the kernel's three remain */
+    nvm_free(&m);
+}
 static void refusals(void) {
     struct nouveau_mock m;nvm_init(&m,0x10,0x0100,64,64,4,4);
     struct cm_display d={.driver=CM_NOUVEAU_DRIVER_ID,.chipset=0x0100,.width=64,.height=64,.color_bits=16,.depth_bits=24,
@@ -185,6 +246,10 @@ int main(void) {
     shared();
     wire();
     refusals();
+    /* fx-drmrender: NV04, NV11, NV20 and NV25. nv04_context.c 191-194 (11 levels, 2 units), nv10_context.c
+     * 445-448 (12 levels, 2 units), nv20_context.c 459-461 (4 units; its levels stay Mesa's default
+     * MAX_TEXTURE_LEVELS 15 of main/config.h 104, context.c 560: 16384). */
+    probe(&chips[0],1024,2);probe(&chips[3],2048,2);probe(&chips[7],16384,4);probe(&chips[8],16384,4);
     puts("mesa nouveau: complete Mesa 7.11.2 nouveau_vieux + libdrm 2.4.33 on NV04-NV2x PASS");
     return 0;
 }

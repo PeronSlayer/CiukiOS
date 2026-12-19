@@ -304,7 +304,7 @@ static void direct_give(struct direct_buffer *b)
 static void direct_cleanup(void *arg) { direct_give(arg); }
 static void direct_trim(void)
 {
-    if (service && service->drm) return;
+    if (service && drm_clients_open(service)) return;   /* fx-drmrender: render clients too */
     uint32_t flags=irq_save();
     struct direct_buffer b=direct_cache; direct_cache=(struct direct_buffer){0};
     irq_restore(flags);
@@ -345,13 +345,20 @@ extern int display_drawable_drm_control(void *,uint32_t,struct ciuki_w32_render3
 extern bool display_desktop_drm_live(uint32_t,uint32_t,uint32_t) __attribute__((weak));
 extern int display_desktop_drm_control(void *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,
     int (*)(void *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,const struct fb_device *)) __attribute__((weak));
+/* fx-drmrender (abi.h CIUKI_DRM_RENDER_TOKEN; display_drawable.c): a render
+ * client's authority is the render node's device permission, not a lease.
+ * Weak for the worker fixtures without the display module. */
+extern bool display_render_drm_live(uint32_t,uint32_t,uint32_t) __attribute__((weak));
 /* A DRM client's authority: the present lease, or (fx-glwindow) a window
  * region the desktop gave the caller, or (fx-anim3d) the desktop's own
- * presentable display grant. */
+ * presentable display grant, or (fx-drmrender) a render client's device
+ * permission. */
 static bool drm_live(uint32_t pid,uint32_t token,uint32_t generation)
 {
     if (token==CIUKI_DRM_DESKTOP_TOKEN)
         return display_desktop_drm_live && display_desktop_drm_live(pid,token,generation);
+    if (token==CIUKI_DRM_RENDER_TOKEN)
+        return display_render_drm_live && display_render_drm_live(pid,token,generation);
     return display_present_drm_live(pid,token,generation) ||
         (display_drawable_live && display_drawable_live(pid,token,generation));
 }
@@ -387,6 +394,9 @@ static int kept_route(uint32_t pid,struct ciuki_w32_render3d_args *a,int state)
     if (!g) return state==SERVICE_PARKED ? -EACCES : 0;
     a->generation=g;
     if (state!=SERVICE_PARKED && drm_live(pid,a->token,g)) return 0;
+    /* fx-drmrender: a kept render client has no window region; its process's
+     * permission is its file, so it goes to its device as a kept client. */
+    if (a->token==CIUKI_DRM_RENDER_TOKEN) return drm_live(pid,a->token,g) ? 1 : -EACCES;
     return region_kept(pid,a->token) ? 1 : -EACCES;
 }
 static int kept_dispatch(uint32_t pid,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes)
@@ -409,7 +419,7 @@ static int service_current(void)
     if (!service) return -EACCES;
     uint32_t now=fbdev_get()->generation;
     if (service->generation==now) return 0;
-    int k=service->drm ? drm_carry(service,now) : DRM_CARRY_NONE;
+    int k=drm_carry(service,now);   /* fx-drmrender: DRM_CARRY_NONE without a client */
     if (k<0) return k;
     return k==DRM_CARRY_MOVED ? 0 : k==DRM_CARRY_PARKED ? SERVICE_PARKED : -EACCES;
 }
@@ -493,7 +503,7 @@ static int service_open(void)
                     __atomic_load_n(&service->hardware_retired,__ATOMIC_ACQUIRE))) {
         bool retired=__atomic_load_n(&service->hardware_retired,__ATOMIC_ACQUIRE);
         if (!retired && service->generation!=fbdev_get()->generation) {
-            int k=service->drm ? drm_carry(service,fbdev_get()->generation) : DRM_CARRY_NONE;
+            int k=drm_carry(service,fbdev_get()->generation);   /* fx-drmrender: NONE without a client */
             if (k<0) return k;
             if (k==DRM_CARRY_MOVED) return 0;
             if (k==DRM_CARRY_PARKED) return SERVICE_PARKED;
@@ -597,7 +607,7 @@ int w32_render3d_unbind(void)
 {
     service_enter();
     int e=0;
-    if (service && (service->backend || service->drm || service->hardware_retired)) {
+    if (service && (service->backend || drm_clients_open(service) || service->hardware_retired)) {
         e=render3d_close(service);
         if (!e) {
             struct render3d_service *closed=service;
@@ -736,7 +746,7 @@ void w32_render3d_poll(void)
     if (selftest_requested && !selftest_done) selftest_draw();
     /* Carry before reaping: an unpublished kept window still owns its client.
      * Reap before replacement so a closed retired client can release the owner. */
-    if (service && service->drm) {
+    if (service && drm_clients_open(service)) {   /* fx-drmrender: render clients too */
         if (service->generation!=fbdev_get()->generation) (void)service_current();
         drm_reap(service,reap_live);
     }
@@ -776,6 +786,11 @@ void w32_render3d_poll(void)
         else if (!e) {
             if(j->args.action==CIUKI_R3D_DRM && j->args.kind==CIUKI_DRM_QUERY)
                 e=drm_dispatch(service,j->process,&j->args,j->data,j->args.bytes,fbdev_get(),false);
+            /* fx-drmrender: a render client's OPEN or CLOSE; its authority
+             * (the device permission) was checked at entry and again here. */
+            else if(j->args.action==CIUKI_R3D_DRM && j->args.token==CIUKI_DRM_RENDER_TOKEN)
+                e=drm_live(j->process,j->args.token,j->args.generation) ?
+                    drm_dispatch(service,j->process,&j->args,j->data,j->args.bytes,fbdev_get(),true) : -EACCES;
             else if(j->args.action==CIUKI_R3D_DRM && j->args.token==CIUKI_DRM_DESKTOP_TOKEN)
                 e=display_desktop_drm_control ?
                     display_desktop_drm_control(service,j->process,&j->args,j->data,j->args.bytes,drm_worker_dispatch) : -EACCES;
@@ -938,6 +953,11 @@ static uint32_t direct_control(struct proc_thread *t,struct ciuki_w32_render3d_a
             if (a->token==CIUKI_DRM_DESKTOP_TOKEN)
                 e=display_desktop_drm_control ?
                     display_desktop_drm_control(service,pid,a,data,a->bytes,drm_worker_dispatch) : -EACCES;
+            /* fx-drmrender: a render client's ioctl; drm.c and the family's
+             * upstream permission decide (drm_ioctl_permit). */
+            else if (a->token==CIUKI_DRM_RENDER_TOKEN)
+                e=drm_live(pid,a->token,a->generation) ?
+                    drm_dispatch(service,pid,a,data,a->bytes,fbdev_get(),true) : -EACCES;
             else if (display_present_drm_live(pid,a->token,a->generation))
                 e=display_present_drm_control(service,pid,a,data,a->bytes,drm_lease_dispatch);
             else if (display_drawable_drm_control && display_drawable_live && display_drawable_live(pid,a->token,a->generation))

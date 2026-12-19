@@ -116,6 +116,61 @@ def host_build(san, out):
     return common, lib
 
 
+def ddx_object(common, out):
+    recipe = load('nv_vieux_ddx', ROOT / 'src/kernel/drivers/video/nv2d/ddx/build.py')
+    render = load('nv_vieux_render', ROOT / 'tests/host/xddx_render_host.py')
+    objects = []
+    for i, source in enumerate([s for s in recipe.sources() if s.name != 'drm_linux.c'] +
+                                [ROOT / 'tests/host/nouveau_ddx_vieux_client.c']):
+        obj = out / f'vieux-ddx-{i}.o'
+        subprocess.run(['clang', *common, '-ffp-contract=off',
+                        '-fno-sanitize=function,shift,pointer-overflow,nonnull-attribute',
+                        *recipe.flags(32768), *recipe.includes(False), '-I', str(ROOT),
+                        '-c', str(source), '-o', str(obj)], check=True)
+        objects.append(obj)
+    objects.extend(render.objects(common, out / 'pixman'))
+    render.unique(objects)
+    result = out / 'nouveau_ddx_vieux.o'
+    # Check every original definition before hiding libdrm/server symbols.
+    whole = result.with_suffix('.whole.o')
+    subprocess.run(['ld.lld', '-m', 'elf_x86_64', '-r', '-o', str(whole), *map(str, objects)], check=True)
+    # All executable TUs share Clang's one ELF-global registration guard.
+    # Localizing its COMMON symbol causes two registrations of the same
+    # __start/__stop range; keep the guard, with all checks still enabled.
+    subprocess.run(['llvm-objcopy', '--wildcard', '--keep-global-symbol=nouveau_ddx_*',
+                    '--keep-global-symbol=___asan_globals_registered', str(whole), str(result)], check=True)
+    whole.unlink()
+    return result
+
+
+def mesa_test(common, out, lib, san, ubsan, ddx_link):
+    mesa = load('mesa_build', ROOT / 'sdk/mesa/build.py')
+    nv = load('nv_recipe', ROOT / 'sdk/mesa/drivers/nouveau/recipe.py')
+    mlib = mesa.build(ROOT / 'build/host' / ('mesa-r128-ubsan' if ubsan else 'mesa-r128-sanitize'), sanitize=san)
+    includes = [a for p in [str(ROOT), str(ROOT / 'tests/host'), *mesa.includes(), *nv.nouveau_includes(ROOT)]
+                for a in ('-I', p)]
+    e2e = out / 'mesa_nouveau_kernel_test'
+    subprocess.run(['clang', *common, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-D_GNU_SOURCE', '-D__user=',
+                    '-Wno-unused-parameter', '-Wno-unused-function', '-I', str(out), '-I', str(PORT),
+                    '-I', str(LINUX / 'drivers/gpu/drm/nouveau'), *includes,
+                    *(['-DNVGM_DDX'] if ddx_link else []),
+                    str(ROOT / 'tests/host/mesa_nouveau_kernel_test.c'), *ddx_link,
+                    *([str(ROOT / 'src/kernel/drivers/video/nv2d/ddx_vieux.c')] if ddx_link else []), str(lib), f'-Wl,-rpath,{out}', str(mlib), '-lm', '-pthread',
+                    '-o', str(e2e)], check=True)
+    if ddx_link:
+        for mode in ('--ddx', '--ddx-pm', '--agp-ddx-pm'):
+            subprocess.run([str(e2e), mode], check=True, cwd=ROOT, env=ENV)
+        return
+    subprocess.run([str(e2e)], check=True, cwd=ROOT, env=ENV)
+    subprocess.run([str(e2e), '--agp'], check=True, cwd=ROOT, env=ENV)
+    subprocess.run([str(e2e), '--native'], check=True, cwd=ROOT, env=ENV)
+    subprocess.run([str(e2e), '--native-pm'], check=True, cwd=ROOT, env=ENV)
+    subprocess.run([str(e2e), '--agp-native-pm'], check=True, cwd=ROOT, env=ENV)
+    for chip in range(10):
+        for fault in ('--agp-hang', '--agp-bus'):
+            subprocess.run([str(e2e), fault, str(chip)], check=True, cwd=ROOT, env=ENV)
+
+
 def main():
     ubsan = '--ubsan' in sys.argv
     san = 'undefined' if ubsan else 'address,undefined'
@@ -162,8 +217,25 @@ def main():
     for mode in ([], ['unbind'], ['flush'], ['release'], ['free-error'], ['release-error'], ['rebind-free']):
         subprocess.run([str(agp_test), *mode], check=True, cwd=ROOT, env=ENV)
     binary = out / 'nouveau_port_test'
+    ddx = '--ddx-vieux' in sys.argv
+    ddx_link = [str(ddx_object(common, out))] if ddx else []
     subprocess.run(['clang', *common, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-D__user=', *inc,
-                    str(ROOT / 'tests/host/nouveau_port_test.c'), str(lib), f'-Wl,-rpath,{out}', '-o', str(binary)], check=True)
+                    *(['-DNVGM_DDX'] if ddx else []),
+                    str(ROOT / 'tests/host/nouveau_port_test.c'), str(ROOT / 'src/kernel/drivers/video/nv2d/ddx_vieux.c'),
+                    *ddx_link, str(lib), f'-Wl,-rpath,{out}', '-lm', '-o', str(binary)], check=True)
+    if ddx:
+        subprocess.run([str(binary), '--ddx-vieux'], check=True, cwd=ROOT, env=ENV)
+        subprocess.run([str(binary), '--ddx-vieux-bridge'], check=True, cwd=ROOT, env=ENV)
+        if '--mesa' in sys.argv:
+            mesa_test(common, out, lib, san, ubsan, ddx_link)
+        return
+    if '--display-only' in sys.argv:
+        subprocess.run([str(binary), '--display'], check=True, cwd=ROOT, env=ENV)
+        for chip in range(10):
+            for fault in ('display-hang', 'display-bus', 'display-pause-hang', 'display-pause-bus',
+                          'display-reclaim-hang', 'display-reclaim-bus'):
+                subprocess.run([str(binary), '--fault', str(chip), fault], check=True, cwd=ROOT, env=ENV)
+        return
     if '--scanout-only' in sys.argv or '--scanout-fast' in sys.argv:
         subprocess.run([str(binary), '--scanout'], check=True, cwd=ROOT, env=ENV)
         subprocess.run([str(binary), '--scanout-dcb'], check=True, cwd=ROOT, env=ENV)
@@ -177,38 +249,21 @@ def main():
                 subprocess.run([str(binary), '--flip-oom', str(chip), str(point)], check=True, cwd=ROOT, env=ENV)
         return
     subprocess.run([str(binary)], check=True, cwd=ROOT, env=ENV)
-    for mode in ('--unposted', '--pci-rom', '--compute-mem', '--refuse-mem', '--deferred-heap', '--deferred-refuse', '--routed', '--kms-oom',
+    for mode in ('--display', '--unposted', '--pci-rom', '--compute-mem', '--refuse-mem', '--deferred-heap', '--deferred-refuse', '--routed', '--kms-oom',
                  '--scanout', '--scanout-dcb', '--scanout-oom', '--pm', '--pm-no-cap'):
         subprocess.run([str(binary), mode], check=True, cwd=ROOT, env=ENV)
     for chip in range(10):
         for fault in ('hang','bus','release','pci-power','pci-restore','post','heap','irq'):
             subprocess.run([str(binary), '--pm-fault', str(chip), fault], check=True, cwd=ROOT, env=ENV)
-        for fault in ('init', 'hang', 'close', 'bus', 'dma', 'mismatch', 'rom', 'irq-detach', 'irq-queue', 'irq-bus',
+        for fault in ('display-hang', 'display-bus', 'display-pause-hang', 'display-pause-bus',
+                      'display-reclaim-hang', 'display-reclaim-bus',
+                      'init', 'hang', 'close', 'bus', 'dma', 'mismatch', 'rom', 'irq-detach', 'irq-queue', 'irq-bus',
                       'irq-unhandled', 'aperture-map', 'aperture-unmap',
                       'scanout-hang', 'scanout-bus', 'scanout-start', 'scanout-restore', 'borrow-hang', 'borrow-bus'):
             subprocess.run([str(binary), '--fault', str(chip), fault], check=True, cwd=ROOT, env=ENV)
         for point in range(1, 9):
             subprocess.run([str(binary), '--flip-oom', str(chip), str(point)], check=True, cwd=ROOT, env=ENV)
     if '--mesa' in sys.argv:
-        mesa = load('mesa_build', ROOT / 'sdk/mesa/build.py')
-        nv = load('nv_recipe', ROOT / 'sdk/mesa/drivers/nouveau/recipe.py')
-        mlib = mesa.build(ROOT / 'build/host' / ('mesa-r128-ubsan' if ubsan else 'mesa-r128-sanitize'), sanitize=san)
-        includes = [a for p in [str(ROOT), str(ROOT / 'tests/host'), *mesa.includes(), *nv.nouveau_includes(ROOT)]
-                    for a in ('-I', p)]
-        e2e = out / 'mesa_nouveau_kernel_test'
-        subprocess.run(['clang', *common, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-D_GNU_SOURCE', '-D__user=',
-                        '-Wno-unused-parameter', '-Wno-unused-function', '-I', str(out), '-I', str(PORT),
-                        '-I', str(LINUX / 'drivers/gpu/drm/nouveau'), *includes,
-                        str(ROOT / 'tests/host/mesa_nouveau_kernel_test.c'), str(lib), f'-Wl,-rpath,{out}', str(mlib), '-lm', '-pthread',
-                        '-o', str(e2e)], check=True)
-        subprocess.run([str(e2e)], check=True, cwd=ROOT, env=ENV)
-        subprocess.run([str(e2e), '--agp'], check=True, cwd=ROOT, env=ENV)
-        subprocess.run([str(e2e), '--native'], check=True, cwd=ROOT, env=ENV)
-        subprocess.run([str(e2e), '--native-pm'], check=True, cwd=ROOT, env=ENV)
-        subprocess.run([str(e2e), '--agp-native-pm'], check=True, cwd=ROOT, env=ENV)
-        for chip in range(10):
-            for fault in ('--agp-hang', '--agp-bus'):
-                subprocess.run([str(e2e), fault, str(chip)], check=True, cwd=ROOT, env=ENV)
-
+        mesa_test(common, out, lib, san, ubsan, [])
 
 main()

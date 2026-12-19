@@ -140,32 +140,30 @@ static DWORD gate(DWORD call,DWORD op,DWORD address,DWORD unused)
     return 0;
 }
 struct u32_backend u32_backend={.gate=gate};
-extern int owner_mode_request(unsigned,uint32_t *);
+extern int owner_mode_request(unsigned,struct dd_lease *);
 static unsigned registry_restores;
 BOOL u32_wire(struct u32_window *w,UINT operation,const void *payload,UINT bytes,int reply)
 {
     assert(operation==DESK_V3_LEASE && bytes==16 && reply==-1);
     const uint8_t *p=payload;
-    unsigned acquire=desk_get32(p);
+    unsigned request=desk_get32(p), acquire=request&3u;
+    assert(!(request & ~(3u | DESK_V3_LEASE_KEEP_WINDOW | DESK_V3_LEASE_CDS | DESK_V3_LEASE_RESTORE)));
     if (acquire==DESK_V3_LEASE_BORROW) { assert(w!=u32_windows && u32_windows[0].lease.active); return 1; }
     assert(w==u32_windows);
-    /* CDS(NULL) now uses the explicit, immediate registry restore action.
-     * Exercise the real framebuffer revoke, with a cleared lease reply. */
-    if (acquire==DESK_V3_LEASE_RESTORE) {
-        assert(w->lease.active && !desk_get32(p+4) && !desk_get32(p+8) && !desk_get32(p+12));
+    /* CDS(NULL) uses the explicit, immediate registry restore action: an
+     * empty tuple. Exercise the real framebuffer revoke, with a cleared
+     * typed lease reply (the fields the mode bridge does not supply stay 0). */
+    if (request & DESK_V3_LEASE_RESTORE) {
+        assert(!acquire && w->lease.active && !desk_get32(p+4) && !desk_get32(p+8) && !desk_get32(p+12));
         registry_restores++;
-        acquire=0;
     }
-    /* The SDK reply gained a word; copy only from a complete reply-sized
-     * fixture, including zeroed fields the mode bridge does not supply. */
-    uint32_t tuple[sizeof(w->lease)/sizeof(uint32_t)]={0};
-    _Static_assert(sizeof(tuple)==sizeof(w->lease),"lease tuple size");
+    struct dd_lease lease={0};
     if (acquire) assert(acquire==DESK_V3_LEASE_CARRIER && desk_get32(p+4)==640 && desk_get32(p+8)==480 && desk_get32(p+12)==16);
     if (acquire && !desk_v3_lease_carrier_valid(u32_style(w),!!u32_wire_owner(w))) {
         SetLastError(87); return 0;
     }
-    if (owner_mode_request(acquire,tuple)) return 0;
-    memcpy(&w->lease,tuple,sizeof(w->lease));
+    if (owner_mode_request(acquire,&lease)) return 0;
+    w->lease=lease;
     return 1;
 }
 void owner_mode_cds(void)

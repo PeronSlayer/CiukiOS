@@ -614,3 +614,210 @@ backend or 3D qualification in its record hook. RIVA128 remains
 `R3D_NOT_IMPLEMENTED` with no backend. There is no synchronous 3D job or cached
 mode evidence to move/recheck. The existing software-3D refusal test remains
 regression evidence. See [the complete family audit](../validation/f7-bgqual.md).
+
+## fx-nvops admission boundary
+
+The current v3.3 port/PM completion at the top of this document supersedes
+the historical software-only paragraphs. It does not complete the separate
+requirement for the whole X.Org accelerated DDX as the operational 2D owner.
+The present v3.3 native provider owns scanout and borrowed nouveau_vieux
+rendering, while `nv2d/ddx/drm_linux.c` only transports nv61 devices/files.
+Those versioned KMS records cannot be shared by casting. The missing v3.3
+trusted display-file transport and DDX/front/DRI2/DOS/PM lifetime work, UMA
+ownership, and recovery after a hang are explicit remaining implementation
+obligations in [fx-nvops validation](../validation/fx-nvops.md).
+
+## fx-nvops continuation: trusted display files
+
+The original v3.3 authentication unit now builds whole alongside its KMS
+core (93 compile units, 142 original source pins). A private typed
+display-file transport runs the existing complete nouveau 1.0.1 DDX and
+libdrm 2.4.110 ABI16 path without sharing any NV61 Linux record. Host
+composition covers actual KMS, EXA solid/copy, authenticated DRI2 name
+import/swap, VT transitions and balanced teardown on all ten older chips,
+also under synthetic bridge identities. Checked mappings retain GEM/pin/
+TTM backing, and live files block native modes, PM and unload. Source
+patches fix GET_MAGIC allocation failure and SETCRTC temporary-mode
+allocation/cleanup; original bytes remain pinned.
+
+This does not replace the production native provider's CPU 2D: the DDX
+front still needs reconciliation with its existing retained BO publication,
+GL borrow, DOS and PM transactions. UMA and same-mode hang recovery remain
+open. See the continuation in [the validation record](../validation/fx-nvops.md).
+
+## fx-nvops continuation: operational DDX front and retained lifetime
+
+The native provider now runs the same complete nouveau 1.0.1 DDX through
+the retained v3.3 DRM device. `mesa_platform.c` selects the original DDX
+Probe/PreInit/ScreenInit and EXA fill/copy/sync; it no longer constructs a
+competing private scanout for this provider. `mesa/display.c` obtains the
+front from the actual original KMS CRTC/framebuffer/BO graph, checks its
+master/heap/pin ownership and hardware scanout address, and gives GL a
+server-owned reference to that same BO. Window presents check the front's
+actual byte extent. Admission compares the exact original channel set,
+including the DDX channel, after the disposable GL context leaves.
+
+Persistent DDX TTM views detach with GEM references and pins retained before
+front publication or sleep. A registry view delegates only the new fbdev
+front into the retained heap VA; it closes before parent claim retirement.
+All DDX map addresses must be reproduced before callbacks resume. GL
+borrowers exclude CRTC/framebuffer replacement, flips, master withdrawal,
+sleep and teardown. The existing presenter/device reservation covers DDX,
+GL, DOS mode-provider return, IRQ, retained PCI PM and module handback.
+The original saved display is restored only after DDX files/maps have left.
+
+Programming sources remain Linux v3.3 `drm_crtc.c`, `nouveau_display.c`,
+`nv04_display.c`, `nouveau_drv.c` and the complete 1.0.1 DDX, with private
+libdrm 2.4.110's ABI16 path and Mesa 7.11.2 nouveau_vieux. No donor byte,
+source inventory or public ABI changes. Host composition exercises both
+16/32-bit Mesa rendering and repeated PCI/AGP retained-PM cycles on all ten
+discrete chip models. The actual native display/fbdev and concurrency
+fixtures cover delegated front publication and DOS/console return using
+modeled upstream callbacks; they are separate from the complete DRM/DDX
+GPU composition. Exact results are in `build/codex/nvops-report.md`.
+
+This supersedes the production CPU-2D/borrowed-GL/PM integration hold in the
+previous section. UMA backing ownership, same-mode hang recovery, forced
+DDX options/WFB/rotated shadows and NV61 platform-service reconciliation
+remain whole-family admission obligations.
+
+The subsequent cursor continuation removes HWCursor=false and exposes the
+original DDX KMS image/colour/move/show path through native accel_ops. Native
+bitmap/colour conversion is shared with the NV61 platform in the private
+`nv2d/ddx_cursor.h`; original upload/programming stays in the full drivers.
+Shared-server cursor registration supports the original ScreenInit ordering
+before vtSema, while runtime callbacks retain VT checks. See the latest
+cursor section of [nouveau-ddx-port.md](nouveau-ddx-port.md).
+
+Startup boundary: the DDX is the active 2D owner after the native provider
+is adopted. Ordinary boot acceleration still starts the classic adapter
+until a native mode/console transaction selects that provider
+(`adapter.c:start/desktop_presented`, `mesa_platform.c:prepare`). Automatic
+DDX console adoption before any GL request is not wired for this older
+personality and remains part of whole-family A1 admission.
+
+## fx-nvops continuation: automatic boot console adoption
+
+The first completed classic desktop frame now queues a bounded idle task
+that runs the existing display console adoption transaction. It requires
+the same bound module, native provider and framebuffer generation when it
+executes, and holds the display binding while the existing global DRM
+reservation serializes adoption. Notification itself never revokes fbdev.
+A busy refusal may retry on a later frame; a real transaction result is
+remembered for its resulting generation. Worker allocation refusal leaves
+the classic desktop available. Module stop/unload refuses a live worker;
+its finished task is reaped only after it becomes a zombie.
+
+This supersedes only the unwired automatic-start boundary above. The
+attempted DDX rotation integration exposed the movable-BO CPU-view gap
+described in [nouveau-ddx-port.md](nouveau-ddx-port.md). UMA ownership, same-mode
+hang recovery and the remaining native multihead/vblank/page-flip services
+still prevent whole-family admission. No public SDK or syscall ABI changes.
+
+## fx-nvops continuation: movable display mappings
+
+Native display mappings now follow original GEM mmap lifetime: retained
+references and stable virtual addresses, with original TTM placement and
+eviction still active. The native owner maps arbitrary pinned RAM pages
+and live VRAM heap pages with their existing cache attributes. The adapter
+refreshes the mappings before returning from serialized driver operations,
+and revokes/restores them for publication and retained PM. Extra native
+placement pins are removed; original KMS/channel pins are preserved.
+Temporary original TTM kmaps reserve the BO before touching its LRU state.
+
+The complete original DDX/server/DRM composition exercises explicit
+VRAM/GART moves on noncontiguous pages, stable shared CPU stores, rotation,
+unrotation and subsequent retained PM/2D reuse. The front may repin at a
+different physical VRAM offset; fresh native publication reads the actual
+original CRTC/BO graph. Reference, cursor, DRI2, VT and teardown checks
+remain mandatory. See the latest [DDX contract](nouveau-ddx-port.md) and
+[validation](../validation/fx-nvops.md) for precise evidence and limits.
+UMA ownership, same-mode recovery, native multiple/different scanout
+publication and vblank/page-flip scheduling remain admission work.
+
+## fx-gpunv: render minor on the v3.3 device (2026-12-19)
+
+Lead decision of 2026-12-19 (fx-nvops directive, "Restart and lead
+decisions", item 2): the nv2d backend gets the render-node client that
+fx-drmrender (merge `658c955e5`) gave the Linux v6.1 families, so NV04-NV2x
+open a capability (probe) screen and Direct3D (wined3d) finds a HAL on real
+hardware. Before this, `nv_mesa_drm_driver` had no `open_render`, so drm.c
+answered a render OPEN with `-EOPNOTSUPP` and the probe screen was refused.
+
+Upstream behaviour followed (Linux v6.1.100, vendored in
+`third_party/linux-drm-6.1.100` and `third_party/linux-nouveau-6.1.100`):
+
+- `drm_file.c` `drm_open_helper` on a `DRM_MINOR_RENDER` minor: the file
+  never becomes master and needs no authentication.
+- `drm_ioctl.c` `drm_ioctl_permit` (531-553): `DRM_ROOT_ONLY` needs
+  `CAP_SYS_ADMIN`; `DRM_AUTH` is waived for a render client; `DRM_MASTER`
+  needs the current master (a render file never is); an entry without
+  `DRM_RENDER_ALLOW` is refused with `-EACCES`.
+- `nouveau_drm.c` `nouveau_ioctls[]` (1183-1198): every nouveau ioctl
+  carries `DRM_RENDER_ALLOW` except `SETPARAM`; `drm_ioctl.c`
+  `drm_ioctls[]` 650-652: `GEM_CLOSE` carries it, `GEM_FLINK` and
+  `GEM_OPEN` do not.
+
+Linux v3.3 predates render nodes (they arrived in v3.12), so the v3.3 port
+takes the v6.1 flags:
+
+| Piece | Kind | What it does |
+| --- | --- | --- |
+| `nv2d/mesa/patches/nouveau_channel.c.patch` | derived-copy patch (recorded in `third_party/linux-nouveau-3.3/PATCHES.md`) | adds `DRM_RENDER_ALLOW` to the v3.3 `nouveau_ioctls[]` entries that carry it in v6.1; the v3.3 flags stay, so the primary client keeps its v3.3 checks |
+| `nv2d/mesa/include/ciuki_nouveau_drm.h` | glue header | `DRM_RENDER_ALLOW` = BIT(5) (v6.1.100 `drm_ioctl.h`), `DRM_MINOR_RENDER` = 3 |
+| `nv2d/mesa/device.c` `run_ioctl` | glue | `drm_ioctl_permit` of v6.1.100 for a file of the render minor; the v3.3 check for every other file |
+| `nv2d/mesa/device.c` `nv_mesa_render_open/close/wire/control_ref` | glue | a render file is `ciuki_nv_file_open` (v3.3 `drm_open_helper`: `drm_gem_open`, `nouveau_open`) on the render minor, never master, not authenticated; close proves its channels idle, then `ciuki_nv_file_close` (v3.3 `drm_release`: `nouveau_preclose` frees its channels, `drm_gem_release` its handles) |
+| `nv2d/mesa_owner.c` `open_render` | glue | drm.h `open_render`: the request laid out as for QUERY (no lease object named), the file opened on the owner's retained device inside one presenter section |
+| `nv2d/mesa_platform.c` `native_render_device` | glue | the published native device, under the same conditions as a borrow, without a drawable or the DDX sync |
+
+Ownership rules:
+
+- A render file opens beside the server's files, the display files and a
+  borrowed (lease holder's) client. It never loads, borrows or hands over a
+  device and owns only what it creates. It gets no DRI2 buffer, name, swap
+  or present: the private `CM_NOUVEAU_SWAP` and `CM_NOUVEAU_ADMISSION`, and
+  drm.c's present, upload, buffers, vblank and ages kinds, answer `-EACCES`.
+- `BO_WRITE`/`BO_READ` reach the file's own handles only, as a render
+  node's mmap of its own GEM offsets.
+- Its channels and submissions are kept out of the borrowed client's
+  admission evidence (`admission_channel_set`, `render_pushbufs`,
+  `render_reads`), so a probe beside a game cannot satisfy or break the
+  game's provisional check.
+- `nv_mesa_destroy` and `nv_mesa_suspend` answer `-EBUSY` while a render
+  file is open. The owner stop (`nv2d_mesa_owner_stop`) closes the render
+  clients first through `drm_close_excluded`, before the native display
+  pauses, switches mode or ends, so a DOS session, a mode change and the
+  desktop stop close every probe as fx-drmrender does for nouveau61,
+  vmwgfx and radeon.
+- A render file whose channel does not idle at its close (a hang) answers
+  `-EIO`: the file stays retained with the lost device and the service is
+  quarantined, as for the lease holder's client.
+- Process exit reaps the file through drm.c (`drm_reap`).
+
+No ABI, syscall or message number changed: the render token
+(`CIUKI_DRM_RENDER_TOKEN`) and drm.h `open_render` are fx-drmrender's.
+
+The ioctls the NV04-NV2x capability screen issues (Mesa 7.11.2
+`nouveau_screen.c`/`nv04_context.c`/`nv10_context.c`/`nv20_context.c`/
+`nv04_surface.c` on libdrm 2.4.33 `libdrm_nouveau`, vendored in
+`third_party/libdrm-nouveau`), with their Linux v6.1.100 render-node flag:
+
+| Ioctl | Issued by | v6.1.100 flag |
+| --- | --- | --- |
+| `VERSION` | `nouveau_device_open_existing` (`drmGetVersion`; answered by `sdk/mesa/dri_platform.c` from the device record) | `DRM_RENDER_ALLOW` (core table) |
+| `NOUVEAU_GETPARAM` ×5 (VM_VRAM_BASE, FB_SIZE, AGP_SIZE, CHIPSET_ID, HAS_BO_USAGE) | `nouveau_device_open_existing` | `DRM_RENDER_ALLOW` |
+| `NOUVEAU_CHANNEL_ALLOC` | `nouveau_channel_alloc` | `DRM_RENDER_ALLOW` |
+| `NOUVEAU_GEM_INFO` (notifier BO) | `nouveau_bo_wrap` in `nouveau_channel_alloc` | `DRM_RENDER_ALLOW` |
+| `NOUVEAU_GEM_CPU_PREP` / `CPU_FINI` | `nouveau_bo_map` (through `nouveau_bo_wait`) / `nouveau_bo_unmap` | `DRM_RENDER_ALLOW` |
+| `NOUVEAU_GROBJ_ALLOC` (null object 0x0030; 3D, M2MF, SURF2D, ROP, pattern, GDI, swizzled surface, SIFM objects) | `nouveau_channel_alloc`, `nv04/nv10/nv20_context_create`, `nv04_surface_init` | `DRM_RENDER_ALLOW` |
+| `NOUVEAU_NOTIFIEROBJ_ALLOC` | `nv04_surface_init` | `DRM_RENDER_ALLOW` |
+| `NOUVEAU_GEM_NEW` (push buffers, then objects) | `nouveau_bo_kalloc` (from `nouveau_pushbuf_init` and `nouveau_bo_new`) | `DRM_RENDER_ALLOW` |
+| `NOUVEAU_GEM_PUSHBUF` (nr_push 0, then submits) | `nouveau_pushbuf_init_call`, `nouveau_pushbuf_flush` | `DRM_RENDER_ALLOW` |
+| `GEM_CLOSE` | `nouveau_bo_kfree` | `DRM_RENDER_ALLOW` (core table) |
+| `NOUVEAU_GPUOBJ_FREE`, `NOUVEAU_CHANNEL_FREE` | context and channel destruction | `DRM_RENDER_ALLOW` |
+
+Not issued by a capability screen: `NOUVEAU_SETPARAM` (no render flag),
+`GEM_FLINK` and `GEM_OPEN` (`DRM_AUTH` only); a render file gets `-EACCES`
+for all three, as on a Linux render node. Host evidence:
+`tests/host/test_nv2d_render.py` (NV04 and NV20 models) in
+[the validation record](../validation/fx-nvops.md).

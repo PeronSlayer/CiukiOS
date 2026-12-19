@@ -71,6 +71,8 @@
  * (D1/D2: one owner of PFIFO/PGRAPH per board). Records:
  * "[3d] nouveau61 bind ...", "[3d] nouveau61 attempt ...". */
 #include <ciuki/kernel.h>
+#include <ciuki/display.h>
+#include <ciuki/power_source.h>
 #include <ciuki/mtrr.h>
 #include <ciuki/cpu.h>
 #include <ciuki/mm.h>
@@ -90,6 +92,7 @@
 #include "../render3d_probe_worker.h"  /* round 10: the bind after the desktop's first frame */
 #include "../attempt_session.h"        /* round 10: the ASD session marker of the bind */
 #include "ddx/nouveau_port.h"
+#include "ddx_cursor.h"
 #include "ddx/drm_linux.h"
 
 /* adapter.c: the owner's state and lending path (shared with mesa_platform.c). */
@@ -201,55 +204,63 @@ static bool owner_valid(void)
 }
 static void lose(void) { nv.lost = true; }
 
-/* ---- PCI configuration of the owner's function ---------------------------- */
-static uint32_t cfg_address(int where)
+/* ---- PCI configuration: the shared bound-owner backend ---------------- */
+#include "mesa_pci.h"
+static int config_peer_read(void *ctx, uint16_t bdf, unsigned offset, unsigned width, uint32_t *value)
 {
-    const struct pci_func *p = nv.pci;
-    return 0x80000000u | (uint32_t)p->bus << 16 | (uint32_t)p->dev << 11 | (uint32_t)p->fn << 8 | ((uint32_t)where & 0xfcu);
+    (void)ctx;
+    return nv2d_pci_read(nv.lost, bdf, offset, width, value);
 }
-static uint32_t cfg_read32(int where) { outl(0xcf8, cfg_address(where)); return inl(0xcfc); }
-/* The Command register is written as a word (Linux pci_write_config_word):
- * a dword write would also write the Status register, whose error bits are
- * write-1-to-clear (PCI Local Bus 3.0 6.2.3), and clear them. */
-static void cfg_write_command(uint16_t v) { outl(0xcf8, cfg_address(4)); cpu_outw(0xcfc, v); }
-
 static int config_read(void *ctx, int where, uint32_t *value, int bytes)
 {
     (void)ctx;
-    if (!nv.pci || where < 0 || where > 255 || (bytes != 1 && bytes != 2 && bytes != 4) || (where & (bytes - 1)))
-        return -EINVAL;
-    uint32_t f = irq_save();
-    uint32_t d = cfg_read32(where);
-    irq_restore(f);
-    d >>= 8u * ((uint32_t)where & 3u);
-    *value = bytes == 4 ? d : bytes == 2 ? d & 0xffffu : d & 0xffu;
-    return 0;
+    if (!nv.pci) return -ENODEV;
+    /* Configuration remains reachable for DMA disable after MMIO loss. */
+    return nv2d_pci_read(false, (uint16_t)nv.pci->bus << 8 | nv.pci->dev << 3 | nv.pci->fn,
+                        (unsigned)where, (unsigned)bytes, value);
 }
-/* nvkm writes configuration space only for bus mastering (pci_set_master);
- * anything else is refused and recorded (D9: no write the owner did not
- * review reaches the function). */
 static int config_write(void *ctx, int where, uint32_t value, int bytes)
 {
     (void)ctx;
-    if (!nv.pci || where != 4 || bytes != 2) {
-        klog("[3d] nouveau61 config write refused where=%d bytes=%d", where, bytes);
-        return -EPERM;
+    if (!nv.pci) return -ENODEV;
+    if (nv.lost) {
+        /* Loss never authorizes other writes or another DMA enable. */
+        if (where != 4 || bytes != 2 || (value & 4u)) return -EIO;
+        int e = nv2d_pci_master_command(0);
+        if (!e) nv.master = false;
+        return e;
     }
-    uint32_t f = irq_save();
-    uint32_t d = cfg_read32(4);
-    int e = ((d ^ value) & 0xfffbu) ? -EPERM : 0;
-    if (!e) cfg_write_command((uint16_t)value);
-    irq_restore(f);
-    if (e) klog("[3d] nouveau61 command write refused old=%04x new=%04x", d & 0xffffu, value & 0xffffu);
+    uint16_t bdf = (uint16_t)nv.pci->bus << 8 | nv.pci->dev << 3 | nv.pci->fn;
+    int e = nv2d_pci_write(nv.lost, bdf, (unsigned)where, (unsigned)bytes, value);
+    if (!e && where == 4 && bytes == 2) {
+        uint32_t got;
+        e = config_read(NULL, where, &got, bytes);
+        if (!e && got != (value & 0xffffu)) e = -EIO;
+        /* Clearing DMA ownership requires verified Command readback. */
+        if (!e) nv.master = !!(value & 4u);
+    }
     return e;
 }
 static int bus_master(void *ctx, int enabled)
 {
     uint32_t value;
     int e = config_read(ctx, 4, &value, 2);
-    if (!e && (value == 0xffffu || !(value & 2u))) e = -EIO;
-    if (!e) e = config_write(ctx, 4, enabled ? value | 4u : value & ~4u, 2);
-    nv.master = enabled && !e;
+    if (e || value == 0xffffu) {
+        /* An inaccessible bound function cannot prove DMA is disabled. */
+        if (nv.pci) nv.master = true;
+        return e ? e : -EIO;
+    }
+    if (value & 4u) nv.master = true;
+    /* Disabling DMA must also work after memory decode was withdrawn.
+     * Only enabling a new writer requires a live MMIO decoder. */
+    if (enabled && !(value & 2u)) e = -EIO;
+    if (!e) {
+        /* An enable may have reached hardware even when its readback
+         * fails. Keep that possible writer until a verified disable. */
+        if (enabled || (value & 4u)) nv.master = true;
+        e = config_write(ctx, 4, enabled ? value | 4u : value & ~4u, 2);
+        if (!e) nv.master = enabled != 0;
+    }
     return e;
 }
 
@@ -414,12 +425,37 @@ static void port_out(void *ctx, uint16_t port, uint8_t value)
     if (port >= 0x3b0 && port <= 0x3df) outb(port, value);
     else lose();
 }
+static int panel_edid(void *ctx,uint8_t *out,unsigned bytes)
+{
+    (void)ctx;
+    if (!out || !owner_valid()) return -ENODEV;
+    return display_monitor_acpi_panel_edid(out,bytes);
+}
+static int lid_open(void *ctx)
+{
+    (void)ctx;
+    if (!owner_valid()) return -ENODEV;
+    uint32_t lid=power_source_lid();
+    return lid<=1 ? (int)lid : -ENODEV;
+}
+static int system_supplied(void *ctx)
+{
+    (void)ctx;
+    if (!owner_valid()) return -ENODEV;
+    struct power_source_snapshot source;
+    power_source_snapshot(&source);
+    if (source.error) return source.error;
+    if (!source.active) return 1; /* Linux: no supply class devices, mains */
+    if (source.status.ac == POWER_SOURCE_UNKNOWN) return -ENODEV;
+    return source.status.ac == 0 ? 0 : source.status.ac <= 2 ? 1 : -ENODEV;
+}
 /* Round 4: allocation, time, pages, DMA and the log are the shared layer's
  * kernel platform (struct linuxdrm_platform); the owner gives the module only
  * its function's registers, configuration cycles and VGA ports. */
 static const struct nv61_io io = {.read = read32, .write = write32, .read16 = read16, .write16 = write16,
-    .read8 = read8, .write8 = write8, .config_read = config_read, .config_write = config_write,
-    .port_in = port_in, .port_out = port_out, .bus_master = bus_master};
+    .read8 = read8, .write8 = write8, .config_read = config_read, .config_write = config_write, .peer_read = config_peer_read,
+    .port_in = port_in, .port_out = port_out, .bus_master = bus_master,
+    .panel_edid = panel_edid, .lid_open = lid_open, .system_supplied = system_supplied};
 
 /* D3: the 3D heap is the VRAM from the first 1 MiB boundary after the
  * scanout to the owner's tail (nv2d_tail_bytes); nvkm's RAMIN reservation
@@ -481,8 +517,11 @@ static int config_of(struct nv61_config *c)
         .devfn = (uint8_t)(p->dev << 3 | p->fn), .irq = p->irq_line};   /* round 8: cookie_reserve */
     /* capabilities list (PCI 3.0 6.7): AGP 0x02, PCI Express 0x10 */
     if (!config_read(NULL, 6, &status, 2) && (status & 0x10u) && !config_read(NULL, 0x34, &cap, 1))
-        for (int n = 0; cap >= 0x40 && n < 48; n++) {
+        /* Linux __pci_find_next_cap_ttl normalizes every pointer, also
+         * the first one, before reading its header. */
+        for (int n = 0; (cap &= 0xfcu) >= 0x40 && n < 48; n++) {
             if (config_read(NULL, (int)cap, &id, 2)) break;
+            if ((id & 0xff) == 0xff) break; /* inaccessible header, as Linux */
             if ((id & 0xff) == 0x02) c->agp = 1;
             if ((id & 0xff) == 0x10) c->pcie = 1;
             cap = (id >> 8) & 0xfcu;
@@ -667,7 +706,7 @@ static int module_down(void)
         if (e) lose();
         else nv.port = NULL;
     }
-    if (nv.master) (void)bus_master(NULL, 0);
+    if (nv.master && bus_master(NULL, 0)) { lose(); e = -EIO; }
     if (!e && !nv.lost) io_revoke_all();   /* round 8: nothing of the module maps the heap any more */
     claim_release(&nv.ramin, !e && !nv.lost);
     claim_release(&nv.bar0_tail, !e && !nv.lost);
@@ -707,7 +746,10 @@ static int port_up(struct nv61_config *cfg, bool *lent, int *created)
         bar_sizes();
         e = config_of(cfg);
     }
-    if (!e) e = map_windows(cfg, nv2d_architecture(nv.view.device) >= 0x40 || (nv.view.device & 0xfff0) == 0x00f0);
+    /* engine.device is already resolved through the donor's PCX identity
+     * register. nvkm selects nv04 versus nv40 instance memory from that
+     * GPU, not from the bridge's 00f-series PCI alias. */
+    if (!e) e = map_windows(cfg, nv2d_architecture(nv.view.device) >= 0x40);
     if (!e) e = cookie_reserve(cfg);
     if (!e) {
         struct linuxdrm_owner owner;
@@ -720,6 +762,7 @@ static int port_up(struct nv61_config *cfg, bool *lent, int *created)
         if (!e) e = *created = nv.display ? nv61_bind_display(&io, cfg, &owner, &port) :
                                            nv61_bind(&io, cfg, &owner, &port);
         if (!e) nv.port = port;
+        else if (e == -EIO || e == -ETIMEDOUT) lose();
     }
     return e;
 }
@@ -793,7 +836,9 @@ int nv2d_nv61_owner_stop(void)
     int e = module_down();             /* round 10: the module bound since the detection */
     nv.stopping = false;
     if (e && e != -EIO) return stop_refused(e);
-    if (nv.display && e) return stop_refused(e);
+    /* A legacy rendering-only owner may prove its engines idle below,
+     * but cannot take them back while PCI DMA disable is unproved. */
+    if (e && (nv.display || nv.master)) return stop_refused(e);
     if (nv.loaded) nv.r3.unloads++;
     nv.loaded = false;
     nv.owner.device = NULL;
@@ -846,7 +891,8 @@ static int ddx_sync(void *ctx)
     return e;
 }
 static bool ddx_cpu(void *ctx) { (void)ctx; return nv.published && nv.ddx_idle && owner_valid(); }
-static unsigned ddx_caps(void *ctx) { (void)ctx; return nv.published && owner_valid() ? 1u : 0; }
+static unsigned ddx_caps(void *ctx)
+{ (void)ctx; return nv.published && owner_valid() ? 1u | (nouveau_ddx_cursor_capable(nv.ddx) ? 2u : 0) : 0; }
 /* One GEM scanout BO holds the primary and its resident rows. The kernel
  * GEM allocator owns/excludes the whole BO inside the existing heap claim;
  * neither the legacy 2D heap nor a second MMIO claim may alias that storage. */
@@ -963,9 +1009,24 @@ static int ddx_copy(void *ctx, const struct fb_rect *r, int32_t x, int32_t y)
     if (!e) nv.view.engine->operations++;
     return e;
 }
+static int ddx_cursor_set(void *ctx, const struct accel_cursor *c)
+{
+    (void)ctx;
+    if (!ddx_cpu(NULL)) return -EIO;
+    nv.ddx_idle=false;
+    int e=ddx_result(nv2d_ddx_cursor_set(nv.ddx,c,fbdev_get()));
+    nv.ddx_idle=!e || e==-EINVAL || e==-EOPNOTSUPP;
+    return e;
+}
+static int ddx_cursor_move(void *ctx, int32_t x, int32_t y)
+{ (void)ctx; return ddx_cpu(NULL) ? ddx_result(nouveau_ddx_cursor_move(nv.ddx,x,y)) : -EIO; }
+static int ddx_cursor_show(void *ctx, bool show)
+{ (void)ctx; return ddx_cpu(NULL) ? ddx_result(nouveau_ddx_cursor_show(nv.ddx,show)) : -EIO; }
+static int ddx_cursor_off(void *ctx) { return ddx_cursor_show(ctx,false); }
 static const struct accel_ops ddx_accel = {
     .sync=ddx_sync, .copy_rect=ddx_copy, .fill_rect=ddx_fill, .stop=owner_stop,
-    .cpu_ready=ddx_cpu, .capabilities=ddx_caps,.offscreen=ddx_resident_rows,
+    .cpu_ready=ddx_cpu, .capabilities=ddx_caps, .offscreen=ddx_resident_rows,
+    .cursor_set=ddx_cursor_set, .cursor_move=ddx_cursor_move, .cursor_show=ddx_cursor_show, .cursor_off=ddx_cursor_off,
     .resident_release=ddx_resident_release,.flip=ddx_flip,.wait_vblank=ddx_vblank,.panic_home=ddx_panic_home,.write_rect=ddx_write_rows
 };
 static const struct accel_ops *ddx_fallback(void)
@@ -1136,6 +1197,39 @@ static int bind_state(uint32_t generation)
     if (nv.failed == generation) return -ENODEV;                      /* failed in this mode: no retry */
     return nv.probing ? -EBUSY : 1;
 }
+/* fx-nvops final round: the sensors nouveau_hwmon.c registered at the bind
+ * (its hwmon device, the module's hwmon.c), as the v3.3 port's bind logs
+ * its temperatures (mesa_platform.c native_attribute_diagnostics): every
+ * *_input of the temperature, fan and voltage channels and pwm1, bounded. */
+static bool attribute_logged(const char *name)
+{
+    size_t n = strlen(name);
+    if (!strncmp(name, "pwm1", sizeof("pwm1"))) return true;
+    if (n < 8 || strncmp(name + n - 6, "_input", sizeof("_input"))) return false;
+    return !strncmp(name, "temp", 4) || !strncmp(name, "fan", 3) || !strncmp(name, "in", 2);
+}
+static void attribute_diagnostics(struct nv61 *port)
+{
+    struct nv61_attribute a;
+    uint32_t after = 0;
+    unsigned logged = 0;
+    int e;
+    while (logged < 16 && !(e = nv61_attribute_next(port, after, &a))) {
+        after = a.id;
+        if (!attribute_logged(a.name)) continue;
+        char value[48];
+        int r = nv61_attribute_read(port, a.id, value, sizeof(value));
+        if (r >= 0) {
+            if (r && value[r - 1] == '\n') value[r - 1] = 0;
+            klog("[3d] nouveau61 attribute device=%s name=%s value=%s", a.device, a.name, value);
+        } else klog("[3d] nouveau61 attribute device=%s name=%s error=%d", a.device, a.name, r);
+        logged++;
+    }
+    struct nv61_hwmon_stats hs;
+    nv61_hwmon_get_stats(port, &hs);
+    klog("[3d] nouveau61 hwmon devices=%u files=%u registered=%u refused=%u logged=%u", hs.devices, hs.files,
+         hs.registered, hs.refused, logged);
+}
 static int bind_board(uint32_t generation, const char *why)
 {
     int state = bind_state(generation);
@@ -1181,6 +1275,7 @@ static int bind_board(uint32_t generation, const char *why)
     if (!e && !nv.port) e = -EIO;
     if (!e) e = nv61_smoke(nv.port);
     if (nv.port) nv61_get_stats(nv.port, &st);
+    if (!e) attribute_diagnostics(nv.port);
     if (e) (void)module_down();
     nv.probed = true;
     nv.result = e;

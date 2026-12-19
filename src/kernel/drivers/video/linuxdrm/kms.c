@@ -8,8 +8,8 @@
  *  - the i2c core the modules' DDC buses use (drivers/i2c/i2c-core-base.c:
  *    i2c_add_adapter/i2c_add_numbered_adapter/i2c_del_adapter, the bus lock
  *    operations, and __i2c_transfer's retry loop with adapter->timeout and
- *    adapter->retries); clients and i2c drivers are not instantiated
- *    (registration: ciuki_linuxdrm.h).
+ *    adapter->retries); explicit clients bind the complete registered
+ *    drivers with checked device/managed-resource lifetimes.
  *
  * Below them: the D3 mode policy (bind, ioctl and unbind hooks device.c
  * calls) and the mode provider's seam (linuxdrm.h). */
@@ -88,7 +88,178 @@ void *ldrm_memdup_user(const void __user *src, size_t len)
 
 /* ---- i2c core ------------------------------------------------------------------ */
 static LIST_HEAD(adapters);
+static LIST_HEAD(i2c_drivers);
 static int next_nr;
+
+static bool adapter_registered(const struct i2c_adapter *a)
+{
+    const struct i2c_adapter *at;
+    list_for_each_entry(at, &adapters, ldrm_node) if (at == a) return true;
+    return false;
+}
+
+static bool i2c_driver_registered(const struct i2c_driver *d)
+{
+    const struct i2c_driver *at;
+    list_for_each_entry(at, &i2c_drivers, ldrm_node) if (at == d) return true;
+    return false;
+}
+
+static const struct i2c_device_id *i2c_id(const struct i2c_driver *d, const struct i2c_client *c)
+{
+    const struct i2c_device_id *id = d->id_table;
+    for (; id && id->name[0]; id++) if (!strcmp(id->name, c->name)) return id;
+    return NULL;
+}
+
+/* Linux i2c_device_probe: driver identity is visible inside probe. Only
+ * probe-created managed resources exist on these explicitly created clients;
+ * release the complete group on refusal and on detach. */
+static void i2c_bind(struct i2c_driver *d, struct i2c_client *c)
+{
+    const struct i2c_device_id *id = i2c_id(d, c);
+    if (c->dev.driver || !id) return;
+    c->irq = c->init_irq;
+    c->dev.driver = &d->driver;
+    struct ldrm_callback cb;
+    uintptr_t fn = d->probe_new ? (uintptr_t)d->probe_new : (uintptr_t)d->probe;
+    ldrm.stats.i2c_probes++;
+    ldrm_callback_begin(&cb, c, fn);
+    int ret = d->probe_new ? d->probe_new(c) : d->probe ? d->probe(c, id) : -EINVAL;
+    ldrm_callback_end(&cb);
+    if (ret) {
+        ldrm.stats.i2c_probe_failures++;
+        ldrm_devres_release_all(&c->dev);
+        c->dev.driver = NULL;
+        dev_set_drvdata(&c->dev, NULL);
+    }
+    ldrm_record("[linuxdrm] i2c client %s addr %x on %s: driver %s probe=%d",
+                c->name, c->addr, c->adapter->name, c->dev.driver ? d->driver.name : "none", ret);
+}
+
+static void i2c_unbind(struct i2c_client *c)
+{
+    if (!c->dev.driver) return;
+    struct i2c_driver *d = to_i2c_driver(c->dev.driver);
+    if (d->remove) {
+        struct ldrm_callback cb;
+        ldrm_callback_begin(&cb, c, (uintptr_t)d->remove);
+        d->remove(c);
+        ldrm_callback_end(&cb);
+    }
+    ldrm_devres_release_all(&c->dev);
+    c->dev.driver = NULL;
+    dev_set_drvdata(&c->dev, NULL);
+}
+
+static void i2c_client_release(struct device *d) { kfree(to_i2c_client(d)); }
+
+struct i2c_client *i2c_new_client_device(struct i2c_adapter *a, const struct i2c_board_info *b)
+{
+    if (!adapter_registered(a)) return ERR_PTR(-ENODEV);
+    if (!b || !b->type[0] || strnlen(b->type, I2C_NAME_SIZE) == I2C_NAME_SIZE ||
+        ((b->flags & I2C_M_TEN) ? b->addr > 0x3ff : !b->addr || b->addr > 0x7f)) return ERR_PTR(-EINVAL);
+    struct i2c_client *c;
+    list_for_each_entry(c, &a->ldrm_clients, ldrm_node)
+        if (c->addr == b->addr && !((c->flags ^ b->flags) & (I2C_CLIENT_TEN | I2C_CLIENT_SLAVE)))
+            return ERR_PTR(-EBUSY);
+    c = kzalloc(sizeof(*c), GFP_KERNEL);
+    if (!c) return ERR_PTR(-ENOMEM);
+    c->adapter = a; c->flags = b->flags; c->addr = b->addr;
+    memcpy(c->name, b->type, sizeof(c->name));
+    c->init_irq = b->irq;
+    c->dev.parent = &a->dev; c->dev.platform_data = b->platform_data;
+    c->dev.init_name = c->name;
+    device_initialize(&c->dev);
+    c->dev.release = i2c_client_release;
+    int ret = device_add(&c->dev);
+    if (ret) { put_device(&c->dev); return ERR_PTR(ret); }
+    list_add_tail(&c->ldrm_node, &a->ldrm_clients);
+    ldrm.stats.i2c_clients++;
+    struct i2c_driver *d;
+    list_for_each_entry(d, &i2c_drivers, ldrm_node) i2c_bind(d, c);
+    return c;
+}
+
+void i2c_unregister_device(struct i2c_client *c)
+{
+    if (IS_ERR_OR_NULL(c) || !device_is_registered(&c->dev)) return;
+    i2c_unbind(c);
+    list_del_init(&c->ldrm_node);
+    ldrm.stats.i2c_clients--;
+    device_del(&c->dev);
+    put_device(&c->dev);
+}
+
+int i2c_register_driver(struct module *owner, struct i2c_driver *d)
+{
+    if (!d || !d->driver.name || !d->driver.name[0] || !d->id_table) return -EINVAL;
+    struct i2c_driver *at;
+    list_for_each_entry(at, &i2c_drivers, ldrm_node)
+        if (at == d || !strcmp(at->driver.name, d->driver.name)) return -EBUSY;
+    d->driver.owner = owner;
+    list_add_tail(&d->ldrm_node, &i2c_drivers);
+    struct i2c_adapter *a;
+    list_for_each_entry(a, &adapters, ldrm_node) {
+        struct i2c_client *c;
+        list_for_each_entry(c, &a->ldrm_clients, ldrm_node) i2c_bind(d, c);
+    }
+    return 0;
+}
+
+void i2c_del_driver(struct i2c_driver *d)
+{
+    if (!i2c_driver_registered(d)) return;
+    list_del_init(&d->ldrm_node);
+    struct i2c_adapter *a;
+    list_for_each_entry(a, &adapters, ldrm_node) {
+        /* Remove may unregister a sibling client (a dual-link encoder).
+         * Never carry a next-client pointer across that callback. */
+        for (;;) {
+            struct i2c_client *c, *bound = NULL;
+            list_for_each_entry(c, &a->ldrm_clients, ldrm_node)
+                if (c->dev.driver == &d->driver) { bound = c; break; }
+            if (!bound) break;
+            i2c_unbind(bound);
+        }
+    }
+}
+
+/* No callbacks run during the module-reference scan. Device/devres and
+ * active callback storage also participate in the existing core scanners. */
+unsigned ldrm_i2c_references(uint32_t lo, uint32_t hi)
+{
+    unsigned n = 0;
+    unsigned long fl = ldrm_irq_save();
+    const struct i2c_adapter *a;
+    list_for_each_entry(a, &adapters, ldrm_node) {
+        n += ldrm_reference(a,lo,hi) + ldrm_reference(a->algo,lo,hi) + ldrm_reference(a->algo_data,lo,hi) +
+            ldrm_reference(a->owner,lo,hi) + ldrm_reference(a->lock_ops,lo,hi);
+        if (a->algo) n += ldrm_reference((const void *)a->algo->master_xfer,lo,hi) +
+            ldrm_reference((const void *)a->algo->master_xfer_atomic,lo,hi) +
+            ldrm_reference((const void *)a->algo->smbus_xfer,lo,hi) +
+            ldrm_reference((const void *)a->algo->smbus_xfer_atomic,lo,hi) +
+            ldrm_reference((const void *)a->algo->functionality,lo,hi);
+        if (a->lock_ops) n += ldrm_reference((const void *)a->lock_ops->lock_bus,lo,hi) +
+            ldrm_reference((const void *)a->lock_ops->trylock_bus,lo,hi) +
+            ldrm_reference((const void *)a->lock_ops->unlock_bus,lo,hi);
+        const struct i2c_client *c;
+        list_for_each_entry(c, &a->ldrm_clients, ldrm_node)
+            n += ldrm_reference(c,lo,hi) + ldrm_reference(c->dev.platform_data,lo,hi);
+    }
+    const struct i2c_driver *d;
+    list_for_each_entry(d, &i2c_drivers, ldrm_node)
+        n += ldrm_reference(d,lo,hi) + ldrm_reference(d->driver.name,lo,hi) + ldrm_reference(d->driver.owner,lo,hi) +
+            ldrm_reference(d->driver.pm,lo,hi) +
+            ldrm_reference(d->id_table,lo,hi) + ldrm_reference((const void *)d->probe,lo,hi) +
+            ldrm_reference((const void *)d->probe_new,lo,hi) + ldrm_reference((const void *)d->remove,lo,hi) +
+            ldrm_reference((const void *)d->shutdown,lo,hi) + ldrm_reference((const void *)d->detect,lo,hi);
+    ldrm_irq_restore(fl);
+    return n;
+}
+
+bool ldrm_i2c_callbacks_pending(void)
+{ return !list_empty(&adapters) || !list_empty(&i2c_drivers); }
 
 static void lock_bus(struct i2c_adapter *a, unsigned int flags) { (void)flags; mutex_lock(&a->bus_lock); }
 static int trylock_bus(struct i2c_adapter *a, unsigned int flags) { (void)flags; return mutex_trylock(&a->bus_lock); }
@@ -103,24 +274,29 @@ void i2c_unlock_bus(struct i2c_adapter *a, unsigned int flags) { a->lock_ops->un
  * defaults to HZ, the bus lock operations to the adapter's own mutex. */
 static int register_adapter(struct i2c_adapter *a)
 {
-    if (!a->name[0] || !a->algo) return -EINVAL;
+    if (!a || !a->name[0] || !a->algo) return -EINVAL;
+    if (adapter_registered(a)) return -EBUSY;
     if (!a->lock_ops) a->lock_ops = &default_lock_ops;
     mutex_init(&a->bus_lock);
     if (!a->timeout) a->timeout = HZ;
     a->locked_flags = 0;
     INIT_LIST_HEAD(&a->ldrm_node);
+    INIT_LIST_HEAD(&a->ldrm_clients);
     list_add_tail(&a->ldrm_node, &adapters);
     return 0;
 }
 
 int i2c_add_adapter(struct i2c_adapter *a)
 {
+    if (!a) return -EINVAL;
+    if (adapter_registered(a)) return -EBUSY;
     a->nr = next_nr++;
     return register_adapter(a);
 }
 
 int i2c_add_numbered_adapter(struct i2c_adapter *a)
 {
+    if (!a) return -EINVAL;
     if (a->nr == -1) return i2c_add_adapter(a);
     struct i2c_adapter *o;
     list_for_each_entry(o, &adapters, ldrm_node) if (o->nr == a->nr) return -EBUSY;
@@ -132,8 +308,11 @@ void i2c_del_adapter(struct i2c_adapter *a)
 {
     struct i2c_adapter *o;
     list_for_each_entry(o, &adapters, ldrm_node)
-        if (o == a) { list_del_init(&a->ldrm_node); return; }
-    pr_debug("i2c-core: attempting to delete unregistered adapter [%s]\n", a->name);
+        if (o == a) {
+            while (!list_empty(&a->ldrm_clients))
+                i2c_unregister_device(list_first_entry(&a->ldrm_clients, struct i2c_client, ldrm_node));
+            list_del_init(&a->ldrm_node); return;
+        }
 }
 
 /* __i2c_transfer + i2c_transfer (i2c-core-base.c 2201-2283): an adapter

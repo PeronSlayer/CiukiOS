@@ -11,6 +11,8 @@ struct nvgm_object {
     uint32_t graph[0x2000 / 4];
     struct nvgm_vertex vertices[3];
     unsigned primitive, nvertices;
+    double ddx_quad[4][4]; /* screen x/y, raw rectangle s/t */
+    unsigned ddx_vertices, ddx_primitive;
     int live;
 };
 #endif

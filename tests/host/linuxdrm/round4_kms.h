@@ -17,4 +17,6 @@ extern const struct linuxdrm_module ciuki_kms_provider, ciuki_kms_objects, ciuki
 int ciuki_kms_hotplug(void *arg);      /* drm_kms_helper_hotplug_event */
 int ciuki_kms_misbehave(void *arg);    /* the module commits in-kernel: *(int *)arg gets the answers */
 int ciuki_kms_legacy_misbehave(void *arg);   /* the legacy module's set_config: *(int *)arg */
+int ciuki_kms_i2c_test(void *arg);
+int ciuki_kms_i2c_oom(void *arg);
 #endif

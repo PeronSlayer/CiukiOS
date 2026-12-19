@@ -29,6 +29,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -38,7 +39,7 @@
 #include "nv30_port_linux.h"
 #include "nv30_libdrm_client.h"
 #include "nv30_ddx_client.h"
-extern int nouveau_ddx_model_run(struct nv61 *, uint16_t, void (*)(void *), void *) __attribute__((weak));
+extern int nouveau_ddx_model_run(struct nv61 *, uint16_t, void (*)(void *), void *, uint32_t (*)(void *,uint32_t)) __attribute__((weak));
 #include "nv40_gpu_model.h"
 #include "nouveau_drm.h"    /* libdrm 2.4.110: the abi16 records (and drm.h) */
 
@@ -47,6 +48,7 @@ _Static_assert(sizeof(void *) == 4, "the module test runs with 32-bit user addre
 #endif
 
 static int failures;
+extern int nv61_test_encoders(void *);
 #define CHECK(cond, ...) do { if (!(cond)) { failures++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
 #define DRM_CMD(nr, type, dir) ((uint32_t)_IOC((dir), DRM_IOCTL_BASE, DRM_COMMAND_BASE + (nr), sizeof(type)))
@@ -99,6 +101,7 @@ struct host {
     struct nv40gm g;
     int live, verbose;
     uint32_t config_reads;
+    uint16_t config_command;
     uint16_t pci_device;
     int pcie;                  /* round 6: a PCI Express capability instead of the AGP one */
     const uint8_t *pci_rom, *platform_rom;
@@ -176,7 +179,7 @@ static int h_config_read(void *c, int where, uint32_t *val, int bytes)
     h->config_reads++;
     switch (where & ~3) {
     case 0x00: dw = (uint32_t)h->pci_device << 16 | 0x10de; break;
-    case 0x04: dw = 0x02b00007; break;
+    case 0x04: dw = 0x02b00000u | h->config_command; break;
     case 0x08: dw = 0x030000a1; break;
     case 0x34: dw = 0x00000044; break;
     /* AGP 3.0 (PCI 3.0 H: id 02, revision 3.0) or, round 6, PCI Express
@@ -190,8 +193,19 @@ static int h_config_read(void *c, int where, uint32_t *val, int bytes)
     *val = bytes == 4 ? dw : bytes == 2 ? (dw >> ((where & 2) * 8)) & 0xffff : (dw >> ((where & 3) * 8)) & 0xff;
     return 0;
 }
-static int h_config_write(void *c, int where, uint32_t val, int bytes) { (void)c; (void)where; (void)val; (void)bytes; return 0; }
-static int h_bus_master(void *c, int on) { (void)c; (void)on; return 0; }
+static int h_config_write(void *c, int where, uint32_t val, int bytes)
+{
+    struct host *h = c;
+    if (where != 4 || bytes != 2) return -EINVAL;
+    h->config_command = (uint16_t)val;
+    return 0;
+}
+static int h_bus_master(void *c, int on)
+{
+    struct host *h = c;
+    h->config_command = on ? h->config_command | 4u : h->config_command & ~4u;
+    return 0;
+}
 static const void *h_rom(void *c, int platform, size_t *bytes)
 {
     struct host *h = c;
@@ -221,6 +235,10 @@ static void clock_sync(uint64_t add)
 #define TRACKED 65536
 static struct { void *p; unsigned long seq; } live[TRACKED];
 static unsigned long alloc_seq;
+static unsigned encoder_fail_after;
+static bool encoder_injected;
+static void encoder_inject(unsigned point)
+{ encoder_fail_after=point; if (point) encoder_injected=false; }
 #if defined(__has_feature)
 #if __has_feature(address_sanitizer)
 void __asan_describe_address(void *);
@@ -233,6 +251,7 @@ void __asan_describe_address(void *);
 static void *p_alloc(void *c, size_t n)
 {
     (void)c;
+    if (encoder_fail_after && !--encoder_fail_after) {encoder_injected=true;return NULL;}
     void *p = malloc(n);
     if (!p)
         return NULL;
@@ -520,7 +539,13 @@ static void unmap_all(void)
  * header 5, one entry of 4 bytes) whose entry 0 is the NV04 bit-banged DDC
  * bus, drive CR3F and sense CR3E (type 0, DCB_I2C_NV04_BIT). */
 #define VBIOS_BYTES 4096u
-static void vbios_build(uint8_t *rom, uint16_t device, const uint8_t version[5])
+/* fx-nvops final round: `temperature` >= 0 adds a BIT 'P' (version 1) whose
+ * thermal table (+12, bios/therm.c therm_table) calibrates the core sensor
+ * (nvbios_therm_sensor_parse: 0x01 sensor section with offset_constant 8,
+ * 0x10/0x11 offset 1/1, 0x12/0x13 slope 1/1), so nv40_temp_get reads
+ * 0x15b4 + 1 + 8 - 8 (therm/nv40.c:73-104); every other BIT 'P' pointer
+ * stays 0 (no perf, volt, fan, cstep, timing or rammap table). */
+static void vbios_build(uint8_t *rom, uint16_t device, const uint8_t version[5], int temperature)
 {
     memset(rom, 0, VBIOS_BYTES);
     rom[0] = 0x55; rom[1] = 0xaa; rom[2] = VBIOS_BYTES / 512;
@@ -539,6 +564,18 @@ static void vbios_build(uint8_t *rom, uint16_t device, const uint8_t version[5])
     rom[0x204] = version[4];
     bit[10] = 2;                                              /* round 9: 'i' and 'I' */
     bit[18] = 'I'; bit[19] = 0; bit[20] = 14; bit[21] = 0; bit[22] = 0x20; bit[23] = 0x02;   /* 14 zero bytes at 0x220 */
+    if (temperature >= 0) {
+        bit[10] = 3;
+        bit[24] = 'P'; bit[25] = 1; bit[26] = 0x20; bit[27] = 0; bit[28] = 0x40; bit[29] = 0x02;   /* 32 bytes at 0x240 */
+        rom[0x240 + 12] = 0x80; rom[0x240 + 13] = 0x02;                                          /* therm at 0x280 */
+        static const uint8_t therm[] = {
+            0x10, 4, 3, 5,                                    /* version, header, entry size, entries */
+            0x01, 0x00, 0x10,                                 /* sensor section 0: offset_constant 0x10 / 2 */
+            0x10, 0x01, 0x00, 0x11, 0x01, 0x00,               /* offset_num 1, offset_den 1 */
+            0x12, 0x01, 0x00, 0x13, 0x01, 0x00,               /* slope_mult 1, slope_div 1 */
+        };
+        memcpy(rom + 0x280, therm, sizeof(therm));
+    }
     rom[0x36] = 0x00; rom[0x37] = 0x03;                       /* the DCB at 0x300 */
     static const uint8_t dcb[] = {
         0x30, 0x16, 2, 8, 0x80, 0x03, 0xcb, 0xbd, 0xdc, 0x4e,  /* version, header, entries, size, I2C 0x380, signature */
@@ -659,17 +696,24 @@ static uint8_t rom[VBIOS_BYTES];
 static int board_up(const struct chip *c, enum rom_source source)
 {
     memset(&H, 0, sizeof(H));
+    H.config_command = 7;
     H.verbose = getenv("NV30_VERBOSE") != NULL;
     H.pci_device = c->pci_device;
     H.pcie = c->pcie;
     if (nv40gm_init(&H.g, c->boot0, VRAM))
         return -1;
+    /* nv41_mmu_new/nv44_mmu_new select nv04 MMU on an AGP function,
+     * including a native PCIe GPU behind the reverse HSI bridge. */
+    if (!c->pcie) H.g.gart = 0;
     free(H.g.vram);
     memset(vram, 0, VRAM);
     H.g.vram = vram;
     H.g.bus = bus_ptr;
     H.g.now_ns = clock_ns;
-    vbios_build(rom, c->pci_device, c->bios_version);
+    vbios_build(rom, c->pci_device, c->bios_version, c->temperature);
+    /* the sensor's ADC (nv40_temp_get NEW_STYLE: 0x15b4 & 0x3fff), so the
+     * calibrated reading is c->temperature (the VBIOS's +1, +8 -8) */
+    if (c->temperature >= 0) H.g.regs[0x15b4 / 4] = (uint32_t)c->temperature - 1;
     H.rom_bytes = VBIOS_BYTES;
     if (source == ROM_PROM) { H.g.prom = rom; H.g.prom_bytes = VBIOS_BYTES; }
     else if (source == ROM_PCI) H.pci_rom = rom;
@@ -2220,6 +2264,135 @@ static void test_above_bar1(const struct chip *c)
     bar1_bytes = VRAM;
 }
 
+/* fx-nvops final round: nouveau_hwmon.c (Linux v6.1.100, CONFIG_HWMON) is
+ * linked. nouveau_drm_device_init registered its hwmon device at the bind
+ * (nouveau_drm.c:617) through the module's hwmon class core
+ * (nouveau61/hwmon.c, drivers/hwmon/hwmon.c's registration); the owner's
+ * view (nv61_attribute_next/read) shows the files Linux shows under
+ * /sys/class/hwmon/hwmonN, and every allocation of the registration and of
+ * a read fails cleanly. */
+static void hwmon_attributes(const struct chip *c, struct nv61 *nv, const struct nv61_stats *st,
+                             struct nv61_hwmon_stats *bound)
+{
+    struct nv61_attribute a;
+    struct nv61_hwmon_stats hs;
+    uint32_t after = 0, name_id = 0, interval_id = 0, temp_id = 0, crit_id = 0, boost_id = 0;
+    unsigned files = 0, injected = 0;
+    char value[64];
+    int ret, section = failures;
+
+    nv61_hwmon_get_stats(nv, bound);
+    /* NV3x chip tables have no therm, volt or iccsense (engine/device/base.c
+     * nv30-nv36_chipset; nv40_therm_new/nv40_volt_new from nv40_chipset on):
+     * nouveau_hwmon_init skips the registration (nouveau_hwmon.c:676-679). */
+    if (c->chipset < 0x40) {
+        struct nv30t_hwmon_cycle cy = {DEV, 0, encoder_inject, 0};
+        long before = mallocs;
+        CHECK(bound->devices == 0 && bound->files == 0 && nv61_attribute_next(nv, 0, &a) == -ENOENT &&
+              nv61_attribute_read(nv, 1, value, sizeof(value)) == -ENOENT, "%s: hwmon without sensors: %u devices "
+              "%u files", c->name, bound->devices, bound->files);
+        ret = linuxdrm_call(nv30t_hwmon_cycle_op, &cy);
+        CHECK(ret == 0 && !cy.registered && mallocs == before, "%s: hwmon init without sensors = %d (registered %d, "
+              "%ld allocations)", c->name, ret, cy.registered, mallocs - before);
+        printf("%s hwmon: no therm/volt/iccsense on NV3x, nouveau_hwmon_init skips the registration %s\n", c->name,
+               failures == section ? "PASS" : "FAIL");
+        nv61_hwmon_get_stats(nv, bound);
+        return;
+    }
+    while (!(ret = nv61_attribute_next(nv, after, &a))) {
+        CHECK(a.id > after && !strncmp(a.device, "hwmon", 5) && a.mode, "%s: hwmon file %u %s/%s mode %o", c->name,
+              a.id, a.device, a.name, a.mode);
+        after = a.id;
+        files++;
+        if (!strcmp(a.name, "name")) name_id = a.id;
+        else if (!strcmp(a.name, "update_interval")) interval_id = a.id;
+        else if (!strcmp(a.name, "temp1_input")) temp_id = a.id;
+        else if (!strcmp(a.name, "temp1_crit")) crit_id = a.id;
+        else if (!strcmp(a.name, "temp1_auto_point1_temp")) boost_id = a.id;
+        /* no current sensors before GF100 (nouveau_power_is_visible) */
+        CHECK(strncmp(a.name, "power", 5), "%s: %s visible without iccsense", c->name, a.name);
+        if (H.verbose) {
+            int r = nv61_attribute_read(nv, a.id, value, sizeof(value));
+            printf("  %s/%s (%o) = %d %s", a.device, a.name, a.mode, r, r >= 0 ? value : "\n");
+        }
+    }
+    CHECK(ret == -ENOENT, "%s: hwmon enumeration ended with %d", c->name, ret);
+    CHECK(bound->devices == 1 && bound->files == files && name_id && interval_id,
+          "%s: hwmon %u device(s) %u files (%u enumerated) name %u update_interval %u", c->name,
+          bound->devices, bound->files, files, name_id, interval_id);
+    ret = nv61_attribute_read(nv, name_id, value, sizeof(value));
+    CHECK(ret == 8 && !strcmp(value, "nouveau\n"), "%s: hwmon name = %d '%s'", c->name, ret, value);
+    ret = nv61_attribute_read(nv, interval_id, value, sizeof(value));
+    CHECK(ret == 5 && !strcmp(value, "1000\n"), "%s: update_interval = %d '%s'", c->name, ret, value);
+    /* temp1_input exactly when nvkm therm reads a temperature
+     * (nouveau_temp_is_visible), in millidegrees (nouveau_temp_read) */
+    if (st->temperature >= 0) {
+        char want[32];
+        snprintf(want, sizeof(want), "%d\n", st->temperature * 1000);
+        ret = temp_id ? nv61_attribute_read(nv, temp_id, value, sizeof(value)) : -ENOENT;
+        CHECK(ret > 0 && !strcmp(value, want), "%s: temp1_input = %d '%s', want '%s'", c->name, ret, value, want);
+        /* a generated attribute with its threshold (therm/temp.c defaults:
+         * critical 105) and an extra group's (temp1_auto_point_sensor_group,
+         * nouveau_hwmon.c:49-58, 208: its show takes the drm_device from the
+         * hwmon device's driver data; fan boost 90) */
+        ret = crit_id ? nv61_attribute_read(nv, crit_id, value, sizeof(value)) : -ENOENT;
+        CHECK(ret == 7 && !strcmp(value, "105000\n"), "%s: temp1_crit = %d '%s'", c->name, ret, value);
+        ret = boost_id ? nv61_attribute_read(nv, boost_id, value, sizeof(value)) : -ENOENT;
+        CHECK(ret == 6 && !strcmp(value, "90000\n"), "%s: temp1_auto_point1_temp = %d '%s'", c->name, ret, value);
+    } else
+        CHECK(!temp_id && !boost_id, "%s: temp1_input visible without a temperature (%d)", c->name, st->temperature);
+    /* a short buffer holds the start, NUL-terminated (bytes-1) */
+    ret = nv61_attribute_read(nv, name_id, value, 4);
+    CHECK(ret == 3 && !strcmp(value, "nou"), "%s: short hwmon read = %d '%s'", c->name, ret, value);
+    CHECK(nv61_attribute_read(nv, after + 1, value, sizeof(value)) == -ENOENT &&
+          nv61_attribute_read(nv, name_id, value, 0) == -EINVAL &&
+          nv61_attribute_read(nv, name_id, NULL, 8) == -EINVAL &&
+          nv61_attribute_next(nv, 0, NULL) == -EINVAL &&
+          nv61_attribute_next(NULL, 0, &a) == -EINVAL, "%s: hwmon refusals", c->name);
+    /* the page of the read (sysfs's buffer) not allocated */
+    encoder_inject(1);
+    ret = nv61_attribute_read(nv, name_id, value, sizeof(value));
+    encoder_inject(0);
+    CHECK(ret == -ENOMEM && encoder_injected, "%s: hwmon read without its page = %d", c->name, ret);
+    nv61_hwmon_get_stats(nv, &hs);
+    CHECK(hs.read_errors == bound->read_errors, "%s: a refused read counted as a callback error", c->name);
+    /* nouveau_hwmon_fini + nouveau_hwmon_init with each allocation failed in
+     * turn: upstream's -ENOMEM (nouveau_hwmon.c:681-683, :696-700), no
+     * device and no file left; then registered again as at the bind */
+    long before = mallocs;
+    uint32_t refused = bound->refused, unregistered = bound->unregistered;
+    for (unsigned point = 1; point < 256; point++) {
+        struct nv30t_hwmon_cycle cy = {DEV, point, encoder_inject, 0};
+        ret = linuxdrm_call(nv30t_hwmon_cycle_op, &cy);
+        nv61_hwmon_get_stats(nv, &hs);
+        if (!encoder_injected) {
+            CHECK(ret == 0 && cy.registered && hs.devices == 1 && hs.files == files,
+                  "%s: hwmon registration after %u failures = %d (%u devices %u files)", c->name, injected, ret,
+                  hs.devices, hs.files);
+            break;
+        }
+        injected++;
+        CHECK(ret == -ENOMEM && !cy.registered && hs.devices == 0 && hs.files == 0,
+              "%s: hwmon allocation %u failed: init %d, registered %d, %u devices %u files", c->name, point, ret,
+              cy.registered, hs.devices, hs.files);
+    }
+    CHECK(injected > files, "%s: hwmon registration covered only %u allocations (%u files)", c->name, injected, files);
+    CHECK(mallocs == before, "%s: hwmon cycles left %ld allocations", c->name, mallocs - before);
+    nv61_hwmon_get_stats(nv, bound);
+    /* every cycle's fini unregistered what was registered: the bind's
+     * device once, the failed registrations nothing; the hwmon record's own
+     * allocation (the first) fails before the class is called */
+    CHECK(bound->leftovers == 0 && bound->bad_unregisters == 0 && bound->refused - refused == injected - 1u &&
+          bound->unregistered - unregistered == 1u,
+          "%s: hwmon leftovers %u bad unregisters %u refused %u (want %u) unregistered %u (want 1)", c->name,
+          bound->leftovers, bound->bad_unregisters, bound->refused - refused, injected - 1u,
+          bound->unregistered - unregistered);
+    printf("%s hwmon: nouveau_hwmon_init registered %u files (name, update_interval%s), reads through the show "
+           "callbacks, short/unknown/no-page refusals, %u registration allocation failures unwound %s\n", c->name,
+           files, temp_id ? ", temp1_input/_crit, temp1_auto_point1_temp" : "", injected,
+           failures == section ? "PASS" : "FAIL");
+}
+
 static void test_chip(const struct chip *c, enum rom_source source)
 {
     struct nv61_io io = make_io();
@@ -2339,6 +2512,9 @@ static void test_chip(const struct chip *c, enum rom_source source)
            st.bios_version[3], st.bios_version[4], st.clk_core_khz, st.clk_shader_khz, st.clk_mem_khz,
            (unsigned long long)st.ram_user / 1024, info.kernel_chid, failures == section ? "PASS" : "FAIL");
     section = failures;
+    struct nv61_hwmon_stats hwmon_bound;
+    hwmon_attributes(c, nv, &st, &hwmon_bound);
+    section = failures;
     display_objects(c);
     section = failures;
 
@@ -2412,6 +2588,19 @@ static void test_chip(const struct chip *c, enum rom_source source)
           c->name, ls.bugs, ls.hangs, ls.quarantined, ls.last_bug);
     ret = nv61_unbind(nv);
     CHECK(ret == 0, "%s: nv61_unbind = %d", c->name, ret);
+    {
+        /* nouveau_hwmon_fini unregistered the device: nothing left over */
+        struct nv61_hwmon_stats hs;
+        nv61_hwmon_get_stats(NULL, &hs);
+        unsigned registered = c->chipset >= 0x40;   /* hwmon_attributes: none on NV3x */
+        CHECK(hs.devices == 0 && hs.files == 0 && hs.leftovers == hwmon_bound.leftovers &&
+              hs.unregistered == hwmon_bound.unregistered + registered && hs.bad_unregisters == 0,
+              "%s: hwmon after the unbind: %u devices %u files, %u leftovers, %u unregistered (bound %u), %u bad",
+              c->name, hs.devices, hs.files, hs.leftovers, hs.unregistered, hwmon_bound.unregistered,
+              hs.bad_unregisters);
+        CHECK(nv61_attribute_next(nv, 0, &(struct nv61_attribute){0}) == -ENODEV, "%s: attributes after the unbind",
+              c->name);
+    }
     CHECK(H.g.vga[0][0][0x44] == fw_owner && H.g.vga[0][0][0x1f] == 0x99,
           "%s: unbound with CR44 %02x CR1F %02x (want the firmware owner %02x, locked 99)", c->name,
           H.g.vga[0][0][0x44], H.g.vga[0][0][0x1f], fw_owner);
@@ -2447,6 +2636,7 @@ static void test_chip(const struct chip *c, enum rom_source source)
 }
 
 static void ddx_stall(void *arg) { ((struct nv40gm *)arg)->stalled=1; }
+static uint32_t ddx_register(void *arg,uint32_t offset) { return nv40gm_read(arg,offset); }
 static void ddx_chip(const struct chip *c)
 {
     if(failures)return;
@@ -2470,7 +2660,7 @@ static void ddx_chip(const struct chip *c)
         gr3d_init(gr,c->cls3d>=0x4097,gx,nv40gm_gr3d_dma);
         H.g.gr3d=gr;H.g.gr3d_chid=-1;H.g.ddx_auto3d=1;
         int fault=getenv("NV30_DDX_FAULT")!=NULL;
-        e=nouveau_ddx_model_run?nouveau_ddx_model_run(nv,c->pci_device,fault?ddx_stall:NULL,&H.g):-ENOSYS;
+        e=nouveau_ddx_model_run?nouveau_ddx_model_run(nv,c->pci_device,fault?ddx_stall:NULL,&H.g,ddx_register):-ENOSYS;
         CHECK(!e,"%s whole DDX (%d): %s",c->name,e,H.g.error);
         CHECK(!H.g.errors,"%s DDX model effects: %s",c->name,H.g.error);
         if(e) {
@@ -2523,6 +2713,34 @@ int main(void)
         "NV34", 0x034000a1, 0x0322, 0x34, 0x30, 0x04, 512 * 1024,
         0x176e, 0x0697, 0x4097, {0x04, 0x34, 0x20, 0x56, 0x00}, -19, -19, -19, -19, 0,
     };
+    /* PCX identities from nvkm/engine/device/pci.c:843-846; the GPU is
+     * identified by PMC_BOOT_0 (base.c), with NV04 instance memory and
+     * MMU, NV17 FIFO, and the original NV34/NV35 graphics class. PCIe
+     * capabilities do not turn an NV3x into an NV40 or require BAR2. */
+    const struct chip pcx34 = {
+        "PCX-NV34", 0x034000a1, 0x00fc, 0x34, 0x30, 0x04, 512 * 1024,
+        0x176e, 0x0697, 0x4097, {0x04, 0x34, 0x20, 0x56, 0x00}, -19, -19, -19, -19, 1,
+    };
+    const struct chip pcx35 = {
+        "PCX-NV35", 0x035000a1, 0x00fb, 0x35, 0x30, 0x04, 512 * 1024,
+        0x176e, 0x0497, 0x4097, {0x04, 0x35, 0x20, 0x56, 0x00}, -19, -19, -19, -19, 1,
+    };
+    const struct chip pcx36 = {
+        "PCX-NV36", 0x036000a1, 0x00fa, 0x36, 0x30, 0x04, 512 * 1024,
+        0x176e, 0x0497, 0x4097, {0x04, 0x36, 0x20, 0x56, 0x00}, -19, -19, -19, -19, 1,
+    };
+    const struct chip pcx40 = {
+        "PCX-NV40", 0x040000a1, 0x00f9, 0x40, 0x40, 0x05,
+        ((0x6aa0u * 6 + 16 * 1024) * 32 + 1024 * 1024 + 4095) & ~4095u,
+        0x406e, 0x4097, 0x4497, {0x05, 0x40, 0x02, 0x13, 0x01}, 399600, 399600, 548100, -19, 1,
+    };
+    /* 00f1 is a native NV43 behind AGP HSI (the reverse bridge). Its
+     * nv41_mmu_new follows PCI capabilities and uses the NV04 MMU. */
+    const struct chip hsi43 = {
+        "HSI-NV43", 0x043000a1, 0x00f1, 0x43, 0x40, 0x05,
+        ((0x4a40u * 6 + 16 * 1024) * 32 + 1024 * 1024 + 4095) & ~4095u,
+        0x406e, 0x4097, 0x4497, {0x05, 0x43, 0x02, 0x13, 0x01}, 399600, 399600, 548100, -19, 0,
+    };
     /* Round 5: a mutant run of test_nv30_port.py (one safeguard taken out
      * of a scratch copy of vpush.c) needs only the client sections. */
     /* Round 5 (GeForce 7): G73 (NV4B, 7600 GT: CURIE 0x4097, the NV41 PCIE
@@ -2532,12 +2750,12 @@ int main(void)
     const struct chip nv4b = {
         "NV4B", 0x04b000a1, 0x0391, 0x4b, 0x40, 0x05,
         ((0x4a40u * 6 + 16 * 1024) * 32 + 1024 * 1024 + 4095) & ~4095u,
-        0x406e, 0x4097, 0x4497, {0x05, 0x4b, 0x02, 0x13, 0x01}, 399600, 399600, 548100, -19, 1,
+        0x406e, 0x4097, 0x4497, {0x05, 0x4b, 0x02, 0x13, 0x01}, 399600, 399600, 548100, 42, 1,   /* fx-nvops: a calibrated sensor (vbios_build) */
     };
     const struct chip nv46 = {
         "NV46", 0x046000a1, 0x01d1, 0x46, 0x40, 0x05,
         ((0x4980u * 6 + 16 * 1024) * 32 + 1024 * 1024 + 4095) & ~4095u,
-        0x406e, 0x4497, 0x4097, {0x05, 0x46, 0x02, 0x13, 0x01}, 399600, 399600, 548100, -19, 1,
+        0x406e, 0x4497, 0x4097, {0x05, 0x46, 0x02, 0x13, 0x01}, 399600, 399600, 548100, 42, 1,   /* fx-nvops: a calibrated sensor (vbios_build) */
     };
     /* Round 6: G70 (NV47, 7800 GTX: nv47_chipset, nv41 MMU, nv47 fb with
      * nv41 RAM), G71 (NV49, 7900 GT/GTO: nv49_chipset, nv41 MMU, nv49 fb)
@@ -2569,8 +2787,20 @@ int main(void)
     const char *set = getenv("NV30_CHIP_SET");
     if (getenv("NV30_DDX_MODEL")) {
         if (getenv("NV30_DDX_FAULT")) ddx_chip(&nv40);
+        else if (set && !strcmp(set,"pcx")) { ddx_chip(&pcx34);ddx_chip(&pcx35);ddx_chip(&pcx36); }
+        else if (set && !strcmp(set,"hsi")) { ddx_chip(&pcx40);ddx_chip(&hsi43); }
         else if (set && !strcmp(set,"g7x")) { ddx_chip(&nv47);ddx_chip(&nv49);ddx_chip(&nv4a); }
         else { ddx_chip(&nv40);ddx_chip(&nv34);ddx_chip(&nv4b);ddx_chip(&nv46); }
+    } else if (set && !strcmp(set, "hsi")) {
+        test_chip(&pcx40, ROM_PROM);
+        test_chip(&hsi43, ROM_PROM);
+        test_dos_handoff(&hsi43);
+    } else if (set && !strcmp(set, "pcx")) {
+        test_chip(&pcx34, ROM_PROM);
+        test_chip(&pcx35, ROM_PROM);
+        test_chip(&pcx36, ROM_PROM);
+        test_dos_handoff(&pcx34);
+        test_dos_handoff(&pcx36);
     } else if (set && !strcmp(set, "g7x")) {
         test_chip(&nv47, ROM_PROM);
         test_chip(&nv49, ROM_PROM);
@@ -2592,6 +2822,32 @@ int main(void)
         test_dos_handoff(&nv40);
         test_dos_handoff(&nv34);
         test_above_bar1(&nv40);    /* round 10: an AGP NV40 with more VRAM than BAR1 (the mutants' run) */
+    }
+    /* Run after the first real device has filled the original radix preload
+     * and PID caches. The encoder fixture must leave no additional storage
+     * on either of two complete cycles. A fault boot retains its device. */
+    if (!getenv("NV30_DDX_FAULT") && !failures) for (unsigned cycle=0;cycle<2;cycle++) {
+        long before_encoders=mallocs;
+        int encoders=linuxdrm_call(nv61_test_encoders,NULL);
+        CHECK(!encoders && mallocs==before_encoders,
+              "original CH7006/SiI164 encoder test=%d allocation delta=%ld",encoders,mallocs-before_encoders);
+        if (encoders || mallocs!=before_encoders) return 1;
+        puts("original v6.1.100 CH7006/SiI164: probe, mode, DPMS, save/restore, dual link, ID refusal/rebind and cleanup PASS");
+    }
+    if (!getenv("NV30_DDX_FAULT") && !failures) for (unsigned phase=0;phase<2;phase++) {
+        unsigned injected=0;
+        for (unsigned point=1;point<200;point++) {
+            struct nv30t_encoder_failure test={phase,point,encoder_inject};
+            long before=mallocs;
+            int ret=linuxdrm_call(nv61_test_encoders_failure,&test);
+            CHECK(!ret && mallocs==before,"encoder failure phase=%u point=%u ret=%d allocations=%ld",
+                  phase,point,ret,mallocs-before);
+            if (ret || mallocs!=before) return 1;
+            if (!encoder_injected) break;
+            injected++;
+        }
+        CHECK(injected>=(phase?20u:2u),"encoder phase %u covered only %u allocations",phase,injected);
+        printf("original encoder allocation failures phase=%u: %u injections, balanced teardown PASS\n",phase,injected);
     }
     if (!getenv("NV30_DDX_FAULT") && (!getenv("NV30_DDX_MODEL") || !failures)) munmap(cookies, COOKIE_BYTES);
     if (failures) {

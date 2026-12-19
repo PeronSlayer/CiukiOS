@@ -2505,16 +2505,16 @@ compiled unchanged:
 `DISPLAY_I2C` adds the CH7006 and SIL164 encoder drivers that dispnv04
 binds through `drm_encoder_slave` (`dfp.c:624-634`, `tvnv04.c:35-41`).
 
-`DISPLAY_OWNER` lists the six units whose service the nv2d owner keeps.
-Their entry points stay `excluded_drm.c` no-ops:
+`DISPLAY_OWNER` lists the units whose service the nv2d owner keeps
+(six until the fx-nvops final round, which links `nouveau_hwmon.c` and
+`nouveau_vga.c`; section 31). Their entry points stay `excluded_drm.c`
+no-ops or are configured out as upstream does:
 
 | Unit | Service the owner keeps |
 | --- | --- |
-| `nouveau_fbcon.c`, `nv04_fbcon.c` | the console; fbdev emulation stays off (gpu-platform-complete.md 13.2) |
-| `nouveau_backlight.c` | backlight |
-| `nouveau_acpi.c` | ACPI _DSM/_ROM/MXM |
-| `nouveau_hwmon.c` | hwmon |
-| `nouveau_vga.c` | vgaarb and switcheroo |
+| `nouveau_fbcon.c`, `nv04_fbcon.c` | the console and the scanout; fbdev emulation stays off (gpu-platform-complete.md 13.2; section 31) |
+| `nouveau_backlight.c` | backlight (`CONFIG_DRM_NOUVEAU_BACKLIGHT` off; section 31) |
+| `nouveau_acpi.c` | ACPI _DSM/_ROM/MXM (`CONFIG_ACPI` off, Kbuild `nouveau-$(CONFIG_ACPI)`; section 31) |
 
 **Services added** (`ciuki_nv61_linux.h`, `port.c`):
 
@@ -3168,3 +3168,237 @@ See [nouveau-ddx-port.md](nouveau-ddx-port.md#round-4-production-integration)
 for primary-source comparisons, retained framebuffer ownership and the
 host/LP64 versus i386/hardware evidence boundary. The primary-file DRI2
 model does not change the SDK render-file personality or its ABI.
+
+## 25. fx-nvops ownership and PCX reconciliation
+
+The original Linux v6.1.100 chipset constructors, instance-memory units
+and nouveau 1.0.1 DDX remain the programming authority. The native platform
+verifies PCI Command writes, preserves possible bus-master ownership on
+failed enable/disable, and prevents resource release after unproved DMA
+disable. Only a verified word write clears that ownership; Status W1C bits
+are preserved. No new donor patch, reset, panic or userspace ABI is added.
+
+PCX fixtures retain the real bridge PCI ID and PCIe capability while the
+original module and DDX discover the underlying NV34/NV35/NV36 chipset.
+Those NV3x constructors use NV04 instance memory and MMU, not the NV40
+RAMIN BAR. The platform removes its redundant 00f-series override and uses
+the already resolved GPU architecture. The native capability walk masks
+the reserved bits of its initial pointer
+and stops at an `0xff` header, matching the pinned Linux PCI helper. An
+inaccessible list cannot authorize a later apparent PCIe capability.
+The original source files, exact versions, host boundaries and current
+acceptance gaps are recorded in
+[fx-nvops validation](../validation/fx-nvops.md).
+
+This reconciliation does not admit UMA memory without its host backing
+reservation, provide the missing v3.3 accelerated DDX transport, or turn
+boot-long hang quarantine into recovery without a mode change. These
+remain implementation obligations of fx-nvops; the existing functional
+NV30/NV40 DDX integration and containment policy continue to apply.
+
+## 26. fx-nvops original KMS cursor integration
+
+The complete 1.0.1 DDX now uses its default hardware cursor configuration.
+Its original `drmmode_display.c:380-439,1242-1251` calls the common native
+X server CRTC cursor multiplexer and original DRM cursor requests. The
+v6.1.100 `dispnv04/crtc.c:928-1040,1250-1251` backend remains unchanged.
+`nouveau61_platform.c` exposes those wrappers through native cursor
+operations; `nv2d/ddx_cursor.h` converts only native bitmap order/colours.
+The shared registration service supports nouveau's ScreenInit ordering
+before vtSema while retaining runtime VT checks. The module import
+allowlist names the exact wrappers. Complete DDX GPU models and separate
+production presenter fixtures exercise the path. This adds no host-memory
+ownership or same-mode hang-recovery claim; those obligations remain.
+
+## 27. fx-nvops continuation: LVDS and Render services
+
+Linux v6.1.100 `nouveau_connector.c:665-733` now reaches its original LCD
+ACPI fallback and lid test. Private typed callbacks supply the existing
+kernel-owned cached panel EDID and lid fact; `nouveau_acpi.c:367-392`
+defines the copied base-block semantics. Listed change 5 replaces only the connector ACPI include with the typed
+owner declaration; CONFIG_ACPI stays uniform to preserve nouveau_drm
+layout, while CONFIG_ACPI_BUTTON enables the original lid test. No AML interpreter,
+hybrid-graphics provider or Linux record crosses the owner boundary.
+
+The rotation investigation remains an admission gap. The attempted
+Render/shadow integration is withdrawn because mapped BO relocation needs
+stable native CPU views before 2D reuse and retained PM can be proved.
+Native multiple/different scanouts, vblank/MSC/event/page-flip scheduling,
+monitor/backlight publication, retained NV61 PM and same-mode hang recovery
+remain incomplete. UMA still requires host physical backing ownership,
+not just the original size detection. See the latest fx-nvops validation.
+
+## 28. fx-nvops continuation: original Render and power query
+
+The common DDX Render opt-in reaches the original rotated shadow/FB/mode
+lifecycle. The Rankine verifier generator now expands the full 8x16
+texture-matrix stripe from the pinned 1.0.1 class definition. G3 corrects
+NV30 RepeatNone to its already supplied zero border; the original NV40
+border choice is unchanged. Pristine release bytes and all draw-time
+buffer ownership checks remain. The full host composition includes the
+production pixman bridge and all 32 original library units, checked with
+nm before localization. Native rotated/multiple/different-front publication
+and vblank/page-flip scheduling remain open; see the latest validation.
+
+The original v6.1.100 clock work now reads an owner-mediated cached power
+supply fact instead of the port's constant-true inline. The query preserves
+battery/external/backup, the upstream no-class mains default, unknown/error
+and revoked-owner results. It evaluates no firmware and replaces no
+original clock policy. The upstream comparison is Linux v6.1
+power_supply_core.c:322-352 and pinned nvkm/subdev/clk/base.c:308-315.
+Power-change notification, original monitoring/backlight publication,
+VGA/console reconciliation and full retained NV61 PM remain incomplete.
+UMA backing ownership and same-mode hang recovery still block admission.
+
+## 29. fx-nvops continuation: owner-mediated PCI services
+
+Primary-source comparison before implementation used Linux v6.1
+[PCI services](https://raw.githubusercontent.com/torvalds/linux/v6.1/drivers/pci/pci.c)
+(`pci_save_pcie_state:1404-1427`, `pci_save_state:1548-1572`,
+`pci_restore_state:1657-1689`, `do_pci_disable_device:2067-2077`,
+`pci_power_up:1129-1181`) and
+[configuration access](https://raw.githubusercontent.com/torvalds/linux/v6.1/drivers/pci/access.c).
+The [PCI PM contract](https://docs.kernel.org/power/pci.html) distinguishes
+native D3hot from firmware power removal. The pinned v6.1.100
+`nouveau_drm.c:974-994` calls these OS services around its original retained
+suspend/resume; successful no-ops cannot supply that contract.
+
+The private NV61 PCI adapter must validate object/BDF/identity and width,
+keep peer handles read-only for their bound lifetime, and preserve failed
+configuration as a retained-owner fault. Normal-header restore saves all
+header words but replays only writable controls, with PCIe controls before
+BARs and Command last; Status/PME W1C bits are never replayed. AGP state
+belongs to the existing requester bridge. Device disable clears bus mastering
+without withdrawing inherited VGA/MMIO decode, matching Linux's x86 service.
+D0/D3hot require actual PMCSR writes, delay and readback. A state-changing
+request additionally requires the native owner's explicit drained-IRQ,
+client and CPU/BAR-view boundary; absent proof refuses it. This supplies
+PCI services and does not by itself complete retained NV61 console PM.
+No device reset, mode change, memory limit or new panic is introduced.
+
+## 30. fx-nvops resume: original external encoders and I2C lifetime
+
+The three complete pinned Linux v6.1.100 external encoder units now link
+in the NV61 object: `drivers/gpu/drm/i2c/ch7006_drv.c`, `ch7006_mode.c`
+and `sil164_drv.c`. Their original module entries register before the
+original nouveau PCI probe and unregister after clean failed probe or
+original device removal. The existing serialized shared LinuxDRM I2C
+service now creates real client/device records, matches IDs and executes
+original probe/remove callbacks, including managed-action and last-device-
+reference lifetimes. Adapter removal retires clients first; driver removal
+allows rebind and tolerates a callback retiring a sibling. The K2 scanner
+covers registered/active callbacks, including retained failed lifetimes.
+
+Linux v6.1 `drivers/i2c/i2c-core-base.c` supplies the service semantics;
+the exact comparison and links are in the NVIDIA I2C continuation of
+[gpu-platform-complete.md](gpu-platform-complete.md). Pinned original
+encoder programming remains authoritative. CH7006 allocation guards
+(change 6) and shared `drm_encoder_slave.c` failed-initializer cleanup are
+listed exact derived-source patches. Pristine release hashes are unchanged.
+Independent register fixtures run the complete original probe, mode,
+DPMS, save/restore, dual-link and refusal/rebind callbacks, with initializer
+and resource/mode allocation injections and balanced teardown. Full-family
+and module evidence is recorded in [fx-nvops](../validation/fx-nvops.md).
+This supersedes only the staged-encoder/I2C-client implementation hold;
+whole-family admission remains partial.
+
+The saved NV61 `pci.c` continuation has also been exercised after the
+merge: bound and read-only peer identity/configuration, capability walk,
+header/PCIe/PCI-X save/verified restore, preserved W1C bits, checked DMA
+ownership, D0/D3hot delay/readback and I/O revocation. These are OS PCI
+services. The native `power_ready` boundary still refuses retained console
+PM until that complete BAR/CPU-view/IRQ/AGP/device transaction exists.
+It is not a successful no-op suspend or a retained-PM admission claim.
+
+## 31. fx-nvops final round: original hwmon and VGA units, owner decisions
+
+Primary sources: Linux v6.1.100 `drivers/gpu/drm/nouveau/Kbuild`
+(`nouveau-y += nouveau_hwmon.o`, `nouveau_vga.o`, `nouveau_fbcon.o`,
+`nv04_fbcon.o`; `nouveau-$(CONFIG_ACPI) += nouveau_acpi.o` inside
+`ifdef CONFIG_X86`; `nouveau-$(CONFIG_DRM_NOUVEAU_BACKLIGHT) +=
+nouveau_backlight.o`), `nouveau_drm.c:594-680` (init and fini order),
+`drivers/hwmon/hwmon.c` (SHA-256
+`ba7b6501ebf82011adf645c731b72a7e69607e15e575c3e81a28e17d3b4ff36c`),
+`include/linux/hwmon.h`, `hwmon-sysfs.h`, `vgaarb.h` (SHA-256
+`cc543cc887b147746c09545a23ff9f66d3f1567054592a395cc09a5533a7d47e`),
+`vga_switcheroo.h` and `drivers/pci/vgaarb.c:1478-1500`, all at
+https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/?h=v6.1.100
+(cross-checked with the GitHub mirror's v6.1.100 tag).
+
+**hwmon (linked).** `nouveau_hwmon.c` is compiled unchanged with
+`CONFIG_HWMON`, as every distribution kernel builds it.
+`nouveau61/hwmon.c` reproduces the registration half of
+`drivers/hwmon/hwmon.c`: the attribute templates, `hwmon_genattr(s)`,
+`__hwmon_create_attrs`, the show/store dispatch to the chip's ops, the
+`name` class attribute, the hwmonN id and the argument checks of
+`hwmon_device_register_with_info` and `hwmon_device_unregister`. Without
+sysfs, `device_add`'s attribute files are the module's registry; the owner
+reads them through `nv61_attribute_next`/`nv61_attribute_read`, inside the
+layer's call context, as the v3.3 port's `nv_mesa_attribute_next/read`
+(`nv2d/mesa/monitor.c`). A read refuses while the board's PCI
+access failed or it is in D3; a quarantined device refuses as its clients'
+requests do. The original removal unregisters the device; `device.c`
+checks after every removal and unwound probe that nothing was left
+(`ciuki_nv61_hwmon_teardown`, logged when it finds a leftover). The bind
+logs `[3d] nouveau61 attribute ...` for the temperature, fan and voltage
+inputs and `pwm1` (at most 16 lines) and one `[3d] nouveau61 hwmon` summary.
+NV3x chip tables have no therm, volt or iccsense (`device/base.c`), so
+`nouveau_hwmon_init` skips the registration there, as upstream.
+`nvkm_iccsense_read_all` is a recorded refusal: iccsense exists from
+`nvc0_chipset` on (`base.c:1349`); without it no power attribute is
+visible (`nouveau_hwmon.c:246-252`) and the read returns -EOPNOTSUPP first.
+Not built, as on an x86 PCI GPU: thermal-zone registration
+(CONFIG_THERMAL_OF, an OF node), trace events, `hwmon_notify_event`
+(nouveau never calls it).
+
+**VGA arbiter and switcheroo (linked).** `nouveau_vga.c` is compiled
+unchanged with `CONFIG_VGA_ARB` and `CONFIG_VGA_SWITCHEROO` off, the
+configuration the i915 port already uses: `vga_client_register` answers 0
+without keeping the decode callback (the module's
+`include/linux/vgaarb.h` reproduces the v6.1.100 header's `!CONFIG_VGA_ARB`
+branch; `video/vga.h` is left out because nothing in the module uses it),
+and the switcheroo calls are the shared tree's v6.1.100
+`vga_switcheroo.h` inline stubs, replacing the hand-written ones (one of
+which answered -EINVAL where upstream answers 0). Linux calls the decode
+callback only once userspace has used the arbiter and only while two VGA
+devices exist (`vgaarb.c:1478-1500`); CiukiOS decodes legacy VGA through
+its owner (DOS sessions, nv2d hand-back), so no second arbiter runs.
+
+**fbcon (owner-kept).** `nouveau_fbcon.c` is `nouveau-y`, but its init
+calls `drm_helper_disable_unused_functions` (`nouveau_fbcon.c:583`) even
+with `CONFIG_DRM_FBDEV_EMULATION` off. That helper switches off every CRTC
+without a bound connector (`drm_crtc_helper.c`), which is the CRTC the
+owner scans out from when the module binds (the module creates its KMS
+objects and never commits a mode; section 22.3). `excluded_drm.c` keeps
+upstream's answers for a driver without an fbdev (`drm->fbcon` NULL:
+`nouveau_fbcon.c:475-480`, `:491-498`, `:602-607`). Linking it needs a
+lead decision on the console/scanout contract at bind, not more glue.
+
+**ACPI (configured out, as upstream without CONFIG_ACPI).**
+`nouveau_acpi.c` is built only with `CONFIG_ACPI`; the module is compiled
+without it (section 27: one `nouveau_drm` layout for every unit, the LVDS
+EDID and lid calls served by the owner's typed adapters, change 5). Its
+services are the _DSM Optimus/hybrid switch, the _ROM VBIOS fetch and MXM;
+CiukiOS's ACPICA interpreter runs in the acpi-power worker, so a
+synchronous _DSM/_ROM bridge from the module's call context is a new
+kernel interface (a lead decision, listed in the lane report).
+
+**Backlight (configured out).** `nouveau_backlight.c` needs
+`CONFIG_DRM_NOUVEAU_BACKLIGHT` and a backlight class provider. Linux
+v6.1 registers `nv40_bl_ops` (`NV40_PMC_BACKLIGHT`) for an LVDS connector
+from `nouveau_connector_late_register`, after asking ACPI video whether the
+native interface should be used. The shared layer has no backlight class
+yet: i915 keeps a module-local class device that nothing publishes, and
+radeon refuses the registration. Publishing a native method through
+`core/backlight.c` needs a new `CIUKI_BACKLIGHT_*` method value and a
+precedence rule against ACPI video and the ThinkPad method; that is a
+common-layer decision for all three Linux families, recorded for the lead.
+
+Host evidence: `tests/host/test_nv30_port.py` (NV40/NV4x registration,
+enumeration and reads through the original callbacks, a calibrated VBIOS
+sensor on NV4B/NV46 for `temp1_input`, `temp1_crit` and the extra group's
+`temp1_auto_point1_temp`, short/unknown/no-page refusals, every allocation
+of the registration failed in turn with no leak, NV3x skipped,
+removal leaving nothing); `DISPLAY_REPLACES` keeps the old hwmon/VGA
+no-ops from returning; `DISPLAY_SEAMS` records the iccsense refusal.
+

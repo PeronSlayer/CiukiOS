@@ -12,6 +12,18 @@ DRIVER = ROOT / "src/kernel/drivers/video/nv2d"
 DRM_C = ROOT / "src/kernel/drivers/video/drm/drm.c"   # fx-gpuhist round 26: drm_convert_copy, linked beside the platform test
 
 class NativeTests(unittest.TestCase):
+    def test_cpu_view_authority(self):
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='nvvieux-views-', dir=folder) as tmp:
+            binary = Path(tmp) / 'views'
+            subprocess.run(['clang', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                '-Wno-unused-function', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                '-I', str(ROOT), '-I', str(ROOT/'src/kernel/include'),
+                str(ROOT/'tests/host/nv2d_cpu_views_test.c'), '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
     def test_bound_pci_services(self):
         folder = ROOT / 'build/host'
         folder.mkdir(parents=True, exist_ok=True)
@@ -54,6 +66,8 @@ class NativeTests(unittest.TestCase):
             subprocess.run([str(binary), '--console-post'], check=True)
             subprocess.run([str(binary), '--console-oom'], check=True)
             subprocess.run([str(binary), '--console-timeout'], check=True)
+            subprocess.run([str(binary), '--boot'], check=True)
+            subprocess.run([str(binary), '--boot-oom'], check=True)
 
     def test_pci_contract(self):
         matches = [int(n, 16) for n in re.findall(r'\{0x10de,0x([0-9a-f]{4}),3,255\}',
@@ -213,6 +227,18 @@ class NativeTests(unittest.TestCase):
             done = subprocess.run([str(binary)], capture_output=True, text=True, env=env, timeout=300)
             self.assertEqual(done.returncode, 0, done.stdout[-2000:] + done.stderr[-2000:])
             self.assertIn("nv2d nouveau61 platform: all checks PASS", done.stdout)
+            for curie in ('', '1'):
+                for bad_cap in ('', '1'):
+                    done = subprocess.run([str(binary)], capture_output=True, text=True,
+                        env=dict(env, NV61_PCX='1', NV61_BAD_CAP=bad_cap,
+                                 **({'NV61_PCX_CURIE': curie} if curie else {})), timeout=90)
+                    self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                    self.assertIn('balanced bind/handback PASS', done.stdout)
+            for failure in ('enable', 'disable', 'readback', 'decode', 'inaccessible'):
+                done = subprocess.run([str(binary)], capture_output=True, text=True,
+                    env=dict(env, NV61_DMA_FAULT=failure), timeout=90)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIn('teardown fault retains claims/heap PASS', done.stdout)
             for failure in ('view', 'pin'):
                 done = subprocess.run([str(binary)], capture_output=True, text=True,
                                       env=dict(env, NV61_PRESENT_RELEASE=failure), timeout=300)

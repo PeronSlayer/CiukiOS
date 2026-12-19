@@ -12573,6 +12573,40 @@ ENODEV without a board, EBUSY while another process owns it.
 
 ```c
 #define CIUKI_DRM_VOODOO_TOKEN 0x3DF00012u
+```
+
+fx-drmrender (docs/directives/fx-drmrender.md): a render client, the file
+a Linux process opens on the DRM render node (/dev/dri/renderD128:
+drm_drv.c DRM_MINOR_RENDER, Linux v6.1.100). Its token is
+CIUKI_DRM_RENDER_TOKEN: it holds no display lease, window drawable or
+desktop grant, and generation is the render3d service's (the QUERY
+reply's). OPEN with this token opens one: width, height, format and
+levels as for QUERY, the reply the family's layout as for QUERY with
+front, back, color_pitch and flags 0 (no lease object is named), context
+the client's handle. Only a buffer-object (KMS-era) family serves it; a
+DRI1 or module family answers EOPNOTSUPP. The client sends CONTROL_REF
+(and CONTROL) and CLOSE; the kernel applies the family's own upstream
+permission (drm_ioctl.c drm_ioctl_permit: an ioctl without
+DRM_RENDER_ALLOW, the private CIUKI_DRM_IOCTL_PRESENT included, answers
+EACCES). Every other kind (UPLOAD, READ, PRESENT, PRESENT_PLANE,
+PRESENT_WINDOW, PRESENT_BOXES, BUFFERS, WAIT_VBLANK, AGES) answers
+EACCES: present, scanout and mode set stay with the lease holder. The
+caller must be a live process of an interactive session or a system
+process (the render node's device permission). At most
+CIUKI_DRM_RENDER_CLIENTS render clients per device (ENFILE beyond). A
+render client closes at its CLOSE, at its process's exit (drm_release)
+and with the device's render3d service; the lease holder's CLOSE, lease
+revoke or reap leaves it open. A display mode change (a new generation)
+keeps it only on a family whose device survives the change (the
+backend's lease epoch, as radeon's); otherwise the family's stop closes
+it with the service and its requests answer EACCES, as a lease
+client's, except i915 without the KMS provider, whose stop refuses
+(EBUSY) while a client keeps the engine handed: there a mode change
+waits for every render client to close.
+
+```c
+#define CIUKI_DRM_RENDER_TOKEN 0x3D4E0D01u
+#define CIUKI_DRM_RENDER_CLIENTS 8u
 #define CIUKI_R3D_D16 1u
 #define CIUKI_R3D_D24S8 2u
 #define CIUKI_R3D_ARGB8888 1u

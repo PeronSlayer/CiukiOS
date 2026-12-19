@@ -8,6 +8,9 @@ The `.c` files in this directory remain byte-identical to the release.
 
 | Original unit | Patch in `src/kernel/drivers/video/nv2d/mesa/patches/` | Adaptation |
 | --- | --- | --- |
+| drm_auth.c | drm_auth.c.patch | Propagate failed magic-entry allocation before publishing a magic; keep failure retryable. The complete original authentication unit builds once. |
+| drm_crtc.c | drm_crtc_display.c.patch (after drm_crtc.c.patch) | Check the SETCRTC temporary-mode allocation and destroy that temporary on every return; the helper copies mode state and takes no ownership. Matches the lifetime fixed in the pinned v6.1.100 CRTC core. |
+| nouveau_state.c | nouveau_bridge.c.patch (after nouveau_state.c.patch) | Return the actual bound PCI function from GETPARAM_PCI_DEVICE. Private drm_device.pci_device may hold the separately verified GPU programming identity of a bridge alias; pci_dev and all requester/config services retain the real identity. |
 | nouveau_drv.c | nouveau_drv.c.patch | Retained native PCI PM: propagate eviction, GPU-object save, PCI, engine, AGP, pin/map, display and IRQ errors; insert quiescent BO/alias/IRQ/AGP ownership hooks around original save/restore; support platform sleep without a PM capability after checked decode disable. Correct VRAM SKIPS indexing from outer register index to inner skip-list index. Original POST and IRQ-postinstall calls are renamed only in this unit for exclusive POST/fresh heap and routed IRQ reattachment. |
 | nouveau_pm.c | nouveau_pm.c.patch | Performance-file failure unwinds only its files, preserving the PM subsystem; failed hwmon publication removes earlier groups. Make the two publication initializers private-link callable for whole-production allocation fixtures. |
 | nouveau_state.c | nouveau_state.c.patch | Refuse all three register/callback waits before timer access and on each iteration when D3 or a configuration fault prohibits GPU access. Original timeout semantics remain on accessible devices. Prevent inaccessible PTIMER from causing an endless wait. |
@@ -20,6 +23,7 @@ The `.c` files in this directory remain byte-identical to the release.
 | nv04_tv.c | nv04_tv.c.patch | Propagate slave resource creation refusal and destroy the slave client before the encoder. |
 | nv17_tv.c | nv17_tv.c.patch | Check TV-property creation and destroy the encoder when resource creation fails. |
 | i2c/ch7006_drv.c | ch7006_drv.c.patch | Check TV/scale-property allocation and mode duplication; propagate failures and allow teardown without a scale property. |
+| nouveau_channel.c | nouveau_channel.c.patch | fx-gpunv render minor: add `DRM_RENDER_ALLOW` to the `nouveau_ioctls[]` entries that carry it in Linux v6.1.100 `nouveau_drm.c` `nouveau_ioctls[]` (lines 1183-1198): every entry except SETPARAM. The v3.3 flags stay, so the primary client keeps its v3.3 checks; `mesa/device.c` `run_ioctl` applies v6.1.100 `drm_ioctl.c` `drm_ioctl_permit` (531-553) to a file of the render minor (`DRM_MINOR_RENDER`, v3.3 `drmP.h` 936). Render nodes postdate v3.3, so this is the table's only change. |
 
 The existing per-unit definition renames remain: the BIOS entry, TTM range
 initialization and CRTC cleanup/no-event flip handling. `nouveau_mem.c` also
@@ -135,3 +139,30 @@ directly, allowing their deadlines to expire without GPU access. Those
 ticks are never hardware-time/qualification evidence. Original fence waits
 refuse immediately while I/O is revoked. This closes the same fault class
 as the explicit wait-cancellation patch; no new upstream byte change.
+
+The fx-nvops production continuation adds platform glue only, with no new
+original unit or derived-source patch. `mesa/display.c` reads the original
+v3.3 CRTC/framebuffer graph (`drm_crtc.c`, `nouveau_display.c`,
+`nv04_display.c`) to lend the DDX front to GL. Its checked persistent TTM
+views retain GEM references/pins while CPU mappings are detached for native
+front publication or the existing original PCI PM callbacks
+(`nouveau_drv.c:169-380`), and verify identical addresses before resuming
+the DDX. `mesa_platform.c` supplies the existing full nouveau 1.0.1 DDX with
+this transport and synchronous native services. `adapter.c` delegates the
+new fbdev front using a registry view rather than overlapping resource
+claims. Borrowed fronts prevent mode/framebuffer/master withdrawal until
+the borrower drains. Admission observes the exact permanent channel set.
+DOS return closes DDX files/views before original saved-display restoration.
+All programming remains in the pinned original drivers; the new service
+records are private to NVIDIA.CKM, not SDK or syscall ABI.
+
+Native movable-view continuation: original `drm_gem.c:695-701` retains mmap
+by reference, not a placement pin. `mesa/display.c` now owns a native VA
+reservation and GEM reference per mapping, refreshing its page aliases from
+original TTM placement at serialized return. `mesa/port.c` supplies actual
+arbitrary-page vmap/vunmap; temporary original TTM maps reserve the BO.
+`mesa_cpu_views.h` validates the owner's live pinned RAM/heap mapping and
+cache type before the kernel-private VMM rebind. Original KMS/channel pins,
+placement, copies, fences and PM stay upstream. Native views revoke/rebind
+at the same VA for publication/PM, with no immutable physical-offset claim.
+No original unit, source patch or donor byte changes in this continuation.

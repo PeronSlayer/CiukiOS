@@ -34,8 +34,19 @@ static struct ciuki_present_drawable user_record;
 static struct ciuki_drm_info user_memory_stub[1];
 
 const struct fb_device *fbdev_get(void) { return &device; }
+/* fx-drmrender render-node authority (display_render_drm_live, security_device.h): desktop and client are
+ * processes of an interactive session, other has no session credential, service is a system process. */
+static struct process service_process={.pid=7,.state=PROC_LIVE};
+static const struct ciuki_credential session_credential={.session_id=1,.flags=CIUKI_CRED_INTERACTIVE};
 struct process *proc_find(uint32_t pid)
-{ return pid==desktop.pid ? &desktop : pid==client.pid ? &client : pid==other.pid ? &other : NULL; }
+{
+    return pid==desktop.pid ? &desktop : pid==client.pid ? &client : pid==other.pid ? &other :
+        pid==service_process.pid ? &service_process : NULL;
+}
+const struct ciuki_credential *security_credential(const struct process *p)
+{ return p==&desktop || p==&client ? &session_credential : NULL; }
+bool security_process_live(const struct process *p) { return p && p->state==PROC_LIVE; }
+bool security_system(const struct process *p) { return p==&service_process; }
 uint32_t supervisor_desktop_pid(void) { return desktop.pid; }
 bool grants_display_presentable(const struct process *p) { return p==&desktop && presentable_grant; }
 bool display_present_active(void) { return lease_active; }
@@ -417,6 +428,23 @@ int main(void)
     lease_active=false; presentable_grant=false;
     assert(display_desktop_drm_control(service,desktop.pid,&r,&boxes,sizeof(boxes),fake_dispatch)==-EACCES);
     presentable_grant=true; assert(drm_presents==p0+2 && !locked);
+    /* fx-drmrender: a render client lives while its process is a live process of an interactive session or a
+     * system process; the lease, the grant and the generation do not change the answer. */
+    const uint32_t rt=CIUKI_DRM_RENDER_TOKEN;
+    assert(display_render_drm_live(client.pid,rt,1) && display_render_drm_live(desktop.pid,rt,99));
+    assert(display_render_drm_live(service_process.pid,rt,1) && !display_render_drm_live(other.pid,rt,1));
+    assert(!display_render_drm_live(client.pid,rt-1,1) && !display_render_drm_live(0,rt,1) &&
+        !display_render_drm_live(42,rt,1));
+    lease_active=true; presentable_grant=false;
+    assert(display_render_drm_live(client.pid,rt,1));
+    lease_active=false; presentable_grant=true;
+    client.state=PROC_ZOMBIE; assert(!display_render_drm_live(client.pid,rt,1));
+    client.state=PROC_STOPPING; assert(!display_render_drm_live(client.pid,rt,1));
+    client.state=PROC_LIVE; service_process.state=PROC_ZOMBIE;
+    assert(!display_render_drm_live(service_process.pid,rt,1));
+    service_process.state=PROC_LIVE;
+    puts("PASS fx-drmrender render-node authority: interactive-session or system process, live only; lease, grant "
+         "and generation do not change it");
     puts("PASS fx-anim3d desktop client authority, screen-sized OPEN, lease presentations refused, PRESENT_BOXES plane copies and record rules, lease refusal; round 3: the finish, asynchronous copies and their reply, synchronous copies give the engine back");
     return 0;
 }
