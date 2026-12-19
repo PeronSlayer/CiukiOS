@@ -390,6 +390,21 @@ static void wait_event(struct block_cache *c, struct fs_event *ev, uint32_t ms) 
 #endif
 }
 static void wait_changed(struct block_cache *c, uint32_t ms) { wait_event(c,&c->changed,ms); }
+/* fx-logonstall (T23 boot 194): one wait for another task's barrier on s.
+ * The waiter names the barrier's owner (FS_DEPEND_CACHE), so the kernel
+ * lends it the waiter's priority as for a lock or a drive turn (sync.c
+ * ksync_depend): a drive turn holder waiting here passes its waiters'
+ * priority on to the task that must finish the barrier, and hungtask and
+ * the writer_stall record name that task. barrier_run withdraws the edges
+ * when the barrier ends. A barrier never waits for a drive turn, a
+ * namespace lock or a reservation's pins, so this wait cannot close a
+ * cycle through the turn queue. Lock held on entry and return. */
+static int barrier_join(struct block_cache *c, struct cache_device *s) {
+    fs_depend(s->barrier_owner,s,FS_DEPEND_CACHE);
+    int e=fs_event_wait_request(&c->changed,&c->lock,VFS_WAIT_CACHE);
+    fs_depend(0,0,0);
+    return e;
+}
 static void scan_service(unsigned *work);
 static int barrier(struct block_cache *, struct blkdev *, struct cache_completion *, uint64_t *, bool);
 static bool ordered_due(const struct cache_device *s, uint32_t now) {
@@ -1741,7 +1756,17 @@ int cache_reserve_ordered(struct block_cache *c, struct blkdev *d,
         if (!e) { r->ordered_stage=(uint8_t)(prepare ? CACHE_INIT : stage); r->prepared=prepared; fs_lock_drop(&c->lock); return 0; }
         release_locked(r);
         if (e==-FS_EAGAIN && s && s->barrier_active) {
-            e=fs_event_wait_request(&c->changed,&c->lock,VFS_WAIT_CACHE);
+            /* fx-logonstall (T23 boot 194): wait for the whole barrier,
+             * holding no pins, before reserving again. One poll per
+             * reservation (reserve, release, pause) woke c->changed on
+             * every release: about once a millisecond for as long as the
+             * barrier lasted, each wake rousing the storage writer parked
+             * in cache_reservation_wait, while this caller kept drive C's
+             * turn (a nosuspend chunk may not give it up, fx-fatchain) and
+             * lent nothing to the barrier's owner. */
+            uint32_t epoch=s->epoch, generation=s->generation;
+            e=0;
+            while (s->barrier_active && current(s,d,epoch,generation) && !(e=barrier_join(c,s))) {}
             fs_lock_drop(&c->lock);
             if (e) return e;
             continue;
@@ -1896,7 +1921,7 @@ int cache_reservation_wait(struct cache_reservation *r) {
         bool busy=s->barrier_active;
         for (unsigned i=0;i<r->count;i++) if (r->blocks[i]) busy|=r->blocks[i]->busy;
         if (!busy) break;
-        if ((e=fs_event_wait_request(&c->changed,&c->lock,VFS_WAIT_CACHE))) break;
+        if ((e=s->barrier_active ? barrier_join(c,s) : fs_event_wait_request(&c->changed,&c->lock,VFS_WAIT_CACHE))) break;
     }
     fs_lock_drop(&c->lock); return e;
 }
@@ -1951,7 +1976,7 @@ retry_slot:
     /* get/throttle may sleep. Do not publish bytes into a captured barrier.
      * Reacquire the slot after waiting: it may have been evicted meanwhile. */
     while (!e && (s->barrier_active || b->pins)) {
-        e=fs_event_wait_request(&c->changed,&c->lock,VFS_WAIT_CACHE);
+        e=s->barrier_active ? barrier_join(c,s) : fs_event_wait_request(&c->changed,&c->lock,VFS_WAIT_CACHE);
         if (e) break;
         if (!current(s,d,epoch,generation)) e=-FS_EIO;
         else if (s->error) e=s->error;
@@ -2205,7 +2230,7 @@ static int barrier_run(struct block_cache *c, struct blkdev *d, struct cache_com
     uint32_t epoch=s->epoch,generation=s->generation;
     uint64_t lazy_version=s->accepted;
     while (s->barrier_active && current(s,d,epoch,generation)) {
-        int e=fs_event_wait_request(&c->changed,&c->lock,VFS_WAIT_CACHE); if (e) return e;
+        int e=barrier_join(c,s); if (e) return e;
     }
     if (!current(s,d,epoch,generation)) return -FS_EIO;
     if (s->error) { completion_record(s,out); return s->error; }
@@ -2213,7 +2238,7 @@ static int barrier_run(struct block_cache *c, struct blkdev *d, struct cache_com
      * we slept. Do not spend a second pair on its newly admitted successor. */
     if (!completion && (!s->ordered_pending || s->accepted!=lazy_version)) return 0;
     if (!blkdev_durable(d)) return remember(c,d,-FS_EROFS);
-    s->barrier_active=true;
+    s->barrier_active=true; s->barrier_owner=fs_task_token();
     uint64_t version=s->accepted; /* finite: write admission is frozen */
     uint32_t lost=s->lost;
     completion_record(s,out);
@@ -2289,14 +2314,16 @@ static int barrier_run(struct block_cache *c, struct blkdev *d, struct cache_com
             s->barrier_pending=true; s->requested=true;
             schedule_writeback(c,fs_now_ms()); kick_writer(c);
         }
-        s->barrier_active=false; completion_record(s,out);
+        s->barrier_active=false; s->barrier_owner=0; completion_record(s,out);
         /* The frontier is finished, but sectors of it were given up. */
         if (!e && explicit && s->lost!=lost) {
             e=s->fault ? s->fault : -FS_EIO;
             if (recorded) *recorded=true;
         }
     } else { e=-FS_EIO; if (out) { out->error=e; out->incomplete=true; } }
-    fs_event_wake(&c->changed); return e ? e : fs_request_check();
+    fs_event_wake(&c->changed);
+    fs_depend_release(s); /* fx-logonstall: barrier_join's lent priority ends here */
+    return e ? e : fs_request_check();
 }
 static int barrier(struct block_cache *c, struct blkdev *d, struct cache_completion *out, uint64_t *bytes, bool completion) {
     return barrier_run(c,d,out,bytes,completion,false,0);
@@ -2383,7 +2410,7 @@ int cache_group_begin(struct block_cache *c, struct blkdev *d, uint64_t *group) 
     if (!e) {
         uint32_t epoch=s->epoch,generation=s->generation;
         while (s->barrier_active && current(s,d,epoch,generation) && !e)
-            e=fs_event_wait_request(&c->changed,&c->lock,VFS_WAIT_CACHE);
+            e=barrier_join(c,s);
         if (!e) {
             if (!current(s,d,epoch,generation)) e=-FS_EIO;
             else if (s->error) e=s->error;
@@ -2630,7 +2657,7 @@ void cache_invalidate(struct block_cache *c, struct blkdev *d, bool forget) {
     for (unsigned i=0;i<CACHE_DEVICES;i++) if (c->devices[i].dev==d) {
         c->reserved_bytes-=c->devices[i].reserved_bytes; c->devices[i].reserved_bytes=0;
         if (c->device_epoch==UINT32_MAX) fs_panic("cache epoch exhausted");
-        c->devices[i].epoch=++c->device_epoch; c->devices[i].barrier_active=false;
+        c->devices[i].epoch=++c->device_epoch; c->devices[i].barrier_active=false; c->devices[i].barrier_owner=0;
         if (forget) memset(&c->devices[i],0,sizeof(c->devices[i]));
     }
     fs_lock_drop(&c->lock);
