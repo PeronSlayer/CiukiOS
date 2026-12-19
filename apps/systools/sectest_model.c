@@ -117,6 +117,7 @@ int st_options_parse(int argc, char **argv, struct st_options *o, int *saver)
             if (!folder_valid(a + 10)) return -1;
             o->foreign = a + 10;
         } else if (!strcmp(a, "--keep")) o->keep = 1;
+        else if (!strcmp(a, "--store")) o->store = 1;   /* fx-secusers */
         else if (!strncmp(a, "--check=", 8)) {
             int c = st_check_parse(a + 8);
             if (c < 0) return -1;
@@ -173,6 +174,19 @@ int st_run(const struct st_ops *ops, const struct st_options *o, struct st_summa
          o->expect < 0 ? "-" : st_role_name(o->expect), leaf[0] ? leaf : "-", e, identity_ok ? "pass" : "fail");
     s->checks++;
     if (identity_ok) s->passed++; else s->failed++;
+    /* fx-secusers: the installer store fixture before the checks that use it. */
+    if (identity_ok && o->store) {
+        s->checks++;
+        if (s->role != ST_ADMIN) {
+            s->skipped++;
+            emit(ops, "sectest store expect=none result=0 verdict=skip reason=not_attempted_for_%s", st_role_name(s->role)); /* l10n-ignore: sectest console diagnostics */
+        } else {
+            int r = ops->store ? ops->store(ops->ctx) : -ENOSYS;
+            if (!r) s->passed++; else s->failed++;
+            if (!r) emit(ops, "sectest store expect=allow result=0 verdict=pass"); /* l10n-ignore: sectest console diagnostics */
+            else emit(ops, "sectest store expect=allow result=%d verdict=fail reason=%s", r, st_denied(r) ? "refused" : "error"); /* l10n-ignore: sectest console diagnostics */
+        }
+    }
     /* A SYSTEM or unrecognised identity attempts nothing (it would prove nothing). */
     for (int c = 0; identity_ok && c < ST_CHECKS; c++) {
         if (o->mask && !(o->mask & (1u << c))) continue;

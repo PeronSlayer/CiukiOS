@@ -396,6 +396,59 @@ static void retirement(void)
     puts("PASS H03/H10 fx-accounts2: a second enabled account, rename or type change ends the automatic logon (blank CiukiUser kept, LIST blank mark, blank logon), password-first replacement, active/last-admin and permanent retirement");
 }
 
+/* fx-secusers (sec-users su-12, run 4c9c547c): a Safe Mode session of
+ * CiukiAdministrator (uid 500, stored disabled, password set) must be
+ * admitted by the services its programs use. The registry broker
+ * (apps/registry/accounts.c rb_account_current, kernel_adapter.c inspect)
+ * connects with the SYSTEM REGISTRY role and refuses a link unless LOOKUP
+ * answers the caller's record with the enabled bit; before this fix LOOKUP
+ * skipped the record (-ESRCH) for every subject but LOGON's AUTH endpoint,
+ * so every registry call of that session failed and Log Off stopped. */
+static int lookup_one(struct acct_service *s, int endpoint, uint32_t uid, uint32_t *flags)
+{
+    struct acct_request q; struct acct_response r;
+    fake_request(&q,ACCT_LOOKUP,0,uid,NULL,NULL);
+    int e=fake_run(s,endpoint,&q,&r);
+    if(!e) { assert(r.count==1 && r.records[0].uid==uid); *flags=r.records[0].flags; }
+    return e;
+}
+static void safe_recovery_lookup(void)
+{
+    struct fake f; fake_init(&f); struct acct_service s; fake_boot(&f,&s);
+    enum { BROKER=11 };
+    f.peers[BROKER].subject.uid=0; f.peers[BROKER].subject.group_count=1; f.peers[BROKER].subject.groups[0]=0;   /* SYSTEM */
+    f.peers[BROKER].subject.session_id=0; f.peers[BROKER].subject.role=ACCT_ROLE_REGISTRY;
+    f.peers[BROKER].subject.service=ACCT_ENDPOINT_ACCOUNTS;
+    uint32_t flags=0;
+    /* Normal boot: the recovery account stays disabled for every service, with or without its password. */
+    assert(lookup_one(&s,BROKER,500,&flags)==-ESRCH);
+    password(&s,500,NULL,"recovery1");
+    assert(lookup_one(&s,BROKER,500,&flags)==-ESRCH);
+    assert(lookup_one(&s,2,500,&flags)==-ESRCH);                          /* a Standard user's lookup */
+    assert(!lookup_one(&s,BROKER,1000,&flags) && (flags&1u));
+    /* Safe Mode: enabled for this boot, for the broker and every non-management caller. */
+    for(unsigned i=0;i<FAKE_PEERS;++i) f.peers[i].subject.safe_mode=1;
+    assert(!lookup_one(&s,BROKER,500,&flags) && (flags&1u) && (flags&2u));
+    assert(!lookup_one(&s,2,500,&flags) && (flags&1u));
+    /* User Accounts (an administrator's management view) keeps the stored state. */
+    assert(!lookup_one(&s,1,500,&flags) && !(flags&1u) && (flags&2u));
+    struct acct_request q; struct acct_response r;
+    fake_request(&q,ACCT_LIST,0,0,NULL,NULL); assert(!fake_run(&s,0,&q,&r));
+    int listed=0; for(unsigned i=0;i<r.count;++i) if(r.records[i].uid==500) listed=!!(r.records[i].flags&1u);
+    assert(listed);                                                        /* LOGON's Welcome list */
+    /* Guest and an unset recovery account are never enabled by Safe Mode. */
+    assert(lookup_one(&s,BROKER,501,&flags)==-ESRCH);
+    assert(acct_enabled_now(&s.db.records[0],1) && !acct_enabled_now(&s.db.records[0],0) && s.db.records[0].uid==500);
+    struct acct_record unset=s.db.records[0]; unset.flags&=~ACCT_PASSWORD_SET;
+    assert(!acct_enabled_now(&unset,1));
+    struct acct_record guest=s.db.records[1]; guest.flags|=ACCT_PASSWORD_SET;
+    assert(guest.uid==501 && !acct_enabled_now(&guest,1));
+    assert((s.db.records[0].flags&ACCT_ENABLED)==0);                       /* nothing stored changed */
+    acct_service_close(&s); fake_destroy(&f);
+    puts("PASS fx-secusers: Safe Mode enables a passworded CiukiAdministrator for LOOKUP by the registry broker and other "
+         "services, User Accounts keeps the stored state, normal boot/Guest/unset 500 stay disabled");
+}
+
 static void setup_seed(void)
 {
     struct fake f; fake_init(&f); fake_provision(&f,0); struct acct_store st=fake_store(&f); struct acct_service s;
@@ -818,6 +871,7 @@ int main(int argc, char **argv)
     else if(!strcmp(argv[1],"bootstrap-codec")) { assert(argc==3); bootstrap_codec(argv[2]); }
     else if(!strcmp(argv[1],"service")) service();
     else if(!strcmp(argv[1],"retirement")) retirement();
+    else if(!strcmp(argv[1],"safe-recovery-lookup")) safe_recovery_lookup();   /* fx-secusers */
     else if(!strcmp(argv[1],"setup-seed")) setup_seed();
     else if(!strcmp(argv[1],"batch")) batch(argc==3?argv[2]:NULL);
     else if(!strcmp(argv[1],"failures")) failure_inputs();

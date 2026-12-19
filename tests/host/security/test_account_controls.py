@@ -100,6 +100,9 @@ class AccountServiceTests(unittest.TestCase):
     def test_blank_owner_and_password_notice(self):
         self.run_scenario('saver-blank', ('H12 blank owner:', 'H12 password set:'))
 
+    def test_password_ends_autologon_candidacy(self):   # fx-secusers (sec-users su-12/su-13)
+        self.run_scenario('password-autologon', ('H12 password autologon:',))
+
     def test_administrator_logs_off_locked_session(self):
         self.run_scenario('override', ('H12 administrator log-off:',))
 

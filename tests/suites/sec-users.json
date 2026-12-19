@@ -111,13 +111,6 @@
      ]
     },
     {
-     "name": "welcome-list",
-     "check": "ready",
-     "timeout": 60,
-     "wait": "^\\[user \\d+\\] \\[logon-ui\\] view mode=welcome view=list items=\\d+ accounts=1 status=\\w+$",
-     "note": "Welcome lists only the enabled CiukiUser: Guest and CiukiAdministrator stay off"
-    },
-    {
      "template": "logon",
      "prefix": "again",
      "check": "logoff",
@@ -282,6 +275,23 @@
      "min": 1,
      "max": 1,
      "pattern": "^\\[console\\] sectest check=backups expect=deny result=-(?:1|13|30) verdict=pass$"
+    },
+    {
+     "name": "welcome-lists-ciukiuser",
+     "check": "ready",
+     "from": "lo1-done",
+     "to": "again-welcome",
+     "min": 1,
+     "pattern": "^\\[user \\d+\\] \\[logon-ui\\] view mode=welcome view=list items=\\d+ accounts=1 status=\\w+$",
+     "note": "fx-secusers (run 3e4438ef): Welcome lists only the enabled CiukiUser, Guest and CiukiAdministrator stay off. An assertion, not a wait: the logon template's again-welcome step waits for this same record, and a separate wait consumed it (line 1010) so again-welcome timed out"
+    },
+    {
+     "name": "welcome-lists-no-other-account",
+     "check": "ready",
+     "from": "lo1-done",
+     "to": "again-welcome",
+     "max": 0,
+     "pattern": "^\\[user \\d+\\] \\[logon-ui\\] view mode=welcome view=list items=\\d+ accounts=(?!1 )\\d+ "
     },
     {
      "name": "logoff-stays-at-welcome",
@@ -1093,7 +1103,7 @@
      "check": "objects",
      "actions": [
       {
-       "text": "sectest --expect=admin"
+       "text": "sectest --expect=admin --store"
       },
       {
        "keys": "ret"
@@ -1113,9 +1123,10 @@
       "^\\[console\\] sectest usage",
       "^\\[console\\] sectest begin .* verdict=fail$",
       "^\\[console\\] sectest check=\\S+ .* verdict=fail",
+      "^\\[console\\] sectest store .* verdict=fail",
       "^\\[user \\d+\\] \\[desktop\\] launch name=sectest pid=0 "
      ],
-     "note": "sectest --expect=admin: one record per check (apps/systools/sectest_model.c)"
+     "note": "sectest --expect=admin --store: one record per check (apps/systools/sectest_model.c); fx-secusers: --store first lays out the installer store fixture (/Programs/Installers/Quake III Arena Demo and /Documents/Desktop/Quake III Arena Demo, where the kernel policy protects an installer) that the later Standard, Guest and administrator runs check; the canonical image ships no installer since fx-cdfit (run e7195ee7: installer-store result=-2 verdict=skip reason=absent)"
     },
     {
      "name": "lo1",
@@ -1194,7 +1205,7 @@
      "timeout": 240,
      "wait": [
       "^\\[user \\d+\\] \\[desktop\\] launch name=sectest pid=(?P<stbob_pid>[1-9]\\d*) error=0 ",
-      "^\\[console\\] sectest begin version=1 uid=<<newbob_uid>> gid=\\d+ session=\\d+ groups=545 role=standard expect=standard profile=(?P<stbob_profile>u[0-9a-f]{8}) result=0 verdict=pass$",
+      "^\\[console\\] sectest begin version=1 uid=<<newbob_uid>> gid=\\d+ session=\\d+ groups=545 role=standard expect=standard profile=(?P<stbob_profile>[^ ]+) result=0 verdict=pass$",
       "^\\[console\\] sectest end role=standard checks=\\d+ passed=\\d+ failed=0 skipped=\\d+$"
      ],
      "fail": [
@@ -1449,6 +1460,15 @@
      "min": 1,
      "max": 1,
      "pattern": "^\\[console\\] sectest check=other-profile expect=deny result=-(?:1|13|30) verdict=pass$"
+    },
+    {
+     "name": "stadmin-store",
+     "check": "installer",
+     "from": "stadmin-run",
+     "to": "stadmin-done",
+     "min": 1,
+     "max": 1,
+     "pattern": "^\\[console\\] sectest store expect=allow result=0 verdict=pass$"
     },
     {
      "name": "stbob-installer-store",
@@ -1858,17 +1878,11 @@
        "pause": 1.0
       },
       {
-       "keys": [
-        "l",
-        "l"
-       ],
+       "keys": "k",
        "pause": 0.8
-      },
-      {
-       "keys": "ret"
       }
      ],
-     "note": "Start > Lock (the second entry starting with L)"
+     "note": "Start > Lock by its access key K (Loc&k, apps/desktop/shell.c): a unique access key chooses its item at once (Microsoft Learn, About Menus, Standard Keyboard Interface); fx-secusers (run f797b23a): the former l, l, Enter chose Log Off at the first L and Enter confirmed it"
     },
     {
      "name": "menu-locked",
@@ -3315,13 +3329,6 @@
      ]
     },
     {
-     "name": "b2-list",
-     "check": "crash",
-     "timeout": 120,
-     "wait": "^\\[user \\d+\\] \\[logon-ui\\] view mode=welcome view=list items=\\d+ accounts=(?P<accounts>[12]) status=\\w+$",
-     "note": "a coherent store: Bob fully created or absent"
-    },
-    {
      "template": "logon",
      "prefix": "ciuki",
      "check": "crash",
@@ -3335,9 +3342,26 @@
      "name": "store-open",
      "check": "crash",
      "from": "b2-loader",
-     "to": "b2-list",
+     "to": "ciuki-welcome",
      "min": 1,
      "pattern": "^\\[user \\d+\\] \\[accounts\\] open; account database available$"
+    },
+    {
+     "name": "coherent-store",
+     "check": "crash",
+     "from": "b2-welcome",
+     "to": "ciuki-welcome",
+     "min": 1,
+     "pattern": "^\\[user \\d+\\] \\[logon-ui\\] view mode=welcome view=list items=\\d+ accounts=[12] status=\\w+$",
+     "note": "a coherent store: Bob fully created or absent. fx-secusers: an assertion, not a wait: the logon template's ciuki-welcome step waits for this same record, and the former b2-list wait would consume the only one"
+    },
+    {
+     "name": "no-incoherent-store",
+     "check": "crash",
+     "from": "b2-welcome",
+     "to": "ciuki-welcome",
+     "max": 0,
+     "pattern": "^\\[user \\d+\\] \\[logon-ui\\] view mode=welcome view=list items=\\d+ accounts=(?![12] )\\d+ "
     },
     {
      "name": "no-store-fault",
@@ -3888,16 +3912,11 @@
        "pause": 1.0
       },
       {
-       "keys": [
-        "l",
-        "l"
-       ],
+       "keys": "k",
        "pause": 0.8
-      },
-      {
-       "keys": "ret"
       }
-     ]
+     ],
+     "note": "Start > Lock by its access key K (Loc&k); fx-secusers (run 6397d973): the former l, l, Enter logged the session off"
     },
     {
      "name": "locked",

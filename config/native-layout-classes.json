@@ -17200,6 +17200,14 @@
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["29a3a77421cfd2f191879df1086eeede15824f94d54fd20e5b92f4dbdb9246c8", [186]]
        ]},
+      {"action": "move", "folders": ["APPLICATIONS", "COMMON_DESKTOP", "COMMON_DOCUMENTS", "PROGRAM_FILES"],
+       "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
+         ["61dcaf918f579c3b31280f6c5ff285d3d28aca5dd3121b4d0a6cf405e84c284b", [152]],
+         ["9cdac44c88990a8ad1193e4c07030cc2338e7f8556f08a8f8882685e65e8570b", [150]],
+         ["a8b8bca8dd00a8ac7f8bec0437c15a8f2bd9baaf8d0056125abdd9be4d93fef8", [169]],
+         ["b1f39d3f59bbad9a80138ecfbb9a764a0c72e58e31794fb585b8d0b3b243b669", [170]],
+         ["f3a8345639742ad72d4afc3bbeb198c7ad4325699d2fbbbbe94d60077786ac15", [151]]
+       ]},
       {
         "action": "retain",
         "folders": [
@@ -17234,8 +17242,9 @@
        ]},
       {"action": "move", "folders": ["PROFILE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["0d49b8b79027f124410477bfbc16a1897ccd31a7e885a37c7903fa80f3394425", [45]],
-         ["347cfa8b1f2b36b3eb1358d7de300f59aa52ba8d0d042a075f7ea032423032a9", [44]]
+         ["154e18953d167dc7b64548782cce05c08a1756f45265491306ecee6ea7c8e6f8", [45]],
+         ["347cfa8b1f2b36b3eb1358d7de300f59aa52ba8d0d042a075f7ea032423032a9", [44]],
+         ["d5b54bb4878a804273f40d9011cf4e990d91e125c3bb9264502abf4c83de95ac", [46]]
        ]},
       {
         "action": "retain",

@@ -1,6 +1,6 @@
 /* sec-user-06: /System/tests/sectest, the native binding of sectest_model.h.
  * Usage (from Start > Run, as the account under test):
- *   sectest [all] [--expect=admin|standard|guest] [--folder=NAME] [--foreign=NAME] [--keep] [--check=NAME]...
+ *   sectest [all] [--expect=admin|standard|guest] [--folder=NAME] [--foreign=NAME] [--keep] [--store] [--check=NAME]...
  *   sectest saver
  * Records go to the console, so the kernel copies each one to the serial
  * port and the boot log as "[console] sectest ...". Exit status 0 when every
@@ -146,6 +146,34 @@ static int installer_shortcuts(void *ctx)
     if (stat("/Documents/Desktop/Quake III Arena Demo", &st)) return fail_errno();
     return scratch_file("/Documents/Desktop/Quake III Arena Demo/SECTEST.DLL");
 }
+/* fx-secusers: --store. The two folders where the kernel's policy protects
+ * an installer (src/kernel/fs/security_policy.c: /Programs is PROGRAM, so
+ * /Programs/Installers/<product> inherits it; /Documents/Desktop/Quake III
+ * Arena Demo is an anchored PROGRAM rule inside the SHARED desktop folder),
+ * named as scripts/q3a_demo.py lays out the bundled installer. An existing
+ * folder is kept; nothing else is written, and the later checks only create
+ * and remove their own file. The canonical image ships no installer since
+ * fx-cdfit (860e61dbf), so the acceptance run (sec-users su-04) creates the
+ * fixture on its copy-on-write overlay as the administrator. */
+static int folder_present(const char *path)
+{
+    if (!mkdir(path, 0755)) return 0;
+    if (errno != EEXIST) return fail_errno();
+    struct stat st;
+    if (stat(path, &st)) return fail_errno();
+    return S_ISDIR(st.st_mode) ? 0 : -ENOTDIR;
+}
+static int store(void *ctx)
+{
+    (void)ctx;
+    static const char *const folders[] = { "/Programs/Installers", "/Programs/Installers/Quake III Arena Demo",
+                                           "/Documents/Desktop", "/Documents/Desktop/Quake III Arena Demo" };
+    for (unsigned i = 0; i < sizeof(folders) / sizeof(folders[0]); i++) {
+        int e = folder_present(folders[i]);
+        if (e) return e;
+    }
+    return 0;
+}
 static int machine_registry(void *ctx)
 {
     (void)ctx;
@@ -216,11 +244,11 @@ int main(int argc, char **argv)
 {
     static const struct st_ops ops = { NULL, identity, environment, own_profile, other_profile, programs, root_folder,
                                        foreign_folder, installer_store, installer_shortcuts, machine_registry,
-                                       machine_setting, raw_disk, account_store, backups, saver, line };
+                                       machine_setting, raw_disk, account_store, backups, saver, line, store };
     struct st_options o;
     int saver_only = 0;
     if (st_options_parse(argc - 1, argv + 1, &o, &saver_only)) {
-        static const char usage[] = "sectest usage: sectest [all] [--expect=admin|standard|guest] [--folder=NAME] [--foreign=NAME] [--keep] [--check=NAME] | saver"; /* l10n-ignore: sectest console diagnostics */
+        static const char usage[] = "sectest usage: sectest [all] [--expect=admin|standard|guest] [--folder=NAME] [--foreign=NAME] [--keep] [--store] [--check=NAME] | saver"; /* l10n-ignore: sectest console diagnostics */
         line(NULL, usage, sizeof(usage) - 1);
         return 2;
     }
