@@ -44,7 +44,14 @@
  * in GEM_PUSHBUF through listed change 1). This fixture stays the kernel of
  * the Mesa tier until the Gallium module has a 32-bit profile (the layer's
  * transport names user memory by 32-bit address; fx-gpuplat round 4, doc
- * 7.6): it keeps Mesa's own streams under the same verifier. */
+ * 7.6): it keeps Mesa's own streams under the same verifier.
+ *
+ * fx-drmrender: the capability (read_only) screen is created on a render
+ * client (Linux v6.1.100 render nodes): the fixture then answers only what
+ * drm_ioctl_permit admits for a render-node file (tests/host/
+ * drm_render_allow.h, generated from drm_ioctl.c drm_ioctls[] and
+ * nouveau_drm.c nouveau_ioctls[] with nouveau_drm_ioctl's NVIF route) and
+ * counts every refusal (-EACCES). */
 #define GL_GLEXT_PROTOTYPES 1
 #include "GL/gl.h"
 #include "ciuki_gallium.h"
@@ -54,6 +61,7 @@
 #include "nvif/class.h"
 #include "nvif/cl0080.h"
 #include "nvif/ioctl.h"
+#include "drm_render_allow.h"
 #undef NDEBUG
 #include <assert.h>
 #include <errno.h>
@@ -70,12 +78,12 @@
 #define TYPE(name) typedef __typeof__(name) name##_t
 TYPE(glClearColor); TYPE(glClear); TYPE(glClearDepth); TYPE(glEnable); TYPE(glMatrixMode); TYPE(glLoadIdentity);
 TYPE(glOrtho); TYPE(glBegin); TYPE(glEnd); TYPE(glVertex3f); TYPE(glColor3f); TYPE(glGetString); TYPE(glGetError);
-TYPE(glViewport); TYPE(glFinish); TYPE(glDepthFunc);
+TYPE(glViewport); TYPE(glFinish); TYPE(glDepthFunc); TYPE(glGetIntegerv);
 static struct {
     glClearColor_t *ClearColor; glClear_t *Clear; glClearDepth_t *ClearDepth; glEnable_t *Enable;
     glMatrixMode_t *MatrixMode; glLoadIdentity_t *LoadIdentity; glOrtho_t *Ortho; glBegin_t *Begin; glEnd_t *End;
     glVertex3f_t *Vertex3f; glColor3f_t *Color3f; glGetString_t *GetString; glGetError_t *GetError;
-    glViewport_t *Viewport; glFinish_t *Finish; glDepthFunc_t *DepthFunc;
+    glViewport_t *Viewport; glFinish_t *Finish; glDepthFunc_t *DepthFunc; glGetIntegerv_t *GetIntegerv;
 } gl;
 
 static void *proc(const char *name) {
@@ -93,6 +101,7 @@ static void load(void) {
     L(MatrixMode, glMatrixMode); L(LoadIdentity, glLoadIdentity); L(Ortho, glOrtho); L(Begin, glBegin);
     L(End, glEnd); L(Vertex3f, glVertex3f); L(Color3f, glColor3f); L(GetString, glGetString);
     L(GetError, glGetError); L(Viewport, glViewport); L(Finish, glFinish); L(DepthFunc, glDepthFunc);
+    L(GetIntegerv, glGetIntegerv);
 #undef L
 }
 
@@ -167,6 +176,11 @@ struct kdev {
     int expect_refusal;
     struct nv61_vfy_fault last_fault;
     char error[256];
+    /* fx-drmrender: the file is a render client's (capability screen);
+     * render_refused counts drm_ioctl_permit's refusals, last_refused the
+     * latest refused request. */
+    int render;
+    uint32_t render_refused, last_refused;
 };
 
 static void fail(struct kdev *k, const char *fmt, ...) {
@@ -819,6 +833,14 @@ static int fixture_ioctl(void *opaque, unsigned request, void *arg, size_t bytes
         fail(k, "request %08x with %zu argument bytes", request, bytes);
         return -EINVAL;
     }
+    if (k->render) {   /* fx-drmrender: drm_ioctl + drm_ioctl_permit for a render-node file */
+        int permit = dra_render_permit(&dra_nouveau_table, request);
+        if (permit) {
+            k->render_refused++;
+            k->last_refused = request;
+            return permit;
+        }
+    }
     if (type == 'C') {
         if (request == CG_DRM_IOCTL_MAP) {
             struct cg_drm_map *m = arg;
@@ -1445,6 +1467,57 @@ static void frame(struct kdev *k, uint32_t class3d, uint32_t sswz, uint32_t sifm
     free(k->framebuffer);
 }
 
+/* fx-drmrender: a capability screen (WineD3D's probe through opengl32's
+ * cm_device_probe) on a render client: no plane, no lease; every request
+ * the winsys and nv30_screen_create make is one a Linux v6.1.100 render
+ * node admits. GL strings and limits as the screen reports them. */
+static void probe(struct kdev *k, unsigned render_targets) {
+    struct cm_display d = display_for(k, 64, 64);
+    free(k->framebuffer);
+    k->framebuffer = NULL;
+    d.framebuffer = NULL;
+    d.framebuffer_bytes = 0;
+    d.front = 0;
+    d.color_pitch = 0;
+    d.read_only = 1;
+    d.render = 1;
+    k->display = &d;
+    k->render = 1;
+    struct cm_context *c = cm_create(&d, NULL);
+    CHECK(c, "[%s] capability screen on a render client refused (%u refused, last %08x; fixture: %s)", k->label,
+          k->render_refused, k->last_refused, k->error[0] ? k->error : "no error");
+    CHECK(!k->error[0], "[%s] fixture error during the capability screen: %s", k->label, k->error);
+    char expect[8];
+    snprintf(expect, sizeof(expect), "NV%02X", k->chipset);
+    const char *renderer = (const char *)gl.GetString(GL_RENDERER);
+    const char *vendor = (const char *)gl.GetString(GL_VENDOR);
+    const char *version = (const char *)gl.GetString(GL_VERSION);
+    GLint max_texture = 0, draw_buffers = 0;
+    gl.GetIntegerv(GL_MAX_TEXTURE_SIZE, &max_texture);
+    gl.GetIntegerv(GL_MAX_DRAW_BUFFERS, &draw_buffers);
+    CHECK(gl.GetError() == GL_NO_ERROR, "[%s] GL error on the capability screen", k->label);
+    CHECK(renderer && !strcmp(renderer, expect), "[%s] GL_RENDERER %s", k->label, renderer ? renderer : "(null)");
+    CHECK(vendor && !strcmp(vendor, "nouveau"), "[%s] GL_VENDOR %s", k->label, vendor ? vendor : "(null)");
+    CHECK(version && version[0] >= '1' && version[1] == '.', "[%s] GL_VERSION %s", k->label,
+          version ? version : "(null)");
+    CHECK(max_texture == 4096, "[%s] max texture %d", k->label, max_texture);          /* nv30_screen.c:61-62 */
+    CHECK(draw_buffers == (GLint)render_targets, "[%s] draw buffers %d", k->label,     /* nv30_screen.c:59-60 */
+          draw_buffers);
+    CHECK(k->render_refused == 0, "[%s] %u requests refused to the render client", k->label, k->render_refused);
+    printf("PASS [%s] capability screen on a render client: %s / %s / GL %s, max texture %d, %d draw buffers; "
+           "%u ioctls, every one DRM_RENDER_ALLOW (none refused)\n", k->label, renderer, vendor, version,
+           max_texture, draw_buffers, k->ioctls);
+    cm_destroy(c);
+    CHECK(!k->error[0], "[%s] fixture error at the capability teardown: %s", k->label, k->error);
+    CHECK(live_chans(k) == 0, "[%s] %u channels left", k->label, live_chans(k));
+    for (unsigned i = 0; i < MAX_OBJS; i++) /* the render file's close (see frame) */
+        if (k->objs[i].live && k->objs[i].kind == OBJ_DEVICE)
+            k->objs[i].live = 0;
+    CHECK(live_objs(k) == 0 && live_bos(k) == 0, "[%s] %u objects, %u buffer objects left", k->label, live_objs(k),
+          live_bos(k));
+    CHECK(k->maps == k->unmaps, "[%s] %u maps, %u unmaps", k->label, k->maps, k->unmaps);
+}
+
 /* A board the winsys does not route to nv30 (nouveau_drm_winsys.c:88-117):
  * NV25 is not in the 0x30/0x40/0x60 groups, so no screen and nothing left. */
 static void refused(void) {
@@ -1508,6 +1581,16 @@ int main(void) {
     frame(nv4a, 0x4497, 0x309e, 0x3089);
     kdev_free(nv4a);
     refused();
+    /* fx-drmrender: the capability screens of NV34 (RANKINE, one render
+     * target) and NV40 (CURIE, four) on render clients. */
+    struct kdev *p34 = kdev_new("NV34 probe", 0x34, 0x0322, NV_DEVICE_INFO_V0_RANKINE, "NV34", "GeForce FX 5200",
+                                sclass_nv34, 512u << 10);
+    probe(p34, 1);
+    kdev_free(p34);
+    struct kdev *p40 = kdev_new("NV40 probe", 0x40, 0x0040, NV_DEVICE_INFO_V0_CURIE, "NV40", "GeForce 6800 Ultra",
+                                sclass_nv40, 6656u << 10);
+    probe(p40, 4);
+    kdev_free(p40);
     cm_platform_shutdown();
     printf("gallium nv30: %d checks PASS\n", checks);
     return 0;

@@ -33,7 +33,9 @@ def load(name, path):
 
 SCENARIOS = ('vgpu10', 'legacy',
              # round 3: the kernel without CG_DRM_IOCTL_PRESENT (-ENOTTY): CPU readback
-             'vgpu10-readback', 'legacy-readback')
+             'vgpu10-readback', 'legacy-readback',
+             # fx-drmrender: the capability screen on a render client (render minor only)
+             'vgpu10-probe', 'legacy-probe')
 
 
 def main():

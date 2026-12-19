@@ -396,6 +396,12 @@ struct render3d_service {
      * drm_transactions, fbdev.c change_begin), bounded. */
     bool drm_exclusive;
     uint32_t drm_users;
+    /* fx-drmrender (drm.c, abi.h CIUKI_DRM_RENDER_TOKEN): the DRM client
+     * table besides `drm` (the primary client, the lease holder's, a window
+     * drawable's or the desktop's): the render clients, Linux's files on
+     * the render minor. Published and unpublished, read and freed under the
+     * same lifetime exclusion and user references as `drm`. */
+    void *drm_render[CIUKI_DRM_RENDER_CLIENTS];
     /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 3): why the
      * service is quarantined. close_refused: a DRM close the driver refused
      * (drm_reap, not a transient refusal); faulted: a device fault

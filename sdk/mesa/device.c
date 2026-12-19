@@ -22,6 +22,9 @@ struct cm_device {
     unsigned char *staging; /* fx-q3mesa3: retained wire record (cm_device_staging) */
     size_t staging_bytes;
     int error,probe;
+    /* fx-drmrender: a capability device's render client is open (request
+     * carries its token, generation and handle). */
+    int render;
     int bootstrapped;
     /* q3vid: the lease this device was opened on is gone (cm_device_follow). */
     int lost;
@@ -198,8 +201,17 @@ static int resume(struct cm_device *d) {
     if(!e && !d->paused) d->driver->rebound(d);
     return e;
 }
+/* fx-drmrender (abi.h CIUKI_DRM_RENDER_TOKEN): what a capability device's
+ * render client sends: the family's ioctls (the kernel applies the
+ * family's DRM_RENDER_ALLOW permission) and its CLOSE. Upload, span, read,
+ * present, buffers, vblank and ages stay refused on a probe. */
+static int render_kind(unsigned kind) {
+    return kind==CIUKI_DRM_CONTROL_REF || kind==CIUKI_DRM_CONTROL || kind==CIUKI_DRM_CLOSE;
+}
 static int exchange(struct cm_device *d,struct ciuki_w32_render3d_args *a,void *data) {
-    if(d->probe) return -13; /* No hardware operation on capability contexts. */
+    /* No hardware operation on capability contexts, except a render
+     * client's (fx-drmrender). */
+    if(d->probe && !(d->render && render_kind(a->kind))) return -13;
     if(d->error && a->kind!=CIUKI_DRM_CLOSE) return d->error;
     if(d->lost && a->kind!=CIUKI_DRM_CLOSE) return 0;
     if(d->paused && lease_bound(a->kind)) {
@@ -370,8 +382,46 @@ static struct cm_device *bo_device_open(struct cm_device *d,const struct ciuki_w
     d->display=(struct cm_display){.driver=i->driver,.chipset=i->chipset,.width=i->width,.height=i->height,
         .color_bits=i->color_bits,.depth_bits=i->depth_bits,.read_only=probe,.front=i->front,.back=i->back,
         .color_pitch=i->color_pitch,.opaque=d,.ioctl=control,
-        .buffers=probe?NULL:buffers};   /* fx-r300 c24 */
+        .buffers=probe?NULL:buffers,   /* fx-r300 c24 */
+        .render=(uint32_t)d->render};   /* fx-drmrender */
     return d;
+}
+/* fx-drmrender (abi.h CIUKI_DRM_RENDER_TOKEN; Linux v6.1.100 render
+ * nodes): a capability device of a family with a render node opens a
+ * render client after its QUERY, as a Linux process opens
+ * /dev/dri/renderD128 to create a screen without the display server. The
+ * request is the QUERY's (size, format, levels) at the generation the
+ * QUERY's reply names; the reply must describe the same family and layout.
+ * A transient refusal (another client's OPEN or CLOSE at work) is asked
+ * again a bounded number of times. Without a render client the device
+ * stays what a probe was before: no device request reaches the kernel. */
+#define CM_RENDER_OPEN_TRIES 64
+static void device_close_yield(void);
+static void render_open(struct cm_device *d) {
+    struct ciuki_drm_info info={0};
+    struct ciuki_w32_render3d_args a={.header={1,sizeof(a),W32_RENDER3D,0},.action=CIUKI_R3D_DRM,
+        .kind=CIUKI_DRM_OPEN,.token=CIUKI_DRM_RENDER_TOKEN,.generation=d->info.generation,
+        .width=d->request.width,.height=d->request.height,.format=d->request.format,.levels=d->request.levels,
+        .bytes=sizeof(info)};
+    int e;
+    for(unsigned n=0;;n++) {
+        a.context=0;
+        e=d->exchange(d->opaque,&a,&info);
+        if((e!=-11 && e!=-16) || n+1>=CM_RENDER_OPEN_TRIES) break;
+        device_close_yield();
+    }
+    if(e) return;
+    if(!a.context || info.version!=CIUKI_DRM_VERSION || info.driver!=d->info.driver ||
+       info.width!=d->info.width || info.height!=d->info.height || info.color_bits!=d->info.color_bits ||
+       info.depth_bits!=d->info.depth_bits) {
+        struct ciuki_w32_render3d_args c={.header={1,sizeof(c),W32_RENDER3D,0},.action=CIUKI_R3D_DRM,
+            .kind=CIUKI_DRM_CLOSE,.context=a.context,.token=a.token,.generation=a.generation,
+            .width=a.width,.height=a.height};
+        if(a.context) { int r; do { r=d->exchange(d->opaque,&c,NULL); if(r==-11 || r==-16) device_close_yield(); } while(r==-11 || r==-16); }
+        return;
+    }
+    d->request.token=CIUKI_DRM_RENDER_TOKEN; d->request.generation=a.generation; d->request.context=a.context;
+    d->render=1;
 }
 static struct cm_device *device_open(cm_exchange call,void *opaque,const struct ciuki_w32_render3d_args *request,int probe,int lazy) {
     if(!call || !request) return NULL;
@@ -383,6 +433,7 @@ static struct cm_device *device_open(cm_exchange call,void *opaque,const struct 
     d->request.context=a.context; d->probe=probe;
     const struct ciuki_drm_info *i=&d->info;
     for(unsigned n=0;cm_drivers[n];n++) if(cm_drivers[n]->id==i->driver) d->driver=cm_drivers[n];
+    if(probe && d->driver && d->driver->render_node) render_open(d);   /* fx-drmrender */
     if(d->driver && d->driver->buffer_objects) return bo_device_open(d,request,probe);
     uint64_t end=(uint64_t)i->heap_first+i->heap_bytes;
     uint64_t alias=(uint64_t)i->aperture_pitch*i->height*5;
@@ -400,7 +451,8 @@ static struct cm_device *device_open(cm_exchange call,void *opaque,const struct 
         .read_only=probe,.opaque=d,.ioctl=control,.upload=probe?NULL:upload,.span=probe?NULL:spans,.span_planes=probe?NULL:spans_planes,
         .wait_vblank=probe?NULL:wait_vblank,.ages=probe?NULL:ages,
         .agp_texture=i->agp_texture,.agp_texture_bytes=i->agp_texture_bytes,
-        .page_flip=!probe && (i->flags&CIUKI_DRM_INFO_PAGE_FLIP)};   /* fx-legacydrm round 5 */
+        .page_flip=!probe && (i->flags&CIUKI_DRM_INFO_PAGE_FLIP),   /* fx-legacydrm round 5 */
+        .render=(uint32_t)d->render};   /* fx-drmrender */
     if(d->lazy) {
         d->framebuffer_map=(size_t)end; d->aperture_map=(size_t)alias;
         d->display.framebuffer=image_map((size_t)end,i->texture);
@@ -450,7 +502,9 @@ static void device_close_yield(void) {
 void cm_device_close(struct cm_device *d) {
     if(!d) return;
     struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_CLOSE};
-    if(!d->probe) {
+    /* fx-drmrender: a capability device closes its render client too (the
+     * kernel also closes it at the process's exit, as drm_release). */
+    if(!d->probe || d->render) {
         /* CLOSE retains the client while a presenter transition/frame or
          * another DRM user owns admission. Do not lose the only owner of
          * that authenticated handle on a transient refusal. The transition

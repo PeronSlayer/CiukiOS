@@ -13,6 +13,7 @@ unsigned kernel_files_open(void);
 unsigned kernel_objects(void);
 unsigned kernel_controls(void);
 int kernel_client_open(void);
+unsigned kernel_render_clients(void);   /* fx-drmrender */
 void kernel_revoke(void);
 void kernel_reap(void);
 /* The W32_RENDER3D system call: the cm_exchange of sdk/mesa/device.c. */

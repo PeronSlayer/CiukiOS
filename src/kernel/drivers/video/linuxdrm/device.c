@@ -309,6 +309,10 @@ int linuxdrm_open(struct linuxdrm_device *dev, uint32_t pid, int render, struct 
     if (__builtin_setjmp(f.jmp)) return ldrm_unwound(&f);
     ret = ldrm_set_pid(pid);
     if (ret) { ldrm_leave(&f); return ret; }
+    if (render == LINUXDRM_OPEN_RENDER_ONLY && !drm_core_check_feature(dev->drm, DRIVER_RENDER)) {
+        ldrm_leave(&f);   /* fx-drmrender: no render node, no render client */
+        return -EOPNOTSUPP;
+    }
     struct drm_minor *minor = render && drm_core_check_feature(dev->drm, DRIVER_RENDER)
                             ? dev->drm->render : dev->drm->primary;
     if (!minor) { ldrm_leave(&f); return -ENODEV; }
@@ -316,6 +320,7 @@ int linuxdrm_open(struct linuxdrm_device *dev, uint32_t pid, int render, struct 
     if (!file) { ldrm_leave(&f); return -ENOMEM; }
     file->device = dev;
     file->pid = pid;
+    file->render_only = render == LINUXDRM_OPEN_RENDER_ONLY;
     file->inode.i_rdev = MKDEV(DRM_MAJOR, minor->index);
     file->file.f_inode = &file->inode;
     file->file.f_flags = O_RDWR;
@@ -513,8 +518,12 @@ int linuxdrm_ioctl(struct linuxdrm_file *file, uint32_t cmd, void *argument, uin
     bool display_import = display_master && caller && caller->authenticated &&
                           caller->master == display->master;
     /* fx-r300 (linuxdrm.h gem_names): a provider whose names are its DRI2
-     * contract admits FLINK and OPEN for every file, as upstream drm_gem.c. */
-    bool names = dev->module->gem_names;
+     * contract admits FLINK and OPEN for every file, as upstream drm_gem.c.
+     * fx-drmrender: a render client's file (linuxdrm.h
+     * LINUXDRM_OPEN_RENDER_ONLY) gets drm_ioctl's own answer: FLINK and OPEN
+     * are not DRM_RENDER_ALLOW, so drm_ioctl_permit refuses them (-EACCES)
+     * before any name is made or looked up. */
+    bool names = dev->module->gem_names || file->render_only;
     if (!names &&
         ((cmd == DRM_IOCTL_GEM_FLINK && !(display_master && file == dev->display_file)) ||
          (cmd == DRM_IOCTL_GEM_OPEN && !display_import && !dev->module->name_open))) {

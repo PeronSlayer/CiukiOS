@@ -25313,6 +25313,7 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["92bbf37b05fd4d27621951a13f179cfee4a18b7f715d194cf69d822b9da87ca8", [248]],
          ["85de60bd6cfd81dc045c5b4b397003b659aed5313307817aab0d5d7fbe8718b7", [206]],
          ["c763331796c45aa94f5cfe4f6c72a67f5ef19f8a5c21ab41eefcfd4cddb16c99", [105]],
          ["f3947e709177c708678c7d92d87cc0700512c90227fa5bf316dfb90253fec35b", [348]],
@@ -32792,6 +32793,7 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["b273747b04ffec01adf156fdf21c375d1820bbd22bfb36d38f0d777ff2032251", [401]],
          ["125b3adc3b5272e0b20424eeceedb57984eefcb5477abf578fdbebad39501cc0", [204]],
          ["e4fbef42aeca01522d1b1ae701797ca07b3e362f5f28621ece9795615545ae5b", [212]],
          ["3bc80ffc56b17b9f6fc2b44f35c2fb8fb3e9351a1c38cc460140e973346b128a", [215]],
@@ -35447,6 +35449,7 @@
     "src/kernel/include/ciuki/abi.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["34ca59536333b793b40dc072d09a121bac83077c49350ad43eb3f314d5a178bb", [7396]],
          ["1ab1b231e6f95e770e525583a44aea1929622601c1053b2e07c5967b36d00878", [3197]],
          ["05d003bede34b4392fd8e5ca0c47a7046e32af147e8f714b2d0e4dd5b9b42250", [3198]],
          ["c514065364741b8169e124458c12c090cb7c8a817435dafedd78bae254764bc9", [7529]],
@@ -40047,6 +40050,8 @@
     "src/kernel/drivers/video/drm/drm.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["2668aae4686f9e17c87332ab55c92fe199fc74adea06eec2ad594a756e8656d4", [388]],
+         ["8adebc0c3d0c214a5fcb8be6a5952a0e94e1b49e8e7f51563caa59a03f25d698", [135]],
          ["3a54624d325ec7185f93726bdf046f3bef6a3683788ad13302906202800c4da6", [149]],
          ["eaaf27085aa04e0a0e9c24cfc212a6e9735fc969b20f20dc4963e6bc109edcb3", [141]],
          ["6bf723b154f3ec93dccaff0f9723a4602662f8a10c761313d8c840bb27b1f9e0", [446]],
@@ -40093,6 +40098,7 @@
     "src/kernel/drivers/video/drm/drm.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["adf13bcabe62971da23bb76dc6f9f1b8748452364261474430640cb4dae1d032", [125]],
          ["c1c9b540554dfc9d3a0f1174c8eb9b90d689226b31ba83f30151ad55599fc312", [205]],
          ["9c635819debfc4d279ebff927cf07eea4d76a3f86706e35cc31dc9da49967ab6", [156]],
          ["355e686af649574eb784c499f03af169efca4bb6f18af50f43c4fa3aff27e9d0", [147]],

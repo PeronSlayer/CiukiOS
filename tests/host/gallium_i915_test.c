@@ -38,7 +38,13 @@
  *    request, a copy of the frame into the display plane;
  *  - no GEM handle, descriptor or allocation is left after cm_destroy.
  * With a rendering kernel (seam renders = 1) it also checks the pixels.
- * With the stub nothing is rendered: pixel values are not evidence. */
+ * With the stub nothing is rendered: pixel values are not evidence.
+ *
+ * fx-drmrender: a capability (read_only) screen is created on a render
+ * client (Linux v6.1.100 render nodes); the recorder then refuses, before
+ * the seam, every request drm_ioctl_permit refuses a render-node file
+ * (tests/host/drm_render_allow.h: drm_ioctl.c drm_ioctls[] and the i915
+ * table of linux-6.1 i915_driver.c) and counts it. */
 #define GL_GLEXT_PROTOTYPES 1
 #include "GL/gl.h"
 #include "GL/glext.h"
@@ -46,6 +52,7 @@
 #include "ciuki_gallium.h"
 #include "cg_drm.h"
 #include "gallium_i915_kernel.h"
+#include "drm_render_allow.h"
 #undef NDEBUG
 #include <assert.h>
 #include <dirent.h>
@@ -80,6 +87,10 @@ struct recorder {
     struct cg_drm_present last_present;
     int present_result;
     FILE *text, *raw; /* optional dumps (GALLIUM_I915_DUMP, GALLIUM_I915_RAW) */
+    /* fx-drmrender: a render client's file; the permission's refusals. */
+    int render;
+    unsigned render_refused;
+    unsigned last_refused;
 };
 
 static unsigned count_of(const char *text, const char *needle) {
@@ -147,6 +158,15 @@ static int channel(void *opaque, unsigned request, void *arg, size_t bytes) {
     struct recorder *r = opaque;
     if (bytes != IOC_SIZE(request) || (bytes && !arg))
         r->bad_size++;
+    if (r->render) {   /* fx-drmrender: drm_ioctl + drm_ioctl_permit for a render-node file */
+        int permit = dra_render_permit(&dra_i915_table, request);
+        if (permit) {
+            fprintf(stderr, "request 0x%08x refused to the render client (%d)\n", request, permit);
+            r->render_refused++;
+            r->last_refused = request;
+            return permit;
+        }
+    }
     /* Each case names the request as Linux v6.1.100 defines it: the number
      * the client sent carries libdrm 2.4.110's (or Mesa's drm-uapi) argument
      * size, so a match is a match of the record's size too. */
@@ -395,6 +415,50 @@ static void chip_case(const struct chip *chip) {
     assert(!r.kernel.live_objects || r.kernel.live_objects(r.kernel.ctx) == 0);
     assert(open_fds() == fds);
     free(plane);
+    recorder_close(&r);
+}
+
+/* fx-drmrender: WineD3D's capability screen (opengl32's cm_device_probe):
+ * read_only, no plane, on a render client; the same driver, strings and
+ * limits as chip_case, every request one a render node admits. */
+static void probe_case(const struct chip *chip) {
+    struct recorder r;
+    recorder_open(&r, chip->pci, 0);
+    r.render = 1;
+    struct cm_display d = display(&r, NULL);
+    d.framebuffer_bytes = 0;
+    d.color_pitch = 0;
+    d.read_only = 1;
+    d.render = 1;
+    unsigned fds = open_fds();
+    struct cm_context *c = cm_create(&d, NULL);
+    if (!c) {
+        fprintf(stderr, "capability cm_create failed for %04x: %u refused (last 0x%08x), unknown %u forbidden %u\n",
+                chip->pci, r.render_refused, r.last_refused, r.unknown, r.forbidden);
+        abort();
+    }
+    glGetString_t *GetString = proc("glGetString");
+    glGetIntegerv_t *GetIntegerv = proc("glGetIntegerv");
+    glGetError_t *GetError = proc("glGetError");
+    const char *renderer = (const char *)GetString(GL_RENDERER);
+    const char *vendor = (const char *)GetString(GL_VENDOR);
+    const char *version = (const char *)GetString(GL_VERSION);
+    GLint max_texture = 0, units = 0;
+    GetIntegerv(GL_MAX_TEXTURE_SIZE, &max_texture);
+    GetIntegerv(GL_MAX_TEXTURE_UNITS, &units);
+    assert(GetError() == GL_NO_ERROR);
+    printf("  %04x capability screen on a render client: %s / %s / GL %s, max texture %d, %d texture units; "
+           "requests: version %u getparam %u aperture %u create %u, refused %u\n", chip->pci, renderer, vendor,
+           version, max_texture, units, r.version, r.getparam, r.aperture, r.create, r.render_refused);
+    assert(!strcmp(renderer, chip->renderer));
+    assert(!strcmp(vendor, "Mesa Project"));
+    assert(max_texture == 2048 && units == 8);
+    assert(r.version >= 2 && r.getparam >= 4 && r.aperture >= 1);
+    assert(r.render_refused == 0 && r.present == 0);
+    cm_destroy(c);
+    client_rules(&r);
+    assert(!r.kernel.live_objects || r.kernel.live_objects(r.kernel.ctx) == 0);
+    assert(open_fds() == fds);
     recorder_close(&r);
 }
 
@@ -745,6 +809,8 @@ int main(void) {
     printf("gallium i915 (Mesa 21.3.9 i915 + i915/drm winsys + libdrm_intel 2.4.110 through cm_*):\n");
     for (unsigned i = 0; i < sizeof(chips) / sizeof(chips[0]); i++)
         chip_case(&chips[i]);
+    for (unsigned i = 0; i < sizeof(chips) / sizeof(chips[0]); i++)   /* fx-drmrender */
+        probe_case(&chips[i]);
     refused(0x29C2, "G33, outside the lane's chips");
     refused(0x3582, "855GM, a gen2 chip of the classic driver");
     refused(0x258A, "E7221, not in the Gallium i915 driver's table (i915_screen.c:661-682)");
