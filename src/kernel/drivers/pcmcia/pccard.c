@@ -401,6 +401,10 @@ static int suspend_functions(struct pcmcia_socket *s)
     }
     return e;
 }
+/* pccard_client.c (weak for the hosts without the client glue). */
+void pcc_client_resumed(struct pcmcia_device *) __attribute__((weak));
+void pcc_power_transition(bool begin) __attribute__((weak));
+static void power_transition(bool begin) { if (pcc_power_transition) pcc_power_transition(begin); }
 static int resume_functions(struct pcmcia_socket *s)
 {
     struct pcmcia_device *p;
@@ -415,6 +419,9 @@ static int resume_functions(struct pcmcia_socket *s)
         if (pm && pm->resume) {
             int e = pm->resume(&list[i]->dev);
             if (e && !first) first = e;
+            /* fx-ndis: the configuration pcmcia_dev_resume requested again
+             * gets a client's explicit register values back */
+            if (!e && pcc_client_resumed) pcc_client_resumed(list[i]);
         }
     }
     return first;
@@ -441,13 +448,16 @@ int pccard_suspend(void)
     struct pcmcia_socket *sk[CIUKI_PCCARD_SOCKETS];
     unsigned n = socket_list(sk, ARRAY_SIZE(sk));
     if (suspended) return -EBUSY;
+    /* fx-ndis round 2: no Card Services reset runs inside the stage */
+    power_transition(true);
     /* children first: an ATA port before its 16-bit function */
     int e = pcl_ata_suspend_all ? pcl_ata_suspend_all() : 0;
-    if (e) return e;
+    if (e) { power_transition(false); return e; }
     for (unsigned i = n; i-- && !e;) e = suspend_functions(sk[i]);
     if (e) {
         for (unsigned i = 0; i < n; i++) resume_functions(sk[i]);
         if (pcl_ata_resume_all) pcl_ata_resume_all();
+        power_transition(false);
         return e;
     }
     for (unsigned i = n; i--;) if (cardbus_card(sk[i])) cardbus_functions(sk[i]->cb_dev->subordinate, save_function, false);
@@ -499,6 +509,7 @@ int pccard_resume_early(void)
         if (e && !first) first = e;
     }
     suspended = false;
+    power_transition(false);
     pcl_printk(KERN_INFO "pccard: %u socket(s) resumed: %d\n", n, first);
     bump();
     return first;

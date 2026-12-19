@@ -26,6 +26,61 @@ class LoaderTests(unittest.TestCase):
                                 capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
         self.assertIn('PASS shared PE/kernel policy', result.stdout)
+        self.assertIn('PASS round 22 export drivers', result.stdout)
+
+    def test_original_miniports_structural_load(self):
+        """Round 18: the owner's pack miniports through the production user-host loader (read-only; skipped without the pack)."""
+        pack = Path(os.environ.get('CIUKI_DRIVER_PACK',
+                    ROOT / 'third_party/Ultimate Windows Driver Pack (for vista,xp,98,95,me,2000,2003)'))
+        if not (pack / 'Driver').is_dir():
+            self.skipTest('owner driver pack not present')
+        out = ROOT/'build/host/ndis'; out.mkdir(parents=True, exist_ok=True)
+        sources = ['sdk/pe/pe.c', 'sdk/win32/ldr/pe.c', 'tests/host/ndis/user_policy.c',
+                   'src/kernel/ndis/ntimage.c', 'src/kernel/ndis/exports.c',
+                   'src/kernel/ndis/callback.c', 'src/kernel/ndis/scan.c',
+                   'src/kernel/ndis/flags.c', 'src/kernel/ndis/userhost.c', 'src/kernel/ndis/nt_runtime.c', 'src/kernel/lib/sha256.c',
+                   'tests/host/ndis/originals_load_test.c']
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-DW32_HOST_MODEL', '-DCIUKI_NDIS_HOST_MODEL', '-ffunction-sections',
+                        '-fdata-sections', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-I.', '-Isrc/kernel/include', '-Isdk/win32/include',
+                        *sources, '-Wl,--gc-sections', '-o', str(out/'originals')], cwd=ROOT, check=True)
+        log = out/'originals-census.log'
+        result = subprocess.run([out/'originals', str(pack), str(log)], cwd=ROOT, text=True, capture_output=True,
+                                env=dict(os.environ, ASAN_OPTIONS='detect_leaks=1'), timeout=600)
+        self.assertEqual(result.returncode, 0, result.stdout+result.stderr+(log.read_text()[:4096] if log.exists() else ''))
+        self.assertIn('PASS original miniports structural load', result.stdout)
+        self.assertIn('round 23 NVIDIA nForce', result.stdout)
+        self.assertIn('round 29 Intel ANS', result.stdout)
+        print(result.stdout.strip())
+
+    def test_original_miniports_store_census(self):
+        """Round 33: every memory-destination instruction of the NDIS images the loader accepts from the
+        owner's pack (read in place; export drivers included) through the production mediated-store
+        emulator; a refused form must have a recorded reason (skipped without the pack)."""
+        pack = Path(os.environ.get('CIUKI_DRIVER_PACK',
+                    ROOT / 'third_party/Ultimate Windows Driver Pack (for vista,xp,98,95,me,2000,2003)'))
+        if not (pack / 'Driver').is_dir():
+            self.skipTest('owner driver pack not present')
+        out = ROOT/'build/host/ndis'; out.mkdir(parents=True, exist_ok=True)
+        sources = ['sdk/pe/pe.c', 'sdk/win32/ldr/pe.c', 'tests/host/ndis/user_policy.c',
+                   'src/kernel/ndis/ntimage.c', 'src/kernel/ndis/exports.c',
+                   'src/kernel/ndis/callback.c', 'src/kernel/ndis/scan.c',
+                   'src/kernel/ndis/flags.c', 'src/kernel/ndis/userhost.c', 'src/kernel/ndis/nt_runtime.c', 'src/kernel/lib/sha256.c',
+                   'tests/host/ndis/store_census_test.c']
+        # Round 33: the loader converts LE VxDs (le.c, vxd.c; agent F) before the PE path.
+        sources += [s for s in ('src/kernel/ndis/le.c', 'src/kernel/ndis/vxd.c') if (ROOT / s).exists()]
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-DW32_HOST_MODEL', '-DCIUKI_NDIS_HOST_MODEL', '-ffunction-sections',
+                        '-fdata-sections', '-fsanitize=undefined', '-fno-sanitize-recover=all',
+                        '-I.', '-Isrc/kernel/include', '-Isdk/win32/include',
+                        *sources, '-Wl,--gc-sections', '-o', str(out/'store-census')], cwd=ROOT, check=True)
+        log = out/'store-census.log'
+        result = subprocess.run([out/'store-census', str(log), str(pack)], cwd=ROOT, text=True, capture_output=True,
+                                timeout=600)
+        self.assertEqual(result.returncode, 0, result.stdout[-4000:]+result.stderr[-4000:])
+        self.assertIn('PASS store census', result.stdout)
+        print(result.stdout.strip()[-2000:])
 
     def test_synthetic_loader_under_address_undefined_and_leak_sanitizers(self):
         self.synthetic_loader('address,undefined')
@@ -50,6 +105,8 @@ class LoaderTests(unittest.TestCase):
         sources = [*sorted((ROOT/'src/kernel/ndis').glob('*.c')),
                    *(ROOT/'src/kernel'/s for s in ('arch/trap.c', 'arch/desc.c',
                      'core/task.c', 'core/vmm.c', 'core/registry.c', 'core/ledger.c',
+                     'core/devices.c', 'core/init.c', 'core/kmod.c', 'drivers/net.c',
+                     'fs/sysvc_drivers.c', 'proc/syscalls_sysvc.c',
                      'proc/signal.c', 'probes/registry_probe.c'))]
         for source in sources:
             subprocess.run(['clang', '--target=i686-unknown-elf', '-march=pentiumpro',
@@ -70,9 +127,10 @@ class LoaderTests(unittest.TestCase):
         host = subprocess.check_output(['llvm-objdump', '-dr', str(out/'userhost.o')], text=True)
         init = host.split('<ndis_host_init>:', 1)[1].split('<ndis_host_stop>:', 1)[0]
         self.assertNotIn('NDIS_HOST_LIVE', init)
-        self.assertIn('ndis_profiles_available', init)
+        self.assertIn('ndis_hardware_resources', init)
         profiles = subprocess.check_output(['llvm-objdump', '-dr', str(out/'profiles.o')], text=True)
-        self.assertNotRegex(profiles, r'call[l]?\s+')
+        self.assertIn('pci_bar_bytes', profiles)
+        self.assertNotIn('ndis_qualified_package', init)
         subprocess.run(['nasm', '-f', 'elf32', 'src/kernel/arch/ndis_dispatch.asm',
                         '-o', str(out/'ndis_dispatch.o')], cwd=ROOT, check=True)
 

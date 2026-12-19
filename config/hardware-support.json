@@ -5854,6 +5854,305 @@
    ]
   },
   {
+   "id": "net.ndis.intel-e100-other",
+   "class": "network",
+   "name": "Intel PRO/100 additional INF IDs",
+   "bus": "pci",
+   "owner": {
+    "driver": "ndis",
+    "source": null
+   },
+   "functions": {
+    "network": {
+     "tier": "partial",
+     "basis": "INF selection and isolated NT5 host; original-package limits and runtime traffic remain (docs/design/ndis-pack-inventory.md)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "103c"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "103d"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "103e"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1050"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1051"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1052"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1053"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1054"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1055"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1056"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1057"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "2449"
+    }
+   ],
+   "notes": "Native drivers keep priority. No per-binary evidence gate; actual imports, resource checks and functional bring-up decide. No board success recorded."
+  },
+  {
+   "id": "net.ndis.intel-e1000-other",
+   "class": "network",
+   "name": "Intel PRO/1000 additional INF IDs",
+   "bus": "pci",
+   "owner": {
+    "driver": "ndis",
+    "source": null
+   },
+   "functions": {
+    "network": {
+     "tier": "partial",
+     "basis": "INF selection and isolated NT5 host; original-package limits and runtime traffic remain (docs/design/ndis-pack-inventory.md)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1000"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1001"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1004"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1008"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1009"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "100c"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "100d"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1010"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1011"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1012"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1013"
+    }
+   ],
+   "notes": "Native drivers keep priority. No per-binary evidence gate; actual imports, resource checks and functional bring-up decide. No board success recorded."
+  },
+  {
+   "id": "net.ndis.3com-typhoon",
+   "class": "network",
+   "name": "3Com 3CR990 Typhoon",
+   "bus": "pci",
+   "owner": {
+    "driver": "ndis",
+    "source": null
+   },
+   "functions": {
+    "network": {
+     "tier": "partial",
+     "basis": "INF selection and isolated NT5 host; original-package limits and runtime traffic remain (docs/design/ndis-pack-inventory.md)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "10b7",
+     "device": "9902"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10b7",
+     "device": "9903"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10b7",
+     "device": "9904"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10b7",
+     "device": "9905"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10b7",
+     "device": "9908"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10b7",
+     "device": "9909"
+    }
+   ],
+   "notes": "Native drivers keep priority. No per-binary evidence gate; actual imports, resource checks and functional bring-up decide. No board success recorded."
+  },
+  {
+   "id": "net.ndis.broadcom-netxtreme",
+   "class": "network",
+   "name": "Broadcom early NetXtreme",
+   "bus": "pci",
+   "owner": {
+    "driver": "ndis",
+    "source": null
+   },
+   "functions": {
+    "network": {
+     "tier": "partial",
+     "basis": "INF selection and isolated NT5 host; original-package limits and runtime traffic remain (docs/design/ndis-pack-inventory.md)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "14e4",
+     "device": "1644"
+    },
+    {
+     "bus": "pci",
+     "vendor": "14e4",
+     "device": "1645"
+    },
+    {
+     "bus": "pci",
+     "vendor": "14e4",
+     "device": "1646"
+    },
+    {
+     "bus": "pci",
+     "vendor": "14e4",
+     "device": "1647"
+    },
+    {
+     "bus": "pci",
+     "vendor": "14e4",
+     "device": "1648"
+    },
+    {
+     "bus": "pci",
+     "vendor": "14e4",
+     "device": "1653"
+    }
+   ],
+   "notes": "Native drivers keep priority. No per-binary evidence gate; actual imports, resource checks and functional bring-up decide. No board success recorded."
+  },
+  {
+   "id": "net.ndis.syskonnect-genesis",
+   "class": "network",
+   "name": "SysKonnect Genesis",
+   "bus": "pci",
+   "owner": {
+    "driver": "ndis",
+    "source": null
+   },
+   "functions": {
+    "network": {
+     "tier": "partial",
+     "basis": "INF selection and isolated NT5 host; original-package limits and runtime traffic remain (docs/design/ndis-pack-inventory.md)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1148",
+     "device": "4300"
+    }
+   ],
+   "notes": "Native drivers keep priority. No per-binary evidence gate; actual imports, resource checks and functional bring-up decide. No board success recorded."
+  },
+  {
+   "id": "net.ndis.accton-1216",
+   "class": "network",
+   "name": "3M VOL-N100VF+TX / Accton",
+   "bus": "pci",
+   "owner": {
+    "driver": "ndis",
+    "source": null
+   },
+   "functions": {
+    "network": {
+     "tier": "partial",
+     "basis": "INF selection and isolated NT5 host; original-package limits and runtime traffic remain (docs/design/ndis-pack-inventory.md)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1113",
+     "device": "1216"
+    }
+   ],
+   "notes": "Native drivers keep priority. No per-binary evidence gate; actual imports, resource checks and functional bring-up decide. No board success recorded."
+  },
+  {
    "id": "net.intel.e100",
    "class": "network",
    "name": "Intel PRO/100 (8255x)",

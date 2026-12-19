@@ -264,11 +264,20 @@ static void copy(const char *path,unsigned latency,bool old_policy,uint64_t *rea
  * hook (no settings service here: NULL is the installed default, off). */
 static const struct system_perf *perf_policy;
 const struct system_perf *system_performance(void) { return perf_policy; }
+static unsigned lazy_checkpoints, lazy_name_checkpoints;
+void cache_checkpoint_observer(void)
+{
+    lazy_checkpoints++;
+    const struct block_cache *cache=&storage_get()->cache;
+    for(unsigned i=0;i<CACHE_DEVICES;i++)
+        if(cache->devices[i].barrier_active && (cache->devices[i].ordered_used&(1u<<CACHE_NAMES)))
+            lazy_name_checkpoints++;
+}
 static void write_chunks_policy(const char *path, bool removable_write_behind)
 {
     struct system_perf policy=system_perf_default(); policy.removable_write_behind=1;
     perf_policy=removable_write_behind ? &policy : 0;
-    uint64_t ms[2]; unsigned flushes[2], commands[2];
+    uint64_t ms[2]; unsigned flushes[2], commands[2], checkpoints[2], name_checkpoints[2];
     for(unsigned big=0;big<2;big++) {
         begin(path,1);
         struct storage *s=storage_get();
@@ -277,16 +286,23 @@ static void write_chunks_policy(const char *path, bool removable_write_behind)
         struct vfs_table *t=calloc(1,sizeof(*t));assert(t && !vfs_table_init(&s->vfs,t,4));
         int h=vfs_open(t,"E:/CHUNK.BIN",VFS_READ|VFS_WRITE|VFS_CREATE|VFS_EXCLUSIVE,VFS_DENY_NONE,0);assert(h>=0);
         unsigned chunk=big ? 1u<<20 : 65536u;size_t done;
-        uint64_t start=m.now;unsigned f0=m.flushes,w0=m.writes;
+        uint64_t start=m.now;unsigned f0=m.flushes,w0=m.writes,c0=lazy_checkpoints,n0=lazy_name_checkpoints;
         for(unsigned at=0;at<COPY_BYTES;at+=chunk) {
             unsigned n=COPY_BYTES-at<chunk ? COPY_BYTES-at : chunk;
             assert(!vfs_write(t,h,pattern+at,n,&done) && done==n);
         }
-        assert(!vfs_commit(t,h) && !vfs_close(t,h));
+        unsigned write_flushes=m.flushes-f0;
+        assert(!vfs_commit(t,h));
+        unsigned commit_flushes=m.flushes-f0-write_flushes;
+        assert(!vfs_close(t,h));
+        unsigned close_flushes=m.flushes-f0-write_flushes-commit_flushes;
+        assert(!close_flushes);
         ms[big]=m.now-start;flushes[big]=m.flushes-f0;commands[big]=m.writes-w0;
-        printf("fx-17 write chunk=%u KiB removable_write_behind=%u: 5 MB to stick ms=%llu KB/s=%llu WRITE(10)=%u SYNCHRONIZE_CACHE=%u\n",
+        checkpoints[big]=lazy_checkpoints-c0;
+        name_checkpoints[big]=lazy_name_checkpoints-n0;
+        printf("fx-17 write chunk=%u KiB removable_write_behind=%u: 5 MB to stick ms=%llu KB/s=%llu WRITE(10)=%u SYNCHRONIZE_CACHE=%u (writes=%u commit=%u close=%u checkpoints=%u names=%u)\n",
                chunk/1024,removable_write_behind,(unsigned long long)ms[big],(unsigned long long)(COPY_BYTES*1000ull/1024/ms[big]),
-               commands[big],flushes[big]);
+               commands[big],flushes[big],write_flushes,commit_flushes,close_flushes,checkpoints[big],name_checkpoints[big]);
         vfs_table_destroy(t);free(t);free(pattern);end();
     }
     perf_policy=0;
@@ -310,16 +326,22 @@ static void write_chunks_policy(const char *path, bool removable_write_behind)
      * split:
      * - Checkpoints: one per 1 MiB of initialized data (the dirty budget is
      *   1 MiB on this cache, so its wakeup coincides), the commit closes the
-     *   tail: ceil(COPY_BYTES/MiB) = 6.
+     *   tail (the partial final batch): ceil(COPY_BYTES/MiB) = 6.
      * - Per checkpoint: DATA, detached CHAIN, live LINK, DIRECTORY sharing
      *   the final flush with HINT = 4 SYNCHRONIZE CACHE.
-     * - Once: NAMES, the new entry's LFN slots before the owning entry, in
-     *   the batch that publishes CHUNK.BIN.
-     * Measured 25 = 5 + 5*4. */
+     * - NAMES only for an entry with long-name slots (publish() writes them
+     *   before the owning entry). Final-round merge 2026-12-19: since
+     *   fx-fatalias, CHUNK.BIN (an upper-case 8.3 name) is created without
+     *   long-name slots, as Windows 98 does, so this copy has no NAMES
+     *   phase.
+     * Measured on the merged tree: 6 checkpoints, 0 with NAMES, 24 = 6*4
+     * SYNCHRONIZE CACHE, 198 WRITE(10). */
     assert(flushes[0]==flushes[1] && commands[0]==commands[1] && ms[0]==ms[1]);
-    unsigned checkpoints=(COPY_BYTES+(1u<<20)-1)/(1u<<20);
-    assert(flushes[0]<=4*checkpoints+1);
-    puts("PASS fx-17 removable write-behind on: 64 KiB and 1 MiB application writes issue the same batched write-behind barriers, at most 4 SYNCHRONIZE CACHE per 1 MiB checkpoint plus the entry's NAMES flush");
+    unsigned batches=(COPY_BYTES+(1u<<20)-1)/(1u<<20);
+    assert(checkpoints[0]==checkpoints[1] && checkpoints[0]<=batches);
+    assert(name_checkpoints[0]==0 && name_checkpoints[1]==0);   /* 8.3 upper-case name: no LFN slots */
+    assert(flushes[0]<=4u*batches+name_checkpoints[0]);
+    puts("PASS fx-17 removable write-behind on: 64 KiB and 1 MiB application writes issue the same batched write-behind barriers, at most 4 SYNCHRONIZE CACHE per 1 MiB checkpoint, no NAMES phase for the 8.3 name, no close flush");
 }
 static void write_chunks(const char *path) { write_chunks_policy(path,false); write_chunks_policy(path,true); }
 /* fx-17: T23 e831e685 read 7 MB from the stick at 192 KB/s overall with

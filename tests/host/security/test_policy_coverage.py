@@ -25,6 +25,7 @@ import importlib.util
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import unittest
 from unittest import mock
@@ -118,24 +119,11 @@ class PolicyAdversarialTests(unittest.TestCase):
 
     def test_native_frontend_and_bounded_cost(self):
         """Native syscalls, call 99 and call 101 on the FAT/VFS/policy/OWNER stack (the H16 fixture)."""
-        subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py'), '--out', str(FAT)], check=True, env=self.env)
-        owner = [f'src/kernel/fs/{n}.c' for n in ('owner', 'owner_wire', 'owner_store', 'owner_checkpoint', 'owner_roots',
-                                                   'owner_vfs', 'security_policy', 'security_path', 'sysvc', 'sysvc_drivers',
-                                                   'sysvc_jobs')]
-        sources = ['tests/host/security/system_services_test.c', 'tests/host/proc/signal_legacy.c',
-                   'tests/host/security/component_sfc_check.c', 'apps/sysrecovery/sfc.c', 'tests/host/security/update_stubs.c',
-                   'tests/host/proc/media_legacy.c', 'tests/host/proc/desktop_legacy.c',
-                   'src/kernel/fs/fs_port.c', 'src/kernel/fs/blkreq.c', 'src/kernel/fs/cache.c',
-                   'src/kernel/fs/path.c', 'src/kernel/fs/fat.c', 'src/kernel/fs/vfs.c',
-                   'src/kernel/fs/fs_ro.c', 'src/kernel/fs/iso9660.c', 'tests/host/fs/fake.c',
-                   'src/kernel/probes/f2_probes_files.c', 'src/kernel/lib/sha256.c',
-                   'src/kernel/net/ipx_config.c', 'src/kernel/ndis/package.c', 'src/kernel/lib/tzrule.c', *owner]
-        program = OUT / 'native'
-        subprocess.run(['clang', *WARN, '-Wno-macro-redefined', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', *SAN,
-                        '-Wl,--no-relax',  # retain GOT accesses in this large sanitized host fixture
-                        '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-DCIUKI_POLICY_COVERAGE', '-pthread',
-                        '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'src/kernel/fs'),
-                        *[str(ROOT / s) for s in sources], '-o', str(program)], check=True, env=self.env)
+        # The H16 program from its own runner's build() (fx-ndis round 12):
+        # one source list and include set, which the copy kept here had lost.
+        h16 = runpy.run_path(str(ROOT / 'tests/host/security/test_system_services.py'))
+        program, _ = h16['build']('native', FAT, ['-DCIUKI_POLICY_COVERAGE',
+                                                  '-Wl,--no-relax'])  # retain GOT accesses in this large sanitized host fixture
         r = run([str(program), str(FAT / 'fat32.img'), str(FAT / 'fat16.img')], self.env)
         lines = [l for l in r.stdout.splitlines() if l.startswith('H13')]
         print('\n'.join(lines))

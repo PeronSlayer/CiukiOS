@@ -437,6 +437,7 @@ void proc_check_last_application_thread(struct process *p)
     proc_stop(p,0,0);
 }
 
+void ndis_device_thread_exit(struct proc_thread *) __attribute__((weak));  /* fx-ndis round 32: its control IRPs */
 bool proc_task_exiting(struct task *task, int code)
 {
     struct proc_thread *t = proc_thread_for(task);
@@ -459,6 +460,7 @@ bool proc_task_exiting(struct task *task, int code)
     if (!t->stopped) {
         if(!t->exiting)t->value = (uint32_t)code;
         if(w32_thread_died)w32_thread_died(t);
+        if (ndis_device_thread_exit) ndis_device_thread_exit(t);
         t->stopped = t->exiting = true;
         p->live_threads--;
         /* Cancellation cannot requeue a victim already removed by task_kill. */
@@ -476,6 +478,7 @@ void display_present_process_exit(struct process *) __attribute__((weak));
 void disk_process_exit(struct process *) __attribute__((weak));
 void net_resolve_process_exit(struct process *) __attribute__((weak));
 void display_addin_process_exit(struct process *) __attribute__((weak));  /* fx-voodoo12, fx-integfix6: ciuki/display_addin.h */
+void ndis_device_process_exit(struct process *) __attribute__((weak));  /* fx-ndis round 31: call 110 handles */
 static void close_resources(struct process *p)
 {
     /* Display ownership is process scoped for native and Win32 clients.
@@ -491,6 +494,7 @@ static void close_resources(struct process *p)
     if (usb_force_process_exit) usb_force_process_exit(p);
     if (disk_process_exit) disk_process_exit(p);
     if (net_resolve_process_exit) net_resolve_process_exit(p);
+    if (ndis_device_process_exit) ndis_device_process_exit(p);
     if (p->fds) {
         for (unsigned i = 0; i < CIUKI_OPEN_MAX; i++) {
             struct proc_object *o = p->fds[i].object;
@@ -678,11 +682,15 @@ int proc_waitpid(int32_t pid, uint32_t status_va, uint32_t options)
 }
 
 extern void arch_w32_fs_switch(uint32_t base) __attribute__((weak));
+/* fx-ndis round 24: an NDIS driver host task (no proc_thread) has its own
+ * per-thread block for the drivers' SEH frames (ndis/userhost_kernel.c). */
+extern uint32_t ndis_user_tib(const struct task *) __attribute__((weak));
 void proc_task_switch(struct task *next)
 {
     struct proc_thread *t = proc_thread_for(next);
     arch_tls_switch(t ? t->tls : 0, t && t->process->personality == PROC_NATIVE);
-    if (arch_w32_fs_switch) arch_w32_fs_switch(t ? t->teb : 0);
+    if (arch_w32_fs_switch)
+        arch_w32_fs_switch(t ? t->teb : (ndis_user_tib ? ndis_user_tib(next) : 0));
 }
 
 /* fx-shutdownfix (T23 upd12f 9d1552db1, owner 2026-11-19 22:35: Shut Down

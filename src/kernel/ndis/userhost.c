@@ -2,9 +2,8 @@
 #include "userhost.h"
 #include <ciuki/kernel.h>
 #include "nt_runtime.h"
-#ifndef CIUKI_NDIS_HOST_MODEL
+#pragma weak ndis_flags_reach
 #include "native.h"
-#endif
 static uint64_t budget(enum ndis_host_kind k)
 {
     switch(k) {
@@ -18,12 +17,11 @@ static uint64_t budget(enum ndis_host_kind k)
 }
 static uint64_t deadline(uint64_t now,uint64_t us)
 { return now>UINT64_MAX-us?UINT64_MAX:now+us; }
-extern bool ndis_profiles_available(void);
 bool ndis_user_host_available(void) {
 #ifdef CIUKI_NDIS_HOST_MODEL
     return false;
 #else
-    return ndis_profiles_available();
+    return true;
 #endif
 }
 bool ndis_host_live(const struct ndis_user_host *h)
@@ -33,8 +31,9 @@ int ndis_host_init(struct ndis_user_host *h,struct ntimage *image,uint32_t gener
                     const struct ndis_host_ops *ops,bool shared,bool masker,uint8_t dirql)
 {
 #ifndef CIUKI_NDIS_HOST_MODEL
-    if(!ndis_user_host_available() || !h || !h->qualified || !h->native || &h->native->host!=h ||
-       h->native->qualification!=ndis_qualified_profile(image,&h->native->pci)) return 0;
+    if(!ndis_user_host_available() || !h || !h->admitted || !h->native || &h->native->host!=h ||
+       (h->native->nonpci?h->native->hardware!=&h->native->isa_hardware:
+        h->native->hardware!=ndis_hardware_resources(image,&h->native->pci))) return 0;
 #endif
     if(!h || h->state!=NDIS_HOST_NEW || !image || !image->loaded ||
        !image->platform.user_host || image->quarantined || !generation || !ops ||
@@ -128,19 +127,21 @@ int ndis_host_enqueue(struct ndis_user_host *h,enum ndis_host_kind kind,uint32_t
 int ndis_host_take(struct ndis_user_host *h,uint64_t now,struct ndis_host_event *event)
 {
     ndis_host_watchdog(h,now);
-    if(!ndis_host_live(h) || !event || !h->count || h->depth==NDIS_HOST_DEPTH || h->sti_shadow) return 0;
+    if(!ndis_host_live(h) || !event || !h->count || h->depth==NDIS_HOST_DEPTH || h->sti_shadow || h->init_retiring) return 0;
     unsigned pick=h->head;
     if(h->depth) {
         if((!h->virtual_if || h->synchronized || h->irql>=h->dirql) && !h->inline_token[h->depth-1]) return 0;
         /* A pending ISR preempts ordinary work; a parked wait admits DPCs,
-         * and an inline call admits only its kernel-owned continuation token. */
+         * a parked PASSIVE_LEVEL wait also admits PASSIVE work (a Windows
+         * system worker thread runs while a driver thread waits), and an
+         * inline call admits only its kernel-owned continuation token. */
         unsigned i=0;
         bool waiting=h->nt && h->nt->wait[h->depth-1].active;
         for(;i<h->count;i++) {
             enum ndis_host_kind k=h->queue[(h->head+i)%NDIS_HOST_QUEUE].kind;
             if((h->queue[(h->head+i)%NDIS_HOST_QUEUE].token==h->inline_token[h->depth-1] && k==NDIS_HOST_INLINE) ||
                (k==NDIS_HOST_ISR && h->virtual_if && !h->synchronized && h->irql<h->dirql) ||
-               (waiting && k==NDIS_HOST_DPC && h->irql<2)) break;
+               (waiting && k==NDIS_HOST_DPC && h->irql<2) || (waiting && k==NDIS_HOST_PASSIVE && !h->irql)) break;
         }
         if(i==h->count) return 0;
         pick=(h->head+i)%NDIS_HOST_QUEUE;
@@ -150,6 +151,14 @@ int ndis_host_take(struct ndis_user_host *h,uint64_t now,struct ndis_host_event 
         }
     }
     struct ndis_host_event e=h->queue[pick];
+    if(!ntimage_executable(h->image,e.address)) {
+        ndis_host_stop(h,"callback-retired",0,e.address,now);return 0;
+    }
+    struct ntimage *destination=h->image;
+    if((ndis_flags_reach && !ndis_flags_reach(destination,e.address)) ||
+       (!ndis_flags_reach && destination->platform.flag_table && destination->platform.flag_table->graph)) {
+        ndis_host_stop(h,"callback-code-preparation",0,e.address,now);return 0;
+    }
     if(e.kind==NDIS_HOST_ISR && (!h->virtual_if || h->synchronized)) return 0;
     /* Compact the bounded queue; ordinary order and ISR order are preserved. */
     while(pick!=h->head) {
@@ -160,6 +169,7 @@ int ndis_host_take(struct ndis_user_host *h,uint64_t now,struct ndis_host_event 
     if(h->depth && e.deadline>h->active[0].deadline) e.deadline=h->active[0].deadline;
     h->saved_irql[h->depth]=h->irql;
     h->active[h->depth++]=e;
+    h->graph_return[h->depth-1]=0;
     h->irql=e.kind==NDIS_HOST_INLINE?h->irql:e.kind==NDIS_HOST_ISR?h->dirql:e.kind==NDIS_HOST_DPC?2:0;
     if(h->nt) {
         h->nt->callback_irql_depth[h->depth-1]=h->nt->irql_depth;
@@ -205,7 +215,26 @@ int ndis_host_deliver(struct ndis_user_host *h,struct trap_frame *tf,uint64_t no
     tf->eip=h->dispatcher; tf->user_esp=top;
     tf->eax=e.address; tf->ebx=e.argument; tf->ecx=e.token; tf->edx=e.generation;
     tf->esi=(uint32_t)e.kind;
-    tf->eflags=(tf->eflags&~(0x3000u|0x20000u|0x4000u|0x100u))|0x202u;
+    if(h->native) {
+        struct ndis_native *n=h->native;unsigned slot=0;
+        while(slot<NDIS_RING_SLOTS && n->callback_token[slot]!=e.token) slot++;
+        if(slot<NDIS_RING_SLOTS && n->register_callback[slot]) {
+            /* A RET from the register callback reaches the same sealed
+             * dispatcher continuation as CALL/stdcall. The private stack
+             * holds its return, token and generation; no foreign pointer
+             * or instruction supplies the completion identity. */
+            const uint32_t stack[]={h->dispatcher_return,e.token,e.generation};
+            if(!h->dispatcher_return || !h->nt || !h->nt->ops.write ||
+               !h->nt->ops.write(h->nt->ops.context,top-sizeof(stack),stack,sizeof(stack))) {
+                ndis_host_stop(h,"register-callback-stack",0,e.address,now);return 0;
+            }
+            const struct ndis_register_callback *r=&n->callback_registers[slot];
+            tf->eip=e.address;tf->user_esp=top-sizeof(stack);
+            tf->eax=r->eax;tf->ebx=r->ebx;tf->ecx=r->ecx;tf->edx=r->edx;
+            tf->esi=r->esi;tf->edi=r->edi;tf->ebp=r->ebp;
+        }
+    }
+    tf->eflags=(tf->eflags&~(0x3000u|0x20000u|0x4000u|0x100u|0x400u))|0x202u;
     return 1;
 }
 int ndis_host_return_event(struct ndis_user_host *h,struct trap_frame *tf,uint32_t generation,

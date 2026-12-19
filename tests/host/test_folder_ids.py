@@ -56,6 +56,17 @@ RETAINED = {
                                               'Update folder, a pinned bootstrap anchor (see fs/update)',
     'src/kernel/include/ciuki/win32.h': 'the guest-visible dosagent image path (a Win32 command line)',
     'src/kernel/ndis/package.h': 'the input-path grammar of a driver image handed to the NDIS loader',
+    # fx-ndis (final-round merge): NT object-manager registry key names, not folders. A miniport's
+    # NdisOpenProtocolConfiguration/IoOpenDeviceRegistryKey/ZwOpenKey path is
+    # \Registry\Machine\System\CurrentControlSet\Services\<name> (Microsoft "Registry Key Object
+    # Routines"; the HKLM\SYSTEM hive root), which the folder regex matches by its "\System\" segment.
+    'src/kernel/ndis/binding.c': 'NT registry key names: a protocol\'s ...\\Services\\<protocol>\\Parameters\\Adapters\\<key>',
+    'src/kernel/ndis/bus.c': 'NT registry key names: the \\Registry\\Machine\\System\\CurrentControlSet\\Services\\ '
+                             'prefix of a bus driver\'s service key',
+    'src/kernel/ndis/installed.c': 'NT registry key names: an installed driver\'s and its service\'s '
+                                   '\\Registry\\Machine\\System\\CurrentControlSet\\Services\\<name> key',
+    'src/kernel/ndis/nt_services.c': 'NT registry key names: the upper-case services root a driver\'s ZwOpenKey is '
+                                     'compared with (object names are case-insensitive)',
     'src/kernel/proc/security.c': 'role images are compared with the spawn path as given',
     'src/kernel/proc/resize_program.c': 'the sealed resize helper is located through raw FAT before the layout '
                                       'namespace binds, probing both physical spellings; its mounted lookup '

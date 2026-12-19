@@ -420,11 +420,13 @@ void pcl_mutex_init(struct mutex *);
 void pcl_mutex_lock(struct mutex *);
 void pcl_mutex_unlock(struct mutex *);
 bool pcl_mutex_is_locked(struct mutex *);
+bool pcl_mutex_trylock(struct mutex *);
 #define mutex_init pcl_mutex_init
 #define mutex_lock pcl_mutex_lock
 #define mutex_lock_interruptible(m) (pcl_mutex_lock(m), 0)
 #define mutex_unlock pcl_mutex_unlock
 #define mutex_is_locked pcl_mutex_is_locked
+#define mutex_trylock pcl_mutex_trylock
 #define mutex_destroy(m) do { (void)(m); } while (0)
 struct rw_semaphore { int readers; void *writer; };
 #define DECLARE_RWSEM(n) struct rw_semaphore n = { 0, 0 }

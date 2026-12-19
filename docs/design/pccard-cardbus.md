@@ -793,3 +793,17 @@ The upstream `pcmcia_dev_resume` returns its client's error to the PM core;
 the native PM adapter must propagate that error to the standby transaction
 as well, while still resuming the other functions. A resume callback failure
 must not be reported as a successful system resume.
+
+## NDIS merge: retained insertion and tuple cursors
+
+The merged NDIS continuation extends `pccard_client` with insertion
+references and stateful CIS cursors. The Linux device and bridge storage
+survive until the last reference is released, while removal invalidates
+ownership before calling the client. A retained old insertion cannot become
+the replacement card. Cursor iteration uses unchanged cistpl.c, including
+repeated tuples; no tuple state or kernel address is supplied by the guest.
+The [NDIS part-11 record](ndis-fullmac-host.md#part-11-merged-socket-bridge-and-insertion-references)
+distinguishes these primitives from the remaining Win9x packet/event engine
+and the installed-host retirement/Stop integration. The native donor CIS
+case stays intact; an authored two-entry CIS tests repeated tuples and old
+references held across surprise loss, Stop and a new insertion.

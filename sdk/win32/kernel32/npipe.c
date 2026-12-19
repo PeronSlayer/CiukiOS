@@ -534,11 +534,14 @@ BOOL k32_npipe_cancel(int fd) {
 }
 /* fx-gap61 w32r4: overlapped COM operations (comm.c). */
 extern int k32_comm_cancel(HANDLE, OVERLAPPED *, int, BOOL *) __attribute__((weak));
+/* fx-ndis round 32: NDIS control devices (ndisdev.c). */
+extern int k32_ndisdev_cancel(HANDLE, OVERLAPPED *, int, BOOL *) __attribute__((weak));
 BOOL W32API CancelIo(HANDLE h) {
   int fd = k32_native_std(h);
   if (fd >= 0 && (np_kind_of(fd) & NP_NAMED)) return k32_npipe_cancel(fd);
   if (fd >= 0) return 1;
   BOOL comm;
+  if (k32_ndisdev_cancel && k32_ndisdev_cancel(h, 0, 0, &comm)) return comm;
   if (k32_comm_cancel && k32_comm_cancel(h, 0, 0, &comm)) return comm;
   struct ciuki_w32_object_args a = {.header = {1, sizeof(a), W32_OBJECT, 0}, .action = W32_OBJ_QUERY, .handle = K32_PTR(h)};
   if (!k32_status(w32_ciuki_call(&a, sizeof(a))) || a.error) { SetLastError(ERROR_INVALID_HANDLE); return 0; }
@@ -546,6 +549,7 @@ BOOL W32API CancelIo(HANDLE h) {
 }
 BOOL W32API CancelIoEx(HANDLE h, OVERLAPPED *ov) {
   BOOL comm;
+  if (k32_native_std(h) < 0 && k32_ndisdev_cancel && k32_ndisdev_cancel(h, ov, 1, &comm)) return comm;
   if (k32_native_std(h) < 0 && k32_comm_cancel && k32_comm_cancel(h, ov, 1, &comm)) return comm;
   (void)ov;   /* per-request cancellation cancels the handle's requests */
   return CancelIo(h);
@@ -571,6 +575,7 @@ BOOL k32_npipe_flush(int fd) {
     Sleep(1);
   }
 }
+extern DWORD k32_ndisdev_status_error(uintptr_t) __attribute__((weak));   /* fx-ndis round 32 */
 /* GetOverlappedResult for every handle kind (files.c delegates here). */
 BOOL k32_overlapped_result(OVERLAPPED *ov, DWORD *done, BOOL wait) {
   uintptr_t status = __atomic_load_n(&ov->internal, __ATOMIC_ACQUIRE);
@@ -585,7 +590,12 @@ BOOL k32_overlapped_result(OVERLAPPED *ov, DWORD *done, BOOL wait) {
   *done = (DWORD)ov->internal_high;
   if (status == STATUS_BUFFER_OVERFLOW) { SetLastError(ERROR_MORE_DATA); return 0; }
   if (status) {
-    SetLastError(k32_io_error(status));
+    /* The private Win32 encoding and the device rows (io_status.h); any other
+     * NTSTATUS an I/O manager stored (fx-ndis round 32, ndisdev.c) maps through
+     * RtlNtStatusToDosError, as kernelbase GetOverlappedResult does. */
+    DWORD error = k32_io_error(status);
+    if (error == 31 && status != 0xc0000001u && k32_ndisdev_status_error) error = k32_ndisdev_status_error(status);
+    SetLastError(error);
     return 0;
   }
   return 1;

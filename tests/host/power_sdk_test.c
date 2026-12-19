@@ -32,6 +32,12 @@ int main(void)
     struct ciuki_power_policy q={.disk_seconds=600,.reserved=3}; result=0;
     assert(!ciuki_power_policy(&q) && action==6 && bytes==32 && address==CU_PTR(&q) && q.version==1 && q.size==32 && !q.reserved && q.disk_seconds==600);
     result=(uint32_t)-EPERM; assert(ciuki_power_policy(&q)==-1 && errors._errno==EPERM);
+    /* fx-ndis round 11: POLICY version 2 carries the desktop's power settings. */
+    struct ciuki_power_policy2 q2={.policy={.disk_seconds=600,.reserved=3},.lid=CIUKI_POWER_ACTION_STANDBY,.reserved=5}; result=0;
+    assert(!ciuki_power_policy2(&q2) && action==6 && bytes==104 && address==CU_PTR(&q2) && q2.policy.version==2 &&
+           q2.policy.size==104 && !q2.policy.reserved && !q2.reserved && q2.policy.disk_seconds==600 && q2.lid==1);
+    result=(uint32_t)-EINVAL; assert(ciuki_power_policy2(&q2)==-1 && errors._errno==EINVAL);
+    errors._errno=0; assert(ciuki_power_policy2(NULL)==-1 && errors._errno==EINVAL);
     result=(uint32_t)-ENOTSUP; assert(ciuki_power(CIUKI_POWER_STANDBY)==-1 && action==5 && errors._errno==ENOTSUP);
     result=0; assert(!ciuki_power(CIUKI_POWER_CANCEL_STANDBY) && action==8 && !address && !bytes);
     assert(!ciuki_power(CIUKI_POWER_HIBERNATE) && action==11 && !address && !bytes);

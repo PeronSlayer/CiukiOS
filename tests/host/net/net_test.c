@@ -241,6 +241,13 @@ static struct file_description net_description = { .node = &net_node, .flags = O
 static struct file_description other_description = { .node = &other_node };
 static struct ciuki_net_state user_state;
 static struct ciuki_net_counters user_counters;
+static struct ciuki_driver_pack_query user_pack;
+static bool isa_present,isa_busy;
+int ndis_installed_nonpci(const struct ndp_device *d,bool *busy)
+{
+    CHECK(d->bus==NDP_DEVICE_NONPCI && d->slot==CIUKI_ISA_ORIGIN_ACPI && d->function==0xffff);
+    if(busy) *busy=isa_busy;return isa_present;
+}
 static int copy_read_error, copy_write_error;
 struct proc_object *file_fd_object(const struct process *p, int32_t fd)
 { (void)p; return fd == 3 ? &net_description.object : fd == 4 ? &other_description.object : 0; }
@@ -249,12 +256,28 @@ struct file_description *file_fd(const struct process *p, int32_t fd)
 int copy_from_user(void *dst, uint32_t src, uint32_t bytes)
 {
     if (src != 0x1000 || copy_read_error) return -EFAULT;
-    CHECK(bytes == sizeof(user_state)||bytes==sizeof(user_counters)); memcpy(dst,bytes==sizeof(user_state)?(void *)&user_state:(void *)&user_counters,bytes); return 0;
+    CHECK(bytes == sizeof(user_state)||bytes==sizeof(user_counters)||bytes==sizeof(user_pack));
+    memcpy(dst,bytes==sizeof(user_state)?(void *)&user_state:bytes==sizeof(user_pack)?(void *)&user_pack:(void *)&user_counters,bytes); return 0;
 }
 int copy_to_user(uint32_t dst, const void *src, uint32_t bytes)
 {
     if (dst != 0x1000 || copy_write_error) return -EFAULT;
-    CHECK(bytes == sizeof(user_state)||bytes==sizeof(user_counters)); memcpy(bytes==sizeof(user_state)?(void *)&user_state:(void *)&user_counters,src,bytes); return 0;
+    CHECK(bytes == sizeof(user_state)||bytes==sizeof(user_counters)||bytes==sizeof(user_pack));
+    memcpy(bytes==sizeof(user_state)?(void *)&user_state:bytes==sizeof(user_pack)?(void *)&user_pack:(void *)&user_counters,src,bytes); return 0;
+}
+static void test_nonpci_pack_query(void)
+{
+    const unsigned before=config_writes;
+    for(unsigned present=0;present<2;present++) for(unsigned busy=0;busy<2;busy++) {
+        isa_present=present;isa_busy=busy;
+        user_pack=(struct ciuki_driver_pack_query){.version=CIUKI_DRIVER_PACK_VERSION,.size=sizeof(user_pack),
+            .bus=NDP_DEVICE_NONPCI,.slot=CIUKI_ISA_ORIGIN_ACPI,.function=0xffff,.vendor=0x4d13,.device=0xf010};
+        CHECK(!driver_pack_query(0x1000,sizeof(user_pack)) && user_pack.qualified==present && user_pack.busy==(present && busy));
+    }
+    user_pack.qualified=user_pack.busy=0;user_pack.revision=1;CHECK(driver_pack_query(0x1000,sizeof(user_pack))==-EINVAL);
+    user_pack.revision=0;user_pack.function=0x10000;CHECK(driver_pack_query(0x1000,sizeof(user_pack))==-EINVAL);
+    CHECK(driver_pack_query(0x1000,sizeof(user_pack)-1)==-EINVAL && config_writes==before);
+    puts("PASS round 34 non-PCI package query: enumerator key, eligibility/busy, validation, no PCI writes");
 }
 
 static unsigned record_count;
@@ -1033,6 +1056,7 @@ static void test_external_publication(void)
     CHECK(!net_power_resume());
     struct netif *d=netif_publish_external(&pci,&driver,&context,address,7,true,external_fault);
     CHECK(d && d==net_get(0) && net_count()==1 && d->external_owner && d->running);
+    CHECK(!netif_retire_external(d,&context,7)); /* running ownership cannot be recycled */
     CHECK(!netif_publish_external(&pci,&driver,&context,address,8,true,external_fault));
     uint8_t frame[60]={0};CHECK(netif_transmit(d,7,frame,60)==-EAGAIN && d->stats.tx_busy==1 && !d->quarantined);
     netif_poll(d);struct net_packet copied;CHECK(netif_pop(d,&copied) && copied.length==60 && copied.data[0]==0x42);
@@ -1040,11 +1064,46 @@ static void test_external_publication(void)
     unsigned writes=config_writes;external_stop_result=-EAGAIN;
     CHECK(netif_stop(d)==-EAGAIN && !d->quarantined && config_writes==writes);
     external_stop_result=0;CHECK(!netif_stop(d) && !d->running && config_writes==writes);
+    unsigned other_context=2;
+    CHECK(!netif_retire_external(d,&other_context,7) && !netif_retire_external(d,&context,8));
+    d->servicing=true;CHECK(!netif_retire_external(d,&context,7));d->servicing=false;
+    CHECK(netif_retire_external(d,&context,7) && d->vacant && !d->driver && !d->driver_context &&
+          !d->external_fault && !d->queue_count && !d->generation);
+    CHECK(netif_retire_external(d,&context,7));
+    net_state_snapshot(&state);CHECK(!state.present && state.state==CIUKI_NET_STOPPED && !strcmp(state.reason,"no_adapter"));
+    struct ciuki_net_control control={0};
+    CHECK(!net_control_driver(0,&control,false) && !control.driver[0] && !control.generation);
+    /* A different socket/BDF uses the released row without a lifetime cap. */
+    pci.dev=4;
     d=netif_publish_external(&pci,&driver,&context,address,8,false,external_fault);CHECK(d && d->link==NET_LINK_DOWN);
+    CHECK(net_count()==1 && d==net_get(0) && d->pci.dev==4 && !d->vacant);
     netif_quarantine(d,"synthetic");CHECK(d->quarantined && external_faults==1 && config_writes==writes);
+    CHECK(!netif_retire_external(d,&context,8));
     CHECK(!netif_publish_external(&pci,&driver,&context,address,9,true,external_fault));
     reset_netifs();device_count=0;worker=0;initialized=false;
-    puts("PASS external netif publication, private RX copy, EAGAIN, netctl state, stop and quarantine ownership");
+    puts("PASS external netif publication, private RX copy, EAGAIN, stop, owner-checked retirement, row reuse and quarantine");
+}
+/* Round 34: identical zero PCI fields do not collapse two ISA instances. */
+static void test_external_isa_publication(void)
+{
+    reset_netifs();device_count=0;initialized=true;shutting_down=false;net_sleeping=false;
+    worker=(struct task *)(uintptr_t)1;g_boot.flags=0;host_flags=0x200;external_stop_result=0;
+    struct netif_driver driver=net_e100;driver.name="ndis-isa-model";driver.stop=external_stop;
+    driver.receive_poll=external_rx;driver.transmit=external_tx;driver.link_state=external_link;driver.irq_enable=external_irq;
+    uint8_t mac[6]={2,0,0,0,0,1};unsigned context=1,writes=config_writes;
+    kmutex_init(&registration_mutex);
+    CHECK(!netif_publish_external_isa(NULL,11,&driver,&context,mac,1,true,external_fault));
+    CHECK(!netif_publish_external_isa("",11,&driver,&context,mac,1,true,external_fault));
+    struct netif *a=netif_publish_external_isa("ISAPNP\\XYZ0001\\00000001",11,&driver,&context,mac,1,true,external_fault);
+    CHECK(a && a->isa && a->external_owner && !a->pci.vendor && !a->pci.device && a->pci.irq_line==11 && net_count()==1);
+    CHECK(!netif_publish_external_isa("ISAPNP\\XYZ0001\\00000001",11,&driver,&context,mac,2,true,external_fault));
+    struct netif *b=netif_publish_external_isa("ISAPNP\\XYZ0001\\00000002",5,&driver,&context,mac,1,false,external_fault);
+    CHECK(b && b!=a && b->pci.irq_line==5 && b->link==NET_LINK_DOWN && net_count()==2 && config_writes==writes);
+    CHECK(!netif_stop(a) && !netif_stop(b) && config_writes==writes);
+    CHECK(netif_publish_external_isa("ISAPNP\\XYZ0001\\00000001",11,&driver,&context,mac,2,true,external_fault)==a);
+    CHECK(!netif_publish_external_isa("ROOT\\NET\\0001",16,&driver,&context,mac,1,true,external_fault));
+    reset_netifs();device_count=0;worker=0;initialized=false;
+    puts("PASS round 34 ISA netif instance identities, distinct adapters and stopped-slot reuse without PCI writes");
 }
 /* f6-06 x f1-110: the S5 barrier stops an NDIS-published netif through its
  * external owner: EAGAIN refuses the barrier, success is idempotent. */
@@ -1171,6 +1230,7 @@ int main(int argc, char **argv)
     }
     test_profile_admission(); test_power_sleep(); test_media_options();
     test_external_publication();
+    test_external_isa_publication();
     test_smi_budget();
     test_e100_irq();
     for (enum model_kind kind = M_RTL; kind <= M_NE; kind++) { test_paths(kind); test_faults(kind); test_admission(kind); }
@@ -1180,6 +1240,7 @@ int main(int argc, char **argv)
     for (enum model_kind kind = M_RTL; kind <= M_NE; kind++) test_probe(kind);
     test_arp();
     test_public_state();
+    test_nonpci_pack_query();
     test_second_set();
     test_sis900();
     test_forcedeth();

@@ -29,6 +29,10 @@ int tprobe_register_driver(void);
 unsigned tprobe_crc32(const char *s);
 unsigned tprobe_state(unsigned n);
 bool tprobe_shutdown_waiting(unsigned n);
+/* Fault the controller's actual memory-map operation, keeping all donor
+ * allocation/release code unchanged. One test socket at a time. */
+bool tprobe_mem_fail(unsigned n,bool active,bool disabled);
+bool tprobe_configuration_fail(unsigned n,bool socket_fail,bool io_fail);
 /* cs_internal.h socket state bits */
 #define T_SOCKET_PRESENT 0x0008
 #define T_SOCKET_INUSE 0x0010

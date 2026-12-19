@@ -139,7 +139,7 @@ static LONG get_value(uint32_t key, const void *sub, const void *value, uint32_t
     need = chars * unit;
     t = 1;
   }
-  if (!e && !(type_bit(t) & flags))
+  if (!e && (flags & 0xffff) != 0xffff && !(type_bit(t) & flags))
     e = 1630;
   if (!e && t == 3 && ((flags & 0xffff) == 0x18 || (flags & 0xffff) == 0x48) &&
       n != ((flags & 0xffff) == 0x18 ? 4u : 8u))

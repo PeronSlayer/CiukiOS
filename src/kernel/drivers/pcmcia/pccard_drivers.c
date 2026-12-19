@@ -13,6 +13,7 @@ int pcl_initcall_pata_pcmcia(void);
  * client bridge (pccard_client.c, netlinux/pccard.c); weak for the hosts
  * without it. */
 int nlc_pccard_drivers_register(void) __attribute__((weak));
+int ndis_pccard_register(void) __attribute__((weak));
 int pccard_drivers_register(void)
 {
     int e = pcl_initcall_serial_cs();
@@ -24,6 +25,11 @@ int pccard_drivers_register(void)
         int n = nlc_pccard_drivers_register();
         if (n) pcl_printk(KERN_WARNING "pccard: network drivers: %d\n", n);
         if (!e) e = n;
+    }
+    if(ndis_pccard_register) {
+        int n=ndis_pccard_register();
+        if(n) pcl_printk(KERN_WARNING "pccard: NDIS fallback: %d\n",n);
+        if(!e) e=n;
     }
     return e;
 }

@@ -111,6 +111,39 @@ enum { RB_RESTART_ADMIT=45, RB_RESTART_STATUS, RB_RESTART_NEXT, RB_RESTART_APPRO
 #define RB_RESTART_RECORD 32u
 #define RB_ADMIT_LOGON 0x20u
 #define RB_DONE_ABANDON 3u   /* fx-instacc round 5: DONE without a result */
+/* Driver-store preparation only, no live effects. BEGIN: version=1,total,
+ * zero[6]. PART: version,total,offset,bytes,zero[4], then <=8160 bytes.
+ * PREPARE/ABORT: BEGIN header. Upload: 32-byte header version,removing(0/1),
+ * manifest_bytes,source_bytes,zero[4], then manifest (or ndp_device for
+ * removal), source paths (192 bytes/file), NUL-terminated absolute root.
+ * PREPARE opens authenticated kernel snapshots and verifies actual INF effects.
+ * Reply 64 bytes: version, snapshot flags, next/old effect counts, plan/owned
+ * counts, zero[2], plan digest[32]. EXECUTE uses PREPARE's header and uploaded
+ * selection, then synchronously drives the trusted durable transaction. No
+ * client plan/ownership/checkpoint bytes or recovery decision are accepted. */
+enum { RB_NDP_BEGIN=52,RB_NDP_PART,RB_NDP_PREPARE,RB_NDP_ABORT,RB_NDP_EXECUTE,
+       /* fx-ndis round 13 (device co-installers). CAPTURE: PREPARE's header
+        * and upload of a package with CoInstallers32 helpers (NDP v7, no
+        * capture seal); opens the one capture session (EBUSY while another
+        * exists) over detached copies of the live hives, retained by this
+        * link. Reply 64 bytes: version, snapshot flags, helper count, zero,
+        * the 16-byte join token, the package seal. ndhelper.exe joins with
+        * W32R_DRIVER_CAPTURE. CAPTURE_END (BEGIN header, no upload):
+        * computes the co-installers' net registry changes; reply 64 bytes:
+        * version, global effect count, private change count, request count,
+        * the other component's instance GUID or zero[4] (round 33), the
+        * capture record's seal. The next EXECUTE of the same
+        * package by this link applies exactly that record (dropped after
+        * it, on CAPTURE_ABORT, or when this link closes). */
+       RB_NDP_CAPTURE,RB_NDP_CAPTURE_END,RB_NDP_CAPTURE_ABORT };
+/* fx-ndis round 33 (agent D, lead decision 5): an installation upload's mode
+ * word bit: a companion package follows (two-package transaction; header
+ * words 16, 20, 24, 28: the initiator's root length, the companion's
+ * manifest, sources and root lengths). CAPTURE_END's reply bytes 16-31 are
+ * then the instance GUID of the other component whose notify object wrote
+ * settings (zero: none); its package is EXECUTE's companion. */
+#define RB_NDP_COMPANION 0x100u
+#define RB_NDP_STAGE 0x4e4450u
 /* Native bodies: 32-byte LE header (version=1, root, offset, length,
  * expected generation u64, reserved u64=0), then <=8128 bytes. Replies
  * have the same header, generation/total length and optional page bytes.

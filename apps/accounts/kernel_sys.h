@@ -11,6 +11,8 @@
 #include <stdint.h>
 struct ciuki_security_args;
 struct ciuki_message;
+struct nds_request;
+int acct_sys_driver_store(struct nds_request *,const void *manifest,const void *sources,const char *root,void *out);
 /* Call 101. input/output are the operation's disjoint records (NULL when the
  * operation has none); the seam supplies their addresses. 0 or -errno; on
  * success args carries the kernel's result/state fields. */

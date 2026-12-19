@@ -3,6 +3,11 @@
 #define FS_FAKE_H
 #include "blkdev.h"
 #define FAKE_LIMIT 32768u
+/* Large transaction suites retain many immutable inventories. Keep their
+ * undo reservation independent of the pending-write limit. */
+#ifndef FAKE_UNDO_LIMIT
+#define FAKE_UNDO_LIMIT FAKE_LIMIT
+#endif
 #define FAKE_TRACE_LIMIT 1048576u /* fx-layout-exec: a migration and its inverse in one start */
 struct fake_sector { uint64_t lba; uint8_t data[512]; };
 struct fake_event { uint64_t lba; char kind; };

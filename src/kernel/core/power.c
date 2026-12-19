@@ -907,6 +907,7 @@ static bool power_authorized(const struct process *caller)
  * Management feature set) and the cached EVENTS record. */
 #pragma weak ata_standby_timer_all
 #define POWER_DISK_MAX (5u * 3600u + 1800u) /* ATA count 251: 5 h 30 min */
+#define PP_KERNEL_TIMER_MAX (5u * 3600u) /* the Windows 98 timer list's longest entry (power_policy.h PP_TIMER_MAX) */
 static uint32_t disk_seconds = CIUKI_POWER_UNKNOWN;
 static int power_policy_check(const struct ciuki_power_policy *p)
 {
@@ -926,6 +927,36 @@ int power_policy_apply(struct ciuki_power_policy *p)
     klog("[power] policy disk_seconds=%u applied=%u disks=%u refused=%u error=%d result=%d",
          p->disk_seconds, p->applied_seconds, p->disks, p->refused, p->error, e);
     return e;
+}
+/* fx-ndis round 11: the power settings the console desktop last reported
+ * (POLICY version 2), read by drivers as SYSTEM_POWER_POLICY. */
+static struct ciuki_power_policy2 power_settings;
+static bool power_settings_valid;
+static bool power_action_valid(uint32_t a) { return a <= CIUKI_POWER_ACTION_HIBERNATE; }
+static bool power_alarm_valid(const struct ciuki_power_alarm_policy *a)
+{
+    return a->enabled <= 1 && a->level <= 100 && power_action_valid(a->action) &&
+           !(a->flags & ~(CIUKI_POWER_ALARM_SOUND | CIUKI_POWER_ALARM_MESSAGE | CIUKI_POWER_ALARM_FORCE));
+}
+int power_settings_check(const struct ciuki_power_policy2 *p)
+{
+    struct ciuki_power_policy v1 = p->policy;
+    v1.version = CIUKI_POWER_POLICY_VERSION; v1.size = sizeof(v1);
+    if (power_policy_check(&v1) || p->reserved || p->power_button == CIUKI_POWER_ACTION_NONE ||
+        !power_action_valid(p->power_button) || !power_action_valid(p->lid) ||
+        (p->settings & ~(CIUKI_POWER_SETTINGS_PASSWORD | CIUKI_POWER_SETTINGS_HIBERNATE)) ||
+        !power_alarm_valid(&p->low) || !power_alarm_valid(&p->critical)) return -EINVAL;
+    for (unsigned i = 0; i < 2; i++)
+        if (p->standby_seconds[i] > PP_KERNEL_TIMER_MAX || p->monitor_seconds[i] > PP_KERNEL_TIMER_MAX ||
+            p->disk_timeout[i] > POWER_DISK_MAX) return -EINVAL;
+    return 0;
+}
+void power_settings_store(const struct ciuki_power_policy2 *p)
+{ uint32_t f = irq_save(); power_settings = *p; power_settings_valid = true; irq_restore(f); }
+bool power_settings_snapshot(struct ciuki_power_policy2 *out)
+{
+    uint32_t f = irq_save(); bool valid = power_settings_valid; if (valid) *out = power_settings; irq_restore(f);
+    return valid;
 }
 /* fx-sshfix round 3: saves of the machine's power.cfg (power_system.h). */
 static uint32_t power_settings_saves;
@@ -1001,6 +1032,23 @@ static int policy_queue(struct ciuki_power_policy *p)
 }
 int32_t power_record_call(uint32_t action, uint32_t address, uint32_t bytes)
 {
+    if (action == CIUKI_POWER_POLICY && bytes == sizeof(struct ciuki_power_policy2)) {
+        struct process *caller = proc_current();
+        if (!security_device_admin(caller) && !security_device_desktop(caller)) return -EPERM;
+        struct ciuki_power_policy2 p2;
+        int e = copy_from_user(&p2, address, sizeof(p2));
+        if (e) return e;
+        if (p2.policy.version != CIUKI_POWER_POLICY_VERSION2 || p2.policy.size != sizeof(p2) ||
+            power_settings_check(&p2)) return -EINVAL;
+        struct ciuki_power_policy p = p2.policy;
+        p.version = CIUKI_POWER_POLICY_VERSION; p.size = sizeof(p);
+        int r = policy_queue(&p);
+        if (r) return r;
+        power_settings_store(&p2);
+        p2.policy.disks = p.disks; p2.policy.refused = p.refused;
+        p2.policy.applied_seconds = p.applied_seconds; p2.policy.error = p.error;
+        return copy_to_user(address, &p2, sizeof(p2));
+    }
     if (action == CIUKI_POWER_EVENTS) {
         struct ciuki_power_events out;
         if (bytes != sizeof(out)) return -EINVAL;

@@ -408,6 +408,12 @@ static uint64_t read_tsc_serialized(void) { return ktime_cycles(); }
 #include "../../src/kernel/vm/v86.c"
 #include "../../src/kernel/fs/fs_cmos.inc"
 #include "../../src/kernel/vm/biosvm.c"
+/* fx-ndis: biosvm.c's PnP BIOS family (biosvm_pnp_call, tests/host/acpi/pnpbios_test.c)
+ * scopes its port I/O through acpi/device.c. This self-test never calls the PnP BIOS:
+ * any use of the port scope is a failure, never a granted port. */
+int fw_device_ports_begin(void) { CHECK(!"PnP BIOS port scope opened"); return -ENODEV; }
+void fw_device_ports_end(bool committed) { (void)committed; CHECK(!"PnP BIOS port scope closed"); }
+bool fw_device_port(uint64_t port, unsigned bits) { (void)port; (void)bits; CHECK(!"PnP BIOS port granted"); return false; }
 /* Combined round, VID-3: the inventory's FADT blocks (acpi/events.c). */
 #include <ciuki/apm_ports.h>
 static bool fadt_fixture;

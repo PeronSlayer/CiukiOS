@@ -324,6 +324,9 @@ struct desk_shell {
     int power_events_valid, power_can_standby, power_can_hibernate;
     int power_meter_hidden;   /* !show_meter; zero (shown) in a zeroed desktop */
     uint32_t power_monitor_seconds, power_disk_sent;
+    /* fx-ndis round 11: the last POLICY version 2 record sent (power_disk_sent
+     * UNKNOWN forces the next poll to send again). */
+    struct ciuki_power_policy2 power_policy_sent;
     uint64_t power_sleep_notice_ns;
     /* fx-powerdisp (docs/design/power-display.md): the battery flyout, the
      * call-73 backlight record and its policy state, the slider (pick: the

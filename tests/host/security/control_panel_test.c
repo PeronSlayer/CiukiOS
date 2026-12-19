@@ -279,6 +279,10 @@ int ciuki_time_zone(struct ciuki_time_zone *zone,uint32_t op)
 { (void)zone; (void)op; errno=ENOSYS; return -1; }
 int ciuki_devices(struct ciuki_devices_info *record)
 { (void)record; errno=ENOSYS; return -1; }
+int ciuki_device_children(struct ciuki_device_children *record)
+{ (void)record; errno=ENOSYS; return -1; }
+int ciuki_device_children_page(struct ciuki_device_children_page *record)
+{ (void)record; errno=ENOSYS; return -1; }
 int ciuki_display_monitor(struct ciuki_monitor_info *record)
 { (void)record; errno=ENOSYS; return -1; }
 int ciuki_display_query(struct ciuki_display_info *record)
@@ -292,6 +296,12 @@ int ciuki_power(uint32_t action)   /* fx-bc-pwst sleep capabilities */
 int ciuki_sntp(struct ciuki_sntp *record, uint32_t operation)   /* fx-sntp Internet Time (main.c links it since fx-sntp) */
 { (void)record; (void)operation; errno=ENOSYS; return -1; }
 int ciuki_driver_pack(struct ciuki_driver_pack_job *record)
+{ (void)record; errno=ENOSYS; return -1; }
+int ciuki_driver_control(struct ciuki_driver_control *record)   /* fx-ndis Device Manager Disable/Enable (main.c pack_control) */
+{ (void)record; errno=ENOSYS; return -1; }
+int ciuki_isa_resources(struct ciuki_isa_resources *record)
+{ (void)record; errno=ENOSYS; return -1; }
+int ciuki_isa_device(struct ciuki_isa_device *record)
 { (void)record; errno=ENOSYS; return -1; }
 int ciuki_firmware_inventory(struct ciuki_firmware_page *record)
 { (void)record; errno=ENOSYS; return -1; }

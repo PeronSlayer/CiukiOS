@@ -47,7 +47,7 @@ int ndis_ring_receive(struct ndis_packet_ring *r,uint8_t out[NDIS_RING_FRAME],un
     if(d.generation!=r->generation || d.slot>=NDIS_RING_SLOTS || !d.token ||
        !r->slot[d.slot].busy || r->slot[d.slot].token!=d.token ||
        d.offset!=offsetof(struct ndis_ring_shared,frames)+d.slot*NDIS_RING_STRIDE ||
-       d.length<14 || d.length>NDIS_RING_FRAME) return -1;
+       d.length<(r->irda?2u:14u) || d.length>(r->irda?NDIS_RING_FRAME:NDIS_ETH_FRAME)) return -1;
     memcpy(out,(const uint8_t *)r->shared+d.offset,d.length);
     *length=d.length; r->consumed++;
     /* out belongs to the kernel. The network stack never sees process RAM. */

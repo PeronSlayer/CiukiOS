@@ -364,6 +364,7 @@ int kmod_elf_validate(const struct kmod_elf *elf, const struct kmod_validate_ctx
  * driver reads the persisted setting at the next start. */
 #define KMOD_DEVICE_CLASS  3u
 #define KMOD_DEVICE_OTHER  4u
+#define KMOD_DEVICE_CM     5u /* enumerator-backed NDIS node, not a PCI BDF */
 struct kmod_device {
     uint32_t kind;
     uint8_t bus, dev, fn, reserved;

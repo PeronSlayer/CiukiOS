@@ -468,16 +468,19 @@ static void test_sntp_discipline(void)
     CHECK(!timezone_discipline(120123));
     CHECK(!file_clock_now(CLOCK_REALTIME,client,&rt) && rt.tv_sec==start+619 && rt.tv_nsec==996000000);
     CHECK(rtc_get()+setup_rtc_hundredths/100==start+619+3600);
-    CHECK(!timezone_discipline(1000));
+    uint32_t generation=file_clock_generation(); /* fx-ndis round 11: slews do not step the clock */
+    CHECK(!timezone_discipline(1000) && file_clock_generation()==generation);
     g_ticks+=2000000;
     CHECK(!file_clock_now(CLOCK_REALTIME,client,&rt) && rt.tv_sec==start+2620 && rt.tv_nsec==996000000);
     file_clock_set_utc(start);
+    CHECK(file_clock_generation()==generation+1);
     CHECK(!file_clock_now(CLOCK_REALTIME,client,&rt) && rt.tv_sec==start && !rt.tv_nsec);
     store_error=-EIO;
     CHECK(timezone_discipline(60000)==-EIO && now()==start);
     store_error=0;
     transport_has_sample=true;transport_offset=-60000;service_step();
     CHECK(transport_state.result==CIUKI_SNTP_STEP && !transport_state.error && now()==start-60);
+    CHECK(file_clock_generation()==generation+2); /* an SNTP step is a set: \Callback\SetSystemTime */
     file_clock_set_utc(start);
     CHECK(timezone_discipline(-start*1000)==-EINVAL && now()==start);
     puts("PASS SNTP discipline: negative/positive 500ppm slew, millisecond steps, shared realtime deadlines, monotonic unchanged, local RTC and persistence failure");

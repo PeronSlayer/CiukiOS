@@ -103,6 +103,7 @@ COMPARE = r'''
 #include <stdio.h>
 #include <string.h>
 #include "upcase.h"
+#include "registry_names.h"   /* driver-pack ownership names (fx-ndis): ciuki_reg_compare */
 int wr_equal(const char *, const char *);
 int reg_name_equal(const char *, const char *);
 static unsigned failures;
@@ -110,7 +111,9 @@ static unsigned failures;
 static void check(const char *a, const char *b, int want)
 {
     int x = ciuki_reg_name_same(a, b), y = wr_equal(a, b), z = reg_name_equal(a, b), r = ciuki_reg_name_same(b, a);
-    if (x != want || y != want || z != want || r != want) FAIL("[%s] [%s]: same %d wr_equal %d reg_name_equal %d reversed %d, want %d", a, b, x, y, z, r, want);
+    int c = ciuki_reg_compare(a, 0, b, 0, 0), cr = ciuki_reg_compare(b, 0, a, 0, 0);
+    if (x != want || y != want || z != want || r != want || c != want || cr != want)
+        FAIL("[%s] [%s]: same %d wr_equal %d reg_name_equal %d reversed %d compare %d/%d, want %d", a, b, x, y, z, r, c, cr, want);
 }
 int main(void)
 {
@@ -138,6 +141,20 @@ int main(void)
         {"x\xff", "x", 0}, {"\xf4\x90\x80\x80", "\xf4\x90\x80\x80", 0}};
     for (unsigned i = 0; i < sizeof(rows) / sizeof(*rows); i++) check(rows[i].a, rows[i].b, rows[i].same);
     if (ciuki_reg_name_same(NULL, "") || ciuki_reg_name_same("", NULL) || reg_name_equal(NULL, NULL)) FAIL("NULL matched");
+    if (ciuki_reg_compare(NULL, 0, "", 0, 0) || ciuki_reg_compare("", 0, NULL, 0, 0)) FAIL("compare: NULL matched");
+    /* The driver-pack records hold names in the system ACP (Windows-1252 on English/Italian installs):
+     * the same comparison after conversion, and key prefixes end at a whole component. */
+    static const struct { const char *a; int aa; const char *b; int ba; int prefix, same; } mixed[] = {
+        {"\xe9", 1, "\xc3\x89", 0, 0, 1}, {"\xc9T\xc9", 1, "\xc3\xa9t\xc3\xa9", 0, 0, 1}, {"\xdf", 1, "SS", 0, 0, 0},
+        {"\x9a", 1, "\xc5\xa0", 0, 0, 1}, {"\xff", 1, "\xc5\xb8", 0, 0, 1}, {"\x80", 1, "\xe2\x82\xac", 0, 0, 1},
+        {"System\\CurrentControlSet\\Services\\E100B", 1, "SYSTEM\\currentcontrolset", 1, 1, 1},
+        {"System\\CurrentControlSet", 1, "SYSTEM\\currentcontrolset", 1, 1, 1},
+        {"System\\CurrentControlSetX", 1, "SYSTEM\\currentcontrolset", 1, 1, 0},
+        {"Software\\Stra\xdf" "e", 1, "SOFTWARE\\STRASSE", 1, 1, 0}, {"Software\\Stra\xdf" "e", 1, "software\\stra\xc3\x9f", 0, 1, 0},
+        {"Software\\Stra\xdf" "e\\x", 1, "software\\stra\xc3\x9f" "e", 0, 1, 1}, {"a\xc3", 0, "a\xc3", 0, 1, 0}};
+    for (unsigned i = 0; i < sizeof(mixed) / sizeof(*mixed); i++)
+        if (ciuki_reg_compare(mixed[i].a, mixed[i].aa, mixed[i].b, mixed[i].ba, mixed[i].prefix) != mixed[i].same)
+            FAIL("compare row %u: want %d", i, mixed[i].same);
     /* Seeded random pairs: the three functions agree and the relation is symmetric. */
     static const char *const alphabet[] = {"a", "A", "s", "S", "k", "K", "z", "Z", "_", "\\", ".", "\xc3\xa9", "\xc3\x89", "\xc5\xbf",
         "\xe2\x84\xaa", "\xc3\x9f", "\xcf\x82", "\xcf\x83", "\xce\xa3", "\xef\xbd\x81", "\xef\xbc\xa1", "\xf0\x90\x90\xa8", "\xff", "\xc3"};
@@ -154,11 +171,12 @@ int main(void)
             }
         }
         int x = ciuki_reg_name_same(a, b);
-        if (x != wr_equal(a, b) || x != reg_name_equal(a, b) || x != ciuki_reg_name_same(b, a)) FAIL("random pair %u", r);
+        if (x != wr_equal(a, b) || x != reg_name_equal(a, b) || x != ciuki_reg_name_same(b, a) || x != ciuki_reg_compare(a, 0, b, 0, 0))
+            FAIL("random pair %u", r);
         pairs++;
     }
     if (failures) { fprintf(stderr, "%u failures\n", failures); return 1; }
-    printf("PASS registry comparison: %u rows, %u random pairs, wr_equal == reg_name_equal == ciuki_reg_name_same\n",
+    printf("PASS registry comparison: %u rows, %u random pairs, wr_equal == reg_name_equal == ciuki_reg_name_same == ciuki_reg_compare\n",
            (unsigned)(sizeof(rows) / sizeof(*rows)), pairs);
     return 0;
 }
@@ -234,7 +252,7 @@ class RegistryNamesTests(unittest.TestCase):
         (self.work / 'libreg.c').write_text(head + function(ROOT / 'sdk/libreg/registry.c', 'int reg_name_equal('))
         (self.work / 'compare.c').write_text(COMPARE)
         binary = build(self.work, 'compare', [self.work / n for n in ('compare.c', 'w32srv.c', 'libreg.c')],
-                       ['-I', str(ROOT / 'sdk/libreg')])
+                       ['-I', str(ROOT / 'sdk/libreg'), '-I', str(ROOT / 'sdk/private')])
         result = run(binary, timeout=300)
         print(result.stdout.decode()[-1000:], end='')
         self.assertEqual(result.returncode, 0, result.stderr.decode()[-3000:])

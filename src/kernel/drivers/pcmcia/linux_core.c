@@ -399,6 +399,17 @@ void pcl_mutex_unlock(struct mutex *m)
     pcp_wake();
 }
 bool pcl_mutex_is_locked(struct mutex *m) { return m->owner != 0; }
+/* include/linux/mutex.h mutex_trylock: 1 when taken, never sleeps. */
+bool pcl_mutex_trylock(struct mutex *m)
+{
+    void *self = pcp_self();
+    if (!self) self = &anonymous;
+    uint32_t f = pcp_irq_save();
+    bool taken = !m->owner;
+    if (taken) { m->owner = self; m->depth = 1; }
+    pcp_irq_restore(f);
+    return taken;
+}
 static bool rw_read_ok(void *arg) { return !((struct rw_semaphore *)arg)->writer; }
 static bool rw_write_ok(void *arg) { struct rw_semaphore *s = arg; return !s->writer && !s->readers; }
 void pcl_down_read(struct rw_semaphore *s)

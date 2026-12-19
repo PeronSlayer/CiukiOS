@@ -294,6 +294,19 @@ void fpu_signal_import(struct task *t, const uint8_t *image)
 }
 
 uint32_t fpu_mxcsr_mask(void) { return mxcsr_mask; }
+void fpu_x87_import(struct task *t,const uint8_t *image)
+{
+    uint32_t flags=irq_save();
+    /* export already detached the lazy owner. Preserve MXCSR and XMM,
+     * unlike signal import, which intentionally resets the handler state. */
+    uint8_t extended[512];memcpy(extended,t->fpu_area,sizeof(extended));
+    fpu_signal_import(t,image);
+    if(g_cpu_fxsr) {
+        memcpy(t->fpu_area+24,extended+24,8);
+        memcpy(t->fpu_area+160,extended+160,sizeof(extended)-160);
+    }
+    irq_restore(flags);
+}
 void fpu_w32_export(struct task *t, struct ciuki_w32_context *c)
 {
     uint8_t legacy[108];

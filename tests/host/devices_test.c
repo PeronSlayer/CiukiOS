@@ -220,9 +220,25 @@ uint32_t kmod_request_completions(void) { return fake_completions; }
 const char *kmod_reason_name(enum kmod_reason r) { return r == KMOD_R_ASD_SKIPPED ? "asd_skipped" : r == KMOD_R_HASH ? "hash" : "other"; }
 #include "../../src/kernel/core/devices.c"
 static bool pccard_oom_visible;
+static unsigned pccard_ndis_row;
+int ndis_installed_isa_record(unsigned i,struct ciuki_device_record *out)
+{
+    if(pccard_ndis_row!=1 || i>=18) return 0;
+    memset(out,0,sizeof(*out));
+    if(i==17) *out=(struct ciuki_device_record){.id=CIUKI_ISA_DEVICE_BASE+i,.class_id=CIUKI_DEVICE_NETWORK,
+        .bus_type=CIUKI_BUS_PCMCIA,.bus=256,.state=CIUKI_DEVICE_READY,.name="Model PC Card NIC",.driver="modelpc"};
+    return 1;
+}
 int pccard_kernel_query(struct ciuki_pccard_info *out)
 {
     memset(out, 0, sizeof(*out));
+    if(pccard_ndis_row) {
+        out->socket_count=1;out->sockets[0].number=1;out->sockets[0].flags=CIUKI_PCCARD_PRESENT;
+        out->sockets[0].function_count=1;
+        struct ciuki_pccard_function *f=&out->sockets[0].functions[0];
+        f->func_id=6;f->flags=CIUKI_PCCARD_FN_BOUND|CIUKI_PCCARD_FN_CONFIGURED;
+        strcpy(f->product,"PC Card NIC");strcpy(f->driver,pccard_ndis_row==1?"ciuki-ndis":"native-nic");return 0;
+    }
     if (!pccard_oom_visible) return 0;
     out->socket_count = 1;
     out->sockets[0].number = 1;
@@ -609,6 +625,15 @@ int main(void)
     assert(strstr(failed_card->reason, "not configured"));
     for (unsigned i = 0; i < snapshot.count; i++) assert(snapshot.devices[i].id != 0x74011u);
     pccard_oom_visible = false;
+    pccard_ndis_row=1;devices_snapshot(&snapshot);
+    for(unsigned i=0;i<snapshot.count;i++) assert(snapshot.devices[i].id!=0x73010u);
+    assert(device(CIUKI_ISA_DEVICE_BASE+17) && !strcmp(device(CIUKI_ISA_DEVICE_BASE+17)->name,"Model PC Card NIC"));
+    for(unsigned i=0;i<snapshot.count;i++) assert(snapshot.devices[i].id);
+    pccard_ndis_row=2;devices_snapshot(&snapshot);
+    const struct ciuki_device_record *native_card=device(0x73010u);
+    assert(native_card && native_card->bus_type==CIUKI_BUS_PCMCIA && native_card->bus==1 && native_card->function==0);
+    pccard_ndis_row=0;
+    puts("PASS PC Card Device Manager: NDIS has one package row, native function row preserved");
     struct devices_buffers *bootmap_backing=devices_storage;
     devices_storage=NULL;
     devices_snapshot(&snapshot);
