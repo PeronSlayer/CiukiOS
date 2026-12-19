@@ -104,6 +104,10 @@ struct px_path {
     /* fx-dllcache2: in, an executable image search candidate (set only by
      * px_resolve_image_as_locked; its negative lookups are remembered). */
     bool image_probe;
+    /* fx-ntfsbeta: in, set only by px_resolve_entry_as_locked: the final
+     * component may be an entry whose content the filesystem does not open
+     * (fs_ro_lookup_entry). */
+    bool entry_leaf;
 };
 struct file_ledger { uint32_t nodes, descriptions, pins; };
 
@@ -262,6 +266,15 @@ int px_resolve_as_locked(struct px_namespace *, struct px_node *cwd, const char 
  * (DLL search order, CreateProcess search path): a name found missing in a
  * directory is not looked up again while that directory is unchanged. */
 int px_resolve_image_as_locked(struct px_namespace *, struct px_node *cwd, const char *,
+                               const struct security_subject *, struct px_path *);
+/* fx-ntfsbeta: the same resolution for a name operation (stat, file
+ * attributes, delete, rename): the final component may be an entry whose
+ * content the filesystem does not open (an NTFS EFS-encrypted file, a
+ * junction or a symbolic link: fs_ro_lookup_entry), as Windows reports,
+ * deletes and renames those without the key or the target. Every earlier
+ * component is traversed as usual (such an entry is never entered). The
+ * caller must not open, list, enter or create inside the node it returns. */
+int px_resolve_entry_as_locked(struct px_namespace *, struct px_node *cwd, const char *, bool missing_leaf,
                                const struct security_subject *, struct px_path *);
 int px_open_as_locked(struct px_namespace *, struct px_node *, const char *, uint32_t,
                       struct file_description *, const struct security_subject *);

@@ -1278,7 +1278,7 @@ _Static_assert(W32_STARTF_NO_CONSOLE==0x40000000u && W32_STARTF_NO_WINDOW==0x200
 _Static_assert(W32_CONSOLE_FLAG_NO_CONSOLE==0x80000000u && W32_CONSOLE_FLAG_NO_WINDOW==0x40000000u,
                "fx-followups8 console creation flag bits");
 /* fx-cxrevcd: mounted filesystem capabilities cross the disk wire. */
-_Static_assert(sizeof(struct ciuki_w32_disk_info)==124,"disk info extent");
+_Static_assert(sizeof(struct ciuki_w32_disk_info)==160,"disk info extent");
 _Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,drives)==0,"disk info drives");
 _Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,type)==4,"disk info type");
 _Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,serial)==8,"disk info serial");
@@ -1290,8 +1290,8 @@ _Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,free_high)==28,"dis
 _Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,total_low)==32,"disk info total_low");
 _Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,total_high)==36,"disk info total_high");
 _Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,label)==40,"disk info label");
-_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,filesystem)==104,"disk info filesystem");
-_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,filesystem_flags)==120,"disk info filesystem_flags");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,filesystem)==140,"disk info filesystem");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,filesystem_flags)==156,"disk info filesystem_flags");
 #include <ciuki/w32_transport.h>
 _Static_assert(W32_WAIT_SERVICES == 2u, "fx-w32idle service wait flag");
 _Static_assert(W32_WAIT_SESSION == 4u, "fx-w32idle session-only wait flag");
@@ -3019,6 +3019,9 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_media_format.total_sectors", __builtin_offsetof(struct ciuki_media_format, total_sectors), 96u},
     {"constant.CIUKI_MEDIA_LABEL_READ_ONLY", CIUKI_MEDIA_LABEL_READ_ONLY, 1u},
     {"constant.CIUKI_MEDIA_LABEL_MAX", CIUKI_MEDIA_LABEL_MAX, 11u},
+    {"constant.CIUKI_MEDIA_LABEL_LONG", CIUKI_MEDIA_LABEL_LONG, 2u},
+    {"constant.CIUKI_MEDIA_LABEL_NTFS_MAX", CIUKI_MEDIA_LABEL_NTFS_MAX, 32u},
+    {"constant.CIUKI_MEDIA_LABEL_V1_SIZE", CIUKI_MEDIA_LABEL_V1_SIZE, 32u},
     {"constant.MEDIA_GET_PAGER", MEDIA_GET_PAGER, 0x4d25u},
     {"constant.CIUKI_PAGER_STATUS_VERSION", CIUKI_PAGER_STATUS_VERSION, 1u},
     {"constant.CIUKI_PAGER_OFF", CIUKI_PAGER_OFF, 0u},
@@ -3507,7 +3510,7 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_file_info.created_ms", __builtin_offsetof(struct ciuki_file_info, created_ms), 64u},
     {"offsetof.ciuki_file_info.reserved", __builtin_offsetof(struct ciuki_file_info, reserved), 68u},
     {"offsetof.ciuki_file_info.short_name", __builtin_offsetof(struct ciuki_file_info, short_name), 72u},
-    {"sizeof.ciuki_media_label", sizeof(struct ciuki_media_label), 32u},
+    {"sizeof.ciuki_media_label", sizeof(struct ciuki_media_label), 160u},
     {"alignof.ciuki_media_label", _Alignof(struct ciuki_media_label), 4u},
     {"offsetof.ciuki_media_label.version", __builtin_offsetof(struct ciuki_media_label, version), 0u},
     {"offsetof.ciuki_media_label.size", __builtin_offsetof(struct ciuki_media_label, size), 4u},
@@ -3515,6 +3518,7 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_media_label.flags", __builtin_offsetof(struct ciuki_media_label, flags), 12u},
     {"offsetof.ciuki_media_label.label", __builtin_offsetof(struct ciuki_media_label, label), 16u},
     {"offsetof.ciuki_media_label.serial", __builtin_offsetof(struct ciuki_media_label, serial), 28u},
+    {"offsetof.ciuki_media_label.long_label", __builtin_offsetof(struct ciuki_media_label, long_label), 32u},
     {"offsetof.ciuki_dirent.d_attributes", __builtin_offsetof(struct ciuki_dirent, d_attributes), 21u},
     {"constant.CIUKI_HARDWARE_VERSION", CIUKI_HARDWARE_VERSION, 3u},
     {"sizeof.ciuki_hardware_info", sizeof(struct ciuki_hardware_info), 4500u},
@@ -5695,7 +5699,9 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_media_filesystem.name", __builtin_offsetof(struct ciuki_media_filesystem, name), 16u},
     {"constant.MEDIA_GET_VOLUME", MEDIA_GET_VOLUME, 19715u},
     {"constant.CIUKI_MEDIA_REMOVABLE", CIUKI_MEDIA_REMOVABLE, 1u},
-    {"sizeof.ciuki_media_volume", sizeof(struct ciuki_media_volume), 96u},
+    {"constant.CIUKI_MEDIA_VOLUME_V1_SIZE", CIUKI_MEDIA_VOLUME_V1_SIZE, 96u},
+    {"constant.CIUKI_MEDIA_LABEL_TEXT", CIUKI_MEDIA_LABEL_TEXT, 128u},
+    {"sizeof.ciuki_media_volume", sizeof(struct ciuki_media_volume), 224u},
     {"alignof.ciuki_media_volume", _Alignof(struct ciuki_media_volume), 4u},
     {"offsetof.ciuki_media_volume.version", __builtin_offsetof(struct ciuki_media_volume, version), 0u},
     {"offsetof.ciuki_media_volume.size", __builtin_offsetof(struct ciuki_media_volume, size), 4u},
@@ -5705,6 +5711,7 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_media_volume.id", __builtin_offsetof(struct ciuki_media_volume, id), 20u},
     {"offsetof.ciuki_media_volume.label", __builtin_offsetof(struct ciuki_media_volume, label), 60u},
     {"offsetof.ciuki_media_volume.reserved", __builtin_offsetof(struct ciuki_media_volume, reserved), 93u},
+    {"offsetof.ciuki_media_volume.long_label", __builtin_offsetof(struct ciuki_media_volume, long_label), 96u},
     /* fx-17b: floppy media type, Retry load and volume space. */
     {"constant.CIUKI_MEDIA_FLOPPY", CIUKI_MEDIA_FLOPPY, 4u},
     {"constant.MEDIA_FLOPPY_LOAD", MEDIA_FLOPPY_LOAD, 19717u},
@@ -5909,7 +5916,12 @@ static const struct expectation expectations[] = {
     {"constant.MEDIA_GET_STATE", MEDIA_GET_STATE, 19713u},
     {"constant.MEDIA_GET_NTFS_STATUS", MEDIA_GET_NTFS_STATUS, 19746u},
     {"constant.CIUKI_MEDIA_NTFS_SLOTS", CIUKI_MEDIA_NTFS_SLOTS, 8u},
-    {"sizeof.ciuki_ntfs_status", sizeof(struct ciuki_ntfs_status), 152u},
+    {"sizeof.ciuki_ntfs_status", sizeof(struct ciuki_ntfs_status), 192u},
+    {"constant.CIUKI_NTFS_STATUS_V1_SIZE", CIUKI_NTFS_STATUS_V1_SIZE, 152u},
+    {"constant.CIUKI_NTFS_STATUS_MOUNTED", CIUKI_NTFS_STATUS_MOUNTED, 1u},
+    {"constant.CIUKI_NTFS_STATUS_WRITABLE", CIUKI_NTFS_STATUS_WRITABLE, 2u},
+    {"constant.CIUKI_NTFS_STATUS_REMOVABLE", CIUKI_NTFS_STATUS_REMOVABLE, 4u},
+    {"constant.CIUKI_NTFS_STATUS_NOT_NTFS", CIUKI_NTFS_STATUS_NOT_NTFS, 8u},
     {"alignof.ciuki_ntfs_status", _Alignof(struct ciuki_ntfs_status), 4u},
     {"offsetof.ciuki_ntfs_status.version", __builtin_offsetof(struct ciuki_ntfs_status, version), 0u},
     {"offsetof.ciuki_ntfs_status.size", __builtin_offsetof(struct ciuki_ntfs_status, size), 4u},
@@ -5918,6 +5930,9 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_ntfs_status.partition", __builtin_offsetof(struct ciuki_ntfs_status, partition), 16u},
     {"offsetof.ciuki_ntfs_status.error", __builtin_offsetof(struct ciuki_ntfs_status, error), 20u},
     {"offsetof.ciuki_ntfs_status.reason", __builtin_offsetof(struct ciuki_ntfs_status, reason), 24u},
+    {"offsetof.ciuki_ntfs_status.drive", __builtin_offsetof(struct ciuki_ntfs_status, drive), 152u},
+    {"offsetof.ciuki_ntfs_status.flags", __builtin_offsetof(struct ciuki_ntfs_status, flags), 156u},
+    {"offsetof.ciuki_ntfs_status.code", __builtin_offsetof(struct ciuki_ntfs_status, code), 160u},
     {"constant.MEDIA_SAFE_REMOVE", MEDIA_SAFE_REMOVE, 19714u},
     {"constant.MEDIA_IMAGE_MOUNT", MEDIA_IMAGE_MOUNT, 19751u},
     {"constant.MEDIA_IMAGE_LIST", MEDIA_IMAGE_LIST, 19752u},
@@ -7826,6 +7841,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_DIRENT_VIEW", CIUKI_DIRENT_VIEW, 1u},
     {"constant.CIUKI_DIRENT_COMPRESSED", CIUKI_DIRENT_COMPRESSED, 2u},
     {"constant.CIUKI_DIRENT_ENCRYPTED", CIUKI_DIRENT_ENCRYPTED, 4u},
+    {"constant.CIUKI_DIRENT_REPARSE", CIUKI_DIRENT_REPARSE, 8u},
     {"constant.CIUKI_FILE_ATTRIBUTE_REPARSE_POINT", CIUKI_FILE_ATTRIBUTE_REPARSE_POINT, 0x400u},
     {"constant.CIUKI_FILE_INFO_NAMESPACE_VIEW", CIUKI_FILE_INFO_NAMESPACE_VIEW, 4u},
     {"constant.CIUKI_FILE_INFO_COMPRESSIBLE", CIUKI_FILE_INFO_COMPRESSIBLE, 8u},

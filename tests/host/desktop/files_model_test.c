@@ -21,6 +21,13 @@ static void fixture(void)
     fake_file("/system/sub/a.txt", 17, 42);
     fake_create("/system/Z.txt", FM_FILE);
 }
+/* fx-ntfsbeta round 2: listing a junction is refused, as the kernel does. */
+static int junction_lists;
+static int list_no_junction(void *ctx,const char *p,unsigned flags,fm_emit emit,void *arg)
+{
+    if (strstr(p,"Games link")) { junction_lists++; return -EOPNOTSUPP; }
+    return fake_vfs.list(ctx,p,flags,emit,arg);
+}
 static void finish(struct fm_job *j) { for (unsigned i = 0; i < 20000 && j->state == FM_RUNNING; i++) fm_job_step(j); assert(j->state != FM_RUNNING); }
 static void same(const char *a, const char *b)
 {
@@ -404,6 +411,38 @@ static void view_walk_tests(void)
         fm_job_destroy(&j); fake_assert_clean();
     }
     puts("PASS Files view walks: browser folder, copy/move/delete/properties skip aliases, direct deletion refused");
+    /* fx-ntfsbeta round 2: an NTFS junction (a folder with
+     * FILE_ATTRIBUTE_REPARSE_POINT, listed by the kernel with
+     * CIUKI_DIRENT_REPARSE; listing it is refused) is deleted as a link with
+     * rmdir, counted as one item and never entered, as RemoveDirectory
+     * removes a junction (Microsoft Learn); its target's files stay. */
+    {
+        fixture();
+        fake_create("/Documents/Target",FM_DIR); fake_file("/Documents/Target/save.dat",500,'s');
+        int link=fake_create("/Documents/Games link",FM_DIR); fake_nodes[link].meta.attributes|=FM_ATTR_REPARSE;
+        struct fm_vfs fs=fake_vfs; fs.list=list_no_junction; junction_lists=0;
+        char *both[]={"/Documents/Games link","/Documents/Target"};
+        assert(!fm_job_start(&j,&fs,FM_PROPERTIES,both,2,NULL)); finish(&j);
+        assert(j.state==FM_DONE && j.files==1 && j.bytes==500 && !junction_lists); fm_job_destroy(&j);
+        /* A copy is refused (the kernel does not follow the junction) before
+         * anything is created at the destination; a move on the same volume
+         * renames it. */
+        fake_create("/Documents/Saves",FM_DIR);
+        char *original[]={"/Documents/Games link"};
+        assert(!fm_job_start(&j,&fs,FM_COPY,original,1,"/Documents/Saves")); finish(&j);
+        assert(j.state==FM_FAILED && j.error==EOPNOTSUPP && fake_lookup("/Documents/Saves/Games link")<0 && !junction_lists);
+        fm_job_destroy(&j); fake_assert_clean();
+        assert(!fm_job_start(&j,&fs,FM_MOVE,original,1,"/Documents/Saves")); finish(&j);
+        assert(j.state==FM_DONE && fake_lookup("/Documents/Saves/Games link")>=0 && fake_lookup("/Documents/Games link")<0 && !junction_lists);
+        fm_job_destroy(&j);
+        char *junction[]={"/Documents/Saves/Games link"};
+        assert(!fm_job_start(&j,&fs,FM_DELETE,junction,1,NULL)); finish(&j);
+        assert(j.state==FM_DONE && j.total_items==1 && j.folders==1 && !j.files && !junction_lists);
+        assert(fake_lookup("/Documents/Saves/Games link")<0 && fake_lookup("/Documents/Target/save.dat")>=0);
+        fm_job_destroy(&j); fake_assert_clean();
+    }
+    puts("PASS fx-ntfsbeta round 2 Files: a junction is deleted as a link, one item, never entered; its target stays");
+    puts("PASS fx-ntfsbeta round 2 Files: a junction copy is refused before the destination changes; a same-volume move renames it");
 }
 
 int main(void)

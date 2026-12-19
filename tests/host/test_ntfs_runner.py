@@ -43,7 +43,7 @@ def probe_records(kind, row, mutations=None):
     handles = any(statuses.get(path, 0) == 0 and oracle != "directory" for path, oracle in view.items())
     writable=FIX.writable_fixture({"kind":kind,"oracle":row})
     records.append(dict(event="DATA", case="device", slot=0, disk=2, part=1, sectors=65536, result=0, reason="ntfs", drive="D",
-                        writable=int(writable),ro_reason="none" if writable else "ntfs_dirty"))
+                        writable=int(writable),ro_reason="none" if writable else row["ro_reason"]))
     records.append(dict(event="DATA", case="peer", stage="before", result=1))
     for cycle in (1, 2):
         if cycle==2 and writable: view,omitted=FIX.written_view(row)
@@ -178,7 +178,7 @@ class NtfsRunner(unittest.TestCase):
             with self.assertRaises(runner.EvidenceError): parsed(records).check(expected)
 
     def test_mode_and_each_mutation_are_fail_closed(self):
-        for kind in ("clean","fragmented","names","compressed","dirty"):
+        for kind in ("clean","fragmented","names","compressed","dirty","hibernated"):
             row=self.rows[kind]; item={"kind":kind,"oracle":row}
             case=next(c for c in self.cases if c["id"]==f"ntfs-{kind}-qemu-t23")
             base=probe_records(kind,row)
@@ -197,16 +197,21 @@ class NtfsRunner(unittest.TestCase):
                 with self.assertRaises(runner.EvidenceError): parsed(records).check(case["expected"])
 
     def test_refusals_and_unsupported_content(self):
-        dirty = self.rows["recovery"]; item = {"kind": "recovery", "oracle": dirty}
-        FIX.verify_records(item, parsed(probe_records("recovery", dirty)).records)
+        # fx-ntfsbeta round 2: a journal to replay and a hibernated Windows
+        # mount read-only; a corrupt MFT record is still refused.
+        refused = self.rows["fixup"]; item = {"kind": "fixup", "oracle": refused}
+        FIX.verify_records(item, parsed(probe_records("fixup", refused)).records)
         for index in (1, 2):
-            records = probe_records("recovery", dirty); records[index]["reason"] = "ntfs_malformed"
+            records = probe_records("fixup", refused); records[index]["reason"] = "ntfs_recovery_required"
             with self.assertRaises(ValueError): FIX.verify_records(item, parsed(records).records)
-        records = probe_records("recovery", dirty); records.insert(3, dict(event="DATA", case="entry", cycle=1, id=1, kind="file", attr=33, status=0, plen=1, path_sha256="0" * 64))
+        records = probe_records("fixup", refused); records.insert(3, dict(event="DATA", case="entry", cycle=1, id=1, kind="file", attr=33, status=0, plen=1, path_sha256="0" * 64))
         with self.assertRaises(ValueError): FIX.verify_records(item, parsed(records).records)
-        row=self.rows["dirty"]
-        self.assertNotIn("reason",row)
-        FIX.verify_records({"kind":"dirty","oracle":row},parsed(probe_records("dirty",row)).records)
+        for kind in ("dirty", *FIX.RO_FALLBACK, "dirty-log-recovery", "dirty-hibernated"):
+            row=self.rows[kind]
+            self.assertNotIn("reason",row); self.assertFalse(FIX.writable_fixture({"kind":kind,"oracle":row}))
+            FIX.verify_records({"kind":kind,"oracle":row},parsed(probe_records(kind,row)).records)
+            records=probe_records(kind,row); records[1]["ro_reason"]="ntfs_dirty" if kind!="dirty" else "ntfs_hibernated"
+            with self.assertRaises(ValueError): FIX.verify_records({"kind":kind,"oracle":row},parsed(records).records)
         # fx-ntfswrite round 2: the compressed file is read, so its record is
         # a hash, checked against the oracle; encrypted content keeps its
         # refusal status.

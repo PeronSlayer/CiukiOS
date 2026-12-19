@@ -257,8 +257,7 @@ class NtfsVfs(unittest.TestCase):
                 self.assertIn("PASS behavior " + kind, self.run_mode(kind, "behavior", kind))
 
     def test_mount_refusals_carry_distinct_reasons_and_never_attach(self):
-        for kind in ("recovery", "hibernated", "dirty-log-recovery", "dirty-hibernated", "fixup", "index", "sequence", "bitmap",
-                     "log-recovery", "log-hibernated", "log-fixup", "index-fixup", "index-vcn"):
+        for kind in ("fixup", "index", "sequence", "bitmap", "index-fixup", "index-vcn"):
             with self.subTest(kind=kind):
                 out = self.run_mode(kind, "refusal")
                 self.assertIn("R\t%d\t%s" % REFUSALS[self.fixtures[kind]["reason"]], out.splitlines())
@@ -272,6 +271,25 @@ class NtfsVfs(unittest.TestCase):
                 actual=actual["F"]["/resident.txt"]
                 self.assertEqual({"size":actual["size"],"sha256":actual["sha256"]},
                                  self.fixtures["clean"]["files"]["/resident.txt"])
+
+    def test_journal_to_replay_and_hibernation_attach_read_only(self):
+        # fx-ntfsbeta round 2 (libntfs-3g 2026.9.28 volume.c: the $LogFile
+        # and hiberfil.sys checks gate only read-write mounts): the volume
+        # attaches read-only and its tree matches ntfs-3g's own read.
+        logs = {"ntfs_recovery_required": "journal needs replay or chkdsk: accepted read-only, not replayed",
+                "ntfs_hibernated": "Windows hibernated or cached the volume: accepted read-only"}
+        for kind in (*FIX.RO_FALLBACK, "dirty-log-recovery", "dirty-hibernated"):
+            with self.subTest(kind=kind):
+                actual = self.tree(kind)
+                self.assertEqual((actual["M"]["error"], actual["M"]["diagnostic"]), (0, "ntfs"))
+                self.assertIn(logs[self.fixtures[kind]["ro_reason"]], self.last_stderr)
+                expected, omitted = FIX.vfs_view(self.fixtures[kind])
+                files = {path: oracle for path, oracle in expected.items() if oracle != "directory"}
+                self.assertEqual(sorted(actual["F"]), sorted(files))
+                for path, oracle in files.items():
+                    self.assertEqual({"size": actual["F"][path]["size"], "sha256": actual["F"][path]["sha256"]}, oracle, path)
+                c = actual["C"]
+                self.assertEqual((c["writes"], c["flushes"], c["io_writes"], c["io_flushes"]), ("0", "0", "0", "0"))
 
     def test_unmount_remount_stale_handles_and_generations(self):
         self.assertIn("PASS lifecycle", self.run_mode("clean", "lifecycle"))

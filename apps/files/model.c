@@ -1904,7 +1904,8 @@ static int count_step(struct fm_job *j)
         if (f->meta.type == FM_OTHER) return fail(j, -ENOTSUP);
         if (f->meta.attributes & FM_ATTR_VIEW) return fail(j, -EBUSY);
         j->total_items++; t->items++;
-        if (f->meta.type == FM_FILE) {
+        /* fx-ntfsbeta: a reparse-point folder is one item, never entered. */
+        if (f->meta.type == FM_FILE || FM_REPARSE_DIR(&f->meta)) {
             j->total_bytes += f->meta.size; t->bytes += f->meta.size;
             free_frame(&j->frames[--j->depth]); return 1;
         }
@@ -2015,11 +2016,25 @@ static int job_step(struct fm_job *j)
             if (j->depth == 1 && j->next == 1) j->property_meta = f->meta;
             if (f->meta.type == FM_FILE) { j->files++; j->bytes += f->meta.size; pop(j); return 1; }
             if (j->depth > 1) j->folders++;
+            if (FM_REPARSE_DIR(&f->meta)) { pop(j); return 1; }   /* fx-ntfsbeta: never entered */
         } else if (j->kind == FM_DELETE && f->meta.type == FM_FILE) {
             JOB_IO(j,r,j->fs.unlink(j->fs.ctx, f->source));
             if (r) return fail(j, r);
             j->files++; pop(j); return 1;
+        } else if (FM_REPARSE_DIR(&f->meta) && j->kind == FM_DELETE) {
+            /* fx-ntfsbeta: a junction is removed as a link, never entered:
+             * its target's files stay, as RemoveDirectory removes a junction
+             * whatever its target holds (Microsoft Learn, RemoveDirectoryW). */
+            JOB_IO(j,r,j->fs.rmdir(j->fs.ctx, f->source));
+            if (r) return fail(j, r);
+            j->folders++; pop(j); return 1;
         } else if (j->kind == FM_COPY || j->kind == FM_MOVE) {
+            /* fx-ntfsbeta round 2: a junction's content is never opened (the
+             * kernel does not follow reparse points), so a copy of one, or one
+             * inside a folder moved to another volume, is refused before
+             * anything is created at the destination. A move by rename
+             * (same volume) still takes it below. */
+            if (FM_REPARSE_DIR(&f->meta) && (j->kind == FM_COPY || j->depth > 1)) return fail(j, -EOPNOTSUPP);
             JOB_IO(j,r,j->fs.stat_path(j->fs.ctx, f->target, &f->existing));
             f->exists = !r;
             if (f->exists && (f->existing.attributes & FM_ATTR_VIEW)) return fail(j,-EBUSY);
@@ -2051,6 +2066,9 @@ static int job_step(struct fm_job *j)
                 if (r != -EXDEV && r != -EACCES && r != -EPERM &&
                     !(other && (r == -EROFS || r == -EBUSY))) return fail(j, r);
             }
+            /* fx-ntfsbeta round 2: a junction the rename did not move (another
+             * volume, an existing target to merge into) is never entered. */
+            if (FM_REPARSE_DIR(&f->meta)) return fail(j, -EOPNOTSUPP);
             if (f->meta.type == FM_FILE) { r = begin_file(j, f); if (r) return fail(j, r); return 1; }
             if (!f->exists) {
                 JOB_IO(j,r,j->fs.mkdir(j->fs.ctx, f->target)); if (r) return fail(j, r);

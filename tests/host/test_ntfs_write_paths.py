@@ -14,6 +14,7 @@ returned EROFS, so each test fails there.
 
 SPDX-License-Identifier: GPL-2.0-only
 """
+import ctypes as C
 import hashlib
 import importlib.util
 import copy
@@ -77,6 +78,38 @@ def extract(disk, volume):
         shutil.copyfileobj(src, dst)
 
 
+def opaque_entries(volume):
+    """fx-ntfsbeta round 2: what Windows 2000/XP leave on a volume that
+    CiukiOS lists but never opens for its content: /Opaque/secret.doc,
+    encrypted by EFS (flag 0x4000 in $STANDARD_INFORMATION, on its $DATA and
+    in the index copy), /Opaque/Junction (IO_REPARSE_TAG_MOUNT_POINT to
+    /Opaque/Target) and /Opaque/link.txt (IO_REPARSE_TAG_SYMLINK to
+    Target\\kept.txt), each with its $Extend\\$Reparse entry (libntfs-3g)."""
+    rc, out, err = RW.Harness.run(volume, "mkdir", "/Opaque", "mkdir", "/Opaque/Target",
+                                  "create", "/Opaque/Target/kept.txt", "write", "/Opaque/Target/kept.txt", 0, 700, 5,
+                                  "create", "/Opaque/secret.doc", "write", "/Opaque/secret.doc", 0, 30000, 1,
+                                  "mkdir", "/Opaque/Junction", "create", "/Opaque/link.txt")
+    assert rc == 0, out[-1000:] + err[-1000:]
+    api = RW.ExtendApi(volume)
+    try:
+        api.junction("/Opaque/Junction", "E:\\Opaque\\Target"); api.symlink("/Opaque/link.txt", "Target\\kept.txt")
+    finally: api.close()
+    number = RW.inode_of(volume, "/Opaque/secret.doc")
+    d = RW.FullLayout(volume)
+    try:
+        p, a = d.data_attr(number); FIX.put16(p, a + 12, 0x4000)
+        s = next(a for a in FIX.attributes(p) if FIX.get32(p, a) == 0x10)
+        o = s + FIX.get16(p, s + 20) + 32; FIX.put32(p, o, FIX.get32(p, o) | 0x4000); d.save_record(number, p)
+    finally: d.close()
+    host = FIX.HostNtfs(str(volume))      # the index copy of the flags, as Windows keeps it
+    try:
+        f = host.lib.ntfs_inode_update_times; f.argtypes = [C.c_void_p, C.c_int]; f.restype = None
+        ni = host.inode("/Opaque/secret.doc"); f(ni, 4); assert host.lib.ntfs_inode_close(ni) == 0
+    finally: host.close()
+    out = RW.Harness.run(volume, "check")[1]
+    assert "LINK /Opaque/secret.doc " in out and "LINK /Opaque/Junction " in out and "LINK /Opaque/link.txt " in out, out[-2000:]
+
+
 class NtfsWritePaths(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -121,7 +154,9 @@ class NtfsWritePaths(unittest.TestCase):
         # existing sanitizer policy; no policy changes in the runner tests.
         from tests.host.test_ntfs_runner import probe_records,parsed
         with tempfile.TemporaryDirectory(dir=OUT) as folder:
-            for kind in ("clean","fragmented","names","compressed","dirty","hibernated"):
+            # fx-ntfsbeta round 2: a journal to replay and a hibernated or
+            # cached Windows mount read-only (libntfs-3g's fallback).
+            for kind in ("clean","fragmented","names","compressed","dirty","hibernated","recovery","log-hibernated","log-fixup"):
                 with self.subTest(kind=kind):
                     item=FIX.qemu_fixture({"kind":kind,"seed":1},Path(folder),0)
                     disk=Path(item["path"]); row=item["oracle"]
@@ -130,7 +165,11 @@ class NtfsWritePaths(unittest.TestCase):
                     actual=[line.split("\t")[1:] for line in p.stdout.splitlines() if line.startswith("P\t")]
                     writable=FIX.writable_fixture(item)
                     self.assertEqual(actual,[[str(i),str(-17 if i==1 else -13 if i>=11 else 0)] for i in range(13)] if writable else [])
-                    self.assertIn(f"M\t{-117 if kind=='hibernated' else 0}\t{int(writable)}\t{'ntfs_dirty' if kind=='dirty' else 'ntfs_hibernated' if kind=='hibernated' else 'none'}",p.stdout)
+                    self.assertIn(f"M\t0\t{int(writable)}\t{row.get('ro_reason','none')}",p.stdout)
+                    self.assertEqual(writable,kind in ("clean","fragmented","names","compressed"))
+                    # fx-ntfsbeta: case-preserved Unicode names, compression
+                    # (4 KiB clusters), FILE_READ_ONLY_VOLUME when read-only.
+                    self.assertIn(f"V\t{'16' if writable else '80016'}\t\n",p.stdout)
                     initial=dict(wr_operations=0,wr_bytes=0,flush_operations=0)
                     final=dict(wr_operations=10,wr_bytes=5120,flush_operations=4) if writable else initial.copy()
                     FIX.verify_fixture(item,records,initial,final)
@@ -149,6 +188,30 @@ class NtfsWritePaths(unittest.TestCase):
                     with disk.open("r+b") as stream: stream.write(b"bad")
                     with self.assertRaises(ValueError): FIX.verify_fixture(item,records,initial,final)
                     self.assertEqual(sorted(p.name for p in Path(folder).iterdir()),["fixture-0.img"])
+
+    def test_vfs_renames_and_deletes_encrypted_files_and_reparse_points(self):
+        """fx-ntfsbeta round 2 (fails on 1254b3c26): an EFS-encrypted file, a
+        junction and a symbolic link through the VFS (DOS INT 21h, the native
+        callers): stat and find answer, the content is refused (EOPNOTSUPP,
+        as the junction's inside), rename and delete work by name, the
+        junction goes with rmdir and its target stays; ntfs-3g and the
+        independent checker find the volume consistent afterwards."""
+        volume = RW.mkimg(OUT / f"{self._testMethodName}.vol", mib=64)
+        opaque_entries(volume)
+        disk = OUT / f"{self._testMethodName}.disk"; FIX.disk_image(volume, disk)
+        out = self.run_bin("test_ntfs", disk, "opaque").stdout
+        rows = {f[1]: f[2:] for f in (l.split("\t") for l in out.splitlines()) if f[0] == "O"}
+        self.assertEqual(rows, {"open_efs": ["-95"], "open_link": ["-95"], "through_junction": ["-95"],
+                                "rename_efs": ["0"], "rename_link": ["0"], "rename_junction": ["0"],
+                                "rename_onto_link": ["-17"], "old_name": ["-2"], "delete_junction": ["-13"],
+                                "delete_efs": ["0"], "delete_link": ["0"], "rmdir_junction": ["0"],
+                                "target": ["0", "700"]}, out[-2000:])
+        extract(disk, volume)
+        self.ntfs3g_consistent(volume)
+        self.assertEqual(RW.CHK.check(volume)[0], [])
+        self.assertEqual(RW.listing(volume, "/Opaque"), ["Target"])
+        self.assertEqual(RW.listing(volume, "/Opaque/Target"), ["kept.txt"])
+        self.assertEqual(RW.cat(volume, "/Opaque/Target/kept.txt"), RW.pattern(0, 700, 5))
 
     def test_vfs_mutations_read_back_by_ntfs3g(self):
         disk = self.vfs_disk(self._testMethodName)
@@ -274,11 +337,25 @@ class NtfsWritePaths(unittest.TestCase):
         # fx-ntfswrite round 4: a sparse file of libntfs-3g (two islands of
         # one cluster each in 1 MiB): FILE_ATTRIBUTE_SPARSE_FILE.
         sparse_file(volume, "sparse.bin", ((70000, b"x" * 100), ((1 << 20) - 3, b"end")))
+        # fx-ntfsbeta: the label ntfs-3g's ntfslabel writes ($VOLUME_NAME).
+        subprocess.run(["ntfslabel", "-f", str(volume), "Ciuki Giochi è"], check=True, capture_output=True)
+        opaque_entries(volume)
         p = self.run_bin("kernel32_ntfs", system, volume)
         self.assertIn("PASS fx-bc-ntfsw Win32", p.stdout)
+        self.assertIn("PASS fx-ntfsbeta Win32 NTFS volume label and filesystem flags", p.stdout)
+        # fx-ntfsbeta round 2: the label set through the media label request,
+        # as ntfs-3g reads it.
+        self.assertIn("PASS fx-ntfsbeta round 2 Win32 NTFS SetVolumeLabel", p.stdout)
+        label = subprocess.run(["ntfslabel", str(volume)], capture_output=True, text=True,
+                               env={**os.environ, "LC_ALL": "C.UTF-8"})
+        self.assertEqual((label.returncode, label.stdout.rstrip("\n")), (0, "CiukiOS 🐶 Giochi è"))
         self.assertIn("PASS fx-ntfswrite round 4 Win32 FSCTL_GET/SET_COMPRESSION", p.stdout)
         self.assertIn("PASS fx-gap61 w32r4 NTFS change notification", p.stdout)
+        self.assertIn("PASS fx-ntfsbeta round 2 Win32 EFS file, junction and symbolic link", p.stdout)
         self.ntfs3g_consistent(volume)
+        # fx-ntfsbeta round 2: the independent checker (no $Extend\\$Reparse
+        # entry of a deleted link left, every index and bitmap consistent).
+        self.assertEqual(RW.CHK.check(volume)[0], [])
         self.assertEqual(RW.cat(volume, "/Games/Half-Life Demo/config settings.cfg"), pattern(0, 150000, 1))
         self.assertEqual(RW.cat(volume, "/log.txt"), b"line1\nline2\n")
         self.assertEqual(RW.cat(volume, "/Readme First.txt"), b"replaced")

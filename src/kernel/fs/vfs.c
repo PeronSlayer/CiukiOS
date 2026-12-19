@@ -1780,6 +1780,23 @@ static void ro_entry(const struct fs_ro_node *n, struct fat_entry *out)
  * Mutations run under the namespace lock like every fs_ro call; the driver
  * orders its own durability. Names passed down are the view's long names,
  * so a DOS alias in a path reaches the right file. */
+static int ro_parent(struct vfs_table *, const char *, unsigned *, struct fs_ro_node *, char [FS_NAME_BYTES]);
+/* fx-ntfsbeta: after ro_path refused path with EOPNOTSUPP, its last
+ * component as an entry whose content the driver does not open (an NTFS
+ * EFS-encrypted file, a junction, a symbolic link: fs_ro_lookup_entry), for
+ * a name operation (stat, delete, rename), as Windows reports, deletes and
+ * renames those without the key or the target. The parent is traversed as
+ * usual, so such an entry is never entered. noinline: its own path and
+ * name buffers stay out of the callers' frames. */
+static __attribute__((noinline)) int ro_leaf_entry(struct vfs_table *t, const char *path, unsigned *drive,
+                                                    struct fs_ro_node *node)
+{
+    struct fs_ro_node parent; char leaf[FS_NAME_BYTES]; unsigned d;
+    int e = ro_parent(t, path, &d, &parent, leaf); if (e) return e;
+    e = VFS_IO(t->vfs, fs_ro_lookup_entry(t->vfs->ro_volumes[d], parent.id, leaf, node));
+    if (!e) *drive = d;
+    return e;
+}
 static int ro_parent(struct vfs_table *t, const char *path, unsigned *drive, struct fs_ro_node *parent,
                      char leaf[FS_NAME_BYTES])
 {
@@ -4516,8 +4533,8 @@ int vfs_stat(struct vfs_table *t, const char *path, struct fat_entry *out) {
     struct vfs_policy_target grant; /* sec-k03: READ through the subject's resolver */
     if (ro) {
         int admission=path_lock(t,path,0,0); if (admission) return admission; operation_tag(t->vfs,"stat"); struct fs_ro_node n; unsigned d;
-        int e=table_authorize(t,path,0,POLICY_READ,&grant);
-        if (!e) e=ro_path(t,path,&d,&n,0);
+        int e=table_authorize(t,path,VFS_POLICY_ENTRY,POLICY_READ,&grant);
+        if (!e) { e=ro_path(t,path,&d,&n,0); if (e==-FS_EOPNOTSUPP) e=ro_leaf_entry(t,path,&d,&n); } /* fx-ntfsbeta */
         if (!e && n.size>UINT32_MAX) e=-FS_EFBIG;
         if (!e) ro_entry(&n,out); vfs_unlock(t->vfs); return e;
     }
@@ -4872,8 +4889,11 @@ static __attribute__((noinline)) int remove_announced(struct vfs *v,struct fat_v
 static __attribute__((noinline)) int ro_remove(struct vfs_table *t, const char *path, bool dir) {
     int admission=path_lock(t,path,0,0); if (admission) return admission; operation_tag(t->vfs,"unlink");
     struct vfs_policy_target grant; struct fs_ro_node n, parent; unsigned d=26, pd; char leaf[FS_NAME_BYTES];
-    int e=table_authorize(t,path,0,POLICY_REMOVE,&grant);
-    if (!e) e=ro_path(t,path,&d,&n,0);
+    int e=table_authorize(t,path,VFS_POLICY_ENTRY,POLICY_REMOVE,&grant);
+    /* fx-ntfsbeta: an EFS-encrypted file or a reparse point is deleted by
+     * name; only an authorized request gets here (the subject's resolver
+     * found the same entry above). */
+    if (!e) { e=ro_path(t,path,&d,&n,0); if (e==-FS_EOPNOTSUPP) e=ro_leaf_entry(t,path,&d,&n); }
     /* A read-only volume refuses every removal, its root included, as EROFS. */
     if (!e) e=VFS_IO(t->vfs,fs_ro_writable(t->vfs->ro_volumes[d]));
     if (!e) e=ro_parent(t,path,&pd,&parent,leaf);
@@ -4957,7 +4977,8 @@ int vfs_rmdir(struct vfs_table *t, const char *p) { return remove_path(t,p,true)
 static __attribute__((noinline)) int ro_mkdir(struct vfs_table *t, const char *p, uint8_t attr) {
     int admission=path_lock(t,p,0,0); if (admission) return admission; operation_tag(t->vfs,"mkdir");
     struct vfs_policy_target grant; struct fs_ro_node n, parent; unsigned d=26; char leaf[FS_NAME_BYTES];
-    int e=table_authorize(t,p,VFS_POLICY_MISSING|VFS_POLICY_CREATE_DIR,0,&grant);
+    /* fx-ntfsbeta: an existing EFS file or reparse point is an existing name (EEXIST). */
+    int e=table_authorize(t,p,VFS_POLICY_MISSING|VFS_POLICY_CREATE_DIR|VFS_POLICY_ENTRY,0,&grant);
     /* fx-redsd: a read-only volume (ISO 9660/UDF, NTFS mounted read-only)
      * refuses the create before the name is looked up, existing or not:
      * the F4 media contract ("every write/create ... mutation returns
@@ -4968,7 +4989,11 @@ static __attribute__((noinline)) int ro_mkdir(struct vfs_table *t, const char *p
     if (!e) { unsigned w=t->drive; if (p && p[0] && p[1]==':') w=(unsigned)(path_upper((uint8_t)p[0])-'A');
               if (w<26 && t->vfs->ro_volumes[w]) e=VFS_IO(t->vfs,fs_ro_writable(t->vfs->ro_volumes[w])); }
     if (!e && t->subject && grant.exists) e=-FS_EEXIST;
-    if (!e) { e=ro_path(t,p,&d,&n,0); e=!e ? -FS_EEXIST : e==-FS_ENOENT ? 0 : e; }
+    if (!e) {
+        e=ro_path(t,p,&d,&n,0);
+        if (e==-FS_EOPNOTSUPP) e=ro_leaf_entry(t,p,&d,&n); /* fx-ntfsbeta: an existing EFS file or reparse point */
+        e=!e ? -FS_EEXIST : e==-FS_ENOENT ? 0 : e;
+    }
     if (!e) e=ro_parent(t,p,&d,&parent,leaf);
     if (!e) e=VFS_IO(t->vfs,fs_ro_create(t->vfs->ro_volumes[d],parent.id,leaf,(uint8_t)(attr&7),true,&n));
     if (!e) namespace_changed();
@@ -4994,13 +5019,15 @@ static __attribute__((noinline)) int ro_rename(struct vfs_table *t, const char *
     struct vfs_policy_target source={0}, target={0}; struct fs_ro_node a, scratch;
     unsigned da=26, db=26, dd; char leaf[FS_NAME_BYTES]; int e=0; uint64_t from_dir=0, to_dir=0;
     if (t->subject) e=px_table_rename_locked ? px_table_rename_locked(t,from,to,&source,&target) : -FS_EACCES;
-    if (!e) e=ro_path(t,from,&da,&a,0);
+    /* fx-ntfsbeta: renamed by name, as ro_remove deletes it. */
+    if (!e) { e=ro_path(t,from,&da,&a,0); if (e==-FS_EOPNOTSUPP) e=ro_leaf_entry(t,from,&da,&a); }
     if (!e) { e=ro_parent(t,from,&dd,&scratch,leaf); from_dir=scratch.id; }
     if (!e) { e=ro_parent(t,to,&db,&scratch,leaf); to_dir=scratch.id; }
     if (!e && da!=db) e=-FS_EXDEV;
     if (!e) e=VFS_IO(t->vfs,fs_ro_writable(t->vfs->ro_volumes[da]));
     if (!e) {
         int x=ro_path(t,to,&dd,&scratch,0);
+        if (x==-FS_EOPNOTSUPP) x=ro_leaf_entry(t,to,&dd,&scratch); /* fx-ntfsbeta: such an entry exists */
         /* The target must not exist, except the same file (a case change). */
         if (!x && (scratch.id!=a.id || to_dir!=from_dir)) e=-FS_EEXIST;
         else if (x && x!=-FS_ENOENT) e=x;

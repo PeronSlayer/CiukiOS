@@ -681,12 +681,18 @@ static int cmd_label(struct terminal *t, int n, char **a, int show_only)
     if (n > 1 && drive >= 0) text_at = 2;
     else if (n > 1) { if (show_only) return -EINVAL; drive = drive_of(t, NULL); }   /* LABEL text without a drive letter names the current drive */
     if (drive < 0) return -EINVAL;
-    char label[33] = "";
+    char label[TERM_LABEL] = "";
     if (!t->host.label_get) return -ENOSYS;
     if (!show_only && text_at < n) {
         if (!t->host.label_set) return -ENOSYS;
-        char text[40]; size_t k = 0;
-        for (int i = text_at; i < n && k + 2 < sizeof(text); i++) { if (i > text_at) text[k++] = ' '; for (const char *c = a[i]; *c && k + 1 < sizeof(text); c++) text[k++] = *c; }
+        /* fx-ntfsbeta round 2: an NTFS label has up to 32 characters (96
+         * UTF-8 bytes); a longer text is refused whole, never cut (it was
+         * cut at 39 bytes). */
+        char text[TERM_LABEL]; size_t k = 0;
+        for (int i = text_at; i < n; i++) {
+            if (i > text_at) { if (k + 1 >= sizeof(text)) return -EINVAL; text[k++] = ' '; }
+            for (const char *c = a[i]; *c; c++) { if (k + 1 >= sizeof(text)) return -EINVAL; text[k++] = *c; }
+        }
         text[k] = 0;
         return t->host.label_set(t->host.ctx, (unsigned)drive, text);
     }

@@ -384,7 +384,8 @@ static int file_info_call(struct file_operation *op, const struct trap_frame *tf
         err = px_remove_check_as_locked(s, op->cwd, op->path[0], false, px_process_subject(op->process));
     else {
         struct px_path result; /* sec-k03: READ through the subject's resolver */
-        err = px_resolve_as_locked(s, op->cwd, op->path[0], false, px_process_subject(op->process), &result);
+        /* fx-ntfsbeta: an entry's attributes (an EFS file, a reparse point). */
+        err = px_resolve_entry_as_locked(s, op->cwd, op->path[0], false, px_process_subject(op->process), &result);
         if (!err) err = px_file_info_get_locked(result.node, &record);
         if (!err && result.view) record.flags |= CIUKI_FILE_INFO_NAMESPACE_VIEW;
         if (!err) err = copy_to_user(tf->ecx, &record, sizeof(record));
@@ -419,7 +420,10 @@ static int pathname_call(struct file_operation *op, const struct trap_frame *tf)
     case CIUKI_SYS_RENAME: err = px_rename_as_locked(s, op->cwd, op->path[0], op->path[1], subject); break;
     case CIUKI_SYS_CHDIR: case CIUKI_SYS_STAT: {
         struct px_path result;
-        err = px_resolve_as_locked(s, op->cwd, op->path[0], false, subject, &result);
+        /* fx-ntfsbeta: stat names an entry (an EFS file, a reparse point is
+         * reported as Windows lists it); a directory is entered only as usual. */
+        err = tf->eax == CIUKI_SYS_STAT ? px_resolve_entry_as_locked(s, op->cwd, op->path[0], false, subject, &result) :
+                                          px_resolve_as_locked(s, op->cwd, op->path[0], false, subject, &result);
         if (!err && tf->eax == CIUKI_SYS_CHDIR) {
             if (result.node->kind != PX_DIRECTORY && result.node->kind != PX_MNT && result.node->kind != PX_DEV) err = -ENOTDIR;
             else if ((err = px_policy_check_locked(result.node, subject, POLICY_TRAVERSE))) { }

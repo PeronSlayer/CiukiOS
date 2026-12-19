@@ -407,6 +407,38 @@ msgstr "&Sì"
 msgid "&No"
 msgstr "&No"
 
+#: apps/files/app.c
+msgid "Windows did not finish writing to this NTFS volume, so it is read-only. Start Windows and check this disk."
+msgstr "Windows non ha completato la scrittura su questo volume NTFS, quindi è di sola lettura. Avviare Windows e controllare questo disco."
+
+#: apps/files/app.c
+msgid "Windows is hibernated or was not shut down fully, so this NTFS volume is read-only. Start Windows and shut it down fully."
+msgstr "Windows è in ibernazione o non è stato arrestato completamente, quindi questo volume NTFS è di sola lettura. Avviare Windows e arrestarlo completamente."
+
+#: apps/files/app.c
+msgid "Windows marked this NTFS volume for a disk check, so it is read-only. Check it in Windows, then shut Windows down."
+msgstr "Windows ha segnato questo volume NTFS per un controllo del disco, quindi è di sola lettura. Controllarlo in Windows, poi arrestare Windows."
+
+#: apps/files/app.c
+msgid "This NTFS volume uses features CiukiOS cannot write, so it is read-only."
+msgstr "Questo volume NTFS usa funzionalità che CiukiOS non sa scrivere, quindi è di sola lettura."
+
+#: apps/files/app.c
+msgid "This disk cannot confirm that data reached it, so its NTFS volume is read-only."
+msgstr "Questo disco non può confermare che i dati siano stati scritti, quindi il suo volume NTFS è di sola lettura."
+
+#: apps/files/app.c
+msgid "This disk is write-protected, so its NTFS volume is read-only."
+msgstr "Questo disco è protetto da scrittura, quindi il suo volume NTFS è di sola lettura."
+
+#: apps/files/app.c
+msgid "This NTFS volume could not be opened for writing, so it is read-only."
+msgstr "Impossibile aprire questo volume NTFS in scrittura, quindi è di sola lettura."
+
+#: apps/files/app.c
+msgid "NTFS could not be opened safely. Check this disk in Windows."
+msgstr "Impossibile aprire NTFS in modo sicuro. Controllare questo disco in Windows."
+
 #: apps/files/app.c apps/files/transfer_ui.h
 #, c-format
 msgid "%llu bytes"
@@ -818,6 +850,16 @@ msgstr "Impossibile aprire il Preferito:"
 
 #: apps/files/app.c
 #, c-format
+msgid "Drive %c: %s\n"
+msgstr "Unità %c: %s\n"
+
+#: apps/files/app.c
+#, c-format
+msgid "Removable disk, partition %u: %s\n"
+msgstr "Disco rimovibile, partizione %u: %s\n"
+
+#: apps/files/app.c
+#, c-format
 msgid "Disk %u, partition %u: %s\n"
 msgstr "Disco %u, partizione %u: %s\n"
 
@@ -926,6 +968,10 @@ msgstr "La destinazione non è visibile in questa cartella."
 #: apps/files/app.c
 msgid "Some NTFS volumes could not be opened"
 msgstr "Impossibile aprire alcuni volumi NTFS"
+
+#: apps/files/app.c
+msgid "Some NTFS volumes are read-only"
+msgstr "Alcuni volumi NTFS sono di sola lettura"
 
 #: apps/files/app.c
 msgid "Cannot start the application:"

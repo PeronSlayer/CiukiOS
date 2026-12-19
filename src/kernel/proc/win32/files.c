@@ -415,13 +415,14 @@ static bool protected_path(struct px_namespace *s, struct px_node *cwd,
   return managed ? lexical_prefix(path, "/SYSTEM/WIN32") : lexical_prefix(path, "/SYSTEM");
 }
 /* fx-ntfswrite round 4: ext holds an NTFS object's FS_RO_EXT_* bits, reported
- * as FILE_ATTRIBUTE_COMPRESSED, _SPARSE_FILE and _ENCRYPTED (Win32
+ * as FILE_ATTRIBUTE_COMPRESSED, _SPARSE_FILE, _ENCRYPTED and (fx-ntfsbeta)
+ * _REPARSE_POINT (Win32
  * GetFileAttributes, GetFileAttributesEx, FindFirstFile; Wine 10.0 ntdll
  * reports the FILE_BASIC_INFORMATION attributes as they are). NORMAL (128)
  * only when no other bit is set. */
 static uint32_t provider_attributes(unsigned ext) {
   return (ext & FS_RO_EXT_COMPRESSED ? 0x800u : 0) | (ext & FS_RO_EXT_SPARSE ? 0x200u : 0) |
-         (ext & FS_RO_EXT_ENCRYPTED ? 0x4000u : 0);
+         (ext & FS_RO_EXT_ENCRYPTED ? 0x4000u : 0) | (ext & FS_RO_EXT_REPARSE ? 0x400u : 0);
 }
 static void file_info(struct ciuki_w32_file_info *f, const struct fat_entry *e,
                       uint64_t size, unsigned ext) {
@@ -1283,8 +1284,11 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
         }
         info.serial = fs_ro_volume_serial(ro);
         info.filesystem_flags = ro->filesystem_flags;
-        fs_ro_label_copy(info.label, sizeof(info.label), ro->volume_label);
-        memcpy(info.filesystem, info.type == 5 ? "CDFS" : "NTFS", 5);
+        fs_ro_label_copy(info.label, sizeof(info.label), ro->volume_label); /* fx-ntfsbeta round 2: whole */
+        /* fx-ntfsbeta round 2: an exFAT stick answered "NTFS"; Windows'
+         * exFAT driver names its file system "exFAT". */
+        memcpy(info.filesystem, info.type == 5 ? "CDFS" : path_equal(ro->ops->name, "exfat") ? "exFAT" : "NTFS",
+               info.type == 5 ? 5 : path_equal(ro->ops->name, "exfat") ? 6 : 5);
       }
       info.free_low = (uint32_t)free;
       info.free_high = (uint32_t)(free >> 32);
@@ -2014,7 +2018,9 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
     struct px_path r;
     switch (a->action) {
     case W32_F_STAT:
-      e = px_resolve_as_locked(s, cwd, path, false, px_process_subject(p), &r);
+      /* fx-ntfsbeta: GetFileAttributes(Ex) of an EFS-encrypted file or a
+       * reparse point answers as Windows does, without opening it. */
+      e = px_resolve_entry_as_locked(s, cwd, path, false, px_process_subject(p), &r);
       /* fx-scinst: GetFileAttributes of a name whose folder is missing is
        * ERROR_PATH_NOT_FOUND (3), of a missing name in an existing folder
        * ERROR_FILE_NOT_FOUND (2): MS-DOS INT 21h AX=4300h as Windows 98 runs
@@ -2051,7 +2057,8 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
        * so no other mutation can retire the resolved entry meanwhile. */
       uint32_t turn = 0;
       e = px_turn_take_path_locked(s, cwd, path, &turn);
-      if (!e) e=px_resolve_as_locked(s,cwd,path,false,px_process_subject(p),&r);
+      /* fx-ntfsbeta: an EFS file or a symbolic link is deleted by name. */
+      if (!e) e=px_resolve_entry_as_locked(s,cwd,path,false,px_process_subject(p),&r);
       if (!e && r.node->kind!=PX_FILE) error=5;
       if (!e && !error && px_image_in_use_locked(r.node)) error=5; /* fx-hlacc3: fastfat STATUS_CANNOT_DELETE */
       if (!e && !error && px_share_locked(r.node,4,0)) error=32;
@@ -2079,13 +2086,15 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
       if (e == -EEXIST) { e = 0; error = 183; }
       break;
     case W32_F_MOVE:
-      e = px_resolve_as_locked(s, cwd, path2, true, px_process_subject(p), &r);
+      /* fx-ntfsbeta: both names are entries (an EFS file or a reparse point
+       * is renamed, or found as an existing target, without opening it). */
+      e = px_resolve_entry_as_locked(s, cwd, path2, true, px_process_subject(p), &r);
       if (!e) {
         if (r.node)
           error = 183;
         else {
           struct px_path from;
-          e=px_resolve_as_locked(s,cwd,path,false,px_process_subject(p),&from);
+          e=px_resolve_entry_as_locked(s,cwd,path,false,px_process_subject(p),&from);
           /* fx-hlacc3 round 3: a running image may be renamed (fastfat
            * FatSetRenameInfo refuses only a mapped target being replaced). */
           if (!e && px_share_locked(from.node,4|PX_SHARE_RENAME_SOURCE,0)) error=32;

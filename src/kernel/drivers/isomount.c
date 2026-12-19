@@ -72,7 +72,7 @@ static void image_answer(struct optical_image *m, struct ciuki_media_image *r)
     r->version=CIUKI_MEDIA_IMAGE_VERSION; r->size=sizeof(*r);
     r->drive=m->drive; r->generation=m->dev.media_generation; r->sectors=(uint32_t)m->dev.capacity;
     memcpy(r->path,m->path,sizeof(r->path));
-    memcpy(r->label,m->ro.volume_label,sizeof(m->ro.volume_label));
+    fs_ro_label_copy(r->label,sizeof(r->label),m->ro.volume_label); /* an ISO label: 32 bytes */
 }
 static bool image_path_terminated(const char *path)
 {

@@ -549,7 +549,7 @@ static int view(struct fs_ro_volume *vol, uint64_t dir, struct fs_ro_view **out)
     *out = v; return 0;
 }
 static void parent_note(struct fs_ro_volume *, uint64_t, uint64_t);
-int fs_ro_lookup(struct fs_ro_volume *v, uint64_t dir, const char *name, struct fs_ro_node *out)
+static int lookup_view(struct fs_ro_volume *v, uint64_t dir, const char *name, struct fs_ro_node *out, bool entry)
 {
     if (!name || !out) return -FS_EINVAL;
     if (v && v->ops && (v->ops->flags & FS_RO_STREAM_SYNTAX)) {
@@ -561,18 +561,24 @@ int fs_ro_lookup(struct fs_ro_volume *v, uint64_t dir, const char *name, struct 
     if (!hit && (v->ops->flags & FS_RO_DRIVER_COLLATION)) {
         /* The volume's own folding (NTFS $UpCase) may equate names the VFS
          * does not. The driver answers with an id; the view entry carries
-         * the names, alias and status. Valid only while the media is live. */
-        struct fs_ro_node found;
+         * the names, alias and status. Valid only while the media is live.
+         * fx-ntfsbeta: a driver answers EOPNOTSUPP with the id set for a
+         * name whose node it does not open; an entry lookup maps it too. */
+        struct fs_ro_node found; memset(&found, 0, sizeof(found));
         e = v->ops->lookup(v, dir, name, &found);
-        if (e) return e;
+        if (e && !(entry && e == -FS_EOPNOTSUPP && found.id)) return e;
         hit = view_id(names, found.id, 0);
         if (!hit) return -FS_ENOENT;
     }
     if (!hit) return -FS_ENOENT;
-    if (hit->status) return hit->status;
+    if (hit->status && !(entry && hit->status == -FS_EOPNOTSUPP)) return hit->status;
     if (v->changed) parent_note(v, hit->id, dir); /* fx-gap61 w32r4 */
     rec_node(hit, out); return 0;
 }
+int fs_ro_lookup(struct fs_ro_volume *v, uint64_t dir, const char *name, struct fs_ro_node *out)
+{ return lookup_view(v, dir, name, out, false); }
+int fs_ro_lookup_entry(struct fs_ro_volume *v, uint64_t dir, const char *name, struct fs_ro_node *out)
+{ return lookup_view(v, dir, name, out, true); }
 int fs_ro_next(struct fs_ro_volume *v, uint64_t dir, uint32_t *cursor, struct fs_ro_node *out)
 {
     struct fs_ro_view *names; int e = view(v, dir, &names); if (e) return e;
@@ -780,6 +786,18 @@ int fs_ro_set_compression(struct fs_ro_volume *v, uint64_t id, bool compressed, 
     struct ro_parents p; parents(v, id, &p);
     views_patch(v, id);
     if (!e && (first || step->done)) report_data(v, &p, id, FS_RO_CHANGE_ATTRIBUTES);
+    return e ? e : fs_ro_check(v);
+}
+/* fx-ntfsbeta round 2: SetVolumeLabel / LABEL on a writable volume. No
+ * name changes, so views and watches are untouched (a label is not a
+ * FILE_NOTIFY_CHANGE_* event). */
+int fs_ro_set_label(struct fs_ro_volume *v, const char *label)
+{
+    int e = fs_ro_writable(v); if (e) return e;
+    if (!label) return -FS_EINVAL;
+    if (!v->ops->write->set_label) return -FS_EROFS;
+    e = v->ops->write->set_label(v, label);
+    v->mutations++;
     return e ? e : fs_ro_check(v);
 }
 int fs_ro_sync(struct fs_ro_volume *v)

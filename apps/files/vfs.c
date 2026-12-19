@@ -101,6 +101,7 @@ static int list(void *ctx, const char *path, unsigned flags, fm_emit emit, void 
          * in colour, Folder Options), also after a metadata stat. */
         if (entry->d_flags & CIUKI_DIRENT_COMPRESSED) meta.attributes |= CIUKI_ATTR_COMPRESSED;
         if (entry->d_flags & CIUKI_DIRENT_ENCRYPTED) meta.attributes |= CIUKI_ATTR_ENCRYPTED;
+        if (entry->d_flags & CIUKI_DIRENT_REPARSE) meta.attributes |= FM_ATTR_REPARSE;   /* fx-ntfsbeta */
 #endif
         if (fm_hidden(path, entry->d_name)) meta.attributes |= FM_ATTR_INTERNAL;   /* fx-sshchk item 7 */
         if (!r && (flags & FM_LIST_SNIFF) && meta.type == FM_FILE && meta.size >= 52 && !strchr(entry->d_name, '.') && sniffed < 128) {

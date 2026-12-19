@@ -43,6 +43,11 @@ enum fm_kind { FM_KIND_FOLDER, FM_KIND_TEXT, FM_KIND_APP, FM_KIND_IMAGE, FM_KIND
  * last-write time of a file or folder and nothing else (ZIP extraction). */
 enum { FM_TIME_CREATED = 1u, FM_TIME_ACCESSED = 2u, FM_TIME_ONLY_MODIFIED = 4u };
 #define FM_ATTR_VIEW 0x80000000u /* enumeration/GET metadata, never set on FAT */
+/* fx-ntfsbeta: an NTFS reparse point (a junction, a symbolic link;
+ * CIUKI_FILE_ATTRIBUTE_REPARSE_POINT): its content is never opened, so a job
+ * renames or deletes it as one item and never enters it. */
+#define FM_ATTR_REPARSE 0x400u
+#define FM_REPARSE_DIR(m) ((m)->type == FM_DIR && ((m)->attributes & FM_ATTR_REPARSE))
 struct fm_meta {
     enum fm_type type;
     uint64_t size, ino;

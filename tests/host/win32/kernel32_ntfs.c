@@ -167,6 +167,59 @@ int main(int argc, char **argv)
   CHECK(!disk_request("E:\\", &disk_info));
   CHECK(!strcmp(disk_info.filesystem, "NTFS") && disk_info.cluster_bytes == 4096 &&
         (disk_info.free_low || disk_info.free_high) && disk_info.type == 3);
+  /* fx-ntfsbeta: $Volume's label (UTF-8 here) and the volume's FILE_* flags:
+   * case-preserved Unicode names, FILE_FILE_COMPRESSION, not read-only. */
+  CHECK(!strcmp(disk_info.label, "Ciuki Giochi \xc3\xa8") && disk_info.filesystem_flags == 0x16u);
+  /* fx-ntfsbeta round 2: SetVolumeLabel / LABEL on NTFS. The media label
+   * request (media_dev.c media_label: its checks, then label_apply, the code
+   * behind MEDIA_GET/SET_LABEL) through fs_ro to the NTFS write engine; the
+   * new label reaches GetVolumeInformation (W32_F_DISK) at once, in UTF-8
+   * with its case, up to 32 UTF-16 units (Microsoft's label command and
+   * SetVolumeLabelW; a character above U+FFFF counts two). The 160-byte
+   * record carries the whole label, the 32-byte one its first 11 bytes at
+   * a whole character. Fails on 1254b3c26 (no NTFS label writer: EROFS). */
+  {
+    static const char thirty_two[] = "Giochi \xc3\xa8 \xf0\x9f\x90\xb6 \xe6\x97\xa5\xe6\x9c\xac 0123456789abcdefg";
+    struct ciuki_media_label l = {.version = CIUKI_MEDIA_VERSION, .size = sizeof(l), .drive = 4};
+    CHECK(!label_apply(&vfs, &l, 0, 0, 0) && !l.flags && !strcmp(l.long_label, "Ciuki Giochi \xc3\xa8") &&
+          !strcmp(l.label, "Ciuki Gioch"));
+    CHECK(!label_apply(&vfs, &l, 0, thirty_two, -EINVAL) && !strcmp(l.long_label, thirty_two) && !strcmp(ntfs.volume_label, thirty_two));
+    CHECK(!disk_request("E:\\", &disk_info) && !strcmp(disk_info.label, thirty_two));
+    /* 33 units, a control character, broken UTF-8: EINVAL, the label stays. */
+    CHECK(label_apply(&vfs, &l, 0, "Giochi \xc3\xa8 \xf0\x9f\x90\xb6 \xe6\x97\xa5\xe6\x9c\xac 0123456789abcdefgh", -EINVAL) == -EINVAL);
+    CHECK(label_apply(&vfs, &l, 0, "tab\there", -EINVAL) == -EINVAL && label_apply(&vfs, &l, 0, "bad \xc3", -EINVAL) == -EINVAL);
+    CHECK(label_apply(&vfs, &l, 0, "\xed\xa0\x80", -EINVAL) == -EINVAL);   /* an encoded surrogate */
+    CHECK(!disk_request("E:\\", &disk_info) && !strcmp(disk_info.label, thirty_two));
+    /* Case is kept (FAT upper-cases); a label FAT also accepts goes to NTFS as typed. */
+    char padded[11]; CHECK(!media_label_encode("data disk", padded));
+    CHECK(!label_apply(&vfs, &l, padded, "data disk", 0) && !strcmp(ntfs.volume_label, "data disk"));
+    CHECK(!label_apply(&vfs, &l, 0, "", 0) && !ntfs.volume_label[0] && !l.long_label[0] && !l.label[0]);
+    CHECK(!disk_request("E:\\", &disk_info) && !disk_info.label[0]);
+    /* A read-only NTFS volume: GET says so, SET is EROFS. */
+    ntfs.writable = false;
+    l.flags = 0; CHECK(!label_apply(&vfs, &l, 0, 0, 0) && l.flags == CIUKI_MEDIA_LABEL_READ_ONLY);
+    CHECK(label_apply(&vfs, &l, 0, "nope", -EINVAL) == -EROFS);
+    ntfs.writable = true;
+    /* The request's checks: the 160-byte record sets long_label only with
+     * CIUKI_MEDIA_LABEL_LONG, which must be NUL-terminated; GET takes no flags;
+     * the 32-byte record is still accepted (then: no storage here). */
+    struct ciuki_media_label q = {.version = CIUKI_MEDIA_VERSION, .size = sizeof(q), .drive = 4, .flags = CIUKI_MEDIA_LABEL_LONG};
+    memset(q.long_label, 'x', sizeof(q.long_label));
+    CHECK(!ua_write(client->memory, USER2, &q, sizeof(q)));
+    CHECK(media_label(client, client->subject, NULL, MEDIA_SET_LABEL, USER2, sizeof(q)) == -EINVAL);
+    CHECK(media_label(client, client->subject, NULL, MEDIA_GET_LABEL, USER2, sizeof(q)) == -EINVAL);
+    q.long_label[127] = 0; CHECK(!ua_write(client->memory, USER2, &q, sizeof(q)));
+    CHECK(media_label(client, client->subject, NULL, MEDIA_SET_LABEL, USER2, sizeof(q)) == -ENOENT);
+    q.flags = 4; CHECK(!ua_write(client->memory, USER2, &q, sizeof(q)));
+    CHECK(media_label(client, client->subject, NULL, MEDIA_SET_LABEL, USER2, sizeof(q)) == -EINVAL);
+    q.flags = 0; q.size = CIUKI_MEDIA_LABEL_V1_SIZE; CHECK(!ua_write(client->memory, USER2, &q, CIUKI_MEDIA_LABEL_V1_SIZE));
+    CHECK(media_label(client, client->subject, NULL, MEDIA_GET_LABEL, USER2, CIUKI_MEDIA_LABEL_V1_SIZE) == -ENOENT);
+    CHECK(media_label(client, client->subject, NULL, MEDIA_GET_LABEL, USER2, 96) == -EINVAL);
+    /* The label the caller checks with ntfs-3g's ntfslabel. */
+    CHECK(!label_apply(&vfs, &l, 0, "CiukiOS \xf0\x9f\x90\xb6 Giochi \xc3\xa8", -EINVAL));
+    puts("PASS fx-ntfsbeta round 2 Win32 NTFS SetVolumeLabel: 32 UTF-16 units, case, refusals, read-only, v1/v2 records");
+  }
+  puts("PASS fx-ntfsbeta Win32 NTFS volume label and filesystem flags");
   /* Read back through Win32 before unmounting. */
   h = w32_open("E:\\Games\\Half-Life Demo\\config settings.cfg", 0x80000000u, 3, &error); CHECK(!error && h);
   struct ciuki_w32_file_args r = {.action = W32_F_READ, .handle = h, .buffer = BUF, .bytes = 4096, .low = 100000, .flags = 0x10000};
@@ -332,6 +385,45 @@ int main(int argc, char **argv)
     close_handle(ch); CHECK(!path_request("C:\\round4.txt", W32_F_DELETE));
     CHECK(compressed_size("E:\\missing.bin", &error) == 0 && error == 2);
     puts("PASS fx-ntfswrite round 4 Win32 FSCTL_GET/SET_COMPRESSION, FILE_ATTRIBUTE_COMPRESSED/SPARSE_FILE, GetCompressedFileSize");
+  }
+  /* fx-ntfsbeta round 2: an EFS-encrypted file, a directory junction and a
+   * file symbolic link, as Windows 2000/XP leave them (the caller's fixture:
+   * the EFS flag 0x4000, IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK).
+   * Listed with FILE_ATTRIBUTE_ENCRYPTED / _REPARSE_POINT and never opened
+   * for their content, they are renamed with MoveFile and deleted with
+   * DeleteFile (the file, the symbolic link, not its target) and
+   * RemoveDirectory (the junction, its target kept), as Windows does without
+   * the key or the target (Microsoft Learn: RemoveDirectoryW removes a
+   * junction; DeleteFileW deletes a symbolic link, not its target). Fails on
+   * 1254b3c26: every name operation stopped at the entry the NTFS library
+   * does not open. */
+  {
+    CHECK(path_attributes("E:\\Opaque\\secret.doc") & 0x4000);
+    CHECK((path_attributes("E:\\Opaque\\Junction") & 0x410) == 0x410);
+    CHECK((path_attributes("E:\\Opaque\\link.txt") & 0x410) == 0x400);
+    CHECK(find_attributes("E:\\Opaque\\Junc*") & 0x400);
+    uint32_t refused = 0;
+    CHECK(!w32_open("E:\\Opaque\\secret.doc", 0x80000000u, 3, &refused) && refused);   /* its content: no key */
+    CHECK(!w32_move("E:\\Opaque\\secret.doc", "E:\\Opaque\\Target\\Renamed secret.doc"));
+    CHECK(!w32_move("E:\\Opaque\\link.txt", "E:\\Opaque\\Renamed link.txt"));
+    CHECK(!w32_move("E:\\Opaque\\Junction", "E:\\Opaque\\Renamed Junction"));
+    CHECK(path_request("E:\\Opaque\\secret.doc", W32_F_STAT) == 2 && path_request("E:\\Opaque\\Junction", W32_F_STAT) == 2);
+    CHECK(path_attributes("E:\\Opaque\\Target\\Renamed secret.doc") & 0x4000);
+    CHECK((path_attributes("E:\\Opaque\\Renamed Junction") & 0x410) == 0x410);
+    CHECK((path_attributes("E:\\Opaque\\Renamed link.txt") & 0x410) == 0x400);
+    /* A name that exists is ERROR_ALREADY_EXISTS for MoveFile, the entry found without opening it. */
+    CHECK(w32_move("E:\\Opaque\\Target\\kept.txt", "E:\\Opaque\\Renamed link.txt") == 183);
+    CHECK(path_request("E:\\Opaque\\Renamed Junction", W32_F_DELETE) == 5);   /* DeleteFile on a folder */
+    CHECK(!path_request("E:\\Opaque\\Target\\Renamed secret.doc", W32_F_DELETE));
+    CHECK(!path_request("E:\\Opaque\\Renamed link.txt", W32_F_DELETE));
+    CHECK(!path_request("E:\\Opaque\\Renamed Junction", W32_F_RMDIR));
+    CHECK(path_request("E:\\Opaque\\Renamed Junction", W32_F_STAT) == 2);
+    /* The targets are untouched. */
+    uint32_t kh = w32_open("E:\\Opaque\\Target\\kept.txt", 0x80000000u, 3, &refused); CHECK(!refused && kh);
+    CHECK(handle_info(kh).size_low == 700); close_handle(kh);
+    CHECK(!path_request("E:\\Opaque\\Target\\kept.txt", W32_F_DELETE) && !path_request("E:\\Opaque\\Target", W32_F_RMDIR));
+    CHECK(!path_request("E:\\Opaque", W32_F_RMDIR));
+    puts("PASS fx-ntfsbeta round 2 Win32 EFS file, junction and symbolic link: attributes, MoveFile, DeleteFile, RemoveDirectory");
   }
   /* fx-gap61 w32r4: a watch of the drive signals when its volume goes away
    * (eject, media change, unmount), like every watch of that letter. */

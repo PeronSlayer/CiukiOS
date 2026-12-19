@@ -145,6 +145,7 @@ BOOL W32API CloseHandle(HANDLE h) {
   return 1;
 }
 extern BOOL W32API CopyFileA(const char *, const char *, BOOL);
+static char ntfs_label[100] = "DATA";   /* fx-ntfsbeta round 2: G:'s label */
 int32_t w32_ciuki_call(void *record, uint32_t bytes) {
   (void)bytes;
   struct ciuki_w32_header *header = record;
@@ -296,9 +297,10 @@ int32_t w32_ciuki_call(void *record, uint32_t bytes) {
     else if (letter == 'E') { info.type = 5; a->error = 21; }
     else if (letter == 'A') { info.type = 2; a->error = 21; }   /* fx-scstart: an empty floppy drive */
     else if (letter == 'G') {
-      /* fx-scstart: an NTFS volume (CiukiOS writes no NTFS label). */
+      /* fx-scstart: an NTFS volume; fx-ntfsbeta round 2: its label is the
+       * one the fake /dev/media below last set (UTF-8, as the kernel's). */
       info.type = 3; info.cluster_bytes = 4096; info.max_component = 255; info.serial = 0x9abc;
-      info.filesystem_flags = 0x700ffu; memcpy(info.label, "DATA", 5); memcpy(info.filesystem, "NTFS", 5);
+      info.filesystem_flags = 0x700ffu; memcpy(info.label, ntfs_label, sizeof(ntfs_label)); memcpy(info.filesystem, "NTFS", 5);
     }
     else if (letter == 'D') {
       /* fx-scrun: a mounted ISO 9660 disc, as files.c W32_F_DISK reports it
@@ -451,8 +453,21 @@ int32_t k32_media_host_gate(uint32_t op, uintptr_t ebx, uintptr_t ecx, uintptr_t
   }
   CHECK(op == CIUKI_SYS_DEVCTL && ebx == 40 && ecx == MEDIA_SET_LABEL && esi == sizeof(struct ciuki_media_label));
   struct ciuki_media_label *r = (struct ciuki_media_label *)edx;
-  CHECK(r->version == CIUKI_MEDIA_VERSION && r->size == sizeof(*r) && !r->flags && !r->serial && r->drive == 2);
+  CHECK(r->version == CIUKI_MEDIA_VERSION && r->size == sizeof(*r) && !r->serial && (r->drive == 2 || r->drive == 6));
   media_calls++;
+  if (r->drive == 6) {
+    /* fx-ntfsbeta round 2: G: is NTFS: the whole UTF-8 label in long_label
+     * (CIUKI_MEDIA_LABEL_LONG), at most 32 UTF-16 units (ntfs_fs.c label_ntfs). */
+    CHECK(r->flags == CIUKI_MEDIA_LABEL_LONG && memchr(r->long_label, 0, sizeof(r->long_label)));
+    unsigned units = 0;
+    for (const unsigned char *c = (const unsigned char *)r->long_label; *c; c++)
+      if ((*c & 0xc0) != 0x80) units += *c >= 0xf0 ? 2 : 1;
+    if (units > 32) return -EINVAL;
+    if (media_write_protected) return -EROFS;
+    memcpy(ntfs_label, r->long_label, strlen(r->long_label) + 1);
+    return 0;
+  }
+  CHECK(!r->flags);
   unsigned n = 0;
   for (; n < 12 && r->label[n]; n++) {
     unsigned char c = (unsigned char)r->label[n];
@@ -468,6 +483,7 @@ int32_t k32_media_host_gate(uint32_t op, uintptr_t ebx, uintptr_t ecx, uintptr_t
 }
 extern BOOL W32API SetVolumeLabelA(const char *, const char *);
 extern BOOL W32API SetVolumeLabelW(const WCHAR *, const WCHAR *);
+extern BOOL W32API GetVolumeInformationW(const WCHAR *, WCHAR *, DWORD, DWORD *, DWORD *, DWORD *, WCHAR *, DWORD);
 /* Storm's drive-ready probe, as the StarCraft disc's INSTALL.EXE runs it
  * before it opens a file of a drive (VA 0x408c90; 0x408d70 prompts for the
  * disc while it answers 0): unknown or absent drives are not ready, fixed
@@ -493,7 +509,6 @@ static void volume_label_facade(void) {
   CHECK(!SetVolumeLabelA("F:\\", "X") && GetLastError() == 15);             /* no such drive */
   CHECK(!SetVolumeLabelA("C:", "X") && GetLastError() == 3);                /* not a root (as GetVolumeInformation) */
   CHECK(!SetVolumeLabelA("C:\\dir\\", "X") && GetLastError() == 3);
-  CHECK(!SetVolumeLabelA("G:\\", "DATA2") && GetLastError() == 5);          /* NTFS: no label writer */
   mapped_drive = 1;
   CHECK(!SetVolumeLabelA("Z:\\", "NET") && GetLastError() == 50);           /* the network drive's own answer */
   mapped_drive = 0;
@@ -533,6 +548,44 @@ static void volume_label_facade(void) {
   CHECK(!SetVolumeLabelW(c_root, cjk) && GetLastError() == 154);
   CHECK(!SetVolumeLabelW(c_root, euro) && GetLastError() == 154);
   CHECK(SetVolumeLabelW(0, 0) && !media_label[0] && media_opens == media_closes);
+  /* fx-ntfsbeta round 2 (fails on 1254b3c26: ERROR_ACCESS_DENIED, no NTFS
+   * label writer): an NTFS volume takes up to 32 characters with their case
+   * (Microsoft Learn, SetVolumeLabelW and the label command); the A entry's
+   * code page 1252 text and the W entry's Unicode reach the kernel as UTF-8,
+   * and GetVolumeInformationA/W answer it in 1252 ('?' for what it lacks)
+   * and in Unicode. */
+  char text[64]; DWORD flags = 0;
+  WCHAR g_root[] = {'G', ':', '\\', 0}, wtext[40];
+  CHECK(GetVolumeInformationA("G:\\", text, sizeof(text), 0, 0, 0, 0, 0) && !strcmp(text, "DATA"));
+  CHECK(SetVolumeLabelA("G:\\", "Giochi di Ciuki") && !strcmp(ntfs_label, "Giochi di Ciuki"));
+  CHECK(SetVolumeLabelA("g:\\", "Gi\xe8 \x80") && !strcmp(ntfs_label, "Gi\xc3\xa8 \xe2\x82\xac"));
+  CHECK(GetVolumeInformationA("G:\\", text, sizeof(text), 0, 0, &flags, 0, 0) && !strcmp(text, "Gi\xe8 \x80") && flags == 0x700ffu);
+  WCHAR unicode[] = {'C', 'i', 'u', 'k', 'i', ' ', 0x65e5, 0x672c, ' ', 0xd83d, 0xdc36, 0};
+  CHECK(SetVolumeLabelW(g_root, unicode) && !strcmp(ntfs_label, "Ciuki \xe6\x97\xa5\xe6\x9c\xac \xf0\x9f\x90\xb6"));
+  CHECK(GetVolumeInformationW(g_root, wtext, 40, 0, 0, 0, 0, 0) && !memcmp(wtext, unicode, sizeof(unicode)));
+  CHECK(!GetVolumeInformationW(g_root, wtext, 11, 0, 0, 0, 0, 0) && GetLastError() == 122);   /* ERROR_INSUFFICIENT_BUFFER */
+  CHECK(GetVolumeInformationA("G:\\", text, sizeof(text), 0, 0, 0, 0, 0) && !strncmp(text, "Ciuki ?? ?", 10));
+  /* 32 characters; 33 are ERROR_LABEL_TOO_LONG and leave the label. */
+  CHECK(SetVolumeLabelA("G:\\", "abcdefghijklmnopqrstuvwxyz012345") && strlen(ntfs_label) == 32);
+  CHECK(!SetVolumeLabelA("G:\\", "abcdefghijklmnopqrstuvwxyz0123456") && GetLastError() == 154 && strlen(ntfs_label) == 32);
+  WCHAR pairs[34];
+  for (int k = 0; k < 32; k += 2) { pairs[k] = 0xd83d; pairs[k + 1] = 0xdc36; }
+  pairs[32] = 0;
+  CHECK(SetVolumeLabelW(g_root, pairs) && strlen(ntfs_label) == 64);   /* 16 characters above U+FFFF: 32 units */
+  pairs[32] = 'x'; pairs[33] = 0;
+  CHECK(!SetVolumeLabelW(g_root, pairs) && GetLastError() == 154 && strlen(ntfs_label) == 64);
+  /* Longer than the record's 127 bytes: refused before the device. */
+  DWORD before = media_calls;
+  char huge[200]; memset(huge, 'n', sizeof(huge) - 1); huge[sizeof(huge) - 1] = 0;
+  CHECK(!SetVolumeLabelA("G:\\", huge) && GetLastError() == 154 && media_calls == before);
+  /* NULL and "" delete it; a volume mounted read-only is ERROR_WRITE_PROTECT,
+   * as FAT's (STATUS_MEDIA_WRITE_PROTECTED). */
+  CHECK(SetVolumeLabelA("G:\\", 0) && !ntfs_label[0]);
+  CHECK(SetVolumeLabelA("G:\\", "DATA") && SetVolumeLabelW(g_root, 0) && !ntfs_label[0]);
+  media_write_protected = 1;
+  CHECK(!SetVolumeLabelA("G:\\", "DATA") && GetLastError() == 19 && !ntfs_label[0]);
+  media_write_protected = 0;
+  CHECK(SetVolumeLabelA("G:\\", "DATA") && media_opens == media_closes);
 }
 static void upper_files(void) {
   WIN32_FILE_ATTRIBUTE_DATA fa;

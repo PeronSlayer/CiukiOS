@@ -87,9 +87,12 @@ enum files_tree_kind { FILES_NODE_FOLDER, FILES_NODE_DESKTOP, FILES_NODE_COMPUTE
 struct files_node { char name[FM_NAME], path[FM_PATH]; unsigned depth, kind; uint32_t attributes; uint8_t expanded, children, branch; };
 struct files_tree_state { char path[FM_PATH]; uint64_t epoch; unsigned index; uint8_t branch, expanded; };
 
+/* fx-ntfsbeta round 2: a whole volume label with its NUL (an NTFS label of
+ * 32 UTF-16 units is up to 96 UTF-8 bytes; the kernel's long_label). */
+#define FILES_LABEL CIUKI_MEDIA_LABEL_TEXT
 /* Cheap label sources observed on media ticks, never selection/layout. */
 struct files_label_key {
-    char volume[33];
+    char volume[FILES_LABEL];
     uint64_t size, ino;
     int64_t modified;
     int inf_status;
@@ -102,7 +105,7 @@ struct files_drive_label {
      * pass. For fixed drives, a refresh is pending until the volume label
      * is read successfully or the drive is confirmed unmounted. */
     int provisional;
-    char text[33];
+    char text[FILES_LABEL];
     struct files_label_key key;
     /* fx-autorun: AUTORUN.INF open= names a program this drive's AutoPlay
      * verb starts (My Computer: bold AutoPlay item and double-click). */
@@ -432,15 +435,16 @@ struct files_app {
      * scan and handed to the SCAN_TREE after it (files_dirs_*, app.c). */
     struct files_dirs *dirs, *dirs_handoff;
     int (*network_targets)(char [26][FM_PATH]);
-    int (*media_label)(unsigned drive, char out[33]);
+    int (*media_label)(unsigned drive, char out[FILES_LABEL]);
     /* fx-autorun: label plus AutoPlay verb (files.c: ap_drive_info); when
      * set, it replaces media_label for the drive label cache. */
-    int (*media_autoplay)(unsigned drive, char label[33], int *autoplay, struct desk_launch_record *);
+    int (*media_autoplay)(unsigned drive, char label[FILES_LABEL], int *autoplay, struct desk_launch_record *);
     int (*media_label_key)(unsigned drive, struct files_label_key *);
     int (*media_read)(struct ciuki_media_state *);
     int (*ntfs_status)(unsigned slot, struct ciuki_ntfs_status *);
     char ntfs_notice[DU_DIALOG_TEXT];
     int ntfs_notified;
+    int ntfs_refused; /* fx-ntfsbeta: the notice lists a refused volume, not only read-only ones */
     int (*media_remove)(unsigned drive, uint32_t generation);
     int (*media_mount)(const char *path, unsigned *drive);
     int (*media_blockers)(unsigned drive, uint32_t generation, struct ciuki_media_blockers *);
@@ -536,7 +540,7 @@ struct files_app {
     int property_have_dos;
     /* fx-bc-net7: a script's Script page (Timeout, DisplayLogo in script.wsh). */
     int property_have_script, property_script_logo; long property_script_timeout;
-    int (*volume_label)(unsigned, char out[33]);
+    int (*volume_label)(unsigned, char out[FILES_LABEL]);
     struct ciuki_file_info property_info;
     int property_attributes[4];
     int property_have_info, property_have_version;
@@ -556,7 +560,7 @@ struct files_app {
     char tree_target[FM_PATH]; unsigned tree_target_kind; int tree_pending;
     struct ciuki_media_space property_space;
     int property_drive, property_have_space, property_options, attribute_column;
-    char property_text[DU_DIALOG_TEXT], property_label[12], property_request[FM_PATH];
+    char property_text[DU_DIALOG_TEXT], property_label[FILES_LABEL], property_request[FM_PATH];
     int property_standalone; /* fx-deskprops: the caller requested a sheet, without a folder window */
     int (*target_stat)(const char *,struct fm_meta *); /* worker: native or private DOS target, independent of source folder */
     char select_request[FM_PATH];
