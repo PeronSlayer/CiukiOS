@@ -26,7 +26,8 @@ static unsigned sets, label_sets;
 static int refuse, counting, expect_worker, compressible;
 static uint32_t volume_total=100,volume_free=75,volume_cluster=4096;
 static pthread_t main_thread;
-static char label[12]="CIUKIOS";
+static char label[FILES_LABEL]="CIUKIOS";
+static int label_ntfs;   /* fx-ntfsbeta round 2: C: answers as an NTFS volume (32 characters) */
 static int info(const char *path,struct ciuki_file_info *out)
 {
     if (expect_worker) assert(!pthread_equal(main_thread,pthread_self()));
@@ -164,9 +165,9 @@ static int filesystem(unsigned drive,char out[16])
 { assert(drive==2); strcpy(out,"FAT32"); return 0; }
 static int space(unsigned drive,struct ciuki_media_space *s)
 { assert(drive>=2 && drive<26); *s=(struct ciuki_media_space){.cluster_bytes=volume_cluster,.total_clusters=volume_total,.free_clusters=volume_free,.flags=counting ? 1 : 0}; return 0; }
-static int get_label(unsigned drive,char out[33]) { assert(drive==2); strcpy(out,label); return 0; }
+static int get_label(unsigned drive,char out[FILES_LABEL]) { assert(drive==2); strcpy(out,label); return 0; }
 static int set_label(unsigned drive,const char *text)
-{ assert(drive==2); label_sets++; if (strlen(text)>11) return -EINVAL; strcpy(label,text); return 0; }
+{ assert(drive==2); label_sets++; if (strlen(text)>(label_ntfs ? 32u : 11u)) return -EINVAL; strcpy(label,text); return 0; }
 static void finish_job(void)
 {
     for (unsigned i=0;i<5000 && app.job_active;i++) {
@@ -837,6 +838,13 @@ int main(int argc,char **argv)
     /* G14: Check Now (slot 7, id 410: slot 5 is G8's Disk Cleanup) is on the Tools page only. */
     assert(ui.dialog.items[3].active==1 && strstr(ui.dialog.text,"Check Now checks this drive") && ui.dialog.items[4].hidden &&
            !ui.dialog.items[7].hidden && ui.dialog.items[7].id==410 && !strcmp(ui.dialog.items[7].text,"Check &Now...")); dump(argv[1],"g6-tools"); cancel();
+    /* fx-ntfsbeta round 2: an NTFS drive's label (up to 32 characters) is shown
+     * and set whole; the sheet cut it to FAT's 11. */
+    label_ntfs=1; strcpy(label,"Giochi di Ciuki 2004 NTFS"); sheet("/");
+    assert(!strcmp(app.property_label,"Giochi di Ciuki 2004 NTFS") && !strcmp(ui.dialog.items[4].text,"Giochi di Ciuki 2004 NTFS"));
+    du_set_text(&ui.dialog.items[4],"Ciuki giochi \xc3\xa8 musica 1998"); apply();
+    assert(label_sets==2 && !strcmp(label,"Ciuki giochi \xc3\xa8 musica 1998") && !strcmp(app.property_label,label)); cancel();
+    label_ntfs=0; strcpy(label,"DATA");
     counting=1; sheet("/"); assert(strstr(app.property_rows[0],"calculating...") && strstr(app.property_rows[1],"calculating...")); dump(argv[1],"g6-counting"); cancel();
     counting=0;volume_total=76544;volume_free=0;sheet("/");
     assert(strstr(app.property_rows[2],"313524224 bytes\t299 MB") && strstr(app.property_rows[1],"0 bytes\t0 bytes"));

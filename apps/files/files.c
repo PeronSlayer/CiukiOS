@@ -284,7 +284,9 @@ static void window_size(int *w, int *h)
     else { *w = 620; *h = 380; }
 }
 
-static int media_label(unsigned drive,char out[33])
+/* fx-ntfsbeta round 2: the whole label (the records' long_label: an NTFS
+ * label has up to 32 characters, 96 UTF-8 bytes; it was cut at 11 or 32). */
+static int media_label(unsigned drive,char out[FILES_LABEL])
 {
     out[0]=0;
     struct ciuki_media_volume v={.version=CIUKI_MEDIA_VERSION,.size=sizeof(v),.drive=drive};
@@ -294,18 +296,18 @@ static int media_label(unsigned drive,char out[33])
         struct ciuki_media_label r={.version=CIUKI_MEDIA_VERSION,.size=sizeof(r),.drive=drive};
         fd=open("/dev/media",O_RDONLY|O_CLOEXEC); if (fd<0) return -errno;
         int e=ciuki_devctl(fd,MEDIA_GET_LABEL,&r,sizeof(r)) ? -errno : 0; close(fd);
-        if (!e) snprintf(out,33,"%s",r.label);
+        if (!e) snprintf(out,FILES_LABEL,"%s",r.long_label);
         return e;
     }
     if (result || !v.flags) return -1;
     char label[33];
-    if (!ap_drive_label(fm_native_vfs(),drive,label) && label[0]) memcpy(out,label,33);
-    else memcpy(out,v.label,33);
+    if (!ap_drive_label(fm_native_vfs(),drive,label) && label[0]) snprintf(out,FILES_LABEL,"%.32s",label);
+    else snprintf(out,FILES_LABEL,"%s",v.long_label);
     return 0;
 }
 /* fx-autorun: the label (AUTORUN.INF label=, else the volume label) and the
  * AutoPlay verb's launch record of a mounted removable/optical drive. */
-static int media_autoplay(unsigned drive,char out[33],int *autoplay,struct desk_launch_record *record)
+static int media_autoplay(unsigned drive,char out[FILES_LABEL],int *autoplay,struct desk_launch_record *record)
 {
     out[0]=0; *autoplay=0;
     if (drive==2) return media_label(drive,out);
@@ -315,9 +317,10 @@ static int media_autoplay(unsigned drive,char out[33],int *autoplay,struct desk_
     if (result || !v.flags) return media_label(drive,out);
     struct ap_drive_info *info=calloc(1,sizeof(*info)); if (!info) return -ENOMEM;
     if (!ap_drive_info(fm_native_vfs(),drive,info)) {
-        memcpy(out,info->label[0] ? info->label : v.label,33);
+        if (info->label[0]) snprintf(out,FILES_LABEL,"%.32s",info->label);
+        else snprintf(out,FILES_LABEL,"%s",v.long_label);
         if (info->run_kind==1 || info->run_kind==2) { *autoplay=1; *record=info->record; }
-    } else memcpy(out,v.label,33);
+    } else snprintf(out,FILES_LABEL,"%s",v.long_label);
     free(info); return 0;
 }
 /* No root listing/content read on unchanged media polls. Native lookup is
@@ -329,7 +332,7 @@ static int media_label_key(unsigned drive,struct files_label_key *key)
     int fd=open("/dev/media",O_RDONLY|O_CLOEXEC); if (fd<0) return -errno;
     int result=ciuki_devctl(fd,MEDIA_GET_VOLUME,&v,sizeof(v)); close(fd);
     if (result || !v.flags) return -1;
-    memcpy(key->volume,v.label,33); key->volume[32]=0;
+    snprintf(key->volume,sizeof(key->volume),"%s",v.long_label);
     const struct fm_vfs *fs=fm_native_vfs();
     char path[32]; snprintf(path,sizeof(path),"/mnt/%c/autorun.inf",'a'+drive);
     struct fm_meta meta={0};
@@ -479,19 +482,21 @@ static int native_attributes(const char *path,uint32_t attributes)
  * time (system call 98, CIUKI_FILE_INFO_COMPRESSION_STEP). */
 static int native_compression_step(const char *path,struct ciuki_compression_step *step)
 { return ciuki_compression_step(path,step) ? -errno : 0; }
-static int native_volume_label(unsigned drive,char out[33])
+static int native_volume_label(unsigned drive,char out[FILES_LABEL])
 {
     struct ciuki_media_label r={.version=CIUKI_MEDIA_VERSION,.size=sizeof(r),.drive=drive};
     int fd=open("/dev/media",O_RDONLY|O_CLOEXEC); if (fd<0) return -errno;
     int e=ciuki_devctl(fd,MEDIA_GET_LABEL,&r,sizeof(r)) ? -errno : 0; close(fd);
-    if (!e) snprintf(out,33,"%s",r.label);
+    if (!e) snprintf(out,FILES_LABEL,"%s",r.long_label);
     return e;
 }
+/* fx-ntfsbeta round 2: the label goes in long_label; the kernel applies the
+ * volume's rules (FAT: 11 characters, upper case; NTFS: 32, case kept). */
 static int native_label(unsigned drive,const char *label)
 {
-    struct ciuki_media_label r={.version=CIUKI_MEDIA_VERSION,.size=sizeof(r),.drive=drive};
-    if (strlen(label)>CIUKI_MEDIA_LABEL_MAX) return -EINVAL;
-    strcpy(r.label,label);
+    struct ciuki_media_label r={.version=CIUKI_MEDIA_VERSION,.size=sizeof(r),.drive=drive,.flags=CIUKI_MEDIA_LABEL_LONG};
+    if (strlen(label)>=sizeof(r.long_label)) return -EINVAL;
+    strcpy(r.long_label,label);
     int fd=open("/dev/media",O_RDONLY|O_CLOEXEC); if (fd<0) return -errno;
     int e=ciuki_devctl(fd,MEDIA_SET_LABEL,&r,sizeof(r)) ? -errno : 0; close(fd); return e;
 }

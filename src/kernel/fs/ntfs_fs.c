@@ -228,7 +228,8 @@ static int mount_ntfs(struct fs_ro_volume *v)
         if (reason == NTFS_RO_DIRTY) v->ro_reason = "ntfs_dirty";
         else if (reason == NTFS_RO_UNSUPPORTED) v->ro_reason = "ntfs_unsupported_for_write";
         else if (reason != NTFS_RO_OK && reason != NTFS_RO_INVALID) {
-            /* Recovery-required and hibernated volumes are refused below too. */
+            /* fx-ntfsbeta round 2: a journal to replay or a hibernated
+             * Windows mounts read-only below (libntfs-3g's fallback). */
             v->ro_reason = reason == NTFS_RO_HIBERNATED ? "ntfs_hibernated" : "ntfs_recovery_required";
         } else if (e == -FS_EIO || e == -FS_EQUARANTINED) {
             /* A device error, not a format refusal: report it as such. */
@@ -242,17 +243,18 @@ static int mount_ntfs(struct fs_ro_volume *v)
         v->volume_identity=fs_rd32(boot+72)|(uint64_t)fs_rd32(boot+76)<<32;
         if ((e = volume_details(v, s))) return e;
         if (reason==NTFS_RO_DIRTY) ntfs_log("[ntfs] dirty flag: accepted read-only after clean journal and hibernation checks");
+        else if (reason==NTFS_RO_RECOVERY_REQUIRED)
+            ntfs_log("[ntfs] journal needs replay or chkdsk: accepted read-only, not replayed");
+        else if (reason==NTFS_RO_HIBERNATED) ntfs_log("[ntfs] Windows hibernated or cached the volume: accepted read-only");
         ntfs_log("[ntfs] mount: read-only reason=%s", v->ro_reason ? v->ro_reason : "unknown");
         v->diagnostic = "ntfs"; return 0;
     }
     e = result(s, e);
-    switch (reason) {
-    case NTFS_RO_DIRTY: v->diagnostic = "ntfs_dirty"; return -FS_EUCLEAN;
-    case NTFS_RO_RECOVERY_REQUIRED: v->diagnostic = "ntfs_recovery_required"; return -FS_EUCLEAN;
-    case NTFS_RO_HIBERNATED: v->diagnostic = "ntfs_hibernated"; return -FS_EUCLEAN;
-    case NTFS_RO_UNSUPPORTED: v->diagnostic = "ntfs_unsupported"; return -FS_EOPNOTSUPP;
-    default: return e ? e : -FS_EIO;
-    }
+    /* The read-only mount reports DIRTY, RECOVERY_REQUIRED and HIBERNATED
+     * only on success (fx-ntfsbeta round 2); a refusal is malformed,
+     * unsupported or a device error. */
+    if (reason == NTFS_RO_UNSUPPORTED) { v->diagnostic = "ntfs_unsupported"; return -FS_EOPNOTSUPP; }
+    return e ? e : -FS_EIO;
 }
 static uint32_t generation(struct fs_ro_volume *v)
 {
@@ -264,14 +266,15 @@ static bool writable(const struct fs_ro_volume *v) { return v->writable; }
 /* A read-only mount shows every node read-only; a writable one the node's
  * own $STANDARD_INFORMATION bits (read-only, hidden, system, archive).
  * fx-ntfswrite round 4: compressed, sparse and encrypted as FS_RO_EXT_*
- * (Win32 FILE_ATTRIBUTE_COMPRESSED, _SPARSE_FILE, _ENCRYPTED). */
+ * (Win32 FILE_ATTRIBUTE_COMPRESSED, _SPARSE_FILE, _ENCRYPTED); fx-ntfsbeta:
+ * a reparse point (0x400, _REPARSE_POINT) from its listed flags. */
 static void fill_mode(struct fs_ro_node *out, uint64_t id, uint64_t parent, uint64_t size, bool directory, uint32_t flags, bool rw)
 {
     memset(out, 0, sizeof(*out));
     out->id = id; out->parent = parent; out->size = directory ? 0 : size;
     out->attr = (uint8_t)((rw ? (flags & 0x27) : FS_RO_READONLY | (flags & 0x26)) | (directory ? FS_RO_DIRECTORY : 0));
     out->ext = (uint8_t)((flags & 0x800u ? FS_RO_EXT_COMPRESSED : 0) | (flags & 0x200u ? FS_RO_EXT_SPARSE : 0) |
-                         (flags & 0x4000u ? FS_RO_EXT_ENCRYPTED : 0));
+                         (flags & 0x4000u ? FS_RO_EXT_ENCRYPTED : 0) | (flags & 0x400u ? FS_RO_EXT_REPARSE : 0));
 }
 static void fill(struct fs_ro_node *out, uint64_t id, uint64_t parent, uint64_t size, bool directory, uint32_t flags)
 { fill_mode(out, id, parent, size, directory, flags, false); }
@@ -459,13 +462,17 @@ static int readdir_ntfs(struct fs_ro_volume *v, uint64_t directory, struct fs_ro
     return 0;
 }
 /* Volume-folding lookup ($UpCase) used by the VFS when its own folding finds
- * no entry (FS_RO_DRIVER_COLLATION). Long names and DOS aliases both match. */
+ * no entry (FS_RO_DRIVER_COLLATION). Long names and DOS aliases both match.
+ * fx-ntfsbeta: a name whose node the library does not open (EOPNOTSUPP: EFS
+ * content, a reparse point) still answers its id, for fs_ro_lookup_entry. */
 static int lookup_ntfs(struct fs_ro_volume *v, uint64_t directory, const char *name, struct fs_ro_node *out)
 {
-    struct ntfs_fs *s = v->state; struct ntfs_ro_node dir = { .reference = directory, .directory = 1 }, n;
+    struct ntfs_fs *s = v->state; struct ntfs_ro_node dir = { .reference = directory, .directory = 1 }, n = { 0 };
     if (!s) return -FS_EIO;
     s->io_error = 0;
-    int e = result(s, ntfs_ro_lookup(s->lib, &dir, name, &n)); if (e) return e;
+    int e = result(s, ntfs_ro_lookup(s->lib, &dir, name, &n));
+    if (e == -FS_EOPNOTSUPP && n.reference) { memset(out, 0, sizeof(*out)); out->id = n.reference; out->status = e; }
+    if (e) return e;
     fill_mode(out, n.reference, directory, n.size, n.directory, n.attributes, writable(v));
     return 0;
 }
@@ -580,7 +587,45 @@ static int compression_ntfs(struct fs_ro_volume *v, uint64_t id, bool compressed
     if (step) { step->position = st.position; step->total = st.total; step->done = st.done != 0; }
     return e;
 }
+/* fx-ntfsbeta round 2: SetVolumeLabel / LABEL. The label (UTF-8, RFC 3629)
+ * is stored as UTF-16 with its case: at most 32 UTF-16 units, a character
+ * above U+FFFF counting two (Microsoft's LABEL reference: "An NTFS volume
+ * label can be up to 32 characters in length, including spaces";
+ * SetVolumeLabelW: "The maximum volume label length is 32 characters";
+ * the VPB's MAXIMUM_VOLUME_LABEL_LENGTH, 32 WCHARs). Microsoft lists no
+ * forbidden character for NTFS, and libntfs-3g (ntfs_volume_rename) and
+ * Linux ntfs3 (ntfs_set_label) accept any; control characters (below 20h,
+ * 7Fh) are refused here, as CiukiOS shows them as '?' when reading. ""
+ * leaves no label. volume_label is read back from the volume afterwards. */
+static int label_ntfs(struct fs_ro_volume *v, const char *label)
+{
+    uint16_t units[NTFS_RO_LABEL_UNITS]; uint32_t n = 0;
+    for (const uint8_t *p = (const uint8_t *)label; *p;) {
+        uint32_t c = *p, len = 1;
+        if (c >= 0x80) {
+            len = c >= 0xf0 && c <= 0xf4 ? 4 : c >= 0xe0 && c < 0xf0 ? 3 : c >= 0xc2 && c < 0xe0 ? 2 : 0;
+            if (!len) return -FS_EINVAL;
+            c &= 0x7fu >> len;
+            for (uint32_t j = 1; j < len; j++) { if ((p[j] & 0xc0) != 0x80) return -FS_EINVAL; c = c << 6 | (p[j] & 0x3fu); }
+            if ((len == 3 && c < 0x800) || (len == 4 && (c < 0x10000 || c > 0x10ffff)) || (c >= 0xd800 && c <= 0xdfff))
+                return -FS_EINVAL;
+        }
+        if (c < 0x20 || c == 0x7f) return -FS_EINVAL;
+        if (n + (c > 0xffff ? 2u : 1u) > NTFS_RO_LABEL_UNITS) return -FS_EINVAL;
+        if (c > 0xffff) { c -= 0x10000; units[n++] = (uint16_t)(0xd800 | c >> 10); units[n++] = (uint16_t)(0xdc00 | (c & 0x3ff)); }
+        else units[n++] = (uint16_t)c;
+        p += len;
+    }
+    struct ntfs_fs *s = rw_state(v); if (!s) return -FS_EROFS;
+    int e = result(s, ntfs_rw_set_label(s->lib, units, n));
+    if (!e) {
+        e = ntfs_ro_label(s->lib, v->volume_label, sizeof(v->volume_label));
+        e = result(s, e);
+        if (e) v->volume_label[0] = 0;
+    }
+    return e;
+}
 static const struct fs_ro_write_ops ntfs_write_ops = { create_ntfs, write_ntfs, resize_ntfs, remove_ntfs,
-    rename_ntfs, attr_ntfs, times_ntfs, sync_ntfs, free_ntfs, compression_ntfs };
+    rename_ntfs, attr_ntfs, times_ntfs, sync_ntfs, free_ntfs, compression_ntfs, label_ntfs };
 const struct fs_ro_ops ntfs_ops = { "ntfs", probe, mount_ntfs, unmount_ntfs, root_node, lookup_ntfs,
     readdir_ntfs, read_file, metadata, generation, FS_RO_STREAM_SYNTAX | FS_RO_DRIVER_COLLATION, ntfs_space, &ntfs_write_ops };

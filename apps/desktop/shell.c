@@ -2573,7 +2573,11 @@ void desk_shell_media_labels(struct desktop *d,const struct ciuki_media_volume v
     struct desk_box previous=d->sh.tooltip==4 ? tooltip_box(d) : (struct desk_box){0};
     int changed=0;
     for (unsigned i=3;i<26;i++) {
-        char label[33]; snprintf(label,sizeof(label),"%.32s",volumes[i].label);
+        /* fx-ntfsbeta round 2: the whole label (long_label; an NTFS label
+         * has up to 32 characters, 96 UTF-8 bytes). */
+        char label[CIUKI_MEDIA_LABEL_TEXT];
+        snprintf(label,sizeof(label),"%.*s",(int)sizeof(volumes[i].long_label)-1,
+                 volumes[i].long_label[0] ? volumes[i].long_label : volumes[i].label);
         if (strcmp(label,d->sh.media_labels[i])) { strcpy(d->sh.media_labels[i],label); changed=1; }
     }
     if (changed && d->sh.tooltip==4) { damage(d,previous); damage(d,tooltip_box(d)); }
@@ -6942,9 +6946,10 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
         desk_folder_prompt_paint(d,content,clip); return;
     case DESK_INTERNAL_AUTOPLAY: {
         struct desk_autoplay *a=&d->sh.autoplay;
-        char title[96];
-        snprintf(title,sizeof(title),"%.32s (%c:)",a->content.inf.label[0] ? a->content.inf.label :
-                 a->active.label[0] ? a->active.label : _("Removable media"),'A'+a->active.drive);
+        /* fx-ntfsbeta round 2: the volume's whole label (long_label). */
+        char title[CIUKI_MEDIA_LABEL_TEXT+16];
+        snprintf(title,sizeof(title),"%.*s (%c:)",(int)sizeof(a->active.long_label)-1,a->content.inf.label[0] ? a->content.inf.label :
+                 a->active.long_label[0] ? a->active.long_label : a->active.label[0] ? a->active.label : _("Removable media"),'A'+a->active.drive);
         if (a->content.cd_audio) snprintf(title,sizeof(title),"%s",_("Audio CD"));
         /* fx-exeicons: the medium's AUTORUN.INF icon= (Microsoft, "Autorun.inf Entries"). */
         char root[8]="/";

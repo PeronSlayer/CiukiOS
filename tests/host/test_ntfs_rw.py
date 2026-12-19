@@ -911,6 +911,14 @@ class NtfsRwTest(unittest.TestCase):
                 self.assertIn(f"reason={reason}", out)
                 self.assertIn("ERR mount", out)
                 self.assertEqual(sha(img), digest)
+                # fx-ntfsbeta round 2: read-write is refused, but the volume
+                # mounts read-only with the reason (libntfs-3g's fallback);
+                # the journal is not replayed and nothing is written.
+                rc, out, _ = Harness.run(img, "check")
+                self.assertEqual(rc, 0, out[-2000:])
+                self.assertIn(f"ROMOUNT 0 reason={reason}", out)
+                self.assertIn(f"FILE /data.txt 100 {hashlib.sha256(pattern(0, 100, 1)).hexdigest()}", out)
+                self.assertEqual(sha(img), digest)
 
     def test_clean_windows_journal_is_emptied_before_the_first_write(self):
         img = self.damaged("clean-log")
@@ -2141,6 +2149,93 @@ class NtfsRwTest(unittest.TestCase):
         self.assertIn("LINK /Renamed Secret.doc ", out); self.assertIn("LINK /Renamed Link ", out)
         Harness.ok(self, img, "rm", "/Renamed Secret.doc", "rm", "/Renamed Link")
         self.verify(img, Model())
+
+    def label_state(self, img):
+        """$VOLUME_NAME of record 3 in $MFT and in $MFTMirr (None when the
+        attribute is absent) and the dirty flag of the primary."""
+        d = FullLayout(img)
+        try:
+            out = []
+            for base in (d.mft, d.mirror):
+                d.f.seek(base + 3 * d.record_size); p = FIX.unfix(d.f.read(d.record_size))
+                a = next((a for a in FIX.attributes(p) if FIX.get32(p, a) == 0x60), None)
+                if a is not None: self.assertEqual(p[a + 8], 0)          # resident, as ntfs-3g requires
+                out.append(None if a is None else
+                           bytes(p[a + FIX.get16(p, a + 20):a + FIX.get16(p, a + 20) + FIX.get32(p, a + 16)]).decode("utf-16-le"))
+            return out[0], out[1], self.mirror_state(img)[0] & 1
+        finally: d.close()
+
+    def test_volume_label_is_written_like_ntfslabel(self):
+        """fx-ntfsbeta round 2: ntfs_rw_set_label writes $Volume's
+        $VOLUME_NAME as libntfs-3g 2026.9.28 ntfs_volume_rename (ntfslabel)
+        does: resident UTF-16LE with its case, at most 0x100 bytes (128
+        units, EINVAL past it), a zero-length attribute for no label, the
+        $MFTMirr copy of record 3 kept equal. ntfs-3g's ntfslabel reads each
+        label back; ntfsfix -n, ntfsresize --check and the chkdsk-style
+        checker find nothing. Reading gives the first 32 units (Windows'
+        VPB) at a whole character. A power cut at any write leaves the old or
+        the new label (fails on 1254b3c26: no label writer)."""
+        img = self.image(self._testMethodName + ".img")
+        hexl = lambda text: text.encode("utf-16-le").hex()
+        def ntfs3g(force=False):
+            p = subprocess.run(["ntfslabel", *(["-f"] if force else []), str(img)], capture_output=True, text=True, env=ENV)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            return p.stdout.rstrip("\n")
+        def clean(where):
+            for tool in (["ntfsfix", "-n"], ["ntfsresize", "--check", "-f"]):
+                p = subprocess.run(tool + [str(img)], capture_output=True, text=True, env=ENV)
+                self.assertEqual(p.returncode, 0, f"{where} {tool[0]}: {p.stdout} {p.stderr}")
+                self.assertNotIn("rror", p.stdout + p.stderr, where)
+            self.assertEqual(CHK.check(img)[0], [], where)
+            primary, mirror, dirty = self.label_state(img)
+            self.assertEqual(primary, mirror, where); self.assertFalse(dirty, where)
+            return primary
+        Harness.ok(self, img, "create", "/keep.txt", "write", "/keep.txt", 0, 900, 7)
+        for text in ("Giochi", "giochi MiXeD", "Ciuki Giochi è 日本語", "Ciuki 🐶 Ω",
+                     "A" * 30 + "🐶", "x" * 128, ""):
+            out = Harness.ok(self, img, "label", hexl(text), "getlabel")
+            self.assertEqual(clean(text), text)
+            self.assertEqual(ntfs3g(), text, text)
+            # Read back: the first 32 units at a whole character.
+            units = text.encode("utf-16-le")[:64]
+            if len(units) == 64 and 0xd800 <= int.from_bytes(units[62:], "little") <= 0xdbff: units = units[:62]
+            self.assertIn(f"LABEL [{units.decode('utf-16-le')}]", out, text)
+        # 31 units and a pair: 33 units on disk, 31 read back (the pair is not cut).
+        out = Harness.ok(self, img, "label", hexl("B" * 31 + "🐶"), "getlabel")
+        self.assertIn("LABEL [" + "B" * 31 + "]\n", out); self.assertEqual(ntfs3g(), "B" * 31 + "🐶")
+        # A label ntfs-3g wrote, 128 characters: read back as its first 32.
+        subprocess.run(["ntfslabel", str(img), "N" * 128], check=True, capture_output=True, env=ENV)
+        self.assertIn("LABEL [" + "N" * 32 + "]\n", Harness.ok(self, img, "getlabel"))
+        # Past 0x100 bytes: EINVAL, nothing written (the dirty flag neither).
+        before = sha(img)
+        rc, out, _ = Harness.run(img, "label", hexl("y" * 129))
+        self.assertEqual(rc, 1); self.assertIn("ERR label -22", out); self.assertEqual(sha(img), before)
+        # The attribute stays, zero-length, for no label, and ntfs-3g labels it again.
+        Harness.ok(self, img, "label", "")
+        self.assertEqual(self.label_state(img), ("", "", 0))
+        subprocess.run(["ntfslabel", str(img), "Again"], check=True, capture_output=True, env=ENV)
+        self.assertIn("LABEL [Again]", Harness.ok(self, img, "getlabel"))
+        self.assertEqual(clean("again"), "Again")
+        # Power cuts: every write request, every loss mode.
+        base = OUT / (self._testMethodName + "-base.img"); shutil.copyfile(img, base)
+        seq = ["label", hexl("Ciuki 新")]
+        out = Harness.ok(self, img, *seq); total = int(out.split("WRITES ")[1].split()[0])
+        self.assertGreater(total, 0)
+        for n in range(1, total + 1):
+            for mode in ("none", "all", "last", "odd"):
+                subprocess.run(["cp", "--reflink=auto", "--sparse=always", str(base), str(img)], check=True)
+                Harness.run(img, *seq, cut=n, lost=mode)
+                where = f"cut {n} lost {mode}"
+                primary, mirror, dirty = self.label_state(img)
+                self.assertIn(primary, ("Again", "Ciuki 新"), where)
+                # A copy that differs from the primary needs chkdsk, which the
+                # dirty flag asks for; ntfsfix restores the copy as it would.
+                # A clean volume has an identical copy (ntfslabel checks it).
+                if mirror != primary: self.assertTrue(dirty, where)
+                if dirty: subprocess.run(["ntfsfix", str(img)], capture_output=True, env=ENV)
+                self.assertIn(ntfs3g(force=dirty), ("Again", "Ciuki 新"), where)
+                self.assertEqual(cat(img, "/keep.txt"), pattern(0, 900, 7), where)
+                self.assertIn("OK check 0", Harness.run(img, "check")[1], where)
 
     def cut_sweep(self, base, seq, check, step=3, paged=False):
         work = OUT / (self._testMethodName + "-work.img")

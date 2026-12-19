@@ -12,7 +12,10 @@ enum ntfs_ro_error {
 };
 enum ntfs_ro_reason {
     NTFS_RO_OK, NTFS_RO_INVALID, NTFS_RO_UNSUPPORTED,
-    /* DIRTY is advisory on a successful read-only mount; check the return code. */
+    /* On a successful read-only mount UNSUPPORTED (journal geometry), DIRTY,
+     * RECOVERY_REQUIRED and HIBERNATED say why the volume cannot be written
+     * (fx-ntfsbeta round 2: as libntfs-3g's read-only fallback); the
+     * read-write mount refuses them. Check the return code. */
     NTFS_RO_DIRTY, NTFS_RO_RECOVERY_REQUIRED, NTFS_RO_HIBERNATED
 };
 /* Reads only; writes go through ntfs_rw.h on the same context. Success means
@@ -73,12 +76,19 @@ void ntfs_ro_unmount(struct ntfs_ro *);
 int ntfs_ro_space(struct ntfs_ro *, uint32_t *cluster_bytes,
                   uint64_t *total_clusters, uint64_t *free_clusters);
 /* fx-ntfsbeta: the volume label ($Volume's $VOLUME_NAME) in UTF-8, cut at a
- * whole character to fit cap bytes with its NUL; "" when there is none. */
+ * whole character to fit cap bytes with its NUL; "" when there is none.
+ * Round 2: at most the first NTFS_RO_LABEL_UNITS UTF-16 units, as Windows'
+ * volume parameter block holds them (MAXIMUM_VOLUME_LABEL_LENGTH, 32 WCHARs);
+ * libntfs-3g writes up to 128. Control characters read as '?'. 97 bytes
+ * hold any shown label. */
+#define NTFS_RO_LABEL_UNITS 32u
 int ntfs_ro_label(struct ntfs_ro *, char *out, size_t cap);
 int ntfs_ro_root(struct ntfs_ro *, struct ntfs_ro_node *);
 int ntfs_ro_open(struct ntfs_ro *, uint64_t reference, struct ntfs_ro_node *);
 /* Lookup accepts one UTF-8 component (up to 255 UTF-16 units). No ADS or
- * separators. Long names and DOS aliases identify the same MFT reference. */
+ * separators. Long names and DOS aliases identify the same MFT reference.
+ * fx-ntfsbeta: a name whose node is not opened (EOPNOTSUPP: EFS content, a
+ * reparse point) sets only out->reference. */
 int ntfs_ro_lookup(struct ntfs_ro *, const struct ntfs_ro_node *directory,
                    const char *component, struct ntfs_ro_node *);
 /* Emits on-disk names, including explicitly marked aliases. Return 0 from

@@ -64,15 +64,19 @@ static int short_name(void *ctx,const char *path,char out[16])
     if(!(info.mask&CIUKI_FILE_INFO_SHORT_NAME) || !memchr(info.short_name,0,sizeof(info.short_name))) return -ENOENT;
     memcpy(out,info.short_name,sizeof(info.short_name)); return 0;
 }
-static int label_get(void *ctx,unsigned drive,char out[33])
+/* fx-ntfsbeta round 2: LABEL/VOL use the 160-byte record: the whole label
+ * (long_label), set through long_label under the volume's rules (FAT: 11
+ * characters, upper case; NTFS: 32, case kept), decided by the kernel. */
+_Static_assert(TERM_LABEL==CIUKI_MEDIA_LABEL_TEXT,"terminal label buffer");
+static int label_get(void *ctx,unsigned drive,char out[TERM_LABEL])
 {
     (void)ctx; struct ciuki_media_label r={.version=CIUKI_MEDIA_VERSION,.size=sizeof(r),.drive=drive};
-    int e=device("/dev/media",MEDIA_GET_LABEL,&r,sizeof(r)); if(!e)snprintf(out,33,"%s",r.label); return e;
+    int e=device("/dev/media",MEDIA_GET_LABEL,&r,sizeof(r)); if(!e)snprintf(out,TERM_LABEL,"%s",r.long_label); return e;
 }
 static int label_set(void *ctx,unsigned drive,const char *label)
 {
-    (void)ctx; struct ciuki_media_label r={.version=CIUKI_MEDIA_VERSION,.size=sizeof(r),.drive=drive};
-    if(strlen(label)>CIUKI_MEDIA_LABEL_MAX)return -EINVAL; strcpy(r.label,label);
+    (void)ctx; struct ciuki_media_label r={.version=CIUKI_MEDIA_VERSION,.size=sizeof(r),.drive=drive,.flags=CIUKI_MEDIA_LABEL_LONG};
+    if(strlen(label)>=sizeof(r.long_label))return -EINVAL; strcpy(r.long_label,label);
     return device("/dev/media",MEDIA_SET_LABEL,&r,sizeof(r));
 }
 static int space(void *ctx,unsigned drive,uint64_t *total,uint64_t *free_bytes)

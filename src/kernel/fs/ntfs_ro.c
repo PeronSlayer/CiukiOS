@@ -95,6 +95,7 @@ struct ntfs_ro {
     uint64_t sectors, clusters, mft_lcn, mirror_lcn, root_ref;
     uint32_t sector, cluster, sector_shift, cluster_shift, record_size, index_size;
     bool mounted;
+    bool read_failed; /* the device failed a read (blocks), not the format */
     struct stream mft, data, allocation, bitmap, alist;
     /* Round 3: buffers come from the page source (ntfs_ro_pages) or, for the
      * classic entry points, from the arena at the end of the workspace. */
@@ -414,7 +415,8 @@ static void lchunks_trim(struct ntfs_ro *v)
 static void lchunks_release(struct ntfs_ro *v) { lchunks_trim(v); }static int blocks(struct ntfs_ro *v, uint64_t lba, uint32_t n, void *buf)
 {
     if (!n || !range(lba,n,v->sectors)) return IO;
-    return v->read(v->opaque,lba,n,buf) ? IO : 0;
+    if (v->read(v->opaque,lba,n,buf)) { v->read_failed=true; return IO; }
+    return 0;
 }
 static int disk_bytes(struct ntfs_ro *v, uint64_t off, uint8_t *buf, size_t n)
 {
@@ -4042,15 +4044,25 @@ static int mount_impl(void *workspace, size_t bytes, const struct ntfs_ro_pages 
     const uint8_t *info=a+u16(a+20);
     if (info[8]!=3 || info[9]>1) { if (reason) *reason=NTFS_RO_UNSUPPORTED; return UNSUP; }
     uint16_t flags=u16(info+10);
-    /* Dirtiness alone does not require replay. Expose read-only access only
-     * after the journal and hibernation checks below prove it safe. */
-    if (flags&~9u) { if (reason) *reason=NTFS_RO_RECOVERY_REQUIRED; return IO; }
+    /* fx-ntfsbeta round 2: as libntfs-3g 2026.9.28 volume.c ntfs_device_mount
+     * (the $LogFile and hiberfil.sys checks gate only read-write mounts, and
+     * NTFS_MNT_MAY_RDONLY falls back to read-only when they fail), a volume
+     * whose journal needs replay or is unreadable as a journal, which Windows
+     * hibernated or kept in its cache (restart area version 2.0, fast
+     * boot), or whose flags ask for chkdsk mounts read-only with that
+     * reason; rw_mount refuses every reason but NTFS_RO_OK. Reading needs no
+     * replay: the journal is never applied (Linux ntfs3 fslog.c log_replay
+     * does), so a read sees the metadata as last written to disk. A device
+     * read error stays a refusal. Precedence of the reported reason:
+     * hibernated, then recovery required, then dirty. */
+    enum ntfs_ro_reason why=(flags&1) ? NTFS_RO_DIRTY : NTFS_RO_OK;
+    if (flags&~9u) why=NTFS_RO_RECOVERY_REQUIRED;
+    v->read_failed=false;
     err=log_clean(v);
-    if (err) {
-        if (reason) *reason=err==LOG_RECOVERY ? NTFS_RO_RECOVERY_REQUIRED :
-                            err==LOG_HIBERNATED ? NTFS_RO_HIBERNATED : NTFS_RO_INVALID;
-        return err==LOG_RECOVERY || err==LOG_HIBERNATED ? IO : err;
-    }
+    if (err==-NTFS_RO_ENOMEM || (err && v->read_failed)) return err;
+    if (err==LOG_HIBERNATED) why=NTFS_RO_HIBERNATED;
+    else if (err==UNSUP && why!=NTFS_RO_RECOVERY_REQUIRED) why=NTFS_RO_UNSUPPORTED; /* log geometry */
+    else if (err) why=NTFS_RO_RECOVERY_REQUIRED;
     err=record_read(v,10,v->record,false); if (err) return err;
     uint64_t up_ref=10 | (uint64_t)u16(v->record+16)<<48;
     err=build_stream(v,up_ref,0x80,"",&v->data);
@@ -4070,12 +4082,17 @@ static int mount_impl(void *workspace, size_t bytes, const struct ntfs_ro_pages 
     err=lookup_ref(v,v->root_ref,"hiberfil.sys",&hiber);
     if (err && err!=-NTFS_RO_ENOENT) return err;
     if (!err) {
-        err=build_stream(v,hiber,0x80,"",&v->data); if (err) return err;
-        if (v->data.size<4096) { if (reason) *reason=NTFS_RO_HIBERNATED; return IO; }
-        err=stream_read(v,&v->data,0,v->index,4096); if (err) return err;
-        for (uint32_t i=0;i<4096;i++) if (v->index[i]) { if (reason) *reason=NTFS_RO_HIBERNATED; return IO; }
+        /* A short, unreadable or non-zero header counts as hibernated:
+         * stricter than libntfs-3g ntfs_volume_check_hiberfile, which needs
+         * the full header and refuses the "hibr"/"HIBR" magic. */
+        v->read_failed=false;
+        err=build_stream(v,hiber,0x80,"",&v->data);
+        if (!err) err=v->data.size<4096 ? IO : stream_read(v,&v->data,0,v->index,4096);
+        if (err==-NTFS_RO_ENOMEM || (err && v->read_failed)) return err;
+        for (uint32_t i=0;!err && i<4096;i++) if (v->index[i]) err=IO;
+        if (err) why=NTFS_RO_HIBERNATED;
     }
-    v->mounted=true; *out=v; if (reason) *reason=(flags&1) ? NTFS_RO_DIRTY : NTFS_RO_OK; return 0;
+    v->mounted=true; *out=v; if (reason) *reason=why; return 0;
 }
 static int ro_mount(void *workspace, size_t bytes, const struct ntfs_ro_pages *pages, ntfs_ro_read_blocks read,
                     void *opaque, uint32_t sector, uint64_t sectors, struct ntfs_ro **out, enum ntfs_ro_reason *reason)
@@ -4138,6 +4155,10 @@ int ntfs_ro_label(struct ntfs_ro *v, char *out, size_t cap)
     uint32_t len=u32(a+16), off=u16(a+20);
     if (a[8] || len&1 || len>0x100 || off+len>u32(a+4)) return IO;
     const uint8_t *p=a+off; size_t j=0;
+    if (len>NTFS_RO_LABEL_UNITS*2) { /* Windows' VPB, at a whole character */
+        len=NTFS_RO_LABEL_UNITS*2;
+        if (u16(p+len-2)>=0xd800 && u16(p+len-2)<=0xdbff) len-=2;
+    }
     for (uint32_t i=0;i<len/2;i++) {
         uint32_t c=u16(p+i*2);
         if (c>=0xd800 && c<=0xdbff && i+1<len/2 && u16(p+i*2+2)>=0xdc00 && u16(p+i*2+2)<=0xdfff)
@@ -4170,7 +4191,10 @@ int ntfs_ro_lookup(struct ntfs_ro *v, const struct ntfs_ro_node *dir,
 {
     if (!v || !v->mounted || !dir || !name || !out) return -NTFS_RO_EINVAL;
     streams_settle(v);
-    uint64_t ref; TRY(lookup_ref(v,dir->reference,name,&ref)); return node_cached(v,ref,out);
+    uint64_t ref; TRY(lookup_ref(v,dir->reference,name,&ref));
+    int e=node_cached(v,ref,out);
+    if (e==UNSUP) out->reference=ref; /* fx-ntfsbeta: the name exists; its node is not opened */
+    return e;
 }
 int ntfs_ro_pread(struct ntfs_ro *v, const struct ntfs_ro_node *n, uint64_t off,
                   void *buf, size_t size, size_t *read)
@@ -4340,7 +4364,8 @@ static int rw_mount(void *workspace, size_t bytes, const struct ntfs_ro_pages *p
     if (reason) *reason=why;
     if (e) return e;
     struct ntfs_ro *v=*out;
-    if (why==NTFS_RO_DIRTY) { v->mounted=false; mem_release_all(v); *out=0; return IO; } /* chkdsk pending: never write */
+    /* chkdsk pending, journal to replay or hibernated: never write. */
+    if (why!=NTFS_RO_OK) { v->mounted=false; mem_release_all(v); *out=0; return IO; }
     if (!(v->dirrec=mem_take(v,REC_MAX)) || !(v->filerec=mem_take(v,REC_MAX)) || !(v->auxrec=mem_take(v,REC_MAX)) ||
         !(v->tmp=mem_take(v,REC_MAX)) || !(v->rootsave=mem_take(v,REC_MAX)) || !(v->extrec=mem_take(v,REC_MAX)) ||
         !(v->oldrec=mem_take(v,REC_MAX)) || !(v->io=mem_take(v,4096)) || !(v->block2=mem_take(v,INDEX_MAX)) ||
@@ -5812,6 +5837,36 @@ int ntfs_rw_set_attributes(struct ntfs_ro *v, const struct ntfs_ro_node *n, uint
     si_touch(v,v->filerec,false);
     TRY(record_store(v,n->reference&REF_MASK,v->filerec));
     return pending_add(v,n->reference);
+}
+/* fx-ntfsbeta round 2: the volume label, $VOLUME_NAME (0x60) of $Volume:
+ * resident UTF-16LE without a terminator, at most 0x100 bytes ($AttrDef;
+ * libntfs-3g 2026.9.28 volume.c ntfs_volume_rename, ERANGE past it; Linux
+ * v6.12 fs/ntfs3 fsntfs.c ntfs_set_label, NTFS_LABEL_MAX_LENGTH). Both keep
+ * the attribute, zero-length for no label, and add it when absent, so this
+ * does too. Windows accepts at most 32 characters (Microsoft's LABEL reference;
+ * SetVolumeLabel; MAXIMUM_VOLUME_LABEL_LENGTH of the VPB): the caller
+ * enforces that, the engine the on-disk bound. The dirty flag is durable
+ * first; record 3 and its $MFTMirr copy are written with a barrier between
+ * them, as the dirty flag itself is (volume_flag). */
+int ntfs_rw_set_label(struct ntfs_ro *v, const uint16_t *units, uint32_t count)
+{
+    RW_CHECK(v); if (count>NTFS_RW_LABEL_UNITS || (count && !units)) return -NTFS_RO_EINVAL;
+    uint8_t value[NTFS_RW_LABEL_UNITS*2];
+    for (uint32_t i=0;i<count;i++) put16(value+i*2,units[i]);
+    TRY(ensure_dirty(v));
+    TRY(record_read(v,v->volume_ref,v->auxrec,true));
+    const uint8_t *list; TRY(find_attr(v->auxrec,0x20,"",0,false,&list));
+    if (list) return UNSUP; /* $Volume never has an attribute list (Windows, mkntfs) */
+    uint32_t off; int e=rec_attr(v->auxrec,0x60,"",&off);
+    if (e==-NTFS_RO_ENOENT) TRY(attr_add_resident(v,v->auxrec,0x60,"",value,count*2,0,&off));
+    else {
+        TRY(e);
+        const uint8_t *a=v->auxrec+off;
+        if (a[8] || u16(a+20)<24 || u16(a+20)>u32(a+4)) return IO; /* must be resident (ntfs-3g) */
+        TRY(attr_set_value(v,v->auxrec,off,value,count*2));
+    }
+    TRY(record_store_ordered(v,3,v->auxrec,false,true));
+    return wflush(v);
 }
 /* ---- fx-ntfswrite round 3: compressing and uncompressing in place -----
  * What Windows does for FSCTL_SET_COMPRESSION (COMPACT /C and /U, the

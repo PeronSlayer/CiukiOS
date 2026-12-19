@@ -140,7 +140,7 @@ struct ciuki_w32_disk_info {
   uint32_t free_high;
   uint32_t total_low;
   uint32_t total_high;
-  char label[64];
+  char label[100]; /* UTF-8; fx-ntfsbeta round 2: was 64, an NTFS label of 32 UTF-16 units takes 96 bytes */
   char filesystem[16];
   uint32_t filesystem_flags; /* FILE_* capabilities of the mounted filesystem */
 };
@@ -223,7 +223,7 @@ struct ciuki_w32_system_args {
 };
 _Static_assert(sizeof(struct ciuki_w32_file_args) == 72, "file wire");
 _Static_assert(sizeof(struct ciuki_w32_file_info) == 844, "file info wire");
-_Static_assert(sizeof(struct ciuki_w32_disk_info) == 124, "disk wire");
+_Static_assert(sizeof(struct ciuki_w32_disk_info) == 160, "disk wire");
 _Static_assert(sizeof(struct ciuki_w32_system_args) == 48, "system wire");
 struct ciuki_w32_startup {
   uint32_t x, y, width, height, chars_x, chars_y, fill, flags, show, input,

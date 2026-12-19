@@ -1503,10 +1503,11 @@ class Session:
             locks.append((id(h), start, length, exclusive))
         elif action == 19:
             free = 128 * 1024 * 1024
-            # fx-redsw32: the whole struct ciuki_w32_disk_info (124 bytes since fx-cxrevcd):
-            # filesystem_flags at +120 as the kernel answers a FAT volume (files.c W32_F_DISK,
-            # FILE_CASE_PRESERVED_NAMES | FILE_UNICODE_ON_DISK); KERNEL32 now returns it as is.
-            output(struct.pack('<10I64s16sI', 12, 3, 0x4349554b, 4096, 512, 255,
+            # fx-redsw32: the whole struct ciuki_w32_disk_info (160 bytes since fx-ntfsbeta
+            # round 2, a 100-byte label; 124 since fx-cxrevcd): filesystem_flags at +156 as the
+            # kernel answers a FAT volume (files.c W32_F_DISK, FILE_CASE_PRESERVED_NAMES |
+            # FILE_UNICODE_ON_DISK); KERNEL32 now returns it as is.
+            output(struct.pack('<10I100s16sI', 12, 3, 0x4349554b, 4096, 512, 255,
                                free, 0, 256 * 1024 * 1024, 0, b'CIUKI-FIXTURE', b'FAT32', 2 | 4))
         else:
             a[17] = 120

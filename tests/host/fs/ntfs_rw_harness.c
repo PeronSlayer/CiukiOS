@@ -329,6 +329,16 @@ int main(int argc, char **argv)
         else if (!strcmp(cmd,"clock")) { clock_ft=strtoull(argv[++i],0,16); ntfs_rw_clock(vol,clock_ft); }
         else if (!strcmp(cmd,"free")) { uint64_t b; uint32_t cb; e=ntfs_rw_free_space(vol,&b,&cb); if (!e) printf("FREE %llu %u\n",(unsigned long long)b,cb); }
         else if (!strcmp(cmd,"umount")) { e=ntfs_rw_unmount(vol); mounted=false; pages_report(); if (!e && paged.on && paged.held) e=-12; }
+        else if (!strcmp(cmd,"label")) {
+            /* fx-ntfsbeta round 2: ntfs_rw_set_label; the argument is the
+             * label's UTF-16LE bytes in hex ("" for no label). */
+            const char *hex=argv[++i]; size_t n=strlen(hex)/4; uint16_t units[200];
+            if (strlen(hex)%4 || n>200) { fprintf(stderr,"bad label\n"); return 2; }
+            for (size_t k=0;k<n;k++) { unsigned lo,hi; sscanf(hex+k*4,"%2x%2x",&lo,&hi); units[k]=(uint16_t)(lo|hi<<8); }
+            e=ntfs_rw_set_label(vol,units,(uint32_t)n);
+        } else if (!strcmp(cmd,"getlabel")) {
+            char text[200]; e=ntfs_ro_label(vol,text,sizeof(text)); if (!e) printf("LABEL [%s]\n",text);
+        }
         else if (!strcmp(cmd,"writes")) printf("AT %llu\n",(unsigned long long)disk.writes);
         else if (!strcmp(cmd,"manifest")) { struct ntfs_ro_node root; e=ntfs_ro_root(vol,&root); if (!e) e=walk_dir(&root,"",0); }
         else { fprintf(stderr,"unknown command %s\n",cmd); return 2; }

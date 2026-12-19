@@ -2768,9 +2768,17 @@ struct ciuki_media_filesystem {
     char name[16];
 };
 _Static_assert(sizeof(struct ciuki_media_filesystem) == 32, "media filesystem ABI");
-/* F2-51: independent per-letter arrival metadata; safe-removal ABI is unchanged. */
+/* F2-51: independent per-letter arrival metadata; safe-removal ABI is unchanged.
+ * fx-ntfsbeta round 2: the record is 224 bytes; size 96
+ * (CIUKI_MEDIA_VOLUME_V1_SIZE, the record up to reserved) is still accepted
+ * and answered in its first 96 bytes, devctl bytes equal to size. With size
+ * 224, long_label is the whole label (UTF-8 with its NUL, up to 96 bytes
+ * for an NTFS label of 32 UTF-16 units); label[] keeps the whole characters
+ * that fit in 32 bytes. long_label must be zero on input. */
 #define MEDIA_GET_VOLUME 0x4d03u
 #define CIUKI_MEDIA_REMOVABLE 1u /* ciuki_media_volume.flags: removable FAT volume */
+#define CIUKI_MEDIA_VOLUME_V1_SIZE 96u
+#define CIUKI_MEDIA_LABEL_TEXT 128u /* bytes of a long_label field: any whole label and its NUL */
 struct ciuki_media_volume {
     uint32_t version;
     uint32_t size;
@@ -2780,8 +2788,10 @@ struct ciuki_media_volume {
     char id[40];                 /* stable filesystem identity; empty if unavailable */
     char label[33];
     uint8_t reserved[3];
+    char long_label[128];        /* fx-ntfsbeta round 2 (size 224): the whole label, UTF-8 with NUL */
 };
-_Static_assert(sizeof(struct ciuki_media_volume) == 96, "media volume ABI");
+_Static_assert(sizeof(struct ciuki_media_volume) == 224, "media volume ABI");
+_Static_assert(__builtin_offsetof(struct ciuki_media_volume, long_label) == CIUKI_MEDIA_VOLUME_V1_SIZE, "media volume v1 prefix");
 /* fx-21b: usb_unrecognized (formerly reserved; zero on input) counts the USB
  * devices quarantined at enumeration since boot. The desktop shows "USB
  * Device Not Recognized" once for every increase. */
@@ -2886,10 +2896,28 @@ struct ciuki_media_space {
  * the label. EROFS on a read-only, write-protected or optical medium;
  * ENOENT without a mounted FAT volume. serial must be zero on input. */
 /* Appended after MEDIA_CD_POSITION=0x4d17; existing values stay fixed. */
+/* fx-ntfsbeta round 2: NTFS volumes too. The record is 160 bytes; size 32
+ * (CIUKI_MEDIA_LABEL_V1_SIZE, the record up to serial) is still accepted and
+ * answered in its first 32 bytes, devctl bytes equal to size. With size 160,
+ * GET also returns long_label (the whole label, UTF-8 with its NUL); label[]
+ * keeps the whole characters that fit in 11 bytes. SET takes its label from
+ * long_label when flags has CIUKI_MEDIA_LABEL_LONG (size 160 only; a NUL
+ * within long_label), from label[] otherwise; the other input flags must be
+ * zero. An NTFS label ($VOLUME_NAME of $Volume) is UTF-8, case kept, at
+ * most CIUKI_MEDIA_LABEL_NTFS_MAX UTF-16 units (a character above U+FFFF
+ * counts two: Microsoft's LABEL reference and SetVolumeLabel, "up to 32
+ * characters"), without control characters; "" leaves no label; EINVAL
+ * otherwise. A FAT volume keeps the FAT rules above whichever field
+ * carries the label. GET answers for every mounted volume; SET answers
+ * EROFS on a read-only mount and on a filesystem whose label CiukiOS does
+ * not write (exFAT, CDFS), flags then has CIUKI_MEDIA_LABEL_READ_ONLY. */
 #define MEDIA_GET_LABEL 0x4d18u
 #define MEDIA_SET_LABEL 0x4d19u
 #define CIUKI_MEDIA_LABEL_READ_ONLY 1u
+#define CIUKI_MEDIA_LABEL_LONG 2u       /* SET flags: the label is long_label (record size 160) */
 #define CIUKI_MEDIA_LABEL_MAX 11u
+#define CIUKI_MEDIA_LABEL_NTFS_MAX 32u  /* UTF-16 units of an NTFS label */
+#define CIUKI_MEDIA_LABEL_V1_SIZE 32u
 struct ciuki_media_label {
     uint32_t version;
     uint32_t size;
@@ -2897,8 +2925,10 @@ struct ciuki_media_label {
     uint32_t flags;
     char label[12];
     uint32_t serial; /* fx-sshdisk (was reserved): zero on input; GET returns BS_VolID (VOL's serial number, 0 none) */
+    char long_label[128]; /* fx-ntfsbeta round 2 (size 160): UTF-8 label with NUL */
 };
-_Static_assert(sizeof(struct ciuki_media_label) == 32, "media label ABI");
+_Static_assert(sizeof(struct ciuki_media_label) == 160, "media label ABI");
+_Static_assert(__builtin_offsetof(struct ciuki_media_label, long_label) == CIUKI_MEDIA_LABEL_V1_SIZE, "media label v1 prefix");
 /* G29/G29c: mounted FAT or retained unformatted removable media; generation is the physical medium's
  * MEDIA_GET_STATE generation. GET fills filesystem (12/16/32), sectors,
  * cluster_bytes, supported_filesystems and label. FORMAT accepts family,
@@ -4435,6 +4465,11 @@ struct ciuki_stat {
  * them in colour); never set on FAT. */
 #define CIUKI_DIRENT_COMPRESSED 2u
 #define CIUKI_DIRENT_ENCRYPTED 4u
+/* fx-ntfsbeta: an NTFS reparse point (a junction, a symbolic link). Its
+ * content is never opened: it is renamed, deleted (a folder with rmdir, as
+ * a leaf) and reported, never entered; recursive walkers treat it as one
+ * item. file_info GET reports CIUKI_FILE_ATTRIBUTE_REPARSE_POINT for it. */
+#define CIUKI_DIRENT_REPARSE 8u
 struct ciuki_dirent {
     uint64_t d_ino; /* 0 */
     int64_t d_off; /* 8 */
@@ -4517,7 +4552,7 @@ struct ciuki_file_remove {
 #define CIUKI_FILE_INFO_SETTABLE 15u
 #define CIUKI_FILE_INFO_READ_ONLY_MEDIUM 1u
 #define CIUKI_FILE_INFO_VOLUME_ROOT 2u
-#define CIUKI_FILE_ATTRIBUTE_REPARSE_POINT 0x400u /* Win32 namespace annotation, never a FAT bit */
+#define CIUKI_FILE_ATTRIBUTE_REPARSE_POINT 0x400u /* Win32 namespace annotation, never a FAT bit; fx-ntfsbeta: also GET of an NTFS reparse point */
 #define CIUKI_FILE_INFO_NAMESPACE_VIEW 4u /* GET: final component is an alias */
 #define CIUKI_FILE_INFO_COMPRESSIBLE 8u /* GET, fx-ntfswrite round 3: COMPRESSION works here (writable NTFS, clusters <= 4 KB) */
 #define CIUKI_SHORT_NAME_MAX 16u

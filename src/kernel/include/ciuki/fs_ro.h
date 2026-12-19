@@ -27,7 +27,9 @@
  * is alternate-data-stream syntax: EOPNOTSUPP, not ENOENT) and
  * FS_RO_DRIVER_COLLATION (the driver's lookup() implements the volume's own
  * case folding; the VFS falls back to it when its folding finds no name and
- * maps the answer back onto the view entry with the same id). Entries whose
+ * maps the answer back onto the view entry with the same id; fx-ntfsbeta:
+ * for a name whose node it cannot open, the driver's lookup() returns that
+ * status with out->id set, so fs_ro_lookup_entry still finds it). Entries whose
  * names the VFS cannot represent are omitted by the driver and counted in
  * the volume's names_omitted.
  */
@@ -49,6 +51,9 @@
  * first. Views are caches: a rebuilt view has the same order and aliases. */
 #define FS_RO_VIEW_MIN_PAGES 64u
 #define FS_RO_VIEW_CACHE 64u
+/* fx-ntfsbeta round 2: the longest label a mounted volume holds, UTF-8 with
+ * its NUL (an NTFS label of 32 UTF-16 units: 96 bytes). */
+#define FS_RO_LABEL_BYTES 100u
 /* fx-usbstick round 5: a UTF-8 label into a smaller buffer (size > 0): the
  * whole characters that fit in size-1 bytes, then NUL, never a broken
  * sequence (an exFAT label is up to 33 bytes, many label records hold 11 or
@@ -95,7 +100,10 @@ struct fs_ro_node {
  * FS_RO_EXT_FILE_ATTRIBUTES are the bits the Win32 attributes report. */
 #define FS_RO_EXT_SPARSE 8u
 #define FS_RO_EXT_ENCRYPTED 16u
-#define FS_RO_EXT_FILE_ATTRIBUTES (FS_RO_EXT_COMPRESSED | FS_RO_EXT_SPARSE | FS_RO_EXT_ENCRYPTED)
+/* fx-ntfsbeta: FILE_ATTRIBUTE_REPARSE_POINT (an NTFS junction or symbolic
+ * link, listed and found by fs_ro_lookup_entry, never opened). */
+#define FS_RO_EXT_REPARSE 32u
+#define FS_RO_EXT_FILE_ATTRIBUTES (FS_RO_EXT_COMPRESSED | FS_RO_EXT_SPARSE | FS_RO_EXT_ENCRYPTED | FS_RO_EXT_REPARSE)
 struct fs_ro_volume;
 /* fx-ntfswrite round 4: one bounded step of a compression change (ntfs_rw.h
  * ntfs_rw_set_compression_step): position in/out (byte offset of the next
@@ -137,6 +145,11 @@ struct fs_ro_write_ops {
      * step null converts the whole object; otherwise one bounded step
      * (struct fs_ro_cstep). */
     int (*set_compression)(struct fs_ro_volume *, uint64_t id, bool compressed, bool force, struct fs_ro_cstep *step);
+    /* fx-ntfsbeta round 2: the volume label (UTF-8, NUL-terminated, ""
+     * removes it) under the filesystem's own rules (EINVAL otherwise); on
+     * success volume_label holds the label as read back. Null where CiukiOS
+     * does not write labels (EROFS). */
+    int (*set_label)(struct fs_ro_volume *, const char *label);
 };
 struct fs_ro_ops {
     const char *name;
@@ -193,7 +206,9 @@ struct fs_ro_volume {
     uint32_t volume_serial;   /* Windows 9x ISO checksum; zero is valid. */
     bool volume_serial_valid;
     uint32_t filesystem_flags; /* Win32 FILE_* volume capabilities, supplied by the mounted driver. */
-    char volume_label[34]; /* fx-usbstick round 5: an exFAT label's 33 UTF-8 bytes and NUL */
+    /* fx-usbstick round 5: an exFAT label's 33 UTF-8 bytes and NUL;
+     * fx-ntfsbeta round 2: an NTFS label of 32 UTF-16 units, up to 96 bytes. */
+    char volume_label[FS_RO_LABEL_BYTES];
     bool mounted;
     void *state;
     struct fs_ro_view *views; /* host VFS names, never cached media blocks */
@@ -234,6 +249,13 @@ int fs_ro_mount(struct fs_ro_volume *, const struct fs_ro_ops *, struct block_ca
 void fs_ro_unmount(struct fs_ro_volume *);
 int fs_ro_check(struct fs_ro_volume *);
 int fs_ro_lookup(struct fs_ro_volume *, uint64_t dir, const char *, struct fs_ro_node *);
+/* fx-ntfsbeta: the lookup of a name operation (stat, delete, rename): an
+ * entry listed with status EOPNOTSUPP (content the driver does not open: an
+ * NTFS EFS-encrypted file, a junction or a symbolic link) is found, with
+ * out->status set, as Windows deletes, renames and reports the attributes of
+ * those without the key or the target. Any other status still fails. The
+ * caller must never read, list, enter or create inside such a node. */
+int fs_ro_lookup_entry(struct fs_ro_volume *, uint64_t dir, const char *, struct fs_ro_node *);
 int fs_ro_next(struct fs_ro_volume *, uint64_t dir, uint32_t *cursor, struct fs_ro_node *);
 int fs_ro_read(struct fs_ro_volume *, uint64_t id, uint64_t offset, void *, size_t, size_t *);
 /* fx-bc-ntfsw mutation wrappers: EROFS unless the volume is writable. */
@@ -246,6 +268,7 @@ int fs_ro_rename(struct fs_ro_volume *, uint64_t from_dir, const char *from, uin
 int fs_ro_set_attr(struct fs_ro_volume *, uint64_t id, uint8_t attr);
 int fs_ro_set_times(struct fs_ro_volume *, uint64_t id, uint64_t create, uint64_t access, uint64_t write);
 int fs_ro_set_compression(struct fs_ro_volume *, uint64_t id, bool compressed, bool force, struct fs_ro_cstep *step);
+int fs_ro_set_label(struct fs_ro_volume *, const char *label); /* fx-ntfsbeta round 2 */
 int fs_ro_sync(struct fs_ro_volume *);
 int fs_ro_free_space(struct fs_ro_volume *, uint64_t *bytes, uint32_t *cluster_bytes);
 /* Fresh metadata of id (size, times, attributes) for a changed open file. */

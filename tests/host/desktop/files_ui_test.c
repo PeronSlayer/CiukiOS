@@ -85,7 +85,7 @@ static int on_spawn(struct files_app *a, const char *program, char *const argv[]
 {
     (void)a; spawned++; snprintf(launched,sizeof(launched),"%s",program);
     snprintf(launch_path,sizeof(launch_path),"%s",argv[1]?argv[1]:"");
-    return !strcmp(program,"/Programs/hello") || !strcmp(program,"/Programs/paint") || !strcmp(program,"/Programs/viewer") ||
+    return !strcmp(program,"/Programs/lua") || !strcmp(program,"/Programs/paint") || !strcmp(program,"/Programs/viewer") ||
            !strcmp(program,"/Programs/music") || !strcmp(program,"/Programs/control") || !strcmp(program,"/Programs/mplayer") ? 77 : -2;
 }
 static int portrait(uint32_t *p)
@@ -1190,18 +1190,25 @@ static void file_drag_tests(void)
 }
 
 static int ntfs_readonly_only;
-/* The kernel's answers (media_dev.c, size 192): slot 0 read-write, 1 and 2
- * refused, 3 mounted read-only on E: (dirty), 4 a refused removable disk. */
+/* The kernel's answers (media_dev.c, size 192): slot 0 read-write, 1 refused
+ * (malformed), 2 mounted read-only on F: (journal to replay, fx-ntfsbeta
+ * round 2), 3 mounted read-only on E: (dirty), 4 a refused removable disk,
+ * 5 mounted read-only on G: (hibernated Windows, fx-ntfsbeta round 2). */
+#define NTFS_MALFORMED_TEXT "NTFS could not be opened safely. Check this disk in Windows."
 static int ntfs_status(unsigned slot,struct ciuki_ntfs_status *r)
 {
-    if (slot>4 || (ntfs_readonly_only && slot!=3)) return -ENOENT;
-    *r=(struct ciuki_ntfs_status){.disk=1,.partition=slot+1,.error=slot==1 || slot==2 || slot==4 ? -EUCLEAN : 0,.drive=26};
-    snprintf(r->reason,sizeof(r->reason),"%s",slot==1 ? "NTFS needs recovery. Start Windows and check this disk." :
-             slot==2 || slot==4 ? "Windows is hibernated. Resume Windows and shut it down fully." :
+    if (slot>5 || (ntfs_readonly_only && slot!=3 && slot!=2 && slot!=5)) return -ENOENT;
+    *r=(struct ciuki_ntfs_status){.disk=1,.partition=slot+1,.error=slot==1 || slot==4 ? -EIO : 0,.drive=26};
+    snprintf(r->reason,sizeof(r->reason),"%s",slot==1 || slot==4 ? NTFS_MALFORMED_TEXT :
+             slot==2 ? "Windows did not finish writing to this NTFS volume, so it is read-only. Start Windows and check this disk." :
+             slot==5 ? "Windows is hibernated or was not shut down fully, so this NTFS volume is read-only. Start Windows and shut it down fully." :
              slot==3 ? "Windows marked this NTFS volume for a disk check, so it is read-only. Check it in Windows, then shut Windows down." : "");
-    snprintf(r->code,sizeof(r->code),"%s",slot==1 ? "ntfs_recovery_required" : slot==2 || slot==4 ? "ntfs_hibernated" : slot==3 ? "ntfs_dirty" : "");
+    snprintf(r->code,sizeof(r->code),"%s",slot==1 || slot==4 ? "ntfs_malformed" : slot==2 ? "ntfs_recovery_required" :
+             slot==5 ? "ntfs_hibernated" : slot==3 ? "ntfs_dirty" : "");
     if (!slot) { r->flags=CIUKI_NTFS_STATUS_MOUNTED|CIUKI_NTFS_STATUS_WRITABLE; r->drive=3; }
     if (slot==3) { r->flags=CIUKI_NTFS_STATUS_MOUNTED; r->drive=4; }
+    if (slot==2) { r->flags=CIUKI_NTFS_STATUS_MOUNTED; r->drive=5; }
+    if (slot==5) { r->flags=CIUKI_NTFS_STATUS_MOUNTED; r->drive=6; }
     if (slot==4) { r->flags=CIUKI_NTFS_STATUS_REMOVABLE; r->disk=UINT32_MAX; r->partition=1; }
     return 0;
 }
@@ -1210,11 +1217,15 @@ static void ntfs_warning_tests(void)
     fake_image_tree(); memset(&app,0,sizeof(app)); du_init(&ui,pixels,WIDTH,HEIGHT);
     app.ntfs_status=ntfs_status; ntfs_readonly_only=0;
     assert(!files_setup(&app,&ui,&fake_vfs,FM_COMPUTER));
-    assert(app.ntfs_notified && strstr(ui.dialog.text,"Disk 1, partition 2") && strstr(ui.dialog.text,"needs recovery"));
-    assert(strstr(ui.dialog.text,"partition 3") && strstr(ui.dialog.text,"hibernated") && !strstr(ui.dialog.text,"Disk 1, partition 1:"));
+    assert(app.ntfs_notified && strstr(ui.dialog.text,"Disk 1, partition 2: " NTFS_MALFORMED_TEXT));
+    /* fx-ntfsbeta round 2: a journal to replay and a hibernated Windows mount
+     * read-only (libntfs-3g's fallback), listed by drive like a dirty volume. */
+    assert(strstr(ui.dialog.text,"Drive F: Windows did not finish writing to this NTFS volume, so it is read-only."));
+    assert(strstr(ui.dialog.text,"Drive G: Windows is hibernated or was not shut down fully, so this NTFS volume is read-only."));
+    assert(!strstr(ui.dialog.text,"Disk 1, partition 1:") && !strstr(ui.dialog.text,"partition 3:"));
     /* fx-ntfsbeta: the read-only volume and the removable disk, by drive and kind. */
     assert(strstr(ui.dialog.text,"Drive E: Windows marked this NTFS volume for a disk check") && !strstr(ui.dialog.text,"Drive D:"));
-    assert(strstr(ui.dialog.text,"Removable disk, partition 1: Windows is hibernated") && !strstr(ui.dialog.text,"4294967295"));
+    assert(strstr(ui.dialog.text,"Removable disk, partition 1: " NTFS_MALFORMED_TEXT) && !strstr(ui.dialog.text,"4294967295"));
     assert(strstr(ui.dialog.title,"could not be opened"));
     du_dialog_close(&ui); key(DU_KEY_F5); assert(!du_dialog_id(&ui));
     files_destroy(&app); fake_assert_clean();
@@ -1222,9 +1233,11 @@ static void ntfs_warning_tests(void)
     app.ntfs_status=ntfs_status; ntfs_readonly_only=1;
     assert(!files_setup(&app,&ui,&fake_vfs,FM_COMPUTER));
     assert(app.ntfs_notified && strstr(ui.dialog.title,"Some NTFS volumes are read-only") && strstr(ui.dialog.text,"Drive E:"));
+    assert(strstr(ui.dialog.text,"Drive F:") && strstr(ui.dialog.text,"Drive G:") && !strstr(ui.dialog.text,"partition"));
     du_dialog_close(&ui); files_destroy(&app); fake_assert_clean(); ntfs_readonly_only=0;
-    puts("PASS Round 2 Files: refused NTFS volumes carry plain-language recovery/hibernation reasons, shown once in Computer");
+    puts("PASS Round 2 Files: refused NTFS volumes carry a plain-language reason, shown once in Computer");
     puts("PASS fx-ntfsbeta Files: read-only NTFS volumes say why, by drive; removable disks named as such");
+    puts("PASS fx-ntfsbeta round 2 Files: journal-to-replay and hibernated volumes are listed as read-only drives");
 }
 static void system_name_tests(void)
 {
@@ -1544,12 +1557,17 @@ int main(int argc, char **argv)
         if (*p >= 'A' && *p <= 'Z') chord(DU_KEY_LSHIFT, map[(unsigned char)(*p - 'A' + 'a')]);
         else key(map[(unsigned char)*p]);
     }
-    key(DU_KEY_ENTER); assert(!strcmp(app.model.path, "/Programs") && app.model.count == 6);
+    /* fx-ntfsbeta round 2 (item 5): /Programs holds desktop, files and lua,
+     * the canonical image's subset fake_image_tree mirrors since fx-isoclean
+     * (b473a951b took hello out of the image and demo and libc_smoke to
+     * /System/tests); the script still counted 6 and opened hello. */
+    key(DU_KEY_ENTER); assert(!strcmp(app.model.path, "/Programs") && app.model.count == 3);
+    assert(list_find("desktop") >= 0 && list_find("files") >= 0 && list_find("hello") < 0);
     assert(tree->count >= 3);
     dump("programs-icons");
-    int hello = list_find("hello");
-    app.model.active = (unsigned)hello; fm_select(&app.model, (unsigned)hello, 0); files_update(&app);
-    key(DU_KEY_ENTER); assert(spawned == 1);
+    int lua = list_find("lua"); assert(lua >= 0);
+    app.model.active = (unsigned)lua; fm_select(&app.model, (unsigned)lua, 0); files_update(&app);
+    key(DU_KEY_ENTER); assert(spawned == 1 && !strcmp(launched, "/Programs/lua"));
     /* f2-32: the desktop's refusal of a LAUNCH request (CiukNote) is reported in a dialog. */
     files_launch_failed(&app, EPERM);
     assert(ui.dialog.kind == DU_DLG_MESSAGE && strstr(ui.dialog.text, "Cannot start the application:") && strstr(ui.dialog.text, "Access is denied"));

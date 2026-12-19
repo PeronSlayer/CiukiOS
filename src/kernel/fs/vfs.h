@@ -658,6 +658,10 @@ struct vfs_policy_target {
 #define VFS_POLICY_MISSING 1u   /* the leaf may be absent: ADD on its parent */
 #define VFS_POLICY_DIRECTORY 2u /* authorize the directory of a find pattern */
 #define VFS_POLICY_CREATE_DIR 4u /* missing leaf is a directory */
+/* fx-ntfsbeta: the leaf is a name operation's entry (stat, delete, rename):
+ * it may be one whose content the filesystem does not open (an NTFS EFS
+ * file, a junction, a symbolic link; px_resolve_entry_as_locked). */
+#define VFS_POLICY_ENTRY 8u
 /* ---- end sec-k03 ----------------------------------------------------- */
 int vfs_update_begin(void);
 int vfs_update_barrier(struct vfs_table *, unsigned drive);

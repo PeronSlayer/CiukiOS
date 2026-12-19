@@ -323,8 +323,8 @@ static const char *yes_no[] = {N_("&Yes"), N_("&No")};   /* translated once in f
  * kernel's reason code (media_dev.c MEDIA_GET_NTFS_STATUS, the same English
  * texts), in the user's language; an unknown code keeps the kernel's text. */
 static const struct { const char *code, *text; } ntfs_reasons[] = {
-    {"ntfs_recovery_required", N_("NTFS needs recovery. Start Windows and check this disk.")},
-    {"ntfs_hibernated", N_("Windows is hibernated. Resume Windows and shut it down fully.")},
+    {"ntfs_recovery_required", N_("Windows did not finish writing to this NTFS volume, so it is read-only. Start Windows and check this disk.")},
+    {"ntfs_hibernated", N_("Windows is hibernated or was not shut down fully, so this NTFS volume is read-only. Start Windows and shut it down fully.")},
     {"ntfs_dirty", N_("Windows marked this NTFS volume for a disk check, so it is read-only. Check it in Windows, then shut Windows down.")},
     {"ntfs_unsupported_for_write", N_("This NTFS volume uses features CiukiOS cannot write, so it is read-only.")},
     {"ntfs_device_flush_unqualified", N_("This disk cannot confirm that data reached it, so its NTFS volume is read-only.")},
@@ -1749,7 +1749,7 @@ static int fixed_label_refresh(struct files_app *a, unsigned d, uint32_t mounted
 {
     struct files_drive_label *label=&a->drive_labels[d];
     int was=label->valid;
-    char text[33]={0};
+    char text[FILES_LABEL]={0};
     if (!(mounted & (1u<<d))) {
         int changed=was || label->provisional;
         memset(label,0,sizeof(*label)); return changed;
@@ -1758,7 +1758,7 @@ static int fixed_label_refresh(struct files_app *a, unsigned d, uint32_t mounted
         int changed=was || !label->provisional;
         memset(label,0,sizeof(*label)); label->provisional=1; return changed;
     }
-    text[32]=0;
+    text[FILES_LABEL-1]=0;
     int changed=!was || strcmp(label->text,text) || label->generation!=a->media.generation[d];
     memset(label,0,sizeof(*label));
     memcpy(label->text,text,sizeof(text)); label->generation=a->media.generation[d]; label->valid=1;
@@ -1871,9 +1871,9 @@ static int labels_refresh(struct files_app *a, const struct files_scan *s)
         }
         if (d<3) continue;
         if (first) {
-            char text[33]={0};
+            char text[FILES_LABEL]={0};
             if (a->volume_label(d,text)) continue;
-            text[32]=0; memset(label,0,sizeof(*label));
+            text[FILES_LABEL-1]=0; memset(label,0,sizeof(*label));
             memcpy(label->text,text,sizeof(text)); label->generation=a->media.generation[d];
             label->valid=1; label->provisional=1; changed=1;
             continue;
@@ -1885,9 +1885,9 @@ static int labels_refresh(struct files_app *a, const struct files_scan *s)
             !strcmp(label->key.volume,key.volume) && label->key.size==key.size &&
             label->key.ino==key.ino && label->key.modified==key.modified && label->key.inf_status==key.inf_status;
         if (same || (!a->media_label && !a->media_autoplay)) continue;
-        char text[33]={0}; int autoplay=0;
+        char text[FILES_LABEL]={0}; int autoplay=0;
         if (a->media_autoplay ? a->media_autoplay(d,text,&autoplay,&label->autoplay_record) : a->media_label(d,text)) continue;
-        text[32]=0;
+        text[FILES_LABEL-1]=0;
         memcpy(label->text,text,sizeof(text)); label->key=key; label->autoplay=autoplay;
         label->generation=a->media.generation[d]; label->valid=1; label->provisional=0; changed=1;
     }
@@ -5872,9 +5872,10 @@ static int property_prepare(void *ctx)
     if (a->property_drive>=0) {
         a->property_have_space=a->media_space && !a->media_space((unsigned)a->property_drive,&a->property_space);
         if (a->volume_label || a->media_label) {
-            char label[33];
+            char label[FILES_LABEL];
+            /* fx-ntfsbeta round 2: the whole label (an NTFS one has up to 32 characters). */
             if (!(a->volume_label ? a->volume_label : a->media_label)((unsigned)a->property_drive,label))
-                snprintf(a->property_label,sizeof(a->property_label),"%.11s",label);
+                snprintf(a->property_label,sizeof(a->property_label),"%s",label);
         }
         j->property_meta.type=FM_DIR; j->state=FM_DONE; /* capacity does not enumerate a drive */
     } else if (j->count==1 && !(info->attributes & CIUKI_ATTR_DIRECTORY)) {
@@ -6104,7 +6105,7 @@ static int property_accept(struct du_ui *u,int button,void *ctx)
             if (!u->dialog.items[4].disabled && strcmp(label,a->property_label)) {
                 error=a->set_label ? a->set_label((unsigned)a->property_drive,label) : -ENOSYS;
                 if (!error) {
-                    snprintf(a->property_label,sizeof(a->property_label),"%.11s",label);
+                    snprintf(a->property_label,sizeof(a->property_label),"%s",label);
                     /* fx-claude-fluid: provisional until the next media tick re-reads it (fixed drives too). */
                     a->drive_labels[a->property_drive].valid=0; a->drive_labels[a->property_drive].provisional=1;
                 }

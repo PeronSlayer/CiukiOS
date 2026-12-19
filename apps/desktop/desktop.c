@@ -3201,7 +3201,10 @@ static void *media_run(void *arg)
         media_worker.pending=0; media_worker.busy=1;
         pthread_mutex_unlock(&media_worker.lock);
         struct ciuki_media_state state={.version=CIUKI_MEDIA_VERSION,.size=sizeof(state)};
-        struct ciuki_media_volume volumes[26]={0};
+        /* fx-ntfsbeta round 2: 26 records of 224 bytes; the one worker
+         * thread keeps them static, off its stack. */
+        static struct ciuki_media_volume volumes[26];
+        memset(volumes,0,sizeof(volumes));
         struct ciuki_media_cd_state cd_states[4]={0};
         struct lr_disk_sample spaces[26]={0};
         observer_open(&fd,"/dev/media");
@@ -3273,7 +3276,7 @@ static void media_poll(struct desktop *d)
     unsigned serial=media_worker.completed;
     if (serial < media_worker.requested) ready=0;
     struct ciuki_media_state state=media_worker.state;
-    struct ciuki_media_volume volumes[26];
+    static struct ciuki_media_volume volumes[26]; /* fx-ntfsbeta round 2: UI thread only, off the stack */
     struct ciuki_media_cd_state cd_states[4];
     if (ready) { memcpy(volumes,media_worker.volumes,sizeof(volumes)); memcpy(cd_states,media_worker.cd_states,sizeof(cd_states)); media_worker.ready=0; }
     pthread_mutex_unlock(&media_worker.lock);

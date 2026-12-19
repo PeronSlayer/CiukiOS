@@ -124,9 +124,9 @@ class NtfsReadOnly(unittest.TestCase):
         self.addCleanup(v.finish,self)
         return v
 
-    def verify_fixture(self,kind):
+    def verify_fixture(self,kind,reason=0):
         fixture=self.fixtures[kind]; v=self.volume(kind)
-        self.assertEqual((v.error,v.reason.value),(0,0))
+        self.assertEqual((v.error,v.reason.value),(0,reason))
         dirs={"/":v.root()}; references={}
         for path,expected in fixture["listings"].items():
             if path not in dirs:
@@ -214,8 +214,7 @@ class NtfsReadOnly(unittest.TestCase):
         self.assertEqual(v.lookup(v.root(),"compressed.bin:other")[0],-95)
 
     def test_mount_refusals_and_corruption(self):
-        for kind in ("recovery","hibernated","fixup","index","sequence","bitmap",
-                     "log-recovery","log-hibernated","log-fixup","index-fixup","index-vcn"):
+        for kind in ("fixup","index","sequence","bitmap","index-fixup","index-vcn"):
             with self.subTest(kind=kind):
                 v=self.volume(kind)
                 self.assertEqual(v.error,-5); self.assertEqual(v.reason.value,self.fixtures[kind]["reason"])
@@ -234,9 +233,28 @@ class NtfsReadOnly(unittest.TestCase):
                 v=self.volume(kind); self.assertEqual((v.error,v.reason.value),(0,3))
                 error,node=v.lookup(v.root(),"resident.txt"); self.assertEqual(error,0)
                 self.assertEqual(v.hash(node),self.fixtures["clean"]["files"]["/resident.txt"])
+        # fx-ntfsbeta round 2: the journal and hibernation reasons take
+        # precedence over the dirty bit, and the volume mounts read-only.
         for kind,reason in (("dirty-log-recovery",4),("dirty-hibernated",5)):
             with self.subTest(kind=kind):
-                v=self.volume(kind); self.assertEqual((v.error,v.reason.value),(-5,reason)); self.assertFalse(v.v)
+                self.assertEqual(self.fixtures[kind]["mount_reason"],reason)
+                self.verify_fixture(kind,reason)
+
+    def test_journal_to_replay_and_hibernation_mount_read_only(self):
+        # fx-ntfsbeta round 2, as libntfs-3g 2026.9.28 volume.c (the
+        # $LogFile and hiberfil.sys checks gate only read-write mounts): the
+        # whole tree reads back as ntfs-3g reads it, with the reason.
+        for kind,(code,reason) in FIX.RO_FALLBACK.items():
+            with self.subTest(kind=kind):
+                self.assertEqual((self.fixtures[kind]["ro_reason"],self.fixtures[kind]["mount_reason"]),(code,reason))
+                self.verify_fixture(kind,reason)
+        self.assertIn("/hiberfil.sys",self.fixtures["hibernated"]["files"])
+        # A device read error while checking the journal stays a refusal:
+        # fail each read the mount makes in turn (bounded by the clean count).
+        clean=self.volume("dirty-log-recovery"); self.assertEqual(clean.error,0); reads=clean.calls
+        for step in range(1,reads+1):
+            with self.subTest(step=step):
+                v=self.volume("dirty-log-recovery",fail_at=step); self.assertEqual((v.error,bool(v.v)),(-5,False))
 
     def test_partition_bounds_and_short_io(self):
         v=self.volume("clean",sectors=1); self.assertEqual(v.error,-5)

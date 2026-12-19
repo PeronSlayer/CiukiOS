@@ -408,12 +408,12 @@ msgid "&No"
 msgstr "&No"
 
 #: apps/files/app.c
-msgid "NTFS needs recovery. Start Windows and check this disk."
-msgstr "NTFS deve essere ripristinato. Avviare Windows e controllare questo disco."
+msgid "Windows did not finish writing to this NTFS volume, so it is read-only. Start Windows and check this disk."
+msgstr "Windows non ha completato la scrittura su questo volume NTFS, quindi è di sola lettura. Avviare Windows e controllare questo disco."
 
 #: apps/files/app.c
-msgid "Windows is hibernated. Resume Windows and shut it down fully."
-msgstr "Windows è in ibernazione. Riprendere Windows e arrestarlo completamente."
+msgid "Windows is hibernated or was not shut down fully, so this NTFS volume is read-only. Start Windows and shut it down fully."
+msgstr "Windows è in ibernazione o non è stato arrestato completamente, quindi questo volume NTFS è di sola lettura. Avviare Windows e arrestarlo completamente."
 
 #: apps/files/app.c
 msgid "Windows marked this NTFS volume for a disk check, so it is read-only. Check it in Windows, then shut Windows down."

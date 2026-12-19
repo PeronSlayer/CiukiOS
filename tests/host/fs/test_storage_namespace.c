@@ -1000,11 +1000,13 @@ static void ntfs_status_tests(void)
         struct storage_ntfs *n=&s->ntfs[i];
         n->present=true; n->disk=1; n->partition=i+1;
         n->error=i ? -FS_EUCLEAN : 0;
-        n->ro.diagnostic=i==1 ? "ntfs_recovery_required" : i==2 ? "ntfs_hibernated" : "ntfs";
+        /* fx-ntfsbeta round 2: a journal to replay or a hibernated Windows
+         * mounts read-only (below); a refusal has one plain-language text. */
+        n->ro.diagnostic=i==1 ? "ntfs_malformed" : i==2 ? "ntfs_unsupported" : "ntfs";
         struct ciuki_ntfs_status r={.version=CIUKI_MEDIA_VERSION,.size=CIUKI_NTFS_STATUS_V1_SIZE,.slot=i}; media_user=&r;
         OK(media_devctl(&supervisor,fd,MEDIA_GET_NTFS_STATUS,1,CIUKI_NTFS_STATUS_V1_SIZE));
         CHECK(r.disk==1 && r.partition==i+1 && r.error==n->error);
-        CHECK(i==0 ? !r.reason[0] : strstr(r.reason,i==1 ? "needs recovery" : "hibernated")!=NULL);
+        CHECK(i==0 ? !r.reason[0] : !strcmp(r.reason,"NTFS could not be opened safely. Check this disk in Windows."));
         CHECK(!r.drive && !r.flags && !r.code[0]); /* size 152: nothing past reason is written */
         r=(struct ciuki_ntfs_status){.version=CIUKI_MEDIA_VERSION,.size=sizeof(r),.slot=i};
         OK(media_devctl(&supervisor,fd,MEDIA_GET_NTFS_STATUS,1,sizeof(r)));
@@ -1018,11 +1020,12 @@ static void ntfs_status_tests(void)
     {
         struct storage_ntfs *n=&s->ntfs[3];
         static const char *codes[]={"ntfs_dirty","ntfs_unsupported_for_write","ntfs_device_flush_unqualified",
-                                    "ntfs_device_read_only","ntfs_rw_refused"};
-        static const char *words[]={"disk check","cannot write","cannot confirm","write-protected","could not be opened for writing"};
+                                    "ntfs_device_read_only","ntfs_rw_refused","ntfs_recovery_required","ntfs_hibernated"};
+        static const char *words[]={"disk check","cannot write","cannot confirm","write-protected","could not be opened for writing",
+                                    "did not finish writing","hibernated or was not shut down fully"};
         n->present=true; n->disk=2; n->partition=1; n->error=0; n->drive=5; n->writable_allowed=true;
         n->ro.mounted=true; n->ro.diagnostic="ntfs";
-        for (unsigned k=0;k<5;k++) {
+        for (unsigned k=0;k<7;k++) {
             n->ro.writable=false; n->ro.ro_reason=codes[k];
             struct ciuki_ntfs_status r={.version=CIUKI_MEDIA_VERSION,.size=CIUKI_NTFS_STATUS_V1_SIZE,.slot=3}; media_user=&r;
             OK(media_devctl(&supervisor,fd,MEDIA_GET_NTFS_STATUS,1,CIUKI_NTFS_STATUS_V1_SIZE));
@@ -1060,8 +1063,9 @@ static void ntfs_status_tests(void)
     r.reason[127]=0; r.version=0; CHECK(media_devctl(&supervisor,fd,MEDIA_GET_NTFS_STATUS,1,sizeof(r))==-EOPNOTSUPP);
     CHECK(media_devctl(&supervisor,fd,MEDIA_GET_NTFS_STATUS,1,sizeof(r)-1)==-EINVAL);
     OK(file_close(&supervisor,fd)); namespace_stop(s,true);
-    puts("PASS Round 2 NTFS status: mounted/replay/hibernation reasons, no disk I/O, absent slot and input bounds");
+    puts("PASS Round 2 NTFS status: mounted/refused reasons, no disk I/O, absent slot and input bounds");
     puts("PASS fx-ntfsbeta NTFS status v2: read-only mount reasons by code, size 152 unchanged, Setup and exFAT silent");
+    puts("PASS fx-ntfsbeta round 2 NTFS status: journal-to-replay and hibernated volumes report read-only reasons");
 }
 int main(int argc, char **argv)
 {
