@@ -326,7 +326,6 @@ RENDERS = {
     "update-online-space.xrgb": "6f86cd22c036fef9c5b7efa54fb335aa78dbb5c3e24354e7b40ab1e9ae78752a",
     "update-online-uptodate.xrgb": "8d8f2f7155930d503117c3ba647c194bdabd20d13345809c6531112eb83823f7",
     "welcome-home.xrgb": "PIN-FROM-FIRST-RUN",
-    "welcome-register.xrgb": "PIN-FROM-FIRST-RUN",
     "welcome-tour.xrgb": "PIN-FROM-FIRST-RUN",
     "mixer-default.xrgb": "2cebf56fb9152e6e1c02343acda40eea2027fc83bea4d3d207c5de5470471450",
     "mixer-muted.xrgb": "bcb94fb04ac3b55141f9fdef685318fc38f18b4e6e239d1a1b2b75eb3b54a1fe",

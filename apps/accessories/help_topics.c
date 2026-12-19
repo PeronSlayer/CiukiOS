@@ -439,15 +439,13 @@ N_("Clock\n"
 "and Time (also reached by double-clicking the clock in the\n"
 "taskbar).\n")},
 {"welcome-screen", N_("The Welcome screen"), NC_("help book", "Programs"),
- N_("Welcome;register;registration;tour;Discover CiukiOS;Maintain Your Computer;startup"),
+ N_("Welcome;tour;Discover CiukiOS;Maintain Your Computer;startup"),
 N_("The Welcome screen\n"
 "\n"
 "Welcome to CiukiOS opens when CiukiOS starts, until you clear \"Show this\n"
 "screen each time CiukiOS starts\". Open it again from Programs >\n"
 "Accessories > System Tools > Welcome to CiukiOS.\n"
 "\n"
-"  Register Now      Records your name and organization; System\n"
-"                    Properties shows them. Nothing is sent.\n"
 "  Connect to the Internet   Opens Internet Properties.\n"
 "  Discover CiukiOS  A short tour of CiukiOS.\n"
 "  Maintain Your Computer    Opens the Maintenance Wizard.\n")},

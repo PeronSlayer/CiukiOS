@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT
- * Welcome to CiukiOS window (fx-bc-ux1, BT-14): the four Windows 98 Welcome
- * items on the left, their description, the registration form or the tour
- * on the right, "Show this screen each time CiukiOS starts" and Close. */
+ * Welcome to CiukiOS window (fx-bc-ux1, BT-14): the three Welcome items on
+ * the left (no Register Now: CiukiOS is free and nothing is registered,
+ * fx-noregister), their description or the tour on the right, "Show this screen each time CiukiOS starts" and Close. */
 #include "welcome.h"
 #include "l10n.h"
 #include <errno.h>
@@ -9,11 +9,9 @@
 #include <string.h>
 
 const char *const welcome_item_labels[WELCOME_ITEMS] = {
-    N_("&Register Now"), N_("&Connect to the Internet"), N_("&Discover CiukiOS"), N_("&Maintain Your Computer")
+    N_("&Connect to the Internet"), N_("&Discover CiukiOS"), N_("&Maintain Your Computer")
 };
 static const char *const item_texts[WELCOME_ITEMS] = {
-    N_("Register your copy of CiukiOS. System Properties shows your name and organization as the registered owner. "
-       "CiukiOS is free: registration stays on this computer and sends nothing."),
     N_("Connect to the World Wide Web and the Internet. Internet Properties sets up the connection: a network card "
        "with DHCP or fixed addresses, a dial-up modem or a proxy server, and the browser's home page."),
     N_("Take a tour. Whether or not you are new to CiukiOS, the tour shows the desktop, the Start menu, files and "
@@ -65,21 +63,17 @@ static void set_text(struct welcome_app *a, int id, const char *text)
 }
 static void show(struct welcome_app *a)
 {
-    int reg = a->page == WELCOME_REGISTER, tour_page = a->page == WELCOME_TOUR;
-    static const int form[] = { WELCOME_OWNER_LABEL, WELCOME_OWNER, WELCOME_ORG_LABEL, WELCOME_ORG, WELCOME_SAVE };
-    for (unsigned i = 0; i < sizeof(form) / sizeof(*form); i++) hide(a, form[i], !reg);
+    int tour_page = a->page == WELCOME_TOUR;
     hide(a, WELCOME_BACK, !tour_page); hide(a, WELCOME_NEXT, !tour_page); hide(a, WELCOME_CONTENTS, !tour_page);
     if (tour_page) {
         snprintf(a->text, sizeof(a->text), _("%s (%u of %u)\n\n%s"), welcome_tour_title((unsigned)a->tour), (unsigned)a->tour + 1,
                  welcome_tour_count(), welcome_tour_text((unsigned)a->tour));
         du_get(a->ui, WELCOME_BACK)->disabled = a->tour == 0;
         set_text(a, WELCOME_NEXT, a->tour + 1 < (int)welcome_tour_count() ? _("&Next >") : _("&Finish"));
-    } else if (reg) snprintf(a->text, sizeof(a->text), "%s", _(item_texts[WELCOME_ITEM_REGISTER]));
-    else snprintf(a->text, sizeof(a->text), "%s", a->item >= 0 && a->item < WELCOME_ITEMS ? _(item_texts[a->item]) :
-                  _("Welcome to CiukiOS. Click one of the items on the left to begin."));
+    } else snprintf(a->text, sizeof(a->text), "%s", a->item >= 0 && a->item < WELCOME_ITEMS ? _(item_texts[a->item]) : "");
     struct du_widget *text = du_get(a->ui, WELCOME_TEXT);
     du_invalidate(a->ui, text->box);
-    text->box.h = reg ? 116 : tour_page ? 206 : 254;   /* the form and the tour buttons sit below it */
+    text->box.h = tour_page ? 206 : 254;   /* the tour buttons sit below it */
     set_text(a, WELCOME_TEXT, a->text);
     du_invalidate(a->ui, (struct du_rect){ 240, 80, 340, 254 });
 }
@@ -92,37 +86,11 @@ void welcome_activate(struct welcome_app *a, enum welcome_item item)
 {
     a->item = (int)item;
     switch (item) {
-    case WELCOME_ITEM_REGISTER:
-        a->page = WELCOME_REGISTER;
-        set_text(a, WELCOME_OWNER, a->registration.owner); set_text(a, WELCOME_ORG, a->registration.organization);
-        show(a); du_focus(a->ui, WELCOME_OWNER); return;
     case WELCOME_ITEM_INTERNET: a->page = WELCOME_HOME; show(a); launch(a, "control", "--panel=internet"); return;
     case WELCOME_ITEM_TOUR: a->page = WELCOME_TOUR; a->tour = 0; show(a); du_focus(a->ui, WELCOME_NEXT); return;
     case WELCOME_ITEM_MAINTAIN: a->page = WELCOME_HOME; show(a); launch(a, "schedtask", "--maintenance"); return;
     default: return;
     }
-}
-static int field_ok(const char *s)
-{
-    if (strlen(s) >= WELCOME_FIELD) return 0;
-    for (const unsigned char *p = (const unsigned char *)s; *p; p++) if (*p < 32 || *p == 127) return 0;
-    return 1;
-}
-static void save_registration(struct welcome_app *a)
-{
-    const char *owner = du_get(a->ui, WELCOME_OWNER)->text, *org = du_get(a->ui, WELCOME_ORG)->text;
-    if (!owner[0] || !field_ok(owner) || !field_ok(org)) {
-        du_message(a->ui, WELCOME_D_INFO, _("Register Now"), _("Type your name (up to 63 characters); the organization is optional."),
-                   DU_DLG_ICON_WARNING, NULL, 0, 0, 0);
-        return;
-    }
-    struct welcome_registration r; memset(&r, 0, sizeof(r));
-    snprintf(r.owner, sizeof(r.owner), "%s", owner); snprintf(r.organization, sizeof(r.organization), "%s", org);
-    int e = a->host && a->host->save_registration ? a->host->save_registration(a->host->ctx, &r) : -ENOSYS;
-    if (e) { du_message(a->ui, WELCOME_D_INFO, _("Register Now"), _("The registration could not be saved."), DU_DLG_ICON_ERROR, NULL, 0, 0, 0); return; }
-    a->registration = r; a->page = WELCOME_HOME; show(a);
-    du_message(a->ui, WELCOME_D_INFO, _("Register Now"), _("Thank you. CiukiOS is registered to you; System Properties shows it."),
-               DU_DLG_ICON_INFO, NULL, 0, 0, 0);
 }
 void welcome_event(struct du_ui *u, const struct du_event *e, void *user)
 {
@@ -151,7 +119,6 @@ void welcome_event(struct du_ui *u, const struct du_event *e, void *user)
     if (e->type != DU_EV_ACTIVATE) return;
     if (e->id >= WELCOME_ITEM_BASE && e->id < WELCOME_ITEM_BASE + WELCOME_ITEMS) { welcome_activate(a, (enum welcome_item)(e->id - WELCOME_ITEM_BASE)); return; }
     switch (e->id) {
-    case WELCOME_SAVE: save_registration(a); break;
     case WELCOME_BACK: if (a->tour > 0) { a->tour--; show(a); } break;
     case WELCOME_NEXT:
         if (a->tour + 1 < (int)welcome_tour_count()) a->tour++;
@@ -178,17 +145,12 @@ void welcome_paint(struct du_ui *u, void *user)
 }
 void welcome_attach(struct welcome_app *a, struct du_ui *u, const struct welcome_host *host)
 {
-    memset(a, 0, sizeof(*a)); a->ui = u; a->host = host; a->item = -1; a->show = 1;
-    if (host && host->load) (void)host->load(host->ctx, &a->show, &a->registration);
+    memset(a, 0, sizeof(*a)); a->ui = u; a->host = host; a->item = WELCOME_ITEM_INTERNET; a->show = 1;
+    if (host && host->load) (void)host->load(host->ctx, &a->show);
     struct du_widget *w;
     for (int i = 0; i < WELCOME_ITEMS; i++)
         du_add(u, DU_BUTTON, WELCOME_ITEM_BASE + i, (struct du_rect){ 20, 80 + i * 46, 200, 36 }, _(welcome_item_labels[i]));
     du_add(u, DU_CANVAS, WELCOME_TEXT, (struct du_rect){ 240, 80, 340, 254 }, "")->no_tabstop=1;
-    du_add(u, DU_LABEL, WELCOME_OWNER_LABEL, (struct du_rect){ 252, 210, 120, 20 }, _("&Name:"));
-    du_add(u, DU_EDIT, WELCOME_OWNER, (struct du_rect){ 372, 206, 196, 24 }, "");
-    du_add(u, DU_LABEL, WELCOME_ORG_LABEL, (struct du_rect){ 252, 242, 120, 20 }, _("&Organization:"));
-    du_add(u, DU_EDIT, WELCOME_ORG, (struct du_rect){ 372, 238, 196, 24 }, "");
-    du_add(u, DU_BUTTON, WELCOME_SAVE, (struct du_rect){ 468, 290, 100, 28 }, _("&Register"));
     du_add(u, DU_BUTTON, WELCOME_BACK, (struct du_rect){ 252, 298, 96, 28 }, _("< &Back"));
     du_add(u, DU_BUTTON, WELCOME_NEXT, (struct du_rect){ 356, 298, 96, 28 }, _("&Next >"));
     du_add(u, DU_BUTTON, WELCOME_CONTENTS, (struct du_rect){ 460, 298, 108, 28 }, _("&Contents"));
