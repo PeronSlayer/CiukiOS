@@ -119,6 +119,8 @@ int cm_radeon_gem_munmap(void *address, size_t bytes)
         if (!views[i].address || views[i].address != address || views[i].bytes != bytes) continue;
         struct cg_drm_unmap unmap = {.address = (uintptr_t)address, .bytes = bytes};
         int e = views[i].ioctl(views[i].opaque, CG_DRM_IOCTL_UNMAP, &unmap, sizeof(unmap));
+        /* EACCES: no kernel client any more (sdk/gallium/libdrm.c cg_drm_munmap); fx-radeonops review r1 finding 2. */
+        if (e == -EACCES) views[i].address = NULL, views[i].ioctl = NULL, views[i].opaque = NULL, views[i].bytes = 0;
         if (e) { errno = e < 0 ? -e : EIO; return -1; }
         views[i].address = NULL;
         views[i].ioctl = NULL;
@@ -136,7 +138,7 @@ int cm_radeon_gem_retire(void *opaque)
         if (!views[i].address || views[i].opaque != opaque) continue;
         struct cg_drm_unmap unmap = {.address = (uintptr_t)views[i].address, .bytes = views[i].bytes};
         int e = views[i].ioctl(opaque, CG_DRM_IOCTL_UNMAP, &unmap, sizeof(unmap));
-        if (e) return e < 0 ? e : -EIO;
+        if (e && e != -EACCES) return e < 0 ? e : -EIO;
         views[i].address = NULL; views[i].opaque = NULL; views[i].ioctl = NULL; views[i].bytes = 0;
     }
     return 0;
