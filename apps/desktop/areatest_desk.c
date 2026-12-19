@@ -129,6 +129,27 @@ static void run_cancel(struct desktop *d, uint64_t now)
     (void)now;
 }
 
+/* fx-areafix item 2: the origin of a client. A Win32 transport accepted
+ * before its launcher recorded the PID kept DESK_LAUNCH_SHELL (trial boot
+ * 197); the live record says what started it, as desk_areatest_interrupted
+ * already asked for the exclusive PID. */
+static unsigned client_origin(const struct desktop *d, const struct desk_client *c)
+{
+    if (c->launch_origin==DESK_LAUNCH_SHELL && c->w32_client && c->pid && d->launch_pid_origin)
+        return d->launch_pid_origin((struct desktop *)d,c->pid);
+    return c->launch_origin;
+}
+/* 1 when the area self-test launched PID (a client's stored origin or the
+ * launcher's record). */
+static int selftest_pid(const struct desktop *d, uint32_t pid)
+{
+    if (!pid) return 0;
+    for (int i=0;i<DESK_CLIENTS;i++) {
+        const struct desk_client *c=&d->clients[i];
+        if (c->channel>=0 && !c->internal && c->pid==pid && client_origin(d,c)==DESK_LAUNCH_SELFTEST) return 1;
+    }
+    return d->launch_pid_origin && d->launch_pid_origin((struct desktop *)d,pid)==DESK_LAUNCH_SELFTEST;
+}
 const char *desk_areatest_busy(const struct desktop *d, uint32_t *pid)
 {
     *pid=desk_fg_exclusive_pid(d);
@@ -140,35 +161,85 @@ const char *desk_areatest_busy(const struct desktop *d, uint32_t *pid)
         /* Launch provenance is retained on anchors, including while a game
          * is minimized. A 3D/session client is a game candidate without
          * guessing from its title or a list of private executable names. */
-        int user_origin=c->launch_origin!=DESK_LAUNCH_SELFTEST && c->launch_origin!=DESK_LAUNCH_SCHEDULE &&
-            c->launch_origin!=DESK_LAUNCH_STARTUP && c->launch_origin!=DESK_LAUNCH_LOGON;
+        unsigned origin=client_origin(d,c);
+        int user_origin=origin!=DESK_LAUNCH_SELFTEST && origin!=DESK_LAUNCH_SCHEDULE &&
+            origin!=DESK_LAUNCH_STARTUP && origin!=DESK_LAUNCH_LOGON;
         /* w32_client also marks native clients accepted through the broker.
          * Their authenticated catalog identity must not turn Files or a
          * resident accessory into an unidentified external game. */
         int external=c->w32_client && !c->application[0];
-        int started=user_origin && (c->fg_grant_ns || external || c->dosbox || c->launch_origin==DESK_LAUNCH_GAME ||
+        int started=user_origin && (c->fg_grant_ns || external || c->dosbox || origin==DESK_LAUNCH_GAME ||
             (d->launch_pid_granted && d->launch_pid_granted((struct desktop *)d,c->pid)));
         int native_game=!strcmp(c->application,"solitaire") || !strcmp(c->application,"freecell") ||
             !strcmp(c->application,"mines") || !strcmp(c->application,"hearts");
-        if (started && (c->launch_origin==DESK_LAUNCH_GAME || native_game ||
+        if (started && (origin==DESK_LAUNCH_GAME || native_game ||
             c->dosbox || external || c->gpu_state || c->v3_lease_wanted)) {
             *pid=c->pid; return "user-session";
         }
     }
     *pid=0; return NULL;
 }
+/* The reason the self-test must stop driving the desktop (NULL: it may),
+ * and the PID behind it. */
+static const char *interrupted_by(const struct desktop *d, uint32_t *pid)
+{
+    *pid=0;
+    const char *reason=desk_areatest_busy(d,pid);
+    if (!reason) return NULL;
+    /* A running battery may switch its own fullscreen fixture. It must
+     * stop driving the shell as soon as the user starts a separate game. */
+    if (*pid && desk_fg_exclusive_pid(d)==*pid && selftest_pid(d,*pid)) return NULL;
+    return reason;
+}
 int desk_areatest_interrupted(const struct desktop *d)
 {
     uint32_t pid=0;
-    if (!desk_areatest_busy(d,&pid)) return 0;
-    /* A running battery may switch its own fullscreen fixture. It must
-     * stop driving the shell as soon as the user starts a separate game. */
-    if (pid && desk_fg_exclusive_pid(d)==pid) {
-        for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].channel>=0 &&
-            d->clients[i].pid==pid && d->clients[i].launch_origin==DESK_LAUNCH_SELFTEST) return 0;
-        if (d->launch_pid_origin && d->launch_pid_origin((struct desktop *)d,pid)==DESK_LAUNCH_SELFTEST) return 0;
-    }
-    return 1;
+    return interrupted_by(d,&pid)!=NULL;
+}
+/* fx-areafix item 2: every refusal says why ("[desktop] areatest refused
+ * what=<request> reason=<r> pid=<p> origin=<o> target=<t>"). The driver
+ * polls, so the same refusal repeated is counted and reported once with the
+ * next different line or admission (repeated=N). */
+static struct { char what[24]; const char *reason; uint32_t pid, target, repeated; } refusal;
+static void refusal_flush(void)
+{
+    if (refusal.repeated) fprintf(stderr, "[desktop] areatest refused what=%s reason=%s pid=%u target=%u repeated=%u\n",
+                                  refusal.what, refusal.reason, (unsigned)refusal.pid, (unsigned)refusal.target, (unsigned)refusal.repeated);
+    refusal.repeated = 0;
+}
+static void refusal_log(const struct desktop *d, const char *what, const char *reason, uint32_t pid, uint32_t target)
+{
+    if (refusal.reason == reason && refusal.pid == pid && refusal.target == target && !strcmp(refusal.what, what)) { refusal.repeated++; return; }
+    refusal_flush();
+    unsigned origin = DESK_LAUNCH_SHELL; int pending = 0;
+    for (int i = 0; i < DESK_CLIENTS; i++)
+        if (d->clients[i].channel >= 0 && !d->clients[i].internal && pid && d->clients[i].pid == pid) {
+            origin = client_origin(d, &d->clients[i]); pending = d->clients[i].launch_origin_pending; break;
+        }
+    fprintf(stderr, "[desktop] areatest refused what=%s reason=%s pid=%u origin=%u pending=%d target=%u\n",
+            what, reason, (unsigned)pid, origin, pending, (unsigned)target);
+    snprintf(refusal.what, sizeof(refusal.what), "%s", what);
+    refusal.reason = reason; refusal.pid = pid; refusal.target = target;
+}
+int desk_areatest_admit(struct desktop *d, const char *what, uint32_t target, int cleanup)
+{
+    uint32_t pid = 0;
+    const char *reason = interrupted_by(d, &pid);
+    /* fx-areafix item 2: the self-test may still end and release what it
+     * started itself (End Task or terminate of its own process, a key or
+     * button release, a read-only query of its own window): a refusal there
+     * left its fixture running and stopped the whole run (ui.inc). */
+    if (reason && cleanup) reason = NULL;
+    if (!reason) { refusal_flush(); return 0; }
+    refusal_log(d, what, reason, pid, target);
+    return -EBUSY;
+}
+int desk_areatest_selftest_pid(const struct desktop *d, uint32_t pid) { return selftest_pid(d, pid); }
+int desk_areatest_active(const struct desktop *d)
+{
+    if (watch.mine && watch.run.state == AT_RUN_RUNNING) return 1;
+    for (int i = 0; i < DESK_CLIENTS; i++) if (d->clients[i].channel >= 0 && d->clients[i].selftest && d->clients[i].pid) return 1;
+    return 0;
 }
 static int areatest_defer(struct desktop *d, const struct at_request *q)
 {
@@ -249,6 +320,7 @@ void desk_areatest_poll(struct desktop *d)
     if (pid < 0) { run_set(AT_RUN_FAILED, now); return; }
     watch.run.pid = (uint32_t)pid; watch.mine = 1; watch.launch_ns = d->now_ns;
     run_set(AT_RUN_RUNNING, now);
+    (void)desk_saver_display_required(d);   /* fx-areafix item 1: a run found the monitor off (trial boot 197) */
 }
 
 /* Starts /Programs/areatest for a request this desktop honours and hands it
@@ -279,7 +351,8 @@ int desk_areatest_claim(const char *program)
 int desk_areatest_launch(struct desktop *d, const char *program, const char *argument)
 {
     if (d->power.state) return -EBUSY;
-    if (desk_areatest_interrupted(d)) return -EBUSY;
+    if (desk_areatest_admit(d, "launch", 0, 0)) return -EBUSY;
+    (void)desk_saver_display_required(d);
     d->launch_request.origin=DESK_LAUNCH_SELFTEST;
     if (!strcmp(program, "shell-open")) return d->open_path ? d->open_path(d, argument) : -ENOSYS;
     if (!argument || !argument[0]) return desk_task_launch(d, program, NULL);
@@ -355,12 +428,46 @@ static uint32_t covering(const struct desktop *d, int k, uint32_t *top_id, uint3
     return count;
 }
 
+static const char *request_name(uint32_t op)
+{
+    static const char *const names[] = {"-", "stats", "menu", "frames", "window", "key", "standby", "input", "menu_show", "end_task_dialog",
+                                        "desktop", "pointer", "target", "observe", "reload", "scope", "terminate"};
+    return op < sizeof(names) / sizeof(names[0]) ? names[op] : "unknown";
+}
+/* fx-areafix item 2: what the self-test may do while a user's session holds
+ * the desktop: end or release what it started, and read its own state. */
+static int request_cleanup(const struct desktop *d, const struct desk_packet *p, uint32_t *target)
+{
+    *target = 0;
+    switch (p->request) {
+    case DESK_AT_TERMINATE: *target = p->values[0]; return selftest_pid(d, p->values[0]);
+    case DESK_AT_INPUT: return p->values[0] == CIUKI_INPUT_KEY && !p->values[2];                 /* a key release */
+    case DESK_AT_POINTER: return p->values[0] >= 1 && p->values[0] <= 2 && !p->values[1];        /* a button release */
+    case DESK_AT_OBSERVE: return p->values[0] == 9;                                               /* crash writer idle */
+    case DESK_AT_SCOPE: return p->values[0] == 2;                                                 /* end its scope */
+    case DESK_AT_END_TASK_DIALOG: *target = d->end_task.pid; return selftest_pid(d, d->end_task.pid);
+    case DESK_AT_WINDOW: {
+        int k = desk_window_slot(d, p->values[0]);
+        *target = k >= 0 ? d->clients[k].pid : 0;
+        return k >= 0 && !d->clients[k].internal && selftest_pid(d, d->clients[k].pid);
+    }
+    default: return 0;
+    }
+}
 void desk_areatest_request(struct desktop *d, int i, const struct desk_packet *p)
 {
     const struct desk_client *c = &d->clients[i];
     uint8_t payload[DESK_AT_PAYLOAD_MAX];
     if (!c->selftest) { reply(d, i, p->serial, p->request, -EPERM, NULL, 0); return; }
-    if (desk_areatest_interrupted(d)) { reply(d,i,p->serial,p->request,-EBUSY,NULL,0); return; }
+    if (desk_areatest_interrupted(d)) {
+        uint32_t target = 0;
+        int cleanup = request_cleanup(d, p, &target);
+        uint32_t pid = 0; const char *reason = interrupted_by(d, &pid);
+        if (!cleanup) { refusal_log(d, request_name(p->request), reason ? reason : "-", pid, target); reply(d,i,p->serial,p->request,-EBUSY,NULL,0); return; }
+    } else refusal_flush();
+    /* fx-areafix item 1: the driver's request is activity; a sleeping
+     * monitor wakes now, before an INPUT below can be taken as the wake. */
+    (void)desk_saver_display_required(d);
     switch (p->request) {
     case DESK_AT_TERMINATE: {
         uint32_t pid = p->values[0];
@@ -412,7 +519,9 @@ void desk_areatest_request(struct desktop *d, int i, const struct desk_packet *p
                              (w->zoomed ? DESK_AT_WINDOW_MAXIMIZED : 0) |
                              ((w->v3_style & DESK_V3_TOPMOST) ? DESK_AT_WINDOW_TOPMOST : 0) |
                              (desk_modal_target(d, k) != k ? DESK_AT_WINDOW_BLOCKED : 0) |
-                             (w->minimized == 2 ? DESK_AT_WINDOW_HIDDEN : 0);   /* fx-q3tab */
+                             (w->minimized == 2 ? DESK_AT_WINDOW_HIDDEN : 0) |   /* fx-q3tab */
+                             /* fx-areafix item 3: the session's resident Files serves the window; it outlives it */
+                             (!w->internal && w->pid && d->files_host_on && w->pid == d->files_host_pid ? DESK_AT_WINDOW_RESIDENT : 0);
             const struct desk_box shot = desk_outer(w);   /* fx-areashots: the rectangle of the window's screenshot */
             /* fx-areafix1: ms since the latest frame that was not a caret blink
              * (caret_damage.h; until the first one, since the first frame),
@@ -455,8 +564,14 @@ void desk_areatest_request(struct desktop *d, int i, const struct desk_packet *p
         memset(&e, 0, sizeof(e));
         e.type = text ? CIUKI_INPUT_TEXT : CIUKI_INPUT_KEY; e.code = (int32_t)p->values[1]; e.value = text ? 0 : (int32_t)p->values[2];
         e.monotonic_ns = d->now_ns;
+        /* fx-areafix item 5: an event that still met a sleeping display (the
+         * wake above failed) is the wake and reaches no program, and the
+         * desktop releases every held key (desk_saver_input): the payload
+         * says so, and the driver presses its chord again. */
+        uint32_t consumed = (d->saver_active || d->monitor_off) ? DESK_AT_INPUT_CONSUMED : 0;
         desk_input(d, &e);
-        reply(d, i, p->serial, p->request, 0, NULL, 0);
+        desk_put32(payload, consumed);
+        reply(d, i, p->serial, p->request, 0, payload, 4);
         return;
     }
     case DESK_AT_POINTER: {

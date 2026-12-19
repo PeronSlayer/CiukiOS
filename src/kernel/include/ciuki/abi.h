@@ -5801,6 +5801,10 @@ struct ciuki_display_recovery {
 #define DISPLAY_GET_CAPTURE 0x53540007u
 #define CIUKI_DISPLAY_CAPTURE_VERSION 1u
 #define CIUKI_DISPLAY_CAPTURE_XRGB8888 1u
+/* fx-areafix item 1: the capture's error while the monitor sleeps (DPMS):
+ * the panel shows nothing until input or the desktop wakes it. Every other
+ * missing or unusable framebuffer stays ENODEV. */
+#define CIUKI_DISPLAY_CAPTURE_ASLEEP ENXIO
 #define CIUKI_MONITOR_VERSION 2u
 #define CIUKI_MONITOR_MAX_TIMINGS 128u
 #define CIUKI_MONITOR_EDID_VALID 1u

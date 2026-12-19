@@ -358,6 +358,11 @@ msgstr "%s: richiesta di acquisizione: %s\n"
 
 #: apps/sshd/shell/screenshot.c
 #, c-format
+msgid "%s: monitor asleep (power saving): nothing to capture until the display wakes\n"
+msgstr "%s: monitor in sospensione (risparmio energia): nulla da acquisire finché lo schermo non si riattiva\n"
+
+#: apps/sshd/shell/screenshot.c
+#, c-format
 msgid "%s: no panel\n"
 msgstr "%s: nessun pannello disponibile\n"
 

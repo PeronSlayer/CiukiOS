@@ -1532,6 +1532,8 @@ _Static_assert(DESK_AT_WINDOW_MAXIMIZED == 16u, "fx-cxrtw32dos maximized observa
 _Static_assert(DESK_AT_WINDOW_TOPMOST == 32u, "fx-cxrtw32dos topmost observation flag");
 _Static_assert(DESK_AT_WINDOW_BLOCKED == 64u, "fx-cxrtw32dos modal blocking observation flag");
 _Static_assert(DESK_AT_WINDOW_HIDDEN == 128u, "fx-q3tab hidden-by-its-program observation flag");
+_Static_assert(DESK_AT_WINDOW_RESIDENT == 256u, "fx-areafix resident-host window observation flag");
+_Static_assert(DESK_AT_INPUT_CONSUMED == 1u, "fx-areafix INPUT reply: the event was the display's wake");
 _Static_assert(DESK_WINDOW_UNRESPONSIVE == 1u && DESK_WINDOW_MINIMIZED == 2u && DESK_WINDOW_FOCUSED == 4u &&
                DESK_WINDOW_INTERNAL == 8u && DESK_WINDOW_CLOSING == 16u, "f2-33 WINDOW_INFO row flags");
 _Static_assert(DESK_WINDOW_HIDDEN == 32u && DESK_WINDOW_FLAGS == 63u, "fx-q3tab WINDOW_INFO hidden flag");
@@ -2797,6 +2799,7 @@ static const struct expectation expectations[] = {
     {"constant.DISPLAY_GET_CAPTURE",DISPLAY_GET_CAPTURE,1398013959u},
     {"constant.CIUKI_DISPLAY_CAPTURE_VERSION",CIUKI_DISPLAY_CAPTURE_VERSION,1u},
     {"constant.CIUKI_DISPLAY_CAPTURE_XRGB8888",CIUKI_DISPLAY_CAPTURE_XRGB8888,1u},
+    {"constant.CIUKI_DISPLAY_CAPTURE_ASLEEP",CIUKI_DISPLAY_CAPTURE_ASLEEP,6u},
     {"sizeof.ciuki_display_capture",sizeof(struct ciuki_display_capture),48u},
     {"alignof.ciuki_display_capture",_Alignof(struct ciuki_display_capture),4u},
     {"offsetof.ciuki_display_capture.version",__builtin_offsetof(struct ciuki_display_capture,version),0u},

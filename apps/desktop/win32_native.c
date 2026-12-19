@@ -328,6 +328,14 @@ static struct launch_mailbox pending;
  * wait on the sleeping launch worker, and no origin inferred from focus. */
 static unsigned autoplay_inflight;
 static uint32_t autoplay_pids[CIUKI_PROCESS_MAX];
+/* fx-areafix item 2: every PE launch records its PID's origin
+ * (foreground_record) only once shell-launch has reported the PID, and the
+ * new program's transport may be accepted before that (trial boot 197: the
+ * self-test's own rtfm-edit.exe and Worms kept DESK_LAUNCH_SHELL and were
+ * taken for user sessions). Counted from the request to the record; a
+ * transport of a PID without a record waits while one is in flight
+ * (launch_pid_pending). AutoPlay keeps its stricter admission wait above. */
+static unsigned origin_inflight;
 static void autoplay_reap_origins(void)
 {
     /* PE children belong to the shell helper/broker, so their exits need not
@@ -379,10 +387,31 @@ static uint64_t launch_pid_granted(struct desktop *d,uint32_t pid)
     pthread_mutex_unlock(&foreground_lock);
     return newest;
 }
+static int launch_pid_recorded(uint32_t pid)
+{
+    int found=0;
+    pthread_mutex_lock(&foreground_lock);
+    for (unsigned i=0;pid && !found && i<CIUKI_PROCESS_MAX;i++) found=foreground_pids[i].pid==pid;
+    pthread_mutex_unlock(&foreground_lock);
+    for (unsigned i=0;pid && !found && i<CIUKI_PROCESS_MAX;i++) found=__atomic_load_n(&autoplay_pids[i],__ATOMIC_ACQUIRE)==pid;
+    return found;
+}
+/* fx-areafix item 2: 1 while `pid`'s launch origin may still be published:
+ * an AutoPlay launch is in flight, or another origin-recording launch is and
+ * the PID has no record yet. A record written before the in-flight count
+ * drops is seen here, so a transport resolves as soon as its own launch has
+ * reported, and an unrelated one (no record) once no launch is in flight. */
+static int launch_pid_pending(struct desktop *d,uint32_t pid)
+{
+    (void)d;
+    if (__atomic_load_n(&autoplay_inflight,__ATOMIC_ACQUIRE)) return 1;
+    if (!__atomic_load_n(&origin_inflight,__ATOMIC_ACQUIRE)) return 0;
+    return !launch_pid_recorded(pid);
+}
 static unsigned launch_pid_origin(struct desktop *d,uint32_t pid)
 {
     (void)d;
-    if (!pid) return __atomic_load_n(&autoplay_inflight,__ATOMIC_ACQUIRE);
+    if (!pid) return __atomic_load_n(&autoplay_inflight,__ATOMIC_ACQUIRE)+__atomic_load_n(&origin_inflight,__ATOMIC_ACQUIRE);
     unsigned origin=DESK_LAUNCH_SHELL;
     pthread_mutex_lock(&foreground_lock);
     for (unsigned i=0;i<CIUKI_PROCESS_MAX;i++)
@@ -497,13 +526,14 @@ int desk_w32_launch_origin(enum desk_w32_kind kind,const struct desk_launch_reco
     int foreground=!(origin&DESK_LAUNCH_NO_FOREGROUND);
     origin&=~DESK_LAUNCH_NO_FOREGROUND;
     if (origin==DESK_LAUNCH_AUTOPLAY) __atomic_add_fetch(&autoplay_inflight,1,__ATOMIC_RELEASE);
+    if (kind==DESK_W32_PE) __atomic_add_fetch(&origin_inflight,1,__ATOMIC_RELEASE);   /* fx-areafix item 2 */
     __atomic_add_fetch(&launch_inflight,1,__ATOMIC_RELEASE);
     int result=launch_execute(kind,r,0,origin,foreground);
     __atomic_sub_fetch(&launch_inflight,1,__ATOMIC_RELEASE);
-    if (origin==DESK_LAUNCH_AUTOPLAY) {
-        __atomic_sub_fetch(&autoplay_inflight,1,__ATOMIC_RELEASE);
-        if (owner) desk_wake(owner);
-    }
+    if (kind==DESK_W32_PE) __atomic_sub_fetch(&origin_inflight,1,__ATOMIC_RELEASE);
+    if (origin==DESK_LAUNCH_AUTOPLAY) __atomic_sub_fetch(&autoplay_inflight,1,__ATOMIC_RELEASE);
+    /* a transport waiting for this origin (launch_origin_pending) resolves on the next turn */
+    if ((origin==DESK_LAUNCH_AUTOPLAY || kind==DESK_W32_PE) && owner) desk_wake(owner);
     return result;
 }
 int desk_w32_launch_wait(enum desk_w32_kind kind,const struct desk_launch_record *r)
@@ -1332,7 +1362,7 @@ int desk_w32_start(struct desktop *d)
 {
     struct w32r_service a;uint32_t e=service(1,1,&a);
     if(e || !a.result){fprintf(stderr,"[win32] desktop endpoint unavailable error=%u\n",e ? e : 1062);return -EAGAIN;}
-    owner=d;d->launch_pid_origin=launch_pid_origin;d->launch_pid_granted=launch_pid_granted;
+    owner=d;d->launch_pid_origin=launch_pid_origin;d->launch_pid_granted=launch_pid_granted;d->launch_pid_pending=launch_pid_pending;
     role_server=d->logon_session;
     restart.secured=role_server?1u:0u;journal_started_ms=clock_ns()/1000000;   /* fx-instacc round 2 */
     restart.launch_image=restart_launch_image;   /* fx-instacc round 4 (finding 4): the bound image */
@@ -1417,7 +1447,7 @@ void desk_w32_poll(struct desktop *d)
             struct desk_client *c=&d->clients[i];
             c->launch_origin=launch_pid_origin(d,a.pid);
             c->fg_grant_ns=launch_pid_granted(d,a.pid);
-            c->launch_origin_pending=!!launch_pid_origin(d,0);
+            c->launch_origin_pending=launch_pid_pending(d,a.pid);
             c->launched_ns=now;
         }
     }

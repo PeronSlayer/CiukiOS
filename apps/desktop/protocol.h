@@ -1050,6 +1050,14 @@ enum { DESK_AT_STATS = 1, DESK_AT_MENU, DESK_AT_FRAMES, DESK_AT_WINDOW, DESK_AT_
 #define DESK_AT_WINDOW_TOPMOST 32u
 #define DESK_AT_WINDOW_BLOCKED 64u
 #define DESK_AT_WINDOW_HIDDEN 128u   /* fx-q3tab: hidden by its program (MINIMIZED is set too) */
+/* fx-areafix item 3: the window is served by a resident host process that
+ * outlives it (the session's resident Files, like a Windows 98 folder window
+ * in Explorer's process): closing the window does not end that process. */
+#define DESK_AT_WINDOW_RESIDENT 256u
+/* fx-areafix item 5: INPUT's reply payload (one word): the event met a
+ * sleeping display, woke it and reached no program; the desktop released
+ * every held key and button (RESYNC). 0 delivered. */
+#define DESK_AT_INPUT_CONSUMED 1u
 #define DESK_AT_HANG_NOT_RESPONDING 1u
 #define DESK_AT_HANG_DOS 2u
 #define DESK_AT_END_TASK_BYTES 44u

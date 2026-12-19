@@ -2292,6 +2292,7 @@ static int capture(struct proc_thread *t, struct ciuki_w32_display_args *a)
  * from the adapter (dosvm_fullscreen_dac_snapshot). Weak: lease harnesses link
  * neither display.c nor the DOS VM. */
 #pragma weak display_dos_fullscreen_active
+#pragma weak display_monitor_asleep
 #pragma weak display_fullscreen_lfb
 extern int dosvm_fullscreen_capture_info(uint16_t *, uint32_t *) __attribute__((weak));
 /* fx-gamesquit round 4 (lead decision 2): the full screens whose picture
@@ -2454,6 +2455,10 @@ int display_capture_system(struct process *p, uint32_t record)
         if (!source) return dos_capture(p,record,&q,&dos,dos_mode);
     }
     struct fb_device f=*fbdev_get();
+    /* fx-areafix item 1: no framebuffer because the monitor sleeps (the
+     * firmware DPMS change stays open until the wake, display.c
+     * monitor_power_run): its own error, not "no such device". */
+    if (!f.present && display_monitor_asleep && display_monitor_asleep()) return -CIUKI_DISPLAY_CAPTURE_ASLEEP;
     if (!f.present || !f.width || !f.height || f.width>2048 || f.height>2048 ||
         !f.red_size || f.red_size>8 || !f.green_size || f.green_size>8 || !f.blue_size || f.blue_size>8 ||
         f.red_pos+f.red_size>f.bpp || f.green_pos+f.green_size>f.bpp || f.blue_pos+f.blue_size>f.bpp ||

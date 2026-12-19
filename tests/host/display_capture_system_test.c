@@ -165,6 +165,30 @@ static void check_capture(unsigned width, unsigned height, unsigned bpp, unsigne
         }
     free(user_pixels); user_pixels = 0; user_bytes = 0; contig_calls = contig_pages_max = 0;
 }
+/* fx-areafix item 1 (trial boot 197): with the monitor asleep the firmware
+ * DPMS change keeps the framebuffer withdrawn (fbdev present 0) until the
+ * wake. The capture said "No such device"; it now returns its own error,
+ * CIUKI_DISPLAY_CAPTURE_ASLEEP. A framebuffer that is absent while the
+ * monitor is on is still -ENODEV, and an awake panel captures as before. */
+static void check_asleep_capture(void)
+{
+    program_scanout(640, 480, 32, 4112);
+    struct ciuki_display_capture q = { .version = CIUKI_DISPLAY_CAPTURE_VERSION, .size = sizeof(q) };
+    assert(!snapshot(&q) && q.width == 640);
+    device.present = false;
+    monitor_asleep = true;
+    q = (struct ciuki_display_capture){ .version = CIUKI_DISPLAY_CAPTURE_VERSION, .size = sizeof(q) };
+    int e = snapshot(&q);
+    if (e != -CIUKI_DISPLAY_CAPTURE_ASLEEP) { printf("FAIL asleep capture: %d expected %d\n", e, -CIUKI_DISPLAY_CAPTURE_ASLEEP); exit(1); }
+    assert(CIUKI_DISPLAY_CAPTURE_ASLEEP != ENODEV && CIUKI_DISPLAY_CAPTURE_ASLEEP != EAGAIN);
+    monitor_asleep = false;
+    q = (struct ciuki_display_capture){ .version = CIUKI_DISPLAY_CAPTURE_VERSION, .size = sizeof(q) };
+    assert(snapshot(&q) == -ENODEV);
+    program_scanout(640, 480, 32, 4112);
+    q = (struct ciuki_display_capture){ .version = CIUKI_DISPLAY_CAPTURE_VERSION, .size = sizeof(q) };
+    assert(!snapshot(&q) && q.width == 640 && !contig_calls);
+    puts("fx-areafix capture: a sleeping monitor answers CIUKI_DISPLAY_CAPTURE_ASLEEP, an absent framebuffer -ENODEV PASS");
+}
 /* fx-q3stab (trial d44cde08, shot_err=11): a full-screen game holds the
  * presenter for its frames; the capture waits for a gap (bounded) instead of
  * answering -EAGAIN at the first busy band. The presenter is modelled busy
@@ -401,6 +425,7 @@ int main(void)
     check_capture(640,480,8,640);
     x555 = true; check_capture(640, 480, 16, 1280); x555 = false;
     check_capture(1000,37,8,1024);
+    check_asleep_capture();
     check_busy_capture(7, 0);                           /* a game's frame in flight: the capture waits 7 ms */
     check_busy_capture(CAPTURE_BUSY_MS + 100, -EAGAIN);  /* never free: bounded, still -EAGAIN */
     puts("fx-q3stab capture: a busy presenter (a full-screen game's frame) is waited for, bounded to CAPTURE_BUSY_MS PASS");
