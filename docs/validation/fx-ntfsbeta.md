@@ -116,6 +116,10 @@ Host evidence: `build/codex/ntfsbeta-report.md` (round 2 section).
 
 ## Deviations from Windows XP
 
+- The USN journal and quotas are not maintained, as ntfs-3g does. The former Linux fs/ntfs driver (v6.8 super.c
+  load_system_files) marked quotas out of date and stamped $UsnJrnl on every read-write mount, so Windows rescans
+  quota charges and USN consumers see the journal invalidated; CiukiOS does neither yet (review r1 L8).
+
 - Dirty volumes are read-only (ntfs3), not mounted and checked (Windows has
   autochk; CiukiOS has no NTFS chkdsk).
 - A `$LogFile` needing replay and a hibernated or cached Windows mount
@@ -131,7 +135,7 @@ Host evidence: `build/codex/ntfsbeta-report.md` (round 2 section).
   forbidden character; ntfs-3g accepts any): CiukiOS shows such characters
   as '?'. Reading shows at most 32 units of a longer label ntfs-3g wrote.
 - A label on a volume mounted read-only (dirty, journal, hibernated) answers
-  ERROR_ACCESS_DENIED, as every write there.
+  ERROR_WRITE_PROTECT (19), as Windows answers for a write-protected volume.
 - Reparse points are not followed: entering a junction, opening a symbolic
   link and copying either answer EOPNOTSUPP (Windows XP follows them; a
   copy in Explorer copies the target's content). Deleting, renaming and

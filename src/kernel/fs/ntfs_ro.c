@@ -3715,7 +3715,8 @@ static void sec_unenter(struct ntfs_ro *v, uint64_t ref, uint32_t hash, uint32_t
  * GUID, data the file reference and the three birth GUIDs; $R the le32 tag
  * then the 8-byte reference with its sequence number, no data. The keys are
  * read while the file is whole; the entries leave after the record and its
- * clusters (as ntfs-3g, a failure here does not stop the delete: the
+ * clusters (ntfs-3g removes them just before freeing the clusters and the
+ * record; like it, a failure here does not stop the delete: the
  * reference no longer names a record in use, the volume stays dirty and
  * chkdsk removes the entry). */
 struct xkeys { uint8_t oid[16]; uint32_t tag; bool oid_set, tag_set; };

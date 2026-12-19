@@ -242,6 +242,11 @@ static int mount_ntfs(struct fs_ro_volume *v)
         e=cache_read(v->cache,v->dev,v->start,boot); if (e) return e;
         v->volume_identity=fs_rd32(boot+72)|(uint64_t)fs_rd32(boot+76)<<32;
         if ((e = volume_details(v, s))) return e;
+        /* fx-ntfsbeta review L1: the Windows state of the volume names the reason
+         * even when the device itself could not be written. */
+        if (reason == NTFS_RO_HIBERNATED) v->ro_reason = "ntfs_hibernated";
+        else if (reason == NTFS_RO_RECOVERY_REQUIRED) v->ro_reason = "ntfs_recovery_required";
+        else if (reason == NTFS_RO_DIRTY && !durable) v->ro_reason = "ntfs_dirty";
         if (reason==NTFS_RO_DIRTY) ntfs_log("[ntfs] dirty flag: accepted read-only after clean journal and hibernation checks");
         else if (reason==NTFS_RO_RECOVERY_REQUIRED)
             ntfs_log("[ntfs] journal needs replay or chkdsk: accepted read-only, not replayed");
@@ -619,9 +624,8 @@ static int label_ntfs(struct fs_ro_volume *v, const char *label)
     struct ntfs_fs *s = rw_state(v); if (!s) return -FS_EROFS;
     int e = result(s, ntfs_rw_set_label(s->lib, units, n));
     if (!e) {
-        e = ntfs_ro_label(s->lib, v->volume_label, sizeof(v->volume_label));
-        e = result(s, e);
-        if (e) v->volume_label[0] = 0;
+        /* Review L11: the label is written; a failed read-back only clears the cached copy. */
+        if (result(s, ntfs_ro_label(s->lib, v->volume_label, sizeof(v->volume_label)))) v->volume_label[0] = 0;
     }
     return e;
 }
