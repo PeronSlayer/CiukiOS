@@ -130,9 +130,10 @@ struct radeon_kms_owner_host {
  * admitted; mc_relocated updates the 2D owner), a 3D heap inside VRAM
  * (none: -19 "heap_absent", round 5)
  * (round 7: every radeon.agpmode, as Linux), and the family's CP microcode
- * through services->firmware (radeon/R300_cp.bin or radeon/R420_cp.bin, a
+ * through services->firmware (radeon/R100_cp.bin, R200_cp.bin, R300_cp.bin
+ * or R420_cp.bin, a
  * non-zero multiple of 8 bytes, at most the 2 KiB of the ME RAM). -95 for
- * devices outside the list (R100/R200 stay with the DRI1 port), -19 for a
+ * devices outside the discrete R100–R4xx list, -19 for a
  * refused layout, -2 when the microcode does not load. The host is copied. */
 int radeon_kms_owner_prepare(const struct radeon_kms_owner_host *host);
 /* PREPARED -> LOADED. -errno and PREPARED (with a reason) when the device

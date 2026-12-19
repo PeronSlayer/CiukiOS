@@ -75,6 +75,9 @@
  *                     CPUs, as Linux)
  *   phys_wc_add/del   fx-patwc: arch_phys_wc_add/del, core/mtrr.c
  *                     mtrr_phys_wc_add/mtrr_phys_wc_del
+ *   power_supplied    fx-radeonops final round: power_source_snapshot
+ *                     (core/power_source.c, cache only): 0 on battery, 1 on
+ *                     mains, APM backup or without a known supply
  *   wake, hotplug: NULL. wake: polled handlers run inside the waiting
  *                     thread's own step. hotplug: no PROVIDER module is
  *                     linked yet. */

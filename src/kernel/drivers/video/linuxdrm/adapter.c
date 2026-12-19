@@ -558,6 +558,11 @@ static int ld_close(void *priv)
     frame_drop(c);
     int e = linuxdrm_close(c->file);
     if (e) return e;
+    /* fx-radeonops final round: the lease holder's buffers go back now
+     * (adapter.h client_closed). Every client of this adapter holds the
+     * lease; with fx-drmrender's render clients the call is the lease
+     * holder's alone (!c->render). */
+    if (!c->render && c->owner->client_closed) c->owner->client_closed(c->owner->ctx);
     c->service->host.free(c->service->host.ctx, c);
     return 0;
 }

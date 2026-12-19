@@ -124,4 +124,6 @@ int rkb_present_back(void *file, unsigned handle, unsigned pitch, unsigned width
 struct rkb_provider_stats { int provider; unsigned back_offers, provider_presents, authentications, closes, sections,
                             section_open; };
 void rkb_provider_stats(struct rkb_provider_stats *out);
+int rkb_client_closed(void);                     /* fx-radeonops final round: adapter.h client_closed */
+void rkb_backs_held(int *back, int *window);
 #endif

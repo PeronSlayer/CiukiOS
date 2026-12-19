@@ -198,3 +198,58 @@ release one by an aliased kernel address. Process exit walks the mapping
 records directly, including scoped views, before closing files. The host
 fixture mixes plain and scoped same-address views and verifies independent
 release, refusal retention and exit cleanup.
+
+## fx-radeonops Round 2: classic Radeon GEM/CS composition
+
+No upstream bytes changed. `sdk/mesa/drivers/radeon/recipe.py` compiles the
+complete six-unit libdrm_radeon source group from `radeon/meson.build`
+alongside Mesa 7.11.2's legacy managers. It defines HAVE_LIBDRM_RADEON and
+uses the pinned radeon_drm.h, replacing the three bundled CS_SOURCES.
+`gem_platform.h` binds only the libdrm units' raw GEM/PRIME ioctl and BO
+mmap/munmap calls to the private process transport (`gem_transport.c`).
+The latter forwards actual kernel errors, retains refused UNMAP records
+and does not allocate GPU storage or encode graphics commands. The
+existing classic command callback still carries drmCommand requests.
+The PE build reuses the already shared i915 pthread compatibility header.
+`test_mesa_radeon_gem.py` checks raw archive strong definitions before
+collection and runs real BO/name/CS code with transport error fixtures.
+This source/transport port does not complete the DRI2 context loader.
+
+The recipe forces this release's radeon_bo.h/radeon_bo_int.h and
+radeon_cs.h/radeon_cs_int.h before Mesa's copied declarations in every
+classic Radeon unit. The internal CS id added since Mesa's copy must be
+part of the legacy constructor's allocation too. The sanitized fixture
+reads a legacy CS with the modern libdrm getter to check that boundary.
+
+The GEM command binding preserves both the classic callback's negative
+error result and libdrm's errno convention, including EINTR/EAGAIN retries.
+Non-page-sized BO mappings
+are passed intact to linuxdrm_map/ld_unmap, which perform the kernel's
+page rounding. A retained release uses its original callback even after
+the descriptor slot is reused. The PE-only O_CLOEXEC spelling imports the
+existing Linux DRM flag value from CiukiOS abi.h; it is never passed to
+msvcrt open. Reference: [upstream mmap manual](https://www.kernel.org/doc/man-pages/online/pages/man2/mmap.2.html),
+libdrm 2.4.110 xf86drm.c command helpers and radeon_bo_gem.c.
+
+The classic PE binding selects a private 64-bit off_t spelling after the
+CRT declarations, preserving CRT _off_t/stat and libdrm's large-file
+static assertion. This follows the existing Gallium PE binding; the
+process MAP protocol already has a 64-bit offset. No public SDK type changes.
+
+### fx-radeonops Round 2 continuation
+
+No additional upstream patch. The production classic DRI2 loader now uses
+this complete source group for GEM attachments, flink/import, tiling and
+CS, alongside the retained DRI1 managers. Retained UNMAPs are drained
+before private device disposal; a refusal retains the owner and kernel
+client and a later open/close retries it. Both the raw classic archive and
+PE source composition are audited for duplicate external definitions;
+no symbols are localized to conceal a duplicate implementation.
+
+The same audit corrects the shared Gallium platform's release ordering:
+`sdk/gallium/libdrm.c` retains a mapping record until UNMAP succeeds.
+Private cg_drm_retire and the shared wire descriptors prevent disposal of
+an active/saved callback owner and drain exact releases after descriptor
+close. This is native platform glue; pinned libdrm source bytes and public
+SDK types are unchanged. The native mapping-retirement fixture runs from
+test_gallium_r300.py; its i386 wire fixture checks callback registration.

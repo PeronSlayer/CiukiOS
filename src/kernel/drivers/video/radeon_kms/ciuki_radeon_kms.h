@@ -35,7 +35,7 @@ struct radeon_kms_platform {
      * record (-EBUSY otherwise). Its step is the owner's wait step (on the
      * host: the device model advances), its irq_attach the PCI line of
      * decision D5 (-ENODEV: polled delivery), its firmware hook the image's
-     * checked copy of radeon/R300_cp.bin and radeon/R420_cp.bin, its agp the
+     * checked R100/R200/R300/R420 microcode, its agp the
      * agpgart bridge (NULL: no AGP), its unmap the revoke of client mappings
      * of decision D3. */
     const struct linuxdrm_platform *services;
@@ -197,7 +197,8 @@ int radeon_kms_freeze(void);
 int radeon_kms_thaw(void);
 int radeon_kms_frozen(void);
 /* The CP microcode file r100_cp_init_microcode requests for a family of
- * the frozen list ("radeon/R300_cp.bin", "radeon/R420_cp.bin"); NULL else. */
+ * the admitted ASIC groups (radeon/R100_cp.bin, R200_cp.bin, R300_cp.bin
+ * and R420_cp.bin); NULL else. Identity admission is checked separately. */
 const char *radeon_kms_firmware_name(unsigned int family);
 /* The bound device of the shared layer (NULL: not loaded), for the owner's
  * linuxdrm_ciuki_register (gpu-platform-complete.md 4.1). */
@@ -209,6 +210,10 @@ void radeon_kms_counters(struct radeon_kms_counters *out);
  * -95 (EOPNOTSUPP) for every device outside the frozen list of
  * docs/design/f7-family-radeon-r300.md section 2. */
 int radeon_kms_identify(unsigned int vendor, unsigned int device, unsigned int *family, unsigned int *flags);
+/* Private process renderer identities: classic GEM/DRI2 and Gallium. */
+#define RADEON_KMS_CLASSIC_FAMILY 23u
+#define RADEON_KMS_R300_FAMILY 11u
+unsigned int radeon_kms_renderer(unsigned int vendor, unsigned int device);
 
 /* ---- round 2: the device ---------------------------------------------------- */
 /* The owner's PCI function: BAR0 VRAM aperture, BAR1 I/O, BAR2 registers
@@ -245,6 +250,10 @@ struct radeon_kms_params {
      * the transitional render-only owner; a nonzero request requires the
      * complete [0, real_vram_size) heap, never the live UMS subheap. */
     int kms_provider;
+    /* Original radeon.test bitmask (1: moves, 2: syncing) and
+     * radeon.benchmark selector. Zero retains upstream defaults. */
+    int testing;
+    int benchmarking;
 };
 #define RADEON_KMS_AGPMODE_DEFAULT 0
 #define RADEON_KMS_GARTSIZE_DEFAULT 64
@@ -268,6 +277,16 @@ struct radeon_kms_status {
      * freeze/thaw pairs completed since the load. */
     int frozen;
     unsigned int freezes, thaws;
+    /* fx-radeonops final round (appended): radeon_pm.c's state (radeon.h).
+     * pm_method PM_METHOD_* (0 profile, 1 dynpm, 2 dpm); pm_profile
+     * PM_PROFILE_* (0 default, 1 auto, 2 low, 3 mid, 4 high) and
+     * pm_profile_index the PM_PROFILE_*_IDX entry it chose (0 default,
+     * 1-3 low/mid/high single head, 4-6 multi head); power_states the BIOS
+     * table's states (COMBIOS: 2 on a Mobility board with a PowerPlay
+     * table, else 1); current_sclk/current_mclk what radeon_pm last
+     * programmed (10 kHz units). */
+    int pm_method, pm_profile, pm_profile_index, power_states;
+    unsigned int current_sclk, current_mclk;
 };
 #define RADEON_KMS_GART_NONE 0
 #define RADEON_KMS_GART_AGP 1
@@ -283,6 +302,19 @@ int radeon_kms_load(const struct radeon_kms_identity *identity, const struct rad
 /* radeon_device_fini after an idle proof; -EBUSY while a client is open. */
 int radeon_kms_unload(void);
 void radeon_kms_status(struct radeon_kms_status *out);
+/* fx-radeonops final round: a device file the module created, Linux's
+ * /sys/class/drm/card0/device/<name> (radeon_pm.c: power_profile and
+ * power_method when the BIOS gives more than one power state). store NULL
+ * reads: the show text, NUL-terminated, into out; the answer is its length,
+ * -ENOSPC when out cannot hold it whole. store non-NULL writes that text
+ * (one kernfs write of at most PAGE_SIZE - 1 bytes, else -E2BIG) and
+ * answers 0 or the store callback's error. -ENOENT: no such file;
+ * -EACCES: the file's mode or callbacks refuse the access; -ENODEV: not
+ * loaded, quarantined or lost; -EAGAIN: frozen (the firmware has the
+ * device). The caller serializes it with the module's other requests as
+ * for radeon_kms_freeze and the ioctls (the KMS owner's worker); the
+ * callbacks then take radeon_pm.c's own locks inside linuxdrm_call. */
+int radeon_kms_device_file(const char *name, const char *store, char *out, size_t out_bytes);
 /* Clients (one drm_file each; client is the platform's cookie). */
 struct radeon_kms_file;
 int radeon_kms_open(void *client, struct radeon_kms_file **out);          /* the render minor */

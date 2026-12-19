@@ -1,0 +1,14 @@
+--- a/drivers/gpu/drm/radeon/radeon_gart.c
++++ b/drivers/gpu/drm/radeon/radeon_gart.c
+@@ -197,7 +197,10 @@
+ {
+ 	int r;
+ 
+-	if (rdev->gart.robj == NULL) {
++	/* The successful kmap owns the paired pin. Suspend already releases
++	 * it; frozen final teardown may call disable/fini again. A failed
++	 * reserve retains ptr so a later release retries the same ownership. */
++	if (rdev->gart.robj == NULL || rdev->gart.ptr == NULL) {
+ 		return;
+ 	}
+ 	r = radeon_bo_reserve(rdev->gart.robj, false);

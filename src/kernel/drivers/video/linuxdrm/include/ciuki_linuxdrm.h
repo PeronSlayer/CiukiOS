@@ -1503,8 +1503,15 @@ struct device_attribute {
 };
 #define __ATTR_RO(_name) { .attr = { .name = __stringify(_name), .mode = 0444 }, .show = _name##_show }
 #define DEVICE_ATTR_RO(_name) struct device_attribute dev_attr_##_name = __ATTR_RO(_name)
+/* A module that publishes its device files to the native owner interposes
+ * the two calls for that unit only (its build.py UNIT_DEFINES); every other
+ * unit keeps the accepted-and-never-shown files (dmapool.c's "pools"). */
+#ifndef device_create_file
 #define device_create_file(d, a) ((void)(d), (void)(a), 0)
+#endif
+#ifndef device_remove_file
 #define device_remove_file(d, a) do { (void)(d); (void)(a); } while (0)
+#endif
 /* drivers/base/devres.c: resources released with the device's managed
  * actions (devm_add_action) at unbind, in reverse order of addition. */
 typedef void (*dr_release_t)(struct device *dev, void *res);
@@ -1976,6 +1983,11 @@ int linuxdrm_phys_wc_add(unsigned long long base, unsigned long long size);
 void linuxdrm_phys_wc_del(int handle);
 #define arch_phys_wc_add(base, size) linuxdrm_phys_wc_add((base), (size))
 #define arch_phys_wc_del(h) linuxdrm_phys_wc_del(h)
+/* fx-radeonops final round: power_supply_is_system_supplied through the
+ * platform (linuxdrm.h power_supplied; 1 without a known supply). A module's
+ * include/linux/power_supply.h names it; no macro here, so a module with its
+ * own definition keeps it. */
+int linuxdrm_power_supply_is_system_supplied(void);
 #define arch_io_reserve_memtype_wc(b, s) 0
 #define arch_io_free_memtype_wc(b, s) do { } while (0)
 /* x86 cpuinfo: the CiukiOS baseline is i686 (family 6, doc

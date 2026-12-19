@@ -16,6 +16,9 @@ int cm_dri_open(struct cm_dri_device *d) {
     return -ENOSPC;
 }
 void cm_dri_close(int fd) { unsigned i=(unsigned)fd-0x4300u;if(i<16) devices[i]=NULL; }
+const struct cm_display *cm_dri_display(int fd) {
+    const struct cm_dri_device *d=lookup(fd); return d?d->display:NULL;
+}
 int drmCommandWrite(int fd,unsigned long command,void *data,unsigned long size) {
     struct cm_dri_device *d=lookup(fd);
     return d && d->command?d->command(d->private,(unsigned)command,data,size):-ENODEV;

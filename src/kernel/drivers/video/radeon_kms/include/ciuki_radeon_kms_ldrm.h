@@ -65,6 +65,13 @@ static inline size_t strlcpy(char *dest, const char *src, size_t size)
 #define X86_FEATURE_HYPERVISOR (4 * 32 + 31)
 static inline bool boot_cpu_has(int feature) { (void)feature; return false; }
 /* drm_probe_helper.h (shared hot-plug helpers). */
+struct drm_crtc;
+struct radeon_bo;
+/* Private display pin ownership across native freeze/final retirement. */
+int ciuki_radeon_kms_display_pin(struct drm_crtc *, struct radeon_bo *, u64 max_offset, u64 *address);
+void ciuki_radeon_kms_suspend_unpin(struct drm_crtc *, struct radeon_bo *, bool cursor);
+void ciuki_radeon_kms_display_unpin(struct drm_crtc *, struct radeon_bo *, bool cursor);
+void ciuki_radeon_kms_display_repin(struct drm_crtc *, struct radeon_bo *, bool cursor);
 struct drm_device;
 bool drm_helper_hpd_irq_event(struct drm_device *dev);
 /* kernel/workqueue.c: without CONFIG_WQ_POWER_EFFICIENT the power-efficient

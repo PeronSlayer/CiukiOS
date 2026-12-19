@@ -87,6 +87,9 @@ struct radeon_kms_worker {
     gen_t publication;
     struct xddx *server;
     struct radeon_kms_native_front front;
+    /* A resize whose old and replacement front both refused release. */
+    struct radeon_kms_native_front pending_front;
+    bool pending_front_live;
     struct fb_device frame;
     struct radeon2d_kms_ops ops;
     struct radeon_kms_backend_provider provider;   /* c21: given while attached */

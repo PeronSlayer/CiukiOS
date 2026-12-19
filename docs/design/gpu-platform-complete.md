@@ -3945,3 +3945,33 @@ The protocol behavior was checked against Microsoft's
 [MOUSEINPUT reference](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-mouseinput),
 [mouse_event reference](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-mouse_event) and
 [SetForegroundWindow rules](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setforegroundwindow).
+
+### fx-radeonops continuation: process GEM mapping retirement
+
+The shared Gallium transport now preserves an exact mapping/callback record
+when UNMAP refuses. Private cg_drm_retire first refuses an active descriptor
+owner, then retries retained mappings before cm_device disposes its
+callback owner/authenticated client. The shared R300/NV30/SVGA/i915 wire
+records select that private callback. Classic R100/R200 has the equivalent
+rule in its libdrm GEM transport; no second kernel mapping manager or public
+ABI is introduced. Descriptor reuse must not redirect an older mapping's
+release, and retiring one owner must not release another's view. The new
+native fixture in test_gallium_r300.py checks those cases. The decision
+follows [mmap/munmap descriptor and release semantics](https://www.kernel.org/doc/man-pages/online/pages/man2/munmap.2.html)
+and the retained libdrm 2.4.110 bindings. Support tiers do not change.
+
+Final round (2026-12-19), integration with the shared mapping contract:
+an UNMAP refused EACCES means the kernel has no client for the device any
+more (revoked lease, closed or reaped client, quarantined device;
+`drm/drm.c` request admission), so it can never succeed later. The saved
+release is dropped at that refusal (the caller still gets -1/EACCES) and
+the retirement treats it as complete; only other refusals (EBUSY) are kept
+for a retry. The kernel contract is unchanged: the client file's release
+closes the vma with its pages revoked, accesses are refused and the
+process's mapping goes with the process. A revoked device is therefore no
+longer retained for the life of the process, and its slot is reused.
+`gallium_map_test.c` checks both ends: a library close with a live mapping
+(UNMAP before CLOSE, no record left) and a lease that ends with a live
+mapping (revoke and reap, refused accesses until process exit, then the
+library's close frees its device under LSan); `gallium_mapping_retire_test.c`
+checks the dropped record and the slot reuse.

@@ -7,6 +7,17 @@
 #include "wire.h"
 #include "radeon_wire.h"
 #include <string.h>
+#include <errno.h>
+#include "../../../gallium/cg_drm.h"
+
+int cm_radeon_kms_wire_control(void *opaque, cm_exchange exchange, unsigned request, void *data, size_t bytes)
+{
+    if (bytes != CG_DRM_IOC_SIZE(request) || bytes > CIUKI_DRM_IOCTL_ARGUMENT_MAX || (bytes && !data)) return -EINVAL;
+    if (bytes && ((uintptr_t)data > UINT32_MAX || bytes > UINT32_MAX - (uintptr_t)data)) return -EFAULT;
+    struct ciuki_drm_ioctl_ref ref = {bytes ? (uint32_t)(uintptr_t)data : 0u, (uint32_t)bytes, 0u, 0u};
+    struct ciuki_w32_render3d_args a = {.kind = CIUKI_DRM_CONTROL_REF, .resource = request, .bytes = sizeof(ref)};
+    return exchange(opaque, &a, &ref);
+}
 
 int cm_radeon_wire_control(void *opaque, cm_exchange exchange, unsigned command, void *data, size_t bytes)
 {

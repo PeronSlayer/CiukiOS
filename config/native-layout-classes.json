@@ -19756,6 +19756,11 @@
          ["361ad1c42d25fae664f2ce08964d0aec44048b316b860a2ada34d1c37e37dee3", [42]],
          ["d203101b5ad4369212f4da78a4935d48d8a6dfaa0c6da7919ab24f8c502a2ffc", [36]],
          ["d9be989a0122323b99b7d48a337da7c85fceae5573d4e910c044a6295b9408e2", [12]]
+       ]},
+      {"action": "move", "folders": ["FIRMWARE"],
+       "reason": "R100/R200 KMS microcode install destinations remain below the FIRMWARE folder, beside the DRI1 fallback payloads.", "hits": [
+         ["9bfd619d946835dee9625c6f82e8fac5d0c1e56e4d32fabfc0fc535d2edf3d6d", [48]],
+         ["59d708dcc404d88c18fd6fb1eaca47c3e0ec8b5d926811569961214bffd1371a", [54]]
        ]}
     ],
     "assets/fonts/LICENSES.TXT": [
@@ -32458,6 +32463,7 @@
     "src/kernel/drivers/video/linuxdrm/linuxdrm.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["d456d6bb491cc673324cf12bdaad9cc740876e3f3e4473d03169d6e66a5c80c4", [185]],
          ["65e4c6cd35c6288fd7f9ad948a1b6b13c399e11e4e7fa4ebc8cfd698ffb6006d", [688]],
          ["fba0198258b560a298c32723e0de19e9832cc671acf866008fefb8338176805c", [687]],
          ["ef2d2d63cd4eeea7877152a22e4e918fa4020cd14475648155de1ef25aad85ae", [471]]
@@ -44505,6 +44511,25 @@
       {"action": "reference", "folders": ["UPDATE"],
        "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
          ["5986f35e587609a564503671a0568ba0356e608d9e054b4f704cfb08f23a40f0", [155]]
+       ]}
+    ],
+    "sdk/mesa/drivers/radeon/gem_transport.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Private Radeon libdrm command callback vocabulary; no filesystem path or folder allocation.", "hits": [
+         ["a01d73994accf040cc3e38cc4f2219a77c80fb9e45bb1662ad7b7443068de236", [35]],
+         ["ff16f7d8d1a7dda00d8a78a3642e3fafad5392a5c419604d7f207f8dec86a518", [37]],
+         ["f670d35dd74df53da1cd7accf9815641139cd65c447cb770094fb56282fdab99", [40]]
+       ]}
+    ],
+    "sdk/mesa/drivers/radeon/kms.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Private Radeon libdrm command callback vocabulary; no filesystem path or folder allocation.", "hits": [
+         ["564d0a5f609a071b59d6842f3f5e2a43b34864f4c739ceee45cb73f1bd13a133", [89]],
+         ["12b2eb20caa22df2a90316d2945e1e4db8f35fb9a09a08bc86c4a6c2f5e3c083", [95]],
+         ["0c356eda25ee910beda94071135cd0805a06a910afd0933de9328a24569ca094", [104]],
+         ["200943bfc79d118c46d68a96d8b51f2f4a28ae892b3fbc56598f01e93e51bb3d", [105]],
+         ["ce1a0f9a7a39f41f5d7a332d964e2108fdc01214d1d87c0f43e4975a28585201", [107]],
+         ["cb38df95a0576c1711e3160738cf788af4f754f4fbde4b3183e612de91f0ff88", [200]]
        ]}
     ]
   }

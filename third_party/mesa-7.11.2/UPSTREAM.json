@@ -1488,5 +1488,122 @@
   },
   "generated": {
     "src/glsl/builtin_function.cpp": "sdk/mesa/generate_builtins.py; original Mesa compiler and Python generators, all builtin profiles"
+  },
+  "radeonops_round2": {
+    "date": "2026-12-03",
+    "source_version": "Mesa 7.11.2, unchanged radeon/ and r200/ source groups",
+    "build": "HAVE_LIBDRM_RADEON=1 with the complete existing libdrm 2.4.110 radeon source group and its public/internal BO/CS headers; bundled no-libdrm CS_SOURCES omitted as its original Makefile does with RADEON_LDFLAGS",
+    "evidence": "test_mesa_radeon.py preserves DRI1; test_mesa_radeon_gem.py audits raw nm and exercises upstream GEM/CS over the copied process transport",
+    "remaining": "The native classic screen/context adapter still creates a DRI1 screen. Its DRI2 loader/attachment and WGL/provider wiring are not implemented."
+  },
+  "radeonops_round2_continuation": {
+    "date": "2026-12-03",
+    "supersedes": "radeonops_round2.remaining (the DRI2/WGL glue is now present; admission is still incomplete)",
+    "adapter": "sdk/mesa/drivers/radeon/kms.c: real InitScreen2/CreateContext/CreateBuffer/MakeCurrent, GEM attachments, original R100/R200 blit, DDX back PRESENT and ESTALE/BUFFERS retry; private family 23 in the existing classic WGL module",
+    "generated_views": [
+      "sdk/mesa/drivers/radeon/patches/0001-dri2-no-sarea.patch",
+      "sdk/mesa/drivers/radeon/patches/0002-single-buffer-resize.patch",
+      "sdk/mesa/patches/0002-swsetup-defined-member-offset.patch",
+      "sdk/mesa/drivers/radeon/patches/0003-no-depth-renderbuffer.patch"
+    ],
+    "patch_rationale": "Defined null-SAREA, single-buffer and absent-depth member access, and offsetof; no register algorithm or sanitizer exemptions. Vendored source bytes stay pinned.",
+    "evidence": [
+      "tests/host/test_mesa_radeon_gem.py",
+      "tests/host/test_mesa_radeon_kms_wgl.py",
+      "tests/host/test_radeon_kms.py --skip-h1 --gallium-ddx"
+    ],
+    "limits": "Scripted WGL is a protocol test; the LP64 wire wrapper is supplemental. Connected classic CS/DDX lifecycle has no R100/R200 raster oracle, kept-context reset/handback test or read-only capability-context implementation. No support tier raised."
+  },
+  "radeonops_round2_capability": {
+    "date": "2026-12-03",
+    "adapter": "sdk/mesa/drivers/radeon/kms.c: original InitScreen2/CreateContext/CreateBuffer with storage-free renderbuffers for read-only capability queries; only the copied PCI identity is answered locally, all BO/CS/map requests are refused",
+    "isolation": "Capability and rendering screens are distinct; capability construction, queries, sharing, flush, finish and release invoke no device callback. Vblank always uses an operational screen.",
+    "evidence": [
+      "tests/host/test_mesa_radeon_gem.py",
+      "tests/host/test_mesa_radeon_kms_wgl.py"
+    ],
+    "upstream_changes": "None; existing generated-view patches unchanged",
+    "limits": "No admission tier change. Connected classic rendering and lifetime evidence is recorded separately in the continuation report."
+  },
+  "radeonops_round2_connected_classic": {
+    "date": "2026-12-03",
+    "sources": "Existing unchanged Mesa 7.11.2 radeon/r200, libdrm 2.4.110, ATI 6.14.6 and Linux 6.1.100",
+    "host_boundary": "tests/host/radeon_classic_module.py and radeon_kms_wgl_module.c link the normal classic archive and production WGL/GDI with test-only DC/lease and LP64 pointer conversion seams",
+    "model": "tests/host/radeon_kms_classic_model.c: functional fixed-colour/matrix/viewport/triangle/nearest-copy pipeline from pinned Linux packet checker and original Mesa register fields; canonical linear surface representation, not a physical tiling or precision oracle",
+    "evidence": "Six discrete classic boards: three retained-context frames across separate reset and firmware freeze/thaw; fullscreen and clipped-window WGL, visible scanout samples, unchanged gap/outside; independent model pixel and malformed-packet units",
+    "symbol_audit": "Raw classic/TinyGL/WGL closure checked before hiding; one common software renderer from TinyGL",
+    "upstream_changes": "None; no new generated-view patch",
+    "limits": "No admission tier or ID change. Physical tiling/precision, retained-context drawable resize, IGP paths and later admission rows remain open."
+  },
+  "radeonops_round2_tiling_resize": {
+    "date": "2026-12-03",
+    "sources": "Existing unchanged Mesa 7.11.2 radeon_span.c complete radeon_ptr_4byte/radeon_ptr_2byte_8x2/r200_depth_2byte/r200_depth_4byte definitions (host view only); original radeon_prepare_render/radeon_update_renderbuffers/driUpdateFramebufferSize (production)",
+    "host_view": "tests/host/radeon_classic_surface.py: SHA-checked source selections and preserved original license; private consumed type bindings only; no new vendored source bytes",
+    "adapter": "Per-drawable dimensions and staged GEM attachments; optional private cm_resize/module dispatch; same context and original DRI2 stamp invalidation; allocation/query refusal preserves prior drawable, import refusal retains replacement and blocks rendering until retry",
+    "evidence": [
+      "tests/host/test_mesa_radeon_gem.py",
+      "tests/host/test_mesa_radeon_kms_wgl.py",
+      "tests/host/test_radeon_kms.py --skip-h1 --gallium-ddx"
+    ],
+    "upstream_changes": "None; no new generated-view patch; test helper uses four complete unchanged definitions",
+    "limits": "32-bit connected raw colour/texture tiling and retained drawable resize, supplemental LP64 wire/DC seams; floating interpolation remains, not full silicon precision/depth/shader qualification; IGPs and later admission rows remain open; no support tier or ID change"
+  },
+  "radeonops_round2_integer_fragments": {
+    "date": "2026-12-03",
+    "sources": "Existing Mesa 7.11.2 radeon/server/radeon_reg.h, r200/r200_reg.h, original state emitters, span callbacks and retained complete address source views",
+    "host_view": "Host-only CP fragment model: integer colour formats, depth, stencil, alpha, blending and logic masks; actual classic Mesa GEM/CS contexts and ATI CopyRegion scanout checks",
+    "evidence": [
+      "tests/host/radeon_kms_classic_model_test.c",
+      "tests/host/test_radeon_kms.py --skip-h1 --gallium-ddx"
+    ],
+    "upstream_changes": "Listed generated-view 0005-r100-stencil-fallback.patch: original R100's documented unrepresentable GL_DECR/GL_INCR_WRAP use complete existing swrast/span path; recompute existing stencil fallback on op/enable/framebuffer changes. No vendored byte or source pin change, imported unit, new register algorithm or public header.",
+    "limits": "Deterministic host arithmetic, not ASIC raster precision or complete fixed-function qualification. IGPs and later ordered admission rows remain open; no support tier change."
+  },
+  "radeonops_round2_span_audit": {
+    "date": "2026-12-03",
+    "source_units": [
+      "src/mesa/drivers/dri/radeon/radeon_span.c",
+      "src/mesa/drivers/dri/r200/radeon_span.c"
+    ],
+    "generated_view": "sdk/mesa/drivers/radeon/patches/0004-16bit-span-address.patch",
+    "corrections": "Two-byte low X address terms in both macro colour branches; R200 Z16 tile-row pitch divisor and bank parity use 128-byte tile width. Original vendored bytes and hashes unchanged.",
+    "composition": "Both complete span units; generated family directories retain R100/R200 flags and namespace. Host span selection uses the same listed correction.",
+    "evidence": [
+      "tests/host/radeon_kms_classic_model_test.c",
+      "tests/host/mesa_radeon_kms_loader_test.c",
+      "tests/host/test_mesa_radeon_gem.py",
+      "tests/host/test_radeon_kms.py --skip-h1 --gallium-ddx"
+    ],
+    "limits": "Independent raw address/bijection and original CPU RGB565/Z16/Z24/S8 readback; not silicon raster precision or full state qualification. No support tier change."
+  },
+  "radeonops_state_size": {
+    "date": "2026-12-03",
+    "source_version": "Mesa 7.11.2",
+    "generated_patch": "sdk/mesa/drivers/radeon/patches/0006-r100-state-size.patch",
+    "units": [
+      "src/mesa/drivers/dri/radeon/radeon_state_init.c",
+      "src/mesa/drivers/dri/radeon/radeon_swtcl.c"
+    ],
+    "adaptation": "Count the separate four-word ctx screen-scissor batch; invoke the original forced-ZBS pre-emit hook before SW TCL state prediction and reserve/count its repeated emission from the original atom checker. Warning and complete emitters remain intact. Pinned source bytes unchanged.",
+    "evidence": "Connected RV100 scissor/depth boundary fixtures; original warning output is visible and rejects the gate. Native/PE raw nm and complete source compilation remain required."
+  },
+  "radeonops_shared_span_clip": {
+    "date": "2026-12-03",
+    "source_version": "Mesa 7.11.2",
+    "unit": "src/mesa/swrast/s_span.c",
+    "generated_patch": "sdk/mesa/patches/0003-swrast-clip-defined-interpolants.patch",
+    "adaptation": "Only valid fixed RGBA/Z interpolants advance at left clipping, using 64-bit intermediates. Float attributes and reciprocal W apply leftClip once in the existing interpolator. Obsolete index and already-consumed integer texture derivatives are untouched. Overlapping span arrays use memmove. Complete original span pipeline, features and sanitizer coverage retained; vendored bytes and hashes unchanged.",
+    "evidence": [
+      "tests/host/test_mesa_span_clip.py",
+      "tests/host/test_radeon_kms.py --skip-h1 --gallium-ddx"
+    ],
+    "composition": "Every classic native/SDK/PE profile uses the complete generated core unit once. Standalone regression includes that unit without a Mesa library; raw nm precedes collection. Connected classic library raw-nm and PE audits remain required."
+  },
+  "radeonops_gem_texture_factor": {
+    "source_version": "Mesa 7.11.2",
+    "unit": "src/mesa/drivers/dri/radeon/radeon_state_init.c",
+    "generated_patch": "sdk/mesa/drivers/radeon/patches/0007-r100-gem-texture-factor.patch",
+    "adaptation": "Emit existing TEX_PP_TFACTOR after TXCBLEND/TXABLEND in the complete GEM emitter; packet length, reservation and three kernel-mm atom checkers count that one added word. Apply after state-size patch 0006; DRI1 and R200 emitters unchanged.",
+    "evidence": "Connected original Mesa GL_BLEND/GL_COMBINE texture constants, all units, 16/32-bit visuals; exact commands in build/codex/radeonops-report.md. Pinned bytes and hashes unchanged."
   }
 }

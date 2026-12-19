@@ -79,6 +79,8 @@ static int panic_writes; /* fx-legacydrm round 5: inside panic_home */
 static unsigned resource_count, claimed, released, revoked, pcis;
 static struct pci_func pci;
 static bool cursor_conflict, map_failure;
+static bool allow_kms_nomination;
+static unsigned kms_nominations;
 static unsigned marker_size, commits, closes, marker_ios, destroyed;
 static int marker_error;
 static bool short_write;
@@ -314,6 +316,15 @@ static int m_delay(void *ctx, uint32_t us)
 { (void)ctx; model.delays++; if (!model.frozen) model.us+=us; return 0; }
 static void m_drain(void *ctx) { (void)ctx; model.cpu_drains++; }
 static const struct radeon_io io={0,m_read,m_write,m_now,m_delay,m_drain};
+int radeon_kms_host_nominate(const struct fb_device *fb, const struct pci_func *p, uint32_t vram)
+{
+    if (!allow_kms_nomination) return -ENODEV;
+    CHECK(fb==&device && p==&pci && vram==sizeof(model.vram));
+    CHECK(!prepared && !engine.active && !registers && reg_claim<0 && cursor_claim<0);
+    CHECK(!model.trace_count && released==1 && revoked==1);
+    kms_nominations++;
+    return 0;
+}
 static void setup(unsigned bpp)
 {
     bool rgb555=bpp==15;
@@ -337,6 +348,7 @@ static void setup(unsigned bpp)
     register_window=cursor_window=0; decision="pending";
     marker_size=commits=closes=marker_ios=destroyed=0; marker_error=0; short_write=false;
     cursor_conflict=map_failure=false;
+    allow_kms_nomination=false; kms_nominations=0;
     model.regs[CRTC_GEN_CNTL/4]=(1u<<25)|((bpp==16 ? 4u : bpp==24 ? 5u : 6u)<<8);
     if (rgb555) {
         device.green_size=5; device.red_pos=10;
@@ -719,10 +731,17 @@ static void subgroup_gates(void)
         setup(32); pci.device=matches[i].device;
         CHECK(probe(&pci) && chip_group(pci.device)!=RADEON_UNKNOWN && !model.trace_count && !claimed);
         CHECK(display_driver_bind(&device)==&radeon2d_driver);
+        if (chip_group(pci.device)>=RADEON_R300) {
+            allow_kms_nomination=true;
+            model.regs[CRTC_OFFSET/4]=1024;
+            authorized=true;
+            CHECK(!start_with_io(&device,NULL,&io) && kms_nominations==1 && !prepared && !engine.active);
+            CHECK(!strcmp(decision,"kms_nominated") && !model.trace_count);
+        }
     }
     const uint16_t refused[]={0x4336,0x5834,0x5954,0x5955,0x5a62,0x5975, /* UMA/Xpress */
         0x4164,0x4170,0x4e64,0x4a69,0x5569, /* secondary functions */
-        0x7142,0x7100,0x71c0,0x5e48,0xffff}; /* R500, unqualified RV410 */
+        0x7142,0x7100,0x71c0,0xffff}; /* R500 and unknown; every frozen RV410 primary is nominated */
     for (unsigned i=0;i<ARRAY_SIZE(refused);i++) {
         setup(32); pci.device=refused[i];
         CHECK(!probe(&pci) && !display_driver_bind(&device) && !model.trace_count && !claimed);
@@ -962,6 +981,15 @@ int main(void)
     kfam_load(&ckm_module,metas,1,NULL,0);
     resident_surfaces();goldens(); cursors(); faults(); refusals(); charged_loss(); flip_lend(); power_cycle(); firmware_lease();
     setup(32);
+    allow_kms_nomination=true;
+    model.regs[CRTC_OFFSET/4]=1024; /* a layout only the independent KMS driver can replace */
+    CHECK(display_driver_owner()==&pci);
+    authorized=true;
+    CHECK(!start_with_io(&device,NULL,&io));
+    CHECK(kms_nominations==1 && !strcmp(decision,"kms_nominated") && !engine.active && !prepared);
+    CHECK(!claimed || claimed==released);
+    puts("KMS nomination: read-only native layout refusal, released claims, no native engine/2D success PASS");
+    setup(32);
     struct radeon_engine temporary;
     struct fb_device large=device; large.height=1024; large.size=large.height*large.pitch;
     model.regs[CNFG_MEMSIZE/4]=8u*1024u*1024u;
@@ -972,6 +1000,7 @@ int main(void)
     CHECK(!model.trace_count && !claimed);
     const struct { uint16_t id; enum radeon_group group; uint32_t cache; } fixtures[]={
         {0x514c,RADEON_R200,0}, {0x4966,RADEON_R200,0}, {0x5961,RADEON_R200,0},
+        {0x5965,RADEON_R200,0},
         {0x4e44,RADEON_R300,0x20100u}, {0x4e48,RADEON_R300,0x20100u},
         {0x4150,RADEON_R300,0x20100u}, {0x3e50,RADEON_R300,0x20100u},
         {0x4a49,RADEON_R4XX,0x20100u}, {0x5549,RADEON_R4XX,0x20100u}

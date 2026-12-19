@@ -28,6 +28,7 @@
 #include "src/kernel/drivers/video/linuxdrm/adapter.h"
 #include "src/kernel/drivers/video/linuxdrm/kernel.h"
 #include "src/kernel/drivers/video/historical/dma_pool.h"
+#include <ciuki/power_source.h>
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); exit(1); } } while (0)
 
@@ -308,6 +309,10 @@ void klog(const char *fmt, ...)
 }
 int udelay(uint32_t us) { (void)us; return 0; }
 void kpreempt_point(void) { }
+/* fx-radeonops final round: the kernel's power-source record
+ * (core/power_source.c power_source_snapshot, a cache copy). */
+static struct power_source_snapshot power_record;
+void power_source_snapshot(struct power_source_snapshot *out) { *out = power_record; }
 int linuxdrm_init(const struct linuxdrm_platform *p)
 {
     inits++;
@@ -761,6 +766,24 @@ int main(void)
         CHECK(wst.phys_wc_pairs == 0 && wst.phys_wc_refused == 1);
         cpu_pat = true; phys_wc_answer = 0;
     }
+    /* fx-radeonops final round: power_supply_is_system_supplied (Linux 6.1
+     * power_supply_core.c) from the power-source record: no active provider
+     * or an unknown line is Linux's no-supply answer (1); ACPI or APM AC
+     * off-line 0, on-line 1; APM's backup line counts as supplied (1). */
+    CHECK(p->power_supplied);
+    power_record = (struct power_source_snapshot){0};
+    CHECK(p->power_supplied(p->ctx) == 1);
+    power_record.active = true; power_record.provider = POWER_SOURCE_ACPI;
+    power_record.status.ac = 0; CHECK(p->power_supplied(p->ctx) == 0);
+    power_record.status.ac = 1; CHECK(p->power_supplied(p->ctx) == 1);
+    power_record.status.ac = POWER_SOURCE_UNKNOWN; CHECK(p->power_supplied(p->ctx) == 1);
+    power_record.provider = POWER_SOURCE_APM;
+    power_record.status.ac = 0; CHECK(p->power_supplied(p->ctx) == 0);
+    power_record.status.ac = 2; CHECK(p->power_supplied(p->ctx) == 1);
+    power_record.active = false; power_record.status.ac = 0; CHECK(p->power_supplied(p->ctx) == 1);
+    power_record = (struct power_source_snapshot){0};
+    printf("linuxdrm kernel platform (fx-radeonops): power_supplied from the power-source record (no provider or "
+           "unknown 1, AC off-line 0, on-line 1, APM backup 1) PASS\n");
     printf("linuxdrm kernel platform (fx-i915 round 9): user_pin/user_unpin/user_plain on the live process's long-lived "
            "pins (not live, no process, past 4 GiB, the core's error), the memory core's notifier forwarded under the "
            "reservation only while watched (invalidate, release at destroy), pat_enabled from the kernel's PAT, "

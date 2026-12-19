@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * fx-r300 continuation 18 (docs/design/f7-family-radeon-r300.md 21.29): the
- * R300/R4xx module as the display's KMS provider, the owner the ATI 6.14.6
+ * R100–R4xx module as the display's KMS provider, the owner the ATI 6.14.6
  * KMS DDX runs on (lead decision 2026-11-28 16:55: the ATI KMS driver is the
  * 2D owner whenever this path is selected). Unlike the guest owner of
  * owner.h (radeon2d keeps the scanout, the module borrows a 3D heap and the

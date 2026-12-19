@@ -60,7 +60,7 @@ static int cg_drm_wire(void *opaque, cm_exchange exchange, unsigned request, voi
  * extension copies a DRI3 client's pixmap through the window's clip. */
 #define CG_WIRE_DRIVER(family) \
     {.id = (family), .wire_control = cg_drm_wire, .transfer_bytes = 65536u, .window_present = 1u, .buffer_objects = 1u, \
-     .render_node = 1u /* fx-drmrender: every whole Linux 6.1 module has DRIVER_RENDER */}
+     .render_node = 1u /* fx-drmrender: every whole Linux 6.1 module has DRIVER_RENDER */, .retire = cg_drm_retire}
 static const struct cm_driver r300 = CG_WIRE_DRIVER(CG_FAMILY_R300);
 static const struct cm_driver nv30 = CG_WIRE_DRIVER(CG_FAMILY_NV30);
 static const struct cm_driver svga = CG_WIRE_DRIVER(CG_FAMILY_SVGA);

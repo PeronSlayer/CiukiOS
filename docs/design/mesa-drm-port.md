@@ -1590,3 +1590,534 @@ front, ring, `I810_DMA_BUF_NR x I810_DMA_BUF_SZ` buffers and textures), 755-830 
 - Evidence: host (the agp fixture with an i81x GMCH model: the firmware table kept, only the owned range cleared,
   inserts/removes with `i810_write_entry`; the ring model consuming batch buffers and writing the status words); real
   i810/i815 board (no QEMU model).
+
+## fx-radeonops Round 2: the classic real GEM/CS branch (2026-12-03)
+
+The lead selected KMS for R100/R200, with DRI1 retained for failed takeover.
+Mesa 7.11.2 radeon/r200 Makefiles omit bundled CS_SOURCES when linked with
+libdrm_radeon; `radeon_bocs_wrapper.h` selects real GEM constructors under
+HAVE_LIBDRM_RADEON. The build now follows that branch with all six unchanged
+libdrm 2.4.110 radeon units (`radeon/meson.build`). Legacy managers remain
+compiled, and their existing rendering tests pass with the shared dispatch.
+The GEM ioctl/map transport uses copied kernel requests, authentic GEM names
+and real map/unmap errors; a refused unmap retains its callback and extent
+for retry. No DRI1 heap offset is treated as a GEM handle.
+
+The process screen/context adapter still constructs a DRI1 screen. Native
+InitScreen2, DRI2 attachment acquisition/invalidation, renderer selection
+and connected classic WGL/fullscreen/window present remain unimplemented;
+the kernel host selector still keeps these chips on the legacy route.
+The new GEM protocol fixture does not render or qualify those paths.
+
+Primary inputs: [Mesa 7.11.2](https://archive.mesa3d.org/older-versions/7.x/7.11.2/MesaLib-7.11.2.tar.bz2),
+[libdrm 2.4.110](https://dri.freedesktop.org/libdrm/libdrm-2.4.110.tar.xz),
+[DRM primary/master](https://docs.kernel.org/6.1/gpu/drm-uapi.html),
+[Linux 6.1 KMS](https://docs.kernel.org/6.1/gpu/drm-kms.html).
+Exact source branches were read from the retained hash-pinned trees.
+
+The PE-only libdrm binding in `gem_platform.h` uses a private 64-bit off_t
+spelling after Wine's CRT declarations, as the existing Gallium PE module
+does. CRT _off_t/stat layouts and public SDK types remain unchanged.
+libdrm's large-file static assertion is retained; the copied kernel MAP
+request already carries a 64-bit offset.
+
+### Round 2 continuation: classic KMS loader and presentation
+
+The production loader uses the pinned drivers' InitScreen2, CreateContext,
+CreateBuffer and MakeCurrent, with DRI2 buffer callbacks. Client-private
+GEM colour/depth attachments keep application state and the last frame
+independent of a server invalidation. Presentation imports the actual DDX
+back name, uses the driver's original r100/r200 blit vtable to copy the
+selected colour attachment, flushes, then sends the existing PRESENT
+request. ESTALE requests BUFFERS once and retries that same frame against
+the replacement back. Front-buffer flush and double-buffer swap use the
+same path; window clipping remains the kernel DDX's PRESENT_WINDOW work.
+
+Private renderer identity 23 selects this adapter inside the existing
+classic Mesa/WGL library; identity 7 retains DRI1 fallback and identity 11
+retains R300 Gallium. No public SDK or ioctl record changes. A refused BO
+UNMAP retains its original callback and device owner; device close must
+drain these records before releasing that owner. The release API remains
+retryable and a refusal retains the device.
+
+The source oracles are the retained Mesa 7.11.2 radeon_screen.c,
+radeon_common_context.c and radeon_blit.c/r200_blit.c, plus libdrm
+2.4.110 radeon_bo_gem.c/radeon_cs_gem.c. Online checks of the
+[Mesa archive](https://archive.mesa3d.org/older-versions/7.x/7.11.2/MesaLib-7.11.2.tar.bz2),
+[Mesa source browser](https://cgit.freedesktop.org/mesa/mesa/tree/src/glx/dri2_glx.c?h=mesa-7.11.2),
+ATI and libdrm archives were refused; the retained pins control exact
+branches. [DRM primary/master](https://docs.kernel.org/6.1/gpu/drm-uapi.html)
+and [KMS objects](https://docs.kernel.org/6.1/gpu/drm-kms.html) were readable.
+No renderer or register algorithm is replaced by this loader glue.
+
+The continuation's four generated-view corrections are listed in
+`third_party/mesa-7.11.2/RADEON-PATCHES.md` and `CORE-PATCHES.md`:
+null-SAREA member formation, absent single-buffer/depth renderbuffers,
+and standard offsetof for SWvertex. The pinned source bytes stay intact.
+No sanitizer exemption is added. Attachments carry ATI's pre-R600 tiling
+metadata and pitch/height/base alignments; copy-swap also updates the
+private GL front before copying it into the server back.
+
+The private close boundary retains refused UNMAP callback owners and their
+kernel clients in a retry list, drained by later device open/close calls.
+The scripted WGL fixture injects that refusal after context destruction
+and verifies a later metadata query drains it without new GPU work. Its
+native LP64 wire wrapper is explicitly supplemental. `--i386` compiles the
+same loader/WGL units with the production CONTROL_REF pointer conversion;
+`--compile-only` permits building/auditing it in a sandbox without running
+H1. Host i386 builds use glibc's `_FILE_OFFSET_BITS=64`, as libdrm's
+large-file assertion requires; installed SDK and PE type layouts do not
+change. Native capability-context creation still refuses read-only layouts;
+a hardware-free classic capability adapter remains required.
+
+The connected fixture loads a hidden classic-library boundary into the
+actual Linux/ATI host model. It validates real context creation, GEM tiling,
+CS verification/CP execution and DDX PRESENT on six older boards. This
+model does not decode their classic raster commands; no classic pixel,
+kept-context reset or hardware result is inferred. Those are admission
+gaps, along with the later numbered obligations in the implementation
+report. The generated hardware-support descriptor records this protocol evidence;
+its existing partial tiers and ID set remain unchanged.
+
+The continuation's mapping audit also found Gallium's shared transport
+cleared its saved UNMAP callback before the kernel accepted the release.
+It now clears the record only on success. Its private cg_drm_retire refuses
+an owner with an active screen descriptor, then drains saved mappings by
+exact address/extent/callback after descriptor close. The shared BO-family
+wire descriptors use the same private cm_device retirement callback as
+classic Radeon. This covers Radeon r300 without creating another resource
+manager; the existing shared NV30/SVGA/i915 descriptors inherit the same
+lifetime rule. The native fixture checks refusal, retry, descriptor-slot
+reuse and isolation between owners. Source rationale: [mmap/munmap lifetime
+and return values](https://www.kernel.org/doc/man-pages/online/pages/man2/munmap.2.html)
+and libdrm 2.4.110's direct munmap binding. No upstream bytes change.
+
+An additional identity cross-check found native pre-R300 nomination omits
+RV280 5965 (present in both pinned Linux and Mesa R200 tables). RN50 515e
+and 5969 also lack native nomination; pinned Mesa radeon_screen.c:585–592
+explicitly refuses their context screen flags. That upstream 3D refusal
+must stay intact; their 2D nomination/coverage is a separate question.
+No ID or support tier is added by this continuation.
+
+## fx-radeonops Round 2 continuation: classic capability contexts
+
+Research decision (2026-12-03): a QUERY layout already carries the PCI
+identity. Mesa 7.11.2 `radeon_screen.c:1598-1854` needs only that identity
+for pre-R300 InitScreen2. libdrm 2.4.110's GEM BO/CS constructors allocate
+process bookkeeping; `rcommonInitCmdBuf` accepts refusal of GEM_INFO.
+Consequently the capability loader can use the original screen/context
+constructors, answer only the copied identity locally, and refuse every
+storage or command operation. CreateBuffer supplies an empty framebuffer
+for Mesa queries/flush/finish, without DRI2 attachment acquisition or a GEM
+object. Its zero-sized renderbuffers are never presentation targets.
+Capability and rendering screens must not alias, even with the same owner.
+
+References: [DRM primary/client authentication](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication),
+[Mesa 7.11.2 release](https://archive.mesa3d.org/older-versions/7.x/7.11.2/MesaLib-7.11.2.tar.bz2),
+[libdrm 2.4.110](https://dri.freedesktop.org/libdrm/libdrm-2.4.110.tar.xz).
+The Linux documentation was read online; archive/source browser access was
+refused, so the exact constructors were checked in the retained pinned
+trees. This is query-only platform glue, not a successful GEM placeholder.
+
+The next connected test uses a host-only R100/R200 functional pipeline,
+`tests/host/radeon_kms_classic_model.[ch]`. Packet parsing and vertex formats
+follow pinned Linux `r100_packet3_check`/`r100_get_vtx_size` and the original
+Mesa register headers. It models fixed unlit colour, matrix/viewport,
+triangles and the nearest textured rectangles used by the original blit
+vtable. Its expected scanout samples are independently specified by the
+fixture. It deliberately represents tiled surfaces in canonical linear
+storage; this validates draw/blit/dataflow, not the physical macrotiling
+address swizzle or hardware precision. Unsupported packet/vertex/storage
+requests record an error. This test abstraction does not change or disable
+any production feature, and cannot alone close classic raster admission.
+The copied command-stream trace used during investigation is temporary.
+
+The connected native bridge now keeps one original classic context for
+three frames: before a forced hang, after the original module's reset at
+the same display publication, and after firmware freeze/thaw with the same
+server/epoch. Its supplemental display facade performs the existing
+framebuffer-generation carry on resume. It retains the render reservation
+through the cycle: dropping that reservation legitimately releases the
+server back. No reset or suspend success is synthesized by the fixture.
+
+The host classic module also links production WGL and GDI service units
+with a test-only DC/lease facade (`radeon_kms_wgl_module.c`). Actual classic
+GEM/CS and the authenticated provider serve fullscreen and window swaps.
+The window PRESENT record retains the handle until PRESENT_WINDOW copies
+two disjoint visible boxes; a gap and the outside retain their previous
+pixels. Only the LP64 CONTROL_REF pointer conversion and display/DC service
+are substituted. This is supplemental connected evidence, not the i386 H1
+process-mapping gate or a physical-board result. No CPU presentation
+fallback is accepted. Raw nm audits the classic archive, TinyGL and every
+WGL/GDI fixture object before symbol hiding. TinyGL already owns the common
+software renderer, so this composition links no second renderer.c copy.
+The installed module and public SDK ABI are unchanged by this host fixture.
+
+Exact test files are `test_mesa_radeon_gem.py`,
+`test_mesa_radeon_kms_wgl.py` and `test_radeon_kms.py --skip-h1 --gallium-ddx`.
+The independent model unit covers interpolated triangle pixels, packed
+RGBA/BGRA order, RV100's SE viewport after software TNL, nearest rectangle
+copy bytes, malformed arrays and an unsupported packet. Kernel checker
+semantics are still the pinned Linux 6.1.100 code. The connected model
+covers six discrete classic boards at 32 bpp; scripted loader/WGL tiers
+cover additional visuals. Classic physical tiling/precision, drawable
+resize with a retained context and integrated-chip admission remain open.
+The current report records exact verification results and lead reruns.
+
+## fx-radeonops continuation: raw tiled storage and retained drawable resize
+
+Recorded 2026-12-03. This supersedes only the canonical-surface and missing
+resize statements of the preceding continuation; whole-family admission is
+still incomplete. The ownership decision remains KMS for R100 through R4xx.
+
+Primary inputs are the pinned [Mesa 7.11.2 release](https://archive.mesa3d.org/older-versions/7.x/7.11.2/MesaLib-7.11.2.tar.bz2),
+`radeon/radeon_span.c:71-119,450-529` and
+`radeon/radeon_common_context.c:513-784`, [libdrm 2.4.110](https://dri.freedesktop.org/libdrm/libdrm-2.4.110.tar.xz)
+`radeon_bo_gem.c`, ATI 6.14.6's retained DRI2 buffers and
+[Linux KMS](https://docs.kernel.org/6.1/gpu/drm-kms.html). Online archive and
+source-browser access was refused; the retained hash-pinned source controls
+the exact algorithms. The Resource Kit display overview was consulted for
+the existing initialization fallback policy, without copying private media.
+
+The host compilation helper `tests/host/radeon_classic_surface.py` selects
+four complete, unchanged Mesa span address definitions, verifies their source
+hash and preserves their original notice: `radeon_ptr_4byte`,
+`radeon_ptr_2byte_8x2`, `r200_depth_2byte`, `r200_depth_4byte`. Native host
+records replace only the consumed GL/BO types. This is a test-only source
+view, with one public wrapper; it is never linked into the installed driver.
+Colour writes and texture reads in the classic CP model now honor raw
+macro/micro tiling flags. Golden address fixtures cover bank XORs and
+macro rows; a complete 32-bit surface proves bijection, and independent raw
+texture rows prove tiled sampling. Shared triangle edges are half open,
+so the rectangle's diagonal is written once. Interpolation remains floating
+point: this is not complete silicon precision or depth/shader evidence.
+The connected tests exercise 32-bit colour on the six discrete classic
+boards, including reset, firmware handback and fullscreen/window WGL.
+
+Production `kms.c` now owns dimensions and attachments per drawable, while
+sharing the original screen/BO manager. Private `cm_resize` is an optional
+GL-module operation, with EOPNOTSUPP for a module lacking that operation;
+no installed SDK or kernel wire record changes. WGL invokes it before
+following a resized drawable's existing lease. Staged GEM attachments and
+BUFFERS query refusals preserve the preceding drawable. Successful staging
+increments the DRI2 stamp and calls original `radeon_prepare_render` /
+`radeon_update_renderbuffers` / `driUpdateFramebufferSize`, retaining the GL
+context, viewport and shared objects. A refused upstream import retains the
+replacement storage, refuses rendering and retries invalidation on the next
+resize; it never reports successful replacement of a missing attachment.
+
+Scripted loader tests cover single/double-buffer visuals, depth/no-depth,
+growth/shrink, allocation/query/import refusal and retry. WGL retains its
+same context across growth/shrink. The connected classic fixture resizes
+one window drawable 320x240 -> 130x70 -> 402x302 -> 320x240 and checks the
+actual ATI scanout after every draw/present, plus unchanged outside pixels.
+The LP64 native display/DC/wire facade remains supplemental. Official H1,
+i386 execution and LeakSanitizer remain outside-sandbox lead reruns.
+
+The next device-coverage admission row is RS100/RS200/RS300 IGP ownership: Linux's
+`r100_vram_init_sizes`/`r100_mc_init` obtains stolen memory size/base from
+NB_TOM, unlike the discrete BAR-only fixture. The existing identity filter
+still refuses IGPs. No stolen-memory/cache, host-bridge or IGP lifecycle
+qualification follows from the new discrete tests. The remaining ordered
+rows, exact commands and limitations are in the continuation report.
+
+## fx-radeonops continuation: 16-bit span address audit
+
+Recorded 2026-12-03. Before extending the classic raster fixture, the pinned
+Mesa 7.11.2 `radeon_span.c:490-529` was checked for 16-bit address uniqueness.
+Its macro+micro branch drops X bit 2 and its macro-only branch overlaps X
+bits 3 and 4: both end with a four-byte low-X step copied from the 32-bit
+function. For example, macro+micro maps x=0 and x=4 to the same byte; the
+macro-only branch maps x=8 and x=16 to byte 32. Neither is an admissible
+two-byte pixel layout. The micro-only and linear branches already use a
+two-byte step. The 8x2 microtile contains 16 pixels in 32 bytes, so its low
+three X bits occupy byte bits 1-3; the macro-only branch's low four X bits
+occupy byte bits 1-4, below its existing X-bit-4 term at byte bit 5.
+
+The full byte-uniqueness audit also found that `r200_depth_2byte` counts
+128-byte-wide tiles using a 256-byte pitch divisor: x=64,y=0 aliases
+x=0,y=16 at pitch 256. Its low address bits describe 64x16 two-byte pixels,
+or 2048 bytes per tile. The tile-row count and bank parity must therefore
+both use pitch/128, as the 32-bit depth function already does for its
+32x16 four-byte tiles. The audit covers multiple pitches and full tile rows.
+
+Listed generated-view patch `0004-16bit-span-address.patch` corrects those
+two low-X terms and the two depth pitch divisors in both complete classic
+span units, without replacing their remaining address, span, format or
+depth algorithms. Vendored bytes
+and hashes remain unchanged. The recipe preserves the R100/R200 source
+directory in generated paths so the R200 unit retains its namespace and
+depth implementation. Independent golden offsets, whole-surface byte
+uniqueness and actual Mesa RGB565/depth readback are the required host
+checks; these do not establish silicon raster precision or full state
+coverage, which remains a separate admission obligation.
+
+Primary inputs researched online: [Mesa 7.11.2 release](https://archive.mesa3d.org/older-versions/7.x/7.11.2/MesaLib-7.11.2.tar.bz2),
+[AMD R5xx acceleration specification](https://xorg.freedesktop.org/docs/AMD/old/R5xx_Acceleration_v1.5.pdf),
+and [Linux KMS framebuffer metadata](https://docs.kernel.org/6.1/gpu/drm-kms.html).
+The archive/source-browser and AMD PDF endpoints were inaccessible. The exact
+retained Mesa source, its stated 8x2 tile geometry and pixel byte counts
+support this source correction; no new ASIC register rule is inferred from
+unreadable manuals. The report records verification and remaining gaps.
+
+## fx-radeonops continuation: classic integer fragment tests
+
+The next host evidence step exercises the complete existing Mesa 7.11.2
+radeon/r200 GEM/CS producer with depth, alpha and blending enabled, including
+RGB565. The connected CP model decodes the retained register vocabulary in
+`radeon/server/radeon_reg.h` and `r200/r200_reg.h`: RB3D_CNTL, ZSTENCILCNTL,
+STENCILREFMASK, PP_MISC, PLANEMASK, ROPCNTL, BLENDCNTL and the separate R200
+ABLENDCNTL/CBLENDCNTL. Viewport Z must be transformed along with XY before
+normalized depth conversion. Raw depth uses the same complete pinned span
+address functions as the prior byte-layout checks.
+
+Primary sources researched are the [Mesa 7.11.2 release](https://archive.mesa3d.org/older-versions/7.x/7.11.2/MesaLib-7.11.2.tar.bz2),
+the [OpenGL 1.3 specification](https://registry.khronos.org/OpenGL/specs/gl/glspec13.pdf)
+(per-fragment alpha, stencil, depth and blending operations),
+[Linux 6.1 KMS](https://docs.kernel.org/6.1/gpu/drm-kms.html) and
+[Linux r100.c](https://raw.githubusercontent.com/torvalds/linux/v6.1/drivers/gpu/drm/radeon/r100.c).
+The exact stable 6.1.100 table/checker and Mesa emission code are read from
+the retained hash-pinned sources; online v6.1 is a cross-check, not a
+replacement pin. Archive and AMD manual endpoints remain inaccessible.
+
+The independent packet tests use fixed expected packed colours, all integer
+depth/alpha compares, stencil fail/depth-fail/pass operations and write masks,
+blend arithmetic and masked logic. Connected tests must read actual original
+Mesa spans and the final programmed scanout through ATI CopyRegion. The
+16-bit scanout fixture must decode the programmed CRTC pixel width rather
+than assume four bytes per pixel. Those model/scanout changes are host-only;
+the separately listed R100 fallback correction below changes the installed
+classic driver's selection of its existing raster path.
+Deterministic host blend rounding and floating interpolation do not qualify
+undocumented silicon raster precision, dithering, multisampling, full texture
+combiners or all fixed-function states. Those remain explicit admission gaps.
+
+The connected S8 boundary tests exposed a retained R100 erratum rather than
+a new register encoding: `radeon_screen.c:612-619` sets
+RADEON_CHIPSET_BROKEN_STENCIL on original R100, and
+`radeon_state.c:1259-1286` documents that DEC and INC_WRAP decrement with
+wrap, while DEC_WRAP inverts. Its workaround maps GL_DECR_WRAP to DEC
+correctly, but maps GL_INCR_WRAP to saturating INC; GL_DECR remains wrapping.
+Thus GL_INCR_WRAP at 255 and GL_DECR at zero violate the OpenGL 1.3 integer
+stencil operations. The exact source is the retained 7.11.2 release; the
+same original source comment is available in the
+[upstream-source mirror](https://sources.debian.org/src/mesa/7.7.1-6/src/mesa/drivers/dri/radeon/radeon_state.c/)
+(7.7.1 corroboration only, not a new pin).
+
+Listed generated-view correction `0005-r100-stencil-fallback.patch` uses
+the driver's existing RADEON_FALLBACK_STENCIL transition and complete Mesa
+swrast/span path when stencil is enabled on that flagged ASIC and any
+front/core-back/EXT-back state requests GL_DECR or GL_INCR_WRAP. It recomputes
+that condition on both
+stencil-operation and enable changes, including framebuffer updates, so a
+previous refusal/fallback cannot remain latched after a valid GPU state
+returns. No client feature is removed and no stencil algorithm is rewritten.
+All other chips retain their original selection. Raw model tests encode
+the documented ASIC opcode aliases separately; connected GL tests must
+still require the correct GL result, including both endpoint values and
+partial write masks. This correction is required before counting the S8
+boundary checks as successful client behavior.
+
+
+## fx-radeonops continuation: fixed-grid and quantization boundary fixtures
+
+Recorded 2026-12-03. Pinned Mesa 7.11.2 `radeon/server/radeon_reg.h:1695-1740`
+and `r200/r200_reg.h:219-265` define the same setup precision, rounding,
+pixel-center, face and shade fields. Both original state initializers
+select truncation to eighth-pixel positions and the OpenGL pixel center.
+The host CP reference now snaps coordinates to the selected grid and
+uses signed integer edge determinants for coverage, retaining floating
+barycentric interpolation only after coverage. It consumes face culling,
+last-vertex flat colour and inclusive top-left/bottom-right scissor state.
+The R100 disabled-scissor path ignores stale rectangle registers, as its
+original `radeonEmitScissor` only clears PP_CNTL.SCISSOR_ENABLE.
+
+Raw literal packets cover all four precision and four rounding selectors,
+half-grid ties, both windings, independently enumerated full 8x8 coverage
+masks across an eighth-pixel boundary, cull sides, flat colour, scissor
+endpoints and the binary32 neighbours of the Z16/Z24 half-depth tie.
+Nearest-even reference conversion is explicit and does not inherit the
+host floating-point rounding environment. These rounding tie rules are
+host reference choices where the register names do not specify silicon
+behaviour; they are not a silicon-accuracy claim.
+
+The connected seven-board/four-visual fixture additionally uses the
+original Mesa GL entry points for 26 colour quantization boundary values,
+33 depth samples over ordinary/fractional/reversed depth ranges, scissor
+isolation with an unchanged neighbour, front/back culling and flat shading.
+Tiny triangles and a one-pixel scissor bound their work without changing
+any production renderer or feature. CPU span depth readback tolerates half
+a depth integer step plus 2^-22 for the original binary32 viewport/readback
+arithmetic; raw integer half-depth cases separately require exact words.
+Existing GEM/CS, GPU state counters and actual ATI PRESENT remain gates.
+
+Primary sources researched online:
+[OpenGL 1.3](https://registry.khronos.org/OpenGL/specs/gl/glspec13.pdf)
+(sections 2.10.1, 2.13.7, 3.5.1 and 4.1),
+[Mesa 7.11.2](https://archive.mesa3d.org/older-versions/7.x/7.11.2/MesaLib-7.11.2.tar.bz2),
+[AMD R3xx register reference](https://www.x.org/docs/AMD/old/R3xx_3D_Registers.pdf),
+[AMD acceleration specification](https://www.x.org/docs/AMD/old/R5xx_Acceleration_v1.5.pdf).
+OpenGL was readable; the archive/manual endpoints refused access. Exact
+R100/R200 fields and emitted states were checked in the retained source;
+R3xx documentation cannot establish pre-R300 silicon rounding. Full
+texture/combiners/filtering/mipmap, lighting/fog, clipping, other primitive,
+dither/multisample and hardware interpolation/precision coverage remains
+an admission obligation. No production feature or support tier changes.
+
+
+The one-pixel CPU depth readback additionally exposed the reference's
+incorrect linear R100 depth addressing. Its original attachments carry
+macro+micro flags (`kms.c:110-125`), and the complete original
+`radeon_span.c:773-814` uses those tiled helpers for depth too; the emitted
+R100 DEPTHPITCH contains only the pitch (`radeon_state_init.c:456-480`).
+The host surface selector now supplies that implicit depth tiling while
+retaining R200's separate always-tiled depth functions. Raw integer depth
+fixtures use valid 256-byte tiled pitches. A large uniformly drawn region
+had hidden this address mismatch; a scissored single-pixel GL depth read
+must now observe the exact addressed sample. No production span, loader,
+shader or DRM source is changed by this reference correction.
+
+
+The expanded RV100 state transitions exposed an original SW TCL command
+prediction undercount. `radeon_state_init.c:398-416,499-513` counts the
+first ctx batch but omits its separate four-word screen-scissor batch.
+`radeon_context.c:164-171` forces ZBS dirty on every EmitState; SW TCL
+flush (`radeon_swtcl.c:304-328`) and VbufPrim (`radeon_ioctl.c:127-140`)
+each emit it. Listed generated-view `0006-r100-state-size.patch` counts
+the scissor batch, preserves the first batch's exact reservation, invokes
+the existing pre-emit hook before prediction and includes the repeated
+ZBS atom's actual checker size in reservation and prediction. It retains
+WARN_ONCE and every original emitter. The connected gate must reject a
+command-size-underprediction warning, including successful pixel draws.
+Complete-source native/PE compilation and raw nm remain gates; neither
+this correction nor the precision fixtures close the later admission rows.
+
+## fx-radeonops continuation: homogeneous clipping and primitive precision
+
+Recorded 2026-12-03 after `date -Is`. The next precision fixtures follow
+[OpenGL 1.3](https://registry.khronos.org/OpenGL/specs/gl/glspec13.pdf),
+sections 2.6.1, 2.11 and 3.5.1: clip homogeneous triangles before division,
+retain the original flat provoking colour through clipping and alternate
+triangle-strip winding. Depth remains linear in window coordinates. These
+are host reference/producer checks, not undocumented silicon tie rules.
+The retained Mesa 7.11.2 `radeon_swtcl.c:259-296` and
+`r200_swtcl.c:242-277` distinguish clip W from reciprocal W and projected
+coordinates; their original complete TCL and swrast paths remain selected
+by the production driver. Pinned register headers define the primitive and
+coordinate-format selectors. Online release/manual endpoints were attempted
+but inaccessible; their local hash-pinned bytes remain authoritative.
+
+The host model must reject nonfinite input before conversion, clip all six
+canonical planes before projecting a TCL triangle, and retain smooth
+varyings at generated vertices. Independent literal packets and connected
+GL calls must exercise outside/crossing/on-plane geometry, negative/zero W,
+strip parity, fans, degenerate primitives and exact depth/interpolation
+samples. No production feature, ABI, PCI admission or memory limit changes.
+Full texture/filter/combiner, lighting/fog, dither/multisample and silicon
+intermediate precision remain explicit obligations until separately tested.
+
+The general Mesa `glVertex4f` producer uses R100 format `0x800443c9`,
+including an inactive normal, secondary colour, ST0/Q0 and ST1/Q1. The
+model now consumes those fields in original `radeon_maos_vbtmp.h` order;
+R200 colour/component counts follow `r200_get_vtx_size_0` and its register
+header. Independent complete-record packets and truncated/nonfinite input,
+matrix and viewport cases must pass before connected results count.
+Lighting and secondary colour/fog are still explicit model refusals.
+
+The original R100 `radeonUpdateWindow` adds SUBPIXEL_X/Y=0.125
+(`radeon_state.c:1392-1422`); R200's `r200UpdateWindow` does not. In this
+model's half-pixel sample convention the clipped ramp's literal weights
+are therefore 35/128 and 37/128 on the three R100-class fixtures, versus
+9/32 and 9/32 on the four R200-class fixtures. The connected test checks
+those emitted-state results in RGB8888 and RGB565, without widening a
+tolerance or treating this as physical subpixel calibration. Real ASIC
+sample locations and intermediate precision still require a distinct
+oracle. Fragment-state loops scissor draws and clears to the sampled
+interior pixel after one full black clear; final ATI PRESENT still draws
+and verifies the complete frame. This bounds host work without changing
+the installed renderer, its features or the checked states.
+
+The full normal matrix then exposed an additional shared Mesa 7.11.2
+fallback defect: `s_span.c:767` advances an uninitialized legacy colour
+index derivative even for an RGBA span. The whole `clip_span` class also
+advances inactive fixed colour/texture fields, shifts overlapping arrays
+with memcpy, and treats SPAN_* flags as fragment-attribute bits before
+the later interpolators apply leftClip again. The original producers and
+consumers (`s_tritemp.h`, `s_triangle.c`, `s_span.c:166-202,374-400,454-569`)
+define which fields are valid: fixed RGBA/Z under their masks, float
+attributes under active-attribute records, integer texture coordinates
+consumed by the triangle sampler before RGBA-span dispatch. No producer
+initializes or consumes the obsolete index derivative.
+
+Listed shared-core patch `0003-swrast-clip-defined-interpolants.patch`
+must advance only valid fixed interpolants with a wide intermediate,
+leave float starts for the existing leftClip-aware interpolators, apply
+the same offset to reciprocal W there, and use memmove for array shifts.
+It removes no rendering path or feature. Independent fixtures must cover
+inactive poisoned fields, exact fixed colour/depth progression, float
+varying/reciprocal-W progression once, overlapping precomputed arrays,
+and clip rejection/edges. Compile the complete core unit once per library,
+retain vendored hashes, list the patch in CORE-PATCHES/UPSTREAM, and keep
+ASan/UBSan and symbol audits. Primary research: the
+[Mesa release index](https://archive.mesa3d.org/older-versions/7.x/7.11.2/)
+was readable; source browser endpoints were inaccessible. The exact
+retained release supplies every inspected producer and consumer.
+### fx-radeonops continuation: texture sampling and combiner reference
+
+Recorded after `date -Is` returned `2026-12-03T18:29:13+01:00`.
+The next host precision gate consumes the emitted R100/R200 sampler and
+combiner registers instead of treating TEX0 as an unconditional colour copy.
+Primary inputs are [OpenGL 1.3](https://registry.khronos.org/OpenGL/specs/gl/glspec13.pdf)
+sections 3.8.7, 3.8.8 and 3.8.12, the retained complete
+[Mesa 7.11.2 release](https://archive.mesa3d.org/older-versions/7.x/7.11.2/)
+`radeon/server/radeon_reg.h:1216-1508`, `r200/r200_reg.h:827-1435`,
+`radeon_texstate.c:263-550` and `r200_texstate.c:304-724,980-1050`.
+The specification and release index are readable online; the ATI archive,
+Linux stable browser and AMD R3xx/R5xx manual endpoints refused access.
+The retained pinned sources control exact register layouts. No R3xx manual
+is used to infer undocumented R100/R200 arithmetic.
+
+The host reference retains each unit's STRQ through homogeneous clipping,
+uses reciprocal-W interpolation and the selected projective divisor, and
+checks nearest/linear single-level 2D filtering, wrap/border addressing,
+format conversion and the original fixed-function combiner instructions.
+Independent literal packets and connected original GL calls must agree on
+explicit expected samples. Unsupported mip, anisotropic, cube/volume,
+texture-generation/matrix and shader paths remain named refusals until
+their reference coverage exists; no production driver feature is disabled.
+Double precision in this functional oracle does not establish ASIC
+intermediate precision, sample locations or tie behavior. Admission and the
+later ordered obligations remain open until all their gates are met.
+
+### fx-radeonops resume: R100 GEM texture environment constant
+
+The connected GL_BLEND texture fixture returned only primary*(1-texture),
+omitting environment*texture. Exact Mesa 7.11.2 `radeon_tex.c:257-279`
+updates `TEX_PP_TFACTOR`, and the DRI1 emitter writes it, but
+`radeon_state_init.c:614-667`'s GEM emitter writes just TXCBLEND/TXABLEND
+and omits the adjacent TFACTOR. Its zero register explains the independently
+predicted missing term. This is a production emitter defect, not permission
+to change the expected GL value or synthesize the constant in the host model.
+
+Listed generated-view `0007-r100-gem-texture-factor.patch` emits that existing
+third atom word in the same contiguous packet, extending its length and exact
+reservation by one. All three kernel-mm texture checkers gain the same word;
+the DRI1 emitter and R200's separate TFACTOR atom remain unchanged. The recipe
+applies this after the existing state-size correction to the whole original
+unit. Required tests include original GL environment/GL_COMBINE constants on
+all three units, transitions/reload, 16/32-bit output, command-size warnings,
+raw nm and complete native/PE compilation. No new register recipe or ABI.
+Primary sources: [OpenGL 1.3 texture environments](https://registry.khronos.org/OpenGL/specs/gl/glspec13.pdf)
+and the retained [Mesa 7.11.2 release](https://archive.mesa3d.org/older-versions/7.x/7.11.2/).
+
+R200's subsequent connected run exposes a distinct reference-model error.
+Original `r200_texstate.c:1226-1402` sets TEXGEN_TEXMAT_ENABLE even for
+`case 0`, ordinary coordinate passthrough. `r200_state_init.c:1523-1538`
+initializes CTL_2's four component selectors and CTL_3's original-coordinate
+routes, alongside CTL_1's generated-input routes. An enabled block with all
+four passthrough components and the original unit route is supported by the
+single-level host reference; the enable bit alone is no refusal criterion.
+Literal TCL packets distinguish enabled and disabled passthrough from
+generated components, an active matrix and unsupported original-coordinate
+routing. No production R200 source or capability is changed by this model
+correction; general texgen/matrix reference coverage remains open.

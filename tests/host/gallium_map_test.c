@@ -338,30 +338,58 @@ int main(void)
     refusals();
     present();
 
-    /* The client closes with a live mapping (the lease ends): its pages
-     * are revoked, the layer's vma closes, the object goes with the file;
-     * the process's mapping stays until it exits, and its accesses are
-     * refused. */
+    /* (1) The library's close with a live mapping: cm_device_close
+     * retires the device's saved mappings (cg_drm_retire: UNMAP while the
+     * authenticated client is still open) before its CLOSE, so no saved
+     * release callback outlives the device that owns it. */
     uint64_t off;
     uint32_t h = create(2 * PAGE, CIUKIMAP_TT, &off);
     (void)h;
     volatile uint32_t *p = cg_drm_mmap(NULL, 2 * PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, off);
     CHECK(p != MAP_FAILED);
     p[0] = 5;
-    unsigned destroyed = info().destroyed;
+    unsigned unmaps = counters().unmaps;
     cg_drm_close(fd);
     t_device_close(dev);
+    CHECK(kernel_files_open() == 0 && !kernel_client_open());
+    CHECK(counters().records == 0 && counters().slots == 0 && counters().unmaps == unmaps + 1);
+    printf("client close with a live mapping: the library retires it (UNMAP before CLOSE), no record left PASS\n");
+    window();
+
+    /* (2) The lease ends with a live mapping (revoke, then the display
+     * worker's reap): its pages are revoked, the layer's vma closes, the
+     * object goes with the file; the process's mapping stays until it
+     * exits, and its accesses are refused. The library's later close
+     * cannot release a mapping of a client the kernel no longer has: it
+     * drops the saved release and frees the device (LSan checks it). */
+    dev = t_device_open(0);
+    CHECK(dev && kernel_files_open() == 1);
+    d = t_device_context(dev, 1, 8, 8);
+    CHECK(d);
+    fd = cg_drm_open(d);
+    CHECK(fd >= 0);
+    h = create(2 * PAGE, CIUKIMAP_TT, &off);
+    p = cg_drm_mmap(NULL, 2 * PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, off);
+    CHECK(p != MAP_FAILED);
+    p[0] = 5;
+    kernel_revoke();
+    kernel_reap();
     CHECK(kernel_files_open() == 0 && !kernel_client_open());
     uint32_t v;
     unsigned refusals = counters().refusals;
     CHECK(!try_load(&p[0], &v) && counters().refusals == refusals + 1);
     CHECK(counters().records == 1 && counters().slots == 1);
+    /* cm_device_close: cg_drm_retire's UNMAP is refused EACCES (drm.c: no
+     * client), the saved release is dropped and the device is disposed. */
+    cg_drm_close(fd);
+    unmaps = counters().unmaps;
+    t_device_close(dev);
+    CHECK(counters().unmaps == unmaps && counters().records == 1 && counters().slots == 1);
     kernel_process_exit();
     CHECK(counters().records == 0 && counters().slots == 0);
-    (void)destroyed;
-    window();
-    printf("client close with a live mapping: pages revoked, the vma closed before the file's release, accesses "
-           "refused until the process exits; the record goes with the process's mapping PASS\n");
+    printf("lease end with a live mapping: pages revoked, the vma closed before the file's release, accesses "
+           "refused until the process exits; the record goes with the process's mapping; the library's close "
+           "frees its device PASS\n");
     kernel_down();
     printf("gallium client mappings (end to end, -m32) PASS\n");
     return 0;
