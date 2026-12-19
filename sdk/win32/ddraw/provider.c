@@ -63,6 +63,34 @@ static void end(struct dd_device *d, struct dd_object *o, DWORD depth) {
     dd_release(&o->interfaces[0]);
   dd_release(&d->base.interfaces[0]);
 }
+/* fx-d3dctx: the provider choice of the process, recorded where fx-d3dquery
+ * round 2 (9fefc6aa5) moved it: the first open of a root's private Wine
+ * provider. Before, Wine's DirectDraw recorded it once per process when the
+ * QueryInterface handover created its object (platform patch, main.c
+ * ddraw_ciuki_authored: "direct3d:wined3d-gl" or
+ * "direct3d:authored-fallback-gl-refused"); that path no longer runs for a
+ * public authored root, so a Direct3D 3-7 process's log said nothing about
+ * which provider it got (acc-d3dsav-d3d7 waited for the record). Here:
+ * accepted, WineD3D on the GL provider; refused (ciuki_provider_open's
+ * DDERR_UNSUPPORTED: the GL provider refused WineD3D, its NO3D root is
+ * released), the authored Direct3D without a HAL; no provider (wineddraw.dll
+ * or its entry missing, or a table of another version), the same fallback.
+ * Busy, lost or out-of-memory opens are retried and decide nothing. The
+ * first decision of the process is recorded, and again each later one that
+ * differs from the last recorded (another root, or the same root on another
+ * display), at most DD_PROVIDER_CHOICE_RECORDS lines per process. The low
+ * byte is the last recorded choice, the rest the count; the DD lock is held. */
+#define DD_PROVIDER_CHOICE_RECORDS 8u
+DWORD dd_provider_choice;
+static void choice_record(DWORD choice) {
+  static const char *const names[4] = {0, "direct3d:wined3d-gl", "direct3d:authored-fallback-gl-refused",
+                                       "direct3d:authored-fallback-no-provider"};
+  DWORD last = dd_provider_choice & 0xffu, count = dd_provider_choice >> 8;
+  if (choice == last || count >= DD_PROVIDER_CHOICE_RECORDS)
+    return;
+  dd_provider_choice = (count + 1) << 8 | choice;
+  w32_diag("load", "ddraw.dll", names[choice]);
+}
 DDRESULT dd_provider_open(struct dd_device *d) {
   if (d->provider_busy)
     return DDERR_SURFACEBUSY;
@@ -91,12 +119,13 @@ DDRESULT dd_provider_open(struct dd_device *d) {
   const struct dd_provider_ops *ops = d->provider_ops;
   DWORD depth = begin(d, 0);
   DDRESULT r = 0;
-  BOOL refused = 0;
+  BOOL refused = 0, absent = 0;
   if (!existing) {
     dd_provider_get_ops get = dd_wine_proc("ciuki_ddraw_provider");
     ops = get ? get(DD_PROVIDER_VERSION, sizeof(*ops)) : 0;
     const struct dd_provider_budget budget = {d, account};
-    r = valid(ops) ? ops->open(driver, modern, &budget, &root) : DDERR_UNSUPPORTED;
+    absent = !valid(ops);
+    r = absent ? DDERR_UNSUPPORTED : ops->open(driver, modern, &budget, &root);
     refused = r == DDERR_UNSUPPORTED;
   }
   if (r >= 0 && !root)
@@ -126,6 +155,8 @@ DDRESULT dd_provider_open(struct dd_device *d) {
     d->provider_refused_driver = driver;
     d->provider_refused_display = snapshot;
   }
+  if (!existing && (r >= 0 || refused))
+    choice_record(r >= 0 ? 1u : absent ? 3u : 2u); /* fx-d3dctx */
   /* end expects the lock to still be suspended. */
   dd_suspend();
   end(d, 0, depth);

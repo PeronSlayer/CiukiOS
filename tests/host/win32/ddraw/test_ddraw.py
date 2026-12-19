@@ -155,6 +155,7 @@ class DirectDrawTests(unittest.TestCase):
     def test_com_classes_initialization_and_lifetime(self):self.execute('com')
     def test_public_direct3d_bridge_and_stateblock_identity(self):self.execute('public-bridge')
     def test_private_provider_resource_bridge(self):self.execute('provider-resources')
+    def test_direct3d_process_records(self):self.execute('direct3d-records')  # fx-d3dctx
     def test_private_provider_inflight_lifetime_and_detach_wait(self):self.execute('provider-concurrency')
     def test_factory_direct3d_families(self):self.execute('d3d-families')
     def test_creation_interface_surface_parent_and_release_order(self):self.execute('surface-parents')
