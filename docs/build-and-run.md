@@ -710,6 +710,26 @@ with ntfs-3g (`ntfscat`, `ntfsls`, `ntfsinfo`, `ntfsresize --check`,
 by default (`NTFSW_CUT_STEP=1`: every request) in four loss modes. The group
 `ntfs-rw` of `host_fs_tests.sh` runs the suite.
 
+NTFS `$LogFile` replay (fx-ntfslog, `ntfs_fslog.h`, a port of Linux v6.12
+ntfs3 `log_replay`; decisions and every change to upstream in
+`docs/validation/fx-ntfslog.md`):
+
+```bash
+nice -n 19 python3 -B -m unittest tests.host.test_ntfs_fslog -v
+```
+
+It drives the write harness through a few transactions per scenario,
+writes the matching NTFS log with `tests/host/ntfs_logwriter.py` (a crash
+image at every durable log prefix, logged units at random versions, torn
+log tails), replays it with `tests/host/fs/ntfs_fslog_harness.c` (i686 data
+model, `-m32`, ASan/UBSan) and checks the result against the committed
+state, with `tests/host/ntfs_chkdsk.py`, ntfs-3g and a read-write mount. It
+also cuts power at every write and flush of the replay, fails every
+allocation and device request once, mutates restart areas, records and
+tables, and runs the production mount path
+(`tests/host/fs/ntfs_fslog_mount.c`). Work files go to
+`build/host/ntfslog/`; the group `ntfs-rw` runs it after `test_ntfs_rw`.
+
 NTFS writes through the VFS, DOS INT 21h and Win32 (round 2):
 
 ```bash

@@ -11,6 +11,7 @@
 #include <ciuki/fs_ro.h>
 #include <ciuki/ntfs_ro.h>
 #include <ciuki/ntfs_rw.h>
+#include <ciuki/ntfs_fslog.h>
 #ifdef FS_HOST
 #include <stdio.h>
 #define ntfs_log(...) do { fprintf(stderr,__VA_ARGS__); fputc('\n',stderr); } while (0)
@@ -135,6 +136,29 @@ static int lib_flush(void *opaque)
     if (e) { if (!s->io_error) s->io_error = e; return -1; }
     return 0;
 }
+/* fx-ntfslog: the $LogFile replay of Linux v6.12 ntfs3 (ntfs_fslog.c,
+ * docs/validation/fx-ntfslog.md). Weak: host builds of this adapter that do
+ * not link the replay keep the previous refusal; the kernel links it
+ * (build_kernel.py check_weak_resolved). True when the log was replayed and
+ * the read-write mount is worth trying again; otherwise the mount goes on
+ * as before (read-only fallback with the library's reason). Memory comes
+ * from the library's page source within the same budget. */
+extern int ntfs_fslog_replay(const struct ntfs_fslog_volume *, struct ntfs_fslog_report *) __attribute__((weak));
+static bool replay_log(struct ntfs_fs *s, uint32_t bps)
+{
+    if (!ntfs_fslog_replay || s->io_error) return false;
+    struct ntfs_fslog_volume vol = { lib_read, lib_write, lib_flush, s, bps, s->volume->sectors / s->units, 0,
+                                     (uint32_t)fs_filetime_now(), &library_pages };
+    struct ntfs_fslog_report r;
+    int e = ntfs_fslog_replay(&vol, &r);
+    static const char *const outcome[] = { "clean", "replayed", "needs_replay", "hibernated", "failed" };
+    ntfs_log("[ntfs] log replay: outcome=%s error=%d redo=%u undo=%u undone=%u staged=%u sectors=%u dirty=%u peak_kib=%u",
+             outcome[r.outcome <= NTFS_FSLOG_FAILED ? r.outcome : NTFS_FSLOG_FAILED], e, (unsigned)r.redo_actions,
+             (unsigned)r.undo_actions, (unsigned)r.transactions_undone, (unsigned)r.undo_staged,
+             (unsigned)r.sectors_written, (unsigned)r.volume_dirty, (unsigned)(r.peak_bytes >> 10));
+    if (r.message[0]) ntfs_log("[ntfs] log replay: %s", r.message);
+    return !e && r.outcome == NTFS_FSLOG_REPLAYED;
+}
 static void release_state(struct ntfs_fs *s)
 {
     snap_release(s);
@@ -215,6 +239,10 @@ static int mount_ntfs(struct fs_ro_volume *v)
     if (durable) {
         e = ntfs_rw_mount_paged(workspace, ws, &library_pages, lib_read, lib_write, lib_flush, s, bps, v->sectors / s->units,
                                 fs_filetime_now(), &s->lib, &reason);
+        /* fx-ntfslog: an unclean $LogFile is replayed, then mounted again. */
+        if (e && reason == NTFS_RO_RECOVERY_REQUIRED && replay_log(s, bps))
+            e = ntfs_rw_mount_paged(workspace, ws, &library_pages, lib_read, lib_write, lib_flush, s, bps,
+                                    v->sectors / s->units, fs_filetime_now(), &s->lib, &reason);
         if (!e) {
             v->writable = true;
             uint8_t boot[512];

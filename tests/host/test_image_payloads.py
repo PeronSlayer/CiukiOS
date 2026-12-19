@@ -354,6 +354,13 @@ class ImagePayloadTests(unittest.TestCase):
             self.assertEqual(sources[f"/system/licenses/{name}"], ROOT / "docs/licenses" / name)
             self.assertTrue(sources[f"/system/licenses/{name}"].is_file())
 
+    def test_ntfs3_fslog_notice_is_in_the_payload(self):
+        # fx-ntfslog: the kernel carries the Linux ntfs3 $LogFile replay (GPL-2.0).
+        sources = image.desktop_license_payloads()
+        name = "linux-ntfs3-fslog-v6.12-NOTICES.txt"
+        self.assertEqual(sources[f"/system/licenses/{name}"], ROOT / "docs/licenses" / name)
+        self.assertTrue(sources[f"/system/licenses/{name}"].is_file())
+
     def test_timezone_map_notices_are_in_the_payload(self):
         sources = image.desktop_license_payloads()
         for destination, source in (("Natural-Earth-LICENSE.md", "NATURAL-EARTH-LICENSE.md"),
