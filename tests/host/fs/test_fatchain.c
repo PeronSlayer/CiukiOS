@@ -20,6 +20,14 @@
  *     record naming the file, no further device writes, no hang at
  *     unmount; the next mount sees the damage; the ScanDisk engine truncates
  *     the file at its last valid cluster and saves the tail as a .CHK file.
+ *   test_fatchain allocwin IMAGE (round 2)
+ *     Deterministic. A truncate of a file over 1 MiB (replace -> allocate)
+ *     passes allocate()'s 256-claim barrier, which gives the turn up while
+ *     a save append runs; allocate() must not claim the cluster it read free
+ *     before the barrier (cross-link before the fix).
+ *   test_fatchain datayield IMAGE (round 2)
+ *     A 1 MiB data write still gives the writer turn up while its owned
+ *     data chunks wait for the cache (f1-89 A1 item 4).
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "pagefile.h"
 #include "fat.h"
@@ -126,7 +134,7 @@ static void check_game_contents(unsigned clusters)
 }
 
 /* ---- interleave --------------------------------------------------------- */
-static unsigned suspensions, appended, append_errors, game_clusters;
+static unsigned suspensions, appended, append_errors, game_clusters, append_limit = 8;
 static void *game_append(void *arg)
 {
     (void)arg;
@@ -141,7 +149,7 @@ static void turn_suspend(void *ctx)
 {
     (void)ctx;
     suspensions++;
-    if (appended + append_errors >= 8) return;
+    if (appended + append_errors >= append_limit) return;
     pthread_t t; CHECK(!pthread_create(&t, 0, game_append, 0)); CHECK(!pthread_join(t, 0));
 }
 static void turn_resume(void *ctx) { (void)ctx; }
@@ -195,6 +203,113 @@ static int interleave(const char *image)
     fake_close(&f);
     printf("PASS fatchain interleave (pager chunk publication against a save append; %u suspension(s), %u interleaved append(s))\n",
            suspensions, appended);
+    return 0;
+}
+
+/* ---- allocwin (round 2) ---------------------------------------------------- */
+/* allocate() at its 256-claim barrier: SetEndOfFile on a file over 1 MiB
+ * (FAT_TX_TRUNCATE, fat_truncate -> replace -> allocate, also the boot-log
+ * reserve) copies the file into a new chain. The barrier's merging
+ * publication gives the writer turn up and a save append runs. Before the
+ * fix allocate() then claimed the cluster it had read free before the
+ * barrier, which the append had just taken: the two files shared clusters
+ * and the truncated file was cut at exactly 256 clusters. */
+static struct fat_entry big_file;
+static uint8_t big_buf[100 * 8 * 512];
+static void check_big_contents(uint32_t clusters)
+{
+    struct fat_entry e; CHECK(!fat_lookup(&vol, vol.root, "BIG.DAT", &e));
+    CHECK(e.size == clusters * cb && chain_length(e.first) == clusters);
+    for (uint32_t k = 0; k < clusters; k++) {
+        size_t done = 0;
+        CHECK(!fat_read(&vol, &e, (uint64_t)k * cb, cluster_buf, cb, &done) && done == cb);
+        for (uint32_t i = 0; i < cb; i++) CHECK(cluster_buf[i] == 0x5a);
+    }
+}
+static int allocwin(const char *image)
+{
+    CHECK(!fake_open(&f, image));
+    mount_volume();
+    CHECK(!vol.readonly && vol.type == 32 && vol.spc == 8);
+    CHECK(sizeof(big_buf) == 100u * cb);
+    CHECK(!call((struct fat_transaction_args){ .op = FAT_TX_CREATE, .directory = vol.root, .name = "c0a0b.HL1", .entry = &game_file }, &plain));
+    for (game_clusters = 0; game_clusters < 2; game_clusters++) CHECK(!append_cluster(game_clusters));
+    CHECK(!call((struct fat_transaction_args){ .op = FAT_TX_CREATE, .directory = vol.root, .name = "BIG.DAT", .entry = &big_file }, &plain));
+    memset(big_buf, 0x5a, sizeof(big_buf));
+    for (unsigned k = 0; k < 3; k++) {
+        size_t done = 0;
+        CHECK(!call((struct fat_transaction_args){ .op = FAT_TX_WRITE, .entry = &big_file, .position = big_file.size,
+                                                   .data = big_buf, .size = sizeof(big_buf), .done = &done }, &plain));
+        CHECK(done == sizeof(big_buf));
+    }
+    CHECK(big_file.size == 300u * cb);
+    CHECK(!fat_commit(&vol));
+    warm_fat(16);
+    const struct fat_transaction_guard g = { .enter = nop_enter, .leave = nop_leave, .retire = nop_leave,
+        .suspend = turn_suspend, .resume = turn_resume, .try_resume = turn_try_resume };
+    /* 290 > 256 clusters: replace() -> allocate(290) passes the barrier. */
+    int e = call((struct fat_transaction_args){ .op = FAT_TX_TRUNCATE, .entry = &big_file, .position = 290u * cb }, &g);
+    int commit = fat_commit(&vol);
+    printf("TRACE fatchain allocwin truncate=%d commit=%d suspensions=%u appended=%u append_errors=%u readonly=%d records=%u\n",
+           e, commit, suspensions, appended, append_errors, vol.readonly, atomic_load(&readonly_records));
+    int unmount = fat_unmount(&vol); cache_destroy(&cache);
+    struct scan_result r = independent_scan(f.fd, 0);
+    printf("TRACE fatchain allocwin scan crosslinks=%u corrupt=%u lost=%u divergent=%u dirty=%u files=%u\n",
+           r.crosslinks, r.corrupt, r.lost, r.divergent, r.dirty, r.files);
+    CHECK(!e && !commit && !unmount && !append_errors && appended >= 1);
+    CHECK(!r.crosslinks && !r.corrupt && !r.lost && !r.divergent && !r.dirty);
+    CHECK(big_file.size == 290u * cb);
+    /* Both files read back intact from a fresh mount. */
+    mount_volume(); CHECK(!vol.readonly);
+    check_game_contents(game_clusters);
+    check_big_contents(290);
+    CHECK(!fat_unmount(&vol)); cache_destroy(&cache);
+    fake_close(&f);
+    printf("PASS fatchain allocwin (allocate's 256-claim barrier against a save append; %u suspension(s), %u interleaved append(s))\n",
+           suspensions, appended);
+    return 0;
+}
+
+/* ---- datayield (round 2) ---------------------------------------------------- */
+/* f1-89 Amendment 1 item 4: a data write gives the writer turn up while its
+ * owned data chunks wait for the cache. The round 1 fix held the turn for
+ * every chunk (6 yields per 1 MiB write instead of 134); only a chunk
+ * published before a shared (non-fill) image arrives keeps it. One 1 MiB
+ * FAT_TX_WRITE (256 clusters, 2048 data sectors in chunks of at most
+ * FAT_TX_SECTORS = 16) must yield at least once per two chunks. */
+#define DATAYIELD_MIN 64u
+static int datayield(const char *image)
+{
+    CHECK(!fake_open(&f, image));
+    mount_volume();
+    CHECK(!vol.readonly && vol.type == 32 && vol.spc == 8);
+    struct fat_entry data_file;
+    CHECK(!call((struct fat_transaction_args){ .op = FAT_TX_CREATE, .directory = vol.root, .name = "DATA.BIN", .entry = &data_file }, &plain));
+    CHECK(!fat_commit(&vol));
+    warm_fat(16);
+    static uint8_t mib[MIB];
+    for (uint32_t i = 0; i < MIB; i++) mib[i] = pattern(2, 0, i);
+    append_limit = 0; /* count the yields only */
+    const struct fat_transaction_guard g = { .enter = nop_enter, .leave = nop_leave, .retire = nop_leave,
+        .suspend = turn_suspend, .resume = turn_resume, .try_resume = turn_try_resume };
+    size_t done = 0;
+    int e = call((struct fat_transaction_args){ .op = FAT_TX_WRITE, .entry = &data_file, .position = 0,
+                                                .data = mib, .size = MIB, .done = &done }, &g);
+    printf("TRACE fatchain datayield write=%d done=%zu suspensions=%u min=%u\n", e, done, suspensions, DATAYIELD_MIN);
+    CHECK(!e && done == MIB && data_file.size == MIB);
+    CHECK(suspensions >= DATAYIELD_MIN);
+    CHECK(!fat_commit(&vol));
+    CHECK(!fat_unmount(&vol)); cache_destroy(&cache);
+    struct scan_result r = independent_scan(f.fd, 0);
+    CHECK(!r.crosslinks && !r.corrupt && !r.lost && !r.divergent && !r.dirty);
+    mount_volume(); CHECK(!vol.readonly);
+    struct fat_entry back; CHECK(!fat_lookup(&vol, vol.root, "DATA.BIN", &back));
+    CHECK(back.size == MIB && chain_length(back.first) == MIB / cb);
+    static uint8_t check[MIB];
+    done = 0; CHECK(!fat_read(&vol, &back, 0, check, MIB, &done) && done == MIB && !memcmp(check, mib, MIB));
+    CHECK(!fat_unmount(&vol)); cache_destroy(&cache);
+    fake_close(&f);
+    printf("PASS fatchain datayield (a 1 MiB data write gives the writer turn up %u times)\n", suspensions);
     return 0;
 }
 
@@ -394,6 +509,8 @@ int main(int argc, char **argv)
     if (!strcmp(argv[1], "interleave")) return interleave(argv[2]);
     if (!strcmp(argv[1], "stress") && argc >= 5) return stress(argv[2], (unsigned)atoi(argv[3]), (unsigned)atoi(argv[4]));
     if (!strcmp(argv[1], "readonly")) return readonly_reaction(argv[2]);
-    fprintf(stderr, "usage: test_fatchain interleave|readonly IMAGE | stress IMAGE SEED SHRINK\n");
+    if (!strcmp(argv[1], "allocwin")) return allocwin(argv[2]);
+    if (!strcmp(argv[1], "datayield")) return datayield(argv[2]);
+    fprintf(stderr, "usage: test_fatchain interleave|readonly|allocwin|datayield IMAGE | stress IMAGE SEED SHRINK\n");
     return 2;
 }
