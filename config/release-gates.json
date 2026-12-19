@@ -287,6 +287,29 @@
       "required": true
     },
     {
+      "id": "f9-update",
+      "kind": "QEMU suite",
+      "suite": "f9-update",
+      "command": "bash scripts/test/acceptance.sh --suite f9-update",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true,
+      "description": "All four CiukiOS Update scenarios (check, resume, install, rollback) in one run, on inputs the lead signs at run time into build/test-runs/update-inputs/<scenario>/ (docs/build-and-run.md)."
+    },
+    {
+      "id": "fx-cfgloss",
+      "kind": "QEMU suite",
+      "suite": "fx-cfgloss",
+      "command": "python3 scripts/test/run.py fx-cfgloss",
+      "bindings": [
+        "disk_sha256",
+        "iso_sha256"
+      ],
+      "required": true
+    },
+    {
       "id": "virtualbox-cd-boot",
       "kind": "virtual machine import",
       "command": "manual: virtualbox cd-boot using the canonical Setup ISO and the published VM configuration",
