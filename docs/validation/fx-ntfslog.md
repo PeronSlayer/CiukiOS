@@ -274,3 +274,7 @@ translation units, the exact kernel flags) pass.
   by `ntfs_ro.c` before the replay is tried (fx-ntfsbeta's domain).
 - ASan cannot see inside the replay's own size classes beyond the poisoned
   tails; the 32-bit sanitizer build is the only memory checker.
+- Review r1 L3 (a failed undo action marks the volume): not applied. With a transient device write failure that the
+  replay recovers, do_action returns an error and the volume would stay dirty although the replay succeeded
+  (test_transient_write_and_read_failures). Upstream ntfs3 behaviour is kept; D10 still fails the replay on any
+  allocation or I/O failure.

@@ -816,8 +816,10 @@ static int ciuki_write_sectors(struct ciuki_fslog *c, u64 sec, u32 count, const 
 		struct ciuki_ovl *o = ciuki_ovl_find(c, sec + i);
 
 		if (!o) {
-			if (sec + i >= c->sectors)
+			if (sec + i >= c->sectors) {
+				c->io_failed = true; /* CiukiOS: review r1 L2 */
 				return -EIO;
+			}
 			o = ciuki_kmalloc(sizeof(*o) + c->sector, false);
 			if (!o)
 				return -ENOMEM;
@@ -2123,11 +2125,13 @@ static int ciuki_hibernated(struct ntfs_sb_info *sbi, bool *hibernated)
 		err = -EINVAL;
 		if (bsize < SECTOR_SIZE || bsize > MAXIMUM_BYTES_PER_INDEX || !is_power_of_2(bsize))
 			goto out;
+		if (inode->i_size / bsize > 0x10000000u)   /* CiukiOS: review r1 L4, 2^28 index blocks: no real root */
+			goto out;                          /* err is -EINVAL here */
 		nblocks = (u32)(inode->i_size / bsize);
 		attr = ni_find_attr(ni, NULL, NULL, ATTR_BITMAP, I30_NAME, ARRAY_SIZE(I30_NAME), NULL, NULL);
 		if (!attr)
 			goto out;
-		bm_bytes = (nblocks + 7) / 8;
+		bm_bytes = (u32)(((u64)nblocks + 7) / 8);
 		bitmap = kzalloc(bm_bytes ? bm_bytes : 1, GFP_NOFS);
 		buf = kmalloc(bsize, GFP_NOFS);
 		err = -ENOMEM;
@@ -2446,6 +2450,11 @@ static int ciuki_replay(struct ciuki_fslog *c, struct ntfs_sb_info *sbi)
 	if (IS_ERR(inode)) {
 		ntfs_err(sb, "Failed to load $MFTMirr.");
 		return PTR_ERR(inode);
+	}
+	/* CiukiOS: review r1 L5, a real $MFTMirr is at most max(4 records, 1 cluster). */
+	if (ntfs_up_cluster(sbi, inode->i_size) > max_t(u64, 4 * sbi->record_size, sbi->cluster_size)) {
+		iput(inode);
+		return -EINVAL;
 	}
 	sbi->mft.recs_mirr = ntfs_up_cluster(sbi, inode->i_size) >> sbi->record_bits;
 	iput(inode);
