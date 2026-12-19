@@ -1734,3 +1734,157 @@ directories, 43 s each) gave byte-identical PEs. `--record` wrote
 
 Sizes and bases are unchanged. `ddraw.dll` (`5179e71d…`) and `wined3d.dll`
 (`6651d1fe…`) are unchanged. `runtime_qualified` stays false.
+
+## fx-d3dbeta changes (2026-12-19): constant colour on NV1x/NV2x and Intel gen2, defined ARB vertex-program results on Mesa, one capability probe per display generation
+
+Changes to upstream, numbered **fx-d3dbeta W12-W14** (`dlls/wined3d/adapter_gl.c`,
+`arb_program_shader.c`, `utils.c`, `wined3d_gl.h`).
+
+- **W12, the other classic renderers with a hardware constant colour.** W3
+  hides `D3DPBLENDCAPS_BLENDFACTOR` below OpenGL 1.4 because Mesa's imaging
+  subset exports `GL_EXT_blend_color` whether or not the blender has a
+  constant colour; W6 exempted R200. New `ciuki_hardware_blend_color()`
+  (`adapter_gl.c`) exempts the renderers whose Mesa 7.11.2 drivers emit a
+  hardware constant colour and map `GL_CONSTANT_*` to hardware factors:
+  nouveau NV1x/NV2x, renderer `Mesa DRI nv%02X` (`nouveau_driver.c`
+  `nouveau_get_string`; `nv10_state_raster.c` `nv10_emit_blend_color`, also
+  used by `nv20_context.c`; `nouveau_gldefs.h` `nvgl_blend_func`), not NV04/NV05
+  (`nv04_state_raster.c` `get_blend_func` has no constant factors); and Intel
+  gen2, the i830 context of the i915 driver (`intel_context.c`
+  `intelGetString`: `830M`, `845G`, `852GM/855GM`, `865G`, and the 854 as
+  `Unknown Intel Chipset`; `i830_state.c` `i830BlendColor` ->
+  `_3DSTATE_CONST_BLEND_COLOR_CMD`; `intel_state.c`
+  `intel_translate_blend_factor` -> `BLENDFACT_CONST_COLOR`). Gen3 and later
+  report OpenGL 1.4 or above, outside W3. These families get a WineD3D HAL
+  with fx-drmrender (`docs/design/wine9-direct3d-port.md`, "Families without
+  a WineD3D HAL"); `tests/host/win32/d3d9/test_blend_renderers.py` checks the
+  classification on the production function.
+- **W13, defined ARB vertex-program results on Mesa.** `GL_ARB_vertex_program`
+  leaves result registers a program does not write undefined (issue 16:
+  "it was decided to leave these values uninitalized"); `GL_NV_vertex_program`
+  defines them as (0,0,0,1), and Wine's ARB backend skips its output
+  initialisation when `GL_NV_vertex_program` is exported. Mesa 7.11.2's
+  software vertex programs (`tnl/t_vb_program.c` `init_machine`) set the
+  NV defaults for NV programs only, while the classic drivers export both
+  extensions (mga: driconf `arb_vertex_program`, `nv_vertex_program`). On
+  the G400 a vs_1_1 that wrote `oT0.xy` gave q = 0, NaN texture coordinates
+  and a kernel refusal of the vertex buffer. New `gl_info` flag
+  `ciuki_arb_results_undefined` (`wined3d_gl.h`), set when `GL_VERSION`
+  names Mesa (`adapter_gl.c`). With it the ARB backend
+  (`arb_program_shader.c` `need_helper_const`, `shader_arb_generate_vshader`)
+  initialises the secondary colour (upstream's non-NV path), the primary
+  colour to 1.0 and every texture coordinate the shader does not write
+  completely to (0,0,0,1). Direct3D draws an unwritten `oD0` as 1.0 and
+  unwritten texture coordinate components as 0.0 (Wine 9
+  `dlls/d3d9/tests/visual.c` `test_uninitialized_varyings`: 0xffffffff for a
+  vs_1_1 that writes `oPos` only, 0xff7fffff after `mov oD0.x, 0.5`; Wine's
+  GLSL backend writes `vec4(1.0)` there, `glsl_shader.c`). q is 1.0 because
+  the GL fixed-function lookup divides by q (OpenGL 1.2.1 section 3.8) and a
+  Direct3D lookup without `D3DTTFF_PROJECTED` does not.
+
+The clipped vertex-shader draw on the G400 also needed a Mesa core change
+(`sdk/mesa/patches/0004-tnl_dd-fake-projective-texture-clip-interpolation.patch`,
+`third_party/mesa-7.11.2/CORE-PATCHES.md`): the fake projective-texture
+interpolation of the drivers without projective vertices (mga, i810)
+recovered the q of a clipped end point from a w that `emit()` never wrote.
+
+Regression: `tests/host/win32/d3d9` `--driver mga` and `--driver r200`
+(`scene.c` `vshader89`: a vs_1_1 quad under Direct3D 8 and 9, clipped by
+WineD3D's half-pixel position fixup; before W13 and the Mesa change it
+stopped with `drmMgaSetFence: -22`).
+
+The three sections were regenerated with `diff -u --suppress-blank-empty`;
+every other section is byte-identical. Applied with `patch --batch --fuzz=0
+-p1` to a pristine copy, the whole patch reproduces the prepared `dlls/` and
+`include/` exactly. Patch
+`cf02f0192d26fb6c53b1baa5ea6a11789cabf22c4ee354efaa985ea5cb125b4a` ->
+`045eb8eaeb378ac19d92611f2173b67c7db5d8271598c8271faf4fc67036435c`.
+
+Two fresh builds (`scripts/win32/wine9_d3d.py --output` to two separate
+directories) gave byte-identical PEs. `--record` wrote
+`config/wine9-d3d.json`: recipe `9a41237a…`; `wined3d.dll` `df1e518d…`.
+Sizes and bases are unchanged; `d3d8.dll` (`8beed3ba…`), `d3d9.dll`
+(`7fb17065…`) and `ddraw.dll` (`5179e71d…`) are unchanged.
+`runtime_qualified` stays false.
+
+- **W14, one GL capability probe per process and display generation** (lead
+  decision 2 of 2026-12-19, `docs/design/wine9-direct3d-port.md`, "Probe
+  cost"). Since fx-drmrender a capability context of a render-node family
+  opens a kernel render client, and on i915 or radeon without a KMS
+  provider and on vmwgfx that open loads and unloads the family's Linux
+  module. Upstream `wined3d_adapter_gl_create` builds a new adapter, with its
+  own capability context (`wined3d_caps_gl_ctx_create`), for every wined3d
+  object: every `Direct3DCreate8`/`Direct3DCreate9` (`d3d8`/`d3d9`
+  `directx.c`), `DirectDrawCreate`/`DirectDrawCreateEx` (`ddraw.c`
+  `ddraw_init`) and `DirectDrawEnumerate` (`main.c`). On Windows the runtimes
+  take the HAL capabilities the display driver reported:
+  `DrvGetDirectDrawInfo` "returns the capabilities of the graphics hardware"
+  in `DD_HALINFO`, which "describes the capabilities of the hardware and
+  driver", with `ddCaps` and `lpD3DGlobalDriverData`, "the 3D capabilities
+  of the driver and its device" (Microsoft Learn,
+  https://learn.microsoft.com/en-us/windows/win32/api/winddi/nf-winddi-drvgetdirectdrawinfo
+  and https://learn.microsoft.com/en-us/windows/win32/api/ddrawint/ns-ddrawint-dd_halinfo).
+  No rendering context is created to answer. No Microsoft Learn page found
+  on 2026-12-19 states when the driver is asked again; the answer here is
+  kept per display mode and display generation. `wined3d_adapter_gl_create` now
+  keeps, for ordinal 0, the answer of a successful probe: a copy of the
+  adapter as `wined3d_adapter_gl_init` left it (`gl_info`, `d3d_info`,
+  `driver_info`, UUIDs, pipes and backends, pixel formats, the CiukiOS gamma
+  and window answers) and one format table per front-end creation-flag
+  class. The format tables depend on three creation flags
+  (`WINED3D_SRGB_READ_WRITE_CONTROL` in `init_format_texture_info`,
+  `WINED3D_LEGACY_UNBOUND_RESOURCE_COLOR` in `apply_format_fixups`,
+  `WINED3D_NORMALIZED_DEPTH_BIAS` in `init_format_depth_bias_scale`):
+  DirectDraw and Direct3D 8 set the second, Direct3D 9 all three. The probe
+  that fills the table of its own front end fills the other class's table
+  on the same capability context, so a program that uses Direct3D 9 and
+  DirectDraw (a video-memory query, a DirectShow window) still probes once.
+  The answer is keyed by the display generation (opengl32 private
+  `gl_caps_generation`: a read-only DRM QUERY at the current mode,
+  `ciuki_drm_info.generation`, the kernel's frame-buffer generation), the
+  mode `EnumDisplaySettingsExW` reports and the offscreen rendering mode
+  as the probe left it (`wined3d_adapter_init_gl_caps` lowers
+  `ORM_FBO` to `ORM_BACKBUFFER` where the GL has no framebuffer objects, and
+  the fill offset and the format tables are tested under the lowered mode);
+  it is kept only when the generation and mode are the same before and
+  after the probe (a mode change during the probe, fx-gtad3d, keeps
+  nothing). Each wined3d
+  object still gets its own adapter (`wined3d_adapter_init`: its outputs,
+  LUID and memory accounting; its own creation flags), copied from the
+  answer. A refused capability context is kept as a refusal of the key only
+  when opengl32 reports it final (private `gl_caps_probes`: exactly one probe
+  during the creation, `CAPS_REFUSED`); a refusal the kernel gave as EBUSY,
+  ETIMEDOUT or EAGAIN, or a local allocation or Mesa context failure, is
+  asked again as upstream asks. The 3D add-in board's adapter (ordinal 1)
+  is not kept. The whole creation of ordinal 0 runs under the wined3d mutex
+  (Direct3DCreate8/9 and DirectDrawCreate already hold it;
+  DirectDrawEnumerateEx did not). New helper
+  `wined3d_adapter_format_table_size` (`utils.c`, `wined3d_gl.h`). Lifetime:
+  the kept answer lives as long as `wined3d.dll`; its GL entry points stay
+  valid because opengl32 keeps the family module it selected loaded for the
+  process (`sdk/win32/opengl32/module.c` `select_dll`).
+
+  Regression: `tests/host/win32/d3d9` `--probe-cost` (`scene.c`
+  `probe_cost7`/`probe_cost8`/`probe_cost9`): one probe for two objects of a
+  front end, the two other front ends and the authored DirectDraw's
+  `GetCaps`; the copied adapter's HAL caps, identifier and 444 (Direct3D 8)
+  or 1332 (Direct3D 9) `CheckDeviceFormat` answers, or DirectDraw's caps,
+  HAL device description and depth formats, equal the probed adapter's, and
+  its device draws and presents; one more probe in a new display
+  generation, where the table filled for the other front end equals the
+  table of a probe made for this one. The DirectDraw-first sequence probes
+  twice per generation (the authored DirectDraw's `GetCaps` before the
+  hand-over, then WineD3D), recorded in the test.
+
+  The `adapter_gl.c`, `utils.c` and `wined3d_gl.h` sections were regenerated
+  with `diff -u --suppress-blank-empty`; every other section is
+  byte-identical. Applied with `patch --batch --fuzz=0 -p1` to a pristine
+  copy, the whole patch reproduces the prepared `dlls/` and `include/`
+  exactly. Patch `045eb8eaeb378ac19d92611f2173b67c7db5d8271598c8271faf4fc67036435c`
+  -> `c5d6ff1905fae66431839b3806889b75b9c72fd81d79a20c6ad6cda02c2c8c77`. Two
+  fresh builds gave byte-identical PEs; `--record` wrote
+  `config/wine9-d3d.json`: recipe
+  `88c18393e0a1b1929490c3cd11fd02873223e3cd2802168018ea9aaf212ff4b8`;
+  `wined3d.dll` `1514d03c7ea097f0139015fff3524b80d41819c962901944f0e19b7369cb1a4f`
+  (size and base unchanged); `d3d8.dll`, `d3d9.dll` and `ddraw.dll`
+  unchanged. `runtime_qualified` stays false.

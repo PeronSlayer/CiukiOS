@@ -191,6 +191,13 @@ class DirectDrawTests(unittest.TestCase):
         out=self.execute('window-caps')
         self.assertIn('PASS fx-d3dsav authored DDCAPS2_CANRENDERWINDOWED',out)
         self.assertEqual(len(re.findall(r'^GLCAPS ',out,re.M)),7)
+    def test_authored_caps_once_per_generation(self):
+        # fx-d3dbeta (lead decision 2 of 2026-12-19): one capability probe per process, display
+        # generation and depth; opengl32's record answers without a probe; transient refusals
+        # and a generation change during the probe keep nothing.
+        out=self.execute('window-caps-generation')
+        self.assertIn('PASS fx-d3dbeta authored DDCAPS2_CANRENDERWINDOWED once per process',out)
+        self.assertEqual(len(re.findall(r'^GLCAPS-GENERATION ',out,re.M)),18)
     def test_authored_adapter_identity(self):
         # fx-d3d89 round 2 item 3: the display adapter's PCI ids and name (opengl32
         # gl_adapter_query, the kernel's display record), the generic name without it.

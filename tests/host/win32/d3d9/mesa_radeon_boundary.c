@@ -115,6 +115,7 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
     return drm_dispatch(model.service,10,a,data,a->bytes,&fb,lease);
 }
 #define D3D_DRM_DRIVER (&radeon_driver)
+#define D3D_NEXT_GENERATION (owner.generation++) /* fx-d3dbeta --probe-cost */
 #define D3D_SURFACE_SETUP do { \
     memset(&model.gpu,0,sizeof(model.gpu)); \
     model.gpu.r200=RADEON_R200;model.gpu.origin_vertices=1; \

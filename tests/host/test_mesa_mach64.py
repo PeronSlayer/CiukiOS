@@ -70,31 +70,37 @@ def target_compile():
 def check_upstream():
     """fx-dxextras: the vendored mach64 files against MACH64-SHA256SUMS. The
     archive hashes stay in the list; the changed files are the hunks listed in
-    docs/validation/fx-mesamach64.md, and mach64_state.c is exactly the
-    archive file plus the numbered patch MACH64-0001 (also hashed in the list)."""
+    docs/validation/fx-mesamach64.md, and each file of a numbered patch
+    (MACH64-0001: mach64_state.c; fx-d3dbeta MACH64-0002:
+    mach64_native_vbtmp.h, tests/host/test_mesa_mach64_ptex_interp.py) is
+    exactly the archive file plus that patch (also hashed in the list)."""
     import hashlib
     import shutil
     import tempfile
     base = ROOT / 'third_party/mesa-7.11.2'
-    patch = 'MACH64-0001-drawbuffer-retargets-draw-plane.patch'
+    patches = {'MACH64-0001-drawbuffer-retargets-draw-plane.patch': 'src/mesa/drivers/dri/mach64/mach64_state.c',
+               'MACH64-0002-native-projective-texture-clip-interpolation.patch':
+                   'src/mesa/drivers/dri/mach64/mach64_native_vbtmp.h'}
     changed = {'src/mesa/drivers/dri/mach64/' + n for n in
-               ('mach64_context.c', 'mach64_screen.c', 'mach64_span.c', 'mach64_tex.c', 'mach64_state.c')}
+               ('mach64_context.c', 'mach64_screen.c', 'mach64_span.c', 'mach64_tex.c')} | set(patches.values())
     sums = dict(line.split()[::-1] for line in (base / 'MACH64-SHA256SUMS').read_text().splitlines() if line)
-    assert sums.pop(patch) == hashlib.sha256((base / patch).read_bytes()).hexdigest(), patch
+    for patch in patches:
+        assert sums.pop(patch) == hashlib.sha256((base / patch).read_bytes()).hexdigest(), patch
     assert len(sums) == 28, len(sums)
     for name, digest in sums.items():
         actual = hashlib.sha256((base / name).read_bytes()).hexdigest()
         assert (actual != digest) == (name in changed), name
-    state = 'src/mesa/drivers/dri/mach64/mach64_state.c'
+    listing = (ROOT / 'docs/validation/fx-mesamach64.md').read_text()
     with tempfile.TemporaryDirectory(dir=out) as scratch:
-        copy = Path(scratch) / 'mach64_state.c'
-        shutil.copyfile(base / state, copy)
-        subprocess.run(['patch', '--batch', '--fuzz=0', '-R', '--no-backup-if-mismatch', '-i', str(base / patch), str(copy)],
-                       check=True, stdout=subprocess.DEVNULL)
-        assert hashlib.sha256(copy.read_bytes()).hexdigest() == sums[state], 'MACH64-0001 does not revert to the archive'
-    assert patch in (ROOT / 'docs/validation/fx-mesamach64.md').read_text()
-    print('mach64 sources: 28 files against the archive hashes, five listed changes; mach64_state.c is the archive '
-          'file plus MACH64-0001 PASS', flush=True)
+        for patch, name in patches.items():
+            copy = Path(scratch) / Path(name).name
+            shutil.copyfile(base / name, copy)
+            subprocess.run(['patch', '--batch', '--fuzz=0', '-R', '--no-backup-if-mismatch', '-i', str(base / patch),
+                            str(copy)], check=True, stdout=subprocess.DEVNULL)
+            assert hashlib.sha256(copy.read_bytes()).hexdigest() == sums[name], f'{patch} does not revert to the archive'
+            assert patch in listing, patch
+    print('mach64 sources: 28 files against the archive hashes, six listed changes; mach64_state.c and '
+          'mach64_native_vbtmp.h are the archive files plus MACH64-0001 and MACH64-0002 PASS', flush=True)
 
 
 check_upstream()

@@ -39,32 +39,38 @@ def variables(path):
 # of a cache key."): _mesa_search_program_cache compared a cached key with
 # memcmp(.., keysize) of the caller's size, reading past a shorter cached
 # key (tests/host/test_mesa_prog_cache.py).
+# fx-d3dbeta: tnl_dd/t_dd_vbtmp.h, the fake projective-texture clip
+# interpolation of the drivers without projective vertices (mga, i810): a
+# CiukiOS change, not a backport (CORE-PATCHES.md). A listed header is
+# found through includes(), whose patched roots precede MESA/src/mesa.
 CORE_PATCHES = {'src/mesa/program/prog_cache.c': ('0001-mesa-dont-memcmp-off-the-end-of-a-cache-key.patch',),
                 'src/mesa/swrast_setup/ss_context.c': ('0002-swsetup-defined-member-offset.patch',),
-                'src/mesa/swrast/s_span.c': ('0003-swrast-clip-defined-interpolants.patch',)}
+                'src/mesa/swrast/s_span.c': ('0003-swrast-clip-defined-interpolants.patch',),
+                'src/mesa/tnl_dd/t_dd_vbtmp.h': ('0004-tnl_dd-fake-projective-texture-clip-interpolation.patch',)}
 CORE_PATCHED = ROOT / 'build/external/mesa-7.11.2-core-ciuki'
 
 
 def core_patched(rel):
-    """The patched copy of a vendored core unit (CORE_PATCHES), rebuilt when
-    the vendored file or a patch changes."""
+    """The patched copy of a vendored core unit (CORE_PATCHES), content-addressed:
+    one directory per exact content of the vendored file and its patches, so a
+    path never changes content and worktrees sharing build/external never see
+    each other's copies (fx-d3dbeta review r1 finding 1)."""
     import hashlib
     import shutil
     src = MESA / rel
     patches = [HERE / 'patches' / n for n in CORE_PATCHES[rel]]
     key = hashlib.sha256(src.read_bytes() + b''.join(p.read_bytes() for p in patches)).hexdigest()
-    out = CORE_PATCHED / rel
-    stamp = out.with_name(out.name + '.stamp')
-    if out.is_file() and stamp.is_file() and json.loads(stamp.read_text()).get('key') == key:
+    out = CORE_PATCHED / key[:16] / rel
+    if out.is_file():
         return out
     out.parent.mkdir(parents=True, exist_ok=True)
-    staging = out.with_name(out.name + '.new')
+    # Builders of different archive folders may create the same copy.
+    staging = out.with_name(f'{out.name}.{os.getpid()}.new')
     shutil.copyfile(src, staging)
     for patch in patches:
         subprocess.run(['patch', '--batch', '--fuzz=0', '--no-backup-if-mismatch', '-i', str(patch), str(staging)],
                        check=True, stdout=subprocess.DEVNULL)
     os.replace(staging, out)
-    stamp.write_text(json.dumps({'key': key}) + '\n')
     return out
 
 
@@ -240,10 +246,19 @@ def adapt_asm(folder, src):
     return copy
 
 
+def core_headers():
+    """One root per listed core header (CORE_PATCHES), holding only that
+    header's patched copy. A unit's quoted include such as "tnl_dd/t_dd_vbtmp.h"
+    is not beside the unit, so the -I order decides: these roots precede
+    MESA/src/mesa in includes()."""
+    return [CORE_PATCHED / core_patched(rel).relative_to(CORE_PATCHED).parts[0] / 'src/mesa'
+            for rel in CORE_PATCHES if rel.endswith('.h')]
+
+
 def includes():
     return [str(p) for p in (HERE, HERE / 'compat', ROOT / 'third_party/libdrm-headers',
             ROOT / 'third_party/linux-savage-drm', ROOT / 'third_party/linux-dri1-drm/mga', MESA / 'src/mesa/drivers/dri/mga', MESA / 'src/mesa/drivers/dri/mga/server', MESA / 'include', MESA / 'src/mapi',
-            MESA / 'src/mesa', MESA / 'src/glsl', MESA / 'src/mesa/drivers/dri/common',
+            *core_headers(), MESA / 'src/mesa', MESA / 'src/glsl', MESA / 'src/mesa/drivers/dri/common',
             MESA / 'src/mesa/drivers/dri/sis', MESA / 'src/mesa/drivers/dri/sis/server',
             MESA / 'src/mesa/drivers/dri/savage', MESA / 'src/mesa/drivers/dri/savage/server',
             MESA / 'src/mesa/drivers/dri/i810', MESA / 'src/mesa/drivers/dri/i810/server',
@@ -361,7 +376,8 @@ def _build(folder, sdk, sanitize, pe, extra_flags=(), x86_asm=False):
         dep = obj.with_suffix('.d')
         extra = [a for f in FAMILIES for a in f['flags'](ROOT, src)]
         if src.is_relative_to(CORE_PATCHED):
-            extra += ['-I', str((MESA / src.relative_to(CORE_PATCHED)).parent)]
+            # the content-addressed copy lives under CORE_PATCHED/<key>/<rel> (core_patched)
+            extra += ['-I', str((MESA.joinpath(*src.relative_to(CORE_PATCHED).parts[1:])).parent)]
         if 'mga' in src.parts: extra += ['-DdriDriverAPI=cm_mga_DriverAPI', '-D__driConfigOptions=cm_mga_ConfigOptions', '-D__driDriverExtensions=cm_mga_DriverExtensions']
         if "sis" in src.parts and src.is_relative_to(MESA):
             extra += ["-DdriDriverAPI=cm_sis_driDriverAPI", "-D__driDriverExtensions=cm_sis_driDriverExtensions",

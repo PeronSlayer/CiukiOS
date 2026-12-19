@@ -252,7 +252,7 @@ hardware commands and uploads from the clone. A capability context cannot be
 promoted to a rendering context or share the global rendering device. A real
 rendering context must acquire a live lease and open a separate client.
 
-### Families without a WineD3D HAL (owner decision pending)
+### Families without a WineD3D HAL (decided 2026-12-19: option 1, lane fx-drmrender)
 
 WineD3D asks its capabilities through a read-only capability context.
 CiukiOS's capability context opens no GPU client (`device.c bo_device_open`
@@ -293,6 +293,131 @@ owner decides, for both families together, between:
 
 Until then, the nouveau and i915 gen2 WGL gates assert the formats at both
 extents and the refused bind (`CAPS_EXTENT_NO_CAPS_CONTEXT`).
+
+**Scope found by fx-d3dbeta (2026-12-19): every buffer-object family.** The
+limit is not specific to the two classic drivers above. A capability
+context's device is `sdk/mesa/device.c cm_device_probe`. For a
+`cm_driver.buffer_objects` family, `bo_device_open` gives the display
+`ioctl=control`, and `exchange()` answers -13 to every request of a probe
+device (`if(d->probe) return -13`). Every Gallium family creates its
+`pipe_screen` through DRM requests on that `ioctl`:
+
+- r300: R300 to R4xx, `sdk/gallium/r300.c` and the radeon winsys `do_winsys_init`;
+- nv30: NV30 and NV40, `sdk/gallium/nouveau/nv30_family.c screen_create`
+  -> `nouveau_drm_screen_create`;
+- i915: gen3, `sdk/gallium/i915.c` and libdrm_intel;
+- svga: VMware SVGA II, `sdk/gallium/svga.c`.
+
+The module's `screen_create` (`frontend.c screen_get`) therefore fails on a
+probe display, and these families have no WineD3D HAL either. Their host
+tests (`tests/host/gallium_r300_test.c`, `gallium_svga_test.c`) build a
+read-only display with a working fake `ioctl`, so they never model the
+production probe device. On the current tree a WineD3D HAL exists only on
+the DRI1 families (Savage, Mach64, Rage 128, Matrox, i810, SiS 300,
+Unichrome, Radeon R100/R200 classic, tdfx) and on the GL module families
+(i740, Riva 128, S3 ViRGE, Trident, SiS 315).
+
+**Decision (lead, 2026-12-19, on the owner's mandate for the 1.0 Beta):
+option 1.** Upstream's model is a render-node client: a GL context on its
+own DRM file that needs no DRM master, with the ioctls Linux marks
+`DRM_RENDER_ALLOW`. The separate lane fx-drmrender owns this work:
+
+- the DRM client table in `src/kernel/drivers/video/drm/drm.c`;
+- the render-minor `drm_file` mapping, with `DRM_RENDER_ALLOW` from the
+  Linux v6.1 tables;
+- the probe path in `sdk/mesa/device.c`;
+- the `read_only` refusals: `sdk/mesa/drivers/nouveau/nouveau.c:363`,
+  `sdk/mesa/drivers/i915/i915.c:479` and `sdk/gallium/i915.c:312`;
+- the winsys initialisation of r300, nv30, i915 and svga.
+
+Option 2 is rejected under AGENTS.md driver rule 3, because it would be a
+second description of a driver. The Direct3D side keeps WineD3D's capability, `CreateDevice`, Reset and lost-device
+paths ready for a probe screen that succeeds there; fx-d3dbeta's report
+(`build/codex/d3dbeta-report.md`, "Acceptance record for fx-drmrender")
+lists the HAL each family must then show. The Wine 9 patch's blend
+descriptors cover their renderers (W12, `third_party/wine9-d3d/README.md`).
+
+### Probe cost (decided 2026-12-19: lead decision 2, lane fx-d3dbeta)
+
+With fx-drmrender a capability probe of a render-node family opens a kernel
+render client. On i915 and radeon without a KMS provider, and on vmwgfx, that
+client's reservation loads the family's Linux module and its close unloads
+it. A held render client would block a mode change on i915 without KMS
+(the stop refuses with EBUSY while a render client is open), so the probe
+cannot stay open; its answer is kept instead.
+
+Before the change the answer was asked:
+
+- by WineD3D at every adapter creation. Upstream `wined3d_init` creates a
+  new GL adapter, with its own capability context, for every
+  `Direct3DCreate8`, `Direct3DCreate9`, `DirectDrawCreate(Ex)` and
+  `DirectDrawEnumerate(Ex)`;
+- by the authored DirectDraw at the first `GetCaps` of every object
+  (`sdk/win32/ddraw/device.c` -> `glcaps.c`, `DDCAPS2_CANRENDERWINDOWED`).
+
+Windows reads these answers from what the display driver reported:
+`DrvGetDirectDrawInfo` "returns the capabilities of the graphics hardware"
+in `DD_HALINFO`, which "describes the capabilities of the hardware and
+driver", with `ddCaps` and `lpD3DGlobalDriverData`, "the 3D capabilities of
+the driver and its device"
+(https://learn.microsoft.com/en-us/windows/win32/api/winddi/nf-winddi-drvgetdirectdrawinfo,
+https://learn.microsoft.com/en-us/windows/win32/api/ddrawint/ns-ddrawint-dd_halinfo).
+No rendering context is created to answer. No Microsoft Learn page found on
+2026-12-19 states when the driver is asked again; the answer here belongs to
+the display mode and the kernel's display generation.
+
+**Decision (lead, 2026-12-19): the GL capability answer is computed once
+per process and display generation, and reused by Direct3DCreate, WineD3D
+adapter creation and DirectDraw `GetCaps`; a generation change invalidates
+it.** Implementation:
+
+- opengl32 (`sdk/win32/opengl32/mesa.c`): every capability bind that asked
+  the kernel is counted (`gl_mesa_caps_probes`) and logged
+  (`[gl] mesa phase=caps result=ready|refused|transient generation= family=
+  size= depth= probes=`). A successful one records the generation of its
+  DRM reply and whether the family's kernel driver presents windows. New
+  private exports: `gl_caps_generation` (the current generation: one
+  read-only DRM QUERY at the current mode, no client, nothing loaded),
+  `gl_caps_recorded_window(bits)` (`gl_caps_window`'s answer for a depth,
+  from the record of the current generation, -1 without one) and
+  `gl_caps_probes(&last)` (the count and the last result: ready, refused
+  final, or refused with EBUSY, ETIMEDOUT or EAGAIN or by a local
+  allocation or context failure, which may not hold for the next probe,
+  as for `window16`).
+- WineD3D (Wine 9 patch W14, `third_party/wine9-d3d/README.md`): the
+  primary adapter's answer, with the format tables of both front-end
+  creation-flag classes filled on the one capability context, keyed by
+  generation, display mode and offscreen rendering mode. Each wined3d
+  object gets its own copy (outputs, LUID, creation flags). A final refusal
+  is kept; a transient one is asked again.
+- Authored DirectDraw (`glcaps.c`): opengl32's record of the current
+  generation answers first. Otherwise the module's own answer of the
+  generation and depth is used; it survives an opengl32 loaded only for the
+  question. Only when neither exists does it create the capability window.
+  An answer is kept only when exactly one probe made it, the probe was not
+  transient, and the generation did not change meanwhile.
+
+**Does a 2D-only DirectDraw program need a GL capability context?** On
+Windows it does not: the bit comes with the HAL information the driver
+reported. Here `GetCaps` cannot tell a 2D program from a 3D one, and
+`DDCAPS2_CANRENDERWINDOWED` must match what Wine's DirectDraw reports after
+the hand-over (fx-d3dsav round 14). So the first `GetCaps` of a generation
+still asks, once per process, unless a probe of the process already
+answered in that generation.
+
+Residual, a decision for the lead: a DirectDraw-first program probes twice
+per generation. The authored `GetCaps` probes before
+`QueryInterface(IID_IDirect3D*)`, and WineD3D's adapter probes again at the
+hand-over, because WineD3D needs the whole GL state (`gl_info`, formats)
+and not only the window bit. Removing the second probe would need
+`GetCaps` to create the WineD3D adapter itself, which loads `wined3d.dll`
+into every DirectDraw program, 2D-only ones included.
+
+Host evidence: `tests/host/win32/d3d9` `--probe-cost` on every boundary
+(`scene.c` `probe_cost7/8/9`), `test_d3dsav.py` `DirectDrawFirstTests`
+(`scene.c` `ddraw_first`: the answer from opengl32's record and the answer
+of a probe in a new generation agree with Wine's DirectDraw) and
+`tests/host/win32/ddraw/test_ddraw.py` `test_authored_caps_once_per_generation`.
 
 ### Adapter-creation diagnostics
 
@@ -843,3 +968,74 @@ test build of the Wine 9 ddraw/d3d8/d3d9 conformance programs
 (`tests/host/win32/d3d9/conformance.py`, the PE recipe keeps
 `--disable-tests`) and their H1 run (`test_conformance.py`). Per-commit list:
 `third_party/wine9-d3d/README.md`; design record section 18.
+
+## fx-d3dbeta (2026-12-19): the open Direct3D items of fx-d3d89 for the 1.0 Beta
+
+Evidence: `build/codex/d3dbeta-report.md` (host only; the lead runs QEMU).
+
+- **Alt+Tab under the present lease.** The native boundaries' Direct3D 8/9
+  scene (`tests/host/win32/d3d9/scene.c` `alt_tab89`) drops the lease and
+  the focus under a full-screen device and gives them back, as USER does at
+  Alt+Tab. It checks Windows' lost-device sequence, from Wine 9
+  `dlls/d3d8/tests/device.c` and `dlls/d3d9/tests/device.c`
+  `test_lost_device` (tests that pass on Windows) and Microsoft's "Lost
+  Devices (Direct3D 9)": while inactive, `TestCooperativeLevel`, `Present`
+  and `Reset` return `D3DERR_DEVICELOST` and nothing is presented. Active
+  again, `TestCooperativeLevel` returns `D3DERR_DEVICENOTRESET` and
+  `Present` keeps `D3DERR_DEVICELOST` until `Reset`. Then the device
+  presents under the new lease at its own mode, and a managed texture
+  survives. At a mode other than the desktop's, the deactivation restores
+  the desktop mode (Wine 9 `wined3d_swapchain_activate` ->
+  `wined3d_restore_display_modes`) and the `Reset` sets the game's mode
+  again. The sequence runs on every boundary. Wine's d3d8/d3d9 code needed
+  no change.
+- **Mode change through `Reset` on every boundary.** The fixed-size
+  boundaries (Matrox, Rage 128, SiS, Unichrome, i810, i740) lay out at the
+  current mode as their production owners do, and refuse an OPEN larger than
+  the mode (`D3D_MODE_CHANGES`, `D3D_OPEN_SIZE`). `mode_reset89` then runs
+  320x240 <-> 640x480 on all of them, as before on Savage, Mach64, Radeon and
+  tdfx.
+- **Direct3D 7 windowed swap.** The Mach64 and i740 boundaries now export
+  the DRI1 swap (`D3D_SWAPS`, `D3D_SWAP_PLANES`). The Mach64 mock records
+  the planes of its `FRGD_SRC_BLIT` swap; the i740 boundary decodes
+  `i740_swap_buffers`' `I740_3D_BLT` copy. Every DRI1 family now passes
+  Direct3D 7 windowed.
+- **Vertex shaders on the G400 and the R200.** Two defects stopped a vs_1_1
+  draw on the G400: Mesa leaves unwritten ARB vertex-program results
+  undefined, and the fake projective-texture clip interpolation of mga and
+  i810 was wrong. Wine 9 patch W13 (`third_party/wine9-d3d/README.md`) and
+  the Mesa core change `0002`
+  (`third_party/mesa-7.11.2/CORE-PATCHES.md`) fix them. `scene.c`
+  `vshader89` draws a clipped vs_1_1 quad under Direct3D 8 and 9 on both
+  families. The audit of the defect's class found the same wrong
+  projective-texture clip interpolation in mach64's own template
+  (`mach64_native_vbtmp.h`, numbered patch `MACH64-0002`,
+  `docs/validation/fx-mesamach64.md`), which a texture matrix or a projected
+  texture transform (`D3DTTFF_PROJECTED`) reaches in fixed function. It also
+  found it in Mesa 6.5.3's trident build, which belongs to lane fx-gpuhist
+  (report, lead items).
+- **Blend factor.** W12 exempts NV1x/NV2x nouveau and Intel gen2 from W3,
+  as W6 exempts R200. These families get their HAL with fx-drmrender
+  (section "Families without a WineD3D HAL").
+- **Probe cost.** One GL capability probe per process and display
+  generation for Direct3DCreate8/9, WineD3D adapters and the authored
+  DirectDraw's `GetCaps` (section "Probe cost"; Wine 9 patch W14).
+
+Deviations from Windows (decisions in the report):
+
+- A vs_1_1 shader on a software-vertex-processing device is refused
+  (`CreateVertexShader` `D3DERR_INVALIDCALL`) where the GL has no vertex
+  program. That is every family with a HAL today except the G400 and the
+  R200. Of the families fx-drmrender gives a HAL, only nouveau NV04-NV2x
+  has none; Intel gen2 runs upstream's software vertex stage
+  (`intel_extensions.c`, `intel_render.c`). Windows'
+  runtime runs vertex shaders on the CPU under software vertex processing;
+  no Microsoft Learn page found on 2026-12-19 states it, so it needs a check
+  on Windows. WineD3D has no CPU vertex-shader path (`shader.c`
+  `shader_set_function`).
+- The R200 reports no pixel shader. Windows' R200 driver reports ps_1_4;
+  Wine 9 has no `GL_ATI_fragment_shader` shader backend (only its
+  fixed-function replacement, `ati_fragment_shader.c`).
+- WineD3D sets `D3DDEVCAPS_HWTRANSFORMANDLIGHT` on every adapter (upstream
+  `directx.c` `wined3d_get_device_caps`), including families with no
+  transform hardware.

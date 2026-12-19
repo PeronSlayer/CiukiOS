@@ -55,6 +55,9 @@ struct mock {
     /* HOSTDATA blit in progress. */
     uint32_t host_left, host_at, host_x, host_y, host_w, host_pitch, host_bpp, host_target;
     uint32_t dst_x, dst_y, src_x, src_y;
+    /* fx-d3dbeta: byte offsets of the last back -> front swap (the Direct3D
+     * windowed-Blt check of tests/host/win32/d3d9/mesa_common.inc). */
+    uint32_t swap_source, swap_destination;
     int busy, refuse_restore, fail_write;
     /* Context of the last triangle (the 2D restore clobbers the registers). */
     uint32_t last_z, last_scale, last_tex_cntl, last_dst;
@@ -251,6 +254,7 @@ static void mock_2d(struct mock *m)
         assert(m->dst_x + w <= m->config.width && m->dst_y + h <= m->config.height);
         for (uint32_t y = 0; y < h; y++) for (uint32_t x = 0; x < w; x++)
             mock_pixel(m, dst, m->dst_x + x, m->dst_y + y, bpp, mock_get(m, s, m->src_x + x, m->src_y + y, bpp));
+        m->swap_source = (s & 0xfffffu) * 8u; m->swap_destination = (dst & 0xfffffu) * 8u;
         m->swaps++;
     } else {                 /* FRGD_SRC_HOST: texture upload through HOSTDATA */
         assert(src == 2 && !m->host_left);
