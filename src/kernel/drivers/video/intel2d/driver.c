@@ -835,7 +835,7 @@ int intel2d_i915_view(struct intel2d_i915_view *v)
         .gtt_bus=chip->gen2 ? 0 : gpu->bar[3]&~15u,.ifp_bus=chip->gen2 ? 0 : original_ifp&~4095u,
         /* fx-i915 round 9 (P4): stolen memory and the plane's pipe. */
         .stolen_bus=stolen_start,.stolen_bytes=stolen_end>stolen_start ? stolen_end-stolen_start : 0,
-        .plane_pipe=(plane_control>>24)&1u};
+        .plane_pipe=(plane_control>>24)&1u,.irq=gpu->irq_line<16 ? gpu->irq_line : 0};
     uint32_t sub=config(gpu,0x2c);
     v->subsystem_vendor=(uint16_t)sub; v->subsystem_device=(uint16_t)(sub>>16);
     return 0;
@@ -897,6 +897,10 @@ void intel2d_i915_ifp_write(uint32_t offset, uint32_t value)
 int intel2d_i915_config_write(unsigned function, unsigned where, uint32_t value, unsigned bytes)
 {
     if (!chip) return -EPERM;
+    if (display_lent && chip->device==0x3577 && function==1 && where==0xc8 && bytes==1 && value<=0xffu &&
+        !((value^(config(bridge,0xc8)&0xffu))&~4u)) {
+        config_write(bridge,where,value,bytes); return 0;
+    }
     if (display_lent && function==1 && where==0x52 && bytes==2 && chip->gen2 &&
         (value|4u)==((original_ggc>>16)|4u)) { config_write(bridge,where,value,bytes); return 0; }
     if (display_lent && function==0 && where==0xf4 && bytes==1) { config_write(gpu,where,value,bytes); return 0; }

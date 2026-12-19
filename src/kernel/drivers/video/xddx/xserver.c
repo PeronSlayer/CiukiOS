@@ -24,6 +24,9 @@
 /* Firmware-profile fixtures do not link the optional native stream unit.
  * The native server inventory always includes it. */
 extern void xddx_io_release(unsigned long) __attribute__((weak));
+/* Firmware-only compositions keep their earlier integer formatter. Every
+ * native server links the pinned Newlib conversion engine once. */
+extern int xddx_format_fixed(char *, size_t, double, unsigned) __attribute__((weak));
 extern void xddx_timer_release(unsigned long) __attribute__((weak));
 extern void xddx_events_release(unsigned long) __attribute__((weak));
 extern unsigned xddx_events_references(uint32_t, uint32_t) __attribute__((weak));
@@ -237,9 +240,9 @@ static void platform_log(const char *format, ...)
 {
     va_list args; va_start(args, format); P->sv->log(P->sv->ctx, format, args); va_end(args);
 }
-/* Integer-only formatting (the kernel has no floating-point printf): flags
- * '-' and '0', width, precision of %s, l/ll; %f/%e/%g consume a double and
- * print '~'. Always terminated; returns the full length (C99 vsnprintf). */
+/* Native C formatting without FPU: integer fields, %s and Newlib %f.
+ * Firmware-only compositions keep '~' for floating fields; %e/%g retain
+ * that earlier behavior. Always terminated; returns the full length. */
 static int format_text(char *out, size_t size, const char *f, va_list args)
 {
     size_t n = 0;
@@ -260,7 +263,8 @@ static int format_text(char *out, size_t size, const char *f, va_list args)
         int longs = 0;
         while (*f == 'l') { longs++; f++; }
         while (*f == 'h' || *f == 'z') f++;
-        char digits[24];
+        char digits[400];
+        char *allocated_text = NULL;
         unsigned count = 0;
         const char *text = digits;
         bool negative = false;
@@ -271,9 +275,21 @@ static int format_text(char *out, size_t size, const char *f, va_list args)
             zero = false;
         } else if (*f == 'c') {
             digits[0] = (char)va_arg(args, int); count = 1; zero = false;
+        } else if (*f == 'f' && xddx_format_fixed) {
+            double value = va_arg(args, double);
+            int length = xddx_format_fixed(digits, sizeof(digits), value, precision == ~0u ? 6 : precision);
+            if (length < 0) { if (size) out[n < size ? n : size - 1] = 0; return -1; }
+            count = (unsigned)length;
+            if (count >= sizeof(digits)) {
+                allocated_text = xddx_malloc((size_t)count + 1);
+                if (!allocated_text || xddx_format_fixed(allocated_text, (size_t)count + 1, value, precision) < 0) {
+                    xfree(allocated_text); if (size) out[n < size ? n : size - 1] = 0; return -1;
+                }
+                text = allocated_text;
+            }
+            if (*text == '-') { negative = true; text++; count--; }
         } else if (*f == 'f' || *f == 'g' || *f == 'e') {
-            (void)va_arg(args, double);
-            digits[0] = '~'; count = 1; zero = false;
+            (void)va_arg(args, double); digits[0] = '~'; count = 1; zero = false;
         } else if (*f == 'd' || *f == 'i' || *f == 'u' || *f == 'x' || *f == 'X' || *f == 'p') {
             unsigned long long v;
             if (*f == 'p') v = (uintptr_t)va_arg(args, void *);
@@ -298,11 +314,14 @@ static int format_text(char *out, size_t size, const char *f, va_list args)
         if (!left && zero) while (pad) { PUT('0'); pad--; }
         for (unsigned i = 0; i < count; i++) PUT(text[i]);
         while (pad) { PUT(' '); pad--; }
+        xfree(allocated_text);
     }
     if (size) out[n < size ? n : size - 1] = 0;
 #undef PUT
     return (int)n;
 }
+int xddx_vsnprintf(char *out, size_t size, const char *format, va_list args)
+{ return format_text(out, size, format, args); }
 #if !__STDC_HOSTED__
 /* The freestanding C library subset (include/libc). */
 int vsnprintf(char *out, size_t size, const char *format, va_list args) { return format_text(out, size, format, args); }
@@ -1126,7 +1145,7 @@ unsigned xddx_references(uint32_t lo, uint32_t hi)
          * in a family module. Inspect the independent retained roots too. */
         if (p->sv && !xddx_in(p->sv, lo, hi))
             n += xddx_in(p->sv->drm, lo, hi) + xddx_in(p->sv->drm_ctx, lo, hi);
-        n += xddx_in(p->framebuffer_owner, lo, hi);
+        n += xddx_in(p->framebuffer_owner, lo, hi) + xddx_in(p->scanout_owner, lo, hi);
     }
     for (unsigned i = 0; i < MAXSCREENS; i++)
         n += xddx_in(screens[i], lo, hi) + xddx_in(screenInfo.screens[i], lo, hi);

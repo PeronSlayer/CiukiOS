@@ -332,12 +332,17 @@ static inline int pci_read_config_byte(const struct pci_dev *d, int w, u8 *v)
 static inline int pci_write_config_dword(const struct pci_dev *d, int w, u32 v) { return ciuki_i915_pci_write(d, w, v, 4); }
 static inline int pci_write_config_word(const struct pci_dev *d, int w, u16 v) { return ciuki_i915_pci_write(d, w, v, 2); }
 static inline int pci_write_config_byte(const struct pci_dev *d, int w, u8 v) { return ciuki_i915_pci_write(d, w, v, 1); }
+int pci_bus_read_config_byte(struct pci_bus *, unsigned int, int, u8 *);
+int pci_bus_write_config_byte(struct pci_bus *, unsigned int, int, u8);
 /* pci_get_device/pci_get_domain_bus_and_slot: the lease names exactly two
  * functions (glue.c answers the host bridge and the GPU, else NULL). */
 struct pci_dev *ciuki_i915_pci_get(unsigned int vendor, unsigned int device, unsigned int bus, unsigned int devfn);
 #define pci_get_device(v, d, from) ((from) ? NULL : ciuki_i915_pci_get((v), (d), ~0u, ~0u))
 #define pci_get_domain_bus_and_slot(dom, b, devfn) ciuki_i915_pci_get(~0u, ~0u, (b), (devfn))
-#define pci_get_class(c, from) ((struct pci_dev *)NULL)
+/* fx-intelops final round: intel_acpi.c intel_dsm_detect walks the VGA
+ * functions (glue.c ciuki_i915_pci_get_class). */
+struct pci_dev *ciuki_i915_pci_get_class(unsigned int class, struct pci_dev *from);
+#define pci_get_class(c, from) ciuki_i915_pci_get_class((c), (from))
 #define pci_dev_put(d) ((void)(d))
 #define pci_dev_get(d) (d)
 #define pci_dev_present(ids) 0
@@ -709,8 +714,8 @@ static inline void list_del_rcu(struct list_head *e) { __list_del_entry(e); e->p
  * the module's own allocations (alloc_pages and friends below) are recorded
  * by the glue, so pfn_to_page finds the page of every frame the module
  * holds; a frame it does not hold is a BUG (Linux would hand back an
- * unrelated struct page). nth_page is pointer arithmetic inside a run, as
- * with SPARSEMEM_VMEMMAP. */
+ * unrelated struct page). Resident file pages and DMA pages also live in
+ * the shared page service; nth_page resolves their PFN across runs. */
 struct page *ciuki_i915_alloc_pages(gfp_t, unsigned int order);
 void ciuki_i915_free_pages(struct page *, unsigned int order);
 struct page *ciuki_i915_pfn_to_page(unsigned long pfn);
@@ -726,7 +731,7 @@ struct page *ciuki_i915_pfn_lookup(unsigned long pfn);   /* NULL for a frame the
 #define __free_pages(p, o) ciuki_i915_free_pages((p), (o))
 #define __free_page(p) ciuki_i915_free_pages((p), 0)
 #define pfn_to_page(pfn) ciuki_i915_pfn_to_page(pfn)
-#define nth_page(page, n) ((page) + (n))
+#define nth_page(page, n) pfn_to_page(page_to_pfn(page) + (n))
 #define vmap_pfn(pfns, n, prot) ((void *)NULL)
 #define PAGE_KERNEL_IO PAGE_KERNEL
 
@@ -815,9 +820,10 @@ int ciuki_i915_vscnprintf(char *, size_t, const char *, va_list);
 #define cleanup_srcu_struct(s) ((void)(s))
 #define synchronize_srcu_expedited(s) synchronize_srcu(s)
 
-/* ---- kobject uevents: no hotplug events leave the port. ----------------- */
+/* ---- kobject uevents: native transport for upstream GPU error events. --- */
 enum kobject_action { KOBJ_ADD, KOBJ_REMOVE, KOBJ_CHANGE, KOBJ_MOVE, KOBJ_ONLINE, KOBJ_OFFLINE, KOBJ_BIND, KOBJ_UNBIND };
-#define kobject_uevent_env(k, a, e) ((void)(k), 0)
+int ciuki_i915_uevent(struct kobject *, enum kobject_action, char **);
+#define kobject_uevent_env(k, a, e) ciuki_i915_uevent((k), (a), (e))
 #define kobject_uevent(k, a) ((void)(k), 0)
 
 /* ---- user memory: the layer's copies (doc 4.2); the inatomic and
@@ -872,23 +878,18 @@ static inline bool irq_work_queue(struct irq_work *w) { return ldrm_irq_work_que
 
 /* ---- round 8: gem/i915_gem_mman.c ------------------------------------------
  * i915_gem_mmap_ioctl (the legacy CPU mmap, I915_GEM_MMAP) maps the
- * object's shmem file with vm_mmap. No object of this port has a backing
- * file (region.c: drm_gem_private_object_init, as upstream's internal and
- * stolen objects), so the ioctl answers -ENXIO before it gets there
- * (i915_gem_mman.c 86-92, "prime objects have no backing filp to GEM mmap
- * pages from"); should it ever be reached, vm_mmap fails with -ENODEV and
- * nothing is mapped. The mmap offsets (I915_GEM_MMAP_GTT/MMAP_OFFSET) are
- * mapped through the layer's client mappings (linuxdrm/map.c). */
+ * object's shmem file with vm_mmap. The shared VMA service requires an
+ * explicit caller-owned mapping transport; ordinary process ioctls never
+ * receive a kernel pointer. Explicit mmap
+ * offsets (I915_GEM_MMAP_GTT/MMAP_OFFSET) keep using the real fault and
+ * revocation service in linuxdrm/map.c. */
 #define PROT_READ 0x1
 #define PROT_WRITE 0x2
 #define MAP_SHARED 0x01
-static inline unsigned long vm_mmap(struct file *f, unsigned long addr, unsigned long len, unsigned long prot,
-                                    unsigned long flag, unsigned long offset)
-{ (void)f; (void)addr; (void)len; (void)prot; (void)flag; (void)offset; return (unsigned long)-ENODEV; }
-static inline int mmap_write_lock_killable(struct mm_struct *mm) { (void)mm; return -EINTR; }
+#define vm_mmap ldrm_vm_mmap
+#define mmap_write_lock_killable ldrm_mmap_write_lock_killable
 static inline void mmap_write_unlock(struct mm_struct *mm) { (void)mm; }
-static inline struct vm_area_struct *find_vma(struct mm_struct *mm, unsigned long addr)
-{ (void)mm; (void)addr; return NULL; }
+#define find_vma ldrm_find_vma
 
 /* ---- the port's own seam into this header (glue.c) ----------------------- */
 void ciuki_i915_fault(const char *why);

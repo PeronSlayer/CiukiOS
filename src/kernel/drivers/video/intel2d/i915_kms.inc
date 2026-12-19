@@ -21,6 +21,15 @@
 #pragma weak biosvm_video_prepare
 #pragma weak biosvm_video_switch
 #pragma weak display_attempt_session
+#pragma weak hangdiag_event
+
+static void kms_gpu_event(void *ctx, const char *event)
+{
+    (void)ctx;
+    klog("[3d] i915 gpu_event=%s", event);
+    if (!strncmp(event, "ERROR=1", sizeof("ERROR=1")) && hangdiag_event)
+        hangdiag_event(HD_EVENT_GPU, "i915", "engine_hang");
+}
 
 #define KMS_MODE_COUNT 128u
 #define KMS_MODE_FIRST 0x8000u
@@ -324,12 +333,14 @@ static int kms_bind_step(void *arg)
     e=intel2d_i915_display_lease(true);
     if (e) return e;
     cfg.display=true;
+    cfg.irq=platform.view.irq;
     cfg.gtt_first=0; cfg.gtt_count=cfg.aperture_bytes/PAGE_SIZE;
     platform.handed.window_first=0; platform.handed.window_pages=cfg.gtt_count;
     struct i915_port_io io=platform.view.gen3 ? io_gen3 : io_gen2;
     io.pci_write=pci_write;
     io.port_read=kms_port_read; io.port_write=kms_port_write; io.rom=kms_rom;
     io.console_enter=kms_console_enter; io.console_leave=kms_console_leave;
+    io.gpu_event=kms_gpu_event;
     e=kms_result(i915_port_create(&io,&cfg,&platform.port));
     if (e) return e;
     struct i915_port_console c;
@@ -390,10 +401,14 @@ static int kms_shutdown_locked(void *arg)
     (void)arg;
     if (!platform.persistent || !platform.port) return 0;
     if (platform.lost || platform.firmware) return -EBUSY;
+    if (platform.ddx.files || platform.ddx.executions) return -EBUSY;
     platform.stopping=true;
     int e=i915_port_destroy(platform.port);
     platform.stopping=false;
     if (e) return e;
+    /* A refusal (including an unrelated render file) keeps the native
+     * service usable for VT re-entry. No file can appear under this lock. */
+    (void)linuxdrm_native_fini(&platform.ddx);
     platform.port=NULL;
     e=display_kms_unregister(&kms_ops);
     if (e) return e;
@@ -406,3 +421,54 @@ static int kms_shutdown_locked(void *arg)
 }
 
 int intel_i915_shutdown(void) { return w32_render3d_try_locked(kms_shutdown_locked,NULL); }
+
+static int ddx_access(void *ctx,struct linuxdrm_device *dev,uint32_t generation)
+{
+    (void)ctx;
+    return platform.persistent && !platform.stopping && !platform.firmware && valid(NULL) &&
+        platform.port && i915_port_device(platform.port)==dev && platform.ddx_generation==generation ? 0 : -ENODEV;
+}
+struct ddx_setup { struct xddx_services *services; const struct linuxdrm_file_mapper *mapper; };
+static int ddx_result(void *ctx,int error) { (void)ctx; return kms_result(error); }
+static int ddx_setup_locked(void *arg)
+{
+    struct ddx_setup *q=arg;
+    if (!q->services) return -EINVAL;
+    if (q->services->drm || q->services->drm_ctx || platform.ddx.device) return -EBUSY;
+    if (!platform.persistent || platform.stopping || platform.firmware || !platform.port || !valid(NULL)) return -ENODEV;
+    const struct linuxdrm_platform *kernel=linuxdrm_kernel_platform();
+    if (!kernel || !kernel->alloc || !kernel->free || !platform.pci) return -ENODEV;
+    static const char hex[]="0123456789abcdef";
+    memcpy(platform.ddx_busid,"pci:0000:00:00.0",17);
+    platform.ddx_busid[9]=hex[platform.pci->bus>>4];
+    platform.ddx_busid[10]=hex[platform.pci->bus&15];
+    platform.ddx_busid[12]=hex[platform.pci->dev>>4];
+    platform.ddx_busid[13]=hex[platform.pci->dev&15];
+    platform.ddx_busid[15]=hex[platform.pci->fn&7];
+    /* This is the binding generation, not a CRTC/scanout generation: a
+     * mode commit or DropMaster must not invalidate the borrowed file. */
+    struct linuxdrm_file_mapper mapper={0};
+    if (q->mapper) mapper=*q->mapper;
+    else {
+        int e=linuxdrm_native_kernel_mapper(&platform.ddx,&mapper);
+        if (e) return e;
+    }
+    struct linuxdrm_native owner={.device=i915_port_device(platform.port),.driver="i915",
+        .busid=platform.ddx_busid,.generation=platform.generation,.ctx=kernel->ctx,
+        .access=ddx_access,.result=ddx_result,.alloc=kernel->alloc,.free=kernel->free,.mapper=mapper};
+    if (!mapper.map || !mapper.revoke || !mapper.release) return -EINVAL;
+    platform.ddx_generation=owner.generation;
+    int e=linuxdrm_native_init(&platform.ddx,&owner);
+    if (e) { platform.ddx_generation=0; return e; }
+    q->services->drm=linuxdrm_native_ops(); q->services->drm_ctx=linuxdrm_native_context(&platform.ddx);
+    return 0;
+}
+int intel_i915_ddx_services(struct xddx_services *services,const struct linuxdrm_file_mapper *mapper)
+{
+    struct ddx_setup q={services,mapper};
+    return w32_render3d_try_locked(ddx_setup_locked,&q);
+}
+int intel_i915_ddx_call(int (*fn)(void *),void *arg)
+{
+    return linuxdrm_native_kernel_call(&platform.ddx,fn,arg);
+}

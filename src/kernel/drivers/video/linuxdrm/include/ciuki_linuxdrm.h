@@ -1380,7 +1380,9 @@ static inline void *memdup_user(const void __user *src, size_t len)
 
 /* ---- files, inodes, poll, mm objects (the parts the DRM core reads) ------ */
 struct inode { dev_t i_rdev; void *i_private; struct address_space *i_mapping; };
-struct address_space { void *host; };
+struct address_space_operations;
+struct address_space { void *host; const struct address_space_operations *a_ops;
+    gfp_t gfp_mask; bool unevictable_ciuki; void *shmem_ciuki; };
 struct file_operations;
 struct file { void *private_data; unsigned int f_flags; fmode_t f_mode; loff_t f_pos;
               struct inode *f_inode; const struct file_operations *f_op; struct address_space *f_mapping;
@@ -1666,6 +1668,10 @@ typedef unsigned int vm_fault_t;
 struct vm_fault { struct vm_area_struct *vma; unsigned int flags; pgoff_t pgoff; unsigned long address; struct page *page; };
 struct vm_operations_struct { void (*open)(struct vm_area_struct *); void (*close)(struct vm_area_struct *);
     vm_fault_t (*fault)(struct vm_fault *); int (*access)(struct vm_area_struct *, unsigned long, void *, int, int); };
+unsigned long ldrm_vm_mmap(struct file *, unsigned long addr, unsigned long len, unsigned long prot,
+                           unsigned long flags, unsigned long offset);
+struct vm_area_struct *ldrm_find_vma(struct mm_struct *, unsigned long addr);
+int ldrm_mmap_write_lock_killable(struct mm_struct *);
 static inline unsigned long vma_pages(const struct vm_area_struct *vma) { return (vma->vm_end - vma->vm_start) >> PAGE_SHIFT; }
 static inline pgprot_t vm_get_page_prot(unsigned long vm_flags) { pgprot_t p = { vm_flags }; return p; }
 /* The caching of a mapping rides in two pgprot bits above the VM_* flags
@@ -1686,9 +1692,11 @@ static inline pgprot_t vm_get_page_prot(unsigned long vm_flags) { pgprot_t p = {
  * page is highmem. */
 struct ldrm_run;
 struct page { unsigned long flags; unsigned long private; struct list_head lru; void *virtual_ciuki;
-              dma_addr_t bus_ciuki; struct ldrm_run *run_ciuki; };
+              dma_addr_t bus_ciuki; struct ldrm_run *run_ciuki;
+              unsigned int shmem_refs_ciuki; };
 struct folio { struct page page; };
 unsigned long ldrm_page_to_pfn(const struct page *);
+struct page *ldrm_pfn_to_page(unsigned long);
 #define page_to_pfn(p) ldrm_page_to_pfn(p)
 #define page_to_phys(p) ((phys_addr_t)(p)->bus_ciuki)
 #define page_address(p) ((p)->virtual_ciuki)
@@ -1696,9 +1704,21 @@ unsigned long ldrm_page_to_pfn(const struct page *);
 #define set_page_private(p, v) ((p)->private = (unsigned long)(v))
 #define page_private(p) ((p)->private)
 #define put_page(p) ldrm_put_page(p)
-#define get_page(p) ((void)(p))
-#define set_page_dirty(p) ((void)(p))
-#define mark_page_accessed(p) ((void)(p))
+void ldrm_get_page(struct page *);
+#define get_page(p) ldrm_get_page(p)
+#define LDRM_PAGE_DIRTY (1UL << 0)
+#define LDRM_PAGE_ACCESSED (1UL << 1)
+#define LDRM_PAGE_RECLAIM (1UL << 2)
+#define set_page_dirty(p) ((p)->flags |= LDRM_PAGE_DIRTY)
+#define mark_page_accessed(p) ((p)->flags |= LDRM_PAGE_ACCESSED)
+static inline bool clear_page_dirty_for_io(struct page *p)
+{ bool dirty = !!(p->flags & LDRM_PAGE_DIRTY); p->flags &= ~LDRM_PAGE_DIRTY; return dirty; }
+#define SetPageReclaim(p) ((p)->flags |= LDRM_PAGE_RECLAIM)
+#define ClearPageReclaim(p) ((p)->flags &= ~LDRM_PAGE_RECLAIM)
+/* No swap I/O is outstanding on the resident platform. Pinned pages are
+ * conservatively in use and must not enter the no-swap writeback path. */
+#define PageWriteback(p) ((void)(p), false)
+#define page_mapped(p) ((p)->shmem_refs_ciuki > 1)
 /* fx-i915 round 8: the page lock (one operation at a time, doc 4.1: free). */
 #define trylock_page(p) ((void)(p), true)
 #define unlock_page(p) ((void)(p))
@@ -1714,16 +1734,35 @@ void ldrm_pagevec_release(struct pagevec *);
 #define __pagevec_release(pv) ldrm_pagevec_release(pv)
 #define pagevec_release(pv) ldrm_pagevec_release(pv)
 #define check_move_unevictable_pages(pv) ((void)(pv))
-#define mapping_set_unevictable(m) ((void)(m))
-#define mapping_clear_unevictable(m) ((void)(m))
-#define mapping_gfp_constraint(m, f) ((gfp_t)0 & (f))
-#define mapping_set_gfp_mask(m, f) ((void)(m))
-#define mapping_gfp_mask(m) GFP_KERNEL
+#define mapping_set_unevictable(m) ((m)->unevictable_ciuki = true)
+#define mapping_clear_unevictable(m) ((m)->unevictable_ciuki = false)
+#define mapping_gfp_constraint(m, f) (mapping_gfp_mask(m) & (f))
+#define mapping_set_gfp_mask(m, f) ((m)->gfp_mask = (f))
+#define mapping_gfp_mask(m) ((m)->gfp_mask ? (m)->gfp_mask : GFP_KERNEL)
 struct file *ldrm_shmem_file_setup(const char *name, loff_t size, unsigned long flags);
 struct page *ldrm_shmem_read_mapping_page(struct address_space *, pgoff_t);
+struct page *ldrm_shmem_read_mapping_page_gfp(struct address_space *, pgoff_t, gfp_t);
+struct page *ldrm_find_lock_page(struct address_space *, pgoff_t);
+void ldrm_shmem_truncate_range(struct inode *, loff_t, loff_t);
+void ldrm_shmem_fput(struct file *);
+struct vfsmount;
+static inline struct file *shmem_file_setup_with_mnt(struct vfsmount *mnt, const char *name, loff_t size,
+                                                   unsigned long flags)
+{ if (mnt) return (struct file *)(intptr_t)-EOPNOTSUPP; return ldrm_shmem_file_setup(name, size, flags); }
 #define shmem_file_setup(n, s, f) ldrm_shmem_file_setup((n), (s), (f))
 #define shmem_read_mapping_page(m, i) ldrm_shmem_read_mapping_page((m), (i))
-#define shmem_read_mapping_page_gfp(m, i, g) ldrm_shmem_read_mapping_page((m), (i))
+#define shmem_read_mapping_page_gfp(m, i, g) ldrm_shmem_read_mapping_page_gfp((m), (i), (g))
+#define find_lock_page(m, i) ldrm_find_lock_page((m), (i))
+#define shmem_truncate_range(n, s, e) ldrm_shmem_truncate_range((n), (s), (e))
+#define WB_SYNC_NONE 0
+#define SWAP_CLUSTER_MAX 32
+#define AOP_WRITEPAGE_ACTIVATE 0x80000
+struct writeback_control { int sync_mode; long nr_to_write; loff_t range_start, range_end; int for_reclaim; };
+struct address_space_operations {
+    int (*writepage)(struct page *, struct writeback_control *);
+    int (*write_begin)(struct file *, struct address_space *, loff_t, unsigned int, struct page **, void **);
+    int (*write_end)(struct file *, struct address_space *, loff_t, unsigned int, unsigned int, struct page *, void *);
+};
 struct notifier_block { int (*notifier_call)(struct notifier_block *, unsigned long, void *); struct notifier_block *next; int priority; };
 struct device_node;
 struct fwnode_handle;
@@ -1763,6 +1802,15 @@ struct super_block { int unused; };
 struct vfsmount { struct super_block *mnt_sb; };
 struct fs_context;
 struct file_system_type { const char *name; struct module *owner; int (*init_fs_context)(struct fs_context *); void (*kill_sb)(struct super_block *); };
+/* No mountable tmpfs/THP filesystem: shmem_file_setup uses the resident
+ * platform service. i915_gemfs_init on gen2/gen3 returns before lookup. */
+#define SB_KERNMOUNT (1UL << 22)
+static inline struct file_system_type *get_fs_type(const char *name)
+{ (void)name; return NULL; }
+static inline struct vfsmount *vfs_kern_mount(struct file_system_type *type, int flags,
+                                            const char *name, void *data)
+{ (void)type; (void)flags; (void)name; (void)data; return (struct vfsmount *)(intptr_t)-ENODEV; }
+static inline void kern_unmount(struct vfsmount *mnt) { WARN_ON(mnt); }
 struct pseudo_fs_context { int unused; };
 int ldrm_simple_pin_fs(struct file_system_type *, struct vfsmount **, int *count);
 void ldrm_simple_release_fs(struct vfsmount **, int *count);
@@ -1952,8 +2000,16 @@ void ldrm_iounmap(const volatile void __iomem *);
 #define MEMREMAP_WB 1
 #define MEMREMAP_WT 2
 #define MEMREMAP_WC 4
-#define memremap(a, s, f) ((void *)ldrm_ioremap((a), (s), (f) == MEMREMAP_WB ? 0 : (f) == MEMREMAP_WC ? 1 : 2))
-#define memunmap(a) ldrm_iounmap(a)
+/* kernel/iomem.c memremap/memunmap (v6.1.100 71-160), acpi.c: a range
+ * inside the owner's BARs or the aperture is ldrm_ioremap's (as before);
+ * MEMREMAP_WB of any other range is arch_memremap_wb's (ioremap_cache of
+ * memory that is not RAM), the platform's firmware_map (linuxdrm.h), which
+ * maps only firmware-reserved memory; then MEMREMAP_WT and MEMREMAP_WC in
+ * upstream's order. memunmap gives back either kind. */
+void *ldrm_memremap(resource_size_t, size_t, unsigned long flags);
+void ldrm_memunmap(void *);
+#define memremap(a, s, f) ldrm_memremap((a), (s), (f))
+#define memunmap(a) ldrm_memunmap(a)
 struct io_mapping { resource_size_t base; unsigned long size; pgprot_t prot; void __iomem *iomem; };
 static inline struct io_mapping *io_mapping_init_wc(struct io_mapping *m, resource_size_t base, unsigned long size)
 { m->iomem = ldrm_ioremap(base, size, 1); if (!m->iomem) return NULL; m->base = base; m->size = size;
@@ -2232,6 +2288,30 @@ static inline void *memdup_array_user(const void __user *src, size_t n, size_t s
 #define oops_in_progress 0
 #define NOTIFY_DONE 0x0000
 #define NOTIFY_OK 0x0001
+/* include/linux/notifier.h 199-205: the stop bit and NOTIFY_BAD. */
+#define NOTIFY_STOP_MASK 0x8000
+#define NOTIFY_BAD 0x8002
+/* fx-intelops final round (acpi.c): drivers/acpi/event.c's chain
+ * (v6.1.100 25-50) on kernel/notifier.c's register/unregister/call
+ * (22-94), and include/acpi/acpi_bus.h 501-507's event record (the list
+ * node is the netlink queue's, unused by notifiers). The events come from
+ * the kernel's ACPI worker (linuxdrm_acpi_event) and are delivered at the
+ * owner's next deferred-work point, without a held lock (port.c). */
+typedef char acpi_device_class[20];
+typedef char acpi_bus_id[8];
+struct acpi_bus_event { struct list_head node; acpi_device_class device_class; acpi_bus_id bus_id; u32 type; u32 data; };
+int ldrm_register_acpi_notifier(struct notifier_block *);
+int ldrm_unregister_acpi_notifier(struct notifier_block *);
+#define register_acpi_notifier(nb) ldrm_register_acpi_notifier(nb)
+#define unregister_acpi_notifier(nb) ldrm_unregister_acpi_notifier(nb)
+/* include/acpi/video.h 71-82 (CONFIG_ACPI_VIDEO, which DRM_I915 selects
+ * with ACPI: drivers/gpu/drm/i915/Kconfig 22-29):
+ * __acpi_video_get_backlight_type (drivers/acpi/video_detect.c 814-874)
+ * over the kernel's ACPI video facts (linuxdrm.h acpi_video). The answer is
+ * an enum acpi_backlight_type value (include/acpi/video.h 45-53), whose
+ * definition is the module's acpi/video.h (a module may vendor upstream's
+ * header). */
+int ldrm_acpi_video_get_backlight_type(bool native, bool *auto_detect);
 /* dynamic debug class maps (no CONFIG_DYNAMIC_DEBUG_CORE: empty). */
 #ifndef DECLARE_DYNDBG_CLASSMAP
 #define DECLARE_DYNDBG_CLASSMAP(...) struct ldrm_dyndbg_unused

@@ -1,0 +1,27 @@
+--- a/drivers/gpu/drm/i915/display/intel_overlay.c
++++ b/drivers/gpu/drm/i915/display/intel_overlay.c
+@@ -1077,7 +1077,7 @@
+ 			return -EINVAL;
+ 
+ 		tmp = rec->stride_Y*rec->src_height;
+-		if (rec->offset_Y + tmp > new_bo->base.size)
++		if ((u64)rec->offset_Y + tmp > new_bo->base.size)
+ 			return -EINVAL;
+ 		break;
+ 
+@@ -1088,13 +1088,13 @@
+ 			return -EINVAL;
+ 
+ 		tmp = rec->stride_Y * rec->src_height;
+-		if (rec->offset_Y + tmp > new_bo->base.size)
++		if ((u64)rec->offset_Y + tmp > new_bo->base.size)
+ 			return -EINVAL;
+ 
+ 		tmp = rec->stride_UV * (rec->src_height / uv_vscale);
+-		if (rec->offset_U + tmp > new_bo->base.size ||
+-		    rec->offset_V + tmp > new_bo->base.size)
++		if ((u64)rec->offset_U + tmp > new_bo->base.size ||
++		    (u64)rec->offset_V + tmp > new_bo->base.size)
+ 			return -EINVAL;
+ 		break;
+ 	}

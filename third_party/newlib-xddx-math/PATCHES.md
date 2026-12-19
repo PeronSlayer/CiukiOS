@@ -62,3 +62,36 @@ math/ef_sqrt.c (SHA256SUMS). Their IEEE cores are reached through
 name), without the errno wrappers. No algorithm, constant or rounding policy
 changes. tests/host/xddx_libm_test.c compares the five functions with the host
 libm (sqrt and sqrtf bit-exact, the others within 4 ULP).
+
+## Native BO-library numeric services (fx-intelops Round 3 continuation)
+
+Seven more pristine members of the SAME retained archive supply complete
+binary64 parsing and decimal conversion: `newlib/libc/stdlib/{strtod.c,
+dtoa.c,mprec.c,gdtoa-gethex.c,gdtoa-hexnan.c,mprec.h,gdtoa.h}`. Original
+notices and source bytes are retained and hashed. The five complete C
+units compile once on the unified native server; no `.c` inclusion is added.
+
+`xddx/numeric_build.py` generates exact views: platform includes are replaced
+by `numeric_config.h`, quoted mprec/gdtoa includes stay, symbols are prefixed
+`xddx_num_`, and Newlib's `_REENT_ONLY` configuration selects its reentrant
+binary64 entry. The private reentrancy record stores its actual Bigint
+freelists/result/power cache for the duration of a conversion. Its C locale
+is '.', its default rounding is nearest/even, and allocations come from the
+same tracked server heap. A local allocation-failure unwind releases every
+temporary before returning ENOMEM; no process abort/panic is required.
+
+One exact source-expression adaptation replaces `(__int64_t)aadj` in
+strtod's integer-part test with `xddx_numeric_i64(aadj)`. Clang's i686
+no-x87 backend cannot lower that cast. The helper calls the existing exact
+`ciuki_sf_to_int64`, already used for the same compiler limitation in
+pixman. The subtraction and original stopping/rounding algorithm stay
+unchanged. All other arithmetic runs through the existing shared soft-float
+runtime. Original signed arithmetic is ASan checked; platform ownership and
+wrappers are ASan/UBSan checked. No source pin or math algorithm changes.
+
+`xddx/numeric.c` supplies the reentrancy/heap transport and expands dtoa's
+original mode-3 digit string into fixed decimal output. The shared native
+formatter uses it for the original Intel decoder's `%f` formats. Host tests
+compare it bit/string exactly with independent libc conversions, including
+hex input, subnormals, extreme exponents, ties, negative zero and every
+allocation failure. This does not change the kernel logger's own formatter.

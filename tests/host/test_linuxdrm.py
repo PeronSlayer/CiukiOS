@@ -96,6 +96,7 @@ def run(cmd, **kw):
 
 
 def check_hashes():
+    run(['python3', LAYER / 'dmi_generate.py', '--check'])
     count = 0
     for line in filter(None, (LINUX / 'SHA256SUMS').read_text().split('\n')):
         digest, name = line.split()
@@ -221,7 +222,8 @@ def host_build(san, out):
         run(['clang', *common, *linux_side, *flags, *upstream_san(c), '-Wno-unused-but-set-variable', *test_inc,
              '-c', c, '-o', o])
         test_objs.append(o)
-    for name, unit in (('runner.c', 'runner'), ('selftest_wrap.c', 'selftest'), ('test_driver.c', 'test_driver')):
+    for name, unit in (('runner.c', 'runner'), ('selftest_wrap.c', 'selftest'), ('test_driver.c', 'test_driver'),
+                       ('dmi_test.c', 'dmi_test'), ('acpi_test.c', 'acpi_test')):
         o = out / ('t_' + Path(name).stem + '.o')
         flags = [f for f in upstream_flags if not f.startswith('-DCIUKI_LDRM_UNIT=')] + [f'-DCIUKI_LDRM_UNIT={unit}']
         run(['clang', *common, *linux_side, *flags, *test_inc, '-c', TESTS / name, '-o', o])

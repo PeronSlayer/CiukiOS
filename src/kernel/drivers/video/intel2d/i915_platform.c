@@ -61,6 +61,7 @@
 #include <ciuki/display.h>
 #include <ciuki/display_kms.h>
 #include <ciuki/biosvm.h>
+#include <ciuki/hangdiag.h>
 #include "../attempt_session.h"
 #include <ciuki/task.h>
 #include "intel2d.h"
@@ -70,6 +71,9 @@
 #include "../drm/drm.h"
 #include "../linuxdrm/adapter.h"
 #include "../linuxdrm/kernel.h"
+#include "../linuxdrm/native_ddx.h"
+#include "../linuxdrm/native_vm_kernel.h"
+#include "../xddx/include/xddx_services.h"
 const struct render3d_backend *render3d_intel_i915_backend(void);
 
 /* sdk/mesa/drivers/i915/wire.h CM_I915_DRIVER_ID: the classic Mesa 7.11.2
@@ -104,6 +108,9 @@ static struct {
      * (driver.c scanout_valid's contiguous stolen scanout). */
     uint32_t lease_pages, lease_pte0;
     uint32_t window_presents;   /* fx-gpuhist round 24 */
+    struct linuxdrm_native ddx;
+    char ddx_busid[24];
+    uint32_t ddx_generation;
 } platform;
 
 static struct task *probe_task;
@@ -194,11 +201,16 @@ static void aperture_unmap(void *ctx, const void *view, uint32_t bytes)
     (void)ctx;
     intel2d_i915_aperture_unmap(view, bytes);
 }
-/* Gen2 has no chipset flush page and no configuration write (i915_port.h:
- * NULL refuses both paths); gen3 has both. */
+/* Gen2 has no chipset flush page (i915_port.h: NULL refuses that path);
+ * gen3 has it. fx-intelops final round: gen2's configuration writes go to
+ * the owner as gen3's do, where only the persistent display lease admits
+ * any (pci_write above; driver.c intel2d_i915_config_write: the 830M's
+ * clock-gate bit, I830_GMCH_ENABLED, LBPC), so the display's LBPC write
+ * (combination-mode backlight) and the GTT re-enable after a firmware
+ * session reach the device. */
 static const struct i915_port_io io_gen2 = {.mmio_read = mmio_read, .mmio_write = mmio_write, .pci_read = pci_read,
     .pte_read = pte_read, .pte_write = pte_write, .wbinvd = do_wbinvd, .clflush = do_clflush, .valid = valid,
-    .ifp_write = NULL, .pci_write = NULL, .aperture_map = aperture_map, .aperture_unmap = aperture_unmap};
+    .ifp_write = NULL, .pci_write = pci_write, .aperture_map = aperture_map, .aperture_unmap = aperture_unmap};
 static const struct i915_port_io io_gen3 = {.mmio_read = mmio_read, .mmio_write = mmio_write, .pci_read = pci_read,
     .pte_read = pte_read, .pte_write = pte_write, .wbinvd = do_wbinvd, .clflush = do_clflush, .valid = valid,
     .ifp_write = ifp_write, .pci_write = pci_write, .aperture_map = aperture_map, .aperture_unmap = aperture_unmap};

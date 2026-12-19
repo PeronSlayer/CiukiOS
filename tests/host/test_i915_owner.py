@@ -14,6 +14,8 @@ objects = []
 for rel in ('tests/host/i915_owner_test.c', 'tests/host/i915_admission_stubs.c',
             'src/kernel/drivers/video/intel2d/engine.c',
             'src/kernel/drivers/video/intel2d/i915_platform.c', 'src/kernel/drivers/video/linuxdrm/adapter.c',
+            'src/kernel/drivers/video/linuxdrm/native_ddx.c',
+            'src/kernel/drivers/video/linuxdrm/native_vm_kernel.c',
             'src/kernel/drivers/video/drm/drm.c',
             'tests/host/display_driver_stubs.c'):
     obj = out / (Path(rel).stem + '.o')
@@ -23,9 +25,12 @@ for rel in ('tests/host/i915_owner_test.c', 'tests/host/i915_admission_stubs.c',
     objects.append(obj)
 binary = out / 'i915_owner_test'
 subprocess.run(['clang', *link, *map(str, objects), str(module), str(library), '-pthread',
-                '-Wl,--gc-sections,--wrap=i915_port_console_retire', '-o', str(binary)], check=True)
+                '-Wl,--gc-sections,--wrap=i915_port_console_retire,--wrap=i915_port_create', '-o', str(binary)], check=True)
 scenarios = ('main', 'attempt-history', 'attempt-storage', 'late-failure', 'hold-cached-frame', 'hold-cached-fault', 'hold-no-revoke',
              'bind-publish-failure', 'mode-publish-failure', 'mode-retire-failure', 'firmware-withdraw-failure',
-             'firmware-publish-failure', 'firmware-retire-failure')
+             'firmware-publish-failure', 'firmware-retire-failure',
+             'native-ddx', 'native-ddx-drop-failure', 'native-ddx-close-failure', 'native-kernel',
+             'native-kernel-publish-failure',
+             'gpu-error-gen2', 'gpu-error-gen3', 'gpu-error-failure')
 for scenario in scenarios:
     subprocess.run([str(binary), scenario], env=port.ENV, check=True)

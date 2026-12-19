@@ -552,8 +552,7 @@ int gallium_i915_kernel_open(struct gallium_i915_kernel *k, uint32_t pci_device,
     k->ctx = s;
     k->renders = 1;
     if (!M.window) {
-        M.window = aligned_alloc(4096, (size_t)(RAM_PAGES + OWNER_PAGES) * 4096u);
-        M.scan = aligned_alloc(4096, SCAN_BYTES);
+        model_memory_alloc();
         shim_scan = aligned_alloc(4096, SHIM_SCAN_BYTES);
         CHECK(M.window && M.scan && shim_scan);
     }

@@ -41496,6 +41496,10 @@
       {"action": "reference", "folders": ["DRIVERS"],
        "reason": "Reviewed DRM ioctl command identifiers, command streams and desktop activation vocabulary; no installed-path operation.", "hits": [
          ["9f11bea6a582f2917a06363639d59d7f3f7e9b5dec17f8f0d30d7d063b863cca", [9]]
+       ]},
+      {"action": "reference", "folders": ["DRIVERS"],
+       "reason": "Reviewed native DRM ioctl command identifiers and argument transport; no installed-path operation.", "hits": [
+         ["abbc0b7a449cb609fba2369405365d51c2f232886c348f1582ede6d424c8ac68", [24]]
        ]}
     ],
     "src/kernel/drivers/video/xddx/drm.c": [
@@ -41504,12 +41508,16 @@
          ["bcddd474dbf584e3cbb237d9cece207d773710bfbc5855f027f0d961c7eb0cf9", [75]],
          ["5a769f574a512c2479d2d2fc297bd34675f9ea9665d0e5f5c30f5e292be0abdb", [79]],
          ["bfe317cfdfb39c47056201f05dfe46812a072803652606c6349b549b60aba30b", [80]],
-         ["b0ccd6b4d5be2af685f49e3b4059378d3396d045131a1e37322b1fc1a2f0d7c1", [86]],
          ["26d6a3edd9b752bab8c7d5d57ea99b43e45f62ee3fcd8020f1fcee0f31e04ebc", [97]],
          ["cce7a9e8df089be3df0a6ca59f5073177354daefec2c9d31b53149438b4c1fad", [103]],
          ["db719691066e455628e5c674e2b4d2f3eb3812a2b2d201c1e0704bf071ef9f2f", [105]],
          ["b4d08997e5b6dfc8361ae13755be8fbf87b299ef983fbadf01dfef9f436beda6", [107]],
          ["8431917099fae1198f64c63f9e6826486e41977d3f8565e41a63143a7136d8e3", [109]]
+       ]},
+      {"action": "reference", "folders": ["DRIVERS"],
+       "reason": "Reviewed native DRM ioctl command identifiers and argument transport; no installed-path operation.", "hits": [
+         ["42a6cefdec89de26948b2c347641c49d2daf1f6950167d7768a6c6b5548c6247", [100]],
+         ["783aed22792b9237207adaeca1d6a5c94d5909ecd774fe7dd71dac206a9f08b9", [101]]
        ]}
     ],
     "src/kernel/drivers/video/unichrome/via_drm/uc_via_drm.h": [
@@ -44088,6 +44096,38 @@
       {"action": "reference", "folders": ["UPDATE"],
        "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
          ["5986f35e587609a564503671a0568ba0356e608d9e054b4f704cfb08f23a40f0", [155]]
+       ]}
+    ],
+    "src/kernel/drivers/video/intelddx/owner.c": [
+      {"action": "reference", "folders": ["DRIVERS"],
+       "reason": "Reviewed PCI command-register bits and the shared desktop RGB332 palette comment; no installed-path operation.", "hits": [
+         ["40a8b4f34ab982a31805ffb6ac1db84c72790c92cc3f131d18b50a5970f2e595", [62]],
+         ["6004840c0035f95e8b71e9222146b21e9f7cf19722f7c8cf8ca43aa5c5c5cafa", [398]]
+       ]}
+    ],
+    "src/kernel/drivers/video/linuxdrm/native_ddx.c": [
+      {"action": "reference", "folders": ["DRIVERS"],
+       "reason": "Reviewed native DRM ioctl command identifiers and argument transport; no installed-path operation.", "hits": [
+         ["88c8a486f1775c62beec46def8744ea733b3541e1b9f85e518a536ac2cc9deba", [193]],
+         ["d1b012f153e8f3f08ac4de40b7cd3d84462a90861f18542d45ce7b9adea304d5", [199]],
+         ["4ad8efff9f27038ea7726e517cd3881b74b62b46c2b0ebba966156490d84f488", [207]],
+         ["8c5bb1dff4855e3664c0ea08aeae50bc8aa3d97deac96854eca678f7370e4f9f", [212]],
+         ["2e954c772dab1276a1cbe08dbb0a8d1c95fcf923b10cd580b9e43b41b42e283b", [217]],
+         ["5393bcb6704bea6b4565ea4a71ea2d9eb3bc731f961098f7285d2794a096fd28", [221]]
+       ]}
+    ],
+    "src/kernel/drivers/video/xddx/include/xddx_services.h": [
+      {"action": "reference", "folders": ["DRIVERS"],
+       "reason": "Reviewed upstream command-decoder/AUB stream capability comment; no installed-path operation.", "hits": [
+         ["0ec886e55d0d3e9c01751be421faa9477af8324cd319112a75c120caf0471f6d", [46]]
+       ]}
+    ],
+    "src/kernel/drivers/video/xddx/libdrm_runtime.c": [
+      {"action": "reference", "folders": ["DRIVERS"],
+       "reason": "Reviewed native DRM ioctl command identifiers and argument transport; no installed-path operation.", "hits": [
+         ["30180d9317ac51d691802d53c9a10e14bd9982fbc94154f1720fd82f58c55e5e", [64]],
+         ["badb3c1528e65ef6defdf7cc8cd768bc42ef80d92f168602b284077d5541e6b3", [66]],
+         ["750cfb224369599ffe6265e7ed50e4eb5a4532fc3df1deccd469db2aa5ca947c", [67]]
        ]}
     ]
   }

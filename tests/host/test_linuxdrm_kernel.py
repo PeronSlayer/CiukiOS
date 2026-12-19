@@ -48,14 +48,14 @@ def main():
             run([agp, mode])
         kflags = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))['CFLAGS']
         for source in (VIDEO / 'linuxdrm/kernel.c', VIDEO / 'linuxdrm/adapter.c', VIDEO / 'linuxdrm/irq_kernel.c',
-                       VIDEO / 'linuxdrm/firmware_kernel.c', VIDEO / 'linuxdrm/agp_kernel.c',
+                       VIDEO / 'linuxdrm/firmware_kernel.c', VIDEO / 'linuxdrm/agp_kernel.c', VIDEO / 'linuxdrm/native_ddx.c',
                        VIDEO / 'vmwaresvga/vmwgfx_owner.c',
                        VIDEO / 'vmwaresvga/driver.c', VIDEO / 'vmwaresvga/io.c', VIDEO / 'vmwaresvga/ddx.c'):
             run(['clang', *kflags, '-I', ROOT / 'src/kernel/include', '-c', source, '-o',
                  Path(tmp) / (source.parent.name + '_' + source.stem + '.o')])
         undefined = subprocess.run(['llvm-nm', '-u', Path(tmp) / 'linuxdrm_kernel.o'], capture_output=True, text=True,
                                    check=True).stdout.split()
-        assert 'linuxdrm_init' in undefined and 'kmalloc' in undefined and 'pmm_alloc_contig' in undefined, undefined
+        assert 'linuxdrm_init' in undefined and 'kmalloc' in undefined and 'pmm_alloc_contig_aligned' in undefined, undefined
     print('kernel files of the first whole module (kernel.c, adapter.c, irq_kernel.c, firmware_kernel.c, agp_kernel.c, '
           'vmwgfx_owner.c, driver.c, io.c, ddx.c) build with the kernel flags PASS')
 

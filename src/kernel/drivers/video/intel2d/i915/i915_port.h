@@ -90,7 +90,10 @@ struct i915_port_io {
      * pci_write is a configuration write the gate admitted: the host
      * bridge's I915_IFPADDR (0x60) enable with the page the platform
      * assigned (intel_i915_setup_chipset_flush) and the GPU's I915_GDRST
-     * (0xc0) reset request and release (intel_reset.c i915_do_reset). */
+     * (0xc0) reset request and release (intel_reset.c i915_do_reset);
+     * with the display lent (round 11 and fx-intelops' final round, gen2
+     * too): the 830M's clock-gate bit, I830_GMCH_ENABLED and the GPU's
+     * LBPC (0xf4) legacy backlight byte (glue.c ciuki_i915_pci_write). */
     void (*ifp_write)(void *ctx, uint32_t offset, uint32_t value);
     int (*pci_write)(void *ctx, unsigned function, unsigned where, uint32_t value, unsigned bytes);
     /* Round 8 (appended; both or neither): a kernel CPU view of bytes
@@ -118,6 +121,10 @@ struct i915_port_io {
     const void *(*rom)(void *ctx, uint32_t *bytes);
     int (*console_enter)(void *ctx);
     void (*console_leave)(void *ctx, int error);
+    /* Upstream I915_ERROR/I915_RESET uevents, in the owner's serialized
+     * operation. Informational only: never revoke leases or release backing
+     * from this callback. `event` is the original NAME=value string. */
+    void (*gpu_event)(void *ctx, const char *event);
 };
 struct i915_port_config {
     uint16_t pci_device, bridge_device, subsystem_vendor, subsystem_device;
@@ -189,6 +196,9 @@ struct i915_port_config {
      * intel_device_info_runtime_init clears DRIVER_MODESET), on the window
      * lease of rounds 1-10. */
     uint32_t display;
+    /* PCI INTx line of this leased function; 0 means no line. The shared
+     * IRQ service still has to attach a proven route before IER is enabled. */
+    uint32_t irq;
 };
 struct i915_port_stats {
     uint32_t requests, retired, seqno, ring_bytes, window_pages, pages_used;
@@ -259,6 +269,20 @@ struct i915_port_stats {
     uint32_t gmch_enables, handover_refused, backlight_sets;
     /* round 11 (appended): connectors probed through i915_port_output */
     uint32_t output_probes;
+    /* Upstream reset notifications; a wedge is distinct from a lost lease.
+     * In particular a gen2 wedge must leave the KMS console available. */
+    uint32_t gpu_errors, gpu_resets, gpu_recovered;
+    bool wedged;
+    uint32_t irq_mode;
+    bool render_wedged;
+    /* fx-intelops final round (appended): the ACPI OpRegion as
+     * display/intel_opregion.c intel_opregion_setup found it (display.c):
+     * its version (major << 16 | minor << 8 | revision; 0 without one), its
+     * mailboxes (the header's MBOX bits), where the VBT came from (0 none,
+     * 1 mailbox 4, 2 RVDA, 3 the vbt_firmware file), whether it is
+     * registered now (ARDY/DRDY set, the ACPI notifier on the chain); LBPC
+     * (legacy backlight) configuration writes that reached the owner. */
+    uint32_t opregion_version, opregion_mboxes, opregion_vbt, opregion_live, lbpc_writes;
 };
 struct i915_port;
 
@@ -271,6 +295,11 @@ struct i915_port;
 int i915_port_create(const struct i915_port_io *, const struct i915_port_config *, struct i915_port **);
 /* The bound layer device: linuxdrm_open/linuxdrm_ciuki_register take it. */
 struct linuxdrm_device *i915_port_device(const struct i915_port *);
+/* Report an engine hang under the existing owner/DRM operation boundary.
+ * Calls Linux's whole error/reset path (including the display bracket).
+ * 0: recovered; -EIO: upstream wedged submissions; -EBUSY: firmware owns
+ * the display. A wedge never supplies hardware-idle/teardown authority. */
+int i915_port_gpu_error(struct i915_port *);
 /* The X server's half of DRI2SwapBuffers for the kernel's present hook
  * (intel2d/i915_platform.c): DRM_IOCTL_I915_GEM_PREAD of `bytes` of the
  * file's object `handle` at `offset`, written through `user` at address
@@ -477,9 +506,10 @@ int i915_port_selftest(struct i915_port *, uint32_t pid, uint32_t color);
  * service runs the breadcrumb signalling, due timers and work items). 0,
  * or -EIO once the device is quarantined. */
 int i915_port_poll(struct i915_port *);
-/* -EBUSY: not proven idle (or a file still open), nothing torn down (retry
- * later); 0: handed back; -EIO: quarantined (everything retained; the owner
- * stays stopped); -ENODEV: the lease is lost (use abandon). */
+/* -EBUSY: not proven idle, a file still open, or disabled display interrupt
+ * service after failed recovery; nothing torn down. Retry requires those
+ * conditions to be resolved; 0: handed back; -EIO: quarantined (everything
+ * retained; the owner stays stopped); -ENODEV: the lease is lost (use abandon). */
 int i915_port_destroy(struct i915_port *);
 /* Only after the lease was revoked (io->valid false): the gate refuses
  * every register and GTT access from now on and the device is quarantined

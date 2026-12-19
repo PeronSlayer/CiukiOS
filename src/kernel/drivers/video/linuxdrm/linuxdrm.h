@@ -59,7 +59,8 @@ struct linuxdrm_platform {
     /* ---- round 3 (appended; every hook optional, NULL is a bounded
      * refusal recorded by the layer) ---------------------------------------
      * Page service (doc 4.6). dma_alloc_run gives `pages` physically
-     * contiguous, pinned, zeroed 4 KiB pages whose bus addresses all lie
+     * contiguous, pinned, zeroed 4 KiB pages, aligned to the next power of
+     * two of `pages` as alloc_pages/dma_alloc_coherent require, whose bus addresses all lie
      * below `limit` (the device's DMA mask, 0xffffffff for 32 bits) and
      * which the kernel addresses linearly from the returned pointer; NULL
      * when no such run exists (the layer then tries smaller runs, as
@@ -167,6 +168,10 @@ struct linuxdrm_platform {
      * a module directly. NULL: host/polled deferred-work service. */
     int (*irq_thread_queue)(void *ctx, uint32_t irq);
     void (*irq_thread_complete)(void *ctx, uint32_t irq, int recognized);
+    /* Read-only system firmware bytes for Linux's original DMI scanner.
+     * The kernel validates physical coverage; no pointer escapes this copy.
+     * Absent firmware returns negative errno. No GPU lease is acquired. */
+    int (*dmi_read)(void *ctx, linuxdrm_u64 physical, void *out, size_t bytes);
     /* ---- fx-patwc (appended, optional) -------------------------------------
      * x86 arch_phys_wc_add/arch_phys_wc_del (arch/x86/kernel/cpu/mtrr/
      * mtrr.c): a write-combining variable MTRR over [base, base + size)
@@ -177,7 +182,36 @@ struct linuxdrm_platform {
      * handles. NULL: 0, nothing done (Linux without MTRRs). */
     int (*phys_wc_add)(void *ctx, linuxdrm_u64 base, linuxdrm_u64 size);
     void (*phys_wc_del)(void *ctx, int handle);
+    /* ---- fx-intelops final round (appended, optional) ----------------------
+     * kernel/iomem.c memremap(MEMREMAP_WB) of memory outside the owner's
+     * BARs: arch_memremap_wb, ioremap_cache of memory that is not RAM
+     * (v6.1.100 memremap 71-127). A kernel, write-back, writable view of
+     * [physical, physical + bytes) when every page of it is firmware memory
+     * (the BIOS area, or E820 reserved, ACPI or NVS pages, never RAM), NULL
+     * otherwise; firmware_unmap gives one back (with the address and bytes
+     * firmware_map answered for). The i915 OpRegion (ASLS) and its RVDA.
+     * NULL: memremap of such memory fails. */
+    void *(*firmware_map)(void *ctx, linuxdrm_u64 physical, size_t bytes);
+    void (*firmware_unmap)(void *ctx, void *mapping, size_t bytes);
+    /* The facts drivers/acpi/video_detect.c __acpi_video_get_backlight_type
+     * (v6.1.100 814-874) reads from ACPI, as LINUXDRM_ACPI_* bits: an ACPI
+     * video output with _BCL and _BCM (find_video's ACPI_VIDEO_BACKLIGHT),
+     * and acpi_osi_is_win8. NULL: neither. */
+    unsigned (*acpi_video)(void *ctx);
 };
+#define LINUXDRM_ACPI_VIDEO_BACKLIGHT 1u
+#define LINUXDRM_ACPI_OSI_WIN8 2u
+
+/* fx-intelops final round: an ACPI notification for the modules' ACPI
+ * notifier chain (drivers/acpi/event.c acpi_notifier_call_chain: the
+ * device's class and bus id, the notification value, its data). Called by
+ * the kernel's ACPI worker, never from an interrupt; the event is queued
+ * (LINUXDRM_ACPI_EVENTS, a full queue drops the newest and counts it) and
+ * delivered in the owner's context at its next deferred-work point. 0, or
+ * -ENODEV when no notifier is registered, -ENOSPC when the queue is full,
+ * -EINVAL for a missing class. */
+#define LINUXDRM_ACPI_EVENTS 16u
+int linuxdrm_acpi_event(const char *device_class, const char *bus_id, uint32_t type, uint32_t data);
 
 /* Caching modes of vmap and set_caching (ttm_caching values renamed). */
 #define LINUXDRM_CACHING_CACHED 0
@@ -353,6 +387,21 @@ struct drm_driver_linux;   /* upstream struct drm_driver (6.1.100) */
 struct drm_device;
 struct linuxdrm_device;
 struct linuxdrm_file;
+struct linuxdrm_mapping;
+/* A trusted native file/VMA transport. map must reserve a distinct, lazy
+ * alias of the supplied mapping; its fault service uses map_pages, so
+ * later protection changes and revocations are observed. It owns no GEM
+ * object or GPU device. release revokes/releases only its CPU alias and
+ * may refuse, retaining the VMA for retry. A failed map owns no alias;
+ * revoke only removes CPU PTEs, never re-enters DRM or releases the VMA.
+ * The record is copied per VMA. */
+struct linuxdrm_file_mapper {
+    void *ctx;
+    int (*map)(void *, struct linuxdrm_mapping *, const void *space,
+               linuxdrm_u64 offset, uint32_t pages, int writable, unsigned long *address);
+    void (*revoke)(void *, struct linuxdrm_mapping *, uint32_t first, uint32_t pages);
+    int (*release)(void *, struct linuxdrm_mapping *);
+};
 
 /* One whole Linux module (doc 4.1). family is ciuki_drm_info.driver
  * (CG_FAMILY_* of sdk/gallium/ciuki_gallium.h). probe is the module's
@@ -479,6 +528,15 @@ int linuxdrm_events_ready(struct linuxdrm_file *);
  * PRIME and syncobj, which the layer refuses (doc 4.2, section 3). */
 int linuxdrm_ioctl(struct linuxdrm_file *, uint32_t cmd, void *argument, uint32_t argument_bytes,
                    linuxdrm_u64 argument_address, const struct linuxdrm_user *user);
+/* Same original ioctl, with an explicit file-to-VMA transport for vm_mmap.
+ * Ordinary process ioctls cannot obtain a kernel pointer through it. */
+int linuxdrm_ioctl_mapped(struct linuxdrm_file *, uint32_t cmd, void *argument, uint32_t argument_bytes,
+                          linuxdrm_u64 argument_address, const struct linuxdrm_user *,
+                          const struct linuxdrm_file_mapper *);
+int linuxdrm_unmap_address(struct linuxdrm_file *, unsigned long address, linuxdrm_u64 bytes);
+/* Explicit mmap offset through the same trusted alias/lifetime service. */
+int linuxdrm_map_mapped(struct linuxdrm_file *, linuxdrm_u64 offset, linuxdrm_u64 bytes, int writable,
+                        const struct linuxdrm_file_mapper *, unsigned long *address);
 /* The bytes of the argument the last linuxdrm_ioctl of cmd wrote back:
  * upstream drm_ioctl's copy_to_user of out_size bytes of its kdata after
  * the handler (also after a handler error), which lands in the transport's
@@ -492,6 +550,13 @@ uint32_t linuxdrm_ioctl_out(const struct linuxdrm_device *, uint32_t cmd, uint32
  * bind (a library unit's module_init) and for host tests. Returns fn's
  * result, or -EIO/-ETIMEDOUT when it was unwound (BUG, hung wait). */
 int linuxdrm_call(int (*fn)(void *), void *arg);
+/* A native display callback on a retained device. The platform serializes
+ * it with the DRM service and owns the CPU exception/fault execution scope.
+ * A failed native BO data fault may unwind the current frame with backing
+ * quarantined, exactly like an upstream BUG or failed wait. */
+int linuxdrm_execute(struct linuxdrm_device *, int (*fn)(void *), void *arg);
+int linuxdrm_execution_active(const struct linuxdrm_device *);
+void linuxdrm_execution_fault(struct linuxdrm_device *, int error) __attribute__((noreturn));
 /* fx-i915 round 11 (listed for fx-gpuplat): linuxdrm_call for an in-kernel
  * DRM client (upstream drm_client.c: a drm_file on dev->filelist_internal,
  * whose requests are the ioctl functions called in the kernel with that

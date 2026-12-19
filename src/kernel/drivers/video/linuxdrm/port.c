@@ -34,6 +34,8 @@ int ldrm_enter(struct ldrm_frame *f, struct linuxdrm_device *dev)
     f->arg_user = ldrm.arg_user;
     f->arg_kernel = ldrm.arg_kernel;
     f->arg_bytes = ldrm.arg_bytes;
+    f->implicit_file = ldrm.implicit_file;
+    f->file_mapper = ldrm.file_mapper;
     ldrm.frame = f;
     ldrm.stats.operations++;
     return 0;
@@ -45,6 +47,8 @@ static void restore_window(const struct ldrm_frame *f)
     ldrm.arg_user = f->arg_user;
     ldrm.arg_kernel = f->arg_kernel;
     ldrm.arg_bytes = f->arg_bytes;
+    ldrm.implicit_file = f->implicit_file;
+    ldrm.file_mapper = f->file_mapper;
 }
 
 static void run_rcu_callbacks(void);
@@ -144,6 +148,25 @@ void ldrm_hang(const char *file, int line)
     ldrm.stats.hangs++;
     quarantine(-ETIMEDOUT, file, line, "hung wait");
     unwind(-ETIMEDOUT);
+}
+
+int linuxdrm_execution_active(const struct linuxdrm_device *dev)
+{
+    return dev && ldrm.frame && !ldrm.in_irq &&
+        (ldrm.frame->device ? ldrm.frame->device : ldrm.bound) == dev;
+}
+void linuxdrm_execution_fault(struct linuxdrm_device *dev, int error)
+{
+    /* The native platform's validated alias-fault fixup and BO-library
+     * invariant transport call this under the same retained execution.
+     * An inner ioctl keeps its own unwind frame; abandoning the outer
+     * callback here would skip its lock and operation-end bookkeeping. */
+    /* The platform checked execution_active before redirecting the trap;
+     * its service reservation keeps that exact task/frame alive. */
+    (void)dev;
+    if (error >= 0) error = -EFAULT;
+    quarantine(error, "native display callback", 0, "execution fault");
+    unwind(error);
 }
 
 int ldrm_warn(const char *file, int line, const char *what)
@@ -1305,6 +1328,9 @@ static void run_deferred(int at_wait)
             run_work(w);
             continue;
         }
+        /* fx-intelops final round (acpi.c): a queued ACPI event through the
+         * blocking notifier chain, only without a held lock. */
+        if (!ldrm.nlocks && ldrm_acpi_deliver()) continue;
         struct kthread_work *kw = take_kthread_work();
         if (kw) {
             struct kthread_worker *worker = kw->worker;
@@ -1486,58 +1512,12 @@ long ldrm_strncpy_from_user(char *dst, const char __user *src, long count)
 void ldrm_unmap_mapping_range(struct address_space *m, loff_t begin, loff_t len, int even_cows)
 {
     (void)even_cows;
+    ldrm_revoke_file_mappings(m, (u64)begin, (u64)len);
     if (ldrm.platform && ldrm.platform->unmap)
         ldrm.platform->unmap(ldrm.platform->ctx, m, (uint64_t)begin, (uint64_t)len);
 }
 
-/* ---- shmem backing files ---------------------------------------------------
- * fx-nv30 round 4 (amendment 14 of gpu-platform-complete.md): TTM modules
- * that create their GEM objects with drm_gem_object_init (nouveau_gem.c
- * nouveau_gem_new; drm_gem.c drm_gem_object_init calls shmem_file_setup)
- * get a backing file that never holds a page: their memory is TTM's, the
- * file is only obj->filp until drm_gem_object_release's fput. A page of it
- * is refused (shmem_read_mapping_page below: the shmem-helper path,
- * drm_gem_get_pages, is no TTM module's), as is TTM's swap-out to shmem
- * (doc 12.2). Each file is one allocation of the layer, counted by its
- * allocation statistics. */
-#define LDRM_SHMEM_MAGIC 0x73686d65u
-struct ldrm_shmem_file {
-    struct file file;
-    struct inode inode;
-    struct address_space mapping;
-    u32 magic;
-};
-
-struct file *ldrm_shmem_file_setup(const char *name, loff_t size, unsigned long flags)
-{
-    struct ldrm_shmem_file *s;
-    (void)name; (void)flags;
-    if (size < 0) return ERR_PTR(-EINVAL);
-    s = ldrm_kmalloc(sizeof(*s), GFP_KERNEL);
-    if (!s) return ERR_PTR(-ENOMEM);
-    memset(s, 0, sizeof(*s));
-    s->magic = LDRM_SHMEM_MAGIC;
-    s->mapping.host = &s->inode;
-    s->inode.i_mapping = &s->mapping;
-    s->file.f_inode = &s->inode;
-    s->file.f_mapping = &s->mapping;
-    s->file.f_mode = FMODE_READ | FMODE_WRITE;
-    s->file.kind_ciuki = LDRM_FILE_SHMEM;
-    return &s->file;
-}
-
-struct page *ldrm_shmem_read_mapping_page(struct address_space *m, pgoff_t i)
-{
-    (void)m; (void)i;
-    return ERR_PTR(-EOPNOTSUPP);
-}
-
-void ldrm_pagevec_release(struct pagevec *pv) { WARN_ON(pv->nr); pv->nr = 0; }
-void ldrm_put_page(struct page *p)
-{
-    if (p && !p->run_ciuki && p->private) ldrm_unpin_user_pages(&p, 1);
-    else WARN_ON(p);
-}
+/* Resident shmem backing and page references are shared in shmem.c. */
 
 /* fx-i915 round 8: anonymous files (fs/anon_inodes.c anon_inode_getfile,
  * i915_gem_mman.c mmap_singleton): one allocation with its own inode and
@@ -1581,13 +1561,9 @@ void ldrm_fput(struct file *f)
 {
     if (!f) return;
     switch (f->kind_ciuki) {
-    case LDRM_FILE_SHMEM: {
-        struct ldrm_shmem_file *s = container_of(f, struct ldrm_shmem_file, file);
-        if (WARN_ON(s->magic != LDRM_SHMEM_MAGIC)) return;
-        s->magic = 0;
-        ldrm_kfree(s);
+    case LDRM_FILE_SHMEM:
+        ldrm_shmem_fput(f);
         return;
-    }
     case LDRM_FILE_ANON: {
         struct ldrm_anon_file *a = container_of(f, struct ldrm_anon_file, file);
         if (WARN_ON(a->magic != LDRM_ANON_MAGIC) || WARN_ON(atomic_long_read(&f->f_count) <= 0)) return;

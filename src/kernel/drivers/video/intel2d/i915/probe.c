@@ -288,6 +288,7 @@ static void setup_pci(struct i915_port *p, struct device *parent)
     g->vendor = PCI_VENDOR_ID_INTEL; g->device = p->cfg.pci_device; g->revision = p->cfg.revision;
     g->subsystem_vendor = p->cfg.subsystem_vendor; g->subsystem_device = p->cfg.subsystem_device;
     g->devfn = PCI_DEVFN(2, 0); g->bus = &p->bus0; g->class = PCI_CLASS_DISPLAY_VGA << 8;
+    g->irq = p->cfg.display ? p->cfg.irq : 0;
     bool gen3 = p->cfg.gtt_bus != 0;
     set_bar(g, gen3 ? 0 : 1, p->cfg.mmio_bus, CIUKI_I915_MMIO_BYTES);
     set_bar(g, gen3 ? 2 : 0, p->cfg.aperture_bus, p->cfg.aperture_bytes);
@@ -490,6 +491,8 @@ static int probe(struct i915_port *p)
             drm_err(&i915->drm, "failed to enable GGTT\n");
             return err;
         }
+        /* fx-intelops final round: i915_driver_hw_probe 674 (display.c). */
+        ciuki_i915_display_opregion(p);
     }
     p->stats.stolen_usable_pages = drm_mm_initialized(&i915->mm.stolen) ? (u32)(i915->stolen_usable_size >> PAGE_SHIFT) : 0;
     /* Round 9 (P4): intel_modeset_init_nogem's initial plane takeover runs
@@ -612,6 +615,7 @@ static void teardown(struct i915_port *p)
         destroy_workqueue(i915->wq);
         i915->wq = NULL;
     }
+    ciuki_i915_display_opregion_fini(p);      /* fx-intelops final round: an OpRegion a failed probe left */
     ciuki_i915_display_late_release(p);       /* round 11: intel_irq_fini, intel_power_domains_cleanup */
     if (p->probed_early) {
         /* i915_driver_late_release */

@@ -3,13 +3,31 @@
 #define XDDX_DRM_H
 #include <stddef.h>
 #include <stdint.h>
+/* An alias created by an ioctl (Intel's original GEM_MMAP, for example).
+ * The server reserves its bookkeeping before entering the provider. A
+ * returned lease is retained even on ioctl failure, for checked cleanup. */
+struct xddx_drm_ioctl_map {
+    void *address, *lease;
+    size_t bytes;
+};
 struct xddx_drm_ops {
+    /* A non-NULL file on error is a retained cleanup token, kept for fini.
+     * close/unmap consume their token only on success; a provider whose
+     * underlying object was consumed must make a cleanup retry safe. */
     int (*open)(void *ctx, const char *driver, const char *busid, void **file);
     int (*close)(void *ctx, void *file);
     int (*ioctl)(void *ctx, void *file, uint32_t command, void *argument, uint32_t bytes);
+    /* A returned lease is retained on error too, as for ioctl_mapped. */
     int (*map)(void *ctx, void *file, uint64_t offset, size_t bytes, void **address, void **lease);
     int (*unmap)(void *ctx, void *lease);
     long (*read)(void *ctx, void *file, void *buffer, size_t bytes);
+    int (*ioctl_mapped)(void *ctx, void *file, uint32_t command, void *argument,
+                        uint32_t bytes, struct xddx_drm_ioctl_map *mapping);
+    int (*ready)(void *ctx, void *file);
+    /* Required by a native BO library with process-fatal invariants. The
+     * caller already holds this owner's guarded execution scope. This
+     * callback contains the device and never returns to the failed code. */
+    void (*fatal)(void *ctx, int error) __attribute__((noreturn));
 };
 struct xddx;
 int xddx_drm_available(void);
@@ -23,4 +41,5 @@ void *xddx_drm_map_view(int fd, int64_t offset, size_t bytes, void **view);
 int xddx_drm_unmap_view(void *view, void *address, size_t bytes);
 int xddx_drm_fd_valid(int);
 void *xddx_drm_file_of(int);
+int xddx_drm_ready(int);
 #endif

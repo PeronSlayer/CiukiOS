@@ -123,8 +123,7 @@ raw('vesa','vesa_ddx.VesaDdxTests.test_driver_model','vesa_ddx_test.c',
     'struct vesa_ddx_result result;return set(0x111,&result);',
     'for(unsigned yy=y;yy<y+h;yy++)for(unsigned xx=x;xx<x+w;xx++)memcpy(vram+yy*1280+xx*2,&colour,2);return 0;',640,480)
 raw('intel2d','test_i915_owner.py','i915_owner_test.c', '''
-    M.window=aligned_alloc(4096,(RAM_PAGES+OWNER_PAGES)*4096u);
-    M.scan=aligned_alloc(4096,SCAN_BYTES);
+    model_memory_alloc();
     model_reset(0x27a2,0x27a0,true);M.ifpaddr=IFP_BUS|1u;
     dm_firmware(true,2048);dm_make_rom(true,true);
     dm_make_edid(DM.edid[0],false);DM.has_edid[0]=true;DM.crt_load=true;
@@ -141,7 +140,7 @@ raw('intel2d','test_i915_owner.py','i915_owner_test.c', '''
     for(unsigned i=0;i<info.mode_count;i++)if(info.modes[i].width==owner_fb.width &&
         info.modes[i].height==owner_fb.height && info.modes[i].bpp==owner_fb.bpp)stable_mode=info.modes[i].id;
     assert(stable_mode);
-    ''', 'owner_fb.mapped','assert(!intel_i915_shutdown());free(M.window);free(M.scan);',
+    ''', 'owner_fb.mapped','assert(!intel_i915_shutdown());model_memory_free();',
     'void *kept=owner_fb.mapped;unsigned gen=owner_fb.generation;int e=provider->set(stable_mode,0);'
     'assert(!e && owner_fb.mapped==kept && owner_fb.generation==gen);return e;',
     'for(unsigned yy=y;yy<y+h;yy++)for(unsigned xx=x;xx<x+w;xx++)'

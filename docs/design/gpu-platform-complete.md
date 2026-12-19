@@ -3945,3 +3945,98 @@ The protocol behavior was checked against Microsoft's
 [MOUSEINPUT reference](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-mouseinput),
 [mouse_event reference](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-mouse_event) and
 [SetForegroundWindow rules](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setforegroundwindow).
+
+## fx-intelops native file transport continuation
+
+`linuxdrm/native_ddx.c` is the shared platform adapter from the unified
+`xddx/drm.c` personality to an existing Linux DRM provider. Its first
+native file uses `linuxdrm_open_display`; additional primary files retain
+upstream master/magic authentication. It transports the original ioctl,
+event read and poll operations. CPU aliases returned directly by an ioctl
+join the server's mapping ledger before dispatch can succeed or fail;
+explicit offset mappings use `linuxdrm_map_mapped`, the same file/VMA
+lifetime path. Checked unmap/close refusal retains the opaque identity
+and backing. Neither file nor mapping identities alias recycled records.
+No Linux source byte, public ABI or SDK record changes.
+
+The persistent i915 owner supplies the same device and binding generation;
+no second module or GTT publisher is created. Its console operation hooks
+still exclude CPU access under a DRM master, and shutdown refuses retained
+native files/maps. A refusal caused by another render file keeps the native
+service configured for re-entry. A complete caller mapper is mandatory:
+this continuation does not implement the missing kernel lazy-VM adapter.
+The original Intel BO library and the unified core are composed on a host
+VM model; operational UXA/DDX admission remains separate.
+
+Primary references and exact pinned source lines, the model coverage and
+remaining dependencies are in the latest continuation of
+[intel-ddx-port.md](intel-ddx-port.md). Source decisions follow
+[DRM master ownership](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication),
+[GEM memory management](https://docs.kernel.org/6.1/gpu/drm-mm.html) and the
+original libdrm 2.4.33 CPU-map/munmap caller. This is display-platform glue,
+not another implementation of DRM authentication, GEM or Intel commands.
+
+## fx-intelops shared DMI service continuation
+
+`linuxdrm/dmi.c` compiles the pinned Linux 6.1.100 DMI firmware decoder and
+matcher once. `linuxdrm_platform.dmi_read` copies checked system firmware
+bytes; it is separate from GPU ROM/MMIO access and grants no display or
+rendering authority. The kernel uses existing direct PTEs or a reserved
+read-only firmware window and revokes temporary aliases before returning.
+The original scanner handles BIOS SMBIOS2/3 and legacy DMI. Every system,
+board, chassis, UUID and BIOS field, OEM matching and device/DIMM catalogue
+is available to modules that include the shared DMI header.
+
+Bind establishes a snapshot before module probe. Allocation failure refuses
+probe; safe failure/removal releases the complete snapshot after callbacks
+retire; quarantine retains it. Original quirk tables remain in their modules
+and no module callback is stored by matching. Intel is the first consumer;
+other family personalities are unchanged. No syscall or SDK record changes.
+Pinned source/provenance, the decoder bounds corrections, the managed minor
+OOM cleanup patch and host evidence are in the shared Linux PATCHES/UPSTREAM
+records and [Intel DDX contract](intel-ddx-port.md). Operational Intel DRI1,
+kernel BO VM, UXA/OpRegion and final DDX admission remain separate work.
+
+## fx-intelops native kernel VM continuation
+
+The shared native mapper now has real kernel CPU aliases in
+`linuxdrm/native_vm_kernel.c`, outside the Linux library. The VMM reserves
+empty supervisor ranges in its existing vmap arena, checks RAM direct-map
+cache/permissions or aperture alias types at insertion, and synchronously
+invalidates global translations on revocation. No physical page or GPU
+object lifetime moves into this adapter. The RAM check follows the existing
+vmap direct-map contract without scanning every kernel PTE for each RAM
+fault; aperture views share ioremap's existing effective-type selection.
+
+The explicit native execution scope holds the display service reservation.
+Task/IRQ ownership and data-fault checks precede the module's actual VMA
+fault. Success resumes that access; failure revokes the owner's CPU aliases
+and redirects IRET to the existing DRM frame's quarantine/unwind. An inner
+ioctl retains its own frame and bookkeeping. Unrelated kernel exceptions
+and user/instruction faults have no new recovery authority. No panic path,
+syscall or SDK record is introduced. The kernel trap hook runs before trap
+accounting and checks IRQ nesting, including spurious PIC interrupts.
+
+References: [GEM VMA lifetime and revocation](https://docs.kernel.org/6.1/gpu/drm-mm.html),
+[kernel exception fixups](https://docs.kernel.org/6.1/x86/exception-tables.html),
+the retained Linux 6.1.100 `gem/i915_gem_mman.c` and the existing VMM's
+Intel-SDM-based INVLPG/cache rules. Whole-unit upstream sources and their
+hashes are unchanged. The Intel continuation records host evidence and
+the still-open full libdrm-intel/DRI1/UXA/OpRegion/admission composition.
+
+## fx-intelops final round (2026-12-19): shared ACPI services and firmware memremap
+
+The shared Linux DRM layer adds `linuxdrm/acpi.c`: `memremap`/`memunmap`
+(Linux v6.1.100 `kernel/iomem.c` 71-160; write-back outside the owner's BARs
+and aperture goes to the new optional platform callback `firmware_map`,
+which the kernel platform limits to one E820 reserved/ACPI/NVS entry below
+4 GiB, at most 1 MiB, never RAM, after `vmm_cache_alias_ok`), the ACPI
+notifier chain (`drivers/acpi/event.c` 25-50 on `kernel/notifier.c` 22-94)
+fed by the seam `linuxdrm_acpi_event` from the kernel's ACPI video worker
+and delivered in the owner's context with no lock held (bounded queue of
+16), and `drivers/acpi/video_detect.c` backlight-type autodetection over
+the platform's `acpi_video` facts. Every display module may use them; the
+first is i915's OpRegion (family contract `f7-family-intel-gen2-gen3.md`,
+final-round section). Leftover mappings and notifiers are given back at the
+unbind with a record. Host evidence: `tests/host/test_linuxdrm.py`
+(`linuxdrm/acpi_test.c`), `tests/host/test_linuxdrm_kernel.py`.

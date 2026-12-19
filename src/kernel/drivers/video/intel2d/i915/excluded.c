@@ -19,7 +19,7 @@
  * gt/intel_gt_clock_utils.c, gt/intel_hwconfig.c, gt/intel_gsc.c,
  * gt/intel_migrate.c, gt/intel_region_lmem.c, gt/intel_sa_media.c,
  * gt/intel_gt_sysfs.c, gt/intel_gt_debugfs.c, gem/i915_gem_shrinker.c,
- * gem/i915_gem_shmem.c (one helper, round 8), gem/i915_gem_dmabuf.c, gem/i915_gem_lmem.c,
+ * gem/i915_gem_dmabuf.c, gem/i915_gem_lmem.c,
  * gem/i915_gem_ttm.c, gem/i915_gem_pm.c, i915_ttm_buddy_manager.c,
  * i915_vgpu.c, i915_perf.c, i915_memcpy.c, i915_irq.c, intel_runtime_pm.c,
  * intel_pm.c, intel_wopcm.c, i915_mitigations.c, gt/shmem_utils.c,
@@ -323,7 +323,6 @@ bool i915_memcpy_from_wc(void *dst, const void *src, unsigned long len) { return
 void i915_unaligned_memcpy_from_wc(void *dst, const void *src, unsigned long len) { memcpy(dst, src, len); }
 /* display (P4, the mode provider): the port owns no plane, frontbuffer or
  * power domain yet; the GEM paths that consult them see "none". */
-ABSENT_VOID(intel_overlay_reset, struct drm_i915_private *dev_priv)
 /* intel_pm.c intel_init_clock_gating: on gen2/gen3 only display FIFO and
  * memory-arbitration bits (i830/i85x/gen3_init_clock_gating), which belong
  * to the display owner until the port provides modes (P4). */
@@ -342,22 +341,7 @@ ABSENT_VOID(add_taint_for_CI, struct drm_i915_private *i915, unsigned int taint)
 /* ==== REFUSED: uAPI features CiukiOS does not offer ====================== */
 /* dma-buf export (gpu-platform-complete.md 3: PRIME refused) */
 struct dma_buf *i915_gem_prime_export(struct drm_gem_object *gem_obj, int flags) { return ERR_PTR(-EOPNOTSUPP); }
-/* Round 8: USERPTR is compiled (gem/i915_gem_userptr.c); its put_pages
- * calls this helper of gem/i915_gem_shmem.c (not compiled: region.c is the
- * port's system region), its body as upstream's (v6.1.100 353-381). */
-void __i915_gem_object_release_shmem(struct drm_i915_gem_object *obj, struct sg_table *pages, bool needs_clflush)
-{
-    struct drm_i915_private *i915 = to_i915(obj->base.dev);
-    GEM_BUG_ON(obj->mm.madv == __I915_MADV_PURGED);
-    if (obj->mm.madv == I915_MADV_DONTNEED)
-        obj->mm.dirty = false;
-    if (needs_clflush && (obj->read_domains & I915_GEM_DOMAIN_CPU) == 0 &&
-        !(obj->cache_coherent & I915_BO_CACHE_COHERENT_FOR_READ))
-        drm_clflush_sg(pages);
-    __start_cpu_write(obj);
-    if (!HAS_LLC(i915) && !IS_DGFX(i915))
-        obj->cache_dirty = true;
-}
+/* USERPTR's release helper is now the complete gem/i915_gem_shmem.c. */
 /* local memory and TTM regions (discrete GPUs only) */
 struct drm_i915_gem_object *i915_gem_object_create_lmem(struct drm_i915_private *i915, resource_size_t size, unsigned int flags) { return ERR_PTR(-ENODEV); }
 struct drm_i915_gem_object *__i915_gem_object_create_lmem_with_ps(struct drm_i915_private *i915, resource_size_t size, resource_size_t page_size, unsigned int flags) { return ERR_PTR(-ENODEV); }

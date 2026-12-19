@@ -29,9 +29,10 @@
  *    Not called, with the reason: intel_detect_pch (no PCH before ILK: the
  *    table of intel_pch.c holds no ICH); intel_setup_mchbar (bridge
  *    configuration writes and a bus allocation when the firmware left
- *    MCHBAR disabled: probe.c); intel_opregion_setup (no ACPI);
- *    intel_dram_detect and intel_bw_init_hw (display 9+).
- *    i915_ggtt_enable_hw runs at upstream's place (probe.c).
+ *    MCHBAR disabled: probe.c); intel_dram_detect and intel_bw_init_hw
+ *    (display 9+). i915_ggtt_enable_hw runs at upstream's place (probe.c),
+ *    and so does intel_opregion_setup (fx-intelops final round:
+ *    i915_driver_hw_probe 674, ciuki_i915_display_opregion below).
  * 2. Interrupts. intel_irq_install registers upstream's handler
  *    (i8xx_irq_handler, i915_irq_handler: IIR, PIPESTAT, hotplug, errors).
  *    The owner gives no routed line yet (contract 21.4 P4.9, decision
@@ -56,6 +57,8 @@
 #include "display/intel_frontbuffer.h"
 #include "display/intel_vga.h"
 #include "display/intel_pps.h"
+#include "display/intel_acpi.h"
+#include "display/intel_opregion.h"
 #include "gem/i915_gem_pm.h"
 #include "gt/intel_gt.h"
 #include "gt/intel_ggtt_gmch.h"
@@ -189,6 +192,9 @@ int ciuki_i915_request_irq(unsigned int irq, irq_handler_t handler, unsigned lon
     }
     int err = ldrm_request_threaded_irq(irq, ciuki_i915_irq_handler, NULL, flags, name, dev);
     if (err) p->upstream_irq = NULL;
+    struct linuxdrm_stats stats;
+    linuxdrm_get_stats(p->ldev, &stats);
+    p->irq_routed = !err && stats.irq_mode == LINUXDRM_IRQ_INTERRUPT;
     return err;
 }
 
@@ -318,13 +324,61 @@ int ciuki_i915_display_init(struct i915_port *p)
     }
     return err;
 }
+/* ---- the ACPI OpRegion (fx-intelops final round) ------------------------------ *
+ * display/intel_opregion.c whole, with CONFIG_ACPI (ciuki_i915_display.h):
+ * intel_opregion_setup at i915_driver_hw_probe's place (674: after the GGTT
+ * is enabled, before the display's noirq stage reads the VBT the OpRegion
+ * may carry), intel_opregion_register/unregister inside
+ * intel_display_driver_register/unregister (intel_display.c 9094, 9134),
+ * intel_opregion_suspend/resume around the hand-over to the firmware
+ * (i915_drm_suspend 1200-1201, i915_drm_resume 1356) and the ASLE requests
+ * from the display interrupt (i915_irq.c 1534/1558: the BLC event of
+ * PIPESTAT on mobile gen3, i915_enable_asle_pipestat). The OpRegion's
+ * memory is the firmware's (ACPI NVS): memremap maps it through the
+ * layer's firmware_map (linuxdrm.h). Only with the display lent: the
+ * window lease of rounds 1-10 never registers the display. The setup's
+ * answer is not read, as upstream does not (an OpRegion is optional). */
+#define CIUKI_OPREGION_OVER 0x14u     /* struct opregion_header over: rsvd, revision, minor, major */
+#define CIUKI_OPREGION_MBOXES 0x58u   /* struct opregion_header mboxes */
+#define CIUKI_OPREGION_VBT 0x400u     /* OPREGION_VBT_OFFSET (mailbox 4) */
+void ciuki_i915_display_opregion(struct i915_port *p)
+{
+    struct intel_opregion *o = &p->i915->display.opregion;
+    (void)intel_opregion_setup(p->i915);
+    p->stats.opregion_version = p->stats.opregion_mboxes = p->stats.opregion_vbt = 0;
+    if (!o->header) return;
+    const u8 *h = (const u8 *)o->header;
+    p->stats.opregion_version = (u32)h[CIUKI_OPREGION_OVER + 3] << 16 | (u32)h[CIUKI_OPREGION_OVER + 2] << 8 |
+                                h[CIUKI_OPREGION_OVER + 1];
+    memcpy(&p->stats.opregion_mboxes, h + CIUKI_OPREGION_MBOXES, sizeof(u32));
+    p->stats.opregion_vbt = !o->vbt ? 0 : o->vbt == (const void *)(h + CIUKI_OPREGION_VBT) ? 1
+                          : o->vbt == o->rvda ? 2 : 3;
+    ciuki_i915_log("[i915] opregion version=%x mboxes=%x vbt=%u\n", (unsigned)p->stats.opregion_version,
+                   (unsigned)p->stats.opregion_mboxes, (unsigned)p->stats.opregion_vbt);
+}
+/* The teardown's last resort: an OpRegion mapped by a probe that failed
+ * before the display was registered (or one the unregister left; it
+ * clears its pointers, so a second call does nothing). Linux v6.1's
+ * failed probe keeps the mapping (fixed upstream later with
+ * intel_opregion_cleanup); here it is given back through the module's own
+ * intel_opregion_unregister, which also puts ARDY/DRDY back to "not ready"
+ * for the firmware. */
+void ciuki_i915_display_opregion_fini(struct i915_port *p)
+{
+    if (p->i915 && p->i915->display.opregion.header) intel_opregion_unregister(p->i915);
+    p->stats.opregion_live = 0;
+}
 void ciuki_i915_display_register(struct i915_port *p)
 {
     if (!p->display_init) return;
     intel_display_driver_register(p->i915);
     ciuki_i915_mark_works(p);                    /* the output poll work exists now */
     intel_power_domains_enable(p->i915);
+    /* i915_driver_register 757 (after intel_runtime_pm_enable, which the
+     * port does not count: excluded.c). */
+    intel_register_dsm_handler();
     p->display_registered = true;
+    p->stats.opregion_live = p->i915->display.opregion.header ? 1 : 0;
     count_objects(p);
 }
 
@@ -332,9 +386,11 @@ void ciuki_i915_display_register(struct i915_port *p)
 void ciuki_i915_display_unregister(struct i915_port *p)
 {
     if (!p->display_registered) return;
+    intel_unregister_dsm_handler();                  /* i915_driver_unregister 774 */
     intel_power_domains_disable(p->i915);
-    intel_display_driver_unregister(p->i915);       /* output polling off, every CRTC off */
+    intel_display_driver_unregister(p->i915);       /* output polling off, every CRTC off, the OpRegion */
     p->display_registered = false;
+    p->stats.opregion_live = 0;
 }
 /* A probe that failed after intel_modeset_init_nogem read the firmware's
  * state out is unwound without drm_atomic_helper_shutdown: the display was
@@ -446,9 +502,14 @@ void ciuki_i915_display_late_release(struct i915_port *p)
  * order, without the PCI power steps (pci_save_state, pci_disable_device,
  * pci_set_power_state: the firmware needs the device powered) and without
  * what does not exist on gen2/gen3 or in CiukiOS (the lmem backup,
- * intel_dp_mst_suspend/resume, intel_dpt_suspend/resume, the OpRegion,
- * the DMC, pcode, the PCH reference clock, VLV suspend, GVT, sanitize_gpu:
- * a gen2/gen3 reset clobbers the display, i915_pci.c 182/204/244).
+ * intel_dp_mst_suspend/resume, intel_dpt_suspend/resume, the DMC, pcode,
+ * the PCH reference clock, VLV suspend, GVT, sanitize_gpu: a gen2/gen3
+ * reset clobbers the display, i915_pci.c 182/204/244). The OpRegion is
+ * suspended and resumed at upstream's places (fx-intelops final round): the
+ * firmware then serves its own ASLE requests and hotkeys (ARDY, DRDY clear)
+ * while it has the display; the target state is PCI_D1, suspend-to-idle's,
+ * since the device stays powered (it only selects the SWSCI adapter power
+ * notification, which needs HAS_DDI: not on gen2/gen3).
  * intel_pps_unlock_regs_wa does run (excluded_display.c), and so does
  * i915_ggtt_enable_hw at the return (i915_drm_resume 1312: the firmware
  * may have rewritten PGETBL_CTL or, on gen2, cleared I830_GMCH_ENABLED;
@@ -512,6 +573,8 @@ static int suspend_fn(void *arg)
     intel_suspend_hw(i915);
     i915_ggtt_suspend(gt->ggtt);
     i915_save_display(i915);
+    intel_opregion_suspend(i915, PCI_D1);          /* i915_drm_suspend 1200-1201 */
+    p->stats.opregion_live = 0;
     intel_fbdev_set_suspend(dev, FBINFO_STATE_SUSPENDED, true);
     i915->suspend_count++;
     i915_gem_drain_freed_objects(i915);
@@ -586,6 +649,8 @@ static int resume_fn(void *arg)
     if (p->fault || !p->io.valid(p->io.ctx)) goto lost;
     intel_hpd_poll_disable(i915);
     drm_kms_helper_poll_enable(dev);
+    intel_opregion_resume(i915);                    /* i915_drm_resume 1356 */
+    p->stats.opregion_live = i915->display.opregion.header ? 1 : 0;
     intel_fbdev_set_suspend(dev, FBINFO_STATE_RUNNING, false);
     intel_power_domains_enable(i915);
     p->display_suspended = false;

@@ -107,14 +107,14 @@ Bool xddx_events_run(Bool wakeup, struct timeval **timeout, int result, pointer 
 }
 /* A general socket's readiness: the port's nonblocking hook when it has
  * its own DRM transport (ATI KMS), else a file of the server's libdrm
- * personality (xddx/drm.c, nouveau), whose reads are nonblocking: it is
- * reported readable and a provider's EAGAIN means no event this pass. */
+ * personality (xddx/drm.c). A provider with poll support reports actual
+ * readiness. Older providers retain their nonblocking-read/EAGAIN contract. */
 static Bool socket_known(int fd)
 { return fd >= 0 && (XDDX_HOOK(event_ready) || xddx_drm_fd_valid(fd)); }
 static int socket_ready(int fd)
 {
     if (XDDX_HOOK(event_ready)) return XDDX_HOOK(event_ready)(fd);
-    return xddx_drm_fd_valid(fd) ? 1 : -9;
+    return xddx_drm_ready(fd);
 }
 void AddGeneralSocket(int fd)
 {

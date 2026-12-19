@@ -46,6 +46,12 @@ int xddx_drm_fd_valid(int fd) { return lookup(fd) != NULL; }
 /* The provider's file behind a libdrm descriptor (a port's own transport
  * calls on the same file: ATI's front lease, its event readiness). */
 void *xddx_drm_file_of(int fd) { struct xddx_drm_file *f = lookup(fd); return f ? f->file : NULL; }
+int xddx_drm_ready(int fd)
+{
+    struct xddx_drm_file *f = lookup(fd);
+    if (!f) return -9;
+    return ops()->ready ? ops()->ready(xddx_current->sv->drm_ctx, f->file) : 1;
+}
 int drmOpen(const char *name, const char *busid)
 {
     if (!xddx_drm_available()) return fail(38);
@@ -55,9 +61,11 @@ int drmOpen(const char *name, const char *busid)
     for (f->fd = 32; f->fd < 256 && lookup(f->fd); f->fd++) {}
     if (f->fd == 256) { xfree(f); return fail(24); }
     int e = ops()->open(p->sv->drm_ctx, name, busid, &f->file);
-    if (e || !f->file) { xfree(f); return fail(e ? e : -5); }
+    if (!f->file) { xfree(f); return fail(e ? e : -5); }
     f->next = p->drm_files; p->drm_files = f;
-    return f->fd;
+    /* A provider can finish open before its console publication fails.
+     * Keep that cleanup token for fini; it is not a usable returned fd. */
+    return e ? fail(e) : f->fd;
 }
 int drmClose(int fd)
 {
@@ -79,20 +87,36 @@ int drmIoctl(int fd, unsigned long command, void *arg)
     uint32_t bytes = (command >> 16) & 0x3fffu;
     if (command != (uint32_t)command || bytes > 4096 || (bytes && !arg)) return fail(22);
     struct xddx *p = xddx_current;
+    struct xddx_drm_map *mapping = NULL;
+    if (ops()->ioctl_mapped) {
+        mapping = xddx_global_alloc(sizeof(*mapping), 1);
+        if (!mapping) return fail(12);
+    }
     /* Preserve partial in/out arguments across restart, as ioctl(2) does.
      * Retry is time-bounded even when a provider reports EAGAIN forever. */
     uint64_t start = p->sv->now_us ? p->sv->now_us(p->sv->ctx) : 0;
     for (unsigned n = 0; n < 4096; n++) {
-        int e = ops()->ioctl(p->sv->drm_ctx, f->file, command, arg, bytes);
-        if (!e) return 0;
-        if (e != -4 && e != -11) return fail(e);
+        struct xddx_drm_ioctl_map alias = {0};
+        int e = mapping ? ops()->ioctl_mapped(p->sv->drm_ctx, f->file, command, arg, bytes, &alias) :
+                          ops()->ioctl(p->sv->drm_ctx, f->file, command, arg, bytes);
+        if (alias.lease) {
+            /* A successful map owns an alias even if a later ioctl step
+             * fails. Never retry that ioctl or lose its cleanup record. */
+            mapping->file = f; mapping->address = alias.address;
+            mapping->lease = alias.lease; mapping->bytes = alias.bytes;
+            mapping->next = p->drm_maps; p->drm_maps = mapping; f->maps++;
+            if (!alias.address || !alias.bytes) return fail(e ? e : -5);
+            return e ? fail(e) : 0;
+        }
+        if (!e) { xfree(mapping); return 0; }
+        if (e != -4 && e != -11) { xfree(mapping); return fail(e); }
         if (p->sv->now_us && p->sv->now_us(p->sv->ctx) - start >= XDDX_ENGINE_BUDGET_US) {
             if (!p->fault) p->fault = "xddx_drm_retry_timeout";
-            return fail(110);
+            xfree(mapping); return fail(110);
         }
     }
     if (!p->fault) p->fault = "xddx_drm_retry_timeout";
-    return fail(110);
+    xfree(mapping); return fail(110);
 }
 static int command(int fd, unsigned long index, void *data, unsigned long bytes, unsigned direction)
 {
@@ -228,8 +252,9 @@ static struct xddx_drm_map *map(int fd, int64_t offset, size_t bytes)
     struct xddx_drm_map *m = xddx_global_alloc(sizeof(*m), 1);
     if (!m) { fail(12); return NULL; }
     int e = ops()->map(p->sv->drm_ctx, f->file, offset, bytes, &m->address, &m->lease);
-    if (e || !m->address || !m->lease) { xfree(m); fail(e ? e : -5); return NULL; }
+    if (!m->lease) { xfree(m); fail(e ? e : -5); return NULL; }
     m->file = f; m->bytes = bytes; m->next = p->drm_maps; p->drm_maps = m; f->maps++;
+    if (e || !m->address) { fail(e ? e : -5); return NULL; }
     return m;
 }
 static int unmap(struct xddx_drm_map **link)

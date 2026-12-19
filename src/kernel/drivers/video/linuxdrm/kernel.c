@@ -145,6 +145,41 @@ static void ldk_step(void *ctx)
     (void)hw_delay_us(LDK_STEP_US, LDK_STEP_US, NULL);
 }
 
+/* Linux DMI scans the BIOS area and follows its validated table pointer.
+ * Read mapped firmware without adding an alias; high reserved tables use
+ * the existing read-only firmware window, revoked before returning. */
+static int ldk_dmi_read(void *ctx, linuxdrm_u64 physical, void *out, size_t bytes)
+{
+    (void)ctx;
+    if (!out || !bytes || physical >= 0x100000000ull || bytes > 0x100000000ull - physical)
+        return -EINVAL;
+    uint32_t address = (uint32_t)physical;
+    uint64_t end = physical + bytes;
+    bool mapped = end <= (uint64_t)PMM_MAX_PAGES * PAGE_SIZE;
+    for (uint64_t p = PAGE_ALIGN_DOWN(address); mapped && p < end; p += PAGE_SIZE) {
+        uint32_t pte = vmm_kernel_pte(KERNEL_VBASE + (uint32_t)p);
+        if (!(pte & PTE_P) || (pte & ~(PAGE_SIZE - 1)) != p) mapped = false;
+    }
+    if (mapped) { memcpy(out, LDK_P2V(address), bytes); return 0; }
+    /* A used PMM bit is not proof of firmware ownership. Match the existing
+     * SMBIOS reader's requirement for wholly reserved rounded pages. */
+    uint64_t at = PAGE_ALIGN_DOWN(address);
+    uint64_t rounded = (end + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
+    for (unsigned i = 0; i < g_boot.e820_count && at < rounded; i++) {
+        const struct ciuki_e820 *e = &g_boot.e820[i];
+        uint64_t limit = e->base + e->length;
+        if (limit <= at) continue;
+        if (e->base > at || e->type != 2) return -EFAULT;
+        at = limit;
+    }
+    if (at < rounded || bytes > UINT32_MAX) return -EFAULT;
+    const void *p = vmm_map_physical_ro(address, (uint32_t)bytes);
+    if (!p) return -ENOMEM;
+    memcpy(out, p, bytes);
+    vmm_revoke_mmio((void *)p, (uint32_t)bytes);
+    return 0;
+}
+
 static void ldk_log(void *ctx, const char *line)
 {
     (void)ctx;
@@ -164,8 +199,13 @@ static void *ldk_dma_alloc_run(void *ctx, uint32_t pages, uint32_t limit, uint32
     uint64_t bytes = (uint64_t)pages * PAGE_SIZE;
     struct ldk_run *r = kmalloc(sizeof(*r));
     if (!r) { ldk.stats.run_refused++; return NULL; }
+    /* alloc_pages/dma_alloc_coherent guarantee order alignment. The layer
+     * asks power-of-two runs; historical callers may ask other lengths. */
+    uint32_t alignment = 1;
+    while (alignment < pages) alignment <<= 1;
     /* ISA-DMA masks (24 bits, GFP_DMA) take the constrained zone. */
-    uint32_t p = limit < 0x1000000u ? pmm_alloc_dma_run(pages, 1) : pmm_alloc_contig(pages);
+    uint32_t p = limit < 0x1000000u ? pmm_alloc_dma_run(pages, alignment) :
+                                   pmm_alloc_contig_aligned(pages, alignment);
     if (!p) { kfree(r); ldk.stats.run_refused++; return NULL; }
     if ((uint64_t)p + bytes - 1 > limit || (uint64_t)p + bytes > LDK_LINEAR_END ||
         !vmm_cache_alias_ok(p, (uint32_t)bytes, 0))
@@ -179,7 +219,8 @@ static void *ldk_dma_alloc_run(void *ctx, uint32_t pages, uint32_t limit, uint32
 #endif
     mm_claim(p, pages, MM_DMA);
     r->pin = (struct mm_pin){ .generation = LDK_PIN_GENERATION, .first_pfn = p / PAGE_SIZE, .pages = pages,
-                              .address_mask = limit, .alignment = PAGE_SIZE, .direction = MM_PIN_BIDIRECTIONAL };
+                              .address_mask = limit, .alignment = alignment * PAGE_SIZE,
+                              .direction = MM_PIN_BIDIRECTIONAL };
     if (mm_pin(&r->pin)) { mm_release(p, pages, MM_DMA); goto fail; }
     void *virt = LDK_P2V(p);
     memset(virt, 0, (size_t)bytes);
@@ -451,6 +492,99 @@ static void ldk_phys_wc_del(void *ctx, int handle)
     if (mtrr_phys_wc_del(handle) && ldk.stats.phys_wc_pairs) ldk.stats.phys_wc_pairs--;
 }
 
+/* fx-intelops final round: kernel/iomem.c memremap(MEMREMAP_WB) of firmware
+ * memory (v6.1.100 memremap 71-127: arch_memremap_wb, ioremap_cache of
+ * memory that is not RAM; linuxdrm.h firmware_map): the i915 OpRegion ASLS
+ * names, which the IGD OpRegion specification places in ACPI NVS memory,
+ * and the VBT its RVDA names. Every page must lie wholly inside one E820
+ * reserved, ACPI or NVS range, and no RAM range may touch it (Linux would
+ * answer RAM with its direct map; here RAM is refused). A range the direct
+ * map already covers is answered with that view, so no second alias exists;
+ * any other range gets one write-back window once the kernel's page tables
+ * show no alias of another memory type over it (vmm_cache_alias_ok; Intel
+ * SDM Vol. 3A 12.12.4). The window comes from the MMIO region's bump
+ * allocator (vmm_map_mmio, never given back), so it is kept for the boot
+ * and given again for the same range (a module reload maps nothing new),
+ * and a request larger than LDK_FIRMWARE_MAX is refused: the OpRegion is
+ * 8 KiB (intel_opregion.h OPREGION_SIZE) and a VBT's size is a 16-bit
+ * field (intel_vbt_defs.h struct vbt_header vbt_size). */
+#define LDK_FIRMWARE_WINDOWS 4u
+#define LDK_FIRMWARE_MAX (1024u * 1024u)
+static struct { uint32_t first, span; void *window; unsigned refs; } ldk_fw[LDK_FIRMWARE_WINDOWS];
+
+static bool ldk_firmware_page(uint64_t page)
+{
+    uint64_t end = page + PAGE_SIZE;
+    bool covered = false;
+    unsigned count = g_boot.e820_count < CIUKI_E820_MAX ? g_boot.e820_count : CIUKI_E820_MAX;
+    for (unsigned i = 0; i < count; i++) {
+        const struct ciuki_e820 *e = &g_boot.e820[i];
+        if (!e->length || e->length > UINT64_MAX - e->base) continue;
+        uint64_t limit = e->base + e->length;
+        if (e->base >= end || limit <= page) continue;
+        if (e->type == 1) return false;
+        if ((e->type == 2 || e->type == 3 || e->type == 4) && e->base <= page && limit >= end) covered = true;
+    }
+    return covered;
+}
+
+static void *ldk_firmware_map(void *ctx, linuxdrm_u64 physical, size_t bytes)
+{
+    (void)ctx;
+    if (!bytes || bytes > LDK_FIRMWARE_MAX || physical >= 0x100000000ull || bytes > 0x100000000ull - physical)
+        return NULL;
+    uint32_t first = PAGE_ALIGN_DOWN((uint32_t)physical);
+    uint64_t end = (physical + bytes + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
+    if (end > 0x100000000ull) return NULL;
+    uint32_t span = (uint32_t)(end - first);
+    bool direct = end <= (uint64_t)PMM_MAX_PAGES * PAGE_SIZE;
+    for (uint64_t p = first; p < end; p += PAGE_SIZE) {
+        if (!ldk_firmware_page(p)) return NULL;
+        uint32_t pte = direct ? vmm_kernel_pte(KERNEL_VBASE + (uint32_t)p) : 0;
+        if (!(pte & PTE_P) || (pte & ~(PAGE_SIZE - 1)) != p) direct = false;
+    }
+    if (direct) return LDK_P2V((uint32_t)physical);
+    unsigned free_slot = LDK_FIRMWARE_WINDOWS;
+    for (unsigned i = 0; i < LDK_FIRMWARE_WINDOWS; i++) {
+        if (!ldk_fw[i].window) { if (free_slot == LDK_FIRMWARE_WINDOWS) free_slot = i; continue; }
+        if (first >= ldk_fw[i].first && end <= (uint64_t)ldk_fw[i].first + ldk_fw[i].span) {
+            ldk_fw[i].refs++;
+            return (char *)ldk_fw[i].window + ((uint32_t)physical - ldk_fw[i].first);
+        }
+    }
+    if (free_slot == LDK_FIRMWARE_WINDOWS || !vmm_cache_alias_ok(first, span, 0)) return NULL;
+    void *window = vmm_map_mmio(first, span, false);
+    if (!window) return NULL;
+    ldk_fw[free_slot].first = first;
+    ldk_fw[free_slot].span = span;
+    ldk_fw[free_slot].window = window;
+    ldk_fw[free_slot].refs = 1;
+    return (char *)window + ((uint32_t)physical - first);
+}
+
+static void ldk_firmware_unmap(void *ctx, void *mapping, size_t bytes)
+{
+    (void)ctx; (void)bytes;
+    uintptr_t at = (uintptr_t)mapping;
+    for (unsigned i = 0; i < LDK_FIRMWARE_WINDOWS; i++) {
+        uintptr_t w = (uintptr_t)ldk_fw[i].window;
+        if (w && at >= w && at - w < ldk_fw[i].span) {
+            if (ldk_fw[i].refs) ldk_fw[i].refs--;   /* the window stays for the boot (header) */
+            return;
+        }
+    }
+    /* A direct-map view: nothing was mapped. */
+}
+
+/* drivers/acpi/video_detect.c's ACPI facts from the kernel's ACPI video
+ * (src/kernel/acpi/video.c fw_video_caps; weak: inventories without ACPI). */
+unsigned fw_video_caps(void) __attribute__((weak));
+static unsigned ldk_acpi_video(void *ctx)
+{
+    (void)ctx;
+    return fw_video_caps ? fw_video_caps() : 0;
+}
+
 static const struct linuxdrm_platform platform = {
     .alloc = ldk_alloc, .free = ldk_free, .now_ns = ldk_now_ns, .delay_us = ldk_delay_us, .step = ldk_step,
     .log = ldk_log, .dma_alloc = ldk_dma_alloc, .dma_free = ldk_dma_free, .unmap = ldk_unmap,
@@ -461,6 +595,7 @@ static const struct linuxdrm_platform platform = {
     /* Round 6 (N6): the FIRMWARE folder's file of the Linux name, checked
      * against the folder's manifest (firmware_kernel.c). */
     .firmware = linuxdrm_kernel_firmware, .firmware_release = linuxdrm_kernel_firmware_release,
+    .dmi_read = ldk_dmi_read,
     /* fx-r300 round 8 (owner decision 2026-11-25 15:32, AGP on by default for
      * the R300/R4xx module): the agpgart port's seam (agp_kernel.c). */
     .agp = &linuxdrm_kernel_agp, .hotplug = NULL,
@@ -471,6 +606,8 @@ static const struct linuxdrm_platform platform = {
     .pat_enabled = ldk_pat_enabled,
     /* fx-patwc: arch_phys_wc_add/del. */
     .phys_wc_add = ldk_phys_wc_add, .phys_wc_del = ldk_phys_wc_del,
+    /* fx-intelops final round: memremap of firmware memory, ACPI video facts. */
+    .firmware_map = ldk_firmware_map, .firmware_unmap = ldk_firmware_unmap, .acpi_video = ldk_acpi_video,
 };
 
 int linuxdrm_kernel_init(void)

@@ -228,7 +228,12 @@ def generate(out):
             out_body = name('_ADR', integer(0x110)) + name('_BCL', package([integer(v) for v in bcl]))
             if case != 'video-none': out_body += pkg(b'\x14', b'_BCM\x01' + bcm) + bqc
             out_body += method('HKUP', b'\x86' + lcd_path + b'\x0a\x86') + method('HKDN', b'\x86' + lcd_path + b'\x0a\x87')
-            sb += device('VID_', name('_ADR', integer(0x00020000)) + pkg(b'\x14', b'_DOS\x01\x70\x68\\DOSV') + device('LCD0', out_body))
+            # fx-intelops final round: SWIT raises the adapter's output-switch
+            # notification 0x80 (ACPI B.6), which reaches the display
+            # modules' ACPI notifier chain (Linux acpi_video_bus_notify).
+            vid_path = b'\\\x2e_SB_VID_'
+            sb += device('VID_', name('_ADR', integer(0x00020000)) + pkg(b'\x14', b'_DOS\x01\x70\x68\\DOSV') +
+                         method('SWIT', b'\x86' + vid_path + b'\x0a\x80') + device('LCD0', out_body))
         thermal = name('_TMP', integer(3200))
         # fx-3 follow-up 2: _TZP present (5 s), zero, absent (other cases);
         # tzp-ec: _TMP reads the EC (Return((\_SB.EC00.REG0 * 10) + 2732)) and asks for 1 s.

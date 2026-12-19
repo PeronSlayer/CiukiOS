@@ -20,6 +20,25 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+/* Keep host mmap constants before the kernel ABI defines its own names. */
+enum { MODEL_PROT_READ = PROT_READ, MODEL_PROT_WRITE = PROT_WRITE,
+       MODEL_PROT_NONE = PROT_NONE, MODEL_MAP_SHARED = MAP_SHARED,
+       MODEL_MAP_PRIVATE = MAP_PRIVATE, MODEL_MAP_FIXED = MAP_FIXED,
+       MODEL_MAP_ANONYMOUS = MAP_ANONYMOUS };
+#undef PROT_NONE
+#undef PROT_READ
+#undef PROT_WRITE
+#undef PROT_EXEC
+#undef MAP_SHARED
+#undef MAP_PRIVATE
+#undef MAP_FIXED
+#undef MAP_ANONYMOUS
+#undef MAP_FAILED
+extern int ftruncate(int, off_t);
+extern int close(int);
+/* Some harnesses include libc before this header, without _GNU_SOURCE. */
+extern int memfd_create(const char *, unsigned int);
 #include "../../src/kernel/drivers/video/intel2d/i915/i915_port.h"
 #include "../../src/kernel/drivers/video/intel2d/intel2d.h"   /* the owner that hands over */
 
@@ -139,6 +158,22 @@ struct model {
     unsigned ifp_at_tail_check;
     struct gen3_3d g3;             /* gen3 3D pipeline state (gen3_3d_command) */
     uint32_t ifpaddr, gdrst;       /* gen3: the host bridge's I915_IFPADDR, the GPU's GDRST */
+    bool reset_clobber, reset_stuck;
+    unsigned reset_with_display_on, gpu_event_count;
+    char gpu_events[8][24];
+    uint32_t overlay_registers[42];
+    unsigned overlay_on, overlay_updates, overlay_off, overlay_waits;
+    uint8_t bridge_clock_gate;
+    /* fx-intelops final round: the GPU's ACPI OpRegion address (ASLS, FCh),
+     * its legacy backlight byte (LBPC, F4h: written by the module in
+     * combination mode) and the SWSCI word (E8h: read only; a write is an
+     * error, the glue refuses it before the owner). */
+    uint32_t asls;
+    uint8_t lbpc;
+    unsigned lbpc_writes;
+    uint16_t swsci;
+    bool irq_attached;
+    unsigned irq_attaches, irq_detaches, irq_delivered;
     unsigned outside_lease;        /* round 5: register accesses outside the owner's lease */
     uint32_t outside_last;         /* the last one (bit 31: a write) */
     unsigned fenced_spans, swizzled_spans;   /* round 7: blit bytes through a fence; tiled accesses the bit-6 swizzle moved */
@@ -186,6 +221,34 @@ static uint8_t *bus_ptr(uint32_t bus, uint32_t bytes)
     if (bus >= SCAN_BUS && bus + (uint64_t)bytes <= SCAN_BUS + (uint64_t)SCAN_BYTES) return M.scan + (bus - SCAN_BUS);
     if (bus < WINDOW_BUS || bus + (uint64_t)bytes > WINDOW_BUS + (uint64_t)(RAM_PAGES + OWNER_PAGES) * 4096u) return NULL;
     return M.window + (bus - WINDOW_BUS);
+}
+
+/* Real shared aliases for unfenced GGTT maps, including scattered shmem
+ * pages. A copied snapshot cannot model a persistent console CPU view. */
+static int model_ram_fd = -1, model_scan_fd = -1;
+static struct model_iomap { void *base; size_t bytes; struct model_iomap *next; } *model_iomaps;
+static void model_memory_alloc(void)
+{
+    CHECK(model_ram_fd == -1 && model_scan_fd == -1);
+    model_ram_fd = memfd_create("i915-model-ram", 0);
+    model_scan_fd = memfd_create("i915-model-stolen", 0);
+    CHECK(model_ram_fd >= 0 && model_scan_fd >= 0);
+    size_t bytes = (size_t)(RAM_PAGES + OWNER_PAGES) * 4096u;
+    CHECK(!ftruncate(model_ram_fd, (off_t)bytes) && !ftruncate(model_scan_fd, SCAN_BYTES));
+    M.window = mmap(NULL, bytes, MODEL_PROT_READ | MODEL_PROT_WRITE, MODEL_MAP_SHARED, model_ram_fd, 0);
+    M.scan = mmap(NULL, SCAN_BYTES, MODEL_PROT_READ | MODEL_PROT_WRITE, MODEL_MAP_SHARED, model_scan_fd, 0);
+    CHECK(M.window != (void *)(intptr_t)-1 && M.scan != (void *)(intptr_t)-1);
+}
+static void __attribute__((unused)) model_memory_free(void)
+{
+    /* Containment/failed-reset scenarios deliberately retain the bound
+     * module and all DMA backing for this process's modeled boot. */
+    if (linuxdrm_bound()) return;
+    CHECK(!model_iomaps);
+    CHECK(!munmap(M.window, (size_t)(RAM_PAGES + OWNER_PAGES) * 4096u) && !munmap(M.scan, SCAN_BYTES));
+    CHECK(!close(model_ram_fd) && !close(model_scan_fd));
+    model_ram_fd = model_scan_fd = -1;
+    M.window = M.scan = NULL;
 }
 static uint8_t *gpu_ptr(uint32_t gpu, uint32_t bytes)
 {
@@ -977,9 +1040,24 @@ static int command(uint32_t at, bool in_batch)
             M.scanline_loads++; M.scanline_window = rd32(at + 4); M.scanline_pipe = (dw0 >> 20) & 1u;
             return 2;
         case 0x03:                                                     /* MI_WAIT_FOR_EVENT (round 9) */
+            if (!in_batch && dw0 == ((0x03u << 23) | (1u << 16))) { M.overlay_waits++; return 1; }
             if (!in_batch) return -1;
             M.scanline_waits++; M.wait_event = dw0 & 0x7fffffu;
             return 1;
+        case 0x11: {                                                   /* MI_OVERLAY_FLIP: kernel ring only */
+            if (in_batch) return -1;
+            uint32_t address = rd32(at + 4) & ~1u;
+            const uint8_t *regs = bus_ptr(address, sizeof(M.overlay_registers));
+            if (!regs) return -1;
+            memcpy(M.overlay_registers, regs, sizeof(M.overlay_registers));
+            switch ((dw0 >> 21) & 3u) {
+            case 0: M.overlay_updates++; break;
+            case 1: M.overlay_on++; break;
+            case 2: M.overlay_off++; break;
+            default: return -1;
+            }
+            return 2;
+        }
         case 0x21: hws_store(rd32(at + 4), rd32(at + 8)); return 3;    /* MI_STORE_DWORD_INDEX */
         case 0x31: {                                                   /* MI_BATCH_BUFFER_START */
             if (in_batch || !(dw0 & (2u << 6))) return -1;
@@ -1125,6 +1203,11 @@ static int pci_read(void *ctx, unsigned function, unsigned where, uint32_t *valu
     if (function == 0 && where == 0x00) v = 0x8086u | ((uint32_t)M.device << 16);
     if (function == 1 && where == 0x00) v = 0x8086u | ((uint32_t)M.bridge << 16);
     if (function == 1 && where == 0x60) v = M.ifpaddr;   /* gen3 I915_IFPADDR (0: the firmware left it disabled) */
+    if (function == 0 && where == 0xc0) v = M.reset_stuck ? 0 : (M.gdrst & 1u) << 1; /* GRDOM_RESET_STATUS */
+    if (function == 1 && where == 0xc8) v = M.bridge_clock_gate;
+    if (function == 0 && where == 0xfc) v = M.asls;      /* ASLS (intel_pci_config.h 92) */
+    if (function == 0 && where == 0xf4) v = M.lbpc;      /* LBPC (89) */
+    if (function == 0 && where == 0xe8) v = M.swsci;     /* SWSCI (94) */
     *value = bytes == 4 ? v : bytes == 2 ? (v & 0xffff) : (v & 0xff);
     return 0;
 }
@@ -1148,6 +1231,9 @@ static linuxdrm_u64 ldrm_now(void *ctx) { return now_ns(ctx); }
 static void relax(void *ctx)
 {
     M.clock += 10000; cs_step(); dm_tick();
+    if (M.irq_attached && M.regs[0x20a0u / 4] && linuxdrm_active()) {
+        if (linuxdrm_irq(linuxdrm_active()) > 0) M.irq_delivered++;
+    }
     if (++M.relaxes > 20000000u) { fprintf(stderr, "model: runaway wait\n"); __builtin_trap(); }
 }
 static void delay_us(void *ctx, unsigned us) { M.clock += (uint64_t)us * 1000u; cs_step(); }
@@ -1248,6 +1334,7 @@ static void *run_alloc(void *ctx, uint32_t pages, uint32_t limit, uint32_t *bus)
     }
     if (M.run_fail_after_free == 1) M.run_fail_after_free = 2;
     for (uint32_t first = 0; pages && first + pages <= RAM_PAGES; first++) {
+        if (((WINDOW_BUS / 4096u + first) & (pages - 1)) != 0) continue;
         uint32_t n = 0;
         while (n < pages && !M.run_used[first + n]) n++;
         if (n == pages) {
@@ -1288,12 +1375,35 @@ static void ifp_write(void *ctx, uint32_t offset, uint32_t value) { M.ifp_writes
 static int pci_write(void *ctx, unsigned function, unsigned where, uint32_t value, unsigned bytes)
 {
     if (function == 1 && where == 0x60 && bytes == 4) { M.ifpaddr = value; return 0; }
+    if (M.device == 0x3577 && function == 1 && where == 0xc8 && bytes == 1 &&
+        !((value ^ M.bridge_clock_gate) & ~4u)) { M.bridge_clock_gate = (uint8_t)value; return 0; }
     /* Round 11: intel_gmch_enable_gtt's I830_GMCH_ENABLED (gen2, the display lease). */
     if (function == 1 && where == 0x52 && bytes == 2 && !M.gen3 && DM.on && value == (M.gmch_ctrl | 4u)) {
         M.gmch_ctrl = value; M.gmch_writes++;
         return 0;
     }
-    if (function == 0 && where == 0xc0 && bytes == 1) { M.gdrst = value; M.resets += value & 1u; return 0; }
+    if (function == 0 && where == 0xf4 && bytes == 1 && DM.on) { M.lbpc = (uint8_t)value; M.lbpc_writes++; return 0; }
+    if (function == 0 && where == 0xc0 && bytes == 1) {
+        M.gdrst = value;
+        if (value & 1u) {
+            M.resets++;
+            if (M.reset_clobber && !M.reset_stuck) {
+                /* i915_pci.c GEN3_FEATURES: gpu_reset_clobbers_display.
+                 * Observe the upstream bracket before destroying the
+                 * display registers. Preserve framebuffer/GTT contents. */
+                for (unsigned pipe = 0; pipe < 2; pipe++) {
+                    if (M.regs[D_DSPCNTR(pipe) / 4] & (1u << 31)) M.reset_with_display_on++;
+                    M.regs[D_DPLL(pipe) / 4] = 0;
+                    M.regs[D_PIPECONF(pipe) / 4] = 0;
+                    M.regs[D_DSPCNTR(pipe) / 4] = 0;
+                    M.regs[D_DSPSTRIDE(pipe) / 4] = 0;
+                }
+                M.hang = false;
+                M.regs[R_HEAD / 4] = M.regs[R_TAIL / 4] = M.regs[R_CTL / 4] = 0;
+            }
+        }
+        return 0;
+    }
     M.error = "unexpected configuration write";
     return -EPERM;
 }
@@ -1330,7 +1440,36 @@ static const void *model_aperture_map(void *ctx, uint32_t offset, uint32_t bytes
     if (!bytes || (uint64_t)offset + bytes > APERTURE) { M.error = "aperture view outside the aperture"; return NULL; }
     uint8_t *a = aperture_alias(offset, bytes);
     if (a) { aperture_views++; M.alias_views++; M.alias_live++; return a; }
-    uint8_t *v = malloc(bytes);
+    bool fenced = false;
+    struct model_fence_reg fence;
+    for (uint32_t at = offset & ~4095u; at < (uint64_t)offset + bytes; at += 4096)
+        if (model_fence_at(at, &fence)) { fenced = true; break; }
+    if (!fenced && !(offset & 4095u) && !(bytes & 4095u)) {
+        void *view = mmap(NULL, bytes, MODEL_PROT_NONE, MODEL_MAP_PRIVATE | MODEL_MAP_ANONYMOUS, -1, 0);
+        if (view == (void *)(intptr_t)-1) return NULL;
+        for (uint32_t i = 0; i < bytes / 4096u; i++) {
+            uint32_t pte = M.gtt[offset / 4096u + i], bus = pte & ~4095u;
+            int fd = -1;
+            off_t pos = 0;
+            if (bus >= WINDOW_BUS && bus - WINDOW_BUS < (RAM_PAGES + OWNER_PAGES) * 4096u) {
+                fd = model_ram_fd; pos = bus - WINDOW_BUS;
+            } else if (bus >= SCAN_BUS && bus - SCAN_BUS < SCAN_BYTES) {
+                fd = model_scan_fd; pos = bus - SCAN_BUS;
+            }
+            if (!(pte & 1u) || fd < 0 || mmap((char *)view + i * 4096u, 4096,
+                MODEL_PROT_READ | MODEL_PROT_WRITE, MODEL_MAP_FIXED | MODEL_MAP_SHARED, fd, pos) == (void *)(intptr_t)-1) {
+                munmap(view, bytes); return NULL;
+            }
+        }
+        struct model_iomap *map = malloc(sizeof(*map));
+        if (!map) { munmap(view, bytes); return NULL; }
+        *map = (struct model_iomap){view, bytes, model_iomaps}; model_iomaps = map;
+        aperture_views++; M.alias_views++; M.alias_live++;
+        return view;
+    }
+    /* io_mapping_map_wc/vmm_ioremap returns a page-aligned view. i915
+     * reserves its low PAGE_SHIFT bits for map tags, even on the host. */
+    uint8_t *v = aligned_alloc(4096, ((size_t)bytes + 4095u) & ~(size_t)4095u);
     if (!v) return NULL;
     if (aperture_rw(offset, v, bytes, false)) { free(v); M.error = "aperture view of an unmapped page"; return NULL; }
     aperture_views++;
@@ -1339,13 +1478,28 @@ static const void *model_aperture_map(void *ctx, uint32_t offset, uint32_t bytes
 static void model_aperture_unmap(void *ctx, const void *view, uint32_t bytes)
 {
     (void)ctx; (void)bytes;
+    for (struct model_iomap **at = &model_iomaps; *at; at = &(*at)->next) {
+        struct model_iomap *map = *at;
+        if (map->base != view) continue;
+        CHECK(bytes == map->bytes && M.alias_live);
+        CHECK(!munmap(map->base, map->bytes));
+        *at = map->next; free(map); M.alias_live--;
+        return;
+    }
     if (model_aliased(view)) { if (M.alias_live) M.alias_live--; else M.error = "alias view unmapped twice"; return; }
     free((void *)view);
+}
+static void gpu_event(void *ctx, const char *event)
+{
+    (void)ctx;
+    if (M.gpu_event_count < 8) snprintf(M.gpu_events[M.gpu_event_count], 24, "%s", event);
+    M.gpu_event_count++;
 }
 static const struct i915_port_io IO = {
     .mmio_read = mmio_read, .mmio_write = mmio_write, .pci_read = pci_read, .pte_read = pte_read, .pte_write = pte_write,
     .wbinvd = wbinvd, .clflush = clflush, .valid = valid, .ifp_write = ifp_write, .pci_write = pci_write,
     .aperture_map = model_aperture_map, .aperture_unmap = model_aperture_unmap,
+    .gpu_event = gpu_event,
 };
 /* Round 11: the same lease with the display's hooks (VGA ports, ROM). */
 static const struct i915_port_io IO_DISPLAY = {
@@ -1353,6 +1507,7 @@ static const struct i915_port_io IO_DISPLAY = {
     .wbinvd = wbinvd, .clflush = clflush, .valid = valid, .ifp_write = ifp_write, .pci_write = pci_write,
     .aperture_map = model_aperture_map, .aperture_unmap = model_aperture_unmap,
     .port_read = dm_port_read, .port_write = dm_port_write, .rom = dm_rom,
+    .gpu_event = gpu_event,
 };
 /* Round 8: the platform's user memory (linuxdrm.h user_pin/user_unpin/
  * user_plain, mm/gup.c pin_user_pages_fast): a process's pages are the

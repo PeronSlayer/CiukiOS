@@ -35,6 +35,7 @@ void fw_video_reset(void);
 void fw_video_add(ACPI_HANDLE);
 void fw_video_start(void);
 bool fw_video_notify(ACPI_HANDLE, UINT32);
+unsigned fw_video_caps(void); /* fx-intelops final round: linuxdrm.h acpi_video facts */
 void fw_video_poll(void);
 void fw_video_resume(void);
 void fw_video_stop(void);

@@ -3399,7 +3399,7 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native 2D; whole xf86-video-intel legacy/i810 DDX absent"
+     "basis": "native 2D owner; complete xf86-video-intel 2.21.15 non-DRI legacy/i810 candidate host-tested on the unified xddx server; typed kernel AGP and whole-aperture GTT handover with the original DDX host-tested on shared physical pages; fbdev aperture and retained native-front publication/attachment with original 2D/cursor/DPMS, indexed/RGB555/RGB565/packed24 layouts and palette restoration host-tested on all four chips at 32/64 MiB, including attached loss/hang retention and firmware handback; not installed as operational DDX: full DRI1/Mesa/firmware composition and module/registry installation incomplete (docs/design/intel-ddx-port.md)"
     },
     "opengl": {
      "tier": "partial",
@@ -3455,7 +3455,7 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native intel2d with live BIOS GTT/publication checks on all gen2 IDs; no tested-board whitelist"
+     "basis": "native intel2d and persistent Linux i915 KMS console with live ownership/publication checks; upstream overlay, resident GEM backing, physical/GGTT cursor and gen2 render wedge host-model tested; shared original GEM_MMAP file/VMA transport host-tested; native primary/master/map/event transport and persistent-owner seam host-tested with a model VM; shared complete Linux DMI decoder/matcher and original AOpen no-LVDS quirk host-tested; kernel lazy CPU/GTT BO mapper, fault scope and default persistent-owner installation host-tested; all five native libdrm-intel 2.4.33 BO units, shared freestanding runtime, default kernel CPU/GTT mapper scope, original relocation/exec and AUB capture host-model tested; xf86-video-intel 2.21.15 UXA/DDX composition incomplete (docs/design/intel-ddx-port.md)"
     },
     "opengl": {
      "tier": "partial",
@@ -3510,7 +3510,7 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native intel2d 2D"
+     "basis": "native intel2d and persistent Linux i915 KMS console; upstream overlay, resident GEM backing, physical cursor and same-mode gen3 reset host-model tested; failed reset follows upstream with retained CPU-console fallback; shared original GEM_MMAP file/VMA transport host-tested; native primary/master/map/event transport and persistent-owner seam host-tested with a model VM; shared complete Linux DMI decoder/matcher and original AOpen no-LVDS quirk host-tested; kernel lazy CPU/GTT BO mapper, fault scope and default persistent-owner installation host-tested; all five native libdrm-intel 2.4.33 BO units, shared freestanding runtime, default kernel CPU/GTT mapper scope, original relocation/exec and AUB capture host-model tested; xf86-video-intel 2.21.15 UXA/DDX composition incomplete (docs/design/intel-ddx-port.md)"
     },
     "opengl": {
      "tier": "partial",
@@ -3554,7 +3554,7 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native intel2d 2D"
+     "basis": "native intel2d and persistent Linux i915 KMS console; upstream overlay, resident GEM backing, physical cursor and same-mode gen3 reset host-model tested; failed reset follows upstream with retained CPU-console fallback; shared original GEM_MMAP file/VMA transport host-tested; native primary/master/map/event transport and persistent-owner seam host-tested with a model VM; shared complete Linux DMI decoder/matcher and original AOpen no-LVDS quirk host-tested; kernel lazy CPU/GTT BO mapper, fault scope and default persistent-owner installation host-tested; all five native libdrm-intel 2.4.33 BO units, shared freestanding runtime, default kernel CPU/GTT mapper scope, original relocation/exec and AUB capture host-model tested; xf86-video-intel 2.21.15 UXA/DDX composition incomplete (docs/design/intel-ddx-port.md)"
     },
     "opengl": {
      "tier": "partial",
@@ -3592,7 +3592,7 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native intel2d 2D"
+     "basis": "native intel2d and persistent Linux i915 KMS console; upstream overlay, resident GEM backing, physical cursor and same-mode gen3 reset host-model tested; failed reset follows upstream with retained CPU-console fallback; shared original GEM_MMAP file/VMA transport host-tested; native primary/master/map/event transport and persistent-owner seam host-tested with a model VM; shared complete Linux DMI decoder/matcher and original AOpen no-LVDS quirk host-tested; kernel lazy CPU/GTT BO mapper, fault scope and default persistent-owner installation host-tested; all five native libdrm-intel 2.4.33 BO units, shared freestanding runtime, default kernel CPU/GTT mapper scope, original relocation/exec and AUB capture host-model tested; xf86-video-intel 2.21.15 UXA/DDX composition incomplete (docs/design/intel-ddx-port.md)"
     },
     "opengl": {
      "tier": "partial",
@@ -3632,7 +3632,7 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native intel2d 2D"
+     "basis": "native intel2d and persistent Linux i915 KMS console; upstream overlay, resident GEM backing, physical cursor and same-mode gen3 reset host-model tested; failed reset follows upstream with retained CPU-console fallback; shared original GEM_MMAP file/VMA transport host-tested; native primary/master/map/event transport and persistent-owner seam host-tested with a model VM; shared complete Linux DMI decoder/matcher and original AOpen no-LVDS quirk host-tested; kernel lazy CPU/GTT BO mapper, fault scope and default persistent-owner installation host-tested; all five native libdrm-intel 2.4.33 BO units, shared freestanding runtime, default kernel CPU/GTT mapper scope, original relocation/exec and AUB capture host-model tested; xf86-video-intel 2.21.15 UXA/DDX composition incomplete (docs/design/intel-ddx-port.md)"
     },
     "opengl": {
      "tier": "partial",

@@ -36,6 +36,7 @@ static void host_cpuid(uint32_t leaf,uint32_t *a,uint32_t *b,uint32_t *c,uint32_
 { (void)leaf; *a=*b=*c=0; *d=dma_pat ? (1u<<16)|(1u<<5) : 0; }
 static uint64_t host_rdmsr(uint32_t reg) { CHECK(reg==0x277); return dma_pat_value; }
 static unsigned cache_flushes, cache_invalidations;
+static unsigned alias_invalidations;
 static uint32_t host_read_cr0(void) { return host_cr0; }
 static void host_write_cr0(uint32_t v) { host_cr0=v; }
 /* Every WBINVD is counted (fx-gpuplat's memory-type changes); the ones
@@ -72,7 +73,7 @@ bool mtrr_wc_covers(uint32_t phys, uint32_t bytes)
 bool mtrr_range_uniform(uint32_t base, uint32_t size)
 { return !mtrr_split || mtrr_split + LARGE_PAGE_TEST <= base || base + size <= mtrr_split; }
 static uint32_t test_ro_start, test_ro_end;    /* kernel VAs of the read-only image */
-static void host_invlpg(uint32_t va) { (void)va; if (host_cr0 & CR0_CD) cache_invalidations++; }
+static void host_invlpg(uint32_t va) { (void)va; alias_invalidations++; if (host_cr0 & CR0_CD) cache_invalidations++; }
 static uint32_t host_irq_save(void) { return 0x200; }
 static void host_irq_restore(uint32_t flags) { (void)flags; }
 void klog(const char *fmt, ...) { (void)fmt; }
@@ -543,6 +544,77 @@ static void boot_map_exhaustion(void)
     CHECK(strstr(panic_message,"kernel table 1020; free DMA=0 pages"));
     expected_panic = false; dma_pages_left = UINT32_MAX;
 }
+static void native_alias_tests(void)
+{
+    tlb_boot(true, true, KERNEL_VBASE + MIB(1), KERNEL_VBASE + 0x549000u);
+    pat_available = true;
+    struct vmm_alias a = {0}, b = {0}, foreign = {0};
+    struct vmm_cache_stats before, after;
+    vmm_cache_state(&before);
+    CHECK(vmm_alias_reserve(NULL, 1) == -EINVAL && vmm_alias_reserve(&a, 0) == -EINVAL);
+    CHECK(vmm_alias_reserve(&a, VMAP_PAGES) == -EINVAL);
+    CHECK(!vmm_alias_reserve(&a, 3) && a.address == VMAP_REGION && a.pages == 3);
+    CHECK(vmm_alias_reserve(&a, 1) == -EBUSY);
+    CHECK(!vmm_alias_reserve(&b, 1) && b.address == a.address + 4 * PAGE_SIZE);
+    for (unsigned i = 0; i < 4; i++) CHECK(!vmm_kernel_pte(a.address + i * PAGE_SIZE));
+    /* WB RAM, a read-only alias, global leaf, and no executable/user PTE. */
+    CHECK(!vmm_alias_insert(&a, 0, MIB(41), VMM_CACHE_WB, true, false));
+    CHECK(vmm_kernel_pte(a.address) == (MIB(41) | PTE_P | PTE_G));
+    CHECK(!vmm_alias_insert(&a, 0, MIB(41), VMM_CACHE_WB, true, false));
+    cpu_access(vmm_kernel_pd(), a.address, false); /* accessed-bit identity */
+    CHECK(!vmm_alias_insert(&a, 0, MIB(41), VMM_CACHE_WB, true, false));
+    CHECK(vmm_alias_insert(&a, 0, MIB(42), VMM_CACHE_WB, true, false) == -EBUSY);
+    CHECK(vmm_alias_insert(&a, 3, MIB(41), VMM_CACHE_WB, true, true) == -EINVAL);
+    CHECK(vmm_alias_insert(&foreign, 0, MIB(41), VMM_CACHE_WB, true, true) == -EINVAL);
+    CHECK(vmm_alias_insert(&a, 1, MIB(41)+1, VMM_CACHE_WB, true, true) == -EINVAL);
+    CHECK(vmm_alias_insert(&a, 1, MIB(41), 3, true, true) == -EINVAL);
+    CHECK(vmm_alias_insert(&a, 1, MIB(5), VMM_CACHE_WB, true, true) == -EACCES);
+    CHECK(vmm_alias_insert(&a, 1, MIB(41), VMM_CACHE_WC, true, true) == -EACCES);
+    CHECK(vmm_alias_insert(&a, 1, DIRECT_LIMIT, VMM_CACHE_WB, true, true) == -EACCES);
+    CHECK(vmm_alias_insert(&a, 1, MIB(41), VMM_CACHE_WC, false, true) == -EACCES);
+    /* Revoke invalidates globals synchronously before a changed cache type
+     * or frame can be installed. Invalid ranges leave all entries alone. */
+    unsigned invalidations = alias_invalidations;
+    vmm_alias_revoke(&a, 2, 2);
+    CHECK(alias_invalidations == invalidations && vmm_kernel_pte(a.address));
+    vmm_alias_revoke(&a, 0, 1);
+    CHECK(alias_invalidations == invalidations + 1 && !vmm_kernel_pte(a.address));
+    CHECK(!vmm_direct_caching(MIB(41), 1, PTE_PWT));
+    CHECK(!vmm_alias_insert(&a, 0, MIB(41), VMM_CACHE_WC, true, true));
+    CHECK(vmm_kernel_pte(a.address) == (MIB(41) | PTE_P | PTE_G | PTE_W | PTE_PWT));
+    /* Aperture views keep existing aliases' effective type. */
+    const uint32_t bar = 0xE0000000u;
+    fbwc_base = bar; fbwc_bytes = MIB(8);
+    CHECK(!vmm_alias_insert(&a, 1, bar, VMM_CACHE_WC, false, true));
+    CHECK(vmm_kernel_pte(a.address + PAGE_SIZE) == (bar | PTE_P | PTE_G | PTE_W));
+    CHECK(vmm_alias_insert(&b, 0, bar, VMM_CACHE_UC, false, true) == -EACCES);
+    CHECK(vmm_alias_insert(&a, 2, bar, VMM_CACHE_WB, false, true) == -EACCES);
+    int applied;
+    void *uc = vmm_ioremap(bar + MIB(16), PAGE_SIZE, VMM_CACHE_UC, &applied);
+    CHECK(uc && applied == VMM_CACHE_UC);
+    CHECK(!vmm_alias_insert(&a, 2, bar + MIB(16), VMM_CACHE_WC, false, true));
+    CHECK((vmm_kernel_pte(a.address + 2 * PAGE_SIZE) & (PTE_PCD | PTE_PWT)) == (PTE_PCD | PTE_PWT));
+    vmm_iounmap(uc, PAGE_SIZE);
+    uint32_t old = a.address;
+    CHECK(!vmm_alias_release(&a) && !a.address && !a.pages && !a.next);
+    CHECK(vmm_alias_release(&a) == -EINVAL && vmm_alias_release(&foreign) == -EINVAL);
+    for (unsigned i = 0; i < 4; i++) CHECK(!vmm_kernel_pte(old + i * PAGE_SIZE));
+    CHECK(!vmm_alias_reserve(&a, 3) && a.address == old);
+    CHECK(!vmm_alias_release(&a) && !vmm_alias_release(&b) && !driver_aliases);
+    CHECK(!vmm_direct_caching(MIB(41), 1, 0));
+    vmm_cache_state(&after);
+    CHECK(after.vmap_pages == before.vmap_pages);
+    /* Exhaustion and a missing kernel page table fail before reservation. */
+    memset(vmap_used, 0xff, sizeof(vmap_used));
+    CHECK(vmm_alias_reserve(&a, 1) == -ENOMEM && !a.address);
+    memset(vmap_used, 0, sizeof(vmap_used));
+    uint32_t pde = kpd[VMAP_REGION >> 22]; kpd[VMAP_REGION >> 22] = 0;
+    CHECK(vmm_alias_reserve(&a, 1) == -EFAULT && !a.address && !vmap_used[0]);
+    kpd[VMAP_REGION >> 22] = pde;
+    fbwc_base = fbwc_bytes = 0;
+    g_cpu_pse = g_cpu_pge = false; mtrr_split = 0; test_ro_start = test_ro_end = 0;
+    puts("native BO VMM aliases: lazy reservation, RAM/aperture cache types, guards, global revocation, release/reuse and refusal PASS");
+}
 int main(void)
 {
     unsigned spawn_errors, index, total; uint32_t xor;
@@ -550,6 +622,7 @@ int main(void)
     tlb_tests();
     cache_tests();
     ioremap_tests();
+    native_alias_tests();
     total = replay(false, &spawn_errors, &index, &xor);
     printf("f6-21b negative control (PDE without the accessed flag): after the two spawns shared_kernel_errors=%u first=%u xor=%03x; "
            "after the jitter buffer and a syscall touch %u\n", spawn_errors, index, xor, total);

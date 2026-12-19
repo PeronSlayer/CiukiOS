@@ -92,6 +92,8 @@ struct i915_port {
      * display.c), the owner's ROM image (io.rom) the VBT search reads
      * through the MMIO accessors, and the backlight class devices. */
     bool display_early, display_noirq, display_irq, display_nogem, display_init, display_registered;
+    bool irq_routed;
+    bool render_wedged;
     irq_handler_t upstream_irq;
     void *upstream_irq_arg;
     const u8 *rom;
@@ -200,6 +202,10 @@ int ciuki_i915_display_noirq(struct i915_port *);
 int ciuki_i915_display_irq(struct i915_port *);
 int ciuki_i915_display_nogem(struct i915_port *);
 int ciuki_i915_display_init(struct i915_port *);
+/* fx-intelops final round: intel_opregion_setup at i915_driver_hw_probe's
+ * place, and the teardown's last resort for an OpRegion still mapped. */
+void ciuki_i915_display_opregion(struct i915_port *);
+void ciuki_i915_display_opregion_fini(struct i915_port *);
 void ciuki_i915_display_register(struct i915_port *);
 void ciuki_i915_display_unregister(struct i915_port *);
 void ciuki_i915_display_remove(struct i915_port *);

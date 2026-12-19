@@ -1425,11 +1425,11 @@ static void gtt_mmap_run(uint16_t device, uint16_t bridge, bool gen3, const char
         CHECK(ioc(f, DRM_IOCTL_I915_GEM_MMAP_OFFSET, &mo) == -ENODEV);
         M.no_pat = false;
     }
-    /* (7) The legacy CPU mmap: the port's objects have no shmem file
-     * (i915_gem_mmap_ioctl 86-92: -ENXIO). */
+    /* (7) Ordinary process ioctls have no implicit VMA transport and may
+     * never receive a kernel pointer. native-mmap tests the explicit one. */
     {
         struct drm_i915_gem_mmap mm = { .handle = lin_h, .size = 4096 };
-        CHECK(ioc(f, DRM_IOCTL_I915_GEM_MMAP, &mm) == -ENXIO);
+        CHECK(ioc(f, DRM_IOCTL_I915_GEM_MMAP, &mm) == -ENODEV && !mm.addr_ptr);
     }
     bo_close(f, lin_h); bo_close(f, xh); bo_close(f, yh);
     CHECK(!M.error);
@@ -1444,7 +1444,7 @@ static void gtt_mmap_run(uint16_t device, uint16_t bridge, bool gen3, const char
            "through their GTT maps (write-combined aperture frames, %u CPU spans through a fence, %u through a Y fence), "
            "the raw bytes where Linux's tiled_offset puts them%s; a tiling change revoked the map and the next fault mapped "
            "the bytes; %u tiled maps on %u fence registers: %u revokes (fence steals), the first object faulted again intact; "
-           "a write-back CPU mmap offset maps the object's pages; with PAT a WC offset maps them write-combined (their runs changed first, one type per page) and UC keeps that type, WC/UC -ENODEV without PAT; legacy GEM_MMAP -ENXIO; "
+           "a write-back CPU mmap offset maps the object's pages; with PAT a WC offset maps them write-combined (their runs changed first, one type per page) and UC keeps that type, WC/UC -ENODEV without PAT; ordinary GEM_MMAP -ENODEV without an explicit VMA transport; "
            "hand-back\n", device, what, M.cpu_fenced_spans, M.cpu_y_spans,
            exact > 0 ? "" : unreadable ? " (Linux reports no swizzle; the memory swizzled the raw bytes, which the fence "
            "hides: the round trip is exact)" : " (bit-17 swizzle: page-dependent, checked by the round trip only, as the selftest)",
@@ -2544,6 +2544,195 @@ static struct i915_port_config display_config(const struct display_chip *chip, b
     for (uint32_t i = 0; i < pitch * 768u; i++) M.scan[i] = (uint8_t)(i * 7u + (i >> 11));
     return cfg;
 }
+/* Real original intel_lvds.c DMI quirk, with firmware bytes supplied by the
+ * platform rather than a replacement match function in the Intel module. */
+static uint8_t dmi_test_bios[65536], dmi_test_table[64];
+static int display_dmi_read(void *ctx, linuxdrm_u64 bus, void *out, size_t bytes)
+{
+    (void)ctx;
+    if (bus == 0xf0000 && bytes == sizeof(dmi_test_bios)) memcpy(out, dmi_test_bios, bytes);
+    else if (bus == 0x200000 && bytes == sizeof(dmi_test_table)) memcpy(out, dmi_test_table, bytes);
+    else return -EFAULT;
+    return 0;
+}
+static void scenario_display_dmi(void)
+{
+    /* AOpen's board-table entry is upstream and applies before LVDS probe.
+     * The synthetic firmware otherwise exposes a real connected panel. */
+    for (unsigned round = 0; round < 2; round++) {
+        memset(dmi_test_bios, 0, sizeof(dmi_test_bios));
+        memset(dmi_test_table, 0, sizeof(dmi_test_table));
+        uint8_t *e = dmi_test_bios + 16;
+        memcpy(e, "_DMI_", 5); e[6] = sizeof(dmi_test_table); e[10] = 0x20; e[12] = 1; e[14] = 0x24;
+        unsigned sum = 0; for (unsigned i = 0; i < 15; i++) sum += e[i]; e[5] = -sum;
+        dmi_test_table[0] = 2; dmi_test_table[1] = 6; dmi_test_table[4] = 1; dmi_test_table[5] = 2;
+        memcpy(dmi_test_table + 6, round ? "Other\0i915GMm-HFS\0" : "AOpen\0i915GMm-HFS\0", 18);
+        const struct display_chip *chip = &display_gen3[2]; /* 915GM */
+        struct i915_port_config cfg = display_config(chip, true, 2048);
+        struct i915_port *p = NULL;
+        CHECK(!i915_port_create(&IO_DISPLAY, &cfg, &p));
+        struct i915_port_stats st; i915_port_stats(p, &st);
+        CHECK(st.connectors == chip->connectors - (round ? 0u : 1u));
+        CHECK(!i915_port_display_suspend(p) && !i915_port_display_resume(p));
+        CHECK(!i915_port_destroy(p));
+        CHECK(!M.error && M.allocs == M.frees && !M.runs_live);
+    }
+    puts("PASS i915 DMI: original AOpen no-LVDS quirk matches SMBIOS, nonmatching board retains panel; suspend/resume and repeated binding");
+}
+/* fx-intelops final round: the ACPI IGD OpRegion (Intel "IGD OpRegion
+ * Specification" 1.0/2.0; Linux v6.1.100 display/intel_opregion.c whole)
+ * on a 915GM: the firmware's 8 KiB in ACPI NVS at ASLS (FCh), mapped by
+ * memremap through the platform's firmware_map; the header, mailbox 1
+ * (ACPI: DRDY, CSTS, CEVT, DIDL, CADL, CHPD), mailbox 2 (SWSCI: SCIC, PARM,
+ * DSLP), mailbox 3 (ASLE: ARDY, ASLC, TCHE, BCLP, CBLV) and the VBT in
+ * mailbox 4 (offsets of the upstream structs opregion_header/_acpi/_swsci/
+ * _asle). */
+static void display_settle(struct i915_port *p, uint64_t ns);
+#define OPR_BUS 0x3f6f0000u
+#define OPR_DRDY 0x100u
+#define OPR_CSTS 0x104u
+#define OPR_CEVT 0x108u
+#define OPR_DIDL 0x120u
+#define OPR_CADL 0x160u
+#define OPR_CHPD 0x1a8u
+#define OPR_SCIC 0x200u
+#define OPR_ARDY 0x300u
+#define OPR_ASLC 0x304u
+#define OPR_TCHE 0x308u
+#define OPR_BCLP 0x310u
+#define OPR_CBLV 0x318u
+static uint8_t opregion[8192] __attribute__((aligned(4096)));
+static unsigned opr_maps, opr_unmaps, opr_video;
+static bool opr_refuse;
+static void *opr_map(void *ctx, linuxdrm_u64 bus, size_t bytes)
+{
+    (void)ctx;
+    if (opr_refuse || bus < OPR_BUS || bus + bytes > OPR_BUS + sizeof(opregion)) return NULL;
+    opr_maps++;
+    return opregion + (bus - OPR_BUS);
+}
+static void opr_unmap(void *ctx, void *view, size_t bytes)
+{
+    (void)ctx;
+    CHECK(view == opregion && bytes == sizeof(opregion) && opr_unmaps < opr_maps);
+    opr_unmaps++;
+}
+static unsigned opr_acpi_video(void *ctx) { (void)ctx; return opr_video; }
+static uint32_t opr32(unsigned off) { uint32_t v; memcpy(&v, opregion + off, 4); return v; }
+static void opr_set32(unsigned off, uint32_t v) { memcpy(opregion + off, &v, 4); }
+/* Version 2.0 with mailboxes 1-3 and, in mailbox 4, a VBT without the TV
+ * encoder (the model's ROM VBT, int_tv_support clear); the ROM then has no
+ * image, so a TV connector would only come from intel_bios defaults. */
+static void opregion_fixture(const char *signature)
+{
+    memset(opregion, 0, sizeof(opregion));
+    memcpy(opregion, signature, 16);
+    opr_set32(0x10, 8);                                   /* size (KiB) */
+    opregion[0x17] = 2;                                   /* over.major 2, minor 0 */
+    opr_set32(0x58, 7);                                   /* MBOX_ACPI | MBOX_SWSCI | MBOX_ASLE */
+    dm_make_rom(false, true);
+    memcpy(opregion + 0x400, DM.rom + 0x40, 0x50);
+    memset(DM.rom, 0, sizeof(DM.rom)); DM.rom_bytes = 0;
+    M.asls = OPR_BUS;
+}
+static void scenario_display_opregion(void)
+{
+    const struct display_chip *chip = &display_gen3[2];   /* 915GM: mobile, the panel on pipe B */
+    /* Round 0: no ACPI video backlight: video_detect answers native (the
+     * class device registered), so an ASLE request is acknowledged and
+     * ignored (asle_set_backlight 470-474). Round 1: a backlight-capable
+     * ACPI video output: the class device is skipped (intel_backlight.c
+     * 958) and the request sets the panel through
+     * intel_backlight_set_acpi, in combination mode with the LBPC byte. */
+    for (unsigned round = 0; round < 2; round++) {
+        mark(round ? "opregion: ACPI video backlight" : "opregion: native backlight");
+        struct i915_port_config cfg = display_config(chip, true, 2048);
+        opregion_fixture("IntelGraphicsMem");
+        opr_video = round ? LINUXDRM_ACPI_VIDEO_BACKLIGHT : 0;
+        if (round) { M.regs[D_BLC_PWM_CTL / 4] |= 1u << 16; M.lbpc = 0xff; }   /* BLM_LEGACY_MODE */
+        unsigned maps = opr_maps;
+        struct i915_port *p = NULL;
+        CHECK(!i915_port_create(&IO_DISPLAY, &cfg, &p));
+        struct i915_port_stats st; i915_port_stats(p, &st);
+        CHECK(opr_maps == maps + 1 && opr_unmaps == maps);
+        CHECK(st.opregion_version == 0x020000u && st.opregion_mboxes == 7u && st.opregion_vbt == 1u && st.opregion_live);
+        CHECK(st.connectors == chip->connectors - 1u);    /* the OpRegion's VBT, not the defaults */
+        /* swsci_setup: SCISEL and GSSCIE refused (two configuration writes:
+         * E8h=8000h, E8h=8001h), the first
+         * request waits its DSLP and keeps its indicator, the next two
+         * answer -EBUSY at once. */
+        CHECK(opr32(OPR_SCIC) == 0x9u && st.refused_writes == 2u + 1u);   /* + IER without a routed line */
+        /* intel_opregion_register -> resume: the driver is ready. */
+        CHECK(opr32(OPR_CHPD) == 1u && opr32(OPR_DRDY) == 1u && !opr32(OPR_CSTS));
+        CHECK(opr32(OPR_ARDY) == 1u && opr32(OPR_TCHE) == 2u);
+        uint32_t d0 = opr32(OPR_DIDL), d1 = opr32(OPR_DIDL + 4);
+        CHECK(((d0 == 0x400u && d1 == 0x100u) || (d0 == 0x100u && d1 == 0x400u)) && !opr32(OPR_DIDL + 8));
+        CHECK(opr32(OPR_CADL) == d0 && opr32(OPR_CADL + 4) == d1 && !opr32(OPR_CADL + 8));
+        uint32_t level, max;
+        int bl = i915_port_backlight(p, &level, &max);
+        CHECK(round ? bl == -ENODEV : !bl);
+        uint32_t pwm = M.regs[D_BLC_PWM_CTL / 4];
+        unsigned lbpc_writes = M.lbpc_writes;
+        CHECK(lbpc_writes == st.lbpc_writes);
+        /* The firmware's request: BCLP 128/255 valid, ASLC_SET_BACKLIGHT,
+         * then the ASLE interrupt (IIR I915_ASLE_INTERRUPT). */
+        opr_set32(OPR_BCLP, 0x80000000u | 128u);
+        opr_set32(OPR_ASLC, 1u << 1);
+        dm_raise(1u << 0);
+        display_settle(p, 2000000);
+        CHECK(!opr32(OPR_ASLC));                          /* answered, no failure bit */
+        if (round) {
+            CHECK(opr32(OPR_CBLV) == (0x80000000u | 51u)); /* DIV_ROUND_UP(128 * 100, 255) */
+            CHECK(M.regs[D_BLC_PWM_CTL / 4] != pwm && M.lbpc_writes > lbpc_writes);
+            i915_port_stats(p, &st);
+            CHECK(st.lbpc_writes == M.lbpc_writes);
+        } else CHECK(M.regs[D_BLC_PWM_CTL / 4] == pwm && !opr32(OPR_CBLV) && M.lbpc_writes == lbpc_writes);
+        /* The ACPI video notifier (intel_opregion_video_event): another
+         * class leaves CSTS; a video event clears it. */
+        opr_set32(OPR_CSTS, 3);
+        CHECK(!linuxdrm_acpi_event("battery", "BAT0", 0x80, 0));
+        display_settle(p, 1000000);
+        CHECK(opr32(OPR_CSTS) == 3u);
+        opr_set32(OPR_CEVT, round);
+        CHECK(!linuxdrm_acpi_event("video", "VID_", 0x80, 0));
+        display_settle(p, 1000000);
+        CHECK(!opr32(OPR_CSTS));
+        /* The hand-over to the firmware: ARDY and DRDY clear while it owns
+         * the display, set again at the return. */
+        CHECK(!i915_port_display_suspend(p));
+        i915_port_stats(p, &st);
+        CHECK(!opr32(OPR_ARDY) && !opr32(OPR_DRDY) && !st.opregion_live);
+        CHECK(!i915_port_display_resume(p));
+        i915_port_stats(p, &st);
+        CHECK(opr32(OPR_ARDY) == 1u && opr32(OPR_DRDY) == 1u && st.opregion_live);
+        CHECK(!i915_port_destroy(p));
+        CHECK(opr_unmaps == opr_maps && !opr32(OPR_ARDY) && !opr32(OPR_DRDY));
+        CHECK(linuxdrm_acpi_event("video", "VID_", 0x80, 0) == -ENODEV);   /* the notifier left with the module */
+        CHECK(!M.error && M.allocs == M.frees && !M.runs_live);
+    }
+    /* No OpRegion (ASLS 0), a wrong signature, a refused mapping: the
+     * module runs without one (intel_opregion_setup's answer is optional),
+     * with the defaults' TV encoder, and gives back what it mapped. */
+    for (unsigned failure = 0; failure < 3; failure++) {
+        struct i915_port_config cfg = display_config(chip, true, 2048);
+        opregion_fixture(failure == 1 ? "IntelGraphicsMeM" : "IntelGraphicsMem");
+        if (!failure) M.asls = 0;
+        opr_refuse = failure == 2;
+        unsigned maps = opr_maps;
+        struct i915_port *p = NULL;
+        CHECK(!i915_port_create(&IO_DISPLAY, &cfg, &p));
+        struct i915_port_stats st; i915_port_stats(p, &st);
+        CHECK(opr_maps == maps + (failure == 1 ? 1u : 0u) && opr_unmaps == opr_maps);
+        CHECK(!st.opregion_version && !st.opregion_live && st.refused_writes == 1u && st.connectors == chip->connectors);
+        CHECK(!opr32(OPR_ARDY) && !opr32(OPR_DRDY));
+        CHECK(linuxdrm_acpi_event("video", "VID_", 0x80, 0) == -ENODEV);
+        CHECK(!i915_port_display_suspend(p) && !i915_port_display_resume(p));
+        CHECK(!i915_port_destroy(p));
+        CHECK(!M.error && M.allocs == M.frees && !M.runs_live);
+        opr_refuse = false;
+    }
+    puts("PASS i915 OpRegion: memremap of the firmware's NVS, VBT from mailbox 4, SWSCI refused (DSLP then -EBUSY), DIDL/CADL, ARDY/DRDY across the hand-over, ASLE backlight ignored when native and served (CBLV, LBPC) with ACPI video, the video notifier clears CSTS, unmapped at the unbind; no/invalid/unmappable OpRegion");
+}
 /* The pipes that show a picture now, as a mask (bit 0 pipe A, bit 1 pipe
  * B): the pipe enabled with a primary plane enabled on it. The hardware
  * state is the functional answer (GETRESOURCES is not a render-node
@@ -2805,6 +2994,11 @@ static void scenario_display_biosfb(void)
     if (e) fprintf(stderr, "biosfb present: %d %s\n", e, M.lastlog);
     CHECK(!e && M.nblits && M.blits[M.nblits - 1].dpitch == con.pitch && M.blits[M.nblits - 1].width == 1024 * 2u);
     for (uint32_t i = 0; i < 1024 * 2; i += 7) CHECK(((const uint8_t *)con.pixels)[i] == rows16[i]);
+    /* A persistent unfenced view is an alias in both directions. The new
+     * shmem framebuffer can span noncontiguous physical page runs. */
+    uint32_t cpu_pixel = 0x1234abcd;
+    memcpy((uint8_t *)con.pixels + 4, &cpu_pixel, sizeof(cpu_pixel));
+    CHECK(rd32(M.regs[D_DSPADDR(0) / 4] + 4) == cpu_pixel);
     CHECK(!memcmp(firmware_row, M.scan, sizeof(firmware_row)));
     /* The firmware's size again, in the console's framebuffer. */
     CHECK(!console_mode_test(p, 800, 600, 60));
@@ -2993,14 +3187,529 @@ static void scenario_display_rollback_fail(void)
     puts("PASS i915 failed KMS commit and rollback: explicit invalid view/rollback errno, old and candidate retained, retirement refused, containment");
 }
 
+static void display_reset_chip(const struct display_chip *chip, bool fail_reset)
+{
+    bool gen3 = chip->gen3;
+    struct i915_port_config cfg = display_config(chip, true, 2048);
+    if (fail_reset) cfg.irq = 11;
+    struct i915_port *p;
+    CHECK(!i915_port_create(&IO_DISPLAY, &cfg, &p));
+    struct i915_port_console before, after;
+    CHECK(!i915_port_console(p, &before));
+    unsigned showing = crtcs_showing();
+    CHECK(showing);
+    uint32_t pipeconf[2], dpll[2], stride[2];
+    for (unsigned pipe = 0; pipe < 2; pipe++) {
+        pipeconf[pipe] = M.regs[D_PIPECONF(pipe) / 4];
+        dpll[pipe] = M.regs[D_DPLL(pipe) / 4];
+        stride[pipe] = M.regs[D_DSPSTRIDE(pipe) / 4];
+    }
+    struct linuxdrm_file *f;
+    CHECK(!file_open(p, 77, &f));
+    uint32_t target = bo_create(f, 4096), batch = bo_create(f, 4096);
+    M.hang = true;
+    CHECK(!exec_blit(f, target, batch, 0x12345678, gen3));
+    CHECK(bo_wait(f, target, 5000000) == -ETIME);
+    M.reset_clobber = true;
+    M.reset_stuck = fail_reset;
+    unsigned irq_enables = DM.ier_nonzero;
+    int error = i915_port_gpu_error(p);
+    struct i915_port_stats st;
+    i915_port_stats(p, &st);
+    bool recovered = gen3 && !fail_reset;
+    if (error != (recovered ? 0 : -EIO)) fprintf(stderr, "reset: %d %s %s\n", error, M.error ? M.error : "", M.lastlog);
+    CHECK(error == (recovered ? 0 : -EIO));
+    CHECK(!st.quarantined && !st.fault && !st.layer_bugs && !st.layer_hangs);
+    CHECK(st.gpu_errors == 1 && st.gpu_resets == 1 && st.gpu_recovered == (recovered ? 1u : 0u));
+    CHECK(st.wedged == !recovered && !!M.resets == gen3);
+    CHECK(M.gpu_event_count == (recovered ? 3u : 2u));
+    CHECK(!strcmp(M.gpu_events[0], "ERROR=1") && !strcmp(M.gpu_events[1], "RESET=1"));
+    if (recovered) CHECK(!strcmp(M.gpu_events[2], "ERROR=0"));
+    CHECK(!M.reset_with_display_on && crtcs_showing() == showing);
+    if (fail_reset) {
+        /* intel_gt_reset: do_reset failure jumps over interrupt enable;
+         * intel_display_finish_reset has no extra interrupt enable. */
+        CHECK(!M.regs[D_IER / 4] && DM.ier_nonzero == irq_enables);
+    }
+    for (unsigned pipe = 0; pipe < 2; pipe++) {
+        CHECK(M.regs[D_PIPECONF(pipe) / 4] == pipeconf[pipe]);
+        CHECK(M.regs[D_DPLL(pipe) / 4] == dpll[pipe]);
+        CHECK(M.regs[D_DSPSTRIDE(pipe) / 4] == stride[pipe]);
+    }
+    CHECK(!i915_port_console(p, &after));
+    CHECK(after.pixels == before.pixels && after.width == before.width && after.height == before.height &&
+          after.pitch == before.pitch && after.bpp == before.bpp && !after.suspended);
+    ((uint32_t *)after.pixels)[0] = 0xdeadbeef;
+    CHECK(*(uint32_t *)M.scan == 0xdeadbeef);
+    if (recovered) {
+        CHECK(!exec_blit(f, target, batch, 0xabcdef01, true));
+        CHECK(!bo_wait(f, target, 100000000));
+    } else {
+        unsigned tails = M.tail_writes;
+        CHECK(exec_blit(f, target, batch, 0xabcdef01, gen3) == -EIO);
+        CHECK(i915_port_gpu_error(p) == -EIO && M.tail_writes == tails);
+        /* Software completion of an errored fence is not a hardware idle
+         * proof. Keep the port until the modeled writer really retires. */
+        CHECK(i915_port_destroy(p) == -EBUSY);
+        M.hang = false;
+        M.reset_stuck = false;
+    }
+    bo_close(f, batch); bo_close(f, target);
+    CHECK(!linuxdrm_close(f));
+    CHECK(!i915_port_poll(p));
+    if (fail_reset) {
+        unsigned runs=M.runs_live;
+        CHECK(i915_port_destroy(p)==-EBUSY && M.runs_live==runs);
+        CHECK(!i915_port_console(p, &after));
+        ((uint32_t *)after.pixels)[1] = 0xff123456;
+        CHECK(((uint32_t *)M.scan)[1] == 0xff123456);
+        puts("PASS i915 failed reset: rendering wedged, native events and same CPU console; disabled display interrupts retain module and backing after engine retirement");
+        return;
+    }
+    if (!gen3) {
+        /* Firmware/DOS is not a D3-cold power cycle: even if upstream's
+         * resume sanitizes its wedge bit, new client submissions fail. */
+        CHECK(!i915_port_display_suspend(p));
+        CHECK(!i915_port_display_resume(p));
+        CHECK(!file_open(p, 78, &f));
+        target = bo_create(f, 4096); batch = bo_create(f, 4096);
+        CHECK(exec_blit(f, target, batch, 0xabcdef01, false) == -EIO);
+        i915_port_stats(p, &st);
+        CHECK(st.render_wedged);
+        bo_close(f, target); bo_close(f, batch); CHECK(!linuxdrm_close(f));
+    }
+    CHECK(!i915_port_destroy(p));
+    /* Existing pinned intel_dvo_init no-transmitter leak, also accounted
+     * for by display_run: the connector's unregistered atomic state. */
+    unsigned known_dvo_leak = gen3 ? 0u : 1u;
+    if (M.error || M.allocs != M.frees + known_dvo_leak || M.runs_live) {
+        fprintf(stderr, "reset cleanup: %s allocs=%u frees=%u runs=%u\n", M.error ? M.error : "-", M.allocs, M.frees, M.runs_live);
+        model_dump_live();
+    }
+    CHECK(!M.error && M.allocs == M.frees + known_dvo_leak && !M.runs_live);
+    printf("PASS i915 display %s: upstream error/reset bracket, same console/mode, native events, %s\n",
+           chip->what, recovered ? "reset then rendering again" : "submissions wedged, CPU console retained");
+}
+static void scenario_display_reset(bool gen3)
+{
+    const struct display_chip *chips = gen3 ? display_gen3 : display_gen2;
+    unsigned n = gen3 ? sizeof(display_gen3) / sizeof(*display_gen3) : sizeof(display_gen2) / sizeof(*display_gen2);
+    for (unsigned i = 0; i < n; i++) display_reset_chip(&chips[i], false);
+}
+
+static void display_cursor_chip(const struct display_chip *chip)
+{
+    struct i915_port_config cfg = display_config(chip, true, 2048);
+    struct i915_port *p;
+    CHECK(!i915_port_create(&IO_DISPLAY, &cfg, &p));
+    struct linuxdrm_file *f, *render;
+    CHECK(!linuxdrm_open(i915_port_device(p), 80, 0, &f));
+    CHECK(!linuxdrm_open(i915_port_device(p), 81, 1, &render));
+    uint32_t ids[2];
+    struct drm_mode_card_res res = {.crtc_id_ptr = (uintptr_t)ids, .count_crtcs = 2};
+    CHECK(!ioc(f, DRM_IOCTL_MODE_GETRESOURCES, &res));
+    bool physical = chip->device != 0x2562 && chip->device != 0x2572;
+    uint32_t h = bo_create(f, 64 * 64 * 4);
+    uint32_t pixels[64 * 64], readback[64 * 64];
+    for (unsigned i = 0; i < 64 * 64; i++) pixels[i] = 0xff000000u | (i * 331u);
+    CHECK(!bo_pwrite(f, h, 0, pixels, sizeof(pixels)));
+    for (unsigned pipe = 0; pipe < res.count_crtcs; pipe++) {
+        struct drm_mode_crtc crtc = {.crtc_id = ids[pipe]};
+        CHECK(!ioc(f, DRM_IOCTL_MODE_GETCRTC, &crtc));
+        if (!crtc.mode_valid) continue;
+        struct drm_mode_cursor cursor = {.flags = DRM_MODE_CURSOR_BO | DRM_MODE_CURSOR_MOVE,
+            .crtc_id = ids[pipe], .x = 17, .y = 23, .width = 64, .height = 64, .handle = h};
+        CHECK(ioc(render, DRM_IOCTL_MODE_CURSOR, &cursor) == -EACCES);
+        if (physical && pipe == 0) {
+            M.run_fail = true;
+            CHECK(ioc(f, DRM_IOCTL_MODE_CURSOR, &cursor) == -ENOMEM);
+            M.run_fail = false;
+        }
+        int err = ioc(f, DRM_IOCTL_MODE_CURSOR, &cursor);
+        if (err) fprintf(stderr, "cursor %04x pipe %u: %d %s %s\n", chip->device, pipe, err,
+                         M.error ? M.error : "", M.lastlog);
+        CHECK(!err);
+        unsigned reg = 0x70080u + (pipe ? 0x40u : 0u);
+        uint32_t ctl = M.regs[reg / 4], base = M.regs[(reg + 4) / 4];
+        CHECK(!physical || !(base & (sizeof(pixels) - 1)));
+        CHECK(physical ? (ctl & 0x27u) == 0x27u : !!(ctl & (1u << 31)));
+        CHECK(M.regs[(reg + 8) / 4] == ((23u << 16) | 17u));
+        uint8_t *image = physical ? bus_ptr(base, sizeof(pixels)) : gpu_ptr(base, sizeof(pixels));
+        CHECK(image && !memcmp(image, pixels, sizeof(pixels)));
+        if (physical && pipe == 0) {
+            uint32_t replacement = bo_create(f, sizeof(pixels));
+            struct drm_mode_cursor failed = cursor;
+            failed.handle = replacement;
+            /* Allocate the coherent four-page image and one cache page,
+             * then refuse the next cache page during the upstream copy. */
+            M.run_limit = M.run_pages + 5;
+            CHECK(ioc(f, DRM_IOCTL_MODE_CURSOR, &failed) == -ENOMEM);
+            M.run_limit = 0;
+            CHECK(M.regs[reg / 4] == ctl && M.regs[(reg + 4) / 4] == base);
+            CHECK(!bo_pwrite(f, replacement, 0, pixels, sizeof(pixels)));
+            bo_close(f, replacement);
+        }
+        cursor.flags = DRM_MODE_CURSOR_MOVE; cursor.x = -7; cursor.y = -9;
+        CHECK(!ioc(f, DRM_IOCTL_MODE_CURSOR, &cursor));
+        CHECK(M.regs[(reg + 8) / 4] == ((1u << 31) | (9u << 16) | (1u << 15) | 7u));
+        CHECK(M.regs[(reg + 4) / 4] == base);
+        pixels[0] ^= 0x1234;
+        CHECK(!bo_pwrite(f, h, 0, pixels, sizeof(pixels)));
+        CHECK(!bo_pread(f, h, 0, readback, sizeof(readback)) && !memcmp(pixels, readback, sizeof(pixels)));
+        CHECK(!memcmp(image, pixels, sizeof(pixels)));
+        cursor.flags = DRM_MODE_CURSOR_BO; cursor.handle = 0;
+        CHECK(!ioc(f, DRM_IOCTL_MODE_CURSOR, &cursor));
+        CHECK(physical ? !(M.regs[reg / 4] & 0x27u) : !(M.regs[reg / 4] & (1u << 31)));
+    }
+    bo_close(f, h);
+    CHECK(!linuxdrm_close(render) && !linuxdrm_close(f));
+    CHECK(!i915_port_destroy(p));
+    unsigned known_dvo_leak = chip->gen3 ? 0u : 1u;
+    CHECK(!M.error && M.allocs == M.frees + known_dvo_leak && !M.runs_live);
+    printf("PASS cursor %s: upstream %s object, image/move/disable, permissions, write/read and cleanup\n",
+           chip->what, physical ? "shmem-to-physical" : "GGTT");
+}
+
+static void scenario_display_cursor(bool gen3)
+{
+    const struct display_chip *chips = gen3 ? display_gen3 : display_gen2;
+    unsigned n = gen3 ? sizeof(display_gen3) / sizeof(*display_gen3) : sizeof(display_gen2) / sizeof(*display_gen2);
+    for (unsigned i = 0; i < n; i++) display_cursor_chip(&chips[i]);
+}
+
+struct native_alias {
+    struct linuxdrm_mapping *mapping;
+    const void *space;
+    void *address;
+    unsigned pages, revokes;
+};
+static struct native_alias native_aliases[8];
+static int native_map_error, native_release_error;
+static int native_file_map(void *ctx, struct linuxdrm_mapping *mapping, const void *space,
+                            linuxdrm_u64 offset, uint32_t pages, int writable, unsigned long *address)
+{
+    (void)ctx; (void)offset;
+    CHECK(writable);
+    if (native_map_error) return native_map_error;
+    for (unsigned i = 0; i < 8; i++) if (!native_aliases[i].mapping) {
+        struct native_alias *v = &native_aliases[i];
+        v->address = mmap(NULL, (size_t)pages * 4096u, MODEL_PROT_NONE,
+                           MODEL_MAP_PRIVATE | MODEL_MAP_ANONYMOUS, -1, 0);
+        CHECK(v->address != (void *)(intptr_t)-1);
+        v->mapping = mapping; v->space = space; v->pages = pages;
+        *address = (unsigned long)v->address;
+        return 0;
+    }
+    return -ENOMEM;
+}
+static void native_file_revoke(void *ctx, struct linuxdrm_mapping *mapping, uint32_t first, uint32_t pages)
+{
+    (void)ctx;
+    for (unsigned i = 0; i < 8; i++) if (native_aliases[i].mapping == mapping) {
+        struct native_alias *v = &native_aliases[i];
+        CHECK(first < v->pages && pages <= v->pages - first);
+        CHECK(!mprotect((char *)v->address + (size_t)first * 4096u, (size_t)pages * 4096u, MODEL_PROT_NONE));
+        v->revokes++;
+        return;
+    }
+    CHECK(false);
+}
+static int native_file_release(void *ctx, struct linuxdrm_mapping *mapping)
+{
+    (void)ctx;
+    if (native_release_error) return native_release_error;
+    for (unsigned i = 0; i < 8; i++) if (native_aliases[i].mapping == mapping) {
+        struct native_alias *v = &native_aliases[i];
+        CHECK(!munmap(v->address, (size_t)v->pages * 4096u));
+        memset(v, 0, sizeof(*v));
+        return 0;
+    }
+    return -EINVAL;
+}
+static const struct linuxdrm_file_mapper NATIVE_MAPPER = {
+    .map = native_file_map, .revoke = native_file_revoke, .release = native_file_release
+};
+static struct native_alias *native_alias_at(unsigned long address)
+{
+    for (unsigned i = 0; i < 8; i++)
+        if (native_aliases[i].mapping && (unsigned long)native_aliases[i].address == address) return &native_aliases[i];
+    CHECK(false); return NULL;
+}
+static int native_fault_alias(struct native_alias *v, int expected_caching)
+{
+    for (unsigned i = 0; i < v->pages; i++) {
+        struct linuxdrm_map_page pg;
+        int e = linuxdrm_map_pages(v->mapping, i, 1, &pg);
+        if (e) return e;
+        CHECK(pg.valid && pg.ram && pg.caching == expected_caching && pg.frame >= WINDOW_BUS);
+        void *address = (char *)v->address + (size_t)i * 4096u;
+        CHECK(mmap(address, 4096, MODEL_PROT_READ | MODEL_PROT_WRITE, MODEL_MAP_SHARED | MODEL_MAP_FIXED,
+                    model_ram_fd, (off_t)(pg.frame - WINDOW_BUS)) == address);
+    }
+    return 0;
+}
+static void scenario_native_mmap(void)
+{
+    model_reset(0x2582, 0x2580, true);
+    struct i915_port_config cfg = config(0x2582, 0x2580, true);
+    struct i915_port *p;
+    CHECK(!i915_port_create(&IO, &cfg, &p));
+    struct linuxdrm_device *dev = i915_port_device(p);
+    struct linuxdrm_file *f;
+    CHECK(!linuxdrm_open(dev, 84, 0, &f));
+    uint32_t h = bo_create(f, 3 * 4096);
+    struct drm_i915_gem_mmap mm = {.handle = h, .offset = 4096, .size = 2 * 4096};
+    CHECK(ioc(f, DRM_IOCTL_I915_GEM_MMAP, &mm) == -ENODEV && !mm.addr_ptr);
+    CHECK(linuxdrm_ioctl_mapped(f, DRM_IOCTL_I915_GEM_MMAP, &mm, sizeof(mm),
+          (uintptr_t)&mm, &USER, NULL) == -EINVAL);
+    struct drm_i915_gem_mmap invalid = {.handle = h, .offset = 1, .size = 4096};
+    CHECK(linuxdrm_ioctl_mapped(f, DRM_IOCTL_I915_GEM_MMAP, &invalid, sizeof(invalid),
+          (uintptr_t)&invalid, &USER, &NATIVE_MAPPER) == -EINVAL && !invalid.addr_ptr);
+    invalid = (struct drm_i915_gem_mmap){.handle = h, .size = 0};
+    CHECK(linuxdrm_ioctl_mapped(f, DRM_IOCTL_I915_GEM_MMAP, &invalid, sizeof(invalid),
+          (uintptr_t)&invalid, &USER, &NATIVE_MAPPER) == -EINVAL && !invalid.addr_ptr);
+    native_map_error = -ENOMEM;
+    CHECK(linuxdrm_ioctl_mapped(f, DRM_IOCTL_I915_GEM_MMAP, &mm, sizeof(mm),
+          (uintptr_t)&mm, &USER, &NATIVE_MAPPER) == -ENOMEM && !mm.addr_ptr);
+    native_map_error = 0;
+    CHECK(!linuxdrm_ioctl_mapped(f, DRM_IOCTL_I915_GEM_MMAP, &mm, sizeof(mm),
+          (uintptr_t)&mm, &USER, &NATIVE_MAPPER));
+    struct native_alias *a = native_alias_at((unsigned long)mm.addr_ptr);
+    CHECK(!native_fault_alias(a, LINUXDRM_CACHING_CACHED));
+    unsigned char *pixels = a->address;
+    for (unsigned i = 0; i < 8192; i++) CHECK(!pixels[i]);
+    pixels[0] = 0x83; pixels[8191] = 0x19;
+    unsigned char value = 0;
+    CHECK(!bo_pread(f, h, 4096, &value, 1) && value == 0x83);
+    CHECK(!bo_pread(f, h, 3 * 4096 - 1, &value, 1) && value == 0x19);
+    value = 0x62; CHECK(!bo_pwrite(f, h, 4096 + 17, &value, 1) && pixels[17] == value);
+    struct drm_i915_gem_mmap other = {.handle = h, .offset = 4096, .size = 4096};
+    CHECK(!linuxdrm_ioctl_mapped(f, DRM_IOCTL_I915_GEM_MMAP, &other, sizeof(other),
+          (uintptr_t)&other, &USER, &NATIVE_MAPPER));
+    struct native_alias *b = native_alias_at((unsigned long)other.addr_ptr);
+    CHECK(a != b && a->address != b->address && !native_fault_alias(b, LINUXDRM_CACHING_CACHED));
+    CHECK(*(unsigned char *)b->address == 0x83);
+    CHECK(!linuxdrm_device_hold(dev) && a->revokes && b->revokes);
+    CHECK(native_fault_alias(a, LINUXDRM_CACHING_CACHED) == -EBUSY);
+    CHECK(linuxdrm_ioctl_mapped(f, DRM_IOCTL_I915_GEM_MMAP, &mm, sizeof(mm),
+          (uintptr_t)&mm, &USER, &NATIVE_MAPPER) == -EBUSY);
+    CHECK(linuxdrm_unmap_address(f, (unsigned long)a->address, 8192) == -EBUSY);
+    CHECK(!linuxdrm_device_release(dev) && !native_fault_alias(a, LINUXDRM_CACHING_CACHED));
+    CHECK(pixels[17] == 0x62);
+    native_release_error = -EBUSY;
+    CHECK(linuxdrm_unmap_address(f, (unsigned long)other.addr_ptr, 4096) == -EBUSY);
+    CHECK(linuxdrm_close(f) == -EBUSY);
+    native_release_error = 0;
+    CHECK(!linuxdrm_unmap_address(f, (unsigned long)other.addr_ptr, 4096));
+    bo_close(f, h); /* the real shmem file reference belongs to the VMA */
+    CHECK(!native_fault_alias(a, LINUXDRM_CACHING_CACHED) && pixels[0] == 0x83 && pixels[8191] == 0x19);
+    CHECK(!linuxdrm_unmap_address(f, (unsigned long)mm.addr_ptr, 8192));
+    CHECK(linuxdrm_unmap_address(f, (unsigned long)mm.addr_ptr, 8192) == -EINVAL);
+    h = bo_create(f, 4096);
+    other = (struct drm_i915_gem_mmap){.handle = h, .size = 4096};
+    CHECK(!linuxdrm_ioctl_mapped(f, DRM_IOCTL_I915_GEM_MMAP, &other, sizeof(other),
+          (uintptr_t)&other, &USER, &NATIVE_MAPPER));
+    b = native_alias_at((unsigned long)other.addr_ptr);
+    CHECK(!native_fault_alias(b, LINUXDRM_CACHING_CACHED));
+    *(unsigned char *)b->address = 0x41;
+    mm = (struct drm_i915_gem_mmap){.handle = h, .size = 4096, .flags = I915_MMAP_WC};
+    CHECK(!linuxdrm_ioctl_mapped(f, DRM_IOCTL_I915_GEM_MMAP, &mm, sizeof(mm),
+          (uintptr_t)&mm, &USER, &NATIVE_MAPPER));
+    a = native_alias_at((unsigned long)mm.addr_ptr);
+    CHECK(!native_fault_alias(a, LINUXDRM_CACHING_WC) && b->revokes);
+    CHECK(!native_fault_alias(b, LINUXDRM_CACHING_WC) && *(unsigned char *)b->address == 0x41);
+    *(unsigned char *)a->address = 0x31;
+    CHECK(!bo_pread(f, h, 0, &value, 1) && value == 0x31 && *(unsigned char *)b->address == 0x31);
+    CHECK(!linuxdrm_unmap_address(f, (unsigned long)mm.addr_ptr, 4096));
+    CHECK(!linuxdrm_unmap_address(f, (unsigned long)other.addr_ptr, 4096));
+    M.no_pat = true;
+    mm.addr_ptr = 0;
+    CHECK(linuxdrm_ioctl_mapped(f, DRM_IOCTL_I915_GEM_MMAP, &mm, sizeof(mm),
+          (uintptr_t)&mm, &USER, &NATIVE_MAPPER) == -ENODEV && !mm.addr_ptr);
+    M.no_pat = false;
+    bo_close(f, h);
+    /* A CPU-file map alone does not pin the i915 object's pages. Original
+     * MADVISE therefore truncates it immediately: every installed alias
+     * must be revoked before its old cached page can be recycled. */
+    h = bo_create(f, 4096);
+    mm = (struct drm_i915_gem_mmap){.handle = h, .size = 4096};
+    CHECK(!linuxdrm_ioctl_mapped(f, DRM_IOCTL_I915_GEM_MMAP, &mm, sizeof(mm),
+          (uintptr_t)&mm, &USER, &NATIVE_MAPPER));
+    a = native_alias_at((unsigned long)mm.addr_ptr);
+    CHECK(!native_fault_alias(a, LINUXDRM_CACHING_CACHED));
+    *(unsigned char *)a->address = 0x79;
+    struct drm_i915_gem_madvise advice = {.handle = h, .madv = I915_MADV_DONTNEED};
+    CHECK(!ioc(f, DRM_IOCTL_I915_GEM_MADVISE, &advice) && !advice.retained && a->revokes);
+    CHECK(!native_fault_alias(a, LINUXDRM_CACHING_CACHED) && !*(unsigned char *)a->address);
+    CHECK(!linuxdrm_unmap_address(f, (unsigned long)mm.addr_ptr, 4096));
+    bo_close(f, h);
+    CHECK(!linuxdrm_close(f) && !i915_port_destroy(p));
+    CHECK(!M.error && !M.run_pages && !M.runs_live && M.allocs == M.frees);
+    puts("PASS original GEM_MMAP: real shmem VMA, subrange and distinct shared aliases, bidirectional bytes, callback/argument failure, WB/WC/no-PAT, hold/revoke/refault, MADVISE truncation, refused release retry, handle-close lifetime and balanced cleanup");
+}
+
+static void scenario_shmem_failure(void)
+{
+    model_reset(0x2582, 0x2580, true);
+    M.ifpaddr = IFP_BUS | 1u;
+    struct i915_port_config cfg = config(0x2582, 0x2580, true);
+    struct i915_port *p;
+    CHECK(!i915_port_create(&IO, &cfg, &p));
+    struct linuxdrm_file *f;
+    CHECK(!file_open(p, 99, &f));
+    uint32_t target = bo_create(f, 4 * 4096), batch = bo_create(f, 4096);
+    uint32_t words[8];
+    unsigned n = batch_words(words, 0x12345678);
+    CHECK(!bo_pwrite(f, batch, 0, words, n * 4));
+    M.run_limit = M.run_pages + 2;  /* fail with a partially pinned SG segment */
+    CHECK(exec_blit(f, target, batch, 0x12345678, true) == -ENOMEM);
+    M.run_limit = 0;
+    bo_close(f, target); bo_close(f, batch);
+    CHECK(!linuxdrm_close(f));
+    CHECK(!i915_port_destroy(p));
+    if (M.run_pages || M.allocs != M.frees) model_dump_live();
+    CHECK(!M.error && !M.run_pages && !M.runs_live && M.allocs == M.frees);
+    puts("PASS upstream shmem: partial SG population ENOMEM releases every pin/cache page at close");
+}
+
+static void display_overlay_chip(const struct display_chip *chip)
+{
+    bool gen3=chip->gen3;
+    struct i915_port_config cfg = display_config(chip, true, 2048);
+    struct i915_port *p;
+    CHECK(!i915_port_create(&IO_DISPLAY, &cfg, &p));
+    struct linuxdrm_file *f, *render;
+    CHECK(!linuxdrm_open(i915_port_device(p), 80, 0, &f));
+    CHECK(!linuxdrm_open(i915_port_device(p), 81, 1, &render));
+    struct drm_intel_overlay_attrs attrs = {0};
+    CHECK(ioc(render, DRM_IOCTL_I915_OVERLAY_ATTRS, &attrs) == -EACCES);
+    CHECK(!ioc(f, DRM_IOCTL_I915_OVERLAY_ATTRS, &attrs));
+    CHECK(attrs.brightness == -19 && attrs.contrast == 75 && attrs.saturation == 146 && attrs.color_key == 0x0101fe);
+    attrs.flags = I915_OVERLAY_UPDATE_ATTRS;
+    attrs.brightness = -128; attrs.contrast = 255; attrs.saturation = 1023; attrs.color_key = 0x123456;
+    CHECK(!ioc(f, DRM_IOCTL_I915_OVERLAY_ATTRS, &attrs));
+    attrs.brightness = 128;
+    CHECK(ioc(f, DRM_IOCTL_I915_OVERLAY_ATTRS, &attrs) == -EINVAL);
+    attrs = (struct drm_intel_overlay_attrs){0};
+    CHECK(!ioc(f, DRM_IOCTL_I915_OVERLAY_ATTRS, &attrs) && attrs.brightness == -128);
+    uint32_t crtcs[4] = {0};
+    struct drm_mode_card_res res = {.crtc_id_ptr = (uint64_t)(uintptr_t)crtcs, .count_crtcs = 4};
+    CHECK(!ioc(f, DRM_IOCTL_MODE_GETRESOURCES, &res));
+    uint32_t handle = bo_create(f, 32768);
+    struct drm_intel_overlay_put_image image = {
+        .flags = I915_OVERLAY_ENABLE | I915_OVERLAY_YUV_PACKED | I915_OVERLAY_YUV422,
+        .bo_handle = handle, .stride_Y = 256, .src_width = 64, .src_height = 64,
+        .src_scan_width = 64, .src_scan_height = 64,
+        .crtc_id = crtcs[0], .dst_x = 20, .dst_y = 30, .dst_width = 128, .dst_height = 128,
+    };
+    CHECK(!ioc(f, DRM_IOCTL_I915_OVERLAY_PUT_IMAGE, &image));
+    CHECK(!i915_port_poll(p) && !M.error);
+    CHECK(M.overlay_on == 1 && M.overlay_updates == 1 && M.overlay_waits == 1);
+    CHECK(M.overlay_registers[11] == (30u << 16 | 20u)); /* DWINPOS, original register BO */
+    CHECK(M.overlay_registers[12] == (128u << 16 | 128u));
+    CHECK(M.overlay_registers[6] == 256 && (M.overlay_registers[26] & 1u));
+    if (chip->device==0x3577) CHECK(M.bridge_clock_gate == 4);
+    /* A second frame uses the existing overlay; malformed geometry is
+     * rejected by upstream before a new command can be emitted. */
+    image.dst_x = 40;
+    CHECK(!ioc(f, DRM_IOCTL_I915_OVERLAY_PUT_IMAGE, &image));
+    CHECK(!i915_port_poll(p));
+    unsigned updates = M.overlay_updates;
+    image.src_width = 1;
+    CHECK(ioc(f, DRM_IOCTL_I915_OVERLAY_PUT_IMAGE, &image) == -EINVAL);
+    CHECK(M.overlay_updates == updates);
+    image.src_width = 64;
+    image.offset_Y = 0xffffc000u; /* the 32-bit offset + 64 * 256 wraps to 0 */
+    CHECK(ioc(f, DRM_IOCTL_I915_OVERLAY_PUT_IMAGE, &image) == -EINVAL);
+    CHECK(M.overlay_updates == updates);
+    image.flags = I915_OVERLAY_ENABLE | I915_OVERLAY_YUV_PLANAR | I915_OVERLAY_YUV420;
+    image.offset_Y = 0; image.stride_UV = 256;
+    image.offset_U = 0xffffe000u; image.offset_V = 16384;
+    CHECK(ioc(f, DRM_IOCTL_I915_OVERLAY_PUT_IMAGE, &image) == -EINVAL);
+    image.offset_U = 16384; image.offset_V = 0xffffe000u;
+    CHECK(ioc(f, DRM_IOCTL_I915_OVERLAY_PUT_IMAGE, &image) == -EINVAL);
+    CHECK(M.overlay_updates == updates);
+    /* A complete planar frame, including both chroma planes, ends
+     * exactly at the BO boundary. Preserve the upstream format path. */
+    image.offset_V = 24576;
+    CHECK(!ioc(f, DRM_IOCTL_I915_OVERLAY_PUT_IMAGE, &image));
+    CHECK(!i915_port_poll(p) && M.overlay_updates==updates+1);
+    CHECK((M.overlay_registers[26] & (15u<<10))==(12u<<10));
+    image.flags = 0;
+    CHECK(!ioc(f, DRM_IOCTL_I915_OVERLAY_PUT_IMAGE, &image));
+    CHECK(M.overlay_off == 1 && !(M.overlay_registers[26] & 1u));
+    if (!gen3) CHECK(!M.bridge_clock_gate);
+    bo_close(f, handle);
+    CHECK(!linuxdrm_close(render) && !linuxdrm_close(f));
+    CHECK(!i915_port_destroy(p));
+    CHECK(!M.error && !M.runs_live && M.allocs == M.frees + (gen3 ? 0u : 1u));
+    printf("PASS i915 %s: complete upstream overlay setup, primary/master permission, attributes, flips, scale/position register BO, refusal and off/cleanup\n", chip->what);
+}
+static void scenario_display_overlay(bool gen3)
+{
+    const struct display_chip *chips=gen3 ? display_gen3 : display_gen2;
+    unsigned n=gen3 ? sizeof(display_gen3)/sizeof(*display_gen3) : sizeof(display_gen2)/sizeof(*display_gen2);
+    for (unsigned i=0;i<n;i++) display_overlay_chip(&chips[i]);
+}
+
+static int model_irq_attach(void *ctx, uint32_t irq)
+{
+    (void)ctx;
+    CHECK(irq == 11 && !M.irq_attached);
+    M.irq_attached = true; M.irq_attaches++;
+    return 0;
+}
+static int model_irq_detach(void *ctx, uint32_t irq)
+{
+    (void)ctx;
+    CHECK(irq == 11 && M.irq_attached && !M.regs[0x20a0u / 4]);
+    M.irq_attached = false; M.irq_detaches++;
+    return 0;
+}
+static void scenario_display_irq(bool routed)
+{
+    struct i915_port_config cfg = display_config(&display_gen3[0], true, 2048);
+    cfg.irq = 11;
+    struct i915_port *p;
+    CHECK(!i915_port_create(&IO_DISPLAY, &cfg, &p));
+    struct i915_port_stats st;
+    i915_port_stats(p, &st);
+    CHECK(st.irq_mode == (routed ? LINUXDRM_IRQ_INTERRUPT : LINUXDRM_IRQ_POLLED));
+    CHECK(!!M.regs[0x20a0u / 4] == routed);
+    struct linuxdrm_file *f;
+    CHECK(!file_open(p, 91, &f));
+    uint32_t target = bo_create(f, 4096), batch = bo_create(f, 4096);
+    CHECK(!exec_blit(f, target, batch, 0x11223344, true));
+    CHECK(!bo_wait(f, target, 100000000));
+    CHECK(!M.error && (routed ? M.irq_delivered > 0 : !M.irq_delivered));
+    bo_close(f, target); bo_close(f, batch); CHECK(!linuxdrm_close(f));
+    CHECK(!i915_port_display_suspend(p));
+    CHECK(!M.regs[0x20a0u / 4]);
+    CHECK(!i915_port_display_resume(p));
+    CHECK(!!M.regs[0x20a0u / 4] == routed);
+    CHECK(!i915_port_destroy(p));
+    CHECK(!M.irq_attached && M.irq_attaches == M.irq_detaches && M.irq_attaches == (routed ? 1u : 0u));
+    CHECK(!M.error && M.allocs == M.frees && !M.runs_live);
+    printf("PASS i915 display IRQ: PCI line 11, %s, submissions, suspend/resume and detach\n",
+           routed ? "proven attachment enables upstream IER and dispatches interrupts" : "missing route keeps IER clear and polls upstream");
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
-    M.window = aligned_alloc(4096, (size_t)(RAM_PAGES + OWNER_PAGES) * 4096u);
-    M.scan = aligned_alloc(4096, SCAN_BYTES);
-    uint8_t *w = M.window, *scan = M.scan;
-    model_platform_init();
+    model_memory_alloc();
     const char *only = argc > 1 ? argv[1] : NULL;
+    struct linuxdrm_platform platform = PLATFORM;
+    if (only && !strcmp(only, "display-dmi")) {
+        platform.dmi_read = display_dmi_read;
+        CHECK(!linuxdrm_init(&platform));
+    } else if (only && !strcmp(only, "display-opregion")) {
+        platform.firmware_map = opr_map; platform.firmware_unmap = opr_unmap; platform.acpi_video = opr_acpi_video;
+        CHECK(!linuxdrm_init(&platform));
+    } else if (only && (!strcmp(only, "display-irq") || !strcmp(only, "display-reset-failure-irq"))) {
+        platform.irq_attach = model_irq_attach; platform.irq_detach = model_irq_detach;
+        CHECK(!linuxdrm_init(&platform));
+    } else model_platform_init();
 #define RUN(name, call) do { if (!only || !strcmp(only, name)) { call; } } while (0)
     RUN("submit-830", scenario_submit(0x3577, 0x3575, true, "I830"));
     RUN("submit-845", scenario_submit(0x2562, 0x2560, true, "I845G"));
@@ -3024,13 +3733,28 @@ int main(int argc, char **argv)
     RUN("present-blt", scenario_present_blt());
     RUN("display-gen2", scenario_display_gen2());
     RUN("display-gen3", scenario_display_gen3());
+    RUN("display-dmi", scenario_display_dmi());
+    if (only && !strcmp(only, "display-opregion")) scenario_display_opregion();   /* its own platform */
     RUN("display-hotplug", scenario_display_hotplug());
     RUN("display-biosfb", scenario_display_biosfb());
+    RUN("display-reset-gen2", scenario_display_reset(false));
+    RUN("display-reset-gen3", scenario_display_reset(true));
+    RUN("display-reset-failure", display_reset_chip(&display_gen3[0], true));
+    RUN("display-reset-failure-irq", display_reset_chip(&display_gen3[0], true));
+    RUN("display-reset-failure-945", display_reset_chip(&display_gen3[4], true));
+    RUN("display-cursor-gen2", scenario_display_cursor(false));
+    RUN("display-cursor-gen3", scenario_display_cursor(true));
+    RUN("shmem-failure", scenario_shmem_failure());
+    RUN("native-mmap", scenario_native_mmap());
+    RUN("display-overlay-gen2", scenario_display_overlay(false));
+    RUN("display-overlay-gen3", scenario_display_overlay(true));
+    RUN("display-irq", scenario_display_irq(true));
+    RUN("display-irq-fallback", scenario_display_irq(false));
     if (only && !strcmp(only, "display-fail")) scenario_display_fail();   /* leaves the device quarantined */
     if (only && !strcmp(only, "display-rollback-fail")) scenario_display_rollback_fail();
     if (only && !strcmp(only, "lost")) scenario_lost();   /* last: leaves the device quarantined */
 #undef RUN
-    free(w); free(scan);
+    model_memory_free();
     printf("PASS i915 port: %s\n", only ? only : "all scenarios but lost");
     return 0;
 }

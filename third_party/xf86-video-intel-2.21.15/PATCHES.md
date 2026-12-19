@@ -31,6 +31,14 @@ the fx-ddxintel lane: the kernel typed AGP provider, production firmware-broker 
 libdrm-intel/GEM/KMS/pixmap services and production owner/3D handback remain.
 The canonical build/registry and native i810/intel2d owners are unchanged.
 
+The fx-intelops Round 3 continuation adds no DDX compilation-view change:
+`intel_ddx_gtt_test.c` links this original eight-source candidate and the
+one shared server with the real Linux 6.1.100 agpgart provider. Its front
+binds at zero into that provider's RAM; the CPU aperture aliases those
+same pages. Whole-table save/restore belongs to `drivers/agp/linux_port.c`
+and its private owner contract. This host evidence does not compile or
+admit the missing original i810 DRI1 or complete gen2/gen3 UXA path.
+
 Native cursor policy follows `I810UseHWCursor`: if optional type-2 cursor
 allocation or binding failed, the port removes the registered cursor record
 before returning from enter. Native image requests then return
@@ -62,3 +70,57 @@ refresh or close. This is host glue for a serialized native Mesa peer, not
 an implementation of the upstream DRI1 DMA/SAREA/IRQ/pageflip service or a
 claim that a second resource owner may be created. Pristine sources and
 all prior legacy register/PLL/VT/2D sequences remain unchanged.
+
+## fx-intelops native file dependency
+
+No source-view or upstream-driver change. The shared server now records
+aliases returned directly by GEM_MMAP, including later ioctl failure,
+and uses optional real provider readiness for its event loop. The shared
+Linux DRM native file adapter and persistent-i915 installation seam are
+host-tested with the original five-unit libdrm-intel 2.4.33 caller. Kernel
+lazy VM, complete legacy DRI1, full UXA and operational DDX admission
+remain incomplete; no selected upstream unit is disabled to claim them.
+See `docs/design/intel-ddx-port.md` for pinned sources and test boundaries.
+
+## fx-intelops i810 aperture transaction
+
+No upstream or generated-view change. `intelddx/owner.c` is separate kernel
+platform glue over the production fbdev aperture transaction and the existing
+Linux 6.1.100 agpgart handover. The original non-DRI eight-source candidate
+owns its modes/ring/drawing and restores its saved state; the provider restores
+the firmware GTT before aliases/claims can be released. Four-chip host fixtures
+compose those original routines with the transaction, including all claim/map/
+server-allocation ordinals, live-authority and writer refusal and retained
+handback retries. The owner is not installed in the canonical module/registry:
+full DRI1, desktop publication, firmware/monitor and Mesa composition remain
+required. Kernel native VM, complete UXA, DMI/OpRegion and admission also remain
+open. There is no new source include of a C implementation or source pin.
+
+## fx-intelops retained native front
+
+No upstream or generated-view change, and no new compiled upstream unit.
+`ciuki/intel_port.c` validates the original `FrontBuffer` within the live,
+bound normal-AGP ledger, returns visible rows at the original stride and
+calls the original `I810Sync` through shared XAA synchronization before
+CPU access. The retained shared scanout reference pins mode/VT/storage;
+the callback scope excludes reentry without replacing the original drawing,
+cursor or DPMS routines. `intelddx/owner.c` supplies actual UC/WC aliases
+through `vmm_ioremap`, the existing fbdev native publication/attachment and
+acceleration callbacks, and checked withdrawal before the existing original
+close/GTT restoration. There is no second allocator or DRM device. Sources:
+Intel 2.21.15 `i810_memory.c:75–108`, `i810_driver.c:1446–1535,1851–1960`,
+the original XAA `I810Sync`, Linux 6.1 DRM ownership/PAT contracts linked in
+`docs/design/intel-ddx-port.md`. Full DRI1 and operational owner installation
+remain incomplete; no tier is promoted on this platform boundary alone.
+
+
+## fx-intelops native BO-library continuation
+
+No retained DDX source or generated DDX view changes in this continuation.
+The complete five-unit libdrm-intel 2.4.33 native recipe now uses the shared
+server runtime and default kernel CPU/GTT mapper/execution scope. Its source,
+stack/OOM/AUB corrections and full-unit target/model gates are recorded in
+`third_party/libdrm-intel/{PATCHES.md,UPSTREAM.json}`. The numeric dependency
+uses the same pinned Newlib import, with all source/view changes recorded
+there. The DDX still lacks full DRI1, complete UXA/DRI2 and OpRegion/owner
+composition; a host-tested BO library does not admit an operational DDX.

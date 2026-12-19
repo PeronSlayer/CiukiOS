@@ -3270,3 +3270,139 @@ the two embedded PCI devices also retained their initialization references.
 Their final puts follow devres teardown, before the static port can be
 reinitialized. Every clean model hand-back now requires zero references in
 the shared layer's K2 scanner, covering devices and deferred callbacks.
+
+## fx-intelops native DDX transport continuation
+
+`intel_i915_ddx_services` lends the persistent provider to the one native
+XDDX core through `linuxdrm/native_ddx.c`. The caller must supply complete
+real VM callbacks and retain the existing display/DRM reservation. The
+first native primary file is the display master; authenticated clients,
+GEM CPU/GTT mappings, events and readiness use upstream DRM operations.
+The existing console hooks exclude CPU drawing under the master and
+republish the console on drop/lastclose. The native binding generation
+survives scanout changes. Shutdown refuses native references before
+module removal and preserves the transport if an unrelated render file
+refuses removal. No reset, modesetting or firmware sequence changes.
+
+Host models exercise the production transport on all ten chips with the
+original libdrm-intel 2.4.33 library, plus a separate persistent-owner
+lifecycle fixture. The shared core records aliases returned by GEM_MMAP
+before their ioctl can complete; failed cleanup retains the correct file
+and VMA. Source decisions, exact pinned file/line references and incomplete
+kernel-VM/UXA/admission obligations are in the latest continuation of
+[intel-ddx-port.md](intel-ddx-port.md). This does not close P4e or claim
+operational Intel DDX admission. No upstream source or public ABI changes.
+
+## fx-intelops Round 3 continuation: upstream DMI matching
+
+The earlier section 22.7 no-SMBIOS/no-quirk item is superseded. The shared
+Linux DRM layer compiles the original 6.1.100 DMI scanner/decoder/matcher
+on a binding-owned firmware snapshot, and this module includes its exact
+declarations instead of the former always-no-match functions. All original
+i915 DMI quirk tables and callbacks are unchanged. The kernel supplies
+checked firmware copies using existing direct mappings or a temporary
+reserved read-only window. Failed snapshot allocation refuses probe;
+quarantine retains the snapshot and safe removal releases it.
+
+The host runs the original `intel_lvds.c` AOpen no-LVDS callback on 915GM,
+then a nonmatching board with the same connected panel, repeated bindings
+and display suspend/resume. Shared tests cover all identity fields, OEM
+matching, devices/DIMMs, SMBIOS2/3, malformed input and allocation failure.
+Sources, exact adaptations and lifetime evidence are recorded in the latest
+[Intel DDX continuation](intel-ddx-port.md) and shared Linux import ledger.
+The original OpRegion VBT/mailbox transport and operational UXA/DDX owner
+remain incomplete; DMI matching alone does not close P4e or promote a tier.
+
+## fx-intelops final round (2026-12-19): the ACPI OpRegion (supersedes P4.5's build without ACPI)
+
+P4.5 proposed building i915 without `CONFIG_ACPI` because CiukiOS had no ACPI
+interpreter. CiukiOS now has one (ACPICA in the acpi-power worker), so the
+module is built as Linux builds it on these machines: `CONFIG_ACPI` and
+`CONFIG_ACPI_VIDEO` on (i915 `Kconfig` 22-29, `select ACPI_VIDEO if ACPI`),
+and `display/intel_opregion.c` and `display/intel_acpi.c` compiled whole and
+unmodified (`Makefile` 263-265, `i915-$(CONFIG_ACPI)`). Sources, all Linux
+v6.1.100 (`git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git`, tag
+`v6.1.100`): `drivers/gpu/drm/i915/display/intel_opregion.c`,
+`display/intel_acpi.c`, `i915_driver.c` 674/757/774/1200-1201/1356,
+`i915_irq.c` (I915_ASLE_INTERRUPT, the PIPESTAT legacy BLC event,
+`i915_enable_asle_pipestat`), `display/intel_backlight.c` 941-1010 and
+231-237, `drivers/acpi/event.c` 25-50, `kernel/notifier.c` 22-94,
+`drivers/acpi/video_detect.c` 795-874, `kernel/iomem.c` 71-160,
+`include/acpi/video.h`; ACPI 6.5 Appendix B (video extensions: notify 0x80,
+0x85-0x89; `https://uefi.org/specs/ACPI/6.5/Apx_B_Video_Extensions.html`).
+The mailbox layout is the one upstream's `struct opregion_header`,
+`opregion_acpi`, `opregion_swsci`, `opregion_asle` and `opregion_asle_ext`
+declare (BUILD_BUG_ON-checked sizes); the Intel IGD OpRegion specification
+itself was not re-read in this round.
+
+What runs, at upstream's places:
+
+1. `intel_opregion_setup` after `i915_ggtt_enable_hw` (probe.c; i915_driver.c
+   674): ASLS (config FCh), memremap of 8 KiB (MEMREMAP_WB) through the shared
+   layer's firmware memremap (the kernel maps it only inside one E820
+   reserved/ACPI/NVS entry, never RAM), signature check, mailboxes, SWSCI
+   setup, ARDY cleared, and the VBT from mailbox 4 or RVDA, which
+   `intel_bios_init` then uses before the ROM image. P4.5's "VBT defaults on
+   OpRegion-only machines" no longer applies.
+2. `intel_opregion_register` from `intel_display_driver_register`: the ACPI
+   video notifier, DIDL/CADL from the connectors' ACPI ids, CSTS 0, DRDY 1,
+   TCHE BLC, ARDY 1. `intel_register_dsm_handler` after it (757).
+3. The ASLE interrupt (polled or routed) schedules `asle_work`: backlight
+   (served through `intel_backlight_set_acpi` unless the backlight type is
+   native, upstream's rule), ALS/PWM/PFIT/rotation/button/convertible/dock/
+   ISCT answers as upstream.
+4. The firmware hand-over: `intel_opregion_suspend(PCI_D1)` after
+   `i915_save_display` (ARDY 0, DRDY 0: the firmware serves its own requests
+   while it has the display), `intel_opregion_resume` at the return.
+   `intel_opregion_notify_adapter` needs HAS_DDI and does nothing on gen2/gen3.
+5. `intel_opregion_unregister` from `intel_display_driver_unregister`, or at
+   a failed probe's teardown (`ciuki_i915_display_opregion_fini`; Linux
+   v6.1 leaks that mapping, later kernels added `intel_opregion_cleanup`).
+
+Configuration writes: LBPC (F4h, one byte) is admitted with the display
+lent (combination-mode backlight, `i9xx_set_backlight`), now also on gen2
+(`i915_platform.c` passes the owner's `pci_write` for gen2, whose owner
+already admits F4h). SWSCI (E8h) stays refused and logged: its GSSCIE bit
+raises an SCI whose firmware method reads and writes the OpRegion through
+AML SystemMemory accesses, which the kernel's ACPI runtime refuses
+(`acpi/osl.c` AcpiCiukiMemoryWrite), and a refused access inside an event
+method ends the OS's ACPI ownership (`acpi/events.c fw_power_poll`). With
+the write refused, upstream's `swsci` waits its DSLP (50 ms when the
+firmware leaves 0, at most 1500 ms) once and answers -ETIMEDOUT; SCIC keeps
+its pending indicator, so later requests answer -EBUSY at once
+(`swsci` 306-310): one DSLP per boot. Only the GBDA/SBCB capability queries
+and the panel-type query use SWSCI on gen2/gen3; their failure leaves the
+VBT panel type, upstream's fallback.
+
+ACPI events: the kernel's ACPI video worker (`src/kernel/acpi/video.c`)
+forwards every notification of the video bus (the device with `_DOS`/`_DOD`)
+and of its outputs to the shared layer (`linuxdrm_acpi_event`, class
+"video", the ACPI name), which runs the module's notifier in the owner's
+context; i915's `intel_opregion_video_event` clears CSTS. The backlight type
+comes from the layer's port of `video_detect.c` autodetection over the
+kernel's facts (`fw_video_caps`: a `_BCL`/`_BCM` output, Windows 8 `_OSI`).
+
+Host evidence: `tests/host/test_i915_port.py` scenario `display-opregion`
+(915GM: NVS map and unmap, mailbox-4 VBT changing the connector set,
+SWSCI refusal and DSLP, DIDL/CADL, ARDY/DRDY across the hand-over, ASLE
+backlight ignored when native and served with ACPI video in combination
+mode with LBPC, the notifier clearing CSTS, no/invalid/unmappable
+OpRegion); `tests/host/test_linuxdrm.py` (layer chain, queue, memremap,
+backlight type); `tests/host/test_linuxdrm_kernel.py` (kernel firmware map);
+`tests/host/acpi/run.py` (video bus/output forwarding, facts).
+Hardware (lead): a 915GM/945GM laptop log must show
+`[i915] opregion version=… mboxes=… vbt=…`; brightness hotkeys while the
+desktop owns the display; a DOS session and return (ARDY/DRDY restored).
+
+Open, with the reason: (a) no ACPI companion is bound to the PCI device, so
+`_DSM` (`intel_dsm_*`) and connector firmware nodes are not evaluated; (b)
+`video_detect.c`'s DMI quirk table and `acpi_backlight=` are not ported;
+(c) when the type is native, nothing in CiukiOS drives the registered
+`intel_backlight` class device from hotkeys (Linux leaves that to user
+space; `core/backlight.c` knows only the ACPI and ThinkPad methods), so on a
+machine with an OpRegion ASLE mailbox but no ACPI `_BCL` the firmware's
+brightness requests are acknowledged and ignored, where before the port left
+ARDY 0 and the firmware handled the keys itself: a lead/owner decision
+(a native method in `core/backlight.c` is an ABI and power-display contract
+change); (d) SWSCI and AML access to the OpRegion need an ACPI-runtime grant
+decision before GSSCIE can be admitted.

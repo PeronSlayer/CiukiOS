@@ -185,6 +185,32 @@ static void detach_by_change(void)
     CHECK(registry_get((unsigned)token.handle)->state == RS_ACTIVE && !proofs && !fbdev_firmware_ready());
     fbdev_change_end(); CHECK(changing);   /* the aperture keeps the transaction closed */
 }
+static void packed_scanout_tests(void)
+{
+    native_setup();
+    memset(test_window, 0xa5, 8192);
+    native_geometry.bpp = 24;
+    native_geometry.rsvd_size = native_geometry.rsvd_pos = 0;
+    publish();
+    CHECK(!fbdev_native_attach(&token, publication, 0, NULL));
+    attached_check(test_window + 4093);
+    struct fb_rect pixel = {2, 1, 1, 1};
+    CHECK(!fbdev_fill(&pixel, 0x123456));
+    CHECK(test_window[4093 + 16 + 6] == 0x56 && test_window[4093 + 16 + 7] == 0x34 &&
+        test_window[4093 + 16 + 8] == 0x12 && test_window[4093 + 16 + 9] == 0xa5);
+    detach_by_change(); withdraw();
+    CHECK(!fbdev_aperture_quiesce(&token, stop_native)); console_publications = 0; confirm_return();
+    native_setup(); memset(test_window, 0xa5, 8192);
+    native_geometry.bpp = 8; native_geometry.rsvd_size = native_geometry.rsvd_pos = 0;
+    native_geometry.red_size = native_geometry.green_size = 3; native_geometry.blue_size = 2;
+    native_geometry.red_pos = 5; native_geometry.green_pos = 2;
+    publish(); CHECK(!fbdev_native_attach(&token, publication, 0, NULL));
+    attached_check(test_window + 4093);
+    CHECK(!fbdev_fill(&pixel, 0x123456));
+    CHECK(test_window[4093 + 16 + 2] == 5 && test_window[4093 + 16 + 3] == 0xa5);
+    detach_by_change(); withdraw();
+    CHECK(!fbdev_aperture_quiesce(&token, stop_native)); console_publications = 0; confirm_return();
+}
 static void scanout_tests(void)
 {
     native_setup(); publish();
@@ -397,6 +423,7 @@ int FBDEV_NATIVE_MAIN(void)
     CHECK(!fbdev_native_withdraw(&token, 0) && native_front.state == NATIVE_NONE);
     CHECK(!fbdev_aperture_quiesce(&token, stop_native)); confirm_return();
     scanout_tests();
+    packed_scanout_tests();
     free(fake_lfb); free(test_window); free(shadow_ram);
     puts("fbdev native front: real registry/view + scoped provider, pixels/cache/identity/exclusion/reentry/withdrawal/quarantine/module slots PASS");
     return 0;

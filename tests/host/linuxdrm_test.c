@@ -54,8 +54,22 @@ static uint64_t steps;
 static char last_log[256];
 static unsigned logs;
 static unsigned fail_alloc;
+unsigned ciuki_dmi_alloc_count, ciuki_dmi_fail_at;
+int ciuki_dmi_tests(void);
+int ciuki_dmi_read(void *, linuxdrm_u64, void *, size_t);
+/* fx-intelops final round: firmware memremap and the ACPI video facts
+ * (linuxdrm/acpi_test.c). */
+int ciuki_acpi_tests(void);
+void *ciuki_fw_map(void *, linuxdrm_u64, size_t);
+void ciuki_fw_unmap(void *, void *, size_t);
+unsigned ciuki_acpi_video(void *);
 static void *p_alloc(void *c, size_t n)
-{ (void)c; if (fail_alloc) { fail_alloc--; return NULL; } return malloc(n); }
+{
+    (void)c;
+    if (++ciuki_dmi_alloc_count == ciuki_dmi_fail_at) return NULL;
+    if (fail_alloc) { fail_alloc--; return NULL; }
+    return malloc(n);
+}
 static void p_free(void *c, void *p) { (void)c; free(p); }
 static linuxdrm_u64 p_now(void *c) { (void)c; return clock_ns; }
 static void p_delay(void *c, unsigned us) { (void)c; clock_ns += us * 1000ull; }
@@ -80,7 +94,9 @@ static int p_phys_wc_add(void *c, linuxdrm_u64 base, linuxdrm_u64 size)
 static void p_phys_wc_del(void *c, int handle) { (void)c; wc_dels++; wc_deleted = handle; }
 static const struct linuxdrm_platform platform = {
     .alloc = p_alloc, .free = p_free, .now_ns = p_now, .delay_us = p_delay, .step = p_step, .log = p_log,
+    .dmi_read = ciuki_dmi_read,
     .phys_wc_add = p_phys_wc_add, .phys_wc_del = p_phys_wc_del,
+    .firmware_map = ciuki_fw_map, .firmware_unmap = ciuki_fw_unmap, .acpi_video = ciuki_acpi_video,
 };
 
 /* ---- the calling process's memory (the transport's ua_read/ua_write) ----- */
@@ -505,6 +521,13 @@ int main(int argc, char **argv)
     CHECK(wc_dels == 1 && wc_deleted == 1002);
     puts("layer arch_phys_wc_add/del (fx-patwc): forwarded, 0 and errors not deleted PASS");
     if (!strcmp(mode, "main")) {
+        int dmi_result = ciuki_dmi_tests();
+        if (dmi_result) fprintf(stderr, "DMI fixture failed at line %d\n", -dmi_result);
+        CHECK(!dmi_result);
+        int acpi_result = ciuki_acpi_tests();
+        if (acpi_result) fprintf(stderr, "ACPI services failed at line %d\n", -acpi_result);
+        CHECK(!acpi_result);
+        puts("layer ACPI (fx-intelops): firmware memremap, notifier chain order/stop/queue bound, backlight type PASS");
         upstream_suites();
         bind_refusals();
         generic_device();

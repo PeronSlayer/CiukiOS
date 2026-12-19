@@ -18,6 +18,7 @@ point by accident. Per-port server behaviour is registered in each port's
 descriptor (xddx.h struct xddx_hooks), never by a global definition."""
 # SPDX-License-Identifier: GPL-2.0-only
 import subprocess
+import runpy
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -26,6 +27,7 @@ XSERVER = ROOT / "third_party/xorg-server-headers"
 # The one libm of the DDX ports (fx-xddxinteg round 2, lead decision): newlib
 # 4.5.0.20241231 fdlibm, imported once (third_party/newlib-xddx-math).
 MATH = ROOT / "third_party/newlib-xddx-math/upstream/newlib/libm"
+NUMERIC = runpy.run_path(str(HERE / 'numeric_build.py'))['sources']()
 # One instance of each X server module per port (fx-xddxinteg): the I2C
 # protocol, the DDC readers/EDID parser/printer/properties (ddc.c), the EDID,
 # CVT and GTF mode policy (monitor.c), CRTC/output dispatch (crtc.c), EXA
@@ -49,10 +51,11 @@ SHARED = (HERE / "xserver.c", HERE / "server.c", HERE / "softfloat.c", HERE / "c
                            ("fbsolid", "fbblt", "fbbltone", "fbtile", "fbstipple", "fbutil", "fbfillrect", "fbfillsp")],
           XSERVER / "ciuki/native_vbe.c",
           XSERVER / "ciuki/gen/vgaHW.c", XSERVER / "src/xaaROP.c",
-          HERE / "math/rint.c", HERE / "dri.c", HERE / "drm.c", HERE / "dri2.c", HERE / "cursors.c", HERE / "transform.c",
+          HERE / "math/rint.c", HERE / "dri.c", HERE / "drm.c", HERE / "drm_legacy.c", HERE / "dri2.c", HERE / "cursors.c", HERE / "transform.c",
           HERE / "randr.c", HERE / "randr_core.c",
           HERE / "regions.c", HERE / "damage.c", HERE / "shadow.c", HERE / "io.c", HERE / "timers.c", HERE / "events.c",
-          HERE / "xv.c", HERE / "render.c", HERE / "rotate.c")
+          HERE / "xv.c", HERE / "render.c", HERE / "rotate.c", HERE / "libdrm_runtime.c",
+          HERE / "numeric.c", *NUMERIC)
 # What a driver's combined object may leave undefined: the kernel's C
 # library subset, 64-bit division and the stack protector.
 # fx-r300 continuation 20: render.c's weak reference to fbComposite's pixman

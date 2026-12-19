@@ -1,0 +1,16 @@
+--- a/drivers/gpu/drm/drm_drv.c
++++ b/drivers/gpu/drm/drm_drv.c
+@@ -142,8 +142,11 @@
+ 		return r;
+ 
+ 	minor->kdev = drm_sysfs_minor_alloc(minor);
+-	if (IS_ERR(minor->kdev))
+-		return PTR_ERR(minor->kdev);
++	if (IS_ERR(minor->kdev)) {
++		r = PTR_ERR(minor->kdev);
++		minor->kdev = NULL; /* managed release owns only a real device */
++		return r;
++	}
+ 
+ 	*drm_minor_get_slot(dev, type) = minor;
+ 	return 0;

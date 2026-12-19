@@ -25,6 +25,7 @@ struct intel2d_i915_view {
      * pipe plane A scans out on (DSPACNTR bit 24); the plane itself is
      * scanout_valid's: enabled, linear, base 0 (DSPAADDR), pitch fb.pitch. */
     uint32_t stolen_bus, stolen_bytes, plane_pipe;
+    uint32_t irq;
 };
 /* -ENODEV unless an engine of this owner is active (or handed): gen2 and
  * (round 5) gen3. */
@@ -67,6 +68,14 @@ void intel2d_i915_port_write(uint16_t, uint8_t);
 void intel2d_i915_revoke(void);
 int intel_i915_bind(struct vfs *, const struct pci_func *) __attribute__((weak));
 int intel_i915_shutdown(void) __attribute__((weak));
+struct xddx_services;
+struct linuxdrm_file_mapper;
+/* Borrow the persistent provider for the unified DDX. NULL selects the real
+ * kernel lazy BO mapper; a supplied transport must implement the same
+ * fault/revocation contract. Calls using kernel aliases run through
+ * ddx_call's guarded display/DRM scope. Shutdown refuses retained files/VMAs. */
+int intel_i915_ddx_services(struct xddx_services *, const struct linuxdrm_file_mapper *);
+int intel_i915_ddx_call(int (*fn)(void *), void *);
 /* i915_platform.c: functional bring-up (ordinary desktop/first OPEN and
  * display_driver.qualify_3d). QUERY never starts a probe. */
 int intel_i915_probe(uint32_t generation) __attribute__((weak));

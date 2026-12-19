@@ -22,6 +22,8 @@
 #include <string.h>
 #include <ciuki/kernel.h>
 #include <ciuki/mm.h>
+#include <ciuki/cpu.h>
+#undef irq_save /* the test invokes the platform callback with a context */
 #include <ciuki/ledger.h>
 #include <ciuki/process.h>
 #include <ciuki/uaddr.h>
@@ -49,9 +51,14 @@ static int pin_error, unpin_error, alias_refuse, high_next, contig_fail, init_er
 static const struct linuxdrm_platform *installed;
 volatile uint64_t g_ticks = 5;
 uint64_t g_tsc_per_ms;
+struct ciuki_boot_info g_boot;
+static unsigned char dmi_bios[65536], dmi_high[8192];
+static unsigned dmi_maps, dmi_unmaps;
+static bool dmi_map_fail;
 
 void *ldk_test_p2v(uint32_t p)
 {
+    if (p >= 0xf0000 && p < 0x100000) return dmi_bios + (p - 0xf0000);
     if (p >= POOL_BASE && p < POOL_BASE + sizeof(pool)) return pool + (p - POOL_BASE);
     if (p >= ISA_BASE && p < ISA_BASE + sizeof(isa)) return isa + (p - ISA_BASE);
     if (p == HIGH_PAGE) return high;
@@ -61,9 +68,10 @@ void *ldk_test_p2v(uint32_t p)
 uint32_t ldk_test_irq_save(void) { return irq_depth++; }
 void ldk_test_irq_restore(uint32_t f) { CHECK(irq_depth == f + 1); irq_depth = f; }
 
-static uint32_t take(bool *map, unsigned count, uint32_t base, uint32_t pages)
+static uint32_t take(bool *map, unsigned count, uint32_t base, uint32_t pages, uint32_t alignment)
 {
     for (unsigned i = 0; i + pages <= count; i++) {
+        if (((base / 4096u + i) & (alignment - 1)) != 0) continue;
         bool free_run = true;
         for (unsigned j = 0; j < pages; j++) if (map[i + j]) free_run = false;
         if (!free_run) continue;
@@ -74,16 +82,20 @@ static uint32_t take(bool *map, unsigned count, uint32_t base, uint32_t pages)
 }
 uint32_t pmm_alloc_contig(uint32_t pages)
 {
+    return pmm_alloc_contig_aligned(pages, 1);
+}
+uint32_t pmm_alloc_contig_aligned(uint32_t pages, uint32_t alignment)
+{
     if (contig_fail) return 0;
     if (high_next) { high_next = 0; CHECK(pages == 1 && !high_used); high_used = true; return HIGH_PAGE; }
-    uint32_t p = take(used, POOL_PAGES, POOL_BASE, pages);
+    uint32_t p = take(used, POOL_PAGES, POOL_BASE, pages, alignment);
     if (p) memset(ldk_test_p2v(p), 0xa5, (size_t)pages * 4096u);   /* never zeroed by the PMM */
     return p;
 }
 uint32_t pmm_alloc_dma_run(uint32_t pages, uint32_t alignment)
 {
-    CHECK(alignment == 1);
-    uint32_t p = take(isa_used, ISA_PAGES, ISA_BASE, pages);
+    CHECK(alignment && !(alignment & (alignment - 1)));
+    uint32_t p = take(isa_used, ISA_PAGES, ISA_BASE, pages, alignment);
     if (p) memset(ldk_test_p2v(p), 0x5a, (size_t)pages * 4096u);
     return p;
 }
@@ -106,10 +118,41 @@ void ledger_move(uint32_t phys, uint32_t pages, enum mm_owner from, enum mm_owne
 }
 bool vmm_cache_alias_ok(uint32_t physical, uint32_t bytes, uint32_t flags)
 { (void)bytes; CHECK(!flags); return !(alias_refuse && physical == (uint32_t)alias_refuse); }
-uint32_t vmm_kernel_pte(uint32_t va) { (void)va; CHECK(0); return 0; }
+uint32_t vmm_kernel_pte(uint32_t va)
+{
+    uint32_t p = va - KERNEL_VBASE;
+    return p >= 0xf0000 && p < 0x100000 ? p | PTE_P : 0;
+}
+const void *vmm_map_physical_ro(uint32_t physical, uint32_t bytes)
+{
+    CHECK(physical >= 0x90000000u && (uint64_t)physical + bytes <= 0x90002000ull);
+    dmi_maps++;
+    return dmi_map_fail ? NULL : dmi_high + (physical - 0x90000000u);
+}
+void vmm_revoke_mmio(void *p, uint32_t bytes)
+{
+    CHECK(p >= (void *)dmi_high && p < (void *)(dmi_high + sizeof(dmi_high)) && bytes);
+    dmi_unmaps++;
+}
+/* fx-intelops final round: the MMIO region's write-back windows of
+ * firmware memory (vmm_map_mmio, never given back) and the kernel ACPI
+ * video's facts. */
+_Alignas(4096) static unsigned char fw_window[4 * 4096];
+static unsigned fw_window_maps;
+static uint32_t fw_window_phys, fw_window_bytes;
+void *vmm_map_mmio(uint32_t phys, uint32_t bytes, bool uncached)
+{
+    CHECK(!uncached && !(phys & 4095) && bytes && !(bytes & 4095) && bytes <= sizeof(fw_window));
+    fw_window_maps++; fw_window_phys = phys; fw_window_bytes = bytes;
+    return fw_window;
+}
+static unsigned video_caps;
+unsigned fw_video_caps(void) { return video_caps; }
 int mm_pin(struct mm_pin *pin)
 {
-    CHECK(pin->generation == 1 && pin->pages && pin->alignment == 4096 && pin->direction == MM_PIN_BIDIRECTIONAL);
+    CHECK(pin->generation == 1 && pin->pages && pin->alignment >= pin->pages * 4096 &&
+          !(pin->alignment & (pin->alignment - 1)) &&
+          !((pin->first_pfn * 4096) & (pin->alignment - 1)) && pin->direction == MM_PIN_BIDIRECTIONAL);
     if (pin_error) return pin_error;
     pins++; pin->ticket = pins; return 0;
 }
@@ -379,6 +422,71 @@ int main(void)
     CHECK(!linuxdrm_kernel_init() && inits == 2 && installed == linuxdrm_kernel_platform());
     CHECK(!linuxdrm_kernel_init() && inits == 2);
     const struct linuxdrm_platform *p = installed;
+    CHECK(p->dmi_read);
+    {
+        unsigned char copied[8];
+        memcpy(dmi_bios + 7, "DMIbios!", 8);
+        CHECK(!p->dmi_read(p->ctx, 0xf0007, copied, 8) && !memcmp(copied, "DMIbios!", 8) && !dmi_maps);
+        CHECK(p->dmi_read(p->ctx, 0x100000000ull, copied, 8) == -EINVAL);
+        CHECK(p->dmi_read(p->ctx, 0xfffffffeull, copied, 8) == -EINVAL);
+        CHECK(p->dmi_read(p->ctx, 0xf0000, NULL, 8) == -EINVAL);
+        CHECK(p->dmi_read(p->ctx, 0xf0000, copied, 0) == -EINVAL);
+        CHECK(p->dmi_read(p->ctx, 0x90000007, copied, 8) == -EFAULT && !dmi_maps);
+        g_boot.e820_count = 1;
+        g_boot.e820[0] = (struct ciuki_e820){ .base = 0x90000000, .length = 8192, .type = 1 };
+        CHECK(p->dmi_read(p->ctx, 0x90000007, copied, 8) == -EFAULT);
+        g_boot.e820[0].type = 2;
+        memcpy(dmi_high + 7, "DMIhigh!", 8);
+        CHECK(!p->dmi_read(p->ctx, 0x90000007, copied, 8) && !memcmp(copied, "DMIhigh!", 8));
+        CHECK(dmi_maps == 1 && dmi_unmaps == 1);
+        dmi_map_fail = true;
+        CHECK(p->dmi_read(p->ctx, 0x90000007, copied, 8) == -ENOMEM && dmi_maps == 2 && dmi_unmaps == 1);
+        dmi_map_fail = false;
+        g_boot.e820[0].base++; g_boot.e820[0].length--;
+        CHECK(p->dmi_read(p->ctx, 0x90000007, copied, 8) == -EFAULT && dmi_maps == 2);
+        memset(&g_boot, 0, sizeof(g_boot));
+        puts("DMI firmware copy: existing direct map, reserved read-only alias, overflow/hole/map failure and revoke PASS");
+    }
+    /* fx-intelops final round: memremap(MEMREMAP_WB) of firmware memory. */
+    {
+        CHECK(p->firmware_map && p->firmware_unmap && p->acpi_video);
+        CHECK(!p->firmware_map(p->ctx, 0x3f000010, 0x2000));                  /* no E820 range */
+        g_boot.e820_count = 2;
+        g_boot.e820[0] = (struct ciuki_e820){ .base = 0x00100000, .length = 0x3ef00000, .type = 1 };
+        g_boot.e820[1] = (struct ciuki_e820){ .base = 0x3f000000, .length = 0x3000, .type = 4 };   /* ACPI NVS */
+        unsigned char *a = p->firmware_map(p->ctx, 0x3f000010, 0x2000);
+        CHECK(a == fw_window + 0x10 && fw_window_maps == 1 && fw_window_phys == 0x3f000000 && fw_window_bytes == 0x3000);
+        unsigned char *b = p->firmware_map(p->ctx, 0x3f001000, 0x100);        /* inside the window: no new map */
+        CHECK(b == fw_window + 0x1000 && fw_window_maps == 1);
+        p->firmware_unmap(p->ctx, a, 0x2000);
+        p->firmware_unmap(p->ctx, b, 0x100);
+        CHECK(p->firmware_map(p->ctx, 0x3f000010, 0x2000) == a && fw_window_maps == 1);   /* kept for the boot */
+        p->firmware_unmap(p->ctx, a, 0x2000);
+        CHECK(!p->firmware_map(p->ctx, 0x3f002800, 0x1000));                 /* runs past the NVS range */
+        CHECK(!p->firmware_map(p->ctx, 0x3f000000, 0));
+        CHECK(!p->firmware_map(p->ctx, 0x100000000ull, 16) && !p->firmware_map(p->ctx, 0xfffff000u, 0x2000));
+        CHECK(!p->firmware_map(p->ctx, 0x3f000000, 1024 * 1024 + 1));        /* LDK_FIRMWARE_MAX */
+        g_boot.e820[1].type = 2;                                              /* reserved: admitted, no new map */
+        CHECK(p->firmware_map(p->ctx, 0x3f000000, 0x1000) == fw_window && fw_window_maps == 1);
+        p->firmware_unmap(p->ctx, fw_window, 0x1000);
+        g_boot.e820[0].length = 0x3ef01000;                                   /* RAM touches the first page */
+        g_boot.e820[2] = (struct ciuki_e820){ .base = 0x3e000000, .length = 0x1000, .type = 3 };
+        g_boot.e820_count = 3;
+        CHECK(!p->firmware_map(p->ctx, 0x3f000000, 0x1000));
+        alias_refuse = 0x3e000000;                                             /* another memory type over it */
+        CHECK(!p->firmware_map(p->ctx, 0x3e000000, 0x1000) && fw_window_maps == 1);
+        alias_refuse = 0;
+        /* The direct map's view, without a second alias (the BIOS area here). */
+        g_boot.e820[0] = (struct ciuki_e820){ .base = 0xf0000, .length = 0x10000, .type = 2 };
+        g_boot.e820_count = 1;
+        CHECK(p->firmware_map(p->ctx, 0xf0007, 8) == dmi_bios + 7 && fw_window_maps == 1);
+        p->firmware_unmap(p->ctx, dmi_bios + 7, 8);
+        memset(&g_boot, 0, sizeof(g_boot));
+        video_caps = 3;
+        CHECK(p->acpi_video(p->ctx) == 3);
+        video_caps = 0;
+        puts("firmware memremap: NVS/reserved only, no RAM page, alias check, window kept and reused, direct view; ACPI video facts PASS");
+    }
     /* The 12.1 table: what the kernel provides and what it refuses. */
     CHECK(p->alloc && p->free && p->now_ns && p->delay_us && p->step && p->log && p->dma_alloc && p->dma_free &&
           p->dma_alloc_run && p->dma_free_run && p->ram_bytes && p->irq_attach && p->irq_detach && p->irq_save &&
@@ -439,6 +547,16 @@ int main(void)
                "heap/SAREA alignment, publication and exact raw-run retirement PASS\n");
     }
     /* DMA runs: contiguous, zeroed, MM_DMA, pinned, on the run list. */
+    reset();
+    uint32_t guard_bus = 0;
+    void *guard_page = p->dma_alloc(p->ctx, &guard_bus);
+    CHECK(guard_page);
+    uint32_t aligned_bus = 0;
+    void *aligned_run = p->dma_alloc_run(p->ctx, 4, UINT32_MAX, &aligned_bus);
+    CHECK(aligned_run && !(aligned_bus & 16383u) && !((uintptr_t)aligned_run & 16383u) && aligned_bus > guard_bus);
+    p->dma_free_run(p->ctx, aligned_run, aligned_bus, 4);
+    p->dma_free(p->ctx, guard_page, guard_bus);
+    CHECK(!pool_used() && !heap_live);
     reset();
     uint32_t bus = 0;
     unsigned char *run = p->dma_alloc_run(p->ctx, 4, 0xffffffffu, &bus);

@@ -230,16 +230,38 @@ void backlight_report(uint32_t method, uint32_t value, bool requested, int error
 }
 static uint32_t aml_value(const char *path)
 { uint32_t v=0; assert(!fw_integer(ACPI_ROOT_OBJECT,(char *)path,&v)); return v; }
+/* fx-intelops final round: the layer's ACPI notifier chain entry
+ * (linuxdrm.h linuxdrm_acpi_event), recorded. */
+static unsigned chain_events;
+static char chain_class[24], chain_bus[8];
+static uint32_t chain_type, chain_data;
+int linuxdrm_acpi_event(const char *cls, const char *bus, uint32_t type, uint32_t data)
+{
+    assert(cls && bus && fw_owned);
+    snprintf(chain_class, sizeof(chain_class), "%s", cls);
+    snprintf(chain_bus, sizeof(chain_bus), "%s", bus);
+    chain_type = type; chain_data = data; chain_events++;
+    return 0;
+}
 /* ACPI Appendix B and Linux v6.12 acpi_video.c on an ACPI-owned machine:
  * _DOS(0) at start, _BCL parsed, _BQC read and its index quirk detected,
  * the current level restored with _BCM, SET through the worker, hotkey
  * notifications 0x86/0x87 stepped with acpi_video_get_next_level. */
 static void video_checks(void)
 {
+    /* fx-intelops final round: the adapter's 0x80 reaches the chain as
+     * Linux's acpi_video_bus_notify sends it (class "video", the bus's ACPI
+     * name, data 0); the backlight fact is find_video's _BCL+_BCM. */
+    unsigned before=chain_events;
+    assert(!fw_eval(ACPI_ROOT_OBJECT,"\\_SB.VID_.SWIT",NULL,NULL)); fw_power_poll(); fw_power_poll();
+    assert(chain_events==before+1 && !strcmp(chain_class,"video") && !strcmp(chain_bus,"VID_") &&
+           chain_type==0x80 && !chain_data);
     if (!strcmp(scenario,"video-none")) {
         assert(!video_registers && !video_reports && aml_value("\\DOSV")==7);
-        puts("PASS power video-none: _BCL without _BCM is no backlight method; _DOS untouched"); return;
+        assert(fw_video_caps()==0);
+        puts("PASS power video-none: _BCL without _BCM is no backlight method; _DOS untouched; adapter 0x80 on the chain"); return;
     }
+    assert(fw_video_caps()==1u);
     bool index=!strcmp(scenario,"video-index");
     assert(video_registers==1 && video_method.method==CIUKI_BACKLIGHT_ACPI);
     assert(video_method.flags==(CIUKI_BACKLIGHT_CAN_SET|CIUKI_BACKLIGHT_HOTKEYS) && video_method.request);
@@ -265,7 +287,9 @@ static void video_checks(void)
     assert(!fw_eval(ACPI_ROOT_OBJECT,"\\_SB.VID_.LCD0.HKDN",NULL,NULL)); fw_power_poll(); fw_power_poll();
     want=index ? 60u : 70u;
     assert(aml_value("\\BRTV")==want && video_value==want);
-    printf("PASS power %s: _DOS(0), _BCL %u levels, _BQC%s, SET via worker, hotkeys 0x86/0x87\n",
+    /* The output's notifications reach the chain too (acpi_video_device_notify 1662). */
+    assert(chain_events==before+4 && !strcmp(chain_bus,"LCD0") && chain_type==0x87);
+    printf("PASS power %s: _DOS(0), _BCL %u levels, _BQC%s, SET via worker, hotkeys 0x86/0x87, ACPI chain\n",
            scenario,video_method.levels.count,index ? " index quirk" : "");
 }
 /* fx-e500in combined round (IN-2): the platform's rule inputs per scenario. */

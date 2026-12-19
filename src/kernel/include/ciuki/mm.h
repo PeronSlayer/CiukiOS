@@ -38,6 +38,8 @@ void pmm_init(void);
 uint32_t pmm_alloc(void);                  /* NORMAL then DMA; returns phys or 0 */
 uint32_t pmm_alloc_zone(int zone);
 CKM_EXPORT uint32_t pmm_alloc_contig(uint32_t pages); /* contiguous run, NORMAL then DMA; phys or 0; free with pmm_free per page */
+/* Same zones/accounting, with power-of-two alignment in pages. */
+CKM_EXPORT uint32_t pmm_alloc_contig_aligned(uint32_t pages, uint32_t alignment);
 /* Permanent boot-time workspaces: NORMAL only, never consume ISA DMA RAM. */
 CKM_EXPORT uint32_t pmm_alloc_normal_run(uint32_t pages);
 /* Constrained, aligned DMA run; alignment is a power of two in pages.
@@ -145,6 +147,20 @@ uint32_t vmm_cache_pte(int mode);
 int vmm_direct_caching(uint32_t phys, uint32_t pages, uint32_t cache);
 void *vmm_vmap(const uint32_t *frames, uint32_t count, uint32_t cache);
 void vmm_vunmap(void *mapping, uint32_t count);
+/* Private supervisor aliases of retained driver pages. Reserve installs no
+ * PTE. The owner resolves faults and serializes insert/revoke/release with
+ * backing changes. No page is acquired or freed here. Records start zeroed
+ * and remain at the same address until release; no executable mapping. */
+struct vmm_alias {
+    struct vmm_alias *next;
+    uint32_t address;
+    uint32_t pages;
+};
+int vmm_alias_reserve(struct vmm_alias *, uint32_t pages);
+int vmm_alias_insert(struct vmm_alias *, uint32_t index, uint32_t frame,
+                     int caching, bool ram, bool writable);
+void vmm_alias_revoke(struct vmm_alias *, uint32_t first, uint32_t pages);
+int vmm_alias_release(struct vmm_alias *);
 /* fx-r300 round 8 (lead decision D24; core/vmm.c): Linux ioremap_wc/
  * ioremap_uc and iounmap for device memory (never RAM, never write-back) in
  * the same vmap region, freed at vmm_iounmap; mode VMM_CACHE_WC or

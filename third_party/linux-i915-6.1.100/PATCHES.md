@@ -2,13 +2,65 @@
 
 Every file in this directory is byte-identical to the file of the same path
 in `linux-6.1.100.tar.xz` (SHA256SUMS; tests/host/test_i915_port.py checks
-every hash on each run). The two changes to upstream code (rounds 4 and 11)
+every hash on each run). The six listed changes to upstream code
 are patches applied exactly (`patch --fuzz=0`) to copies in
 `build/external/linux-i915-6.1.100-ciuki` by the recipe
 (`src/kernel/drivers/video/intel2d/i915/build.py`, `PATCHES`), as fx-svga's
 vmwgfx recipe does; the vendored bytes stay unchanged.
 
 ## Patches
+
+fx-intelops Round 3 compiles complete Linux 6.1.100
+`gem/i915_gem_shmem.c` and `gem/i915_gemfs.c` (plus its header), replacing
+`region.c` and the extracted shmem release/predicate substitutes. Their
+pristine bytes and MIT notices remain intact; SHA256SUMS/UPSTREAM.json
+record them. Source: gregkh/linux tag v6.1.100, verified through its GitHub
+contents endpoint. Shared platform shmem supplies resident, budgeted cached
+pages, dirty/accessed state, write operations, file/page references and
+truncation; PFN lookup covers pagecache allocations as well as direct
+module allocations. SG walkers resolve PFNs across separately allocated
+descriptors. The hugepage mount branch is unused on these generations
+without an IOMMU; unavailable mount calls fail. Legacy implicit user-VMA
+transport remains unavailable (-ENODEV); explicit mmap offsets retain the
+original fault/revocation path. The whole upstream reset/display sequence
+is preserved, including CPU-console fallback on a failed gen3 reset.
+
+- `0005-shmem-release-partial-first-segment.patch`: in
+  `shmem_sg_alloc_table`'s error path, test `st->nents`, not whether `sg`
+  advanced beyond its first entry. OOM can occur after pinning pages into
+  that first contiguous segment. The original branch loses those pins;
+  release every populated segment with the existing upstream helper.
+  Reproduced by the host `shmem-failure` case before the correction.
+- `0006-phys-free-sg-on-page-read-error.patch`: in
+  `i915_gem_object_get_pages_phys`, release the allocated SG table before
+  freeing its descriptor when a backing-page read fails during copy-in.
+  The existing coherent allocation unwind stays unchanged. Cursor models
+  refuse a replacement after one cache page and verify the old cursor
+  stays active, then verify complete cleanup and retry.
+
+Both patches change error ownership only, applied to build copies with
+`--fuzz=0`; no drawing, conversion, register or reset algorithm is replaced.
+No new included-C source is selected; target/combined nm audits still
+check that no external definition duplicates the shared Linux DRM library.
+
+fx-intelops Round 2 continuation changes platform glue only: the native
+diagnostic uses the kernel string/export boundary; scalar buffer access
+proves live RAM membership without probing ROM through `virt_to_page`;
+teardown refuses a display whose upstream interrupt service remains
+disabled after a failed gen3 reset. The original reset/display algorithms
+are unchanged. Owner tests cover native diagnostics, framebuffer lifetime,
+gen2 wedging, successful gen3 reset and failed-reset retention. Overlay
+tests cover all ten retained gen2/gen3 display IDs and packed/planar input.
+
+- `src/kernel/drivers/video/intel2d/i915/patches/0004-overlay-source-offset-overflow.patch`
+  (`display/intel_overlay.c`, `check_overlay_src`, fx-intelops Round 2):
+  promote the Y/U/V source offsets to u64 before adding the bounded plane
+  size. A source at 0xffffc000 plus 64 rows of 256 bytes wraps to zero in
+  the original u32 addition, passing the object's extent check. The original
+  format, size, stride, scale, filter and command paths are unchanged. The
+  native primary/master ioctl is now wired to this whole upstream unit;
+  malformed extents must not escape its BO. Host overlay tests cover packed
+  Y and both planar chroma offsets, rejecting them before another flip.
 
 - `src/kernel/drivers/video/intel2d/i915/patches/0001-intel-gtt-scratch-page-teardown-once.patch`
   (`drivers/char/agp/intel-gtt.c`, `intel_gtt_teardown_scratch_page`):
@@ -468,3 +520,81 @@ io_mapping_map_wc seam now returns NULL on failure, as i915_vma_pin_iomap
 checks; only the one-page atomic/local forms use the bounded sink. Resume
 checks platform authority between stages and contains a late loss before
 readout; no upstream file is changed for these platform checks.
+
+## fx-intelops Round 3 continuation: original GEM_MMAP
+
+No new upstream patch or source import. The family overlay delegates
+vm_mmap/find_vma/mmap_write_lock_killable to the shared DRM file/VMA
+service. This executes the unchanged 6.1.100 `gem/i915_gem_mman.c` handler,
+including its WC-protection adjustment. A missing caller mapping
+transport returns ENODEV, and no kernel pointer reaches an ordinary
+process ioctl. The shared adaptation and native-mmap model are recorded
+in `third_party/linux-drm-6.1.100/PATCHES.md`.
+
+## fx-intelops persistent-owner native transport
+
+No upstream hunk. `intel2d/i915_kms.inc: intel_i915_ddx_services` installs
+the shared native primary-file transport on this persistent provider,
+requiring complete caller VM callbacks. The original operation hooks
+exclude/republish the console across master changes; shutdown refuses
+retained files/maps before module removal. A binding generation survives
+scanout changes. Failed console publication reaches the native caller;
+a consumed close token retries without releasing the Linux file twice.
+Refused module removal preserves the installed service for re-entry.
+This is host-tested platform glue, not a kernel lazy-VM
+implementation or full UXA/DDX admission. Source decisions and exact
+upstream master/event/GEM_MMAP references are recorded in the latest
+continuation of `docs/design/intel-ddx-port.md`.
+
+## fx-intelops complete shared DMI matching
+
+`include/ciuki_i915_display.h` now imports the exact shared Linux 6.1.100
+DMI declarations instead of its former always-no-match functions. The
+shared layer owns BIOS/SMBIOS scan, complete field/device/OEM decoding and
+the original matcher/callback routines on a binding-owned snapshot. All
+original i915 DMI tables and callbacks remain unchanged. The actual AOpen
+no-LVDS callback in `display/intel_lvds.c` is exercised on 915GM, beside
+the nonmatching connected panel and repeated suspend/resume/bind cycles.
+No original i915 source byte, source list, register or reset sequence is
+changed. Shared decoder adaptations and the DRM minor OOM cleanup patch
+are enumerated in `third_party/linux-drm-6.1.100/PATCHES.md`.
+The original OpRegion VBT and mailbox services remain implementation work;
+this shared metadata service alone does not admit operational UXA/DDX.
+
+## fx-intelops native kernel mapping continuation
+
+No upstream file, patch hunk or unit list changes. The persistent owner's
+`intel_i915_ddx_services(services, NULL)` selects the shared native kernel
+CPU/GTT mapper on its existing device. `intel_i915_ddx_call` supplies the
+guarded callback and display reservation. The original GEM/file VMA fault,
+fence, reset, mode-setting and firmware sequences are unchanged. Default
+installation/master/lastclose and ten-chip VM/fault fixtures are host
+evidence; they do not supply full UXA/DRI1 or OpRegion admission.
+
+## fx-intelops final round (2026-12-19): the ACPI OpRegion
+
+No upstream hunk; two whole units added. `drivers/gpu/drm/i915/display/intel_opregion.c`
+(git blob caa07ef34f21ef75fb53a0ea6b8d4649161f8038) and `display/intel_acpi.c`
+(blob 9df78e7caa2bd7886c4df3376802179f6be91532) are vendored byte-identical
+from v6.1.100 (`SHA256SUMS`, `UPSTREAM.json` record `intelops_final_opregion`)
+and compiled by the recipe's `DISPLAY` list, as `i915-$(CONFIG_ACPI)` of the
+i915 Makefile (263-265) adds them. The family overlay
+(`include/ciuki_i915_display.h`) turns on `CONFIG_ACPI` and `CONFIG_ACPI_VIDEO`
+(i915 Kconfig 22-29: DRM_I915 selects ACPI_VIDEO if ACPI) and supplies the
+ACPI vocabulary those units name: `ACPI_HANDLE`/`ACPI_COMPANION` answer NULL
+(CiukiOS attaches no ACPI companion to the PCI device, so `_DSM` and the
+connector firmware nodes are never evaluated: `intel_dsm_detect`,
+`intel_dsm_get_bios_data_funcs_supported` and
+`intel_acpi_assign_connector_fwnodes` take their upstream no-handle exits),
+and include/acpi/video.h's backlight type from the shared layer's port of
+`drivers/acpi/video_detect.c` autodetection. The shared layer adds memremap
+of firmware memory (kernel/iomem.c) and the ACPI notifier chain
+(drivers/acpi/event.c, kernel/notifier.c); see
+`third_party/linux-drm-6.1.100/PATCHES.md`. CiukiOS glue calls the unchanged
+entry points at upstream's places: `intel_opregion_setup` after
+`i915_ggtt_enable_hw` (i915_driver.c 674), `intel_register_dsm_handler` /
+`intel_unregister_dsm_handler` (757, 774), `intel_opregion_suspend(PCI_D1)` /
+`intel_opregion_resume` around the firmware hand-over (1200-1201, 1356), and
+`intel_opregion_unregister` from `intel_display_driver_unregister` (or at a
+failed probe's teardown). The ASLE interrupt is upstream's
+(`i915_irq.c` I915_ASLE_INTERRUPT and the PIPESTAT BLC event).
