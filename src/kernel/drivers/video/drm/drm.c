@@ -443,7 +443,9 @@ static int render_dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_
         return e;
     }
     if(a->kind!=CIUKI_DRM_CONTROL && a->kind!=CIUKI_DRM_CONTROL_REF) return -EACCES;
-    if(!drm_use(s)) return -EAGAIN;
+    /* Only a teardown holds the exclusion outside the service reservation:
+     * answer as the primary does (fx-drmrender review r1, finding 5). */
+    if(!drm_use(s)) return -EACCES;
     int i=render_find(s,pid,a);
     int e=i<0 ? -EACCES : client_request(s,render_slot(s,(unsigned)i),a,data,bytes,fb);
     drm_unuse(s);

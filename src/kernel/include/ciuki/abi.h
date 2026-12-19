@@ -7412,8 +7412,11 @@ _Static_assert(sizeof(struct ciuki_drm_ages) == 32, "ciuki_drm_ages frozen size"
  * and with the device's render3d service; the lease holder's CLOSE, lease
  * revoke or reap leaves it open. A display mode change (a new generation)
  * keeps it only on a family whose device survives the change (the
- * backend's lease epoch, as radeon's); otherwise the change closes it with
- * the service and its requests answer EACCES, as a lease client's. */
+ * backend's lease epoch, as radeon's); otherwise the family's stop closes
+ * it with the service and its requests answer EACCES, as a lease
+ * client's, except i915 without the KMS provider, whose stop refuses
+ * (EBUSY) while a client keeps the engine handed: there a mode change
+ * waits for every render client to close. */
 #define CIUKI_DRM_RENDER_TOKEN 0x3D4E0D01u
 #define CIUKI_DRM_RENDER_CLIENTS 8u
 #define CIUKI_R3D_D16 1u

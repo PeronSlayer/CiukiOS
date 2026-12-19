@@ -417,7 +417,7 @@ static void render_open(struct cm_device *d) {
         struct ciuki_w32_render3d_args c={.header={1,sizeof(c),W32_RENDER3D,0},.action=CIUKI_R3D_DRM,
             .kind=CIUKI_DRM_CLOSE,.context=a.context,.token=a.token,.generation=a.generation,
             .width=a.width,.height=a.height};
-        if(a.context) (void)d->exchange(d->opaque,&c,NULL);
+        if(a.context) { int r; do { r=d->exchange(d->opaque,&c,NULL); if(r==-11 || r==-16) device_close_yield(); } while(r==-11 || r==-16); }
         return;
     }
     d->request.token=CIUKI_DRM_RENDER_TOKEN; d->request.generation=a.generation; d->request.context=a.context;

@@ -125,7 +125,18 @@ struct drm_driver {
  *    drm_close_service); the primary's CLOSE, revoke, reap or desktop yield
  *    never touches it; a generation change keeps it
  *    only where the backend keeps the device's client state (lease_epoch,
- *    drm_carry), otherwise the service closes with every client;
+ *    drm_carry), otherwise the family's stop closes it with the service
+ *    (nouveau61, vmwgfx, radeon), except i915 without the KMS provider,
+ *    whose stop refuses (EBUSY) while a client keeps the engine handed:
+ *    there a mode change waits for every render client to close;
+ *  - a render client reserves the device as any first open does: on a
+ *    family whose reserve binds its module (i915 and radeon without the
+ *    KMS provider, vmwgfx) each capability probe loads the module and its
+ *    close unloads it, where Linux keeps the module loaded; the render
+ *    OPEN also runs render3d_native_prepare, so nouveau61's first probe of
+ *    a generation binds the board;
+ *  - a render client's ioctl, waits included, holds the service
+ *    reservation and the layer for its duration, as the lease holder's does;
  *  - the lifetime exclusion and user references of the primary cover the
  *    render clients too (one closer at a time, never beside a user).
  * drm_clients_open: any client (primary or render) is open; a read without

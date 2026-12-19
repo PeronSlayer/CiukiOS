@@ -351,7 +351,7 @@ static void concurrency(void)
     m.during_render_open = inside_render_open;
     uint32_t r = 0;
     CHECK(!render_open_as(s, 22, &r) && drm_render_count(s) == 2);
-    CHECK(nested_ioctl == -EAGAIN && nested_open == -EBUSY && nested_close == -EBUSY && nested_lease_open == -EBUSY);
+    CHECK(nested_ioctl == -EACCES && nested_open == -EBUSY && nested_close == -EBUSY && nested_lease_open == -EBUSY);
     CHECK(m.control_refs == 0 && !s->drm);
     /* A close while a render request is in its driver (a user): refused
      * EBUSY, as any close beside a user. */
