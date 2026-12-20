@@ -1917,15 +1917,43 @@ static int final_path(const struct fm_vfs *fs, const char *path, char out[FM_PAT
     }
     return 0;
 }
+/* The UNC server prefix of a path ("//server"), 0 for a local path. */
+static size_t unc_server_length(const char *p)
+{
+    if (p[0] != '/' || p[1] != '/') return 0;
+    const char *end = strchr(p + 2, '/');
+    return end ? (size_t)(end - p) : strlen(p);
+}
+static int same_server(const char *a, const char *b)
+{
+    size_t la = unc_server_length(a), lb = unc_server_length(b);
+    if (!la || !lb) return !la && !lb;
+    return la == lb && !strncasecmp(a, b, la);
+}
 static int copy_subtree(struct fm_job *j, const char *source)
 {
     int r = 0;
-    if (!j->resolved_destination[0])
+    if (!j->resolved_destination[0]) {
         r = final_path(&j->fs, j->destination, j->resolved_destination);
+        /* Review r1 finding 1: a junction or directory symlink on a network
+         * share is resolved by its server; the provider answers EOPNOTSUPP.
+         * It cannot hold a local path, so it only matters when both sides
+         * are on the same server. */
+        if (r == -EOPNOTSUPP) {
+            snprintf(j->resolved_destination, sizeof(j->resolved_destination), "%s", j->destination);
+            j->destination_unresolved = 1; r = 0;
+        }
+        if (r) return r;
+    }
     char resolved[FM_PATH];
-    if (!r) r = final_path(&j->fs, source, resolved);
-    if (!r && fm_beneath(j->resolved_destination, resolved)) { j->subtree = 1; return -EINVAL; }
-    return r;
+    r = final_path(&j->fs, source, resolved);
+    int unresolved = r == -EOPNOTSUPP;
+    if (unresolved) { snprintf(resolved, sizeof(resolved), "%s", source); r = 0; }
+    if (r) return r;
+    if (unresolved || j->destination_unresolved)
+        return same_server(j->resolved_destination, resolved) ? -EOPNOTSUPP : 0;   /* same server: an overlap cannot be ruled out */
+    if (fm_beneath(j->resolved_destination, resolved)) { j->subtree = 1; return -EINVAL; }
+    return 0;
 }
 
 /* Count using directory metadata, never opening/sniffing file contents.

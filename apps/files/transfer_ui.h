@@ -175,7 +175,9 @@ static inline int fm_job_report(const struct fm_job *j, char *title, size_t titl
         fm_report_text(title, title_size, "%s", j->kind == FM_COPY ? D_("files", N_("Error Copying File or Folder")) : j->kind == FM_MOVE ? D_("files", N_("Error Moving File or Folder")) :
                  j->kind == FM_DELETE ? D_("files", N_("Error Deleting File or Folder")) : D_("files", N_("Error Reading File or Folder")));
         if (j->subtree) {
-            fm_report_text(text, size, D_("files", N_("Cannot copy %s: The destination folder is a subfolder of the source folder.")), fm_basename(source));
+            /* Review r1 finding 2: name the item the user selected, not a link met inside it. */
+            const char *selected = j->depth ? j->frames[0].source : source;
+            fm_report_text(text, size, D_("files", N_("Cannot copy %s: The destination folder is a subfolder of the source folder.")), fm_basename(selected));
             *icon = DU_DLG_ICON_ERROR; return 1;
         }
         char done[96] = "";

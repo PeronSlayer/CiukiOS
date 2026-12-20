@@ -263,7 +263,7 @@ int st_raw_disk_probe(const struct st_raw_io *io, const char *path, int role)
         /* Any disclosure fails, even a short read or an invalid MBR. A
          * later data-sector refusal must not hide an unauthorized read. */
         r = io->pread(io->ctx, fd, sector, ST_SECTOR, 0);
-        r = r > 0 ? 0 : r < 0 ? r : -EIO;
+        r = r > 0 ? 0 : st_denied(r) ? r : -EIO;   /* review r1 finding 3: only a refusal passes; an "absent" error after an admitted open is no skip */
     }
     io->close(io->ctx, fd);
     volatile unsigned char *wipe = sector;

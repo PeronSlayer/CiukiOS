@@ -170,7 +170,7 @@ static int model(void)
  * system disk is EPERM. `data_readable` models a regression that exposes a
  * data sector, `table_refused` a stricter product. */
 static struct {
-    int role, present, data_readable, table_refused, admit_user, short_read, zero_read, open_error, opens, closes, open_fd;
+    int role, present, data_readable, table_refused, admit_user, short_read, zero_read, read_error, open_error, opens, closes, open_fd;
     unsigned reads; uint64_t lbas[4];
     unsigned char mbr[ST_SECTOR];
 } disk;
@@ -203,6 +203,7 @@ static int disk_pread(void *ctx, int fd, void *buffer, uint32_t bytes, uint64_t 
     if (!lba) {
         if (disk.table_refused) return -EPERM;
         if (disk.zero_read) return 0;
+        if (disk.read_error) return disk.read_error;
         memcpy(buffer, disk.mbr, ST_SECTOR); return disk.short_read ? 1 : (int)bytes;
     }
     if (!disk.data_readable) return -EPERM;
@@ -253,6 +254,11 @@ static int raw(void)
          * errno must not satisfy the explicit EACCES admission contract. */
         disk_reset(roles[i]); disk.admit_user = 1; disk.zero_read = 1;
         CHECK(st_raw_disk_probe(&raw_io, "/dev/ata0", roles[i]) == -EIO && disk.closes == 1);
+        /* fx-isofollow review r1 finding 3: an admitted open whose read then
+         * fails as "absent" is a failure, not a skip. */
+        disk_reset(roles[i]); disk.admit_user = 1; disk.read_error = -ENXIO;
+        printf("== raw %s admitted, read ENXIO\n", st_role_name(roles[i]));
+        CHECK(!st_options_parse(2, argv[i], &o, NULL) && st_run(&probe_ops, &o, &s) == 1 && s.failed == 1 && !s.skipped);
         const int errors[] = {-EPERM, -EROFS};
         for (unsigned k = 0; k < sizeof(errors) / sizeof(*errors); k++) {
             disk_reset(roles[i]); disk.open_error = errors[k];

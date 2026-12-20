@@ -8,7 +8,7 @@ static const struct { const char *path, *target; } copy_links[] = {
     {"/mnt/d/unrelated", "/mnt/d/database"},
 };
 static unsigned copy_mutations;
-static int copy_resolve_error;
+static int copy_resolve_error, copy_remote_unresolved;
 static const char *copy_follow(const char *path, char out[FM_PATH], int leaf)
 {
     for (unsigned i=0;i<sizeof(copy_links)/sizeof(*copy_links);i++) {
@@ -24,6 +24,8 @@ static int copy_link_target(void *ctx,const char *path,char out[FM_PATH])
 {
     (void)ctx;
     if (copy_resolve_error) return -copy_resolve_error;
+    /* A network provider answers EOPNOTSUPP for a link its server resolves. */
+    if (copy_remote_unresolved && path[0]=='/' && path[1]=='/') return -EOPNOTSUPP;
     for (unsigned i=0;i<sizeof(copy_links)/sizeof(*copy_links);i++) if (!strcmp(path,copy_links[i].path)) {
         strcpy(out,copy_links[i].target); return 0;
     }
@@ -57,7 +59,7 @@ static struct fm_vfs copy_fixture(void)
     struct fm_vfs fs=fake_vfs;
     fs.list=copy_list; fs.stat_path=copy_stat; fs.open=copy_open;
     fs.mkdir=copy_mkdir; fs.rename=copy_rename; fs.unlink=copy_unlink; fs.rmdir=copy_rmdir;
-    fs.link_target=copy_link_target; copy_mutations=0; copy_resolve_error=0;
+    fs.link_target=copy_link_target; copy_mutations=0; copy_resolve_error=0; copy_remote_unresolved=0;
     return fs;
 }
 static void copy_subtree_tests(void)
@@ -83,8 +85,8 @@ static void copy_subtree_tests(void)
         assert(!copy_mutations && !j->completed && !j->created_count && !j->bytes);
         char title[80],text[DU_DIALOG_TEXT],expected[DU_DIALOG_TEXT]; int icon;
         assert(fm_job_report(j,title,sizeof(title),text,sizeof(text),&icon));
-        const char *source=j->frames[j->depth-1].source;
-        snprintf(expected,sizeof(expected),"Cannot copy %s: The destination folder is a subfolder of the source folder.",fm_basename(source));
+        /* Review r1 finding 2: the item the user selected, not a link met inside it. */
+        snprintf(expected,sizeof(expected),"Cannot copy %s: The destination folder is a subfolder of the source folder.",fm_basename(refused[i].source));
         assert(!strcmp(title,"Error Copying File or Folder") && !strcmp(text,expected) && icon==DU_DLG_ICON_ERROR);
         assert(fake_lookup("/mnt/d/data/save.dat")>=0 && fake_lookup("/system/readme.txt")>=0);
         fm_job_destroy(j); fake_assert_clean(); assert(!copy_mutations);
@@ -105,6 +107,23 @@ static void copy_subtree_tests(void)
     fs=copy_fixture(); copy_resolve_error=EACCES;
     assert(!fm_job_start(j,&fs,FM_COPY,unrelated,1,"/mnt/d/data/sub")); finish(j);
     assert(j->state==FM_FAILED && j->error==EACCES && !copy_mutations && !j->subtree);
+    fm_job_destroy(j); fake_assert_clean();
+    /* Review r1 finding 1: a folder on a network share holding a junction its
+     * server resolves (EOPNOTSUPP from the provider) copies to a local folder;
+     * on its own server an overlap cannot be ruled out and the copy stops
+     * before any write. */
+    fs=copy_fixture(); copy_remote_unresolved=1;
+    fake_create("//srv",FM_DIR); fake_create("//srv/share",FM_DIR);
+    int remote=fake_create("//srv/share/folder",FM_DIR); assert(remote>=0);
+    fake_nodes[remote].meta.attributes|=FM_ATTR_REPARSE;
+    fake_file("//srv/share/folder/game.dat",5,9); fake_create("//srv/share/other",FM_DIR);
+    char *network[]={"//srv/share/folder"};
+    assert(!fm_job_start(j,&fs,FM_COPY,network,1,"/mnt/d/data/sub")); finish(j);
+    assert(j->state==FM_DONE && !j->subtree && copy_mutations);
+    same("//srv/share/folder/game.dat","/mnt/d/data/sub/folder/game.dat");
+    fm_job_destroy(j); copy_mutations=0;
+    assert(!fm_job_start(j,&fs,FM_COPY,network,1,"//srv/share/other")); finish(j);
+    assert(j->state==FM_FAILED && j->error==EOPNOTSUPP && !copy_mutations && !j->subtree);
     fm_job_destroy(j); fake_assert_clean(); free(j);
     puts("PASS fx-isofollow Files: junction/symbolic/ancestor/nested/destination links refuse subtrees before all writes; unrelated copy succeeds");
 }

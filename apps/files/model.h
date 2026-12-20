@@ -270,6 +270,7 @@ struct fm_job {
     /* fx-isofollow: count-pass preflight, before creating any copy output. */
     char resolved_destination[FM_PATH];
     int subtree;
+    int destination_unresolved;   /* fx-isofollow review r1: a remote link on the destination path the provider cannot resolve */
     /* links: junctions inside a moved folder (fx-ntfsreparse, review L7). */
     struct fm_totals { uint64_t bytes; unsigned items, links; } *totals;
     struct fm_meta property_meta;
