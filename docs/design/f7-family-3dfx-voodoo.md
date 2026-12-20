@@ -1,5 +1,21 @@
 # 3dfx Voodoo family (f7-28)
 
+## fx-tdfxfin Part 4: original initialization continuation (2026-12-20)
+
+The next dependency closure is the complete original per-chip register
+bring-up and information/sizing routines in pinned Glide
+[`cvg/init`](https://github.com/sezero/glide/tree/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/cvg/init)
+and `sst1/init/initvg`. The original `info.c` renders and reads the owned
+LFB to measure memory; its chip-specific branches must execute rather than
+using the former common transcription. Keep instance-local sum tables,
+checked register/LFB/configuration access, original retry counts and the
+owner's latched errors and bounded waits. Clock arithmetic crosses the
+existing hash-checked original PLL table service; it grants no additional
+device authority. Source adaptations and verification are recorded in
+`third_party/glide3x/ciuki/PATCHES.md` and the Part 4 report. This work does
+not itself establish physical qualification or close explicit multisample,
+arbitrary LFB event capture or inherited active SLI/AA admission.
+
 Review round 2 supersedes the implementation status in the initial research
 and Review round 1 checkpoints below. The family now nominates a reduced
 `R3D_UNQUALIFIED` direct-register backend. It remains software-only until the

@@ -292,6 +292,9 @@ static void custom_selection(const char *path)
     assert(info.dac == VOODOO_DAC_INI && info.fbi_mb == 4 && info.tmus == 2);
     assert(!owner.ini && !owner.board.ini && owner.state == VOODOO_IDLE && !owner.fullscreen && !live_allocations);
     assert(!vm_enable(&m));
+    /* The sample deliberately has no 30 MHz low-power entry. A completed
+     * platform handback must not claim that absent PLL was programmed. */
+    assert(owner.board.grx_pll.khz == 16000u);
     writes = m.init_enable_writes;
     assert(query(&display, &info, sizeof(info) - 1) == -22 && writes == m.init_enable_writes);
     assert(!cm_voodoo_glide_window());

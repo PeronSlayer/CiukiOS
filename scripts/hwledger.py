@@ -459,6 +459,8 @@ FAMILIES = [
           "Part 2 ports original built-in indexed DAC/PLL/video-mode programming and selects custom-only DAC clients before detection; "
           "Part 3 ports 40 complete original per-chip rendering/idle/reset/resolution/gamma-table/relay and CVG FIFO/LFB/silicon/delay/monitor functions, "
           "with bounded checked accesses, native register-model fault sweeps and canonical no-FPU target checks; "
+          "Part 4 ports 43 further complete original register/information/sizing/clock/buffer/shutdown and SLI-detection functions, "
+          "preserving per-chip probes, retry/revision policy, optional INI shutdown entries and checked settling intervals; "
           "whole remaining initialization and exact arbitrary LFB store events remain incomplete",
           "partial", "fx-voodoo12 round 3: WineD3D over the board's Mesa 6.2.1 fxMesa as Direct3D's second adapter (DirectDraw "
           "non-display device, D3D8/9 adapter 1), feature level 6 (Voodoo2) / 5 (Voodoo Graphics) from the measured GL strings, "

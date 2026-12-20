@@ -84,15 +84,17 @@ static char *ini_token(struct cg_ini *c, char *text, const char *delimiters)
     if (*p) *p = 0;
     return start;
 }
-/* scanf %i with checked range/full token consumption. Original numeric
+/* scanf %i/%u with checked range/full token consumption. Original numeric
  * records are 32-bit int/FxU32; memcpy avoids aliasing unsigned fields. */
 static int ini_scan(const char *text, const char *format, void *out)
 {
-    if (strcmp(format, "%i")) return 0;
+    if (!text || !format || !out) return 0;
+    int decimal_unsigned = !strcmp(format, "%u");
+    if (!decimal_unsigned && strcmp(format, "%i")) return 0;
     int negative = *text == '-';
     if (*text == '-' || *text == '+') text++;
     unsigned base = 10;
-    if (*text == '0') {
+    if (!decimal_unsigned && *text == '0') {
         base = 8;
         if (text[1] == 'x' || text[1] == 'X') { base = 16; text += 2; }
     }
@@ -104,7 +106,7 @@ static int ini_scan(const char *text, const char *format, void *out)
         if (digit >= base || value > (UINT32_MAX - digit) / base) return 0;
         value = value * base + digit; text++;
     }
-    if (text == start || (negative && value > 0x80000000u)) return 0;
+    if (text == start || (!decimal_unsigned && negative && value > 0x80000000u)) return 0;
     if (negative) value = 0u - value;
     memcpy(out, &value, sizeof(value));
     return 1;

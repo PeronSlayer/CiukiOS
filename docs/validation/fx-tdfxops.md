@@ -762,3 +762,35 @@ Explicit multisample GL/WGL semantics, remaining whole original register/
 information/video/shutdown initialization, exact arbitrary LFB pointer
 access events and inherited live SLI/AA adoption are still incomplete.
 The family tiers are retained. This section does not claim lane completion.
+
+## fx-tdfxfin Part 4: original register, information and clock lifecycle
+
+The kernel compilation views retain 43 additional complete original
+per-chip Glide functions (83 total): register bring-up/shutdown, the
+information and memory-sizing dependency closure, clock selection and
+video-mode/clock wrappers, CVG buffer allocation and SLI detection. Their corresponding
+transcriptions are removed. Original source identities and every platform
+adaptation are recorded in Glide's `ciuki/PATCHES.md` (Part 4),
+`UPSTREAM.json`, and
+[tdfx-ddx-port.md](../design/tdfx-ddx-port.md#fx-tdfxfin-part-4-original-register-and-information-lifecycle).
+
+The native fixture extends to 56 operation/variant cases and 2844 injected
+access failures, plus configured/cached information, unsigned conversion,
+per-chip mixed-revision policy and optional shutdown-clock scenarios.
+All four original allocation layouts retain their 0/0/1/2 field values;
+the 2C0Z/2C1Z alias is intentional. Invalid counts and a peer request
+without authority are refused. Configured SLI cannot admit a one-board
+owner as a working pair.
+Missing optional INI entries retain their original false return. The
+platform's SST-1 handback requires a separate register/relay/idle proof and
+does not claim a missing 30 MHz program succeeded. Mandatory DAC settling
+keeps independent supervision before the next ordinary wait interval.
+Exact commands/results and default-policy/i386/H1 reruns are in the Part 4
+section of `build/codex/tdfxfin-report.md`; the host model does not qualify
+physical timing, memory, raster behavior or an OS image.
+
+Remaining implementation: full original video/buffer/timing selection and
+floating-point gamma entry points/arithmetic, exact returned-pointer LFB
+events, explicit multisample GL/WGL semantics and inherited live SLI/AA
+adoption. The existing one-board Voodoo1/2 resource authority is unchanged.
+Support tiers are retained; this section makes no lane-completeness claim.

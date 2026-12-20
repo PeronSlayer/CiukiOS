@@ -1,5 +1,85 @@
 # Kernel compilation views of pinned Glide h5
 
+## fx-tdfxfin Part 4: original register, information and clock lifecycle (2026-12-20)
+
+Pin: sezero/glide `2f226f0f9225ce8ee83e6a4a7042981e719d19ee`. The same
+hash-checking `generate_init.py` now retains 43 more complete per-chip
+functions (83 total in the two generated views). Original files and
+`SHA256SUMS` are unchanged. Each original unit's notice is retained.
+
+| Source under `glide3x/cvg/init` or `glide3x/sst1/init/initvg` | Additional original functions |
+| --- | --- |
+| `sst1init.c` (both) | `sst1InitRegisters`, `sst1InitShutdown` |
+| `info.c` (both) | `readAndSum4x4`, `drawTriangle`, `initSumTables`, `unDither`, `getTmuConfigData`, `sense`, `sst1InitGetTmuMemory`, `sst1InitGetTmuInfo`, `fbiMemSize`, `sst1InitGetFbiInfo`, `sst1InitGetDeviceInfo`, `sst1InitFillDeviceInfo` |
+| `dac.c` (both) | `sst1InitCalcGrxClk`, `sst1InitGrxClk` |
+| `video.c` (both) | `sst1InitSetVidMode`, `sst1InitSetVidClk`, `sst1InitSetGrxClk` |
+| `video.c` (CVG) | `sst1InitAllocBuffers`, `sst1InitAllocBuffersDirect` |
+| `sli.c` (both) | `sst1InitSliDetect` |
+| `sli.c` (CVG) | `sst1InitSliPaired` |
+
+Additional platform adaptations:
+
+- Map original information records to the private board record, including
+  legacy memory-speed fields and original DAC type. Sum tables remain
+  board-local; their existing 16-bit cells exactly hold the original
+  domain (-1 and 0..255). Replace original direct LFB/texture lvalues with
+  owned offset services, preserving 16-bit sizing stores and paired reads.
+  The original 640x480/800x600 timing objects come from the existing
+  hash-checked timing table conversion. No probe rasterizer is substituted.
+- Original DAC detect and programmer callees reach the already retained
+  complete per-chip DAC bodies through their existing checked services.
+  Floating clock operands cross the existing original-search integer PLL
+  boundary as kHz. No new PLL search or frequency approximation is added;
+  arbitrary runtime PLL computation remains outside this closure.
+- `pciOpen`/`pciClose` and physical unmapping become owner lifecycle
+  boundaries: the binding already holds PCI/BAR authority and releases it
+  after shutdown. Snoop reset writes are allowed only at 44h/48h and only
+  with zero. VCLK disable is likewise zero-only. PCI revision comes from
+  the immutable discovered identity. The independent single-board owner
+  supplies one authorized board, with no second-board token. Original
+  proxy/peer branches remain; an attempted absent-peer shutdown fails
+  rather than claiming success. This adds no Voodoo1/2 paired-board support.
+- SLI detection caches belong to the board. The actual original chip
+  distinction is retained: SST-1 rejects unlike TMU revisions; CVG's
+  original disabled revision restriction stays disabled upstream. Original
+  user overrides, cached-information return and five-attempt sizing retry
+  are retained. The wrapper faults if a required original function fails.
+  The checked numeric service additionally handles the original `%u`
+  decimal scans, retaining `%i` base inference, bounded output and
+  unchanged destinations on conversion failure.
+  Missing optional INI clock entries remain an original false result,
+  distinct from latched access failure. CVG shutdown's original warning
+  and continuation without a 30 MHz INI entry remain operational.
+  SST-1's original shutdown still returns false in that case. Its existing
+  platform policy permits handback only after separately proving reset/
+  blank video, disabled refresh, VGA relay, cleared graphics/PCI reset and
+  idle. A matching clock program that fails cannot take this exception.
+  No original return is changed and no absent PLL programming is claimed.
+- Original CVG buffer allocation retains all four 2C0Z/2C1Z/3C0Z/3C1Z
+  logical layouts and invalid-count refusal. The original header shares
+  encoding zero between 2C0Z/2C1Z; the other two encodings are one and two.
+  The original peer callback bracket remains resource-checked.
+- Unsigned register-mask literals eliminate upstream signed-shift UB
+  (including `0x1ff << 23`) without changing bits. The generator renames
+  the original local `u` in code tokens (preserving `%u` formats) before
+  adding the context parameter, and adds
+  that parameter only to the definition, preserving recursive calls.
+- Ordinary waits keep their previous deadlines/read caps. The separate
+  DAC service supervises its mandatory 200000 settling reads at its
+  existing 500 ms bound. Its completed interval renews the next ordinary
+  wait budget while retaining clock-reversal and latched-failure checks.
+  A successful original shutdown is followed by the existing Linux sstfb
+  platform handback (VCLK disable, initEnable zero); the explicit raw
+  relay-safe fault exit remains separate.
+
+`voodoo_hw.c` removes the corresponding transcriptions and supplies live
+production callers. `sst1InitGrxClk` is compiled and directly host-tested;
+the still-transcribed full video wrapper calls the original clock setter.
+Full video initialization/timing selection and floating-point gamma entry
+points remain to be ported. Explicit multisample GL/WGL semantics, exact
+arbitrary returned-pointer LFB access events and inherited live VSA-100
+SLI/AA adoption also remain incomplete. No whole-lane completion claim.
+
 ## fx-tdfxfin Part 3: further original Voodoo1/2 init functions (2026-12-20)
 
 `generate_init.py` verifies every input against `SHA256SUMS`, preserving the

@@ -742,3 +742,55 @@ alpha-to-one and per-sample GL framebuffer integration. Exact arbitrary LFB
 pointer access events and inherited live SLI/AA adoption also require their
 own complete platform transactions; the existing refusal gates cannot be
 removed on the strength of the initialization port.
+
+## fx-tdfxfin Part 4: original register and information lifecycle
+
+The original per-chip `sst1InitRegisters` and complete `info.c` dependency
+closure now replace their kernel transcriptions, as do the original clock
+selection/mode/clock wrappers and `sst1InitShutdown`. `sli.c` supplies the
+original detection helpers on the existing single-board authority domain.
+The source/version/function inventory and every platform adaptation are in
+Glide's `ciuki/PATCHES.md` (Part 4), with provenance in `UPSTREAM.json`.
+The generator checks the original hashes and retains internal linkage.
+
+Primary comparison: pinned Glide
+[`cvg/init/sst1init.c`](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/cvg/init/sst1init.c#L421-L490),
+[`info.c`](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/cvg/init/info.c#L515-L565)
+and the SST-1
+[`info.c`](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/sst1/init/initvg/info.c#L350-L415).
+Unlike the former common transcription, these preserve each chip's memory
+tests, register defaults, cache and TMU-revision policy. Sized LFB accesses
+and owned PCI/reset/clock services supply the platform boundary. Original
+unsigned `%u` scans use decimal conversion, as distinct from `%i` base
+inference ([C11 N1570, 7.21.6.2](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf));
+bounded conversion refuses overflow without changing its destination.
+
+The original DAC programmer supervises its mandatory 200000 settling reads
+with the existing 500 ms interval; completion renews the next ordinary
+200 ms wait while preserving monotonicity and failure latching. A missing
+optional INI clock entry remains a false return for the original caller,
+so CVG shutdown can execute its warning-and-continue branch. Real access
+errors retain authority and take the existing relay-safe fault exit.
+SST-1's different original false return for a missing 30 MHz INI entry is
+retained too. The platform preserves its existing optional low-power-clock
+policy only after a separate register/relay/idle proof. A matching program
+that runs and fails cannot take that exception, and a missing clock is
+never reported as programmed.
+
+Original CVG `sst1InitAllocBuffers{,Direct}` also replaces the buffer-count
+transcription. The primary
+[`video.c:703–770`](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/cvg/init/video.c#L703-L770)
+and
+[`sst1init.h:257–262`](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/cvg/init/sst1init.h#L252-L264)
+define four logical layouts with register values 0/0/1/2: 2C0Z and 2C1Z
+deliberately share a field encoding. Execute all four original allocation
+branches and preserve refusal for invalid combinations. This is a whole
+source-method replacement, with no claimed two-color encoding defect.
+
+Full video initialization/timing selection and floating-point gamma entry
+points remain unported. The original host-verified PLL table remains the
+clock arithmetic boundary; arbitrary runtime PLL computation is not newly
+implemented. Exact returned-pointer LFB events, explicit multisample
+GL/WGL state/per-sample semantics and inherited live SLI/AA adoption remain
+open. The Part 4 report separates those implementation gaps from sandbox
+verification exclusions; no support tier or hardware claim is promoted.

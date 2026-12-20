@@ -265,7 +265,7 @@ class VoodooOwner(unittest.TestCase):
              '-Wno-unused-parameter', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
              '-I', ROOT, '-I', ROOT / 'src/kernel/include',
              ROOT / 'tests/host/voodoo_init_test.c', '-lm', '-o', binary])
-        run([binary])
+        run([binary, GLIDE / 'glide3x/cvg/init/voodoo2.ini'])
         names = subprocess.check_output(['nm', '-g', '--defined-only', binary], text=True)
         self.assertNotRegex(names, r'\b(?:vinit_|sst1Init)')
         print('original init: nm original functions have internal linkage PASS', flush=True)
@@ -346,7 +346,7 @@ class VoodooOwner(unittest.TestCase):
         # the checked platform adapter instead of transcribed cfg() calls.
         for chip in ('sst1', 'cvg'):
             original = (GLIDE / f'ciuki/gen/init_{chip}_upstream.h').read_text()
-            written.update('VD_PCI_' + name for name in
+            written.update(('VD_PCI_' + name).replace('BUS_SNOOP_', 'BUS_SNOOP') for name in
                            re.findall(r'vinit_config_write\(u, SST1_PCI_(\w+)', original))
         self.assertEqual(allowed, written)
         self.assertEqual(allowed, {'VD_PCI_INIT_ENABLE', 'VD_PCI_BUS_SNOOP0', 'VD_PCI_BUS_SNOOP1', 'VD_PCI_SIPROCESS',

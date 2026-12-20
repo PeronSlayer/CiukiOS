@@ -9,12 +9,19 @@ import sys
 from generate_ini import ROOT, read, replace
 
 COMMON = {
-    'sst1init.c': ('sst1InitRenderingRegisters',),
+    'sst1init.c': ('sst1InitRegisters', 'sst1InitRenderingRegisters', 'sst1InitShutdown'),
+    'dac.c': ('sst1InitCalcGrxClk', 'sst1InitGrxClk'),
+    'info.c': ('readAndSum4x4', 'drawTriangle', 'initSumTables', 'unDither',
+               'getTmuConfigData', 'sense', 'sst1InitGetTmuMemory',
+               'sst1InitGetTmuInfo', 'fbiMemSize', 'sst1InitGetFbiInfo',
+               'sst1InitGetDeviceInfo', 'sst1InitFillDeviceInfo'),
     'util.c': ('sst1InitIdle', 'sst1InitIdleLoop', 'sst1InitIdleFBI',
                'sst1InitIdleFBINoNOP', 'sst1InitReturnStatus',
                'sst1InitClearSwapPending', 'sst1InitVgaPassCtrl', 'sst1InitResetTmus'),
-    'video.c': ('sst1InitSetResolution',),
+    'video.c': ('sst1InitSetResolution', 'sst1InitSetVidMode',
+                'sst1InitSetVidClk', 'sst1InitSetGrxClk'),
     'gamma.c': ('sst1InitGammaTable',),
+    'sli.c': ('sst1InitSliDetect',),
 }
 CVG = {
     'util.c': ('sst1InitIdleNoNOP', 'sst1InitPciFifoIdleLoop', 'sst1InitResetFbi',
@@ -24,7 +31,9 @@ CVG = {
                'sst1InitLfbUnlock', 'sst1InitLfbUnlockDirect',
                'sst1InitMeasureSiProcess', 'sst1InitCalcTClkDelay',
                'sst1InitCheckTmuMemConst', 'sst1InitDrawRectUsingTris'),
-    'video.c': ('sst1InitVideoShutdown', 'sst1InitSetClkDelays', 'sst1InitMonitorDetect'),
+    'video.c': ('sst1InitVideoShutdown', 'sst1InitSetClkDelays', 'sst1InitMonitorDetect',
+                'sst1InitAllocBuffersDirect', 'sst1InitAllocBuffers'),
+    'sli.c': ('sst1InitSliPaired',),
 }
 FIELDS = {
     'tmuInit0': 'tmu_init0', 'tmuInit1': 'tmu_init1',
@@ -33,12 +42,20 @@ FIELDS = {
     'fbiCmdFifoEn': 'cmdfifo', 'fbiMemSize': 'fbi_mem_mb',
     'fbiNandTree': 'nand_tree', 'fbiNorTree': 'nor_tree', 'numberTmus': 'tmus',
     'fbiBoardID': 'board_id', 'fbiGrxClkFreq': 'grx_mhz', 'monitorDetected': 'monitor',
+    'fbiRevision': 'revision', 'fbiConfig': 'fbi_config', 'tmuConfig': 'tmu_config',
+    'tmuRevision': 'tmu_revision', 'tmuFab': 'tmu_fab', 'tmuMemSize': 'tmu_mem_mb',
+    'fbiMemSpeed': 'fbi_mem_speed', 'sstSliDetect': 'sli_detected',
+    'sliDetected': 'sli_detected', 'sliPaired': 'sli_paired',
+    'initGrxClkDone': 'grx_done', 'fbiInitEnable': 'init_enable',
+    'fbiDacType': 'original_dac', 'fbiVideoDacType': 'original_dac',
+    'tmuClkFixed': 'tmu_clock_fixed', 'tmuMemSpeed': 'tmu_mem_speed',
+    'grxClkFreq': 'grx_mhz', 'tmuGrxClkFreq': 'tmu_grx_mhz',
 }
 
 
 def body(source, name):
     match = re.search(r'(?m)^(?:(?:static|FX_ENTRY|FX_EXPORT)\s+)*'
-                      r'(?:void|FxBool|FxU32)\s+(?:(?:FX_CSTYLE|FX_CALL)\s+)?' +
+                      r'(?:void|int|FxBool|FxU32)\s+(?:(?:FX_CSTYLE|FX_CALL)\s+)?' +
                       name + r'\s*\([^;]*?\)\s*\{', source)
     if not match:
         raise ValueError('missing original function: ' + name)
@@ -59,6 +76,11 @@ def render(chip):
         'SST1_PCI_INIT_ENABLE': '#define SST1_PCI_INIT_ENABLE 0x40u',
         'SST1_PCI_VCLK_ENABLE': '#define SST1_PCI_VCLK_ENABLE 0xc0u',
         'SST1_PCI_SIPROCESS': '#define SST1_PCI_SIPROCESS 0x54u',
+        'SST1_PCI_VCLK_DISABLE': '#define SST1_PCI_VCLK_DISABLE 0xe0u',
+        'SST1_PCI_BUS_SNOOP0': '#define SST1_PCI_BUS_SNOOP0 0x44u',
+        'SST1_PCI_BUS_SNOOP1': '#define SST1_PCI_BUS_SNOOP1 0x48u',
+        'SST1_PCI_BUS_SNOOP_0': '#define SST1_PCI_BUS_SNOOP_0 0x44u',
+        'SST1_PCI_BUS_SNOOP_1': '#define SST1_PCI_BUS_SNOOP_1 0x48u',
     })
     regs = read('glide3x/cvg/incsrc/cvgregs.h' if chip == 'cvg' else header_paths[0])
     vertex = regs[regs.index('typedef struct vertex_Rec'):regs.index('} vtxRec;') + len('} vtxRec;')]
@@ -82,17 +104,91 @@ def render(chip):
         notices.append('/* Original source: ' + directory + '/' + file + ' */\n' + source[:source.index('#undef FX_DLL_ENABLE')])
         for name in group:
             b = body(source, name)
+            if re.search(r'\bFxU32 u;', b):
+                # The local u collides with the explicit context. Rename
+                # code tokens only: %u scanf formats are part of the API.
+                b = re.sub(r'(?P<keep>/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\])*")|\bu\b',
+                           lambda m: m[0] if m['keep'] else 'config_value', b, flags=re.S)
             b = re.sub(r'^(?:(?:static|FX_ENTRY|FX_EXPORT)\s+)*', 'static __attribute__((unused, noinline)) ', b)
-            b = b.replace('FX_CSTYLE ', '').replace('FX_CALL ', '')
+            b = re.sub(r'\b(?:FX_CSTYLE|FX_CALL)\s+', '', b)
+            if name == 'sst1InitShutdown':
+                b = re.sub(r'(?:volatile )?Sst[Rr]egs \*sstMaster = \(Sst[Rr]egs \*\) sstbase;',
+                           'void *sstMaster = sstbase;', b)
+                b = re.sub(r'(?:volatile )?Sst[Rr]egs \*sstSlave(?: = [^;]*)?;',
+                           'void *sstSlave = u->slave;', b)
+                b = re.sub(r'(?:volatile )?Sst[Rr]egs \*sstPtr;', 'void *sstPtr;', b)
+                b = b.replace('sstSlave = (SstRegs *) sst1CurrentBoard->sliSlaveVirtAddr;',
+                              'sstSlave = u->slave;')
+                b = b.replace('(FxU32 *) sstPtr', 'sstPtr')
+                b = b.replace('sst1InitShutdownSli(', 'vinit_shutdown_sli(u, ')
+                b = b.replace('pciClose();', '/* PCI authority is released by the owner after shutdown. */')
+                b = re.sub(r'pciUnmapPhysical\([^;]+;',
+                           '/* BAR authority is released by the owner after shutdown. */', b)
+                b = b.replace('clearBoardInfo = FXTRUE;', 'u->b->sli_checked = false;')
+            if name in ('sst1InitSliPaired', 'sst1InitSliDetect'):
+                b = b.replace('SstRegs* sst = (SstRegs *) sstbase;', '')
+                b = b.replace('volatile Sstregs *sst;', '')
+                b = b.replace('sst = (Sstregs *) sstbase;', '')
+                b = b.replace('boardsInSystem', 'u->board_count')
+                b = b.replace('PCI_REVISION_ID', 'VINIT_PCI_REVISION')
+                b = b.replace('static int firstTime = 1;', '')
+                b = b.replace('if(firstTime)', 'if(!u->b->sli_checked)')
+                b = b.replace('firstTime = 0;', 'u->b->sli_checked = true;')
+                field = 'sliPaired' if chip == 'cvg' else 'sliDetected'
+                b = b.replace('static FxU32 ' + field + ' = 0;', '')
+                if chip == 'sst1' or name == 'sst1InitSliPaired':
+                    b = re.sub(r'\b' + field + r'\b', 'u->b->' + ('sli_paired' if chip == 'cvg' else 'sli_detected'), b)
+            if name == 'drawTriangle':
+                b = re.sub(r'(?:volatile )?Sst[Rr]egs \*sst', 'void *sstbase', b)
+            b = b.replace('drawTriangle(sst,', 'drawTriangle(sstbase,')
             b = re.sub(r'(?m)^\s*(?:volatile )?Sst[Rr]egs \*sst = \(Sst[Rr]egs \*\) sstbase;', '', b)
             b = re.sub(r'(?m)^\s*SstRegs \*slaveSst = \(SstRegs \*\) sst1CurrentBoard->sliSlaveVirtAddr;', '', b)
-            b = b.replace('if(!sst)', 'if(!sstbase)')
+            b = b.replace('if(!sst)', 'if(!vinit_check(u, sstbase))')
             b = b.replace('sst1InitCheckBoard(', 'vinit_check(u, ')
             b = b.replace('sst1InitSliSlaveVirtAddr', 'u->slave').replace('sst1InitSliEnabled', 'u->sli')
             b = b.replace('sst1CurrentBoard->sliSlaveVirtAddr', 'u->slave')
             b = b.replace('sst1CurrentBoard->set32', 'u->set32')
             for old, new in FIELDS.items():
                 b = b.replace('sst1CurrentBoard->' + old, 'u->b->' + new)
+                b = b.replace('info->' + old, 'info->' + new)
+            b = b.replace('sst1DeviceInfoStruct', 'struct voodoo_board')
+            b = b.replace('sst1InitUseVoodooFile', '(u->b->ini != NULL)')
+            b = re.sub(r'\biniDac\b', '(u->b->ini ? u->b->ini->iniDac : NULL)', b)
+            b = re.sub(r'\b(rb_tbl|g_tbl)\b', r'u->b->\1', b)
+            b = b.replace('sst1ClkTimingStruct', 'struct voodoo_init_clock')
+            b = b.replace('sst1InitDacDetect(sstbase)', '(!dac_detect(u->b))')
+            b = b.replace('sst1InitComputeClkParams(16.0f, &sstGrxClk)',
+                          'vinit_clock(u, 16000u, &sstGrxClk)')
+            b = b.replace('sst1InitComputeClkParams((float) 16.0, &sstGrxClk)',
+                          'vinit_clock(u, 16000u, &sstGrxClk)')
+            b = b.replace('sst1InitComputeClkParams((float) 30.0, &sstGrxClk)',
+                          'vinit_clock(u, 30000u, &sstGrxClk)')
+            b = re.sub(r'sst1InitComputeClkParams\(\(float\) (u->b->grx_mhz),',
+                       r'vinit_clock(u, vinit_mhz(u, \1),', b)
+            b = b.replace('float vidClkFreq', 'uint32_t vidClkFreq')
+            b = b.replace('sst1InitComputeClkParams(vidClkFreq,', 'vinit_clock(u, vidClkFreq,')
+            for operation, kind in (('GrxClk', 'CG_INI_MEMCLOCK'), ('VidClk', 'CG_INI_VIDEO')):
+                for variant in ('INI', 'ATT', 'ICS'):
+                    b = b.replace('sst1InitSet' + operation + variant + '(sstbase,',
+                                  'vinit_program(u, ' + kind + ',')
+            for variant in ('INI', 'ATT', 'ICS'):
+                b = b.replace('sst1InitSetVidMode' + variant + '(sstbase, video16BPP)',
+                              'vinit_mode(u, video16BPP)')
+            b = b.replace('boardsInSystem', 'u->board_count')
+            b = b.replace('(FxU32 *)sst1BoardInfo[i-1].virtAddr[0]', 'vinit_board_token(u, i-1)')
+            b = b.replace('sst1BoardInfo', 'u->b')
+            b = b.replace('pciOpen();', '/* PCI authority is already held by the owner. */')
+            b = b.replace('&SST_VREZ_640X480_60', '&u->timing640')
+            b = b.replace('&SST_VREZ_800X600_60', '&u->timing800')
+            b = re.sub(r'(?m)^\s*volatile unsigned short \*lfbptr = \(unsigned short \*\) sstbase;', '', b)
+            b = b.replace('LFB_PUTPIXEL(', 'vinit_lfb_put(u, ')
+            b = b.replace('LFB_GETPIXEL(', 'vinit_lfb_get(u, ')
+            b = re.sub(r'IGET\(sstbase\[(.*)\]\)', r'vinit_read(u, sstbase, (\1) * 4u)', b)
+            b = b.replace('FxU32 *texAddr = (tmu<<(21-2)) + (FxU32 *)SST_TEX_ADDRESS(sst);',
+                          'uint32_t texAddr = 0x800000u + (tmu << 21);')
+            b = re.sub(r'texAddr\[0\] = (SENSE[012]);', r'vinit_write(u, sstbase, texAddr, \1);', b)
+            if name == 'sst1InitGetTmuInfo':
+                b = b.replace('FxU32 trev;', 'FxU32 trev __attribute__((unused));')
             b = b.replace('initIdleEnabled', 'u->idle_enabled')
             b = b.replace('GETENV(', 'vinit_getenv(u, ')
             b = b.replace('SSCANF(', 'ini_scan(')
@@ -102,6 +198,7 @@ def render(chip):
             b = b.replace('sst1CurrentBoard->fbiVideoWidth', 'u->b->mode->width')
             for old, new in (('vBackPorch', 'vback'), ('hBackPorch', 'hback'), ('hSyncOn', 'hsync_on')):
                 b = b.replace('sst1CurrentBoard->fbiVideoStruct->' + old, 'u->b->mode->' + new)
+            b = re.sub(r'\bsst1CurrentBoard\b', 'u->b', b)
             b = b.replace('volatile FxU32 *texAddr;', 'uint32_t texAddr;')
             b = re.sub(r'\(([012])<<\(21-2\)\) \+ \(FxU32 \*\) SST_TEX_ADDRESS\(sst\)',
                        r'(0x800000u + (\1u << 21))', b)
@@ -109,15 +206,16 @@ def render(chip):
             # MMIO operands become offsets within the already owned BAR.
             b = re.sub(r'SST_TREX\(sst,([^)]*)\)->(\w+)',
                        lambda m: 'VINIT_TMU(' + m[1] + ', ' + m[2] + ')', b)
-            operand = r'(?:sst|slaveSst)->([\w.]+)(\[[^]]+\])?'
+            operand = r'(?:sst|slaveSst|sstMaster|sstPtr)->([\w.]+)(\[[^]]+\])?'
             b = re.sub(r'IGET\((' + operand + r')\)',
-                       lambda m: 'vinit_read(u, ' + ('u->slave' if m[1].startswith('slaveSst') else 'sstbase') +
+                       lambda m: 'vinit_read(u, ' + ('u->slave' if m[1].startswith('slaveSst') else 'sstPtr' if m[1].startswith('sstPtr') else 'sstbase') +
                        ', VINIT_OFFSET(' + m[2] + ')'+ (' + sizeof(FxU32)*(' + m[3][1:-1] + ')' if m[3] else '') + ')', b)
             b = re.sub(r'ISET\((' + operand + r'),',
-                       lambda m: 'vinit_write(u, ' + ('u->slave' if m[1].startswith('slaveSst') else 'sstbase') +
+                       lambda m: 'vinit_write(u, ' + ('u->slave' if m[1].startswith('slaveSst') else 'sstPtr' if m[1].startswith('sstPtr') else 'sstbase') +
                        ', VINIT_OFFSET(' + m[2] + ')' + (' + sizeof(FxU32)*(' + m[3][1:-1] + ')' if m[3] else '') + ',', b)
             b = re.sub(r'ISET\(VINIT_TMU\(([^,]+), ([^)]+)\),', r'vinit_write(u, sstbase, VINIT_TMU(\1, \2),', b)
             b = b.replace('ISET(*(FxI32 *) (0xf00000 + (long) sstbase),', 'vinit_write(u, sstbase, 0xf00000u,')
+            b = b.replace('ISET(*(long *) (0xf00000 + (long) sstbase),', 'vinit_write(u, sstbase, 0xf00000u,')
             b = b.replace('PCICFG_WR(', 'vinit_config_write(u, ')
             b = re.sub(r'PCICFG_RD\(([^,]+), ([^)]+)\)', r'\2 = vinit_config_read(u, \1)', b)
             b = b.replace('sst1VideoTimingStruct', 'struct voodoo_init_timing')
@@ -173,10 +271,11 @@ def render(chip):
                          r'\b(?P<name>' + '|'.join(names) + r')\s*\(')
             b = re.sub(namespace, lambda m: m[0] if m['keep'] else
                        'vinit_' + chip + '_' + m['name'] + '(u, ', b, flags=re.S)
-            b = replace(b, 'vinit_' + chip + '_' + name + '(u, ',
-                        'vinit_' + chip + '_' + name + '(struct voodoo_init *u, ')
+            b = b.replace('vinit_' + chip + '_' + name + '(u, ',
+                          'vinit_' + chip + '_' + name + '(struct voodoo_init *u, ', 1)
             b = re.sub(r'FxU32\s*\*\s*sstbase', 'void *sstbase', b)
-            b = b.replace('{', '{\n    (void)sstbase;', 1)
+            if re.search(r'\bsstbase\b', b[:b.index('{')]):
+                b = b.replace('{', '{\n    (void)sstbase;', 1)
             # Ensure no original MMIO expression silently bypassed the seam.
             code = re.sub(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"', '', b, flags=re.S)
             if re.search(r'\b(?:ISET|IGET|PCICFG_\w+|sst1CurrentBoard|sst|slaveSst)\b', code):
@@ -190,23 +289,27 @@ def render(chip):
         if name not in definitions:
             raise ValueError('missing constant ' + name)
         constants.append(name)
-        for dependency in re.findall(r'\b(?:SST\w+|COLOR\w+)\b', definitions[name].split(name, 1)[1]):
+        for dependency in re.findall(r'\b(?:SST\w+|COLOR\w+|SENSE\d|XY_ONE)\b', definitions[name].split(name, 1)[1]):
             constant(dependency)
-    for name in sorted(set(re.findall(r'\b(?:SST\w+|COLOR\w+)\b', code))):
+    for name in sorted(set(re.findall(r'\b(?:SST\w+|COLOR\w+|SENSE\d|XY_ONE)\b', code))):
         constant(name)
+    # Register masks are unsigned bit patterns, including bit 31. Upstream
+    # uses signed literals in several defaults (e.g. 0x1ff << 23).
+    for name in constants:
+        definitions[name] = re.sub(r'\b(0x[0-9a-fA-F]+|[0-9]+)(?=\s*<<)', r'\1u', definitions[name])
     prefix = 'vinit_' + chip
     parts = [*notices,
              '/* MODIFIED by CiukiOS on 2026-12-20, GLIDE license 3.2(d):\n'
              ' * complete original initialization bodies and register declarations;\n'
              ' * checked owned accesses, explicit board state and bounded waits.\n'
              ' * See ciuki/PATCHES.md; original vendored bytes are unchanged. */',
-             '#define BIT(n) (1u << (n))', vertex, declaration,
+             '#define BIT(n) (1u << (n))', '#define FXBIT(n) (1u << (n))', vertex, declaration,
              '#define VINIT_OFFSET(field) ((uint32_t)offsetof(' + prefix + '_registers, field))',
              '#define VINIT_TMU(n, field) ((0x800u << (n)) + VINIT_OFFSET(field))',
              *[definitions[name] for name in constants],
              *[b[:b.index('{')].rstrip() + ';' for b in bodies], *bodies,
              *['#undef ' + name for name in constants],
-             '#undef BIT\n#undef VINIT_OFFSET\n#undef VINIT_TMU']
+             '#undef BIT\n#undef FXBIT\n#undef VINIT_OFFSET\n#undef VINIT_TMU']
     return '\n'.join(line.rstrip() for line in '\n'.join(parts).splitlines()) + '\n'
 
 

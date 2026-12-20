@@ -12,13 +12,14 @@
  * Differences from upstream, all of them bounds: every busy-wait has a
  * clock deadline and a read cap (upstream loops forever); a failed wait
  * marks the board faulted and later calls only perform the relay-safe
- * exit; environment-variable overrides are absent (their defaults apply);
- * SLI is absent (one board). Built-in DAC detection and custom INI clock/mode
+ * exit; settings come from the copied original INI, with no process
+ * environment access. SLI is absent (one board). Built-in DAC detection and custom INI clock/mode
  * transactions, rendering defaults, idle/reset, resolution, gamma tables,
  * FIFO/LFB/relay and Voodoo2 silicon/delay/monitor routines now execute
  * complete original source through checked kernel callbacks. Register
- * bring-up, information/memory sizing, full video setup and shutdown still
- * contain transcriptions; whole initialization remains incomplete.
+ * bring-up, information/memory sizing, clock wrappers and shutdown also
+ * execute complete original functions. Full video setup/timing selection
+ * and floating-point gamma entry points remain incomplete.
  * Pure with respect to the kernel: all hardware access goes through
  * struct voodoo_io, so the host tests drive the same code on a chip model. */
 #ifndef CIUKI_VOODOO_HW_H
@@ -84,9 +85,13 @@ struct voodoo_board {
     /* sst1DeviceInfoStruct fields the owner keeps */
     uint32_t fbi_mem_mb, fbi_config, board_id, tmus, tmu_mem_mb[3], tmu_config, tmu_revision, tmu_fab[3];
     uint32_t tmu_init0[3], tmu_init1[3];
+    uint32_t fbi_mem_speed, sli_detected, sli_paired;
+    uint32_t original_dac, tmu_clock_fixed, tmu_mem_speed;
+    bool sli_checked;
     uint32_t pass_enable, pass_disable;      /* vgaPassthruEnable / vgaPassthruDisable */
     uint32_t fbi_init6;                      /* write-only shadow (sst1CurrentBoard->fbiInit6) */
     uint32_t grx_mhz;
+    uint32_t tmu_grx_mhz;
     bool grx_done;
     /* session video (sst1InitVideoBuffers) */
     const struct voodoo_mode *mode;
