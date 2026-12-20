@@ -209,6 +209,7 @@ typedef void (*WindowExposuresProcPtr)(WindowPtr, struct _Region *, struct _Regi
 typedef int (*ValidateTreeProcPtr)(WindowPtr, WindowPtr, VTKind);
 typedef void (*PostValidateTreeProcPtr)(WindowPtr, WindowPtr, VTKind);
 typedef void (*ClipNotifyProcPtr)(WindowPtr, int, int);
+typedef Bool (*DestroyWindowProcPtr)(WindowPtr);
 /* xproto X11/Xdefs.h (the X server's OSTimePtr and handler types):
  * "typedef struct timeval **OSTimePtr;" and
  * "typedef void (*BlockHandlerProcPtr)(pointer, OSTimePtr, pointer);".
@@ -264,7 +265,7 @@ typedef struct _CursorStub {
     int refcnt;
 } CursorRec, *CursorPtr;
 typedef struct _PictureStub *PicturePtr;
-typedef struct _XvPort *XvPortPtr;
+typedef struct _XvPortRec *XvPortPtr;
 typedef struct _XvAdaptor *XvAdaptorPtr;
 typedef struct _XvImage *XvImagePtr;
 pointer exaGetPixmapDriverPrivate(PixmapPtr);
@@ -483,6 +484,7 @@ typedef struct _DrawableStub {
  * The historic DevUnion slots are distinct from 1.7.7's keyed DIX privates. */
 struct _WindowStub {
     DrawableRec drawable;
+    PrivateRec *devPrivates;
     RegionRec clipList;
     DevUnion legacyPrivates[XDDX_LEGACY_PRIVATES];
     WindowPtr parent, firstChild, nextSib;
@@ -545,6 +547,7 @@ typedef struct _Screen {
     PostValidateTreeProcPtr PostValidateTree;
     ClipNotifyProcPtr ClipNotify;
     Bool (*SetCursorPosition)(ScreenPtr, int, int, Bool);
+    DestroyWindowProcPtr DestroyWindow;
 } ScreenRec;
 typedef struct { ScreenPtr screens[MAXSCREENS]; int numScreens; } ScreenInfo;
 typedef struct { unsigned short red, green, blue; } LOCO;
@@ -711,6 +714,7 @@ void xf86UnMapVidMem(int screenNum, pointer base, unsigned long size);
 void ErrorF(const char *format, ...) _X_ATTRIBUTE_PRINTF(1, 2);
 void FatalError(const char *format, ...) _X_ATTRIBUTE_PRINTF(1, 2);
 Atom MakeAtom(const char *string, unsigned length, Bool makeit);
+const char *NameForAtom(Atom atom);
 void NoopDDA(void); /* dix.h */
 void UpdateCurrentTime(void); /* dix.h */
 PixmapPtr GetScratchPixmapHeader(ScreenPtr,int,int,int,int,int,void *);

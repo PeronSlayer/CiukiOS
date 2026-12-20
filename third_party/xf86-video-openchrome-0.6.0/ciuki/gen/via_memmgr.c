@@ -37,6 +37,8 @@
 
 #include "drm_fourcc.h"
 #include "via_driver.h"
+#include "via_screen.h"
+#include "xddx.h"
 #ifdef HAVE_DRI
 #include "via_drm.h"
 #else
@@ -122,7 +124,15 @@ drm_bo_alloc_surface(ScrnInfoPtr pScrn, unsigned int width, unsigned int height,
         pitch = ALIGN_TO(width * cpp, alignment);
     }
     if (height > UINT_MAX / pitch) return NULL;
-    obj = drm_bo_alloc(pScrn, pitch * height, alignment, domain);
+    VIAPtr via=VIAPTR(pScrn);
+    const struct xddx_services *sv=xddx_current ? xddx_current->sv : NULL;
+    if (via->directRenderingType==DRI_1 && via->native_dri_borrowed &&
+        sv && sv->vram_claim && !via->drmmode.front_bo &&
+        width==(unsigned)pScrn->virtualX && height==(unsigned)pScrn->virtualY &&
+        domain==TTM_PL_FLAG_VRAM)
+        obj=viaNativeFrontBo(pScrn,pitch*height);
+    else
+        obj = drm_bo_alloc(pScrn, pitch * height, alignment, domain);
     if (obj && !obj->pitch)
         obj->pitch = pitch;
     return obj;
@@ -162,8 +172,7 @@ drm_bo_alloc(ScrnInfoPtr pScrn, unsigned int size, unsigned int alignment, int d
                 ret = drmCommandWriteRead(pVia->drmmode.fd, DRM_VIA_ALLOCMEM,
                                             &drm, sizeof(drm_via_mem_t));
                 if (!ret && (size == drm.size)) {
-                    if (domain == TTM_PL_FLAG_VRAM)
-                        drm.offset -= pVia->FBFreeStart;
+                    /* Linux returns an absolute framebuffer offset. */
                     obj->offset = ALIGN_TO(drm.offset, alignment);
                     obj->handle = drm.index;
                     obj->domain = domain;
@@ -210,6 +219,15 @@ drm_bo_alloc(ScrnInfoPtr pScrn, unsigned int size, unsigned int alignment, int d
             obj = NULL;
         };
     }
+    if (obj && obj->domain==TTM_PL_FLAG_VRAM && pVia->directRenderingType!=DRI_2) {
+        if (viaNativeBoClaim(pScrn,obj)) obj->native_claimed=TRUE;
+        else {
+            /* Unpublished allocation. Keep backing if the actual allocator
+             * refuses its release; a generic fault cannot make it reusable. */
+            drm_bo_free(pScrn,obj);
+            obj=NULL;
+        }
+    }
     return obj;
 }
 
@@ -221,7 +239,7 @@ drm_bo_map(ScrnInfoPtr pScrn, struct buffer_object *obj)
 #ifndef HAVE_DRI
     if (pVia->directRenderingType != DRI_NONE) return NULL;
 #endif
-    if (!obj || !obj->size) return NULL;
+    if (!obj || !obj->size || obj->native_allocator_released) return NULL;
     if (obj->ptr) return obj->ptr;
     if (pVia->directRenderingType == DRI_2) {
         obj->ptr = mmap(0, obj->size, PROT_READ | PROT_WRITE,
@@ -270,8 +288,13 @@ drm_bo_free(ScrnInfoPtr pScrn, struct buffer_object *obj)
     VIAPtr pVia = VIAPTR(pScrn);
 
     if (obj) {
+        if (obj->native_claimed && (obj->native_front || pVia->directRenderingType!=DRI_1)) {
+            if (!viaNativeBoRelease(pScrn,obj)) return;
+            obj->native_claimed=FALSE;
+        } else if (obj->native_claimed && !viaNativeBoIdle(pScrn)) return;
         drm_bo_unmap(pScrn, obj);
         DEBUG(ErrorF("Freed %lu (pool %d)\n", obj->offset, obj->domain));
+        if (obj->native_front) { free(obj); return; }
         switch (obj->domain) {
         case TTM_PL_FLAG_VRAM:
         case TTM_PL_FLAG_TT:
@@ -283,22 +306,39 @@ drm_bo_free(ScrnInfoPtr pScrn, struct buffer_object *obj)
             } else if (pVia->directRenderingType == DRI_1) {
                 drm_via_mem_t drm;
 
+                if (!obj->native_allocator_released) {
                 drm.index = obj->handle;
                 if (drmCommandWrite(pVia->drmmode.fd, DRM_VIA_FREEMEM,
                                     &drm, sizeof(drm_via_mem_t)) < 0)
-                    ErrorF("DRM failed to free for handle %lu.\n", obj->handle);
+                {
+                    if (xddx_current && !xddx_current->fault)
+                        xddx_current->fault="openchrome_bo_free_failed";
+                    pVia->native_vt_failed=TRUE;
+                    return;
+                }
+                obj->native_allocator_released=TRUE;
+                }
             } else  if (pVia->directRenderingType == DRI_2) {
                 struct drm_gem_close close;
 
                 close.handle = obj->handle;
                 if (drmIoctl(pVia->drmmode.fd, DRM_IOCTL_GEM_CLOSE, &close) < 0)
-                    ErrorF("DRM failed to free for handle %lu.\n", obj->handle);
+                {
+                    if (xddx_current && !xddx_current->fault)
+                        xddx_current->fault="openchrome_bo_free_failed";
+                    pVia->native_vt_failed=TRUE;
+                    return;
+                }
 #endif
             }
             break;
 
         default:
             break;
+        }
+        if (obj->native_claimed) {
+            if (!viaNativeBoRelease(pScrn,obj)) return;
+            obj->native_claimed=FALSE;
         }
         free(obj);
     }

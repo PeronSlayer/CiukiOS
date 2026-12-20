@@ -415,7 +415,6 @@ def native_ddx_objects(hdir, common, peers):
     libdrm = ROOT / "third_party/libdrm-2.4.110"
     sources = [*shared["server_sources"](), vendor / "ciuki/radeon_drm_transport.c",
                vendor / "ciuki/gen/libdrm_mode.c",
-               vendor / "ciuki/gen/libdrm_legacy.c",
                vendor / "ciuki/radeon_wait.c",
                vendor / "ciuki/radeon_present.c", vendor / "ciuki/radeon_shadow.c", vendor / "ciuki/gen/radeon_kms.c",
                vendor / "ciuki/gen/radeon_accel.c",

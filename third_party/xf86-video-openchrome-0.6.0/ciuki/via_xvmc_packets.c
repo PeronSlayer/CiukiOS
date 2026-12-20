@@ -1,0 +1,164 @@
+/* Whole upstream MPEG encoders on bounded copied-batch storage.
+ * No resource authority, raw MMIO map or device algorithm lives here.
+ * SPDX-License-Identifier: MIT */
+#include "via_xvmc_packets.h"
+#include <string.h>
+typedef uint32_t CARD32;
+typedef uint8_t CARD8;
+
+static uint32_t packet_tail_word(const unsigned char *p, unsigned bytes)
+{
+    uint32_t word = 0;
+    for (unsigned i = 0; i < bytes; i++) word |= (uint32_t)p[i] << (8 * i);
+    return word;
+}
+static uint32_t packet_take_word(const unsigned char **p)
+{ uint32_t word = packet_tail_word(*p, 4); *p += 4; return word; }
+#include "gen/via_xvmc_packets_normal.h"
+#include "gen/via_xvmc_packets_pro.h"
+
+struct chrome_xvmc_packets {
+    struct chrome_xvmc_packet_io io;
+    bool pro, submitting;
+    int error;
+    union {
+        struct { NXN_XvMCLowLevel xl; NXN_ViaXvMCContext context; } normal;
+        struct { NXP_XvMCLowLevel xl; NXP_ViaXvMCContext context; uint32_t words[8192]; } pro;
+    } state;
+};
+static bool packet_ready(struct chrome_xvmc_packets *p)
+{ return p && !p->error && !p->submitting; }
+static int packet_result(struct chrome_xvmc_packets *p)
+{
+    if (!p) return -22;
+    if (!p->error && (p->pro ? p->state.pro.xl.errors : p->state.normal.xl.errors)) p->error = -5;
+    return p->error;
+}
+static int packet_submit(struct chrome_xvmc_packets *p, uint32_t *words, unsigned count, unsigned flags)
+{
+    if (!packet_ready(p)) return p ? (p->error ? p->error : -16) : -22;
+    if (!count) return 0;
+    p->submitting = true;
+    int error = p->io.submit(p->io.ctx, words, count, flags);
+    p->submitting = false;
+    if (error) p->error = error < 0 ? error : -5;
+    return p->error;
+}
+static void NXN_agpFlush(NXN_XvMCLowLevel *xl)
+{
+    if (xl->errors || packet_submit(xl->transport, xl->agp_buffer, xl->agp_pos, xl->curWaitFlags)) {
+        xl->errors = 1; return;
+    }
+    xl->agp_pos = xl->curWaitFlags = 0;
+}
+static void NXP_agpFlush(NXP_ViaCommandBuffer *cb, NXP_XvMCLowLevel *xl)
+{
+    if (xl->errors) return;
+    NXP_finish_header_agp(cb);
+    if (xl->errors || packet_submit(xl->transport, cb->buf, cb->pos, cb->waitFlags)) {
+        xl->errors = 1; return;
+    }
+    cb->pos = cb->waitFlags = 0;
+}
+struct chrome_xvmc_packets *chrome_xvmc_packets_create(bool pro, const struct chrome_xvmc_packet_io *io)
+{
+    if (!io || !io->alloc || !io->free || !io->submit) return NULL;
+    struct chrome_xvmc_packets *p = io->alloc(io->ctx, sizeof(*p));
+    if (!p) return NULL;
+    memset(p, 0, sizeof(*p)); p->io = *io; p->pro = pro;
+    if (pro) {
+        NXP_XvMCLowLevel *xl = &p->state.pro.xl;
+        xl->transport = p; xl->agpBuf.buf = p->state.pro.words;
+        xl->agpBuf.bufSize = sizeof(p->state.pro.words) / sizeof(uint32_t);
+        xl->agpBuf.owner = xl; xl->agpBuf.flushFunc = NXP_agpFlush;
+        NXP_defaultQMatrices(&p->state.pro.context);
+        p->state.pro.context.chromaIntraLoaded = p->state.pro.context.chromaNonIntraLoaded = 1;
+    } else {
+        p->state.normal.xl.transport = p;
+        NXN_defaultQMatrices(&p->state.normal.context);
+        p->state.normal.context.chromaIntraLoaded = p->state.normal.context.chromaNonIntraLoaded = 1;
+    }
+    return p;
+}
+void chrome_xvmc_packets_destroy(struct chrome_xvmc_packets *p)
+{
+    /* The callback cannot reenter destruction while it borrows the batch. */
+    if (p && !p->submitting) p->io.free(p->io.ctx, p);
+}
+int chrome_xvmc_packets_reset(struct chrome_xvmc_packets *p)
+{
+    if (!packet_ready(p)) return p ? (p->error ? p->error : -16) : -22;
+    if (p->pro) NXP_viaMpegReset(&p->state.pro.xl);
+    else NXN_viaMpegReset(&p->state.normal.xl);
+    return packet_result(p);
+}
+int chrome_xvmc_packets_stride(struct chrome_xvmc_packets *p, unsigned stride)
+{
+    if (!packet_ready(p)) return p ? (p->error ? p->error : -16) : -22;
+    if (!stride || (stride & 31) || (stride >> 3) > 65535) return -22;
+    if (p->pro) { p->state.pro.context.yStride = stride;
+        NXP_viaMpegSetSurfaceStride(&p->state.pro.xl, &p->state.pro.context); }
+    else { p->state.normal.context.yStride = stride;
+        NXN_viaMpegSetSurfaceStride(&p->state.normal.xl, &p->state.normal.context); }
+    return packet_result(p);
+}
+int chrome_xvmc_packets_surface(struct chrome_xvmc_packets *p, unsigned index,
+                               uint32_t y, uint32_t u, uint32_t v)
+{
+    if (!packet_ready(p)) return p ? (p->error ? p->error : -16) : -22;
+    if (index > 2 || ((y | u | v) & 7)) return -22;
+    if (p->pro) NXP_viaMpegSetFB(&p->state.pro.xl, index, y, u, v);
+    else NXN_viaMpegSetFB(&p->state.normal.xl, index, y, u, v);
+    return packet_result(p);
+}
+int chrome_xvmc_packets_validate_picture(unsigned width, unsigned height, const XvMCMpegControl *control)
+{
+    if (!control || !width || !height || width > UINT32_MAX - 15 || height > UINT32_MAX - 31 ||
+        control->picture_structure < 1 || control->picture_structure > 3 ||
+        control->picture_coding_type < 1 || control->picture_coding_type > 3 ||
+        (control->mpeg_coding != XVMC_MPEG_1 && control->mpeg_coding != XVMC_MPEG_2) ||
+        control->intra_dc_precision > 3 || control->FHMV_range > 15 || control->FVMV_range > 15 ||
+        control->BHMV_range > 15 || control->BVMV_range > 15) return -22;
+    unsigned mb_width = (width + 15) >> 4;
+    unsigned mb_height = control->mpeg_coding == XVMC_MPEG_2 && (control->flags & XVMC_PROGRESSIVE_SEQUENCE) ?
+        2 * ((height + 31) >> 5) : (height + 15) >> 4;
+    if (mb_width > 255 || mb_height > 0x3fff / mb_width) return -22;
+    return 0;
+}
+int chrome_xvmc_packets_picture(struct chrome_xvmc_packets *p, unsigned width, unsigned height,
+                               const XvMCMpegControl *control, const XvMCQMatrix *matrix)
+{
+    if (!packet_ready(p)) return p ? (p->error ? p->error : -16) : -22;
+    if (chrome_xvmc_packets_validate_picture(width, height, control)) return -22;
+    /* Only copying quantizer storage belongs to this layer. Original loaded
+     * flags and register writes remain in the complete generated functions. */
+#define LOAD_MATRIX(c, name, loaded) do { if (matrix && matrix->load_##name) { \
+    memcpy((c)->name, matrix->name, sizeof((c)->name)); (c)->loaded = 0; } } while (0)
+#define LOAD_MATRICES(c) do { \
+    LOAD_MATRIX(c, intra_quantiser_matrix, intraLoaded); \
+    LOAD_MATRIX(c, non_intra_quantiser_matrix, nonIntraLoaded); \
+    LOAD_MATRIX(c, chroma_intra_quantiser_matrix, chromaIntraLoaded); \
+    LOAD_MATRIX(c, chroma_non_intra_quantiser_matrix, chromaNonIntraLoaded); } while (0)
+    if (p->pro) { LOAD_MATRICES(&p->state.pro.context);
+        NXP_viaMpegBeginPicture(&p->state.pro.xl, &p->state.pro.context, width, height, control); }
+    else { LOAD_MATRICES(&p->state.normal.context);
+        NXN_viaMpegBeginPicture(&p->state.normal.xl, &p->state.normal.context, width, height, control); }
+#undef LOAD_MATRICES
+#undef LOAD_MATRIX
+    return packet_result(p);
+}
+int chrome_xvmc_packets_slice(struct chrome_xvmc_packets *p, const void *data, size_t bytes, uint32_t code)
+{
+    if (!packet_ready(p)) return p ? (p->error ? p->error : -16) : -22;
+    if (!data || !bytes || bytes > 0x7ffffff0u) return -22;
+    if (p->pro) NXP_viaMpegWriteSlice(&p->state.pro.xl, (CARD8 *)data, (int)bytes, code);
+    else NXN_viaMpegWriteSlice(&p->state.normal.xl, (CARD8 *)data, (int)bytes, code);
+    return packet_result(p);
+}
+int chrome_xvmc_packets_flush(struct chrome_xvmc_packets *p)
+{
+    if (!packet_ready(p)) return p ? (p->error ? p->error : -16) : -22;
+    if (p->pro) NXP_agpFlush(&p->state.pro.xl.agpBuf, &p->state.pro.xl);
+    else NXN_agpFlush(&p->state.normal.xl);
+    return packet_result(p);
+}

@@ -17,7 +17,29 @@ numbers). The file is compiled twice:
 
 Without either macro the file is the upstream text plus inert guards.
 
+The fx-chromeops borrowed-master transport adds no upstream source hunk.
+`module.c:uc_via_native_ioctl` validates native kernel-only requests against
+the actual compiled `via_ioctls[]` descriptors before calling them. Type,
+record size and required input direction must match. OpenChrome uses
+CommandWrite for IOWR setup and WriteRead for IOW DMA_BLIT; those original
+native call conventions are preserved. `uc_via_version_get` reads metadata
+from the compiled upstream drm_driver. The existing copied client decoder,
+permissions, verifier and IOC_OUT policy are unchanged. This transport is
+not a client raw-pointer ABI or a DRI1/XvMC screen provider.
+
 ## `via_dri1.c`
+
+fx-chromeops canonical integration additionally corrects descriptor-page
+bounds in the complete DMA blit loop, under `CIUKI_VIA_FIXES`. Forward
+mapping does not read a nonexistent next-page pointer when its final
+descriptor exactly fills a page. Reverse unmapping starts at the last
+mapped descriptor (not the next one), selects the previous page before
+reading an exact-boundary pointer, and never forms a pointer before the
+start of a page. Descriptor contents, chain order, DMA submission and
+register programming stay upstream. ASan exposed both array overreads in
+the real DDX's multi-page offscreen snapshot; regression transfers cover
+255/256/257 and 511/512/513 descriptors with exact byte comparison and
+balanced backing. The original source remains visible in each `#else`.
 
 | New line | Guard | Change and reason |
 | --- | --- | --- |
@@ -69,3 +91,22 @@ behaviour, reproduced faithfully and recorded in
   Only the master can do it; the owner runs it once per device.
 - `via_free_sg_info` unpins all `num_pages` entries after a partial pin (the
   never-pinned entries are NULL and skipped by the service header).
+
+## fx-chromeops native IRQ and completed-DMA boundary
+
+No additional `via_dri1.c` source hunk. The existing-master transport now
+implements Linux v6.1.100 `drm_pci.c:drm_legacy_pci_irq_by_busid`'s exact
+domain/BDF match against its already authorized PCI bus ID, returning that
+master's existing routed/polled IRQ service token. The legacy IRQ-install
+service rejects negative values as well as zero before platform dispatch.
+The original DDX PM800 path exposed the absent query; malformed queries and
+negative installation have explicit regressions. Source URLs/git blobs are
+recorded in the parent UPSTREAM.json and OpenChrome design.
+
+BLIT_SYNC can observe completed DMA before the original deferred cleanup
+work has unpinned its descriptors/pages. The native DDX retirement preflight
+runs the existing bounded module poll/work service before its statistics
+snapshot. Only the module's actual completion/abort state can release pins;
+uncertain work stays retained. This is scheduling/lifetime glue, not a local
+DMA completion or GPU recovery implementation. Actual canonical VT/close
+composition tests this deferred-cleanup boundary.

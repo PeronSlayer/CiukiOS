@@ -1,0 +1,32 @@
+/* Native owner boundary for the pinned XvMC server. Private, no SDK ABI.
+ * SPDX-License-Identifier: MIT */
+#ifndef XDDX_NATIVE_XVMC_H
+#define XDDX_NATIVE_XVMC_H
+#include "xddx.h"
+/* The caller holds the existing presenter reservation across the complete
+ * bind/dispatch/cleanup operation. The callback validates that held authority
+ * and the captured display generation; it does not acquire/release a lock.
+ * retirement additionally proves that decoder/overlay/DMA
+ * work cannot still touch a resource being destroyed. It cannot reenter the
+ * server. The owner and ctx remain alive until unbind succeeds. */
+typedef bool (*xddx_xvmc_authorize)(void *ctx, uint64_t generation, bool retirement);
+int xddx_xvmc_bind(ScreenPtr, uint64_t generation, xddx_xvmc_authorize, void *ctx);
+int xddx_xvmc_unbind(ScreenPtr);
+XID xddx_xvmc_port(ScreenPtr, unsigned adaptor, unsigned port);
+bool xddx_xvmc_busy(ScreenPtr);
+/* Kernel-only copied-storage boundary. The caller holds presenter exclusion;
+ * visit is trusted server code, never a client-supplied function. Resolve the
+ * actual typed, owned child and prove owner idle before invoking it. Same-screen
+ * resource mutation, nested access and retirement refuse for the duration. No pointer
+ * to the resolved resource may escape the visit. */
+typedef int (*xddx_xvmc_visit)(ScreenPtr, void *child, bool subpicture, void *ctx);
+int xddx_xvmc_access(ScreenPtr, ClientPtr, XID child, bool subpicture, xddx_xvmc_visit, void *ctx);
+/* A decoder consumes up to three surfaces (target/past/future) atomically.
+ * Resolve every owned ID and its common parent before entering trusted code.
+ * The callback borrows the records only while the resource guard is held. */
+typedef int (*xddx_xvmc_surfaces_visit)(ScreenPtr, void *const *children, unsigned count, void *ctx);
+int xddx_xvmc_access_surfaces(ScreenPtr, ClientPtr, const XID *children, unsigned count,
+                            xddx_xvmc_surfaces_visit, void *ctx);
+/* Reset only after all screens unbind and the resource database resets. */
+void xddx_xvmc_reset(void);
+#endif

@@ -20,6 +20,8 @@
 #define HAVE_STDLIB_H 1
 #define HAVE_PCIACCESS 1
 #define HAVE_XEXTPROTO_71 1
+/* The release's configure.ac defines this unconditionally. */
+#define X_NEED_I2CSTART 1
 #define VIA_MAJOR_VERSION 0
 #define VIA_MINOR_VERSION 6
 #define VIA_PATCHLEVEL 0

@@ -1,5 +1,99 @@
 # OpenChrome 0.6.0 compilation adaptations
 
+## Final integration: resident-primary platform interface
+
+No additional generated-source patch or upstream byte change. The native
+chrome_port boundary forwards claimed resident-row admission, viewport
+adjustment and retrace to the one shared server. Its kernel adapter checks
+both source and destination against the visible or independently claimed
+resident band, and rejects the intervening DDX BO storage. Original
+VIAAdjustFrame / viaIGA1SetFBStartingAddress perform viewport programming.
+Fallible home and retrace complete before the resident claim can retire.
+Private chrome_info projects the original registered EXA maxY/memorySize
+into the resident planner. Its older native 4096-row range would otherwise
+select a span rejected by the complete DDX's maxY=2047 registration. The
+shared planner fixture uses the actual bounds, a larger aperture and a
+competing owner's claim, then copies the final admitted row both ways.
+The master binds before PreInit only; activation never overwrites that
+live platform. Integration's cursor graph registration is preserved before
+EnterVT, independently of hardware cursor dispatch's active-VT check.
+The isolated historical PIO fixture refuses the new private DDX service;
+the actual complete adapter is exercised by openchrome_kernel_test.c.
+
+## Round 2 destination correction
+
+The requested H6 defect fix changes exactly one operand in the generated
+`viaAccelMarkSync_H6`: DSTBASE_M1 receives `markerOffset >> 3`, the sync BO
+address, instead of `curMarker >> 3`. The counter still supplies the solid
+colour. This follows the pinned release's H2 marker path and H6 Copy's
+destination encoding; it is a documented bug correction, not a claim that
+a newer upstream revision fixed it. The complete original H6 function and
+the pristine release stay retained. Counter zero, seven, sign-boundary and
+wrap tests execute the emitted 1x1 BLT into guarded modeled BO storage.
+This register test alone does not establish a DRM ring or IRQ transaction.
+
+The complete generated VIA VT callbacks now track a fully saved firmware
+snapshot before desired-mode programming. `viaNativeAbortStart` requires
+the same owner's stop proof and invokes the complete original
+VIACloseScreen, with vtSema reflecting that actual snapshot. It skips only
+the absent lower-screen callback for a failure before fbScreenInit. Faults
+and private quarantine still retain all resources. The private source
+descriptor installs that abort and the qualified shared upstream output
+probe; this does not enable kernel admission or DRI1/XvMC. The full UMS
+fixture covers active CRTC VT, EXA/ARGB cursor, repeated generations,
+twelve early ScreenInit allocation cuts, refused stop, balanced abort and
+successful re-entry. No hardware reset or recovery recipe is substituted.
+
+## Operational Round 2
+
+The original `src/via_driver.c` remains pristine. The exact-match generator
+now connects its complete packed ShadowFB path to the single server's
+1.7.7 Shadow/Damage provider: front-BO pitch/extent, fallible zeroed storage,
+checked bank bounds, paired ownership checks and retention until VT restore.
+It no longer silently clears ShadowFB when setup fails. Shadow resize and
+the driver's absent CRTC rotation shadows still need implementation.
+
+Its complete `VIAEnterVT_internal` body is compiled under the private
+`VIAEnterVT_core` name and called by a scoped owned-VT wrapper. Checked
+callback failures stop EnterVT/LeaveVT; an owned AWAY restore can reach the
+original video/engine functions, and all other AWAY calls still refuse.
+`native_vt_entering` is private VIARec storage, cleared on every return.
+Failed owned VT calls latch `native_vt_failed`; clearing the server fault
+does not authorize hardware access or resource retirement.
+No DRI path or register sequence is replaced.
+
+`chrome_port.{c,h}` is a private source boundary to the existing owner:
+captured lease generation, the release's DriverRec, BAR0/BAR1/BLT mapping,
+the common I2C/DDC services and BAR1 wait supervision. It cannot nominate
+itself or manufacture GPU stop/recovery. The canonical builder and admission
+guard remain unchanged; full DRI1/XvMC/owner/recovery is outstanding.
+
+Additional upstream candidates were inspected under the Round 2 authority.
+Versions, immutable URLs and SHA-256 are in `UPSTREAM.json` under
+`operational_round_2.research_candidates` and in the family design document.
+0.6.403 removed the empty rotation hooks; 0.2.906 explicitly refuses the
+broken early mono cursor; 0.2.904's legacy refresh path does not implement
+the later CRTC scanout BO hooks. None is substituted or copied into the
+runtime import. A working adapter to the 0.6.0 records has not been established.
+The earlier 0.2.903 cursor source was subsequently identified: it contains
+the complete original 32-pixel mono path at 0x2d0–0x2e0, predating that
+broken path. Its exact pin/hash is recorded too. A BO/per-output-record/VT
+adapter and checked lifetime qualification are still missing; it is not
+silently treated as the 0.6.0 CRTC cursor implementation.
+
+## Operational dependency audit
+
+`ciuki/config.h` now defines `X_NEED_I2CSTART`, as 0.6.0 `configure.ac:171`
+does unconditionally. Without it the release's custom GPIO bus omits its
+Start callback and fails the pinned 1.7.7 server's complete-callback check.
+No DDX register code changes: `via_i2c.c` and `via_vgahw.c` remain whole
+release functions. The new register fixture covers SR26, SR31, custom SR2C
+GPIO and the P4M800PRO simple SR2C bus, ACK/NACK, clock-stretch expiry,
+frozen clock, checked transport failure, allocation cuts and bus cleanup.
+The common server's I7/I8 view adaptations propagate failures rather than
+accept a synthetic pin read as success. Production owner admission remains
+open; this profile correction does not enable another family's probes.
+
 No upstream file is modified. `upstream/` is the complete release extraction;
 `xf86-video-openchrome-0.6.0.tar.bz2` is the exact release archive.
 `SHA256SUMS` and `UPSTREAM.json` cover both. `ciuki/generate.py --check`
@@ -246,3 +340,413 @@ not change the non-DRI X server profile described in items 1 and 6.
     additions `xf86Priv.h` and the two EXT GLX visual aliases resolve server
     vocabulary once in xddx. This does not activate the separate X video
     DRI/XvMC frontend; libchromeXvMC is conditional on that frontend's use.
+
+30. fx-chromeops Round 2 continuation imports the complete MIT/X11
+    `release_0_2_903` `src/via_cursor.c`, revision
+    `5063876175292aa25b2fda2b38b494fe28a0ad32`, from
+    <https://github.com/X11Libre/xf86-video-openchrome/blob/5063876175292aa25b2fda2b38b494fe28a0ad32/src/via_cursor.c>.
+    Pristine source is `supplemental/0.2.903/via_cursor.c`, SHA-256
+    `4e6fa757745d4684037806a079814f023683d540ff2f953f0dd4f2ae02395508`.
+    `ciuki/mono_view.py` authenticates it and generates the complete
+    `via_cursor_mono.c` with private names and records. Replace the old
+    untracked top-of-VRAM reservation with one 4 KiB BO; preserve all
+    original register sequences and image formats. The 256-byte upload
+    and 4 KiB VT snapshot have distinct extents. Check ownership, mappings,
+    allocation and every register access. Failed operations retain BO,
+    record and saved image under the existing private VT quarantine.
+    `via_cursor.c` supplies lifetime glue and typed panel metadata;
+    `via_fp.c` derives it only from its actual active LVDS output and mode.
+    The position/scaling arithmetic remains the old source's algorithm.
+    The complete 0.6.0 VT callbacks save the mono cursor after video save
+    and restore it before video restore, matching the same 0.2.903
+    revision's `via_driver.c`. No cursor code includes another `.c` file;
+    the target all-object link/nm audit checks its exports before collection.
+31. Cast the H2/H6 MarkSync fixed-colour ROP to CARD32 before shifting
+    by 24, preserving `0xf0000000` without signed-shift undefined
+    behaviour. The register-model fixture now invokes the actual marker
+    routines at ordinary and wrapping counters. H2 emits markerOffset;
+    H6 emits curMarker rounded to eight bytes, outside that marker BO at
+    the checked counters.
+    This is explicit negative qualification. No local correction or AGP
+    completion claim is introduced; complete H6 AGP admission stays open.
+    The immutable 0.6.403 candidate
+    `9721ba4664902dc3a5f3cc0f142195dbab57b925/src/via_exa_h6.c`
+    (<https://github.com/X11Libre/xf86-video-openchrome/blob/9721ba4664902dc3a5f3cc0f142195dbab57b925/src/via_exa_h6.c>),
+    SHA-256 `ff7e12cbef43af9d6becbd6eb26b6ee4ef5fc5d58c85755244928bef8dcd203b`,
+    retains that destination. The same revision's `src/via_ums.c`
+    (<https://github.com/X11Libre/xf86-video-openchrome/blob/9721ba4664902dc3a5f3cc0f142195dbab57b925/src/via_ums.c>),
+    SHA-256 `c29c23917d4b4062dc716c32e9870fc66c6b9a2b5e4c4b0afa239d0aff2f6f07`,
+    contains initialization but no complete hang/DMA/display/client restore
+    transaction. Neither research candidate is imported into runtime code.
+32. `via_memmgr.c` retains the complete 0.6.0 allocation/map/free paths.
+    Paired private `xddx_services.vram_claim/vram_release` callbacks authorize
+    the exact selected VRAM interval before publication/retirement. A refused
+    unpublished UMS claim frees its original linear record; a refused live
+    release retains the BO and latches the checked fault. This prevents a
+    later Xv BO from overlapping the existing 3D heap. Ports without either
+    callback retain their prior allocator behavior; a half provider refuses.
+    `via_screen.c` supplies only this authorization, with no device sequence.
+    The kernel `unichrome/ddx.c` adapter supplies registry/VMM/VGA/PCI/clock
+    services under the existing owner's generation and presenter. The normal
+    UNICHROM.CKM recipe now imports `chrome_port_*` from the DDX on the one
+    kernel server. Drawing/cursor/DPMS dispatch uses original callbacks.
+    The native Copy activation probe restores saved pixels after completion;
+    depth-24 Solid still refuses as upstream and uses common software fallback.
+    This is operational 2D nomination. Full DRI1/XvMC, rotation, hang recovery
+    and complete same-owner WGL/DOS qualification are separate open obligations.
+    Repeated vgaHW font-window mappings borrow the exact retained live VGA
+    lease; they never create a second claim. The actual kernel fixture checks
+    alias reuse, required VMM-map failure rollback and upstream VGA fallback.
+
+33. Round 2 checked DRI offscreen continuation compiles the complete generated
+    `src/via_dri.c`, including its original `viaDRIFBMemcpy`,
+    `viaDRIOffscreenSave`, `viaDRIOffscreenRestore` and
+    `VIADRIRingBufferCleanup` bodies. It supersedes item 29's pristine-source
+    include at the master wrapper; the release archive/extraction stay intact.
+    The private master includes this same generated view and uses its generated
+    VIARec, retaining only its existing `uc_via_master_*` boundary. No second
+    master or successful DRI1/XvMC screen provider is introduced.
+
+    Correct the restore address to the same 16-byte alignment used by save.
+    Track snapshot BO identity, byte extent and offset; refuse changed backing,
+    duplicate snapshots, invalid extents and failed maps/allocations. Successful
+    DMA save now balances its BO map. A failed transfer retains the snapshot and
+    mapped BO and latches private VT quarantine instead of falling through to a
+    CPU copy while DMA can still own the memory. Retry preserves both original
+    DMA_BLIT/BLIT_SYNC loops and commands, adding a shared 500 ms transaction
+    budget and 4096-iteration bound, including frozen clocks. Check before and
+    after each command, so a late successful answer cannot hide an overrun.
+    Retain ring-active
+    metadata when STOP fails; a void return is not a stop proof. Original VT
+    callbacks check the fault after DRI stop/save/restore and before unlocking
+    or firmware restore; absent SAREA refuses before ctxOwner access.
+
+    `via_dri_lifetime.h` is checked platform lifetime glue, with no register
+    algorithm. `openchrome_dri_offscreen_test.c` runs the whole functions on
+    the actual existing VIA master/Linux module and independent DMA model:
+    16 alignment residues, CPU/DMA, guards, balanced maps, allocation/map/BO
+    cuts, both retry bounds, uncertain completion retention and ring stop
+    refusal. Fixture-only disposal follows real module drain and never lifts
+    production quarantine. Target compilation covers the full HAVE_DRI
+    via_dri/via_driver views; nm checks coexistence with the included-source
+    master. Complete DRI1/XvMC screen/VT qualification remains open.
+
+34. Round 2 DMA-backing/close continuation keeps those whole 0.6.0 functions.
+    DMA offscreen snapshots now use paired native `dma_alloc`/`dma_free`
+    callbacks, through the existing VIA platform's actual pinned runs and bus
+    resolver. Record DMA/CPU provenance and exact allocation extent. A failed
+    map or final release retains a DMA allocation when its provider refuses
+    release; clearing a fault never makes the retained image disposable.
+    CPU-only snapshots keep the original allocator. Missing DMA backing is a
+    checked refusal, never an ordinary-heap success. The kernel checks the
+    captured generation, outstanding pins/staging, loss and failed unpin;
+    live DDX runs prevent master retirement. Normal master frees cannot retire
+    a DDX-owned run.
+
+    Actual HAVE_DRI EnterVT/LeaveVT/CloseScreen now validate the real DRI
+    screen/context/SAREA before any mode/video/engine traffic. The single
+    shared server still refuses absent DRI1 screen services. CloseScreen's
+    checked guards also apply with HAVE_DRI; run its whole DRI LeaveVT before
+    freeing the acceleration storage that LeaveVT uses. The missing-provider
+    fixture selects complete actual functions from the generated view, with
+    no successful replacement screen/lock/SAREA callback. This is negative
+    lifetime evidence, not successful complete DRI initialization or handback.
+
+    Compile the complete conditional `via_xvmc.c`, using the pinned server's
+    complete `xf86xvpriv.h` and existing XvMC protocol constants. Remove only
+    its unused dristruct.h include in the generated view. No native XvMC
+    resource/decoder frontend is invented or admitted by this source audit.
+    The conditional KMS unit's strdup uses the existing native xstrdup
+    allocator; target compilation is not KMS runtime admission.
+## fx-chromeops: complete shared XvMC server dependency
+
+No additional VIA register/decoder implementation is substituted. Shared
+xorg-server 1.7.7 whole `Xext/xvmc.c`, `xf86xvmc.c` and DIX records now run
+on the native resource database and copied extension dispatcher. Pinned
+videoproto 2.3.2 supplies complete protocol headers. Shared PATCHES MC1-MC3
+document native owner authority, resource/reply transactions and screen
+rollback. The VIA DRI1 provider, checked actual XvMC callbacks and secure
+libchromeXvMC frontend remain unconnected; no raw client MMIO is admitted.
+
+## fx-chromeops: existing-master native libdrm transport
+
+No additional OpenChrome source transformation. The master wrapper lends
+its already-open VIA module file and exact SAREA to the single shared
+libdrm core. Its private transport pins that master across descriptors and
+views, checks the owner's generation for operations/retirement, and returns
+errors for absent core/context/frontend services. Actual module descriptors
+validate native command type/size/input direction, preserving the release's
+CommandWrite IOWR initializers and WriteRead IOW DMA_BLIT sync result.
+The host fixture uses actual libdrm/module/ring/IRQ/DMA functions; it never
+substitutes successful DRIScreenInit, context or decoder callbacks.
+
+Additional rotation research pins are recorded in UPSTREAM.json: immutable
+`e3b0eb8c41e6aefd7cde2d9fa726e2ead433a2fc/src/via_display.c`
+has no CRTC shadow/rotation implementation; `release_0_2_903/src/via_shadow.c`
+also disables its 24-bpp rotating function. Neither is imported as a device
+implementation or substituted for the required CRTC BO/scanout path.
+
+## fx-chromeops: existing-master DRI1 screen and actual VT (34)
+
+Keep the complete 0.6.0 DRI unit and real lifecycle callbacks. Use the
+upstream kernel-swap personality for the native synchronous copied ioctl
+owner. The existing master has already executed this unit's actual
+kernel/AGP/map/IRQ/ring initialization. A checked transport attachment lends
+those exact results to the DDX VIARec; it does not initialize another
+module/master, clear its SAREA, restart a live ring or give away its AGP
+allocation. Only a sole-module-file generation with an existing borrowed
+server context can attach. A borrowed AGP view stays with the original
+master through DDX CloseScreen; the original master performs its teardown.
+
+Linux returns absolute VRAM allocation offsets. Preserve those offsets for
+a nonzero native heap instead of subtracting FBFreeStart before mapping the
+full aperture. Check actual native GLX registration and release its copied
+input pointer vector. Check FinishScreenInit/offscreen allocation. Close
+frees a retained, completed DMA snapshot before its BO, uninstalls the IRQ
+while the descriptor is live, then closes the DRI screen before destroying
+its info. Failed screen cleanup retains its info. This supersedes the older
+missing-screen-only evidence; it does not claim a secure XvMC frontend or
+complete kernel/WGL/DOS integration. Actual DDX DRI1 screen/finish and
+EnterVT/LeaveVT/CloseScreen are host-tested against the existing master and
+whole module, including original IGA2 save/restore and real DMA snapshots.
+
+For a borrowed master, FinishScreenInit keeps the already installed IRQ
+instead of attempting to install it a second time. Correct the release's
+inverted libdrm IRQ-uninstall result check, clear the installed flag only
+on success, and quarantine a failed stop before freeing the DRI info.
+The outer actual CloseScreen also checks that result before invoking its
+lower close callback. The host fixture includes an IRQ-enabled positive
+profile and a refused-uninstall retention cut; its final forced disposal
+uses an independent real module stop and is not a production recovery API.
+
+## fx-chromeops: canonical borrowed DRI master and scanout (35)
+
+Compile the complete DRI1 and XvMC server units in the canonical port.
+The kernel lends its one actual master/transport before PreInit. For this
+composition the master defers IRQ/ring initialization to the original DDX
+FinishScreenInit, after the original VT snapshot. Keep an already installed
+borrowed IRQ; install a deferred one through the original function.
+The master consults actual ring state during final cleanup.
+
+The first native DRI1 screen front BO borrows the exact active fbdev lease
+at offset zero instead of taking pixels from the offscreen DRM heap. Every
+other DDX VRAM allocation uses the complete release allocator, then claims
+its exact registry extent before publication. A claim refusal releases only
+that unpublished allocation. BO records retain the allocation/lease kind;
+free checks lease release and actual allocator failure before dropping the
+record. No address translation or hardware register sequence is invented.
+DRI BO free proves engine idle before returning its allocator storage, then
+releases its VRAM lease. A refused allocator free keeps both; a refused
+lease release records that the allocator was already freed, so retry cannot
+free its handle twice. Such retained records cannot be mapped. Failure
+latches the private VT quarantine. The canonical fixture injects both cuts;
+its forced disposal after an independent module stop is not recovery.
+
+Live native client files/pins/staging refuse screen retirement before VT,
+video, EXA or map teardown, with a retryable busy result. Generation/loss
+errors retain backing. The screen's borrowed descriptors retain the master
+after last-client close; display teardown closes DDX first, unbinds its
+transport, then stops the original master and releases platform mappings.
+The complete original uevent init/fini functions are common to UMS and DRI
+compilation. The Linux v6.1.100 VIA module has no KMS ioctl provider, so its
+runtime composition retains the existing UMS common-selector/missing-KMS
+personality in `via_kms_ums.c`. The full KMS unit is separately compiled and
+audited, without inventing KMS services.
+
+The combined host fixture keeps the real Mesa module's libdrm personality
+separate from the kernel server's personality, as production does. Its
+boundary localizes the complete Mesa library and retains ASan's common ELF
+registration guard, preventing double registration of one globals section.
+No sanitizer check is disabled by the test. The complete XvMC client and
+its secure decoder/copied-command boundary remain independent obligations.
+
+## fx-chromeops: actual XvMC resource callbacks (36)
+
+The complete original `via_xvmc.c` remains the device/server implementation.
+Use the pinned 1.7.7 callback's `CARD32 **` reply type in all declarations and
+definitions instead of calling signed-pointer functions through casts
+(UBSan function-type failure). Wire layout and original reply values do not
+change. Initialize all counters per generation and commit a port index only
+after both context allocations succeed. Bound it by the actual SAREA array.
+A refused surface map unwinds the unpublished BO and reply; a refused BO
+release retains its private record in the quarantined generation.
+
+Install adaptor wrappers after all per-port allocations complete. Every port
+captures the original adaptor functions, so the second port cannot capture
+the interceptor and recurse. Roll back earlier port allocations on failure,
+propagate the result from viaSetupAdaptors, and clear/free private pointers
+on cleanup and unpublished-adaptor rollback. Surface/subpicture destruction
+retains its BO/private record if the real allocator refuses release.
+
+`via_eng_regs.h` routes MPEG reads/writes through the same checked MMIO
+provider as the other register macros. `via_ums.c` defines MpegMapBase as
+MapBase+0xc00, so addresses, widths and order are unchanged. Both original
+compose-fire waits use the existing bounded video helper with the same
+predicate, and PutImage propagates display-lock refusal. Cleanup checks
+resource retirement and MPEG transport, removes its framebuffer-map name
+instead of the pre-existing register-map name, and returns the shared XvMC
+binding after the actual close wrappers have retired it.
+
+The canonical DDX/master/Mesa fixture explicitly binds the shared XvMC
+resource service in the host model, then calls the whole real VIA init and
+protocol callbacks. It exercises three generations, multi-port interceptors,
+each interceptor allocation cut, surface allocator/map refusal, original
+YUV black fill, subpicture compose disable, child retention, foreign-client
+refusal and raw client MMIO/framebuffer-map refusal. This is server-resource
+evidence. The full `src/xvmc/viaXvMC.c`, `viaLowLevel.c` and
+`viaLowLevelPro.c` secure decoder transport is still unconnected. Production
+XvMC is not advertised, and no decode, hang recovery or WGL/DOS qualification
+is inferred from these callbacks.
+
+## 37. XvMC retirement and full-size canonical Mesa continuation
+
+The original 0.6.0 device destructors and register sequences stay unchanged
+in this continuation. Shared pinned X.Org 1.7.7 MC4 runs those callbacks
+inside its existing native resource guard before DIX unlinks names. A compose
+timeout or BO-release failure retains children, context references and the
+closing client identity. Completed child cleanup is not repeated if final
+context retirement subsequently fails. The established per-port stop proof
+checks private VIA quarantine after generic transport-fault clearing.
+Actual VIA fixture cleanup now retries the original callbacks after an
+independent module stop, instead of manually freeing their private records.
+That fixture-only disposal is not a production recovery path.
+
+The canonical existing-master/Mesa fixture now uses complete 640x480 client
+layouts at RGB565/Z16 and XRGB8888/Z24, with the production owner's maximal
+remaining-heap texture plan and final guard. Actual Mesa drawing and swap,
+live-client DRI/VT/ring/SAREA, busy close and three reverse generations run
+at each depth. Source versions and all pristine hashes are unchanged. This
+does not supply the secure XvMC decoder frontend, CRTC rotation scanout,
+no-mode-change hang recovery or the combined WGL/DOS fixture.
+
+The further `openchrome_wgl_{client,backend,kernel_test}.c` fixture composes
+the actual WGL frontend/Mesa library and kernel copied dispatcher,
+unichrome_mesa_drm_driver and presenter with the canonical DDX/master. The
+native HC baseline encoder/restoration and one-pixel check are the complete
+production functions, compiled once through the backend fixture. It checks
+fullscreen/window pixels from known private-plane backing, pixel-checked
+native Copy, live-client VT, busy close and three generations at 16/32 bpp.
+Prequalified-device and authority inputs are modeled; no 3D raster/board
+qualification follows. The DOS broker remains outside this composition.
+The helper audits client inputs, included backend and main objects with nm
+before collection. TinyGL owns the sole renderer.c definition. Restore
+assertions after TinyGL's NDEBUG header so fixture setup executes. No
+production WGL, DRM or device sequence changes are introduced by this test.
+
+## DOS composition continuation (host evidence only)
+
+The canonical WGL fixture now links production `core/display.c`,
+`drivers/fbdev.c`, `vm/biosvm.c`, the existing VESA DDX (xf86-video-vesa
+2.3.0 with the shared pinned X.Org VBE helpers), and one production
+`core/registry.c`. Reused harness BIOS/registry fakes are redirected at
+their function boundaries, not substituted for the included production
+services. The display change invokes the real OpenChrome accel_ops stop.
+Live WGL clients refuse before firmware; closed-client DOS mode 13h takes
+VGA exclusively, conflicts with native restart, returns through actual
+firmware readback and publishes a new framebuffer generation. The next
+DDX/WGL generation renders again. Both depths run three cycles and retain
+the original system reservations. CPU, scheduler and BIOS execution remain
+models. No live-context DOS preservation, option-ROM or board qualification
+is inferred. Pre-collection nm checks cover broker/VESA, native kernel and
+client library compositions; independent harness mocks use private symbols.
+
+No upstream source bytes/version or production device logic changes. The
+H6 audit adds refusal fixtures for VX800/855/900, whose IDs are absent from
+Linux v6.1.100's actual via PCI table. Neither these negative fixtures nor
+the existing corrected H6 marker register model establishes H6 AGP/IRQ.
+Secure XvMC client, complete upstream rotation and hang recovery stay open.
+
+## 38. Authenticated XvMC copied storage and complete upstream waits
+
+`ciuki/via_xvmc_copy.h` is native storage glue included after the complete
+generated `via_xvmc.c`. It calls that release's unchanged `size_yuv420` /
+`size_xx44`, BO map/unmap and resource records. The shared XvMC service
+resolves the actual active client's typed child on the supplied screen,
+proves owner idle, and excludes resource mutation/reentry while the callback
+copies its checked logical interval. Missing backing, unclaimed/retired BOs,
+allocator padding and wrong clients/screens/types refuse. A full CPU memory
+barrier completes uploads/readback before later device access through the
+potentially WC framebuffer alias (Linux device-io WC ordering and GCC
+__sync_synchronize contracts; linked in the design). Target compilation
+must emit a supported integer barrier, with no external helper or FPU/SIMD.
+No device pointer
+is returned. Copy buffers belong to the trusted kernel transport; this is
+not a new public ABI or an implementation of client mmap.
+
+`ciuki/xvmc_sync_view.py` selects complete 0.6.0 `viaLowLevel.c` functions
+`viaMpegGetStatus`, `viaMpegIsBusy`, `syncMpeg` and `syncVideo`, and the active
+`syncVideo` from `viaLowLevelPro.c` (its alternative is disabled upstream).
+The MPEG functions are checked byte-identical between both libraries. Exact
+original constants come from their source and `viaLowLevel.h`. Namespace
+the functions/constants, project their used private record fields, route
+raw reads through checked MMIO and replace wall-clock sleep polling with
+monotonic bounded polling. Keep original status/error masks and normal/Pro
+register selection. The 50 ms release deadlines also have a 50,000-iteration
+cap and final fault/deadline check, so a stopped clock, late idle or synthetic
+loop exit cannot establish safety. Errors retain backing and latch existing
+VT quarantine. No device write, packet encoder or reset is replaced.
+
+Source commit/tag, URLs and complete hashes are in UPSTREAM.json and the
+design. Original archive/extraction bytes remain unchanged. The target and
+canonical host composition inspect external symbols with nm before object
+collection; the included storage view introduces one private definition.
+Tests cover both desktop depths, actual client/DIX/BO lifetimes, read/write
+guard bytes and logical end boundaries, normal/Pro offsets, decoder errors,
+busy HQV/MPEG, failed reads/maps, late deadlines, frozen clocks and failure
+retention. This closes only the copied-storage prerequisite; complete
+decoder frontend, upstream rotation/recovery and positive H6 remain open.
+
+## 39. Whole MPEG encoders and native synchronous frame
+
+`ciuki/xvmc_packets_view.py` selects complete 0.6.0 functions from
+`src/xvmc/viaLowLevel.c` and `viaLowLevelPro.c`: `viaMpegSetSurfaceStride`,
+`viaMpegSetFB`, `viaMpegBeginPicture`, `viaMpegReset`, `viaMpegWriteSlice`,
+and Pro `finish_header_agp` with its original header-5/6 framing macros.
+Keep the 8192-word buffer and original batch boundaries, reference-register
+differences, quantizer loads and slice padding. Private projected records
+carry only fields these complete functions use. All selected definitions
+are static and namespaced. Checked emit/flush guards stop a poisoned batch
+after a refused copied submission, including a flush inside a large slice.
+Pro mode is an unsigned bit pattern; widen quantizer byte shifts before
+bit 31. Replace unaligned/full-tail word loads with bounded little-endian
+byte reads; preserve exact valid bytes and padding. No register sequence
+is redrawn. Scalar arithmetic/field validation precedes buffer mutation.
+
+Native resource validation rejects an encoded macroblock height that would
+overlap the original V/U layout, independently of page-rounded allocation
+padding. P/B pictures require the corresponding owned references. The whole
+generated BeginSurface function replaces only the two unused-reference
+framebuffer-zero operands with the validated target planes for I pictures;
+its original control flow/register order remains. No client can name an
+unowned framebuffer-zero reference through this private binding.
+
+From the same release's `viaXvMC.c`, keep the complete `defaultQMatrices`,
+`XvMCBeginSurface`, both `XvMCPutSlice` functions, `XvMCFlushSurface`,
+`XvMCSyncSurface` and three plane-offset helpers. `ciuki/via_xvmc_decode.h`
+binds these to actual typed target/past/future resources under one native
+presenter transaction. Their original CPU/decoder locks borrow this enclosing
+native exclusion; native calls own a complete synchronous frame rather than
+retaining decoder ownership across requests. The original context-creation
+`useAGP` result is stored on the private context. Batches go through actual
+shared libdrm/master/module; original wait flags are honored between split
+slices. Fences use the existing original EXA sync BO after preceding copied
+batches; decoder/HQV completion still uses the original complete waits.
+Refusal, stale ownership and bounded retry/deadline failure retain every
+DIX/BO/client and private quarantine. Packet CPU storage retires after the
+module has consumed its copied batch, independently of GPU BO retirement.
+
+The host oracle checks literal normal/Pro reset, references, matrices,
+framing, slice bytes/padding, unaligned exact-end reads, buffer boundaries,
+failed submissions, OOM and reentry. The canonical model exercises actual
+resource IDs, original frontend functions and module packets. It models
+register/status transport, not MPEG decoded pixels or production recovery.
+Pre-collection nm and the canonical i686 no-FPU/SIMD audit cover the new
+definitions. This is not the complete Xlib frontend, drawable/XVideo
+application transport or both full low-level libraries. Those remain open.
+
+UPSTREAM records also identify two research-only candidates: OpenChrome
+drm-next-6.9 (legacy command handlers are `drm_invalid_op`) and the separate
+VX900 `rxrbln/via-chrome9` kernel/Gallium/UAPI tree. Exact immutable file
+hashes are recorded; no code from either is imported into runtime. Its
+rotation refusal, init-only 2D reset and reboot retention do not provide the
+missing whole-client hang recovery. No H6 positive tier is inferred.

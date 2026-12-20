@@ -1,0 +1,32 @@
+/* Private copied MPEG packet service, not an Xlib/SDK ABI. SPDX-License-Identifier: MIT */
+#ifndef CHROME_XVMC_PACKETS_H
+#define CHROME_XVMC_PACKETS_H
+#include <stddef.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include "gen/via_xvmc_vld_types.h"
+struct chrome_xvmc_packets;
+struct chrome_xvmc_packet_io {
+    void *ctx;
+    void *(*alloc)(void *, size_t);
+    void (*free)(void *, void *);
+    /* Trusted native caller only: authenticate typed references and hold
+     * presenter/owner exclusion before supplying this callback. It consumes
+     * a copied batch synchronously; it never retains words, even on failure.
+     * wait_flags are the original LL_MODE_* predicates, not an idle proof. */
+    int (*submit)(void *, const uint32_t *words, unsigned count, unsigned wait_flags);
+};
+struct chrome_xvmc_packets *chrome_xvmc_packets_create(bool pro, const struct chrome_xvmc_packet_io *);
+void chrome_xvmc_packets_destroy(struct chrome_xvmc_packets *);
+int chrome_xvmc_packets_reset(struct chrome_xvmc_packets *);
+int chrome_xvmc_packets_stride(struct chrome_xvmc_packets *, unsigned y_stride);
+int chrome_xvmc_packets_surface(struct chrome_xvmc_packets *, unsigned index,
+                               uint32_t y, uint32_t u, uint32_t v);
+int chrome_xvmc_packets_picture(struct chrome_xvmc_packets *, unsigned width, unsigned height,
+                               const XvMCMpegControl *, const XvMCQMatrix *);
+int chrome_xvmc_packets_validate_picture(unsigned width, unsigned height, const XvMCMpegControl *);
+/* A zero start_code preserves the supplied stream. Other values are the
+ * already encoded start word used by the original viaMpegWriteSlice. */
+int chrome_xvmc_packets_slice(struct chrome_xvmc_packets *, const void *, size_t bytes, uint32_t start_code);
+int chrome_xvmc_packets_flush(struct chrome_xvmc_packets *);
+#endif

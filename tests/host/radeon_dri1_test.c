@@ -64,16 +64,19 @@ FORBID(__wrap_DRILock); FORBID(__wrap_DRIUnlock);
  * fx-ddxnouveau) defines drmOpen, drmClose, drmIoctl, drmCommand*, drm
  * [Free]GetVersion and drmGetLibVersion; the DDX's references to those are
  * wrapped (test_radeon_ddx.py) and their wrappers trapped. */
-FORBID(drmAddBufs); FORBID(drmAddMap); FORBID(drmAgpAcquire);
-FORBID(drmAgpAlloc); FORBID(drmAgpBase); FORBID(drmAgpBind);
-FORBID(drmAgpDeviceId); FORBID(drmAgpEnable); FORBID(drmAgpFree);
-FORBID(drmAgpGetMode); FORBID(drmAgpRelease); FORBID(drmAgpUnbind);
-FORBID(drmAgpVendorId); FORBID(__wrap_drmClose); FORBID(__wrap_drmCommandNone);
-FORBID(__wrap_drmCommandWrite); FORBID(__wrap_drmCommandWriteRead); FORBID(drmCtlInstHandler);
-FORBID(drmCtlUninstHandler); FORBID(__wrap_drmFreeVersion); FORBID(drmGetInterruptFromBusID);
-FORBID(__wrap_drmGetLibVersion); FORBID(__wrap_drmGetVersion); FORBID(drmMap);
-FORBID(drmMapBufs); FORBID(__wrap_drmOpen); FORBID(drmScatterGatherAlloc);
-FORBID(drmScatterGatherFree); FORBID(drmUnmap); FORBID(drmUnmapBufs);
+/* fx-chromefin: whole legacy wrappers now belong to that same shared core.
+ * Linker wraps retain every refusal trap without duplicate definitions. */
+FORBID(__wrap_drmAddBufs); FORBID(__wrap_drmAddMap); FORBID(__wrap_drmAgpAcquire);
+FORBID(__wrap_drmAgpAlloc); FORBID(__wrap_drmAgpBase); FORBID(__wrap_drmAgpBind);
+FORBID(__wrap_drmAgpDeviceId); FORBID(__wrap_drmAgpEnable); FORBID(__wrap_drmAgpFree);
+FORBID(__wrap_drmAgpGetMode); FORBID(__wrap_drmAgpRelease); FORBID(__wrap_drmAgpUnbind);
+FORBID(__wrap_drmAgpVendorId); FORBID(__wrap_drmClose); FORBID(__wrap_drmCommandNone);
+FORBID(__wrap_drmCommandWrite); FORBID(__wrap_drmCommandWriteRead); FORBID(__wrap_drmCtlInstHandler);
+FORBID(__wrap_drmCtlUninstHandler); FORBID(__wrap_drmFreeVersion); FORBID(__wrap_drmGetInterruptFromBusID);
+FORBID(__wrap_drmGetLibVersion); FORBID(__wrap_drmGetVersion); FORBID(__wrap_drmMap);
+FORBID(__wrap_drmMapBufs); FORBID(__wrap_drmOpen); FORBID(__wrap_drmScatterGatherAlloc);
+FORBID(__wrap_drmScatterGatherFree); FORBID(__wrap_drmUnmap); FORBID(__wrap_drmUnmapBufs);
+FORBID(__wrap_drmDMA); FORBID(__wrap_drmIoctl);
 FORBID(RADEONEngineInit); FORBID(RADEONCPGetBuffer); FORBID(RADEONCPFlushIndirect);
 FORBID(RADEONCPStop); FORBID(RADEONCPStart); FORBID(RADEONSelectBuffer);
 FORBID(RADEONEnableBackBuffer); FORBID(RADEONDisableBackBuffer);
@@ -110,9 +113,16 @@ static void record_tests(void)
         DRIInfoPtr info = DRICreateInfoRec();
         if (n == 1) assert(!info && !live);
         else {
-            assert(info && !info->wrap.BlockHandler && !info->wrap.WakeupHandler &&
-                   !info->wrap.CopyWindow && !info->wrap.WindowExposures && !info->wrap.ValidateTree &&
-                   !info->wrap.PostValidateTree && !info->wrap.ClipNotify && !info->wrap.AdjustFrame);
+            /* The shared server now uses the complete 1.7.7 constructor,
+             * whose original defaults are real wrappers, not zero stubs. */
+            assert(info && info->wrap.BlockHandler==DRIDoBlockHandler &&
+                   info->wrap.WakeupHandler==DRIDoWakeupHandler &&
+                   info->wrap.CopyWindow==DRICopyWindow &&
+                   info->wrap.WindowExposures==DRIWindowExposures &&
+                   info->wrap.ValidateTree==DRIValidateTree &&
+                   info->wrap.PostValidateTree==DRIPostValidateTree &&
+                   info->wrap.ClipNotify==DRIClipNotify && info->wrap.AdjustFrame==DRIAdjustFrame);
+            assert(!info->TransitionTo2d && !info->TransitionTo3d && !info->SetDrawableIndex);
             info->busIdString = DRICreatePCIBusID(&instance.dev); assert(!info->busIdString);
             DRIDestroyInfoRec(info); assert(!live);
         }
@@ -246,6 +256,15 @@ static void no_screen_tests(void)
         assert(private_config == &config && !instance.fault && live == before && visual_calls == calls);
         assert(screen.CloseScreen == close_screen && descriptor == 77);
     }
+    for (int index = -1; index <= (int)XDDX_MAX_SCREENS; index += (int)XDDX_MAX_SCREENS + 1) {
+        ScreenRec invalid = {.myNum = index};
+        __real_DRICloseScreen(&invalid);
+        __real_DRILock(&invalid, 0); __real_DRIUnlock(&invalid);
+        assert(!__real_DRIGetContext(&invalid) && !__real_DRIGetSAREAPrivate(&invalid));
+        assert(!instance.fault && live == before && screen.CloseScreen == close_screen);
+    }
+    __real_DRILock(NULL, 0); __real_DRIUnlock(NULL);
+    assert(!instance.fault && live == before);
     /* GLX and the DRM library remain absent to the DDX's version gate. */
     assert(!xf86LoaderCheckSymbol("GlxSetVisualConfigs") && !xf86LoaderCheckSymbol("drmAvailable"));
     /* Unchecked upstream dereferences become a bounded refusal. */
@@ -260,6 +279,12 @@ static void no_screen_tests(void)
     instance.fault = NULL;
     assert(!__real_DRIFinishScreenInit(&screen) && instance.fault && !strcmp(instance.fault, "dri1_screen_absent"));
     assert(screen.CloseScreen == close_screen && live == before);
+    instance.fault = NULL;
+    assert(!__real_DRIGetDeviceInfo(NULL, &handle, &origin, &size, &stride, &private_size, &private_record));
+    assert(instance.fault && handle == 0x1234 && origin == 5 && size == 6 && stride == 7 &&
+           private_size == 8 && private_record == &handle);
+    instance.fault = NULL;
+    assert(!__real_DRIFinishScreenInit(NULL) && instance.fault);
     instance.fault = NULL;
     xddx_current = NULL;                  /* no bound server: still no write */
     assert(!__real_DRIFinishScreenInit(&screen));

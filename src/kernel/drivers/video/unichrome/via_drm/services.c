@@ -571,7 +571,7 @@ int ciuki_via_wait_vblank_ioctl(struct drm_device *dev, union drm_wait_vblank *v
 int ciuki_via_irq_install(struct drm_device *dev, int irq)   /* drm_irq.c:69 */
 {
     struct uc_via_device *d = dev->ciuki;
-    if (irq == 0) return -EINVAL;
+    if (irq <= 0) return -EINVAL;
     if (dev->irq_enabled) return -EBUSY;
     dev->irq_enabled = true;
     if (dev->driver->irq_preinstall) dev->driver->irq_preinstall(dev);

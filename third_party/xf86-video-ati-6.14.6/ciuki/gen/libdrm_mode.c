@@ -316,10 +316,6 @@ drm_public int drmModeAddFB2(int fd, uint32_t width, uint32_t height,
 					  buf_id, flags);
 }
 
-drm_public int drmModeRmFB(int fd, uint32_t bufferId)
-{
-	return DRM_IOCTL(fd, DRM_IOCTL_MODE_RMFB, &bufferId);
-}
 
 drm_public drmModeFBPtr drmModeGetFB(int fd, uint32_t buf)
 {

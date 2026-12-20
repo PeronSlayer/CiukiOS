@@ -1520,3 +1520,24 @@ via_lvds_init(ScrnInfoPtr pScrn)
         free(Panel);
     }
 }
+
+/* Typed adaptation of the old driver's single panel record. No register
+ * sequence here: mode/scale programming remains in via_lvds_mode_set. */
+Bool viaCursorPanel(ScrnInfoPtr scrn, int *height, int *source)
+{
+    xf86CrtcConfigPtr config = XF86_CRTC_CONFIG_PTR(scrn);
+    if (!config || !height || !source) return FALSE;
+    *height = *source = 0;
+    for (int i = 0; i < config->num_output; i++) {
+        xf86OutputPtr output = config->output[i];
+        if (output->funcs != &via_lvds_funcs || !output->crtc || !output->crtc->enabled)
+            continue;
+        ViaPanelInfoPtr panel = output->driver_private;
+        if (!panel) return FALSE;
+        if (!panel->Scale) continue;
+        int h = panel->NativeHeight, s = output->crtc->mode.VDisplay;
+        if (*height && (*height != h || *source != s)) return FALSE;
+        *height = h; *source = s;
+    }
+    return TRUE;
+}

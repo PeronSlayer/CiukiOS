@@ -113,5 +113,18 @@
     "changes": "Classic DRI2 loader uses the original GEM/CS, flink, import, tiling and blit services. Process transport retries retained UNMAPs before disposing their native/WGL device owner.",
     "evidence": "Raw archive/PE strong-symbol audit in test_mesa_radeon_gem.py; scripted and connected classic loader fixtures.",
     "shared_transport": "Gallium retains refused UNMAP records and cg_drm_retire protects/drains callback owners; shared BO-family wire descriptors use the private cm_device retry list. Native fixture covers descriptor reuse, refusal, retry and owner isolation. No upstream bytes change."
+  },
+  "xddx_legacy": {
+    "source": "xf86drm.c",
+    "sha256": "8d670706f4387b54604e6dc9902f5320b1c7ed563b6f013a071f63a90be48bd4",
+    "view": "src/kernel/drivers/video/xddx/gen/drm_legacy.c.inc",
+    "generator": "src/kernel/drivers/video/xddx/generate.py: legacy_drm_view",
+    "selection": "30 complete map, DMA-buffer, AGP, scatter/gather, IRQ, context and hardware-lock ioctl wrappers on the single shared native DRM core; includes the six additional wrappers formerly compiled by ATI",
+    "adaptations": "Native mmap/munmap and errno; page rounding and overflow/null guards; drmGetLock uses the existing bounded drmIoctl instead of restarting it forever. No successful missing ioctl or DRI screen provider. PATCHES.md",
+    "tests": [
+      "tests/host/xddx_drm_legacy_test.c",
+      "tests/host/test_openchrome_ddx.py OpenChromeDdxTests.test_shared_legacy_drm",
+      "tests/host/test_radeon_ddx.py RadeonDdxTests.test_native_legacy_drm"
+    ]
   }
 }

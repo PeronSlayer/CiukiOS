@@ -50,9 +50,24 @@ Bool xf86InitFBManagerLinear(ScreenPtr pScreen,int offset,int size)
 {
     struct xddx_screen *s=screen(pScreen);
     struct xddx *p=xddx_current;
+    /* OpenChrome initializes its BO manager before fbScreenInit publishes
+     * the root pixels. Its retained PCI maps live in the multi-aperture
+     * ledger, not the legacy fb_map slot. Only the bound framebuffer BAR
+     * proves the interval; another register or unrelated WC map cannot. */
+    uint64_t bytes=p ? p->fb_bytes : 0;
+    bool mapped=p && p->fb_map;
+    if (p && p->sv->physical_read) {
+        bool found=false;
+        for (unsigned i=0;i<32;i++)
+            if (p->maps[i].address && p->maps[i].kind==XDDX_MAP_FRAMEBUFFER &&
+                p->maps[i].physical==p->pci.bar0) {
+                if (found) return FALSE;
+                found=true; mapped=true; bytes=p->maps[i].bytes;
+            }
+    }
     if (!s || p->framebuffer_owner || s->linears || offset < 0 || size <= 0 || offset > INT_MAX-size ||
         s->scrn->bitsPerPixel < 8 || s->scrn->bitsPerPixel > 32 || (s->scrn->bitsPerPixel & 7) ||
-        !p->fb_map || (uint64_t)(offset+size)*(s->scrn->bitsPerPixel/8) > p->fb_bytes) return FALSE;
+        !mapped || (uint64_t)(offset+size)*(s->scrn->bitsPerPixel/8) > bytes) return FALSE;
     s->linear_start=offset;s->linear_end=offset+size;
     return TRUE;
 }

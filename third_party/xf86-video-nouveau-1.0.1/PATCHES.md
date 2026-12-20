@@ -155,3 +155,10 @@ retained-mapping list. Legacy void callers remain supported.
     pixel oracle checks rotated interior/outside pixels through a dedicated
     bounded Celsius quad model, as well as NV04's complete pixman fallback.
     Production server composition and all pristine donor hashes are unchanged.
+
+
+The shared native libdrm core now owns `drmModeRmFB` as well. Rename only
+the original included unit's unused definition to
+`nouveau_ddx_unused_rmfb`; DDX callers bind the shared upstream wrapper.
+The included pristine libdrm 2.4.110 source and all device behavior stay
+unchanged. Pre-collection nm checks must detect any other shared definition.

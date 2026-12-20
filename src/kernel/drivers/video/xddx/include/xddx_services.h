@@ -180,5 +180,26 @@ struct xddx_services {
      * forced hardware cursor). Called on the display worker inside the
      * server entry that changed it; must not reenter the server. */
     void (*sprite)(void *, bool software);
+    /* Optional paired VRAM allocation leases. Device BOs borrow the same
+     * display generation; offsets are bytes from the framebuffer BAR.
+     * Claim runs before publication, release before freeing backing. A
+     * refusal must retain the live allocation and latch the server fault. */
+    int (*vram_claim)(void *, uint32_t offset, uint32_t bytes);
+    int (*vram_release)(void *, uint32_t offset, uint32_t bytes);
+    /* Optional paired DMA backing for DDX transfers. The display owner
+     * allocates/pins the complete run; ordinary alloc is not a substitute.
+     * Release checks exact identity/extent and completion, returning a
+     * negative errno while hardware or a stale generation retains it. */
+    void *(*dma_alloc)(void *, size_t bytes);
+    int (*dma_free)(void *, void *address, size_t bytes);
+    /* Kernel-only DRI1 screen authority. Absent providers keep DRI1 refused.
+     * Called before initialization, hardware locking and resource retirement.
+     * The owner checks its captured generation and presenter serialization. */
+    int (*dri1_authorize)(void *ctx);
+    /* Bind a port's private record to this DRM transport's existing owner. */
+    int (*dri1_attach)(void *drm_ctx, void *driver_private, size_t bytes);
+    /* Check external client references before any display teardown. Busy
+     * retains a usable screen for retry, rather than a transport fault. */
+    int (*dri1_retire)(void *drm_ctx);
 };
 #endif

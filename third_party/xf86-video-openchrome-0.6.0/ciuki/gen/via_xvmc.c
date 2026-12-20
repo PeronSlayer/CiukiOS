@@ -55,10 +55,12 @@
 #include <X11/extensions/XvMC.h>
 #include "dixstruct.h"
 #include "via_xvmc.h"
-#include "dristruct.h"
+/* Unused DRI server internals; public DRI records are in dri.h. */
 #include "dri.h"
 #include "via_xvpriv.h"
 #include "via_xv.h"
+#include "via_screen.h"
+#include "xddx_xvmc.h"
 
 #define MAKE_ATOM(a) MakeAtom(a, strlen(a), TRUE)
 
@@ -99,13 +101,13 @@ typedef struct
 
 /* Function declarations. */
 static int ViaXvMCCreateContext(ScrnInfoPtr pScrn, XvMCContextPtr pContext,
-                                int *num_priv, INT32 ** priv);
+                                int *num_priv, CARD32 ** priv);
 static void ViaXvMCDestroyContext(ScrnInfoPtr pScrn, XvMCContextPtr pContext);
 static int ViaXvMCCreateSurface(ScrnInfoPtr pScrn, XvMCSurfacePtr pSurf,
-                                int *num_priv, INT32 ** priv);
+                                int *num_priv, CARD32 ** priv);
 static void ViaXvMCDestroySurface(ScrnInfoPtr pScrn, XvMCSurfacePtr pSurf);
 static int ViaXvMCCreateSubpicture(ScrnInfoPtr pScrn, XvMCSubpicturePtr pSurf,
-                                   int *num_priv, INT32 ** priv);
+                                   int *num_priv, CARD32 ** priv);
 static void ViaXvMCDestroySubpicture(ScrnInfoPtr pScrn,
                                      XvMCSubpicturePtr pSubp);
 static int viaXvMCInterceptXvAttribute(ScrnInfoPtr pScrn, Atom attribute,
@@ -125,6 +127,7 @@ static void
 initViaXvMC(ViaXvMCPtr vXvMC)
 {
     unsigned i;
+    vXvMC->nContexts = vXvMC->nSurfaces = vXvMC->activePorts = 0;
 
     for (i = 0; i < VIA_XVMC_MAX_CONTEXTS; ++i) {
         vXvMC->contexts[i] = 0;
@@ -407,9 +410,17 @@ ViaCleanupXVMC(ScrnInfoPtr pScrn, XF86VideoAdaptorPtr * XvAdaptors,
     ViaXvMCPtr vXvMC = &(pVia->xvmc);
     int i, j;
 
+    if (!viaNativeVideoReady(pVia)) return;
+    if (xddx_xvmc_busy(pScrn->pScreen)) {
+        viaNativeVideoFail(pVia,"openchrome_xvmc_live_resources"); return;
+    }
+
     if (pVia->XvMCEnabled) {
         mpegDisable(pVia, 0);
-        drmRmMap(pVia->drmmode.fd, vXvMC->mmioBase);
+        if (!viaNativeVideoReady(pVia)) return;
+        if (drmRmMap(pVia->drmmode.fd, vXvMC->fbBase)) {
+            viaNativeVideoFail(pVia,"openchrome_xvmc_map_retained"); return;
+        }
         cleanupViaXvMC(vXvMC, XvAdaptors, XvAdaptorCount);
     }
     for (i = 0; i < XvAdaptorCount; ++i) {
@@ -419,16 +430,20 @@ ViaCleanupXVMC(ScrnInfoPtr pScrn, XF86VideoAdaptorPtr * XvAdaptors,
         for (j = 0; j < XvAdaptors[i]->nPorts; ++j) {
             viaPortPrivPtr pPriv = XvAdaptors[i]->pPortPrivates[j].ptr;
 
-            if (pPriv->xvmc_priv)
+            if (pPriv->xvmc_priv) {
                 free(pPriv->xvmc_priv);
+                pPriv->xvmc_priv = NULL;
+            }
         }
     }
     pVia->XvMCEnabled = 0;
+    if (xddx_xvmc_unbind(pScrn->pScreen))
+        viaNativeVideoFail(pVia,"openchrome_xvmc_retained");
 }
 
 static int
 ViaXvMCCreateContext(ScrnInfoPtr pScrn, XvMCContextPtr pContext,
-                     int *num_priv, INT32 ** priv)
+                     int *num_priv, CARD32 ** priv)
 {
     VIAPtr pVia = VIAPTR(pScrn);
     ViaXvMCPtr vXvMC = &(pVia->xvmc);
@@ -443,12 +458,9 @@ ViaXvMCCreateContext(ScrnInfoPtr pScrn, XvMCContextPtr pContext,
     volatile ViaXvMCSAreaPriv *sAPriv;
 
     sAPriv = (ViaXvMCSAreaPriv *) DRIGetSAREAPrivate(pScrn->pScreen);
-
-    if (-1 == vx->xvmc_port) {
-        vx->xvmc_port = (vXvMC->activePorts++);
-        sAPriv->XvMCSubPicOn[vx->xvmc_port] = 0;
-        sAPriv->XvMCDisplaying[vx->xvmc_port] = 0;
-    }
+    if (!sAPriv || !vx || !viaNativeVideoReady(pVia)) return BadAccess;
+    if (vx->xvmc_port < 0 && vXvMC->activePorts >=
+        sizeof(sAPriv->XvMCDisplaying)/sizeof(sAPriv->XvMCDisplaying[0])) return BadAlloc;
 
     if (vXvMC->nContexts >= VIA_XVMC_MAX_CONTEXTS) {
         xf86DrvMsg(pScrn->scrnIndex, X_ERROR,
@@ -481,7 +493,13 @@ ViaXvMCCreateContext(ScrnInfoPtr pScrn, XvMCContextPtr pContext,
         return BadAlloc;
     }
 
-    /* Export framebuffer and mmio to non-root clients. */
+    if (vx->xvmc_port < 0) {
+        vx->xvmc_port = vXvMC->activePorts++;
+        sAPriv->XvMCSubPicOn[vx->xvmc_port] = 0;
+        sAPriv->XvMCDisplaying[vx->xvmc_port] = 0;
+    }
+
+    /* Legacy map names only; the native client mapper refuses hardware. */
     contextRec->ctxNo = ctxNo;
     contextRec->xvmc_port = vx->xvmc_port;
     contextRec->fbOffset = vXvMC->fbBase;
@@ -499,6 +517,7 @@ ViaXvMCCreateContext(ScrnInfoPtr pScrn, XvMCContextPtr pContext,
                            (pVia->Chipset == VIA_KM400) ||
                            (pVia->Chipset == VIA_PM800) ||
                            (pVia->Chipset == VIA_P4M900)));
+    cPriv->native_use_agp = contextRec->useAGP;
     contextRec->chipId = pVia->ChipId;
     contextRec->screen = pScrn->scrnIndex;
     contextRec->depth = pScrn->bitsPerPixel;
@@ -513,7 +532,7 @@ ViaXvMCCreateContext(ScrnInfoPtr pScrn, XvMCContextPtr pContext,
 
 static int
 ViaXvMCCreateSurface(ScrnInfoPtr pScrn, XvMCSurfacePtr pSurf,
-                     int *num_priv, INT32 ** priv)
+                     int *num_priv, CARD32 ** priv)
 {
     VIAPtr pVia = VIAPTR(pScrn);
     ViaXvMCPtr vXvMC = &(pVia->xvmc);
@@ -563,7 +582,7 @@ ViaXvMCCreateSurface(ScrnInfoPtr pScrn, XvMCSurfacePtr pSurf,
 #endif
     *num_priv = numBuffers + 2;
 
-    *priv = (INT32 *) calloc(*num_priv, sizeof(INT32));
+    *priv = (CARD32 *) calloc(*num_priv, sizeof(INT32));
 
     if (!*priv) {
         xf86DrvMsg(pScrn->scrnIndex, X_ERROR,
@@ -592,6 +611,20 @@ ViaXvMCCreateSurface(ScrnInfoPtr pScrn, XvMCSurfacePtr pSurf,
         return BadAlloc;
     }
     buf = drm_bo_map(pScrn, sPriv->memory_ref);
+    if (!buf) {
+        drm_bo_free(pScrn, sPriv->memory_ref);
+        if (pVia->native_vt_failed || (xddx_current && xddx_current->fault)) {
+            /* The unpublished BO still has an allocator/registry lease.
+             * Keep its record reachable in this quarantined generation. */
+            vXvMC->sPrivs[srfNo] = sPriv;
+            vXvMC->surfaces[srfNo] = pSurf->surface_id;
+            vXvMC->nSurfaces++;
+            free(*priv); *priv = NULL; *num_priv = 0;
+            return BadAccess;
+        }
+        free(*priv); *priv = NULL; *num_priv = 0; free(sPriv);
+        return BadAlloc;
+    }
 
     (*priv)[1] = numBuffers;
     (*priv)[2] = sPriv->offsets[0] = sPriv->memory_ref->offset;
@@ -615,7 +648,7 @@ ViaXvMCCreateSurface(ScrnInfoPtr pScrn, XvMCSurfacePtr pSurf,
 
 static int
 ViaXvMCCreateSubpicture(ScrnInfoPtr pScrn, XvMCSubpicturePtr pSubp,
-                        int *num_priv, INT32 ** priv)
+                        int *num_priv, CARD32 ** priv)
 {
     VIAPtr pVia = VIAPTR(pScrn);
     ViaXvMCPtr vXvMC = &(pVia->xvmc);
@@ -639,7 +672,7 @@ ViaXvMCCreateSubpicture(ScrnInfoPtr pScrn, XvMCSubpicturePtr pSubp,
         return BadAlloc;
     }
 
-    *priv = (INT32 *) calloc(3, sizeof(INT32));
+    *priv = (CARD32 *) calloc(3, sizeof(INT32));
 
     if (!*priv) {
         xf86DrvMsg(pScrn->scrnIndex, X_ERROR, "[XvMC] ViaXvMCCreateSubpicture:"
@@ -734,6 +767,7 @@ ViaXvMCDestroySurface(ScrnInfoPtr pScrn, XvMCSurfacePtr pSurf)
                     ViaOverlayHide(pScrn);
             }
             drm_bo_free(pScrn, vXvMC->sPrivs[i]->memory_ref);
+            if (pVia->native_vt_failed || (xddx_current && xddx_current->fault)) return;
             free(vXvMC->sPrivs[i]);
             vXvMC->nSurfaces--;
             vXvMC->sPrivs[i] = 0;
@@ -768,14 +802,17 @@ ViaXvMCDestroySubpicture(ScrnInfoPtr pScrn, XvMCSubpicturePtr pSubp)
                         i | VIA_XVMC_VALID, 0, __ret);
                 if (!__ret) {
                     /* Turn subpicture off. */
-                    while (VIAGETREG(V_COMPOSE_MODE) &
-                           (V1_COMMAND_FIRE | V3_COMMAND_FIRE)) ;
+                    if (!viaNativeVideoWait(pVia, V_COMPOSE_MODE,
+                            V1_COMMAND_FIRE | V3_COMMAND_FIRE, 0, 0, 50000, FALSE)) {
+                        pVia->native_vt_failed = TRUE; return;
+                    }
                     VIASETREG(SUBP_CONTROL_STRIDE,
                             VIAGETREG(SUBP_CONTROL_STRIDE) & ~SUBP_HQV_ENABLE);
                 }
             }
 
             drm_bo_free(pScrn, vXvMC->sPrivs[i]->memory_ref);
+            if (pVia->native_vt_failed || (xddx_current && xddx_current->fault)) return;
             free(vXvMC->sPrivs[i]);
             vXvMC->nSurfaces--;
             vXvMC->sPrivs[i] = 0;
@@ -807,8 +844,10 @@ viaXvMCSetDisplayLock(ScrnInfoPtr pScrn, ViaXvMCXVPriv * vx)
 
         if (sAPriv->XvMCSubPicOn[vx->xvmc_port] & VIA_XVMC_VALID) {
             sAPriv->XvMCSubPicOn[vx->xvmc_port] = 0;
-            while (VIAGETREG(V_COMPOSE_MODE) &
-                   (V1_COMMAND_FIRE | V3_COMMAND_FIRE)) ;
+            if (!viaNativeVideoWait(pVia, V_COMPOSE_MODE,
+                    V1_COMMAND_FIRE | V3_COMMAND_FIRE, 0, 0, 50000, FALSE)) {
+                pVia->native_vt_failed = TRUE; return BadAccess;
+            }
             VIASETREG(SUBP_CONTROL_STRIDE,
                     VIAGETREG(SUBP_CONTROL_STRIDE) & ~SUBP_HQV_ENABLE);
         }
@@ -822,12 +861,25 @@ viaXvMCInitXv(ScrnInfoPtr pScrn, XF86VideoAdaptorPtr XvAdapt)
     viaPortPrivPtr pPriv;
     ViaXvMCXVPriv *vx;
     unsigned i, j;
-
+    if (!XvAdapt || XvAdapt->nPorts <= 0 || !XvAdapt->pPortPrivates ||
+        !XvAdapt->GetPortAttribute || !XvAdapt->SetPortAttribute || !XvAdapt->PutImage)
+        return BadMatch;
+    /* Install the adaptor wrappers once, only after every port succeeds.
+     * Later ports must retain the original callbacks, never the wrapper. */
+    for (j = 0; j < XvAdapt->nPorts; j++) {
+        pPriv = XvAdapt->pPortPrivates[j].ptr;
+        if (!pPriv || pPriv->xvmc_priv) return BadMatch;
+    }
     for (j = 0; j < XvAdapt->nPorts; ++j) {
         pPriv = (viaPortPrivPtr) XvAdapt->pPortPrivates[j].ptr;
 
-        if (NULL == (pPriv->xvmc_priv = calloc(1, sizeof(ViaXvMCXVPriv))))
+        if (NULL == (pPriv->xvmc_priv = calloc(1, sizeof(ViaXvMCXVPriv)))) {
+            while (j) {
+                pPriv = XvAdapt->pPortPrivates[--j].ptr;
+                free(pPriv->xvmc_priv); pPriv->xvmc_priv = NULL;
+            }
             return BadAlloc;
+        }
 
         for (i = 0; i < VIA_NUM_XVMC_ATTRIBUTES; ++i) {
             attrAtoms[i] = MAKE_ATOM(attrXvMC[i]);
@@ -845,9 +897,6 @@ viaXvMCInitXv(ScrnInfoPtr pScrn, XF86VideoAdaptorPtr XvAdapt)
         vx->SetPortAttribute = XvAdapt->SetPortAttribute;
         vx->PutImage = XvAdapt->PutImage;
 
-        XvAdapt->GetPortAttribute = viaXvMCInterceptXvGetAttribute;
-        XvAdapt->SetPortAttribute = viaXvMCInterceptXvAttribute;
-        XvAdapt->PutImage = viaXvMCInterceptPutImage;
 
         for (i = 0; i < VIA_NUM_XVMC_ATTRIBUTES; ++i) {
             vx->xvAttr.attributes[i].attribute = attrAtoms[i];
@@ -856,6 +905,9 @@ viaXvMCInitXv(ScrnInfoPtr pScrn, XF86VideoAdaptorPtr XvAdapt)
                                  &(vx->xvAttr.attributes[i].value), pPriv);
         }
     }
+    XvAdapt->GetPortAttribute = viaXvMCInterceptXvGetAttribute;
+    XvAdapt->SetPortAttribute = viaXvMCInterceptXvAttribute;
+    XvAdapt->PutImage = viaXvMCInterceptPutImage;
     return Success;
 }
 
@@ -978,7 +1030,7 @@ viaXvMCInterceptPutImage(ScrnInfoPtr pScrn, short src_x, short src_y,
                 vx->newAttribute = 0;
                 viaXvMCDisplayAttributes(pScrn, &vx->xvAttr, pPriv);
             }
-            viaXvMCSetDisplayLock(pScrn, vx);
+            if (viaXvMCSetDisplayLock(pScrn, vx)) return BadAccess;
         }
     }
     return vx->PutImage(pScrn, src_x, src_y, drw_x, drw_y, src_w, src_h,
@@ -993,5 +1045,8 @@ viaXvMCPutImageSize(ScrnInfoPtr pScrn)
         return sizeof(ViaXvMCCommandBuffer);
     return 0;
 }
+
+#include "via_xvmc_copy.h"
+#include "via_xvmc_decode.h"
 
 #endif /* HAVE_DRI */

@@ -158,6 +158,7 @@ typedef struct {
 
 typedef struct {
     drm_context_t drmCtx;
+    Bool native_use_agp;
 } ViaXvMCContextPriv;
 
 typedef struct {
@@ -305,10 +306,21 @@ typedef struct _VIA {
     Bool                SAMM;
 
     drmmode_rec         drmmode;
+    struct via_mono_cursor *native_mono;
+    Bool native_vt_saved;
+    Bool native_aborting;
+    struct buffer_object *native_dri_snapshot_bo;
+    unsigned long native_dri_snapshot_bytes;
+    unsigned long native_dri_snapshot_offset;
+    Bool native_dri_snapshot_dma;
+    Bool native_dri_borrowed;
+    unsigned long native_dri_snapshot_allocation;
     struct buffer_object *resize_retained_bo; /* failed native scanout restore */
     Bool xv_surface_quarantined;
     Bool accel_quarantined;
     Bool video_regs_valid;
+    Bool native_vt_entering; /* scoped to the actual owned EnterVT call */
+    Bool native_vt_failed; /* survives clearing the transport fault */
     XF86VideoAdaptorPtr xv_adaptors[1];
     XF86VideoAdaptorPtr *xv_all_adaptors;
     enum dri_type       directRenderingType;

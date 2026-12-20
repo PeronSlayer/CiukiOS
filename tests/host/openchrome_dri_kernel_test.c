@@ -1,0 +1,503 @@
+/* Canonical kernel adapter, real DDX/master/module and actual Mesa client.
+ * Platform services model only leases, backing, clock and physical transport.
+ * SPDX-License-Identifier: MIT */
+#include "openchrome_kernel_test.c"
+#include "via_drm_replay.h"
+#include "../../src/kernel/drivers/video/unichrome/via_drm/master.h"
+#include "xddx_drm.h"
+#include "via_drm.h"
+#include "xddx_xvmc.h"
+#include "xddx_dri.h"
+#include "xddx_protocol.h"
+#include "resource.h"
+#include "via_xvmc.h"
+#include "via_xvpriv.h"
+#include "via_screen.h"
+#include <X11/extensions/XvMC.h>
+#include <X11/extensions/XvMCproto.h>
+
+static struct uc_via_master_transport *binding;
+static struct uc_engine *bound_engine;
+static bool refuse_allocator_free;
+static unsigned allocator_frees;
+static int decoder_error;
+static unsigned decoder_commands;
+static int checked_ioctl(void *ctx,void *file,uint32_t command,void *argument,uint32_t bytes)
+{
+    if(command==DRM_IOCTL_VIA_PCICMD || command==DRM_IOCTL_VIA_CMDBUFFER) {
+        decoder_commands++;
+        if(decoder_error)return decoder_error;
+    }
+    if(command==DRM_IOCTL_VIA_FREEMEM) {
+        allocator_frees++;
+        if(refuse_allocator_free)return -EBUSY;
+    }
+    return uc_via_master_drm_ops.ioctl(ctx,file,command,argument,bytes);
+}
+static bool generation_valid(void *ctx,uint64_t epoch)
+{ return ctx==bound_engine && !stale && epoch==bound_engine->generation && epoch==bound_engine->fb->generation; }
+static int authorize(void *ctx) { return generation_valid(ctx,bound_engine->generation)?0:-ESTALE; }
+static int module_quiesce(struct uc_engine *e)
+{ int error=uc_via_engine_claim(e->drm);if(!error)uc_via_engine_release(e->drm);return error; }
+static int module_start(struct uc_engine *e,uint32_t first,uint32_t bytes)
+{ (void)first;(void)bytes;return e==bound_engine && e->drm?0:-ENODEV; }
+static int module_stop(struct uc_engine *e)
+{ return e==bound_engine && binding?0:-EBUSY; }
+void uc_via_kernel_bind(struct uc_engine *e,const struct pci_func *p,volatile uint8_t *mmio,uint32_t bytes)
+{
+    (void)mmio;assert(p==&functions[3] && bytes==(8u<<20) && !binding);
+    bound_engine=e;
+    e->drm=uc_replay_display_start(p->device,e->fb->phys,p->bar[1],bytes,e->fb->size,bytes-e->fb->size);
+    e->drm_start=module_start;e->drm_stop=module_stop;e->drm_quiesce=module_quiesce;
+    pixels=uc_replay_native_vram();
+}
+int uc_via_kernel_ddx_bind(struct uc_engine *e,struct xddx_services *services)
+{
+    assert(e==bound_engine);
+    int error=uc_via_master_transport_bind(uc_replay_native_master(),e,e->generation,
+        generation_valid,"pci:0000:01:00.0",&binding);
+    if(error)return error;
+    static struct xddx_drm_ops checked;
+    checked=uc_via_master_drm_ops;checked.ioctl=checked_ioctl;
+    services->drm=&checked;services->drm_ctx=binding;
+    services->dri1_authorize=authorize;services->dri1_attach=uc_via_master_ddx_attach;
+    services->dri1_retire=uc_via_master_ddx_retire;
+    services->log=message;
+    return 0;
+}
+int uc_via_kernel_ddx_unbind(struct uc_engine *e)
+{
+    assert(e==bound_engine);
+    if(!binding)return 0;
+    int error=uc_via_master_transport_unbind(binding);
+    if(error)return error;
+    binding=NULL;error=uc_replay_owner_stop();
+    if(!error)e->drm=NULL;
+    return error;
+}
+void *uc_via_kernel_dma_alloc(struct uc_engine *e,gen_t epoch,size_t bytes)
+{ return generation_valid(e,epoch)?uc_replay_native_alloc(bytes):NULL; }
+int uc_via_kernel_dma_free(struct uc_engine *e,gen_t epoch,void *p,size_t bytes)
+{ (void)bytes;if(!generation_valid(e,epoch))return -ESTALE;uc_replay_native_drain();uc_replay_native_free(p);return 0; }
+void chrome_mesa_begin(struct uc_via_device *,const struct uc_mesa_config *);
+void chrome_mesa_draw(void);
+void chrome_mesa_end(void);
+/* Resource callbacks use the real screen/master. This deliberately does not
+ * model a successful decoder transport or grant any client hardware map. */
+static bool xvmc_authority(void *ctx,uint64_t epoch,bool retiring)
+{ return generation_valid(ctx,epoch) && (!retiring || !module_quiesce(ctx)); }
+static unsigned attribute_reads;
+static const struct xddx_services *xvmc_services;
+static unsigned xvmc_allocations,xvmc_cut;
+static void *xvmc_allocate(void *ctx,size_t bytes)
+{ return ++xvmc_allocations==xvmc_cut?NULL:xvmc_services->alloc(ctx,bytes); }
+static int attribute_get(ScrnInfoPtr s,Atom atom,INT32 *value,pointer data)
+{ (void)s;(void)atom;*value=((viaPortPrivPtr)data)->xv_portnum;attribute_reads++;return Success; }
+static int attribute_set(ScrnInfoPtr s,Atom atom,INT32 value,pointer data)
+{ (void)s;(void)atom;(void)value;(void)data;return Success; }
+static void xvmc_port_wrappers(ScrnInfoPtr scrn)
+{
+    VIAPtr via=VIAPTR(scrn);viaPortPrivRec ports[2]={{0},{0}};
+    ports[0].xv_portnum=11;ports[1].xv_portnum=12;
+    DevUnion data[2]={{.ptr=&ports[0]},{.ptr=&ports[1]}};
+    XF86VideoAdaptorRec a={.nPorts=2,.pPortPrivates=data,
+        .GetPortAttribute=attribute_get,.SetPortAttribute=attribute_set,
+        .PutImage=via->xv_adaptors[0]->PutImage};
+    xvmc_services=xddx_current->sv;
+    struct xddx_services failing=*xvmc_services;failing.alloc=xvmc_allocate;
+    for(unsigned cut=1;cut<=2;cut++) {
+        xvmc_allocations=0;xvmc_cut=cut;xddx_current->sv=&failing;
+        assert(viaXvMCInitXv(scrn,&a)==BadAlloc);
+        xddx_current->sv=xvmc_services;
+        assert(!ports[0].xvmc_priv && !ports[1].xvmc_priv && a.GetPortAttribute==attribute_get);
+    }
+    attribute_reads=0;
+    assert(!viaXvMCInitXv(scrn,&a));
+    assert(attribute_reads==12);
+    for(unsigned i=0;i<2;i++) {
+        INT32 value=0;assert(!a.GetPortAttribute(scrn,0,&value,&ports[i]) && value==(INT32)(11+i));
+        xfree(ports[i].xvmc_priv);ports[i].xvmc_priv=NULL;
+    }
+    assert(attribute_reads==14);attribute_reads=0;
+}
+static uint64_t storage_frozen_now(void *ctx) { (void)ctx; return 123; }
+static uint64_t storage_late_now(void *ctx) { (void)ctx; static uint64_t t; return t+=60000; }
+static void xvmc_storage(ScrnInfoPtr scrn,ClientPtr client,ClientPtr foreign,
+                         XID surface,XID subpicture,unsigned surface_index)
+{
+    VIAPtr via=VIAPTR(scrn);
+    ViaXvMCSurfacePriv *private=via->xvmc.sPrivs[surface_index];
+    struct buffer_object *bo=private->memory_ref;
+    unsigned claims_before=active_claims(),allocations_before=live;
+    uint8_t bytes[64],saved[64];memset(bytes,0xa5,sizeof(bytes));
+    xvmc_storage_model=true;xvmc_mpeg_status=0x204;xvmc_hqv_status=0;
+    xvmc_mpeg_reads=xvmc_hqv_reads=0;
+    assert(!viaNativeXvMCCopy(scrn,client,surface,FALSE,0,bytes+1,62,FALSE));
+    assert(bytes[0]==0xa5 && bytes[63]==0xa5);
+    for(unsigned i=1;i<63;i++)assert(!bytes[i]);
+    memset(bytes,0xa5,sizeof(bytes));
+    assert(!viaNativeXvMCCopy(scrn,client,surface,FALSE,4096,bytes+1,62,FALSE));
+    for(unsigned i=1;i<63;i++)assert(bytes[i]==0x80);
+    assert(bytes[0]==0xa5 && bytes[63]==0xa5 && xvmc_mpeg_reads && xvmc_hqv_reads &&
+        xvmc_hqv_address==(via->ChipId==0x3118?0xd00013d0:0xd00003d0));
+    unsigned reads=xvmc_mpeg_reads;
+    assert(viaNativeXvMCCopy(scrn,foreign,surface,FALSE,0,bytes,1,FALSE)<0);
+    assert(viaNativeXvMCCopy(scrn,client,surface,TRUE,0,bytes,1,FALSE)<0);
+    assert(viaNativeXvMCCopy(scrn,client,subpicture,FALSE,0,bytes,1,FALSE)<0);
+    assert(viaNativeXvMCCopy(scrn,client,surface,FALSE,6144,bytes,1,FALSE)<0);
+    assert(viaNativeXvMCCopy(scrn,client,surface,FALSE,6143,bytes,2,TRUE)<0);
+    assert(viaNativeXvMCCopy(scrn,client,surface,FALSE,SIZE_MAX,bytes,2,TRUE)<0);
+    assert(viaNativeXvMCCopy(scrn,client,surface,FALSE,0,NULL,1,FALSE)<0);
+    assert(viaNativeXvMCCopy(scrn,client,surface,FALSE,0,bytes,0,FALSE)<0);
+    assert(xvmc_mpeg_reads==reads);
+    memcpy(saved,pixels+bo->offset+6080,64);
+    for(unsigned i=0;i<64;i++)bytes[i]=(uint8_t)(i^0x5a);
+    assert(!viaNativeXvMCCopy(scrn,client,surface,FALSE,6080,bytes,64,TRUE));
+    assert(!memcmp(pixels+bo->offset+6080,bytes,64));
+    memset(bytes,0,sizeof(bytes));
+    assert(!viaNativeXvMCCopy(scrn,client,surface,FALSE,6080,bytes,64,FALSE));
+    for(unsigned i=0;i<64;i++)assert(bytes[i]==(uint8_t)(i^0x5a));
+    assert(!viaNativeXvMCCopy(scrn,client,surface,FALSE,6080,saved,64,TRUE));
+    assert(!viaNativeXvMCCopy(scrn,client,subpicture,TRUE,4032,bytes,64,TRUE));
+    memset(saved,0,sizeof(saved));
+    assert(!viaNativeXvMCCopy(scrn,client,subpicture,TRUE,4032,saved,64,FALSE));
+    assert(!memcmp(bytes,saved,64));
+    assert(viaNativeXvMCCopy(scrn,client,subpicture,TRUE,4095,bytes,2,TRUE)<0);
+    uint8_t *fb=via->FBBase;via->FBBase=NULL;
+    assert(viaNativeXvMCCopy(scrn,client,surface,FALSE,0,bytes,1,FALSE)==-12);
+    via->FBBase=fb;
+    bo->native_allocator_released=TRUE;
+    assert(viaNativeXvMCCopy(scrn,client,surface,FALSE,0,bytes,1,FALSE)<0);
+    bo->native_allocator_released=FALSE;
+    Bool claimed=bo->native_claimed;bo->native_claimed=FALSE;
+    assert(viaNativeXvMCCopy(scrn,client,surface,FALSE,0,bytes,1,FALSE)<0);
+    bo->native_claimed=claimed;
+    stale=true;reads=xvmc_mpeg_reads;
+    assert(viaNativeXvMCCopy(scrn,client,surface,FALSE,0,bytes,1,FALSE)<0);
+    stale=false;assert(xvmc_mpeg_reads==reads);
+    /* Whole original normal/Pro waits, with literal status/offset models.
+     * The chip selector is varied only to test function dispatch; this is
+     * not a PM800 device or H6 qualification claim. */
+    unsigned chip=via->ChipId;
+    via->ChipId=0x3118;
+    assert(!viaNativeXvMCCopy(scrn,client,surface,FALSE,0,bytes,1,FALSE));
+    assert(xvmc_hqv_address==0xd00013d0);
+    via->ChipId=chip;
+    for(unsigned failure=0;failure<7;failure++) {
+        const struct xddx_services *original=xddx_current->sv;
+        struct xddx_services clocks=*original;
+        xvmc_mpeg_status=failure==0?0:failure==1?0x274:0x204;
+        xvmc_hqv_status=failure==2?0x10:failure==3?0x8000:0;
+        xvmc_read_fault=failure==4;
+        if(failure==5) {xvmc_mpeg_status=0;clocks.now_us=storage_frozen_now;}
+        if(failure==6)clocks.now_us=storage_late_now;
+        xddx_current->sv=&clocks;
+        uint8_t old=pixels[bo->offset];bytes[0]=old^0xff;
+        reads=xvmc_mpeg_reads;
+        assert(viaNativeXvMCCopy(scrn,client,surface,FALSE,0,bytes,1,TRUE)<0);
+        assert(pixels[bo->offset]==old && via->native_vt_failed && xddx_current->fault);
+        assert(xvmc_mpeg_reads-reads<=50002 && private->memory_ref==bo &&
+            via->xvmc.sPrivs[surface_index]==private && active_claims()==claims_before);
+        xddx_current->sv=original;
+        xddx_fault_clear(xddx_current);
+        assert(viaNativeXvMCCopy(scrn,client,surface,FALSE,0,bytes,1,FALSE)<0 && via->native_vt_failed);
+        /* Explicit fixture disposal requires independent module quiescence
+         * and the model restoring decoder/overlay idle. No production reset
+         * or quarantine recovery is claimed. */
+        xvmc_read_fault=false;xvmc_mpeg_status=0x204;xvmc_hqv_status=0;
+        assert(!module_quiesce(bound_engine));
+        xddx_fault_clear(xddx_current);via->native_vt_failed=FALSE;
+        xddx_current->engine_timeouts=0;
+    }
+    assert(active_claims()==claims_before && live==allocations_before && !bo->ptr);
+    xvmc_storage_model=false;
+    puts("XvMC owned surface/subpicture copies: original layouts and decoder/HQV waits, guarded intervals, identity, stale generation, map/idle/error/deadline/frozen-clock refusal and retained backing PASS");
+}
+static void xvmc_decode(ScrnInfoPtr scrn,ClientPtr client,ClientPtr foreign,XID context,XID surface,XID subpicture)
+{
+    VIAPtr via=VIAPTR(scrn); unsigned held=active_claims(),memory=live;
+    XID refs[2]={surface+10,surface+11};
+    xvmcCreateSurfaceReq create={.reqType=CheckExtension(XvMCName)->base,.length=sizeof(create)/4,
+        .xvmcReqType=xvmc_CreateSurface,.context_id=context};
+    unsigned char reply[256];unsigned used;
+    for(unsigned i=0;i<2;i++) {
+        create.surface_id=refs[i];assert(!xddx_extension_dispatch(client,&create,sizeof(create),reply,sizeof(reply),&used));
+    }
+    unsigned all_claims=active_claims(),all_memory=live;
+    XvMCMpegControl control={.picture_structure=XVMC_FRAME_PICTURE,.picture_coding_type=XVMC_B_PICTURE,
+        .mpeg_coding=XVMC_MPEG_2,.flags=XVMC_PROGRESSIVE_SEQUENCE};
+    unsigned char bytes[8]={0,0x21,0x43,0x65,0x87,0x10,0x32,0x54};
+    struct via_native_xvmc_slice slice={bytes+1,7,true,0x17};
+    xvmc_storage_model=true;xvmc_mpeg_status=0x204;xvmc_hqv_status=0;
+    decoder_commands=0;
+    assert(viaNativeXvMCDecode(scrn,foreign,surface,refs[0],refs[1],&control,NULL,&slice,1)<0);
+    assert(viaNativeXvMCDecode(scrn,client,surface,subpicture,refs[1],&control,NULL,&slice,1)<0);
+    assert(viaNativeXvMCDecode(scrn,client,surface,0,refs[1],&control,NULL,&slice,1)==-22);
+    assert(viaNativeXvMCDecode(scrn,client,surface,surface,refs[1],&control,NULL,&slice,1)==-22);
+    assert(viaNativeXvMCDecode(scrn,client,surface,refs[0],refs[1],NULL,NULL,&slice,1)==-22);
+    assert(viaNativeXvMCDecode(scrn,client,surface,refs[0],refs[1],&control,NULL,&slice,0)==-22);
+    XvMCMpegControl bad=control;bad.picture_structure=0;
+    assert(viaNativeXvMCDecode(scrn,client,surface,refs[0],refs[1],&bad,NULL,&slice,1)==-22);
+    /* An even but incomplete progressive macroblock row is not backing
+     * for the encoder's rounded coded height. Allocator padding cannot
+     * prevent Y from overwriting the original V/U plane layout. */
+    xvmcCreateContextReq short_context={.reqType=create.reqType,.length=sizeof(short_context)/4,
+        .xvmcReqType=xvmc_CreateContext,.context_id=surface+20,.port=xddx_xvmc_port(scrn->pScreen,0,0),
+        .surface_type_id=FOURCC_YV12,.width=64,.height=48};
+    assert(!xddx_extension_dispatch(client,&short_context,sizeof(short_context),reply,sizeof(reply),&used));
+    xvmcCreateSurfaceReq short_surface=create;
+    short_surface.context_id=short_context.context_id;short_surface.surface_id=surface+21;
+    assert(!xddx_extension_dispatch(client,&short_surface,sizeof(short_surface),reply,sizeof(reply),&used));
+    unsigned before_short=decoder_commands;
+    XvMCMpegControl short_control=control;short_control.picture_coding_type=XVMC_I_PICTURE;
+    assert(viaNativeXvMCDecode(scrn,client,short_surface.surface_id,0,0,&short_control,NULL,&slice,1)==-22);
+    assert(decoder_commands==before_short && !xddx_current->fault);
+    short_control.flags=0; /* three nonprogressive rows fit the same layout */
+    assert(!viaNativeXvMCDecode(scrn,client,short_surface.surface_id,0,0,&short_control,NULL,&slice,1));
+    FreeResource(short_surface.surface_id,RT_NONE);FreeResource(short_context.context_id,RT_NONE);
+    assert(active_claims()==all_claims && live==all_memory);
+    decoder_commands=0;
+    stale=true;assert(viaNativeXvMCDecode(scrn,client,surface,refs[0],refs[1],&control,NULL,&slice,1)<0);
+    stale=false;assert(!decoder_commands && !xddx_current->fault);
+    /* Complete original frontend -> complete packers -> shared libdrm ->
+     * existing master -> complete Linux module. No decoded pixels are modeled. */
+    assert(!viaNativeXvMCDecode(scrn,client,surface,refs[0],refs[1],&control,NULL,&slice,1));
+    assert(!module_quiesce(bound_engine));
+    assert(decoder_commands && uc_replay_register_read(0xc9c)==20 && !uc_replay_register_read(0xca0));
+    for(unsigned i=0;i<3;i++) {
+        XID id=i?refs[i-1]:surface;struct buffer_object *bo=NULL;
+        for(unsigned j=0;j<VIA_XVMC_MAX_SURFACES;j++)if(via->xvmc.surfaces[j]==id)bo=via->xvmc.sPrivs[j]->memory_ref;
+        bool pro=via->ChipId==0x3118;
+        assert(bo && uc_replay_register_read((pro?0xc28:0xc20)+i*(pro?8:12))==bo->offset/8);
+        if(!pro)assert(uc_replay_register_read(0xc24+i*12)==(bo->offset+4096+1024)/8);
+        assert(uc_replay_register_read((pro?0xc2c:0xc28)+i*(pro?8:12))==(bo->offset+4096)/8);
+    }
+    assert(active_claims()==all_claims && live==all_memory && !via->native_vt_failed);
+    slice.separate_code=false;
+    control.picture_coding_type=XVMC_I_PICTURE;
+    assert(!viaNativeXvMCDecode(scrn,client,surface,0,0,&control,NULL,&slice,1));
+    assert(!module_quiesce(bound_engine));
+    assert(uc_replay_register_read(0xc9c)==16);
+    unsigned dormant=via->ChipId==0x3118?0xc30:0xc2c;
+    unsigned target_base=via->ChipId==0x3118?0xc28:0xc20;
+    assert(uc_replay_register_read(dormant)==uc_replay_register_read(target_base));
+    uint8_t before_vt[32],after_vt[32];
+    assert(!viaNativeXvMCCopy(scrn,client,surface,FALSE,6080,before_vt,sizeof(before_vt),FALSE));
+    scrn->LeaveVT(scrn->scrnIndex,0);
+    assert(!scrn->vtSema && !uc_via_ring_ready(bound_engine->drm) && via->driOffScreenSave);
+    unsigned away_commands=decoder_commands;
+    assert(viaNativeXvMCDecode(scrn,client,surface,0,0,&control,NULL,&slice,1)<0 && decoder_commands==away_commands);
+    assert(scrn->EnterVT(scrn->scrnIndex,0));scrn->vtSema=TRUE;
+    assert(uc_via_ring_ready(bound_engine->drm) && !via->driOffScreenSave);
+    assert(!viaNativeXvMCCopy(scrn,client,surface,FALSE,6080,after_vt,sizeof(after_vt),FALSE));
+    assert(!memcmp(before_vt,after_vt,sizeof(before_vt)));
+    assert(!viaNativeXvMCDecode(scrn,client,surface,refs[0],refs[1],&control,NULL,&slice,1));
+    assert(active_claims()==all_claims && live==all_memory);
+    /* Allocation refusal happens before decoder reset/submission. */
+    const struct xddx_services *services=xddx_current->sv;
+    struct xddx_services failing=*services;failing.alloc=xvmc_allocate;
+    xvmc_services=services;xvmc_allocations=0;xvmc_cut=1;xddx_current->sv=&failing;
+    unsigned commands=decoder_commands;
+    assert(viaNativeXvMCDecode(scrn,client,surface,0,0,&control,NULL,&slice,1)==-12);
+    xddx_current->sv=services;
+    assert(decoder_commands==commands && !xddx_current->fault && live==all_memory);
+    for(unsigned failure=0;failure<3;failure++) {
+        /* Module refusal, bounded EAGAIN on a frozen clock, and decoder
+         * status failure retain every typed BO and quarantine the generation. */
+        decoder_error=failure==0?-5:failure==1?-11:0;
+        xvmc_mpeg_status=failure==2?0x274:0x204;
+        struct xddx_services frozen=*services;
+        if(failure==1) {frozen.now_us=storage_frozen_now;xddx_current->sv=&frozen;}
+        assert(viaNativeXvMCDecode(scrn,client,surface,refs[0],refs[1],&control,NULL,&slice,1)<0);
+        xddx_current->sv=services;
+        assert(via->native_vt_failed && xddx_current->fault && active_claims()==all_claims && live==all_memory);
+        decoder_error=0;xvmc_mpeg_status=0x204;
+        xddx_fault_clear(xddx_current);commands=decoder_commands;
+        assert(viaNativeXvMCDecode(scrn,client,surface,0,0,&control,NULL,&slice,1)<0 && decoder_commands==commands);
+        /* Fixture disposal only after independent module stop; this does
+         * not supply production hang recovery. */
+        assert(!module_quiesce(bound_engine));via->native_vt_failed=FALSE;
+        via->accel_quarantined=FALSE;xddx_fault_clear(xddx_current);
+        xddx_current->engine_timeouts=0;
+    }
+    for(unsigned i=0;i<2;i++)FreeResource(refs[i],RT_NONE);
+    assert(!xddx_current->fault && active_claims()==held && live==memory);
+    xvmc_storage_model=false;
+    puts("XvMC native MPEG frame: original begin/slice/flush/sync through actual master/module, three owned references, exact addresses, allocation/refusal/frozen-clock retention PASS (packet/status evidence, no decoded pixels)");
+}
+static void xvmc_resources(ScrnInfoPtr scrn,bool timeout)
+{
+    VIAPtr via=VIAPTR(scrn);ScreenPtr screen=scrn->pScreen;
+    assert(!xddx_dri1_resume(xddx_current));
+    xvmc_port_wrappers(scrn);
+    assert(!xddx_xvmc_bind(screen,bound_engine->generation,xvmc_authority,bound_engine));
+    ViaInitXVMC(screen);assert(via->XvMCEnabled);
+    ClientRec client={.index=1},foreign={.index=2};
+    assert(InitClientResources(&client) && InitClientResources(&foreign));
+    XID context=((XID)1<<CLIENTOFFSET)|1,surface=context+1,subpicture=context+2;
+    unsigned char reply[1024];unsigned used=0;
+    xvmcCreateContextReq c={.reqType=CheckExtension(XvMCName)->base,.length=sizeof(c)/4,
+        .xvmcReqType=xvmc_CreateContext,.context_id=context,.port=xddx_xvmc_port(screen,0,0),
+        .surface_type_id=FOURCC_YV12,.width=64,.height=64};
+    assert(c.port && !xddx_extension_dispatch(&client,&c,sizeof(c),reply,sizeof(reply),&used));
+    assert(used==32+sizeof(ViaXvMCCreateContextRec) && via->xvmc.nContexts==1);
+    ViaXvMCCreateContextRec info;memcpy(&info,reply+32,sizeof(info));
+    assert(info.fbSize==(8u<<20) && info.sAreaSize==8192 && info.ctxNo<VIA_XVMC_MAX_CONTEXTS);
+    drmAddress address=NULL;
+    assert(drmMap(via->drmmode.fd,info.mmioOffset,info.mmioSize,&address)<0 && address==(void *)-1);
+    assert(drmMap(via->drmmode.fd,info.fbOffset,info.fbSize,&address)<0 && address==(void *)-1);
+    xvmcCreateSurfaceReq s={.reqType=c.reqType,.length=sizeof(s)/4,
+        .xvmcReqType=xvmc_CreateSurface,.context_id=context,.surface_id=surface};
+    assert(xddx_extension_dispatch(&foreign,&s,sizeof(s),reply,sizeof(reply),&used)==BadAccess);
+    unsigned claims_before=active_claims();
+    fail_claim=claim_calls+1;
+    assert(xddx_extension_dispatch(&client,&s,sizeof(s),reply,sizeof(reply),&used)==BadAlloc);
+    fail_claim=0;assert(!via->xvmc.nSurfaces && active_claims()==claims_before);
+    unsigned char *backing=via->FBBase;via->FBBase=NULL;
+    assert(xddx_extension_dispatch(&client,&s,sizeof(s),reply,sizeof(reply),&used)==BadAlloc);
+    via->FBBase=backing;assert(!via->xvmc.nSurfaces && active_claims()==claims_before);
+    assert(!xddx_extension_dispatch(&client,&s,sizeof(s),reply,sizeof(reply),&used));
+    assert(via->xvmc.nSurfaces==1 && used==44);
+    uint32_t data[3];memcpy(data,reply+32,sizeof(data));
+    unsigned surface_index=data[0];
+    assert(data[1]==1 && data[2]+64*64*3/2<8u<<20);
+    for(unsigned i=0;i<64*64;i++)assert(!pixels[data[2]+i]);
+    for(unsigned i=0;i<64*64/2;i++)assert(pixels[data[2]+64*64+i]==0x80);
+    xvmcCreateSubpictureReq p={.reqType=c.reqType,.length=sizeof(p)/4,
+        .xvmcReqType=xvmc_CreateSubpicture,.context_id=context,.subpicture_id=subpicture,
+        .xvimage_id=FOURCC_IA44,.width=64,.height=64};
+    assert(!xddx_extension_dispatch(&client,&p,sizeof(p),reply,sizeof(reply),&used));
+    assert(via->xvmc.nSurfaces==2 && xddx_xvmc_busy(screen));
+    xvmc_storage(scrn,&client,&foreign,surface,subpicture,surface_index);
+    xvmc_decode(scrn,&client,&foreign,context,surface,subpicture);
+    memcpy(data,reply+32,8);
+    drm_via_sarea_t *sarea=DRIGetSAREAPrivate(screen);
+    sarea->XvMCSubPicOn[info.xvmc_port]=data[0]|VIA_XVMC_VALID;
+    assert(!screen->CloseScreen(0,screen)); /* live protocol resources retain the DDX */
+    if(timeout) {
+        unsigned index=data[0],held=active_claims();
+        ViaXvMCSurfacePriv *private=via->xvmc.sPrivs[index];
+        struct buffer_object *bo=private->memory_ref;
+        xvmc_compose_busy=true;
+        xvmcDestroySubpictureReq d={.reqType=c.reqType,.length=sizeof(d)/4,
+            .xvmcReqType=xvmc_DestroySubpicture,.subpicture_id=subpicture};
+        assert(xddx_extension_dispatch(&client,&d,sizeof(d),reply,sizeof(reply),&used)==BadAccess);
+        assert(xddx_current->fault && via->native_vt_failed && via->xvmc.sPrivs[index]==private &&
+            private->memory_ref==bo && active_claims()==held);
+        xddx_fault_clear(xddx_current);
+        assert(!viaNativeScreenReady(scrn) && via->native_vt_failed && active_claims()==held);
+        FreeClientResources(&client);
+        assert(xddx_client_closing(&client) && !InitClientResources(&client) &&
+            xddx_xvmc_busy(screen) && via->xvmc.nContexts==1 && via->xvmc.nSurfaces==2);
+        ClientRec replacement={.index=client.index};
+        assert(!InitClientResources(&replacement));
+        /* Explicit fixture disposal follows an independent actual module
+         * stop. There is no production recovery or client retry claim. */
+        xvmc_compose_busy=false;assert(!module_quiesce(bound_engine));
+        xddx_fault_clear(xddx_current);via->native_vt_failed=FALSE;
+        xddx_current->engine_timeouts=0;
+        /* The retained DIX children now retry the original callbacks. No
+         * manual private-record free substitutes for client cleanup. */
+        FreeClientResources(&client);
+        assert(!xddx_client_closing(&client) && !xddx_client_active(&client) &&
+            !xddx_current->fault && !via->xvmc.nContexts && !via->xvmc.nSurfaces);
+    }
+    FreeClientResources(&client);FreeClientResources(&foreign);
+    assert(!via->xvmc.nContexts && !via->xvmc.nSurfaces && !xddx_xvmc_busy(screen));
+    puts("Actual VIA XvMC resource callbacks: context/surface/subpicture, multi-port wrappers, allocator/map refusal, foreign owner, raw hardware maps refused, child retention and client cleanup PASS (full application frontend incomplete)");
+    assert(!xddx_dri1_pause(xddx_current));
+}
+int main(int argc,char **argv)
+{
+    unsigned bpp=argc>=2 && !strcmp(argv[1],"desktop16")?16:32;
+    bool pro=argc>=3 && !strcmp(argv[2],"pm800");
+    modeled_gpu_device=functions[3].device=pro?0x3118:0x3108;
+    unsigned cpp=bpp/8;
+    g_boot.display.vram_bytes=8u<<20;
+    struct fb_device fb={.present=true,.phys=0xe0000000,.mapped=uc_replay_native_vram(),
+        .size=640*480*cpp,.pitch=640*cpp,.width=640,.height=480,.bpp=bpp,
+        .red_pos=16,.red_size=8,.green_pos=8,.green_size=8,.blue_size=8};
+    if(bpp==16) {
+        fb.red_pos=11;fb.red_size=5;fb.green_pos=5;fb.green_size=6;fb.blue_size=5;
+    }
+    fb.handle=registry_claim(RES_MMIO,fb.phys,fb.phys+fb.size,"fbdev",false);
+    fb.generation=claims[fb.handle].generation;assert(!registry_activate(fb.handle,fb.generation));
+    struct uc_io io={NULL,io_read,io_write,indexed,now,drain,valid,indexed_write};
+    struct uc_engine e={0};
+    for(unsigned cycle=0;cycle<3;cycle++) {
+        int error=uc_ddx_start(&e,&functions[3],&fb,&io,(uint8_t *)registers,8u<<20);
+        if(error)fprintf(stderr,"canonical start error=%d reason=%s fault=%s\n",error,e.reason,
+            xddx_current && xddx_current->fault?xddx_current->fault:"none");
+        assert(!error && e.active && e.drm && binding);
+        assert(!uc_ddx_probe(&e)); /* real activation saved-pixel probe through the AGP ring */
+        ScrnInfoPtr scrn=xddx_current->current->scrn;VIAPtr via=VIAPTR(scrn);
+        assert(via->directRenderingType==DRI_1 && via->native_dri_borrowed && via->drmmode.front_bo->native_front);
+        assert(!via->drmmode.front_bo->offset && via->drmmode.front_bo->size==fb.size &&
+            scrn->pScreen->GetScreenPixmap(scrn->pScreen)->devPrivate.ptr==pixels);
+        xvmc_resources(scrn,cycle==2);
+        if(!cycle)for(unsigned cut=0;cut<2;cut++) {
+            unsigned held=active_claims();
+            struct buffer_object *bo=drm_bo_alloc(scrn,8192,4096,TTM_PL_FLAG_VRAM);
+            assert(bo && bo->native_claimed && active_claims()==held+1);
+            refuse_allocator_free=!cut;refuse_bo_release=cut;
+            drm_bo_free(scrn,bo);
+            assert(xddx_current->fault && via->native_vt_failed && bo->native_claimed &&
+                bo->native_allocator_released==!!cut && active_claims()==held+1);
+            unsigned frees=allocator_frees;
+            /* Fixture disposal after an independent actual engine stop.
+             * Clearing quarantine here is not a production recovery path. */
+            assert(!module_quiesce(&e));refuse_allocator_free=refuse_bo_release=false;
+            xddx_fault_clear(xddx_current);via->native_vt_failed=FALSE;
+            drm_bo_free(scrn,bo);
+            assert(!xddx_current->fault && active_claims()==held && allocator_frees==frees+!cut);
+        }
+        uint32_t end=fb.size;
+        for(unsigned i=0;i<claim_count;i++)if(claims[i].state==RS_ACTIVE && claims[i].type==RES_MMIO &&
+            claims[i].start>=fb.phys && claims[i].end<=fb.phys+(8u<<20) && end<claims[i].end-fb.phys)
+            end=claims[i].end-fb.phys;
+        end=(end+4095u)&~4095u;
+        unsigned colour=(fb.pitch*fb.height+4095u)&~4095u;
+        struct uc_mesa_config client={.chipset=modeled_gpu_device,.width=fb.width,.height=fb.height,
+            .color_bits=bpp,.depth_bits=bpp==16?16:24,
+            .heap_first=end,.heap_bytes=(8u<<20)-end,.color_pitch=fb.pitch,.depth_pitch=fb.pitch,
+            .front=end+12288,.back=end+12288+colour+8192,.depth=end+12288+2*(colour+8192),
+            .texture=end+12288+3*(colour+8192)};
+        /* Use the production owner's remaining-heap plan, including its
+         * final guard page, rather than a fixed texture allocation. */
+        assert(client.texture+4096<(8u<<20));
+        client.texture_bytes=((8u<<20)-client.texture-4096)&~4095u;
+        assert(client.texture_bytes>=(256u<<10));
+        int heap=registry_claim(RES_MMIO,fb.phys+end,fb.phys+(8u<<20),"unichrome-3d",false);
+        assert(heap>=0 && !registry_activate(heap,claims[heap].generation));
+        chrome_mesa_begin(e.drm,&client);chrome_mesa_draw();
+        unsigned retained=active_claims(),aliases=live_aliases;
+        DRIInfoPtr info=via->pDRIInfo;
+        assert(uc_via_master_ddx_retire(binding)==-EBUSY);
+        assert(uc_ddx_stop(&e)==-EBUSY);
+        assert(active_claims()==retained && live_aliases==aliases && via->pDRIInfo==info &&
+            scrn->vtSema && uc_via_ring_ready(e.drm) && !xddx_current->fault);
+        /* Ordinary VT transitions preserve a live Mesa client and its SAREA.
+         * This is not a GPU-hang reset. */
+        scrn->LeaveVT(scrn->scrnIndex,0);
+        assert(!scrn->vtSema && !uc_via_ring_ready(e.drm) && via->driOffScreenSave);
+        assert(scrn->EnterVT(scrn->scrnIndex,0));scrn->vtSema=TRUE;
+        assert(uc_via_ring_ready(e.drm) && !via->driOffScreenSave);
+        chrome_mesa_draw();chrome_mesa_end();
+        assert(!uc_via_master_ddx_retire(binding) && !e.drm_stop(&e) && e.drm);
+        claims[heap].state=RS_QUIESCING;assert(!registry_release(heap,claims[heap].generation));
+        error=uc_ddx_stop(&e);
+        if(error)fprintf(stderr,"canonical close error=%d reason=%s fault=%s\n",error,e.reason,
+            xddx_current && xddx_current->fault?xddx_current->fault:"none");
+        if(error && e.drm) {
+            struct uc_via_stats stats;uc_via_stats_get(e.drm,&stats);
+            fprintf(stderr,"retained current=%p binding=%p lost=%d files=%u pins=%u staging=%u ring=%d irq=%d\n",
+                (void *)xddx_current,(void *)binding,stats.lost,stats.open_files,stats.pinned_pages,stats.staging_buffers,stats.ring_up,stats.irq_installed);
+        }
+        assert(!error);uc_ddx_module_release();
+        assert(active_claims()==1 && !live_aliases && !reserved_windows);
+        e.quarantined=false;
+    }
+    claims[fb.handle].state=RS_QUIESCING;assert(!registry_release(fb.handle,fb.generation));
+    printf("Canonical OpenChrome DRI1: device=%04x 640x480x%u visible front lease, disjoint fullsize actual Mesa client/swap, busy-close retention, live-client VT/ring/SAREA, repeated reverse teardown PASS\n",modeled_gpu_device,bpp);
+    return 0;
+}

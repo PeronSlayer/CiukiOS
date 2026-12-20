@@ -3877,6 +3877,64 @@ as D25/D26 were.
 
 The integration uses one native server service for each upstream layer:
 
+- The fx-chromeops continuation adds the complete pinned X.Org 1.7.7
+  XvMC bridge/extension on the same native DIX resources and copied request
+  dispatcher. Owner binding checks display generation and retirement;
+  borrowed XVideo ports and original context/child references retain their
+  lifetimes through failed screen/reply/cleanup operations. This is common
+  service evidence. The fx-chromeops DRI1 screen/VT fixture also binds the
+  actual VIA DDX to the existing master and whole module; it exercises
+  original IGA2 saves and real DMA snapshots. The canonical DDX now borrows
+  that master before PreInit, with the exact visible-front lease and a
+  separately bound actual Mesa client across live-client VT/close. Actual
+  VIA XvMC context/surface/subpicture resource callbacks also run through
+  the shared copied protocol in an explicit host-only binding. The secure
+  decoder frontend remains unconnected. Shared XvMC retirement now executes
+  original device destructors inside the native pre-unlink guard, retaining
+  DIX/client/reference state on refusal and remembering completed stages.
+  Actual VIA compose failure retains the closing client across generic fault
+  clear. Canonical full 640x480 Mesa draw/swap and live-client VT pass at
+  16/32 bpp. A further canonical WGL fixture binds the actual frontend,
+  copied DRM dispatcher, module and kernel Mesa presenter to that same
+  owner at both depths, with fullscreen/window pixels, native 2D and live
+  VT. Its qualification/authority inputs are modeled; real DOS broker
+  handback/restore remains outside that composition.
+  No extra DRM master or raw client MMIO mapping is created.
+
+  The subsequent fx-chromeops host composition links the actual display and
+  framebuffer change transaction to the BIOS broker/VESA callbacks, with
+  one real registry for both firmware and OpenChrome. A live WGL client
+  refuses DOS entry before firmware. The closed-client path returns VGA
+  exclusively to DOS mode 13h, refuses native restart during that lease,
+  then verifies firmware mode readback and publishes a fresh framebuffer
+  generation for the next DDX/WGL iteration at 16/32 bpp. BIOS execution
+  and hardware remain modeled. It does not preserve a live context through
+  DOS, qualify a board or complete the secure decoder/rotation/recovery
+  obligations. The H6 module audit now also proves that the pinned Linux
+  VIA PCI table refuses the actual H6 IDs before hardware/allocation;
+  emitting a corrected marker is not H6 AGP/IRQ evidence.
+
+  The next XvMC storage prerequisite resolves an active client's typed child
+  on its actual bound screen and holds the shared resource reentry guard
+  during a trusted native copy callback. The VIA callback uses the original
+  logical BO extent and complete pinned client MPEG/normal/Pro HQV waits
+  before copying. Foreign/retiring resources, page padding, stale authority,
+  absent maps, device errors, timeout and a frozen clock refuse without
+  retiring backing; private quarantine survives clearing the generic fault.
+  This kernel-only seam provides no raw device map or decoder submission,
+  and complete frontend/rotation/recovery/H6 admission remains open.
+
+  The subsequent private native MPEG frame call resolves target/past/future
+  surfaces together and binds complete original client begin/slice/flush/sync
+  functions and normal/Pro packet encoders to the same master. K8M800 PCI and
+  actual-ID PM800 Pro AGP host models exercise it at both desktop depths,
+  with copied submissions, original fences/waits, exact register/packet
+  oracles and retained failure state. IRQ-by-BDF matches the bound master's
+  identity, and retirement runs the existing completion work before checking
+  DMA pins. This supplies native packet/status/lifetime evidence; the full
+  application frontend, decoded pixels, H6, rotation and whole hang recovery
+  remain separate obligations.
+
 - `xddx/gc_copy.c` serves every port's `GetScratchGC`/`ValidateGC`/`CopyArea`.
   The pixmap subset follows X.Org 1.7.7 `mi/micopy.c` (`miDoCopy`,
   `miCopyRegion`) and `exa/exa_accel.c` (`exaCopyNtoN`, including the two

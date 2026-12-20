@@ -1,0 +1,30 @@
+/* Host composition boundary; no public ABI. SPDX-License-Identifier: MIT */
+#ifndef OPENCHROME_DOS_BROKER_H
+#define OPENCHROME_DOS_BROKER_H
+#include <ciuki/registry.h>
+#include <ciuki/fbdev.h>
+#include <ciuki/accel.h>
+void chrome_bios_init(unsigned bpp);
+void chrome_bios_finish(void);
+int chrome_bios_begin(bool owner_live, uint16_t mode);
+int chrome_bios_end(void);
+unsigned chrome_bios_calls(void);
+unsigned chrome_bios_leases(void);
+struct resource *chrome_bios_registry_entries(void);
+unsigned chrome_bios_registry_count(void);
+int chrome_bios_registry_claim(enum res_type, uint32_t, uint32_t, const char *, bool);
+int chrome_bios_registry_claim_reserved(int, gen_t, const char *);
+int chrome_bios_registry_activate(int, gen_t);
+int chrome_bios_registry_quiesce(int, gen_t, registry_idle_proof_fn);
+int chrome_bios_registry_release(int, gen_t);
+int chrome_bios_registry_quarantine(int, gen_t);
+bool chrome_bios_registry_valid(int, gen_t);
+int chrome_bios_prepare(void);
+int chrome_bios_begin_info(bool, uint16_t, uint8_t [256]);
+int chrome_bios_end_info(uint16_t, uint8_t [256]);
+int chrome_bios_switch(uint16_t, uint8_t [256]);
+void chrome_display_bind(const struct fb_device *, const struct accel_ops *);
+int chrome_display_begin(void);
+int chrome_display_end(struct fb_device *);
+void chrome_display_finish(void);
+#endif

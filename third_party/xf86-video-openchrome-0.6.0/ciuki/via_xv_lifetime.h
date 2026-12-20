@@ -12,8 +12,11 @@ static void viaFreeAdaptors(ScrnInfoPtr scrn)
         if (a->pPortPrivates) {
             viaPortPrivPtr ports = a->pPortPrivates[0].ptr;
             if (ports) {
-                for (int j = 0; j < a->nPorts; j++)
+                for (int j = 0; j < a->nPorts; j++) {
+                    free(ports[j].xvmc_priv);
+                    ports[j].xvmc_priv = NULL;
                     REGION_UNINIT(scrn->pScreen, &ports[j].clip);
+                }
                 free(ports);
             }
             free(a->pPortPrivates);

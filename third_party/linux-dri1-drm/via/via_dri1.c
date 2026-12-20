@@ -1565,8 +1565,15 @@ via_unmap_blit_from_device(struct pci_dev *pdev, drm_via_sg_info_t *vsg)
 	int num_desc = vsg->num_desc;
 	unsigned cur_descriptor_page = num_desc / vsg->descriptors_per_page;
 	unsigned descriptor_this_page = num_desc % vsg->descriptors_per_page;
+#ifdef CIUKI_VIA_FIXES
+	/* Start at the last mapped descriptor. A page-aligned count has no
+	 * entry at cur_descriptor_page; the loop selects the previous page. */
+	drm_via_descriptor_t *desc_ptr = descriptor_this_page ?
+		vsg->desc_pages[cur_descriptor_page] + descriptor_this_page - 1 : NULL;
+#else
 	drm_via_descriptor_t *desc_ptr = vsg->desc_pages[cur_descriptor_page] +
 		descriptor_this_page;
+#endif
 	dma_addr_t next = vsg->chain_start;
 
 	while (num_desc--) {
@@ -1579,7 +1586,13 @@ via_unmap_blit_from_device(struct pci_dev *pdev, drm_via_sg_info_t *vsg)
 		dma_unmap_single(&pdev->dev, next, sizeof(*desc_ptr), DMA_TO_DEVICE);
 		dma_unmap_page(&pdev->dev, desc_ptr->mem_addr, desc_ptr->size, vsg->direction);
 		next = (dma_addr_t) desc_ptr->next;
+#ifdef CIUKI_VIA_FIXES
+		/* Do not even form a pointer before the start of a page. */
+		if (descriptor_this_page)
+			desc_ptr--;
+#else
 		desc_ptr--;
+#endif
 	}
 }
 
@@ -1639,7 +1652,14 @@ via_map_blit_for_device(struct pci_dev *pdev,
 				desc_ptr++;
 				if (++num_descriptors_this_page >= vsg->descriptors_per_page) {
 					num_descriptors_this_page = 0;
+#ifdef CIUKI_VIA_FIXES
+					/* The final descriptor may exactly fill the last page.
+					 * There is then no next array entry to read. */
+					desc_ptr = ++cur_descriptor_page < vsg->num_desc_pages ?
+						vsg->desc_pages[cur_descriptor_page] : NULL;
+#else
 					desc_ptr = vsg->desc_pages[++cur_descriptor_page];
+#endif
 				}
 			}
 

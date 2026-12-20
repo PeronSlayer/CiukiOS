@@ -20,6 +20,7 @@ from pathlib import Path
 import hashlib
 import json
 import re
+import runpy
 import sys
 
 HERE = Path(__file__).resolve().parent
@@ -261,6 +262,74 @@ PATCHES = [
      '    if (b->HoldTime < 2) b->HoldTime = 5;\n',
      '    if (b->HoldTime < 2) b->HoldTime = 5;\n'
      '    if (b->RiseFallTime <= 0) b->RiseFallTime = RISEFALLTIME; /* CiukiOS I3 */\n'),
+    ('I7', 'xf86i2c.c',
+     '    int i, scl;\n',
+     '    if (!xddx_i2c_ready()) return FALSE;\n    int i, scl;\n'),
+    ('I7', 'xf86i2c.c',
+     '\tb->I2CGetBits(b, &scl, &sda);\n\tif (scl) break;',
+     '\tb->I2CGetBits(b, &scl, &sda);\n'
+     '\tif (!xddx_i2c_ready()) return FALSE;\n\tif (scl) break;'),
+    ('I7', 'xf86i2c.c',
+     '    int r;\n    I2CDevRec d;\n',
+     '    if (!xddx_i2c_ready() || !b || !b->I2CAddress || !b->I2CStop) return FALSE;\n'
+     '    int r;\n    I2CDevRec d;\n'),
+    ('I7', 'xf86i2c.c',
+     '    if (r) b->I2CStop(&d);\n\n    return r;',
+     '    if (r) b->I2CStop(&d);\n\n    return r && xddx_i2c_ready();'),
+    ('I7', 'xf86i2c.c',
+     '    Bool r = TRUE;\n    I2CBusPtr b = d->pI2CBus;',
+     '    if (!xddx_i2c_ready() || !d || !d->pI2CBus || nWrite < 0 || nRead < 0 ||\n'
+     '        (nWrite && !WriteBuffer) || (nRead && !ReadBuffer)) return FALSE;\n'
+     '    Bool r = TRUE;\n    I2CBusPtr b = d->pI2CBus;'),
+    ('I7', 'xf86i2c.c', 'r = b->I2CAddress(d, d->SlaveAddr & ~1);',
+     'r = b->I2CAddress(d, d->SlaveAddr & ~1) && xddx_i2c_ready();', 2),
+    ('I7', 'xf86i2c.c', 'r = b->I2CAddress(d, d->SlaveAddr | 1);',
+     'r = b->I2CAddress(d, d->SlaveAddr | 1) && xddx_i2c_ready();'),
+    ('I7', 'xf86i2c.c', 'if (!(r = b->I2CPutByte(d, *WriteBuffer))) \n',
+     'if (!(r = b->I2CPutByte(d, *WriteBuffer) && xddx_i2c_ready()))\n', 2),
+    ('I7', 'xf86i2c.c', 'if (!(r = b->I2CGetByte(d, ReadBuffer, nRead == 1))) \n',
+     'if (!(r = b->I2CGetByte(d, ReadBuffer, nRead == 1) && xddx_i2c_ready()))\n'),
+    ('I7', 'xf86i2c.c', '    if (s) b->I2CStop(d);\n\n    return r;',
+     '    if (s) b->I2CStop(d);\n\n    return r && xddx_i2c_ready();'),
+    ('I7', 'xf86i2c.c',
+     '    I2CBusPtr b = d->pI2CBus;\n    return b->I2CWriteRead(d,WriteBuffer,nWrite,ReadBuffer,nRead);',
+     '    if (!d || !d->pI2CBus || !d->pI2CBus->I2CWriteRead || nWrite < 0 || nRead < 0 ||\n'
+     '        (nWrite && !WriteBuffer) || (nRead && !ReadBuffer)) return FALSE;\n'
+     '    I2CBusPtr b = d->pI2CBus;\n    return b->I2CWriteRead(d,WriteBuffer,nWrite,ReadBuffer,nRead);'),
+    ('I7', 'xf86i2c.c',
+     '    return b->I2CWriteRead(d,WriteBuffer,nWrite,ReadBuffer,nRead);',
+     '    return xddx_i2c_ready() &&\n'
+     '        b->I2CWriteRead(d,WriteBuffer,nWrite,ReadBuffer,nRead) && xddx_i2c_ready();'),
+    ('I7', 'xf86i2c.c',
+     'xf86I2CWriteBytes(I2CDevPtr d, I2CByte subaddr, \n'
+     '\t\t  I2CByte *WriteBuffer, int nWrite)\n{\n',
+     'xf86I2CWriteBytes(I2CDevPtr d, I2CByte subaddr, \n'
+     '\t\t  I2CByte *WriteBuffer, int nWrite)\n{\n'
+     '    if (!xddx_i2c_ready() || !d || !d->pI2CBus || nWrite < 0 ||\n'
+     '        (nWrite && !WriteBuffer)) return FALSE;\n'),
+    ('I7', 'xf86i2c.c', 'if ((r = b->I2CPutByte(d, subaddr)))',
+     'if ((r = b->I2CPutByte(d, subaddr) && xddx_i2c_ready()))'),
+    ('I7', 'xf86i2c.c',
+     '    return r;\n}\n\n/* Write a word (high byte, then low byte)',
+     '    return r && xddx_i2c_ready();\n}\n\n/* Write a word (high byte, then low byte)'),
+    ('I7', 'xf86i2c.c', 'xf86I2CWriteVec(I2CDevPtr d, I2CByte *vec, int nValues)\n{\n',
+     'xf86I2CWriteVec(I2CDevPtr d, I2CByte *vec, int nValues)\n{\n'
+     '    if (!xddx_i2c_ready() || !d || !d->pI2CBus || nValues < 0 ||\n'
+     '        (nValues && !vec)) return FALSE;\n'),
+    ('I7', 'xf86i2c.c', 'if (!(r = b->I2CAddress(d, d->SlaveAddr & ~1)))',
+     'if (!(r = b->I2CAddress(d, d->SlaveAddr & ~1) && xddx_i2c_ready()))'),
+    ('I7', 'xf86i2c.c', 'if (!(r = b->I2CPutByte(d, vec[0])))',
+     'if (!(r = b->I2CPutByte(d, vec[0]) && xddx_i2c_ready()))'),
+    ('I7', 'xf86i2c.c', 'if (!(r = b->I2CPutByte(d, vec[1]))) \n',
+     'if (!(r = b->I2CPutByte(d, vec[1]) && xddx_i2c_ready()))\n'),
+    ('I7', 'xf86i2c.c',
+     '    return r;\n}\n\n/* Administrative functions.',
+     '    return r && xddx_i2c_ready();\n}\n\n/* Administrative functions.'),
+    ('I8', 'xf86i2c.c',
+     '    if (!xddx_driver_i2c() || !b) return FALSE; /* CiukiOS I5 */\n',
+     '    if (!xddx_driver_i2c() || !b) return FALSE; /* CiukiOS I5 */\n'
+     '    if (!xddx_i2c_ready() || (!b->I2CUDelay &&\n'
+     '        (!xddx_current->sv || !xddx_current->sv->delay_us))) return FALSE; /* I8 */\n'),
     ('I4', 'xf86i2c.c',
      '        *pppI2CBus = xnfrealloc(*pppI2CBus, n * sizeof(I2CBusPtr));\n'
      '\t(*pppI2CBus)[n - 1] = pI2CBus;\n',
@@ -752,10 +821,48 @@ SOURCES['xf86RandR12.c'] = (HEADERS / 'src' / 'xf86RandR12.c', 'xorg-server-1.7.
 SELECT['xf86RandR12.c'] = ('static Bool\nxf86RandR12CrtcSetGamma',)
 SOURCES['xf86Crtc.c'] = (HEADERS / 'src/xf86Crtc.c', 'xorg-server-1.7.7/hw/xfree86/modes/xf86Crtc.c')
 SELECT['xf86Crtc.c'] = ('void\nxf86CrtcSetScreenSubpixelOrder',
+                      'xf86_crtc_notify_proc_ptr\nxf86_wrap_crtc_notify',
+                      'void\nxf86_unwrap_crtc_notify', 'void\nxf86_crtc_notify',
+                      'static Rotation\nxf86OutputInitialRotation',
+                      'static int\nxf86ModeCompare', 'static DisplayModePtr\nxf86SortModes',
+                      'static char *\npreferredMode', 'static void\nGuessRangeFromModes',
+                      'void\nxf86ProbeOutputModes',
+                      'static void\nxf86PrepareOutputs', 'static void\nxf86PrepareCrtcs',
+                      'Bool\nxf86SetDesiredModes',
                       'DisplayModePtr\nxf86OutputFindClosestMode',
                       'static void\nx86_crtc_box_intersect', 'static void\nx86_crtc_box',
                       'static int\nxf86_crtc_box_area', 'static xf86CrtcPtr\nxf86_covering_crtc',
                       'Bool\nxf86_crtc_clip_video_helper')
+SOURCES['Monitor.c'] = (HEADERS / 'src/Monitor.c', 'xorg-server-1.7.7/hw/xfree86/parser/Monitor.c')
+SELECT['Monitor.c'] = ('XF86ConfModesPtr\nxf86findModes',)
+PATCHES += [
+    ('DN1', 'xf86Crtc.c', '    if (config->xf86_crtc_notify)',
+     '    if (config && config->xf86_crtc_notify)')]
+PATCHES += [('C11', 'Monitor.c', 'xf86nameCompare', 'xf86NameCmp'),
+            ('C12', 'xf86Crtc.c',
+             'i < sizeof (edid_monitor->det_mon) / sizeof (edid_monitor->det_mon[0])',
+             '(unsigned)i < sizeof (edid_monitor->det_mon) / sizeof (edid_monitor->det_mon[0])'),
+            ('C9', 'xf86Crtc.c', 'xf86nameCompare (direction[i]', 'xf86NameCmp (direction[i]'),
+            ('C10', 'xf86Crtc.c', '    /* Probe the list of modes for each output. */',
+             '''    if (!scrn || !config_for(scrn) || !scrn->display) return;
+    /* Probe the list of modes for each output. */'''),
+            ('C10', 'xf86Crtc.c', '\toutput->status = (*output->funcs->detect)(output);',
+             '''        if (!output->funcs || !output->funcs->detect || !output->funcs->get_modes ||
+            !output->funcs->mode_valid) {
+            xddx_current->fault = "output_probe_callbacks_missing";
+            return;
+        }
+\toutput->status = (*output->funcs->detect)(output);
+        if (xddx_current->fault) return;'''),
+            ('C10', 'xf86Crtc.c', '\toutput_modes = (*output->funcs->get_modes) (output);',
+             '\toutput_modes = (*output->funcs->get_modes) (output);\n        if (xddx_current->fault) { xddx_edid_modes_free(config_modes); xddx_edid_modes_free(output_modes); return; }'),
+            ('C10', 'xf86Crtc.c', '\t\tmode->status = (*output->funcs->mode_valid)(output, mode);',
+             '''            {
+\t\tmode->status = (*output->funcs->mode_valid)(output, mode);
+                if (xddx_current->fault) return;
+            }'''),
+            ('C10', 'xf86Crtc.c', 'void\nxf86ProbeOutputModes (ScrnInfoPtr scrn, int maxX, int maxY)',
+             'static void\nxddx_ProbeOutputModes_core (ScrnInfoPtr scrn, int maxX, int maxY)')]
 PATCHES += [('C1', 'xf86Crtc.c', '    for (scan = output->probed_modes;',
              '    if (!output || !desired || !config_for(output->scrn)) return NULL;\n    for (scan = output->probed_modes;'),
             ('C2', 'xf86Crtc.c', '    Bool\tret;\n    RegionRec',
@@ -770,6 +877,34 @@ PATCHES += [('C1', 'xf86Crtc.c', '    for (scan = output->probed_modes;',
              '        &xddx_current->screens[pScreen->myNum].screen != pScreen ||\n'
              '        !config_for(xf86Screens[pScreen->myNum])) return;\n'
              '    int\t\t\tsubpixel_order = SubPixelUnknown;')]
+PATCHES += [
+    ('C6', 'xf86Crtc.c', 'Bool\nxf86SetDesiredModes (ScrnInfoPtr scrn)',
+     'static Bool\nxddx_SetDesiredModes_core (ScrnInfoPtr scrn)'),
+    ('C6', 'xf86Crtc.c',
+     '\tif (xf86CompatOutput(scrn) && xf86CompatCrtc(scrn) == crtc)',
+     '\tif (config->compat_output >= 0 && config->compat_output < config->num_output &&\n'
+     '\t    xf86CompatOutput(scrn) && xf86CompatCrtc(scrn) == crtc)'),
+    ('C7', 'xf86Crtc.c',
+     '\txf86PrepareOutputs(scrn);\n\txf86PrepareCrtcs(scrn);',
+     '\txf86PrepareOutputs(scrn);\n\tif (!healthy()) return FALSE;\n'
+     '\txf86PrepareCrtcs(scrn);\n\tif (!healthy()) return FALSE;'),
+    ('C7', 'xf86Crtc.c',
+     '\t    (*output->funcs->dpms)(output, DPMSModeOff);\n',
+     '\t    (*output->funcs->dpms)(output, DPMSModeOff);\n'
+     '\tif (!healthy()) return; /* stop after checked transport failure */\n'),
+    ('C7', 'xf86Crtc.c',
+     '\t(*crtc->funcs->dpms)(crtc, DPMSModeOff);\n#endif\n',
+     '\t(*crtc->funcs->dpms)(crtc, DPMSModeOff);\n#endif\n'
+     '\tif (!healthy()) return;\n'),
+    ('C7', 'xf86Crtc.c',
+     '    xf86DisableUnusedFunctions(scrn);\n    return TRUE;\n',
+     '    xf86DisableUnusedFunctions(scrn);\n    return healthy();\n'),
+    ('C8', 'xf86Crtc.c',
+     '    for (c = 0; c < config->num_crtc; c++) {\n#if RANDR_GET_CRTC_INTERFACE\n\txf86CrtcPtr\tcrtc = config->crtc[c];',
+     '    for (c = 0; c < config->num_crtc; c++) {\n'
+     '\txf86CrtcPtr\tcrtc = config->crtc[c];\n#if RANDR_GET_CRTC_INTERFACE'),
+    ('C8', 'xf86Crtc.c', '(1<<o)', '(1u<<o)', 2),
+]
 PATCHES += [('Q21',
   'randr.c',
   '    rrScrPriv(pScreen);',
@@ -1117,6 +1252,11 @@ def render(sources, patches):
         text, includes = INCLUDE.subn(lambda m: '/* CiukiOS I1: ' + m.group(1).strip() + ' */', text)
         if includes:
             applied.insert(0, 'I1(%d)' % includes)
+        if name in ('xvmc.c', 'xf86xvmc.c', 'xvdix.h'):
+            # MC views preserve pristine inventory bytes separately. Normalize
+            # whitespace only; tabs in mixed indentation use their C columns.
+            text = '\n'.join(re.sub(r'^[ \t]+', lambda m: m.group().expandtabs(8), line).rstrip()
+                             for line in text.splitlines()).rstrip() + '\n'
         if name in ('xf86Crtc.c', 'rrtransform.c'):
             text = '\n'.join(line.rstrip() for line in text.splitlines()).rstrip() + '\n'
             if name == 'rrtransform.c':
@@ -1140,7 +1280,10 @@ def render(sources, patches):
 MODE_HELPERS = ('xf86ModeHSync', 'xf86ModeVRefresh', 'xf86DuplicateMode',
                 'xf86ModesEqual', 'xf86ModeIsReduced', 'xf86ModesAdd',
                 'xf86PruneDuplicateModes', 'xf86ValidateModesSync',
-                'xf86ModeWidth', 'xf86ModeHeight', 'xf86ModeBandwidth')
+                'xf86ModeWidth', 'xf86ModeHeight', 'xf86ModeBandwidth',
+                'xf86ValidateModesFlags', 'xf86ValidateModesSize',
+                'xf86ValidateModesClocks', 'xf86ValidateModesReducedBlanking',
+                'xf86GetConfigModes', 'xf86GetMonitorModes')
 
 
 def mode_helpers():
@@ -1153,7 +1296,7 @@ def mode_helpers():
         parts.append('/* Generated helper selection E1 from %s sha256 %s. See PATCHES.md. */\n' % (label, digest(path)))
         parts.append(text[:text.index('*/') + 2] + '\n')
         for name in names:
-            matches = list(re.finditer(r'(?m)^(?:DisplayModePtr|Bool|double|void|int|unsigned int|const char \*)\n' + name + r' ?\(.*?^}', text, re.S))
+            matches = list(re.finditer(r'(?m)^(?:static )?(?:DisplayModePtr|Bool|double|void|int|unsigned int|const char \*)\n' + name + r' ?\(.*?^}', text, re.S))
             if len(matches) != 1:
                 raise ValueError('helper selection does not match once: ' + name)
             match = matches[0]
@@ -1173,6 +1316,7 @@ def mode_helpers():
                 if body.count(old) != 1:
                     raise ValueError('helper E6 does not match exactly once')
                 body = body.replace(old, '    xddx_free_tracked(mode->name); /* CiukiOS E6 */\n    xddx_free_tracked(mode);')
+            body='\n'.join(line.rstrip() for line in body.split('\n'))
             parts.append('#line %d "%s"\n%s\n' % (text.count('\n', 0, match.start()) + 1, label, body))
     return ''.join(parts).encode('latin-1')
 
@@ -1291,7 +1435,7 @@ def write(folder, views, check):
         else:
             path.write_bytes(content)
     if check:
-        extra = {p.name for p in folder.iterdir()} - {name + '.inc' for name in views}
+        extra = {p.name for p in folder.iterdir()} - {name + '.inc' for name in views} - {'dri_native.c.inc'}
         if extra:
             raise ValueError('unexpected files in ' + str(folder) + ': ' + ', '.join(sorted(extra)))
 
@@ -1323,12 +1467,90 @@ def native_views(check):
     emit(text, 'N1/N4/N5', 'xorg-server-1.7.7/hw/xfree86/vgahw/vgaHW.c', XSERVER / 'ciuki/gen/vgaHW.c')
 
 
+LEGACY_DRM = ("drmAddMap drmRmMap drmMap drmUnmap drmAgpAcquire drmAgpRelease "
+              "drmAgpEnable drmAgpAlloc drmAgpFree drmAgpBind drmAgpUnbind "
+              "drmAgpGetMode drmAgpBase drmAgpVendorId drmAgpDeviceId "
+              "drmCtlInstHandler drmCtlUninstHandler drmGetInterruptFromBusID "
+              "drmCreateContext drmDestroyContext drmSetContextFlags drmGetContextFlags "
+              "drmGetLock drmUnlock drmAddBufs drmMapBufs drmUnmapBufs drmDMA "
+              "drmScatterGatherAlloc drmScatterGatherFree drmSetBusid "
+              "drmGetReservedContextList drmFreeReservedContextList "
+              "drmCreateDrawable drmDestroyDrawable drmUpdateDrawableInfo").split()
+
+def legacy_drm_view():
+    path = ROOT / 'third_party/libdrm-2.4.110/xf86drm.c'
+    if digest(path) != '8d670706f4387b54604e6dc9902f5320b1c7ed563b6f013a071f63a90be48bd4':
+        raise ValueError('libdrm legacy source changed')
+    text = path.read_text()
+    license_start = text.index('/*\n * Copyright')
+    license_end = text.index('*/', license_start) + 2
+    parts = ['/* Generated by xddx/generate.py from libdrm 2.4.110; LD1 view. */',
+             text[license_start:license_end]]
+    for name in LEGACY_DRM:
+        matches = list(re.finditer(r'(?m)^drm_public [^\n]*\b' + name + r'\([^;{]*\)\s*\{.*?^}', text, re.S))
+        if len(matches) != 1: raise ValueError('libdrm function changed: ' + name)
+        match = matches[0]
+        body = match.group()
+        replacements = []
+        if name == 'drmMap':
+            replacements = [('    if (fd < 0)', '    if (fd < 0 || !address || !size || size > (drmSize)-1 - 4095UL)'),
+                            ('getpagesize() - 1', '4095UL /* native page size */')]
+        elif name == 'drmUnmap':
+            replacements = [('    return drm_munmap(address, size);',
+                             '    if (!size || size > (drmSize)-1 - 4095UL) return -EINVAL;\n'
+                             '    return drm_munmap(address, (size + 4095UL) & ~4095UL); /* native munmap page rounding */')]
+        elif name == 'drmMapBufs':
+            replacements = [('    if (!bufs.count)', '    if (bufs.count <= 0 || (unsigned)bufs.count > INT_MAX / sizeof(*bufs.list) ||\n        (unsigned)bufs.count > INT_MAX / sizeof(*retval->list))'),
+                ('    if (drmIoctl(fd, DRM_IOCTL_MAP_BUFS, &bufs)) {',
+                 '    int capacity = bufs.count;\n    if (drmIoctl(fd, DRM_IOCTL_MAP_BUFS, &bufs) || bufs.count < 0 || bufs.count > capacity) {'),
+                ('    retval->count = bufs.count;',
+                 '    if (!retval) { drmFree(bufs.list); return NULL; }\n    retval->count = bufs.count;'),
+                ('    for (i = 0; i < bufs.count; i++) {',
+                 '    if (!retval->list) { drmFree(retval); drmFree(bufs.list); return NULL; }\n    for (i = 0; i < bufs.count; i++) {')]
+        elif name == 'drmUnmapBufs':
+            replacements = [('    for (i = 0; i < bufs->count; i++) {',
+                             '    if (!bufs || bufs->count < 0 || (bufs->count && !bufs->list)) return -EINVAL;\n    for (i = 0; i < bufs->count; i++) {'),
+                ('        drm_munmap(bufs->list[i].address, bufs->list[i].total);',
+                 '        if (bufs->list[i].address &&\n            drm_munmap(bufs->list[i].address, bufs->list[i].total)) return -errno;\n        bufs->list[i].address = NULL;')]
+        elif name == 'drmDMA':
+            replacements = [('    dma.context', '    if (!request) return -EINVAL;\n    memset(&dma, 0, sizeof(dma));\n    dma.context'),
+                            ('ioctl( fd, DRM_IOCTL_DMA, &dma )', 'drmIoctl(fd, DRM_IOCTL_DMA, &dma)')]
+        elif name in ('drmAgpAlloc', 'drmScatterGatherAlloc', 'drmCreateContext', 'drmGetContextFlags'):
+            arg = 'flags' if name == 'drmGetContextFlags' else 'handle'
+            replacements = [('    memclear(', '    if (!' + arg + ') return -EINVAL;\n    memclear(')]
+        elif name == 'drmGetLock':
+            # drmIoctl already bounds EINTR/EAGAIN; never restart that budget
+            # forever after a permanent refusal or its timeout result.
+            replacements = [('    while (drmIoctl(fd, DRM_IOCTL_LOCK, &lock))\n        ;',
+                             '    if (drmIoctl(fd, DRM_IOCTL_LOCK, &lock)) return -errno; /* LD1 */')]
+        elif name == 'drmGetReservedContextList':
+            replacements = [('    if (!res.count)',
+                '    if (!count || res.count <= 0 || res.count > 4096)'),
+                ('    res.contexts = list;', '    int capacity = res.count;\n    res.contexts = list;'),
+                ('    if (drmIoctl(fd, DRM_IOCTL_RES_CTX, &res))\n        goto err_free_context;',
+                 '    if (drmIoctl(fd, DRM_IOCTL_RES_CTX, &res) || res.count < 0 || res.count > capacity)\n        goto err_free_context;'),
+                ('err_free_list:\n    drmFree(list);\nerr_free_context:\n    drmFree(retval);',
+                 'err_free_context:\n    drmFree(retval);\nerr_free_list:\n    drmFree(list);')]
+        for old, new in replacements:
+            if body.count(old) != 1: raise ValueError('libdrm patch changed: ' + name)
+            body = body.replace(old, new)
+        parts.append('#line %d "libdrm-2.4.110/xf86drm.c"\n%s' %
+                     (text.count('\n', 0, match.start()) + 1, body))
+    return '\n\n'.join(parts) + '\n'
+
+
+# Whole pinned XvMC bridge/extension; native lifetime adaptations only.
+runpy.run_path(str(HERE / 'xvmc_generate.py'))['configure'](SOURCES, SELECT, PATCHES, HEADERS)
+
+
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
     trees = [(ROOT / a) if not Path(a).is_absolute() else Path(a) for a in args] or [XSERVER, ROOT / 'third_party/xf86-video-vesa-2.3.0', ROOT / 'third_party/xf86-video-s3virge-1.10.4']
     native_views('--check' in sys.argv)
+    runpy.run_path(str(HERE / 'dri_generate.py'))['write']('--check' in sys.argv)
     counted = [(t.name, verify(t, '--sums' in sys.argv)) for t in trees]
     views = render(SOURCES, PATCHES)
+    views['drm_legacy.c'] = legacy_drm_view().encode()
     views['mode_helpers.c'] = mode_helpers()
     views['pixman-matrix.c'] = transform_helpers()
     write(HERE / 'gen', views, '--check' in sys.argv)

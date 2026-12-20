@@ -12,6 +12,14 @@
 __attribute__((weak)) bool xddx_driver_i2c(void)
 { bool (*h)(void) = XDDX_HOOK(driver_i2c); return h ? h() : false; }
 
+/* A synthetic pin value after a checked transport fault is not an ACK.
+ * Custom byte callbacks (OpenChrome's GPIO bus) also cross this boundary. */
+static Bool xddx_i2c_ready(void)
+{
+    return xddx_current && !xddx_current->fault && !xddx_current->fault_hold &&
+        xddx_current->state != XDDX_BORROWED_3D;
+}
+
 #include "gen/xf86i2c.c.inc"
 
 /* An X server process would discard this registry on exit. Here screen

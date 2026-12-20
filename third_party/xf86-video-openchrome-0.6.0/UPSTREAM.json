@@ -5,6 +5,11 @@
   "archive_sha256": "da2975c6379358de52c1257710c67eb59139a7f0a1cd28d00cc64cc3e1c02f75",
   "license": "MIT/X11; see upstream/COPYING and per-file notices",
   "import": "Complete archive and unmodified extraction; no upstream file is modified",
+  "chromefin_native_resident": {
+    "upstream_paths": ["src/via_driver.c:VIAAdjustFrame", "src/via_display.c:viaIGA1SetFBStartingAddress", "src/via_exa.c:viaInitExa maxY/memorySize registration"],
+    "platform_only": "Native chrome_port forwards the existing shared resident-row, AdjustFrame and retrace services and projects registered linear EXA row/memory bounds into the kernel's resident planner. Kernel source/destination bands exclude DDX BOs; home/retrace precedes claim retirement. The existing master binds once before PreInit. No generated view or pristine source bytes change.",
+    "evidence": "tests/host/openchrome_kernel_test.c through test_openchrome_ddx.py: bidirectional guarded copies, gap/refused-row checks, literal viewport registers, retrace and revocation. Full 27-test suite and target pre-collection nm/no-FPU audit."
+  },
   "files": {
     "upstream/COPYING": "1fde58bce5cff8c32e9a0a80bfa3e60213a2767954e30a367127d5afa2884ca2",
     "upstream/ChangeLog": "4d4362641778d5cdda464024824f4e943211d2391ac2778a20476a381930f8ef",
@@ -98,5 +103,445 @@
     "upstream/tools/Makefile.in": "83913b1b0329e75553f988f16c68b01c7080885ce954a9f5a3815136946a32bd",
     "upstream/tools/registers.c": "03a3846fdb1b542eac588fe80fe42f76206f1a1e0fc3ebfc7ea4717d05462c96",
     "xf86-video-openchrome-0.6.0.tar.bz2": "da2975c6379358de52c1257710c67eb59139a7f0a1cd28d00cc64cc3e1c02f75"
+  },
+  "chromeops_native_paths": {
+    "source_version": "xf86-video-openchrome 0.6.0",
+    "sources": [
+      "configure.ac:168-171",
+      "src/via_i2c.c: whole bus initialization, pin and GPIO byte callbacks",
+      "src/via_vgahw.c: whole VGA register access helpers"
+    ],
+    "adaptations": "ciuki/config.h restores the release X_NEED_I2CSTART define; no source bytes changed; PATCHES.md",
+    "tests": [
+      "tests/host/openchrome_i2c_test.c"
+    ],
+    "dri_backing_continuation": {
+      "sources": [
+        "src/via_dri.c: whole offscreen save/restore and DMA copy",
+        "src/via_driver.c: whole actual HAVE_DRI VT and CloseScreen bodies",
+        "src/via_xvmc.c: whole conditional source, no runtime admission"
+      ],
+      "adaptations": "Paired pinned DMA snapshot backing through the existing VIA kernel platform, exact allocation provenance and retained failed release; absent real DRI screen refuses before any VT/mode/retirement I/O; DRI LeaveVT precedes acceleration retirement. Complete DRI1/XvMC screen provider remains absent. PATCHES item 34",
+      "tests": [
+        "tests/host/openchrome_dri_offscreen_test.c",
+        "tests/host/openchrome_dri_vt_test.c",
+        "tests/host/via_drm_platform_test.c"
+      ]
+    }
+  },
+  "operational_round_2": {
+    "implementation_sources": [
+      "upstream/src/via_driver.c: VIAEnterVT_internal, VIALeaveVT, VIACloseScreen, VIACreateScreenResources, viaShadowWindow, VIAScreenInit",
+      "xorg-server 1.7.7: shadow/shpacked.c, miext/damage/damage.c (existing single shared server import)",
+      "supplemental/0.2.903/via_cursor.c: all functions; ciuki/mono_view.py preserves original device sequences",
+      "xorg-server 1.7.7: whole xf86ProbeOutputModes and mode validation/configuration helpers; parser Monitor.c xf86findModes",
+      "upstream/src/via_driver.c: native abort invokes complete VIACloseScreen after proven owner stop; complete snapshot tracked before modes",
+      "upstream/src/via_memmgr.c: complete allocator/map/free paths with paired platform VRAM authorization before BO publication/retirement",
+      "upstream/src/via_dri.c: whole viaDRIFBMemcpy, viaDRIOffscreenSave/Restore and VIADRIRingBufferCleanup; SHA-256 3f3ddd0d6b698800049eea4739c99f3eeea1df567fb16be758ac6228f08eb70f"
+    ],
+    "adaptations": [
+      "Scoped owned EnterVT access and checked save/restore failure propagation",
+      "Packed ShadowFB front-BO pitch, fallible storage, checked bank bounds and ownership, retain shadow until VT restore",
+      "Private generation-owned chrome_port boundary; kernel 2D nomination added by continuation, no new DRM master",
+      "Whole mono cursor through 4 KiB BO, actual 0.6.0 flat-panel output, original old-cursor VT ordering, retained failures",
+      "Requested H6 marker destination correction in generated via_exa_h6.c: markerOffset >> 3, following pinned H2 marker and H6 copy destination addressing; pristine bytes unchanged",
+      "Actual complete UMS generation fixture with active CRTC, EXA, ARGB cursor, VT round trips and early ScreenInit allocation cuts; kernel nomination added by continuation",
+      "Shared BO/EXA framebuffer proof from retained multi-aperture ledger; cursor registration independent of hardware dispatch VT precondition",
+      "Kernel driver.c nominates uc_ddx_start; checked MMIO/BLT/VRAM/VGA, PCI catalogue, generation validation and exact BO registry leases; actual Copy activation probe. No second DRM master.",
+      "PATCHES item 33: aligned DRI offscreen restore, saved BO/extent/offset identity, bounded DMA retries, balanced maps, retained uncertain completion, checked ring stop and VT failure propagation. Master includes the same complete generated release view; no DRI1/XvMC provider is fabricated.",
+      "Borrowed native libdrm transport over the actual existing master file/SAREA; generation-pinned descriptor/view lifetime and descriptor-table validation. Actual module ring/IRQ/vblank/DMA and refusal/retention are host-tested; complete DRI1 screen and secure XvMC frontend remain unconnected."
+    ],
+    "admitted": true,
+    "research_candidates": [
+      {
+        "version": "git e3b0eb8c41e6aefd7cde2d9fa726e2ead433a2fc",
+        "commit": "e3b0eb8c41e6aefd7cde2d9fa726e2ead433a2fc",
+        "path": "src/via_display.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/e3b0eb8c41e6aefd7cde2d9fa726e2ead433a2fc/src/via_display.c",
+        "sha256": "6337c68b8b835bfb95702f7cd440d869347cd86d956d6721e43167a79b820c44",
+        "qualification": "Not imported: no CRTC shadow allocation/create/destroy or rotation scanout implementation"
+      },
+      {
+        "version": "0.2.903",
+        "tag": "release_0_2_903",
+        "commit": "5063876175292aa25b2fda2b38b494fe28a0ad32",
+        "path": "src/via_shadow.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5063876175292aa25b2fda2b38b494fe28a0ad32/src/via_shadow.c",
+        "sha256": "55b221103fb90c5da1c4506e33c68f9481ecc8fc3e03e115dcc175dcf760ccee",
+        "qualification": "Not imported: legacy software refresh; 24-bpp rotating implementation is disabled by upstream; no later CRTC BO/scanout hooks"
+      },
+      {
+        "version": "0.6.403",
+        "commit": "9721ba4664902dc3a5f3cc0f142195dbab57b925",
+        "path": "src/via_display.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/9721ba4664902dc3a5f3cc0f142195dbab57b925/src/via_display.c",
+        "sha256": "65950d9c5b420703af1e04bca9b4f31b7ef6cec3c2c42529034e4c705215b059",
+        "qualification": "Not imported: upstream removed empty CRTC shadow callbacks; no mono loader"
+      },
+      {
+        "version": "0.2.906",
+        "tag": "release_0_2_906",
+        "commit": "bcc53ba404187b5a026af35a19e50b1faa60150b",
+        "path": "src/via_cursor.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/bcc53ba404187b5a026af35a19e50b1faa60150b/src/via_cursor.c",
+        "sha256": "dfe864722b20c8ec6a7c5b579204a3d633a0ff1f6d3617e694df53f3a369d214",
+        "qualification": "Not imported: CLE266/KM400 mono explicitly disabled as broken"
+      },
+      {
+        "version": "0.2.904",
+        "tag": "release_0_2_904",
+        "commit": "57d0cb04a6042b4b1710fbb37fc22935ade2fa47",
+        "path": "src/via_shadow.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/57d0cb04a6042b4b1710fbb37fc22935ade2fa47/src/via_shadow.c",
+        "sha256": "fce56decc5f9d718f8395c0951dd684d063712520dcb6e580f8ec776c4361fdd",
+        "qualification": "Not imported: legacy software refresh, not CRTC shadow BO allocation/scanout"
+      },
+      {
+        "version": "0.2.903",
+        "tag": "release_0_2_903",
+        "commit": "5063876175292aa25b2fda2b38b494fe28a0ad32",
+        "path": "src/via_cursor.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5063876175292aa25b2fda2b38b494fe28a0ad32/src/via_cursor.c",
+        "sha256": "4e6fa757745d4684037806a079814f023683d540ff2f953f0dd4f2ae02395508",
+        "qualification": "Imported whole as supplemental source; BO, panel, register and actual UMS VT lifetime host-tested in Round 2 continuation; hardware and full DRI admission remain open"
+      },
+      {
+        "version": "0.6.403",
+        "commit": "9721ba4664902dc3a5f3cc0f142195dbab57b925",
+        "path": "src/via_exa_h6.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/9721ba4664902dc3a5f3cc0f142195dbab57b925/src/via_exa_h6.c",
+        "sha256": "ff7e12cbef43af9d6becbd6eb26b6ee4ef5fc5d58c85755244928bef8dcd203b",
+        "qualification": "Not imported: marker destination still comes from curMarker, not the sync BO offset"
+      },
+      {
+        "version": "0.6.403",
+        "commit": "9721ba4664902dc3a5f3cc0f142195dbab57b925",
+        "path": "src/via_ums.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/9721ba4664902dc3a5f3cc0f142195dbab57b925/src/via_ums.c",
+        "sha256": "c29c23917d4b4062dc716c32e9870fc66c6b9a2b5e4c4b0afa239d0aff2f6f07",
+        "qualification": "Not imported: initialization/reset register writes do not implement complete hung-engine DMA/display/client recovery"
+      },
+      {
+        "version": "git 4e4592d992a38778855f11e0f5f75f8211920873",
+        "commit": "4e4592d992a38778855f11e0f5f75f8211920873",
+        "path": "src/via_exa_h6.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/4e4592d992a38778855f11e0f5f75f8211920873/src/via_exa_h6.c",
+        "sha256": "b501a1b5b6da57e7065f392acabcfc52f3fc26ceefddaa56f89146be8db8f151",
+        "qualification": "Not imported: original marker counter destination persists; requested local operand correction documented separately"
+      },
+      {
+        "version": "0.3.3",
+        "commit": "0c17f81ad43d42958ab3871c9b5c5e9cea402256",
+        "path": "src/via_display.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/0c17f81ad43d42958ab3871c9b5c5e9cea402256/src/via_display.c",
+        "sha256": "a2b085f74e98ff8cf786d1aaa659ec4395b58f87301be26c151869110a5915fc",
+        "qualification": "Not imported: both IGA shadow allocate/create callbacks return NULL and both destroy callbacks are empty; no complete CRTC BO/scanout rotation"
+      }
+    ],
+    "admission_scope": "Operational UMS 2D under the bound kernel display owner. DRI1/XvMC, rotation, hang recovery and complete same-owner WGL/DOS qualification remain open.",
+    "checked_dri_offscreen_tests": [
+      "tests/host/openchrome_dri_offscreen_test.c",
+      "tests/host/test_openchrome_ddx.py OpenChromeDdxTests.test_dri_offscreen"
+    ]
+  },
+  "supplemental_sources": [
+    {
+      "name": "xf86-video-openchrome",
+      "version": "0.2.903",
+      "tag": "release_0_2_903",
+      "commit": "5063876175292aa25b2fda2b38b494fe28a0ad32",
+      "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5063876175292aa25b2fda2b38b494fe28a0ad32/src/via_cursor.c",
+      "path": "supplemental/0.2.903/via_cursor.c",
+      "sha256": "4e6fa757745d4684037806a079814f023683d540ff2f953f0dd4f2ae02395508",
+      "license": "MIT/X11; complete notice retained in the source",
+      "view": "ciuki/gen/via_cursor_mono.c",
+      "generator": "ciuki/mono_view.py",
+      "use": "Complete early mono cursor; namespaced exports, 4 KiB BO, typed panel records, fallible save/restore and checked VT transport",
+      "tests": [
+        "tests/host/openchrome_bo_cursor_test.c",
+        "tests/host/test_openchrome_ddx.py"
+      ]
+    }
+  ],
+  "native_xvmc_server": "The shared xorg-server 1.7.7 Xext/xvmc.c and xf86xvmc.c have complete generated views and owner-bound native resource/dispatch host evidence, including actual VIA callbacks and transactional retained-client retirement on the canonical existing-master binding. The secure libchromeXvMC/libchromeXvMCPro decoder frontend remains unconnected. See shared UPSTREAM.json, PATCHES MC1-MC4 and openchrome-ddx-port.md.",
+  "native_dri1_screen": {
+    "version": "0.6.0",
+    "source": "upstream/src/via_dri.c",
+    "shared_server": "xorg-server 1.7.7 dri.c and dristruct.h",
+    "patch": "PATCHES.md item 34",
+    "tests": [
+      "tests/host/openchrome_master_transport_test.c",
+      "tests/host/openchrome_dri_vt_test.c"
+    ],
+    "scope": "Existing-master positive DRI1 screen and actual VT host model; full Mesa/XvMC client and kernel WGL/DOS binding not established"
+  },
+  "chromeops_canonical_dri_binding": {
+    "version": "xf86-video-openchrome 0.6.0",
+    "source_url": "https://www.x.org/releases/individual/driver/xf86-video-openchrome-0.6.0.tar.bz2",
+    "archive_sha256": "da2975c6379358de52c1257710c67eb59139a7f0a1cd28d00cc64cc3e1c02f75",
+    "whole_paths": [
+      "src/via_driver.c: Probe, PreInit, ScreenInit, EnterVT, LeaveVT, CloseScreen",
+      "src/via_dri.c: complete screen/master/VT snapshot path",
+      "src/via_memmgr.c: complete DRI1 allocator/map/free",
+      "src/via_kms.c: common CRTC and complete upstream uevent callbacks"
+    ],
+    "adaptations": "PATCHES 35: canonical existing-master binding, exact visible front lease, every DDX VRAM allocation leased, live-client retirement preflight; UMS common unit for Linux legacy VIA, full conditional KMS object still audited",
+    "tests": [
+      "tests/host/openchrome_dri_kernel_test.c",
+      "tests/host/openchrome_dri_mesa_client.c",
+      "tests/host/via_drm_platform_test.c"
+    ]
+  },
+  "chromeops_xvmc_resource_continuation": {
+    "source_version": "xf86-video-openchrome 0.6.0; original archive and extraction unchanged",
+    "sources": [
+      "src/via_xvmc.c: complete context, surface, subpicture, adaptor wrappers and cleanup",
+      "src/via_eng_regs.h: MPEG access macros; via_ums.c sets MpegMapBase = MapBase + 0xc00",
+      "src/via_xv.c: propagate per-port initialization refusal"
+    ],
+    "adaptations": "Generated CARD32 reply callback types, atomic wrapper installation, port commit after allocation, checked map rollback/retention, checked MPEG MMIO and bounded original compose predicate, exact framebuffer-map cleanup and shared binding retirement. PATCHES item 36.",
+    "tests": [
+      "tests/host/openchrome_dri_kernel_test.c"
+    ],
+    "qualification": "Actual server resource callbacks only on a host-only explicit owner binding. Complete secure chromeXvMC/chromeXvMCPro decoder client remains unconnected; canonical XvMC is not enabled.",
+    "retirement": "Shared pinned X.Org 1.7.7 MC4 guard retains actual VIA DIX children and closing client on compose timeout across transport-fault clearing; independent module stop in fixture permits ordinary original-callback cleanup, without manual private frees. Secure decoder transport and production owner recovery remain open."
+  },
+  "chromeops_canonical_fullsize_continuation": {
+    "sources": [
+      "src/via_dri.c: complete borrowed DRI screen and VT callbacks",
+      "Mesa 7.11.2 unichrome: actual drawing and swap"
+    ],
+    "evidence": "Canonical K8M800 adapter with exact visible front, full 640x480 Mesa layouts at RGB565/Z16 and XRGB8888/Z24, remaining-heap texture plan, live-client VT/ring/SAREA, repeated reverse teardown. WGL/DOS combined validation and board evidence remain separate.",
+    "wgl": {
+      "tests": [
+        "tests/host/openchrome_wgl_client.c",
+        "tests/host/openchrome_wgl_backend.c",
+        "tests/host/openchrome_wgl_kernel_test.c"
+      ],
+      "path": "Production WGL/Mesa client -> copied kernel DRM dispatcher -> unichrome_mesa_drm_driver/native presenter -> canonical same DDX/master/module, at 640x480 16/32 bpp across three generations; original baseline encoder/restore and one-pixel check; full/window copies, native Copy, live-client VT and busy close",
+      "scope": "Prequalified-device and authority inputs are modeled, private-plane patterns qualify copy/presentation rather than triangle rasterization, no real DOS broker or board evidence",
+      "composition": "Client inputs, included whole backend and main object inspected with nm before collection/localization; TinyGL already owns renderer.c; assertions restored after its NDEBUG header"
+    }
+  },
+  "chromeops_dos_host_composition": {
+    "sources": [
+      "OpenChrome 0.6.0 complete DRI1/VT/CloseScreen paths",
+      "xf86-video-vesa 2.3.0 and existing shared X.Org VBE helpers",
+      "CiukiOS core/display.c, drivers/fbdev.c, vm/biosvm.c, core/registry.c"
+    ],
+    "tests": [
+      "tests/host/openchrome_wgl_kernel_test.c",
+      "tests/host/openchrome_dos_broker.c",
+      "tests/host/openchrome_dos_display.c",
+      "tests/host/test_openchrome_ddx.py"
+    ],
+    "scope": "Actual closed-client display/fbdev/BIOS broker/VESA transaction and one production resource registry, live-client refusal before firmware, exclusive VGA mode 13h, conflicting native restart refusal and fresh-generation DDX/WGL return at 16/32 bpp. CPU/BIOS execution and hardware are models; no retained live-context DOS or board qualification.",
+    "h6_boundary": "Linux v6.1.100 via PCI table lacks VX800/855/900 IDs 1122/5122/7122; actual module-create refusal is tested before allocations/PCI master access. H6 AGP/IRQ remains unqualified.",
+    "runtime_source_changes": false
+  },
+  "chromeops_xvmc_storage": {
+    "version": "0.6.0",
+    "tag": "xf86-video-openchrome-0.6.0",
+    "commit": "5e158c76eb3a0fb0db207229697139f8da2faaae",
+    "sources": [
+      {
+        "path": "src/via_xvmc.c",
+        "sha256": "87c359287d4a7b419b3dff1d51c6a011bf287712a3baa18eb4f6276a16edcdbf",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_xvmc.c"
+      },
+      {
+        "path": "src/xvmc/viaLowLevel.c",
+        "sha256": "c10859c7d25e02aeff42d957e834c57b0b0936c7f35eda3b900bd5790e1ea3d0",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevel.c"
+      },
+      {
+        "path": "src/xvmc/viaLowLevelPro.c",
+        "sha256": "c7b1760014dea1b78667147d630976e5c8c16ac436a7316f9c44940fa493a937",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevelPro.c"
+      },
+      {
+        "path": "src/xvmc/viaLowLevel.h",
+        "sha256": "d0c87529b1c71e20c5ea252a1f9a57f2c4259bf3901c3d79d0eafd3774e4ddf9",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevel.h"
+      }
+    ],
+    "functions": "Whole original size_yuv420/size_xx44 and BO paths; whole viaMpegGetStatus/viaMpegIsBusy/syncMpeg and normal/Pro active syncVideo",
+    "view": "ciuki/xvmc_sync_view.py -> ciuki/gen/via_xvmc_sync.h; checked transport/clock with original masks/control flow, private record projection and namespace; PATCHES 38",
+    "binding": "Kernel-only typed, active client/screen-owned DIX resource access; owner idle and guarded native BO copies over the original logical extent; no persistent device mapping or raw user pointer",
+    "tests": [
+      "tests/host/xddx_xvmc_test.c",
+      "tests/host/openchrome_dri_kernel_test.c"
+    ],
+    "remaining": "Complete secure chromeXvMC/chromeXvMCPro frontend and decoder submission/status client transport, upstream rotation/hang recovery, positive H6 module/AGP/IRQ and board qualification",
+    "drm_research_candidate": {
+      "commit": "d4911867a1f9374d49619d0910b21c28969d0d96",
+      "url": "https://github.com/freedesktop-unofficial-mirror/openchrome__drm-openchrome/tree/d4911867a1f9374d49619d0910b21c28969d0d96/drivers/gpu/drm/via",
+      "checked_files": [
+        {
+          "name": "via_drv.c",
+          "sha256": "30f1345154e2c2a49ceceef4fee5390c29daefd3e1bdc7ebcab6b6dbaa94d247"
+        },
+        {
+          "name": "via_h1_cmdbuf.c",
+          "sha256": "502f334acd9d14ce1af9914d33717c851ff20c3a37d32f7fa2287a765c5868cd"
+        },
+        {
+          "name": "via_display.c",
+          "sha256": "2fb1d48017f34d3803f83775032a364dd61e62088a9f8b2b7f03d387384f1b84"
+        },
+        {
+          "name": "via_h1_dma.c",
+          "sha256": "1a3ac504bf604d5b2b859d7b4df06274db4e3fe56cc2a8f135eea3c39681fb31"
+        }
+      ],
+      "qualification": "Research only, not a runtime import. Driver/display mention H6 identities; inventory contains only H1 command-regulator/DMA units. No positive H6 command/IRQ or full hang/client/display recovery established. Newer drm-next-6.9 endpoints inaccessible."
+    },
+    "cpu_ordering": "Full __sync_synchronize barrier completes CPU copy before future device access through the potentially WC fbdev alias; Linux device-io WC ordering/GCC full-barrier contracts, target no-FPU/undefined-symbol audit."
+  },
+  "chromeops_native_mpeg_frame": {
+    "version": "xf86-video-openchrome-0.6.0",
+    "commit": "5e158c76eb3a0fb0db207229697139f8da2faaae",
+    "sources": [
+      {
+        "path": "src/xvmc/viaXvMC.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaXvMC.c",
+        "sha256": "f82e5da01084d2781b1464dae89dd6060c6ca2a13b356054e97500b379a8c8c3"
+      },
+      {
+        "path": "src/xvmc/viaLowLevel.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevel.c",
+        "sha256": "c10859c7d25e02aeff42d957e834c57b0b0936c7f35eda3b900bd5790e1ea3d0"
+      },
+      {
+        "path": "src/xvmc/viaLowLevelPro.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevelPro.c",
+        "sha256": "c7b1760014dea1b78667147d630976e5c8c16ac436a7316f9c44940fa493a937"
+      },
+      {
+        "path": "src/xvmc/viaLowLevel.h",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevel.h",
+        "sha256": "d0c87529b1c71e20c5ea252a1f9a57f2c4259bf3901c3d79d0eafd3774e4ddf9"
+      },
+      {
+        "path": "src/xvmc/vldXvMC.h",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/vldXvMC.h",
+        "sha256": "7ff15af3e8766b7920c14b0411a8cfae64b2d30edc24aa035913636321f8039f"
+      }
+    ],
+    "complete_functions": {
+      "viaXvMC.c": [
+        "XvMCBeginSurface",
+        "XvMCPutSlice",
+        "XvMCPutSlice2",
+        "XvMCFlushSurface",
+        "XvMCSyncSurface",
+        "yOffs",
+        "uOffs",
+        "vOffs",
+        "defaultQMatrices"
+      ],
+      "viaLowLevel.c": [
+        "viaMpegSetSurfaceStride",
+        "viaMpegSetFB",
+        "viaMpegBeginPicture",
+        "viaMpegReset",
+        "viaMpegWriteSlice"
+      ],
+      "viaLowLevelPro.c": [
+        "viaMpegSetSurfaceStride",
+        "viaMpegSetFB",
+        "viaMpegBeginPicture",
+        "viaMpegReset",
+        "viaMpegWriteSlice",
+        "finish_header_agp"
+      ]
+    },
+    "views": "ciuki/xvmc_packets_view.py -> gen/via_xvmc_packets_normal.h, via_xvmc_packets_pro.h, via_xvmc_vld_types.h, via_xvmc_frame.h; pristine bytes and archive unchanged",
+    "adaptations": "Private packet storage, failed-batch poison/reentry guards, unsigned quantizer/slice-code shifts and byte-safe little-endian tail reads. Native frame borrows enclosing presenter/resource exclusion, validates all owned references, preserves original context useAGP, submits via existing master, uses original EXA fences and original MPEG/HQV waits. No raw client map or new public ABI.",
+    "tests": [
+      "tests/host/openchrome_xvmc_packets_test.c",
+      "tests/host/openchrome_dri_kernel_test.c",
+      "tests/host/xddx_xvmc_test.c"
+    ],
+    "scope": "Whole named functions and private native frame only; not the complete Xlib frontend, complete low-level libraries or decoded-pixel/hardware evidence. Rotation, H6 and complete hang recovery remain open.",
+    "footprint": "Native coded macroblock height must fit the actual original Y/V/U layout; P/B require owned references, and the complete generated BeginSurface binds I-picture dormant reference slots to the validated target planes instead of framebuffer zero. Whole original function and register order retained.",
+    "evidence": "K8M800 3108 normal PCI and PM800 3118 Pro AGP canonical register/status models at 16/32 desktop bpp, original resource/DRI/VT/close lifecycle and actual full-size Mesa; no decoded pixels, complete application frontend, H6 or production hang recovery claim."
+  },
+  "chromeops_additional_source_audit": {
+    "runtime_import": false,
+    "drm-next-6.9": {
+      "repository": "rtd1250/drm-openchrome",
+      "commit": "ac5e7e1ca4d4e000d8ab468816a26fc2f7480ae0",
+      "sources": [
+        {
+          "url": "https://github.com/rtd1250/drm-openchrome/blob/ac5e7e1ca4d4e000d8ab468816a26fc2f7480ae0/drivers/gpu/drm/via/Makefile",
+          "sha256": "6b70b3e37ee46339cc41b0811060404796e9c04984dba8b2536a3822dddad46e",
+          "git_blob": "7acc04ebe995453f5bff317504e30072fdce912c"
+        },
+        {
+          "url": "https://github.com/rtd1250/drm-openchrome/blob/ac5e7e1ca4d4e000d8ab468816a26fc2f7480ae0/drivers/gpu/drm/via/via_drv.c",
+          "sha256": "08b0d22774e5fdc9e659f6601b2c56658b4089720fac0b67a1a4ed83c420d6ed",
+          "git_blob": "2f5155a193f46e36a2727a9a9cc17561496daf34"
+        },
+        {
+          "url": "https://github.com/rtd1250/drm-openchrome/blob/ac5e7e1ca4d4e000d8ab468816a26fc2f7480ae0/drivers/gpu/drm/via/via_crtc.c",
+          "sha256": "acd442ee2f277886b581518c54203c90cece04028f45b64e9889e530849f0319",
+          "git_blob": "743656e55b2ba144d5bbd350617b4cf0372531a1"
+        },
+        {
+          "url": "https://github.com/rtd1250/drm-openchrome/blob/ac5e7e1ca4d4e000d8ab468816a26fc2f7480ae0/drivers/gpu/drm/via/via_init.c",
+          "sha256": "23f5f06a23753d86b275d6e212357cc435308d4e87bc8b5ba00f1145366491ef",
+          "git_blob": "1c999e3ebd510a1e0269be893a26b4dcff8dba73"
+        },
+        {
+          "url": "https://github.com/rtd1250/drm-openchrome/blob/ac5e7e1ca4d4e000d8ab468816a26fc2f7480ae0/drivers/gpu/drm/via/via_pm.c",
+          "sha256": "66c4d242cebad738b35712267bdd7c3727fb2be8f07c2075b58f5cbbfe319335",
+          "git_blob": "563525c41af83b9f2e43feb2e4a37c42efc7768b"
+        }
+      ],
+      "finding": "H6 IDs but legacy submission/IRQ/DMA ioctls are drm_invalid_op; no submission engine in Makefile; PM resume is modeset restoration, not complete hung-client recovery."
+    },
+    "vx900_candidate": {
+      "repository": "rxrbln/via-chrome9",
+      "commit": "f27a5925a27d3420b7ffac73e6ec3d6c28ba1543",
+      "sources": [
+        {
+          "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_engine.c",
+          "sha256": "321450ef733ce844c410fdd44de675081331deaf232c4e950a1ebeb60a7fb84e",
+          "git_blob": "f44e0df856076ebd2b429cdfc1d52d2fa8c3f96e"
+        },
+        {
+          "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_drv.c",
+          "sha256": "087fc1222271bd679001656567948f521a13bf0553d5d80dc34e607173a256cc",
+          "git_blob": "5cbbf650002efd1f4d2ff16382bf94d566c863e2"
+        },
+        {
+          "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_kms.c",
+          "sha256": "ecd2b6ae5ac580423df1a8c59ee148de54667e7590be5c6686e10fbdc58d4ef0",
+          "git_blob": "f1634c101972c935cc19eafc3ea7cdbb1bebd374"
+        },
+        {
+          "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_engine.h",
+          "sha256": "efac4ad1882ad1822863367cacf7b10a8a16d4febd10dcbbb7ba16836f8a7a54",
+          "git_blob": "5dffa6b1513ea44e1856252ca566824361b2e98b"
+        },
+        {
+          "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_drv.h",
+          "sha256": "d92d41404feef65311d0ff8df4eeb25e03706fb5509201f10cf7779a56dd6d77",
+          "git_blob": "82851bf4db6eff1a583681872341ccf6385aee25"
+        },
+        {
+          "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/include/uapi/drm/chrome9_drm.h",
+          "sha256": "0fbaea9565bf68171aa684429605180f0bf940a5503e97286e8914ae75522ade",
+          "git_blob": "f592e28f3ab621ac457fdff8f0710dcb193b6085"
+        },
+        {
+          "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/Makefile",
+          "sha256": "9e7793e2133f2f775d6bc0b58fd155a71884ad1f36993fb1a9f222a12639d07c",
+          "git_blob": "e819b243bfbcc8c9a5ca43828bd6b9c1cfc63d16"
+        }
+      ],
+      "finding": "Separate VX900 7122 kernel/Gallium/UAPI source (Linux 7.2/Mesa 26.2.2 per README), not a legacy DRI1 provider. KMS refuses nonidentity rotation; opt-in init SR4E 2D reset and wedged-engine reboot retention do not provide full no-mode-change recovery. Requires source qualification/whole port/actual-ID evidence; not positive qualification here."
+    }
   }
 }

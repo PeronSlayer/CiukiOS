@@ -114,15 +114,6 @@ static int fake_dispatch(void *s,uint32_t pid,struct ciuki_w32_render3d_args *a,
     dispatches++; a->context=21; return 0;
 }
 #include "../../src/kernel/core/display_drawable.c"
-/* fx-drmrender (d36b0299d): display_render_drm_live, the render-node client's
- * authority, reaches the credential checks of security_device.h. Its own test
- * is drm_render_client_test.c; this one never calls it, so reaching them fails. */
-static void security_unused(const char *name)
-{ fprintf(stderr,"display_drawable_test: unexpected %s\n",name); exit(1); }
-bool security_process_live(const struct process *p) { (void)p; security_unused(__func__); return false; }
-bool security_system(const struct process *p) { (void)p; security_unused(__func__); return false; }
-const struct ciuki_credential *security_credential(const struct process *p) { (void)p; security_unused(__func__); return NULL; }
-
 int render3d_native_prepare(void)
 {
     assert(!locked);prepares++;

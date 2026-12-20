@@ -1,5 +1,22 @@
 # xorg-server 1.7.7 files vendored for the DDX ports: changes to upstream
 
+## OpenChrome operational dependency audit
+
+The native server selects the whole `xf86PrepareOutputs`, `xf86PrepareCrtcs`
+and `xf86SetDesiredModes` functions from the already pinned 1.7.7
+`hw/xfree86/modes/xf86Crtc.c`. C6–C8 describe the checked view adaptations.
+The old desired-mode placeholder lost per-CRTC modes and origins on EnterVT.
+The native transform bridge deep-copies through the pinned `RRTransformCopy`
+and retains the old allocation until the checked mode transaction succeeds.
+
+The whole pinned `hw/xfree86/i2c/xf86i2c.c` remains the protocol provider.
+I7 adds platform-fault and 3D-borrow refusal around its original pin/byte
+transactions, including custom OpenChrome GPIO callbacks; I8 requires a
+default delay provider before registration. No register or wire protocol
+algorithm is replaced. `tests/host/openchrome_i2c_test.c` exercises the
+release's real DDX callbacks and `xddx_desired_modes_test.c` exercises the
+shared restore path. These changes do not admit the OpenChrome owner.
+
 ## MGA continuation on the unified server
 
 No pristine server file changes. The one native vocabulary adds
@@ -160,6 +177,8 @@ pristine `xf86i2c.h` already in this inventory. No upstream file is modified.
 | I4 | `xf86I2CGetScreenBuses` | Recoverable `xrealloc`, using a temporary pointer. On failure free the partial output and return -1 with NULL output. The kernel cannot use X's fatal allocation semantics or dereference a failed allocation. |
 | I5 | `xf86I2CBusInit` | Reject NULL buses; require the private link-time `xddx_driver_i2c()` capability. Default false preserves existing reviewed ports; a new port enables it after qualifying pin resources and newly reachable probes. Mach64 registration success otherwise enables TV-addon probing and changes reviewed register sequences. The protocol fixture explicitly enables the capability. |
 | I6 | `xf86I2CBusInit` | Revalidate callbacks if `I2CWriteRead` is the generic implementation, too. Upstream sets it before validation, so a retry after failed initialization could otherwise register a bus with missing callbacks. |
+| I7 | `xf86i2c.c` | Reject a 3D borrow and checked/held transport faults at probe, clock-stretch and byte-transaction boundaries. Preserve the owned EnterVT callback, which server.c invokes while still AWAY; the pin provider owns lease authority. Validate generic transaction extents and inspect the fault after custom byte callbacks and STOP. Synthetic pin data cannot establish ACK or successful completion. Keep the upstream protocol and cleanup order. |
+| I8 | `xf86I2CBusInit` | Refuse registration without the platform delay service when the driver has no custom delay. An absent provider must not become a NULL callback on the first transaction. |
 
 The wrapper's `xddx_i2c_forget` unlinks bus/device records through
 upstream destruction with `unalloc = FALSE` before screen/server arena
@@ -1170,6 +1189,32 @@ Native xorgGetVersion returns the pinned server version.
 | C3 | xf86Crtc.c | A failed REGION_INTERSECT (allocation failure) releases the local CRTC region and refuses the clip instead of using a broken region. |
 | C4 | xf86Crtc.c | xf86CrtcSetScreenSubpixelOrder acts only on the current server's registered native screen with a CRTC configuration. |
 | C5 | xf86Crtc.c, rrtransform.c | Remove trailing whitespace from the generated view only (a whole-file pass recorded in each view's header). No semantic change. |
+| C6 | xf86Crtc.c | Select the complete 1.7.7 xf86PrepareOutputs, xf86PrepareCrtcs and xf86SetDesiredModes definitions. Name the latter's body xddx_SetDesiredModes_core behind native record/callback checks; guard the optional compatibility-output index. The transform call uses the common checked native mode transaction and pinned RRTransformCopy. |
+| C7 | xf86Crtc.c | Stop preparatory DPMS callbacks at the first platform fault and check the fault after unused-output shutdown; a void callback cannot prove a successful restore. |
+| C8 | xf86Crtc.c | Declare the CRTC outside RANDR_GET_CRTC_INTERFACE so the release's non-interface branch compiles; use unsigned output masks so output 31 has defined C shift semantics. |
+| C9 | xf86Crtc.c | Use the existing native xf86NameCmp at the initial-rotation boundary. Retain the output probe, sort, preferred-mode and range inference bodies whole from 1.7.7. |
+| C10 | xf86Crtc.c | Name the whole output-probe body xddx_ProbeOutputModes_core behind checked screen/configuration/range validation. Stop after checked detect/get_modes/mode_valid faults; retain mode-list ownership. OpenChrome opts in through its descriptor; previously qualified ports retain their mode policy. |
+| C11 | Monitor.c | Import the complete pinned parser file and select its whole xf86findModes lookup. Use the existing native xf86NameCmp at that parser boundary. |
+| C12 | xf86Crtc.c | Compare the nonnegative detailed-monitor loop index as unsigned against its fixed array extent. Preserve the original bound and body; compile strict host compositions without suppressing sign-compare warnings. |
+
+Output probing continuation: E1's helper selection now also includes the
+complete Flags/Size/Clocks/ReducedBlanking validators and
+xf86GetConfigModes/xf86GetMonitorModes. These supersede the earlier E1 note
+that those paths were unimported. Native configuration has no text-file Modes
+section registry; explicit monitor records can carry already resolved links.
+The E1 compilation view strips trailing whitespace, retaining line locations.
+Mode duplication remains fallible, and the qualified initial-configuration
+caller rejects any allocation failure observed by the mode allocator.
+The upstream OutputOpts enumeration and direction table are retained in the
+shared CRTC module. No protocol parser or new device algorithm is introduced.
+
+Two checked platform services also use the existing multiple-aperture mapping
+ledger: EXA validates its exact framebuffer base/extent there; the linear BO
+manager validates the bound framebuffer BAR before the root pixmap exists.
+Register, unrelated, short or ambiguous mappings cannot prove BO storage.
+The cursor service permits registration before EnterVT, as upstream does;
+its dispatch functions still require vtSema. The whole OpenChrome fixture
+now exercises all these services with real active CRTC callbacks.
 
 The server role's ARGB cursor dispatch now stops before ShowCursor when an
 upload latches a new recoverable fault, as the mono upload already does.
@@ -1457,3 +1502,137 @@ including `EXA_TWO_BITBLT_DIRECTIONS`, `exaMarkSync` and the
 only, so drawable offsets are zero. ATI's private copy-only GC is removed;
 every DDX uses these same scratch-GC entry points. Native synchronous
 providers can additionally fence through their `sync_pixmap` hook.
+
+## fx-chromeops: conditional XVideo compilation vocabulary
+
+Import the complete unmodified 1.7.7
+`hw/xfree86/common/xf86xvpriv.h` (SHA-256
+`49035e77baae5b8b474d267ad292769642be5056a3eed63a404b13b812fca8b3`)
+from the retained authenticated server archive. Native privates.h selects
+the existing single DIX implementation; DestroyWindowProcPtr and NameForAtom
+use the existing server signatures. XvMC's MPEG-1 and overlaid-surface
+protocol flags are both 1, as in the upstream XvMC.h. This is vocabulary for
+compiling the whole conditional VIA unit, not an XvMC resource service.
+The protocol constants are checked against upstream videoproto 2.3.2
+`XvMC.h`, SHA-256
+`aa0c708ce394aedb18f72f6382ff7bd08734e25eace1a52f778cec5cf6aa5420`
+([pinned file](https://github.com/freedesktop-unofficial-mirror/xorg__proto__videoproto/blob/videoproto-2.3.2/XvMC.h)).
+
+## fx-chromeops: complete native XvMC server services
+
+The generator now compiles all of pinned 1.7.7 `xf86xvmc.c`, and the entire
+`Xext/xvmc.c`, including every protocol handler and resource destructor.
+`reference/xvdix.h` supplies the original complete DIX records. These new
+pristine files are extracted from the retained authenticated 1.7.7 archive;
+UPSTREAM.json and SHA256SUMS record their bytes. Whole protocol headers live
+in the shared videoproto 2.3.2 import, with their own provenance/hashes.
+Only generated MC views normalize indentation and trailing whitespace;
+pristine imported bytes remain unchanged.
+
+| ID | File | Native adaptation |
+| --- | --- | --- |
+| MC1 | xvdix.h | Name two anonymous records for the existing native forward declarations; reuse its identical existing XvRationalRec and the three already declared native pointer typedefs, without C11-only repeated typedef declarations. No record fields/layout are changed. |
+| MC2 | xf86xvmc.c | Whole DDX bridge: bind the actual XvMCScreenInit service; check private allocation, roll back the CloseScreen chain and both records on every failure, clear private pointers on close and retain all backing while children/owner prevent retirement. The public entry validates records and requires the native owner's explicit binding before invoking the whole core. |
+| MC3 | xvmc.c | Whole extension: resource numbers and event/error bases belong to each native server; reserve DIX resource storage before DDX creation, commit before replying, preserve child reference counts on failed reply registration, reject foreign/duplicate IDs, zero protocol padding, validate geometry/refcount/reply bounds, and propagate refused destruction. Screen/private/extension failures roll back; CloseScreen refuses live children or denied owner retirement. Reuse type/extension registrations across failed ScreenInit retries. Express the original implicit CARD32 ID/count conversions explicitly for strict host sign-compare checking, retaining high-bit IDs. No decoder or device register logic is replaced. |
+| MC4 | xvmc.c | Invoke the original void DDX destructors from the native resource guard before unlinking DIX names. Reserve retirement records before GPU allocation; cancel them on creation refusal. Keep original reference-count/free bodies, releasing bookkeeping with the final upstream record. Failed child/context destruction retains IDs, client identity and references; a completed child or device callback is never repeated after subsequent context/authority refusal. Retiring records permit cleanup only. The existing per-port release proof prevents clearing a transport fault from bypassing private quarantine. No device algorithm changes. |
+
+Native storage glue (no generated patch ID): `xddx/xvmc.c` adds kernel-only
+access to the actual active client's typed surface/subpicture on the expected
+screen. Check generation/VT and owner idle, refuse retiring resources,
+exclude same-screen resource mutation/reentry around a trusted callback,
+and recheck client/authority/faults afterwards. No upstream protocol/resource
+body or public ABI changes; no decoder, client pointer or raw device mapping
+is supplied.
+
+The small `xddx/xvmc.c` adapter borrows real registered XVideo port data and
+uses the one native DIX resource database and copied extension dispatcher.
+An explicit generation-bound owner callback authorizes every operation and
+retirement; initialization alone is no GPU authority. No socket, raw client
+MMIO mapping or successful DRI1 provider is introduced. VIA's whole DRI
+screen/client lifecycle and secure libchromeXvMC frontend remain unconnected.
+
+## fx-chromeops: native DRI1 entity and screen transaction (DRI-N1)
+
+Import complete, pristine `hw/xfree86/dri/dristruct.h` from the same retained
+1.7.7 archive. `xddx/dri_generate.py` selects all complete screen/entity,
+context, drawable, tree, VT lock and record functions of `dri.c`. The Linux
+SIGIO transport and Linux module/configuration callbacks are platform
+boundaries. Native initialization requires an explicit owner and the
+upstream kernel-swap personality: VIA's existing native ioctl path already
+preserves each client image and restores the 2D baseline synchronously.
+Other swap personalities refuse initialization; no successful SIGIO service
+is substituted. The DRI2 master entry points retain their previous native
+implementation when no DRI1 authority is installed.
+
+DRI-N1 borrows the existing lock SAREA without zeroing its live client data,
+records its actual extent, uses nonallocating private reads on absent
+screens, bounds context sizes, checks private/tag allocation, rolls back
+failed context creation and checks lock/unlock results before changing
+nested lock counts. Close failures latch a private quarantine and retain
+subsequent backing; a generic fault clear cannot retry a partially completed
+close. A live-screen flag prevents arena cleanup without dereferencing
+private storage after that arena has been freed. Restore the lower
+DestroyWindow callback even when it is NULL. The drawable lock retains the
+upstream compare/exchange loop, with a time/attempt bound and bounded growth;
+an expired lock faults instead of stealing the lock. No new panic path.
+
+Final integration audits optional native entry calls before upstream private
+macros/indexing: null/out-of-range close, finish and device-info refuse
+before dereference; device-info validates all outputs before writing any.
+Close/lock/unlock retain the original no-private no-op; an existing private
+still requires the active owner and original lock/quarantine checks. The
+Radeon refusal fixture compares the complete constructor's eight upstream
+default wrappers and exercises absent screens, invalid indices and unchanged
+output sentinels. Canonical VIA DRI/master lifecycle and target/nm gates
+regress these shared platform guards. Pristine source bytes stay unchanged.
+
+Compile the complete original CRTC notification wrappers in the shared CRTC
+view (guard a NULL configuration for notification). Extend the existing
+native resource database's single-bucket query with the original
+`LookupClientResourceComplex` next/value-before-callback rule. Context tags
+belong to each shared libdrm descriptor and prevent premature close.
+Complete libdrm 2.4.110 reserved-context, bus-ID and drawable wrappers join
+LD1; validate counts and fix its reversed reserved-list error cleanup.
+These are native storage/ownership adaptations, not VIA device algorithms.
+No DRI1 client protocol, XvMC decoder frontend or runtime VIA admission is
+claimed from the screen fixture alone.
+
+| ID | File | Native adaptation |
+| --- | --- | --- |
+| DN1 | xf86Crtc.c | Compile the whole CRTC notification wrappers for DRI1. Notification checks an absent configuration before calling its registered observer; no mode or register sequence changes. |
+
+DRI-N1 applies the original Xinerama gate in both native compile profiles,
+using their common real enable flag. This keeps DRI instruction streams
+configuration independent without changing the layout-safety oracle or
+adding DRI functions to its exceptions. New owner hooks are appended to
+the native service record. Context-size validation uses the allocation
+record's integer-overflow bound, with no arbitrary context-size ceiling.
+The host compilation view converts the original 32-bit XID/DRM handle
+pointer tokens through `uintptr_t`, compares context handles in their
+unsigned DRM type, and checks a nonnegative elapsed time before comparing
+the unsigned timeout. Strict family builds retain their warning policy;
+these conversions do not change the i386 protocol or device algorithms.
+
+The private services record additionally carries a DRI1 retirement preflight
+for external client references. The port checks it before any teardown;
+busy preserves a usable screen for retry. The shared libdrm core supplies
+the complete 2.4.110 `xf86drmMode.c:318–321` drmModeRmFB wrapper, using its
+existing native errno service for the upstream DRM_IOCTL helper. A provider
+without KMS returns the real ioctl error. The source remains authenticated
+by the existing libdrm inventory; no successful KMS placeholder is added.
+
+Native synchronous DRI1 request passes call the complete upstream
+`DRIDoWakeupHandler`/`DRIDoBlockHandler`, checking the actual lock reference
+count and preserving LeaveVT's retained lock while away. OpenChrome uses
+these shared helpers around its native operations and after initial screen
+entry; closing with live clients refuses before acquiring/changing state.
+This supplies the ordinary X request/wait lock boundary on the native
+presenter. It neither steals a client lock nor reimplements context swaps.
+
+Native XvMC reference access additionally resolves target/past/future surfaces
+atomically: all IDs belong to the active client, expected screen and the same
+original context. A trusted callback borrows all records under the existing
+resource mutation/reentry guard and captured retirement authority. Generation,
+client and fault postconditions apply after it returns. This is native
+transport/lifetime glue, with no new generated patch ID or upstream-source
+change. Generic and actual VIA module fixtures cover the boundary.

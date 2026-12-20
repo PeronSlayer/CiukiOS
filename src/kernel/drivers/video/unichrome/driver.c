@@ -20,6 +20,7 @@ static struct resident_heap resident;
 #include "regs.h"
 #include "unichrome3d.h"
 #include "via_platform.h"
+#include "ddx.h"
 
 #include "../render3d.h"
 #include "../accel_recovery.h"
@@ -254,9 +255,10 @@ static int claim(uint32_t base, uint32_t bytes, const char *name, gen_t *gen)
 static uint32_t resident_rows(void *ctx,uint32_t *first)
 {
     struct uc_engine *e=ctx;
+    if(first)*first=0;
     if(!e->active || e->quarantined)return 0;
     uint32_t begin=0,end=resident_heap_rows(&resident,&begin);
-    e->resident_first=begin;e->resident_end=end;
+    if(end && uc_ddx_resident_rows(e,begin,end))return 0;
     if(first)*first=begin;
     return end;
 }
@@ -270,8 +272,8 @@ static int resident_release(void *ctx)
     if(!resident.initialized || resident.claim<0)return 0;
     struct uc_engine *e=ctx;
     int err=e->ops.sync(ctx);
-    if(!err && e->ops.panic_home)e->ops.panic_home(ctx);
-    if(!err)err=e->ops.wait_vblank(ctx);
+    if(!err)err=e->ops.flip(ctx,0,true);
+    if(!err)err=uc_ddx_resident_rows(e,0,0);
     if(err)return err;
     e->resident_first=e->resident_end=0;
     return resident_heap_release(&resident,e->cpu_safe);
@@ -280,12 +282,12 @@ static int stop_adapter(void *ctx)
 {
     if (!registers && engine.cpu_safe) return 0;
     int idle=engine.ops.sync(ctx);
-    if(!idle)idle=resident_release(ctx);
     if (idle) return idle; /* sync's fault path hides independently */
     int render_stop=uc3d_owner_stop(&engine);
     if (render_stop) return render_stop;
-    int err=engine.drm_stop ? engine.drm_stop(&engine) : 0;
-    if (!err) err=engine_stop(ctx);
+    /* The DDX returns its borrowed DRM descriptors before the one master
+     * can stop. Its stop hook owns that reverse-order transaction. */
+    int err=engine_stop(ctx);
     if (!err) {
         err=release_resources();
         /* A subsequent mode may activate again; same-boot quarantine stays. */
@@ -305,27 +307,12 @@ static const struct accel_ops *start(const struct fb_device *fb, struct vfs *vfs
     if (!register_window) register_window=vmm_reserve_mmio(UC_MMIO_BYTES);
     registers=register_window ? vmm_replace_mmio(register_window,UC_MMIO_BYTES,base,UC_MMIO_BYTES) : 0;
     if (!registers) { release_resources(); decision="register_map_failed"; return 0; }
-    uint32_t size=uma_size(p), offset=0;
+    uint32_t size=uma_size(p);
     measured_vram=size;
-    if (fb->size<=UINT32_MAX-4095u) offset=(fb->size+4095u)&~4095u;
-    uint64_t scratch_phys=(uint64_t)fb->phys+offset;
-    if (offset && size && bootinfo_get()->display.vram_bytes &&
-        offset<=size && UC_SCRATCH_BYTES<=size-offset &&
-        offset<=bootinfo_get()->display.vram_bytes && UC_SCRATCH_BYTES<=bootinfo_get()->display.vram_bytes-offset &&
-        scratch_phys<=UINT32_MAX && physical((uint32_t)scratch_phys,UC_SCRATCH_BYTES,fb) &&
-        !((uint32_t)scratch_phys<base+UC_MMIO_BYTES && scratch_phys+UC_SCRATCH_BYTES>base)) {
-        scratch_claim=claim((uint32_t)scratch_phys,UC_SCRATCH_BYTES,"unichrome-upload",&scratch_gen);
-        if (scratch_claim>=0) {
-            if (!scratch_window) scratch_window=vmm_reserve_mmio(UC_SCRATCH_BYTES);
-            scratch_mapping=scratch_window ? vmm_replace_mmio(scratch_window,UC_SCRATCH_BYTES,
-                (uint32_t)scratch_phys,UC_SCRATCH_BYTES) : 0;
-            if (!scratch_mapping) release_claim(&scratch_claim,scratch_gen);
-        }
-    }
-    int err=uc_engine_init(&engine,fb,&native_io,scratch_mapping,offset);
+    int err=uc_ddx_start(&engine,p,fb,&native_io,registers,size);
     engine_stop=engine.ops.stop;
     if (engine_stop) engine.ops.stop=stop_adapter;
-    if (!err) err=fbdev_accel_probe(fb,uc_engine_probe,&engine);
+    if (!err) err=fbdev_accel_probe(fb,uc_ddx_probe,&engine);
     if (err) {
         blocked=true; decision=engine.reason ? engine.reason : "start_failed";
         /* A clean scanout refusal changed only access configuration. Use
@@ -338,13 +325,11 @@ static const struct accel_ops *start(const struct fb_device *fb, struct vfs *vfs
         } else release_resources();
         return 0;
     }
-    engine.early_cle266=p->device==0x3122 && p->revision<0x10;
     uint32_t resident_limit=size<bootinfo_get()->display.vram_bytes?size:bootinfo_get()->display.vram_bytes;
     if(resident_limit>=65536)resident_limit-=65536; /* firmware cursor/reserved tail */
-    resident_heap_init(&resident,fb,resident_limit,4096,"unichrome-resident");
+    resident_heap_init(&resident,fb,resident_limit,engine.resident_max_rows,"unichrome-resident");
     engine.ops.offscreen=resident_rows;engine.ops.offscreen_cpu=resident_cpu;
     engine.ops.resident_release=resident_release;
-    uc_via_kernel_bind(&engine,p,registers,size);
     decision="none";
     return &engine.ops;
 }
@@ -461,7 +446,7 @@ static void snapshot(struct ciuki_accel_info *out)
     memset(out,0,sizeof(*out));
     out->driver=CIUKI_ACCEL_DRIVER_LEGACY_NATIVE;
     out->quarantined=engine.quarantined;
-    out->capabilities=engine.active && !engine.quarantined ? 1u : 0u;
+    out->capabilities=engine.ops.capabilities ? engine.ops.capabilities(&engine) : 0;
     out->generation=engine.generation;
     out->operations=engine.operations;
 }
@@ -514,6 +499,7 @@ void unichrome_module_exit(void)
         register_window=scratch_window=0;
     }
     unichrome3d_module_release();
+    uc_ddx_module_release();
 }
 const struct display_driver unichrome_driver={
     .render3d=&render_family,
