@@ -473,6 +473,11 @@ static void legacy(void)
 int main(void)
 {
     CHECK(!linuxdrm_init(&platform));
+    /* fx-radeonops row 4: a platform without the stolen-memory member
+     * refuses every IGP range (linuxdrm.h; the kernel always supplies it). */
+    CHECK(linuxdrm_stolen_memory("radeon", 0x0c000000u, 64u << 20) == -ENODEV &&
+          strstr(last_log, "[linuxdrm] stolen memory refused module=radeon base=0xc000000 bytes=67108864 "
+                           "reason=no_platform_check error=-19"));
     long long base = allocs;
     struct linuxdrm_device *d = NULL;
     struct linuxdrm_owner owner = { .size = sizeof(owner), .name = "0000:01:00.0" };

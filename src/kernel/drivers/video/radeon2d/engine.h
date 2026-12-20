@@ -14,7 +14,13 @@
 #define RADEON_PATTERN 4u
 #define RADEON_WRITE 8u
 #define RADEON_UPLOAD_WORDS 48u /* setup + all payload fits 64 FIFO slots */
-enum radeon_group { RADEON_UNKNOWN, RADEON_R100, RADEON_R200, RADEON_R300, RADEON_R4XX };
+/* fx-radeonops row 4 (lead decision 2026-12-19): RADEON_IGP is the
+ * RS100/RS200/RS300 IGPs. Their frame buffer is system RAM behind the
+ * aperture (NB_TOM), which the native 2D qualification does not model:
+ * radeon_engine_prepare refuses the group read-only, so the device goes to
+ * the KMS provider (radeon_kms_host_nominate), as Linux binds radeon. The
+ * whole 64 KiB register BAR is claimed (radeon.h RADEON_MIN_MMIO_SIZE). */
+enum radeon_group { RADEON_UNKNOWN, RADEON_R100, RADEON_R200, RADEON_R300, RADEON_R4XX, RADEON_IGP };
 /* fx-r300 round 6: on R300/R4xx the whole 64 KiB register BAR is mapped
  * and claimed (Linux v6.1.100 radeon.h 2491-2511: RADEON_MIN_MMIO_SIZE,
  * r100_mm_rreg/wreg read and write every register below 64 KiB directly),

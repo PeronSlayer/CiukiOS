@@ -78,9 +78,23 @@ static int wc_deleted;
 static int p_phys_wc_add(void *c, linuxdrm_u64 base, linuxdrm_u64 size)
 { (void)c; wc_adds++; return base == 0xa0000000u && size == (64u << 20) ? 1002 : -28; }
 static void p_phys_wc_del(void *c, int handle) { (void)c; wc_dels++; wc_deleted = handle; }
+/* fx-radeonops row 4: the IGP stolen-memory proof through the platform. */
+static int stolen_answer;
+static const char *stolen_reason;
+static unsigned stolen_calls;
+static linuxdrm_u64 stolen_base, stolen_bytes;
+static int p_stolen_memory(void *c, linuxdrm_u64 base, linuxdrm_u64 bytes, const char **reason)
+{
+    (void)c;
+    stolen_calls++;
+    stolen_base = base;
+    stolen_bytes = bytes;
+    *reason = stolen_reason;
+    return stolen_answer;
+}
 static const struct linuxdrm_platform platform = {
     .alloc = p_alloc, .free = p_free, .now_ns = p_now, .delay_us = p_delay, .step = p_step, .log = p_log,
-    .phys_wc_add = p_phys_wc_add, .phys_wc_del = p_phys_wc_del,
+    .phys_wc_add = p_phys_wc_add, .phys_wc_del = p_phys_wc_del, .stolen_memory = p_stolen_memory,
 };
 
 /* ---- the calling process's memory (the transport's ua_read/ua_write) ----- */
@@ -504,6 +518,23 @@ int main(int argc, char **argv)
     linuxdrm_phys_wc_del(1002);
     CHECK(wc_dels == 1 && wc_deleted == 1002);
     puts("layer arch_phys_wc_add/del (fx-patwc): forwarded, 0 and errors not deleted PASS");
+    /* fx-radeonops row 4: linuxdrm_stolen_memory forwards the range, records
+     * the class or the reason, and accepts only a 0 answer. */
+    stolen_answer = 0; stolen_reason = "e820_reserved";
+    CHECK(linuxdrm_stolen_memory("radeon", 0x0c000000u, 64u << 20) == 0 && stolen_calls == 1 &&
+          stolen_base == 0x0c000000u && stolen_bytes == (64u << 20) &&
+          !strcmp(last_log, "[linuxdrm] stolen memory accepted module=radeon base=0xc000000 bytes=67108864 "
+                            "class=e820_reserved"));
+    stolen_answer = -13; stolen_reason = "e820_ram";
+    CHECK(linuxdrm_stolen_memory("nouveau", 0x1c000000u, 32u << 20) == -13 && stolen_calls == 2 &&
+          !strcmp(last_log, "[linuxdrm] stolen memory refused module=nouveau base=0x1c000000 bytes=33554432 "
+                            "reason=e820_ram error=-13"));
+    stolen_answer = 1; stolen_reason = NULL;
+    CHECK(linuxdrm_stolen_memory(NULL, 0x0c000000u, 4096) == -22 && stolen_calls == 3 &&
+          !strcmp(last_log, "[linuxdrm] stolen memory refused module=? base=0xc000000 bytes=4096 "
+                            "reason=unknown error=-22"));
+    puts("layer stolen memory (fx-radeonops row 4): range forwarded, class/reason recorded, positive answers "
+         "refused -EINVAL PASS");
     if (!strcmp(mode, "main")) {
         upstream_suites();
         bind_refusals();

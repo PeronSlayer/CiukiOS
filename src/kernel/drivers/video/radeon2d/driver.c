@@ -101,7 +101,9 @@ static const struct render3d_family render_family = {
 };
 
 /* Discrete primary functions from Linux v6.12 radeonfb_pci_table, extended
- * with the frozen R300/R4xx primaries in Linux 6.1.100 drm_pciids.h.
+ * with the frozen R300/R4xx primaries in Linux 6.1.100 drm_pciids.h and
+ * (fx-radeonops row 4) its RS100/RS200/RS300 IGPs, which only the KMS
+ * provider serves (engine.h RADEON_IGP).
  * Shared list prevents the registry match and generation selection diverging. */
 #define RADEON_CHIPS(X) \
     X(0x4c59, R100) \
@@ -226,7 +228,17 @@ static const struct render3d_family render_family = {
     X(0x5e4b, R4XX) \
     X(0x5e4c, R4XX) \
     X(0x5e4d, R4XX) \
-    X(0x5e4f, R4XX)
+    X(0x5e4f, R4XX) \
+    X(0x4136, IGP) \
+    X(0x4137, IGP) \
+    X(0x4237, IGP) \
+    X(0x4336, IGP) \
+    X(0x4337, IGP) \
+    X(0x4437, IGP) \
+    X(0x5834, IGP) \
+    X(0x5835, IGP) \
+    X(0x7834, IGP) \
+    X(0x7835, IGP)
 #define CHIP_MATCH(id, group) {0x1002,id,3,255},
 static const struct display_match matches[] = { RADEON_CHIPS(CHIP_MATCH) };
 #undef CHIP_MATCH

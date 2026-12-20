@@ -83,8 +83,9 @@ loop; the seam then refuses the bind and disables AGP ("never a hang").
 
 **Not ported:** `frontend.c`/`compat_ioctl.c` (the `/dev/agpgart` user
 interface: CiukiOS gives no process an AGP mapping or ioctl), and the chipset
-backends outside the baseline (ali, amd-k7, amd64, ati, efficeon, i460, sis,
-sworks, uninorth, alpha, parisc, hp).
+backends outside the baseline (ali, amd-k7, amd64, efficeon, i460, sis,
+sworks, uninorth, alpha, parisc, hp). `ati-agp.c` is ported since
+2026-12-19 (amendment at the end of this file).
 
 ## 3. Platform glue and decisions
 
@@ -484,3 +485,72 @@ Host evidence: `tests/host/agp_test.c` scenarios `i810`, `i810-no-range`,
 binds and shutdown; only the owned range cleared to the scratch page and bound
 with `i810_write_entry`; out-of-range binds refused). Real i810/i815 evidence is
 still needed; no consumer calls it yet (the i810 asynchronous ring of L.12.5).
+
+## Amendment 2026-12-19 (fx-radeonops row 4): ati-agp for the Radeon IGP host bridges
+
+Recorded after `date -Is` returned `2026-12-19T23:42:04+01:00`. The lead's
+row 4 decision admits the RS100/RS200/RS300 Radeon IGPs and asks for the GART
+on their host bridge as upstream does. Linux 6.1.100
+[`drivers/char/agp/ati-agp.c`](https://raw.githubusercontent.com/gregkh/linux/v6.1.100/drivers/char/agp/ati-agp.c)
+(SHA-256 `408cd8152a448664581b5b03f77eb65b9a13155d3d7c4da780d735a23c201819`)
+is vendored unmodified in `third_party/linux-agpgart` (SHA256SUMS,
+UPSTREAM.json, NOTICE.txt) and linked in the Makefile order
+([Makefile](https://raw.githubusercontent.com/gregkh/linux/v6.1.100/drivers/char/agp/Makefile):
+after the core, before intel-agp): `build.py` UPSTREAM and the module table of
+`linux_port.c` (`agp_ati_init` after `agp_init`, `agp_ati_cleanup` before
+`agp_exit`). It serves the IGP 320/340/345/7000/9000/9100 host bridges of the
+`ati_agp_pci_table`.
+
+Glue changes:
+
+1. **Publication before MMIO writes.** The ATI bridge reads its two-level
+   GATT (a page directory with one entry per 4 MiB naming a GATT page) from
+   RAM and is told about it through BAR1 registers, not configuration
+   cycles: `ATI_GART_BASE` (0x04) at `configure`, `ATI_GART_CACHE_CNTRL`
+   (0x0c) at every `tlb_flush`. Decision 1's publication point (a) is
+   extended to writes into a mapped bridge window: `writel`/`writew`/`writeb`
+   call `ciuki_agp_note_write` before the store, which publishes pending
+   GATT writes (`wbinvd`) when the target lies inside a window the glue
+   mapped. The host test removes that publication by mutation and fails at
+   the flush (`CACHE_CNTRL` written while the device view of the entry is
+   stale).
+2. **Pinning.** `pin_bridge` pins the directory page and every GATT page the
+   directory names (up to 512 pages; `gatt_entries / 1024` tables from
+   `gart_bus_addr >> 22`), as it pins the single-level tables of the other
+   backends; unpin releases them.
+3. **Service headers.** `kcalloc`, `__get_free_page` and `free_page` in
+   `ciuki_linux.h`, and a `<linux/string.h>` shim; no upstream byte changes.
+
+On i686 the GATT entries are `unsigned long` (4 bytes), so the ATI host
+scenario runs only in the `-m32` build of `tests/host/test_agpgart.py`
+(`ILP32_ONLY`); the LP64 build skips it. Scenario `ati-igp`
+(`tests/host/agp_test.c`): an RS200 host bridge 1002:cab2 (BAR0 64 MiB
+aperture, BAR1 registers, AGP capability 0xa0, APSIZE 0x2), its P2P bridge
+and an IGP 1002:4337 behind it; checks the chipset name, the aperture and
+16384 entries, the APSIZE (0x3) and IG_AGPMODE (0x20000) writes,
+`FEATURE_ID` 0x60000, `GART_BASE` = the directory's physical address, every
+entry the scratch page, 18 pinned pages, a bind at 4 MiB followed by
+`CACHE_CNTRL` = 1 with the entry already visible to the device, the unbind
+back to scratch and the APSIZE restored at cleanup.
+
+Hardware evidence still needed: an RS200/RS300 board with an AGP IGP (the
+bridge's aperture, the GATT read through BAR1 and the TLB flush on the real
+chipset).
+
+Review r2 changes (2026-12-20, fx-radeonops):
+- Item 1 is split in two hooks: `writel`/`writew`/`writeb` ask
+  `ciuki_agp_is_window` before the store (a window target publishes, as
+  above) and call `ciuki_agp_note_write` after the store only for a
+  non-window target, which marks the GATT dirty. Marking before the store
+  let a publish in between clear the mark while the store was still to
+  come.
+- Item 2 counts the level-2 tables from
+  `A_SIZE_LVL2(agp_bridge->current_size)->num_entries / 1024`, the bridge's
+  whole table, instead of `agp_num_entries()` (which subtracts
+  `agp_memory_reserved`).
+- The glue's `ioremap` refuses a window below 1 MiB, empty or past 4 GiB;
+  the kernel platform (`agpgart.c` `platform_ioremap`) also refuses one over
+  an E820 RAM entry. A BIOS that left BAR1 unassigned makes `ati_configure`
+  fail with -ENOMEM before any store (scenario `ati-igp-no-bar1`).
+- Hardware evidence to add: a discrete AGP Radeon in the AGP slot of an
+  RS100/RS200/RS250/RS300 board now uses the ati-agp GART, as on Linux.

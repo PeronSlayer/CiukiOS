@@ -210,6 +210,10 @@ void radeon_kms_counters(struct radeon_kms_counters *out);
  * -95 (EOPNOTSUPP) for every device outside the frozen list of
  * docs/design/f7-family-radeon-r300.md section 2. */
 int radeon_kms_identify(unsigned int vendor, unsigned int device, unsigned int *family, unsigned int *flags);
+/* fx-radeonops row 4: radeon_family.h RADEON_IS_IGP, for CiukiOS files that
+ * include no Linux header (the RS100/RS200/RS300 IGPs radeon_kms_identify
+ * admits; RS400/RS480 stay refused). */
+#define RADEON_KMS_FLAG_IGP 0x00020000u
 /* Private process renderer identities: classic GEM/DRI2 and Gallium. */
 #define RADEON_KMS_CLASSIC_FAMILY 23u
 #define RADEON_KMS_R300_FAMILY 11u
@@ -287,6 +291,13 @@ struct radeon_kms_status {
      * programmed (10 kHz units). */
     int pm_method, pm_profile, pm_profile_index, power_states;
     unsigned int current_sclk, current_mclk;
+    /* Round after the final round (appended): freezes that returned the
+     * chip to the default power state before the firmware hand-back (lead
+     * decision 2 of 2026-12-19; multi-state boards only), and on an
+     * RS100/RS200/RS300 IGP the stolen system RAM NB_TOM names
+     * (r100_vram_init_sizes; 0 on a discrete board). */
+    unsigned int freeze_default_clocks;
+    unsigned long long stolen_base, stolen_bytes;
 };
 #define RADEON_KMS_GART_NONE 0
 #define RADEON_KMS_GART_AGP 1

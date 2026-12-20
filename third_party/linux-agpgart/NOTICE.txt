@@ -123,6 +123,12 @@ Files: drivers/char/agp/intel-gtt.c
  * /fairy-tale-mode off
  */
 
+Files: drivers/char/agp/ati-agp.c
+/*
+ * ATi AGPGART routines.
+ */
+MODULE_AUTHOR("Dave Jones"); MODULE_LICENSE("GPL and additional rights")
+
 Files: drivers/char/agp/isoch.c
 // SPDX-License-Identifier: GPL-2.0
 /*

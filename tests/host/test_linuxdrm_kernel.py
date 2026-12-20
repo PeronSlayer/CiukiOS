@@ -29,6 +29,18 @@ def main():
              VIDEO / 'historical/dma_pool.c',
              '-o', binary])
         run([binary])
+        # Review r2 finding 1 (fx-radeonops): the same test as an i686
+        # binary with the PC Card port's kernel platform linked, so the
+        # CardBus allocator's own pcp_space_busy sees the stolen-memory
+        # claim. The port's other entry points (threads, waits, timers,
+        # ATA/COM hot-plug) are never called here and stay unresolved.
+        pcmcia = Path(tmp) / 'linuxdrm_kernel_test_pcmcia'
+        run(['clang', '-m32', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', *SAN, '-DLDK_TEST_PCMCIA',
+             '-I', ROOT, '-I', ROOT / 'src/kernel/include', ROOT / 'tests/host/linuxdrm_kernel_test.c',
+             VIDEO / 'linuxdrm/kernel.c', VIDEO / 'historical/dma_pool.c',
+             ROOT / 'src/kernel/drivers/pcmcia/kernel_platform.c', '-Wl,--unresolved-symbols=ignore-all', '-Wl,-z,lazy',
+             '-o', pcmcia])
+        run([pcmcia])
         # Round 6 (N6): the kernel's firmware hook on a model of the
         # FIRMWARE folder, with the kernel's own SHA-256.
         fw = Path(tmp) / 'linuxdrm_firmware_kernel_test'

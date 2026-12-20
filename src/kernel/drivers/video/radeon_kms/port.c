@@ -350,13 +350,23 @@ unsigned int radeon_kms_renderer(unsigned int vendor, unsigned int device)
     return family < CHIP_R300 ? RADEON_KMS_CLASSIC_FAMILY : RADEON_KMS_R300_FAMILY;
 }
 
+_Static_assert(RADEON_KMS_FLAG_IGP == RADEON_IS_IGP, "ciuki_radeon_kms.h mirrors radeon_family.h");
 int radeon_kms_identify(unsigned int vendor, unsigned int device, unsigned int *family, unsigned int *flags)
 {
     for (unsigned i = 0; i < ARRAY_SIZE(ids) && ids[i].vendor; i++) {
         if (ids[i].vendor != vendor || ids[i].device != device) continue;
         unsigned f = (unsigned)(ids[i].driver_data & RADEON_FAMILY_MASK);
-        if (f > CHIP_RV410 || f == CHIP_RS400 || f == CHIP_RS480 ||
-            (ids[i].driver_data & (RADEON_IS_IGP | RADEON_IS_IGPGART))) return -EOPNOTSUPP;
+        /* fx-radeonops round after the final round (lead decision
+         * 2026-12-19, row 4): the RS100/RS200/RS300 IGPs (Radeon IGP
+         * 320/340/345/7000/9000/9100) run as Linux radeon runs them: VRAM
+         * is the system RAM range NB_TOM names (r100.c r100_vram_init_sizes,
+         * r100_mc_init), which device.c proves the platform never lends
+         * before the bind (linuxdrm_stolen_memory), and the GART is the
+         * host bridge's (ati-agp.c) or the PCI GART. RS400/RS480 (own
+         * IGP GART) and R500+ stay outside the frozen families. */
+        bool igp = ids[i].driver_data & RADEON_IS_IGP;
+        if (f > CHIP_RV410 || f == CHIP_RS400 || f == CHIP_RS480 || (ids[i].driver_data & RADEON_IS_IGPGART) ||
+            (igp && f != CHIP_RS100 && f != CHIP_RS200 && f != CHIP_RS300)) return -EOPNOTSUPP;
         *family = f;
         *flags = (unsigned)(ids[i].driver_data & RADEON_FLAGS_MASK);
         return 0;

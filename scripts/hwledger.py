@@ -348,6 +348,12 @@ FAMILIES = [
           "partial", "same Gallium r300/KMS DRI2 fullscreen/windowed GPU-copy route and host-evidence limits as R300; whole upstream move/sync and benchmark paths with cleanup fixtures host-tested; master family decoded by the module, later IDs retained beyond baseline",
           "partial", D3D_SHARED),
       source=RADEON, groups={"R4XX": "R4xx"}, vendor="1002", upstream="Mesa 21.3.9 r300, Linux v6.1.100 radeon KMS"),
+    F("display.ati.radeon-igp", "display", "ATI Radeon IGP RS100 / RS200 / RS300 (IGP 320/340/345, 7000 IGP, 9000/9100 IGP)", "radeon2d",
+      gpu("partial", "Linux 6.1.100 radeon KMS provider only (native 2D refused read-only, KMS nominated): the NB_TOM stolen range is proved by the shared linuxdrm E820 rule before the bind, ati-agp 6.1.100 serves the host-bridge GART; host-tested on RS100/RS200/RS300 models with matching and non-matching E820 maps; RS400/RS480 and later IGPs not admitted (docs/design/f7-family-radeon-r300.md, fx-radeonops row 4)",
+          "partial", "same Mesa 7.11.2 radeon (RS100/RS200) and r200 (RS300) GEM/CS paths as the R100/R200 families over the IGP KMS provider; the upstream chip tables admit these IDs; IGP-specific GL behaviour is not host-tested (docs/design/mesa-drm-port.md)",
+          "partial", D3D_SHARED),
+      source=RADEON, groups={"IGP": "RS100/RS200/RS300 IGP"}, vendor="1002",
+      upstream="M7 radeon/ and r200/, Linux 6.1.100 radeon KMS, Linux 6.1.100 ati-agp"),
     # ---------------- display: NVIDIA
     F("display.nvidia.riva128", "display", "NVIDIA/SGS-Thomson RIVA 128 (NV03)", "riva128",
       gpu("partial", "independent native PIO owner derived from X.Org nv",

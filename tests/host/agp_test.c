@@ -108,7 +108,18 @@ static void m_unpin(void *ctx, uint32_t phys, unsigned count)
 static bool page_pinned(uint32_t phys) { return phys >= RAM_BASE && phys < RAM_BASE + RAM_PAGES * 4096u && pins[(phys - RAM_BASE) / 4096u]; }
 static void *m_alloc(void *ctx, size_t bytes) { (void)ctx; live_allocs++; return calloc(1, bytes); }
 static void m_free(void *ctx, void *p) { (void)ctx; if (p) { live_allocs--; free(p); } }
-static void m_flush(void *ctx) { (void)ctx; flushes++; memcpy(dev_ram, cpu_ram, (size_t)RAM_PAGES * 4096u); }
+/* fx-radeonops (row 4): the ATI host bridge's BAR1 registers (ati-agp.c
+ * ATI_GART_*). A write-back marks ATI_GART_CACHE_CNTRL, so a TLB flush
+ * request (1) still present after a bind proves no write-back followed it:
+ * the GATT was published before the bridge was told. */
+#define ATI_CACHE_CNTRL (0x0c / 4)
+#define ATI_WRITE_BACK_MARK 0xdeadu
+static uint32_t ati_regs[1024], ati_mmadr;
+static void m_flush(void *ctx)
+{
+    (void)ctx; flushes++; memcpy(dev_ram, cpu_ram, (size_t)RAM_PAGES * 4096u);
+    if (ati_mmadr) ati_regs[ATI_CACHE_CNTRL] = ATI_WRITE_BACK_MARK;
+}
 static uint32_t dev_read32(uint32_t phys) { uint32_t v; memcpy(&v, dev_ram + (phys - RAM_BASE), 4); return v; }
 static uint32_t cpu_read32(uint32_t phys) { uint32_t v; memcpy(&v, cpu_ram + (phys - RAM_BASE), 4); return v; }
 
@@ -217,6 +228,7 @@ static void *m_ioremap(void *ctx, uint32_t phys, uint32_t bytes)
     (void)ctx;
     if (i810_mmadr && phys >= i810_mmadr && (uint64_t)phys + bytes <= (uint64_t)i810_mmadr + sizeof(i810_mmio))
         return (unsigned char *)i810_mmio + (phys - i810_mmadr);
+    if (ati_mmadr && phys == ati_mmadr) { CHECK(bytes == sizeof(ati_regs)); return ati_regs; }
     CHECK(bytes <= sizeof(aperture_mmio)); return aperture_mmio;
 }
 static void m_iounmap(void *ctx, void *v, uint32_t bytes) { (void)ctx; (void)v; (void)bytes; }
@@ -1212,6 +1224,106 @@ static void scenario_i810_gtt_off(void)
     teardown_and_check_leaks();
     puts("AGP i810 with the firmware's GTT disabled: refused, PGETBL_CTL and entries untouched PASS");
 }
+/* fx-radeonops (row 4, lead decision 2026-12-19): the Radeon IGP 340M
+ * (RS200M, 1002:4337) behind the ATI RS200 host bridge (1002:cab2), as
+ * Linux radeon runs it: RADEON_IS_AGP from the IGP's AGP capability
+ * (radeon_kms.c), the GART on the host bridge (ati-agp.c v6.1.100,
+ * unmodified). Two-level table: a directory page whose entry per 4 MiB of
+ * the aperture names a GATT page; ATI_GART_BASE (BAR1 + 4) receives the
+ * directory, ATI_GART_CACHE_CNTRL (BAR1 + 0x0c) flushes the TLB. */
+static uint32_t ati_dev_entry(uint32_t dir, uint32_t aperture, uint32_t page)
+{
+    uint32_t addr = aperture + page * 4096u, pde = dev_read32(dir + (addr >> 22) * 4u);
+    CHECK(pde & 1u);
+    return dev_read32((pde & ~0xfffu) + ((addr & 0x3ff000u) >> 12) * 4u);
+}
+static void scenario_ati_igp(void)
+{
+    setup();
+    memset(ati_regs, 0, sizeof(ati_regs));
+    struct fn *b = add_fn(0, 0, 0, 0x1002, 0xcab2, 0x06, 0x00, 0x00);
+    set_bar0(b, 0xe0000000u, 64u << 20);
+    ati_mmadr = 0xe8000000u; put32(b, 0x14, ati_mmadr);   /* BAR1: ATI_GART_MMBASE_BAR */
+    add_agp_cap(b, 0xa0, 0x00200002u, 0x1f000203u);
+    put32(b, 0xac, 0x2u);                /* ATI_RS100_APSIZE: ati_generic_sizes 64 MiB */
+    struct fn *p2p = add_fn(0, 1, 0, 0x1002, 0x700f, 0x06, 0x04, 0x01);
+    p2p->cfg[0x19] = 1; p2p->cfg[0x1a] = 1;
+    struct fn *igp = add_fn(1, 5, 0, 0x1002, 0x4337, 0x03, 0x00, 0x00);
+    add_agp_cap(igp, 0x58, 0x00200002u, 0x1f000203u);
+    struct ciuki_agp_pci req = requester_of(igp);
+    struct ciuki_agp_status st;
+    CHECK(!ciuki_agp_bringup(&req, &st));
+    CHECK(!strcmp(st.chipset, "ati-agp") && st.vendor == 0x1002 && st.device == 0xcab2);
+    CHECK(st.aperture_base == 0xe0000000u && st.aperture_bytes == 64u << 20 && st.gatt_entries == 16384u);
+    CHECK(logged("Ati IGP330/340/345/350/M chipset"));
+    /* ati_create_gatt_table: size | enable; ati_configure: IG_AGPMODE,
+     * FEATURE_ID, NB_STATUS error bit, the directory to ATI_GART_BASE. */
+    CHECK(writes_to(b, 0xac, 4, 0x3u) == 1 && writes_to(b, 0xb0, 4, 0x20000u) == 1);
+    CHECK(ati_regs[0] == 0x60000u && ati_regs[1] == st.gatt_phys && st.gatt_phys >= RAM_BASE);
+    /* The bridge's view: every directory entry of the aperture present,
+     * every entry the scratch page (agp_generic_mask_memory: phys | 1). */
+    uint32_t scratch = ati_dev_entry(st.gatt_phys, st.aperture_base, 0);
+    CHECK((scratch & 0xfffu) == 1u && used[((scratch & ~0xfffu) - RAM_BASE) / 4096u]);
+    for (uint32_t i = 0; i < st.gatt_entries; i++) CHECK(ati_dev_entry(st.gatt_phys, st.aperture_base, i) == scratch);
+    /* Pins: the directory, its sixteen GATT pages, the scratch page. */
+    CHECK(page_pinned(st.gatt_phys) && page_pinned(scratch & ~0xfffu) && pinned_total == 18);
+    for (uint32_t t = 0; t < 16; t++)
+        CHECK(page_pinned(dev_read32(st.gatt_phys + ((st.aperture_base >> 22) + t) * 4u) & ~0xfffu));
+    struct ciuki_agp_info info;
+    CHECK(!ciuki_agp_drm_acquire() && !ciuki_agp_drm_info(&info) && info.aperture_base == 0xe0000000u);
+    CHECK(!ciuki_agp_drm_enable((info.mode & ~7u) | 1u));
+    CHECK(!ciuki_agp_set_master());
+    uint32_t h, bus;
+    CHECK(!ciuki_agp_drm_alloc(1u << 20, &h));
+    unsigned f = flushes;
+    CHECK(!ciuki_agp_drm_bind(h, 4u << 20, &bus));   /* the second GATT page */
+    CHECK(bus == 0xe0000000u + (4u << 20) && flushes > f);
+    CHECK(ati_regs[ATI_CACHE_CNTRL] == 1u);           /* ati_tlbflush after the write-back */
+    for (uint32_t i = 0; i < 256; i++) {
+        uint32_t e = ati_dev_entry(st.gatt_phys, st.aperture_base, 1024u + i);
+        CHECK((e & 0xfffu) == 1u && e != scratch && used[((e & ~0xfffu) - RAM_BASE) / 4096u] && page_pinned(e & ~0xfffu));
+    }
+    CHECK(ati_dev_entry(st.gatt_phys, st.aperture_base, 1023u) == scratch);
+    CHECK(ati_dev_entry(st.gatt_phys, st.aperture_base, 1024u + 256u) == scratch);
+    CHECK(!ciuki_agp_drm_unbind(h));
+    CHECK(ati_regs[ATI_CACHE_CNTRL] == 1u);           /* ati_remove_memory's flush, after the write-back */
+    for (uint32_t i = 0; i < 256; i++) CHECK(ati_dev_entry(st.gatt_phys, st.aperture_base, 1024u + i) == scratch);
+    CHECK(!ciuki_agp_drm_free(h) && !ciuki_agp_drm_release());
+    teardown_and_check_leaks();
+    CHECK(writes_to(b, 0xac, 4, 0x2u) == 1);         /* ati_cleanup: the previous size, translation off */
+    ati_mmadr = 0;
+    puts("AGP ATI IGP 340M (RS200 host bridge, fx-radeonops row 4): ati-agp.c two-level GATT, ATI_GART_BASE and TLB flush through BAR1 after the write-back, directory and GATT pages pinned, cleanup PASS");
+}
+/* Review r2 finding 8: the same machine with the host bridge's BAR1
+ * (ATI_GART_MMBASE_BAR) left unassigned by the BIOS. ati_configure maps
+ * pci_resource_start(dev, 1) unchecked; the port's ioremap refuses an
+ * address below 1 MiB, so the bridge fails with -ENOMEM before IG_AGPMODE
+ * or any BAR1 store (Linux would store through physical 0), and the
+ * backend gives everything back. */
+static void scenario_ati_igp_no_bar1(void)
+{
+    setup();
+    memset(ati_regs, 0, sizeof(ati_regs));
+    struct fn *b = add_fn(0, 0, 0, 0x1002, 0xcab2, 0x06, 0x00, 0x00);
+    set_bar0(b, 0xe0000000u, 64u << 20);
+    ati_mmadr = 0; put32(b, 0x14, 0);
+    add_agp_cap(b, 0xa0, 0x00200002u, 0x1f000203u);
+    put32(b, 0xac, 0x2u);
+    struct fn *p2p = add_fn(0, 1, 0, 0x1002, 0x700f, 0x06, 0x04, 0x01);
+    p2p->cfg[0x19] = 1; p2p->cfg[0x1a] = 1;
+    struct fn *igp = add_fn(1, 5, 0, 0x1002, 0x4337, 0x03, 0x00, 0x00);
+    add_agp_cap(igp, 0x58, 0x00200002u, 0x1f000203u);
+    memset(aperture_mmio, 0, sizeof(aperture_mmio));
+    expect_disabled(igp, "no_bridge");
+    CHECK(logged("register window 0x0 bytes=4096 refused"));
+    CHECK(writes_to(b, 0xb0, 4, 0x20000u) == 0);    /* ati_configure stopped before IG_AGPMODE */
+    for (unsigned i = 0; i < sizeof(ati_regs) / sizeof(ati_regs[0]); i++) CHECK(!ati_regs[i]);
+    for (unsigned i = 0; i < sizeof(aperture_mmio); i++) CHECK(!aperture_mmio[i]);
+    CHECK(pinned_total == 0);
+    teardown_and_check_leaks();
+    puts("AGP ATI RS200 host bridge with BAR1 unassigned (review r2 finding 8): ioremap refused, -ENOMEM before "
+         "IG_AGPMODE or any register store, everything given back PASS");
+}
 int main(int argc, char **argv)
 {
     static const struct { const char *name; void (*run)(void); } cases[] = {
@@ -1227,6 +1339,7 @@ int main(int argc, char **argv)
         {"t23-pci-master", scenario_t23_pci_master}, {"pci-master-failed-bringup", scenario_pci_master_after_failed_bringup},
         {"linuxdrm-user", scenario_linuxdrm_user},
         {"i810", scenario_i810}, {"i810-no-range", scenario_i810_no_range}, {"i810-gtt-off", scenario_i810_gtt_off},
+        {"ati-igp", scenario_ati_igp}, {"ati-igp-no-bar1", scenario_ati_igp_no_bar1},
     };
     if (argc == 2 && !strcmp(argv[1], "list")) {
         for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) puts(cases[i].name);

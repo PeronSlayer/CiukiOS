@@ -537,7 +537,7 @@ static void refusals(void)
     setup(32); unsigned writes=model.trace_count;
     CHECK(probe(&pci) && !model.trace_count && !claimed);
     pci.device=0x7142; CHECK(!probe(&pci)); pci.device=0x5159;
-    pci.device=0x4336; CHECK(!probe(&pci)); pci.device=0x5159; /* unqualified UMA */
+    pci.device=0x5a41; CHECK(!probe(&pci)); pci.device=0x5159; /* RS400 UMA: not admitted */
     pci.command|=4; CHECK(!probe(&pci)); pci.command=3;
     pci.revision=0xff; CHECK(!probe(&pci)); pci.revision=0;
     pci.bar[2]|=4; CHECK(!probe(&pci)); pci.bar[2]=0xe0000000u;
@@ -739,7 +739,17 @@ static void subgroup_gates(void)
             CHECK(!strcmp(decision,"kms_nominated") && !model.trace_count);
         }
     }
-    const uint16_t refused[]={0x4336,0x5834,0x5954,0x5955,0x5a62,0x5975, /* UMA/Xpress */
+    /* fx-radeonops row 4: the RS100/RS200/RS300 IGPs match and are
+     * nominated above (RADEON_IGP, native prepare refused read-only); the
+     * RS400/RS480 IGPs and Xpress stay refused (radeon_kms_identify). */
+    for (unsigned i=0;i<ARRAY_SIZE(matches);i++) {
+        if (chip_group(matches[i].device)!=RADEON_IGP) continue;
+        struct radeon_engine igp;
+        setup(32); pci.device=matches[i].device;
+        CHECK(radeon_engine_prepare(&igp,&device,&io,RADEON_IGP)==-EOPNOTSUPP && !model.trace_count);
+        CHECK(radeon_register_bytes(RADEON_IGP)==65536u);
+    }
+    const uint16_t refused[]={0x5a41,0x5a42,0x5954,0x5955,0x5a61,0x5a62,0x5975, /* RS400/RS480/Xpress */
         0x4164,0x4170,0x4e64,0x4a69,0x5569, /* secondary functions */
         0x7142,0x7100,0x71c0,0xffff}; /* R500 and unknown; every frozen RV410 primary is nominated */
     for (unsigned i=0;i<ARRAY_SIZE(refused);i++) {

@@ -930,7 +930,9 @@ static void detach(struct render3d_service *s, void *dev)
  * DRI2 back and window back go back to the server now. The unreserve may
  * not follow (fx-drmrender: render clients keep the device reserved); when
  * it does, its own release finds nothing held. Same section rules as the
- * unreserve's release (provider_turn; owed while the server is away). */
+ * unreserve's release (provider_turn; owed while the server is away).
+ * Review Low 3: the adapter also calls it when an OPEN is refused after
+ * this owner's layout took the back (ld_open), counted the same way. */
 static void client_closed(void *ctx)
 {
     (void)ctx;

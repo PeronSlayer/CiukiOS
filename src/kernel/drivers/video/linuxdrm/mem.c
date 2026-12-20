@@ -335,6 +335,24 @@ int linuxdrm_power_supply_is_system_supplied(void)
     if (!p || !p->power_supplied) return 1;
     return (p->power_supplied)(p->ctx) == 0 ? 0 : 1;
 }
+/* fx-radeonops round after the final round (lead decision 2026-12-19,
+ * row 4, shared with fx-nvops): one helper for every family's integrated
+ * frame buffer in system RAM (linuxdrm.h stolen_memory; the rule is
+ * stolen_rule.h). Upstream reads the range and trusts it; CiukiOS lets a
+ * module use it only after the platform proved it is never lent. */
+int linuxdrm_stolen_memory(const char *module, linuxdrm_u64 base, linuxdrm_u64 bytes)
+{
+    const struct linuxdrm_platform *p = ldrm.platform;
+    const char *reason = "no_platform_check";
+    int e = p && p->stolen_memory ? (p->stolen_memory)(p->ctx, base, bytes, &reason) : -ENODEV;
+    if (!reason) reason = "unknown";
+    if (e > 0) e = -EINVAL;   /* only 0 accepts */
+    if (e) ldrm_record("[linuxdrm] stolen memory refused module=%s base=0x%llx bytes=%llu reason=%s error=%d",
+                       module ? module : "?", base, bytes, reason, e);
+    else ldrm_record("[linuxdrm] stolen memory accepted module=%s base=0x%llx bytes=%llu class=%s",
+                     module ? module : "?", base, bytes, reason);
+    return e;
+}
 static void ldrm_request_caching(struct ldrm_run *r, int caching)
 {
     if (!r || caching == LINUXDRM_CACHING_CACHED || r->caching != LINUXDRM_CACHING_CACHED ||

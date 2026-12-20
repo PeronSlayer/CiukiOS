@@ -415,6 +415,8 @@ static int ld_private(struct ldrm_client *c, uint32_t request, void *argument, u
     }
 }
 
+static int open_client(const struct linuxdrm_ciuki_owner *o, struct render3d_service *s, struct ciuki_drm_info *info,
+                       void **priv);
 /* QUERY fills the layout and creates nothing; OPEN opens the Linux file.
  * drm_file.pid is 0: the framework names the client's pid only after the
  * open publishes it, and nothing in the layer grants authority by pid. */
@@ -433,6 +435,23 @@ static int ld_open(struct render3d_service *s, const struct ciuki_w32_render3d_a
         if (o->present_plane) info->flags |= CIUKI_DRM_INFO_PRESENT_PLANE;
     }
     if (e || a->kind == CIUKI_DRM_QUERY) return e;
+    /* fx-radeonops review Low 3: the OPEN's layout took the lease holder's
+     * buffers (the Radeon KMS owner's DRI2 back or window back); a refusal
+     * from here on gives them back at once, through the same hook as the
+     * holder's close (adapter.h client_closed). drm.c's rollback unreserve
+     * would also release them, but fx-drmrender skips it while render
+     * clients keep the device reserved. drm.c admits one lease holder at a
+     * time, so no other client shares what the layout took, and this
+     * client's info never reached its process (no name was opened). */
+    e = open_client(o, s, info, priv);
+    if (e && o->client_closed) o->client_closed(o->ctx);
+    return e;
+}
+
+static int open_client(const struct linuxdrm_ciuki_owner *o, struct render3d_service *s, struct ciuki_drm_info *info,
+                       void **priv)
+{
+    int e;
     /* fx-gpuhist round 24: a window drawable's client needs the owner's
      * window present (display_drawable's answer for a family without). */
     if (s->window_open && !o->present_window_bo) return -EOPNOTSUPP;

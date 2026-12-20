@@ -11,7 +11,8 @@ ROOT = Path(__file__).resolve().parents[4]
 HERE = Path(__file__).resolve().parent
 LINUX = ROOT / "third_party/linux-agpgart"
 UPSTREAM = [LINUX / "drivers/char/agp" / n for n in
-            ("backend.c", "generic.c", "isoch.c", "intel-agp.c", "intel-gtt.c", "nvidia-agp.c", "via-agp.c")] + \
+            ("backend.c", "generic.c", "isoch.c", "ati-agp.c", "intel-agp.c", "intel-gtt.c", "nvidia-agp.c",
+             "via-agp.c")] + \
            [LINUX / "drivers/gpu/drm/drm_agpsupport.c"]
 
 
