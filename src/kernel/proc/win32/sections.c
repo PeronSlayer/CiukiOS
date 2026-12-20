@@ -8,6 +8,7 @@
 #include <ciuki/sha256.h>
 #include <ciuki/task.h>
 #include <ciuki/commit.h>
+#include <ciuki/lease_input.h>
 /* Internal uaddr bind flag, never a user protection value. */
 #define SECTION_COW_BIND 0x80000000u
 #define COW_PROMISE (UINT32_MAX-1u)
@@ -1663,6 +1664,7 @@ int w32_status_map(struct process *p)
         w32_release(o);
         return err;
     }
+    lease_cursor_publish(P2V(page), false, 0, 0, 0);
     ((volatile struct ciuki_w32_queue_status *)P2V(page))->version = CIUKI_W32_QUEUE_VERSION;
     uint32_t f = irq_save();
     p->w32->status = o;

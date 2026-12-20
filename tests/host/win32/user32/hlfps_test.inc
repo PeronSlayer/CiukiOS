@@ -304,6 +304,7 @@ static void test_hlfps(const char *extra_text) {
   route_w = 1024;
   route_h = 768;
   route_window = u32_window(hr_game)->wire;
+  route_publish();
   UINT warps = route_warps, gets = route_gets;
   hf_dc = GetDC(hr_game); /* the GL context keeps its DC (CS_OWNDC) */
   CHECK(hf_dc);
@@ -340,6 +341,7 @@ static void test_hlfps(const char *extra_text) {
   hf_measure_cold(what, 100);
   CHECK(hf_frames_ok == 3 * 100);
   outgoing_count = 0;
+  UINT frame_gates = route_gates, frame_gets = route_gets, frame_warps = route_warps;
   hf_recording = 1;
   for (unsigned i = 0; i < 100; i++)
     hf_frame();
@@ -349,6 +351,10 @@ static void test_hlfps(const char *extra_text) {
     printf(" %s %u.%u=%.2f", hf_kinds[i].kind == 'k' ? "w32" : "gate", (unsigned)hf_kinds[i].a,
            (unsigned)hf_kinds[i].b, hf_kinds[i].n / 100.0);
   printf("\n");
+  printf("TRACE fx-hlfps cursor gates per frame: reads=%.2f warps=%.2f total=%.2f\n",
+         (route_gets - frame_gets) / 100.0, (route_warps - frame_warps) / 100.0, (route_gates - frame_gates) / 100.0);
+  CHECK(route_warps - frame_warps == 200);
+  CHECK(route_gates - frame_gates == 200 + route_gets - frame_gets);
   hf_measure("call PeekMessage(empty)", 400, hf_peek);
   hf_measure("call GetCursorPos", 400, hf_get_cursor);
   hf_measure("call SetCursorPos", 400, hf_set_cursor);
@@ -365,8 +371,9 @@ static void test_hlfps(const char *extra_text) {
   u32_backend.call = hf_call_next;
   u32_backend.gate = hf_gate_next;
   printf("TRACE fx-hlfps routed cursor: warps=%u reads=%u messages=%u\n", route_warps - warps, route_gets - gets, hf_messages);
-  CHECK(route_warps - warps >= 5 * frames && route_gets - gets >= 5 * frames);
+  CHECK(route_warps - warps >= 5 * frames);
   route_armed = 0;
+  route_publish();
   if (&u32_window_index_verify)
     u32_window_index_verify = verify;
   ClipCursor(0);

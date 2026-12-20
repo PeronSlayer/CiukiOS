@@ -106,10 +106,12 @@
  * superseded ones never reach the program or the latency record). Record:
  * "[input] lease cursor" every 2 s of holder calls: SetCursorPos calls,
  * races (warps that found unread pre-warp positions) and the records they
- * superseded, GetCursorPos calls, the largest distance from the last warp
- * seen by GetCursorPos and by the delivered position records, and the
+ * superseded, cursor descriptor reads, the largest distance from the last
+ * warp seen by those reads and by the delivered position records, and the
  * per-axis multiplier the route's ballistics applied to each hardware
  * motion (x1 only at speed 8: the route scales linearly, num/8).
+ * fx-cursorshm: USER reads the queue page directly on a current kernel.
+ * Only legacy GetCursorPos calls contribute to gets and get_dx/get_dy.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
@@ -123,6 +125,7 @@
 #include <ciuki/input.h>
 #include <ciuki/work.h>
 #include <ciuki/timing.h>
+#include <ciuki/w32_objects.h>
 #include "../drivers/pointer_track_core.h"
 #pragma weak klog
 extern bool display_present_holder(uint32_t pid) __attribute__((weak));
@@ -148,7 +151,7 @@ static struct {
      * INPUT_POINTER_ABS) moved since the arm. It is not routed: the desktop
      * and the tracker follow it, and lease.pos does not. */
     bool absolute;
-    uint32_t holder, buttons, read_buttons, sequence, delivered, lost, arms, window;
+    uint32_t holder, holder_slot, buttons, read_buttons, sequence, delivered, lost, arms, window;
     uint64_t tick;
     int32_t origin_x, origin_y;
     uint32_t scale;
@@ -344,6 +347,17 @@ static void push(uint32_t type, int32_t code, int32_t value, int32_t value2, uin
 static int32_t client(int32_t screen, int32_t origin)
 { return (screen - origin) / (int32_t)(lease.scale ? lease.scale : 1u); }
 
+/* fx-cursorshm: publish now, even when the ring was already nonempty.
+ * Resolve the frame under the same IRQ exclusion as w32_status_unmap.
+ * A reused process slot must never receive the old holder's position. */
+static void cursor_publish_locked(bool armed, int32_t x, int32_t y)
+{
+    struct process *p = proc_at_slot(lease.holder_slot);
+    if (!p || p->pid != lease.holder || p->state != PROC_LIVE || !p->w32) return;
+    uint32_t frame = p->w32->status_frame;
+    if (frame) lease_cursor_publish(P2V(frame), armed, lease.window, x, y);
+}
+
 bool lease_input_divert(uint16_t type, uint16_t code, int32_t value, uint64_t tick)
 {
     if (!lease.armed) return false;
@@ -359,7 +373,9 @@ bool lease_input_divert(uint16_t type, uint16_t code, int32_t value, uint64_t ti
             unsigned b = accel_bucket(value, (code == INPUT_Y ? lease.pos.y : lease.pos.x) - before);
             cur_window.accel[b]++; cur_total.accel[b]++; cur_window.motions++; cur_total.motions++;
         }
-        push(CIUKI_INPUT_MOTION, 0, client(lease.pos.x, lease.origin_x), client(lease.pos.y, lease.origin_y), tick);
+        int32_t x = client(lease.pos.x, lease.origin_x), y = client(lease.pos.y, lease.origin_y);
+        push(CIUKI_INPUT_MOTION, 0, x, y, tick);
+        cursor_publish_locked(true, x, y);
         /* fx-gamecursor: a shown lease pointer follows the routed mouse. */
         if (pointer_track_route) pointer_track_route(lease.pos.x, lease.pos.y);
     } else if (type == INPUT_REL && (code == INPUT_WHEEL || code == INPUT_HWHEEL)) {
@@ -408,6 +424,7 @@ static void state_out(struct ciuki_input_lease *s)
 static void disarm_locked(void)
 {
     if (lease.armed) {
+        cursor_publish_locked(false, 0, 0);
         input_key_snapshot(&key_end); key_holder = lease.holder; key_record_due = true;
     }
     lease.armed = false;
@@ -482,25 +499,37 @@ int lease_input_route(struct process *desktop, struct ciuki_input_lease *s)
     if (s->flags & ~(CIUKI_INPUT_LEASE_ARM | CIUKI_INPUT_LEASE_RELATIVE | CIUKI_INPUT_LEASE_CLIP | CIUKI_INPUT_LEASE_SWAP |
                      CIUKI_INPUT_LEASE_COVER))
         return -EINVAL;
+    /* Check ownership and save the slot in the same exclusion as the
+     * first publication. A revoke must not slip between them. */
+    uint32_t f = irq_save();
     struct process *h = proc_find(s->holder);
     /* The holder of the active lease, a live Win32 program of the desktop's
      * session; never with the trusted console or a DOS full screen. */
-    if (!h || h->state != PROC_LIVE || h->personality != PROC_WIN32 || h == desktop) return -EPERM;
-    if (!display_present_holder || !display_present_holder(s->holder)) return -EPERM;
-    if (security_same && !security_same(desktop, h)) return -EPERM;
+    if (!h || h->state != PROC_LIVE || h->personality != PROC_WIN32 || h == desktop ||
+        !display_present_holder || !display_present_holder(s->holder) || (security_same && !security_same(desktop, h))) {
+        irq_restore(f);
+        return -EPERM;
+    }
     /* q3vid (T23 a92b2aa0, Quake III): display_fullscreen_active() is also
      * true for the present lease itself whenever a native driver set its
      * mode (display.c present_provider), so every Savage lease refused the
      * route with EBUSY and the desktop carried the mouse for the whole game.
      * Only a DOS full screen (a VM owns the screen and the mouse) refuses. */
-    if (input_secure_trusted() || (display_dos_fullscreen_active && display_dos_fullscreen_active()))
+    if (input_secure_trusted() || (display_dos_fullscreen_active && display_dos_fullscreen_active())) {
+        irq_restore(f);
         return -EBUSY;
+    }
+    /* Arm now converts the position immediately. The desktop intersects
+     * the clip with the screen, and screen - origin must fit in int32_t. */
     if (s->width <= 0 || s->height <= 0 || s->x < 0 || s->y < 0 || s->x >= s->width || s->y >= s->height ||
+        s->origin_x < s->width - 1 - INT32_MAX || s->origin_y < s->height - 1 - INT32_MAX ||
         !s->speed || s->speed > 64 || !s->scale || s->scale > 8 ||
-        ((s->flags & CIUKI_INPUT_LEASE_CLIP) && (s->clip_w <= 0 || s->clip_h <= 0)) ||
-        ((s->flags & CIUKI_INPUT_LEASE_COVER) && !s->window))   /* fx-scperf: a COVER route names its window */
+        ((s->flags & CIUKI_INPUT_LEASE_CLIP) && (s->clip_w <= 0 || s->clip_h <= 0 || s->clip_x < 0 || s->clip_y < 0 ||
+          s->clip_w > s->width - s->clip_x || s->clip_h > s->height - s->clip_y)) ||
+        ((s->flags & CIUKI_INPUT_LEASE_COVER) && !s->window)) {   /* fx-scperf: a COVER route names its window */
+        irq_restore(f);
         return -EINVAL;
-    uint32_t f = irq_save();
+    }
     bool renew = lease.armed && lease.holder == s->holder;
     bool resized = renew && !lease.absolute &&
         (lease.pos.width != s->width || lease.pos.height != s->height);
@@ -512,6 +541,7 @@ int lease_input_route(struct process *desktop, struct ciuki_input_lease *s)
         return -EAGAIN;
     }
     if (!renew) {
+        if (lease.armed) cursor_publish_locked(false, 0, 0);
         lease.head = lease.count = lease.asked = 0; lease.arms++;
         pollers_reset();   /* fx-sclat: another holder's threads */
         input_key_snapshot(&key_base);   /* fx-gamekeys */
@@ -533,6 +563,7 @@ int lease_input_route(struct process *desktop, struct ciuki_input_lease *s)
     if (!renew || cover != lease.cover) wake_locked();
     lease.cover = cover; lease.window = s->window;
     lease.holder = s->holder;
+    lease.holder_slot = h->slot;
     lease.relative = (s->flags & CIUKI_INPUT_LEASE_RELATIVE) != 0;
     lease.swap = (s->flags & CIUKI_INPUT_LEASE_SWAP) != 0;
     lease.pos.threshold1=s->size==sizeof(*s) ? s->threshold1 : 0;
@@ -543,9 +574,9 @@ int lease_input_route(struct process *desktop, struct ciuki_input_lease *s)
     lease.pos.clip_x = s->clip_x; lease.pos.clip_y = s->clip_y; lease.pos.clip_w = s->clip_w; lease.pos.clip_h = s->clip_h;
     lease.origin_x = s->origin_x; lease.origin_y = s->origin_y; lease.scale = s->scale;
     lease.armed = true;
-    if (resized) {
-        /* fx-hlmenu5: the route survives a mode replacement. Confine its
-         * authoritative position now, before a click with no physical move.
+    if (resized || (lease.pos.clip && !lease.absolute)) {
+        /* A mode replacement or ClipCursor can confine the position
+         * before the next physical move (fx-hlmenu5, fx-cursorshm).
          * Tablets remain on the desktop's absolute-position path. */
         int32_t x = lease.pos.x, y = lease.pos.y;
         ptrack_apply(&lease.pos, 0, 0);
@@ -557,6 +588,7 @@ int lease_input_route(struct process *desktop, struct ciuki_input_lease *s)
             if (empty) wake_locked();
         }
     }
+    cursor_publish_locked(true, client(lease.pos.x, lease.origin_x), client(lease.pos.y, lease.origin_y));
     state_out(s);
     irq_restore(f);
     if (!renew && klog) klog("[input] lease route=armed holder=%u relative=%u clip=%u speed=%u arms=%u cover=%u window=%u",
@@ -784,6 +816,7 @@ static void warp_locked(int32_t cx, int32_t cy)
     }
     cur_window.warps++; cur_total.warps++;
     lease.warped = true; lease.warp_x = x; lease.warp_y = y;
+    cursor_publish_locked(true, x, y);
     /* fx-gamecursor: a shown lease pointer follows the routed position. */
     if (pointer_track_route) pointer_track_route(t->x, t->y);
 }

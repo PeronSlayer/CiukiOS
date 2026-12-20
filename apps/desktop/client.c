@@ -9454,6 +9454,8 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
                 desk_put32(state.data+16,p.flags); desk_queue(d,i,&state);
                 break;
             }
+            int update_clip=(p.flags&DESK_V3_CLIP) || (d->v3_pointer_window &&
+                (d->clients[d->v3_pointer_window-1].v3_pointer&DESK_V3_CLIP));
             desk_v3_pointer_release(d); c->v3_pointer=p.flags; c->v3_clip=clip;
             d->v3_pointer_window=p.flags ? i+1 : 0;
             if (p.flags&DESK_V3_CLIP) {
@@ -9463,6 +9465,9 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
                 if (d->mouse_y>=clip.y+clip.h) d->mouse_y=clip.y+clip.h-1;
                 desk_cursor_motion(d);
             }
+            /* fx-cursorshm: a GetCursorPos or warp immediately after
+             * ClipCursor must see the new bounds, including release. */
+            if (update_clip && d->v3_lease_state==1) desk_lease_route_tick(d);
             struct ciuki_message state; desk_v3_message(&state,DESK_V3_POINTER_STATE,4,0,c->v3_id,c->v3_generation);
             desk_put32(state.data+16,p.flags); desk_queue(d,i,&state);
         } else {

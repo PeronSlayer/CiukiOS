@@ -127,6 +127,8 @@ class HlFpsTests(unittest.TestCase):
                     code, text = run(kind, spec, offer, bpp)
                     self.assertEqual(code, 0, text[-4000:])
                     self.assertIn('PASS fx-hlfps frame replay extra=%s' % spec.split(',')[0], text)
+                    if kind == 'fixed':
+                        self.assertIn('cursor gates per frame: reads=0.00 warps=2.00 total=2.00', text)
                     f = frames(text)
                     self.assertEqual(set(f), {'frame', 'frame-cold'}, text[-4000:])
                     runs[kind].append(f)
@@ -162,13 +164,17 @@ class HlFpsTests(unittest.TestCase):
         (OUT / 'summary.txt').write_text(summary)
         print(summary, end='')
         for spec, result, calls, trace in rows:
+            self.assertEqual(float(calls['fixed']['GetCursorPos'][3]), 0, spec)
+            self.assertEqual(float(calls['fixed']['SetCursorPos'][3]), 1, spec)
             if 'base' not in result:
                 continue
+            # Two reads per frame. A comparison revision may already have the page.
+            removed = 2 * float(calls['base']['GetCursorPos'][3])
             for kind in ('frame', 'frame-cold'):
                 f, b = result['fixed'][kind], result['base'][kind]
-                # The kernel and gate calls a frame makes may not grow.
+                # All other gate calls and the kernel calls may not grow.
                 self.assertLessEqual(f['kernel'], b['kernel'], (spec, kind))
-                self.assertLessEqual(f['gate'], b['gate'], (spec, kind))
+                self.assertLessEqual(f['gate'] + removed, b['gate'], (spec, kind))
             # The directive's target: at least half of USER's per-frame cost,
             # in the instructions of a warm frame, which the host's load does
             # not change. Without instruction counts, the time of a cold frame

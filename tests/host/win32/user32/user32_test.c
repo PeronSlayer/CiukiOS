@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #include "../../fullscreen_model_client.h"
 #include "../../../../sdk/win32/user32/internal.h"
+#include <ciuki/lease_input.h>
 #include <ciuki/present_abi.h>
 int w32_record_validate(const void *record, uint32_t bytes, _Bool win32); /* records.c */
 #include "../../../../apps/desktop/keymap.h"
@@ -747,19 +748,24 @@ static BOOL route_rewire;
 static int route_error;
 static int32_t route_x, route_y, route_w = 640, route_h = 480;
 static DWORD route_window;
-static UINT route_warps, route_gets, route_refused, route_superseded, route_appended;
+static UINT route_warps, route_gets, route_refused, route_superseded, route_appended, route_gates;
+static void route_publish(void) {
+  lease_cursor_publish((void *)ui_kernel_queue_status(), route_armed && !route_refuse, route_window, route_x, route_y);
+}
 static int32_t route_clamp(int32_t v, int32_t hi) { return v < 0 ? 0 : v > hi ? hi : v; }
 static void route_motion(int32_t dx, int32_t dy) {
   route_x = route_clamp(route_x + dx, route_w - 1);
   route_y = route_clamp(route_y + dy, route_h - 1);
+  route_publish();
   CHECK(lease_queued < 16);
   lease_queue[lease_queued++] = (struct ciuki_input_event){.type = CIUKI_INPUT_MOTION, .code = 0, .value = route_x,
       .value2 = route_y, .source = CIUKI_INPUT_SOURCE_LEASE, .generation = route_window};
 }
 static DWORD route_cursor_call(struct ciuki_input_lease_cursor *c, DWORD bytes) {
+  route_gates++;
   if (!route_armed || route_refuse) return (DWORD)-19;
   if (route_error) return (DWORD)route_error;
-  if (route_rewire && c->flags) route_window++;
+  if (route_rewire && c->flags) { route_window++; route_publish(); }
   if (bytes != sizeof(*c) || c->size != sizeof(*c) || (c->flags & ~CIUKI_INPUT_LEASE_CURSOR_WARP)) return (DWORD)-22;
   DWORD r = 0;
   if (!c->flags) route_gets++;
@@ -768,6 +774,7 @@ static DWORD route_cursor_call(struct ciuki_input_lease_cursor *c, DWORD bytes) 
     route_warps++;
     route_x = route_clamp(c->x, route_w - 1);
     route_y = route_clamp(c->y, route_h - 1);
+    route_publish();
     UINT merged = 0;
     for (UINT k = lease_queued; k > 0; k--) {
       struct ciuki_input_event *e = &lease_queue[k - 1];
@@ -4785,6 +4792,9 @@ static void test_queue_status(void) {
   CHECK(!PeekMessageA(&msg, 0, 0, 0, 0)); /* warm: queue, record, idle latch */
   const volatile struct ciuki_w32_queue_status *page = ui_kernel_queue_status();
   CHECK(page && page->version == CIUKI_W32_QUEUE_VERSION);
+  const volatile struct ciuki_w32_queue_cursor *cursor =
+      (const volatile void *)((uintptr_t)page + CIUKI_W32_QUEUE_CURSOR);
+  CHECK(cursor->sequence && !(cursor->sequence & 1) && !cursor->armed);
   const volatile struct ciuki_w32_queue_thread *r = 0;
   for (unsigned i = 0; i < CIUKI_W32_QUEUE_THREADS; i++)
     if (page->threads[i].tid == me) r = &page->threads[i];

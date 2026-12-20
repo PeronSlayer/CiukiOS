@@ -3683,6 +3683,10 @@ user and 7-12 kernel ms/s with no input and up to 97/21 with input, at
    hang-up, or the kernel cannot tell; `LEASE`: routed lease input waits;
    `IDLE`: input-idle latch set and launch feedback over). The program
    cannot write, protect, free or allocate over it.
+   The [routed cursor](f5-presenter-display.md#reading-the-routed-cursor-fx-cursorshm)
+   occupies a separate record after the thread array. Its sequence lock
+   covers the route window, coordinates and armed state independently of
+   the queue flags.
 2. The kernel writes a record before the wake of every change that sets
    a bit (enqueue, MARK, QUIT, the session latch sites), and after every
    W32_MESSAGE and W32_SVC_SESSION call of the thread; the process flags

@@ -97,7 +97,12 @@ struct process *proc_find(uint32_t pid)
     return pid == desktop_proc.pid ? &desktop_proc : pid == game_proc.pid ? &game_proc :
            pid == other_proc.pid ? &other_proc : NULL;
 }
-bool display_present_holder(uint32_t pid) { return lease_held && pid == game_proc.pid; }
+struct process *proc_at_slot(unsigned slot)
+{
+    return slot == game_proc.slot ? &game_proc : slot == other_proc.slot ? &other_proc : NULL;
+}
+static bool other_holds;
+bool display_present_holder(uint32_t pid) { return lease_held && pid == (other_holds ? other_proc.pid : game_proc.pid); }
 /* q3vid: display.c's two predicates. A Win32 lease whose mode a native
  * driver set (Savage, T23 a92b2aa0) makes display_fullscreen_active() true
  * (present_provider); only a DOS full screen owns the mouse. */
@@ -1578,6 +1583,81 @@ static void test_hlmenu5_geometry(void)
     puts("lease input: PASS fx-hlmenu5 geometry: shrink queues the clamped position before a click with no hardware motion");
 }
 
+/* The route must publish without running the deferred Win32 wake or
+ * draining the input ring. Use the i8042 fixture's real frame translation. */
+static void test_cursor_page(void)
+{
+    phantom_setup(0); (void)desktop_disarm(); drain_native();
+    struct w32_process game = {.status_frame = pmm_alloc()}, other = {.status_frame = pmm_alloc()};
+    CHECK(game.status_frame && other.status_frame);
+    game_proc.slot = 1; game_proc.w32 = &game;
+    other_proc = (struct process){.pid = 30, .state = PROC_LIVE, .personality = PROC_WIN32, .slot = 2, .w32 = &other};
+    uint8_t *page = P2V(game.status_frame), *second = P2V(other.status_frame);
+    memset(page, 0, PAGE_SIZE); memset(second, 0, PAGE_SIZE);
+    struct ciuki_w32_queue_cursor *c = (void *)(page + CIUKI_W32_QUEUE_CURSOR);
+    struct ciuki_w32_queue_cursor *d = (void *)(second + CIUKI_W32_QUEUE_CURSOR);
+    c->sequence = UINT32_MAX - 1;   /* wrap must skip the legacy-page sentinel */
+    struct ciuki_input_lease s = arm_state(CIUKI_INPUT_LEASE_RELATIVE);
+    s.origin_x = 100; s.origin_y = 50; s.scale = 2;
+    CHECK(!lease_input_route(&desktop_proc, &s));
+    CHECK(c->sequence == 2 && c->armed && !c->window && c->x == 150 && c->y == 125);
+    packet(4, 0, false);
+    CHECK(c->x == 152 && c->y == 125 && lease.count && !d->sequence);
+    packet(2, 0, false);  /* ring already nonempty */
+    CHECK(c->x == 153 && c->y == 125 && !(c->sequence & 1));
+    s.window = 17; s.origin_x = 200; s.scale = 1;
+    CHECK(!lease_input_route(&desktop_proc, &s));
+    CHECK(c->window == 17 && c->x == 206 && c->y == 250);
+    uint32_t seq = c->sequence;
+    struct ciuki_input_lease bad = s;
+    bad.origin_y = INT32_MIN;
+    CHECK(lease_input_route(&desktop_proc, &bad) == -EINVAL && c->sequence == seq);
+    bad = s; bad.flags |= CIUKI_INPUT_LEASE_CLIP; bad.clip_x = INT32_MAX;
+    CHECK(lease_input_route(&desktop_proc, &bad) == -EINVAL && c->sequence == seq);
+    CHECK(cursor_call(CIUKI_INPUT_LEASE_CURSOR_WARP, 1, 2, 16) == -EAGAIN && c->sequence == seq);
+    CHECK(!cursor_call(CIUKI_INPUT_LEASE_CURSOR_WARP, 70, 90, 17));
+    CHECK(c->x == 70 && c->y == 90 && c->sequence == seq + 2);
+    s.flags |= CIUKI_INPUT_LEASE_CLIP;
+    s.clip_x = 210; s.clip_y = 150; s.clip_w = 20; s.clip_h = 30;
+    CHECK(!lease_input_route(&desktop_proc, &s));
+    CHECK(s.x == 229 && s.y == 150 && c->x == 29 && c->y == 100);
+    CHECK(!cursor_call(CIUKI_INPUT_LEASE_CURSOR_WARP, -10, 500, 17));
+    CHECK(c->x == 10 && c->y == 129 && user_cursor.x == c->x && user_cursor.y == c->y);
+    s.flags &= ~CIUKI_INPUT_LEASE_CLIP;
+    CHECK(!lease_input_route(&desktop_proc, &s));
+    CHECK(!cursor_call(CIUKI_INPUT_LEASE_CURSOR_WARP, 70, 90, 17) && c->x == 70 && c->y == 90);
+    s.width = 240; s.height = 120; s.x = 0; s.y = 0;
+    CHECK(!lease_input_route(&desktop_proc, &s) && c->x == 39 && c->y == 69);
+    CHECK(!d->sequence);
+    other_holds = true;
+    s = arm_state(0); s.holder = other_proc.pid; s.window = 22;
+    CHECK(!lease_input_route(&desktop_proc, &s));
+    CHECK(!c->armed && !c->window && !c->x && !c->y && !(c->sequence & 1));
+    CHECK(d->armed && d->window == 22 && d->x == 400 && d->y == 300);
+    (void)desktop_disarm();
+    CHECK(!d->armed && !d->window && !d->x && !d->y);
+    CHECK(!lease_input_route(&desktop_proc, &s));
+    lease_input_disarm("revoke");
+    CHECK(!d->armed && !d->window && !d->x && !d->y && !(d->sequence & 1));
+    CHECK(!lease_input_route(&desktop_proc, &s));
+    input_secure_domain(true, 0);
+    CHECK(!d->armed && !d->window && !d->x && !d->y);
+    input_secure_domain(false, 0); drain_native();
+    CHECK(!lease_input_route(&desktop_proc, &s));
+    seq = d->sequence;
+    uint32_t frame = other.status_frame;
+    other.status_frame = 0;
+    packet(1, 0, false);
+    CHECK(d->sequence == seq);    /* unmapped */
+    other.status_frame = frame; other_proc.pid++;
+    packet(1, 0, false);
+    lease_input_disarm("exit");
+    CHECK(d->sequence == seq);    /* slot reused */
+    game_proc.w32 = other_proc.w32 = NULL; other_holds = false;
+    pmm_free(game.status_frame); pmm_free(other.status_frame);
+    puts("lease input: PASS fx-cursorshm publication, clip, handoff, revoke and teardown");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1597,6 +1677,7 @@ int main(void)
     test_wormsmouse_copy_stats();
     test_absolute_route();   /* fx-hlmenu4 round 4 */
     test_hlmenu5_geometry();
+    test_cursor_page();
     printf("lease input: %u checks, %u failures\n", checks, failures);
     return failures ? 1 : 0;
 }

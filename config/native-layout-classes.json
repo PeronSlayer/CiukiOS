@@ -37824,6 +37824,9 @@
     "src/kernel/proc/lease_input.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
+         ["540cb3aabe70589a3f89a02524e436bc8dc8bed6d49031aaa2a97a8118fd1871", [522]],
+         ["0aeb31812120a2334a0005fff8ca611732968c6bf3f25c1b41ec47ff3d94eb14", [509]],
+         ["fae3e04f9d5636f72ee06fe2075e2c62ff69522ac45d0b5837b29e705b4d27ab", [508]],
          ["02c688045534d81b6c2ee96c91ab4ae7a3537b4ad3559cb37672f8315e7c6565", [89]],
          ["e517f823f270504ef64d6750ec770ecbb75bcbabbd89124730cf38b50137a50d", [96]],
          ["cfc4a9763afaeb7376407a7820e3b1cafbd185ab9aabf296fe2846f5cf08b733", [690]],
@@ -37833,9 +37836,7 @@
          ["2f71146765b423fa001f414204cc0a4253466f2d738a7841ab2a065d8ab294a4", [22]],
          ["456ff21c77ed80db9895fa33fbd0d43dda31cf949c552317c38e7973785231e9", [461]],
          ["4a96b267db387569c305bb2b4ed33d314287a5e2936a27bb5031c45700d108b2", [9]],
-         ["4c5cef2cf20f6849586134ee44d26cb3215534324d1ed870523d55520b81b4ef", [463]],
          ["4ed808bf09184c8c24334cf102995a85a559391eb66cd9f77017e3fe3963164f", [18]],
-         ["5da4899cb865492b19a4e2790c99885065c4dd649060cdb476d876c9390c9afe", [465]],
          ["5f6b4241ea26c8bfe16a2dbd1e07700052b8961f91dbc2b5974a32d55308ba23", [348]],
          ["63f6845cad3b146ee35418740b0eefbcabee38413add9d6c65cb01782fa60c7e", [442]],
          ["6478c4a704ccb024fa1c7780bb717e1d2f9824e7583c547fa1e445f0fb04ad7c", [413]],

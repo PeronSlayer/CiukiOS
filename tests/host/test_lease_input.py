@@ -70,6 +70,7 @@ class LeaseInputTests(unittest.TestCase):
         # fx-hlmenu4 round 4 (review F2): a tablet's motion during the route ends the route's position.
         self.assertIn('lease input: PASS fx-hlmenu4 round 4 absolute pointer', result.stdout)
         self.assertIn('lease input: PASS fx-hlmenu5 geometry', result.stdout)
+        self.assertIn('lease input: PASS fx-cursorshm publication', result.stdout)
         self.assertIn(', 0 failures', result.stdout)
 
     def test_desktop_lease_turn(self):
