@@ -61,6 +61,7 @@
 #include "radeon_kms_classic_model.h"
 #include "radeon_kms_backend_glue.h"
 #include "../../src/kernel/drivers/video/radeon2d/kms_vram.h"
+#include "../../src/kernel/drivers/video/linuxdrm/stolen_rule.h"   /* fx-radeonops row 4 */
 
 static int failures;
 int rk_trap_failures; /* named trap stubs that ran (radeon_kms_traps.c) */
@@ -334,6 +335,18 @@ static void *gpu_ptr(uint64_t addr, size_t bytes)
 }
 
 static void *mem_ptr(void *ctx, uint64_t addr, size_t bytes) { (void)ctx; return gpu_ptr(addr, bytes); }
+/* fx-radeonops round after the final round (row 4): an RS100/RS200/RS300
+ * IGP of a 256 MiB machine whose BIOS took the top 64 MiB (VRAM_BYTES) for
+ * the frame buffer: NB_TOM (0x15c) names [IGP_STOLEN, IGP_STOLEN + 64 MiB)
+ * and the BIOS programmed MC_FB_LOCATION to it. Whether NB_TOM takes the
+ * AGP_BASE_2 write of r100_mc_program is a hardware question: the model
+ * keeps it unless nb_tom_writable. */
+#define NB_TOM_REG 0x015cu
+#define IGP_STOLEN 0x0c000000u
+#define IGP_NB_TOM ((((IGP_STOLEN + VRAM_BYTES - 1u) >> 16) << 16) | (IGP_STOLEN >> 16))
+static bool igp_model, nb_tom_writable;
+static uint32_t igp_nb_tom = IGP_NB_TOM;
+static unsigned nb_tom_writes;
 
 static uint32_t fetch(uint64_t addr)
 {
@@ -601,6 +614,9 @@ static void reg_store(unsigned reg, unsigned value)
             (value & 0x8000u)) m.pll_updates++;
         m.pll[m.reg[CLOCK_CNTL_INDEX / 4] & 0x3f] = value; return;
     case GEN_INT_STATUS: m.reg[reg / 4] &= ~value; return; /* write 1 to clear */
+    case NB_TOM_REG:   /* NB_TOM on an IGP, AGP_BASE_2 on the discrete chips */
+        if (igp_model && (nb_tom_writes++, !nb_tom_writable)) return;
+        m.reg[reg / 4] = value; return;
     case DDC_MONITOR_LINE:
         m.reg[reg / 4] = value;
         if (ddc_edid) ddc_pins(value);
@@ -939,9 +955,21 @@ int __wrap_ldrm_warn(const char *file, int line, const char *what)
     return __real_ldrm_warn(file, line, what);
 }
 
+/* fx-radeonops row 4: the newest records, bounded, for the IGP checks. */
+static char log_tail[16384];
+static size_t log_tail_used;
+static void log_reset(void) { log_tail_used = 0; log_tail[0] = 0; }
+static bool log_seen(const char *text) { return strstr(log_tail, text) != NULL; }
 static void p_log(void *ctx, const char *line)
 {
     (void)ctx;
+    size_t n = strlen(line);
+    if (n + 2 > sizeof(log_tail)) n = sizeof(log_tail) - 2;
+    if (log_tail_used + n + 2 > sizeof(log_tail)) log_reset();
+    memcpy(log_tail + log_tail_used, line, n);
+    log_tail_used += n;
+    log_tail[log_tail_used++] = '\n';
+    log_tail[log_tail_used] = 0;
     /* The layer's bounded records (printk levels in the text); errors and
      * the layer's own BUG/WARN records always, the rest with -v. */
     if (verbose || strstr(line, "BUG") || strstr(line, "WARN") || strstr(line, "<3>") || strstr(line, "error"))
@@ -1007,6 +1035,10 @@ static void model_reset(unsigned device, unsigned bus, unsigned family)
     /* The scratch registers as the VGA BIOS leaves them. */
     m.reg[BIOS_6_SCRATCH / 4] = 0x00000005;
     m.reg[BIOS_7_SCRATCH / 4] = 0x00000000;
+    unsigned igp_family = 0, igp_flags = 0;
+    igp_model = !rk_identify(device, &igp_family, &igp_flags) && (igp_flags & RADEON_IS_IGP);
+    nb_tom_writes = 0;
+    if (igp_model) { m.reg[NB_TOM_REG / 4] = igp_nb_tom; m.reg[MC_FB_LOCATION / 4] = IGP_NB_TOM; }
 }
 
 /* ---- synthetic VGA BIOS images ----------------------------------------------
@@ -1182,6 +1214,17 @@ static void p_user_unpin(void *ctx, void *token)
 static int ac_answer = 1;
 static unsigned ac_questions;
 static int p_power_supplied(void *ctx) { (void)ctx; ac_questions++; return ac_answer; }
+/* fx-radeonops row 4: the kernel platform's stolen_memory over a fixture
+ * boot map, with the kernel's rule (linuxdrm/stolen_rule.h). */
+static const struct ciuki_e820 *boot_e820;
+static uint32_t boot_e820_count;
+static unsigned stolen_questions;
+static int p_stolen_memory(void *ctx, linuxdrm_u64 base, linuxdrm_u64 bytes, const char **reason)
+{
+    (void)ctx;
+    stolen_questions++;
+    return linuxdrm_stolen_rule(boot_e820, boot_e820_count, base, bytes, reason) ? -13 : 0;
+}
 
 /* The kernel's shared Linux DRM services (one per boot, 12.1). */
 static struct linuxdrm_platform services = {
@@ -1191,7 +1234,7 @@ static struct linuxdrm_platform services = {
     .irq_save = p_irq_save, .irq_restore = p_irq_restore, .wake = p_wake, .firmware = p_firmware,
     .firmware_release = p_firmware_release, .agp = &agp_seam,
     .user_pin = p_user_pin, .user_unpin = p_user_unpin, .user_plain = p_user_plain,
-    .vmap = p_vmap, .vunmap = p_vunmap, .power_supplied = p_power_supplied,
+    .vmap = p_vmap, .vunmap = p_vunmap, .power_supplied = p_power_supplied, .stolen_memory = p_stolen_memory,
 };
 
 /* PRESENT (gpu-platform-complete.md 4.8): the owner's scanout copy. */
@@ -1410,7 +1453,11 @@ static void test_identity(void)
     unsigned accepted = 0, family, flags, per[CHIP_LAST] = {0};
     for (unsigned d = 0; d < 0x10000; d++)
         if (!rk_identify(d, &family, &flags)) { accepted++; per[family]++; }
-    CHECK(accepted == 123);
+    CHECK(accepted == 133);   /* fx-radeonops row 4: + the 10 RS100/RS200/RS300 IGP IDs */
+    CHECK(per[CHIP_RS100] == 2 && per[CHIP_RS200] == 4 && per[CHIP_RS300] == 4);
+    CHECK(!rk_identify(0x4337, &family, &flags) && family == CHIP_RS200 && (flags & RADEON_IS_IGP));
+    CHECK(!rk_identify(0x7834, &family, &flags) && family == CHIP_RS300 && (flags & RADEON_NEW_MEMMAP));
+    CHECK(rk_identify(0x5a41, &family, &flags) != 0); /* RS400 (own IGP GART) */
     CHECK(per[CHIP_R100] == 4 && per[CHIP_RV100] == 6 && per[CHIP_RV200] == 4);
     CHECK(per[CHIP_R200] == 4 && per[CHIP_RV250] == 5 && per[CHIP_RV280] == 7);
     CHECK(per[CHIP_R300] == 8 && per[CHIP_R350] == 8 && per[CHIP_RV350] == 13 && per[CHIP_RV380] == 15);
@@ -1423,7 +1470,7 @@ static void test_identity(void)
     CHECK(!rk_identify(0x5b60, &family, &flags) && family == CHIP_RV380);
     CHECK(!rk_identify(0x4a49, &family, &flags) && family == CHIP_R420);
     CHECK(!rk_identify(0x5d52, &family, &flags) && family == CHIP_R423); /* X850 XT (decision D1) */
-    printf("identity: %u KMS IDs, discrete R100/R200 and R300/R4xx PASS\n", accepted);
+    printf("identity: %u KMS IDs, discrete R100/R200 and R300/R4xx, RS100/RS200/RS300 IGPs PASS\n", accepted);
 }
 
 struct board { unsigned device, bus; int atom; const char *name, *asic, *firmware; bool pcie_gart; };
@@ -4953,6 +5000,10 @@ static void test_power_management(void)
     radeon_kms_status(&st);
     CHECK(st.power_states == 1 && st.pm_method == 0 && st.pm_profile == 0 && st.current_sclk == COMBIOS_SCLK);
     CHECK(pm_read("power_profile", text, sizeof(text)) == -2 && pm_write("power_method", "dynpm") == -2);
+    /* One state: the hand-back has no clock to return. */
+    CHECK(radeon_kms_freeze() == 0 && radeon_kms_thaw() == 0);
+    radeon_kms_status(&st);
+    CHECK(st.freeze_default_clocks == 0 && st.current_sclk == COMBIOS_SCLK && !st.stolen_bytes);
     unload_and_check();
     platform.vram_heap_first = 0;   /* unload_and_check rebinds the harness platform */
     platform.vram_heap_end = VRAM_BYTES;
@@ -5028,11 +5079,49 @@ static void test_power_management(void)
          * the chip (default clocks) and radeon_pm_resume_old applies the
          * profile again. */
         CHECK(pm_write("power_profile", "low") == 0);
+        CHECK(m.reg[PP_GPIO_REG / 4] & gpio);
         CHECK(radeon_kms_freeze() == 0);
+        /* Lead decision 2 (2026-12-19): the firmware gets the chip at the
+         * default state (no voltage drop, no reduced SCLK, x16, the
+         * default PLL divider); the user's profile stays chosen. */
+        radeon_kms_status(&st);
+        CHECK(st.frozen && st.freeze_default_clocks == 1 && st.pm_method == 0 && st.pm_profile == 2);
+        CHECK(st.current_sclk == COMBIOS_SCLK && !(m.reg[PP_GPIO_REG / 4] & gpio) && !(m.pll[0x35] & (1u << 16)));
+        CHECK(m.pll[0x0a] != fb_low);
+        if (pcie) CHECK((m.pcie[0xa2] & 7u) == 6u);
         CHECK(pm_read("power_profile", text, sizeof(text)) == -11 && pm_write("power_profile", "high") == -11);
         CHECK(radeon_kms_thaw() == 0);
         radeon_kms_status(&st);
         CHECK(!st.frozen && st.pm_profile == 2 && st.current_sclk == PP_SCLK && (m.reg[PP_GPIO_REG / 4] & gpio));
+        /* dynpm through the hand-back: default state for the firmware and
+         * the method kept. No CRTC is active here, so dynpm sat in MINIMUM
+         * before the freeze, and radeon_pm_suspend_old (radeon_pm.c
+         * 1243-1253) changes only an ACTIVE state. The thaw then does what
+         * Linux's does: radeon_pm_resume_old (1274-1309) makes the default
+         * state current and radeon_pm_compute_clocks_old's no-CRTC branch
+         * (1749-1757) changes nothing in MINIMUM, so the re-posted default
+         * clocks stay until a CRTC turns on. */
+        CHECK(pm_write("power_method", "dynpm") == 0);
+        radeon_kms_status(&st);
+        CHECK(st.pm_method == 1 && st.current_sclk == PP_SCLK);
+        CHECK(radeon_kms_freeze() == 0);
+        radeon_kms_status(&st);
+        CHECK(st.frozen && st.freeze_default_clocks == 2 && st.pm_method == 1 && st.pm_profile == 2);
+        CHECK(st.current_sclk == COMBIOS_SCLK && !(m.reg[PP_GPIO_REG / 4] & gpio) && !(m.pll[0x35] & (1u << 16)));
+        if (pcie) CHECK((m.pcie[0xa2] & 7u) == 6u);
+        CHECK(radeon_kms_thaw() == 0);
+        radeon_kms_status(&st);
+        CHECK(!st.frozen && st.pm_method == 1 && st.current_sclk == COMBIOS_SCLK && !(m.reg[PP_GPIO_REG / 4] & gpio));
+        CHECK(pm_read("power_method", text, sizeof(text)) == 6 && !strcmp(text, "dynpm\n"));
+        CHECK(pm_write("power_method", "profile") == 0);
+        radeon_kms_status(&st);
+        CHECK(st.pm_method == 0 && st.pm_profile == 2 && st.current_sclk == PP_SCLK);
+        /* The default profile: nothing to change, still counted. */
+        CHECK(pm_write("power_profile", "default") == 0);
+        CHECK(radeon_kms_freeze() == 0 && radeon_kms_thaw() == 0);
+        radeon_kms_status(&st);
+        CHECK(st.freeze_default_clocks == 3 && st.pm_profile == 0 && st.current_sclk == COMBIOS_SCLK);
+        CHECK(pm_write("power_profile", "low") == 0);
         /* Unload: radeon_pm_fini_old returns to the default state first. */
         unload_and_check();
         CHECK(!(m.reg[PP_GPIO_REG / 4] & gpio) && !(m.pll[0x35] & (1u << 16)));
@@ -5179,6 +5268,148 @@ static void test_display_provider(void)
     puts("display: upstream KMS graph, primary resources, render refusal, whole-VRAM ownership and teardown PASS");
 }
 
+/* ---- fx-radeonops round after the final round: RS100/RS200/RS300 (row 4) ----
+ * Lead decision 2026-12-19: the IGPs run as Linux radeon runs them (VRAM
+ * from NB_TOM, the GART on the host bridge or the PCI GART); the NB_TOM
+ * range must lie in an E820-reserved or top-of-memory range, else the bind
+ * is refused with a record. Boot maps of the modelled 256 MiB machine. */
+#define E820_N(a) ((uint32_t)(sizeof(a) / sizeof((a)[0])))
+static const struct ciuki_e820 igp_map_reserved[] = {
+    {0, 0x9fc00, 1, 1}, {0x9fc00, 0x400, 2, 1}, {0xe0000, 0x20000, 2, 1},
+    {0x100000, IGP_STOLEN - 0x10000 - 0x100000, 1, 1}, {IGP_STOLEN - 0x10000, 0xf000, 3, 1},
+    {IGP_STOLEN - 0x1000, 0x1000, 4, 1}, {IGP_STOLEN, VRAM_BYTES, 2, 1}, {0xfec00000u, 0x1000, 2, 1},
+};
+static const struct ciuki_e820 igp_map_unlisted[] = {   /* the BIOS left the frame buffer out of the map */
+    {0, 0x9fc00, 1, 1}, {0x100000, IGP_STOLEN - 0x10000 - 0x100000, 1, 1}, {IGP_STOLEN - 0x10000, 0x10000, 4, 1},
+};
+static const struct ciuki_e820 igp_map_ram[] = {        /* the frame buffer listed as RAM the PMM would lend */
+    {0, 0x9fc00, 1, 1}, {0x100000, IGP_STOLEN + VRAM_BYTES - 0x100000, 1, 1},
+};
+static const struct ciuki_e820 igp_map_acpi[] = {       /* ACPI NVS inside the NB_TOM range */
+    {0x100000, IGP_STOLEN - 0x100000, 1, 1}, {IGP_STOLEN, VRAM_BYTES - 0x10000, 2, 1},
+    {IGP_STOLEN + VRAM_BYTES - 0x10000, 0x10000, 4, 1},
+};
+static void igp_expect_refused(unsigned device, unsigned bus, int error, const char *reason)
+{
+    stolen_questions = 0;
+    log_reset();
+    CHECK(load(device, bus, 0) == error);
+    struct radeon_kms_status st;
+    radeon_kms_status(&st);
+    CHECK(!st.loaded && !st.stolen_bytes);
+    /* Refused before the bind: no ring, no GART, no memory of the device. */
+    CHECK(m.ring_packets == 0 && m.me_words == 0 && dma_live() == 0 && firmware_live == 0 && agp_live() == 0 &&
+          !irq.attached);
+    CHECK(m.reg[MC_FB_LOCATION / 4] == IGP_NB_TOM);
+    CHECK(log_seen("[3d] radeon-kms igp refused") && log_seen(reason));
+    if (!log_seen(reason)) fprintf(stderr, "  igp refusal: wanted %s in\n%s\n", reason, log_tail);
+    CHECK(radeon_kms_unbind() == 0 && radeon_kms_bind(&platform) == 0);
+}
+static void test_igp(void)
+{
+    static const struct { unsigned device, bus; const char *name; } igps[] = {
+        {0x4137, RK_BUS_AGP, "RS200 (IGP 340), AGP"}, {0x5834, RK_BUS_PCI, "RS300 (IGP 9100), PCI GART"},
+        {0x7834, RK_BUS_AGP, "RS350 (IGP 9100, NEW_MEMMAP), AGP"}, {0x4336, RK_BUS_PCI, "RS100 (IGP 320M), PCI GART"},
+    };
+    char line[160];
+    for (unsigned i = 0; i < sizeof(igps) / sizeof(igps[0]); i++) {
+        boot_e820 = igp_map_reserved; boot_e820_count = E820_N(igp_map_reserved);
+        stolen_questions = 0;
+        log_reset();
+        int r = load(igps[i].device, igps[i].bus, 0);
+        CHECK(r == 0);
+        if (r) { fprintf(stderr, "  igp %s: load %d\n%s\n", igps[i].name, r, log_tail); continue; }
+        struct radeon_kms_status st;
+        struct rk_status s;
+        radeon_kms_status(&st);
+        CHECK(rk_status(&s) == 0);
+        CHECK(st.loaded && st.accel_working && !st.quarantined && s.ring_ready);
+        CHECK(stolen_questions == 1 && st.stolen_base == IGP_STOLEN && st.stolen_bytes == VRAM_BYTES);
+        /* r100_vram_init_sizes/r100_mc_init: the NB_TOM range is the VRAM,
+         * at its system address; r100_mc_program kept MC_FB_LOCATION on it. */
+        CHECK(st.vram_bytes == VRAM_BYTES && s.vram_start == IGP_STOLEN && s.vram_end == IGP_STOLEN + VRAM_BYTES - 1u);
+        CHECK(m.reg[MC_FB_LOCATION / 4] == IGP_NB_TOM && m.reg[CONFIG_MEMSIZE / 4] == VRAM_BYTES);
+        CHECK(m.reg[NB_TOM_REG / 4] == IGP_NB_TOM);
+        CHECK(!!(s.flags & RADEON_IS_IGP));
+        CHECK(m.ring_packets > 20 && m.ib_runs >= 1 && m.unmapped == 0 && s.last_fence_seq >= 1);
+        CHECK(s.ring_gpu >= s.gtt_start && s.ring_gpu < s.gtt_end);
+        snprintf(line, sizeof(line), "[linuxdrm] stolen memory accepted module=radeon base=0x%x bytes=%u class=e820_reserved",
+                 IGP_STOLEN, VRAM_BYTES);
+        CHECK(log_seen(line) && log_seen("[3d] radeon-kms igp stolen memory"));
+        if (igps[i].bus == RK_BUS_AGP) CHECK(nb_tom_writes >= 1);   /* r100_mc_program's AGP_BASE_2 (family > RV200) */
+        printf("igp %s: NB_TOM range [%#x, %#x) proved reserved, ring %#llx in GTT [%#llx, %#llx] PASS\n",
+               igps[i].name, IGP_STOLEN, IGP_STOLEN + VRAM_BYTES, s.ring_gpu, s.gtt_start, s.gtt_end);
+        unload_and_check();
+    }
+    /* Provider mode, the kernel's IGP path (radeon2d nominates the KMS
+     * provider): the heap is the whole VRAM, which for an IGP is the NB_TOM
+     * size; a freeze and thaw re-run r100_startup on the proved range. */
+    struct radeon_kms_params pp = params();
+    pp.kms_provider = 1;
+    platform.vram_heap_first = 0;
+    platform.vram_heap_end = VRAM_BYTES;
+    CHECK(radeon_kms_unbind() == 0 && radeon_kms_bind(&platform) == 0);
+    CHECK(!load_with(0x4137, RK_BUS_AGP, 0, &pp));
+    stolen_questions = 0;
+    int fr = radeon_kms_freeze(), th = radeon_kms_thaw();
+    CHECK(fr == 0 && th == 0);
+    if (fr || th) fprintf(stderr, "  igp freeze %d thaw %d\n%s\n", fr, th, log_tail);
+    struct radeon_kms_status pst;
+    radeon_kms_status(&pst);
+    CHECK(pst.loaded && pst.accel_working && pst.freezes == 1 && pst.thaws == 1 && stolen_questions == 0);
+    CHECK(m.reg[MC_FB_LOCATION / 4] == IGP_NB_TOM && pst.stolen_base == IGP_STOLEN);
+    unload_and_check();
+    /* A heap other than the NB_TOM size (the firmware's VBE memory size
+     * disagreeing with NB_TOM) is refused before the bind. */
+    platform.vram_heap_end = VRAM_BYTES / 2;
+    CHECK(radeon_kms_unbind() == 0 && radeon_kms_bind(&platform) == 0);
+    log_reset();
+    CHECK(load_with(0x4137, RK_BUS_AGP, 0, &pp) == -13);
+    radeon_kms_status(&pst);
+    CHECK(!pst.loaded && log_seen("reason=vram_size") && dma_live() == 0 && firmware_live == 0);
+    platform.vram_heap_first = platform.vram_heap_end = 0;
+    CHECK(radeon_kms_unbind() == 0 && radeon_kms_bind(&platform) == 0);
+    /* Top of memory: the BIOS left the range out of the map. */
+    boot_e820 = igp_map_unlisted; boot_e820_count = E820_N(igp_map_unlisted);
+    log_reset();
+    CHECK(load(0x4137, RK_BUS_AGP, 0) == 0);
+    CHECK(log_seen("class=top_of_memory"));
+    unload_and_check();
+    /* Non-matching maps: the bind is refused before any device access. */
+    boot_e820 = igp_map_ram; boot_e820_count = E820_N(igp_map_ram);
+    igp_expect_refused(0x4137, RK_BUS_AGP, -13, "reason=e820_ram");
+    CHECK(stolen_questions == 1 && log_seen("reason=stolen_memory error=-13"));
+    boot_e820 = igp_map_acpi; boot_e820_count = E820_N(igp_map_acpi);
+    igp_expect_refused(0x5834, RK_BUS_PCI, -13, "reason=e820_firmware");
+    boot_e820 = NULL; boot_e820_count = 0;
+    igp_expect_refused(0x4137, RK_BUS_AGP, -13, "reason=no_e820");
+    boot_e820 = igp_map_reserved; boot_e820_count = E820_N(igp_map_reserved);
+    /* An NB_TOM whose top lies below its start, and an unreadable one. */
+    igp_nb_tom = 0x0c000fffu;
+    igp_expect_refused(0x4137, RK_BUS_AGP, -19, "reason=nb_tom_invalid");
+    CHECK(stolen_questions == 0);
+    igp_nb_tom = 0xffffffffu;
+    igp_expect_refused(0x4137, RK_BUS_AGP, -19, "reason=nb_tom_invalid");
+    igp_nb_tom = IGP_NB_TOM;
+    /* If NB_TOM took r100_mc_program's AGP_BASE_2 write, the next load of
+     * the boot reads another value than the proved one: refused. */
+    nb_tom_writable = true;
+    CHECK(load(0x4237, RK_BUS_AGP, 0) == 0);
+    uint32_t left = m.reg[NB_TOM_REG / 4];
+    CHECK(left != IGP_NB_TOM);
+    unload_and_check();
+    igp_nb_tom = left;
+    igp_expect_refused(0x4237, RK_BUS_AGP, -19, "reason=nb_tom_changed");
+    igp_nb_tom = IGP_NB_TOM;
+    nb_tom_writable = false;
+    CHECK(load(0x4237, RK_BUS_AGP, 0) == 0);   /* the proved value again */
+    unload_and_check();
+    boot_e820 = NULL; boot_e820_count = 0;
+    printf("igp refusals: E820 RAM, ACPI inside, no map, invalid NB_TOM, NB_TOM changed "
+           "since the proved load, provider heap other than the NB_TOM size; top of memory "
+           "accepted; provider freeze/thaw keeps the proved range PASS\n");
+}
+
 int main(int argc, char **argv)
 {
     verbose = argc > 1 && !strcmp(argv[1], "-v");
@@ -5219,19 +5450,25 @@ int main(int argc, char **argv)
      * provider boards alone for fragment-state iteration; -tpm the
      * power-management test (fx-radeonops final round). None changes the
      * default complete suite or the production module's options. */
-    bool display_only = false, diagnostics_only = false, pm_only = false;
+    bool display_only = false, diagnostics_only = false, pm_only = false, igp_only = false;
     for (int i = 1; i < argc; i++) {
         display_only |= !strcmp(argv[i], "-tdisplay");
         classic_only |= !strcmp(argv[i], "-tclassic");
         diagnostics_only |= !strcmp(argv[i], "-tdiagnostics");
         pm_only |= !strcmp(argv[i], "-tpm");
+        igp_only |= !strcmp(argv[i], "-tigp");   /* fx-radeonops row 4: the IGP tests alone */
     }
     if (diagnostics_only) { test_diagnostics(); goto done; }
     if (pm_only) { test_power_management(); goto done; }
+    if (igp_only) { test_identity(); test_igp(); goto done; }
     if (classic_only) goto provider;
     if (display_only) goto display;
     test_dma_views();
     test_identity();
+    /* Before the bring-up loop: the IGP checks read the layer's records,
+     * of which a process gets LDRM_RECORDS (512, linuxdrm/port.h); the
+     * loop's boards use them up. */
+    test_igp();
     for (unsigned i = 0; i < sizeof(boards) / sizeof(boards[0]); i++) test_bringup(&boards[i]);
     test_classic_agp();
     test_gem(&boards[3]); /* RV380, PCIE GART */

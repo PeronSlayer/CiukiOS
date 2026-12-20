@@ -155,7 +155,18 @@ CKM_PCI_IDS(radeon2d_driver,
     CKM_PCI_ID(0, 0x1002, 0x5e4b, 3, 255),
     CKM_PCI_ID(0, 0x1002, 0x5e4c, 3, 255),
     CKM_PCI_ID(0, 0x1002, 0x5e4d, 3, 255),
-    CKM_PCI_ID(0, 0x1002, 0x5e4f, 3, 255));
+    CKM_PCI_ID(0, 0x1002, 0x5e4f, 3, 255),
+    /* fx-radeonops row 4: the RS100/RS200/RS300 IGPs (KMS provider only). */
+    CKM_PCI_ID(0, 0x1002, 0x4136, 3, 255),
+    CKM_PCI_ID(0, 0x1002, 0x4137, 3, 255),
+    CKM_PCI_ID(0, 0x1002, 0x4237, 3, 255),
+    CKM_PCI_ID(0, 0x1002, 0x4336, 3, 255),
+    CKM_PCI_ID(0, 0x1002, 0x4337, 3, 255),
+    CKM_PCI_ID(0, 0x1002, 0x4437, 3, 255),
+    CKM_PCI_ID(0, 0x1002, 0x5834, 3, 255),
+    CKM_PCI_ID(0, 0x1002, 0x5835, 3, 255),
+    CKM_PCI_ID(0, 0x1002, 0x7834, 3, 255),
+    CKM_PCI_ID(0, 0x1002, 0x7835, 3, 255));
 
 CKM_MODULE = {
     .magic = CKM_MAGIC, .size = sizeof(struct ckm_module_info), .contract = CKM_CONTRACT,

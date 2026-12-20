@@ -33,6 +33,7 @@
 #include "irq_kernel.h"
 #include "firmware_kernel.h"
 #include "agp_kernel.h"
+#include "stolen_rule.h"
 
 #if __STDC_HOSTED__
 /* tests/host/linuxdrm_kernel_test.c: the CPU's interrupt flag and the
@@ -468,6 +469,36 @@ static int ldk_power_supplied(void *ctx)
     if (!power.active || power.status.ac > 2) return 1;
     return power.status.ac != 0;
 }
+/* fx-radeonops round after the final round (lead decision 2026-12-19,
+ * row 4; one rule for radeon's RS100/RS200/RS300 and nouveau's nForce
+ * IGPs): an integrated frame buffer in system RAM is accepted only when
+ *  1. the boot E820 map shows it reserved or above the top of memory
+ *     (stolen_rule.h, the map the loader copied into g_boot);
+ *  2. the memory manager answers every page it manages (below
+ *     PMM_MAX_PAGES) as never usable (pmm_is_reserved: the same
+ *     in_ram/reservation test pmm_init builds its free lists from); pages
+ *     above that limit are never handed out at all;
+ *  3. no kernel mapping holds a page of it with another memory type than
+ *     uncached (vmm_cache_alias_ok over the kernel's page tables: the
+ *     direct map maps only E820 RAM, so a reserved range has no alias;
+ *     the CPU reaches the frame buffer through the device's aperture BAR,
+ *     as Linux, never through the RAM addresses). */
+static int ldk_stolen_memory(void *ctx, linuxdrm_u64 base, linuxdrm_u64 bytes, const char **reason)
+{
+    (void)ctx;
+    uint32_t count = g_boot.e820_count < CIUKI_E820_MAX ? g_boot.e820_count : CIUKI_E820_MAX;
+    if (linuxdrm_stolen_rule(g_boot.e820, count, base, bytes, reason)) return -EACCES;
+    const uint64_t managed = (uint64_t)PMM_MAX_PAGES * PAGE_SIZE;
+    for (uint64_t at = base; at < base + bytes && at < managed; at += PAGE_SIZE) {
+        if (!pmm_is_reserved((uint32_t)at)) { *reason = "pmm_owned"; return -EACCES; }
+        if (!((at >> 12) & 255u)) kpreempt_point();
+    }
+    if (!vmm_cache_alias_ok((uint32_t)base, (uint32_t)bytes, PTE_PCD | PTE_PWT)) {
+        *reason = "cached_alias";
+        return -EACCES;
+    }
+    return 0;
+}
 static const struct linuxdrm_platform platform = {
     .alloc = ldk_alloc, .free = ldk_free, .now_ns = ldk_now_ns, .delay_us = ldk_delay_us, .step = ldk_step,
     .log = ldk_log, .dma_alloc = ldk_dma_alloc, .dma_free = ldk_dma_free, .unmap = ldk_unmap,
@@ -490,6 +521,8 @@ static const struct linuxdrm_platform platform = {
     .phys_wc_add = ldk_phys_wc_add, .phys_wc_del = ldk_phys_wc_del,
     /* fx-radeonops final round: radeon_pm.c's PM_PROFILE_AUTO. */
     .power_supplied = ldk_power_supplied,
+    /* fx-radeonops round after the final round: integrated frame buffers. */
+    .stolen_memory = ldk_stolen_memory,
 };
 
 int linuxdrm_kernel_init(void)

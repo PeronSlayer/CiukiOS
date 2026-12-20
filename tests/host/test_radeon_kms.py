@@ -563,7 +563,10 @@ def host_tier(common=None):
     plain = [*common, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-I", PORT, "-I", recipe["RADEON"],
              "-I", ROOT / "tests/host"]
     test = hdir / "radeon_kms_cp_test.o"
-    run(["clang", *plain, "-I", LAYER, "-c", ROOT / "tests/host/radeon_kms_cp_test.c", "-o", test])
+    # fx-radeonops row 4: the IGP fixtures apply the linuxdrm stolen-memory
+    # rule (linuxdrm/stolen_rule.h over <ciuki/boot_info.h> E820 entries).
+    run(["clang", *plain, "-I", LAYER, "-I", ROOT / "src/kernel/include", "-c", ROOT / "tests/host/radeon_kms_cp_test.c",
+         "-o", test])
     model = hdir / "radeon_kms_r300_model.o"
     run(["clang", *plain, "-c", ROOT / "tests/host/radeon_kms_r300_model.c", "-o", model])
     classic_model = hdir / 'radeon_kms_classic_model.o'

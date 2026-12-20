@@ -194,22 +194,49 @@ static bool memory_pinned(const struct agp_memory *m)
     for (unsigned i = 0; i < CIUKI_AGP_MAX_MAPS; i++) if (pinned_memory[i] == m) return true;
     return false;
 }
+/* fx-radeonops (row 4): ati-agp.c's table is two-level (LVL2_APER_SIZE):
+ * gatt_bus_addr is a page directory and each 4 MiB of aperture has its own
+ * GATT page, allocated alone (ati_create_page_map); ati_generic_sizes
+ * reaches 2 GiB, 512 pages. Each is pinned on its own. */
+#define CIUKI_AGP_MAX_LVL2 512u
+static uint32_t pinned_lvl2[CIUKI_AGP_MAX_LVL2];
+static unsigned pinned_lvl2_count;
 static void pin_bridge(bool pin)
 {
     if (pin) {
         pinned_gatt_phys = status.gatt_phys;
         pinned_gatt_pages = (uint32_t)DIV_ROUND_UP((uint64_t)status.gatt_entries * 4u, PAGE_SIZE);
         pinned_scratch = agp_bridge && agp_bridge->scratch_page_page ? (uint32_t)agp_bridge->scratch_page_dma : 0;
+        pinned_lvl2_count = 0;
+        if (pinned_gatt_phys && agp_bridge && agp_bridge->driver &&
+            agp_bridge->driver->size_type == LVL2_APER_SIZE && agp_bridge->gatt_table_real) {
+            /* GET_PAGE_DIR_OFF: one directory entry per 4 MiB of the bus
+             * address, present when bit 0 is set (ati_create_gatt_table). */
+            uint32_t first = (uint32_t)(agp_bridge->gart_bus_addr >> 22), tables = status.gatt_entries / 1024u;
+            pinned_gatt_pages = 1;
+            for (uint32_t i = 0; i < tables && i < CIUKI_AGP_MAX_LVL2 && first + i < 1024u; i++) {
+                uint32_t e = agp_bridge->gatt_table_real[first + i];
+                if (e & 1u) pinned_lvl2[pinned_lvl2_count++] = e & ~0xfffu;
+            }
+        }
     }
     pin_range(pinned_gatt_phys, pinned_gatt_pages, pin);
+    for (unsigned i = 0; i < pinned_lvl2_count; i++) pin_range(pinned_lvl2[i], 1, pin);
     pin_range(pinned_scratch, 1, pin);
-    if (!pin) pinned_gatt_phys = pinned_gatt_pages = pinned_scratch = 0;
+    if (!pin) pinned_gatt_phys = pinned_gatt_pages = pinned_scratch = pinned_lvl2_count = 0;
 }
+/* Called by writel/writew/writeb before the store. A write into a mapped
+ * device window (ioremap below) is a register write: fx-radeonops (row 4),
+ * ati-agp.c gives the bridge its directory (ATI_GART_BASE) and flushes its
+ * TLB (ATI_GART_CACHE_CNTRL) through BAR1 registers instead of
+ * configuration cycles, so pending GATT writes are published first, as
+ * cfg_write does. A write anywhere else is a GATT write through the
+ * write-back direct map. */
 void ciuki_agp_note_write(const volatile void *a)
 {
     for (unsigned i = 0; i < CIUKI_AGP_MAX_MAPS; i++)
         if (maps[i].virt && (const volatile char *)a >= (const volatile char *)maps[i].virt &&
-            (const volatile char *)a < (const volatile char *)maps[i].virt + maps[i].bytes) return;
+            (const volatile char *)a < (const volatile char *)maps[i].virt + maps[i].bytes) { publish(); return; }
     ram_dirty = true;
 }
 void __iomem *ioremap(phys_addr_t phys, unsigned long bytes)
@@ -523,13 +550,18 @@ static void add_device(const struct ciuki_agp_pci *p)
 /* --------------------------------------------------------- module table --
  * drivers/char/agp/Makefile order: agpgart (backend.c, generic.c,
  * isoch.c), then the chipset objects the hardware baseline needs:
- * intel-agp + intel-gtt (440BX/ZX, i815, 830MP, i845), nvidia-agp
- * (nForce2), via-agp (KT266 class). amd-k7, sis, ali: not in the baseline. */
+ * ati-agp (fx-radeonops row 4: the IGP 320/340/345/7000/9000/9100 host
+ * bridges of the Radeon IGP RS100/RS200/RS300 machines; Makefile v6.1.100
+ * line 12, before intel-agp), intel-agp + intel-gtt (440BX/ZX, i815,
+ * 830MP, i845), nvidia-agp (nForce2), via-agp (KT266 class). amd-k7, sis,
+ * ali: not in the baseline. */
 extern int (*const ciuki_agp_init_agp_init)(void);
+extern int (*const ciuki_agp_init_agp_ati_init)(void);
 extern int (*const ciuki_agp_init_agp_intel_init)(void);
 extern int (*const ciuki_agp_init_agp_nvidia_init)(void);
 extern int (*const ciuki_agp_init_agp_via_init)(void);
 extern void (*const ciuki_agp_exit_agp_exit)(void);
+extern void (*const ciuki_agp_exit_agp_ati_cleanup)(void);
 extern void (*const ciuki_agp_exit_agp_intel_cleanup)(void);
 extern void (*const ciuki_agp_exit_agp_nvidia_cleanup)(void);
 extern void (*const ciuki_agp_exit_agp_via_cleanup)(void);
@@ -553,6 +585,7 @@ static void modules_exit(void)
     ciuki_agp_exit_agp_via_cleanup();
     ciuki_agp_exit_agp_nvidia_cleanup();
     ciuki_agp_exit_agp_intel_cleanup();
+    ciuki_agp_exit_agp_ati_cleanup();
     ciuki_agp_exit_agp_exit();
 }
 /* CiukiOS functional checks on the configured bridge (driver rule 1:
@@ -626,6 +659,7 @@ static const char *chipset_name(const struct agp_bridge_data *b)
     if (d->vendor == PCI_VENDOR_ID_INTEL) return "intel-agp";
     if (d->vendor == PCI_VENDOR_ID_VIA) return "via-agp";
     if (d->vendor == PCI_VENDOR_ID_NVIDIA) return "nvidia-agp";
+    if (d->vendor == PCI_VENDOR_ID_ATI) return "ati-agp";
     return "agp";
 }
 /* The PCI functions the port sees (plat set). The Linux probes see the host
@@ -703,6 +737,7 @@ int ciuki_agp_bringup(const struct ciuki_agp_pci *requester, struct ciuki_agp_st
         disable_with("requester_not_agp"); started = false; if (out) *out = status; return -ENODEV;
     }
     ciuki_agp_init_agp_init();
+    ciuki_agp_init_agp_ati_init();
     ciuki_agp_init_agp_intel_init();
     ciuki_agp_init_agp_nvidia_init();
     ciuki_agp_init_agp_via_init();

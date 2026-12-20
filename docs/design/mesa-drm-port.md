@@ -2062,6 +2062,30 @@ ASan/UBSan and symbol audits. Primary research: the
 [Mesa release index](https://archive.mesa3d.org/older-versions/7.x/7.11.2/)
 was readable; source browser endpoints were inaccessible. The exact
 retained release supplies every inspected producer and consumer.
+
+**Review Low 4 (recorded 2026-12-19): why patch 0003 advances the fixed
+colour only when `span->array->ChanType != GL_FLOAT`.** The fixed
+`red`/`green`/`blue`/`alpha` fields are the colour source only for the
+integer channel types. In the retained `s_span.c`,
+`interpolate_int_colors` reads them for `GL_UNSIGNED_BYTE` and
+`GL_UNSIGNED_SHORT` (lines 213-296), but its `GL_FLOAT` case (lines
+298-299) calls `interpolate_active_attribs(ctx, span, FRAG_BIT_COL0)`.
+That reads `attrStart`/`attrStepX[FRAG_ATTRIB_COL0]` and adds
+`span->leftClip` itself (lines 184-187, as patched: the reciprocal W gets the same offset at line 179). The `CHAN_BITS == 32` blocks
+(`mtypes.h:63` `CHAN_TYPE GL_FLOAT`; `s_span.c` 1015-1021 and 1174-1178)
+do the same. A float-colour span therefore never reads the fixed fields
+after `clip_span`, and its producer need not initialise them. The patch's
+`floating` fixture (`tests/host/mesa_span_clip_test.c`) models exactly
+that span: only float interpolants set, and the starts must come out
+unchanged. Advancing the fixed fields there would read indeterminate
+values, the defect class the patch removes, for a field nobody consumes.
+With `ChanType == GL_FLOAT` the colour is advanced once, by the float
+interpolator. On the CiukiOS builds (`CHAN_BITS 8`, `config.h:335`) a
+`GL_FLOAT` span array comes only from `s_drawpix.c` 136/166/525 and
+`s_copypix.c` 187, and those carry array colours: the
+`!(arrayMask & SPAN_RGBA)` test already excludes them. The guard keeps
+the clip rule equal to the consumer rule for every channel type the
+release supports. It removes no path.
 ### fx-radeonops continuation: texture sampling and combiner reference
 
 Recorded after `date -Is` returned `2026-12-03T18:29:13+01:00`.

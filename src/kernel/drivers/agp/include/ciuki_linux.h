@@ -201,6 +201,8 @@ void msleep(unsigned int);
 void *kmalloc(size_t, gfp_t);
 void *kzalloc(size_t, gfp_t);
 void *kmalloc_array(size_t, size_t, gfp_t);
+/* fx-radeonops (ati-agp.c): kcalloc (slab.h, a zeroed kmalloc_array). */
+static inline void *kcalloc(size_t n, size_t size, gfp_t flags) { return kmalloc_array(n, size, flags); }
 void kfree(const void *);
 void *kvmalloc(size_t, gfp_t);
 void kvfree(const void *);
@@ -232,6 +234,9 @@ void __free_page(struct page *);
 void __free_pages(struct page *, unsigned int order);
 unsigned long __get_free_pages(gfp_t, unsigned int order);
 void free_pages(unsigned long addr, unsigned int order);
+/* fx-radeonops (ati-agp.c): the order-0 forms (gfp.h). */
+#define __get_free_page(gfp) __get_free_pages((gfp), 0)
+#define free_page(addr) free_pages((addr), 0)
 unsigned long totalram_pages(void);
 
 /* ---- caching: asm/set_memory.h, asm/cacheflush.h, wbinvd --------------
@@ -241,7 +246,11 @@ unsigned long totalram_pages(void);
  * device-visible and coherence is kept by writing the CPU caches back
  * before the device may read them: wbinvd() is asm/agp.h flush_agp_cache(),
  * and ciuki_agp_publish() runs it before every chipset configuration
- * cycle that follows a GATT write (linux_port.c). */
+ * cycle that follows a GATT write (linux_port.c). fx-radeonops (row 4):
+ * ati-agp.c hands its table to the bridge through the bridge's BAR1
+ * registers (ATI_GART_BASE, the ATI_GART_CACHE_CNTRL TLB flush), so a
+ * write into a mapped register window publishes first as well: the write
+ * helpers below report the target before the store. */
 int set_memory_uc(unsigned long addr, int numpages);
 int set_memory_wb(unsigned long addr, int numpages);
 int set_memory_wc(unsigned long addr, int numpages);
@@ -261,9 +270,9 @@ void ciuki_agp_note_write(const volatile void *);
 static inline u32 readl(const volatile void __iomem *a) { return *(const volatile u32 *)a; }
 static inline u16 readw(const volatile void __iomem *a) { return *(const volatile u16 *)a; }
 static inline u8 readb(const volatile void __iomem *a) { return *(const volatile u8 *)a; }
-static inline void writel(u32 v, volatile void __iomem *a) { *(volatile u32 *)a = v; ciuki_agp_note_write(a); }
-static inline void writew(u16 v, volatile void __iomem *a) { *(volatile u16 *)a = v; ciuki_agp_note_write(a); }
-static inline void writeb(u8 v, volatile void __iomem *a) { *(volatile u8 *)a = v; ciuki_agp_note_write(a); }
+static inline void writel(u32 v, volatile void __iomem *a) { ciuki_agp_note_write(a); *(volatile u32 *)a = v; }
+static inline void writew(u16 v, volatile void __iomem *a) { ciuki_agp_note_write(a); *(volatile u16 *)a = v; }
+static inline void writeb(u8 v, volatile void __iomem *a) { ciuki_agp_note_write(a); *(volatile u8 *)a = v; }
 #define writel_relaxed writel
 #define wmb() barrier()
 #define mb() barrier()

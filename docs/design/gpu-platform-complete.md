@@ -3975,3 +3975,72 @@ longer retained for the life of the process, and its slot is reused.
 mapping (revoke and reap, refused accesses until process exit, then the
 library's close frees its device under LSan); `gallium_mapping_retire_test.c`
 checks the dropped record and the slot reuse.
+
+## 29. Stolen memory of integrated devices, one rule for every family (fx-radeonops row 4, 2026-12-19)
+
+Recorded after `date -Is` returned `2026-12-19T23:42:04+01:00`. Lead
+decision of 2026-12-19 20:53 (fx-radeonops, row 4): an integrated GPU's
+frame buffer in system RAM is used only when the CiukiOS memory manager
+provably never hands it out, and the check is family-neutral so radeon
+(RS100/RS200/RS300, `NB_TOM`) and fx-nvops (nForce IGPs, host bridge) share
+it. Linux has no such check: radeon's `r100_vram_init_sizes`/`r100_mc_init`
+([r100.c](https://raw.githubusercontent.com/gregkh/linux/v6.1.100/drivers/gpu/drm/radeon/r100.c)
+2791-2797, 2842) trust the chipset's range, and Linux leaves the range
+alone only because the firmware did not report it as RAM
+([e820.c](https://raw.githubusercontent.com/gregkh/linux/v6.1.100/arch/x86/kernel/e820.c)
+`e820__update_table`: overlapping entries take the higher type, so RAM never
+wins over a reserved entry). CiukiOS proves that expectation before the
+bind.
+
+**Interface (appended, ABI of the shared layer only; no `ciuki/abi.h` or SDK
+change).**
+
+- Platform member `stolen_memory(ctx, base, bytes, &reason)`
+  (`linuxdrm.h`, last member of `struct linuxdrm_platform`): 0 accepts,
+  `*reason` names the class; a negative errno refuses, `*reason` names the
+  first failed rule. A platform without the member refuses (-ENODEV,
+  `no_platform_check`).
+- `linuxdrm_stolen_memory(module, base, bytes)` (`mem.c`): what a module
+  calls before its bind, outside the layer's frames. It records
+  `[linuxdrm] stolen memory accepted module=%s base=0x%llx bytes=%llu
+  class=%s` or `... refused ... reason=%s error=%d`; a positive platform
+  answer becomes -EINVAL. The module refuses its bind on any nonzero answer.
+- `linuxdrm/stolen_rule.h`: the E820 rule, pure (no kernel state), shared
+  by the kernel platform and the host tests of every family.
+
+**The E820 rule (`linuxdrm_stolen_rule`).** The range must be page aligned,
+nonempty, at or above 1 MiB and below 4 GiB, and the map must exist. Every
+page is either covered by a reserved entry, or unlisted at or above the end
+of the highest RAM entry below 4 GiB (the top of memory), with every page
+between that end and the range listed (`detached_from_memory` otherwise: an
+unlisted range far above memory is the PCI window, not stolen RAM).
+"Reserved" is AddressRangeReserved (type 2) and the types ACPI leaves
+undefined (9-11, 13-0xEFFFFFFF), which "OSPM must treat ... as if the type
+returned was AddressRangeReserved"
+([ACPI 6.5, section 15, System Address Map Interfaces](https://uefi.org/specs/ACPI/6.5/15_System_Address_Map_Interfaces.html)).
+Refusals: any other non-RAM type over the range (ACPI data 3, NVS 4,
+unusable 5, disabled 6, persistent 7, 8, OEM-defined 12 and
+0xF0000000-0xFFFFFFFF: `e820_firmware`), a RAM page no reserved entry
+covers (`e820_ram`; the PMM, like Linux's sanitizer, lets a non-RAM entry
+win over RAM), an unlisted hole below the top (`e820_hole`), and
+`unaligned`, `below_1mib`, `above_4gib`, `no_e820`. Classes:
+`e820_reserved`, `top_of_memory`, `reserved_to_top`.
+
+**Kernel answer (`kernel.c` `ldk_stolen_memory`).** The rule over the boot
+map in `g_boot` (count clamped to `CIUKI_E820_MAX`), -EACCES on refusal;
+then `pmm_is_reserved` for every page the PMM manages (below
+`PMM_MAX_PAGES` x 4 KiB; pages above it are never handed out):
+`pmm_owned`; then `vmm_cache_alias_ok(base, bytes, PCD|PWT)`: a cacheable
+kernel mapping of a stolen page is `cached_alias`. The CPU reaches the
+frame buffer through the device's aperture BAR, as on Linux.
+
+**Host evidence.** `tests/host/linuxdrm_kernel_test.c` (every rule and class
+on IGP maps with the range listed reserved, left unlisted at the top,
+partly reserved, under a RAM entry, over ACPI data/NVS, in a hole, above
+768 MiB; each E820 type class; the kernel hook's PMM questions, the alias
+call, `pmm_owned`, `cached_alias`, the count clamp and an empty map);
+`tests/host/linuxdrm_test.c` (the layer forwards the range, records the
+class or the reason, refuses a positive answer); `linuxdrm_kms_test.c` (a
+platform without the member refuses with `no_platform_check`);
+`radeon_kms_cp_test.c` `-tigp` (the radeon IGP loads and refusals over the
+same rule).

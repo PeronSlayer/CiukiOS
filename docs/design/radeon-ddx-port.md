@@ -195,6 +195,14 @@ Software restoration is not hardware rollback. Desired-mode and single-mode
 dispatch retain the pinned closest-mode policy, while propagating faults and
 retaining previous mode records on failure. Whole-screen rollback remains a
 lifecycle admission requirement, including failures after another CRTC commits.
+Lead decision 2026-12-19 (fx-radeonops row 12) closes that requirement as the
+upstream behaviour, with no new contract: `xf86SetDesiredModes` stops at the
+first CRTC whose `xf86CrtcSetModeTransform` fails (pinned xorg-server 1.7.7
+`modes/xf86Crtc.c` 2608-2610), and the failing CRTC's software records (x, y,
+rotation, mode, transform) are restored by `xf86CrtcSetModeTransform` (377-385)
+and by the driver's `drmmode_set_mode_major` (xf86-video-ati 6.14.6
+`src/drmmode_display.c` 437-442). CRTCs committed before it keep their new
+mode, as on Linux/X.Org.
 Initialize CRTC gamma storage deterministically rather than upload uninitialized
 heap bytes. No public SDK change or alternative DRM owner is introduced.
 

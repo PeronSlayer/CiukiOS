@@ -185,6 +185,18 @@ struct linuxdrm_platform {
      * running on a desktop system"). radeon_pm.c's PM_PROFILE_AUTO reads
      * it. NULL: 1. */
     int (*power_supplied)(void *ctx);
+    /* ---- fx-radeonops round after the final round (appended, optional) ---
+     * Lead decision 2026-12-19 (row 4, shared with fx-nvops): may an
+     * integrated device take [base, base + bytes) of system RAM as its
+     * frame buffer (radeon's NB_TOM range on RS100/RS200/RS300, nouveau's
+     * nForce IGP range)? 0 when the platform proves that its memory manager
+     * never hands the range out and that no kernel alias of it is cached
+     * (stolen_rule.h: E820-reserved or above the top of memory, never RAM,
+     * ACPI or a hole); a negative errno otherwise. *reason names the class
+     * or the refusal, a static string. NULL: refused (-ENODEV, reason
+     * "no_platform_check"): a platform that cannot prove it never lends
+     * the range. Modules ask through linuxdrm_stolen_memory. */
+    int (*stolen_memory)(void *ctx, linuxdrm_u64 base, linuxdrm_u64 bytes, const char **reason);
 };
 
 /* Caching modes of vmap and set_caching (ttm_caching values renamed). */
@@ -500,6 +512,13 @@ uint32_t linuxdrm_ioctl_out(const struct linuxdrm_device *, uint32_t cmd, uint32
  * bind (a library unit's module_init) and for host tests. Returns fn's
  * result, or -EIO/-ETIMEDOUT when it was unwound (BUG, hung wait). */
 int linuxdrm_call(int (*fn)(void *), void *arg);
+/* fx-radeonops round after the final round (row 4, family-neutral): the
+ * platform's stolen_memory answer for a module's integrated frame buffer,
+ * recorded ("[linuxdrm] stolen memory accepted|refused module=..."). 0 or
+ * the refusal's negative errno; no platform or no member: -ENODEV. The
+ * module refuses its bind on any nonzero answer. Not an entry: callable
+ * before linuxdrm_bind, outside the layer's frames. */
+int linuxdrm_stolen_memory(const char *module, linuxdrm_u64 base, linuxdrm_u64 bytes);
 /* fx-i915 round 11 (listed for fx-gpuplat): linuxdrm_call for an in-kernel
  * DRM client (upstream drm_client.c: a drm_file on dev->filelist_internal,
  * whose requests are the ioctl functions called in the kernel with that

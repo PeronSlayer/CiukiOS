@@ -204,7 +204,13 @@ struct linuxdrm_ciuki_owner {
      * clients keep the device reserved after the lease holder closes. A
      * render client's close (fx-drmrender ld_open_render, c->render) never
      * calls it. Same context as the unreserve that follows a last close
-     * (drm.c drm_close_excluded). */
+     * (drm.c drm_close_excluded). fx-radeonops review Low 3: also called
+     * once when an OPEN is refused after the owner's layout succeeded
+     * (ld_open: window present missing, device unbound, no memory, the
+     * file's open or authentication refused): the layout's buffers go back
+     * at once, as drm.c's rollback unreserve would not run while render
+     * clients keep the device reserved. Never for a QUERY, a refusing
+     * layout or a render client's open. */
     void (*client_closed)(void *ctx);
 };
 

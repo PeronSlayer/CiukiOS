@@ -5820,7 +5820,9 @@ CiukiOS reads the APM line status (off-line is battery), as nv2d already
 does from the same record. The firmware hand-back (`radeon_kms_freeze`) keeps
 the profile's clocks, as upstream `radeon_suspend_kms` does; whether to
 return to the default state before handing the device to the firmware is a
-lead decision (report), not a silent deviation.
+lead decision (report), not a silent deviation. Decided 2026-12-19 (decision
+2): the freeze returns to the default state; see the section on the round
+after the final round below.
 
 Host evidence (`tests/host/test_radeon_kms.py`, `-tpm` selects it alone):
 the registry, `sysfs_emit` and lib/kstrtox.c parsers directly; the layer's
@@ -5843,7 +5845,8 @@ the ACPI video method, which the CiukiOS kernel backlight service provides
 (core/backlight.c, acpi/video.c) for every display driver. Offering the
 non-default `radeon.backlight=1` native path would need a backlight-class
 provider in the shared layer and a new backlight method in the kernel
-service: a lead/owner decision (report), not implemented here.
+service: a lead/owner decision (report), not implemented here. Decided
+2026-12-19 (decision 3): upstream's default stays.
 
 ### fx-radeonops final round: the lease holder's backs at its close
 
@@ -5893,3 +5896,115 @@ it, the `-m32` host builds of the Mesa library stop at that assert: seen in
 flags. The lane's own i386 test passed the flag to the whole library
 itself, so it never showed the gap. `libdrm_nouveau` follows the same rule in
 `tests/host/test_nv30_port.py`.
+
+### fx-radeonops round after the final round: IGP admission (row 4) and the lead decisions of 2026-12-19
+
+Recorded after `date -Is` returned `2026-12-19T23:42:04+01:00`. The lead's
+decisions of 2026-12-19 20:53 on section 7 of the final-round report; this
+section supersedes the open statements above that the IGPs, the hand-back
+power state and the backlight method await a decision.
+
+**Row 4: the RS100/RS200/RS300 IGPs (Radeon IGP 320/340/345, 7000 IGP,
+9000/9100 IGP).** These parts have no local memory: the frame buffer is
+system RAM the BIOS takes from the top of memory and programs into the
+chip's `NB_TOM` (0x15c, `radeon_reg.h` 1169). Linux 6.1.100 reads it and
+trusts it: `r100_vram_init_sizes` (r100.c 2791-2797) sets
+`real_vram_size = ((tom >> 16) - (tom & 0xffff) + 1) << 16` and writes
+`CONFIG_MEMSIZE`; `r100_mc_init` (2842) places VRAM at
+`(NB_TOM & 0xffff) << 16`; `radeon_get_bios` (radeon_bios.c 595) reads the
+video BIOS from the start of the aperture (`igp_read_bios_from_vram`),
+falling back to the PCI ROM. The port now runs that code unchanged:
+
+- `radeon_kms_identify` (port.c) admits `RADEON_IS_IGP` for CHIP_RS100,
+  CHIP_RS200 and CHIP_RS300 only (the ten IDs of `drm_pciids.h` for these
+  families). RS400/RS480 (`RADEON_IS_IGPGART`) and later IGPs stay refused:
+  their GART is a separate IGP GART engine outside the frozen families.
+- radeon2d matches the ten IDs in group `RADEON_IGP` (engine.h). The native
+  2D qualification has no model of a UMA frame buffer, so
+  `radeon_engine_prepare` refuses the group read-only and the device is
+  nominated to the KMS provider (`radeon_kms_host_nominate`), the same path
+  every R300/R4xx primary takes. The register BAR is the whole 64 KiB
+  (`RADEON_MIN_MMIO_SIZE`). The guest/DRI1 owner refuses an IGP
+  (`owner.c`, -EOPNOTSUPP): it is provider-only.
+- Before the bind, `radeon_kms_load` reads `NB_TOM` and asks the shared
+  linuxdrm helper `linuxdrm_stolen_memory("radeon", base, bytes)`
+  (gpu-platform-complete.md, the stolen-memory section). The kernel
+  platform accepts only a range the boot E820 map lists as reserved, or
+  leaves unlisted at the top of memory, and that the PMM owns no page of
+  and the kernel maps nowhere cacheable. A refusal is a record
+  (`[3d] radeon-kms igp refused device=... reason=...`) and the load
+  returns before any register write: no ring, no microcode, MC untouched.
+  `NB_TOM` all ones or with its top below its start is `nb_tom_invalid`.
+  The value proved first is kept for the boot; a later load that reads a
+  different value is refused (`nb_tom_changed`), because upstream
+  `r100_mc_program` (r100.c 3846-3852) writes `R_00015C_AGP_BASE_2`, the
+  same offset, on families above RV200 (RS200 and RS300). Whether the IGP
+  keeps `NB_TOM` across that write is a hardware question (report).
+- The provider's heap must be the `NB_TOM` size (`reason=vram_size`):
+  `ciuki_radeon_kms_ttm_init` already requires heap end ==
+  `real_vram_size` for every board, and on an IGP the heap comes from the
+  VBE memory size while `real_vram_size` comes from `NB_TOM`.
+- The GART: on an AGP IGP, the host bridge's GART is Linux 6.1.100
+  `drivers/char/agp/ati-agp.c`, now vendored unmodified in
+  `third_party/linux-agpgart` and linked into the agpgart port
+  (docs/validation/fx-agpport.md, ati-agp amendment). On a PCI IGP the
+  r100 PCI GART runs as on any PCI board.
+- Cache aliases: Linux maps the aperture write-combined and never maps the
+  stolen range through its linear map because the range is not E820 RAM.
+  CiukiOS asks `vmm_cache_alias_ok(base, bytes, PCD|PWT)` for the range, so
+  a cacheable kernel mapping of the stolen pages refuses the bind
+  (`cached_alias`).
+
+Host evidence (`tests/host/test_radeon_kms.py`, `-tigp` selects it alone):
+identity of 133 IDs (RS100 2, RS200 4, RS300 4, RS400 refused); loads of
+0x4137 (RS200, AGP), 0x5834 (RS300, PCI GART), 0x7834 (RS350, AGP) and
+0x4336 (RS100, PCI GART) on an IGP model with `NB_TOM` = 0x0fff0c00
+(64 MiB at 192 MiB) and a reserved E820 entry: VRAM placement, MC,
+`CONFIG_MEMSIZE`, ring in GTT, the accepted record; the provider freeze and
+thaw on the proved range; refusals with matching and non-matching E820
+tables (RAM over the range, ACPI data inside it, no map), `nb_tom_invalid`,
+`nb_tom_changed` with a writable `NB_TOM`, a heap other than the `NB_TOM`
+size; the unlisted top-of-memory case accepted. Each refusal leaves no
+ring packet, microcode word, DMA allocation or firmware reference.
+`tests/host/test_agpgart.py` runs the ati-agp bridge on an RS200 host
+bridge model (-m32: the GATT uses `unsigned long` entries).
+
+**Decision 1, power-management user surface.** Not in the first ISO. The
+upstream default profile applies (the default profile never changes a
+clock on these families). The Windows 98 ATI display driver's PowerPlay
+tab is recorded as a later item; `power_profile`/`power_method` remain
+reachable only through `radeon_kms_device_file`.
+
+**Decision 2, hand-back with a non-default profile.** Implemented in
+`device.c` (`freeze_pm_default`/`freeze_pm_restore` around
+`radeon_pmops_freeze`): before the upstream freeze the glue selects the
+default profile with the upstream entry points (`PM_PROFILE_DEFAULT` and
+`radeon_pm_compute_clocks`, as `radeon_pm_fini_old` does at unload; a
+dynpm board first goes through the `power_method` store with "profile"), so
+the firmware receives the chip at the default state, a known VBE state.
+The user's choice is written back without touching the chip, in the state
+Linux's own freeze leaves it (an active dynpm board SUSPENDED, as
+`radeon_pm_suspend_old` would leave it), so the thaw's
+`radeon_pm_resume_old` and `radeon_pm_compute_clocks` behave as on Linux: a
+profile is applied again; a dynpm board whose displays are off stays in
+MINIMUM at the re-posted default clocks until a CRTC turns on (radeon_pm.c
+1243-1253, 1274-1309, 1749-1757). Single-state boards are untouched.
+`radeon_kms_status().freeze_default_clocks` counts these freezes. Host
+evidence: the `-tpm` boards (profile high and dynpm through freeze and
+thaw: default engine clock, voltage GPIO and PCIe width while frozen; the
+high profile back after the thaw; dynpm kept, at the default clocks).
+
+**Decision 3, backlight.** Upstream's default stays (`radeon.backlight=-1`):
+on R100-R4xx the ACPI video method owns the panel, through the CiukiOS
+kernel backlight service. No native radeon backlight path is offered.
+
+**Decision 4, row 12 (multi-CRTC rollback).** The upstream xf86-video-ati
+behaviour is the contract: a multi-CRTC set stops at the first CRTC that
+fails and restores the software records of the CRTCs (radeon-ddx-port.md);
+no whole-screen hardware rollback contract is added.
+
+**Decision 5, row 32 (PRIME).** After the ISO, as a shared linuxdrm
+directive for every family, not in this lane.
+
+Rows 3/13/22/23, 7 and 19 stay recorded as they are in the final-round
+report.
