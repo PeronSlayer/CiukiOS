@@ -68,7 +68,7 @@ static Bool viaFrameMarkerWait(struct via_native_xvmc_frame *f)
     }
     return TRUE;
 }
-static int viaFrameSubmit(void *ctx, const uint32_t *words, unsigned count, unsigned flags)
+static int viaFrameSubmit(void *ctx, const uint32_t *words, unsigned count, unsigned flags, bool pci)
 {
     struct via_native_xvmc_frame *f = ctx;
     VIAPtr via = VIAPTR(f->scrn);
@@ -77,6 +77,7 @@ static int viaFrameSubmit(void *ctx, const uint32_t *words, unsigned count, unsi
      * The decoder may be waiting for the rest of a split slice: only honor
      * MPEG idle when the original packer asks for it. */
     if (!viaNativeBoIdle(f->scrn)) return viaFrameFail(f, -13);
+    if ((flags & 4) && !viaNativeXvMCIdle(via)) return viaFrameFail(f, -13);
     if (flags & LL_MODE_DECODER_IDLE) {
         NativeXvMCSync sync = {via, 0};
         NXS_syncMpeg(&sync, LL_MODE_DECODER_IDLE, 0);
@@ -89,7 +90,7 @@ static int viaFrameSubmit(void *ctx, const uint32_t *words, unsigned count, unsi
     int error;
     do {
         if (!viaFrameReady(f)) return f->error;
-        error = drmCommandWrite(via->drmmode.fd, f->agp ? DRM_VIA_CMDBUFFER : DRM_VIA_PCICMD,
+        error = drmCommandWrite(via->drmmode.fd, f->agp && !pci ? DRM_VIA_CMDBUFFER : DRM_VIA_PCICMD,
                                 &command, sizeof(command));
         if (!viaFrameReady(f)) return f->error;
         if (error != -11) break;
@@ -158,6 +159,20 @@ static unsigned NXF_syncXvMCLowLevel(struct via_native_xvmc_frame *f, unsigned m
         !viaNativeXvMCIdle(VIAPTR(f->scrn)) || !viaFrameReady(f)) return (unsigned)viaFrameFail(f,-13);
     return 0;
 }
+static int viaFrameIdle(void *opaque)
+{
+    struct via_native_xvmc_frame *f = opaque;
+    return viaFrameMarkerWait(f) && viaNativeBoIdle(f->scrn) &&
+        viaNativeXvMCIdle(VIAPTR(f->scrn)) && viaFrameReady(f) ? 0 : viaFrameFail(f, -13);
+}
+static int viaFrameRead(void *opaque, uint32_t offset, uint32_t *value)
+{
+    struct via_native_xvmc_frame *f = opaque;
+    if (!viaFrameReady(f)) return f->error;
+    VIAPtr pVia = VIAPTR(f->scrn);
+    *value = VIAGETREG(offset);
+    return viaFrameReady(f) ? 0 : f->error;
+}
 /* Native per-call exclusion replaces Xlib's CPU mutex, with authority checks
  * at every original lock/unlock edge; the outer guard releases only once. */
 #define NXF_ppthread_mutex_lock(arg) do { if (!viaFrameReady(pViaXvMC->xl)) return BadAccess; } while (0)
@@ -197,6 +212,7 @@ static int viaFrameVisit(ScreenPtr screen, void *const *children, unsigned count
     NXF_XvMCContext public_context = {&context, parent->width, parent->height};
     NXF_ViaXvMCSurface surfaces[3] = {{0}};
     NXF_XvMCSurface public_surfaces[3] = {{0}};
+    ViaXvMCSurfacePriv *target_record = NULL;
     for (unsigned j=0;j<count;j++) {
         XvMCSurfacePtr s=children[j];
         ViaXvMCSurfacePriv *sp=NULL;
@@ -209,13 +225,14 @@ static int viaFrameVisit(ScreenPtr screen, void *const *children, unsigned count
         if(!bo || !bo->native_claimed || bo->native_front || bo->native_allocator_released ||
            bo->domain!=TTM_PL_FLAG_VRAM || bo->size<logical || sp->offsets[0]!=bo->offset ||
            bo->offset>via->videoRambytes || bo->size>via->videoRambytes-bo->offset) return -22;
+        if (!j) target_record = sp;
         surfaces[j].offsets[0]=bo->offset; surfaces[j].yStride=context.yStride;
         surfaces[j].height=parent->height; surfaces[j].privContext=&context;
         public_surfaces[j].privData=&surfaces[j];
     }
     const struct xddx_services *sv=xddx_current->sv;
     f->start=sv->now_us(sv->ctx);
-    struct chrome_xvmc_packet_io io={f,viaFrameAlloc,viaFrameFree,viaFrameSubmit};
+    struct chrome_xvmc_packet_io io={f,viaFrameAlloc,viaFrameFree,viaFrameSubmit,viaFrameIdle,viaFrameRead};
     bool pro=via->ChipId==PCI_CHIP_VT3259 || via->ChipId==PCI_CHIP_VT3364;
     f->packets=chrome_xvmc_packets_create(pro,&io);
     if(!f->packets)return -12;
@@ -231,6 +248,9 @@ static int viaFrameVisit(ScreenPtr screen, void *const *children, unsigned count
     if(!error && !f->error)error=NXF_XvMCFlushSurface(f,&public_surfaces[0]);
     if(!error && !f->error)error=NXF_XvMCSyncSurface(f,&public_surfaces[0]);
     if(error && !f->error)viaFrameFail(f,-5);
+    /* Whole BeginSurface clears its target's deferred subpicture. Publish
+     * that original state only after this synchronous frame completes. */
+    if (!f->error) target_record->native_subpicture = 0;
     chrome_xvmc_packets_destroy(f->packets); f->packets=NULL;
     return f->error;
 }

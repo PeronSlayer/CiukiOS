@@ -27,6 +27,11 @@ int xddx_xvmc_access(ScreenPtr, ClientPtr, XID child, bool subpicture, xddx_xvmc
 typedef int (*xddx_xvmc_surfaces_visit)(ScreenPtr, void *const *children, unsigned count, void *ctx);
 int xddx_xvmc_access_surfaces(ScreenPtr, ClientPtr, const XID *children, unsigned count,
                             xddx_xvmc_surfaces_visit, void *ctx);
+/* Mixed surface/subpicture operations (for example XvMC blend) must resolve
+ * all typed children under the same guard and original context. */
+int xddx_xvmc_access_children(ScreenPtr, ClientPtr, const XID *children,
+                            const bool *subpictures, unsigned count,
+                            xddx_xvmc_surfaces_visit, void *ctx);
 /* Reset only after all screens unbind and the resource database resets. */
 void xddx_xvmc_reset(void);
 #endif

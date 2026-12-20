@@ -1631,3 +1631,59 @@ ROP shift to unsigned and initialize clipping-only dummy coordinates before
 the original negative-coordinate adjustment reads them. No CPU-fill substitute
 or raw client device address is introduced. Online `viaLowLevel.c:876–965`
 was compared with the authenticated release before implementing this path.
+
+## Part 3: native palette, blend and status
+
+Research retrieved the whole pinned [client palette and blend paths](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaXvMC.c#L1280-L1601)
+and the complete [normal](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevel.c#L858-L874)
+and [Pro](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevelPro.c#L1298-L1323)
+subpicture functions online through the GitHub connector. They match the
+retained 0.6.0 source and the hashes in UPSTREAM.json/PATCHES 41. Preserve
+the whole client/encoder definitions, original palette words, secondary-HQV
+selection, header grammar, YV12/NV12 copies and synchronization order. Correct
+only signed palette shifts and the source-against-itself height comparison
+in BlendSubpicture2. No new source release is claimed.
+
+The private native binding resolves all typed children together under the
+original common parent and DIX/presenter exclusion. BO operands use the
+existing backing/lease/logical-extent checks. Palette input is exactly 48
+staged bytes. Its complete original immediate-update branch uses the actual
+master/module, original fences and real MPEG/HQV waits. The Pro syncDMA edge
+uses the same checked owner idle callback; it does not fabricate completion.
+The normal library's dedicated palette buffer retains its original PCICMD
+choice even for an AGP decoder context; copied-batch metadata carries that
+choice separately from original wait flags.
+Palette storage commits only after completion. Blend2 completes original
+plane copies; Blend1 records the original deferred association. Store that
+association as a DIX name, clearing it during successful original child
+retirement before name reuse. No borrowed temporary pointer survives a call.
+Status uses the actual SAREA and returns output only after the outer owner
+check. Synchronous native decode leaves no pending client rendering list.
+
+The [DDX lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+and [DRM primary ownership](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication)
+were rechecked online. Resource Kit `wrkc24_3.htm:202–212` and
+`wrkc26_5.htm:12–27` were read at the supplied read-only path. Their common
+drawing/fallback guidance supplies no missing VIA device algorithm. The
+pinned rotation hooks still return NULL, Linux via_cmdbuf_reset still sends
+STOP then polls idle, and the newer drm-openchrome legacy table still uses
+drm_invalid_op. Those sources cannot qualify rotation, whole hung-device
+recovery or actual H6 submission. All remain independent obligations, along
+with complete application/drawable/PutSurface binding, MPEG decoded-pixel
+qualification and preservation of live contexts through DOS handback.
+
+Native subpicture retirement reuses the whole pinned
+[normal disable](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevel.c#L844-L856)
+and [Pro disable](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevelPro.c#L1280-L1297),
+checked online against the retained release. The latter uses secondary HQV,
+whereas the DDX destructor clears only the primary bank. Drain original waits,
+resolve the actual selected BO through original control/address constants,
+run the complete matching encoder and require disable readback before the
+original SAREA/BO/name retirement. Unselected BO retirement leaves another
+child's video intact. The original XVideo port handoff uses the same global
+disable before SAREA changes, including port zero with checked bounds.
+Failure retains DIX/client/BO/private quarantine before the shared void
+destructor guard may accept completion. The native reader and idle/submit
+callbacks all exclude packet reentry and use checked owner services.
+PATCHES 41 records the exact adaptation. This closes the new native palette
+retirement boundary; the complete frontend and admission gaps above remain.

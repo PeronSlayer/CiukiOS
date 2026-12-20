@@ -701,3 +701,26 @@ executed AGP packets through the same H2 effects, including eight-bit mode.
 This is subpicture pixel evidence, not MPEG decoded pixels or full frontend
 admission. Rotation, whole hang recovery, positive H6 and live-context DOS
 handback remain open; no missing provider returns fabricated success.
+
+## Part 3: original subpicture palette and blend transport
+
+The private native resource binding now also executes complete pinned 0.6.0
+palette, Blend/Blend2 and status functions. Both complete original
+viaVideoSubPictureLocked encoders reach the same borrowed master/module,
+normal PCI header-1 and Pro AGP header-6 with the original secondary-HQV
+offsets. Original wait flags, EXA fences and complete MPEG/HQV waits control
+completion. An empty normal PCI flush cannot consume a pending MPEG wait.
+Pro's original syncDMA edge requires a real checked native idle callback.
+
+Canonical actual-ID K8M800/PM800 fixtures at both desktop depths compare
+palette/control/address words and every original YV12/NV12 plane-copy byte.
+Typed mixed children require one original parent and owner. Native deferred
+associations use DIX names; successful retirement clears them before reuse,
+while failed BO release retains them. Successful BeginSurface clears its
+original target association after the synchronous frame completes. Allocation,
+ownership and submission refusal retain backing/quarantine. Status publishes
+actual SAREA state only after the outer owner check. This adds neither a raw
+client map nor a second master/public ABI. Exact functions, hashes, primary
+source links and bounds/UB adaptations are in the OpenChrome design and
+UPSTREAM/PATCHES 41. Complete application frontend/PutSurface, decoded pixels,
+rotation, hang recovery, positive H6 and live-context DOS remain open.

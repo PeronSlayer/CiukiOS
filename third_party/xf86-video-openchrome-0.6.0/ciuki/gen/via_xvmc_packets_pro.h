@@ -39,6 +39,24 @@
 
 #define NXP_LL_MODE_2D 0x08
 
+#define NXP_LL_MODE_VIDEO 0x04
+
+#define NXP_RAM_TABLE_CONTROL 0x3C8
+
+#define NXP_REG_HQV1_INDEX 0x00001000
+
+#define NXP_SUBP_AI44 0x00000000
+
+#define NXP_SUBP_CONTROL_STRIDE 0x3C0
+
+#define NXP_SUBP_HQV_ENABLE 0x00010000
+
+#define NXP_SUBP_IA44 0x00020000
+
+#define NXP_SUBP_STARTADDR 0x3C4
+
+#define NXP_SUBP_STRIDE_MASK 0x00001fff
+
 #define NXP_VIABLIT_FILL 2
 
 #define NXP_VIABLIT_TRANSCOPY 0
@@ -85,9 +103,13 @@
 
 #define NXP_VIA_REG_SRCPOS 0x008
 
+#define NXP_VIA_SUBPIC_PALETTE_SIZE 16     /*Number of colors in subpicture palette */
+
 #define NXP_VIA_AGP_HEADER5 0xFE040000
 
 #define NXP_VIA_AGP_HEADER6 0xFE050000
+
+enum { NXP_native_subpicture_control = NXP_REG_HQV1_INDEX | NXP_SUBP_CONTROL_STRIDE, NXP_native_subpicture_address = NXP_REG_HQV1_INDEX | NXP_SUBP_STARTADDR, NXP_native_subpicture_enable = NXP_SUBP_HQV_ENABLE };
 
 typedef struct {
     unsigned yStride;
@@ -95,6 +117,9 @@ typedef struct {
     unsigned char chroma_intra_quantiser_matrix[64], chroma_non_intra_quantiser_matrix[64];
     int intraLoaded, nonIntraLoaded, chromaIntraLoaded, chromaNonIntraLoaded;
 } NXP_ViaXvMCContext;
+typedef struct {
+    CARD32 palette[16]; unsigned offset, stride; int ia44;
+} NXP_ViaXvMCSubPicture;
 
 
 struct NXP__XvMCLowLevel;
@@ -105,10 +130,12 @@ typedef struct NXP__ViaCommandBuffer {
     struct NXP__XvMCLowLevel *owner;
 } NXP_ViaCommandBuffer;
 typedef struct NXP__XvMCLowLevel {
-    NXP_ViaCommandBuffer agpBuf; unsigned errors;
+    NXP_ViaCommandBuffer agpBuf, *videoBuf; unsigned errors;
     struct chrome_xvmc_packets *transport;
 } NXP_XvMCLowLevel;
 static void NXP_agpFlush(NXP_ViaCommandBuffer *, NXP_XvMCLowLevel *);
+static void NXP_syncDMA(NXP_XvMCLowLevel *, unsigned);
+static CARD32 NXP_VIDIN(NXP_XvMCLowLevel *, unsigned);
 
 
 #define NXP_H1_ADDR(val) (((val) >> 2) | 0xF0000000)
@@ -534,6 +561,49 @@ NXP_viaBlit(void *xlp, unsigned bpp, unsigned srcBase,
         (((h - 1) << 16) | (w - 1)));
     NXP_OUT_RING_QW_AGP(cb, NXP_H1_ADDR(NXP_VIA_REG_GECMD), cmd);
 }
+
+static void
+NXP_viaVideoSubPictureLocked(void *xlp, NXP_ViaXvMCSubPicture * pViaSubPic)
+{
+
+    unsigned i;
+    CARD32 cWord;
+    NXP_XvMCLowLevel *xl = (NXP_XvMCLowLevel *) xlp;
+    int proReg = NXP_REG_HQV1_INDEX;
+    NXP_ViaCommandBuffer *cb = xl->videoBuf;
+
+    if (xl->videoBuf == &xl->agpBuf)
+        NXP_syncDMA(xl, 1);
+    NXP_WAITFLAGS(cb, NXP_LL_MODE_VIDEO);
+    NXP_BEGIN_HEADER6_DATA(cb, xl, NXP_VIA_SUBPIC_PALETTE_SIZE + 2);
+    for (i = 0; i < NXP_VIA_SUBPIC_PALETTE_SIZE; ++i) {
+        NXP_OUT_RING_QW_AGP(cb, proReg | NXP_RAM_TABLE_CONTROL,
+            pViaSubPic->palette[i]);
+    }
+
+    cWord = (pViaSubPic->stride & NXP_SUBP_STRIDE_MASK) | NXP_SUBP_HQV_ENABLE;
+    cWord |= (pViaSubPic->ia44) ? NXP_SUBP_IA44 : NXP_SUBP_AI44;
+    NXP_OUT_RING_QW_AGP(cb, proReg | NXP_SUBP_STARTADDR, pViaSubPic->offset);
+    NXP_OUT_RING_QW_AGP(cb, proReg | NXP_SUBP_CONTROL_STRIDE, cWord);
+}
+
+static void
+NXP_viaVideoSubPictureOffLocked(void *xlp)
+{
+
+    CARD32 stride;
+    int proReg = NXP_REG_HQV1_INDEX;
+    NXP_XvMCLowLevel *xl = (NXP_XvMCLowLevel *) xlp;
+    NXP_ViaCommandBuffer *cb = xl->videoBuf;
+
+    if (xl->videoBuf == &xl->agpBuf)
+        NXP_syncDMA(xl, 1);
+    stride = NXP_VIDIN(xl, proReg | NXP_SUBP_CONTROL_STRIDE);
+    NXP_WAITFLAGS(cb, NXP_LL_MODE_VIDEO);
+    NXP_BEGIN_HEADER6_DATA(cb, xl, 1);
+    NXP_OUT_RING_QW_AGP(cb, proReg | NXP_SUBP_CONTROL_STRIDE,
+        stride & ~NXP_SUBP_HQV_ENABLE);
+}
 #undef NXP_BEGIN_HEADER5_AGP
 #undef NXP_BEGIN_HEADER5_DATA
 #undef NXP_BEGIN_HEADER6_AGP
@@ -545,10 +615,19 @@ NXP_viaBlit(void *xlp, unsigned bpp, unsigned srcBase,
 #undef NXP_LL_IDCT_FIFO_ERROR
 #undef NXP_LL_MODE_2D
 #undef NXP_LL_MODE_DECODER_IDLE
+#undef NXP_LL_MODE_VIDEO
 #undef NXP_LL_SLICE_FAULT
 #undef NXP_LL_SLICE_FIFO_ERROR
 #undef NXP_OUT_RING_AGP
 #undef NXP_OUT_RING_QW_AGP
+#undef NXP_RAM_TABLE_CONTROL
+#undef NXP_REG_HQV1_INDEX
+#undef NXP_SUBP_AI44
+#undef NXP_SUBP_CONTROL_STRIDE
+#undef NXP_SUBP_HQV_ENABLE
+#undef NXP_SUBP_IA44
+#undef NXP_SUBP_STARTADDR
+#undef NXP_SUBP_STRIDE_MASK
 #undef NXP_VIABLIT_FILL
 #undef NXP_VIABLIT_TRANSCOPY
 #undef NXP_VIA_AGP_HEADER5
@@ -574,4 +653,5 @@ NXP_viaBlit(void *xlp, unsigned bpp, unsigned srcBase,
 #undef NXP_VIA_REG_SRCBASE
 #undef NXP_VIA_REG_SRCCOLORKEY
 #undef NXP_VIA_REG_SRCPOS
+#undef NXP_VIA_SUBPIC_PALETTE_SIZE
 #undef NXP_WAITFLAGS

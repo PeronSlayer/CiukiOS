@@ -786,3 +786,81 @@ actual PCI writes and executed AGP packets through the same independent H2
 side effect, with the original 8/16/32-bit mode decoding. No MPEG decoding,
 hardware board qualification, complete application frontend, rotation, hang
 recovery or positive H6 qualification is claimed by this extension.
+
+## 41. Native palette, blend and status (fx-chromefin Part 3)
+
+Extend the generated whole 0.6.0 client views with `XvMCSetSubpicturePalette`,
+`XvMCBlendSubpicture`, `XvMCBlendSubpicture2`, `XvMCSyncSurface`,
+`XvMCSyncSubpicture`, `XvMCFlushSubpicture`, both status functions and their
+original plane-offset helpers. Preserve original YUV palette packing,
+deferred Blend association and Blend2 YV12/NV12 plane copies. Widen palette
+bytes before shifting into bit 31. Correct Blend2's height comparison to
+compare source with target, rather than source with itself. No clipping,
+palette conversion or pixel-blending algorithm is recreated.
+
+Generate both complete `viaVideoSubPictureLocked` functions and the normal
+library's complete `pciCommand`. The normal private PCI buffer preserves the
+original header-1 words; the Pro buffer preserves counted header-6 data and
+the original secondary HQV offsets. Required Pro DMA synchronization reaches
+the existing checked owner/ring/decoder/HQV waits, never an empty callback.
+The normal video buffer retains its original PCICMD choice even when the
+context's decoder uses AGP; private batch metadata carries that distinction.
+Keep wait flags on an empty PCI flush so a pending MPEG batch still receives
+its original wait. Failed submission/idle poisons the packet object. All
+selected definitions remain static/namespaced; pristine release bytes and
+hashes stay unchanged. Exact URLs, hashes and functions are in UPSTREAM.json.
+
+Private native calls borrow only authenticated typed children from a common
+original context under the shared DIX/presenter exclusion. Validate the real
+BO/lease/domain/logical layout before supplying device operands. Palette
+input is exactly 48 staged bytes; successful operations retain the original
+16 encoded words. Status reads the actual existing SAREA, and publishes output
+only after the shared post-operation authority check. Native decode/blend
+calls complete synchronously, so there is no outstanding per-call decoder
+render list to synthesize. Full rendering/error/quarantine behavior remains
+with the existing decoder path.
+
+Blend associations persist as typed DIX names, never temporary client-record
+pointers. Original successful child retirement clears references before a name
+can be reused; failed BO retirement preserves the association and resource.
+Copied batches, original EXA fences and complete MPEG/HQV waits finish before
+temporary CPU records retire. Failures retain DIX/BO/client backing and private
+VT quarantine, including after clearing the shared fault. This does not
+implement PutSurface or expose a complete callable application frontend.
+
+Host fixtures compare literal palette/control/address register words, normal
+and Pro framing, all copied YV12/NV12 plane bytes, guard bytes, IA44/AI44,
+non-display/display status, deferred associations, resource-name reuse,
+wrong/foreign/common-parent refusals, OOM, reentry and submission/idle failure.
+The common server and composed module/DDX/Mesa tests retain their pre-collection
+nm audits. No MPEG decoding or real-board/reset/rotation/H6 claim follows.
+
+Retirement also generates both complete original `viaVideoSubPictureOffLocked`
+functions from those same files. The Pro client uses the secondary HQV bank;
+the release DDX destructor only clears the primary bank. Before its original
+SAREA/name/BO transaction, drain actual MPEG/HQV and check whether the owned
+BO is selected in the hardware's original control/address registers. If it
+is, submit the complete original normal/Pro disable, finish its real fence
+and waits, and require checked disable readback before BO release. An
+unselected child's destruction does not disable another child's overlay.
+Read, submit, wait, allocation and readback failure retain DIX/BO/client state
+and quarantine before a void callback can be accepted as completed.
+
+The original XVideo display-lock path uses the same whole global disable
+before changing SAREA; correct its `> 0` port test to include the first port
+and validate the array bound. Original CPU/hardware locks borrow the enclosing
+native owner guard. The copied-batch reader admits only these original fixed
+registers through checked owner MMIO and excludes packet reentry/destruction.
+Register addresses/masks used by the ownership query are generated from the
+original constants; no hand-authored disable sequence is introduced. Host
+fixtures cover active and foreign BO selection, both banks, global disable,
+readback, read/submission failure, name retention and retry after an explicit
+fixture-only independent stop. This is native retirement, not a complete
+PutSurface/XVideo application frontend or production hang recovery.
+
+The canonical fixture routes both primary and secondary subpicture-register
+MMIO reads/writes through the same module register model that executes PCI
+and AGP packets. A prior shadow-only read returned stale zero while the
+packet model still had the BO enabled; the independent global-disable
+readback assertion exposed this model mismatch. Oracles still compare actual
+encoded words and selected/disabled state; no completion answer is synthesized.

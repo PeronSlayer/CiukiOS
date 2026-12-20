@@ -36,6 +36,22 @@ int viaNativeXvMCComposite(ScrnInfoPtr, ClientPtr, XID subpicture,
                           uint16_t width, uint16_t height, int16_t dst_x, int16_t dst_y);
 int viaNativeXvMCClear(ScrnInfoPtr, ClientPtr, XID subpicture, int16_t x, int16_t y,
                       uint16_t width, uint16_t height, unsigned color);
+/* Copied YUV triples (16 entries, 48 bytes), never an application pointer. */
+int viaNativeXvMCPalette(ScrnInfoPtr, ClientPtr, XID subpicture, const void *, size_t bytes);
+int viaNativeXvMCStatus(ScrnInfoPtr, ClientPtr, XID child, Bool subpicture, int *status);
+/* Original subpicture disable before BO retirement or XVideo handoff.
+ * expected==NULL is the original global port handoff; otherwise touch only
+ * the BO actually selected by hardware. Caller holds native owner exclusion. */
+int viaNativeXvMCVideoOff(ScrnInfoPtr, const uint32_t *expected);
+struct via_native_xvmc_blend {
+    int16_t sub_x, sub_y, surface_x, surface_y;
+    uint16_t sub_width, sub_height, surface_width, surface_height;
+};
+/* source==0 uses BlendSubpicture's deferred association. Otherwise the whole
+ * BlendSubpicture2 copies its original YV12/NV12 planes before associating.
+ * subpicture==0 removes the association. All children need one actual parent. */
+int viaNativeXvMCBlend(ScrnInfoPtr, ClientPtr, XID source, XID target, XID subpicture,
+                      const struct via_native_xvmc_blend *);
 struct via_native_xvmc_slice {
     const void *data; size_t bytes;
     bool separate_code; unsigned char code;

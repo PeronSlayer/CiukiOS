@@ -39,6 +39,22 @@
 
 #define NXN_LL_MODE_2D 0x08
 
+#define NXN_LL_MODE_VIDEO 0x04
+
+#define NXN_RAM_TABLE_CONTROL 0x3C8
+
+#define NXN_SUBP_AI44 0x00000000
+
+#define NXN_SUBP_CONTROL_STRIDE 0x3C0
+
+#define NXN_SUBP_HQV_ENABLE 0x00010000
+
+#define NXN_SUBP_IA44 0x00020000
+
+#define NXN_SUBP_STARTADDR 0x3C4
+
+#define NXN_SUBP_STRIDE_MASK 0x00001fff
+
 #define NXN_VIABLIT_FILL 2
 
 #define NXN_VIABLIT_TRANSCOPY 0
@@ -85,19 +101,31 @@
 
 #define NXN_VIA_REG_SRCPOS 0x008
 
+#define NXN_VIA_SUBPIC_PALETTE_SIZE 16     /*Number of colors in subpicture palette */
+
+#define NXN_LL_PCI_CMDBUF_SIZE 4096
+
+enum { NXN_native_subpicture_control = NXN_SUBP_CONTROL_STRIDE, NXN_native_subpicture_address = NXN_SUBP_STARTADDR, NXN_native_subpicture_enable = NXN_SUBP_HQV_ENABLE };
+
 typedef struct {
     unsigned yStride;
     unsigned char intra_quantiser_matrix[64], non_intra_quantiser_matrix[64];
     unsigned char chroma_intra_quantiser_matrix[64], chroma_non_intra_quantiser_matrix[64];
     int intraLoaded, nonIntraLoaded, chromaIntraLoaded, chromaNonIntraLoaded;
 } NXN_ViaXvMCContext;
+typedef struct {
+    CARD32 palette[16]; unsigned offset, stride; int ia44;
+} NXN_ViaXvMCSubPicture;
 
 
 typedef struct {
     CARD32 agp_buffer[NXN_LL_AGP_CMDBUF_SIZE]; unsigned agp_pos, curWaitFlags, errors;
+    CARD32 pci_buffer[4096]; unsigned pci_pos;
     struct chrome_xvmc_packets *transport;
 } NXN_XvMCLowLevel;
 static void NXN_agpFlush(NXN_XvMCLowLevel *);
+static void NXN_pciFlush(NXN_XvMCLowLevel *);
+static CARD32 NXN_VIDIN(NXN_XvMCLowLevel *, unsigned);
 
 
 #define NXN_H1_ADDR(val) (((val) >> 2) | 0xF0000000)
@@ -137,6 +165,19 @@ NXN_defaultQMatrices(NXN_ViaXvMCContext * ctx)
     }
     ctx->intraLoaded = 0;
     ctx->nonIntraLoaded = 0;
+}
+
+static void
+NXN_pciCommand(NXN_XvMCLowLevel * xl, unsigned offset, unsigned value, unsigned flags)
+{
+    if (xl->errors) return;
+    if (xl->pci_pos > (NXN_LL_PCI_CMDBUF_SIZE - 2))
+        NXN_pciFlush(xl);
+    if (xl->errors) return;
+    if (flags)
+        xl->curWaitFlags |= flags;
+    xl->pci_buffer[xl->pci_pos++] = (offset >> 2) | 0xF0000000;
+    xl->pci_buffer[xl->pci_pos++] = value;
 }
 
 static void
@@ -427,6 +468,38 @@ NXN_viaBlit(void *xlp, unsigned bpp, unsigned srcBase,
         (((h - 1) << 16) | (w - 1)));
     NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(NXN_VIA_REG_GECMD), cmd);
 }
+
+static void
+NXN_viaVideoSubPictureLocked(void *xlp, NXN_ViaXvMCSubPicture * pViaSubPic)
+{
+
+    unsigned i;
+    CARD32 cWord;
+    NXN_XvMCLowLevel *xl = (NXN_XvMCLowLevel *) xlp;
+
+    for (i = 0; i < NXN_VIA_SUBPIC_PALETTE_SIZE; ++i) {
+        NXN_pciCommand(xl, NXN_RAM_TABLE_CONTROL, pViaSubPic->palette[i],
+            NXN_LL_MODE_VIDEO);
+    }
+
+    NXN_pciCommand(xl, NXN_SUBP_STARTADDR, pViaSubPic->offset, 0);
+    cWord = (pViaSubPic->stride & NXN_SUBP_STRIDE_MASK) | NXN_SUBP_HQV_ENABLE;
+    cWord |= (pViaSubPic->ia44) ? NXN_SUBP_IA44 : NXN_SUBP_AI44;
+    NXN_pciCommand(xl, NXN_SUBP_CONTROL_STRIDE, cWord, 0);
+}
+
+static void
+NXN_viaVideoSubPictureOffLocked(void *xlp)
+{
+
+    CARD32 stride;
+    NXN_XvMCLowLevel *xl = (NXN_XvMCLowLevel *) xlp;
+
+    stride = NXN_VIDIN(xl, NXN_SUBP_CONTROL_STRIDE);
+
+    NXN_pciCommand(xl, NXN_SUBP_CONTROL_STRIDE, stride & ~NXN_SUBP_HQV_ENABLE,
+        NXN_LL_MODE_VIDEO);
+}
 #undef NXN_BEGIN_RING_AGP
 #undef NXN_H1_ADDR
 #undef NXN_LL_AGP_CMDBUF_SIZE
@@ -434,10 +507,19 @@ NXN_viaBlit(void *xlp, unsigned bpp, unsigned srcBase,
 #undef NXN_LL_IDCT_FIFO_ERROR
 #undef NXN_LL_MODE_2D
 #undef NXN_LL_MODE_DECODER_IDLE
+#undef NXN_LL_MODE_VIDEO
+#undef NXN_LL_PCI_CMDBUF_SIZE
 #undef NXN_LL_SLICE_FAULT
 #undef NXN_LL_SLICE_FIFO_ERROR
 #undef NXN_OUT_RING_AGP
 #undef NXN_OUT_RING_QW_AGP
+#undef NXN_RAM_TABLE_CONTROL
+#undef NXN_SUBP_AI44
+#undef NXN_SUBP_CONTROL_STRIDE
+#undef NXN_SUBP_HQV_ENABLE
+#undef NXN_SUBP_IA44
+#undef NXN_SUBP_STARTADDR
+#undef NXN_SUBP_STRIDE_MASK
 #undef NXN_VIABLIT_FILL
 #undef NXN_VIABLIT_TRANSCOPY
 #undef NXN_VIA_BLIT_COPY
@@ -461,4 +543,5 @@ NXN_viaBlit(void *xlp, unsigned bpp, unsigned srcBase,
 #undef NXN_VIA_REG_SRCBASE
 #undef NXN_VIA_REG_SRCCOLORKEY
 #undef NXN_VIA_REG_SRCPOS
+#undef NXN_VIA_SUBPIC_PALETTE_SIZE
 #undef NXN_WAITFLAGS

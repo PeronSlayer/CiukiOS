@@ -14,7 +14,13 @@ struct chrome_xvmc_packet_io {
      * presenter/owner exclusion before supplying this callback. It consumes
      * a copied batch synchronously; it never retains words, even on failure.
      * wait_flags are the original LL_MODE_* predicates, not an idle proof. */
-    int (*submit)(void *, const uint32_t *words, unsigned count, unsigned wait_flags);
+    /* pci is the original normal library's dedicated video/PCI buffer;
+     * false follows the context's original AGP/PCI decoder selection. */
+    int (*submit)(void *, const uint32_t *words, unsigned count, unsigned wait_flags, bool pci);
+    /* Complete preceding DMA/decoder/video work. Required by the original
+     * Pro video-buffer path, independently of copied-batch acceptance. */
+    int (*idle)(void *);
+    int (*read)(void *, uint32_t offset, uint32_t *value);
 };
 struct chrome_xvmc_packets *chrome_xvmc_packets_create(bool pro, const struct chrome_xvmc_packet_io *);
 void chrome_xvmc_packets_destroy(struct chrome_xvmc_packets *);
@@ -26,6 +32,14 @@ int chrome_xvmc_packets_surface(struct chrome_xvmc_packets *, unsigned index,
  * The native caller must validate the entire destination against its BO. */
 int chrome_xvmc_packets_fill(struct chrome_xvmc_packets *, uint32_t destination,
                             unsigned pitch, unsigned width, unsigned height, unsigned color);
+int chrome_xvmc_packets_copy(struct chrome_xvmc_packets *, uint32_t source, unsigned source_pitch,
+                            uint32_t destination, unsigned destination_pitch,
+                            unsigned width, unsigned height);
+int chrome_xvmc_packets_subpicture(struct chrome_xvmc_packets *, uint32_t offset, unsigned pitch,
+                                  bool ia44, const uint32_t palette[16]);
+int chrome_xvmc_packets_subpicture_selected(struct chrome_xvmc_packets *, uint32_t offset, bool *selected);
+int chrome_xvmc_packets_subpicture_disabled(struct chrome_xvmc_packets *, bool *disabled);
+int chrome_xvmc_packets_subpicture_off(struct chrome_xvmc_packets *);
 int chrome_xvmc_packets_picture(struct chrome_xvmc_packets *, unsigned width, unsigned height,
                                const XvMCMpegControl *, const XvMCQMatrix *);
 int chrome_xvmc_packets_validate_picture(unsigned width, unsigned height, const XvMCMpegControl *);

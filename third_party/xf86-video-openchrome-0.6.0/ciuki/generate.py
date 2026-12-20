@@ -15,6 +15,28 @@ PATCHES = {
         ('    int             domain;', '    int             domain;\n    Bool native_front;\n    Bool native_claimed;\n    Bool native_allocator_released;'),
     ],
     'via_xvmc.c': [
+        ('    if (vx->xvmc_port > 0) {',
+         '''    if (!vx) return BadAccess;
+    if (vx->xvmc_port < 0) return 0; /* Original unassigned-port no-op. */
+    if (!sAPriv) return BadAccess;
+    if (vx->xvmc_port >= 0) {
+        if ((unsigned)vx->xvmc_port >= sizeof(sAPriv->XvMCSubPicOn)/sizeof(sAPriv->XvMCSubPicOn[0])) return BadAccess;'''),
+        ('        if (vXvMC->surfaces[i] == pSubp->subpicture_id) {',
+         '''        if (vXvMC->surfaces[i] == pSubp->subpicture_id) {
+            struct buffer_object *native_bo = vXvMC->sPrivs[i] ? vXvMC->sPrivs[i]->memory_ref : NULL;
+            uint32_t native_offset = native_bo ? native_bo->offset : 0;
+            if (!native_bo || native_bo->offset > pVia->videoRambytes ||
+                native_bo->size > pVia->videoRambytes - native_bo->offset ||
+                viaNativeXvMCVideoOff(pScrn, &native_offset)) {
+                pVia->native_vt_failed = TRUE;
+                viaNativeVideoFail(pVia, "openchrome_xvmc_decode_retained"); return;
+            }'''),
+        ('                    VIASETREG(SUBP_CONTROL_STRIDE,\n                            VIAGETREG(SUBP_CONTROL_STRIDE) & ~SUBP_HQV_ENABLE);',
+         '                    /* Original normal/Pro client disable completed above. */'),
+        ('        if (sAPriv->XvMCSubPicOn[vx->xvmc_port] & VIA_XVMC_VALID) {',
+         '        if (sAPriv->XvMCSubPicOn[vx->xvmc_port] & VIA_XVMC_VALID) {\n            if (viaNativeXvMCVideoOff(pScrn, NULL)) return BadAccess;'),
+        ('            VIASETREG(SUBP_CONTROL_STRIDE,\n                    VIAGETREG(SUBP_CONTROL_STRIDE) & ~SUBP_HQV_ENABLE);',
+         '            /* Whole original normal/Pro disable completed before SAREA changes. */'),
         ('#endif /* HAVE_DRI */', '#include "via_xvmc_copy.h"\n#include "via_xvmc_decode.h"\n#include "via_xvmc_subpicture.h"\n\n#endif /* HAVE_DRI */'),
         ('    contextRec->chipId = pVia->ChipId;',
          '    cPriv->native_use_agp = contextRec->useAGP;\n    contextRec->chipId = pVia->ChipId;'),
@@ -765,6 +787,8 @@ viaExitAccel(ScreenPtr pScreen)'''),
                       'CARD32 modeMask = (CARD32)((1ULL << ((1u << tdc->bytesPPShift) << 3)) - 1u);')],
     'via_sii164.h': [('const xf86OutputFuncsRec via_sii164_funcs;', 'extern const xf86OutputFuncsRec via_sii164_funcs;')],
     'via_driver.h': [('const xf86CrtcFuncsRec iga1_crtc_funcs;', 'extern const xf86CrtcFuncsRec iga1_crtc_funcs;'), ('const xf86CrtcFuncsRec iga2_crtc_funcs;', 'extern const xf86CrtcFuncsRec iga2_crtc_funcs;'),
+                     ('    unsigned long offsets[VIA_XVMC_MAX_BUFFERS];',
+                      '    unsigned long offsets[VIA_XVMC_MAX_BUFFERS];\n    CARD32 native_palette[16];\n    XID native_subpicture;'),
                      ('    drm_context_t drmCtx;', '    drm_context_t drmCtx;\n    Bool native_use_agp;'),
                      ('    drmmode_rec         drmmode;', '    drmmode_rec         drmmode;\n    struct buffer_object *resize_retained_bo; /* failed native scanout restore */\n    Bool xv_surface_quarantined;\n    Bool accel_quarantined;\n    Bool video_regs_valid;\n    Bool native_vt_entering; /* scoped to the actual owned EnterVT call */\n    Bool native_vt_failed; /* survives clearing the transport fault */\n    XF86VideoAdaptorPtr xv_adaptors[1];\n    XF86VideoAdaptorPtr *xv_all_adaptors;'),
                      ('#include "xf86Cursor.h"', '#include "xf86Cursor.h"\n#include "xf86xv.h"'),
@@ -833,6 +857,19 @@ def main():
             old = '            drm_bo_free(pScrn, vXvMC->sPrivs[i]->memory_ref);'
             assert text.count(old) == 2
             text = text.replace(old, old + '\n            if (pVia->native_vt_failed || (xddx_current && xddx_current->fault)) return;')
+            old = '            free(vXvMC->sPrivs[i]);'
+            assert text.count(old) == 3
+            split = text.index('static void\nViaXvMCDestroySurface')
+            before, after = text[:split], text[split:]
+            assert after.count(old) == 2
+            text = before + after.replace(old, '''            /* Association is an owned DIX name, never an escaping pointer.
+             * Clear it only after successful device/BO retirement, before
+             * the name can be reused by this client. */
+            for (unsigned j = 0; j < VIA_XVMC_MAX_SURFACES; j++)
+                if (vXvMC->sPrivs[j] &&
+                    vXvMC->sPrivs[j]->native_subpicture == vXvMC->surfaces[i])
+                    vXvMC->sPrivs[j]->native_subpicture = 0;
+''' + old)
         if name == 'via_memmgr.c':
             text=text.replace('#include "via_screen.h"', '#include "via_screen.h"\n#include "xddx.h"')
             anchor = '    obj = drm_bo_alloc(pScrn, pitch * height, alignment, domain);'

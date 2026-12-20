@@ -75,7 +75,8 @@ static int physical_read(void *ctx,uint64_t at,unsigned width,uint32_t *v)
     }
     *v=0;memcpy(v,(uint8_t *)registers+(at-0xd0000000),width/8);
 #ifdef CHROME_DRI_KERNEL
-    if(width==32 && at>=0xd0000400 && at<0xd0000800) {
+    if(width==32 && ((at>=0xd0000400 && at<0xd0000800) ||
+        (at>=0xd00003c0 && at<=0xd00003cc) || (at>=0xd00013c0 && at<=0xd00013cc))) {
         extern uint32_t uc_replay_register_read(uint32_t);
         *v=uc_replay_register_read(at-0xd0000000);return 0;
     }
@@ -92,7 +93,8 @@ static int physical_write(void *ctx,uint64_t at,unsigned width,uint32_t v)
     }
     memcpy((uint8_t *)registers+(at-0xd0000000),&v,width/8);
 #ifdef CHROME_DRI_KERNEL
-    if(width==32 && at>=0xd0000400 && at<0xd0000800) {
+    if(width==32 && ((at>=0xd0000400 && at<0xd0000800) ||
+        (at>=0xd00003c0 && at<=0xd00003cc) || (at>=0xd00013c0 && at<=0xd00013cc))) {
         extern void uc_replay_register_write(uint32_t,uint32_t);
         uc_replay_register_write(at-0xd0000000,v);
     }

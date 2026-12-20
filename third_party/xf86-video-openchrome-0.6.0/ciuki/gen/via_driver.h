@@ -154,6 +154,8 @@ enum dri_type {
 typedef struct {
     struct buffer_object *memory_ref;
     unsigned long offsets[VIA_XVMC_MAX_BUFFERS];
+    CARD32 native_palette[16];
+    XID native_subpicture;
 } ViaXvMCSurfacePriv;
 
 typedef struct {

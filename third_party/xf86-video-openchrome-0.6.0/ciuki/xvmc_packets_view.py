@@ -36,7 +36,8 @@ def generate(tree):
                                    (True, 'viaLowLevelPro.c', 'NXP_')):
         source = (root / filename).read_text(encoding='latin-1')
         funcs = ['viaMpegSetSurfaceStride', 'viaMpegSetFB', 'viaMpegBeginPicture',
-                 'viaMpegReset', 'viaMpegWriteSlice', 'viaBlit']
+                 'viaMpegReset', 'viaMpegWriteSlice', 'viaBlit', 'viaVideoSubPictureLocked',
+                 'viaVideoSubPictureOffLocked']
         header = (root / 'viaLowLevel.h').read_text(encoding='latin-1')
         constants = []
         for name in ('LL_AGP_CMDBUF_SIZE', 'LL_MODE_DECODER_IDLE', 'LL_DECODER_TIMEDOUT',
@@ -48,7 +49,9 @@ def generate(tree):
         # clear blit. Import every original constant its body references.
         private_header = (root / 'viaXvMCPriv.h').read_text(encoding='latin-1')
         blit = definition(source, 'viaBlit')
-        for name in sorted(set(re.findall(r'\b(?:VIA_|VIABLIT_|LL_MODE_)\w+', blit))):
+        subpicture = definition(source, 'viaVideoSubPictureLocked')
+        for name in sorted(set(re.findall(r'\b(?:VIA_|VIABLIT_|LL_MODE_|SUBP_|RAM_TABLE_|REG_HQV1_)\w+',
+                                         blit + subpicture))):
             found = re.findall(r'(?m)^#define\s+' + name + r'\s+([^\n]+)',
                                source + '\n' + header + '\n' + private_header)
             assert found and len(set(found)) == 1, (filename, name)
@@ -85,10 +88,12 @@ typedef struct _ViaCommandBuffer {
     struct _XvMCLowLevel *owner;
 } ViaCommandBuffer;
 typedef struct _XvMCLowLevel {
-    ViaCommandBuffer agpBuf; unsigned errors;
+    ViaCommandBuffer agpBuf, *videoBuf; unsigned errors;
     struct chrome_xvmc_packets *transport;
 } XvMCLowLevel;
 static void agpFlush(ViaCommandBuffer *, XvMCLowLevel *);
+static void syncDMA(XvMCLowLevel *, unsigned);
+static CARD32 VIDIN(XvMCLowLevel *, unsigned);
 '''
         else:
             macros = macros.replace('LL_AGP_CMDBUF_SIZE-(size)', 'LL_AGP_CMDBUF_SIZE-(unsigned)(size)')
@@ -100,16 +105,27 @@ static void agpFlush(ViaCommandBuffer *, XvMCLowLevel *);
                 'if ((xl)->agp_pos > LL_AGP_CMDBUF_SIZE - 2) { (xl)->errors = 1; return; } (xl)->agp_buffer[(xl)->agp_pos++] = (val1);')
             record = '''typedef struct {
     CARD32 agp_buffer[LL_AGP_CMDBUF_SIZE]; unsigned agp_pos, curWaitFlags, errors;
+    CARD32 pci_buffer[4096]; unsigned pci_pos;
     struct chrome_xvmc_packets *transport;
 } XvMCLowLevel;
 static void agpFlush(XvMCLowLevel *);
+static void pciFlush(XvMCLowLevel *);
+static CARD32 VIDIN(XvMCLowLevel *, unsigned);
 '''
         bodies = [definition(source, name) for name in funcs]
+        if not pro:
+            found = re.findall(r'(?m)^__inline static void\npciCommand\([^;{]*\)\n\{.*?^\}', source, re.S)
+            assert len(found) == 1
+            command = found[0].replace('__inline static void', 'static void')
+            command = command.replace('    if (xl->pci_pos', '    if (xl->errors) return;\n    if (xl->pci_pos', 1)
+            command = command.replace('    if (flags)', '    if (xl->errors) return;\n    if (flags)', 1)
+            bodies.insert(0, command)
+            constants.append('#define LL_PCI_CMDBUF_SIZE 4096')
         # Unsigned quantizer bytes must not be promoted to signed int when
         # the high byte is shifted into bit 31.
         bodies = [re.sub(r'(ctx->\w+_matrix\[j \+ 3\]) << 24', r'((CARD32)\1) << 24', b)
                   for b in bodies]
-        slice_index = funcs.index('viaMpegWriteSlice')
+        slice_index = funcs.index('viaMpegWriteSlice') + (0 if pro else 1)
         slice_body = bodies[slice_index]
         for old, new in (('CARD32 *buf;', 'const unsigned char *buf;'),
                          ('buf = (CARD32 *) slice;', 'buf = slice;'),
@@ -127,7 +143,9 @@ static void agpFlush(XvMCLowLevel *);
             bodies.insert(0, definition(source, 'finish_header_agp'))
         names = set(funcs + ['defaultQMatrices', 'XvMCLowLevel', '_XvMCLowLevel',
                             'ViaCommandBuffer', '_ViaCommandBuffer', 'ViaXvMCContext',
-                            'agpFlush', 'finish_header_agp'])
+                            'agpFlush', 'finish_header_agp', 'ViaXvMCSubPicture',
+                            'pciCommand', 'pciFlush', 'syncDMA', 'VIDIN',
+                            'native_subpicture_control', 'native_subpicture_address', 'native_subpicture_enable'])
         names.update(re.findall(r'(?m)^#define\s+(\w+)', '\n'.join(constants) + '\n' + macros))
         context = '''typedef struct {
     unsigned yStride;
@@ -135,9 +153,17 @@ static void agpFlush(XvMCLowLevel *);
     unsigned char chroma_intra_quantiser_matrix[64], chroma_non_intra_quantiser_matrix[64];
     int intraLoaded, nonIntraLoaded, chromaIntraLoaded, chromaNonIntraLoaded;
 } ViaXvMCContext;
+typedef struct {
+    CARD32 palette[16]; unsigned offset, stride; int ia44;
+} ViaXvMCSubPicture;
 '''
+        registers = 'enum { native_subpicture_control = SUBP_CONTROL_STRIDE, native_subpicture_address = SUBP_STARTADDR, native_subpicture_enable = SUBP_HQV_ENABLE };'
+        if pro:
+            registers = registers.replace('= SUBP_', '= REG_HQV1_INDEX | SUBP_')
+            # The enable bit is a value, never a register offset.
+            registers = registers.replace('native_subpicture_enable = REG_HQV1_INDEX |', 'native_subpicture_enable =')
         text = '\n\n'.join([license_notice(source), '/* Generated whole 0.6.0 definitions. */',
-                              *constants, context, record, macros, defaults, *bodies])
+                              *constants, registers, context, record, macros, defaults, *bodies])
         for name in sorted(names, key=len, reverse=True):
             text = re.sub(r'\b' + name + r'\b', prefix + name, text)
         text += '\n' + '\n'.join('#undef ' + prefix + name for name in

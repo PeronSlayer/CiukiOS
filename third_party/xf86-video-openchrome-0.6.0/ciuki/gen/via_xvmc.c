@@ -768,6 +768,13 @@ ViaXvMCDestroySurface(ScrnInfoPtr pScrn, XvMCSurfacePtr pSurf)
             }
             drm_bo_free(pScrn, vXvMC->sPrivs[i]->memory_ref);
             if (pVia->native_vt_failed || (xddx_current && xddx_current->fault)) return;
+            /* Association is an owned DIX name, never an escaping pointer.
+             * Clear it only after successful device/BO retirement, before
+             * the name can be reused by this client. */
+            for (unsigned j = 0; j < VIA_XVMC_MAX_SURFACES; j++)
+                if (vXvMC->sPrivs[j] &&
+                    vXvMC->sPrivs[j]->native_subpicture == vXvMC->surfaces[i])
+                    vXvMC->sPrivs[j]->native_subpicture = 0;
             free(vXvMC->sPrivs[i]);
             vXvMC->nSurfaces--;
             vXvMC->sPrivs[i] = 0;
@@ -792,6 +799,14 @@ ViaXvMCDestroySubpicture(ScrnInfoPtr pScrn, XvMCSubpicturePtr pSubp)
 
     for (i = 0; i < VIA_XVMC_MAX_SURFACES; i++) {
         if (vXvMC->surfaces[i] == pSubp->subpicture_id) {
+            struct buffer_object *native_bo = vXvMC->sPrivs[i] ? vXvMC->sPrivs[i]->memory_ref : NULL;
+            uint32_t native_offset = native_bo ? native_bo->offset : 0;
+            if (!native_bo || native_bo->offset > pVia->videoRambytes ||
+                native_bo->size > pVia->videoRambytes - native_bo->offset ||
+                viaNativeXvMCVideoOff(pScrn, &native_offset)) {
+                pVia->native_vt_failed = TRUE;
+                viaNativeVideoFail(pVia, "openchrome_xvmc_decode_retained"); return;
+            }
 
             sAPriv = (ViaXvMCSAreaPriv *) DRIGetSAREAPrivate(pScrn->pScreen);
 
@@ -806,13 +821,19 @@ ViaXvMCDestroySubpicture(ScrnInfoPtr pScrn, XvMCSubpicturePtr pSubp)
                             V1_COMMAND_FIRE | V3_COMMAND_FIRE, 0, 0, 50000, FALSE)) {
                         pVia->native_vt_failed = TRUE; return;
                     }
-                    VIASETREG(SUBP_CONTROL_STRIDE,
-                            VIAGETREG(SUBP_CONTROL_STRIDE) & ~SUBP_HQV_ENABLE);
+                    /* Original normal/Pro client disable completed above. */
                 }
             }
 
             drm_bo_free(pScrn, vXvMC->sPrivs[i]->memory_ref);
             if (pVia->native_vt_failed || (xddx_current && xddx_current->fault)) return;
+            /* Association is an owned DIX name, never an escaping pointer.
+             * Clear it only after successful device/BO retirement, before
+             * the name can be reused by this client. */
+            for (unsigned j = 0; j < VIA_XVMC_MAX_SURFACES; j++)
+                if (vXvMC->sPrivs[j] &&
+                    vXvMC->sPrivs[j]->native_subpicture == vXvMC->surfaces[i])
+                    vXvMC->sPrivs[j]->native_subpicture = 0;
             free(vXvMC->sPrivs[i]);
             vXvMC->nSurfaces--;
             vXvMC->sPrivs[i] = 0;
@@ -835,7 +856,11 @@ viaXvMCSetDisplayLock(ScrnInfoPtr pScrn, ViaXvMCXVPriv * vx)
     ViaXvMCSAreaPriv *sAPriv = (ViaXvMCSAreaPriv *)
             DRIGetSAREAPrivate(pScrn->pScreen);
 
-    if (vx->xvmc_port > 0) {
+    if (!vx) return BadAccess;
+    if (vx->xvmc_port < 0) return 0; /* Original unassigned-port no-op. */
+    if (!sAPriv) return BadAccess;
+    if (vx->xvmc_port >= 0) {
+        if ((unsigned)vx->xvmc_port >= sizeof(sAPriv->XvMCSubPicOn)/sizeof(sAPriv->XvMCSubPicOn[0])) return BadAccess;
         if ((VIA_XVMC_MAX_SURFACES | VIA_XVMC_VALID) !=
             sAPriv->XvMCDisplaying[vx->xvmc_port]) {
             sAPriv->XvMCDisplaying[vx->xvmc_port] =
@@ -843,13 +868,13 @@ viaXvMCSetDisplayLock(ScrnInfoPtr pScrn, ViaXvMCXVPriv * vx)
         }
 
         if (sAPriv->XvMCSubPicOn[vx->xvmc_port] & VIA_XVMC_VALID) {
+            if (viaNativeXvMCVideoOff(pScrn, NULL)) return BadAccess;
             sAPriv->XvMCSubPicOn[vx->xvmc_port] = 0;
             if (!viaNativeVideoWait(pVia, V_COMPOSE_MODE,
                     V1_COMMAND_FIRE | V3_COMMAND_FIRE, 0, 0, 50000, FALSE)) {
                 pVia->native_vt_failed = TRUE; return BadAccess;
             }
-            VIASETREG(SUBP_CONTROL_STRIDE,
-                    VIAGETREG(SUBP_CONTROL_STRIDE) & ~SUBP_HQV_ENABLE);
+            /* Whole original normal/Pro disable completed before SAREA changes. */
         }
     }
     return 0;

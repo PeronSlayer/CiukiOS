@@ -3935,6 +3935,16 @@ The integration uses one native server service for each upstream layer:
   application frontend, decoded pixels, H6, rotation and whole hang recovery
   remain separate obligations.
 
+  The fx-chromefin Part 3 private binding also runs the complete original
+  palette, Blend/Blend2 and status functions. Mixed typed child access uses
+  this same shared guard and requires one original parent. Deferred
+  associations are DIX names cleared only after successful child retirement;
+  they cannot retain temporary pointers or follow a reused name. Canonical
+  K8M800/PM800 fixtures check original palette registers, YV12/NV12 plane
+  copies, IA44/AI44, actual SAREA status and failed-release/submission
+  retention. This does not complete application/Xlib/PutSurface dispatch,
+  rotation/recovery/H6 or live-context DOS handback. No public ABI changes.
+
 - `xddx/gc_copy.c` serves every port's `GetScratchGC`/`ValidateGC`/`CopyArea`.
   The pixmap subset follows X.Org 1.7.7 `mi/micopy.c` (`miDoCopy`,
   `miCopyRegion`) and `exa/exa_accel.c` (`exaCopyNtoN`, including the two

@@ -34,28 +34,69 @@ static int packet_result(struct chrome_xvmc_packets *p)
     if (!p->error && (p->pro ? p->state.pro.xl.errors : p->state.normal.xl.errors)) p->error = -5;
     return p->error;
 }
-static int packet_submit(struct chrome_xvmc_packets *p, uint32_t *words, unsigned count, unsigned flags)
+static int packet_submit(struct chrome_xvmc_packets *p, uint32_t *words, unsigned count, unsigned flags, bool pci)
 {
     if (!packet_ready(p)) return p ? (p->error ? p->error : -16) : -22;
     if (!count) return 0;
     p->submitting = true;
-    int error = p->io.submit(p->io.ctx, words, count, flags);
+    int error = p->io.submit(p->io.ctx, words, count, flags, pci);
     p->submitting = false;
     if (error) p->error = error < 0 ? error : -5;
     return p->error;
 }
 static void NXN_agpFlush(NXN_XvMCLowLevel *xl)
 {
-    if (xl->errors || packet_submit(xl->transport, xl->agp_buffer, xl->agp_pos, xl->curWaitFlags)) {
+    if (xl->errors || packet_submit(xl->transport, xl->agp_buffer, xl->agp_pos, xl->curWaitFlags, false)) {
         xl->errors = 1; return;
     }
     xl->agp_pos = xl->curWaitFlags = 0;
+}
+static void NXN_pciFlush(NXN_XvMCLowLevel *xl)
+{
+    if (!xl->pci_pos) return;
+    if (xl->errors || packet_submit(xl->transport, xl->pci_buffer, xl->pci_pos, xl->curWaitFlags, true)) {
+        xl->errors = 1; return;
+    }
+    xl->pci_pos = xl->curWaitFlags = 0;
+}
+static void NXP_syncDMA(NXP_XvMCLowLevel *xl, unsigned sleep)
+{
+    (void)sleep;
+    struct chrome_xvmc_packets *p = xl->transport;
+    if (!packet_ready(p) || !p->io.idle) { xl->errors = 1; return; }
+    /* The idle provider borrows this object just like copied submission.
+     * Reentry cannot mutate or destroy the packet backing during either. */
+    p->submitting = true;
+    int error = p->io.idle(p->io.ctx);
+    p->submitting = false;
+    if (error) xl->errors = 1;
+}
+static int packet_read(struct chrome_xvmc_packets *p, unsigned offset, uint32_t *value)
+{
+    if (!packet_ready(p) || !p->io.read) return -22;
+    p->submitting = true;
+    int error = p->io.read(p->io.ctx, offset, value);
+    p->submitting = false;
+    if (error) p->error = error < 0 ? error : -5;
+    return p->error;
+}
+static CARD32 NXN_VIDIN(NXN_XvMCLowLevel *xl, unsigned offset)
+{
+    CARD32 value = 0;
+    if (packet_read(xl->transport, offset, &value)) xl->errors = 1;
+    return value;
+}
+static CARD32 NXP_VIDIN(NXP_XvMCLowLevel *xl, unsigned offset)
+{
+    CARD32 value = 0;
+    if (packet_read(xl->transport, offset, &value)) xl->errors = 1;
+    return value;
 }
 static void NXP_agpFlush(NXP_ViaCommandBuffer *cb, NXP_XvMCLowLevel *xl)
 {
     if (xl->errors) return;
     NXP_finish_header_agp(cb);
-    if (xl->errors || packet_submit(xl->transport, cb->buf, cb->pos, cb->waitFlags)) {
+    if (xl->errors || packet_submit(xl->transport, cb->buf, cb->pos, cb->waitFlags, false)) {
         xl->errors = 1; return;
     }
     cb->pos = cb->waitFlags = 0;
@@ -71,6 +112,7 @@ struct chrome_xvmc_packets *chrome_xvmc_packets_create(bool pro, const struct ch
         xl->transport = p; xl->agpBuf.buf = p->state.pro.words;
         xl->agpBuf.bufSize = sizeof(p->state.pro.words) / sizeof(uint32_t);
         xl->agpBuf.owner = xl; xl->agpBuf.flushFunc = NXP_agpFlush;
+        xl->videoBuf = &xl->agpBuf;
         NXP_defaultQMatrices(&p->state.pro.context);
         p->state.pro.context.chromaIntraLoaded = p->state.pro.context.chromaNonIntraLoaded = 1;
     } else {
@@ -115,6 +157,70 @@ int chrome_xvmc_packets_fill(struct chrome_xvmc_packets *p, uint32_t destination
     else NXN_viaBlit(&p->state.normal.xl, 8, 0, pitch, destination, pitch,
                      width, height, 1, 1, 2, color);
     return packet_result(p);
+}
+static bool packet_rectangle(uint32_t offset, unsigned pitch, unsigned width, unsigned height)
+{
+    return width && height && width <= 65536 && height <= 65536 && pitch &&
+        !(pitch & 7) && (pitch >> 3) <= 65535 && (offset & 31) + width <= pitch &&
+        width - 1 <= UINT32_MAX - offset &&
+        height - 1 <= (UINT32_MAX - offset - (width - 1)) / pitch;
+}
+int chrome_xvmc_packets_copy(struct chrome_xvmc_packets *p, uint32_t source, unsigned source_pitch,
+                            uint32_t destination, unsigned destination_pitch,
+                            unsigned width, unsigned height)
+{
+    if (!packet_ready(p)) return p ? (p->error ? p->error : -16) : -22;
+    if (!packet_rectangle(source, source_pitch, width, height) ||
+        !packet_rectangle(destination, destination_pitch, width, height)) return -22;
+    if (p->pro) NXP_viaBlit(&p->state.pro.xl, 8, source, source_pitch, destination, destination_pitch,
+                           width, height, 1, 1, 1, 0);
+    else NXN_viaBlit(&p->state.normal.xl, 8, source, source_pitch, destination, destination_pitch,
+                     width, height, 1, 1, 1, 0);
+    return packet_result(p);
+}
+int chrome_xvmc_packets_subpicture(struct chrome_xvmc_packets *p, uint32_t offset, unsigned pitch,
+                                  bool ia44, const uint32_t palette[16])
+{
+    if (!packet_ready(p)) return p ? (p->error ? p->error : -16) : -22;
+    if (!palette || !pitch || pitch > 0x1fff || (pitch & 31) || (offset & 31) ||
+        (p->pro && !p->io.idle)) return -22;
+    if (p->pro) {
+        NXP_ViaXvMCSubPicture sub = {.offset=offset, .stride=pitch, .ia44=ia44};
+        memcpy(sub.palette, palette, sizeof(sub.palette));
+        NXP_viaVideoSubPictureLocked(&p->state.pro.xl, &sub);
+    } else {
+        NXN_ViaXvMCSubPicture sub = {.offset=offset, .stride=pitch, .ia44=ia44};
+        memcpy(sub.palette, palette, sizeof(sub.palette));
+        NXN_viaVideoSubPictureLocked(&p->state.normal.xl, &sub);
+    }
+    return packet_result(p);
+}
+int chrome_xvmc_packets_subpicture_selected(struct chrome_xvmc_packets *p, uint32_t offset, bool *selected)
+{
+    if (!packet_ready(p)) return p ? (p->error ? p->error : -16) : -22;
+    if (!selected || !p->io.read) return -22;
+    uint32_t control, address;
+    if (packet_read(p, p->pro ? NXP_native_subpicture_control : NXN_native_subpicture_control, &control) ||
+        packet_read(p, p->pro ? NXP_native_subpicture_address : NXN_native_subpicture_address, &address)) return p->error;
+    *selected = (control & (p->pro ? NXP_native_subpicture_enable : NXN_native_subpicture_enable)) && address == offset;
+    return 0;
+}
+int chrome_xvmc_packets_subpicture_off(struct chrome_xvmc_packets *p)
+{
+    if (!packet_ready(p)) return p ? (p->error ? p->error : -16) : -22;
+    if (!p->io.read || (p->pro && !p->io.idle)) return -22;
+    if (p->pro) NXP_viaVideoSubPictureOffLocked(&p->state.pro.xl);
+    else NXN_viaVideoSubPictureOffLocked(&p->state.normal.xl);
+    return packet_result(p);
+}
+int chrome_xvmc_packets_subpicture_disabled(struct chrome_xvmc_packets *p, bool *disabled)
+{
+    if (!packet_ready(p)) return p ? (p->error ? p->error : -16) : -22;
+    if (!disabled || !p->io.read) return -22;
+    uint32_t control;
+    if (packet_read(p, p->pro ? NXP_native_subpicture_control : NXN_native_subpicture_control, &control)) return p->error;
+    *disabled = !(control & (p->pro ? NXP_native_subpicture_enable : NXN_native_subpicture_enable));
+    return 0;
 }
 int chrome_xvmc_packets_surface(struct chrome_xvmc_packets *p, unsigned index,
                                uint32_t y, uint32_t u, uint32_t v)
@@ -173,6 +279,9 @@ int chrome_xvmc_packets_flush(struct chrome_xvmc_packets *p)
 {
     if (!packet_ready(p)) return p ? (p->error ? p->error : -16) : -22;
     if (p->pro) NXP_agpFlush(&p->state.pro.xl.agpBuf, &p->state.pro.xl);
-    else NXN_agpFlush(&p->state.normal.xl);
+    else {
+        NXN_pciFlush(&p->state.normal.xl);
+        if (!p->state.normal.xl.errors) NXN_agpFlush(&p->state.normal.xl);
+    }
     return packet_result(p);
 }

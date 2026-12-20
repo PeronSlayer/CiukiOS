@@ -560,9 +560,49 @@ static void surface_references(void)
     assert(xddx_xvmc_access_surfaces(screen,&client,reference_ids,3,visit_references,&reference_visits)==-13);
     assert(reference_visits==4);destroy_error=-1;finish(TRUE);
 }
+static int visit_mixed(ScreenPtr p, void *const *children, unsigned count, void *ctx)
+{
+    assert(p==screen && count==2 && ctx==&visits);
+    XvMCSurfacePtr surface=children[0];XvMCSubpicturePtr sub=children[1];
+    assert(surface->surface_id==xid(2) && sub->subpicture_id==xid(3) && surface->context==sub->context);
+    const XID ids[2]={xid(2),xid(3)};const bool types[2]={false,true};
+    assert(xddx_xvmc_access_children(screen,&client,ids,types,2,visit_mixed,ctx)==-13);
+    unsigned attempts=destroy_attempts[2];FreeResource(xid(3),RT_NONE);
+    assert(attempts==destroy_attempts[2] && !screen->CloseScreen(0,screen));
+    visits++;
+    if(visit_fault)server.fault="mixed_callback_fault";
+    if(visit_stale)generation++;
+    return visit_error;
+}
+static void mixed_references(void)
+{
+    setup();initialize();assert(!make_context(xid(1),0,64,64,sizeof(reply)));
+    xvmcCreateSurfaceReq s={.xvmcReqType=xvmc_CreateSurface,.context_id=xid(1),.surface_id=xid(2)};
+    assert(!request(&client,&s,sizeof(s),sizeof(reply)));
+    xvmcCreateSubpictureReq p={.xvmcReqType=xvmc_CreateSubpicture,.context_id=xid(1),
+        .subpicture_id=xid(3),.xvimage_id=0x34344149,.width=64,.height=64};
+    assert(!request(&client,&p,sizeof(p),sizeof(reply)));
+    const XID ids[2]={xid(2),xid(3)};const bool types[2]={false,true},wrong[2]={true,false};
+    visits=0;visit_error=0;visit_fault=visit_stale=false;
+    assert(xddx_xvmc_access_children(screen,&client,ids,NULL,2,visit_mixed,&visits)==-22);
+    assert(xddx_xvmc_access_children(screen,&client,ids,wrong,2,visit_mixed,&visits)==-13);
+    assert(xddx_xvmc_access_children(screen,&foreign,ids,types,2,visit_mixed,&visits)==-13);
+    assert(!visits && !xddx_xvmc_access_children(screen,&client,ids,types,2,visit_mixed,&visits));
+    assert(!make_context(xid(4),0,64,64,sizeof(reply)));
+    p.context_id=xid(4);p.subpicture_id=xid(5);assert(!request(&client,&p,sizeof(p),sizeof(reply)));
+    const XID different[2]={xid(2),xid(5)};
+    assert(xddx_xvmc_access_children(screen,&client,different,types,2,visit_mixed,&visits)==-13 && visits==1);
+    visit_error=-5;assert(xddx_xvmc_access_children(screen,&client,ids,types,2,visit_mixed,&visits)==-5);
+    visit_error=0;visit_fault=true;
+    assert(xddx_xvmc_access_children(screen,&client,ids,types,2,visit_mixed,&visits)==-13);
+    server.fault=NULL;visit_fault=false;visit_stale=true;
+    assert(xddx_xvmc_access_children(screen,&client,ids,types,2,visit_mixed,&visits)==-13);
+    generation=9;visit_stale=false;assert(visits==4);
+    destroy_error=-1;finish(TRUE);
+}
 int main(void)
 {
-    lifecycle(); failures(); failed_destruction(); storage_access(); surface_references(); creation_cuts(); allocation_cuts(); screen_cuts(); lifecycle();
+    lifecycle(); failures(); failed_destruction(); storage_access(); surface_references(); mixed_references(); creation_cuts(); allocation_cuts(); screen_cuts(); lifecycle();
     puts("X.Org 1.7.7 XvMC: whole screen bridge/protocol/resources, two adaptors, child references, identity/generation/3D/retirement refusal, reply rollback and repeated generations PASS");
     return 0;
 }

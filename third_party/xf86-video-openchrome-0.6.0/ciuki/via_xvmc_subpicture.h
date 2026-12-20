@@ -5,6 +5,10 @@ typedef struct NXC_ViaXvMCContext {
     VIAPtr via;
     unsigned char *fbAddress;
     struct via_native_xvmc_frame *xl;
+    volatile ViaXvMCSAreaPriv *sarea;
+    unsigned xvMCPort, chipId, rendSurf[3];
+    int useAGP;
+    CARD32 timeStamp;
 } NXC_ViaXvMCContext;
 typedef struct {
     NXC_ViaXvMCContext *privContext;
@@ -12,7 +16,18 @@ typedef struct {
     unsigned stride;
     int needsSync;
     CARD32 timeStamp;
+    CARD32 palette[16];
+    unsigned srfNo;
+    int ia44;
 } NXC_ViaXvMCSubPicture;
+typedef struct {
+    NXC_ViaXvMCContext *privContext;
+    NXC_ViaXvMCSubPicture *privSubPic;
+    unsigned srfNo, width, height, yStride, offsets[2];
+    int needsSync, syncMode;
+    CARD32 timeStamp;
+} NXC_ViaXvMCSurface;
+typedef struct { void *privData; } NXC_XvMCSurface;
 typedef struct { void *privData; unsigned width, height; int xvimage_id; } NXC_XvMCSubpicture;
 typedef struct {
     const void *data;
@@ -25,7 +40,8 @@ static unsigned NXC_syncXvMCLowLevel(struct via_native_xvmc_frame *frame, unsign
                                    unsigned sleep, CARD32 stamp)
 {
     (void)mode; (void)sleep; (void)stamp;
-    return viaNativeXvMCIdle(VIAPTR(frame->scrn)) ? 0 : 1;
+    return frame->packets ? NXF_syncXvMCLowLevel(frame, mode, sleep, stamp) :
+        (viaNativeXvMCIdle(VIAPTR(frame->scrn)) ? 0 : 1);
 }
 static void NXC_viaBlit(struct via_native_xvmc_frame *frame, unsigned bpp, unsigned source,
                         unsigned source_pitch, unsigned destination, unsigned destination_pitch,
@@ -34,14 +50,29 @@ static void NXC_viaBlit(struct via_native_xvmc_frame *frame, unsigned bpp, unsig
     if (!viaFrameReady(frame)) return;
     /* The complete original ClearSubpicture supplies these fixed operands.
      * Only the trusted, BO-validated destination reaches this adapter. */
-    if (bpp != 8 || source || source_pitch != destination_pitch || xdir != 1 || ydir != 1 || mode != 2) {
+    if (bpp != 8 || xdir != 1 || ydir != 1 || (mode != 1 && mode != 2) ||
+        (mode == 2 && (source || source_pitch != destination_pitch))) {
         viaFrameFail(frame, -22); return;
     }
-    int error = chrome_xvmc_packets_fill(frame->packets, destination, destination_pitch, width, height, color);
+    int error = mode == 2 ?
+        chrome_xvmc_packets_fill(frame->packets, destination, destination_pitch, width, height, color) :
+        chrome_xvmc_packets_copy(frame->packets, source, source_pitch, destination, destination_pitch, width, height);
     if (error) viaFrameFail(frame, error);
 }
 #define NXC_viaDMATimeStampLowLevel NXF_viaDMATimeStampLowLevel
 #define NXC_flushXvMCLowLevel NXF_flushXvMCLowLevel
+#define NXC_flushPCIXvMCLowLevel NXF_flushPCIXvMCLowLevel
+#define NXC_SAREAPTR(context) ((context)->sarea)
+#define NXC_hwlLock NXF_hwlLock
+#define NXC_hwlUnlock NXF_hwlUnlock
+static void NXC_setLowLevelLocking(struct via_native_xvmc_frame *frame, int enabled)
+{ (void)enabled; (void)viaFrameReady(frame); }
+static void NXC_viaVideoSubPictureLocked(struct via_native_xvmc_frame *frame, NXC_ViaXvMCSubPicture *sub)
+{
+    if (!viaFrameReady(frame)) return;
+    int error = chrome_xvmc_packets_subpicture(frame->packets, sub->offset, sub->stride, sub->ia44, sub->palette);
+    if (error) viaFrameFail(frame, error);
+}
 /* Original Xlib CPU locks borrow the enclosing native guard. Hardware waits
  * remain real; a void unlock cannot clear a checked fault or quarantine. */
 #define NXC_ppthread_mutex_lock(arg) do { \
@@ -52,10 +83,22 @@ static void NXC_viaBlit(struct via_native_xvmc_frame *frame, unsigned bpp, unsig
 } while (0)
 #define NXC_error_base (CheckExtension(XvMCName)->errorBase)
 #define LL_MODE_2D 8
+#define LL_MODE_DECODER_IDLE 2
+#define VIA_MAX_RENDSURF 3
+#define VIA_SUBPIC_PALETTE_SIZE 16
 #define VIABLIT_FILL 2
+#define VIABLIT_COPY 1
 #include "gen/via_xvmc_subpicture_client.h"
+#undef VIABLIT_COPY
 #undef VIABLIT_FILL
 #undef LL_MODE_2D
+#undef LL_MODE_DECODER_IDLE
+#undef VIA_MAX_RENDSURF
+#undef VIA_SUBPIC_PALETTE_SIZE
+#undef NXC_flushPCIXvMCLowLevel
+#undef NXC_SAREAPTR
+#undef NXC_hwlLock
+#undef NXC_hwlUnlock
 #undef NXC_viaDMATimeStampLowLevel
 #undef NXC_flushXvMCLowLevel
 #undef NXC_error_base
@@ -92,7 +135,7 @@ static int viaNativeXvMCCompositeVisit(ScreenPtr screen, void *child, bool subpi
     struct via_native_xvmc_frame frame = {.scrn=copy->scrn};
     const struct xddx_services *sv = xddx_current->sv;
     frame.start = sv->now_us(sv->ctx);
-    NXC_ViaXvMCContext context = {via, mapped, &frame};
+    NXC_ViaXvMCContext context = {.via=via, .fbAddress=mapped, .xl=&frame};
     NXC_ViaXvMCSubPicture private = {.privContext=&context, .stride=pitch, .needsSync=!copy->clear};
     NXC_XvMCSubpicture public = {&private, sub->width, sub->height, sub->xvimage_id};
     NXC_Display display = {0};
@@ -105,7 +148,7 @@ static int viaNativeXvMCCompositeVisit(ScreenPtr screen, void *child, bool subpi
         frame.agp = parent->native_use_agp;
         if (frame.agp && (!via->exaDriverPtr || !via->exaDriverPtr->MarkSync ||
                           !via->exaDriverPtr->WaitMarker)) { drm_bo_unmap(copy->scrn, bo); return -13; }
-        struct chrome_xvmc_packet_io io = {&frame, viaFrameAlloc, viaFrameFree, viaFrameSubmit};
+        struct chrome_xvmc_packet_io io = {&frame, viaFrameAlloc, viaFrameFree, viaFrameSubmit, viaFrameIdle, viaFrameRead};
         frame.packets = chrome_xvmc_packets_create(via->ChipId == PCI_CHIP_VT3259 ||
                                                   via->ChipId == PCI_CHIP_VT3364, &io);
         if (!frame.packets) { drm_bo_unmap(copy->scrn, bo); return -12; }
@@ -152,4 +195,250 @@ int viaNativeXvMCClear(ScrnInfoPtr scrn, ClientPtr client, XID id, int16_t x, in
     struct via_xvmc_composite copy = {.scrn=scrn, .dst_x=x, .dst_y=y, .width=width,
                                      .height=height, .clear=true, .color=color};
     return xddx_xvmc_access(scrn->pScreen, client, id, true, viaNativeXvMCCompositeVisit, &copy);
+}
+
+static ViaXvMCSurfacePriv *viaSubpictureRecord(VIAPtr via, XID id, unsigned *index)
+{
+    ViaXvMCSurfacePriv *record = NULL;
+    for (unsigned i = 0; i < VIA_XVMC_MAX_SURFACES; i++) {
+        if (via->xvmc.surfaces[i] != id) continue;
+        if (record || !via->xvmc.sPrivs[i]) return NULL;
+        record = via->xvmc.sPrivs[i];
+        *index = i;
+    }
+    return record;
+}
+static int viaSubpictureContext(ScrnInfoPtr scrn, XvMCContextPtr parent,
+                                struct via_native_xvmc_frame *frame,
+                                NXC_ViaXvMCContext *context, bool packets)
+{
+    VIAPtr via = VIAPTR(scrn);
+    if (!viaNativeVideoReady(via) || parent->pScreen != scrn->pScreen) return -13;
+    ViaXvMCContextPriv *private = NULL;
+    for (unsigned i = 0; i < VIA_XVMC_MAX_CONTEXTS; i++) {
+        if (via->xvmc.contexts[i] != parent->context_id) continue;
+        if (private) return -13;
+        private = via->xvmc.cPrivs[i];
+    }
+    XvPortRecPrivatePtr port = parent->port_priv;
+    viaPortPrivPtr video = port ? port->DevPriv.ptr : NULL;
+    ViaXvMCXVPriv *vx = video ? video->xvmc_priv : NULL;
+    ViaXvMCSAreaPriv *sarea = DRIGetSAREAPrivate(scrn->pScreen);
+    if (!private || !vx || !sarea || vx->xvmc_port < 0 ||
+        (unsigned)vx->xvmc_port >= sizeof(sarea->XvMCDisplaying)/sizeof(sarea->XvMCDisplaying[0])) return -13;
+    frame->scrn = scrn;
+    frame->agp = private->native_use_agp;
+    const struct xddx_services *services = xddx_current->sv;
+    frame->start = services->now_us(services->ctx);
+    *context = (NXC_ViaXvMCContext){.via=via, .xl=frame, .sarea=sarea,
+        .xvMCPort=(unsigned)vx->xvmc_port, .chipId=via->ChipId, .useAGP=frame->agp};
+    if (!packets) return 0;
+    if (!viaNativeXvMCIdle(via)) return -13;
+    if (frame->agp && (!via->exaDriverPtr || !via->exaDriverPtr->MarkSync ||
+                       !via->exaDriverPtr->WaitMarker)) return -13;
+    struct chrome_xvmc_packet_io io = {frame, viaFrameAlloc, viaFrameFree, viaFrameSubmit, viaFrameIdle, viaFrameRead};
+    frame->packets = chrome_xvmc_packets_create(via->ChipId == PCI_CHIP_VT3259 ||
+                                                via->ChipId == PCI_CHIP_VT3364, &io);
+    return frame->packets ? 0 : -12;
+}
+static int viaSubpictureFinish(struct via_native_xvmc_frame *frame, int status)
+{
+    if (!status && !frame->error && frame->packets) {
+        CARD32 marker = NXF_viaDMATimeStampLowLevel(frame);
+        NXF_setAGPSyncLowLevel(frame, frame->agp, marker);
+        if (NXF_syncXvMCLowLevel(frame, 8, 0, marker)) status = BadAccess;
+    }
+    chrome_xvmc_packets_destroy(frame->packets);
+    frame->packets = NULL;
+    if (frame->error) return frame->error;
+    return status ? -22 : (viaNativeVideoReady(VIAPTR(frame->scrn)) ? 0 : -13);
+}
+int viaNativeXvMCVideoOff(ScrnInfoPtr scrn, const uint32_t *expected)
+{
+    if (!scrn || !viaNativeVideoReady(VIAPTR(scrn))) return -13;
+    VIAPtr via = VIAPTR(scrn);
+    if (via->directRenderingType != DRI_1 || via->KMS) return -13;
+    bool pro = via->ChipId == PCI_CHIP_VT3259 || via->ChipId == PCI_CHIP_VT3364;
+    if (!via->pDRIInfo || !via->pDRIInfo->devPrivate) return -13;
+    VIADRIPtr dri = via->pDRIInfo->devPrivate;
+    struct via_native_xvmc_frame frame = {.scrn=scrn};
+    /* Both Pro chipsets are in the original context useAGP condition.
+     * The normal video buffer always uses PCI, independent of its decoder. */
+    frame.agp = pro && dri->ringBufActive;
+    if (frame.agp && (!via->exaDriverPtr || !via->exaDriverPtr->MarkSync ||
+                      !via->exaDriverPtr->WaitMarker)) return -13;
+    const struct xddx_services *services = xddx_current->sv;
+    frame.start = services->now_us(services->ctx);
+    struct chrome_xvmc_packet_io io = {&frame, viaFrameAlloc, viaFrameFree, viaFrameSubmit, viaFrameIdle, viaFrameRead};
+    frame.packets = chrome_xvmc_packets_create(pro, &io);
+    if (!frame.packets) return -12;
+    bool selected = true;
+    int error = viaFrameIdle(&frame);
+    if (!error && expected) error = chrome_xvmc_packets_subpicture_selected(frame.packets, *expected, &selected);
+    if (!error && selected) {
+        if (!error) error = chrome_xvmc_packets_subpicture_off(frame.packets);
+        if (!error) {
+            CARD32 marker = NXF_viaDMATimeStampLowLevel(&frame);
+            NXF_setAGPSyncLowLevel(&frame, frame.agp, marker);
+            if (NXF_syncXvMCLowLevel(&frame, 8, 0, marker)) error = frame.error ? frame.error : -13;
+        }
+        if (!error) {
+            bool disabled = false;
+            error = chrome_xvmc_packets_subpicture_disabled(frame.packets, &disabled);
+            if (!error && !disabled) error = -16;
+            if (!error) selected = false;
+        }
+    }
+    if (error) viaFrameFail(&frame, error);
+    /* No command is needed for an unselected BO. The enclosing original
+     * retirement guard already holds the owner and drained command ring. */
+    if (!selected && !error) {
+        chrome_xvmc_packets_destroy(frame.packets);
+        return viaNativeVideoReady(via) ? 0 : -13;
+    }
+    return viaSubpictureFinish(&frame, error ? BadAccess : Success);
+}
+struct via_subpicture_operation {
+    ScrnInfoPtr scrn;
+    const void *palette;
+    int status;
+};
+static int viaSubpictureVisit(ScreenPtr screen, void *child, bool subpicture, void *opaque)
+{
+    struct via_subpicture_operation *operation = opaque;
+    ScrnInfoPtr scrn = operation->scrn;
+    VIAPtr via = VIAPTR(scrn);
+    struct buffer_object *bo;
+    size_t extent;
+    int error = viaNativeXvMCBacking(scrn, screen, child, subpicture, &bo, &extent);
+    if (error) return error;
+    XvMCContextPtr parent = subpicture ? ((XvMCSubpicturePtr)child)->context : ((XvMCSurfacePtr)child)->context;
+    XID id = subpicture ? ((XvMCSubpicturePtr)child)->subpicture_id : ((XvMCSurfacePtr)child)->surface_id;
+    unsigned index = 0;
+    ViaXvMCSurfacePriv *record = viaSubpictureRecord(via, id, &index);
+    if (!record) return -13;
+    struct via_native_xvmc_frame frame = {0};
+    NXC_ViaXvMCContext context;
+    error = viaSubpictureContext(scrn, parent, &frame, &context, operation->palette != NULL);
+    if (error) return error;
+    NXC_ViaXvMCSubPicture private = {.privContext=&context, .srfNo=index, .offset=bo->offset,
+        .stride=stride(parent->width), .ia44=subpicture && ((XvMCSubpicturePtr)child)->xvimage_id == FOURCC_IA44};
+    NXC_XvMCSubpicture public = {.privData=&private};
+    NXC_Display display = {0};
+    int status;
+    if (operation->palette) {
+        status = NXC_XvMCSetSubpicturePalette(&display, &public, (unsigned char *)operation->palette);
+        /* Native calls return synchronously. Finish this original child's
+         * flush/sync path too, retaining the original fence/wait semantics. */
+        if (!status && !frame.error) status = NXC_XvMCFlushSubpicture(&display, &public);
+        if (!status && !frame.error) {
+            private.timeStamp = NXF_viaDMATimeStampLowLevel(&frame);
+            NXF_setAGPSyncLowLevel(&frame, frame.agp, private.timeStamp);
+            private.needsSync = 1;
+            status = NXC_XvMCSyncSubpicture(&display, &public);
+        }
+        error = viaSubpictureFinish(&frame, status);
+        if (!error && !display.error) memcpy(record->native_palette, private.palette, sizeof(private.palette));
+    } else if (subpicture) {
+        status = NXC_XvMCGetSubpictureStatus(&display, &public, &operation->status);
+        error = viaSubpictureFinish(&frame, status);
+    } else {
+        NXC_ViaXvMCSurface surface = {.privContext=&context, .srfNo=index};
+        NXC_XvMCSurface public_surface = {&surface};
+        status = NXC_XvMCGetSurfaceStatus(&display, &public_surface, &operation->status);
+        error = viaSubpictureFinish(&frame, status);
+    }
+    return display.error ? -13 : error;
+}
+int viaNativeXvMCPalette(ScrnInfoPtr scrn, ClientPtr client, XID id, const void *palette, size_t bytes)
+{
+    if (!scrn || !palette || bytes != 48) return -22;
+    struct via_subpicture_operation operation = {.scrn=scrn, .palette=palette};
+    return xddx_xvmc_access(scrn->pScreen, client, id, true, viaSubpictureVisit, &operation);
+}
+int viaNativeXvMCStatus(ScrnInfoPtr scrn, ClientPtr client, XID id, Bool subpicture, int *status)
+{
+    if (!scrn || !status) return -22;
+    struct via_subpicture_operation operation = {.scrn=scrn};
+    int error = xddx_xvmc_access(scrn->pScreen, client, id, subpicture != FALSE, viaSubpictureVisit, &operation);
+    if (!error) *status = operation.status;
+    return error;
+}
+
+struct via_blend_operation {
+    ScrnInfoPtr scrn;
+    XID source, subpicture;
+    const struct via_native_xvmc_blend *region;
+};
+static int viaBlendVisit(ScreenPtr screen, void *const *children, unsigned count, void *opaque)
+{
+    struct via_blend_operation *operation = opaque;
+    ScrnInfoPtr scrn = operation->scrn;
+    VIAPtr via = VIAPTR(scrn);
+    XvMCContextPtr parent = ((XvMCSurfacePtr)children[0])->context;
+    if ((parent->width & 1) || (parent->height & 1)) return -22;
+    NXC_ViaXvMCSurface surfaces[2] = {{0}};
+    NXC_XvMCSurface public_surfaces[2] = {{0}};
+    ViaXvMCSurfacePriv *target_record = NULL;
+    unsigned surface_count = operation->source ? 2 : 1;
+    for (unsigned i = 0; i < surface_count; i++) {
+        struct buffer_object *bo;
+        size_t extent;
+        int error = viaNativeXvMCBacking(scrn, screen, children[i], false, &bo, &extent);
+        if (error) return error;
+        unsigned index = 0;
+        ViaXvMCSurfacePriv *record = viaSubpictureRecord(via, ((XvMCSurfacePtr)children[i])->surface_id, &index);
+        if (!record) return -13;
+        if (!i) target_record = record;
+        surfaces[i] = (NXC_ViaXvMCSurface){.srfNo=index, .width=parent->width, .height=parent->height,
+            .yStride=stride(parent->width), .offsets={bo->offset, 0}};
+        public_surfaces[i].privData = &surfaces[i];
+    }
+    NXC_ViaXvMCSubPicture private = {0};
+    NXC_XvMCSubpicture public = {.privData=&private};
+    if (operation->subpicture) {
+        if (count != surface_count + 1) return -22;
+        struct buffer_object *bo;
+        size_t extent;
+        int error = viaNativeXvMCBacking(scrn, screen, children[surface_count], true, &bo, &extent);
+        if (error) return error;
+        unsigned index = 0;
+        ViaXvMCSurfacePriv *record = viaSubpictureRecord(via, operation->subpicture, &index);
+        if (!record) return -13;
+        private.offset=bo->offset; private.stride=stride(parent->width); private.srfNo=index;
+        private.ia44=((XvMCSubpicturePtr)children[surface_count])->xvimage_id==FOURCC_IA44;
+        memcpy(private.palette, record->native_palette, sizeof(private.palette));
+    }
+    struct via_native_xvmc_frame frame = {0};
+    NXC_ViaXvMCContext context;
+    int error = viaSubpictureContext(scrn, parent, &frame, &context, operation->source != 0);
+    if (error) return error;
+    for (unsigned i = 0; i < surface_count; i++) surfaces[i].privContext = &context;
+    private.privContext = &context;
+    NXC_Display display = {0};
+    const struct via_native_xvmc_blend *r = operation->region;
+    NXC_XvMCSubpicture *sub = operation->subpicture ? &public : NULL;
+    int status = operation->source ?
+        NXC_XvMCBlendSubpicture2(&display, &public_surfaces[1], &public_surfaces[0], sub,
+            r->sub_x, r->sub_y, r->sub_width, r->sub_height,
+            r->surface_x, r->surface_y, r->surface_width, r->surface_height) :
+        NXC_XvMCBlendSubpicture(&display, &public_surfaces[0], sub,
+            r->sub_x, r->sub_y, r->sub_width, r->sub_height,
+            r->surface_x, r->surface_y, r->surface_width, r->surface_height);
+    error = viaSubpictureFinish(&frame, status);
+    if (!error && !display.error)
+        target_record->native_subpicture = surfaces[0].privSubPic ? operation->subpicture : 0;
+    return display.error ? -13 : error;
+}
+int viaNativeXvMCBlend(ScrnInfoPtr scrn, ClientPtr client, XID source, XID target, XID subpicture,
+                      const struct via_native_xvmc_blend *region)
+{
+    if (!scrn || !target || !region) return -22;
+    XID ids[3] = {target, 0, 0};
+    bool types[3] = {false, false, false};
+    unsigned count = 1;
+    if (source) ids[count++] = source;
+    if (subpicture) { types[count] = true; ids[count++] = subpicture; }
+    struct via_blend_operation operation = {scrn, source, subpicture, region};
+    return xddx_xvmc_access_children(scrn->pScreen, client, ids, types, count, viaBlendVisit, &operation);
 }
