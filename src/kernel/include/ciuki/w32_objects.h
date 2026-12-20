@@ -9,6 +9,7 @@
 #include <ciuki/ledger.h>
 #include <ciuki/w32_diagnostics.h>
 #include <ciuki/cost_probe.h>
+#include <ciuki/kheap_limits.h>
 struct w32_diagnostic_state;
 struct w32_object;
 struct w32_process;
@@ -25,6 +26,14 @@ struct w32_file_profile {
     uint32_t kernel_ms, blocked_ms;
     uint64_t bytes, requested, seek_bytes, high_position;
     uint64_t hits, chain_steps, fat_reads, wait_us;
+    /* fx-gtatexconv: where the interval's reads landed ([win32]
+     * file-load-pattern): the last two distinct (offset, size) pairs read,
+     * most recent first, with their reads in this interval. The pairs
+     * survive the interval's reset, their counts do not. 32 bytes: the
+     * object stays in the kernel heap's 256-byte class ("object heap
+     * class" below). */
+    uint64_t pair_offset[2];
+    uint32_t pair_bytes[2], pair_reads[2];
 };
 /* Private cumulative file-service work across all threads and handles.
  * IRQ exclusion protects updates/snapshots; no allocation or VFS traversal. */
@@ -197,6 +206,12 @@ struct w32_object {
     } u;
 };
 _Static_assert(sizeof(struct w32_object) <= 512, "object budget");
+#if defined(__i386__)
+/* fx-gtatexconv: every object is one kernel heap block; on the target it
+ * stays in the 256-byte class with its header (204 bytes before the
+ * file-load pattern, 236 with it). A larger object doubles the block. */
+_Static_assert(sizeof(struct w32_object) + KHEAP_HEADER_BYTES <= 256, "object heap class");
+#endif
 void *w32_alloc(uint32_t bytes);
 void w32_free(void *p, uint32_t bytes);
 void w32_snapshot(struct w32_account *out);

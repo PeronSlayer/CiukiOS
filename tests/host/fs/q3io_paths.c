@@ -226,10 +226,13 @@ static void load_profile(uint32_t user) {
     struct w32_object *o=w32_lookup(client_thread,h,W32_OBJ_FILE); CHECK(o);
     o->u.file.profile.first_ms=fs_now_ms()-4000;
     (void)w32((struct ciuki_w32_file_args){.action=W32_F_SEEK,.handle=h,.low=123456});
-    CHECK(load_count==5 && strstr(load_lines[0],"at=window") && strstr(load_lines[0],"name=PAK0.PK3"));
+    CHECK(load_count==6 && strstr(load_lines[0],"at=window") && strstr(load_lines[0],"name=PAK0.PK3"));
     CHECK(strstr(load_lines[1],"seq=0 reads=1 seeks=2 bytes=512 requested=512 errors=0"));
     CHECK(strstr(load_lines[2],"seek_bytes=122944 high=123456"));
     CHECK(strstr(load_lines[4],"cache_hits=") && strstr(load_lines[4],"chain_steps=") && strstr(load_lines[4],"fat_reads="));
+    /* fx-gtatexconv: the read's place (SetFilePointer to 11, then 512 bytes). */
+    CHECK(strstr(load_lines[5],"[win32] file-load-pattern ") && strstr(load_lines[5],
+        "seq=0 last=11 last_bytes=512 last_reads=1 prev=0 prev_bytes=0 prev_reads=0"));
     (void)w32((struct ciuki_w32_file_args){.action=W32_F_READ,.handle=h,.buffer=user,.bytes=512});
     struct ciuki_w32_file_args bad={.action=W32_F_SEEK,.handle=h,.low=UINT32_MAX,.high=UINT32_MAX};
     CHECK(!w32_file_call(client_thread,&bad) && bad.error);
@@ -237,17 +240,20 @@ static void load_profile(uint32_t user) {
      * call the production close notification it normally dispatches. */
     w32_file_handle_close(client,o);
     close_handle(h);
-    CHECK(load_count==10 && strstr(load_lines[5],"at=close"));
-    CHECK(strstr(load_lines[6],"seq=1 reads=1 seeks=1 bytes=512 requested=512 errors=1"));
-    CHECK(strstr(load_lines[7],"seek_bytes=0 high=123968"));
+    CHECK(load_count==12 && strstr(load_lines[6],"at=close"));
+    CHECK(strstr(load_lines[7],"seq=1 reads=1 seeks=1 bytes=512 requested=512 errors=1"));
+    CHECK(strstr(load_lines[8],"seek_bytes=0 high=123968"));
+    CHECK(strstr(load_lines[11],"seq=1 last=123456 last_bytes=512 last_reads=1 prev=11 prev_bytes=512 prev_reads=0"));
     struct load_record maximum;
     memset(&maximum,0xff,sizeof(maximum));
     memset(maximum.name,'x',sizeof(maximum.name)-1); maximum.name[sizeof(maximum.name)-1]=0;
     load_count=0; load_publish(&maximum,"caller");
-    CHECK(load_count==5 && strstr(load_lines[0],"end_ms=4294967295"));
+    CHECK(load_count==6 && strstr(load_lines[0],"end_ms=4294967295"));
     CHECK(strstr(load_lines[1],"errors=4294967295") && strstr(load_lines[2],"high=18446744073709551615"));
     CHECK(strstr(load_lines[2],"drive=4294967295 file_id=18446744073709551615"));
     CHECK(strstr(load_lines[3],"blocked_ms=4294967295") && strstr(load_lines[4],"wait_us=18446744073709551615"));
+    CHECK(strstr(load_lines[5],"last=18446744073709551615 last_bytes=4294967295 last_reads=4294967295 "
+        "prev=18446744073709551615 prev_bytes=4294967295 prev_reads=4294967295"));
     puts("PASS fx-fslife file profiles: small reads/seeks, exact positions and bytes, periodic snapshot, close remainder, failed seek, bounded records");
 }
 static void process_profile(uint32_t user) {
@@ -279,11 +285,11 @@ static void process_profile(uint32_t user) {
     for (unsigned i=0;i<64;i++) if (handles[i]) handles[i]->u.file.profile.last_ms=v->last_ms;
     w32_file_load_poll();
     CHECK(process_count==4 && strstr(process_lines[0],"at=idle"));
-    CHECK(load_count==10 && strstr(load_lines[0],"at=idle") && strstr(load_lines[5],"at=idle"));
+    CHECK(load_count==12 && strstr(load_lines[0],"at=idle") && strstr(load_lines[6],"at=idle"));
     CHECK(strstr(process_lines[1],"reads=3 seeks=2 bytes=519 requested=532 errors=3"));
     CHECK(strstr(process_lines[2],"seek_bytes=10") && strstr(process_lines[3],"lookups="));
     w32_file_load_poll(); CHECK(process_count==4 && v->calls==calls); /* no reset or duplicate idle */
-    CHECK(load_count==10);
+    CHECK(load_count==12);
     (void)w32((struct ciuki_w32_file_args){.action=W32_F_READ,.handle=second,.buffer=user,.bytes=1});
     v->in_flight=1; v->last_ms=fs_now_ms()-1100;
     for (unsigned i=0;i<64;i++) if (handles[i]) handles[i]->u.file.profile.last_ms=v->last_ms;
@@ -296,8 +302,8 @@ static void process_profile(uint32_t user) {
     v->in_flight=0;
     w32_file_load_poll();
     CHECK(process_count==12 && strstr(process_lines[8],"at=idle"));
-    CHECK(load_count==15 && strstr(load_lines[10],"at=idle"));
-    w32_file_load_poll(); CHECK(process_count==12 && load_count==15);
+    CHECK(load_count==18 && strstr(load_lines[12],"at=idle"));
+    w32_file_load_poll(); CHECK(process_count==12 && load_count==18);
     client->w32->chunks[0]=0;
     close_handle(first); close_handle(second);
     w32_file_load_exit(client);

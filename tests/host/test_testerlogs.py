@@ -271,6 +271,37 @@ class TesterLogs(unittest.TestCase):
                                     text=True, env={**os.environ, "TMPDIR": temp}, check=True)
         self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
 
+    def test_gtatexconv_pattern_and_device_records_survive_the_filter(self):
+        """fx-gtatexconv: where a file's reads landed in an interval (one block read again or a scan) and the
+        IDirect3DDevice8 failures (the kernel's API names and numbers) reach the lead whole."""
+        lines = [
+            "[win32] file-load-pattern pid=50 file=12 seq=7 last=8390656 last_bytes=239616 last_reads=880 prev=0 "
+            "prev_bytes=0 prev_reads=0",
+            "[win32] file-load-pattern pid=4294967295 file=4294967295 seq=4294967295 last=18446744073709551615 "
+            "last_bytes=4294967295 last_reads=4294967295 prev=18446744073709551615 prev_bytes=4294967295 "
+            "prev_reads=4294967295",
+            "[win32] d3d-query pid=50 tid=79 version=8 api=CreateTexture adapter=0 args=1000100:9:15 result=8007000e "
+            "values=0:1:0:0",
+            "[win32] d3d-query pid=50 tid=79 version=8 api=LockRect adapter=0 args=2:10:0 result=8876086c "
+            "values=15:400040:1:0",
+            "[win32] d3d-query pid=50 tid=79 version=8 api=TestCooperativeLevel adapter=0 args=0:0:0 result=88760868 "
+            "values=1:0:0:0",
+            "[win32] d3d-query pid=50 tid=79 version=8 api=BeginScene adapter=0 args=0:0:0 result=8876086c "
+            "values=0:0:0:0",
+            "[win32] d3d-query pid=50 tid=79 version=8 api=Present adapter=0 args=0:0:0 result=88760868 "
+            "values=1:0:0:0",
+            "[win32] d3d-query pid=50 tid=79 version=8 api=Reset adapter=0 args=28001e0:17:2 result=88760868 "
+            "values=50:1:1:0",
+        ]
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-gtatexconv-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines) + "\n", capture_output=True,
+                                    text=True, env={**os.environ, "TMPDIR": temp}, check=True)
+        self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
+
     def test_gtad3d_round3_stop_records_survive_the_filter(self):
         """fx-gtad3d round 3 (items 2 and 3): why the watchdog ended a lease, the calls an ended process's threads
         were in, and the Savage stop's waits (the kernel's cause, call, wait and task names and numbers) reach the

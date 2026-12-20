@@ -41,6 +41,118 @@
      wined3d_mutex_lock();
 
      wined3d_streaming_buffer_cleanup(&device->vertex_buffer);
+@@ -3483,12 +3507,84 @@
+     return D3D_OK;
+ }
+
++/* CiukiOS (fx-gtatexconv): the device calls that decide whether a program's
++ * textures load and its frames reach the screen (a RenderWare texture
++ * dictionary is created as managed textures, written through LockRect and
++ * read back through LockRect on its way to a converted image; every frame is
++ * BeginScene and Present, with TestCooperativeLevel and Reset around a lost
++ * device). Each failure, and each answer of TestCooperativeLevel that is not
++ * D3D_OK, is one bounded record (directx.c d3d8_ciuki_device_failure);
++ * successful calls are not recorded. */
++static DWORD d3d8_ciuki_size(UINT width, UINT height)
++{
++    return (width > 0xffff ? 0xffff : width) << 16 | (height > 0xffff ? 0xffff : height);
++}
++
++static HRESULT WINAPI d3d8_ciuki_TestCooperativeLevel(IDirect3DDevice8 *iface)
++{
++    struct d3d8_device *device = impl_from_IDirect3DDevice8(iface);
++    HRESULT hr = d3d8_device_TestCooperativeLevel(iface);
++
++    if (hr != D3D_OK)
++        d3d8_ciuki_device_failure("TestCooperativeLevel", device->adapter_ordinal, 0, 0, 0, hr,
++                device->device_state, 0, 0, 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d8_ciuki_Reset(IDirect3DDevice8 *iface, D3DPRESENT_PARAMETERS *present_parameters)
++{
++    struct d3d8_device *device = impl_from_IDirect3DDevice8(iface);
++    HRESULT hr = d3d8_device_Reset(iface, present_parameters);
++    const D3DPRESENT_PARAMETERS *p = present_parameters;
++
++    if (FAILED(hr))
++        d3d8_ciuki_device_failure("Reset", device->adapter_ordinal,
++                p ? d3d8_ciuki_size(p->BackBufferWidth, p->BackBufferHeight) : 0, p ? p->BackBufferFormat : 0,
++                p ? (DWORD)p->Windowed << 16 | (p->SwapEffect & 0xffff) : 0, hr,
++                p ? p->AutoDepthStencilFormat : 0, p ? p->BackBufferCount : 0, device->device_state, 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d8_ciuki_Present(IDirect3DDevice8 *iface, const RECT *src_rect,
++        const RECT *dst_rect, HWND dst_window_override, const RGNDATA *dirty_region)
++{
++    struct d3d8_device *device = impl_from_IDirect3DDevice8(iface);
++    HRESULT hr = d3d8_device_Present(iface, src_rect, dst_rect, dst_window_override, dirty_region);
++
++    if (FAILED(hr))
++        d3d8_ciuki_device_failure("Present", device->adapter_ordinal, !!src_rect, !!dst_rect,
++                !!dst_window_override, hr, device->device_state, 0, 0, 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d8_ciuki_CreateTexture(IDirect3DDevice8 *iface, UINT width, UINT height, UINT levels,
++        DWORD usage, D3DFORMAT format, D3DPOOL pool, IDirect3DTexture8 **texture)
++{
++    struct d3d8_device *device = impl_from_IDirect3DDevice8(iface);
++    HRESULT hr = d3d8_device_CreateTexture(iface, width, height, levels, usage, format, pool, texture);
++
++    if (FAILED(hr))
++        d3d8_ciuki_device_failure("CreateTexture", device->adapter_ordinal, d3d8_ciuki_size(width, height),
++                levels, format, hr, usage, pool, device->device_state, 0);
++    return hr;
++}
++
++static HRESULT WINAPI d3d8_ciuki_BeginScene(IDirect3DDevice8 *iface)
++{
++    struct d3d8_device *device = impl_from_IDirect3DDevice8(iface);
++    HRESULT hr = d3d8_device_BeginScene(iface);
++
++    if (FAILED(hr))
++        d3d8_ciuki_device_failure("BeginScene", device->adapter_ordinal, 0, 0, 0, hr, device->device_state, 0, 0, 0);
++    return hr;
++}
++
+ static const struct IDirect3DDevice8Vtbl d3d8_device_vtbl =
+ {
+     d3d8_device_QueryInterface,
+     d3d8_device_AddRef,
+     d3d8_device_Release,
+-    d3d8_device_TestCooperativeLevel,
++    d3d8_ciuki_TestCooperativeLevel, /* CiukiOS (fx-gtatexconv) */
+     d3d8_device_GetAvailableTextureMem,
+     d3d8_device_ResourceManagerDiscardBytes,
+     d3d8_device_GetDirect3D,
+@@ -3499,13 +3595,13 @@
+     d3d8_device_SetCursorPosition,
+     d3d8_device_ShowCursor,
+     d3d8_device_CreateAdditionalSwapChain,
+-    d3d8_device_Reset,
+-    d3d8_device_Present,
++    d3d8_ciuki_Reset, /* CiukiOS (fx-gtatexconv) */
++    d3d8_ciuki_Present, /* CiukiOS (fx-gtatexconv) */
+     d3d8_device_GetBackBuffer,
+     d3d8_device_GetRasterStatus,
+     d3d8_device_SetGammaRamp,
+     d3d8_device_GetGammaRamp,
+-    d3d8_device_CreateTexture,
++    d3d8_ciuki_CreateTexture, /* CiukiOS (fx-gtatexconv) */
+     d3d8_device_CreateVolumeTexture,
+     d3d8_device_CreateCubeTexture,
+     d3d8_device_CreateVertexBuffer,
+@@ -3519,7 +3615,7 @@
+     d3d8_device_SetRenderTarget,
+     d3d8_device_GetRenderTarget,
+     d3d8_device_GetDepthStencilSurface,
+-    d3d8_device_BeginScene,
++    d3d8_ciuki_BeginScene, /* CiukiOS (fx-gtatexconv) */
+     d3d8_device_EndScene,
+     d3d8_device_Clear,
+     d3d8_device_SetTransform,
 --- a/dlls/d3d8/swapchain.c
 +++ b/dlls/d3d8/swapchain.c
 @@ -97,8 +97,13 @@
@@ -7280,7 +7392,7 @@
      if (!(object = calloc(1, sizeof(*object))))
          return E_OUTOFMEMORY;
 
-@@ -449,6 +467,212 @@
+@@ -449,6 +467,223 @@
      return D3D_OK;
  }
 
@@ -7372,6 +7484,17 @@
 +    }
 +    *p = 0;
 +    diag("d3d-query", "d3d8.dll", detail);
++}
++
++/* CiukiOS (fx-gtatexconv): a failed device call, or a device that is not
++ * D3D_OK, in the same bounded records as a deciding adapter answer: once per
++ * distinct call, arguments and result (device.c, texture.c). GTA III's
++ * first-run texture conversion on the T23 (upd14j, boot 197) stopped
++ * partway with no record of the texture and frame calls that decide it. */
++void d3d8_ciuki_device_failure(const char *api, UINT adapter, DWORD a0, DWORD a1, DWORD a2, HRESULT hr,
++        DWORD v0, DWORD v1, DWORD v2, DWORD v3)
++{
++    d3d8_ciuki_query(api, TRUE, adapter, a0, a1, a2, hr, v0, v1, v2, v3);
 +}
 +
 +static UINT WINAPI d3d8_ciuki_GetAdapterCount(IDirect3D8 *iface)
@@ -7493,7 +7616,7 @@
  static const struct IDirect3D8Vtbl d3d8_vtbl =
  {
      /* IUnknown */
-@@ -457,20 +681,36 @@
+@@ -457,20 +692,36 @@
      d3d8_Release,
      /* IDirect3D8 */
      d3d8_RegisterSoftwareDevice,
@@ -7541,7 +7664,7 @@
  BOOL d3d8_init(struct d3d8 *d3d8)
  {
      DWORD flags = WINED3D_LEGACY_DEPTH_BIAS | WINED3D_HANDLE_RESTORE
-@@ -483,8 +723,16 @@
+@@ -483,8 +734,16 @@
      d3d8->IDirect3D8_iface.lpVtbl = &d3d8_vtbl;
      d3d8->refcount = 1;
 
@@ -7560,7 +7683,7 @@
          wined3d_mutex_unlock();
 --- a/dlls/d3d8/d3d8_private.h
 +++ b/dlls/d3d8/d3d8_private.h
-@@ -58,6 +58,7 @@
+@@ -58,9 +58,13 @@
      struct wined3d *wined3d;
      struct wined3d_output **wined3d_outputs;
      unsigned int wined3d_output_count;
@@ -7568,6 +7691,12 @@
  };
 
  BOOL d3d8_init(struct d3d8 *d3d8);
++/* CiukiOS (fx-gtatexconv): directx.c, the device calls' failure records. */
++void d3d8_ciuki_device_failure(const char *api, UINT adapter, DWORD a0, DWORD a1, DWORD a2, HRESULT hr,
++        DWORD v0, DWORD v1, DWORD v2, DWORD v3);
+
+ /*****************************************************************************
+  * IDirect3DDevice8 implementation structure
 --- a/dlls/d3d8/surface.c
 +++ b/dlls/d3d8/surface.c
 @@ -76,6 +76,9 @@
@@ -7634,6 +7763,29 @@
 
      TRACE("Created surface %p.\n", surface);
      return surface;
+--- a/dlls/d3d8/texture.c
++++ b/dlls/d3d8/texture.c
+@@ -325,6 +325,20 @@
+         hr = IDirect3DSurface8_LockRect(&surface_impl->IDirect3DSurface8_iface, locked_rect, rect, flags);
+     wined3d_mutex_unlock();
+
++    /* CiukiOS (fx-gtatexconv): a failed level lock, one bounded record
++     * (directx.c d3d8_ciuki_device_failure): the level, the flags, whether
++     * a rectangle was given, and the level's format, size, pool and usage
++     * (zero for a level that does not exist). */
++    if (FAILED(hr))
++    {
++        D3DSURFACE_DESC desc;
++
++        memset(&desc, 0, sizeof(desc));
++        IDirect3DTexture8_GetLevelDesc(iface, level, &desc);
++        d3d8_ciuki_device_failure("LockRect", texture->parent_device->adapter_ordinal, level, flags, !!rect, hr,
++                desc.Format, (desc.Width > 0xffff ? 0xffff : desc.Width) << 16
++                | (desc.Height > 0xffff ? 0xffff : desc.Height), desc.Pool, desc.Usage);
++    }
+     return hr;
+ }
+
 --- a/dlls/d3d9/directx.c
 +++ b/dlls/d3d9/directx.c
 @@ -260,6 +260,9 @@

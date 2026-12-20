@@ -1888,3 +1888,48 @@ Sizes and bases are unchanged; `d3d8.dll` (`8beed3ba…`), `d3d9.dll`
   `wined3d.dll` `1514d03c7ea097f0139015fff3524b80d41819c962901944f0e19b7369cb1a4f`
   (size and base unchanged); `d3d8.dll`, `d3d9.dll` and `ddraw.dll`
   unchanged. `runtime_qualified` stays false.
+
+## fx-gtatexconv changes (2026-12-20): the IDirect3DDevice8 failures recorded
+
+Same zero-fuzz patch; only `d3d8.dll` changes. GTA III's first-run texture
+conversion on the T23 (upd14j, boot 197) stopped partway while its
+streaming thread kept reading `gta3.img`, and the log had no record of the
+device calls that decide whether a RenderWare texture dictionary loads
+(managed textures created, written and read back through `LockRect`) or a
+frame reaches the screen. `docs/validation/fx-gtatexconv.md`.
+
+- `d3d8/directx.c`: `d3d8_ciuki_device_failure()`, a deciding
+  `d3d8_ciuki_query` record (same per-process slots and deduplication:
+  one record per distinct call, arguments and result).
+- `d3d8/device.c`: the vtable's `TestCooperativeLevel`, `Reset`, `Present`,
+  `CreateTexture` and `BeginScene` entries are thin wrappers around the
+  upstream methods; a failed HRESULT (or a `TestCooperativeLevel` answer
+  other than `D3D_OK`) is recorded with its arguments as numbers
+  (`CreateTexture`: width<<16|height, levels, format; values usage, pool,
+  device state). Successful calls are not recorded; the upstream methods are
+  unchanged.
+- `d3d8/texture.c` (new section): a failed `IDirect3DTexture8::LockRect`
+  records the level, flags, whether a rectangle was given, and the level's
+  format, size, pool and usage (zero for a level that does not exist).
+- `d3d8/d3d8_private.h`: the declaration.
+- The kernel's `d3d-query` table (`src/kernel/proc/win32/diagnostics.c`)
+  names the six calls; each such record is a deciding answer.
+
+Regression: `tests/host/win32/d3d9` `--rwconv` (`rwconv.c`): GTA III's
+device and conversion sequence sends no device-failure record; a refused
+P8 `CreateTexture` (twice: one record), a lock of a missing level and a
+nested `BeginScene` each send one record with their arguments. The
+`d3d8/device.c`, `directx.c` and `d3d8_private.h` sections were regenerated
+with `diff -u` (blank context lines without their space, as in the rest of
+the patch); `texture.c` is new after `surface.c`; every other section is
+byte-identical. Applied with `patch --batch --fuzz=0 -p1` to a pristine
+copy, the whole patch reproduces the prepared tree (`test_recipe`
+`test_prepared_tree_is_exactly_the_archive_plus_documented_patch`). Patch
+`c5d6ff1905fae66431839b3806889b75b9c72fd81d79a20c6ad6cda02c2c8c77`
+-> `277c10f182366a22f8ff1fd6073eae135f4cb4717669479a85af19591ba7cc53`. Two
+builds (the second from a fresh archive extraction and the patch) gave
+byte-identical PEs; `--record` wrote `config/wine9-d3d.json`: recipe
+`04696d2e13d49a0a8f19b808e59f2d212ba2330edfd55a50d29d5982f6ddd53a`;
+`d3d8.dll` `ea953693858a2ee186f135e61fa68e78e1294508e786a67e5cc248dc3efd4718`
+(size and base unchanged); `wined3d.dll`, `d3d9.dll` and `ddraw.dll`
+unchanged. `runtime_qualified` stays false.

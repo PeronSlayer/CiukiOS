@@ -543,6 +543,9 @@ int d3d_ddraw_first;
 /* fx-d3dsav round 14: the upstream backport regressions (backport.c). */
 extern void backport7(void),backport8(void),backport9(void);
 int d3d_backport_mode;
+/* fx-gtatexconv: GTA III's first-run texture conversion on D3D8 (rwconv.c). */
+extern void rwconv8(void);
+int d3d_rwconv_mode,d3d_rwconv_draw;
 /* One calloc of d3d_calloc_fail_size bytes fails (the link wraps calloc). */
 extern void *__real_calloc(size_t,size_t);
 size_t d3d_calloc_fail_size;
@@ -588,6 +591,8 @@ int main(int argc,char **argv) {
         else if(!strcmp(argv[i],"--public-present"))d3d_public_present=1;
         else if(!strcmp(argv[i],"--provider-resources"))d3d_provider_resources=1;
         else if(!strcmp(argv[i],"--backport"))d3d_backport_mode=1; /* fx-d3dsav round 14 */
+        else if(!strcmp(argv[i],"--rwconv"))d3d_rwconv_mode=1; /* fx-gtatexconv */
+        else if(!strcmp(argv[i],"--rwconv-draw"))d3d_rwconv_mode=d3d_rwconv_draw=1;
         else if(!strncmp(argv[i],"--texture=",10))d3d_texture_format=strtoul(argv[i]+10,NULL,0);
         else if(!strncmp(argv[i],"--depth=",8))d3d_depth_format=strtoul(argv[i]+8,NULL,0);
         else if(!strncmp(argv[i],"--mode=",7)) {
@@ -619,6 +624,7 @@ int main(int argc,char **argv) {
     else if(d3d_caps_mode_change) { if(version==7)caps_mode_change7();else if(version==8)caps_mode_change8();else {assert(version==9);caps_mode_change9();} }
     else if(d3d_ddraw_first) { assert(version==7);ddraw_first(); }
     else if(d3d_probe_cost) { if(version==7)probe_cost7();else if(version==8)probe_cost8();else {assert(version==9);probe_cost9();} }
+    else if(d3d_rwconv_mode) { assert(version==8);rwconv8(); }
     else if(d3d_backport_mode) { if(version==7)backport7();else if(version==8)backport8();else {assert(version==9);backport9();} }
     else if(version==5)scene5();else if(version==6)scene6();else if(version==7)scene7();else if(version==8)scene8();else {assert(version==9);scene9();}
     d3d_native_surface_close(1);

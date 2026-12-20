@@ -461,6 +461,17 @@ static void d3d_query_records(void){
          "version=9 api=CreateDevice adapter=0 args=1:40:16 result=00000000 values=280:1e0:1:50"},
         {"d3d-query check=GetAdapterIdentifier:1:2:0:0:0:53338d03:ffffffff:40014:a0d79 module=d3d9.dll",
          "version=9 api=GetAdapterIdentifier adapter=1 args=2:0:0 result=00000000 values=53338d03:ffffffff:40014:a0d79"},
+        /* fx-gtatexconv: the IDirect3DDevice8 failures (d3d8 device.c and texture.c, platform patch
+         * d3d8_ciuki_device_failure): a 256x256 A8R8G8B8 managed texture, a read-only lock of its
+         * level 2, a lost device. */
+        {"d3d-query check=CreateTexture:0:1000100:9:15:8007000e:0:1:0:0 module=d3d8.dll",
+         "version=8 api=CreateTexture adapter=0 args=1000100:9:15 result=8007000e values=0:1:0:0"},
+        {"d3d-query check=LockRect:0:2:10:0:8876086c:15:400040:1:0 module=d3d8.dll",
+         "version=8 api=LockRect adapter=0 args=2:10:0 result=8876086c values=15:400040:1:0"},
+        {"d3d-query check=TestCooperativeLevel:0:0:0:0:88760868:1:0:0:0 module=d3d8.dll",
+         "version=8 api=TestCooperativeLevel adapter=0 args=0:0:0 result=88760868 values=1:0:0:0"},
+        {"d3d-query check=Present:0:0:0:0:88760868:1:0:0:0 module=d3d8.dll",
+         "version=8 api=Present adapter=0 args=0:0:0 result=88760868 values=1:0:0:0"},
     };
     for(unsigned i=0;i<sizeof(cases)/sizeof(*cases);i++){
         diagnostic_log[0]=0;strcpy((char *)a.payload,cases[i][0]);w32_diagnostic_record(t,&a);
@@ -501,6 +512,7 @@ static void d3d_query_records(void){
         "d3d-query check=CheckDeviceFormat:0:1:16:%x:8876086a:1:3:0:0 module=d3d8.dll",
         "d3d-query check=GetAdapterModeCount:%x:0:0:0:0:0:0:0:0 module=d3d9.dll",
         "d3d-query check=GetAdapterCount:0:0:0:%x:0:0:0:0:0 module=d3d9.dll",
+        "d3d-query check=BeginScene:0:0:0:%x:8876086c:0:0:0:0 module=d3d8.dll", /* fx-gtatexconv */
     };
     static const char *const routine[]={
         "d3d-query check=CheckDeviceFormat:0:1:16:%x:0:1:3:0:0 module=d3d8.dll",
@@ -510,7 +522,7 @@ static void d3d_query_records(void){
     for(unsigned i=0;i<20;i++){
         diagnostic_log[0]=0;snprintf((char *)a.payload,sizeof(a.payload),routine[i%2],i);w32_diagnostic_record(t,&a);
         CHECK(!diagnostic_log[0]);
-        diagnostic_log[0]=0;snprintf((char *)a.payload,sizeof(a.payload),deciding[i%5],i);w32_diagnostic_record(t,&a);
+        diagnostic_log[0]=0;snprintf((char *)a.payload,sizeof(a.payload),deciding[i%(sizeof(deciding)/sizeof(*deciding))],i);w32_diagnostic_record(t,&a);
         CHECK((i<16)==!!strstr(diagnostic_log,"[win32] d3d-query pid="));
         kept+=!!diagnostic_log[0];
     }

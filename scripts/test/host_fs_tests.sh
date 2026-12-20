@@ -962,6 +962,15 @@ group_q3io() {
 python3 -B tests/host/fs/q3io.py
 }
 host_run_group q3io group_q3io
+group_gtaimg() {
+# fx-gtatexconv: GTA III's CdStream reads of GTA3.IMG (one-sector probe,
+# overlapped ReadFile at OVERLAPPED offsets, the same block again, the
+# TXD.IMG writer interleaved) exact at every offset on 4 KiB and 512-byte
+# clusters, warm and evicting caches; the [win32] file-load-pattern record
+# of a scan and of one block read again.
+python3 -B tests/host/fs/gtaimg.py
+}
+host_run_group gtaimg group_gtaimg
 group_q3kernel() {
 # fx-q3kernel: the VISE installer's file calls per call kind (CreateDirectory,
 # GetFileAttributes, SetFilePointer, ReadFile, CreateFile, WriteFile, flush,

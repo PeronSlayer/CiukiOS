@@ -477,7 +477,23 @@ static void load_take_locked(struct w32_object *o, struct load_record *out) {
     out->name[i]=c>32 && c<127 ? (char)c : '_';
   }
   out->name[i]=0;
-  *v=(struct w32_file_profile){.sequence=v->sequence+1};
+  *v=(struct w32_file_profile){.sequence=v->sequence+1,
+    .pair_offset={v->pair_offset[0],v->pair_offset[1]},.pair_bytes={v->pair_bytes[0],v->pair_bytes[1]}};
+}
+/* fx-gtatexconv: one read's offset and size in the interval's pattern
+ * (struct w32_file_profile). GTA III's streaming thread read gta3.img at
+ * OVERLAPPED offsets for minutes on the T23 (upd14j, boot 197): about 880
+ * reads and 210 MB per 4 s, more than the whole archive, and the totals
+ * could not tell one file read again from a progressing scan. Constant
+ * work and memory per read. */
+static void load_pattern_locked(struct w32_file_profile *v, uint64_t offset, uint32_t bytes) {
+  if (v->pair_offset[0]!=offset || v->pair_bytes[0]!=bytes) {
+    uint64_t other=v->pair_offset[1]; uint32_t other_bytes=v->pair_bytes[1], other_reads=v->pair_reads[1];
+    bool known=other==offset && other_bytes==bytes;
+    v->pair_offset[1]=v->pair_offset[0]; v->pair_bytes[1]=v->pair_bytes[0]; v->pair_reads[1]=v->pair_reads[0];
+    v->pair_offset[0]=offset; v->pair_bytes[0]=bytes; v->pair_reads[0]=known ? other_reads : 0;
+  }
+  v->pair_reads[0]++;
 }
 /* One ReadFile or SetFilePointer in the object's interval totals; the VFS
  * namespace is held. PREVIOUS and RECORD are published after the unlock. */
@@ -502,6 +518,7 @@ static void load_account_locked(struct process *p, struct w32_object *o, const s
   if (error) v->errors++;
   if (a->action==W32_F_READ) {
     v->reads++; v->requested+=a->bytes; v->bytes+=a->result;
+    load_pattern_locked(v,a->flags&0x10000u ? (uint64_t)a->high<<32|a->low : load_position,a->bytes);
     const struct vfs_request *request=fs_request_current();
     const struct fs_read_evidence *r=request ? request->read_evidence : 0;
     if (r) { v->hits+=r->hits; v->chain_steps+=r->chain_steps; v->fat_reads+=r->fat_reads; }
@@ -543,6 +560,15 @@ static void load_publish(const struct load_record *r, const char *why) {
   ksnprintf(line,sizeof(line),"[win32] file-load-cache pid=%u file=%u seq=%u cache_hits=%llu chain_steps=%llu fat_reads=%llu wait_us=%llu",
     v->pid,r->file,v->sequence,(unsigned long long)v->hits,
     (unsigned long long)v->chain_steps,(unsigned long long)v->fat_reads,(unsigned long long)v->wait_us);
+  load_line(line);
+  /* fx-gtatexconv: where the reads landed, for an interval with reads:
+   * the last two distinct (offset, size) pairs and their reads in the
+   * interval. One block read again: last_reads near reads; two blocks in
+   * turn: last_reads + prev_reads near reads; a scan: last_reads 1. */
+  if (!v->reads) return;
+  ksnprintf(line,sizeof(line),"[win32] file-load-pattern pid=%u file=%u seq=%u last=%llu last_bytes=%u last_reads=%u prev=%llu prev_bytes=%u prev_reads=%u",
+    v->pid,r->file,v->sequence,(unsigned long long)v->pair_offset[0],v->pair_bytes[0],v->pair_reads[0],
+    (unsigned long long)v->pair_offset[1],v->pair_bytes[1],v->pair_reads[1]);
   load_line(line);
 }
 void w32_find_destroy(struct w32_object *o) {
