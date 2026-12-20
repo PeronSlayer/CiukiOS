@@ -9,6 +9,7 @@
 #include <ciuki/ledger.h>
 #include <ciuki/w32_diagnostics.h>
 #include <ciuki/cost_probe.h>
+#include <ciuki/kheap_limits.h>
 struct w32_diagnostic_state;
 struct w32_object;
 struct w32_process;
@@ -25,6 +26,14 @@ struct w32_file_profile {
     uint32_t kernel_ms, blocked_ms;
     uint64_t bytes, requested, seek_bytes, high_position;
     uint64_t hits, chain_steps, fat_reads, wait_us;
+    /* fx-gtatexconv: where the interval's reads landed ([win32]
+     * file-load-pattern): the last two distinct (offset, size) pairs read,
+     * most recent first, with their reads in this interval. The pairs
+     * survive the interval's reset, their counts do not. 32 bytes: the
+     * object stays in the kernel heap's 256-byte class ("object heap
+     * class" below). */
+    uint64_t pair_offset[2];
+    uint32_t pair_bytes[2], pair_reads[2];
 };
 /* Private cumulative file-service work across all threads and handles.
  * IRQ exclusion protects updates/snapshots; no allocation or VFS traversal. */
@@ -40,6 +49,7 @@ struct w32_account {
     uint32_t objects, handles, sections, views, pages, cow_credits, messages, apcs, endpoints;
     uint32_t metadata_bytes, private_bytes;
 };
+#define W32_CREATE_SLOTS 16u /* fx-gtatexconv round 2: distinct paths per process with a file-create record */
 struct w32_handle_entry {
     struct w32_object *object;
     uint32_t access;
@@ -97,6 +107,13 @@ struct w32_process {
     void *ldr_source;
     bool start_reported;
     struct w32_file_totals file_totals;
+    /* fx-gtatexconv round 2: the "[win32] file-create" records (files.c) of
+     * the files the program created or truncated in its own folder: the
+     * path hashes and create counts of up to W32_CREATE_SLOTS distinct
+     * paths, then one file-create-limit record. */
+    uint32_t create_keys[W32_CREATE_SLOTS], create_counts[W32_CREATE_SLOTS];
+    uint32_t create_paths;
+    bool create_limited;
     /* f5-19b P6: group ledger reference (members only), the host record (the
      * group's Win16 host only) and the attached flag (a PE child the host
      * spawned with W32_SPAWN_WIN16_ATTACH: it dies with an abnormal host end). */
@@ -188,6 +205,11 @@ struct w32_object {
         struct {
             struct file_description *description;
             uint32_t access, share;
+            /* fx-gtatexconv round 2: opened with FILE_FLAG_OVERLAPPED (NT's
+             * file object without FO_SYNCHRONOUS_IO): a positioned read or
+             * write leaves the file pointer alone. A synchronous object's
+             * positioned I/O moves it to offset + bytes (files.c). */
+            bool overlapped;
             uint32_t comm_timeouts[5], comm_mask, comm_outputs;
             struct w32_file_profile profile;
         } file;
@@ -197,6 +219,13 @@ struct w32_object {
     } u;
 };
 _Static_assert(sizeof(struct w32_object) <= 512, "object budget");
+#if defined(__i386__)
+/* fx-gtatexconv: every object is one kernel heap block; on the target it
+ * stays in the 256-byte class with its header (204 bytes before the
+ * file-load pattern, 236 with it, 240 with round 2's overlapped flag). A
+ * larger object doubles the block. */
+_Static_assert(sizeof(struct w32_object) + KHEAP_HEADER_BYTES <= 256, "object heap class");
+#endif
 void *w32_alloc(uint32_t bytes);
 void w32_free(void *p, uint32_t bytes);
 void w32_snapshot(struct w32_account *out);

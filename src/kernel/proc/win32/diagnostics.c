@@ -472,10 +472,14 @@ static void demand_lost(struct proc_thread *t,struct w32_diagnostic_state *s){
  * entry stands for opengl32's ciukigl-*.dll family modules). */
 static const char *const trace_graphics[]={"ddraw.dll","wineddraw.dll","d3dim.dll","d3dim700.dll","d3d8.dll",
                                            "d3d9.dll","wined3d.dll","opengl32.dll","ciukigl"};
-/* fx-gtad3d round 2: the IDirect3D8/9 queries a d3d-query record names. */
+/* fx-gtad3d round 2: the IDirect3D8/9 queries a d3d-query record names.
+ * fx-gtatexconv: then the IDirect3DDevice8 calls d3d8.dll records when they
+ * fail (d3d8 device.c and texture.c, third_party/wine9-d3d), TestCooperativeLevel
+ * when it is not D3D_OK; each of those is a deciding answer (a failed HRESULT). */
 static const char *const d3d_query_apis[]={"GetAdapterCount","GetAdapterIdentifier","GetAdapterModeCount",
     "EnumAdapterModes","GetAdapterDisplayMode","CheckDeviceType","CheckDeviceFormat",
-    "CheckDeviceMultiSampleType","CheckDepthStencilMatch","GetDeviceCaps","CreateDevice"};
+    "CheckDeviceMultiSampleType","CheckDepthStencilMatch","GetDeviceCaps","CreateDevice",
+    "CreateTexture","LockRect","BeginScene","Present","Reset","TestCooperativeLevel"};
 /* fx-gtamenu: the DirectInput device calls a dinput record names
  * (sdk/win32/input/directinput.c di_record_names). */
 static const char *const dinput_apis[]={"CreateDevice","SetDataFormat","SetCooperativeLevel","Acquire",

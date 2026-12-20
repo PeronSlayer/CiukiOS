@@ -312,7 +312,19 @@ static BOOL io(HANDLE h, void *data, DWORD n, DWORD *done, OVERLAPPED *ov,
   if (done)
     *done = a.result;
   if (ov) {
-    ov->internal = ok ? 0 : 0xc0070000u | (GetLastError() & 65535);
+    /* fx-gtatexconv round 2: a positioned read at or after the end of the
+     * file (the kernel answers ERROR_HANDLE_EOF with 0 bytes) completes with
+     * STATUS_END_OF_FILE, InternalHigh 0 and the event set, as Windows'
+     * synchronous-handle read does (Wine 10.0 ntdll/tests/file.c
+     * test_read_write); GetOverlappedResult then answers FALSE with
+     * ERROR_HANDLE_EOF and 0 bytes, as for a Windows read that pended
+     * (kernel32/tests/file.c test_overlapped_read). Windows XP's overlapped
+     * handle fails such a read at once, as here, but leaves Internal at
+     * STATUS_PENDING and the event reset, a state in which GetOverlappedResult
+     * waits for ever; the completed state above is the one every caller can
+     * use. */
+    DWORD error = ok ? 0 : GetLastError();
+    ov->internal = ok ? 0 : op == W32_F_READ && error == 38 ? 0xc0000011u : 0xc0070000u | (error & 65535);
     ov->internal_high = a.result;
     if (ov->event) {
       struct ciuki_w32_object_args e = {.header = {1, sizeof(e), W32_OBJECT, 0},
@@ -353,7 +365,10 @@ BOOL W32API GetOverlappedResult(HANDLE h, OVERLAPPED *ov, DWORD *done,
   }
   if (k32_overlapped_result) return k32_overlapped_result(ov, done, wait);
   if (ov->internal) {
-    if(ov->internal==0x80000005u)*done=(DWORD)ov->internal_high;
+    /* Every completed status reports InternalHigh (Wine 10.0 kernelbase
+     * GetOverlappedResultEx, npipe.c k32_overlapped_result): 0 for
+     * STATUS_END_OF_FILE (fx-gtatexconv round 2). */
+    if(ov->internal!=259)*done=(DWORD)ov->internal_high;
     SetLastError(ov->internal == 259 ? 996 : k32_io_error(ov->internal));
     return 0;
   }

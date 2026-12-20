@@ -36756,6 +36756,7 @@
     "src/kernel/include/ciuki/w32_objects.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["8ebfe6c70bf7f575964db5d75d8aa42bd33924785a36980ed05a4a035079e0f0", [31]],
          ["09555a58d07aef6512e7dbabee7691894986d2a840313df6e04d606ebf985a82", [252]],
          ["bf29874bcec59e1e436811e2da3f393f0116519a7ab0bed22577215568f8d97c", [250]],
          ["8183249fc3e994b400b0b8ab24c2043fe1b05e5c35f6dcbd79cdb2cac896166d", [208]],

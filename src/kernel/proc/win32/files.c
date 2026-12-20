@@ -477,7 +477,23 @@ static void load_take_locked(struct w32_object *o, struct load_record *out) {
     out->name[i]=c>32 && c<127 ? (char)c : '_';
   }
   out->name[i]=0;
-  *v=(struct w32_file_profile){.sequence=v->sequence+1};
+  *v=(struct w32_file_profile){.sequence=v->sequence+1,
+    .pair_offset={v->pair_offset[0],v->pair_offset[1]},.pair_bytes={v->pair_bytes[0],v->pair_bytes[1]}};
+}
+/* fx-gtatexconv: one read's offset and size in the interval's pattern
+ * (struct w32_file_profile). GTA III's streaming thread read gta3.img at
+ * OVERLAPPED offsets for minutes on the T23 (upd14j, boot 197): about 880
+ * reads and 210 MB per 4 s, more than the whole archive, and the totals
+ * could not tell one file read again from a progressing scan. Constant
+ * work and memory per read. */
+static void load_pattern_locked(struct w32_file_profile *v, uint64_t offset, uint32_t bytes) {
+  if (v->pair_offset[0]!=offset || v->pair_bytes[0]!=bytes) {
+    uint64_t other=v->pair_offset[1]; uint32_t other_bytes=v->pair_bytes[1], other_reads=v->pair_reads[1];
+    bool known=other==offset && other_bytes==bytes;
+    v->pair_offset[1]=v->pair_offset[0]; v->pair_bytes[1]=v->pair_bytes[0]; v->pair_reads[1]=v->pair_reads[0];
+    v->pair_offset[0]=offset; v->pair_bytes[0]=bytes; v->pair_reads[0]=known ? other_reads : 0;
+  }
+  v->pair_reads[0]++;
 }
 /* One ReadFile or SetFilePointer in the object's interval totals; the VFS
  * namespace is held. PREVIOUS and RECORD are published after the unlock. */
@@ -502,6 +518,7 @@ static void load_account_locked(struct process *p, struct w32_object *o, const s
   if (error) v->errors++;
   if (a->action==W32_F_READ) {
     v->reads++; v->requested+=a->bytes; v->bytes+=a->result;
+    load_pattern_locked(v,a->flags&0x10000u ? (uint64_t)a->high<<32|a->low : load_position,a->bytes);
     const struct vfs_request *request=fs_request_current();
     const struct fs_read_evidence *r=request ? request->read_evidence : 0;
     if (r) { v->hits+=r->hits; v->chain_steps+=r->chain_steps; v->fat_reads+=r->fat_reads; }
@@ -543,6 +560,15 @@ static void load_publish(const struct load_record *r, const char *why) {
   ksnprintf(line,sizeof(line),"[win32] file-load-cache pid=%u file=%u seq=%u cache_hits=%llu chain_steps=%llu fat_reads=%llu wait_us=%llu",
     v->pid,r->file,v->sequence,(unsigned long long)v->hits,
     (unsigned long long)v->chain_steps,(unsigned long long)v->fat_reads,(unsigned long long)v->wait_us);
+  load_line(line);
+  /* fx-gtatexconv: where the reads landed, for an interval with reads:
+   * the last two distinct (offset, size) pairs and their reads in the
+   * interval. One block read again: last_reads near reads; two blocks in
+   * turn: last_reads + prev_reads near reads; a scan: last_reads 1. */
+  if (!v->reads) return;
+  ksnprintf(line,sizeof(line),"[win32] file-load-pattern pid=%u file=%u seq=%u last=%llu last_bytes=%u last_reads=%u prev=%llu prev_bytes=%u prev_reads=%u",
+    v->pid,r->file,v->sequence,(unsigned long long)v->pair_offset[0],v->pair_bytes[0],v->pair_reads[0],
+    (unsigned long long)v->pair_offset[1],v->pair_bytes[1],v->pair_reads[1]);
   load_line(line);
 }
 void w32_find_destroy(struct w32_object *o) {
@@ -894,6 +920,81 @@ static void w32_fail_publish(struct proc_thread *t, const struct ciuki_w32_file_
   memcpy(line + at, suffix, end + 1);
   w32_fail_emit(line);
 }
+/* fx-gtatexconv round 2 (lead decision 4): a record of each file a program
+ * creates or truncates in its own folder (the folder of its executable and
+ * the folders below it), the installation data a first run writes, so a
+ * trial log shows whether such a file was created (GTA III's first-run
+ * texture conversion creates MODELS\TXD.IMG with the C runtime's
+ * fopen("wb"), CREATE_ALWAYS; the file-fail records name only failures):
+ *   [win32] file-create pid= tid= handle= disposition= existed= creates= path="..."
+ * handle= is the new handle (as the file-fail records name one); disposition= the
+ * CreateFile disposition (1 CREATE_NEW, 2 CREATE_ALWAYS, 4 OPEN_ALWAYS of a
+ * missing file, 5 TRUNCATE_EXISTING); existed=1 when an existing file was
+ * truncated. Privacy as the file-fail records: the normalized drive path,
+ * quoted by w32_fail_quote, and only inside the program's own folder (never
+ * a user's documents, a drive root or another program's files). Bounded per
+ * process: the first create of each of W32_CREATE_SLOTS distinct paths, the
+ * same path again at 2, 4, 8, ... creates, then one file-create-limit record
+ * at the first distinct path past the slots; nothing after it. */
+static bool image_folder_holds(const char *image, const char *path) {
+  const char *slash = 0;
+  for (const char *q = image; *q; q++)
+    if (*q == '/') slash = q;
+  if (!slash) return false;
+  unsigned n = (unsigned)(slash - image) + 1;   /* the folder with its '/' */
+  if (n == 1 || (n == 7 && !strncmp(image, "/mnt/", 5))) return false;   /* a drive root */
+  for (unsigned i = 0; i < n; i++)
+    if (!path[i] || path_upper((uint8_t)path[i]) != path_upper((uint8_t)image[i])) return false;
+  return path[n] != 0;
+}
+struct w32_create_note { uint32_t handle; bool valid, existed; };
+static void w32_create_publish(struct proc_thread *t, const struct ciuki_w32_file_args *a, const char *full,
+                               const char *path, const struct w32_create_note *note) {
+  struct w32_process *w = t->process->w32;
+  if (!note->valid || !w || !full[0] || !image_folder_holds(w->native_image, path)) return;
+  /* One key per name whatever its case (FAT and NTFS names are not case-sensitive). */
+  uint32_t key = 2166136261u;
+  for (const char *q = full; *q; q++) key = (key ^ (uint8_t)path_upper((uint8_t)*q)) * 16777619u;
+  if (!key) key = 1;
+  /* The bookkeeping is per process; its threads may create files at once. */
+  bool limit = false;
+  uint32_t creates = 0;
+  uint32_t flags = irq_save();
+  unsigned slot = W32_CREATE_SLOTS;
+  for (unsigned i = 0; i < w->create_paths && i < W32_CREATE_SLOTS; i++)
+    if (w->create_keys[i] == key) slot = i;
+  if (slot == W32_CREATE_SLOTS && w->create_paths >= W32_CREATE_SLOTS) {
+    limit = !w->create_limited;
+    w->create_limited = true;
+  } else {
+    if (slot == W32_CREATE_SLOTS) {
+      slot = w->create_paths++;
+      w->create_keys[slot] = key;
+      w->create_counts[slot] = 0;
+    }
+    if (w->create_counts[slot] != UINT32_MAX) creates = ++w->create_counts[slot];   /* saturates */
+  }
+  irq_restore(flags);
+  /* The fixed text and the six numbers take at most 117 bytes with the
+   * closing quote and NUL (disposition is one digit after a successful
+   * open, the handle at most 8 hexadecimal digits), so a quoted path of up
+   * to 135 bytes keeps the line within 252 bytes of the 256-byte klog line;
+   * a longer path keeps its tail (the file name). */
+  char line[256], name[136];
+  if (limit) {
+    ksnprintf(line, sizeof(line), "[win32] file-create-limit pid=%u tid=%u paths=%u", t->process->pid, t->tid,
+              (unsigned)W32_CREATE_SLOTS);
+    w32_fail_emit(line);
+    return;
+  }
+  if (!creates || (creates & (creates - 1))) return;   /* recorded at 1, 2, 4, 8, ... */
+  w32_fail_quote(name, sizeof(name), full);
+  int at = ksnprintf(line, sizeof(line),
+                     "[win32] file-create pid=%u tid=%u handle=%x disposition=%u existed=%u creates=%u path=\"%s\"",
+                     t->process->pid, t->tid, note->handle, a->disposition, note->existed ? 1u : 0u, creates, name);
+  if (at < 0 || (unsigned)at >= sizeof(line)) return;
+  w32_fail_emit(line);
+}
 /* fx-q3load: SetFilePointer, and a ReadFile of at most W32_CACHED_READ bytes
  * at the file pointer, on a FAT file. Quake III's pk3 directory scan is one
  * such pair per archive entry (unzip.c through MSVCRT: fseek, then a
@@ -1081,6 +1182,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
     return 0;
   }
   struct px_namespace *s = cwd->space;
+  struct w32_create_note created = {0}; /* fx-gtatexconv round 2: the file-create record */
   struct cost_probe *cost = fs_cost(); /* fx-q3io */
   cost_switch(cost, COST_SETUP);
   /* fx-q3kernel: a call on a handle names no path. Its 4,414-byte names
@@ -1593,6 +1695,8 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
       }
     } else if (a->action == W32_F_READ || a->action == W32_F_WRITE) {
       bool write = a->action == W32_F_WRITE;
+      bool positioned = (a->flags & 0x10000u) != 0; /* KERNEL32 io(): an OVERLAPPED offset */
+      uint64_t offset = ((uint64_t)a->high << 32) | a->low;
       if (!(o->u.file.access & (write ? 0x40000000u : 0x80000000u))) {
         error = 5;
         goto release;
@@ -1647,9 +1751,7 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
         cost_switch(cost, COST_OTHER);
         size_t copied = 0;
         if (!e)
-          e = file_io_locked(d, buffer, chunk, write, !!(a->flags & 0x10000u),
-                             (((uint64_t)a->high << 32) | a->low) + total,
-                             &copied);
+          e = file_io_locked(d, buffer, chunk, write, positioned, offset + total, &copied);
         cost_switch(cost, COST_COPY);
         if (!write && copied &&
             copy_to_user(a->buffer + total, buffer, (uint32_t)copied))
@@ -1661,6 +1763,29 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
       } while (total < a->bytes);
       a->result = total;
       error = file_node_error(e, d->node);
+      /* fx-gtatexconv round 2 (lead decisions 1 and 2): a positioned
+       * ReadFile/WriteFile (an OVERLAPPED offset) on a file.
+       * - A handle opened without FILE_FLAG_OVERLAPPED moves its file
+       *   pointer to offset + bytes transferred, also at end of file
+       *   (Microsoft ReadFile/WriteFile, synchronous handles: "The system
+       *   updates the OVERLAPPED offset and the file pointer before ReadFile
+       *   returns"; fastfat read.c/write.c CurrentByteOffset = StartingVbo +
+       *   bytes for FO_SYNCHRONOUS_IO; Wine 10.0 NtReadFile/NtWriteFile lseek
+       *   to offset + result). An overlapped handle's pointer stays.
+       * - A read of at least one byte that starts at or after the end of the
+       *   file is STATUS_END_OF_FILE: ERROR_HANDLE_EOF (38) with 0 bytes for
+       *   either handle kind (Wine 10.0 kernelbase ReadFile, and the
+       *   Windows-run tests ntdll/tests/file.c test_read_write and
+       *   kernel32/tests/file.c test_overlapped_read: FALSE with
+       *   ERROR_HANDLE_EOF, "older ones return ERROR_HANDLE_EOF right away").
+       *   A read crossing the end returns its short count; a 0-byte read
+       *   succeeds. A read at the file pointer keeps TRUE with 0 bytes. */
+      if (positioned && !e && d->node->kind == PX_FILE) {
+        if (!o->u.file.overlapped)
+          d->position = offset + total;
+        if (!write && a->bytes && !total)
+          error = 38;
+      }
       vfs_unlock(s->vfs);
       cost_switch(cost, COST_RELAY);
       w32_free(buffer, n);
@@ -2017,12 +2142,18 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
             d->object.retain(&d->object);
             o->u.file.access = a->access;
             o->u.file.share = a->share;
+            o->u.file.overlapped = (a->flags & 0x40000000u) != 0; /* FILE_FLAG_OVERLAPPED */
             o->u.file.comm_outputs = CIUKI_COM_DTR | CIUKI_COM_RTS;
             o->u.file.comm_timeouts[0] = UINT32_MAX;
             o->signalled = true;
             error = w32_handle_install(p, o, a->access, !!(a->flags & 0x10000u),
                                        &a->result);
             if (!error) d->delete_on_close=!!(a->flags&0x04000000u);
+            /* fx-gtatexconv round 2: a file this open created or truncated. */
+            if (!error && !device_name && d->node->kind == PX_FILE &&
+                (a->disposition == 1 || a->disposition == 2 || a->disposition == 5 ||
+                 (a->disposition == 4 && !exists)))
+              created = (struct w32_create_note){.handle = a->result, .valid = true, .existed = exists};
             w32_release(o);
             /* fx-cfgloss round 2: opening a device reports no
              * FILE_OPENED/FILE_OVERWRITTEN (null.sys IRP_MJ_CREATE sets
@@ -2187,6 +2318,8 @@ done:
   if (error)
     a->error = error;
   w32_fail_publish(t, a, full, full2);   /* fx-scinst */
+  if (!a->error || a->error == 183)
+    w32_create_publish(t, a, full, path, &created);   /* fx-gtatexconv round 2 */
   cost_switch(cost, COST_SETUP);
   w32_free(names, FS_PATH_BYTES * 3 + CIUKI_PATH_MAX * 2);
   cost_switch(cost, COST_OTHER);
