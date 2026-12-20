@@ -74,6 +74,7 @@ extern int d3d_windowed; /* fx-d3dsav round 2: D3D8/9 windowed swapchain; round 
 /* fx-d3dsav round 6: the family renders windowed (Savage at 32 bpp), and the
  * window regions USER was asked for (none where it does not). */
 extern int d3d_native_window_rendering(void);
+extern unsigned d3d_native_pixel_shader_model(void); /* fx-d3dbeta round 2 (mesa_common.inc) */
 extern unsigned d3d_native_window_requests(void);
 /* fx-d3dsav round 2: hardware ramps the kernel took (W32_DISPLAY_GAMMA_HARDWARE). */
 extern unsigned d3d_native_hardware_gamma(unsigned short *last);
@@ -994,6 +995,72 @@ static void vshader89(TYPE(IDirect3DDevice) *device,DWORD vs_version,TYPE(IDirec
     printf("PASS Wine 9 D3D%d vs_1_1 vertex shader draw (HAL VertexShaderVersion %lx): no GL error, software fallback or rejected packet\n",
         D3D_VERSION,(unsigned long)vs_version);
 }
+/* fx-d3dbeta round 2: the HAL's pixel shader version and a pixel shader
+ * draw. WineD3D reports the GLSL backend's model (glsl_shader.c
+ * shader_glsl_get_caps: 0 without ARB_fragment_shader); Direct3D 8 reports
+ * any model as ps_1_4 (d3d8 device.c d3dcaps_from_wined3dcaps, "D3D8 doesn't
+ * support SM 2.0 or higher"), Direct3D 9 as D3DPS_VERSION(model,0). Where
+ * the HAL has no pixel shaders CreatePixelShader is D3DERR_INVALIDCALL, as
+ * on Windows (pixel shaders have no software path: the DirectX 8.1 and 9 SDK
+ * "Pixel Shader Differences" and IDirect3DDevice9::CreatePixelShader, and
+ * d3d8_main.c/d3d9 device.c compare the token with the caps). Where it has
+ * them, ps_1_1 "tex t0; mul r0, t0, v0" (and on Direct3D 9 ps_2_0
+ * "dcl t0; dcl v0; dcl_2d s0; texld r0, t0, s0; mul r0, r0, v0; mov oC0, r0")
+ * draws the textured quad through the family's fragment program. */
+static DWORD expected_ps_version(void)
+{
+    unsigned model=d3d_native_pixel_shader_model();
+    if(!model) return D3DPS_VERSION(0,0);
+#if D3D_VERSION == 8
+    return D3DPS_VERSION(1,4);
+#else
+    return D3DPS_VERSION(model,0);
+#endif
+}
+static void pshader_draw(TYPE(IDirect3DDevice) *device,const DWORD *code,DWORD ps_version,TYPE(IDirect3DTexture) *texture)
+{
+    DWORD version=code[0];
+#if D3D_VERSION == 8
+    DWORD shader=0;HRESULT hr=CALL(CreatePixelShader,code,&shader);
+#else
+    IDirect3DPixelShader9 *shader=NULL;HRESULT hr=CALL(CreatePixelShader,code,&shader);
+#endif
+    if(ps_version<version) {
+        assert(hr==D3DERR_INVALIDCALL && !shader);
+        printf("PASS Wine 9 D3D%d ps_%lu_%lu refused on HAL PixelShaderVersion %lx: CreatePixelShader D3DERR_INVALIDCALL\n",
+            D3D_VERSION,(unsigned long)D3DSHADER_VERSION_MAJOR(version),(unsigned long)D3DSHADER_VERSION_MINOR(version),(unsigned long)ps_version);
+        return;
+    }
+    CHECK(hr);
+    vertex_state(device);
+    CHECK(CALL(SetRenderState,STATE(LIGHTING),FALSE));CHECK(CALL(SetRenderState,STATE(CULLMODE),D3DCULL_NONE));
+    CHECK(CALL(SetTexture,0,(void *)texture));CHECK(CALL(SetPixelShader,shader));
+    unsigned presented=d3d_native_presents();
+    CHECK(CALL(Clear,0,NULL,D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER,0,1,0));
+    CHECK(CALL(BeginScene));CHECK(CALL(DrawPrimitiveUP,D3DPT_TRIANGLESTRIP,2,vertices(),vertex_stride()));CHECK(CALL(EndScene));
+    CHECK(CALL(Present,NULL,NULL,NULL,NULL));assert(d3d_native_presents()>presented);
+    d3d_scene_cost();
+#if D3D_VERSION == 8
+    CHECK(CALL(SetPixelShader,0));CHECK(CALL(DeletePixelShader,shader));
+#else
+    CHECK(CALL(SetPixelShader,NULL));IDirect3DPixelShader9_Release(shader);
+#endif
+    CHECK(CALL(SetTexture,0,NULL));
+    printf("PASS Wine 9 D3D%d ps_%lu_%lu pixel shader draw (HAL PixelShaderVersion %lx): no GL error, software fallback or rejected packet\n",
+        D3D_VERSION,(unsigned long)D3DSHADER_VERSION_MAJOR(version),(unsigned long)D3DSHADER_VERSION_MINOR(version),(unsigned long)ps_version);
+}
+static void pshader89(TYPE(IDirect3DDevice) *device,DWORD ps_version,TYPE(IDirect3DTexture) *texture)
+{
+    static const DWORD ps11[]={0xffff0101,0x00000042,0xb00f0000,0x00000005,0x800f0000,0xb0e40000,0x90e40000,0x0000ffff};
+    assert(ps_version==expected_ps_version());
+    pshader_draw(device,ps11,ps_version,texture);
+#if D3D_VERSION == 9
+    static const DWORD ps20[]={0xffff0200,0x0200001f,0x80000000,0xb00f0000,0x0200001f,0x80000000,0x900f0000,
+        0x0200001f,0x90000000,0xa00f0800,0x03000042,0x800f0000,0xb0e40000,0xa0e40800,
+        0x03000005,0x800f0000,0x80e40000,0x90e40000,0x02000001,0x800f0800,0x80e40000,0x0000ffff};
+    pshader_draw(device,ps20,ps_version,texture);
+#endif
+}
 #endif
 
 #if D3D_VERSION == 9
@@ -1732,7 +1799,7 @@ void scene(void) {
     assert(!!(caps.Caps2&D3DCAPS2_CANRENDERWINDOWED)==d3d_native_window_rendering());
 #endif
     assert(!!(caps.Caps2&D3DCAPS2_FULLSCREENGAMMA)==(d3d_native_driver()==1));
-    assert(caps.MaxSimultaneousTextures>=d3d_native_texture_units() && !(caps.PixelShaderVersion&0xffff));
+    assert(caps.MaxSimultaneousTextures>=d3d_native_texture_units() && caps.PixelShaderVersion==expected_ps_version());
 #if D3D_VERSION == 8
     CHECK(CALL(CreateTexture,8,8,1,0,d3d_texture_format,D3DPOOL_MANAGED,&texture));
 #else
@@ -2092,6 +2159,7 @@ release_d3d7:
     d3d_scene_cost();CHECK(CALL(SetTexture,0,NULL));
     alt_tab89(device,&pp,texture,0,0); /* fx-d3dbeta */
     vshader89(device,caps.VertexShaderVersion,texture); /* fx-d3dbeta */
+    pshader89(device,caps.PixelShaderVersion,texture); /* fx-d3dbeta round 2 */
     blend_sweep89(device,caps.SrcBlendCaps,caps.DestBlendCaps,texture); /* fx-d3d89 */
     mode_reset89(d3d,device,pp,texture); /* fx-d3d89 */
     DX(Texture,Release)(texture);DX(Device,Release)(device);DX(,Release)(d3d);

@@ -50,6 +50,10 @@ struct nouveau_mock {
     struct nvm_channel *raster_channel;
     int raster_enabled,drop_triangles,smear_triangles;
     unsigned raster_errors,triangles,fragments;
+    /* fx-d3dbeta round 2: the colour surface the 3D engine was last given
+     * (NV04_CONTEXT_SURFACES_3D_OFFSET_COLOR 0x30c, NV10/NV20_3D_COLOR_OFFSET
+     * 0x210 of the Mesa 7.11.2 *_3d.xml.h headers), as decoded. */
+    uint32_t color_offset;unsigned color_offsets;
 };
 static const uint16_t nvm_nv04_classes[]={0x0012,0x0017,0x0018,0x0019,0x001c,0x001d,0x001e,0x001f,0x0021,0x0030,
     0x0036,0x0037,0x0038,0x0039,0x0042,0x0043,0x0044,0x0048,0x004a,0x004b,0x0052,0x0053,0x0054,0x0055,0x0057,
@@ -178,6 +182,8 @@ static int nvm_decode(struct nouveau_mock *m,struct nvm_channel *ch,const struct
             if(!c) return NVM_FAIL(-EPROTO); /* method on an unbound subchannel */
             if(mt>=0x180 && mt<0x200) { if(data && !nvm_object(ch,data)) return NVM_FAIL(-ENOENT); }
             m->class_methods[c<0x600?c:0x5ff]++;
+            if(((c==0x53 || c==0x93) && mt==0x30c) ||
+               ((c==0x56 || c==0x96 || c==0x99 || c==0x97 || c==0x597) && mt==0x210)) { m->color_offset=data;m->color_offsets++; }
             if(c==0x54 && mt>=0x600 && mt<0x640) m->draws++;
             if(c==0x55 && mt>=0x540 && mt<0x600) m->draws++;
             if((c==0x56 || c==0x96 || c==0x99) && (mt==0x0dfc || mt==0x13fc) && data) m->draws++; /* VERTEX_ and VTXBUF_BEGIN_END */

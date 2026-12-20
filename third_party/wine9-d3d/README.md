@@ -1888,3 +1888,95 @@ Sizes and bases are unchanged; `d3d8.dll` (`8beed3ba…`), `d3d9.dll`
   `wined3d.dll` `1514d03c7ea097f0139015fff3524b80d41819c962901944f0e19b7369cb1a4f`
   (size and base unchanged); `d3d8.dll`, `d3d9.dll` and `ddraw.dll`
   unchanged. `runtime_qualified` stays false.
+
+## fx-d3dbeta round 2 (2026-12-20): sampler objects without GL_ARB_shadow
+
+Change to upstream, numbered **fx-d3dbeta W15** (`dlls/wined3d/sampler.c`).
+
+- **W15, a sampler object's depth comparison only with GL_ARB_shadow.**
+  `wined3d_sampler_gl_cs_init` set `GL_TEXTURE_COMPARE_FUNC` (and, for a
+  comparing sampler, `GL_TEXTURE_COMPARE_MODE`) on every sampler object.
+  Those parameters exist with `GL_ARB_shadow` (OpenGL 1.4), and
+  `GL_ARB_sampler_objects` does not imply that extension. Mesa 7.11.2's i830
+  context (Intel gen2, classic i915) exports sampler objects without
+  `GL_ARB_shadow`: `intel_extensions.c` gives `card_extensions` to every
+  generation and `i915_extensions`, which add the shadow extensions, only to
+  gen3. `samplerobj.c` `set_sampler_compare_mode`/`set_sampler_compare_func`
+  then return `INVALID_PNAME`, and the call raises `GL_INVALID_ENUM`. The
+  first Direct3D 9 sampler on that family logged `GL_INVALID_ENUM` at
+  `sampler.c:122` ("sampler creation"). Both calls are now made only with
+  `ARB_SHADOW`. Without it no format has `WINED3D_FORMAT_CAP_SHADOW`
+  (`utils.c:3255`), so `desc->compare` is never set. The comparison function
+  is then never used, as on the texture path
+  (`texture.c` `wined3d_texture_gl_apply_sampler_desc` sets only the mode,
+  and only when `compare` changes). Upstream Wine master still sets
+  `GL_TEXTURE_COMPARE_FUNC` unguarded (checked on the GitHub mirror of
+  `wine-mirror/wine`, `dlls/wined3d/sampler.c`, 2026-12-20).
+
+  Regression: `tests/host/win32/d3d9` `--driver i915gen2` (the classic i915
+  driver's i830 context on the Linux v6.1.100 i915 module and the gen2 GPU
+  model, `mesa_i915_boundary.c`): Direct3D 9 acceptance with
+  `D3D_MESA GL_errors=0`.
+
+  The `dlls/wined3d/sampler.c` section is new, generated with
+  `diff -u --suppress-blank-empty`; every other section is byte-identical.
+  Applied with `patch --batch --fuzz=0 -p1` to the pristine copies of the
+  56 files the patch names, the whole patch reproduces the prepared
+  `build/win32/d3d9/source` exactly. Patch
+  `c5d6ff1905fae66431839b3806889b75b9c72fd81d79a20c6ad6cda02c2c8c77`
+  -> `1a660cf4dda630c48438f247ef5e1ab9726436afdfe3f95f1a9cb225918876d0`. Two
+  fresh builds gave byte-identical PEs; `--record` wrote
+  `config/wine9-d3d.json`: recipe
+  `e093685faab3dfc58f06cf301cd72a5696ae39aa931eb97c5f3fc97b479ad1d8`;
+  `wined3d.dll` `46f92c5cb5a38738b79ec8361543237a3dc15da7718791d72cb6622a1d46cd36`
+  (size and base unchanged); `d3d8.dll`, `d3d9.dll` and `ddraw.dll`
+  unchanged. `runtime_qualified` stays false.
+
+## fx-d3dbeta round 2 (2026-12-20): fixed-function varyings counted on legacy contexts
+
+Change to upstream, numbered **fx-d3dbeta W16** (`dlls/wined3d/glsl_shader.c`).
+
+- **W16, the full fixed-function varying set counts the colours and the
+  fog coordinate on a legacy context too.** `shader_glsl_full_ffp_varyings`
+  compared `limits.glsl_varyings` with `WINED3D_MAX_FFP_TEXTURES * 4` (32) on
+  a legacy context and with `(WINED3D_MAX_FFP_TEXTURES + 2) * 4 + 1` (41) on a
+  core one. The legacy-syntax pipeline writes and reads built-in varyings
+  (`gl_TexCoord[]`, `gl_FrontColor`/`gl_Color`, `gl_FrontSecondaryColor`/
+  `gl_SecondaryColor`, `gl_FogFragCoord`). OpenGL 2.1 section 2.15.3 counts
+  "all components of any varying variable written by a vertex shader, or read
+  by a fragment shader" against `MAX_VARYING_FLOATS`, and a program over the
+  limit "may fail to link". Mesa counts the built-ins (7.11.2
+  `src/glsl/linker.cpp` `assign_varying_locations`; 21.3.9
+  `src/compiler/glsl/link_varyings.cpp` `var_counts_against_varying_limit`
+  excludes only the position, the facing flag and the point coordinate).
+  Mesa 7.11.2's i915 context (the E7221, Intel gen3 on the classic driver)
+  reports `MAX_VARYING_FLOATS` 32 (`MaxVarying` = `I915_TEX_UNITS`, 8), so
+  the legacy test passed and the pipeline wrote all eight texture
+  coordinates plus the colours. The link failed with "shader uses too many
+  varying components (40 > 32)", and the next draw crashed in Mesa's
+  software clip path (`t_vb_vertex.c` with no program). The count is now the
+  core one on every context; below it, the pipeline writes only the
+  coordinates in use, as upstream does on a core context. A family with
+  `MAX_VARYING_FLOATS` 64 (Mesa's default `MAX_VARYING` 16) is unchanged. Upstream
+  Wine master keeps the legacy count (checked on the GitHub mirror of
+  `wine-mirror/wine`, `dlls/wined3d/glsl_shader.c`, 2026-12-20).
+
+  Regression: `tests/host/win32/d3d9` `--driver i915e7221` (the classic
+  i915 driver's gen3 context on the Linux v6.1.100 i915 module and the
+  E7221 GPU model, `mesa_i915_boundary.c` with `D3D_I915_GEN3`): Direct3D 8
+  and 9 acceptance, including the `ps_1_1` and `ps_2_0` draws, with
+  `D3D_MESA GL_errors=0`.
+
+  The `dlls/wined3d/glsl_shader.c` section is new, generated with
+  `diff -u --suppress-blank-empty`; every other section is byte-identical.
+  Applied with `patch --batch --fuzz=0 -p1` to the pristine copies of the
+  57 files the patch names, the whole patch reproduces the prepared
+  `build/win32/d3d9/source` exactly. Patch
+  `1a660cf4dda630c48438f247ef5e1ab9726436afdfe3f95f1a9cb225918876d0`
+  -> `4202f059b42f3a75889da32c1be80c810dbdc65ca67cd23e357124f6c58d774e`. Two
+  fresh builds gave byte-identical PEs; `--record` wrote
+  `config/wine9-d3d.json`: recipe
+  `6c9ebbc6de0031bb7af7a438c4beaa336e0552bc8b8158a2df76ba91ee274c34`;
+  `wined3d.dll` `2baf084f07e27cbc3e6c7534dbcf2d1827650768e6275fb5fb1098a0784a747d`
+  (size and base unchanged); `d3d8.dll`, `d3d9.dll` and `ddraw.dll`
+  unchanged. `runtime_qualified` stays false.

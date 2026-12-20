@@ -1,0 +1,35 @@
+Backport to the Mesa 7.11.2 release files (fx-d3dbeta round 2, 2026-12-20)
+of the constructor initialisation upstream Mesa has: Mesa 21.3.9
+src/compiler/glsl/opt_copy_propagation_elements.cpp 276-278
+("this->progress = false; this->killed_all = false;") and
+opt_constant_propagation.cpp 84-85 ("progress = false; killed_all =
+false;"). Upstream later merged the pass of opt_copy_propagation.cpp into
+the elements pass. The three passes are one defect class (0008-0010). The
+upstream commit could not be fetched (the Android gitiles mirror answered
+401 on 2026-12-20); each listed change is the one-line initialisation
+only. Listed in third_party/mesa-7.11.2/CORE-PATCHES.md.
+
+    glsl: initialise killed_all in the propagation visitors
+
+    The constructors left killed_all uninitialised, and
+    visit_enter(ir_function_signature) saved and restored it
+    (orig_killed_all = this->killed_all). The visitors are stack objects
+    (do_copy_propagation, do_copy_propagation_elements,
+    do_constant_propagation), so the bool held whatever the stack held.
+    UBSan stops there ("load of value 117, which is not a valid value for
+    type 'bool'") when WineD3D's GLSL vertex pipe compiles its first shader
+    on the Intel gen2 context (software vertex shaders).
+
+    This patch: opt_copy_propagation.cpp.
+
+diff -u a/src/glsl/opt_copy_propagation.cpp b/src/glsl/opt_copy_propagation.cpp
+--- a/src/glsl/opt_copy_propagation.cpp
++++ b/src/glsl/opt_copy_propagation.cpp
+@@ -71,6 +71,7 @@
+    ir_copy_propagation_visitor()
+    {
+       progress = false;
++      killed_all = false;
+       mem_ctx = ralloc_context(0);
+       this->acp = new(mem_ctx) exec_list;
+       this->kills = new(mem_ctx) exec_list;

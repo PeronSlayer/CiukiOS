@@ -4781,6 +4781,36 @@
 
      return WINED3D_OK;
  }
+--- a/dlls/wined3d/glsl_shader.c
++++ b/dlls/wined3d/glsl_shader.c
+@@ -419,9 +419,24 @@
+ static unsigned int shader_glsl_full_ffp_varyings(const struct wined3d_gl_info *gl_info)
+ {
+     /* On core profile we have to also count diffuse and specular colours and
+-     * the fog coordinate. */
+-    return gl_info->limits.glsl_varyings >= (gl_info->supported[WINED3D_GL_LEGACY_CONTEXT]
+-            ? WINED3D_MAX_FFP_TEXTURES * 4 : (WINED3D_MAX_FFP_TEXTURES + 2) * 4 + 1);
++     * the fog coordinate.
++     *
++     * CiukiOS (fx-d3dbeta round 2, W16): on a legacy context too. The
++     * built-in varyings the legacy-syntax pipeline writes and reads
++     * (gl_TexCoord[], gl_FrontColor/gl_Color, gl_FrontSecondaryColor/
++     * gl_SecondaryColor, gl_FogFragCoord) are varying variables: "all
++     * components of any varying variable written by a vertex shader, or read
++     * by a fragment shader, will count against this limit" (OpenGL 2.1
++     * section 2.15.3, MAX_VARYING_FLOATS), and Mesa counts them (7.11.2
++     * linker.cpp assign_varying_locations; 21.3.9 link_varyings.cpp
++     * var_counts_against_varying_limit excludes only the position, the
++     * facing and the point coordinate). Mesa 7.11.2's i915 reports
++     * MAX_VARYING_FLOATS 32 (MaxVarying = I915_TEX_UNITS); eight texture
++     * coordinates and the colours did not link there ("shader uses too many
++     * varying components (40 > 32)"), and no draw rendered. Below the full
++     * count, the pipeline writes only the coordinates in use, as it does on
++     * a core context. */
++    return gl_info->limits.glsl_varyings >= (WINED3D_MAX_FFP_TEXTURES + 2) * 4 + 1;
+ }
+
+ static void shader_glsl_append_imm_vec(struct wined3d_string_buffer *buffer,
 --- a/dlls/wined3d/resource.c
 +++ b/dlls/wined3d/resource.c
 @@ -51,6 +51,23 @@
@@ -4874,6 +4904,36 @@
  }
 
  GLbitfield wined3d_resource_gl_storage_flags(const struct wined3d_resource *resource)
+--- a/dlls/wined3d/sampler.c
++++ b/dlls/wined3d/sampler.c
+@@ -112,10 +112,23 @@
+     GL_EXTCALL(glSamplerParameterf(name, GL_TEXTURE_MAX_LOD, desc->max_lod));
+     if (gl_info->supported[ARB_TEXTURE_FILTER_ANISOTROPIC])
+         GL_EXTCALL(glSamplerParameteri(name, GL_TEXTURE_MAX_ANISOTROPY, desc->max_anisotropy));
+-    if (desc->compare)
+-        GL_EXTCALL(glSamplerParameteri(name, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_R_TO_TEXTURE));
+-    GL_EXTCALL(glSamplerParameteri(name, GL_TEXTURE_COMPARE_FUNC,
+-            wined3d_gl_compare_func(desc->comparison_func)));
++    /* CiukiOS (fx-d3dbeta round 2, W15): the depth comparison parameters
++     * exist with GL_ARB_shadow (OpenGL 1.4). GL_ARB_sampler_objects does not
++     * imply it: Mesa 7.11.2's i830 context exports sampler objects without
++     * GL_ARB_shadow (intel_extensions.c card_extensions; i915_extensions only
++     * on gen3) and refuses both pnames there with GL_INVALID_ENUM
++     * (samplerobj.c set_sampler_compare_mode/func). Without ARB_shadow no
++     * format has WINED3D_FORMAT_CAP_SHADOW (utils.c), so desc->compare is
++     * never set and the function is unused, as on the texture path
++     * (texture.c wined3d_texture_gl_apply_sampler_desc), which never sets
++     * the function. */
++    if (gl_info->supported[ARB_SHADOW])
++    {
++        if (desc->compare)
++            GL_EXTCALL(glSamplerParameteri(name, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_R_TO_TEXTURE));
++        GL_EXTCALL(glSamplerParameteri(name, GL_TEXTURE_COMPARE_FUNC,
++                wined3d_gl_compare_func(desc->comparison_func)));
++    }
+     if ((context->d3d_info->wined3d_creation_flags & WINED3D_SRGB_READ_WRITE_CONTROL)
+             && gl_info->supported[EXT_TEXTURE_SRGB_DECODE] && !desc->srgb_decode)
+         GL_EXTCALL(glSamplerParameteri(name, GL_TEXTURE_SRGB_DECODE_EXT, GL_SKIP_DECODE_EXT));
 --- a/dlls/wined3d/surface.c
 +++ b/dlls/wined3d/surface.c
 @@ -255,7 +255,9 @@

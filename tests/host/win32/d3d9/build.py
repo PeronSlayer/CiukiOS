@@ -106,6 +106,63 @@ def build_wine(sanitize=False):
 
 
 
+# fx-d3dbeta round 2: the NV04-NV2x classic nouveau configurations (chipset, render node).
+NOUVEAU={'nv04':(0x04,True),'nv11':(0x11,True),'nv25':(0x25,True),'nv11-norender':(0x11,False)}
+
+
+def i915_kernel(sanitize):
+    """fx-d3dbeta round 2: the 64-bit host build of the Linux v6.1.100 i915
+    module and the shared linuxdrm layer (tests/host/test_i915_port.py
+    kernel_side, two compile jobs unless I915_JOBS says otherwise), kept
+    while no file of the port, the layer or their recipes is newer."""
+    import importlib.util
+    import os
+    os.environ.setdefault('I915_JOBS', '2')
+    spec = importlib.util.spec_from_file_location('i915_port_runner', ROOT/'tests/host/test_i915_port.py')
+    port = importlib.util.module_from_spec(spec); spec.loader.exec_module(port)
+    san = 'address,undefined' if sanitize is True else 'undefined'
+    out = ROOT/'build/host'/('d3d-i915-port-sanitize' if sanitize is True else 'd3d-i915-port')
+    module, layer = out/'i915_port.o', out/'linuxdrm.o'
+    inputs = [f for d in (port.PORT, port.LAYER) for f in d.rglob('*') if f.is_file()] + [ROOT/'tests/host/test_i915_port.py']
+    newest = max(f.stat().st_mtime for f in inputs)
+    if not (module.is_file() and layer.is_file() and min(module.stat().st_mtime, layer.stat().st_mtime) >= newest):
+        module, layer, _, _ = port.kernel_side(san, out)
+    return [module, layer]
+
+
+def gallium_test_module(sanitize=False):
+    """fx-d3dbeta round 2: a test copy of the host Gallium module (sdk/gallium/build.py, plain tier) whose
+    CONTROL_REF wire is gallium_wire_arena.c in place of drm_wire.o (the production wire on arena copies
+    below 4 GiB); exported boundary as link_module's plus cm_test_wire_arena. The production module and
+    drm_wire.c are unchanged. The module is the plain tier under every runner tier (a sanitized runner
+    checks its own units; the Gallium sanitizer tier is ASan, which a UBSan-only runner cannot load)."""
+    import importlib.util
+    import shutil
+    spec=importlib.util.spec_from_file_location('gallium_build',ROOT/'sdk/gallium/build.py')
+    gallium=importlib.util.module_from_spec(spec);spec.loader.exec_module(gallium)
+    del sanitize
+    folder=ROOT/'build/host/gallium-core'
+    gallium.build(folder,sanitize=False,jobs=2,module=False)
+    out=OUT.parent/'gallium-test';out.mkdir(parents=True,exist_ok=True)
+    obj,cmd=gallium.glue_command(folder,HERE/'gallium_wire_arena.c',False)
+    wire=out/'gallium_wire_arena.o'
+    cmd=[str(wire) if c==str(obj) else c for c in cmd]
+    i=cmd.index('-MMD');del cmd[i:i+3]   # -MMD -MF <dep>
+    subprocess.run(cmd,check=True)
+    glue=out/'libciuki-gallium-glue.a'
+    shutil.copy(folder/'lib/libciuki-gallium-glue.a',glue)
+    assert 'drm_wire.o' in subprocess.check_output(['llvm-ar','t',str(glue)],text=True).split()
+    subprocess.run(['llvm-ar','d',str(glue),'drm_wire.o'],check=True)
+    subprocess.run(['llvm-ar','rcsD',str(glue),str(wire)],check=True)
+    exports=out/'exports.map'
+    exports.write_text('{\n  global:\n    cm_*;\n  local:\n    cm_drivers;\n    cm_device_staging;\n    *;\n};\n')
+    module=out/'libciuki-gallium-d3d.so'
+    subprocess.run(['clang++','-shared','-o',str(module),'-Wl,--version-script='+str(exports),'-Wl,--no-undefined',
+        '-Wl,--gc-sections','-Wl,--whole-archive',str(glue),'-Wl,--no-whole-archive',
+        '-Wl,--start-group',*map(str,gallium.archives(folder)[1:]),'-Wl,--end-group','-lm','-pthread','-ldl'],check=True)
+    return module
+
+
 def build_runner(sanitize=False, mga=False, driver=None, color=None):
     driver=driver or ("mga" if mga else "savage")
     if color and driver not in ('savage','vsa100'):
@@ -156,6 +213,7 @@ def build_runner(sanitize=False, mga=False, driver=None, color=None):
         'i810':('i810',['-DCIUKI_MESA_VERIFIER_ONLY']), 'sis':('sis',[]),
         'unichrome':('unichrome',['-I'+str(ROOT/'third_party/linux-dri1-drm/via')]),'r128':('rage128',[])}
     module=[]
+    link=[]
     if driver in module_family.FAMILIES:
         # fx-i740 round 7: a family whose GL is a module DLL (module_family.py):
         # its host module object, its boundary and its production kernel units;
@@ -216,6 +274,34 @@ def build_runner(sanitize=False, mga=False, driver=None, color=None):
         # render3d_filter_query), the native encoder's caps staying D16.
         units+=[ROOT/'src/kernel/drivers/video/tdfx/tdfx3d_backend.c']
         units+=[ROOT/'src/kernel/drivers/video'/n for n in ('render3d.c','render3d_scalar.c','render3d_transport.c')]
+    elif driver in NOUVEAU:
+        # fx-d3dbeta round 2: NV04-NV2x, the classic nouveau_vieux driver of the classic core over the
+        # Linux v3.3 nouveau DRM stand-in (mesa_nouveau_mock.h) behind drm.c; the capability screen on a
+        # render client under the Linux v6.1.100 render-node permission (fx-nvops's render minor), or,
+        # for nv11-norender, this tree's nv2d driver table without one (no HAL).
+        chipset,render=NOUVEAU[driver]
+        cflags+=['-I'+str(ROOT/'third_party/libdrm-nouveau/include/drm'),f'-DD3D_NV_CHIPSET={chipset:#x}']
+        if not render:cflags.append('-DD3D_NOUVEAU_NO_RENDER_NODE')
+        units=[HERE/'mesa_nouveau_boundary.c',ROOT/'src/kernel/drivers/video/drm/drm.c']
+    elif driver in ('i915gen2','i915e7221','i915g'):
+        # fx-d3dbeta round 2: Intel gen2 (855GM), the classic Mesa 7.11.2 i915 driver's i830 context of the classic
+        # core, through the i915 wire's 64-bit seam (--wrap: mesa_i915_boundary.c) into drm.c, the linuxdrm adapter,
+        # the intel2d i915 platform and the Linux v6.1.100 i915 module on the gen2 model, as
+        # tests/host/mesa_i915_wgl_kernel_test.c and tests/host/mesa_i915_kernel_test.c link them.
+        module=i915_kernel(sanitize)
+        cflags+=['-I'+str(ROOT/'third_party/libdrm-intel/include/drm'),'-Wno-unused-parameter']   # the model's hooks, as its own tests build it
+        if not sanitize:cflags+=['-fsanitize=undefined','-fno-sanitize=function','-fno-sanitize-recover=undefined']
+        link=['-Wl,--wrap=cm_i915_wire_control']
+        # The E7221 (0x258a): the one gen3 chip the classic driver serves (its i915 context), on the gen3 model.
+        if driver=='i915e7221':cflags.append('-DD3D_I915_GEN3=1')
+        # fx-d3dbeta round 2: the 915G (0x2582), gen3 on the Gallium i915 module (ciukigl-i915.dll; gallium_test_module).
+        if driver=='i915g':
+            cflags+=['-DD3D_I915_GEN3=1','-DD3D_I915_GALLIUM=1',f'-DD3D_GALLIUM_MODULE="{gallium_test_module(sanitize)}"']
+            link.append('-ldl')
+        units=[HERE/'mesa_i915_boundary.c',ROOT/'src/kernel/drivers/video/drm/drm.c',
+            ROOT/'src/kernel/drivers/video/linuxdrm/adapter.c',ROOT/'src/kernel/drivers/video/intel2d/i915_platform.c',
+            ROOT/'src/kernel/drivers/video/intel2d/engine.c',ROOT/'tests/host/i915_admission_stubs.c',
+            ROOT/'tests/host/display_driver_stubs.c',ROOT/'tests/host/i915_aperture_host.c']
     else:
         folder,extra=families[driver];cflags+=extra
         units=[HERE/('mesa_boundary.c' if driver=='savage' else 'mesa_'+driver+'_boundary.c'),
@@ -234,7 +320,7 @@ def build_runner(sanitize=False, mga=False, driver=None, color=None):
     binary=out/('d3d_mesa_'+driver+(str(color) if color else ''))
     # fx-d3dsav round 14: one calloc or malloc (platform.c) and one wglMakeCurrent (mesa_common.inc) may be made
     # to fail; WineD3D's streaming-buffer uploads are counted (backport_wined3d.c).
-    subprocess.run(['clang',*cflags,*map(str,units),*map(str,objects),*map(str,module),str(library),str(lib),str(small),'-Wl,--gc-sections','-Wl,--wrap=calloc','-Wl,--wrap=malloc','-Wl,--wrap=wglMakeCurrent','-Wl,--wrap=wined3d_streaming_buffer_upload','-lm','-pthread','-o',str(binary)],check=True)
+    subprocess.run(['clang',*cflags,*map(str,units),*map(str,objects),*map(str,module),str(library),str(lib),str(small),'-Wl,--gc-sections','-Wl,--wrap=calloc','-Wl,--wrap=malloc','-Wl,--wrap=wglMakeCurrent','-Wl,--wrap=wined3d_streaming_buffer_upload',*link,'-lm','-pthread','-o',str(binary)],check=True)
     return binary
 
 if __name__=='__main__':
@@ -245,7 +331,7 @@ if __name__=='__main__':
     mode.add_argument('--ubsan',action='store_true')
     family=parser.add_mutually_exclusive_group()
     family.add_argument('--mga',action='store_true',help='Alias for --driver mga')
-    family.add_argument('--driver',choices=('savage','mga','sis','i810','unichrome','r128','mach64','radeon','r200','tdfx','vsa100',*module_family.FAMILIES),
+    family.add_argument('--driver',choices=('savage','mga','sis','i810','unichrome','r128','mach64','radeon','r200','tdfx','vsa100',*NOUVEAU,'i915gen2','i915e7221','i915g',*module_family.FAMILIES),
         help='fx-i740 round 7: i740, riva128, sis315, s3v and trident are GL module families (module_family.py)')
     parser.add_argument('--version',type=int,choices=(5,6,7,8,9),action='append',help='Focused version; default runs 7, 8 and 9 (6: Half-Life-class DirectX 6 sequence)')
     parser.add_argument('--mode',help='Savage only: WxH display mode (default 320x240)')
@@ -263,6 +349,8 @@ if __name__=='__main__':
     parser.add_argument('--caps-mode-change',choices=('context','formats','none'),help='fx-gtad3d, Savage only (at --mode=1024x768): another program sets 640x480 while WineD3D creates its adapter (after the capability context is created, or before its pixel-format enumeration, the T23 trial\'s order); the Direct3D object must keep its HAL. Round 3, none: the same 1018x741 capability window with no mode change (GTA III alone, boot 187 pid 50); the adapter keeps its HAL and its one winediag ERR is the ORM_BACKBUFFER notice')
     parser.add_argument('--no-window-present',action='store_true',help='fx-d3dsav round 4, with --windowed: opengl32 refuses WineD3D\'s window-target probe (D3D7 keeps the upstream Blt route); round 5: a family without kernel window presents now refuses the window OPEN itself')
     args=parser.parse_args()
+    if args.driver in NOUVEAU and not NOUVEAU[args.driver][1] and not args.gl_refused:
+        parser.error(f'{args.driver}: no render minor, the probe screen is refused; run it with --gl-refused')
     if args.readback and (not args.draw_only or args.version!=[7]):
         parser.error('--readback requires --draw-only --version 7')
     binary=build_runner('undefined' if args.ubsan else args.sanitize,args.mga,args.driver,args.color)

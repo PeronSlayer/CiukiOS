@@ -479,8 +479,22 @@ def family_windowed(driver, color):
 def span_passes(driver):
     """fx-d3d89 round 2: the planes one software span pass of the family maps:
     the read colour buffer, and on Radeon R100/R200 also the depth renderbuffer
-    (Mesa 7.11.2 radeon_span.c radeon_map_unmap_framebuffer 1092-1097)."""
-    return 2 if driver in ('radeon', 'r200') else 1
+    (Mesa 7.11.2 radeon_span.c radeon_map_unmap_framebuffer 1092-1097).
+    fx-d3dbeta round 2: classic nouveau maps the depth buffer with the colour
+    buffers too (Mesa 7.11.2 nouveau_span.c framebuffer_map_unmap 146-157)."""
+    return 2 if driver in ('radeon', 'r200', 'nv04', 'nv11', 'nv25') else 1
+
+
+def switch_readback(driver):
+    """The line(s) d3d_native_rt_switch (mesa_common.inc) prints for a render-target switch that
+    copies GL_BACK out. fx-d3dbeta round 2: the classic Intel driver makes that copy on the GPU
+    (Mesa 7.11.2 intel_tex_copy.c intel_copy_texsubimage, the blitter's intelEmitCopyBlit), or
+    reads the tiled buffer through GTT maps that the GL module does not count as spans (its
+    boundary's D3D_ATTACHMENT_READS_UNSPANNED); every other family reads it back with spans."""
+    if driver in ('i915gen2', 'i915e7221'):
+        return (r'D3D7 render-target switch readback bytes=(?:0 spans=0\n'
+                r'D3D7 render-target switch GPU copy bytes=[1-9]\d*|[1-9]\d* spans=0)\n')
+    return r'D3D7 render-target switch readback bytes=[1-9]\d* spans=%d\n' % span_passes(driver)
 
 
 def family_planes(driver):
@@ -717,7 +731,7 @@ class RetargetTests(unittest.TestCase):
         # span pass (radeon_span.c radeonSpanRenderStart ->
         # radeon_map_unmap_framebuffer 1092-1097), so their colour readback
         # reads two planes.
-        self.assertRegex(tail, r'D3D7 render-target switch readback bytes=[1-9]\d* spans=%d\n' % span_passes(driver))
+        self.assertRegex(tail, switch_readback(driver))
         # fx-d3d89 round 3: on a family without selected planes the three Flips are Wine's blit and the swap.
         self.assertEqual(len(re.findall(flip_pass(driver), tail.split('PASS D3D7 SetRenderTarget', 1)[0])), 3)
         self.assertIn('PASS D3D7 SetRenderTarget to a flip chain created after the level change (%s): chain bound, '

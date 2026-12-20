@@ -1039,3 +1039,242 @@ Deviations from Windows (decisions in the report):
 - WineD3D sets `D3DDEVCAPS_HWTRANSFORMANDLIGHT` on every adapter (upstream
   `directx.c` `wined3d_get_device_caps`), including families with no
   transform hardware.
+
+### Lead decisions on the deviations (2026-12-19, fx-d3dbeta round 2)
+
+The lead decided to keep upstream Wine 9 and Mesa 7.11.2 behaviour for
+every deviation and item fx-d3dbeta's first round left open. Each stays as
+recorded:
+
+- **D1, vs_1_1 under software vertex processing.** No CPU vertex-shader path
+  in WineD3D and no vertex-program stage added to classic drivers. A shader
+  above the backend's `vs_version` is refused with `WINED3DERR_INVALIDCALL`
+  (Wine 9 `shader.c`). Mesa 7.11.2 runs `GL_ARB_vertex_program` on the CPU
+  only in mga, r200 and the Intel classic driver (gen2 included); the other
+  classic drivers report `VertexShaderVersion` 0.0.
+- **D2, R200 pixel shaders.** No `GL_ATI_fragment_shader` shader backend
+  (Wine 9 has only its fixed-function replacement, `ati_fragment_shader.c`).
+- **D3, `D3DDEVCAPS_HWTRANSFORMANDLIGHT`.** Set on every adapter, as
+  upstream `directx.c` `wined3d_get_device_caps` does.
+- **D4, D5, D6, the authored DirectDraw.** No change. It refuses the
+  exclusive level on another thread's window (`sdk/win32/ddraw/native.c`),
+  answers `DDERR_UNSUPPORTED` to `IDirect3DTexture(2)::Load` on a display
+  without a HAL, and neither subclasses nor resizes the window at the
+  exclusive level. Wine 9's own DirectDraw, used by programs with the
+  `ddraw-wined3d` shim, behaves as Windows on all three.
+- **D7 and L6, the probes of a DirectDraw-first program.** The authored
+  `GetCaps` keeps its capability probe for `DDCAPS2_CANRENDERWINDOWED` (once
+  per process and display generation), and WineD3D's adapter probes again
+  at the hand-over: two probes per generation. Wine's DirectDraw also
+  creates its WineD3D adapter, and with it a GL context, when the object is
+  created.
+
+### fx-d3dbeta round 2 (2026-12-20): HALs through the render-node probe screens
+
+Evidence: `build/codex/d3dbeta-report.md`, section "Round 2" (host only).
+
+- **NV04 to NV2x (classic nouveau).** New boundary
+  `tests/host/win32/d3d9/mesa_nouveau_boundary.c`: Mesa 7.11.2's
+  nouveau_vieux driver over the Linux v3.3 nouveau DRM stand-in
+  (`tests/host/mesa_nouveau_mock.h`) behind `drm.c`. The capability screen
+  opens a render client under the Linux v6.1.100 render-node permission
+  (fx-nvops's render minor). RIVA TNT (NV04), GeForce2 MX (NV11) and
+  GeForce4 Ti (NV25) get their HAL with D3D7/8/9 full screen, windowed,
+  Alt+Tab, `Reset` and the probe cost passing. NV04 reports OpenGL 1.2, two
+  stages and no `BLENDFACTOR`; NV11 and NV25 report OpenGL 1.2 too, not 1.3
+  as the round-1 record predicted: Mesa 7.11.2 derives the version from the
+  extensions (`version.c` `compute_version`: 1.3 needs cube maps, texture
+  compression, border clamp and multisample, among others), and nouveau_vieux
+  adds only `GL_ARB_texture_env_dot3` on NV1x/NV2x (`nv10_context.c`,
+  `nv20_context.c`). Two and four stages, `BLENDFACTOR` through W12.
+  Vertex shaders 0.0, pixel shaders none. The GeForce4 Ti 4600 (0x0250) is
+  outside Wine 9's card table (it has the Ti 4200, 0x0253), so it is
+  described as reported, driven by WineD3D (`wined3d.dll`), by the existing
+  rule of `wined3d_ciuki_gpu_description`. Without the render minor (this
+  tree's nv2d driver table has no `open_render`; fx-nvops is not merged)
+  the probe screen is refused and d3d8, d3d9 and DirectDraw take the
+  no-HAL paths (`--driver nv11-norender --gl-refused`).
+- **Intel gen2 (classic i915, i830 context).** New boundary
+  `tests/host/win32/d3d9/mesa_i915_boundary.c`: the 852GM/855GM on the
+  Linux v6.1.100 i915 module, the gen2 GPU model, the linuxdrm adapter and
+  the intel2d platform, through the i915 wire's 64-bit seam. The HAL
+  matches the record: OpenGL 1.3, the GLSL vertex pipe (software vertex
+  shaders; Direct3D 8 VS 1.1, Direct3D 9 VS 2.0), no pixel shader, four
+  stages, `BLENDFACTOR` through W12, the `vs_1_1` draw passes. Direct3D 8
+  and 9 pass full screen and windowed; Direct3D 7 passes windowed. The
+  probe cost passes. Full-screen Direct3D 7 stops at the scene's transport
+  failure (below).
+- **Intel gen3 on the classic driver (the E7221).** The same boundary with
+  `D3D_I915_GEN3` (`--driver i915e7221`): the E7221 (0x258a), the only gen3
+  chip CiukiOS gives the classic i915 driver (`i915_platform.c`; the 915G/GM
+  and 945G/GM/GME use the Gallium i915 module), on the gen3 GPU model with
+  its MCHBAR/IFP setup. The HAL matches the record: OpenGL 2.1 with GLSL
+  1.20, eight stages, Direct3D 8 VS 1.1 and PS 1.4, Direct3D 9 VS 2.0 and
+  PS 2.0 (`ARB_fragment_shader` under the default driconf
+  `fragment_shader`). The scene's new `pshader89` draws `ps_1_1` on
+  Direct3D 8 and 9 and `ps_2_0` on Direct3D 9, and asserts
+  `D3DERR_INVALIDCALL` where the family reports no pixel shaders, as on
+  Windows. Direct3D 8 and 9 pass full screen, windowed and the probe cost;
+  Direct3D 7 passes windowed and stops full screen at the same
+  `i915.c` sticky present as gen2 (below).
+- **W16** (`third_party/wine9-d3d/README.md`): the full fixed-function
+  varying set counts the colours and the fog coordinate on a legacy context
+  too. On the E7221 (`MAX_VARYING_FLOATS` 32) the pipeline wrote eight
+  texture coordinates and the colours, the GLSL link failed (40 > 32) and
+  the next draw crashed in Mesa's software clip path.
+- **Mesa 7.11.2 core: the texture matrix stacks** (`sdk/mesa/patches`
+  0005-0007, `third_party/mesa-7.11.2/CORE-PATCHES.md`). Mesa 7.11.2 has 16
+  texture matrix stacks (`MAX_TEXTURE_UNITS`) but `glActiveTexture`
+  accepts every combined image unit (32 on gen2, 24 on the E7221).
+  `_mesa_ActiveTextureARB` pointed the current stack at
+  `TextureMatrixStack[unit]` for any accepted unit in `GL_TEXTURE` mode, so
+  `_mesa_meta_end`, which restores unit 31 after WineD3D bound its dummy
+  textures to every combined unit, read past the array (UBSan,
+  `texstate.c:322`). OpenGL 2.1 sections 2.11.2 and 6.1.2 make a texture
+  matrix command or query at a unit at or above `MAX_TEXTURE_COORDS`
+  `GL_INVALID_OPERATION`; the patches do that in `matrix.c`, `get.c` and
+  `texstate.c`, and `mesa_common.inc` `texture_matrix_units` checks it on
+  every family.
+- **Mesa 7.11.2 GLSL optimiser: `killed_all` initialised** (patches
+  0008-0010, backported from Mesa 21.3.9
+  `opt_copy_propagation_elements.cpp` and `opt_constant_propagation.cpp`,
+  which set it in the constructors). The visitors read the flag before
+  any write (UBSan on gen2: bool values 117 and 167).
+- **Host sanitizer: `src/glsl/ralloc.c` without `-fsanitize=function`.**
+  ralloc's destructor callback calls C++ destructors through a
+  `void (*)(void *)` pointer by design (Mesa 21.3.9 `util/ralloc.h`
+  `DECLARE_ALLOC_CXX_OPERATORS_TEMPLATE` does the same). The exemption is
+  per file and host-only (`sdk/mesa/build.py`).
+- **W15** (`third_party/wine9-d3d/README.md`): a sampler object's depth
+  comparison only with `GL_ARB_shadow`. The i830 context exports sampler
+  objects without it, and the first Direct3D 9 sampler raised
+  `GL_INVALID_ENUM`.
+- **opengl32 `glGetError` and a sticky device error**
+  (`sdk/win32/opengl32/mesa.c` `gl_mesa_dispatch`). A failed submission is
+  sticky in the family's cost record. opengl32 raised it before and after
+  every `glGetError`, so `glGetError` never returned `GL_NO_ERROR` after a
+  device error and WineD3D's `checkGLcall` loop (`wined3d_check_gl_call`,
+  which reads errors until `GL_NO_ERROR` as OpenGL 1.5 section 2.5 says)
+  never ended. `glGetError` now reports the sticky error once per failure.
+  `cm_cost` has no failure counter, so a later failure is told apart from
+  the one already reported by the device's work since that report: an
+  error code that changed, or a submission, draw, command, vertex, upload
+  or software-span counter that moved. A `glGetError` loop moves none of
+  them. A cleared error (savage.c clears it when it regains the lock) resets
+  the rule. `glFlush` and `glFinish` still raise the error on every call,
+  and the swap keeps failing. fx-glfast's case (one `GL_INVALID_OPERATION`
+  at the next `glGetError`) is unchanged.
+- **Open, lane gpuintel: a refused present ends a gen2 process.**
+  `sdk/mesa/drivers/i915/i915.c` `present` makes every refused
+  `CM_I915_PRESENT` sticky (`fatal`), and `dispatch` then refuses every
+  later ioctl with it. The next batch flush fails, and Mesa 7.11.2's
+  `intel_batchbuffer.c` `do_flush_locked` calls `exit(1)`. The kernel
+  refuses that present transiently with `-EBUSY` while the framebuffer's
+  generation changes (`i915_platform.c` `present_bo`, `section_enter`), so
+  an Alt+Tab or mode change that falls between opengl32's lease check and
+  the present ends the game. In upstream X, a failed DRI2 copy does not
+  break the client's connection. Simulating the fix (the refused present
+  returned to the swap and not kept) under gdb, the whole Direct3D 7 scene
+  passes on gen2.
+- **Same class, lane gpunv: a refused swap leaves the nouveau device dead.**
+  `sdk/mesa/drivers/nouveau/nouveau.c` `swap` makes every refused
+  `CM_NOUVEAU_SWAP` sticky (`fatal`). After that, `command` and
+  `cm_nouveau_drm_ioctl` refuse every later ioctl with the same error.
+  The kernel refuses that swap transiently with `-EBUSY` while the port
+  sleeps or the scanout is not borrowed (`nv2d/mesa/device.c`
+  `nv_mesa_swap`). nouveau_vieux has no `exit()`, so the process lives on,
+  but its context never renders again. The host scene does not reach this
+  path: its injected refusal is the framebuffer present on the lease route,
+  not `CM_NOUVEAU_SWAP`. The finding comes from reading the code.
+- **Intel gen3 on the Gallium driver (the 915G), host boundary.**
+  `--driver i915g` reuses `mesa_i915_boundary.c` with `D3D_I915_GALLIUM`:
+  the 915G (0x2582), whose QUERY reply names `CG_FAMILY_I915`, so
+  opengl32 selects `ciukigl-i915.dll` (`module.c` `gl_module_dll`). The
+  module is a test copy of the host Gallium module (Mesa 21.3.9 st/mesa,
+  the i915 pipe driver and winsys, libdrm 2.4.110 libdrm_intel, all
+  unchanged; `build.py` `gallium_test_module`), loaded through `module.c`'s
+  test hooks. Its CONTROL_REF wire is `gallium_wire_arena.c`: the
+  production `drm_wire.c`, which refuses arguments above 4 GiB on a
+  64-bit host, called on copies of the argument and of the memory it names
+  in a `MAP_32BIT` arena. The kernel side is the gen2/E7221 boundary's:
+  `drm.c`, the linuxdrm adapter, `i915_platform.c`, the Linux v6.1.100
+  i915 module and the gen3 model. The production module and `drm_wire.c`
+  are unchanged.
+- **Open, lane gpuintel: no gen3 Gallium context can open.** The first
+  end-to-end run (opengl32, `sdk/mesa/device.c`, the module, the kernel
+  layout) found three defects in `src/kernel/drivers/video/intel2d/i915_platform.c`.
+  The existing Gallium i915 tests build their display by hand (depth 24)
+  and check only `info.driver` of the layout, so none of them reached
+  these paths.
+  1. `layout` gives the Gallium client `aperture_pitch = width * 4`, the
+     classic client's field. `sdk/mesa/device.c` `bo_device_open`
+     (372-378) refuses a buffer-object reply with any aperture or heap
+     field, so every gen3 Gallium device open (OpenGL as well as Direct3D)
+     fails. `vmwgfx_owner.c` and the Radeon KMS owner leave it 0.
+  2. `layout` admits `levels == 16` for the Gallium client. Mesa 21.3.9's
+     i915 pipe has no Z16 depth format (`i915_screen.c:562`
+     `depth_supported`: Z24X8 and Z24S8 only), so the frontend's
+     `visual_of` refuses a 16-bit depth visual after the device opened.
+  3. The i915 render3d backend's `caps` (513) answers all zeros, so gdi32
+     ranks no pixel format as accelerated, and `ChoosePixelFormat` gives
+     WineD3D's capability context (`adapter_gl.c`
+     `wined3d_caps_gl_ctx_create`, `cDepthBits` 0) gdi32's D16 default.
+     On Windows, an ICD without Z16 returns its D24 format for such a
+     request.
+
+  With the three simulated under gdb (`r2c/i915g_diag9h.log`), and the
+  two opengl32 fixes below, Direct3D 9 `CreateDevice(HAL)` succeeds with
+  the recorded HAL: 8086:2582, "Intel(R) 82915G/GV/910GL Express Chipset
+  Family", `igxprd32.dll`, eight stages, VS 2.0, PS 2.0, two drawable
+  formats (D24). The first frame draws four triangles in the gen3 model.
+  The run then stops at the boundary's cost oracle (next item but one).
+- **opengl32: WineD3D procedures newer than Mesa 7.11.2 had no requirement**
+  (`sdk/mesa/generate_wgl_extensions.py`, generated
+  `sdk/win32/opengl32/mesa_extensions.c`). `wglGetProcAddress` returns a
+  Mesa procedure only when `mesa_requirements` names an extension or
+  version the context advertises, as Wine's `unix_wgl.c` checks. The table
+  came from Mesa 7.11.2's API alone, so 85 WineD3D thunks had no row, and
+  every context refused them. A Gallium context (Mesa 21.3.9) advertises
+  their extensions, so WineD3D (`load_gl_funcs`, then
+  `wined3d_adapter_init_gl_caps`) marked them supported and called the
+  NULL pointer: on the 915G, `glGetInternalformativ` in `utils.c`
+  `query_format_cap` (`GL_ARB_internalformat_query`). The 915G context
+  also advertises `GL_ARB_texture_storage` (`glTexStorage*`), `GL_KHR_debug`
+  and `GL_ARB_debug_output` among those names' extensions; a Gallium
+  family with a later GL version advertises more of them (for example
+  `ARB_timer_query`, `ARB_clip_control`). These names now take their
+  categories from Mesa 21.3.9's `gl_API.xml`. A classic context
+  advertises none of them and still refuses them. The eight
+  `GL_APPLE_fence` thunks stay without a row, because neither Mesa has
+  that extension.
+- **opengl32: the debug-output callbacks** (`glDebugMessageCallback`,
+  `glDebugMessageCallbackARB`). The generator skipped them: the callback
+  is APIENTRY (stdcall on x86), and Mesa calls a cdecl one. WineD3D
+  registers one on every context that has `ARB_debug_output` or
+  `KHR_debug` while `ERR_ON(d3d)` holds, which is Wine's default
+  (`context_gl.c` `wined3d_context_gl_init`), and called NULL on the 915G.
+  The thunks now keep the application's callback and user parameter in
+  the WGL context (`internal.h` `gl_context.debug_callback`) and give Mesa
+  a cdecl trampoline with the context's record, as Wine 9's
+  `dlls/opengl32/unix_wgl.c` `wrap_glDebugMessageCallback` and
+  `wrap_glDebugMessageCallbackARB` do.
+- **Open, Gallium frontend: `cm_cost` counts only presents.**
+  `sdk/gallium/frontend.c` fills `submissions` (each present) and `error`.
+  `draws`, `command_bytes`, `vertex_bytes`, `upload_bytes` and
+  `software_spans` stay 0. opengl32's frame accounting
+  (`mesa.c` `hardware_draws`) and the boundary oracles, which take a
+  draw and its uploads as evidence, therefore see no work on a Gallium
+  family. Whether the frontend should count them (for example, a counting
+  `draw_vbo` and `texture_subdata` around the pipe), or the Gallium
+  boundaries should take their evidence from the kernel side (EXECBUFFER2
+  batches, the model's primitives, the MAP and PWRITE bytes), is the
+  Gallium lanes' decision.
+- **d3dsav oracles for the new families** (`tests/host/win32/d3d9/test_d3dsav.py`).
+  `span_passes` is 2 on classic nouveau, which maps the depth buffer with
+  the colour buffers on each span pass (Mesa 7.11.2 `nouveau_span.c`
+  `framebuffer_map_unmap` 146-157). The new `switch_readback` accepts the
+  classic Intel driver's render-target switch: a GPU blit
+  (`intel_tex_copy.c` `intel_copy_texsubimage`) or reads through GTT maps
+  that i915.c does not count as spans. The suite's `FAMILIES` lists are
+  unchanged: the new families run through a scratch wrapper that
+  overrides them per class.

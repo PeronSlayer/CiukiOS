@@ -51,6 +51,8 @@ struct mesa_state {
     uint64_t window_ms;
     unsigned window_swapping; /* fx-glwindow: the desktop was told of the first windowed swap */
     unsigned gl_errors; /* fx-d3dsav: nonzero glGetError answers of a rendering context */
+    unsigned error_reported; /* fx-d3dbeta round 2: glGetError answered the sticky device error (gl_mesa_dispatch) */
+    struct cm_cost reported; /* the device's cost record at that answer */
     /* fx-gpuplat round 4 (lead decision D4): a softpipe context of the
      * software provider (CIUKI_GL_SOFTWARE=softpipe): no device, its frames
      * land in the context's RAM back buffer, which present.c shows. */
@@ -968,9 +970,28 @@ int gl_mesa_dispatch(struct gl_context *c,unsigned id,const union gl_arg *a,unio
      * the glGetError that follows it still answers GL_INVALID_OPERATION, as
      * it did when every call raised it. */
     const int boundary=id==ID_glGetError || id==ID_glFlush || id==ID_glFinish;
+    /* fx-d3dbeta round 2: GetError returns the flag it reports and resets
+     * it (OpenGL 1.5 section 2.5: "GetError should be called in a loop until
+     * it returns NO_ERROR"); WineD3D's checkGLcall (wined3d_check_gl_call)
+     * loops so. The sticky device error is therefore generated once here
+     * per failure, and again by each glFlush or glFinish below (as
+     * KHR_robustness has the commands after a reset generate CONTEXT_LOST
+     * while GetError behaves normally), never by glGetError for itself:
+     * raised before and after every glGetError it made that loop endless
+     * (a Direct3D program spinning in its error check after a failed
+     * present). Swaps keep failing (gl_mesa_present reads cm_cost.error).
+     * cm_cost counts no failures, so a failure is told from the one already
+     * reported by the device's work since that report: a driver that clears
+     * its error and fails again (savage.c when it gets the lock back) moves
+     * its counters in between, a GetError loop moves none. */
     if(id==ID_glGetError) {
         struct cm_cost cost; cm_get_cost(m->context,&cost);
-        if(cost.error) cm_error(GL_INVALID_OPERATION);
+        const struct cm_cost *r=&m->reported;
+        int moved=cost.error!=r->error || cost.submissions!=r->submissions || cost.draws!=r->draws ||
+            cost.command_bytes!=r->command_bytes || cost.vertex_bytes!=r->vertex_bytes ||
+            cost.upload_bytes!=r->upload_bytes || cost.software_spans!=r->software_spans;
+        if(!cost.error) m->error_reported=0;
+        else if(!m->error_reported || moved) { cm_error(GL_INVALID_OPERATION); m->error_reported=1; m->reported=cost; }
     }
     void **entries=gl_fast_entries(dispatch_slot);
     void *called=0;
@@ -986,7 +1007,7 @@ int gl_mesa_dispatch(struct gl_context *c,unsigned id,const union gl_arg *a,unio
     }
     if(id==ID_glGetError) error_record(c,m,(unsigned)result->i);
     struct cm_cost cost; cm_get_cost(m->context,&cost);
-    if(cost.error) cm_error(GL_INVALID_OPERATION);
+    if(cost.error && id!=ID_glGetError) cm_error(GL_INVALID_OPERATION);
     if(!c->mesa_independent_planes && (id==ID_glFlush || id==ID_glFinish)) {
         int buffer=GL_BACK;
         ((void (*)(unsigned,int *))cm_get_proc("glGetIntegerv"))(GL_DRAW_BUFFER,&buffer);
