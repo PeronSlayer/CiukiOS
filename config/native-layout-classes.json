@@ -8675,6 +8675,8 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["fe4fe9ad9b9e5520125624d4ee5d05bd74e5700597a8f0f2c86ae4bfdc99c263", [26]],
+         ["37917a2fa4c4ff94e5cce1c84d88c43b03638ec5c8b368cab7befe492dc11ced", [25]],
          ["3b20e7bc559cdf5ba9c6cb4ae956f65f512ad6ce2a193c319be9fc9286d3b79e", [17]],
          ["539d467cb669ed58918060ada05e3543200468197eb8250f94fe582d19824083", [1]]
        ]}

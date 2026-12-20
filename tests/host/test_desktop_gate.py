@@ -282,6 +282,17 @@ void klog(const char *f,...) {(void)f;}
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS F2-95 shortcut scan:',result.stdout)
 
+    def test_scenario_hold_keeps_recorded_spacing(self):
+        """fx-taskend: the held scenario input keeps the rest of a recorded pause after the hold (gate.h)."""
+        binary=self.folder/'gate-hold-test'
+        env=dict(os.environ,TMPDIR=str(self.folder),ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS','detect_leaks=0'))
+        subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
+                        '-I',str(ROOT/'apps/desktop'),str(ROOT/'tests/host/desktop/gate_hold_test.c'),'-o',str(binary)],
+                       check=True,env=env)
+        result=subprocess.run([str(binary)],capture_output=True,text=True,env=env,timeout=10)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS fx-taskend gate hold clock: shift=10100 ms',result.stdout)
+
     def test_fullscreen_lease_idle_policy(self):
         binary,env=self.native_desktop_binary()
         result=subprocess.run([str(binary),'--lease-idle'],capture_output=True,text=True,env=env,timeout=10)
