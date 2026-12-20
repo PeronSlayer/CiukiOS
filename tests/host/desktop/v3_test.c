@@ -4421,6 +4421,12 @@ static void frames(const char *folder)
             assert(d.v3_dialog_kind==3&&!strcmp(d.sh.message_title,"Error Starting Program"));
             assert(!strcmp(d.sh.message_text,"There is not enough memory to run WRITE.EXE. Quit one or more programs, and then try again."));
             key(0x1c,1);key(0x1c,0);assert(!d.v3_dialog_kind);flush();cleanup();}
+        /* review r1 F8: any other failure to create the group (31) is no memory shortage. */
+        setup();{struct ciuki_w32_fault fault={.kind=W32_REPORT_REFUSE,.code=W32_REFUSE_WIN16,.pid=42,.offset=31};
+            strcpy(fault.exe,"WRITE.EXE");desk_w32_fault_dialog(&d,&fault);
+            assert(d.v3_dialog_kind==3&&!strcmp(d.sh.message_title,"Error Starting Program"));
+            assert(!strcmp(d.sh.message_text,"WRITE.EXE cannot be started: its 16-bit Windows environment could not be created."));
+            key(0x1c,1);key(0x1c,0);assert(!d.v3_dialog_kind);flush();cleanup();}
         /* fx-peimage round 2: the system's "insert the disk" prompt: NT's {No Disk} / {Wrong Volume}
          * wording with Windows 95's serial number; Retry (Enter) and Cancel (Esc, the button) answer. */
         setup();{struct ciuki_w32_fault he={.kind=W32_REPORT_HARD_ERROR,.pid=42,.tid=43,.code=W32_HARD_ERROR_NO_DISK,.eip=77,.offset=3,.valid=0x1a2b3c4du};

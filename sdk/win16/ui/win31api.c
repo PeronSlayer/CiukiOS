@@ -209,9 +209,11 @@ static int installable_driver(struct w16ui *c,const struct w16ui_export *e,const
     }
     case 255: {   /* DefDriverProc(dwDriverID, hDriver, msg, lParam1, lParam2), as observed in Windows 98 SE: an
         invalid hDriver (zero, or beyond USER's handles) is a parameter error ERR_BAD_HDRVR (6046h) answering DX:AX 0;
-        otherwise it answers 1 for DRV_LOAD, DRV_ENABLE, DRV_DISABLE, DRV_FREE, DRV_INSTALL and DRV_POWER (10h) and 0 for
-        every other message, DX 0, with no dialog (Wine's DrvDefDriverProc16 shows a message box for DRV_CONFIGURE and
-        answers DRV_SUCCESS for DRV_REMOVE; Windows answers 0 to both). Only the zero handle is refused here: USER's bound
+        otherwise it answers 1 for DRV_LOAD, DRV_ENABLE, DRV_DISABLE, DRV_FREE, DRV_INSTALL and message 10h, and 0 for
+        every other message (DRV_POWER, 0Fh in the Windows SDK's MMSYSTEM.H and Wine 10.0 include/mmsystem.h, among
+        them), DX 0, with no dialog (review r1 F5: re-observed on 2026-12-20 in Windows 98 SE USER.EXE's jump table,
+        messages 1-10h; Windows 3.1 USER.EXE answers 1 only for 1, 2, 5, 6 and 9). Wine's DrvDefDriverProc16 shows a
+        message box for DRV_CONFIGURE and answers DRV_SUCCESS for DRV_REMOVE; Windows answers 0 to both. Only the zero handle is refused here: USER's bound
         has no equivalent in this list (handles are 16-bit). */
         static const uint16_t yes=(1u<<1)|(1u<<2)|(1u<<5)|(1u<<6)|(1u<<9);
         unsigned message=(uint16_t)a[2];

@@ -17,6 +17,7 @@ static uint32_t toolhelp(struct w16_host *,unsigned,const struct w16_export *);
 static void th_module_loaded(struct w16_host *,unsigned,unsigned);
 static void th_start_dll(struct w16_host *,unsigned,unsigned);
 static void th_module_freed(struct w16_host *,unsigned,unsigned);
+static void th_forget_module(struct w16_host *,const struct w16_module *);
 static void th_instance_loaded(struct w16_host *,unsigned);
 static int callback_locked(void *,struct w16_task *,const struct w16_callback_frame *,uint32_t *);
 #define K(o,n,c,b,r) {"KERNEL",n,o,W16_EXPORT_STUB,c,b,r,0,0,(void *)kernel}
@@ -504,6 +505,12 @@ static void retire_callbacks(struct w16_host *h,uint16_t owner,const struct w16_
         callback->used=0;
     }
 }
+/* Review r1 F6: 1 when releasing one use of module `slot` would free it while a live task of the group runs it. */
+static int module_running(const struct w16_host *h,unsigned slot) {
+    if(slot>=W16_MODULES_MAX || h->loader.modules[slot].usage>1)return 0;
+    for(unsigned j=0;j<W16_TASKS_MAX;j++)if((h->tasks[j].flags&W16_TASK_LIVE) && h->state[j].slot==slot)return 1;
+    return 0;
+}
 /* Keep every zero-use dependency on the same lifecycle path as its caller.
  * Clear strong edges as they are consumed, so the portable loader's final
  * release cannot bypass WEP or decrement a dependency for a second time. */
@@ -521,6 +528,7 @@ uint32_t w16_host_release_module(struct w16_host *h,unsigned task,unsigned slot)
     if(m->usage>1){h->initialized[slot]=initialized;w16_ldr_release(&h->loader,slot);return 0;}
     th_module_freed(h,task,slot);   /* fx-win16beta round 2: NFY_DELMODULE, NFY_FREESEG */
     retire_callbacks(h,0,m);
+    th_forget_module(h,m);   /* review r1 F4 */
     if(m->library){w16ui_classes_release(&h->ui,m->handle);for(unsigned j=0;j<W16_TASKS_MAX;j++)w16ui_classes_release(&h->ui,m->instance[j]);}
     for(unsigned j=0;j<m->image->module_count;j++) {
         uint16_t binding=m->bindings[j];
@@ -561,6 +569,7 @@ void w16_host_retire_module(void *p,uint32_t slot) {
         if(task<W16_TASKS_MAX && (h->tasks[task].flags&W16_TASK_LIVE))th_module_freed(h,task,slot);else h->notified[slot]=0;
     }
     retire_callbacks(h,0,m);
+    th_forget_module(h,m);   /* review r1 F4 */
     if(m->library){w16ui_classes_release(&h->ui,m->handle);for(unsigned j=0;j<W16_TASKS_MAX;j++)w16ui_classes_release(&h->ui,m->instance[j]);}
     if(h->library_local[slot]) {
         if(h->binding.local==h->library_local[slot])h->binding.local=0;
@@ -1709,20 +1718,25 @@ static uint32_t kernel(struct w16_host *h,unsigned i,const struct w16_export *e)
         break;
     }
     /* FreeModule16 (Wine 10.0 ne_module.c): FreeLibrary's release of the module an instance or module handle names
-     * (GetExePtr); TRUE when it was a module. */
+     * (GetExePtr); TRUE when it was a module. Review r1 F6: the last use of a module a live task of the group runs
+     * (FreeModule(hInstance) by the program itself) is not released: the module's code and data stay until the task
+     * ends, which releases them, and the call answers FALSE. Windows 3.1 and Wine free the running module, and the
+     * task then faults in freed code. */
     case 46:
         for(unsigned slot=0;slot<W16_MODULES_MAX;slot++) {
             struct w16_module *m=&h->loader.modules[slot];int match=m->state && word && m->handle==word;
             for(unsigned k=0;m->state && word && !match && k<W16_TASKS_MAX;k++)match=m->instance[k]==word;
             if(!match)continue;
+            if(module_running(h,slot))break;
             error=w16_host_release_module(h,i,slot);
             if(!error && s->library_uses[slot])s->library_uses[slot]--;
             value=!error;error=0;break;
         }
         break;
     case 323:case 328:value=0;break;
-    case 96:
+    case 96:   /* FreeLibrary: as FreeModule above, never the last use of a module a live task runs (review r1 F6) */
         for(unsigned slot=0;slot<W16_MODULES_MAX;slot++)if(h->loader.modules[slot].state && h->loader.modules[slot].handle==word) {
+            if(module_running(h,slot))break;
             error=w16_host_release_module(h,i,slot);
             if(!error && s->library_uses[slot])s->library_uses[slot]--;
             break;
@@ -2331,9 +2345,10 @@ uint32_t w16_host_event(struct w16_host *h,unsigned i,int *done) {
                 e->implementation==(void *)spool?spool(h,i,e):e->implementation==(void *)brute?brute(h,i,e):
                 e->implementation==(void *)dibeng?dibeng(h,i,e):e->implementation==(void *)toolhelp?toolhelp(h,i,e):drivers(h,i,e);
             /* fx-is5win16: FatalExit/FatalAppExit end the task like INT 21h 4Ch; fx-win16beta round 2: so does
-             * TerminateApp of the current task (TOOLHELP.77). */
+             * TerminateApp of the current task (TOOLHELP.77); review r1: and any service during which a TOOLHELP
+             * notification callback ended the task (LogError, OutputDebugString, LoadModule raise them). */
             if(!error && s->exiting && ((e->implementation==(void *)kernel && (e->ordinal==1 || e->ordinal==137)) ||
-               e->implementation==(void *)toolhelp))*done=1;
+               e->implementation==(void *)toolhelp || s->terminate==2))*done=1;
             return error?(h->dying?error:fail(h,i,"win16-kernel-service",error)):0;
         }
         uint32_t sp=stack_offset(h,f),result=0,arguments=0;uint16_t alias=0;
@@ -2510,7 +2525,11 @@ static uint32_t drive(struct w16_host *h,unsigned i,int callback) {
          * TOOLHELP notification callback running on it finishes first); a task switch reaches the NF_TASKSWITCH
          * callbacks before the task's code runs again, never inside a notification chain. */
         if(s->terminate==1 && !s->exiting && !s->notifying){s->terminate=2;s->exit_code=0xff;s->exiting=1;return 0;}
-        if(h->switch_pending && h->notify_count && !s->notifying && h->binding.current==t)th_task_switch(h,i);
+        if(h->switch_pending && h->notify_count && !s->notifying && h->binding.current==t) {
+            th_task_switch(h,i);
+            /* review r1 F1 (same class): an NFY_TASKIN/TASKOUT callback that ended this task (TerminateApp(NULL)) */
+            if(s->terminate==2 && s->exiting)return 0;
+        }
         if(!w16_host_poll(h)) {
             if(s->escaped)return 0;
             return fail(h,i,h->ui.reason?h->ui.reason:"win16-event-delivery",h->ui.error?h->ui.error:50);

@@ -87,7 +87,9 @@ static int th_notify(struct w16_host *h,unsigned i,uint16_t id,uint32_t data) {
             .target=chain[n].callback};
         uint32_t answer=0;s->notify_broken=0;
         if(!callback_locked(h,t,&call,&answer)){ok=0;break;}
-        if((answer&0xffffu) || s->notify_broken)break;
+        /* review r1 F1 (same class): a callback that ended its own task (TerminateApp(NULL), which never returns in
+         * Windows) ends the chain */
+        if((answer&0xffffu) || s->notify_broken || s->terminate==2)break;
     }
     s->notifying--;s->notify_broken=nested;if(!s->exiting)s->exiting=exiting;
     return ok;
@@ -106,8 +108,11 @@ static void th_notify_record(struct w16_host *h,unsigned i,uint16_t id,uint8_t *
     uint8_t text[W16_MODULE_NAME+1]={0};for(unsigned n=0;n<length;n++)text[n]=(uint8_t)name[n];
     if(memory(h,f->ss,base,record,bytes,1) || (name && memory(h,f->ss,base+bytes,text,length+1,1)))return;
     set_sp(h,f,base);
-    int ok=th_notify(h,i,id,w16_far(f->ss,(uint16_t)base));
-    if(ok && !s->escaped){f->esp=esp;view(&h->tasks[i],f);}
+    (void)th_notify(h,i,id,w16_far(f->ss,(uint16_t)base));
+    /* review r1 F3: the record's room goes back whenever the chain did not escape, also when it failed before a
+     * callback ran (a freed MakeProcInstance thunk, callback_locked; a frame that cannot be pinned): the KERNEL call
+     * that raised the event returns through the task's own SP. An escape (Throw) owns its frame. */
+    if(!s->escaped){f->esp=esp;view(&h->tasks[i],f);}
 }
 /* NFY_LOADSEG for every loaded segment of a module, once (initialize_module): NFYLOADSEG {dwSize 16, wSelector,
  * wSegNum (1-based), wType (low bit set for a data segment, the NE segment flag), wcInstance (live instances, data
@@ -182,6 +187,23 @@ static void th_forget_task(struct w16_host *h,uint16_t task) {
     } else n++;
 }
 void w16_host_toolhelp_forget(struct w16_host *h,uint16_t task){if(h && task)th_forget_task(h,task);}
+/* Review r1 F4: the registrations whose callback is in a module that is being freed (a DLL that registered for its
+ * client task, a task that registered a callback in a DLL it then frees). The callback's selector would be reused for
+ * another segment, so a later event or fault would enter unrelated code; the entry goes with the module, as
+ * retire_callbacks drops the module's window and hook procedures. */
+static void th_forget_module(struct w16_host *h,const struct w16_module *m) {
+    for(unsigned pass=0;pass<2;pass++) {
+        uint8_t *count=pass?&h->interrupt_count:&h->notify_count;
+        for(unsigned n=0;n<*count;) {
+            uint32_t callback=pass?h->interrupts[n].callback:h->notify[n].callback;int inside=0;
+            for(unsigned k=0;k<m->image->segment_count && !inside;k++)
+                if(m->seg_selector[k] && ((uint16_t)(callback>>16)|3u)==(m->seg_selector[k]|3u))inside=1;
+            if(!inside){n++;continue;}
+            for(unsigned k=n+1;k<*count;k++){if(pass)h->interrupts[k-1]=h->interrupts[k];else h->notify[k-1]=h->notify[k];}
+            (*count)--;
+        }
+    }
+}
 /* ---- InterruptRegister callbacks. A fault of task i goes to the registered callbacks in registration order, each
  * called with the frame of "Fault handling in Windows 3.1" (HANDLER.ASM):
  *   SP+12h SS (fault)   SP+10h SP (fault)   SP+0Eh Flags   SP+0Ch CS   SP+0Ah IP   SP+08h handle (internal)
@@ -255,19 +277,6 @@ static uint32_t th_interrupt_return(struct w16_host *h,unsigned i) {
     *f=s->faults[r].fault;s->faults[r].serial=0;view(&h->tasks[i],f);
     return fail(h,i,s->faults[r].reason?s->faults[r].reason:"win16-cpu-fault",11);
 }
-/* The fault whose callback is running now on task i (its frame lies above the current SP on the same stack, or the
- * callback runs on TOOLHELP's own stack): the newest such record, or none. */
-static const struct ciuki_w32_win16_args *th_handling(struct w16_host *h,unsigned i) {
-    struct w16_host_state *s=&h->state[i];const struct ciuki_w32_win16_args *f=&s->frame,*found=0;
-    uint32_t sp=stack_offset(h,f);uint16_t newest=0;
-    for(unsigned k=0;k<W16_TOOLHELP_FAULTS;k++)if(s->faults[k].serial) {
-        const struct ciuki_w32_win16_args *x=&s->faults[k].fault;
-        int inside=(h->toolhelp_stack && (f->ss|3u)==(h->toolhelp_stack|3u)) || (f->ss==x->ss && sp<stack_offset(h,x));
-        uint16_t age=(uint16_t)(h->interrupt_serial-s->faults[k].serial);
-        if(inside && (!found || age<newest)){found=x;newest=age;}
-    }
-    return found;
-}
 /* ---- Stack trace: Windows' frame convention (a far procedure's prolog INC BP / PUSH BP / MOV BP,SP leaves an odd
  * saved BP; the Windows 3.1 SDK, "Prolog and Epilog Code"): [BP] the caller's BP, bit 0 set when the call was far,
  * [BP+2] the return IP, [BP+4] the return CS of a far call. */
@@ -281,6 +290,31 @@ static uint32_t th_trace_write(struct w16_host *h,uint32_t entry,uint16_t task,u
 }
 static int th_entry_sized(struct w16_host *h,uint32_t entry,uint8_t *record,unsigned bytes) {
     return entry>>16 && !memory(h,(uint16_t)(entry>>16),entry&65535u,record,bytes,0) && w16_get16(record)==bytes && !w16_get16(record+2);
+}
+/* TerminateApp's UAE_BOX (review r1 F2): the application-error box, shown as FatalAppExit shows its box (KERNEL.137,
+ * run.c): a system-modal MessageBoxA from the calling task's thread, with the processor given up while it is open, and
+ * nothing shown when the terminated task set SEM_NOGPFAULTERRORBOX (SetErrorMode 2). It is no fault report: the group
+ * is not marked crashed, a later real fault is still reported, and the group's own exit stays a normal one. Windows 98
+ * wording ("This program has performed an illegal operation and will be shut down.", the module name as the caption,
+ * the stop icon), as the shell words a Windows program's fault (client.c desk_w32_fault_dialog); the
+ * Win16 host has no message catalog, so the text is English like the rest of the compatibility layer. j is the task
+ * that ends (another task's name, shown from the caller's thread). 0, or 6 when the group ended meanwhile. */
+static uint32_t th_uae_box(struct w16_host *h,unsigned j) {
+    if(h->state[j].error_mode&2u)return 0;
+    uintptr_t box=h->ops.resolve(h->cookie,"user32.dll","MessageBoxA");
+    if(!box)return 0;
+    char caption[24]="Application Error";
+    unsigned slot=h->state[j].slot;
+    if(slot<W16_MODULES_MAX && h->loader.modules[slot].state && h->loader.modules[slot].name[0]) {
+        unsigned n=0;for(;n<W16_MODULE_NAME && h->loader.modules[slot].name[n];n++)caption[n]=h->loader.modules[slot].name[n];
+        caption[n]=0;
+    }
+    uint32_t depth;w16_host_before_wait(h,&depth);
+    ((int (W32API *)(void *,const char *,const char *,unsigned))box)(0,
+        "This program has performed an illegal operation and will be shut down.\n\n"
+        "If the problem persists, contact the program vendor.",caption,0x1010u);   /* MB_SYSTEMMODAL|MB_ICONHAND */
+    w16_host_after_wait(h,depth);
+    return h->dying?6:0;
 }
 /* ---- The exports (TH rows of w16_host_kernel_exports). */
 static uint32_t toolhelp(struct w16_host *h,unsigned i,const struct w16_export *e) {
@@ -395,24 +429,27 @@ static uint32_t toolhelp(struct w16_host *h,unsigned i,const struct w16_export *
     }
     case 77: {   /* TerminateApp(HTASK, WORD wFlags): the task ends with code FFh. The current task (NULL or its own handle)
         ends now and the call does not return; another task ends where it next runs (state `terminate`: its pending
-        wait for a message returns to the host, which ends it). UAE_BOX (0) shows the system's application-error
-        report first (the fault record of the fault being handled, else of the call); NO_UAE_BOX (1) shows nothing. */
+        wait for a message returns to the host, which ends it). UAE_BOX (0) shows the application-error box first
+        (th_uae_box); NO_UAE_BOX (1) shows nothing.
+        Review r1 F1: the current task ends with `terminate` 2, as a task another task terminated does, so that a
+        TerminateApp(NULL) made inside a callback (a fault handler or a notification callback run from a window
+        procedure, at callback depth >= 1) leaves each callback level without the stack-balance check and the task
+        ends at depth 0; only this task ends, never the group. */
         if((error=args(h,f,0,&word,2)) || (error=args(h,f,2,&task,2)))return error;
         int j=task?th_live(h,task):(int)i;
         if(j<0 || h->state[j].exiting)break;
+        uint16_t ending=h->tasks[j].handle;   /* saved: the slot may be reused while the box is open */
+        if(!(word&1u) && (error=th_uae_box(h,(unsigned)j)))return error;
         if((unsigned)j!=i) {
+            /* the box ran with the processor given up: find the task again by its handle */
+            if(!(word&1u) && ((j=th_live(h,ending))<0 || h->state[j].exiting))break;
             h->state[j].terminate=1;
-            if(!(word&1u) && h->ops.fault)h->ops.fault(h->cookie,&h->state[j].frame,"win16-terminate-app");
             __atomic_add_fetch(&h->state[j].events,1,__ATOMIC_RELEASE);h->ops.wake(h->cookie,&h->state[j].events);
             if(h->ops.nudge && !__atomic_exchange_n(&h->state[j].nudged,1,__ATOMIC_ACQ_REL))h->ops.nudge(h->cookie,h->state[j].tid);
             break;
         }
-        if(!(word&1u) && h->ops.fault) {
-            const struct ciuki_w32_win16_args *handled=th_handling(h,i);
-            h->ops.fault(h->cookie,handled?handled:f,"win16-terminate-app");
-        }
         for(unsigned k=0;k<W16_TOOLHELP_FAULTS;k++)s->faults[k].serial=0;
-        s->exit_code=0xff;s->exiting=1;
+        s->terminate=2;s->exit_code=0xff;s->exiting=1;
         break;
     }
     default:return 50;

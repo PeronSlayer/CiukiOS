@@ -13,7 +13,10 @@ struct fixture {struct w16_mock mock;uint32_t tid,calls,trace,waits,faults;
      * 24 and 80), with the record dwData pointed at; th_nest patches entry 80 at its second call. */
     uint16_t th_cs;unsigned th_count,th_nest;uint8_t *th_code;
     struct {uint16_t id,who,current;uint32_t data;uint8_t record[20];char name[12];} th_seen[64];
-    const char *fault_name;uint32_t fault_esp;};
+    const char *fault_name;uint32_t fault_esp;
+    /* review r1 (fx-win16beta): TerminateApp's UAE box (MessageBoxA calls, the last caption and flags); MessageBeep
+     * running f->nested as a probe (its answer kept, not asserted); cycle 2's registrations in FIXDLL's code. */
+    unsigned boxes,box_flags;char box_caption[24];int beep_probe,beep_ok,th_dll;};
 static void *alloc(uint32_t n){return calloc(1,n);}
 static uint32_t tid(void *p){return ((struct fixture *)p)->tid;}
 static void wait_word(void *p,volatile uint32_t *v,uint32_t expected){(void)v;(void)expected;((struct fixture *)p)->waits++;}
@@ -48,7 +51,13 @@ static int W32API to_ascii(unsigned vk,unsigned scan,const uint8_t *keys,uint16_
 static int W32API beep(unsigned type) {
     (void)type;struct fixture *f=active_fixture;f->native_calls++;
     struct w16_callback_frame cb={.target=f->nested,.returns=W16_RET_WORD};uint32_t out;
+    if(f->beep_probe){f->beep_ok=w16_host_callback(f->host,&f->host->tasks[f->task],&cb,&out);return 1;}
     assert(!w16_host_callback(f->host,&f->host->tasks[f->task],&cb,&out));return 1;
+}
+static int W32API message_box(void *window,const char *text,const char *caption,unsigned flags) {
+    struct fixture *f=active_fixture;assert(!window && text && caption && !f->host->token);
+    assert(!strcmp(text,"This program has performed an illegal operation and will be shut down.\n\nIf the problem persists, contact the program vendor."));
+    f->boxes++;f->box_flags=flags;snprintf(f->box_caption,sizeof(f->box_caption),"%s",caption);return 1;
 }
 /* fx-win16beta round 2: USER32 GetFreeSystemResources (CiukiOS user32 resources.c) and KERNEL32 GlobalMemoryStatus
  * for TOOLHELP SystemHeapInfo/MemManInfo. */
@@ -57,6 +66,7 @@ static void W32API memory_status(uint32_t *m){m[1]=50;m[2]=64u<<20;m[3]=32u<<20;
 static uintptr_t resolve(void *p,const char *m,const char *n){(void)m;active_fixture=p;if(!strcmp(n,"ToAscii"))return (uintptr_t)to_ascii;
     if(!strcmp(n,"GetFreeSystemResources"))return (uintptr_t)free_resources;
     if(!strcmp(n,"GlobalMemoryStatus"))return (uintptr_t)memory_status;
+    if(!strcmp(n,"MessageBoxA"))return (uintptr_t)message_box;
     return !strcmp(n,"MessageBeep")?(uintptr_t)beep:0;}
 static int probe(void *p,uint32_t address,uint32_t bytes,int write){
     struct fixture *f=p;
@@ -66,7 +76,7 @@ static int probe(void *p,uint32_t address,uint32_t bytes,int write){
 }
 static void fault(void *p,const struct ciuki_w32_win16_args *r,const char *name){
     struct fixture *f=p;f->fault_name=name;f->fault_esp=r?r->esp:0;
-    if(strcmp(name,"int80-from-16bit") && strcmp(name,"win16-terminate-app"))fprintf(stderr,"fault %s\n",name);f->faults++;}
+    if(strcmp(name,"int80-from-16bit"))fprintf(stderr,"fault %s\n",name);f->faults++;}
 static void trace(void *p,const char *m,unsigned o,const char *n){(void)m;(void)o;(void)n;((struct fixture *)p)->trace++;}
 /* fx-installcompat: a Win32 image the 16-bit search finds in another
  * directory than the typed name says (an IS5/IS3 engine started by WinExec). */
@@ -130,6 +140,14 @@ static uint32_t run(void *p,struct ciuki_w32_win16_args *r){
         assert(!w16_sel_free(&f->host->selectors,other));
     }
     if(r->cs==f->dll_cs || r->cs==f->dep_cs){if(!r->eip)f->lib_entries++;if(r->eip==32){assert(f->weps<128);f->wep_order[f->weps++]=r->cs;}}
+    if(f->th_dll && f->dll_cs && r->cs==f->dll_cs && !r->eip && !f->host->notify_count) {
+        /* review r1 F4: FIXDLL's LibMain registers a notification callback (FALSE, at FIXDLL:40, free bytes of its
+         * 64-byte segment) and an interrupt callback in its own code, for a task handle that never ends. */
+        static const uint8_t no[]={0xb8,0,0,0xca,6,0};memcpy(address(f,f->dll_cs,40,sizeof(no)),no,sizeof(no));
+        struct w16_host *h=f->host;
+        h->notify[0].callback=w16_far(f->dll_cs,40);h->notify[0].task=0x7777;h->notify[0].flags=0;h->notify_count=1;
+        h->interrupts[1].callback=w16_far(f->dll_cs,40);h->interrupts[1].task=0x7777;h->interrupt_count=2;f->th_dll=2;
+    }
     if(f->th_cs && r->cs==f->th_cs && (r->eip==0 || r->eip==8 || r->eip==24 || r->eip==80)) {
         /* BOOL CALLBACK NotifyCallback(WORD wID, DWORD dwData): SP+08h wID, SP+04h dwData, SP+00h the return */
         assert(f->th_count<64);uint8_t *frame=address(f,r->ss,r->esp&65535u,10);
@@ -423,6 +441,15 @@ static void toolhelp_review(struct fixture *f,struct w16_host *h,unsigned i,cons
     call_code(code,&at,target(h,"KERNEL",115));memcpy(code+at,answers,6);
     f->th_cs=cb;f->th_code=code;f->th_count=0;
     h->switch_pending=0;   /* main's w16_host_enter took the processor; that switch is not under test here */
+    /* review r1 F6: FreeModule (by instance or module handle) and FreeLibrary never release the last use of the module
+     * the running task runs: FALSE, the module stays loaded with its use. */
+    {
+        struct w16_module *own=&h->loader.modules[h->state[i].slot];assert(own->state && own->usage==1);
+        uint16_t by_instance[1]={h->tasks[i].instance},by_module[1]={own->handle};
+        assert(!(service(f,h,i,"KERNEL",46,by_instance,1)&65535) && own->state && own->usage==1);
+        assert(!(service(f,h,i,"KERNEL",46,by_module,1)&65535) && own->state && own->usage==1);
+        (void)service(f,h,i,"KERNEL",96,by_module,1);assert(own->state && own->usage==1);
+    }
     unsigned j,k,m;
     assert(!w16_host_task(h,image,n,"FIXTURE.EXE"," /j","A=B\0",1,&j));
     assert(!w16_host_task(h,image,n,"FIXTURE.EXE"," /k","A=B\0",1,&k));
@@ -462,7 +489,7 @@ static void toolhelp_review(struct fixture *f,struct w16_host *h,unsigned i,cons
     /* TerminateApp(other task, NO_UAE_BOX): the call returns; the task ends with FFh where it next runs, after
      * NFY_STARTTASK, and NFY_EXITTASK runs in it; its own registration goes. */
     f->th_count=0;unsigned faults=f->faults;uint16_t term[2]={tj,1};service(f,h,i,"TOOLHELP",77,term,2);
-    assert(h->state[j].terminate==1 && f->faults==faults && !f->th_count);
+    assert(h->state[j].terminate==1 && f->faults==faults && !f->th_count && !f->boxes);
     assert(!w16_host_execute(h,j));th_select(h,i);
     assert(!(h->tasks[j].flags&W16_TASK_LIVE) && h->state[j].exit_code==0xff && h->notify_count==2 && f->th_count==4);
     assert(f->th_seen[0].id==4 && f->th_seen[0].current==j && f->th_seen[0].who==0 && f->th_seen[1].who==8);
@@ -518,10 +545,97 @@ static void toolhelp_review(struct fixture *f,struct w16_host *h,unsigned i,cons
     assert(!w16_host_event(h,k,&done) && !done && r->cs==cb && r->eip==16 && r->ss==h->toolhelp_stack && r->esp==4096-20);
     frame=address(f,h->toolhelp_stack,4096-20,20);
     assert(get(frame+4,2)==0x1111 && get(frame+6,2)==0x800d && get(frame+10,2)==64 && get(frame+16,2)==0x40 && get(frame+18,2)==stack);
-    faults=f->faults;
+    faults=f->faults;unsigned boxes=f->boxes;
     for(unsigned step=0;step<4 && !done;step++)assert(!run(f,r) && !w16_host_event(h,k,&done));
-    assert(done && h->state[k].exit_code==0xff && h->state[k].exiting && f->faults==faults+1);
-    assert(!strcmp(f->fault_name,"win16-terminate-app") && f->fault_esp==0x40);
+    assert(done && h->state[k].exit_code==0xff && h->state[k].exiting && h->state[k].terminate==2);
+    /* review r1 F2: the UAE box is FatalAppExit's system-modal message box naming the module, not a fault report */
+    assert(f->faults==faults && f->boxes==boxes+1 && !strcmp(f->box_caption,"RUNTEST") && f->box_flags==0x1010);
+    th_select(h,i);
+    /* review r1 F1: TerminateApp(NULL) from a fault handler whose fault happened inside a callback (a window procedure:
+     * the bridge calls it at callback depth >= 1) ends that task only. pc:0 is the faulting callback (INT 3, no task
+     * hook: the breakpoint TOOLHELP reports), pc:16 the task code that calls MessageBeep, whose native body runs pc:0
+     * (MOV AX,1111h; PUSH 0; CALL USER.104; then MOV AX,5555h; RETF, which must never run). The registered interrupt
+     * callbacks: i's at 16 (RETF: passes on), k's at 32 (ADD SP,10; TerminateApp(NULL, UAE_BOX)). */
+    h->state[k].frame.ss=stack;h->state[k].frame.esp=0x400;   /* k's end is not under test: its frame leaves TOOLHELP's stack */
+    uint16_t probe;assert(!w16_global_alloc_code(&h->globals,0,64,0,&probe));probe=W16_GLOBAL_SELECTOR_OF(probe);
+    uint8_t *pc=w16_global_pointer(&h->globals,probe,&size);assert(pc && size>=64);
+    pc[0]=0xcd;pc[1]=0x03;pc[2]=0xcb;
+    at=16;static const uint8_t before[]={0xb8,0x11,0x11,0x68,0,0};memcpy(pc+at,before,sizeof(before));at+=sizeof(before);
+    call_code(pc,&at,target(h,"USER",104));unsigned resume=at;
+    static const uint8_t after[]={0xb8,0x55,0x55,0xcb};memcpy(pc+at,after,sizeof(after));
+    unsigned p,q,u,w;
+    assert(!w16_host_task(h,image,n,"FIXTURE.EXE"," /p","A=B\0",1,&p));
+    assert(!w16_host_task(h,image,n,"FIXTURE.EXE"," /q","A=B\0",1,&q));
+    assert(!w16_host_task(h,image,n,"FIXTURE.EXE"," /u","A=B\0",1,&u));
+    assert(!w16_host_task(h,image,n,"FIXTURE.EXE"," /w","A=B\0",1,&w));
+    uint16_t low;assert(!w16_global_alloc(&h->globals,W16_GMEM_ZEROINIT,256,0,&low));low=W16_GLOBAL_SELECTOR_OF(low);
+    {const unsigned started[4]={p,q,u,w};
+     for(unsigned x=0;x<4;x++){const struct w16_regs *xr=&h->tasks[started[x]].regs;
+        h->state[started[x]].frame=(struct ciuki_w32_win16_args){.cs=xr->cs,.ss=xr->ss,.ds=xr->ds,.esp=xr->esp,.eip=xr->ip,.eflags=0x202};}}
+    /* (a) the faulting callback called directly at depth 1, the task with SEM_NOGPFAULTERRORBOX: no box. Before the
+     * fix the callback level failed its stack-balance check and the whole group died with a second fault report. */
+    th_select(h,p);h->switch_pending=0;f->th_count=0;faults=f->faults;boxes=f->boxes;h->state[p].error_mode=2;
+    struct ciuki_w32_win16_args entered=h->state[p].frame;
+    struct w16_callback_frame bad={.target=w16_far(probe,0),.returns=W16_RET_WORD};uint32_t answer=0;
+    assert(w16_host_callback(h,&h->tasks[p],&bad,&answer));
+    assert(!h->dying && h->state[p].terminate==2 && h->state[p].exiting && h->state[p].exit_code==0xff && !h->tasks[p].depth);
+    assert(!h->state[p].escaped && h->state[p].frame.ss==entered.ss && h->state[p].frame.esp==entered.esp);
+    assert(f->faults==faults && f->boxes==boxes);
+    /* (b) task code -> MessageBeep -> the faulting callback (depth 2 -> 1): the callback returns, and the task ends
+     * where MessageBeep returns; AX keeps 1111h. */
+    th_select(h,q);h->switch_pending=0;f->th_count=0;faults=f->faults;boxes=f->boxes;
+    uint32_t nested=f->nested;f->nested=w16_far(probe,0);f->task=q;f->beep_probe=1;f->beep_ok=-1;unsigned beeps=f->native_calls;
+    struct w16_callback_frame outer={.target=w16_far(probe,16),.returns=W16_RET_WORD};answer=0;
+    assert(w16_host_callback(h,&h->tasks[q],&outer,&answer));
+    assert(f->beep_ok==1 && f->native_calls==beeps+1 && (answer&65535)==0x1111);
+    assert(!h->dying && h->state[q].terminate==2 && h->state[q].exiting && h->state[q].exit_code==0xff && !h->tasks[q].depth);
+    assert(f->faults==faults && f->boxes==boxes+1 && !strcmp(f->box_caption,"RUNTEST"));
+    /* (c) the same from depth 0 with a low stack: the fault frame goes on TOOLHELP's own stack, so the callback level
+     * escapes at the fault (callback_locked keeps that frame, MessageBeep's callback answers failure) and the handlers
+     * run at depth 0 when MessageBeep returns; TerminateApp ends the task there, and nothing after it runs. */
+    th_select(h,u);h->switch_pending=0;f->th_count=0;faults=f->faults;boxes=f->boxes;f->task=u;f->beep_ok=-1;beeps=f->native_calls;
+    h->state[u].frame.ss=low;h->state[u].frame.esp=0x88;done=0;
+    uint16_t beep_word[1]={0};
+    assert(!th_call(f,h,u,"USER",104,beep_word,1,w16_far(probe,(uint16_t)resume),&done) && !done);
+    assert(f->beep_ok==0 && f->native_calls==beeps+1 && !h->tasks[u].depth && h->state[u].frame.cs==cb && h->state[u].frame.eip==16);
+    assert((h->state[u].frame.ss|3u)==(h->toolhelp_stack|3u));   /* the escaped level's frame: the handler, at depth 0 */
+    r=&h->state[u].frame;
+    for(unsigned step=0;step<4 && !done;step++)assert(!run(f,r) && !w16_host_event(h,u,&done));
+    assert(done && !h->dying && h->state[u].terminate==2 && h->state[u].exiting && h->state[u].exit_code==0xff);
+    assert(!h->state[u].escaped && !h->tasks[u].depth && f->faults==faults && f->boxes==boxes+1);
+    h->state[u].frame.ss=low;h->state[u].frame.esp=0x88;   /* u's end is not under test: its frame leaves TOOLHELP's stack */
+    f->beep_probe=0;f->task=i;f->nested=nested;
+    /* (d) TerminateApp(another task, UAE_BOX): the box names that task's module, shown from the caller's thread; the
+     * task is marked to end where it next runs; no fault report. */
+    th_select(h,i);boxes=f->boxes;faults=f->faults;uint16_t tw=h->tasks[w].handle;
+    uint16_t kill[2]={tw,0};service(f,h,i,"TOOLHELP",77,kill,2);th_select(h,i);
+    assert(h->state[w].terminate==1 && !h->state[w].exiting && f->boxes==boxes+1 && !strcmp(f->box_caption,"RUNTEST") && f->faults==faults);
+    /* review r1 F3: a notification chain whose callback cannot run (a MakeProcInstance thunk freed after its
+     * registration) gives the record's room back: LogError returns with the task's own SP (service checks it). */
+    f->th_count=0;uint16_t make[3]={cb,0,0};uint32_t thunk=service(f,h,i,"KERNEL",51,make,3);assert(thunk>>16);
+    uint16_t stale_reg[4]={tw,(uint16_t)(thunk>>16),(uint16_t)thunk,0};assert((service(f,h,i,"TOOLHELP",73,stale_reg,4)&65535)==1);
+    uint16_t free_thunk[2]={(uint16_t)(thunk>>16),(uint16_t)thunk};(void)service(f,h,i,"KERNEL",52,free_thunk,2);
+    (void)service(f,h,i,"KERNEL",324,logged,3);assert(f->th_count==3 && !h->dying);
+    uint16_t wone[1]={tw};assert((service(f,h,i,"TOOLHELP",74,wone,1)&65535)==1);
+    /* (e) a notification callback that calls TerminateApp(NULL) (pc:32: PUSH 0, PUSH 0, CALL TOOLHELP.77, then TRUE,
+     * which must never run): the chain ends there (u's callback, registered after it, is not called) and the task ends
+     * where LogError returns. */
+    at=32;static const uint8_t self_end[]={0x68,0,0,0x68,0,0};memcpy(pc+at,self_end,sizeof(self_end));at+=sizeof(self_end);
+    call_code(pc,&at,target(h,"TOOLHELP",77));static const uint8_t yes_answer[]={0xb8,1,0,0xca,6,0};memcpy(pc+at,yes_answer,sizeof(yes_answer));
+    assert(at+sizeof(yes_answer)<=64);
+    unsigned x;assert(!w16_host_task(h,image,n,"FIXTURE.EXE"," /x","A=B\0",1,&x));
+    {const struct w16_regs *xr=&h->tasks[x].regs;
+     h->state[x].frame=(struct ciuki_w32_win16_args){.cs=xr->cs,.ss=xr->ss,.ds=xr->ds,.esp=xr->esp,.eip=xr->ip,.eflags=0x202};}
+    uint16_t tx=h->tasks[x].handle,tu=h->tasks[u].handle;
+    uint16_t xreg[4]={tx,probe,32,0},ureg[4]={tu,cb,0,0};
+    assert((service(f,h,i,"TOOLHELP",73,xreg,4)&65535)==1 && (service(f,h,i,"TOOLHELP",73,ureg,4)&65535)==1);
+    th_select(h,x);h->switch_pending=0;f->th_count=0;boxes=f->boxes;faults=f->faults;done=0;
+    assert(!th_call(f,h,x,"KERNEL",324,logged,3,w16_far(probe,(uint16_t)resume),&done) && done);
+    assert(f->th_count==3 && f->th_seen[2].who==24 && !h->dying && !h->tasks[x].depth);
+    assert(h->state[x].terminate==2 && h->state[x].exiting && h->state[x].exit_code==0xff && f->boxes==boxes+1 && f->faults==faults);
+    th_select(h,i);
+    uint16_t xone[1]={tx},uone[1]={tu};
+    assert((service(f,h,i,"TOOLHELP",74,xone,1)&65535)==1 && (service(f,h,i,"TOOLHELP",74,uone,1)&65535)==1);
     th_select(h,i);
     /* Stack traces over a BP chain (Windows frame convention: an odd saved BP marks a far frame). */
     uint8_t *entry=address(f,data,256,20);put(entry,4,20);
@@ -556,6 +670,7 @@ static void toolhelp_review(struct fixture *f,struct w16_host *h,unsigned i,cons
     assert((service(f,h,i,"TOOLHELP",74,one,1)&65535)==1 && (service(f,h,i,"TOOLHELP",74,em,1)&65535)==1 && !h->notify_count);
     assert((service(f,h,i,"TOOLHELP",76,none,1)&65535)==1 && (service(f,h,i,"TOOLHELP",76,one,1)&65535)==1 && !h->interrupt_count);
     f->th_cs=0;f->th_code=0;f->th_nest=0;
+    puts("PASS review r1 TOOLHELP: TerminateApp(NULL) from a fault handler inside a callback (depth 1, depth 2 -> 1, TOOLHELP's own stack at depth 0) and from a notification callback ends that task only; UAE box as FatalAppExit's, none under SEM_NOGPFAULTERRORBOX; a failed chain gives its record's room back; FreeModule/FreeLibrary keep the running module");
     puts("PASS fx-win16beta TOOLHELP: NotifyRegister chain order, FALSE passes on, nested notification ends the chain, TASKOUT/TASKIN, STARTTASK/EXITTASK, RIP, LOG records; InterruptRegister frame below the fault SP and on TOOLHELP's stack, RETF chain, IRET restart, TerminateApp of another and of the current task; stack traces, SystemHeapInfo, MemManInfo");
 }
 static char probed[8][96];static unsigned probes;static const char *present;
@@ -643,6 +758,12 @@ int main(int argc,char **argv){
         h->notify[0].callback=w16_far(th,0);h->notify[0].task=0x7777;h->notify[0].flags=0;h->notify_count=1;
         f->th_cs=th;f->th_count=0;f->host=h;
     }
+    if(cycle==2) {
+        /* review r1 F4: an interrupt registration in other code survives; FIXDLL's LibMain adds a notification and an
+         * interrupt registration in FIXDLL's own code (run), which go when FIXDLL is freed at the task's end. */
+        uint16_t keep;assert(!w16_global_alloc_code(&h->globals,0,16,0,&keep));keep=W16_GLOBAL_SELECTOR_OF(keep);
+        h->interrupts[0].callback=w16_far(keep,0);h->interrupts[0].task=0x7777;h->interrupt_count=1;f->th_dll=1;
+    }
     assert(!w16_host_task(h,image,(uint32_t)n,"FIXTURE.EXE"," /fixture","A=B\0",1,&i));
     f->host=h;f->task=i;
     for(unsigned m=0;m<W16_MODULES_MAX;m++)if(!strcmp(h->loader.modules[m].name,"FIXDLL"))f->dll_cs=h->loader.modules[m].seg_selector[0];
@@ -651,6 +772,12 @@ int main(int argc,char **argv){
     assert(!w16_host_execute(h,i));assert(f->trace==6 && !f->faults && h->state[i].exit_code==7);
     assert(f->lib_entries==2 && f->weps==2 && f->wep_order[0]==f->dll_cs && f->wep_order[1]==f->dep_cs);
     assert(!(h->tasks[i].flags&W16_TASK_LIVE));assert(!h->token && !h->recursion);
+    if(cycle==2) {
+        assert(f->th_dll==2 && !h->notify_count && h->interrupt_count==1 && h->interrupts[0].task==0x7777);
+        assert((h->interrupts[0].callback>>16)!=f->dll_cs);
+        h->interrupt_count=0;f->th_dll=0;
+        puts("PASS review r1 TOOLHELP registrations in a DLL's code go when the DLL is freed; others stay");
+    }
     if(cycle==1) {
         /* NFY_STARTTASK first; NFY_LOADSEG {16, wSelector, wSegNum, wType, wcInstance, lpstrModuleName} for each
          * segment of DEPDLL, FIXDLL and the program; NFY_STARTDLL {10, hModule, wCS, wIP}, the dependency first;

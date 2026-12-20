@@ -201,13 +201,25 @@ Round 3 implementation (`sdk/win16/ui/win98api.c` `shell_program`, `format_drive
   - Each callback of a fault chain starts with the fault's registers. Windows passes on the registers the previous
     callback left.
   - A task keeps at most 4 nested fault records. A fifth nested fault reuses the oldest record.
-  - TerminateApp(UAE_BOX) shows the error box through the group's Win16 fault report (W32_REPORT_WIN16_FAULT).
-    The kernel takes one such report per host process and records the host's later exit as a crash
-    (`src/kernel/proc/win32/diagnostics.c:2103`). The group's other tasks keep running, but a second UAE in the same
-    group shows no second box.
+  - TerminateApp(UAE_BOX) shows a system-modal message box from the caller's thread, as FatalAppExit does (review r1
+    F2): the terminated task's module name as the caption and Windows 98's "This program has performed an illegal
+    operation and will be shut down." text, English (the Win16 host has no message catalog), with no Details
+    button and no register dump. SEM_NOGPFAULTERRORBOX of the terminated task suppresses it. It is no fault report:
+    the group is not marked crashed and a later real fault is still reported. For another task the box is shown
+    before the task is marked (it is found again by its handle afterwards).
   - TerminateApp of another task marks it and wakes it. The task ends when it next runs, not through an immediate
     task switch. A terminated task blocked in a native modal loop that never calls back into 16-bit code ends only
     when that loop returns.
+- FreeModule (KERNEL.46) and FreeLibrary (KERNEL.96) never release the last use of a module that a live task of the
+  group runs (review r1 F6): FreeModule answers FALSE and the module stays until the task ends. Windows 3.1 and Wine
+  free it, and the task then faults in freed code.
+- TOOLHELP registrations whose callback is in a module's segment go when the module is freed (review r1 F4). A
+  registration through a MakeProcInstance thunk into a freed module stays until its task ends, as in Windows.
+- A Win16 group that cannot be created for a reason other than exhaustion (an internal state error) refuses the
+  start with ERROR_GEN_FAILURE (31) and the desktop's "its 16-bit Windows environment could not be created" text
+  (review r1 F8); exhaustion keeps error 8 and Windows' not-enough-memory text. Windows has no per-program groups.
+- DefDriverProc (USER.255) answers 1 for message 10h, not for DRV_POWER (0Fh), as Windows 98 SE's USER.EXE does
+  (re-observed 2026-12-20 for review r1 F5; Windows 3.1's USER.EXE answers 0 to both).
 - DragObject delivers the drag messages directly to 16-bit window procedures of the calling program; other windows
   answer as DefWindowProc does; the cursor shown before the drag is restored (Wine restores a cursor it never saved).
 - TOOLHELP's group scope and its registration refusals (the first two TOOLHELP items above) stay as they are by the
@@ -257,7 +269,12 @@ standalone Format window's lifetime); `tests/host/win32/stockapps_parsers_test.c
 command lines); `tests/host/win32/test_stockapps.py` `compatibility_cases` with `stockapps_launcher_test.c` (the
 stock SCANDSKW.EXE: drives, /A over a removable, fixed, CD-ROM and remote drive table, /N, /P, /SILENT, invalid
 switches FFh, launch failures FAh/FBh/FFh, the wait, exit codes passed through or FFh, a failed wait or exit-code
-read) and `StockAppsH1Tests` (the real i386 image on kernel32).
+read) and `StockAppsH1Tests` (the real i386 image on kernel32). Review r1 fixes: `host_execution_test.c`
+`toolhelp_review` (TerminateApp(NULL) from a fault handler whose fault happened inside a callback, at depth 1, from
+depth 2 to 1 under MessageBeep, and on TOOLHELP's own stack from depth 0: only that task ends; the UAE box as a message
+box and none under SEM_NOGPFAULTERRORBOX; another task's box; a notification chain stopped by a freed thunk gives its
+record's room back; FreeModule/FreeLibrary keep the running module), cycle 2 (registrations in FIXDLL's code go with
+FIXDLL); `win16_kernel_test.c` (group-creation errors 8 and 31); `tests/host/desktop/v3_test.c` (the error-31 text).
 
 ## QEMU cases for the lead (integrated image)
 

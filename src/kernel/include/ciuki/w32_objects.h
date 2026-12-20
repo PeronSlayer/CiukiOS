@@ -408,6 +408,7 @@ bool w32_win16_attach(struct process *child, struct process *parent); /* host-pr
 enum w32_win16_class { W32_W16_CLASS_PE = 1, W32_W16_CLASS_NE_WINDOWS, W32_W16_CLASS_REFUSED };
 int w32_win16_classify(const struct ciuki_file *, const char **rule);
 int w32_win16_host_prepare(struct process *, const char **check); /* group, host record, arena */
+uint32_t w32_win16_prepare_error(int err); /* review r1 F8: 8 for exhaustion, else 31 */
 bool w32_win16_member(const struct process *);
 bool w32_win16_host(const struct process *);
 #endif

@@ -698,6 +698,11 @@ msgstr "Memoria insufficiente per eseguire %.63s. Chiudere uno o più programmi 
 
 #: apps/desktop/client.c
 #, c-format
+msgid "%.63s cannot be started: its 16-bit Windows environment could not be created."
+msgstr "Impossibile avviare %.63s: non è stato possibile creare il relativo ambiente Windows a 16 bit."
+
+#: apps/desktop/client.c
+#, c-format
 msgid "%.63s is not a valid Win32 application."
 msgstr "%.63s non è un'applicazione Win32 valida."
 

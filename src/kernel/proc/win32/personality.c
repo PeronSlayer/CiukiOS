@@ -167,11 +167,16 @@ int w32_spawn(struct process *p, const struct ciuki_file *file, const struct pro
         /* fx-win16beta: the group table (16 groups) or the arena reservation
          * is exhausted: CreateProcess fails with 8 and the user reads Windows'
          * "not enough memory" message (Windows 3.1 WinExec answers 0, out of
-         * memory, in the same case), instead of a silent failure. */
+         * memory, in the same case), instead of a silent failure. Review r1
+         * F8: any other failure (-EINVAL "win16-host-record", an internal
+         * state error) is no memory shortage: CreateProcess fails with 31
+         * (ERROR_GEN_FAILURE, -EIO through w32_status) and the user reads
+         * that the program's 16-bit environment could not be created. */
         if (err) {
-            klog("[win32] load pid=%u check=%s error=8", p->pid, check);
-            w32_refusal_queue(p,W32_REFUSE_WIN16,p->name,8);
-            err = -ENOMEM; goto done;
+            uint32_t code = w32_win16_prepare_error(err);
+            klog("[win32] load pid=%u check=%s error=%u", p->pid, check, code);
+            w32_refusal_queue(p,W32_REFUSE_WIN16,p->name,code);
+            err = code == 8u ? -ENOMEM : -EIO; goto done;
         }
     }
     p->w32->gui = im->subsystem == 2;

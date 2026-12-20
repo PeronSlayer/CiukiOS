@@ -385,6 +385,15 @@ int w32_win16_host_prepare(struct process *p, const char **check)
          W16_ARENA_BASE, W16_ARENA_BYTES);
     return 0;
 }
+/* Review r1 F8: the Win32 error a failed w32_win16_host_prepare gives the
+ * creator. The group table (-EAGAIN) or memory (-ENOMEM: host record, arena
+ * reservation) exhausted is ERROR_NOT_ENOUGH_MEMORY (8), as Windows 3.1
+ * WinExec answers 0 (out of memory) when it cannot start a task; any other
+ * failure (-EINVAL, an internal state error) is ERROR_GEN_FAILURE (31). */
+uint32_t w32_win16_prepare_error(int err)
+{
+    return err == -EAGAIN || err == -ENOMEM ? 8u : 31u;
+}
 /* Membership is set only at spawn: a process spawned by a member is a member
  * (a Win16 host it spawns leaves that group for its own, w32_win16_host_prepare). */
 void w32_win16_process_init(struct process *p)

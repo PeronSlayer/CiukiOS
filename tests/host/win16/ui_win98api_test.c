@@ -864,7 +864,8 @@ static void win31(void) {
     for(unsigned i=0;i<128;i++){driver.count=0;a[0]=opened[i];a[1]=a[2]=0;assert(call("USER",253,a)==1);}
     assert(driver.count==3 && driver.message[0]==4 && driver.message[2]==6 && modules16.frees==modules16.loads);
     assert(live==live_before);
-    /* USER.255 DefDriverProc, Windows 98 SE's table: 1 for LOAD, ENABLE, DISABLE, FREE, INSTALL, POWER */
+    /* USER.255 DefDriverProc, Windows 98 SE's table: 1 for LOAD, ENABLE, DISABLE, FREE, INSTALL and message 10h; 0 for
+     * DRV_POWER (0Fh) and the rest (review r1 F5) */
     static const uint16_t yes[]={1,2,5,6,9,16},no[]={0,3,4,7,8,10,11,15,17,0x800};
     a[0]=0x00010002;a[1]=first;a[3]=a[4]=0;
     for(unsigned i=0;i<sizeof(yes)/sizeof(*yes);i++){a[2]=yes[i];assert(call("USER",255,a)==1);}

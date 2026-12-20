@@ -408,6 +408,8 @@ static void test_ledger(void)
     struct process *host = make_process(1, 101, 100, true);
     struct process *bare = make_process(2, 102, 100, false);
     CHECK(w32_win16_host_prepare(bare, &check) == -EINVAL && !strcmp(check, "win16-host-record"));
+    /* review r1 F8: only exhaustion is "not enough memory"; an internal state error is ERROR_GEN_FAILURE */
+    CHECK(w32_win16_prepare_error(-EINVAL) == 31 && w32_win16_prepare_error(-EAGAIN) == 8 && w32_win16_prepare_error(-ENOMEM) == 8);
     w32_win16_process_init(host); CHECK(!host->w32->w16_group);  /* the launcher is not a member */
     vm_alloc_status = 0; last_vm = (struct ciuki_w32_vm){0};
     CHECK(w32_win16_host_prepare(host, &check) == 0 && !check);

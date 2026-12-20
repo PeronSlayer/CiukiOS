@@ -8176,9 +8176,11 @@ void desk_w32_fault_dialog(struct desktop *d,const struct ciuki_w32_fault *f)
      * its Win16 group cannot be created: error 8 when the group table or the
      * 16-bit arena is exhausted (Windows 98's "not enough memory" wording),
      * 193 when the image's Win16 host (win16host.exe) is
-     * missing from the installation. */
+     * missing from the installation, 31 (review r1 F8) for any other
+     * failure to create the group. */
     case W32_REFUSE_WIN16:
         if(f->offset==8)snprintf(text,sizeof(text),_("There is not enough memory to run %.63s. Quit one or more programs, and then try again."),f->exe);
+        else if(f->offset==31)snprintf(text,sizeof(text),_("%.63s cannot be started: its 16-bit Windows environment could not be created."),f->exe);
         else snprintf(text,sizeof(text),_("%.63s is a 16-bit Windows program, but the CiukiOS 16-bit Windows support files are missing. Run CiukiOS Setup again to repair the installation."),f->exe);
         break;
     default:snprintf(text,sizeof(text),_("%.63s is not a valid Win32 application."),f->exe);break;
