@@ -19,7 +19,9 @@ flush of the replay, transient write failures and allocation failures
 leave a volume the next replay completes; corrupted logs fail without
 writing (or replay without crashing); hibernated volumes are not written;
 a concurrent replay is refused; the kernel mount path (ntfs_fs.c) replays
-then mounts writable.
+then mounts writable. After a power cut during a replay the volume is
+either final (and then mounts read-write) or never mounted read-write: read-only
+with the recovery reason, or refused (fx-ntfslogmerge).
 
 SPDX-License-Identifier: GPL-2.0-only
 """
@@ -32,6 +34,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -53,6 +56,8 @@ TOOLS = ("mkntfs", "ntfscat", "ntfsfix", "clang")
 SANITIZE = ["-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-fsanitize=address,undefined",
             "-fno-sanitize-recover=all", "-fno-omit-frame-pointer", "-I", str(ROOT / "src/kernel/include")]
 TIMEOUT = 120          # seconds per harness run
+# enum ntfs_ro_reason (src/kernel/include/ciuki/ntfs_ro.h).
+NTFS_RO_OK, NTFS_RO_INVALID, NTFS_RO_UNSUPPORTED, NTFS_RO_DIRTY, NTFS_RO_RECOVERY_REQUIRED, NTFS_RO_HIBERNATED = range(6)
 KEEP = 4000            # characters of a run's output kept for a failure message
 
 # The scenarios: one write-engine run (mount, commands, unmount) per
@@ -315,28 +320,94 @@ class Replay(unittest.TestCase):
             # Only the staged undo has a window (between the clean restart
             # area and the last staged write) that leaves a dirty volume.
             if not staged: self.assertEqual(degraded, 0)
+        # The sweep met both sides of the line: volumes taken read-write (the
+        # cut fell after the replay finished) and volumes refused read-write
+        # and mounted read-only with RECOVERY_REQUIRED (the journal still
+        # needs replay).
+        print("\n[fx-ntfslogmerge] power cut mount states:", sorted(self.mount_states.items()), file=sys.stderr)
+        self.assertGreater(self.mount_states.get("read-write", 0), 0, self.mount_states)
+        self.assertGreater(self.mount_states.get("read-only reason=%d" % NTFS_RO_RECOVERY_REQUIRED, 0), 0, self.mount_states)
+
+    def mount_state(self, path, why):
+        """How the CiukiOS library takes the volume as it stands: a read-write
+        attempt (rwprobe: RWMOUNT error reason, unmounted at once) and a
+        read-only mount with a strict walk (check: ROMOUNT error reason).
+        Since fx-ntfsbeta round 2 the read-only mount accepts a volume whose
+        journal needs replay (reason RECOVERY_REQUIRED) or whose $Volume
+        asks for chkdsk (DIRTY), as libntfs-3g's NTFS_MNT_MAY_RDONLY
+        fallback; only the read-write mount refuses them. Neither may
+        write."""
+        p = subprocess.run([str(self.rwh), str(path), "rwprobe", "check"], capture_output=True, text=True, env=ENV,
+                           timeout=TIMEOUT)
+        text = why + "\n" + p.stdout[-KEEP:] + p.stderr[-KEEP:]
+        self.assertNotIn("runtime error", p.stderr[-KEEP:], text)
+        rw = re.search(r"^RWMOUNT (-?\d+) reason=(\d+)$", p.stdout, re.M)
+        ro = re.search(r"^ROMOUNT (-?\d+) reason=(\d+)$", p.stdout, re.M)
+        self.assertIsNotNone(rw, text); self.assertIsNotNone(ro, text)
+        self.assertIn("OK rwprobe 0", p.stdout, text)
+        self.assertRegex(p.stdout, r"(?m)^WRITES 0 FLUSHES \d+$", "a mount probe wrote\n" + text)
+        return dict(rw=int(rw[1]), rw_reason=int(rw[2]), ro=int(ro[1]), ro_reason=int(ro[2]),
+                    walked="OK check 0" in p.stdout, text=text)
 
     def assert_recoverable(self, path, expected, why, staged=False):
-        """After an interrupted replay: the CiukiOS library either refuses the
-        volume (recovery still required) or finds it in its final state;
-        the next replay then leaves the final state. With a staged undo
-        (not idempotent), a cut after the clean restart area may leave the
-        undo unfinished: then $Volume must say dirty (chkdsk), never clean.
-        Returns 1 for such a dirty volume, else 0."""
-        p = subprocess.run([str(self.rwh), str(path), "check"], capture_output=True, text=True, env=ENV, timeout=TIMEOUT)
-        mounted = "OK check 0" in p.stdout
-        if mounted:
-            if LW.compare(path.read_bytes(), expected, log_empty=False):
-                self.assertTrue(staged and LW.volume_dirty(path.read_bytes()), why + " mounted, not final, not dirty")
-        else: self.assertIn("ROMOUNT -", p.stdout, why + p.stdout[-KEEP:])
+        """After an interrupted replay the volume is never mounted read-write
+        in a half-replayed state (fx-ntfslogmerge): either the library takes
+        it read-write, and then it is in its final state, clean, and reads
+        as such read-only too; or the read-write mount is refused, with
+        RECOVERY_REQUIRED (the journal still needs replay; the read-only
+        fallback then mounts it with that reason, as the kernel's
+        ntfs_fs.c mount_ntfs, or refuses it) or, only for a staged undo
+        (not idempotent) cut after the clean restart area, DIRTY ($Volume
+        asks for chkdsk). The next replay then leaves the final state, or
+        for that staged window a dirty volume. Returns 1 for such a dirty
+        volume, else 0. The counts of each mount state are kept in
+        self.mount_states."""
+        m = self.mount_state(path, why)
+        data = path.read_bytes()
+        final = LW.compare(data, expected, log_empty=False) == []
+        dirty = LW.volume_dirty(data)
+        if m["rw"] == 0:
+            state = "read-write"
+            self.assertEqual(m["rw_reason"], NTFS_RO_OK, m["text"])
+            self.assertTrue(final, why + ": mounted read-write, not final\n" + m["text"])
+            self.assertFalse(dirty, why + ": mounted read-write, dirty\n" + m["text"])
+            self.assertEqual((m["ro"], m["ro_reason"], m["walked"]), (0, NTFS_RO_OK, True), m["text"])
+        else:
+            if m["ro"] == 0:
+                # The read-only fallback with the reason the read-write mount gave.
+                state = "read-only reason=%d" % m["ro_reason"]
+                self.assertEqual(m["rw_reason"], m["ro_reason"], m["text"])
+                self.assertIn(m["ro_reason"], (NTFS_RO_RECOVERY_REQUIRED, NTFS_RO_DIRTY),
+                              why + ": read-write refused without a recovery reason\n" + m["text"])
+                if m["ro_reason"] == NTFS_RO_DIRTY:
+                    # chkdsk asked: only a final volume, or the staged window.
+                    self.assertTrue(dirty, m["text"])
+                    self.assertTrue(final or staged, why + ": dirty, not final, without a staged undo\n" + m["text"])
+            else:
+                # Refused outright: $MFTMirr, the root index or another unit
+                # the journal still has to repair fails its check, with the
+                # journal's reason (fx-ntfslogmerge: never as malformed, so
+                # the kernel replays it). Not mounted at all.
+                state = "refused reason=%d" % m["ro_reason"]
+                self.assertLess(m["rw"], 0, m["text"])
+                self.assertEqual((m["rw_reason"], m["ro_reason"]), (NTFS_RO_RECOVERY_REQUIRED,) * 2,
+                                 why + ": refused without the recovery reason\n" + m["text"])
+        if not hasattr(self, "mount_states"): self.mount_states = {}
+        self.mount_states[state] = self.mount_states.get(state, 0) + 1
         r, info = self.replay(path)
         self.assertIn(r["outcome"], ("replayed", "clean"), why + info["text"])
         data = path.read_bytes()
         if staged and LW.volume_dirty(data) and LW.compare(data, expected, log_empty=False):
+            # The staged window: still never read-write.
+            after = self.mount_state(path, why + " after the next replay")
+            self.assertNotEqual(after["rw"], 0, after["text"])
+            self.assertEqual(after["rw_reason"], NTFS_RO_DIRTY, after["text"])
             return 1
         self.assertEqual(r["dirty"], 0, why + info["text"])
         self.assertEqual(LW.compare(data, expected, log_empty=False), [], why)
         self.assertEqual(CHK.check(str(path))[0], [], why)
+        after = self.mount_state(path, why + " after the next replay")
+        self.assertEqual((after["rw"], after["rw_reason"]), (0, NTFS_RO_OK), after["text"])
         return 0
 
     def test_transient_write_and_read_failures(self):
@@ -358,6 +429,7 @@ class Replay(unittest.TestCase):
                             self.assertLess(r["error"], 0, why + info["text"])
                         else: self.assertEqual(r["outcome"], "replayed", why + info["text"])
                         self.assert_recoverable(path, expected, why, staged)
+        print("\n[fx-ntfslogmerge] failed request mount states:", sorted(self.mount_states.items()), file=sys.stderr)
 
     def test_allocation_failures_and_budget(self):
         """Every allocation of the page source failing in turn, and small
@@ -632,7 +704,11 @@ class Replay(unittest.TestCase):
         cat = subprocess.run(["ntfscat", str(after), "/REPLAYED.TXT"], capture_output=True, env=ENV)
         self.assertEqual(cat.stdout, b"fx-ntfslog: written after the replay\r\n", cat.stderr[-KEEP:])
         # A damaged log: the replay fails, nothing reaches the disk, and the
-        # mount is refused or read-only as without the replay.
+        # volume is never mounted read-write. The recovery reason names the
+        # outcome: mounted read-only (fx-ntfsbeta round 2's fallback) when
+        # the metadata as last written walks, else refused with EUCLEAN
+        # (this crash image: its root index is only consistent after the
+        # replay; fx-ntfslogmerge).
         bad = bytearray(img); (log_off, _), = self.log_region(img)
         for page in (0, LW.PAGE):
             off = log_off + page + LW.RA_OFF + 0x48       # the client's restart LSN
@@ -642,11 +718,54 @@ class Replay(unittest.TestCase):
         p, rows, text = mount()
         self.assertEqual(p.returncode, 0, text)
         self.assertIn("[ntfs] log replay: outcome=failed", p.stderr, text)
-        self.assertNotEqual(rows["M"][:2], ["0", "1"], text)
-        self.assertEqual(rows["M"][3], "0", text)          # no sector written (a flush may be issued)
+        self.assertIn(rows["M"][0], ("0", "-117"), text)
+        self.assertEqual(rows["M"][1:4], ["0", "ntfs_recovery_required", "0"], text)   # no sector written
+        if rows["M"][0] == "0": self.assertIn("[ntfs] mount: read-only reason=ntfs_recovery_required", p.stderr, text)
+        else: self.assertNotIn("[ntfs] mount: read-only", p.stderr, text)
         self.assertNotIn("W", rows, text)
         self.assertEqual(disk.read_bytes(), before)
-        for f in (disk, vol, after, binary): f.unlink()
+        # fx-ntfslogmerge: a power cut during a replay, then the production
+        # mount. It replays again and mounts read-write only a volume that
+        # ends in its final state (the expected tree plus the file written
+        # after the mount, chkdsk-clean); otherwise it mounts read-only with
+        # the recovery reason (the staged undo's dirty window: ntfs_dirty),
+        # never read-write. A bounded sample: every flush with the whole
+        # unflushed window lost, and every few writes.
+        seen = {}
+        for staged in (False, True):
+            img, expected = self.crash_case(True, staged)
+            want = set(self.manifest(self.work(expected, "expected.img")))
+            info = self.harness(self.work(img))
+            cuts = [("--cutflush", f, "all") for f in range(1, info["flushes"] + 1)]
+            cuts += [("--cut", w, "first") for w in range(1, info["writes"] + 1, max(1, info["writes"] // 6))]
+            for opt, at, lost in cuts:
+                why = "kernel mount after staged=%s %s %d lost=%s" % (staged, opt, at, lost)
+                with self.subTest(why=why):
+                    vol = self.work(img, "volume.img")
+                    self.assertTrue(self.harness(vol, opt, at, "--lost", lost)["cut"], why)
+                    FIX.disk_image(vol, disk)
+                    p, rows, text = mount()
+                    text = why + "\n" + text
+                    self.assertEqual(p.returncode, 0, text)
+                    self.assertEqual(rows["M"][0], "0", text)
+                    if rows["M"][1] == "1":
+                        self.assertEqual(rows["M"][2], "none", text)
+                        self.assertEqual((rows["W"], rows["R"][:3], rows["R"][4]), (["0"], ["0", "1", "none"], "1"), text)
+                        after = self.work(disk.read_bytes()[start:start + len(img)], "after.img")
+                        self.assertEqual(CHK.check(str(after))[0], [], text)
+                        got = {l for l in self.manifest(after) if not l.startswith("FILE /REPLAYED.TXT ")}
+                        self.assertEqual(got, want, text)
+                        state = "read-write"
+                    else:
+                        self.assertTrue(staged, text)
+                        self.assertEqual(rows["M"][2], "ntfs_dirty", text)
+                        self.assertNotIn("W", rows, text)
+                        self.assertIn("[ntfs] mount: read-only reason=ntfs_dirty", p.stderr, text)
+                        state = "read-only ntfs_dirty"
+                    seen[state] = seen.get(state, 0) + 1
+        print("\n[fx-ntfslogmerge] kernel mount after a replay cut:", sorted(seen.items()), file=sys.stderr)
+        self.assertGreater(seen.get("read-write", 0), 0, seen)
+        for f in (disk, vol, after, binary, OUT / "expected.img"): f.unlink()
 
     @classmethod
     def tearDownClass(cls):

@@ -34,8 +34,10 @@
  * done), one "STEP position total done" line each; stopping early is a
  * cancel) | sync | umount |
  * manifest | free | writes (requests so far) | check (read-only remount:
- * strict walk of every directory with hashes). Output lines: OK/ERR per
- * command, CUT, FAILED, FILE, DIR, FREE, AT, WRITES, FLAGS. */
+ * strict walk of every directory with hashes; ROMOUNT error reason) |
+ * rwprobe (fx-ntfslogmerge: a read-write mount attempt, unmounted at once;
+ * RWMOUNT error reason). Output lines: OK/ERR per command, CUT, FAILED,
+ * FILE, DIR, FREE, AT, WRITES, FLAGS, ROMOUNT, RWMOUNT. */
 #define _POSIX_C_SOURCE 200809L
 #include <ciuki/ntfs_rw.h>
 #include <ciuki/sha256.h>
@@ -250,6 +252,23 @@ int main(int argc, char **argv)
             e=mount_ro(); if (!e) { struct ntfs_ro_node root; e=ntfs_ro_root(vol,&root); if (!e) e=walk_dir(&root,"",0); ntfs_ro_unmount(vol); }
             pages_report(); if (paged.on && paged.held) e=-12;
             printf("%s check %d\n",e ? "ERR" : "OK",e); if (e) rc=1; continue;
+        }
+        if (!strcmp(cmd,"rwprobe")) {
+            /* fx-ntfslogmerge: whether the library takes the volume
+             * read-write as it stands (RWMOUNT 0 reason=0), or refuses it
+             * with a reason (dirty, recovery required, hibernated). A
+             * refusal is the answer, not an error; a taken mount is
+             * unmounted unchanged (WRITES counts any write). */
+            if (mounted) { ntfs_rw_unmount(vol); mounted=false; }
+            apply_window("none");
+            enum ntfs_ro_reason reason=NTFS_RO_INVALID;
+            e=paged.on ? ntfs_rw_mount_paged(ws,ntfs_ro_core_size(),&page_source,read_blocks,write_blocks,flush_blocks,0,512,disk.sectors,clock_ft,&vol,&reason)
+                       : ntfs_rw_mount(ws,ntfs_rw_workspace_size(),read_blocks,write_blocks,flush_blocks,0,512,disk.sectors,clock_ft,&vol,&reason);
+            printf("RWMOUNT %d reason=%d\n",e,(int)reason);
+            if (!e) { e=ntfs_rw_unmount(vol); if (e) printf("RWUNMOUNT %d\n",e); }
+            else e=0;
+            pages_report(); if (paged.on && paged.held) e=-12;
+            printf("%s rwprobe %d\n",e ? "ERR" : "OK",e); if (e) rc=1; continue;
         }
         if (!mounted) { if (mount_rw()) { printf("ERR mount\n"); return 1; } mounted=true; }
         struct ntfs_ro_node node,parent; char leaf[1024];

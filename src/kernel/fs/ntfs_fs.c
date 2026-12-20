@@ -283,10 +283,14 @@ static int mount_ntfs(struct fs_ro_volume *v)
         v->diagnostic = "ntfs"; return 0;
     }
     e = result(s, e);
-    /* The read-only mount reports DIRTY, RECOVERY_REQUIRED and HIBERNATED
-     * only on success (fx-ntfsbeta round 2); a refusal is malformed,
-     * unsupported or a device error. */
+    /* The read-only mount reports DIRTY only on success (fx-ntfsbeta round
+     * 2). RECOVERY_REQUIRED and HIBERNATED on a refusal (fx-ntfslogmerge)
+     * mean the metadata Windows left behind failed a check before any
+     * replay: chkdsk or Windows, as fx-ntfslog's round 1 refusal. Otherwise a
+     * refusal is malformed, unsupported or a device error. */
     if (reason == NTFS_RO_UNSUPPORTED) { v->diagnostic = "ntfs_unsupported"; return -FS_EOPNOTSUPP; }
+    if (reason == NTFS_RO_RECOVERY_REQUIRED) { v->diagnostic = "ntfs_recovery_required"; return -FS_EUCLEAN; }
+    if (reason == NTFS_RO_HIBERNATED) { v->diagnostic = "ntfs_hibernated"; return -FS_EUCLEAN; }
     return e ? e : -FS_EIO;
 }
 static uint32_t generation(struct fs_ro_volume *v)

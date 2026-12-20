@@ -278,3 +278,67 @@ translation units, the exact kernel flags) pass.
   replay recovers, do_action returns an error and the volume would stay dirty although the replay succeeded
   (test_transient_write_and_read_failures). Upstream ntfs3 behaviour is kept; D10 still fails the replay on any
   allocation or I/O failure.
+
+## fx-ntfslogmerge: the replay on the read-only fallback (2026-12-19)
+
+fx-ntfslog was written on fx-ntfsbeta round 1, where `ntfs_ro_mount` refused
+a volume whose journal needs replay. Round 2 mounts it read-only with a reason
+(libntfs-3g's `NTFS_MNT_MAY_RDONLY` fallback). On the integrated tree
+(910444301) `test_ntfs_fslog.py` failed 57 checks. Every one was checked against
+the merged code:
+
+- 56 were expectations from round 1. 55 were "mounted, not final, not dirty"
+  in `assert_recoverable`, and one was `'ROMOUNT -' not found`. The read-only
+  check now mounts an interrupted replay with reason 4 (RECOVERY_REQUIRED),
+  where it used to refuse it. The volume is still never mounted read-write:
+  `rw_mount` refuses every reason but OK.
+- One was a real defect (`test_kernel_mount_path_replays_then_mounts_writable`:
+  `M -5 0 none`, no replay). Round 2's read-only mount walks `$UpCase` and the
+  root index *after* the journal check. On an unreplayed crash image that walk
+  fails, and the mount reported INVALID instead of RECOVERY_REQUIRED. As a
+  result, `ntfs_fs.c` never called the replay and took the device-error branch
+  (EIO).
+
+A new kernel-path sample (a power cut during a replay, then the production
+mount) found a second case that round 1 already had. `mount_impl` compared
+`$MFT` record 0 with `$MFTMirr` *before* the journal check. A replay cut between
+its `$MFT` write and its mirror update was therefore refused as malformed
+(EIO, reported as a device error) and never replayed again.
+
+Decisions and sources:
+
+- Linux v6.12 `fs/ntfs3/super.c` `ntfs_fill_super`
+  (https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/fs/ntfs3/super.c?h=v6.12)
+  loads `$Volume`, reads `$MFTMirr` only for its size (`recs_mirr`) and calls
+  `ntfs_loadlog_and_replay` before it loads `$MFT`, `$Bitmap`, `$UpCase` and the
+  root. It never compares the mirror's contents at mount; `ntfs_update_mftmirr`
+  (`fsntfs.c`) rewrites the mirror later.
+- `ntfs_ro.c` `mount_impl`: when the journal needs replay (or shows a
+  hibernated Windows), a later failed check keeps that reason. A device read
+  error stays INVALID (`ro_mount`, `read_failed`).
+- The `$MFTMirr` record 0 comparison moves after the journal check. With a
+  clean journal a mismatch is still malformed, as libntfs-3g
+  `ntfs_device_mount` refuses it.
+- `ntfs_fs.c` `mount_ntfs`: a refusal that carries RECOVERY_REQUIRED or
+  HIBERNATED returns `-FS_EUCLEAN` with that diagnostic again (fx-ntfslog
+  round 1, `scripts/test/ntfs_fixtures.py` `REFUSAL`). This happens only when
+  the replay failed or could not run, and the metadata as last written does not
+  walk.
+- The safety property is unchanged. After a power cut at any point of the
+  replay, the volume is either final and clean (and then mounted read-write),
+  or it is not mounted read-write: it is read-only with reason 4 (journal) or
+  reason 3 (DIRTY, only in the staged undo's window), or refused with reason 4.
+  `tests/host/fs/ntfs_rw_harness.c` gains `rwprobe` (a read-write mount attempt,
+  unmounted at once). `assert_recoverable` checks the read-write and read-only
+  outcomes separately, and that neither probe writes.
+
+Counts on the final sources (power cut sweep / failed requests):
+read-write 100 / 43, read-only reason 4 55 / 38, read-only reason 3 67 / 38,
+refused reason 4 221 / 208. Kernel mount after a replay cut (30 cuts):
+read-write 18, read-only `ntfs_dirty` 12. In a mutant `rw_mount` that accepts
+RECOVERY_REQUIRED and DIRTY, the power cut test fails 123 checks ("mounted
+read-write, not final").
+
+This supersedes the gap above for the case where the journal needs replay. A
+torn restart page, or a mirror mismatch beside a clean journal, is still
+refused before any replay.

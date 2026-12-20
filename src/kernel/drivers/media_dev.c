@@ -422,8 +422,12 @@ int media_devctl_subject(struct process *p, const struct security_subject *subje
             out.disk=n->disk; out.partition=n->partition; out.error=n->error;
             const char *why=n->ro.diagnostic;
             /* fx-ntfsbeta round 2: a journal to replay or a hibernated
-             * Windows no longer refuses the volume; it mounts read-only. */
-            const char *message=!n->error ? "" : "NTFS could not be opened safely. Check this disk in Windows.";
+             * Windows mounts read-only; fx-ntfslogmerge: a volume that can be
+             * neither replayed nor read is refused with the same codes. */
+            const char *message=!n->error ? "" :
+                why && !strncmp(why,"ntfs_recovery_required",sizeof("ntfs_recovery_required")) ? "Windows did not finish writing to this NTFS volume, and CiukiOS cannot open it as it is. Start Windows and check this disk." :
+                why && !strncmp(why,"ntfs_hibernated",sizeof("ntfs_hibernated")) ? "Windows is hibernated or was not shut down fully, and CiukiOS cannot open this NTFS volume. Start Windows and shut it down fully." :
+                "NTFS could not be opened safely. Check this disk in Windows.";
             /* fx-ntfsbeta (size 192): a volume mounted read-only says why,
              * as Windows XP's chkdsk prompt and libntfs-3g 2026.9.28
              * (mount.c, utils.c ntfs_mount_error) do; not in Setup, where

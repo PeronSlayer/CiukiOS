@@ -15,7 +15,10 @@ enum ntfs_ro_reason {
     /* On a successful read-only mount UNSUPPORTED (journal geometry), DIRTY,
      * RECOVERY_REQUIRED and HIBERNATED say why the volume cannot be written
      * (fx-ntfsbeta round 2: as libntfs-3g's read-only fallback); the
-     * read-write mount refuses them. Check the return code. */
+     * read-write mount refuses them. Check the return code. A failed mount
+     * keeps RECOVERY_REQUIRED or HIBERNATED when the journal said so before
+     * a later metadata check failed (fx-ntfslogmerge: the log is replayed
+     * first, as Linux ntfs3 does); a device read error is INVALID. */
     NTFS_RO_DIRTY, NTFS_RO_RECOVERY_REQUIRED, NTFS_RO_HIBERNATED
 };
 /* Reads only; writes go through ntfs_rw.h on the same context. Success means
