@@ -114,6 +114,10 @@ struct fm_vfs {
      * "<pid>/<program>/<kind> owner=<class> object=<name>" ("none/-/none"
      * when nothing holds it); 0 or -errno. */
     int (*holder)(void *, const char *, char out[FM_HOLDER_TEXT]);
+    /* Optional for providers with directory links: the fully resolved
+     * native target of this link, or -EINVAL for an ordinary entry.
+     * An unreachable/unsupported link returns an error, never its spelling. */
+    int (*link_target)(void *, const char *, char out[FM_PATH]);
 };
 /* fx-explorer: the shell namespace folders Windows 98 Explorer shows beside
  * the file system (shell32 junction CLSIDs, like FM_RECYCLE): Control Panel,
@@ -263,6 +267,10 @@ struct fm_job {
     uint64_t file_bytes;
     unsigned total_items, items_done;
     int counting;
+    /* fx-isofollow: count-pass preflight, before creating any copy output. */
+    char resolved_destination[FM_PATH];
+    int subtree;
+    int destination_unresolved;   /* fx-isofollow review r1: a remote link on the destination path the provider cannot resolve */
     /* links: junctions inside a moved folder (fx-ntfsreparse, review L7). */
     struct fm_totals { uint64_t bytes; unsigned items, links; } *totals;
     struct fm_meta property_meta;

@@ -817,11 +817,14 @@ class SectestModel(unittest.TestCase):
             self.assertNotRegex('[console] sectest check=raw-disk expect=deny result=-29 verdict=fail reason=error', regex)
         for role in ('standard', 'guest'):
             self.assertIn('sectest check=raw-disk expect=deny result=-13 verdict=pass', blocks['raw ' + role])
+            for disclosure in ('admitted', 'short'):
+                self.assertIn('sectest check=raw-disk expect=deny result=0 verdict=fail reason=allowed', blocks['raw ' + role + ' ' + disclosure])
+            self.assertIn('sectest check=raw-disk expect=deny result=-1 verdict=pass', blocks['raw ' + role + ' read refused'])
         self.assertIn('sectest check=raw-disk expect=deny result=0 verdict=fail reason=allowed', blocks['raw data readable'])
         main = (ROOT / 'apps/systools/sectest_main.c').read_text()
-        body = main[main.index('static int raw_disk(void *ctx)'):]
+        body = main[main.index('static int raw_disk(void *ctx, int role)'):]
         body = body[:body.index('\n}\n')]
-        self.assertIn('st_raw_disk_probe(&io, "/dev/ata0")', body)
+        self.assertIn('st_raw_disk_probe(&io, "/dev/ata0", role)', body)
         self.assertIn('pread(fd, buffer, bytes, (off_t)offset)', main)
         self.assertNotRegex(main, r'\bread\(fd, sector')
         files = (ROOT / 'src/kernel/proc/syscalls_file.c').read_text()

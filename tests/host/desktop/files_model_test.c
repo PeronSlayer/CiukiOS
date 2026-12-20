@@ -45,6 +45,12 @@ static int stat_through_junction(void *ctx,const char *p,struct fm_meta *m)
 { char t[FM_PATH]; return fake_vfs.stat_path(ctx,through_junction(p,t,false),m); }
 static int open_through_junction(void *ctx,const char *p,int mode)
 { char t[FM_PATH]; return fake_vfs.open(ctx,through_junction(p,t,false),mode); }
+static int target_through_junction(void *ctx,const char *p,char out[FM_PATH])
+{
+    (void)ctx;
+    if (strcmp(p,"/Documents/Games link")) return -EINVAL;
+    strcpy(out,"/Documents/Target"); return 0;
+}
 static void finish(struct fm_job *j) { for (unsigned i = 0; i < 20000 && j->state == FM_RUNNING; i++) fm_job_step(j); assert(j->state != FM_RUNNING); }
 static void same(const char *a, const char *b)
 {
@@ -449,6 +455,7 @@ static void view_walk_tests(void)
         char *original[]={"/Documents/Games link"};
         struct fm_vfs follow=fake_vfs; follow.list=list_through_junction;
         follow.stat_path=stat_through_junction; follow.open=open_through_junction;
+        follow.link_target=target_through_junction;
         assert(!fm_job_start(&j,&follow,FM_COPY,original,1,"/Documents/Copies")); finish(&j);
         assert(j.state==FM_DONE && j.files==1 && junction_lists);
         int copied=fake_lookup("/Documents/Copies/Games link");
@@ -495,8 +502,11 @@ static void view_walk_tests(void)
     puts("PASS fx-ntfsreparse Files: a junction copy copies its target's content into an ordinary folder; a same-volume move renames it");
 }
 
+#include "files_isofollow_test.inc"
+
 int main(void)
 {
+    copy_subtree_tests();
     view_walk_tests();
     sort_stability_tests();
     fx17_tests();

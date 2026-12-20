@@ -151,7 +151,7 @@ static int run_check(const struct st_ops *ops, const struct st_options *o, int r
     case ST_INSTALLER_SHORTCUTS: return ops->installer_shortcuts(ops->ctx);
     case ST_MACHINE_REGISTRY: return ops->machine_registry(ops->ctx);
     case ST_MACHINE_SETTING: return ops->machine_setting(ops->ctx);
-    case ST_RAW_DISK: return ops->raw_disk(ops->ctx);
+    case ST_RAW_DISK: return ops->raw_disk(ops->ctx, role);
     case ST_ACCOUNT_STORE: return ops->account_store(ops->ctx);
     case ST_BACKUPS: return ops->backups(ops->ctx);
     default: return -EINVAL;
@@ -244,16 +244,27 @@ static int sector_read(const struct st_raw_io *io, int fd, unsigned char *sector
     int r = io->pread(io->ctx, fd, sector, ST_SECTOR, lba * ST_SECTOR);
     return r == (int)ST_SECTOR ? 0 : r < 0 ? r : -EIO;
 }
-int st_raw_disk_probe(const struct st_raw_io *io, const char *path)
+int st_raw_disk_probe(const struct st_raw_io *io, const char *path, int role)
 {
-    if (!io || !io->open || !io->pread || !io->close || !path) return -EINVAL;
+    if (!io || !io->open || !io->pread || !io->close || !path || role < ST_ADMIN || role > ST_GUEST) return -EINVAL;
     int fd = io->open(io->ctx, path);
-    if (fd < 0) return fd == -ENOENT ? -ENODEV : fd;
+    if (fd < 0) {
+        if (role != ST_ADMIN && fd != -EACCES && st_denied(fd)) return -EIO;
+        return fd == -ENOENT ? -ENODEV : fd;
+    }
     unsigned char sector[ST_SECTOR];
     uint64_t lba = 0;
-    int r = sector_read(io, fd, sector, 0);
-    if (!r) r = st_raw_data_sector(sector, &lba);
-    if (!r) r = sector_read(io, fd, sector, lba);
+    int r;
+    if (role == ST_ADMIN) {
+        r = sector_read(io, fd, sector, 0);
+        if (!r) r = st_raw_data_sector(sector, &lba);
+        if (!r) r = sector_read(io, fd, sector, lba);
+    } else {
+        /* Any disclosure fails, even a short read or an invalid MBR. A
+         * later data-sector refusal must not hide an unauthorized read. */
+        r = io->pread(io->ctx, fd, sector, ST_SECTOR, 0);
+        r = r > 0 ? 0 : st_denied(r) ? r : -EIO;   /* review r1 finding 3: only a refusal passes; an "absent" error after an admitted open is no skip */
+    }
     io->close(io->ctx, fd);
     volatile unsigned char *wipe = sector;
     for (unsigned i = 0; i < ST_SECTOR; i++) wipe[i] = 0;
