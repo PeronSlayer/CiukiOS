@@ -121,6 +121,7 @@ def inputs():
                  "src/kernel/lib/sha256.c", "src/kernel/include/ciuki/sha256.h"))
     # fx-ndis round 33: the LE VxD census the Control Panel runs (le.c, vxd.c, the host's export table).
     files.extend(ROOT / name for name in ("src/kernel/ndis/le.c", "src/kernel/ndis/le.h", "src/kernel/ndis/vxd.c",
+                 "src/kernel/ndis/scan.c", "src/kernel/ndis/scan.h",
                  "src/kernel/ndis/vxd.h", "src/kernel/ndis/exports.c", "src/kernel/ndis/ndis_exports.def",
                  "src/kernel/ndis/ntimage.h", "src/kernel/ndis/flags.h", "sdk/pe/pe.h"))
     # fx-ndis round 13: Device Manager's co-installer run (driver_pack_coinst.c).
@@ -358,7 +359,9 @@ def build():
     sources["control"].append("../control/provider.c")
     sources["control"].append("../control/dialup.c")
     # fx-ndis round 33: Windows 98 VxD (LE) adapter drivers checked as the NDIS host loads them.
-    sources["control"] += ["../../src/kernel/ndis/le.c", "../../src/kernel/ndis/vxd.c", "../../src/kernel/ndis/exports.c"]
+    sources["control"] += ["../../src/kernel/ndis/le.c", "../../src/kernel/ndis/vxd.c", "../../src/kernel/ndis/exports.c",
+                           # vxd.c's site scan uses ndis_instruction_length (fx-ndis round 34 part 16).
+                           "../../src/kernel/ndis/scan.c"]
     sources["control"] += ["../control/multimedia.c", "../../sdk/pe/pe.c", "soundfont.c"]
     sources["desktop"] += ["soundfont.c", "midi_synth.c", "midi_runtime.c"]
     sources["desktop"] += ["console_bridge.c", "console_bridge_desktop.c", "../control/fonts_service.c"]   # fx-sshcmd: same-user console bridge (FONTS uses the Fonts folder service)
