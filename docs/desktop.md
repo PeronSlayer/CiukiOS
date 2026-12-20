@@ -1015,6 +1015,19 @@ reached the desktop before the close click (image `639bcca5`: stage 6, `keys=0`)
 app scenarios keep the arrival rule (their last steps are keyboard input). Host replay models:
 `late-start` (programs ready 8 s after spawn) and `--i8042-stall-*` (`app_replay.c`).
 
+**Shifted by the whole wait (fx-taskend, 2026-12-20).** The hold clock is `gate_hold_clock` in
+`apps/desktop/gate.h`: an event read at time *t* is due at *t* + the sum of all held time, so the part of
+a recorded pause that had not elapsed when a hold began still elapses after it. The earlier rule
+restarted the clock at the first event still queued when the hold ended. When the events between the
+launching input and that event had already been replayed (Task Manager's launch reaches the desktop
+as a DESK_LAUNCH request after the Enter, so the hold begins only after the next moves), the recorded
+pause was lost. In `tasks-qemu-t23` under `late-start`, the taskbar click and Alt+E then arrived at the
+demo's first frame. That was before Task Manager's 0.5 s window-list refresh had listed and selected
+the new demo, so End Task was still disabled (`apps/tasks/view.c`) and the case stayed at stage 4
+with `keys=0`. Neither Task Manager nor the desktop loses or refuses End Task, and with no gate
+scenario the clock is never shifted. Host test: `tests/host/desktop/gate_hold_test.c` (through
+`test_desktop_gate.py`).
+
 In `--test=ciuknote` mode the window moves to (24,48), Time/Date and `.LOG` use the fixed
 time 2026-10-11 09:41 UTC (`9:41 AM 10/11/2026`) and the application prints one
 `CiukNote checkpoint=N event=ready|saved|opened path=... text=... digest=XXXXXXXX` line on

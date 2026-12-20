@@ -265,10 +265,11 @@ static void gate_input(struct desktop *d, const struct ciuki_input_event *event)
 }
 /* Gate scenarios: the desktop reads input into a FIFO. While a graphical program it launched has not sent
  * its first frame, the scripted input stays there; then it is replayed with its recorded spacing, shifted
- * by the wait. A scripted case then no longer depends on how long the program takes to start: on image
- * 2fdd515a Files was not ready (not yet at its --test frame) when files-qemu-t23 clicked File at (27,70),
- * the click raised the survivor demo's window (20,52) behind it, the typed keys went to the survivor and
- * the shell's Alt+F4 closed it (survivor_exit:0, keys=0). The hold ends after GATE_HOLD_MAX_NS at most. */
+ * by the whole wait (gate.h gate_hold_clock). A scripted case then no longer depends on how long the program
+ * takes to start: on image 2fdd515a Files was not ready (not yet at its --test frame) when files-qemu-t23
+ * clicked File at (27,70), the click raised the survivor demo's window (20,52) behind it, the typed keys
+ * went to the survivor and the shell's Alt+F4 closed it (survivor_exit:0, keys=0). The hold ends after
+ * GATE_HOLD_MAX_NS at most. */
 #define GATE_INPUT_FIFO 512
 #define GATE_HOLD_MAX_NS 30000000000ull
 static struct ciuki_input_event input_fifo[GATE_INPUT_FIFO];
@@ -6505,12 +6506,13 @@ int main(int argc, char **argv)
     unsigned report_send=0;
     uint64_t report_deadline=0, next_input_report=0;
     unsigned reported_progress=0;
-    int holding=0, shifted=0, startup_sound=0, accel_noticed=0, session_first_frame=0;
+    int startup_sound=0, accel_noticed=0, session_first_frame=0;
     d->startup.done=gate || test || fullscreen_test;
 #ifdef __i386__
     if (devices.boot_flags & ((1u<<0)|(1u<<6))) d->startup.skip=1; /* safe/test boot */
 #endif
-    uint64_t shift_base=0, shift_release=0, mixer_poll_next=0;
+    uint64_t mixer_poll_next=0;
+    struct gate_hold_clock hold_clock={0};
     unsigned poll_resource_failures=0;
     for (;;) {
         uint64_t now = monotonic();
@@ -6636,17 +6638,12 @@ int main(int argc, char **argv)
             if (n<=0) break;
         }
         int scenario=gate && (d->shell_test || d->tasks_test || d->app_test);
-        int hold=scenario && scenario_hold(d,now);
-        if (hold) holding=1;
-        else if (holding) {
-            holding=0;
-            if (fifo_count) { shift_base=input_fifo[fifo_head].monotonic_ns; shift_release=now; shifted=1; }
-        }
-        while (fifo_count && !holding) {
+        gate_hold_update(&hold_clock,scenario && scenario_hold(d,now),now);
+        while (fifo_count && !hold_clock.holding) {
             /* A launch starts its hold before the input that follows the launching click. */
             if (gate && (d->shell_test || d->tasks_test || d->app_test) && d->action>=0) break;
             struct ciuki_input_event ev=input_fifo[fifo_head];
-            if (shifted && (int64_t)(now-shift_release)<(int64_t)(ev.monotonic_ns-shift_base)) break;
+            if (!gate_input_due(&hold_clock,ev.monotonic_ns,now)) break;
             fifo_head=(fifo_head+1)%GATE_INPUT_FIFO; fifo_count--;
             /* Runtime scenario selection. Old gates never send these keys: one of them, pressed
              * once inside the controller's post-fault interaction stage before a scenario is selected,
