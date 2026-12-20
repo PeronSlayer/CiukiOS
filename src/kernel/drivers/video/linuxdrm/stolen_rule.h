@@ -15,18 +15,23 @@
  * host tests apply the same code. The kernel then adds its memory
  * manager's own page answer (pmm_is_reserved) and the cache-alias check.
  *
- * Every page of [base, base + bytes) must be:
+ * The range must be the top of memory (review r2 finding 2): a genuine
+ * RS100/RS200/RS300 or nForce frame buffer is carved from the end of RAM
+ * below 4 GiB, so no RAM entry may start at or above its end below 4 GiB
+ * ("below_memory_top"), and every address from the end of the highest RAM
+ * entry below 4 GiB up to the range must be listed (ACPI tables, NVS or
+ * reserved entries the firmware put just below the frame buffer):
+ * otherwise the range is detached from the memory ("detached_from_memory":
+ * the PCI window, an APIC or ROM page, a reserved island; a wrong NB_TOM).
+ * Every page of [base, base + bytes) must then be:
  *  - covered by an E820 "reserved" entry: AddressRangeReserved (type 2),
- *    or a type the ACPI specification leaves undefined (9-11 and
- *    13-0xEFFFFFFF), which "OSPM must treat ... as if the type returned was
- *    AddressRangeReserved" (ACPI 6.5 section 15, System Address Map
+ *    or a type CiukiOS treats as reserved: 9-11 and 13-0xEFFFFFFF, which
+ *    ACPI leaves undefined and "OSPM must treat ... as if the type returned
+ *    was AddressRangeReserved" (ACPI 6.x section 15, System Address Map
  *    Interfaces); the CiukiOS memory manager allocates only type 1, or
  *  - absent from the map at or above the end of the highest RAM entry
- *    below 4 GiB (the top of memory: the firmware shortened RAM by the
- *    stolen size and did not list the range), with nothing unlisted
- *    between that end and the range (ACPI tables or NVS the firmware put
- *    just below the frame buffer are listed): an unlisted range far above
- *    the memory is the PCI window (APIC, BIOS, BARs), not stolen RAM;
+ *    below 4 GiB (the firmware shortened RAM by the stolen size and did
+ *    not list the range);
  * and no page may overlap any other E820 type (ACPI data 3, ACPI NVS 4,
  * unusable 5, disabled 6, persistent 7, 8, or the OEM-defined 12 and
  * 0xF0000000-0xFFFFFFFF, whose meaning the OS cannot know), lie in a
@@ -34,7 +39,11 @@
  * reserved entry covers (the PMM hands those out: pmm.c in_ram gives any
  * non-RAM entry precedence, as Linux's e820 sanitizer does), or lie in an
  * unlisted hole below the top of memory. The range must be page aligned,
- * nonempty, at or above 1 MiB and below 4 GiB.
+ * nonempty, at or above 1 MiB and below 4 GiB. Type 8 (review r2 finding
+ * 6): ACPI 6.x Table 15.1 is read as leaving 8-11 undefined; Linux v6.1
+ * e820/types.h defines no type 8. Refusing it is a CiukiOS choice on the
+ * safe side (a refusal falls back to the VESA frame buffer), not ACPI's
+ * classification; the spec text could not be fetched (uefi.org HTTP 403).
  *
  * Answer: 0 accepted, *reason "e820_reserved", "top_of_memory" or
  * "reserved_to_top"; -1 refused, *reason names the first failed rule. */
@@ -84,6 +93,7 @@ static inline int linuxdrm_stolen_rule(const struct ciuki_e820 *map, uint32_t co
         if (!map[i].length) continue;
         if (t < s) t = UINT64_MAX;
         if (map[i].type == CBI_E820_RAM) {
+            if (s >= end && s < four_gib) { *reason = "below_memory_top"; return -1; }
             if (s < four_gib && t > ram_top) ram_top = t < four_gib ? t : four_gib;
             continue;
         }
@@ -115,9 +125,9 @@ static inline int linuxdrm_stolen_rule(const struct ciuki_e820 *map, uint32_t co
         }
         return -1;
     }
-    /* Unlisted pages must follow the memory: every page from the top of
-     * memory up to the range is listed (ACPI tables, NVS, reserved). */
-    for (uint64_t at = ram_top; unlisted && at < base;) {
+    /* Every range follows the memory: every page from the top of memory up
+     * to the range is listed (ACPI tables, NVS, reserved). */
+    for (uint64_t at = ram_top; at < base;) {
         uint64_t next = linuxdrm_e820_cover(map, count, at, 1);
         if (next == at) { *reason = "detached_from_memory"; return -1; }
         at = next;

@@ -191,8 +191,11 @@ struct linuxdrm_platform {
      * frame buffer (radeon's NB_TOM range on RS100/RS200/RS300, nouveau's
      * nForce IGP range)? 0 when the platform proves that its memory manager
      * never hands the range out and that no kernel alias of it is cached
-     * (stolen_rule.h: E820-reserved or above the top of memory, never RAM,
-     * ACPI or a hole); a negative errno otherwise. *reason names the class
+     * (stolen_rule.h: the top of memory, E820-reserved or unlisted, never
+     * RAM, ACPI or a hole), that no PCI BAR lies in it, and after it has
+     * reserved the range for the boot so no other allocator hands its
+     * addresses out (review r2 finding 1); a negative errno otherwise
+     * (-EBUSY: the range or another one is already claimed). *reason names the class
      * or the refusal, a static string. NULL: refused (-ENODEV, reason
      * "no_platform_check"): a platform that cannot prove it never lends
      * the range. Modules ask through linuxdrm_stolen_memory. */

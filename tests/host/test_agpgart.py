@@ -20,7 +20,7 @@ LINUX = ROOT / 'third_party/linux-agpgart'
 # Upstream files carrying a documented CiukiOS hunk (docs/validation/fx-agpport.md).
 MODIFIED = {'drivers/char/agp/nvidia-agp.c', 'drivers/char/agp/intel-gtt.c'}   # fx-legacydrm round 6: i81x S1/S2
 # Scenarios whose upstream layout needs the kernel's ILP32 data model (ati-agp.c).
-ILP32_ONLY = {'ati-igp'}
+ILP32_ONLY = {'ati-igp', 'ati-igp-no-bar1'}
 
 
 def kernel_cflags():

@@ -80,8 +80,11 @@
  *                     mains, APM backup or without a known supply
  *   stolen_memory     fx-radeonops round after the final round (row 4,
  *                     shared with fx-nvops): stolen_rule.h over g_boot.e820,
- *                     then pmm_is_reserved for every managed page and
- *                     vmm_cache_alias_ok(uncached) over the range
+ *                     then pmm_is_reserved for every managed page,
+ *                     vmm_cache_alias_ok(uncached) over the range, no
+ *                     assigned PCI memory BAR inside it, and a registry
+ *                     claim RES_MMIO "stolen-memory" held for the boot
+ *                     (review r2 finding 1; the same range reuses it)
  *   wake, hotplug: NULL. wake: polled handlers run inside the waiting
  *                     thread's own step. hotplug: no PROVIDER module is
  *                     linked yet. */

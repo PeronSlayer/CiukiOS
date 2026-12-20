@@ -1294,6 +1294,36 @@ static void scenario_ati_igp(void)
     ati_mmadr = 0;
     puts("AGP ATI IGP 340M (RS200 host bridge, fx-radeonops row 4): ati-agp.c two-level GATT, ATI_GART_BASE and TLB flush through BAR1 after the write-back, directory and GATT pages pinned, cleanup PASS");
 }
+/* Review r2 finding 8: the same machine with the host bridge's BAR1
+ * (ATI_GART_MMBASE_BAR) left unassigned by the BIOS. ati_configure maps
+ * pci_resource_start(dev, 1) unchecked; the port's ioremap refuses an
+ * address below 1 MiB, so the bridge fails with -ENOMEM before IG_AGPMODE
+ * or any BAR1 store (Linux would store through physical 0), and the
+ * backend gives everything back. */
+static void scenario_ati_igp_no_bar1(void)
+{
+    setup();
+    memset(ati_regs, 0, sizeof(ati_regs));
+    struct fn *b = add_fn(0, 0, 0, 0x1002, 0xcab2, 0x06, 0x00, 0x00);
+    set_bar0(b, 0xe0000000u, 64u << 20);
+    ati_mmadr = 0; put32(b, 0x14, 0);
+    add_agp_cap(b, 0xa0, 0x00200002u, 0x1f000203u);
+    put32(b, 0xac, 0x2u);
+    struct fn *p2p = add_fn(0, 1, 0, 0x1002, 0x700f, 0x06, 0x04, 0x01);
+    p2p->cfg[0x19] = 1; p2p->cfg[0x1a] = 1;
+    struct fn *igp = add_fn(1, 5, 0, 0x1002, 0x4337, 0x03, 0x00, 0x00);
+    add_agp_cap(igp, 0x58, 0x00200002u, 0x1f000203u);
+    memset(aperture_mmio, 0, sizeof(aperture_mmio));
+    expect_disabled(igp, "no_bridge");
+    CHECK(logged("register window 0x0 bytes=4096 refused"));
+    CHECK(writes_to(b, 0xb0, 4, 0x20000u) == 0);    /* ati_configure stopped before IG_AGPMODE */
+    for (unsigned i = 0; i < sizeof(ati_regs) / sizeof(ati_regs[0]); i++) CHECK(!ati_regs[i]);
+    for (unsigned i = 0; i < sizeof(aperture_mmio); i++) CHECK(!aperture_mmio[i]);
+    CHECK(pinned_total == 0);
+    teardown_and_check_leaks();
+    puts("AGP ATI RS200 host bridge with BAR1 unassigned (review r2 finding 8): ioremap refused, -ENOMEM before "
+         "IG_AGPMODE or any register store, everything given back PASS");
+}
 int main(int argc, char **argv)
 {
     static const struct { const char *name; void (*run)(void); } cases[] = {
@@ -1309,7 +1339,7 @@ int main(int argc, char **argv)
         {"t23-pci-master", scenario_t23_pci_master}, {"pci-master-failed-bringup", scenario_pci_master_after_failed_bringup},
         {"linuxdrm-user", scenario_linuxdrm_user},
         {"i810", scenario_i810}, {"i810-no-range", scenario_i810_no_range}, {"i810-gtt-off", scenario_i810_gtt_off},
-        {"ati-igp", scenario_ati_igp},
+        {"ati-igp", scenario_ati_igp}, {"ati-igp-no-bar1", scenario_ati_igp_no_bar1},
     };
     if (argc == 2 && !strcmp(argv[1], "list")) {
         for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) puts(cases[i].name);

@@ -5336,6 +5336,12 @@ static void test_igp(void)
         snprintf(line, sizeof(line), "[linuxdrm] stolen memory accepted module=radeon base=0x%x bytes=%u class=e820_reserved",
                  IGP_STOLEN, VRAM_BYTES);
         CHECK(log_seen(line) && log_seen("[3d] radeon-kms igp stolen memory"));
+        /* Review r2 finding 4: the first successful IGP load of the boot
+         * reads NB_TOM once more after the bind; later loads do not. */
+        snprintf(line, sizeof(line), "[3d] radeon-kms igp nb_tom after load=0x%08x proved=0x%08x changed=0",
+                 IGP_NB_TOM, IGP_NB_TOM);
+        if (!i) CHECK(log_seen(line));
+        else CHECK(!log_seen("[3d] radeon-kms igp nb_tom after load"));
         if (igps[i].bus == RK_BUS_AGP) CHECK(nb_tom_writes >= 1);   /* r100_mc_program's AGP_BASE_2 (family > RV200) */
         printf("igp %s: NB_TOM range [%#x, %#x) proved reserved, ring %#llx in GTT [%#llx, %#llx] PASS\n",
                igps[i].name, IGP_STOLEN, IGP_STOLEN + VRAM_BYTES, s.ring_gpu, s.gtt_start, s.gtt_end);

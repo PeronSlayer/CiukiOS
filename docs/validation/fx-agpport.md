@@ -536,3 +536,21 @@ back to scratch and the APSIZE restored at cleanup.
 Hardware evidence still needed: an RS200/RS300 board with an AGP IGP (the
 bridge's aperture, the GATT read through BAR1 and the TLB flush on the real
 chipset).
+
+Review r2 changes (2026-12-20, fx-radeonops):
+- Item 1 is split in two hooks: `writel`/`writew`/`writeb` ask
+  `ciuki_agp_is_window` before the store (a window target publishes, as
+  above) and call `ciuki_agp_note_write` after the store only for a
+  non-window target, which marks the GATT dirty. Marking before the store
+  let a publish in between clear the mark while the store was still to
+  come.
+- Item 2 counts the level-2 tables from
+  `A_SIZE_LVL2(agp_bridge->current_size)->num_entries / 1024`, the bridge's
+  whole table, instead of `agp_num_entries()` (which subtracts
+  `agp_memory_reserved`).
+- The glue's `ioremap` refuses a window below 1 MiB, empty or past 4 GiB;
+  the kernel platform (`agpgart.c` `platform_ioremap`) also refuses one over
+  an E820 RAM entry. A BIOS that left BAR1 unassigned makes `ati_configure`
+  fail with -ENOMEM before any store (scenario `ati-igp-no-bar1`).
+- Hardware evidence to add: a discrete AGP Radeon in the AGP slot of an
+  RS100/RS200/RS250/RS300 board now uses the ati-agp GART, as on Linux.

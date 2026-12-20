@@ -266,13 +266,20 @@ void wbinvd_on_all_cpus(void);
 void __iomem *ioremap(phys_addr_t, unsigned long);
 void __iomem *ioremap_wc(phys_addr_t, unsigned long);
 void iounmap(volatile void __iomem *);
+/* Review r2 finding 7: a register write (a mapped device window) publishes
+ * pending GATT writes before the store; a GATT write marks them pending
+ * after the store, so a publish between the two cannot leave it unflushed. */
+int ciuki_agp_is_window(const volatile void *);
 void ciuki_agp_note_write(const volatile void *);
 static inline u32 readl(const volatile void __iomem *a) { return *(const volatile u32 *)a; }
 static inline u16 readw(const volatile void __iomem *a) { return *(const volatile u16 *)a; }
 static inline u8 readb(const volatile void __iomem *a) { return *(const volatile u8 *)a; }
-static inline void writel(u32 v, volatile void __iomem *a) { ciuki_agp_note_write(a); *(volatile u32 *)a = v; }
-static inline void writew(u16 v, volatile void __iomem *a) { ciuki_agp_note_write(a); *(volatile u16 *)a = v; }
-static inline void writeb(u8 v, volatile void __iomem *a) { ciuki_agp_note_write(a); *(volatile u8 *)a = v; }
+static inline void writel(u32 v, volatile void __iomem *a)
+{ int w = ciuki_agp_is_window(a); *(volatile u32 *)a = v; if (!w) ciuki_agp_note_write(a); }
+static inline void writew(u16 v, volatile void __iomem *a)
+{ int w = ciuki_agp_is_window(a); *(volatile u16 *)a = v; if (!w) ciuki_agp_note_write(a); }
+static inline void writeb(u8 v, volatile void __iomem *a)
+{ int w = ciuki_agp_is_window(a); *(volatile u8 *)a = v; if (!w) ciuki_agp_note_write(a); }
 #define writel_relaxed writel
 #define wmb() barrier()
 #define mb() barrier()

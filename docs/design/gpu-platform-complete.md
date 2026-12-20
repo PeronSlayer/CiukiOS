@@ -4044,3 +4044,46 @@ class or the reason, refuses a positive answer); `linuxdrm_kms_test.c` (a
 platform without the member refuses with `no_platform_check`);
 `radeon_kms_cp_test.c` `-tigp` (the radeon IGP loads and refusals over the
 same rule).
+
+**Review r2 (2026-12-20).**
+
+- *Top of memory for every class* (finding 2). A genuine integrated frame
+  buffer is carved from the end of RAM below 4 GiB, so the rule now
+  requires it for a reserved range too: a RAM entry that starts at or above
+  the range's end below 4 GiB refuses it (`below_memory_top`), and the walk
+  from the top of RAM to the range (every page listed) applies to every
+  class (`detached_from_memory`). An IOAPIC page, the BIOS ROM (a bogus
+  `NB_TOM`) and a reserved island below more RAM are refused; reserved
+  ranges that chain from the top of memory stay accepted.
+- *The accepted range is reserved for the boot* (finding 1). The kernel
+  answer also refuses a range that overlaps an assigned memory BAR of an
+  inventoried normal-header function (`pci_bar`), then claims it in the
+  resource registry (`registry_claim(RES_MMIO, base, end, "stolen-memory")`)
+  and keeps the claim for the rest of the boot: the device decodes the range
+  as its frame buffer whether a module is bound or not. The PC Card port's
+  allocator (`pcp_space_busy`, the only system check under its iomem root)
+  honours registry claims, and its window minimum `PCIBIOS_MIN_MEM` is the
+  start of the largest E820 gap, which is exactly an unlisted stolen base.
+  Linux protects the same range in its iomem tree
+  ([e820.c v6.1](https://raw.githubusercontent.com/gregkh/linux/v6.1.100/arch/x86/kernel/e820.c)
+  `e820__setup_pci_gap`: "e820__reserve_resources_late() protects stolen RAM
+  already", through the "RAM buffer" reservation; that buffer is empty when
+  the top of RAM is already 64 MiB aligned, so CiukiOS claims the proved
+  range itself). A reload of the same range reuses the claim; another range
+  in the same boot is refused (`other_range_claimed`, -EBUSY); a live claim
+  of another owner inside the range refuses it (`claimed`, -EBUSY; a CardBus
+  window allocated before the load). A range ending at 4 GiB cannot be a
+  registry range and is refused (`above_4gib`).
+- *E820 type 8* (finding 6). ACPI 6.x Table 15.1 is read as leaving 8-11
+  undefined (treated as AddressRangeReserved), and Linux v6.1
+  `arch/x86/include/asm/e820/types.h` defines no type 8. The ACPI page could
+  not be fetched to check the text (uefi.org answered HTTP 403). CiukiOS
+  keeps refusing type 8 as its own choice on the safe side (a refusal falls
+  back to the VESA frame buffer), not as ACPI's classification; 9-11 and
+  13-0xEFFFFFFF stay accepted as reserved.
+- Host evidence: `linuxdrm_kernel_test.c` (the three refusals, a straddling
+  hole still `e820_hole`; the claim recorded once, reused by a reload,
+  `other_range_claimed`, `claimed`, `pci_bar`, an unset BAR ignored), and
+  the same test built for i686 with `drivers/pcmcia/kernel_platform.c`
+  linked: before the claim the unlisted top-of-memory range is free for
+  `pcp_space_busy`, after it the range is busy up to its end.

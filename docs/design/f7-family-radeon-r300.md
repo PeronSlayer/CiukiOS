@@ -5940,6 +5940,11 @@ falling back to the PCI ROM. The port now runs that code unchanged:
   `r100_mc_program` (r100.c 3846-3852) writes `R_00015C_AGP_BASE_2`, the
   same offset, on families above RV200 (RS200 and RS300). Whether the IGP
   keeps `NB_TOM` across that write is a hardware question (report).
+  Review r2 finding 4 (2026-12-20): the first successful IGP load of the
+  boot reads `NB_TOM` once more right after the bind (after
+  `r100_mc_program`) and records `[3d] radeon-kms igp nb_tom after
+  load=0x%08x proved=0x%08x changed=%d`, so the first hardware boot
+  answers the question without a reload; later loads do not repeat it.
 - The provider's heap must be the `NB_TOM` size (`reason=vram_size`):
   `ciuki_radeon_kms_ttm_init` already requires heap end ==
   `real_vram_size` for every board, and on an IGP the heap comes from the
@@ -5968,6 +5973,27 @@ size; the unlisted top-of-memory case accepted. Each refusal leaves no
 ring packet, microcode word, DMA allocation or firmware reference.
 `tests/host/test_agpgart.py` runs the ati-agp bridge on an RS200 host
 bridge model (-m32: the GATT uses `unsigned long` entries).
+
+Review r2 hardening of the ati-agp glue (2026-12-20):
+- The port's `writel`/`writew`/`writeb` (`ciuki_linux.h`) ask
+  `ciuki_agp_is_window` before the store: a register window publishes the
+  pending GATT writes first; any other target (a GATT store through the
+  write-back direct map) is marked pending by `ciuki_agp_note_write` after
+  the store, so a publish between the two cannot clear the mark of a store
+  still to come (finding 7).
+- `pin_bridge` counts the level-2 tables from the bridge's current size
+  (`A_SIZE_LVL2(current_size)->num_entries / 1024`), not from
+  `agp_num_entries`, which subtracts `agp_memory_reserved` (finding 8;
+  0 for ATI, so no change today).
+- The port's `ioremap` refuses a window below 1 MiB, empty or past 4 GiB,
+  and the kernel platform (`agpgart.c`) one over an E820 RAM entry: an
+  unassigned BAR1 (`pci_resource_start` 0, which `ati_configure` maps
+  unchecked, as intel-gtt does with MMADR) fails the bridge with -ENOMEM
+  before `IG_AGPMODE` or any BAR1 store (finding 8; Linux would store
+  through physical 0). Host evidence: `agp_test` `ati-igp-no-bar1`.
+- Hardware evidence to collect: a discrete AGP Radeon in the AGP slot of an
+  RS100/RS200/RS250/RS300 board now binds the ati-agp GART, as on Linux
+  (review r2, answer 4b).
 
 **Decision 1, power-management user surface.** Not in the first ISO. The
 upstream default profile applies (the default profile never changes a

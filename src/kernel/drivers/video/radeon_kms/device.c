@@ -1102,8 +1102,11 @@ static unsigned int gart_kind(const struct radeon_device *rdev)
  * which includes RS200 and RS300; no public document says whether NB_TOM
  * takes the write. A later load in the same boot therefore must read the
  * value the first proved load read (the hardware check is in the report);
- * a changed value refuses that load. */
-static struct { unsigned int device; u32 nb_tom; } igp_proved;   /* per boot, kept across loads */
+ * a changed value refuses that load. Review r2 finding 4: the first
+ * successful load of the boot reads NB_TOM once more right after the bind
+ * (after r100_mc_program) and records both values, so the first hardware
+ * boot answers the question without a reload. */
+static struct { unsigned int device; u32 nb_tom; bool after_load_read; } igp_proved;   /* per boot, kept across loads */
 static int igp_stolen_memory(unsigned int device, u64 *base, u64 *bytes)
 {
     u32 tom = ciuki_radeon_kms_reg_read(RADEON_NB_TOM);
@@ -1258,6 +1261,12 @@ int radeon_kms_load(const struct radeon_kms_identity *id, const struct radeon_km
         dev.ld = NULL;
         check_layer();
         return r;
+    }
+    if ((dev.flags & RADEON_IS_IGP) && !igp_proved.after_load_read) {
+        u32 after = ciuki_radeon_kms_reg_read(RADEON_NB_TOM);
+        igp_proved.after_load_read = true;
+        pr_info("[3d] radeon-kms igp nb_tom after load=0x%08x proved=0x%08x changed=%d\n", after, igp_proved.nb_tom,
+                after != igp_proved.nb_tom ? 1 : 0);
     }
     /* Round 8: which GART the load ended on, for tester logs (AGP is the
      * default since the owner's decision of 2026-11-25 15:32; a failed AGP
