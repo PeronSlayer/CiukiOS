@@ -18,18 +18,18 @@
 #include <string.h>
 #include <ciuki/mm.h>   /* VMM_CACHE_WC/UC */
 #include "../../src/kernel/drivers/video/radeon2d/kms_worker.h"
+#include "radeon_kms_backend_glue.h"
+#include "radeon_kms_classic_model.h"
 
 typedef int (*rk_worker_scanout_fn)(void *ctx, unsigned x, unsigned y, uint32_t *pixel);
 int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_host *tmpl,
-                             rk_worker_scanout_fn scanout, void *ctx);
+                             rk_worker_scanout_fn scanout, void *ctx, bool display_only);
 
 /* fx-r300 c21 (design 21.34), outside the composition: the backend glue's
  * forwarding to the real kms_owner.c (as kms_host.c pw_present) and the
  * client side in radeon_kms_cp_test.c. */
 void rkb_provide(const void *provider);
 int rk_provider_present(unsigned device, unsigned generation, unsigned frame);
-struct rkb_provider_stats { int provider; unsigned back_offers, provider_presents, authentications, closes, sections,
-                            section_open; };
 void rkb_provider_stats(struct rkb_provider_stats *out);
 /* fx-r300 c22 (design 21.35): the client kept across the hand-back (radeon_kms_cp_test.c). */
 int rk_provider_keep(unsigned device, unsigned generation, unsigned frame);
@@ -54,11 +54,36 @@ int rk_gallium_render_requery(int fd, unsigned name, unsigned pitch, unsigned wi
                               int (*present)(void *, unsigned, unsigned, unsigned, unsigned), void *ctx,
                               int (*buffers)(void *, unsigned, unsigned, unsigned *, unsigned *), void *buffers_ctx,
                               int (*between)(void *), void *between_ctx) __attribute__((weak));
+int rk_classic_wgl_render(int fd, unsigned name, unsigned pitch, unsigned width, unsigned height, int window,
+                          int (*present)(void *, unsigned, unsigned, unsigned, unsigned), void *ctx) __attribute__((weak));
+int rk_classic_render_lifecycle(int fd, unsigned name, unsigned pitch, unsigned width, unsigned height,
+                                int (*present)(void *, unsigned, unsigned, unsigned, unsigned), void *ctx,
+                                int (*between)(void *), void *between_ctx) __attribute__((weak));
+int rk_classic_render_fragments(int fd, unsigned name, unsigned pitch, unsigned width, unsigned height,
+                                unsigned color_bits, unsigned depth_bits,
+                                int (*present)(void *, unsigned, unsigned, unsigned, unsigned), void *ctx) __attribute__((weak));
+int rkb_provider_window_layout(int query, unsigned width, unsigned height, unsigned *back, unsigned *pitch);
+int rkb_provider_present_window(void *file, unsigned handle, unsigned pitch, unsigned width, unsigned height,
+                                unsigned back, const unsigned (*rect)[6], unsigned count, int stale_screen);
 int rkb_back_buffers(unsigned width, unsigned height, unsigned *back, unsigned *pitch);
 void rkb_service_generation(unsigned generation);
 void rkb_display_frame(unsigned generation, unsigned width, unsigned height);
 void rkb_detach(void);
 void rkb_reset_boot(void);
+void rk_worker_gpu_hang(void);
+unsigned rk_worker_gpu_resets(void);
+unsigned rk_ddx_model_3d_pixels(void);
+unsigned rk_ddx_model_3d_errors(void);
+unsigned rk_ddx_model_classic_states(void);
+int rk_worker_frozen_master(int fd);
+int rk_frozen_pin_check(void);
+static int frozen_pins(void)
+{
+    int e = rk_frozen_pin_check();
+    if (e) fprintf(stderr, "frozen display pin check: %d\n", e);
+    return e;
+}
+int rk_front_probe(unsigned framebuffer, int operation);
 unsigned rk_scanout_width(void);   /* c23 (radeon_kms_cp_test.c) */
 void rk_ddc_monitor(int wide);     /* c25 (radeon_kms_cp_test.c): the four-width monitor */
 int rkb_provider_attach(unsigned generation, unsigned width, unsigned height, unsigned bpp, unsigned device);
@@ -79,6 +104,31 @@ int ciuki_radeon_drm_transport_fd(int fd);
 static unsigned live_runs, live_skips;
 static unsigned wdevice;   /* the board under test (defined again below: one tentative definition) */
 struct live { struct linuxdrm_file *lf; unsigned back; unsigned presents; unsigned queries; int fd; };
+struct classic_resize_live { struct live client; rk_worker_scanout_fn scanout; void *ctx; };
+int rk_classic_render_resize(int fd, unsigned name, unsigned pitch,
+                            int (*present)(void *, unsigned, unsigned, unsigned, unsigned), void *ctx,
+                            int (*buffers)(void *, unsigned, unsigned, unsigned *, unsigned *));
+static int classic_resize_buffers(void *ctx, unsigned width, unsigned height, unsigned *back, unsigned *pitch)
+{
+    struct live *l = &((struct classic_resize_live *)ctx)->client;
+    int e = rkb_provider_window_layout(0, width, height, back, pitch);
+    if (!e) { l->back = *back; l->queries++; }
+    return e;
+}
+static int classic_resize_present(void *ctx, unsigned handle, unsigned pitch, unsigned width, unsigned height)
+{
+    struct classic_resize_live *r = ctx;
+    struct live *l = &r->client;
+    const unsigned rect[][6] = {{0, 0, 20, 30, width, height}};
+    l->presents++;
+    int e = rkb_provider_present_window(l->lf, handle, pitch, width, height, l->back, rect, 1, 0);
+    uint32_t center = 0, corner = 0, outside = 0;
+    if (!e && (r->scanout(r->ctx, 20 + width / 2, 30 + height / 2, &center) ||
+               r->scanout(r->ctx, 21, 31, &corner) || r->scanout(r->ctx, 5, 5, &outside) ||
+               (center & 0xffffffu) != 0xffu || (corner & 0xffffffu) != 0xff00u ||
+               (outside & 0xffffffu) != 0x224466u)) e = -EIO;
+    return e;
+}
 /* c24: cm_display.buffers of the live client: the kernel's BUFFERS layout,
  * which becomes the lease's back for its next PRESENT. */
 static int live_buffers(void *ctx, unsigned width, unsigned height, unsigned *back, unsigned *pitch)
@@ -100,6 +150,20 @@ static int live_present(void *ctx, unsigned handle, unsigned pitch, unsigned wid
                 l->back, pitch, width, height);
     return e;
 }
+static int present565(void *ctx, unsigned handle, unsigned pitch, unsigned width, unsigned height)
+{
+    struct live *l = ctx;
+    l->presents++;
+    return rkb_present_back(l->lf, handle, pitch, width, height, 2, l->back);
+}
+static int classic_window_present(void *ctx, unsigned handle, unsigned pitch, unsigned width, unsigned height)
+{
+    struct live *l = ctx;
+    if (width != 320 || height != 240) return -EINVAL;
+    const unsigned rect[][6] = {{0, 0, 20, 30, 160, height}, {200, 0, 220, 30, 120, height}};
+    l->presents++;
+    return rkb_provider_present_window(l->lf, handle, pitch, width, height, l->back, rect, 2, 0);
+}
 static unsigned provided, withdrawn, aways;
 static void env_present(void *ctx, const struct radeon_kms_backend_provider *p)
 {
@@ -112,6 +176,41 @@ static void env_present(void *ctx, const struct radeon_kms_backend_provider *p)
 
 #define WCHECK(c) do { if (!(c)) { fprintf(stderr, "worker check (%04x): %s\n", wdevice, #c); return __LINE__; } } while (0)
 static unsigned wdevice;
+
+/* fx-radeonops: only the worker's calls are redirected to these wrappers.
+ * A failure retains the real publication/front/server/module; the next
+ * call executes its actual release on the register/CP model. */
+static int front_release_error, deactivate_error, unload_error;
+static unsigned front_release_repeats;
+static unsigned front_release_calls, deactivate_calls, unload_calls;
+static uint32_t worker_flags = 0x200u;
+uint32_t rk_worker_eflags(void) { return worker_flags; }
+int rk_worker_front_release(int fd, const struct radeon_kms_front *bo)
+{
+    front_release_calls++;
+    if (front_release_error) {
+        int e = front_release_error;
+        if (front_release_repeats) front_release_repeats--;
+        else front_release_error = 0;
+        return e;
+    }
+    return radeon_kms_ddx_front_release(fd, bo);
+}
+int rk_worker_deactivate(struct xddx *x)
+{
+    deactivate_calls++;
+    if (deactivate_error) { int e = deactivate_error; deactivate_error = 0; return e; }
+    int e = ciuki_radeon_kms_deactivate(x);
+    if (e) fprintf(stderr, "worker (%04x): deactivate %d state=%u fault=%s\n", wdevice, e,
+                   (unsigned)xddx_state(x), xddx_fault(x) ? xddx_fault(x) : "none");
+    return e;
+}
+int rk_worker_unload(void)
+{
+    unload_calls++;
+    if (unload_error) { int e = unload_error; unload_error = 0; return e; }
+    return radeon_kms_provider_unload();
+}
 
 /* ---- the kernel services the worker uses (models) ---- */
 void klog(const char *fmt, ...)
@@ -129,7 +228,10 @@ static struct {
     void *provider_ctx;
     const struct accel_ops *ops;
     unsigned accesses, takes, attaches, withdraws, quiesces, restores;
-    int publish_error, withdraw_error, last_applied;
+    int publish_error, withdraw_error, attach_error, last_applied;
+    bool retain_failed_publish;
+    bool publish_irq_off;
+    int unpublished_withdraw_error;
     uint32_t draw_x, draw_y, draw_colour;
     const struct display_kms_provider *registered;
 } f;
@@ -162,8 +264,7 @@ static int mapped(void *ctx, const struct fb_device *m, int applied)
         (applied != VMM_CACHE_WC && applied != VMM_CACHE_UC)) return -5;
     f.last_applied = applied;
     if (a->draw) {
-        uint32_t *p = (uint32_t *)(m->mapped + f.draw_y * m->pitch + f.draw_x * 4u);
-        *p = f.draw_colour;
+        memcpy((void *)(m->mapped + f.draw_y * m->pitch + f.draw_x * (m->bpp / 8u)), &f.draw_colour, m->bpp / 8u);
     }
     return 0;
 }
@@ -180,8 +281,12 @@ int fbdev_native_publish(const struct fbdev_aperture_lease *lease, const struct 
     if (!same_lease(lease) || !f.active || f.published || !frame || frame->mapped || !provider || !publication ||
         frame->phys < lease->start || frame->size > lease->end - frame->phys ||
         (uint64_t)frame->pitch * frame->height != frame->size) return -22;
-    if (f.publish_error) return f.publish_error;
     f.frame = *frame; f.provider = provider; f.provider_ctx = ctx;
+    if (f.publish_error) {
+        if (f.retain_failed_publish) { f.published = true; f.publication = 0; }
+        if (f.publish_irq_off) worker_flags = 0;
+        return f.publish_error;
+    }
     int e = access_front(0);
     if (e) return e;
     f.published = true; f.publication = 500 + f.takes;
@@ -192,6 +297,7 @@ int fbdev_native_attach(const struct fbdev_aperture_lease *lease, gen_t publicat
                         const struct accel_ops *accel)
 {
     if (!same_lease(lease) || !f.published || publication != f.publication || flags || f.attached) return -22;
+    if (f.attach_error) return f.attach_error;
     int e = access_front(1);   /* the proof, and the desktop's first pixel through the front */
     if (e) return e;
     f.attached = true; f.ops = accel; f.attaches++;
@@ -202,6 +308,9 @@ int fbdev_native_withdraw(const struct fbdev_aperture_lease *lease, gen_t public
     if (!same_lease(lease) || !f.published || publication != f.publication) return -22;
     if (f.attached) return -16;   /* a change detaches first */
     if (f.withdraw_error) { int e = f.withdraw_error; f.withdraw_error = 0; return e; }
+    if (!publication && f.unpublished_withdraw_error) {
+        int e = f.unpublished_withdraw_error; f.unpublished_withdraw_error = 0; return e;
+    }
     f.published = false; f.withdraws++;
     return 0;
 }
@@ -415,6 +524,7 @@ static int handover_ok(struct radeon_kms_worker *w, const struct fb_device *fw, 
     int e = s->handover(s->ctx, fw, &owed);
     if (e) fprintf(stderr, "worker (%04x): handover %d reason=%s\n", wdevice, e, w->reason);
     WCHECK(!e && !owed);
+    WCHECK(rk_front_probe(w->front.bo.framebuffer, 0) == 2); /* CRTC + native front */
     return 0;
 }
 /* c22: the hand-back keeps the module (frozen), the server (off its VT)
@@ -428,6 +538,7 @@ static int handback_kept(struct radeon_kms_worker *w, const struct fb_device *fw
     int e = s->handback(s->ctx);
     if (e) fprintf(stderr, "worker (%04x): handback %d reason=%s\n", wdevice, e, w->reason);
     WCHECK(!e && w->stage == RADEON_KMS_WORKER_QUIESCED && w->frozen && f.quiesced && !f.published);
+    WCHECK(!frozen_pins());
     WCHECK(f.quiesces == quiesces0 + 1 && w->server == server && xddx_state(server) == XDDX_AWAY);
     WCHECK(radeon_kms_provider_state() == RADEON_KMS_PROVIDER_FROZEN && !radeon_kms_front_live() &&
            !radeon_kms_provider_maps());
@@ -438,6 +549,49 @@ static int handback_kept(struct radeon_kms_worker *w, const struct fb_device *fw
     WCHECK(host_releases == releases0 + 1 && !w->hosted && radeon_kms_provider_state() == RADEON_KMS_PROVIDER_FROZEN);
     /* Without the window the frozen module is never thawed (nor unloaded). */
     WCHECK(radeon_kms_provider_resume() == -16 && radeon_kms_provider_state() == RADEON_KMS_PROVIDER_FROZEN);
+    return 0;
+}
+/* A classic Mesa context and its imported attachments remain live while
+ * the original Linux module resets, then freezes/reposts for firmware.
+ * Pixel coverage belongs to the classic raster oracle, separately. */
+struct classic_cycle {
+    struct radeon_kms_worker *worker;
+    const struct fb_device *firmware;
+    rk_worker_scanout_fn scanout;
+    void *scanout_ctx;
+    unsigned phase;
+};
+static int classic_between(void *opaque)
+{
+    struct classic_cycle *c = opaque;
+    struct radeon_kms_worker *w = c->worker;
+    struct xddx *server = w->server;
+    const unsigned epoch = w->epoch, resets = rk_worker_gpu_resets();
+    const unsigned takes = f.takes, restores = f.restores, handbacks = w->handbacks;
+    const gen_t publication = w->publication;
+    const struct fb_device frame = w->frame;
+    const struct fb_rect box = {17, 19, 13, 11};
+    WCHECK(shows(c->scanout, c->scanout_ctx, 320, 240, c->phase ? 0x000000ffu : 0x00ff0000u) &&
+           shows(c->scanout, c->scanout_ctx, 10, 10, c->phase ? 0x0000ff00u : 0x000000ffu));
+    if (c->phase++ == 0) {
+        WCHECK(rk_front_probe(w->front.bo.framebuffer, 0) == 2);
+        rk_worker_gpu_hang();
+        WCHECK(!f.ops->fill_rect(f.ops->ctx, &box, 0x00bada55u));
+        WCHECK(rk_front_probe(w->front.bo.framebuffer, 0) == 2);
+        WCHECK(rk_worker_gpu_resets() == resets + 1 && w->server == server && w->epoch == epoch &&
+               w->publication == publication && f.takes == takes && f.restores == restores &&
+               w->handbacks == handbacks && !memcmp(&w->frame, &frame, sizeof(frame)));
+        return 0;
+    }
+    int e = handback_kept(w, c->firmware);
+    if (!e) e = handover_ok(w, c->firmware, 0x00336699u);
+    if (e) return e;
+    WCHECK(w->server == server && w->epoch == epoch && w->stage == RADEON_KMS_WORKER_ATTACHED && !w->frozen);
+    /* The real display/DRM core carries retained clients to the newly
+     * published framebuffer generation. This native bridge supplies that
+     * existing carry, just like requery_between above. */
+    rkb_display_frame(w->provider.generation, 640, 480);
+    rkb_service_generation(w->provider.generation);
     return 0;
 }
 static int cycle(struct radeon_kms_worker *w, const struct fb_device *fw, rk_worker_scanout_fn scanout, void *ctx,
@@ -470,7 +624,8 @@ static int cycle(struct radeon_kms_worker *w, const struct fb_device *fw, rk_wor
     WCHECK(!e && w->stage == RADEON_KMS_WORKER_QUIESCED && f.quiesced && !f.published);
     /* c22: the module and the server kept; the release (a present lease's
      * transaction) then drops them before the restore: the c19 end state. */
-    WCHECK(w->frozen && w->server && w->provider.away);
+    WCHECK(w->frozen && w->server && w->provider.away && !frozen_pins());
+    WCHECK(!rk_worker_frozen_master(w->front.fd));
     WCHECK(s->release(s->ctx) == 0 && !w->frozen && !w->server && w->stage == RADEON_KMS_WORKER_QUIESCED);
     struct rkb_provider_stats ps;
     rkb_provider_stats(&ps);
@@ -482,7 +637,7 @@ static int cycle(struct radeon_kms_worker *w, const struct fb_device *fw, rk_wor
 }
 
 int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_host *tmpl,
-                             rk_worker_scanout_fn scanout, void *ctx)
+                             rk_worker_scanout_fn scanout, void *ctx, bool display_only)
 {
     wdevice = device;
     memset(&f, 0, sizeof(f));
@@ -525,6 +680,164 @@ int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_h
     host_error = -12;
     WCHECK(f.registered->handover(&w, &fw, &owed) == -12 && !owed && !f.takes && w.stage == RADEON_KMS_WORKER_IDLE);
     host_error = 0;
+    if (display_only) {
+        /* R100/R200 use the same real provider and ATI KMS lifecycle.
+         * The R300 Gallium triangle helpers below are a different Mesa
+         * driver and must not be used as evidence for classic GEM/CS. */
+        int c = handover_ok(&w, &fw, 0x00224466u);
+        if (!c) c = attached(&w, &fw, scanout, ctx, 0x00224466u);
+        if (c) return c;
+        /* Classic Mesa uses the same authenticated primary and retained
+         * DDX back. This checks actual CS validation/CP/fences and DDX
+         * submission; the R300 raster oracle below is not an R100 oracle. */
+        if (rk_gallium_render_provider && getenv("CIUKI_RADEON_CLASSIC_DDX_MODULE")) {
+            rkb_detach(); rkb_reset_boot();
+            WCHECK(!rkb_provider_attach(w.provider.generation, 640, 480, 32, wdevice));
+            struct rkb_info renderer;
+            /* This fixture attaches the active provider directly; it does
+             * not acquire the separate native guest's register/VRAM host. */
+            WCHECK(!rkb_layout(1, 640, 480, 32, 24, &renderer) &&
+                   renderer.driver == RADEON_KMS_CLASSIC_FAMILY && renderer.chipset == wdevice);
+            unsigned back = 0, pitch = 0;
+            WCHECK(!rkb_back_layout(0, 640, 480, &back, &pitch) && back && pitch >= 2560);
+            WCHECK(!rkb_reserve());
+            int fd = drmOpen("radeon", "pci:0000:01:00.0");
+            WCHECK(fd > 0);
+            struct live l = {.lf = radeon_kms_ddx_layer_file(ciuki_radeon_drm_transport_fd(fd)), .back = back};
+            WCHECK(l.lf && !rkb_authenticate(l.lf));
+            struct classic_cycle cycle = {.worker = &w, .firmware = &fw, .scanout = scanout, .scanout_ctx = ctx};
+            unsigned pixels = rk_ddx_model_3d_pixels();
+            WCHECK(rk_classic_render_lifecycle &&
+                   !rk_classic_render_lifecycle(ciuki_radeon_drm_transport_fd(fd), back, pitch, 640, 480,
+                                                live_present, &l, classic_between, &cycle) && l.presents == 3 && cycle.phase == 2);
+            WCHECK(!rk_ddx_model_3d_errors() && rk_ddx_model_3d_pixels() > pixels);
+            if (!shows(scanout, ctx, 320, 240, 0x000000ffu) || !shows(scanout, ctx, 10, 10, 0x0000ff00u)) {
+                uint32_t center = 0, corner = 0;
+                (void)scanout(ctx, 320, 240, &center); (void)scanout(ctx, 10, 10, &corner);
+                fprintf(stderr, "classic %04x: center=%08x corner=%08x\n", device, center, corner);
+            }
+            WCHECK(shows(scanout, ctx, 320, 240, 0x000000ffu) && shows(scanout, ctx, 10, 10, 0x0000ff00u));
+            if (rk_classic_render_fragments) {
+                for (unsigned depth = 16; depth <= 24; depth += 8) {
+                    WCHECK(!rk_classic_render_fragments(ciuki_radeon_drm_transport_fd(fd), back, pitch, 640, 480,
+                                                         32, depth, live_present, &l));
+                    WCHECK(shows(scanout, ctx, 320, 240, 0x0000ff00u) && shows(scanout, ctx, 10, 10, 0) &&
+                           !rk_ddx_model_3d_errors());
+                }
+                const unsigned states = R1D_Z16 | R1D_Z24 | R1D_ALPHA | R1D_BLEND | R1D_STENCIL |
+                    R1D_TEXTURE | R1D_FILTER | R1D_COMBINE | R1D_PERSPECTIVE | R1D_PROJECTIVE;
+                WCHECK((rk_ddx_model_classic_states() & states) == states);
+            }
+            if (rk_classic_wgl_render) {
+                WCHECK(!rk_classic_wgl_render(ciuki_radeon_drm_transport_fd(fd), back, pitch, 640, 480, 0,
+                                               live_present, &l));
+                WCHECK(shows(scanout, ctx, 320, 240, 0x000000ffu) && shows(scanout, ctx, 10, 10, 0x0000ff00u));
+                unsigned window_back = 0, window_pitch = 0;
+                WCHECK(!rkb_provider_window_layout(0, 320, 240, &window_back, &window_pitch) && window_back);
+                struct live window = {.lf = l.lf, .back = window_back};
+                const struct fb_rect entire = {0, 0, 640, 480};
+                WCHECK(!f.ops->fill_rect(f.ops->ctx, &entire, 0x00224466u));
+                WCHECK(!rk_classic_wgl_render(ciuki_radeon_drm_transport_fd(fd), window_back, window_pitch, 320, 240, 1,
+                                               classic_window_present, &window) && window.presents == 1);
+                WCHECK(shows(scanout, ctx, 160, 150, 0x000000ffu) && shows(scanout, ctx, 30, 40, 0x0000ff00u) &&
+                       shows(scanout, ctx, 200, 150, 0x00224466u) && shows(scanout, ctx, 270, 150, 0x0000ff00u) &&
+                       shows(scanout, ctx, 5, 5, 0x00224466u) && shows(scanout, ctx, 350, 150, 0x00224466u));
+                struct classic_resize_live resized = {.client = {.lf = l.lf, .back = window_back},
+                                                       .scanout = scanout, .ctx = ctx};
+                WCHECK(!rk_classic_render_resize(ciuki_radeon_drm_transport_fd(fd), window_back, window_pitch,
+                                                 classic_resize_present, &resized, classic_resize_buffers) &&
+                       resized.client.presents == 4 && resized.client.queries == 3);
+                WCHECK(shows(scanout, ctx, 180, 150, 0x000000ffu) && shows(scanout, ctx, 21, 31, 0x0000ff00u) &&
+                       shows(scanout, ctx, 5, 5, 0x00224466u));
+                printf("worker %04x: same classic context resized 320x240 -> 130x70 -> 402x302 -> 320x240, "
+                       "real DRI2/CP raw-tiled draw and ATI window PRESENT PASS\n", device);
+                printf("worker %04x: production WGL fullscreen and window -> classic Mesa -> actual DRM/DDX, "
+                       "raw-tiled scanout samples and untouched outside window PASS\n", device);
+            }
+            /* fx-radeonops final round (lead review of fx-drmrender, finding 3): the lease holder's
+             * close (the adapter's ld_close -> client_closed) gives the DRI2 back and the window
+             * back to the server while the device stays reserved, as when render clients remain
+             * open; the unreserve then finds nothing held. */
+            int back_held = 0, window_held = 0;
+            rkb_backs_held(&back_held, &window_held);
+            WCHECK(back_held && (window_held || !rk_classic_wgl_render));
+            WCHECK(!drmClose(fd));
+            WCHECK(!rkb_client_closed());
+            rkb_backs_held(&back_held, &window_held);
+            WCHECK(!back_held && !window_held && rkb_registered_device());
+            rkb_unreserve();
+            rkb_backs_held(&back_held, &window_held);
+            WCHECK(!back_held && !window_held);
+            printf("worker %04x: lease holder close releases the DRI2 and window backs with the device still "
+                   "reserved PASS\n", device);
+            printf("worker %04x: same live classic GEM/DRI2 context across GPU reset and firmware freeze/thaw, "
+                   "upstream CS checker/CP -> ATI DDX PRESENT and raw-tiled colour samples PASS\n", device);
+        }
+        struct xddx *server = w.server;
+        const uint32_t epoch = w.epoch;
+        const unsigned resumes = w.resumes;
+        c = handback_kept(&w, &fw);
+        if (c) return c;
+        c = handover_ok(&w, &fw, 0x00336699u);
+        if (!c) c = attached(&w, &fw, scanout, ctx, 0x00336699u);
+        if (c) return c;
+        WCHECK(w.server == server && w.epoch == epoch && w.resumes == resumes + 1 && !w.restarts);
+        const struct display_kms_provider *s = f.registered;
+        WCHECK(!change_begin() && !s->handback(&w) && !frozen_pins() && !s->release(&w) && !s->restore(&w, &fw));
+        if (rk_classic_render_fragments && getenv("CIUKI_RADEON_CLASSIC_DDX_MODULE")) {
+            struct fb_device rgb565 = fw;
+            rgb565.bpp = 16; rgb565.pitch = 640 * 2; rgb565.size = rgb565.pitch * rgb565.height;
+            rgb565.red_size = 5; rgb565.red_pos = 11; rgb565.green_size = 6; rgb565.green_pos = 5;
+            rgb565.blue_size = 5; rgb565.blue_pos = 0; rgb565.rsvd_size = rgb565.rsvd_pos = 0;
+            rgb565.mode_id = 0x111;
+            int e = s->handover(&w, &rgb565, &owed);
+            if (e) fprintf(stderr, "worker %04x RGB565: handover=%d reason=%s stage=%u owed=%u\n",
+                           device, e, w.reason, (unsigned)w.stage, (unsigned)owed);
+            WCHECK(!e && !owed && f.attached && f.frame.bpp == 16);
+            rkb_detach(); rkb_reset_boot();
+            WCHECK(!rkb_provider_attach(w.provider.generation, 640, 480, 16, wdevice));
+            unsigned back = 0, pitch = 0;
+            WCHECK(!rkb_back_layout(0, 640, 480, &back, &pitch) && back && pitch >= 1280 && !rkb_reserve());
+            int fd = drmOpen("radeon", "pci:0000:01:00.0"); WCHECK(fd > 0);
+            struct live l = {.lf = radeon_kms_ddx_layer_file(ciuki_radeon_drm_transport_fd(fd)), .back = back};
+            WCHECK(l.lf && !rkb_authenticate(l.lf));
+            /* The existing live_present names a 32-bit image. Use a typed
+             * callback here so the real provider validates RGB565. */
+            for (unsigned depth = 16; depth <= 24; depth += 8) {
+                WCHECK(!rk_classic_render_fragments(ciuki_radeon_drm_transport_fd(fd), back, pitch, 640, 480,
+                                                     16, depth, present565, &l));
+                WCHECK(shows(scanout, ctx, 320, 240, 0x07e0u) && shows(scanout, ctx, 10, 10, 0) &&
+                       !rk_ddx_model_3d_errors());
+            }
+            const unsigned states = R1D_RGB565 | R1D_Z16 | R1D_Z24 | R1D_ALPHA | R1D_BLEND | R1D_STENCIL |
+                R1D_TEXTURE | R1D_FILTER | R1D_COMBINE | R1D_PERSPECTIVE | R1D_PROJECTIVE;
+            WCHECK((rk_ddx_model_classic_states() & states) == states);
+            WCHECK(!drmClose(fd)); rkb_unreserve();
+            WCHECK(!change_begin() && !s->handback(&w) && !frozen_pins() && !s->release(&w) && !s->restore(&w, &rgb565));
+            printf("worker %04x: RGB565 GEM/CS colour + Z16/Z24 tests and actual ATI PRESENT scanout PASS\n", device);
+        }
+        /* Retire a frozen graph in stages. A refused server close and then
+         * a refused module unload retain exactly that stage, without thaw
+         * or another hardware reset just to restore pin counts. */
+        WCHECK(!handover_ok(&w, &fw, 0x00336699u));
+        WCHECK(!change_begin() && !s->handback(&w) && w.frozen && !frozen_pins());
+        const unsigned resumes_before = w.resumes, resets_before = rk_worker_gpu_resets();
+        struct xddx *frozen_server = w.server;
+        deactivate_error = -EBUSY;
+        WCHECK(s->release(&w) == -EBUSY && w.server == frozen_server && w.frozen && !frozen_pins());
+        unload_error = -EBUSY;
+        WCHECK(s->release(&w) == -EBUSY && !w.server && w.frozen && !frozen_pins());
+        WCHECK(!s->release(&w) && !w.frozen && !w.server && !s->release(&w));
+        WCHECK(w.resumes == resumes_before && rk_worker_gpu_resets() == resets_before);
+        WCHECK(!s->restore(&w, &fw) && w.stage == RADEON_KMS_WORKER_IDLE);
+        printf("worker %04x: frozen graph final close, retained server/module retries, no repin/reset PASS\n", device);
+        WCHECK(!radeon_kms_worker_unregister(&w) && !f.registered && !w.server && !w.provided);
+        WCHECK(radeon_kms_provider_state() == RADEON_KMS_PROVIDER_IDLE && live_allocations == baseline);
+        WCHECK(host_builds == host_releases && !forbidden);
+        printf("worker %04x: R100/R200 provider, ATI KMS/EXA pixels, freeze/thaw with the same server/front, "
+               "firmware handback and complete release PASS; physical tiling/precision oracle remains\n", device);
+        return 0;
+    }
     /* Two complete cycles ended by the release: the module, the server and
      * the front come and go (c19's sequence, now a present lease's). */
     int c = cycle(&w, &fw, scanout, ctx, 0x00abcdefu);
@@ -889,6 +1202,107 @@ int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_h
     WCHECK(radeon_kms_worker_unregister(&w) == -EBUSY);   /* a returned scanout is restored first */
     WCHECK(!f.registered->restore(&w, &fw) && w.stage == RADEON_KMS_WORKER_IDLE);
     f.publish_error = 0;
+    /* A refused cleanup must stop at its first retained object, preserve
+     * all dependency identities and retry exactly there. No new firmware
+     * owner is admitted before the final DMA proof and restore. */
+    for (unsigned cut = 0; cut < 7; cut++) {
+        const unsigned fronts = front_release_calls, servers = deactivate_calls, modules = unload_calls;
+        const unsigned restores = f.restores, hosts = host_builds;
+        if (cut == 0) { f.attach_error = -ENOMEM; f.withdraw_error = -EBUSY; }
+        else f.publish_error = -ENOMEM;
+        if (cut == 1) front_release_error = -EBUSY;
+        if (cut == 2) deactivate_error = -EBUSY;
+        if (cut == 3) unload_error = -EBUSY;
+        if (cut == 4) f.quiesce_error = -EBUSY;
+        if (cut == 5) { f.retain_failed_publish = true; f.withdraw_error = -EBUSY; }
+        if (cut == 6) { f.retain_failed_publish = true; f.publish_irq_off = true; }
+        owed = true;
+        WCHECK(f.registered->handover(&w, &fw, &owed) == -ENOMEM && !owed);
+        const enum radeon_kms_worker_stage stages[] = {RADEON_KMS_WORKER_PUBLISHED, RADEON_KMS_WORKER_FRONT,
+            RADEON_KMS_WORKER_ACTIVE, RADEON_KMS_WORKER_LOADED, RADEON_KMS_WORKER_LEASE,
+            RADEON_KMS_WORKER_PUBLISHED, RADEON_KMS_WORKER_PUBLISHED};
+        WCHECK(w.stage == stages[cut] && f.restores == restores && !f.attached && !f.quiesced && w.hosted);
+        WCHECK(f.published == (cut == 0 || cut >= 5) && (w.publication != 0) == (cut == 0));
+        WCHECK((w.server != NULL) == (cut < 3 || cut >= 5) && !!radeon_kms_front_live() == (cut < 2 || cut >= 5));
+        WCHECK(front_release_calls == fronts + (cut > 0 && cut < 5) &&
+               deactivate_calls == servers + (cut >= 2 && cut < 5) && unload_calls == modules + (cut >= 3 && cut < 5));
+        WCHECK(radeon_kms_worker_unregister(&w) == -EBUSY);
+        WCHECK(f.registered->restore(&w, &fw) == -EINVAL && f.restores == restores);
+        if (cut == 6) WCHECK(f.registered->handback(&w) == -EINVAL && f.published &&
+                            front_release_calls == fronts && deactivate_calls == servers && unload_calls == modules);
+        worker_flags = 0x200u;
+        f.attach_error = f.publish_error = 0; f.retain_failed_publish = f.publish_irq_off = false;
+        /* Alternate display hand-back retry and a new hand-over retry. The
+         * latter first finishes cleanup, reporting firmware owed; it must
+         * not load another module in the same aperture transaction. */
+        if (cut & 1u) WCHECK(!f.registered->handback(&w));
+        else {
+            WCHECK(f.registered->handover(&w, &fw, &owed) == -EAGAIN && owed);
+            WCHECK(host_builds == hosts + 1);
+        }
+        WCHECK(w.stage == RADEON_KMS_WORKER_QUIESCED && f.quiesced && !f.published && !w.server &&
+               !radeon_kms_front_live() && radeon_kms_provider_state() == RADEON_KMS_PROVIDER_IDLE);
+        WCHECK(front_release_calls == fronts + 1 + (cut == 1) && deactivate_calls == servers + 1 + (cut == 2) &&
+               unload_calls == modules + 1 + (cut == 3));
+        WCHECK(!f.registered->restore(&w, &fw) && w.stage == RADEON_KMS_WORKER_IDLE && !w.hosted);
+        WCHECK(live_allocations == baseline && host_builds == host_releases);
+    }
+    printf("worker %04x: six retained cleanup boundaries (including unpublished token zero), IF-off refusal and exact-stage retries PASS\n",
+           device);
+    /* RandR's show/hide pair has the same unpublished-view lifetime as
+     * initial takeover. A refused close stops rollback while the view
+     * still holds the front; a later hand-back retires it before teardown. */
+    for (unsigned irq_off = 0; irq_off < 2; irq_off++) {
+        const struct display_kms_provider *s = f.registered;
+        WCHECK(!s->handover(&w, &fw, &owed) && !owed && f.attached);
+        const unsigned fronts = front_release_calls, servers = deactivate_calls, modules = unload_calls;
+        void *server = w.server;
+        const uint32_t epoch = w.epoch;
+        WCHECK(!change_begin());
+        f.publish_error = -ENOMEM;
+        f.retain_failed_publish = true;
+        f.publish_irq_off = irq_off;
+        f.unpublished_withdraw_error = irq_off ? 0 : -EBUSY;
+        WCHECK(s->mode(s->ctx, &fw) == -ENOMEM && w.stage == RADEON_KMS_WORKER_PUBLISHED &&
+               f.published && !f.publication && !w.publication && !f.attached && w.server == server &&
+               radeon_kms_front_live() && w.epoch == epoch && w.provided && w.provider.away);
+        WCHECK(front_release_calls == fronts && deactivate_calls == servers && unload_calls == modules);
+        WCHECK(s->restore(s->ctx, &fw) == -EINVAL && radeon_kms_worker_unregister(&w) == -EBUSY);
+        if (irq_off) WCHECK(s->handback(s->ctx) == -EINVAL && f.published && w.server == server &&
+                            w.provided && w.provider.away);
+        worker_flags = 0x200u;
+        f.publish_error = 0; f.retain_failed_publish = f.publish_irq_off = false;
+        WCHECK(!s->handback(s->ctx) && w.stage == RADEON_KMS_WORKER_QUIESCED && !f.published &&
+               !w.server && !radeon_kms_front_live());
+        WCHECK(!s->restore(s->ctx, &fw) && w.stage == RADEON_KMS_WORKER_IDLE && !w.hosted);
+        WCHECK(live_allocations == baseline && host_builds == host_releases);
+        printf("worker %04x: RandR unpublished view retains front/server until close retry (IF-off=%u) PASS\n", device, irq_off);
+    }
+    /* The replacement acquired during ATI's resize is also retained when
+     * both front releases refuse. Retrying its release must precede the
+     * old front and server, even when that retry itself refuses once. */
+    {
+        const struct display_kms_provider *s = f.registered;
+        WCHECK(!s->handover(&w, &fw, &owed) && !owed && f.attached);
+        const unsigned servers = deactivate_calls, modules = unload_calls;
+        struct fb_device big = fw;
+        big.width = 800; big.height = 600; big.pitch = 3328; big.size = 3328u * 600u; big.mode_id = 0x115;
+        WCHECK(!change_begin());
+        front_release_error = -EBUSY; front_release_repeats = 1;
+        WCHECK(s->mode(s->ctx, &big) == -EBUSY && w.stage == RADEON_KMS_WORKER_FRONT &&
+               w.pending_front_live && w.pending_front.bo.width == 800 && w.front.bo.width == 640 &&
+               !f.published && !f.attached && w.server && w.provided && w.provider.away);
+        WCHECK(deactivate_calls == servers && unload_calls == modules);
+        front_release_error = -EBUSY;
+        WCHECK(s->handback(s->ctx) == -EBUSY && w.stage == RADEON_KMS_WORKER_FRONT &&
+               w.pending_front_live && w.server && deactivate_calls == servers && unload_calls == modules);
+        WCHECK(s->restore(s->ctx, &fw) == -EINVAL && radeon_kms_worker_unregister(&w) == -EBUSY);
+        WCHECK(!s->handback(s->ctx) && w.stage == RADEON_KMS_WORKER_QUIESCED && !w.pending_front_live &&
+               !w.server && !radeon_kms_front_live());
+        WCHECK(!s->restore(s->ctx, &fw) && w.stage == RADEON_KMS_WORKER_IDLE && !w.hosted);
+        WCHECK(live_allocations == baseline && host_builds == host_releases);
+        printf("worker %04x: resize retains old/replacement fronts across refused cleanup retries PASS\n", device);
+    }
     /* A refused withdraw keeps the module: the front is attached again. */
     const struct display_kms_provider *s = f.registered;
     f.draw_colour = 0x00777777u;
@@ -898,6 +1312,26 @@ int rk_ddx_activation_worker(unsigned device, const struct radeon_kms_provider_h
     WCHECK(s->handback(&w) == -16 && w.stage == RADEON_KMS_WORKER_ATTACHED && f.attached && f.published);
     WCHECK(radeon_kms_provider_state() == RADEON_KMS_PROVIDER_LOADED && w.server && shows(scanout, ctx, 5, 7, 0x00777777u));
     WCHECK(w.provided && !w.provider.away);   /* c22: the record back as it was */
+    /* A hang on the live desktop recovers through the module's own
+     * fence/reset path. No display transaction, hand-back, new server or
+     * publication is needed to draw the next frame. */
+    {
+        const unsigned resets = rk_worker_gpu_resets(), takes = f.takes, restores = f.restores;
+        const unsigned handbacks = w.handbacks, epoch = w.epoch;
+        struct xddx *server = w.server;
+        const gen_t publication = w.publication;
+        const struct fb_device frame = w.frame;
+        const struct fb_rect box = {17, 19, 13, 11};
+        rk_worker_gpu_hang();
+        WCHECK(!f.ops->fill_rect(f.ops->ctx, &box, 0x00bada55u));
+        WCHECK(rk_worker_gpu_resets() == resets + 1 && w.server == server && w.epoch == epoch &&
+               w.publication == publication && f.takes == takes && f.restores == restores &&
+               w.handbacks == handbacks && !memcmp(&w.frame, &frame, sizeof(frame)));
+        WCHECK(w.stage == RADEON_KMS_WORKER_ATTACHED && f.attached && w.provided && !w.provider.away);
+        WCHECK(!f.ops->fill_rect(f.ops->ctx, &box, 0x00bada55u));
+        WCHECK(shows(scanout, ctx, 17, 19, 0x00bada55u) && shows(scanout, ctx, 29, 29, 0x00bada55u));
+        printf("worker %04x: upstream hang reset and subsequent EXA draw on the same display generation PASS\n", device);
+    }
     /* c22: a kept hand-back, then the module's exit while SUSPENDED: the
      * unregister drops the provider, the away server and the frozen module. */
     WCHECK(!change_begin() && !s->handback(&w) && !s->restore(&w, &fw) && w.stage == RADEON_KMS_WORKER_SUSPENDED);

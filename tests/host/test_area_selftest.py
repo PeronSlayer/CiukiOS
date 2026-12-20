@@ -56,6 +56,7 @@ class Model(unittest.TestCase):
         result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("PASS fx-fglock deferral:", result.stdout)
+        self.assertIn("PASS fx-areafix gate:", result.stdout)
     def test_game_media(self):
         binary = build("areatest_game_media", [ROOT / "tests/host/areatest/game_media_test.c"],
                        ["-D_GNU_SOURCE", "-I", str(ROOT / "src/kernel/include")])
@@ -711,6 +712,31 @@ class Summary(unittest.TestCase):
         self.assertEqual(data["rows"]["DS-11"]["status"], "UNCHECKED")    # its driver checks never ran in this report
         self.assertEqual(data["rows"]["BT-15"]["status"], "UNCHECKED")
 
+    def test_aborted_run(self):
+        """fx-areafix item 4: a run the driver stopped says so, after which check and why, and is not a pass."""
+        report = REPORT + ("SUMMARY checks=2 passed=1 failed=1 skipped=0 kernel=0 aborted=1 "
+                           "aborted_by=cp.display abort_reason=cleanup_failed\n")
+        r = self.run_tool(report)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"(?m)^ABORTED after=cp\.display reason=cleanup_failed pending=[1-9][0-9]*$")
+        self.assertIn("FAIL check cp.display area=2 reason=not_settled", r.stdout)
+        with tempfile.TemporaryDirectory(dir=OUT) as folder:
+            path = Path(folder) / "R.TXT"; path.write_text(report)
+            j = subprocess.run([sys.executable, str(ROOT / "scripts/test/area_selftest.py"), "summary", str(path), "--json"],
+                               capture_output=True, text=True)
+        self.assertEqual(json.loads(j.stdout)["aborted"], {"after": "cp.display", "reason": "cleanup_failed"})
+        # not aborted: no line, no key value
+        r = self.run_tool(REPORT + "SUMMARY checks=2 passed=1 failed=1\n")
+        self.assertNotIn("ABORTED", r.stdout)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+
+    def test_monitor_asleep_shot(self):
+        """fx-areafix item 1: a capture refused because the monitor slept is named, not hidden in the failed count."""
+        report = REPORT.replace("rows=CP-5 reason=not_settled open_ms=900",
+                                "rows=CP-5 reason=not_settled open_ms=900 shot_failed=1 shot_error=monitor_asleep")
+        r = self.run_tool(report + "SUMMARY checks=2 passed=1 failed=1\n")
+        self.assertIn("shots failed, monitor asleep: cp.display", r.stdout)
+
     def test_all_pass(self):
         m = TOOL.parse_manifest(TOOL.MANIFEST.read_text())
         lines = ["CiukiOS area self-test format=1 run=0badc0de request=1234abcd build=- started=1"]
@@ -933,7 +959,7 @@ class ShotsTool(unittest.TestCase):
         self.assertIn("DESK_AT_INPUT, DESK_AT_MENU_SHOW, DESK_AT_END_TASK_DIALOG,\n       DESK_AT_DESKTOP, DESK_AT_POINTER, DESK_AT_TARGET, DESK_AT_OBSERVE, DESK_AT_RELOAD, DESK_AT_SCOPE,\n       DESK_AT_TERMINATE, DESK_AT_LAST = DESK_AT_TERMINATE", protocol)   # fx-q3stab: 9, fx-t23verify: 10 follows
         # fx-areafix2 item 1: the covering windows follow fx-areafix1's words; a covered window fails "overlapped"
         self.assertIn("s->have_cover = a->payload_n >= 60;", driver)
-        self.assertIn('at_set_reason(c, "overlapped");', driver)
+        self.assertIn('at_fail_reason(c, "overlapped");', driver)   # fx-areafix item 4: the first failure keeps its reason
         desk = (ROOT / "apps/desktop/areatest_desk.c").read_text()
         self.assertIn("content, w->caret_damages, ping, over, over_id, over_pid};", desk)
 
@@ -1523,6 +1549,49 @@ class CxRuntime(unittest.TestCase):
         self.assertEqual([o for v, o in scripts if v == 'run'],
                          ['shell-open %S/a.vbs', 'shell-open %S/a.js'])
         self.assertIn('[logview] read pid=%PID% source=boot error=0 bytes={>0}', manifest.checks['cx.boot_log'].expect)
+
+
+class Areafix(unittest.TestCase):
+    """fx-areafix: the target-only paths the host cannot run end to end are wired to the tested parts."""
+
+    def test_monitor_asleep_is_its_own_error(self):
+        abi = (ROOT / "src/kernel/include/ciuki/abi.h").read_text()
+        self.assertIn("#define CIUKI_DISPLAY_CAPTURE_ASLEEP ENXIO", abi)
+        present = (ROOT / "src/kernel/core/display_present.c").read_text()
+        # the asleep test comes before the absent-framebuffer -ENODEV
+        self.assertLess(present.index("return -CIUKI_DISPLAY_CAPTURE_ASLEEP;"),
+                        present.index("(f.bpp!=8 && f.bpp!=16 && f.bpp!=32)) return -ENODEV;"))
+        screenshot = (ROOT / "apps/sshd/shell/screenshot.c").read_text()
+        self.assertEqual(screenshot.count("capture_error(s, who, "), 2)
+        self.assertIn("if (e == CIUKI_DISPLAY_CAPTURE_ASLEEP)", screenshot)
+        catalog = (ROOT / "apps/sshd/shell/po/it.po").read_text()
+        self.assertIn('msgid "%s: monitor asleep (power saving): nothing to capture until the display wakes\\n"', catalog)
+        self.assertIn("monitor in sospensione", catalog)
+        driver = (ROOT / "apps/areatest/areatest_main.c").read_text()
+        self.assertIn('"shot_error", "monitor_asleep"', driver)
+
+    def test_aborted_run_reaches_the_ssh_summary(self):
+        shell = (ROOT / "apps/sshd/shell/areatest.c").read_text()
+        self.assertIn(" aborted=1 aborted_by=%s abort_reason=%s", shell)
+        self.assertIn("ABORTED after=%s reason=%s pending=%u", shell)
+        self.assertIn("return complete && !manifest.aborted &&", shell)
+        driver = (ROOT / "apps/areatest/areatest_main.c").read_text()
+        self.assertIn("if (a->closed) at_manifest_abort(a->m, c->id, a->stop ? a->stop : \"stopped\");", driver)
+        ui = (ROOT / "apps/areatest/ui.inc").read_text()
+        self.assertIn('stop_run(a,"cleanup_failed")', ui)
+        self.assertIn('stop_run(a,"settings_restore_failed")', ui)
+
+    def test_display_required_and_launch_origin_wiring(self):
+        client = (ROOT / "apps/desktop/client.c").read_text()
+        self.assertIn("uint64_t monitor=required ? 0 : saver_monitor_seconds(d);", client)
+        self.assertIn("uint64_t monitor=saver_display_required(d) ? 0 : saver_monitor_seconds(d);", client)
+        self.assertIn("d->launch_pid_pending ? d->launch_pid_pending(d,c->pid)", client)
+        native = (ROOT / "apps/desktop/win32_native.c").read_text()
+        self.assertIn("c->launch_origin_pending=launch_pid_pending(d,a.pid);", native)
+        self.assertIn("d->launch_pid_pending=launch_pid_pending;", native)
+        desk = (ROOT / "apps/desktop/areatest_desk.c").read_text()
+        self.assertIn("(void)desk_saver_display_required(d);   /* fx-areafix item 1", desk)
+        self.assertIn("[desktop] areatest refused what=%s reason=%s pid=%u origin=%u pending=%d target=%u", desk)
 
 
 if __name__ == "__main__":

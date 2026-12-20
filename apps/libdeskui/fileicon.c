@@ -1128,6 +1128,27 @@ int du_file_icon_fallback(const char *key, char *out, size_t cap)
     return found;
 }
 
+/* fx-areafix item 6: the icon location the cached pixels of `key` came from ("<file>,<index>"), without I/O:
+ * 1 own location, 0 the key shows a default (no location), -1 unknown (not cached yet, or the cache is busy). */
+int du_file_icon_location(const char *key, char *out, size_t cap)
+{
+    if (!key || !out || !cap) return -1;
+    out[0] = 0;
+    uint32_t h = hash_key(key);
+    int found = -1;
+    if (du_mailbox_trylock(&C.lock,&C.retry)) return -1;
+    for (unsigned k = 0; k < C.count; k++) {
+        struct fi_entry *c = C.entries[k];
+        if (c->hash == h && !c->dead && !strcmp(c->key, key) && c->have) {
+            found = c->own && c->loc[0];
+            if (found) snprintf(out, cap, "%s,%d", c->loc, (int)c->loc_index);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&C.lock);
+    return found;
+}
+
 /* ---- warm extraction, persistent cache, late log ------------------------------------ */
 /* Extract the sizes of mask (bits of the 16, 22, 32, 48 slots) on the CALLING thread, off the UI: a list is
  * made complete before it is shown. 1 when the entry has them, 0 when another thread is extracting it (the

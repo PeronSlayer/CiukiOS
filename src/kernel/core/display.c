@@ -2565,6 +2565,7 @@ bool display_fullscreen_active(void) { return fullscreen_display || present_prov
  * opposed to a Win32/native present lease set through a native mode
  * provider, which display_fullscreen_active() also reports. */
 bool display_dos_fullscreen_active(void) { return fullscreen_display; }
+bool display_monitor_asleep(void) { return monitor_asleep; }
 bool display_fullscreen_supported(uint16_t mode)
 {
     if (!dos_video_firmware_mode(mode) && mode>=DOS_VBE_DETECTED_FIRST && mode<DOS_VBE_DETECTED_FIRST+DOS_VBE_DETECTED_COUNT &&

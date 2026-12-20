@@ -104,6 +104,15 @@ struct px_path {
     /* fx-dllcache2: in, an executable image search candidate (set only by
      * px_resolve_image_as_locked; its negative lookups are remembered). */
     bool image_probe;
+    /* fx-ntfsbeta: in, set only by px_resolve_entry_as_locked: the final
+     * component may be an entry whose content the filesystem does not open
+     * (fs_ro_lookup_entry). */
+    bool entry_leaf;
+    /* fx-ntfsreparse: out, how many junctions and symbolic links the walk
+     * followed (0: none); hop is the resolver's own state, never set by a
+     * caller. */
+    uint8_t reparsed;
+    struct px_hop *hop;
 };
 struct file_ledger { uint32_t nodes, descriptions, pins; };
 
@@ -263,8 +272,27 @@ int px_resolve_as_locked(struct px_namespace *, struct px_node *cwd, const char 
  * directory is not looked up again while that directory is unchanged. */
 int px_resolve_image_as_locked(struct px_namespace *, struct px_node *cwd, const char *,
                                const struct security_subject *, struct px_path *);
+/* fx-ntfsbeta: the same resolution for a name operation (stat, file
+ * attributes, delete, rename): the final component may be an entry whose
+ * content the filesystem does not open (an NTFS EFS-encrypted file, a
+ * junction or a symbolic link: fs_ro_lookup_entry), as Windows reports,
+ * deletes and renames those without the key or the target. Every earlier
+ * component is traversed as usual (such an entry is never entered). The
+ * caller must not open, list, enter or create inside the node it returns. */
+int px_resolve_entry_as_locked(struct px_namespace *, struct px_node *cwd, const char *, bool missing_leaf,
+                               const struct security_subject *, struct px_path *);
 int px_open_as_locked(struct px_namespace *, struct px_node *, const char *, uint32_t,
                       struct file_description *, const struct security_subject *);
+/* fx-ntfsreparse: kernel-internal px_open_as_locked flag, never an O_* bit
+ * (file_open_flags refuses it from user space): a junction or symbolic link
+ * named last is opened itself, for reading its attributes only (Win32
+ * CreateFile FILE_FLAG_OPEN_REPARSE_POINT: "Normal reparse point processing
+ * will not occur; CreateFile will attempt to open the reparse point"). Any
+ * other object opens as without the flag. */
+#define PX_O_ENTRY 0x40000000u
+/* fx-ntfsreparse: call 98 CIUKI_FILE_INFO_LINK (abi.h struct ciuki_file_link). */
+int px_file_link_as_locked(struct px_namespace *, struct px_node *cwd, const char *path,
+                           struct ciuki_file_link *, const struct security_subject *);
 int px_mkdir_as_locked(struct px_namespace *, struct px_node *, const char *, uint32_t,
                        const struct security_subject *);
 int px_create_hint_as_locked(struct px_namespace *, struct px_node *, const char *, uint8_t,

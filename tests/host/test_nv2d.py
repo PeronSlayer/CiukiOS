@@ -93,6 +93,7 @@ class NativeTests(unittest.TestCase):
             subprocess.run([str(binary), '--dos'], check=True)
             subprocess.run([str(binary), '--dos-post'], check=True)
             subprocess.run([str(binary), '--sleep'], check=True)
+            subprocess.run([str(binary), '--sleep-fault'], check=True)   # fx-gpunv review r1 finding 3
             subprocess.run([str(binary), '--console-post'], check=True)
             subprocess.run([str(binary), '--console-oom'], check=True)
             subprocess.run([str(binary), '--console-timeout'], check=True)
@@ -138,6 +139,8 @@ class NativeTests(unittest.TestCase):
                     str(ROOT / "src/kernel/drivers/video/registry.c"),
                     str(DRIVER / "engine.c"), str(DRIVER / "hardware.c"), str(DRIVER / "dma_hw.c"),
                     str(ROOT / "src/kernel/drivers/video/swdib.c"),
+                    # fx-gpunv review r1 finding 1: the shared stolen-memory answer, unchanged
+                    str(ROOT / "src/kernel/drivers/video/linuxdrm/stolen_kernel.c"),
                     str(ROOT / "src/kernel/lib/fmt.c"), str(ROOT/'tests/host/display_driver_stubs.c'), "-o", str(binary)], check=True)
             build()
             subprocess.run([str(binary)], check=True)
@@ -174,6 +177,7 @@ class NativeTests(unittest.TestCase):
                 '-I',ROOT/'src/kernel/include',ROOT/'tests/host/nv2d_ddx_adapter_test.c',
                 ROOT/'src/kernel/drivers/video/registry.c',DRIVER/'engine.c',DRIVER/'hardware.c',
                 DRIVER/'dma_hw.c',ROOT/'src/kernel/drivers/video/swdib.c',ROOT/'src/kernel/lib/fmt.c',
+                ROOT/'src/kernel/drivers/video/linuxdrm/stolen_kernel.c',   # fx-gpunv review r1
                 ROOT/'tests/host/display_driver_stubs.c','-o',binary],check=True)
             subprocess.run([binary],check=True)
 
@@ -193,6 +197,7 @@ class NativeTests(unittest.TestCase):
                 str(ROOT / "src/kernel/drivers/video/render3d_scalar.c"),
                 str(ROOT / "src/kernel/drivers/video/render3d_native.c"),
                 str(ROOT / "src/kernel/drivers/video/render3d_transport.c"),
+                str(ROOT / "src/kernel/drivers/video/linuxdrm/stolen_kernel.c"),   # fx-gpunv review r1
                 str(ROOT / "src/kernel/lib/fmt.c"), str(ROOT / "tests/host/display_driver_stubs.c"),
                 "-o", str(binary)], check=True)
             symbols = subprocess.check_output(["nm", "-g", "--defined-only", str(binary)], text=True)
@@ -272,6 +277,13 @@ class NativeTests(unittest.TestCase):
          "    if (nv.pm.away) return -EBUSY;    /* round A6: no client joins a Stand by cycle */", ""),
         ("a failed resume not quarantined", "resume_fail",
          '    if (dev) (void)linuxdrm_quarantine_by_owner(dev, "power-resume");', ""),
+        # fx-gpunv review r1 finding 3: contained before the quarantine
+        ("a failed resume leaves bus mastering and INTx live", "resume_fail",
+         '    pm_contain();\n    if (dev) (void)linuxdrm_quarantine_by_owner(dev, "power-resume");',
+         '    if (dev) (void)linuxdrm_quarantine_by_owner(dev, "power-resume");'),
+        ("a faulted suspend leaves bus mastering and INTx live", "suspend_fail",
+         '    pm_contain();\n    (void)linuxdrm_quarantine_by_owner(dev, "power-suspend");',
+         '    (void)linuxdrm_quarantine_by_owner(dev, "power-suspend");'),
         ("a failed resume not lost", "resume_fail",
          '    nv.pm.reason = "resume_failed";\n    lose();', '    nv.pm.reason = "resume_failed";'),
         ("a moved front published after EnterVT", "moved",
@@ -319,7 +331,7 @@ class NativeTests(unittest.TestCase):
                 self.assertEqual(rc, 0, tail)
                 self.assertTrue(seen, tail)
             # fx-nvops round A6: Stand by, retained.
-            for case in ('cycle', 'resume_fail', 'restore_fail', 'moved'):
+            for case in ('cycle', 'resume_fail', 'restore_fail', 'suspend_fail', 'moved'):
                 rc, seen, tail = run_bounded([str(binary)], dict(env, NV61_DDX_POWER=case),
                                              'nv2d production DDX power:', 90)
                 self.assertEqual(rc, 0, tail)

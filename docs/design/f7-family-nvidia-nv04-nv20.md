@@ -797,6 +797,31 @@ Ownership rules:
 No ABI, syscall or message number changed: the render token
 (`CIUKI_DRM_RENDER_TOKEN`) and drm.h `open_render` are fx-drmrender's.
 
+**Isolation is at the API level only (review r1, Medium 2; upstream
+behaviour, no CiukiOS mitigation).** The rules above hold for what a render
+file can name: no present, mode set, scanout or master ioctl, no handle to
+another file's buffer (`GEM_FLINK`/`GEM_OPEN` refused, `BO_READ`/`BO_WRITE`
+on the file's own handles, a channel per file as v3.3
+`nouveau_channel_get` checks `chan->file_priv`). They do not hold for what
+the GPU can reach. NV04-NV2x have no per-channel address space: every
+channel's VRAM ctxdma covers `[0, fb_available_size)`
+(`third_party/linux-nouveau-3.3/drivers/gpu/drm/nouveau/nouveau_object.c:829-832`,
+`nouveau_mem.c:436-442`: all of VRAM except RAMIN), so a render client's
+push buffer (M2MF, 2D blits) can read and write the scanout and the lease
+holder's buffers by offset. Linux v6.1.100 is the same: it grants
+`DRM_RENDER_ALLOW` to the nouveau ioctls on pre-NV50 boards
+(`nouveau_drm.c:1183-1198`) and builds the same ctxdma
+(`nouveau_chan.c:414-418`, `NV_DMA_V0_TARGET_VRAM`, `[0, ram_user)`).
+CiukiOS adds no mitigation: the only one possible would be command-stream
+validation of every method that names an offset, which neither Linux nor
+Windows 9x drivers of these boards do. A primary client could already do
+this before the render minor; the render minor only lets a process without
+the lease submit beside the lease holder. The statement that a render file
+"owns only what it creates" is therefore an API-level statement. The same
+holds for the 6.1 port's render minor on NV30/NV40
+(f7-family-nvidia-nv30.md section 34). Accepted by the lead for the beta:
+pending (review r1 report).
+
 The ioctls the NV04-NV2x capability screen issues (Mesa 7.11.2
 `nouveau_screen.c`/`nv04_context.c`/`nv10_context.c`/`nv20_context.c`/
 `nv04_surface.c` on libdrm 2.4.33 `libdrm_nouveau`, vendored in
@@ -854,15 +879,22 @@ nonblocking read, as the interrupt would have.
 **Waiting without holding the presenter.** `DRM_WAIT_ON` sleeps with the
 interrupt enabled; the CiukiOS port runs under the presenter section, which
 the desktop also needs. `nv_mesa_wait_vblank` therefore checks once per
-section (poll 1: one wait step, then `-EAGAIN` with the request rewritten to
-the absolute target and `_DRM_VBLANK_NEXTONMISS` cleared, as v6.1's
-`drm_wait_vblank_ioctl` restart does); the owner (`mesa_owner.c`
-`wait_vblank`) leaves the section, sleeps 1 ms (`owner.pause`,
-`task_sleep_ms`) and retries, and a busy presenter is retried the same way.
-The last attempt after 3 s is poll 2 and answers v3.3's `-EBUSY` (`DRM_WAIT_ON`
-3 * `DRM_HZ`) with the reply filled. Render files get `-EACCES` (v6.1
-`drm_ioctl_permit`: `WAIT_VBLANK` is not `DRM_RENDER_ALLOW`); an owner without
-`pause` answers `-EOPNOTSUPP`; a hang (`-EIO`) quarantines.
+section (poll 1: one wait step, then the internal `NV_MESA_VBLANK_PENDING`
+with the request rewritten to the absolute target and
+`_DRM_VBLANK_NEXTONMISS` cleared, as v6.1's `drm_wait_vblank_ioctl` restart
+does); the owner (`mesa_owner.c` `wait_vblank`) leaves the section, sleeps
+1 ms (`owner.pause`, `task_sleep_ms`) and retries, and a busy presenter is
+retried the same way. The last attempt after 3 s is poll 2 and answers
+v3.3's `-EBUSY` (`DRM_WAIT_ON` 3 * `DRM_HZ`) with the reply filled; that is
+the only `-EBUSY`. Transient conditions answer `-EAGAIN` (review r1, Low 4):
+the device asleep for Stand by, the borrowed client or device not there yet
+(a DDX scan-out or display file without a borrow), and a presenter still
+busy at the 3 s bound. Clients treat `-EAGAIN` as a failure of that frame
+only (Gallium's `vblank_wait`, `dri_platform.c` `drmWaitVBlank`), and
+`-EBUSY` as a broken interrupt that withdraws swap control for the context.
+Render files get `-EACCES` (v6.1 `drm_ioctl_permit`: `WAIT_VBLANK` is not
+`DRM_RENDER_ALLOW`); an owner without `pause` answers `-EOPNOTSUPP`; a hang
+(`-EIO`) quarantines.
 
 **Swap interval.** Upstream the DRI2 swap interval is the X server's: it
 schedules at `last_swap_target + swap_interval`, re-based on the current MSC,
@@ -908,4 +940,14 @@ host-bridge register that holds the base; no base register is read, and a map
 that does not show the hole or reserved entry refuses the bind. This
 supersedes "UMA ownership" in the open lists of the earlier continuations
 above; same-mode recovery follows upstream (f7-family-nvidia-nv30.md 32.3)
-and multiple/different scanout publication stays open (nouveau-ddx-port.md).
+and multiple/different scanout publication moves to a common display
+directive after the ISO (lead decision D10, f7-family-nvidia-nv30.md 34.4).
+
+The acceptance rule of this paragraph is superseded by section 34.1 of
+f7-family-nvidia-nv30.md (review r1, High 1): nv2d keeps its own size
+reading and derives only `top`, then asks the shared kernel answer
+`display_stolen_memory` (`linuxdrm/stolen_kernel.c`, gpu-platform-complete.md
+section 29), so the interval is also checked against the memory manager,
+claimed in the resource registry for the boot and refused over a PCI BAR,
+as every other family's stolen memory is. The record's `proof=` now carries
+the shared rule's class or reason.

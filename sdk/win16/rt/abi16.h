@@ -313,8 +313,11 @@ enum w16_launch_class { W16_LAUNCH_PE = 1, W16_LAUNCH_NE_WINDOWS, W16_LAUNCH_REF
 /* Refusal names the kernel reports for the single process-creation entry:
  * "dos-header-truncated", "dos-magic", "ne-header-bounds", "ne-signature",
  * "image-is-pe" (never reported: PE is a Win32 launch), "image-is-le-lx",
- * "target-os2", "target-not-windows" (f5-19a rule names in ne.h). A launch by
- * a 32-bit member of a Win16 group is "win16-member-launch", error 50. */
+ * "target-os2", "target-not-windows" (f5-19a rule names in ne.h).
+ * W16_LAUNCH_ERROR_MEMBER (error 50, "win16-member-launch") is no longer
+ * produced: since fx-win16beta a launch by a 32-bit member of a Win16 group
+ * starts a group of its own (src/kernel/proc/win32/win16.c). The value stays
+ * declared so that the numbering is never reused. */
 #define W16_LAUNCH_ERROR_BAD_FORMAT 193u
 #define W16_LAUNCH_ERROR_MEMBER 50u
 

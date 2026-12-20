@@ -288,39 +288,53 @@ DWORD W32API GetDriveTypeW(const WCHAR *root) {
  * a FAT label: it is sent as "?", which the drive checks still precede (an
  * empty drive answers ERROR_NOT_READY, a CD-ROM ERROR_ACCESS_DENIED) and a
  * FAT volume refuses with ERROR_LABEL_TOO_LONG (154), FastFAT's answer for
- * an illegal label. */
+ * an illegal label. fx-ntfsbeta round 2: an NTFS volume takes the Unicode
+ * label itself (UTF-8 to the kernel), so any character reaches it. */
 BOOL W32API SetVolumeLabelW(const WCHAR *root, const WCHAR *label) {
-  extern BOOL W32API SetVolumeLabelA(const char *, const char *);
+  extern BOOL k32_set_volume_label(const char *, const char *, const char *, int);
   ROOT(root, a) return 0;
-  char l[262];
+  char l[262], u[CIUKI_MEDIA_LABEL_TEXT];
+  int too_long = 0;
   if (label && !k32_narrow(label, l, sizeof(l), 154u)) {
     l[0] = '?';
     l[1] = 0;
   }
-  return SetVolumeLabelA(a, label ? l : 0);
+  if (label && WideCharToMultiByte(65001, 0, label, -1, u, (int)sizeof(u), 0, 0) <= 0)
+    too_long = 1;
+  return k32_set_volume_label(a, label ? l : 0, label && !too_long ? u : 0, too_long);
 }
+/* fx-ntfsbeta round 2: the label comes from the kernel's UTF-8 record, so a
+ * Unicode NTFS label reaches the caller whole; it was narrowed to code page
+ * 1252 through GetVolumeInformationA and widened back. */
 BOOL W32API GetVolumeInformationW(const WCHAR *root, WCHAR *label, DWORD label_size,
                                   DWORD *serial, DWORD *component, DWORD *flags, WCHAR *fs,
                                   DWORD fs_size) {
+  extern BOOL k32_volume_query(const char *, struct ciuki_w32_disk_info *);
+  extern void k32_volume_done(const struct ciuki_w32_disk_info *, DWORD);
   ROOT(root, a) return 0;
-  char l[80], f[40];
-  DWORD s, c, v;
-  if (!GetVolumeInformationA(a, l, sizeof(l), &s, &c, &v, f, sizeof(f)))
+  struct ciuki_w32_disk_info i;
+  if (!k32_volume_query(a, &i))
     return 0;
-  if ((label && w32_strlen(l) >= label_size) || (fs && w32_strlen(f) >= fs_size)) {
+  WCHAR l[sizeof(i.label)];
+  if (MultiByteToWideChar(65001, 0, i.label, -1, l, (int)(sizeof(l) / sizeof(*l))) <= 0)
+    l[0] = 0;
+  if ((label && k32_wlen(l) >= label_size) || (fs && w32_strlen(i.filesystem) >= fs_size)) {
     SetLastError(122);
+    k32_volume_done(&i, 122);
     return 0;
   }
   if (label)
-    k32_widen(l, label, w32_strlen(l) + 1);
+    for (DWORD n = 0; n <= k32_wlen(l); n++)
+      label[n] = l[n];
   if (fs)
-    k32_widen(f, fs, w32_strlen(f) + 1);
+    k32_widen(i.filesystem, fs, w32_strlen(i.filesystem) + 1);
   if (serial)
-    *serial = s;
+    *serial = i.serial;
   if (component)
-    *component = c;
+    *component = i.max_component;
   if (flags)
-    *flags = v;
+    *flags = i.filesystem_flags;
+  k32_volume_done(&i, 0);
   return 1;
 }
 DWORD W32API SearchPathW(const WCHAR *path, const WCHAR *file, const WCHAR *ext, DWORD cap,

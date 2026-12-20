@@ -576,6 +576,7 @@ def desktop_license_payloads(nouveau61_link=None):
     sources["/system/licenses/lwip-2.2.1-import.json"] = ROOT / "src/kernel/net/lwip/import.json"
     sources["/system/licenses/mppc-freebsd-14.1.0-NOTICES.txt"] = ROOT / "docs/licenses/mppc-freebsd-14.1.0-NOTICES.txt"
     sources["/system/licenses/linux-ntfs3-lznt-v6.12-NOTICES.txt"] = ROOT / "docs/licenses/linux-ntfs3-lznt-v6.12-NOTICES.txt"
+    sources["/system/licenses/linux-ntfs3-fslog-v6.12-NOTICES.txt"] = ROOT / "docs/licenses/linux-ntfs3-fslog-v6.12-NOTICES.txt"
     for name in ("jitterentropy-3.7.0-LICENSE.bsd", "jitterentropy-3.7.0-LICENSE.gplv2",
                  "jitterentropy-3.7.0-NOTICES.txt"):
         sources[f"/system/licenses/{name}"] = ROOT / "docs/licenses" / name
@@ -1549,6 +1550,8 @@ def win32_payloads(folder=None):
              "/System/Win32/is5boot.exe": folder / "is5boot.exe",
              # fx-dosfromwin: the DOS agent (kernel DOS spawn, sdk/win32/dosagent).
              "/System/Win32/dosagent.exe": folder / "dosagent.exe",
+             # fx-ndis round 13: the device co-installer helper (apps/ndhelper).
+             "/System/Win32/ndhelper.exe": folder / "ndhelper.exe",
              "/system/licenses/IS5-blast.txt": ROOT / "sdk/win32/is5boot/blast-LICENSE.txt",
              "/System/Win32/SHIMS.INI": ROOT / "assets/win32/SHIMS.INI",
              # fx-safedisc round 6: Windows 98 Setup's WIN.INI (mutable, outside

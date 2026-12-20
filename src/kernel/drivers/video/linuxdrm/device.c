@@ -524,16 +524,18 @@ int linuxdrm_wait_vblank(struct linuxdrm_file *file, struct linuxdrm_vblank *w, 
     struct linuxdrm_device *dev = file->device;
     struct drm_file *client = linuxdrm_drm_file(file);
     int ret;
+    /* The owner's Stand by hold (every route: ioctl_frame refuses a held
+     * device too): a transient refusal (linuxdrm.h). */
+    if (dev->held) return -EAGAIN;
     if (client && drm_is_render_client(client) && dev->display_file)
         ret = ioctl_frame(dev->display_file, DRM_IOCTL_WAIT_VBLANK, &u, sizeof(u), (uintptr_t)&u, &no_user, restart);
-    else if (client && drm_is_render_client(client) && dev->kms_client) {
-        if (dev->held) return -EBUSY;
+    else if (client && drm_is_render_client(client) && dev->kms_client)
         ret = owner_lost_refusal(dev) ? -EIO : ldrm_kms_wait_vblank(dev, &u, restart);
-    } else
+    else
         ret = ioctl_frame(file, DRM_IOCTL_WAIT_VBLANK, &u, sizeof(u), (uintptr_t)&u, &no_user, restart);
     if (ret == -EINTR && restart == 1) {
         *w = (struct linuxdrm_vblank){(uint32_t)u.request.type, u.request.sequence, 0, 0};
-        return -EAGAIN;
+        return LINUXDRM_VBLANK_PENDING;
     }
     *w = (struct linuxdrm_vblank){(uint32_t)u.reply.type, u.reply.sequence, (uint32_t)u.reply.tval_sec,
                                   (uint32_t)u.reply.tval_usec};

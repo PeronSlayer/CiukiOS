@@ -47,6 +47,8 @@ static void pump(struct app *a,uint64_t deadline,int (*ready)(struct app *))
 static unsigned elapsed_ms(uint64_t t) { return now - (unsigned)t; }
 static void sleep_ms(struct app *a, unsigned ms) { (void)a; now += ms; }
 static int game_window(struct app *a, struct opened *o) { (void)a; o->window=10; o->pid=41; return ended ? -ENOENT : 0; }
+static const char *stop_reason;   /* fx-areafix item 4: the driver's stop_run */
+static void stop_run(struct app *a, const char *why) { if (!stop_reason) stop_reason = why; a->closed = 1; }
 static int window_state(struct app *a, uint32_t id, struct winstate *s) { (void)a; s->flags=focus && (id!=14) ? DESK_AT_WINDOW_FOCUSED : 0;return 0; }
 static int family_has(struct app *a, uint32_t pid) { (void)a;return pid==41; }
 static int switch_to(struct app *a, uint32_t id) { (void)a;(void)id;return 0; }
@@ -150,6 +152,7 @@ int main(void)
     cleanup_refuse=1;
     assert(run("hlnew",HANG,0,1)==-ETIMEDOUT && cleanup_calls==1 && cleanup_stop && !ended);
     assert(strstr(check.figures,"cleanup=failed"));cleanup_refuse=0;
+    assert(stop_reason && !strcmp(stop_reason,"cleanup_failed"));stop_reason=NULL;   /* fx-areafix item 4 */
     cleanup_stall=1;
     assert(run("hl",HANG,0,1)==-ETIMEDOUT && cleanup_calls==1 && cleanup_stop && !ended && now==50000);
     cleanup_stall=0;list_error=1;
@@ -176,8 +179,9 @@ int main(void)
     game_open_cleanup(&no_window,&check,41);
     assert(ended && cleanup_calls==1 && cleanup_marks==1 && !no_window.closed);
     ended=cleanup_calls=cleanup_marks=0;
-    game_open_cleanup(&no_window,&check,0);
+    stop_reason=NULL;game_open_cleanup(&no_window,&check,0);
     assert(!ended && !cleanup_calls && cleanup_marks==1 && no_window.closed);
+    assert(stop_reason && !strcmp(stop_reason,"unknown_process"));
     /* A real launch was queued and started; its reply is late or dropped.
      * The old family deliberately belongs to another run. Never kill it,
      * and never start the next check with an unaccounted game alive. */

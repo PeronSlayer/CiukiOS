@@ -63,6 +63,17 @@ FPU_ALLOWED_MNEMONICS = {"fxsave", "fxrstor", "fnsave", "frstor", "fninit", "ldm
 # where CPUID.1:EDX[26] (SSE2) is set, as Linux v6.1 wmb() on 32-bit x86;
 # every other CPU takes the locked add.
 FPU_ALLOWED_PER_FUNCTION = {"intel2d_clflush_range": {"clflush"}, "hw_write_bci_wc": {"sfence"}}
+# The isolated x87 store evaluator is the only additional x87 boundary.
+# Each assembly label is restricted to its own opcode; no driver code runs
+# here, and SSE/MMX remain forbidden. FISTTP is reached only after SSE3 CPUID.
+FPU_ALLOWED_PER_FUNCTION.update({
+    "fpu_x87_store_eval": {"fnsave", "frstor"},
+    "fpu_x87_store_eval.done": {"fnsave", "frstor"},
+})
+for _x87_index, _x87_opcode in enumerate(("fsts", "fstps", "fstl", "fstpl", "fstpt", "fists", "fistps",
+                                         "fistl", "fistpl", "fistpll", "fbstp", "fnstcw", "fnstsw", "fnstenv",
+                                         "fnsave", "fnstenv", "fnsave", "fisttps", "fisttpl", "fisttpll")):
+    FPU_ALLOWED_PER_FUNCTION[f"fpu_x87_store_eval.op{_x87_index}"] = {_x87_opcode}
 
 
 def frame_flags(source: Path) -> list[str]:
@@ -1517,7 +1528,7 @@ def main(argv: list[str] | None = None) -> int:
                     # fx-voodoo12 round 2: the Voodoo Graphics/Voodoo2 owner and its binding
                     [SRC / "drivers/video/voodoo" / name for name in ("voodoo_hw.c", "voodoo_verify.c", "voodoo_owner.c", "driver.c")] +
                     [SRC / "drivers/video/drm" / name for name in ("drm.c", "dri1_irq.c", "dri1_irq_kernel.c", "shared_map.c")] +
-                    [SRC / "drivers/video/linuxdrm" / name for name in ("adapter.c", "kernel.c", "irq_kernel.c", "firmware_kernel.c", "agp_kernel.c")] +
+                    [SRC / "drivers/video/linuxdrm" / name for name in ("adapter.c", "kernel.c", "irq_kernel.c", "firmware_kernel.c", "agp_kernel.c", "stolen_kernel.c")] +
                     [SRC / "drivers/video/xddx" / name for name in ("services.c", "vga_mode.c", "vgahw.c", "resources.c", "dri1.c")] +
                     [SRC / "drivers/video/s3savage" / name for name in ("register.c", "owner.c", "savage3d.c", "savage3d_owner.c", "mesa_drm.c", "platform.c", "engine_ddx.c")] +
                     [SRC / "drivers/video/radeon2d" / name for name in ("engine.c", "cursor.c", "driver.c", "radeon3d.c", "radeon3d_owner.c", "mesa_owner.c", "mesa_platform.c", "kms_vram.c", "kms_host.c", "kms_front.c", "kms_ddx.c", "kms_worker.c")] +

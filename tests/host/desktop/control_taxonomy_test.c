@@ -104,7 +104,12 @@ int main(void)
     query("no-setting-has-this-name");assert(!applet_list()->count);
     query("");
     assert(app.category==CP_CAT_SYSTEM && result(CP_DEVICES)>=0 && result(CP_DRIVERS)>=0 && result(CP_PERFORMANCE)>=0);
-    query("Virtual Memory");assert(result(CP_PERFORMANCE)>=0 && result(CP_ADDHW)<0);
+    query("Virtual Memory");assert(result(CP_PERFORMANCE)>=0);
+    /* Search matches words across an applet's index. Add Hardware now has
+     * both virtual-adapter and out-of-memory labels; use the virtual-memory
+     * dialog's size label to test ownership with distinctive words. */
+    query("minimum and maximum sizes");
+    assert(result(CP_PERFORMANCE)>=0 && result(CP_ADDHW)<0);
     query("Lettore musicale:");assert(result(CP_DEFAULT_PROGRAMS)>=0 && result(CP_INTERNET)<0);
     query("File Types / Open With");assert(result(CP_INTERNET)>=0);
     query("");

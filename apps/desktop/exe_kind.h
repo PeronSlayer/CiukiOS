@@ -10,11 +10,11 @@
  * IMAGE_OS2_HEADER (ne_magic at 0x00, ne_exetyp "target OS" at 0x36).
  *
  * CiukiOS starts both Windows kinds through the Win32 personality: the
- * kernel's spawn admission runs the native InstallShield 5 bootstrap for an
- * IS5 setup stub (src/kernel/proc/win32/is5boot.h) and refuses every other
- * 16-bit Windows program with the "needs 16-bit Windows support" dialog;
- * MS-DOS programs go to the DOS Box. The kernel admission and the PE
- * validator require e_lfanew >= 64, so a smaller value is an MS-DOS header. */
+ * kernel's spawn admission starts a 16-bit Windows program on the Win16 host
+ * (win16host.exe, a new Win16 group per CreateProcess, as Wine
+ * starts a new winevdm; fx-win16beta) and MS-DOS programs in the DOS Box.
+ * The kernel admission and the PE validator require e_lfanew >= 64, so a
+ * smaller value is an MS-DOS header. */
 #ifndef DESK_EXE_KIND_H
 #define DESK_EXE_KIND_H
 #include <stddef.h>

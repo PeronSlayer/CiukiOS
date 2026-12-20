@@ -32,12 +32,18 @@ static bool qualified(void *x, uint32_t g) { (void)x; return g == 7; }
 static unsigned layouts;
 static uint32_t layout_kind;   /* fx-drmrender: the kind the owner's layout was asked for */
 static unsigned layout_bits = 32;   /* fx-gpuhist round 26: 16 for the converted window scenario */
+/* fx-radeonops final round (adapter.h client_closed): the lease holder's
+ * file released by ld_close. */
+static unsigned client_closes;
+static void client_closed(void *ctx) { (void)ctx; client_closes++; }
+static int layout_answer;   /* fx-radeonops review Low 3: a refusing layout */
 static int layout(void *ctx, const struct render3d_service *s, const struct ciuki_w32_render3d_args *a,
                   struct ciuki_drm_info *i)
 {
     (void)ctx; (void)s;
     layouts++;
     layout_kind = a->kind;
+    if (layout_answer) return layout_answer;
     *i = (struct ciuki_drm_info){ .version = CIUKI_DRM_VERSION, .driver = 0x8002u, .generation = 7,
                                   .width = a->width, .height = a->height, .color_bits = layout_bits, .depth_bits = 24 };
     return 0;
@@ -266,7 +272,7 @@ int ciuki_adapter_tests(struct linuxdrm_device *dev)
     CHECK(s);
     s->backend = &backend; s->generation = 7; s->admission = true;
     s->host = (struct render3d_host){ .alloc = allocate, .free = deallocate };
-    struct linuxdrm_ciuki_owner owner = { .service = s, .device = dev, .layout = layout };
+    struct linuxdrm_ciuki_owner owner = { .service = s, .device = dev, .layout = layout, .client_closed = client_closed };
     CHECK(linuxdrm_ciuki_register(&(struct linuxdrm_ciuki_owner){ .service = s }) == -EINVAL);
     CHECK(!linuxdrm_ciuki_register(&owner));
     struct linuxdrm_ciuki_owner other = owner;
@@ -282,6 +288,7 @@ int ciuki_adapter_tests(struct linuxdrm_device *dev)
     struct ciuki_w32_render3d_args q = { .action = CIUKI_R3D_DRM, .kind = CIUKI_DRM_QUERY, .width = 640, .height = 480,
                                          .bytes = sizeof(info) };
     CHECK(!drm_dispatch(s, 11, &q, &info, sizeof(info), &fb, false) && info.driver == 0x8002u && !s->drm);
+    CHECK(client_closes == 0);   /* a QUERY opens no file */
     struct linuxdrm_stats st0;
     linuxdrm_get_stats(dev, &st0);
     CHECK(st0.files_open == 0);
@@ -345,10 +352,19 @@ int ciuki_adapter_tests(struct linuxdrm_device *dev)
     if (waited != -EACCES) printf("wait_vblank answered %d\n", waited);
     CHECK(waited == -EACCES && reservations == 1 && !host_us);
     CHECK(drm_wait_vblank(s, 11, &a, &wv, NULL, NULL) == -EACCES && reservations == 1);
+    /* fx-gpunv review r1 finding 4: a device held across its owner's Stand
+     * by refuses the wait for now: -EAGAIN at once (one reservation, no
+     * restart tick, nothing copied back), never the bound's -EBUSY. */
+    CHECK(!linuxdrm_device_hold(dev));
+    wv = (struct ciuki_drm_wait_vblank){ .type = 1, .sequence = 7, .tval_sec = 0x5a5a };
+    CHECK(drm_wait_vblank(s, 10, &a, &wv, NULL, NULL) == -EAGAIN && reservations == 2 && !host_us &&
+          wv.type == 1 && wv.sequence == 7 && wv.tval_sec == 0x5a5a);
+    CHECK(!linuxdrm_device_release(dev));
     s->host.now_us = NULL; s->host.yield = NULL;
     /* CLOSE: drm_release drops the handle. */
     a.kind = CIUKI_DRM_CLOSE; a.bytes = 0;
     CHECK(!drm_dispatch(s, 10, &a, NULL, 0, &fb, true) && !s->drm && ciuki_test_objects == 0);
+    CHECK(client_closes == 1);   /* fx-radeonops final round: once, after the file's release */
     /* A revoked lease: the reap closes the client. */
     a.kind = CIUKI_DRM_OPEN; a.bytes = sizeof(info);
     CHECK(!drm_dispatch_lease(s, 10, &a, &info, sizeof(info), &fb) && s->drm);
@@ -357,6 +373,21 @@ int ciuki_adapter_tests(struct linuxdrm_device *dev)
     CHECK(control_ref(s, &a, DRM_IOCTL_CIUKITEST_CREATE, ca, &fb, &out) == 0 && ciuki_test_objects == 1);
     drm_reap(s, gone);
     CHECK(!s->drm && ciuki_test_objects == 0 && !s->quarantined);
+    CHECK(client_closes == 2);   /* the reap's close is the lease holder's too */
+    linuxdrm_get_stats(dev, &st0);
+    CHECK(st0.files_open == 0);
+    /* fx-radeonops review Low 3: an OPEN refused after its layout succeeded
+     * (here the owner's device is unbound: ENODEV before any file) gives back
+     * what the layout took, once; a refusing layout took nothing. */
+    owner.device = NULL;
+    a.kind = CIUKI_DRM_OPEN; a.bytes = sizeof(info);
+    CHECK(drm_dispatch_lease(s, 10, &a, &info, sizeof(info), &fb) == -ENODEV && !s->drm);
+    CHECK(client_closes == 3);
+    owner.device = dev;
+    layout_answer = -EAGAIN;
+    CHECK(drm_dispatch_lease(s, 10, &a, &info, sizeof(info), &fb) == -EAGAIN && !s->drm);
+    CHECK(client_closes == 3);
+    layout_answer = 0;
     linuxdrm_get_stats(dev, &st0);
     CHECK(st0.files_open == 0);
 

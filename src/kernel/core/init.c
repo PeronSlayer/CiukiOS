@@ -65,6 +65,7 @@ extern int power_platform_start(void) __attribute__((weak));
 #pragma weak net_settings_load
 extern void net_settings_load(struct vfs *);
 #pragma weak net_init
+extern void ndis_installed_start(void) __attribute__((weak));
 int pccard_kernel_start(void) __attribute__((weak));
 #pragma weak fbdev_accel_schedule
 /* G14 (docs/design/startup-recovery.md 2.1-2.3): driver classes, the
@@ -410,6 +411,7 @@ void drivers_init(void)
         class_begin(BOOTSTAT_NETWORK);
         if(nlc_native_firmware_bind)nlc_native_firmware_bind((storage_get() ? &storage_get()->vfs : 0));
         net_init();
+        if(ndis_installed_start) ndis_installed_start();
         class_end(BOOTSTAT_NETWORK);
     }
     if (!skipped(BOOTSTAT_USB)) {

@@ -537,6 +537,26 @@ static void test_g11(void)
     assert(power_policy_apply(&pol) == -95 && !pol.disks && pol.refused == 2 && disk_seconds == 1800);
     g11_refuse = 0; assert(power_policy_apply(&pol) == 0 && pol.disks == 2 && disk_seconds == 0);
     power_events_fill(&ev); assert(ev.disk_seconds == 0);
+    /* fx-ndis round 11: POLICY version 2 settings, validated and cached. */
+    struct ciuki_power_policy2 set = {.policy = {.version = CIUKI_POWER_POLICY_VERSION2, .size = sizeof(set), .disk_seconds = 1200},
+        .standby_seconds = {1200, 300}, .monitor_seconds = {900, 120}, .disk_timeout = {1800, 600},
+        .power_button = CIUKI_POWER_ACTION_SHUTDOWN, .lid = CIUKI_POWER_ACTION_STANDBY,
+        .settings = CIUKI_POWER_SETTINGS_HIBERNATE,
+        .low = {1, 10, CIUKI_POWER_ACTION_NONE, CIUKI_POWER_ALARM_MESSAGE},
+        .critical = {1, 3, CIUKI_POWER_ACTION_STANDBY, CIUKI_POWER_ALARM_MESSAGE | CIUKI_POWER_ALARM_SOUND}};
+    struct ciuki_power_policy2 seen;
+    assert(!power_settings_snapshot(&seen) && !power_settings_check(&set));
+    struct ciuki_power_policy2 wrong = set; wrong.power_button = CIUKI_POWER_ACTION_NONE; assert(power_settings_check(&wrong) == -EINVAL);
+    wrong = set; wrong.lid = 4; assert(power_settings_check(&wrong) == -EINVAL);
+    wrong = set; wrong.low.level = 101; assert(power_settings_check(&wrong) == -EINVAL);
+    wrong = set; wrong.critical.flags = 8; assert(power_settings_check(&wrong) == -EINVAL);
+    wrong = set; wrong.settings = 4; assert(power_settings_check(&wrong) == -EINVAL);
+    wrong = set; wrong.reserved = 1; assert(power_settings_check(&wrong) == -EINVAL);
+    wrong = set; wrong.standby_seconds[1] = 5 * 3600 + 1; assert(power_settings_check(&wrong) == -EINVAL);
+    wrong = set; wrong.disk_timeout[0] = 19801; assert(power_settings_check(&wrong) == -EINVAL);
+    wrong = set; wrong.policy.disk_seconds = 19801; assert(power_settings_check(&wrong) == -EINVAL);
+    power_settings_store(&set);
+    assert(power_settings_snapshot(&seen) && !memcmp(&seen, &set, sizeof(set)));
     /* GetSystemPowerStatus values of the record (SYSTEM_POWER_STATUS). */
     struct power_source_win32 w;
     reset(); power_source_release(POWER_SOURCE_ACPI, false, 0); acpi_record_valid = false;

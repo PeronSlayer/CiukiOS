@@ -72,7 +72,10 @@ Decision and implementation: one UTF-16 unit at a time after the Windows XP uppe
 table (88 runs, 636 mappings) and `ciuki_reg_name_same`; it is the one implementation of `apps/w32srv` `wr_equal`
 (Win32 registry, its atoms and hive file names), `sdk/libreg` `reg_name_equal` (native libreg, REGEDIT, the
 desktop's private master instance, the kernel's `System\Audio` reader in `src/kernel/audio/registry_master.c`),
-the desktop clipboard's registered format names (atoms, `apps/libdeskui/clipstore.c`), and, read from the same
+the desktop clipboard's registered format names (atoms, `apps/libdeskui/clipstore.c`), the driver-pack ownership
+records (`sdk/private/registry_names.h` `ciuki_reg_compare`, used by the NDIS package manifest, the install
+transaction's registry effects and the Win32 registry's ownership checks; it adds only the system-ACP/UTF-8
+boundary and whole-component prefixes, final-round merge of fx-ndis 2026-12-19), and, read from the same
 header, the identity of the generators that merge component registration rows (`scripts/win32/registry_names.py`:
 `wsh_registration`, `msi`, `wine_dx81`, `wine_help`; their output order stays `str.casefold`). Names are stored as
 UTF-8, so a supplementary character (two surrogate units without a mapping) equals only itself, and ill-formed

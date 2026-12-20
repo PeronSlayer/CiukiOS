@@ -95,6 +95,7 @@ struct ntfs_ro {
     uint64_t sectors, clusters, mft_lcn, mirror_lcn, root_ref;
     uint32_t sector, cluster, sector_shift, cluster_shift, record_size, index_size;
     bool mounted;
+    bool read_failed; /* the device failed a read (blocks), not the format */
     struct stream mft, data, allocation, bitmap, alist;
     /* Round 3: buffers come from the page source (ntfs_ro_pages) or, for the
      * classic entry points, from the arena at the end of the workspace. */
@@ -414,7 +415,8 @@ static void lchunks_trim(struct ntfs_ro *v)
 static void lchunks_release(struct ntfs_ro *v) { lchunks_trim(v); }static int blocks(struct ntfs_ro *v, uint64_t lba, uint32_t n, void *buf)
 {
     if (!n || !range(lba,n,v->sectors)) return IO;
-    return v->read(v->opaque,lba,n,buf) ? IO : 0;
+    if (v->read(v->opaque,lba,n,buf)) { v->read_failed=true; return IO; }
+    return 0;
 }
 static int disk_bytes(struct ntfs_ro *v, uint64_t off, uint8_t *buf, size_t n)
 {
@@ -897,8 +899,11 @@ static int node_info_into(struct ntfs_ro *v, uint64_t ref, struct ntfs_ro_node *
             const uint8_t *info=a+u16(a+20);
             created=u64(info); written=u64(info+8); accessed=u64(info+24);
             uint32_t flags=u32(info+32); attributes=flags;
-            /* fx-ntfswrite round 2: compressed files (0x800) are read. */
-            if (flags&(0x400|0x4000)) return UNSUP;
+            /* fx-ntfswrite round 2: compressed files (0x800) are read.
+             * fx-ntfsreparse (review L10): NTFS encrypts only $DATA, so a
+             * folder with "Encrypt contents" (0x4000 on a directory: what
+             * its new files inherit on Windows) is listed and entered. */
+            if ((flags&0x400) || ((flags&0x4000) && !directory)) return UNSUP;
         }
         off+=u32(a+4);
     }
@@ -918,6 +923,44 @@ static int node_info_into(struct ntfs_ro *v, uint64_t ref, struct ntfs_ro_node *
         .create_time=created,.access_time=accessed,.write_time=written,.allocated=allocated}; return 0;
 }
 static int node_info(struct ntfs_ro *v, uint64_t ref, struct ntfs_ro_node *n) { return node_info_into(v,ref,n,&v->data); }
+/* fx-ntfsreparse (review L9): what a name operation reports of an object
+ * whose content is not opened (an EFS-encrypted file, a reparse point):
+ * $STANDARD_INFORMATION's times and flags and the unnamed $DATA's size, the
+ * base record only (as node_info_into), no stream content read. */
+static int entry_info(struct ntfs_ro *v, uint64_t ref, struct ntfs_ro_node *n)
+{
+    TRY(record_read(v,ref,v->record,true));
+    if (u64(v->record+32)) return IO;
+    uint32_t off=u16(v->record+20), used=u32(v->record+24);
+    bool directory=(u16(v->record+22)&2)!=0, info=false, sized=false;
+    uint64_t created=0,accessed=0,written=0,size=0; uint32_t attributes=0;
+    for (uint32_t i=0;i<ATTR_MAX;i++) {
+        const uint8_t *a; TRY(attribute(v->record,used,off,&a));
+        if (!a) break;
+        if (u32(a)==0x10) {
+            if (a[8] || u32(a+16)<36) return IO;
+            const uint8_t *si=a+u16(a+20);
+            created=u64(si); written=u64(si+8); accessed=u64(si+24); attributes=u32(si+32); info=true;
+        }
+        /* The size from the unnamed $DATA's header (its first extent when
+         * non-resident), encrypted or not: its content is not read. */
+        if (u32(a)==0x80 && !a[9] && !directory) {
+            if (!a[8]) { size=u32(a+16); sized=true; }
+            else if (!u64(a+16) && u32(a+4)>=56) { size=u64(a+48); sized=true; }
+        }
+        off+=u32(a+4);
+    }
+    if (!info) return IO;
+    if (!directory && !sized) {
+        /* $DATA described in an extension record (an attribute list). */
+        int e=build_stream(v,ref,0x80,"",&v->scratch);
+        if (!e) size=v->scratch.size;
+        stream_clear(&v->scratch);
+        if (e && e!=-NTFS_RO_ENOENT && e!=UNSUP) return e;
+    }
+    *n=(struct ntfs_ro_node){.reference=ref,.size=size,.directory=directory,.attributes=attributes,
+        .create_time=created,.access_time=accessed,.write_time=written}; return 0;
+}
 /* fx-ntfswrite round 3: the public read calls go through a one-node cache:
  * the node and its $DATA run list (rdata) stay valid until a write
  * operation starts (generation). */
@@ -1168,8 +1211,13 @@ static int log_clean(struct ntfs_ro *v)
 /* The $STANDARD_INFORMATION flags a $FILE_NAME duplicates: read-only,
  * hidden, system, archive, and (fx-ntfswrite round 2) sparse and compressed,
  * which libntfs-3g inode.c ntfs_inode_sync_file_name copies with the rest of
- * FILE_ATTR_VALID_FLAGS; a renamed compressed file kept only the first four. */
-#define FN_DUP_FLAGS 0xa27u
+ * FILE_ATTR_VALID_FLAGS; a renamed compressed file kept only the first four.
+ * fx-ntfsbeta: all of FILE_ATTR_VALID_FLAGS (libntfs-3g 2026.9.28 layout.h
+ * 0x47fb7: also temporary, reparse point, offline, not content indexed,
+ * encrypted), as ntfs_inode_sync_file_name and dir.c ntfs_link_i copy them;
+ * a renamed reparse point or EFS-encrypted file lost those two flags in its
+ * names, so a directory listing no longer showed what it was. */
+#define FN_DUP_FLAGS 0x47fb7u
 
 static void put16(uint8_t *p, uint16_t x) { p[0]=(uint8_t)x; p[1]=(uint8_t)(x>>8); }
 static void put32(uint8_t *p, uint32_t x) { put16(p,(uint16_t)x); put16(p+2,(uint16_t)(x>>16)); }
@@ -2511,9 +2559,11 @@ static int ensure_dirty(struct ntfs_ro *v)
  * and $SDH, libntfs-3g index.c ntfs_ie_add for entersecurity_indexes): an
  * is the index's attribute name, keylen 0 for $I30 (FILE_NAME keys,
  * COLLATION_FILE_NAME), 4 for $SII (COLLATION_NTOFS_ULONG), 8 for $SDH
- * (COLLATION_NTOFS_SECURITY_HASH: hash, then id); view entries carry their
- * data after the key (data offset and length at the entry's start). */
-static const char IX_I30[]="$I30", IX_SII[]="$SII", IX_SDH[]="$SDH";
+ * (COLLATION_NTOFS_SECURITY_HASH: hash, then id) and, fx-ntfsbeta, 12 for
+ * $Extend\$Reparse:$R and 16 for $Extend\$ObjId:$O (COLLATION_NTOFS_ULONGS);
+ * view entries carry their data after the key (data offset and length at
+ * the entry's start). */
+static const char IX_I30[]="$I30", IX_SII[]="$SII", IX_SDH[]="$SDH", IX_O[]="$O", IX_R[]="$R";
 struct ix { struct ntfs_ro *v; uint64_t ref; uint32_t root, unit; bool large; const char *an; uint32_t keylen; };
 static uint8_t *ix_rec(const struct ix *x) { return x->v->rootref ? x->v->rootrec : x->v->dirrec; }
 static int list_find(struct ntfs_ro *v, const uint8_t *base, uint32_t type, const char *name, uint64_t *ref);
@@ -2525,7 +2575,9 @@ static int ix_refresh(struct ix *x)
     TRY(found);
     const uint8_t *a=rec+x->root; if (a[8] || u32(a+16)<32) return IO;
     const uint8_t *rv=a+u16(a+20);
-    uint32_t type=x->keylen ? 0 : 0x30, rule=!x->keylen ? 1 : x->keylen==4 ? 0x10 : 0x12;
+    /* fx-ntfsbeta: 12- and 16-byte keys are $Extend's $R and $O,
+     * COLLATION_NTOFS_ULONGS (0x13). */
+    uint32_t type=x->keylen ? 0 : 0x30, rule=!x->keylen ? 1 : x->keylen==4 ? 0x10 : x->keylen==8 ? 0x12 : 0x13;
     if (u32(rv)!=type || u32(rv+4)!=rule || u32(rv+8)!=v->index_size) return IO;
     x->large=(rv[16+12]&1)!=0;
     /* Without a list, $INDEX_ALLOCATION in the base is re-read from it.
@@ -2738,12 +2790,18 @@ static int ix_entry_check(const struct ix *x, const uint8_t *h, uint32_t pos, ui
     if (key<66 || 66+2u*e[16+64]!=key) return IO;
     return 0;
 }
-/* A view index key (keylen bytes at key) against entry e, by its collation. */
+/* A view index key (keylen bytes at key) against entry e, by its collation:
+ * one ascending le32 ($SII, COLLATION_NTOFS_ULONG), hash then id ($SDH,
+ * COLLATION_NTOFS_SECURITY_HASH) and, fx-ntfsbeta, the le32 sequence of
+ * COLLATION_NTOFS_ULONGS ($O: the GUID as four le32; $R: tag, then the file
+ * reference as two le32), all the same comparison (libntfs-3g 2026.9.28
+ * collate.c ntfs_collate_ntofs_ulong/_security_hash/_ulongs). */
 static int ix_viewcmp(const struct ix *x, const uint8_t *key, const uint8_t *e)
 {
-    uint32_t a=u32(key), b=u32(e+16);
-    if (a!=b) return a<b ? -1 : 1;
-    if (x->keylen==8) { a=u32(key+4); b=u32(e+20); if (a!=b) return a<b ? -1 : 1; }
+    for (uint32_t i=0;i<x->keylen;i+=4) {
+        uint32_t a=u32(key+i), b=u32(e+16+i);
+        if (a!=b) return a<b ? -1 : 1;
+    }
     return 0;
 }
 /* Descends to the node holding name or its insertion point. path[0..depth]
@@ -3647,7 +3705,8 @@ static int sii_last(struct ntfs_ro *v, uint32_t *id, uint64_t *off, uint32_t *si
     return IO;
 }
 /* $Secure's record after an index change: the index bitmap, the record,
- * a root in an extension record, each durable in turn. */
+ * a root in an extension record, each durable in turn (fx-ntfsbeta: also
+ * $Extend's $ObjId and $Reparse, view_unindex). */
 static int sec_store(struct ntfs_ro *v, uint64_t ref)
 {
     TRY(ix_bits_store(v,ref)); TRY(wflush(v));
@@ -3680,6 +3739,90 @@ static void sec_unenter(struct ntfs_ro *v, uint64_t ref, uint32_t hash, uint32_t
         if (!r) { r=ix_remove(&x,key,0); if (!r) r=sec_store(v,ref); else if (r==-NTFS_RO_ENOENT) r=0; }
     }
     if (r) { v->ixbits_dirty=false; v->keep_dirty=true; }
+}
+/* ---- fx-ntfsbeta: $Extend\$ObjId and $Extend\$Reparse on delete ---------
+ * Windows 2000/XP index every object id (the Distributed Link Tracking
+ * service gives one to each file a shortcut points to) in $Extend\$ObjId:$O
+ * and every reparse point (junctions, volume mount points) in
+ * $Extend\$Reparse:$R. An entry left behind by a deleted file names a
+ * record no longer in use: an index error for chkdsk.
+ * Both references take the entries out when the last name goes:
+ * libntfs-3g 2026.9.28 dir.c ntfs_delete (ntfs_delete_reparse_index,
+ * ntfs_delete_object_id_index: object_id.c remove_object_id_index keyed by
+ * the attribute's GUID; reparse.c remove_reparse_index keyed by tag and file
+ * reference) and Linux v6.12 fs/ntfs3 frecord.c ni_delete_all
+ * (ntfs_remove_reparse, ntfs_objid_remove). Keys (ntfs-3g layout.h,
+ * OBJECT_ID_INDEX_KEY and REPARSE_INDEX_KEY; ntfs3 ntfs.h): $O the 16-byte
+ * GUID, data the file reference and the three birth GUIDs; $R the le32 tag
+ * then the 8-byte reference with its sequence number, no data. The keys are
+ * read while the file is whole; the entries leave after the record and its
+ * clusters (ntfs-3g removes them just before freeing the clusters and the
+ * record; like it, a failure here does not stop the delete: the
+ * reference no longer names a record in use, the volume stays dirty and
+ * chkdsk removes the entry). */
+struct xkeys { uint8_t oid[16]; uint32_t tag; bool oid_set, tag_set; };
+static int xkeys_read(struct ntfs_ro *v, uint64_t ref, struct xkeys *k)
+{
+    static const uint32_t types[2]={0x40,0xc0};
+    zero(k,sizeof(*k));
+    for (uint32_t i=0;i<2;i++) {
+        int e=build_stream(v,ref,types[i],"",&v->scratch);
+        if (e==-NTFS_RO_ENOENT) continue;
+        TRY(e);
+        uint8_t b[16];
+        if (!i && v->scratch.size>=16) { TRY(stream_read(v,&v->scratch,0,b,16)); copy(k->oid,b,16); k->oid_set=true; }
+        if (i && v->scratch.size>=8) { TRY(stream_read(v,&v->scratch,0,b,4)); k->tag=u32(b); k->tag_set=true; }
+    }
+    stream_clear(&v->scratch);
+    return 0;
+}
+/* The reference of $Extend\name; ENOENT when the volume has none. */
+static int extend_child(struct ntfs_ro *v, const char *name, uint64_t *ref)
+{
+    TRY(record_read(v,11,v->record,false));
+    if ((u16(v->record+22)&3)!=3) return -NTFS_RO_ENOENT;
+    return lookup_ref(v,11|(uint64_t)u16(v->record+16)<<48,name,ref);
+}
+/* Takes the entry with key out of view index an of $Extend\file, when it
+ * names record ref (data_ref: the entry's data starts with the reference,
+ * $O; otherwise the key holds it, $R). An entry that is absent or names
+ * another record is left alone. */
+static int view_unindex(struct ntfs_ro *v, const char *file, const char *an, uint32_t keylen, const uint8_t *key,
+                        uint64_t ref, bool data_ref)
+{
+    uint64_t iref; int e=extend_child(v,file,&iref);
+    if (e==-NTFS_RO_ENOENT) return 0;
+    TRY(e);
+    uint16_t k[8]; copy(k,key,keylen);
+    struct ix x; e=ix_open_index(v,&x,iref,an,keylen);
+    if (!e && data_ref) {
+        bool found; e=ix_find(&x,k,0,&found);
+        uint8_t *h; uint32_t start,end,len,flags;
+        if (!e && !found) e=-NTFS_RO_ENOENT;
+        if (!e) e=ix_load(&x,v->path[v->depth].vcn,&h,&start,&end);
+        if (!e) e=ix_entry_check(&x,h,v->path[v->depth].pos,end,&len,&flags);
+        if (!e) {
+            const uint8_t *ent=h+v->path[v->depth].pos;
+            if (u16(ent+2)<8 || (u64(ent+u16(ent))&REF_MASK)!=(ref&REF_MASK)) e=-NTFS_RO_ENOENT;
+        }
+    }
+    if (!e) e=ix_remove(&x,k,0);
+    if (!e) e=sec_store(v,iref);
+    if (e) v->ixbits_dirty=false;
+    return e==-NTFS_RO_ENOENT ? 0 : e;
+}
+static int xkeys_unindex(struct ntfs_ro *v, uint64_t ref, const struct xkeys *k)
+{
+    int first=0;
+    if (k->tag_set) {
+        uint8_t key[12]; put32(key,k->tag); put64(key+4,ref);
+        first=view_unindex(v,"$Reparse",IX_R,12,key,ref,false);
+    }
+    if (k->oid_set) {
+        int e=view_unindex(v,"$ObjId",IX_O,16,k->oid,ref,true);
+        if (e && !first) first=e;
+    }
+    return first;
 }
 /* Enters the descriptor in v->sd2 (len bytes); *out_id is its new id. Uses
  * v->filerec for $Secure's record and every index buffer. */
@@ -3931,27 +4074,51 @@ static int mount_impl(void *workspace, size_t bytes, const struct ntfs_ro_pages 
     if (err) return err;
     TRY(stream_assign(v,&v->mft,&v->data));
     if (v->mft.resident || v->mft.initialized!=v->mft.size) return IO;
-    /* Never repair/fallback to the mirror; verify its first base record. */
-    err=disk_bytes(v,v->mirror_lcn << v->cluster_shift,v->extension,v->record_size);
-    if (!err) err=record_header(v,v->extension,mft_ref,true);
-    if (err) return err;
-    err=record_read(v,0,v->record,false); if (err) return err;
-    if (!equal(v->record,v->extension,u32(v->record+24))) return IO;
     err=record_read(v,3,v->record,false); if (err) return err;
     err=find_attr(v->record,0x70,"",0,false,&a);
     if (err || !a || a[8] || u32(a+16)<12) return err ? err : IO;
     const uint8_t *info=a+u16(a+20);
     if (info[8]!=3 || info[9]>1) { if (reason) *reason=NTFS_RO_UNSUPPORTED; return UNSUP; }
     uint16_t flags=u16(info+10);
-    /* Dirtiness alone does not require replay. Expose read-only access only
-     * after the journal and hibernation checks below prove it safe. */
-    if (flags&~9u) { if (reason) *reason=NTFS_RO_RECOVERY_REQUIRED; return IO; }
+    /* fx-ntfsbeta round 2: as libntfs-3g 2026.9.28 volume.c ntfs_device_mount
+     * (the $LogFile and hiberfil.sys checks gate only read-write mounts, and
+     * NTFS_MNT_MAY_RDONLY falls back to read-only when they fail), a volume
+     * whose journal needs replay or is unreadable as a journal, which Windows
+     * hibernated or kept in its cache (restart area version 2.0, fast
+     * boot), or whose flags ask for chkdsk mounts read-only with that
+     * reason; rw_mount refuses every reason but NTFS_RO_OK. Reading needs no
+     * replay: the journal is never applied (Linux ntfs3 fslog.c log_replay
+     * does), so a read sees the metadata as last written to disk. A device
+     * read error stays a refusal. Precedence of the reported reason:
+     * hibernated, then recovery required, then dirty. */
+    enum ntfs_ro_reason why=(flags&1) ? NTFS_RO_DIRTY : NTFS_RO_OK;
+    if (flags&~9u) why=NTFS_RO_RECOVERY_REQUIRED;
+    v->read_failed=false;
     err=log_clean(v);
-    if (err) {
-        if (reason) *reason=err==LOG_RECOVERY ? NTFS_RO_RECOVERY_REQUIRED :
-                            err==LOG_HIBERNATED ? NTFS_RO_HIBERNATED : NTFS_RO_INVALID;
-        return err==LOG_RECOVERY || err==LOG_HIBERNATED ? IO : err;
-    }
+    if (err==-NTFS_RO_ENOMEM || (err && v->read_failed)) return err;
+    if (err==LOG_HIBERNATED) why=NTFS_RO_HIBERNATED;
+    else if (err==UNSUP && why!=NTFS_RO_RECOVERY_REQUIRED) why=NTFS_RO_UNSUPPORTED; /* log geometry */
+    else if (err) why=NTFS_RO_RECOVERY_REQUIRED;
+    /* fx-ntfslogmerge: a journal to replay (or a hibernated Windows) also
+     * names the refusal when a later check fails on the metadata it left
+     * behind (the root index of a crash image before its replay): rw_mount
+     * reports RECOVERY_REQUIRED, so ntfs_fs.c replays the log, as Linux
+     * v6.12 fs/ntfs3/super.c ntfs_fill_super does before it loads $UpCase,
+     * $Bitmap and the root directory. A device read error stays INVALID
+     * (ro_mount). */
+    if (reason && (why==NTFS_RO_RECOVERY_REQUIRED || why==NTFS_RO_HIBERNATED)) *reason=why;
+    /* Never repair/fallback to the mirror; verify its first base record.
+     * fx-ntfslogmerge: after the journal check, so that a replay cut
+     * between its $MFT write and its $MFTMirr update is refused as
+     * RECOVERY_REQUIRED and replayed again (the replay rewrites $MFTMirr;
+     * Linux v6.12 ntfs_fill_super reads $MFTMirr only for its size before
+     * ntfs_loadlog_and_replay). With a clean journal a mismatch is still
+     * malformed, as libntfs-3g ntfs_device_mount refuses it. */
+    err=disk_bytes(v,v->mirror_lcn << v->cluster_shift,v->extension,v->record_size);
+    if (!err) err=record_header(v,v->extension,mft_ref,true);
+    if (err) return err;
+    err=record_read(v,0,v->record,false); if (err) return err;
+    if (!equal(v->record,v->extension,u32(v->record+24))) return IO;
     err=record_read(v,10,v->record,false); if (err) return err;
     uint64_t up_ref=10 | (uint64_t)u16(v->record+16)<<48;
     err=build_stream(v,up_ref,0x80,"",&v->data);
@@ -3971,12 +4138,17 @@ static int mount_impl(void *workspace, size_t bytes, const struct ntfs_ro_pages 
     err=lookup_ref(v,v->root_ref,"hiberfil.sys",&hiber);
     if (err && err!=-NTFS_RO_ENOENT) return err;
     if (!err) {
-        err=build_stream(v,hiber,0x80,"",&v->data); if (err) return err;
-        if (v->data.size<4096) { if (reason) *reason=NTFS_RO_HIBERNATED; return IO; }
-        err=stream_read(v,&v->data,0,v->index,4096); if (err) return err;
-        for (uint32_t i=0;i<4096;i++) if (v->index[i]) { if (reason) *reason=NTFS_RO_HIBERNATED; return IO; }
+        /* A short, unreadable or non-zero header counts as hibernated:
+         * stricter than libntfs-3g ntfs_volume_check_hiberfile, which needs
+         * the full header and refuses the "hibr"/"HIBR" magic. */
+        v->read_failed=false;
+        err=build_stream(v,hiber,0x80,"",&v->data);
+        if (!err) err=v->data.size<4096 ? IO : stream_read(v,&v->data,0,v->index,4096);
+        if (err==-NTFS_RO_ENOMEM || (err && v->read_failed)) return err;
+        for (uint32_t i=0;!err && i<4096;i++) if (v->index[i]) err=IO;
+        if (err) why=NTFS_RO_HIBERNATED;
     }
-    v->mounted=true; *out=v; if (reason) *reason=(flags&1) ? NTFS_RO_DIRTY : NTFS_RO_OK; return 0;
+    v->mounted=true; *out=v; if (reason) *reason=why; return 0;
 }
 static int ro_mount(void *workspace, size_t bytes, const struct ntfs_ro_pages *pages, ntfs_ro_read_blocks read,
                     void *opaque, uint32_t sector, uint64_t sectors, struct ntfs_ro **out, enum ntfs_ro_reason *reason)
@@ -3984,6 +4156,10 @@ static int ro_mount(void *workspace, size_t bytes, const struct ntfs_ro_pages *p
     int err=mount_impl(workspace,bytes,pages,read,opaque,sector,sectors,out,reason);
     if (err==UNSUP && reason) *reason=NTFS_RO_UNSUPPORTED;
     if (err==-NTFS_RO_ENOMEM && reason) *reason=NTFS_RO_INVALID;
+    /* A reason other than INVALID on a failure comes from past the journal
+     * check, where mount_impl has initialised the workspace. */
+    if (err && reason && *reason!=NTFS_RO_INVALID && *reason!=NTFS_RO_UNSUPPORTED &&
+        ((struct ntfs_ro *)workspace)->read_failed) *reason=NTFS_RO_INVALID;
     if (err && workspace && bytes>=CORE_BYTES && (!pages || (pages->alloc && pages->release)))
         mem_release_all((struct ntfs_ro *)workspace);
     return err;
@@ -4022,10 +4198,50 @@ int ntfs_ro_space(struct ntfs_ro *v, uint32_t *cluster_bytes,
     *cluster_bytes=v->cluster; *total_clusters=v->clusters; *free_clusters=free;
     return 0;
 }
+/* fx-ntfsbeta: the volume label, $VOLUME_NAME (0x60) of $Volume (record 3):
+ * resident UTF-16, no terminator, at most 0x100 bytes (libntfs-3g 2026.9.28
+ * volume.c ntfs_volume_rename refuses longer ones with ERANGE; Windows'
+ * format and label commands take 32 characters). out (cap bytes, cap >= 1)
+ * receives it in UTF-8, cut at a whole character; an unpaired surrogate or
+ * a control character reads as '?'. A volume without the attribute has an
+ * empty label (mkntfs without -L). */
+int ntfs_ro_label(struct ntfs_ro *v, char *out, size_t cap)
+{
+    if (!v || !v->mounted || !out || !cap) return -NTFS_RO_EINVAL;
+    out[0]=0; streams_settle(v);
+    TRY(record_read(v,3,v->record,false));
+    const uint8_t *a; TRY(find_attr(v->record,0x60,"",0,false,&a));
+    if (!a) return 0;
+    uint32_t len=u32(a+16), off=u16(a+20);
+    if (a[8] || len&1 || len>0x100 || off+len>u32(a+4)) return IO;
+    const uint8_t *p=a+off; size_t j=0;
+    if (len>NTFS_RO_LABEL_UNITS*2) { /* Windows' VPB, at a whole character */
+        len=NTFS_RO_LABEL_UNITS*2;
+        if (u16(p+len-2)>=0xd800 && u16(p+len-2)<=0xdbff) len-=2;
+    }
+    for (uint32_t i=0;i<len/2;i++) {
+        uint32_t c=u16(p+i*2);
+        if (c>=0xd800 && c<=0xdbff && i+1<len/2 && u16(p+i*2+2)>=0xdc00 && u16(p+i*2+2)<=0xdfff)
+            c=0x10000+((c-0xd800)<<10)+u16(p+(++i)*2)-0xdc00;
+        else if ((c>=0xd800 && c<=0xdfff) || c<0x20 || c==0x7f) c='?';
+        size_t need=c<0x80 ? 1 : c<0x800 ? 2 : c<0x10000 ? 3 : 4;
+        if (j+need>=cap) break;
+        if (need==1) out[j++]=(char)c;
+        else if (need==2) { out[j++]=(char)(0xc0|(c>>6)); out[j++]=(char)(0x80|(c&63)); }
+        else if (need==3) { out[j++]=(char)(0xe0|(c>>12)); out[j++]=(char)(0x80|((c>>6)&63)); out[j++]=(char)(0x80|(c&63)); }
+        else {
+            out[j++]=(char)(0xf0|(c>>18)); out[j++]=(char)(0x80|((c>>12)&63));
+            out[j++]=(char)(0x80|((c>>6)&63)); out[j++]=(char)(0x80|(c&63));
+        }
+    }
+    out[j]=0; return 0;
+}
 int ntfs_ro_root(struct ntfs_ro *v, struct ntfs_ro_node *out)
 { if (!v || !v->mounted || !out) return -NTFS_RO_EINVAL; streams_settle(v); return node_cached(v,v->root_ref,out); }
 int ntfs_ro_open(struct ntfs_ro *v, uint64_t ref, struct ntfs_ro_node *out)
 { if (!v || !v->mounted || !out) return -NTFS_RO_EINVAL; streams_settle(v); return node_cached(v,ref,out); }
+int ntfs_ro_entry(struct ntfs_ro *v, uint64_t ref, struct ntfs_ro_node *out)
+{ if (!v || !v->mounted || !out) return -NTFS_RO_EINVAL; streams_settle(v); return entry_info(v,ref,out); }
 int ntfs_ro_list(struct ntfs_ro *v, const struct ntfs_ro_node *dir, ntfs_ro_emit emit, void *opaque)
 {
     if (!v || !v->mounted || !dir || !emit) return -NTFS_RO_EINVAL;
@@ -4037,7 +4253,32 @@ int ntfs_ro_lookup(struct ntfs_ro *v, const struct ntfs_ro_node *dir,
 {
     if (!v || !v->mounted || !dir || !name || !out) return -NTFS_RO_EINVAL;
     streams_settle(v);
-    uint64_t ref; TRY(lookup_ref(v,dir->reference,name,&ref)); return node_cached(v,ref,out);
+    uint64_t ref; TRY(lookup_ref(v,dir->reference,name,&ref));
+    int e=node_cached(v,ref,out);
+    if (e==UNSUP) out->reference=ref; /* fx-ntfsbeta: the name exists; its node is not opened */
+    return e;
+}
+/* fx-ntfsreparse: the value of ref's $REPARSE_POINT (type 0xC0, unnamed),
+ * resident or not, in the base record or an extension record its
+ * $ATTRIBUTE_LIST names (build_stream). Windows bounds reparse data,
+ * header and tag included, to 16 KiB (Microsoft Learn "Reparse Points":
+ * "Reparse point data, including the tag and optional GUID, cannot exceed
+ * 16 kilobytes"; ntfs3 reparse.max_size, ntfs-3g valid_reparse_data). A
+ * value below the 8-byte header, above that bound or above cap is EIO /
+ * EINVAL; a node without the attribute is ENOENT. */
+int ntfs_ro_reparse(struct ntfs_ro *v, uint64_t ref, void *buf, size_t cap, size_t *length)
+{
+    if (length) *length=0;
+    if (!v || !v->mounted || !buf || !length) return -NTFS_RO_EINVAL;
+    streams_settle(v);
+    TRY(build_stream(v,ref,0xc0,"",&v->data));
+    /* Data no reparse point can hold is not interpreted (ntfs-3g reparse.c
+     * valid_reparse_data refuses it too); the entry stays unopened. */
+    if (v->data.size<8 || v->data.size>NTFS_RO_REPARSE_MAX) return UNSUP;
+    if (v->data.size>cap) return -NTFS_RO_EINVAL;
+    if (!v->data.resident && v->data.initialized<v->data.size) return UNSUP;
+    TRY(stream_read(v,&v->data,0,buf,(size_t)v->data.size));
+    *length=(size_t)v->data.size; return 0;
 }
 int ntfs_ro_pread(struct ntfs_ro *v, const struct ntfs_ro_node *n, uint64_t off,
                   void *buf, size_t size, size_t *read)
@@ -4207,7 +4448,8 @@ static int rw_mount(void *workspace, size_t bytes, const struct ntfs_ro_pages *p
     if (reason) *reason=why;
     if (e) return e;
     struct ntfs_ro *v=*out;
-    if (why==NTFS_RO_DIRTY) { v->mounted=false; mem_release_all(v); *out=0; return IO; } /* chkdsk pending: never write */
+    /* chkdsk pending, journal to replay or hibernated: never write. */
+    if (why!=NTFS_RO_OK) { v->mounted=false; mem_release_all(v); *out=0; return IO; }
     if (!(v->dirrec=mem_take(v,REC_MAX)) || !(v->filerec=mem_take(v,REC_MAX)) || !(v->auxrec=mem_take(v,REC_MAX)) ||
         !(v->tmp=mem_take(v,REC_MAX)) || !(v->rootsave=mem_take(v,REC_MAX)) || !(v->extrec=mem_take(v,REC_MAX)) ||
         !(v->oldrec=mem_take(v,REC_MAX)) || !(v->io=mem_take(v,4096)) || !(v->block2=mem_take(v,INDEX_MAX)) ||
@@ -4348,20 +4590,32 @@ static bool link_has(const struct link *l, const uint8_t *fn)
 static uint32_t fn_units(const uint8_t *fn, uint16_t name[255])
 { for (uint32_t k=0;k<fn[64];k++) name[k]=u16(fn+66+k*2); return fn[64]; }
 /* Review fixes 2: the index entries a namespace operation removed stay at
- * v->sd+5120 until it completes, so a failure can put them back. */
+ * v->sd+5120 until it completes, so a failure can put them back.
+ * fx-ntfsbeta: each 1024-byte slot also keeps, at GONE_DUP, the duplicated
+ * information (times, sizes, flags, reparse tag: FILE_NAME bytes 8-63) of
+ * the index entry as it was, with GONE_DUP+56 set when it was captured: the
+ * index copy is the one Windows and libntfs-3g keep current, the record's
+ * $FILE_NAME may lag, so an entry put back carries what the index held. */
+#define GONE_DUP 960u
 static void names_gone(struct ntfs_ro *v, uint64_t ref, uint64_t where, uint16_t id, const uint8_t *fn, uint32_t len)
 {
     if (v->gone_count==GONE_MAX) { v->gone_overflow=true; return; }
     v->gone_rec[v->gone_count]=where; v->gone_id[v->gone_count]=id;
-    entry_build(v->sd+5120+v->gone_count++*1024u,ref,fn,len);
+    uint8_t *slot=v->sd+5120+v->gone_count++*1024u;
+    entry_build(slot,ref,fn,len); slot[GONE_DUP+56]=0;
 }
-/* Removes the index entry of FILE_NAME fn when it names file ref. */
-static int ix_remove_ref(struct ix *x, const uint8_t *fn, uint64_t ref)
+/* Removes the index entry of FILE_NAME fn when it names file ref; slot
+ * (a names_gone slot or 0) receives the entry's duplicated information. */
+static int ix_remove_ref(struct ix *x, const uint8_t *fn, uint64_t ref, uint8_t *slot)
 {
     struct ntfs_ro *v=x->v; uint16_t nm[255]; uint32_t n=fn_units(fn,nm); bool found;
     TRY(ix_find(x,nm,n,&found)); if (!found) return -NTFS_RO_ENOENT;
     uint8_t *h; uint32_t s,e; TRY(ix_load(x,v->path[v->depth].vcn,&h,&s,&e));
     if ((u64(h+v->path[v->depth].pos)&REF_MASK)!=(ref&REF_MASK)) return -NTFS_RO_ENOENT;
+    if (slot) {
+        uint32_t len,flags; TRY(ix_entry_check(x,h,v->path[v->depth].pos,e,&len,&flags));
+        copy(slot+GONE_DUP,h+v->path[v->depth].pos+16+8,56); slot[GONE_DUP+56]=1;
+    }
     return ix_remove(x,nm,n);
 }
 /* One record's names of a link in dir: probe (any match, pair) or strip.
@@ -4385,7 +4639,7 @@ static int names_pass(struct ntfs_ro *v, struct ix *x, uint8_t *rec, uint64_t wh
                      * already have taken the entry out (names_restore). */
                     uint32_t mark=v->gone_count;
                     names_gone(v,ref,where,u16(a+14),fn,u32(a+16));
-                    int e=ix_remove_ref(x,fn,ref);
+                    int e=ix_remove_ref(x,fn,ref,v->gone_count>mark ? v->sd+5120+mark*1024u : 0);
                     if (e==-NTFS_RO_ENOENT && !only) return IO;
                     if (e && e!=-NTFS_RO_ENOENT) return e;
                     if (e) v->gone_count=mark; /* never indexed: nothing to put back */
@@ -4491,6 +4745,7 @@ static int names_restore(struct ntfs_ro *v, struct ix *x, uint32_t *lost)
         if (!held) { (*lost)++; continue; }
         uint32_t n=fn_units(e+16,nm);
         TRY(ix_find(x,nm,n,&found));
+        if (e[GONE_DUP+56]) copy(e+16+8,e+GONE_DUP,56); /* fx-ntfsbeta: as the index held it */
         if (!found) TRY(ix_add(x,e));
     }
     return 0;
@@ -4552,17 +4807,19 @@ static int attr_evict(struct ntfs_ro *v, uint64_t ref, uint32_t type)
     return 0;
 }
 /* Builds the entries of a new link of ref named units in dir (nothing
- * changes). x is open on dir (the alias must not collate with its names). */
+ * changes). x is open on dir (the alias must not collate with its names);
+ * tag is the reparse tag of a reparse point (rename_tag), else 0. */
 static int names_build(struct ntfs_ro *v, struct ix *x, uint64_t dir, uint64_t ref, const uint16_t *units,
-                       uint32_t count, uint32_t flags, uint64_t alloc, uint64_t size, struct link *l)
+                       uint32_t count, uint32_t flags, uint64_t alloc, uint64_t size, uint32_t tag, struct link *l)
 {
     uint8_t ns=name_space(units,count); uint16_t alias[12]; uint32_t an=0;
     l->count=0;
     if (ns==1) TRY(short_generate(x,units,count,alias,&an));
     uint8_t *fn=v->sd; uint32_t len=filename_build(fn,dir,v->now,alloc,size,flags,units,count,ns);
+    put32(fn+60,tag);
     l->entry[0]=v->sd+1024; entry_build(l->entry[0],ref,fn,len); l->count=1;
     if (!an) return 0;
-    len=filename_build(fn,dir,v->now,alloc,size,flags,alias,an,2);
+    len=filename_build(fn,dir,v->now,alloc,size,flags,alias,an,2); put32(fn+60,tag);
     l->entry[1]=v->sd+3072; entry_build(l->entry[1],ref,fn,len); l->count=2;
     return 0;
 }
@@ -4663,7 +4920,7 @@ static int link_finish(struct ntfs_ro *v, uint64_t ref, uint64_t dir, const stru
     int r=0;
     if (added) {
         r=ix_open(v,&x,dir);
-        for (uint32_t i=added;!r && i>0;i--) { r=ix_remove_ref(&x,link_name(l,i-1),ref); if (r==-NTFS_RO_ENOENT) r=0; }
+        for (uint32_t i=added;!r && i>0;i--) { r=ix_remove_ref(&x,link_name(l,i-1),ref,0); if (r==-NTFS_RO_ENOENT) r=0; }
         if (!r) r=dir_touch_store(v,dir);
         if (!r) r=wflush(v);
     }
@@ -5036,7 +5293,7 @@ int ntfs_rw_create(struct ntfs_ro *v, const struct ntfs_ro_node *dir, const char
     if (packed) flags|=0x800u;
     /* Review fixes 2: the names and their index room first (the record
      * number is filled in below), then the record under the journal. */
-    struct link l; TRY(names_build(v,&x,dir->reference,0,units,count,flags|(is_dir ? 0x10000000u : 0),0,0,&l));
+    struct link l; TRY(names_build(v,&x,dir->reference,0,units,count,flags|(is_dir ? 0x10000000u : 0),0,0,0,&l));
     uint32_t sdh=sd_hash(v->sd2,clen);
     TRY(names_prepare(&x,&l,0));
     if (sd_hash(v->sd2,clen)!=sdh) {
@@ -5044,7 +5301,7 @@ int ntfs_rw_create(struct ntfs_ro *v, const struct ntfs_ro_node *dir, const char
          * descriptor again (it reuses v->sd), then the names. */
         TRY(ix_open(v,&x,dir->reference));
         TRY(sd_parent(v,dir->reference,v->dirrec,&plen)); TRY(sd_inherit(v,plen,is_dir,&clen));
-        TRY(names_build(v,&x,dir->reference,0,units,count,flags|(is_dir ? 0x10000000u : 0),0,0,&l));
+        TRY(names_build(v,&x,dir->reference,0,units,count,flags|(is_dir ? 0x10000000u : 0),0,0,0,&l));
     }
     undo_begin(v);
     uint64_t number; uint16_t seq; uint32_t doff=0; e=mft_alloc(v,&number,&seq);
@@ -5413,6 +5670,9 @@ int ntfs_rw_remove(struct ntfs_ro *v, const struct ntfs_ro_node *dir, const char
     TRY(file_open_rw(v,ref));
     bool is_dir=(u16(v->filerec+22)&2)!=0;
     if (is_dir) { bool empty; TRY(ix_empty(v,ref,&empty)); if (!empty) return ENOTEMPTY_; }
+    /* fx-ntfsbeta: the $O and $R keys, while the file is whole. */
+    struct xkeys xk; TRY(xkeys_read(v,ref,&xk));
+    TRY(file_open_rw(v,ref));
     TRY(ensure_dirty(v));
     struct ix x; TRY(ix_open(v,&x,dir->reference));
     /* Review fixes 2: until the record leaves use (or, with links left, is
@@ -5445,6 +5705,13 @@ int ntfs_rw_remove(struct ntfs_ro *v, const struct ntfs_ro_node *dir, const char
         }
     }
     if (e && !gone) return names_undo(v,ref,dir->reference,e);
+    if (gone && (xk.oid_set || xk.tag_set)) {
+        /* fx-ntfsbeta: the file is gone; its $Extend index entries follow
+         * (after a failure, the bits of the failed index edit are dropped
+         * as sec_unenter does). */
+        if (e) v->ixbits_dirty=false;
+        int r=xkeys_unindex(v,ref,&xk); if (r && !e) e=r;
+    }
     if (e) v->keep_dirty=true; /* the file is gone; what it held is chkdsk's to reclaim */
     return e;
 }
@@ -5553,7 +5820,7 @@ static void rename_undo(struct ntfs_ro *v, uint64_t ref, uint64_t from, uint64_t
     struct ix x; uint32_t lost=0;
     v->ixbits_dirty=false; v->undo.state=UNDO_FROZEN;
     int e=ix_open(v,&x,to);
-    for (uint32_t i=l->count;!e && i>0;i--) { e=ix_remove_ref(&x,link_name(l,i-1),ref); if (e==-NTFS_RO_ENOENT) e=0; }
+    for (uint32_t i=l->count;!e && i>0;i--) { e=ix_remove_ref(&x,link_name(l,i-1),ref,0); if (e==-NTFS_RO_ENOENT) e=0; }
     if (!e) e=dir_touch_store(v,to);
     if (!e) e=wflush(v);
     if (e) {
@@ -5570,6 +5837,22 @@ static void rename_undo(struct ntfs_ro *v, uint64_t ref, uint64_t from, uint64_t
     if (!e) e=dir_touch_store(v,from);
     if (!e) e=wflush(v);
     if (e || lost) { v->ixbits_dirty=false; v->keep_dirty=true; }
+}
+/* fx-ntfsbeta: the reparse tag a reparse point's $FILE_NAME carries at
+ * offset 60 (FILE_NAME_ATTR reparse_point_tag; libntfs-3g inode.c
+ * ntfs_inode_sync_file_name and Windows fill it, Linux v6.12 fs/ntfs3
+ * ni_update_parent leaves it 0, "TODO: Fill reparse info"). fx-ntfsreparse
+ * (review L6): read from $REPARSE_POINT wherever it lives, resident or not,
+ * in the base record or an extension (xkeys_read, as the delete reads it for
+ * $Extend\$Reparse), so a renamed junction whose reparse data went
+ * non-resident keeps its tag in its names. v->filerec is reloaded. */
+static int rename_tag(struct ntfs_ro *v, uint64_t ref, uint32_t flags, uint32_t *tag)
+{
+    *tag=0;
+    if (!(flags&0x400)) return 0;
+    struct xkeys xk; TRY(xkeys_read(v,ref,&xk));
+    if (xk.tag_set) *tag=xk.tag;
+    return file_open_rw(v,ref);
 }
 int ntfs_rw_rename(struct ntfs_ro *v, const struct ntfs_ro_node *from_dir, const char *from,
                    const struct ntfs_ro_node *to_dir, const char *to)
@@ -5596,12 +5879,13 @@ int ntfs_rw_rename(struct ntfs_ro *v, const struct ntfs_ro_node *from_dir, const
     /* The new name: sizes from the data attribute, flags from $STANDARD_INFORMATION. */
     uint64_t alloc=0,size=0; uint32_t off, flags=0;
     if (!rec_attr(v->filerec,0x10,"",&off)) flags=u32(v->filerec+off+u16(v->filerec+off+20)+32)&FN_DUP_FLAGS;
+    uint32_t tag; TRY(rename_tag(v,ref,flags,&tag));
     if (!is_dir) TRY(data_sizes(v,ref,v->filerec,&alloc,&size));
     /* Review fixes 2: link first, then unlink (ntfs-3g ntfs_fuse_rename):
      * the new names get their index room, then the record and the index
      * entries (link_add, taken back entirely on failure); only a complete
      * new link lets the old one go. */
-    struct link l; TRY(names_build(v,&x,td,ref,tu,tc,flags|(is_dir ? 0x10000000u : 0),alloc,size,&l));
+    struct link l; TRY(names_build(v,&x,td,ref,tu,tc,flags|(is_dir ? 0x10000000u : 0),alloc,size,tag,&l));
     TRY(names_prepare(&x,&l,names_reserve(v,&l)));
     TRY(file_open_rw(v,ref));
     TRY(link_add(v,ref,td,&l));
@@ -5639,6 +5923,36 @@ int ntfs_rw_set_attributes(struct ntfs_ro *v, const struct ntfs_ro_node *n, uint
     si_touch(v,v->filerec,false);
     TRY(record_store(v,n->reference&REF_MASK,v->filerec));
     return pending_add(v,n->reference);
+}
+/* fx-ntfsbeta round 2: the volume label, $VOLUME_NAME (0x60) of $Volume:
+ * resident UTF-16LE without a terminator, at most 0x100 bytes ($AttrDef;
+ * libntfs-3g 2026.9.28 volume.c ntfs_volume_rename, ERANGE past it; Linux
+ * v6.12 fs/ntfs3 fsntfs.c ntfs_set_label, NTFS_LABEL_MAX_LENGTH). Both keep
+ * the attribute, zero-length for no label, and add it when absent, so this
+ * does too. Windows accepts at most 32 characters (Microsoft's LABEL reference;
+ * SetVolumeLabel; MAXIMUM_VOLUME_LABEL_LENGTH of the VPB): the caller
+ * enforces that, the engine the on-disk bound. The dirty flag is durable
+ * first; record 3 and its $MFTMirr copy are written with a barrier between
+ * them, as the dirty flag itself is (volume_flag). */
+int ntfs_rw_set_label(struct ntfs_ro *v, const uint16_t *units, uint32_t count)
+{
+    RW_CHECK(v); if (count>NTFS_RW_LABEL_UNITS || (count && !units)) return -NTFS_RO_EINVAL;
+    uint8_t value[NTFS_RW_LABEL_UNITS*2];
+    for (uint32_t i=0;i<count;i++) put16(value+i*2,units[i]);
+    TRY(ensure_dirty(v));
+    TRY(record_read(v,v->volume_ref,v->auxrec,true));
+    const uint8_t *list; TRY(find_attr(v->auxrec,0x20,"",0,false,&list));
+    if (list) return UNSUP; /* $Volume never has an attribute list (Windows, mkntfs) */
+    uint32_t off; int e=rec_attr(v->auxrec,0x60,"",&off);
+    if (e==-NTFS_RO_ENOENT) TRY(attr_add_resident(v,v->auxrec,0x60,"",value,count*2,0,&off));
+    else {
+        TRY(e);
+        const uint8_t *a=v->auxrec+off;
+        if (a[8] || u16(a+20)<24 || u16(a+20)>u32(a+4)) return IO; /* must be resident (ntfs-3g) */
+        TRY(attr_set_value(v,v->auxrec,off,value,count*2));
+    }
+    TRY(record_store_ordered(v,3,v->auxrec,false,true));
+    return wflush(v);
 }
 /* ---- fx-ntfswrite round 3: compressing and uncompressing in place -----
  * What Windows does for FSCTL_SET_COMPRESSION (COMPACT /C and /U, the

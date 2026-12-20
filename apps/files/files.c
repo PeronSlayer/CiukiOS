@@ -244,11 +244,13 @@ static void areatest_point_publish(struct files_main *m)
     p.serial=++serial;p.checksum=at_point_checksum(&p);
     if(pwrite(areatest_point_fd,&p,sizeof(p),0)==sizeof(p))previous=p;
 }
-/* A standalone sheet's hidden transport closes when its last dialog and worker request end. */
+/* A standalone sheet's hidden transport closes when its last dialog and worker request end. fx-win16beta round 3: the
+ * Format dialog alone (--format=X:) also waits for its pending open and its disk worker. */
 static int property_window_idle(struct files_main *m)
 {
-    if (!m->app.property_standalone) return 0;
-    if (!du_dialog_id(&m->ui) && !m->app.property_request[0] &&
+    if (!m->app.property_standalone && !m->app.format_standalone) return 0;
+    int format_busy=m->app.format_standalone && (m->app.format_request || m->app.disk_pending || files_disk_busy(&m->app));
+    if (!du_dialog_id(&m->ui) && !m->app.property_request[0] && !format_busy &&
         !m->app.loading && !m->app.job_active && !m->app.reading) close_window(&m->app);
     return 1;
 }
@@ -284,7 +286,9 @@ static void window_size(int *w, int *h)
     else { *w = 620; *h = 380; }
 }
 
-static int media_label(unsigned drive,char out[33])
+/* fx-ntfsbeta round 2: the whole label (the records' long_label: an NTFS
+ * label has up to 32 characters, 96 UTF-8 bytes; it was cut at 11 or 32). */
+static int media_label(unsigned drive,char out[FILES_LABEL])
 {
     out[0]=0;
     struct ciuki_media_volume v={.version=CIUKI_MEDIA_VERSION,.size=sizeof(v),.drive=drive};
@@ -294,18 +298,18 @@ static int media_label(unsigned drive,char out[33])
         struct ciuki_media_label r={.version=CIUKI_MEDIA_VERSION,.size=sizeof(r),.drive=drive};
         fd=open("/dev/media",O_RDONLY|O_CLOEXEC); if (fd<0) return -errno;
         int e=ciuki_devctl(fd,MEDIA_GET_LABEL,&r,sizeof(r)) ? -errno : 0; close(fd);
-        if (!e) snprintf(out,33,"%s",r.label);
+        if (!e) snprintf(out,FILES_LABEL,"%s",r.long_label);
         return e;
     }
     if (result || !v.flags) return -1;
     char label[33];
-    if (!ap_drive_label(fm_native_vfs(),drive,label) && label[0]) memcpy(out,label,33);
-    else memcpy(out,v.label,33);
+    if (!ap_drive_label(fm_native_vfs(),drive,label) && label[0]) snprintf(out,FILES_LABEL,"%.32s",label);
+    else snprintf(out,FILES_LABEL,"%s",v.long_label);
     return 0;
 }
 /* fx-autorun: the label (AUTORUN.INF label=, else the volume label) and the
  * AutoPlay verb's launch record of a mounted removable/optical drive. */
-static int media_autoplay(unsigned drive,char out[33],int *autoplay,struct desk_launch_record *record)
+static int media_autoplay(unsigned drive,char out[FILES_LABEL],int *autoplay,struct desk_launch_record *record)
 {
     out[0]=0; *autoplay=0;
     if (drive==2) return media_label(drive,out);
@@ -315,9 +319,10 @@ static int media_autoplay(unsigned drive,char out[33],int *autoplay,struct desk_
     if (result || !v.flags) return media_label(drive,out);
     struct ap_drive_info *info=calloc(1,sizeof(*info)); if (!info) return -ENOMEM;
     if (!ap_drive_info(fm_native_vfs(),drive,info)) {
-        memcpy(out,info->label[0] ? info->label : v.label,33);
+        if (info->label[0]) snprintf(out,FILES_LABEL,"%.32s",info->label);
+        else snprintf(out,FILES_LABEL,"%s",v.long_label);
         if (info->run_kind==1 || info->run_kind==2) { *autoplay=1; *record=info->record; }
-    } else memcpy(out,v.label,33);
+    } else snprintf(out,FILES_LABEL,"%s",v.long_label);
     free(info); return 0;
 }
 /* No root listing/content read on unchanged media polls. Native lookup is
@@ -329,7 +334,7 @@ static int media_label_key(unsigned drive,struct files_label_key *key)
     int fd=open("/dev/media",O_RDONLY|O_CLOEXEC); if (fd<0) return -errno;
     int result=ciuki_devctl(fd,MEDIA_GET_VOLUME,&v,sizeof(v)); close(fd);
     if (result || !v.flags) return -1;
-    memcpy(key->volume,v.label,33); key->volume[32]=0;
+    snprintf(key->volume,sizeof(key->volume),"%s",v.long_label);
     const struct fm_vfs *fs=fm_native_vfs();
     char path[32]; snprintf(path,sizeof(path),"/mnt/%c/autorun.inf",'a'+drive);
     struct fm_meta meta={0};
@@ -457,6 +462,8 @@ static int media_image(int write,struct ciuki_floppy_image *r,void *buffer)
     close(fd); return e;
 }
 static int native_private_entry(struct ciuki_dosvm_private_entry *);
+static int native_link(const char *path,struct ciuki_file_link *link)
+{ return fm_dos_path(path) ? -EINVAL : ciuki_file_link(path,link) ? -errno : 0; }
 static int native_info(const char *path,struct ciuki_file_info *info)
 {
     if (!fm_dos_path(path)) return ciuki_file_info_get(path,info) ? -errno : 0;
@@ -479,19 +486,21 @@ static int native_attributes(const char *path,uint32_t attributes)
  * time (system call 98, CIUKI_FILE_INFO_COMPRESSION_STEP). */
 static int native_compression_step(const char *path,struct ciuki_compression_step *step)
 { return ciuki_compression_step(path,step) ? -errno : 0; }
-static int native_volume_label(unsigned drive,char out[33])
+static int native_volume_label(unsigned drive,char out[FILES_LABEL])
 {
     struct ciuki_media_label r={.version=CIUKI_MEDIA_VERSION,.size=sizeof(r),.drive=drive};
     int fd=open("/dev/media",O_RDONLY|O_CLOEXEC); if (fd<0) return -errno;
     int e=ciuki_devctl(fd,MEDIA_GET_LABEL,&r,sizeof(r)) ? -errno : 0; close(fd);
-    if (!e) snprintf(out,33,"%s",r.label);
+    if (!e) snprintf(out,FILES_LABEL,"%s",r.long_label);
     return e;
 }
+/* fx-ntfsbeta round 2: the label goes in long_label; the kernel applies the
+ * volume's rules (FAT: 11 characters, upper case; NTFS: 32, case kept). */
 static int native_label(unsigned drive,const char *label)
 {
-    struct ciuki_media_label r={.version=CIUKI_MEDIA_VERSION,.size=sizeof(r),.drive=drive};
-    if (strlen(label)>CIUKI_MEDIA_LABEL_MAX) return -EINVAL;
-    strcpy(r.label,label);
+    struct ciuki_media_label r={.version=CIUKI_MEDIA_VERSION,.size=sizeof(r),.drive=drive,.flags=CIUKI_MEDIA_LABEL_LONG};
+    if (strlen(label)>=sizeof(r.long_label)) return -EINVAL;
+    strcpy(r.long_label,label);
     int fd=open("/dev/media",O_RDONLY|O_CLOEXEC); if (fd<0) return -errno;
     int e=ciuki_devctl(fd,MEDIA_SET_LABEL,&r,sizeof(r)) ? -errno : 0; close(fd); return e;
 }
@@ -572,6 +581,7 @@ struct files_request {
     int documents_properties, cleanup_drive, presentation, network_drive, disk_tool, disk_tool_drive, builtin, zip_drop_move;
     int host_fd, spare_base, spare_count;   /* fx-filesresident: --host-fds, the inherited connection and spares */
     int host_only;   /* fx-uiperf round 2 (D2): --host-only, the resident Files started at session idle, no window yet */
+    int format_drive; unsigned format_options;   /* fx-win16beta round 3: --format=X: (disk_tools.h), -1 without it */
     const char *network_password, *shell_path, *open_document, *select_target, *zip_drop_archive;
     const char *builtin_program, *builtin_argument, *builtin_label, *path, *property;
     char **shell_paths; unsigned shell_count;
@@ -582,15 +592,16 @@ struct files_request {
 static void files_request_init(struct files_request *r)
 {
     memset(r,0,sizeof(*r));
-    r->channel=3; r->cleanup_drive=-1; r->disk_tool=FM_TOOL_NONE; r->disk_tool_drive=-1;
+    r->channel=3; r->cleanup_drive=-1; r->disk_tool=FM_TOOL_NONE; r->disk_tool_drive=-1; r->format_drive=-1;
     r->builtin_argument=""; r->path=FM_COMPUTER;
 }
 static int files_window_properties(struct files_main *m,const struct files_request *r)
 {
     m->app.user=m;
     m->app.property_standalone=r->property || r->bin_properties || r->documents_properties;
-    m->ui.dialog_only=m->app.property_standalone;
-    return m->app.property_standalone ? detach_window(&m->app) : 0;
+    m->app.format_standalone=r->format_drive>=0;   /* fx-win16beta round 3: the Format dialog alone */
+    m->ui.dialog_only=m->app.property_standalone || m->app.format_standalone;
+    return m->ui.dialog_only ? detach_window(&m->app) : 0;
 }
 /* main's argument rules. routed: a request the desktop sent to the resident process, which never changes
  * process-wide state (--areatest-undo, --channel-fd and --test are refused there). 0, or 2 for a usage error. */
@@ -616,6 +627,8 @@ static int files_parse(struct files_request *r, int argc, char **argv, int route
         else if (!strncmp(argv[i],"--disk-tool=",12)) {
             if (fm_disk_tool_parse(argv[i],&r->disk_tool,&r->disk_tool_drive)) return 2;
         }
+        /* fx-win16beta round 3: the Format dialog of one drive alone, its outcome the exit status (disk_tools.h) */
+        else if (!strncmp(argv[i],"--format=",9)) { if (r->format_drive>=0 || fm_format_parse(argv[i],&r->format_drive,&r->format_options)) return 2; }
         else if (!strcmp(argv[i],"--explore") || !strcmp(argv[i],"--open")) {
             r->presentation=files_presentation_argument(argv[i]);
         }
@@ -691,7 +704,7 @@ static int files_request_plain(const struct files_request *r)
 {
     return !r->mount_path && !r->test && !fm_undo_private && !r->find_target && !r->bin_properties && !r->find && !r->people && !r->computer &&
            !r->dialup && !r->shell_action && !r->folder_options && !r->documents_properties && r->cleanup_drive<0 &&
-           !r->network_drive && r->disk_tool==FM_TOOL_NONE && !r->builtin && !r->property && !r->open_document &&
+           !r->network_drive && r->disk_tool==FM_TOOL_NONE && r->format_drive<0 && !r->builtin && !r->property && !r->open_document &&
            !r->zip_drop_paths && !r->shell_paths && !r->network_password && !r->builtin_program;
 }
 /* Opens the request's window and prepares its contents (main's former body up to du_run). 0, or the exit status. */
@@ -716,7 +729,7 @@ static int files_window_start(struct files_request *r, struct files_main **out)
         if (!r->builtin_program || fm_builtin_source(fm_native_vfs(),r->builtin_source,profile_root_path(),r->builtin_program,r->builtin_argument,r->builtin_label)) return 2;
         r->property=r->builtin_source;
     }
-    if (r->disk_tool) r->path=FM_COMPUTER;
+    if (r->disk_tool || r->format_drive>=0) r->path=FM_COMPUTER;
     if (r->property) { if (r->property[0]!='/' || fm_parent(r->property_parent,r->property)) return 2; r->path=r->property_parent; }
     const char *path=r->path;
     int test=r->test;
@@ -760,7 +773,7 @@ static int files_window_start(struct files_request *r, struct files_main **out)
     a->zip_stage=files_zip_stage;   /* fx-explorerperf round 2: Copy, Copy To and drag out of a compressed folder */
     a->zip_update=files_zip_update; /* fx-explorerperf round 5: writable compressed folders */
     a->progress_delay_ns=1000000000ull;   /* fx-extractprogress: Explorer shows a progress dialog after about a second */
-    a->file_info=native_info; a->set_attributes=native_attributes; a->compression_step=native_compression_step; a->set_label=native_label; a->volume_label=native_volume_label; a->version_info=fm_native_version;
+    a->file_info=native_info; a->file_link=native_link; a->set_attributes=native_attributes; a->compression_step=native_compression_step; a->set_label=native_label; a->volume_label=native_volume_label; a->version_info=fm_native_version;
     a->dos_profile_read=native_dos_profile; a->dos_profile_write=native_dos_profile_save; a->dos_update=native_dos_update;
     a->dos_version=native_dos_version;
     a->dos_usage=native_dos_usage; a->set_dos_usage=native_set_dos_usage;
@@ -787,6 +800,9 @@ static int files_window_start(struct files_request *r, struct files_main **out)
     if (files_setup(a, &m->ui, browser_fs, path)) { du_window_destroy(&m->window); free(m); return 1; }
     if (r->cleanup_drive>=2) { a->disk_drive=r->cleanup_drive; a->disk_pending=1; }
     a->disk_tool_request=r->disk_tool; a->disk_tool_drive=r->disk_tool_drive;
+    if (r->format_drive>=0) {   /* fx-win16beta round 3: cancelled until a format completes or fails */
+        a->format_request=1; a->format_drive=r->format_drive; a->format_options=r->format_options; a->format_result=FM_FORMAT_CANCEL;
+    }
     if (r->documents_properties) files_documents_properties(a);
     if (r->shell_action) files_shell_action(a,r->shell_action,r->shell_path);
     if (r->zip_drop_paths) {
@@ -1059,6 +1075,10 @@ int main(int argc, char **argv)
         }
         r = du_run(&m->window, idle, &m->app);
         if (m->window.error) r=-1;
+        /* fx-win16beta round 3: --format=X: ends with its outcome (disk_tools.h); a desktop connection lost before any
+         * format is an error, not a cancellation */
+        int format=m->app.format_standalone ? (r<0 && m->app.format_result==FM_FORMAT_CANCEL ? FM_FORMAT_ERROR : m->app.format_result) : -1;
+        if (format>=0) fprintf(stderr,"[files] format drive=%c result=%d\n",'A'+m->app.format_drive,format);
         if(areatest_point_fd>=0) {close(areatest_point_fd);unlink(areatest_point_path);areatest_point_fd=-1;}
         /* The former order: the icon worker wakes the window's completion, so it stops before the window goes. */
         files_destroy(&m->app);
@@ -1067,6 +1087,7 @@ int main(int argc, char **argv)
         du_file_icons_stop();
         du_window_destroy(&m->window);
         free(m);
+        if (format>=0) return format;
         return r < 0 ? 1 : 0;
     }
     fm_network_shutdown();

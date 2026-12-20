@@ -103,6 +103,7 @@ enum { PCP_SPACE_IO = 1, PCP_SPACE_MEM = 2 };
 bool pcp_space_busy(unsigned type, uint64_t start, uint64_t end, uint64_t *next);
 int pcp_space_claim(unsigned type, uint64_t start, uint64_t end, const char *owner);
 void pcp_space_release(int handle);
+bool pcp_space_lease(int handle,int *claim,uint32_t *generation);
 /* The lowest memory address a PCI window may take (Linux PCIBIOS_MIN_MEM:
  * the start of the largest e820 gap below 4 GiB). */
 uint64_t pcp_min_mem(void);

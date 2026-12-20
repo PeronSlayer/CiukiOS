@@ -8,6 +8,8 @@ void *fw_inventory_storage(size_t bytes);
 void *fw_inventory_storage(size_t bytes) { return calloc(1, bytes); }
 #include <string.h>
 #include "runtime.h"
+#include "device.h"
+#include "../ndis/firmware_resources.h"
 #include <ciuki/registry.h>
 #include <ciuki/apm_ports.h>
 #include <ciuki/backlight.h>
@@ -22,6 +24,16 @@ static void *irq_context;
 static bool finish_safe, finish_called, driving_off, off_driven, driving_sleep, sleep_driven;
 static unsigned vectors,vector_finishes,checkpoints;
 static unsigned sleep_state=1;
+static bool driving_isa,isa_driven;
+static unsigned isa_id;
+static unsigned firmware_notices,firmware_origin,firmware_source,firmware_event;
+bool ndis_installed_firmware_notify(unsigned origin,unsigned source,unsigned event)
+{
+    /* Production callbacks only enqueue CM work. They must not synchronously
+     * stop a driver or wait for firmware_isa_apply on this ACPI worker. */
+    assert(!fw_interrupt);firmware_notices++;firmware_origin=origin;firmware_source=source;firmware_event=event;
+    return strcmp(scenario,"isa-eject-veto")!=0;
+}
 static bool repeat_more = true;
 static unsigned ec_step;
 static uint8_t ec_address, ec_value = 1, ec_command, ec_reply;
@@ -37,7 +49,23 @@ static bool retired_uncertain;
 bool registry_valid(int h, gen_t gen)
 { return h >= 0 && (unsigned)h < lease_count && leases[h].generation == gen && leases[h].state == RS_ACTIVE; }
 const struct resource *registry_get(unsigned h) { return h < lease_count ? &leases[h] : NULL; }
+int registry_claim(enum res_type type,uint32_t a,uint32_t end,const char *owner,bool share)
+{
+    assert(type==RES_PORT && end>a && !share && !strcmp(owner,"acpi-config"));
+    for(unsigned i=0;i<lease_count;i++) if(leases[i].state!=RS_RELEASED && a<leases[i].end && end>leases[i].start) return -16;
+    assert(lease_count<16);unsigned h=lease_count++;
+    leases[h]=(struct resource){type,a,end,owner,h+1,RS_CLAIMED,false};return (int)h;
+}
+int registry_activate(int h,gen_t gen)
+{ assert(h>=0 && (unsigned)h<lease_count && leases[h].generation==gen);leases[h].state=RS_ACTIVE;return 0; }
+int registry_quiesce(int h,gen_t gen,registry_idle_proof_fn proof)
+{ assert(registry_valid(h,gen) && proof(h,gen));leases[h].state=RS_QUIESCING;return 0; }
+int registry_release(int h,gen_t gen)
+{ assert(leases[h].generation==gen && (leases[h].state==RS_QUIESCING || leases[h].state==RS_CLAIMED));leases[h].state=RS_RELEASED;return 0; }
+int registry_quarantine(int h,gen_t gen)
+{ assert(leases[h].generation==gen);leases[h].state=RS_QUARANTINED;return 0; }
 unsigned pci_count(void) { return 0; }
+unsigned registry_count(void) { return lease_count; }
 const struct pci_func *pci_get(unsigned n) { (void)n; return NULL; }
 static void *allocate(size_t n)
 { size_t *p = calloc(1,n+16); if (!p) return NULL; *p=n; live+=n; allocation_count++; return p+2; }
@@ -50,6 +78,11 @@ static uint64_t clock100ns(void) { return now; }
 static void pause_ms(uint32_t ms)
 {
     now += ms ? (uint64_t)ms*10000 : 1;
+    if(driving_isa && !isa_driven) {
+        isa_driven=true;
+        assert(firmware_isa_apply(isa_id,NULL)==-16); /* another caller cannot overwrite a queued operation */
+        fw_isa_poll();
+    }
     if (driving_sleep && !sleep_driven) {
         sleep_driven=true;
         assert(acpi_power_off_owned()==-16 && acpi_power_standby_owned()==-16);
@@ -171,6 +204,133 @@ static void fire(void)
 { assert(irq_fn); fw_interrupt=true; (void)irq_fn(irq_context); fw_interrupt=false; }
 static void repeat(void *arg)
 { (void)arg; callbacks++; if (repeat_more) assert(!AcpiOsExecute(OSL_NOTIFY_HANDLER,repeat,NULL)); }
+static int isa_request(unsigned operation)
+{
+    driving_isa=true;isa_driven=false;
+    int result=operation==1?firmware_isa_requery(isa_id):operation==2?firmware_isa_eject(isa_id):
+        operation==3?firmware_isa_eject_failed(isa_id):operation==4?firmware_isa_requery(FIRMWARE_ISA_ALL):
+        firmware_isa_restore_inactive(isa_id);
+    driving_isa=false;return result;
+}
+static bool isa_lifecycle(void)
+{
+    bool arrival=!strcmp(scenario,"isa-arrival"),check=!strcmp(scenario,"isa-check"),bus=!strcmp(scenario,"isa-bus"),
+        remove=!strcmp(scenario,"isa-remove"),native=!strcmp(scenario,"isa-eject-native"),addressed=!strcmp(scenario,"isa-eject-addressed"),
+        swallowed=!strcmp(scenario,"isa-eject-readback"),dock=!strcmp(scenario,"isa-eject-dock"),
+        eject=!strcmp(scenario,"isa-eject") || native || addressed || swallowed || dock,veto=!strcmp(scenario,"isa-eject-veto"),
+        inactive=!strcmp(scenario,"isa-inactive"),nodis=!strcmp(scenario,"isa-no-disable");
+    if(!arrival && !check && !bus && !remove && !eject && !veto && !inactive && !nodis) return false;
+    ACPI_HANDLE h;assert(!AcpiGetHandle(ACPI_ROOT_OBJECT,"\\_SB.IRDA",&h));
+    struct ndis_cm_requirements q;struct ndis_cm_assignment original,a,current;
+    uint32_t sta;
+    if(arrival) {
+        assert(firmware_isa_resources(isa_id,&q,&current)==-19);
+        assert(!fw_eval(h,"BACK",NULL,NULL));fw_power_poll();
+        assert(firmware_notices==1 && firmware_origin==NDIS_ISA_ACPI && firmware_source==FIRMWARE_ISA_ALL && firmware_event==FIRMWARE_ISA_CHECK);
+        assert(!isa_request(4));assert(!firmware_isa_resources(isa_id,&q,&current) && current.count==4);
+        assert(!firmware_isa_original_resources(isa_id,&original) && ndis_fw_same(&original,&current));
+    } else {
+        assert(!firmware_isa_resources(isa_id,&q,&original) && original.count==4);
+        a=original;a.item[0].start=0x3f8;a.item[1].start=5;
+        driving_isa=true;isa_driven=false;assert(!firmware_isa_apply(isa_id,&a));driving_isa=false;
+        if(inactive || nodis) {
+            int result=isa_request(0);assert(result==(nodis?-95:0));
+            assert(!fw_integer(h,"_STA",&sta) && sta==(nodis?15u:13u));
+            assert(!firmware_isa_resources(isa_id,&q,&current) && current.count==(nodis?4u:0u));
+        } else {
+            assert(!fw_eval(h,remove?"GONE":eject || veto?"NEJT":bus?"NBUS":"NCHK",NULL,NULL));
+            fw_power_poll();
+            assert(firmware_notices==1 && firmware_origin==NDIS_ISA_ACPI && firmware_source==(bus?FIRMWARE_ISA_ALL:isa_id));
+            assert(firmware_event==(eject || veto?FIRMWARE_ISA_EJECT:FIRMWARE_ISA_CHECK));
+            if(eject || veto) {
+                ACPI_HANDLE dep;assert(!AcpiGetHandle(ACPI_ROOT_OBJECT,"\\_SB.DEP0",&dep));
+                assert(firmware_isa_affected(fw_isa_inventory_id(dep),isa_id));
+                assert(!fw_integer(h,"_STA",&sta) && sta==15); /* callback never ejects inline */
+                if(veto) {
+                    assert(!fw_integer(h,"OSTV",&sta) && sta==1);
+                    assert(!isa_request(3));assert(!fw_integer(h,"_STA",&sta) && sta==15);
+                } else {
+                    assert(!isa_request(0));
+                    if(native) { unsigned i=lease_count++;assert(i<16);leases[i]=(struct resource){RES_PORT,0x130,0x138,"native-owner",i+1,RS_ACTIVE,false}; }
+                    assert(isa_request(2)==(native || addressed?-95:swallowed?-5:0));
+                    assert(!fw_integer(h,"OSTV",&sta) && sta==(native || addressed?0x83u:swallowed?1u:0u));
+                    if(native || addressed || swallowed) assert(!fw_integer(h,"_STA",&sta) && sta==13); /* no false physical-eject success */
+                    else {
+                        assert(!fw_integer(h,"LCKV",&sta) && !sta);
+                        if(dock) assert(!fw_integer(h,"DCKV",&sta) && !sta);
+                        assert(firmware_isa_resources(isa_id,&q,&current)==-19);
+                    }
+                }
+            } else {
+                assert(!isa_request(bus?4:1));
+                if(remove) {
+                    assert(firmware_isa_resources(isa_id,&q,&current)==-19);
+                    assert(!isa_request(0)); /* _STA confirms no decoding; no missing device write */
+                } else {
+                    assert(!firmware_isa_resources(isa_id,&q,&current) && ndis_fw_same(&current,&a));
+                    driving_isa=true;isa_driven=false;assert(!firmware_isa_apply(isa_id,NULL));driving_isa=false;
+                    assert(!firmware_isa_resources(isa_id,&q,&current) && ndis_fw_same(&current,&original));
+                }
+            }
+        }
+        assert(!firmware_isa_original_resources(isa_id,&current) && ndis_fw_same(&original,&current));
+    }
+    printf("PASS ACPI ISA %s: real Notify delivery, deferred CM event, retained identity/restore facts, requery/eject/inactive verification\n",scenario);
+    return true;
+}
+static void isa_resources(void)
+{
+    struct ciuki_firmware_page page={.version=CIUKI_FIRMWARE_VERSION,.size=sizeof(page)};
+    do {
+        assert(!firmware_inventory_page(&page));
+        for(unsigned i=0;i<page.count;i++) if(!strcmp(page.records[i].hid,"SMCF010")) {
+            isa_id=page.records[i].id;
+            if(!strcmp(scenario,"isa-disabled")) assert(!page.records[i].resource_count && page.records[i].state!=CIUKI_FIRMWARE_UNSUPPORTED);
+        }
+        page.cursor=page.next;
+    } while(page.cursor);
+    assert(isa_id);
+    if(isa_lifecycle()) return;
+    struct ndis_cm_requirements q;struct ndis_cm_assignment boot,a;
+    assert(!firmware_isa_resources(isa_id,&q,&boot) && q.configs==1);
+    assert(boot.count==(!strcmp(scenario,"isa-disabled")?0:4));
+    uint32_t problem;const char *why;
+    assert(ndis_cm_allocate(&q,NULL,NULL,NULL,&a,&problem,&why));
+    a.item[0].start=0x3f8;a.item[1].start=5;
+    if(!strcmp(scenario,"isa-conflict")) {
+        unsigned h=lease_count++;assert(h<16);leases[h]=(struct resource){RES_PORT,0x2e,0x30,"native-owner",h+1,RS_ACTIVE,false};
+    }
+    if(!strcmp(scenario,"isa-shape")) a.count--; /* descriptor count must remain exact */
+    driving_isa=true;isa_driven=false;
+    int result=firmware_isa_apply(isa_id,&a);
+    driving_isa=false;
+    if(!strcmp(scenario,"isa-readback") || !strcmp(scenario,"isa-timeout") || !strcmp(scenario,"isa-conflict")) {
+        assert(result==(!strcmp(scenario,"isa-timeout")?-110:!strcmp(scenario,"isa-conflict")?-13:-5));
+        if(!strcmp(scenario,"isa-conflict")) assert(!io[0x2e] && !io[0x2f]);
+        /* Unknown hardware state stays held, not a fabricated success. */
+        driving_isa=true;isa_driven=false;
+        assert(firmware_isa_apply(isa_id,&a)==-5);driving_isa=false;
+    } else if(!strcmp(scenario,"isa-shape")) assert(result==-22);
+    else {
+        assert(!result);
+        if(!strcmp(scenario,"isa-ports")) {
+            assert(io[0x2e]==0x55 && io[0x2f]==0xa5 && !fw_device_port(0x2e,8));
+            for(unsigned i=0;i<lease_count;i++) if(!strcmp(leases[i].owner,"acpi-config")) assert(leases[i].state==RS_RELEASED);
+        }
+        ACPI_HANDLE handle;assert(!AcpiGetHandle(ACPI_ROOT_OBJECT,"\\_SB.IRDA",&handle));
+        uint32_t sta;assert(!fw_integer(handle,"_STA",&sta) && sta==15);
+        driving_isa=true;isa_driven=false;assert(!firmware_isa_apply(isa_id,NULL));driving_isa=false;
+        assert(!fw_integer(handle,"_STA",&sta) && sta==(!strcmp(scenario,"isa-disabled")?13:15));
+        /* Original descriptors and status, rather than a remembered base alone. */
+        assert(!firmware_isa_resources(isa_id,&q,&a) && !memcmp(&a,&boot,sizeof(a)));
+        if(!strcmp(scenario,"isa-ports")) {
+            assert(!fw_device_ports_begin() && fw_device_ports_begin()==-16);
+            assert(fw_device_port(0x2e,8) && fw_device_port(0x2e,16) && fw_device_port(0x2e,32));
+            fw_device_ports_end(true);assert(!fw_device_port(0x2e,8));
+        }
+    }
+    printf("PASS ACPI ISA %s: _PRS allocation, worker serialization, exact _SRS, readback and original-state restore\n",scenario);
+}
 /* fx-3: the T23 keeps ACPI in firmware (SMM owns EC events). After the
  * inventory settles, the ThinkPad volume quirk binds the one EC engine to
  * 62h/66h (legacy): RD_EC/WR_EC of register 30h only, never QR_EC, and a
@@ -340,6 +500,7 @@ int main(int argc, char **argv)
         if (!strcmp(scenario,"t23-legacy") || !strcmp(scenario,"no-crt") || !strcmp(scenario,"rollback")) legacy_quirk();
     } else {
         assert(!s && fw_owned && irq_fn && acpi_power_can_off());
+        if(!strncmp(scenario,"isa-",4)) isa_resources();
         if (!strncmp(scenario,"s4",2) && !strcmp(scenario,"s4-no-bios")) assert(!acpi_power_can_hibernate());
         else if (!strncmp(scenario,"s1",2) || !strncmp(scenario,"s3",2) || !strncmp(scenario,"s4",2)) {
             sleep_state=(unsigned)(scenario[1]-'0');

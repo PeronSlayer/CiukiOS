@@ -203,7 +203,7 @@ static void basics(void)
     CHECK(RegOpenKeyExA(123456,"",0,1,&read_only)==6);
     CHECK(RegCreateKeyExA(W32R_HKLM,"Bad",1,NULL,0,1,NULL,&read_only,NULL)==87);
     CHECK(RegOpenKeyExA(k,"",1,1,&read_only)==87);
-    CHECK(RegSetValueExA(k,"type",0,99,out,1)==87);CHECK(RegSetValueExA(k,"dword",0,4,out,3)==87);
+    CHECK(RegSetValueExA(k,"type",0,65536,out,1)==87);CHECK(RegSetValueExA(k,"dword",0,4,out,3)==87);
     char name[32];uint32_t count=sizeof(name);size=sizeof(out);
     CHECK(!RegEnumValueA(k,0,name,&count,NULL,&type,out,&size));CHECK(!name[0]&&!count&&type==1&&size==5);
     count=sizeof(name);CHECK(RegEnumValueA(k,1,name,&count,NULL,NULL,NULL,NULL)==259);
@@ -1723,6 +1723,33 @@ static void upper_registry(void)
     size=sizeof(buffer);CHECK(!RegGetValueW(k,NULL,L16("Raw"),2,&type,buffer,&size)&&size==8&&weq(buffer,"raw"));
     char ansi[32];size=sizeof(ansi);CHECK(!RegGetValueA(k,NULL,"Name",2,&type,ansi,&size)&&size==6&&!strcmp(ansi,"value"));
     size=sizeof(ansi);CHECK(!RegGetValueA(W32R_HKLM,"Software\\Upper","Path",2,&type,ansi,&size)&&!strcmp(ansi,"C:\\WINDOWS\\x")&&size==13);
+    /* Installer numeric metadata shares this hive. ANSI/Unicode queries keep
+     * raw bytes; ANY must include types without a dedicated RRF_RT_* bit. */
+    /* fx-ndis round 15: REG_LINK (6) is stored as raw data as Windows
+     * stores it in a key not created with REG_OPTION_CREATE_LINK. */
+    const uint32_t numeric_types[]={5,11,6,8,9,10,99,65535};
+    const uint8_t numeric_bytes[]={0xff,0xee,0xdd,0xcc,0xbb,0xaa,0x99,0x88};
+    for(unsigned i=0;i<sizeof(numeric_types)/sizeof(numeric_types[0]);i++) {
+        uint32_t numeric=numeric_types[i],bytes=numeric==5?4:numeric==11?8:numeric==9?0:3;
+        CHECK(!RegSetValueExA(k,"Numeric",0,numeric,numeric_bytes,bytes));
+        size=sizeof(buffer);CHECK(!RegQueryValueExW(k,L16("Numeric"),NULL,&type,(uint8_t *)buffer,&size));
+        CHECK(type==numeric&&size==bytes&&!memcmp(buffer,numeric_bytes,bytes));
+        size=sizeof(ansi);CHECK(!RegQueryValueExA(k,"Numeric",NULL,&type,(uint8_t *)ansi,&size));
+        CHECK(type==numeric&&size==bytes&&!memcmp(ansi,numeric_bytes,bytes));
+        size=sizeof(buffer);CHECK(!RegGetValueW(k,NULL,L16("Numeric"),0xffff,&type,buffer,&size));
+        CHECK(type==numeric&&size==bytes&&!memcmp(buffer,numeric_bytes,bytes));
+        size=sizeof(ansi);CHECK(!RegGetValueA(k,NULL,"Numeric",0xffff,&type,ansi,&size));
+        CHECK(type==numeric&&size==bytes&&!memcmp(ansi,numeric_bytes,bytes));
+        memset(buffer,0x5a,sizeof(buffer));type=0xdeadbeef;size=sizeof(buffer);
+        CHECK(RegGetValueW(k,NULL,L16("Numeric"),2,&type,buffer,&size)==1630&&type==0xdeadbeef&&buffer[0]==0x5a5a);
+        if(numeric==11) {
+            size=8;CHECK(!RegGetValueW(k,NULL,L16("Numeric"),0x40,&type,buffer,&size)&&type==11&&size==8);
+            size=7;memset(buffer,0x5a,sizeof(buffer));CHECK(RegGetValueW(k,NULL,L16("Numeric"),0x48,&type,buffer,&size)==234&&size==8&&buffer[0]==0x5a5a);
+        }
+    }
+    CHECK(RegSetValueExA(k,"Numeric",0,5,numeric_bytes,3)==87);
+    CHECK(RegSetValueExW(k,L16("Numeric"),0,11,numeric_bytes,7)==87);
+    CHECK(!RegDeleteValueW(k,L16("Numeric")));
     /* Trees. */
     uint32_t t=0;CHECK(!RegCreateKeyExA(k,"Tree\\A\\B",0,NULL,0,0xf003f,NULL,&t,NULL));CHECK(!RegSetValueExA(t,"v",0,1,(const uint8_t *)"x",2));CHECK(!RegCloseKey(t));
     CHECK(!RegCreateKeyExA(k,"Tree\\C",0,NULL,0,0xf003f,NULL,&t,NULL));CHECK(!RegCloseKey(t));

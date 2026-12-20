@@ -243,6 +243,11 @@ int radeon_kms_owner_prepare(const struct radeon_kms_owner_host *host)
     unsigned int family, flags;
     int e = radeon_kms_identify(host->vendor, host->device, &family, &flags);
     if (e) return e;
+    /* fx-radeonops row 4: an RS100/RS200/RS300 IGP is served by the KMS
+     * provider only (radeon2d never qualifies it natively): this owner keeps
+     * a native 2D layout whose VRAM starts at the aperture, which an IGP's
+     * NB_TOM range is not. */
+    if (flags & RADEON_KMS_FLAG_IGP) return -95;
     o.host = *host;
     if (host->params) o.params = *host->params;
     else radeon_kms_default_params(&o.params);

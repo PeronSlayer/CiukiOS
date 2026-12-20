@@ -1904,7 +1904,10 @@ static int count_step(struct fm_job *j)
         if (f->meta.type == FM_OTHER) return fail(j, -ENOTSUP);
         if (f->meta.attributes & FM_ATTR_VIEW) return fail(j, -EBUSY);
         j->total_items++; t->items++;
-        if (f->meta.type == FM_FILE) {
+        /* fx-ntfsbeta: a reparse-point folder is one item, never entered.
+         * fx-ntfsreparse: a copy enters it (the kernel follows the link). */
+        if (f->meta.type == FM_FILE || (FM_REPARSE_DIR(&f->meta) && j->kind != FM_COPY)) {
+            if (FM_REPARSE_DIR(&f->meta) && j->depth > 1) t->links++;
             j->total_bytes += f->meta.size; t->bytes += f->meta.size;
             free_frame(&j->frames[--j->depth]); return 1;
         }
@@ -2015,11 +2018,28 @@ static int job_step(struct fm_job *j)
             if (j->depth == 1 && j->next == 1) j->property_meta = f->meta;
             if (f->meta.type == FM_FILE) { j->files++; j->bytes += f->meta.size; pop(j); return 1; }
             if (j->depth > 1) j->folders++;
+            if (FM_REPARSE_DIR(&f->meta)) { pop(j); return 1; }   /* fx-ntfsbeta: never entered */
         } else if (j->kind == FM_DELETE && f->meta.type == FM_FILE) {
             JOB_IO(j,r,j->fs.unlink(j->fs.ctx, f->source));
             if (r) return fail(j, r);
             j->files++; pop(j); return 1;
+        } else if (FM_REPARSE_DIR(&f->meta) && j->kind == FM_DELETE) {
+            /* fx-ntfsbeta: a junction is removed as a link, never entered:
+             * its target's files stay, as RemoveDirectory removes a junction
+             * whatever its target holds (Microsoft Learn, RemoveDirectoryW). */
+            JOB_IO(j,r,j->fs.rmdir(j->fs.ctx, f->source));
+            if (r) return fail(j, r);
+            j->folders++; pop(j); return 1;
         } else if (j->kind == FM_COPY || j->kind == FM_MOVE) {
+            /* fx-ntfsreparse: a copy of a junction copies what it points to,
+             * into an ordinary folder, as Windows XP Explorer does (the kernel
+             * follows junctions and symbolic links). A move never enters one:
+             * the copy-and-delete of a move to another volume would delete
+             * the target's files through it (RemoveDirectory acts on the
+             * link only), so a junction inside such a move is refused before
+             * anything is created at the destination; a move by rename (same
+             * volume) still takes it below (fx-ntfsbeta round 2). */
+            if (FM_REPARSE_DIR(&f->meta) && j->kind == FM_MOVE && j->depth > 1) return fail(j, -EOPNOTSUPP);
             JOB_IO(j,r,j->fs.stat_path(j->fs.ctx, f->target, &f->existing));
             f->exists = !r;
             if (f->exists && (f->existing.attributes & FM_ATTR_VIEW)) return fail(j,-EBUSY);
@@ -2051,6 +2071,13 @@ static int job_step(struct fm_job *j)
                 if (r != -EXDEV && r != -EACCES && r != -EPERM &&
                     !(other && (r == -EROFS || r == -EBUSY))) return fail(j, r);
             }
+            /* fx-ntfsbeta round 2: a junction the rename did not move (another
+             * volume, an existing target to merge into) is never entered.
+             * fx-ntfsreparse (review L7): nor a folder holding one (the count
+             * pass found it), refused before anything of it is created. */
+            if (FM_REPARSE_DIR(&f->meta) && j->kind == FM_MOVE) return fail(j, -EOPNOTSUPP);
+            if (j->kind == FM_MOVE && j->depth == 1 && f->meta.type == FM_DIR && j->totals[j->next-1].links)
+                return fail(j, -EOPNOTSUPP);
             if (f->meta.type == FM_FILE) { r = begin_file(j, f); if (r) return fail(j, r); return 1; }
             if (!f->exists) {
                 JOB_IO(j,r,j->fs.mkdir(j->fs.ctx, f->target)); if (r) return fail(j, r);

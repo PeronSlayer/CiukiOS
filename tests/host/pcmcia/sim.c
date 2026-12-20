@@ -481,8 +481,16 @@ static void socket_write(struct mbridge *b, unsigned off, unsigned bytes, uint32
 static uint8_t attr_read(struct mcard *c, uint32_t addr)
 {
     for (unsigned f = 0; f < c->functions; f++)
-        if (addr >= c->function_base[f] && addr < c->function_base[f] + 0x10)
-            return addr == c->function_base[f] ? c->cor[f] : 0;
+        if (addr >= c->function_base[f] && addr < c->function_base[f] + 0x10) {
+            switch (addr - c->function_base[f]) {
+            case 0: return c->cor[f];
+            case 2: return c->ccsr[f];
+            case 4: return c->prr[f];
+            case 6: return c->scr[f];
+            case 8: return c->esr[f];
+            default: return 0;
+            }
+        }
     if (addr & 1) return 0xff;
     addr >>= 1;
     return addr < c->cis_len ? c->cis[addr] : 0xff;
@@ -490,7 +498,14 @@ static uint8_t attr_read(struct mcard *c, uint32_t addr)
 static void attr_write(struct mcard *c, uint32_t addr, uint8_t v)
 {
     for (unsigned f = 0; f < c->functions; f++)
-        if (addr == c->function_base[f]) { c->cor[f] = v; return; }
+        switch (addr - c->function_base[f]) {
+        case 0: c->cor[f] = v; return;
+        case 2: c->ccsr[f] = v; return;
+        case 4: c->prr[f] = v; return;
+        case 6: c->scr[f] = v; return;
+        case 8: c->esr[f] = v; return;
+        default: break;
+        }
 }
 /* i82365 memory window m: host [page:start, page:stop] -> card address
  * host + (offset << 12) mod 64 MiB, attribute when the REG bit is set. */
@@ -949,6 +964,11 @@ int pcp_space_claim(unsigned type, uint64_t start, uint64_t end, const char *own
         return (int)i;
     }
     return -12;
+}
+bool pcp_space_lease(int h,int *claim,uint32_t *generation)
+{
+    if(h<0 || h>=64 || !claims[h].type || !claim || !generation) return false;
+    *claim=h;*generation=1;return true;
 }
 void pcp_space_release(int h)
 {

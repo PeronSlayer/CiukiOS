@@ -21,6 +21,15 @@ static int fresh(struct rb_broker *,struct rb_link *,struct rb_identity *);
 /* sec-sysvc2 (checker.c; weak: broker fixtures without Registry Checker). */
 extern int rb_checker_exchange(struct rb_checker *,const struct rb_identity *,unsigned,const uint8_t *,size_t,
                                uint8_t *,size_t,size_t *) __attribute__((weak));
+extern int rb_ndp_exchange(struct rb_broker *,unsigned,unsigned,const uint8_t *,size_t,
+                            uint8_t *,size_t,size_t *) __attribute__((weak));
+/* fx-ndis round 13 (driver_pack_capture.c; weak: fixtures without it). */
+extern int rb_ndp_capture_w32(struct rb_broker *,unsigned,const struct rb_identity *,const void *,size_t,
+                              void *,size_t,size_t *) __attribute__((weak));
+extern int rb_ndp_capture_helper(struct rb_broker *,unsigned) __attribute__((weak));
+extern int rb_ndp_capture_dispatch(struct rb_broker *,unsigned,const void *,size_t,void *,size_t,size_t *) __attribute__((weak));
+extern void rb_ndp_capture_disconnect(struct rb_broker *,unsigned) __attribute__((weak));
+extern void rb_ndp_capture_destroy(struct rb_broker *) __attribute__((weak));
 /* fx-w32fix round 3 (checker.c; weak: fixtures without Registry Checker). */
 extern int rb_checker_begin(struct rb_checker *,const struct rb_identity *,unsigned,const uint8_t *,size_t,
                             int,uint8_t *,size_t,unsigned) __attribute__((weak));
@@ -264,6 +273,7 @@ void rb_disconnect(struct rb_broker *b,unsigned slot)
 {
     if(slot>=RB_LINK_MAX)return;struct rb_link *l=b->links+slot;
     int had=l->retained!=0;
+    if(had&&rb_ndp_capture_disconnect)rb_ndp_capture_disconnect(b,slot);   /* fx-ndis round 13 */
     if(l->retained){
         /* fx-acc4: a client's exit closes its handles (wr_exit). fx-w32fix
          * round 2: it commits nothing; the lazy flush does (rb_tick). */
@@ -306,6 +316,7 @@ int rb_stop_step(struct rb_broker *b,struct rb_stop *stop,uint64_t now)
     return now-stop->started>=5000 ? -1 : 0;
 }
 void rb_destroy(struct rb_broker *b){for(unsigned i=0;i<RB_LINK_MAX;i++)rb_disconnect(b,i);
+    if(rb_ndp_capture_destroy)rb_ndp_capture_destroy(b);
     if(b->win32){b->win32->io=b->raw_io;if(b->win32->handed.context==b){b->win32->handed.take=NULL;b->win32->handed.context=NULL;}}
     memset(b,0,sizeof(*b));}
 /* fx-instacc round 6 (third review, item 5): link ids are never reused in
@@ -587,14 +598,26 @@ int rb_remove_values(struct rb_broker *b,struct wr_key *const *keys,const char *
  * same cache fence as a Win32 mutation, then one durable commit. fn NULL
  * commits what is pending. 0, fn's error, or the commit's (the in-memory
  * change stays and reaches the disk with the next successful commit). */
-int rb_registry_step(struct rb_broker *b,int (*fn)(void *,struct wr_server *),void *ctx,int maintenance)
+static int registry_step(struct rb_broker *b,int (*fn)(void *,struct wr_server *),void *ctx,int maintenance,
+                          const unsigned *hives,unsigned count)
 {
     if(!b||!b->win32)return -EINVAL;
+    if(hives) {
+        if(!count || count>3) return -EINVAL;
+        for(unsigned i=0;i<count;i++) {
+            if(!WR_PERSISTENT(hives[i]) || !wr_hive_at(b->win32,hives[i])) return -EINVAL;
+            for(unsigned j=0;j<i;j++) if(hives[j]==hives[i]) return -EINVAL;
+        }
+    }
     int saved=b->maintenance;if(maintenance)b->maintenance=1;
     int e=cache_barrier(1);
     if(!e){
         int r=fn?fn(ctx,b->win32):0;
-        uint32_t error=r?0:wr_flush(b->win32);
+        uint32_t error=0;
+        if(!r) {
+            if(hives) { for(unsigned i=0;i<count && !error;i++) error=wr_commit(b->win32,hives[i]); }
+            else error=wr_flush(b->win32);
+        }
         int finished=cache_barrier(0);
         if(finished){b->faulted=1;e=finished;}
         else if(r)e=r;
@@ -602,6 +625,11 @@ int rb_registry_step(struct rb_broker *b,int (*fn)(void *,struct wr_server *),vo
     }
     b->maintenance=saved;return e;
 }
+int rb_registry_step(struct rb_broker *b,int (*fn)(void *,struct wr_server *),void *ctx,int maintenance)
+{ return registry_step(b,fn,ctx,maintenance,NULL,0); }
+int rb_registry_hive_step(struct rb_broker *b,int (*fn)(void *,struct wr_server *),void *ctx,
+                          const unsigned *hives,unsigned count)
+{ return hives?registry_step(b,fn,ctx,0,hives,count):-EINVAL; }
 /* A reply carrying only an error, for a request the broker answers itself. */
 static int refuse(void *out,size_t cap,size_t *used,uint32_t error)
 {
@@ -615,6 +643,27 @@ static int win32_dispatch(struct rb_broker *b,struct rb_link *l,const struct rb_
     if(!b->win32||!b->win32->secured)return -EACCES;
     if(n<sizeof(struct w32r_request)||n>W32R_MAX)return -EINVAL;
     struct w32r_request request;memcpy(&request,p,sizeof(request));
+    /* fx-ndis round 13: ndhelper.exe's capture JOIN/PHASE, and then its
+     * registry requests on the capture's detached view, never the live
+     * hives (driver_pack_capture.c). Its writes still publish the read
+     * cache stamp, so its own ntdll cache never replays a stale open. */
+    unsigned slot=(unsigned)(l-b->links);
+    if(request.op==W32R_DRIVER_CAPTURE){
+        if(!rb_ndp_capture_w32)return refuse(out,cap,used,1);
+        /* JOIN moves the process's registry to the view and PHASE changes
+         * the view: no open cached before either may be replayed. */
+        int e=cache_barrier(1);if(e){b->faulted=1;return e;}
+        e=rb_ndp_capture_w32(b,slot,c,p,n,out,cap,used);
+        int f=cache_barrier(0);if(f){b->faulted=1;e=f;}
+        return e;
+    }
+    if(rb_ndp_capture_helper&&rb_ndp_capture_dispatch&&rb_ndp_capture_helper(b,slot)){
+        int change=request.op==W32R_SET||request.op==W32R_CREATE||request.op==W32R_DELETE_KEY||request.op==W32R_DELETE_VALUE;
+        int e=change?cache_barrier(1):0;if(e){b->faulted=1;return e;}
+        e=rb_ndp_capture_dispatch(b,slot,p,n,out,cap,used);
+        if(change){int f=cache_barrier(0);if(f){b->faulted=1;e=f;}}
+        return e;
+    }
     /* fx-xf5: W32R_HIVE (RegLoadKey family) is a registry request too. */
     if(request.op>W32R_FLUSH&&request.op!=W32R_COMPAT&&request.op!=W32R_HIVE)return -EOPNOTSUPP;
     /* fx-sshchk: the hive follows the user, never the session (rb_bind_hive).
@@ -849,6 +898,7 @@ int rb_exchange(struct rb_broker *b,unsigned slot,unsigned op,const void *p,size
      * requests the same way. */
     if(b->win32)b->win32->request_at=b->win32->now;
     int e=current(b,l,&c);
+    if(!e && l->stage && l->root==RB_NDP_STAGE && (op<RB_NDP_BEGIN || op>RB_NDP_CAPTURE_ABORT)) e=-EBUSY;
     if(!e&&op==RB_MACHINE_ID){
         if(n||cap<32)e=-EINVAL;
         else{memset(out,0,32);rb_put32(out,1);for(unsigned i=0;i<3;i++)rb_put32((uint8_t *)out+4+i*4,c.machine_sid[i]);
@@ -870,6 +920,8 @@ int rb_exchange(struct rb_broker *b,unsigned slot,unsigned op,const void *p,size
     }else if(!e&&op>=RB_RESTART_ADMIT&&op<=RB_RESTART_DONE) {   /* fx-instacc round 4: DONE */
         /* fx-instacc round 2: the owned restart journals, the session's DESKTOP link only (restart_work.c). */
         e=b->restart&&rw_exchange?rw_exchange(b->restart,l,slot,&c,op,p,n,out,cap,used):-EOPNOTSUPP;
+    }else if(!e&&op>=RB_NDP_BEGIN&&op<=RB_NDP_CAPTURE_ABORT) {
+        e=b->ndp&&rb_ndp_exchange?rb_ndp_exchange(b,slot,op,p,n,out,cap,used):-EOPNOTSUPP;
     }else if(!e&&l->snapshot)e=-EBUSY;
     else if(!e)e=op>=RB_WIN32?win32_stream(b,l,&c,op,p,n,out,cap,used):native(b,l,&c,op,p,n,out,cap,used);
     if(e){*used=0;if(e==-ESRCH||e==-EACCES){snapshot_drop(l);discard(l);free(l->reply);l->reply=NULL;l->reply_bytes=0;}}

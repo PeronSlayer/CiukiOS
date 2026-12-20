@@ -52,6 +52,7 @@
 #include "linuxdrm.h"
 #include "ciuki_radeon_kms.h"
 #include "front.h"
+#include "include/ciuki_radeon_kms_pm.h"   /* final round: the device-file registry */
 
 struct radeon_kms_file {
     struct linuxdrm_file *lf;
@@ -91,6 +92,8 @@ static struct {
     bool frozen;                      /* c22: with the firmware (radeon_kms_freeze) */
     bool irq_off;                     /* c22: the interrupt action disabled while frozen */
     unsigned int freezes, thaws;
+    unsigned int freeze_default_clocks; /* round after the final round: freezes at the default state */
+    u64 stolen_base, stolen_bytes;      /* RS100/RS200/RS300: the NB_TOM range proved at load */
     struct linuxdrm_module module;
 } dev;
 
@@ -179,6 +182,59 @@ int ciuki_radeon_kms_gpu_reset(struct radeon_device *rdev)
     return radeon_gpu_reset(rdev);
 }
 
+/* Suspend retains the DRM graph but relinquishes its scanout/cursor pins.
+ * Native final retirement may follow without a thaw. These borrowed BOs
+ * identify each CRTC's released pin; a clone's other pin is independent. */
+static struct { struct radeon_bo *primary, *cursor, *scanout; } display_pins[RADEON_MAX_CRTCS];
+static struct radeon_bo **suspended_pin(struct drm_crtc *crtc, bool cursor)
+{
+    unsigned int id = (unsigned int)to_radeon_crtc(crtc)->crtc_id;
+    if (id >= RADEON_MAX_CRTCS) {
+        quarantine("invalid display pin owner");
+        return NULL;
+    }
+    return cursor ? &display_pins[id].cursor : &display_pins[id].primary;
+}
+int ciuki_radeon_kms_display_pin(struct drm_crtc *crtc, struct radeon_bo *bo, u64 max_offset, u64 *address)
+{
+    struct radeon_bo **released = suspended_pin(crtc, false);
+    if (!released) return -EINVAL;
+    unsigned int id = (unsigned int)to_radeon_crtc(crtc)->crtc_id;
+    /* Force-mode after reset/EnterVT reprograms the same retained graph.
+     * It must reuse this CRTC's existing pin, not acquire a second one. */
+    if (display_pins[id].scanout == bo) {
+        if (address) *address = radeon_bo_gpu_offset(bo);
+        return 0;
+    }
+    int r = radeon_bo_pin_restricted(bo, RADEON_GEM_DOMAIN_VRAM, max_offset, address);
+    if (!r) display_pins[id].scanout = bo;
+    return r;
+}
+void ciuki_radeon_kms_suspend_unpin(struct drm_crtc *crtc, struct radeon_bo *bo, bool cursor)
+{
+    struct radeon_bo **released = suspended_pin(crtc, cursor);
+    if (!released) return;
+    if (*released) { quarantine("display pin already suspended"); return; }
+    radeon_bo_unpin(bo);
+    *released = bo;
+    if (!cursor) display_pins[to_radeon_crtc(crtc)->crtc_id].scanout = NULL;
+}
+void ciuki_radeon_kms_display_unpin(struct drm_crtc *crtc, struct radeon_bo *bo, bool cursor)
+{
+    struct radeon_bo **released = suspended_pin(crtc, cursor);
+    if (!released) return;
+    if (*released == bo) *released = NULL; /* suspend already consumed this pin */
+    else radeon_bo_unpin(bo);
+    if (!cursor && display_pins[to_radeon_crtc(crtc)->crtc_id].scanout == bo)
+        display_pins[to_radeon_crtc(crtc)->crtc_id].scanout = NULL;
+}
+void ciuki_radeon_kms_display_repin(struct drm_crtc *crtc, struct radeon_bo *bo, bool cursor)
+{
+    struct radeon_bo **released = suspended_pin(crtc, cursor);
+    if (released && *released == bo) *released = NULL;
+    if (released && !cursor) display_pins[to_radeon_crtc(crtc)->crtc_id].scanout = bo;
+}
+
 /* ---- the driver record (copies of radeon_drv.c's, see header) ------------ */
 static void write_bios_scratch(void)
 {
@@ -198,6 +254,7 @@ static void ciuki_radeon_driver_unload_kms(struct drm_device *ddev)
     struct radeon_device *rdev = ddev->dev_private;
     if (!rdev) return;
     if (dev.params.kms_provider) radeon_modeset_fini(rdev);
+    memset(display_pins, 0, sizeof(display_pins));
     if (rdev->rmmio) {
         radeon_device_fini(rdev);
         if (rdev->agp) arch_phys_wc_del(rdev->agp->agp_mtrr);
@@ -581,13 +638,15 @@ static long ciuki_radeon_drm_ioctl(struct file *filp, unsigned int cmd, unsigned
     /* c22 (design 21.35): while the firmware has the device the request
      * waits for the thaw as a frozen process would: EAGAIN, which libdrm's
      * drmIoctl repeats (xf86drm.c 624-632). GEM_CLOSE needs no hardware:
-     * every fence was waited for or forced by the freeze. Neither does
-     * DROP_MASTER (fx-hostfail): drm_dropmaster_ioctl (drm_auth.c) only
-     * changes the DRM core's master and radeon has no master_drop hook. The
-     * kept server dropped master at LeaveVT before the freeze, so the
-     * release's CloseScreen (drmDropMaster, radeon_kms.c 898) gets upstream's -EINVAL
-     * at once instead of an EAGAIN that the shared libdrm core (xddx drm.c,
-     * since fx-gpumerge round 6) repeats until its retry budget faults. */
+     * every fence was waited for or forced by the freeze. DROP_MASTER is
+     * also a release: ATI CloseScreen calls it after LeaveVT (radeon_kms.c
+     * 898). Our copied kms_driver has no master_drop callback, so upstream
+     * drm_auth.c changes DRM state only (or returns EINVAL when already
+     * dropped). Retain its real permission checks; never let a frozen
+     * client take master or program hardware. CloseScreen must receive
+     * that EINVAL immediately rather than exhaust the shared libdrm core's
+     * retry budget (xddx drm.c, fx-gpumerge round 6) on EAGAIN
+     * (fx-hostfail). */
     if (dev.frozen && cmd != DRM_IOCTL_GEM_CLOSE && cmd != DRM_IOCTL_DROP_MASTER) return -EAGAIN;
     /* A request of another type than DRM's own ('d'): -ENOTTY (drm_ioctl
      * would index its table by the number alone). Round 7: the private
@@ -708,7 +767,8 @@ static void radeon_kms_remove(struct linuxdrm_device *ld)
     dev.ddev = NULL;
 }
 
-static const char *const firmware[] = {"radeon/R300_cp.bin", "radeon/R420_cp.bin", NULL};
+static const char *const firmware[] = {"radeon/R100_cp.bin", "radeon/R200_cp.bin",
+                                     "radeon/R300_cp.bin", "radeon/R420_cp.bin", NULL};
 
 /* ---- the VRAM heap (gpu-platform-complete.md 12.2) -------------------------
  * radeon_ttm_init_vram (radeon_ttm.c 77-81) creates the VRAM range manager
@@ -1025,6 +1085,55 @@ static unsigned int gart_kind(const struct radeon_device *rdev)
     return RADEON_KMS_GART_NONE;
 }
 
+/* ---- RS100/RS200/RS300 stolen memory (fx-radeonops round after the final
+ * round, lead decision 2026-12-19, row 4) ---------------------------------
+ * Linux radeon takes an IGP's VRAM from NB_TOM (0x15c: start in the low,
+ * top in the high 16 bits, 64 KiB units): real_vram_size is
+ * ((top - start) + 1) << 16 (r100.c 2791-2797 r100_vram_init_sizes) and
+ * vram_start the system address start << 16 (r100.c 2841-2843
+ * r100_mc_init). It trusts the value. CiukiOS first reads the same
+ * register and lets the layer's platform prove that the range is never
+ * lent to anything else (linuxdrm_stolen_memory: E820-reserved or above
+ * the top of memory, the memory manager's own answer, no cached alias);
+ * any other answer refuses the bind with a record.
+ *
+ * The same offset is R_00015C_AGP_BASE_2 on the discrete chips, and
+ * r100_mc_program (r100.c 3840-3853) writes it for family > CHIP_RV200,
+ * which includes RS200 and RS300; no public document says whether NB_TOM
+ * takes the write. A later load in the same boot therefore must read the
+ * value the first proved load read (the hardware check is in the report);
+ * a changed value refuses that load. Review r2 finding 4: the first
+ * successful load of the boot reads NB_TOM once more right after the bind
+ * (after r100_mc_program) and records both values, so the first hardware
+ * boot answers the question without a reload. */
+static struct { unsigned int device; u32 nb_tom; bool after_load_read; } igp_proved;   /* per boot, kept across loads */
+static int igp_stolen_memory(unsigned int device, u64 *base, u64 *bytes)
+{
+    u32 tom = ciuki_radeon_kms_reg_read(RADEON_NB_TOM);
+    u32 start = tom & 0xffffu, top = tom >> 16;
+    const char *reason = NULL;
+    if (tom == 0xffffffffu || top < start) reason = "nb_tom_invalid";
+    else if (igp_proved.device == device && igp_proved.nb_tom != tom) reason = "nb_tom_changed";
+    if (reason) {
+        pr_err("[3d] radeon-kms igp refused device=%04x nb_tom=0x%08x proved=0x%08x reason=%s\n", device, tom,
+               igp_proved.device == device ? igp_proved.nb_tom : 0u, reason);
+        return -ENODEV;
+    }
+    *base = (u64)start << 16;
+    *bytes = ((u64)(top - start) + 1u) << 16;
+    int e = linuxdrm_stolen_memory("radeon", *base, *bytes);
+    if (e) {
+        pr_err("[3d] radeon-kms igp refused device=%04x nb_tom=0x%08x base=0x%llx bytes=%llu reason=stolen_memory "
+               "error=%d\n", device, tom, *base, *bytes, e);
+        return e;
+    }
+    igp_proved.device = device;
+    igp_proved.nb_tom = tom;
+    pr_info("[3d] radeon-kms igp stolen memory device=%04x nb_tom=0x%08x base=0x%llx bytes=%llu\n", device, tom,
+            *base, *bytes);
+    return 0;
+}
+
 int radeon_kms_load(const struct radeon_kms_identity *id, const struct radeon_kms_params *params)
 {
     const struct linuxdrm_platform *services = ciuki_radeon_kms_services();
@@ -1062,11 +1171,30 @@ int radeon_kms_load(const struct radeon_kms_identity *id, const struct radeon_km
     if (!heap_first && !heap_end) return -EINVAL;
 #endif
     memset(&dev, 0, sizeof(dev));
+    ciuki_radeon_kms_device_files_reset();   /* final round: no file of an earlier load */
     INIT_LIST_HEAD(&dev.files);
     dev.id = *id;
     if (params) dev.params = *params;
     else radeon_kms_default_params(&dev.params);
     dev.flags = family | idflags;
+    if (idflags & RADEON_IS_IGP) {
+        u64 base = 0, bytes = 0;
+        r = igp_stolen_memory(id->device, &base, &bytes);
+        /* The provider's heap is the whole VRAM (ciuki_radeon_kms_ttm_init):
+         * for an IGP that is the NB_TOM range, the size the firmware's VBE
+         * mode information also reports. */
+        if (!r && dev.params.kms_provider && heap_end != bytes) {
+            pr_err("[3d] radeon-kms igp refused device=%04x heap=%llu nb_tom_bytes=%llu reason=vram_size\n",
+                   id->device, heap_end, bytes);
+            r = -EACCES;
+        }
+        if (r) {
+            memset(&dev, 0, sizeof(dev));
+            return r;
+        }
+        dev.stolen_base = base;
+        dev.stolen_bytes = bytes;
+    }
     /* The driver record: kms_driver with the CiukiOS replacements. */
     ciuki_radeon_kms_fops = radeon_driver_kms_fops;
     ciuki_radeon_kms_fops.unlocked_ioctl = ciuki_radeon_drm_ioctl;
@@ -1084,12 +1212,14 @@ int radeon_kms_load(const struct radeon_kms_identity *id, const struct radeon_km
     radeon_gart_size = dev.params.gartsize_mib;
     radeon_lockup_timeout = dev.params.lockup_timeout_ms;
     radeon_agpmode = dev.params.agpmode;
+    radeon_testing = dev.params.testing;
+    radeon_benchmarking = dev.params.benchmarking;
     /* The layer's services this module needs (gpu-platform-complete.md 12):
      * AGP only when the platform has a bridge seam (an AGP board then
      * reaches radeon_agp_head_init; without one the head is NULL and the
      * board uses the PCI GART). */
     dev.module = (struct linuxdrm_module){
-        .name = "radeon", .family = 11u /* CG_FAMILY_R300 (sdk/gallium/ciuki_gallium.h) */,
+        .name = "radeon", .family = family < CHIP_R300 ? RADEON_KMS_CLASSIC_FAMILY : RADEON_KMS_R300_FAMILY,
         .driver = &ciuki_kms_driver, .firmware = firmware,
         .services = LINUXDRM_SVC_GEM | LINUXDRM_SVC_FENCE | LINUXDRM_SVC_TTM | LINUXDRM_SVC_IRQ |
                     LINUXDRM_SVC_VBLANK | LINUXDRM_SVC_FIRMWARE |
@@ -1132,6 +1262,12 @@ int radeon_kms_load(const struct radeon_kms_identity *id, const struct radeon_km
         check_layer();
         return r;
     }
+    if ((dev.flags & RADEON_IS_IGP) && !igp_proved.after_load_read) {
+        u32 after = ciuki_radeon_kms_reg_read(RADEON_NB_TOM);
+        igp_proved.after_load_read = true;
+        pr_info("[3d] radeon-kms igp nb_tom after load=0x%08x proved=0x%08x changed=%d\n", after, igp_proved.nb_tom,
+                after != igp_proved.nb_tom ? 1 : 0);
+    }
     /* Round 8: which GART the load ended on, for tester logs (AGP is the
      * default since the owner's decision of 2026-11-25 15:32; a failed AGP
      * leaves upstream's own "Forcing AGP to PCI mode" line before this). */
@@ -1154,6 +1290,7 @@ int radeon_kms_unload(void)
     r = linuxdrm_unbind(dev.ld);
     if (r) return r;
     memset(&dev, 0, sizeof(dev));
+    ciuki_radeon_kms_device_files_reset();
     return 0;
 }
 
@@ -1216,6 +1353,76 @@ void radeon_kms_status(struct radeon_kms_status *out)
         out->agp_rate = (unsigned int)radeon_agpmode;
         out->agp_command = (unsigned int)rdev->agp->mode;
     }
+    /* fx-radeonops final round: radeon_pm.c's state (word reads, as the
+     * other counters here). */
+    out->pm_method = rdev->pm.pm_method;
+    out->pm_profile = rdev->pm.profile;
+    out->pm_profile_index = rdev->pm.profile_index;
+    out->power_states = rdev->pm.num_power_states;
+    out->current_sclk = rdev->pm.current_sclk;
+    out->current_mclk = rdev->pm.current_mclk;
+    out->freeze_default_clocks = dev.freeze_default_clocks;
+    out->stolen_base = dev.stolen_base;
+    out->stolen_bytes = dev.stolen_bytes;
+}
+
+/* ---- device files (fx-radeonops final round) --------------------------------
+ * The files a unit created for the PCI device (port.c's registry; radeon_pm.c
+ * power_profile/power_method), read and written as kernfs does for a sysfs
+ * attribute: fs/kernfs/file.c kernfs_fop_write_iter copies the text into a
+ * NUL-terminated buffer, fs/sysfs/file.c sysfs_kf_write gives a non-empty
+ * one to the store callback with its length; a read gives the show
+ * callback a zeroed PAGE_SIZE page (sysfs_kf_seq_show) and keeps at most
+ * PAGE_SIZE - 1 bytes of it. The caller serializes the entry with the
+ * module's other requests (ciuki_radeon_kms.h); the callbacks take
+ * radeon_pm.c's own locks (pm.mutex, mclk_lock, ring_lock) inside
+ * linuxdrm_call, as an ioctl's handler does. */
+struct device_file_args { const char *name; const char *store; size_t store_bytes; char *out; size_t out_bytes; };
+static int device_file_call(void *arg)
+{
+    struct device_file_args *a = arg;
+    struct device_attribute *attr =
+        (struct device_attribute *)ciuki_radeon_kms_device_file_find(&dev.pdev.dev, a->name);
+    ssize_t n;
+    if (!attr) return -ENOENT;
+    if (a->store) {
+        if (!(attr->attr.mode & 0222) || !attr->store) return -EACCES;
+        char *buf = kmalloc(a->store_bytes + 1, GFP_KERNEL);
+        if (!buf) return -ENOMEM;
+        memcpy(buf, a->store, a->store_bytes);
+        buf[a->store_bytes] = '\0';
+        n = a->store_bytes ? attr->store(&dev.pdev.dev, attr, buf, a->store_bytes) : 0;
+        kfree(buf);
+        return n < 0 ? (int)n : 0;
+    }
+    if (!(attr->attr.mode & 0444) || !attr->show) return -EACCES;
+    char *page = (char *)get_zeroed_page(GFP_KERNEL);
+    if (!page) return -ENOMEM;
+    n = attr->show(&dev.pdev.dev, attr, page);
+    /* fs/sysfs/file.c sysfs_kf_seq_show: a count of a page or more is
+     * reported and cut to PAGE_SIZE - 1 ("try to struggle along"). */
+    if (n >= (ssize_t)PAGE_SIZE) {
+        pr_warn("fill_read_buffer: %s returned bad count\n", attr->attr.name);
+        n = PAGE_SIZE - 1;
+    }
+    if (n >= 0 && (size_t)n >= a->out_bytes) n = -ENOSPC;
+    if (n >= 0) { memcpy(a->out, page, (size_t)n); a->out[n] = '\0'; }
+    free_page((unsigned long)page);
+    return (int)n;
+}
+int radeon_kms_device_file(const char *name, const char *store, char *out, size_t out_bytes)
+{
+    struct device_file_args a = { .name = name, .store = store, .out = out, .out_bytes = out_bytes };
+    if (!name || (!store && (!out || !out_bytes))) return -EINVAL;
+    if (store) {
+        a.store_bytes = strnlen(store, PAGE_SIZE);
+        if (a.store_bytes >= PAGE_SIZE) return -E2BIG;
+    }
+    if (!dev.ld || !dev.rdev || dev.quarantined || dev.lost) return -ENODEV;
+    if (dev.frozen) return -EAGAIN;
+    int r = linuxdrm_call(device_file_call, &a);
+    check_layer();
+    return dev.quarantined ? -ENODEV : r;
 }
 
 void radeon_kms_poll(void)
@@ -1392,7 +1599,68 @@ void radeon_kms_fences_complete(void)
  * freeze ends with the CP, write-back, interrupts and GART off and VRAM
  * empty except pinned kernel objects; the thaw re-posts the chip from its
  * BIOS tables and restarts it, then forces every CRTC's mode again. */
-static int freeze_call(void *arg) { (void)arg; return radeon_pmops_freeze(&dev.pdev.dev); }
+/* fx-radeonops round after the final round, lead decision 2 (2026-12-19):
+ * the chip goes back to the firmware at the default power state, a known
+ * VBE state, whatever profile or method the user chose. Upstream's freeze
+ * would hand it over at the display-off state of the choice: its DPMS OFF
+ * runs radeon_pm_compute_clocks, which takes the profile's dpms_off state
+ * (index 0, the battery state of a COMBIOS PowerPlay board,
+ * r100_pm_init_profile) or DYNPM_STATE_MINIMUM. Before the upstream freeze
+ * the glue selects the default profile with the upstream entry points, as
+ * radeon_pm_fini_old does at unload (radeon_pm.c 1639-1653): profile
+ * DEFAULT, then radeon_pm_compute_clocks (update_profile + set_clocks); a
+ * dynpm board first goes through radeon_set_pm_method("profile"), the
+ * upstream store that disables dynpm and cancels its work. The freeze's
+ * DPMS OFF then keeps the default state (DEFAULT_IDX's dpms_off state is
+ * the default one). Afterwards the user's choice is written back without
+ * touching the chip: radeon_pm_resume_old (thaw) restarts from the default
+ * state and radeon_pm_compute_clocks applies the choice again; a dynpm
+ * board that was ACTIVE is left SUSPENDED, as radeon_pm_suspend_old would
+ * have left it, so the thaw re-arms its idle work, and one in MINIMUM (no
+ * CRTC on) keeps the default clocks until a CRTC turns on, as after
+ * Linux's own freeze. Single-state boards: nothing to do
+ * (radeon_pm_compute_clocks_old returns at once). */
+struct freeze_pm { bool saved; int method, profile, dynpm_state; };
+static void freeze_pm_default(struct radeon_device *rdev, struct freeze_pm *s)
+{
+    s->saved = false;
+    if (rdev->pm.num_power_states < 2 || rdev->pm.pm_method == PM_METHOD_DPM) return;
+    mutex_lock(&rdev->pm.mutex);
+    s->method = rdev->pm.pm_method;
+    s->profile = rdev->pm.profile;
+    s->dynpm_state = rdev->pm.dynpm_state;
+    rdev->pm.profile = PM_PROFILE_DEFAULT;
+    mutex_unlock(&rdev->pm.mutex);
+    s->saved = true;
+    if (s->method == PM_METHOD_DYNPM) {
+        struct device_attribute *attr =
+            (struct device_attribute *)ciuki_radeon_kms_device_file_find(&dev.pdev.dev, "power_method");
+        if (attr && attr->store) { (void)attr->store(&dev.pdev.dev, attr, "profile", 7); return; }
+    }
+    radeon_pm_compute_clocks(rdev);
+}
+static void freeze_pm_restore(struct radeon_device *rdev, const struct freeze_pm *s)
+{
+    if (!s->saved) return;
+    mutex_lock(&rdev->pm.mutex);
+    rdev->pm.profile = s->profile;
+    if (s->method == PM_METHOD_DYNPM) {
+        rdev->pm.pm_method = PM_METHOD_DYNPM;
+        rdev->pm.dynpm_state = s->dynpm_state == DYNPM_STATE_ACTIVE ? DYNPM_STATE_SUSPENDED : s->dynpm_state;
+        rdev->pm.dynpm_planned_action = DYNPM_ACTION_NONE;
+    }
+    mutex_unlock(&rdev->pm.mutex);
+}
+static int freeze_call(void *arg)
+{
+    struct radeon_device *rdev = arg;
+    struct freeze_pm s;
+    freeze_pm_default(rdev, &s);
+    int r = radeon_pmops_freeze(&dev.pdev.dev);
+    freeze_pm_restore(rdev, &s);
+    if (s.saved && !r) dev.freeze_default_clocks++;
+    return r;
+}
 static int thaw_call(void *arg) { (void)arg; return radeon_pmops_thaw(&dev.pdev.dev); }
 
 int radeon_kms_freeze(void)

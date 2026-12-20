@@ -212,6 +212,10 @@ static struct {
         uint32_t suspends, resumes, refusals, failures;
         int last_error;
         const char *reason;
+        /* fx-gpunv review r1 finding 3: the containment after a failed
+         * cycle (pm_contain): its answer and the Command read back. */
+        int contain_error;
+        uint16_t contain_command;
     } pm;
 } nv;
 
@@ -1218,6 +1222,25 @@ static const struct accel_ops ddx_accel = {
  * v3.3 port's native_suspend/native_resume, mesa_platform.c): no client
  * OPEN, attach or request runs beside it. 1: not this owner's cycle (the
  * accelerator did not leave the DDX); the firmware's state save applies. */
+/* fx-gpunv review r1 finding 3 (2026-12-20): a failed resume, or a suspend
+ * that faulted after the owner's proof, leaves a function whose state is
+ * unknown (nouveau_pmops_resume set bus mastering and nvkm re-armed PMC
+ * interrupts, or the function stopped half way to D3hot). The quarantine
+ * stops the layer's handler (linuxdrm/irq.c dispatchable), so before it
+ * the function is contained through configuration space, which answers in
+ * D3hot too: bus mastering off and INTx disabled in one Command write
+ * (mesa_pci.h nv2d_pci_contain). config_write's lost branch admits only
+ * the bus-master-off write, so this owner helper writes Command itself.
+ * Nothing is freed: the claims, the port, the DDX and the backing stay. */
+static void pm_contain(void)
+{
+    uint16_t command = 0xffffu;
+    int e = nv.pci ? nv2d_pci_contain(&command) : -ENODEV;
+    if (!e) nv.master = false;
+    else nv.master = true;   /* a possible writer until a verified disable */
+    nv.pm.contain_error = e;
+    nv.pm.contain_command = command;
+}
 static int pm_suspend_locked(void *arg)
 {
     (void)arg;
@@ -1256,9 +1279,11 @@ static int pm_suspend_locked(void *arg)
     lose();
     nv.r3.last_error = e; nv.r3.reason = "power_suspend_failed";
     if (nv.view.engine) nv.view.engine->cpu_safe = false;
+    pm_contain();
     (void)linuxdrm_quarantine_by_owner(dev, "power-suspend");
     nv.pm.held = false;
-    klog("[3d] nouveau61 power phase=suspend result=%d lost=1", e);
+    klog("[3d] nouveau61 power phase=suspend result=%d lost=1 contain=%d command=%04x", e, nv.pm.contain_error,
+         nv.pm.contain_command);
     return -EIO;
 }
 static int pm_resume_locked(void *arg)
@@ -1288,9 +1313,11 @@ static int pm_resume_locked(void *arg)
     lose();
     nv.r3.last_error = e; nv.r3.reason = "power_resume_failed";
     if (nv.view.engine) nv.view.engine->cpu_safe = false;
+    pm_contain();
     if (dev) (void)linuxdrm_quarantine_by_owner(dev, "power-resume");
     nv.pm.held = false;
-    klog("[3d] nouveau61 power phase=resume result=%d lost=1", e);
+    klog("[3d] nouveau61 power phase=resume result=%d lost=1 contain=%d command=%04x", e, nv.pm.contain_error,
+         nv.pm.contain_command);
     return -EIO;
 }
 int nv2d_nv61_power(bool resume)

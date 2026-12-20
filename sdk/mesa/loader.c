@@ -35,6 +35,9 @@ int cm_make_current(struct cm_context *c) {
     if(ok && !c->sgis_checked) cm_sgis_advertise(c);
     return ok;
 }
+int cm_resize(struct cm_context *c,unsigned w,unsigned h) {
+    return c && c->driver->resize ? c->driver->resize(c->private,w,h) : -95;
+}
 int cm_finish(struct cm_context *c) { return c?c->driver->finish(c->private):-22; }
 int cm_swap_control(struct cm_context *c) {
     return c && c->driver->wait_swap && c->driver->swap_interval && !c->driver->swap_interval(c->private,-1);

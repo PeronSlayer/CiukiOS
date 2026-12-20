@@ -1770,9 +1770,10 @@ static void dibeng_unit(int with_user)
     c->real[47] = k47; c->real[50] = k50; c->real[95] = k95;
     uint32_t module = DC_CALL(c, 1, 47, w_far, dc_far(c, 0xf000)) & 0xffffu;
     if (with_user) {
-        /* the user's DIBENG.DLL (here an authored stand-in): an NE module, admitted with USE32 for itself alone */
+        /* the user's DIBENG.DLL (here an authored stand-in): an NE module, its 32-bit segments admitted as every module's
+         * (fx-win16beta: the host's default policy is Windows 98's, NE 2000h = USE32) */
         uint32_t slot; assert(!w16_ldr_find_loaded(&h->loader, "DIBENG", &slot) && module == h->loader.modules[slot].handle);
-        assert((h->loader.modules[slot].policy & NE_POLICY_USE32) && !(h->load_policy & W16_LDR_ALLOW_USE32));
+        assert((h->loader.modules[slot].policy & NE_POLICY_USE32) && (h->load_policy & W16_LDR_ALLOW_USE32));
         assert((DC_CALL(c, 1, 95, w_far, dc_far(c, 0xf010)) & 0xffffu) == module);       /* LoadLibrary answers the same module */
         uint32_t proc = DC_CALL(c, 1, 50, w_proc, module, 300);
         assert(proc >> 16);

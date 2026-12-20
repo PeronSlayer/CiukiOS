@@ -408,7 +408,7 @@ def module_selection():
     run(['clang', *common, '-O2', *sources, '-ldl', '-o', plain])
     env = dict(os.environ, ASAN_OPTIONS='detect_leaks=0')
     env.pop('GALLIUM_DRIVER', None)
-    for scenario in ('classic', 'gallium', 'riva128', 's3v', 'no-flipped', 'missing', 'absent', 'option-softpipe',
+    for scenario in ('classic', 'gallium', 'riva128', 's3v', 'no-flipped', 'no-resize', 'missing', 'absent', 'option-softpipe',
                      'option-other', 'option-short', 'option-unset'):
         print(output([checked, scenario], env=env).strip(), flush=True)
     print(output([checked, 'real', host], env=env).strip(), flush=True)
@@ -422,7 +422,7 @@ def module_selection():
     MEASURE['host_twin_softpipe_640x480'] = stages
     ctx = stages['context']['heap_bytes'] - stages['framebuffer']['heap_bytes']
     rss = stages['frame']['resident_bytes'] - stages['framebuffer']['resident_bytes']
-    print(f'PASS module selection: 12 scenarios (owner decision 2026-11-25: softpipe has no RAM floor); host twin softpipe context heap {ctx} bytes, resident growth '
+    print(f'PASS module selection: 13 scenarios (owner decision 2026-11-25: softpipe has no RAM floor); host twin softpipe context heap {ctx} bytes, resident growth '
           f'through one 640x480 frame {rss} bytes', flush=True)
 
 

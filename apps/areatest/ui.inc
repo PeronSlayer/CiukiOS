@@ -978,5 +978,7 @@ static unsigned check_ui(struct app *a, struct at_check *c, uint64_t t0)
         fail(c,&status,"scratch_cleanup_failed",0);
     }
     a->cleaning=0;a->closed|=was_closed|rollback_failed|orphan;
+    /* fx-areafix item 4: the run stops; the SUMMARY says after which check and why. */
+    if(orphan)stop_run(a,"cleanup_failed");else if(rollback_failed)stop_run(a,"settings_restore_failed");
     return skipped && status == AT_PASS ? AT_SKIP : status;
 }

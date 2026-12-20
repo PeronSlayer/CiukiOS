@@ -578,7 +578,10 @@ Native publication of rotated, non-origin or multi-front scanouts stays open:
 `ciuki_nv_display_target` publishes one front at origin (every lit CRTC on
 the same BO), because the common presenter has one scanout and no CiukiOS
 configuration surface asks for an extended, rotated or different-front
-layout; it needs the common multi-head/rotation display contract.
+layout; it needs the common multi-head/rotation display contract. Lead
+decision D10 (2026-12-20, fx-nvops directive "Round A6"): that publication
+moves to a common display directive after the ISO; until then one front at
+origin is the supported layout (f7-family-nvidia-nv30.md 34.4).
 
 ## fx-nvops round A6: the 6.1 DDX across Stand by (2026-12-20)
 

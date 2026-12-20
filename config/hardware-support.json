@@ -890,11 +890,11 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native radeon2d engine; whole xf86-video-ati DDX absent"
+     "basis": "ATI 6.14.6 KMS/EXA on Linux 6.1.100 host-tested for R100/RV100/RV200, including production takeover selection, freeze/thaw and firmware handback; native fallback retained; full-family admission remains incomplete (docs/design/f7-family-radeon-r300.md, fx-radeonops Round 2 continuation)"
     },
     "opengl": {
      "tier": "partial",
-     "basis": "complete Mesa 7.11.2 radeon + Linux v4.4 DRI1 CP/PCI-GART port; no IGP GART/PCIe (docs/validation/fx-gap61-gpufam.md)"
+     "basis": "complete Mesa 7.11.2 radeon GEM/CS with Linux 6.1.100 KMS; classic capability queries, 32-bit raw-tiled WGL/reset/resize and original RGB565/Z16/Z24/S8 span readback host-tested; canonical clipping/strip cases, shared span-scissor correction and single-level texture sampling/combining including the GEM TFACTOR emission fix host-tested; whole upstream move/sync and benchmark paths with cleanup/fault fixtures host-tested; full raster precision/state, IGP and later admission rows incomplete; Linux v4.4 DRI1 fallback retained (docs/design/mesa-drm-port.md)"
     },
     "direct3d": {
      "tier": "partial",
@@ -975,7 +975,7 @@
      "label": "R100/RV100/RV200"
     }
    ],
-   "upstream": "M7 radeon/, Linux v4.4 drivers/gpu/drm/radeon (DRI1)",
+   "upstream": "M7 radeon/, Linux 6.1.100 radeon KMS; v4.4 DRI1 fallback",
    "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
@@ -995,11 +995,11 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native radeon2d engine; whole xf86-video-ati DDX absent"
+     "basis": "ATI 6.14.6 KMS/EXA on Linux 6.1.100 host-tested for R200/RV250/RV280, including production takeover selection, freeze/thaw and firmware handback; native fallback retained; full-family admission remains incomplete (docs/design/f7-family-radeon-r300.md, fx-radeonops Round 2 continuation)"
     },
     "opengl": {
      "tier": "partial",
-     "basis": "complete Mesa 7.11.2 r200 + the same Linux v4.4 DRI1 module"
+     "basis": "complete Mesa 7.11.2 r200 GEM/CS with Linux 6.1.100 KMS; classic capability queries, 32-bit raw-tiled WGL/reset/resize and original RGB565/Z16/Z24/S8 span readback host-tested; canonical clipping/strip cases, shared span-scissor correction and single-level texture sampling/combining including TCL coordinate passthrough host-tested; whole upstream move/sync and benchmark paths with cleanup/fault fixtures host-tested; full raster precision/state, IGP and later admission rows incomplete; Linux v4.4 DRI1 fallback retained (docs/design/mesa-drm-port.md)"
     },
     "direct3d": {
      "tier": "partial",
@@ -1108,9 +1108,15 @@
      "vendor": "1002",
      "device": "5964",
      "label": "R200/RV250/RV280"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5965",
+     "label": "R200/RV250/RV280"
     }
    ],
-   "upstream": "M7 r200/, Linux v4.4 drivers/gpu/drm/radeon (DRI1)",
+   "upstream": "M7 r200/, Linux 6.1.100 radeon KMS; v4.4 DRI1 fallback",
    "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
@@ -1130,11 +1136,11 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native radeon2d engine; whole xf86-video-ati DDX absent"
+     "basis": "complete xf86-video-ati 6.14.6 KMS/EXA composition on unified xddx; whole-VRAM Linux 6.1.100 KMS provider and native scanout worker, all 44 frozen R3xx primaries nominated; independent KMS nomination after read-only native layout refusal; 45 R300/R4xx synthetic-board lifecycle fixtures; full output/OEM and family admission obligations remain (docs/design/f7-family-radeon-r300.md, fx-radeonops)"
     },
     "opengl": {
      "tier": "partial",
-     "basis": "Mesa 21.3.9 Gallium r300 + Linux 6.1.100 radeon KMS/TTM/GEM; GPU scanout path depends on the display provider, CPU present available (docs/design/f7-family-radeon-r300.md)"
+     "basis": "Mesa 21.3.9 Gallium r300 + Linux 6.1.100 KMS/TTM/GEM; authenticated DRI2 GPU copy for fullscreen/windowed present and kept-client buffer invalidation, host component evidence; whole upstream move/sync and benchmark paths with cleanup/fault fixtures host-tested; native guest/CPU fallback where takeover fails (docs/design/f7-family-radeon-r300.md)"
     },
     "direct3d": {
      "tier": "partial",
@@ -1375,6 +1381,36 @@
      "vendor": "1002",
      "device": "5464",
      "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "3151",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "3152",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "3155",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4155",
+     "label": "R300 class"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5462",
+     "label": "R300 class"
     }
    ],
    "upstream": "Mesa 21.3.9 r300, Linux v6.1.100 radeon KMS",
@@ -1397,11 +1433,11 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native radeon2d engine on selected IDs"
+     "basis": "same complete ATI 6.14.6 KMS/EXA and Linux 6.1.100 provider/worker as R300; all 49 frozen R4xx primaries nominated; independent KMS nomination after read-only native layout refusal; connected synthetic R420/R423/RV410 lifecycle fixtures, full output/OEM admission still open (docs/design/f7-family-radeon-r300.md, fx-radeonops)"
     },
     "opengl": {
      "tier": "partial",
-     "basis": "same Gallium r300/KMS route and presentation limits as R300; master family decoded by the module, later IDs retained beyond baseline"
+     "basis": "same Gallium r300/KMS DRI2 fullscreen/windowed GPU-copy route and host-evidence limits as R300; whole upstream move/sync and benchmark paths with cleanup fixtures host-tested; master family decoded by the module, later IDs retained beyond baseline"
     },
     "direct3d": {
      "tier": "partial",
@@ -1504,9 +1540,300 @@
      "vendor": "1002",
      "device": "5d57",
      "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4a4f",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4a54",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4b48",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4b49",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4b4a",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4b4b",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4b4c",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "554c",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "554d",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "554e",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "554f",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5550",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "564a",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "564b",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "564f",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5652",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5653",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5657",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5d48",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5d49",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5d4a",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5d4c",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5d4d",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5d4e",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5d4f",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5d50",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5d52",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5e48",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5e4a",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5e4b",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5e4c",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5e4d",
+     "label": "R4xx"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5e4f",
+     "label": "R4xx"
     }
    ],
    "upstream": "Mesa 21.3.9 r300, Linux v6.1.100 radeon KMS",
+   "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
+  },
+  {
+   "id": "display.ati.radeon-igp",
+   "class": "display",
+   "name": "ATI Radeon IGP RS100 / RS200 / RS300 (IGP 320/340/345, 7000 IGP, 9000/9100 IGP)",
+   "bus": "pci",
+   "owner": {
+    "driver": "radeon2d",
+    "source": {
+     "kind": "xmacro",
+     "path": "src/kernel/drivers/video/radeon2d/driver.c",
+     "symbol": "RADEON_CHIPS",
+     "macro": "X"
+    }
+   },
+   "functions": {
+    "2d": {
+     "tier": "partial",
+     "basis": "Linux 6.1.100 radeon KMS provider only (native 2D refused read-only, KMS nominated): the NB_TOM stolen range is proved by the shared linuxdrm E820 rule before the bind, ati-agp 6.1.100 serves the host-bridge GART; host-tested on RS100/RS200/RS300 models with matching and non-matching E820 maps; RS400/RS480 and later IGPs not admitted (docs/design/f7-family-radeon-r300.md, fx-radeonops row 4)"
+    },
+    "opengl": {
+     "tier": "partial",
+     "basis": "same Mesa 7.11.2 radeon (RS100/RS200) and r200 (RS300) GEM/CS paths as the R100/R200 families over the IGP KMS provider; the upstream chip tables admit these IDs; IGP-specific GL behaviour is not host-tested (docs/design/mesa-drm-port.md)"
+    },
+    "direct3d": {
+     "tier": "partial",
+     "basis": "Wine 9.0 WineD3D compatibility subset over this family's GL provider; device caps follow the live GL implementation (docs/design/wine9-direct3d-port.md)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4136",
+     "label": "RS100/RS200/RS300 IGP"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4137",
+     "label": "RS100/RS200/RS300 IGP"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4237",
+     "label": "RS100/RS200/RS300 IGP"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4336",
+     "label": "RS100/RS200/RS300 IGP"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4337",
+     "label": "RS100/RS200/RS300 IGP"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "4437",
+     "label": "RS100/RS200/RS300 IGP"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5834",
+     "label": "RS100/RS200/RS300 IGP"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "5835",
+     "label": "RS100/RS200/RS300 IGP"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "7834",
+     "label": "RS100/RS200/RS300 IGP"
+    },
+    {
+     "bus": "pci",
+     "vendor": "1002",
+     "device": "7835",
+     "label": "RS100/RS200/RS300 IGP"
+    }
+   ],
+   "upstream": "M7 radeon/ and r200/, Linux 6.1.100 radeon KMS, Linux 6.1.100 ati-agp",
    "notes": "fx-gpugates: implemented paths attempt functional bring-up on this machine; live faults are contained for this boot, attempts recorded, raster comparisons and tester/board history diagnostic. Absent/incomplete paths are not enabled by this policy."
   },
   {
@@ -2853,7 +3180,7 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "xf86-video-nouveau 1.0.1 EXA on NVIDIA.CKM nouveau 6.1.100 DRM/KMS; pinned front-buffer production owner and original KMS cursor; original Render rotation and cached supply-policy service host-tested; bound PCI config/peer/save/restore/D-state services and complete original CH7006/SiI164 encoder drivers with shared I2C binding/lifetime/allocation-failure fixtures implemented; vblank/MSC waits routed to the display file, the Gallium swap interval and C51 UMA ownership by E820 proof host-tested (fx-gpunv); retained console Stand by (nouveau's own suspend/resume, D3hot through the owner's proof, LeaveVT/EnterVT on the pinned front) host-tested (fx-nvops A6); native rotated/multihead publication, movable NV61 CPU views and remaining owner services incomplete (docs/validation/fx-nvops.md); UMA owned only with the E820/top-of-memory proof (nv2d_uma_stolen; size from PFB 0x10020c as Linux v6.1.100 ramnv44.c), hardware evidence pending (f7-family-nvidia-nv30.md 32.2)"
+     "basis": "xf86-video-nouveau 1.0.1 EXA on NVIDIA.CKM nouveau 6.1.100 DRM/KMS; pinned front-buffer production owner and original KMS cursor; original Render rotation and cached supply-policy service host-tested; bound PCI config/peer/save/restore/D-state services and complete original CH7006/SiI164 encoder drivers with shared I2C binding/lifetime/allocation-failure fixtures implemented; vblank/MSC waits routed to the display file, the Gallium swap interval and C51 UMA ownership by E820 proof host-tested (fx-gpunv); retained console Stand by (nouveau's own suspend/resume, D3hot through the owner's proof, LeaveVT/EnterVT on the pinned front) host-tested (fx-nvops A6); native rotated/multihead publication, movable NV61 CPU views and remaining owner services incomplete (docs/validation/fx-nvops.md); UMA owned only through the shared stolen-memory rule (display_stolen_memory: E820 top of memory, memory manager, PCI BAR, boot registry claim; size from PFB 0x10020c as Linux v6.1.100 ramnv44.c), hardware evidence pending (f7-family-nvidia-nv30.md 32.2, 34.1)"
     },
     "opengl": {
      "tier": "absent",
@@ -5852,6 +6179,305 @@
      "label": "M5451"
     }
    ]
+  },
+  {
+   "id": "net.ndis.intel-e100-other",
+   "class": "network",
+   "name": "Intel PRO/100 additional INF IDs",
+   "bus": "pci",
+   "owner": {
+    "driver": "ndis",
+    "source": null
+   },
+   "functions": {
+    "network": {
+     "tier": "partial",
+     "basis": "INF selection and isolated NT5 host; original-package limits and runtime traffic remain (docs/design/ndis-pack-inventory.md)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "103c"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "103d"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "103e"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1050"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1051"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1052"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1053"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1054"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1055"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1056"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1057"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "2449"
+    }
+   ],
+   "notes": "Native drivers keep priority. No per-binary evidence gate; actual imports, resource checks and functional bring-up decide. No board success recorded."
+  },
+  {
+   "id": "net.ndis.intel-e1000-other",
+   "class": "network",
+   "name": "Intel PRO/1000 additional INF IDs",
+   "bus": "pci",
+   "owner": {
+    "driver": "ndis",
+    "source": null
+   },
+   "functions": {
+    "network": {
+     "tier": "partial",
+     "basis": "INF selection and isolated NT5 host; original-package limits and runtime traffic remain (docs/design/ndis-pack-inventory.md)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1000"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1001"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1004"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1008"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1009"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "100c"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "100d"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1010"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1011"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1012"
+    },
+    {
+     "bus": "pci",
+     "vendor": "8086",
+     "device": "1013"
+    }
+   ],
+   "notes": "Native drivers keep priority. No per-binary evidence gate; actual imports, resource checks and functional bring-up decide. No board success recorded."
+  },
+  {
+   "id": "net.ndis.3com-typhoon",
+   "class": "network",
+   "name": "3Com 3CR990 Typhoon",
+   "bus": "pci",
+   "owner": {
+    "driver": "ndis",
+    "source": null
+   },
+   "functions": {
+    "network": {
+     "tier": "partial",
+     "basis": "INF selection and isolated NT5 host; original-package limits and runtime traffic remain (docs/design/ndis-pack-inventory.md)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "10b7",
+     "device": "9902"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10b7",
+     "device": "9903"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10b7",
+     "device": "9904"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10b7",
+     "device": "9905"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10b7",
+     "device": "9908"
+    },
+    {
+     "bus": "pci",
+     "vendor": "10b7",
+     "device": "9909"
+    }
+   ],
+   "notes": "Native drivers keep priority. No per-binary evidence gate; actual imports, resource checks and functional bring-up decide. No board success recorded."
+  },
+  {
+   "id": "net.ndis.broadcom-netxtreme",
+   "class": "network",
+   "name": "Broadcom early NetXtreme",
+   "bus": "pci",
+   "owner": {
+    "driver": "ndis",
+    "source": null
+   },
+   "functions": {
+    "network": {
+     "tier": "partial",
+     "basis": "INF selection and isolated NT5 host; original-package limits and runtime traffic remain (docs/design/ndis-pack-inventory.md)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "14e4",
+     "device": "1644"
+    },
+    {
+     "bus": "pci",
+     "vendor": "14e4",
+     "device": "1645"
+    },
+    {
+     "bus": "pci",
+     "vendor": "14e4",
+     "device": "1646"
+    },
+    {
+     "bus": "pci",
+     "vendor": "14e4",
+     "device": "1647"
+    },
+    {
+     "bus": "pci",
+     "vendor": "14e4",
+     "device": "1648"
+    },
+    {
+     "bus": "pci",
+     "vendor": "14e4",
+     "device": "1653"
+    }
+   ],
+   "notes": "Native drivers keep priority. No per-binary evidence gate; actual imports, resource checks and functional bring-up decide. No board success recorded."
+  },
+  {
+   "id": "net.ndis.syskonnect-genesis",
+   "class": "network",
+   "name": "SysKonnect Genesis",
+   "bus": "pci",
+   "owner": {
+    "driver": "ndis",
+    "source": null
+   },
+   "functions": {
+    "network": {
+     "tier": "partial",
+     "basis": "INF selection and isolated NT5 host; original-package limits and runtime traffic remain (docs/design/ndis-pack-inventory.md)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1148",
+     "device": "4300"
+    }
+   ],
+   "notes": "Native drivers keep priority. No per-binary evidence gate; actual imports, resource checks and functional bring-up decide. No board success recorded."
+  },
+  {
+   "id": "net.ndis.accton-1216",
+   "class": "network",
+   "name": "3M VOL-N100VF+TX / Accton",
+   "bus": "pci",
+   "owner": {
+    "driver": "ndis",
+    "source": null
+   },
+   "functions": {
+    "network": {
+     "tier": "partial",
+     "basis": "INF selection and isolated NT5 host; original-package limits and runtime traffic remain (docs/design/ndis-pack-inventory.md)"
+    }
+   },
+   "ids": [
+    {
+     "bus": "pci",
+     "vendor": "1113",
+     "device": "1216"
+    }
+   ],
+   "notes": "Native drivers keep priority. No per-binary evidence gate; actual imports, resource checks and functional bring-up decide. No board success recorded."
   },
   {
    "id": "net.intel.e100",

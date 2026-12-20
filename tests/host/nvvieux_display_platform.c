@@ -79,6 +79,15 @@ uint32_t nvvieux_display_pixel(unsigned x,unsigned y)
 { uint32_t pixel=0;memcpy(&pixel,(const void *)(ddx_frame.pixels[0]+y*ddx_frame.pitch+x*ddx_frame.cpp),ddx_frame.cpp);return pixel; }
 static int create_error, pm_refuse;
 void nvvieux_display_pm_refuse(int e) { pm_refuse=e; }
+uint16_t nvvieux_display_command(void);
+uint16_t nvvieux_display_command(void) { return command; }   /* fx-gpunv review r1: the owner's PCI Command */
+bool nvvieux_display_contained(void);
+bool nvvieux_display_contained(void) { return platform.lost && !platform.master; }
+/* The model's nv_mesa does not enable bus mastering at load (nouveau's
+ * pci_set_master runs in the real port): the fault case turns it on through
+ * the platform's own seam first, as a live device has it. */
+void nvvieux_display_master_on(void);
+void nvvieux_display_master_on(void) { assert(!bus_master(NULL,1) && platform.master && (command&4u)); }
 static bool bios_restore_required;
 void nvvieux_display_create_error(int e) { create_error=e; }
 void nvvieux_display_bios_restore(bool needed) { bios_restore_required=needed; }

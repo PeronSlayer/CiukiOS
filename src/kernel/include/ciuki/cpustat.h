@@ -30,6 +30,12 @@ uint64_t cpu_irqoff_end(uint64_t end) __attribute__((weak));
 void cpu_irqoff_mark(enum cpu_irqoff_phase) __attribute__((weak));
 void cpu_irqoff_tasks(const struct task *,const struct task *) __attribute__((weak));
 uint64_t cpu_path_clock(void) __attribute__((weak));
+/* fx-hlperf2: the end of a system call's body. Returns the CPU cycles the
+ * current thread ran since its int 0x80 entry (cpu_path_clock units: no IRQ,
+ * no time switched out); the rest, up to its return to user mode (mostly
+ * the IF-clear exit, schedule() included), is the call's tail, given to the
+ * lease profile once at that return. 0 without a current task. */
+uint64_t cpu_call_end(void) __attribute__((weak));
 /* f2-96: cumulative firmware (SMM) time proven so far, in TSC cycles; the
  * scheduler budgets and the audio service deadline leave it out. */
 uint64_t cpu_firmware_cycles(void) __attribute__((weak));

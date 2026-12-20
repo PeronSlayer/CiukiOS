@@ -260,7 +260,7 @@ bool nv2d_uma(uint16_t device)
 }
 /* fx-gpunv A3 (lead decision D4 A3, 2026-12-19): the IGPs whose memory
  * size the original drivers read, so whose ownership can be proved
- * (nv2d_uma_stolen): nForce (NV1A, 01a0) and nForce2 (NV1F, 01f0) from the
+ * (nv2d_uma_base, adapter.c uma_owned): nForce (NV1A, 01a0) and nForce2 (NV1F, 01f0) from the
  * host bridge 0:0.1 (Linux v3.3 nouveau_mem.c 218-240, v6.1.100
  * nvkm/subdev/fb/ramnv1a.c 27-56, xf86-video-nv 2.1.17 nv_setup.c 290-316),
  * C51/C61/C67/C68 from PFB 0x10020c (v6.1.100 ramnv44.c 27-30: nv4e.c and
@@ -281,48 +281,43 @@ uint32_t nv2d_uma_bytes(uint16_t device, uint32_t bridge, uint32_t pfb)
     if (!nv2d_uma_sized(device) || pfb==UINT32_MAX) return 0;
     return pfb&0xfff00000u;
 }
-/* The ownership proof. The firmware gives the CPU the lower part of the
+/* The IGP memory's base. The firmware gives the CPU the lower part of the
  * board's DRAM and the IGP the upper part, so the memory map the OS sees
  * ends where the IGP's memory begins (nForce: "The lower (TOTALMEM-VIDEOMEM)
  * MB will be given to the CPU, and the upper memory will be available to the
- * video hardware only", xbox-linux-devel, 2005-08-01). The interval is
- * [top, top + bytes), top the end of the highest DRAM-backed E820 entry
- * (RAM 1, ACPI 3, NVS 4) below 4 GiB. It must start on a MiB (the sizes
- * are whole MiB), end at or below 4 GiB and meet no E820 entry but reserved
- * ones (type 2): pmm.c hands out E820 RAM pages only, and vmm.c's direct
- * map covers RAM pages only, so CiukiOS never allocates or caches it. The
- * GPU reaches it itself; the CPU through BAR1 as device memory (adapter.c).
- * 0 and *base on proof; *proof names the case or the refusal. */
-int nv2d_uma_stolen(uint32_t bytes, const struct ciuki_e820 *map, unsigned count, uint32_t *base,
-                    const char **proof)
+ * video hardware only", xbox-linux-devel, 2005-08-01). No NVIDIA register
+ * gives the base and Linux reads none (nouveau reaches the memory through
+ * BAR1 only), so the base is derived: the end of the highest DRAM-backed
+ * E820 entry (RAM 1, ACPI 3, NVS 4) below 4 GiB, on a MiB (the sizes are
+ * whole MiB), the interval [top, top + bytes) ending at or below 4 GiB.
+ * Whether the interval is stolen memory the OS never uses is not decided
+ * here: fx-gpunv review r1 finding 1 (2026-12-20) gives that answer to the
+ * one rule every family shares (adapter.c uma_owned -> ciuki/display_driver.h
+ * display_stolen_memory: the E820 top-of-memory rule, the memory manager,
+ * the mapping and PCI BAR checks and the boot's registry claim).
+ * 0 and *base on success; *reason names the refusal. */
+int nv2d_uma_base(uint32_t bytes, const struct ciuki_e820 *map, unsigned count, uint32_t *base,
+                  const char **reason)
 {
     *base=0;
-    *proof="uma_size_invalid";
+    *reason="uma_size_invalid";
     if (!bytes || (bytes&0xfffffu)) return -EINVAL;
-    *proof="uma_map_absent";
+    *reason="uma_map_absent";
     if (!map || !count) return -ENOENT;
     uint64_t top=0;
     for (unsigned i=0;i<count;i++) {
         uint64_t end=map[i].base+map[i].length;
-        *proof="uma_map_invalid";
+        *reason="uma_map_invalid";
         if (end<map[i].base) return -EINVAL;
         if ((map[i].type==1 || map[i].type==3 || map[i].type==4) && map[i].length &&
             map[i].base<0x100000000ull && end>top) top=end;
     }
-    *proof="uma_top_unaligned";
+    *reason="uma_top_unaligned";
     if (top<0x100000u || (top&0xfffffu)) return -ERANGE;
-    *proof="uma_above_4g";
+    *reason="uma_above_4g";
     if (top+bytes>0x100000000ull) return -ERANGE;
-    uint64_t end=top+bytes;
-    bool reserved=false;
-    for (unsigned i=0;i<count;i++)
-        if (map[i].length && map[i].base<end && map[i].base+map[i].length>top) {
-            *proof="uma_e820_conflict";
-            if (map[i].type!=2) return -EBUSY;
-            reserved=true;
-        }
     *base=(uint32_t)top;
-    *proof=reserved ? "e820_reserved" : "top_of_memory";
+    *reason="top_derived";
     return 0;
 }
 uint16_t nv2d_chipset(const struct nv2d_io *io, uint16_t device)

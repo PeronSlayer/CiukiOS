@@ -339,7 +339,10 @@ int main(int argc,char **argv)
     /* The existing cases test the oracle itself (fx-trust-hw). */
     radeon3d_precision_gate=true;
     if(argc>1 && !strcmp(argv[1],"nogate")) { nogate3d(); return 0; }
-    if(argc>2 && !strcmp(argv[1],"fullsize")) full_probe3d(atoi(argv[2]),640,480);
+    /* fx-radeonops final round: one full-size case alone (fullsize <r> <w> <h>), so each case fits a
+     * bounded host run; the two-argument and bare forms are unchanged. */
+    if(argc>4 && !strcmp(argv[1],"fullsize")) full_probe3d(atoi(argv[2]),(unsigned)atoi(argv[3]),(unsigned)atoi(argv[4]));
+    else if(argc>2 && !strcmp(argv[1],"fullsize")) full_probe3d(atoi(argv[2]),640,480);
     else if(argc>1 && !strcmp(argv[1],"fullsize")) { for(unsigned r=0;r<2;r++) { full_probe3d(r,640,480);full_probe3d(r,800,600);full_probe3d(r,1024,768); } }
     else { for(unsigned r=0;r<2;r++) for(unsigned f=0;f<11;f++) minimum3d(r,f);watchdog3d();fuzz3d();service3d();differential3d(false);differential3d(true);formats_blends3d(false);formats_blends3d(true); }
     return 0;

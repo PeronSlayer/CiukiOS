@@ -89,22 +89,42 @@ class StockAppsTests(unittest.TestCase):
                 ('/select,C:\\WINDOWS\\CALC.EXE', ' "--select=/WINDOWS/CALC.EXE"'),
                 ('/e, /select,"D:\\A B\\file.txt"', ' --explore "--select=/mnt/d/A B/file.txt"'),
                 ('"C:\\A B"', ' "/A B"')],
+            # fx-win16beta round 3: "scandskw [drive:] [/A] [/N] [/P]" (Windows 98 Resource Kit chapter 10); drives are
+            # a mask (letter order, once each); /A adds the fixture's fixed disks C: and D: (A: removable, E: CD-ROM,
+            # F: remote); /SILENT only suppresses SCANDSKW's own message boxes.
             3: [('', ''), ('D:', ' "/mnt/d/"'), ('/P', ' --preview'),
-                ('/Preview d:', ' --preview "/mnt/d/"'), ('C: /p', ' --preview "/"')],
+                ('/Preview d:', ' --preview "/mnt/d/"'), ('C: /p', ' --preview "/"'),
+                ('c: d: /n', ' --noninteractive "/" "/mnt/d/"'), ('E: c: d: e:', ' "/" "/mnt/d/" "/mnt/e/"'),
+                ('/NonInteractive', ' --noninteractive'), ('/A', ' "/" "/mnt/d/"'),
+                ('/all /n /p e:', ' --preview --noninteractive "/" "/mnt/d/" "/mnt/e/"'),
+                ('A:', ' "/mnt/a/"'), ('b: /n', ' --noninteractive "/mnt/b/"'), ('/SILENT c:', ' "/"')],
             4: [('', ' --disk-tool=defrag'), ('D:', ' --disk-tool=defrag:D'),
                 ('c:', ' --disk-tool=defrag:C')],
         }[mode]
         prefix = '"' + row['program'] + '"'
         for tail, native in cases:
             self.execute([binary, 'stock.exe ' + tail, prefix + native, 0, 0])
+        # SCANDSKW answers with Table 10.7 codes only: FFh for an invalid switch or command line (as Windows 98 SE's
+        # SCANDSKW.EXE), FAh/FBh when ScanDisk cannot be started (not found, insufficient memory).
+        invalid, too_long = (255, 255) if mode == 3 else (87, 206)
         for tail in {1: ['unknown.cpl', 'desk.cpl,,2', '/bad'],
                      2: ['/root,C:\\WINDOWS', '/select,', '/e,C:\\A C:\\B'],
-                     3: ['/N', '/A', '/bad', 'D: E:', 'D:\\folder', 'A:'],
+                     3: ['/bad', 'D:\\folder', 'D', '1:', '/N /n', '/p /Preview', '/A /all', '/silent /SILENT',
+                         '/OLDFS', '/SAGESET:1', '/SAGERUN:1', '/N:', '"D: E:"'],
                      4: ['/all', '/Q', '/noprompt', 'D: E:', 'A:']}[mode]:
-            self.execute([binary, 'stock.exe ' + tail, '', 87, 0])
-        self.execute([binary, 'stock.exe', prefix + cases[0][1], 2, 2])
-        self.execute([binary, '"unterminated', '', 87, 0])
-        self.execute([binary, 'x ' + 'a' * 32767, '', 206, 0])
+            self.execute([binary, 'stock.exe ' + tail, '', invalid, 0])
+        self.execute([binary, 'stock.exe', prefix + cases[0][1], 250 if mode == 3 else 2, 2])
+        self.execute([binary, '"unterminated', '', invalid, 0])
+        self.execute([binary, 'x ' + 'a' * 32767, '', too_long, 0])
+        if mode == 3:
+            # start /w scandskw waits for ScanDisk's result: Table 10.7 codes pass through, anything else is FFh.
+            for code in (0, 1, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe, 0xff):
+                self.execute([binary, 'stock.exe C: /N', prefix + ' --noninteractive "/"', code, 0, code])
+            for code in (2, 0xf9, 0x100, 0xc0000005, 0xdead):   # 0xdead: GetExitCodeProcess fails
+                self.execute([binary, 'stock.exe C: /N', prefix + ' --noninteractive "/"', 255, 0, code])
+            self.execute([binary, 'stock.exe C:', prefix + ' "/"', 255, 0, 0, 0xffffffff])   # WAIT_FAILED
+            for error, code in ((2, 250), (3, 250), (8, 251), (14, 251), (5, 255), (1455, 255)):
+                self.execute([binary, 'stock.exe D:', prefix + ' "/mnt/d/"', code, error])
 
     def test_native_compatibility_parsers(self):
         include = OUT / 'include'
@@ -179,8 +199,11 @@ class StockAppsTests(unittest.TestCase):
             self.assertEqual(pe['format'], 'PE32')
             self.assertEqual(pe['machine'], 'i386')
             imports = {i['dll'].lower(): set(i['symbols']) for i in pe['imports']}
+            # fx-win16beta round 3: SCANDSKW (mode 3) reads the fixed disks for /A and waits for ScanDisk's exit code.
+            scandskw = {'GetLogicalDrives', 'GetDriveTypeA', 'WaitForSingleObject', 'GetExitCodeProcess'}
             self.assertEqual(imports, {'kernel32.dll': {'CloseHandle', 'CreateProcessA', 'ExitProcess',
-                                                       'GetCommandLineA', 'GetLastError'}})
+                                                       'GetCommandLineA', 'GetLastError',
+                                                       *(scandskw if stockapps.mode(row) == 3 else ())}})
             resources = pe['resources']
             self.assertEqual(sum(r['type'] == 3 for r in resources), 3)
             self.assertEqual(sum(r['type'] == 14 for r in resources), 1)

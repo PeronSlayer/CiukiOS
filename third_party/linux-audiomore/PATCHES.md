@@ -26,6 +26,9 @@ Textual changes:
   nonzero checksums. Descriptor assembly uses unsigned shifts, avoiding
   signed-shift undefined behavior on malformed data. Resource get/set/disable
   checks `isapnp_cfg_begin` before accessing or unlocking configuration.
+  The private resource-option byte retains the 32-bit memory descriptor
+  bank in bit 7 (reserved in the specification's information byte), so the
+  native multi-range configurator cannot truncate it into 24-bit registers.
 - `sound/isa/sb/emu8000{,_patch,_pcm}.c`: bound hardware wait/count loops
   with the same operation budget. Double-word register reads cast the high
   word to unsigned before shifting. The algorithms for initialization, RAM

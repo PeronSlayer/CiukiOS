@@ -161,23 +161,46 @@ static unsigned stock_arguments(unsigned *at,const char *tail)
         }
         return 0;
     }
-    char drive=0;int preview=0;
+#if STOCK_MODE==3
+    /* fx-win16beta round 3: "scandskw [drive:] [/A] [/N] [/P]" (Windows 98 Resource Kit chapter 10): one or more
+     * drives, /A or /All for every local nonremovable hard disk (GetDriveType DRIVE_FIXED), /N or /NonInteractive,
+     * /P or /Preview, each switch once. Windows 98 SE's SCANDSKW.EXE also takes /SILENT, which only suppresses its
+     * own FAh/FBh message boxes; this launcher shows none. Its OLDFS, SAGESET:n and SAGERUN:n stay invalid (FFh):
+     * SHELL.401 refuses the System Agent settings sets too. A: and B: go to ScanDisk, which answers FDh for a drive it
+     * cannot check. Drives are a mask, as SHCheckDrive's, so a repeated drive is checked once. */
+    unsigned drives=0;int all=0,noninteractive=0,preview=0,silent=0;
+    for(int i=0;i<n;i++) {
+        const char *p=stock_argv[i];char d=(char)(p[0]|32);
+        if(d>='a'&&d<='z'&&p[1]==':'&&!p[2])drives|=1u<<(d-'a');
+        else if(!all && (stock_equal(p,"/a")||stock_equal(p,"/all")))all=1;
+        else if(!noninteractive && (stock_equal(p,"/n")||stock_equal(p,"/noninteractive")))noninteractive=1;
+        else if(!preview && (stock_equal(p,"/p")||stock_equal(p,"/preview")))preview=1;
+        else if(!silent && stock_equal(p,"/silent"))silent=1;
+        else return 87;
+    }
+    if(all) {
+        DWORD present=GetLogicalDrives();
+        for(unsigned d=0;d<26;d++) {
+            char root[4]={(char)('A'+d),':','\\',0};
+            if((present&(1u<<d)) && GetDriveTypeA(root)==3)drives|=1u<<d;
+        }
+    }
+    if(preview&&!append(at," --preview"))return 206;
+    if(noninteractive&&!append(at," --noninteractive"))return 206;
+    for(unsigned d=0;d<26;d++) {
+        char root[8]={'/','m','n','t','/',(char)('a'+d),'/',0};
+        if((drives&(1u<<d)) && !stock_quote(at,d==2?"/":root))return 206;
+    }
+#else
+    char drive=0;
     for(int i=0;i<n;i++) {
         const char *p=stock_argv[i];char d=(char)(p[0]|32);
         if(d>='c'&&d<='z'&&p[1]==':'&&!p[2]&&!drive)drive=d;
-        else if(STOCK_MODE==3 && !preview && (stock_equal(p,"/p")||stock_equal(p,"/preview")))preview=1;
         else return 87;
     }
-    if(STOCK_MODE==3) {
-        if(preview&&!append(at," --preview"))return 206;
-        if(drive) {
-            char root[8]={'/','m','n','t','/',drive,'/',0};
-            if(!stock_quote(at,drive=='c'?"/":root))return 206;
-        }
-    } else {
-        if(!append(at," --disk-tool=defrag"))return 206;
-        if(drive){char d[3]={':',(char)(drive-32),0};if(!append(at,d))return 206;}
-    }
+    if(!append(at," --disk-tool=defrag"))return 206;
+    if(drive){char d[3]={':',(char)(drive-32),0};if(!append(at,d))return 206;}
+#endif
     return 0;
 }
 #endif

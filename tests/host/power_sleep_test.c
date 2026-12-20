@@ -35,7 +35,13 @@ static unsigned predictions;
 static int display_error;
 static unsigned display_returns;
 static unsigned display_finishes;
-int net_power_quiesce(void) { return quiesce_fail==1 ? -16 : 0; }
+static unsigned ndis_shutdowns, net_fences;
+void ndis_native_system_shutdown(void) __attribute__((weak));
+void ndis_native_system_shutdown(void) { ndis_shutdowns++; }
+int net_power_quiesce(void) {
+    assert(ndis_shutdowns==++net_fences); /* callback before every terminal fence */
+    return quiesce_fail==1 ? -16 : 0;
+}
 int audio_power_quiesce(void) { return quiesce_fail==2 ? -EIO : 0; }
 int usb_power_quiesce(void) { return quiesce_fail==3 ? -EIO : 0; }
 static unsigned ata_fences;   /* review 4, finding 5: the terminal ATA fence never runs on the suspend path */
@@ -79,9 +85,12 @@ int main(void)
     display_terminal=false;display_error=0;
     used=0; assert(!power_devices_suspend() && !strcmp(order,"NAUD") && !ata_fences);
     used=0; assert(!power_devices_resume() && !strcmp(order,"duan") && !ata_fences);
+    assert(!ndis_shutdowns); /* standby must leave shutdown registration armed */
     assert(!power_devices_quiesce() && !ata_fences);
     assert(power_devices_display_prepare()==-EBUSY && display_terminal && !power_devices_resume_ready());
     assert(!power_devices_quiesce_terminal() && ata_fences==1);
+    assert(ndis_shutdowns==2 && net_fences==2);
+    puts("PASS NDIS shutdown: both terminal paths call before the NIC fence; standby does not");
     puts("PASS power sleep: reversible sleep never fences storage; terminal preparation cannot be reused as sleep");
     /* Another independent boot for device fault matrices. */
     display_terminal=false;

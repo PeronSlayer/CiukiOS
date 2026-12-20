@@ -415,6 +415,8 @@ static int ld_private(struct ldrm_client *c, uint32_t request, void *argument, u
     }
 }
 
+static int open_client(const struct linuxdrm_ciuki_owner *o, struct render3d_service *s, struct ciuki_drm_info *info,
+                       void **priv);
 /* QUERY fills the layout and creates nothing; OPEN opens the Linux file.
  * drm_file.pid is 0: the framework names the client's pid only after the
  * open publishes it, and nothing in the layer grants authority by pid. */
@@ -433,6 +435,23 @@ static int ld_open(struct render3d_service *s, const struct ciuki_w32_render3d_a
         if (o->present_plane) info->flags |= CIUKI_DRM_INFO_PRESENT_PLANE;
     }
     if (e || a->kind == CIUKI_DRM_QUERY) return e;
+    /* fx-radeonops review Low 3: the OPEN's layout took the lease holder's
+     * buffers (the Radeon KMS owner's DRI2 back or window back); a refusal
+     * from here on gives them back at once, through the same hook as the
+     * holder's close (adapter.h client_closed). drm.c's rollback unreserve
+     * would also release them, but fx-drmrender skips it while render
+     * clients keep the device reserved. drm.c admits one lease holder at a
+     * time, so no other client shares what the layout took, and this
+     * client's info never reached its process (no name was opened). */
+    e = open_client(o, s, info, priv);
+    if (e && o->client_closed) o->client_closed(o->ctx);
+    return e;
+}
+
+static int open_client(const struct linuxdrm_ciuki_owner *o, struct render3d_service *s, struct ciuki_drm_info *info,
+                       void **priv)
+{
+    int e;
     /* fx-gpuhist round 24: a window drawable's client needs the owner's
      * window present (display_drawable's answer for a family without). */
     if (s->window_open && !o->present_window_bo) return -EOPNOTSUPP;
@@ -558,6 +577,11 @@ static int ld_close(void *priv)
     frame_drop(c);
     int e = linuxdrm_close(c->file);
     if (e) return e;
+    /* fx-radeonops final round: the lease holder's buffers go back now
+     * (adapter.h client_closed). Every client of this adapter holds the
+     * lease; with fx-drmrender's render clients the call is the lease
+     * holder's alone (!c->render). */
+    if (!c->render && c->owner->client_closed) c->owner->client_closed(c->owner->ctx);
     c->service->host.free(c->service->host.ctx, c);
     return 0;
 }
@@ -651,10 +675,12 @@ static int ld_poll(void *priv)
  * sleeps outside it (the service host's yield, one tick), so the display
  * worker and other requests keep running, as upstream's wait holds no
  * lock. A not-yet-reached target comes back as upstream's -EINTR restart
- * (linuxdrm_wait_vblank) and is asked again; DRM_WAIT_ON's 3 s bound then
- * asks once more for upstream's -EBUSY with the reply. Every other answer
- * is the module's: no vblank support (-EOPNOTSUPP), a render file
- * (drm_ioctl_permit -EACCES), the type checks (-EINVAL). Without the
+ * (linuxdrm_wait_vblank: LINUXDRM_VBLANK_PENDING) and is asked again;
+ * DRM_WAIT_ON's 3 s bound then asks once more for upstream's -EBUSY with
+ * the reply. Every other answer is the module's: no vblank support
+ * (-EOPNOTSUPP), a render file (drm_ioctl_permit -EACCES), the type checks
+ * (-EINVAL), or the layer's transient refusal (a device held across Stand
+ * by: -EAGAIN at once, fx-gpunv review r1 finding 4). Without the
  * reservation service (host harnesses) there is no wait (-EOPNOTSUPP). */
 #pragma weak w32_render3d_locked
 struct ld_vblank { struct ldrm_client *c; struct linuxdrm_vblank v; int restart; };
@@ -673,7 +699,9 @@ static int ld_wait_vblank(void *priv, struct ciuki_drm_wait_vblank *w)
     for (;;) {
         k.restart = h->now_us(h->ctx) >= end ? 2 : 1;
         int e = w32_render3d_locked(ld_vblank_locked, &k);
-        if (e == -EAGAIN && k.restart == 1) { h->yield(h->ctx); continue; }
+        if (e == LINUXDRM_VBLANK_PENDING && k.restart == 1) { h->yield(h->ctx); continue; }
+        if (e == LINUXDRM_VBLANK_PENDING) e = -EBUSY;   /* never at restart 2: DRM_WAIT_ON's expiry */
+        if (e == -EAGAIN) return e;                      /* transient: nothing to copy back */
         *w = (struct ciuki_drm_wait_vblank){k.v.type, k.v.sequence, k.v.tval_sec, k.v.tval_usec};
         return e;
     }

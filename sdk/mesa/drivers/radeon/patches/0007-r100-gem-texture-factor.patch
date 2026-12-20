@@ -1,0 +1,36 @@
+--- a/radeon_state_init.c
++++ b/radeon_state_init.c
+@@ -212,10 +212,10 @@
+ CHECK( always_add2, GL_TRUE, 2 )
+ CHECK( always_add4, GL_TRUE, 4 )
+ CHECK( never, GL_FALSE, 0 )
+-CHECK( tex0_mm, ctx->Texture.Unit[0]._ReallyEnabled, 3 )
+-CHECK( tex1_mm, ctx->Texture.Unit[1]._ReallyEnabled, 3 )
++CHECK( tex0_mm, ctx->Texture.Unit[0]._ReallyEnabled, 4 )
++CHECK( tex1_mm, ctx->Texture.Unit[1]._ReallyEnabled, 4 )
+ /* need this for the cubic_map on disabled unit 2 bug, maybe r100 only? */
+-CHECK( tex2_mm, ctx->Texture._EnabledUnits, 3 )
++CHECK( tex2_mm, ctx->Texture._EnabledUnits, 4 )
+ CHECK( tex0, ctx->Texture.Unit[0]._ReallyEnabled, 2 )
+ CHECK( tex1, ctx->Texture.Unit[1]._ReallyEnabled, 2 )
+ CHECK( tex2, ctx->Texture._EnabledUnits, 2 )
+@@ -627,7 +627,7 @@
+ 	if (!t->mt && !t->bo)
+ 		hastexture = 0;
+    }
+-   dwords += 1;
++   dwords += 2;
+    if (hastexture)
+      dwords += 2;
+    else
+@@ -655,8 +655,8 @@
+       }
+    }
+ 
+-   OUT_BATCH(CP_PACKET0(RADEON_PP_TXCBLEND_0 + (i * 24), 1));
+-   OUT_BATCH_TABLE((atom->cmd+4), 2);
++   OUT_BATCH(CP_PACKET0(RADEON_PP_TXCBLEND_0 + (i * 24), 2));
++   OUT_BATCH_TABLE((atom->cmd+4), 3);
+    OUT_BATCH(CP_PACKET0(RADEON_PP_BORDER_COLOR_0 + (i * 4), 0));
+    OUT_BATCH((atom->cmd[TEX_PP_BORDER_COLOR]));
+    END_BATCH();

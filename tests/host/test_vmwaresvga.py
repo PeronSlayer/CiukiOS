@@ -6,6 +6,7 @@ from pathlib import Path
 import importlib.util
 import hashlib
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -108,8 +109,14 @@ class SvgaTests(unittest.TestCase):
         # owner in the direct list.
         self.assertIn('"drivers/video/linuxdrm/build.py"', builder)
         self.assertIn('"vmwaresvga/vmwgfx_owner.c"', builder)
-        # fx-gpuplat round 6: the kernel firmware hook (N6) beside them.
-        self.assertIn('("adapter.c", "kernel.c", "irq_kernel.c", "firmware_kernel.c", "agp_kernel.c")', builder)
+        # fx-gpuplat round 6: the kernel firmware hook (N6) beside them;
+        # fx-gpunv review r1: the shared stolen-memory answer (stolen_kernel.c).
+        # Each kernel file of the layer is checked in the direct list itself,
+        # so another lane's addition to the same list does not break the check.
+        direct = re.search(r'\[SRC / "drivers/video/linuxdrm" / name for name in \(([^)]*)\)\]', builder)
+        self.assertTrue(direct, 'the linuxdrm kernel files in the direct list')
+        for name in ('adapter.c', 'kernel.c', 'irq_kernel.c', 'firmware_kernel.c', 'agp_kernel.c', 'stolen_kernel.c'):
+            self.assertIn('"%s"' % name, direct.group(1))
 
 
 if __name__ == '__main__':

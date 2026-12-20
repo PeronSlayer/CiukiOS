@@ -154,9 +154,72 @@ static void lfn_phase(void)
     strcpy((char *)input, "C:\\Long Directory LFN"); k = lfn(&back, 0x713a, 0, 0, 0, 0); CHECK(k.flags & 1);   /* not empty */
     back.destroy(back.arg);
 }
+/* fx-ntfsreparse: INT 21h through junctions and symbolic links on the
+ * guest's C: (native D:; the caller's fixture, tests/host/test_ntfs_reparse.py
+ * common_links: links to "D:\\Target"). DOS reaches them through vfs.c's
+ * tables: open, find, chdir and a relative open, attributes of the link
+ * itself, a loop, a chain of 64 and a junction to an unmounted letter
+ * ("path not found", 3), rename and delete of a link, rmdir of a junction
+ * (its target kept). Fails on 25273361b (every link: error 1). */
+static unsigned dos_error(struct dos_file_frame f) { return f.flags & 1 ? f.ax : 0; }
+static void read_kept(const char *name, unsigned bytes, unsigned seed)
+{
+    unsigned h = handle_ok(path(0x3d00, name, 0));
+    CHECK(read_h(h, bytes + 10) == bytes);
+    for (unsigned i = 0; i < bytes; i++) CHECK(guest[DATA + i] == byte_at(i, seed));
+    close_h(h);
+}
+static int reparse_phase(void)
+{
+    read_kept("C:\\JUNCTION\\KEPT.TXT", 700, 5);
+    read_kept("C:\\JUNCTION\\SUB\\DEEP.TXT", 300, 6);
+    read_kept("C:\\ABS.TXT", 700, 5);
+    read_kept("C:\\REL.TXT", 700, 5);
+    read_kept("C:\\TARGET\\SUB\\UP.TXT", 700, 5);
+    read_kept("C:\\SUBLINK\\DEEP.TXT", 300, 6);
+    read_kept("C:\\C01\\KEPT.TXT", 700, 5);                        /* 63 reparse points */
+    CHECK(dos_error(path(0x3d00, "C:\\C00\\KEPT.TXT", 0)) == 3);     /* 64 */
+    CHECK(dos_error(path(0x3d00, "C:\\LOOP1\\KEPT.TXT", 0)) == 3);
+    CHECK(dos_error(path(0x3d00, "C:\\GONE\\KEPT.TXT", 0)) == 3);    /* Q: is not mounted */
+    /* 4300h names the link: a junction is a folder. */
+    struct dos_file_frame f = path(0x4300, "C:\\JUNCTION", 0); CHECK(!(f.flags & 1) && (f.cx & 0x10));
+    f = path(0x4300, "C:\\JUNCTION\\KEPT.TXT", 0); CHECK(!(f.flags & 1) && !(f.cx & 0x10));
+    /* 1Ah/4Eh/4Fh: a search inside the junction lists the target. */
+    f = frame(0x1a00); f.dx = 0x1000; CHECK(!(call(f).flags & 1));
+    f = path(0x4e00, "C:\\JUNCTION\\*.*", 0x37); CHECK(!(f.flags & 1));
+    unsigned found = 0;
+    for (unsigned n = 0; n < 8 && !(f.flags & 1); n++) {
+        const char *name = (const char *)guest + DATA + 0x1e;
+        if (!strcmp(name, "KEPT.TXT") || !strcmp(name, "SUB")) found++;
+        f = call(frame(0x4f00));
+    }
+    CHECK(found == 2 && f.ax == 18);
+    /* 3Bh into the junction, then relative names and "..". */
+    CHECK(!(path(0x3b00, "C:\\JUNCTION\\SUB", 0).flags & 1));
+    read_kept("DEEP.TXT", 300, 6);
+    read_kept("..\\KEPT.TXT", 700, 5);
+    CHECK(!(path(0x3b00, "C:\\", 0).flags & 1));
+    /* 56h renames the link, 41h deletes it, 3Ah removes the junction. */
+    put(PATH1, "C:\\REL.TXT"); put(PATH2, "C:\\RENAMED.TXT");
+    f = frame(0x5600); f.dx = 0x100; f.es = 0x5000; f.di = 0x500; CHECK(!(call(f).flags & 1));
+    read_kept("C:\\RENAMED.TXT", 700, 5);
+    CHECK(!(path(0x4100, "C:\\ABS.TXT", 0).flags & 1));
+    CHECK(dos_error(path(0x4100, "C:\\JUNCTION", 0)) == 5);         /* a folder: not 41h */
+    CHECK(!(path(0x3a00, "C:\\JUNCTION", 0).flags & 1));
+    /* The name is gone (2 on these tables for a missing folder too, as
+     * before this change: a pre-existing deviation from DOS's 3). */
+    CHECK(dos_error(path(0x4300, "C:\\JUNCTION", 0)) == 2);
+    f = path(0x3d00, "C:\\JUNCTION\\KEPT.TXT", 0); CHECK((f.flags & 1) && (f.ax == 2 || f.ax == 3));
+    read_kept("C:\\TARGET\\KEPT.TXT", 700, 5);
+    dos_file_cancel(&bridge); vfs_table_destroy(&table);
+    OK(vfs_detach(&space, 3)); CHECK(!ntfs.mounted);
+    vfs_destroy(&space); cache_destroy(&cache); close(fd);
+    printf("PASS fx-ntfsreparse DOS INT 21h 3Dh/3Fh/4300h/4Eh/4Fh/3Bh/56h/41h/3Ah through junctions and symbolic links checks=%u\n", checks);
+    return 0;
+}
 int main(int argc, char **argv)
 {
-    CHECK(argc == 2);
+    CHECK(argc == 2 || (argc == 3 && !strcmp(argv[2], "reparse")));
     fd = open(argv[1], O_RDWR); CHECK(fd >= 0);
     struct stat st; CHECK(!fstat(fd, &st)); device.capacity = (uint64_t)st.st_size / 512;
     OK(cache_init(&cache, 1u << 20)); vfs_init(&space);
@@ -176,6 +239,7 @@ int main(int argc, char **argv)
     }
     OK(dos_file_register_dpb(&bridge, 2, (struct dos_file_far){0, 0x8800}));
     OK(dos_file_lifecycle(&bridge, DOS_FILE_PSP_CREATE, 0x2000, 0, (struct dos_file_far){0, 0x2100}));
+    if (argc == 3) return reparse_phase();
 
     /* 39h MKDIR, 3Ch CREATE, 40h WRITE in 512-byte records, 42h LSEEK. */
     CHECK(!(path(0x3900, "C:\\SAVEGAME", 0).flags & 1));

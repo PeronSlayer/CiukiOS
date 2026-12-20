@@ -410,13 +410,34 @@ int cg_drm_munmap(void *address, size_t bytes) {
             }
             const struct cg_mapping m = mappings[i];
             struct cg_drm_unmap unmap = {(uint64_t)(uintptr_t)address, bytes};
-            mappings[i] = (struct cg_mapping){0};
             int e = m.ioctl(m.opaque, CG_DRM_IOCTL_UNMAP, &unmap, sizeof(unmap));
+            /* EACCES: the kernel has no client for this device any more (a
+             * revoked lease, a closed or reaped client, a quarantined device;
+             * drm.c drm_control), so no later UNMAP through it can succeed.
+             * The client file's release closes the vma (its pages revoked)
+             * and the process's mapping goes with the process. The saved
+             * release is dropped so it neither holds the slot nor outlives
+             * its device; the caller still learns the refusal. Any other
+             * refusal (EBUSY: a frame or transition in flight) keeps it for
+             * a retry. */
+            if (e == -EACCES) mappings[i] = (struct cg_mapping){0};
             if (e) {
                 errno = e < 0 ? -e : EIO;
                 return -1;
             }
+            mappings[i] = (struct cg_mapping){0};
             return 0;
         }
     return munmap(address, bytes);
+}
+
+int cg_drm_retire(void *opaque) {
+    for (unsigned i = 0; i < CG_DRM_DEVICES; i++)
+        if (devices[i].used && devices[i].display.opaque == opaque) return -EBUSY;
+    for (unsigned i = 0; i < CG_DRM_MAPPINGS; i++) {
+        if (!mappings[i].address || mappings[i].opaque != opaque) continue;
+        /* EACCES dropped the record (cg_drm_munmap): nothing left to retry. */
+        if (cg_drm_munmap(mappings[i].address, mappings[i].bytes) && errno != EACCES) return -errno;
+    }
+    return 0;
 }

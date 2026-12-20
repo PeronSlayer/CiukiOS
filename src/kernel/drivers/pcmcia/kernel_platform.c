@@ -489,6 +489,12 @@ int pcp_space_claim(unsigned type, uint64_t start, uint64_t end, const char *own
     if (!registry_quiesce(h, g, proof_idle)) (void)registry_release(h, g);
     return -ENOMEM;
 }
+bool pcp_space_lease(int slot,int *claim,uint32_t *generation)
+{
+    if(!claim || !generation || slot<0 || slot>=CLAIMS || !claim_generation[slot] ||
+       !registry_valid(claim_handle[slot],claim_generation[slot])) return false;
+    *claim=claim_handle[slot];*generation=claim_generation[slot];return true;
+}
 void pcp_space_release(int slot)
 {
     if (slot < 0 || slot >= CLAIMS || !claim_generation[slot]) return;

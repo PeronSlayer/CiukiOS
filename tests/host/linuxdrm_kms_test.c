@@ -408,7 +408,8 @@ static void render_vblank(void)
     w = (struct linuxdrm_vblank){_DRM_VBLANK_RELATIVE, 0, 0, 0};
     CHECK(linuxdrm_wait_vblank(f, &w, 0) == -EOPNOTSUPP);
     CHECK(!linuxdrm_device_hold(dev));
-    CHECK(linuxdrm_wait_vblank(rf, &w, 1) == -EBUSY);                /* the device is held: nothing entered */
+    CHECK(linuxdrm_wait_vblank(rf, &w, 1) == -EAGAIN);               /* held: transient, nothing entered (review r1 4) */
+    CHECK(linuxdrm_wait_vblank(rf, &w, 2) == -EAGAIN && linuxdrm_wait_vblank(f, &w, 0) == -EAGAIN);
     CHECK(!linuxdrm_device_release(dev));
     CHECK(linuxdrm_wait_vblank(rf, &w, 3) == -EINVAL && linuxdrm_wait_vblank(NULL, &w, 0) == -EINVAL);
     CHECK(!linuxdrm_close(f));
@@ -522,6 +523,11 @@ static void legacy(void)
 int main(void)
 {
     CHECK(!linuxdrm_init(&platform));
+    /* fx-radeonops row 4: a platform without the stolen-memory member
+     * refuses every IGP range (linuxdrm.h; the kernel always supplies it). */
+    CHECK(linuxdrm_stolen_memory("radeon", 0x0c000000u, 64u << 20) == -ENODEV &&
+          strstr(last_log, "[linuxdrm] stolen memory refused module=radeon base=0xc000000 bytes=67108864 "
+                           "reason=no_platform_check error=-19"));
     long long base = allocs;
     CHECK(!linuxdrm_call(ciuki_kms_i2c_test,NULL) && allocs == base);
     fail_next_alloc=true;

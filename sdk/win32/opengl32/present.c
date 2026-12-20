@@ -161,8 +161,34 @@ static void display_call_record(const struct gl_context *c,const char *api,uintp
   }
   *p=0;gl_debug_write(line,(unsigned)(p-line));
 }
+/* fx-glcost: the CPU present's packed copy of a frame (a 16 bpp lease, or
+ * a pitch other than the back buffer's) is kept between frames and grown to
+ * the largest frame, as the Mesa glue keeps its staging buffer
+ * (sdk/mesa/device.c cm_device_staging). Each present used to allocate and free
+ * it: 600 KiB at 640x480x16, a block above the heap's large-block threshold
+ * (Wine 10.0 ntdll/heap.c HEAP_MIN_LARGE_BLOCK_SIZE, about 508 KiB), so a
+ * W32_VM_ALLOC, a W32_VM_FREE and a demand-zero fault per page every frame.
+ * Used under the GL lock only; released with the presentation. */
+static uint8_t *present_copy;
+static unsigned present_copy_bytes;
+static uint8_t *present_copy_get(unsigned bytes) {
+  if (bytes > present_copy_bytes) {
+    gl_dealloc(present_copy);
+    present_copy = gl_alloc(bytes);
+    present_copy_bytes = present_copy ? bytes : 0;
+  }
+  return present_copy;
+}
+void gl_present_copy_release(void) {
+  gl_dealloc(present_copy);
+  present_copy = 0;
+  present_copy_bytes = 0;
+}
 void gl_release_present(struct gl_context *c) {
   bind_user();
+  /* Only the full-screen (leased) context owns the shared copy buffer; a
+   * windowed context closing must not bring back the per-frame allocation. */
+  if (c->leased_window) gl_present_copy_release();
   gpu_window_release(c);
   if (c->leased_window && user.release) {
     display_call_record(c,"release-present",c->leased_window,0,0);
@@ -537,7 +563,7 @@ BOOL gl_present(struct gl_context *c, int front) {
     uint8_t *copy = 0;
     const void *pixels = source;
     if (lease.bpp != 32 || lease.pitch != c->sw.width * 4) {
-      copy = gl_alloc(lease.pitch * lease.height);
+      copy = present_copy_get(lease.pitch * lease.height);
       if (!copy) return 0;
       pixels = copy;
     }
@@ -572,7 +598,6 @@ BOOL gl_present(struct gl_context *c, int front) {
                                        .address = (DWORD)(uintptr_t)pixels};
     unsigned path = copy ? 3 : 2;
     int32_t result = display_call(&a, pixels);
-    gl_dealloc(copy);
     if (result < 0 || a.error || !a.result)
       return 0;
     if (user.presented) user.presented(lease.token, lease.generation); /* fx-hlvideo */

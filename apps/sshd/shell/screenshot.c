@@ -25,7 +25,19 @@ struct ciuki_display_capture {
     uint32_t version, size, width, height, pitch, format, address, capacity, bytes, reserved[3];
 };
 #endif
+#ifndef CIUKI_DISPLAY_CAPTURE_ASLEEP
+#define CIUKI_DISPLAY_CAPTURE_ASLEEP ENXIO   /* fx-areafix: the monitor sleeps (abi.h) */
+#endif
 _Static_assert(sizeof(struct ciuki_display_capture) == 48, "display capture ABI");
+
+/* fx-areafix item 1: the capture's error said as the user sees it: a
+ * sleeping monitor (DPMS) is not a missing device. */
+static void capture_error(struct shell *s, const char *who, int query, int e)
+{
+    if (e == CIUKI_DISPLAY_CAPTURE_ASLEEP) shell_printf(s, _("%s: monitor asleep (power saving): nothing to capture until the display wakes\n"), who);
+    else if (query) shell_printf(s, _("%s: capture query: %s\n"), who, ciuki_strerror(e));
+    else shell_printf(s, _("%s: capture: %s\n"), who, ciuki_strerror(e));
+}
 
 struct bmp_file { int fd; };
 static int bmp_sink(void *context, const void *data, size_t n)
@@ -48,7 +60,7 @@ int shell_capture_panel(struct shell *s, const char *who, struct shell_capture *
     q.version = CIUKI_DISPLAY_CAPTURE_VERSION; q.size = sizeof(q);
     if (ciuki_devctl(-1, DISPLAY_GET_CAPTURE, &q, sizeof(q)) < 0) {
         int e = errno;
-        shell_printf(s, _("%s: capture query: %s\n"), who, ciuki_strerror(e));
+        capture_error(s, who, 1, e);
         errno = e;
         return -1;
     }
@@ -59,7 +71,7 @@ int shell_capture_panel(struct shell *s, const char *who, struct shell_capture *
     q.address = (uint32_t)(uintptr_t)pixels; q.capacity = bytes; q.bytes = 0;
     if (ciuki_devctl(-1, DISPLAY_GET_CAPTURE, &q, sizeof(q)) < 0) {
         int e = errno;
-        shell_printf(s, _("%s: capture: %s\n"), who, ciuki_strerror(e));
+        capture_error(s, who, 0, e);
         free(pixels);
         errno = e;
         return -1;

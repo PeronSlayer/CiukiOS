@@ -28,6 +28,125 @@
 #include <drm/drm_auth.h>
 #include <drm/drm_framebuffer.h>
 
+struct radeon_device *ciuki_radeon_kms_rdev(void);
+
+int rk_worker_frozen_master(int fd)
+{
+    /* LeaveVT already dropped this primary's master. A repeated release
+     * returns upstream EINVAL; reacquisition must still wait for thaw. */
+    if (radeon_kms_ddx_ioctl(fd, DRM_IOCTL_SET_MASTER, NULL) != -EAGAIN) return -1;
+    if (radeon_kms_ddx_ioctl(fd, DRM_IOCTL_DROP_MASTER, NULL) != -EINVAL) return -2;
+    return 0;
+}
+
+/* Independent ownership accounting: the chip's one or two actual CRTCs
+ * share one BO with primary/cursor pins and an unrelated owner's pin. The latter must never
+ * be consumed by retirement of an already suspended head or cursor. */
+static int display_pin_accounting(void *unused)
+{
+    (void)unused;
+    struct radeon_device *rdev = ciuki_radeon_kms_rdev();
+    struct drm_crtc *crtc[2], *c;
+    unsigned n = 0;
+    list_for_each_entry(c, &rdev->ddev->mode_config.crtc_list, head)
+        if (n < 2) crtc[n++] = c;
+    if (!n) return -EINVAL;
+    struct radeon_bo *bo = NULL;
+    int e = radeon_bo_create(rdev, PAGE_SIZE, PAGE_SIZE, false, RADEON_GEM_DOMAIN_VRAM, 0, NULL, NULL, &bo);
+    if (e) return e;
+    e = radeon_bo_reserve(bo, false);
+    if (e) { radeon_bo_unref(&bo); return e; }
+#define PIN_CHECK(condition) do { if (!(condition)) { e = __LINE__; goto out; } } while (0)
+    PIN_CHECK(!radeon_bo_pin(bo, RADEON_GEM_DOMAIN_VRAM, NULL)); /* unrelated */
+    for (unsigned i = 0; i < n; i++) {
+        PIN_CHECK(!ciuki_radeon_kms_display_pin(crtc[i], bo, 1 << 27, NULL));
+        PIN_CHECK(!ciuki_radeon_kms_display_pin(crtc[i], bo, 1 << 27, NULL)); /* force-mode */
+        PIN_CHECK(!radeon_bo_pin(bo, RADEON_GEM_DOMAIN_VRAM, NULL)); /* cursor */
+        PIN_CHECK(bo->tbo.pin_count == 3 + 2 * i);
+    }
+    for (unsigned i = 0; i < n; i++) {
+        ciuki_radeon_kms_suspend_unpin(crtc[i], bo, false);
+        ciuki_radeon_kms_suspend_unpin(crtc[i], bo, true);
+        PIN_CHECK(bo->tbo.pin_count == 1 + 2 * (n - i - 1));
+    }
+    /* A partial close consumes just head zero's primary. A refused BO
+     * reservation cannot advance a pin transition (no callback runs). */
+    ciuki_radeon_kms_display_unpin(crtc[0], bo, false);
+    PIN_CHECK(bo->tbo.pin_count == 1);
+    PIN_CHECK(ttm_bo_reserve(&bo->tbo, false, true, NULL) == -EBUSY);
+    /* Resume head zero's cursor and head one's primary, then retire them.
+     * Head one's cursor remains suspended throughout those operations. */
+    PIN_CHECK(!radeon_bo_pin(bo, RADEON_GEM_DOMAIN_VRAM, NULL));
+    ciuki_radeon_kms_display_repin(crtc[0], bo, true);
+    if (n == 2) {
+        PIN_CHECK(!ciuki_radeon_kms_display_pin(crtc[1], bo, 1 << 27, NULL));
+        ciuki_radeon_kms_display_repin(crtc[1], bo, false);
+    }
+    PIN_CHECK(bo->tbo.pin_count == n + 1);
+    ciuki_radeon_kms_display_unpin(crtc[0], bo, true);
+    if (n == 2) {
+        ciuki_radeon_kms_display_unpin(crtc[1], bo, false);
+        ciuki_radeon_kms_display_unpin(crtc[1], bo, true);
+    }
+    PIN_CHECK(bo->tbo.pin_count == 1);
+    /* Every role can be pinned/suspended/retired anew after the prior
+     * partial close; no stale suspended identity may survive a retry. */
+    for (unsigned i = 0; i < n; i++) for (unsigned cursor = 0; cursor < 2; cursor++) {
+        PIN_CHECK(!radeon_bo_pin(bo, RADEON_GEM_DOMAIN_VRAM, NULL));
+        ciuki_radeon_kms_suspend_unpin(crtc[i], bo, cursor);
+        ciuki_radeon_kms_display_unpin(crtc[i], bo, cursor);
+        PIN_CHECK(bo->tbo.pin_count == 1);
+    }
+    /* The upstream page-flip graph commit transfers ownership to a new
+     * already-pinned BO before deferred unpin of the old one. Force-mode
+     * must then reuse the new pin; the old object's unrelated pin stays. */
+    struct radeon_bo *next = NULL;
+    PIN_CHECK(!ciuki_radeon_kms_display_pin(crtc[0], bo, 1 << 27, NULL));
+    PIN_CHECK(!radeon_bo_create(rdev, PAGE_SIZE, PAGE_SIZE, false, RADEON_GEM_DOMAIN_VRAM, 0, NULL, NULL, &next));
+    PIN_CHECK(!radeon_bo_reserve(next, false));
+    PIN_CHECK(!radeon_bo_pin(next, RADEON_GEM_DOMAIN_VRAM, NULL));
+    ciuki_radeon_kms_display_repin(crtc[0], next, false);
+    radeon_bo_unpin(bo); /* upstream deferred release of old scanout */
+    PIN_CHECK(bo->tbo.pin_count == 1 && next->tbo.pin_count == 1);
+    PIN_CHECK(!ciuki_radeon_kms_display_pin(crtc[0], next, 1 << 27, NULL));
+    PIN_CHECK(next->tbo.pin_count == 1);
+    ciuki_radeon_kms_suspend_unpin(crtc[0], next, false);
+    ciuki_radeon_kms_display_unpin(crtc[0], next, false);
+    PIN_CHECK(!next->tbo.pin_count && bo->tbo.pin_count == 1);
+    radeon_bo_unreserve(next);
+    radeon_bo_unref(&next);
+    radeon_bo_unpin(bo); /* unrelated owner */
+    PIN_CHECK(!bo->tbo.pin_count);
+out:
+    radeon_bo_unreserve(bo);
+    radeon_bo_unref(&bo);
+#undef PIN_CHECK
+    return e;
+}
+int rk_display_pin_accounting(void) { return linuxdrm_call(display_pin_accounting, NULL); }
+/* Count real graph pins while frozen, independent of WARN logging. */
+static int frozen_pin_check(void *unused)
+{
+    (void)unused;
+    struct radeon_device *rdev = ciuki_radeon_kms_rdev();
+    struct drm_crtc *crtc;
+    if (!radeon_kms_frozen()) return -EINVAL;
+    if (rdev->gart.robj && (rdev->gart.robj->tbo.pin_count || rdev->gart.ptr)) return -EBUSY;
+    list_for_each_entry(crtc, &rdev->ddev->mode_config.crtc_list, head) {
+        struct radeon_crtc *rc = to_radeon_crtc(crtc);
+        if (crtc->primary->fb && gem_to_radeon_bo(crtc->primary->fb->obj[0])->tbo.pin_count) {
+            pr_err("frozen primary crtc %d pins %u\n", rc->crtc_id, gem_to_radeon_bo(crtc->primary->fb->obj[0])->tbo.pin_count);
+            return 100 + gem_to_radeon_bo(crtc->primary->fb->obj[0])->tbo.pin_count;
+        }
+        if (rc->cursor_bo && gem_to_radeon_bo(rc->cursor_bo)->tbo.pin_count) {
+            pr_err("frozen cursor crtc %d pins %u\n", rc->crtc_id, gem_to_radeon_bo(rc->cursor_bo)->tbo.pin_count);
+            return 200 + gem_to_radeon_bo(rc->cursor_bo)->tbo.pin_count;
+        }
+    }
+    return 0;
+}
+int rk_frozen_pin_check(void) { return linuxdrm_call(frozen_pin_check, NULL); }
+
 struct front_probe_fence { struct dma_fence base; spinlock_t lock; };
 int rk_front_mapping_query(const void *address, unsigned long long bytes,
                             unsigned long long *physical, int *applied)
@@ -164,7 +283,7 @@ int rk_ddx_transport(void)
     DDX_CHECK(!strcmp(name, "radeon") && version.version_major == 2);
     struct drm_mode_card_res res = {0};
     DDX_CHECK(!radeon_kms_ddx_ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res));
-    DDX_CHECK(res.count_crtcs == 2);
+    DDX_CHECK(res.count_crtcs == (unsigned)((struct radeon_device *)linuxdrm_drm_device(radeon_kms_layer_device())->dev_private)->num_crtc);
     unsigned char event[128];
     DDX_CHECK(radeon_kms_ddx_read(fd, event, sizeof(event)) == -EAGAIN);
     DDX_CHECK(radeon_kms_ddx_read(fd, NULL, sizeof(event)) == -EINVAL);
@@ -265,11 +384,112 @@ int rk_ddx_transport(void)
 #undef DDX_CHECK
 }
 
-struct radeon_device *ciuki_radeon_kms_rdev(void);
 
 int rk_identify(unsigned int device, unsigned int *family, unsigned int *flags)
 {
     return radeon_kms_identify(PCI_VENDOR_ID_ATI, device, family, flags);
+}
+
+/* Fault injection runs the complete original optional entry points on the
+ * already initialized device, under the same serialized Linux frame. */
+static int diagnostic_call(void *opaque)
+{
+    const int *options = opaque;
+    struct radeon_device *rdev = ciuki_radeon_kms_rdev();
+    if (!rdev || !rdev->accel_working) return -ENODEV;
+    if (options[0] & 1) radeon_test_moves(rdev);
+    if (options[0] & 2) radeon_test_syncing(rdev);
+    if (options[1]) radeon_benchmark(rdev, options[1]);
+    return 0;
+}
+int rk_diagnostics(unsigned int testing, int benchmarking)
+{
+    int options[2] = {(int)testing, benchmarking};
+    return linuxdrm_call(diagnostic_call, options);
+}
+void rk_diagnostic_options(int *testing, int *benchmarking)
+{
+    *testing = radeon_testing;
+    *benchmarking = radeon_benchmarking;
+}
+
+#include "include/ciuki_radeon_kms_pm.h"
+#include "include/linux/sysfs.h"
+static ssize_t rk_file_show(struct device *d, struct device_attribute *a, char *buf)
+{ (void)d; return sysfs_emit(buf, "%s\n", a->attr.name); }
+static ssize_t rk_file_store(struct device *d, struct device_attribute *a, const char *buf, size_t n)
+{ (void)d; (void)a; (void)buf; return (ssize_t)n; }
+int rk_device_file_glue(void)
+{
+#define RK_EXPECT(c) do { if (!(c)) return __LINE__; } while (0)
+    static struct device one, two;
+    static struct device_attribute files[5] = {
+        __ATTR(alpha, 0644, rk_file_show, rk_file_store), __ATTR(beta, 0444, rk_file_show, NULL),
+        __ATTR(gamma, 0200, NULL, rk_file_store), __ATTR(delta, 0644, rk_file_show, rk_file_store),
+        __ATTR(epsilon, 0644, rk_file_show, rk_file_store),
+    };
+    struct device_attribute same = __ATTR(alpha, 0444, rk_file_show, NULL);
+    int v = 7;
+    unsigned int u = 7;
+    ciuki_radeon_kms_device_files_reset();
+    /* device_create_file: no device is no file and no error (core.c). */
+    RK_EXPECT(ciuki_radeon_kms_device_create_file(NULL, &files[0]) == 0);
+    RK_EXPECT(!ciuki_radeon_kms_device_file_find(NULL, "alpha"));
+    RK_EXPECT(ciuki_radeon_kms_device_create_file(&one, NULL) == -EINVAL);
+    RK_EXPECT(ciuki_radeon_kms_device_create_file(&one, &files[0]) == 0);
+    /* kernfs: one name per directory (-EEXIST), another device's directory
+     * is separate. */
+    RK_EXPECT(ciuki_radeon_kms_device_create_file(&one, &same) == -EEXIST);
+    RK_EXPECT(ciuki_radeon_kms_device_create_file(&two, &same) == 0);
+    RK_EXPECT(ciuki_radeon_kms_device_file_find(&one, "alpha") == &files[0]);
+    RK_EXPECT(ciuki_radeon_kms_device_file_find(&two, "alpha") == &same);
+    RK_EXPECT(ciuki_radeon_kms_device_create_file(&one, &files[1]) == 0);
+    RK_EXPECT(ciuki_radeon_kms_device_create_file(&one, &files[2]) == 0);
+    /* The table holds radeon_pm_late_init's four files. */
+    RK_EXPECT(ciuki_radeon_kms_device_create_file(&one, &files[3]) == -ENOMEM);
+    /* sysfs_remove_file removes by name. */
+    ciuki_radeon_kms_device_remove_file(&two, &files[0]);
+    RK_EXPECT(!ciuki_radeon_kms_device_file_find(&two, "alpha"));
+    RK_EXPECT(ciuki_radeon_kms_device_file_find(&one, "alpha") == &files[0]);
+    RK_EXPECT(ciuki_radeon_kms_device_create_file(&one, &files[3]) == 0);
+    RK_EXPECT(ciuki_radeon_kms_device_create_file(&one, &files[4]) == -ENOMEM);
+    ciuki_radeon_kms_device_remove_file(&one, &files[1]);
+    ciuki_radeon_kms_device_remove_file(&one, &files[1]);   /* a second removal finds nothing */
+    RK_EXPECT(!ciuki_radeon_kms_device_file_find(&one, "beta"));
+    RK_EXPECT(ciuki_radeon_kms_device_create_file(&one, &files[4]) == 0);
+    ciuki_radeon_kms_device_files_reset();
+    for (unsigned i = 0; i < 5; i++) RK_EXPECT(!ciuki_radeon_kms_device_file_find(&one, files[i].attr.name));
+    /* sysfs_emit: the start of a page only; PAGE_SIZE - 1 characters at most. */
+    char *page = (char *)get_zeroed_page(GFP_KERNEL);
+    RK_EXPECT(page);
+    RK_EXPECT(sysfs_emit(page, "%s\n", "profile") == 8 && !strcmp(page, "profile\n"));
+    RK_EXPECT(sysfs_emit(page + 1, "x") == 0 && page[1] == 'r');
+    RK_EXPECT(sysfs_emit(NULL, "x") == 0);
+    RK_EXPECT(sysfs_emit(page, "%*s", (int)PAGE_SIZE + 10, "") == (int)PAGE_SIZE - 1 && !page[PAGE_SIZE - 1]);
+    free_page((unsigned long)page);
+    /* lib/kstrtox.c: base 0 prefixes, one newline, signs, ranges. */
+    RK_EXPECT(kstrtoint("123", 10, &v) == 0 && v == 123);
+    RK_EXPECT(kstrtoint("-2147483648", 10, &v) == 0 && v == INT_MIN);
+    RK_EXPECT(kstrtoint("2147483648", 10, &v) == -ERANGE && v == INT_MIN);
+    RK_EXPECT(kstrtoint("-2147483649", 10, &v) == -ERANGE);
+    RK_EXPECT(kstrtoint("+42\n", 10, &v) == 0 && v == 42);
+    RK_EXPECT(kstrtoint("42\n\n", 10, &v) == -EINVAL && v == 42);
+    RK_EXPECT(kstrtoint("", 10, &v) == -EINVAL);
+    RK_EXPECT(kstrtoint("-", 10, &v) == -EINVAL);
+    RK_EXPECT(kstrtoint(" 1", 10, &v) == -EINVAL);
+    RK_EXPECT(kstrtoint("0x1f", 0, &v) == 0 && v == 31);
+    RK_EXPECT(kstrtoint("017", 0, &v) == 0 && v == 15);
+    /* "0x" without a hex digit is octal 0 followed by text. */
+    RK_EXPECT(kstrtoint("0x", 0, &v) == -EINVAL && v == 15);
+    RK_EXPECT(kstrtoint("08", 0, &v) == -EINVAL);
+    RK_EXPECT(kstrtou32("0x1F", 16, &u) == 0 && u == 31);
+    RK_EXPECT(kstrtou32("4294967295", 10, &u) == 0 && u == 4294967295u);
+    RK_EXPECT(kstrtou32("4294967296", 10, &u) == -ERANGE && u == 4294967295u);
+    RK_EXPECT(kstrtou32("99999999999999999999", 10, &u) == -ERANGE);
+    RK_EXPECT(kstrtou32("-1", 10, &u) == -EINVAL);
+    RK_EXPECT(kstrtou32("+7\n", 0, &u) == 0 && u == 7);
+    return 0;
+#undef RK_EXPECT
 }
 
 static u64 vram_offset_of(struct radeon_bo *bo)
@@ -312,7 +532,8 @@ int rk_status(struct rk_status *s)
     s->agp_head = rdev->agp != NULL;
     s->default_sclk = rdev->clock.default_sclk;
     s->default_mclk = rdev->clock.default_mclk;
-    s->asic = rdev->asic == NULL ? "none" : (rdev->family >= CHIP_R420 ? "r420_asic" :
+    s->asic = rdev->asic == NULL ? "none" : (rdev->family <= CHIP_RS200 ? "r100_asic" :
+              rdev->family <= CHIP_RV280 ? "r200_asic" : rdev->family >= CHIP_R420 ? "r420_asic" :
               (rdev->flags & RADEON_IS_PCIE) ? "r300_asic_pcie" : "r300_asic");
     return 0;
 }

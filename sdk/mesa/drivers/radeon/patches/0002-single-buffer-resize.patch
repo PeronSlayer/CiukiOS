@@ -1,0 +1,12 @@
+--- radeon_fbo.c
++++ radeon_fbo.c
+@@ -286,7 +286,8 @@
+ 
+    /* Make sure all window system renderbuffers are up to date */
+    for (i = 0; i < 2; i++) {
+-      struct gl_renderbuffer *rb = &radeon_fb->color_rb[i]->base;
++      struct gl_renderbuffer *rb = radeon_fb->color_rb[i] ?
++         &radeon_fb->color_rb[i]->base : NULL;
+ 
+       /* only resize if size is changing */
+       if (rb && (rb->Width != width || rb->Height != height)) {

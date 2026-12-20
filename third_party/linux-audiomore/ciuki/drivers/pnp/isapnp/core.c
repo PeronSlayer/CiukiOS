@@ -495,7 +495,7 @@ static void __init isapnp_parse_mem_resource(struct pnp_dev *dev,
 	max = ((tmp[4] << 8) | tmp[3]) << 8;
 	align = (tmp[6] << 8) | tmp[5];
 	len = ((tmp[8] << 8) | tmp[7]) << 8;
-	flags = tmp[0];
+	flags = tmp[0] & 0x7f; /* bit 7 is reserved; used privately for the 32-bit bank */
 	pnp_register_mem_resource(dev, option_flags,
 				  min, max, align, len, flags);
 }
@@ -516,7 +516,7 @@ static void __init isapnp_parse_mem32_resource(struct pnp_dev *dev,
 	max = ((u32)tmp[8] << 24) | ((u32)tmp[7] << 16) | (tmp[6] << 8) | tmp[5];
 	align = ((u32)tmp[12] << 24) | ((u32)tmp[11] << 16) | (tmp[10] << 8) | tmp[9];
 	len = ((u32)tmp[16] << 24) | ((u32)tmp[15] << 16) | (tmp[14] << 8) | tmp[13];
-	flags = tmp[0];
+	flags = tmp[0] | 0x80; /* Ciuki private: retain 32-bit descriptor bank */
 	pnp_register_mem_resource(dev, option_flags,
 				  min, max, align, len, flags);
 }
@@ -535,7 +535,7 @@ static void __init isapnp_parse_fixed_mem32_resource(struct pnp_dev *dev,
 	isapnp_peek(tmp, size);
 	base = ((u32)tmp[4] << 24) | ((u32)tmp[3] << 16) | (tmp[2] << 8) | tmp[1];
 	len = ((u32)tmp[8] << 24) | ((u32)tmp[7] << 16) | (tmp[6] << 8) | tmp[5];
-	flags = tmp[0];
+	flags = tmp[0] | 0x80; /* Ciuki private: retain 32-bit descriptor bank */
 	pnp_register_mem_resource(dev, option_flags, base, base, 0, len, flags);
 }
 

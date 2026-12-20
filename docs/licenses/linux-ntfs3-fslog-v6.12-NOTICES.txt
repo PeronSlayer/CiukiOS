@@ -1,0 +1,38 @@
+Linux ntfs3 $LogFile replay (NTFS log restart: analysis, redo and undo)
+
+Origin: Linux v6.12.123 (stable), fs/ntfs3
+https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/fs/ntfs3/<file>?h=v6.12.123
+SHA-256 of the files taken:
+  fslog.c    b2a226156273b48525885f3da1d28fdd82f7610043eb52ff3996bab3af24fb70
+  ntfs.h     2f726726dddd495e954be3f9331f2ff817f50e6ee06a5097aff089595f534699
+  ntfs_fs.h  fa67bce6cd538530310a14b84de6bc14e9f650916b72b4a959d645c2461812fb
+  fsntfs.c   ff45f324a87f91d9d868e0d2f28c19740a29171131399d9dc66564cfec15214e
+  record.c   503f3231b4705213f0603f6a68a420fddb59774f1f735ceabd7d5d8979ed529b
+  run.c      d4ad8cfddc2cacabe8a993e238f0c5243df71bfcfa966e8ca903c6d2dd4a721b
+  frecord.c  cfb94782620633b73993a107a6275c544d7921e6f15886b82b7ed5c950a11772
+  attrlist.c 7554f025cffceddd0c31d46dd4574b30b29d6e131a65a81fe9e46307ecc2da00
+  bitmap.c   e79f1c989e02176ba099acb22af75fc31c6dcfc69c04fa28ec7e8fd290f6d620
+  upcase.c   daad6dc03944129302bb9a4988976a7241a18071f4824fa4cdf34f64696e4acd
+  super.c    9430955c700de95234fa41908575df58e3e70d24a5a2b1174a70a36fdc223dc8
+  inode.c    ee70167bef96ec89bd495381a950be430a9168c5313fd239845fca460f518f6f
+  attrib.c   6234794eded9719973ff41ab2a6c4db9870edc8408dd5a462737a439e64f72b5
+
+Original file notice (every file above):
+// SPDX-License-Identifier: GPL-2.0
+/*
+ *
+ * Copyright (C) 2019-2021 Paragon Software GmbH, All rights reserved.
+ *
+ */
+
+Adapted files (src/kernel/fs/, the CiukiOS NTFS driver; fx-ntfslog):
+  ntfs_fslog_replay.inc   fslog.c, the whole file
+  ntfs_fslog_layout.inc   ntfs.h lines 22-816
+  ntfs_fslog_support.inc  whole functions of upcase.c, run.c, record.c,
+                          attrlist.c, frecord.c, attrib.c, fsntfs.c,
+                          bitmap.c and inode.c, each with its line range
+  ntfs_fslog.c            the kernel interfaces those use, with adapted
+                          functions of fsntfs.c, inode.c and super.c
+Every change is marked "CiukiOS:" in place and listed in
+docs/validation/fx-ntfslog.md. The adapted files keep GPL-2.0 and are
+combined with the GPL-2.0-only kernel; see LICENSE.

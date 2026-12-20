@@ -396,6 +396,7 @@ static bool device_held, irq_suspended, module_d3, module_quarantined, resume_in
 static unsigned holds, hold_busy, hold_views, releases, irq_suspends, quarantines, ddx_leaves;
 static unsigned module_suspends, module_resumes, render3d_locks;
 static int suspend_result, resume_result, leave_error;
+static bool suspend_fault_after_proof;   /* fx-gpunv review r1 finding 3: nouveau faults after power_ready's proof */
 int linuxdrm_quarantined(const struct linuxdrm_device *d) { (void)d; return module_quarantined; }
 int w32_render3d_locked(int (*fn)(void *), void *arg) { assert(!presenter_depth); render3d_locks++; return fn(arg); }
 int linuxdrm_device_hold_views(struct linuxdrm_device *d, unsigned views)
@@ -422,6 +423,7 @@ int nv61_suspend(struct nv61 *n)
     module_suspends++;
     if (suspend_result) return suspend_result;
     if (bound_io->power_ready(bound_io->ctx, 3)) return -EBUSY;
+    if (suspend_fault_after_proof) return -EIO;   /* the function half way to D3hot: a PCI fault */
     module_d3 = true;
     return 0;
 }
@@ -1574,6 +1576,28 @@ static void production_power(const char *which)
              "a new mode's cycle PASS");
         return;
     }
+    if (!strcmp(which, "suspend_fail")) {
+        /* fx-gpunv review r1 finding 3: nouveau's suspend faults after the owner's proof (interrupt dispatch
+         * suspended, io mappings revoked): out of service, contained before the quarantine, nothing freed. */
+        assert(!fbdev_render3d_enter(7) && !ops->power(NULL, false) && nv.pm.away);
+        fbdev_render3d_leave();
+        nv.drm.views = 2;
+        suspend_fault_after_proof = true;
+        assert((cfg[1] & 4u) && !(cfg[1] & 0x400u));
+        assert(nv2d_nv61_port->power(false) == -EIO);
+        assert(module_suspends == 1 && irq_suspended && nv.pm.io_revoked && nv.lost && quarantines == 1 &&
+               !device_held && nv.pm.failures == 1 && !nv.pm.suspended && !engine.cpu_safe);
+        assert(!(cfg[1] & 4u) && (cfg[1] & 0x400u) && (cfg[1] & 2u) && !nv.master && !nv.pm.contain_error &&
+               strstr(log_text, "phase=suspend result=-5 lost=1 contain=0"));
+        assert(nv2d_nv61_port->power(true) == 1 && nv2d_nv61_port->power(false) == -EIO);   /* lost: refused */
+        assert(!fbdev_render3d_enter(7));
+        assert(ops->power(NULL, true) == -EIO && !nv.published);
+        assert(ops->stop(NULL) < 0 && port_bound && nv.ddx && nv.port && !ddx_destroys);
+        fbdev_render3d_leave();
+        puts("nv2d production DDX power: a suspend that faults after the proof contains the function (bus master "
+             "off, INTx disabled), quarantines the device, retains port, DDX and claims PASS");
+        return;
+    }
     power_suspend();
     if (!strcmp(which, "resume_fail") || !strcmp(which, "restore_fail")) {
         bool restore = !strcmp(which, "restore_fail");
@@ -1581,6 +1605,9 @@ static void production_power(const char *which)
         assert(nv2d_nv61_port->power(true) == -EIO);
         assert(module_resumes == (restore ? 0u : 1u) && nv.lost && quarantines == 1 && !device_held);
         assert(nv.pm.failures == 1 && !nv.pm.suspended && !engine.cpu_safe);
+        /* fx-gpunv review r1 finding 3: contained before the quarantine: bus mastering off, INTx disabled */
+        assert(!(cfg[1] & 4u) && (cfg[1] & 0x400u) && !nv.master && !nv.pm.contain_error &&
+               nv.pm.contain_command == (uint16_t)cfg[1] && strstr(log_text, "phase=resume result=-5 lost=1 contain=0"));
         /* display.c skips the accelerator's resume and recovers the mode: the lost port keeps everything. */
         assert(!fbdev_render3d_enter(7));
         unsigned enters = ddx_enters;
@@ -1588,8 +1615,8 @@ static void production_power(const char *which)
         assert(ops->stop(NULL) < 0 && port_bound && nv.ddx && nv.port && !ddx_destroys);
         assert(nv2d_nv61_port->fallback() == ops && !ops->cpu_ready(NULL));
         fbdev_render3d_leave();
-        printf("nv2d production DDX power: failed %s quarantines the device, retains port, DDX and claims PASS\n",
-               restore ? "mapping restore" : "resume");
+        printf("nv2d production DDX power: failed %s contains the function (bus master off, INTx disabled), "
+               "quarantines the device, retains port, DDX and claims PASS\n", restore ? "mapping restore" : "resume");
         return;
     }
     if (!strcmp(which, "moved")) {

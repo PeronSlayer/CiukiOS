@@ -1595,7 +1595,8 @@ int desk_parse(const struct ciuki_message *m, int client,
         } else if ((p->request != DESK_SETTINGS_RELOAD && p->request != DESK_SETTINGS_SOUND_RELOAD &&
                     p->request != DESK_SETTINGS_AUDIO_TEST && p->request != DESK_SETTINGS_OPEN_POWER && p->request != DESK_SETTINGS_PROGRAMS &&
                     p->request != DESK_SETTINGS_PASSWORD_SET /* sec-user-04 */ &&
-                    p->request != DESK_SETTINGS_SHELLSTATE /* fx-sshchk round 5 */) || p->values[0] || p->values[1] || p->values[2]) return 0;
+                    p->request != DESK_SETTINGS_SHELLSTATE /* fx-sshchk round 5 */ &&
+                    p->request != DESK_SETTINGS_RESTART /* fx-ndis round 33 */) || p->values[0] || p->values[1] || p->values[2]) return 0;
         n = 24;
         break;
     case DESK_MIXER_SET:

@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 DIRECTORY = ROOT / 'sdk/win16/ui'
-SOURCES = ('core.c', 'records.c', 'messages.c', 'reverse.c', 'callback.c', 'resources.c', 'native.c', 'exports.c', 'special.c', 'buffers.c', 'gdi.c', 'dialogs.c', 'version.c', 'images.c', 'kernel.c', 'gdi_extra.c', 'shell.c', 'multimedia.c', 'print.c', 'find.c', 'multimedia_extra.c', 'format.c', 'dde.c', 'transfer.c', 'compat31.c', 'inst16.c')
+SOURCES = ('core.c', 'records.c', 'messages.c', 'reverse.c', 'callback.c', 'resources.c', 'native.c', 'exports.c', 'special.c', 'buffers.c', 'gdi.c', 'dialogs.c', 'version.c', 'images.c', 'kernel.c', 'gdi_extra.c', 'shell.c', 'multimedia.c', 'print.c', 'find.c', 'multimedia_extra.c', 'format.c', 'dde.c', 'transfer.c', 'compat31.c', 'inst16.c', 'win98api.c', 'win31api.c', 'comm16.c', 'ole1.c')
 
 
 def generated():
@@ -17,7 +17,7 @@ def generated():
     fields = {'w': 'unsigned', 's': 'int', 'b': 'int', 'l': 'uint32_t',
               'z': 'const char *', 'a': 'const char *', 'r': 'RECT *',
               'q': 'POINT *', 'P': 'PAINTSTRUCT *', 'M': 'MSG *',
-              'o': 'char *', 'v': 'uint32_t *'}
+              'o': 'char *', 'O': 'char *', 'v': 'uint32_t *'}
     header = '/* Generated from exports.json. SPDX-License-Identifier: MIT */\n'
     table, calls, symbols, special = [], [], [], []
     for i, row in enumerate(rows):

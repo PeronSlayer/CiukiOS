@@ -11,7 +11,7 @@ static int rd(struct fake *f, uint64_t lba, void *b) { return pread(f->fd,b,512,
 static int save(struct fake *f, uint64_t lba) {
     if (!f->undo_enabled) return 0;
     for (unsigned i=0;i<f->undo_count;i++) if (f->undo[i].lba==lba) return 0;
-    if (f->undo_count==FAKE_LIMIT) abort();
+    if (f->undo_count==FAKE_UNDO_LIMIT) abort();
     struct fake_sector *s=&f->undo[f->undo_count++]; s->lba=lba; return rd(f,lba,s->data);
 }
 static int wr(struct fake *f, uint64_t lba, const void *b, size_t n) {
@@ -88,7 +88,7 @@ int fake_open(struct fake *f, const char *path) {
     struct stat st; if (fstat(f->fd,&st)) { close(f->fd); return -FS_EIO; }
     f->dev=(struct blkdev){.read=read_dev,.write=write_dev,.flush=flush_dev,.capacity=(uint64_t)st.st_size/512,.sector_size=512,.write_cache_state=BLKDEV_CACHE_ENABLED,.ctx=f};
     f->fail_read=f->fail_write=f->torn_lba=UINT64_MAX;
-    f->undo=calloc(FAKE_LIMIT,sizeof(*f->undo)); f->pending=calloc(FAKE_LIMIT,sizeof(*f->pending));
+    f->undo=calloc(FAKE_UNDO_LIMIT,sizeof(*f->undo)); f->pending=calloc(FAKE_LIMIT,sizeof(*f->pending));
     f->trace=calloc(FAKE_TRACE_LIMIT,sizeof(*f->trace));
     if (!f->undo || !f->pending || !f->trace) abort(); return 0;
 }

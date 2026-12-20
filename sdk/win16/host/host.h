@@ -96,6 +96,17 @@ struct w16_host_state {
     /* fx-inst-win16: module slot + 1 whose self-loader runs now on this
      * task (MyAlloc gives that module its blocks). */
     uint32_t selfloading;
+    /* fx-win16beta round 2 (toolhelp16.inc): TerminateApp of this task by another one (it ends where it next runs), and
+     * the faults of this task in TOOLHELP interrupt-callback dispatch: the registers at the fault, the failure the
+     * default action reports, the serial the callback frame carries (its "handle" word), the interrupt number and the
+     * next registration. A fault inside a callback takes the next record, so W16_TOOLHELP_FAULTS nested faults each
+     * keep theirs; an older one is overwritten and its callback's return is refused (win16-toolhelp-return). */
+    uint8_t terminate;
+    /* TOOLHELP notification chains this task runs now (nested ones counted), and the mark a nested chain leaves for
+     * the one it interrupted (KB Q99671: that chain ends). */
+    uint8_t notifying,notify_broken;
+#define W16_TOOLHELP_FAULTS 4u
+    struct {struct ciuki_w32_win16_args fault;const char *reason;uint32_t ip;uint16_t serial,number;uint8_t next;} faults[W16_TOOLHELP_FAULTS];
     struct w16_local_grow grow;
     /* Live 16->32 calls on this task's own native thread. Provider reentry
      * temporarily reacquires the token; unrelated workers cannot enter. */
@@ -120,9 +131,9 @@ struct w16_host {
     struct w16ui ui;
     struct w16ui_binding binding;
     struct w16_export exports[W16_HOST_EXPORTS];
-    struct w16_builtin builtins[16];
+    struct w16_builtin builtins[24];   /* fx-win16beta: 17 builtin modules (tasks.c) */
     uint32_t export_count, builtin_count;
-    uint32_t load_policy; /* explicit per-launch W16_LDR_ALLOW_USE32 opt-in */
+    uint32_t load_policy; /* W16_LDR_* for every module of the group (self-load, OSFIXUP, USE32: Windows 98's rules) */
     uint16_t interrupt_stubs;
     uint16_t init_order[W16_MODULES_MAX], init_count;
     uintptr_t clock;
@@ -180,6 +191,15 @@ struct w16_host {
     /* fx-pointprint c31: the printer data of GDI.281/282 (prndrv.h, prndata.c); null: every call answers
      * ERROR_INVALID_PRINTER_NAME. */
     struct w16_printer_data *printer_data;
+    /* fx-win16beta round 2: TOOLHELP.DLL's registrations (toolhelp16.inc), in registration order. Windows keeps one
+     * notification and one interrupt callback per task (Microsoft KB Q99671; InterruptUnRegister takes only the task),
+     * so W16_TASKS_MAX entries hold every registration this group can make. toolhelp_return is the code the callbacks
+     * return to (INT F0h), toolhelp_stack the stack of a low-stack fault; last_task/switch_from/switch_pending carry a task
+     * switch to NFY_TASKOUT/NFY_TASKIN; notified marks a module whose NFY_LOADSEG went out. */
+    struct {uint32_t callback;uint16_t task,flags;} notify[W16_TASKS_MAX],interrupts[W16_TASKS_MAX];
+    uint8_t notify_count,interrupt_count,switch_pending;
+    uint16_t toolhelp_return,toolhelp_stack,last_task,switch_from,interrupt_serial;
+    uint8_t notified[W16_MODULES_MAX];
 };
 /* fx-bc-w16c round 3: a 32->16 flat-thunk call (KERNEL32 QT_Thunk and
  * FT_Thunk, Wine 10.0 krnl386.exe16/thunk.c). args is the linear address of
@@ -257,10 +277,14 @@ void w16_host_search_context(struct w16_host *,unsigned,char *,char *,const char
  * program module. It is entered at creation (the caller holds the Win16 token) and left by w16_host_service_end. */
 uint32_t w16_host_service_task(struct w16_host *,uint32_t stack_bytes,unsigned *task);
 void w16_host_service_end(struct w16_host *,unsigned task);
+/* fx-win16beta round 2: TOOLHELP forgets the notification and interrupt callbacks a task registered (it ends). */
+void w16_host_toolhelp_forget(struct w16_host *,uint16_t task);
 /* KERNEL.LoadLibrary/FreeLibrary of a module for `task` (its LibEntry and WEP run on that task); the module is found
  * through the loader's open callback (the Windows 3.1 search order). slot receives the loader slot. */
 uint32_t w16_host_load_library(struct w16_host *,unsigned task,const char *path,uint32_t *slot);
 uint32_t w16_host_free_library(struct w16_host *,unsigned task,uint32_t slot);
+uint32_t w16_host_driver_load(struct w16_host *,const char *file,uint16_t *module,uint32_t *proc);
+uint32_t w16_host_driver_free(struct w16_host *,uint16_t module);
 /* A far call from the host to a 16-bit procedure on `task`'s stack (GDI calling a driver entry): block holds the Pascal
  * argument bytes as they lie on the stack (the last argument first), bytes even and at most W16_CALL16_BYTES. dx_ax
  * receives DX:AX. Errors: 5 (not the current task), 87 (bad target/block), 487 (stack), 1460 (the callee escaped). A guest

@@ -16,9 +16,23 @@ _Static_assert(CIUKI_BLOCK_JOB_QUERY == 0u, "block job QUERY");
 _Static_assert(CIUKI_BLOCK_JOB_APPLY == 1u, "block job APPLY");
 _Static_assert(CIUKI_BLOCK_JOB_SECTORS == 128u, "block job SECTORS");
 
+#include "../../sdk/pe/pe.h"
+/* fx-ndis round 6 adds shared PE functions, no new public record/constant. */
+_Static_assert(sizeof(struct pe_section)==20,"shared PE section layout unchanged");
+_Static_assert(__builtin_offsetof(struct pe_section,rva)==0,"shared PE section RVA");
+_Static_assert(__builtin_offsetof(struct pe_section,span)==4,"shared PE section span");
+_Static_assert(__builtin_offsetof(struct pe_section,raw)==8,"shared PE raw size");
+_Static_assert(__builtin_offsetof(struct pe_section,offset)==12,"shared PE file offset");
+_Static_assert(__builtin_offsetof(struct pe_section,flags)==16,"shared PE section flags");
+_Static_assert(_Generic(&pe_store,int (*)(struct pe_image *,uint32_t,const void *,uint32_t):1,default:0),"shared PE store signature");
+_Static_assert(_Generic(&pe_page_flags,uint32_t (*)(const struct pe_image *,uint32_t):1,default:0),"shared PE page flags signature");
+_Static_assert(_Generic(&pe_discardable_page,int (*)(const struct pe_image *,uint32_t):1,default:0),"shared PE discardable page signature");
+_Static_assert(_Generic(&pe_discard,int (*)(struct pe_image *,void *,int (*)(void *,uint32_t)):1,default:0),"shared PE discard signature");
+_Static_assert(_Generic(&pe_import_data,int (*)(struct pe_image *,void *,int (*)(void *,uint32_t,uint32_t)):1,default:0),"shared PE import-data signature");
 _Static_assert(CIUKI_MIXER_BASS==7u,"hardware bass line");
 _Static_assert(CIUKI_MIXER_TREBLE==8u,"hardware treble line");
 #include "../../sdk/libzip/ciukizip.h"
+#include "../../sdk/private/ndis_store.h" /* private call-99 size/offset assertions on both targets */
 #include "../../apps/desktop/protocol.h"
 #include "../../apps/libdeskui/emoji.h"
 #include "../../apps/libdeskui/deskui.h"
@@ -545,6 +559,14 @@ _Static_assert(W32R_HIVE_STAGES == 4u, "fx-xf5 concurrent hive stages");
 _Static_assert(W32R_HIVE_REOPEN == 2u, "fx-xf5 round 3 UNLOAD disposition: hand the files again");
 _Static_assert(W32R_HIVE_SLOTS == 2u && W32R_HIVE_SLOTS == CIUKI_SECURITY_FILE_SLOTS, "fx-xf5 round 3 handed files: hive and log");
 _Static_assert(W32R_KEY_LOADED == 1u, "fx-xf5 OPEN/CREATE reply type: key of a loaded hive");
+/* fx-ndis round 13: the device co-installer capture request of ndhelper.exe
+ * (final-round merge 2026-12-19: next free registry request number after
+ * W32R_PRINT_CONNECT 29). */
+_Static_assert(W32R_DRIVER_CAPTURE == 30u, "fx-ndis round 13 co-installer capture RPC");
+_Static_assert(W32R_CAPTURE_JOIN == 1u, "fx-ndis round 13 capture JOIN");
+_Static_assert(W32R_CAPTURE_PHASE == 2u, "fx-ndis round 13 capture PHASE");
+_Static_assert(W32R_CAPTURE_OWNER == 3u, "fx-ndis round 33 capture OWNER: another component's notify object");
+_Static_assert(W32R_CAPTURE_TOKEN == 16u, "fx-ndis round 13 capture join token bytes");
 /* fx-endsession: W32R_ENDSESSION STATUS of a HOLD session. Key 4 follows the
  * existing 0 pending, 1 accepted, 2 vetoed, 3 held; the disposition bits
  * extend the former 0/1 "fetched" value. No request number is added. */
@@ -1278,7 +1300,7 @@ _Static_assert(W32_STARTF_NO_CONSOLE==0x40000000u && W32_STARTF_NO_WINDOW==0x200
 _Static_assert(W32_CONSOLE_FLAG_NO_CONSOLE==0x80000000u && W32_CONSOLE_FLAG_NO_WINDOW==0x40000000u,
                "fx-followups8 console creation flag bits");
 /* fx-cxrevcd: mounted filesystem capabilities cross the disk wire. */
-_Static_assert(sizeof(struct ciuki_w32_disk_info)==124,"disk info extent");
+_Static_assert(sizeof(struct ciuki_w32_disk_info)==160,"disk info extent");
 _Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,drives)==0,"disk info drives");
 _Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,type)==4,"disk info type");
 _Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,serial)==8,"disk info serial");
@@ -1290,8 +1312,8 @@ _Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,free_high)==28,"dis
 _Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,total_low)==32,"disk info total_low");
 _Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,total_high)==36,"disk info total_high");
 _Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,label)==40,"disk info label");
-_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,filesystem)==104,"disk info filesystem");
-_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,filesystem_flags)==120,"disk info filesystem_flags");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,filesystem)==140,"disk info filesystem");
+_Static_assert(__builtin_offsetof(struct ciuki_w32_disk_info,filesystem_flags)==156,"disk info filesystem_flags");
 #include <ciuki/w32_transport.h>
 _Static_assert(W32_WAIT_SERVICES == 2u, "fx-w32idle service wait flag");
 _Static_assert(W32_WAIT_SESSION == 4u, "fx-w32idle session-only wait flag");
@@ -1510,6 +1532,8 @@ _Static_assert(DESK_AT_WINDOW_MAXIMIZED == 16u, "fx-cxrtw32dos maximized observa
 _Static_assert(DESK_AT_WINDOW_TOPMOST == 32u, "fx-cxrtw32dos topmost observation flag");
 _Static_assert(DESK_AT_WINDOW_BLOCKED == 64u, "fx-cxrtw32dos modal blocking observation flag");
 _Static_assert(DESK_AT_WINDOW_HIDDEN == 128u, "fx-q3tab hidden-by-its-program observation flag");
+_Static_assert(DESK_AT_WINDOW_RESIDENT == 256u, "fx-areafix resident-host window observation flag");
+_Static_assert(DESK_AT_INPUT_CONSUMED == 1u, "fx-areafix INPUT reply: the event was the display's wake");
 _Static_assert(DESK_WINDOW_UNRESPONSIVE == 1u && DESK_WINDOW_MINIMIZED == 2u && DESK_WINDOW_FOCUSED == 4u &&
                DESK_WINDOW_INTERNAL == 8u && DESK_WINDOW_CLOSING == 16u, "f2-33 WINDOW_INFO row flags");
 _Static_assert(DESK_WINDOW_HIDDEN == 32u && DESK_WINDOW_FLAGS == 63u, "fx-q3tab WINDOW_INFO hidden flag");
@@ -1894,6 +1918,7 @@ _Static_assert(DESK_SHELLSTATE_PLAIN_NTFS==0x40u,"fx-uismall plain NTFS colour t
 _Static_assert(DESK_SHELLSTATE_KNOWN==0x80000000u,"fx-sshchk round 5 DESK_SHELLSTATE_KNOWN");
 _Static_assert(DESK_SHELLSTATE_VALUES==0x8000007fu,"fx-sshchk round 5 DESK_SHELLSTATE_VALUES");
 _Static_assert(DESK_SETTINGS_SHELLSTATE==13u,"fx-sshchk round 5 DESK_SETTINGS_SHELLSTATE (after 12 FOLDER_CLICK)");
+_Static_assert(DESK_SETTINGS_RESTART==14u,"fx-ndis round 33 DESK_SETTINGS_RESTART (after 13 SHELLSTATE)");
 #include "../../apps/desktop/explorer_settings.h"
 /* fx-sshchk round 5: the Windows registry values of Folder Options (apps/desktop/explorer_settings.h):
  * SHELLSTATE flag bits (Wine/Windows shlobj.h bit order), the REGSHELLSTATE and CABINETSTATE sizes. */
@@ -2774,6 +2799,7 @@ static const struct expectation expectations[] = {
     {"constant.DISPLAY_GET_CAPTURE",DISPLAY_GET_CAPTURE,1398013959u},
     {"constant.CIUKI_DISPLAY_CAPTURE_VERSION",CIUKI_DISPLAY_CAPTURE_VERSION,1u},
     {"constant.CIUKI_DISPLAY_CAPTURE_XRGB8888",CIUKI_DISPLAY_CAPTURE_XRGB8888,1u},
+    {"constant.CIUKI_DISPLAY_CAPTURE_ASLEEP",CIUKI_DISPLAY_CAPTURE_ASLEEP,6u},
     {"sizeof.ciuki_display_capture",sizeof(struct ciuki_display_capture),48u},
     {"alignof.ciuki_display_capture",_Alignof(struct ciuki_display_capture),4u},
     {"offsetof.ciuki_display_capture.version",__builtin_offsetof(struct ciuki_display_capture,version),0u},
@@ -3019,6 +3045,9 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_media_format.total_sectors", __builtin_offsetof(struct ciuki_media_format, total_sectors), 96u},
     {"constant.CIUKI_MEDIA_LABEL_READ_ONLY", CIUKI_MEDIA_LABEL_READ_ONLY, 1u},
     {"constant.CIUKI_MEDIA_LABEL_MAX", CIUKI_MEDIA_LABEL_MAX, 11u},
+    {"constant.CIUKI_MEDIA_LABEL_LONG", CIUKI_MEDIA_LABEL_LONG, 2u},
+    {"constant.CIUKI_MEDIA_LABEL_NTFS_MAX", CIUKI_MEDIA_LABEL_NTFS_MAX, 32u},
+    {"constant.CIUKI_MEDIA_LABEL_V1_SIZE", CIUKI_MEDIA_LABEL_V1_SIZE, 32u},
     {"constant.MEDIA_GET_PAGER", MEDIA_GET_PAGER, 0x4d25u},
     {"constant.CIUKI_PAGER_STATUS_VERSION", CIUKI_PAGER_STATUS_VERSION, 1u},
     {"constant.CIUKI_PAGER_OFF", CIUKI_PAGER_OFF, 0u},
@@ -3110,6 +3139,23 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_file_holder.owner", __builtin_offsetof(struct ciuki_file_holder, owner), 20u},
     {"offsetof.ciuki_file_holder.process", __builtin_offsetof(struct ciuki_file_holder, process), 24u},
     {"offsetof.ciuki_file_holder.object", __builtin_offsetof(struct ciuki_file_holder, object), 56u},
+    {"constant.CIUKI_FILE_INFO_LINK", CIUKI_FILE_INFO_LINK, 6u},
+    {"constant.CIUKI_LINK_OTHER", CIUKI_LINK_OTHER, 0u},
+    {"constant.CIUKI_LINK_JUNCTION", CIUKI_LINK_JUNCTION, 1u},
+    {"constant.CIUKI_LINK_SYMBOLIC", CIUKI_LINK_SYMBOLIC, 2u},
+    {"constant.CIUKI_LINK_RELATIVE", CIUKI_LINK_RELATIVE, 1u},
+    {"constant.CIUKI_LINK_REACHABLE", CIUKI_LINK_REACHABLE, 2u},
+    {"constant.CIUKI_LINK_TEXT", CIUKI_LINK_TEXT, 780u},
+    {"sizeof.ciuki_file_link", sizeof(struct ciuki_file_link), 1584u},
+    {"alignof.ciuki_file_link", _Alignof(struct ciuki_file_link), 4u},
+    {"offsetof.ciuki_file_link.version", __builtin_offsetof(struct ciuki_file_link, version), 0u},
+    {"offsetof.ciuki_file_link.size", __builtin_offsetof(struct ciuki_file_link, size), 4u},
+    {"offsetof.ciuki_file_link.operation", __builtin_offsetof(struct ciuki_file_link, operation), 8u},
+    {"offsetof.ciuki_file_link.tag", __builtin_offsetof(struct ciuki_file_link, tag), 12u},
+    {"offsetof.ciuki_file_link.kind", __builtin_offsetof(struct ciuki_file_link, kind), 16u},
+    {"offsetof.ciuki_file_link.flags", __builtin_offsetof(struct ciuki_file_link, flags), 20u},
+    {"offsetof.ciuki_file_link.target", __builtin_offsetof(struct ciuki_file_link, target), 24u},
+    {"offsetof.ciuki_file_link.path", __builtin_offsetof(struct ciuki_file_link, path), 804u},
     {"constant.CIUKI_FILE_INFO_SETTABLE", CIUKI_FILE_INFO_SETTABLE, 15u},
     {"constant.CIUKI_FILE_INFO_READ_ONLY_MEDIUM", CIUKI_FILE_INFO_READ_ONLY_MEDIUM, 1u},
     {"constant.CIUKI_FILE_INFO_VOLUME_ROOT", CIUKI_FILE_INFO_VOLUME_ROOT, 2u},
@@ -3410,7 +3456,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_DRIVER_PACK_JOB_VERSION", CIUKI_DRIVER_PACK_JOB_VERSION, 1u},
     {"constant.CIUKI_DRIVER_PACK_INSTALL", CIUKI_DRIVER_PACK_INSTALL, 1u},
     {"constant.CIUKI_DRIVER_PACK_REMOVE", CIUKI_DRIVER_PACK_REMOVE, 2u},
-    {"constant.CIUKI_DRIVER_PACK_MANIFEST_BYTES", CIUKI_DRIVER_PACK_MANIFEST_BYTES, 48088u},
+    {"constant.CIUKI_DRIVER_PACK_MANIFEST_BYTES", CIUKI_DRIVER_PACK_MANIFEST_BYTES, 4194304u}, /* NDP v8 maximum, fx-ndis round 14 */
     {"constant.CIUKI_DRIVER_PACK_SOURCE_BYTES", CIUKI_DRIVER_PACK_SOURCE_BYTES, 192u},
     {"constant.CIUKI_DRIVER_PACK_FILES", CIUKI_DRIVER_PACK_FILES, 32u},
     {"sizeof.ciuki_boot_config", sizeof(struct ciuki_boot_config), 144u},
@@ -3507,7 +3553,7 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_file_info.created_ms", __builtin_offsetof(struct ciuki_file_info, created_ms), 64u},
     {"offsetof.ciuki_file_info.reserved", __builtin_offsetof(struct ciuki_file_info, reserved), 68u},
     {"offsetof.ciuki_file_info.short_name", __builtin_offsetof(struct ciuki_file_info, short_name), 72u},
-    {"sizeof.ciuki_media_label", sizeof(struct ciuki_media_label), 32u},
+    {"sizeof.ciuki_media_label", sizeof(struct ciuki_media_label), 160u},
     {"alignof.ciuki_media_label", _Alignof(struct ciuki_media_label), 4u},
     {"offsetof.ciuki_media_label.version", __builtin_offsetof(struct ciuki_media_label, version), 0u},
     {"offsetof.ciuki_media_label.size", __builtin_offsetof(struct ciuki_media_label, size), 4u},
@@ -3515,6 +3561,7 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_media_label.flags", __builtin_offsetof(struct ciuki_media_label, flags), 12u},
     {"offsetof.ciuki_media_label.label", __builtin_offsetof(struct ciuki_media_label, label), 16u},
     {"offsetof.ciuki_media_label.serial", __builtin_offsetof(struct ciuki_media_label, serial), 28u},
+    {"offsetof.ciuki_media_label.long_label", __builtin_offsetof(struct ciuki_media_label, long_label), 32u},
     {"offsetof.ciuki_dirent.d_attributes", __builtin_offsetof(struct ciuki_dirent, d_attributes), 21u},
     {"constant.CIUKI_HARDWARE_VERSION", CIUKI_HARDWARE_VERSION, 3u},
     {"sizeof.ciuki_hardware_info", sizeof(struct ciuki_hardware_info), 4500u},
@@ -3806,6 +3853,35 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_power_policy.applied_seconds", __builtin_offsetof(struct ciuki_power_policy, applied_seconds), 20u},
     {"offsetof.ciuki_power_policy.error", __builtin_offsetof(struct ciuki_power_policy, error), 24u},
     {"offsetof.ciuki_power_policy.reserved", __builtin_offsetof(struct ciuki_power_policy, reserved), 28u},
+    /* fx-ndis round 11: POLICY version 2 (the console desktop's power settings). */
+    {"constant.CIUKI_POWER_POLICY_VERSION2", CIUKI_POWER_POLICY_VERSION2, 2u},
+    {"constant.CIUKI_POWER_ACTION_NONE", CIUKI_POWER_ACTION_NONE, 0u},
+    {"constant.CIUKI_POWER_ACTION_STANDBY", CIUKI_POWER_ACTION_STANDBY, 1u},
+    {"constant.CIUKI_POWER_ACTION_SHUTDOWN", CIUKI_POWER_ACTION_SHUTDOWN, 2u},
+    {"constant.CIUKI_POWER_ACTION_HIBERNATE", CIUKI_POWER_ACTION_HIBERNATE, 3u},
+    {"constant.CIUKI_POWER_ALARM_SOUND", CIUKI_POWER_ALARM_SOUND, 1u},
+    {"constant.CIUKI_POWER_ALARM_MESSAGE", CIUKI_POWER_ALARM_MESSAGE, 2u},
+    {"constant.CIUKI_POWER_ALARM_FORCE", CIUKI_POWER_ALARM_FORCE, 4u},
+    {"constant.CIUKI_POWER_SETTINGS_PASSWORD", CIUKI_POWER_SETTINGS_PASSWORD, 1u},
+    {"constant.CIUKI_POWER_SETTINGS_HIBERNATE", CIUKI_POWER_SETTINGS_HIBERNATE, 2u},
+    {"sizeof.ciuki_power_alarm_policy", sizeof(struct ciuki_power_alarm_policy), 16u},
+    {"alignof.ciuki_power_alarm_policy", _Alignof(struct ciuki_power_alarm_policy), 4u},
+    {"offsetof.ciuki_power_alarm_policy.enabled", __builtin_offsetof(struct ciuki_power_alarm_policy, enabled), 0u},
+    {"offsetof.ciuki_power_alarm_policy.level", __builtin_offsetof(struct ciuki_power_alarm_policy, level), 4u},
+    {"offsetof.ciuki_power_alarm_policy.action", __builtin_offsetof(struct ciuki_power_alarm_policy, action), 8u},
+    {"offsetof.ciuki_power_alarm_policy.flags", __builtin_offsetof(struct ciuki_power_alarm_policy, flags), 12u},
+    {"sizeof.ciuki_power_policy2", sizeof(struct ciuki_power_policy2), 104u},
+    {"alignof.ciuki_power_policy2", _Alignof(struct ciuki_power_policy2), 4u},
+    {"offsetof.ciuki_power_policy2.policy", __builtin_offsetof(struct ciuki_power_policy2, policy), 0u},
+    {"offsetof.ciuki_power_policy2.standby_seconds", __builtin_offsetof(struct ciuki_power_policy2, standby_seconds), 32u},
+    {"offsetof.ciuki_power_policy2.monitor_seconds", __builtin_offsetof(struct ciuki_power_policy2, monitor_seconds), 40u},
+    {"offsetof.ciuki_power_policy2.disk_timeout", __builtin_offsetof(struct ciuki_power_policy2, disk_timeout), 48u},
+    {"offsetof.ciuki_power_policy2.power_button", __builtin_offsetof(struct ciuki_power_policy2, power_button), 56u},
+    {"offsetof.ciuki_power_policy2.lid", __builtin_offsetof(struct ciuki_power_policy2, lid), 60u},
+    {"offsetof.ciuki_power_policy2.settings", __builtin_offsetof(struct ciuki_power_policy2, settings), 64u},
+    {"offsetof.ciuki_power_policy2.reserved", __builtin_offsetof(struct ciuki_power_policy2, reserved), 68u},
+    {"offsetof.ciuki_power_policy2.low", __builtin_offsetof(struct ciuki_power_policy2, low), 72u},
+    {"offsetof.ciuki_power_policy2.critical", __builtin_offsetof(struct ciuki_power_policy2, critical), 88u},
     {"sizeof.ciuki_power_events", sizeof(struct ciuki_power_events), 40u},
     {"alignof.ciuki_power_events", _Alignof(struct ciuki_power_events), 4u},
     {"offsetof.ciuki_power_events.version", __builtin_offsetof(struct ciuki_power_events, version), 0u},
@@ -5695,7 +5771,9 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_media_filesystem.name", __builtin_offsetof(struct ciuki_media_filesystem, name), 16u},
     {"constant.MEDIA_GET_VOLUME", MEDIA_GET_VOLUME, 19715u},
     {"constant.CIUKI_MEDIA_REMOVABLE", CIUKI_MEDIA_REMOVABLE, 1u},
-    {"sizeof.ciuki_media_volume", sizeof(struct ciuki_media_volume), 96u},
+    {"constant.CIUKI_MEDIA_VOLUME_V1_SIZE", CIUKI_MEDIA_VOLUME_V1_SIZE, 96u},
+    {"constant.CIUKI_MEDIA_LABEL_TEXT", CIUKI_MEDIA_LABEL_TEXT, 128u},
+    {"sizeof.ciuki_media_volume", sizeof(struct ciuki_media_volume), 224u},
     {"alignof.ciuki_media_volume", _Alignof(struct ciuki_media_volume), 4u},
     {"offsetof.ciuki_media_volume.version", __builtin_offsetof(struct ciuki_media_volume, version), 0u},
     {"offsetof.ciuki_media_volume.size", __builtin_offsetof(struct ciuki_media_volume, size), 4u},
@@ -5705,6 +5783,7 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_media_volume.id", __builtin_offsetof(struct ciuki_media_volume, id), 20u},
     {"offsetof.ciuki_media_volume.label", __builtin_offsetof(struct ciuki_media_volume, label), 60u},
     {"offsetof.ciuki_media_volume.reserved", __builtin_offsetof(struct ciuki_media_volume, reserved), 93u},
+    {"offsetof.ciuki_media_volume.long_label", __builtin_offsetof(struct ciuki_media_volume, long_label), 96u},
     /* fx-17b: floppy media type, Retry load and volume space. */
     {"constant.CIUKI_MEDIA_FLOPPY", CIUKI_MEDIA_FLOPPY, 4u},
     {"constant.MEDIA_FLOPPY_LOAD", MEDIA_FLOPPY_LOAD, 19717u},
@@ -5909,7 +5988,12 @@ static const struct expectation expectations[] = {
     {"constant.MEDIA_GET_STATE", MEDIA_GET_STATE, 19713u},
     {"constant.MEDIA_GET_NTFS_STATUS", MEDIA_GET_NTFS_STATUS, 19746u},
     {"constant.CIUKI_MEDIA_NTFS_SLOTS", CIUKI_MEDIA_NTFS_SLOTS, 8u},
-    {"sizeof.ciuki_ntfs_status", sizeof(struct ciuki_ntfs_status), 152u},
+    {"sizeof.ciuki_ntfs_status", sizeof(struct ciuki_ntfs_status), 192u},
+    {"constant.CIUKI_NTFS_STATUS_V1_SIZE", CIUKI_NTFS_STATUS_V1_SIZE, 152u},
+    {"constant.CIUKI_NTFS_STATUS_MOUNTED", CIUKI_NTFS_STATUS_MOUNTED, 1u},
+    {"constant.CIUKI_NTFS_STATUS_WRITABLE", CIUKI_NTFS_STATUS_WRITABLE, 2u},
+    {"constant.CIUKI_NTFS_STATUS_REMOVABLE", CIUKI_NTFS_STATUS_REMOVABLE, 4u},
+    {"constant.CIUKI_NTFS_STATUS_NOT_NTFS", CIUKI_NTFS_STATUS_NOT_NTFS, 8u},
     {"alignof.ciuki_ntfs_status", _Alignof(struct ciuki_ntfs_status), 4u},
     {"offsetof.ciuki_ntfs_status.version", __builtin_offsetof(struct ciuki_ntfs_status, version), 0u},
     {"offsetof.ciuki_ntfs_status.size", __builtin_offsetof(struct ciuki_ntfs_status, size), 4u},
@@ -5918,6 +6002,9 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_ntfs_status.partition", __builtin_offsetof(struct ciuki_ntfs_status, partition), 16u},
     {"offsetof.ciuki_ntfs_status.error", __builtin_offsetof(struct ciuki_ntfs_status, error), 20u},
     {"offsetof.ciuki_ntfs_status.reason", __builtin_offsetof(struct ciuki_ntfs_status, reason), 24u},
+    {"offsetof.ciuki_ntfs_status.drive", __builtin_offsetof(struct ciuki_ntfs_status, drive), 152u},
+    {"offsetof.ciuki_ntfs_status.flags", __builtin_offsetof(struct ciuki_ntfs_status, flags), 156u},
+    {"offsetof.ciuki_ntfs_status.code", __builtin_offsetof(struct ciuki_ntfs_status, code), 160u},
     {"constant.MEDIA_SAFE_REMOVE", MEDIA_SAFE_REMOVE, 19714u},
     {"constant.MEDIA_IMAGE_MOUNT", MEDIA_IMAGE_MOUNT, 19751u},
     {"constant.MEDIA_IMAGE_LIST", MEDIA_IMAGE_LIST, 19752u},
@@ -6291,6 +6378,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_NETWORK_PRINT", CIUKI_NETWORK_PRINT, 8u},
     {"constant.NET_QUERY_DRIVER_PACK", NET_QUERY_DRIVER_PACK, 0x4302u},
     {"constant.CIUKI_DRIVER_PACK_VERSION", CIUKI_DRIVER_PACK_VERSION, 1u},
+    {"constant.CIUKI_DRIVER_PACK_BUSY_RESTART", CIUKI_DRIVER_PACK_BUSY_RESTART, 2u},   /* fx-ndis round 33 */
     {"sizeof.ciuki_driver_pack_query", sizeof(struct ciuki_driver_pack_query), 120u},
     {"alignof.ciuki_driver_pack_query", _Alignof(struct ciuki_driver_pack_query), 4u},
     {"offsetof.ciuki_driver_pack_query.version", __builtin_offsetof(struct ciuki_driver_pack_query, version), 0u},
@@ -6646,6 +6734,173 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_driver_control.result", __builtin_offsetof(struct ciuki_driver_control, result), 44u},
     {"offsetof.ciuki_driver_control.step", __builtin_offsetof(struct ciuki_driver_control, step), 48u},
     {"offsetof.ciuki_driver_control.reason", __builtin_offsetof(struct ciuki_driver_control, reason), 52u},
+    /* fx-ndis round 34: call 109 and every copied non-PCI field. */
+    {"constant.CIUKI_SYS_ISA_DEVICE", (uint32_t)(CIUKI_SYS_ISA_DEVICE), 109u},
+    {"constant.CIUKI_ISA_RESOURCES_VERSION", CIUKI_ISA_RESOURCES_VERSION, 1u},
+    {"constant.CIUKI_ISA_RES_STATE", CIUKI_ISA_RES_STATE, 1u},
+    {"constant.CIUKI_ISA_RES_CONFIG", CIUKI_ISA_RES_CONFIG, 2u},
+    {"constant.CIUKI_ISA_RES_VALUE", CIUKI_ISA_RES_VALUE, 3u},
+    {"constant.CIUKI_ISA_RES_SAVE", CIUKI_ISA_RES_SAVE, 4u},
+    {"constant.CIUKI_ISA_RES_AUTOMATIC", CIUKI_ISA_RES_AUTOMATIC, 5u},
+    {"constant.CIUKI_ISA_RES_CURRENT", CIUKI_ISA_RES_CURRENT, 6u},
+    {"constant.CIUKI_ISA_RES_FORCED", CIUKI_ISA_RES_FORCED, 1u},
+    {"constant.CIUKI_ISA_RES_RESTART", CIUKI_ISA_RES_RESTART, 2u},
+    {"constant.CIUKI_ISA_RES_MEM", CIUKI_ISA_RES_MEM, 1u},
+    {"constant.CIUKI_ISA_RES_IO", CIUKI_ISA_RES_IO, 2u},
+    {"constant.CIUKI_ISA_RES_DMA", CIUKI_ISA_RES_DMA, 3u},
+    {"constant.CIUKI_ISA_RES_IRQ", CIUKI_ISA_RES_IRQ, 4u},
+    {"sizeof.ciuki_isa_resource_item", sizeof(struct ciuki_isa_resource_item), 16u},
+    {"alignof.ciuki_isa_resource_item", _Alignof(struct ciuki_isa_resource_item), 4u},
+    {"offsetof.ciuki_isa_resource_item.type", __builtin_offsetof(struct ciuki_isa_resource_item, type), 0u},
+    {"offsetof.ciuki_isa_resource_item.flags", __builtin_offsetof(struct ciuki_isa_resource_item, flags), 4u},
+    {"offsetof.ciuki_isa_resource_item.start", __builtin_offsetof(struct ciuki_isa_resource_item, start), 8u},
+    {"offsetof.ciuki_isa_resource_item.length", __builtin_offsetof(struct ciuki_isa_resource_item, length), 12u},
+    {"sizeof.ciuki_isa_resources", sizeof(struct ciuki_isa_resources), 484u},
+    {"alignof.ciuki_isa_resources", _Alignof(struct ciuki_isa_resources), 4u},
+    {"offsetof.ciuki_isa_resources.version", __builtin_offsetof(struct ciuki_isa_resources, version), 0u},
+    {"offsetof.ciuki_isa_resources.size", __builtin_offsetof(struct ciuki_isa_resources, size), 4u},
+    {"offsetof.ciuki_isa_resources.action", __builtin_offsetof(struct ciuki_isa_resources, action), 8u},
+    {"offsetof.ciuki_isa_resources.index", __builtin_offsetof(struct ciuki_isa_resources, index), 12u},
+    {"offsetof.ciuki_isa_resources.key", __builtin_offsetof(struct ciuki_isa_resources, key), 16u},
+    {"offsetof.ciuki_isa_resources.config", __builtin_offsetof(struct ciuki_isa_resources, config), 48u},
+    {"offsetof.ciuki_isa_resources.configs", __builtin_offsetof(struct ciuki_isa_resources, configs), 52u},
+    {"offsetof.ciuki_isa_resources.entry", __builtin_offsetof(struct ciuki_isa_resources, entry), 56u},
+    {"offsetof.ciuki_isa_resources.entries", __builtin_offsetof(struct ciuki_isa_resources, entries), 60u},
+    {"offsetof.ciuki_isa_resources.priority", __builtin_offsetof(struct ciuki_isa_resources, priority), 64u},
+    {"offsetof.ciuki_isa_resources.cursor", __builtin_offsetof(struct ciuki_isa_resources, cursor), 68u},
+    {"offsetof.ciuki_isa_resources.next", __builtin_offsetof(struct ciuki_isa_resources, next), 72u},
+    {"offsetof.ciuki_isa_resources.start", __builtin_offsetof(struct ciuki_isa_resources, start), 76u},
+    {"offsetof.ciuki_isa_resources.length", __builtin_offsetof(struct ciuki_isa_resources, length), 80u},
+    {"offsetof.ciuki_isa_resources.conflict", __builtin_offsetof(struct ciuki_isa_resources, conflict), 84u},
+    {"offsetof.ciuki_isa_resources.flags", __builtin_offsetof(struct ciuki_isa_resources, flags), 88u},
+    {"offsetof.ciuki_isa_resources.count", __builtin_offsetof(struct ciuki_isa_resources, count), 92u},
+    {"offsetof.ciuki_isa_resources.problem", __builtin_offsetof(struct ciuki_isa_resources, problem), 96u},
+    {"offsetof.ciuki_isa_resources.item", __builtin_offsetof(struct ciuki_isa_resources, item), 100u},
+    {"constant.CIUKI_ISA_DEVICE_VERSION", (uint32_t)(CIUKI_ISA_DEVICE_VERSION), 1u},
+    {"constant.CIUKI_ISA_DEVICE_RESOURCES", (uint32_t)(CIUKI_ISA_DEVICE_RESOURCES), 24u},
+    {"constant.CIUKI_ISA_DEVICE_ALLOCATED", (uint32_t)(CIUKI_ISA_DEVICE_ALLOCATED), 1u},
+    {"constant.CIUKI_ISA_DEVICE_RUNNING", (uint32_t)(CIUKI_ISA_DEVICE_RUNNING), 2u},
+    {"constant.CIUKI_ISA_DEVICE_BASE", (uint32_t)(CIUKI_ISA_DEVICE_BASE), 524288u},
+    {"constant.CIUKI_ISA_ORIGIN_PNP", (uint32_t)(CIUKI_ISA_ORIGIN_PNP), 1u},
+    {"constant.CIUKI_ISA_ORIGIN_ACPI", (uint32_t)(CIUKI_ISA_ORIGIN_ACPI), 2u},
+    {"constant.CIUKI_ISA_ORIGIN_BIOS", (uint32_t)(CIUKI_ISA_ORIGIN_BIOS), 3u},
+    {"constant.CIUKI_ISA_ORIGIN_ROOT", (uint32_t)(CIUKI_ISA_ORIGIN_ROOT), 4u},
+    {"constant.CIUKI_ISA_ORIGIN_PCCARD", (uint32_t)(CIUKI_ISA_ORIGIN_PCCARD), 5u},
+    {"sizeof.ciuki_isa_device", sizeof(struct ciuki_isa_device), 1600u},
+    {"alignof.ciuki_isa_device", _Alignof(struct ciuki_isa_device), 4u},
+    {"offsetof.ciuki_isa_device.version", __builtin_offsetof(struct ciuki_isa_device, version), 0u},
+    {"offsetof.ciuki_isa_device.size", __builtin_offsetof(struct ciuki_isa_device, size), 4u},
+    {"offsetof.ciuki_isa_device.index", __builtin_offsetof(struct ciuki_isa_device, index), 8u},
+    {"offsetof.ciuki_isa_device.total", __builtin_offsetof(struct ciuki_isa_device, total), 12u},
+    {"offsetof.ciuki_isa_device.origin", __builtin_offsetof(struct ciuki_isa_device, origin), 16u},
+    {"offsetof.ciuki_isa_device.problem", __builtin_offsetof(struct ciuki_isa_device, problem), 20u},
+    {"offsetof.ciuki_isa_device.resource_count", __builtin_offsetof(struct ciuki_isa_device, resource_count), 24u},
+    {"offsetof.ciuki_isa_device.flags", __builtin_offsetof(struct ciuki_isa_device, flags), 28u},
+    {"offsetof.ciuki_isa_device.device_id", __builtin_offsetof(struct ciuki_isa_device, device_id), 32u},
+    {"offsetof.ciuki_isa_device.instance", __builtin_offsetof(struct ciuki_isa_device, instance), 96u},
+    {"offsetof.ciuki_isa_device.hardware_ids", __builtin_offsetof(struct ciuki_isa_device, hardware_ids), 120u},
+    {"offsetof.ciuki_isa_device.compatible_ids", __builtin_offsetof(struct ciuki_isa_device, compatible_ids), 320u},
+    {"offsetof.ciuki_isa_device.device", __builtin_offsetof(struct ciuki_isa_device, device), 520u},
+    {"offsetof.ciuki_isa_device.resources", __builtin_offsetof(struct ciuki_isa_device, resources), 1024u},
+    /* fx-ndis round 31 (lead decision 4): call 110 (108 before the final-round merge; 108 is CIUKI_SYS_BLOCK_JOB on main), NdisMRegisterDevice control devices. */
+    {"constant.CIUKI_SYS_NDIS_DEVICE", (uint32_t)(CIUKI_SYS_NDIS_DEVICE), 110u},
+    {"constant.CIUKI_NDIS_DEVICE_VERSION", (uint32_t)(CIUKI_NDIS_DEVICE_VERSION), 2u},
+    {"constant.CIUKI_NDIS_DEVICE_VERSION1", (uint32_t)(CIUKI_NDIS_DEVICE_VERSION1), 1u},
+    {"constant.CIUKI_NDIS_DEVICE_SIZE1", (uint32_t)(CIUKI_NDIS_DEVICE_SIZE1), 120u},
+    {"constant.CIUKI_NDIS_DEVICE_OPEN", (uint32_t)(CIUKI_NDIS_DEVICE_OPEN), 1u},
+    {"constant.CIUKI_NDIS_DEVICE_IOCTL", (uint32_t)(CIUKI_NDIS_DEVICE_IOCTL), 2u},
+    {"constant.CIUKI_NDIS_DEVICE_CLOSE", (uint32_t)(CIUKI_NDIS_DEVICE_CLOSE), 3u},
+    {"constant.CIUKI_NDIS_DEVICE_WAIT", (uint32_t)(CIUKI_NDIS_DEVICE_WAIT), 4u},
+    {"constant.CIUKI_NDIS_DEVICE_CANCEL", (uint32_t)(CIUKI_NDIS_DEVICE_CANCEL), 5u},
+    {"constant.CIUKI_NDIS_DEVICE_CANCEL_SYNC", (uint32_t)(CIUKI_NDIS_DEVICE_CANCEL_SYNC), 6u},
+    {"constant.CIUKI_NDIS_DEVICE_OVERLAPPED", (uint32_t)(CIUKI_NDIS_DEVICE_OVERLAPPED), 1u},
+    {"constant.CIUKI_NDIS_DEVICE_CANCEL_THREAD", (uint32_t)(CIUKI_NDIS_DEVICE_CANCEL_THREAD), 2u},
+    {"constant.CIUKI_NDIS_DEVICE_NAME", (uint32_t)(CIUKI_NDIS_DEVICE_NAME), 64u},
+    {"constant.CIUKI_NDIS_DEVICE_BUFFER_MAX", (uint32_t)(CIUKI_NDIS_DEVICE_BUFFER_MAX), 65536u},
+    {"constant.CIUKI_NDIS_DEVICE_WAIT_MS", (uint32_t)(CIUKI_NDIS_DEVICE_WAIT_MS), 2000u},
+    {"sizeof.ciuki_ndis_device", sizeof(struct ciuki_ndis_device), 136u},
+    {"alignof.ciuki_ndis_device", _Alignof(struct ciuki_ndis_device), 4u},
+    {"offsetof.ciuki_ndis_device.version", __builtin_offsetof(struct ciuki_ndis_device, version), 0u},
+    {"offsetof.ciuki_ndis_device.size", __builtin_offsetof(struct ciuki_ndis_device, size), 4u},
+    {"offsetof.ciuki_ndis_device.operation", __builtin_offsetof(struct ciuki_ndis_device, operation), 8u},
+    {"offsetof.ciuki_ndis_device.handle", __builtin_offsetof(struct ciuki_ndis_device, handle), 12u},
+    {"offsetof.ciuki_ndis_device.name", __builtin_offsetof(struct ciuki_ndis_device, name), 16u},
+    {"offsetof.ciuki_ndis_device.access", __builtin_offsetof(struct ciuki_ndis_device, access), 80u},
+    {"offsetof.ciuki_ndis_device.share", __builtin_offsetof(struct ciuki_ndis_device, share), 84u},
+    {"offsetof.ciuki_ndis_device.code", __builtin_offsetof(struct ciuki_ndis_device, code), 88u},
+    {"offsetof.ciuki_ndis_device.input", __builtin_offsetof(struct ciuki_ndis_device, input), 92u},
+    {"offsetof.ciuki_ndis_device.input_bytes", __builtin_offsetof(struct ciuki_ndis_device, input_bytes), 96u},
+    {"offsetof.ciuki_ndis_device.output", __builtin_offsetof(struct ciuki_ndis_device, output), 100u},
+    {"offsetof.ciuki_ndis_device.output_bytes", __builtin_offsetof(struct ciuki_ndis_device, output_bytes), 104u},
+    {"offsetof.ciuki_ndis_device.status", __builtin_offsetof(struct ciuki_ndis_device, status), 108u},
+    {"offsetof.ciuki_ndis_device.information", __builtin_offsetof(struct ciuki_ndis_device, information), 112u},
+    {"offsetof.ciuki_ndis_device.output_written", __builtin_offsetof(struct ciuki_ndis_device, output_written), 116u},
+    {"offsetof.ciuki_ndis_device.flags", __builtin_offsetof(struct ciuki_ndis_device, flags), 120u},
+    {"offsetof.ciuki_ndis_device.request", __builtin_offsetof(struct ciuki_ndis_device, request), 124u},
+    {"offsetof.ciuki_ndis_device.thread", __builtin_offsetof(struct ciuki_ndis_device, thread), 128u},
+    {"offsetof.ciuki_ndis_device.reserved", __builtin_offsetof(struct ciuki_ndis_device, reserved), 132u},
+    /* fx-ndis round 27: bus children, a size-dispatched query of call 76. */
+    {"constant.CIUKI_DEVICE_CHILDREN_VERSION", (uint32_t)(CIUKI_DEVICE_CHILDREN_VERSION), 1u},
+    {"constant.CIUKI_DEVICE_CHILDREN_MAX", (uint32_t)(CIUKI_DEVICE_CHILDREN_MAX), 4u},
+    {"constant.CIUKI_DEVICE_CHILDREN_BUS", (uint32_t)(CIUKI_DEVICE_CHILDREN_BUS), 1u},
+    {"constant.CIUKI_DEVICE_CHILDREN_RUNNING", (uint32_t)(CIUKI_DEVICE_CHILDREN_RUNNING), 2u},
+    {"constant.CIUKI_BUS_CHILD_DRIVER", (uint32_t)(CIUKI_BUS_CHILD_DRIVER), 1u},
+    {"constant.CIUKI_BUS_CHILD_HIDDEN", (uint32_t)(CIUKI_BUS_CHILD_HIDDEN), 2u},
+    {"constant.CIUKI_BUS_CHILD_NOT_DISABLEABLE", (uint32_t)(CIUKI_BUS_CHILD_NOT_DISABLEABLE), 4u},
+    {"constant.CIUKI_BUS_CHILD_REMOVED", (uint32_t)(CIUKI_BUS_CHILD_REMOVED), 8u},
+    {"constant.CIUKI_BUS_CHILD_BUS", (uint32_t)(CIUKI_BUS_CHILD_BUS), 16u},
+    {"sizeof.ciuki_bus_child", sizeof(struct ciuki_bus_child), 1912u},
+    {"alignof.ciuki_bus_child", _Alignof(struct ciuki_bus_child), 4u},
+    {"offsetof.ciuki_bus_child.index", __builtin_offsetof(struct ciuki_bus_child, index), 0u},
+    {"offsetof.ciuki_bus_child.problem", __builtin_offsetof(struct ciuki_bus_child, problem), 4u},
+    {"offsetof.ciuki_bus_child.started", __builtin_offsetof(struct ciuki_bus_child, started), 8u},
+    {"offsetof.ciuki_bus_child.flags", __builtin_offsetof(struct ciuki_bus_child, flags), 12u},
+    {"offsetof.ciuki_bus_child.capabilities", __builtin_offsetof(struct ciuki_bus_child, capabilities), 16u},
+    {"offsetof.ciuki_bus_child.device_state", __builtin_offsetof(struct ciuki_bus_child, device_state), 20u},
+    {"offsetof.ciuki_bus_child.device_id", __builtin_offsetof(struct ciuki_bus_child, device_id), 24u},
+    {"offsetof.ciuki_bus_child.instance_id", __builtin_offsetof(struct ciuki_bus_child, instance_id), 224u},
+    {"offsetof.ciuki_bus_child.hardware_ids", __builtin_offsetof(struct ciuki_bus_child, hardware_ids), 424u},
+    {"offsetof.ciuki_bus_child.compatible_ids", __builtin_offsetof(struct ciuki_bus_child, compatible_ids), 936u},
+    {"offsetof.ciuki_bus_child.description", __builtin_offsetof(struct ciuki_bus_child, description), 1448u},
+    {"offsetof.ciuki_bus_child.location", __builtin_offsetof(struct ciuki_bus_child, location), 1576u},
+    {"offsetof.ciuki_bus_child.driver_name", __builtin_offsetof(struct ciuki_bus_child, driver_name), 1704u},
+    {"offsetof.ciuki_bus_child.service", __builtin_offsetof(struct ciuki_bus_child, service), 1832u},
+    {"offsetof.ciuki_bus_child.reason", __builtin_offsetof(struct ciuki_bus_child, reason), 1864u},
+    {"sizeof.ciuki_device_children", sizeof(struct ciuki_device_children), 7920u},
+    {"alignof.ciuki_device_children", _Alignof(struct ciuki_device_children), 4u},
+    {"offsetof.ciuki_device_children.version", __builtin_offsetof(struct ciuki_device_children, version), 0u},
+    {"offsetof.ciuki_device_children.size", __builtin_offsetof(struct ciuki_device_children, size), 4u},
+    {"offsetof.ciuki_device_children.bus", __builtin_offsetof(struct ciuki_device_children, bus), 8u},
+    {"offsetof.ciuki_device_children.slot", __builtin_offsetof(struct ciuki_device_children, slot), 12u},
+    {"offsetof.ciuki_device_children.function", __builtin_offsetof(struct ciuki_device_children, function), 16u},
+    {"offsetof.ciuki_device_children.count", __builtin_offsetof(struct ciuki_device_children, count), 20u},
+    {"offsetof.ciuki_device_children.flags", __builtin_offsetof(struct ciuki_device_children, flags), 24u},
+    {"offsetof.ciuki_device_children.problem", __builtin_offsetof(struct ciuki_device_children, problem), 28u},
+    {"offsetof.ciuki_device_children.bus_name", __builtin_offsetof(struct ciuki_device_children, bus_name), 32u},
+    {"offsetof.ciuki_device_children.bus_service", __builtin_offsetof(struct ciuki_device_children, bus_service), 160u},
+    {"offsetof.ciuki_device_children.reason", __builtin_offsetof(struct ciuki_device_children, reason), 192u},
+    {"offsetof.ciuki_device_children.children", __builtin_offsetof(struct ciuki_device_children, children), 272u},
+    {"constant.CIUKI_DEVICE_CHILDREN_PAGE_VERSION", (uint32_t)(CIUKI_DEVICE_CHILDREN_PAGE_VERSION), 2u},
+    {"constant.CIUKI_DEVICE_CHILDREN_PAGE", (uint32_t)(CIUKI_DEVICE_CHILDREN_PAGE), 4u},
+    {"constant.CIUKI_BUS_CHILD_ROOT", (uint32_t)(CIUKI_BUS_CHILD_ROOT), 0xffffffffu},
+    {"sizeof.ciuki_device_children_page", sizeof(struct ciuki_device_children_page), 7960u},
+    {"alignof.ciuki_device_children_page", _Alignof(struct ciuki_device_children_page), 4u},
+    {"offsetof.ciuki_device_children_page.version", __builtin_offsetof(struct ciuki_device_children_page, version), 0u},
+    {"offsetof.ciuki_device_children_page.size", __builtin_offsetof(struct ciuki_device_children_page, size), 4u},
+    {"offsetof.ciuki_device_children_page.bus", __builtin_offsetof(struct ciuki_device_children_page, bus), 8u},
+    {"offsetof.ciuki_device_children_page.slot", __builtin_offsetof(struct ciuki_device_children_page, slot), 12u},
+    {"offsetof.ciuki_device_children_page.function", __builtin_offsetof(struct ciuki_device_children_page, function), 16u},
+    {"offsetof.ciuki_device_children_page.first", __builtin_offsetof(struct ciuki_device_children_page, first), 20u},
+    {"offsetof.ciuki_device_children_page.total", __builtin_offsetof(struct ciuki_device_children_page, total), 24u},
+    {"offsetof.ciuki_device_children_page.count", __builtin_offsetof(struct ciuki_device_children_page, count), 28u},
+    {"offsetof.ciuki_device_children_page.flags", __builtin_offsetof(struct ciuki_device_children_page, flags), 32u},
+    {"offsetof.ciuki_device_children_page.problem", __builtin_offsetof(struct ciuki_device_children_page, problem), 36u},
+    {"offsetof.ciuki_device_children_page.bus_name", __builtin_offsetof(struct ciuki_device_children_page, bus_name), 40u},
+    {"offsetof.ciuki_device_children_page.bus_service", __builtin_offsetof(struct ciuki_device_children_page, bus_service), 168u},
+    {"offsetof.ciuki_device_children_page.reason", __builtin_offsetof(struct ciuki_device_children_page, reason), 200u},
+    {"offsetof.ciuki_device_children_page.children", __builtin_offsetof(struct ciuki_device_children_page, children), 280u},
+    {"offsetof.ciuki_device_children_page.parent", __builtin_offsetof(struct ciuki_device_children_page, parent), 7928u},
+    {"offsetof.ciuki_device_children_page.reported", __builtin_offsetof(struct ciuki_device_children_page, reported), 7944u},
     {"constant.CIUKI_SYS_DEVCTL", (uint32_t)(CIUKI_SYS_DEVCTL), 69u},
     /* f3-02: DOS window VM record (execution-abi.md, F3-02 amendment). */
     {"constant.CIUKI_SYS_DOSVM", (uint32_t)(CIUKI_SYS_DOSVM), 72u},
@@ -7362,6 +7617,7 @@ static const struct expectation expectations[] = {
     {"constant.ENAMETOOLONG", (uint32_t)(ENAMETOOLONG), 36u},
     {"constant.ENOSYS", (uint32_t)(ENOSYS), 38u},
     {"constant.ENOTEMPTY", (uint32_t)(ENOTEMPTY), 39u},
+    {"constant.ELOOP", (uint32_t)(ELOOP), 40u},
     {"constant.EOVERFLOW", (uint32_t)(EOVERFLOW), 75u},
     {"constant.EILSEQ", (uint32_t)(EILSEQ), 84u},
     {"constant.EMSGSIZE", (uint32_t)(EMSGSIZE), 90u},
@@ -7406,6 +7662,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_ENAMETOOLONG", (uint32_t)(CIUKI_ENAMETOOLONG), 36u},
     {"constant.CIUKI_ENOSYS", (uint32_t)(CIUKI_ENOSYS), 38u},
     {"constant.CIUKI_ENOTEMPTY", (uint32_t)(CIUKI_ENOTEMPTY), 39u},
+    {"constant.CIUKI_ELOOP", (uint32_t)(CIUKI_ELOOP), 40u},
     {"constant.CIUKI_EOVERFLOW", (uint32_t)(CIUKI_EOVERFLOW), 75u},
     {"constant.CIUKI_EILSEQ", (uint32_t)(CIUKI_EILSEQ), 84u},
     {"constant.CIUKI_EMSGSIZE", (uint32_t)(CIUKI_EMSGSIZE), 90u},
@@ -7826,6 +8083,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_DIRENT_VIEW", CIUKI_DIRENT_VIEW, 1u},
     {"constant.CIUKI_DIRENT_COMPRESSED", CIUKI_DIRENT_COMPRESSED, 2u},
     {"constant.CIUKI_DIRENT_ENCRYPTED", CIUKI_DIRENT_ENCRYPTED, 4u},
+    {"constant.CIUKI_DIRENT_REPARSE", CIUKI_DIRENT_REPARSE, 8u},
     {"constant.CIUKI_FILE_ATTRIBUTE_REPARSE_POINT", CIUKI_FILE_ATTRIBUTE_REPARSE_POINT, 0x400u},
     {"constant.CIUKI_FILE_INFO_NAMESPACE_VIEW", CIUKI_FILE_INFO_NAMESPACE_VIEW, 4u},
     {"constant.CIUKI_FILE_INFO_COMPRESSIBLE", CIUKI_FILE_INFO_COMPRESSIBLE, 8u},

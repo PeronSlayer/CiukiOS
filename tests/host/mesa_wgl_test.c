@@ -27,6 +27,10 @@ static unsigned provider_records; /* fx-hlplay-gl round 2 */
 static void q3vid_record(const char *line); /* mesa_q3vid.inc */
 /* fx-glfast (mesa_glfast.inc): what a request made from inside Mesa does. */
 static void glfast_exchange(const struct ciuki_w32_render3d_args *a);
+/* fx-glcost (mesa_glcost.inc): system calls per steady frame. */
+static void glcost_exchange(const struct ciuki_w32_render3d_args *a);
+static void glcost_display(void);
+static void glcost_user_target(void);
 static int glfast_fail_read;
 static void q3vid_after_open(void);
 static char provider_last[256];
@@ -93,6 +97,7 @@ static unsigned window_requests,window_swapping,window_presents,window_plane;
 static unsigned window_releases,window_refusals,window_damage; /* fx-d3dsav round 5 */
 #include "mesa_caps_extent.h" /* fx-gtad3d */
 BOOL w32_user_gl_target(DWORD dc,DWORD *v) {
+    glcost_user_target();
     if(caps_extent_target(dc,v)) return 1;
     if(dc!=model.dc) return 0;
     v[0]=640;v[1]=480;v[2]=7;v[3]=!window_mode;return 1;
@@ -130,6 +135,7 @@ static unsigned cpu_frames; static uint16_t cpu_frame_pixel; /* q3gl16: CPU-prov
  * 32 bpp lease into the CLUT and refuses 16 bpp (SR1B = 10h upstream). */
 static unsigned gamma_hardware; static uint16_t gamma_last[768];
 int32_t gl_host_display_frame(struct ciuki_w32_display_args *a,const void *p) {
+    glcost_display();
     if(a->action==W32_DISPLAY_FRAME && p) { cpu_frames++; memcpy(&cpu_frame_pixel,p,2); }
     if(a->action==W32_DISPLAY_GAMMA && a->first==W32_DISPLAY_GAMMA_HARDWARE) {
         if(display_bpp!=32) { a->error=95;a->result=0;return 0; }
@@ -208,6 +214,7 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
     open_sequence_note(a); /* fx-i740 round 6 */
     { int f=caps_extent_fault(a); if(f) return f; } /* fx-gtad3d round 2 */
     glfast_exchange(a);
+    glcost_exchange(a);
     if(glfast_fail_read && a->kind==CIUKI_DRM_READ) return -5;
     /* fx-d3d89 round 4: the screen at the model's display depth (drm.c refuses another drawable depth at OPEN). */
     struct fb_device fb={.width=640,.height=480,.bpp=(uint8_t)display_bpp,.generation=model.generation};
@@ -546,6 +553,7 @@ static void q3_world(void) {
 #include "mesa_q3gl16.inc" /* q3gl16 */
 #include "mesa_q3vid.inc" /* q3vid */
 #include "mesa_glfast.inc" /* fx-glfast */
+#include "mesa_glcost.inc" /* fx-glcost */
 static void q3vid_after_open(void) { if(q3vid_revoke_after_open) { q3vid_revoke_after_open=0; q3vid_revoke(); } }
 int main(int argc,char **argv) {
     (void)argv;
@@ -593,6 +601,7 @@ int main(int argc,char **argv) {
     assert(alpha==0 && stencil==8);
     printf("Mesa vendor=%s renderer=%s\n",w32_glGetString(GL_VENDOR),w32_glGetString(GL_RENDERER));
     w32_glViewport(0,0,640,480);
+    if (getenv("GLCOST_BENCH")) return glcost_bench(); /* fx-glcost: system calls per steady frame */
     if (getenv("Q3MESA_BENCH")) { q3_bench(); return 0; } /* fx-q3mesa host microbenchmark */
     if (getenv("GLFAST_BENCH")) { glfast_bench(); glfast_services_on(); q3_bench(); glfast_services_off(); return 0; } /* fx-glfast host microbenchmark */
     if (getenv("GLFAST_TEST")) { /* tests/host/test_glfast.py: one case per process */

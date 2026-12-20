@@ -19,6 +19,7 @@ from pathlib import Path
 import random
 import re
 import shutil
+import struct
 import subprocess
 import unittest
 
@@ -530,6 +531,45 @@ class SecurityApi:
     def close(self): self.host.close()
 
 
+class ExtendApi:
+    """fx-ntfsbeta: libntfs-3g 2026.9.28 ntfs_set_ntfs_object_id (object_id.c:
+    the $OBJECT_ID attribute and its $Extend\\$ObjId:$O entry, the file
+    reference and birth ids as data) and ntfs_set_ntfs_reparse_data
+    (reparse.c: $REPARSE_POINT, the reparse flag and the
+    $Extend\\$Reparse:$R entry), as Windows 2000/XP set them (link
+    tracking, junctions, symbolic links)."""
+    def __init__(self, image):
+        self.host = FIX.HostNtfs(str(image)); lib = self.host.lib
+        for f in ("ntfs_set_ntfs_object_id", "ntfs_set_ntfs_reparse_data"):
+            getattr(lib, f).argtypes = [C.c_void_p, C.c_char_p, C.c_size_t, C.c_int]; getattr(lib, f).restype = C.c_int
+
+    def _set(self, fn, path, value):
+        ni = self.host.inode(path)
+        try: assert getattr(self.host.lib, fn)(ni, value, len(value), 0) == 0, (path, C.get_errno())
+        finally: assert self.host.lib.ntfs_inode_close(ni) == 0
+
+    def object_id(self, path, seed, birth=False):
+        """A 16-byte object id, or 64 bytes with the three birth ids."""
+        guid = hashlib.sha256(f"oid {seed}".encode()).digest()[:16]
+        self._set("ntfs_set_ntfs_object_id", path, guid + (hashlib.sha256(f"birth {seed}".encode()).digest()[:48] if birth else b""))
+
+    def reparse(self, path, tag, data=b""):
+        self._set("ntfs_set_ntfs_reparse_data", path, struct.pack("<IHH", tag, len(data), 0) + data)
+
+    def junction(self, path, target):
+        """IO_REPARSE_TAG_MOUNT_POINT (0xA0000003), a junction to target."""
+        subst = ("\\??\\" + target).encode("utf-16le"); shown = target.encode("utf-16le")
+        self.reparse(path, 0xA0000003, struct.pack("<HHHH", 0, len(subst), len(subst) + 2, len(shown))
+                     + subst + b"\0\0" + shown + b"\0\0")
+
+    def symlink(self, path, target):
+        """IO_REPARSE_TAG_SYMLINK (0xA000000C), relative (flags 1)."""
+        t = target.encode("utf-16le")
+        self.reparse(path, 0xA000000C, struct.pack("<HHHHI", 0, len(t), len(t), len(t), 1) + t + t)
+
+    def close(self): self.host.close()
+
+
 def security_id(image, path):
     """The security id in the $STANDARD_INFORMATION of path."""
     d = FullLayout(image)
@@ -870,6 +910,14 @@ class NtfsRwTest(unittest.TestCase):
                 rc, out, _ = Harness.run(img, "create", "/new.txt")
                 self.assertIn(f"reason={reason}", out)
                 self.assertIn("ERR mount", out)
+                self.assertEqual(sha(img), digest)
+                # fx-ntfsbeta round 2: read-write is refused, but the volume
+                # mounts read-only with the reason (libntfs-3g's fallback);
+                # the journal is not replayed and nothing is written.
+                rc, out, _ = Harness.run(img, "check")
+                self.assertEqual(rc, 0, out[-2000:])
+                self.assertIn(f"ROMOUNT 0 reason={reason}", out)
+                self.assertIn(f"FILE /data.txt 100 {hashlib.sha256(pattern(0, 100, 1)).hexdigest()}", out)
                 self.assertEqual(sha(img), digest)
 
     def test_clean_windows_journal_is_emptied_before_the_first_write(self):
@@ -1239,7 +1287,7 @@ class NtfsRwTest(unittest.TestCase):
         rc, out, err = Harness.run(image, "check")
         self.assertEqual(rc, 0, out[-500:] + err[-500:])
         walk = sorted(l.rsplit(" ", 4)[0] if l.startswith("FILE ") else l.rsplit(" ", 1)[0]
-                      for l in out.splitlines() if l.startswith(("FILE ", "DIR ")))
+                      for l in out.splitlines() if l.startswith(("FILE ", "DIR ", "LINK ")))
         problems = []
         for tool in (["ntfsfix", "-n"], ["ntfsresize", "--check", "-f"]):
             p = subprocess.run(tool + [str(image)], capture_output=True, text=True, env=ENV)
@@ -1440,8 +1488,28 @@ class NtfsRwTest(unittest.TestCase):
             api = SecurityApi(img)
             try: api.set("/Locked", descriptor(sid(21, 1, 2, 3, 77), [(3, 0x1200a9, sid(21, 1, 2, 3, 78)), (3, 0x1f01ff, sid(32, 544))]))
             finally: api.close()
+        # fx-ntfsbeta: object ids ($O of several blocks) and a junction with
+        # an object id ($R and $O).
+        def objids(img):
+            Harness.ok(self, img, "create", "/A.TXT", "write", "/A.TXT", 0, 600, 1, "mkdir", "/o",
+                       *[x for i in range(80) for x in ("create", f"/o/tracked {i:02d}")])
+            api = ExtendApi(img)
+            try:
+                for i in range(80): api.object_id(f"/o/tracked {i:02d}", i, birth=True)
+                api.object_id("/A.TXT", 500, birth=True)
+            finally: api.close()
+        def junction(img):
+            Harness.ok(self, img, "mkdir", "/Junction", "mkdir", "/Target", "create", "/l1", "create", "/l2")
+            api = ExtendApi(img)
+            try:
+                api.junction("/Junction", "C:\\Target"); api.object_id("/Junction", 7)
+                api.symlink("/l1", "Target"); api.symlink("/l2", "Target")
+            finally: api.close()
         x60 = "x" * 60
         return {
+            "extend": [("delete with an object id", objids, ["rm", "/A.TXT"], 4),
+                       ("delete of a junction with an object id", junction, ["rmdir", "/Junction"], 4),
+                       ("rename of a junction", junction, ["mv", "/Junction", "/Renamed Junction"])],
             "rename": [("into a directory that splits", split, ["mv", "/A.TXT", "/d/" + "Z" * 204]),
                        ("across directories", basic, ["mv", "/" + long, "/Dir Two/Another Long Name.txt"]),
                        ("within a directory", basic, ["mv", "/" + long, "/Renamed Long Name.txt"]),
@@ -1489,6 +1557,13 @@ class NtfsRwTest(unittest.TestCase):
         """Review fixes 2 (fails on c641847c6): every write request of each
         rename fails once; the source stays intact and nothing leaks."""
         self.assertGreater(self.run_sweeps("rename")["requests"], 100)
+
+    def test_extend_deletes_survive_a_failed_write_anywhere(self):
+        """fx-ntfsbeta: every write request of a delete that takes $O and $R
+        entries out fails once: before the record leaves use nothing changes;
+        after it, the file is gone and at most an entry naming the freed
+        record stays, with the volume dirty (a leak chkdsk deletes)."""
+        self.assertGreater(self.run_sweeps("extend")["requests"], 20)
 
     def test_deletes_and_creates_survive_a_failed_write_anywhere(self):
         """Review fixes 2 (fails on c641847c6): the same for delete (aliases,
@@ -1970,6 +2045,197 @@ class NtfsRwTest(unittest.TestCase):
         self.assertEqual(sha(img), digest)
         Harness.ok(self, img, "mv", "/secret.bin", "/Moved Secret.bin", "rm", "/Moved Secret.bin")
         self.verify(img, Model())
+
+    def test_delete_takes_object_ids_and_reparse_points_out_of_extend(self):
+        """fx-ntfsbeta (fails on d6619b162: the deleted files' entries stayed in
+        $Extend\\$ObjId:$O and $Extend\\$Reparse:$R, naming freed records).
+        240 files with object ids (16 and 64 bytes: an $O tree of several
+        blocks), symbolic links and other reparse points, a junction, a file
+        with both: deleting half of the first and all of the rest takes each
+        entry out (libntfs-3g dir.c ntfs_delete, Linux fs/ntfs3 frecord.c
+        ni_delete_all); a reparse point is renamed first. The checker finds
+        every remaining object id indexed once, nothing else."""
+        img = self.image(self._testMethodName + ".img")
+        cmds = ["mkdir", "/o", "mkdir", "/r", "mkdir", "/Junction", "mkdir", "/Target",
+                "create", "/both.txt", "write", "/both.txt", 0, 5000, 3]
+        for i in range(240): cmds += ["create", f"/o/object file {i:03d}.txt"]
+        for i in range(30): cmds += ["create", f"/r/link {i:02d}"]
+        Harness.ok(self, img, *cmds)
+        api = ExtendApi(img)
+        try:
+            for i in range(240): api.object_id(f"/o/object file {i:03d}.txt", i, birth=i % 3 == 0)
+            for i in range(30):
+                if i % 2: api.symlink(f"/r/link {i:02d}", f"..\\o\\object file {i:03d}.txt")
+                else: api.reparse(f"/r/link {i:02d}", 0x80000013 + (i % 4), bytes(range(8)))
+            api.junction("/Junction", "C:\\Target"); api.object_id("/Junction", 1000)
+            api.object_id("/both.txt", 1001); api.reparse("/both.txt", 0x80000017, b"wof data")
+        finally: api.close()
+        problems, stale = CHK.check(img)
+        self.assertEqual(problems, [])     # the checker accepts ntfs-3g's indexes
+        # libntfs-3g refreshes the index copies of times and flags, not the
+        # records' (ntfs_inode_sync_file_name): minor differences it leaves.
+        self.assertTrue(all("duplicated information" in x for x in stale), stale)
+        out = Harness.ok(self, img, "check")
+        self.assertIn("LINK /Junction ", out); self.assertIn("LINK /r/link 01 ", out)
+        cmds = ["mv", "/r/link 00", "/r/renamed link"]
+        for i in range(0, 240, 2): cmds += ["rm", f"/o/object file {i:03d}.txt"]
+        cmds += ["rm", "/r/renamed link"] + [x for i in range(1, 30) for x in ("rm", f"/r/link {i:02d}")]
+        cmds += ["rmdir", "/Junction", "rm", "/both.txt"]
+        Harness.ok(self, img, *cmds)
+        m = Model(); m.dirs |= {"/o", "/r", "/Target"}
+        for i in range(1, 240, 2): m.files[f"/o/object file {i:03d}.txt"] = b""
+        self.verify(img, m, minor=stale)
+
+    def test_checker_finds_extend_entries_of_deleted_files(self):
+        """fx-ntfsbeta: the independent checker sees the damage the delete
+        must not leave: an $O entry whose file record left use (as the engine
+        before fx-ntfsbeta left it) is reported, and a file with an object id
+        missing from $O too."""
+        img = self.image(self._testMethodName + ".img")
+        Harness.ok(self, img, "create", "/a.txt", "create", "/b.txt")
+        api = ExtendApi(img)
+        try: api.object_id("/a.txt", 1); api.object_id("/b.txt", 2)
+        finally: api.close()
+        number = inode_of(img, "/a.txt")
+        d = FullLayout(img)
+        try: p = d.record(number); FIX.put16(p, 22, FIX.get16(p, 22) & ~1); d.save_record(number, p)
+        finally: d.close()
+        problems, _ = CHK.check(img)
+        self.assertTrue(any(x.startswith("$ObjId $O: entry names record %d not in use" % number) and x.endswith("(leak)")
+                            for x in problems), problems)
+        img2 = self.image(self._testMethodName + "-2.img")
+        Harness.ok(self, img2, "create", "/a.txt")
+        api = ExtendApi(img2)
+        try: api.object_id("/a.txt", 1)
+        finally: api.close()
+        number = inode_of(img2, "/a.txt")
+        d = FullLayout(img2)
+        try:
+            p = d.record(number); a = next(a for a in FIX.attributes(p) if FIX.get32(p, a) == 0x40)
+            v = a + FIX.get16(p, a + 20); p[v] ^= 0xff; d.save_record(number, p)
+        finally: d.close()
+        problems, _ = CHK.check(img2)
+        self.assertIn("$ObjId $O: record %d not indexed" % number, problems)
+
+    def test_encrypted_and_reparse_nodes_rename_and_delete(self):
+        """fx-ntfsbeta: an EFS-encrypted file of Windows 2000/XP
+        ($STANDARD_INFORMATION and index flag 0x4000, $DATA flag 0x4000)
+        and a reparse point are listed and never opened for their content;
+        their names are renamed and deleted without reading it, as Windows
+        renames and deletes them without the key or the target (fails on
+        d6619b162: a renamed reparse point lost flag 0x400 in its names,
+        FN_DUP_FLAGS, and the walk then tried to open it)."""
+        img = self.image(self._testMethodName + ".img")
+        Harness.ok(self, img, "create", "/secret.doc", "write", "/secret.doc", 0, 30000, 1, "create", "/link")
+        api = ExtendApi(img)
+        try: api.symlink("/link", "secret.doc")
+        finally: api.close()
+        number = inode_of(img, "/secret.doc")
+        d = FullLayout(img)
+        try:
+            p, a = d.data_attr(number); FIX.put16(p, a + 12, 0x4000)
+            s = next(a for a in FIX.attributes(p) if FIX.get32(p, a) == 0x10)
+            o = s + FIX.get16(p, s + 20) + 32; FIX.put32(p, o, FIX.get32(p, o) | 0x4000); d.save_record(number, p)
+        finally: d.close()
+        host = FIX.HostNtfs(str(img))      # the index copy of the flags, as Windows keeps it
+        try:
+            f = host.lib.ntfs_inode_update_times; f.argtypes = [C.c_void_p, C.c_int]; f.restype = None
+            ni = host.inode("/secret.doc"); f(ni, 4); assert host.lib.ntfs_inode_close(ni) == 0   # NTFS_UPDATE_CTIME
+        finally: host.close()
+        out = Harness.ok(self, img, "check")
+        self.assertIn("LINK /secret.doc ", out); self.assertIn("LINK /link ", out)
+        Harness.ok(self, img, "mv", "/secret.doc", "/Renamed Secret.doc", "mv", "/link", "/Renamed Link")
+        out = Harness.ok(self, img, "check")
+        self.assertIn("LINK /Renamed Secret.doc ", out); self.assertIn("LINK /Renamed Link ", out)
+        Harness.ok(self, img, "rm", "/Renamed Secret.doc", "rm", "/Renamed Link")
+        self.verify(img, Model())
+
+    def label_state(self, img):
+        """$VOLUME_NAME of record 3 in $MFT and in $MFTMirr (None when the
+        attribute is absent) and the dirty flag of the primary."""
+        d = FullLayout(img)
+        try:
+            out = []
+            for base in (d.mft, d.mirror):
+                d.f.seek(base + 3 * d.record_size); p = FIX.unfix(d.f.read(d.record_size))
+                a = next((a for a in FIX.attributes(p) if FIX.get32(p, a) == 0x60), None)
+                if a is not None: self.assertEqual(p[a + 8], 0)          # resident, as ntfs-3g requires
+                out.append(None if a is None else
+                           bytes(p[a + FIX.get16(p, a + 20):a + FIX.get16(p, a + 20) + FIX.get32(p, a + 16)]).decode("utf-16-le"))
+            return out[0], out[1], self.mirror_state(img)[0] & 1
+        finally: d.close()
+
+    def test_volume_label_is_written_like_ntfslabel(self):
+        """fx-ntfsbeta round 2: ntfs_rw_set_label writes $Volume's
+        $VOLUME_NAME as libntfs-3g 2026.9.28 ntfs_volume_rename (ntfslabel)
+        does: resident UTF-16LE with its case, at most 0x100 bytes (128
+        units, EINVAL past it), a zero-length attribute for no label, the
+        $MFTMirr copy of record 3 kept equal. ntfs-3g's ntfslabel reads each
+        label back; ntfsfix -n, ntfsresize --check and the chkdsk-style
+        checker find nothing. Reading gives the first 32 units (Windows'
+        VPB) at a whole character. A power cut at any write leaves the old or
+        the new label (fails on 1254b3c26: no label writer)."""
+        img = self.image(self._testMethodName + ".img")
+        hexl = lambda text: text.encode("utf-16-le").hex()
+        def ntfs3g(force=False):
+            p = subprocess.run(["ntfslabel", *(["-f"] if force else []), str(img)], capture_output=True, text=True, env=ENV)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            return p.stdout.rstrip("\n")
+        def clean(where):
+            for tool in (["ntfsfix", "-n"], ["ntfsresize", "--check", "-f"]):
+                p = subprocess.run(tool + [str(img)], capture_output=True, text=True, env=ENV)
+                self.assertEqual(p.returncode, 0, f"{where} {tool[0]}: {p.stdout} {p.stderr}")
+                self.assertNotIn("rror", p.stdout + p.stderr, where)
+            self.assertEqual(CHK.check(img)[0], [], where)
+            primary, mirror, dirty = self.label_state(img)
+            self.assertEqual(primary, mirror, where); self.assertFalse(dirty, where)
+            return primary
+        Harness.ok(self, img, "create", "/keep.txt", "write", "/keep.txt", 0, 900, 7)
+        for text in ("Giochi", "giochi MiXeD", "Ciuki Giochi è 日本語", "Ciuki 🐶 Ω",
+                     "A" * 30 + "🐶", "x" * 128, ""):
+            out = Harness.ok(self, img, "label", hexl(text), "getlabel")
+            self.assertEqual(clean(text), text)
+            self.assertEqual(ntfs3g(), text, text)
+            # Read back: the first 32 units at a whole character.
+            units = text.encode("utf-16-le")[:64]
+            if len(units) == 64 and 0xd800 <= int.from_bytes(units[62:], "little") <= 0xdbff: units = units[:62]
+            self.assertIn(f"LABEL [{units.decode('utf-16-le')}]", out, text)
+        # 31 units and a pair: 33 units on disk, 31 read back (the pair is not cut).
+        out = Harness.ok(self, img, "label", hexl("B" * 31 + "🐶"), "getlabel")
+        self.assertIn("LABEL [" + "B" * 31 + "]\n", out); self.assertEqual(ntfs3g(), "B" * 31 + "🐶")
+        # A label ntfs-3g wrote, 128 characters: read back as its first 32.
+        subprocess.run(["ntfslabel", str(img), "N" * 128], check=True, capture_output=True, env=ENV)
+        self.assertIn("LABEL [" + "N" * 32 + "]\n", Harness.ok(self, img, "getlabel"))
+        # Past 0x100 bytes: EINVAL, nothing written (the dirty flag neither).
+        before = sha(img)
+        rc, out, _ = Harness.run(img, "label", hexl("y" * 129))
+        self.assertEqual(rc, 1); self.assertIn("ERR label -22", out); self.assertEqual(sha(img), before)
+        # The attribute stays, zero-length, for no label, and ntfs-3g labels it again.
+        Harness.ok(self, img, "label", "")
+        self.assertEqual(self.label_state(img), ("", "", 0))
+        subprocess.run(["ntfslabel", str(img), "Again"], check=True, capture_output=True, env=ENV)
+        self.assertIn("LABEL [Again]", Harness.ok(self, img, "getlabel"))
+        self.assertEqual(clean("again"), "Again")
+        # Power cuts: every write request, every loss mode.
+        base = OUT / (self._testMethodName + "-base.img"); shutil.copyfile(img, base)
+        seq = ["label", hexl("Ciuki 新")]
+        out = Harness.ok(self, img, *seq); total = int(out.split("WRITES ")[1].split()[0])
+        self.assertGreater(total, 0)
+        for n in range(1, total + 1):
+            for mode in ("none", "all", "last", "odd"):
+                subprocess.run(["cp", "--reflink=auto", "--sparse=always", str(base), str(img)], check=True)
+                Harness.run(img, *seq, cut=n, lost=mode)
+                where = f"cut {n} lost {mode}"
+                primary, mirror, dirty = self.label_state(img)
+                self.assertIn(primary, ("Again", "Ciuki 新"), where)
+                # A copy that differs from the primary needs chkdsk, which the
+                # dirty flag asks for; ntfsfix restores the copy as it would.
+                # A clean volume has an identical copy (ntfslabel checks it).
+                if mirror != primary: self.assertTrue(dirty, where)
+                if dirty: subprocess.run(["ntfsfix", str(img)], capture_output=True, env=ENV)
+                self.assertIn(ntfs3g(force=dirty), ("Again", "Ciuki 新"), where)
+                self.assertEqual(cat(img, "/keep.txt"), pattern(0, 900, 7), where)
+                self.assertIn("OK check 0", Harness.run(img, "check")[1], where)
 
     def cut_sweep(self, base, seq, check, step=3, paged=False):
         work = OUT / (self._testMethodName + "-work.img")

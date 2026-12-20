@@ -666,6 +666,13 @@ Contract constants use their published names. No host headers required.
 #define ENAMETOOLONG 36
 #define ENOSYS 38
 #define ENOTEMPTY 39
+```
+
+fx-ntfsreparse: a path crossed more than 63 junctions or symbolic links,
+or a loop of them (Win32 ERROR_CANT_RESOLVE_FILENAME, 1921).
+
+```c
+#define ELOOP 40
 #define EPROTO 71
 #define CIUKI_EPROTO EPROTO
 #define EOVERFLOW 75
@@ -758,6 +765,7 @@ fx-ota: an update built for another installed version
 #define CIUKI_ENAMETOOLONG ENAMETOOLONG
 #define CIUKI_ENOSYS ENOSYS
 #define CIUKI_ENOTEMPTY ENOTEMPTY
+#define CIUKI_ELOOP ELOOP
 #define CIUKI_EOVERFLOW EOVERFLOW
 #define CIUKI_EILSEQ EILSEQ
 #define CIUKI_EMSGSIZE EMSGSIZE
@@ -1620,6 +1628,23 @@ Only the process granted the current operation may use this call.
 
 ```c
 CIUKI_SYS_BLOCK_JOB = 108,
+```
+
+fx-ndis round 34: the non-PCI Configuration Manager inventory (ISA,
+PnP BIOS, ACPI nodes); ebx = struct ciuki_isa_device *, ecx = its
+size. 109 was the next free number after main's 108.
+
+```c
+CIUKI_SYS_ISA_DEVICE = 109,
+```
+
+fx-ndis round 31 (lead decision 4): an NDIS driver's control device
+(NdisMRegisterDevice). ebx = struct ciuki_ndis_device *, ecx = its
+size. Final-round merge (2026-12-19): 108 became CIUKI_SYS_BLOCK_JOB
+on `main` and 109 is CIUKI_SYS_ISA_DEVICE, so this call takes 110.
+
+```c
+CIUKI_SYS_NDIS_DEVICE = 110,
 };
 ```
 
@@ -2517,7 +2542,7 @@ fx-cardbus: Windows 98's "PCMCIA socket" class (CardBus/PC Card controllers)
 #define CIUKI_BUS_PCMCIA 4u
 ```
 
-fx-cardbus: a 16-bit PC Card function; bus = socket, function = CIS function
+16-bit PC Card: native bus=socket/function=CIS; NDIS rows carry the call-109 package key
 
 ```c
 #define CIUKI_RESOURCE_IO 0u
@@ -2848,6 +2873,400 @@ char reason[48];
 out: the KM10.8 reason
 
 ```c
+};
+```
+
+fx-ndis round 34: call 109, read-only non-PCI device and resource query.
+Initialize version, size and index; total is the candidate count, index
+>= total returns an empty row. Identity includes the enumerator instance;
+resource ends are exclusive. Device Manager's compact row is in device,
+and resources[] preserves the complete CM assignment beyond its eight
+summary slots. No firmware access or device activation during a query.
+
+```c
+#define CIUKI_ISA_DEVICE_VERSION 1u
+#define CIUKI_ISA_DEVICE_RESOURCES 24u
+#define CIUKI_ISA_DEVICE_ALLOCATED 1u
+#define CIUKI_ISA_DEVICE_RUNNING 2u
+#define CIUKI_ISA_DEVICE_BASE 0x80000u
+#define CIUKI_ISA_ORIGIN_PNP 1u
+#define CIUKI_ISA_ORIGIN_ACPI 2u
+#define CIUKI_ISA_ORIGIN_BIOS 3u
+#define CIUKI_ISA_ORIGIN_ROOT 4u
+#define CIUKI_ISA_ORIGIN_PCCARD 5u
+```
+
+call 109 also enumerates installed NDIS PC Card functions
+
+```c
+struct ciuki_isa_device {
+    uint32_t version;
+    uint32_t size;
+    uint32_t index;
+    uint32_t total;
+    uint32_t origin;
+    uint32_t problem;
+    uint32_t resource_count;
+    uint32_t flags;
+    char device_id[64];
+    char instance[24];
+    char hardware_ids[200];
+    char compatible_ids[200];
+    struct ciuki_device_record device;
+    struct ciuki_device_resource resources[CIUKI_ISA_DEVICE_RESOURCES];
+};
+```
+
+Call 109 Resources interface. The old inventory record remains valid.
+Supply the full eight-field package key from ciuki_isa_device.device.
+STATE reads the editable current or saved assignment; CURRENT reads the live
+hardware tuple; CONFIG selects a basic configuration;
+VALUE enumerates one entry from cursor (next==0: end); SAVE records the
+edited assignment, AUTOMATIC clears ForcedConfig. Writes require admin
+rights, return RESTART, and take effect on the next boot. Resource types
+follow Windows 98 CONFIGMG; flags are opaque attributes to copy unchanged
+from CONFIG/VALUE when editing the tuple.
+
+```c
+#define CIUKI_ISA_RESOURCES_VERSION 1u
+#define CIUKI_ISA_RES_STATE 1u
+#define CIUKI_ISA_RES_CONFIG 2u
+#define CIUKI_ISA_RES_VALUE 3u
+#define CIUKI_ISA_RES_SAVE 4u
+#define CIUKI_ISA_RES_AUTOMATIC 5u
+```
+
+Live hardware tuple, independent of a saved pending restart setting.
+
+```c
+#define CIUKI_ISA_RES_CURRENT 6u
+#define CIUKI_ISA_RES_FORCED 1u
+#define CIUKI_ISA_RES_RESTART 2u
+#define CIUKI_ISA_RES_MEM 1u
+#define CIUKI_ISA_RES_IO 2u
+#define CIUKI_ISA_RES_DMA 3u
+#define CIUKI_ISA_RES_IRQ 4u
+struct ciuki_isa_resource_item {
+    uint32_t type;
+    uint32_t flags;
+    uint32_t start;
+    uint32_t length;
+};
+struct ciuki_isa_resources {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+    uint32_t index;
+    uint32_t key[8];
+    uint32_t config;
+    uint32_t configs;
+    uint32_t entry;
+    uint32_t entries;
+    uint32_t priority;
+    uint32_t cursor;
+    uint32_t next;
+    uint32_t start;
+    uint32_t length;
+    uint32_t conflict;
+    uint32_t flags;
+    uint32_t count;
+    uint32_t problem;
+    struct ciuki_isa_resource_item item[CIUKI_ISA_DEVICE_RESOURCES];
+};
+```
+
+fx-ndis round 31 (lead decision 4; docs/design/ndis-user-host.md "Round
+31: NdisMRegisterDevice"): call 110, the stand-alone control device an
+NDIS miniport or intermediate driver creates with NdisMRegisterDevice
+(\DosDevices\X, reached as \\.\X), as the Windows I/O manager serves
+CreateFile, DeviceIoControl and CloseHandle on it. Administrators and
+SYSTEM only (EPERM). The caller sets version, size, operation and:
+  OPEN: name (X, NUL-terminated, case-insensitive), access (the
+    DesiredAccess, e.g. GENERIC_READ|GENERIC_WRITE) and share
+    (FILE_SHARE_*); out: handle (process-local, nonzero) on success;
+  IOCTL: handle, code (the CTL_CODE; its TransferType selects METHOD_
+    BUFFERED, METHOD_IN_DIRECT, METHOD_OUT_DIRECT or METHOD_NEITHER, all
+    four as Windows defines them), input/input_bytes and output/
+    output_bytes (user addresses, each at most CIUKI_NDIS_DEVICE_BUFFER_MAX
+    bytes); out: output_written (the bytes written to output);
+  CLOSE: handle (IRP_MJ_CLEANUP then IRP_MJ_CLOSE; the handle goes even
+    when the driver fails them).
+Out for every operation: status (the NTSTATUS the driver returned, or the
+IoStatusBlock's after a pending request) and information (IoStatus.
+Information). Returns 0 when the request reached the driver (check
+status), or -1 with errno: ENOENT no such name, EBADF a handle that is not
+the caller's, EINVAL a malformed record, E2BIG a buffer over the maximum,
+EFAULT, EBUSY, EIO (the driver's host failed or was quarantined; a
+dispatch routine that does not return within CIUKI_NDIS_DEVICE_WAIT_MS
+stops the host as a fault). A process's handles are closed when it exits.
+
+Version 2 (fx-ndis round 32; docs/design/ndis-user-host.md "Round 32:
+pended control IRPs, cancellation, overlapped I/O"; version 1 records of
+120 bytes are still served, synchronously): a request the driver pended
+(STATUS_PENDING) has no time bound; it completes when the driver completes
+it. Each IRP the I/O manager sends is cancelled as Windows cancels it:
+CLOSE sends IRP_MJ_CLEANUP (the driver completes the file object's queued
+IRPs) and IRP_MJ_CLOSE once the file object's last IRP completed; when the
+issuing thread or process ends its IRPs get IoCancelIrp (an IRP not
+completed 5 minutes later is disassociated and logged), then its handles
+close. New fields and operations:
+  OPEN: flags CIUKI_NDIS_DEVICE_OVERLAPPED (FILE_FLAG_OVERLAPPED: the file
+    object without FO_SYNCHRONOUS_IO);
+  IOCTL on an overlapped handle: a request the driver pended returns
+    status STATUS_PENDING (0x103) and request (nonzero); the caller
+    collects it with WAIT. On a synchronous handle IOCTL waits (one
+    request at a time per handle, as the file object lock serializes it);
+  WAIT: request; blocks until it completes, then writes the output to the
+    output buffer the IOCTL named (output/output_bytes are ignored) and
+    returns status, information and output_written. ENOENT: no such
+    request of the caller; EBUSY: another thread waits for it;
+  CANCEL: IoCancelIrp of a request (request nonzero: CancelIoEx with its
+    OVERLAPPED), of every request on handle (request 0: CancelIoEx(h, NULL)),
+    or with flags CIUKI_NDIS_DEVICE_CANCEL_THREAD of the calling thread's
+    requests on handle, waiting until they completed (CancelIo,
+    NtCancelIoFile); status STATUS_NOT_FOUND (0xc0000225) when there was
+    nothing to cancel;
+  CANCEL_SYNC: IoCancelIrp of the synchronous request thread (a thread id
+    of the caller's process) waits for (CancelSynchronousIo); status
+    STATUS_NOT_FOUND when it waits for none.
+EINTR: the calling thread is being torn down (its request continues as
+the thread's exit cancels it).
+
+```c
+#define CIUKI_NDIS_DEVICE_VERSION 2u
+#define CIUKI_NDIS_DEVICE_VERSION1 1u
+#define CIUKI_NDIS_DEVICE_SIZE1 120u
+#define CIUKI_NDIS_DEVICE_OPEN 1u
+#define CIUKI_NDIS_DEVICE_IOCTL 2u
+#define CIUKI_NDIS_DEVICE_CLOSE 3u
+#define CIUKI_NDIS_DEVICE_WAIT 4u
+#define CIUKI_NDIS_DEVICE_CANCEL 5u
+#define CIUKI_NDIS_DEVICE_CANCEL_SYNC 6u
+#define CIUKI_NDIS_DEVICE_OVERLAPPED 0x1u
+#define CIUKI_NDIS_DEVICE_CANCEL_THREAD 0x2u
+#define CIUKI_NDIS_DEVICE_NAME 64u
+#define CIUKI_NDIS_DEVICE_BUFFER_MAX 65536u
+#define CIUKI_NDIS_DEVICE_WAIT_MS 2000u
+struct ciuki_ndis_device {
+    uint32_t version;
+    uint32_t size;
+    uint32_t operation;
+```
+
+CIUKI_NDIS_DEVICE_OPEN / IOCTL / CLOSE / WAIT / CANCEL / CANCEL_SYNC
+
+```c
+uint32_t handle;
+```
+
+out of OPEN; in for IOCTL and CLOSE
+
+```c
+char name[64];
+```
+
+OPEN: the \\.\ name, NUL-terminated
+
+```c
+uint32_t access;
+```
+
+OPEN: DesiredAccess
+
+```c
+uint32_t share;
+```
+
+OPEN: ShareAccess (FILE_SHARE_*)
+
+```c
+uint32_t code;
+```
+
+IOCTL: the I/O control code
+
+```c
+uint32_t input;
+```
+
+IOCTL: user address of the input buffer
+
+```c
+uint32_t input_bytes;
+    uint32_t output;
+```
+
+IOCTL: user address of the output buffer
+
+```c
+uint32_t output_bytes;
+    uint32_t status;
+```
+
+out: NTSTATUS
+
+```c
+uint32_t information;
+```
+
+out: IoStatus.Information
+
+```c
+uint32_t output_written;
+```
+
+out: bytes written to output
+
+```c
+uint32_t flags;
+```
+
+version 2: OPEN, CANCEL flags
+
+```c
+uint32_t request;
+```
+
+version 2: out of a pended overlapped IOCTL; in for WAIT, CANCEL
+
+```c
+uint32_t thread;
+```
+
+version 2: CANCEL_SYNC: the thread id whose request is cancelled
+
+```c
+uint32_t reserved;
+```
+
+version 2: zero
+
+```c
+};
+```
+
+fx-ndis round 27 (docs/design/ndis-user-host.md "Round 27"): the child
+devices a WDM bus driver (an NDIS bus package, nvnetbus.sys) enumerated on
+a PCI function, a size-dispatched read-only query of call 76 beside the
+driver catalogue (no new call number; the highest call on main and on the
+package line wt/beta-img53L is 106). The caller sets version, size and
+the parent function (bus, slot, function); the kernel fills the rest.
+flags: CIUKI_DEVICE_CHILDREN_BUS when a bus package's host exists for
+the function, CIUKI_DEVICE_CHILDREN_RUNNING while its bus driver is
+started and enumerated (children valid), problem the bus device's own
+CM_PROB_* code (0 none). Each child: its IDs as IRP_MN_QUERY_ID returned
+them (ASCII; hardware_ids/compatible_ids multi-sz, double NUL), the
+device text (UTF-8 of DeviceTextDescription/LocationInformation), the
+CM_PROB_* problem Windows would show (28 CM_PROB_FAILED_INSTALL while no
+driver is installed for it), started, the PnP flags below, the
+capabilities flags word and PNP_DEVICE_STATE, and the installed child
+package bound to it (its INF name in UTF-8 and service; empty when
+none). Returns 0 (count 0 when no bus host serves the function), or -1
+with errno (EINVAL for a bad header). A later version appends fields.
+
+```c
+#define CIUKI_DEVICE_CHILDREN_VERSION 1u
+#define CIUKI_DEVICE_CHILDREN_MAX 4u
+#define CIUKI_DEVICE_CHILDREN_BUS 1u
+#define CIUKI_DEVICE_CHILDREN_RUNNING 2u
+#define CIUKI_BUS_CHILD_DRIVER 1u
+```
+
+a child package is installed and bound to it
+
+```c
+#define CIUKI_BUS_CHILD_HIDDEN 2u
+```
+
+PNP_DEVICE_DONT_DISPLAY_IN_UI
+
+```c
+#define CIUKI_BUS_CHILD_NOT_DISABLEABLE 4u
+```
+
+PNP_DEVICE_NOT_DISABLEABLE
+
+```c
+#define CIUKI_BUS_CHILD_REMOVED 8u
+```
+
+the bus reported it gone
+
+fx-ndis round 32: a bus package's driver drives the devnode (a child bus,
+set with CIUKI_BUS_CHILD_DRIVER): Device Manager lists it under System
+devices, as its INF's System class, and its children below it.
+
+```c
+#define CIUKI_BUS_CHILD_BUS 16u
+struct ciuki_bus_child {
+    uint32_t index;
+    uint32_t problem;
+    uint32_t started;
+    uint32_t flags;
+    uint32_t capabilities;
+    uint32_t device_state;
+    char device_id[200];
+    char instance_id[200];
+    char hardware_ids[512];
+    char compatible_ids[512];
+    char description[128];
+    char location[128];
+    char driver_name[128];
+    char service[32];
+    char reason[48];
+};
+struct ciuki_device_children {
+    uint32_t version;
+    uint32_t size;
+    uint32_t bus;
+    uint32_t slot;
+    uint32_t function;
+    uint32_t count;
+    uint32_t flags;
+    uint32_t problem;
+    char bus_name[128];
+    char bus_service[32];
+    char reason[80];
+    struct ciuki_bus_child children[4];
+};
+```
+
+fx-ndis round 30 (lead decision 5): the children interface v2, without
+the four-child limit. The same size-dispatched query of call 76 (no new
+call number; the highest call on main and on the package line remains
+106) returns the devnodes below a PCI function's bus driver a page at a
+time: the caller sets version CIUKI_DEVICE_CHILDREN_PAGE_VERSION, size,
+the function and first (the index of the first devnode wanted, in the
+PnP manager's enumeration order, depth first); the kernel fills the
+header as version 1 does, total (every devnode below the function),
+count (at most CIUKI_DEVICE_CHILDREN_PAGE, from first) and for each
+returned devnode its parent (the devnode index of the bus device that
+reported it, CIUKI_BUS_CHILD_ROOT for the function's own bus driver) and
+reported (how many children it reported itself in BusRelations: a child
+that is a bus). Callers page with first += count until first >= total.
+Version 1 stays answered (its first four devnodes).
+
+```c
+#define CIUKI_DEVICE_CHILDREN_PAGE_VERSION 2u
+#define CIUKI_DEVICE_CHILDREN_PAGE 4u
+#define CIUKI_BUS_CHILD_ROOT 0xffffffffu
+struct ciuki_device_children_page {
+    uint32_t version;
+    uint32_t size;
+    uint32_t bus;
+    uint32_t slot;
+    uint32_t function;
+    uint32_t first;
+    uint32_t total;
+    uint32_t count;
+    uint32_t flags;
+    uint32_t problem;
+    char bus_name[128];
+    char bus_service[32];
+    char reason[80];
+    struct ciuki_bus_child children[4];
+    uint32_t parent[4];
+    uint32_t reported[4];
 };
 ```
 
@@ -3591,6 +4010,18 @@ struct ciuki_driver_pack_query {
     uint32_t busy;
     uint32_t reserved[2];
 };
+```
+
+fx-ndis round 33 (lead decision 7): a query naming the all-zero device asks
+about a network component package by its driver image (binary_hash):
+qualified 1, busy 1 while a component is loading or leaving an NDIS host,
+or CIUKI_DRIVER_PACK_BUSY_RESTART when that package waits for the restart
+Windows asks for (its image could not load because an earlier image of the
+same name is still held by device objects, or it was removed while its
+image stays held): Device Manager's code 14, CM_PROB_NEED_RESTART.
+
+```c
+#define CIUKI_DRIVER_PACK_BUSY_RESTART 2u
 #define CIUKI_NET_LINK_UNKNOWN 0u
 #define CIUKI_NET_LINK_DOWN 1u
 #define CIUKI_NET_LINK_UP 2u
@@ -4038,6 +4469,12 @@ struct ciuki_media_filesystem {
 ```
 
 F2-51: independent per-letter arrival metadata; safe-removal ABI is unchanged.
+fx-ntfsbeta round 2: the record is 224 bytes; size 96
+(CIUKI_MEDIA_VOLUME_V1_SIZE, the record up to reserved) is still accepted
+and answered in its first 96 bytes, devctl bytes equal to size. With size
+224, long_label is the whole label (UTF-8 with its NUL, up to 96 bytes
+for an NTFS label of 32 UTF-16 units); label[] keeps the whole characters
+that fit in 32 bytes. long_label must be zero on input.
 
 ```c
 #define MEDIA_GET_VOLUME 0x4d03u
@@ -4045,6 +4482,13 @@ F2-51: independent per-letter arrival metadata; safe-removal ABI is unchanged.
 ```
 
 ciuki_media_volume.flags: removable FAT volume
+
+```c
+#define CIUKI_MEDIA_VOLUME_V1_SIZE 96u
+#define CIUKI_MEDIA_LABEL_TEXT 128u
+```
+
+bytes of a long_label field: any whole label and its NUL
 
 ```c
 struct ciuki_media_volume {
@@ -4061,6 +4505,12 @@ stable filesystem identity; empty if unavailable
 ```c
 char label[33];
     uint8_t reserved[3];
+    char long_label[128];
+```
+
+fx-ntfsbeta round 2 (size 224): the whole label, UTF-8 with NUL
+
+```c
 };
 ```
 
@@ -4136,8 +4586,33 @@ uint32_t capacity_pages;
     uint32_t max_kib;
     int32_t error;
 };
+```
+
+NTFS mount status per slot (see the read-only mount diagnostics note
+above). error is the mount's: 0 mounted, negative refused; reason is
+English text for a refusal. fx-ntfsbeta: the record is 192 bytes; size
+152 (CIUKI_NTFS_STATUS_V1_SIZE, the record up to reason) is still
+accepted and answered as before, devctl bytes equal to size. With size
+192 the answer adds drive (0..25 while mounted, 26 otherwise), flags
+(CIUKI_NTFS_STATUS_*) and code, the stable reason identifier
+("ntfs_dirty", "ntfs_hibernated", ...) of a refusal or of a volume
+mounted read-only, with reason then also set for a read-only mount
+(empty for a read-write one, and in Setup, where every volume is
+read-only by design). A removable volume has disk 0xffffffff.
+
+```c
 #define MEDIA_GET_NTFS_STATUS 0x4d22u
 #define CIUKI_MEDIA_NTFS_SLOTS 8u
+#define CIUKI_NTFS_STATUS_V1_SIZE 152u
+#define CIUKI_NTFS_STATUS_MOUNTED 1u
+#define CIUKI_NTFS_STATUS_WRITABLE 2u
+#define CIUKI_NTFS_STATUS_REMOVABLE 4u
+#define CIUKI_NTFS_STATUS_NOT_NTFS 8u
+```
+
+the slot holds another filesystem (exFAT)
+
+```c
 struct ciuki_ntfs_status {
     uint32_t version;
     uint32_t size;
@@ -4146,7 +4621,26 @@ struct ciuki_ntfs_status {
     uint32_t partition;
     int32_t error;
     char reason[128];
+    uint32_t drive;
+```
+
+fx-ntfsbeta (size 192)
+
+```c
+uint32_t flags;
+```
+
+fx-ntfsbeta (size 192)
+
+```c
+char code[32];
+```
+
+fx-ntfsbeta (size 192): reason identifier with NUL
+
+```c
 };
+
 
 #define CIUKI_MEDIA_SPACE_COUNTING 1u
 struct ciuki_media_space {
@@ -4171,11 +4665,40 @@ ENOENT without a mounted FAT volume. serial must be zero on input.
 
 Appended after MEDIA_CD_POSITION=0x4d17; existing values stay fixed.
 
+fx-ntfsbeta round 2: NTFS volumes too. The record is 160 bytes; size 32
+(CIUKI_MEDIA_LABEL_V1_SIZE, the record up to serial) is still accepted and
+answered in its first 32 bytes, devctl bytes equal to size. With size 160,
+GET also returns long_label (the whole label, UTF-8 with its NUL); label[]
+keeps the whole characters that fit in 11 bytes. SET takes its label from
+long_label when flags has CIUKI_MEDIA_LABEL_LONG (size 160 only; a NUL
+within long_label), from label[] otherwise; the other input flags must be
+zero. An NTFS label ($VOLUME_NAME of $Volume) is UTF-8, case kept, at
+most CIUKI_MEDIA_LABEL_NTFS_MAX UTF-16 units (a character above U+FFFF
+counts two: Microsoft's LABEL reference and SetVolumeLabel, "up to 32
+characters"), without control characters; "" leaves no label; EINVAL
+otherwise. A FAT volume keeps the FAT rules above whichever field
+carries the label. GET answers for every mounted volume; SET answers
+EROFS on a read-only mount and on a filesystem whose label CiukiOS does
+not write (exFAT, CDFS), flags then has CIUKI_MEDIA_LABEL_READ_ONLY.
+
 ```c
 #define MEDIA_GET_LABEL 0x4d18u
 #define MEDIA_SET_LABEL 0x4d19u
 #define CIUKI_MEDIA_LABEL_READ_ONLY 1u
+#define CIUKI_MEDIA_LABEL_LONG 2u
+```
+
+SET flags: the label is long_label (record size 160)
+
+```c
 #define CIUKI_MEDIA_LABEL_MAX 11u
+#define CIUKI_MEDIA_LABEL_NTFS_MAX 32u
+```
+
+UTF-16 units of an NTFS label
+
+```c
+#define CIUKI_MEDIA_LABEL_V1_SIZE 32u
 struct ciuki_media_label {
     uint32_t version;
     uint32_t size;
@@ -4186,6 +4709,12 @@ struct ciuki_media_label {
 ```
 
 fx-sshdisk (was reserved): zero on input; GET returns BS_VolID (VOL's serial number, 0 none)
+
+```c
+char long_label[128];
+```
+
+fx-ntfsbeta round 2 (size 160): UTF-8 label with NUL
 
 ```c
 };
@@ -6222,6 +6751,125 @@ out: negative errno of the first failure
 ```c
 uint32_t reserved;
 };
+```
+
+fx-ndis round 11: POLICY version 2 also reports the power settings the
+console desktop applies (its active scheme for both power sources, the
+battery alarms, the machine's power button, lid and hibernation), so the
+kernel can describe them as Windows' SYSTEM_POWER_POLICY (NDIS miniports'
+ZwPowerInformation levels 0, 1 and 8). `policy` keeps version-1 meaning
+(disk_seconds of the current source; out fields); version 1 records stay
+accepted and leave the reported settings unchanged.
+
+```c
+#define CIUKI_POWER_POLICY_VERSION2 2u
+#define CIUKI_POWER_ACTION_NONE 0u
+#define CIUKI_POWER_ACTION_STANDBY 1u
+#define CIUKI_POWER_ACTION_SHUTDOWN 2u
+#define CIUKI_POWER_ACTION_HIBERNATE 3u
+#define CIUKI_POWER_ALARM_SOUND 1u
+#define CIUKI_POWER_ALARM_MESSAGE 2u
+#define CIUKI_POWER_ALARM_FORCE 4u
+#define CIUKI_POWER_SETTINGS_PASSWORD 1u
+```
+
+prompt for a password after standby
+
+```c
+#define CIUKI_POWER_SETTINGS_HIBERNATE 2u
+```
+
+hibernation enabled (power.cfg)
+
+```c
+struct ciuki_power_alarm_policy {
+    uint32_t enabled;
+```
+
+0: 0 or 1
+
+```c
+uint32_t level;
+```
+
+4: percent, 0..100
+
+```c
+uint32_t action;
+```
+
+8: CIUKI_POWER_ACTION_*
+
+```c
+uint32_t flags;
+```
+
+12: CIUKI_POWER_ALARM_*
+
+```c
+};
+struct ciuki_power_policy2 {
+    struct ciuki_power_policy policy;
+```
+
+0: version CIUKI_POWER_POLICY_VERSION2, size sizeof(*this)
+
+```c
+uint32_t standby_seconds[2];
+```
+
+32: idle time before Stand by, [0] AC, [1] battery; 0 never
+
+```c
+uint32_t monitor_seconds[2];
+```
+
+40: before the monitor turns off
+
+```c
+uint32_t disk_timeout[2];
+```
+
+48: before the hard disks turn off
+
+```c
+uint32_t power_button;
+```
+
+56: CIUKI_POWER_ACTION_* (not NONE)
+
+```c
+uint32_t lid;
+```
+
+60: CIUKI_POWER_ACTION_*
+
+```c
+uint32_t settings;
+```
+
+64: CIUKI_POWER_SETTINGS_*
+
+```c
+uint32_t reserved;
+```
+
+68: zero
+
+```c
+struct ciuki_power_alarm_policy low;
+```
+
+72
+
+```c
+struct ciuki_power_alarm_policy critical;
+```
+
+88
+
+```c
+};
 struct ciuki_power_events {
     uint32_t version;
     uint32_t size;
@@ -6892,6 +7540,15 @@ them in colour); never set on FAT.
 ```c
 #define CIUKI_DIRENT_COMPRESSED 2u
 #define CIUKI_DIRENT_ENCRYPTED 4u
+```
+
+fx-ntfsbeta: an NTFS reparse point (a junction, a symbolic link). Its
+content is never opened: it is renamed, deleted (a folder with rmdir, as
+a leaf) and reported, never entered; recursive walkers treat it as one
+item. file_info GET reports CIUKI_FILE_ATTRIBUTE_REPARSE_POINT for it.
+
+```c
+#define CIUKI_DIRENT_REPARSE 8u
 struct ciuki_dirent {
     uint64_t d_ino;
 ```
@@ -7055,7 +7712,7 @@ metadata fields), so a mask built from it never converts data.
 #define CIUKI_FILE_ATTRIBUTE_REPARSE_POINT 0x400u
 ```
 
-Win32 namespace annotation, never a FAT bit
+Win32 namespace annotation, never a FAT bit; fx-ntfsbeta: also GET of an NTFS reparse point
 
 ```c
 #define CIUKI_FILE_INFO_NAMESPACE_VIEW 4u
@@ -7313,6 +7970,87 @@ char object[48];
 ```
 
 56: out, NUL terminated
+
+```c
+};
+```
+
+fx-ntfsreparse: what a junction or symbolic link points to, call 98 with
+struct ciuki_file_link (operation LINK), for the Files Properties sheet.
+The path names the link itself (it is not followed, as stat). tag is the
+reparse tag (IO_REPARSE_TAG_MOUNT_POINT A0000003h, IO_REPARSE_TAG_SYMLINK
+A000000Ch, or another tag, kind OTHER, whose data is not interpreted);
+target is the link's print name as Windows stores it ("E:\Games",
+"..\Save", "Volume{GUID}\Data"); path is the native path the link leads
+to ("/mnt/e/Games") when flags has REACHABLE (the target exists and the
+caller may reach it), empty otherwise. Errors: EINVAL (record, or the
+object is no reparse point), ENOENT/ENOTDIR/EACCES as stat, EIO.
+
+```c
+#define CIUKI_FILE_INFO_LINK 6u
+#define CIUKI_LINK_OTHER 0u
+#define CIUKI_LINK_JUNCTION 1u
+#define CIUKI_LINK_SYMBOLIC 2u
+#define CIUKI_LINK_RELATIVE 1u
+```
+
+flags: a relative symbolic link
+
+```c
+#define CIUKI_LINK_REACHABLE 2u
+```
+
+flags: path names the target
+
+```c
+#define CIUKI_LINK_TEXT 780u
+struct ciuki_file_link {
+    uint32_t version;
+```
+
+0: CIUKI_FILE_INFO_VERSION
+
+```c
+uint32_t size;
+```
+
+4: sizeof(struct ciuki_file_link)
+
+```c
+uint32_t operation;
+```
+
+8: CIUKI_FILE_INFO_LINK
+
+```c
+uint32_t tag;
+```
+
+12: out, reparse tag
+
+```c
+uint32_t kind;
+```
+
+16: out, CIUKI_LINK_OTHER, _JUNCTION, _SYMBOLIC
+
+```c
+uint32_t flags;
+```
+
+20: out, CIUKI_LINK_RELATIVE, _REACHABLE
+
+```c
+char target[780];
+```
+
+24: out, UTF-8, NUL terminated
+
+```c
+char path[780];
+```
+
+804: out, UTF-8, NUL terminated
 
 ```c
 };
@@ -8095,7 +8833,12 @@ char name[48];
 #define CIUKI_DRIVER_PACK_JOB_VERSION 1u
 #define CIUKI_DRIVER_PACK_INSTALL 1u
 #define CIUKI_DRIVER_PACK_REMOVE 2u
-#define CIUKI_DRIVER_PACK_MANIFEST_BYTES 48088u
+#define CIUKI_DRIVER_PACK_MANIFEST_BYTES 4194304u
+```
+
+the largest NDP record (v8, fx-ndis round 14: variable-length private values and effects; earlier versions are shorter)
+
+```c
 #define CIUKI_DRIVER_PACK_SOURCE_BYTES 192u
 #define CIUKI_DRIVER_PACK_FILES 32u
 struct ciuki_driver_pack_job {
@@ -8126,7 +8869,7 @@ uint32_t manifest;
 uint32_t manifest_bytes;
 ```
 
-16: CIUKI_DRIVER_PACK_MANIFEST_BYTES
+16: exact versioned extent, at most CIUKI_DRIVER_PACK_MANIFEST_BYTES
 
 ```c
 uint32_t sources;
@@ -9542,6 +10285,14 @@ width*height*4 bytes of XRGB8888 rows (pitch = width*4).
 #define DISPLAY_GET_CAPTURE 0x53540007u
 #define CIUKI_DISPLAY_CAPTURE_VERSION 1u
 #define CIUKI_DISPLAY_CAPTURE_XRGB8888 1u
+```
+
+fx-areafix item 1: the capture's error while the monitor sleeps (DPMS):
+the panel shows nothing until input or the desktop wakes it. Every other
+missing or unusable framebuffer stays ENODEV.
+
+```c
+#define CIUKI_DISPLAY_CAPTURE_ASLEEP ENXIO
 #define CIUKI_MONITOR_VERSION 2u
 #define CIUKI_MONITOR_MAX_TIMINGS 128u
 #define CIUKI_MONITOR_EDID_VALID 1u
@@ -15468,7 +16219,20 @@ All operations retain the selftest-client authorization gate.
 
 fx-q3tab: hidden by its program (MINIMIZED is set too)
 
+fx-areafix item 3: the window is served by a resident host process that
+outlives it (the session's resident Files, like a Windows 98 folder window
+in Explorer's process): closing the window does not end that process.
+
 ```c
+#define DESK_AT_WINDOW_RESIDENT 256u
+```
+
+fx-areafix item 5: INPUT's reply payload (one word): the event met a
+sleeping display, woke it and reached no program; the desktop released
+every held key and button (RESYNC). 0 delivered.
+
+```c
+#define DESK_AT_INPUT_CONSUMED 1u
 #define DESK_AT_HANG_NOT_RESPONDING 1u
 #define DESK_AT_HANG_DOS 2u
 #define DESK_AT_END_TASK_BYTES 44u
@@ -16004,6 +16768,52 @@ size=sizeof(*catalog) first. Returns 0, or -1 with errno.
 int ciuki_driver_catalog(struct ciuki_driver_catalog *catalog);
 ```
 
+fx-ndis round 27: the child devices a WDM bus driver enumerated on the
+PCI function (bus, slot, function); version 1, exact sizeof(*children),
+same call 76. Set version=CIUKI_DEVICE_CHILDREN_VERSION,
+size=sizeof(*children) and the function first. Returns 0 (count 0 when
+no bus driver serves the function), or -1 with errno.
+
+```c
+int ciuki_device_children(struct ciuki_device_children *children);
+```
+
+fx-ndis round 30: the children interface v2 (abi.h struct
+ciuki_device_children_page): set version=CIUKI_DEVICE_CHILDREN_PAGE_VERSION,
+size=sizeof(*page), the function and first; page with first += count
+until first >= total. Same call 76; 0, or -1 with errno.
+
+```c
+int ciuki_device_children_page(struct ciuki_device_children_page *page);
+```
+
+fx-ndis round 31: call 110, an NDIS driver's control device
+(NdisMRegisterDevice; abi.h struct ciuki_ndis_device): set
+version=CIUKI_NDIS_DEVICE_VERSION, size=sizeof(*request), the operation
+(OPEN by its \\.\ name, IOCTL, CLOSE; round 32: WAIT for an overlapped
+handle's pended request, CANCEL, CANCEL_SYNC) and its fields.
+Administrators and SYSTEM. 0 when the request reached the driver (its
+NTSTATUS in status; STATUS_PENDING with request for a pended overlapped
+IOCTL), or -1 with errno.
+
+```c
+int ciuki_ndis_device(struct ciuki_ndis_device *request);
+```
+
+Call 109: read-only Configuration Manager inventory of non-PCI devices.
+Set version=CIUKI_ISA_DEVICE_VERSION, size=sizeof(*record), index=0;
+increment index until index >= total. 0, or -1 with errno.
+
+```c
+int ciuki_isa_device(struct ciuki_isa_device *record);
+```
+
+Call 109 Resources page; version/size/action and the complete device key.
+
+```c
+int ciuki_isa_resources(struct ciuki_isa_resources *request);
+```
+
 Call 106: a driver control request (administrators and SYSTEM). Set
 version=CIUKI_DRIVER_CONTROL_VERSION and size=sizeof(*control). Returns 0
 when the request is DONE (or for QUERY/CANCEL), or -1 with errno; the
@@ -16192,6 +17002,16 @@ that a folder move would be refused for. 0, or -1 with errno as stat.
 
 ```c
 int ciuki_file_holder(const char *path, struct ciuki_file_holder *out);
+```
+
+fx-ntfsreparse: what the junction or symbolic link path points to (system
+call 98, CIUKI_FILE_INFO_LINK, record in ciuki/abi.h): the reparse tag, the
+link's stored target text and, when the target can be reached, its native
+path. The link itself is named, never followed. 0, or -1 with errno
+(EINVAL: not a reparse point; otherwise as stat).
+
+```c
+int ciuki_file_link(const char *path, struct ciuki_file_link *out);
 #endif
 ```
 
@@ -16869,7 +17689,7 @@ SPDX-License-Identifier: MIT
 #ifndef CIUKI_USER_POWER_H
 #define CIUKI_USER_POWER_H
 #include <ciuki/abi.h>
-#define __CIUKI_POWER_VERSION__ 5
+#define __CIUKI_POWER_VERSION__ 6
 ```
 
 action: CIUKI_POWER_REBOOT, CIUKI_POWER_OFF, CIUKI_POWER_QUERY,
@@ -16935,6 +17755,15 @@ CIUKI_POWER_CAN_STANDBY.
 
 ```c
 int ciuki_power_policy(struct ciuki_power_policy *policy);
+```
+
+Version 6 (fx-ndis round 11): the same request with the settings the
+desktop applies (active scheme for both power sources, alarms, machine
+power button, lid and hibernation); the kernel describes them to drivers
+as Windows' SYSTEM_POWER_POLICY. Initializes version/size; desktop only.
+
+```c
+int ciuki_power_policy2(struct ciuki_power_policy2 *policy);
 ```
 
 fx-powerdisp (version 3): the panel backlight. ciuki_backlight_get reads
@@ -19386,6 +20215,12 @@ int du_file_icon_fallback(const char *key, char *out, size_t cap);
 ```
 
 resolved default; 1 own, 0 none, -1 unknown
+
+```c
+int du_file_icon_location(const char *key, char *out, size_t cap);
+```
+
+fx-areafix: cached "<file>,<index>"; 1 own, 0 none, -1 unknown
 
 ```c
 int du_file_icon_groups(const char *key);

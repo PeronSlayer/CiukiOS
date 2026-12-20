@@ -650,7 +650,7 @@ static void vblank_round(struct linuxdrm_file *f, const char *mode)
         k = (struct linuxdrm_vblank){_DRM_VBLANK_RELATIVE, 3, 0, 0};
         uint64_t t0 = clock_ns;
         unsigned restarts = 0;
-        while ((e = linuxdrm_wait_vblank(f, &k, 1)) == -EAGAIN) {
+        while ((e = linuxdrm_wait_vblank(f, &k, 1)) == LINUXDRM_VBLANK_PENDING) {
             CHECK(k.type == _DRM_VBLANK_ABSOLUTE && k.sequence == target && ++restarts < 400);
             CHECK(!linuxdrm_poll(dev));
         }
@@ -658,7 +658,7 @@ static void vblank_round(struct linuxdrm_file *f, const char *mode)
         k = (struct linuxdrm_vblank){_DRM_VBLANK_ABSOLUTE | _DRM_VBLANK_NEXTONMISS, k.sequence - 1, 0, 0};
         uint32_t seen = k.sequence + 1;
         e = linuxdrm_wait_vblank(f, &k, 1);
-        CHECK(e == -EAGAIN ? k.type == _DRM_VBLANK_ABSOLUTE && (int32_t)(k.sequence - seen) >= 1 : !e);
+        CHECK(e == LINUXDRM_VBLANK_PENDING ? k.type == _DRM_VBLANK_ABSOLUTE && (int32_t)(k.sequence - seen) >= 1 : !e);
         k = (struct linuxdrm_vblank){_DRM_VBLANK_RELATIVE, 1000, 0, 0};
         uint64_t t1 = clock_ns;
         CHECK(linuxdrm_wait_vblank(f, &k, 2) == -EBUSY && (int32_t)(k.sequence - target) >= 0 &&
@@ -667,10 +667,19 @@ static void vblank_round(struct linuxdrm_file *f, const char *mode)
         CHECK(linuxdrm_wait_vblank(f, &k, 1) == -EINVAL && linuxdrm_wait_vblank(f, &k, 3) == -EINVAL);
         k = (struct linuxdrm_vblank){_DRM_VBLANK_RELATIVE | _DRM_VBLANK_EVENT, 1, 0, 0};   /* abi.h: no event */
         CHECK(linuxdrm_wait_vblank(f, &k, 1) == -EINVAL);
+        /* fx-gpunv review r1 finding 4: a device held across Stand by
+         * refuses the wait for now (-EAGAIN), at once, nothing copied back,
+         * and on the bound too: -EBUSY stays the expired bound only. */
+        CHECK(!linuxdrm_device_hold(dev));
+        k = (struct linuxdrm_vblank){_DRM_VBLANK_RELATIVE, 1, 0x5a5a, 0};
+        t1 = clock_ns;
+        CHECK(linuxdrm_wait_vblank(f, &k, 1) == -EAGAIN && linuxdrm_wait_vblank(f, &k, 2) == -EAGAIN &&
+              k.type == _DRM_VBLANK_RELATIVE && k.sequence == 1 && k.tval_sec == 0x5a5a && clock_ns == t1);
+        CHECK(!linuxdrm_device_release(dev));
         /* Restart mode reaches no other wait: the module's own queue waits. */
         fence_round(f, mode);
         printf("%s vblank restart (linuxdrm_wait_vblank): %u restarts to the absolute target, NEXTONMISS, "
-               "bound -EBUSY with the reply in %llu ms PASS\n", mode, restarts,
+               "bound -EBUSY with the reply in %llu ms, held device -EAGAIN at once PASS\n", mode, restarts,
                (unsigned long long)((clock_ns - t0) / 1000000ull));
     }
     RUN(ciuki_r3_vblank_work, &r);

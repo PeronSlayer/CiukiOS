@@ -80,17 +80,14 @@ def qualify(args):
         run([*flags,*recipe['flags'](),*recipe['includes'](kernel=False),*sources,'-o',out/'manifest'])
         run([out/'manifest'])
     elif args.group=='services':
+        # The H16 program itself, built by its own runner's build() (fx-ndis
+        # round 12): one source list and include path set, which the copy
+        # kept here had lost (the registry participant sources and
+        # sdk/win32/include). A private fixture set, as private_fat.
         model=runpy.run_path(str(ROOT/'tests/host/security/test_system_services.py'))
-        sources=['tests/host/security/system_services_test.c','tests/host/proc/signal_legacy.c',
-                 'tests/host/security/component_sfc_check.c','apps/sysrecovery/sfc.c','tests/host/security/update_stubs.c',
-                 'tests/host/proc/media_legacy.c','tests/host/proc/desktop_legacy.c',
-                 'src/kernel/fs/fs_port.c','src/kernel/fs/blkreq.c','src/kernel/fs/cache.c',
-                 'src/kernel/fs/path.c','src/kernel/fs/fat.c','src/kernel/fs/vfs.c',
-                 'src/kernel/fs/fs_ro.c','src/kernel/fs/iso9660.c','tests/host/fs/fake.c',
-                 'src/kernel/probes/f2_probes_files.c','src/kernel/lib/sha256.c',
-                 'src/kernel/net/ipx_config.c','src/kernel/ndis/package.c','src/kernel/lib/tzrule.c',*model['OWNER']]
-        run([*flags,'-Wno-macro-redefined',*sources,'-o',out/'services'])
-        run([out/'services',*private_fat(32,16)])
+        fixture=out/'fat-services'
+        program,_=model['build']('updateux_services',fixture)
+        run([program,fixture/'fat32.img',fixture/'fat16.img'])
     elif args.group=='notice':
         run([*flags,'-I','apps/desktop','tests/host/desktop/notify_center_test.c','-o',out/'notice'])
         run([out/'notice'])

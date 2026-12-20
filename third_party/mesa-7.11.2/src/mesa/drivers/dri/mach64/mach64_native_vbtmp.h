@@ -344,6 +344,52 @@ static GLboolean TAG(check_tex_sizes)( struct gl_context *ctx )
 }
 
 
+#if DO_PTEX
+/* CiukiOS (fx-d3dbeta, MACH64-0002): the homogeneous texture coordinate
+ * (s, t, q) of end point e of an edge the clipper cuts. A vertex of the
+ * buffer (e < VB->Count) takes it from the attribute array emit() read, as
+ * emit() does (q = 1 below four components). A vertex the clipper made
+ * (tnl/t_vb_cliptmp.h numbers them from VB->Count) is recovered from what
+ * TAG(interp) stored with the w of its own clip coordinates, which the
+ * clipper wrote (NdcPtr has no row for it). Upstream divided the stored W by
+ * NdcPtr's w, stale for a made vertex, multiplied the stored S and T by q as
+ * if they were s/q and t/q (MACH64_PREMULT_TEXCOORDS stores w s and w t),
+ * and stored W = w / q instead of emit()'s w q. */
+static void TAG(ptex_point)( struct gl_context *ctx, GLuint unit, GLuint e,
+			     const CARD32 *store, GLfloat stq[3] )
+{
+   struct vertex_buffer *VB = &TNL_CONTEXT(ctx)->vb;
+
+   if (e < VB->Count) {
+      const GLvector4f *tc = VB->AttribPtr[_TNL_ATTRIB_TEX0 + unit];
+      const GLfloat *c = (const GLfloat *)((const GLubyte *)tc->data + e * tc->stride);
+      stq[0] = c[0];
+      stq[1] = c[1];
+      stq[2] = (tc->size == 4) ? c[3] : 1.0F;
+   } else {
+      const GLfloat *clip = VB->ClipPtr->data[e];
+      const GLfloat w = (clip[3] == 0.0F) ? 1.0F : (1.0F / clip[3]);
+      stq[2] = LE32_IN_FLOAT( store + 2 ) / w;
+#ifdef MACH64_PREMULT_TEXCOORDS
+      stq[0] = LE32_IN_FLOAT( store ) / w;
+      stq[1] = LE32_IN_FLOAT( store + 1 ) / w;
+#else
+      stq[0] = LE32_IN_FLOAT( store ) * stq[2];
+      stq[1] = LE32_IN_FLOAT( store + 1 ) * stq[2];
+#endif
+   }
+}
+
+/* S or T of a projective vertex from s or t, as emit() stores them. */
+#ifndef MACH64_PTEX_ST
+#ifdef MACH64_PREMULT_TEXCOORDS
+#define MACH64_PTEX_ST( c, w, q ) ((w) * (c))
+#else
+#define MACH64_PTEX_ST( c, w, q ) ((c) / (q))
+#endif
+#endif
+#endif /* DO_PTEX */
+
 static void TAG(interp)( struct gl_context *ctx,
 			 GLfloat t,
 			 GLuint edst, GLuint eout, GLuint ein,
@@ -369,24 +415,23 @@ static void TAG(interp)( struct gl_context *ctx,
    {
       GLfloat temp;
 #if DO_PTEX
-      GLfloat wout = VB->NdcPtr->data[eout][3];
-      GLfloat win = VB->NdcPtr->data[ein][3];
-      GLfloat qout = LE32_IN_FLOAT( out + 2 ) / wout;
-      GLfloat qin = LE32_IN_FLOAT( in + 2 ) / win;
-      GLfloat qdst, rqdst;
+      /* CiukiOS (fx-d3dbeta, MACH64-0002): (s, t, q) of each end point
+       * (TAG(ptex_point)), interpolated, stored as emit() stores them. */
+      GLfloat pout[3], pin[3], qdst;
 
-      INTERP_F( t, qdst, qout, qin );
-      rqdst = 1.0 / qdst;
-      
-      INTERP_F( t, temp, LE32_IN_FLOAT( out ) * qout, LE32_IN_FLOAT( in ) * qin );
-      LE32_OUT_FLOAT( dst, temp*rqdst );			/* VERTEX_?_SECONDARY_S */
+      TAG(ptex_point)( ctx, GET_TEXSOURCE(1), eout, out, pout );
+      TAG(ptex_point)( ctx, GET_TEXSOURCE(1), ein, in, pin );
+      INTERP_F( t, qdst, pout[2], pin[2] );
+
+      INTERP_F( t, temp, pout[0], pin[0] );
+      LE32_OUT_FLOAT( dst, MACH64_PTEX_ST( temp, w, qdst ) );	/* VERTEX_?_SECONDARY_S */
       dst++; out++; in++;
-      
-      INTERP_F( t, temp, LE32_IN_FLOAT( out ) * qout, LE32_IN_FLOAT( in ) * qin );
-      LE32_OUT_FLOAT( dst, temp*rqdst );			/* VERTEX_?_SECONDARY_T */
+
+      INTERP_F( t, temp, pout[1], pin[1] );
+      LE32_OUT_FLOAT( dst, MACH64_PTEX_ST( temp, w, qdst ) );	/* VERTEX_?_SECONDARY_T */
       dst++; out++; in++;
-      
-      LE32_OUT_FLOAT( dst, w*rqdst );				/* VERTEX_?_SECONDARY_W */
+
+      LE32_OUT_FLOAT( dst, w*qdst );				/* VERTEX_?_SECONDARY_W */
       dst++; out++; in++;
 #else /* !DO_PTEX */
 #ifdef MACH64_PREMULT_TEXCOORDS
@@ -421,24 +466,23 @@ static void TAG(interp)( struct gl_context *ctx,
    {
       GLfloat temp;
 #if DO_PTEX
-      GLfloat wout = VB->NdcPtr->data[eout][3];
-      GLfloat win = VB->NdcPtr->data[ein][3];
-      GLfloat qout = LE32_IN_FLOAT( out + 2 ) / wout;
-      GLfloat qin = LE32_IN_FLOAT( in + 2 ) / win;
-      GLfloat qdst, rqdst;
+      /* CiukiOS (fx-d3dbeta, MACH64-0002): (s, t, q) of each end point
+       * (TAG(ptex_point)), interpolated, stored as emit() stores them. */
+      GLfloat pout[3], pin[3], qdst;
 
-      INTERP_F( t, qdst, qout, qin );
-      rqdst = 1.0 / qdst;
-      
-      INTERP_F( t, temp, LE32_IN_FLOAT( out ) * qout, LE32_IN_FLOAT( in ) * qin );
-      LE32_OUT_FLOAT( dst, temp*rqdst );			/* VERTEX_?_S */
+      TAG(ptex_point)( ctx, GET_TEXSOURCE(0), eout, out, pout );
+      TAG(ptex_point)( ctx, GET_TEXSOURCE(0), ein, in, pin );
+      INTERP_F( t, qdst, pout[2], pin[2] );
+
+      INTERP_F( t, temp, pout[0], pin[0] );
+      LE32_OUT_FLOAT( dst, MACH64_PTEX_ST( temp, w, qdst ) );	/* VERTEX_?_S */
       dst++; out++; in++;
-      
-      INTERP_F( t, temp, LE32_IN_FLOAT( out ) * qout, LE32_IN_FLOAT( in ) * qin );
-      LE32_OUT_FLOAT( dst, temp*rqdst );			/* VERTEX_?_T */
+
+      INTERP_F( t, temp, pout[1], pin[1] );
+      LE32_OUT_FLOAT( dst, MACH64_PTEX_ST( temp, w, qdst ) );	/* VERTEX_?_T */
       dst++; out++; in++;
-      
-      LE32_OUT_FLOAT( dst, w*rqdst );				/* VERTEX_?_W */
+
+      LE32_OUT_FLOAT( dst, w*qdst );				/* VERTEX_?_W */
       dst++; out++; in++;
 #else /* !DO_PTEX */
 #ifdef MACH64_PREMULT_TEXCOORDS

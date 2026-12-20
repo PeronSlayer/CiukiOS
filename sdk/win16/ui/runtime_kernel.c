@@ -139,6 +139,91 @@ int w16ui_runtime_kernel(void *opaque,unsigned ordinal,const uint32_t *a,uint32_
         if(ordinal==61){error=w16_res_load(b->loader,index,a[1],&h);*out=h;break;}
         *out=w16_res_size(b->loader,index,a[1]);break;
     }
+    /* fx-win16beta: module and task identities Windows 98's own 16-bit programs import (Wine 10.0
+     * dlls/krnl386.exe16, each function named below). */
+    case 27: { /* GetModuleName16 (ne_module.c): the module's resident name, at most count-1 bytes and a NUL; FALSE
+                * for no module. */
+        uint32_t index;if(!(uint16_t)a[0] || !slot(b,(uint16_t)a[0],&index))return 1;   /* NE_GetPtr(0) is NULL */
+        const struct w16_module *m=&b->loader->modules[index];
+        int count=(int16_t)a[2];unsigned length=0;while(m->name[length] && length<sizeof(m->name))length++;
+        if(count>(int)length)count=(int)length+1;
+        if(count>0) {
+            const char zero=0;
+            if((count>1 && !w16ui_write(c,a[1],m->name,(uint32_t)count-1u)) || !w16ui_write(c,a[1]+(uint32_t)count-1u,&zero,1))return 0;
+        }
+        *out=1;return 1;
+    }
+    case 54: { /* GetInstanceData16 (task.c): `count` bytes at `offset` of the other instance's DGROUP to the same
+                * offset of the caller's DS, cut at the end of the segment; 0 when the instance is not a block. */
+        struct w16_global_block *block=w16_global_block_of(b->globals,(uint16_t)a[0]);
+        uint16_t offset=(uint16_t)a[1];uint32_t count=(uint16_t)a[2];
+        if(!block || !count || !b->current){*out=0;return 1;}
+        if((uint32_t)offset+count>=0x10000u)count=0x10000u-offset;
+        uint8_t chunk[256];
+        for(uint32_t done=0;done<count;) {
+            uint32_t n=count-done>sizeof(chunk)?(uint32_t)sizeof(chunk):count-done;
+            if(!w16ui_read(c,((uint32_t)block->selector<<16)+offset+done,chunk,n) ||
+               !w16ui_write(c,((uint32_t)b->current->regs.ds<<16)+offset+done,chunk,n))return 0;
+            done+=n;
+        }
+        *out=count;return 1;
+    }
+    case 133: { /* GetExePtr (ne_module.c GetExePtrHelper): the module of a module or instance handle, of a task
+                 * given by its handle, instance or PDB, then the same for the block's owner (FarGetOwner16). */
+        uint16_t handle=(uint16_t)a[0];uint32_t index;
+        for(unsigned round=0;round<2 && handle;round++) {
+            if(slot(b,handle,&index)){*out=b->loader->modules[index].handle;return 1;}
+            for(unsigned j=0;j<b->task_count;j++) {
+                const struct w16_task *t=&b->tasks[j];
+                if((t->flags&W16_TASK_LIVE) && (t->handle==handle || t->instance==handle || (t->psp && t->psp==handle))){*out=t->module;return 1;}
+            }
+            struct w16_global_block *block=w16_global_block_of(b->globals,handle);
+            handle=block?block->owner:0;
+        }
+        *out=0;return 1;
+    }
+    /* fx-win16beta: the Windows 3.1 memory exports Windows 3.1's own programs import (Wine 10.0
+     * dlls/krnl386.exe16, each function named below). */
+    case 106: /* SetSwapAreaSize16 (global.c): there is no real-mode code swap area; the size asked was obtained and
+               * FFFFh paragraphs is the most (Windows 3.1 SDK: LOWORD obtained, HIWORD maximum). */
+        *out=(uint16_t)a[0]|0xffff0000u;return 1;
+    case 121: { /* LocalShrink16 (local.c): the heap of the segment (0: DS) keeps its segment; the answer is the heap's
+                 * size, which Windows 98 returns too when the blocks in use leave nothing to give back. */
+        if(!b->local)return w16ui_fail(c,50,"win16-local-heap-unbound");
+        uint16_t segment=(uint16_t)a[0]?(uint16_t)a[0]:b->current?b->current->regs.ds:0;
+        if((segment|3u)!=(b->local->selector|3u)){*out=0;return 1;}   /* no heap known there: 0, as Wine answers */
+        *out=(uint16_t)(b->local->end-b->local->start);return 1;
+    }
+    case 154: /* GlobalNotify16 (task.c): the task's discard notification procedure, kept as Wine keeps it in the TDB
+               * (Wine never calls it either; the runtime's discard of GMEM_NOTIFY blocks does not reach guest code) */
+        if(b->current && (unsigned)(b->current-b->tasks)<W16_TASKS_MAX)b->discard_notify[b->current-b->tasks]=a[0];
+        return 1;
+    case 163: case 164: { /* GlobalLRUOldest16 / GlobalLRUNewest16 (global.c): -1 is DS; the block moves to the end of
+                           * the discard order (oldest discarded first), as the Windows 3.1 SDK describes. */
+        uint16_t handle=(uint16_t)a[0]==0xffffu && b->current?b->current->regs.ds:(uint16_t)a[0];
+        struct w16_global_block *block=w16_global_block_of(b->globals,handle);
+        if(block){uint32_t index=(uint32_t)(block-b->globals->blocks);b->globals->lru[index]=ordinal==163?0:++b->globals->stamp;}
+        *out=handle;return 1;
+    }
+    case 168: { /* DirectResAlloc16 (resource.c): a moveable block of wSize owned by the instance's module */
+        uint32_t module=0,instance[1]={a[0]};
+        if(!w16ui_runtime_kernel(opaque,133,instance,&module) || !module)return 1;
+        error=w16_global_alloc(b->globals,0x0002,a[2],(uint16_t)module,&h);*out=error?0:h;return 1;
+    }
+    case 180: { /* LongPtrAdd16 (selector.c): the selector's base moves by `add`. */
+        uint32_t base;error=w16_sel_get_base(b->selectors,(uint16_t)(a[0]>>16),&base);
+        if(!error)error=w16_sel_set_base(b->selectors,(uint16_t)(a[0]>>16),base+a[1]);
+        break;
+    }
+    case 105: { /* GetExeVersion16 (task.c): the expected Windows version of the calling task's module. */
+        uint32_t index;
+        if(b->current && slot(b,b->current->module,&index) && b->loader->modules[index].image)*out=b->loader->modules[index].image->expected_version;
+        return 1;
+    }
+    case 155:*out=b->current?b->current->instance:0;return 1;   /* GetTaskDS16 (task.c): the task's hInstance, its DGROUP */
+    /* IsWinOldApTask16 (task.c): TDBF_WINOLDAP, which only a DOS box's WinOldAp task has; a DOS program runs in its own
+     * virtual machine on CiukiOS, never as a task of this group (Windows 98 SE answers bit 0 of the TDB flag word). */
+    case 158:*out=0;return 1;
     default:return w16ui_fail(c,50,"win16-kernel-runtime-operation");
     }
     if(error && c->ops.diagnostic)c->ops.diagnostic(c->opaque,"win16-kernel-api-error",error);

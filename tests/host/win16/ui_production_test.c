@@ -29,7 +29,7 @@ static uint32_t invoke_module(const char *module,unsigned ordinal,const char *na
     assert(e);
     unsigned offset=e->stack_bytes;
     for (unsigned i=0;i<count;i++) {
-        unsigned n=strchr("lzarqPMovp",e->arguments[i])?4:2;
+        unsigned n=strchr("lzarqPMoOvp",e->arguments[i])?4:2;
         assert(offset>=n);offset-=n;
         memcpy(memory+50000+offset,&arguments[i],n);
     }

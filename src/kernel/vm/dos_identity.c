@@ -263,6 +263,8 @@ static int gate_error(int e)
     switch (e) {
     case 0: case -FS_ENOENT: case -FS_ENOTDIR: case -FS_EINVAL: case -FS_ENAMETOOLONG: case -FS_EILSEQ:
         return e;
+    case -FS_ELOOP: /* fx-ntfsreparse review F1: px -ELOOP (40), more than 63 links: DOS 3 via FS_ELINKS */
+        return -FS_ELINKS;
     default: return -FS_EACCES;
     }
 }

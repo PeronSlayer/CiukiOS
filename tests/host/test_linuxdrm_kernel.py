@@ -26,9 +26,21 @@ def main():
         binary = Path(tmp) / 'linuxdrm_kernel_test'
         run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', *SAN, '-I', ROOT, '-I',
              ROOT / 'src/kernel/include', ROOT / 'tests/host/linuxdrm_kernel_test.c', VIDEO / 'linuxdrm/kernel.c',
-             VIDEO / 'historical/dma_pool.c',
+             VIDEO / 'linuxdrm/stolen_kernel.c', VIDEO / 'historical/dma_pool.c',
              '-o', binary])
         run([binary])
+        # Review r2 finding 1 (fx-radeonops): the same test as an i686
+        # binary with the PC Card port's kernel platform linked, so the
+        # CardBus allocator's own pcp_space_busy sees the stolen-memory
+        # claim. The port's other entry points (threads, waits, timers,
+        # ATA/COM hot-plug) are never called here and stay unresolved.
+        pcmcia = Path(tmp) / 'linuxdrm_kernel_test_pcmcia'
+        run(['clang', '-m32', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', *SAN, '-DLDK_TEST_PCMCIA',
+             '-I', ROOT, '-I', ROOT / 'src/kernel/include', ROOT / 'tests/host/linuxdrm_kernel_test.c',
+             VIDEO / 'linuxdrm/kernel.c', VIDEO / 'linuxdrm/stolen_kernel.c', VIDEO / 'historical/dma_pool.c',
+             ROOT / 'src/kernel/drivers/pcmcia/kernel_platform.c', '-Wl,--unresolved-symbols=ignore-all', '-Wl,-z,lazy',
+             '-o', pcmcia])
+        run([pcmcia])
         # Round 6 (N6): the kernel's firmware hook on a model of the
         # FIRMWARE folder, with the kernel's own SHA-256.
         fw = Path(tmp) / 'linuxdrm_firmware_kernel_test'
@@ -49,6 +61,7 @@ def main():
         kflags = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))['CFLAGS']
         for source in (VIDEO / 'linuxdrm/kernel.c', VIDEO / 'linuxdrm/adapter.c', VIDEO / 'linuxdrm/irq_kernel.c',
                        VIDEO / 'linuxdrm/firmware_kernel.c', VIDEO / 'linuxdrm/agp_kernel.c',
+                       VIDEO / 'linuxdrm/stolen_kernel.c',   # fx-gpunv review r1: the shared stolen-memory answer
                        VIDEO / 'vmwaresvga/vmwgfx_owner.c',
                        VIDEO / 'vmwaresvga/driver.c', VIDEO / 'vmwaresvga/io.c', VIDEO / 'vmwaresvga/ddx.c'):
             run(['clang', *kflags, '-I', ROOT / 'src/kernel/include', '-c', source, '-o',
@@ -56,8 +69,11 @@ def main():
         undefined = subprocess.run(['llvm-nm', '-u', Path(tmp) / 'linuxdrm_kernel.o'], capture_output=True, text=True,
                                    check=True).stdout.split()
         assert 'linuxdrm_init' in undefined and 'kmalloc' in undefined and 'pmm_alloc_contig' in undefined, undefined
+        stolen = subprocess.run(['llvm-nm', '-u', Path(tmp) / 'linuxdrm_kernel.o'], capture_output=True, text=True,
+                                check=True).stdout.split()
+        assert 'display_stolen_memory' in stolen and 'pmm_is_reserved' not in stolen, stolen   # the wrapper only
     print('kernel files of the first whole module (kernel.c, adapter.c, irq_kernel.c, firmware_kernel.c, agp_kernel.c, '
-          'vmwgfx_owner.c, driver.c, io.c, ddx.c) build with the kernel flags PASS')
+          'stolen_kernel.c, vmwgfx_owner.c, driver.c, io.c, ddx.c) build with the kernel flags PASS')
 
 
 main()

@@ -92,6 +92,8 @@ struct rb_link {
 struct rb_checker;
 struct rb_recovery;
 struct rw_engine;
+struct rb_ndp_store;
+struct rb_ndp_capture;
 struct rb_broker {
     struct rb_authority authority;
     struct rb_storage storage;
@@ -110,6 +112,10 @@ struct rb_broker {
     /* fx-instacc round 2: the restart journals (restart_work.h); NULL
      * refuses RB_RESTART_* with EOPNOTSUPP. */
     struct rw_engine *restart;
+    struct rb_ndp_store *ndp;
+    /* fx-ndis round 13: the one device co-installer capture session
+     * (driver_pack_capture.c), NULL when none. */
+    struct rb_ndp_capture *ndp_capture;
     /* fx-w32fix round 3: the link (slot+1) whose request started the backup
      * job, 0 when none or when it left; the order of parked requests. */
     unsigned job_link;
@@ -163,6 +169,11 @@ uint32_t rb_flush(struct rb_broker *);
  * after 5 s, and retain the broker until a later attempt succeeds. */
 struct rb_stop { uint64_t started, next_try; unsigned begun; uint32_t error; };
 int rb_stop_step(struct rb_broker *,struct rb_stop *,uint64_t now);
+/* Private installer participant step: same cache fence/publication ordering
+ * as rb_registry_step, flushing exactly its complete captured hive set.
+ * Other dirty loaded profiles/templates are not transaction participants. */
+int rb_registry_hive_step(struct rb_broker *,int (*)(void *,struct wr_server *),void *,
+                          const unsigned *hives,unsigned count);
 /* fx-sshchk decision 3 and round 3: the primary hive is the console
  * user's (or the first user's); every other user's own hive is mounted
  * beside it under HKU\<SID> (wr_mount_profile), and an administrator's

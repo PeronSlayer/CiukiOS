@@ -80,7 +80,10 @@ HELP_TOOLKIT_FRAMES = {
 # horizontal tree scrolling, complete expansion and focused-object commands.
 # filesperf3 (2026-11-20): confirm-delete, cp1-cp4, menu-file, multi-select, sort-size-desc and system-details re-pinned
 # after review: Details columns keep their fixed default widths (Windows 98), so 'Configuration Settings' ends in an ellipsis.
-FILES_FRAMES = {'files-about.xrgb': 'b06424ce4abb7f3c49a1cfef179787a695fead3fbd85d12e445f18d3b30de61c',
+# fx-ntfsbeta round 2 (item 5): files-programs-icons, files-help and files-about re-pinned: /Programs
+# lists desktop, files and lua (fake_image_tree since fx-isoclean b473a951b) and the script opens lua;
+# the script stopped at its 6-entry assertion before these frames (frames inspected 2026-12-19).
+FILES_FRAMES = {'files-about.xrgb': '1d7b1b4e3cb961c7d78f8f21ec09caa8ada0a38cbd1457bbdf245e6cd472cd31',
  'files-band-details.xrgb': '0115520e1d9ad0f03a35c35f1f1945a6407ddbba5430dcca61eb1f75e555c95a',
  'files-band-icons.xrgb': 'c0cce78d6805d8d00867de099973048abd425c52064af5bb3957e252de88c06c',
  'files-band-list.xrgb': 'd63b2c0d39440132f2f16f2b0dd12dd697e94289ec4d7abf820ac47188f96836',
@@ -98,11 +101,11 @@ FILES_FRAMES = {'files-about.xrgb': 'b06424ce4abb7f3c49a1cfef179787a695fead3fbd8
  'files-drop-target.xrgb': 'a5bb4dc8b77161841876e5e0fa2df814247955f99f8e96075d5211b440f22ba8',
  'files-empty-cd-computer.xrgb': '2447d698a586b45ff0e5dd3752590890d55b24cc1eb6970a75d9a492b3ae7c5e',
  'files-empty-cd-insert.xrgb': '364a4ae889fa3b8aca5b610863a3b02224520f59f3fce7bc4ec28d7e5c876c97',
- 'files-help.xrgb': '32562adb2c2634af5060bd6763f00cdbfde1a2171da6b00502f3d969385021d5',
+ 'files-help.xrgb': '285947671d18595bbf6d02f348be293663f7bfa9b9281b1a84f1dd8e8fb0a89b',
  'files-menu-file.xrgb': 'e6b3509906509dbe9a5662a5a06150afa833dfb1abab21d87f02665f19004af6',
  'files-menu-view.xrgb': 'c3480f5486342321e14a1763dc1ea4df093dea6b68ef95e711de1fbe2db3ca17',
  'files-multi-select.xrgb': 'ed28274de21392e78459a8f909e0befe9ae220f62c433ee18b280b60044ce398',
- 'files-programs-icons.xrgb': '833d063cd06a081b0dcda1e495107bbee54f2e259542ddbd2c13e335224f0278',
+ 'files-programs-icons.xrgb': 'ea9872a530e467070379eb390ee573f7290f88306dad1712f9580a985bcc7644',
  'files-properties.xrgb': 'f457968b69f86cc6b92a3fc82343afab97fc6568a5bfab13319faf0edb910c7e',
  'files-rename-error.xrgb': '942aa6375f70283015030debc8adeda1db4447351902e9c7b971ad4d90349161',
  'files-replace-prompt.xrgb': '7fce4c1e453e105be39b1ca9a399628786cde0d4c641d08da8b4d98f31f7691c',
@@ -428,6 +431,7 @@ class DeskuiTests(unittest.TestCase):
             cflags=("-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"))
         self.assertIn("PASS G6 Properties", stdout)
         self.assertIn("PASS fx-areafix-life2 Program page", stdout)
+        self.assertIn("PASS fx-ntfsreparse Files Properties", stdout)
         self.check_frames(digests, G6_FRAMES, "G6")
 
     def test_files_cleanup(self):
@@ -439,6 +443,9 @@ class DeskuiTests(unittest.TestCase):
         stdout, _ = self.run_harness("files-model", ["tests/host/desktop/files_model_test.c", "tests/host/desktop/fake_vfs.c",
                                                      "apps/files/model.c"])
         self.assertIn("PASS Files model", stdout)
+        self.assertIn("PASS fx-ntfsbeta round 2 Files: a junction is deleted as a link", stdout)
+        self.assertIn("PASS fx-ntfsreparse Files: a junction copy copies its target's content into an ordinary folder", stdout)
+        self.assertIn("PASS fx-ntfsreparse Files: a move to another volume of a folder holding a junction is refused before anything is created", stdout)
 
     def test_files_native_operation_guard(self):
         stdout, _ = self.run_harness("files-operations-regression", [

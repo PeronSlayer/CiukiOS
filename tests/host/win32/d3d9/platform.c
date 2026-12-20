@@ -535,6 +535,8 @@ static void gl_refused_check(void) {
 extern void ddraw_first(void);
 extern void provider_resources(void), public_bridge(void), public_presentation(void), public_no_hal(void);
 extern void caps_mode_change7(void), caps_mode_change8(void), caps_mode_change9(void); /* fx-gtad3d (scene.c) */
+extern void probe_cost7(void), probe_cost8(void), probe_cost9(void); /* fx-d3dbeta (scene.c) */
+static int d3d_probe_cost;
 static int d3d_public_bridge, d3d_public_present, d3d_public_no_hal;
 int d3d_provider_resources;
 int d3d_ddraw_first;
@@ -580,6 +582,7 @@ int main(int argc,char **argv) {
         else if(!strcmp(argv[i],"--windowed"))d3d_windowed=1;
         else if(!strcmp(argv[i],"--no-window-present"))d3d_no_window_present=1;
         else if(!strcmp(argv[i],"--ddraw-first"))d3d_ddraw_first=1; /* fx-d3dsav round 14 */
+        else if(!strcmp(argv[i],"--probe-cost"))d3d_probe_cost=1; /* fx-d3dbeta */
         else if(!strcmp(argv[i],"--public-bridge"))d3d_public_bridge=1;
         else if(!strcmp(argv[i],"--public-no-hal"))d3d_public_no_hal=gl_refused=1;
         else if(!strcmp(argv[i],"--public-present"))d3d_public_present=1;
@@ -615,6 +618,7 @@ int main(int argc,char **argv) {
     else if(gl_refused)gl_refused_check();
     else if(d3d_caps_mode_change) { if(version==7)caps_mode_change7();else if(version==8)caps_mode_change8();else {assert(version==9);caps_mode_change9();} }
     else if(d3d_ddraw_first) { assert(version==7);ddraw_first(); }
+    else if(d3d_probe_cost) { if(version==7)probe_cost7();else if(version==8)probe_cost8();else {assert(version==9);probe_cost9();} }
     else if(d3d_backport_mode) { if(version==7)backport7();else if(version==8)backport8();else {assert(version==9);backport9();} }
     else if(version==5)scene5();else if(version==6)scene6();else if(version==7)scene7();else if(version==8)scene8();else {assert(version==9);scene9();}
     d3d_native_surface_close(1);

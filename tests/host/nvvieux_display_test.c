@@ -41,7 +41,9 @@ int main(int argc,char **argv)
     bool console=argc==2 && !strcmp(argv[1],"--console");
     bool dos_post=argc==2 && !strcmp(argv[1],"--dos-post");
     bool dos=dos_post || (argc==2 && !strcmp(argv[1],"--dos"));
-    bool sleep=argc==2 && !strcmp(argv[1],"--sleep");
+    /* fx-gpunv review r1 finding 3: a native suspend that faults (-EIO) */
+    bool sleep_fault=argc==2 && !strcmp(argv[1],"--sleep-fault");
+    bool sleep=sleep_fault || (argc==2 && !strcmp(argv[1],"--sleep"));
     bool post=argc==2 && !strcmp(argv[1],"--console-post");
     bool oom=argc==2 && !strcmp(argv[1],"--console-oom");
     bool timeout=argc==2 && !strcmp(argv[1],"--console-timeout");
@@ -224,6 +226,23 @@ int main(int argc,char **argv)
     assert(drm_dispatch(service,11,&r,NULL,0,fb,true)==-EACCES);
     gen_t native_generation=fb->generation;
     if(console) assert(!monitor_power_run(-1) && render_console_provider && service->drm && fb->generation==native_generation);
+    if(sleep_fault) {
+        /* The v3.3 port's failed suspend (nv_mesa_suspend -EIO): the function is contained before the loss is
+         * published, bus mastering off and INTx disabled in one Command write (mesa_pci.h nv2d_pci_contain). */
+        extern void nvvieux_display_pm_refuse(int);
+        extern uint16_t nvvieux_display_command(void);
+        extern void nvvieux_display_master_on(void);
+        nvvieux_display_master_on();
+        assert((nvvieux_display_command()&4u) && !(nvvieux_display_command()&0x400u));
+        nvvieux_display_pm_refuse(-EIO);
+        assert(display_power_suspend()==-EIO && !power_display_saved && !power_native_retained);
+        extern bool nvvieux_display_contained(void);
+        assert(!(nvvieux_display_command()&4u) && (nvvieux_display_command()&0x400u) && nvvieux_display_contained());
+        puts("nvvieux display: a faulted native suspend contains the function (bus master off, INTx disabled) "
+             "and loses the platform PASS");
+        fflush(stdout);
+        _Exit(0);   /* C99 <stdlib.h>: no teardown of the lost platform */
+    }
     if(sleep) {
         extern void nvvieux_display_pm_refuse(int);
         nvvieux_display_pm_refuse(-ENOMEM);

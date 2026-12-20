@@ -523,6 +523,10 @@ enum fs_error {
     FS_EINVAL=22, FS_EMFILE=24, FS_EFBIG=27, FS_ENOSPC=28, FS_EROFS=30,
     FS_ENAMETOOLONG=36, FS_ENOTEMPTY=39, FS_ELOOP=40, FS_EILSEQ=84,
     FS_EOPNOTSUPP=95, FS_EUCLEAN=117, FS_EQUARANTINED=200,
+    /* fx-ntfsreparse: a path crosses more than 63 junctions or symbolic
+     * links, or a loop of them (Win32 ERROR_CANT_RESOLVE_FILENAME, native
+     * ELOOP, DOS path not found); FS_ELOOP stays a corrupt chain (EIO). */
+    FS_ELINKS=220,
     /* fx-emptydrive: the letter belongs to a removable-media drive (CD-ROM,
      * floppy) with no medium mounted: Win32 ERROR_NOT_READY, DOS 15h. */
     FS_ENXIO=6

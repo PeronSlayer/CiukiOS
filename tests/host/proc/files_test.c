@@ -91,7 +91,9 @@ void bootlog_capture(const char *s, size_t n) { (void)s; (void)n; }
 bool supervisor_output(struct task *t, unsigned stream, const void *b, uint32_t n) { (void)t; (void)stream; (void)b; (void)n; return false; }
 void supervisor_set_io_ops(const struct supervisor_io_ops *ops) { (void)ops; }
 void grant_release(struct desktop_description *d) { (void)d; }
+#ifndef FILES_TEST_REAL_CHANNEL
 void channel_release(struct desktop_description *d) { (void)d; }
+#endif
 /* surface.c's batch/managed surfaces allocate direct-map runs (part C), and
  * net_dev.c's f6-07 driver-pack query walks PCI; this fixture has no PCI.
  * A including harness with its own PCI/contiguous allocator (audio_test.c)
@@ -1566,6 +1568,28 @@ static void test_media_node(void)
     volume=(struct ciuki_media_volume){.version=CIUKI_MEDIA_VERSION,.size=sizeof(volume),.drive=3}; CHECK(!ua_write(client->memory,USER,&volume,sizeof(volume)));
     CHECK(!call(CIUKI_SYS_DEVCTL,fd,MEDIA_GET_VOLUME,USER,sizeof(volume),0)); CHECK(!ua_read(client->memory,&volume,USER,sizeof(volume)));
     CHECK(volume.flags==CIUKI_MEDIA_OPTICAL && volume.generation==8 && !strcmp(volume.id,"iso-123456789abcdef0") && !strcmp(volume.label,"CIUKI_CD"));
+    /* fx-ntfsbeta round 2: the 224-byte record adds long_label, the whole
+     * label (label keeps its first 32 bytes at a whole character); the
+     * 96-byte record is still answered, in its own bytes only; long_label
+     * must be zero on input. */
+    static const char long_name[]="Giochi di Ciuki \xc3\xa8 1998-2004 \xf0\x9f\x90\xb6 NTFS";
+    memcpy(optical.volume_label,long_name,sizeof(long_name));
+    volume=(struct ciuki_media_volume){.version=CIUKI_MEDIA_VERSION,.size=sizeof(volume),.drive=3}; CHECK(!ua_write(client->memory,USER,&volume,sizeof(volume)));
+    CHECK(!call(CIUKI_SYS_DEVCTL,fd,MEDIA_GET_VOLUME,USER,sizeof(volume),0)); CHECK(!ua_read(client->memory,&volume,USER,sizeof(volume)));
+    CHECK(!strcmp(volume.long_label,long_name) && !strncmp(volume.label,long_name,strlen(volume.label)) && strlen(volume.label)<=32 && volume.size==sizeof(volume));
+    uint8_t tail[sizeof(volume)];
+    memset(tail,0xa5,sizeof(tail)); CHECK(!ua_write(client->memory,USER,tail,sizeof(tail)));
+    volume=(struct ciuki_media_volume){.version=CIUKI_MEDIA_VERSION,.size=CIUKI_MEDIA_VOLUME_V1_SIZE,.drive=3}; CHECK(!ua_write(client->memory,USER,&volume,CIUKI_MEDIA_VOLUME_V1_SIZE));
+    CHECK(!call(CIUKI_SYS_DEVCTL,fd,MEDIA_GET_VOLUME,USER,CIUKI_MEDIA_VOLUME_V1_SIZE,0)); CHECK(!ua_read(client->memory,tail,USER,sizeof(tail)));
+    memcpy(&volume,tail,CIUKI_MEDIA_VOLUME_V1_SIZE);
+    CHECK(volume.size==CIUKI_MEDIA_VOLUME_V1_SIZE && volume.flags==CIUKI_MEDIA_OPTICAL && !strncmp(volume.label,long_name,strlen(volume.label)));
+    for (unsigned k=CIUKI_MEDIA_VOLUME_V1_SIZE;k<sizeof(tail);k++) CHECK(tail[k]==0xa5);
+    CHECK(call(CIUKI_SYS_DEVCTL,fd,MEDIA_GET_VOLUME,USER,CIUKI_MEDIA_VOLUME_V1_SIZE+1,0)==-EINVAL);
+    volume=(struct ciuki_media_volume){.version=CIUKI_MEDIA_VERSION,.size=sizeof(volume),.drive=3,.long_label="x"}; CHECK(!ua_write(client->memory,USER,&volume,sizeof(volume)));
+    CHECK(call(CIUKI_SYS_DEVCTL,fd,MEDIA_GET_VOLUME,USER,sizeof(volume),0)==-EINVAL);
+    volume=(struct ciuki_media_volume){.version=CIUKI_MEDIA_VERSION,.size=CIUKI_MEDIA_VOLUME_V1_SIZE,.drive=3}; CHECK(!ua_write(client->memory,USER,&volume,sizeof(volume)));
+    CHECK(call(CIUKI_SYS_DEVCTL,fd,MEDIA_GET_VOLUME,USER,sizeof(volume),0)==-EINVAL);   /* size says 96, bytes 224 */
+    memcpy(optical.volume_label,"CIUKI_CD",9);
     optical.mount_generation=122; volume=(struct ciuki_media_volume){.version=CIUKI_MEDIA_VERSION,.size=sizeof(volume),.drive=3}; CHECK(!ua_write(client->memory,USER,&volume,sizeof(volume)));
     CHECK(!call(CIUKI_SYS_DEVCTL,fd,MEDIA_GET_VOLUME,USER,sizeof(volume),0)); CHECK(!ua_read(client->memory,&volume,USER,sizeof(volume))); CHECK(!volume.flags && !volume.generation && !volume.id[0]);
     media_observation.vfs.ro_volumes[3]=&media_observation.optical[2];

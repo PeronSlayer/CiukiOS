@@ -1,5 +1,6 @@
 c0b96fa1391ad7625ac171126e5127f672e69852693dbc37a654f42b98b78a26  arch/x86/include/asm/agp.h
 7c8e0a55c52c34f0565f37bf6731c1d3a4fa0496c4cf9bf0ab15c4e778d2df8b  drivers/char/agp/agp.h
+408cd8152a448664581b5b03f77eb65b9a13155d3d7c4da780d735a23c201819  drivers/char/agp/ati-agp.c
 372fb95cf646a82ecf8068600d3ffaf0f9f3a88a5f9c99052c5a50b49583c20d  drivers/char/agp/backend.c
 dfcaa501ade49423f2618298bc98dc2961df634d7d667d5d275c09622ac4e0f7  drivers/char/agp/generic.c
 5169501d2cee242e660b8d47e9110e5ba86fba7c353eaf3edc8da9bcc305598f  drivers/char/agp/intel-agp.c

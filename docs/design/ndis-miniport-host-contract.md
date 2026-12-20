@@ -1,8 +1,31 @@
 # NT 5.x NDIS miniport host (F6)
 
+**Current admission policy:** fx-ndis supersedes this document's historical
+per-image qualification/evidence gates. See [installed admission](ndis-admission.md)
+and the [local NIC inventory](ndis-pack-inventory.md). Installed INF selection
+and functional bring-up now admit the isolated NT5 host; all CPU/DMA ownership,
+deadlines and quarantine rules remain. The older gate descriptions below record
+the implementation's previous boundary, not an active evidence requirement.
+
 Status: f6-03 research and implementation contract; host census only. No binary
 driver has been loaded or qualified by this step. The owner-pack binaries stay
 outside Git. The lead must review this contract before f6-04–f6-07 code.
+
+Round 8 amendment to the historical NT5 scope below: versioned NT NDIS
+3.0/4.0 registration and legacy services now share the isolated NT5-compatible
+upper edge; see [current host decisions](ndis-host-netif.md). The historical
+exclusion of NT3/4 no longer describes registration support. Win9x LE/VxD
+loading, its VMM service ABI and install semantics remain unimplemented; they
+are required continuation work under fx-ndis, not an owner scope exclusion.
+Original drivers remain unexecuted by the host fixtures.
+
+Round 34 amendment: [the ISA lifetime](ndis-isa-lifecycle.md),
+[Infrared path](ndis-host-netif.md) and [separate full-MAC contract](ndis-fullmac-host.md)
+describe the current private implementation. Historical exclusions below
+do not supersede the owner's approved ISA/IrDA/full-MAC scope. The original
+VxD corpus remains blocked at production code/data scanning (0 of 39
+import-served NICs prepare); full-MAC callbacks passing in a host fixture
+do not establish original-driver execution.
 
 ## Research and repository comparison
 
@@ -61,6 +84,10 @@ other optional instructions.
 | WDM audio/`portcls.sys` and display/`videoprt.sys` drivers | Require kernel streaming/PortCls, codecs/DMA/audio topology or video miniport plus graphics/display state. NIC compatibility supplies none of those frameworks. |
 | USB, PCMCIA, Wi-Fi, Bluetooth, virtual/bus-enumerator drivers | Require additional bus/PnP/URB, radio/authentication or proprietary lower-edge frameworks. A `Net` INF classification does not make them PCI Ethernet. |
 | x64, IA64 and other architectures | CiukiOS's kernel and ABI are i686/32-bit. PE32+ census support is inventory only. |
+
+fx-ndis round 29: NT NDIS 5 protocol and intermediate drivers are no longer excluded; their registration,
+binding and I/O are served by the binding engine ([the user host](ndis-user-host.md), "Round 29"). The other
+rows stand.
 | Windows services, coinstallers, arbitrary kernel extensions and ring-0 game protection | No complete NT executive, service manager or arbitrary device-control personality. |
 
 **[ND2]** Keep the native `e100`, `rtl8139`, `ne2000` paths as the default for

@@ -3,7 +3,8 @@
  * (docs/design/f7-family-radeon-r300.md sections 3.2, 10 and 11). Kinds:
  *  - traps: the functions of excluded ASIC families (R500, R600 and later,
  *    the IGPs, UVD/VCE/VM/DPM blocks) that radeon_asic.c's tables name, and
- *    registration/PM paths and display blocks absent from R300/R4xx.
+ *    registration paths, the RV6XX+ hwmon sensors and display blocks absent
+ *    from R300/R4xx.
  *    build.py binds every such symbol to one of the two functions below
  *    (--defsym), never silently: an unclassified undefined symbol fails the
  *    build. A trap that runs records a fault (the owner quarantines the 3D
@@ -89,19 +90,8 @@ bool drm_need_swiotlb(int dma_bits) { (void)dma_bits; return false; }
  * radeon_module_init, which module_init never references). */
 bool drm_firmware_drivers_only(void) { return false; }
 
-/* radeon_pm.c (power management is not admitted, design 3.2): the engine
- * and memory clocks stay as the BIOS posted them; radeon_get_clock_info
- * (admitted, D4) still records them for RADEON_INFO. */
-int radeon_pm_init(struct radeon_device *rdev)
-{
-    (void)rdev;
-    pr_info("radeon-kms: power management not admitted, clocks as posted\n");
-    return 0;
-}
-void radeon_pm_fini(struct radeon_device *rdev) { (void)rdev; }
-void radeon_pm_suspend(struct radeon_device *rdev) { (void)rdev; }
-void radeon_pm_resume(struct radeon_device *rdev) { (void)rdev; }
-int radeon_pm_late_init(struct radeon_device *rdev) { (void)rdev; return 0; } /* DPM only */
+/* fx-radeonops final round: radeon_pm.c is compiled whole (build.py
+ * UPSTREAM_UNITS); its round-1 neutral answers here are gone. */
 
 /* radeon_uvd.c, radeon_vce.c: R300/R4xx have no UVD or VCE block, so the
  * upstream loops over the session handles never find one. */
@@ -183,10 +173,3 @@ struct backlight_device *backlight_device_register(const char *name, struct devi
 }
 void backlight_device_unregister(struct backlight_device *bd)
 { if (bd) PRECONDITION_FAILED(); }
-
-/* radeon_pm.c:1692-1699,1810-1816. The existing BIOS-clock policy has
- * no power states; upstream returns before taking locks or touching clocks. */
-void radeon_pm_compute_clocks(struct radeon_device *rdev)
-{
-    if (rdev->pm.pm_method == PM_METHOD_DPM || rdev->pm.num_power_states >= 2) PRECONDITION_FAILED();
-}

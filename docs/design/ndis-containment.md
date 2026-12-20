@@ -1,5 +1,12 @@
 # F6 foreign callback recovery (f6-05)
 
+**Current admission policy:** fx-ndis supersedes this document's historical
+per-image qualification/evidence gates. See [installed admission](ndis-admission.md)
+and the [local NIC inventory](ndis-pack-inventory.md). Installed INF selection
+and functional bring-up now admit the isolated NT5 host; all CPU/DMA ownership,
+deadlines and quarantine rules remain. The older gate descriptions below record
+the implementation's previous boundary, not an active evidence requirement.
+
 This is a partial implementation, not approval to execute an owner-pack driver.
 The production entry gate remains closed while the prerequisites below are open.
 

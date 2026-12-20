@@ -395,7 +395,13 @@ static void run(const struct chip *chip, int bits, unsigned depth, unsigned w, u
         if (retained_pm) {
             assert(!(ddx_display ? nv_mesa_display_cpu(nv,0) : nv_mesa_kms_cpu(nv,1,&scanout)));
             unsigned binds_before=use_agp ? model_agp.binds : 0;
+            /* fx-gpunv review r1 finding 4: the transient refusals of a vblank wait answer -EAGAIN, never
+             * the 3 s bound's -EBUSY: the drawable given back (the scanout not lent to a client), then
+             * the device in Stand by, at both poll steps. */
+            struct nv_mesa_vblank vb={1,0,0,0};
+            assert(nv_mesa_wait_vblank(nv,&vb,1)==-EAGAIN && nv_mesa_wait_vblank(nv,&vb,2)==-EAGAIN);
             assert(!nv_mesa_suspend(nv) && !pm_model.heap_live && pm_model.releases==1);
+            assert(nv_mesa_wait_vblank(nv,&vb,1)==-EAGAIN && nv_mesa_wait_vblank(nv,&vb,2)==-EAGAIN);
             assert(!nv_mesa_resume(nv,&scanout) && pm_model.heap_live && pm_model.acquisitions==1);
             if (use_agp) assert(model_agp.binds>binds_before && model_agp.acquired);
             assert(!(ddx_display ? nv_mesa_display_cpu(nv,1) : nv_mesa_kms_cpu(nv,0,&scanout)));

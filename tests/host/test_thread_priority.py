@@ -66,9 +66,13 @@ class ThreadPriorityTests(unittest.TestCase):
     def test_public_abi(self):
         abi = (ROOT / 'src/kernel/include/ciuki/abi.h').read_text()
         # Later calls may extend the enum; the existing bindings stay frozen.
+        # Both integration lanes append calls: fx-cardbus 107, main's block
+        # job 108, fx-ndis 109 (ISA inventory) and 110 (NDIS control device).
         syscalls = abi.split('enum ciuki_syscall {', 1)[1].split('};', 1)[0]
         for name, value in (('SURFACE_REOPEN', 103), ('PRIORITY', 104),
-                            ('MAILSLOT', 105), ('DRIVER_CONTROL', 106)):
+                            ('MAILSLOT', 105), ('DRIVER_CONTROL', 106),
+                            ('PCCARD', 107), ('BLOCK_JOB', 108),
+                            ('ISA_DEVICE', 109), ('NDIS_DEVICE', 110)):
             self.assertEqual(re.findall(r'^\s*CIUKI_SYS_' + name + r'\s*=\s*(\d+)\s*,',
                                         syscalls, re.M), [str(value)], name)
         steps = dict(re.findall(r'#define CIUKI_THREAD_PRIORITY_(\w+) \(?(-?\d+)\)?', abi))

@@ -3201,7 +3201,10 @@ static void *media_run(void *arg)
         media_worker.pending=0; media_worker.busy=1;
         pthread_mutex_unlock(&media_worker.lock);
         struct ciuki_media_state state={.version=CIUKI_MEDIA_VERSION,.size=sizeof(state)};
-        struct ciuki_media_volume volumes[26]={0};
+        /* fx-ntfsbeta round 2: 26 records of 224 bytes; the one worker
+         * thread keeps them static, off its stack. */
+        static struct ciuki_media_volume volumes[26];
+        memset(volumes,0,sizeof(volumes));
         struct ciuki_media_cd_state cd_states[4]={0};
         struct lr_disk_sample spaces[26]={0};
         observer_open(&fd,"/dev/media");
@@ -3273,7 +3276,7 @@ static void media_poll(struct desktop *d)
     unsigned serial=media_worker.completed;
     if (serial < media_worker.requested) ready=0;
     struct ciuki_media_state state=media_worker.state;
-    struct ciuki_media_volume volumes[26];
+    static struct ciuki_media_volume volumes[26]; /* fx-ntfsbeta round 2: UI thread only, off the stack */
     struct ciuki_media_cd_state cd_states[4];
     if (ready) { memcpy(volumes,media_worker.volumes,sizeof(volumes)); memcpy(cd_states,media_worker.cd_states,sizeof(cd_states)); media_worker.ready=0; }
     pthread_mutex_unlock(&media_worker.lock);
@@ -4481,11 +4484,16 @@ static void shell_service(struct desktop *d)
             if (d->wake) shell_reads_request(SHELL_READ_POWER);
             else { power_machine_load(d); desk_shell_power_config(d); }
         }
-        uint32_t disks=pp_timer(&sh->power_cfg,&sh->power_summary,PP_DISKS);
-        if (disks!=sh->power_disk_sent && !sh->gate) {
-            struct ciuki_power_policy policy={.disk_seconds=disks};
+        /* fx-ndis round 11: the whole POLICY version 2 record (drive timer
+         * of the current source, both sources' timers, alarms, buttons), so
+         * the kernel can describe the settings in force to drivers. */
+        struct ciuki_power_policy2 policy;
+        pp_policy_record(&sh->power_cfg,&sh->power_summary,&policy);
+        if (!sh->gate && (sh->power_disk_sent==CIUKI_POWER_UNKNOWN || memcmp(&policy,&sh->power_policy_sent,sizeof(policy)))) {
+            sh->power_policy_sent=policy;
+            uint32_t disks=policy.policy.disk_seconds;
             desktop_wait("power-policy");
-            int r=ciuki_power_policy(&policy);
+            int r=ciuki_power_policy2(&policy);
             sh->power_disk_sent=disks;   /* sent once per value; refusals are kernel records */
             fprintf(stderr,"[desktop] power policy disk_seconds=%u result=%d\n",disks,r ? -errno : 0);
         }
@@ -6962,9 +6970,14 @@ int main(int argc, char **argv)
         fd_slot[nfds]=-1; fds[nfds++]=(struct pollfd){d->input,POLLIN,0};
         fd_slot[nfds]=-1; fds[nfds++]=(struct pollfd){desktop_completion.fd[0],POLLIN,0};
         desk_clip_tick(d);
+        int origin_owed=0;
         for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].channel>=0 && !d->clients[i].spawn_pending) {
             fd_slot[nfds]=i;
-            fds[nfds++]=(struct pollfd){d->clients[i].channel,POLLIN | (d->clients[i].tx_count ? POLLOUT : 0),0};
+            /* fx-areafix review r1: a client that owes its launch origin is not
+             * read until it is resolved; polling it for input would spin. */
+            int owed=d->clients[i].launch_origin_pending;
+            origin_owed|=owed;
+            fds[nfds++]=(struct pollfd){d->clients[i].channel,owed ? 0 : (POLLIN | (d->clients[i].tx_count ? POLLOUT : 0)),0};
         }
         /* fx-26: state-change watches (mixer master, drive namespace). */
         unsigned watched=nfds; int mixer_at=-1, media_at=-1;
@@ -6998,6 +7011,7 @@ int main(int argc, char **argv)
         unsigned links_n=gate || !desk_lease_watch_polled(lease_quiet,DESK_WATCH_LINKS) ? 0 :
             links_watch_poll_set(d,fds+nfds,LINKS_WATCH_MAX);
         if (links_n) { links_at=(int)nfds; nfds+=links_n; }
+        if (origin_owed && wait>DESK_FRAME_NS) wait=DESK_FRAME_NS;   /* fx-areafix r1: the 2 s bound and a missed wake are seen */
         desk_turn_due_sleep(&turn_due,sleep_now,wait);   /* fx-turncost: the sleep's deadline; a full wake until proven */
         uint64_t trace_wait_begin=d->workload_trace ? monotonic() : 0;
         turn_mark_sleep();

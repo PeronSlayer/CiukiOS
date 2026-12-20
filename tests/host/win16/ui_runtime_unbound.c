@@ -16,6 +16,7 @@ int w16ui_handle16(struct w16ui *c,unsigned k,uintptr_t h,uint16_t *v) { (void)c
 int w16ui_forget(struct w16ui *c,unsigned k,uint16_t h) { (void)c;(void)k;(void)h;abort(); }
 int w16ui_multimedia_poll(struct w16ui *c){(void)c;abort();}
 int w16ui_modeless_collect(struct w16ui *c){(void)c;abort();}
+int (*w16ui_comm_poll_hook)(struct w16ui *);   /* core.c's, not linked here */
 void *w16ui_scope_block(struct w16ui *c,struct w16ui_scope *s,uint32_t n) { (void)c;(void)s;(void)n;abort(); }
 void *w16ui_scope_string(struct w16ui *c,struct w16ui_scope *s,uint32_t n,int a) { (void)c;(void)s;(void)n;(void)a;abort(); }
 uint32_t w16ui_record_size16(unsigned r) { (void)r;abort(); }

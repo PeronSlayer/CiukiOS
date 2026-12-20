@@ -2,6 +2,7 @@
 #ifndef CIUKI_REGISTRY_SERVER_H
 #define CIUKI_REGISTRY_SERVER_H
 #include "kernel_adapter.h"
+#include "driver_pack.h"
 struct rb_client {
     uintptr_t lease;
     int fd;
@@ -22,6 +23,7 @@ struct rb_client {
 struct rb_server {
     struct rb_kernel kernel;
     struct rb_broker broker;
+    struct rb_ndp_store driver_store;
     struct rb_client clients[RB_LINK_MAX];
     /* Main's failed-commit retry bound, also applied after serving requests. */
     uint64_t commit_not_before;

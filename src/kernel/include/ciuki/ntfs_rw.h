@@ -11,7 +11,8 @@
  *
  * Policy (ntfs-3g and Linux ntfs3 model): a read-write mount refuses a volume
  * whose dirty flag is set, whose $LogFile needs replay or whose hibernation
- * file is active. The first mutation sets the dirty flag, then empties
+ * file is active; ntfs_ro_mount then mounts it read-only with that reason
+ * (fx-ntfsbeta round 2, libntfs-3g's read-only fallback). The first mutation sets the dirty flag, then empties
  * $LogFile (all 0xFF) so Windows starts a new journal; unmount clears the
  * flag last. Windows runs chkdsk on a volume left dirty by a power loss.
  * Phase 2 (Windows XP volumes): files and directories with an
@@ -121,6 +122,12 @@ int ntfs_rw_set_compression(struct ntfs_ro *, const struct ntfs_ro_node *, bool 
 struct ntfs_rw_cstep { uint64_t position, total; uint32_t units, done; };
 int ntfs_rw_set_compression_step(struct ntfs_ro *, const struct ntfs_ro_node *, bool compressed, bool force,
                                  struct ntfs_rw_cstep *);
+/* fx-ntfsbeta round 2: sets the volume label ($VOLUME_NAME of $Volume) to
+ * count UTF-16 units (0: no label; the attribute stays, zero-length, as
+ * libntfs-3g and Linux ntfs3 leave it). EINVAL above NTFS_RW_LABEL_UNITS
+ * (0x100 bytes, $AttrDef); callers apply Windows' 32-character limit. */
+#define NTFS_RW_LABEL_UNITS 128u
+int ntfs_rw_set_label(struct ntfs_ro *, const uint16_t *units, uint32_t count);
 /* Zero leaves a time unchanged. */
 int ntfs_rw_set_times(struct ntfs_ro *, const struct ntfs_ro_node *, uint64_t create_time,
                       uint64_t access_time, uint64_t write_time);

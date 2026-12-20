@@ -19,6 +19,7 @@
 #include <ciuki/cpu.h>
 #include <ciuki/mm.h>
 #include <ciuki/mtrr.h>
+#include <ciuki/power_source.h>
 #include <ciuki/ledger.h>
 #include <ciuki/kpages.h>
 #include <ciuki/kheap_limits.h>
@@ -26,12 +27,14 @@
 #include <ciuki/hw_delay.h>
 #include <ciuki/process.h>
 #include <ciuki/uaddr.h>
+#include <ciuki/registry.h>
 #include "../render3d.h"
 #include "adapter.h"
 #include "kernel.h"
 #include "irq_kernel.h"
 #include "firmware_kernel.h"
 #include "agp_kernel.h"
+#include <ciuki/display_driver.h>   /* fx-gpunv review r1: display_stolen_memory (stolen_kernel.c) */
 
 #if __STDC_HOSTED__
 /* tests/host/linuxdrm_kernel_test.c: the CPU's interrupt flag and the
@@ -451,6 +454,34 @@ static void ldk_phys_wc_del(void *ctx, int handle)
     if (mtrr_phys_wc_del(handle) && ldk.stats.phys_wc_pairs) ldk.stats.phys_wc_pairs--;
 }
 
+/* fx-radeonops final round: power_supply_is_system_supplied from the
+ * kernel's power-source record (cache only, any context; ACPI or APM).
+ * AC off-line is battery (0); on-line is mains (1); no active provider or
+ * an unknown line is Linux's no-supply answer (1). APM's "on backup power"
+ * (line status 02h) has no Linux counterpart (apm_32.c registers no
+ * power_supply, so Linux answers 1 on an APM-only machine); it counts as
+ * supplied, the same reading nv2d's power_supply_is_system_supplied makes
+ * from the same record (nv2d/mesa/monitor.c). */
+static int ldk_power_supplied(void *ctx)
+{
+    (void)ctx;
+    struct power_source_snapshot power;
+    power_source_snapshot(&power);
+    if (!power.active || power.status.ac > 2) return 1;
+    return power.status.ac != 0;
+}
+/* fx-radeonops round after the final round (lead decision 2026-12-19,
+ * row 4; one rule for radeon's RS100/RS200/RS300 and nouveau's nForce
+ * IGPs): an integrated frame buffer in system RAM. fx-gpunv review r1
+ * finding 1 (2026-12-20): the kernel answer (the E820 rule, the memory
+ * manager's page answer, the uncached-only alias, the PCI BAR refusal and
+ * the boot's registry claim) is display_stolen_memory (stolen_kernel.c),
+ * which the nouveau 2D owner calls directly; this member forwards to it. */
+static int ldk_stolen_memory(void *ctx, linuxdrm_u64 base, linuxdrm_u64 bytes, const char **reason)
+{
+    (void)ctx;
+    return display_stolen_memory(base, bytes, reason);
+}
 static const struct linuxdrm_platform platform = {
     .alloc = ldk_alloc, .free = ldk_free, .now_ns = ldk_now_ns, .delay_us = ldk_delay_us, .step = ldk_step,
     .log = ldk_log, .dma_alloc = ldk_dma_alloc, .dma_free = ldk_dma_free, .unmap = ldk_unmap,
@@ -471,6 +502,10 @@ static const struct linuxdrm_platform platform = {
     .pat_enabled = ldk_pat_enabled,
     /* fx-patwc: arch_phys_wc_add/del. */
     .phys_wc_add = ldk_phys_wc_add, .phys_wc_del = ldk_phys_wc_del,
+    /* fx-radeonops final round: radeon_pm.c's PM_PROFILE_AUTO. */
+    .power_supplied = ldk_power_supplied,
+    /* fx-radeonops round after the final round: integrated frame buffers. */
+    .stolen_memory = ldk_stolen_memory,
 };
 
 int linuxdrm_kernel_init(void)

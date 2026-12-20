@@ -57,7 +57,16 @@
  	pnp_eisa_id_to_string(eisa_id, id);
  
  	dev = pnp_alloc_dev(&isapnp_protocol, number, id);
-@@ -511,10 +512,10 @@
+@@ -494,7 +495,7 @@
+ 	max = ((tmp[4] << 8) | tmp[3]) << 8;
+ 	align = (tmp[6] << 8) | tmp[5];
+ 	len = ((tmp[8] << 8) | tmp[7]) << 8;
+-	flags = tmp[0];
++	flags = tmp[0] & 0x7f; /* bit 7 is reserved; used privately for the 32-bit bank */
+ 	pnp_register_mem_resource(dev, option_flags,
+ 				  min, max, align, len, flags);
+ }
+@@ -511,11 +512,11 @@
  	unsigned char flags;
  
  	isapnp_peek(tmp, size);
@@ -65,24 +74,28 @@
 -	max = (tmp[8] << 24) | (tmp[7] << 16) | (tmp[6] << 8) | tmp[5];
 -	align = (tmp[12] << 24) | (tmp[11] << 16) | (tmp[10] << 8) | tmp[9];
 -	len = (tmp[16] << 24) | (tmp[15] << 16) | (tmp[14] << 8) | tmp[13];
+-	flags = tmp[0];
 +	min = ((u32)tmp[4] << 24) | ((u32)tmp[3] << 16) | (tmp[2] << 8) | tmp[1];
 +	max = ((u32)tmp[8] << 24) | ((u32)tmp[7] << 16) | (tmp[6] << 8) | tmp[5];
 +	align = ((u32)tmp[12] << 24) | ((u32)tmp[11] << 16) | (tmp[10] << 8) | tmp[9];
 +	len = ((u32)tmp[16] << 24) | ((u32)tmp[15] << 16) | (tmp[14] << 8) | tmp[13];
- 	flags = tmp[0];
++	flags = tmp[0] | 0x80; /* Ciuki private: retain 32-bit descriptor bank */
  	pnp_register_mem_resource(dev, option_flags,
  				  min, max, align, len, flags);
-@@ -532,8 +533,8 @@
+ }
+@@ -532,9 +533,9 @@
  	unsigned char flags;
  
  	isapnp_peek(tmp, size);
 -	base = (tmp[4] << 24) | (tmp[3] << 16) | (tmp[2] << 8) | tmp[1];
 -	len = (tmp[8] << 24) | (tmp[7] << 16) | (tmp[6] << 8) | tmp[5];
+-	flags = tmp[0];
 +	base = ((u32)tmp[4] << 24) | ((u32)tmp[3] << 16) | (tmp[2] << 8) | tmp[1];
 +	len = ((u32)tmp[8] << 24) | ((u32)tmp[7] << 16) | (tmp[6] << 8) | tmp[5];
- 	flags = tmp[0];
++	flags = tmp[0] | 0x80; /* Ciuki private: retain 32-bit descriptor bank */
  	pnp_register_mem_resource(dev, option_flags, base, base, 0, len, flags);
  }
+ 
 @@ -600,7 +601,7 @@
  			if (size == 4 && compat < DEVICE_COUNT_COMPATIBLE) {
  				isapnp_peek(tmp, 4);

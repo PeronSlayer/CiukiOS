@@ -136,7 +136,12 @@ void gl_perfgl_tests(void) {
       assert(samples==before+changed);
       assert(strstr(last_sample, bits==32 && !padding ? "path=lease-source" : "path=lease-convert"));
       if (bits!=32 || padding) {
+        /* fx-glcost: the converting path keeps its copy buffer between
+         * frames, so a further swap allocates nothing; only a first or a
+         * larger frame allocates, and that allocation failing fails it. */
         test_fail_after=0;
+        assert(SwapBuffers(dc) && !memcmp(c->back_color,c->front_color,256*4));
+        gl_present_copy_release();
         assert(!SwapBuffers(dc));
         test_fail_after=-1;
       }

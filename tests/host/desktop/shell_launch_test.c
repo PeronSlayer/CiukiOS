@@ -797,6 +797,7 @@ int ciuki_power_status(struct ciuki_power_status *out) { (void)out; errno=ENOSYS
 /* G11: the EVENTS and POLICY records (no kernel in these scenarios). */
 int ciuki_power_events(struct ciuki_power_events *out) { (void)out; errno=ENOSYS; return -1; }
 int ciuki_power_policy(struct ciuki_power_policy *out) { (void)out; errno=ENOSYS; return -1; }
+int ciuki_power_policy2(struct ciuki_power_policy2 *out) { (void)out; errno=ENOSYS; return -1; }   /* fx-ndis round 11 */
 int ciuki_backlight_get(struct ciuki_backlight *out) { (void)out; errno=ENOSYS; return -1; }   /* fx-powerdisp */
 int ciuki_backlight_set(struct ciuki_backlight *out, uint32_t level) { (void)out; (void)level; errno=ENOSYS; return -1; }
 /* fx-sshfix round 2/3: the system power request (call 73 SYSTEM); no kernel here: EINVAL, as an old kernel. */
@@ -1253,6 +1254,7 @@ static void key(struct desktop *d,int code) { desk_shell_key(d,code,1); desk_she
 #endif
 #include "areatest_launch_test.h"
 #include "areatest_shots_test.h"
+#include "areafix_desktop_test.h"   /* fx-areafix */
 #endif
 static unsigned cd_player_launches;
 static int cd_player_error;
@@ -2947,7 +2949,7 @@ int main(int argc,char **argv)
     if (argc==2 && !strcmp(argv[1],"--slow-stick-folder")) { test_slow_stick_folder(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--launch-input")) { test_launch_input(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--launch-async")) { test_launch_async(); return 0; }
-    if (argc==2 && !strcmp(argv[1],"--areatest-launch")) { test_areatest_launch(); return 0; }
+    if (argc==2 && !strcmp(argv[1],"--areatest-launch")) { test_areatest_launch(); test_areafix_desktop(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--fglock-selftest-open")) { test_selftest_shell_open(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--areatest-shots")) { test_areatest_shots(); return 0; }   /* fx-areashots */
     if (argc==2 && !strcmp(argv[1],"--areatest-endtask")) { test_areatest_end_task_dialog(); return 0; }   /* fx-q3stab round 2 */

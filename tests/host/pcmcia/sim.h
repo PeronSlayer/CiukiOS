@@ -18,6 +18,9 @@ struct mcard {
     size_t cis_len;
     uint32_t config_base;         /* attribute address of the COR */
     uint8_t cor[4];               /* COR of up to four functions (config_base + 0x100 * f in MFC cards) */
+    /* fx-ndis round 2: the other configuration registers (PC Card 2.1:
+     * CCSR +2, PRR +4, SCR +6, ESR +8); a test sets PRR's status bits */
+    uint8_t ccsr[4], prr[4], scr[4], esr[4];
     uint32_t function_base[4];
     unsigned functions;
     uint8_t io[256];

@@ -100,6 +100,8 @@ static uint32_t dos_error(int e) {
     return 120;
   case -EOPNOTSUPP:
     return 50;
+  case -ELOOP: /* fx-ntfsreparse: more than 63 reparse points, or a loop */
+    return 1921; /* ERROR_CANT_RESOLVE_FILENAME */
   default:
     return 87;
   }
@@ -415,13 +417,14 @@ static bool protected_path(struct px_namespace *s, struct px_node *cwd,
   return managed ? lexical_prefix(path, "/SYSTEM/WIN32") : lexical_prefix(path, "/SYSTEM");
 }
 /* fx-ntfswrite round 4: ext holds an NTFS object's FS_RO_EXT_* bits, reported
- * as FILE_ATTRIBUTE_COMPRESSED, _SPARSE_FILE and _ENCRYPTED (Win32
+ * as FILE_ATTRIBUTE_COMPRESSED, _SPARSE_FILE, _ENCRYPTED and (fx-ntfsbeta)
+ * _REPARSE_POINT (Win32
  * GetFileAttributes, GetFileAttributesEx, FindFirstFile; Wine 10.0 ntdll
  * reports the FILE_BASIC_INFORMATION attributes as they are). NORMAL (128)
  * only when no other bit is set. */
 static uint32_t provider_attributes(unsigned ext) {
   return (ext & FS_RO_EXT_COMPRESSED ? 0x800u : 0) | (ext & FS_RO_EXT_SPARSE ? 0x200u : 0) |
-         (ext & FS_RO_EXT_ENCRYPTED ? 0x4000u : 0);
+         (ext & FS_RO_EXT_ENCRYPTED ? 0x4000u : 0) | (ext & FS_RO_EXT_REPARSE ? 0x400u : 0);
 }
 static void file_info(struct ciuki_w32_file_info *f, const struct fat_entry *e,
                       uint64_t size, unsigned ext) {
@@ -1283,8 +1286,11 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
         }
         info.serial = fs_ro_volume_serial(ro);
         info.filesystem_flags = ro->filesystem_flags;
-        fs_ro_label_copy(info.label, sizeof(info.label), ro->volume_label);
-        memcpy(info.filesystem, info.type == 5 ? "CDFS" : "NTFS", 5);
+        fs_ro_label_copy(info.label, sizeof(info.label), ro->volume_label); /* fx-ntfsbeta round 2: whole */
+        /* fx-ntfsbeta round 2: an exFAT stick answered "NTFS"; Windows'
+         * exFAT driver names its file system "exFAT". */
+        memcpy(info.filesystem, info.type == 5 ? "CDFS" : path_equal(ro->ops->name, "exfat") ? "exFAT" : "NTFS",
+               info.type == 5 ? 5 : path_equal(ro->ops->name, "exfat") ? 6 : 5);
       }
       info.free_low = (uint32_t)free;
       info.free_high = (uint32_t)(free >> 32);
@@ -1342,6 +1348,13 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
         struct ciuki_w32_file_info info;
         file_info(&info, entry, entry->size, entry->provider_times ? entry->provider_ext : 0);
         if (state->search.namespace_view) info.attributes = (info.attributes & ~128u) | CIUKI_FILE_ATTRIBUTE_REPARSE_POINT;
+        /* fx-ntfsreparse: dwReserved0, the tag of a junction, symbolic link
+         * or other reparse point; a namespace view presents itself as a
+         * junction (IO_REPARSE_TAG_MOUNT_POINT). */
+        if (state->search.namespace_view) info.reparse_tag = FS_RO_TAG_MOUNT_POINT;
+        else if (entry->provider_times && (entry->provider_ext & FS_RO_EXT_REPARSE) &&
+                 vfs_find_reparse_tag(s->vfs, &state->search, entry->name, &info.reparse_tag))
+          info.reparse_tag = 0;
         if (a->bytes != sizeof(info) ||
             copy_to_user(a->buffer, &info, sizeof(info)))
           error = 998;
@@ -1897,7 +1910,17 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
       /* fx-netprint: CreateFile("\\\\server\\printer", GENERIC_WRITE) is a
        * print job; a printer root has nothing to resolve first. */
       bool print = !device_name && np_print_request && np_print_request(path, flags);
-      bool exists = !print && path[0] && !px_resolve_as_locked(s, cwd, path, true, px_process_subject(p), &r) && r.node;
+      /* fx-ntfsreparse: FILE_FLAG_OPEN_REPARSE_POINT (0x00200000) opens a
+       * junction or symbolic link itself (PX_O_ENTRY), for its attributes. */
+      bool link_entry = (a->flags & 0x00200000u) != 0;
+      int probe = print || !path[0] ? -ENOENT :
+                  link_entry ? px_resolve_entry_as_locked(s, cwd, path, true, px_process_subject(p), &r)
+                             : px_resolve_as_locked(s, cwd, path, true, px_process_subject(p), &r);
+      bool exists = !probe && r.node;
+      /* fx-ntfsreparse: the folder behind a link is missing (a dangling
+       * junction or symbolic link, an unmounted target volume). */
+      bool link_path_missing = probe == -ENOENT && !print && path[0] && r.reparsed;
+      if (link_entry && exists) flags |= PX_O_ENTRY;
       if(exists && r.node->kind==PX_COM && (a->share || a->disposition!=3)) error=87;
       /* fx-cfgloss: a DOS device name opens the device whatever the
        * disposition (the null device and a printer port take no create or
@@ -1981,6 +2004,9 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
             px_changed_locked(d->node);
         }
         uint32_t mapped_error = file_path_error(e, s->vfs, full, full2);
+        /* fx-ntfsreparse: a name behind a junction or symbolic link whose
+         * target is missing or not mounted is ERROR_PATH_NOT_FOUND. */
+        if (e == -ENOENT && link_path_missing) mapped_error = 3;
         vfs_unlock(s->vfs);
         if (!error && !e) {
           struct w32_object *o = w32_object_new(W32_OBJ_FILE);
@@ -2014,7 +2040,9 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
     struct px_path r;
     switch (a->action) {
     case W32_F_STAT:
-      e = px_resolve_as_locked(s, cwd, path, false, px_process_subject(p), &r);
+      /* fx-ntfsbeta: GetFileAttributes(Ex) of an EFS-encrypted file or a
+       * reparse point answers as Windows does, without opening it. */
+      e = px_resolve_entry_as_locked(s, cwd, path, false, px_process_subject(p), &r);
       /* fx-scinst: GetFileAttributes of a name whose folder is missing is
        * ERROR_PATH_NOT_FOUND (3), of a missing name in an existing folder
        * ERROR_FILE_NOT_FOUND (2): MS-DOS INT 21h AX=4300h as Windows 98 runs
@@ -2051,7 +2079,8 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
        * so no other mutation can retire the resolved entry meanwhile. */
       uint32_t turn = 0;
       e = px_turn_take_path_locked(s, cwd, path, &turn);
-      if (!e) e=px_resolve_as_locked(s,cwd,path,false,px_process_subject(p),&r);
+      /* fx-ntfsbeta: an EFS file or a symbolic link is deleted by name. */
+      if (!e) e=px_resolve_entry_as_locked(s,cwd,path,false,px_process_subject(p),&r);
       if (!e && r.node->kind!=PX_FILE) error=5;
       if (!e && !error && px_image_in_use_locked(r.node)) error=5; /* fx-hlacc3: fastfat STATUS_CANNOT_DELETE */
       if (!e && !error && px_share_locked(r.node,4,0)) error=32;
@@ -2079,13 +2108,15 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
       if (e == -EEXIST) { e = 0; error = 183; }
       break;
     case W32_F_MOVE:
-      e = px_resolve_as_locked(s, cwd, path2, true, px_process_subject(p), &r);
+      /* fx-ntfsbeta: both names are entries (an EFS file or a reparse point
+       * is renamed, or found as an existing target, without opening it). */
+      e = px_resolve_entry_as_locked(s, cwd, path2, true, px_process_subject(p), &r);
       if (!e) {
         if (r.node)
           error = 183;
         else {
           struct px_path from;
-          e=px_resolve_as_locked(s,cwd,path,false,px_process_subject(p),&from);
+          e=px_resolve_entry_as_locked(s,cwd,path,false,px_process_subject(p),&from);
           /* fx-hlacc3 round 3: a running image may be renamed (fastfat
            * FatSetRenameInfo refuses only a mapped target being replaced). */
           if (!e && px_share_locked(from.node,4|PX_SHARE_RENAME_SOURCE,0)) error=32;
@@ -2103,7 +2134,11 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
        * between the resolution and the attribute transaction. */
       uint32_t turn = 0;
       e = px_turn_take_path_locked(s, cwd, path, &turn);
-      if (!e) e = px_resolve_as_locked(s, cwd, path, false, px_process_subject(p), &r);
+      /* fx-ntfsreparse (review L9): the name itself, an EFS file, a
+       * junction or a symbolic link included (Microsoft Learn "Symbolic Link
+       * Effects on File Systems Functions": SetFileAttributes acts on the
+       * link), so a read-only one can be made deletable. */
+      if (!e) e = px_resolve_entry_as_locked(s, cwd, path, false, px_process_subject(p), &r);
       if (!e) {
         if(r.node->network) {
           struct np_info info=r.node->network->info; info.attributes=(info.attributes&16)|(a->flags&39u);

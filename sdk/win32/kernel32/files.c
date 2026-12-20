@@ -207,6 +207,11 @@ static void device_protect(const char *name, DWORD access, HANDLE h) {
 }
 static HANDLE create_file(const char *name, DWORD access, DWORD share, SECURITY_ATTRIBUTES *sa, DWORD disposition,
                           DWORD flags);
+/* fx-ndis round 31 (lead decision 4): NDIS control devices (ndisdev.c). */
+extern int k32_ndisdev_name(const char *) __attribute__((weak));
+extern HANDLE k32_ndisdev_open(const char *, DWORD, DWORD, DWORD) __attribute__((weak));   /* round 32: + flags */
+extern int k32_ndisdev_handle(HANDLE) __attribute__((weak));
+extern BOOL k32_ndisdev_ioctl(HANDLE, DWORD, void *, DWORD, void *, DWORD, DWORD *, OVERLAPPED *) __attribute__((weak));
 HANDLE W32API CreateFileA(const char *name, DWORD access, DWORD share,
                           SECURITY_ATTRIBUTES *sa, DWORD disposition,
                           DWORD flags, HANDLE template) {
@@ -250,9 +255,16 @@ static HANDLE create_file(const char *name, DWORD access, DWORD share, SECURITY_
   if (ciuki_dos_device_name(name, &device) && device.kind >= CIUKI_DOSDEV_CON && k32_console_open &&
       k32_console_active && k32_console_active())
     return console_file(name, &device, access, disposition);
+  /* NT device names first (\\.\Secdrv, \\.\CdRomN): the NDIS call refuses non-administrators before
+   * it looks the name up (fx-ndis review r1 finding 2). */
+  if (k32_ntdev_name && k32_ntdev_name(name)) return k32_ntdev_open(name, access, share, sa, disposition, flags);
+  /* A \\.\ name an NDIS driver registered; any other falls through. */
+  if (k32_ndisdev_name && k32_ndisdev_name(name)) {
+    HANDLE ndis = k32_ndisdev_open(name, access, share, flags);
+    if (ndis != K32_INVALID || GetLastError() != 2) return ndis;
+  }
   if (k32_npipe_name && k32_npipe_name(name)) return k32_npipe_open(name, access, sa, flags);
   if (k32_mailslot_name && k32_mailslot_name(name)) return k32_mailslot_open(name, access, share, sa, flags);
-  if (k32_ntdev_name && k32_ntdev_name(name)) return k32_ntdev_open(name, access, share, sa, disposition, flags);
   char captured[778];
   if (file_captured(name,captured)) name=captured;
   DWORD prepared=file_prepare_drive(name);
@@ -750,9 +762,11 @@ BOOL W32API SetFileTime(HANDLE h, const FILETIME *c, const FILETIME *a,
 }
 static int find_data(const struct ciuki_w32_file_info *f,
                      WIN32_FIND_DATAA *out) {
+  /* fx-ntfsreparse: dwReserved0 is the reparse tag of a reparse point. */
   WIN32_FIND_DATAA d = {.attributes = f->attributes,
                         .size_high = f->size_high,
-                        .size_low = f->size_low};
+                        .size_low = f->size_low,
+                        .reserved = {f->attributes & 0x400u ? f->reparse_tag : 0, 0}};
   int64_t bias = k32_current_bias();
   d.creation = fattime_bias(f->create_date, f->create_time, bias);
   d.access = fattime_bias(f->access_date, 0, bias);
@@ -920,23 +934,44 @@ static void volume_record(const struct ciuki_w32_disk_info *v, DWORD error) {
       "max",v?v->max_component:0u,"flags",v?v->filesystem_flags:0u,
       "cdfs",v&&v->type==5?1u:0u,"label",v?hash:0u);
 }
+/* fx-ntfsbeta round 2: the volume record GetVolumeInformationA and W
+ * (wide.c) share; on failure the error is set and recorded. */
+BOOL k32_volume_query(const char *p, struct ciuki_w32_disk_info *i) {
+  if (!disk_root(p) || !disk_info(p, i)) {
+    volume_record(0, GetLastError());
+    return 0;
+  }
+  if (k32_ntdev_volume) k32_ntdev_volume(i);
+  return 1;
+}
+void k32_volume_done(const struct ciuki_w32_disk_info *i, DWORD error) { volume_record(i, error); }
+/* fx-ntfsbeta round 2: the kernel's label is UTF-8 (an NTFS label is
+ * Unicode); the A entry point answers it in the ANSI code page (1252), a
+ * character the code page lacks as '?', WideCharToMultiByte's default
+ * character. It was copied as UTF-8 bytes. */
+static void label_ansi(const char *utf8, char *out, int cap) {
+  WCHAR w[sizeof(((struct ciuki_w32_disk_info *)0)->label)];
+  if (MultiByteToWideChar(65001, 0, utf8, -1, w, (int)(sizeof(w) / sizeof(*w))) <= 0)
+    w[0] = 0;
+  if (WideCharToMultiByte(0, 0, w, -1, out, cap, 0, 0) <= 0)
+    out[0] = 0;
+}
 BOOL W32API GetVolumeInformationA(const char *p, char *label, DWORD label_size,
                                   DWORD *serial, DWORD *component, DWORD *flags,
                                   char *fs, DWORD fs_size) {
   struct ciuki_w32_disk_info i;
-  if (!disk_root(p) || !disk_info(p, &i)) {
-    volume_record(0, GetLastError());
+  if (!k32_volume_query(p, &i))
     return 0;
-  }
-  if (k32_ntdev_volume) k32_ntdev_volume(&i);
-  if ((label && w32_strlen(i.label) >= label_size) ||
+  char ansi[sizeof(i.label)];
+  label_ansi(i.label, ansi, (int)sizeof(ansi));
+  if ((label && w32_strlen(ansi) >= label_size) ||
       (fs && w32_strlen(i.filesystem) >= fs_size)) {
     SetLastError(122);
     volume_record(&i, 122);
     return 0;
   }
   if (label)
-    w32_copy(label, i.label, w32_strlen(i.label) + 1);
+    w32_copy(label, ansi, w32_strlen(ansi) + 1);
   if (fs)
     w32_copy(fs, i.filesystem, w32_strlen(i.filesystem) + 1);
   if (serial)
@@ -960,10 +995,11 @@ BOOL W32API GetVolumeInformationA(const char *p, char *label, DWORD label_size,
  *    calls SetVolumeLabelA(root, root) on a removable or CD-ROM drive as its
  *    drive-ready probe and prompts for the disc only on ERROR_NOT_READY, so
  *    the drive is checked before the label (whose "X:\" is never valid);
- * 2. a CD-ROM, a network drive and a volume CiukiOS cannot label (not FAT:
- *    NTFS, an exFAT stick) fail with ERROR_ACCESS_DENIED, as Wine 10.0
- *    dlls/kernel32/volume.c SetVolumeLabelW answers DRIVE_CDROM and
+ * 2. a CD-ROM, a network drive and a volume CiukiOS cannot label (neither
+ *    FAT nor NTFS: an exFAT stick) fail with ERROR_ACCESS_DENIED, as Wine
+ *    10.0 dlls/kernel32/volume.c SetVolumeLabelW answers DRIVE_CDROM and
  *    DRIVE_REMOTE ("we can't set the label on FAT or CDROM file systems");
+ *    fx-ntfsbeta round 2: NTFS is labelled (k32_set_volume_label below);
  * 3. a FAT volume gets the label through the kernel (/dev/media
  *    MEDIA_SET_LABEL: root-directory volume entry and BS_VolLab, upper case;
  *    "" deletes it, as Microsoft's FastFAT FatSetFsLabelInfo deletes the
@@ -1001,7 +1037,15 @@ static DWORD label_error(int32_t e, int fat_write_protect) {
   default: return 31;                                   /* ERROR_GEN_FAILURE */
   }
 }
-BOOL W32API SetVolumeLabelA(const char *root, const char *label) {
+/* fx-ntfsbeta round 2: SetVolumeLabelA and W (wide.c). ansi is the label
+ * in the ANSI code page (for FAT); utf8, when given, the Unicode label (W);
+ * too_long when W's label does not fit any label. An NTFS volume takes the
+ * label through the 160-byte record's long_label (abi.h MEDIA_SET_LABEL:
+ * UTF-8, case kept, at most 32 UTF-16 units, no control characters, as
+ * Microsoft's LABEL reference and SetVolumeLabel allow 32 characters), more
+ * or a control character answering ERROR_LABEL_TOO_LONG (154) as Windows'
+ * STATUS_INVALID_VOLUME_LABEL does. */
+BOOL k32_set_volume_label(const char *root, const char *label, const char *utf8, int too_long) {
   char current[778], at[4];
   if (!root || ((root[0] == '\\' || root[0] == '/') && !root[1])) {
     DWORD n = GetCurrentDirectoryA(sizeof(current), current);
@@ -1019,22 +1063,35 @@ BOOL W32API SetVolumeLabelA(const char *root, const char *label) {
     return 0;
   const char *fs = i.filesystem;
   int fat = fs[0] == 'F' && fs[1] == 'A' && fs[2] == 'T' && (!fs[3] || (fs[3] == '3' && fs[4] == '2' && !fs[5]));
+  int ntfs = fs[0] == 'N' && fs[1] == 'T' && fs[2] == 'F' && fs[3] == 'S' && !fs[4];
   char letter = root[1] == ':' ? root[0] : 0;
   if (letter >= 'a' && letter <= 'z')
     letter -= 32;
-  if (i.type == 5 || i.type == 4 || !fat || letter < 'A' || letter > 'Z') {
+  if (i.type == 5 || i.type == 4 || (!fat && !ntfs) || letter < 'A' || letter > 'Z') {
     SetLastError(5);
     return 0;
   }
   if (!label)
-    label = "";
+    label = utf8 = "";
   DWORD n = w32_strlen(label);
   struct ciuki_media_label r = {.version = CIUKI_MEDIA_VERSION, .size = sizeof(r), .drive = (uint32_t)(letter - 'A')};
-  if (n >= sizeof(r.label)) {
-    SetLastError(154);
-    return 0;
+  if (ntfs) {
+    char text[778];
+    if (!utf8 && n < 260 && k32_path(label, text))
+      utf8 = text;
+    if (too_long || !utf8 || w32_strlen(utf8) >= sizeof(r.long_label)) {
+      SetLastError(154);
+      return 0;
+    }
+    w32_copy(r.long_label, utf8, w32_strlen(utf8) + 1);
+    r.flags = CIUKI_MEDIA_LABEL_LONG;
+  } else {
+    if (n >= sizeof(r.label)) {
+      SetLastError(154);
+      return 0;
+    }
+    w32_copy(r.label, label, n + 1);
   }
-  w32_copy(r.label, label, n + 1);
   int32_t fd = media_gate(CIUKI_SYS_OPEN, (uintptr_t)"/dev/media", O_RDONLY | O_CLOEXEC, 0, 0);
   if (fd < 0) {
     SetLastError(label_error(fd, 0));
@@ -1047,6 +1104,9 @@ BOOL W32API SetVolumeLabelA(const char *root, const char *label) {
     return 0;
   }
   return 1;
+}
+BOOL W32API SetVolumeLabelA(const char *root, const char *label) {
+  return k32_set_volume_label(root, label, 0, 0);
 }
 
 DWORD W32API GetShortPathNameA(const char *path, char *out, DWORD n) {
@@ -1168,6 +1228,8 @@ BOOL W32API DeviceIoControl(HANDLE h, DWORD code, void *in, DWORD in_size,
   k32_trace_before("DeviceIoControl",code);
   if (ntdev_handle(h))   /* fx-safedisc round 4: \\.\Secdrv, the NT drive names */
     return k32_ntdev_ioctl(h, code, in, in_size, out, out_size, done, ov);
+  if (k32_ndisdev_handle && k32_ndisdev_handle(h))   /* fx-ndis round 31 */
+    return k32_ndisdev_ioctl(h, code, in, in_size, out, out_size, done, ov);
   if (done)
     *done = 0;
   if (code == W32_FSCTL_GET_COMPRESSION || code == W32_FSCTL_SET_COMPRESSION)

@@ -827,6 +827,7 @@ static void blend_sweep89(TYPE(IDirect3DDevice) *device,DWORD src_caps,DWORD dst
         D3D_VERSION,(unsigned long)src_caps,drawn[0],missing[0][0]?missing[0]:"none",(unsigned long)dst_caps,drawn[1],missing[1][0]?missing[1]:"none",
         zero_pairs,refused[0]?refused:"none");
 }
+static void alt_tab89(TYPE(IDirect3DDevice) *,D3DPRESENT_PARAMETERS *,TYPE(IDirect3DTexture) *,unsigned,unsigned);
 static void mode_reset89(TYPE(IDirect3D) *d3d,TYPE(IDirect3DDevice) *device,D3DPRESENT_PARAMETERS pp,TYPE(IDirect3DTexture) *texture)
 {
     if(!d3d_native_mode_changes() || d3d_mode_w==640) return;
@@ -874,11 +875,124 @@ static void mode_reset89(TYPE(IDirect3D) *d3d,TYPE(IDirect3DDevice) *device,D3DP
             d3d_display_changes-changes,d3d_native_opens()-opens,open_w,open_h,d3d_native_presents()-presented);
         assert(d3d_native_opens()>opens && open_w==w && open_h==h && d3d_native_presents()>presented);
         d3d_scene_cost();
+        if(!pass) alt_tab89(device,&pp,texture,first_w,first_h); /* fx-d3dbeta: Alt+Tab at the game's mode */
     }
     d3d_native_track_display_mode(0);
     CHECK(CALL(SetTexture,0,NULL));
     printf("PASS Wine 9 D3D%d full-screen mode change through Reset: 640x480 listed, display mode, lease and client at the new size, draw and present, managed texture kept, back to %ux%u\n",
         D3D_VERSION,first_w,first_h);
+}
+
+/* fx-d3dbeta: Alt+Tab away from a full-screen Direct3D 8/9 device and back.
+ * Wine's dlls/d3d8/tests/device.c and dlls/d3d9/tests/device.c
+ * test_lost_device (which pass on Windows): with the focus elsewhere,
+ * TestCooperativeLevel and Present return D3DERR_DEVICELOST and Reset
+ * returns D3DERR_DEVICELOST ("App not active"); back in the foreground,
+ * TestCooperativeLevel returns D3DERR_DEVICENOTRESET and Present still
+ * D3DERR_DEVICELOST until a Reset, after which the device presents again.
+ * Microsoft, "Lost Devices (Direct3D 9)": "Reset is the only method that has
+ * an effect when a device is lost". Deactivation restores the desktop mode
+ * (Wine 9 wined3d_swapchain_activate -> wined3d_restore_display_modes) and
+ * USER revokes the present lease; the Reset sets the device's mode again
+ * (swapchain reapply_mode) under the new lease. A managed texture survives.
+ * desktop_w/h: the registry mode the deactivation restores, when the step
+ * runs at another mode with the display mode tracked (mode_reset89). */
+static void alt_tab89(TYPE(IDirect3DDevice) *device,D3DPRESENT_PARAMETERS *pp,TYPE(IDirect3DTexture) *texture,
+    unsigned desktop_w,unsigned desktop_h)
+{
+    const unsigned w=pp->BackBufferWidth,h=pp->BackBufferHeight,presented=d3d_native_presents(),changes=d3d_display_changes;
+    CHECK(CALL(TestCooperativeLevel));
+    d3d_native_lease(0);d3d_native_focus(0);
+    assert(CALL(TestCooperativeLevel)==D3DERR_DEVICELOST);
+    assert(CALL(Present,NULL,NULL,NULL,NULL)==D3DERR_DEVICELOST && d3d_native_presents()==presented);
+    assert(CALL(Reset,pp)==D3DERR_DEVICELOST);
+    assert(CALL(TestCooperativeLevel)==D3DERR_DEVICELOST);
+    if(desktop_w) assert(d3d_display_changes>changes && d3d_mode_w==desktop_w && d3d_mode_h==desktop_h);
+    d3d_native_lease(1);d3d_native_focus(1);
+    assert(CALL(TestCooperativeLevel)==D3DERR_DEVICENOTRESET);
+    assert(CALL(Present,NULL,NULL,NULL,NULL)==D3DERR_DEVICELOST && d3d_native_presents()==presented);
+    CHECK(CALL(Reset,pp));CHECK(CALL(TestCooperativeLevel));
+    assert(d3d_mode_w==w && d3d_mode_h==h);
+    D3DLOCKED_RECT lock;CHECK(DX(Texture,LockRect)(texture,0,&lock,NULL,D3DLOCK_READONLY));check_texture(lock.pBits,lock.Pitch);
+    CHECK(DX(Texture,UnlockRect)(texture,0));
+    vertex_state(device);
+    CHECK(CALL(SetRenderState,STATE(LIGHTING),FALSE));CHECK(CALL(SetRenderState,STATE(CULLMODE),D3DCULL_NONE));
+    CHECK(CALL(SetTexture,0,(void *)texture));
+    CHECK(CALL(Clear,0,NULL,D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER,0,1,0));
+    CHECK(CALL(BeginScene));CHECK(CALL(DrawPrimitiveUP,D3DPT_TRIANGLESTRIP,2,vertices(),vertex_stride()));CHECK(CALL(EndScene));
+    CHECK(CALL(Present,NULL,NULL,NULL,NULL));assert(d3d_native_presents()>presented);
+    d3d_scene_cost();CHECK(CALL(SetTexture,0,NULL));
+    printf("PASS Wine 9 D3D%d Alt+Tab at %ux%u: inactive TestCooperativeLevel, Present and Reset D3DERR_DEVICELOST%s, active again D3DERR_DEVICENOTRESET until Reset, presenting under a new lease, managed texture kept\n",
+        D3D_VERSION,w,h,desktop_w?", desktop mode restored":"");
+}
+/* fx-d3dbeta: a vertex shader draw. The scene's device uses
+ * D3DCREATE_SOFTWARE_VERTEXPROCESSING, under which Windows' runtime runs
+ * vertex shaders on the CPU whatever the HAL's VertexShaderVersion (no
+ * Microsoft Learn page found on 2026-12-19 states the supported versions:
+ * docs/design/wine9-direct3d-port.md, fx-d3dbeta deviations, asks for a check
+ * on Windows). WineD3D runs shaders only through its GL backend
+ * (shader.c shader_set_function: a version above d3d_info->limits.vs_version
+ * is D3DERR_INVALIDCALL), so a vs_1_1 shader draws where the GL exports
+ * ARB_vertex_program (Matrox G400: Mesa's software vertex programs under
+ * driconf arb_vertex_program; R200: its TCL vertex programs,
+ * drmSupportsVertexProgram) and is refused elsewhere: that refusal is a
+ * deviation from Windows, asserted here so a change is noticed. The shader:
+ * mov oPos, v0; mov oD0, v1; mov oT0.xy, v2 (positions in clip space). */
+static void vshader89(TYPE(IDirect3DDevice) *device,DWORD vs_version,TYPE(IDirect3DTexture) *texture)
+{
+    static const struct { float x,y,z;DWORD color;float u,v; } clip_quad[]={
+        {-1,1,.25f,0x80ffffff,0,0},{1,1,.25f,0x80ffffff,1,0},{-1,-1,.25f,0x80ffffff,0,1},{1,-1,.25f,0x80ffffff,1,1}};
+#if D3D_VERSION == 8
+    static const DWORD declaration[]={D3DVSD_STREAM(0),D3DVSD_REG(0,D3DVSDT_FLOAT3),D3DVSD_REG(1,D3DVSDT_D3DCOLOR),
+        D3DVSD_REG(2,D3DVSDT_FLOAT2),D3DVSD_END()};
+    static const DWORD code[]={0xfffe0101,0x00000001,0xc00f0000,0x90e40000,0x00000001,0xd00f0000,0x90e40001,
+        0x00000001,0xe0030000,0x90e40002,0x0000ffff};
+    DWORD shader=0;HRESULT hr=CALL(CreateVertexShader,declaration,code,&shader,0);
+#else
+    static const D3DVERTEXELEMENT9 elements[]={
+        {0,0,D3DDECLTYPE_FLOAT3,D3DDECLMETHOD_DEFAULT,D3DDECLUSAGE_POSITION,0},
+        {0,12,D3DDECLTYPE_D3DCOLOR,D3DDECLMETHOD_DEFAULT,D3DDECLUSAGE_COLOR,0},
+        {0,16,D3DDECLTYPE_FLOAT2,D3DDECLMETHOD_DEFAULT,D3DDECLUSAGE_TEXCOORD,0},D3DDECL_END()};
+    /* vs_1_1 with dcl_position v0, dcl_color v1, dcl_texcoord v2 (Direct3D 9 needs the declarations) */
+    static const DWORD code[]={0xfffe0101,0x0000001f,0x80000000,0x900f0000,0x0000001f,0x8000000a,0x900f0001,
+        0x0000001f,0x80000005,0x900f0002,0x00000001,0xc00f0000,0x90e40000,0x00000001,0xd00f0000,0x90e40001,
+        0x00000001,0xe0030000,0x90e40002,0x0000ffff};
+    IDirect3DVertexDeclaration9 *declaration=NULL;CHECK(CALL(CreateVertexDeclaration,elements,&declaration));
+    IDirect3DVertexShader9 *shader=NULL;HRESULT hr=CALL(CreateVertexShader,code,&shader);
+#endif
+    if(vs_version<D3DVS_VERSION(1,1)) {
+        assert(hr==D3DERR_INVALIDCALL && !shader);
+#if D3D_VERSION == 9
+        IDirect3DVertexDeclaration9_Release(declaration);
+#endif
+        printf("DEVIATION Wine 9 D3D%d vs_1_1 on a software-vertex-processing device without a GL vertex program: CreateVertexShader D3DERR_INVALIDCALL (Windows runs it in software)\n",D3D_VERSION);
+        return;
+    }
+    CHECK(hr);
+#if D3D_VERSION == 8
+    CHECK(CALL(SetVertexShader,shader));
+#else
+    CHECK(CALL(SetVertexDeclaration,declaration));CHECK(CALL(SetVertexShader,shader));
+#endif
+    CHECK(CALL(SetRenderState,STATE(LIGHTING),FALSE));CHECK(CALL(SetRenderState,STATE(CULLMODE),D3DCULL_NONE));
+    CHECK(CALL(SetTexture,0,(void *)texture));
+    CHECK(CALL(SetTextureStageState,0,D3DTSS_COLOROP,D3DTOP_MODULATE));
+    CHECK(CALL(SetTextureStageState,0,D3DTSS_COLORARG1,D3DTA_TEXTURE));CHECK(CALL(SetTextureStageState,0,D3DTSS_COLORARG2,D3DTA_DIFFUSE));
+    CHECK(CALL(SetTextureStageState,1,D3DTSS_COLOROP,D3DTOP_DISABLE));
+    unsigned presented=d3d_native_presents();
+    CHECK(CALL(Clear,0,NULL,D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER,0,1,0));
+    CHECK(CALL(BeginScene));CHECK(CALL(DrawPrimitiveUP,D3DPT_TRIANGLESTRIP,2,clip_quad,sizeof(*clip_quad)));CHECK(CALL(EndScene));
+    CHECK(CALL(Present,NULL,NULL,NULL,NULL));assert(d3d_native_presents()>presented);
+    d3d_scene_cost();
+#if D3D_VERSION == 8
+    CHECK(CALL(SetVertexShader,vertex_format()));CHECK(CALL(DeleteVertexShader,shader));
+#else
+    CHECK(CALL(SetVertexShader,NULL));vertex_state(device);
+    IDirect3DVertexShader9_Release(shader);IDirect3DVertexDeclaration9_Release(declaration);
+#endif
+    CHECK(CALL(SetTexture,0,NULL));
+    printf("PASS Wine 9 D3D%d vs_1_1 vertex shader draw (HAL VertexShaderVersion %lx): no GL error, software fallback or rejected packet\n",
+        D3D_VERSION,(unsigned long)vs_version);
 }
 #endif
 
@@ -964,10 +1078,22 @@ static void ex_reset9(void) {
  * with sdk/win32/ddraw/glcaps.c over this family's production opengl32 (the
  * question Wine's DirectDraw asks); after the hand-over Wine's DirectDraw
  * answers from WineD3D's adapter. Both must be the family's windowed
- * rendering at the display depth (Savage at 32 bpp only). */
+ * rendering at the display depth (Savage at 32 bpp only).
+ *
+ * fx-d3dbeta (lead decision 2 of 2026-12-19): the fixture's capability
+ * enumeration (d3d_native_surface_open) left opengl32 the record of this
+ * display generation, so the authored GetCaps answers from it without a
+ * capability window; in a new generation it asks the family itself (one
+ * window). Both answers must be Wine's. */
 extern int d3d_authored_window_caps(void);
+extern int d3d_authored_window_caps_windows(unsigned expected);
+extern void d3d_native_next_generation(void);
 void ddraw_first(void) {
+    int recorded=d3d_authored_window_caps_windows(0);
+    d3d_native_next_generation();
     int authored=d3d_authored_window_caps();
+    printf("DDRAW-FIRST recorded=%d asked=%d\n",recorded,authored);
+    assert(recorded==authored);
     d3d_native_caps_only();
     IDirectDraw7 *dd;CHECK(ddraw_native_DirectDrawCreateEx(NULL,(void **)&dd,&IID_IDirectDraw7,NULL));
     d3d_native_caps_only();
@@ -1162,6 +1288,272 @@ void CAPS_MODE_CHANGE(D3D_VERSION)(void) {
         "window (at %s); WineD3D has its HAL adapter, the device draws and presents at 640x480x%u\n",D3D_VERSION,
         "1018x741",d3d_caps_mode_change==1?"the capability context's creation":"the pixel-format enumeration",bits);
 }
+
+/* fx-d3dbeta (lead decision 2 of 2026-12-19, --probe-cost): one GL
+ * capability probe per process and display generation. On i915 and radeon
+ * without a KMS provider and on vmwgfx every capability probe loads and
+ * unloads the family's Linux module (fx-drmrender); WineD3D created a new
+ * adapter, with its own capability context, for every Direct3DCreate8/9 and
+ * DirectDrawCreate, and the authored DirectDraw asked at the first GetCaps
+ * of every object. Windows' runtimes read the HAL information the display
+ * driver reported (DrvGetDirectDrawInfo: DD_HALINFO, its ddCaps and
+ * lpD3DGlobalDriverData; Microsoft Learn) and create no rendering context to
+ * answer; no Microsoft Learn page states when the driver is asked again, so
+ * here the answer belongs to the display generation. In one process: the first factory
+ * probes once (opengl32 gl_mesa_caps_probes); a second object of the same
+ * front end, the two other front ends and the authored DirectDraw's GetCaps
+ * add no probe; a copied adapter has the same caps, identity and format
+ * answers and draws and presents; a new display generation probes once
+ * more, and a format table filled for another front end's creation flags on
+ * that probe answers as the table of a probe made for this front end. D3D7:
+ * a DirectDraw-first program asks twice per generation (the authored
+ * GetCaps, then WineD3D's adapter at the hand-over), the recorded residual
+ * (report, decisions). */
+extern unsigned d3d_native_caps_probes(void);
+extern void d3d_native_next_generation(void);
+extern int d3d_authored_window_caps_windows(unsigned expected);
+extern FARPROC WINAPI d3d_native_GetProcAddress(HMODULE,const char *);
+static IUnknown *probe_cost_create(const char *factory) {
+    FARPROC proc=d3d_native_GetProcAddress((HMODULE)1,factory);assert(proc);
+    if(!strcmp(factory,"DirectDrawCreateEx")) {
+        static const GUID iid_directdraw7={0x15e65ec0,0x3b9c,0x11d2,{0xb9,0x2f,0x00,0x60,0x97,0x97,0xea,0x5b}};
+        void *dd=NULL;CHECK(((HRESULT (WINAPI *)(GUID *,void **,REFIID,IUnknown *))proc)(NULL,&dd,&iid_directdraw7,NULL));
+        return dd;
+    }
+    IUnknown *d3d=((IUnknown *(WINAPI *)(UINT))proc)(!strcmp(factory,"Direct3DCreate8")?220u:32u);
+    assert(d3d);return d3d;
+}
+static void probe_cost_expect(unsigned first,unsigned probes,const char *what) {
+    unsigned now=d3d_native_caps_probes()-first;
+    printf("PROBE-COST D3D%d probes=%u %s\n",D3D_VERSION,now,what);
+    if(now!=probes) { fprintf(stderr,"D3D%d: %u capability probes after %s, expected %u\n",D3D_VERSION,now,what,probes); assert(now==probes); }
+}
+#if D3D_VERSION == 7
+struct probe_cost_answers {
+    DDCAPS hal,hel;
+    D3DDEVICEDESC7 device;
+    unsigned devices,zformats;
+    DDPIXELFORMAT z[16];
+};
+static HRESULT CALLBACK probe_cost_device(char *description,char *name,D3DDEVICEDESC7 *desc,void *context) {
+    struct probe_cost_answers *a=context;(void)description;(void)name;
+    if(IsEqualGUID(&desc->deviceGUID,&IID_IDirect3DHALDevice)) { a->device=*desc;a->devices++; }
+    return D3DENUMRET_OK;
+}
+static HRESULT CALLBACK probe_cost_zformat(DDPIXELFORMAT *format,void *context) {
+    struct probe_cost_answers *a=context;
+    assert(a->zformats<ARRAY_SIZE(a->z));a->z[a->zformats++]=*format;
+    return D3DENUMRET_OK;
+}
+static void probe_cost_answers(IDirectDraw7 *dd,struct probe_cost_answers *a) {
+    memset(a,0,sizeof(*a));a->hal.dwSize=a->hel.dwSize=sizeof(DDCAPS);
+    CHECK(IDirectDraw7_GetCaps(dd,&a->hal,&a->hel));
+    IDirect3D7 *d3d=NULL;CHECK(IDirectDraw7_QueryInterface(dd,&IID_IDirect3D7,(void **)&d3d));
+    CHECK(IDirect3D7_EnumDevices(d3d,probe_cost_device,a));
+    CHECK(IDirect3D7_EnumZBufferFormats(d3d,&IID_IDirect3DHALDevice,probe_cost_zformat,a));
+    IDirect3D7_Release(d3d);
+    assert(a->devices==1 && a->zformats && (a->hal.dwCaps&DDCAPS_3D));
+}
+static void probe_cost_same(const struct probe_cost_answers *a,const struct probe_cost_answers *b,const char *what) {
+    assert(!memcmp(&a->hal,&b->hal,sizeof(a->hal)) && !memcmp(&a->hel,&b->hel,sizeof(a->hel)));
+    assert(!memcmp(&a->device,&b->device,sizeof(a->device)) && a->zformats==b->zformats);
+    assert(!memcmp(a->z,b->z,a->zformats*sizeof(*a->z)));
+    printf("PROBE-COST D3D7 %s: the same DirectDraw caps, HAL device description and %u depth formats\n",what,a->zformats);
+}
+static void probe_cost_draw(IDirectDraw7 *dd) {
+    const unsigned bits=d3d_native_color_bits();
+    IDirect3D7 *d3d=NULL;CHECK(IDirectDraw7_QueryInterface(dd,&IID_IDirect3D7,(void **)&d3d));
+    IDirect3DDevice7 *device;IDirectDrawSurface7 *primary,*target,*depth;
+    CHECK(IDirectDraw7_SetCooperativeLevel(dd,(HWND)7,DDSCL_EXCLUSIVE|DDSCL_FULLSCREEN));
+    CHECK(IDirectDraw7_SetDisplayMode(dd,d3d_mode_w,d3d_mode_h,bits,0,0));
+    DDSURFACEDESC2 desc={.dwSize=sizeof(desc),.dwFlags=DDSD_CAPS|DDSD_BACKBUFFERCOUNT,.dwBackBufferCount=1,
+        .ddsCaps={.dwCaps=DDSCAPS_PRIMARYSURFACE|DDSCAPS_FLIP|DDSCAPS_COMPLEX|DDSCAPS_3DDEVICE}};
+    CHECK(IDirectDraw7_CreateSurface(dd,&desc,&primary,NULL));
+    DDSCAPS2 back={.dwCaps=DDSCAPS_BACKBUFFER};CHECK(IDirectDrawSurface7_GetAttachedSurface(primary,&back,&target));
+    desc=(DDSURFACEDESC2){.dwSize=sizeof(desc),.dwFlags=DDSD_CAPS|DDSD_WIDTH|DDSD_HEIGHT|DDSD_PIXELFORMAT,
+        .dwWidth=d3d_mode_w,.dwHeight=d3d_mode_h,.ddsCaps={.dwCaps=DDSCAPS_ZBUFFER},
+        .ddpfPixelFormat={.dwSize=sizeof(DDPIXELFORMAT),.dwFlags=DDPF_ZBUFFER,.dwZBufferBitDepth=16,.dwZBitMask=0xffff}};
+    CHECK(IDirectDraw7_CreateSurface(dd,&desc,&depth,NULL));
+    CHECK(IDirectDrawSurface7_AddAttachedSurface(target,depth));
+    CHECK(IDirect3D7_CreateDevice(d3d,&IID_IDirect3DHALDevice,target,&device));
+    D3DVIEWPORT7 vp={0,0,d3d_mode_w,d3d_mode_h,0,1};CHECK(CALL(SetViewport,&vp));
+    CHECK(CALL(SetRenderState,STATE(LIGHTING),FALSE));CHECK(CALL(SetRenderState,STATE(CULLMODE),D3DCULL_NONE));
+    unsigned presented=d3d_native_presents();
+    draw7(device);
+    assert(d3d_native_draws()>0);
+    CHECK(flip_scoped(primary,NULL,DDFLIP_WAIT));
+    assert(d3d_native_opens()>0 && d3d_native_presents()>presented);
+    IDirect3DDevice7_Release(device);IDirectDrawSurface7_Release(depth);IDirectDrawSurface7_Release(target);
+    IDirectDrawSurface7_Release(primary);IDirect3D7_Release(d3d);
+    CHECK(IDirectDraw7_RestoreDisplayMode(dd));
+}
+void probe_cost7(void) {
+    const unsigned first=d3d_native_caps_probes();
+    struct probe_cost_answers a,b,c;
+    IDirectDraw7 *dd_a=NULL,*dd_b=NULL,*dd_c=NULL;
+    CHECK(ddraw_native_DirectDrawCreateEx(NULL,(void **)&dd_a,&IID_IDirectDraw7,NULL));
+    probe_cost_expect(first,1,"DirectDrawCreateEx");
+    probe_cost_answers(dd_a,&a);
+    CHECK(ddraw_native_DirectDrawCreateEx(NULL,(void **)&dd_b,&IID_IDirectDraw7,NULL));
+    probe_cost_expect(first,1,"a second DirectDrawCreateEx");
+    probe_cost_answers(dd_b,&b);probe_cost_same(&a,&b,"second DirectDraw object (copied adapter)");
+    IUnknown_Release(probe_cost_create("Direct3DCreate9"));probe_cost_expect(first,1,"Direct3DCreate9");
+    IUnknown_Release(probe_cost_create("Direct3DCreate8"));probe_cost_expect(first,1,"Direct3DCreate8");
+    int authored=d3d_authored_window_caps_windows(0);
+    probe_cost_expect(first,1,"the authored DirectDraw's GetCaps (opengl32's record of the generation)");
+    assert(authored==d3d_native_window_rendering() && authored==!!(a.hal.dwCaps2&DDCAPS2_CANRENDERWINDOWED));
+    probe_cost_draw(dd_b);
+    probe_cost_expect(first,1,"a HAL device on the copied adapter drew and presented");
+    IDirectDraw7_Release(dd_b);IDirectDraw7_Release(dd_a);
+    d3d_native_next_generation();
+    IUnknown_Release(probe_cost_create("Direct3DCreate9"));
+    probe_cost_expect(first,2,"Direct3DCreate9 first in a new display generation");
+    CHECK(ddraw_native_DirectDrawCreateEx(NULL,(void **)&dd_c,&IID_IDirectDraw7,NULL));
+    probe_cost_expect(first,2,"DirectDrawCreateEx (DirectDraw's format table from Direct3D 9's probe)");
+    probe_cost_answers(dd_c,&c);probe_cost_same(&a,&c,"DirectDraw format table filled on Direct3D 9's probe");
+    IDirectDraw7_Release(dd_c);
+    /* The residual: a DirectDraw-first program in a new generation. */
+    d3d_native_next_generation();
+    authored=d3d_authored_window_caps_windows(1);
+    probe_cost_expect(first,3,"the authored DirectDraw's GetCaps first in a new generation");
+    CHECK(ddraw_native_DirectDrawCreateEx(NULL,(void **)&dd_c,&IID_IDirectDraw7,NULL));
+    probe_cost_expect(first,4,"Wine's DirectDraw after the authored GetCaps (WineD3D's own probe)");
+    IDirectDraw7_Release(dd_c);
+    CHECK(ddraw_native_DirectDrawCreateEx(NULL,(void **)&dd_c,&IID_IDirectDraw7,NULL));
+    probe_cost_expect(first,4,"another DirectDrawCreateEx");
+    IDirectDraw7_Release(dd_c);
+    assert(authored==d3d_native_window_rendering());
+    printf("PASS fx-d3dbeta D3D7 one capability probe per process and display generation (DirectDraw-first: two)\n");
+}
+#else
+#if D3D_VERSION == 8
+#define PROBE_COST_OTHER "Direct3DCreate9"
+#else
+#define PROBE_COST_OTHER "Direct3DCreate8"
+#endif
+static const D3DFORMAT probe_cost_formats[]={
+    D3DFMT_R8G8B8,D3DFMT_A8R8G8B8,D3DFMT_X8R8G8B8,D3DFMT_R5G6B5,D3DFMT_X1R5G5B5,D3DFMT_A1R5G5B5,D3DFMT_A4R4G4B4,
+    D3DFMT_R3G3B2,D3DFMT_A8,D3DFMT_A8R3G3B2,D3DFMT_X4R4G4B4,D3DFMT_A2B10G10R10,D3DFMT_G16R16,D3DFMT_A8P8,D3DFMT_P8,
+    D3DFMT_L8,D3DFMT_A8L8,D3DFMT_A4L4,D3DFMT_V8U8,D3DFMT_L6V5U5,D3DFMT_X8L8V8U8,D3DFMT_Q8W8V8U8,D3DFMT_V16U16,
+    D3DFMT_UYVY,D3DFMT_YUY2,D3DFMT_DXT1,D3DFMT_DXT2,D3DFMT_DXT3,D3DFMT_DXT4,D3DFMT_DXT5,D3DFMT_D16_LOCKABLE,
+    D3DFMT_D32,D3DFMT_D15S1,D3DFMT_D24S8,D3DFMT_D24X8,D3DFMT_D24X4S4,D3DFMT_D16};
+static const DWORD probe_cost_usages[]={0,D3DUSAGE_RENDERTARGET,D3DUSAGE_DEPTHSTENCIL
+#if D3D_VERSION == 9
+    ,D3DUSAGE_AUTOGENMIPMAP,D3DUSAGE_QUERY_FILTER,D3DUSAGE_QUERY_SRGBREAD,D3DUSAGE_QUERY_SRGBWRITE,
+    D3DUSAGE_QUERY_POSTPIXELSHADER_BLENDING,D3DUSAGE_QUERY_VERTEXTEXTURE
+#endif
+};
+static const D3DRESOURCETYPE probe_cost_types[]={D3DRTYPE_SURFACE,D3DRTYPE_TEXTURE,D3DRTYPE_VOLUMETEXTURE,D3DRTYPE_CUBETEXTURE};
+struct probe_cost_answers {
+    TYPE(D3DCAPS) caps;
+    TYPE(D3DADAPTER_IDENTIFIER) identifier;
+    HRESULT formats[ARRAY_SIZE(probe_cost_formats)][ARRAY_SIZE(probe_cost_usages)][ARRAY_SIZE(probe_cost_types)];
+    unsigned supported;
+};
+static void probe_cost_answers(TYPE(IDirect3D) *d3d,struct probe_cost_answers *a) {
+    const D3DFORMAT display=d3d_native_color_bits()==16?D3DFMT_R5G6B5:D3DFMT_X8R8G8B8;
+    memset(a,0,sizeof(*a));
+    CHECK(DX(,GetDeviceCaps)(d3d,0,D3DDEVTYPE_HAL,&a->caps));
+    CHECK(DX(,GetAdapterIdentifier)(d3d,0,0,&a->identifier));
+    for(unsigned f=0;f<ARRAY_SIZE(probe_cost_formats);f++)
+        for(unsigned u=0;u<ARRAY_SIZE(probe_cost_usages);u++)
+            for(unsigned t=0;t<ARRAY_SIZE(probe_cost_types);t++) {
+                HRESULT hr=DX(,CheckDeviceFormat)(d3d,0,D3DDEVTYPE_HAL,display,probe_cost_usages[u],probe_cost_types[t],probe_cost_formats[f]);
+                a->formats[f][u][t]=hr;a->supported+=hr==D3D_OK;
+            }
+    assert(a->supported);
+}
+static void probe_cost_same(const struct probe_cost_answers *a,const struct probe_cost_answers *b,const char *what) {
+    assert(!memcmp(&a->caps,&b->caps,sizeof(a->caps)));
+    assert(!memcmp(&a->identifier,&b->identifier,sizeof(a->identifier)));
+    for(unsigned f=0;f<ARRAY_SIZE(probe_cost_formats);f++)
+        for(unsigned u=0;u<ARRAY_SIZE(probe_cost_usages);u++)
+            for(unsigned t=0;t<ARRAY_SIZE(probe_cost_types);t++)
+                if(a->formats[f][u][t]!=b->formats[f][u][t]) {
+                    fprintf(stderr,"D3D%d %s: format %#x usage %#lx type %u: %08x, then %08x\n",D3D_VERSION,what,
+                        (unsigned)probe_cost_formats[f],(unsigned long)probe_cost_usages[u],(unsigned)probe_cost_types[t],
+                        (unsigned)a->formats[f][u][t],(unsigned)b->formats[f][u][t]);
+                    assert(0);
+                }
+    printf("PROBE-COST D3D%d %s: the same HAL caps, identifier and %u of %u CheckDeviceFormat answers D3D_OK\n",D3D_VERSION,
+        what,a->supported,(unsigned)(ARRAY_SIZE(probe_cost_formats)*ARRAY_SIZE(probe_cost_usages)*ARRAY_SIZE(probe_cost_types)));
+}
+static void probe_cost_draw(TYPE(IDirect3D) *d3d) {
+    const unsigned bits=d3d_native_color_bits();
+    d3d_native_lease(1);
+    TYPE(IDirect3DDevice) *device;TYPE(IDirect3DTexture) *texture;
+    D3DPRESENT_PARAMETERS pp={.BackBufferWidth=d3d_mode_w,.BackBufferHeight=d3d_mode_h,
+        .BackBufferFormat=bits==16?D3DFMT_R5G6B5:D3DFMT_X8R8G8B8,.BackBufferCount=1,.SwapEffect=D3DSWAPEFFECT_DISCARD,
+        .hDeviceWindow=(HWND)7,.EnableAutoDepthStencil=TRUE,.AutoDepthStencilFormat=d3d_depth_format};
+    CHECK(DX(,CreateDevice)(d3d,0,D3DDEVTYPE_HAL,(HWND)7,D3DCREATE_SOFTWARE_VERTEXPROCESSING,&pp,&device));
+#if D3D_VERSION == 8
+    CHECK(CALL(CreateTexture,8,8,1,0,d3d_texture_format,D3DPOOL_MANAGED,&texture));
+#else
+    CHECK(CALL(CreateTexture,8,8,1,0,d3d_texture_format,D3DPOOL_MANAGED,&texture,NULL));
+#endif
+    D3DLOCKED_RECT lock;CHECK(DX(Texture,LockRect)(texture,0,&lock,NULL,0));
+    fill_texture(lock.pBits,lock.Pitch);CHECK(DX(Texture,UnlockRect)(texture,0));
+    d3d_native_start_scene();
+    vertex_state(device);
+    CHECK(CALL(SetRenderState,STATE(LIGHTING),FALSE));CHECK(CALL(SetRenderState,STATE(CULLMODE),D3DCULL_NONE));
+    CHECK(CALL(SetRenderState,STATE(ZENABLE),D3DZB_TRUE));
+    for(unsigned stage=0;stage<2;stage++) { /* the acceptance scene's frame 0 */
+        CHECK(CALL(SetTexture,stage,(void *)texture));
+        CHECK(CALL(SetTextureStageState,stage,D3DTSS_TEXCOORDINDEX,stage));
+        CHECK(CALL(SetTextureStageState,stage,D3DTSS_COLORARG1,D3DTA_TEXTURE));
+        CHECK(CALL(SetTextureStageState,stage,D3DTSS_COLORARG2,stage?D3DTA_CURRENT:D3DTA_DIFFUSE));
+        CHECK(CALL(SetTextureStageState,stage,D3DTSS_ALPHAOP,D3DTOP_MODULATE));
+        CHECK(CALL(SetTextureStageState,stage,D3DTSS_ALPHAARG1,D3DTA_TEXTURE));
+        CHECK(CALL(SetTextureStageState,stage,D3DTSS_ALPHAARG2,stage?D3DTA_CURRENT:D3DTA_DIFFUSE));
+    }
+    CHECK(CALL(SetTextureStageState,0,D3DTSS_COLOROP,D3DTOP_MODULATE));
+    CHECK(CALL(SetTextureStageState,1,D3DTSS_COLOROP,D3DTOP_DISABLE));
+    unsigned presented=d3d_native_presents();
+    CHECK(CALL(Clear,0,NULL,D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER,0,1,0));
+    CHECK(CALL(BeginScene));CHECK(CALL(DrawPrimitiveUP,D3DPT_TRIANGLESTRIP,2,vertices(),vertex_stride()));CHECK(CALL(EndScene));
+    d3d_scene_cost();
+    CHECK(CALL(Present,NULL,NULL,NULL,NULL));
+    assert(d3d_native_opens()>0 && d3d_native_presents()>presented);
+    CHECK(CALL(SetTexture,0,NULL));CHECK(CALL(SetTexture,1,NULL));
+    DX(Texture,Release)(texture);
+    assert(!CALL(Release));
+}
+#define PROBE_COST_(v) probe_cost##v
+#define PROBE_COST(v) PROBE_COST_(v)
+void PROBE_COST(D3D_VERSION)(void) {
+    const unsigned first=d3d_native_caps_probes();
+    static struct probe_cost_answers a,b,c;
+    d3d_native_lease(0);
+    TYPE(IDirect3D) *d3d_a=FACTORY(D3D_SDK_VERSION);assert(d3d_a);
+    probe_cost_expect(first,1,"the first Direct3DCreate");
+    d3d_native_caps_only();
+    probe_cost_answers(d3d_a,&a);
+    TYPE(IDirect3D) *d3d_b=FACTORY(D3D_SDK_VERSION);assert(d3d_b);
+    probe_cost_expect(first,1,"a second Direct3DCreate");
+    probe_cost_answers(d3d_b,&b);probe_cost_same(&a,&b,"second Direct3D object (copied adapter)");
+    IUnknown_Release(probe_cost_create(PROBE_COST_OTHER));probe_cost_expect(first,1,PROBE_COST_OTHER);
+    IUnknown_Release(probe_cost_create("DirectDrawCreateEx"));probe_cost_expect(first,1,"DirectDrawCreateEx");
+    int authored=d3d_authored_window_caps_windows(0);
+    probe_cost_expect(first,1,"the authored DirectDraw's GetCaps (opengl32's record of the generation)");
+    assert(authored==d3d_native_window_rendering());
+    probe_cost_draw(d3d_b);
+    probe_cost_expect(first,1,"a HAL device on the copied adapter drew and presented");
+    assert(!DX(,Release)(d3d_b));assert(!DX(,Release)(d3d_a));
+    d3d_native_lease(0);
+    d3d_native_next_generation();
+    IUnknown *other=probe_cost_create(PROBE_COST_OTHER);
+    probe_cost_expect(first,2,PROBE_COST_OTHER " first in a new display generation");
+    TYPE(IDirect3D) *d3d_c=FACTORY(D3D_SDK_VERSION);assert(d3d_c);
+    probe_cost_expect(first,2,"Direct3DCreate (this front end's format table from the other's probe)");
+    probe_cost_answers(d3d_c,&c);probe_cost_same(&a,&c,"format table filled on the other front end's probe");
+    authored=d3d_authored_window_caps_windows(0);
+    probe_cost_expect(first,2,"the authored DirectDraw's GetCaps in the new generation");
+    assert(authored==d3d_native_window_rendering());
+    assert(!DX(,Release)(d3d_c));IUnknown_Release(other);
+    d3d_native_lease(1);
+    printf("PASS fx-d3dbeta D3D%d one capability probe per process and display generation\n",D3D_VERSION);
+}
+#endif
 
 void scene(void) {
 #if D3D_VERSION == 7
@@ -1698,6 +2090,8 @@ release_d3d7:
     CHECK(CALL(BeginScene));CHECK(CALL(DrawPrimitiveUP,D3DPT_TRIANGLESTRIP,2,vertices(),vertex_stride()));CHECK(CALL(EndScene));
     CHECK(CALL(Present,NULL,NULL,NULL,NULL));assert(d3d_native_presents()>before_loss);
     d3d_scene_cost();CHECK(CALL(SetTexture,0,NULL));
+    alt_tab89(device,&pp,texture,0,0); /* fx-d3dbeta */
+    vshader89(device,caps.VertexShaderVersion,texture); /* fx-d3dbeta */
     blend_sweep89(device,caps.SrcBlendCaps,caps.DestBlendCaps,texture); /* fx-d3d89 */
     mode_reset89(d3d,device,pp,texture); /* fx-d3d89 */
     DX(Texture,Release)(texture);DX(Device,Release)(device);DX(,Release)(d3d);

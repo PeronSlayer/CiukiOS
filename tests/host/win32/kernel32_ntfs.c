@@ -86,9 +86,226 @@ static uint64_t compressed_size(const char *path, uint32_t *error)
   return (uint64_t)a.high << 32 | a.low;
 }
 
+/* ---- fx-ntfsreparse: junctions and symbolic links, Win32 and native ----
+ * C: is FAT (C:\Fixture dir, C:\System), E: the NTFS volume of the caller's
+ * fixture (tests/host/test_ntfs_reparse.py common_links, plus E:\ToC ->
+ * "C:\Fixture dir", E:\SysLink -> "C:\System", E:\Odd with the tag
+ * IO_REPARSE_TAG_WOF, which CiukiOS does not follow). Microsoft Learn:
+ * CreateFileW (FILE_FLAG_OPEN_REPARSE_POINT 0x00200000 opens the link
+ * itself), "Symbolic Link Effects on File Systems Functions" (DeleteFile and
+ * RemoveDirectory act on the link, FindFirstFile reports it), "Reparse
+ * Points" (63 reparse points on one path), WIN32_FIND_DATA (dwReserved0 is
+ * the tag), System Error Codes (ERROR_CANT_RESOLVE_FILENAME 1921). Fails on
+ * 25273361b: every name through a link was refused (ERROR_NOT_SUPPORTED). */
+static uint32_t w32_open_flags(const char *path, unsigned access, unsigned disposition, unsigned flags, uint32_t *error)
+{
+  put_path(USER, path);
+  struct ciuki_w32_file_args a = {.action = W32_F_OPEN, .path = USER, .access = access, .share = 7,
+                                  .disposition = disposition, .flags = flags};
+  CHECK(!w32_file_call(client_thread, &a));
+  *error = a.error; return a.result;
+}
+static void same_content(const uint8_t *got, uint32_t bytes, unsigned seed)
+{
+  for (uint32_t i = 0; i < bytes; i++) CHECK(got[i] == pattern_byte(i, seed));
+}
+static void w32_read_kept(const char *path, uint32_t bytes, unsigned seed)
+{
+  uint32_t error, h = w32_open(path, 0x80000000u, 3, &error);
+  if (error || !h) fprintf(stderr, "CreateFile %s: %u\n", path, error);
+  CHECK(!error && h);
+  struct ciuki_w32_file_args a = {.action = W32_F_READ, .handle = h, .buffer = BUF, .bytes = bytes + 10};
+  CHECK(!w32_file_call(client_thread, &a) && !a.error && a.result == bytes);
+  static uint8_t got[4096]; CHECK(bytes <= sizeof(got) && !ua_read(client->memory, got, BUF, bytes));
+  same_content(got, bytes, seed);
+  close_handle(h);
+}
+static uint32_t w32_open_error(const char *path)
+{
+  uint32_t error, h = w32_open(path, 0x80000000u, 3, &error);
+  if (h) close_handle(h);
+  return error;
+}
+static struct ciuki_w32_file_info find_info(const char *pattern)
+{
+  put_path(USER, pattern);
+  struct ciuki_w32_file_args a = {.action = W32_F_FIRST, .path = USER, .buffer = USER2, .bytes = sizeof(struct ciuki_w32_file_info)};
+  CHECK(!w32_file_call(client_thread, &a) && !a.error);
+  struct ciuki_w32_file_info f; CHECK(!ua_read(client->memory, &f, USER2, sizeof(f)));
+  close_handle(a.result);
+  return f;
+}
+/* Call 98 reaches the native syscall dispatcher, which links the media
+ * controls (media_dev.c); this fixture has no storage stack behind them. */
+int storage_floppy_copy(struct storage *s, struct ciuki_floppy_image *i, storage_floppy_copy_fn f, void *a, bool w)
+{ (void)s; (void)i; (void)f; (void)a; (void)w; return -ENODEV; }
+int storage_format_removable(struct storage *s, struct ciuki_media_format *f, bool x) { (void)s; (void)f; (void)x; return -ENODEV; }
+int storage_format_status(struct storage *s, struct ciuki_media_format_status *f, bool c) { (void)s; (void)f; (void)c; return -ENODEV; }
+int storage_defrag(struct storage *s, struct ciuki_media_defrag *d, bool x) { (void)s; (void)d; (void)x; return -ENODEV; }
+int storage_convert(struct storage *s, struct ciuki_media_convert *c, bool x) { (void)s; (void)c; (void)x; return -ENODEV; }
+static int native_link(const char *path, struct ciuki_file_link *out)
+{
+  put_path(USER, path);
+  *out = (struct ciuki_file_link){.version = CIUKI_FILE_INFO_VERSION, .size = sizeof(*out), .operation = CIUKI_FILE_INFO_LINK};
+  CHECK(!ua_write(client->memory, BUF, out, sizeof(*out)));
+  int e = call(CIUKI_SYS_FILE_INFO, USER, BUF, sizeof(*out), 0, 0);
+  if (!e) CHECK(!ua_read(client->memory, out, BUF, sizeof(*out)));
+  return e;
+}
+static int native_read(const char *path, uint32_t bytes, unsigned seed)
+{
+  int fd = file_open(client, path, O_RDONLY, 0);
+  if (fd < 0) return fd;
+  static uint8_t got[4096]; int n = io(fd, got, sizeof(got), false, false, 0);
+  CHECK(n == (int)bytes); same_content(got, bytes, seed);
+  CHECK(!file_close(client, fd));
+  return 0;
+}
+static int reparse_phase(void)
+{
+  /* The C: side of E:\ToC and E:\SysLink. */
+  uint32_t error, h = w32_open("C:\\Fixture dir\\far.txt", 0x40000000u, 1, &error); CHECK(!error && h);
+  static uint8_t far[900]; for (uint32_t i = 0; i < sizeof(far); i++) far[i] = pattern_byte(i, 9);
+  CHECK(!w32_write(h, far, sizeof(far))); close_handle(h);
+  /* CreateFile follows junctions and symbolic links: absolute, relative, a
+   * relative "..", a folder link, a junction to another volume. */
+  w32_read_kept("E:\\Junction\\kept.txt", 700, 5);
+  w32_read_kept("E:\\Junction\\Sub\\deep.txt", 300, 6);
+  w32_read_kept("E:\\abs.txt", 700, 5);
+  w32_read_kept("E:\\rel.txt", 700, 5);
+  w32_read_kept("E:\\Target\\Sub\\up.txt", 700, 5);
+  w32_read_kept("E:\\SubLink\\deep.txt", 300, 6);
+  w32_read_kept("E:\\ToC\\far.txt", 900, 9);
+  /* 63 reparse points resolve, the 64th and a loop are
+   * ERROR_CANT_RESOLVE_FILENAME; a target on a letter nothing is mounted on
+   * is ERROR_PATH_NOT_FOUND. */
+  w32_read_kept("E:\\c01\\kept.txt", 700, 5);
+  CHECK(w32_open_error("E:\\c00\\kept.txt") == 1921);
+  CHECK(w32_open_error("E:\\Loop1\\kept.txt") == 1921);
+  CHECK(w32_open_error("E:\\Loop1") == 1921);
+  CHECK(w32_open_error("E:\\Gone\\kept.txt") == 3);
+  CHECK(path_request("E:\\Loop1\\kept.txt", W32_F_STAT) == 1921);
+  /* GetFileAttributes names the link; FindFirstFile reports the tag in
+   * dwReserved0 (FIND_FIRST_EX: kernel32 copies reparse_tag there). */
+  CHECK((path_attributes("E:\\Junction") & 0x410) == 0x410);
+  CHECK((path_attributes("E:\\abs.txt") & 0x410) == 0x400);
+  CHECK((path_attributes("E:\\Loop1") & 0x410) == 0x410);
+  CHECK(!(path_attributes("E:\\Junction\\kept.txt") & 0x400));
+  struct ciuki_w32_file_info f = find_info("E:\\Junc*");
+  CHECK((f.attributes & 0x400) && f.reparse_tag == 0xA0000003u);
+  f = find_info("E:\\abs.t*"); CHECK((f.attributes & 0x400) && f.reparse_tag == 0xA000000Cu);
+  f = find_info("E:\\Odd"); CHECK((f.attributes & 0x400) && f.reparse_tag == 0x80000017u);
+  f = find_info("E:\\Junction\\kept*"); CHECK(!(f.attributes & 0x400) && !f.reparse_tag);
+  f = find_info("E:\\Junction\\*.txt"); CHECK(f.size_low == 700);  /* a search inside lists the target */
+  CHECK(w32_open_error("E:\\Odd\\x") == 50 || w32_open_error("E:\\Odd\\x") == 3);
+  /* FILE_FLAG_OPEN_REPARSE_POINT opens the link itself (with
+   * FILE_FLAG_BACKUP_SEMANTICS for a folder), even a loop; it is not
+   * written through. */
+  h = w32_open_flags("E:\\Junction", 0x80000000u, 3, 0x02200000u, &error); CHECK(!error && h);
+  CHECK((handle_info(h).attributes & 0x410) == 0x410); close_handle(h);
+  h = w32_open_flags("E:\\Loop1", 0x80000000u, 3, 0x02200000u, &error); CHECK(!error && h);
+  CHECK(handle_info(h).attributes & 0x400); close_handle(h);
+  h = w32_open_flags("E:\\abs.txt", 0x80000000u, 3, 0x00200000u, &error); CHECK(!error && h);
+  f = handle_info(h); CHECK((f.attributes & 0x400) && f.size_low != 700); close_handle(h);
+  h = w32_open_flags("E:\\abs.txt", 0x40000000u, 3, 0x00200000u, &error); CHECK(error == 5 && !h);
+  h = w32_open_flags("E:\\Target\\kept.txt", 0x80000000u, 3, 0x00200000u, &error); /* not a link: the file */
+  CHECK(!error && h && handle_info(h).size_low == 700); close_handle(h);
+  /* Access is checked at the target: C:\System stays closed to Win32 writes
+   * through E:\SysLink; a read-only target stays read-only. */
+  h = w32_open("E:\\SysLink\\x.dll", 0x40000000u, 2, &error); CHECK(error == 5 && !h);
+  CHECK(path_request("E:\\SysLink\\New", W32_F_MKDIR) == 5);
+  /* Writes through a junction land in the target. */
+  h = w32_open("E:\\Junction\\written.txt", 0x40000000u, 1, &error); CHECK(!error && h);
+  CHECK(!w32_write(h, far, 100)); close_handle(h);
+  CHECK(path_attributes("E:\\Target\\written.txt") & 0x20);
+  CHECK(!path_request("E:\\Junction\\written.txt", W32_F_DELETE));
+  CHECK(path_request("E:\\Target\\written.txt", W32_F_STAT) == 2);
+  /* The native API: open through links under /mnt/e, ELOOP, ENOENT, and
+   * call 98 CIUKI_FILE_INFO_LINK. */
+  CHECK(!native_read("/mnt/e/Junction/kept.txt", 700, 5));
+  CHECK(!native_read("/mnt/e/rel.txt", 700, 5));
+  CHECK(!native_read("/mnt/e/ToC/far.txt", 900, 9));
+  CHECK(!native_read("/mnt/e/c01/kept.txt", 700, 5));
+  CHECK(native_read("/mnt/e/c00/kept.txt", 0, 0) == -ELOOP);
+  CHECK(native_read("/mnt/e/Loop1/kept.txt", 0, 0) == -ELOOP);
+  CHECK(native_read("/mnt/e/Gone/kept.txt", 0, 0) == -ENOENT);
+  struct ciuki_file_link link;
+  CHECK(!native_link("/mnt/e/Junction", &link));
+  CHECK(link.tag == 0xA0000003u && link.kind == CIUKI_LINK_JUNCTION && link.flags == CIUKI_LINK_REACHABLE);
+  CHECK(!strcmp(link.target, "E:\\Target") && !strcmp(link.path, "/mnt/e/Target"));
+  CHECK(!native_link("/mnt/e/rel.txt", &link));
+  CHECK(link.tag == 0xA000000Cu && link.kind == CIUKI_LINK_SYMBOLIC &&
+        link.flags == (CIUKI_LINK_RELATIVE | CIUKI_LINK_REACHABLE));
+  CHECK(!strcmp(link.target, "Target\\kept.txt") && !strcmp(link.path, "/mnt/e/Target/kept.txt"));
+  CHECK(!native_link("/mnt/e/ToC", &link) && !strcmp(link.path, "/Fixture dir"));
+  CHECK(!native_link("/mnt/e/Gone", &link) && !(link.flags & CIUKI_LINK_REACHABLE) && !link.path[0]);
+  CHECK(!native_link("/mnt/e/Loop1", &link) && !(link.flags & CIUKI_LINK_REACHABLE));
+  CHECK(!native_link("/mnt/e/Odd", &link) && link.kind == CIUKI_LINK_OTHER && link.tag == 0x80000017u);
+  CHECK(native_link("/mnt/e/Target", &link) == -EINVAL);
+  CHECK(native_link("/mnt/e/Absent", &link) == -ENOENT);
+  puts("PASS fx-ntfsreparse native open through links, ELOOP after 63 reparse points, call 98 CIUKI_FILE_INFO_LINK");
+  /* Review L9 (EOPNOTSUPP on 25273361b): SetFileAttributes acts on the name
+   * itself (Microsoft Learn "Symbolic Link Effects on File Systems
+   * Functions"), an EFS file (fx-ntfsbeta's fixture under E:\Opaque), a
+   * junction or a symbolic link, so a read-only one can be made deletable;
+   * call 98 GET reports their times and size and SET changes their
+   * attributes and times, never opening their content. */
+  CHECK(!w32_attr("E:\\Opaque\\secret.doc", 0x21));
+  CHECK((path_attributes("E:\\Opaque\\secret.doc") & 0x4021) == 0x4021);
+  CHECK(path_request("E:\\Opaque\\secret.doc", W32_F_DELETE) == 5);
+  CHECK(!w32_attr("E:\\Opaque\\secret.doc", 0x20));
+  CHECK(!w32_attr("E:\\Junction", 0x01));
+  CHECK((path_attributes("E:\\Junction") & 0x411) == 0x411 && !(path_attributes("E:\\Target") & 0x01));
+  CHECK(!w32_attr("E:\\Junction", 0));
+  CHECK(!w32_attr("E:\\abs.txt", 0x21));
+  CHECK((path_attributes("E:\\abs.txt") & 0x401) == 0x401 && !(path_attributes("E:\\Target\\kept.txt") & 0x01));
+  CHECK(!w32_attr("E:\\abs.txt", 0x20));
+  static const char *const named[] = {"/mnt/e/Opaque/secret.doc", "/mnt/e/Junction", "/mnt/e/abs.txt"};
+  for (unsigned i = 0; i < 3; i++) {
+    struct ciuki_file_info fi;
+    CHECK(!info_get(named[i], &fi) && (fi.mask & CIUKI_FILE_INFO_MODIFIED) && (fi.mask & CIUKI_FILE_INFO_CREATED) &&
+          fi.modified > 946684800 && (!i || (fi.attributes & CIUKI_FILE_ATTRIBUTE_REPARSE_POINT)));
+    if (!i) CHECK(fi.file_size == 30000);
+    fi.modified = 946684800 + (int64_t)i * 86400; fi.attributes = CIUKI_ATTR_HIDDEN | (i == 1 ? CIUKI_ATTR_DIRECTORY : 0);
+    CHECK(!info_set(named[i], CIUKI_FILE_INFO_MODIFIED | CIUKI_FILE_INFO_ATTRIBUTES, fi));
+    CHECK(!info_get(named[i], &fi) && fi.modified == 946684800 + (int64_t)i * 86400 && (fi.attributes & CIUKI_ATTR_HIDDEN));
+    fi.attributes = i == 1 ? CIUKI_ATTR_DIRECTORY : CIUKI_ATTR_ARCHIVE;
+    CHECK(!info_set(named[i], CIUKI_FILE_INFO_ATTRIBUTES, fi));
+  }
+  struct ciuki_file_info kept; CHECK(!info_get("/mnt/e/Target/kept.txt", &kept) && kept.modified != 946684800 + 2 * 86400);
+  CHECK(!(path_attributes("E:\\Target") & 0x02));
+  puts("PASS fx-ntfsreparse review L9 SetFileAttributes and call 98 GET/SET of an EFS file, a junction and a symbolic link");
+  /* Review L10 (on 25273361b the whole folder was refused, 50): a folder with
+   * "Encrypt contents" (FILE_ATTRIBUTE_ENCRYPTED on a directory) is listed
+   * and entered, its plain files read; a file created inside is plain (a
+   * recorded deviation: Windows would encrypt it with the user's key). */
+  CHECK((path_attributes("E:\\Secret folder") & 0x4010) == 0x4010);
+  CHECK(find_info("E:\\Secret folder\\*.txt").size_low == 400);
+  w32_read_kept("E:\\Secret folder\\plain.txt", 400, 7);
+  h = w32_open("E:\\Secret folder\\new.txt", 0x40000000u, 1, &error); CHECK(!error && h);
+  CHECK(!w32_write(h, far, 50)); close_handle(h);
+  CHECK(!(path_attributes("E:\\Secret folder\\new.txt") & 0x4000));
+  CHECK(!native_read("/mnt/e/Secret folder/plain.txt", 400, 7));
+  puts("PASS fx-ntfsreparse review L10 a folder with Encrypt contents listed, entered and written");
+  /* MoveFile, DeleteFile and RemoveDirectory act on the link, never on its
+   * target. */
+  CHECK(!w32_move("E:\\rel.txt", "E:\\Moved link.txt"));
+  w32_read_kept("E:\\Moved link.txt", 700, 5);
+  CHECK(!path_request("E:\\abs.txt", W32_F_DELETE));
+  CHECK(path_request("E:\\Junction", W32_F_DELETE) == 5);
+  CHECK(!path_request("E:\\Junction", W32_F_RMDIR));
+  CHECK(path_request("E:\\Junction", W32_F_STAT) == 2);
+  CHECK(!path_request("E:\\Loop1", W32_F_RMDIR));
+  w32_read_kept("E:\\Target\\kept.txt", 700, 5);
+  w32_read_kept("C:\\Fixture dir\\far.txt", 900, 9);
+  puts("PASS fx-ntfsreparse Win32 CreateFile/FindFirstFile/GetFileAttributes/FILE_FLAG_OPEN_REPARSE_POINT/MoveFile/DeleteFile/RemoveDirectory through junctions and symbolic links");
+  CHECK(!vfs_detach(&vfs, 4)); CHECK(!ntfs.mounted);
+  return 0;
+}
+
 int main(int argc, char **argv)
 {
-  CHECK(argc == 3);
+  CHECK(argc == 3 || (argc == 4 && !strcmp(argv[3], "reparse")));
   ram = calloc(HOST_PAGES, PAGE_SIZE); CHECK(ram);
   controller.state = T_RUNNING; g_current = &controller; proc_init();
   CHECK(!fake_open(&disk[0], argv[1]) && !fake_open(&disk[1], argv[2]));
@@ -105,6 +322,7 @@ int main(int argc, char **argv)
   client->cwd = space->root; px_retain(client->cwd);
   client->cwd_retain = px_retain; client->cwd_release = px_release;
   CHECK(!ua_map_at(client->memory, BUF, BUF_BYTES, PROT_READ | PROT_WRITE, PROT_READ | PROT_WRITE, UA_ANON, 0));
+  if (argc == 4) return reparse_phase();
 
   /* CreateDirectory, CreateFile (CREATE_NEW), WriteFile in pieces. */
   CHECK(!path_request("E:\\Games", W32_F_MKDIR));
@@ -167,6 +385,59 @@ int main(int argc, char **argv)
   CHECK(!disk_request("E:\\", &disk_info));
   CHECK(!strcmp(disk_info.filesystem, "NTFS") && disk_info.cluster_bytes == 4096 &&
         (disk_info.free_low || disk_info.free_high) && disk_info.type == 3);
+  /* fx-ntfsbeta: $Volume's label (UTF-8 here) and the volume's FILE_* flags:
+   * case-preserved Unicode names, FILE_FILE_COMPRESSION, not read-only. */
+  CHECK(!strcmp(disk_info.label, "Ciuki Giochi \xc3\xa8") && disk_info.filesystem_flags == 0x16u);
+  /* fx-ntfsbeta round 2: SetVolumeLabel / LABEL on NTFS. The media label
+   * request (media_dev.c media_label: its checks, then label_apply, the code
+   * behind MEDIA_GET/SET_LABEL) through fs_ro to the NTFS write engine; the
+   * new label reaches GetVolumeInformation (W32_F_DISK) at once, in UTF-8
+   * with its case, up to 32 UTF-16 units (Microsoft's label command and
+   * SetVolumeLabelW; a character above U+FFFF counts two). The 160-byte
+   * record carries the whole label, the 32-byte one its first 11 bytes at
+   * a whole character. Fails on 1254b3c26 (no NTFS label writer: EROFS). */
+  {
+    static const char thirty_two[] = "Giochi \xc3\xa8 \xf0\x9f\x90\xb6 \xe6\x97\xa5\xe6\x9c\xac 0123456789abcdefg";
+    struct ciuki_media_label l = {.version = CIUKI_MEDIA_VERSION, .size = sizeof(l), .drive = 4};
+    CHECK(!label_apply(&vfs, &l, 0, 0, 0) && !l.flags && !strcmp(l.long_label, "Ciuki Giochi \xc3\xa8") &&
+          !strcmp(l.label, "Ciuki Gioch"));
+    CHECK(!label_apply(&vfs, &l, 0, thirty_two, -EINVAL) && !strcmp(l.long_label, thirty_two) && !strcmp(ntfs.volume_label, thirty_two));
+    CHECK(!disk_request("E:\\", &disk_info) && !strcmp(disk_info.label, thirty_two));
+    /* 33 units, a control character, broken UTF-8: EINVAL, the label stays. */
+    CHECK(label_apply(&vfs, &l, 0, "Giochi \xc3\xa8 \xf0\x9f\x90\xb6 \xe6\x97\xa5\xe6\x9c\xac 0123456789abcdefgh", -EINVAL) == -EINVAL);
+    CHECK(label_apply(&vfs, &l, 0, "tab\there", -EINVAL) == -EINVAL && label_apply(&vfs, &l, 0, "bad \xc3", -EINVAL) == -EINVAL);
+    CHECK(label_apply(&vfs, &l, 0, "\xed\xa0\x80", -EINVAL) == -EINVAL);   /* an encoded surrogate */
+    CHECK(!disk_request("E:\\", &disk_info) && !strcmp(disk_info.label, thirty_two));
+    /* Case is kept (FAT upper-cases); a label FAT also accepts goes to NTFS as typed. */
+    char padded[11]; CHECK(!media_label_encode("data disk", padded));
+    CHECK(!label_apply(&vfs, &l, padded, "data disk", 0) && !strcmp(ntfs.volume_label, "data disk"));
+    CHECK(!label_apply(&vfs, &l, 0, "", 0) && !ntfs.volume_label[0] && !l.long_label[0] && !l.label[0]);
+    CHECK(!disk_request("E:\\", &disk_info) && !disk_info.label[0]);
+    /* A read-only NTFS volume: GET says so, SET is EROFS. */
+    ntfs.writable = false;
+    l.flags = 0; CHECK(!label_apply(&vfs, &l, 0, 0, 0) && l.flags == CIUKI_MEDIA_LABEL_READ_ONLY);
+    CHECK(label_apply(&vfs, &l, 0, "nope", -EINVAL) == -EROFS);
+    ntfs.writable = true;
+    /* The request's checks: the 160-byte record sets long_label only with
+     * CIUKI_MEDIA_LABEL_LONG, which must be NUL-terminated; GET takes no flags;
+     * the 32-byte record is still accepted (then: no storage here). */
+    struct ciuki_media_label q = {.version = CIUKI_MEDIA_VERSION, .size = sizeof(q), .drive = 4, .flags = CIUKI_MEDIA_LABEL_LONG};
+    memset(q.long_label, 'x', sizeof(q.long_label));
+    CHECK(!ua_write(client->memory, USER2, &q, sizeof(q)));
+    CHECK(media_label(client, client->subject, NULL, MEDIA_SET_LABEL, USER2, sizeof(q)) == -EINVAL);
+    CHECK(media_label(client, client->subject, NULL, MEDIA_GET_LABEL, USER2, sizeof(q)) == -EINVAL);
+    q.long_label[127] = 0; CHECK(!ua_write(client->memory, USER2, &q, sizeof(q)));
+    CHECK(media_label(client, client->subject, NULL, MEDIA_SET_LABEL, USER2, sizeof(q)) == -ENOENT);
+    q.flags = 4; CHECK(!ua_write(client->memory, USER2, &q, sizeof(q)));
+    CHECK(media_label(client, client->subject, NULL, MEDIA_SET_LABEL, USER2, sizeof(q)) == -EINVAL);
+    q.flags = 0; q.size = CIUKI_MEDIA_LABEL_V1_SIZE; CHECK(!ua_write(client->memory, USER2, &q, CIUKI_MEDIA_LABEL_V1_SIZE));
+    CHECK(media_label(client, client->subject, NULL, MEDIA_GET_LABEL, USER2, CIUKI_MEDIA_LABEL_V1_SIZE) == -ENOENT);
+    CHECK(media_label(client, client->subject, NULL, MEDIA_GET_LABEL, USER2, 96) == -EINVAL);
+    /* The label the caller checks with ntfs-3g's ntfslabel. */
+    CHECK(!label_apply(&vfs, &l, 0, "CiukiOS \xf0\x9f\x90\xb6 Giochi \xc3\xa8", -EINVAL));
+    puts("PASS fx-ntfsbeta round 2 Win32 NTFS SetVolumeLabel: 32 UTF-16 units, case, refusals, read-only, v1/v2 records");
+  }
+  puts("PASS fx-ntfsbeta Win32 NTFS volume label and filesystem flags");
   /* Read back through Win32 before unmounting. */
   h = w32_open("E:\\Games\\Half-Life Demo\\config settings.cfg", 0x80000000u, 3, &error); CHECK(!error && h);
   struct ciuki_w32_file_args r = {.action = W32_F_READ, .handle = h, .buffer = BUF, .bytes = 4096, .low = 100000, .flags = 0x10000};
@@ -332,6 +603,45 @@ int main(int argc, char **argv)
     close_handle(ch); CHECK(!path_request("C:\\round4.txt", W32_F_DELETE));
     CHECK(compressed_size("E:\\missing.bin", &error) == 0 && error == 2);
     puts("PASS fx-ntfswrite round 4 Win32 FSCTL_GET/SET_COMPRESSION, FILE_ATTRIBUTE_COMPRESSED/SPARSE_FILE, GetCompressedFileSize");
+  }
+  /* fx-ntfsbeta round 2: an EFS-encrypted file, a directory junction and a
+   * file symbolic link, as Windows 2000/XP leave them (the caller's fixture:
+   * the EFS flag 0x4000, IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK).
+   * Listed with FILE_ATTRIBUTE_ENCRYPTED / _REPARSE_POINT and never opened
+   * for their content, they are renamed with MoveFile and deleted with
+   * DeleteFile (the file, the symbolic link, not its target) and
+   * RemoveDirectory (the junction, its target kept), as Windows does without
+   * the key or the target (Microsoft Learn: RemoveDirectoryW removes a
+   * junction; DeleteFileW deletes a symbolic link, not its target). Fails on
+   * 1254b3c26: every name operation stopped at the entry the NTFS library
+   * does not open. */
+  {
+    CHECK(path_attributes("E:\\Opaque\\secret.doc") & 0x4000);
+    CHECK((path_attributes("E:\\Opaque\\Junction") & 0x410) == 0x410);
+    CHECK((path_attributes("E:\\Opaque\\link.txt") & 0x410) == 0x400);
+    CHECK(find_attributes("E:\\Opaque\\Junc*") & 0x400);
+    uint32_t refused = 0;
+    CHECK(!w32_open("E:\\Opaque\\secret.doc", 0x80000000u, 3, &refused) && refused);   /* its content: no key */
+    CHECK(!w32_move("E:\\Opaque\\secret.doc", "E:\\Opaque\\Target\\Renamed secret.doc"));
+    CHECK(!w32_move("E:\\Opaque\\link.txt", "E:\\Opaque\\Renamed link.txt"));
+    CHECK(!w32_move("E:\\Opaque\\Junction", "E:\\Opaque\\Renamed Junction"));
+    CHECK(path_request("E:\\Opaque\\secret.doc", W32_F_STAT) == 2 && path_request("E:\\Opaque\\Junction", W32_F_STAT) == 2);
+    CHECK(path_attributes("E:\\Opaque\\Target\\Renamed secret.doc") & 0x4000);
+    CHECK((path_attributes("E:\\Opaque\\Renamed Junction") & 0x410) == 0x410);
+    CHECK((path_attributes("E:\\Opaque\\Renamed link.txt") & 0x410) == 0x400);
+    /* A name that exists is ERROR_ALREADY_EXISTS for MoveFile, the entry found without opening it. */
+    CHECK(w32_move("E:\\Opaque\\Target\\kept.txt", "E:\\Opaque\\Renamed link.txt") == 183);
+    CHECK(path_request("E:\\Opaque\\Renamed Junction", W32_F_DELETE) == 5);   /* DeleteFile on a folder */
+    CHECK(!path_request("E:\\Opaque\\Target\\Renamed secret.doc", W32_F_DELETE));
+    CHECK(!path_request("E:\\Opaque\\Renamed link.txt", W32_F_DELETE));
+    CHECK(!path_request("E:\\Opaque\\Renamed Junction", W32_F_RMDIR));
+    CHECK(path_request("E:\\Opaque\\Renamed Junction", W32_F_STAT) == 2);
+    /* The targets are untouched. */
+    uint32_t kh = w32_open("E:\\Opaque\\Target\\kept.txt", 0x80000000u, 3, &refused); CHECK(!refused && kh);
+    CHECK(handle_info(kh).size_low == 700); close_handle(kh);
+    CHECK(!path_request("E:\\Opaque\\Target\\kept.txt", W32_F_DELETE) && !path_request("E:\\Opaque\\Target", W32_F_RMDIR));
+    CHECK(!path_request("E:\\Opaque", W32_F_RMDIR));
+    puts("PASS fx-ntfsbeta round 2 Win32 EFS file, junction and symbolic link: attributes, MoveFile, DeleteFile, RemoveDirectory");
   }
   /* fx-gap61 w32r4: a watch of the drive signals when its volume goes away
    * (eject, media change, unmount), like every watch of that letter. */

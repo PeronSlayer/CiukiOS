@@ -100,7 +100,7 @@ int radeon_kms_ddx_ioctl(int fd, unsigned long command, void *argument)
     if (bytes && !argument) return -22;
     if (command == DRM_IOCTL_RADEON_GEM_MMAP) {
         const struct drm_radeon_gem_mmap *q = argument;
-        if (q->offset || !q->size) return -22; /* only complete BO mappings */
+        if (q->offset || !q->size) return -22; /* only complete BO mappings, page-rounded storage */
         /* Reserve bookkeeping before a successful ioctl can publish an
          * offset. A cached record may be reused only while unmapped. */
         for (unsigned int i = 0; i < DDX_MAPS; i++) {
@@ -177,7 +177,10 @@ static void *map_view(int fd, unsigned int handle, unsigned long long offset, si
             *error = -16;
             return NULL;
         }
-        if (!maps[i].view.pixels || bytes != maps[i].view.bytes) {
+        /* GEM storage is rounded to pages; libdrm retains its requested
+         * subpage object size. Require exactly the same page extent,
+         * retaining the original length for unmap identity below. */
+        if (!maps[i].view.pixels || bytes > maps[i].view.bytes || maps[i].view.bytes - bytes >= 4096) {
             linuxdrm_bo_vunmap(file, &maps[i].view);
             *error = -22;
             return NULL;

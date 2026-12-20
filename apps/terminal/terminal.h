@@ -3,6 +3,9 @@
 #define CIUKI_TERMINAL_H
 #include "../libdeskui/deskui.h"
 #include "../files/model.h"
+/* fx-ntfsbeta round 2: a whole volume label with its NUL (an NTFS label of
+ * 32 UTF-16 units is up to 96 UTF-8 bytes; abi.h CIUKI_MEDIA_LABEL_TEXT). */
+#define TERM_LABEL 128
 #include <time.h>
 #define TERM_HISTORY 200
 #define TERM_SCROLLBACK 1000
@@ -65,7 +68,7 @@ struct term_host {
     /* G27 (AX-17), all optional: the DOS attribute bits of a path (R=1 H=2 S=4 A=0x20), the volume
      * label of a drive (0 = A:), and a drive's capacity and free bytes. */
     int (*attributes)(void *, const char *path, uint32_t attributes);
-    int (*label_get)(void *, unsigned drive, char out[33]);
+    int (*label_get)(void *, unsigned drive, char out[TERM_LABEL]); /* fx-ntfsbeta round 2: the whole label */
     int (*label_set)(void *, unsigned drive, const char *label);
     int (*space)(void *, unsigned drive, uint64_t *total, uint64_t *free_bytes);
     /* fx-bc-dospipe (AX-17), optional: a DOS program (.EXE/.COM) runs in the

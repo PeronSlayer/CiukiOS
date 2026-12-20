@@ -1,0 +1,65 @@
+--- a/drivers/gpu/drm/radeon/radeon_test.c
++++ b/drivers/gpu/drm/radeon/radeon_test.c
+@@ -239,6 +239,16 @@
+ 		break;
+ 	}
+ 
++	/* A complete sweep keeps each GTT object pinned/reserved so the next
++	 * allocation tests another aperture range. Retire that successful sweep
++	 * too; error cleanup above already cleared its object pointers. */
++	for (i = 0; i < n; i++) {
++		if (!gtt_obj[i])
++			continue;
++		radeon_bo_unpin(gtt_obj[i]);
++		radeon_bo_unreserve(gtt_obj[i]);
++		radeon_bo_unref(&gtt_obj[i]);
++	}
+ 	radeon_bo_unpin(vram_obj);
+ out_unres:
+ 	radeon_bo_unreserve(vram_obj);
+--- a/drivers/gpu/drm/radeon/radeon_benchmark.c
++++ b/drivers/gpu/drm/radeon/radeon_benchmark.c
+@@ -91,6 +91,7 @@
+ 	struct radeon_bo *sobj = NULL;
+ 	uint64_t saddr, daddr;
+ 	int r, n;
++	bool source_pinned = false, dest_pinned = false;
+ 	int time;
+ 
+ 	n = RADEON_BENCHMARK_ITERATIONS;
+@@ -102,6 +103,7 @@
+ 	if (unlikely(r != 0))
+ 		goto out_cleanup;
+ 	r = radeon_bo_pin(sobj, sdomain, &saddr);
++	source_pinned = !r;
+ 	radeon_bo_unreserve(sobj);
+ 	if (r) {
+ 		goto out_cleanup;
+@@ -114,6 +116,7 @@
+ 	if (unlikely(r != 0))
+ 		goto out_cleanup;
+ 	r = radeon_bo_pin(dobj, ddomain, &daddr);
++	dest_pinned = !r;
+ 	radeon_bo_unreserve(dobj);
+ 	if (r) {
+ 		goto out_cleanup;
+@@ -145,7 +148,8 @@
+ 	if (sobj) {
+ 		r = radeon_bo_reserve(sobj, false);
+ 		if (likely(r == 0)) {
+-			radeon_bo_unpin(sobj);
++			if (source_pinned)
++				radeon_bo_unpin(sobj);
+ 			radeon_bo_unreserve(sobj);
+ 		}
+ 		radeon_bo_unref(&sobj);
+@@ -153,7 +157,8 @@
+ 	if (dobj) {
+ 		r = radeon_bo_reserve(dobj, false);
+ 		if (likely(r == 0)) {
+-			radeon_bo_unpin(dobj);
++			if (dest_pinned)
++				radeon_bo_unpin(dobj);
+ 			radeon_bo_unreserve(dobj);
+ 		}
+ 		radeon_bo_unref(&dobj);

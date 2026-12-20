@@ -33,7 +33,9 @@ int rb_server_init(struct rb_server *s,const struct rb_storage *storage,struct w
     if(!s||!account)return -EINVAL;memset(s,0,sizeof(*s));struct rb_authority a;
     int e=rb_kernel_init(&s->kernel,&a);if(e)return e;s->kernel.account=account;s->kernel.context=context;
     for(unsigned i=0;i<RB_LINK_MAX;i++)s->clients[i].fd=-1;
-    return rb_init(&s->broker,&a,storage,win32);
+    e=rb_init(&s->broker,&a,storage,win32);
+    if(!e) { rb_kernel_ndp_init(&s->kernel,&s->driver_store);s->broker.ndp=&s->driver_store; }
+    return e;
 }
 static int answer(struct rb_server *s,struct rb_client *c,int status,const uint8_t *body,size_t n)
 {

@@ -1277,11 +1277,12 @@ int nv_mesa_render_control_ref(struct nv_mesa_render *r, uint32_t command, void 
 
 int nv_mesa_wait_vblank(struct nv_mesa *nv, struct nv_mesa_vblank *w, int poll)
 {
-    if (nv && nv->port.pm_sleep) return nv->port.lost ? -EIO : -EBUSY;
+    /* fx-gpunv review r1 finding 4: transient refusals are -EAGAIN (nv_mesa.h) */
+    if (nv && nv->port.pm_sleep) return nv->port.lost ? -EIO : -EAGAIN;
     if (!nv || !w || (poll != 1 && poll != 2)) return -EINVAL;
     struct ciuki_nv_port *p = &nv->port;
     if (p->lost) return -EIO;
-    if (!nv->client || !p->dev || ((p->scanout || p->display_files) && !nv->borrowed)) return -EBUSY;
+    if (!nv->client || !p->dev || ((p->scanout || p->display_files) && !nv->borrowed)) return -EAGAIN;
     if (w->type & _DRM_VBLANK_EVENT) return -EINVAL;
     union drm_wait_vblank u;
     memset(&u, 0, sizeof(u));
@@ -1291,8 +1292,9 @@ int nv_mesa_wait_vblank(struct nv_mesa *nv, struct nv_mesa_vblank *w, int poll)
     p->vblank_poll = poll;
     int ret = drm_wait_vblank(p->dev, &u, nv->client);
     p->vblank_poll = 0;
-    if (ret == -EAGAIN) {
+    if (ret == -EAGAIN) {   /* kms.c DRM_WAIT_ON at poll 1: the target lies ahead */
         *w = (struct nv_mesa_vblank){(uint32_t)u.request.type & ~(uint32_t)_DRM_VBLANK_NEXTONMISS, u.request.sequence, 0, 0};
+        ret = NV_MESA_VBLANK_PENDING;
     } else {
         *w = (struct nv_mesa_vblank){(uint32_t)u.reply.type, u.reply.sequence, (uint32_t)u.reply.tval_sec,
                                      (uint32_t)u.reply.tval_usec};

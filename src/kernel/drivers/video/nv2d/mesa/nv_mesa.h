@@ -318,12 +318,19 @@ int nv_mesa_render_control_ref(struct nv_mesa_render *, uint32_t command, void *
 /* fx-gpunv A9: CIUKI_DRM_WAIT_VBLANK of the lease holder's WGL client (abi.h
  * ciuki_drm_wait_vblank, the same four words): Linux v3.3 drm_irq.c
  * drm_wait_vblank on the client's file. The caller sleeps outside the
- * presenter section between calls: poll 1 checks once and answers -EAGAIN
- * while the target lies ahead, with type/sequence rewritten to the absolute
- * target (RELATIVE and NEXTONMISS consumed) for the next call; poll 2 is
- * the caller's 3 s bound (DRM_WAIT_ON's -EBUSY, the reply filled). Every
- * other answer is upstream's with the union copied back (_IOWR). EVENT is
- * refused (-EINVAL): the WGL client has no DRM file to read. */
+ * presenter section between calls: poll 1 checks once and answers
+ * NV_MESA_VBLANK_PENDING while the target lies ahead, with type/sequence
+ * rewritten to the absolute target (RELATIVE and NEXTONMISS consumed) for
+ * the next call; poll 2 is the caller's 3 s bound (DRM_WAIT_ON's -EBUSY,
+ * the reply filled). fx-gpunv review r1 finding 4: a state that refuses the
+ * wait for now (the device in Stand by, the scanout lent to a full-screen
+ * owner, the client's DRM file not open yet) answers -EAGAIN at once, never
+ * -EBUSY, so the client fails that frame only and keeps its swap control
+ * (-EBUSY withdraws it: sdk/gallium/frontend.c vblank_wait,
+ * sdk/mesa/dri_platform.c drmWaitVBlank). Every other answer is upstream's
+ * with the union copied back (_IOWR). EVENT is refused (-EINVAL): the WGL
+ * client has no DRM file to read. */
+#define NV_MESA_VBLANK_PENDING 1
 struct nv_mesa_vblank { uint32_t type, sequence, tval_sec, tval_usec; };
 int nv_mesa_wait_vblank(struct nv_mesa *, struct nv_mesa_vblank *, int poll);
 /* Back to front (DRI2 SWAP) and front to the leased scanout (PRESENT), both

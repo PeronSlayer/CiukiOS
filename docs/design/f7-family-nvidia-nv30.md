@@ -3426,7 +3426,7 @@ step and answers `-ERESTARTSYS` when the condition is false; upstream's
 adapter releases the reservation, yields 1 ms (`render3d_host.yield`) and
 retries. After 3 s the attempt is `restart` 2, which answers the timeout
 (`-EBUSY`) at once. Without the host clock and yield the answer is
-`-EOPNOTSUPP`.
+`-EOPNOTSUPP`. A device held for Stand by answers `-EAGAIN` (34.5).
 
 Routing: the NV30 lease holder's file is a render-minor client (nouveau61 has
 no `.authenticate`), and v6.1 refuses `WAIT_VBLANK` to render files
@@ -3571,7 +3571,8 @@ chapter 24 "Configuring Device Settings" (Power Management: Stand by).
   (`linuxdrm_quarantine_by_owner(dev, "power-resume")`), marks itself lost
   and keeps every claim and its backing, as after any loss of this owner.
   A failed suspend after the proof (a PCI fault) does the same
-  (`"power-suspend"`).
+  (`"power-suspend"`). Since review r1 both paths first turn
+  bus mastering off and set Interrupt Disable on the function (34.2).
 - A function without a PCI PM capability (the port does not assume every
   board has one; no capability dump of a target board is recorded yet)
   sleeps in D0 as on Linux: `pci_set_power_state`
@@ -3619,7 +3620,8 @@ layer gains `linuxdrm_device_hold_views` and the dispatch suspend
   `native_suspend`. Linux keeps clients across sleep; here a client's
   access while the device is held would fault outside the layer (the shared
   `k_fault` path answers a held device with `SIGSEGV`), so the kept path
-  is offered only without clients. Decision D11 (report).
+  is offered only without clients. Decision D11, accepted by the lead for
+  the beta (34.4).
 
 **33.4 Evidence (host).** `tests/host/nv30_port_test.c` (the real module
 on the GPU model, which now has a PM capability at 0x60, no memory decode
@@ -3645,3 +3647,139 @@ a second cycle); seven `PM_MUTANTS` in `test_nv30_port.py`.
 (preconditions before the proof, a PMCSR write fault). Hardware: pending
 (the T23 and the desktop twins have no NV30/NV40 board; an NV34/NV43/C61
 machine is needed).
+
+## 34. fx-gpunv review r1 fixes (2026-12-20)
+
+The review of the round after the restart and of round A6
+(`build/codex/evidence/gpunv-review-r1.md`) found one High, two Medium and
+three Low items. Primary sources for this section: Linux v6.1.100
+`include/uapi/linux/pci_regs.h` (`PCI_COMMAND_MASTER` 0x4,
+`PCI_COMMAND_INTX_DISABLE` 0x400), `drivers/pci/pci.c` (`pci_intx`,
+`pci_clear_master`), `drivers/gpu/drm/drm_vblank.c`
+(`drm_wait_vblank_ioctl`), `nouveau_chan.c:407-418` and
+`nouveau_drm.c:1183-1198` (vendored,
+https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/?h=v6.1.100);
+Linux v3.3 `nouveau_object.c:829-832` and `nouveau_mem.c:436-442`
+(vendored); PCI Local Bus Specification 2.3, Command register bit 10
+(Interrupt Disable); PCI Bus Power Management Interface Specification 1.2,
+5.4.1 (configuration space stays accessible in D3hot).
+
+**34.1 UMA ownership through the shared rule (High 1).** The IGP proof of
+32.2 and of f7-family-nvidia-nv04-nv20.md ("UMA ownership") was nv2d's own
+(`nv2d_uma_stolen`): the E820 conflict, a PCI BAR loop and the alias check,
+but no memory-manager check and no registry claim, so the PC Card port's
+allocator, whose window minimum is the start of the largest E820 gap
+(`pcp_min_mem`, exactly an unlisted top-of-memory base), could place a
+CardBus window over the IGP's memory. It is replaced by the one rule every
+family uses (gpu-platform-complete.md section 29): `nv2d/adapter.c`
+`uma_owned` keeps nouveau's size reading (host bridge 0:0.1 for
+NV1A/NV1F, PFB `0x10020c` for C51/C61/C67/C68), derives the base as before
+(`engine.c` `nv2d_uma_base`: the end of the highest RAM/ACPI/NVS entry
+below 4 GiB, on a MiB, the interval ending at or below 4 GiB), then asks
+`display_stolen_memory` (`linuxdrm/stolen_kernel.c`, exported to
+NVIDIA.CKM through `ciuki/display_driver.h`). That answer applies the
+E820 rule (`stolen_rule.h`), asks the PMM for every managed page
+(`pmm_owned`), refuses a cacheable kernel alias (`cached_alias`) and an
+assigned memory BAR inside (`pci_bar`), and claims the range in the
+resource registry for the boot (`RES_MMIO "stolen-memory"`): a reload of
+the same range reuses the claim, another range is `other_range_claimed`,
+a live claim inside is `claimed`. The record keeps its form
+(`[accel] driver=nv2d uma=owned|refused ... proof=`); `proof=` is now the
+shared class (`top_of_memory`, `e820_reserved`, `reserved_to_top`) or
+reason, or the derivation's own refusal (`uma_size_invalid`,
+`uma_map_absent`, `uma_map_invalid`, `uma_top_unaligned`, `uma_above_4g`).
+The earlier `uma_e820_conflict`, `uma_bar_conflict` and `uma_cached_alias`
+reasons are gone. Linux reads only the size and relies on the firmware's
+reservation; CiukiOS proves it, as for radeon's IGPs.
+
+**34.2 Containment after a failed power transition (Medium 3).** A failed
+resume, or a suspend that faults after the owner's proof, used to
+quarantine the layer device and mark the owner lost while the function
+kept bus mastering on and its interrupt line live (the dispatch stopped,
+so a shared level-triggered line could stay asserted). Both owners now
+contain the function first: one Command write clears Bus Master (bit 2,
+Linux `pci_clear_master`) and sets Interrupt Disable (bit 10, as
+`pci_intx(dev, 0)` writes it), under the bound-owner identity check, with
+the value read back (`nv2d/mesa_pci.h` `nv2d_pci_contain`: `-EIO` when
+bus mastering does not read back off, `-ENODEV` when the function is not
+the bound owner). Configuration space answers in D3hot, so the write works
+in whatever state the failure left. The 6.1 owner (`nouveau61_platform.c`
+`pm_contain`, before `linuxdrm_quarantine_by_owner` on both paths) records
+`[3d] nouveau61 power phase=suspend|resume result=%d lost=1 contain=%d
+command=%04x`; the v3.3 owner (`mesa_platform.c` `pm_contain`, on
+`native_suspend_serialized`'s and `native_resume_serialized`'s `-EIO`
+paths) records `[3d] nouveau-v3.3 power lost contain=%d command=%04x`.
+After an unverified disable the owner keeps counting the function as a
+possible bus master. Linux leaves a failed device to the PM core; this is
+CiukiOS's own containment requirement. A function older than PCI 2.3
+hardwires bit 10 to 0; the read-back records it.
+
+**34.3 Render clients are isolated at the API level only (Medium 2).** The
+render minor of both ports (fx-drmrender for nouveau61, the v3.3 render
+minor of f7-family-nvidia-nv04-nv20.md) lets a render file name only what
+it owns: no present, mode set, scanout or master ioctl, no other file's
+handle, a channel per file. The GPU is not isolated: NV04-NV2x channels
+get a VRAM ctxdma over `[0, fb_available_size)` (v3.3
+`nouveau_object.c:829-832`, `nouveau_mem.c:436-442`), and the NV30/NV40
+6.1 port builds the same pre-Tesla ctxdma over `[0, ram_user)`
+(`nouveau_chan.c:414-418`, `NV_DMA_V0_TARGET_VRAM`) on one shared GPU
+address space (the NV04/NV41/NV44 MMU). A render client's push buffer can
+therefore read and write the scanout and another client's buffers by
+offset. Linux v6.1 behaves the same (`DRM_RENDER_ALLOW` on the pre-NV50
+nouveau ioctls); CiukiOS adds no mitigation (it would need command-stream
+validation of every method that names an offset, which neither Linux nor
+the Windows 9x drivers of these boards do). Lead acceptance for the beta:
+pending (review r1 report, decision needed).
+
+**34.4 Recorded decisions (Low 6).**
+
+- **D10 (lead, 2026-12-20, directive "Round A6").** Native publication of
+  multi-head, rotated and non-origin scanouts moves to a common display
+  directive after the ISO. `ciuki_nv_display_target` keeps publishing one
+  front at origin (nouveau-ddx-port.md); this supersedes the "stays open"
+  wording there and in f7-family-nvidia-nv04-nv20.md.
+- **D11 (lead, 2026-12-20, directive "Review r1 fixes and integration
+  merge").** For the beta, a GL (render3d) client open at Stand by loses
+  its device, as Direct3D programs lose theirs on Windows: the cycle takes
+  the stop path (33.3, "GL clients"), the client's context answers device
+  lost and the program recreates it. A client-retaining cycle is not
+  planned for the beta.
+
+**34.5 Vblank answers (Low 4).** `-EBUSY` now means only the 3 s timeout
+(v3.3 `DRM_WAIT_ON`, v6.1 `wait_event_interruptible_timeout` at the last
+attempt), the answer the Gallium frontend (`sdk/gallium/frontend.c`
+`vblank_wait`) and classic Mesa (`sdk/mesa/dri_platform.c`
+`drmWaitVBlank`) take as "the interrupt does not deliver" and withdraw
+swap control for. Transient conditions answer `-EAGAIN`, a failure of that
+frame only: on the 6.1 port a layer device held for Stand by
+(`linuxdrm_wait_vblank` checks `held` before every route, with the request
+untouched); on the v3.3 port the device asleep, the borrowed client or
+device not there yet, and a presenter still busy at the 3 s bound. The
+restart between attempts is an internal value (`LINUXDRM_VBLANK_PENDING`,
+`NV_MESA_VBLANK_PENDING`), so it can no longer be confused with a
+transient `-EAGAIN`; at the last attempt it becomes the timeout.
+
+**34.6 Host evidence.** `nv2d_test.c` (`nv2d_uma_base` and the shared rule
+on nForce, nForce2 and C51 maps: each class, firmware types inside,
+the derivation refusals); `nv2d_adapter_test.c` (the bind through
+`display_stolen_memory`: 2048 PMM questions for 8 MiB, one claim, a PC Card
+claim inside refused, the claim kept by stop and reused by a restart,
+`uma_top_unaligned`, `uma_map_absent`, `e820_firmware`, `pmm_owned`,
+`cached_alias`, `pci_bar`, an I/O and an unset BAR ignored, `claimed`,
+`other_range_claimed`); `linuxdrm_kernel_test.c` built with
+`drivers/pcmcia/kernel_platform.c` (a 512 MiB nForce2 map: `pcp_min_mem`
+is the proved base, the range is free before the claim and busy up to its
+end after it, a PC Card claim inside is refused, a reload reuses the
+claim); `nv2d_nv61_platform_test.c` (`resume_fail`, `restore_fail` and
+the new `suspend_fail`: bus mastering off, Interrupt Disable set, the
+record, the owner lost and quarantined) with two `NV61_POWER_MUTANTS`
+that drop `pm_contain`; `nvvieux_display_test.c --sleep-fault` (the v3.3
+owner's refused D3hot: contained, lost); `linuxdrm_round3_test.c`,
+`linuxdrm_kms_test.c`, `linuxdrm_adapter_test.c` (a held device answers
+`-EAGAIN` at both attempts, nothing copied back, no clock advance);
+`mesa_nouveau_kernel_test.c` (`-EAGAIN` while a drawable is not borrowed
+and while suspended); `mesa_nouveau_wgl_kernel_test.c` (a presenter busy
+through the 3 s bound: the swap presents, swap control stays offered and
+the next swap waits). Hardware: pending (an nForce2 or C51 machine with a
+CardBus bridge for 34.1; a board that fails its resume is not producible on
+demand).

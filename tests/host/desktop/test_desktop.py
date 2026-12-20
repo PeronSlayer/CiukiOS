@@ -677,7 +677,9 @@ class DesktopTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 if areatest_only:
                     for record in ("PASS atfix areatest launch", "PASS fx-areafix1 console programs",
-                                   "PASS fx-areafix-life2 Close on exit", "PASS fx-isoclean gfxdemo:"):
+                                   "PASS fx-areafix-life2 Close on exit", "PASS fx-isoclean gfxdemo:",
+                                   "PASS fx-areafix display required:", "PASS fx-areafix resident Files:",
+                                   "PASS fx-areafix cleanup under a user's session:"):
                         self.assertIn(record, result.stdout)
                 else:
                     self.assertIn("PASS fx-u13stfiles production pointer preparation:", result.stdout)
@@ -791,6 +793,9 @@ class DesktopTests(unittest.TestCase):
             self.assertIn("PASS atfix areatest launch", areatest.stdout)
             self.assertIn("PASS fx-areafix1 console programs", areatest.stdout)
             self.assertIn("PASS fx-areafix-life2 Close on exit", areatest.stdout)
+            self.assertIn("PASS fx-areafix display required:", areatest.stdout)
+            self.assertIn("PASS fx-areafix resident Files:", areatest.stdout)
+            self.assertIn("PASS fx-areafix cleanup under a user's session:", areatest.stdout)
             print(areatest.stdout, end="")
             opened = subprocess.run([str(binary), "--fglock-selftest-open"], env=env, capture_output=True, text=True, timeout=30)
             self.assertEqual(opened.returncode, 0, opened.stdout + opened.stderr)

@@ -28,6 +28,18 @@
 #include "src/kernel/drivers/video/linuxdrm/adapter.h"
 #include "src/kernel/drivers/video/linuxdrm/kernel.h"
 #include "src/kernel/drivers/video/historical/dma_pool.h"
+#include <ciuki/power_source.h>
+#include "src/kernel/drivers/video/linuxdrm/stolen_rule.h"
+#include <ciuki/registry.h>
+#include <ciuki/display_driver.h>   /* fx-gpunv review r1: display_stolen_memory (linuxdrm/stolen_kernel.c) */
+#ifdef LDK_TEST_PCMCIA
+/* The second (i686) build links the PC Card port's kernel platform
+ * (drivers/pcmcia/kernel_platform.c) for its pcp_space_busy, the CardBus
+ * window allocator's view of the system's memory space. */
+#include "src/kernel/drivers/pcmcia/platform.h"
+struct task;
+struct task *g_current;   /* the port's only data reference the fixture does not define otherwise */
+#endif
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); exit(1); } } while (0)
 
@@ -104,9 +116,64 @@ void ledger_move(uint32_t phys, uint32_t pages, enum mm_owner from, enum mm_owne
     else if (from == MM_DMA && to == MM_KERNEL) releases_dma += pages;
     else CHECK(0);
 }
+/* fx-radeonops round after the final round: stolen_memory asks for an
+ * uncached-only range; the DMA runs ask for write-back (0). */
+static unsigned stolen_alias_calls; static bool stolen_alias_refuse;
 bool vmm_cache_alias_ok(uint32_t physical, uint32_t bytes, uint32_t flags)
-{ (void)bytes; CHECK(!flags); return !(alias_refuse && physical == (uint32_t)alias_refuse); }
+{
+    if (flags == (PTE_PCD | PTE_PWT)) { stolen_alias_calls++; return !stolen_alias_refuse; }
+    (void)bytes; CHECK(!flags); return !(alias_refuse && physical == (uint32_t)alias_refuse);
+}
+/* The boot map and the memory manager's page answer (pmm.c pmm_is_reserved). */
+struct ciuki_boot_info g_boot;
+static uint32_t pmm_lent_page = UINT32_MAX; static unsigned reserved_questions;
+bool pmm_is_reserved(uint32_t phys) { reserved_questions++; return phys != pmm_lent_page; }
 uint32_t vmm_kernel_pte(uint32_t va) { (void)va; CHECK(0); return 0; }
+/* Review r2 finding 1: the resource registry (core/registry.c claim: an
+ * overlap with a live claim of the same type is refused) and the PCI
+ * inventory with its sized BARs, as stolen_memory and pcp_space_busy read
+ * them. */
+#define FAKE_RES 8
+static struct resource fake_res[FAKE_RES];
+static unsigned fake_nres;
+int registry_claim(enum res_type type, uint32_t start, uint32_t end, const char *owner, bool share)
+{
+    CHECK(!share && end > start && owner);
+    for (unsigned i = 0; i < fake_nres; i++)
+        if (fake_res[i].type == type && fake_res[i].state != RS_RELEASED && start < fake_res[i].end &&
+            fake_res[i].start < end) return -EINVAL;
+    CHECK(fake_nres < FAKE_RES);
+    fake_res[fake_nres] = (struct resource){.type = type, .start = start, .end = end, .owner = owner,
+                                            .generation = 1, .state = RS_CLAIMED};
+    return (int)fake_nres++;
+}
+unsigned registry_count(void) { return fake_nres; }
+const struct resource *registry_get(unsigned i) { return i < fake_nres ? &fake_res[i] : NULL; }
+static struct pci_func fake_pci[2];
+static uint32_t fake_bar_bytes[2][6], fake_bar_flags[2][6];
+static unsigned fake_npci;
+unsigned pci_count(void) { return fake_npci; }
+const struct pci_func *pci_get(unsigned i) { return i < fake_npci ? &fake_pci[i] : NULL; }
+uint32_t pci_bar_bytes(const struct pci_func *f, unsigned bar)
+{
+    unsigned i = (unsigned)(f - fake_pci);
+    CHECK(i < fake_npci && bar < PCI_BAR_SLOTS);
+    return bar < 6 ? fake_bar_bytes[i][bar] : 0;
+}
+uint32_t pci_bar_flags(const struct pci_func *f, unsigned bar)
+{
+    unsigned i = (unsigned)(f - fake_pci);
+    CHECK(i < fake_npci && bar < PCI_BAR_SLOTS);
+    return bar < 6 ? fake_bar_flags[i][bar] : 0;
+}
+void display_test_stolen_reset(void);
+static void stolen_reset(void)
+{
+    display_test_stolen_reset();
+    memset(fake_res, 0, sizeof(fake_res)); fake_nres = 0;
+    memset(fake_pci, 0, sizeof(fake_pci)); memset(fake_bar_bytes, 0, sizeof(fake_bar_bytes));
+    memset(fake_bar_flags, 0, sizeof(fake_bar_flags)); fake_npci = 0;
+}
 int mm_pin(struct mm_pin *pin)
 {
     CHECK(pin->generation == 1 && pin->pages && pin->alignment == 4096 && pin->direction == MM_PIN_BIDIRECTIONAL);
@@ -308,6 +375,10 @@ void klog(const char *fmt, ...)
 }
 int udelay(uint32_t us) { (void)us; return 0; }
 void kpreempt_point(void) { }
+/* fx-radeonops final round: the kernel's power-source record
+ * (core/power_source.c power_source_snapshot, a cache copy). */
+static struct power_source_snapshot power_record;
+void power_source_snapshot(struct power_source_snapshot *out) { *out = power_record; }
 int linuxdrm_init(const struct linuxdrm_platform *p)
 {
     inits++;
@@ -366,6 +437,207 @@ static void reset(void)
 }
 static unsigned pool_used(void) { unsigned n = 0; for (unsigned i = 0; i < POOL_PAGES; i++) n += used[i]; return n; }
 
+/* fx-radeonops round after the final round (lead decision 2026-12-19,
+ * row 4): the integrated frame buffer rule (stolen_rule.h) on E820 maps of
+ * the kind IGP laptops report, then the kernel hook over g_boot. */
+#define MIB (1024u * 1024u)
+static const struct ciuki_e820 igp_reserved[] = {   /* 256 MiB, 32 MiB UMA listed reserved */
+    {0, 0x9fc00, 1, 1}, {0x9fc00, 0x400, 2, 1}, {0xe0000, 0x20000, 2, 1},
+    {0x100000, 0x0dff0000 - 0x100000, 1, 1}, {0x0dff0000, 0xf000, 3, 1}, {0x0dfff000, 0x1000, 4, 1},
+    {0x0e000000, 32 * MIB, 2, 1}, {0xfec00000, 0x1000, 2, 1}, {0xfee00000, 0x1000, 2, 1}, {0xffb80000, 0x480000, 2, 1},
+};
+static const struct ciuki_e820 igp_unlisted[] = {   /* the same machine, the UMA range left out */
+    {0, 0x9fc00, 1, 1}, {0x9fc00, 0x400, 2, 1}, {0xe0000, 0x20000, 2, 1},
+    {0x100000, 0x0dff0000 - 0x100000, 1, 1}, {0x0dff0000, 0xf000, 3, 1}, {0x0dfff000, 0x1000, 4, 1},
+    {0xfec00000, 0x1000, 2, 1}, {0xffb80000, 0x480000, 2, 1},
+};
+static const struct ciuki_e820 igp_partial[] = {    /* 16 MiB reserved, the rest beyond the top */
+    {0x100000, 0x0dff0000 - 0x100000, 1, 1}, {0x0dff0000, 0x10000, 3, 1}, {0x0e000000, 16 * MIB, 2, 1},
+};
+static const struct ciuki_e820 igp_overlap[] = {    /* RAM listed over the UMA, a reserved entry on top */
+    {0x100000, 0x10000000 - 0x100000, 1, 1}, {0x0e000000, 32 * MIB, 2, 1},
+};
+static const struct ciuki_e820 igp_hole[] = {       /* an unlisted hole below other RAM */
+    {0x100000, 0x0c000000 - 0x100000, 1, 1}, {0x0e000000, 32 * MIB, 1, 1},
+};
+static const struct ciuki_e820 igp_island[] = {     /* a reserved island below more RAM (review r2 finding 2) */
+    {0x100000, 0x08000000 - 0x100000, 1, 1}, {0x08000000, 0x100000, 2, 1}, {0x08100000, 0x07f00000, 1, 1},
+};
+static const struct ciuki_e820 igp_high[] = {       /* 1 GiB, 32 MiB UMA above the PMM's 768 MiB */
+    {0x100000, 0x3e000000 - 0x100000, 1, 1}, {0x3e000000, 32 * MIB, 2, 1},
+};
+static void expect_rule(const struct ciuki_e820 *map, uint32_t count, uint64_t base, uint64_t bytes, int answer,
+                        const char *reason)
+{
+    const char *why = NULL;
+    CHECK(linuxdrm_stolen_rule(map, count, base, bytes, &why) == answer);
+    CHECK(why && !strcmp(why, reason));
+}
+#define N(m) ((uint32_t)(sizeof(m) / sizeof((m)[0])))
+static void test_stolen_memory(const struct linuxdrm_platform *p)
+{
+    expect_rule(igp_reserved, N(igp_reserved), 0x0e000000u, 32 * MIB, 0, "e820_reserved");
+    expect_rule(igp_unlisted, N(igp_unlisted), 0x0e000000u, 32 * MIB, 0, "top_of_memory");
+    expect_rule(igp_partial, N(igp_partial), 0x0e000000u, 32 * MIB, 0, "reserved_to_top");
+    expect_rule(igp_overlap, N(igp_overlap), 0x0e000000u, 32 * MIB, 0, "e820_reserved");
+    expect_rule(igp_high, N(igp_high), 0x3e000000u, 32 * MIB, 0, "e820_reserved");
+    /* ACPI 6.5 section 15: undefined types (9-11, 13-0xEFFFFFFF) count as
+     * AddressRangeReserved; disabled, persistent, 8 and the OEM-defined 12
+     * and 0xF0000000-0xFFFFFFFF do not. Entry 6 of igp_reserved is the UMA. */
+    static const uint32_t as_reserved[] = {9, 11, 13, 0xefffffffu};
+    static const uint32_t not_reserved[] = {5, 6, 7, 8, 12, 0xf0000000u, 0xffffffffu};
+    struct ciuki_e820 typed[N(igp_reserved)];
+    memcpy(typed, igp_reserved, sizeof(typed));
+    for (unsigned i = 0; i < N(as_reserved); i++) {
+        typed[6].type = as_reserved[i];
+        expect_rule(typed, N(typed), 0x0e000000u, 32 * MIB, 0, "e820_reserved");
+    }
+    for (unsigned i = 0; i < N(not_reserved); i++) {
+        typed[6].type = not_reserved[i];
+        expect_rule(typed, N(typed), 0x0e000000u, 32 * MIB, -1, "e820_firmware");
+    }
+    /* Non-matching maps and ranges: the NB_TOM range over RAM, over ACPI
+     * data/NVS, over a hole, partly over RAM next to its reserved part. */
+    expect_rule(igp_reserved, N(igp_reserved), 0x0a000000u, 32 * MIB, -1, "e820_ram");
+    expect_rule(igp_reserved, N(igp_reserved), 0x0c000000u, 32 * MIB, -1, "e820_firmware");
+    expect_rule(igp_unlisted, N(igp_unlisted), 0x0dff0000u, 32 * MIB, -1, "e820_firmware");
+    expect_rule(igp_reserved, N(igp_reserved), 0x0dfff000u, 0x1000u + 32 * MIB, -1, "e820_firmware");
+    expect_rule(igp_hole, N(igp_hole), 0x0c000000u, 32 * MIB, -1, "below_memory_top");
+    expect_rule(igp_hole, N(igp_hole), 0x0c000000u, 48 * MIB, -1, "e820_hole");
+    expect_rule(igp_overlap, N(igp_overlap), 0x0d000000u, 48 * MIB, -1, "e820_ram");
+    /* Above the top of memory only right after it: the PCI window is not RAM. */
+    expect_rule(igp_reserved, N(igp_reserved), 0xfec00000u, 0x2000u, -1, "detached_from_memory");
+    expect_rule(igp_unlisted, N(igp_unlisted), 0x0f000000u, 16 * MIB, -1, "detached_from_memory");
+    expect_rule(igp_reserved, N(igp_reserved), 0x10000000u, 16 * MIB, 0, "top_of_memory");
+    /* Review r2 finding 2: a stolen range is the top of memory, reserved or
+     * not: an IOAPIC page, the BIOS ROM (a bogus NB_TOM) and a reserved
+     * island below more RAM are refused; reserved ranges that chain from
+     * the top of memory stay accepted. */
+    expect_rule(igp_reserved, N(igp_reserved), 0xfec00000u, 0x1000u, -1, "detached_from_memory");
+    expect_rule(igp_reserved, N(igp_reserved), 0xfff80000u, 0x80000u, -1, "detached_from_memory");
+    expect_rule(igp_island, N(igp_island), 0x08000000u, 0x100000u, -1, "below_memory_top");
+    expect_rule(igp_reserved, N(igp_reserved), 0x0f000000u, 16 * MIB, 0, "e820_reserved");
+    expect_rule(igp_reserved, N(igp_reserved), 0x0e000800u, 32 * MIB, -1, "unaligned");
+    expect_rule(igp_reserved, N(igp_reserved), 0x0e000000u, 0, -1, "unaligned");
+    expect_rule(igp_reserved, N(igp_reserved), 0x9f000u, 0x1000u, -1, "below_1mib");
+    expect_rule(igp_reserved, N(igp_reserved), 0xfffff000u, 0x2000u, -1, "above_4gib");
+    expect_rule(igp_reserved, 0, 0x0e000000u, 32 * MIB, -1, "no_e820");
+    expect_rule(NULL, 5, 0x0e000000u, 32 * MIB, -1, "no_e820");
+    /* The kernel hook: the boot map, then every managed page, then the
+     * alias, then the PCI BARs, then the registry claim. */
+    CHECK(p->stolen_memory);
+    stolen_reset();
+    memcpy(g_boot.e820, igp_reserved, sizeof(igp_reserved)); g_boot.e820_count = N(igp_reserved);
+    const char *why = NULL;
+    reserved_questions = stolen_alias_calls = 0;
+    CHECK(p->stolen_memory(p->ctx, 0x0e000000u, 32 * MIB, &why) == 0 && !strcmp(why, "e820_reserved"));
+    CHECK(reserved_questions == 32 * MIB / 4096u && stolen_alias_calls == 1);
+    /* Review r2 finding 1: the accepted range is the registry's for the boot. */
+    CHECK(fake_nres == 1 && fake_res[0].type == RES_MMIO && fake_res[0].start == 0x0e000000u &&
+          fake_res[0].end == 0x10000000u && fake_res[0].state == RS_CLAIMED &&
+          !strcmp(fake_res[0].owner, "stolen-memory"));
+    CHECK(p->stolen_memory(p->ctx, 0x0a000000u, 32 * MIB, &why) == -EACCES && !strcmp(why, "e820_ram"));
+    CHECK(reserved_questions == 32 * MIB / 4096u && stolen_alias_calls == 1);   /* the map refused first */
+    pmm_lent_page = 0x0e7ff000u;
+    CHECK(p->stolen_memory(p->ctx, 0x0e000000u, 32 * MIB, &why) == -EACCES && !strcmp(why, "pmm_owned"));
+    CHECK(stolen_alias_calls == 1);
+    pmm_lent_page = UINT32_MAX; stolen_alias_refuse = true;
+    CHECK(p->stolen_memory(p->ctx, 0x0e000000u, 32 * MIB, &why) == -EACCES && !strcmp(why, "cached_alias"));
+    stolen_alias_refuse = false;
+    CHECK(p->stolen_memory(p->ctx, 0x0e000000u, 32 * MIB, &why) == 0 && fake_nres == 1);   /* a reload reuses it */
+    /* Another range in the same boot is refused while the first is held. */
+    memcpy(g_boot.e820, igp_high, sizeof(igp_high)); g_boot.e820_count = N(igp_high);
+    CHECK(p->stolen_memory(p->ctx, 0x3e000000u, 32 * MIB, &why) == -EBUSY && !strcmp(why, "other_range_claimed"));
+    CHECK(fake_nres == 1);
+    /* Above PMM_MAX_PAGES the memory manager manages nothing to ask about. */
+    stolen_reset();
+    reserved_questions = 0;
+    CHECK(p->stolen_memory(p->ctx, 0x3e000000u, 32 * MIB, &why) == 0 && reserved_questions == 0);
+    /* A count beyond the table's capacity reads the table only. */
+    g_boot.e820_count = 1000;
+    CHECK(p->stolen_memory(p->ctx, 0x3e000000u, 32 * MIB, &why) == 0);
+    g_boot.e820_count = 0;
+    CHECK(p->stolen_memory(p->ctx, 0x0e000000u, 32 * MIB, &why) == -EACCES && !strcmp(why, "no_e820"));
+    /* Review r2 finding 1: a live claim of another owner inside the range
+     * (a CardBus window allocated before the load) refuses it, and so does
+     * an assigned PCI memory BAR inside it; BARs elsewhere do not. */
+    stolen_reset();
+    memcpy(g_boot.e820, igp_unlisted, sizeof(igp_unlisted)); g_boot.e820_count = N(igp_unlisted);
+    CHECK(registry_claim(RES_MMIO, 0x0f000000u, 0x0f001000u, "pccard", false) == 0);
+    CHECK(p->stolen_memory(p->ctx, 0x0e000000u, 32 * MIB, &why) == -EBUSY && !strcmp(why, "claimed"));
+    CHECK(fake_nres == 1);
+    stolen_reset();
+    fake_npci = 2;
+    fake_pci[0] = (struct pci_func){.vendor = 0x1002, .device = 0x4137, .bar = {0xe8000008u, 0, 0xf4000000u}};
+    fake_bar_bytes[0][0] = 128 * MIB; fake_bar_flags[0][0] = PCI_RES_MEM | PCI_RES_PREFETCH;
+    fake_bar_bytes[0][2] = 0x10000; fake_bar_flags[0][2] = PCI_RES_MEM;
+    fake_pci[1] = (struct pci_func){.vendor = 0x104c, .device = 0xac56, .bar = {0x0f800004u, 0}};
+    fake_bar_bytes[1][0] = 0x1000; fake_bar_flags[1][0] = PCI_RES_MEM | PCI_RES_MEM_64;
+    CHECK(p->stolen_memory(p->ctx, 0x0e000000u, 32 * MIB, &why) == -EACCES && !strcmp(why, "pci_bar"));
+    CHECK(fake_nres == 0);
+    fake_bar_flags[1][0] |= PCI_RES_UNSET;
+    CHECK(p->stolen_memory(p->ctx, 0x0e000000u, 32 * MIB, &why) == 0 && !strcmp(why, "top_of_memory"));
+    CHECK(fake_nres == 1 && fake_res[0].start == 0x0e000000u && fake_res[0].end == 0x10000000u);
+#ifdef LDK_TEST_PCMCIA
+    /* The PC Card port's allocator: the unlisted gap above the top of
+     * memory is free address space until the claim, busy after it (the
+     * CardBus minimum PCIBIOS_MIN_MEM is that gap's start). */
+    fake_npci = 0;
+    g_boot.kernel_start = 0x100000u; g_boot.kernel_end = 0x400000u;
+    uint64_t next = 0;
+    CHECK(pcp_space_busy(PCP_SPACE_MEM, 0x0e000000u, 0x0e000000u, &next) && next == 0x10000000u);
+    CHECK(pcp_space_busy(PCP_SPACE_MEM, 0x0f000000u, 0x0f000fffu, &next) && next == 0x10000000u);
+    stolen_reset();
+    CHECK(!pcp_space_busy(PCP_SPACE_MEM, 0x0e000000u, 0x0e000000u, &next));
+    CHECK(!pcp_space_busy(PCP_SPACE_MEM, 0x0f000000u, 0x0f000fffu, &next));
+    printf("linuxdrm kernel platform (review r2 finding 1, i686 with drivers/pcmcia/kernel_platform.c): an accepted "
+           "top-of-memory stolen range is busy for pcp_space_busy, free without the claim PASS\n");
+    /* fx-gpunv review r1 finding 1 (the review's PC Card allocator case):
+     * an nForce2 board with 512 MiB whose firmware gives the CPU 448 MiB
+     * (RAM, then ACPI data and NVS at its top) and leaves the IGP's 32 MiB
+     * unlisted above it, the range nv2d/adapter.c derives (top of memory)
+     * and hands to display_stolen_memory. The CardBus window minimum
+     * (pcp_min_mem, Linux's PCIBIOS_MIN_MEM: the start of the largest E820
+     * gap) is exactly the UMA base; once the shared answer accepted and
+     * claimed the range, the allocator sees it busy to its end, and a
+     * second claim inside it (a CardBus window) is refused. */
+    static const struct ciuki_e820 nforce2[] = {
+        {.base = 0, .length = 0x9fc00, .type = CBI_E820_RAM}, {.base = 0x9fc00, .length = 0x400, .type = 2},
+        {.base = 0xf0000, .length = 0x10000, .type = 2},
+        {.base = 0x100000, .length = 0x1bef0000, .type = CBI_E820_RAM},
+        {.base = 0x1bff0000, .length = 0x8000, .type = 3}, {.base = 0x1bff8000, .length = 0x8000, .type = 4},
+        {.base = 0xfec00000, .length = 0x1000, .type = 2}, {.base = 0xfee00000, .length = 0x1000, .type = 2},
+        {.base = 0xffff0000, .length = 0x10000, .type = 2},
+    };
+    stolen_reset();
+    memset(&g_boot, 0, sizeof(g_boot));
+    memcpy(g_boot.e820, nforce2, sizeof(nforce2)); g_boot.e820_count = N(nforce2);
+    g_boot.kernel_start = 0x100000u; g_boot.kernel_end = 0x400000u;
+    CHECK(pcp_min_mem() == 0x1c000000u);
+    CHECK(!pcp_space_busy(PCP_SPACE_MEM, 0x1c000000u, 0x1c000fffu, &next));   /* before: the window lands on the UMA */
+    CHECK(display_stolen_memory(0x1c000000u, 32 * MIB, &why) == 0 && !strcmp(why, "top_of_memory"));
+    CHECK(fake_nres == 1 && fake_res[0].start == 0x1c000000u && fake_res[0].end == 0x1e000000u &&
+          !strcmp(fake_res[0].owner, "stolen-memory"));
+    CHECK(pcp_space_busy(PCP_SPACE_MEM, 0x1c000000u, 0x1c000fffu, &next) && next == 0x1e000000u);
+    CHECK(pcp_space_busy(PCP_SPACE_MEM, 0x1dfff000u, 0x1dffffffu, &next) && next == 0x1e000000u);
+    CHECK(registry_claim(RES_MMIO, 0x1d000000u, 0x1d001000u, "pccard", false) < 0);
+    CHECK(display_stolen_memory(0x1c000000u, 32 * MIB, &why) == 0 && fake_nres == 1);   /* the 2D owner's reload */
+    CHECK(display_stolen_memory(0x1c000000u, 16 * MIB, &why) == -EBUSY && !strcmp(why, "other_range_claimed"));
+    printf("linuxdrm kernel platform (fx-gpunv review r1 finding 1, i686 with drivers/pcmcia/kernel_platform.c): "
+           "the nForce2 top-of-memory UMA at the CardBus minimum (pcp_min_mem 0x1c000000) is claimed by "
+           "display_stolen_memory, busy for pcp_space_busy, a window inside refused, the reload reuses the claim, "
+           "another range refused PASS\n");
+#endif
+    stolen_reset();
+    memset(&g_boot, 0, sizeof(g_boot));
+    printf("linuxdrm kernel platform (fx-radeonops row 4): stolen_memory over the boot E820 map (reserved, top of "
+           "memory, reserved to top, reserved over RAM; RAM, ACPI, hole, detached from memory, unaligned, below 1 MiB, "
+           "above 4 GiB, no map refused; ACPI-undefined types 9-11/13-0xEFFFFFFF as reserved, 5-8, OEM 12 and "
+           "0xF0000000+ refused; top of memory required: IOAPIC page, BIOS ROM, reserved island below RAM "
+           "refused), every managed page asked of the PMM, an uncached-only alias required, an assigned PCI BAR "
+           "inside refused, the range claimed in the registry for the boot (reload reuses it, another range and "
+           "a live claim inside refused) PASS\n");
+}
 int main(void)
 {
     /* Initialisation: a refused linuxdrm_init installs nothing and may be
@@ -761,6 +1033,25 @@ int main(void)
         CHECK(wst.phys_wc_pairs == 0 && wst.phys_wc_refused == 1);
         cpu_pat = true; phys_wc_answer = 0;
     }
+    /* fx-radeonops final round: power_supply_is_system_supplied (Linux 6.1
+     * power_supply_core.c) from the power-source record: no active provider
+     * or an unknown line is Linux's no-supply answer (1); ACPI or APM AC
+     * off-line 0, on-line 1; APM's backup line counts as supplied (1). */
+    CHECK(p->power_supplied);
+    power_record = (struct power_source_snapshot){0};
+    CHECK(p->power_supplied(p->ctx) == 1);
+    power_record.active = true; power_record.provider = POWER_SOURCE_ACPI;
+    power_record.status.ac = 0; CHECK(p->power_supplied(p->ctx) == 0);
+    power_record.status.ac = 1; CHECK(p->power_supplied(p->ctx) == 1);
+    power_record.status.ac = POWER_SOURCE_UNKNOWN; CHECK(p->power_supplied(p->ctx) == 1);
+    power_record.provider = POWER_SOURCE_APM;
+    power_record.status.ac = 0; CHECK(p->power_supplied(p->ctx) == 0);
+    power_record.status.ac = 2; CHECK(p->power_supplied(p->ctx) == 1);
+    power_record.active = false; power_record.status.ac = 0; CHECK(p->power_supplied(p->ctx) == 1);
+    power_record = (struct power_source_snapshot){0};
+    test_stolen_memory(p);
+    printf("linuxdrm kernel platform (fx-radeonops): power_supplied from the power-source record (no provider or "
+           "unknown 1, AC off-line 0, on-line 1, APM backup 1) PASS\n");
     printf("linuxdrm kernel platform (fx-i915 round 9): user_pin/user_unpin/user_plain on the live process's long-lived "
            "pins (not live, no process, past 4 GiB, the core's error), the memory core's notifier forwarded under the "
            "reservation only while watched (invalidate, release at destroy), pat_enabled from the kernel's PAT, "

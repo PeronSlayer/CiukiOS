@@ -24,6 +24,41 @@ static inline int nv2d_pci_master_command(int enabled)
     irq_restore(f);
     return e;
 }
+/* fx-gpunv review r1 finding 3 (2026-12-20): fault containment of the
+ * bound owner after a failed power transition (a resume that did not
+ * complete, a suspend that faulted after the owner's proof). One Command
+ * write turns bus mastering off (bit 2, Linux pci_clear_master) and sets
+ * Interrupt Disable (bit 10, PCI_COMMAND_INTX_DISABLE 0x400 of Linux
+ * include/uapi/linux/pci_regs.h, as pci_intx(dev, 0) writes it; PCI Local
+ * Bus 2.3 and later), so a half-initialised function neither masters the
+ * bus nor asserts INTx on a line it may share once its handler stops
+ * running. Configuration space still answers in D3hot (PCI Bus Power
+ * Management Interface 1.2, 5.4.1), so this works in every state the
+ * failure can leave. Linux leaves the function to the PM core; this is a
+ * CiukiOS containment requirement. 0 when bus mastering reads back off;
+ * *command is the read-back (bit 10 reads 0 on a function before PCI 2.3,
+ * which hardwires it: the caller records it). */
+static inline int nv2d_pci_contain(uint16_t *command)
+{
+    *command = 0xffffu;
+    const struct pci_func *p = display_driver_owner();
+    if (!p) return -ENODEV;
+    uint32_t f = irq_save();
+    uint32_t address = inl(0xcf8);
+    outl(0xcf8, 0x80000000u | (uint32_t)p->bus << 16 | (uint32_t)p->dev << 11 | (uint32_t)p->fn << 8);
+    bool bound = inl(0xcfc) == ((uint32_t)p->device << 16 | p->vendor);
+    outl(0xcf8, 0x80000004u | (uint32_t)p->bus << 16 | (uint32_t)p->dev << 11 | (uint32_t)p->fn << 8);
+    uint16_t old = bound ? cpu_inw(0xcfc) : 0xffffu;
+    int e = !bound ? -ENODEV : old == 0xffffu ? -EIO : 0;
+    if (!e) {
+        cpu_outw(0xcfc, (uint16_t)((old & ~4u) | 0x400u));
+        *command = cpu_inw(0xcfc);
+        if (*command == 0xffffu || (*command & 4u)) e = -EIO;
+    }
+    outl(0xcf8, address);
+    irq_restore(f);
+    return e;
+}
 /* PCI configuration mechanism #1, with the global CF8/CFC pair protected
  * against interrupt users. The registry supplies identities, not writable
  * address authority for arbitrary functions. Original nForce detection may

@@ -2573,7 +2573,11 @@ void desk_shell_media_labels(struct desktop *d,const struct ciuki_media_volume v
     struct desk_box previous=d->sh.tooltip==4 ? tooltip_box(d) : (struct desk_box){0};
     int changed=0;
     for (unsigned i=3;i<26;i++) {
-        char label[33]; snprintf(label,sizeof(label),"%.32s",volumes[i].label);
+        /* fx-ntfsbeta round 2: the whole label (long_label; an NTFS label
+         * has up to 32 characters, 96 UTF-8 bytes). */
+        char label[CIUKI_MEDIA_LABEL_TEXT];
+        snprintf(label,sizeof(label),"%.*s",(int)sizeof(volumes[i].long_label)-1,
+                 volumes[i].long_label[0] ? volumes[i].long_label : volumes[i].label);
         if (strcmp(label,d->sh.media_labels[i])) { strcpy(d->sh.media_labels[i],label); changed=1; }
     }
     if (changed && d->sh.tooltip==4) { damage(d,previous); damage(d,tooltip_box(d)); }
@@ -6942,9 +6946,10 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
         desk_folder_prompt_paint(d,content,clip); return;
     case DESK_INTERNAL_AUTOPLAY: {
         struct desk_autoplay *a=&d->sh.autoplay;
-        char title[96];
-        snprintf(title,sizeof(title),"%.32s (%c:)",a->content.inf.label[0] ? a->content.inf.label :
-                 a->active.label[0] ? a->active.label : _("Removable media"),'A'+a->active.drive);
+        /* fx-ntfsbeta round 2: the volume's whole label (long_label). */
+        char title[CIUKI_MEDIA_LABEL_TEXT+16];
+        snprintf(title,sizeof(title),"%.*s (%c:)",(int)sizeof(a->active.long_label)-1,a->content.inf.label[0] ? a->content.inf.label :
+                 a->active.long_label[0] ? a->active.long_label : a->active.label[0] ? a->active.label : _("Removable media"),'A'+a->active.drive);
         if (a->content.cd_audio) snprintf(title,sizeof(title),"%s",_("Audio CD"));
         /* fx-exeicons: the medium's AUTORUN.INF icon= (Microsoft, "Autorun.inf Entries"). */
         char root[8]="/";
@@ -9216,7 +9221,9 @@ static int census_kind(int kind)
 }
 /* One entry of a menu as the user opens it: built into a private copy (the
  * open menus are untouched), one row "label\ticon\taction\targ\tflags\t
- * hash16\thash32\tclass" (class own, generic or document). Returns the entry count, or -errno. */
+ * hash16\thash32\tclass\tsource" (class own, generic or document; source,
+ * fx-areafix, the hash of a shortcut's icon location or 0). Returns the
+ * entry count, or -errno. */
 int desk_shell_areatest_menu(struct desktop *d, int kind, unsigned index, char *out, size_t cap)
 {
     static struct sh_menu census;
@@ -9252,8 +9259,19 @@ int desk_shell_areatest_menu(struct desktop *d, int kind, unsigned index, char *
     char label[sizeof(it->label)]; size_t n=0;
     for (const char *p=it->label;*p && n+1<sizeof(label);p++) if (*p!='&' || p[1]=='&') label[n++]=*p=='\t' ? ' ' : *p;
     label[n]=0;
-    int w=snprintf(out,cap,"%s\t%s\t%u\t%d\t%u\t%08x\t%08x\t%s",label,it->icon ? it->icon : it->file_icon ? it->file_icon : "-",
-                   (unsigned)it->action,(int)it->arg,(unsigned)it->flags,(unsigned)hash[0],(unsigned)hash[1],cls);
+    /* fx-areafix item 6: where a shortcut's picture comes from (its
+     * IconLocation, else its target's own icon: Microsoft, Shell Links,
+     * "Shortcut icons"), as FNV-1a of "<file>,<index>" (0: none known). Two
+     * shortcuts to one program show one picture on Windows 98 too. */
+    uint32_t source=0; char location[DU_FILE_ICON_PATH+16];
+    if (it->file_icon && du_file_icon_location(it->file_icon,location,sizeof(location))==1) {
+        source=2166136261u;
+        for (const char *p=location;*p;p++) { source^=(uint8_t)*p; source*=16777619u; }
+        if (!source) source=1;
+    }
+    int w=snprintf(out,cap,"%s\t%s\t%u\t%d\t%u\t%08x\t%08x\t%s\t%08x",label,it->icon ? it->icon : it->file_icon ? it->file_icon : "-",
+                   (unsigned)it->action,(int)it->arg,(unsigned)it->flags,(unsigned)hash[0],(unsigned)hash[1],cls,(unsigned)source);
+    if (w>=9 && (size_t)w>=cap && (size_t)(w-9)<cap) { w-=9; out[w]=0; }   /* no room for the source: the row without it */
     if (w<0 || (size_t)w>=cap) return -ENAMETOOLONG;
     return census.count;
 }

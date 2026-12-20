@@ -7,6 +7,7 @@
 #include <ciuki/kernel.h>
 #include <ciuki/swdib.h>
 #include "../../src/kernel/drivers/video/nv2d/nv2d.h"
+#include "../../src/kernel/drivers/video/linuxdrm/stolen_rule.h"   /* fx-gpunv review r1: the shared rule */
 
 #include "nv2d_fixture.h"
 static void lent_stop(void);
@@ -471,7 +472,18 @@ static void resident_surfaces(uint16_t id)
     assert(!engine.ops.stop(&engine));
 }
 /* fx-gpunv A3: the IGP memory size as the original drivers read it and the
- * E820 top-of-memory proof (engine.c nv2d_uma_bytes, nv2d_uma_stolen). */
+ * derived base (engine.c nv2d_uma_bytes, nv2d_uma_base); fx-gpunv review r1
+ * finding 1: the ownership answer over those maps is the shared rule
+ * (linuxdrm/stolen_rule.h, the E820 part of display_stolen_memory), so the
+ * derived interval is checked against it with its reasons. */
+static void shared(const struct ciuki_e820 *map, unsigned count, uint32_t bytes, int answer, const char *reason)
+{
+    uint32_t base;
+    const char *why;
+    assert(!nv2d_uma_base(bytes,map,count,&base,&why) && !strcmp(why,"top_derived"));
+    why=NULL;
+    assert(linuxdrm_stolen_rule(map,count,base,bytes,&why)==answer && why && !strcmp(why,reason));
+}
 static void uma_proof(void)
 {
     assert(nv2d_uma_sized(0x01a0) && nv2d_uma_sized(0x01f0) && nv2d_uma_sized(0x0240) && nv2d_uma_sized(0x03d0) &&
@@ -492,33 +504,47 @@ static void uma_proof(void)
     map[1]=(struct ciuki_e820){0x1fff0000,0x8000,3,0};
     map[2]=(struct ciuki_e820){0x1fff8000,0x8000,4,0};
     map[3]=(struct ciuki_e820){0xfec00000,0x01400000,2,0};
-    assert(!nv2d_uma_stolen(32u<<20,map,4,&base,&proof) && base==0x20000000u && !strcmp(proof,"top_of_memory"));
+    assert(!nv2d_uma_base(32u<<20,map,4,&base,&proof) && base==0x20000000u && !strcmp(proof,"top_derived"));
+    shared(map,4,32u<<20,0,"top_of_memory");
     /* The firmware's reserved entry over it */
     map[3]=(struct ciuki_e820){0x20000000,0x02000000,2,0};
-    assert(!nv2d_uma_stolen(32u<<20,map,4,&base,&proof) && base==0x20000000u && !strcmp(proof,"e820_reserved"));
+    assert(!nv2d_uma_base(32u<<20,map,4,&base,&proof) && base==0x20000000u);
+    shared(map,4,32u<<20,0,"e820_reserved");
     /* Larger than the reserved entry: the rest is the hole above it */
-    assert(!nv2d_uma_stolen(64u<<20,map,4,&base,&proof) && !strcmp(proof,"e820_reserved"));
-    /* Non-matching: an unusable (5) entry or RAM above it, an unaligned
-     * top, past 4 GiB, no map, a wrapped entry, a size that is no MiB */
+    shared(map,4,64u<<20,0,"reserved_to_top");
+    /* The shared rule's refusals over the derived interval: an unusable (5)
+     * or persistent (7) entry inside it; the derivation does not look at
+     * them (a 16 MiB interval ends where that entry begins and is the top). */
     map[3]=(struct ciuki_e820){0x20800000,0x100000,5,0};
-    assert(nv2d_uma_stolen(32u<<20,map,4,&base,&proof)==-EBUSY && !base && !strcmp(proof,"uma_e820_conflict"));
+    assert(!nv2d_uma_base(32u<<20,map,4,&base,&proof) && base==0x20000000u);
+    shared(map,4,32u<<20,-1,"e820_firmware");
     map[3]=(struct ciuki_e820){0x21000000,0x100000,7,0};
-    assert(nv2d_uma_stolen(32u<<20,map,4,&base,&proof)==-EBUSY);
-    assert(!nv2d_uma_stolen(16u<<20,map,4,&base,&proof));            /* ends where that entry begins */
+    shared(map,4,32u<<20,-1,"e820_firmware");
+    shared(map,4,16u<<20,0,"top_of_memory");
+    /* The derivation's own refusals: an unaligned top, past 4 GiB, no map,
+     * a wrapped entry, a size that is no MiB */
     map[2].length=0x7000;
-    assert(nv2d_uma_stolen(32u<<20,map,3,&base,&proof)==-ERANGE && !strcmp(proof,"uma_top_unaligned"));
+    assert(nv2d_uma_base(32u<<20,map,3,&base,&proof)==-ERANGE && !base && !strcmp(proof,"uma_top_unaligned"));
     map[2].length=0x8000;
     map[0]=(struct ciuki_e820){0x100000,0xffe00000u,1,0};
-    assert(nv2d_uma_stolen(32u<<20,map,1,&base,&proof)==-ERANGE && !strcmp(proof,"uma_above_4g"));
+    assert(nv2d_uma_base(32u<<20,map,1,&base,&proof)==-ERANGE && !strcmp(proof,"uma_above_4g"));
     map[0]=(struct ciuki_e820){0x100000,0x1fef0000,1,0};
     map[3]=(struct ciuki_e820){0x100000000ull,0x40000000,1,0};       /* RAM above 4 GiB: not the top */
-    assert(!nv2d_uma_stolen(32u<<20,map,4,&base,&proof) && base==0x20000000u);
-    assert(nv2d_uma_stolen(32u<<20,map,0,&base,&proof)==-ENOENT && !strcmp(proof,"uma_map_absent"));
+    assert(!nv2d_uma_base(32u<<20,map,4,&base,&proof) && base==0x20000000u);
+    shared(map,4,32u<<20,0,"top_of_memory");
+    assert(nv2d_uma_base(32u<<20,map,0,&base,&proof)==-ENOENT && !strcmp(proof,"uma_map_absent"));
     map[3]=(struct ciuki_e820){0xffffffffffff0000ull,0x20000,2,0};
-    assert(nv2d_uma_stolen(32u<<20,map,4,&base,&proof)==-EINVAL && !strcmp(proof,"uma_map_invalid"));
-    assert(nv2d_uma_stolen(0,map,3,&base,&proof)==-EINVAL && nv2d_uma_stolen(0x1800000u+4096u,map,3,&base,&proof)==-EINVAL);
-    puts("nv2d UMA: nForce/nForce2 bridge and C51-C68 PFB sizes, E820 top-of-memory proof (hole, reserved, "
-         "conflicts, unaligned, past 4 GiB, no map) PASS");
+    assert(nv2d_uma_base(32u<<20,map,4,&base,&proof)==-EINVAL && !strcmp(proof,"uma_map_invalid"));
+    assert(nv2d_uma_base(0,map,3,&base,&proof)==-EINVAL && nv2d_uma_base(0x1800000u+4096u,map,3,&base,&proof)==-EINVAL);
+    /* ACPI-undefined types (9-11, 13+) are reserved for the shared rule, as
+     * for radeon's RS100-RS300 on the same machine (the old nv2d rule
+     * refused them: fx-gpunv review r1 finding 1, item 3). */
+    map[3]=(struct ciuki_e820){0x20000000,0x02000000,10,0};
+    shared(map,4,32u<<20,0,"e820_reserved");
+    puts("nv2d UMA: nForce/nForce2 bridge and C51-C68 PFB sizes, the derived top-of-memory base (unaligned, past "
+         "4 GiB, no map, wrapped entry, size refused), the shared stolen-memory rule's classes and refusals over "
+         "it (top of memory, reserved, reserved to top, ACPI-undefined type 10 reserved, unusable/persistent "
+         "inside refused) PASS");
 }
 int main(void)
 {

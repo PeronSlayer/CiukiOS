@@ -70,6 +70,7 @@ static unsigned busy_sections, sections;
 static int t_enter(void *c) { (void)c; sections++; if (busy_sections) { busy_sections--; return -EBUSY; } return 0; }
 static unsigned busy_at_wait;
 static void t_busy_at_wait(void) { busy_sections = busy_at_wait; }
+static void t_idle_after_wait(void) { busy_sections = 0; }   /* the desktop's draw ends with the wait */
 static void *t_cpu_reserve(void *ctx, uint32_t bytes)
 { (void)ctx; return nvgm_cpu_reserve(&gpu, bytes); }
 static int t_cpu_bind(void *ctx, void *view, const uint32_t *frames, uint32_t count, int iomem)
@@ -246,6 +247,32 @@ int main(void) {
             printf("WGL nouveau swap interval 2 with the presenter busy 5 times at the vblank wait: %u sections, "
                    "%u pauses over %u kernel waits, each retried outside the presenter PASS\n", sections, pauses - before,
                    drm_model.vblank_waits - waits);
+        }
+        /* fx-gpunv review r1 finding 4: the presenter busy through the whole 3 s bound is a transient
+         * refusal: the wait answers -EAGAIN, not the bound's -EBUSY, which withdraws swap control (below).
+         * The classic client fails that frame only: nouveau.c's swap returns the wait's answer after the
+         * DRI2 copy, so SwapBuffers answers FALSE and mesa.c presents nothing for it; swap control stays
+         * and the next swap waits and presents. */
+        {
+            busy_at_wait = 4000;   /* more 1 ms pauses than the bound has */
+            drm_model.after_vblank = t_idle_after_wait;
+            unsigned before = pauses, blits = gpu.blits, waits0 = drm_model.vblank_waits;
+            triangle();
+            int swapped = w32_gl_swap(model.dc) != 0;
+            if (swapped || gpu.blits != blits + 1 || pauses - before < 3000 || drm_model.vblank_waits != waits0 + 1)
+                printf("busy-bound swap: swapped %d, blits +%u, pauses %u, kernel waits %u\n", swapped,
+                       gpu.blits - blits, pauses - before, drm_model.vblank_waits - waits0);
+            assert(!swapped && gpu.blits == blits + 1);   /* the DRI2 copy only: the frame is not shown */
+            assert(pauses - before >= 3000 && drm_model.vblank_waits == waits0 + 1);
+            drm_model.before_vblank = NULL; drm_model.after_vblank = NULL; busy_at_wait = 0; busy_sections = 0;
+            const char *(W32API *ext2)(void) = wglGetProcAddress("wglGetExtensionsStringEXT");
+            assert(strstr(ext2(), "WGL_EXT_swap_control") && get_interval() == 2);
+            unsigned waits = drm_model.vblank_waits, vb = gpu.vblanks[0];
+            blits = gpu.blits;
+            triangle(); assert(w32_gl_swap(model.dc) && drm_model.vblank_waits > waits && gpu.blits == blits + 2);
+            assert(gpu.vblanks[0] >= vb + 1);
+            printf("WGL nouveau swap with the presenter busy through the 3 s bound: -EAGAIN after %u pauses, that "
+                   "frame fails alone, swap control kept, the next swap waits and presents PASS\n", pauses - before);
         }
         drm_model.before_vblank = NULL; busy_at_wait = 0;
         owner.enter = NULL;

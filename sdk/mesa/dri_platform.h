@@ -19,6 +19,8 @@ struct cm_dri_device {
 };
 int cm_dri_open(struct cm_dri_device *);
 void cm_dri_close(int);
+/* Private descriptor lookup for BO transports; never a host descriptor. */
+const struct cm_display *cm_dri_display(int);
 struct __DRIdrawableRec;
 int cm_dri_wait_swap(struct cm_dri_device *,struct __DRIdrawableRec *);
 /* irq: the screen's GETPARAM IRQ_NR answer (Mesa's r128Screen->irq /

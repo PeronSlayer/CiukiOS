@@ -3998,3 +3998,164 @@ unconditionally destroys an optional scale property. Carry the corresponding
 explicit allocation guards in exact derived-source patches and test each
 allocation failure; retain all pristine release bytes. This changes error
 unwind only, with every successful programming callback still upstream's.
+
+### fx-radeonops continuation: process GEM mapping retirement
+
+The shared Gallium transport now preserves an exact mapping/callback record
+when UNMAP refuses. Private cg_drm_retire first refuses an active descriptor
+owner, then retries retained mappings before cm_device disposes its
+callback owner/authenticated client. The shared R300/NV30/SVGA/i915 wire
+records select that private callback. Classic R100/R200 has the equivalent
+rule in its libdrm GEM transport; no second kernel mapping manager or public
+ABI is introduced. Descriptor reuse must not redirect an older mapping's
+release, and retiring one owner must not release another's view. The new
+native fixture in test_gallium_r300.py checks those cases. The decision
+follows [mmap/munmap descriptor and release semantics](https://www.kernel.org/doc/man-pages/online/pages/man2/munmap.2.html)
+and the retained libdrm 2.4.110 bindings. Support tiers do not change.
+
+Final round (2026-12-19), integration with the shared mapping contract:
+an UNMAP refused EACCES means the kernel has no client for the device any
+more (revoked lease, closed or reaped client, quarantined device;
+`drm/drm.c` request admission), so it can never succeed later. The saved
+release is dropped at that refusal (the caller still gets -1/EACCES) and
+the retirement treats it as complete; only other refusals (EBUSY) are kept
+for a retry. The kernel contract is unchanged: the client file's release
+closes the vma with its pages revoked, accesses are refused and the
+process's mapping goes with the process. A revoked device is therefore no
+longer retained for the life of the process, and its slot is reused.
+`gallium_map_test.c` checks both ends: a library close with a live mapping
+(UNMAP before CLOSE, no record left) and a lease that ends with a live
+mapping (revoke and reap, refused accesses until process exit, then the
+library's close frees its device under LSan); `gallium_mapping_retire_test.c`
+checks the dropped record and the slot reuse.
+
+## 29. Stolen memory of integrated devices, one rule for every family (fx-radeonops row 4, 2026-12-19)
+
+Recorded after `date -Is` returned `2026-12-19T23:42:04+01:00`. Lead
+decision of 2026-12-19 20:53 (fx-radeonops, row 4): an integrated GPU's
+frame buffer in system RAM is used only when the CiukiOS memory manager
+provably never hands it out, and the check is family-neutral so radeon
+(RS100/RS200/RS300, `NB_TOM`) and fx-nvops (nForce IGPs, host bridge) share
+it. Linux has no such check: radeon's `r100_vram_init_sizes`/`r100_mc_init`
+([r100.c](https://raw.githubusercontent.com/gregkh/linux/v6.1.100/drivers/gpu/drm/radeon/r100.c)
+2791-2797, 2842) trust the chipset's range, and Linux leaves the range
+alone only because the firmware did not report it as RAM
+([e820.c](https://raw.githubusercontent.com/gregkh/linux/v6.1.100/arch/x86/kernel/e820.c)
+`e820__update_table`: overlapping entries take the higher type, so RAM never
+wins over a reserved entry). CiukiOS proves that expectation before the
+bind.
+
+**Interface (appended, ABI of the shared layer only; no `ciuki/abi.h` or SDK
+change).**
+
+- Platform member `stolen_memory(ctx, base, bytes, &reason)`
+  (`linuxdrm.h`, last member of `struct linuxdrm_platform`): 0 accepts,
+  `*reason` names the class; a negative errno refuses, `*reason` names the
+  first failed rule. A platform without the member refuses (-ENODEV,
+  `no_platform_check`).
+- `linuxdrm_stolen_memory(module, base, bytes)` (`mem.c`): what a module
+  calls before its bind, outside the layer's frames. It records
+  `[linuxdrm] stolen memory accepted module=%s base=0x%llx bytes=%llu
+  class=%s` or `... refused ... reason=%s error=%d`; a positive platform
+  answer becomes -EINVAL. The module refuses its bind on any nonzero answer.
+- `linuxdrm/stolen_rule.h`: the E820 rule, pure (no kernel state), shared
+  by the kernel platform and the host tests of every family.
+
+**The E820 rule (`linuxdrm_stolen_rule`).** The range must be page aligned,
+nonempty, at or above 1 MiB and below 4 GiB, and the map must exist. Every
+page is either covered by a reserved entry, or unlisted at or above the end
+of the highest RAM entry below 4 GiB (the top of memory), with every page
+between that end and the range listed (`detached_from_memory` otherwise: an
+unlisted range far above memory is the PCI window, not stolen RAM).
+"Reserved" is AddressRangeReserved (type 2) and the types ACPI leaves
+undefined (9-11, 13-0xEFFFFFFF), which "OSPM must treat ... as if the type
+returned was AddressRangeReserved"
+([ACPI 6.5, section 15, System Address Map Interfaces](https://uefi.org/specs/ACPI/6.5/15_System_Address_Map_Interfaces.html)).
+Refusals: any other non-RAM type over the range (ACPI data 3, NVS 4,
+unusable 5, disabled 6, persistent 7, 8, OEM-defined 12 and
+0xF0000000-0xFFFFFFFF: `e820_firmware`), a RAM page no reserved entry
+covers (`e820_ram`; the PMM, like Linux's sanitizer, lets a non-RAM entry
+win over RAM), an unlisted hole below the top (`e820_hole`), and
+`unaligned`, `below_1mib`, `above_4gib`, `no_e820`. Classes:
+`e820_reserved`, `top_of_memory`, `reserved_to_top`.
+
+**Kernel answer (`kernel.c` `ldk_stolen_memory`).** The rule over the boot
+map in `g_boot` (count clamped to `CIUKI_E820_MAX`), -EACCES on refusal;
+then `pmm_is_reserved` for every page the PMM manages (below
+`PMM_MAX_PAGES` x 4 KiB; pages above it are never handed out):
+`pmm_owned`; then `vmm_cache_alias_ok(base, bytes, PCD|PWT)`: a cacheable
+kernel mapping of a stolen page is `cached_alias`. The CPU reaches the
+frame buffer through the device's aperture BAR, as on Linux.
+
+**Host evidence.** `tests/host/linuxdrm_kernel_test.c` (every rule and class
+on IGP maps with the range listed reserved, left unlisted at the top,
+partly reserved, under a RAM entry, over ACPI data/NVS, in a hole, above
+768 MiB; each E820 type class; the kernel hook's PMM questions, the alias
+call, `pmm_owned`, `cached_alias`, the count clamp and an empty map);
+`tests/host/linuxdrm_test.c` (the layer forwards the range, records the
+class or the reason, refuses a positive answer); `linuxdrm_kms_test.c` (a
+platform without the member refuses with `no_platform_check`);
+`radeon_kms_cp_test.c` `-tigp` (the radeon IGP loads and refusals over the
+same rule).
+
+**Review r2 (2026-12-20).**
+
+- *Top of memory for every class* (finding 2). A genuine integrated frame
+  buffer is carved from the end of RAM below 4 GiB, so the rule now
+  requires it for a reserved range too: a RAM entry that starts at or above
+  the range's end below 4 GiB refuses it (`below_memory_top`), and the walk
+  from the top of RAM to the range (every page listed) applies to every
+  class (`detached_from_memory`). An IOAPIC page, the BIOS ROM (a bogus
+  `NB_TOM`) and a reserved island below more RAM are refused; reserved
+  ranges that chain from the top of memory stay accepted.
+- *The accepted range is reserved for the boot* (finding 1). The kernel
+  answer also refuses a range that overlaps an assigned memory BAR of an
+  inventoried normal-header function (`pci_bar`), then claims it in the
+  resource registry (`registry_claim(RES_MMIO, base, end, "stolen-memory")`)
+  and keeps the claim for the rest of the boot: the device decodes the range
+  as its frame buffer whether a module is bound or not. The PC Card port's
+  allocator (`pcp_space_busy`, the only system check under its iomem root)
+  honours registry claims, and its window minimum `PCIBIOS_MIN_MEM` is the
+  start of the largest E820 gap, which is exactly an unlisted stolen base.
+  Linux protects the same range in its iomem tree
+  ([e820.c v6.1](https://raw.githubusercontent.com/gregkh/linux/v6.1.100/arch/x86/kernel/e820.c)
+  `e820__setup_pci_gap`: "e820__reserve_resources_late() protects stolen RAM
+  already", through the "RAM buffer" reservation; that buffer is empty when
+  the top of RAM is already 64 MiB aligned, so CiukiOS claims the proved
+  range itself). A reload of the same range reuses the claim; another range
+  in the same boot is refused (`other_range_claimed`, -EBUSY); a live claim
+  of another owner inside the range refuses it (`claimed`, -EBUSY; a CardBus
+  window allocated before the load). A range ending at 4 GiB cannot be a
+  registry range and is refused (`above_4gib`).
+- *E820 type 8* (finding 6). ACPI 6.x Table 15.1 is read as leaving 8-11
+  undefined (treated as AddressRangeReserved), and Linux v6.1
+  `arch/x86/include/asm/e820/types.h` defines no type 8. The ACPI page could
+  not be fetched to check the text (uefi.org answered HTTP 403). CiukiOS
+  keeps refusing type 8 as its own choice on the safe side (a refusal falls
+  back to the VESA frame buffer), not as ACPI's classification; 9-11 and
+  13-0xEFFFFFFF stay accepted as reserved.
+- Host evidence: `linuxdrm_kernel_test.c` (the three refusals, a straddling
+  hole still `e820_hole`; the claim recorded once, reused by a reload,
+  `other_range_claimed`, `claimed`, `pci_bar`, an unset BAR ignored), and
+  the same test built for i686 with `drivers/pcmcia/kernel_platform.c`
+  linked: before the claim the unlisted top-of-memory range is free for
+  `pcp_space_busy`, after it the range is busy up to its end.
+
+**fx-gpunv review r1 (2026-12-20): one kernel answer for nouveau too.** The
+kernel answer moved unchanged from `kernel.c` to
+`linuxdrm/stolen_kernel.c` as `display_stolen_memory(base, bytes, &reason)`
+(`ciuki/display_driver.h`, `CKM_EXPORT`); `kernel.c` `ldk_stolen_memory`
+is now a wrapper of it, so the 6.1 layer's platform member is unchanged.
+NVIDIA.CKM's v3.3 owner (`nv2d/adapter.c` `uma_owned`: nForce, nForce2 and
+the C51/C61/C67 IGPs of the 2D donor) used its own acceptance, which had no
+registry claim and no PMM check; it now asks the same function, so every
+family shares the E820 rule, the PMM and cache-alias checks, the `pci_bar`
+refusal and the one boot claim (`other_range_claimed` across families). nv2d
+keeps its size reading (host bridge or PFB) and derives only the base, the
+end of the highest DRAM-backed entry below 4 GiB (`nv2d/engine.c`
+`nv2d_uma_base`). Host evidence: `linuxdrm_kernel_test.c` (the PC Card
+case: on a 512 MiB nForce2 map the allocator's minimum is the proved base,
+the claimed range is busy for `pcp_space_busy` up to its end, a CardBus
+claim inside it is refused) and `nv2d_adapter_test.c` (nouveau's bind
+through the shared answer: one claim, a PC Card claim refused, every
+refusal reason).

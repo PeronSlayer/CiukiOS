@@ -121,6 +121,8 @@ static void osl(void)
     ACPI_PHYSICAL_ADDRESS physical; assert(!AcpiOsGetPhysicalAddress(mapped, &physical) && physical == 0x10000);
     AcpiOsUnmapMemory(mapped, 36); assert(!AcpiOsMapMemory(0x80000, 36));
     fw_budget_begin(100, 10);
+    void *empty=AcpiOsAllocate(0),*zeroed=AcpiOsAllocateZeroed(0);
+    assert(empty && zeroed && empty!=zeroed);AcpiOsFree(empty);AcpiOsFree(zeroed);
     void *p = AcpiOsAllocate(64); assert(p && AcpiOsWritable(p, 64));
     assert(!AcpiOsWritable(p, 65)); AcpiOsFree(p);
     void *blocks[32] = {0}; unsigned n = 0;

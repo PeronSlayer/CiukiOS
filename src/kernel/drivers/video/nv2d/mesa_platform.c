@@ -299,6 +299,21 @@ static int bus_master(void *ctx, int enabled)
     else { platform.master = true; platform.lost = true; }
     return e;
 }
+/* fx-gpunv review r1 finding 3 (the class of the NV30/NV40 port's failed
+ * resume, nouveau61_platform.c pm_contain): a failed suspend or resume of
+ * the retained native display (nv_mesa_suspend/nv_mesa_resume answered
+ * -EIO) leaves the function's interrupt enable unknown, and irq_pending
+ * stops acknowledging it once the platform is lost. Bus mastering off and
+ * INTx disabled in one Command write (mesa_pci.h nv2d_pci_contain), before
+ * the loss is published; nothing is freed. */
+static int pm_contain(void)
+{
+    uint16_t command;
+    int e = nv2d_pci_contain(&command);
+    platform.master = e != 0;   /* a possible writer until a verified disable */
+    klog("[3d] nouveau-v3.3 power lost contain=%d command=%04x", e, command);
+    return e;
+}
 static void log_line(void *ctx, const char *line)
 {
     (void)ctx;
@@ -1395,7 +1410,7 @@ static int native_suspend_serialized(void *arg)
     if (!e) e = native_ddx_pause();
     if (!e) e = nv_mesa_suspend(native.nv);
     if (!e) native.suspended = true;
-    if (e == -EIO) { (void)bus_master(NULL, 0); platform.lost = true; }
+    if (e == -EIO) { (void)pm_contain(); platform.lost = true; }
     __atomic_store_n(&platform.binding, false, __ATOMIC_RELEASE);
     return e;
 }
@@ -1421,7 +1436,7 @@ static int native_resume_serialized(void *arg)
     }
     if (!e) e = native_ddx_cpu();
     if (!e) e = native_publish(out);
-    if (e == -EIO) { (void)bus_master(NULL, 0); platform.lost = true; }
+    if (e == -EIO) { (void)pm_contain(); platform.lost = true; }
     __atomic_store_n(&platform.binding, false, __ATOMIC_RELEASE);
     return e;
 }

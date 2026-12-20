@@ -17,6 +17,7 @@
  * return the module is thawed and the server enters its VT again
  * (EnterVT: master, drmmode_set_desired_modes). */
 #include <ciuki/kernel.h>
+#include <ciuki/cpu.h>
 #include <ciuki/registry.h>
 #include "kms_worker.h"
 
@@ -88,51 +89,85 @@ static int quiesce(struct radeon_kms_worker *w)
     proving = NULL;
     return e;
 }
+static void provide(struct radeon_kms_worker *w, bool on);
 
 /* Undo every step above `w->stage` down to the lease; *owed when the lease
  * is left quiesced for the display's firmware mode set. Returns the first
- * refusal of a step that could not be undone (the device then stays
- * quarantined by that layer, never touched by firmware). */
+ * refusal of a step that could not be undone (dependencies stay retained
+ * and firmware access stays barred until that layer releases them). */
 static int unwind(struct radeon_kms_worker *w, bool *owed)
 {
-    int first = 0;
-#define UNDO(call) do { int u_ = (call); if (u_ && !first) first = u_; } while (0)
+    int e;
+    /* A failed publication's provider may have returned with IF clear.
+     * The view close then returns EINVAL without releasing anything; do
+     * not mistake that refusal for an absent unpublished view. */
+    if (!(read_eflags() & 0x200u)) return -EINVAL;
+    /* Clients' files hold the module too. Withdraw them only after the
+     * context check, before any front/server/module destructor. */
+    provide(w, false);
+    /* Each stage owns everything below it. A refused release keeps that
+     * stage and its identity for the next display transaction; later
+     * destructors must never run underneath a retained reference. */
     switch (w->stage) {
     case RADEON_KMS_WORKER_ATTACHED:
     case RADEON_KMS_WORKER_OPS:
         radeon2d_kms_ops_end(&w->ops);
+        w->stage = RADEON_KMS_WORKER_PUBLISHED;
         /* fall through */
     case RADEON_KMS_WORKER_PUBLISHED:
-        UNDO(fbdev_native_withdraw(&w->lease, w->publication));
+        e = fbdev_native_withdraw(&w->lease, w->publication);
+        /* A failed publish may retain an unpublished view (token zero;
+         * fbdev_native.h). With IF set under our held aperture transaction EINVAL
+         * means there is no matching unpublished record to retire. A
+         * real retained view's close refusal must keep every dependency. */
+        if (e && (w->publication || e != -EINVAL)) return e;
         w->publication = 0;
+        w->stage = RADEON_KMS_WORKER_FRONT;
         /* fall through */
     case RADEON_KMS_WORKER_FRONT:
-        UNDO(radeon_kms_ddx_front_release(w->front.fd, &w->front.bo));
+        if (w->pending_front_live) {
+            e = radeon_kms_ddx_front_release(w->pending_front.fd, &w->pending_front.bo);
+            if (e) return e;
+            w->pending_front_live = false;
+        }
+        e = radeon_kms_ddx_front_release(w->front.fd, &w->front.bo);
+        if (e) return e;
+        w->stage = RADEON_KMS_WORKER_ACTIVE;
         /* fall through */
     case RADEON_KMS_WORKER_ACTIVE:
-        UNDO(ciuki_radeon_kms_deactivate(w->server));
+        e = ciuki_radeon_kms_deactivate(w->server);
+        if (e) return e;
         w->server = NULL;
+        w->stage = RADEON_KMS_WORKER_LOADED;
         /* fall through */
     case RADEON_KMS_WORKER_LOADED:
-        UNDO(radeon_kms_provider_unload());   /* c22: also a frozen module */
-        if (!first) w->frozen = false;
+        e = radeon_kms_provider_unload();   /* c22: also a frozen module */
+        if (e) return e;
+        w->frozen = false;
+        w->stage = RADEON_KMS_WORKER_LEASE;
         /* fall through */
     case RADEON_KMS_WORKER_LEASE:
-        if (!first) {
-            int e = quiesce(w);
-            if (e) first = e;
-            else { *owed = true; w->stage = RADEON_KMS_WORKER_QUIESCED; return 0; }
-        }
-        return first;
+        e = quiesce(w);
+        if (e) return e;
+        *owed = true;
+        w->stage = RADEON_KMS_WORKER_QUIESCED;
+        return 0;
     case RADEON_KMS_WORKER_REGISTERS:
         w->env.host_release(w->env.ctx);
         w->hosted = false;
         /* fall through */
     default:
         w->stage = RADEON_KMS_WORKER_IDLE;
-        return first;
+        return 0;
     }
-#undef UNDO
+}
+
+/* A failed activation/hand-back can leave a stopped display transaction
+ * with retained resources. Resume its cleanup before any new bring-up or
+ * firmware access, using the exact first unreleased stage above. */
+static bool cleanup_pending(const struct radeon_kms_worker *w)
+{
+    return w->stage >= RADEON_KMS_WORKER_REGISTERS && w->stage <= RADEON_KMS_WORKER_OPS;
 }
 
 /* fx-r300 c21 (design 21.34): the activated server's DRI2 for the 3D
@@ -266,6 +301,14 @@ static int handover(void *ctx, const struct fb_device *firmware, bool *owed)
     struct xddx_mode mode;
     if (!w || !firmware || !owed) return -EINVAL;
     *owed = false;
+    if (cleanup_pending(w)) {
+        int r = unwind(w, owed);
+        w->error = r ? r : -EAGAIN;
+        w->reason = r ? "cleanup_refused" : "cleanup_complete";
+        /* The caller restores the firmware frame when owed; it must not
+         * start a second provider in this aperture transaction. */
+        return w->error;
+    }
     if (w->stage != RADEON_KMS_WORKER_IDLE && w->stage != RADEON_KMS_WORKER_SUSPENDED) return -EBUSY;
     const bool resuming = w->stage == RADEON_KMS_WORKER_SUSPENDED;
     w->handovers++;
@@ -363,9 +406,10 @@ static int handover(void *ctx, const struct fb_device *firmware, bool *owed)
     w->stage = RADEON_KMS_WORKER_FRONT;
     e = front_frame(&w->front.bo, firmware->mode_id, &w->frame);
     if (e) { w->reason = "front_layout"; goto undo; }
+    w->publication = 0;
+    w->stage = RADEON_KMS_WORKER_PUBLISHED;  /* also retire a failed publish's token-zero view */
     e = fbdev_native_publish(&w->lease, &w->frame, radeon_kms_native_front_access, &w->front, &w->publication);
     if (e) { w->reason = "publish"; goto undo; }
-    w->stage = RADEON_KMS_WORKER_PUBLISHED;
     /* 6. The owner's accel_ops on that front. */
     e = radeon2d_kms_ops_start(&w->ops, w->server, &w->frame);
     if (e) { w->reason = "ops"; goto undo; }
@@ -384,7 +428,6 @@ static int handover(void *ctx, const struct fb_device *firmware, bool *owed)
 undo:;
     /* c22: a failed resume ends what the hand-back kept: the clients go
      * first (their files hold the module the unwind unloads). */
-    if (resuming) provide(w, false);
     int u = unwind(w, owed);
     if (u) klog("[display] radeon-kms handover undo refused error=%d stage=%u", u, (unsigned)w->stage);
 failed:
@@ -397,7 +440,15 @@ failed:
 static int handback(void *ctx)
 {
     struct radeon_kms_worker *w = ctx;
-    if (!w || w->stage != RADEON_KMS_WORKER_ATTACHED) return -EINVAL;
+    if (!w) return -EINVAL;
+    if (cleanup_pending(w)) {
+        bool owed = false;
+        int r = unwind(w, &owed);
+        w->reason = r ? "handback_refused" : "handed_back";
+        return r ? r : owed ? 0 : -EIO;
+    }
+    if (w->stage != RADEON_KMS_WORKER_ATTACHED) return -EINVAL;
+    if (!(read_eflags() & 0x200u)) return -EINVAL;
     w->handbacks++;
     /* c22: the 3D clients keep their files and the back; they wait. */
     provide_away(w);
@@ -448,7 +499,6 @@ static int handback(void *ctx)
      * with the unloaded proof. */
     w->freeze_refusals++;
     klog("[display] radeon-kms handback cannot keep the module reason=%s error=%d", w->reason, e);
-    provide(w, false);
     bool owed = false;
     e = unwind(w, &owed);
     w->reason = e ? "handback_refused" : "handed_back";
@@ -529,16 +579,24 @@ static int mode_valid(void *ctx, const struct fb_device *target)
  * old one, the server's screen recorded for EnterVT's comparison. */
 static int front_renew(struct radeon_kms_worker *w)
 {
+    if (w->pending_front_live) return -EBUSY;
     struct ciuki_radeon_kms_scanout sc;
     int e = ciuki_radeon_kms_scanout(w->server, &sc);
     if (e) return e;
     struct radeon_kms_front bo;
     e = radeon_kms_ddx_front_acquire(sc.fd, sc.framebuffer, sc.crtc, &bo);
     if (e) return e;
+    w->pending_front.bo = bo;
+    w->pending_front.fd = sc.fd;
+    w->pending_front_live = true;
     e = radeon_kms_ddx_front_release(w->front.fd, &w->front.bo);
-    if (e) { radeon_kms_ddx_front_release(sc.fd, &bo); return e; }
+    if (e) {
+        if (!radeon_kms_ddx_front_release(sc.fd, &bo)) w->pending_front_live = false;
+        return e;
+    }
     w->front.bo = bo;
     w->front.fd = sc.fd;
+    w->pending_front_live = false;
     w->front.view_width = w->front.view_height = 0;
     if (sc.bpp) w->layout.pitch_pixels = sc.pitch / (sc.bpp / 8u);
     w->mode.width = sc.width;
@@ -563,9 +621,10 @@ static int view_frame(struct radeon_kms_worker *w, unsigned width, unsigned heig
 /* From FRONT: published, the owner's ops, attached (handover's steps 5-7). */
 static int show(struct radeon_kms_worker *w)
 {
+    w->publication = 0;
+    w->stage = RADEON_KMS_WORKER_PUBLISHED;
     int e = fbdev_native_publish(&w->lease, &w->frame, radeon_kms_native_front_access, &w->front, &w->publication);
     if (e) return e;
-    w->stage = RADEON_KMS_WORKER_PUBLISHED;
     e = radeon2d_kms_ops_start(&w->ops, w->server, &w->frame);
     if (e) return e;
     w->stage = RADEON_KMS_WORKER_OPS;
@@ -576,10 +635,14 @@ static int show(struct radeon_kms_worker *w)
 }
 static void hide(struct radeon_kms_worker *w)
 {
+    if (!(read_eflags() & 0x200u)) return;
     if (w->stage == RADEON_KMS_WORKER_OPS) { radeon2d_kms_ops_end(&w->ops); w->stage = RADEON_KMS_WORKER_PUBLISHED; }
-    if (w->stage == RADEON_KMS_WORKER_PUBLISHED && !fbdev_native_withdraw(&w->lease, w->publication)) {
-        w->publication = 0;
-        w->stage = RADEON_KMS_WORKER_FRONT;
+    if (w->stage == RADEON_KMS_WORKER_PUBLISHED) {
+        int e = fbdev_native_withdraw(&w->lease, w->publication);
+        if (!e || (!w->publication && e == -EINVAL)) {
+            w->publication = 0;
+            w->stage = RADEON_KMS_WORKER_FRONT;
+        }
     }
 }
 static int mode(void *ctx, const struct fb_device *target)

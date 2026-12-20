@@ -61,6 +61,8 @@ bool proc_signal_syscall(struct trap_frame *tf);
 void fpu_signal_export(struct task *t, uint8_t *image);
 void fpu_signal_reset(struct task *t);
 void fpu_signal_import(struct task *t, const uint8_t *image);
+/* Private x87-only update after an isolated driver's mediated store. */
+void fpu_x87_import(struct task *t, const uint8_t *image);
 void fpu_signal_to_fnsave(uint8_t *out, const uint8_t *in, bool fxsr);
 void fpu_signal_from_fnsave(uint8_t *out, const uint8_t *in, bool fxsr);
 #endif

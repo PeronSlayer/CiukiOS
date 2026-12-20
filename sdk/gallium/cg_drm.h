@@ -80,6 +80,11 @@ struct cg_drm_present {
 int cg_drm_open(const struct cm_display *);
 /* Forget the display of `fd` (and of its duplicates) and close `fd`. */
 void cg_drm_close(int fd);
+/* Refuse while a screen owns a descriptor; otherwise drain this device's
+ * retained mappings before its display callback owner can be freed. A
+ * mapping whose UNMAP the kernel refuses EACCES (no client any more) is
+ * dropped, not retried; other refusals keep it and fail the retirement. */
+int cg_drm_retire(void *opaque);
 /* The display a descriptor (or a duplicate of it) names; NULL otherwise. */
 const struct cm_display *cg_drm_display(int fd);
 

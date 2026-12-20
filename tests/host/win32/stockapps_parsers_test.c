@@ -52,12 +52,32 @@ int main(void)
     assert(!files_parse(r,3,open,0)&&r->presentation==1&&!strcmp(r->path,"/WINDOWS"));
     files_request_init(r);char *defrag[]={"files","--disk-tool=defrag:D"};
     assert(!files_parse(r,2,defrag,0)&&r->disk_tool==FM_TOOL_DEFRAG&&r->disk_tool_drive==3);
-    int channel,test,preview;const char *path;
+    struct scandisk_options so;
     char *scan[]={"scandisk","--preview","/mnt/d/"};
-    assert(!scandisk_arguments(3,scan,&channel,&test,&path,&preview)&&channel==3&&preview&&scandisk_drive_of(path)==3);
+    assert(!scandisk_arguments(3,scan,&so)&&so.channel==3&&so.preview&&!so.noninteractive&&so.drives==1u<<3);
     char *just_preview[]={"scandisk","--preview"};
-    assert(!scandisk_arguments(2,just_preview,&channel,&test,&path,&preview)&&!path&&preview);
-    char *bad[]={"scandisk","--bad"};assert(scandisk_arguments(2,bad,&channel,&test,&path,&preview));
+    assert(!scandisk_arguments(2,just_preview,&so)&&!so.drives&&so.preview);
+    char *bad[]={"scandisk","--bad"};assert(scandisk_arguments(2,bad,&so));
+    /* fx-win16beta round 3: SHELL.401's command line, "scandskw [drive:] ... /N /P" (Resource Kit ch. 10): several
+     * drives in either spelling, /N once */
+    char *several[]={"scandisk","--channel-fd=5","--noninteractive","C:","d:","/mnt/z","A:"};
+    assert(!scandisk_arguments(7,several,&so)&&so.channel==5&&so.noninteractive&&!so.preview&&
+        so.drives==((1u<<2)|(1u<<3)|(1u<<25)|1u));
+    char *twice[]={"scandisk","--noninteractive","--noninteractive"};assert(scandisk_arguments(3,twice,&so)==2);
+    char *preview_twice[]={"scandisk","--preview","C:","--preview"};assert(scandisk_arguments(4,preview_twice,&so)==2);
+    char *not_root[]={"scandisk","/mnt/"};assert(scandisk_arguments(2,not_root,&so)==2);
+    char *not_drive[]={"scandisk","1:"};assert(scandisk_arguments(2,not_drive,&so)==2);
+    /* fx-win16beta round 3: SHELL.400's Format request (disk_tools.h) */
+    files_request_init(r);char *format[]={"files","--format=a:,sysonly,full"};
+    assert(!files_parse(r,2,format,0)&&r->format_drive==0&&r->format_options==(FM_FORMAT_FULL|FM_FORMAT_SYSONLY)&&
+        !files_request_plain(r));
+    files_request_init(r);char *format_twice[]={"files","--format=A:","--format=B:"};assert(files_parse(r,3,format_twice,0)==2);
+    int drive=-1;unsigned options=9;
+    assert(!fm_format_parse("--format=Z:",&drive,&options)&&drive==25&&!options);
+    const char *bad_format[]={"--format=","--format=A","--format=A:\\","--format=A:,","--format=A:,full,full",
+        "--format=A:,sysonly,sysonly","--format=A:,quick","--format=A:,fullx","--format=1:","--format=AB:","--formats=A:"};
+    for(unsigned k=0;k<sizeof(bad_format)/sizeof(*bad_format);k++)
+        assert(fm_format_parse(bad_format[k],&drive,&options)==-EINVAL&&drive==25&&!options);
     static const struct {const char *name,*panel;} panels[]={
         {"desk.cpl","display"},{"desktop","display"},{"color","display"},
         {"sysdm.cpl","system"},{"timedate.cpl","datetime"},{"date/time","datetime"},
@@ -93,6 +113,6 @@ int main(void)
         assert(!fm_canonical(&fs,r->path,canonical)&&!strcmp(canonical,paths[k].folder));
         if(r->select_target&&r->select_target[0])assert(fm_canonical(&fs,r->select_target,canonical)==-ENOTDIR);
     }
-    free(r);puts("PASS stock compatibility native parsers: display panel, Explorer presentation/selection, Defrag D:, ScanDisk D: and preview");
+    free(r);puts("PASS stock compatibility native parsers: display panel, Explorer presentation/selection, Defrag D:, ScanDisk drives, preview and /N, Format A: request");
     return 0;
 }

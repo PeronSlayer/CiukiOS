@@ -335,6 +335,16 @@ const char *display_driver_mode_owner(const struct fb_device *);
  * ownership fails closed, rather than selecting firmware implicitly. */
 int display_driver_mode_bind(const struct fb_device *, const struct display_mode_provider **);
 CKM_EXPORT bool display_accel_disabled(const char **reason);
+/* fx-gpunv review r1 finding 1 (one rule for every family's integrated
+ * frame buffer, drivers/video/linuxdrm/stolen_kernel.c): 0 when the system
+ * RAM range [base, base + bytes) is the device's stolen memory (the boot
+ * E820 top-of-memory rule of linuxdrm/stolen_rule.h, every managed page
+ * reserved in the PMM, no cached kernel alias, no assigned PCI memory BAR)
+ * and is claimed in the resource registry for the boot ("stolen-memory";
+ * a reload of the same range reuses the claim). *reason names the class
+ * (e820_reserved, top_of_memory, reserved_to_top) or the first failed rule;
+ * -EACCES or -EBUSY refuse. Never called with interrupts off. */
+CKM_EXPORT int display_stolen_memory(uint64_t base, uint64_t bytes, const char **reason);
 void display_driver_software(const char *reason);
 void display_driver_record(void);
 void display_driver_desktop_presented(uint32_t generation);

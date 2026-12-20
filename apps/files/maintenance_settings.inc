@@ -60,3 +60,20 @@ int fm_disk_tool_parse(const char *arg,int *tool,int *drive)
     }
     return -EINVAL;
 }
+int fm_format_parse(const char *arg,int *drive,unsigned *options)
+{
+    static const char prefix[]="--format=";
+    if (strncmp(arg,prefix,sizeof(prefix)-1)) return -EINVAL;
+    const char *value=arg+sizeof(prefix)-1;
+    char letter=(char)(value[0]&~0x20);
+    if (letter<'A' || letter>'Z' || value[1]!=':') return -EINVAL;
+    unsigned chosen=0;
+    for (const char *p=value+2;*p;) {
+        if (*p!=',') return -EINVAL;
+        p++;
+        if (!strncmp(p,"full",4) && (!p[4] || p[4]==',') && !(chosen&FM_FORMAT_FULL)) { chosen|=FM_FORMAT_FULL; p+=4; }
+        else if (!strncmp(p,"sysonly",7) && (!p[7] || p[7]==',') && !(chosen&FM_FORMAT_SYSONLY)) { chosen|=FM_FORMAT_SYSONLY; p+=7; }
+        else return -EINVAL;
+    }
+    *drive=letter-'A'; *options=chosen; return 0;
+}

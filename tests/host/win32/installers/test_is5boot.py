@@ -332,11 +332,13 @@ def cd_services(self, root, options=None, volume=None, fonts=False, profile=None
                 # device's sector size); Storm's CD check reads them.
                 struct.pack_into('<II', raw, a[8] + 12, 2048, 2048)
                 struct.pack_into('<4I', raw, a[8] + 24, 0, 0, total & 0xffffffff, total >> 32)
-                struct.pack_into('<64s16s', raw, a[8] + 40, disc_label.encode()[:63], b'CDFS')
-                # fx-redsw32: filesystem_flags (+120), which KERNEL32 returns as is since
-                # fx-cxrevcd: a plain ISO 9660 disc (no Joliet SVD, as the StarCraft disc,
-                # docs/validation/fx-scrun.md) answers FILE_READ_ONLY_VOLUME only (iso9660.c).
-                struct.pack_into('<I', raw, a[8] + 120, 0x80000)
+                # fx-ntfsbeta round 2: the label is 100 bytes (was 64).
+                struct.pack_into('<100s16s', raw, a[8] + 40, disc_label.encode()[:99], b'CDFS')
+                # fx-redsw32: filesystem_flags (+156, +120 before fx-ntfsbeta round 2), which
+                # KERNEL32 returns as is since fx-cxrevcd: a plain ISO 9660 disc (no Joliet SVD,
+                # as the StarCraft disc, docs/validation/fx-scrun.md) answers
+                # FILE_READ_ONLY_VOLUME only (iso9660.c).
+                struct.pack_into('<I', raw, a[8] + 156, 0x80000)
 
         def dispatch(self, kind, raw, cap):
             # w32srv's own directory records identify dialog windows:

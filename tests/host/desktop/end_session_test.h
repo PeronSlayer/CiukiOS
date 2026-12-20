@@ -426,5 +426,20 @@ static void test_end_session(void)
     assert(!d->session.state && d->power.state==DESK_POWER_CLOSING && d->power.action==1);
     desk_power_cancel(d);
     shutdown_cleanup();
+    /* fx-ndis round 33 (lead decision 7): the Control Panel's "System
+     * Settings Change" Yes restarts as Windows' RestartDialog does
+     * (ExitWindowsEx(EWX_REBOOT), programs asked first); Task Manager may not. */
+    es_setup();
+    tasks=shutdown_client(372,"Task Manager",1,2); d->clients[tasks].taskman=1;
+    desk_message(&settings,DESK_SETTINGS,24); settings.data[0]=2; settings.sender_pid=372;
+    desk_put32(settings.data+4,10); desk_put32(settings.data+8,DESK_SETTINGS_RESTART);
+    desk_receive(d,tasks,&settings); assert(!d->session.state && !d->power.state);
+    int panel=shutdown_client(373,"Control Panel",1,2); d->clients[panel].program=DESK_APP_CONTROL;
+    settings.sender_pid=373; desk_receive(d,panel,&settings);
+    shell_service(d);   /* unregistered programs agree: the restart proceeds */
+    assert(!d->session.state && d->power.state==DESK_POWER_CLOSING && d->power.action==1);
+    desk_power_cancel(d);
+    shutdown_cleanup();
     puts("PASS G3 log off and Task Manager: LOGOFF flag, programs closed, no power; Shut Down request; second Ctrl+Alt+Del offers Restart");
+    puts("PASS fx-ndis round 33 Control Panel restart: System Settings Change Yes restarts with programs asked first; refused to Task Manager");
 }

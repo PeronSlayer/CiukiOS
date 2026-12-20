@@ -132,6 +132,10 @@ class NativeBindings(unittest.TestCase):
             text=path.read_text(errors='replace')
             for m in re.finditer(r'resolve\([^,()]*,\s*"([A-Za-z0-9_]+\.dll)"\s*,\s*"([A-Za-z0-9_]+)"',text):
                 out.append((m[1],m[2],path.name))
+            # fx-win16beta: the NATIVE(dll, symbol, ...) rows of comm16.c, compat31.c, inst16.c, win31api.c and
+            # win98api.c resolve through c->ops.resolve, which the literal pattern above does not see.
+            for m in re.finditer(r'\bNATIVE\(\s*"([A-Za-z0-9_]+\.dll)"\s*,\s*"([A-Za-z0-9_]+)"',text):
+                out.append((m[1],m[2],path.name))
             if path.name=='multimedia_extra.c':
                 for call in re.findall(r'\bresolve\(c,([^;]*?)\)',text):
                     out+=[('winmm.dll',n,path.name) for n in re.findall(r'"([A-Za-z0-9_]+)"',call)]

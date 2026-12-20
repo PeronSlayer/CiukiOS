@@ -83,7 +83,7 @@ static void pump(void *ctx)
     }
 }
 /* G27 fakes: attribute bits on the fake nodes, volume labels and drive space. */
-static char labels[26][33]={"","","CIUKI"}; static int label_sets;
+static char labels[26][TERM_LABEL]={"","","CIUKI"}; static int label_sets;
 static int attributes(void *ctx,const char *path,uint32_t value)
 { (void)ctx; int n=fake_lookup(path); if(n<0)return -ENOENT; fake_nodes[n].meta.attributes=value; return 0; }
 /* fx-ntfswrite round 3: COMPACT's compression call on the fake nodes (a
@@ -97,7 +97,7 @@ static int compression(void *ctx,const char *path,int on,int force)
     m->attributes=on ? m->attributes|CIUKI_ATTR_COMPRESSED : m->attributes&~CIUKI_ATTR_COMPRESSED;
     m->allocated=on ? m->size/4 : m->size; m->allocated_known=1; return 0;
 }
-static int label_get(void *ctx,unsigned drive,char out[33]) { (void)ctx; if(drive>=26)return -EINVAL; strcpy(out,labels[drive]); return 0; }
+static int label_get(void *ctx,unsigned drive,char out[TERM_LABEL]) { (void)ctx; if(drive>=26)return -EINVAL; strcpy(out,labels[drive]); return 0; }
 static int label_set(void *ctx,unsigned drive,const char *label) { (void)ctx; if(drive>=26)return -EINVAL; strcpy(labels[drive],label); label_sets++; return 0; }
 static int space(void *ctx,unsigned drive,uint64_t *total,uint64_t *free_bytes) { (void)ctx; if(drive>=26)return -EINVAL; *total=1000000; *free_bytes=400000; return 0; }
 static void file(const char *path,const char *s)
@@ -251,6 +251,13 @@ static void scripting(void)
     exact("VOL",0," Volume in drive C is CIUKI\n"); exact("VOL D:",0," Volume in drive D has no label\n");
     exact("LABEL D: DATA DISK",0,""); exact("VOL D:",0," Volume in drive D is DATA DISK\n"); assert(label_sets==1);
     exact("LABEL",0," Volume in drive C is CIUKI\n"); command("LABEL Z: x",0,NULL); command("VOL 1",-EINVAL,NULL);
+    /* fx-ntfsbeta round 2: an NTFS label (32 characters, case kept) is set and
+     * shown whole; LABEL cut the text at 39 bytes. A text past the record's
+     * 127 bytes is refused whole, nothing set. */
+    exact("LABEL D: Giochi di Ciuki \xc3\xa8 1998-2004 NTFS",0,"");
+    exact("VOL D:",0," Volume in drive D is Giochi di Ciuki \xc3\xa8 1998-2004 NTFS\n"); assert(label_sets==3);
+    command("LABEL D: 0123456789012345678901234567890123456789 0123456789012345678901234567890123456789 0123456789012345678901234567890123456789 0123456789012345678901234567890123456789",-EINVAL,NULL);
+    assert(label_sets==3 && !strcmp(labels[3],"Giochi di Ciuki \xc3\xa8 1998-2004 NTFS"));
     /* fx-sshdisk: CHKDSK runs the ScanDisk engine (diskcmds.c, terminal_disk_test.c). */
     contains("IPCONFIG",0,"IP Address. . . . . . . . . : 0.0.0.0",1); contains("IPCONFIG",0,"Connected",1); contains("IPCONFIG /ALL",0,"52-00-00-00-00-AB",1);
     contains("IPCONFIG /ALL",0,"rtl8139",1); command("IPCONFIG /X",-EINVAL,NULL);

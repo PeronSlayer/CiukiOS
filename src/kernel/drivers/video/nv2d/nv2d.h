@@ -134,8 +134,10 @@ bool nv2d_uma(uint16_t device);
 bool nv2d_uma_sized(uint16_t device);
 uint32_t nv2d_uma_bytes(uint16_t device, uint32_t bridge, uint32_t pfb);
 struct ciuki_e820;
-int nv2d_uma_stolen(uint32_t bytes, const struct ciuki_e820 *map, unsigned count, uint32_t *base,
-                    const char **proof);
+/* fx-gpunv review r1: the IGP memory's derived base only (top of memory);
+ * ownership is display_stolen_memory's answer (adapter.c uma_owned). */
+int nv2d_uma_base(uint32_t bytes, const struct ciuki_e820 *map, unsigned count, uint32_t *base,
+                  const char **reason);
 uint32_t nv2d_tail_bytes(unsigned architecture);
 bool nv2d_format(const struct fb_device *);
 uint32_t nv2d_vram(const struct nv2d_io *, unsigned architecture);

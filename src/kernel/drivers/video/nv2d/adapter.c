@@ -170,13 +170,22 @@ static bool owns(const struct fb_device *f)
         r->start==f->phys && r->end==(uint64_t)f->phys+f->size;
 }
 /* fx-gpunv A3 (lead decision D4 A3, 2026-12-19): an IGP's memory is the top
- * of the board's DRAM (engine.c nv2d_uma_stolen). Its size is read as the
+ * of the board's DRAM (engine.c nv2d_uma_base). Its size is read as the
  * original drivers read it: the host bridge 0:0.1 for nForce/nForce2, which
  * Linux requires ("no bridge device" -ENODEV, ramnv1a.c 41-45), PFB
- * 0x10020c for C51/C61/C67/C68. The proved interval must also meet no PCI
- * memory BAR and have no kernel mapping other than uncached
- * (vmm_cache_alias_ok): the CPU reaches it only through BAR1, mapped as
- * device memory by map_claim. One record either way. */
+ * 0x10020c for C51/C61/C67/C68. fx-gpunv review r1 finding 1 (2026-12-20):
+ * the ownership answer is the one rule every family shares,
+ * display_stolen_memory (linuxdrm/stolen_kernel.c, called directly: the v3.3
+ * port and the 2D owner run without the linuxdrm layer): the E820
+ * top-of-memory rule (linuxdrm/stolen_rule.h), every page the memory
+ * manager manages reserved, no kernel mapping other than uncached, no
+ * assigned PCI memory BAR inside, and the range claimed in the resource
+ * registry for the boot ("stolen-memory"), so the PC Card port's window
+ * allocator, whose minimum is exactly an unlisted top-of-memory base, never
+ * places a CardBus window over it. The CPU reaches the memory only through
+ * BAR1, mapped as device memory by map_claim. One record either way; proof=
+ * is the shared answer's class or reason (the derivation's own refusals
+ * before it). */
 #if __STDC_HOSTED__
 int nv2d_host_bridge_read(unsigned offset, uint32_t *value);   /* the host test's chipset */
 #else
@@ -200,17 +209,8 @@ static bool uma_owned(uint16_t chip, uint32_t *vram)
     bytes=nv2d_uma_bytes(chip,bridge,pfb);
     proof="uma_size_unread";
     if (!bytes) goto out;
-    if (nv2d_uma_stolen(bytes,bootinfo_get()->e820,bootinfo_get()->e820_count,&base,&proof)) goto out;
-    for (unsigned i=0;i<pci_count();i++) {
-        const struct pci_func *p=pci_get(i);
-        for (unsigned b=0;p && b<6;b++) {
-            uint32_t at=p->bar[b]&~15u, n=pci_bar_bytes(p,b);
-            if (!(p->bar[b]&1) && at && n && (uint64_t)at<(uint64_t)base+bytes && (uint64_t)at+n>base) {
-                proof="uma_bar_conflict"; base=0; goto out;
-            }
-        }
-    }
-    if (!vmm_cache_alias_ok(base,bytes,PTE_PCD|PTE_PWT)) { proof="uma_cached_alias"; goto out; }
+    if (nv2d_uma_base(bytes,bootinfo_get()->e820,bootinfo_get()->e820_count,&base,&proof)) goto out;
+    if (display_stolen_memory(base,bytes,&proof)) goto out;
     ok=true;
     *vram=bytes>256u*1024*1024 ? 256u*1024*1024 : bytes;   /* nv_setup.c 319-320, as nv2d_vram */
 out:

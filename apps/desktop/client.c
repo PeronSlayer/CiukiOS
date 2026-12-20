@@ -4134,7 +4134,23 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             r->recent = files_open;r->embedded_media=wordpad_media;
             snprintf(r->argument, sizeof(r->argument), "%s", p.argument);
         }
-        int32_t result = selftest_request && desk_areatest_interrupted && desk_areatest_interrupted(d) ? -EBUSY :
+        /* fx-areafix item 2: the self-test's End Task of a program it started
+         * itself is cleanup, allowed while a user's session holds the
+         * desktop; every refusal is logged with its reason. */
+        int selftest_refused = 0;
+        if (selftest_request) {
+            uint32_t target = p.opcode == DESK_END_TASK ? p.pid : 0;
+            if (p.opcode == DESK_END_TASK && !target) {
+                int k = desk_window_slot(d, p.window_id);
+                if (k >= 0 && !d->clients[k].internal) target = d->clients[k].pid;
+            }
+            int cleanup = p.opcode == DESK_END_TASK && desk_areatest_selftest_pid && desk_areatest_selftest_pid(d, target);
+            const char *what = p.opcode == DESK_END_TASK ? "end_task" : p.opcode == DESK_SWITCH_TO ? "switch_to" : "launch";
+            selftest_refused = desk_areatest_admit ? desk_areatest_admit(d, what, target, cleanup) != 0 :
+                               desk_areatest_interrupted && desk_areatest_interrupted(d);
+            if (!selftest_refused) (void)desk_saver_display_required(d);   /* fx-areafix item 1 */
+        }
+        int32_t result = selftest_refused ? -EBUSY :
             terminal_win ? (desk_recovery_win ? desk_recovery_win(d) : -ENOSYS) :
             !c->taskman && !files_open && !files_system && !shell_open && !dos_settings && !share_settings && !network_open && !note_wordpad && !wordpad_media && !mail_send && !mail_link && !music_midi && !quickview_edit && !ide_run && !ide_guide && !terminal_launch && !terminal_end && !install && !panel_launch && !help_open && !about_open && !sysapp_launch && !scheduled_run && !browser_wallpaper && !welcome_launch && !update_restart && !selftest_request && !collect_logs ? -EPERM :
             update_restart ? (d->shell && !d->sh.gate && !d->power.state ? (d->sh.want_power = 1, 0) : -EBUSY) :
@@ -4326,6 +4342,10 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         desk_message(&reply, DESK_TASK_RESULT, 16); desk_put32(reply.data + 4, p.serial);
         desk_put32(reply.data + 8, DESK_SETTINGS); desk_put32(reply.data + 12, (uint32_t)result);
         desk_queue(d, i, &reply);
+        /* fx-ndis round 33 (lead decision 7): the Control Panel's "System
+         * Settings Change" Yes restarts as Windows' RestartDialog does
+         * (ExitWindowsEx(EWX_REBOOT)): programs are asked first (G3). */
+        if (!result && p.request == DESK_SETTINGS_RESTART && c->program == DESK_APP_CONTROL) desk_session_begin(d, 1);
         break;
     }
     case DESK_SOUND:
@@ -4488,6 +4508,26 @@ static int saver_wake(struct desktop *d)
     d->saver_preview=0;
     return 0;
 }
+int desk_saver_display_required(struct desktop *d)
+{
+    if (!d->shell) return 0;
+    d->saver_idle=d->now_ns; d->monitor_failed=0; d->monitor_retries=0; d->monitor_retry_ns=0;
+    if (!d->saver_active && !d->monitor_off) return 0;
+    unsigned monitor=(unsigned)d->monitor_off;
+    int e=saver_wake(d);
+    d->saver_poll=0;
+    char line[96];   /* the self-test woke the display: no input event, nothing consumed */
+    int n=snprintf(line,sizeof(line),"[desktop] saver wake source=selftest monitor=%u result=%d",monitor,e);
+    if (n>0 && (size_t)n<sizeof(line)) desk_diag_record(line,n);
+    return e ? e : 1;
+}
+/* fx-areafix item 1: a running area self-test needs the display, as
+ * SetThreadExecutionState(ES_DISPLAY_REQUIRED|ES_CONTINUOUS) keeps it on in
+ * Windows: the idle monitor-off does not fire and a monitor found off is
+ * woken. That flag does not stop the screen saver; the driver's requests
+ * restart the idle timer as activity (desk_saver_display_required). */
+static int saver_display_required(const struct desktop *d)
+{ return desk_areatest_active && desk_areatest_active(d); }
 int desk_saver_input(struct desktop *d, const struct ciuki_input_event *e)
 {
     if (e->type==CIUKI_INPUT_RESYNC) return 0;
@@ -4537,7 +4577,7 @@ uint64_t desk_saver_deadline(const struct desktop *d, uint64_t now)
         uint64_t due=d->saver_idle+(uint64_t)d->sh.cfg.saver_seconds*1000000000ull;
         if (due<next) next=due;
     }
-    uint64_t monitor=saver_monitor_seconds(d);
+    uint64_t monitor=saver_display_required(d) ? 0 : saver_monitor_seconds(d);
     if (!d->monitor_off && !d->monitor_failed && monitor) {
         uint64_t due=d->saver_idle+monitor*1000000000ull;
         if (d->monitor_retry_ns>due) due=d->monitor_retry_ns;   /* fx-followups8: the back-off after a busy refusal */
@@ -4591,11 +4631,14 @@ void desk_saver_tick(struct desktop *d)
         }
     }
     if (saver_suppressed(d)) return;
+    /* A run's idle monitor-off does not fire; an explicit SC_MONITORPOWER
+     * still may (as in Windows), and the driver's next request wakes it. */
+    int required=saver_display_required(d);
     uint64_t idle=d->now_ns>=d->saver_idle ? d->now_ns-d->saver_idle : 0;
     if (!d->saver_active && d->sh.cfg.saver_enabled && d->sh.cfg.saver_seconds>0 &&
         idle>=(uint64_t)d->sh.cfg.saver_seconds*1000000000ull)
         if (!desk_saver_start(d,(unsigned)d->sh.cfg.saver_kind)) { d->saver_preview=0; saver_record(d,"idle",0); }
-    uint64_t monitor=saver_monitor_seconds(d);
+    uint64_t monitor=required ? 0 : saver_monitor_seconds(d);   /* fx-areafix item 1 */
     if (!d->monitor_off && !d->monitor_failed && monitor &&
         idle>=monitor*1000000000ull && d->now_ns>=d->monitor_retry_ns) {
         int e=saver_monitor_off(d,2);
@@ -4625,8 +4668,15 @@ void desk_receive_turn(struct desktop *d, int i,
     if (c->channel<0 || c->v3_peer || c->spawn_pending) { desk_flush(d,i); return; }
     if ((d->animation.active || d->animation.hold.active) && d->time_ns && client_clock(d)>=d->next_frame_ns) return;
     if (c->launch_origin_pending && d->launch_pid_origin) {
-        if (d->launch_pid_origin(d,0)) return;
+        /* fx-areafix item 2: until this PID's own launch has recorded its
+         * origin (or no origin-recording launch is in flight); review r1:
+         * at most 2 s, then the origin is resolved from what is recorded. */
+        int owed=d->launch_pid_pending ? d->launch_pid_pending(d,c->pid) : !!d->launch_pid_origin(d,0);
+        uint64_t now=client_clock(d);
+        if (owed && c->launched_ns && now>=c->launched_ns && now-c->launched_ns<2000000000ull) return;
+        if (owed) fprintf(stderr,"[desktop] launch origin wait expired pid=%u\n",(unsigned)c->pid);
         c->launch_origin=d->launch_pid_origin(d,c->pid);
+        if (!c->fg_grant_ns && d->launch_pid_granted) c->fg_grant_ns=d->launch_pid_granted(d,c->pid);
         c->launch_origin_pending=0;
     }
     c->rx_tracked=1;
@@ -8172,9 +8222,17 @@ void desk_w32_fault_dialog(struct desktop *d,const struct ciuki_w32_fault *f)
     case W32_REFUSE_MISSING_DLL:snprintf(text,sizeof(text),_("The dynamic link library %.63s could not be found in the specified path."),f->module);break;
     case W32_REFUSE_EXPORT:snprintf(text,sizeof(text),_("The %.63s file is linked to missing export %.63s."),f->exe,f->module);break;
     case W32_REFUSE_SERVER:snprintf(text,sizeof(text),"%s",_("The Windows program server is not available. Please try again."));break;
-    /* fx-autorun: a 16-bit Windows (NE) program other than an InstallShield 5
-     * setup stub; Windows 98 runs these in its Win16 subsystem. */
-    case W32_REFUSE_WIN16:snprintf(text,sizeof(text),_("%.63s is a 16-bit Windows program. It needs 16-bit Windows support, which this version of CiukiOS does not include."),f->exe);break;
+    /* fx-win16beta: the kernel refuses a 16-bit Windows (NE) program only when
+     * its Win16 group cannot be created: error 8 when the group table or the
+     * 16-bit arena is exhausted (Windows 98's "not enough memory" wording),
+     * 193 when the image's Win16 host (win16host.exe) is
+     * missing from the installation, 31 (review r1 F8) for any other
+     * failure to create the group. */
+    case W32_REFUSE_WIN16:
+        if(f->offset==8)snprintf(text,sizeof(text),_("There is not enough memory to run %.63s. Quit one or more programs, and then try again."),f->exe);
+        else if(f->offset==31)snprintf(text,sizeof(text),_("%.63s cannot be started: its 16-bit Windows environment could not be created."),f->exe);
+        else snprintf(text,sizeof(text),_("%.63s is a 16-bit Windows program, but the CiukiOS 16-bit Windows support files are missing. Run CiukiOS Setup again to repair the installation."),f->exe);
+        break;
     default:snprintf(text,sizeof(text),_("%.63s is not a valid Win32 application."),f->exe);break;
     }
     desk_shell_notice_dialog(d,_("Error Starting Program"),text,DU_DLG_ICON_ERROR,3,f->pid,0,NULL);

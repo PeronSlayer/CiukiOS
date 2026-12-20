@@ -20,7 +20,9 @@ class ReviewedDefects(unittest.TestCase):
         cases=(
             ('escaped','run.c','s->escaped=(uint8_t)escapes_current(h,i);view(t,f);return 0;',
              's->escaped=1;view(t,f);return 0;'),
-            ('use32','tasks.c','h->load_policy,&s->slot','W16_LDR_ALLOW_USE32,&s->slot'),
+            # fx-win16beta: NE 2000h is a USE32 segment by default (Windows 98's KRNL386); dropping it from the
+            # host's policy must fail the default-admission assertion of host_execution_test.c.
+            ('use32','tasks.c','W16_LDR_ALLOW_OSFIXUP|W16_LDR_ALLOW_USE32;','W16_LDR_ALLOW_OSFIXUP;'),
             ('saved-selector','run.c','pin_frame(h,&saved,pins)','(w16_zero(pins,sizeof(pins)),0)'),
             ('x87','run.c','if(vector>=0x34 && vector<=0x3e)','if(0 && vector>=0x34 && vector<=0x3e)'),
         )

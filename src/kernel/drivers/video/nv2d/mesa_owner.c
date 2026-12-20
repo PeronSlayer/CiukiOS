@@ -359,7 +359,11 @@ static int open_render(struct render3d_service *s, const struct ciuki_w32_render
  * display worker, the cursor and other CONTROLs keep running: upstream
  * DRM_WAIT_ON sleeps without the struct_mutex and the lock. The bound is
  * DRM_WAIT_ON's 3 * DRM_HZ; its expiry is upstream's -EBUSY with the
- * reply filled. The render file has no lease, so no vblank wait. */
+ * reply filled. fx-gpunv review r1 finding 4: -EBUSY is only that expiry
+ * (the client withdraws its swap control on it); a presenter still busy at
+ * the bound and the transient refusals of nv_mesa_wait_vblank (Stand by,
+ * the scanout lent) answer -EAGAIN, which fails that frame only. The
+ * render file has no lease, so no vblank wait. */
 static int wait_vblank(void *ctx, struct ciuki_drm_wait_vblank *w)
 {
     struct client *c = ctx;
@@ -376,10 +380,12 @@ static int wait_vblank(void *ctx, struct ciuki_drm_wait_vblank *w)
          * sleeps outside it as the IRQ-driven Linux wait does, within the
          * same 3 s bound (DRM_WAIT_ON 3 * DRM_HZ). */
         if (e == -EBUSY && !last) { o->pause(o->ctx); continue; }
+        if (e == -EBUSY) return -EAGAIN;   /* busy through the whole bound: transient */
         if (e) return e;
         e = nv_mesa_wait_vblank(c->nv, &v, last ? 2 : 1);
         unsection(o);
-        if (e == -EAGAIN) { o->pause(o->ctx); continue; }
+        if (e == NV_MESA_VBLANK_PENDING && !last) { o->pause(o->ctx); continue; }
+        if (e == NV_MESA_VBLANK_PENDING) e = -EBUSY;   /* never at poll 2: DRM_WAIT_ON's expiry */
         if (e == -EIO) quarantine(c);
         if (!e || e == -EBUSY) *w = (struct ciuki_drm_wait_vblank){v.type, v.sequence, v.tval_sec, v.tval_usec};
         return e;

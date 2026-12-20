@@ -457,6 +457,11 @@ python3 -B "$root/tests/host/test_mesa_r128.py"
 python3 -B "$root/tests/host/test_mesa_r128_wgl.py"
 python3 -B "$root/tests/host/test_mesa_radeon.py"
 python3 -B "$root/tests/host/test_mesa_radeon_wgl.py"
+python3 -B "$root/tests/host/test_mesa_radeon_gem.py"
+nice -n 19 python3 -B "$root/tests/host/test_mesa_radeon_kms_wgl.py"
+if [[ ${CIUKI_SKIP_I386:-0} != 1 ]]; then
+    nice -n 19 python3 -B "$root/tests/host/test_mesa_radeon_kms_wgl.py" --i386
+fi
 if [[ ${CIUKI_SKIP_H1:-0} == 1 || ${CIUKI_SKIP_I386:-0} == 1 ]]; then
     python3 -B "$root/tests/host/test_radeon_kms.py" --skip-h1
 else
@@ -487,6 +492,10 @@ python3 -B "$root/tests/host/test_gallium_svga_e2e.py"
 python3 -B "$root/tests/host/test_sis3d.py"
 host_h1 python3 -B "$root/tests/host/test_sis3d_h1.py"
 python3 -B -m unittest discover -s "$root/tests/host/ndis" -p test_package.py
+nice -n 19 python3 -B -m unittest discover -s "$root/tests/host/ndis" -p test_admission.py
+nice -n 19 python3 -B -m unittest discover -s "$root/tests/host/ndis" -p test_reg_effects.py
+nice -n 19 python3 -B -m unittest discover -s "$root/tests/host/ndis" -p test_registry_participant.py
+nice -n 19 python3 -B -m unittest discover -s "$root/tests/host/ndis" -p test_ansi.py
 # fx-followups9: as a module from the repo root, so its in-test imports (tests.host.*) resolve as they do for a
 # direct `python3 -m unittest tests.host.test_presenter_display`; run as a script, sys.path[0] is tests/host.
 (cd "$root" && python3 -B -m unittest tests.host.test_presenter_display \
@@ -591,6 +600,11 @@ nice -n 19 python3 -B -m unittest discover -s "$root/tests/host" -p test_loguplo
 # fx-reportdest: the manual upload destination and bilingual collector frames.
 nice -n 19 python3 -B -m unittest discover -s "$root/tests/host" -p test_reportdest.py
 "$out/devices_test"
+# fx-ndis round 17: CardBus buses behind PCI-to-CardBus bridges (registry.c pci_scan).
+clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections -I "$root/src/kernel/include" \
+    "$root/tests/host/registry_cardbus_test.c" -o "$out/registry_cardbus_test"
+ASAN_OPTIONS=detect_leaks=0 "$out/registry_cardbus_test"
 # fx-gpuplat round 5: BAR sizes measured once at enumeration (registry.c pci_size_bars).
 clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -ffunction-sections -fdata-sections -Wl,--gc-sections -I "$root/src/kernel/include" \
@@ -1382,6 +1396,9 @@ python3 -B -m unittest discover -s "$root/tests/host/security" -p test_logon_fra
 # configuration, system/user logs, driver packs) for administrator, standard
 # user and Guest, with the direct routes refused by the bound policy.
 python3 -B -m unittest discover -s "$root/tests/host/security" -p test_system_services.py
+# fx-ndis round 12 (decision 4): the driver-pack destination-file cases of
+# H16 in their own runner (each stays under its 300 s limit).
+python3 -B -m unittest discover -s "$root/tests/host/security" -p test_driver_pack_files.py
 # ---- end sec-sysvc ----
 # ---- sec-sysvc2 (one block): H16 above also covers the SYSTEM jobs and the
 # sealed boot settings; H07 Registry Checker in the SYSTEM registry broker

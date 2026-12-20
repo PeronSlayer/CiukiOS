@@ -41,7 +41,12 @@ def repository_path(path):
         if candidate.is_relative_to(ROOT):return candidate.relative_to(ROOT).as_posix()
     return str(path)
 
-OPTIONAL_WEAK={'reg_open_root','reg_get_binary','reg_close_root'}
+# apps/control/driver_pack.c (fx-ndis rounds 33-34): the Configuration Manager parser and the LE VxD check are linked
+# into the Control Panel only; a program built without them (the registry service) records LogConfig sections and VxD
+# drivers unchecked, and the kernel checks them again.
+OPTIONAL_WEAK={'reg_open_root','reg_get_binary','reg_close_root',
+               'ndis_cm_requirements_init','ndis_cm_config_begin','ndis_cm_config_line','ndis_isa_root_identity',
+               'ndis_isa_device_key','vxd_check','ndis_exports','ndis_export_find'}
 def inspect(path):
     b=path.read_bytes();h=struct.unpack_from('<16sHHIIIIIHHHHHH',b)
     assert h[0][:9]==b'\x7fELF\x01\x01\x01\x00\x00' and h[1]==2 and h[2]==3 and h[3]==1 and h[7]==0 and h[8]==52,'ELF32/i386 static ABI'

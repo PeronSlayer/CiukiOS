@@ -1,0 +1,34 @@
+--- radeon_common_context.c
++++ radeon_common_context.c
+@@ -217,13 +217,14 @@
+ 	radeon->dri.context = driContextPriv;
+ 	radeon->dri.screen = sPriv;
+ 	radeon->dri.hwContext = driContextPriv->hHWContext;
+-	radeon->dri.hwLock = &sPriv->pSAREA->lock;
++	radeon->dri.hwLock = sPriv->pSAREA ? &sPriv->pSAREA->lock : NULL;
+ 	radeon->dri.hwLockCount = 0;
+ 	radeon->dri.fd = sPriv->fd;
+ 	radeon->dri.drmMinor = sPriv->drm_version.minor;
+ 
+-	radeon->sarea = (drm_radeon_sarea_t *) ((GLubyte *) sPriv->pSAREA +
+-					       screen->sarea_priv_offset);
++	radeon->sarea = sPriv->pSAREA ?
++		(drm_radeon_sarea_t *) ((GLubyte *) sPriv->pSAREA +
++				       screen->sarea_priv_offset) : NULL;
+ 
+ 	/* Setup IRQs */
+ 	fthrottle_mode = driQueryOptioni(&radeon->optionCache, "fthrottle_mode");
+@@ -813,9 +814,11 @@
+ 		if (driDrawPriv != driReadPriv)
+ 			radeon_update_renderbuffers(driContextPriv, driReadPriv, GL_FALSE);
+ 		_mesa_reference_renderbuffer(&radeon->state.color.rb,
+-			&(radeon_get_renderbuffer(drfb, BUFFER_BACK_LEFT)->base));
++			&(radeon_get_renderbuffer(drfb, drfb->Visual.doubleBufferMode ?
++				       BUFFER_BACK_LEFT : BUFFER_FRONT_LEFT)->base));
+ 		_mesa_reference_renderbuffer(&radeon->state.depth.rb,
+-			&(radeon_get_renderbuffer(drfb, BUFFER_DEPTH)->base));
++			radeon_get_renderbuffer(drfb, BUFFER_DEPTH) ?
++			&(radeon_get_renderbuffer(drfb, BUFFER_DEPTH)->base) : NULL);
+ 	} else {
+ 		radeon_make_renderbuffer_current(radeon, drfb);
+ 	}

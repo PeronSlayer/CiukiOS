@@ -219,6 +219,8 @@ DECLARED = {
     # fx-safedisc round 8: the start record's inherited layer shims, a shim
     # list like shims= (diagnostics.c, the "[win32] start" record).
     ("win32", "inherited"): "path",
+    # fx-hlperf2 review r1: the continuation of [3d] ops-cpu lists op entries like top=.
+    ("3d", "more"): "module",
     **dict.fromkeys(("exe", "module", "program", "process", "task", "resched_task", "comm", "app", "application",
                      "executable", "binary", "dll", "driver", "top", "holder", "holder_task", "held_by", "owner",
                      "crit_owner", "provider", "backend", "worker", "reader", "collector", "component", "mode_driver",

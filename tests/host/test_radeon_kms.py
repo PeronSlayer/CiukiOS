@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""fx-r300 rounds 1-3: the Linux v6.1.100 radeon KMS port for R300/R4xx.
+"""Linux v6.1.100 Radeon KMS provider, discrete R100 through R4xx.
 
 1. Pins: every vendored file matches its SHA256SUMS (Linux radeon subset,
-   libdrm 2.4.110 radeon_surface, the R300/R420 CP microcode); the Mesa
+   libdrm 2.4.110 radeon_surface, the R100/R200/R300/R420 CP microcode); the Mesa
    21.3.9 r300 driver and radeon winsys files are in the shared
    third_party/mesa-21.3.9 (UPSTREAM.json) with the hashes round 1 pinned
    (no second copy); the register-safety tables come from mkregtable.
@@ -26,12 +26,16 @@
 5. The R300 3D engine model alone (tests/host/radeon_kms_r300_model_test.c):
    the three recorded r300 streams relocated as r300_cs_parse does and
    rendered, pixels checked against the GL scenes and the decoded clear.
+--model-only runs only the independent R300/classic CP packet/raster fixtures.
 --ubsan selects the UBSan-only tier; --compile-only stops after step 2;
 --skip-h1 runs every tier except the i386 host adapter (step 3).
 --host-compile-only compiles and links that adapter without executing it.
 --gallium-ddx additionally builds/loads the real LP64 Gallium host module
 into a separate LP64 instance of the module/DDX model. It preserves the
-official ILP32 tier and does not replace its process-mapping/H1 oracle."""
+official ILP32 tier and does not replace its process-mapping/H1 oracle.
+With --skip-h1, --gallium-ddx runs only that supplemental LP64 tier.
+-tclassic selects the seven connected pre-R300 provider boards at runtime;
+the default remains the full board/module suite and all source/target gates."""
 from pathlib import Path
 import hashlib
 import os
@@ -53,7 +57,9 @@ out.mkdir(parents=True, exist_ok=True)
 gen = recipe["generate"](ROOT / "build/host/radeon-kms-gen")
 ENV = dict(os.environ, ASAN_OPTIONS=os.environ.get("ASAN_OPTIONS", "detect_leaks=1"), UBSAN_OPTIONS="print_stacktrace=1")
 
-FIRMWARE = {"R300_cp.bin": "c3e2184fe221a1ee872075fef7e4a1e71860a7f87823801339d5be010d524fe5",
+FIRMWARE = {"R100_cp.bin": "ed3acccf755c7270dd8893605f44ff8b9e7f6c542f66ed0738c9fb7bbbd75d7c",
+            "R200_cp.bin": "2b7b4bf988c3f7c69f98ea2ec6c4155fa85e2c9d5f5aee77912baaf50f5f7bac",
+            "R300_cp.bin": "c3e2184fe221a1ee872075fef7e4a1e71860a7f87823801339d5be010d524fe5",
             "R420_cp.bin": "76ca2621fe624524e4c09f4b1e7f71ae84bce435abcb50cc8e52814f7b54ca14"}
 KERNEL_LIBC = {"memcpy", "memset", "memmove", "memcmp", "strlen", "strcmp", "strncmp", "__stack_chk_fail",
                "__stack_chk_guard", "__udivdi3", "__umoddi3", "__divdi3", "__moddi3"}
@@ -161,10 +167,12 @@ def r4xx_ids():
     extra = sorted(hex(d) for d, f in mesa.items() if f in r400 and d not in lx)
     driver = (ROOT / "src/kernel/drivers/video/radeon2d/driver.c").read_text()
     native = {int(d, 16) for d in re.findall(r"X\(0x([0-9a-f]{4}), R4XX\)", driver)}
-    assert native and native <= set(lx), sorted(hex(d) for d in native - set(lx))
+    assert native == set(lx), (sorted(hex(d) for d in native - set(lx)), sorted(hex(d) for d in set(lx) - native))
+    native3 = {int(d, 16) for d in re.findall(r"X\(0x([0-9a-f]{4}), R300\)", driver)}
+    assert native3 == set(r3), (sorted(hex(d) for d in native3 - set(r3)), sorted(hex(d) for d in set(r3) - native3))
     print(f"r4xx ids: Linux CHIP_R420 15 / CHIP_R423 22 / CHIP_RV410 12 = {len(lx)} IDs, every one an R400 chip for "
           f"Mesa ({', '.join(sorted({mesa[d] for d in lx}))}); {len(r3)} R3xx IDs R300-class; Mesa-only R400 IDs "
-          f"{extra or 'none'}; radeon2d's native R4XX group {len(native)} IDs inside the Linux list PASS", flush=True)
+          f"{extra or 'none'}; native nomination equals all {len(native3)} R3xx and {len(native)} R4xx frozen IDs PASS", flush=True)
 
 
 def nm(path, *flags):
@@ -373,7 +381,25 @@ def radeon_host_objects(hdir, common):
     objects = []
     for c in recipe["sources"]():
         o = hdir / (c.stem + ".o")
-        run(["clang", *linux, *unit_flags(c), *recipe["HOST_SANITIZER_EXEMPTIONS"].get(c.name, []), "-c", c, "-o", o])
+        source = c
+        if c.name == 'radeon_legacy_crtc.c':
+            # Compile the complete production view once. These test-only
+            # wrappers expose its two static polls inside a real DRM frame;
+            # never link a second copy beside it. Raw nm below checks that.
+            source = hdir / 'legacy_crtc_poll_test.c'
+            source.write_text('#include "' + str(c) + '"\n#include "linuxdrm.h"\n' + '''
+struct radeon_device *ciuki_radeon_kms_rdev(void);
+static int rk_pll_call(void *arg)
+{
+    struct drm_device *dev = ciuki_radeon_kms_rdev()->ddev;
+    if (*(int *)arg) radeon_pll2_write_update(dev);
+    else radeon_pll_write_update(dev);
+    return 0;
+}
+int rk_pll_update(int second);
+int rk_pll_update(int second) { return linuxdrm_call(rk_pll_call, &second); }
+''')
+        run(["clang", *linux, *unit_flags(c), *recipe["HOST_SANITIZER_EXEMPTIONS"].get(c.name, []), "-c", source, "-o", o])
         objects.append(o)
     return objects, linux
 
@@ -460,6 +486,9 @@ def activation_ddx_object(hdir, common):
                ROOT / "tests/host/radeon_kms_composite_test.c", *sorted(kernel_units)]
     folder = hdir / "activation"
     folder.mkdir(exist_ok=True)
+    worker_cpu = folder / "worker_cpu.h"
+    worker_cpu.write_text("#define CIUKI_CPU_H\n#include <stdint.h>\n"
+                          "uint32_t rk_worker_eflags(void);\n#define read_eflags rk_worker_eflags\n")
 
     def build(item):
         index, source = item
@@ -475,6 +504,12 @@ def activation_ddx_object(hdir, common):
         if source in kernel_units:
             exempt, flags = [], ["-std=c17", "-D__user=", "-Wall", "-Wextra", "-Werror"]
             includes = ["-I", ROOT, "-I", ROOT / "src/kernel/include"]
+        if source.name == "kms_worker.c":
+            # Failure injection at the platform lifetime boundaries only;
+            # successful calls still execute the actual module/DDX release.
+            flags += ["-Dradeon_kms_ddx_front_release=rk_worker_front_release",
+                      "-Dciuki_radeon_kms_deactivate=rk_worker_deactivate",
+                      "-Dradeon_kms_provider_unload=rk_worker_unload", "-include", worker_cpu]
         result = subprocess.run([str(a) for a in ["clang", *common, *exempt, "-ffp-contract=off",
                                  "-ffunction-sections", "-fdata-sections", *flags, *includes, "-c", source, "-o", obj]],
                                 capture_output=True, text=True)
@@ -528,9 +563,16 @@ def host_tier(common=None):
     plain = [*common, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-I", PORT, "-I", recipe["RADEON"],
              "-I", ROOT / "tests/host"]
     test = hdir / "radeon_kms_cp_test.o"
-    run(["clang", *plain, "-I", LAYER, "-c", ROOT / "tests/host/radeon_kms_cp_test.c", "-o", test])
+    # fx-radeonops row 4: the IGP fixtures apply the linuxdrm stolen-memory
+    # rule (linuxdrm/stolen_rule.h over <ciuki/boot_info.h> E820 entries).
+    run(["clang", *plain, "-I", LAYER, "-I", ROOT / "src/kernel/include", "-c", ROOT / "tests/host/radeon_kms_cp_test.c",
+         "-o", test])
     model = hdir / "radeon_kms_r300_model.o"
     run(["clang", *plain, "-c", ROOT / "tests/host/radeon_kms_r300_model.c", "-o", model])
+    classic_model = hdir / 'radeon_kms_classic_model.o'
+    run(['clang', *plain, '-c', ROOT / 'tests/host/radeon_kms_classic_model.c', '-o', classic_model])
+    surface = runpy.run_path(str(ROOT / 'tests/host/radeon_classic_surface.py'))['build'](ROOT, hdir, plain)
+    objects.append(surface)
     gallium_bridge = hdir / "radeon_kms_gallium_ddx_test.o"
     run(["clang", *plain, "-I", ROOT / "sdk/mesa", "-I", ROOT / "sdk/gallium",
          "-isystem", ROOT / "third_party/libdrm-2.4.110/include/drm", "-c",
@@ -647,14 +689,15 @@ def host_tier(common=None):
     # still exports the symbols the linked shared libraries reference (the
     # sanitizer's malloc interposition), so the ILP32 roots match LP64's.
     exports = ["-Wl,--no-export-dynamic"] if "-m32" in common else []
-    run(["clang", *link_flags(common), "-Wno-incompatible-library-redeclaration", "-fno-builtin", test, model, stubs,
+    run(["clang", *link_flags(common), "-Wno-incompatible-library-redeclaration", "-fno-builtin", test, model, classic_model, stubs,
          *objects, *backend_objects, *lobjs, gallium_bridge, "-Wl,--gc-sections", *exports, "-lm", "-ldl", "-pthread",
-         "-o", binary])
+         "-Wl,--wrap=ldrm_warn", "-o", binary])
     if "--host-compile-only" in sys.argv:
         print("Radeon i386 host adapter: compile/link and raw nm audits PASS; execution omitted", flush=True)
         return
     runtime_env = dict(ENV)
     runtime_env.pop("CIUKI_R300_GALLIUM_DDX_MODULE", None)
+    runtime_env.pop("CIUKI_RADEON_CLASSIC_DDX_MODULE", None)
     if connected:
         gallium = runpy.run_path(str(ROOT / "sdk/gallium/build.py"))
         module = gallium["build"](ROOT / "build/host" / ("gallium-r300" if ubsan else "gallium-r300-sanitize"), sanitize=not ubsan,
@@ -668,10 +711,20 @@ def host_tier(common=None):
         print(f"live Gallium: nm dynamic boundary {len(exports)} cm_* exports, no duplicate executable definition PASS",
               flush=True)
         runtime_env["CIUKI_R300_GALLIUM_DDX_MODULE"] = str(module)
+        classic = runpy.run_path(str(ROOT / 'tests/host/radeon_classic_module.py'))['build'](ROOT, san)
+        classic_exports = {line.split()[-1] for line in nm(classic, '-D', '--defined-only') if line.split()}
+        assert classic_exports and all(s.startswith('cm_') for s in classic_exports), sorted(classic_exports)
+        assert not classic_exports & executable, sorted(classic_exports & executable)
+        runtime_env['CIUKI_RADEON_CLASSIC_DDX_MODULE'] = str(classic)
         suppression = hdir / "gallium-r300-lsan.supp"
         suppression.write_text("leak:r300_plug_in_stencil_ref_fallback\n")
         runtime_env["LSAN_OPTIONS"] = "suppressions=" + str(suppression) + ":print_suppressions=1"
-    run([binary, *[a for a in sys.argv[1:] if a.startswith("-t")]], cwd=ROOT, env=runtime_env)
+    execution = subprocess.run([str(binary), *[a for a in sys.argv[1:] if a.startswith("-t")]], cwd=ROOT,
+                               env=runtime_env, capture_output=True, text=True)
+    print(execution.stdout, end="", flush=True)
+    sys.stderr.write(execution.stderr)
+    execution.check_returncode()
+    assert "commands larger than predicted size" not in execution.stderr, "Mesa command-space prediction underflow"
     bits = "LP64 Gallium/DDX" if connected else "-m32"
     print(f"host tier ({bits}, {san}): layer {len(lobjs)} + radeon {len(objects)} objects, {len(traps)} symbols bound "
           f"to the two traps PASS", flush=True)
@@ -716,16 +769,32 @@ def model_tier():
          "-Werror", ROOT / "tests/host/radeon_kms_r300_model.c", ROOT / "tests/host/radeon_kms_r300_model_test.c", "-lm",
          "-o", binary])
     run([binary], cwd=ROOT, env=ENV)
+    classic = mdir / 'classic_model_test'
+    surface = runpy.run_path(str(ROOT / 'tests/host/radeon_classic_surface.py'))['build'](
+        ROOT, mdir, ['-O1', '-g', '-fsanitize=' + san, '-fno-sanitize-recover=undefined', '-std=gnu11',
+                     '-Wall', '-Wextra', '-Werror'])
+    run(['clang', '-O1', '-g', '-fsanitize=' + san, '-fno-sanitize-recover=undefined', '-std=gnu11',
+         '-Wall', '-Wextra', '-Werror', ROOT / 'tests/host/radeon_kms_classic_model.c',
+         ROOT / 'tests/host/radeon_kms_classic_model_test.c', surface, '-lm', '-o', classic])
+    run([classic], cwd=ROOT, env=ENV)
 
 
 def display3d_tier():
     binary = out / "display3d_test"
     run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wno-macro-redefined",
          "-fsanitize=" + san, "-fno-sanitize-recover=all", "-ffunction-sections", "-fdata-sections",
-         "-Wl,--gc-sections", "-I", ROOT, "-I", ROOT / "src/kernel/include", "-idirafter",
+         "-Wl,--gc-sections", "-I", ROOT, "-I", ROOT / "src/kernel/include",
+         # update_main.c includes the machine trust store (BearSSL headers),
+         # as build_desktop.py's ciuki-update flags do (fx-updatedist round 3).
+         "-I", ROOT / "third_party/bearssl/inc", "-idirafter",
          ROOT / "sdk/sysroot-overlay/include", ROOT / "tests/host/radeon_kms_display3d_test.c", "-o", binary])
     run([binary], cwd=ROOT, env=ENV)
 
+
+if "--model-only" in sys.argv:
+    model_tier()
+    print("test_radeon_kms: independent CP/raster models PASS")
+    sys.exit(0)
 
 pins()
 r4xx_ids()
@@ -738,6 +807,8 @@ model_tier()
 display3d_tier()
 if "--skip-h1" in sys.argv:
     print("SKIP Radeon i386 host adapter: lead reruns outside sandbox", flush=True)
+    if "--gallium-ddx" in sys.argv:
+        host_tier([f for f in host_common() if f != "-m32"] + ["-DCONFIG_COMPILE_TEST"])
 else:
     host_tier()
 print("test_radeon_kms: PASS")
