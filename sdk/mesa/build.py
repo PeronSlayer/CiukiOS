@@ -43,10 +43,27 @@ def variables(path):
 # interpolation of the drivers without projective vertices (mga, i810): a
 # CiukiOS change, not a backport (CORE-PATCHES.md). A listed header is
 # found through includes(), whose patched roots precede MESA/src/mesa.
+# fx-d3dbeta round 2: main/texstate.c, matrix.c and get.c (0005-0007, one
+# change): no texture matrix stack, and INVALID_OPERATION from the matrix
+# commands and CURRENT_MATRIX queries, at a unit >= MaxTextureCoordUnits
+# (OpenGL 2.1 sections 2.11.2 and 6.1.2); a CiukiOS change (CORE-PATCHES.md).
+# fx-d3dbeta round 2: glsl/opt_copy_propagation.cpp,
+# opt_copy_propagation_elements.cpp and opt_constant_propagation.cpp
+# (0008-0010): the visitors' killed_all is initialised in the constructor,
+# as upstream Mesa does (21.3.9 opt_copy_propagation_elements.cpp,
+# opt_constant_propagation.cpp); sources() substitutes listed src/glsl units
+# as it does src/mesa ones.
 CORE_PATCHES = {'src/mesa/program/prog_cache.c': ('0001-mesa-dont-memcmp-off-the-end-of-a-cache-key.patch',),
                 'src/mesa/swrast_setup/ss_context.c': ('0002-swsetup-defined-member-offset.patch',),
                 'src/mesa/swrast/s_span.c': ('0003-swrast-clip-defined-interpolants.patch',),
-                'src/mesa/tnl_dd/t_dd_vbtmp.h': ('0004-tnl_dd-fake-projective-texture-clip-interpolation.patch',)}
+                'src/mesa/tnl_dd/t_dd_vbtmp.h': ('0004-tnl_dd-fake-projective-texture-clip-interpolation.patch',),
+                'src/mesa/main/texstate.c': ('0005-mesa-texture-matrix-stack-texstate.patch',),
+                'src/mesa/main/matrix.c': ('0006-mesa-texture-matrix-stack-matrix.patch',),
+                'src/mesa/main/get.c': ('0007-mesa-texture-matrix-stack-get.patch',),
+                'src/glsl/opt_copy_propagation.cpp': ('0008-glsl-copy-propagation-killed-all-initialized.patch',),
+                'src/glsl/opt_copy_propagation_elements.cpp':
+                    ('0009-glsl-copy-propagation-elements-killed-all-initialized.patch',),
+                'src/glsl/opt_constant_propagation.cpp': ('0010-glsl-constant-propagation-killed-all-initialized.patch',)}
 CORE_PATCHED = ROOT / 'build/external/mesa-7.11.2-core-ciuki'
 
 
@@ -81,7 +98,8 @@ def sources():
     result = [core_patched('src/mesa/' + p) if 'src/mesa/' + p in CORE_PATCHES else MESA / 'src/mesa' / p
               for key in ('MESA_SOURCES', 'MESA_CXX_SOURCES') for p in mesa(key) if p != 'main/dlopen.c']
     glsl = variables(MESA / 'src/glsl/Makefile')
-    result += [MESA / 'src/glsl' / p for key in ('C_SOURCES', 'CXX_SOURCES') for p in glsl(key)]
+    result += [core_patched('src/glsl/' + p) if 'src/glsl/' + p in CORE_PATCHES else MESA / 'src/glsl' / p
+               for key in ('C_SOURCES', 'CXX_SOURCES') for p in glsl(key)]
     result += [MESA / 'src/glsl/builtin_function.cpp']
     api = variables(MESA / 'src/mapi/glapi/sources.mak')
     result += [MESA / 'src/mapi/glapi' / p for p in api('GLAPI_SOURCES') if p != 'glapi_gentable.c']  # dlopen-only API table
@@ -393,6 +411,19 @@ def _build(folder, sdk, sanitize, pe, extra_flags=(), x86_asm=False):
         # upstream source stays; as with shift/pointer-overflow above, the
         # host tier does not trap on that idiom in this one file.
         if sanitize and src.name=='radeon_bo_legacy.c': extra += ['-fno-sanitize=null']
+        # fx-d3dbeta round 2: host sanitizer tier only. glsl_symbol_table.h
+        # registers its C++ destructor, which takes a glsl_symbol_table *,
+        # with ralloc_set_destructor through a cast to void (*)(void *), and
+        # ralloc.c unsafe_free calls it through that type (the one ralloc
+        # destructor of Mesa 7.11.2; reached when a GLSL shader compiles, as
+        # WineD3D's vertex pipe does on Intel gen2). The two pointer types
+        # share one representation on every target. Upstream later gave the
+        # destructor a void * parameter (Mesa 21.3.9 util/ralloc.h 491-496,
+        # DECLARE_ALLOC_CXX_OPERATORS_TEMPLATE). A patched copy of the
+        # header cannot take effect: src/glsl includes it by quote from its
+        # own directory. The unchanged source stays; the host tier does not
+        # trap on that call in this one file.
+        if sanitize and src==MESA/'src/glsl/ralloc.c': extra += ['-fno-sanitize=function']
         compile_src=src
         if src==MESA/'src/mesa/main/enums.c':
             # Keep vendored bytes pristine. C bsearch callbacks must have the

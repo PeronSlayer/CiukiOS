@@ -25916,6 +25916,25 @@
          ["b49b1047da66c9ce71d81b063b46b06ca1564237bb1d0a961cd4c151035b53f8", [27]]
        ]}
     ],
+    "sdk/mesa/patches/0005-mesa-texture-matrix-stack-texstate.patch": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["341e44af370d20d042356ed817780dd888a5cadb61a6a5b66abeb8f72be29aa5", [16]]
+       ]}
+    ],
+    "sdk/mesa/patches/0006-mesa-texture-matrix-stack-matrix.patch": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["341e44af370d20d042356ed817780dd888a5cadb61a6a5b66abeb8f72be29aa5", [16]],
+         ["0536c30a865ad4b6623ec85de981e91710a340c4a7ffb1b8215bfc88c63fc003", [46]]
+       ]}
+    ],
+    "sdk/mesa/patches/0007-mesa-texture-matrix-stack-get.patch": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["341e44af370d20d042356ed817780dd888a5cadb61a6a5b66abeb8f72be29aa5", [16]]
+       ]}
+    ],
     "sdk/netsurf/build.py": [
       {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [

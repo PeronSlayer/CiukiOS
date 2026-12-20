@@ -69,6 +69,37 @@ def load(path, category=None):
                 walk(child, category)
     walk(ET.parse(path).getroot(), category)
 load(GLAPI / 'gen/gl_API.xml')
+# fx-d3dbeta round 2: the Gallium family modules (ciukigl-r300/nv30/svga/i915.dll, sdk/gallium) are
+# Mesa 21.3.9. WineD3D's procedures that Mesa 7.11.2's API lacks take their extension and core-version
+# categories from Mesa 21.3.9's API description, so a module context that advertises the extension or
+# the version returns them, as Wine's unix_wgl.c checks a procedure's extension and version; a classic
+# Mesa 7.11.2 context advertises neither and still refuses them. Before this those thunks had no
+# requirement: wglGetProcAddress refused them on every context, while WineD3D (Wine 9 adapter_gl.c
+# load_gl_funcs, then wined3d_adapter_init_gl_caps) found their extensions in a Mesa 21.3.9
+# GL_EXTENSIONS and called the NULL pointer (the Gallium i915 context: glGetInternalformativ in
+# utils.c query_format_cap, GL_ARB_internalformat_query).
+MODULE_GLAPI = ROOT / 'third_party/mesa-21.3.9/src/mapi/glapi'
+module_requirements = {}
+def load_module(path, seen=set()):
+    if path in seen:
+        return
+    seen.add(path)
+    def walk(node, category):
+        for child in node:
+            tag = child.tag.split('}')[-1]
+            if tag == 'include':
+                load_module(path.parent / child.get('href'))
+            elif tag == 'category':
+                walk(child, child.get('name'))
+            elif tag == 'function':
+                module_requirements.setdefault('gl' + child.get('name'), set()).add(category)
+            else:
+                walk(child, category)
+    walk(ET.parse(path).getroot(), None)
+load_module(MODULE_GLAPI / 'gen/gl_API.xml')
+for name in d3d - set(functions):
+    if name in module_requirements:
+        requirements[name] = module_requirements[name] - {None}
 def target(name):
     for _ in range(8):
         if name not in functions or not functions[name][1].get('alias'):
@@ -152,6 +183,23 @@ for ret, name, args, extension in FAMILY:
     rows.append((ret, name, args, values))
     requirements[name] = {extension}
     wanted.add(name)
+# fx-d3dbeta round 2: the debug-output callbacks (GL_KHR_debug glDebugMessageCallback, GL_ARB_debug_output
+# glDebugMessageCallbackARB; WineD3D registers wined3d_debug_callback when the context advertises either,
+# Wine 9 context_gl.c wined3d_context_gl_init). The application's GLDEBUGPROC is APIENTRY (stdcall on x86,
+# Khronos glext.h/wglext.h; the KHR_debug specification's callback), Mesa's is cdecl, so the thunk
+# registers a cdecl trampoline with the context's record as its user parameter, which calls the
+# application's callback with the application's user parameter, as Wine 9's opengl32 wraps it
+# (dlls/opengl32/unix_wgl.c wrap_glDebugMessageCallback and wrap_glDebugMessageCallbackARB: the context's
+# debug_callback/debug_user, Mesa given gl_debug_message_callback and the context; Mesa 21.3.9 has no
+# GL_AMD_debug_output, the third name Wine wraps). The
+# record lives in the WGL context (internal.h gl_context.debug_callback); both names set it, as both set
+# one Mesa state (Mesa 21.3.9 main/debug_output.c _mesa_DebugMessageCallback).
+DEBUG_CALLBACKS = ('glDebugMessageCallback', 'glDebugMessageCallbackARB')
+for name in DEBUG_CALLBACKS:
+    if name not in skipped or name not in module_requirements:
+        raise SystemExit('debug callback shape or requirement changed: ' + name)
+    skipped.remove(name)
+    requirements[name] = module_requirements[name] - {None}
 missing = sorted(static - existing - {n for n, _ in aliases} - {n for _, n, _, _ in rows})
 if missing:
     raise SystemExit('Mesa static entry points without a WGL procedure: ' + ', '.join(missing))
@@ -194,6 +242,26 @@ for number, (ret, name, args, values) in enumerate(rows):
             *(['    ' + call + ';', f'    gl_fast_arm(c,{index},(void *)entry);'] if ret == 'void' else
               [f'    {ret} result=' + call + ';', f'    gl_fast_arm(c,{index},(void *)entry);', '    return result;']), '}']
 
+out += ['/* fx-d3dbeta round 2: the debug-output callbacks through a cdecl trampoline (generator comment). */',
+        'static void mesa_debug_trampoline(unsigned source, unsigned type, GLuint id, unsigned severity, GLsizei length,',
+        '                                  const GLchar *message, const void *record) {',
+        '    const struct gl_debug_callback *d=record;',
+        '    if(d && d->callback) d->callback(source,type,id,severity,length,message,d->user);',
+        '}']
+for name in DEBUG_CALLBACKS:
+    out += [f'static void W32API mesa_{name}(gl_debug_proc callback, const void *user) {{',
+            '    GL_GUARD;',
+            '    struct gl_context *c=gl_current();',
+            '    void (*entry)(void (*)(unsigned, unsigned, GLuint, unsigned, GLsizei, const GLchar *, const void *),'
+            ' const void *)=cm_get_proc("' + name + '");',
+            '    if(!c || !c->mesa_private || !entry || !cm_make_current(gl_mesa_context(c))) {',
+            '        if(c)gl_error(c,GL_INVALID_OPERATION);',
+            '        return;',
+            '    }',
+            '    c->debug_callback.callback=callback;c->debug_callback.user=user;',
+            '    if(callback) entry(mesa_debug_trampoline,&c->debug_callback);',
+            '    else entry(0,0);',
+            '}']
 # Wine unix_wgl.c checks extension/version support in addition to the
 # driver's global procedure namespace. Apply this also to existing thunks
 # and aliases of exports, before context.c chooses a procedure.
@@ -254,6 +322,7 @@ out += ['void *gl_mesa_extension_proc(const char *name) {',
         '    /* Upstream aliases of this DLL\'s exports (gl_API.xml alias=). */']
 out += [f'    if(!w32_strcmp(name,"{name}"))return (void *)w32_{core};' for name, core in aliases]
 out += [f'    if(!w32_strcmp(name,"{name}"))return (void *)mesa_{name};' for _, name, _, _ in rows]
+out += [f'    if(!w32_strcmp(name,"{name}"))return (void *)mesa_{name};' for name in DEBUG_CALLBACKS]
 out += ['    return 0;', '}', '#else',
         'void *gl_mesa_extension_proc(const char *name) { (void)name;return 0; }',
         '/* No Mesa provider in this build: no thread is ever armed (fx-glfast). */',

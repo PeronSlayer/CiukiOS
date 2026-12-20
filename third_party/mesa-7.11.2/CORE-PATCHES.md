@@ -14,6 +14,12 @@ driver (`I915-PATCHES.md`).
 | `src/mesa/swrast_setup/ss_context.c` | `sdk/mesa/patches/0002-swsetup-defined-member-offset.patch` | Replace the null-pointer member/subtraction offset idiom with standard `offsetof`, preserving the exact SWvertex offsets | Reached by the R100 KMS meta-clear TNL path under UBSan. No rendering algorithm changes or sanitizer exemptions. |
 | `src/mesa/swrast/s_span.c` | `sdk/mesa/patches/0003-swrast-clip-defined-interpolants.patch` | Advance only initialized fixed RGBA/Z fields with wide arithmetic; apply the deferred float/reciprocal-W clip offset once; use memmove for overlapping span arrays | fx-radeonops connected R100 stencil fallback exposed uninitialized obsolete indexStep in clip_span. Whole-class producer/consumer audit also found inactive fixed fields, attribute-bit confusion/double advancement and overlapping memcpy. Complete original span pipeline retained; no feature or sanitizer disabled. The fixed-colour advance is skipped for `ChanType == GL_FLOAT` because that channel type's consumer is `interpolate_active_attribs(FRAG_BIT_COL0)` (`s_span.c` 298-299), which applies leftClip to the float starts itself; the fixed fields are neither read nor guaranteed initialised there (review Low 4, `docs/design/mesa-drm-port.md`). |
 | `src/mesa/tnl_dd/t_dd_vbtmp.h` | `sdk/mesa/patches/0004-tnl_dd-fake-projective-texture-clip-interpolation.patch` | The fake projective-texture interpolation (`HAVE_PTEX_VERTICES 0`) takes each end point's q from its TEX0 array (a vertex of the buffer) or from its stored w times its clip w (a vertex the clipper made), not from a stored w that `emit()` never wrote for a clipped vertex; the made vertex stores w * q, as `emit()` does, not w / q | CiukiOS change (fx-d3dbeta, 2026-12-19), not a backport: the drivers that compile this path (mga, i810) left Mesa in 8.0 and upstream never changed it. A header, so `sdk/mesa/build.py` `core_headers()` puts the patched copies' root ahead of the vendored `src/mesa` in `includes()` |
+| `src/mesa/main/texstate.c` | `sdk/mesa/patches/0005-mesa-texture-matrix-stack-texstate.patch` | `glActiveTexture` in `GL_TEXTURE` matrix mode selects a texture matrix stack only for a unit below `MaxTextureCoordUnits` | CiukiOS change (fx-d3dbeta round 2, 2026-12-20), not a backport: Mesa 21.3.9 `texstate.c` 330-334 still selects the stack for every accepted unit. One change with 0006 and 0007 |
+| `src/mesa/main/matrix.c` | `sdk/mesa/patches/0006-mesa-texture-matrix-stack-matrix.patch` | `invalid_texture_matrix`: `glFrustum`, `glOrtho`, `glPushMatrix`, `glPopMatrix`, `glLoadIdentity`, `glLoadMatrix`, `glMultMatrix`, `glRotate`, `glScale` and `glTranslate` raise `GL_INVALID_OPERATION` in `GL_TEXTURE` mode at a unit at or above `MaxTextureCoordUnits` (OpenGL 2.1 section 2.11.2); `glMatrixMode(GL_TEXTURE)` selects a stack only below it | As 0005 |
+| `src/mesa/main/get.c` | `sdk/mesa/patches/0007-mesa-texture-matrix-stack-get.patch` | `GL_CURRENT_MATRIX_ARB`, `GL_TRANSPOSE_CURRENT_MATRIX_ARB` and `GL_CURRENT_MATRIX_STACK_DEPTH_ARB` raise `GL_INVALID_OPERATION` in that state (OpenGL 2.1 section 6.1.2) | As 0005 |
+| `src/glsl/opt_copy_propagation.cpp` | `sdk/mesa/patches/0008-glsl-copy-propagation-killed-all-initialized.patch` | The visitor's constructor sets `killed_all = false` | Backport of the upstream initialisation (Mesa 21.3.9 `opt_copy_propagation_elements.cpp` 276-278 and `opt_constant_propagation.cpp` 84-85 set it in the constructor; 7.11.2's `opt_copy_propagation.cpp` became `opt_copy_propagation_elements.cpp` upstream). The upstream commit could not be fetched on 2026-12-20 (the Android mirror answered 401); the change is the one line |
+| `src/glsl/opt_copy_propagation_elements.cpp` | `sdk/mesa/patches/0009-glsl-copy-propagation-elements-killed-all-initialized.patch` | The visitor's constructor sets `this->killed_all = false` | As 0008 |
+| `src/glsl/opt_constant_propagation.cpp` | `sdk/mesa/patches/0010-glsl-constant-propagation-killed-all-initialized.patch` | The visitor's constructor sets `killed_all = false` | As 0008 |
 
 ## Why (fx-i915 round 7, lead directive)
 
@@ -83,3 +89,65 @@ instantiated as mga and i810 do; the patched copy passes every case, the
 release file makes the clipped vertex with a wrong w, u and v in every case.
 `tests/host/win32/d3d9` `--driver mga` draws a WineD3D vs_1_1 quad (scene.c
 `vshader89`) under D3D8 and D3D9.
+
+## Why the texture matrix stacks (fx-d3dbeta round 2, 2026-12-20)
+
+`glActiveTexture` accepts every unit below
+`MAX2(MaxCombinedTextureImageUnits, MaxTextureCoordUnits)` (`texstate.c`
+304-310): 32 on a context that keeps the core default of
+`MAX_COMBINED_TEXTURE_IMAGE_UNITS` (the i830 context on Intel gen2, Savage,
+the G400 and the other classic drivers that do not lower it), 24 on i915
+(the E7221). The context has `MAX_TEXTURE_UNITS` (16, `config.h` 138)
+texture matrix stacks. In `GL_TEXTURE` matrix mode, `glActiveTexture` and
+`glMatrixMode` pointed `ctx->CurrentStack` at `TextureMatrixStack[unit]`
+for any accepted unit, past the array from unit 16, and every matrix
+command then wrote through it. WineD3D binds its dummy textures on every
+combined unit and leaves the last one active; the meta clear restores it in
+`GL_TEXTURE` mode (`drivers/common/meta.c` `_mesa_meta_end`), so the first
+Direct3D 7 `Clear` on Intel gen2 computed `TextureMatrixStack[31]` (UBSan:
+`texstate.c:322`, index 31 out of bounds for `gl_matrix_stack[16]`).
+
+OpenGL 2.1 section 2.11.2 (p. 47): "If the texture coordinate set number
+corresponding to the current value of ACTIVE TEXTURE is greater than or
+equal to the implementation-dependent constant MAX TEXTURE COORDS, the error
+INVALID OPERATION is generated by any such command" (the commands that use
+the current matrix stack in `GL_TEXTURE` mode); section 6.1.2 (p. 249) says
+the same of the queries of that state. The patches do exactly that, which is
+also what the disabled block of `_mesa_MatrixMode` asks for ("do error
+checking in other places when we actually try to access texture matrices
+beyond MaxTextureCoordUnits"). `GL_TEXTURE_MATRIX` and
+`GL_TEXTURE_STACK_DEPTH` already had `EXTRA_VALID_TEXTURE_UNIT`. Every
+other `TextureMatrixStack[]` index of the core is bounded (loops over
+`MaxTextureCoordUnits`, the ARB program parser's limit, a `MIN2` clamp in
+`prog_statevars.c`). `GL_TRANSPOSE_TEXTURE_MATRIX_ARB` reads unit 0 whatever
+the active unit (`get.c` `CONTEXT_MATRIX_T(TextureMatrixStack)`); that
+upstream defect is still in 21.3.9 and stays in bounds, so it is not
+changed. The Mesa 6.5.3 and 6.2.1 module families size the stack array by
+their unit limit (8), so they have no such index.
+
+## Why killed_all (fx-d3dbeta round 2, 2026-12-20)
+
+The three GLSL visitors save `killed_all` when they enter a function
+signature (`visit_enter(ir_function_signature *)`: `bool orig_killed_all =
+this->killed_all;`), set it to false for the body and restore the saved
+value on leaving. The 7.11.2 constructors never set the member, so the first
+save reads an uninitialised `bool`. UBSan stopped on Intel gen2 at
+`opt_copy_propagation_elements.cpp:145` ("load of value 117, which is not a
+valid value for type 'bool'") and then at `opt_constant_propagation.cpp:223`
+(value 167). Inside a function body the flag is always written before it is
+used, so the value read is only carried back out and the compiled shaders
+were not affected; the read is undefined behaviour all the same.
+
+Host sanitizer note (`sdk/mesa/build.py`, host builds only): `src/glsl/
+ralloc.c` is compiled without `-fsanitize=function`. Its destructor
+callback calls a C++ destructor through `void (*)(void *)` by design (Mesa
+21.3.9 `util/ralloc.h` 491-496, `DECLARE_ALLOC_CXX_OPERATORS_TEMPLATE`, does
+the same); a patched header cannot take its place because the unit
+includes it from its own directory.
+
+Test: `tests/host/test_mesa_core_d3dbeta.py` (release pins, exact
+patches, the compiled copies, the matrix-command and index audit).
+`tests/host/win32/d3d9/mesa_common.inc` `texture_matrix_units` checks the
+GL behaviour at the highest accepted unit on every Direct3D family, and the
+UBSan runners of Intel gen2 and the E7221 run the Direct3D 7, 8 and 9
+scenes clean.

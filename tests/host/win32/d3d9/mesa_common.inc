@@ -62,6 +62,15 @@ int d3d_native_blend_square(void) { return D3D_BLEND_SQUARE; }
 #endif
 int d3d_native_blend_factor(void) { return D3D_BLEND_FACTOR; }
 unsigned d3d_native_texture_units(void) { return D3D_TEXTURE_UNITS; }
+/* fx-d3dbeta round 2: the WineD3D shader model of the family's pixel
+ * shaders: Wine 9 glsl_shader.c shader_glsl_get_caps gives ps_version 0
+ * without ARB_fragment_shader and otherwise shader_glsl_get_shader_model (2
+ * below GLSL 1.30 without texture LOD: Mesa 7.11.2 i915 on the E7221). d3d8
+ * device.c reports any model as ps_1_4, d3d9 device.c as D3DPS_VERSION(n,0). */
+#ifndef D3D_PIXEL_SHADER_MODEL
+#define D3D_PIXEL_SHADER_MODEL 0u
+#endif
+unsigned d3d_native_pixel_shader_model(void) { return D3D_PIXEL_SHADER_MODEL; }
 int d3d_native_legacy_texenv(void) { return D3D_LEGACY_TEXENV; }
 int d3d_native_texenv_add(void) { return D3D_LEGACY_TEXENV ? D3D_TEXENV_ADD : 1; }
 /* GL_ARB_multitexture exported (capability_guard). A GL 1.1 family without
@@ -149,7 +158,18 @@ void d3d_native_check_legacy(unsigned frame) {
     unit_restore(saved);assert(!w32_glGetError());
     printf("PASS legacy GL environments frame=%u enabled=%x mode=%x\n",frame,enabled,mode);
 }
-void d3d_native_caps_only(void) { assert(!model.opens && !model.service->drm && !model.service->next_handle); }
+/* fx-d3dbeta round 2: on a family with a render node (drm.h open_render) the
+ * capability screens ran on render clients, each of which took a client
+ * handle (drm.c render_open_excluded) and is closed again; no lease
+ * holder's client opened. D3D_RENDER_OPENS/D3D_RENDER_LIVE: the boundary's
+ * render clients opened so far and still open. */
+#ifndef D3D_RENDER_OPENS
+#define D3D_RENDER_OPENS 0u
+#define D3D_RENDER_LIVE 0u
+#endif
+void d3d_native_caps_only(void) {
+    assert(!model.opens && !model.service->drm && model.service->next_handle==D3D_RENDER_OPENS && !D3D_RENDER_LIVE);
+}
 /* fx-d3dbeta (lead decision 2 of 2026-12-19, --probe-cost): opengl32's
  * capability probes so far (mesa.c gl_mesa_caps_probes), and a new display
  * generation, as a mode change's new frame buffer starts one (the boundary's
@@ -283,12 +303,91 @@ extern BOOL W32API w32_gl_caps_format(HDC,int),w32_gl_screen_format(HDC,int); /*
 extern BOOL W32API w32_gl_present_source(HDC,unsigned);
 extern unsigned d3d_host_window_create(void),d3d_host_window_dc(unsigned);
 extern void d3d_host_window_destroy(unsigned);
+#ifdef D3D_CAPS_REFUSED
+int d3d_caps_screen_refused=1; /* platform.c: WineD3D calls the real gl_caps_context */
+#endif
+/* fx-d3dbeta round 2: the texture matrix stacks of the capability context
+ * (Mesa 7.11.2 core patches 0005-0007, third_party/mesa-7.11.2/
+ * CORE-PATCHES.md). glActiveTexture accepts every unit below the larger of
+ * MAX_TEXTURE_COORDS and MAX_COMBINED_TEXTURE_IMAGE_UNITS (32 where a
+ * classic driver keeps the core default, as the i830 context does), but a
+ * context has a texture matrix stack only below MAX_TEXTURE_COORDS (Mesa:
+ * MAX_TEXTURE_UNITS = 16 stacks). OpenGL 2.1 section 2.11.2: the commands on
+ * the current matrix stack in TEXTURE mode raise INVALID_OPERATION at a
+ * unit >= MAX_TEXTURE_COORDS; section 6.1.2: so do the queries of its
+ * matrices. WineD3D leaves its last dummy-texture unit active and Mesa's
+ * meta Clear restores it in TEXTURE mode, which took the release core past
+ * TextureMatrixStack[15]. The highest accepted unit is probed (savage and
+ * the other contexts without GL_ARB_vertex_shader accept more units than
+ * they report); at it, every command must be refused without touching
+ * another stack. MAX_TEXTURE_COORDS is queried where the context exports
+ * it; otherwise a unit >= 16 is beyond the stacks. */
+static void texture_matrix_units(void) {
+    if(!native_multitexture) { printf("PASS texture matrices: GL 1.1, one unit\n"); return; }
+    int top=-1;
+    for(int u=31;u>=0 && top<0;u--) {
+        w32_glActiveTextureARB(GL_TEXTURE0_ARB+(unsigned)u);
+        GLenum e=w32_glGetError();assert(e==GL_NO_ERROR || e==GL_INVALID_ENUM);
+        if(e==GL_NO_ERROR) top=u;
+    }
+    w32_glActiveTextureARB(GL_TEXTURE0_ARB);assert(top>=0 && !w32_glGetError());
+    GLint coords=-1;w32_glGetIntegerv(0x8871 /* GL_MAX_TEXTURE_COORDS */,&coords);
+    if(w32_glGetError()) coords=-1;
+    int beyond=coords>=0 ? top>=coords : top>=16;
+    GLfloat m[16];GLint depth=0;
+    /* A scaled modelview: a refused command must leave it as it is. */
+    w32_glMatrixMode(GL_MODELVIEW);w32_glLoadIdentity();w32_glScalef(2.0f,2.0f,2.0f);
+    w32_glMatrixMode(GL_TEXTURE);w32_glLoadIdentity();assert(!w32_glGetError());
+    w32_glActiveTextureARB(GL_TEXTURE0_ARB+(unsigned)top);assert(!w32_glGetError());
+    GLenum want=beyond?GL_INVALID_OPERATION:GL_NO_ERROR;
+    w32_glPushMatrix();assert(w32_glGetError()==want);
+    w32_glLoadIdentity();assert(w32_glGetError()==want);
+    w32_glRotatef(90.0f,0.0f,0.0f,1.0f);assert(w32_glGetError()==want);
+    w32_glGetFloatv(GL_TEXTURE_MATRIX,m);assert(w32_glGetError()==want);
+    w32_glGetIntegerv(GL_TEXTURE_STACK_DEPTH,&depth);assert(w32_glGetError()==want);
+    /* glMatrixMode(TEXTURE) at that unit is no error (the release core's
+     * glPopAttrib path); the commands after it are. */
+    w32_glMatrixMode(GL_MODELVIEW);w32_glMatrixMode(GL_TEXTURE);assert(!w32_glGetError());
+    w32_glLoadIdentity();assert(w32_glGetError()==want);
+    w32_glPopMatrix();assert(w32_glGetError()==(beyond?GL_INVALID_OPERATION:GL_NO_ERROR));
+    if(!beyond) { w32_glLoadIdentity();assert(!w32_glGetError()); }
+    w32_glActiveTextureARB(GL_TEXTURE0_ARB);
+    w32_glGetIntegerv(GL_TEXTURE_STACK_DEPTH,&depth);assert(!w32_glGetError() && depth==1);
+    w32_glGetFloatv(GL_TEXTURE_MATRIX,m);assert(!w32_glGetError() && m[0]==1.0f && m[1]==0.0f && m[5]==1.0f);
+    w32_glMatrixMode(GL_MODELVIEW);
+    w32_glGetIntegerv(GL_MODELVIEW_STACK_DEPTH,&depth);w32_glGetFloatv(GL_MODELVIEW_MATRIX,m);
+    assert(!w32_glGetError() && depth==1 && m[0]==2.0f && m[5]==2.0f && m[10]==2.0f);
+    w32_glLoadIdentity();assert(!w32_glGetError());
+    printf("PASS texture matrices: units 0-%d accepted, MAX_TEXTURE_COORDS %d, %s\n",top,(int)coords,
+        beyond?"the matrix commands and queries at the last unit refused (INVALID_OPERATION), no other stack touched"
+              :"every accepted unit has its stack");
+}
 static void capability_guard(void) {
     unsigned window=d3d_host_window_create();HDC dc=d3d_host_window_dc(window);
     PIXELFORMATDESCRIPTOR pfd={.nSize=40,.nVersion=1,.dwFlags=PFD_DRAW_TO_WINDOW|PFD_SUPPORT_OPENGL|PFD_DOUBLEBUFFER,
         .iPixelType=PFD_TYPE_RGBA,.cColorBits=D3D_COLOR_BITS,.cDepthBits=16};
     int format=ChoosePixelFormat(dc,&pfd);assert(format && SetPixelFormat(dc,format,&pfd));
     model.no_lease=1;
+#ifdef D3D_CAPS_REFUSED
+    extern int d3d_gl_refused;
+    assert(d3d_gl_refused); /* build.py: such a family runs --gl-refused only */
+    /* fx-d3dbeta round 2: a buffer-object family whose kernel driver has no
+     * render minor (NV04-NV2x on a tree without fx-nvops) opens no probe
+     * screen: opengl32 creates the capability context, wglMakeCurrent cannot
+     * make its screen (no device behind the probe) and no kernel client is
+     * left behind. WineD3D fails its adapter there (adapter_gl.c: "Failed to
+     * make caps GL context current", the fail label a GL provider without
+     * the gl_caps_context export reaches too); --gl-refused then runs d3d8,
+     * d3d9 and the authored DirectDraw fallback on the real gl_caps_context
+     * (platform.c d3d_caps_screen_refused). */
+    { HGLRC refused=w32_gl_caps_context(dc);
+      assert(!refused || !wglMakeCurrent(dc,refused));
+      assert(!model.opens && !model.service->drm && !D3D_RENDER_LIVE);
+      if(refused) assert(wglDeleteContext(refused));
+      d3d_host_window_destroy(window);model.no_lease=0;
+      printf("PASS capability screen refused: %s\n",D3D_CAPS_REFUSED);
+      return; }
+#endif
     HGLRC caps=w32_gl_caps_context(dc);assert(caps && wglMakeCurrent(dc,caps));
     assert(gl_current()->mesa_private && !model.opens && !model.service->drm);
     assert(!w32_gl_present_source(dc,GL_BACK) && !model.opens);
@@ -323,6 +422,7 @@ static void capability_guard(void) {
     void (W32API *range)(unsigned,unsigned,unsigned,int,unsigned,const void *)=wglGetProcAddress("glDrawRangeElements");
     assert(range);range(GL_TRIANGLES,0,2,3,GL_UNSIGNED_SHORT,NULL);
     assert(w32_glGetError()==GL_INVALID_OPERATION && !model.opens && !model.service->drm);
+    texture_matrix_units();
     /* fx-d3d89 round 3 (item 4): the drawable formats WineD3D may select
      * (gl_screen_format, Wine 9 patch W11) are the family's admitted formats
      * (gl_caps_format, read-only DRM QUERYs) at the screen's colour depth,
@@ -484,6 +584,23 @@ void d3d_native_window_routes(unsigned long long *hardware,unsigned long long *u
  * allowed inside this bracket only, and required (a switch that read
  * nothing would have drawn over the bound target). */
 static uint64_t switch_read_before,switch_write_before,switch_spans_before,switch_submissions_before;
+/* fx-d3dbeta round 2: a family whose driver makes that copy on the GPU
+ * (Mesa 7.11.2 i915: intel_tex_copy.c intel_copy_texsubimage, the blitter's
+ * intelEmitCopyBlit from the drawable's region into the texture) reads no
+ * attachment byte on the CPU; its boundary measures the GPU's reads of the
+ * attachment inside the bracket instead (D3D_RT_SWITCH_GPU_BEGIN/_READ). */
+#ifndef D3D_RT_SWITCH_GPU_BEGIN
+#define D3D_RT_SWITCH_GPU_BEGIN() ((void)0)
+#define D3D_RT_SWITCH_GPU_READ() 0ull
+#endif
+/* fx-d3dbeta round 2: a family whose CPU reads of the attachments go through
+ * GTT maps the GL module never sees (Mesa 7.11.2 i915: tiled renderbuffers
+ * through drm_intel_gem_bo_map_gtt; i915.c counts a software span only when
+ * it refetches its own CPU copy of a named buffer) has the boundary's
+ * attachment bytes, counted where the CPU loads the pages, as that evidence. */
+#ifndef D3D_ATTACHMENT_READS_UNSPANNED
+#define D3D_ATTACHMENT_READS_UNSPANNED 0
+#endif
 unsigned long long d3d_native_rt_switch(int begin) {
     struct cm_cost cost;w32_glFinish();cm_get_cost(gl_mesa_context(gl_current()),&cost);
     assert(!cost.error && !scene_errors);
@@ -491,6 +608,7 @@ unsigned long long d3d_native_rt_switch(int begin) {
         assert(!attachment_access && !window_mode && cost.software_spans==application_read_spans);
         attachment_access=1;switch_read_before=attachment_read_bytes;switch_spans_before=cost.software_spans;
         switch_write_before=attachment_write_bytes;switch_submissions_before=cost.submissions;
+        D3D_RT_SWITCH_GPU_BEGIN();
         return 0;
     }
     assert(attachment_access==1 && !window_mode);attachment_access=0;
@@ -503,9 +621,13 @@ unsigned long long d3d_native_rt_switch(int begin) {
     if(replaced) { spans=cost.software_spans;application_read_spans=spans; }
     else { spans=cost.software_spans-switch_spans_before;application_read_spans+=spans; }
     bracketed_transfer_bytes+=bytes+(attachment_write_bytes-switch_write_before);
+    unsigned long long gpu=D3D_RT_SWITCH_GPU_READ();
+    /* The readback line keeps its format (test_d3dsav.py matches it); a
+     * GPU copy is its own line. */
     printf("D3D7 render-target switch readback bytes=%llu spans=%llu\n",(unsigned long long)bytes,(unsigned long long)spans);
-    assert(bytes && (spans || replaced));
-    return bytes;
+    if(gpu) printf("D3D7 render-target switch GPU copy bytes=%llu\n",gpu);
+    assert((bytes && (spans || replaced || D3D_ATTACHMENT_READS_UNSPANNED)) || (gpu && !bytes && !spans));
+    return bytes?bytes:gpu;
 }
 /* fx-d3dsav round 4: whether the last draw rendered onscreen. WineD3D flips
  * offscreen targets (get_projection_matrix: y_scale 2/h offscreen, -2/h
@@ -514,6 +636,22 @@ unsigned long long d3d_native_rt_switch(int begin) {
  * buffer renders onscreen, as the window shows it. */
 int d3d_native_onscreen(int xyz) {
     GLfloat m[16]={0};w32_glGetFloatv(GL_PROJECTION_MATRIX,m);assert(!w32_glGetError());
+    /* fx-d3dbeta round 2: a driver exposing GL_ARB_vertex_shader (Mesa 7.11.2
+     * i915's i830 too: intel_extensions.c, software vertex shaders) gets
+     * Wine 9's GLSL vertex pipe (adapter_gl.c select_vertex_implementation):
+     * the same get_projection_matrix result is then the bound program's
+     * ffp_projection_matrix uniform (glsl_shader.c shader_glsl_load_constants,
+     * WINED3D_SHADER_CONST_FFP_PROJ) and GL_PROJECTION stays the identity. */
+    unsigned (W32API *bound)(unsigned)=wglGetProcAddress("glGetHandleARB");
+    unsigned program=bound?bound(0x8B40u /* GL_PROGRAM_OBJECT_ARB */):0;
+    if(program) {
+        int (W32API *where)(unsigned,const char *)=wglGetProcAddress("glGetUniformLocationARB");
+        void (W32API *read)(unsigned,int,GLfloat *)=wglGetProcAddress("glGetUniformfvARB");
+        assert(where && read);
+        int at=where(program,"ffp_projection_matrix");
+        if(at>=0) read(program,at,m);
+        assert(!w32_glGetError());
+    }
     assert(m[5]!=0.0f);
     return xyz ? m[5]>0.0f : m[5]<0.0f;
 }

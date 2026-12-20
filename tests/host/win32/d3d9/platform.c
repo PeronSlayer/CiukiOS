@@ -46,6 +46,11 @@ void WINAPI d3d_native_ExitProcess(UINT code) { exit(code); }
  * authored DirectDraw (module 2, stub entry points counting their calls) and
  * ntdll's w32_diag records Wine's choice. */
 int d3d_gl_refused;
+/* fx-d3dbeta round 2: a family boundary whose probe screen is refused
+ * (mesa_common.inc D3D_CAPS_REFUSED, a strong definition) keeps opengl32's
+ * gl_caps_context under --gl-refused: WineD3D's refusal is then the real one
+ * (wglMakeCurrent of the capability context fails), not an absent export. */
+__attribute__((weak)) int d3d_caps_screen_refused;
 int d3d_windowed; /* fx-d3dsav round 2: D3D8/9 windowed swapchain (GPU window region) */
 /* fx-d3dsav round 4 (--no-window-present): a family whose kernel driver has
  * no window present (every one but Savage, sdk/mesa cm_driver.window_present):
@@ -123,7 +128,7 @@ FARPROC WINAPI d3d_native_GetProcAddress(HMODULE module, const char *name)
         if (!strcmp(name, "w32_ddraw_direct3d_no_hal")) return (FARPROC)authored_no_hal;
         return NULL;
     }
-    if (gl_refused && !strcmp(name, "gl_caps_context")) return NULL;
+    if (gl_refused && !d3d_caps_screen_refused && !strcmp(name, "gl_caps_context")) return NULL;
     if (gl_refused && !strcmp(name, "w32_ldr_authored_ddraw")) return (FARPROC)authored_load;
     if (gl_refused && !strcmp(name, "w32_diag")) return (FARPROC)fallback_diag;
     if (!strcmp(name, "w32_diag")) return (FARPROC)record_diag;
