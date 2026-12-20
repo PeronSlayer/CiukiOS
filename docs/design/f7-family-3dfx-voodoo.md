@@ -2322,3 +2322,28 @@ and the remaining method gaps are in
 and Glide's `ciuki/PATCHES.md`/`UPSTREAM.json`. Exact final-round commands
 and the inherited numbered obligation audit are retained in the Codex
 reports. No implementation tier or physical qualification is promoted.
+
+## fx-tdfxfin Part 2: built-in programming and custom-only-DAC selection
+
+The seven complete original per-chip built-in indexed DAC/PLL/video-mode
+functions now replace their `voodoo_hw.c` transcriptions. Their generated
+source view retains pinned bytes, original notices and checked accesses;
+its indexed save state belongs to one transaction and restores valid zero
+register values too. The clock search remains the original host-verified
+integer table, and original settling reads stay bounded. Full source and
+adaptation account:
+[tdfx-ddx-port.md](tdfx-ddx-port.md#fx-tdfxfin-part-2-original-built-in-programming-and-configured-selection).
+
+Front attach and OpenGL adapter preselection now identify the PCI chip
+without running a default DAC search. OpenGL obtains memory through the
+loaded original chip client's configured query; no success or fabricated
+memory result substitutes for custom detection. Temporary resources are
+retired and a live context keeps its binding. The native fixture proves
+the path with an identity the default detection rejects.
+
+This closes custom-only-DAC preselection in the implementation and the
+built-in DAC-programming portion of whole initialization. Explicit GL/WGL
+multisample semantics, other original init units, exact arbitrary LFB
+pointer access events and inherited active SLI/AA adoption remain open.
+Current commands/results and external default-policy/i386/H1 reruns are in
+`build/codex/tdfxfin-report.md`; no lane-completeness or hardware claim.

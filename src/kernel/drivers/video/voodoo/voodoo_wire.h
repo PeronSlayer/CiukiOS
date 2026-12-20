@@ -30,6 +30,7 @@ enum {
                                   grLfbReadRegion: front, back or aux, lfbMode read select) */
     CM_VOODOO_QUERY_INI,       /* copied cm_voodoo_ini: original custom DAC detection */
     CM_VOODOO_OPEN_INI,        /* copied cm_voodoo_ini: detection + video, owned until CLOSE */
+    CM_VOODOO_IDENTITY,        /* out: cm_voodoo_info; bound PCI identity only, no hardware access */
 };
 struct cm_voodoo_info {
     uint32_t device, revision, dac, fbi_mb, tmus, tmu_mb[2];

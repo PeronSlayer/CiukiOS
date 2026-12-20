@@ -57,25 +57,63 @@ class VoodooIni(unittest.TestCase):
         root = OUT / 'glide-root.c'
         # No Glide drawing entry executes; only its lock-presence pointer
         # is consulted by the native close path. Match the actual type.
-        root.write_text('#include "glide.h"\n#include "fxglide.h"\nstruct _GlideRoot_s _GlideRoot;\n')
+        root.write_text('#include "glide.h"\n#include "fxglide.h"\nstruct _GlideRoot_s _GlideRoot;\n'
+                        'void (*_glapi_get_proc_address(const char *n))(void) { (void)n; return 0; }\n')
+        frontend = OUT / 'frontend-native.o'
+        mesa_recipe = runpy.run_path(str(ROOT / 'sdk/voodoo/mesa/build.py'))
+        frontend_flags = [f for f in mesa_recipe['frontend_flags']('host', 'cvg') if f != '-m32']
+        run(['clang', *frontend_flags, '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+             '-c', ROOT / 'sdk/voodoo/mesa/frontend.c', '-o', frontend])
+        custom = OUT / 'custom-only.ini'
+        original = ROOT / 'third_party/glide3x/glide3x/cvg/init/voodoo2.ini'
+        custom.write_text(original.read_text().replace('dacRd(0x2,0x84)', 'dacRd(0x2,0x56)'))
         run(['clang', '-std=gnu17', '-D_DEFAULT_SOURCE', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
              '-Wno-unused-function', '-Wno-unused-parameter', '-Wno-pointer-to-int-cast', '-Wno-int-to-pointer-cast',
              '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
              '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-I', ROOT,
              '-I', ROOT / 'src/kernel/include', *recipe.flags(ROOT, 'cvg', glue),
-             ROOT / 'tests/host/voodoo_ini_hardware_test.c', root, glue, ROOT / 'sdk/voodoo/glide/ini.c',
+             ROOT / 'tests/host/voodoo_ini_hardware_test.c', frontend, root, glue, ROOT / 'sdk/voodoo/glide/ini.c',
+             '-I', ROOT / 'sdk/mesa',
              *[ROOT / 'src/kernel/drivers/video/voodoo' / (name + '.c')
                for name in ('voodoo_owner', 'voodoo_verify', 'voodoo_hw')], '-lm', '-o', binary])
-        run([binary, ROOT / 'third_party/glide3x/glide3x/cvg/init/voodoo2.ini'])
+        run([binary, original, custom])
         names = [row.split()[-1] for row in subprocess.check_output(['nm', '-g', '--defined-only', binary], text=True).splitlines()
                  if row.split()]
         for prefix in ('cg_ini_', 'voodoo_ini_'):
             for suffix in ('parse', 'destroy', 'source', 'get', 'has_dac', 'detect', 'run',
-                           'manufacturer', 'device', 'hardware_detect', 'hardware_default_detect', 'hardware_run'):
+                           'manufacturer', 'device', 'hardware_detect', 'hardware_default_detect',
+                           'hardware_default_program', 'hardware_run'):
                 # gc-sections discards unneeded entries, but no duplicate can
                 # be hidden by archive extraction: these are direct objects.
                 self.assertLessEqual(names.count(prefix + suffix), 1)
         print('nm: separate kernel/client original-source namespaces, no duplicate external definition PASS', flush=True)
+
+    def test_sst1_custom_module_query(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        recipe = runpy.run_path(str(ROOT / 'sdk/voodoo/glide/recipe.py'))
+        mesa_recipe = runpy.run_path(str(ROOT / 'sdk/voodoo/mesa/build.py'))
+        frontend = OUT / 'frontend-native-sst1.o'
+        flags = [f for f in mesa_recipe['frontend_flags']('host', 'sst1') if f != '-m32']
+        run(['clang', *flags, '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+             '-c', ROOT / 'sdk/voodoo/mesa/frontend.c', '-o', frontend])
+        root = OUT / 'glide-root-sst1.c'
+        root.write_text('#include <3dfx.h>\n#include <fxdll.h>\n#include "glide.h"\n#include "fxglide.h"\nstruct _GlideRoot_s _GlideRoot;\n'
+                        'void (*_glapi_get_proc_address(const char *n))(void) { (void)n; return 0; }\n')
+        original = ROOT / 'third_party/glide3x/glide3x/cvg/init/voodoo2.ini'
+        custom = OUT / 'custom-sst1.ini'
+        custom.write_text(original.read_text().replace('dacRd(0x2,0x84)', 'dacRd(0x2,0x56)'))
+        glue = ROOT / 'sdk/voodoo/glide/glue.c'
+        binary = OUT / 'probe-sst1'
+        run(['clang', '-std=gnu17', '-D_DEFAULT_SOURCE', '-DPROBE_ONLY', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+             '-Wno-unused-function', '-Wno-unused-parameter', '-Wno-pointer-to-int-cast', '-Wno-int-to-pointer-cast',
+             '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+             '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-I', ROOT,
+             '-I', ROOT / 'src/kernel/include', '-I', ROOT / 'sdk/mesa',
+             *recipe['flags'](ROOT, 'sst1', glue), ROOT / 'tests/host/voodoo_ini_hardware_test.c',
+             frontend, root, glue, ROOT / 'sdk/voodoo/glide/ini.c',
+             *[ROOT / 'src/kernel/drivers/video/voodoo' / (name + '.c')
+               for name in ('voodoo_owner', 'voodoo_verify', 'voodoo_hw')], '-lm', '-o', binary])
+        run([binary, original, custom])
 
     def test_original_parsers_and_client_loader(self):
         OUT.mkdir(parents=True, exist_ok=True)

@@ -303,6 +303,7 @@ void voodoo_boot(void) { (void)voodoo_bind(NULL); }
 static uint32_t max_bytes(unsigned command)
 {
     switch (command) {
+    case CM_VOODOO_IDENTITY:
     case CM_VOODOO_QUERY:
     case CM_VOODOO_OPEN: return sizeof(struct cm_voodoo_info);
     case CM_VOODOO_RECORDS:

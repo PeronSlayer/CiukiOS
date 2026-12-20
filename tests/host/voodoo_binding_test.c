@@ -230,6 +230,10 @@ static int no_pat(bool refused)
     CHECK(maps_before_mtrr == 0);
     CHECK(logged(refused ? "bar0=d8000000 cache=uc others=0" : "bar0=d8000000 cache=uc+mtrr-wc8 others=0"));
     struct cm_voodoo_info info = {0};
+    uint64_t identity_reads = model.reads, identity_writes = model.writes;
+    CHECK(call(&thread_a, CM_VOODOO_IDENTITY, &info, sizeof(info), &info) == 0);
+    CHECK(info.device == 2 && !info.fbi_mb && !info.tmus);
+    CHECK(model.reads == identity_reads && model.writes == identity_writes);
     CHECK(call(&thread_a, CM_VOODOO_QUERY, &info, sizeof(info), &info) == 0);
     CHECK(info.fbi_mb == 4 && info.tmus == 2 && info.tmu_mb[0] == 4 && info.tmu_mb[1] == 4);
     CHECK(model.init_violations == 0);

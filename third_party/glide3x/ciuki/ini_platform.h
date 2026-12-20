@@ -24,6 +24,10 @@ struct cg_ini {
     struct cg_ini_dac dac;
     struct cg_ini_hardware hardware;
     unsigned detected_type;
+    uint32_t indexed_fbiInit1_save, indexed_fbiInit2_save, indexed_cfgInitEnable;
+    uint64_t status_since, status_last;
+    int status_run;
+    unsigned status_count;
 };
 struct ini_file { const unsigned char *text; size_t bytes, at; };
 

@@ -144,7 +144,18 @@ static struct cm_context *open_context(int with_reader)
                             .color_bits = 32, .depth_bits = 16, .double_buffer = 1, .color_pitch = W * 4u,
                             .framebuffer = (unsigned char *)ram, .framebuffer_bytes = W * H * 4u,
                             .ioctl = transport, .page_flip = 1, .registry = with_reader ? reader : NULL};
-    return cm_create(&d, NULL);
+    struct cm_context *c = cm_create(&d, NULL);
+    if (c) {
+        /* Adapter enumeration during a live fxMesa session must not rebind
+         * its original Glide client or shut down its board/parser. */
+        int (*query)(const struct cm_display *, struct cm_voodoo_info *, size_t) = cm_get_proc("glCiukiVoodooQuery");
+        uint64_t reads = m.reads, writes = m.writes;
+        struct cm_voodoo_info info = {0};
+        CHECK(query);
+        if (query) CHECK(!query(&d, &info, sizeof(info)) && info.device == CIUKI_VOODOO_CHIP_DEVICE);
+        CHECK(m.reads == reads && m.writes == writes && owner.state == VOODOO_SESSION);
+    }
+    return c;
 }
 
 /* One frame and its swap with the interval opengl32 applies before each

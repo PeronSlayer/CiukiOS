@@ -1,5 +1,28 @@
 # Glide3x and Glide2x sst1/cvg — changes to upstream (fx-voodoo12 rounds 2-4)
 
+## fx-tdfxfin Part 2: select the configured client before DAC detection
+
+Front attach now uses the private `CM_VOODOO_IDENTITY` request, which reads
+only the binding's recorded PCI identity. It loads no DLL or custom file
+and performs no hardware access in DllMain. The first export still loads
+the matching original Glide client, whose existing INI discovery and
+copied QUERY_INI/OPEN_INI path then detect/program the DAC.
+
+OpenGL preselection similarly loads the matching chip module from identity
+first. Its private `glCiukiVoodooQuery` procedure uses the module's actual
+INI-aware Glide query before publishing adapter memory. Temporary parser,
+binding and RAM-window resources are retired; a live context is not rebound.
+The mandatory module export table and public SDK are unchanged. This
+supersedes the missing-custom-only-preselection statements below; exact
+LFB access events and the remaining whole-source initialization stay open.
+
+The Mesa 6.2.1 module recipe compiles these private glue units as C17 on
+host and PE, retaining GNU C99 for upstream Glide. This supplies the C11
+`max_align_t` required by the original-parser adapter. A compile/link-only
+registry-fixture gate runs for both chips even when i386 adapter execution
+is skipped; live-session query preservation is checked by the full runtime
+registry fixtures outside the sandbox.
+
 Continuation 11 compiles both complete original non-Linux parser variants
 and the complete DAC interpreter/search through
 [`third_party/glide3x/ciuki/PATCHES.md`](../../../third_party/glide3x/ciuki/PATCHES.md).

@@ -26,6 +26,10 @@
  * explicit instance and checked owned register/config/idle access.
  * No original vendored byte is changed. See ciuki/PATCHES.md. */
 
+/* MODIFIED by CiukiOS on 2026-12-20, GLIDE license 3.2(d):
+ * complete original built-in indexed DAC/PLL/video-mode bodies;
+ * instance-owned indexed state and checked integer clock inputs. */
+
 #define BIT(n) (1u << (n))
 
 #define SST1_PCI_INIT_ENABLE 0x40u
@@ -33,20 +37,50 @@
 #define SST_DACDATA_DATA                (0xFF)
 #define SST_DACDATA_RD                  BIT(11)
 #define SST_DACDATA_WR                  0x0
+#define SST_DACREG_CC_ACLK_SELECT_AD       BIT(7)
+#define SST_DACREG_CC_ACLK_SEL_SHIFT       4
+#define SST_DACREG_CC_BCLK_SELECT_BD       BIT(3)
+#define SST_DACREG_CC_BCLK_SEL_SHIFT       0
+#define SST_DACREG_CLKREG_IBSHIFT          0
+#define SST_DACREG_CLKREG_LSHIFT           4
+#define SST_DACREG_CLKREG_MSHIFT           0
+#define SST_DACREG_CLKREG_NSHIFT           0
+#define SST_DACREG_CLKREG_PSHIFT           6
 #define SST_DACREG_CR0_8BITDAC             BIT(1)
+#define SST_DACREG_CR0_COLOR_MODE_SHIFT    4
+#define SST_DACREG_CR0_COLOR_MODE         (0xF<<SST_DACREG_CR0_COLOR_MODE_SHIFT)
+#define SST_DACREG_CR0_COLOR_MODE_16BPP   (0x3<<SST_DACREG_CR0_COLOR_MODE_SHIFT)
+#define SST_DACREG_CR0_COLOR_MODE_24BPP   (0x5<<SST_DACREG_CR0_COLOR_MODE_SHIFT)
 #define SST_DACREG_CR0_INDEXED_ADDRESSING  BIT(0)
+#define SST_DACREG_ICS_CMD                 0x6 /* ICS only */
+#define SST_DACREG_ICS_COLORMODE_16BPP     0x50 /* ICS only */
+#define SST_DACREG_ICS_COLORMODE_24BPP     0x70 /* ICS only */
+#define SST_DACREG_ICS_PLLADDR_CTRL        0xe /* ICS only */
 #define SST_DACREG_ICS_PLLADDR_DATA        0x5 /* ICS only */
+#define SST_DACREG_ICS_PLLADDR_GCLK0       0xa /* ICS only */
 #define SST_DACREG_ICS_PLLADDR_GCLK1       0xb /* ICS only */
 #define SST_DACREG_ICS_PLLADDR_GCLK1_DEFAULT 0x79 /* ICS only */
 #define SST_DACREG_ICS_PLLADDR_RD          0x7 /* ICS only */
+#define SST_DACREG_ICS_PLLADDR_VCLK0       0x0 /* ICS only */
 #define SST_DACREG_ICS_PLLADDR_VCLK1       0x1 /* ICS only */
 #define SST_DACREG_ICS_PLLADDR_VCLK1_DEFAULT 0x55 /* ICS only */
 #define SST_DACREG_ICS_PLLADDR_VCLK7       0x7 /* ICS only */
 #define SST_DACREG_ICS_PLLADDR_VCLK7_DEFAULT 0x71 /* ICS only */
+#define SST_DACREG_ICS_PLLADDR_WR          0x4 /* ICS only */
+#define SST_DACREG_ICS_PLLCTRL_CLK0FREQ    0x7
+#define SST_DACREG_ICS_PLLCTRL_CLK0SEL     BIT(5)
+#define SST_DACREG_ICS_PLLCTRL_CLK1SEL     BIT(4)
 #define SST_DACREG_WMA                     0x0
 #define SST_DACREG_INDEXADDR               SST_DACREG_WMA
 #define SST_DACREG_RMR                     0x2
 #define SST_DACREG_INDEXDATA               SST_DACREG_RMR
+#define SST_DACREG_INDEX_AD0               0x4c
+#define SST_DACREG_INDEX_AD1               0x4d
+#define SST_DACREG_INDEX_AD2               0x4e
+#define SST_DACREG_INDEX_BD0               0x6c
+#define SST_DACREG_INDEX_BD1               0x6d
+#define SST_DACREG_INDEX_BD2               0x6e
+#define SST_DACREG_INDEX_CC                0x6
 #define SST_DACREG_INDEX_CR0               0x1
 #define SST_DACREG_INDEX_DIR               0x3
 #define SST_DACREG_INDEX_DIR_ATT_DEFAULT   0x9    /* AT&T */
@@ -75,6 +109,18 @@ static FxBool ini_sst1_sst1InitSetVidClkINI(struct cg_ini *c, void *sstbase, FxU
 static FxBool ini_sst1_sst1InitSetGrxClkINI(struct cg_ini *c, void *sstbase, struct ini_hw_clock
     *sstGrxClk);
 static FxBool ini_sst1_sst1InitSetVidModeINI(struct cg_ini *c, void *sstbase, FxU32 video16BPP);
+static FxBool ini_sst1_sst1InitDacIndexedEnable(struct cg_ini *c, void *sstbase,
+  FxU32 Enable);
+static FxBool ini_sst1_sst1InitSetVidClkATT(struct cg_ini *c, void *sstbase, struct ini_hw_clock
+    *sstVidClk);
+static FxBool ini_sst1_sst1InitSetVidClkICS(struct cg_ini *c, void *sstbase, struct ini_hw_clock
+    *sstVidClk);
+static FxBool ini_sst1_sst1InitSetGrxClkATT(struct cg_ini *c, void *sstbase, struct ini_hw_clock
+    *sstGrxClk);
+static FxBool ini_sst1_sst1InitSetGrxClkICS(struct cg_ini *c, void *sstbase, struct ini_hw_clock
+    *sstGrxClk);
+static FxBool ini_sst1_sst1InitSetVidModeATT(struct cg_ini *c, void *sstbase, FxU32 video16BPP);
+static FxBool ini_sst1_sst1InitSetVidModeICS(struct cg_ini *c, void *sstbase, FxU32 video16BPP);
 static FxU32 ini_sst1_sst1InitDacRd(struct cg_ini *c, void *sstbase, FxU32 addr)
 {
     (void)sstbase;
@@ -560,25 +606,425 @@ static FxBool ini_sst1_sst1InitSetVidModeINI(struct cg_ini *c, void *sstbase, Fx
     return(retVal);
 }
 
+static FxBool ini_sst1_sst1InitDacIndexedEnable(struct cg_ini *c, void *sstbase,
+  FxU32 Enable)
+{
+    (void)sstbase;
+    FxU32 n, j, dacmir, dacdir, cr0_save;
+
+
+    if(!c)
+        return(FXFALSE);
+
+    ini_hw_idle(c);
+    if(!Enable) {
+        /* Disable indexed-mode addressing */
+        ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_INDEXADDR, SST_DACREG_INDEX_CR0);
+        ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_INDEXDATA,
+            ini_sst1_sst1InitDacRd(c, sstbase, SST_DACREG_INDEXDATA) &
+             ~SST_DACREG_CR0_INDEXED_ADDRESSING);
+
+        /* Disable fbiinit23 address remapping */
+        ini_hw_config_write(c, SST1_PCI_INIT_ENABLE, SST_INITWR_EN | SST_PCI_FIFOWR_EN);
+
+        /* Restore init register states */
+        ini_hw_idle(c);
+
+            ini_hw_write(c, 0x214u, c->indexed_fbiInit1_save);
+
+            ini_hw_write(c, 0x218u, c->indexed_fbiInit2_save);
+        ini_hw_idle(c);
+        return(FXTRUE);
+    }
+
+    /* Save init register states before overwriting them */
+    c->indexed_fbiInit1_save = ini_hw_read(c, 0x214u);
+    c->indexed_fbiInit2_save = ini_hw_read(c, 0x218u);
+
+    /* Reset video unit to guarantee no contentions on the memory bus */
+    ini_hw_write(c, 0x214u, ini_hw_read(c, 0x214u) | SST_VIDEO_RESET);
+    /* Turn off dram refresh to guarantee no contentions on the memory bus */
+    ini_hw_write(c, 0x218u, ini_hw_read(c, 0x218u) & ~SST_EN_DRAM_REFRESH);
+    ini_hw_idle(c);
+
+    /* Enable reads from the DAC (multiplexed on the fbiInit2 address) */
+    /* Disallow writes to pass through the PCI FIFO */
+    ini_hw_config_write(c, SST1_PCI_INIT_ENABLE, SST_INITWR_EN | SST_FBIINIT23_REMAP);
+    ini_hw_idle(c);
+
+    /* Sometimes the DACs seem to go into never-never land, so */
+    /* try and initialize the DAC multiple times */
+    n = 0;
+    while(!c->error) {
+        if(++n > 100) {
+            INIT_PRINTF(("ini_sst1_sst1InitDacIndexedEnable(struct cg_ini *c, ) ERROR: Could not Initialize DAC\n"));
+            return(FXFALSE);
+        }
+
+        /* Must guarantee that no rendering is being performed */
+        ini_hw_idle(c);
+
+        /* Reset current state of DAC command register 0 (CR0) via the read */
+        /* mask register (RMR) */
+        ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_WMA, 0x0); /* reset backdoor fsm */
+        ini_sst1_sst1InitDacRd(c, sstbase, SST_DACREG_RMR);      /* RMR must be read 5 times */
+        ini_sst1_sst1InitDacRd(c, sstbase, SST_DACREG_RMR);
+        ini_sst1_sst1InitDacRd(c, sstbase, SST_DACREG_RMR);
+        ini_sst1_sst1InitDacRd(c, sstbase, SST_DACREG_RMR);
+        cr0_save = ini_sst1_sst1InitDacRd(c, sstbase, SST_DACREG_RMR);
+
+        /* Enable indexed programming by setting CR0[0] = 1 */
+        ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_WMA, 0x0); /* reset backdoor fsm */
+        ini_sst1_sst1InitDacRd(c, sstbase, SST_DACREG_RMR);      /* RMR must be read 4 times */
+        ini_sst1_sst1InitDacRd(c, sstbase, SST_DACREG_RMR);
+        ini_sst1_sst1InitDacRd(c, sstbase, SST_DACREG_RMR);
+        ini_sst1_sst1InitDacRd(c, sstbase, SST_DACREG_RMR);
+        ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_RMR, ((cr0_save & 0xf0) |
+            SST_DACREG_CR0_INDEXED_ADDRESSING | SST_DACREG_CR0_8BITDAC));
+
+        /* NOW DAC IS IN INDEXED ADDRESS MODE... */
+
+        /* Check the manufacturing ID for sanity */
+        j = 0;
+        ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_INDEXADDR, SST_DACREG_INDEX_MIR);
+        dacmir = ini_sst1_sst1InitDacRd(c, sstbase, SST_DACREG_INDEXDATA);
+
+        if((dacmir == SST_DACREG_INDEX_MIR_ATT_DEFAULT) ||
+           (dacmir == SST_DACREG_INDEX_MIR_TI_DEFAULT))
+            j++;
+        else
+            continue;
+
+        /* Check the device ID for sanity */
+        ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_INDEXADDR, SST_DACREG_INDEX_DIR);
+        dacdir = ini_sst1_sst1InitDacRd(c, sstbase, SST_DACREG_INDEXDATA);
+        if((dacmir == SST_DACREG_INDEX_MIR_ATT_DEFAULT &&
+            dacdir == SST_DACREG_INDEX_DIR_ATT_DEFAULT) ||
+           (dacmir == SST_DACREG_INDEX_MIR_TI_DEFAULT &&
+            dacdir == SST_DACREG_INDEX_DIR_TI_DEFAULT))
+            j++;
+        else
+            continue;
+        if(j == 2)
+            break;
+    }
+    ini_hw_idle(c);
+    return(FXTRUE);
+}
+
+static FxBool ini_sst1_sst1InitSetVidClkATT(struct cg_ini *c, void *sstbase, struct ini_hw_clock
+    *sstVidClk)
+{
+    (void)sstbase;
+    if(ini_sst1_sst1InitDacIndexedEnable(c, sstbase, 1) == FXFALSE)
+        return(FXFALSE);
+
+    ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_INDEXADDR, SST_DACREG_INDEX_AD0);
+    ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_INDEXDATA, (sstVidClk->clkTiming_M) << SST_DACREG_CLKREG_MSHIFT);
+    ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_INDEXADDR, SST_DACREG_INDEX_AD1);
+    ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_INDEXDATA, ((sstVidClk->clkTiming_P) << SST_DACREG_CLKREG_PSHIFT) |
+        ((sstVidClk->clkTiming_N)
+           << SST_DACREG_CLKREG_NSHIFT));
+    ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_INDEXADDR, SST_DACREG_INDEX_AD2);
+    ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_INDEXDATA, ((sstVidClk->clkTiming_L) << SST_DACREG_CLKREG_LSHIFT) |
+        ((sstVidClk->clkTiming_IB) << SST_DACREG_CLKREG_IBSHIFT));
+    ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_INDEXADDR, SST_DACREG_INDEX_CC);
+    ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_INDEXDATA, (ini_sst1_sst1InitDacRd(c, sstbase, SST_DACREG_INDEXDATA) | (0x3 << SST_DACREG_CC_ACLK_SEL_SHIFT) |
+        SST_DACREG_CC_ACLK_SELECT_AD));
+    ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_INDEXADDR, SST_DACREG_INDEX_CC);
+
+    if(ini_sst1_sst1InitDacIndexedEnable(c, sstbase, 0) == FXFALSE)
+        return(FXFALSE);
+
+    return(FXTRUE);
+}
+
+static FxBool ini_sst1_sst1InitSetVidClkICS(struct cg_ini *c, void *sstbase, struct ini_hw_clock
+    *sstVidClk)
+{
+    (void)sstbase;
+    FxU32 fbiInit1_save, fbiInit2_save, pllCtrl;
+
+
+    ini_hw_idle(c);
+
+    /* Save init register states before overwriting them */
+    fbiInit1_save = ini_hw_read(c, 0x214u);
+    fbiInit2_save = ini_hw_read(c, 0x218u);
+
+    /* Reset video unit to guarantee no contentions on the memory bus */
+    ini_hw_write(c, 0x214u, ini_hw_read(c, 0x214u) | SST_VIDEO_RESET);
+    /* Turn off dram refresh to guarantee no contentions on the memory bus */
+    ini_hw_write(c, 0x218u, ini_hw_read(c, 0x218u) & ~SST_EN_DRAM_REFRESH);
+    ini_hw_idle(c);
+
+    /* Enable reads from the DAC (multiplexed on the fbiInit2 address) */
+    /* Disallow writes to pass through the PCI FIFO */
+    ini_hw_config_write(c, SST1_PCI_INIT_ENABLE, SST_INITWR_EN | SST_FBIINIT23_REMAP);
+    ini_hw_idle(c);
+
+    ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_ICS_PLLADDR_RD,
+        SST_DACREG_ICS_PLLADDR_CTRL);
+    pllCtrl = ini_sst1_sst1InitDacRd(c, sstbase,  SST_DACREG_ICS_PLLADDR_DATA);
+
+    ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_ICS_PLLADDR_WR,
+        SST_DACREG_ICS_PLLADDR_VCLK0);
+    ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_ICS_PLLADDR_DATA,
+        sstVidClk->clkTiming_M);
+    ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_ICS_PLLADDR_DATA,
+        (((sstVidClk->clkTiming_P) << 5) | sstVidClk->clkTiming_N));
+    ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_ICS_PLLADDR_WR,
+        SST_DACREG_ICS_PLLADDR_CTRL);
+    ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_ICS_PLLADDR_DATA,
+        ((pllCtrl & ~SST_DACREG_ICS_PLLCTRL_CLK0FREQ) |
+          SST_DACREG_ICS_PLLCTRL_CLK0SEL));
+    ini_hw_idle(c);
+
+    /* Disable fbiinit23 address remapping */
+    ini_hw_config_write(c, SST1_PCI_INIT_ENABLE, SST_INITWR_EN | SST_PCI_FIFOWR_EN);
+
+    /* Restore init register states */
+    ini_hw_idle(c);
+    ini_hw_write(c, 0x214u, fbiInit1_save);
+    ini_hw_write(c, 0x218u, fbiInit2_save);
+    ini_hw_idle(c);
+
+    return(FXTRUE);
+}
+
+static FxBool ini_sst1_sst1InitSetGrxClkATT(struct cg_ini *c, void *sstbase, struct ini_hw_clock
+    *sstGrxClk)
+{
+    (void)sstbase;
+    FxU32 n;
+
+
+    /* Reset graphics unit before we change grx clk */
+    ini_hw_write(c, 0x210u, ini_hw_read(c, 0x210u) |
+      (SST_GRX_RESET | SST_PCI_FIFO_RESET));
+    ini_hw_idle(c);
+
+    /* Enable DAC indexed addressing */
+    /* sst1InitDacIndexedEnable resets the video module, turns off dram refresh */
+    /* and disallows writes to the PCI fifo */
+    if(ini_sst1_sst1InitDacIndexedEnable(c, sstbase, 1) == FXFALSE)
+        return(FXFALSE);
+
+    ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_INDEXADDR, SST_DACREG_INDEX_BD0);
+    ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_INDEXDATA, (sstGrxClk->clkTiming_M) << SST_DACREG_CLKREG_MSHIFT);
+    ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_INDEXADDR, SST_DACREG_INDEX_BD1);
+    ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_INDEXDATA, ((sstGrxClk->clkTiming_P) << SST_DACREG_CLKREG_PSHIFT) |
+                ((sstGrxClk->clkTiming_N) << SST_DACREG_CLKREG_NSHIFT));
+    ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_INDEXADDR, SST_DACREG_INDEX_BD2);
+    ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_INDEXDATA, ((sstGrxClk->clkTiming_L) << SST_DACREG_CLKREG_LSHIFT) |
+                ((sstGrxClk->clkTiming_IB) << SST_DACREG_CLKREG_IBSHIFT));
+    ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_INDEXADDR, SST_DACREG_INDEX_CC);
+    ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_INDEXDATA, (ini_sst1_sst1InitDacRd(c, sstbase, SST_DACREG_INDEXDATA) | (0x3 << SST_DACREG_CC_BCLK_SEL_SHIFT) |
+        SST_DACREG_CC_BCLK_SELECT_BD));
+    ini_hw_idle(c);
+
+    /* Turn off DAC indexed addressing */
+
+    /* Disabling dac indexed mode re-enables writes to pass through the */
+    /* PCI fifo (and restores video refresh and dram refresh if previously */
+    /* enabled) */
+    if(ini_sst1_sst1InitDacIndexedEnable(c, sstbase, 0) == FXFALSE)
+        return(FXFALSE);
+
+    /* Wait for graphics clock to stabilize */
+    for(n=0; n<200000 && !c->error; n++)
+        ini_hw_read(c, 0);
+
+    /* Unreset PCI FIFO and graphic subsystem */
+    ini_hw_write(c, 0x210u, ini_hw_read(c, 0x210u) & ~SST_PCI_FIFO_RESET);
+    ini_hw_idle(c);
+    ini_hw_write(c, 0x210u, ini_hw_read(c, 0x210u) & ~SST_GRX_RESET);
+    ini_hw_idle(c);
+
+    return(FXTRUE);
+}
+
+static FxBool ini_sst1_sst1InitSetGrxClkICS(struct cg_ini *c, void *sstbase, struct ini_hw_clock
+    *sstGrxClk)
+{
+    (void)sstbase;
+    FxU32 n, fbiInit1_save, fbiInit2_save, pllCtrl;
+
+
+    /* Reset graphics unit before we change grx clk */
+    ini_hw_write(c, 0x210u, ini_hw_read(c, 0x210u) |
+      (SST_GRX_RESET | SST_PCI_FIFO_RESET));
+    ini_hw_idle(c);
+
+    /* Save init register states before overwriting them */
+    fbiInit1_save = ini_hw_read(c, 0x214u);
+    fbiInit2_save = ini_hw_read(c, 0x218u);
+
+    /* Reset video unit to guarantee no contentions on the memory bus */
+    ini_hw_write(c, 0x214u, ini_hw_read(c, 0x214u) | SST_VIDEO_RESET);
+    /* Turn off dram refresh to guarantee no contentions on the memory bus */
+    ini_hw_write(c, 0x218u, ini_hw_read(c, 0x218u) & ~SST_EN_DRAM_REFRESH);
+    ini_hw_idle(c);
+
+    /* Enable reads from the DAC (multiplexed on the fbiInit2 address) */
+    /* Disallow writes to pass through the PCI FIFO */
+    ini_hw_config_write(c, SST1_PCI_INIT_ENABLE, SST_INITWR_EN | SST_FBIINIT23_REMAP);
+    ini_hw_idle(c);
+
+    ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_ICS_PLLADDR_RD,
+        SST_DACREG_ICS_PLLADDR_CTRL);
+    pllCtrl = ini_sst1_sst1InitDacRd(c, sstbase,  SST_DACREG_ICS_PLLADDR_DATA);
+
+    ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_ICS_PLLADDR_WR,
+        SST_DACREG_ICS_PLLADDR_GCLK0);
+    ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_ICS_PLLADDR_DATA,
+        sstGrxClk->clkTiming_M);
+    ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_ICS_PLLADDR_DATA,
+        (((sstGrxClk->clkTiming_P) << 5) | sstGrxClk->clkTiming_N));
+    ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_ICS_PLLADDR_WR,
+        SST_DACREG_ICS_PLLADDR_CTRL);
+    ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_ICS_PLLADDR_DATA,
+        (pllCtrl & ~SST_DACREG_ICS_PLLCTRL_CLK1SEL));
+    ini_hw_idle(c);
+
+    /* Disable fbiinit23 address remapping */
+    ini_hw_config_write(c, SST1_PCI_INIT_ENABLE, SST_INITWR_EN | SST_PCI_FIFOWR_EN);
+
+    /* Restore init register states */
+    ini_hw_idle(c);
+    ini_hw_write(c, 0x214u, fbiInit1_save);
+    ini_hw_write(c, 0x218u, fbiInit2_save);
+    ini_hw_idle(c);
+
+    /* Wait for graphics clock to stabilize */
+    for(n=0; n<200000 && !c->error; n++)
+        ini_hw_read(c, 0);
+
+    /* Unreset PCI FIFO and graphic subsystem */
+    ini_hw_write(c, 0x210u, ini_hw_read(c, 0x210u) & ~SST_PCI_FIFO_RESET);
+    ini_hw_idle(c);
+    ini_hw_write(c, 0x210u, ini_hw_read(c, 0x210u) & ~SST_GRX_RESET);
+    ini_hw_idle(c);
+
+    return(FXTRUE);
+}
+
+static FxBool ini_sst1_sst1InitSetVidModeATT(struct cg_ini *c, void *sstbase, FxU32 video16BPP)
+{
+    (void)sstbase;
+    if(ini_sst1_sst1InitDacIndexedEnable(c, sstbase, 1) == FXFALSE)
+        return(FXFALSE);
+
+    /* Set 16 or 24-bit pixel output */
+    if(video16BPP) {
+       ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_INDEXADDR, SST_DACREG_INDEX_CR0);
+       ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_INDEXDATA, (ini_sst1_sst1InitDacRd(c, sstbase, SST_DACREG_INDEXDATA) & ~SST_DACREG_CR0_COLOR_MODE) |
+           SST_DACREG_CR0_COLOR_MODE_16BPP | SST_DACREG_CR0_8BITDAC);
+    } else {
+       ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_INDEXADDR, SST_DACREG_INDEX_CR0);
+       ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_INDEXDATA, (ini_sst1_sst1InitDacRd(c, sstbase, SST_DACREG_INDEXDATA) & ~SST_DACREG_CR0_COLOR_MODE) |
+           SST_DACREG_CR0_COLOR_MODE_24BPP | SST_DACREG_CR0_8BITDAC);
+    }
+
+    if(ini_sst1_sst1InitDacIndexedEnable(c, sstbase, 0) == FXFALSE)
+        return(FXFALSE);
+
+
+    return(FXTRUE);
+}
+
+static FxBool ini_sst1_sst1InitSetVidModeICS(struct cg_ini *c, void *sstbase, FxU32 video16BPP)
+{
+    (void)sstbase;
+    FxU32 fbiInit1_save, fbiInit2_save;
+
+
+    ini_hw_idle(c);
+
+    /* Save init register states before overwriting them */
+    fbiInit1_save = ini_hw_read(c, 0x214u);
+    fbiInit2_save = ini_hw_read(c, 0x218u);
+
+    /* Reset video unit to guarantee no contentions on the memory bus */
+    ini_hw_write(c, 0x214u, ini_hw_read(c, 0x214u) | SST_VIDEO_RESET);
+    /* Turn off dram refresh to guarantee no contentions on the memory bus */
+    ini_hw_write(c, 0x218u, ini_hw_read(c, 0x218u) & ~SST_EN_DRAM_REFRESH);
+    ini_hw_idle(c);
+
+    /* Enable reads from the DAC (multiplexed on the fbiInit2 address) */
+    /* Disallow writes to pass through the PCI FIFO */
+    ini_hw_config_write(c, SST1_PCI_INIT_ENABLE, SST_INITWR_EN | SST_FBIINIT23_REMAP);
+    ini_hw_idle(c);
+
+    if(video16BPP)
+        ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_ICS_CMD,
+            SST_DACREG_ICS_COLORMODE_16BPP);
+    else
+        ini_sst1_sst1InitDacWr(c, sstbase, SST_DACREG_ICS_CMD,
+            SST_DACREG_ICS_COLORMODE_24BPP);
+    ini_hw_idle(c);
+
+    /* Disable fbiinit23 address remapping */
+    ini_hw_config_write(c, SST1_PCI_INIT_ENABLE, SST_INITWR_EN | SST_PCI_FIFOWR_EN);
+
+    /* Restore init register states */
+    ini_hw_idle(c);
+    ini_hw_write(c, 0x214u, fbiInit1_save);
+    ini_hw_write(c, 0x218u, fbiInit2_save);
+    ini_hw_idle(c);
+
+    return(FXTRUE);
+}
+
 #undef SST1_PCI_INIT_ENABLE
 #undef SST_DACDATA_ADDR_SHIFT
 #undef SST_DACDATA_DATA
 #undef SST_DACDATA_RD
 #undef SST_DACDATA_WR
+#undef SST_DACREG_CC_ACLK_SELECT_AD
+#undef SST_DACREG_CC_ACLK_SEL_SHIFT
+#undef SST_DACREG_CC_BCLK_SELECT_BD
+#undef SST_DACREG_CC_BCLK_SEL_SHIFT
+#undef SST_DACREG_CLKREG_IBSHIFT
+#undef SST_DACREG_CLKREG_LSHIFT
+#undef SST_DACREG_CLKREG_MSHIFT
+#undef SST_DACREG_CLKREG_NSHIFT
+#undef SST_DACREG_CLKREG_PSHIFT
 #undef SST_DACREG_CR0_8BITDAC
+#undef SST_DACREG_CR0_COLOR_MODE_SHIFT
+#undef SST_DACREG_CR0_COLOR_MODE
+#undef SST_DACREG_CR0_COLOR_MODE_16BPP
+#undef SST_DACREG_CR0_COLOR_MODE_24BPP
 #undef SST_DACREG_CR0_INDEXED_ADDRESSING
+#undef SST_DACREG_ICS_CMD
+#undef SST_DACREG_ICS_COLORMODE_16BPP
+#undef SST_DACREG_ICS_COLORMODE_24BPP
+#undef SST_DACREG_ICS_PLLADDR_CTRL
 #undef SST_DACREG_ICS_PLLADDR_DATA
+#undef SST_DACREG_ICS_PLLADDR_GCLK0
 #undef SST_DACREG_ICS_PLLADDR_GCLK1
 #undef SST_DACREG_ICS_PLLADDR_GCLK1_DEFAULT
 #undef SST_DACREG_ICS_PLLADDR_RD
+#undef SST_DACREG_ICS_PLLADDR_VCLK0
 #undef SST_DACREG_ICS_PLLADDR_VCLK1
 #undef SST_DACREG_ICS_PLLADDR_VCLK1_DEFAULT
 #undef SST_DACREG_ICS_PLLADDR_VCLK7
 #undef SST_DACREG_ICS_PLLADDR_VCLK7_DEFAULT
+#undef SST_DACREG_ICS_PLLADDR_WR
+#undef SST_DACREG_ICS_PLLCTRL_CLK0FREQ
+#undef SST_DACREG_ICS_PLLCTRL_CLK0SEL
+#undef SST_DACREG_ICS_PLLCTRL_CLK1SEL
 #undef SST_DACREG_WMA
 #undef SST_DACREG_INDEXADDR
 #undef SST_DACREG_RMR
 #undef SST_DACREG_INDEXDATA
+#undef SST_DACREG_INDEX_AD0
+#undef SST_DACREG_INDEX_AD1
+#undef SST_DACREG_INDEX_AD2
+#undef SST_DACREG_INDEX_BD0
+#undef SST_DACREG_INDEX_BD1
+#undef SST_DACREG_INDEX_BD2
+#undef SST_DACREG_INDEX_CC
 #undef SST_DACREG_INDEX_CR0
 #undef SST_DACREG_INDEX_DIR
 #undef SST_DACREG_INDEX_DIR_ATT_DEFAULT

@@ -58,12 +58,24 @@ struct cg_ini_hardware {
     int (*config_read)(void *, unsigned offset, uint32_t *);
     int (*config_write)(void *, unsigned offset, uint32_t);
     int (*idle)(void *);
+    /* Optional monotonic microseconds. The kernel supplies this to retain
+     * its 500 ms settling deadline in addition to the original read cap. */
+    uint64_t (*now)(void *);
 };
 int cg_ini_hardware_detect(struct cg_ini *, const struct cg_ini_hardware *);
 /* Complete original built-in ICS/ATT/TI search, without a custom file.
  * Output is the original SST_FBI_DACTYPE (ATT=0, ICS=1, TI=2), published
  * only after successful detection and register restoration. */
 int cg_ini_hardware_default_detect(int sst1, const struct cg_ini_hardware *, unsigned *type);
+/* Integer outputs of the original host clock search. No PLL arithmetic or
+ * arbitrary device address crosses this private boundary. */
+struct cg_ini_clock {
+    unsigned m, n, p, l, ib;
+};
+/* Original type ATT=0, ICS=1, TI=2. VIDEO/MEMCLOCK consume the clock;
+ * VIDEOMODE consumes video16 (0 or 1). Invalid inputs touch no hardware. */
+int cg_ini_hardware_default_program(int sst1, const struct cg_ini_hardware *, unsigned type,
+                                    enum cg_ini_program, const struct cg_ini_clock *, unsigned video16);
 int cg_ini_hardware_run(struct cg_ini *, const struct cg_ini_hardware *, enum cg_ini_program,
                         unsigned width, unsigned height, unsigned refresh, unsigned video16);
 #endif

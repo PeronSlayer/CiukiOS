@@ -56,7 +56,7 @@ uint32_t cg_front_gate(uint32_t call, uint32_t a, uint32_t b, uint32_t c)
     queries++;
     if (call != CIUKI_SYS_W32 || b != sizeof(*r) || c || r->header.operation != W32_RENDER3D ||
         r->action != CIUKI_R3D_DRM || r->kind != CIUKI_DRM_CONTROL || r->token != CIUKI_DRM_VOODOO_TOKEN ||
-        r->resource != CM_VOODOO_QUERY || r->bytes != sizeof(struct cm_voodoo_info) || !r->address)
+        r->resource != CM_VOODOO_IDENTITY || r->bytes != sizeof(struct cm_voodoo_info) || !r->address)
         return (uint32_t)-22;
     if (kernel_fails) return (uint32_t)-5;
     if (!kernel_device) { r->error = 19u; r->result = 0; return 0; }   /* ENODEV without a board */

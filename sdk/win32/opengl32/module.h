@@ -207,6 +207,8 @@ int gl_module_swap_control(struct cm_context *);
 int gl_module_set_swap_interval(struct cm_context *, int);
 int gl_module_wait_swap(struct cm_context *);
 void *gl_module_get_proc(const char *);
+/* Private board loader entry, without switching the current GL dispatch. */
+void *gl_module_voodoo_query_proc(void);
 int gl_module_share(struct cm_context *, struct cm_context *);
 void gl_module_error(unsigned);
 void gl_module_get_cost(struct cm_context *, struct cm_cost *);

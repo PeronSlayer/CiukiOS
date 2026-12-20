@@ -60,7 +60,7 @@ struct vm {
     uint32_t fbi_init6;
     /* DAC */
     uint8_t dac_regs[256], dac_cr0, dac_idx; int dac_rmr; uint32_t dac_latch;
-    uint8_t ics_pll[16][2], ics_cmd; int ics_rd, ics_rdb, ics_wr, ics_wrb;
+    uint8_t ics_pll[16][2], ics_cmd, dac_mir_override; int ics_rd, ics_rdb, ics_wr, ics_wrb;
     struct vm_pll vid, grx;
     /* memories */
     uint8_t *fb; uint8_t *tex[2];
@@ -148,6 +148,7 @@ static uint32_t vm_dac_access(struct vm *m, uint32_t reg, uint32_t value, int wr
     }
     if (m->dac != DAC_ATT && m->dac != DAC_TI) return 0xff; /* absent/unknown DAC */
     uint8_t mir = m->dac == DAC_ATT ? VD_MIR_ATT : VD_MIR_TI, dir = m->dac == DAC_ATT ? VD_DIR_ATT : VD_DIR_TI;
+    if (m->dac_mir_override) mir = m->dac_mir_override;
     bool indexed = m->dac_cr0 & VD_CR0_EN_INDEXED;
     if (reg == VD_DACREG_WMA) {
         if (write) { m->dac_rmr = 0; m->dac_idx = (uint8_t)value; }

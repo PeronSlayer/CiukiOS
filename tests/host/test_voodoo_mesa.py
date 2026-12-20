@@ -144,7 +144,8 @@ class VoodooMesa(unittest.TestCase):
             names = re.findall(r'^_?(cg_ini_\w+|cm_voodoo_ini_\w+|cm_voodoo_sst1_getenv)\s+[A-Z]\s', symbols, re.M)
             want_ini = ('cg_ini_parse', 'cg_ini_destroy', 'cg_ini_get', 'cg_ini_source', 'cg_ini_detect', 'cg_ini_run',
                         'cg_ini_has_dac', 'cg_ini_manufacturer', 'cg_ini_device',
-                        'cg_ini_hardware_detect', 'cg_ini_hardware_default_detect', 'cg_ini_hardware_run',
+                        'cg_ini_hardware_detect', 'cg_ini_hardware_default_detect',
+                        'cg_ini_hardware_default_program', 'cg_ini_hardware_run',
                         'cm_voodoo_ini_get', 'cm_voodoo_ini_reset', 'cm_voodoo_ini_configuration')
             self.assertEqual(sorted(names), sorted(want_ini + (('cm_voodoo_sst1_getenv',) if chip == 'sst1' else ())),
                              (chip, names))
@@ -179,6 +180,14 @@ class VoodooMesa(unittest.TestCase):
         run(['clang', '-m32', *SAN, test, *objs, '-Wl,--start-group', archives['glue-' + chip],
              archives['fx-' + chip], archives['core'], glide, '-Wl,--end-group', '-lm', '-lpthread', '-o', binary])
         return binary
+
+    def test_4a_host_registry_fixture_builds(self):
+        # Compiling/linking is supported in the sandbox. Never hide a
+        # broken host recipe behind the i386 runtime skip below.
+        for chip in ('sst1', 'cvg'):
+            binary = self._registry_binary(chip)
+            self.assertTrue(binary.is_file())
+            print(chip + ': complete i386 registry fixture compiled/linked; no adapter execution', flush=True)
 
     @unittest.skipIf(os.environ.get("CIUKI_SKIP_I386") == "1", "i386 Mesa sessions: lead reruns outside sandbox")
     def test_5_triangle(self):

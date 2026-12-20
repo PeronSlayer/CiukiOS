@@ -425,6 +425,11 @@ int voodoo_owner_control(struct voodoo_owner *o, uint32_t session, unsigned comm
 {
     if (!o) return -EINVAL_;
     switch (command) {
+    case CM_VOODOO_IDENTITY:
+        if (!data || bytes != sizeof(struct cm_voodoo_info)) return -EINVAL_;
+        if (o->off || o->state == VOODOO_ABSENT) return -ENODEV_;
+        *(struct cm_voodoo_info *)data = (struct cm_voodoo_info){.device = o->device, .revision = o->revision};
+        return 0;
     case CM_VOODOO_QUERY: {
         if (!data || bytes != sizeof(struct cm_voodoo_info)) return -EINVAL_;
         /* Round 3: grGlideInit's detection on the first QUERY of an idle

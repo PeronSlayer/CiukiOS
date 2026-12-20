@@ -7,7 +7,10 @@ from generate_ini import ROOT, read, function, replace
 
 FUNCTIONS = ('sst1InitDacRd', 'sst1InitDacWr', 'sst1InitDacDetect',
              'sst1InitDacDetectATT', 'sst1InitDacDetectTI', 'sst1InitDacDetectICS',
-             'sst1InitSetVidClkINI', 'sst1InitSetGrxClkINI', 'sst1InitSetVidModeINI')
+             'sst1InitSetVidClkINI', 'sst1InitSetGrxClkINI', 'sst1InitSetVidModeINI',
+             'sst1InitDacIndexedEnable', 'sst1InitSetVidClkATT', 'sst1InitSetVidClkICS',
+             'sst1InitSetGrxClkATT', 'sst1InitSetGrxClkICS', 'sst1InitSetVidModeATT',
+             'sst1InitSetVidModeICS')
 
 
 def render(chip):
@@ -46,9 +49,21 @@ def render(chip):
         b = re.sub(r'PCICFG_RD\(([^,]+), ([^)]+)\)', r'\2 = ini_hw_config_read(c, \1)', b)
         b = b.replace('DAC_INDEXWRADDR(', 'sst1InitDacWr(sstbase, SST_DACREG_INDEXADDR, ')
         b = b.replace('DAC_INDEXRD()', 'sst1InitDacRd(sstbase, SST_DACREG_INDEXDATA)')
+        b = b.replace('DAC_INDEXWR(', 'sst1InitDacWr(sstbase, SST_DACREG_INDEXDATA, ')
+        if name == 'sst1InitDacIndexedEnable':
+            # Upstream globals persist only across this operation's enable /
+            # disable pair. Keep them in its explicit instance, never shared
+            # between boards, processes or interleaved transactions.
+            b = re.sub(r'    static FxU32 (?:fbiInit[12]_save = 0|cfgInitEnable);\n', '', b)
+            for field in ('fbiInit1_save', 'fbiInit2_save', 'cfgInitEnable'):
+                b = re.sub(r'\b' + field + r'\b', 'c->indexed_' + field, b)
+            # Zero is valid saved state too. This private entry always pairs
+            # enable/disable, and an access fault suppresses all later writes.
+            b = re.sub(r'if\(c->indexed_fbiInit[12]_save\)\s*/\* Have we previously enabled indexed addressing\? \*/', '', b)
         # Debug-only first-pass caches share no device state. Keep them local.
         b = b.replace('static FxBool firstPass', 'FxBool firstPass').replace('static int helper;', 'int helper = 0;')
-        b = re.sub(r'FxU32 n, fbiInit1_save', 'FxU32 fbiInit1_save', b) if name != 'sst1InitSetGrxClkINI' else b
+        if name in ('sst1InitSetVidClkINI', 'sst1InitSetVidModeINI', 'sst1InitSetVidModeICS'):
+            b = b.replace('FxU32 n, fbiInit1_save', 'FxU32 fbiInit1_save')
         if name == 'sst1InitDacDetect':
             b = b.replace('    FxU32 n;\n', '')
         # An inaccessible DAC must not repeat its 100-attempt search or the
@@ -59,6 +74,8 @@ def render(chip):
         b = b.replace('while(setVideoMode)', 'while(setVideoMode && !c->error)')
         b = b.replace('n<200000', 'n<200000 && !c->error')
         b = b.replace('sst1ClkTimingStruct', 'struct ini_hw_clock')
+        if name == 'sst1InitSetVidClkICS':
+            b = b.replace('FxU32 n, fbiInit1_save', 'FxU32 fbiInit1_save')
         b = re.sub(r'\biniDac\b', 'c->iniDac', b)
         for symbol in FUNCTIONS + ('sst1InitExecuteDacRdWr', 'sst1InitDacDetectINI'):
             target = ('ini_' + chip + '_' + symbol) if symbol in FUNCTIONS else symbol
@@ -86,6 +103,9 @@ def render(chip):
              ' * complete original DAC detect and INI clock/mode transactions;\n'
              ' * explicit instance and checked owned register/config/idle access.\n'
              ' * No original vendored byte is changed. See ciuki/PATCHES.md. */\n',
+             '/* MODIFIED by CiukiOS on 2026-12-20, GLIDE license 3.2(d):\n'
+             ' * complete original built-in indexed DAC/PLL/video-mode bodies;\n'
+             ' * instance-owned indexed state and checked integer clock inputs. */\n',
              '#define BIT(n) (1u << (n))\n',
              *[definitions[name] for name in constants],
              *[b[:b.index('{')].rstrip() + ';' for b in bodies], *bodies,

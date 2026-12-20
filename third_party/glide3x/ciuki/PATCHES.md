@@ -1,5 +1,44 @@
 # Kernel compilation views of pinned Glide h5
 
+## fx-tdfxfin Part 2: original built-in DAC programming (2026-12-20)
+
+`generate_ini_hardware.py` now retains the complete original
+`sst1InitDacIndexedEnable`, `sst1InitSetVidClkATT/ICS`,
+`sst1InitSetGrxClkATT/ICS` and `sst1InitSetVidModeATT/ICS` from **each**
+pinned `glide3x/{cvg/init,sst1/init/initvg}/dac.c`. Source hashes and
+original notices are preserved; generated headers carry the new dated
+3.2(d) notice. No upstream byte is edited. These bodies now replace the
+corresponding production `voodoo_hw.c` transcriptions.
+
+Adaptations beyond the existing checked access seam: indexed addressing's
+three static saved registers become fields of the explicit transaction
+instance; the generated view restores a saved zero value too (upstream
+incorrectly treats zero as "not saved"). Both enable/disable calls are
+inside one private entry, and any access error suppresses later accesses.
+Unused locals are removed. Integer clock inputs are the existing original
+host-search outputs, not a new PLL search. The graphics-clock bodies retain
+the complete 200000-read settling/reset sequence, bounded even with frozen
+time, and stop on callback error. No drawing, MMIO or PCI privilege passes
+to the client.
+
+The host suite covers each chip and DAC, both clocks, both video modes,
+nonzero/zero saved state, every structural callback failure, first/middle/
+last settling-read failure, malformed inputs before access, target no-FPU
+compilation and raw kernel/client plus Mesa-archive symbol audits. These
+are portions of the original-init obligation; the remaining units still
+need their complete original-source port.
+
+The checked status-read seam also retains the kernel wrapper's existing
+500 ms settling deadline and detects clock reversal. An optional private
+monotonic-microsecond callback supplies time; the production kernel always
+binds it. Consecutive status reads form one interval, reset by another
+register/configuration/idle operation. Time is sampled every 1024 reads,
+matching the replaced wrapper's cadence. Thus the original bodies keep their
+full 200000-read settling loop while both built-in and custom transactions
+retain the wall-clock bound. Timeout suppresses later reads/writes and
+unreset; frozen time still ends at the original read cap. The native fixture
+tests these cases on both chips/all DACs and custom programs.
+
 ## fx-tdfxfin: original default DAC detection (2026-12-20)
 
 The production Voodoo1/2 owner now calls the same complete original

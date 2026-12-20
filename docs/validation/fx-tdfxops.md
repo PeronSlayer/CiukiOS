@@ -692,3 +692,47 @@ ledger is refreshed. API/schema/ledger currentness and the final native
 layout inventory pass (zero unclassified/stale entries). LeakSanitizer,
 i386 and H1 reruns remain external, with repository defaults unchanged.
 These are host results and do not close the implementation gaps above.
+
+## fx-tdfxfin Part 2: original programming and configured preselection
+
+The seven complete original indexed-DAC, built-in graphics/video-clock and
+video-mode bodies from each pinned Glide `dac.c` now run in production via
+checked kernel callbacks. Native ASan/UBSan fixtures cover both chip
+variants/all DACs, exact clock and mode results, nonzero/zero saved state,
+every structural callback fault, first/middle/last settling-read faults and
+atomic malformed-input refusal. The checked platform seam preserves the
+500 ms settling deadline at the original 1024-read clock cadence. Tests
+cover clock reversal, frozen-time completion at 200000 reads and suppression
+of all accesses/unreset after a deadline error for built-in/custom programs.
+Canonical target compilation and raw
+kernel/client `nm` audits pass. The original source hashes are unchanged;
+the generated-source adaptations are listed in Glide's PATCHES/UPSTREAM.
+
+Front attach uses recorded PCI identity without I/O. OpenGL loads the
+matching module and asks its actual INI-aware client for memory information
+through a private procedure on the existing module boundary. A native
+fixture linked with the production module frontend, loader, kernel owner
+and register model proves custom-only detection after default detection
+fails, and verifies complete temporary-resource cleanup. Front-loader,
+WGL selection and original default/INI paths are covered separately;
+full i386 module sessions remain external verification.
+
+Both native custom-only probes pass in the final six-test INI suite.
+Compile/link-only registry fixtures for both chips also pass after correcting
+the module recipe to use C17 for private glue (`max_align_t`), with GNU C99
+retained for upstream Glide. The updated live-session query-preservation
+assertions are included in those i386 fixtures; their execution stays external.
+The final PE module/nm and reproducible DLL payload tests pass. Presenter,
+ABI (5,993 checks), 14 selected kmod groups and collector ingestion pass.
+Schema/API/ledger currentness and the final layout inventory pass, with zero
+unclassified/stale entries. Default Mesa selection/Glide-model LeakSanitizer
+teardowns remain blocked by the sandbox; the separate UBSan WGL/Direct3D
+checks pass. No sanitizer default or runtime skip was removed.
+
+Research and exact source ranges are recorded in
+[tdfx-ddx-port.md](../design/tdfx-ddx-port.md#fx-tdfxfin-part-2-original-built-in-programming-and-configured-selection).
+The full Part 2 verification table, default-policy/i386/H1 commands and
+remaining implementation are in `build/codex/tdfxfin-report.md`. Explicit
+multisample semantics, other whole original initialization units, exact
+returned-pointer LFB access events and inherited active SLI/AA remain
+unfinished. The lane is incomplete independently of sandbox exclusions.

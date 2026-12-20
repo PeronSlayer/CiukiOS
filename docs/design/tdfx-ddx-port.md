@@ -642,3 +642,71 @@ entry point before archive extraction. The remaining whole-init port,
 explicit multisample GL/WGL semantics, exact returned-pointer store events
 and inherited active SLI/AA adoption are still incomplete. Verification is
 recorded in `build/codex/tdfxfin-report.md`; this is no admission promotion.
+
+## fx-tdfxfin Part 2: original built-in programming and configured selection
+
+Primary comparison uses pinned Glide commit
+`2f226f0f9225ce8ee83e6a4a7042981e719d19ee`,
+[`cvg/init/dac.c`](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/cvg/init/dac.c)
+and
+[`sst1/init/initvg/dac.c`](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/sst1/init/initvg/dac.c).
+The seven complete per-chip indexed-addressing, built-in graphics/video PLL
+and video-mode functions now compile in the same checked source view as
+the original detection/INI transactions. `voodoo_hw.c` no longer transcribes
+those register sequences. The existing original clock-search outputs remain
+integer inputs; no floating-point kernel algorithm is introduced. Indexed
+save state is per transaction, and a valid zero snapshot is restored too.
+Callback failure stops subsequent accesses, including the original bounded
+200000-read settling loop. The status-read platform seam retains the prior
+kernel wrapper's 500 ms settling deadline and detects clock reversal; the
+original read cap bounds frozen time. Time is sampled every 1024 reads,
+preserving the replaced wrapper's cadence. The kernel supplies the private
+monotonic-microsecond callback for built-in and custom transactions. No
+post-timeout unreset or other hardware callback executes. Full adaptations and file identities are in
+Glide `ciuki/PATCHES.md`/`UPSTREAM.json`.
+
+Default DAC detection cannot decide whether to load a client that carries
+the custom DAC program. The new private copied `CM_VOODOO_IDENTITY` request
+returns only the binding's recorded PCI device/revision with no hardware
+access. Front DLL attach uses it before loading the original chip library.
+OpenGL loads the selected module from identity, then obtains its private
+configured-query procedure through the existing `cm_get_proc` boundary.
+That procedure binds the actual INI-aware client, runs QUERY_INI when a DAC
+file is configured, copies memory information only on success and retires
+temporary RAM-window/parser/binding resources. An active context answers
+from its existing binding. Neither a public SDK header nor the mandatory
+26-export module interface changes. This supersedes the custom-only-DAC
+preselection exclusion in the preceding section.
+
+The [ARB multisample specification](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_multisample.txt)
+was reread against Mesa 7.11.2 `tdfx_screen.c:361-388`,
+`tdfx_context.c:77-138` and `tdfx_render.c:735-739`. They offer zero-sample
+visuals and ordered line smoothing. Glide h5 `distate.c:2666-2677,2776-2784`
+toggles original jitter; it supplies no corresponding GL coverage/alpha
+state integration. Explicit visual selection, per-sample framebuffer and
+coverage semantics therefore remain missing; no extension/count is newly
+advertised. The [Mesa archive](https://archive.mesa3d.org/older-versions/7.x/7.11.2/)
+and Khronos specification were reachable online; pinned GitHub/raw Glide,
+Linux v6.2 tdfx and X.Org 1.5.0 endpoints returned access errors, so device
+comparison uses the existing hash-checked primary bytes. The read-only
+Resource Kit `wrkc24_3.htm:203-214,459-467` supplies fallback and secondary
+display context, not DAC/AA/LFB programming; no private text is copied.
+
+Remaining original-init units include register defaults, information/FBI/
+TMU sizing, video timing/buffers, delay/monitor, gamma, FIFO/relay and
+shutdown. Exact arbitrary returned-pointer LFB access events remain absent;
+baseline/sentinel comparison cannot recover identical-value stores or their
+width/order. Inherited active SLI/AA still encounters `driver.c:die_state`;
+its live decode/sample storage and full original-state restoration need a
+transaction before those refusals can be removed. The Part 2 report retains
+these as implementation gaps, separately from external LSan/i386/H1 tests.
+
+The i386 runtime skip does not suppress host compilation/linking of the
+complete registry fixtures. This exposed the module recipe's GNU C99 mode
+for private parser glue using C11 `max_align_t`
+([N1570, section 7.19](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf)); private units now compile
+as C17 on both targets while upstream Glide keeps GNU C99. Native custom
+queries cover both original clients; the i386 fixtures additionally assert
+that querying during a live fxMesa session leaves the binding and hardware
+untouched. Their execution remains the lead's external gate. The supported
+language modes follow the [Clang manual](https://clang.llvm.org/docs/UsersManual.html#differences-between-various-standard-modes).

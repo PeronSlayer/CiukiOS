@@ -344,6 +344,9 @@ int gl_module_voodoo_loaded(void) { return board_handle != 0; }
 const char *gl_module_voodoo_name(void) { return board_handle ? board.name : 0; }
 void gl_module_use_board(int on) { board_active = on && board_handle; }
 int gl_module_board_active(void) { return board_active != 0; }
+void *gl_module_voodoo_query_proc(void) {
+    return board_handle ? board.get_proc("glCiukiVoodooQuery") : 0;
+}
 
 /* The 3D add-in board setting (module.h gl_module_voodoo_mode): the
  * environment first, then the 3dfx control panel's registry keys in Glide's

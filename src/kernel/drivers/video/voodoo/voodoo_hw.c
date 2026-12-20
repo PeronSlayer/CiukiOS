@@ -27,6 +27,7 @@
 #define cg_ini_device voodoo_ini_device
 #define cg_ini_hardware_detect voodoo_ini_hardware_detect
 #define cg_ini_hardware_default_detect voodoo_ini_hardware_default_detect
+#define cg_ini_hardware_default_program voodoo_ini_hardware_default_program
 #define cg_ini_hardware_run voodoo_ini_hardware_run
 #include "../../../../../third_party/glide3x/ciuki/ini.c"
 #undef cg_ini_parse
@@ -40,6 +41,7 @@
 #undef cg_ini_device
 #undef cg_ini_hardware_detect
 #undef cg_ini_hardware_default_detect
+#undef cg_ini_hardware_default_program
 #undef cg_ini_hardware_run
 #undef CIUKI_INI_KERNEL
 
@@ -160,9 +162,10 @@ static int ini_config_write(void *ctx, unsigned offset, uint32_t value)
     return b->fault;
 }
 static int ini_idle(void *ctx) { return idle_fbi_nonop(ctx); }
+static uint64_t ini_now(void *ctx) { return now(ctx); }
 static struct cg_ini_hardware ini_hardware(struct voodoo_board *b)
 {
-    return (struct cg_ini_hardware){b, ini_register_read, ini_register_write, ini_config_read, ini_config_write, ini_idle};
+    return (struct cg_ini_hardware){b, ini_register_read, ini_register_write, ini_config_read, ini_config_write, ini_idle, ini_now};
 }
 static int ini_program(struct voodoo_board *b, enum cg_ini_program kind, unsigned w, unsigned h, unsigned hz, unsigned v16)
 {
@@ -194,60 +197,6 @@ static void status_reads(struct voodoo_board *b, uint32_t n, uint32_t max_us)
  * store, then sst1InitIdleFBINoNOP; reads return fbiInit2[7:0] while
  * initEnable FBIINIT23_REMAP is set. The index macros DAC_INDEXWRADDR /
  * DAC_INDEXWR / DAC_INDEXRD (cvg sst1init.h:542-547) are WMA and RMR. */
-static uint32_t dac_read(struct voodoo_board *b, uint32_t addr)
-{
-    wreg(b, VR_DACDATA, (addr & 7u) << 8 | VD_DACDATA_RD);
-    idle_fbi_nonop(b);
-    return rreg(b, VR_FBIINIT2) & 0xffu;
-}
-static void dac_write(struct voodoo_board *b, uint32_t addr, uint32_t v)
-{
-    wreg(b, VR_DACDATA, (v & 0xffu) | (addr & 7u) << 8);
-    idle_fbi_nonop(b);
-}
-static void dac_index(struct voodoo_board *b, uint32_t index) { dac_write(b, VD_DACREG_WMA, index); }
-static void dac_index_write(struct voodoo_board *b, uint32_t v) { dac_write(b, VD_DACREG_RMR, v); }
-static uint32_t dac_index_read(struct voodoo_board *b) { return dac_read(b, VD_DACREG_RMR); }
-/* The CR0 "backdoor" both detection and sst1InitDacIndexedEnable run:
- * WMA 0 then RMR read five times (the fifth returns CR0), WMA 0 again,
- * RMR read four times, then the RMR write lands in CR0. */
-static uint32_t dac_cr0_backdoor(struct voodoo_board *b)
-{
-    dac_write(b, VD_DACREG_WMA, 0);
-    for (int i = 0; i < 4; i++) (void)dac_read(b, VD_DACREG_RMR);
-    uint32_t cr0 = dac_read(b, VD_DACREG_RMR);
-    dac_write(b, VD_DACREG_WMA, 0);
-    for (int i = 0; i < 4; i++) (void)dac_read(b, VD_DACREG_RMR);
-    return cr0;
-}
-/* The bracket Glide's ICS and detection routines open around DAC accesses
- * (cvg dac.c:200-212/226-238, :798-854, :983-1053, :1156-1202): FBI idle,
- * save fbiInit1/2, video reset, DRAM refresh off, initEnable with
- * FBIINIT23_REMAP; and back. Voodoo2 reads initEnable and ORs the remap bit
- * in; Voodoo Graphics writes the fixed INITWR | REMAP and restores
- * INITWR | PCI_FIFOWR (initvg dac.c:678-703, :849-874). */
-struct bracket { uint32_t init1, init2, enable; };
-static void dac_open(struct voodoo_board *b, struct bracket *k)
-{
-    idle_fbi_nonop(b);
-    k->init1 = rreg(b, VR_FBIINIT1);
-    k->init2 = rreg(b, VR_FBIINIT2);
-    k->enable = b->chip == VOODOO_CVG ? cfg_rd(b, VD_PCI_INIT_ENABLE) & VD_INIT_ENABLE_OWNED
-                                      : VD_INITWR_EN | VD_PCI_FIFOWR_EN;
-    setbits(b, VR_FBIINIT1, VD_VIDEO_RESET);
-    clrbits(b, VR_FBIINIT2, VD_EN_DRAM_REFRESH);
-    idle_fbi_nonop(b);
-    cfg(b, VD_PCI_INIT_ENABLE, b->chip == VOODOO_CVG ? k->enable | VD_FBIINIT23_REMAP : VD_INITWR_EN | VD_FBIINIT23_REMAP);
-    idle_fbi_nonop(b);
-}
-static void dac_close(struct voodoo_board *b, const struct bracket *k)
-{
-    cfg(b, VD_PCI_INIT_ENABLE, k->enable);
-    idle_fbi_nonop(b);
-    wreg(b, VR_FBIINIT1, k->init1);
-    wreg(b, VR_FBIINIT2, k->init2);
-    idle_fbi_nonop(b);
-}
 /* sst1InitDacDetect (cvg dac.c:173-241, initvg :164-221): ICS, then AT&T,
  * then TI, inside the bracket with the fixed initEnable values upstream
  * writes there (INITWR | REMAP, then INITWR | PCI_FIFOWR). */
@@ -270,49 +219,6 @@ static int dac_detect(struct voodoo_board *b)
     b->dac = types[type];
     return 0;
 }
-/* sst1InitDacIndexedEnable (cvg dac.c:1264-1371, initvg :1106-1213):
- * enable = the bracket, then up to 100 attempts of the backdoor with
- * CR0 = (CR0 & 0xf0) | indexed | 8-bit and a MIR/DIR sanity check;
- * disable = CR0 indexed bit off, initEnable back, fbiInit1/2 back. */
-static int dac_indexed(struct voodoo_board *b, struct bracket *k, bool enable)
-{
-    idle_fbi_nonop(b);
-    if (!enable) {
-        dac_index(b, VD_DACREG_CR0_I);
-        dac_index_write(b, dac_index_read(b) & ~VD_CR0_EN_INDEXED);
-        cfg(b, VD_PCI_INIT_ENABLE, k->enable);
-        idle_fbi_nonop(b);
-        wreg(b, VR_FBIINIT1, k->init1);
-        wreg(b, VR_FBIINIT2, k->init2);
-        idle_fbi_nonop(b);
-        return b->fault;
-    }
-    k->init1 = rreg(b, VR_FBIINIT1);
-    k->init2 = rreg(b, VR_FBIINIT2);
-    k->enable = b->chip == VOODOO_CVG ? cfg_rd(b, VD_PCI_INIT_ENABLE) & VD_INIT_ENABLE_OWNED
-                                      : VD_INITWR_EN | VD_PCI_FIFOWR_EN;
-    setbits(b, VR_FBIINIT1, VD_VIDEO_RESET);
-    clrbits(b, VR_FBIINIT2, VD_EN_DRAM_REFRESH);
-    idle_fbi_nonop(b);
-    cfg(b, VD_PCI_INIT_ENABLE, b->chip == VOODOO_CVG ? k->enable | VD_FBIINIT23_REMAP : VD_INITWR_EN | VD_FBIINIT23_REMAP);
-    idle_fbi_nonop(b);
-    for (int n = 0; n < 100 && !b->fault; n++) {
-        idle_fbi_nonop(b);
-        uint32_t cr0 = dac_cr0_backdoor(b);
-        dac_write(b, VD_DACREG_RMR, (cr0 & 0xf0u) | VD_CR0_EN_INDEXED | VD_CR0_8BIT);
-        dac_index(b, VD_DACREG_INDEX_MIR);
-        uint32_t mir = dac_index_read(b);
-        if (mir != VD_MIR_ATT && mir != VD_MIR_TI) continue;
-        dac_index(b, VD_DACREG_INDEX_DIR);
-        uint32_t dir = dac_index_read(b);
-        if ((mir == VD_MIR_ATT && dir == VD_DIR_ATT) || (mir == VD_MIR_TI && dir == VD_DIR_TI)) {
-            idle_fbi_nonop(b);
-            return b->fault;
-        }
-    }
-    return fail(b, -EIO_, "dac_indexed");
-}
-
 /* PLL parameters (round 2 point 2): sst1InitComputeClkParams (cvg
  * dac.c:537-582) picks the TI search for a TI DAC and the AT&T search for
  * AT&T and ICS boards; Voodoo Graphics has only the AT&T search. The
@@ -333,64 +239,23 @@ static void clk_record(struct voodoo_pll *p, const struct voodoo_clk *c)
 {
     *p = (struct voodoo_pll){.m = c->m, .n = c->n, .p = c->p, .l = c->l, .ib = c->ib, .khz = c->khz};
 }
-/* sst1InitSetVidClkATT / sst1InitSetGrxClkATT's register part (cvg
- * dac.c:767-796, :925-981; initvg :611-640, :767-823): M, P|N, L|IB into
- * the A (video) or B (graphics) D registers, then CC selects them. */
-static int set_pll_indexed(struct voodoo_board *b, const struct voodoo_clk *c, bool video)
+/* Original complete per-chip indexed DAC, PLL and video-mode routines.
+ * Clocks are the original search's host-verified integer outputs above. */
+static int builtin_program(struct voodoo_board *b, enum cg_ini_program kind,
+                           const struct voodoo_clk *clock, bool video16)
 {
-    struct bracket k;
-    if (dac_indexed(b, &k, true)) return b->fault;
-    dac_index(b, video ? VD_DACREG_INDEX_AD0 : VD_DACREG_BD0_I);
-    dac_index_write(b, c->m);
-    dac_index(b, video ? VD_DACREG_INDEX_AD1 : VD_DACREG_BD1_I);
-    dac_index_write(b, (uint32_t)c->p << VD_DACREG_CLKREG_PSHIFT | c->n);
-    dac_index(b, video ? VD_DACREG_INDEX_AD2 : VD_DACREG_INDEX_BD2);
-    dac_index_write(b, (uint32_t)c->l << VD_DACREG_CLKREG_LSHIFT | c->ib);
-    dac_index(b, VD_DACREG_CC_I);
-    dac_index_write(b, dac_index_read(b) | (video ? 3u << VD_DACREG_CC_ACLK_SEL_SHIFT | VD_DACREG_CC_ACLK_SELECT_AD
-                                                  : 3u << VD_DACREG_CC_BCLK_SEL_SHIFT | VD_DACREG_CC_BCLK_SELECT_BD));
-    if (video) dac_index(b, VD_DACREG_CC_I);            /* upstream's trailing index write (dac.c:789) */
-    else idle_fbi_nonop(b);
-    return dac_indexed(b, &k, false);
+    struct cg_ini_hardware hardware = ini_hardware(b);
+    struct cg_ini_clock input = {0};
+    if (clock) input = (struct cg_ini_clock){clock->m, clock->n, clock->p, clock->l, clock->ib};
+    unsigned type = b->dac == VOODOO_DAC_ATT ? 0u : b->dac == VOODOO_DAC_ICS ? 1u : 2u;
+    int e = voodoo_ini_hardware_default_program(b->chip == VOODOO_SST1, &hardware, type,
+                                               kind, clock ? &input : NULL, video16);
+    return e ? fail(b, e, "dac_program") : 0;
 }
-/* sst1InitSetVidClkICS / sst1InitSetGrxClkICS's register part (cvg
- * dac.c:798-854, :983-1053): VCLK0 or GCLK0 M then P<<5|N, PLL control
- * selects it (video: CLK0SEL with the frequency bits cleared; graphics:
- * CLK1SEL cleared), inside the bracket. */
-static int set_pll_ics(struct voodoo_board *b, const struct voodoo_clk *c, bool video)
-{
-    struct bracket k;
-    dac_open(b, &k);
-    dac_write(b, VD_DACREG_ICS_PLLRMA, VD_ICS_PLL_CTRL);
-    uint32_t ctrl = dac_read(b, VD_DACREG_ICS_PLLDATA);
-    dac_write(b, VD_DACREG_ICS_PLLWMA, video ? VD_ICS_PLLADDR_VCLK0 : VD_ICS_PLLADDR_GCLK0);
-    dac_write(b, VD_DACREG_ICS_PLLDATA, c->m);
-    dac_write(b, VD_DACREG_ICS_PLLDATA, (uint32_t)c->p << 5 | c->n);
-    dac_write(b, VD_DACREG_ICS_PLLWMA, VD_ICS_PLL_CTRL);
-    dac_write(b, VD_DACREG_ICS_PLLDATA, video ? (ctrl & ~VD_ICS_PLLCTRL_CLK0FREQ) | VD_ICS_PLLCTRL_CLK0SEL
-                                              : ctrl & ~VD_ICS_PLLCTRL_CLK1SEL);
-    idle_fbi_nonop(b);
-    dac_close(b, &k);
-    return b->fault;
-}
-/* sst1InitSetVidModeATT / ICS (cvg dac.c:1128-1204, initvg :972-1045). */
 static int set_vid_mode(struct voodoo_board *b, bool video16)
 {
     if (b->ini) return ini_program(b, CG_INI_VIDEOMODE, video16, 0, 0, 0);
-    if (b->dac == VOODOO_DAC_ICS) {
-        struct bracket k;
-        dac_open(b, &k);
-        dac_write(b, VD_DACREG_ICS_CMD, video16 ? VD_ICS_CMD_16BPP : VD_ICS_CMD_24BPP);
-        idle_fbi_nonop(b);
-        dac_close(b, &k);
-        return b->fault;
-    }
-    struct bracket k;
-    if (dac_indexed(b, &k, true)) return b->fault;
-    dac_index(b, VD_DACREG_CR0_I);
-    dac_index_write(b, (dac_index_read(b) & ~VD_DACREG_CR0_COLOR_MODE) | (video16 ? VD_CR0_16BPP : VD_CR0_24BPP) |
-                    VD_CR0_8BIT);
-    return dac_indexed(b, &k, false);
+    return builtin_program(b, CG_INI_VIDEOMODE, NULL, video16);
 }
 
 /* sst1InitResetFbi (cvg util.c:491-536). */
@@ -487,15 +352,7 @@ static int set_grx_clock(struct voodoo_board *b, uint32_t mhz)
     }
     const struct voodoo_clk *c = voodoo_clock_params(b->chip, b->dac, mhz * 1000u);
     if (!c) return fail(b, -EINVAL_, "grx_pll");
-    setbits(b, VR_FBIINIT0, VD_GRX_RESET | VD_PCI_FIFO_RESET);
-    idle_fbi_nonop(b);
-    if (b->dac == VOODOO_DAC_ICS) set_pll_ics(b, c, false);
-    else set_pll_indexed(b, c, false);
-    status_reads(b, STABILIZE_READS, STABILIZE_US);
-    clrbits(b, VR_FBIINIT0, VD_PCI_FIFO_RESET);
-    idle_fbi_nonop(b);
-    clrbits(b, VR_FBIINIT0, VD_GRX_RESET);
-    idle_fbi_nonop(b);
+    if (builtin_program(b, CG_INI_MEMCLOCK, c, false)) return b->fault;
     clk_record(&b->grx_pll, c);
     if (b->fault) return b->fault;
     if (b->chip == VOODOO_CVG) return reset_tmus(b);
@@ -1096,8 +953,7 @@ static int set_video_clock(struct voodoo_board *b, uint32_t khz)
     }
     const struct voodoo_clk *c = voodoo_clock_params(b->chip, b->dac, khz);
     if (!c) return fail(b, -EINVAL_, "vid_pll");
-    if (b->dac == VOODOO_DAC_ICS) set_pll_ics(b, c, true);
-    else set_pll_indexed(b, c, true);
+    if (builtin_program(b, CG_INI_VIDEO, c, false)) return b->fault;
     clk_record(&b->vid_pll, c);
     return b->fault;
 }

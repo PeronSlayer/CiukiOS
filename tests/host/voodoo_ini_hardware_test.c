@@ -7,6 +7,7 @@
 #include "voodoo_model.h"
 #include "src/kernel/drivers/video/voodoo/voodoo_owner.h"
 #include "sdk/voodoo/glide/glue_internal.h"
+#include "sdk/mesa/ciuki_mesa.h"
 
 static unsigned live_allocations;
 static unsigned allocation_calls, fail_allocation;
@@ -21,7 +22,11 @@ static void release(void *ctx, void *p)
     (void)ctx; assert(p && live_allocations); live_allocations--; free(p);
 }
 static const struct cg_ini_memory memory = {NULL, allocate, release};
-struct hardware { struct vm *model; unsigned calls, fail, settle_first, settle_last; };
+struct hardware {
+    struct vm *model;
+    unsigned calls, fail, settle_first, settle_last;
+    unsigned clock_calls, clock_step, reverse_clock;
+};
 static int access(struct hardware *h) { return ++h->calls == h->fail ? -5 : 0; }
 static int read_reg(void *ctx, unsigned offset, uint32_t *value)
 {
@@ -62,9 +67,16 @@ static int idle(void *ctx)
     int e = access(h); if (e) return e;
     return 0;
 }
+static uint64_t clock_now(void *ctx)
+{
+    struct hardware *h = ctx;
+    h->clock_calls++;
+    if (h->reverse_clock && h->clock_calls == 3) return 0;
+    return (uint64_t)h->clock_calls * h->clock_step;
+}
 static struct cg_ini_hardware hardware(struct hardware *h)
 {
-    return (struct cg_ini_hardware){h, read_reg, write_reg, read_config, write_config, idle};
+    return (struct cg_ini_hardware){h, read_reg, write_reg, read_config, write_config, idle, clock_now};
 }
 static void prepare(struct vm *m, int chip, int dac)
 {
@@ -108,6 +120,81 @@ static void builtin_detection(void)
     vm_free(&m);
     puts("original built-in DAC detection: both chips, ICS/ATT/TI, unknown DAC, reset/remap/refresh restore, every callback fault and unchanged error output PASS");
 }
+static void builtin_programming(void)
+{
+    const struct cg_ini_clock clock = {65, 2, 3, 10, 6};
+    for (int chip = 0; chip < 2; chip++) for (int dac = DAC_ICS; dac <= DAC_TI; dac++) {
+        unsigned type = dac == DAC_ICS ? 1u : dac == DAC_ATT ? 0u : 2u;
+        for (int kind = 0; kind < 3; kind++) for (unsigned v16 = 0; v16 < 2; v16++) {
+            struct vm m; prepare(&m, chip, dac);
+            struct hardware h = {.model = &m}; struct cg_ini_hardware hw = hardware(&h);
+            assert(!cg_ini_hardware_default_program(!chip, &hw, type, (enum cg_ini_program)kind, &clock, v16));
+            restored(&m);
+            if (kind == CG_INI_VIDEOMODE) {
+                if (dac == DAC_ICS) assert(m.ics_cmd == (v16 ? VD_ICS_CMD_16BPP : VD_ICS_CMD_24BPP));
+                else assert((m.dac_cr0 & VD_DACREG_CR0_COLOR_MODE) == (v16 ? VD_CR0_16BPP : VD_CR0_24BPP));
+            } else {
+                const struct vm_pll *p = kind == CG_INI_VIDEO ? &m.vid : &m.grx;
+                assert(p->m == clock.m && p->n == clock.n && p->p == clock.p);
+                if (dac != DAC_ICS) assert(p->l == clock.l && p->ib == clock.ib);
+            }
+            if (kind == CG_INI_MEMCLOCK) assert(h.settle_last - h.settle_first + 1 == 200000);
+            unsigned total = h.calls, first = h.settle_first, last = h.settle_last;
+            for (unsigned fail = 1; fail <= total; fail++) {
+                /* The same status-read callback repeats 200000 times. Cover
+                 * its first, middle and last access and every other seam. */
+                if (first && fail > first && fail < last) fail = fail <= (first + last) / 2 ? (first + last) / 2 : last;
+                vm_free(&m); prepare(&m, chip, dac);
+                h.calls = 0; h.fail = fail;
+                assert(cg_ini_hardware_default_program(!chip, &hw, type, (enum cg_ini_program)kind, &clock, v16) == -5);
+                assert(h.calls == fail); /* no callback after a failed access */
+            }
+            vm_free(&m);
+        }
+        /* Indexed mode used zero as "not saved" upstream, but zero is a
+         * valid register snapshot. Both values must return exactly. */
+        struct vm m; prepare(&m, chip, dac);
+        m.fbi[VR_FBIINIT1] = m.fbi[VR_FBIINIT2] = 0;
+        struct hardware h = {.model = &m}; struct cg_ini_hardware hw = hardware(&h);
+        assert(!cg_ini_hardware_default_program(!chip, &hw, type, CG_INI_VIDEO, &clock, 0));
+        assert(!m.fbi[VR_FBIINIT1] && !m.fbi[VR_FBIINIT2]);
+        h.calls = 0;
+        assert(cg_ini_hardware_default_program(!chip, &hw, 3, CG_INI_VIDEO, &clock, 0) == -22);
+        assert(cg_ini_hardware_default_program(!chip, &hw, type, (enum cg_ini_program)99, &clock, 0) == -22);
+        assert(cg_ini_hardware_default_program(!chip, &hw, type, CG_INI_VIDEO, NULL, 0) == -22);
+        assert(cg_ini_hardware_default_program(!chip, &hw, type, CG_INI_VIDEO, &clock, 2) == -22);
+        struct cg_ini_clock invalid = clock; invalid.m = 128;
+        assert(cg_ini_hardware_default_program(!chip, &hw, type, CG_INI_VIDEO, &invalid, 0) == -22);
+        assert(!h.calls);
+        vm_free(&m);
+    }
+    puts("original built-in programming: both chips, ICS/ATT/TI, video/graphics PLL, 16/24-bit mode, zero/nonzero restore, bounded settling, seam faults and atomic input rejection PASS");
+}
+static void settling_deadlines(void)
+{
+    const struct cg_ini_clock clock = {65, 2, 3, 10, 6};
+    for (int chip = 0; chip < 2; chip++) for (int dac = DAC_ICS; dac <= DAC_TI; dac++) {
+        for (int mode = 0; mode < 3; mode++) {
+            struct vm m; prepare(&m, chip, dac);
+            struct hardware h = {.model = &m, .clock_step = mode == 1 ? 300001u : mode == 2 ? 1u : 0u,
+                                 .reverse_clock = mode == 2};
+            struct cg_ini_hardware hw = hardware(&h);
+            unsigned type = dac == DAC_ICS ? 1u : dac == DAC_ATT ? 0u : 2u;
+            int e = cg_ini_hardware_default_program(!chip, &hw, type, CG_INI_MEMCLOCK, &clock, 0);
+            if (!mode) {
+                assert(!e && h.settle_last - h.settle_first + 1 == 200000);
+                assert(h.clock_calls > 0 && h.clock_calls <= 200); /* bounded frozen-time cap, budgeted timer reads */
+                restored(&m);
+            } else {
+                assert(e == -110 && h.clock_calls == 3 && h.calls == h.settle_last);
+                assert((m.fbi[VR_FBIINIT0] & (VD_GRX_RESET | VD_PCI_FIFO_RESET)) ==
+                       (VD_GRX_RESET | VD_PCI_FIFO_RESET)); /* no post-failure unreset */
+            }
+            vm_free(&m);
+        }
+    }
+    puts("original settling: both chips/all DACs, 500 ms deadline, clock reversal, frozen-time read cap and no post-failure access PASS");
+}
 static void transactions(const char *text, size_t bytes)
 {
     for (int chip = 0; chip < 2; chip++) for (int dac = DAC_ATT; dac <= DAC_TI; dac++) {
@@ -129,6 +216,13 @@ static void transactions(const char *text, size_t bytes)
         assert((m.dac_cr0 & VD_DACREG_CR0_COLOR_MODE) == VD_CR0_24BPP);
         assert(cg_ini_hardware_run(c, &hw, CG_INI_MEMCLOCK, 30, 0, 0, 0) == -19); restored(&m);
         assert(cg_ini_hardware_run(c, &hw, CG_INI_VIDEO, 640, 480, 61, 0) == -19); restored(&m);
+        h.calls = h.settle_first = h.settle_last = h.clock_calls = 0;
+        h.clock_step = 300001;
+        assert(cg_ini_hardware_run(c, &hw, CG_INI_MEMCLOCK, 16, 0, 0, 0) == -110);
+        assert(h.clock_calls == 3 && h.calls == h.settle_last);
+        vm_free(&m); prepare(&m, chip, dac);
+        h = (struct hardware){.model = &m};
+        assert(!cg_ini_hardware_detect(c, &hw));
         /* Fail every callback in detection and each clock/mode transaction.
          * The settling reads repeat the same status access 200000 times:
          * inject at its first/last read, and every structural access. */
@@ -165,6 +259,48 @@ static int exchange(unsigned command, void *data, uint32_t bytes)
     if (command == CM_VOODOO_QUERY_INI || command == CM_VOODOO_OPEN_INI)
         return voodoo_owner_control_ini(&owner, 7, command, data, bytes, &memory);
     return voodoo_owner_control(&owner, 7, command, data, bytes);
+}
+static int module_exchange(void *ctx, unsigned command, void *data, size_t bytes)
+{
+    (void)ctx; return exchange(command, data, (uint32_t)bytes);
+}
+static void custom_selection(const char *path)
+{
+#ifdef CIUKI_GLIDE_SST1
+    const unsigned chip = 0, device = 1;
+    const char *file_key = "VOODOO_FILE";
+#else
+    const unsigned chip = 1, device = 2;
+    const char *file_key = "VOODOO2_FILE";
+#endif
+    struct vm m; vm_init(&m, chip, DAC_ATT, 4, 2, 4, 4);
+    m.dac_mir_override = 0x56; /* DAC requires the custom manufacturer's ID. */
+    m.fbi[VR_FBIINIT7] = 0; /* 50 MHz, provided by the original sample file. */
+    struct voodoo_io io = {&m, vm_cfg_read, vm_cfg_write, vm_read, vm_write, vm_write16, vm_now, vm_delay};
+    const struct voodoo_display display_owner = {NULL, acquire, relinquish};
+    assert(!voodoo_owner_claim(&owner, &io, device, 3, &display_owner));
+    unsigned writes = m.init_enable_writes;
+    struct cm_voodoo_info info = {0};
+    assert(!exchange(CM_VOODOO_IDENTITY, &info, sizeof(info)) && info.device == device && info.revision == 3);
+    assert(!info.fbi_mb && !info.tmus && !owner.detected && writes == m.init_enable_writes);
+    assert(exchange(CM_VOODOO_QUERY, &info, sizeof(info)) == -19);
+    assert(!setenv(file_key, path, 1));
+    int (*query)(const struct cm_display *, struct cm_voodoo_info *, size_t) = cm_get_proc("glCiukiVoodooQuery");
+    assert(query);
+    struct cm_display display = {.driver = CM_VOODOO_FAMILY, .chipset = device, .ioctl = module_exchange};
+    assert(!query(&display, &info, sizeof(info)));
+    assert(info.dac == VOODOO_DAC_INI && info.fbi_mb == 4 && info.tmus == 2);
+    assert(!owner.ini && !owner.board.ini && owner.state == VOODOO_IDLE && !owner.fullscreen && !live_allocations);
+    assert(!vm_enable(&m));
+    writes = m.init_enable_writes;
+    assert(query(&display, &info, sizeof(info) - 1) == -22 && writes == m.init_enable_writes);
+    assert(!cm_voodoo_glide_window());
+    assert(!unsetenv(file_key));
+    m.dac_mir_override = 0;
+    assert(!query(&display, &info, sizeof(info)) && info.dac == VOODOO_DAC_ATT);
+    assert(!owner.board.mapped && !cm_voodoo_glide_window() && !live_allocations);
+    vm_free(&m);
+    puts("custom-only DAC preselection: identity without I/O, default search refused, actual module procedure configured QUERY and complete cleanup PASS");
 }
 static void production(const char *text, size_t bytes, const char *path)
 {
@@ -222,11 +358,18 @@ static void production(const char *text, size_t bytes, const char *path)
 }
 int main(int argc, char **argv)
 {
-    assert(argc == 2);
+    assert(argc == 3);
+#ifdef PROBE_ONLY
+    custom_selection(argv[2]);
+#else
     builtin_detection();
+    builtin_programming();
+    settling_deadlines();
     FILE *f = fopen(argv[1], "rb"); assert(f);
     char text[32768]; size_t bytes = fread(text, 1, sizeof(text), f); assert(bytes && bytes < sizeof(text)); fclose(f);
     transactions(text, bytes);
     production(text, bytes, argv[1]);
+    custom_selection(argv[2]);
+#endif
     return 0;
 }

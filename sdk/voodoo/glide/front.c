@@ -76,7 +76,9 @@ static uint32_t board(void)
     a.action = CIUKI_R3D_DRM;
     a.kind = CIUKI_DRM_CONTROL;
     a.token = CIUKI_DRM_VOODOO_TOKEN;
-    a.resource = CM_VOODOO_QUERY;
+    /* Select the original chip library before it loads its INI file. A
+     * default DAC search here would reject a custom-only DAC in DllMain. */
+    a.resource = CM_VOODOO_IDENTITY;
     a.bytes = sizeof(info);
     a.address = (uint32_t)(uintptr_t)&info;
     int32_t e = (int32_t)cg_front_gate(CIUKI_SYS_W32, (uint32_t)(uintptr_t)&a, (uint32_t)sizeof(a), 0);
