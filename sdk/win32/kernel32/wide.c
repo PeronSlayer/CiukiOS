@@ -58,18 +58,32 @@ void k32_widen(const char *a, WCHAR *out, DWORD n) {
   if (n)
     MultiByteToWideChar(1252, 0, a, (int)n, out, (int)n);
 }
-/* Optional argument: NULL stays NULL; a string becomes an owned ANSI copy. */
+/* Optional argument: NULL stays NULL; a string becomes an ANSI copy.
+ * fx-hlperf3: a copy that fits TEXT_STACK bytes (a path: MAX_PATH) is made
+ * in the caller's frame; only a longer one maps a buffer of its own. Before,
+ * every string argument of a W call mapped and released a page (a
+ * W32_VM_ALLOC, a demand-zero fault and a W32_VM_FREE); Wine 10.0 kernelbase
+ * converts into the TEB's static Unicode buffer or a process-heap block. */
+#define TEXT_STACK 264u
 struct text {
   char *p;
   DWORD n;
+  char stack[TEXT_STACK];
 };
 static int text(const WCHAR *w, struct text *t, DWORD error) {
   t->p = 0;
   t->n = 0;
+  if (w && k32_wlen(w) < TEXT_STACK) {
+    if (!k32_narrow(w, t->stack, TEXT_STACK, error))
+      return 0;
+    t->p = t->stack;
+    return 1;
+  }
   return !w || (t->p = k32_narrow_dup(w, &t->n, error)) != 0;
 }
 static void release(struct text *t) {
-  k32_free(t->p, t->n);
+  if (t->p != t->stack)
+    k32_free(t->p, t->n);
   t->p = 0;
 }
 /* "Length or required size" result of an ANSI call made with a local
@@ -371,12 +385,12 @@ static DWORD profile_string(const WCHAR *s, const WCHAR *k, const WCHAR *d, WCHA
   if (!out || !n)
     return 0;
   DWORD r = 0;
-  char *buffer = 0;
+  char *buffer = 0, stack[512]; /* fx-hlperf3: a short value in the frame */
   if (text(s, &ts, TEXT_ERROR)) {
     if (text(k, &tk, TEXT_ERROR)) {
       if (text(d, &td, TEXT_ERROR)) {
         if (text(f, &tf, NAME_ERROR)) {
-          buffer = k32_alloc(n);
+          buffer = n <= sizeof(stack) ? stack : k32_alloc(n);
           if (!buffer)
             SetLastError(8);
           else {
@@ -384,7 +398,8 @@ static DWORD profile_string(const WCHAR *s, const WCHAR *k, const WCHAR *d, WCHA
             r = win_ini ? GetProfileStringA(ts.p, tk.p, td.p, buffer, n)
                         : GetPrivateProfileStringA(ts.p, tk.p, td.p, buffer, n, tf.p);
             k32_widen(buffer, out, r + 2 < n ? r + 2 : n);
-            k32_free(buffer, n);
+            if (buffer != stack)
+              k32_free(buffer, n);
           }
           release(&tf);
         }
@@ -473,13 +488,15 @@ BOOL W32API WritePrivateProfileStructW(const WCHAR *s, const WCHAR *k, const voi
 void W32API OutputDebugStringW(const WCHAR *s) {
   static const WCHAR empty[1];
   DWORD saved = GetLastError(), n = k32_wlen(s) + 1;
-  char *a = k32_alloc(n);
+  char stack[512]; /* fx-hlperf3: a line of debug text in the frame */
+  char *a = n <= sizeof(stack) ? stack : k32_alloc(n);
   if (a && WideCharToMultiByte(1252, 0, s ? s : empty, (int)n, a, (int)n, 0, 0)) {
     SetLastError(saved);
     OutputDebugStringA(a);
     saved = GetLastError();
   }
-  k32_free(a, n);
+  if (a != stack)
+    k32_free(a, n);
   SetLastError(saved);
 }
 /* Ordinal comparison of UTF-16 code units; NULL sorts first. lstrcmpiW

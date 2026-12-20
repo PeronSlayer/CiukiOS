@@ -122,33 +122,44 @@ BOOL W32API GetVersionExW(OSVERSIONINFOW *out) {
  * length otherwise; 0 with ERROR_ENVVAR_NOT_FOUND from the ANSI call. */
 DWORD W32API GetEnvironmentVariableW(const WCHAR *name, WCHAR *out,
                                      DWORD cap) {
-  char key[262];
+  /* fx-hlperf3: the ANSI value in the stack (GetEnvironmentVariableA's
+   * ENV_STACK), a longer one in a buffer of its size; before, 32 KiB were
+   * mapped and released on every call. */
+  char key[262], small[512];
   if (!k32_narrow(name, key, sizeof(key), NAME_ERROR))
     return 0;
-  char *value = k32_alloc(32768);
-  if (!value) {
-    SetLastError(8);
-    return 0;
+  char *value = small;
+  DWORD room = sizeof(small), r;
+  for (;;) {
+    r = GetEnvironmentVariableA(key, value, room);
+    if (!r || r < room || r >= 32768)
+      break;
+    if (value != small)
+      k32_free(value, room);
+    room = r;
+    value = k32_alloc(room);
+    if (!value) {
+      SetLastError(8);
+      return 0;
+    }
   }
-  DWORD r = GetEnvironmentVariableA(key, value, 32768);
+  DWORD result;
   if (!r || r >= 32768) {
     if (!r && out && cap)
       out[0] = 0;
-    k32_free(value, 32768);
-    return r;
-  }
-  if (cap <= r) {
-    k32_free(value, 32768);
-    return r + 1;
-  }
-  if (!out) {
-    k32_free(value, 32768);
+    result = r;
+  } else if (cap <= r)
+    result = r + 1;
+  else if (!out) {
     SetLastError(87);
-    return 0;
+    result = 0;
+  } else {
+    k32_widen(value, out, r + 1);
+    result = r;
   }
-  k32_widen(value, out, r + 1);
-  k32_free(value, 32768);
-  return r;
+  if (value != small)
+    k32_free(value, room);
+  return result;
 }
 /* One process-lifetime copy of the ANSI command line, widened. */
 WCHAR *W32API GetCommandLineW(void) {

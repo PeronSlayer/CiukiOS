@@ -48,6 +48,10 @@ LATER_ENTRIES=(
     # The claimed foreground itself (runtime.c), read by today's input.c and
     # input_bridge.c: an earlier runtime.c has none (never claimed).
     ('sdk/win32/user32/runtime.c','HWND u32_claimed',';'),
+    # fx-hlperf3: the window-lookup counters of today's user32_test.c (the
+    # O(1) lookup's test); an earlier runtime.c counts nothing.
+    ('sdk/win32/user32/runtime.c','UINT u32_window_probes',';'),
+    ('sdk/win32/user32/runtime.c','BOOL u32_window_hint_off',';'),
     # fx-hlreturn round 6: DirectDraw's show for a display mode. An earlier
     # display.c has none; its DirectDraw never asks for it.
     ('sdk/win32/user32/display.c','BOOL W32API w32_user_display_show_mode(uintptr_t h) {',
@@ -262,6 +266,8 @@ class User32Tests(unittest.TestCase):
         self.assertIn('COST fx-q3fps30 thread input: 64 frames (2 key messages, 7 state reads each) sent 0 desktop requests',output)
         self.assertIn('PASS fx-q3fps30 USER thread input:',output)
         self.assertIn('PASS fx-hlperf USER: a repeated ClipCursor is not sent until the desktop changes the pointer state',output)   # trial upd12t Half-Life
+        self.assertIn('COST fx-hlperf3 window lookups',output)   # fx-hlperf3 item 3: O(1) lookups, bounded passes
+        self.assertIn('PASS fx-hlperf3 USER resize paper:',output)
         self.assertIn('PASS fx-deskfocus USER: a pointer state the desktop reduces or releases resets the cursor clip',output)   # fx-deskfocus
         self.assertIn('PASS fx-deskfocus round 2 USER: activation of another window keeps capture and clip inside the thread input',output)   # fx-deskfocus round 2
         self.assertIn('PASS fx-deskfocus round 3 USER: SetCapture from a background thread input is accepted and dormant',output)   # fx-deskfocus round 3

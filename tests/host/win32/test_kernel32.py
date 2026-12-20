@@ -352,6 +352,8 @@ class Kernel32Files(unittest.TestCase):
         result=subprocess.run([program],capture_output=True,text=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS profile first-match',result.stdout)
+        # fx-hlperf3 item 2: profile buffers from the process heap, no page per call.
+        self.assertIn('PASS fx-hlperf3 profile buffers: process heap, no page mapping per call',result.stdout)
         self.assertIn('PASS fx-safedisc round 6 profile records',result.stdout)
         self.assertIn('PASS fx-safedisc round 6 WIN.INI default',result.stdout)
         self.assertIn('PASS fx-safedisc round 10 C-DILLA profile defaults',result.stdout)
@@ -453,6 +455,8 @@ class Kernel32Files(unittest.TestCase):
             *[k32+n+'.c' for n in ('wide','paths','locale','message','upper','unsupported','console','text','time')],
             'sdk/win32/ntdll/critical.c'],
             'PASS kernel32 upper checks=')
+        # fx-hlperf3 item 2: W string arguments and short results in the frame.
+        self.assertIn('PASS fx-hlperf3 W strings in the frame: profile, SearchPath and debug text map no page',out)
         for part in ('Unicode files paths profiles strings objects','SearchPath GetBinaryType ExpandEnvironmentStrings Win16 file API',
                      'NLS LCID names locale info code pages types dates times numbers','FormatMessage strings tables system inserts va_list allocation',
                      'fx-gap61 NLS enumerations dates times calendars locales code pages',
@@ -577,9 +581,12 @@ class Kernel32Files(unittest.TestCase):
 
     def test_fx_safedisc_r11_process_identity(self):
         k32='sdk/win32/kernel32/'
-        self._host('kernel32-identity',['tests/host/win32/kernel32_identity_test.c',
+        out=self._host('kernel32-identity',['tests/host/win32/kernel32_identity_test.c',
             k32+'toolhelp.c',k32+'environment.c',k32+'text.c'],
             'PASS fx-safedisc round 11 Toolhelp facade and process parameters:')
+        # fx-hlperf3 item 2: no page mapping per GetEnvironmentVariableA.
+        self.assertIn('PASS fx-hlperf3 GetEnvironmentVariableA: values in the stack, a long one in a buffer of its size',out)
+        print(out,end='')
 
     def test_d3d_condition_variables(self):
         out=self._host('d3d-condition',['tests/host/win32/d3d/condition.c',

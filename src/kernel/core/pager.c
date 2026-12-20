@@ -111,6 +111,10 @@ static struct {
     bool ahead_blocked;
     uint64_t ahead_retry;
     uint32_t ahead_backoff;
+    /* fx-hlperf3: commit charge samples (manager context), one at most
+     * every PAGER_RATE_SAMPLE_MS, a ring over PAGER_RATE_WINDOW_MS. */
+    struct { uint64_t at; int64_t charge; } rate[PAGER_RATE_SAMPLES];
+    unsigned rate_next;
     struct pager_stats stats;
     uint8_t host_order;
 } pager;
@@ -510,6 +514,54 @@ static bool waiter_needs(int64_t headroom)
     if (pager.want <= pager.extents) return false;
     return !pager.waiting || headroom < (int64_t)pager.want_pages;
 }
+/* fx-hlperf3: the growth step follows the commit rate. On the T23 (boot
+ * 197) Half-Life's first load grew the swap file eight times by one 16 MiB
+ * extent ahead of demand; each growth waited 0.5-1 s for its barrier behind
+ * the game's own I/O (8.9 s in total) and two commits waited 295 and 565 ms
+ * for an extent. The manager samples the commit charge (limit - headroom)
+ * and one growth covers the commit of the last PAGER_RATE_WINDOW_MS again,
+ * beyond the low-water mark and the waiting commit, behind one barrier.
+ * Windows 98 documents no step: its swap file is dynamic and "can shrink or
+ * grow based on the operations performed on the system" (Resource Kit
+ * ch. 26, "Optimizing the Swap File"); the Windows 95 DDK's
+ * PageFile_Grow_File grows by the pages its caller asks for. Manager
+ * context only (the samples are the manager's). */
+static int64_t commit_charge(void)
+{
+    if (!ledger_commit_limit || !ledger_commit_headroom) return 0;
+    return ledger_commit_limit() - ledger_commit_headroom();
+}
+static void rate_sample(uint64_t now)
+{
+    unsigned last = (pager.rate_next + PAGER_RATE_SAMPLES - 1) % PAGER_RATE_SAMPLES;
+    if (pager.rate[last].at && now - pager.rate[last].at < PAGER_RATE_SAMPLE_MS) return;
+    pager.rate[pager.rate_next].at = now ? now : 1;
+    pager.rate[pager.rate_next].charge = commit_charge();
+    pager.rate_next = (pager.rate_next + 1) % PAGER_RATE_SAMPLES;
+}
+/* The largest rise of the commit charge within the window ending now: the
+ * charge now against the lowest sample of the window (pages, >= 0). */
+static int64_t commit_rise(uint64_t now)
+{
+    int64_t charge = commit_charge(), low = charge;
+    for (unsigned i = 0; i < PAGER_RATE_SAMPLES; i++)
+        if (pager.rate[i].at && now - pager.rate[i].at <= PAGER_RATE_WINDOW_MS && pager.rate[i].charge < low)
+            low = pager.rate[i].charge;
+    return charge - low;
+}
+/* Extents for one growth: the waiting commit (want_pages) and the
+ * low-water mark after it, plus the recent rise; at least the waiters' own
+ * extents, otherwise at most PAGER_GROW_MAX_EXTENTS; one extent per growth
+ * for a backend without reserve (each extent would pay its own barrier). */
+static uint32_t grow_count(bool waiter, int64_t headroom, uint64_t now)
+{
+    if (!pager.backend->reserve) return 1;
+    int64_t target = low_water() + commit_rise(now) + (waiter ? (int64_t)pager.want_pages : 0);
+    uint64_t count = target > headroom ? ((uint64_t)(target - headroom) + PAGER_EXTENT_SLOTS - 1) / PAGER_EXTENT_SLOTS : 1;
+    if (count > PAGER_GROW_MAX_EXTENTS) count = PAGER_GROW_MAX_EXTENTS;
+    if (waiter && pager.want > pager.extents && count < pager.want - pager.extents) count = pager.want - pager.extents;
+    return count ? (uint32_t)count : 1u;
+}
 /* Validate a map and publish its slots: runs sorted, disjoint, in range;
  * every slot outside a run is failed capacity, never admitted. */
 static bool map_valid(const struct pager_map *m)
@@ -591,44 +643,69 @@ static void wake_waiters(void)
  * (pager.growing); one that ends after the quiesce publishes nothing (the
  * file keeps the clusters, and a resumed store maps them as its next
  * extent: pf_grow only maps an extent the file already holds). */
-static int grow_for(const char *reason)
+static int grow_for(const char *reason, uint32_t count)
 {
     if (pager.extents >= pager_max_extents()) return -PAGER_ENOSPC;
     if (pager.state != PAGER_ACTIVE) return -PAGER_ECANCELED;
     uint64_t begin = now_ms();
     uint64_t free = 0, capacity = 0;
-    uint32_t unit;
+    uint32_t unit, first = pager.extents;
     int e = space_sample(&free, &capacity, &unit);
     if (!unit || unit>PAGER_EXTENT_BYTES) return -PAGER_EIO;
-    uint32_t needed=pager_extent_bytes(pager.extents);
-    needed=(needed+unit-1)/unit*unit;
-    if (!e && free < disk_reserve(capacity) + needed) e = -PAGER_ENOSPC;
-    struct pager_map map;
+    /* grow_one's admission for every extent of the growth: free >= reserve
+     * + the rounded sizes of all of them; the count shrinks to what fits. */
+    uint64_t needed = 0;
+    uint32_t fit = 0;
+    if (count > pager_max_extents() - first) count = pager_max_extents() - first;
+    for (; fit < count; fit++) {
+        uint64_t size = pager_extent_bytes(first + fit);
+        size = (size + unit - 1) / unit * unit;
+        if (!size || free < disk_reserve(capacity) + needed + size) break;
+        needed += size;
+    }
+    if (!e && !fit) e = -PAGER_ENOSPC;
     if (!e && pager.state != PAGER_ACTIVE) e = -PAGER_ECANCELED;
     pager.growing = true;
-    if (!e) e = pager.backend->grow(pager.ctx, pager.extents, &map);
+    /* fx-hlperf3: several extents are reserved and made durable behind one
+     * barrier; grow then maps each one (no barrier of its own). Each extent
+     * is published as soon as it is mapped and the waiters are woken, so a
+     * commit whose pages the first extent covers does not wait for the rest.
+     * A quiesce between two backend calls publishes nothing more. */
+    if (!e && fit > 1 && pager.backend->reserve) e = pager.backend->reserve(pager.ctx, first + fit);
+    uint32_t added = 0, runs = 0;
+    while (!e && added < fit) {
+        struct pager_map map;
+        e = pager.backend->grow(pager.ctx, pager.extents, &map);
+        if (!e && pager.state != PAGER_ACTIVE) e = -PAGER_ECANCELED;
+        if (!e) e = publish_extent(pager.extents, &map);
+        if (!e) { added++; runs += map.runs; if (added < fit) wake_waiters(); }
+    }
     pager.growing = false;
-    if (!e && pager.state != PAGER_ACTIVE) e = -PAGER_ECANCELED;
-    if (!e) e = publish_extent(pager.extents, &map);
     uint32_t ms = (uint32_t)(now_ms() - begin);
-    if (e) {
+    if (!added) {
         pager.stats.grow_failures++;
-        klog("[pager] grow extents=%u result=%d free_mib=%u reserve_mib=%u ms=%u reason=%s",
-             pager.extents, e, (unsigned)(free >> 20), (unsigned)(disk_reserve(capacity) >> 20), ms, reason);
-        return e;
+        klog("[pager] grow extents=%u result=%d free_mib=%u reserve_mib=%u ms=%u reason=%s count=%u",
+             pager.extents, e, (unsigned)(free >> 20), (unsigned)(disk_reserve(capacity) >> 20), ms, reason, fit);
+        return e ? e : -PAGER_EIO;
     }
     pager.stats.grows++;
+    pager.stats.grown_extents += added;
+    pager.stats.last_grow_extents = added;
     pager.stats.last_grow_ms = ms;
     if (ms > pager.stats.max_grow_ms) pager.stats.max_grow_ms = ms;
-    if (pager.space_known) pager.space_free = pager.space_free > needed ? pager.space_free - needed : 0;
+    uint64_t used = 0;
+    for (uint32_t i = 0; i < added; i++) used += (pager_extent_bytes(first + i) + unit - 1) / unit * unit;
+    if (pager.space_known) pager.space_free = pager.space_free > used ? pager.space_free - used : 0;
     /* fx-pagergrow: ms is the whole backend growth (cache-accepted FAT
-     * reservation, one durability barrier, chain map) on the manager. */
-    klog("[pager] grow extents=%u capacity=%u runs=%u free_mib=%u ms=%u reason=%s headroom=%lld low=%lld",
-         pager.extents, pager.capacity, map.runs, (unsigned)((free - pager_extent_bytes(pager.extents - 1)) >> 20), ms,
-         reason, (long long)commit_headroom(), (long long)low_water());
+     * reservation, one durability barrier, chain map) on the manager.
+     * fx-hlperf3: added= the extents this growth published (one barrier),
+     * result= an error that ended it early (the rest stays unmapped). */
+    klog("[pager] grow extents=%u capacity=%u runs=%u free_mib=%u ms=%u reason=%s headroom=%lld low=%lld added=%u result=%d",
+         pager.extents, pager.capacity, runs, (unsigned)((free > used ? free - used : 0) >> 20), ms,
+         reason, (long long)commit_headroom(), (long long)low_water(), added, e);
     return 0;
 }
-static int grow_one(void) { return grow_for("minimum"); }
+static int grow_one(void) { return grow_for("minimum", 1); }
 static bool open_store(void)
 {
     uint32_t existing = 0;
@@ -713,6 +790,7 @@ bool pager_manager_step(uint64_t now)
         uint64_t free, capacity; uint32_t unit;
         (void)space_sample(&free, &capacity, &unit);
     }
+    rate_sample(now);
     int64_t headroom = commit_headroom();
     bool waiter = waiter_needs(headroom);
     bool wanted = waiter || headroom < (int64_t)PAGER_EXTENT_SLOTS;
@@ -722,11 +800,12 @@ bool pager_manager_step(uint64_t now)
         pager.grow_blocked = false;
     bool ahead = !wanted && ahead_wanted(headroom, now);
     if ((wanted || ahead) && !pager.grow_blocked && pager.extents < pager_max_extents()) {
-        /* Grow before admission needs the slots: one extent per step. A
-         * waiter's extents come first (fx-pagergrow: the low-water mark is
-         * kept after them, by the following steps). */
+        /* Grow before admission needs the slots. fx-hlperf3: one growth
+         * (one barrier) adds the waiters' extents, the low-water mark after
+         * them and the recent commit rise (grow_count); before, one extent
+         * per step and the mark was kept by the following steps. */
         uint64_t began = now_ms();
-        int e = grow_for(waiter ? "commit" : wanted ? "floor" : "ahead");
+        int e = grow_for(waiter ? "commit" : wanted ? "floor" : "ahead", grow_count(waiter, headroom, now));
         /* fx-pagergrow round 2: a refusal is stamped when the growth ended,
          * so a waiter that registered while it ran (grow_done: refusal at or
          * after its start) ends at once instead of at its 10 s deadline. */
@@ -1009,7 +1088,8 @@ static bool record_same(const struct pager_stats *a, const struct pager_stats *b
            a->commit_waits == b->commit_waits && a->commit_growths == b->commit_growths &&
            a->anticipations == b->anticipations && a->ahead_grows == b->ahead_grows &&
            a->max_grow_ms == b->max_grow_ms && a->last_grow_ms == b->last_grow_ms &&
-           a->max_wait_ms == b->max_wait_ms && a->waits_unneeded == b->waits_unneeded;
+           a->max_wait_ms == b->max_wait_ms && a->waits_unneeded == b->waits_unneeded &&
+           a->grown_extents == b->grown_extents;
 }
 void pager_poll(uint64_t now)
 {
@@ -1034,10 +1114,12 @@ void pager_poll(uint64_t now)
      * statistics treatment). growth=grows/ahead-of-demand/failures,
      * grow_ms=slowest/last growth, wait_ms=longest commit wait, unneeded=
      * waits whose pages came without a growth of their own. */
+    /* fx-hlperf3: extents=all extents the growths added/those of the last one. */
     if (s.grows || s.commit_waits)
-        klog("[pager] stats growth=%llu/%llu/%llu grow_ms=%u/%u wait_ms=%u unneeded=%llu",
+        klog("[pager] stats growth=%llu/%llu/%llu grow_ms=%u/%u wait_ms=%u unneeded=%llu extents=%llu/%u",
              (unsigned long long)s.grows, (unsigned long long)s.ahead_grows, (unsigned long long)s.grow_failures,
-             s.max_grow_ms, s.last_grow_ms, s.max_wait_ms, (unsigned long long)s.waits_unneeded);
+             s.max_grow_ms, s.last_grow_ms, s.max_wait_ms, (unsigned long long)s.waits_unneeded,
+             (unsigned long long)s.grown_extents, s.last_grow_extents);
 }
 #ifndef PAGER_HOST_MODEL
 static bool work_ready(void *arg)

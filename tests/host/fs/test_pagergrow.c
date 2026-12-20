@@ -55,6 +55,7 @@
 #define OLD_STEP (256u << 10)         /* f0-49 PAGER_GROW_STEP */
 #define FILE_CLUSTERS 262143u         /* 1 GiB - 4 KiB: below the FAT32 file size limit */
 #define EXTENTS 3u
+#define GROW_MANY PAGER_GROW_MAX_EXTENTS /* fx-hlperf3: the most a growth adds beyond a waiter's need */
 static unsigned checks;
 static struct block_cache cache;
 static struct fat_volume vol;
@@ -171,6 +172,26 @@ static struct cost grow(uint32_t extent, bool old_path, struct pager_map *map)
     CHECK(mapped(map) == PAGER_EXTENT_SLOTS);
     return meter;
 }
+/* fx-hlperf3: count extents behind one barrier (pagefile_backend.reserve),
+ * then their maps, which take no barrier of their own. */
+static struct cost grow_many(uint32_t first, uint32_t count, struct pager_map *map, uint64_t *map_flushes)
+{
+    memset(&meter, 0, sizeof(meter));
+    uint64_t cpu = clock_ns(CLOCK_THREAD_CPUTIME_ID), wall = clock_ns(CLOCK_MONOTONIC);
+    uint64_t commits = pf.commits;
+    CHECK(!pagefile_backend.reserve(&pf, first + count));
+    CHECK(pf.commits == commits + 1 && !pf.uncommitted);
+    uint64_t flushes = meter.flushes;
+    for (uint32_t i = 0; i < count; i++) {
+        CHECK(!pagefile_backend.grow(&pf, first + i, &map[i]));
+        CHECK(mapped(&map[i]) == PAGER_EXTENT_SLOTS && map[i].runs == 1);
+    }
+    CHECK(pf.commits == commits + 1);
+    *map_flushes = meter.flushes - flushes;
+    meter.cpu_ns = clock_ns(CLOCK_THREAD_CPUTIME_ID) - cpu;
+    meter.wall_ns = clock_ns(CLOCK_MONOTONIC) - wall;
+    return meter;
+}
 static void add(struct cost *sum, const struct cost *c)
 {
     sum->reads += c->reads; sum->read_sectors += c->read_sectors; sum->writes += c->writes;
@@ -194,7 +215,7 @@ static void report(const char *name, uint32_t extent, const struct cost *c, cons
  * the T23 class of machine) and the growth's device requests are counted.
  * A writer's own writes wait for the barrier (admission frozen): its
  * device time below is how long they wait. */
-static void stream_barrier(uint32_t extent)
+static uint32_t stream_barrier(uint32_t extent)
 {
     pagefile_close(&pf);
     unmount();
@@ -252,8 +273,71 @@ static void stream_barrier(uint32_t extent)
     CHECK(per_mib > 50.0 && per_mib < 90.0 && worst_ms < 100.0);
     CHECK(!vfs_commit(&game, h) && !vfs_close(&game, h));
     vfs_table_destroy(&game);
+    return extent;
 }
 
+/* fx-hlperf3: one growth of GROW_MANY extents (128 MiB, the cap beyond a
+ * waiter's own extents) behind one barrier, against one-extent growths on
+ * the same mount. The barrier count is per growth; each extent adds its
+ * share of reservation steps and FAT writes. With a cache whose dirty
+ * budget (an eighth of the cache, at most 1 MiB: cache.c) is smaller than
+ * the growth's FAT updates, write-behind runs during the reservation and
+ * adds flushes of its own. Returns the next extent index. */
+static uint32_t grow_many_case(uint32_t extent, size_t cache_bytes, double wake, double step_cpu)
+{
+    pagefile_close(&pf);
+    unmount();
+    mount(cache_bytes);
+    uint32_t existing = 0;
+    CHECK(!pagefile_init(&pf, &space, 2, "C:/PAGEFILE.SWP", &f.dev));
+    CHECK(!pagefile_backend.open(&pf, &existing) && existing == extent);
+    struct pager_map m, again;
+    for (uint32_t i = 0; i < existing; i++) CHECK(!pagefile_backend.grow(&pf, i, &m));
+    uint64_t free0, free1, capacity;
+    CHECK(!pagefile_backend.space(&pf, &free0, &capacity));
+    f.dev.read = meter_read; f.dev.write = meter_write; f.dev.flush = meter_flush;
+    struct cost one = grow(extent, false, &m);
+    extent++;
+    static struct pager_map maps[GROW_MANY];
+    uint64_t map_flushes = 0;
+    struct cost many = grow_many(extent, GROW_MANY, maps, &map_flushes);
+    f.dev.read = base_read; f.dev.write = base_write; f.dev.flush = base_flush;
+    /* The maps equal a walk from the first cluster (no carried cursor). */
+    memset(&pf.cursor, 0, sizeof(pf.cursor));
+    for (uint32_t i = 0; i < GROW_MANY; i++) {
+        CHECK(!pagefile_backend.grow(&pf, extent + i, &again) && !memcmp(&again, &maps[i], sizeof(again)));
+        if (i) CHECK(maps[i].run[0].lba == maps[i - 1].run[0].lba + (uint64_t)PAGER_EXTENT_BYTES / 512);
+    }
+    extent += GROW_MANY;
+    CHECK(!pagefile_backend.space(&pf, &free1, &capacity));
+    CHECK(free1 == free0 - (uint64_t)(GROW_MANY + 1) * PAGER_EXTENT_BYTES);
+    /* T23 time from counts (as above): device, a wake-up per flush, the
+     * f0-49 per-extent processor share; and every flush behind 200 ms of
+     * game I/O (fx-hlperf2: the trial's 506-960 ms per growth). */
+    double io = 200.0 - T23_FLUSH_US / 1000.0;
+    double many_ms = (double)device_us(&many) / 1000.0 + (double)many.flushes * wake + step_cpu * GROW_MANY;
+    double one_ms = (double)device_us(&one) / 1000.0 + (double)one.flushes * wake + step_cpu;
+    double many_io = many_ms + (double)many.flushes * io, ones_io = GROW_MANY * (one_ms + (double)one.flushes * io);
+    printf("TRACE fx-hlperf3 cache %u MiB: one growth of %u extents writes=%llu/%llu (requests/sectors) flushes=%llu "
+           "(maps %llu) device_model_ms=%.1f host_cpu_ms=%.2f; one extent writes=%llu/%llu flushes=%llu "
+           "device_model_ms=%.1f\n", (unsigned)(cache_bytes >> 20), GROW_MANY, (unsigned long long)many.writes,
+           (unsigned long long)many.write_sectors, (unsigned long long)many.flushes,
+           (unsigned long long)map_flushes, (double)device_us(&many) / 1000.0, (double)many.cpu_ns / 1e6,
+           (unsigned long long)one.writes, (unsigned long long)one.write_sectors, (unsigned long long)one.flushes,
+           (double)device_us(&one) / 1000.0);
+    printf("TRACE fx-hlperf3 cache %u MiB, T23 from counts: one growth of %u extents %.1f ms, %.1f ms with every flush "
+           "behind 200 ms of game I/O; %u one-extent growths %.1f ms, %.1f ms\n", (unsigned)(cache_bytes >> 20),
+           GROW_MANY, many_ms, many_io, GROW_MANY, GROW_MANY * one_ms, ones_io);
+    /* The maps take no flush. With the T23-class cache the growth takes no
+     * more flushes than one extent's; with any cache, fewer than separate
+     * growths, and less time behind game I/O. */
+    CHECK(!map_flushes && many.flushes < GROW_MANY * one.flushes && many_io < ones_io);
+    if (cache_bytes >= 16 * MIB) CHECK(many.flushes <= one.flushes && many_io * 3 < ones_io);
+    printf("PASS fx-hlperf3 cache %u MiB: %u extents in one growth (one commit barrier), %llu flushes (one extent: %llu), "
+           "maps none\n",
+           (unsigned)(cache_bytes >> 20), GROW_MANY, (unsigned long long)many.flushes, (unsigned long long)one.flushes);
+    return extent;
+}
 int main(int argc, char **argv)
 {
     CHECK(argc == 2);
@@ -347,7 +431,11 @@ int main(int argc, char **argv)
     CHECK((double)now.write_sectors / EXTENTS <= 128 && now.reads <= old.reads);
     CHECK(new_dev * 10 < old_dev);              /* device time: a tenth of the f0-49 path or less */
     CHECK(counted < 150.0);                     /* fx-pagergrow target, on the boot-187 split, from counts */
-    stream_barrier(extent);
+    extent = stream_barrier(extent);
+    /* fx-hlperf3: one growth of GROW_MANY extents against one-extent
+     * growths, with the T23-class 16 MiB cache and the 2 MiB one above. */
+    extent = grow_many_case(extent, 16 * MIB, wake, step_cpu);
+    extent = grow_many_case(extent, 2 * MIB, wake, step_cpu);
     pagefile_close(&pf);
     unmount();
     struct scan_result r = independent_scan(f.fd, 0);
