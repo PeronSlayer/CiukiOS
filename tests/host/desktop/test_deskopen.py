@@ -57,8 +57,10 @@ class DeskOpenTests(unittest.TestCase):
             # fx-restoreframe: a lease-end repair ends within its bound whatever
             # its cost samples (the paced shortcut scan beside the first repair of
             # acc-indexed-ddraw-640), the frame latency does not span the lease,
-            # and the restore-frame record attributes the time after it.
-            self.assertEqual(result.stdout.count("PASS fx-restoreframe "), 9, result.stdout[-4000:])
+            # and the restore-frame record attributes the time after it. Review
+            # r1: at real frame cadence, no frame over the budget on a slow machine
+            # (400-800 ns a pixel) or beside a heavy competitor (13 repair cases).
+            self.assertEqual(result.stdout.count("PASS fx-restoreframe "), 14, result.stdout[-4000:])
             self.assertNotIn("FAIL fx-restoreframe ", result.stdout)
             self.assertIn("[desktop] restore-frame done=1 ", result.stderr)
 

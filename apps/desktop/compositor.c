@@ -9314,7 +9314,7 @@ static void completion_limit_damage(struct desktop *d, uint64_t fit, struct desk
 static int playback_debt;
 int desk_completion_playback_debt(const struct desktop *d) { return d && d->completion_owed.count && playback_debt; }
 /* fx-restoreframe: a lost screen's repair is never paced past its bound (repair_schedule_fit, below the repair record). */
-static uint64_t repair_schedule_fit(struct desktop *d, const struct desk_damage *pending, uint64_t fit);
+static uint64_t repair_schedule_fit(struct desktop *d, const struct desk_damage *pending, uint64_t fit, uint64_t available);
 static void completion_pay(struct desktop *d, uint64_t frame_begin, struct desk_damage *deferred)
 {
     if (d->completion_paid) return;
@@ -9372,7 +9372,7 @@ static void completion_pay(struct desktop *d, uint64_t frame_begin, struct desk_
          * debt has what the frame's other damage leaves, not a quarter. */
         else if (d->animation.hold.active && d->animation.hold.playback_staged && available>requested+share) share=available-requested;
         uint64_t fit=completion_fit(share,rate);
-        fit=repair_schedule_fit(d,&pending,fit);   /* fx-restoreframe: the repair's bound */
+        fit=repair_schedule_fit(d,&pending,fit,available);   /* fx-restoreframe: the repair's bound */
         /* The copy stays: the rows of the debt it would carry are paid
          * first, at its destination; the others where they are. */
         if (d->copy_pending) fit=completion_copy_share(d,&pending,fit,deferred);
@@ -10636,14 +10636,35 @@ static uint64_t repair_bound_ns(const struct desktop *d)
     uint64_t px=(uint64_t)d->width*(uint64_t)d->height;
     return px>DESK_REPAIR_BOUND_PX ? DESK_REPAIR_BOUND_NS*px/DESK_REPAIR_BOUND_PX : DESK_REPAIR_BOUND_NS;
 }
-static uint64_t repair_schedule_fit(struct desktop *d, const struct desk_damage *pending, uint64_t fit)
+static uint64_t repair_schedule_fit(struct desktop *d, const struct desk_damage *pending, uint64_t fit, uint64_t available)
 {
     if (!d->completion_repair || !repair_record.active) return fit;
     uint64_t owed=0;
     for (unsigned k=0;k<pending->count;k++) owed+=(uint64_t)pending->boxes[k].w*(uint64_t)pending->boxes[k].h;
     uint64_t now=time_now(d), bound=repair_record.begin_ns+repair_bound_ns(d);
-    uint64_t after=bound>now ? (bound-now)/DESK_FRAME_NS : 0;   /* the refreshes left after this one */
+    /* Review r1 finding 2: the frames left at the cadence this repair has
+     * measured, not the refreshes. A frame longer than a refresh delays the
+     * next to the first refresh after its end; counting refreshes kept the
+     * shares small until the bound and left the rest to one frame (94-207 ms
+     * under a heavy competitor in the host model at real cadence). */
+    uint64_t period=DESK_FRAME_NS;
+    if (repair_record.frames && now>repair_record.begin_ns) {
+        uint64_t g=(now-repair_record.begin_ns)/repair_record.frames;
+        if (g>period) period=g;
+    }
+    uint64_t after=bound>now ? (bound-now)/period : 0;   /* the frames left after this one */
     uint64_t need=(owed+after)/(after+1u);
+    if (need<=fit) return fit;
+    /* Review r1 finding 1: never more than the frame's room fits at the price
+     * learned before the repair (rate_begin_ps: completion_outside_rate_ps at
+     * completion_repair_begin, not inflated by work beside the repair). On a
+     * machine whose pixels cost more than the bound allows (a 1998 baseline
+     * desktop at an estimated 500-800 ns) the bound is best effort and no
+     * frame goes over the refresh (fx-animoff). */
+    if (repair_record.rate_begin_ps) {
+        uint64_t cap=completion_fit(available,repair_record.rate_begin_ps);
+        if (need>cap) need=cap>fit ? cap : fit;
+    }
     if (need<=fit) return fit;
     repair_record.scheduled++;
     return need;
@@ -10735,7 +10756,11 @@ int desk_display_returning(const struct desktop *d)
 {
     /* A restore that failed for good (v3_lease_state 3) is not coming back:
      * nothing is held for it. */
-    return d && (d->v3_lease_state==2 || (d->v3_restoring && !d->v3_lease_state) || d->completion_repair);
+    /* Review r1 finding 4: a repair counts only while the desktop owns a lit
+     * output; a lease, a dark monitor or recovery text begun mid-repair
+     * leaves completion_repair set without holding the links scan. */
+    return d && (d->v3_lease_state==2 || (!d->v3_lease_state && (d->v3_restoring ||
+            (d->completion_repair && !d->monitor_off && d->display_recovery_state!=CIUKI_DISPLAY_RECOVERY_TEXT))));
 }
 /* fx-animoff: THE REPAIR OF A LOST SCREEN. Rule 6 repainted a screen that
  * cannot be trusted (a mode or output re-created, the display watchdog, a

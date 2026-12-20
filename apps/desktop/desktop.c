@@ -5256,7 +5256,11 @@ int desk_restore_outside_line(char *line, size_t size, uint64_t begin_ns, uint64
             top[k]=i; break;
         }
     }
-    uint64_t sb=__atomic_load_n(&links_scan_begin_ns,__ATOMIC_ACQUIRE), se=__atomic_load_n(&links_scan_end_ns,__ATOMIC_ACQUIRE);
+    /* Review r1 finding 5: the worker stores end=0 and then the new begin; a
+     * begin is paired with an end only when the end read before and after it
+     * agree (otherwise a scan started between the reads: no overlap counted). */
+    uint64_t se=__atomic_load_n(&links_scan_end_ns,__ATOMIC_ACQUIRE), sb=__atomic_load_n(&links_scan_begin_ns,__ATOMIC_ACQUIRE);
+    if (__atomic_load_n(&links_scan_end_ns,__ATOMIC_ACQUIRE)!=se) sb=0;
     if (sb && !se) se=end_ns;   /* still scanning */
     uint64_t lb=sb>begin_ns ? sb : begin_ns, le=se<end_ns ? se : end_ns, links=sb && le>lb ? le-lb : 0;
 #define RESTORE_US(c) (mhz ? (unsigned long long)((c)/mhz) : 0ull)

@@ -995,9 +995,9 @@ struct desktop {
      * completion_repair_begin): 1 while its rows are owed, 2 in the frame
      * that began it (that frame's screen is lost by definition). */
     int completion_repair;
-    /* fx-restoreframe: when this desktop last got the output back (the end
-     * of a display lease, the monitor back on, the display out of recovery
-     * text; 0: never lost). A frame's latency (frame_ns, frame_max_us) starts
+    /* fx-restoreframe: when this desktop last got the output back from a
+     * display lease (v3_revoke; 0: never lost; the monitor back on and the
+     * display out of recovery text are output_unowned_ns). A frame's latency (frame_ns, frame_max_us) starts
      * no earlier: an input made while another program held the screen is not
      * one desktop frame (compositor.c, redraw_frame's end). */
     uint64_t output_regained_ns;
