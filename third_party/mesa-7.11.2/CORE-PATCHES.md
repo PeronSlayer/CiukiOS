@@ -119,10 +119,10 @@ beyond MaxTextureCoordUnits"). `GL_TEXTURE_MATRIX` and
 `GL_TEXTURE_STACK_DEPTH` already had `EXTRA_VALID_TEXTURE_UNIT`. Every
 other `TextureMatrixStack[]` index of the core is bounded (loops over
 `MaxTextureCoordUnits`, the ARB program parser's limit, a `MIN2` clamp in
-`prog_statevars.c`). `GL_TRANSPOSE_TEXTURE_MATRIX_ARB` reads unit 0 whatever
-the active unit (`get.c` `CONTEXT_MATRIX_T(TextureMatrixStack)`); that
-upstream defect is still in 21.3.9 and stays in bounds, so it is not
-changed. The Mesa 6.5.3 and 6.2.1 module families size the stack array by
+`prog_statevars.c`). `GL_TRANSPOSE_TEXTURE_MATRIX_ARB` always reads stack 0
+(`get.c:922`, `CONTEXT_MATRIX_T(TextureMatrixStack)`), upstream behaviour
+left unchanged here and identical in Mesa 21.3.9 `get_hash_params.py:850`.
+The Mesa 6.5.3 and 6.2.1 module families size the stack array by
 their unit limit (8), so they have no such index.
 
 ## Why killed_all (fx-d3dbeta round 2, 2026-12-20)
@@ -148,6 +148,8 @@ includes it from its own directory.
 Test: `tests/host/test_mesa_core_d3dbeta.py` (release pins, exact
 patches, the compiled copies, the matrix-command and index audit).
 `tests/host/win32/d3d9/mesa_common.inc` `texture_matrix_units` checks the
-GL behaviour at the highest accepted unit on every Direct3D family, and the
+GL behaviour at `coords - 1`, `coords` and the highest accepted unit on every
+Direct3D family (falling back to `GL_MAX_TEXTURE_UNITS` when
+`GL_MAX_TEXTURE_COORDS` is unavailable), and the
 UBSan runners of Intel gen2 and the E7221 run the Direct3D 7, 8 and 9
 scenes clean.
