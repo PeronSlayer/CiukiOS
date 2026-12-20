@@ -399,9 +399,7 @@ static HWND create_window(DWORD ex, const char *klass, const char *title,
   for (UINT i = 0; i < U32_WINDOWS; i++)
     if (!u32_windows[i].handle) {
       w = &u32_windows[i];
-      if (i + 1 > u32_window_end)
-        u32_window_end = i + 1; /* fx-scperf round 2 */
-      break;
+      break; /* fx-hlfps: u32_window_index_add raises the end once the handle is set */
     }
   if (!w) {
     u32_fail(8);
@@ -451,6 +449,7 @@ static HWND create_window(DWORD ex, const char *klass, const char *title,
   w->synced_record = record;
   w->surface.fd = -1;
   w->handle = (HWND)(uintptr_t)r.key;
+  u32_window_index_add(w); /* fx-hlfps: u32_window finds it from here on */
   HWND hwnd = w->handle;
   w->tid = u32_tid();
   w->pid = u32_pid();
@@ -1030,7 +1029,8 @@ BOOL u32_destroy(struct u32_window *w, UINT mode) {
   u32_handle_retired(h); /* fx-wormsplay */
   w->cls->refs--;
   u32_free(w->extra);
-  w32_fill(w, 0, sizeof(*w));
+  u32_window_index_drop(w); /* fx-hlfps: while the handle is still the slot's */
+  w32_fill(w, 0, sizeof(*w)); /* u32_window_end stays (runtime.c, fx-hlfpsmerge) */
   u32_display_cache();
   u32_mark();
   return ok;

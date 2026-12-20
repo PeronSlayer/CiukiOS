@@ -378,6 +378,28 @@ class TesterLogs(unittest.TestCase):
                                     text=True, env={**os.environ, "TMPDIR": temp}, check=True)
         self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
 
+    def test_hlfps_hot_list_records_survive_the_filter(self):
+        """fx-hlfps: the lease profiler's 10-second hot list (header, a bucket named from a .csym table, a
+        decorated C++ name cut to the table's 47 bytes, a module without a table, an address outside every
+        module) reaches the lead whole; its sample count is user_samples=, not user= (a personal key)."""
+        lines = [
+            "[prof-hot] pid=62 tid=109 window_ms=10000 samples=1100 user_samples=1100 thread=1000 replaced=0 shown=5",
+            "[prof-hot] pid=62 tid=109 rank=1 samples=500 module=ntdll.dll rva=000372c0 function=w32_ciuki_call+0x0",
+            "[prof-hot] pid=62 tid=109 rank=2 samples=300 module=user32.dll rva=00012000 function=u32_root+0x1c",
+            "[prof-hot] pid=62 tid=109 rank=3 samples=80 module=opengl32.dll rva=0001a2b0 "
+            "function=?as_assignment@ir_instruction@@UAEPAVir_assignm+0x4",
+            "[prof-hot] pid=62 tid=109 rank=4 samples=200 module=hl.exe rva=00012340 function=-",
+            "[prof-hot] pid=62 tid=109 rank=5 samples=9 module=unmapped rva=00420000 function=-",
+        ]
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-hlfps-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines) + "\n", capture_output=True,
+                                    text=True, env={**os.environ, "TMPDIR": temp}, check=True)
+        self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
+
     def test_setupshow_first_frame_records_survive_the_filter(self):
         lines = [
             "[setup] first-frame elapsed_ms=1234 result=0",

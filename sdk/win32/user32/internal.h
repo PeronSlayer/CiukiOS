@@ -440,6 +440,35 @@ extern struct u32_window u32_windows[U32_WINDOWS];
  * u32_window_end_refresh: for host fixtures that fill slots directly. */
 extern UINT u32_window_end;
 void u32_window_end_refresh(void);
+/* fx-hlfps (runtime.c): u32_window finds a slot through a handle index;
+ * CreateWindowEx adds the slot once its handle is set (raising the end),
+ * u32_destroy drops it before the slot is cleared; the end is never lowered
+ * (fx-hlfpsmerge, runtime.c). The live bits are the slots that hold a
+ * window (bit i % 32 of word i / 32), u32_window_serial changes with them.
+ * u32_window_next(i): the first such slot at or after i below the end, or
+ * U32_WINDOWS when there is none: a loop over the windows touches only their
+ * records (each slot is 5.7 KB on i686), not the free slots between them.
+ * Host fixtures that link display.c with their own window table define the
+ * bits all set, which visits every slot below their end as before. */
+void u32_window_index_add(struct u32_window *);
+void u32_window_index_drop(struct u32_window *);
+extern uint32_t u32_window_live[U32_WINDOWS / 32];
+extern UINT u32_window_serial;
+static inline UINT u32_window_next(UINT i) {
+  UINT end = u32_window_end < U32_WINDOWS ? u32_window_end : U32_WINDOWS;
+  while (i < end) {
+    uint32_t bits = u32_window_live[i / 32] >> (i % 32);
+    if (bits) {
+      i += (UINT)__builtin_ctz(bits);
+      return i < end ? i : U32_WINDOWS;
+    }
+    i = (i | 31u) + 1;
+  }
+  return U32_WINDOWS;
+}
+/* U32_WINDOWS ends the loop (fx-hlfpsmerge, review r1: the bound is the
+ * table's, so a fixture's end above U32_WINDOWS cannot index past it). */
+#define U32_EACH_WINDOW(i) for (UINT i = u32_window_next(0); i < U32_WINDOWS; i = u32_window_next(i + 1))
 extern struct u32_class u32_classes[U32_CLASSES];
 extern struct u32_timer u32_timers[U32_TIMERS];
 extern const struct u32_gdi *u32_gdi;
@@ -794,6 +823,7 @@ void u32_display_keys_end(struct u32_key_pass *pass);
   struct u32_key_pass name __attribute__((cleanup(u32_display_keys_end))) = u32_display_keys_begin(open)
 uint64_t u32_display_key(const struct u32_window *w);
 void u32_paint_scan(BOOL begin); /* fx-wormsmatch: a paint scan in progress (display.c memo) */
+BOOL u32_paint_scanning(void); /* fx-hlfps: whether a paint scan is in progress */
 /* fx-wormsmatch: a mouse button message queued (time: the event's) and
  * removed by the program: the click-delay record (input.c). */
 void u32_click_queued(HWND h, UINT message, DWORD time);

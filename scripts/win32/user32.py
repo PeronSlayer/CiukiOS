@@ -196,7 +196,9 @@ def build(out, base, flags):
     image=out/'user32.dll'
     subprocess.run(['lld-link','/machine:x86','/dll','/entry:UserDllMain@12','/nodefaultlib','/safeseh:no','/timestamp:0',
         '/incremental:no','/fixed','/base:'+hex(base),'/def:'+str(definition),'/out:'+str(image),
-        *objects,str(res),str(lib),str(out/'ntdll.lib')],check=True)
+        '/map:'+str(out/'user32.map'),*objects,str(res),str(lib),str(out/'ntdll.lib')],check=True)
+    from scripts.win32 import symtab  # fx-hlfps: the profiler's function names
+    symtab.embed(image,out/'user32.map')
     coverage=[{'name':name,'status':'implemented' if name in exports else 'W21 stub'} for name in sorted(names)]
     upper=[]
     for row in upper_decisions():

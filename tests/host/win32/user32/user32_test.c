@@ -5685,9 +5685,10 @@ static void test_peek_yield(void) {
      * u32_root and u32_window (a slot-by-slot handle search from the first
      * of 512 records) and by u32_display_cache's pass over all 512 slots.
      * Windows finds a window from its handle in O(1) (Wine 10.0
-     * get_user_handle_ptr). Slots compared per lookup and per
-     * u32_display_cache, now and with the scans of before (every slot from
-     * the first, the cache pass over all 512). */
+     * get_user_handle_ptr). Index entries examined per lookup and per
+     * u32_display_cache (runtime.c's handle index, fx-hlfps, the one lookup
+     * since fx-hlfpsmerge), and slots compared with the scans of before
+     * (every slot from the first, the cache pass over all 512). */
     {
       extern UINT u32_window_probes;
       extern BOOL u32_window_hint_off;
@@ -5705,7 +5706,7 @@ static void test_peek_yield(void) {
         u32_window_hint_off = before != 0;
         if (before)
           u32_window_end = U32_WINDOWS;
-        CHECK(u32_window(child) == last && !u32_window(foreign)); /* the hints are in place */
+        CHECK(u32_window(child) == last && !u32_window(foreign));
         unsigned k = 1000;
         UINT p = u32_window_probes;
         for (unsigned i = 0; i < k; i++)
@@ -5742,19 +5743,22 @@ static void test_peek_yield(void) {
              "host_ns=%.0f (before %.0f); IsWindowVisible host_ns=%.0f (before %.0f)\n",
              mine, slot, bounded, cost[0].hit, cost[1].hit, cost[0].miss, cost[1].miss, cost[0].root, cost[1].root,
              cost[0].cache, cost[1].cache, cost[0].cache_ns, cost[1].cache_ns, cost[0].visible_ns, cost[1].visible_ns);
-      /* Before: the slot index plus one, all 512 for a miss. Now: one slot
-       * for a handle found before, the used slots for a miss, one lookup
-       * (the parent) per u32_root of a child. */
+      /* Before: the slot index plus one, all 512 for a miss. Now: one index
+       * entry for a window's handle, at most the used slots for a miss (one
+       * when its home entry is empty), one lookup (the parent) per u32_root
+       * of a child. */
       CHECK(cost[1].hit == slot + 1 && cost[1].miss == U32_WINDOWS);
       CHECK(cost[0].hit == 1 && cost[0].miss <= bounded + 1 && cost[0].root == 1);
       CHECK(cost[0].cache * 4 < cost[1].cache);
     }
-    /* fx-hlperf3 review r1 item 4: a hint whose slot was destroyed, and then
-     * reused by another window. The hint remembers the slot where a handle
-     * was found; the handle compare rejects it once that window is gone, and
-     * the miss scans only up to u32_window_end. A new window takes the first
-     * free slot (windows.c), so B lands in A's; handles are never reused
-     * (apps/w32srv/directory.c wr_new_id), so B's handle differs. */
+    /* fx-hlperf3 review r1 item 4: a window destroyed, and its slot then
+     * reused by another window. u32_destroy removes the handle from the
+     * index before it clears the slot (fx-hlfps), so the old handle misses
+     * at the first empty probe; the probe's handle compare would reject a
+     * stale entry too. A new window takes the first free slot (windows.c),
+     * so B lands in A's; handles are never reused (apps/w32srv/directory.c
+     * wr_new_id), so B's handle differs. The marker keeps fx-hlperf3's
+     * wording ("window hints"). */
     {
       extern UINT u32_window_probes;
       HWND a = CreateWindowExA(0, "Static", "a", WS_CHILD, 0, 0, 8, 8, launcher, 0, 0, 0);
@@ -5762,7 +5766,7 @@ static void test_peek_yield(void) {
       struct u32_window *slot = u32_window(a);
       CHECK(slot);
       UINT p = u32_window_probes;
-      CHECK(u32_window(a) == slot && u32_window_probes == p + 1); /* the hint is in place */
+      CHECK(u32_window(a) == slot && u32_window_probes == p + 1); /* found at its index entry */
       CHECK(DestroyWindow(a));
       CHECK(!slot->handle);
       p = u32_window_probes;
@@ -5787,6 +5791,42 @@ static void test_peek_yield(void) {
              "%u with IsWindow), and after another window reused its slot (slot %u) the old handle misses (%u) while "
              "the new one is found in 1\n", destroyed_miss, u32_window_end, destroyed, (UINT)(slot - u32_windows),
              reused_miss);
+    }
+    /* fx-hlfpsmerge: a window destroyed in the highest slot in use. The end
+     * stays (runtime.c: fx-scperf round 2's mark), so the destroy's
+     * u32_display_cache, bounded by it (fx-hlperf3), clears the slot's
+     * published tuple: the poll of a pacing worker and the GL provider's
+     * clip find nothing for the destroyed handle. fx-hlfps lowered the end
+     * after a destroy, and the tuple (lease words included) outlived its
+     * window; placement_check, bounded the same way, kept its placed[]
+     * record and never exposed its area under a lease. */
+    {
+      static HWND below[U32_WINDOWS];
+      const int32_t no_clip = (int32_t)0x887602cdu; /* display.c DD_NOCLIP */
+      UINT end0 = u32_window_end, filled = 0;
+      HWND top = 0;
+      while (!top && filled < U32_WINDOWS) {
+        HWND h = CreateWindowExA(0, "Static", "top", WS_CHILD | WS_VISIBLE, 0, 0, 8, 8, launcher, 0, 0, 0);
+        CHECK(h && u32_window(h));
+        if ((UINT)(u32_window(h) - u32_windows) >= end0) top = h; /* the free slots below were taken first */
+        else below[filled++] = h;
+      }
+      CHECK(top && (UINT)(u32_window(top) - u32_windows) == end0 && u32_window_end == end0 + 1);
+      u32_display_cache();
+      DWORD n = 0;
+      struct dd_lease polled;
+      CHECK(w32_user_display_clip(U32_PTR(top), 0, &n) != no_clip); /* published */
+      CHECK(DestroyWindow(top));
+      CHECK(!u32_window(top));
+      n = 7;
+      memset(&polled, 0xa5, sizeof(polled));
+      w32_user_display_poll(U32_PTR(top), &polled);
+      CHECK(w32_user_display_clip(U32_PTR(top), 0, &n) == no_clip && !n && !polled.active && !polled.token);
+      CHECK(u32_window_end == end0 + 1); /* the cause: the end was not lowered */
+      for (UINT i = filled; i-- > 0;)
+        CHECK(DestroyWindow(below[i]));
+      printf("PASS fx-hlfpsmerge USER highest slot destroyed: slot %u (end %u, %u free slots below filled first), the end "
+             "stays, the destroyed handle's display tuple is cleared (no clip, empty poll)\n", end0, u32_window_end, filled);
     }
     CHECK(DestroyWindow(launcher));
     while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE)) {
@@ -9522,6 +9562,7 @@ static void test_creation_round_trips(void) {
 }
 #include "modeseam_test.inc"
 #include "hlreturn_test.inc"
+#include "hlfps_test.inc" /* fx-hlfps */
 #ifdef HLMENU9_REPLAY
 extern void host_hm9_ddraw_release(void *);
 #include "hlmenu9_r5_test.inc"
@@ -9579,6 +9620,10 @@ static void run(void) {
 #endif
   if(getenv("CIUKI_HLRETURN_ONLY")){
     test_hlreturn(getenv("CIUKI_HLRETURN_ONLY"));
+    wr_destroy(&server);ui_kernel_finish();return;
+  }
+  if(getenv("CIUKI_HLFPS_ONLY")){ /* fx-hlfps: the GoldSrc frame replay */
+    test_hlfps(getenv("CIUKI_HLFPS_ONLY"));
     wr_destroy(&server);ui_kernel_finish();return;
   }
   if(getenv("CIUKI_HLMENU5_ONLY")){
