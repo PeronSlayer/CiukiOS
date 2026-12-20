@@ -588,6 +588,20 @@ class Kernel32Files(unittest.TestCase):
         self.assertIn('PASS fx-cxstackrec condition: terminated wait and post-wake',out)
         self.assertIn('no leaked events',out)
 
+    def test_fx_hlperf2_wait_kernel_calls(self):
+        """fx-hlperf2: kernel calls per wait through the production core.c
+        (hlperf2_wait_test.c): one per non-alertable wait, as on Windows; no
+        W32_VM_ALLOC/W32_VM_FREE pair and no demand-zero fault around it (the
+        DirectSound mixer worker's pass made three calls and a fault)."""
+        out=self._host('hlperf2-wait',['tests/host/win32/hlperf2_wait_test.c','sdk/win32/kernel32/core.c',
+            'sdk/win32/kernel32/wide.c','sdk/win32/kernel32/text.c'],
+            'PASS fx-hlperf2 waits: one kernel call per non-alertable wait',extra=('-pthread',))
+        for op in ('mixer-pass(WaitForSingleObject)','WaitForSingleObjectEx(signalled)','WaitForMultipleObjects(3)',
+                   'WaitForMultipleObjectsEx(64)','SignalObjectAndWait','Sleep(2)'):
+            self.assertIn('HLPERF2 op='+op+' calls=1 waits=1 vm_alloc=0 vm_free=0 faults=0 other=0 windows_calls=1',out)
+        self.assertIn('HLPERF2 op=Sleep(0) calls=1 waits=0 vm_alloc=0 vm_free=0 faults=0 other=1 windows_calls=1',out)
+        print(out,end='')
+
     def test_f5_15c_ntdll_vsnprintf_wine_semantics(self):
         """f5-15C lead decision: ntdll!_vsnprintf/_vsnwprintf implemented with
         Wine 10.0 dlls/ntdll/printf.h semantics instead of a W21 stub."""

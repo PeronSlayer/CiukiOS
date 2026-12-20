@@ -395,26 +395,31 @@ BOOL W32API SetHandleInformation(HANDLE h, DWORD mask, DWORD flags) {
       .action = W32_OBJ_SET_INHERIT, .handle = K32_PTR(h), .value = flags & 1};
   return object(&a);
 }
+/* fx-hlperf2: the handle array of a wait lives on the caller's stack (at
+ * most 64 handles, 256 bytes), as in ntdll's NtWaitForSingleObject and
+ * USER32's MsgWaitForMultipleObjectsEx; the kernel copies it before it
+ * blocks (proc/win32/wait.c w32_wait_call). It was a k32_alloc block: a
+ * W32_VM_ALLOC and a W32_VM_FREE system call and a demand-zero fault around
+ * every WaitForSingleObject. Half-Life on the T23 (boot 197) made 546-580
+ * such pairs per 3.5 s window, most of them the DirectSound mixer worker's
+ * WaitForSingleObject(changed, wait) once per pass (audio/runtime.c). On
+ * Windows a wait is one kernel call: NtWaitForSingleObject on NT, a VWIN32
+ * service on Windows 98. */
 static DWORD wait(DWORD n, const HANDLE *handles, BOOL all, DWORD ms,
                   BOOL alertable) {
   extern int k32_apc_register(void);
   if (alertable && !k32_apc_register())
     return ~0u;
-  DWORD *values = n ? k32_alloc(n * 4) : 0;
-  if (n && !values) {
-    SetLastError(8);
-    return ~0u;
-  }
+  DWORD values[64];
   for (DWORD i = 0; i < n; i++)
     values[i] = K32_PTR(handles[i]);
-  struct ciuki_w32_wait_args a = {.handles = K32_PTR(values),
+  struct ciuki_w32_wait_args a = {.handles = n ? K32_PTR(values) : 0,
                                   .count = n,
                                   .all = !!all,
                                   .timeout = ms,
                                   .alertable = !!alertable};
   a.header = K32_HEADER(W32_WAIT, a);
   int32_t status = w32_ciuki_call(&a, sizeof(a));
-  k32_free(values, n * 4);
   if (!k32_status(status))
     return ~0u;
   if (a.error) {
@@ -441,12 +446,17 @@ DWORD W32API WaitForSingleObjectEx(HANDLE h, DWORD ms, BOOL alertable) {
 DWORD W32API WaitForSingleObject(HANDLE h, DWORD ms) {
   return wait(1, &h, 0, ms, 0);
 }
+/* fx-hlperf2: Sleep(0) is one kernel call, the yield (NT NtDelayExecution
+ * with a zero interval, NtYieldExecution). The zero-time wait after it only
+ * delivers queued APCs, which a non-alertable sleep never does. */
 DWORD W32API SleepEx(DWORD ms, BOOL alertable) {
   if (!ms) {
     struct ciuki_w32_system_args a = {.action = W32_S_YIELD};
     a.header = K32_HEADER(W32_SYSTEM, a);
     if (!k32_status(w32_ciuki_call(&a, sizeof(a))))
       return ~0u;
+    if (!alertable)
+      return 0;
   }
   DWORD r = wait(0, 0, 0, ms, alertable);
   return r == 192 ? r : 0;
@@ -1062,20 +1072,14 @@ DWORD W32API SignalObjectAndWait(HANDLE signal, HANDLE object_, DWORD timeout,
   extern int k32_apc_register(void);
   if (alertable && !k32_apc_register())
     return ~0u;
-  DWORD *handle = k32_alloc(4);
-  if (!handle) {
-    SetLastError(8);
-    return ~0u;
-  }
-  *handle = K32_PTR(object_);
-  struct ciuki_w32_wait_args a = {.handles = K32_PTR(handle),
+  DWORD handle = K32_PTR(object_); /* fx-hlperf2: on the stack, as wait() */
+  struct ciuki_w32_wait_args a = {.handles = K32_PTR(&handle),
                                   .count = 1,
                                   .timeout = timeout,
                                   .alertable = !!alertable,
                                   .signal = K32_PTR(signal)};
   a.header = K32_HEADER(W32_WAIT, a);
   int32_t status = w32_ciuki_call(&a, sizeof(a));
-  k32_free(handle, 4);
   if (!k32_status(status))
     return ~0u;
   if (a.error) {

@@ -2,6 +2,7 @@
  * All formatting is on the once/second worker with interrupts restored.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "lease_perf.h"
+#include <ciuki/cpustat.h>   /* fx-hlperf2: cpu_call_end */
 #include <ciuki/process.h>
 #include <ciuki/w32_core.h>
 struct lease_cpu_window {
@@ -28,6 +29,26 @@ extern void w32_render3d_submit_report(uint32_t) __attribute__((weak));
 #define LEASE_TASK_PRINT 6u
 #define LEASE_OP_SLOTS 16u
 #define LEASE_OP_PRINT 10u
+/* fx-hlperf2: the same operations by the CPU their calls ran (cycles of the
+ * calling thread from its int 0x80 entry to the call's end, cpu_call_end:
+ * no interrupt, no blocked time), so a trial attributes the kernel time per
+ * operation. Boot 197 (Half-Life, T23) showed kernel_ms 400-566 per window
+ * and 4000-8500 calls with no time per call: "[3d] ops" counts wall
+ * milliseconds, 0 for any call under 1 ms. A separate table, weighted by
+ * cycles: an operation present is updated; a newcomer takes an empty slot,
+ * else replaces the slot of fewest cycles, whose cycles go to other_us (the
+ * printed entries are exact since they entered). 16 slots, the 10 largest
+ * printed once a second as "[3d] ops-cpu pid=P calls=N cpu_us=T tail_us=X
+ * tail_max_us=Y other_us=O top=op.action:count/us/max_us,..." (cpu_us: every
+ * call of the window; tail_us: the calls' remainders after the body, mostly
+ * the IF-clear exit with schedule(), whose timer ticks the sampler can only
+ * credit to the user return address, the ntdll int 0x80 return of boot 197). */
+#define LEASE_CPU_SLOTS 16u
+#define LEASE_CPU_PRINT 10u
+/* klog_periodic keeps 254 bytes a record (output.c log_line): the head (about
+ * 100 bytes) and at most 139 bytes of entries; the entries that do not fit
+ * follow in one "[3d] ops-cpu pid=P more=..." record. */
+#define LEASE_CPU_LIST 140u
 /* fx-q3cpu round 2 (lead decision 2026-11-21 item 3): the same samples in
  * 64-byte buckets, so a hardware run names the hot functions of a page (the
  * trial's 4 KiB top pages mixed the heap, user32's copy loops and display
@@ -63,6 +84,9 @@ struct lease_prof_window {
     struct { uint32_t id,user,kernel; char name[9]; char group; } tasks[LEASE_TASK_SLOTS];
     struct { uint32_t key,count,ms; } ops[LEASE_OP_SLOTS];
     uint32_t samples,user,kernel,replaced,tasks_other,ops_other;
+    struct { uint32_t key,count; uint64_t cycles,max; } cpu[LEASE_CPU_SLOTS]; /* fx-hlperf2 */
+    uint64_t cpu_cycles,cpu_other,cpu_tail,cpu_tail_max;
+    uint32_t cpu_calls;
     /* fx-hlplay round 2: the game's W32_VM_ALLOC/W32_VM_FREE by class.
      * runtime: MEM_RESERVE|MEM_COMMIT|MEM_TOP_DOWN at no address, the Win32
      * runtime's page allocator (services map: gdi32, kernel32 temporaries,
@@ -179,8 +203,38 @@ void lease_perf_end(uint32_t token)
     }
     irq_restore(f);
 }
+/* fx-hlperf2: a profiled call's remainder after its body, given at its
+ * return to user mode (cpustat.c cpu_user_return, IF clear): the window's
+ * total and largest, for the game's threads only. */
+static __attribute__((unused)) void lease_perf_tail(const struct task *t,uint64_t cycles)
+{
+    if (!lease_cpu.active || !t || !t->process || t->process->pid!=lease_cpu.pid) return;
+    lease_prof.cpu_tail+=cycles;
+    if (cycles>lease_prof.cpu_tail_max) lease_prof.cpu_tail_max=cycles;
+}
+static void lease_prof_cpu(uint32_t key,uint64_t cycles)
+{
+    lease_prof.cpu_calls++; lease_prof.cpu_cycles+=cycles;
+    unsigned slot=LEASE_CPU_SLOTS,low=0;
+    for (unsigned i=0;i<LEASE_CPU_SLOTS;i++) {
+        if (lease_prof.cpu[i].count && lease_prof.cpu[i].key==key) { slot=i; break; }
+        if (!lease_prof.cpu[i].count) { if (lease_prof.cpu[low].count) low=i; }
+        else if (lease_prof.cpu[low].count && lease_prof.cpu[i].cycles<lease_prof.cpu[low].cycles) low=i;
+    }
+    if (slot==LEASE_CPU_SLOTS) {
+        slot=low;
+        lease_prof.cpu_other+=lease_prof.cpu[slot].cycles;
+        lease_prof.cpu[slot].key=key; lease_prof.cpu[slot].count=0;
+        lease_prof.cpu[slot].cycles=lease_prof.cpu[slot].max=0;
+    }
+    lease_prof.cpu[slot].count++; lease_prof.cpu[slot].cycles+=cycles;
+    if (cycles>lease_prof.cpu[slot].max) lease_prof.cpu[slot].max=cycles;
+}
 void lease_perf_syscall(uint32_t pid,uint64_t elapsed,uint32_t operation,uint32_t action)
 {
+    /* fx-hlperf2: called by the calling thread at the call's end, so this is
+     * the call's CPU from its int 0x80 entry (cpustat.c cpu_trap_enter). */
+    uint64_t cycles=cpu_call_end ? cpu_call_end() : 0;
     uint32_t f=irq_save();
     if (lease_cpu.active && lease_cpu.pid==pid) {
         lease_cpu.calls++; lease_cpu.wall_ms+=elapsed;
@@ -203,6 +257,7 @@ void lease_perf_syscall(uint32_t pid,uint64_t elapsed,uint32_t operation,uint32_
             lease_prof.ops[slot].key=key;
         }
         lease_prof.ops[slot].count++; lease_prof.ops[slot].ms+=ms;
+        lease_prof_cpu(key,cycles);
     }
     irq_restore(f);
 }
@@ -346,6 +401,30 @@ static void lease_prof_report(uint32_t pid,struct lease_prof_window *p)
         }
         klog_periodic("[3d] prof-regions pid=%u samples=%u exe=%u dll=%u gate=%u kernel=%u rest=%u top=%s",
             pid,p->samples,exe,dll,gate,kernel,exe+dll+gate+kernel-shown,n ? text : "-");
+    }
+    if (p->cpu_calls) {   /* fx-hlperf2: last, after the profile records */
+        char cpu[2][LEASE_CPU_LIST]; unsigned m[2]={0,0},line=0;
+        cpu[0][0]=cpu[1][0]=0;
+        for (unsigned k=0;k<LEASE_CPU_PRINT;k++) {
+            unsigned best=LEASE_CPU_SLOTS;
+            for (unsigned i=0;i<LEASE_CPU_SLOTS;i++)
+                if (p->cpu[i].count && (best==LEASE_CPU_SLOTS || p->cpu[i].cycles>p->cpu[best].cycles)) best=i;
+            if (best==LEASE_CPU_SLOTS) break;
+            char item[64];
+            int r=ksnprintf(item,sizeof(item),"%u.%u:%u/%llu/%llu",p->cpu[best].key>>16,p->cpu[best].key&0xFFFFu,
+                p->cpu[best].count,(unsigned long long)(p->cpu[best].cycles*1000/per_ms()),
+                (unsigned long long)(p->cpu[best].max*1000/per_ms()));
+            p->cpu[best].count=0;
+            if (r<0 || (unsigned)r>=sizeof(item)) break;
+            if (m[line]+(m[line] ? 1u : 0u)+(unsigned)r>=LEASE_CPU_LIST && ++line==2) break;
+            r=ksnprintf(cpu[line]+m[line],LEASE_CPU_LIST-m[line],"%s%s",m[line] ? "," : "",item);
+            m[line]+=(unsigned)r;
+        }
+        klog_periodic("[3d] ops-cpu pid=%u calls=%u cpu_us=%llu tail_us=%llu tail_max_us=%llu other_us=%llu top=%s",
+            pid,p->cpu_calls,(unsigned long long)(p->cpu_cycles*1000/per_ms()),
+            (unsigned long long)(p->cpu_tail*1000/per_ms()),(unsigned long long)(p->cpu_tail_max*1000/per_ms()),
+            (unsigned long long)(p->cpu_other*1000/per_ms()),m[0] ? cpu[0] : "-");
+        if (m[1]) klog_periodic("[3d] ops-cpu pid=%u more=%s",pid,cpu[1]);
     }
 }
 static void lease_perf_poll(void)

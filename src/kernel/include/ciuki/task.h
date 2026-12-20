@@ -188,6 +188,12 @@ struct task {
      * still runs. Set and cleared by proc/win32/syscall.c; diagnostic only. */
     uint32_t w32_call_op, w32_call_action, w32_call_words[4];
     uint64_t w32_call_since;
+    /* fx-hlperf2: the thread's CPU clock (cpu_path_clock: TSC cycles it ran,
+     * no IRQ, no blocked time) at its last int 0x80 entry, stamped by
+     * cpu_trap_enter; cpu_call_end() moves it to the end of the call's body
+     * and sets syscall_tail until the return to user mode ("[3d] ops-cpu"). */
+    uint64_t syscall_cpu;
+    bool syscall_tail;
     bool w32_in_call;
     uint64_t w32_slow_window;
     uint32_t w32_slow_count, w32_slow_suppressed, w32_slow_max;

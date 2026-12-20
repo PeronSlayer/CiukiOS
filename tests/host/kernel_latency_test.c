@@ -326,6 +326,38 @@ static void accounting_test(void)
  * longest stretch of the windows in between reaches the next emitted one
  * (trial machine boot 93: six 39-40 ms desktop stretches, each an audio
  * error-halt, none in a [kernel] record). */
+/* fx-hlperf2: a system call's body CPU ("[3d] ops-cpu") runs from its int
+ * 0x80 entry to cpu_call_end(); interrupt time and the time the caller was
+ * switched out are left out, as in cpu_path_clock. The rest, up to its
+ * return to user mode (schedule() at the exit included), is the call's
+ * tail, given once to the game's lease window. Another thread's call, a
+ * non-call trap (page fault) and an unprofiled call leave no tail. */
+static void syscall_cpu_test(void)
+{
+    static struct process game={.pid=31};
+    reset();normal.process=&game;
+    lease_perf_begin(31,0,5,1);
+    cycles=100001;cpu_switch(&idle,&normal);g_current=&normal;normal.state=T_RUNNING;
+    struct trap_frame call={.vector=0x80,.cs=0x1b,.eflags=0x200};
+    cpu_trap_enter(&call);cycles+=500;
+    struct trap_frame irq={.vector=0x21,.cs=8};
+    uint64_t start=cpu_irq_enter(&irq);cycles+=100;cpu_irq_leave(start);cycles+=40;
+    CHECK(cpu_call_end()==540 && normal.syscall_tail);
+    cycles+=25;cpu_switch(&normal,&ui);g_current=&ui;cycles+=1000;
+    struct trap_frame other={.vector=0x80,.cs=0x1b,.eflags=0x200};
+    cpu_trap_enter(&other);cycles+=7;CHECK(cpu_call_end()==7);
+    cpu_user_return();CHECK(!ui.syscall_tail && !lease_prof.cpu_tail);
+    cpu_switch(&ui,&normal);g_current=&normal;cycles+=60;
+    cpu_user_return();
+    CHECK(!normal.syscall_tail && lease_prof.cpu_tail==85 && lease_prof.cpu_tail_max==85);
+    struct trap_frame fault={.vector=14,.cs=0x1b,.eflags=0x200};
+    cpu_trap_enter(&fault);cycles+=9;cpu_user_return();CHECK(lease_prof.cpu_tail==85);
+    cpu_trap_enter(&call);cycles+=3;cpu_user_return();CHECK(lease_prof.cpu_tail==85);
+    g_current=0;CHECK(cpu_call_end()==0);
+    lease_cpu=(struct lease_cpu_window){0};memset(&lease_prof,0,sizeof(lease_prof));
+    reset();
+    puts("fx-hlperf2 call CPU: body from the int 0x80 entry, IRQ and switched-out time left out, exit tail to the game window PASS");
+}
 static void stretch_peak_test(void)
 {
     reset(); g_boot.flags=0;
@@ -587,7 +619,7 @@ int main(void)
     producer_dispatch_relink_test();
     attribution_test();
     irqoff_phase_test();
-    wake_test();device_test();fullscreen_refill_test();focused_irq_test();present_turn_test();measured_wake_test();accounting_test();stretch_peak_test();vm_creation_test();maximum_tasks_test();
+    wake_test();device_test();fullscreen_refill_test();focused_irq_test();present_turn_test();measured_wake_test();accounting_test();syscall_cpu_test();stretch_peak_test();vm_creation_test();maximum_tasks_test();
 #ifndef HOST_SYNC_TIMERS
     lock_order_record_test();
 #endif

@@ -396,15 +396,30 @@ void cpu_audio_producer(const struct task *t, unsigned boosts, unsigned over_bud
 void cpu_trap_enter(const struct trap_frame *tf)
 {
     if (g_current && ((tf->cs & 3) == 3 || (tf->eflags & (1u << 17)))) {
-        g_current->stretch_start = stamp();
+        uint64_t now = stamp();
+        g_current->stretch_start = now;
         g_current->stretch_sampled = false; g_current->active_stretch_eip = 0;
+        /* fx-hlperf2: the system call's CPU starts here (cpu_path_clock's
+         * value, IF still clear from the interrupt gate). */
+        if (tf->vector == 0x80) g_current->syscall_cpu = g_current->run_cycles + now - g_current->account_start;
     }
 }
 void cpu_user_return(void)
 {
     if (!g_current) return;
-    stretch_end(g_current, stamp(), g_current->active_stretch_eip);
+    uint64_t now = stamp();
+    stretch_end(g_current, now, g_current->active_stretch_eip);
     g_current->stretch_start = 0;
+    /* fx-hlperf2: a profiled call's remainder after its record point,
+     * mostly the IF-clear exit (trap.c cli, schedule(), user_return). A
+     * timer tick that falls in the IF-clear part is delivered after IRET,
+     * at the user return address (boot 197's "ntdll int 0x80 return"
+     * samples); its CPU is measured here instead. */
+    if (g_current->syscall_tail) {
+        g_current->syscall_tail = false;
+        uint64_t cpu = g_current->run_cycles + now - g_current->account_start;
+        lease_perf_tail(g_current, cpu > g_current->syscall_cpu ? cpu - g_current->syscall_cpu : 0);
+    }
 }
 /* fx-q3io: a kernel-mode tick inside a measured Win32 file call counts for
  * the call's current phase and for the interrupted EIP's 32-byte bucket
@@ -466,6 +481,18 @@ uint64_t cpu_path_clock(void)
     uint32_t f = irq_save();
     uint64_t now = stamp(), value = now;
     if (g_current) value = g_current->run_cycles + now - g_current->account_start;
+    irq_restore(f);
+    return value;
+}
+uint64_t cpu_call_end(void)
+{
+    uint32_t f = irq_save();
+    uint64_t value = 0;
+    if (g_current) {
+        uint64_t now = g_current->run_cycles + stamp() - g_current->account_start;
+        value = now > g_current->syscall_cpu ? now - g_current->syscall_cpu : 0;
+        g_current->syscall_cpu = now; g_current->syscall_tail = true;
+    }
     irq_restore(f);
     return value;
 }
