@@ -55,6 +55,7 @@ int w16ui_call16_as(struct w16ui *c,uint32_t procedure,uint16_t instance,unsigne
     int ok=1;
     unsigned m=native->message;
     unsigned control_copy=0,control_bytes=0;
+    uint32_t dde_bound=0;
     struct w16ui_dialog_state *dialog=c->dialog;
     if(!dialog || (void *)native->lparam!=dialog->native)
         for(dialog=c->retained_dialogs;dialog && (void *)native->lparam!=dialog->native;dialog=dialog->next_retained){}
@@ -198,6 +199,9 @@ int w16ui_call16_as(struct w16ui *c,uint32_t procedure,uint16_t instance,unsigne
         }
     } else ok=w16ui_pack16(c,native,&guest);
 enter:
+    /* fx-hostfix round 2: the transfers this message can carry exist now; one
+     * the procedure records later belongs to another message (dde.c). */
+    dde_bound=c->dde_serial;
     if(ok) {
         int entered=c->ops.enter16_typed?c->ops.enter16_typed(c->opaque,procedure,instance,procedure_kind,&guest,&returned):
             procedure_kind==W16UI_PROC_WINDOW && c->ops.enter16(c->opaque,procedure,instance,&guest,&returned);
@@ -274,7 +278,7 @@ enter:
     }
     if(ok && result)*result=value;
     while(scratch.count)c->ops.free_temporary(c->opaque,scratch.blocks[--scratch.count]);
-    if(ok)w16ui_dde_finish(c,native);
+    if(ok)w16ui_dde_finish(c,native,dde_bound);
     c->callback_depth--;
     w16ui_cancel(c,&level);
     return ok;

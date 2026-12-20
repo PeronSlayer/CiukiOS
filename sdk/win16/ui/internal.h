@@ -72,6 +72,8 @@ struct w16ui_transfer {
     uintptr_t native, sender, receiver;
     uint16_t guest, item, message;
     uint8_t live, origin, flags, remote;
+    /* fx-hostfix round 2: the order of creation (dde_serial when recorded). */
+    uint32_t serial;
     /* CF_METAFILEPICT nested ownership follows the outer DDE block. */
     uintptr_t native_pict;
     uint32_t native_mf;
@@ -155,6 +157,8 @@ struct w16ui {
     struct w16ui_transfer transfers[W16UI_TRANSFERS];
     int dde_fresh,dde_ack,dde_dispatch;
     unsigned dde_ack_status;
+    /* fx-hostfix round 2: the serial of the last transfer recorded. */
+    uint32_t dde_serial;
     /* 16-bit clipboard blocks owned by the clipboard (transfer.c). */
     struct {uintptr_t native;uint16_t format,guest;uint8_t live;} clipboard[32];
     uint32_t clipboard_sequence;
@@ -323,7 +327,8 @@ int w16ui_transfer_owned(const struct w16ui_export *);
 int w16ui_compat_owned(const struct w16ui_export *);
 int w16ui_compat_export(struct w16ui *,const struct w16ui_export *,const uint32_t *,struct w16ui_scope *,uintptr_t *);
 int w16ui_dde16(struct w16ui *,const struct w16ui_call *,struct w16ui_message *);
-void w16ui_dde_finish(struct w16ui *,const struct w16ui_call *);
+/* bound: dde_serial right after the callback converted the message (callback.c). */
+void w16ui_dde_finish(struct w16ui *,const struct w16ui_call *,uint32_t bound);
 void w16ui_dde_shutdown(struct w16ui *);
 void w16ui_dde_dequeue(struct w16ui *,const struct w16ui_call *);
 #endif
