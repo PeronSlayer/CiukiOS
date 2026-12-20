@@ -1,0 +1,21 @@
+{
+  "name": "xf86driproto",
+  "version": "2.1.0",
+  "url": "https://www.x.org/releases/individual/proto/xf86driproto-2.1.0.tar.bz2",
+  "archive": "xf86driproto-2.1.0.tar.bz2",
+  "archive_sha256": "d23f12deffd03e582e897ed6a7df3ea7f66ee8577f0f61374dcdf2ebffdce1be",
+  "fetched": "2026-12-20",
+  "license": "MIT/X11 (COPYING)",
+  "import": "selected files, byte for byte; SHA256SUMS lists every file",
+  "original_paths": {
+    "COPYING": "COPYING",
+    "include/X11/dri/xf86driproto.h": "xf86driproto.h"
+  },
+  "files": {
+    "COPYING": "27d8cbdcde7a0bd062ce49cdf8c672201452a64e3e6823f09b1beffe2c4b8eff",
+    "include/X11/dri/xf86driproto.h": "5ec5c32e0d718d03cca90ea320bbe3611f53cc8577cb7143c489a8b802b76e01"
+  },
+  "users": [
+    "xorg-server 1.7.7 hw/xfree86/dri/dri.c, xf86dri.c and drimodule.c on the xddx server (fx-intelops round 4 item 3)"
+  ]
+}

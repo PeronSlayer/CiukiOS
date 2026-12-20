@@ -174,7 +174,10 @@ IMPORT_DEFINERS = ('drivers/video/intel2d/driver.c', 'drivers/video/intel2d/engi
                    'core/pmm.c', 'core/output.c', 'core/task.c', 'core/display.c', 'vm/biosvm.c',
                    'drivers/video/attempt.c', 'core/render3d_transport.c', 'core/hangdiag.c',
                    # fx-intelops round 2 addendum: the owner stop's client close.
-                   'drivers/video/drm/drm.c')
+                   'drivers/video/drm/drm.c',
+                   # fx-intelops round 4: the provider's X server services
+                   # (intel2d/i915_uxa.inc: memory, log text, clock, sleep).
+                   'core/kheap.c', 'lib/fmt.c', 'core/sync.c')
 
 
 def kernel_object():
@@ -208,8 +211,13 @@ def kernel_object():
         kernel = list(pool.map(compile_kernel, IMPORT_DEFINERS))
     lib = layer.combine(lambda cmd: run(cmd), layer_objs, out / 'linuxdrm.o')
     symbols = combine.library_symbols(lib)
+    # fx-intelops round 4: the kernel's one X server (xddx_dpms), the
+    # objects and library interface scripts/build_kernel.py library_specs
+    # exports to modules.
+    specs = bk.library_specs(out, (lib, symbols))
+    server = specs[0]['objects']
     with ThreadPoolExecutor(JOBS) as pool:
-        stage = bk.stage_i915(out / 'stage', (lib, symbols), [lib, *kernel], pool.map)
+        stage = bk.stage_i915(out / 'stage', (lib, symbols), [lib, *kernel, *server], pool.map)
     combined = stage['module']
     exported = combine.defined_globals(combined)
     undefined = combine.undefined(combined)
@@ -232,16 +240,14 @@ def kernel_object():
     # KM14: the family owns this stage, with kernel services resolved only
     # through the real CKM_EXPORT table and the shared Linux library.
     intel = next(m for m in bk.MODULES if m['name'] == 'INTEL.CKM')
-    assert intel['prebuilt'] == ['i915']
+    assert intel['prebuilt'] == ['i915', 'intel_uxa', 'i810_drm']
     assert 'drivers/video/intel2d/driver.c' in bk.MODULE_SOURCES
     family = {n for rel, obj in zip(IMPORT_DEFINERS, kernel)
               if rel.startswith('drivers/video/intel2d/') for n in combine.defined_globals(obj)}
     imports = set(stage['undefined']) - family
     exports = load('i915_kmod_exports', ROOT / 'scripts/kmod_exports.py')
-    libraries = exports.library_exports([{
-        'name': 'linuxdrm', 'objects': [lib],
-        'interface': [Path(a) for a in layer.includes()[1::2]], 'flags': layer.flags(),
-    }], imports)
+    imports -= bk.I915_MODULE_IMPORTS                    # the UXA composition, linked in INTEL.CKM
+    libraries = exports.library_exports(specs, imports)
     table = exports.generate(out / 'exports', out / 'exports/exports.tsv', kflags,
                              ['-I', str(ROOT / 'src/kernel/include')], bk.KERNEL_LIBC,
                              libraries=libraries)
@@ -263,7 +269,7 @@ def kernel_object():
           f'{len(kernel)} kernel files ({", ".join(IMPORT_DEFINERS)}), nothing defined twice, no static of 16 KiB or '
           f'more, exports i915_port_* + {staged_exports}, text/data/bss {stage["sizes"]}, '
           f'I915_LINK={bk.I915_LINK} PASS', flush=True)
-    for o in [*layer_objs, *stage['objects'], *kernel]:
+    for o in [*layer_objs, *stage['objects'], *kernel, *server]:
         o.unlink()                                       # keep build/host small: the combined objects stay
 
 

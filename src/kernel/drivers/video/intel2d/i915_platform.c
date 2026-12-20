@@ -418,12 +418,24 @@ static int sink_write(void *ctx, linuxdrm_u64 address, const void *src, uint32_t
     memcpy((void *)(uintptr_t)address, src, bytes);
     return 0;
 }
+/* fx-intelops round 4: the provider's X server (i915_uxa.inc). */
+static bool uxa_master(void);
+static int uxa_present_frame(struct linuxdrm_file *, uint32_t handle, struct drm_gem_object *held,
+                             const struct ciuki_drm_present *, const uint32_t (*rect)[6], unsigned count);
 static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_drm_present *r,
                       const struct ciuki_drm_info *lease)
 {
     (void)ctx;
     const struct fb_device *fb = &platform.view.fb;
     if (!platform.port || platform.lost) return -ENODEV;
+    if (uxa_master()) {
+        /* The master presents its clients (DRI2): the server's copy. */
+        if (!r->width || !r->height || r->width > lease->width || r->height > lease->height) return -EINVAL;
+        int e = uxa_present_frame(file, r->handle, NULL, r, NULL, 0);
+        if (!e) platform.presents++;
+        else platform.present_failures++;
+        return e;
+    }
     if (!r->width || !r->height || r->width > lease->width || r->height > lease->height || r->width > fb->width ||
         r->height > fb->height || r->cpp * 8u != fb->bpp || (uint64_t)r->width * r->cpp > r->pitch) return -EINVAL;
     struct scan_sink sink = {fb};
@@ -485,6 +497,12 @@ static int present_window_bo(void *ctx, struct linuxdrm_file *file, struct drm_g
             rect[i][2] + (uint64_t)rect[i][4] > fb->width || rect[i][3] + (uint64_t)rect[i][5] > fb->height)
             return -EINVAL;
     if (!count) return 0;
+    if (uxa_master()) {
+        int e = uxa_present_frame(file, 0, frame, r, rect, count);
+        if (!e) platform.window_presents++;
+        else platform.present_failures++;
+        return e;
+    }
     struct scan_sink sink = {fb};
     const struct linuxdrm_user user = {&sink, sink_read, sink_write};
     int e = section_enter();
@@ -665,6 +683,7 @@ int intel_i915_stats(struct i915_port_stats *out)
 }
 
 #include "i915_kms.inc"
+#include "i915_uxa.inc"
 
 /* ---- functional bring-up (desktop, first OPEN and self-test) ----------------------------------- */
 int intel_i915_probe(uint32_t generation)

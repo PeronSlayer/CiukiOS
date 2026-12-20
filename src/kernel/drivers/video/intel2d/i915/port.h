@@ -108,6 +108,15 @@ struct i915_port {
      * into (contract 22.2 P4.10a): what the verifier admits the present
      * client's scan-line wait for (ciuki_i915_present_scanout). */
     u32 present_pipe, present_lines;
+    /* fx-intelops round 4: the owner's X server (xf86-video-intel 2.21.15
+     * UXA, intel2d/i915_uxa.inc): its primary file, recorded by
+     * i915_port_scanout while it is the DRM master and its front is
+     * published, and the pipes (bit per pipe) whose active CRTC scans that
+     * front out with their visible lines: what the verifier admits the
+     * server's scan-line wait for (I830DRI2CopyRegion, intel_dri.c
+     * 427-545). Forgotten by i915_port_server_clear (LeaveVT, CloseScreen). */
+    struct drm_file *server_drm_file;
+    u32 server_pipes, server_lines[2];
     /* Round 11 (contract 22.2 P4.7a): the display is handed to the
      * firmware (between i915_port_display_suspend and _resume); the VGA
      * plane state the firmware had before the module's first
@@ -176,6 +185,9 @@ void ciuki_i915_takeover_release(struct i915_port *);
 int ciuki_i915_present_open(struct i915_port *);
 void ciuki_i915_present_close(struct i915_port *);
 bool ciuki_i915_present_client(const struct drm_file *);
+/* fx-intelops round 4: whether a drm_file is the owner's X server's
+ * (server_drm_file) and still the current DRM master. */
+bool ciuki_i915_server_client(struct drm_file *);
 /* The pipe and visible lines the present client's scan-line wait may name:
  * the firmware plane's on the window lease (cfg.scan_*), the committed
  * scanout's of the running present with the display (round 11). */

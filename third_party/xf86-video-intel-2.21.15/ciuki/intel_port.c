@@ -106,11 +106,26 @@ static int resume_2d(ScrnInfoPtr scrn)
     return 0;
 }
 static int last_row(ScrnInfoPtr s) { return I810PTR(s)->FbMemBox.y2 - 1; }
+/* fx-intelops round 4 item 3: a server with a DRM provider (the i810 DRM
+ * module's, intelddx/owner.c) runs the checked failed-start path
+ * (server.c close_screen), which restores through the driver's hook instead
+ * of the legacy LeaveVT branch. As X.Org after a failed I810ScreenInit: the
+ * VT is left (I810LeaveVT syncs the ring and restores the mode) only if the
+ * screen entered it; a latched access fault refuses (retained). */
+static int abort_start(ScrnInfoPtr scrn)
+{
+    if (xddx_current && xddx_current->fault) return -5;
+    if (!scrn->vtSema) return 0;
+    scrn->LeaveVT(scrn->scrnIndex, 0);
+    if (xddx_current && xddx_current->fault) return -5;
+    scrn->vtSema = FALSE;
+    return 0;
+}
 /* The port's server hooks (xddx.h struct xddx_hooks; fx-xddxinteg round 5:
  * one X server for every port, so they are registered, not link-time). */
 static const struct xddx_hooks hooks = { .wait_answer = wait_answer, .driver_vbe_ddc = driver_vbe_ddc,
     .driver_timeout_proof = driver_timeout_proof, .release_ready = release_ready, .supported_3d = supported_3d,
-    .resume_2d = resume_2d };
+    .resume_2d = resume_2d, .driver_abort_start = abort_start };
 static const struct xddx_driver driver = { .driver = &record, .mode_valid = valid, .last_row = last_row, .generation_end = generation_end,
     .waits = waits, .wait_count = sizeof(waits) / sizeof(*waits), .hooks = &hooks };
 int intel_ddx_open(const struct xddx_pci *p, const struct xddx_services *s,

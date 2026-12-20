@@ -36,6 +36,11 @@
 #define DEFAULT_ACCEL_METHOD UXA
 #define HAVE_DRI2 1
 #define HAVE_DRI2_H 1
+/* xorg-server.h of a server built with DRI2 (1.7.7 include/xorg-server.h.in
+ * 112-113, "Build DRI2 extension"): the one server provides it (xddx/dri2.c),
+ * so I830ScreenInit runs I830DRI2ScreenInit (intel_driver.c 930-933) and
+ * I830CloseScreen its DRI2 teardown (1046-1059), as on Xorg. */
+#define DRI2 1
 #define KMS_ONLY 1
 #define DRI_DRIVER_PATH "/WINDOWS/SYSTEM"
 #ifndef NDEBUG
@@ -102,4 +107,11 @@ int xddx_libdrm_clock_gettime(int, struct timespec *);
 #include "resource.h"
 #define CreateNewResourceType(deleteFunc, name) \
     ((void)(name), (CreateNewResourceType)(deleteFunc))
+/* uxa/intel_display.c intel_output_attach_edid parses the libdrm EDID
+ * property blob it keeps and frees itself (drmModeFreePropertyBlob on a
+ * re-probe and in intel_output_destroy); the shared xf86OutputSetEDID owns
+ * the rawData of the record it receives. The parser gets an owned copy of
+ * the whole blob (xddx/edid.c xddx_interpret_edid_blob, PATCHES.md U3). */
+#include "xddx_edid.h"
+#define xf86InterpretEDID xddx_interpret_edid_blob
 #endif

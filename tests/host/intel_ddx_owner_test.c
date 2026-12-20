@@ -8,6 +8,23 @@
 #include <ciuki/hw_delay.h>
 #include <ciuki/fbdev_native.h>
 extern unsigned xddx_references(uint32_t, uint32_t);
+/* fx-intelops round 4 item 3: the transaction's i810 DRM module (the real
+ * Linux v6.1.100 module, owner glue and libdrm provider, host-linked). */
+#include "../../src/kernel/drivers/video/i810/drm_owner.h"
+#include "../../src/kernel/drivers/video/i810/drm_provider.h"
+static unsigned drm_pages, drm_logs;
+void *i810_drm_host_alloc(size_t n);
+void i810_drm_host_free(void *p, size_t n);
+void *i810_drm_host_page(uint32_t *bus) { void *p = aligned_alloc(4096, 4096); if (p) { drm_pages++; *bus = 0x01ff0000u; } return p; }
+void i810_drm_host_page_free(void *p, uint32_t bus) { CHECK(p && bus == 0x01ff0000u && drm_pages); drm_pages--; free(p); }
+uint64_t i810_drm_host_now(void);
+void i810_drm_host_delay(uint32_t us);
+void i810_drm_host_log(const char *line) { (void)line; drm_logs++; }
+struct uapi_version {                   /* include/uapi/drm/drm.h struct drm_version */
+    int major, minor, patchlevel;
+    size_t name_len; char *name; size_t date_len; char *date; size_t desc_len; char *desc;
+};
+#define DRM_IOC(dir, nr, bytes) (((uint32_t)(dir) << 30) | ((uint32_t)(bytes) << 16) | ('d' << 8) | (nr))
 
 static struct resource resources[32];
 static unsigned resource_count, change_begins, change_ends, commits, windows, host_allocs;
@@ -55,6 +72,21 @@ void intel_owner_delay(unsigned us) { chip.now += us; }
 void *intel_owner_alloc(size_t bytes)
 { if (++owner_alloc_calls == fail_owner_alloc) return NULL; void *p = calloc(1, bytes); if (p) host_allocs++; return p; }
 void intel_owner_free(void *p, size_t bytes) { CHECK(p && bytes && host_allocs); host_allocs--; free(p); }
+/* The module of this transaction allocates through the owner's counted
+ * allocator; a foreign device (another owner's) has its own count. */
+static bool foreign; static unsigned foreign_allocs;
+void *i810_drm_host_alloc(size_t n)
+{
+    if (!foreign) return intel_owner_alloc(n);
+    void *p = calloc(1, n); if (p) foreign_allocs++; return p;
+}
+void i810_drm_host_free(void *p, size_t n)
+{
+    if (!foreign) { intel_owner_free(p, n); return; }
+    CHECK(p && foreign_allocs); foreign_allocs--; free(p);
+}
+uint64_t i810_drm_host_now(void) { return intel_owner_now(); }
+void i810_drm_host_delay(uint32_t us) { intel_owner_delay(us); }
 const struct resource *registry_get(unsigned i) { return i < resource_count ? &resources[i] : NULL; }
 int registry_activate(int h, gen_t g)
 { CHECK(h >= 0 && (unsigned)h < resource_count && resources[h].generation == g); resources[h].state = RS_ACTIVE; return 0; }
@@ -211,6 +243,17 @@ int fbdev_change_commit(const struct fb_device *fb)
 { CHECK(changing && !taken); current = *fb; commits++; return 0; }
 void fbdev_change_end(void)
 { CHECK(changing && !taken && current.present && current.mapped && !windows); changing = false; change_ends++; }
+static int other_access;
+static int refused_access(void *ctx) { (void)ctx; return other_access; }
+static int other_none(void *ctx) { (void)ctx; return -19; }
+static int other_mode(void *ctx, uint32_t m) { (void)ctx; (void)m; return -19; }
+static int other_info(void *ctx, int *a, int *b, uint32_t *c, uint32_t *d, uint32_t *e)
+{ (void)ctx; (void)a; (void)b; (void)c; (void)d; (void)e; return -19; }
+static int other_alloc(void *ctx, uint32_t a, uint32_t b, uint32_t *c, uint32_t *d) { (void)ctx; (void)a; (void)b; (void)c; (void)d; return -19; }
+static int other_key(void *ctx, uint32_t k) { (void)ctx; (void)k; return -19; }
+static int other_bind(void *ctx, uint32_t k, uint32_t p) { (void)ctx; (void)k; (void)p; return -19; }
+static const struct ci810_agp_ops other_agp = {other_none, other_none, other_mode, other_info, other_alloc, other_bind,
+                                               other_key, other_key};
 static void owner_flush(void *ctx)
 {
     m_flush(ctx);
@@ -263,6 +306,8 @@ int main(int argc, char **argv)
     CHECK(!intel_ddx_owner_begin(&owner, &gpu, &layout, &mode));
     struct xddx *ddx = intel_ddx_owner_port(&owner);
     CHECK(ddx && changing && taken && !current.present);
+    CHECK(owner.drm && i810_drm_owner_live() == owner.drm && owner.services.drm == &i810_drm_provider_ops &&
+          owner.services.drm_ctx == owner.drm);
     void *invalid = NULL;
     CHECK(owner.services.map(&owner, XDDX_MAP_FRAMEBUFFER, FB_PHYS, 0, &invalid) < 0 && !invalid);
     CHECK(owner.services.map(&owner, XDDX_MAP_FRAMEBUFFER, FB_PHYS + 4096, 4096, &invalid) < 0 && !invalid);
@@ -306,7 +351,12 @@ int main(int argc, char **argv)
     for (unsigned fail = 1; fail <= allocations; fail++) {
         fail_owner_alloc = fail; owner_alloc_calls = 0;
         int e = intel_ddx_owner_begin(&owner, &gpu, &layout, &mode);
-        if (!e || owner.changing) CHECK(!intel_ddx_owner_end(&owner));
+        if (!e || owner.changing) {
+            int end = intel_ddx_owner_end(&owner);
+            if (end) fprintf(stderr, "allocation %u: begin %d, end %d (ddx %d drm %d lent %d)\n", fail, e, end,
+                             !!owner.ddx, !!owner.drm, owner.lent);
+            CHECK(!end);
+        }
         empty(); CHECK(!memcmp(saved, &I810_PTE(0), sizeof(saved)));
     }
     fail_owner_alloc = 0;
@@ -457,6 +507,67 @@ int main(int argc, char **argv)
     CHECK(!native_ops->fill_rect(&owner, &rectangle, 0xe7) && chip.fb[17 * 640 + 13] == 0xe7);
     CHECK(!intel_ddx_owner_end(&owner)); empty(); chip.cpp = 2;
     CHECK(!memcmp(saved_palette, chip.pal, sizeof(saved_palette)));
+    /* fx-intelops round 4 item 3: the module through the X server's provider,
+     * its retention of the aperture, and its creation refusal. */
+    CHECK(!intel_ddx_owner_begin(&owner, &gpu, &layout, &mode));
+    const struct xddx_drm_ops *dops = owner.services.drm;
+    char busid[32]; snprintf(busid, sizeof(busid), "pci:0000:%02x:%02x.%u", gpu.bus, gpu.dev, gpu.fn);
+    void *file = NULL, *none = NULL;
+    CHECK(dops->open(owner.services.drm_ctx, "i915", NULL, &none) == -19 && !none);
+    CHECK(!dops->open(owner.services.drm_ctx, "i810", busid, &file) && file);
+    char name[8] = {0};
+    struct uapi_version v = {.name_len = sizeof(name) - 1, .name = name};
+    CHECK(!dops->ioctl(owner.services.drm_ctx, file, DRM_IOC(3, 0, sizeof(v)), &v, sizeof(v)));
+    CHECK(v.major == 1 && v.minor == 4 && !strcmp(name, "i810"));
+    lose_config = true;                                          /* a lost transaction refuses the file */
+    CHECK(dops->ioctl(owner.services.drm_ctx, file, DRM_IOC(3, 0, sizeof(v)), &v, sizeof(v)) < 0);
+    lose_config = false;
+    /* an open DRM file keeps the module, so the aperture stays lent */
+    CHECK(intel_ddx_owner_end(&owner) == -16 && !owner.ddx && owner.drm && owner.lent && changing && taken);
+    CHECK(!dops->close(owner.services.drm_ctx, file));
+    /* an i8103d borrow in progress keeps it too */
+    CHECK(!i810_drm_exclusive_begin(1000));
+    CHECK(intel_ddx_owner_end(&owner) == -16 && owner.drm && owner.lent);
+    i810_drm_exclusive_end();
+    CHECK(!intel_ddx_owner_end(&owner)); empty(); CHECK(!i810_drm_owner_live() && !drm_pages);
+    CHECK(!memcmp(saved, &I810_PTE(0), sizeof(saved)));
+    /* a ring timeout while a client holds the module's DRM lock: the owner's
+     * stop proof (stopped_engine + ci810_engine_idle) keeps the DDX until it
+     * unlocks, then the open files keep the module until they close */
+    struct uapi_map { unsigned long offset, size; int type, flags; void *handle; int mtrr; };
+    struct uapi_lock { int context, flags; };
+    CHECK(!intel_ddx_owner_begin(&owner, &gpu, &layout, &mode));
+    dops = owner.services.drm;
+    void *master = NULL, *client = NULL;
+    CHECK(!dops->open(owner.services.drm_ctx, "i810", NULL, &master) && master);
+    CHECK(!dops->open(owner.services.drm_ctx, "i810", NULL, &client) && client);
+    struct uapi_map sarea = {.size = 0x2000, .type = 2 /* _DRM_SHM */, .flags = 0x20 /* _DRM_CONTAINS_LOCK */};
+    CHECK(!dops->ioctl(owner.services.drm_ctx, master, DRM_IOC(3, 0x15, sizeof(sarea)), &sarea, sizeof(sarea)));
+    struct uapi_lock lock = {.context = (int)ci810_context(client)};
+    CHECK(!dops->ioctl(owner.services.drm_ctx, client, DRM_IOC(1, 0x2a, sizeof(lock)), &lock, sizeof(lock)));
+    chip.hang = true;
+    ddx = intel_ddx_owner_port(&owner); CHECK(ddx);
+    CHECK(intel_ddx_fill(ddx, 0, 0, 1, 1, 0x55aa) < 0);
+    chip.hang = false; run_ring(&chip);
+    CHECK(intel_ddx_owner_end(&owner) < 0 && owner.ddx && owner.drm && changing);
+    CHECK(!dops->ioctl(owner.services.drm_ctx, client, DRM_IOC(1, 0x2b, sizeof(lock)), &lock, sizeof(lock)));
+    CHECK(intel_ddx_owner_end(&owner) == -16 && !owner.ddx && owner.drm && owner.lent);
+    CHECK(!dops->close(owner.services.drm_ctx, client) && !dops->close(owner.services.drm_ctx, master));
+    CHECK(!intel_ddx_owner_end(&owner)); empty();
+    CHECK(!memcmp(saved, &I810_PTE(0), sizeof(saved)));
+    /* another live module device: the transaction refuses and rolls back */
+    static uint8_t other_mmio[0x80000], other_aperture[1u << 20];
+    const struct i810_drm_owner_desc other_desc = {.ctx = NULL, .pci_device = 0x7121, .mmio = other_mmio,
+        .mmio_bus = 0xf0000000u, .mmio_bytes = sizeof(other_mmio), .aperture = other_aperture,
+        .aperture_bus = 0xe0000000u, .aperture_bytes = sizeof(other_aperture), .access = refused_access,
+        .set_master = refused_access, .agp = &other_agp};
+    struct i810_drm_owner *other = NULL;
+    other_access = 0;
+    foreign = true; CHECK(!i810_drm_owner_create(&other_desc, &other) && other && foreign_allocs); foreign = false;
+    CHECK(intel_ddx_owner_begin(&owner, &gpu, &layout, &mode) == -16 && !owner.changing && !owner.drm);
+    foreign = true; CHECK(!i810_drm_owner_destroy(other) && !foreign_allocs); foreign = false; empty();
+    CHECK(!memcmp(saved, &I810_PTE(0), sizeof(saved)));
+    printf("PASS i810 DRM module of the transaction: provider open/VERSION, lost-authority refusal, open file and i8103d borrow retain the aperture, ring timeout with a client holding the DRM lock retains the DDX until unlock, live-device refusal rolls back\n");
     CHECK(change_begins == change_ends && commits == change_ends);
     CHECK(!munmap(chip.fb, APERTURE) && !munmap(cpu_ram, (size_t)RAM_PAGES * 4096u));
     free(dev_ram); CHECK(!close(ram_fd));

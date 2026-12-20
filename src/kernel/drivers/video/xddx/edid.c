@@ -61,3 +61,35 @@ xf86MonPtr xddx_edid_clone(xf86MonPtr original)
     memcpy(copy->rawData, original->rawData, bytes);
     return copy;
 }
+
+/* KMS drivers parse the libdrm EDID property blob they keep and later free
+ * themselves (xf86-video-intel 2.21.15 uxa/intel_display.c
+ * intel_output_attach_edid and intel_output_destroy, xf86-video-nouveau
+ * 1.0.1 and xf86-video-ati 6.14.6 drmmode_output_get_modes and
+ * drmmode_output_destroy, xf86-video-openchrome 0.6.0 via_kms.c), while the
+ * shared xf86OutputSetEDID frees the rawData of the record it replaces or
+ * drops (crtc.c, "balanced raw EDID cleanup"). Passing the blob itself makes
+ * both free one block: the second drmModeFreePropertyBlob on a re-probe and
+ * xf86OutputDestroy after the driver's destroy hook. A KMS unit therefore
+ * selects this entry: the pinned parser receives an owned copy of the whole
+ * blob. libdrm 2.4.110 drmModeGetPropertyBlob allocates the blob data with
+ * drmMalloc (an X heap block of exactly the property length), so the copy
+ * keeps every extension block the driver later advertises with
+ * MONITOR_EDID_COMPLETE_RAWDATA. A buffer outside the X heap gives the
+ * 128-byte base block the upstream parser reads; a shorter heap block is
+ * zero-filled to that base block. 32 KiB is the EDID maximum (256 blocks). */
+unsigned long xddx_allocation_bytes(const void *p);
+xf86MonPtr xddx_interpret_edid_blob(int screen, Uchar *blob)
+{
+    if (!blob) return NULL;
+    unsigned long have = xddx_allocation_bytes(blob);
+    if (!have) have = 128;
+    unsigned long bytes = have < 128 ? 128 : have;
+    if (bytes > 32768) return NULL;
+    Uchar *copy = xcalloc(1, bytes);
+    if (!copy) return NULL;
+    memcpy(copy, blob, have);
+    xf86MonPtr mon = xf86InterpretEDID(screen, copy);
+    if (!mon) xfree(copy);
+    return mon;
+}

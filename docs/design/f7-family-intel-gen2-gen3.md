@@ -3607,3 +3607,45 @@ still open.**
   Mesa/WGL composition and admission are still open. The ledger stays
   `partial` for 2D, OpenGL and Direct3D, because no host evidence yet shows
   the operational path.
+
+## fx-intelops round 4 (2026-12-20): the X server as DRM master, GL through it
+
+**The provider's X server.** The persistent KMS provider starts
+xf86-video-intel 2.21.15 UXA at the bind (`intel2d/i915_uxa.inc`; the
+driver side in `docs/design/intel-ddx-port.md`, round 4). While the server
+is the master, the platform's `present_bo` and `present_window_bo` hand a
+client's frame to the server's DRI2 copy (`uxa_present_frame` ->
+`intel_uxa_present` -> `I830DRI2CopyRegion`). Before, the module's own blit
+did the copy (P4, round 9).
+
+**Verifier change (supersedes the "only for the present client's file"
+rule of P4 above).** The server's batches carry `I830DRI2CopyRegion`'s
+scan-line wait. `MI_LOAD_SCAN_LINES_INCL` and `MI_WAIT_FOR_EVENT` are now
+also admitted from the file that committed the scanout while it is the
+master (`ciuki_i915_server_client`). Its pipes and visible lines are
+recorded by `i915_port_scanout` and forgotten at LeaveVT and close
+(`i915_port_server_clear`). The loads must name a pipe the server scans out
+and lines inside that pipe's mode. The wait must be on the same pipe's
+window event, after two loads. Each wait needs its own pair, for the
+present client too. Every other client keeps the refusal. Record:
+`third_party/linux-i915-6.1.100/PATCHES.md`, round 4.
+
+**Flink names.** A held object's temporary handle on the owner's present
+file stays until the server's copy is done (`i915_port_flink_put`). Linux
+drops a name with the object's last handle (`drm_gem.c` 182-191, 218-219).
+
+**GL on the owner (item 2).** Gen2 host evidence:
+`tests/host/test_intel_uxa.py` `test_mesa_wgl_on_uxa`. WGL drives classic
+Mesa 7.11.2 i915 with libdrm 2.4.33 through the i915 wire into drm.c, the
+layer's adapter and the platform, with UXA as master on the 855GM model.
+The run covers 7 full-screen presents, 2 window presents with 2 boxes each,
+and the single-buffer flushes, each the server's copy with its scan-line
+wait. All are checked on the scanned-out X-tiled front. 24 verified
+batches, 0 refused, shutdown balanced. The run found an upstream
+libdrm-intel 2.4.33 defect: `drm_intel_gem_bo_clear_relocs` kept the
+cleared relocations' fences in the count, so UXA's two batch objects
+exhausted the fences and every copy fell back to the CPU. It is fixed by
+the libdrm 2.4.41 backport recorded in `third_party/libdrm-intel/PATCHES.md`.
+Gen3 (Gallium i915, family 14) on the owner has no host evidence yet: the
+X side is ILP32 and the host Gallium build is x86-64. So
+`config/hardware-support.json` does not move this round.

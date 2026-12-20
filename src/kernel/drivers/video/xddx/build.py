@@ -78,11 +78,11 @@ FBMI = tuple(p for p in sorted((XSERVER / "ciuki/fbmi").glob("*.c"))
 ALLOWED_UNDEFINED = {"memcpy", "memmove", "memset", "memcmp", "strlen",
                      "__divdi3", "__udivdi3", "__moddi3", "__umoddi3",
                      "__stack_chk_fail", "__stack_chk_guard", "xddx_pixman_composite",
-                     "xddx_pixman_add_traps",
-                     # fx-intelops round 3: fbScreenInit's weak fbSetupScreen
-                     # registrations of the fb GC layer (FBMI), NULL in a
-                     # composition that does not link it.
-                     "fbCreateGC", "fbGetSpans", "fbGetImage", "fbChangeWindowAttributes"}
+                     "xddx_pixman_add_traps"}
+# fx-intelops round 4: fbScreenInit's fbSetupScreen registrations of the fb
+# GC layer (FBMI) come from the port's xddx_hooks fb_layer, not from weak
+# references (round 3's fbCreateGC/fbGetSpans/fbGetImage/
+# fbChangeWindowAttributes entries above are gone).
 
 
 def sources(driver_sources, shared=SHARED):
@@ -115,7 +115,10 @@ def includes(driver_dirs, freestanding=True):
     header is shadowed)."""
     dirs = [*driver_dirs] + ([HERE / "include/libc"] if freestanding else []) + [
         HERE / "include", XSERVER / "include", XSERVER / "ciuki", HERE, HERE / "math/include", MATH / "common",
-        ROOT / "third_party/libdrm-headers"]
+        ROOT / "third_party/libdrm-headers",
+        # fx-intelops round 4 item 3: <X11/dri/xf86driproto.h> of the DRI1
+        # screen (xorg-server 1.7.7 hw/xfree86/dri), byte for byte.
+        ROOT / "third_party/xf86driproto-2.1.0/include"]
     return [arg for d in dirs for arg in ("-I", str(d))]
 
 

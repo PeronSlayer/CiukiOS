@@ -1526,3 +1526,15 @@ bare `DrawableRec` shapes (`dri2.c`). `miDoCopy` reads `realized` and
 UXA GC path needs a real `WindowRec`. The native `GetScratchGC` installs
 the native funcs/ops, so on a UXA screen scratch GCs must come from
 `screen->CreateGC` (`CreateScratchGC`/`FreeGC` are linked with `FBMI`).
+
+Closed in fx-intelops round 4: `dri2.c` builds DRI2 windows as `WindowRec`
+records (a child of the root at the window's position, realized and
+viewable, its clip list the visible boxes the caller presents), and `gc_copy.c` `GetScratchGC` takes the GC from
+`screen->CreateGC` on a screen whose port registers fb's GC layer (the
+`fb_layer` hook: the Intel UXA composition), as 1.7.7 `CreateScratchGC`
+does, so UXA's GC funcs and ops apply.
+Round 4 also changed `xf86LoaderCheckSymbol` (`DRI2Version`), `fbScreenInit`
+(the screen pixmap in `devPrivate`), `screen_for` (one configuration per
+device for a port with the `single_configuration` hook) and `drmClose`
+(release deferred to the last unmap):
+`third_party/xorg-server-headers/PATCHES.md` R4-1..R4-4.

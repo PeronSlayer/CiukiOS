@@ -215,6 +215,27 @@ struct xddx_hooks {
      * configured mode (xf86DefaultScreenLimits) and the driver aligns
      * displayWidth itself (xddx_virtual_from_mode), false. */
     bool (*virtual_from_mode)(void);
+    /* fx-intelops round 4: the fb GC layer (xddx/build.py FBMI) of a
+     * composition that links it (xf86-video-intel's UXA in INTEL.CKM), for
+     * fbScreenInit's fbSetupScreen registrations; NULL: no fb GC layer. */
+    const struct xddx_fb_layer *fb_layer;
+    /* fx-intelops round 4: the port keeps one screen configuration, as
+     * Xorg keeps one ScrnInfoRec per device for the server's life: a new
+     * layout (another depth or virtual size) first frees the closed
+     * configuration (FreeScreen, as a server restart does) before the new
+     * PreInit, so a driver that holds its device (xf86-video-intel 2.21.15
+     * intel_device.c: one DRM fd per entity) holds one, false. */
+    bool (*single_configuration)(void);
+};
+/* fb/fbscreen.c fbSetupScreen 106-134: the screen functions the fb GC layer
+ * serves. The kernel links one server and a module's composition keeps its
+ * names private (link_ports), so the composition hands them to the server
+ * through its port's hooks instead of a link-time (weak) reference. */
+struct xddx_fb_layer {
+    Bool (*create_gc)(GCPtr);
+    void (*get_spans)(DrawablePtr, int, DDXPointPtr, int *, int, char *);
+    void (*get_image)(DrawablePtr, int, int, int, int, unsigned int, unsigned long, char *);
+    Bool (*change_window_attributes)(WindowPtr, unsigned long);
 };
 /* The running port's hook `member`, or NULL (no server run, no hooks, or
  * the default). */
@@ -263,6 +284,7 @@ char **xddx_display_modes(const struct xddx_layout *, const struct xddx_mode *);
 /* A driver that deletes/replaces server modes needs separately freeable
  * nodes/names. Older ports keep their compact contiguous default pools. */
 bool xddx_individual_modes(void);
+bool xddx_single_configuration(void);
 /* Optional indexed status decoding. Called before the ordinary wait table;
  * no register writes and no recursion into supervised accesses. */
 const struct xddx_wait *xddx_indexed_wait(unsigned long port, unsigned width);

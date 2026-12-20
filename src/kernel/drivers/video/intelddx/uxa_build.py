@@ -56,13 +56,25 @@ DRIVER = ("intel_device.c", "intel_options.c", "intel_module.c")
 SERVER_GAP = frozenset()
 
 
+# fx-intelops round 4: intel_module.c is compiled as Xorg's loader builds
+# every video driver (XFree86LOADER: its DriverRec and module setup), through
+# the wrapper ciuki/uxa/native_module.c, which includes the unit unchanged
+# and adds only the reader of that DriverRec.
+LOADER = {"intel_module.c": DDX / "ciuki/uxa/native_module.c"}
+# The port glue (CiukiOS): the X server's calls into the DriverRec and the
+# UXA driver record (intelddx/uxa_port.c, uxa_port.h).
+GLUE = (HERE / "uxa_port.c",)
+
+
 def driver_sources():
-    return [*(SRC / "uxa" / n for n in UXA), *(SRC / n for n in DRIVER), DDX / "ciuki/uxa/libdrm_mode.c"]
+    return [*(SRC / "uxa" / n for n in UXA), *(LOADER.get(n, SRC / n) for n in DRIVER),
+            DDX / "ciuki/uxa/libdrm_mode.c"]
 
 
 def composition_sources():
-    """The driver, libdrm-intel and the server's fb/mi GC layer."""
-    return [*driver_sources(), *BUFMGR["sources"](), *XDDX["FBMI"]]
+    """The driver, its port glue, libdrm-intel and the server's fb/mi GC
+    layer."""
+    return [*driver_sources(), *GLUE, *BUFMGR["sources"](), *XDDX["FBMI"]]
 
 
 def sources():

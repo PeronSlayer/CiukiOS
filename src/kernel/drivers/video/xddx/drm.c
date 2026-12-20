@@ -21,6 +21,7 @@ struct xddx_drm_file {
     void *file;
     int fd;
     unsigned maps;
+    unsigned closed;    /* fx-intelops round 4: close(2)d, released at its last unmap */
 };
 struct xddx_drm_map {
     struct xddx_drm_map *next;
@@ -40,7 +41,7 @@ int xddx_drm_available(void)
 static struct xddx_drm_file *lookup(int fd)
 {
     for (struct xddx_drm_file *f = xddx_current ? xddx_current->drm_files : NULL; f; f = f->next)
-        if (f->fd == fd) return f;
+        if (f->fd == fd && !f->closed) return f;
     return NULL;
 }
 int xddx_drm_fd_valid(int fd) { return lookup(fd) != NULL; }
@@ -90,18 +91,29 @@ int drmOpen(const char *name, const char *busid)
      * Keep that cleanup token for fini; it is not a usable returned fd. */
     return e ? fail(e) : f->fd;
 }
-int drmClose(int fd)
+/* The provider's release of a file and its record. */
+static int release_file(struct xddx_drm_file *f)
 {
     struct xddx *p = xddx_current;
-    struct xddx_drm_file *f = lookup(fd);
-    if (!f) return fail(9);
-    if (f->maps) return fail(16);
     int e = ops()->close(p->sv->drm_ctx, f->file);
-    if (e) return fail(e);
+    if (e) return e;
     struct xddx_drm_file **link = &p->drm_files;
     while (*link != f) link = &(*link)->next;
     *link = f->next; xfree(f);
     return 0;
+}
+/* close(2): the descriptor is gone at once; a file a mapping still holds
+ * is released when its last mapping goes, as a vma holds vm_file on Linux
+ * (mm/mmap.c remove_vma's fput, fs/file_table.c __fput). fx-intelops
+ * round 4: xf86-video-intel 2.21.15 I830FreeScreen closes the master fd
+ * before intel_bufmgr_fini unmaps its BOs (intel_driver.c 1095-1097). */
+int drmClose(int fd)
+{
+    struct xddx_drm_file *f = lookup(fd);
+    if (!f) return fail(9);
+    if (f->maps) { f->closed = 1; return 0; }
+    int e = release_file(f);
+    return e ? fail(e) : 0;
 }
 int drmIoctl(int fd, unsigned long command, void *arg)
 {
@@ -132,6 +144,11 @@ int drmIoctl(int fd, unsigned long command, void *arg)
             return e ? fail(e) : 0;
         }
         if (!e) { xfree(mapping); return 0; }
+        /* ioctl(2), and libdrm 2.4.110 drmIoctl over it, return a
+         * driver's nonnegative result unchanged (Linux i810_drv's
+         * DRM_I810_GETAGE/FSTATUS answer a positive value, drm_ioctl
+         * 853-858 passes it through). */
+        if (e > 0) { xfree(mapping); return e; }
         if (e != -4 && e != -11) { xfree(mapping); return fail(e); }
         if (p->sv->now_us && p->sv->now_us(p->sv->ctx) - start >= XDDX_ENGINE_BUDGET_US) {
             if (!p->fault) p->fault = "xddx_drm_retry_timeout";
@@ -286,7 +303,12 @@ static int unmap(struct xddx_drm_map **link)
     struct xddx_drm_map *m = *link;
     int e = ops()->unmap(p->sv->drm_ctx, m->lease);
     if (e) return fail(e);
-    *link = m->next; m->file->maps--; xfree(m); return 0;
+    struct xddx_drm_file *f = m->file;
+    *link = m->next; f->maps--; xfree(m);
+    /* A closed file's last mapping: its release (a refused one is retried
+     * by xddx_drm_fini; the munmap itself succeeded). */
+    if (f->closed && !f->maps) (void)release_file(f);
+    return 0;
 }
 void *xddx_mmap(void *address, size_t bytes, int protection, int flags, int fd, int64_t offset)
 {
@@ -382,6 +404,9 @@ int xddx_drm_fini(struct xddx *p)
     /* Release each identity directly, including BO views which plain
      * munmap must never select by their possibly shared address. */
     while (p->drm_maps) if (unmap(&p->drm_maps)) return -*xddx_errno_location();
-    while (p->drm_files) if (drmClose(p->drm_files->fd)) return -*xddx_errno_location();
+    while (p->drm_files) {
+        int e = release_file(p->drm_files);
+        if (e) return e < 0 ? e : -e;
+    }
     return 0;
 }

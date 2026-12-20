@@ -1499,3 +1499,16 @@ every unit at the kernel flags with no FPU/SIMD instruction).
 | G10 | render.c exports fbComposite (fbpict.c) and fbAddTraps (fbtrap.c 36-52), split like fbComposite: the X half in render.c, pixman_add_traps in render_pixman.c `xddx_pixman_add_traps`. | UXA's Render fallbacks call both; pixman keeps its own configuration. |
 | G11 | `hypot` for miwideline.c: newlib e_hypot.c through xddx/math/entries.c (third_party/newlib-xddx-math PATCHES.md). | The server's one libm. |
 | G12 | `xddx/build.py server_flags` adds `-Werror=implicit-function-declaration -Werror=implicit-int`. | An undeclared call compiled into a reference to an undefined name that only a composition's link reported; every server unit is clean. |
+
+## fx-intelops round 4 (2026-12-20): the server under xf86-video-intel's UXA as the i915 owner
+
+No pinned byte changes. Native server changes found by running the UXA
+driver on the production i915 owner (`tests/host/test_intel_uxa.py`
+`test_owner_on_i915`):
+
+| ID | Change | Rationale |
+| --- | --- | --- |
+| R4-1 | `xddx/xserver.c` `xf86LoaderCheckSymbol` also answers `DRI2Version`. | Xorg 1.7.7 loads the dri2 module by default (`hw/xfree86/common/xf86Config.c` ModuleDefaults 116-118, under `DRI2`), and `I830DRI2ScreenInit` checks for that symbol before it calls `DRI2ScreenInit` (xf86-video-intel 2.21.15 `src/uxa/intel_dri.c` 1563-1570). The native server provides DRI2 itself (`xddx/dri2.c`). |
+| R4-2 | `xddx/xserver.c` `fbScreenInit`: with the fb/mi layer linked, `pScreen->devPrivate` is the screen pixmap. | `miCreateScreenResources` leaves the screen pixmap in `devPrivate` (`mi/miscrinit.c` 169-170), and `uxa_close_screen` destroys it from there (`uxa/uxa.c` 385-392). Without it the front's GTT mapping was never dropped and the next generation could not reopen the front. `fbDestroyPixmap` (`native_fbpixmap.c`) frees only the pixmaps it tracks, so the native screen pixmap itself is not freed. |
+| R4-3 | `xddx/server.c` `screen_for`: a port's `single_configuration` hook (`struct xddx_hooks`, last member) keeps one configuration per device. Before the next configuration's PreInit, every other configuration of the device is disposed (`discard_configuration`: FreeScreen, i2c buses, owner record), unless it is the running one (then the new start is refused). | Xorg keeps one ScrnInfoRec per device entity. A new depth is a new server generation: the old screen's FreeScreen has run and its DRM file is closed before the next PreInit opens the device. The i915 provider then sees the new DRM file as its display file (`linuxdrm` FLINK policy, `device.c` ~548-560). Ports without the hook keep the native configuration cache. |
+| R4-4 | `xddx/drm.c` `drmClose` of a file with live mappings marks it closed (`lookup` no longer finds it) and releases it at the last `drmUnmap`; `xddx_drm_fini` releases what is left. | Linux defers a file's release to its last reference, and an mmap holds one (`mm/mmap.c` `remove_vma` → `fput`, `fs/file_table.c` `__fput`). `I830FreeScreen` closes the fd before `intel_bufmgr_fini` unmaps the BOs (`intel_driver.c` 1095-1097). |

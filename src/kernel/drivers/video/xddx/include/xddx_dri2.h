@@ -38,4 +38,13 @@ int xddx_dri2_window_acquire(ScreenPtr, unsigned width, unsigned height, unsigne
                              struct xddx_dri2_present *);
 DRI2BufferPtr xddx_dri2_window_back(ScreenPtr, unsigned token, unsigned *width, unsigned *height);
 int xddx_dri2_window_release(ScreenPtr, unsigned token);
+/* fx-intelops round 4 (item 1b): DRI2CopyRegion FrontLeft <- `back` of a
+ * window drawable (a WindowRec child of the root at x, y, width x height,
+ * its clipList the visible boxes in screen coordinates, each inside the
+ * window and the screen), through the driver's CreateBuffer (FrontLeft),
+ * CopyRegion and DestroyBuffer. Success, BadValue, BadAccess, BadAlloc or
+ * BadImplementation (a latched fault). */
+#define XDDX_DRI2_WINDOW_BOXES 64
+int xddx_dri2_window_copy(ScreenPtr, DRI2BufferPtr back, int x, int y, unsigned width, unsigned height,
+                          const BoxRec *boxes, unsigned count);
 #endif

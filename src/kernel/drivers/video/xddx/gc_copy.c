@@ -103,13 +103,55 @@ static RegionPtr copy_area(DrawablePtr src, DrawablePtr dst, GCPtr gc,
 static GCFuncs funcs = {.ValidateGC = validate_gc, .DestroyGC = (void (*)(GCPtr))FreeScratchGC,
                         .ChangeClip = change_clip, .DestroyClip = miDestroyClip};
 static GCOps ops = {.CopyArea = copy_area};
+/* fx-intelops round 4 (item 1c): on a screen whose port links fb's GC
+ * layer (xddx_hooks fb_layer: the Intel UXA composition), a scratch GC is
+ * dix/gc.c 1.7.7 CreateScratchGC's: the GC's defaults, then the screen's
+ * CreateGC (fbCreateGC, wrapped by UXA's uxa_create_gc), which installs the
+ * funcs and ops the driver's copy runs (I830DRI2CopyRegion: ChangeClip,
+ * ValidateGC on a window, CopyArea through uxa_copy_area). FreeScratchGC is
+ * then FreeGC (gc.c 790-812): the funcs' DestroyClip, the tile and stipple,
+ * the funcs' DestroyGC, the record. */
+static unsigned char default_dash[2] = {4, 4};   /* gc.c DefaultDash */
+/* X11/X.h values (X protocol constants) and gc.h GCLastBit, for the GC
+ * defaults below; the server's native headers name only some of them. */
+enum { SCRATCH_CAP_BUTT = 1, SCRATCH_JOIN_MITER = 0, SCRATCH_EVEN_ODD = 0, SCRATCH_ARC_PIE_SLICE = 1,
+       SCRATCH_CLIP_BY_CHILDREN = 0, SCRATCH_GC_LAST_BIT = 22 };
+static GCPtr create_scratch(unsigned depth, ScreenPtr screen)
+{
+    GCPtr gc = xddx_gc_create(screen, (int)depth);
+    if (!gc) return NULL;
+    gc->serialNumber = 0;
+    gc->fgPixel = 0;
+    gc->lineStyle = LineSolid; gc->capStyle = SCRATCH_CAP_BUTT; gc->joinStyle = SCRATCH_JOIN_MITER;
+    gc->fillStyle = FillSolid; gc->fillRule = SCRATCH_EVEN_ODD; gc->arcMode = SCRATCH_ARC_PIE_SLICE;
+    gc->subWindowMode = SCRATCH_CLIP_BY_CHILDREN; gc->clientClipType = CT_NONE;
+    gc->dashOffset = 0; gc->numInDashList = 2; gc->dash = default_dash;
+    gc->stateChanges = (1UL << (SCRATCH_GC_LAST_BIT + 1)) - 1;
+    gc->funcs = NULL; gc->ops = NULL;
+    if (!screen->CreateGC || !screen->CreateGC(gc)) {
+        if (gc->funcs) FreeScratchGC(gc);
+        else (void)xddx_gc_release(gc);
+        return NULL;
+    }
+    return gc;
+}
 GCPtr GetScratchGC(unsigned depth, ScreenPtr screen)
 {
+    if (XDDX_HOOK(fb_layer)) return create_scratch(depth, screen);
     GCPtr gc = xddx_gc_create(screen, depth);
     if (gc) { gc->funcs = &funcs; gc->ops = &ops; gc->graphicsExposures = FALSE; }
     return gc;
 }
-void FreeScratchGC(GCPtr gc) { (void)xddx_gc_destroy(gc); }
+void FreeScratchGC(GCPtr gc)
+{
+    if (!gc || gc->funcs == &funcs || !gc->funcs) { (void)xddx_gc_destroy(gc); return; }
+    gc->funcs->DestroyClip(gc);
+    if (!gc->tileIsPixel && gc->tile.pixmap) gc->pScreen->DestroyPixmap(gc->tile.pixmap);
+    if (gc->stipple) gc->pScreen->DestroyPixmap(gc->stipple);
+    gc->funcs->DestroyGC(gc);
+    if (gc->dash != default_dash) xfree(gc->dash);
+    (void)xddx_gc_release(gc);
+}
 /* dix/gc.c 76-81 ValidateGC: the GC's funcs validate the accumulated
  * changes, which are then cleared, and the GC records the drawable's serial
  * (fb/fbgc.c fbValidateGC recomputes the composite clip when it differs). */

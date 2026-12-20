@@ -189,7 +189,10 @@
     "reference/micoord.h": "mi/micoord.h",
     "src/mizerclip.c": "mi/mizerclip.c",
     "src/globals.c": "dix/globals.c",
-    "reference/dixfont.h": "include/dixfont.h"
+    "reference/dixfont.h": "include/dixfont.h",
+    "include/dristruct.h": "hw/xfree86/dri/dristruct.h",
+    "src/drimodule.c": "hw/xfree86/dri/drimodule.c",
+    "src/xf86dri.c": "hw/xfree86/dri/xf86dri.c"
   },
   "users": [
     "third_party/xf86-video-vesa-2.3.0 (fx-vesaddx)",
@@ -205,7 +208,8 @@
     "third_party/xf86-video-nv-2.1.17 (fx-ddxriva)",
     "third_party/xf86-video-openchrome-0.6.0 (fx-ddxchrome)",
     "third_party/xf86-video-intel-2.21.15 (fx-ddxintel: legacy i810; DDC-only VBE broker, AGP ledger, DIX privates/callbacks/pixmaps, MI regions, XVideo clip)",
-    "xddx Render picture layer (fx-r300 continuation 20: render/picture.c, filter.c, mipict.c, fb/fbpict.c, exa/exa_render.c; pixman step 4: hw/xfree86/modes/xf86Rotate.c)"
+    "xddx Render picture layer (fx-r300 continuation 20: render/picture.c, filter.c, mipict.c, fb/fbpict.c, exa/exa_render.c; pixman step 4: hw/xfree86/modes/xf86Rotate.c)",
+    "xddx DRI1 screen (fx-intelops round 4 item 3: hw/xfree86/dri/dri.c whole with dristruct.h, xf86dri.c and drimodule.c; legacy i810 DRI1)"
   ],
   "files": {
     "COPYING": "6309fd2eacb40c791cc4ea3b2d5a6ac096075c53803d77e1687b6d90aab0f888",
@@ -391,7 +395,10 @@
     "reference/micoord.h": "2da6d1c0e8403283f7efb116c7a77b8a214ec228a2149905ab762cdc868e9cc3",
     "src/mizerclip.c": "9c5781a9dba522de463645816dd07d5918d9b8227cae22dd5a921650ec63c896",
     "src/globals.c": "8582b1820d67718c1cfcb4bbd3cf0f534c06bd95ca541cde738468605f9d5f91",
-    "reference/dixfont.h": "0c873701904bf086c4e8cccf22e3f345c1dcfbb582925a5f1468efa09d75ec3e"
+    "reference/dixfont.h": "0c873701904bf086c4e8cccf22e3f345c1dcfbb582925a5f1468efa09d75ec3e",
+    "include/dristruct.h": "62d5a452c8a74a88e2f3ea3b52e6bd92f965576f0624b47b0ba69b18c1ca9440",
+    "src/drimodule.c": "eb9a8ff9bca4d563c824a46606cc2c7ab996c5944a3cc10c5a89fbc9d51eed78",
+    "src/xf86dri.c": "3b47e2798e8fb3bc71b09bbaefc43766a339531cc469a552cdc1c2054b08f978"
   },
   "archive": "xorg-server-1.7.7.tar.bz2"
 }

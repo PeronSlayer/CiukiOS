@@ -10,7 +10,15 @@
 #undef FD_ISSET
 #define fd_set struct xddx_fd_set
 #define FD_ISSET(fd, set) xddx_fd_isset((fd), (set))
+/* drmmode_output_get_modes parses the libdrm EDID property blob it keeps
+ * and frees itself (drmModeFreePropertyBlob on a re-probe and in
+ * drmmode_output_destroy); the shared xf86OutputSetEDID owns the rawData of
+ * the record it receives, so the parser gets an owned copy of the whole blob
+ * (xddx/edid.c xddx_interpret_edid_blob; PATCHES.md item 13). */
+#include "xddx_edid.h"
+#define xf86InterpretEDID xddx_interpret_edid_blob
 #include "../src/drmmode_display.c"
+#undef xf86InterpretEDID
 #undef fd_set
 #undef FD_ISSET
 void nouveau_ddx_kms_dispose(ScrnInfoPtr scrn)

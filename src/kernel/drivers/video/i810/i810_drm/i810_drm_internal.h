@@ -11,6 +11,7 @@
 #define CI810_AGP_ZONES 16
 #define CI810_VIEWS 32         /* staging views per device (one per buffer a file holds mapped) */
 #define CI810_LOG_LINES 64     /* DRM_ERROR/DRM_INFO lines per device before dropping */
+#define CI810_CONTEXTS 64      /* drm_ctx_list entries (DRM_IOCTL_ADD_CTX) per device */
 
 /* One vm_mmap view: kernel staging pages standing for a device range. */
 struct ci810_view {
@@ -26,7 +27,14 @@ struct ci810_file {
     struct drm_file f;
     struct file filp;
     unsigned context;
+    struct ci810_file *next;    /* the device's open files */
+    uint32_t magic;             /* drm_file.magic (drm_getmagic) */
+    bool magic_used;            /* drm_authmagic consumed the magic (idr_replace NULL) */
+    bool dropped;               /* the master file after DROP_MASTER (not the current master) */
 };
+/* drm_ctx_list (drm_legacy.h): a context DRM_IOCTL_ADD_CTX created, tagged
+ * with its file; sarea is the drm_legacy_setsareactx map. */
+struct ci810_ctx { unsigned handle; struct ci810_file *tag; struct drm_local_map *sarea; bool used; };
 
 struct ci810_device {
     struct ci810_platform p;
@@ -50,6 +58,16 @@ struct ci810_device {
     unsigned log_lines;
     bool lockup;                /* i810_wait_ring reported a lockup in this entry */
     struct ci810_stats stats;
+    /* fx-intelops round 4 item 3: the legacy core's device state. */
+    struct ci810_ctx ctx[CI810_CONTEXTS];
+    char unique[32];            /* drm_master.unique, "pci:%04x:%02x:%02x.%d" */
+    uint32_t unique_len;
+    int if_version;             /* drm_device.if_version */
+    int last_context;           /* drm_device.last_context */
+    bool context_flag;          /* drm_device.context_flag bit 0 */
+    uint32_t next_magic;
+    bool idle_locked;           /* ci810_idle_lock holds the kernel context */
+    struct ci810_file *files;
 };
 
 /* The device the running entry works on (non-preemptible UP kernel: one
@@ -70,6 +88,10 @@ void ciuki_i810_dma_takedown(struct drm_device *);
 void ciuki_i810_reclaim_buffers(struct drm_device *, struct drm_file *);
 void ciuki_i810_agp_clear(struct drm_device *);
 void ciuki_i810_rmmaps(struct ci810_device *);
+/* drm_legacy_rmmap_locked (drm_bufs.c 506-580) of one map. */
+int ciuki_i810_rmmap(struct ci810_device *, struct drm_local_map *);
+struct drm_map_list *ciuki_i810_maplist_of(struct ci810_device *, const struct drm_local_map *);
+void ciuki_i810_free_buffer(struct drm_buf *);
 /* The staging view of a buffer mapping (NULL when not a live view). */
 struct ci810_view *ciuki_i810_view_of(struct ci810_device *, const void *pages);
 /* Unmap every view a closing file still holds (its process's mappings). */

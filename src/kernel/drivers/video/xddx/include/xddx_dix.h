@@ -73,6 +73,10 @@ typedef int32_t INT32;
 typedef int64_t INT64;
 typedef CARD8 BYTE;
 typedef CARD8 BOOL;
+/* Xmd.h (xproto 7.0.16) bit-field suffixes of the protocol records, empty
+ * off WORD64 (xf86driproto 2.1.0's request/reply records use them). */
+#define B32
+#define B16
 typedef int Bool;
 typedef void *pointer;
 typedef CARD32 XID;
@@ -529,7 +533,19 @@ struct _WindowStub {
     RegionRec winSize;
     pointer backStorage;
     unsigned realized : 1;
+    /* fx-intelops round 4 item 3: windowstr.h 1.7.7 WindowRec devPrivates
+     * (line 131): the keyed DIX privates hw/xfree86/dri/dri.c
+     * (DRI_WINDOW_PRIV, dixLookupPrivate/dixSetPrivate on
+     * &pWin->devPrivates) and fb's fbGetWindowPixmap use. Last member. */
+    PrivateRec *devPrivates;
 };
+/* window.h 1.7.7 63-66: TraverseTree visitor results (dri.c DRITreeTraversal). */
+#define WT_STOPWALKING 0
+#define WT_WALKCHILDREN 1
+#define WT_DONTWALKCHILDREN 2
+#define WT_NOMATCH 3
+/* globals.h 1.7.7 line 22: the root window of each screen (NULL: none). */
+extern WindowPtr WindowTable[MAXSCREENS];
 struct _PixmapStub {
     DrawableRec drawable;
     PrivateRec *devPrivates;
@@ -598,7 +614,11 @@ typedef struct _Screen {
     /* scrnintstr.h 1.7.7 UnrealizeFont (dix/dixfonts.c CloseFont asks every
      * screen; the native server installs none). Last member. */
     Bool (*UnrealizeFont)(ScreenPtr, FontPtr);
+    /* fx-intelops round 4 item 3: scrnintstr.h 1.7.7 DestroyWindow (139,
+     * 489), wrapped by hw/xfree86/dri/dri.c DRIDestroyWindow. Last member. */
+    Bool (*DestroyWindow)(WindowPtr);
 } ScreenRec;
+typedef Bool (*DestroyWindowProcPtr)(WindowPtr);
 typedef struct { ScreenPtr screens[MAXSCREENS]; int numScreens; } ScreenInfo;
 typedef struct { unsigned short red, green, blue; } LOCO;
 typedef struct { CARD8 depth, bitsPerPixel, scanlinePad; } PixmapFormatRec, *PixmapFormatPtr;

@@ -38,7 +38,21 @@ def sources():
             (b'\tbufmgr_gem->pci_device = get_pci_device_id(bufmgr_gem);\n',
              b'\tbufmgr_gem->pci_device = get_pci_device_id(bufmgr_gem);\n'
              b'\tif (!bufmgr_gem->pci_device) { pthread_mutex_destroy(&bufmgr_gem->lock); free(bufmgr_gem); return NULL; }\n'),
-            (b'\t\tbufmgr_gem->has_llc = ret == 0;\n', b'\t\tbufmgr_gem->has_llc = *gp.value;\n')],
+            (b'\t\tbufmgr_gem->has_llc = ret == 0;\n', b'\t\tbufmgr_gem->has_llc = *gp.value;\n'),
+            # Upstream fix of libdrm 2.4.41 (Chris Wilson, "intel: Remove the fence
+            # count contributions when clearing relocs", fdo bug 59639), as
+            # retained libdrm 2.4.110 intel_bufmgr_gem.c 2198-2205 has it: the
+            # cleared targets' fences leave the parent's count. Without it the
+            # two batch objects UXA alternates (intel_batchbuffer.c
+            # intel_next_batch) keep every fence they ever named, and once the
+            # count passes the available fences every check_aperture_space
+            # fails, so every UXA operation falls back to the CPU.
+            (b'\tfor (i = start; i < bo_gem->reloc_count; i++) {\n'
+             b'\t\tif (bo_gem->reloc_target_info[i].bo != bo) {\n\t\t\tdrm_intel_gem_bo_unreference_locked_timed(bo_gem->\n',
+             b'\tfor (i = start; i < bo_gem->reloc_count; i++) {\n'
+             b'\t\tif (bo_gem->reloc_target_info[i].bo != bo) {\n'
+             b'\t\t\tbo_gem->reloc_tree_fences -= ((drm_intel_bo_gem *) bo_gem->reloc_target_info[i].bo)->reloc_tree_fences;\n'
+             b'\t\t\tdrm_intel_gem_bo_unreference_locked_timed(bo_gem->\n')],
         'intel_bufmgr_fake.c': [
             (b'\tbufmgr_fake = calloc(1, sizeof(*bufmgr_fake));\n',
              b'\tbufmgr_fake = calloc(1, sizeof(*bufmgr_fake));\n\tif (!bufmgr_fake) return NULL;\n'),

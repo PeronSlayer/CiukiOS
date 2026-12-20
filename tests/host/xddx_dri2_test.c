@@ -195,6 +195,25 @@ static void event_block(pointer data,OSTimePtr timeout,pointer mask)
     assert(xddx_destroy(&owner)==-16);
     RemoveBlockAndWakeupHandlers(event_block,event_wake,data);
 }
+/* fx-intelops round 4 (third_party/xorg-server-headers/PATCHES.md R4-4):
+ * drmClose of a file with live mappings succeeds and the descriptor is
+ * gone, as close(2) is; the provider's release waits for the last unmap, as
+ * a mapping keeps Linux's file (mm/mmap.c remove_vma -> fput). Each probe
+ * closes, checks that the release is deferred and the descriptor no longer
+ * names the file; the next steps then open the device again. */
+static void close_mapped(int fd)
+{
+    unsigned before=closes;
+    assert(!drmClose(fd) && closes==before && !xddx_drm_fd_valid(fd));
+    assert(drmClose(fd)==-1 && *xddx_errno_location()==9);
+}
+static int reopen(void)
+{
+    unsigned before=opens;
+    int fd=drmOpen("nouveau","pci:0000:01:00.0");
+    assert(fd>=32 && opens==before+1);
+    return fd;
+}
 int main(void)
 {
     owner.sv=&services;owner.driver=&driver;owner.state=XDDX_ACTIVE;xddx_current=&owner;
@@ -206,9 +225,10 @@ int main(void)
     ioctl_error=-11;assert(drmSetMaster(fd)==-1 && *xddx_errno_location()==110 && owner.fault);
     owner.fault=NULL;ioctl_error=0; /* isolated provider fixture, no GPU submitted */
     void *view=xddx_mmap(NULL,sizeof(mapping),3,1,fd,4096);assert(view==mapping && maps==1);
-    assert(drmClose(fd)==-1 && *xddx_errno_location()==16);
-    unmap_error=-16;assert(xddx_munmap(view,sizeof(mapping))==-1 && !unmaps);
-    unmap_error=0;assert(!xddx_munmap(view,sizeof(mapping)) && unmaps==1);
+    close_mapped(fd);
+    unmap_error=-16;assert(xddx_munmap(view,sizeof(mapping))==-1 && !unmaps && !closes);
+    unmap_error=0;assert(!xddx_munmap(view,sizeof(mapping)) && unmaps==1 && closes==1);
+    fd=reopen();
     /* Independent records must release the right file reference even
      * when the provider gives both mappings the same kernel address. */
     assert(xddx_mmap(NULL,sizeof(mapping),3,1,fd,4096)==mapping);
@@ -218,39 +238,42 @@ int main(void)
     /* Plain munmap cannot select either newer BO view at this address. */
     assert(!xddx_munmap(mapping,sizeof(mapping)));
     assert(xddx_munmap(mapping,sizeof(mapping))==-1 && *xddx_errno_location()==22);
-    assert(drmClose(fd)==-1 && *xddx_errno_location()==16);
+    close_mapped(fd);
     unmap_error=-16;
     assert(xddx_drm_unmap_view(first,mapping,sizeof(mapping))==-1);
     unmap_error=0;
-    assert(!xddx_drm_unmap_view(first,mapping,sizeof(mapping)));
-    assert(drmClose(fd)==-1 && *xddx_errno_location()==16);
+    assert(!xddx_drm_unmap_view(first,mapping,sizeof(mapping)) && closes==1);   /* the second view holds it */
     assert(xddx_drm_unmap_view(second,mapping,sizeof(mapping)-1)==-1);
-    assert(!xddx_drm_unmap_view(second,mapping,sizeof(mapping)) && maps==unmaps);
+    assert(!xddx_drm_unmap_view(second,mapping,sizeof(mapping)) && maps==unmaps && closes==2);
+    fd=reopen();
     /* A provider can publish the VMA before an outer owner failure. The
      * failed mmap must still keep the cleanup lease on the file. */
     map_result_error=-5;
     assert(xddx_mmap(NULL,sizeof(mapping),3,1,fd,4096)==(void*)-1 && *xddx_errno_location()==5);
-    assert(drmClose(fd)==-1 && *xddx_errno_location()==16);
+    close_mapped(fd);
     map_result_error=0;
-    assert(!xddx_munmap(mapping,sizeof(mapping)) && maps==unmaps);
+    assert(!xddx_munmap(mapping,sizeof(mapping)) && maps==unmaps && closes==3);
+    fd=reopen();
     /* Original GEM_MMAP-style ioctls return a real alias rather than an
      * offset for a later mmap. The core owns its record before dispatch. */
     allocation_refused=1;
     assert(drmIoctl(fd,NATIVE_MAP_COMMAND,NULL)==-1 && *xddx_errno_location()==12 && !mapped_calls);
     allocation_refused=0;
     assert(!drmIoctl(fd,NATIVE_MAP_COMMAND,NULL) && mapped_calls==1);
-    assert(drmClose(fd)==-1 && *xddx_errno_location()==16);
+    close_mapped(fd);
     unmap_error=-16;
     assert(xddx_munmap(mapping,sizeof(mapping))==-1);
     unmap_error=0;
-    assert(!xddx_munmap(mapping,sizeof(mapping)) && maps==unmaps);
+    assert(!xddx_munmap(mapping,sizeof(mapping)) && maps==unmaps && closes==4);
+    fd=reopen();
     /* A later ioctl failure still owns the alias; EAGAIN must not cause
      * a second mapping or lose the cleanup lease. */
     mapped_result_error=-11;
     assert(drmIoctl(fd,NATIVE_MAP_COMMAND,NULL)==-1 && *xddx_errno_location()==11 && mapped_calls==2);
     mapped_result_error=0;
-    assert(drmClose(fd)==-1 && *xddx_errno_location()==16);
-    assert(!xddx_munmap(mapping,sizeof(mapping)) && maps==unmaps);
+    close_mapped(fd);
+    assert(!xddx_munmap(mapping,sizeof(mapping)) && maps==unmaps && closes==5);
+    fd=reopen();
     version=drmGetLibVersion(fd);
     assert(version && version->version_major==1 && version->version_minor==3 && !version->version_patchlevel);
     drmFreeVersion(version);
@@ -393,8 +416,8 @@ int main(void)
     identity.matrix[2][2]=0;PictVector before=point;assert(!PictureTransformPoint(&identity,&point) && !memcmp(&before,&point,sizeof(point)));
     void *exit_view=NULL;
     assert(xddx_drm_map_view(fd,4096,sizeof(mapping),&exit_view)==mapping && exit_view);
-    assert(drmClose(fd)==-1 && *xddx_errno_location()==16);
-    assert(!xddx_drm_fini(&owner) && closes==1 && maps==unmaps);
+    close_mapped(fd);
+    assert(!xddx_drm_fini(&owner) && closes==6 && maps==unmaps);
     xddx_objects_screen_fini(&s->screen);xddx_free_all();
     assert(!live);
     puts("native DRM/DRI2: nested version, bounded retries, mapping retention, malformed events, CopyArea GPU dispatch/CPU access, authentication boundaries, deferred lifetime, fence-fault retention PASS");

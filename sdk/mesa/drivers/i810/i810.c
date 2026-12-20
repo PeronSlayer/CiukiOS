@@ -55,7 +55,7 @@ static int command(void *ctx,unsigned cmd,void *data,size_t bytes) {
         vb=(unsigned)v->used;
     } else if(cmd==DRM_I810_CLEAR) {
         if(bytes!=sizeof(drmI810Clear) || !data) return -EINVAL;
-    } else if((cmd!=DRM_I810_SWAP && cmd!=DRM_I810_GETAGE && cmd!=DRM_I810_FLUSH) || bytes) return -EINVAL;
+    } else if((cmd!=DRM_I810_SWAP && cmd!=DRM_I810_GETAGE && cmd!=DRM_I810_FLUSH && cmd!=DRM_I810_FLIP) || bytes) return -EINVAL;
     unsigned size=sizeof(struct cm_i810_wire)+vb;
     struct cm_i810_wire *w=calloc(1,size);
     if(!w) { fputs("Out of memory.\n",stderr); exit(1); }
@@ -71,8 +71,11 @@ static int command(void *ctx,unsigned cmd,void *data,size_t bytes) {
         c->area->driver.last_dispatch=w->state.last_dispatch;
         c->area->driver.last_enqueue=w->state.last_enqueue;
         c->area->driver.last_quiescent=w->state.last_quiescent;
+        /* fx-intelops round 4: I810_FLIP's page, read by i810PageFlip from the SAREA. */
+        c->area->driver.pf_active=w->state.pf_active;
+        c->area->driver.pf_current_page=w->state.pf_current_page;
         if(vb) { c->cost.draws++;c->cost.vertex_bytes+=vb; }
-        if(cmd==DRM_I810_VERTEX || cmd==DRM_I810_CLEAR || cmd==DRM_I810_SWAP) {
+        if(cmd==DRM_I810_VERTEX || cmd==DRM_I810_CLEAR || cmd==DRM_I810_SWAP || cmd==DRM_I810_FLIP) {
             c->cost.submissions++;c->cost.command_bytes+=size;
         }
     }

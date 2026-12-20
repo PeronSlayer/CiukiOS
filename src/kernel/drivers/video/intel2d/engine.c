@@ -247,6 +247,7 @@ static int submit(struct intel_engine *s, const uint32_t *words, unsigned n,
 static int sync_engine(void *ctx)
 {
     struct intel_engine *s=ctx;
+    if (s->handed && s->delegate) return s->delegate->sync(s->delegate->ctx);
     if (!s->active || s->quarantined) return s->cpu_safe ? 0 : -EIO;
     struct intel_wait b=budget(s);
     return submit(s,0,0,&b);
@@ -352,6 +353,7 @@ static uint32_t control(struct intel_engine *s, unsigned rop, unsigned pitch)
 static int fill(void *ctx, const struct fb_rect *r, uint32_t color)
 {
     struct intel_engine *s=ctx;
+    if (s->handed && s->delegate) return s->delegate->fill_rect(s->delegate->ctx,r,color);
     if (!s->active || s->quarantined) return -EIO;
     if (!rect_valid(s,r)) { s->fallbacks++; return -EOPNOTSUPP; }
     uint32_t p[]={command(s,XY_FILL),control(s,0xf0,s->fb.pitch),
@@ -373,6 +375,7 @@ static void copy_packet(struct intel_engine *s, uint32_t p[8], uint32_t dest,
 static int copy(void *ctx, const struct fb_rect *r, int32_t dx, int32_t dy)
 {
     struct intel_engine *s=ctx;
+    if (s->handed && s->delegate) return s->delegate->copy_rect(s->delegate->ctx,r,dx,dy);
     if (!s->active || s->quarantined) return -EIO;
     struct fb_rect dst={dx,dy,r ? r->width : 0,r ? r->height : 0};
     if (!rect_valid(s,r) || !rect_valid(s,&dst)) { s->fallbacks++; return -EOPNOTSUPP; }
@@ -451,7 +454,11 @@ static int flip(void *ctx,uint32_t row,bool wait)
     wr(s,0x70184u,(uint32_t)offset);s->scanout_row=row;
     return wait?wait_vblank(s):0;
 }
-static bool cpu_ready(void *ctx) { return ((struct intel_engine *)ctx)->cpu_safe; }
+static bool cpu_ready(void *ctx)
+{
+    struct intel_engine *s=ctx;
+    return s->handed && s->delegate ? s->delegate->cpu_ready(s->delegate->ctx) : s->cpu_safe;
+}
 
 int intel_engine_selfcheck(struct intel_engine *s,uint64_t deadline)
 {
@@ -500,7 +507,11 @@ int intel_engine_selfcheck(struct intel_engine *s,uint64_t deadline)
 }
 
 static unsigned caps(void *ctx)
-{ struct intel_engine *s=ctx; return s->active && !s->quarantined ? 1u : 0; }
+{
+    struct intel_engine *s=ctx;
+    if (s->handed && s->delegate) return s->delegate->capabilities(s->delegate->ctx)&1u;
+    return s->active && !s->quarantined ? 1u : 0;
+}
 static void set_pause(void *ctx, int (*pause)(void *), void *arg)
 { struct intel_engine *s=ctx; s->pause=pause; s->pause_arg=arg; }
 static int stop(void *ctx) { return intel_engine_stop(ctx); }

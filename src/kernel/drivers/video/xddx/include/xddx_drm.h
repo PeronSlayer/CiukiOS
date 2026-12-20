@@ -1,6 +1,7 @@
 /* Native DRM file personality. Private kernel interface. SPDX-License-Identifier: MIT */
 #ifndef XDDX_DRM_H
 #define XDDX_DRM_H
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 /* An alias created by an ioctl (Intel's original GEM_MMAP, for example).
@@ -16,6 +17,8 @@ struct xddx_drm_ops {
      * underlying object was consumed must make a cleanup retry safe. */
     int (*open)(void *ctx, const char *driver, const char *busid, void **file);
     int (*close)(void *ctx, void *file);
+    /* The driver's result (Linux drm_ioctl's: 0 or a positive value the
+     * caller receives unchanged), or a negative errno. */
     int (*ioctl)(void *ctx, void *file, uint32_t command, void *argument, uint32_t bytes);
     /* A returned lease is retained on error too, as for ioctl_mapped. */
     int (*map)(void *ctx, void *file, uint64_t offset, size_t bytes, void **address, void **lease);
@@ -28,6 +31,14 @@ struct xddx_drm_ops {
      * caller already holds this owner's guarded execution scope. This
      * callback contains the device and never returns to the failed code. */
     void (*fatal)(void *ctx, int error) __attribute__((noreturn));
+    /* fx-intelops round 4: a Linux DRIVER_LEGACY (DRI1) module. Its DDX
+     * drives the engine itself (XAA and the ring under the DRM lock; the
+     * module only dispatches its clients' DMA), so the server keeps the
+     * legacy recovery profile of a DDX without a DRM provider (server.c
+     * checked_profile): a failed start leaves the VT as a failed server
+     * start does, and a fault is cleared at the next close/enter/leave
+     * once the owner's stop proof (release_ready) holds. */
+    bool legacy;
 };
 struct xddx;
 int xddx_drm_available(void);

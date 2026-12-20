@@ -83,7 +83,7 @@ extern int memfd_create(const char *, unsigned int);
 #define OWNER_HWS 0x07fff000u         /* the owner's own HWS_PGA value */
 #define OWNER_HWSTAM 0xfffeu
 
-struct blit { uint32_t op, dst, src, width, height, dpitch, spitch, color, cpp, mask; };
+struct blit { uint32_t op, dst, src, width, height, dpitch, spitch, color, cpp, mask; bool upward; };
 /* gen2 3D state the model keeps (i915_gen2_3d below). */
 struct gen2_3d { uint32_t color_base, color_pitch, depth_base, depth_pitch, dst_vars, vft0, vft1;
                  int32_t dr_xmin, dr_ymin, dr_xmax, dr_ymax, dr_ox, dr_oy; unsigned prims, tris, rects, pixels, states, unknown;
@@ -129,6 +129,7 @@ struct model {
     struct blit blits[32];
     unsigned nblits;
     unsigned mirrored;      /* XY_SRC_COPY_BLTs with exactly one negative pitch */
+    unsigned upward_copies; /* same-surface XY_SRC_COPY_BLTs run from the last row (round 4) */
     unsigned allocs, frees;
     /* Decision 2 (round 3): the port's page runs come from the first
      * RAM_PAGES pages of `window` (round 7: apart from the GTT window). */
@@ -451,7 +452,8 @@ static void blit_exec(const struct blit *b)
     static uint8_t row[65536];
     if (M.nblits < 32) M.blits[M.nblits++] = *b;
     if (b->width > sizeof(row)) { M.error = "blit row wider than modelled"; return; }
-    for (uint32_t y = 0; y < b->height; y++) {
+    for (uint32_t i = 0; i < b->height; i++) {
+        uint32_t y = b->upward ? b->height - 1 - i : i;
         uint32_t d = b->dst + y * b->dpitch;
         uint32_t cpp = b->cpp ? b->cpp : 4, mask = b->cpp ? b->mask : ~0u;
         if (b->op == 0x40) {
@@ -1106,6 +1108,19 @@ static int command(uint32_t at, bool in_batch)
             uint32_t aspitch = (int32_t)b.spitch < 0 ? 0u - b.spitch : b.spitch;
             b.src = rd32(at + 28) + ((stl >> 16) + ((int32_t)b.spitch < 0 ? h - 1 : 0)) * aspitch + (stl & 0xffff) * cpp; b.op = 0x43;
             if (((int32_t)b.spitch < 0) != ((int32_t)pitch < 0)) M.mirrored++;
+            /* fx-intelops round 4: a forward XY_SRC_COPY_BLT within one
+             * surface whose destination starts below its source reads each
+             * source row before the copy overwrites it (the rows from the
+             * last up; one row is read whole before it is written, so a
+             * horizontal overlap is safe either way). The Intel drivers rely
+             * on the blitter for overlapping self-copies: xf86-video-intel
+             * 2.21.15 uxa/intel_uxa.c intel_uxa_prepare_copy/intel_uxa_copy
+             * ignore UXA's xdir/ydir and emit one blit, and SNA routes gen2
+             * and gen3 self-copies to the BLT because the 3D path cannot
+             * (sna/gen2_render.c 3205, sna/gen3_render.c 5628). */
+            if (rd32(at + 28) == base && b.spitch == pitch && (int32_t)pitch > 0 && (stl >> 16) < y1) {
+                b.upward = true; M.upward_copies++;
+            }
             blit_exec(&b); return 8;
         }
     }

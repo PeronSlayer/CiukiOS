@@ -47,9 +47,12 @@ struct native_present {
  * (BackLeft) of that size, as DRI2GetBuffers creates it for a window; its
  * front is the screen pixmap, as GetWindowPixmap answers without
  * Composite, so no FrontLeft buffer is created. */
+/* fx-intelops round 4 (item 1b): the window is a WindowRec (windowstr.h
+ * 1.7.7) whose drawable is that shape; a native window has no position or
+ * visible region of its own (the caller's copy gives them). */
 struct native_window {
     struct native_window *next;
-    DrawableRec shape;
+    struct _WindowStub window;   /* WindowRec */
     DRI2BufferPtr back;
     struct xddx_dri2_present image;
 };
@@ -77,11 +80,17 @@ static Bool master(int fd)
 {
     return XDDX_HOOK(dri2_master) ? XDDX_HOOK(dri2_master)(fd) > 0 : xddx_drm_fd_valid(fd);
 }
-static Bool ready(struct xddx_screen *s)
+/* fx-intelops round 4: the screen's DRI2 serves the driver's own buffers
+ * (CreateBuffer, CopyRegion, DestroyBuffer), whatever the driver's
+ * acceleration: UXA (xf86-video-intel 2.21.15) keeps a pixmap's BO in its
+ * own private (intel_get_pixmap_bo), EXA in the server's. */
+static Bool driver_ready(struct xddx_screen *s)
 {
-    return s && s->dri2 && s->exa && !xddx_current->fault && !xddx_current->damage_dispatch &&
+    return s && s->dri2 && !xddx_current->fault && !xddx_current->damage_dispatch &&
         xddx_current->state == XDDX_ACTIVE && s->scrn->vtSema && master(s->dri2->info.fd);
 }
+/* The native storage and client paths also use the server's EXA pixmaps. */
+static Bool ready(struct xddx_screen *s) { return driver_ready(s) && s->exa; }
 static void free_info(struct xddx_dri2 *d)
 {
     if (!d) return;
@@ -527,13 +536,14 @@ int xddx_dri2_window_acquire(ScreenPtr screen, unsigned width, unsigned height, 
     if (present_serial == UINT_MAX) return BadAlloc;
     struct native_window *w = xcalloc(1, sizeof(*w));
     if (!w) return BadAlloc;
-    w->shape = (DrawableRec){.type = DRAWABLE_WINDOW, .depth = front->drawable.depth,
+    w->window.drawable = (DrawableRec){.type = DRAWABLE_WINDOW, .depth = front->drawable.depth,
         .bitsPerPixel = front->drawable.bitsPerPixel, .width = (unsigned short)width,
         .height = (unsigned short)height, .pScreen = screen};
-    w->back = s->dri2->info.CreateBuffer(&w->shape, DRI2BufferBackLeft, format);
+    w->window.parent = WindowTable[screen->myNum];
+    w->back = s->dri2->info.CreateBuffer(&w->window.drawable, DRI2BufferBackLeft, format);
     if (!w->back || xddx_current->fault || !w->back->name || !w->back->cpp ||
         (uint64_t)width * w->back->cpp > w->back->pitch) {
-        if (w->back) s->dri2->info.DestroyBuffer(&w->shape, w->back);
+        if (w->back) s->dri2->info.DestroyBuffer(&w->window.drawable, w->back);
         xfree(w);
         return xddx_current->fault ? BadImplementation : BadAlloc;
     }
@@ -560,7 +570,81 @@ int xddx_dri2_window_release(ScreenPtr screen, unsigned token)
     if (xddx_exa_access_active(screen)) return BadAccess;
     struct native_window *w = *slot;
     *slot = w->next;
-    s->dri2->info.DestroyBuffer(&w->shape, w->back);
+    s->dri2->info.DestroyBuffer(&w->window.drawable, w->back);
     xfree(w);
     return Success;
+}
+
+/* fx-intelops round 4 (item 1b): DRI2CopyRegion FrontLeft <- BackLeft of a
+ * window drawable, as 1.7.7 dri2.c DRI2SwapBuffers/DRI2CopyRegion runs the
+ * driver's CopyRegion for a WindowPtr: the window is a WindowRec, a child of
+ * the root (WindowTable) at (x, y) on the screen, width x height, realized
+ * and viewable, its clipList the caller's visible boxes (screen
+ * coordinates, each inside the window and the screen: the region
+ * miValidateTree would give it); its pixmap the screen pixmap
+ * (GetWindowPixmap without Composite). The FrontLeft buffer is the
+ * driver's CreateBuffer of the window (do_get_buffers' real front of a
+ * window), BackLeft the caller's buffer of the frame (the driver's own
+ * record). The region is the whole window (DRI2SwapBuffers' box), which
+ * the driver's ValidateGC intersects with the clipList. */
+static Bool window_clip(ScreenPtr screen, RegionPtr out, const BoxRec *boxes, unsigned count)
+{
+    REGION_NULL(screen, out);
+    for (unsigned i = 0; i < count; i++) {
+        RegionRec one;
+        REGION_INIT(screen, &one, (BoxPtr)&boxes[i], 1);
+        Bool ok = REGION_UNION(screen, out, out, &one);
+        REGION_UNINIT(screen, &one);
+        if (!ok || REGION_NAR(out)) return FALSE;
+    }
+    return TRUE;
+}
+int xddx_dri2_window_copy(ScreenPtr screen, DRI2BufferPtr back, int x, int y, unsigned width, unsigned height,
+                          const BoxRec *boxes, unsigned count)
+{
+    struct xddx_screen *s = screen_state(screen);
+    if (!driver_ready(s) || !s->open || xddx_exa_access_active(screen) || !screen->GetWindowPixmap) return BadAccess;
+    PixmapPtr front = screen->GetScreenPixmap ? screen->GetScreenPixmap(screen) : NULL;
+    if (!front || !back || !boxes || !count || count > XDDX_DRI2_WINDOW_BOXES || !width || !height ||
+        width > 32767 || height > 32767 || x < -32768 || y < -32768 || x > 32767 - (int)width ||
+        y > 32767 - (int)height) return BadValue;
+    const long wx2 = (long)x + (long)width, wy2 = (long)y + (long)height;
+    for (unsigned i = 0; i < count; i++) {
+        const BoxRec *b = &boxes[i];
+        if (b->x1 >= b->x2 || b->y1 >= b->y2 || b->x1 < 0 || b->y1 < 0 || b->x2 > front->drawable.width ||
+            b->y2 > front->drawable.height || b->x1 < x || b->y1 < y || b->x2 > wx2 || b->y2 > wy2) return BadValue;
+    }
+    struct _WindowStub win;      /* WindowRec */
+    memset(&win, 0, sizeof(win));
+    win.drawable = (DrawableRec){.type = DRAWABLE_WINDOW, .depth = front->drawable.depth,
+        .bitsPerPixel = front->drawable.bitsPerPixel, .x = (short)x, .y = (short)y,
+        .width = (unsigned short)width, .height = (unsigned short)height, .pScreen = screen,
+        .serialNumber = NEXT_SERIAL_NUMBER};
+    win.parent = WindowTable[screen->myNum];
+    win.viewable = TRUE;
+    win.realized = 1;
+    BoxRec size = {(short)x, (short)y, (short)wx2, (short)wy2};
+    REGION_INIT(screen, &win.winSize, &size, 1);
+    REGION_NULL(screen, &win.borderClip);
+    int error = Success;
+    if (!window_clip(screen, &win.clipList, boxes, count) ||
+        !REGION_COPY(screen, &win.borderClip, &win.clipList)) error = BadAlloc;
+    DRI2BufferPtr dest = NULL;
+    if (error == Success) {
+        dest = s->dri2->info.CreateBuffer(&win.drawable, DRI2BufferFrontLeft, 0);
+        if (!dest || xddx_current->fault) error = xddx_current->fault ? BadImplementation : BadAlloc;
+    }
+    if (error == Success) {
+        BoxRec all = {0, 0, (short)width, (short)height};
+        RegionRec region;
+        REGION_INIT(screen, &region, &all, 1);
+        s->dri2->info.CopyRegion(&win.drawable, &region, dest, back);
+        REGION_UNINIT(screen, &region);
+        if (xddx_current->fault) error = BadImplementation;
+    }
+    if (dest) s->dri2->info.DestroyBuffer(&win.drawable, dest);
+    REGION_UNINIT(screen, &win.clipList);
+    REGION_UNINIT(screen, &win.borderClip);
+    REGION_UNINIT(screen, &win.winSize);
+    return error != Success ? error : xddx_current->fault ? BadImplementation : Success;
 }

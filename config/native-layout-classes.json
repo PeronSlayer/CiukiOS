@@ -32109,7 +32109,47 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["f813428f7ce6f662b4061814063e4118e9c8ba6fe05fc3735c8cd8e3a0db23e8", [191]],
-         ["426751910ded9528c63359981b27314768d9a68e543a74008f8e4ee419b99309", [192]]
+         ["426751910ded9528c63359981b27314768d9a68e543a74008f8e4ee419b99309", [192]],
+         ["cd09fa459935d596b648dc405409d430d56c3b6bca6df78a4ed65ab53e4dab79", [210]],
+         ["7bee5ff1157a34233b674c5a52c6d956b334563d3817abe05ce6e7b6ee179632", [296]]
+       ]}
+    ],
+    "src/kernel/drivers/video/i810/mesa_module.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["09eaa220f2fa484b6547f1593d22069979e6c648dedcf46515fcfa419a8fbbd7", [98]],
+         ["ca4bbbe2374caea089e8e828ab3bb1ba0bb312994e5cd80652653dc3bb202c1d", [105, 118]],
+         ["351d3929d7bd053d825f6b292dc24c037ae447eae735cffaf8be9851a30a68b3", [109]],
+         ["fe4d9e451f34268fa5608f27ccf5384960caab506ae20b034681c1dfeeaa79f4", [110]],
+         ["1586fc461933079845e0026c4d309dc273b2bd6b28cf7e8a97c0666a2babd7b7", [132]],
+         ["1ddb2819f2e4c8fa1cfa3808bc724cf8083f9827a53027ef0bdd17f4d51fc086", [136]]
+       ]}
+    ],
+    "src/kernel/drivers/video/i810/mesa_module.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["ea997c3a1e076dc32a4bb3e44d898bc87ce9a0cacef3ea37733768ffee42f327", [23]],
+         ["eb62efbdabff7a6b0a4a7236f0f02183ef4e24cdd698ed8bc67cb480b78eb7b5", [25]]
+       ]}
+    ],
+    "src/kernel/drivers/video/intel2d/i915/i915_port.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["46aee7b2ddc6d831094592355f1bbd3c480186bd26897beebd3b45e3e62d11e2", [439]]
+       ]}
+    ],
+    "src/kernel/drivers/video/intel2d/i915_kms.inc": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["0b3283f446beb15927e0af6526e9f99caa85f684f2bb22691a68c781bcfaecf4", [436]]
+       ]}
+    ],
+    "src/kernel/drivers/video/intel2d/i915_uxa.inc": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["c1f8c217ab13d5d183215827280198e5c1c8590d3863e0f0a211f3779c15431a", [5]],
+         ["933abc5051f814989656c666d0d6b1a7fe558fdce45df491acefdce663341e5d", [19]],
+         ["5336a0662c0a20b69e26fe97a05e0d48607a6653ad26961ecef0fcff5be0e7e9", [406]]
        ]}
     ],
     "src/kernel/drivers/video/intel2d/driver.c": [
@@ -32158,7 +32198,7 @@
          ["45c734a294dec2066f671f57b5cdb0de2b366ae3fe5a7ab1b7ff1fec959230d0", [492]],
          ["cb61b40476ec7ff2a6768cd0f0fdaf7d032e257a883f1247ea3ab04d73d2f1e3", [494]],
          ["238e8fd48886dea55dc11fd7f1969de6bdc619ce6fcba519c1f08cbc53ccdb3f", [496]],
-         ["58fe9ee1a2ce5b5abf62a7ba4082edbfd795762ff538b7dd4cbf51fb4353070e", [1118, 1131]]
+         ["f557759861ddb2d957dfced36f7b2090e666b2bece124d9ce6a25ba4db3aa8cd", [1126, 1140]]
        ]}
     ],
     "src/kernel/drivers/video/intel2d/i915_platform.c": [

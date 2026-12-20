@@ -195,16 +195,63 @@ uint32_t i810_mesa_reply_bytes(uint32_t command,const void *record,uint32_t byte
 
 #ifndef CIUKI_MESA_VERIFIER_ONLY
 #include "i8103d.h"
+#include "mesa_module.h"
 struct client {
     struct render3d_service *service;
     struct i8103d_device *device;
     struct i810_mesa_config config;
     struct i810_mesa *drm;
+    /* fx-intelops round 4 item 3: a client of the live i810 DRM module (the
+     * X DRI1 master's transaction, mesa_module.h); NULL on the owner path. */
+    struct i810_mesa_module *module;
 };
+/* Linux's model (lead decision, round 4): while the X DRI1 server holds the
+ * module, a Mesa client is a DRM file of it; the copied-state owner path
+ * below serves the native desktop otherwise. */
+static int module_open(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,struct ciuki_drm_info *info,void **out) {
+    struct i810_mesa_module *module=NULL;struct i810_mesa_module_screen m;
+    int e=i810_mesa_module_open(&module,&m);if(e)return e;
+    if(a->format!=16 || a->levels!=16 || a->width>m.width || a->height>m.height) {
+        (void)i810_mesa_module_close(module);return -EOPNOTSUPP;
+    }
+    *info=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=4,.chipset=m.chipset,.generation=s->generation,
+        .width=a->width,.height=a->height,.color_bits=16,.depth_bits=16,.heap_first=0,.heap_bytes=m.texture+m.texture_bytes,
+        .front=m.front,.back=m.back,.depth=m.depth,.color_pitch=m.pitch,.depth_pitch=m.pitch,
+        .texture=m.texture,.texture_bytes=m.texture_bytes,.aperture_pitch=m.pitch};
+    *out=NULL;
+    if(a->kind==CIUKI_DRM_QUERY)return i810_mesa_module_close(module);
+    struct client *c=s->host.alloc(s->host.ctx,sizeof(*c));
+    if(!c){(void)i810_mesa_module_close(module);return -ENOMEM;}
+    memset(c,0,sizeof(*c));c->service=s;c->module=module;
+    c->config=(struct i810_mesa_config){.chipset=m.chipset,.width=a->width,.height=a->height,.pitch=m.pitch,
+        .front=m.front,.back=m.back,.depth=m.depth,.texture=m.texture,.texture_bytes=m.texture_bytes};
+    *out=c;return 0;
+}
+/* A plane's bytes, row by row (at counts packed 16-bit pixels, as the owner path). */
+static int module_transfer(struct client *m,uint32_t plane,uint32_t at,void *data,uint32_t bytes,bool write) {
+    const struct i810_mesa_config *c=&m->config;
+    if(!data || !bytes || (bytes|at)&1u || bytes>65536)return -EINVAL;
+    if(plane==CIUKI_DRM_TEXTURE) {
+        if(at>c->texture_bytes || bytes>c->texture_bytes-at)return -EINVAL;
+        return i810_mesa_module_access(m->module,c->texture+at,data,bytes,write);
+    }
+    if(plane<CIUKI_DRM_FRONT || plane>CIUKI_DRM_DEPTH)return -EINVAL;
+    uint32_t base=plane==CIUKI_DRM_FRONT?c->front:plane==CIUKI_DRM_BACK?c->back:c->depth,row=c->width*2,total=row*c->height;
+    if(at>total || bytes>total-at)return -EINVAL;
+    for(uint32_t n=0;n<bytes;) {
+        uint32_t x=(at+n)%row,y=(at+n)/row,span=row-x<bytes-n?row-x:bytes-n;
+        int e=i810_mesa_module_access(m->module,base+y*c->pitch+x,(unsigned char *)data+n,span,write);
+        if(e)return e;
+        n+=span;
+    }
+    return 0;
+}
 static void *client_alloc(void *ctx,size_t n) { struct client *c=ctx;return c->service->host.alloc(c->service->host.ctx,n); }
 static void client_free(void *ctx,void *p) { struct client *c=ctx;c->service->host.free(c->service->host.ctx,p); }
 static int client_submit(void *ctx,const uint32_t *p,unsigned n) { return i8103d_mesa_submit(((struct client *)ctx)->device,p,n); }
 static int open(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,struct ciuki_drm_info *info,void **out) {
+    int module=module_open(s,a,info,out);
+    if(module!=-ENODEV)return module;
     struct i8103d_device *d=s->device;
     if(!d || !d->qualified || d->lost || d->refused || a->format!=16 || a->levels!=16 || a->width>d->width || a->height>d->height)return -EOPNOTSUPP;
     struct i810_mesa_config config={.chipset=d->heap.device_id,.width=a->width,.height=a->height,.heap_first=s->heap_first,.heap_bytes=s->heap_end-s->heap_first};
@@ -227,19 +274,32 @@ static int open(struct render3d_service *s,const struct ciuki_w32_render3d_args 
 }
 static int close(void *ctx) {
     struct client *m=ctx;if(!m)return 0;
+    if(m->module) {
+        int e=i810_mesa_module_close(m->module);if(e)return e;
+        struct render3d_service *s=m->service;s->host.free(s->host.ctx,m);return 0;
+    }
     if(m->service->busy || m->service->queued)return -EBUSY;
     int e=i8103d_mesa_guards(m->device,&m->config,false);if(e)return e;
     struct render3d_service *s=m->service;i810_mesa_destroy(m->drm);s->host.free(s->host.ctx,m);return 0;
 }
 static int control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes) {
-    return i810_mesa_control(((struct client *)ctx)->drm,a->resource,data,bytes);
+    struct client *m=ctx;
+    if(m->module)return i810_mesa_module_control(m->module,a->resource,data,bytes);
+    return i810_mesa_control(m->drm,a->resource,data,bytes);
 }
 static int transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_t bytes,bool write) {
-    struct client *m=ctx;return i8103d_mesa_transfer(m->device,&m->config,plane,at,data,bytes,write);
+    struct client *m=ctx;
+    if(m->module)return module_transfer(m,plane,at,data,bytes,write);
+    return i8103d_mesa_transfer(m->device,&m->config,plane,at,data,bytes,write);
 }
-static int present(void *ctx,const struct fb_device *fb) { struct client *m=ctx;return i8103d_mesa_present(m->device,&m->config,fb); }
+/* A module client presents with I810_SWAP/I810_FLIP into the X server's
+ * front buffer (its DRI1 drawable); the desktop's scanout is not its. */
+static int present(void *ctx,const struct fb_device *fb) {
+    struct client *m=ctx;if(m->module)return -EOPNOTSUPP;return i8103d_mesa_present(m->device,&m->config,fb);
+}
 static int present_plane(void *ctx,const struct fb_device *fb,uint32_t plane) {
-    struct client *m=ctx;return i8103d_mesa_present_plane(m->device,&m->config,fb,plane);
+    struct client *m=ctx;if(m->module)return -EOPNOTSUPP;
+    return i8103d_mesa_present_plane(m->device,&m->config,fb,plane);
 }
 /* fx-gpuhist round 24 (lead decision 4): PRESENT_WINDOW of a window
  * drawable's client (drm.c drm_present_window, boxes placed and clipped by
@@ -253,6 +313,7 @@ static int present_plane(void *ctx,const struct fb_device *fb,uint32_t plane) {
  * owner's (i8103d_fault), as for present. */
 static int present_window(void *ctx,const struct fb_device *fb,uint32_t plane,const struct render3d_window *w) {
     struct client *m=ctx;
+    if(m->module)return -EOPNOTSUPP;
     if(plane!=CIUKI_DRM_FRONT && plane!=CIUKI_DRM_BACK)return -EINVAL;
     if(!fb || drm_window_boxes_check(w,fb,m->config.width,m->config.height))return -EINVAL;
     uint32_t rect[R3D_WINDOW_BOXES][6];

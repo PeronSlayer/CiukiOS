@@ -20,6 +20,7 @@ struct task *g_current=&native_caller;
 static uint32_t native_cpu_flags=0x200;
 uint32_t ldn_test_irq_save(void) { uint32_t f=native_cpu_flags;native_cpu_flags=0;return f; }
 void ldn_test_irq_restore(uint32_t f) { native_cpu_flags=f; }
+#ifndef I915_OWNER_UXA
 uint32_t ldn_test_cr2(void) { CHECK(false);return 0; }
 /* This fixture tests production owner/scope installation without touching
  * a BO. i915_native_vm_test exercises the real fault mapper separately. */
@@ -28,6 +29,14 @@ int vmm_alias_insert(struct vmm_alias *v,uint32_t i,uint32_t p,int c,bool r,bool
 { (void)v;(void)i;(void)p;(void)c;(void)r;(void)w;CHECK(false);return -ENODEV; }
 void vmm_alias_revoke(struct vmm_alias *v,uint32_t i,uint32_t n) { (void)v;(void)i;(void)n;CHECK(false); }
 int vmm_alias_release(struct vmm_alias *v) { (void)v;CHECK(false);return -ENODEV; }
+#else
+/* fx-intelops round 4 (tests/host/i915_uxa_owner_test.c): the UXA scenarios
+ * run xf86-video-intel on this owner with the real kernel fault mapper; that
+ * file supplies the CPU PTE transport and the scenario. */
+struct pci_func;
+static int uxa_scenario(const char *scenario,struct linuxdrm_device *dev,const struct pci_func *pci);
+int uxa_host_fault_install(void);
+#endif
 const struct render3d_backend *render3d_intel_i915_backend(void);
 
 static struct intel_engine owner_engine;
@@ -148,8 +157,13 @@ int intel2d_i915_display_lease(bool acquire)
 int intel2d_i915_firmware_ports(bool release) { CHECK(lent);ports_free=release;return 0; }
 uint8_t intel2d_i915_port_read(uint16_t port) { CHECK(lent && !ports_free);return dm_port_read(NULL,port); }
 void intel2d_i915_port_write(uint16_t port,uint8_t value) { CHECK(lent && !ports_free);dm_port_write(NULL,port,value); }
+#ifndef I915_OWNER_CLIENT_MAPS
+/* fx-intelops round 4: a harness whose render client maps GTT pages
+ * (I915_OWNER_CLIENT_MAPS, tests/host/mesa_i915_uxa_wgl_owner.c) takes
+ * these and the owner's client-map hooks from i915_aperture_host.h. */
 const void *intel2d_i915_aperture_map(uint32_t off,uint32_t bytes) { return model_aperture_map(NULL,off,bytes); }
 void intel2d_i915_aperture_unmap(const void *p,uint32_t bytes) { model_aperture_unmap(NULL,p,bytes); }
+#endif
 int linuxdrm_kernel_init(void)
 {
     if (no_revoke) { struct linuxdrm_platform p=PLATFORM;p.unmap=NULL;return linuxdrm_init(&p); }
@@ -167,14 +181,41 @@ static void owner_revoke(void *ctx,void *cookie,uint32_t first,uint32_t count)
 { (void)ctx;CHECK(cookie==client_map && !first && count==1);installed_frame=0;client_revokes++; }
 static int owner_unmap(void *ctx,void *cookie)
 { (void)ctx;CHECK(cookie==client_map);linuxdrm_ciuki_map_released(client_map);client_map=NULL;installed_frame=0;return 0; }
+#ifndef I915_OWNER_CLIENT_MAPS
 void linuxdrm_kernel_owner_hooks(struct linuxdrm_ciuki_owner *o)
 {
     model_revoke_hook=linuxdrm_ciuki_revoke;
     o->map_client=owner_map;o->revoke_client=owner_revoke;o->unmap_client=owner_unmap;
 }
+#endif
 uint32_t pmm_total_usable(void) { return RAM_PAGES; }
+/* fx-intelops round 4: the kernel services of the provider's X server
+ * (intel2d/i915_uxa.inc): the heap (counted, balanced at the end of the
+ * UXA scenarios), the PIT ticks (hosted ktime_ticks reads g_ticks), the
+ * task sleep (the model's clock advances with it) and the log text. */
+volatile uint64_t g_ticks;
+static unsigned kheap_live;
+void *(kmalloc)(size_t size) { void *p=malloc(size ? size : 1); if (p) kheap_live++; return p; }
+void kfree(void *p) { if (!p) return; CHECK(kheap_live); kheap_live--; free(p); }
+void task_sleep_ms(uint32_t ms) { g_ticks+=ms; delay_us(NULL,ms*1000u); }
+int kvsnprintf(char *buf,size_t size,const char *fmt,va_list ap) { return vsnprintf(buf,size,fmt,ap); }
+/* The kernel log. The UXA scenarios read it as the server's log: an
+ * X_ERROR message ("(EE)", xf86DrvMsg through i915_uxa.inc sv_log) counts
+ * (the hardware cursor, the glyph caches and every optional ScreenInit
+ * facility report their failure only there), and the provider's own
+ * records ("[display] i915 uxa ...") are kept for the scenario's checks. */
+static unsigned klog_x_errors __attribute__((unused));   /* read by the UXA scenarios only */
+static char klog_last_uxa[256];
 void klog(const char *fmt,...)
-{ if(getenv("I915_PORT_VERBOSE")){ va_list ap;va_start(ap,fmt);vfprintf(stderr,fmt,ap);fputc('\n',stderr);va_end(ap); } }
+{
+    char line[512];
+    va_list ap; va_start(ap,fmt); vsnprintf(line,sizeof(line),fmt,ap); va_end(ap);
+    if (strstr(line,"(EE)")) { klog_x_errors++; fprintf(stderr,"klog X error: %s\n",line); }
+    if (strstr(line,"[display] i915 uxa refused ")) klog_x_errors++;   /* the KMS server touches no register */
+    if (!strncmp(line,"[display] i915 uxa ",19) && strncmp(line,"[display] i915 uxa server: ",27))
+        snprintf(klog_last_uxa,sizeof(klog_last_uxa),"%s",line);
+    if (getenv("I915_PORT_VERBOSE")) fprintf(stderr,"%s\n",line);
+}
 void render3d_init(struct render3d_service *s,const struct render3d_host *h,uint32_t generation,
     const struct render3d_backend *b,void *device,struct render3d_extent heap)
 { (void)heap; s->host=*h;s->generation=generation;s->backend=b;s->device=device;s->admission=true; }
@@ -225,8 +266,9 @@ int main(int argc,char **argv)
     model_memory_alloc();
     /* The layer's boot-lifetime allocations (linuxdrm_init) before the
      * model's counters start: these scenarios check the teardown's balance. */
-    if (!strncmp(scenario,"native-ddx",10) || !strcmp(scenario,"owner-stop-client")) model_platform_init();
-    bool gpu_gen2=!strcmp(scenario,"gpu-error-gen2");
+    if (!strncmp(scenario,"native-ddx",10) || !strcmp(scenario,"owner-stop-client") || !strncmp(scenario,"uxa",3))
+        model_platform_init();
+    bool gpu_gen2=!strcmp(scenario,"gpu-error-gen2") || !strcmp(scenario,"uxa-gen2") || !strcmp(scenario,"uxa-wgl-gen2");
     bool gpu_failure=!strcmp(scenario,"gpu-error-failure");
     model_reset(gpu_gen2 ? 0x3582 : 0x27a2,gpu_gen2 ? 0x3580 : 0x27a0,!gpu_gen2);
     if (!gpu_gen2) M.ifpaddr=IFP_BUS|1u;
@@ -241,6 +283,12 @@ int main(int argc,char **argv)
         WINDOW_BUS+RAM_PAGES*4096u,ENTRIES,M.device));
     CHECK(!intel_engine_start(&owner_engine));
     struct pci_func pci={.vendor=0x8086,.device=M.device};
+#ifdef I915_OWNER_UXA
+    /* The IGD's function, 00:02.0: the DDX's busid. The bind starts the
+     * provider's X server, whose lazy BO aliases fault from its first
+     * CPU access: the #PF path is installed before it. */
+    if (!strncmp(scenario,"uxa",3)) { pci.dev=2; CHECK(!uxa_host_fault_install()); }
+#endif
     if (!strcmp(scenario,"owner-stop-client")) {
         /* fx-intelops round 2 addendum (the lead, 2026-12-19 17:20): no KMS
          * provider (no intel_i915_bind): a render client's OPEN loads the
@@ -304,6 +352,9 @@ int main(int argc,char **argv)
     CHECK(provider && lent && can_draw && markers==11 && !takebacks && publishes && changes_seen);
     CHECK(!intel_i915_probe(owner_fb.generation) && linuxdrm_bound() && !takebacks);
     struct linuxdrm_device *dev=linuxdrm_bound();CHECK(dev);
+#ifdef I915_OWNER_UXA
+    if (!strncmp(scenario,"uxa",3)) return uxa_scenario(scenario,dev,&pci);
+#endif
     if (!strncmp(scenario,"native-kernel",13)) {
         struct xddx_services services={0};
         CHECK(!intel_i915_ddx_services(&services,NULL) && services.drm && services.drm_ctx);

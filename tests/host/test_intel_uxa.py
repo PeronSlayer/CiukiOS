@@ -45,6 +45,95 @@ def names(obj, *options):
     return {line.split()[-1] for line in out.splitlines() if line.strip()}
 
 
+def owner_composition(fixture):
+    """The UXA composition (the driver, its port glue, libdrm-intel, the
+    fb/mi layer) with the one server and pixman 0.46.4, the production
+    i915 owner's units with `fixture` (the scenario's units), and the Linux
+    v6.1.100 module on the shared layer (test_i915_port.py kernel_side,
+    i686, ASan/UBSan), compiled at most two at a time. Returns the folder,
+    the X objects, the owner objects, the module, the layer library, and
+    the kernel side's compile and link flags."""
+    import importlib.util
+    os.environ['I915_JOBS'] = str(max(1, min(2, int(os.environ.get('I915_JOBS', '2')))))
+    spec = importlib.util.spec_from_file_location('i915_port_uxa', ROOT / 'tests/host/test_i915_port.py')
+    port = importlib.util.module_from_spec(spec); spec.loader.exec_module(port)
+    TP = runpy.run_path(str(ROOT / 'tests/host/test_xddx_pixman.py'))
+    out = ROOT / 'build/host/intel-uxa-owner'
+    module, library, common, link = port.kernel_side('address,undefined', out / 'port', m32=True)
+    x86 = ['-m32', '-O1', '-g', '-ffp-contract=off', '-ffunction-sections', '-fdata-sections']
+    asan = ['-fsanitize=address', '-fno-omit-frame-pointer']
+    headers = max(p.stat().st_mtime for d in (VIDEO / 'xddx/include', VIDEO / 'xddx/gen', VIDEO / 'intelddx',
+                                                 ROOT / 'third_party/xorg-server-headers/ciuki',
+                                                 ROOT / 'third_party/xf86-video-intel-2.21.15/ciuki')
+                  for p in d.rglob('*') if p.is_file() and p.suffix in ('.h', '.inc', '.c'))
+    jobs, objects = [], []
+    # pixman 0.46.4's kernel profile (xddx/build.py server_library_units:
+    # the library units, the platform glue and the Render bridge).
+    for i, (src, args) in enumerate(X['server_library_units'](32768, out / 'pixman')):
+        obj = out / 'pixman' / 'lib' / f'{i:03d}-{src.stem}.o'
+        pixman_unit = 'xddx' not in src.parts
+        san = [*SAN, *TP['LIBRARY_SANITIZER_EXEMPTIONS'], *TP['UNIT_SANITIZER_EXEMPTIONS'].get(src.name, [])] \
+            if pixman_unit else SAN
+        jobs.append((src, obj, ['clang', *x86, *san, '-ffreestanding', *args, '-c', src, '-o', obj]))
+        objects.append(obj)
+    for i, src in enumerate(X['server_sources']()):
+        obj = out / 'server' / f'{i:03d}-{src.stem}.o'
+        upstream = bool({'gen', 'upstream', 'xorg-server-headers', 'newlib-xddx-math'} & set(src.parts))
+        san = asan if upstream and src.name not in ('native_regions.c', 'native_region16.c',
+                                                     'native_xvclip.c') else SAN
+        jobs.append((src, obj, ['clang', *x86, *san, '-ffreestanding', *X['server_flags'](32768),
+                                *X['server_includes'](), '-c', src, '-o', obj]))
+        objects.append(obj)
+    # The X side compiles freestanding with the server's C library
+    # subset, as in the kernel: the driver's config.h maps its C library
+    # onto that subset (which defers to the system's headers in a hosted
+    # unit), and the X records the driver and the server share keep one
+    # layout.
+    for i, src in enumerate(U['composition_sources']()):
+        obj = out / 'uxa' / f'{i:03d}-{src.stem}.o'
+        upstream = 'third_party' in src.parts
+        jobs.append((src, obj, ['clang', *x86, *(asan if upstream else SAN), '-ffreestanding',
+                                *U['unit_arguments'](src, 32768, out / 'uxa-pixman'), '-c', src, '-o', obj]))
+        objects.append(obj)
+    owner_objects = set()
+    kernel = ['clang', *common, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
+              '-Wno-unused-function', '-ffunction-sections', '-fdata-sections', '-D__user=', '-I', ROOT,
+              '-I', ROOT / 'src/kernel/include', '-I', port.LINUX / 'include/uapi']
+    for rel in (*fixture, 'tests/host/i915_uxa_fault_host.c', 'tests/host/i915_admission_stubs.c',
+                'src/kernel/drivers/video/intel2d/engine.c', 'src/kernel/drivers/video/intel2d/i915_platform.c',
+                'src/kernel/drivers/video/linuxdrm/adapter.c', 'src/kernel/drivers/video/linuxdrm/native_ddx.c',
+                'src/kernel/drivers/video/linuxdrm/native_vm_kernel.c', 'src/kernel/drivers/video/drm/drm.c',
+                'tests/host/display_driver_stubs.c'):
+        src = ROOT / rel
+        obj = out / 'owner' / (src.stem + '.o')
+        jobs.append((src, obj, [*kernel, '-c', src, '-o', obj]))
+        objects.append(obj)
+        owner_objects.add(obj)
+    fixture_mtime = max(p.stat().st_mtime for pattern in ('i915_*.[ch]', 'mesa_i915_uxa_wgl*.[ch]')
+                        for p in (ROOT / 'tests/host').glob(pattern))
+    # The owner units include the platform's .inc files and the port's,
+    # the shared layer's and the kernel's headers.
+    owner_headers = max(p.stat().st_mtime for d in (VIDEO / 'intel2d', VIDEO / 'linuxdrm', VIDEO / 'drm',
+                                                       ROOT / 'src/kernel/include')
+                        for p in d.rglob('*') if p.is_file() and p.suffix in ('.h', '.inc'))
+
+    def one(job):
+        src, obj, cmd = job
+        stamp = obj.with_suffix('.cmd')
+        deps = max(Path(src).stat().st_mtime, headers, fixture_mtime, owner_headers if obj in owner_objects else 0)
+        if obj.is_file() and stamp.is_file() and stamp.read_text() == repr(cmd) and obj.stat().st_mtime >= deps:
+            return
+        obj.parent.mkdir(parents=True, exist_ok=True)
+        r = subprocess.run([str(c) for c in cmd], capture_output=True, text=True, timeout=900)
+        if r.returncode:
+            raise RuntimeError(f'compile failed: {src}\n{r.stderr[-6000:]}')
+        stamp.write_text(repr(cmd))
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(one, jobs))
+    x_objects = [o for o in objects if o not in owner_objects]
+    return out, port, x_objects, [o for o in objects if o in owner_objects], module, library, common, link
+
+
 class IntelUxaComposition(unittest.TestCase):
     def test_compile_and_server_gap(self):
         folder = ROOT / 'build/host'; folder.mkdir(parents=True, exist_ok=True)
@@ -186,6 +275,125 @@ class IntelUxaComposition(unittest.TestCase):
         self.assertEqual(code, 0, data)
         print(data.strip().splitlines()[-1])
 
+    def test_owner_on_i915(self):
+        """fx-intelops round 4: tests/host/i915_uxa_owner_test.c, the
+        composition (the driver, its port glue, libdrm-intel, the fb/mi
+        layer) with the one server and pixman 0.46.4, on the production
+        i915 owner (intel2d/i915_platform.c with its persistent KMS
+        provider, linuxdrm/native_ddx.c and the kernel's lazy alias mapper
+        native_vm_kernel.c) and the Linux v6.1.100 module on the shared
+        layer (test_i915_port.py kernel_side, i686), on the 945GM and 855GM
+        models. -m32 (the kernel's ILP32: the server, pixman and UXA keep
+        their i686 layouts), ASan/UBSan (the pinned upstream units ASan
+        only, as test_xddx_render.py), at most two compiles at a time."""
+        out, port, x_objects, owner_objects, module, library, common, link = owner_composition(
+            ('tests/host/i915_uxa_owner_test.c',))
+        objects = [*x_objects, *owner_objects]
+        binary = out / 'i915_uxa_owner_test'
+        run(['clang', *link, *objects, module, library, '-pthread', '-lm',
+             '-Wl,--gc-sections,--wrap=i915_port_console_retire,--wrap=i915_port_create,--wrap=linuxdrm_ciuki_register',
+             '-o', binary])
+        env = dict(os.environ, ASAN_OPTIONS='detect_leaks=1:handle_segv=0:allow_user_segv_handler=1',
+                   UBSAN_OPTIONS='print_stacktrace=1:halt_on_error=1')
+        for scenario in ('uxa-gen3', 'uxa-gen2'):
+            log = out / f'{scenario}.log'
+            with open(log, 'wb') as handle:
+                code = subprocess.run([str(binary), scenario], stdout=handle, stderr=subprocess.STDOUT, env=env,
+                                      timeout=600).returncode
+            data = log.read_bytes()[-TAIL:].decode('utf-8', 'replace')
+            self.assertEqual(code, 0, data)
+            print(data.strip().splitlines()[-1], flush=True)
+
+
+    def test_mesa_wgl_on_uxa(self):
+        """fx-intelops round 4 (item 2): a Win32 GL process on the owner's X
+        server (tests/host/mesa_i915_uxa_wgl_owner.c, the kernel half on
+        i915_uxa_owner_test.c's fixture, and mesa_i915_uxa_wgl_client.c,
+        the process half of tests/host/mesa_i915_wgl_kernel_test.c): the
+        production WGL front end, sdk/mesa/device.c, the complete Mesa 7.11.2
+        classic i915 driver with libdrm 2.4.33 through the i915 wire, the
+        transport's copies, drm.c and the layer's adapter, the platform with
+        xf86-video-intel 2.21.15 UXA as DRM master on the Linux v6.1.100
+        module, on the 855GM model (gen2: the family's classic driver,
+        opengl32 module.h GL_MODULE_FAMILY_I915_CLASSIC). i686 throughout.
+        On CiukiOS the server lives in INTEL.CKM and Mesa in the process,
+        two address spaces: here one host process, so the X side (server,
+        pixman, UXA, libdrm 2.4.110 and libdrm-intel) is linked first into
+        one relocatable object that exports only what the owner's units
+        import (Mesa's libdrm 2.4.33 defines 78 of the same names). Mesa and
+        the client units carry UBSan (as the WGL test), the kernel half
+        ASan/UBSan; the heap, aliases and model allocations are balanced by
+        the fixture's own counts (LSan off: Mesa's process lifetime state)."""
+        out, port, x_objects, owner_objects, module, library, common, link = owner_composition(
+            ('tests/host/mesa_i915_uxa_wgl_owner.c', 'tests/host/i915_aperture_host.c'))
+        mesa = runpy.run_path(str(ROOT / 'sdk/mesa/build.py'))
+        tiny = runpy.run_path(str(ROOT / 'sdk/libgl/build.py'))
+        sys.path.insert(0, str(ROOT))
+        from scripts.win32 import gdi32
+        i686 = ['-m32', '-march=pentiumpro', '-mno-sse', '-mno-sse2', '-mno-mmx', '-mfpmath=387', '-fno-builtin',
+                '-fno-jump-tables']
+        shared = ROOT / 'build/host/mesa-x86asm/wgl'      # test_mesa_i915_wgl_kernel.py's i686 libraries
+        lib = mesa['build'](shared / 'mesa', extra_flags=i686, x86_asm=True)
+        small = tiny['build_tinygl'](shared / 'tinygl', flags=tiny['host_flags'](False) + i686)
+        wgl = out / 'wgl'
+        wgl.mkdir(parents=True, exist_ok=True)
+        # The X side as one module: every definition local but the owner's imports.
+        combined, local, keep = wgl / 'x-side.o', wgl / 'x-side-local.o', wgl / 'x-side.keep'
+        run(['ld.lld', '-m', 'elf_i386', '-r', '-o', combined, *x_objects])
+        imported = set()
+        for obj in (*owner_objects, module, library):
+            imported |= names(obj, '--undefined-only')
+        defined = names(combined, '--defined-only', '--extern-only')
+        # ASan's ELF globals registration flag (___asan_globals_registered,
+        # weak and shared by every instrumented object) stays one symbol:
+        # a local copy would register and unregister the globals twice.
+        exported = sorted((defined & imported) | {n for n in defined if n.startswith(('___asan', '__asan'))})
+        keep.write_text('\n'.join(exported) + '\n')
+        run(['llvm-objcopy', f'--keep-global-symbols={keep}', combined, local])
+        flags = ['-std=gnu11', '-O1', '-g', '-D_GNU_SOURCE', '-D__user=', '-DW32_HOST_MODEL', '-DCIUKI_MESA_HOST',
+                 '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-unused-parameter',
+                 '-fsanitize=undefined', '-fno-sanitize-recover=undefined', *i686,
+                 '-I' + str(ROOT), '-I' + str(ROOT / 'src/kernel/include'), '-I' + str(ROOT / 'sdk/win32/include'),
+                 '-I' + str(ROOT / 'sdk/libgl/vendor/include'), '-I' + str(ROOT / 'sdk/mesa'),
+                 '-I' + str(ROOT / 'tests/host')]
+        units = [ROOT / 'tests/host/mesa_i915_uxa_wgl_client.c', *sorted((ROOT / 'sdk/win32/opengl32').glob('*.c')),
+                 *[ROOT / 'sdk/win32/gdi32' / n for n in gdi32.SOURCES if n not in ('compiler.c', 'compiler.S')],
+                 ROOT / 'sdk/win32/services/bytes.c', ROOT / 'tests/host/win32/gdi32/support.c',
+                 ROOT / 'tests/host/win32/no_environment.c', ROOT / 'sdk/libgl/software/renderer.c']
+        headers = max(p.stat().st_mtime for d in (ROOT / 'sdk/win32', ROOT / 'sdk/mesa', ROOT / 'tests/host',
+                                                     ROOT / 'src/kernel/include', VIDEO / 'drm')
+                      for p in d.rglob('*.h'))
+
+        def client(job):
+            index, src = job
+            obj = wgl / 'client' / f'{index:03d}-{src.stem}.o'
+            stamp, cmd = obj.with_suffix('.cmd'), ['clang', *flags, '-c', str(src), '-o', str(obj)]
+            if not (obj.is_file() and stamp.is_file() and stamp.read_text() == repr(cmd) and
+                    obj.stat().st_mtime >= max(src.stat().st_mtime, headers)):
+                obj.parent.mkdir(parents=True, exist_ok=True)
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
+                if r.returncode:
+                    raise RuntimeError(f'compile failed: {src}\n{r.stderr[-6000:]}')
+                stamp.write_text(repr(cmd))
+            return obj
+        with ThreadPoolExecutor(2) as pool:
+            client_objects = list(pool.map(client, enumerate(units)))
+        binary = wgl / 'mesa_i915_uxa_wgl'
+        run(['clang', *link, *owner_objects, local, *client_objects, module, library, lib, small, '-pthread', '-lm',
+             '-Wl,-z,notext',
+             '-Wl,--gc-sections,--wrap=i915_port_console_retire,--wrap=i915_port_create,--wrap=linuxdrm_ciuki_register',
+             '-o', binary])
+        env = dict(os.environ, ASAN_OPTIONS='detect_leaks=0:handle_segv=0:allow_user_segv_handler=1',
+                   UBSAN_OPTIONS='print_stacktrace=1:halt_on_error=1')
+        for scenario in ('uxa-wgl-gen2',):
+            log = wgl / f'{scenario}.log'
+            with open(log, 'wb') as handle:
+                code = subprocess.run([str(binary), scenario], stdout=handle, stderr=subprocess.STDOUT, env=env,
+                                      timeout=600).returncode
+            data = log.read_bytes()[-TAIL:].decode('utf-8', 'replace')
+            self.assertEqual(code, 0, data)
+            self.assertIn(f'PASS {scenario} ', data)
+            print('\n'.join(l for l in data.strip().splitlines() if 'PASS' in l), flush=True)
 
 if __name__ == '__main__':
     unittest.main()

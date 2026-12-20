@@ -22,9 +22,10 @@ static struct xddx_native_cursor *find_cursor(ScrnInfoPtr scrn)
     while (p && p->scrn != scrn) p = p->next;
     return p;
 }
-static Bool cursor_ready(ScrnInfoPtr scrn, Bool argb)
+/* The screen's CRTC cursor configuration (hooks, rotation, frame). */
+static Bool cursor_config_ready(ScrnInfoPtr scrn, Bool argb)
 {
-    if (!xddx_current || xddx_current->fault || !scrn || !scrn->vtSema ||
+    if (!xddx_current || xddx_current->fault || !scrn ||
         !scrn->privates || xf86CrtcConfigPrivateIndex < 0 ||
         xf86CrtcConfigPrivateIndex >= XDDX_SCRN_PRIVATES) return FALSE;
     xf86CrtcConfigPtr cfg = XF86_CRTC_CONFIG_PTR(scrn);
@@ -43,6 +44,11 @@ static Bool cursor_ready(ScrnInfoPtr scrn, Bool argb)
             (f->load_cursor_image && !f->set_cursor_colors) || (argb && !f->load_cursor_argb)) return FALSE;
     }
     return TRUE;
+}
+/* The hardware is the driver's only while it holds the VT. */
+static Bool cursor_ready(ScrnInfoPtr scrn, Bool argb)
+{
+    return scrn && scrn->vtSema && cursor_config_ready(scrn, argb);
 }
 static CARD8 *xddx_saved_cursor_mono(ScrnInfoPtr scrn)
 {
@@ -253,7 +259,12 @@ Bool xf86_cursors_init(ScreenPtr screen, int width, int height, int flags)
 {
     if (!screen || screen->myNum < 0 || screen->myNum >= MAXSCREENS || (width != 32 && width != 64) || height != width) return FALSE;
     ScrnInfoPtr scrn = xf86Screens[screen->myNum];
-    if (!cursor_ready(scrn, !!(flags & HARDWARE_CURSOR_ARGB)) || find_cursor(scrn)) return FALSE;
+    /* xorg-server 1.7.7 xf86Cursors.c xf86_cursors_init allocates and
+     * registers only, touching no CRTC: a driver may call it from
+     * ScreenInit before it holds the VT (xf86-video-intel 2.21.15
+     * I830ScreenInit sets vtSema just before I830EnterVT; Xorg's InitOutput
+     * sets it after ScreenInit). Every hardware hook below still needs it. */
+    if (!cursor_config_ready(scrn, !!(flags & HARDWARE_CURSOR_ARGB)) || find_cursor(scrn)) return FALSE;
     xf86CrtcConfigPtr cfg = XF86_CRTC_CONFIG_PTR(scrn);
     if (cfg->cursor_info || cfg->cursor_image) return FALSE;
     struct xddx_native_cursor *s = xcalloc(1, sizeof(*s));

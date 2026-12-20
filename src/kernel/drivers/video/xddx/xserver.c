@@ -593,6 +593,8 @@ __attribute__((weak)) bool xddx_virtual_from_mode(void)
 { bool (*h)(void) = XDDX_HOOK(virtual_from_mode); return h ? h() : false; }
 __attribute__((weak)) bool xddx_individual_modes(void)
 { bool (*h)(void) = XDDX_HOOK(individual_modes); return h ? h() : false; }
+__attribute__((weak)) bool xddx_single_configuration(void)
+{ bool (*h)(void) = XDDX_HOOK(single_configuration); return h ? h() : false; }
 __attribute__((weak)) const struct xddx_wait *xddx_indexed_wait(unsigned long port, unsigned width)
 { const struct xddx_wait *(*h)(unsigned long, unsigned) = XDDX_HOOK(indexed_wait); return h ? h(port, width) : NULL; }
 __attribute__((weak)) bool xddx_writes_allowed(void)
@@ -1034,6 +1036,44 @@ void xf86UnMapVidMem(int screenNum, pointer base, unsigned long size)
 }
 
 /* ---- configuration: one PCI entity, one device section, Option list ---- */
+#include "xf86Parser.h" /* XF86ConfigRec, XF86OptionRec (xf86Optrec.h) */
+/* parser/scan.c 952-983 xf86nameCompare (the parser's own comparison,
+ * which common/xf86Helper.c xf86NameCmp forwards to), ASCII case folding:
+ * the server's C locale. */
+int xf86nameCompare(const char *s1, const char *s2)
+{
+    if (!s1 || *s1 == 0) return !s2 || *s2 == 0 ? 0 : 1;
+    while (*s1 == '_' || *s1 == ' ' || *s1 == '\t') s1++;
+    while (*s2 == '_' || *s2 == ' ' || *s2 == '\t') s2++;
+    char c1 = *s1 >= 'A' && *s1 <= 'Z' ? (char)(*s1 + 32) : *s1;
+    char c2 = *s2 >= 'A' && *s2 <= 'Z' ? (char)(*s2 + 32) : *s2;
+    while (c1 == c2) {
+        if (c1 == '\0') return 0;
+        s1++; s2++;
+        while (*s1 == '_' || *s1 == ' ' || *s1 == '\t') s1++;
+        while (*s2 == '_' || *s2 == ' ' || *s2 == '\t') s2++;
+        c1 = *s1 >= 'A' && *s1 <= 'Z' ? (char)(*s1 + 32) : *s1;
+        c2 = *s2 >= 'A' && *s2 <= 'Z' ? (char)(*s2 + 32) : *s2;
+    }
+    return c1 - c2;
+}
+/* parser/Flags.c 315-347 xf86findOption/xf86findOptionValue, which
+ * common/xf86Option.c xf86FindOptionValue forwards to: an option without a
+ * value answers "". */
+char *xf86FindOptionValue(pointer options, const char *name)
+{
+    for (XF86OptionPtr list = options; list; list = list->list.next)
+        if (xf86nameCompare(list->opt_name, name) == 0) return list->opt_val ? list->opt_val : (char *)"";
+    return NULL;
+}
+/* common/xf86Config.c: the parsed configuration. The native server reads
+ * no xorg.conf; like Xorg without one (xf86AutoConfig) it has a
+ * configuration with no Device section list, so a driver that looks its
+ * own section up (xf86-video-intel 2.21.15 intel_module.c
+ * get_accel_method) finds none and keeps its configure default. The
+ * port's options reach the screen's GDevRec (xddx_option), as before. */
+static XF86ConfigRec native_config;
+XF86ConfigPtr xf86configptr = &native_config;
 int xf86NameCmp(const char *s1, const char *s2) /* parser/scan.c: case, space, tab, underscore insensitive */
 {
     if (!s1 || !*s1) return s2 && *s2 ? 1 : 0;
@@ -1094,13 +1134,15 @@ int xf86MatchPciInstances(const char *driverName, int vendorID, SymTabPtr chipse
 /* common/xf86Bus.c xf86EnableDisableFBAccess clips the root window away
  * while the framebuffer is not accessible; there are no X windows here. */
 void xf86EnableDisableFBAccess(int scrnIndex, Bool enable) {}
-ScrnInfoPtr xf86ConfigPciEntity(ScrnInfoPtr pScrn, int scrnFlag, int entityIndex, PciChipsets *p_chip,
-                                void *dummy, EntityProc init, EntityProc enter, EntityProc leave, pointer private)
+/* common/xf86Helper.c 173-199 xf86AllocateScreen: one ScrnInfoRec in the
+ * next screen configuration the port prepared (the server's screen slots
+ * stand for xf86Screens), its driver and DriverFunc. Entities are added by
+ * xf86AddEntityToScreen. fx-intelops round 4: xf86-video-intel 2.21.15
+ * (intel_module.c intel_scrn_create) calls the pair directly;
+ * xf86ConfigPciEntity is the same pair (xf86Bus.c), as upstream. */
+ScrnInfoPtr xf86AllocateScreen(DriverPtr drv, int flags)
 {
-    if (P && p_chip) for (PciChipsets *m = p_chip; m->numChipset >= 0; m++)
-        if ((unsigned)m->PCIid == P->pci.device) { P->entity_chipset = m->numChipset; break; }
-
-    /* One ScrnInfoRec per screen configuration the port prepared. */
+    (void)flags;
     if (!P) return NULL;
     for (unsigned i = 0; i < XDDX_MAX_SCREENS; i++) {
         struct xddx_screen *s = &P->screens[i];
@@ -1108,13 +1150,12 @@ ScrnInfoPtr xf86ConfigPciEntity(ScrnInfoPtr pScrn, int scrnFlag, int entityIndex
         ScrnInfoPtr scrn = xnfcalloc(sizeof(ScrnInfoRec), 1);
         if (!scrn) return NULL;
         scrn->privates = xnfcalloc(sizeof(DevUnion), 8);
+        /* One entity per screen in this server: the list's one slot. */
         scrn->entityList = xnfcalloc(sizeof(int), 1);
         scrn->entityInstanceList = xnfcalloc(sizeof(int), 1);
         if (!scrn->privates || !scrn->entityList || !scrn->entityInstanceList) return NULL;
         scrn->scrnIndex = (int)i;
         scrn->origIndex = (int)i;
-        scrn->numEntities = 1;
-        scrn->entityList[0] = entityIndex;
         scrn->imageByteOrder = IMAGE_BYTE_ORDER;
         scrn->bitmapBitOrder = BITMAP_BIT_ORDER;
         scrn->bitmapScanlineUnit = 32;
@@ -1122,7 +1163,8 @@ ScrnInfoPtr xf86ConfigPciEntity(ScrnInfoPtr pScrn, int scrnFlag, int entityIndex
         scrn->confScreen = &s->conf;
         scrn->display = &s->display;
         scrn->pScreen = &s->screen;
-        scrn->drv = P->driver->driver;
+        scrn->drv = drv ? drv : P->driver->driver;
+        scrn->DriverFunc = scrn->drv ? scrn->drv->driverFunc : NULL;
         /* common/xf86Init.c:1034 (InitOutput) gives every screen the
          * server's default (fx-svga round 2: xf86-video-vmware
          * VMWAREModeInit calls it around a mode change). */
@@ -1135,6 +1177,35 @@ ScrnInfoPtr xf86ConfigPciEntity(ScrnInfoPtr pScrn, int scrnFlag, int entityIndex
         return scrn;
     }
     return NULL;
+}
+/* common/xf86Bus.c 206-225 xf86AddEntityToScreen: the one PCI entity of
+ * this server joins the screen's entity list; an entity already in a
+ * screen's list is refused ("Requested Entity already in use!"), as no
+ * entity of this server is ever shared (xf86IsEntitySharable). */
+void xf86AddEntityToScreen(ScrnInfoPtr pScrn, int entityIndex)
+{
+    if (!pScrn || entityIndex == -1) return;
+    if (pScrn->numEntities) { ErrorF("Requested Entity already in use!\n"); return; }
+    pScrn->entityList[0] = entityIndex;
+    pScrn->entityInstanceList[0] = 0;
+    pScrn->numEntities = 1;
+}
+/* common/xf86Bus.c 598-614: ACCEL_IS_SHARABLE is set only by
+ * xf86SetEntitySharable, which this server's ports never call (one screen
+ * per entity); IS_SHARED_ACCEL therefore never matters either. */
+Bool xf86IsEntitySharable(int entityIndex) { (void)entityIndex; return FALSE; }
+void xf86SetEntityShared(int entityIndex) { (void)entityIndex; }
+ScrnInfoPtr xf86ConfigPciEntity(ScrnInfoPtr pScrn, int scrnFlag, int entityIndex, PciChipsets *p_chip,
+                                void *dummy, EntityProc init, EntityProc enter, EntityProc leave, pointer private)
+{
+    if (P && p_chip) for (PciChipsets *m = p_chip; m->numChipset >= 0; m++)
+        if ((unsigned)m->PCIid == P->pci.device) { P->entity_chipset = m->numChipset; break; }
+
+    /* One ScrnInfoRec per screen configuration the port prepared. */
+    if (!P) return NULL;
+    ScrnInfoPtr scrn = xf86AllocateScreen(P->driver->driver, scrnFlag);
+    if (scrn) xf86AddEntityToScreen(scrn, entityIndex);
+    return scrn;
 }
 EntityInfoPtr xf86GetEntityInfo(int entityIndex)
 {
@@ -1721,12 +1792,16 @@ Bool miCreateDefColormap(ScreenPtr pScreen) { return TRUE; }
 void miInitializeBackingStore(ScreenPtr pScreen) {}
 Bool miDCInitialize(ScreenPtr pScreen, miPointerScreenFuncPtr funcs) { return TRUE; }
 /* fb/fbscreen.c fbSetupScreen's registrations from the fb GC layer
- * (xddx/build.py FBMI): present when the composition links it (the Intel
- * UXA composition), NULL otherwise. */
-extern Bool fbCreateGC(GCPtr) __attribute__((weak));
-extern void fbGetSpans(DrawablePtr, int, DDXPointPtr, int *, int, char *) __attribute__((weak));
-extern void fbGetImage(DrawablePtr, int, int, int, int, unsigned int, unsigned long, char *) __attribute__((weak));
-extern Bool fbChangeWindowAttributes(WindowPtr, unsigned long) __attribute__((weak));
+ * (xddx/build.py FBMI): the running port's xddx_hooks fb_layer when its
+ * composition links that layer (the Intel UXA composition), NULL otherwise.
+ * fx-intelops round 4: a hook, not weak references: in the kernel the layer
+ * lives in INTEL.CKM with its names private (link_ports), where a weak
+ * reference of the kernel's server could never resolve (KM14). */
+static const struct xddx_fb_layer *fb_layer(void)
+{
+    const struct xddx_fb_layer *l = XDDX_HOOK(fb_layer);
+    return l && l->create_gc && l->get_spans && l->get_image && l->change_window_attributes ? l : NULL;
+}
 DevPrivateKey fbGetScreenPrivateKey(void); /* fb/fballpriv.c (FB_SCREEN_PRIVATE) */
 static Bool close_screen(int index, ScreenPtr pScreen)
 {
@@ -1734,7 +1809,7 @@ static Bool close_screen(int index, ScreenPtr pScreen)
      * fbAllocatePrivates allocated (fbScreenInit, with the fb GC layer). The
      * native screen owns no depths, visuals or devPrivate to free. */
     (void)index;
-    if (fbCreateGC && pScreen) {
+    if (fb_layer() && pScreen) {
         xfree(dixLookupPrivate(&pScreen->devPrivates, fbGetScreenPrivateKey()));
         dixSetPrivate(&pScreen->devPrivates, fbGetScreenPrivateKey(), NULL);
     }
@@ -1761,8 +1836,12 @@ void xf86AddDriver(DriverPtr driver, pointer module, int flags) {}
 Bool xf86LoaderCheckSymbol(const char *name)
 {
     if (name && !xf86NameCmp(name, "drmGetLibVersion") && xddx_drm_available()) return TRUE;
+    /* fx-intelops round 4: DRI2Version, the entry of the dri2 module that
+     * 1.7.7 loads by default (xf86Config.c 116-118 ModuleDefaults) and that
+     * this server has built in (dri2.c); xf86-video-intel 2.21.15
+     * I830DRI2ScreenInit (intel_dri.c 1563-1570) asks for it. */
     static const char *const built_in[] = {"vgaHWFreeHWRec", "vgaHWGetHWRec", "vgaHWSetStdFuncs",
-        "DRIQueryVersion", "DRICreatePCIBusID"}; /* record utilities, never drmAvailable/GLX */
+        "DRIQueryVersion", "DRICreatePCIBusID", "DRI2Version"}; /* record utilities, never drmAvailable/GLX */
     for (unsigned i = 0; name && i < sizeof(built_in) / sizeof(*built_in); i++) {
         const char *a = name, *b = built_in[i];
         while (*a && *a == *b) { a++; b++; }
@@ -1776,6 +1855,15 @@ void UpdateCurrentTime(void) {}
 /* fb/fbscreen.c fbGetScreenPixmap: the screen header borrows the frame
  * the driver gives it. CPU pixmaps use the pinned DIX/FB routines. */
 static PixmapPtr get_screen_pixmap(ScreenPtr pScreen) { return &pScreen->pixmap; }
+/* fb/fbwindow.c 1.7.7 _fbGetWindowPixmap answers the window's private,
+ * which fbCreateWindow (fbwindow.c 36-46) sets to the screen pixmap; this
+ * server has no Composite (no window has a pixmap of its own), so every
+ * window's pixmap is the screen pixmap. */
+static PixmapPtr get_window_pixmap(WindowPtr w)
+{
+    ScreenPtr screen = w ? w->drawable.pScreen : NULL;
+    return screen && screen->GetScreenPixmap ? screen->GetScreenPixmap(screen) : NULL;
+}
 static void block_handler(int index, pointer data, pointer timeout, pointer mask) {}
 static void wakeup_handler(int index, pointer data, unsigned long result, pointer mask) {}
 /* miScreenInit: CreateScreenResources; the screen pixmap header exists. */
@@ -1815,20 +1903,34 @@ Bool fbScreenInit(ScreenPtr pScreen, pointer bits, int xsize, int ysize, int dpi
      * CreateDefaultTile asks it) and UnrealizeFont (dixfonts.c CloseFont). */
     pScreen->QueryBestSize = fbQueryBestSize;
     pScreen->UnrealizeFont = fbUnrealizeFont;
-    /* With the fb GC layer linked (the Intel UXA composition): the rest of
+    /* With the port's fb GC layer (xddx_hooks fb_layer: the Intel UXA
+     * composition): the rest of
      * fbSetupScreen 106-134 that layer serves (the fb GC and screen
      * privates, CreateGC, GetSpans, GetImage, ChangeWindowAttributes) and
      * miScreenInit's zero-line bias (mi/miscrinit.c 291), which its
      * zero-width lines read. Without it no GC of the server has fb's
      * private and nothing reads the bias, so the other ports' screens
      * allocate nothing more. */
-    if (fbCreateGC && fbGetSpans && fbGetImage && fbChangeWindowAttributes) {
+    const struct xddx_fb_layer *fb = fb_layer();
+    if (fb) {
         if (!fbAllocatePrivates(pScreen, NULL)) return FALSE;
-        pScreen->CreateGC = fbCreateGC;
-        pScreen->GetSpans = fbGetSpans;
-        pScreen->GetImage = fbGetImage;
-        pScreen->ChangeWindowAttributes = fbChangeWindowAttributes;
+        pScreen->CreateGC = fb->create_gc;
+        pScreen->GetSpans = fb->get_spans;
+        pScreen->GetImage = fb->get_image;
+        pScreen->ChangeWindowAttributes = fb->change_window_attributes;
+        /* fbSetupScreen's GetWindowPixmap (fx-intelops round 4, item 1b):
+         * the pixmap a window is drawn into, read by fb (the native
+         * view's fbGetWindowPixmap, native_fbmi.h) and by UXA
+         * (uxa_get_drawable_pixmap) for the DRI2 windows (dri2.c). */
+        pScreen->GetWindowPixmap = get_window_pixmap;
         miSetZeroLineBias(pScreen, DEFAULTZEROLINEBIAS);
+        /* mi/miscrinit.c miCreateScreenResources 170: devPrivate is the screen
+         * pixmap, which the driver's close path destroys before chaining
+         * down (xf86-video-intel 2.21.15 uxa.c uxa_close_screen 385-392:
+         * DestroyPixmap drops UXA's reference of the front BO). Here it is
+         * the screen's own record: fbDestroyPixmap frees its privates and
+         * never the record (xddx_pixmap_untrack). */
+        pScreen->devPrivate = &pScreen->pixmap;
     }
     pScreen->pixmap.devKind = width * bpp / 8;
     pScreen->pixmap.devPrivate.ptr = bits;

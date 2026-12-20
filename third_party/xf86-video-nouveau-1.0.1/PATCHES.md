@@ -105,3 +105,19 @@ retained-mapping list. Legacy void callers remain supported.
     nonblocking; EAGAIN means no event), as the earlier native dispatch did.
     The ATI port's generated `drmmode_display.c` makes the same two
     substitutions in its source view (xf86-video-ati `ciuki/generate.py`).
+13. `ciuki/native_drmmode.c` (fx-intelops round 4, EDID ownership audit):
+    `drmmode_output_get_modes` hands `xf86InterpretEDID` the data of the
+    libdrm EDID property blob it keeps, and frees that blob itself
+    (`drmModeFreePropertyBlob` before each re-probe and in
+    `drmmode_output_destroy`). The shared `xf86OutputSetEDID`
+    (`xddx/crtc.c`, "balanced raw EDID cleanup") frees the `rawData` of the
+    record it replaces or drops, so both freed one block: on the second
+    probe of a connector with an EDID and in `xf86OutputDestroy` after the
+    destroy hook. The wrapper defines `xf86InterpretEDID` as
+    `xddx_interpret_edid_blob` (`xddx/edid.c`) around the include: the
+    pristine parser receives an owned copy of the whole blob (libdrm
+    allocates blob data as one X heap block of the property length), the
+    driver's blob stays the driver's. The macro is undefined after the
+    include; no line of the original unit changes. The ATI port's generated
+    `drmmode_display.c` and the Intel UXA `config.h` make the same
+    substitution.

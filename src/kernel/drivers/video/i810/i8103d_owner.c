@@ -8,6 +8,7 @@
 #include "../render3d_probe_worker.h"
 #include <ciuki/kpages.h>
 #include "../drm/drm.h"
+#include "drm_owner.h"
 /* fx-gpuhist round 26: the converting copy calls the shared DRM core (drm.c); weak, as fbdev_render3d_sleep is elsewhere, so the
  * fixtures that link this owner without the DRM core keep their builds (without it a 5:5:5 desktop is refused as before). */
 extern unsigned drm_frame_conversion(const struct fb_device *,bool) __attribute__((weak));
@@ -25,7 +26,7 @@ static uint32_t reservation_first,reservation_bytes;
 static uint32_t backing,root,low_saved[4],fences_saved[8],high_control,low_tail,status_saved;
 static uint64_t started;
 static unsigned observations,polls;
-static bool borrowed,reported;
+static bool borrowed,reported,drm_excluded;
 static int transport_error;
 void i8103d_bind_vfs(struct vfs *vfs) { marker_vfs=vfs; }
 static bool live(void)
@@ -88,10 +89,18 @@ static int checked(uint32_t reg,uint32_t value)
 static int begin(void *ctx)
 {
     (void)ctx;
-    if (borrowed || !live()) return -EIO;
+    if (borrowed || drm_excluded || !live()) return -EIO;
     struct video_native *s=&engine->native;
+    /* fx-intelops round 4 item 3 (i810-drm-complete.md section 8): a live
+     * i810 DRM module's ring is borrowed only under its DRM lock for the
+     * kernel context, drained (dma_quiescent); finish restores its LP ring
+     * registers and status page and releases the lock. */
+    int x=i810_drm_exclusive_begin(VIDEO_WAIT_US);
+    if (x) return x==-EBUSY ? -EBUSY : -EIO;
+    drm_excluded=true;
+    bool module_ring=i810_drm_exclusive_ring();
     started=s->io.now(s->io.ctx); observations=polls=0; transport_error=0;
-    if (video_sync(s) || low_idle(0) || (video_read(s,32,LRING+12)&1u)) return -EIO;
+    if (video_sync(s) || low_idle(0) || ((video_read(s,32,LRING+12)&1u) && !module_ring)) return -EIO;
     for (unsigned i=0;i<4;i++) low_saved[i]=video_read(s,32,LRING+i*4);
     for (unsigned i=0;i<8;i++) {
         fences_saved[i]=video_read(s,32,FENCE+i*4);
@@ -164,10 +173,11 @@ static int submit(void *ctx,const uint32_t *words,size_t count)
     if (checked(LRING,low_tail)) return -EIO;
     return wait_low();
 }
+static void drm_release(void) { if (drm_excluded) { drm_excluded=false; i810_drm_exclusive_end(); } }
 static int finish(void *ctx,const uint32_t *baseline,size_t count)
 {
     (void)ctx;
-    if (!borrowed) return 0;
+    if (!borrowed) { drm_release(); return 0; }
     /* An unresolved GPU writer retains its backing/rings/fences. No reset,
      * speculative restoration, lease release or scalar replay is allowed. */
     if (low_idle(0)) return -EIO;
@@ -185,6 +195,9 @@ static int finish(void *ctx,const uint32_t *baseline,size_t count)
     if (checked(HWS_PGA,status_saved) || checked(IRING+12,high_control)) return -EIO;
     borrowed=false;
     int e=video_sync(&engine->native);
+    /* A finish that failed above keeps the module excluded: its ring is not
+     * proved restored (the borrow is contained by i8103d_fault). */
+    drm_release();
     return e;
 }
 static int check2d(void *ctx)

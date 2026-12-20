@@ -31,6 +31,12 @@ struct aph_map {
 static struct aph_map *maps;
 static struct aph_ops ops;
 static struct aph_stats st;
+/* fx-intelops round 4: a fault outside every client mapping may belong to
+ * another host half of the same harness (tests/host/i915_uxa_fault_host.c:
+ * the kernel's lazy native aliases of the X server the client presents
+ * through, tests/host/mesa_i915_uxa_wgl_client.c). It returns 1 when it
+ * took the fault; absent, the fault is this file's failure as before. */
+int aph_foreign_fault(int sig, siginfo_t *si, void *uc) __attribute__((weak));
 
 static void die(const char *what)
 {
@@ -80,6 +86,7 @@ static void segv(int sig, siginfo_t *si, void *uc)
         if (ops.is_aperture(frame)) st.aperture_pages++;
         return;
     }
+    if (aph_foreign_fault && aph_foreign_fault(sig, si, uc)) return;
     fprintf(stderr, "FAIL i915_aperture_host: unhandled fault at %p\n", si->si_addr);
     signal(sig, SIG_DFL);
     raise(sig);

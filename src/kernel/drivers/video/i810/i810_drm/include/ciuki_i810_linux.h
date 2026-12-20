@@ -257,6 +257,74 @@ struct drm_buf_desc {
            _DRM_PCI_BUFFER_RO = 0x10 } flags;
     unsigned long agp_start;
 };
+/* fx-intelops round 4 item 3: the uapi/drm/drm.h (Linux v6.1.100) records of
+ * the core ioctls the glue's ci810_core_ioctl serves (lines 139-600, 772-843),
+ * member for member; the server passes libdrm's records of the same layout
+ * (ciuki_i810_core_record_bytes checks each size against the table). */
+#define DRM_IF_MAJOR 1                       /* drm_internal.h */
+#define DRM_IF_MINOR 4
+#define DRM_IF_VERSION(maj, min) ((maj) << 16 | (min))
+#define DRM_RESERVED_CONTEXTS 1              /* drm_legacy.h */
+typedef unsigned int drm_drawable_t;
+typedef unsigned int drm_magic_t;
+struct drm_version {
+    int version_major, version_minor, version_patchlevel;
+    size_t name_len; char *name;
+    size_t date_len; char *date;
+    size_t desc_len; char *desc;
+};
+struct drm_unique { size_t unique_len; char *unique; };
+struct drm_block { int unused; };
+struct drm_control {
+    enum { DRM_ADD_COMMAND, DRM_RM_COMMAND, DRM_INST_HANDLER, DRM_UNINST_HANDLER } func;
+    int irq;
+};
+struct drm_ctx_priv_map { unsigned int ctx_id; void *handle; };
+struct drm_map {
+    unsigned long offset, size;
+    enum drm_map_type type;
+    enum drm_map_flags flags;
+    void *handle;
+    int mtrr;
+};
+struct drm_client { int idx, auth; unsigned long pid, uid, magic, iocs; };
+enum drm_stat_type { _DRM_STAT_LOCK, _DRM_STAT_OPENS, _DRM_STAT_CLOSES, _DRM_STAT_IOCTLS, _DRM_STAT_LOCKS,
+                     _DRM_STAT_UNLOCKS, _DRM_STAT_VALUE, _DRM_STAT_BYTE, _DRM_STAT_COUNT, _DRM_STAT_IRQ,
+                     _DRM_STAT_PRIMARY, _DRM_STAT_SECONDARY, _DRM_STAT_DMA, _DRM_STAT_SPECIAL,
+                     _DRM_STAT_MISSED };
+struct drm_stats { unsigned long count; struct { unsigned long value; enum drm_stat_type type; } data[15]; };
+struct drm_buf_info { int count; struct drm_buf_desc *list; };
+struct drm_buf_free { int count; int *list; };
+struct drm_buf_pub { int idx, total, used; void *address; };
+struct drm_buf_map { int count; void *virtual; struct drm_buf_pub *list; };
+struct drm_dma {
+    int context, send_count; int *send_indices, *send_sizes; int flags;
+    int request_count, request_size; int *request_indices, *request_sizes; int granted_count;
+};
+enum drm_ctx_flags { _DRM_CONTEXT_PRESERVED = 0x01, _DRM_CONTEXT_2DONLY = 0x02 };
+struct drm_ctx { drm_context_t handle; enum drm_ctx_flags flags; };
+struct drm_ctx_res { int count; struct drm_ctx *contexts; };
+struct drm_draw { drm_drawable_t handle; };
+struct drm_update_draw { drm_drawable_t handle; unsigned int type, num; unsigned long long data; };
+struct drm_auth { drm_magic_t magic; };
+struct drm_irq_busid { int irq, busnum, devnum, funcnum; };
+struct drm_modeset_ctl { __u32 crtc, cmd; };
+struct drm_agp_mode { unsigned long mode; };
+struct drm_agp_buffer { unsigned long size, handle, type, physical; };
+struct drm_agp_binding { unsigned long handle, offset; };
+struct drm_agp_info {
+    int agp_version_major, agp_version_minor;
+    unsigned long mode, aperture_base, aperture_size, memory_allowed, memory_used;
+    unsigned short id_vendor, id_device;
+};
+struct drm_scatter_gather { unsigned long size, handle; };
+struct drm_set_version { int drm_di_major, drm_di_minor, drm_dd_major, drm_dd_minor; };
+struct drm_get_cap { __u64 capability, value; };
+struct drm_set_client_cap { __u64 capability, value; };
+#define DRM_CAP_PRIME 0x5
+#define DRM_CAP_TIMESTAMP_MONOTONIC 0x6
+#define DRM_CAP_SYNCOBJ 0x13
+#define DRM_CAP_SYNCOBJ_TIMELINE 0x14
 
 /* ---- drm_legacy.h: maps, lock, DMA buffers ------------------------------------- */
 struct drm_local_map {
@@ -314,6 +382,7 @@ struct drm_buf_entry {
     struct drm_buf *buflist;
     int seg_count, page_order;
     void **seglist;
+    int low_mark, high_mark;    /* fx-intelops round 4: drm_legacy_markbufs/infobufs */
 };
 struct drm_device_dma {
     struct drm_buf_entry bufs[DRM_MAX_ORDER + 1];
@@ -334,7 +403,10 @@ void drm_legacy_idlelock_release(struct drm_lock_data *);
 int drm_legacy_irq_uninstall(struct drm_device *);
 
 /* ---- drm_agpsupport.c: the AGP head of the device -------------------------------- */
-struct drm_agp_mem { unsigned long handle; unsigned long bound; int pages; struct list_head head; };
+/* key/owned (fx-intelops round 4): the owner bridge's agp_memory key of an
+ * entry DRM_IOCTL_AGP_ALLOC made (struct agp_memory *memory in Linux);
+ * owned 0 marks a zone the owner bound itself (ci810_agp_bind). */
+struct drm_agp_mem { unsigned long handle; unsigned long bound; int pages; struct list_head head; uint32_t key; int owned; };
 struct ciuki_agp_kern_info { unsigned long aper_base; unsigned long aper_size; int cant_use_aperture; };
 struct drm_agp_head {
     struct ciuki_agp_kern_info agp_info;

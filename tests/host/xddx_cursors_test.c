@@ -50,7 +50,14 @@ int main(void)
         refuse = allocations + fail; assert(!xf86_cursors_init(&screen, 64, 64, flags)); refuse = 0;
         assert(live == held && !cfg->cursor_info && !cfg->cursor_image && !instance.crtc_cursors && !instance.screens[0].cursor);
     }
-    scrn.vtSema = FALSE; assert(!xf86_cursors_init(&screen, 64, 64, flags)); scrn.vtSema = TRUE;
+    /* xorg-server 1.7.7 xf86_cursors_init registers only: allowed before
+     * the driver holds the VT (xf86-video-intel 2.21.15 I830ScreenInit),
+     * reaching no CRTC hook then or at its release. */
+    scrn.vtSema = FALSE; calls = 0;
+    assert(xf86_cursors_init(&screen, 64, 64, flags) && cfg->cursor_info && instance.crtc_cursors);
+    xf86_cursors_fini(&screen); scrn.vtSema = TRUE;
+    assert(!calls && live == held && !cfg->cursor_info && !cfg->cursor_image && !instance.crtc_cursors &&
+           !instance.screens[0].cursor);
     assert(!xf86_cursors_init(&screen, 65, 64, flags));
     a->rotation = RR_Rotate_90 | RR_Rotate_0; assert(!xf86_cursors_init(&screen, 64, 64, flags)); a->rotation = RR_Rotate_0;
     assert(xf86_cursors_init(&screen, 64, 64, flags));

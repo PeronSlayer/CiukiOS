@@ -24,6 +24,10 @@ struct intel_ddx_owner {
     struct xddx_services services;
     struct xddx_services agp;
     struct xddx *ddx;
+    /* fx-intelops round 4 item 3: the Linux v6.1.100 i810 DRM module of
+     * this transaction (i810/drm_owner.h), the X server's libdrm provider
+     * (services.drm/drm_ctx); destroyed before the aperture goes back. */
+    struct i810_drm_owner *drm;
     void *frame_window;
     volatile uint8_t *frame;
     uint32_t aperture_bytes, root;

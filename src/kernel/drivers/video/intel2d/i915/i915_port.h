@@ -434,6 +434,37 @@ struct i915_port_console {
     uint32_t suspended;
 };
 int i915_port_console(struct i915_port *, struct i915_port_console *);
+/* fx-intelops round 4: the DRM master's scanout, for the owner that runs
+ * the master (xf86-video-intel 2.21.15 UXA on this module) and publishes
+ * its front as the desktop's framebuffer, as the console's view is
+ * published while no file is the master. `handle` names the master's
+ * front on `file` (intel->front_buffer, the BO of the driver's
+ * drmModeAddFB); every enabled CRTC (drm_crtc_state.enable: configured,
+ * powered or blanked by DPMS) must scan out that object (one front,
+ * the X screen: a CRTC on another framebuffer is -EBUSY), through the GGTT
+ * view the module pinned for the planes (intel_plane_state ggtt_vma,
+ * intel_plane_pin_fb), which on gen2/gen3 carries the fence a tiled
+ * scanout needs (intel_pin_and_fence_fb_obj): the CPU's aperture view of
+ * [offset, offset + bytes) is then linear. -ENOENT: no such object or no
+ * enabled CRTC; -EINVAL: not the scanout's layout this owner can publish
+ * (a plane offset, an unfenced tiled object, a format other than XRGB8888
+ * or RGB565); -ENODEV without the display or while it is suspended. */
+struct i915_port_scanout {
+    uint32_t offset, physical, bytes;   /* GGTT offset, aperture bus address, object size */
+    uint32_t pitch, width, height, bpp, depth, tiling;
+    uint32_t crtcs;                     /* enabled CRTCs scanning it out */
+    uint32_t red_offset, red_length, green_offset, green_length, blue_offset, blue_length;
+};
+int i915_port_scanout(struct i915_port *, struct linuxdrm_file *file, uint32_t handle, struct i915_port_scanout *);
+/* i915_port_scanout also records `file`, while it is the current DRM
+ * master, as the owner's X server and the pipes whose active CRTC scans the
+ * front out with their visible lines: the batch verifier admits that file's
+ * scan-line wait (two MI_LOAD_SCAN_LINES_INCL of one such pipe inside its
+ * lines, then MI_WAIT_FOR_EVENT on that pipe's window, as
+ * xf86-video-intel 2.21.15 I830DRI2CopyRegion emits it) as it admits the
+ * module's present client's. i915_port_server_clear forgets them: the owner
+ * calls it before the server leaves its VT or closes. */
+void i915_port_server_clear(struct i915_port *);
 int i915_port_console_blank(struct i915_port *, int blank);
 int i915_port_backlight(struct i915_port *, uint32_t *level, uint32_t *max);
 int i915_port_backlight_set(struct i915_port *, uint32_t level);
@@ -498,6 +529,16 @@ int i915_port_console_mode_timing(struct i915_port *, uint32_t width, uint32_t h
  * i915_port_present_blt (-ENODEV: no initial plane object, use
  * i915_port_present_gtt per rectangle). */
 #define I915_PORT_PRESENT_RECTS 32u
+/* fx-intelops round 4: the GEM_FLINK name of a client's object, by its
+ * handle on `file` or (held != NULL) the object the caller holds; for the
+ * X server's DRI2 copy while it is the DRM master. A held object's name
+ * lives on the port file's handle *kept until i915_port_flink_put(*kept),
+ * which the caller makes once the server has opened the name (a name dies
+ * with the object's last handle); *kept is 0 for a client handle.
+ * -ENOENT, -ENODEV, -EIO. */
+int i915_port_flink(struct linuxdrm_file *file, uint32_t handle, struct drm_gem_object *held, uint32_t *name,
+                    uint32_t *kept);
+int i915_port_flink_put(uint32_t kept);
 int i915_port_present_blt_rects(struct linuxdrm_file *, struct drm_gem_object *, uint64_t offset, uint32_t pitch,
                                 uint32_t width, uint32_t height, uint32_t cpp, const uint32_t (*rect)[6], unsigned count);
 /* Round 3 (port plan P3): the hardware probe of the platform's self-test

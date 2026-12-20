@@ -66,6 +66,10 @@ struct intel_engine {
      * the registers it found there, which the port must put back. */
     uint32_t handed_hws, handed_hwstam, handed_first, handed_pages;
     bool mapped, touched, active, quarantined, cpu_safe, pending, stopped, handed;
+    /* fx-intelops round 4: while handed, the i915 owner's 2D operations on
+     * the scanout it published (xf86-video-intel 2.21.15 UXA on the Linux
+     * module, i915_uxa.inc); NULL: every 2D operation refuses, as before. */
+    const struct accel_ops *delegate;
     const char *reason;
     uint64_t operations, waits, fallbacks;
     int (*pause)(void *);

@@ -135,7 +135,7 @@ DRM_AGP_BUFFER, BufferMem.Start)` and the `I810_INIT_DMA_1_4` record with
 the DDX's ring, offsets, pitch and pitch bits. The map tokens are Linux's
 (the offset's page on 32 bits). The host test runs this sequence exactly.
 
-## 6. Composition still to do
+## 6. Composition still to do (round 4: 1, 3 and 4 done, sections 8-9)
 
 1. A libdrm provider for the shared server (`struct xddx_drm_ops` of
    `xddx/drm.c`) that routes the legacy core ioctls (ADD_MAP, ADD_BUFS,
@@ -172,3 +172,110 @@ objects are compiled with `scripts/build_kernel.py` flags, combined by the
 recipe (only `ci810_*` exported, undefined only memcpy/memset/stack
 protector), frames at most 4 KiB, and audited with the kernel's FPU/SIMD
 rule.
+
+## 8. Round 4: legacy core, owner glue, provider (fx-intelops round 4 item 3)
+
+Sources: Linux v6.1.100 `drivers/gpu/drm/drm_ioctl.c` (`drm_ioctls[]`
+570-640, `drm_ioctl` 770-860), `drm_bufs.c`, `drm_context.c`, `drm_lock.c`
+(`drm_legacy_idlelock_take/release` 290-326), `drm_agpsupport.c`,
+`drm_auth.c`, `drm_irq.c` (`drm_legacy_irq_control` 170-175 without
+`DRIVER_HAVE_IRQ`), `drm_pci.c` (`drm_pci_set_busid`); libdrm 2.4.110
+`xf86drm.c` `drmMatchBusID`; Mesa 7.11.2 `i810context.c` `i810GetLock`
+526-533.
+
+- `i810_drm/core.c` (part of the module unit): the core ioctls below
+  `DRM_COMMAND_BASE` with Linux's table flags (`ci810_core_ioctl`): version,
+  unique (`pci:0000:BB:SS.F` set by SET_VERSION 1.1), magic/auth, maps
+  (SHM/lock SAREA, FRAME_BUFFER and REGISTERS inside the device, AGP inside
+  bound memory), buffers (AGP only; SG/PCI `-EOPNOTSUPP`, FB `-EINVAL`),
+  contexts and SAREA contexts, the DRM lock by context, AGP over the
+  owner's bridge (`ci810_agp_ops`), IRQ_BUSID `-EOPNOTSUPP` and CONTROL 0
+  (no `DRIVER_HAVE_IRQ`), drawables as `drm_noop`, GEM/PRIME/KMS entries
+  `-EOPNOTSUPP`. `ci810_map_address` hands out only `_DRM_SHM` maps (D5).
+- `i810/drm_owner.c` (INTEL.CKM): the `ci810_platform` of the display
+  transaction (its MMIO and whole-aperture mappings, pinned MM_DMA status
+  page, size-headed allocations, TSC clock, `hw_delay_us`, `task_sleep_ms`,
+  `klog("[i810-drm] %s")`), AGP forwarded to the transaction's agpgart
+  services after its access check, one live owner, the screen record the
+  X DRI1 master publishes after I810_INIT, and the i8103d exclusion.
+- `i810/drm_provider.c` (INTEL.CKM): `struct xddx_drm_ops` over the owner.
+  open matches driver `i810` and the bus id (`pci:` hexadecimal or legacy
+  `PCI:` decimal); the first opener without a master is the master
+  (`drm_master_open`). ioctl dispatches by `_IOC` number: 0x40-0x9f to
+  `ci810_ioctl` with the module's record size, the rest to
+  `ci810_core_ioctl`. map returns the SAREA only; read is `-EAGAIN`
+  (no events). Every call is refused when the transaction lost authority.
+- i8103d exclusion: `i8103d_owner.c` begin takes `i810_drm_exclusive_begin`
+  (the module's DRM lock for `DRM_KERNEL_CONTEXT`, then `dma_quiescent`,
+  within `VIDEO_WAIT_US`); an enabled LP ring is accepted only when it is
+  the module's, drained under that lock; finish restores the LP ring
+  registers and HWS_PGA and releases the lock. While borrowed,
+  `ci810_ioctl` and `ci810_close` return `-EBUSY` (the provider's close
+  retries, bounded); on release the SAREA `ctxOwner` becomes the kernel
+  context so the next Mesa client re-emits its whole state. A finish that
+  cannot prove the ring restored keeps the module excluded.
+
+- Display transaction (`intelddx/owner.c`): `intel_ddx_owner_begin`
+  creates the owner after the agpgart services are admitted and before
+  `intel_ddx_open` (MMIO BAR1 mapping, the transaction's aperture alias,
+  AGP forwarded to `o->agp`), and sets `services.drm`/`drm_ctx` to the
+  provider. `intel_ddx_owner_end` destroys it after the DDX and before
+  `ciuki_agp_i81x_handover_end`; an open DRM file or an i8103d borrow
+  returns `-EBUSY` and keeps the aperture and its AGP memory lent (retry).
+  A second live owner refuses `begin` (`-EBUSY`, rolled back).
+- Stop proof (Linux: `i810_driver_lastclose`/`i810_dma_quiescent` run under
+  the lock only when no client holds it): `stopped_engine` (the DDX's
+  `gpu_quiesce`, reached from `intel_port.c` `release_ready` and
+  `driver_timeout_proof`) also requires `ci810_engine_idle` == 0: no buffer
+  `I810_BUF_HARDWARE` (dispatched, not retired) and the hardware lock
+  free or held by the kernel context or the X master's context; a lost
+  device is `-EIO`. A ring timeout of the legacy DDX is therefore cleared
+  only when the module's client DMA on the same LP ring has retired and no
+  client holds the DRM lock.
+- Fault profile: the provider record sets `legacy = true`
+  (`xddx_drm.h`, `server.c checked_drm`): the i810 DDX is a DRI1 master
+  whose recovery is `LeaveVT` plus the stop proof above, as without a
+  provider; the checked profile stays for KMS providers.
+- `intel_port.c` registers `driver_abort_start` (`abort_start`): a failed
+  start leaves the VT with the DDX's own `I810LeaveVT` only when the screen
+  entered it, and refuses (`-EIO`, objects retained) on a latched access
+  fault. Without it the weak `xddx_driver_abort_start` returned
+  `-EOPNOTSUPP` and a failed `I810ScreenInit` allocation could not be
+  cleaned up.
+
+Deviations (CiukiOS, recorded): a record whose size is not the table's is
+`-EINVAL` (Linux zero-extends a shorter record); UNLOCK is accepted only for
+a context the file owns; the client lock wait is bounded
+(`CI810_CORE_LOCK_BUDGET_US`); `ctxOwner` reset after a kernel borrow;
+ci810_ioctl/close `-EBUSY` during a borrow; RSTATUS/FSTATUS return their
+value as a positive provider result (xddx `drmIoctl` reports it as a
+failure; the X server does not issue them).
+
+## 9. Mesa 7.11.2 i810 over the module (fx-intelops round 4 item 3)
+
+`i810/mesa_module.c` (INTEL.CKM) is the client transport the Linux DRI1
+model gives a Mesa i810 client: a DRM file of the live module
+(`ci810_open`), opened only while the display transaction's module exists
+and its X DRI1 master has published the screen record (decision: the
+native desktop owner never creates the module). `i810/mesa_drm.c` tries it
+first; without a live module (`-ENODEV`) the i8103d path stays as before.
+Module clients refuse the native present calls (`-EOPNOTSUPP`): the X
+server owns the front buffer and SWAP/FLIP are the module's.
+
+Per call (`i810_mesa_module_control`, the SDK wire `struct cm_i810_wire`
+unchanged): the client's DRM lock (`ci810_lock`, bounded), its SAREA image
+copied into the shared SAREA keeping the kernel-owned fields (`last_*`,
+`pf_enabled`, `pf_active`, `pf_current_page`), and `ctxOwner` handled as
+`i810GetLock` (Mesa `i810context.c` 526-533: another context's ownership
+marks CTX, BUFFERS and the bound textures dirty); VERTEX is GETBUF, a copy
+of the vertex bytes into the granted buffer, then VERTEX with discard;
+CLEAR, SWAP, FLIP, GETAGE and FLUSH go to `ci810_ioctl`; the SAREA image is
+copied back and the lock released. Texture and plane uploads
+(`i810_mesa_module_access`) are bounded to the published texture region
+and the front/back/depth planes, under the lock with QUIESCENT, through
+the transaction's aperture alias. `sdk/mesa/drivers/i810/i810.c` admits
+`DRM_I810_FLIP` (no payload) and copies `pf_active`/`pf_current_page` back.
+
+Deviation (recorded): the vertex bytes are copied into the granted buffer
+(the staging copy accepted by the lead) instead of the client writing the
+mapped buffer (`drmMap` of the AGP buffers, D5).

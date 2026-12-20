@@ -26,7 +26,13 @@ static unsigned live, failures, checks;
 static void *allocate(void *ctx, size_t n) { (void)ctx; void *p = calloc(1, n); if (p) live++; return p; }
 static void release(void *ctx, void *p, size_t n) { (void)ctx; (void)n; if (p && live) live--; free(p); }
 static const struct xddx_services services = {.alloc = allocate, .free = release};
-static const struct xddx_hooks hooks;
+/* The fb GC layer the Intel UXA composition hands the server
+ * (uxa_port.c): fbScreenInit installs it only through this hook. */
+static const struct xddx_fb_layer fb_layer = {
+    .create_gc = fbCreateGC, .get_spans = fbGetSpans, .get_image = fbGetImage,
+    .change_window_attributes = fbChangeWindowAttributes
+};
+static const struct xddx_hooks hooks = {.fb_layer = &fb_layer};
 static const struct xddx_driver port = {.hooks = &hooks};
 enum { W = 64, H = 48 };
 static uint32_t vram[W * H];
@@ -86,6 +92,7 @@ int main(void)
     /* fbSetupScreen's registrations reached the screen through the linked
      * fb GC layer. */
     CHECK(s->CreateGC == fbCreateGC && s->GetImage == fbGetImage && s->GetSpans == fbGetSpans);
+    CHECK(s->ChangeWindowAttributes == fbChangeWindowAttributes);
     CHECK(s->QueryBestSize == fbQueryBestSize && s->UnrealizeFont == fbUnrealizeFont);
     CHECK(miGetZeroLineBias(s) == DEFAULTZEROLINEBIAS);
     unsigned short qw = 5, qh = 7;

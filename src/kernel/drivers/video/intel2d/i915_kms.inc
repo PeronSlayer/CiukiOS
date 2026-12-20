@@ -43,6 +43,18 @@ static unsigned kms_mode_count;
 static struct linuxdrm_kms_mode inventory_modes[128];
 static bool kms_inventory;
 static struct display_kms_provider kms_ops;
+/* fx-intelops round 4: the provider's X server (i915_uxa.inc). */
+static bool uxa_master(void);
+static bool uxa_in_op(void);
+static void uxa_op_leave(int error);
+static int uxa_publish(const struct i915_port_console *, bool *drawable);
+static void uxa_view_drop(void);
+static int uxa_console_op(int (*fn)(void *), void *arg);
+static int uxa_away_locked(void);
+static int uxa_back_locked(void);
+static int uxa_blank_locked(bool blank);
+static int uxa_destroy_locked(void);
+static int uxa_start_locked(void *arg);
 
 /* Use the exact X server default modes the Intel DDX adds to panels,
  * including the server's half-size doublescan entries. */
@@ -98,6 +110,9 @@ static int kms_result(int error)
 static int kms_console_enter(void *ctx)
 {
     (void)ctx;
+    /* A UXA 2D operation, from fbdev's drawing (presenter held): it
+     * changes no plane; fbdev's view stays as published. */
+    if (uxa_in_op()) return 0;
     platform.console_error=0;
     return platform.stopping ? 0 : fbdev_kms_begin();
 }
@@ -105,6 +120,7 @@ static void kms_console_leave(void *ctx,int error)
 {
     (void)ctx;
     bool drawable=false;
+    if (uxa_in_op()) { uxa_op_leave(error); return; }
     if (platform.stopping) { fbdev_kms_end(false,false); return; }
     if (error || platform.lost || !platform.port) {
         /* Probe can finish an operation before create publishes its port.
@@ -124,7 +140,10 @@ static void kms_console_leave(void *ctx,int error)
         return;
     }
     int e=i915_port_console(platform.port,&c);
-    if (!e && !c.suspended && !c.master && !linuxdrm_device_held(i915_port_device(platform.port))) {
+    bool held=!e && linuxdrm_device_held(i915_port_device(platform.port));
+    /* The X server is the master: its front is what the planes show. */
+    if (!e && !c.suspended && c.master && !held && uxa_master()) e=uxa_publish(&c,&drawable);
+    else if (!e && !c.suspended && !c.master && !held) {
         struct kms_mode *m=kms_mode_add(c.width,c.height,c.bpp,c.refresh);
         if (m) platform.mode_id=(uint16_t)(KMS_MODE_FIRST+(unsigned)(m-kms_modes));
         struct fb_device next={.width=c.width,.height=c.height,.pitch=c.pitch,.size=c.bytes,.phys=c.physical,
@@ -140,6 +159,7 @@ static void kms_console_leave(void *ctx,int error)
             drawable=true;
             if (before!=platform.generation && display_kms_changed) display_kms_changed();
             e=i915_port_console_retire(platform.port);
+            uxa_view_drop();     /* the server's front is no longer published */
         }
     }
     bool firmware=i915_port_display_firmware_owned(platform.port)!=0;
@@ -258,17 +278,27 @@ static int kms_set_locked(void *arg)
     return kms_result(i915_port_console_mode_timing(platform.port,m.width,m.height,rate,m.bpp));
 }
 static int kms_blank_locked(void *arg)
-{ return platform.firmware ? -EBUSY : kms_result(i915_port_console_blank(platform.port,*(bool *)arg)); }
+{
+    if (platform.firmware) return -EBUSY;
+    /* The master blanks its own outputs (xf86DPMSSet). */
+    if (uxa_master()) return uxa_blank_locked(*(bool *)arg);
+    return kms_result(i915_port_console_blank(platform.port,*(bool *)arg));
+}
 static int kms_firmware_begin_locked(void *arg)
 {
     (void)arg;
     if (!platform.port || platform.lost || platform.firmware) return -EBUSY;
-    int e=kms_result(i915_port_display_suspend(platform.port));
-    if (e) return e; /* master refusal already released the device hold */
+    /* xf86VTSwitch: the X server leaves its VT before the console's
+     * owner gives the display to the firmware. */
+    int e=uxa_away_locked();
+    if (e) return e;
+    e=kms_result(i915_port_display_suspend(platform.port));
+    if (e) { (void)uxa_back_locked(); return e; } /* master refusal already released the device hold */
     e=intel2d_i915_firmware_ports(true);
     if (e) {
         if (intel2d_i915_firmware_ports(false) || i915_port_display_resume(platform.port))
             return kms_contain("firmware_claim_abort");
+        (void)uxa_back_locked();
         return e;
     }
     platform.firmware=true;
@@ -297,7 +327,8 @@ static int kms_firmware_end_locked(void *arg)
         return kms_contain("resume_failed");
     }
     platform.firmware=false;
-    return 0;
+    /* EnterVT: the X server takes the display back from the console. */
+    return uxa_back_locked();
 }
 static int kms_poll_locked(void *arg)
 { (void)arg; return !platform.firmware && !platform.lost && platform.port ? i915_port_poll(platform.port) : 0; }
@@ -311,13 +342,20 @@ static int kms_probe_locked(void *arg)
     struct i915_port_console c;
     int e = kms_result(i915_port_console(platform.port, &c));
     if (e) return e;
-    if (c.suspended || c.master) return -EBUSY;
+    /* A foreign master owns the display; the provider's own X server
+     * (i915_uxa.inc) is this owner's, and the self-test draws nothing. */
+    if (c.suspended || (c.master && !uxa_master())) return -EBUSY;
     return kms_result(i915_port_selftest(platform.port, 0, 0x00c0ffeeu));
 }
-static int kms_query(struct ciuki_display_info *out) { return w32_render3d_locked(kms_query_locked,out); }
-static int kms_refresh(struct ciuki_display_refresh *out) { return w32_render3d_locked(kms_refresh_locked,out); }
+/* The master probes and sets its outputs itself: the console's inventory
+ * and mode set run while the X server is away (i915_uxa.inc). */
+static int kms_query_any(void *arg) { return uxa_console_op(kms_query_locked,arg); }
+static int kms_refresh_any(void *arg) { return uxa_console_op(kms_refresh_locked,arg); }
+static int kms_set_any(void *arg) { return uxa_console_op(kms_set_locked,arg); }
+static int kms_query(struct ciuki_display_info *out) { return w32_render3d_locked(kms_query_any,out); }
+static int kms_refresh(struct ciuki_display_refresh *out) { return w32_render3d_locked(kms_refresh_any,out); }
 static int kms_set(uint16_t id,uint32_t rate)
-{ struct kms_set_args a={id,rate}; return w32_render3d_locked(kms_set_locked,&a); }
+{ struct kms_set_args a={id,rate}; return w32_render3d_locked(kms_set_any,&a); }
 static int kms_blank(bool blank) { return w32_render3d_locked(kms_blank_locked,&blank); }
 static int kms_firmware_begin(void) { return w32_render3d_locked(kms_firmware_begin_locked,NULL); }
 static int kms_firmware_end(bool released) { return w32_render3d_locked(kms_firmware_end_locked,&released); }
@@ -394,6 +432,10 @@ int intel_i915_bind(struct vfs *vfs,const struct pci_func *pci)
     (void)display_attempt_session(vfs,"kms-i915",pci,true,NULL);
     if (display_kms_changed) display_kms_changed();
     platform.loads++;
+    /* fx-intelops round 4: the X server on the bound module (Xorg's
+     * InitOutput); without it the console stays the desktop's view. */
+    e=w32_render3d_locked(uxa_start_locked,NULL);
+    if (e) klog("[display] i915 uxa not started error=%d",e);
     return 0;
 }
 static int kms_shutdown_locked(void *arg)
@@ -401,6 +443,9 @@ static int kms_shutdown_locked(void *arg)
     (void)arg;
     if (!platform.persistent || !platform.port) return 0;
     if (platform.lost || platform.firmware) return -EBUSY;
+    /* CloseScreen and FreeScreen first: the server's primary file. */
+    int x=uxa_destroy_locked();
+    if (x) return x;
     if (platform.ddx.files || platform.ddx.executions) return -EBUSY;
     platform.stopping=true;
     int e=i915_port_destroy(platform.port);

@@ -697,3 +697,52 @@ firmware prefers native; then native; then the vendor method), so on
 firmware without ACPI brightness control `intel_backlight` replaces the
 ThinkPad NVRAM level and the ThinkPad level stays off
 (`third_party/linux-drm-6.1.100/PATCHES.md`, round 3).
+
+## fx-intelops round 4 (2026-12-20): the X server's scanout and flink
+
+No upstream hunk. The owner's X server (`intel2d/i915_uxa.inc`) needs two
+glue functions:
+- `i915_port_scanout` (`i915/fbdev.c`) reads the front the master's
+  framebuffer puts on the planes, under `drm_modeset_lock_all`. Every
+  configured CRTC (`drm_crtc_state.enable`) must have that object as its
+  primary plane's framebuffer, through the GGTT view the module pinned
+  (`intel_plane_state.ggtt_vma`, `intel_plane_pin_fb`; on gen2/gen3 a tiled
+  scanout is fenced, `intel_pin_and_fence_fb_obj`). The function returns the
+  offset, pitch, format and the aperture bus address. `enable` and not
+  `active`: the master's DPMS off (`drm_atomic_connector_commit_dpms`) clears
+  only `active`, and the plane keeps its framebuffer and pinned view
+  (`intel_plane_copy_uapi_to_hw_state` 328, `intel_prepare_plane_fb`
+  1027-1031).
+- `i915_port_flink` (`i915/present.c`) names a client's object for the
+  server with `drm_gem_flink_ioctl`. An object the adapter holds without a
+  handle gets a temporary handle on the owner's present file
+  (`drm_gem_handle_create`). In Linux a flink name lives only while the
+  object has a handle: the last handle's close removes it
+  (`drm_gem.c` `drm_gem_object_handle_put_unlocked` 218-219,
+  `drm_gem_object_handle_free` 182-191), and `drm_gem_open_ioctl` finds
+  names only in `object_name_idr` (870). So the temporary handle stays
+  until the server's copy has opened and released the object
+  (`i915_port_flink_put`, after `intel_uxa_present`). Closing it right
+  after the flink made the server's GEM_OPEN fail with -ENOENT.
+- `i915_port_scanout` (`i915/fbdev.c`) also records which file committed
+  the scanout while it is the DRM master (`drm_is_current_master`), the
+  pipes of its active CRTCs and each pipe's visible lines (the mode's
+  `vdisplay`, at most the framebuffer's height). `i915_port_server_clear`
+  forgets them when the owner's server leaves or stops (LeaveVT, close),
+  inside the port's section. `ciuki_i915_server_client` answers for the
+  verifier (below).
+
+The CiukiOS gen2/gen3 batch verifier (`i915/verifier.c`, decision D5 of
+`docs/design/f7-family-intel-gen2-gen3.md`) admits
+`MI_LOAD_SCAN_LINES_INCL` and `MI_WAIT_FOR_EVENT` from that file, which is
+what `I830DRI2CopyRegion` (xf86-video-intel 2.21.15 `src/uxa/intel_dri.c`
+427-545) emits before its copy: two loads of one pipe (bit 20 of the first
+dword selects pipe B) whose pipe must be one the server scans out and whose
+lines must lie within that pipe's visible lines, then one wait on the same
+pipe's scan-line window event (`MI_WAIT_FOR_PIPEA_SCAN_LINE_WINDOW` bit 1,
+`MI_WAIT_FOR_PIPEB_SCAN_LINE_WINDOW` bit 5). Before this round only the
+owner's own present client could emit the sequence. Each wait now needs its
+own pair of loads, for the present client too (`present.c` emits one pair
+per wait). A wait without its loads, on the other pipe, or on a pipe the
+server does not scan out is refused (-EACCES), as before for any other
+client.

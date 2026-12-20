@@ -65,6 +65,8 @@
     "xf86atomic.h",
     "xf86drm.c",
     "xf86drm.h",
+    "xf86drmHash.c",
+    "xf86drmHash.h",
     "xf86drmMode.c",
     "xf86drmMode.h"
   ],

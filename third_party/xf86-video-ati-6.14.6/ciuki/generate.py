@@ -146,6 +146,11 @@ PATCHES = [
  '\t\tif (!RegisterBlockAndWakeupHandlers(xddx_noop_block,\n\t\t\t\tdrm_wakeup_handler, drmmode)) {\n                    RemoveGeneralSocket(drmmode->fd);\n                    FatalError("DRM wakeup registration failed\\n"); return;\n                }'),
 ('drmmode_display.c', 'ioctl(drmmode->fd, DRM_IOCTL_GEM_FLINK, &flink)', 'drmIoctl(drmmode->fd, DRM_IOCTL_GEM_FLINK, &flink)'),
 ('drmmode_display.c', 'strdup(kmode->name)', 'xstrdup(kmode->name)'),
+# The EDID property blob stays the driver's (drmModeFreePropertyBlob on a
+# re-probe and in drmmode_output_destroy); the shared xf86OutputSetEDID owns
+# the rawData it receives, so the parser gets an owned copy (xddx/edid.c).
+('drmmode_display.c', '\t\tmon = xf86InterpretEDID(output->scrn->scrnIndex,\n\t\t\t\t\tdrmmode_output->edid_blob->data);',
+ '\t\tmon = xddx_interpret_edid_blob(output->scrn->scrnIndex,\n\t\t\t\t\tdrmmode_output->edid_blob->data);'),
 ('radeon_exa.c', '#include "radeon_exa_funcs.c"', '#include "radeon_exa_funcs.c" /* checked included-C view */', 2),
 ('radeon_exa_funcs.c', '\tfree(info->accel_state->exa);\n\treturn FALSE;',
  '\tfree(info->accel_state->exa);\n        info->accel_state->exa = NULL;\n\treturn FALSE;'),

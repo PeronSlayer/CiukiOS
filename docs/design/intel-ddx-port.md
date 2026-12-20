@@ -1407,3 +1407,36 @@ activation on the i915 module and its owner in INTEL.CKM, real `WindowRec`
 records for DRI2 windows on UXA GC paths, scratch GCs through
 `screen->CreateGC` on UXA screens, the i810 DRI1 screen with GLX, the
 Mesa/WGL composition and admission.
+
+### fx-intelops round 4 (2026-12-20): UXA on the i915 owner, Mesa/WGL through it
+
+- **The X server on the persistent provider (item 1).** `intel_i915_bind`
+  starts xf86-video-intel 2.21.15 UXA through the native DDX scope
+  (`intel2d/i915_uxa.inc`: PciProbe, PreInit, ScreenInit, EnterVT). The
+  driver is the DRM master with its X-tiled front on the CRTCs, the owner
+  publishes that front as fbdev's framebuffer, and intel2d's fills and copies
+  go to UXA through the engine's delegate. Mode sets, the console's query
+  and the firmware's entry run with the server away (LeaveVT/EnterVT), and
+  the stop is CloseScreen and FreeScreen. DRI2 windows are real `WindowRec`
+  records (`xddx/dri2.c`), and the scratch GCs of a UXA screen come from
+  `screen->CreateGC` (`xddx/gc_copy.c`). INTEL.CKM stages `i915`,
+  `intel_uxa` and `i810_drm` (`scripts/build_kernel.py`). The server
+  changes this needed are R4-1..R4-4 in
+  `third_party/xorg-server-headers/PATCHES.md`, the driver's U6/U7 in
+  `third_party/xf86-video-intel-2.21.15/PATCHES.md`, the libdrm-intel 2.4.41
+  fence-count backport in `third_party/libdrm-intel/PATCHES.md`, and the
+  module glue (the server's scan-line admission, the flink handle kept until
+  the copy) in `third_party/linux-i915-6.1.100/PATCHES.md`. Host evidence:
+  `tests/host/test_intel_uxa.py` `test_owner_on_i915` (945GM and 855GM).
+- **Mesa/WGL on that owner (item 2, gen2).** `test_mesa_wgl_on_uxa` runs a
+  Win32 GL process (the production opengl32, `sdk/mesa/device.c`, classic
+  Mesa 7.11.2 i915 with libdrm 2.4.33 through the i915 wire) against the
+  bound owner on the 855GM model. Every full-screen swap, window swap and
+  single-buffer flush is the X server's DRI2 copy (`I830DRI2CopyRegion` with
+  its scan-line wait), and the test checks each on the scanned-out X-tiled
+  front. In CiukiOS the server and Mesa live in different address spaces
+  (INTEL.CKM and the process). The harness links the X side as one object
+  that exports only the owner's imports, because Mesa's libdrm 2.4.33
+  defines 78 of the same names. Gen3 (Gallium i915, family 14) on the owner
+  is open: the X side is ILP32 and the host Gallium build is x86-64, so the
+  composition needs an i686 host Gallium profile.

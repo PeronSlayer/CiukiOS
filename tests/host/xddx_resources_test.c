@@ -142,13 +142,15 @@ static void legacy(void)
     assert(xddx_legacy_window_init(&d));
     a.firstChild = &b; b.parent = &a; b.nextSib = &d; d.parent = &a;
     visits = 0; suppress = NULL;
-    assert(TraverseTree(&a, visit, (pointer)9) == WT_WALKCHILDREN && visits == 3);
+    /* xorg-server 1.7.7 dix/window.c TraverseTree (224-248): a complete
+     * walk returns WT_NOMATCH, only the visitor's WT_STOPWALKING stops it. */
+    assert(TraverseTree(&a, visit, (pointer)9) == WT_NOMATCH && visits == 3);
     visits = 0; suppress = &a; action = WT_DONTWALKCHILDREN;
-    assert(TraverseTree(&a, visit, (pointer)9) == WT_WALKCHILDREN && visits == 1);
+    assert(TraverseTree(&a, visit, (pointer)9) == WT_NOMATCH && visits == 1);
     visits = 0; suppress = &b; action = WT_STOPWALKING;
     assert(TraverseTree(&a, visit, (pointer)9) == WT_STOPWALKING && visits == 2);
     suppress = NULL; b.parent = NULL; b.nextSib = NULL;
-    assert(TraverseTree(&a, visit, (pointer)9) == WT_WALKCHILDREN); /* malformed parent terminates */
+    assert(TraverseTree(&a, visit, (pointer)9) == WT_NOMATCH); /* malformed parent terminates */
     a.firstChild = &a;
     assert(TraverseTree(&a, visit, (pointer)9) == WT_STOPWALKING); /* bounded cyclic tree */
     a.firstChild = NULL;

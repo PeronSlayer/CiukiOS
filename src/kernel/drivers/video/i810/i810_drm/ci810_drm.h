@@ -15,6 +15,23 @@
 struct ci810_device;
 struct ci810_file;
 
+/* fx-intelops round 4 item 3: the owner's AGP bridge (agpgart through
+ * <ciuki/agp.h>) behind the legacy core's AGP ioctls (drm_agpsupport.c
+ * agp_backend_acquire/release, agp_enable, agp_copy_info,
+ * agp_allocate_memory, agp_bind_memory, agp_unbind_memory,
+ * agp_free_memory). Keys are the bridge's; pages are 4 KiB. */
+struct ci810_agp_ops {
+    int (*acquire)(void *);
+    int (*release)(void *);
+    int (*enable)(void *, uint32_t mode);
+    /* agp_kern_info: version, mode, max_memory/current_memory (pages) */
+    int (*info)(void *, int *major, int *minor, uint32_t *mode, uint32_t *max_pages, uint32_t *used_pages);
+    int (*alloc)(void *, uint32_t pages, uint32_t type, uint32_t *key, uint32_t *physical);
+    int (*bind)(void *, uint32_t key, uint32_t page);
+    int (*unbind)(void *, uint32_t key);
+    int (*free)(void *, uint32_t key);
+};
+
 /* The owner's services. All callbacks are called with ctx. */
 struct ci810_platform {
     void *ctx;
@@ -47,6 +64,11 @@ struct ci810_platform {
     int (*set_master)(void *);          /* pci_set_master of the device */
     int (*vformat)(char *, size_t, const char *, va_list);
     void (*log)(void *, const char *line);
+    /* fx-intelops round 4 item 3, last members: the AGP bridge of the
+     * core's AGP ioctls (NULL: only zones the owner bound, ci810_agp_bind)
+     * and the device's PCI address (drm_pci_set_busid, domain 0). */
+    const struct ci810_agp_ops *agp;
+    uint8_t pci_bus, pci_slot, pci_function;
 };
 
 struct ci810_stats {
@@ -102,10 +124,44 @@ int ci810_unlock(struct ci810_file *);
 int ci810_ioctl(struct ci810_file *, unsigned nr, void *data);
 /* Linux drm_ioctl out_size of nr (bytes of the record written back). */
 uint32_t ci810_reply_bytes(unsigned nr);
+/* _IOC_SIZE of nr's DRM_IOCTL_I810_* (0: no record or no such ioctl). */
+uint32_t ci810_record_bytes(unsigned nr);
+
+/* fx-intelops round 4 item 3: the DRM core ioctls below DRM_COMMAND_BASE
+ * (Linux v6.1.100 drm_ioctl.c drm_ioctls[] 570-640 for a DRIVER_LEGACY,
+ * DRIVER_USE_AGP, DRIVER_HAVE_DMA device: version/unique/magic/auth,
+ * interface version, maps, buffers, contexts, drawables, the DRM lock,
+ * AGP through the owner's bridge, IRQ control without DRIVER_HAVE_IRQ),
+ * with drm_ioctl_permit. data is the uapi record (include/uapi/drm/drm.h
+ * layout; pointers in it are kernel addresses), bytes its size, which
+ * must be the table's. -EINVAL for a number outside the table, as Linux;
+ * -EOPNOTSUPP for the GEM/KMS/PRIME entries a legacy device refuses. */
+int ci810_core_ioctl(struct ci810_file *, unsigned nr, void *data, uint32_t bytes);
+/* drm_mmap of a map token (drm_vm.c drm_mmap_locked): the kernel address
+ * of a _DRM_SHM map (the SAREA) when bytes fit it; NULL for any other map
+ * type (D5: register, frame-buffer and AGP ranges are never handed out
+ * through the DRM file; the owner maps its own). */
+void *ci810_map_address(struct ci810_file *, uint64_t token, uint32_t bytes);
+/* drm_legacy_agp_unbind of a zone the owner bound with ci810_agp_bind. */
+int ci810_agp_unbind(struct ci810_file *master, uint32_t offset);
+
+/* The i8103d low-ring borrow (docs/design/i810-drm-complete.md section 8):
+ * the hardware lock for DRM_KERNEL_CONTEXT (drm_lock.c
+ * drm_legacy_idlelock_take/release 290-326) within budget_us, then
+ * dma_quiescent. 0 with the lock held (or no SAREA: no lock to take);
+ * -EBUSY when a client kept the lock past the budget; -EIO when the ring
+ * did not drain (device lost; the lock is released). Until the unlock,
+ * ci810_ioctl and ci810_close return -EBUSY (they touch the ring). */
+int ci810_idle_lock(struct ci810_device *, uint32_t budget_us);
+void ci810_idle_unlock(struct ci810_device *);
 
 /* Engine handover: dma_quiescent (bounded i810_wait_ring); -EIO when the
  * ring did not drain (device lost). */
 int ci810_quiescent(struct ci810_device *);
 bool ci810_dma_ready(const struct ci810_device *);
+/* The display owner's stop proof (intelddx/owner.c stopped_engine): -EBUSY
+ * while a client context holds the DRM lock or a dispatched DMA buffer is
+ * not retired; -EIO when the device is lost; 0 otherwise. */
+int ci810_engine_idle(const struct ci810_device *);
 void ci810_stats_get(const struct ci810_device *, struct ci810_stats *);
 #endif

@@ -151,13 +151,23 @@ void ciuki_i810_agp_clear(struct drm_device *dev)
     struct drm_agp_mem *entry, *tempe;
     if (!dev->agp || !drm_core_check_feature(dev, DRIVER_LEGACY)) return;
     list_for_each_entry_safe(entry, tempe, &dev->agp->memory, head) {
-        /* agp_unbind_memory + agp_free_memory of the owner's GTT zone */
-        if (P->agp_free) P->agp_free(P->ctx, (uint32_t)(entry->bound - dev->agp->base), (uint32_t)entry->pages * PAGE_SIZE);
+        if (entry->owned) {
+            /* An entry of DRM_IOCTL_AGP_ALLOC (fx-intelops round 4):
+             * agp_unbind_memory when bound, then agp_free_memory, through
+             * the owner's bridge. */
+            if (entry->bound) (void)P->agp->unbind(P->ctx, entry->key);
+            (void)P->agp->free(P->ctx, entry->key);
+        } else if (P->agp_free) {
+            /* agp_unbind_memory + agp_free_memory of the owner's GTT zone */
+            P->agp_free(P->ctx, (uint32_t)(entry->bound - dev->agp->base), (uint32_t)entry->pages * PAGE_SIZE);
+        }
         list_del(&entry->head);
-        entry->pages = 0;
+        entry->pages = 0; entry->owned = 0; entry->handle = 0; entry->bound = 0;
     }
     INIT_LIST_HEAD(&dev->agp->memory);
     CUR->nzones = 0;
+    /* drm_legacy_agp_release of an acquired bridge (drm_agpsupport.c:445-446) */
+    if (dev->agp->acquired && P->agp) (void)P->agp->release(P->ctx);
     dev->agp->acquired = 0;
     dev->agp->enabled = 0;
 }
@@ -217,6 +227,15 @@ int ciuki_i810_addmap(struct ci810_device *d, struct drm_master *master, enum dr
     if (!size) return -EINVAL;
     struct drm_map_list *dup = NULL;
     switch (type) {
+    case _DRM_FRAME_BUFFER:
+        /* drm_addmap_core 211-247: a record of the frame buffer range (a
+         * write-combining MTRR on x86, no kernel mapping). Inside the
+         * device's aperture only (Linux: any non-RAM range). */
+        if (!in_aperture(offset, size)) return -EINVAL;
+        dup = find_matching(d, master, type, offset, flags);
+        if (dup) { dup->map->size = size; *token = (uint32_t)dup->user_token; return 0; }
+        handle = NULL;
+        break;
     case _DRM_REGISTERS:
         /* The register BAR of the bound device only (Linux: any non-RAM). */
         if (offset < P->mmio_bus || (uint64_t)offset + size > (uint64_t)P->mmio_bus + P->mmio_bytes) return -EINVAL;
@@ -225,6 +244,8 @@ int ciuki_i810_addmap(struct ci810_device *d, struct drm_master *master, enum dr
         handle = (void *)(P->mmio + (offset - P->mmio_bus));     /* ioremap of the owner's mapping */
         break;
     case _DRM_SHM:
+        /* drm_addmap_core 248-291: an existing lock SAREA of this master is
+         * returned (find_matching); a second lock SAREA is -EBUSY. */
         dup = find_matching(d, master, type, offset, flags);
         if (dup) { dup->map->size = size; *token = (uint32_t)dup->user_token; return 0; }
         if (!handle) return -ENOMEM;
@@ -250,9 +271,12 @@ int ciuki_i810_addmap(struct ci810_device *d, struct drm_master *master, enum dr
     default:
         return -EINVAL;
     }
-    if (d->nmaps >= CI810_MAPS) return -ENOMEM;
-    struct drm_local_map *m = &d->map[d->nmaps];
-    struct drm_map_list *e = &d->maps[d->nmaps];
+    /* A free slot (drm_legacy_rmmap_locked leaves holes). */
+    int slot = 0;
+    while (slot < CI810_MAPS && d->maps[slot].map) slot++;
+    if (slot >= CI810_MAPS) return -ENOMEM;
+    struct drm_local_map *m = &d->map[slot];
+    struct drm_map_list *e = &d->maps[slot];
     *m = (struct drm_local_map){ .offset = offset, .size = size, .type = type, .flags = flags, .handle = handle, .mtrr = -1 };
     if (type == _DRM_AGP) m->mtrr = d->dev.agp->agp_mtrr;
     /* drm_map_handle (drm_bufs.c:90-140): key is the offset's page (the SHM
@@ -270,25 +294,52 @@ int ciuki_i810_addmap(struct ci810_device *d, struct drm_master *master, enum dr
 }
 /* drm_legacy_rmmaps of every map (deviation: at lastclose, not at master
  * destroy, so no remaining file sees a freed SAREA; design section 3). */
+static void release_shm(struct ci810_device *d, struct drm_map_list *e)
+{
+    struct drm_local_map *m = e->map;
+    if (e->master && e->master->lock.hw_lock == (void *)m->handle) {
+        e->master->lock.hw_lock = NULL;
+        e->master->lock.file_priv = NULL;
+        wake_up_interruptible(&e->master->lock.lock_queue);
+    }
+    /* A context's SAREA association dies with its map (drm_legacy_ctxbitmap). */
+    for (int i = 0; i < CI810_CONTEXTS; i++)
+        if (d->ctx[i].sarea == m) d->ctx[i].sarea = NULL;
+    if (m->handle == d->sarea) { d->sarea = NULL; d->sarea_bytes = 0; }
+    P->free(P->ctx, m->handle);                 /* vfree of the vmalloc_user pages */
+    m->handle = NULL;
+}
 void ciuki_i810_rmmaps(struct ci810_device *d)
 {
     struct drm_map_list *e, *t;
     list_for_each_entry_safe(e, t, &d->dev.maplist, head) {
-        struct drm_local_map *m = e->map;
-        if (m->type == _DRM_SHM && m->handle == d->sarea) {
-            if (e->master && e->master->lock.hw_lock == (void *)m->handle) {
-                e->master->lock.hw_lock = NULL;
-                e->master->lock.file_priv = NULL;
-                wake_up_interruptible(&e->master->lock.lock_queue);
-            }
-            P->free(P->ctx, d->sarea);
-            d->sarea = NULL; d->sarea_bytes = 0;
-        }
+        if (e->map->type == _DRM_SHM) release_shm(d, e);
         list_del(&e->head);
         e->map = NULL;
     }
     INIT_LIST_HEAD(&d->dev.maplist);
     d->nmaps = 0;
+}
+struct drm_map_list *ciuki_i810_maplist_of(struct ci810_device *d, const struct drm_local_map *m)
+{
+    struct drm_map_list *e;
+    list_for_each_entry(e, &d->dev.maplist, head)
+        if (e->map == m) return e;
+    return NULL;
+}
+/* drm_legacy_rmmap_locked (drm_bufs.c 506-580) for the map types this
+ * device creates: registers and frame buffer drop their record (the owner
+ * keeps its mapping), SHM frees its pages and a lock it contains, AGP
+ * drops its record. */
+int ciuki_i810_rmmap(struct ci810_device *d, struct drm_local_map *m)
+{
+    struct drm_map_list *e = ciuki_i810_maplist_of(d, m);
+    if (!e) return -EINVAL;
+    if (m->type == _DRM_SHM) release_shm(d, e);
+    list_del(&e->head);
+    e->map = NULL;
+    d->nmaps--;
+    return 0;
 }
 
 /* ---- DMA buffers (drm_dma.c 44-160, drm_bufs.c drm_legacy_addbufs_agp 718-878) */
@@ -320,6 +371,7 @@ static void free_buffer(struct drm_buf *buf)     /* drm_legacy_free_buffer */
 {
     buf->waiting = 0; buf->pending = 0; buf->file_priv = NULL; buf->used = 0;
 }
+void ciuki_i810_free_buffer(struct drm_buf *buf) { free_buffer(buf); }
 void ciuki_i810_reclaim_buffers(struct drm_device *dev, struct drm_file *file_priv)
 {
     struct drm_device_dma *dma = dev->dma;

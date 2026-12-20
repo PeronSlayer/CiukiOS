@@ -192,3 +192,34 @@ the allowed kernel imports. `tests/host/test_intel_uxa.py`
 `test_fbmi_layer` drives the layer through the real `fbScreenInit`. The
 composition is still not owned by `INTEL.CKM`: UXA activation on the i915
 KMS provider is the open part of round 3 item 1.
+
+## fx-intelops round 4 (2026-12-20): UXA on the i915 owner
+
+Still no upstream byte changes; composition and glue items only.
+
+| Item | File | Change |
+| --- | --- | --- |
+| U1 | `ciuki/uxa/native_module.c` | Compiles `src/intel_module.c` whole with `XFree86LOADER` defined, as xorg-server 1.7.7's generated `xorg-server.h` does for every loadable driver, so the unit has its `DriverRec intel`, `intel_setup` and `intelModuleData`. The native server has no module loader (`xserver.c xf86AddDriver`; `server.c driver_probe` runs the record), so `intel_uxa_driver()` returns `&intel`: the only added line. |
+| U2 | `ciuki/uxa/intel_list.h` | Shadow header found before `upstream/src` (`uxa/intel.h` is the only includer). It includes upstream's header and redefines `list_for_each_entry`, `_reverse` and `_safe` with `pos = NULL,` before the first `__container_of(ptr, pos, member)`. Upstream reads the uninitialised iterator in that expression; clang 23.1.5 at the kernel's `-O2` folds the read to poison and drops the first element's address, so `intel_compute_possible_clones` (`uxa/intel_display.c`) dereferenced `0xc`. A standalone unit at the kernel's exact CFLAGS reproduces it (`movl 0xc(%eax)` from a zeroed register; with the fix `movl -0x34(%esi)`). Same fix as Mesa 21.3.9 `src/util/list.h` 189-214. Audit of the class in the tree: libdrm 2.4.110 `DRMLISTFOREACHENTRY` uses `__typeof__`; Mesa 7.11.2 `u_double_list.h` has no compiled user; `intel_list.h` 396 is the unused `#else` branch. |
+| U3 | `ciuki/uxa/config.h` | `xf86InterpretEDID` is `xddx_interpret_edid_blob` (`xddx/edid.c`). `intel_output_attach_edid` hands the parser the libdrm EDID property blob it keeps and frees (`drmModeFreePropertyBlob` on a re-probe and in `intel_output_destroy`), while the shared `xf86OutputSetEDID` frees the `rawData` of the record it replaces or drops (`xddx/crtc.c`). The parser gets an owned copy of the whole blob; the driver's blob stays the driver's. It is the only `xf86InterpretEDID` call of the UXA units. Nouveau (`ciuki/native_drmmode.c`) and ATI (`ciuki/generate.py`, generated `drmmode_display.c`) receive the same substitution; OpenChrome's `via_kms.c` path is compiled out (`HAVE_DRI` undefined). |
+| U4 | `src/kernel/drivers/video/intelddx/uxa_port.c` | Glue only. `intel_uxa_present` gives a render client's frame to the driver's own DRI2 copy, as on DRI2SwapBuffers: the BackLeft object by its flink name (`drm_intel_bo_gem_create_from_name`), a back pixmap built as `intel_dri.c` 796-818 builds one for a BO without glamor (`CreatePixmap` 0x0, `ModifyPixmapHeader` with the pitch, `intel_set_pixmap_bo`), the driver's DRI2 buffer private (`intel_dri.c` 71-74 `I830DRI2BufferPrivateRec`, file-static upstream, so mirrored and checked by layout), and `I830DRI2CopyRegion` (427-545) through the server's `xddx_dri2_window_copy` on a WindowRec clipped to the visible boxes. The copy is submitted and awaited on the front, as fills and copies are. |
+| U5 | `src/kernel/drivers/video/intelddx/uxa_port.c` | Glue only. The port registers the fb/mi layer with the server through the `fb_layer` hook (`fbCreateGC`, `fbGetSpans`, `fbGetImage`, `fbChangeWindowAttributes`) instead of the server's weak references. In the kernel the layer lives in INTEL.CKM and the server in VMM.ELF, and a weak kernel reference cannot name a module symbol (KM14). `intel_uxa_drm_file` exposes the driver's DRM file (`drmSubFD`) so the owner can read the master's committed scanout. |
+| U6 | `ciuki/uxa/config.h` | Defines `DRI2` as xorg-server 1.7.7's generated `xorg-server.h` does for a server built with DRI2 (`include/xorg-server.h.in` 112-113). The native server provides DRI2 (`xddx/dri2.c`), so `I830ScreenInit` runs `I830DRI2ScreenInit` (`intel_driver.c` 930-933) and `I830CloseScreen` its teardown (1046-1059), as on Xorg. Without it the driver had no DRI2 screen and every client present was refused. |
+| U7 | `src/kernel/drivers/video/intelddx/uxa_port.c` | Glue only. `release_ready` (the owner's release of the driver's objects) no longer refuses while the server is away: `I830CloseScreen` runs with `vtSema` false at a reset (1189-1191), and RMFB needs no master. The port sets the server's `single_configuration` hook (xorg-server-headers PATCHES.md R4-3): one ScrnInfoRec per device, as Xorg. |
+
+The CiukiOS glue (`src/kernel/drivers/video/intelddx/uxa_port.c`) opts into
+the server's Render picture layer (`driver_render`): UXA is a Render
+architecture (`intel_uxa_create_screen_resources` builds the glyph caches,
+which need the a8 and a8r8g8b8 formats `fbPictureInit` registers).
+
+## fx-intelops round 4 item 3 (2026-12-20): i810 DRM module glue
+
+Still no upstream byte changes. `ciuki/intel_port.c` registers the server
+hook `driver_abort_start` (`abort_start`): after a failed start, the
+original `I810LeaveVT` runs only if the screen set `vtSema`, and a latched
+access fault refuses with all objects retained (`xddx/server.c` close
+path). It adds no register sequence. The DRI1 master's provider
+(`src/kernel/drivers/video/i810/drm_provider.c`) is marked `legacy`, so the
+DDX keeps its LeaveVT recovery; the owner's `gpu_quiesce` proof now also
+covers the DRM module's client DMA and lock (`docs/design/i810-drm-complete.md`
+section 8).

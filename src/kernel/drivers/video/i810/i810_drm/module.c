@@ -79,6 +79,23 @@ int ci810_destroy(struct ci810_device *d)
 }
 
 /* ---- files (drm_file.c drm_open_helper, drm_file_free 245-290, drm_lastclose 451-461) */
+/* drm_legacy_ctxbitmap_next (drm_context.c:80-89): the lowest free handle
+ * from DRM_RESERVED_CONTEXTS. The glue's per-file contexts (ci810_lock)
+ * come from the same space, so a handle never names two contexts. */
+static bool context_taken(const struct ci810_device *d, unsigned handle)
+{
+    for (int i = 0; i < CI810_CONTEXTS; i++)
+        if (d->ctx[i].used && d->ctx[i].handle == handle) return true;
+    for (const struct ci810_file *f = d->files; f; f = f->next)
+        if (f->context == handle) return true;
+    return false;
+}
+static unsigned context_alloc(const struct ci810_device *d)
+{
+    for (unsigned handle = DRM_RESERVED_CONTEXTS; handle < 0x10000u; handle++)
+        if (!context_taken(d, handle)) return handle;
+    return 0;
+}
 static struct ci810_file *file_open(struct ci810_device *d, bool master)
 {
     if (!d || !d->loaded || (master && d->master_file)) return NULL;
@@ -97,8 +114,13 @@ static struct ci810_file *file_open(struct ci810_device *d, bool master)
         if (e) { d->p.free(d->p.ctx, f); return NULL; }
     }
     /* drm_legacy_ctxbitmap_next: handles above DRM_KERNEL_CONTEXT (0). */
-    f->context = ++d->next_context;
-    if (!f->context) f->context = ++d->next_context;
+    f->context = context_alloc(d);
+    if (!f->context) {
+        if (d->open_count == 0) { ciuki_i810_enter(d); ciuki_i810_dma_takedown(&d->dev); ciuki_i810_leave(d); }
+        d->p.free(d->p.ctx, f);
+        return NULL;
+    }
+    f->next = d->files; d->files = f;
     d->open_count++;
     d->stats.open_files = (uint32_t)d->open_count;
     if (master) d->master_file = f;
@@ -123,7 +145,8 @@ int ci810_close(struct ci810_file *f)
 {
     if (!f) return 0;
     struct ci810_device *d = f->d;
-    if (d->busy) return -EBUSY;
+    /* preclose/reclaim emit on the ring: not during a borrow (retry). */
+    if (d->busy || d->idle_locked) return -EBUSY;
     ciuki_i810_enter(d);
     d->busy = true;
     driver.preclose(&d->dev, &f->f);                    /* i810_driver_preclose: pageflip cleanup, reclaim */
@@ -131,6 +154,10 @@ int ci810_close(struct ci810_file *f)
         (void)ciuki_i810_lock_free(&f->f.master->lock, _DRM_LOCKING_CONTEXT(f->f.master->lock.hw_lock->lock));
     ciuki_i810_reclaim_buffers(&d->dev, &f->f);         /* DRIVER_HAVE_DMA */
     ciuki_i810_drop_views(d, &f->filp);
+    for (int i = 0; i < CI810_CONTEXTS; i++)            /* drm_legacy_ctxbitmap_flush (drm_context.c:150-172) */
+        if (d->ctx[i].used && d->ctx[i].tag == f) d->ctx[i] = (struct ci810_ctx){ 0 };
+    for (struct ci810_file **link = &d->files; *link; link = &(*link)->next)
+        if (*link == f) { *link = f->next; break; }
     if (f->f.master->lock.file_priv == &f->f) f->f.master->lock.file_priv = NULL;
     if (d->master_file == f) d->master_file = NULL;
     if (--d->open_count == 0) lastclose(d);
@@ -144,7 +171,15 @@ int ci810_close(struct ci810_file *f)
 
 /* ---- master services (drm_bufs.c, drm_agpsupport.c ioctls) -------------------- */
 /* DRM_IOCTL_ADD_MAP / ADD_BUFS / AGP_BIND are DRM_AUTH|DRM_MASTER|DRM_ROOT_ONLY. */
-static bool is_master(const struct ci810_file *f) { return f && f->f.is_master && f->d->master_file == f; }
+/* A free drm_agp_mem record (freed entries leave holes). */
+static struct drm_agp_mem *zone_slot(struct ci810_device *d)
+{
+    for (int i = 0; i < CI810_AGP_ZONES; i++)
+        if (!d->zone[i].handle) return &d->zone[i];
+    return NULL;
+}
+static bool is_master(const struct ci810_file *f)
+{ return f && f->f.is_master && f->d->master_file == f && !f->dropped; }    /* drm_is_current_master */
 int ci810_add_map(struct ci810_file *f, enum ci810_map kind, uint32_t offset, uint32_t bytes, uint32_t *token)
 {
     if (!is_master(f)) return -EACCES;
@@ -180,9 +215,11 @@ int ci810_agp_bind(struct ci810_file *f, uint32_t offset, uint32_t bytes)
     struct drm_agp_head *agp = d->dev.agp;
     if (!agp || !bytes || (offset & ~PAGE_MASK) || (bytes & ~PAGE_MASK) || (uint64_t)offset + bytes > d->p.aperture_bytes)
         return -EINVAL;
-    if (d->nzones >= CI810_AGP_ZONES) return -ENOMEM;
-    struct drm_agp_mem *z = &d->zone[d->nzones++];
-    *z = (struct drm_agp_mem){ .handle = (unsigned long)d->nzones, .bound = agp->base + offset,
+    struct drm_agp_mem *z = zone_slot(d);
+    if (!z) return -ENOMEM;
+    d->nzones++;
+    /* Not an AGP_ALLOC handle (those are key + 1): never named by an ioctl. */
+    *z = (struct drm_agp_mem){ .handle = 0x80000000ul | (unsigned long)(z - d->zone), .bound = agp->base + offset,
                                .pages = (int)(bytes >> PAGE_SHIFT) };
     list_add(&z->head, &agp->memory);
     agp->acquired = agp->enabled = 1;                   /* drmAgpAcquire / drmAgpEnable of the master */
@@ -260,7 +297,7 @@ static int permit(enum drm_ioctl_flags flags, const struct ci810_file *f)
 {
     if ((flags & DRM_ROOT_ONLY) && !f->f.is_master) return -EACCES;   /* only the owner is CAP_SYS_ADMIN */
     if ((flags & DRM_AUTH) && !f->f.authenticated) return -EACCES;
-    if ((flags & DRM_MASTER) && !f->f.is_master) return -EACCES;
+    if ((flags & DRM_MASTER) && !is_master(f)) return -EACCES;      /* drm_is_current_master */
     return 0;
 }
 static bool ring_path(unsigned nr)
@@ -361,7 +398,9 @@ int ci810_ioctl(struct ci810_file *f, unsigned nr, void *data)
     struct ci810_device *d = f->d;
     if (nr >= (unsigned)driver.num_ioctls || !i810_ioctls[nr].func) return -EINVAL;
     if (_IOC_SIZE(i810_ioctls[nr].cmd) && !data) return -EFAULT;
-    if (d->busy) return -EBUSY;
+    /* An i8103d low-ring borrow (ci810_idle_lock) owns the ring: no
+     * ioctl, including the master's INIT/CLEANUP (design section 8). */
+    if (d->busy || d->idle_locked) return -EBUSY;
     int e = permit(i810_ioctls[nr].flags, f);
     if (e) { d->stats.refused++; return e; }
     ciuki_i810_enter(d);
@@ -383,6 +422,15 @@ int ci810_ioctl(struct ci810_file *f, unsigned nr, void *data)
     d->busy = false;
     ciuki_i810_leave(d);
     return e;
+}
+/* The record size of ioctl nr (_IOC_SIZE of i810_drm.h DRM_IOCTL_I810_*):
+ * drm_ioctl copies in max(in_size, out_size) bytes; a transport checks the
+ * caller's record against it. 0 for an ioctl without a record or a number
+ * outside the table. */
+uint32_t ci810_record_bytes(unsigned nr)
+{
+    if (nr >= (unsigned)driver.num_ioctls || !i810_ioctls[nr].func) return 0;
+    return _IOC_SIZE(i810_ioctls[nr].cmd);
 }
 uint32_t ci810_reply_bytes(unsigned nr)
 {
@@ -428,3 +476,28 @@ void ci810_stats_get(const struct ci810_device *d, struct ci810_stats *s)
     }
     s->mapped_buffers = mapped;
 }
+
+/* fx-intelops round 4 item 3: the display owner's stop proof covers the
+ * module's use of the shared LP ring. Busy while a client context (not the
+ * kernel's, not the X server's own) holds the DRM lock, or while a DMA
+ * buffer is still I810_BUF_HARDWARE in the status page (dispatched, not yet
+ * retired by its STORE_DWORD_IDX, i810_dma.c i810_dma_dispatch_vertex). */
+int ci810_engine_idle(const struct ci810_device *d)
+{
+    if (!d) return 0;
+    if (d->lost) return -EIO;
+    const struct drm_hw_lock *lock = d->master.lock.hw_lock;
+    if (lock && _DRM_LOCK_IS_HELD(lock->lock)) {
+        unsigned holder = _DRM_LOCKING_CONTEXT(lock->lock);
+        if (holder != DRM_KERNEL_CONTEXT && (!d->master_file || holder != d->master_file->context)) return -EBUSY;
+    }
+    for (int i = 0; d->dev.dma && i < d->dev.dma->buf_count; i++) {
+        const drm_i810_buf_priv_t *bp = d->dev.dma->buflist[i]->dev_private;
+        if (bp && bp->in_use && *bp->in_use == I810_BUF_HARDWARE) return -EBUSY;
+    }
+    return 0;
+}
+
+/* fx-intelops round 4 item 3: the legacy DRM core ioctls and the i8103d
+ * exclusion (core.c, part of this translation unit). */
+#include "core.c"

@@ -44,3 +44,10 @@ buffers whose content was already consumed; a `used` of 1 to 7 bytes yields a
 malformed primitive header; a buffer whose kernel mapping failed is written
 through a NULL pointer; the freelist of 1019 buffers ends 4 bytes past the
 status page.
+
+## fx-intelops round 4 item 3
+
+No upstream file changed. The legacy DRM core ioctls, the owner glue and the
+libdrm provider are CiukiOS sources (`src/kernel/drivers/video/i810/i810_drm/core.c`,
+`i810/drm_owner.c`, `i810/drm_provider.c`); see
+`docs/design/i810-drm-complete.md` section 8.

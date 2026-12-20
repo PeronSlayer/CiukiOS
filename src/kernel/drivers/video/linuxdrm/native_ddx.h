@@ -39,5 +39,7 @@ CKM_EXPORT const struct xddx_drm_ops *linuxdrm_native_ops(void);
 CKM_EXPORT void *linuxdrm_native_context(struct linuxdrm_native *);
 /* Readiness uses the same generation and hold gates as ioctl/read. */
 int linuxdrm_native_ready(struct linuxdrm_native *, void *file);
-struct linuxdrm_file *linuxdrm_native_layer_file(struct linuxdrm_native *, void *file);
+/* fx-intelops round 4: the layer file behind a native file token (the
+ * family module's i915 provider reads the X server's scanout by it). */
+CKM_EXPORT struct linuxdrm_file *linuxdrm_native_layer_file(struct linuxdrm_native *, void *file);
 #endif

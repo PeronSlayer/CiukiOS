@@ -26,6 +26,9 @@ def host_test(ubsan):
     subprocess.run(["clang", "-std=gnu17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                     "-fsanitize=" + san, "-fno-sanitize-recover=undefined", "-fno-omit-frame-pointer",
                     "-I", str(I810 / "include"), str(ROOT / "tests/host/i810_drm_test.c"), str(I810 / "services.c"),
+                    # fx-intelops round 4: the owner glue and the libdrm provider, own units
+                    "-DI810_DRM_OWNER_HOST", str(I810.parent / "drm_owner.c"), str(I810.parent / "drm_provider.c"),
+                    str(I810.parent / "mesa_module.c"),
                     "-o", str(binary)], check=True, timeout=600)
     subprocess.run([str(binary)], check=True, timeout=600)
 

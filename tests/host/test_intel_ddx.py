@@ -50,13 +50,27 @@ class IntelDdx(unittest.TestCase):
                  '-I', ROOT / 'src/kernel/include', ROOT / 'tests/host/intel_ddx_gtt_test.c',
                  VIDEO / 'xddx/agp_kernel.c', *objects, combined, '-o', binary])
             run([binary])
+            # fx-intelops round 4 item 3: the whole i810 DRM module (combined by its
+            # recipe: only ci810_* global), its owner glue and the libdrm provider.
+            i810 = runpy.run_path(str(VIDEO / 'i810/i810_drm/build.py'))
+            module = []
+            for i, src in enumerate(i810['sources']()):
+                obj = out / f'i810-drm-{i}.o'
+                run(['clang', '-std=gnu17', '-O1', '-g', '-fsanitize=address,undefined',
+                     '-fno-sanitize-recover=all', '-mllvm', '-asan-globals-live-support=0',
+                     *i810['flags'](), *i810['includes'](), '-c', src, '-o', obj]); module.append(obj)
+            module = [i810['combine'](run, module, out / 'i810_drm.o', linker=('ld.lld',))]
+            for name in ('drm_owner.c', 'drm_provider.c'):
+                obj = out / ('i810-' + name[:-2] + '.o')
+                run(['clang', '-std=gnu17', '-O1', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                     '-DI810_DRM_OWNER_HOST', '-c', VIDEO / 'i810' / name, '-o', obj]); module.append(obj)
             for aperture in (32, 64):
                 owner_binary = out / f'intel-owner-{aperture}'
                 run(['clang', '-std=c17', '-O1', '-g', '-fsanitize=address,undefined',
                      '-fno-sanitize-recover=all', '-DINTEL_DDX_OWNER_HOST', f'-DAPERTURE=({aperture}u<<20)',
                      *R['includes'](False), '-I', ROOT / 'src/kernel/include',
                      ROOT / 'tests/host/intel_ddx_owner_test.c', VIDEO / 'intelddx/owner.c',
-                     VIDEO / 'xddx/agp_kernel.c', *objects, combined, '-o', owner_binary])
+                     VIDEO / 'xddx/agp_kernel.c', *objects, combined, *module, '-o', owner_binary])
                 for chip in ('7121', '7123', '7125', '1132'):
                     run([owner_binary, chip])
 

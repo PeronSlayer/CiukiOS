@@ -177,10 +177,65 @@ static void p_iounmap(void *c, void *p, uint32_t bytes)
 static void p_agp_free(void *c, uint32_t off, uint32_t bytes) { (void)c; (void)off; (void)bytes; m.agp_frees++; }
 static uint64_t p_now(void *c) { (void)c; return m.now; }
 static void p_delay(void *c, uint32_t us) { (void)c; m.now += (uint64_t)us * m.delay_scale; execute(); }
-static void p_sleep(void *c, uint32_t us) { (void)c; m.now += us; }
+static void (*sleep_hook)(void);
+static void p_sleep(void *c, uint32_t us) { (void)c; m.now += us; if (sleep_hook) sleep_hook(); }
 static int p_master(void *c) { (void)c; m.set_master++; return 0; }
 static int p_vformat(char *b, size_t n, const char *f, va_list ap) { return vsnprintf(b, n, f, ap); }
 static void p_log(void *c, const char *line) { (void)c; m.logs++; snprintf(m.last_log, sizeof(m.last_log), "%s", line); }
+
+/* fx-intelops round 4: the owner's AGP bridge (agpgart's drm_agpsupport
+ * calls) as a model: keys, page counts, binds; a bind is page-granular. */
+static struct agp_model {
+    bool acquired, enabled; uint32_t mode;
+    struct { bool used, bound; uint32_t pages, page, type; } key[32];
+    unsigned allocs, frees, binds, unbinds, releases;
+} agp;
+static int a_acquire(void *c) { (void)c; if (agp.acquired) return -EBUSY; agp.acquired = true; return 0; }
+static int a_release(void *c) { (void)c; if (!agp.acquired) return -EINVAL; agp.acquired = false; agp.releases++; return 0; }
+static int a_enable(void *c, uint32_t mode) { (void)c; if (!agp.acquired) return -EINVAL; agp.enabled = true; agp.mode = mode; return 0; }
+static int a_info(void *c, int *maj, int *min, uint32_t *mode, uint32_t *max, uint32_t *used)
+{
+    (void)c;
+    unsigned u = 0;
+    for (int i = 0; i < 32; i++) if (agp.key[i].used) u += agp.key[i].pages;
+    *maj = 1; *min = 0; *mode = agp.mode; *max = AP_BYTES / 4096; *used = u;
+    return 0;
+}
+static int a_alloc(void *c, uint32_t pages, uint32_t type, uint32_t *key, uint32_t *physical)
+{
+    (void)c;
+    for (uint32_t i = 0; i < 32; i++)
+        if (!agp.key[i].used) {
+            agp.key[i].used = true; agp.key[i].bound = false; agp.key[i].pages = pages; agp.key[i].type = type;
+            *key = i; *physical = type == 2 ? 0x00700000u + i * 0x4000u : 0;
+            agp.allocs++;
+            return 0;
+        }
+    return -ENOMEM;
+}
+static int a_bind(void *c, uint32_t key, uint32_t page)
+{
+    (void)c;
+    if (key >= 32 || !agp.key[key].used || agp.key[key].bound) return -EINVAL;
+    if ((uint64_t)page + agp.key[key].pages > AP_BYTES / 4096) return -EINVAL;
+    agp.key[key].bound = true; agp.key[key].page = page; agp.binds++;
+    return 0;
+}
+static int a_unbind(void *c, uint32_t key)
+{
+    (void)c;
+    if (key >= 32 || !agp.key[key].bound) return -EINVAL;
+    agp.key[key].bound = false; agp.unbinds++;
+    return 0;
+}
+static int a_free(void *c, uint32_t key)
+{
+    (void)c;
+    if (key >= 32 || !agp.key[key].used || agp.key[key].bound) return -EINVAL;   /* agpgart frees unbound memory */
+    agp.key[key].used = false; agp.frees++;
+    return 0;
+}
+static const struct ci810_agp_ops agp_ops = { a_acquire, a_release, a_enable, a_info, a_alloc, a_bind, a_unbind, a_free };
 
 static const struct ci810_platform platform = {
     .ctx = &m, .mmio = m.mmio, .mmio_bus = MMIO_BUS, .mmio_bytes = MMIO_BYTES,
@@ -503,7 +558,8 @@ static void test_clear_swap_flip(void)
     drm_i810_overlay_t ov = { 0 };
     assert(ci810_ioctl(r.a, DRM_I810_OV0INFO, &ov) == 0 && ov.offset == 0x3f0000 && ov.physical == 0x1f3f0000);
     assert(ci810_reply_bytes(DRM_I810_OV0INFO) == sizeof(ov) && ci810_reply_bytes(DRM_I810_GETBUF) == sizeof(drm_i810_dma_t));
-    assert(ci810_reply_bytes(DRM_I810_VERTEX) == 0);
+    assert(ci810_reply_bytes(DRM_I810_VERTEX) == 0 && ci810_record_bytes(DRM_I810_VERTEX) == sizeof(drm_i810_vertex_t));
+    assert(ci810_record_bytes(DRM_I810_FLUSH) == 0 && ci810_record_bytes(DRM_I810_FLIP) == 0 && ci810_record_bytes(0x0f) == 0);
     assert(ci810_ioctl(r.a, DRM_I810_OV0FLIP, NULL) == 0 && rd(0x30000) == (0x1f3f0000u | 0x80000000u));
     wr(0x30008, 0x0abc);
     assert(ci810_ioctl(r.a, DRM_I810_FSTATUS, NULL) == 0x0abc);
@@ -567,6 +623,239 @@ static void test_lockup(void)
     assert(ci810_unlock(r.a) == 0);
     rig_down(&r);                                                  /* close paths stay bounded */
     printf("lockup: bounded ring wait, device lost, ring ioctls -EIO, bounded close PASS\n");
+}
+
+/* ---- fx-intelops round 4: the legacy core ioctls, as dri.c 1.7.7
+ * DRIOpenDRMMaster/DRIScreenInit and i810_dri.c I810DRIScreenInit issue them ---- */
+static struct ci810_platform core_platform;
+static int core(struct ci810_file *f, unsigned nr, void *data, uint32_t bytes) { return ci810_core_ioctl(f, nr, data, bytes); }
+#define CORE(f, nr, rec) core((f), (nr), (rec), (uint32_t)sizeof(*(rec)))
+static struct ci810_file *release_holder;
+static void release_on_sleep(void)
+{
+    if (release_holder) { assert(ci810_unlock(release_holder) == 0); release_holder = NULL; }
+}
+static void test_core(void)
+{
+    reset_model();
+    memset(&agp, 0, sizeof(agp));
+    core_platform = platform;
+    core_platform.agp = &agp_ops;
+    core_platform.pci_bus = 1; core_platform.pci_slot = 0x12; core_platform.pci_function = 3;
+    struct ci810_device *d = ci810_create(&core_platform, 0x7125);
+    struct ci810_file *mf = ci810_open_master(d), *cl = ci810_open(d);
+    assert(d && mf && cl);
+    /* drmGetVersion: lengths first, then the strings (drm_copy_field) */
+    struct drm_version v = { 0 };
+    assert(CORE(cl, 0x00, &v) == 0 && v.version_major == 1 && v.version_minor == 4 && v.version_patchlevel == 0);
+    assert(v.name_len == 4 && v.date_len == 8 && v.desc_len == 10);
+    char name[8] = { 0 }, date[4] = { 0 }, desc[16] = { 0 };
+    v.name = name; v.date = date; v.date_len = 3; v.desc = desc;
+    assert(CORE(cl, 0x00, &v) == 0 && !strcmp(name, "i810") && !memcmp(date, "200", 3) && v.date_len == 8 &&
+           !strcmp(desc, "Intel i810"));
+    /* DRIOpenDRMMaster: SET_VERSION 1.1 ties the bus id (drm_pci_set_busid) */
+    struct drm_set_version sv = { 1, 1, -1, -1 };
+    assert(CORE(cl, 0x07, &sv) == -EACCES);                         /* DRM_MASTER */
+    assert(CORE(mf, 0x07, &sv) == 0 && sv.drm_di_major == 1 && sv.drm_di_minor == 4 && sv.drm_dd_major == 1 &&
+           sv.drm_dd_minor == 4);
+    struct drm_set_version bad = { 1, 5, -1, -1 };
+    assert(CORE(mf, 0x07, &bad) == -EINVAL && bad.drm_di_minor == 4);
+    bad = (struct drm_set_version){ -1, 0, 1, 5 };
+    assert(CORE(mf, 0x07, &bad) == -EINVAL);
+    struct drm_unique u = { 0 };
+    assert(CORE(cl, 0x01, &u) == 0 && u.unique_len == 16);
+    char busid[17] = { 0 };
+    u.unique = busid;
+    assert(CORE(cl, 0x01, &u) == 0 && !strcmp(busid, "pci:0000:01:12.3"));
+    struct drm_unique su = { 4, busid };
+    assert(CORE(mf, 0x10, &su) == -EINVAL);                         /* SET_UNIQUE: drm_invalid_op */
+    /* the lock SAREA, then the per-screen request returns the same one */
+    struct drm_map sarea = { 0, 0x2000, _DRM_SHM, _DRM_CONTAINS_LOCK, NULL, 0 };
+    assert(CORE(cl, 0x15, &sarea) == -EACCES);                      /* DRM_AUTH|DRM_MASTER|DRM_ROOT_ONLY */
+    assert(CORE(mf, 0x15, &sarea) == 0 && sarea.mtrr == -1);
+    uint64_t sarea_token = (uintptr_t)sarea.handle;
+    void *sa = ci810_map_address(mf, sarea_token, 0x2000);
+    assert(sa && sa == ci810_sarea(d) && hw_lock(d) == sa);
+    assert(!ci810_map_address(mf, sarea_token, 0x3000));             /* larger than the map */
+    struct drm_map again = { 0, 0x2000, _DRM_SHM, _DRM_CONTAINS_LOCK, NULL, 0 };
+    assert(CORE(mf, 0x15, &again) == 0 && again.handle == sarea.handle);
+    struct drm_map fb = { AP_BASE, 0x200000, _DRM_FRAME_BUFFER, 0, NULL, 0 };
+    assert(CORE(mf, 0x15, &fb) == 0 && !ci810_map_address(mf, (uintptr_t)fb.handle, 4096));   /* D5: no FB map */
+    struct drm_map outside = { 0x1000000, 0x1000, _DRM_FRAME_BUFFER, 0, NULL, 0 };
+    assert(CORE(mf, 0x15, &outside) == -EINVAL);
+    struct drm_map regs = { MMIO_BUS, MMIO_BYTES, _DRM_REGISTERS, 0, NULL, 0 };
+    assert(CORE(mf, 0x15, &regs) == 0 && !ci810_map_address(mf, (uintptr_t)regs.handle, 4096));
+    /* GET_MAP enumerates in maplist order (newest first, list_add) */
+    struct drm_map gm = { 0 };
+    gm.offset = 0;
+    assert(CORE(cl, 0x04, &gm) == 0 && gm.type == _DRM_REGISTERS && gm.offset == MMIO_BUS);
+    gm.offset = 2;
+    assert(CORE(cl, 0x04, &gm) == 0 && gm.type == _DRM_SHM && (uintptr_t)gm.handle == sarea_token);
+    gm.offset = 3;
+    assert(CORE(cl, 0x04, &gm) == -EINVAL);
+    /* RM_MAP removes only _DRM_REMOVABLE maps; registers/FB are permanent */
+    assert(CORE(mf, 0x1b, &regs) == -EINVAL);
+    struct drm_map extra = { 0, 0x1000, _DRM_SHM, _DRM_REMOVABLE, NULL, 0 };
+    assert(CORE(mf, 0x15, &extra) == 0 && ci810_map_address(cl, (uintptr_t)extra.handle, 0x1000));
+    long live = (long)m.live;
+    assert(CORE(cl, 0x1b, &extra) == 0 && (long)m.live == live - 1 && !ci810_map_address(cl, (uintptr_t)extra.handle, 1));
+    /* contexts: the reserved list, then the server's own context */
+    struct drm_ctx reserved[2] = { { 7, 7 }, { 7, 7 } };
+    struct drm_ctx_res res = { 0, NULL };
+    assert(CORE(cl, 0x26, &res) == 0 && res.count == 1);
+    res.contexts = reserved;
+    assert(CORE(cl, 0x26, &res) == 0 && reserved[0].handle == 0 && reserved[1].handle == 7);
+    struct drm_ctx xctx = { 0, 0 };
+    assert(CORE(cl, 0x20, &xctx) == -EACCES);                       /* DRM_ROOT_ONLY */
+    assert(CORE(mf, 0x20, &xctx) == 0 && xctx.handle && xctx.handle != ci810_context(mf) &&
+           xctx.handle != ci810_context(cl));
+    struct drm_ctx flags = { xctx.handle, _DRM_CONTEXT_PRESERVED };
+    assert(CORE(mf, 0x22, &flags) == 0 && CORE(cl, 0x23, &flags) == 0 && flags.flags == 0);
+    struct drm_ctx_priv_map pm = { xctx.handle, sarea.handle };
+    assert(CORE(mf, 0x1c, &pm) == 0);
+    pm.handle = NULL;
+    assert(CORE(cl, 0x1d, &pm) == 0 && pm.handle == sarea.handle);
+    pm.ctx_id = 999;
+    assert(CORE(cl, 0x1d, &pm) == -EINVAL);
+    assert(CORE(mf, 0x24, &xctx) == 0 && CORE(mf, 0x24, &xctx) == -EBUSY);   /* context_flag reentry */
+    /* DRM lock by the server's context, the contended unlock by its owner */
+    struct drm_lock lk = { (int)xctx.handle, 0 };
+    assert(CORE(mf, 0x2a, &lk) == 0 && hw_lock(d)->lock == (_DRM_LOCK_HELD | xctx.handle));
+    assert(CORE(mf, 0x25, &xctx) == 0);                             /* switch complete with the lock held */
+    struct drm_lock steal = { (int)xctx.handle, 0 };
+    assert(CORE(cl, 0x2b, &steal) == -EINVAL);                      /* not the client's context */
+    struct drm_lock kernel = { 0, 0 };
+    assert(CORE(mf, 0x2a, &kernel) == -EINVAL && CORE(mf, 0x2b, &kernel) == -EINVAL);
+    assert(CORE(mf, 0x2b, &lk) == 0 && !_DRM_LOCK_IS_HELD(hw_lock(d)->lock));
+    /* the light lock (DRM_LIGHT_LOCK: no ioctl) then a contended unlock */
+    hw_lock(d)->lock = _DRM_LOCK_HELD | _DRM_LOCK_CONT | xctx.handle;
+    assert(CORE(mf, 0x2b, &lk) == 0 && !_DRM_LOCK_IS_HELD(hw_lock(d)->lock));
+    /* magic: a client asks, the master authenticates it */
+    cl->f.authenticated = false;
+    struct drm_auth magic = { 0 };
+    assert(CORE(cl, 0x02, &magic) == 0 && magic.magic);
+    struct drm_auth again_magic = { 0 };
+    assert(CORE(cl, 0x02, &again_magic) == 0 && again_magic.magic == magic.magic);
+    assert(CORE(cl, 0x20, &xctx) == -EACCES);
+    struct drm_auth zero = { 0 };
+    assert(CORE(mf, 0x11, &zero) == -EINVAL && CORE(cl, 0x11, &magic) == -EACCES);
+    assert(CORE(mf, 0x11, &magic) == 0 && cl->f.authenticated && CORE(mf, 0x11, &magic) == -EINVAL);
+    struct drm_client who = { 0 };
+    assert(CORE(cl, 0x05, &who) == 0 && who.auth == 1);
+    who.idx = 1;
+    assert(CORE(cl, 0x05, &who) == -EINVAL);
+    struct drm_stats stats;
+    memset(&stats, 0x5a, sizeof(stats));
+    assert(CORE(cl, 0x06, &stats) == 0 && stats.count == 0);
+    struct drm_get_cap cap = { DRM_CAP_TIMESTAMP_MONOTONIC, 0 };
+    assert(CORE(cl, 0x0c, &cap) == 0 && cap.value == 1);
+    cap.capability = 0x1; /* DUMB_BUFFER */
+    assert(CORE(cl, 0x0c, &cap) == -EOPNOTSUPP);
+    /* master drop/set: the dropped master is refused DRM_MASTER entries */
+    assert(core(cl, 0x1e, NULL, 0) == -EACCES && core(mf, 0x1f, NULL, 0) == 0);
+    assert(CORE(mf, 0x07, &sv) == -EACCES && core(mf, 0x1f, NULL, 0) == -EINVAL);
+    assert(core(mf, 0x1e, NULL, 0) == 0 && CORE(mf, 0x07, &sv) == 0);
+    /* I810DRIScreenInit: AGP through the owner's bridge */
+    struct drm_agp_info ai;
+    assert(CORE(mf, 0x33, &ai) == -EINVAL);                         /* not acquired */
+    assert(core(mf, 0x30, NULL, 0) == 0 && agp.acquired && core(mf, 0x30, NULL, 0) == -EBUSY);
+    struct drm_agp_mode mode = { 0 };
+    assert(CORE(mf, 0x32, &mode) == 0 && agp.enabled);
+    assert(CORE(cl, 0x33, &ai) == 0 && ai.aperture_base == AP_BASE && ai.aperture_size == AP_BYTES &&
+           ai.id_vendor == 0x8086 && ai.id_device == 0x7125 && ai.memory_used == 0);
+    struct drm_agp_buffer dcache = { 4096 * 1024, 0, 1, 0 };
+    assert(CORE(mf, 0x34, &dcache) == 0 && dcache.handle);
+    struct drm_agp_buffer sysmem = { AP_BYTES - 0x10000, 0, 0, 0 }, cursor = { 4096, 0, 2, 0 };
+    assert(CORE(mf, 0x34, &sysmem) == 0 && CORE(mf, 0x34, &cursor) == 0 && cursor.physical);
+    struct drm_agp_buffer freed = dcache;
+    assert(CORE(mf, 0x35, &freed) == 0 && agp.frees == 1 && CORE(mf, 0x35, &freed) == -EINVAL);
+    struct drm_agp_binding bs = { sysmem.handle, 0 }, bc = { cursor.handle, AP_BYTES - 0x8000 + 1 };
+    assert(CORE(mf, 0x36, &bs) == 0 && CORE(mf, 0x36, &bs) == -EINVAL);   /* already bound */
+    assert(CORE(mf, 0x36, &bc) == 0 && agp.key[cursor.handle - 1].page == (AP_BYTES - 0x8000) / 4096 + 1);
+    assert(CORE(cl, 0x33, &ai) == 0 && ai.memory_used == (unsigned long)(AP_BYTES - 0x10000 + 4096));
+    /* the DDX's maps inside the bound pool, its buffers, the DMA init */
+    struct drm_map ring = { LP_START, LP_SIZE, _DRM_AGP, 0, NULL, 0 }, bufmap = { BUF_START, BUF_NR * BUF_SZ, _DRM_AGP, 0, NULL, 0 };
+    struct drm_map back = { BACK_OFFSET, 0x80000, _DRM_AGP, 0, NULL, 0 }, depth = { DEPTH_OFFSET, 0x60000, _DRM_AGP, 0, NULL, 0 };
+    assert(CORE(mf, 0x15, &back) == 0 && CORE(mf, 0x15, &depth) == 0 && CORE(mf, 0x15, &bufmap) == 0 &&
+           CORE(mf, 0x15, &ring) == 0);
+    struct drm_map beyond = { AP_BYTES - 0x8000, 0x1000, _DRM_AGP, 0, NULL, 0 };   /* unbound part of the aperture */
+    assert(CORE(mf, 0x15, &beyond) == -EPERM);
+    struct drm_buf_desc bd = { BUF_NR, BUF_SZ, 0, 0, _DRM_AGP_BUFFER, BUF_START };
+    assert(CORE(cl, 0x16, &bd) == -EACCES);
+    struct drm_buf_desc sg = bd, pci = bd, fbb = bd;
+    sg.flags = _DRM_SG_BUFFER; pci.flags = 0; fbb.flags = _DRM_FB_BUFFER;
+    assert(CORE(mf, 0x16, &sg) == -EOPNOTSUPP && CORE(mf, 0x16, &pci) == -EOPNOTSUPP && CORE(mf, 0x16, &fbb) == -EINVAL);
+    assert(CORE(mf, 0x16, &bd) == 0 && bd.count == BUF_NR && bd.size == BUF_SZ);
+    drm_i810_init_t init = {
+        .func = I810_INIT_DMA_1_4, .ring_start = LP_START, .ring_end = LP_START + LP_SIZE, .ring_size = LP_SIZE,
+        .mmio_offset = (unsigned)(uintptr_t)regs.handle, .buffers_offset = (unsigned)(uintptr_t)bufmap.handle,
+        .sarea_priv_offset = DRI_SAREA_BYTES, .back_offset = BACK_OFFSET, .depth_offset = DEPTH_OFFSET,
+        .overlay_offset = 0x3f0000, .overlay_physical = 0x1f3f0000, .w = W, .h = H, .pitch = PITCH,
+        .pitch_bits = PITCH_BITS };
+    assert(ci810_ioctl(mf, DRM_I810_INIT, &init) == 0 && ci810_dma_ready(d));
+    struct drm_irq_busid irq = { 0, 1, 0x12, 3 };
+    assert(CORE(mf, 0x03, &irq) == -EOPNOTSUPP);                     /* no DRIVER_HAVE_IRQ */
+    struct drm_control ctl = { DRM_INST_HANDLER, -95 };
+    assert(CORE(mf, 0x14, &ctl) == 0);                              /* drm_irq.c:170-175 */
+    /* buffers: INFO_BUFS ends allocation (buf_use), MARK_BUFS, FREE_BUFS ownership */
+    struct drm_buf_desc list[2];
+    struct drm_buf_info info = { 0, NULL };
+    assert(CORE(cl, 0x18, &info) == 0 && info.count == 1);
+    info.list = list;
+    assert(CORE(cl, 0x18, &info) == 0 && list[0].count == BUF_NR && list[0].size == BUF_SZ);
+    struct drm_buf_desc mark = { 0, BUF_SZ, 8, 16, 0, 0 };
+    assert(CORE(mf, 0x17, &mark) == 0 && CORE(cl, 0x18, &info) == 0 && list[0].low_mark == 8 && list[0].high_mark == 16);
+    mark.high_mark = BUF_NR + 1;
+    assert(CORE(mf, 0x17, &mark) == -EINVAL);
+    struct drm_buf_desc more = bd;
+    assert(CORE(mf, 0x16, &more) == -EBUSY);                         /* "Can't allocate more after this call" */
+    struct drm_buf_map bm = { 0 };
+    assert(CORE(cl, 0x19, &bm) == -EPERM);                           /* D5: no client mapping of the DMA region */
+    assert(ci810_lock(cl, 0, 1000) == 0);
+    int idx;
+    uint32_t *view = getbuf(cl, &idx);
+    assert(view);
+    int own[1] = { idx }, other[1] = { idx + 1 };
+    struct drm_buf_free fr = { 1, other };
+    assert(CORE(cl, 0x1a, &fr) == -EINVAL);
+    fr.list = own;
+    assert(CORE(cl, 0x1a, &fr) == 0 && d->dev.dma->buflist[idx]->file_priv == NULL);
+    assert(ci810_unlock(cl) == 0);
+    /* table discipline: record size, out-of-table, GEM/KMS */
+    assert(core(cl, 0x00, &v, sizeof(v) - 4) == -EINVAL);
+    assert(core(cl, 0x0f, &v, sizeof(v)) == -EINVAL && core(cl, 0x09, &v, 8) == -EOPNOTSUPP);
+    assert(core(cl, 0xa0, &v, 64) == -EOPNOTSUPP && core(cl, 0x3a, &v, 24) == -EOPNOTSUPP);
+    struct drm_dma dmareq = { 0 };
+    assert(CORE(cl, 0x29, &dmareq) == -EINVAL);                      /* no driver dma_ioctl */
+    struct drm_scatter_gather sgr = { 4096, 0 };
+    assert(CORE(mf, 0x38, &sgr) == -EOPNOTSUPP);
+    /* the i8103d borrow: the kernel context waits for a holder, then quiesces */
+    assert(ci810_lock(cl, 0, 1000) == 0);
+    assert(ci810_idle_lock(d, 3000) == -EBUSY);                     /* held past the budget */
+    assert(hw_lock(d)->lock & _DRM_LOCK_HELD);
+    release_holder = cl; sleep_hook = release_on_sleep;
+    assert(ci810_idle_lock(d, 3000) == 0 && hw_lock(d)->lock == (_DRM_LOCK_HELD | DRM_KERNEL_CONTEXT));
+    sleep_hook = NULL;
+    assert(ci810_idle_lock(d, 3000) == -EBUSY);                     /* one borrow at a time */
+    assert(ci810_lock(cl, 0, 2000) == -EBUSY);                       /* clients wait for the borrow */
+    assert(ci810_ioctl(mf, DRM_I810_GETAGE, NULL) == -EBUSY && ci810_close(cl) == -EBUSY);
+    drm_i810_sarea_t *spriv = (drm_i810_sarea_t *)((uint8_t *)sa + DRI_SAREA_BYTES);
+    spriv->ctxOwner = (int)ci810_context(cl);
+    ci810_idle_unlock(d);
+    assert(spriv->ctxOwner == DRM_KERNEL_CONTEXT);                  /* clients re-upload their state */
+    assert(!_DRM_LOCK_IS_HELD(hw_lock(d)->lock) && ci810_lock(cl, 0, 1000) == 0 && ci810_unlock(cl) == 0);
+    /* AGP release/unbind, then lastclose clears the rest through the bridge */
+    struct drm_agp_binding ub = { cursor.handle, 0 };
+    assert(CORE(mf, 0x37, &ub) == 0 && agp.unbinds == 1 && CORE(mf, 0x37, &ub) == -EINVAL);
+    assert(CORE(mf, 0x34, &dcache) == 0);                            /* left allocated for lastclose */
+    unsigned frees = agp.frees;
+    assert(ci810_close(cl) == 0 && ci810_close(mf) == 0);
+    assert(agp.frees == frees + 3 && agp.unbinds == 2 && !agp.acquired && agp.releases == 1);
+    for (int i = 0; i < 32; i++) assert(!agp.key[i].used);
+    assert(ci810_destroy(d) == 0 && m.live == 0 && m.mapped == 0 && !m.status_taken);
+    printf("core: VERSION/SET_VERSION/GET_UNIQUE (pci busid), SAREA/FB/register/AGP maps, GET/RM_MAP, contexts and "
+           "SAREA ctx, lock by context and light-lock unlock, magic/auth, master drop/set, AGP over the bridge, "
+           "ADD/INFO/MARK/FREE_BUFS, IRQ refusal and CONTROL, i8103d idle lock, lastclose AGP clear PASS\n");
 }
 
 static void test_faults(void)
@@ -635,6 +924,227 @@ static void test_faults(void)
     printf("faults: %ld allocation failures, status page, ring and buffer ioremap failures, no leaks PASS\n", total);
 }
 
+/* ---- fx-intelops round 4: the owner glue (i810/drm_owner.c) and the X
+ * server's libdrm provider (i810/drm_provider.c), linked as their own units
+ * with -DI810_DRM_OWNER_HOST over this model ---- */
+#include "../../src/kernel/drivers/video/i810/drm_owner.h"
+#include "../../src/kernel/drivers/video/i810/drm_provider.h"
+void *i810_drm_host_alloc(size_t n) { return p_alloc(NULL, n); }
+void i810_drm_host_free(void *p, size_t n) { (void)n; p_free(NULL, p); }
+void *i810_drm_host_page(uint32_t *bus) { return p_page_alloc(NULL, bus); }
+void i810_drm_host_page_free(void *p, uint32_t bus) { p_page_free(NULL, p, bus); }
+uint64_t i810_drm_host_now(void) { return m.now; }
+void i810_drm_host_delay(uint32_t us) { p_delay(NULL, us); if (sleep_hook) sleep_hook(); }
+void i810_drm_host_log(const char *line) { p_log(NULL, line); }
+static int owner_access_error, owner_ctx, owner_masters;
+static int o_access(void *c) { assert(c == &owner_ctx); return owner_access_error; }
+static int o_master(void *c) { assert(c == &owner_ctx); owner_masters++; return 0; }
+/* drm.h _IOC: dir 30-31, size 16-29, type 8-15, nr 0-7 */
+#define IOC(dir, nr, bytes) (((uint32_t)(dir) << 30) | ((uint32_t)(bytes) << 16) | ('d' << 8) | (nr))
+static int pio(void *file, unsigned nr, void *rec, uint32_t bytes)
+{ return i810_drm_provider_ops.ioctl(i810_drm_owner_live(), file, IOC(3, nr, bytes), rec, bytes); }
+static void end_exclusive(void) { i810_drm_exclusive_end(); sleep_hook = NULL; }
+static void test_owner_provider(void)
+{
+    reset_model();
+    memset(&agp, 0, sizeof(agp));
+    struct i810_drm_owner_desc desc = {
+        .ctx = &owner_ctx, .pci_device = 0x7125, .pci_bus = 1, .pci_slot = 0x12, .pci_function = 3,
+        .mmio = m.mmio, .mmio_bus = MMIO_BUS, .mmio_bytes = MMIO_BYTES,
+        .aperture = m.ap, .aperture_bus = AP_BASE, .aperture_bytes = AP_BYTES,
+        .access = o_access, .set_master = o_master, .agp = &agp_ops };
+    struct i810_drm_owner *o = NULL, *other = NULL;
+    struct i810_drm_owner_desc bad = desc;
+    bad.pci_device = 0x2562;                                        /* not in i810_PCI_IDS */
+    assert(i810_drm_owner_create(&bad, &o) == -ENODEV && !o && m.live == 0 && !i810_drm_owner_live());
+    bad = desc; bad.aperture_bus = AP_BASE + 0x100000;
+    assert(i810_drm_owner_create(&bad, &o) == -EINVAL);
+    owner_access_error = -EIO;
+    assert(i810_drm_owner_create(&desc, &o) == -EIO && !o);
+    owner_access_error = 0;
+    assert(i810_drm_owner_create(&desc, &o) == 0 && o && i810_drm_owner_live() == o && owner_masters == 1);
+    assert(i810_drm_owner_create(&desc, &other) == -EBUSY && !other);
+    assert(i810_drm_exclusive_begin(1000) == 0 && !i810_drm_exclusive_ring());   /* no SAREA: nothing to drain */
+    i810_drm_exclusive_end();
+    const struct xddx_drm_ops *ops = &i810_drm_provider_ops;
+    assert(ops->open && ops->close && ops->ioctl && ops->map && ops->unmap && ops->read);
+    void *mf = NULL, *cl = NULL, *nf = NULL;
+    assert(ops->open(o, "radeon", NULL, &nf) == -ENODEV && !nf);
+    assert(ops->open(o, "i810", "pci:0000:01:12.2", &nf) == -ENODEV && !nf);
+    assert(ops->open(o, "i810", "pci:0001:01:12.3", &nf) == -ENODEV && !nf);   /* domain 0 only */
+    assert(ops->open(o, "i810", "pci:0000:01:1g.3", &nf) == -ENODEV && !nf);
+    assert(ops->open(o, "i810", "PCI:1:18:3", &mf) == 0 && mf);                 /* first opener: master */
+    assert(ops->open(o, NULL, "pci:0000:01:12.3", &cl) == 0 && cl && cl != mf);
+    struct ci810_device *d = i810_drm_owner_device(o);
+    assert(d && d->master_file == mf);
+    /* the core range by ioctl number, with libdrm's _IOC words */
+    struct drm_version v = { 0 };
+    assert(pio(cl, 0x00, &v, sizeof(v)) == 0 && v.version_major == 1 && v.version_minor == 4 && v.name_len == 4);
+    assert(ops->ioctl(o, cl, ('e' << 8) | 0x00 | (uint32_t)sizeof(v) << 16, &v, sizeof(v)) == -EINVAL);   /* not 'd' */
+    assert(pio(cl, 0x00, &v, sizeof(v) - 4) == -EINVAL && ops->ioctl(o, cl, IOC(3, 0, sizeof(v)), &v, 8) == -EINVAL);
+    assert(pio(cl, 0x00, NULL, sizeof(v)) == -EINVAL && pio(NULL, 0x00, &v, sizeof(v)) == -EBADF);
+    struct drm_set_version sv = { 1, 1, -1, -1 };
+    assert(pio(cl, 0x07, &sv, sizeof(sv)) == -EACCES && pio(mf, 0x07, &sv, sizeof(sv)) == 0);
+    /* I810DRIScreenInit's kernel half (owner zones and maps), I810_INIT by drmCommandWrite */
+    struct tokens tk;
+    drm_i810_init_t init;
+    assert(master_sequence(mf, &tk, &init) == 0 && ci810_dma_ready(d));
+    /* DRIOpenDRMMaster's lock SAREA (the existing one), mapped through drmMap's mmap */
+    struct drm_map sarea = { 0, 0x2000, _DRM_SHM, _DRM_CONTAINS_LOCK, NULL, 0 };
+    assert(pio(mf, 0x15, &sarea, sizeof(sarea)) == 0 && (uintptr_t)sarea.handle == tk.sarea);
+    void *address = NULL, *lease = NULL;
+    assert(ops->map(o, mf, (uintptr_t)sarea.handle, 0x2000, &address, &lease) == 0 && address == ci810_sarea(d) && lease);
+    assert(ops->unmap(o, lease) == 0 && ops->unmap(o, NULL) == -EINVAL);
+    void *a2 = (void *)1, *l2 = (void *)1;
+    assert(ops->map(o, mf, 0x7000, 4096, &a2, &l2) == -EINVAL && !a2 && !l2);           /* no such token */
+    assert(pio(mf, 0x40 + DRM_I810_INIT, &init, sizeof(init) - 4) == -EINVAL);           /* record of the module's size */
+    drm_i810_vertex_t vx = { 0, 0, 0 };
+    assert(pio(cl, 0x40 + DRM_I810_VERTEX, &vx, sizeof(vx)) == -EINVAL);                 /* LOCK_TEST_WITH_RETURN */
+    assert(pio(cl, 0x40 + 0x0f, NULL, 0) == -EINVAL && pio(cl, 0xa0, &v, 16) == -EOPNOTSUPP);
+    struct drm_lock lk = { (int)ci810_context(cl), 0 };
+    assert(pio(cl, 0x2a, &lk, sizeof(lk)) == 0);
+    assert(pio(cl, 0x40 + DRM_I810_FLUSH, NULL, 0) == 0 && pio(cl, 0x40 + DRM_I810_GETAGE, NULL, 0) == 0);
+    assert(pio(cl, 0x2b, &lk, sizeof(lk)) == 0);
+    assert(ops->read(o, cl, &v, sizeof(v)) == -EAGAIN && ops->ready(o, cl) == 0);
+    /* the screen record for the Mesa transport */
+    struct i810_drm_screen screen = { .device_id = 0x7125, .width = W, .height = H, .cpp = 2, .pitch = PITCH,
+        .pitch_bits = PITCH_BITS, .front_offset = 0, .back_offset = BACK_OFFSET, .depth_offset = DEPTH_OFFSET,
+        .texture_offset = 0x00240000u, .texture_bytes = 0x40000, .log_texture_granularity = 16,
+        .sarea_priv_offset = DRI_SAREA_BYTES, .sarea_token = (uintptr_t)sarea.handle }, got;
+    struct i810_drm_screen wrong = screen;
+    wrong.texture_offset = AP_BYTES;
+    assert(!i810_drm_owner_screen(o, &got) && i810_drm_owner_publish(o, &wrong) == -EINVAL);
+    assert(i810_drm_owner_publish(o, &screen) == 0 && i810_drm_owner_screen(o, &got) && got.sarea_token == screen.sarea_token);
+    assert(i810_drm_owner_aperture(o, 0x1000, 16) == m.ap + 0x1000 && !i810_drm_owner_aperture(o, AP_BYTES - 8, 16));
+    /* the i8103d borrow through the registry: the module's ring is lent drained */
+    assert(i810_drm_exclusive_begin(3000) == 0 && i810_drm_exclusive_ring() && i810_drm_exclusive_begin(3000) == -EBUSY);
+    assert(pio(cl, 0x40 + DRM_I810_GETAGE, NULL, 0) == -EBUSY && i810_drm_owner_destroy(o) == -EBUSY);
+    sleep_hook = end_exclusive;                                     /* the borrow ends while close retries */
+    assert(ops->close(o, cl) == 0 && !sleep_hook && !i810_drm_exclusive_ring());
+    /* a lost transaction refuses every call */
+    owner_access_error = -EIO;
+    assert(pio(mf, 0x00, &v, sizeof(v)) == -EIO && ops->open(o, NULL, NULL, &nf) == -EIO && !nf);
+    assert(ops->map(o, mf, (uintptr_t)sarea.handle, 4096, &a2, &l2) == -EIO && !l2);
+    assert(!i810_drm_owner_aperture(o, 0, 16) && i810_drm_owner_access(o) == -EIO);
+    owner_access_error = 0;
+    assert(i810_drm_owner_destroy(o) == -EBUSY);                    /* the master file is open */
+    assert(ops->close(o, mf) == 0 && ops->close(o, NULL) == -EBADF);
+    assert(!i810_drm_owner_screen(o, NULL));                         /* lastclose took DMA down */
+    assert(i810_drm_owner_destroy(o) == 0 && !i810_drm_owner_live() && i810_drm_owner_destroy(o) == -EINVAL);
+    assert(i810_drm_exclusive_begin(1000) == 0 && !i810_drm_exclusive_ring());     /* no live module */
+    i810_drm_exclusive_end();
+    assert(m.live == 0 && !m.status_taken);
+    printf("owner/provider: create/refusals, one live owner, busid match (pci:/PCI:), master-first open, _IOC dispatch "
+           "core/driver ranges with record sizes, SAREA drmMap, I810_INIT, screen record, i8103d exclusion and close "
+           "retry, lost-authority refusals, destroy ordering PASS\n");
+}
+
+/* ---- fx-intelops round 4: the Mesa i810 transport over the module
+ * (i810/mesa_module.c, own unit): the SDK's copied wire per call ---- */
+#include "../../src/kernel/drivers/video/i810/mesa_module.h"
+struct mesa_wire { drm_i810_sarea_t state; drm_i810_vertex_t vertex; drm_i810_clear_t clear; unsigned vertex_bytes; };
+static void test_mesa_module(void)
+{
+    reset_model();
+    memset(&agp, 0, sizeof(agp));
+    struct i810_drm_owner_desc desc = {
+        .ctx = &owner_ctx, .pci_device = 0x7125, .mmio = m.mmio, .mmio_bus = MMIO_BUS, .mmio_bytes = MMIO_BYTES,
+        .aperture = m.ap, .aperture_bus = AP_BASE, .aperture_bytes = AP_BYTES,
+        .access = o_access, .set_master = o_master, .agp = &agp_ops };
+    struct i810_drm_owner *o = NULL;
+    struct i810_mesa_module *c = NULL, *c2 = NULL;
+    struct i810_mesa_module_screen info;
+    assert(i810_mesa_module_open(&c, &info) == -ENODEV && !c);      /* no X DRI1 master */
+    assert(i810_drm_owner_create(&desc, &o) == 0);
+    const struct xddx_drm_ops *ops = &i810_drm_provider_ops;
+    void *mf = NULL;
+    assert(ops->open(o, "i810", NULL, &mf) == 0);
+    struct tokens tk;
+    drm_i810_init_t init;
+    assert(master_sequence(mf, &tk, &init) == 0);
+    assert(i810_mesa_module_open(&c, &info) == -ENODEV);               /* screen not published yet */
+    struct i810_drm_screen screen = { .device_id = 0x7125, .width = W, .height = H, .cpp = 2, .pitch = PITCH,
+        .pitch_bits = PITCH_BITS, .back_offset = BACK_OFFSET, .depth_offset = DEPTH_OFFSET,
+        .texture_offset = 0x00240000u, .texture_bytes = 0x40000, .sarea_priv_offset = DRI_SAREA_BYTES,
+        .sarea_token = tk.sarea };
+    assert(i810_drm_owner_publish(o, &screen) == 0);
+    assert(i810_mesa_module_open(&c, &info) == 0 && c && info.back == BACK_OFFSET && info.pitch == PITCH);
+    assert(i810_mesa_module_open(&c2, &info) == 0 && c2);
+    struct ci810_device *d = i810_drm_owner_device(o);
+    drm_i810_sarea_t *s = sarea_priv(d);
+    /* a VERTEX call: SAREA image in, GETBUF + copy + VERTEX(discard), SAREA back */
+    struct { struct mesa_wire w; uint32_t v[19]; } call;
+    memset(&call, 0, sizeof(call));
+    for (int i = 0; i < I810_CTX_SETUP_SIZE; i++) call.w.state.ContextState[i] = 0x6a000000u | (uint32_t)i;
+    call.w.state.BufferState[I810_DESTREG_DI1] = priv(d)->back_di1;
+    call.w.state.BufferState[I810_DESTREG_DV1] = 0x00000a00u;
+    call.w.state.dirty = 0;                                           /* a stale client cache */
+    call.w.state.nbox = 1; call.w.state.boxes[0] = (struct drm_clip_rect){ 0, 0, 64, 64 };
+    call.w.state.vertex_prim = PR_TRIFAN;
+    call.w.state.last_dispatch = 999; call.w.state.pf_enabled = 1; call.w.state.ctxOwner = 77;
+    call.w.vertex = (drm_i810_vertex_t){ 0, 76, 1 }; call.w.vertex_bytes = 76;
+    for (int i = 0; i < 19; i++) call.v[i] = 0x3f800000u + (uint32_t)i;
+    s->ctxOwner = 0; s->pf_enabled = 0;
+    unsigned batches = m.batches;
+    assert(ci810_engine_idle(d) == 0);
+    assert(i810_mesa_module_control(c, DRM_I810_VERTEX, &call, sizeof(call.w) + 76) == 0);
+    assert(ci810_engine_idle(d) == -EBUSY);                         /* dispatched, not retired: no stop proof */
+    execute();
+    assert(ci810_engine_idle(d) == 0);
+    struct ci810_file *holder = ci810_open(d);
+    assert(holder && ci810_lock(holder, 0, 1000) == 0 && ci810_engine_idle(d) == -EBUSY);   /* a client holds the lock */
+    assert(ci810_unlock(holder) == 0 && ci810_lock(mf, 0, 1000) == 0 && ci810_engine_idle(d) == 0);   /* the X server's own */
+    assert(ci810_unlock(mf) == 0 && ci810_close(holder) == 0);
+    assert(m.batches == batches + 1 && m.unknown == 0);
+    assert(s->ctxOwner > 0);                                          /* the client context uploaded */
+    assert(s->pf_enabled == 0 && call.w.state.dirty == 0 && call.w.state.last_dispatch != 999);   /* shared fields kept */
+    assert(!_DRM_LOCK_IS_HELD(hw_lock(d)->lock));                     /* unlocked after the call */
+    /* the other client takes over: its whole state is uploaded again */
+    unsigned logs = m.logs;
+    assert(i810_mesa_module_control(c2, DRM_I810_VERTEX, &call, sizeof(call.w) + 76) == 0);
+    execute();
+    assert(m.batches == batches + 2 && m.logs == logs);
+    /* CLEAR, SWAP, GETAGE, FLUSH through the module; the age comes back */
+    struct mesa_wire plain = call.w;
+    plain.vertex_bytes = 0; plain.vertex = (drm_i810_vertex_t){ 0, 0, 0 };
+    plain.clear = (drm_i810_clear_t){ 0x1234, 0xffff, I810_FRONT | I810_BACK };
+    assert(i810_mesa_module_control(c, DRM_I810_CLEAR, &plain, sizeof(plain)) == 0);
+    assert(i810_mesa_module_control(c, DRM_I810_SWAP, &plain, sizeof(plain)) == 0);
+    execute();
+    assert(i810_mesa_module_control(c, DRM_I810_GETAGE, &plain, sizeof(plain)) == 0 && plain.state.last_dispatch == s->last_dispatch);
+    assert(i810_mesa_module_control(c, DRM_I810_FLUSH, &plain, sizeof(plain)) == 0);
+    /* FLIP needs the X server's pf_enabled (i810_flip_bufs: page flipping not enabled -> refused) */
+    int flip = i810_mesa_module_control(c, DRM_I810_FLIP, &plain, sizeof(plain));
+    assert(flip == 0 || flip == -EINVAL);
+    /* refusals: record shape, vertex bytes on a non-vertex call, unknown call */
+    assert(i810_mesa_module_control(c, DRM_I810_VERTEX, &call, sizeof(call.w) + 72) == -EINVAL);
+    plain.vertex_bytes = 4;
+    assert(i810_mesa_module_control(c, DRM_I810_SWAP, &plain, sizeof(plain)) == -EINVAL);
+    plain.vertex_bytes = 0;
+    assert(i810_mesa_module_control(c, DRM_I810_MC, &plain, sizeof(plain)) == -EINVAL);
+    assert(i810_mesa_module_control(c, DRM_I810_SWAP, &plain, 8) == -EINVAL);
+    /* texture upload and plane readback through the owner's aperture */
+    uint8_t tex[64], back[64];
+    for (int i = 0; i < 64; i++) tex[i] = (uint8_t)i;
+    assert(i810_mesa_module_access(c, 0x00240000u, tex, 64, true) == 0 && !memcmp(m.ap + 0x00240000u, tex, 64));
+    assert(i810_mesa_module_access(c, BACK_OFFSET, back, 64, false) == 0);
+    assert(i810_mesa_module_access(c, 0x00100000u, back, 64, false) == -EINVAL);   /* DMA buffers: not a plane */
+    assert(i810_mesa_module_access(c, 0x00240000u + 0x40000 - 32, tex, 64, true) == -EINVAL);
+    /* a lost transaction refuses; an i8103d borrow defers close */
+    owner_access_error = -EIO;
+    assert(i810_mesa_module_control(c, DRM_I810_SWAP, &plain, sizeof(plain)) == -EIO);
+    owner_access_error = 0;
+    assert(i810_drm_exclusive_begin(3000) == 0);
+    assert(i810_mesa_module_close(c2) == -EBUSY);
+    i810_drm_exclusive_end();
+    assert(i810_mesa_module_close(c2) == 0 && i810_mesa_module_close(c) == 0);
+    assert(ops->close(o, mf) == 0 && i810_drm_owner_destroy(o) == 0);
+    assert(m.live == 0 && !m.status_taken);
+    printf("mesa module: open only with a live published module, VERTEX via GETBUF/copy/VERTEX, SAREA image in/out "
+           "with kernel fields kept, context takeover re-upload, CLEAR/SWAP/GETAGE/FLUSH/FLIP, engine-idle stop proof (dispatched buffer, client-held lock), wire refusals, "
+           "aperture access bounds, lost authority, borrow-deferred close PASS\n");
+}
+
 int main(void)
 {
     test_probe();
@@ -644,6 +1154,9 @@ int main(void)
     test_clear_swap_flip();
     test_lock_and_reclaim();
     test_lockup();
+    test_core();
+    test_owner_provider();
+    test_mesa_module();
     test_faults();
     printf("i810 DRM module (Linux v6.1.100 i810_dma.c/i810_drv.c whole): PASS\n");
     return 0;

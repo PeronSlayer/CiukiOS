@@ -6,6 +6,8 @@
 #include "../i810/registers.h"
 #include "../../agp/i81x_owner.h"
 #include "../xddx/include/services.h"
+#include "../i810/drm_owner.h"
+#include "../i810/drm_provider.h"
 #include <ciuki/cpu.h>
 #include <ciuki/kpages.h>
 #include <ciuki/hw_delay.h>
@@ -141,8 +143,13 @@ static int stopped_engine(struct intel_ddx_owner *o, bool disabled)
             (sv_read(o, LRING, 32) & 0x1ffff8u) == (sv_read(o, LRING + 4, 32) & 0x1ffffcu);
         bool hp_idle = !(hp & 1u) ||
             (sv_read(o, IRING, 32) & 0x1ffff8u) == (sv_read(o, IRING + 4, 32) & 0x1ffffcu);
+        /* fx-intelops round 4 item 3: the i810 DRM module dispatches client
+         * DMA to the same LP ring; no client may hold the DRM lock and no
+         * dispatched buffer may be unretired (ci810_engine_idle). */
+        int module = o->drm ? i810_drm_owner_engine_idle(o->drm) : 0;
+        if (module == -EIO) return -EIO;
         if ((!disabled || (!(lp & 1u) && !(hp & 1u))) && (done & 0x7bu) == 0x7bu &&
-            lp_idle && hp_idle) return 0;
+            lp_idle && hp_idle && !module) return 0;
         if (intel_owner_now() - start >= VIDEO_WAIT_US) break;
     }
     return -ETIMEDOUT;
@@ -211,6 +218,61 @@ static int sv_agp_bind(void *ctx, int key, uint32_t at)
 { struct intel_ddx_owner *o = ctx; int e = access(o); return e ? e : o->agp.agp_bind(ctx, key, at); }
 static int sv_agp_unbind(void *ctx, int key)
 { struct intel_ddx_owner *o = ctx; int e = access(o); return e ? e : o->agp.agp_unbind(ctx, key); }
+/* fx-intelops round 4 item 3: the i810 DRM module's AGP bridge (Linux
+ * drm_agpsupport.c over agpgart) is this transaction's: the same checked
+ * provider the DDX uses, keys and byte offsets in 4 KiB pages. */
+static int drm_agp_acquire(void *ctx) { struct intel_ddx_owner *o = ctx; return o->agp.agp_acquire(o); }
+static int drm_agp_release(void *ctx) { struct intel_ddx_owner *o = ctx; return o->agp.agp_release(o); }
+static int drm_agp_enable(void *ctx, uint32_t mode)
+{ (void)ctx; return ciuki_agp_drm_enable ? ciuki_agp_drm_enable(mode) : -ENODEV; }
+static int drm_agp_info(void *ctx, int *major, int *minor, uint32_t *mode, uint32_t *max_pages, uint32_t *used_pages)
+{
+    (void)ctx;
+    struct ciuki_agp_info info;
+    int e = ciuki_agp_drm_info ? ciuki_agp_drm_info(&info) : -ENODEV;
+    if (e) return e;
+    /* drm_legacy_agp_info: memory_allowed/used = max/current_memory << PAGE_SHIFT */
+    *major = (int)info.version_major; *minor = (int)info.version_minor; *mode = info.mode;
+    *max_pages = info.memory_allowed >> 12; *used_pages = info.memory_used >> 12;
+    return 0;
+}
+static int drm_agp_alloc(void *ctx, uint32_t pages, uint32_t type, uint32_t *key, uint32_t *physical)
+{
+    struct intel_ddx_owner *o = ctx;
+    if (!pages || pages > UINT32_MAX / 4096u) return -EINVAL;
+    uint32_t phys = 0;
+    int k = o->agp.agp_alloc(o, pages * 4096u, type, &phys);
+    if (k < 0) return k;
+    *key = (uint32_t)k; *physical = phys;
+    return 0;
+}
+static int drm_agp_bind(void *ctx, uint32_t key, uint32_t page)
+{
+    struct intel_ddx_owner *o = ctx;
+    return key > INT32_MAX || page > UINT32_MAX / 4096u ? -EINVAL : o->agp.agp_bind(o, (int)key, page * 4096u);
+}
+static int drm_agp_unbind(void *ctx, uint32_t key)
+{ struct intel_ddx_owner *o = ctx; return key > INT32_MAX ? -EINVAL : o->agp.agp_unbind(o, (int)key); }
+static int drm_agp_free(void *ctx, uint32_t key)
+{ struct intel_ddx_owner *o = ctx; return key > INT32_MAX ? -EINVAL : o->agp.agp_free(o, (int)key); }
+static const struct ci810_agp_ops drm_agp = {drm_agp_acquire, drm_agp_release, drm_agp_enable, drm_agp_info,
+                                             drm_agp_alloc, drm_agp_bind, drm_agp_unbind, drm_agp_free};
+/* pci_set_master (i810_driver_load): the transaction holds the function
+ * with memory, I/O and bus mastering enabled (access_current). */
+static int drm_master(void *ctx) { return access(ctx); }
+static int drm_begin(struct intel_ddx_owner *o)
+{
+    const struct i810_drm_owner_desc desc = {.ctx = o, .pci_device = o->pci.device, .pci_bus = o->pci.bus,
+        .pci_slot = o->pci.dev, .pci_function = o->pci.func, .mmio = o->registers.mapped,
+        .mmio_bus = (uint32_t)o->pci.bar[1], .mmio_bytes = REGISTER_BYTES, .aperture = o->frame,
+        .aperture_bus = (uint32_t)o->pci.bar[0], .aperture_bytes = o->aperture_bytes, .access = access,
+        .set_master = drm_master, .agp = &drm_agp};
+    int e = i810_drm_owner_create(&desc, &o->drm);
+    if (e) return e;
+    o->services.drm = &i810_drm_provider_ops;
+    o->services.drm_ctx = o->drm;
+    return 0;
+}
 static bool released(int handle, gen_t generation)
 { (void)handle; (void)generation; return active && active->restored && !active->ddx && !active->lent; }
 static int release_resource(struct xddx_resource *r)
@@ -459,6 +521,14 @@ int intel_ddx_owner_end(struct intel_ddx_owner *o)
         if (e) return e;
         o->ddx = NULL;
     }
+    if (o->drm) {
+        /* -EBUSY while a DRM file is open or an i8103d borrow holds the
+         * module: the aperture and its AGP memory stay lent (retry). */
+        e = i810_drm_owner_destroy(o->drm);
+        if (e) return e;
+        o->drm = NULL;
+        o->services.drm = NULL; o->services.drm_ctx = NULL;
+    }
     if (o->lent) {
         e = ciuki_agp_i81x_handover_end();
         if (e) return e;
@@ -561,6 +631,7 @@ int intel_ddx_owner_begin(struct intel_ddx_owner *o, const struct pci_func *p,
         o->services.agp_free = sv_agp_free; o->services.agp_bind = sv_agp_bind;
         o->services.agp_unbind = sv_agp_unbind;
     }
+    if (!e) e = drm_begin(o);
     if (!e) e = intel_ddx_open(&o->pci, &o->services, NULL, 0, &o->ddx);
     if (!e) e = intel_ddx_enter(o->ddx, layout, mode);
     if (!e) return 0;

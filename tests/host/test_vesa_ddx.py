@@ -71,6 +71,11 @@ class VesaDdxTests(unittest.TestCase):
         documented = set()
         for name in ('xf86-video-vesa-2.3.0', 'xorg-server-headers'):
             documented |= set(re.findall(r'^\| ([A-Z]\d+) \|', (ROOT / 'third_party' / name / 'PATCHES.md').read_text(), re.M))
+        # fx-intelops round 3: the fb/mi GC layer's rows (G1-G12) are applied
+        # by ciuki/fbmi_generate.py (its DEVIATIONS), not by a view header;
+        # test_intel_uxa.test_fbmi_views_current checks them.
+        fbmi = runpy.run_path(str(ROOT / 'third_party/xorg-server-headers/ciuki/fbmi_generate.py'))
+        documented -= {row[0] for row in fbmi['DEVIATIONS']}
         applied.discard('none')
         self.assertEqual(applied, documented)
         self.assertEqual(applied, {'B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'D7', 'E1', 'E10', 'E11', 'E2',

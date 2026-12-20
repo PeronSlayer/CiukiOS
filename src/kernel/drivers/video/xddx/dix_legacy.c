@@ -149,7 +149,10 @@ Bool xddx_legacy_id_exists(XID id)
 int TraverseTree(WindowPtr root, int (*visit)(WindowPtr, pointer), pointer data)
 {
     struct xddx_legacy *d = state(FALSE);
-    if (!d || !root || !visit) return WT_STOPWALKING;
+    /* xorg-server 1.7.7 dix/window.c TraverseTree: WT_NOMATCH for no root
+     * and after a complete walk; WT_STOPWALKING only when the visitor says
+     * so (here also when the walk exceeds the server's window bound). */
+    if (!d || !root || !visit) return WT_NOMATCH;
     unsigned steps = 0;
     WindowPtr node = root;
     d->dispatch++;
@@ -162,7 +165,7 @@ int TraverseTree(WindowPtr root, int (*visit)(WindowPtr, pointer), pointer data)
         node = node->nextSib;
     }
     d->dispatch--;
-    return steps > NATIVE_WINDOWS * 2u ? WT_STOPWALKING : WT_WALKCHILDREN;
+    return steps > NATIVE_WINDOWS * 2u ? WT_STOPWALKING : WT_NOMATCH;
 }
 /* Block/wakeup handlers: the server's one list (xddx/events.c
  * xddx_events_run, as xorg-server 1.7.7 dix/dixutils.c BlockHandler and
