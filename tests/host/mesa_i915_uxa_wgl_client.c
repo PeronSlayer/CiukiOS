@@ -112,6 +112,19 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a, void *data)
     return e;
 }
 
+/* fx-intelops round 6 (lead decision R5-2): gdi32's render3d syscall
+ * (render3d.c exchange). gdi32 ranks the pixel formats through the family's
+ * DRM QUERY when the render3d capability query ranks none
+ * (pixelformat.c accelerated_formats, gdi_render3d_drm_rank); the kernel
+ * answers that QUERY through the same drm.c path as opengl32's (the
+ * transport model, no lease: a QUERY needs none). Every other render3d
+ * request keeps the answer it had with no host exchange linked (-ENOSYS). */
+int w32_render3d_host_exchange(struct ciuki_w32_render3d_args *a, void *payload)
+{
+    if (a->action != CIUKI_R3D_DRM || a->kind != CIUKI_DRM_QUERY) return -ENOSYS;
+    return drm_model_dispatch(env->service, 10, a, payload, env->fb, false);
+}
+
 static void triangle(void)
 {
     w32_glBegin(GL_TRIANGLES); w32_glColor4f(1, .5f, .25f, 1);
@@ -255,26 +268,18 @@ int wgl_uxa_client(struct wgl_uxa_env *e)
     pfd = (PIXELFORMATDESCRIPTOR){.nSize = 40, .nVersion = 1, .dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL,
         .iPixelType = PFD_TYPE_RGBA, .cColorBits = 32, .cDepthBits = 24};
     format = ChoosePixelFormat(client_dc, &pfd);
-    if (env->gallium_module) {
-        /* gdi32's single-buffered formats are D16 only (pixelformat.c
-         * formats[] 3-4) and its ranking asks the render3d caps, which no
-         * DRM-served family answers (i915_platform.c caps), so the request
-         * takes D16, which the Gallium screen does not render: the context
-         * opens no device and stays on the software provider (lead decision
-         * in the report). */
-        if (!format || !DescribePixelFormat(client_dc, format, 40, &got) || got.cDepthBits != 16 ||
-            (got.dwFlags & PFD_DOUBLEBUFFER) || !SetPixelFormat(client_dc, format, &pfd))
-            FAIL("%s: single-buffered request took format %d depth %u flags %#lx\n", env->family, format,
-                 got.cDepthBits, (unsigned long)got.dwFlags);
-        rc = wglCreateContext(client_dc);
-        int bound = rc && wglMakeCurrent(client_dc, rc);
-        if (bound && gl_current()->mesa_private) FAIL("%s: a D16 context bound the Gallium module\n", env->family);
-        if (rc) { (void)wglMakeCurrent(0, 0); assert(wglDeleteContext(rc)); }
-        assert(!env->service->drm);
-        printf("%s: single buffer takes gdi32's D16 format: no hardware context (bound %d), no device opened PASS\n",
-               env->family, bound);
-        goto maps;
-    }
+    /* fx-intelops round 6 (lead decision R5-2): gdi32 ranks its formats
+     * through the family's DRM QUERY when the render3d caps rank none
+     * (w32_render3d_host_exchange above), and offers single-buffered D24
+     * formats (pixelformat.c formats[] 11-16); the ranking admits Z24 only
+     * with S8 (Mesa 7.11.2's classic i915 configs, intel_screen.c 710-760),
+     * so both families' single-buffered D24 request takes the accelerated
+     * D24S8 format; gen3 no longer falls back to D16, which its Gallium
+     * screen does not render. */
+    if (!format || !DescribePixelFormat(client_dc, format, 40, &got) || got.cDepthBits != 24 ||
+        got.cStencilBits != 8 || (got.dwFlags & PFD_DOUBLEBUFFER) || (got.dwFlags & PFD_GENERIC_FORMAT))
+        FAIL("%s: single-buffered request took format %d depth %u flags %#lx\n", env->family, format,
+             got.cDepthBits, (unsigned long)got.dwFlags);
     assert(format && SetPixelFormat(client_dc, format, &pfd));
     rc = wglCreateContext(client_dc);
     assert(rc && wglMakeCurrent(client_dc, rc) && gl_current()->mesa_private);
@@ -291,7 +296,6 @@ int wgl_uxa_client(struct wgl_uxa_env *e)
     assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc) && !env->service->drm);
     printf("%s: single buffer, glFlush presents the front buffer through the server PASS\n", env->family);
     /* The client's GTT maps (libdrm's map_gtt of tiled objects), every one ended. */
-maps:;
     const struct aph_stats *maps = aph_stats();
     if (!maps->maps || maps->maps != maps->unmaps || maps->live || maps->failure)
         FAIL("%s GTT maps: %u made, %u ended, %u live, failure %s\n", env->family, maps->maps, maps->unmaps, maps->live,

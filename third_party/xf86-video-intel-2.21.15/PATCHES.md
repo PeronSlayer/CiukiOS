@@ -223,3 +223,17 @@ path). It adds no register sequence. The DRI1 master's provider
 DDX keeps its LeaveVT recovery; the owner's `gpu_quiesce` proof now also
 covers the DRM module's client DMA and lock (`docs/design/i810-drm-complete.md`
 section 8).
+
+## fx-intelops round 6 (2026-12-20): i810 with DRI1
+
+Still no upstream byte changes. Item 1's "HAVE_DRI1 ... not enabled" is
+superseded for DRI1:
+
+| Item | Adaptation and reason |
+| --- | --- |
+| R6-1 | `ciuki/config.h` defines `HAVE_DRI1`, `HAVE_DRI_H`, `HAVE_SAREA_H`, `HAVE_DRISTRUCT_H` (configure.ac 410-441: the xf86driproto, dri.h, sarea.h and dristruct.h checks pass against the shared server's xorg-server 1.7.7 DRI module, `xddx/dri.c`/`xddx/dri_ext.c`) and `NDEBUG` (configure.ac 492-499: default build without `--enable-debug`; `i810_dri.c` includes `<assert.h>`, which the server's libc subset gives only to the release profile). XvMC stays off (configure.ac 472-483: no libXvMC client), so `i810_hwmc.c` is not built. |
+| R6-2 | `src/kernel/drivers/video/intelddx/build.py` compiles `legacy/i810/i810_dri.c` (legacy/i810/Makefile.am `if DRI1`). |
+| R6-3 | `ciuki/intel_port.c`: every entry is one native request (`REQUEST`, `xddx_request_begin`/`xddx_request_end`, `docs/design/xddx.md` "Round 6"), so the DDX's X context takes the DRM lock and swaps in (`I810DRISwapContext`) only for the call, as Xorg's wakeup/block handlers bracket a dispatch. |
+| R6-4 | `ciuki/intel_port.c` `front_descriptor`: with DRI the front lives in the DRM system memory `I810DRIScreenInit` allocates and binds at aperture offset 0 (`sysmemHandle`, `SavedSysMem`, i810_dri.c 476-481, 567-575), not in `I810AllocateGARTMemory`'s binding (`GttBound` stays 0); the descriptor checks that binding and keeps the GttBound/VramKey proof without DRI. |
+| R6-5 | `ciuki/intel_port.c` `intel_ddx_dri_screen` (`ciuki/intel_port.h`): `DRIQueryDirectRenderingCapable`, `DRIOpenConnection` and `DRIGetDeviceInfo`, the calls of 1.7.7's GLX DRI provider (`glx/glxdri.c` `__glXDRIscreenProbe`); the record must be `sizeof(I810DRIRec)` with offsets inside the aperture. `intelddx/owner.c` publishes it to the i810 DRM owner (`i810_drm_owner_publish`). |
+| R6-6 | `ciuki/intel_port.c` `intel_ddx_display_width`: the screen's `displayWidth` for the host tests (with the DRI1 pitch list a 640-wide mode has pitch 1024, xf86Mode.c 1366-1372). |

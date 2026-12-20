@@ -44,6 +44,15 @@ static void *allocate(void *ctx, unsigned long bytes)
 }
 static void release(void *ctx, void *ptr, unsigned long bytes)
 { (void)ctx; (void)bytes; assert(ptr && live); live--; free(ptr); }
+/* fx-intelops round 6: DRIScreenInit is xorg-server 1.7.7 dri.c whole (round 5)
+ * and opens the DRM master (DRIOpenDRMMaster). Upstream reaches
+ * RADEONDRIScreenInit only after RADEONDRIGetVersion admitted DRI1 in PreInit,
+ * which GlxSetVisualConfigs refuses here (decision R5-4). The direct calls below
+ * model DRIScreenInit refusing when no DRM master opens, so the DDX's unwinding
+ * is checked without any DRM call; the DDX's reference is wrapped. */
+static unsigned screen_inits;
+Bool __wrap_DRIScreenInit(ScreenPtr pScreen, DRIInfoPtr pDRIInfo, int *pDRMFD)
+{ assert(pScreen && pDRIInfo && pDRMFD); screen_inits++; return FALSE; }
 static const struct xddx_services sv = {.alloc = allocate, .free = release};
 
 /* No actual DRM or hardware function is allowed on refused registration.
@@ -63,17 +72,23 @@ FORBID(__wrap_DRILock); FORBID(__wrap_DRIUnlock);
 /* fx-gpumerge round 3: the shared server's libdrm personality (xddx/drm.c,
  * fx-ddxnouveau) defines drmOpen, drmClose, drmIoctl, drmCommand*, drm
  * [Free]GetVersion and drmGetLibVersion; the DDX's references to those are
- * wrapped (test_radeon_ddx.py) and their wrappers trapped. */
-FORBID(drmAddBufs); FORBID(drmAddMap); FORBID(drmAgpAcquire);
-FORBID(drmAgpAlloc); FORBID(drmAgpBase); FORBID(drmAgpBind);
-FORBID(drmAgpDeviceId); FORBID(drmAgpEnable); FORBID(drmAgpFree);
-FORBID(drmAgpGetMode); FORBID(drmAgpRelease); FORBID(drmAgpUnbind);
-FORBID(drmAgpVendorId); FORBID(__wrap_drmClose); FORBID(__wrap_drmCommandNone);
-FORBID(__wrap_drmCommandWrite); FORBID(__wrap_drmCommandWriteRead); FORBID(drmCtlInstHandler);
-FORBID(drmCtlUninstHandler); FORBID(__wrap_drmFreeVersion); FORBID(drmGetInterruptFromBusID);
-FORBID(__wrap_drmGetLibVersion); FORBID(__wrap_drmGetVersion); FORBID(drmMap);
-FORBID(drmMapBufs); FORBID(__wrap_drmOpen); FORBID(drmScatterGatherAlloc);
-FORBID(drmScatterGatherFree); FORBID(drmUnmap); FORBID(drmUnmapBufs);
+ * wrapped (test_radeon_ddx.py) and their wrappers trapped. fx-intelops round 6:
+ * the server's legacy libdrm view (xddx/drm_legacy.c, libdrm 2.4.110 xf86drm.c)
+ * defines the AGP, map, buffer, DMA, IRQ and scatter-gather calls too, so the
+ * DDX's references to those are wrapped and trapped the same way. The server's
+ * legacy calls and 1.7.7 drmSIGIOHandler reference drmIoctl, wrapped since
+ * fx-gpumerge round 3, so its wrapper is trapped too: refusal reaches none
+ * of them. */
+FORBID(__wrap_drmAddBufs); FORBID(__wrap_drmAddMap); FORBID(__wrap_drmAgpAcquire);
+FORBID(__wrap_drmAgpAlloc); FORBID(__wrap_drmAgpBase); FORBID(__wrap_drmAgpBind);
+FORBID(__wrap_drmAgpDeviceId); FORBID(__wrap_drmAgpEnable); FORBID(__wrap_drmAgpFree);
+FORBID(__wrap_drmAgpGetMode); FORBID(__wrap_drmAgpRelease); FORBID(__wrap_drmAgpUnbind);
+FORBID(__wrap_drmAgpVendorId); FORBID(__wrap_drmClose); FORBID(__wrap_drmCommandNone);
+FORBID(__wrap_drmCommandWrite); FORBID(__wrap_drmCommandWriteRead); FORBID(__wrap_drmCtlInstHandler);
+FORBID(__wrap_drmCtlUninstHandler); FORBID(__wrap_drmFreeVersion); FORBID(__wrap_drmGetInterruptFromBusID);
+FORBID(__wrap_drmGetLibVersion); FORBID(__wrap_drmGetVersion); FORBID(__wrap_drmIoctl); FORBID(__wrap_drmMap);
+FORBID(__wrap_drmMapBufs); FORBID(__wrap_drmOpen); FORBID(__wrap_drmScatterGatherAlloc);
+FORBID(__wrap_drmScatterGatherFree); FORBID(__wrap_drmUnmap); FORBID(__wrap_drmUnmapBufs);
 FORBID(RADEONEngineInit); FORBID(RADEONCPGetBuffer); FORBID(RADEONCPFlushIndirect);
 FORBID(RADEONCPStop); FORBID(RADEONCPStart); FORBID(RADEONSelectBuffer);
 FORBID(RADEONEnableBackBuffer); FORBID(RADEONDisableBackBuffer);
@@ -110,9 +125,13 @@ static void record_tests(void)
         DRIInfoPtr info = DRICreateInfoRec();
         if (n == 1) assert(!info && !live);
         else {
-            assert(info && !info->wrap.BlockHandler && !info->wrap.WakeupHandler &&
-                   !info->wrap.CopyWindow && !info->wrap.WindowExposures && !info->wrap.ValidateTree &&
-                   !info->wrap.PostValidateTree && !info->wrap.ClipNotify && !info->wrap.AdjustFrame);
+            /* fx-intelops round 5 compiles 1.7.7 dri.c whole: DRICreateInfoRec
+             * fills the wrapped-function defaults (dri.c "Wrapped function defaults"). */
+            assert(info && info->wrap.WakeupHandler == DRIDoWakeupHandler &&
+                   info->wrap.BlockHandler == DRIDoBlockHandler &&
+                   info->wrap.WindowExposures == DRIWindowExposures && info->wrap.CopyWindow == DRICopyWindow &&
+                   info->wrap.ValidateTree == DRIValidateTree && info->wrap.PostValidateTree == DRIPostValidateTree &&
+                   info->wrap.ClipNotify == DRIClipNotify && info->wrap.AdjustFrame == DRIAdjustFrame);
             info->busIdString = DRICreatePCIBusID(&instance.dev); assert(!info->busIdString);
             DRIDestroyInfoRec(info); assert(!live);
         }
@@ -152,13 +171,15 @@ static void initializer_tests(void)
         }
         refuse = 0;
         for (unsigned n = 0; n < 100; n++) {
+            unsigned inits = screen_inits;
             assert(!RADEONDRIScreenInit(&screen)); assert(!dri.pDRIInfo && !live);
+            assert(screen_inits == inits + 1);
         }
     }
     legacy_bus_id = FALSE;
     /* fx-intelops round 5: DRIScreenInit is xorg-server 1.7.7 dri.c whole
-     * (it dereferences its DRIInfoRec and opens the DRM master); the
-     * refused registration above never reaches it. */
+     * (it dereferences its DRIInfoRec and opens the DRM master); the calls
+     * above reach the __wrap_DRIScreenInit refusal model (round 6). */
 }
 static void visual_tests(void)
 {
@@ -240,13 +261,18 @@ static void no_screen_tests(void)
     unsigned calls = visual_calls, before = live;
     for (int round = 0; round < 3; round++) {
         assert(__real_DRIGetContext(&screen) == 0);
+        /* fx-intelops round 6: 1.7.7 dix/privates.c 173-178 allocates the
+         * screen's private array on its first lookup (DRI_SCREEN_PRIV); that
+         * array, released with the server, is the only allocation. */
+        if (!round) { assert(live == before + 1); before = live; }
         assert(!__real_DRIGetSAREAPrivate(&screen));
         __real_DRILock(&screen, 0); __real_DRILock(&screen, 1); __real_DRIUnlock(&screen);
         __real_DRIUnlock(&screen); __real_DRICloseScreen(&screen);
         __GLXvisualConfig config = {0}; void *private_config = &config;
         __real_GlxSetVisualConfigs(1, &config, &private_config);
         __real_GlxSetVisualConfigs(0, NULL, NULL);
-        assert(private_config == &config && !instance.fault && live == before && visual_calls == calls);
+        assert(private_config == &config); assert(!instance.fault);
+        assert(live == before); assert(visual_calls == calls);
         assert(screen.CloseScreen == close_screen);
     }
     /* GLX remains absent to the DDX's version gate (RADEONDRIGetVersion). */

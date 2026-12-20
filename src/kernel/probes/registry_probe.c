@@ -230,6 +230,7 @@ static struct irq_elapsed fixture_elapsed(struct irq_stamp start)
 #define pci_count fixture_pci_count
 #define pci_get fixture_pci_get
 #define pci_inventory_complete fixture_pci_inventory_complete
+#define pci_bridge_secondary fixture_pci_bridge_secondary   /* fx-intelops round 2 export */
 #define irq_chain_add fixture_irq_chain_add
 #define irq_chain_remove fixture_irq_chain_remove
 #define irq_chain_pending fixture_irq_chain_pending
@@ -376,6 +377,7 @@ int registry_fixture_buffers_reserve(void) { return fixture_buffers_reserve(); }
 #undef pci_count
 #undef pci_get
 #undef pci_inventory_complete
+#undef pci_bridge_secondary
 #undef irq_chain_add
 #undef irq_chain_remove
 #undef irq_chain_pending

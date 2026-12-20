@@ -192,7 +192,8 @@
     "reference/dixfont.h": "include/dixfont.h",
     "include/dristruct.h": "hw/xfree86/dri/dristruct.h",
     "src/drimodule.c": "hw/xfree86/dri/drimodule.c",
-    "src/xf86dri.c": "hw/xfree86/dri/xf86dri.c"
+    "src/xf86dri.c": "hw/xfree86/dri/xf86dri.c",
+    "src/mibank.c": "mi/mibank.c"
   },
   "users": [
     "third_party/xf86-video-vesa-2.3.0 (fx-vesaddx)",
@@ -398,7 +399,8 @@
     "reference/dixfont.h": "0c873701904bf086c4e8cccf22e3f345c1dcfbb582925a5f1468efa09d75ec3e",
     "include/dristruct.h": "62d5a452c8a74a88e2f3ea3b52e6bd92f965576f0624b47b0ba69b18c1ca9440",
     "src/drimodule.c": "eb9a8ff9bca4d563c824a46606cc2c7ab996c5944a3cc10c5a89fbc9d51eed78",
-    "src/xf86dri.c": "3b47e2798e8fb3bc71b09bbaefc43766a339531cc469a552cdc1c2054b08f978"
+    "src/xf86dri.c": "3b47e2798e8fb3bc71b09bbaefc43766a339531cc469a552cdc1c2054b08f978",
+    "src/mibank.c": "a4a286d6ca6486dfc113766c6b0657c33681a8b6acf1bf1a61b5324722e20c73"
   },
   "archive": "xorg-server-1.7.7.tar.bz2"
 }

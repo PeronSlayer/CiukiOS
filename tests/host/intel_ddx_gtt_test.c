@@ -85,9 +85,13 @@ int main(void)
     int e = intel_ddx_enter(ddx, &layout, &mode);
     if (e) fprintf(stderr, "DDX enter: %d %s\n", e, intel_ddx_fault(ddx));
     CHECK(!e);
+    /* fx-intelops round 6: the DRI1 build's pitch list rounds the 640
+     * virtual width to 1024 (i810_driver.c 516-520, xf86Mode.c 1366-1372). */
+    const unsigned stride = intel_ddx_display_width(ddx);
+    CHECK(stride == 1024);
     CHECK(!intel_ddx_fill(ddx, 13, 17, 29, 11, 0x1234));
     for (unsigned y = 17; y < 28; y++) for (unsigned x = 13; x < 42; x++) {
-        unsigned off = (y * 640 + x) * 2;
+        unsigned off = (y * stride + x) * 2;
         uint32_t phys = (I810_PTE(off / 4096u) & ~4095u) + off % 4096u;
         uint16_t pixel; memcpy(&pixel, m_p2v(NULL, phys), 2);
         CHECK(pixel == 0x1234);

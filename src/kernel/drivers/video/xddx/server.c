@@ -402,6 +402,13 @@ int xddx_open(const struct xddx_driver *driver, const struct xddx_pci *pci, cons
         sv->free(sv->ctx, p, sizeof(*p));
         return -ENODEV_;
     }
+    /* xorg-server 1.7.7 xf86Config.c ModuleDefaults 102-120 with
+     * xf86LoadModules (InitOutput, before any driver's PreInit): the dri
+     * module is loaded by default. Its setup registers the XFree86-DRI
+     * extension module and gives libdrm the server's information; a server
+     * without a DRM provider fails the load (dri_ext.c), as a server
+     * without a DRM device has no drmAvailable(). fx-intelops round 6. */
+    (void)xddx_dri_module_load(NULL, NULL);
     *out = p;
     return 0;
 }

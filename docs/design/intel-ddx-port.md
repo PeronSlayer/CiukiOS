@@ -1440,3 +1440,30 @@ Mesa/WGL composition and admission.
   defines 78 of the same names. Gen3 (Gallium i915, family 14) on the owner
   is open: the X side is ILP32 and the host Gallium build is x86-64, so the
   composition needs an i686 host Gallium profile.
+
+### fx-intelops round 6 (2026-12-20): INTEL.CKM in the module stage
+
+- **INTEL.CKM links.** `python3 -B scripts/build_kernel.py --out
+  build/i686check/kbuild --modules-only` (a private host build, not the
+  canonical image) links all 18 modules; INTEL.CKM is 2,096,020 bytes with
+  1010 imports (i915, `intel_uxa`, `i810_drm`, intel2d, i740, i810 native).
+  The full private build links VMM.ELF, passes the FPU/SIMD audit and
+  verifies the 18-module manifest.
+- **What the link needed.** The module stage refused four mutable data
+  exports of the `xserver` library that `intel_uxa.o` imports since rounds
+  3-5: `WindowTable`, `clientErrorValue`, `miZeroLineScreenKey` and
+  `xf86configptr` (xorg-server 1.7.7 server globals read or written by the
+  fb/mi layer and `intel_module.c` `get_accel_method`). They are now on
+  `scripts/kmod_exports.py` `LIBRARY_REVIEWED_DATA` with their sources
+  (`docs/design/kernel-modules.md`, KM4). VMM.ELF also failed to link since
+  round 2: `registry_probe.c` re-includes `core/registry.c` with every
+  global renamed, and round 2's `pci_bridge_secondary` was not renamed
+  (`ld.lld: duplicate symbol`); it is now `fixture_pci_bridge_secondary`
+  in the probe's copy.
+- **Not an INTEL.CKM input yet.** The legacy i810 DDX (`intelddx/build.py`,
+  now with `i810_dri.c`) and its owner (`intelddx/owner.c`) are host-composed
+  only. INTEL.CKM's i810/i815 display owner is still the native
+  `i810/driver.c` with the i8103d OpenGL path; the i810 DRM module, its
+  `ci810_platform` (`i810/drm_owner.c`) and `i810/mesa_module.c` are linked
+  but nothing in the module creates the owner
+  (`docs/design/i810-drm-complete.md` section 11).

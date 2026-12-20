@@ -421,12 +421,6 @@ static int c_getsareactx(struct ci810_file *f, void *data)
 }
 
 /* ---- the DRM lock for a context (drm_legacy_lock / drm_legacy_unlock) ---------------- */
-static bool own_context(const struct ci810_file *f, unsigned context)
-{
-    if (f->context == context) return true;
-    const struct ci810_ctx *c = ctx_of(f->d, context);
-    return c && c->tag == f;
-}
 static int lock_context(struct ci810_file *f, unsigned context, unsigned flags, uint32_t budget_us)
 {
     struct ci810_device *d = f->d;
@@ -463,18 +457,23 @@ static int c_lock(struct ci810_file *f, void *data)
     if (lock->context == DRM_KERNEL_CONTEXT) { ++f->f.lock_count; return -EINVAL; }
     return lock_context(f, (unsigned)lock->context, lock->flags, CI810_CORE_LOCK_BUDGET_US);
 }
-/* Deviation (section 4): a file frees the lock only for a context it owns
- * that holds it (Linux frees it for any caller). The X server's
- * lightweight DRM_LIGHT_LOCK leaves file_priv as it was; its contended
- * drmUnlock names its own context and is admitted by that context. */
+/* Deviation (section 4): a file frees the lock only when the named context
+ * holds it and no other file owns that context (Linux frees it for any
+ * caller). The X server's lightweight DRM_LIGHT_LOCK leaves file_priv as it
+ * was; its contended drmUnlock names its own context and is admitted by
+ * that context. fx-intelops round 6: a context no file owns any more is
+ * admitted too: 1.7.7 DRICloseScreen destroys the server's context
+ * (DRIDestroyContextPriv) before its drmUnlock (dri.c DRICloseScreen), and
+ * refusing it left the lock held by a dead context. */
 static int c_unlock(struct ci810_file *f, void *data)
 {
     struct drm_lock *lock = data;
     struct drm_master *master = f->f.master;
     if (lock->context == DRM_KERNEL_CONTEXT) return -EINVAL;
+    const struct ci810_file *owner = context_file(f->d, (unsigned)lock->context);
     if (!master->lock.hw_lock || !_DRM_LOCK_IS_HELD(master->lock.hw_lock->lock) ||
         _DRM_LOCKING_CONTEXT(master->lock.hw_lock->lock) != (unsigned)lock->context ||
-        !own_context(f, (unsigned)lock->context))
+        (owner && owner != f))
         return -EINVAL;
     ciuki_i810_enter(f->d);
     (void)ciuki_i810_lock_free(&master->lock, (unsigned)lock->context);

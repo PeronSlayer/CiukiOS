@@ -634,6 +634,22 @@ int intel_ddx_owner_begin(struct intel_ddx_owner *o, const struct pci_func *p,
     if (!e) e = drm_begin(o);
     if (!e) e = intel_ddx_open(&o->pci, &o->services, NULL, 0, &o->ddx);
     if (!e) e = intel_ddx_enter(o->ddx, layout, mode);
+    if (!e && o->drm) {
+        /* fx-intelops round 6: the X server's DRI1 screen (I810DRIScreenInit,
+         * I810_INIT, DRIFinishScreenInit) is published to the module's
+         * clients (i810/mesa_module.c), as GLX DRI gives it to a direct
+         * client; a DDX without direct rendering publishes nothing. */
+        struct intel_ddx_dri_screen d;
+        int dri = intel_ddx_dri_screen(o->ddx, &d);
+        if (!dri) {
+            const struct i810_drm_screen screen = {.device_id = d.device_id, .width = d.width, .height = d.height,
+                .cpp = d.cpp, .pitch = d.pitch, .pitch_bits = d.pitch_bits, .front_offset = d.front_offset,
+                .back_offset = d.back_offset, .depth_offset = d.depth_offset, .texture_offset = d.texture_offset,
+                .texture_bytes = d.texture_bytes, .log_texture_granularity = d.log_texture_granularity,
+                .sarea_priv_offset = d.sarea_priv_offset, .sarea_token = d.sarea_token};
+            e = i810_drm_owner_publish(o->drm, &screen);
+        } else if (dri != -ENODEV) e = dri;
+    }
     if (!e) return 0;
 fail: {
         int cleanup = intel_ddx_owner_end(o);

@@ -370,6 +370,9 @@ SOURCES.update({
     'tda9885.c': (HEADERS / 'src' / 'tda9885.c', 'xorg-server-1.7.7/hw/xfree86/i2c/tda9885.c'),
     'uda1380.c': (HEADERS / 'src' / 'uda1380.c', 'xorg-server-1.7.7/hw/xfree86/i2c/uda1380.c'),
     'xf86xvmc.c': (HEADERS / 'src' / 'xf86xvmc.c', 'xorg-server-1.7.7/hw/xfree86/common/xf86xvmc.c'),
+    # fx-intelops round 6 (R5-3): xf86ValidateModes' line pitch selection
+    # (xf86Mode.c 1366-1378, 1610-1628) calls miScanLineWidth.
+    'mibank.c': (HEADERS / 'src' / 'mibank.c', 'xorg-server-1.7.7/mi/mibank.c'),
 })
 SELECT = {'WaitFor.c': ('static void\nDoTimer',
                'OsTimerPtr\nTimerSet',
@@ -377,7 +380,8 @@ SELECT = {'WaitFor.c': ('static void\nDoTimer',
                'void\nTimerCancel',
                'void\nTimerFree',
                'void\nTimerCheck'),
- 'xf86xvmc.c': ('XF86MCAdaptorPtr xf86XvMCCreateAdaptorRec', 'void xf86XvMCDestroyAdaptorRec')}
+ 'xf86xvmc.c': ('XF86MCAdaptorPtr xf86XvMCCreateAdaptorRec', 'void xf86XvMCDestroyAdaptorRec'),
+ 'mibank.c': ('static unsigned int\nmiLCM', 'int\nmiScanLineWidth')}
 PATCHES += [('O7',
   'WaitFor.c',
   '\t\tif (flags & TimerForceOld)\n\t\t    (void)(*timer->callback)(timer, now, timer->arg);',

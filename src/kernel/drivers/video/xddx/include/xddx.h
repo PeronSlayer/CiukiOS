@@ -314,6 +314,16 @@ struct xddx {
      * drm_server_info (drmSetServerInfo, from the DRI module's driSetup). */
     void *drm_hash_table;
     const void *drm_server_info;
+    /* fx-intelops round 6: the built-in dri module was loaded for this
+     * server (xddx_dri_module_load succeeded): its libdrm entry points
+     * resolve (xf86LoaderCheckSymbol "drmAvailable", loader.c LoaderSymbol). */
+    bool dri_module_loaded;
+    /* fx-intelops round 6: hw/xfree86/os-support/shared/sigio.c's handler
+     * table (xf86SigIOFuncs, MAX_FUNCS 16), per server: the DRM descriptors
+     * a DRI screen asked to be told about (dri.c drmInstallSIGIOHandler),
+     * run from the dispatch turn when readable (events.c). */
+    struct xddx_sigio { int fd; void (*f)(int, void *); void *closure; unsigned long owner; } sigio[16];
+    unsigned dri_requests;   /* xddx_request_begin depth (dri.c) */
     OsTimerPtr timers;
     struct xddx_native_cursor *crtc_cursors;
     struct xddx_randr *randr_screens;

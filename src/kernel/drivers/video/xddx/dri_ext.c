@@ -41,5 +41,7 @@ void *xddx_dri_module_load(int *errmaj, int *errmin)
         if (errmin) *errmin = 0;
         return NULL;
     }
-    return driModuleData.setup(NULL, NULL, errmaj, errmin);
+    void *loaded = driModuleData.setup(NULL, NULL, errmaj, errmin);
+    if (loaded && xddx_current) xddx_current->dri_module_loaded = true;
+    return loaded;
 }

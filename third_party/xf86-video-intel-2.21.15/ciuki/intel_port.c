@@ -132,7 +132,11 @@ int intel_ddx_open(const struct xddx_pci *p, const struct xddx_services *s,
                    const struct xddx_option *o, unsigned n, struct xddx **out)
 { return xddx_open(&driver, p, s, o, n, out); }
 
-int intel_ddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mode *m)
+/* fx-intelops round 6: every entry below is one native request of the
+ * DRI1 screen (xddx_request_begin/end, xddx/dri.c): the DRM lock and
+ * I810DRISwapContext's LockHeld around it, released when it returns. */
+#define NATIVE_REQUEST(p, call) do { int e_ = xddx_request_begin(p); if (e_) return e_; e_ = (call); xddx_request_end(p); return e_; } while (0)
+static int enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mode *m)
 {
     if (p && (p->fault || p->engine_timeouts)) return -5;
     int e = xddx_enter(p, l, m);
@@ -149,23 +153,58 @@ int intel_ddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xd
     }
     return e;
 }
-int intel_ddx_destroy(struct xddx *p) { return xddx_destroy(p); }
+int intel_ddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mode *m) { NATIVE_REQUEST(p, enter(p, l, m)); }
+int intel_ddx_destroy(struct xddx *p) { NATIVE_REQUEST(p, xddx_destroy(p)); }
 const char *intel_ddx_fault(const struct xddx *p) { return xddx_fault(p); }
-int intel_ddx_leave(struct xddx *p) { return xddx_leave(p); }
-int intel_ddx_close(struct xddx *p) { return xddx_close(p); }
-int intel_ddx_sync(struct xddx *p) { return xddx_sync(p); }
-int intel_ddx_handoff_3d(struct xddx *p) { return xddx_handoff_3d(p); }
-int intel_ddx_handback_2d(struct xddx *p) { return xddx_handback_2d(p); }
-int intel_ddx_fill(struct xddx *p, int x, int y, int w, int h, uint32_t pixel) { return xddx_fill(p, x, y, w, h, pixel); }
-int intel_ddx_copy(struct xddx *p, int sx, int sy, int dx, int dy, int w, int h) { return xddx_copy_area(p, sx, sy, dx, dy, w, h); }
-int intel_ddx_pattern(struct xddx *p, int x, int y, int w, int h, const uint8_t pattern[8], uint32_t fg, uint32_t bg) { return xddx_pattern(p, x, y, w, h, pattern, fg, bg); }
-int intel_ddx_expand(struct xddx *p, int x, int y, int w, int h, const uint8_t *bits, unsigned stride, uint32_t fg, uint32_t bg) { return xddx_expand(p, x, y, w, h, bits, stride, fg, bg); }
-int intel_ddx_cursor_image(struct xddx *p, const uint8_t source[512], const uint8_t mask[512]) { return xddx_cursor_image(p, source, mask); }
-int intel_ddx_cursor_colors(struct xddx *p, uint32_t bg, uint32_t fg) { return xddx_cursor_colors(p, bg, fg); }
-int intel_ddx_cursor_move(struct xddx *p, int x, int y) { return xddx_cursor_move(p, x, y); }
-int intel_ddx_cursor_show(struct xddx *p, bool show) { return xddx_cursor_show(p, show); }
-int intel_ddx_dpms(struct xddx *p, int mode) { return xddx_dpms(p, mode); }
-int intel_ddx_palette(struct xddx *p, unsigned first, unsigned count, const uint8_t *rgb) { return xddx_palette(p, first, count, rgb); }
+int intel_ddx_leave(struct xddx *p) { NATIVE_REQUEST(p, xddx_leave(p)); }
+int intel_ddx_close(struct xddx *p) { NATIVE_REQUEST(p, xddx_close(p)); }
+int intel_ddx_sync(struct xddx *p) { NATIVE_REQUEST(p, xddx_sync(p)); }
+int intel_ddx_handoff_3d(struct xddx *p) { NATIVE_REQUEST(p, xddx_handoff_3d(p)); }
+int intel_ddx_handback_2d(struct xddx *p) { NATIVE_REQUEST(p, xddx_handback_2d(p)); }
+int intel_ddx_fill(struct xddx *p, int x, int y, int w, int h, uint32_t pixel) { NATIVE_REQUEST(p, xddx_fill(p, x, y, w, h, pixel)); }
+int intel_ddx_copy(struct xddx *p, int sx, int sy, int dx, int dy, int w, int h) { NATIVE_REQUEST(p, xddx_copy_area(p, sx, sy, dx, dy, w, h)); }
+int intel_ddx_pattern(struct xddx *p, int x, int y, int w, int h, const uint8_t pattern[8], uint32_t fg, uint32_t bg) { NATIVE_REQUEST(p, xddx_pattern(p, x, y, w, h, pattern, fg, bg)); }
+int intel_ddx_expand(struct xddx *p, int x, int y, int w, int h, const uint8_t *bits, unsigned stride, uint32_t fg, uint32_t bg) { NATIVE_REQUEST(p, xddx_expand(p, x, y, w, h, bits, stride, fg, bg)); }
+int intel_ddx_cursor_image(struct xddx *p, const uint8_t source[512], const uint8_t mask[512]) { NATIVE_REQUEST(p, xddx_cursor_image(p, source, mask)); }
+int intel_ddx_cursor_colors(struct xddx *p, uint32_t bg, uint32_t fg) { NATIVE_REQUEST(p, xddx_cursor_colors(p, bg, fg)); }
+int intel_ddx_cursor_move(struct xddx *p, int x, int y) { NATIVE_REQUEST(p, xddx_cursor_move(p, x, y)); }
+int intel_ddx_cursor_show(struct xddx *p, bool show) { NATIVE_REQUEST(p, xddx_cursor_show(p, show)); }
+int intel_ddx_dpms(struct xddx *p, int mode) { NATIVE_REQUEST(p, xddx_dpms(p, mode)); }
+int intel_ddx_palette(struct xddx *p, unsigned first, unsigned count, const uint8_t *rgb) { NATIVE_REQUEST(p, xddx_palette(p, first, count, rgb)); }
+unsigned intel_ddx_display_width(const struct xddx *p)
+{
+    if (!p || p != xddx_current || p->driver != &driver || !p->current || !p->current->open ||
+        !p->current->scrn || p->current->scrn->displayWidth <= 0) return 0;
+    return (unsigned)p->current->scrn->displayWidth;
+}
+int intel_ddx_dri_screen(struct xddx *p, struct intel_ddx_dri_screen *out)
+{
+    if (!p || p != xddx_current || p->driver != &driver || !out || !p->current || !p->current->open ||
+        !p->current->scrn) return -22;
+    struct xddx_screen *s = p->current;
+    I810Ptr i = I810PTR(s->scrn);
+    Bool capable = FALSE;
+    drm_handle_t sarea = 0, frame = 0;
+    char *busid = NULL;
+    int origin = 0, size = 0, stride = 0, private_size = 0;
+    void *private = NULL;
+    if (!i || !i->directRenderingEnabled || !DRIQueryDirectRenderingCapable(&s->screen, &capable) || !capable ||
+        !DRIOpenConnection(&s->screen, &sarea, &busid)) return -19;
+    if (!DRIGetDeviceInfo(&s->screen, &frame, &origin, &size, &stride, &private_size, &private) ||
+        !private || private_size != (int)sizeof(I810DRIRec)) return -5;
+    const I810DRIRec *r = private;
+    if (r->deviceID < 0 || r->width <= 0 || r->height <= 0 || r->cpp <= 0 || r->fbStride <= 0 ||
+        r->auxPitchBits < 0 || r->fbOffset < 0 || r->backOffset < 0 || r->depthOffset < 0 ||
+        r->textureOffset < 0 || r->textureSize < 0 || r->logTextureGranularity < 0) return -5;
+    *out = (struct intel_ddx_dri_screen){.device_id = (uint32_t)r->deviceID, .width = (uint32_t)r->width,
+        .height = (uint32_t)r->height, .cpp = (uint32_t)r->cpp, .pitch = (uint32_t)r->fbStride,
+        .pitch_bits = (uint32_t)r->auxPitchBits, .front_offset = (uint32_t)r->fbOffset,
+        .back_offset = (uint32_t)r->backOffset, .depth_offset = (uint32_t)r->depthOffset,
+        .texture_offset = (uint32_t)r->textureOffset, .texture_bytes = (uint32_t)r->textureSize,
+        .log_texture_granularity = (uint32_t)r->logTextureGranularity,
+        .sarea_priv_offset = r->sarea_priv_offset, .sarea_token = (uint64_t)sarea};
+    return 0;
+}
 unsigned intel_ddx_capabilities(const struct xddx *p)
 {
     if (!p || p != xddx_current || p->driver != &driver || p->fault || p->engine_timeouts ||
@@ -192,7 +231,14 @@ static int front_descriptor(struct xddx *p, struct intel_ddx_front *out)
     ScrnInfoPtr scrn = s->scrn;
     I810Ptr i = I810PTR(scrn);
     DisplayModePtr m = scrn->currentMode;
-    if (!i || !i->GttBound || !i->DoneFrontAlloc || !m || scrn->frameX0 || scrn->frameY0 ||
+    /* fx-intelops round 6: with DRI the DDX allocates the front inside the
+     * DRM's system memory (i810_dri.c 567-575 drmAgpAlloc/drmAgpBind of
+     * sysmemHandle at GTT offset 0, SavedSysMem 476-481; I810AllocateFront
+     * 757) and never calls I810AllocateGARTMemory or xf86AcquireGART
+     * (i810_driver.c 1585-1592, i810_memory.c 344-349), so GttBound and the
+     * server's GART records do not apply. */
+    const bool dri = i && i->directRenderingEnabled;
+    if (!i || (!dri && !i->GttBound) || !i->DoneFrontAlloc || !m || scrn->frameX0 || scrn->frameY0 ||
         scrn->displayWidth <= 0 || m->HDisplay <= 0 || m->VDisplay <= 0 ||
         m->HDisplay > scrn->displayWidth || m->VDisplay > scrn->virtualY ||
         (scrn->bitsPerPixel != 8 && scrn->bitsPerPixel != 16 && scrn->bitsPerPixel != 24) ||
@@ -203,13 +249,18 @@ static int front_descriptor(struct xddx *p, struct intel_ddx_front *out)
     if (!bytes || pitch > UINT32_MAX || bytes > UINT32_MAX || offset > UINT32_MAX ||
         offset + bytes > p->fb_bytes || bytes > i->FrontBuffer.Size ||
         offset + bytes > i->FrontBuffer.End) return -5;
-    bool bound = false;
-    for (unsigned n = 0; n < XDDX_AGP_ALLOCATIONS; n++) {
-        const struct xddx_agp_allocation *a = &s->agp[n];
-        if (a->live && a->bound && a->key == i->VramKey && a->offset <= offset &&
-            offset + bytes <= (uint64_t)a->offset + a->bytes) bound = true;
+    if (dri) {
+        if (!i->sysmemHandle || i->SavedSysMem.Start != 0 || offset + bytes > (uint64_t)i->SavedSysMem.End)
+            return -5;
+    } else {
+        bool bound = false;
+        for (unsigned n = 0; n < XDDX_AGP_ALLOCATIONS; n++) {
+            const struct xddx_agp_allocation *a = &s->agp[n];
+            if (a->live && a->bound && a->key == i->VramKey && a->offset <= offset &&
+                offset + bytes <= (uint64_t)a->offset + a->bytes) bound = true;
+        }
+        if (!bound || p->agp_owner != (unsigned)scrn->scrnIndex + 1) return -5;
     }
-    if (!bound || p->agp_owner != (unsigned)scrn->scrnIndex + 1) return -5;
     *out = (struct intel_ddx_front){.offset = (uint32_t)offset, .bytes = (uint32_t)bytes,
         .pitch = (uint32_t)pitch, .width = (uint32_t)m->HDisplay, .height = (uint32_t)m->VDisplay,
         .bpp = (unsigned)scrn->bitsPerPixel, .depth = (unsigned)scrn->depth};
@@ -228,7 +279,10 @@ int intel_ddx_front_retain(struct xddx *p, const void *identity, struct intel_dd
     *out = front;
     return 0;
 }
+static int front_access(struct xddx *p, const void *identity, intel_ddx_front_fn fn, void *ctx);
 int intel_ddx_front_access(struct xddx *p, const void *identity, intel_ddx_front_fn fn, void *ctx)
+{ NATIVE_REQUEST(p, front_access(p, identity, fn, ctx)); }
+static int front_access(struct xddx *p, const void *identity, intel_ddx_front_fn fn, void *ctx)
 {
     if (!p || p != xddx_current || !identity || !fn) return -22;
     if (p->scanout_owner != identity) return -13;

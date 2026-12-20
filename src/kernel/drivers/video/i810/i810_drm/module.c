@@ -477,11 +477,27 @@ void ci810_stats_get(const struct ci810_device *d, struct ci810_stats *s)
     s->mapped_buffers = mapped;
 }
 
+/* The file a context handle belongs to: a file's own context
+ * (context_alloc) or one it created with DRM_IOCTL_ADD_CTX (ctx[].tag). */
+static const struct ci810_file *context_file(const struct ci810_device *d, unsigned handle)
+{
+    for (const struct ci810_file *f = d->files; f; f = f->next)
+        if (f->context == handle) return f;
+    for (int i = 0; i < CI810_CONTEXTS; i++)
+        if (d->ctx[i].used && d->ctx[i].handle == handle) return d->ctx[i].tag;
+    return NULL;
+}
 /* fx-intelops round 4 item 3: the display owner's stop proof covers the
  * module's use of the shared LP ring. Busy while a client context (not the
  * kernel's, not the X server's own) holds the DRM lock, or while a DMA
  * buffer is still I810_BUF_HARDWARE in the status page (dispatched, not yet
- * retired by its STORE_DWORD_IDX, i810_dma.c i810_dma_dispatch_vertex). */
+ * retired by its STORE_DWORD_IDX, i810_dma.c i810_dma_dispatch_vertex).
+ * fx-intelops round 6: the X server's own contexts are every context of its
+ * master file, including the one DRIScreenInit creates with
+ * drmCreateContext and locks with DRILock (dri.c 1.7.7 503-526); a held
+ * lock whose context no file owns is a client's only when a client file
+ * took it through DRM_IOCTL_LOCK (lock.file_priv; the X server's
+ * DRM_LIGHT_LOCK leaves file_priv as it was). */
 int ci810_engine_idle(const struct ci810_device *d)
 {
     if (!d) return 0;
@@ -489,7 +505,11 @@ int ci810_engine_idle(const struct ci810_device *d)
     const struct drm_hw_lock *lock = d->master.lock.hw_lock;
     if (lock && _DRM_LOCK_IS_HELD(lock->lock)) {
         unsigned holder = _DRM_LOCKING_CONTEXT(lock->lock);
-        if (holder != DRM_KERNEL_CONTEXT && (!d->master_file || holder != d->master_file->context)) return -EBUSY;
+        const struct ci810_file *owner = context_file(d, holder);
+        const struct drm_file *by = d->master.lock.file_priv;
+        bool client_took = by && (!d->master_file || by != &d->master_file->f);
+        if (holder != DRM_KERNEL_CONTEXT &&
+            (owner ? owner != d->master_file : client_took)) return -EBUSY;
     }
     for (int i = 0; d->dev.dma && i < d->dev.dma->buf_count; i++) {
         const drm_i810_buf_priv_t *bp = d->dev.dma->buflist[i]->dev_private;

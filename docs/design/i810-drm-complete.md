@@ -111,8 +111,9 @@ private offset must fit the SAREA; the ring size must be a power of two of
 at least a page (`tail_mask`); at most 1018 buffers (the freelist of 1019
 ends past the status page); after a cleanup the stale buffer mappings are
 forgotten so a failed init cannot unmap them twice; a buffer whose kernel
-mapping failed is never dispatched. `ci810_unlock` frees only the caller's
-own lock (Linux frees it for any caller). The DRM lock is the upstream
+mapping failed is never dispatched. `ci810_unlock` frees the lock only for
+the context that holds it, when no other file owns that context (Linux
+frees it for any caller; section 11). The DRM lock is the upstream
 algorithm; a contended `ci810_lock` waits within the caller's budget
 (-EBUSY after it) where Linux sleeps until a signal.
 
@@ -135,7 +136,7 @@ DRM_AGP_BUFFER, BufferMem.Start)` and the `I810_INIT_DMA_1_4` record with
 the DDX's ring, offsets, pitch and pitch bits. The map tokens are Linux's
 (the offset's page on 32 bits). The host test runs this sequence exactly.
 
-## 6. Composition still to do (round 4: 1, 3 and 4 done, sections 8-9)
+## 6. Composition still to do (round 4: 1, 3 and 4 done, sections 8-9; round 6: 2 done, section 11)
 
 1. A libdrm provider for the shared server (`struct xddx_drm_ops` of
    `xddx/drm.c`) that routes the legacy core ioctls (ADD_MAP, ADD_BUFS,
@@ -245,7 +246,7 @@ Sources: Linux v6.1.100 `drivers/gpu/drm/drm_ioctl.c` (`drm_ioctls[]`
 
 Deviations (CiukiOS, recorded): a record whose size is not the table's is
 `-EINVAL` (Linux zero-extends a shorter record); UNLOCK is accepted only for
-a context the file owns; the client lock wait is bounded
+the holding context when no other file owns it (section 11); the client lock wait is bounded
 (`CI810_CORE_LOCK_BUDGET_US`); `ctxOwner` reset after a kernel borrow;
 ci810_ioctl/close `-EBUSY` during a borrow; RSTATUS/FSTATUS return their
 value as a positive provider result (xddx `drmIoctl` reports it as a
@@ -325,3 +326,113 @@ pass pitch lists through the same rule, so the change belongs to the
 shared server and is a lead decision (report R5 decisions). The GLX DRI
 provider and the end-to-end i810 OpenGL test (section 6 items 2 and 4
 through a live X master) follow it.
+
+## 11. Round 6: the live DRI1 master and its publication (fx-intelops round 6, 2026-12-20)
+
+Section 6 item 2, DDX half, done. With xorg-server 1.7.7's line pitch rule
+in the shared server (lead decision R5-3, `docs/design/xddx.md` "Round 6"),
+`legacy/i810/i810_dri.c` is in the i810 DDX recipe (`intelddx/build.py`
+UPSTREAM; that recipe and `intelddx/owner.c` are not staged in INTEL.CKM,
+see the end of this section) and `ciuki/config.h` defines `HAVE_DRI1`, `HAVE_DRI_H`,
+`HAVE_SAREA_H`, `HAVE_DRISTRUCT_H` (configure.ac 410-441) and `NDEBUG`
+(492-499; the freestanding profile has no `assert.h`, as ATI's config.h).
+PreInit gets the DRI1 pitch list {512, 1024, 2048, 4096}
+(`i810_driver.c` 516-520): 640 and 800 wide modes run with `displayWidth`
+1024, as on Xorg. The built-in `dri` module loads at server start (1.7.7
+ModuleDefaults), so `I810DRIScreenInit` finds `drmAvailable` (179) and
+DRI is on by default (`i810_driver.c` 347-349).
+
+Live master. `I810DRIScreenInit` runs 1.7.7's `DRIScreenInit` over the
+provider: the lock SAREA (`DRM_SHM`, `DRM_CONTAINS_LOCK`), the server's
+context (`drmCreateContext`), `DRILock` (dri.c 503-526), the SIGIO handler
+(`xddx/events.c`, section "Round 6" of xddx.md), then `I810_INIT` with the
+front, back and depth in DRM system memory (`drmAgpAlloc`/`drmAgpBind`,
+`sysmemHandle` bound at aperture offset 0, i810_dri.c 476-481, 567-575):
+with DRI the DDX does not call `I810AllocateGARTMemory`, so its
+`GttBound` stays 0. `intel_port.c` `front_descriptor` accepts that front
+(`sysmemHandle` bound at 0, the front within `SavedSysMem`) and keeps the
+`GttBound`/VramKey proof for the non-DRI layout.
+
+Request boundary. Xorg holds the DRM lock only while it dispatches (wakeup
+and block handlers, dri.c 1619-1691). Every `intel_port.c` entry is one
+native request (`REQUEST`: `xddx_request_begin`/`xddx_request_end`), so
+the X server's context takes the lock, swaps in (`I810DRISwapContext`,
+`DRI_HIDE_X_CONTEXT`, i810_dri.c 985-1009: `LockHeld`, `I810RefreshRing`)
+and releases it at the end; the first boundary releases the lock
+`DRIScreenInit` took. While a client holds the lock past the module's
+bounded wait, the entry returns `-EBUSY` (deviation: Xorg sleeps in
+`drmGetLock`).
+
+Stop proof and unlock (module changes, Linux 6.1.100 references):
+
+- `ci810_engine_idle` counts as the X server's every context of the master
+  file (its own and those `drmCreateContext` added, `ctx[].tag`), not only
+  the file's first context. A held lock whose context no file owns is a
+  client's only when a client file took it through `DRM_IOCTL_LOCK`
+  (`lock.file_priv`; `DRM_LIGHT_LOCK` leaves it as it was).
+- `ci810_unlock` (`c_unlock`) admits the holding context when no other file
+  owns it. 1.7.7 `DRICloseScreen` destroys the server's context
+  (`DRIDestroyContextPriv`, `drmDestroyContext`) before its `drmUnlock`;
+  refusing that unlock left the lock held by a dead context. Linux
+  `drm_legacy_unlock` (drm_lock.c 257-274) frees it for any caller; the
+  remaining deviation refuses only an unlock of a context another file
+  owns.
+
+Publication (the GLX DRI provider's screen record). 1.7.7's GLX DRI
+provider (`glx/glxdri.c` `__glXDRIscreenProbe`) learns the screen from
+`DRIQueryDirectRenderingCapable`, `DRIOpenConnection` (the SAREA handle)
+and `DRIGetDeviceInfo` (the DDX's `I810DRIRec`). CiukiOS has no GLX
+extension module: Mesa runs in the Win32 client through
+`i810/mesa_module.c`, so `intel_port.c` `intel_ddx_dri_screen` makes the
+same three calls (the record must be `sizeof(I810DRIRec)`, its offsets and
+sizes inside the aperture) and `intelddx/owner.c` publishes the result
+with `i810_drm_owner_publish` after `intel_ddx_enter`: width, height, cpp,
+pitch (`fbStride`) and pitch bits (`auxPitchBits`), front/back/depth/
+texture offsets, `logTextureGranularity`, the SAREA token and
+`sarea_priv_offset`. Without DRI (`-ENODEV`) nothing is published; a
+malformed record (`-EIO`) fails `begin`. Context and drawable records: a
+Mesa client's context is its DRM file's own (`ci810_open`), and the
+cliprects travel in the client's SAREA image through the transport
+(section 9), so the server keeps no per-client X drawable record.
+
+Item 3 of section 6 (INTEL.CKM staging) was done in round 4:
+`scripts/build_kernel.py` lists `i810_drm` among INTEL.CKM's prebuilts
+(`combined("drivers/video/i810/i810_drm/build.py", "i810_drm_", ...)`),
+and `i810/drm_owner.c` is its `ci810_platform`. INTEL.CKM links in
+`scripts/build_kernel.py`'s module stage (private host build, round 6). In
+the module nothing creates that owner yet: only `intelddx/owner.c` calls
+`i810_drm_owner_create`/`_publish`, and neither it nor the i810 DDX recipe
+(`intelddx/build.py`) is an INTEL.CKM input. INTEL.CKM's i810/i815 display
+owner is still the native `i810/driver.c`, with OpenGL through the i8103d
+path, so the DRI1 composition below is host-composed only. Staging the DDX
+recipe and `intelddx/owner.c` in INTEL.CKM and making the owner the
+registered i810/i815 display driver (firmware DDC/monitor wiring, the
+DOS/firmware handback through the owner) is open (report R6).
+
+End-to-end host test (`tests/host/intel_ddx_owner_test.c`,
+`test_intel_ddx.py` `test_gtt_provider`, both apertures, i810/i810-DC100/
+i810E/i815): the DDX enters with DRI (`DRIScreenInit`, provider, ci810,
+`I810_INIT`), the published screen is checked (640x480, cpp 2, pitch 2048,
+front 0, back past the front, SAREA token); `i810_mesa_module_open` maps
+the same layout; 8x4 pixels are written into the back buffer through
+`i810_mesa_module_access`, a `DRM_I810_SWAP` with one cliprect blits them
+and the ring model runs it; the front holds the pixels; the DDX fills again
+afterwards. The lock segment checks that a client holding the lock makes
+`intel_ddx_sync` return `-EBUSY`, that `end` keeps the DDX while the lock
+is held and succeeds after unlock and close. The host model runs the ring
+from `i810_drm_host_delay` as well, since the module writes the ring tail
+through its own mapping. Then Mesa 7.11.2 i810 itself
+(`sdk/mesa/drivers/i810`, the host library `test_mesa_i810.py` builds) runs
+as a client of the module on the published screen
+(`tests/host/intel_ddx_owner_mesa.c`): its `cm_display` callbacks are the
+client side of the CiukiOS transport (opengl32's `CIUKI_R3D_DRM`, which
+`i810/mesa_drm.c` hands to `mesa_module.c` while the module is live), here
+direct calls of `i810_mesa_module_control`/`_access` with
+`module_transfer`'s plane geometry. A double-buffered RGB565/Z16 context
+clears colour and depth (the module's I810_CLEAR into the back and depth
+buffers) and swaps (I810_SWAP into the X front); the front holds the clear
+colour and the X server draws again afterwards. The Mesa objects enter the
+owner binary through a partial link that keeps only
+`intel_owner_mesa_frame` global, so Mesa's libdrm personality never meets
+the server's. Hardware qualification on an i810/i815 board (section 6
+item 5) stays open.

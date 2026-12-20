@@ -301,8 +301,12 @@ static void screen_key(struct xddx *p)
     xf86XVFillKeyHelper(s,0x58ef,clip);
     assert(before_damage==1 && after_damage==1);
     const uint16_t *bits=f->devPrivate.ptr;
+    /* fx-intelops round 6 (R5-3): with HAVE_DRI1 the i810 pitch is 1024
+     * pixels for a 640-wide screen (i810_pitches, xf86Mode.c 1366-1372). */
+    const int stride=f->devKind/2;
+    assert(stride==1024 && (unsigned)stride==intel_ddx_display_width(p));
     for (int y=0;y<480;y++) for (int x=0;x<640;x++)
-        assert(bits[y*640+x]==(in_clip(x,y)?0x58ef:0x3737));
+        assert(bits[y*stride+x]==(in_clip(x,y)?0x58ef:0x3737));
     /* A scratch header may name the same frame. Differently based or
      * formatted aliases cannot use the screen's access/damage coordinates. */
     PixmapRec alias=*f;
@@ -320,14 +324,14 @@ static void screen_key(struct xddx *p)
     assert(xddx_gc_fill_rects(f,&gc,1,&rect)==-5);
     assert(xddx_fb_fill(f,NULL,0,0,1,1,0,3,~0u)==-5);
     xf86XVFillKeyHelper(s,0,clip);
-    assert(before_damage==1 && after_damage==1 && bits[3+640]==0x58ef);
+    assert(before_damage==1 && after_damage==1 && bits[3+stride]==0x58ef);
     lease_valid=true;
     p->driver=original;
     assert(!intel_ddx_handoff_3d(p));
     assert(xddx_gc_fill_rects(f,&gc,1,&rect)==-16);
     assert(xddx_fb_fill(f,NULL,0,0,1,1,0,GXcopy,~0u)==-16);
     xf86XVFillKeyHelper(s,0,clip);
-    assert(bits[3+640]==0x58ef);
+    assert(bits[3+stride]==0x58ef);
     assert(!intel_ddx_handback_2d(p));
     assert(!intel_ddx_leave(p));
     assert(xddx_gc_fill_rects(f,&gc,1,&rect)==-16);

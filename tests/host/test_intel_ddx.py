@@ -60,17 +60,32 @@ class IntelDdx(unittest.TestCase):
                      '-fno-sanitize-recover=all', '-mllvm', '-asan-globals-live-support=0',
                      *i810['flags'](), *i810['includes'](), '-c', src, '-o', obj]); module.append(obj)
             module = [i810['combine'](run, module, out / 'i810_drm.o', linker=('ld.lld',))]
-            for name in ('drm_owner.c', 'drm_provider.c'):
+            for name in ('drm_owner.c', 'drm_provider.c', 'mesa_module.c'):
                 obj = out / ('i810-' + name[:-2] + '.o')
                 run(['clang', '-std=gnu17', '-O1', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                      '-DI810_DRM_OWNER_HOST', '-c', VIDEO / 'i810' / name, '-o', obj]); module.append(obj)
+            # fx-intelops round 6 item D: Mesa 7.11.2 i810 (the host library
+            # test_mesa_i810.py builds) as the module's client. A partial link
+            # keeps only intel_owner_mesa_frame global, so Mesa's libdrm
+            # personality (sdk/mesa/dri_platform.c) never meets the server's.
+            mesa = runpy.run_path(str(ROOT / 'sdk/mesa/build.py'))
+            library = mesa['build'](ROOT / 'build/host/mesa-i810-sanitize', sanitize='address,undefined')
+            client = out / 'owner-mesa.o'
+            run(['clang', '-std=c17', '-D_GNU_SOURCE', '-DPTHREADS', '-DHAVE_PTHREAD', '-DIN_DRI_DRIVER', '-D__user=',
+                 '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                 *[a for d in [ROOT, ROOT / 'sdk/mesa', *mesa['includes']()] for a in ('-I', d)],
+                 '-c', ROOT / 'tests/host/intel_ddx_owner_mesa.c', '-o', client])
+            bridge = out / 'owner-mesa-bridge.o'
+            run(['ld', '-r', client, library, '-o', bridge])
+            run(['objcopy', '--keep-global-symbol=intel_owner_mesa_frame', bridge])
+            module.append(bridge)
             for aperture in (32, 64):
                 owner_binary = out / f'intel-owner-{aperture}'
                 run(['clang', '-std=c17', '-O1', '-g', '-fsanitize=address,undefined',
                      '-fno-sanitize-recover=all', '-DINTEL_DDX_OWNER_HOST', f'-DAPERTURE=({aperture}u<<20)',
                      *R['includes'](False), '-I', ROOT / 'src/kernel/include',
                      ROOT / 'tests/host/intel_ddx_owner_test.c', VIDEO / 'intelddx/owner.c',
-                     VIDEO / 'xddx/agp_kernel.c', *objects, combined, *module, '-o', owner_binary])
+                     VIDEO / 'xddx/agp_kernel.c', *objects, combined, *module, '-lm', '-pthread', '-o', owner_binary])
                 for chip in ('7121', '7123', '7125', '1132'):
                     run([owner_binary, chip])
 

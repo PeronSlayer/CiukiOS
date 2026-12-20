@@ -99,7 +99,7 @@ class DisplayDriverTests(unittest.TestCase):
         # are intentionally private to those recipes).
         recipe_paths = {node.value for node in ast.walk(builder)
                         if isinstance(node, ast.Constant) and isinstance(node.value, str)
-                        and re.fullmatch(r'drivers/video(/[^/]+)+/(?:build|ddx_build)\.py', node.value)}
+                        and re.fullmatch(r'drivers/video(/[^/]+)+/(?:build|ddx_build|uxa_build)\.py', node.value)}
         self.assertTrue({'drivers/video/vesa/build.py', 'drivers/video/s3virge/build.py'} <= recipe_paths)
         for path in sorted(recipe_paths):
             recipe = runpy.run_path(str(ROOT/'src/kernel'/path))
@@ -156,7 +156,14 @@ class DisplayDriverTests(unittest.TestCase):
         candidates = {'drivers/video/intelddx/owner.c'}
         self.assertTrue(candidates <= expected)
         self.assertFalse(candidates & (set(sources) | module_sources))
-        self.assertEqual(set(sources) | module_sources | retired | optional | candidates, expected)
+        # fx-intelops round 6: units built inside another recipe unit's
+        # translation unit (the Linux i810 DRM core, part of i810_drm/module.c,
+        # whose recipe i810_drm/build.py lists module.c and services.c only).
+        included = {'drivers/video/i810/i810_drm/core.c': 'drivers/video/i810/i810_drm/module.c'}
+        for unit, host in included.items():
+            self.assertIn(host, sources)
+            self.assertIn('#include "' + unit.rsplit('/', 1)[1] + '"', (ROOT/'src/kernel'/host).read_text())
+        self.assertEqual(set(sources) | module_sources | retired | optional | candidates | set(included), expected)
         self.assertEqual(len(sources), len(set(sources)))
         # Recipe units are linked into their recipe's own combined object
         # (radeon_dri1.o, mach64_dri1.o, ...) under its own prefix.

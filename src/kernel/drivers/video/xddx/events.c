@@ -157,14 +157,66 @@ void xddx_events_release(unsigned long owner)
         if (owner == ~0ul || s->owner == owner) { *link = s->next; xfree(s); }
         else link = &s->next;
     }
+    /* A screen torn down without DRICloseScreen (a failed start) leaves no
+     * handler behind its released descriptors. */
+    for (unsigned i = 0; i < sizeof(p->sigio) / sizeof(*p->sigio); i++)
+        if (p->sigio[i].f && (owner == ~0ul || p->sigio[i].owner == owner)) p->sigio[i] = (struct xddx_sigio){0};
 }
 
+/* hw/xfree86/os-support/shared/sigio.c 1.7.7 xf86InstallSIGIOHandler
+ * 120-187 and xf86RemoveSIGIOHandler 189-251 (fx-intelops round 6). Linux
+ * sets O_ASYNC/F_SETOWN on the descriptor and runs the handler from SIGIO
+ * when select() finds it readable (xf86SIGIO 89-116). The server here has
+ * no signals: it runs on the serialized display worker, so a handler runs
+ * at the dispatch turn's readiness point (sigio_poll below) for a
+ * descriptor the DRM personality reports readable, under the allocation
+ * owner that installed it. A descriptor that is not one of the server's
+ * DRM files cannot be put in asynchronous mode (fcntl fails: 0, not
+ * installed), and a full table answers 0, as upstream's loop end. */
+int xf86InstallSIGIOHandler(int fd, void (*f)(int, void *), void *closure)
+{
+    struct xddx *p = xddx_current;
+    if (!p || !f || !xddx_drm_fd_valid(fd)) return 0;
+    for (unsigned i = 0; i < sizeof(p->sigio) / sizeof(*p->sigio); i++) {
+        if (p->sigio[i].f) continue;
+        p->sigio[i] = (struct xddx_sigio){fd, f, closure, p->alloc_owner};
+        return 1;
+    }
+    return 0;
+}
+int xf86RemoveSIGIOHandler(int fd)
+{
+    struct xddx *p = xddx_current;
+    int removed = 0;
+    if (!p) return 0;
+    for (unsigned i = 0; i < sizeof(p->sigio) / sizeof(*p->sigio); i++)
+        if (p->sigio[i].f && p->sigio[i].fd == fd) { p->sigio[i] = (struct xddx_sigio){0}; removed = 1; }
+    return removed;
+}
+/* xf86SIGIO: a zero-timeout readiness query over the installed descriptors,
+ * each ready one's handler called once. */
+static void sigio_poll(struct xddx *p)
+{
+    unsigned long owner = p->alloc_owner;
+    for (unsigned i = 0; i < sizeof(p->sigio) / sizeof(*p->sigio) && !p->fault; i++) {
+        struct xddx_sigio h = p->sigio[i];
+        if (!h.f || xddx_drm_ready(h.fd) <= 0) continue;
+        p->alloc_owner = h.owner;
+        h.f(h.fd, h.closure);
+    }
+    p->alloc_owner = owner;
+}
 int xddx_dispatch(struct xddx *p)
 {
     if (!p || p != xddx_current || !p->current || !p->current->scrn) return -22;
     if (p->event_dispatch || p->damage_dispatch || p->state != XDDX_ACTIVE || !p->current->scrn->vtSema ||
         xddx_exa_access_active(&p->current->screen)) return -16;
     if (p->fault) return -5;
+    /* fx-intelops round 6: the turn's DRI block/wakeup pair is balanced by
+     * the request boundary (dri.c xddx_request_begin), so the server waits
+     * again, the DRM lock released, when the turn ends. */
+    int busy = xddx_request_begin(p);
+    if (busy) return busy;
     struct xddx_screen *s = p->current;
     unsigned long owner = p->alloc_owner;
     /* Snapshot registrations. Callbacks may append, remove or close a
@@ -199,6 +251,7 @@ int xddx_dispatch(struct xddx *p)
         if (e < 0) { result = e; ready.count = 0; }
         else if (e) { ready.fd[ready.count++] = fd; result++; }
     }
+    if (result >= 0) sigio_poll(p);
     for (struct xddx_event_handler *h = last; h && !p->fault; h = h->prev)
         if (!h->deleted) { p->alloc_owner = h->owner; h->wakeup(h->data, result, &ready); }
     p->alloc_owner = (unsigned long)(s - p->screens) + 1;
@@ -208,5 +261,6 @@ int xddx_dispatch(struct xddx *p)
     p->alloc_owner = owner;
     p->event_dispatch--;
     collect();
+    xddx_request_end(p);
     return p->fault ? -5 : result;
 }

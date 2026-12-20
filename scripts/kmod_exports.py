@@ -912,8 +912,17 @@ LIBRARY_REVIEWED_DATA = {
     # NVFlushCallback on the server's FlushCallback list. DRI2 uses the
     # serverClient identity. Both are the one server's upstream globals;
     # checked DDX destruction removes callbacks before the retained root ends.
+    # fx-intelops rounds 3-5: xf86-video-intel 2.21.15 UXA and its xorg-server
+    # 1.7.7 fb/mi layer in INTEL.CKM (intel_uxa.o) use four more server
+    # globals: WindowTable (dix/globals.c 86, read by fbgetsp.c/fbimage.c),
+    # clientErrorValue (dix/dispatch.c 184, written by the GC layer, gc.c
+    # 175-221), miZeroLineScreenKey (mi/miscrinit.c 306, read by mizerline.c,
+    # fbseg.c, fbbits.c) and xf86configptr (common/xf86Config.c, read by
+    # intel_module.c 421 get_accel_method). Scalars and server-owned tables:
+    # the module keeps no pointer into them past a call.
     "xserver": {"ConfiguredMonitor", "FlushCallback", "serverClient", "inputInfo", "miEmptyBox", "miEmptyData", "noPanoramiXExtension", "screenInfo",
-                "serverGeneration", "xddx_current", "xf86CrtcConfigPrivateIndex", "xf86ScreenKey", "xf86Screens"},
+                "serverGeneration", "xddx_current", "xf86CrtcConfigPrivateIndex", "xf86ScreenKey", "xf86Screens",
+                "WindowTable", "clientErrorValue", "miZeroLineScreenKey", "xf86configptr"},
     # Linux v6.1.100 EXPORT_SYMBOL data the whole modules use: the system
     # workqueues (kernel/workqueue.c), __drm_debug (drm_print.c),
     # reservation_ww_class (dma-resv.c), ttm_glob (ttm_device.c) and the agp

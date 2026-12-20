@@ -11,15 +11,26 @@ static struct xddx_pci pci(uint16_t device)
 }
 static struct xddx_layout layout = {16, 16, 640};
 static struct xddx_mode mode = {640, 480, 60};
+/* fx-intelops round 6: the DRI1 build gives xf86ValidateModes the pitch
+ * list {512, 1024, 2048, 4096} (i810_driver.c 516-520); xorg-server 1.7.7
+ * xf86Mode.c 1366-1372 rounds a 640 or 832 virtual width to 1024. The
+ * frame's pitch is the screen's displayWidth. */
+static unsigned stride_px;
+static unsigned pitch_of(struct xddx *port)
+{
+    assert(port && port->current && port->current->scrn);
+    return (unsigned)port->current->scrn->displayWidth;
+}
 static void pixels(void)
 {
     uint16_t *frame = (uint16_t *)chip.fb;
     for (unsigned y = 0; y < 480; y++) for (unsigned x = 0; x < 640; x++)
-        assert(frame[y * 640 + x] == ((x >= 10 && x < 40 && y >= 20 && y < 30) ? 0x1234 : 0));
+        assert(frame[y * stride_px + x] == ((x >= 10 && x < 40 && y >= 20 && y < 30) ? 0x1234 : 0));
 }
 static void drawing(struct xddx *port)
 {
-    enum { STRIDE = 1280, ROWS = 100 };
+    enum { ROWS = 100 };
+    const unsigned STRIDE = stride_px * 2;
     uint8_t *ref = malloc(STRIDE * ROWS), *tmp = malloc(64 * 64 * 2);
     assert(ref && tmp);
     for (unsigned i = 0; i < STRIDE * ROWS; i++) chip.fb[i] = (uint8_t)(i * 17 + i / 31);
@@ -60,11 +71,12 @@ static void lifecycle(uint16_t id)
     int e = intel_ddx_enter(port, &layout, &mode);
     if (e) fprintf(stderr, "enter %x: %d (%s)\n", id, e, intel_ddx_fault(port));
     assert(e == 0);
+    stride_px = pitch_of(port); assert(stride_px == 1024);
     assert(chip.agp_allocs == 3 && chip.acquired && chip.maps[1] == 1);
     assert(intel_ddx_fill(port, 10, 20, 30, 10, 0x1234) == 0); pixels();
     assert(intel_ddx_copy(port, 10, 20, 12, 21, 25, 8) == 0);
     for (unsigned y = 21; y < 29; y++) for (unsigned x = 12; x < 37; x++)
-        assert(((uint16_t *)chip.fb)[y * 640 + x] == 0x1234);
+        assert(((uint16_t *)chip.fb)[y * stride_px + x] == 0x1234);
     drawing(port);
     uint8_t source[512], mask[512]; memset(source, 0x55, sizeof(source)); memset(mask, 0xff, sizeof(mask));
     assert(intel_ddx_cursor_image(port, source, mask) == 0);
@@ -203,6 +215,7 @@ static void modes(void)
         assert(intel_ddx_enter(port, &wide, &bigger) == -22);
         wide.pitch_pixels = 832;
         assert(intel_ddx_enter(port, &wide, &bigger) == 0);
+        assert(pitch_of(port) == 1024);       /* xf86Mode.c 1366-1372 over i810_pitches */
         assert(intel_ddx_leave(port) == 0);
         assert(intel_ddx_enter(port, &wide, &bigger) == 0);
         assert(intel_ddx_destroy(port) == 0); fini(&chip);

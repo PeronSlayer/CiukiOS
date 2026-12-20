@@ -12,6 +12,14 @@ extern unsigned xddx_references(uint32_t, uint32_t);
  * Linux v6.1.100 module, owner glue and libdrm provider, host-linked). */
 #include "../../src/kernel/drivers/video/i810/drm_owner.h"
 #include "../../src/kernel/drivers/video/i810/drm_provider.h"
+#include "../../src/kernel/drivers/video/i810/mesa_module.h"
+#ifndef __user
+#define __user
+#endif
+#define CIUKI_DRM_PORT 1
+#include "../../third_party/linux-dri1-drm/i810/i810_drm.h"
+#include "../../sdk/mesa/drivers/i810/wire.h"
+#include "intel_ddx_owner_mesa.h"
 static unsigned drm_pages, drm_logs;
 void *i810_drm_host_alloc(size_t n);
 void i810_drm_host_free(void *p, size_t n);
@@ -86,7 +94,11 @@ void i810_drm_host_free(void *p, size_t n)
     CHECK(p && foreign_allocs); foreign_allocs--; free(p);
 }
 uint64_t i810_drm_host_now(void) { return intel_owner_now(); }
-void i810_drm_host_delay(uint32_t us) { intel_owner_delay(us); }
+/* fx-intelops round 6: the module writes the LP ring tail through its own
+ * register mapping (I810_WRITE), not the DDX's register callback; the GPU
+ * model runs the ring while the module waits (i810_wait_ring's udelay). */
+void i810_drm_host_delay(uint32_t us) { run_ring(&chip); intel_owner_delay(us); }
+static void owner_run_ring(void) { run_ring(&chip); }
 const struct resource *registry_get(unsigned i) { return i < resource_count ? &resources[i] : NULL; }
 int registry_activate(int h, gen_t g)
 { CHECK(h >= 0 && (unsigned)h < resource_count && resources[h].generation == g); resources[h].state = RS_ACTIVE; return 0; }
@@ -313,7 +325,56 @@ int main(int argc, char **argv)
     CHECK(owner.services.map(&owner, XDDX_MAP_FRAMEBUFFER, FB_PHYS + 4096, 4096, &invalid) < 0 && !invalid);
     CHECK(intel_ddx_owner_begin(&second, &gpu, &layout, &mode) == -16);
     CHECK(!intel_ddx_fill(ddx, 13, 17, 29, 11, 0x1234));
-    for (unsigned y = 17; y < 28; y++) for (unsigned x = 13; x < 42; x++) CHECK(rd(chip.fb + (y * 640 + x) * 2, 2) == 0x1234);
+    /* fx-intelops round 6: the DRI1 build's pitch list {512, 1024, 2048,
+     * 4096} (i810_driver.c 516-520) under xf86Mode.c 1366-1372 gives every
+     * 640- and 832-wide layout a 1024-pixel displayWidth: the front pitch. */
+    const unsigned S = 1024;
+    CHECK(intel_ddx_display_width(ddx) == S);
+    for (unsigned y = 17; y < 28; y++) for (unsigned x = 13; x < 42; x++) CHECK(rd(chip.fb + (y * S + x) * 2, 2) == 0x1234);
+    /* fx-intelops round 6 item D: the DDX's DRI1 screen (I810DRIScreenInit,
+     * I810_INIT, DRIFinishScreenInit) as the transaction published it from
+     * DRIGetDeviceInfo, and a Mesa i810 client of the module through
+     * i810/mesa_module.c: an upload into the back buffer under the QUIESCENT
+     * lock, then I810_SWAP, the module's blit on the X server's LP ring into
+     * the X front, between two native requests of the server. */
+    struct i810_drm_screen published;
+    CHECK(i810_drm_owner_screen(owner.drm, &published));
+    CHECK(published.width == 640 && published.height == 480 && published.cpp == 2 && published.pitch == S * 2 &&
+          published.front_offset == 0 && published.back_offset >= S * 2 * 480 && published.depth_offset &&
+          published.back_offset != published.depth_offset && published.texture_bytes && published.sarea_token &&
+          published.sarea_priv_offset);
+    struct i810_mesa_module *gl = NULL;
+    struct i810_mesa_module_screen gl_screen;
+    CHECK(!i810_mesa_module_open(&gl, &gl_screen) && gl && gl_screen.pitch == S * 2 &&
+          gl_screen.back == published.back_offset && gl_screen.front == 0 && gl_screen.width == 640);
+    uint16_t row[8];
+    for (unsigned k = 0; k < 8; k++) row[k] = (uint16_t)(0x0f00 + k);
+    for (unsigned y = 40; y < 44; y++)
+        CHECK(!i810_mesa_module_access(gl, gl_screen.back + y * gl_screen.pitch + 50 * 2, row, sizeof(row), true));
+    struct cm_i810_wire swap;
+    memset(&swap, 0, sizeof(swap));
+    swap.state.nbox = 1;
+    swap.state.boxes[0] = (struct drm_clip_rect){50, 40, 58, 44};
+    CHECK(!i810_mesa_module_control(gl, DRM_I810_SWAP, &swap, sizeof(swap)));
+    run_ring(&chip);
+    for (unsigned y = 40; y < 44; y++) for (unsigned x = 50; x < 58; x++)
+        CHECK(rd(chip.fb + (y * S + x) * 2, 2) == 0x0f00 + (x - 50));
+    CHECK(!intel_ddx_fill(ddx, 13, 17, 29, 11, 0x1234));
+    /* Mesa 7.11.2 i810 itself on the published screen (intel_ddx_owner_mesa.c):
+     * glClear of colour and depth is the module's I810_CLEAR into the back and
+     * depth buffers, SwapBuffers its I810_SWAP into the X front, both on the
+     * X server's LP ring; then the server draws again. */
+    struct intel_owner_mesa_stats mesa;
+    CHECK(!intel_owner_mesa_frame(gl, &gl_screen, owner_run_ring, &mesa));
+    CHECK(mesa.depth_bits == 16 && !mesa.gl_error && !mesa.swap && !mesa.cost_error && mesa.ioctls >= 2 &&
+          mesa.submissions >= 2);
+    run_ring(&chip);
+    for (unsigned y = 0; y < 480; y += 479) for (unsigned x = 0; x < 640; x += 213)
+        CHECK(rd(chip.fb + (y * S + x) * 2, 2) == 0xf800);
+    CHECK(rd(chip.fb + (239 * S + 639) * 2, 2) == 0xf800);
+    CHECK(!intel_ddx_fill(ddx, 13, 17, 29, 11, 0x1234));
+    for (unsigned y = 17; y < 28; y++) CHECK(rd(chip.fb + (y * S + 13) * 2, 2) == 0x1234);
+    CHECK(!i810_mesa_module_close(gl));
     CHECK(!intel_ddx_copy(ddx, 13, 17, 16, 19, 20, 7));
     CHECK(!intel_ddx_dpms(ddx, 3) && !intel_ddx_dpms(ddx, 0));
     CHECK(!intel_ddx_handoff_3d(ddx));
@@ -397,7 +458,7 @@ int main(int argc, char **argv)
     CHECK(!intel_ddx_owner_publish(&owner)); callback_reentry = false;
     CHECK(attached && !changing && current.present && owner.front_reference && provider && front_callbacks == 2);
     CHECK(!intel_ddx_owner_port(&owner));
-    CHECK(current.width == 640 && current.height == 480 && current.pitch == 1280 && current.size == 1280 * 480 &&
+    CHECK(current.width == 640 && current.height == 480 && current.pitch == S * 2 && current.size == S * 2 * 480 &&
         current.bpp == 16 && current.red_size == 5 && current.green_size == 6 && current.red_pos == 11);
     CHECK(intel_ddx_leave(ddx) == -16 && intel_ddx_close(ddx) == -16 && intel_ddx_destroy(ddx) == -16 &&
         intel_ddx_enter(ddx, &layout, &mode) == -16 && intel_ddx_handoff_3d(ddx) == -16);
@@ -411,13 +472,13 @@ int main(int argc, char **argv)
     CHECK(native_ops->capabilities(&owner) == 3 && native_ops->cpu_ready(&owner));
     const struct fb_rect rectangle = {13, 17, 29, 11};
     CHECK(!native_ops->fill_rect(&owner, &rectangle, 0x5678));
-    CHECK(rd(chip.fb + (17 * 640 + 13) * 2, 2) == 0x5678 && native_ops->cpu_ready(&owner));
+    CHECK(rd(chip.fb + (17 * S + 13) * 2, 2) == 0x5678 && native_ops->cpu_ready(&owner));
     CHECK(!native_ops->copy_rect(&owner, &rectangle, 16, 19));
-    CHECK(rd(chip.fb + (19 * 640 + 16) * 2, 2) == 0x5678);
+    CHECK(rd(chip.fb + (19 * S + 16) * 2, 2) == 0x5678);
     uint8_t pattern[8]; memset(pattern, 0x55, sizeof(pattern));
     CHECK(!native_ops->pattern_rect(&owner, &rectangle, pattern, 0x1234, 0xffff));
     for (unsigned y = 17; y < 28; y++) for (unsigned x = 13; x < 42; x++)
-        CHECK(rd(chip.fb + (y * 640 + x) * 2, 2) == (x & 1 ? 0x1234u : 0xffffu));
+        CHECK(rd(chip.fb + (y * S + x) * 2, 2) == (x & 1 ? 0x1234u : 0xffffu));
     struct accel_cursor cursor = {.mask = {0xffffffff}, .image = {0x80000000},
         .foreground = 0xf800, .background = 0x07e0};
     CHECK(!native_ops->cursor_set(&owner, &cursor));
@@ -469,16 +530,16 @@ int main(int argc, char **argv)
     const struct xddx_layout packed = {24, 24, 640};
     chip.cpp = 3;
     CHECK(!intel_ddx_owner_begin(&owner, &gpu, &packed, &mode));
-    CHECK(!intel_ddx_owner_publish(&owner) && current.bpp == 24 && current.pitch == 1920 &&
-        current.size == 1920 * 480 && current.red_size == 8 && current.red_pos == 16 && current.green_pos == 8);
+    CHECK(!intel_ddx_owner_publish(&owner) && current.bpp == 24 && current.pitch == S * 3 &&
+        current.size == S * 3 * 480 && current.red_size == 8 && current.red_pos == 16 && current.green_pos == 8);
     CHECK(!native_ops->fill_rect(&owner, &rectangle, 0x123456));
-    CHECK(chip.fb[(17 * 640 + 13) * 3] == 0x56 && chip.fb[(17 * 640 + 13) * 3 + 2] == 0x12);
+    CHECK(chip.fb[(17 * S + 13) * 3] == 0x56 && chip.fb[(17 * S + 13) * 3 + 2] == 0x12);
     CHECK(!intel_ddx_owner_end(&owner)); empty(); chip.cpp = 2;
     const struct xddx_layout padded = {16, 15, 832};
     const struct xddx_mode wide = {800, 600, 60};
     CHECK(!intel_ddx_owner_begin(&owner, &gpu, &padded, &wide));
     CHECK(!intel_ddx_owner_publish(&owner) && current.width == 800 && current.height == 600 &&
-        current.pitch == 1664 && current.size == 1664 * 600 && current.red_pos == 10 && current.rsvd_size == 1);
+        current.pitch == S * 2 && current.size == S * 2 * 600 && current.red_pos == 10 && current.rsvd_size == 1);
     CHECK(!intel_ddx_owner_end(&owner)); empty();
     CHECK(!intel_ddx_owner_begin(&owner, &gpu, &layout, &mode));
     CHECK(!intel_ddx_owner_publish(&owner)); live_before = live_pages;
@@ -504,7 +565,7 @@ int main(int argc, char **argv)
         CHECK(chip.pal[i * 3 + 1] == ((i >> 2) & 7) * 9 * 255u / 63u);
         CHECK(chip.pal[i * 3 + 2] == (i & 3) * 21 * 255u / 63u);
     }
-    CHECK(!native_ops->fill_rect(&owner, &rectangle, 0xe7) && chip.fb[17 * 640 + 13] == 0xe7);
+    CHECK(!native_ops->fill_rect(&owner, &rectangle, 0xe7) && chip.fb[17 * S + 13] == 0xe7);
     CHECK(!intel_ddx_owner_end(&owner)); empty(); chip.cpp = 2;
     CHECK(!memcmp(saved_palette, chip.pal, sizeof(saved_palette)));
     /* fx-intelops round 4 item 3: the module through the X server's provider,
@@ -538,21 +599,28 @@ int main(int argc, char **argv)
     struct uapi_lock { int context, flags; };
     CHECK(!intel_ddx_owner_begin(&owner, &gpu, &layout, &mode));
     dops = owner.services.drm;
-    void *master = NULL, *client = NULL;
-    CHECK(!dops->open(owner.services.drm_ctx, "i810", NULL, &master) && master);
-    CHECK(!dops->open(owner.services.drm_ctx, "i810", NULL, &client) && client);
+    /* fx-intelops round 6: the DDX is the module's DRI1 master (DRIScreenInit
+     * created the lock SAREA, I810DRIScreenInit ran I810_INIT); the second
+     * lock SAREA a test master made before is refused as in Linux. */
+    void *intruder = NULL, *client = NULL;
+    CHECK(!dops->open(owner.services.drm_ctx, "i810", NULL, &intruder) && intruder);
     struct uapi_map sarea = {.size = 0x2000, .type = 2 /* _DRM_SHM */, .flags = 0x20 /* _DRM_CONTAINS_LOCK */};
-    CHECK(!dops->ioctl(owner.services.drm_ctx, master, DRM_IOC(3, 0x15, sizeof(sarea)), &sarea, sizeof(sarea)));
-    struct uapi_lock lock = {.context = (int)ci810_context(client)};
-    CHECK(!dops->ioctl(owner.services.drm_ctx, client, DRM_IOC(1, 0x2a, sizeof(lock)), &lock, sizeof(lock)));
+    CHECK(dops->ioctl(owner.services.drm_ctx, intruder, DRM_IOC(3, 0x15, sizeof(sarea)), &sarea, sizeof(sarea)) < 0);
+    CHECK(!dops->close(owner.services.drm_ctx, intruder));
+    CHECK(!dops->open(owner.services.drm_ctx, "i810", NULL, &client) && client);
     chip.hang = true;
     ddx = intel_ddx_owner_port(&owner); CHECK(ddx);
     CHECK(intel_ddx_fill(ddx, 0, 0, 1, 1, 0x55aa) < 0);
+    /* the request's DRI block released the server's lock: the client takes it */
+    struct uapi_lock lock = {.context = (int)ci810_context(client)};
+    CHECK(!dops->ioctl(owner.services.drm_ctx, client, DRM_IOC(1, 0x2a, sizeof(lock)), &lock, sizeof(lock)));
     chip.hang = false; run_ring(&chip);
     CHECK(intel_ddx_owner_end(&owner) < 0 && owner.ddx && owner.drm && changing);
+    /* a native request waits for the client's lock, bounded, and is refused */
+    CHECK(intel_ddx_sync(owner.ddx) == -16);
     CHECK(!dops->ioctl(owner.services.drm_ctx, client, DRM_IOC(1, 0x2b, sizeof(lock)), &lock, sizeof(lock)));
     CHECK(intel_ddx_owner_end(&owner) == -16 && !owner.ddx && owner.drm && owner.lent);
-    CHECK(!dops->close(owner.services.drm_ctx, client) && !dops->close(owner.services.drm_ctx, master));
+    CHECK(!dops->close(owner.services.drm_ctx, client));
     CHECK(!intel_ddx_owner_end(&owner)); empty();
     CHECK(!memcmp(saved, &I810_PTE(0), sizeof(saved)));
     /* another live module device: the transaction refuses and rolls back */

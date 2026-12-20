@@ -65,7 +65,7 @@ void gl_wined3d_gate(int hardware) {
         gl_hardware_native(1);
     }
     HDC dc = CreateCompatibleDC(0);
-    assert(dc && DescribePixelFormat(dc, 0, 0, NULL) == 10);
+    assert(dc && DescribePixelFormat(dc, 0, 0, NULL) == 16);
     BITMAPINFO bi = {.bmiHeader = {.biSize = 40, .biWidth = 64, .biHeight = -64,
             .biPlanes = 1, .biBitCount = 32}};
     void *pixels = NULL;

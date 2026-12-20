@@ -3687,7 +3687,7 @@ GTT maps end; shutdown balanced. The gen2 twin (`test_mesa_wgl_on_uxa`,
   `present` hook, so `SwapBuffers` returned FALSE: the frontend's
   `cm_flipped` (`docs/design/gpu-platform-complete.md` 7.3).
 
-**Open.** A single-buffered request on gen3 takes gdi32's D16
+**Open (closed in round 6 by R5-2).** A single-buffered request on gen3 took gdi32's D16
 single-buffered format and gets no hardware context: gdi32 ranks formats by
 the render3d caps, which DRM-served families do not answer, and its
 single-buffered formats carry D16 only. Lead decision in the round-5 report.
@@ -3695,3 +3695,43 @@ single-buffered formats carry D16 only. Lead decision in the round-5 report.
 gen3 OpenGL bases name this host evidence and its gap, tiers stay
 `partial`; host evidence entries for 8086:3582 (works) and 8086:27a2
 (partial).
+
+## fx-intelops round 6 (2026-12-20): lead decisions R5-1..R5-5, i810 DRI1 live
+
+Lead decisions on the round-5 report, recorded:
+
+- **R5-1** `cm_flipped` for every Gallium family: accepted
+  (`docs/design/gpu-platform-complete.md` 7.3).
+- **R5-2** gdi32 ranks its pixel formats through the family's DRM QUERY when
+  the render3d caps rank none, and offers single-buffered twins of its
+  double-buffered formats (`sdk/win32/gdi32/pixelformat.c` indices 11-16,
+  `render3d.c gdi_render3d_drm_rank`), as a Windows ICD reports its own
+  formats (DescribePixelFormat) and Mesa's WGL frontend lists both buffer
+  modes for every supported depth (`stw_pixelformat.c` 277-296). The round-5
+  gap closes: a single-buffered D24 request on gen3 takes the accelerated
+  single-buffered D24S8 format and renders through the Gallium module
+  (`mesa_i915_uxa_wgl_client.c`, both families now run the single-buffered
+  present); D16 formats are not accelerated on gen3. Without stencil in the
+  QUERY, a 24-bit depth format is ranked only with 8 stencil bits: Mesa
+  7.11.2's classic i915 (gen2, E7221) has no Z24 without stencil
+  (`intel_screen.c` 710-760) and its loader now refuses such a visual
+  (`sdk/mesa/drivers/i915/i915.c`; upstream `intelCreateBuffer` 424 aborted
+  the process). Every suite's format count is 16 (gdi32, opengl32 engine and
+  kernel replay, the D3D gate, Quake III, the `win32_gl` probe controller).
+- **R5-3** `xf86ValidateModes` follows xorg-server 1.7.7 with pitch lists
+  (`docs/design/xddx.md` "Round 6"); the Cirrus, MGA, S3 ViRGE and Trident
+  mode suites were rerun.
+- **R5-4** Radeon UMS DRI1 stays gated by `GlxSetVisualConfigs`: accepted.
+- **R5-5** xf86-video-nouveau keeps `xddx_kms_open_master`: accepted.
+
+i810 with DRI1 (item C, item D): `i810_dri.c` is in the i810 DDX recipe
+(`intelddx/build.py`, not yet an INTEL.CKM input) with `HAVE_DRI1`; the built-in `dri` module loads at server start;
+`drmAvailable` resolves while it is loaded; the X server is the live DRI1
+master of the module; `intel_ddx_dri_screen` reads the DDX's
+`I810DRIRec` as glxdri.c's probe does and `intelddx/owner.c` publishes it
+(`i810_drm_owner_publish`); the end-to-end host test runs DDX
+`DRIScreenInit` → provider/ci810 → `I810_INIT` → publication → the Mesa
+module transport (`i810_mesa_module_open`, back-buffer upload, `DRM_I810_SWAP`)
+→ pixels on the front. Details: `docs/design/i810-drm-complete.md`
+section 11. `xf86DisableUnusedFunctions` ends with `xf86_crtc_notify`
+(xf86Crtc.c 2844-2845).

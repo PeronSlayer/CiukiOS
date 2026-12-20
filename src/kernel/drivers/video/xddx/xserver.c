@@ -1710,6 +1710,22 @@ static ModeStatus initial_check(ScrnInfoPtr scrp, DisplayModePtr m)
     m->SynthClock = m->Clock;
     return scrp->ValidMode(scrp->scrnIndex, m, FALSE, MODECHECK_INITIAL);
 }
+/* mi/mibank.c miLCM and miScanLineWidth, selected whole (generate.py
+ * SELECT['mibank.c']): xf86ValidateModes' line pitch rule below. */
+#include "gen/mibank.c.inc"
+/* xf86Mode.c 1366-1372 and 1610-1620 (fx-intelops round 6, lead decision
+ * R5-3): the first member of the driver's pitch list, in the list's order,
+ * that is at least the virtual width and at least the pitch already chosen,
+ * and that miScanLineWidth keeps unchanged for the virtual size. -1: none. */
+static int list_pitch(const int *linePitches, int virtX, int virtY, int atLeast, int apertureSize,
+                      PixmapFormatRec *bank, int pitchInc)
+{
+    for (int i = 0; linePitches[i] != 0; i++)
+        if (linePitches[i] >= virtX && linePitches[i] >= atLeast &&
+            linePitches[i] == miScanLineWidth(virtX, virtY, linePitches[i], apertureSize, bank, pitchInc))
+            return linePitches[i];
+    return -1;
+}
 int xf86ValidateModes(ScrnInfoPtr scrp, DisplayModePtr availModes, char **modeNames,
                       ClockRangePtr clockRanges, int *linePitches, int minPitch, int maxPitch,
                       int pitchInc, int minHeight, int maxHeight, int virtualX, int virtualY,
@@ -1719,21 +1735,58 @@ int xf86ValidateModes(ScrnInfoPtr scrp, DisplayModePtr availModes, char **modeNa
      * i740 passes 8 at every framebuffer depth. Validate the resulting
      * pitch below rather than rejecting a subpixel increment. */
     if (!scrp || !availModes || !clockRanges || pitchInc <= 0 || scrp->bitsPerPixel <= 0) return -1;
-    int pitch = virtualX > minPitch ? virtualX : minPitch;
-    if (virtualX <= 0 || (maxPitch > 0 && pitch > maxPitch)) return -1;
-    /* xf86ValidateModes accepts a driver-supplied discrete pitch list
-     * instead of min/max. CiukiOS's frame already has its pitch: accept an
-     * exact list member, rather than silently rounding to another frame. */
+    /* xf86Mode.c 1216-1219: an empty list is a driver error. */
+    if (linePitches && linePitches[0] <= 0) return -1;
+    /* xf86Mode.c 1319-1326: the pixmap format miScanLineWidth pads by, and
+     * the virtual width increment (8 unless the driver set one). The server
+     * runs depths 8, 15, 16 and 24 only (xf86SetDepthBpp), so the depth-1
+     * format of a depth <= 4 screen is never needed. */
+    PixmapFormatRec *bank = scrp->depth > 4 ? &scrp->fbFormat : NULL;
+    if (scrp->xInc <= 0) scrp->xInc = 8;
+    int pitch;
     if (linePitches) {
-        int i;
-        for (i = 0; linePitches[i] && linePitches[i] != pitch; i++) {}
-        if (!linePitches[i]) return -1;
-    } else if (((long)pitch * scrp->bitsPerPixel) % pitchInc) return -1;
+        /* xf86Mode.c 1335-1343: the list's extremes replace minPitch and
+         * maxPitch. 1366-1372: the virtual width (the Display subsection's
+         * Virtual line, the layout's pitch) is rounded up to xInc and the
+         * pitch is the first list member that holds it (R5-3: the screen's
+         * displayWidth may then exceed the layout's pitch; the port reports
+         * the DDX's pitch, which is the frame's). The virtual height grows
+         * with the modes below (1592-1640), so the pitch is chosen per mode. */
+        minPitch = maxPitch = linePitches[0];
+        for (int i = 1; linePitches[i] > 0; i++) {
+            if (linePitches[i] > maxPitch) maxPitch = linePitches[i];
+            if (linePitches[i] < minPitch) minPitch = linePitches[i];
+        }
+        if (virtualX <= 0) return -1;
+        virtualX = ((virtualX + scrp->xInc - 1) / scrp->xInc) * scrp->xInc;
+        pitch = -1;
+        if (virtualY > 0) {
+            pitch = list_pitch(linePitches, virtualX, virtualY, -1, apertureSize, bank, pitchInc);
+            if (pitch < minPitch || pitch > maxPitch) return -1;
+        }
+    } else {
+        /* Without a list the frame keeps the layout's pitch: a pitch that
+         * pitchInc does not divide is refused, not rounded (deviation from
+         * 1.7.7's miScanLineWidth rounding, recorded in xddx.md). */
+        pitch = virtualX > minPitch ? virtualX : minPitch;
+        if (virtualX <= 0 || (maxPitch > 0 && pitch > maxPitch)) return -1;
+        if (((long)pitch * scrp->bitsPerPixel) % pitchInc) return -1;
+    }
     int bytes = (scrp->bitsPerPixel + 7) / 8, count = 0, height = 0;
     DisplayModePtr first = NULL, last = NULL;
     for (DisplayModePtr m = availModes; m; m = m->next) {
         m->status = MODE_OK;
+        /* xf86Mode.c 1597-1640: with a list and no fixed virtual height, a
+         * mode taller than the accepted ones revalidates the pitch for the
+         * new virtual height (never below the pitch already chosen). */
+        int mode_pitch = pitch, mode_height = height;
+        if (linePitches && virtualY <= 0 && (m->VDisplay > height || pitch < 0)) {
+            mode_height = m->VDisplay > height ? m->VDisplay : height;
+            mode_pitch = mode_height > 0 ? list_pitch(linePitches, virtualX, mode_height, pitch, apertureSize,
+                                                      bank, pitchInc) : -1;
+        }
         if (m->HDisplay > virtualX) m->status = MODE_VIRTUAL_X;
+        else if (linePitches && (mode_pitch < minPitch || mode_pitch > maxPitch)) m->status = MODE_BAD_WIDTH;
         else if (virtualY > 0 && m->VDisplay > virtualY) m->status = MODE_VIRTUAL_Y;
         else if (maxHeight > 0 && m->VDisplay > maxHeight) m->status = MODE_VIRTUAL_Y;
         else if ((m->Flags & V_INTERLACE) && !clockRanges->interlaceAllowed) m->status = MODE_NO_INTERLACE;
@@ -1756,12 +1809,21 @@ int xf86ValidateModes(ScrnInfoPtr scrp, DisplayModePtr availModes, char **modeNa
          * in videoRam. The aperture limit applies when the driver gives one;
          * xf86-video-tdfx passes a negative availableMem, which the real
          * server's miScanLineWidth ignores for linear (unbanked) formats. */
-        else if (scrp->videoRam > 0 && (long)pitch * (m->VDisplay - 1) * bytes + (long)m->HDisplay * bytes >
+        else if (scrp->videoRam > 0 && (long)mode_pitch * (m->VDisplay - 1) * bytes + (long)m->HDisplay * bytes >
                  (long)scrp->videoRam * 1024) m->status = MODE_MEM;
-        else if (apertureSize > 0 && (long)pitch * m->VDisplay * bytes > (long)apertureSize) m->status = MODE_MEM;
+        else if (apertureSize > 0 && (long)mode_pitch * m->VDisplay * bytes > (long)apertureSize) m->status = MODE_MEM;
         else if (P->sv->mode_allowed && !P->sv->mode_allowed(P->sv->ctx, (unsigned)m->HDisplay, (unsigned)m->VDisplay)) m->status = MODE_BAD;
         else if (P->sv->timing_allowed && !P->sv->timing_allowed(P->sv->ctx, (uint32_t)m->Clock * 1000, (unsigned)m->HTotal, (unsigned)m->VTotal)) m->status = MODE_BAD;
-        else if (scrp->ValidMode) m->status = scrp->ValidMode(scrp->scrnIndex, m, FALSE, MODECHECK_FINAL);
+        else if (scrp->ValidMode) {
+            /* xf86Mode.c 1641-1654: the driver's final say sees the
+             * proposed virtual geometry. */
+            if (linePitches) {
+                scrp->virtualX = virtualX;
+                scrp->virtualY = virtualY > 0 ? virtualY : mode_height;
+                scrp->displayWidth = mode_pitch;
+            }
+            m->status = scrp->ValidMode(scrp->scrnIndex, m, FALSE, MODECHECK_FINAL);
+        }
         if (m->status != MODE_OK) continue;
         if (scrp->monitor && scrp->monitor->DDC &&
             scrp->monitor->nHsync && scrp->monitor->nVrefresh) {
@@ -1774,6 +1836,7 @@ int xf86ValidateModes(ScrnInfoPtr scrp, DisplayModePtr availModes, char **modeNa
         if (scrp->monitor && scrp->monitor->DDC && scrp->monitor->maxPixClock > 0 &&
             m->Clock > scrp->monitor->maxPixClock) { m->status = MODE_CLOCK_HIGH; continue; }
         if (m->VDisplay > height) height = m->VDisplay;
+        pitch = mode_pitch;
         m->prev = last;
         if (last) last->next = m; else first = m;
         last = m;
@@ -1869,12 +1932,21 @@ void xf86AddDriver(DriverPtr driver, pointer module, int flags) {}
 Bool xf86LoaderCheckSymbol(const char *name)
 {
     if (name && !xf86NameCmp(name, "drmGetLibVersion") && xddx_drm_available()) return TRUE;
+    /* fx-intelops round 6: drmAvailable is libdrm's, which the dri module
+     * brings into the server's namespace (hw/xfree86/dri links libdrm;
+     * loader.c LoaderSymbol 250-253 finds it once the module is loaded):
+     * resolvable exactly when this server loaded the dri module, as at
+     * start with a DRM provider (server.c xddx_open, ModuleDefaults). The
+     * GLX module's GlxSetVisualConfigs stays unresolvable: the server has
+     * no GLX extension module (decision R5-4 keeps Radeon UMS DRI1 gated). */
+    if (name && !xf86NameCmp(name, "drmAvailable") && xddx_current && xddx_current->dri_module_loaded &&
+        xddx_drm_available()) return TRUE;
     /* fx-intelops round 4: DRI2Version, the entry of the dri2 module that
      * 1.7.7 loads by default (xf86Config.c 116-118 ModuleDefaults) and that
      * this server has built in (dri2.c); xf86-video-intel 2.21.15
      * I830DRI2ScreenInit (intel_dri.c 1563-1570) asks for it. */
     static const char *const built_in[] = {"vgaHWFreeHWRec", "vgaHWGetHWRec", "vgaHWSetStdFuncs",
-        "DRIQueryVersion", "DRICreatePCIBusID", "DRI2Version"}; /* record utilities, never drmAvailable/GLX */
+        "DRIQueryVersion", "DRICreatePCIBusID", "DRI2Version"}; /* record utilities; drmAvailable above, never GLX */
     for (unsigned i = 0; name && i < sizeof(built_in) / sizeof(*built_in); i++) {
         const char *a = name, *b = built_in[i];
         while (*a && *a == *b) { a++; b++; }
@@ -2138,8 +2210,12 @@ int xddx_extension_dispatch(ClientPtr client, const void *request, unsigned byte
     struct extension *e = P->extensions;
     while (e && e->entry.base != header.reqType) e = e->next;
     if (!e || !e->dispatchable) return BadRequest;
+    /* fx-intelops round 6: a request runs between the DRI wakeup and block
+     * (dri.c xddx_request_begin); a DRM lock a client keeps past the bounded
+     * wait refuses it. */
+    if (xddx_request_begin(P)) return BadAccess;
     void *copy = xalloc(bytes);
-    if (!copy) return BadAlloc;
+    if (!copy) { xddx_request_end(P); return BadAlloc; }
     memcpy(copy, request, bytes);
     pointer saved_buffer = client->requestBuffer;
     unsigned saved_length = client->req_len;
@@ -2154,6 +2230,7 @@ int xddx_extension_dispatch(ClientPtr client, const void *request, unsigned byte
     P->extension_dispatch = NULL;
     P->alloc_owner = saved_owner;
     xfree(copy);
+    xddx_request_end(P);
     if (r.error) result = r.error;
     if (result == Success) *written = r.used;
     else if (r.used) memset(reply, 0, r.used); /* no partial reply on refusal */

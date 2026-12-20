@@ -24,7 +24,11 @@ Programmed-bit patterns retain their existing path.
 is smaller than a framebuffer pixel (i740 passes 8 at all depths). The
 pinned `src/xf86Mode.c:1145,1220` defines this unit; validate the resulting
 fixed framebuffer pitch's bit alignment instead of requiring the increment
-to be a multiple of bits per pixel. Layout rounding remains refused.
+to be a multiple of bits per pixel. Without a driver pitch list the
+layout's pitch is kept and a pitch the increment does not divide is
+refused (deviation: 1.7.7 rounds it with `miScanLineWidth`). With a list
+the server follows 1.7.7 exactly since fx-intelops round 6 (lead decision
+R5-3; section "Round 6" at the end).
 
 ## Research and boundary
 
@@ -1558,3 +1562,64 @@ comparator drops i386 REL addends into `.rodata.str*` and `.text` (unit
 layout, not record members); `DRIScreenInit` is configuration-dependent
 (its PANORAMIX branch). Details and the open i810 step:
 `docs/design/i810-drm-complete.md` section 10.
+
+## Round 6: line pitches, SIGIO, DRI request boundary (fx-intelops, 2026-12-20)
+
+Pitch lists (lead decision R5-3). `xf86ValidateModes` with a driver list
+follows xorg-server 1.7.7 (xf86Mode.c 1216-1219, 1319-1343, 1366-1378,
+1592-1654): `xInc` defaults to 8, the virtual width rounds up to it, and
+the pitch is the first list member at least the virtual width that
+`miScanLineWidth` (mi/mibank.c, selected whole into `gen/mibank.c.inc`)
+keeps for the virtual size; without a fixed virtual height a taller mode
+revalidates the pitch; no member is `MODE_BAD_WIDTH`; the driver's
+`MODECHECK_FINAL` sees the proposed virtual geometry. The screen's
+`displayWidth` can then exceed the layout's pitch, and each port reports
+the DDX's pitch (the frame's). Ports that pass a list, with their mode
+suites rerun: Cirrus (`alp_driver.c` `GetAccelPitchValues` with
+acceleration, `lg_driver.c` `LgLinePitches`: a 641-pixel virtual width now
+has pitch 768), MGA (`mga_driver.c`/`mga_merge.c` `linePitches`), Trident
+(`GetAccelPitchValues` with acceleration) and i810 (DRI1 {512, 1024, 2048,
+4096}: 640 and 800 wide modes get `displayWidth` 1024). S3 ViRGE, i740,
+mach64, riva and tdfx pass `NULL` (min/max path, unchanged). Without a
+list the server keeps the layout's pitch and refuses one the increment does
+not divide, where 1.7.7 would round it: a recorded deviation, so a frame is
+never given a pitch the layout did not allocate.
+
+SIGIO. The platform delivers no signals. `events.c` keeps os-support/
+shared/sigio.c's handler table (`xf86InstallSIGIOHandler`,
+`xf86RemoveSIGIOHandler`; 16 entries; DRM file descriptors of this server
+only; each entry tagged with its allocation owner and dropped with it), and
+`xddx_dispatch` runs each handler whose DRM file has an event ready
+(`xddx_drm_ready`) before the wakeup handlers, where the kernel would raise
+SIGIO. `DRIScreenInit`'s `DRISigioHandler` install therefore succeeds
+(dri.c 498-509).
+
+DRI request boundary. Xorg runs every request between the DRI wakeup
+handler (`DRIDoWakeupHandler`: DRM lock, X context swapped in) and the
+block handler (`DRIDoBlockHandler`: X context out, unlock) of
+WaitForSomething (dri.c 1619-1691), so the server holds the DRM lock only
+while it dispatches; `DRIScreenInit` takes the lock once
+(`grabbedDRILock`, dri.c 525-526) and the first block handler releases it.
+The native server has no select loop, so `dri.c` `xddx_request_begin` and
+`xddx_request_end` bracket each outermost native call (`xddx_dispatch`,
+`xddx_extension_dispatch`, every `intel_port.c` entry; nested calls are
+counted). With a wrapped DRI screen `begin` first checks that the lock can
+be taken by the X context (`DRILock`, the SAREA lock word holds
+`DRM_LOCK_HELD` with `myContext`), then runs the wakeup handlers;
+`end` runs the block handlers. A client holding the DRM lock beyond the
+module's bounded lock wait refuses the request: `-EBUSY`, an extension
+request `BadAccess` (deviation: Xorg would sleep in `drmGetLock` until the
+client unlocks).
+
+Loader. The built-in `dri` module loads at `xddx_open` (1.7.7
+ModuleDefaults), and `xf86LoaderCheckSymbol("drmAvailable")` is TRUE while
+it is loaded with a DRM provider (`I810DRIScreenInit`, i810_dri.c 179).
+`GlxSetVisualConfigs` stays FALSE: Radeon UMS DRI1 stays gated (decision
+R5-4, accepted). xf86-video-nouveau keeps `xddx_kms_open_master` (decision
+R5-5, accepted).
+
+CRTC. `xf86DisableUnusedFunctions` destroys a disabled CRTC's rotation
+shadow and ends with `xf86_crtc_notify(pScrn->pScreen)` (xf86Crtc.c
+2817-2846), so a DRI1 screen on a RandR 1.2 DDX sees the change through
+its wrapped `dri_crtc_notify`. Byte records: `third_party/
+xorg-server-headers/PATCHES.md` R6-1 to R6-5.

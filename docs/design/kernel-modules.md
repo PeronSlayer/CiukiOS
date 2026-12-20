@@ -3393,7 +3393,10 @@ the soft-float runtime visible to modules.
   globals a DDX reads and writes directly (`xf86Screens`, `screenInfo`,
   `serverGeneration`, `miEmptyBox`, `miEmptyData`, `noPanoramiXExtension`,
   `xf86CrtcConfigPrivateIndex`, `xf86ScreenKey`, `ConfiguredMonitor`,
-  `inputInfo`) and the server's current run `xddx_current`; the Linux
+  `inputInfo`; since fx-intelops round 6, for xf86-video-intel UXA and its
+  fb/mi layer in INTEL.CKM, `WindowTable`, `clientErrorValue`,
+  `miZeroLineScreenKey` and `xf86configptr`) and the server's current run
+  `xddx_current`; the Linux
   layer's `EXPORT_SYMBOL` data (`system_wq`, `system_highpri_wq`,
   `system_unbound_wq`, `__drm_debug`, `reservation_ww_class`, `ttm_glob`,
   `agp_find_bridge`). Anything else mutable fails the build.

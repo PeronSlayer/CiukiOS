@@ -77,8 +77,14 @@ static void failures(void)
     }
     start(0xb8,false);struct xddx_layout bad={32,24,640};
     unsigned writes=c.writes;CHECK(cirrus_port_enter(port,&bad,&m)<0);CHECK(c.writes==writes);finish();
+    /* xf86Mode.c 1366-1372 (fx-intelops round 6, R5-3): a virtual width
+     * outside the accelerated pitch list (alp_driver.c GetAccelPitchValues)
+     * is rounded up to xInc (648), then to the first list member holding
+     * it (768); the CRTC offset is the DDX's pitch, which the port reports. */
     start(0xb8,false);l.pitch_pixels=641;
-    CHECK(cirrus_port_enter(port,&l,&m)<0);finish();
+    CHECK(cirrus_port_enter(port,&l,&m)==0);
+    {struct cirrus_info info;cirrus_port_info(port,&info);CHECK(info.pitch_bytes==768u*2u && c.cr[0x13]==192);}
+    finish();
 }
 static void kept(void)
 {

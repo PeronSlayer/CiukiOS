@@ -952,7 +952,10 @@ class KernelBuildWiring(unittest.TestCase):
         # The combined DRI1/Linux objects and the staged whole modules join their family's module.
         self.assertEqual({k for m in BK["MODULES"] for k in m.get("prebuilt", ())},
                          {"mach64_dri1", "radeon_dri1", "radeon_kms", "nouveau_drm", "nouveau61", "tdfx_linux", "i915", "vmwgfx",
-                          "via_drm", "via_ddx", "historical_s3v", "historical_trident"})
+                          "via_drm", "via_ddx", "historical_s3v", "historical_trident",
+                          "intel_uxa", "i810_drm"})   # fx-intelops round 4: UXA and the Linux v6.1.100 i810 DRM module
+        intel = next(m for m in BK["MODULES"] if m["name"] == "INTEL.CKM")
+        self.assertEqual(intel["prebuilt"], ["i915", "intel_uxa", "i810_drm"])
         via = next(m for m in BK["MODULES"] if m["name"] == "UNICHROM.CKM")
         self.assertEqual(via["prebuilt"], ["via_drm", "via_ddx"])
         text = (ROOT / "scripts/build_kernel.py").read_text()

@@ -463,5 +463,6 @@ int xddx_drm_fini(struct xddx *p)
         p->drm_hash_table = NULL;
     }
     p->drm_server_info = NULL;
+    p->dri_module_loaded = false;
     return 0;
 }

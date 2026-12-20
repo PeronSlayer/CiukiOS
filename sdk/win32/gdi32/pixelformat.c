@@ -6,6 +6,8 @@
 extern const struct gl_hw_driver *W32API w32_gdi_render3d(unsigned);
 /* fx-d3d89 round 4 (render3d.c): the system OpenGL's verdict on a format. */
 int gdi_render3d_rank(const struct gl_hw_driver *,unsigned,const struct gl_hw_format *,struct gl_hw_caps *);
+/* fx-intelops round 6 (render3d.c): the family's DRM driver's verdict. */
+int gdi_render3d_drm_rank(const struct gl_hw_driver *,const struct gl_hw_format *);
 #ifndef W32_HOST_MODEL
 extern void *W32API GetModuleHandleA(const char *);
 extern void *W32API GetProcAddress(void *, const char *);
@@ -15,14 +17,23 @@ extern BOOL W32API w32_user_display_mode(DWORD *) __attribute__((weak));
 #endif
 /* Keep the original four indices stable. XRGB uses 32 storage bits and
  * RGB 8/8/8; its unused high byte is not a destination-alpha attachment.
- * This is CiukiOS's system driver, not the generic GDI implementation. */
+ * This is CiukiOS's system driver, not the generic GDI implementation.
+ * fx-intelops round 6 (lead decision R5-2): indices 11-16 are the
+ * single-buffered variants of formats 5-10, as Mesa's WGL frontend lists
+ * every depth/stencil format for both buffer modes
+ * (src/gallium/frontends/wgl/stw_pixelformat.c add_color_format_variants
+ * 277-296); a family that renders no 16-bit depth buffer (gen3 Gallium)
+ * thus has single-buffered formats too. Odd indices stay 32-bit colour. */
 static const struct {
   unsigned char color, depth, stencil, doublebuffer;
 } formats[] = {{32, 16, 0, 1}, {16, 16, 0, 1},
                {32, 16, 0, 0}, {16, 16, 0, 0},
                {32, 24, 0, 1}, {16, 24, 0, 1},
                {32, 16, 8, 1}, {16, 16, 8, 1},
-               {32, 24, 8, 1}, {16, 24, 8, 1}};
+               {32, 24, 8, 1}, {16, 24, 8, 1},
+               {32, 24, 0, 0}, {16, 24, 0, 0},
+               {32, 16, 8, 0}, {16, 16, 8, 0},
+               {32, 24, 8, 0}, {16, 24, 8, 0}};
 #define FORMAT_COUNT ((int)(sizeof(formats) / sizeof(formats[0])))
 /* Read-only qualification, current extent and generation. No context or GPU
  * allocation, and no dependency on loading opengl32 before a game enumerates. */
@@ -31,11 +42,26 @@ static unsigned accelerated_formats(HDC h,struct dc *d) {
   const struct gl_hw_driver *driver=w32_gdi_render3d(GL_HW_VERSION);
   if (!b || !driver || driver->version!=GL_HW_VERSION || driver->bytes!=sizeof(*driver) || !driver->query) return 0;
   unsigned mask=0;
+  int transient=0;
   for (int n=0;n<FORMAT_COUNT;n++) {
     struct gl_hw_format f={(unsigned)b->width,(unsigned)b->height,formats[n].depth,
       formats[n].stencil,formats[n].color==16};
     struct gl_hw_caps caps={0};
     if (gdi_render3d_rank(driver,h,&f,&caps)) mask|=1u<<n;
+    else if (caps.query_error==GL_HW_QUERY_TIMEOUT || caps.query_error==GL_HW_QUERY_BUSY) transient=1;
+  }
+  /* fx-intelops round 6 (lead decision R5-2): a family whose system OpenGL
+   * has no render3d ranking (served only by its DRM driver: gen3 Gallium,
+   * nouveau, radeon KMS) is ranked through the DRM QUERY, the layout its
+   * driver would plan for the format, as a Windows ICD reports its own
+   * formats (DescribePixelFormat). A family with a ranking keeps it; an
+   * owner that did not answer (timeout, busy) is not ranked otherwise:
+   * nothing is accelerated now, as before, and the next call asks again. */
+  if (mask || transient) return mask;
+  for (int n=0;n<FORMAT_COUNT;n++) {
+    struct gl_hw_format f={(unsigned)b->width,(unsigned)b->height,formats[n].depth,
+      formats[n].stencil,formats[n].color==16};
+    if (gdi_render3d_drm_rank(driver,&f)) mask|=1u<<n;
   }
   return mask;
 }

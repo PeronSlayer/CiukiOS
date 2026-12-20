@@ -29,7 +29,7 @@ int *xddx_errno_location(void);
 extern Bool noXFree86DRIExtension;
 /* hw/xfree86/common/xf86VGAarbiter.h 1.7.7 line 46; xddx/dri.c. */
 Bool xf86VGAarbiterAllowDRI(ScreenPtr pScreen);
-/* hw/xfree86/common/xf86.h 1.7.7 (os-support/shared/sigiostubs.c here). */
+/* hw/xfree86/common/xf86.h 1.7.7 (os-support/shared/sigio.c: xddx/events.c). */
 int xf86InstallSIGIOHandler(int fd, void (*f)(int, void *), void *closure);
 int xf86RemoveSIGIOHandler(int fd);
 

@@ -282,7 +282,7 @@ static void extended_coverage(void) {
       .cColorBits = 32, .cDepthBits = 24, .cStencilBits = 8};
   int selected = ChoosePixelFormat(dc, &p);
   assert(selected == 9 && SetPixelFormat(dc, selected, &p));
-  assert(DescribePixelFormat(dc, selected, sizeof(p), &p) == 10);
+  assert(DescribePixelFormat(dc, selected, sizeof(p), &p) == 16);
   assert(!(p.dwFlags & PFD_GENERIC_FORMAT));
   long allocations = test_allocations, bytes = test_bytes;
   for (int fail = 0; fail < 12; fail++) {

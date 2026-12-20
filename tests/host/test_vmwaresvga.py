@@ -108,8 +108,10 @@ class SvgaTests(unittest.TestCase):
         # owner in the direct list.
         self.assertIn('"drivers/video/linuxdrm/build.py"', builder)
         self.assertIn('"vmwaresvga/vmwgfx_owner.c"', builder)
-        # fx-gpuplat round 6: the kernel firmware hook (N6) beside them.
-        self.assertIn('("adapter.c", "kernel.c", "irq_kernel.c", "firmware_kernel.c", "agp_kernel.c", "native_ddx.c")', builder)
+        # fx-gpuplat round 6: the kernel firmware hook (N6) beside them;
+        # fx-intelops round 3: the kernel BO VM (native_vm_kernel.c) last.
+        self.assertIn('("adapter.c", "kernel.c", "irq_kernel.c", "firmware_kernel.c", "agp_kernel.c", "native_ddx.c", '
+                      '"native_vm_kernel.c")', builder)
 
 
 if __name__ == '__main__':

@@ -1596,19 +1596,21 @@ static void quake3(void) {
    * PFD_GENERIC_FORMAT, depth of at least 15 bits (Quake III GLW_ChoosePFD
    * keeps them and takes format 9 for its 32/24/8 request). */
   PIXELFORMATDESCRIPTOR pfd;
-  assert(DescribePixelFormat(window, 0, 0, NULL) == 10);
-  assert(DescribePixelFormat(window, -1, 0, NULL) == 10);
-  assert(DescribePixelFormat(window, 11, 1, NULL) == 10);
+  /* fx-intelops round 6 (R5-2): 11-16 are the single-buffered twins of 5-10. */
+  assert(DescribePixelFormat(window, 0, 0, NULL) == 16);
+  assert(DescribePixelFormat(window, -1, 0, NULL) == 16);
+  assert(DescribePixelFormat(window, 17, 1, NULL) == 16);
   assert(DescribePixelFormat(0, 0, 0, NULL) == 0);
   assert(DescribePixelFormat(window, 0, 40, &pfd) == 0);
-  assert(DescribePixelFormat(window, 11, 40, &pfd) == 0);
-  assert(DescribePixelFormat(window, 1, 40, &pfd) == 10);
-  for (int n = 1; n <= 10; n++) {
-    assert(DescribePixelFormat(window, n, 40, &pfd) == 10);
+  assert(DescribePixelFormat(window, 17, 40, &pfd) == 0);
+  assert(DescribePixelFormat(window, 1, 40, &pfd) == 16);
+  for (int n = 1; n <= 16; n++) {
+    int m = n > 10 ? n - 6 : n;
+    assert(DescribePixelFormat(window, n, 40, &pfd) == 16);
     assert(!(pfd.dwFlags & PFD_GENERIC_FORMAT) && pfd.iPixelType == PFD_TYPE_RGBA);
     assert(pfd.cDepthBits >= 15 && (pfd.dwFlags & PFD_SUPPORT_OPENGL));
-    assert(!!(pfd.dwFlags & PFD_DOUBLEBUFFER) == (n != 3 && n != 4));
-    assert(pfd.cColorBits == (n & 1 ? 32 : 16) && pfd.cStencilBits == (n >= 7 ? 8 : 0));
+    assert(!!(pfd.dwFlags & PFD_DOUBLEBUFFER) == (n != 3 && n != 4 && n <= 10));
+    assert(pfd.cColorBits == (n & 1 ? 32 : 16) && pfd.cStencilBits == (m >= 7 ? 8 : 0));
   }
   PIXELFORMATDESCRIPTOR want = {.nSize = 40, .nVersion = 1, .iPixelType = PFD_TYPE_RGBA,
                                 .dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER,
@@ -1672,6 +1674,8 @@ static int W32API enum_play(HDC dc,HGDIOBJ *handles,const void *record,int count
   (*(unsigned *)user)++;
   return PlayMetaFileRecord(dc,handles,record,(unsigned)count);
 }
+/* fx-intelops round 6 (lead decision R5-2): drm_rank_test.c. */
+extern void drm_rank(void);
 extern HGDIOBJ W32API SetEnhMetaFileBits(DWORD, const uint8_t *);
 extern HGDIOBJ W32API SetMetaFileBitsEx(DWORD, const uint8_t *);
 extern BOOL W32API PlayMetaFile(HDC, HGDIOBJ);
@@ -2012,6 +2016,8 @@ int main(int argc, char **argv) {
     faults();
   else if (!strcmp(argv[1], "quake3"))
     quake3();
+  else if (!strcmp(argv[1], "drm-rank"))
+    drm_rank();
   else if (!strcmp(argv[1], "demoshield"))
     demoshield(32, 0);
   else if (!strcmp(argv[1], "demoshield-16"))

@@ -80,6 +80,13 @@ int xddx_sync(struct xddx *);
  * Requires ACTIVE VT ownership and no CPU pixmap access. Returns the number
  * of ready native descriptors or negative errno; never sleeps or owns IRQs. */
 int xddx_dispatch(struct xddx *);
+/* One native request on a server with DRI1 screens (xddx/dri.c,
+ * fx-intelops round 6): begin runs the DRI module's wakeup (DRILock, the
+ * DDX's SwapContext in) and answers -EBUSY when the DRM lock cannot be had;
+ * end runs its block (SwapContext out, DRIUnlock). No-ops without a DRI
+ * screen. */
+int xddx_request_begin(struct xddx *);
+void xddx_request_end(struct xddx *);
 /* Private display-owner admission. The owner holds the disjoint framebuffer
  * leases for every additional row, excludes cursor/rings/3D allocations and
  * validates holes between visible and offscreen bands before every primitive.

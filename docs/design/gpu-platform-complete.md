@@ -616,8 +616,8 @@ The software family's `present` is the drisw path:
 display plane (`framebuffer + front`, `color_pitch`, XRGB8888 or RGB565,
 bounds-checked against `framebuffer_bytes`).
 
-**`cm_flipped` (fx-intelops round 5, 2026-12-20; a frontend change for the
-lead to adopt, see the round-5 report).** The frontend exports the optional
+**`cm_flipped` (fx-intelops round 5, 2026-12-20; adopted for every Gallium
+family by lead decision R5-1, round 6).** The frontend exports the optional
 `cm_flipped` (`sdk/gallium/frontend.c`): 1 for a hardware family's context
 on a display that is not a read-only capability display, 0 for softpipe and
 capability contexts. A hardware family's swap and front flush already
@@ -644,12 +644,36 @@ frontends advertise only supported depth formats (Mesa 21.3.9
 (`src/gallium/drivers/i915/i915_screen.c` `depth_supported`), so the i915
 platform refuses a D16 QUERY or OPEN on gen3 (`intel2d/i915_platform.c`
 `layout`); before, the kernel admitted D16 and `visual_of` refused the
-context afterwards. Open (lead decision in the round-5 report): gdi32's
-pixel-format ranking asks the render3d caps, which no DRM-served family
-answers, and gdi32's single-buffered formats carry D16 only
-(`sdk/win32/gdi32/pixelformat.c formats[]`), so a single-buffered request
-on gen3 has no accelerated format; upstream's WGL frontend offers single-
-and double-buffered formats for every supported depth.
+context afterwards.
+
+**Pixel-format ranking through the DRM QUERY (lead decision R5-2, fx-intelops
+round 6).** A Windows ICD reports its own formats (DescribePixelFormat), and
+upstream's WGL frontend lists single- and double-buffered formats for every
+depth it supports (`stw_pixelformat.c` 277-296). gdi32's table
+(`sdk/win32/gdi32/pixelformat.c formats[]`) gains the single-buffered twins
+of its double-buffered formats 5-10 (indices 11-16: 32/16-bit colour with
+D24, D16S8 and D24S8), so a single-buffered window can ask for 24-bit
+depth. When the render3d caps (`CIUKI_R3D_QUERY_SYSTEM_GL`) rank nothing, as
+for every DRM-served family (i915, nouveau61, radeon KMS, i810, the
+historical DRI ports), gdi32 ranks each format through the family's
+metadata-only `CIUKI_DRM_QUERY` (`render3d.c gdi_render3d_drm_rank`: colour
+16/32 and depth bits; accelerated when the reply's version, colour and depth
+match). The QUERY carries no stencil, so only the depth/stencil pairs every
+family's GL renders are ranked: Z16 without stencil and Z24 with 8 stencil
+bits. Mesa 7.11.2's classic i915 offers no Z24 without stencil
+(`intel_screen.c` 710-760; `intelCreateBuffer` 424 asserts it), nor do the
+SiS and Unichrome loaders; a Gallium screen offers both. An owner that does
+not answer the render3d query (timeout, busy) is not ranked otherwise.
+Every format is asked, and all the formats the QUERY admits are accelerated
+(`test_gdi32` `test_pixel_formats_ranked_through_the_drm_query`,
+`tests/host/win32/gdi32/drm_rank_test.c`). Gen3 therefore gets 24-bit single-buffered formats (D24S8) and refuses D16,
+and each family keeps the formats its kernel and its GL admit. The format
+count every suite pins is 16. Found by the gen2 single-buffered WGL test:
+the classic i915 loader (`sdk/mesa/drivers/i915/i915.c create`) admitted a
+Z24 visual without stencil and upstream aborted the process; it now refuses
+it, as upstream's config list never offers it. `w32_gl_caps_format`
+(WineD3D's admission) still admits D24 without stencil from the same
+stencil-less QUERY (decision in the round-6 report).
 
 ### 7.4 libdrm personality
 
