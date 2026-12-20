@@ -46,7 +46,10 @@ def repository_path(path):
 # drivers unchecked, and the kernel checks them again.
 OPTIONAL_WEAK={'reg_open_root','reg_get_binary','reg_close_root',
                'ndis_cm_requirements_init','ndis_cm_config_begin','ndis_cm_config_line','ndis_isa_root_identity',
-               'ndis_isa_device_key','vxd_check','ndis_exports','ndis_export_find'}
+               'ndis_isa_device_key','vxd_check','ndis_exports','ndis_export_find',
+               # fx-restoreframe: the compositor's restore-frame record asks desktop.c for the time outside its
+               # frames; LOGON links the compositor without desktop.c, and both calls are guarded (compositor.c).
+               'desk_restore_outside_collect','desk_restore_outside_line'}
 def inspect(path):
     b=path.read_bytes();h=struct.unpack_from('<16sHHIIIIIHHHHHH',b)
     assert h[0][:9]==b'\x7fELF\x01\x01\x01\x00\x00' and h[1]==2 and h[2]==3 and h[3]==1 and h[7]==0 and h[8]==52,'ELF32/i386 static ABI'
