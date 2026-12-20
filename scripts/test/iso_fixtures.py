@@ -11,7 +11,7 @@ import json
 import os
 import shutil
 import subprocess
-import runner_lifetime as lifetime
+import sys; _here = str(Path(__file__).resolve().parent); sys.path.extend([] if _here in sys.path else [_here]); import runner_lifetime as lifetime  # noqa: E401,E702  fx-hostfix: host tests also load this by path or as scripts.test (cf. ntfs_fixtures.py); appended, so no sibling shadows a caller's module
 import argparse
 import re
 import struct

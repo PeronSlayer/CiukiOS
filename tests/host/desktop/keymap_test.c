@@ -49,7 +49,11 @@ int main(void)
     char text[DU_RECENT_MAX * (DU_RECENT_PATH + 1) + 1];
     size_t n = du_recent_format(&r, text, sizeof(text));
     struct du_recent back; du_recent_parse(&back, text, n);
-    assert(back.count == r.count && !memcmp(back.paths, r.paths, sizeof(r.paths)));
+    /* fx-hostfix: the list is its count and its NUL-terminated paths; the
+     * bytes after each terminator are not part of it (du_recent_push copies
+     * n + 1 bytes, back is not zeroed), so they are not compared. */
+    assert(back.count == r.count);
+    for (unsigned i = 0; i < r.count; i++) assert(!strcmp(back.paths[i], r.paths[i]));
     du_recent_parse(&back, "/x\r\n\nbad\n/x\n/y", 14);
     assert(back.count == 2 && !strcmp(back.paths[0], "/x") && !strcmp(back.paths[1], "/y"));
     /* fx-w32fix round 3 (lead decision 4): the list file (here $HOME/recent.lst)

@@ -110,8 +110,13 @@ class AnimationTraceTests(unittest.TestCase):
             binary = Path(name) / 'command'
             subprocess.run(['clang', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                             '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined',
+                            # fx-hostfix: the fixture drives desktop_trace only; ciuki-update's other commands
+                            # (fx-updatedist OTA client, BearSSL trust store) are dropped by section GC, and
+                            # trust_store.h needs the BearSSL headers as build_desktop.py's upload flags give them.
+                            '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                             '-include', str(ROOT / 'tests/host/desktop/replay_base.h'),
-                            '-I', str(ROOT / 'src/kernel/include'), '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'),
+                            '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'third_party/bearssl/inc'),
+                            '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'),
                             str(ROOT / 'tests/host/desktop/animation_trace_command_test.c'), '-o', str(binary)], check=True)
             run = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)

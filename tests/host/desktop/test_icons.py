@@ -269,7 +269,10 @@ class IconStoreTests(unittest.TestCase):
             self.assertRegex(shell, r'(?s)if \(d->pictures_exists\) \{.*?icon_add\(d,\s*_\("Pictures"\),\s*"files",\s*path,\s*"folder"')   # G19: under the profile's Documents
         for label, obj in {"My Documents": "place:home", "Recycle Bin": "place:trash", "Network Neighborhood": "place:network"}.items():
             self.assertEqual(icons[label], table[obj], label)
-        self.assertIn('e->meta.type==FM_DIR ? "folder" : strlen(e->name)>4 && fm_same_path(e->name+strlen(e->name)-4,".lnk") ? "emblem-symbolic-link" : e->meta.exec ? du_icon_file(e->name,0,1) : desk_document_icon(e->name,cat)', shell)
+        # fx-regcase: the shortcut extension is found by the registry's folding (ciuki_reg_suffix); a
+        # name that is only ".lnk" is not a shortcut (lnk>e->name, the former strlen(e->name)>4).
+        self.assertIn('const char *lnk=ciuki_reg_suffix(e->name,".lnk");', shell)
+        self.assertIn('e->meta.type==FM_DIR ? "folder" : lnk && lnk>e->name ? "emblem-symbolic-link" : e->meta.exec ? du_icon_file(e->name,0,1) : desk_document_icon(e->name,cat)', shell)
         # fx-iconaudit: a document keeps its type's icon; only a type without one shows its default program's.
         self.assertIn('return cat && type==du_icon_name("type:unknown") ? cat->tango : type;', shell)
         self.assertEqual(icons["My Computer"], "ciuki-computer")    # identity: Tango computer with the approved portrait

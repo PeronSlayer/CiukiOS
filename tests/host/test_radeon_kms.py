@@ -722,7 +722,10 @@ def display3d_tier():
     binary = out / "display3d_test"
     run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wno-macro-redefined",
          "-fsanitize=" + san, "-fno-sanitize-recover=all", "-ffunction-sections", "-fdata-sections",
-         "-Wl,--gc-sections", "-I", ROOT, "-I", ROOT / "src/kernel/include", "-idirafter",
+         "-Wl,--gc-sections", "-I", ROOT, "-I", ROOT / "src/kernel/include",
+         # update_main.c includes the machine trust store (trust_store.h, BearSSL) since fx-updatedist
+         # round 3, as its build does through build_desktop.py's upload flags (see test_updateux.py).
+         "-I", ROOT / "third_party/bearssl/inc", "-idirafter",
          ROOT / "sdk/sysroot-overlay/include", ROOT / "tests/host/radeon_kms_display3d_test.c", "-o", binary])
     run([binary], cwd=ROOT, env=ENV)
 

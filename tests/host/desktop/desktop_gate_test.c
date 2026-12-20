@@ -268,6 +268,16 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],co
         assert(!flags);
         errno=ENOENT; return -1; /* Printing and sharing are qualified by their own host fixtures. */
     }
+    if (!strcmp(path,"/Programs/update")) {
+        /* fx-updatedist (cf8db5b83): the session's Automatic Updates agent, started
+         * outside Safe Mode with its one-way notification channel as fd 3, like the
+         * spooler. The agent is qualified by its own host fixtures (test_updateux). */
+        assert(!strcmp(argv[0],path) && !strcmp(argv[1],"--agent") && !argv[2]);
+        assert(env && !strcmp(env[0],"PATH=/Programs") && !strcmp(env[1],"CIUKI_NOTIFY_FD=3"));
+        for (unsigned i=2;env[i];i++) assert(!strncmp(env[i],"HOME=",5) || !strncmp(env[i],"TMPDIR=",7) || !strncmp(env[i],"TEMP=",5) || !strncmp(env[i],"TMP=",4));
+        assert(count==1 && mapping && mapping[0].target==3 && !flags);
+        errno=ENOENT; return -1;
+    }
     assert(!strcmp(path,"/System/tests/demo") && !strcmp(argv[0],"demo") && !strcmp(argv[1],"--channel-fd=3") &&
         (normal_spawn ? !argv[3] : !strcmp(argv[3],"--test=crash-isolation")) && !argv[4]);
     assert(env && !strcmp(env[0],"LANG=en_US") && !strcmp(env[1],"TZ=UTC0") && !strcmp(env[2],"LC_MESSAGES=en_US") && !env[3] &&

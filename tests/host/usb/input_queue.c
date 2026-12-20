@@ -98,6 +98,9 @@ static void ps2_latch_raise(struct kwork_latch *latch) {assert(!ps2_work || ps2_
 static bool ps2_gen_matches(gen_t current,gen_t supplied) {return current && current==supplied;}
 #define gen_matches ps2_gen_matches
 static void ps2_yield(void) {assert(flags&0x200);ps2_us+=1000;ps2_deliver();ps2_drain_work();}
+/* fx-vmps2 (01815dc48): a long PS/2 BAT wait sleeps in 1 ms steps with IF set;
+ * the model clock advances one millisecond per step, as one ps2_yield does. */
+static void ps2_sleep_ms(uint32_t ms) {for(uint32_t n=0;n<ms;n++)ps2_yield();}
 static void ps2_mutex_init(struct kmutex *m) {memset(m,0,sizeof(*m));}
 static void ps2_mutex_lock(struct kmutex *m) {assert(g_current && !m->owner);m->owner=g_current;}
 static void ps2_mutex_unlock(struct kmutex *m) {assert(m->owner==g_current);m->owner=NULL;}
@@ -108,6 +111,7 @@ static const uint64_t ps2_clock_rate=1000; /* ktime_cycles: one cycle/us */
 #define panic ps2_fatal
 #define g_tsc_per_ms ps2_clock_rate
 #define task_yield ps2_yield
+#define task_sleep_ms ps2_sleep_ms
 #define kmutex_init ps2_mutex_init
 #define kmutex_lock ps2_mutex_lock
 #define kmutex_unlock ps2_mutex_unlock

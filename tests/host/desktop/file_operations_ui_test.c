@@ -4,6 +4,7 @@
 #include "../../../apps/w32srv/registry.h"
 #include <assert.h>
 #include <errno.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,8 +19,13 @@ static unsigned frames,launches;
 static int spawn_error;
 static const char *frame_directory;
 static char launched[260],argument[1040],argument2[1040];
+/* fx-hostfix: the transfer worker (Send To Mail Recipient, fm_mail_client) and
+ * the UI thread both reach the registry. The production transport serializes
+ * every exchange with transport_lock (apps/files/registry_transport.c) and
+ * w32srv answers one request at a time; this in-process server does the same. */
+static pthread_mutex_t exchange_lock=PTHREAD_MUTEX_INITIALIZER;
 static uint32_t exchange(const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used)
-{ size_t count=0; uint32_t e=wr_dispatch(&registry,42,in,n,out,cap,&count); *used=(uint32_t)count; return e; }
+{ size_t count=0; pthread_mutex_lock(&exchange_lock); uint32_t e=wr_dispatch(&registry,42,in,n,out,cap,&count); pthread_mutex_unlock(&exchange_lock); *used=(uint32_t)count; return e; }
 static int spawn_test(struct files_app *a,const char *program,char *const argv[])
 { (void)a; launches++; snprintf(launched,sizeof(launched),"%s",program); snprintf(argument,sizeof(argument),"%s",argv[1]?argv[1]:""); snprintf(argument2,sizeof(argument2),"%s",argv[1] && argv[2]?argv[2]:""); return spawn_error?spawn_error:7; }
 static void frame(void)

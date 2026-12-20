@@ -5,6 +5,11 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+/* fx-hostfix: update_main.c includes the machine trust store (trust_store.h,
+ * fx-updatedist round 3), which includes <dirent.h>. Under _GNU_SOURCE glibc
+ * declares DT_* as enumerators, which <ciuki/abi.h>'s DT_* macros (same
+ * values: 0, 2, 4, 8) would rename; the host header goes first. */
+#include <dirent.h>
 #include <ciuki/abi.h>
 #include "sdk/private/machine_folders.h"
 
@@ -33,6 +38,15 @@ static int settings_set(unsigned setting, const char *text, size_t bytes)
 #define main unused_update_main
 #include "apps/update/update_main.c"
 #undef main
+/* fx-hostfix: the repair command of ciuki-update (fx-updatedist) calls this
+ * libciuki wrapper (sdk/libciuki/recovery.c); this fixture tests display3d
+ * only and never asks for a cache repair. */
+int ciuki_update_cache(struct ciuki_update_cache *job)
+{
+    (void)job;
+    fputs("display3d fixture: unexpected ciuki_update_cache\n", stderr);
+    _exit(1);
+}
 
 int main(void)
 {

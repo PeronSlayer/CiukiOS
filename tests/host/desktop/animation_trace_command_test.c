@@ -33,6 +33,7 @@ int lgn_client_call(struct lgn_client *link, uint32_t op, uint64_t generation, c
     return 0;
 }
 int ciuki_update(struct ciuki_update_job *q) { (void)q; return -1; }
+int ciuki_update_cache(struct ciuki_update_cache *q) { (void)q; return -1; }   /* fx-updatedist repair */
 int ciuki_system_setting_set(unsigned setting, const char *text, size_t length)
 { (void)setting; (void)text; (void)length; return -1; }
 int main(void)

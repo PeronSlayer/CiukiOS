@@ -465,8 +465,16 @@ static void test_irq_restore(uint32_t f) {
                 function(mesa_owner,'lost_idle') +
                 function(mesa_owner,'mesa_close') +
                 function(mesa_owner[mesa_owner.index('static int mesa_terminal_retire(struct savage2d *engine)\n{'):], 'mesa_terminal_retire'))
+            # fx-gtad3d round 3: owner_wait_point and hw_delay meter a runtime
+            # stop (stop_metering, stop_* counters, the owner's hw_now clock).
+            # The counters come from owner.c verbatim; hw_now is the model's
+            # microsecond clock (cycles), like fake_now.
+            metering = owner[owner.index('static bool stop_metering;'):]
+            metering = metering[:metering.index('static void owner_wait_point(')]
+            self.assertIn('stop_wait_us', metering)
             (temp / 'kstall_waits.inc').write_text(
                 '\n'.join(function(fbdev, n) for n in ('fbdev_hw_wait_point', 'fbdev_render3d_yield', 'fbdev_render3d_sleep')) +
+                'static uint64_t hw_now(void *ctx) { (void)ctx; return cycles; }\n' + metering +
                 function(owner, 'owner_wait_point') + function(owner, 'savage2d_wait_point') +
                 function(owner, 'hw_write_bci').replace('bci[i] = words[i];', 'cpu(20); bci[i] = words[i];') + function(owner, 'hw_delay') +
                 function((ROOT/'src/kernel/drivers/video/s3savage/engine_ddx.c').read_text(), 'status_read') +

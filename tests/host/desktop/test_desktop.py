@@ -1513,8 +1513,11 @@ class AppCaseReplayTests(unittest.TestCase):
         the move onto Start cancels the tail of the corner clamp; the click
         lands on the corner pixel, which the Start tab covers since fx-startbar.
         """
+        # fx-hostfix: since b473a951b (fx-isoclean, Win+R launch) the script compresses into 43 reports, not 27;
+        # at one report per 2 s poll, 60 model seconds (29 polls) cut the run with 7 mouse reports pending
+        # (pending_mouse=7, below). 120 s lets every report reach the guest, as 60 s did for the old script.
         _, out = self.replay("usb-input-uhci", "shell", "usb-slow",
-                             ["--usb-poll-ms", "2000", "--start-delay-ms", "800", "--limit-s", "60", "--trace"])
+                             ["--usb-poll-ms", "2000", "--start-delay-ms", "800", "--limit-s", "120", "--trace"])
         self.assertEqual(out["RESULT"]["success"], "0")
         self.assertEqual(out["DESKTOP"]["shell_test"], "1")
         # fx-startbar: the Start tab reaches the screen's corner, so the merged click at (0, 0) now opens
@@ -1523,12 +1526,17 @@ class AppCaseReplayTests(unittest.TestCase):
         self.assertEqual(out["PROBE"]["keys"], "0")
         self.assertEqual(out["GATE"]["keys"], "2")
         self.assertEqual(out["USB"]["read_keys"], "18")
-        self.assertEqual(out["GATE"]["motion"], "37")   # fx-bc-ux1: the regenerated path to Programs (38 px lower) splits into one more report
+        # fx-bc-ux1: 37 (the regenerated path to Programs, 38 px lower, split into one more report). fx-hostfix:
+        # 63 since b473a951b's Win+R script, every one of its 43 reports delivered; the pointer ends at 112,182
+        # as with the old script.
+        self.assertEqual(out["GATE"]["motion"], "63")
         self.assertEqual(out["GATE"]["buttons"], "12")
         reports = re.findall(r'USB mouse report dx=(-?\d+) dy=(-?\d+) buttons=(\d+)', out["text"])
         orb=json.loads((ROOT / "apps/desktop/start-orb.json").read_text())["orb_box"]
         tail=tuple(str(orb[i]+orb[i+2]//2-127) for i in range(2))+("0",)
-        self.assertEqual(reports[:7], [("-127", "-127", "0")] * 5 +
+        # fx-hostfix: b473a951b's script clamps with nine moves (batches 2-10), the old one with six; the last
+        # merges with the move onto Start, so eight full reports (five before) precede the tail.
+        self.assertEqual(reports[:10], [("-127", "-127", "0")] * 8 +
                          [tail, ("0", "0", "1")])
         self.assertGreater(int(out["USB"]["compressed"]), 0)
         self.assertEqual((out["USB"]["first_click_x"], out["USB"]["first_click_y"]), ("0", "0"))
@@ -1543,7 +1551,10 @@ class AppCaseReplayTests(unittest.TestCase):
         (the A batch follows 200 ms later): the A edges precede the click (reordered=2) and must still count."""
         case = next(c for c in self.suite["cases"] if c["id"] == "desktop-shell-qemu-e500")
         batches = case["actions"][0]["batches"]
-        first_key = next(i for i, b in enumerate(batches) if i > 1 and any(e["type"] == "key" for e in b["events"]))
+        # fx-hostfix: since b473a951b (fx-isoclean) the case launches demo through Win+R ("demo", Enter), so the
+        # first key after F12 is no longer the A press; the modelled stall belongs to the close click before A.
+        first_key = next(i for i, b in enumerate(batches)
+                         if any(e["type"] == "key" and e["data"]["down"] and e["data"]["key"]["data"] == "a" for e in b["events"]))
         close = max(i for i, b in enumerate(batches[:first_key])
                     if any(e["type"] == "btn" and e["data"]["down"] for e in b["events"]))
         stall = ["--i8042-byte-ms", "1", "--i8042-stall-batch", str(close), "--i8042-stall-ms", "400"]
@@ -1552,7 +1563,10 @@ class AppCaseReplayTests(unittest.TestCase):
         for model, out in self.check("desktop-shell-qemu-e500", "shell", 0, TASKS_WINDOW_S, models):
             self.assertEqual(out["DESKTOP"]["notice"], '"shell stage 6 programs %d"' % (len(self.programs) - 1), model)
             self.assertEqual(out["PS2"]["reordered"], "2", model)
-            self.assertEqual((out["PROBE"]["keys"], out["PROBE"]["motion"], out["PROBE"]["buttons"]), ("4", "47", "12"), model)
+            # fx-hostfix: 83 motion events since b473a951b regenerated the pointer path (Win+R launch); the stalled
+            # reader must deliver what every unstalled replay of the same script delivers (desktop-shell-qemu-t23,
+            # usb-input-*: keys=4 motion=83 buttons=12), as 47 did for the old script.
+            self.assertEqual((out["PROBE"]["keys"], out["PROBE"]["motion"], out["PROBE"]["buttons"]), ("4", "83", "12"), model)
 
     def test_tasks_case_replay(self):
         for _, out in self.check("tasks-qemu-t23", "tasks", 0, TASKS_WINDOW_S):
