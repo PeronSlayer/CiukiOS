@@ -49,6 +49,9 @@ static int owner_memory(void *ctx, uint32_t at, void *data, uint32_t bytes, int 
 }
 static void owner_lost(void *ctx) { (void)ctx; assert(!"owner lost"); }
 struct tdfx_mesa_owner *tdfx3d_mesa_owner(void *device) { return device == &owner ? &owner : NULL; }
+#ifdef TDFX_MESA_SLI
+#include "tdfx_sli_fixture.h"
+#endif
 
 static void linux_module(void)
 {
@@ -163,7 +166,7 @@ static void verifier(void)
         {{PK4(0, 0x78, 1), 4u | (100u << 3)}, 2},                     /* Y origin above the drawable */
         {{PK4(2, 0xc3, 1), texbase - 0x10000u}, 2},                   /* texture below the extent */
         {{PK4(2, 0xc3, 1), (c.texture + c.texture_bytes) & 0x01fffff0u}, 2}, /* texture past the end */
-        {{PK4(4, 0xc1, 1), 1u << 24}, 2},                             /* multibase */
+        {{PK4(4, 0xc1, 1), (1u << 24) | (1u << 2) | (1u << 8)}, 2},  /* unowned multibase-128 */
         {{PK4(2, 0xc0, 1), 1u << 31}, 2},                             /* compressed */
         {{PK4(2, 0xc3, 1), texbase | 1u}, 2},                         /* tiled texture */
         {{PK4(2, 0xc0, 1), 15u << 8}, 2},                             /* ARGB8888 on Voodoo3 */
@@ -295,12 +298,16 @@ static void banshee_verifier(void)
 /* Full chain. */
 static uint32_t token = 11, generation = 12;
 static unsigned bits_now;
+static int reject_jitter;
 static bool qualified(void *ctx, uint32_t g) { (void)ctx; return g == generation; }
 static int exchange(void *opaque, struct ciuki_w32_render3d_args *a, void *data)
 {
     (void)opaque;
     struct fb_device fb = {.width = 640, .height = 480, .bpp = bits_now, .pitch = 640 * (bits_now / 8),
                            .generation = generation};
+#ifdef TDFX_MESA_SLI
+    fb.mapped = chip->vram; fb.size = fb.pitch*fb.height; fb.green_size = 6;
+#endif
     int lease = a->token == token && a->generation == generation;
     int e = drm_dispatch(service, 10, a, data, a->bytes, &fb, lease);
     if (e) fprintf(stderr, "DRM kind=%u command=%#x bytes=%u error=%d\n", a->kind, a->resource, a->bytes, e);
@@ -327,6 +334,9 @@ static void session(uint16_t device, unsigned bits, const char *name)
     heap_end = tdfx_mesa_napalm(device) ? 0x2000000u : 0x1000000u;
     owner = (struct tdfx_mesa_owner){.ready = 1, .generation = generation, .device = device, .scanout = 0,
         .scanout_pitch = 640 * cpp, .submit = owner_submit, .memory = owner_memory, .lost = owner_lost};
+#ifdef TDFX_MESA_SLI
+    sli_start_fixture();
+#endif
     const struct render3d_backend backend = {.drm = &tdfx_mesa_drm_driver, .qualified = qualified};
     service = calloc(1, sizeof(*service));
     assert(service);
@@ -341,15 +351,29 @@ static void session(uint16_t device, unsigned bits, const char *name)
     plane_front = c.front; plane_front_end = c.front + c.color_pitch * 480u; plane_back = c.back; plane_depth = c.depth;
     moved_front = moved_back = moved_depth = 0;
     struct cm_context *ctx = cm_device_context(dev, NULL, 1, bits == 32 ? 8 : 0, bits == 32 ? 8 : 0);
+    if (reject_jitter) {
+        assert(!ctx && !submits && !service->quarantined);
+        cm_device_close(dev);
+        assert(!service->drm);
+        free(service);
+#ifdef TDFX_MESA_SLI
+        for (unsigned die = 1; die < owner.chips; die++) chip_free(sli_dies[die]);
+#endif
+        chip_free(chip);
+        return;
+    }
     assert(ctx);
     const char *renderer = (const char *)glGetString(GL_RENDERER);
     printf("%s: vendor=%s renderer=%s\n", name, glGetString(GL_VENDOR), renderer);
     /* diget.c GR_HARDWARE: one VSA-100 is "Voodoo4"; tdfx_dd.c keeps 7 characters. */
     /* fx-tdfxold: 0004 is SST_DEVICE_ID_H4, "Voodoo3 (tm)" (diget.c GR_HARDWARE). */
-    assert(strstr(renderer, device == 3 ? "Banshee" : device == 4 || device == 5 ? "Voodoo3" : "Voodoo4"));
+    assert(strstr(renderer, device == 3 ? "Banshee" : device == 4 || device == 5 ? "Voodoo3" : owner.chips > 1 ? "Voodoo5" : "Voodoo4"));
     glViewport(0, 0, 640, 480);
     glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL); glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+#ifdef TDFX_MESA_SLI
+    glClearColor(.25f, .5f, .75f, 1);
+#endif
     GLuint textures[2];
     glGenTextures(2, textures);
     for (unsigned unit = 0; unit < units; unit++) {
@@ -380,7 +404,12 @@ static void session(uint16_t device, unsigned bits, const char *name)
         cm_get_cost(ctx, &cost);
         assert(!cost.error && !cost.fallback_mask && !cost.software_spans);
         assert(chip->triangles == triangles + frame + 1);
-        assert(chip->blits >= blits + 2 * (frame + 1));     /* Glide's swap blit and the present blit */
+#ifdef TDFX_MESA_SLI
+        for (unsigned die = 0; die < owner.chips; die++) assert(sli_dies[die]->filled_pixels > 0);
+        if (getenv("FX_GLIDE_AA_SAMPLE")) for (unsigned die = 0; die < owner.chips; die++)
+            assert((sli_dies[die]->fbi[0x84] & 0x0fffffffu) == 0x00204081u);
+#endif
+        if (!owner.chips) assert(chip->blits >= blits + 2 * (frame + 1)); /* single-die GPU copies */
         assert(chip->fbi[0x7b] == c.back && chip->fbi[0x7c] == ((1u << 15) | c.tile_stride));
         assert(chip->fbi[0x7d] == c.depth && (chip->fbi[0x78] & 3u) == (bits == 32 ? 2u : 0u));
         for (unsigned t = 0; t < units; t++) {
@@ -434,8 +463,7 @@ static void session(uint16_t device, unsigned bits, const char *name)
         assert(v == want);
     }
     uint8_t back[S * S * 4];
-    /* Mesa 7.11.2 tdfx reads the current draw buffer: tdfxDDReadBuffer is
-     * empty upstream (tdfx_state.c), so the readback names GL_BACK. */
+    /* Read the tiled back attachment through its own Glide lock/pitch. */
     glReadBuffer(GL_BACK);
     glReadPixels(8, 8, S, S, GL_RGBA, GL_UNSIGNED_BYTE, back);
     /* tdfx_span.c READ_RGBA expands RGB565 as v * 255 / 31 (63 for green). */
@@ -458,6 +486,27 @@ static void session(uint16_t device, unsigned bits, const char *name)
             (unsigned long long)(moved_depth - depth_before));
     assert(moved_back > back_before);
     assert(moved_front == front_before && moved_depth == depth_before);
+    /* The read and draw selections are independent. Distinct attachments
+     * also detect using the linear-front pitch for a tiled-back pointer. */
+    uint8_t red[4*3*4], green[sizeof(red)], pixels[sizeof(red)];
+    for (unsigned i = 0; i < sizeof(red); i += 4) {
+        memcpy(red+i, (uint8_t[]){255,0,0,255}, 4);
+        memcpy(green+i, (uint8_t[]){0,255,0,255}, 4);
+    }
+    glDrawBuffer(GL_FRONT); glRasterPos2i(9,11);
+    glDrawPixels(4,3,GL_RGBA,GL_UNSIGNED_BYTE,green);
+    glDrawBuffer(GL_BACK); glRasterPos2i(9,11);
+    glDrawPixels(4,3,GL_RGBA,GL_UNSIGNED_BYTE,red);
+    glReadBuffer(GL_FRONT); glReadPixels(9,11,4,3,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+    assert(!memcmp(pixels,green,sizeof(pixels)));
+    glDrawBuffer(GL_FRONT); /* must not change the read attachment */
+    glReadBuffer(GL_BACK); glReadPixels(9,11,4,3,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+    assert(!memcmp(pixels,red,sizeof(pixels)));
+    glDrawBuffer(GL_BACK); glReadPixels(9,11,4,3,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+    assert(!memcmp(pixels,red,sizeof(pixels)) && glGetError()==GL_NO_ERROR);
+    glReadBuffer(GL_FRONT); glDrawBuffer(GL_FRONT); glDrawBuffer(GL_BACK);
+    glReadPixels(9,11,4,3,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+    assert(!memcmp(pixels,green,sizeof(pixels)) && glGetError()==GL_NO_ERROR);
     struct tdfx_mesa_stats st;
     glDeleteTextures(2, textures);
     cm_destroy(ctx);
@@ -467,8 +516,83 @@ static void session(uint16_t device, unsigned bits, const char *name)
     (void)st;
     printf("%s: complete Mesa tdfx + Glide3x h5: Q3 blend/depth/%u-unit MODULATE textures, 10 GPU frames, swap and "
            "PRESENT blits, DrawPixels/ReadPixels through the LFB view and tiled buffers PASS\n", name, units);
+#ifdef TDFX_MESA_SLI
+    sli_check_fixture(&c);
+#endif
     chip_free(chip);
 }
+static uint32_t texture_base(uint32_t address)
+{
+    return (address & 0x01fffff0u) | ((address >> 24) & 2u);
+}
+static void upstream_texture_verifier(void)
+{
+    struct tdfx_mesa_config c;
+    assert(!tdfx_mesa_layout(9, 640, 480, 32, 24, heap_first, 0x2000000u, &c));
+    struct tdfx_mesa_host h = {.alloc = allocate, .free = deallocate, .submit = capture, .idle = nop_idle};
+    const uint32_t tri[] = {3u | (3u << 6) | (4u << 10), 0, 0, 0, 0x41200000u, 0, 0, 0x41200000u, 0x41200000u, 0};
+    for (unsigned format = 0; format < 4; format++) {
+        struct tdfx_mesa *m = tdfx_mesa_create(&h, &c); assert(m);
+        uint32_t prefix = (256u * 256u + 128u * 128u) / (format < 2 ? 2u : 1u);
+        uint32_t s[14] = {PK4(2, 0xc0, 0xb), (1u << 31) | (format << 8), (2u << 2) | (2u << 8),
+                          texture_base(c.texture - prefix)};
+        memcpy(s + 4, tri, sizeof(tri));
+        assert(!run(m, s, 14));
+        unsigned before = verifier_submits;
+        uint32_t payload = 64u * 64u / (format < 2 ? 2u : 1u);
+        s[3] = texture_base(c.texture + c.texture_bytes + 64u - prefix - payload);
+        assert(run(m, s, 14) == -22 && verifier_submits == before);
+        assert(!run(m, tri, 10)); /* failed update preserved the admitted texture */
+        tdfx_mesa_destroy(m);
+    }
+    /* A split 64/16/... chain uses the original parity offset tables. */
+    struct tdfx_mesa *m = tdfx_mesa_create(&h, &c); assert(m);
+    uint32_t s[18] = {PK4(2, 0xc0, 0xb), 10u << 8, (2u << 2) | (2u << 8) | (1u << 19),
+                      texture_base(c.texture - 256u * 256u * 2u)};
+    memcpy(s + 4, tri, sizeof(tri));
+    assert(!run(m, s, 14));
+    tdfx_mesa_destroy(m);
+    /* Multibase chooses texBaseAddr2 for the 64 LOD, with the same 256
+     * anchor Glide grTexMultibaseAddress uses for each independent base. */
+    m = tdfx_mesa_create(&h, &c); assert(m);
+    s[0] = PK4(2, 0xc0, 3); s[1] = 10u << 8;
+    s[2] = (2u << 2) | (2u << 8) | (1u << 24);
+    s[3] = PK4(2, 0xc5, 1); s[4] = texture_base(c.texture - (256u*256u + 128u*128u)*2u);
+    memcpy(s + 5, tri, sizeof(tri));
+    assert(!run(m, s, 15));
+    unsigned before = verifier_submits;
+    s[4] = 0;
+    assert(run(m, s, 15) == -22 && verifier_submits == before);
+    tdfx_mesa_destroy(m);
+    /* TBIG still anchors texBaseAddr at 256: larger levels have negative
+     * upstream offsets, rather than a newly invented 2048 base. */
+    m = tdfx_mesa_create(&h, &c); assert(m);
+    s[0] = PK4(2, 0xc0, 0xb); s[1] = 15u << 8; s[2] = 1u << 30;
+    s[3] = texture_base(c.texture + (512u*512u + 1024u*1024u + 2048u*2048u)*4u);
+    memcpy(s + 4, tri, sizeof(tri));
+    assert(!run(m, s, 14));
+    s[3] = texture_base(c.texture);
+    assert(run(m, s, 14) == -22);
+    tdfx_mesa_destroy(m);
+    /* A tiled 64x64 RGB565 level: Glide places it at X=256 pixels,
+     * Y=128 relative to the 256 anchor. At eight tiles per row its
+     * first tile is 36 pages after texBaseAddr; its second row is eight
+     * pages later. The same bytes must remain inside the texture extent. */
+    m = tdfx_mesa_create(&h, &c); assert(m);
+    s[0] = PK4(2, 0xc0, 0xb); s[1] = 10u << 8; s[2] = (2u << 2) | (2u << 8);
+    s[3] = texture_base(c.texture - 36u * 4096u) | 1u | (8u << 25);
+    memcpy(s + 4, tri, sizeof(tri));
+    assert(!run(m, s, 14));
+    before = verifier_submits;
+    s[3] = texture_base(c.texture + c.texture_bytes - 36u * 4096u) | 1u | (8u << 25);
+    assert(run(m, s, 14) == -22 && verifier_submits == before);
+    tdfx_mesa_destroy(m);
+    puts("Verifier: original Glide FXT1/DXT1/3/5, split, multibase and TBIG layouts with atomic hostile refusal PASS");
+}
+#ifdef TDFX_MESA_SLI
+#include "tdfx_sli_owner.inc"
+#include "tdfx_fsaa_owner.inc"
+#endif
 int main(void)
 {
     setbuf(stdout, NULL);
@@ -477,6 +601,40 @@ int main(void)
     transport();
     verifier();
     banshee_verifier();
+    upstream_texture_verifier();
+#ifdef TDFX_MESA_SLI
+    fsaa_tests();
+    const char *bad_jitter[] = {"8", "-8.0625", "nan", "inf", "-inf", "1e100"};
+    for (unsigned i = 0; i < sizeof bad_jitter/sizeof bad_jitter[0]; i++) {
+        int child = fork(); assert(child >= 0);
+        if (!child) {
+            sli_test_chips = 1; reject_jitter = 1;
+            assert(!setenv("FX_GLIDE_AA_SAMPLE", "2", 1));
+            assert(!setenv("FX_GLIDE_AA2_OFFSET_X0", bad_jitter[i], 1));
+            session(9, 32, "invalid jitter"); exit(0);
+        }
+        int status = 0; assert(waitpid(child, &status, 0) == child && !status);
+    }
+    sli_raw_tests();
+    for (unsigned chips = 2; chips <= 4; chips += 2) for (unsigned bits = 16; bits <= 32; bits += 16) {
+        int child = fork(); assert(child >= 0);
+        if (!child) { sli_test_chips = chips; session(9, bits, "VSA-100 SLI"); exit(0); }
+        int status = 0; assert(waitpid(child, &status, 0) == child && status == 0);
+    }
+    for (unsigned chips = 1; chips <= 4; chips *= 2) for (unsigned samples = 2; samples <= 2*chips; samples *= 2)
+        for (unsigned bits = 16; bits <= 32; bits += 16)
+        for (unsigned old = 0; old < (chips > 1 && samples == 2 ? 2u : 1u); old++) {
+            int child = fork(); assert(child >= 0);
+            if (!child) {
+                char text[16]; snprintf(text,sizeof text,"%u",samples); assert(!setenv("FX_GLIDE_AA_SAMPLE",text,1));
+                sli_jitter_environment();
+                assert(!setenv("FX_GLIDE_FORCE_OLD_AA", old ? "1" : "0", 1));
+                sli_test_chips = chips; session(9,bits,"VSA-100 FSAA"); exit(0);
+            }
+            int status = 0; assert(waitpid(child,&status,0) == child && status == 0);
+        }
+    return 0;
+#endif
     /* Glide keeps one board per process (_GlideRoot, hwcInit's hInfo), as
      * a DRI1 client had one screen: each chip runs in its own process. */
     static const struct { uint16_t device; unsigned bits; const char *name; } chips[] = {

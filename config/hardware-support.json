@@ -3421,7 +3421,7 @@
     },
     "opengl": {
      "tier": "implemented",
-     "basis": "complete Mesa 7.11.2 tdfx + Glide3x h5 + Linux tdfx module through the tdfx 3D owner lifecycle (fx-tdfxold): 0003 Banshee as a one-TMU H3 chip (no TMU1 page), 0004 as Glide's two-TMU SST_DEVICE_ID_H4 with identity-only Glide/Mesa hunks (docs/validation/fx-tdfxold.md)"
+     "basis": "complete Mesa 7.11.2 tdfx + Glide3x h5 + Linux tdfx module through the tdfx 3D owner lifecycle (fx-tdfxold): 0003 Banshee as a one-TMU H3 chip (no TMU1 page), 0004 as Glide's two-TMU SST_DEVICE_ID_H4 with identity-only Glide/Mesa hunks (docs/validation/fx-tdfxold.md); presenter-serialized OPEN and finite FIFO waits with retained ownership on timeout/dead MMIO (docs/validation/fx-tdfxops.md)"
     },
     "direct3d": {
      "tier": "partial",
@@ -3465,7 +3465,7 @@
     },
     "opengl": {
      "tier": "implemented",
-     "basis": "owner decision 2026-11-25 (fx-voodoo12): supported for the beta without SLI; kernel owner bound at boot (memory from Glide's detection at the first query, bring-up with Glide's clocks, delays and monitor sense at the first session, MTRR write combining without PAT) behind CIUKI_DRM_VOODOO_TOKEN; round 3: ciukigl-voodoo1/2.dll = complete Mesa 6.2.1 fxMesa over Glide3x sst1/cvg clients, verified streams, draw on the host model (\"1.2 Mesa 6.2.1\"); round 4: exact colours on the host model, the Display page's settings for OpenGL too, the two modules and glide2x/glide3x.dll (with a window copy without the relay) in C:\\WINDOWS\\SYSTEM of the image; round 5: the board shut down into pass-through after each program as Glide and the 3dfx Windows 9x driver do (nothing at APM standby), the Voodoo Graphics page through GLIDEENV.BAT as 3DFXPS.DLL, fog/trilinear/LFB pipeline; admission uses live Glide bring-up and fault containment, board reports diagnostic"
+     "basis": "owner decision 2026-11-25 (fx-voodoo12): supported for the beta without SLI; kernel owner bound at boot (memory from Glide's detection at the first query, bring-up with Glide's clocks, delays and monitor sense at the first session, MTRR write combining without PAT) behind CIUKI_DRM_VOODOO_TOKEN; round 3: ciukigl-voodoo1/2.dll = complete Mesa 6.2.1 fxMesa over Glide3x sst1/cvg clients, verified streams, draw on the host model (\"1.2 Mesa 6.2.1\"); round 4: exact colours on the host model, the Display page's settings for OpenGL too, the two modules and glide2x/glide3x.dll (with a window copy without the relay) in C:\\WINDOWS\\SYSTEM of the image; round 5: the board shut down into pass-through after each program as Glide and the 3dfx Windows 9x driver do (nothing at APM standby), the Voodoo Graphics page through GLIDEENV.BAT as 3DFXPS.DLL, fog/trilinear/LFB pipeline; admission uses live Glide bring-up and fault containment, board reports diagnostic; fx-tdfxops continuation 11: complete original non-Linux INI parser helpers and six-operation DAC interpreter/search, actual four-client file/CFG fallback, native callback/fault/allocation/concurrency tests and PE link/nm evidence; continuation 12 connects original custom DAC detection/clock/video transactions through copied per-session requests; fx-tdfxfin also uses complete original built-in ICS/ATT/TI detection on both chips, with callback-fault and restoration tests; whole remaining initialization, custom-only-DAC front/capability selection and exact arbitrary LFB store events remain incomplete"
     },
     "direct3d": {
      "tier": "partial",
@@ -3509,7 +3509,7 @@
     },
     "opengl": {
      "tier": "implemented",
-     "basis": "complete Mesa 7.11.2 tdfx + Glide3x h5 + Linux tdfx module with the copied CMDFIFO verifier (docs/validation/fx-mesatdfx.md)"
+     "basis": "complete Mesa 7.11.2 tdfx + Glide3x h5 + Linux tdfx module with the copied CMDFIFO verifier (docs/validation/fx-mesatdfx.md); presenter-serialized OPEN and finite FIFO waits with retained ownership on timeout/dead MMIO (docs/validation/fx-tdfxops.md)"
     },
     "direct3d": {
      "tier": "partial",
@@ -3547,7 +3547,7 @@
     },
     "opengl": {
      "tier": "partial",
-     "basis": "Voodoo4 0007 admitted (fx-tdfxall); multichip Voodoo5 driven master-die-only as Glide3x h5/the DDX do, boards left in SLI/AA refuse to VESA (docs/validation/fx-tdfxall.md)"
+     "basis": "Voodoo4 0007 admitted (fx-tdfxall); production Mesa tdfx/Glide split-scanline SLI on two/four dies, original Glide slave initialization and render masks, independent claimed apertures/FIFOs, replicated textures, packed colour/depth and both fullscreen/clipped-window presentation through original gather/pack routines; host register-model and full Mesa/Glide/DRM evidence (fx-tdfxops continuation 7); boards inherited in SLI/AA still refuse to VESA; presenter-serialized OPEN and finite FIFO waits with retained ownership on timeout/dead MMIO; production per-slave decode ownership and PCI assignment rollback through original Glide mapSlavePhysical; automatic 2D reset recovery invalidates old 3D users, retires their queues/handles after a proved baseline restore and runs fresh same-mode 3D admission; original individual-chip SLI/AA readback is host-tested; production FIFO lend/reclaim and PCI assignment handback prove every discovered die and both FIFOs idle; the one/two/four-die transport coordinates independent verified streams and retains failed writers, with host fixtures; old contexts are retired, never resumed; original whole FSAA topology/jitter/control capture and independent primary/secondary sample gathering have 120 exact host cases (fx-tdfxops continuation 8); continuation 9 connects forced FSAA on one/two/four dies, owned secondary attachments, sample-preserving swap/transfers and original resolve to complete Mesa/WGL sessions; continuation 10 carries all 28 original jitter overrides through the copied configuration and corrects four-chip legacy AA to four SLI groups with two samples per chip; host original-source, actual-owner and complete Mesa/WGL fixtures cover it; explicit multisample visuals remain incomplete; verifier uses original Glide linear/tiled/compressed/multibase layout routines (docs/validation/fx-tdfxops.md)"
     },
     "direct3d": {
      "tier": "partial",

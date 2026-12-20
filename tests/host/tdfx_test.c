@@ -19,6 +19,8 @@
 #include <ciuki/dos_video_modes.h>
 #include "../../src/kernel/drivers/video/tdfx/engine.h"
 #include "../../src/kernel/drivers/video/tdfx/ddx.h"
+#include "../../src/kernel/drivers/video/tdfx/tdfx3d.h"
+#include "../../src/kernel/drivers/video/tdfx/mesa_owner.h"
 #include "../../src/kernel/fs/vfs.h"
 #include "tdfx_ddx_model.h"
 #include "../../src/kernel/drivers/video/tdfx/module.c"
@@ -58,6 +60,14 @@ static uint8_t *regwin_window(void)
     }
     return window;
 }
+static uint8_t slave_windows[3][TDFX_MMIO_BYTES + 4096u];
+static uint8_t slave_fb_windows[3][16];
+static unsigned slave_fb_reserves;
+static unsigned slave_reserves, config_writes, fail_config_write;
+static bool fail_slave_claim, fail_slave_map, fail_config_persistent;
+static struct tdfx_engine *mesa_engine;
+static bool mesa_held, hang_mesa;
+static uint32_t mesa_first;
 static struct tdfx_layout layout;
 
 /* ---- kernel services the driver uses ---- */
@@ -69,6 +79,7 @@ int registry_claim(enum res_type t, uint32_t s, uint32_t end, const char *owner,
 {
     CHECK(!share && s < end && owner);
     if (fail_claim_top && t == RES_MMIO && s == CHIP_BAR1 + layout.fifo) return -EBUSY;
+    if (fail_slave_claim && t == RES_MMIO && s == CHIP_BAR0 + (32u << 20)) return -EBUSY;
     for (unsigned i = 0; i < NRES; i++)
         if (resources[i].owner && resources[i].state != RS_RELEASED && resources[i].type == t &&
             resources[i].start < end && resources[i].end > s) return -EBUSY;
@@ -108,7 +119,12 @@ static unsigned mapped_windows;
  * replacement (the kernel keeps reserved windows stable). */
 void *vmm_reserve_mmio(uint32_t n)
 {
+    if (n == (32u << 20)) { CHECK(slave_fb_reserves < 3); return slave_fb_windows[slave_fb_reserves++]; }
     if (n == TDFX_MMIO_BYTES) return regwin_window();
+    if (n == TDFX_MMIO_BYTES + 4096u) {
+        CHECK(slave_reserves < 3);
+        return slave_windows[slave_reserves++];
+    }
     if (n == TDFX_PORT_TOP_BYTES) return chip.vram + layout.fifo;
     if (n == 0x10000u) return chip.vga;
     if (n == DOS_VBE_LEGACY_BYTES) return linear_token;
@@ -119,6 +135,16 @@ void *vmm_replace_mmio(void *w, uint32_t cap, uint32_t phys, uint32_t bytes)
 {
     CHECK(cap == bytes);
     if (w == regwin_window()) { CHECK(phys == CHIP_BAR0 && bytes == TDFX_MMIO_BYTES); if (fail_map_regs) return 0; }
+    else if (bytes == TDFX_MMIO_BYTES + 4096u) {
+        CHECK(phys > CHIP_BAR0 && phys <= CHIP_BAR0 + (96u << 20));
+        CHECK(w == slave_windows[(phys - CHIP_BAR0)/(32u << 20)-1]);
+        if (fail_slave_map) return 0;
+    }
+    else if (bytes == (32u << 20)) {
+        CHECK(phys >= CHIP_BAR1 + (64u << 20));
+        unsigned die = (phys-CHIP_BAR1)/(64u << 20)-1;
+        CHECK(die < 3 && w == slave_fb_windows[die]);
+    }
     else if (w == chip.vram + layout.fifo) CHECK(phys == CHIP_BAR1 + layout.fifo && bytes == TDFX_PORT_TOP_BYTES);
     else if (w == chip.vga) CHECK(phys == 0xA0000 && bytes == 0x10000u);
     else CHECK(!"unexpected window");
@@ -130,7 +156,7 @@ void *vmm_replace_framebuffer(void *w, uint32_t cap, uint32_t phys, uint32_t byt
 static unsigned window_releases; static uint32_t window_released_bytes;
 void vmm_release_mmio(void *p, uint32_t bytes)
 {
-    CHECK(p && (bytes == TDFX_MMIO_BYTES || bytes == TDFX_PORT_TOP_BYTES || bytes == 0x10000u || bytes == DOS_VBE_LEGACY_BYTES));
+    CHECK(p && (bytes == (32u << 20) || bytes == TDFX_MMIO_BYTES || bytes == TDFX_MMIO_BYTES + 4096u || bytes == TDFX_PORT_TOP_BYTES || bytes == 0x10000u || bytes == DOS_VBE_LEGACY_BYTES));
     window_releases++; window_released_bytes += bytes;
 }
 void vmm_revoke_mmio(void *p, uint32_t bytes) { (void)bytes; CHECK(p); CHECK(mapped_windows); mapped_windows--; }
@@ -189,8 +215,30 @@ uint32_t tdfx_host_config(const struct pci_func *p, unsigned off)
     if (p->bus != pci[0].bus || p->dev != pci[0].dev) return other_config[off / 4];
     return chip_function_config(&chip, p->fn, off);
 }
+int tdfx_host_config_write(const struct pci_func *p, unsigned off, uint32_t value)
+{
+    CHECK(p && p->bus == pci[0].bus && p->dev == pci[0].dev && p->fn < 4);
+    CHECK(off == 4 || off == 0x10 || off == 0x14 || off == 0x18 || off == 0x40 || off == 0x48 ||
+        off == 0x80 || off == 0x84 || off == 0x88 || off == 0x8c || off == 0x90 || off == 0x94 || off == 0xac);
+    /* All slave decodes must already be reserved before any PCI write,
+     * including a failure and the rollback that follows it. */
+    unsigned mmio_claims = 0;
+    for (unsigned i = 1; i < NRES; i++) if (resources[i].owner && resources[i].state == RS_ACTIVE &&
+        resources[i].type == RES_MMIO) mmio_claims++;
+    CHECK(mmio_claims >= 5); /* master regs/top/VGA + shared FB + slave regs */
+    uint32_t *config = p->fn ? chip.die_config[p->fn] : chip.config;
+    uint32_t mask = off == 4 ? 0xffffu : off == 0x40 ? 0x7fffff00u :
+        (off == 0x10 || off == 0x14) ? ~15u : off == 0x18 ? ~3u : UINT32_MAX;
+    config[off/4] = (config[off/4] & ~mask) | (value & mask);
+    return ++config_writes == fail_config_write || fail_config_persistent ? -EIO : 0;
+}
 uint32_t tdfx_host_mmio_read(uint32_t offset, unsigned width) { return sv_reg_read(&chip, offset, width); }
-void tdfx_host_mmio_write(uint32_t offset, unsigned width, uint32_t value) { sv_reg_write(&chip, offset, width, value); }
+void tdfx_host_mmio_write(uint32_t offset, unsigned width, uint32_t value)
+{
+    if (hang_mesa && offset == 0x80024 && (value & 0x100u) && chip.fifo[F_BASEADDR0/4] == mesa_first/4096u)
+        chip.hang_engine = true;
+    sv_reg_write(&chip, offset, width, value);
+}
 uint32_t tdfx_host_port_in(uint16_t port, unsigned width) { return width == 32 ? sv_port_in32(&chip, port) : sv_port_in(&chip, port); }
 void tdfx_host_port_out(uint16_t port, unsigned width, uint32_t value)
 { if (width == 32) sv_port_out32(&chip, port, value); else sv_port_out(&chip, port, (uint8_t)value); }
@@ -198,6 +246,22 @@ uint64_t tdfx_host_now(void) { return chip.now_us += 3; }
 void tdfx_host_delay(unsigned us) { chip.now_us += us; chip.delays++; }
 static uint8_t bios[0x8000];
 const volatile uint8_t *tdfx_host_bios(void) { return bios; }
+int fbdev_render3d_enter(uint32_t generation)
+{
+    if (!mesa_engine || mesa_held || generation != mesa_engine->fb.generation) return -EBUSY;
+    int e = mesa_engine->ops.sync(mesa_engine);
+    if (!e) mesa_held = true;
+    return e;
+}
+void fbdev_render3d_leave(void) { CHECK(mesa_held); mesa_held = false; }
+volatile uint8_t *tdfx3d_owner_linear(const void *ctx, uint32_t generation, uint32_t *first, uint32_t *bytes,
+                                    struct tdfx_engine **e)
+{
+    if (!mesa_engine || !ctx || generation != mesa_engine->fb.generation) return 0;
+    CHECK(mesa_held);
+    *first = mesa_first; *bytes = layout.fifo - mesa_first; *e = mesa_engine;
+    return chip.vram + mesa_first;
+}
 
 static void setup(uint16_t device, unsigned width, unsigned height, unsigned bpp)
 {
@@ -420,6 +484,88 @@ static void failure(const char *name)
     if (!strcmp(name, "refused_frame")) CHECK(!strcmp(why, "start_address"));
     if (!strcmp(name, "overlay_bits")) CHECK(!strcmp(why, "overlay_bits"));
 }
+static void test_reset(const char *name)
+{
+    scenario = name;
+    setup(5, 1024, 768, 16);
+    const struct accel_ops *ops = activate();
+    CHECK(ops && ops->recover_engine);
+    struct tdfx_engine *e = ops->ctx;
+    struct accel_cursor cursor = {.foreground = 0xffff, .background = 0};
+    cursor.mask[0] = cursor.image[0] = 0x80000000u;
+    CHECK(!ops->cursor_set(ops->ctx, &cursor) && !ops->cursor_move(ops->ctx, 37, 91) &&
+        !ops->cursor_show(ops->ctx, true));
+    uint32_t cursor_regs[4];
+    memcpy(cursor_regs, chip.io + R_HWCURPATADDR/4, sizeof(cursor_regs));
+    uint32_t vidcfg = chip.io[R_VIDPROCCFG/4];
+    uint8_t cursor_image[1024]; memcpy(cursor_image, chip.vram + layout.cursor, sizeof(cursor_image));
+    struct chip_display before, after;
+    chip_display(&chip, &before);
+    uint32_t generation = e->fb.generation, misc = chip.io[R_MISCINIT0/4];
+    uint32_t dest = chip.r2d[0x10/4];
+    unsigned claims_before = live_claims();
+    bool loan = !strcmp(name, "reset_loan"), dead = !strcmp(name, "reset_dead");
+    if (loan) {
+        CHECK(!e->fifo_release(e));
+        chip.r2d[0x10/4] = 0x300000;  /* interrupted client's destination */
+        chip.io[R_MISCINIT0/4] ^= 0x01240000; /* interrupted client's Y origin */
+    }
+    chip.hang_engine = true;
+    chip.recover_on_reset = true;
+    chip.dead_misc = dead;
+    struct fb_rect r = {0, 0, 8, 8};
+    if (loan) tdfx_engine_quarantine(e, "mesa_fifo_failure");
+    else CHECK(ops->fill_rect(ops->ctx, &r, 1) == -EIO);
+    extern unsigned tdfx3d_resets;
+    CHECK(tdfx3d_resets == 1 && e->reset_epoch == 1 && live_claims() == claims_before);
+    if (dead) {
+        CHECK(!ops->cpu_ready(ops->ctx) && !ops->capabilities(ops->ctx));
+        CHECK(ops->recover_engine(ops->ctx));
+        CHECK(ops->stop(ops->ctx) && live_claims() == claims_before);
+        return;
+    }
+    CHECK(e->fb.generation == generation && ops->cpu_ready(ops->ctx) && ops->capabilities(ops->ctx) == 3);
+    CHECK(!chip.hang_engine && !ops->recover_engine(ops->ctx) && ops->recover_engine(ops->ctx));
+    CHECK(chip.io[R_MISCINIT0/4] == misc && chip.r2d[0x10/4] == dest);
+    CHECK(chip.io[R_VIDPROCCFG/4] == vidcfg && !memcmp(cursor_regs, chip.io + R_HWCURPATADDR/4, sizeof(cursor_regs)));
+    CHECK(!memcmp(cursor_image, chip.vram + layout.cursor, sizeof(cursor_image)));
+    chip_display(&chip, &after);
+    CHECK(!memcmp(&before, &after, sizeof(after)));
+    CHECK(chip.fifo[F_BASESIZE0/4] & 0x100);
+    CHECK(!ops->fill_rect(ops->ctx, &r, 0x1357) && !ops->sync(ops->ctx));
+    for (unsigned y = 0; y < 8; y++) for (unsigned x = 0; x < 8; x++) {
+        uint16_t pixel; memcpy(&pixel, chip.vram + y*fb.pitch + x*2, 2);
+        CHECK(pixel == 0x1357);
+    }
+    CHECK(!ops->stop(ops->ctx) && !live_claims() && !chip.bad_access);
+}
+static void test_mesa_reset(void)
+{
+    scenario = "mesa_reset";
+    setup(9, 1024, 768, 32);
+    const struct accel_ops *ops = activate(); CHECK(ops);
+    mesa_engine = ops->ctx;
+    mesa_first = (fb.size + 4095u) & ~4095u;
+    struct tdfx3d_experiment d = {.generation = fb.generation, .claimed = true};
+    struct tdfx_mesa_owner *owner = tdfx3d_mesa_owner(&d);
+    CHECK(owner && owner->ready && !mesa_held);
+    struct tdfx_mesa_config c = {.device = 9, .fifo = mesa_first, .width = 64, .height = 64};
+    const uint32_t nop[] = {(1u << 15) | (0x48u << 3) | 4u, 0};
+    uint32_t misc = chip.io[R_MISCINIT0/4];
+    unsigned claims_before = live_claims();
+    chip.recover_on_reset = true; hang_mesa = true;
+    CHECK(owner->submit(owner->ctx, &c, nop, 2) == -ETIMEDOUT);
+    CHECK(!mesa_held && !owner->ready && mesa_engine->reset_epoch == 1);
+    CHECK(ops->cpu_ready(ops->ctx) && ops->capabilities(ops->ctx) == 3 && live_claims() == claims_before);
+    CHECK(chip.io[R_MISCINIT0/4] == misc);
+    owner->lost(owner->ctx); CHECK(mesa_engine->reset_epoch == 1 && ops->cpu_ready(ops->ctx));
+    CHECK(owner->submit(owner->ctx, &c, nop, 2) == -EACCES && !mesa_held);
+    CHECK(!ops->recover_engine(ops->ctx));
+    struct fb_rect r = {0, 0, 8, 8};
+    CHECK(!ops->fill_rect(ops->ctx, &r, 0x123456) && !ops->sync(ops->ctx));
+    CHECK(*(uint32_t *)chip.vram == 0x123456);
+    CHECK(!ops->stop(ops->ctx) && !live_claims() && !chip.bad_access);
+}
 /* The display service's application-mode transaction (DOS full screen). */
 static void test_mode_provider(void)
 {
@@ -462,6 +608,12 @@ static void board_setup(uint16_t device, unsigned dies, bool header)
     setup(device, 1024, 768, 32);
     for (unsigned fn = 1; fn < 4; fn++)
         if ((dies == 2 && fn == 1) || dies == 4) chip_add_die(&chip, fn);
+    /* Read-only FabID / prefetch bits survive address-only upstream writes. */
+    for (unsigned fn = 1; fn < dies; fn++) {
+        chip.die_config[fn][0x40/4] |= 0x5au;
+        chip.die_config[fn][0x10/4] |= 8u;
+        chip.die_config[fn][0x14/4] |= 8u;
+    }
     if (dies > 1) chip.config[16] |= 0x10000000u; /* CFG_MULTI_FUNCTION_DEV */
     chip.config[18] = dies > 1 ? 0x00000044u : 0x000000a5u; /* cfgPciDecode, logged only */
     if (!header) return;
@@ -471,15 +623,19 @@ static void board_setup(uint16_t device, unsigned dies, bool header)
             .sub_vendor = 0x121a, .sub_device = 0x0036, .class_code = 3, .header_type = 0x80,
             .bar = {chip.die_config[fn][4], chip.die_config[fn][5]}};
 }
-/* The leases cover the master die only: no slave register or memory window. */
-static void master_only_claims(void)
+/* The complete slave register decodes and shared framebuffer alias are
+ * reserved before relocation, even though raster/present is not yet SLI. */
+static void board_claims(unsigned dies)
 {
     for (unsigned i = 1; i < NRES; i++) {
         const struct resource *r = &resources[i];
         if (!r->owner || r->state == RS_RELEASED || r->type != RES_MMIO) continue;
         bool regs = r->start >= CHIP_BAR0 && r->end <= CHIP_BAR0 + TDFX_MMIO_BYTES;
         bool top = r->start >= CHIP_BAR1 && r->end <= CHIP_BAR1 + chip.vram_bytes;
-        CHECK(regs || top || r->start == 0xA0000);
+        bool slave = dies > 1 && r->start >= CHIP_BAR0 + (32u << 20) &&
+            r->end <= CHIP_BAR0 + dies * (32u << 20);
+        bool alias = dies > 1 && r->start >= CHIP_BAR1 + (64u << 20) && r->end <= CHIP_BAR1 + dies*(64u << 20);
+        CHECK(regs || top || slave || alias || r->start == 0xA0000);
     }
 }
 static void test_board(uint16_t device, unsigned dies, bool header)
@@ -509,16 +665,22 @@ static void test_board(uint16_t device, unsigned dies, bool header)
     char want[64];
     snprintf(want, sizeof(want), "pci=121a:%04x ", device);
     CHECK(strstr(start_klog, "result=0 reason=") && strstr(start_klog, want));
-    snprintf(want, sizeof(want), " dies=%u pci_decode=%08x", dies, chip.config[18]);
+    snprintf(want, sizeof(want), " dies=%u pci_decode=%08x", dies, master[18]);
     CHECK(strstr(start_klog, want));
     CHECK(!board_klogs);
     struct tdfx_engine *e = (struct tdfx_engine *)ops->ctx;
     CHECK(e->dies == dies);
-    CHECK(live_claims() == 6);
-    master_only_claims();
+    CHECK(live_claims() == 6 + (dies > 1 ? 2*(dies-1) : 0));
+    board_claims(dies);
     CHECK(dies == 1 || chip.die_reads > 0);
-    /* nothing written to any die's configuration space */
-    CHECK(!memcmp(slaves, chip.die_config, sizeof(slaves)) && !memcmp(master, chip.config, sizeof(master)));
+    CHECK(dies == 1 ? !config_writes : config_writes > 0);
+    for (unsigned fn = 1; fn < dies; fn++) {
+        CHECK((chip.die_config[fn][4] & ~15u) == CHIP_BAR0 + fn * (32u << 20));
+        CHECK((chip.die_config[fn][5] & ~15u) == CHIP_BAR1 + fn*(64u << 20));
+        CHECK((chip.die_config[fn][6] & ~3u) == CHIP_IO);
+        CHECK((chip.die_config[fn][0x40/4] & 255u) == 0x5au);
+        CHECK((chip.die_config[fn][1] & 3u) == 2);
+    }
     /* 2D on the master die against swdib, and the FIFO hand-over */
     struct fb_device ref = fb; ref.mapped = reference;
     struct fb_rect r = {64, 32, 200, 120};
@@ -542,6 +704,62 @@ static void test_board(uint16_t device, unsigned dies, bool header)
     CHECK(!memcmp(&firmware, &now, sizeof(now)));
     CHECK(!memcmp(slaves, chip.die_config, sizeof(slaves)) && !memcmp(master, chip.config, sizeof(master)));
     CHECK(!chip.bad_access && !chip.out_of_bounds);
+    tdfx_module_exit();
+    CHECK(window_releases == 3 + (dies > 1 ? 2*(dies - 1) : 0));
+    tdfx_module_exit();
+    CHECK(window_releases == 3 + (dies > 1 ? 2*(dies - 1) : 0));
+}
+static void test_board_failure(const char *name)
+{
+    scenario = name;
+    board_setup(9, 2, true);
+    uint32_t master[64], slave[64];
+    memcpy(master, chip.config, sizeof(master));
+    memcpy(slave, chip.die_config[1], sizeof(slave));
+    struct chip_display before, after; chip_display(&chip, &before);
+    fail_slave_claim = !strcmp(name, "board_claim");
+    fail_slave_map = !strcmp(name, "board_map");
+    if (!strncmp(name, "board_write", 11)) fail_config_write = (unsigned)atoi(name + 11);
+    fail_config_persistent = !strcmp(name, "board_rollback");
+    const struct accel_ops *ops = activate();
+    if (!strncmp(name, "board_stop_write", 16)) {
+        CHECK(ops && live_claims() == 8);
+        fail_config_write = config_writes + (unsigned)atoi(name + 16);
+        CHECK(ops->stop(ops->ctx) && live_claims() == 8 && mapped_windows);
+        CHECK(!ops->cpu_ready(ops->ctx));
+        tdfx_module_exit(); CHECK(!window_releases && live_claims() == 8);
+        return;
+    }
+    if (!strcmp(name, "board_busy") || !strcmp(name, "board_fifo1") || !strcmp(name, "board_depth1") ||
+        !strcmp(name, "board_lend_busy") || !strcmp(name, "board_reclaim_busy")) {
+        CHECK(ops && live_claims() == 8);
+        struct tdfx_engine *e = ops->ctx;
+        bool lending = !strcmp(name, "board_lend_busy"), reclaiming = !strcmp(name, "board_reclaim_busy");
+        if (reclaiming) CHECK(!e->fifo_release(e));
+        uint32_t offset = !strcmp(name, "board_fifo1") || reclaiming ? 0x80054u :
+            !strcmp(name, "board_depth1") ? 0x80074u : 0;
+        *(uint32_t *)(slave_windows[0] + offset) = offset == 0x80074u ? 1u : offset ? 0x100u : 1u << 9;
+        unsigned writes = config_writes;
+        if (lending) CHECK(e->fifo_release(e) && !ops->cpu_ready(ops->ctx));
+        if (reclaiming) CHECK(e->fifo_reclaim(e) && !ops->cpu_ready(ops->ctx));
+        CHECK(ops->stop(ops->ctx) && live_claims() == 8 && mapped_windows);
+        CHECK(!ops->cpu_ready(ops->ctx));
+        CHECK(config_writes == writes); /* no BAR rollback while a writer is live */
+        tdfx_module_exit(); CHECK(!window_releases && live_claims() == 8);
+        return;
+    }
+    CHECK(!ops);
+    if (fail_config_persistent) {
+        CHECK(live_claims() == 8 && mapped_windows);
+        const struct accel_ops *guard = tdfx_driver.fallback();
+        CHECK(guard && !guard->cpu_ready(guard->ctx) && guard->stop(guard->ctx));
+        CHECK(live_claims() == 8);
+    } else {
+        CHECK(!live_claims() && !mapped_windows);
+        CHECK(!memcmp(master, chip.config, sizeof(master)) && !memcmp(slave, chip.die_config[1], sizeof(slave)));
+        CHECK(fail_config_write ? config_writes > fail_config_write : !config_writes);
+        chip_display(&chip, &after); CHECK(!memcmp(&before, &after, sizeof(after)));
+    }
 }
 static void refused(const char *reason, const char *at)
 {
@@ -666,6 +884,9 @@ int main(int argc, char **argv)
     else if (!strcmp(only, "voodoo5_2_plain")) test_board(9, 2, false);
     else if (!strcmp(only, "voodoo5_4")) test_board(9, 4, true);
     else if (!strcmp(only, "topology")) test_topology();
+    else if (!strncmp(only, "reset", 5)) test_reset(only);
+    else if (!strncmp(only, "board_", 6)) test_board_failure(only);
+    else if (!strcmp(only, "mesa_reset")) test_mesa_reset();
     else failure(only);
     free(chip.vram);
     free(chip.trace);

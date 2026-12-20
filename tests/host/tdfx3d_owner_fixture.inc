@@ -127,7 +127,7 @@ int main(int argc,char **argv)
     bool h3=strstr(scenario,"h3")!=0;
     /* fx-tdfxold: h3-banshee is a 16-bit Banshee 121a:0003 (one TMU, no TMU1
      * page); h3-velocity the DDX's PCI_CHIP_VELOCITY 121a:0004, Voodoo3 class. */
-    bool banshee=!strcmp(scenario,"h3-banshee");
+    bool banshee=h3 && !strncmp(scenario,"h3-banshee",10);
     setup(banshee ? TDFX3D_BANSHEE : h3 ? 0 : 1);
     owner_engine=(struct tdfx_engine){.active=true,.cpu_safe=true,.io=device.io,
         .fb={.phys=0xe0000000,.size=FIRST-8192,.width=96,.height=80,.bpp=h3 ? 16 : 32,.generation=42,
@@ -189,7 +189,7 @@ int main(int argc,char **argv)
     bool forced=strstr(scenario,"forced")!=0;
     bool good=forced || !strcmp(scenario,"h3-success") || !strcmp(scenario,"h5-success") || !strcmp(scenario,"h5-2dloss") || !strcmp(scenario,"h5-delayed") ||
         !strcmp(scenario,"h5-ddx") || !strcmp(scenario,"h3-ddx") || !strcmp(scenario,"h5-v4") || !strcmp(scenario,"h5-v5") ||
-        banshee || !strcmp(scenario,"h3-velocity");
+        banshee || !strcmp(scenario,"h3-velocity") || !strncmp(scenario,"h5-reset",8) || !strncmp(scenario,"h3-reset",8);
     if (strstr(scenario,"v4") || strstr(scenario,"v5")) {
         char want[64];
         snprintf(want,sizeof(want),"pci=121a:%04x revision=0 dies=%u ",owner_pci.device,owner_engine.dies);
@@ -211,6 +211,118 @@ int main(int argc,char **argv)
         assert(caps.texture_units==(banshee ? 1u : 2u) && !(caps.features&R3D_TEXTURE1)==banshee &&
             !(s->backend->features&R3D_TEXTURE1)==banshee);
         assert(tdfx3d_owner_attach(s,&host,41)==-ENODEV);
+        /* Qualification returned the idle heap to 2D. Reset tests must
+         * count only the claims reacquired by the runtime context. */
+        unsigned qualification_revokes=revokes;
+        if (strstr(scenario,"reset-parked")) {
+            struct tdfx3d_experiment *old=s->device;
+            assert(old->parked && !old->claimed && !s->ram_bytes);
+            unsigned before=m.writes;
+            owner_engine.reset_epoch++;
+            tdfx3d_owner_reset(&owner_engine);
+            tdfx3d_owner_reset_complete(&owner_engine,true);
+            assert(!s->backend->recover_service(s,s->device));
+            assert(!s->backend && !s->quarantined && !s->ram_bytes && !owner_marker &&
+                m.writes==before && revokes==qualification_revokes && !pins);
+            bgqual_drain(tdfx3d_desktop_presented,42);
+            assert(!tdfx3d_owner_attach(s,&host,42));
+            uint32_t context,target;
+            assert(!render3d_create_context(s,1,R3D_HARDWARE_REQUIRED,&context));
+            assert(!render3d_create_resource(s,1,context,h3 ? R3D_COLOR565 : R3D_COLOR,16,16,0,0,&target));
+            struct render3d_request *q=calloc(1,sizeof(*q)); assert(q);
+            *q=(struct render3d_request){.target=target,.flags=R3D_CLEAR_COLOR,.clear_color=0xff112233};
+            struct render3d_fence f;
+            assert(!render3d_submit(s,1,context,q,sizeof(*q),&f));
+            assert(render3d_step(s)>0 && !s->quarantined);
+            assert(!render3d_close(s) && !tdfx3d_owner_stop(&owner_engine));
+            assert(!live_allocs && !pins && !owner_marker && revokes==qualification_revokes+2*want_claims);
+            free(q); free(s);
+            puts("PASS parked reset retires without unowned writes, freshly qualifies and draws at unchanged mode");
+            return 0;
+        }
+        if (strstr(scenario,"reset-recover") || strstr(scenario,"reset-restore")) {
+            uint32_t context,target;
+            assert(!render3d_create_context(s,1,R3D_HARDWARE_REQUIRED,&context));
+            assert(!render3d_create_resource(s,1,context,h3 ? R3D_COLOR565 : R3D_COLOR,16,16,0,0,&target));
+            struct render3d_request *q=calloc(1,sizeof(*q)); assert(q);
+            *q=(struct render3d_request){.target=target,.flags=R3D_CLEAR_COLOR,.clear_color=0xff112233};
+            struct render3d_fence old_fence;
+            assert(!render3d_submit(s,1,context,q,sizeof(*q),&old_fence));
+            uint32_t next=s->next_handle; uint64_t sequence=s->sequence;
+            unsigned before=m.writes;
+            owner_engine.reset_epoch++; owner_engine.cpu_safe=false;
+            tdfx3d_owner_reset(&owner_engine);
+            assert(!s->admission && s->quarantined && s->queued==1);
+            tdfx3d_owner_reset_complete(&owner_engine,false);
+            assert(!s->backend->recover_service(s,s->device) && m.writes==before && s->queued==1);
+            owner_engine.cpu_safe=true;
+            struct tdfx3d_experiment *old=s->device;
+            old->guard_offset=4096;
+            tdfx3d_owner_reset_complete(&owner_engine,true);
+            assert(!s->backend->recover_service(s,s->device) && m.writes==before && s->queued==1);
+            old->guard_offset=0;
+            tdfx3d_owner_reset_complete(&owner_engine,true);
+            owner_engine.reset_epoch++;
+            assert(!s->backend->recover_service(s,s->device) && m.writes==before && s->queued==1);
+            owner_engine.reset_epoch--;
+            s->generation=41;
+            assert(!s->backend->recover_service(s,s->device) && m.writes==before && s->queued==1);
+            s->generation=42;
+            s->drm_users=1;
+            assert(s->backend->recover_service(s,s->device)==-EBUSY && m.writes==before);
+            s->drm_users=0; deny_pin=true;
+            assert(s->backend->recover_service(s,s->device)==-EBUSY && m.writes==before);
+            deny_pin=false;
+            if (strstr(scenario,"reset-restore")) {
+                m.dead=true;
+                assert(s->backend->recover_service(s,s->device)==-EIO && s->quarantined && s->queued==1);
+                assert(owner_marker && revokes==qualification_revokes && !pins && !owner_engine.cpu_safe && m.writes==before);
+                /* Fixture teardown only: an independent external idle proof
+                 * retires retained memory; no fresh admission is attempted. */
+                m.dead=false; owner_engine.cpu_safe=true;
+                assert(!render3d_reset_retire(s) && !tdfx3d_owner_stop(&owner_engine));
+                assert(!live_allocs && owner_marker && revokes==qualification_revokes+want_claims);
+                free(q); free(s); puts("PASS failed 3D baseline restore retains jobs/claims/marker and closes admission"); return 0;
+            }
+            assert(!s->backend->recover_service(s,s->device));
+            assert(!s->backend && !s->quarantined && !s->queued && !s->ram_bytes && !owner_marker &&
+                s->next_handle==next && s->sequence==sequence && revokes==qualification_revokes+want_claims && !pins);
+            assert(m.writes>before && !live_allocs && m.locks==m.unlocks);
+            /* New Q1-Q4, same mode, fresh lease generations and marker. */
+            assert(tdfx3d_backend()->admission_pending(42) && !tdfx3d_backend()->admission_pending(41));
+            bgqual_drain(tdfx3d_desktop_presented,42);
+            assert(!tdfx3d_backend()->admission_pending(42));
+            assert(!tdfx3d_owner_attach(s,&host,42));
+            s->next_handle=next; s->sequence=sequence; /* native_refresh preserves these */
+            uint32_t fresh;
+            assert(!render3d_create_context(s,1,R3D_HARDWARE_REQUIRED,&fresh) && fresh>target);
+            assert(render3d_submit(s,1,context,q,sizeof(*q),&old_fence)==-ENOENT);
+            assert(!render3d_create_resource(s,1,fresh,h3 ? R3D_COLOR565 : R3D_COLOR,16,16,0,0,&q->target));
+            assert(!render3d_submit(s,1,fresh,q,sizeof(*q),&old_fence));
+            assert(render3d_step(s)>0 && !s->quarantined);
+            assert(!render3d_close(s) && !tdfx3d_owner_stop(&owner_engine));
+            assert(!live_allocs && !pins && !owner_marker && revokes==qualification_revokes+3*want_claims && bgqual_reaps==2);
+            free(q); free(s);
+            puts("PASS reset retires queued work/handles and freshly qualifies/draws at unchanged mode"); return 0;
+        }
+        if (!strcmp(scenario,"h5-reset")) {
+            uint32_t context;
+            assert(!render3d_create_context(s,1,R3D_HARDWARE_REQUIRED,&context));
+            unsigned before=m.writes;
+            owner_engine.cpu_safe=false;
+            tdfx3d_owner_reset(&owner_engine);
+            assert(!s->admission && s->quarantined && s->faulted && s->contexts[0].failure==-EIO);
+            render3d_backend_caps(s,&caps); assert(!caps.features);
+            assert(m.writes==before && revokes==qualification_revokes && owner_marker);
+            assert(tdfx3d_owner_attach(s,&host,42)==-ENODEV);
+            /* Failed reset cannot retire a writer. Successful raw reset
+             * proof is supplied by the production-driver fixture. */
+            assert(tdfx3d_owner_stop(&owner_engine)==-EIO && revokes==qualification_revokes);
+            owner_engine.cpu_safe=true;
+            assert(!tdfx3d_owner_stop(&owner_engine) && revokes==qualification_revokes+want_claims);
+            assert(!live_allocs && !pins && owner_marker);
+            free(s); puts("PASS reset invalidates all native/DRM users before reuse; unproved claims retained"); return 0;
+        }
         if (strstr(scenario,"2dloss")) {
             owner_engine.active=false; owner_engine.quarantined=true;
             render3d_backend_caps(s,&caps); assert(!caps.features);

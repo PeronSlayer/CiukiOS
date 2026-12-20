@@ -83,7 +83,9 @@ int cm_voodoo_glide_relay_state(void);
  * Voodoo2\Glide", then "Software\3Dfx Interactive\Voodoo2" (the Voodoo2
  * control panel's keys, through io.registry). The returned text lives in
  * one static buffer until the next call, as upstream's regKeyBuf. The
- * voodoo2.ini [CFG] fallback that follows upstream is not read. */
+ * original non-Linux INI fallback follows (VOODOO2_FILE/PATH, voodoo2.ini
+ * [VOODOO2]). SST-1 uses the process environment then VOODOO_FILE/PATH,
+ * voodoo.ini [CFG], without Voodoo2 registry settings. */
 const char *cm_voodoo_glide_getenv(const char *name);
 /* fx-voodoo12 round 5 (point 4), Voodoo Graphics builds only (init_sst1.c):
  * the SET lines of %WINDIR%\GLIDEENV.BAT, the file of the board's Display

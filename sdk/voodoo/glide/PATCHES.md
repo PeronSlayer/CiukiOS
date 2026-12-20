@@ -1,5 +1,15 @@
 # Glide3x and Glide2x sst1/cvg — changes to upstream (fx-voodoo12 rounds 2-4)
 
+Continuation 11 compiles both complete original non-Linux parser variants
+and the complete DAC interpreter/search through
+[`third_party/glide3x/ciuki/PATCHES.md`](../../../third_party/glide3x/ciuki/PATCHES.md).
+The recipe adds `ini.c` to all four clients; it supplies the file setting
+fallback after the process environment/CVG registry. For original SST-1
+units only, `environment_sst1.h` redirects `getenv` after the CRT's real
+declaration, preserving PE import/calling conventions. The source seam
+patches below and all original bytes remain unchanged. Production custom
+DAC bring-up remains an explicit integration gap, not a successful stub.
+
 Source: sezero/glide commit `2f226f0f9225ce8ee83e6a4a7042981e719d19ee`, vendored byte for byte in
 `third_party/glide3x` (hashes in `third_party/glide3x/SHA256SUMS`, provenance in
 `third_party/glide3x/UPSTREAM.json`). No vendored byte differs from upstream.
@@ -44,6 +54,17 @@ the LFB window hooks are the route for the one store path that does not use the 
 paths" below).
 
 ## Store paths of Glide3x sst1/cvg and how each is routed
+
+Continuation 12: files with original custom DAC programs retain their
+immutable source text in the client cache. Before board detection or OPEN,
+the actual glue sends the private copied QUERY_INI/OPEN_INI record. The
+kernel parses it independently and executes the original complete DAC
+transactions (`third_party/glide3x/ciuki/PATCHES.md`). Ordinary files
+containing only settings keep the established QUERY/OPEN path. This adds
+no new hunk to the original client sources and no process MMIO mapping.
+The front/capability probe still detects through ordinary QUERY before
+the per-chip client loads; a DAC that requires the custom program even
+for detection still needs that selection path connected.
 
 | Path (upstream) | sst1 | cvg | Route |
 | --- | --- | --- | --- |

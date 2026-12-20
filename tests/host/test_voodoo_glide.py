@@ -265,13 +265,14 @@ class VoodooGlide(unittest.TestCase):
             for c in chips:
                 chip_names |= set(table(images[c], 'exports'))
             self.assertEqual(names, chip_names, front)
-            # each stub returns with its own stack size
+            # missing-export thunks call the terminal loader error; no API return
             dis = _run(['llvm-objdump', '-d', '--no-show-raw-insn', str(images[front])]).stdout
             for n in api[front]:
                 body = dis.split('<%s>:' % n, 1)[1].split('\n\n', 1)[0]
-                size = int(n.rsplit('@', 1)[1])
                 self.assertIn('jmpl', body)
-                self.assertIn(('retl\t$0x%x' % size) if size else 'retl', body)
+                self.assertIn('calll', body)
+                self.assertIn('ud2', body)
+                self.assertNotIn('retl', body)
         sys.stderr.write('  glide DLLs: %s\n' % ', '.join('%s %d exports' % (Path(i).name, len(table(i, 'exports')))
                                                        for i in images.values()))
 

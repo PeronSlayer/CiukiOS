@@ -15,11 +15,12 @@ table (`MaxClocks`, Voodoo3 2000/3000 by subsystem id).
 
 Compiled: `tdfx_drv_la_SOURCES` of `upstream/src/Makefile.am` in its order
 without the `if DRI` sources: `tdfx_accel.c tdfx_dga.c tdfx_driver.c
-tdfx_hwcurs.c tdfx_io.c tdfx_priv.c tdfx_sli.c tdfx_video.c`. Seven are
+tdfx_hwcurs.c tdfx_io.c tdfx_priv.c tdfx_sli.c tdfx_video.c`. Six are
 compiled as they are; `tdfx_driver.c` is compiled from its generated view
 `ciuki/gen/tdfx_driver.c`, which only **inserts** lines (items 4 and 5; the
 host gate checks that every upstream line is present, in order). Not
-compiled: `tdfx_dri.c` (no X DRI extension, item 1).
+compiled: `tdfx_dri.c` (no X DRI extension, item 1). `tdfx_priv.c` uses the
+generated reset-delay adapter described in item 12 below.
 
 | # | Adaptation | Where | Reason |
 | --- | --- | --- | --- |
@@ -46,3 +47,58 @@ key; the DAC table is read with index read-back loops at ScreenInit; the
 EnterVT, `TDFXShutdownFifo` at LeaveVT); every screen-to-screen copy syncs
 the engine first (`TDFXSubsequentScreenToScreenCopy`); `FLUSH_WCB()` reads
 port 80h when the FIFO wraps.
+
+## 12. Original ResetFifo primitive (fx-tdfxops)
+
+`ciuki/gen/tdfx_priv.c` retains the complete upstream `TDFXResetFifo`
+register sequence and `InstallFifo` call. Its two `gettimeofday` busy loops
+become `ciuki_tdfx_reset_wait`: at least two seconds per reset assertion,
+one-millisecond platform delay slices, a finite slice cap and rejection of
+a reversed clock. A failed delay returns while the fault/resources remain
+retained. A wrapper exposes the original static routine to the port.
+
+`tdfx_port_reset_fifo` requires the existing serialized owner. It saves
+readable 2D context, invokes that original routine, syncs its newly installed
+FIFO, requires three *raw platform* idle observations with empty FIFO, then
+restores the readable registers with PCI-room checks and readback. It never
+replays a command register, changes a mode or infers completion from xddx's
+synthetic timeout answers. Success clears the port fault; failure retains it.
+All 3D users must be invalidated by the caller before reuse. The production
+driver now invokes this primitive after a bounded 2D/FIFO failure, invalidates
+the old 3D service and advances its reset epoch first. The FIFO-loan checkpoint
+(`tdfx_port_engine_context`, `tdfx_port_reset_fifo_to`) restores the desktop's
+Y origin and readable context after a client failure. `TDFXInitFifo` restores
+the upstream FIFO sync dispatch after a loan (ResetFifo's internal
+InstallFifo alone does not). Failed operations keep their errors and damage;
+the presenter acknowledges only a completed reset for subsequent batches.
+Failed reset or rollback retains the fault and leases. No new upstream bytes
+or generated view are introduced by this binding.
+
+The recipe also links the original Glide VSA-100 board routines from
+`third_party/glide3x/ciuki/`; their separate licence, provenance and changes
+are recorded there. They are not reclassified as X.Org MIT source.
+
+## 13. Offscreen multi-chip platform binding
+
+The operational 2D DDX remains the single desktop owner. The kernel lends
+its FIFO under the presenter, initializes offscreen slaves through the
+complete original Glide `initSlave`, delivers independent verified per-die
+streams through the existing all-die DDX FIFO protocol, and resolves both
+present paths back into the leased desktop. No upstream DDX source or
+generated DDX view changes for this continuation. Glide's source identity,
+private exports, adaptations and licence remain in its own PATCHES/UPSTREAM
+records. The original DDX reset still recovers the master; abandoned slaves
+use original Glide reset and require raw idle/state readback before fresh
+service admission. Neither interrupted draws nor old contexts are replayed.
+
+## 14. Production offscreen FSAA platform binding
+
+No original or generated DDX source changes. The existing original Napalm
+AA-plan/sample-read/format-pack functions are bound through the kernel engine
+record to Mesa's checked offscreen owner. The master keeps its DDX mode and
+scanout. One-chip VSA-100 now supplies the same reversible snapshot as paired
+boards, using its existing master resources without a slave BAR relocation.
+Verified physical streams select independent primary/secondary attachments;
+all participating FIFOs must finish before the original desktop state returns.
+Failures retain the existing writer/claim/recovery policy. See continuation 9
+in `docs/design/tdfx-ddx-port.md` and `build/codex/tdfxops-report.md`.

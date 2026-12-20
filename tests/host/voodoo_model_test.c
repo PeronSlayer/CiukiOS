@@ -465,6 +465,48 @@ static void scenario_lfb(int cvg)
     fbi(VR_LFBMODE, 0u | LFB_BACK | LFB_PIPE);
     lfb16(3, 470, 0x001fu);
     CHECK(px(1, 3, 9) == 0x001fu);
+    /* 10. Manufacturer LFB alpha routing: explicit alpha beats zaColor
+     * and stale triangle startA. RGB565 instead takes zaColor alpha. */
+    fbi(VR_FBZMODE, fbz);
+    fbi(VR_CHROMARANGE, 0);
+    fbi(VR_FOGMODE, FOG_ON | FOG_ALPHA);
+    fbi(VR_ZACOLOR, 0xc400ffffu);
+    freg(VR_A, 250.0f);
+    fbi(VR_LFBMODE, 5u | LFB_BACK | LFB_PIPE);
+    const unsigned alphas[] = {0, 64, 127, 255};
+    for (unsigned i=0; i<4; i++) {
+        lfb32(i,10,(alphas[i] << 24) | 40u << 16 | 80u << 8 | 120u);
+        CHECK(px(1,i,10) == fogged(C,F,FOG_ON,alphas[i]));
+    }
+    fbi(VR_LFBMODE, LFB_BACK | LFB_PIPE);
+    for (unsigned i=0; i<4; i++) {
+        fbi(VR_ZACOLOR, alphas[i] << 24 | 0xffffu);
+        lfb16(i,11,c565);
+        CHECK(px(1,i,11) == fogged(widened,F,FOG_ON,alphas[i]));
+    }
+    /* ARGB1555 bit replication, with and without explicit per-pixel Z. */
+    uint32_t c555 = 5u << 10 | 10u << 5 | 15u;
+    int32_t widened555[3] = {w5(5),w5(10),w5(15)};
+    for (unsigned z=0; z<2; z++) {
+        fbi(VR_LFBMODE, (z ? 14u : 2u) | LFB_BACK | LFB_PIPE);
+        for (unsigned a=0; a<2; a++) {
+            uint32_t value = c555 | (a << 15);
+            if (z) lfb32(a,12+z,0x24680000u | value);
+            else lfb16(a,12+z,value);
+            CHECK(px(1,a,12+z) == fogged(widened555,F,FOG_ON,a ? 255 : 0));
+        }
+    }
+    /* 11. Integer W is zero even when fractional W, stored depth and
+     * WSELECT differ. Table fog above still observes those fractions. */
+    if (cvg) for (unsigned select=0; select<2; select++) {
+        fbi(VR_FOGMODE, FOG_ON | FOG_ALPHA | FOG_Z);
+        fbi(VR_ZACOLOR, 0xff00f123u);
+        fbi(VR_LFBMODE, 12u | LFB_BACK | LFB_PIPE | (select << 14));
+        for (unsigned z=0; z<2; z++) {
+            lfb32(z,14+select,(z ? 0xffff0000u : 0u) | c565);
+            CHECK(px(1,z,14+select) == fogged(widened,F,FOG_ON,0));
+        }
+    }
     CHECK(m.unmodelled == 0 && m.lfb_pipeline > 0);
     vm_free(&m);
 }

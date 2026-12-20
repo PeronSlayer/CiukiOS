@@ -36,4 +36,9 @@ uint32_t cm_voodoo_glide_status(void);
  * output, 0 when it released it. */
 extern uint32_t cm_voodoo_glide_sessions;
 int cm_voodoo_glide_relay_wanted(void);
+/* Original INI fallback after process environment and (CVG) registry.
+ * Reset after the last user of a binding retires. */
+const char *cm_voodoo_ini_get(const char *name);
+void cm_voodoo_ini_reset(void);
+const char *cm_voodoo_ini_configuration(uint32_t *bytes);
 #endif

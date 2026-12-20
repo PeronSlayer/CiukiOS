@@ -1605,5 +1605,8 @@
     "generated_patch": "sdk/mesa/drivers/radeon/patches/0007-r100-gem-texture-factor.patch",
     "adaptation": "Emit existing TEX_PP_TFACTOR after TXCBLEND/TXABLEND in the complete GEM emitter; packet length, reservation and three kernel-mm atom checkers count that one added word. Apply after state-size patch 0006; DRI1 and R200 emitters unchanged.",
     "evidence": "Connected original Mesa GL_BLEND/GL_COMBINE texture constants, all units, 16/32-bit visuals; exact commands in build/codex/radeonops-report.md. Pinned bytes and hashes unchanged."
+  },
+  "local_modifications": {
+    "fx-tdfxops-read-buffer": "src/mesa/drivers/dri/tdfx/tdfx_state.c: independent read-buffer selection; tdfx_span.c: colour span locks follow the actual renderbuffer and its pitch. Whole driver retained; original hashes remain in files/TDFX-SHA256SUMS. See TDFX-PATCHES.md."
   }
 }

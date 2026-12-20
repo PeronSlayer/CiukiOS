@@ -15,7 +15,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 TDFX = ROOT / 'src/kernel/drivers/video/tdfx'
-SCENARIOS = ('concurrent', 'refused', 'fault', 'transport')
+SCENARIOS = ('concurrent', 'refused', 'fault', 'transport', 'reset_epoch')
 
 
 class TdfxMesaPlatform(unittest.TestCase):
@@ -38,6 +38,24 @@ class TdfxMesaPlatform(unittest.TestCase):
                 done = subprocess.run([str(self.binary), name], capture_output=True, text=True, timeout=300)
                 self.assertEqual(done.returncode, 0, done.stderr[-3000:])
                 self.assertIn(f'tdfx mesa platform {name}: PASS', done.stderr)
+
+    def test_fifo_wait_bounds(self):
+        binary = Path(self.temp.name) / 'fifo-bounds'
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-Wno-unused-function', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-fno-omit-frame-pointer', '-I', str(ROOT), '-I', str(ROOT / 'tests/host'),
+                        str(ROOT / 'tests/host/tdfx_fifo_bounds_test.c'), str(TDFX / 'mesa_transport.c'),
+                        '-o', str(binary)], check=True)
+        subprocess.run([str(binary)], check=True, timeout=30)
+
+    def test_fifo_group(self):
+        binary = Path(self.temp.name) / 'fifo-group'
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-Wno-unused-function', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-fno-omit-frame-pointer', '-I', str(ROOT), '-I', str(ROOT / 'tests/host'),
+                        str(ROOT / 'tests/host/tdfx_fifo_group_test.c'), str(TDFX / 'mesa_transport.c'),
+                        '-o', str(binary)], check=True)
+        subprocess.run([str(binary)], check=True, timeout=60)
 
 
 if __name__ == '__main__':

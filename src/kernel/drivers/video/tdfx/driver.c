@@ -13,9 +13,10 @@
  * 3D: the Mesa 7.11.2 tdfx driver over the Linux tdfx DRM module and the
  * f7-28 owner (tdfx3d_owner.c, mesa_platform.c) borrow the DDX's command
  * FIFO through engine.fifo_release/fifo_reclaim.
- * fx-tdfxall: a Voodoo5 board (two or four VSA-100 dies) is driven on its
- * master die only, as the DDX and Glide's DRI build drive it, after a
- * read-only proof that no die is in an SLI/AA configuration (topology). */
+ * fx-tdfxops: the board binding reserves and relocates slave decodes through
+ * Glide's original mapSlavePhysical, with assignment rollback on stop.
+ * Mesa's virtual DRI screen submits to independently owned dies and resolves
+ * their split scanlines without changing the desktop's mode. */
 #include "../pixel_diagnostic.h"
 #include "../accel_recovery.h"
 #include <ciuki/kernel.h>
@@ -39,13 +40,15 @@
 #include "registers.h"
 #include "../resident_heap.h"
 static struct resident_heap resident;
+#include "../../../../../third_party/glide3x/ciuki/napalm.h"
 
 static const struct render3d_family render_family = {
     .status=R3D_UNQUALIFIED, .potential_units=2, .potential_texture_size=2048,
     .backend=tdfx3d_backend
 };
 
-enum { C_REGS, C_IO, C_COLOUR, C_MONO, C_TOP, C_VGA, NCLAIMS };
+enum { C_REGS, C_IO, C_COLOUR, C_MONO, C_TOP, C_VGA, C_SLAVE1, C_SLAVE2, C_SLAVE3,
+       C_SLAVE_FB, C_SLAVE_FB2, C_SLAVE_FB3, NCLAIMS };
 #define IO_BYTES 256u
 #define VGA_BYTES 0x10000u
 #define TDFXIOMAPSIZE 0x2000000u /* tdfxdefs.h: the register mapping TDFXMapMem asks for */
@@ -56,11 +59,17 @@ static struct xddx_pci xpci;
 static struct tdfx_layout layout;
 static const struct pci_func *adopted;
 static uint32_t vram;
-static int claims[NCLAIMS] = {-1, -1, -1, -1, -1, -1};
+static int claims[NCLAIMS] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
 static gen_t generations[NCLAIMS];
 static void *windows[NCLAIMS];          /* reserved once: stable addresses */
 static volatile uint8_t *mapped[NCLAIMS];
-static const uint32_t window_bytes[NCLAIMS] = {TDFX_MMIO_BYTES, 0, 0, 0, TDFX_PORT_TOP_BYTES, VGA_BYTES};
+static uint32_t window_bytes[NCLAIMS] = {TDFX_MMIO_BYTES, 0, 0, 0, TDFX_PORT_TOP_BYTES, VGA_BYTES,
+    TDFX_MMIO_BYTES + 4096u, TDFX_MMIO_BYTES + 4096u, TDFX_MMIO_BYTES + 4096u,
+    32u << 20, 32u << 20, 32u << 20};
+static int board_release(void);
+static int board_idle(struct tdfx_engine *);
+static int board_sli_begin(struct tdfx_engine *);
+static int board_sli_end(struct tdfx_engine *);
 static bool acquired, vga_window, authorized, blocked;
 static struct vfs *render_vfs;
 static struct vfs_table *marker_table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h) */
@@ -75,6 +84,7 @@ static const struct display_match matches[] = {
 /* ---- hardware access (host tests substitute the chip model) ---- */
 #ifdef TDFX_HOST
 extern uint32_t tdfx_host_config(const struct pci_func *, unsigned);
+extern int tdfx_host_config_write(const struct pci_func *, unsigned, uint32_t);
 extern uint32_t tdfx_host_mmio_read(uint32_t, unsigned);
 extern void tdfx_host_mmio_write(uint32_t, unsigned, uint32_t);
 extern uint32_t tdfx_host_port_in(uint16_t, unsigned);
@@ -83,6 +93,7 @@ extern uint64_t tdfx_host_now(void);
 extern void tdfx_host_delay(unsigned);
 extern const volatile uint8_t *tdfx_host_bios(void);
 #define pci_config tdfx_host_config
+#define pci_store tdfx_host_config_write
 static uint32_t mmio_read(uint32_t offset, unsigned width) { return mapped[C_REGS] ? tdfx_host_mmio_read(offset, width) : UINT32_MAX; }
 static void mmio_write(uint32_t offset, unsigned width, uint32_t value) { if (mapped[C_REGS]) tdfx_host_mmio_write(offset, width, value); }
 #define port_read tdfx_host_port_in
@@ -98,6 +109,22 @@ static uint32_t pci_config(const struct pci_func *p, unsigned offset)
     uint32_t value = inl(0xcfc);
     irq_restore(f);
     return value;
+}
+static int pci_store(const struct pci_func *p, unsigned offset, uint32_t value)
+{
+    uint32_t f = irq_save();
+    outl(0xcf8, 0x80000000u | ((uint32_t)p->bus << 16) | ((uint32_t)p->dev << 11) |
+         ((uint32_t)p->fn << 8) | offset);
+    /* COMMAND shares its dword with W1C STATUS. Never acknowledge STATUS
+     * as a side effect of moving the slave's decode. */
+    if (offset == 4) cpu_outw(0xcfc, (uint16_t)value);
+    else outl(0xcfc, value);
+    irq_restore(f);
+    /* BAR type bits and cfgInitEnable's low FabID byte are read-only.
+     * Upstream writes an address/control word, without reproducing them. */
+    uint32_t mask = offset == 4 ? 0xffffu : offset == 0x40 ? 0x7fffff00u :
+        (offset == 0x10 || offset == 0x14) ? ~15u : offset == 0x18 ? ~3u : UINT32_MAX;
+    return (pci_config(p, offset) & mask) == (value & mask) ? 0 : -EIO;
 }
 static uint32_t mmio_read(uint32_t offset, unsigned width)
 {
@@ -147,6 +174,9 @@ static bool lease_idle(int handle, gen_t generation)
 }
 static int release(void)
 {
+    /* BAR/decode rollback needs the still-owned register mappings. */
+    int rollback = board_release();
+    if (rollback) return rollback;
     int e = 0;
     for (unsigned i = 0; i < NCLAIMS; i++) {
         if (mapped[i]) vmm_revoke_mmio((void *)mapped[i], window_bytes[i]);
@@ -430,6 +460,215 @@ static bool topology(const struct pci_func *p, struct topology *t)
     return true;
 }
 
+/* Upstream mapSlavePhysical's resource transaction. Slaves share one BAR1
+ * decode and the master's I/O block, but each has its own BAR0. No second
+ * display owner or client is allowed to perform these configuration writes. */
+static const unsigned board_config[] = {4, 0x10, 0x14, 0x18, 0x40, 0x48,
+    0x80, 0x84, 0x88, 0x8c, 0x90, 0x94, 0xac};
+static struct {
+    uint32_t saved[4][ARRAY_SIZE(board_config)];
+    struct tdfx_napalm_state state;
+    unsigned chips;
+    bool active, reserved, dirty;
+} board_binding;
+static struct pci_func board_function(unsigned chip)
+{
+    struct pci_func f = *adopted;
+    f.fn = (uint8_t)chip;
+    return f;
+}
+static int board_config_read(void *ctx, unsigned chip, unsigned offset, uint32_t *out)
+{
+    (void)ctx;
+    if (!board_binding.active || chip >= board_binding.chips) return -EACCES;
+    struct pci_func f = board_function(chip);
+    *out = pci_config(&f, offset);
+    return *out == UINT32_MAX ? -EIO : 0;
+}
+static int board_config_write(void *ctx, unsigned chip, unsigned offset, uint32_t value)
+{
+    (void)ctx;
+    if (!board_binding.active || !board_binding.reserved || chip >= board_binding.chips) return -EACCES;
+    bool allowed = false;
+    for (unsigned i = 0; i < ARRAY_SIZE(board_config); i++) if (offset == board_config[i]) allowed = true;
+    if (!allowed) return -EACCES;
+    struct pci_func f = board_function(chip);
+    board_binding.dirty = true; /* even a failed write may have reached PCI */
+    return pci_store(&f, offset, value);
+}
+static int board_read(void *ctx, unsigned chip, unsigned offset, uint32_t *out)
+{
+    (void)ctx;
+    if (!board_binding.reserved || chip >= board_binding.chips || offset >= TDFX_MMIO_BYTES + (chip ? 4096u : 0) ||
+        (offset & 3u)) return -EACCES;
+    if (!chip) *out = mmio_read(offset, 32);
+    else {
+        volatile uint8_t *p = mapped[C_SLAVE1 + chip-1];
+        if (!p) return -EIO;
+        *out = *(volatile uint32_t *)(p + offset);
+    }
+    if (*out != UINT32_MAX) return 0;
+    if (offset == 0x200214u) {
+        uint32_t status = chip ? *(volatile uint32_t *)mapped[C_SLAVE1+chip-1] : mmio_read(0, 32);
+        if (status != UINT32_MAX) return 0; /* SST_CHIP_MASK_ALL_CHIPS */
+    }
+    return -EIO;
+}
+static int board_write(void *ctx, unsigned chip, unsigned offset, uint32_t value)
+{
+    (void)ctx;
+    if (!board_binding.reserved || chip >= board_binding.chips || offset >= TDFX_MMIO_BYTES + (chip ? 4096u : 0) ||
+        (offset & 3u)) return -EACCES;
+    if (!chip) mmio_write(offset, 32, value);
+    else {
+        volatile uint8_t *p = mapped[C_SLAVE1 + chip-1];
+        if (!p) return -EIO;
+        *(volatile uint32_t *)(p + offset) = value;
+    }
+    return 0;
+}
+static int board_port_read(void *ctx, unsigned chip, unsigned offset, unsigned width, uint32_t *out)
+{
+    (void)ctx;
+    if (!board_binding.reserved || chip >= board_binding.chips || width != 8 || offset >= IO_BYTES) return -EACCES;
+    *out = port_read((uint16_t)(xpci.bar[2] + offset), width);
+    return 0;
+}
+static int board_port_write(void *ctx, unsigned chip, unsigned offset, unsigned width, uint32_t value)
+{
+    (void)ctx;
+    if (!board_binding.reserved || chip >= board_binding.chips || (width != 8 && width != 16) ||
+        offset > IO_BYTES - width/8) return -EACCES;
+    /* The upstream VGA routines use indexed 16-bit writes. The existing
+     * service's byte access preserves both parts on every target. */
+    port_write((uint16_t)(xpci.bar[2] + offset), 8, value & 255u);
+    if (width == 16) port_write((uint16_t)(xpci.bar[2] + offset + 1), 8, value >> 8);
+    return 0;
+}
+static int board_reserve(void *ctx, unsigned chips, uint32_t regs, uint32_t fb, uint32_t slave_fb, uint32_t io_base)
+{
+    (void)ctx;
+    uint32_t bytes = slave_fb - fb;
+    if (!acquired || chips != board_binding.chips || regs != xpci.bar0 || fb != xpci.bar[1] ||
+        io_base != xpci.bar[2] || !bytes || slave_fb <= fb || !extent(slave_fb, bytes)) return -EACCES;
+    if (bytes < vram || vram > (32u << 20)) return -EACCES;
+    int e = 0;
+    for (unsigned i = 1; !e && i < chips; i++) {
+        uint64_t base = (uint64_t)slave_fb + (uint64_t)(i-1)*bytes;
+        if (base > UINT32_MAX || !extent((uint32_t)base, bytes)) return -EACCES;
+        e = claim(C_SLAVE_FB + i-1, RES_MMIO, (uint32_t)base, bytes);
+        window_bytes[C_SLAVE_FB + i-1] = vram;
+        if (!e) e = window(C_SLAVE_FB + i-1, (uint32_t)base);
+    }
+    for (unsigned i = 1; !e && i < chips; i++) {
+        uint64_t base = (uint64_t)regs + (uint64_t)i * TDFXIOMAPSIZE;
+        unsigned slot = C_SLAVE1 + i-1;
+        if (base > UINT32_MAX || !extent((uint32_t)base, TDFXIOMAPSIZE)) return -EACCES;
+        e = claim(slot, RES_MMIO, (uint32_t)base, TDFXIOMAPSIZE);
+        if (!e) e = window(slot, (uint32_t)base);
+    }
+    if (!e) board_binding.reserved = true;
+    return e;
+}
+static uint64_t board_now(void *ctx) { (void)ctx; return clock_us(); }
+static const struct tdfx_napalm_io board_io = {0, board_config_read, board_config_write, board_read, board_write,
+    board_port_read, board_port_write, board_reserve, board_now};
+static int board_idle(struct tdfx_engine *e)
+{
+    if (e != &engine) return -EACCES;
+    if (!board_binding.active) return e->dies < 2 ? 0 : -EACCES;
+    if (!board_binding.active || !board_binding.reserved || board_binding.chips != e->dies) return -EACCES;
+    return tdfx_port_napalm_idle(&board_io, board_binding.chips);
+}
+static int board_acquire(void)
+{
+    if (board.dies < 2 && !napalm(adopted->device)) return 0;
+    board_binding.chips = board.dies;
+    for (unsigned chip = 0; chip < board.dies; chip++) {
+        struct pci_func f = board_function(chip);
+        for (unsigned i = 0; i < ARRAY_SIZE(board_config); i++) {
+            uint32_t v = pci_config(&f, board_config[i]);
+            if (v == UINT32_MAX) return -EIO;
+            board_binding.saved[chip][i] = v;
+        }
+    }
+    board_binding.active = true;
+    int e = 0;
+    if (board.dies > 1) e = tdfx_port_napalm_map(&board_io, board.dies);
+    else board_binding.reserved = true; /* existing master claims, no decode relocation */
+    /* Glide's bare-Linux map gives all slaves one CPU aperture. The
+     * kernel owns independent rings, so give each slave a disjoint decode
+     * reserved above, before any command or CPU access. */
+    uint32_t slave = 0, stride = 0;
+    if (!e && board.dies > 1) {
+        const struct resource *r = registry_get((unsigned)claims[C_SLAVE_FB]);
+        slave = (uint32_t)r->start; stride = (uint32_t)(r->end-r->start);
+    }
+    for (unsigned chip = 1; !e && chip < board.dies; chip++)
+        e = board_config_write(0, chip, 0x14, slave + (chip-1)*stride);
+    if (!e) {
+        engine.board_io = &board_io;
+        engine.sli_begin = board_sli_begin;
+        engine.sli_end = board_sli_end;
+        engine.sli_idle = board_idle;
+        engine.sli_masks = tdfx_port_napalm_masks;
+        engine.sli_gather = tdfx_port_napalm_gather;
+        engine.sli_pack = tdfx_port_napalm_pack;
+        engine.aa_plan = tdfx_port_napalm_aa_plan;
+        engine.aa_gather = tdfx_port_napalm_gather_samples;
+        for (unsigned chip = 1; chip < board.dies; chip++) engine.die_vram[chip] = mapped[C_SLAVE_FB + chip-1];
+    }
+    return e;
+}
+static int board_sli_begin(struct tdfx_engine *e)
+{
+    if (e != &engine || !board_binding.reserved || board_binding.state.valid) return -EACCES;
+    bool restored;
+    int error = tdfx_port_napalm_offscreen_begin(&board_io, e->dies, &board_binding.state, &restored);
+    if (error && !restored) e->cpu_safe = false;
+    return error;
+}
+static int board_sli_end(struct tdfx_engine *e)
+{
+    if (e != &engine || !board_binding.state.valid) return -EACCES;
+    bool restored;
+    return tdfx_port_napalm_end(&board_io, &board_binding.state, &restored);
+}
+static int board_release(void)
+{
+    if (!board_binding.active) return 0;
+    if (board_binding.dirty) {
+        /* Prove every die and both command FIFOs before moving any decode.
+         * A completed master does not retire a slave's outstanding writer. */
+        int idle = tdfx_port_napalm_idle(&board_io, board_binding.chips);
+        if (idle) { engine.cpu_safe = false; return idle; }
+        if (board_binding.state.valid && board_sli_end(&engine)) { engine.cpu_safe = false; return -EIO; }
+        /* Move slaves with I/O and memory decode disabled. The master never
+         * moves its BARs, so its scanout and the live frame alias stay put. */
+        for (unsigned chip = board_binding.chips; chip-- > 0;) {
+            struct pci_func f = board_function(chip);
+            const uint32_t *s = board_binding.saved[chip];
+            if (chip && pci_store(&f, 4, s[0] & ~3u)) goto failed;
+            if (pci_store(&f, 0x40, s[4] | 0x700u)) goto failed;
+            if (chip) for (unsigned i = 1; i < 4; i++)
+                if (pci_store(&f, board_config[i], s[i])) goto failed;
+            for (unsigned i = 6; i < ARRAY_SIZE(board_config); i++)
+                if (pci_store(&f, board_config[i], s[i])) goto failed;
+            if (pci_store(&f, 0x48, s[5]) || pci_store(&f, 0x40, s[4]) || pci_store(&f, 4, s[0])) goto failed;
+        }
+    }
+    board_binding.active = board_binding.dirty = board_binding.reserved = false;
+    engine.board_io = 0; engine.sli_begin = engine.sli_end = 0; engine.sli_masks = 0;
+    engine.sli_idle = 0; engine.aa_plan = 0; engine.aa_gather = 0;
+    for (unsigned chip = 0; chip < 4; chip++) engine.die_vram[chip] = 0;
+    return 0;
+failed:
+    /* A failed store may already have changed decode/snooping. Retained
+     * claims alone do not make a CPU alias safe. */
+    engine.cpu_safe = false;
+    return -EIO;
+}
+
 /* display_driver.h companion: a slave die of a Voodoo4/5 board, as
  * TDFXFindChips counts them (same bus/device) and minihwc.c addresses them
  * (functions 1-3). Counting only; probe's topology proof still decides. */
@@ -504,12 +743,56 @@ static int fault(const char *reason)
     engine.reason = reason ? reason : "quarantined";
     return -EIO;
 }
+static bool resetting, reset_pending;
+static unsigned reset_successes, reset_failures;
+/* Presenter held by the failing 2D request or 3D borrower. Original DDX
+ * ResetFifo owns the programming; the platform invalidates consumers and
+ * retains authority until the raw idle and context readback proofs pass. */
+static int reset_engine(void)
+{
+    if (resetting || blocked || !acquired || !ddx.screen) return -EPERM;
+    resetting = true; reset_pending = false;
+    engine.reset_epoch++;
+    engine.cpu_safe = false;
+    tdfx3d_owner_reset(&engine);
+    int e = board_binding.state.valid ? tdfx_port_napalm_reset_slaves(&board_io, engine.dies) : 0;
+    if (!e) e = tdfx_ddx_reset(&ddx);
+    if (!e && board_binding.state.valid) {
+        e = tdfx_ddx_fifo_release(&ddx);
+        if (!e) e = board_sli_end(&engine);
+        if (!e) e = tdfx_ddx_fifo_reclaim(&ddx);
+    }
+    if (e) { reset_failures++; (void)fault("engine_reset_failed"); }
+    else {
+        reset_successes++;
+        engine.cpu_safe = engine.active = true;
+        engine.quarantined = false;
+        engine.reason = "engine_reset_recovered";
+        reset_pending = true;
+    }
+    tdfx3d_owner_reset_complete(&engine, !e);
+    resetting = false;
+    return e;
+}
+static int op_recover_engine(void *ctx)
+{
+    (void)ctx;
+    if (!reset_pending || !engine.active || engine.quarantined || !engine.cpu_safe) return -EIO;
+    reset_pending = false;
+    return 0;
+}
 /* The presenter's quarantine and the 3D owner's charge: no further 2D; the
  * cursor goes away through the DDX while it still answers. An engine that
  * did not prove idle stays CPU-unsafe. */
 void tdfx_engine_quarantine(struct tdfx_engine *e, const char *reason)
 {
     if (e != &engine) return;
+    if (!resetting && engine.active && reason &&
+        (!strncmp(reason, "mesa_fifo_failure", sizeof("mesa_fifo_failure")) ||
+         !strncmp(reason, "3d_fifo_failure", sizeof("3d_fifo_failure")))) {
+        (void)reset_engine();
+        return;
+    }
     (void)fault(reason);
     if (!ddx.port || !ddx.screen) return;
     (void)tdfx_ddx_cursor_show(&ddx, false);
@@ -517,10 +800,14 @@ void tdfx_engine_quarantine(struct tdfx_engine *e, const char *reason)
 }
 static int outcome(int e, const char *what)
 {
-    if (!e) { engine.operations++; return 0; }
+    if (!e) { engine.operations++; reset_pending = false; return 0; }
     if (e == -EOPNOTSUPP || e == -EINVAL) return -EOPNOTSUPP; /* nothing was submitted */
     if (e == -EBUSY) return -EBUSY;                           /* the FIFO is lent to the 3D owner */
-    if (e == -ETIMEDOUT) engine.cpu_safe = false;
+    if (e == -ETIMEDOUT) {
+        engine.cpu_safe = false;
+        (void)reset_engine();
+        return -EIO; /* the interrupted operation's pixels are undefined */
+    }
     return fault(what);
 }
 static bool live(void) { return engine.active && !engine.quarantined; }
@@ -530,7 +817,10 @@ static int op_sync(void *ctx)
     if (!ddx.port || !ddx.screen) return engine.cpu_safe ? 0 : -EIO;
     engine.idle_waits++;
     int e = tdfx_ddx_sync(&ddx);
-    if (e == -ETIMEDOUT) { engine.cpu_safe = false; (void)fault("engine_timeout"); }
+    if (e == -ETIMEDOUT && live()) {
+        engine.cpu_safe = false;
+        (void)reset_engine();
+    }
     return e ? -EIO : 0;
 }
 static int op_fill(void *ctx, const struct fb_rect *r, uint32_t colour)
@@ -622,14 +912,26 @@ static int fifo_release(struct tdfx_engine *e)
 {
     if (e != &engine || !live() || !ddx.screen) return -EIO;
     int x = tdfx_ddx_fifo_release(&ddx);
-    if (x) { if (x == -ETIMEDOUT) engine.cpu_safe = false; (void)fault("fifo_release"); }
+    if (x == -ETIMEDOUT) (void)reset_engine();
+    else if (x) (void)fault("fifo_release");
+    if (!x && board_idle(e)) {
+        e->cpu_safe = false;
+        (void)fault("board_idle");
+        return -EIO;
+    }
     return x ? -EIO : 0;
 }
 static int fifo_reclaim(struct tdfx_engine *e)
 {
     if (e != &engine || !ddx.screen) return -EIO;
+    if (board_idle(e)) {
+        e->cpu_safe = false;
+        (void)fault("board_idle");
+        return -EIO;
+    }
     int x = tdfx_ddx_fifo_reclaim(&ddx);
-    if (x) (void)fault("fifo_reclaim");
+    if (x == -ETIMEDOUT) (void)reset_engine();
+    else if (x) (void)fault("fifo_reclaim");
     return x ? -EIO : 0;
 }
 static int op_stop(void *ctx)
@@ -738,7 +1040,7 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *unus
         .cursor_show = op_cursor_show, .stop = op_stop, .capabilities = op_capabilities, .cpu_ready = op_cpu_ready,
          .set_pause = op_set_pause, .cursor_off = op_cursor_off, .dpms = op_dpms,
         .offscreen=resident_rows,.offscreen_cpu=resident_cpu,.resident_release=resident_release,
-        .flip=flip,.wait_vblank=wait_vblank,.panic_home=scanout_home};
+        .flip=flip,.wait_vblank=wait_vblank,.panic_home=scanout_home, .recover_engine = op_recover_engine};
     int e = tdfx_ddx_start(&ddx, &xpci, f, vram);
     start_log(e, f);
     if (e) {
@@ -757,6 +1059,17 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *unus
         blocked = true;
         if (!engine.quarantined) (void)fault("no_primitive");
         if (engine.cpu_safe && !tdfx_ddx_stop(&ddx)) (void)release();
+        return 0;
+    }
+    e = board_acquire();
+    if (e) {
+        /* A partial PCI transaction is rolled back by release only while
+         * every lease is still ours. Failed rollback keeps the mappings. */
+        /* Stop the master's DDX FIFO before the whole-board idle proof and
+         * assignment rollback. Its empty but enabled ring is still owned. */
+        if (tdfx_ddx_stop(&ddx) || board_release() || release()) {
+            blocked = true; engine.cpu_safe = false; (void)fault("board_rollback_failed");
+        } else { engine.active = false; engine.reason = "board_resources_refused"; }
         return 0;
     }
     resident_heap_init(&resident,f,layout.fifo,4096,"tdfx-resident");
@@ -869,19 +1182,22 @@ static void record(void)
     tdfx3d_boot_diagnostic(&engine, render_vfs);
     static bool recorded;
     static unsigned last_state;
+    static unsigned last_reset_successes, last_reset_failures;
     static const char *last_reason;
     unsigned state = (engine.active ? 1u : 0u) | (engine.quarantined ? 2u : 0u) | (engine.cpu_safe ? 4u : 0u);
     /* fbdev calls this after ordinary presentation too. Report state
      * changes only; serial logging must not dominate every desktop frame. */
-    if (recorded && state == last_state && last_reason == engine.reason) return;
+    if (recorded && state == last_state && last_reason == engine.reason &&
+        last_reset_successes == reset_successes && last_reset_failures == reset_failures) return;
     recorded = true; last_state = state; last_reason = engine.reason;
+    last_reset_successes = reset_successes; last_reset_failures = reset_failures;
     struct tdfx_info info;
     tdfx_port_info(ddx.port, &info);
     klog("[accel] driver=tdfx ready=%u quarantine=%u cpu_ready=%u reason=%s ops=%llu engine_timeouts=%u "
-         "retrace_timeouts=%u fifo_releases=%llu fifo_reclaims=%llu kept=%u dropped_ports=%u",
+         "retrace_timeouts=%u fifo_releases=%llu fifo_reclaims=%llu kept=%u dropped_ports=%u resets=%u reset_failures=%u",
          engine.active && !engine.quarantined, engine.quarantined, engine.cpu_safe, engine.reason, engine.operations,
          info.engine_timeouts, info.retrace_timeouts, info.fifo_releases, info.fifo_reclaims,
-         (unsigned)info.scanout_kept, dropped_ports);
+         (unsigned)info.scanout_kept, dropped_ports, reset_successes, reset_failures);
 }
 static void quarantine(const char *why) { tdfx_engine_quarantine(&engine, why); }
 int tdfx_cursor_check(const struct accel_ops *ops, uint64_t deadline, bool (*cancel)(void *), void *ctx)

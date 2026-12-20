@@ -2165,3 +2165,160 @@ the no-box window present; `TDFXSync` of xf86-video-tdfx 1.5.0), copies the need
 accessor (the linear front buffer in spans, Glide's tiled back buffer one tile row at a time, untiled in RAM) and calls
 `drm_convert_copy`; the desktop is only written, a stalled engine quarantines as the blit's. The Voodoo display driver
 publishes 16 bpp as R5G6B5 only, so the path is the class closure. Record: `docs/validation/fx-gpuhist-r26-A2-convert.md`.
+
+## fx-tdfxops continuation: original individual-chip readback and fresh reset admission
+
+The pinned Glide non-DRI `minihwc.c` now supplies the complete
+`hwcReadRegion565`, `hwcReadRegion1555`, `hwcReadRegion8888` and
+`hwcAAReadRegion16` bodies to the kernel port. The generated view preserves
+per-chip remapping, snoop/SLI/AA read controls, packed scanlines, primary and
+secondary sample accumulation and restoration. Its checked platform loads
+use owned LFB offsets; its original scalar branch needs no kernel FPU/MMX.
+The listed adaptations, source/version and failure-rollback contract are in
+[tdfx-ddx-port.md](tdfx-ddx-port.md),
+`third_party/glide3x/ciuki/PATCHES.md` and `UPSTREAM.json`. Input bounds
+follow the real stride/tile fields, owned extents and address widths.
+
+This is the readback dependency for the SLI bridge. The production DRI
+client still reports one chip; verified geometry, texture uploads and
+front/back/depth residency still use the master. Slave initialization,
+per-chip FIFO/heap authority, the client interface to render masks,
+resolved fullscreen/windowed presentation and complete pair handback
+remain implementation work. The new readback fixture does not establish
+second-chip rendering or an operational multi-chip provider.
+
+A successful original DDX reset now permits a new service at the unchanged
+mode. The completed-reset epoch authorizes full saved 3D baseline emission,
+a fence and an independent 2D self-check under presenter ownership. The
+worker's service reservation and DRM lifetime exclusion then cancel old
+queues, close the old DRM client, retire attachments/claims, and schedule
+fresh Q1-Q4. Handle and fence counters never rewind. Lost contexts are
+retired, never resumed; the first new draw uses new handles and new owner
+qualification. A guard violation, stale epoch/mode, live request, failed
+reset or failed restore keeps admission closed. Marker errors retain the
+existing fx-gpugates diagnostic policy. The optional private recovery hook
+leaves other families' quarantine behavior unchanged.
+
+Host fixtures cover exact sample components on one/two/four dies, all
+supported sample counts and LFB strides, reversed scanline ownership,
+nonzero-origin subrectangles, rollback at every access, permanent rollback
+failure, queued hardware/software cancellation, DRM exclusion/refusal,
+stale handles, the same-mode fresh qualification/draw and failed baseline
+restoration. These are host results; no image, QEMU or physical test runs.
+Exact commands and outstanding obligations remain in
+`build/codex/tdfxops-report.md`.
+
+## fx-tdfxops continuation: independent read buffers and missing Glide exports
+
+Mesa 7.11.2 `main/buffers.c` selects the read renderbuffer independently of
+the draw renderbuffer. The tdfx colour spans now lock that renderbuffer,
+matching their existing pitch selection; `tdfxDDReadBuffer` records the
+resolved selection and the draw callback no longer overwrites it. This
+fixes the empty-callback gap recorded above without replacing the driver.
+
+A Glide front export absent from the selected board's original library
+cannot return a fabricated success value. The generated missing-export
+thunk raises the noncontinuable missing-entry exception; an absent board
+library raises the missing-library exception. Available exports still
+forward to the original library. Sources: Microsoft's
+[NTSTATUS values](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-erref/596a1078-e883-4972-9bbc-49e60bebca55)
+and [RaiseException](https://learn.microsoft.com/en-us/windows/win32/api/errhandlingapi/nf-errhandlingapi-raiseexception).
+This changes process error reporting, not kernel panic or device policy.
+
+## fx-tdfxops continuation 7: paired rendering and presentation
+
+The production Mesa/Glide provider now uses two/four VSA-100 dies for
+split-scanline rendering, rather than stopping at the transport/readback
+dependencies. The original complete `initSlave`, `_grEnableSliCtrl`,
+`hwcReadRegion*` and format packers are connected through private owned
+apertures, verified streams, per-die packed attachments and both fullscreen
+and clipped-window presentation. Glide receives the board's physical
+identity through a private topology query while retaining its logical DRI
+screen. The complete client fixture reports Voodoo5 and exercises both chips.
+
+The source/version/decision and restoration contract is
+[tdfx-ddx-port.md, continuation 7](tdfx-ddx-port.md#fx-tdfxops-continuation-7-operational-split-scanline-mesa-provider).
+It supersedes earlier master-only and missing-production-SLI statements for
+this path. Host evidence covers actual per-die fastfill, geometry delivery,
+replicated textures, colour/depth LFB round trips, Y-origin reversal at odd
+heights, swap and resolved output, retained slave writers and fresh-service
+recovery primitives. It makes no physical timing/raster or image claim.
+
+The lane is still incomplete: multisample visuals/production FSAA are
+unwired, and Voodoo1/2's whole-source init, custom INI DAC configuration,
+exact lock-pointer write tracking and LFB fog model gaps remain. Host H1,
+i386 runtime and default LeakSanitizer gates require the lead's external
+rerun; they are not owner decisions or evidence waivers. No diary edit,
+image, QEMU, systemd scope or git commit is part of this continuation.
+
+## fx-tdfxops continuation 8: LFB fog source audit
+
+The manufacturer specifications resolve the model's alpha/W uncertainty:
+[SST-1 revision 1.61, sections 5.17 and 5.20](https://device.report/m/e3306908ac4da148a70fcc27f6847fce6ee2fe7b959953a463dd53c424c2bdbf)
+and [Voodoo2 revision 1.16, sections 5.18 and 5.21](https://dosdays.co.uk/media/3dfx/voodoo2.pdf).
+LFB formats provide their own alpha or select zaColor. The model uses that
+pipeline input for alpha fog; this follows the documented pipeline routing.
+Voodoo2 integer-W fog is zero for LFB writes because only fractional W bits
+are populated. WSELECT changes that fractional value, not its integer part.
+The existing table-fog path remains separate. SST-1's reserved W-fog mode
+still counts as unmodelled. Exact-format tests distinguish these sources
+from stale triangle alpha, zaColor overrides and zero-alpha substitution.
+
+This closes a diagnostic model gap, not the unimplemented whole-source init,
+custom INI DAC integration or exact lock-pointer store tracking. FSAA's
+source-backed configuration and independent-aperture gather are recorded in
+[tdfx-ddx-port.md](tdfx-ddx-port.md); production FSAA remains unwired.
+
+## fx-tdfxops continuation 9: live forced FSAA
+
+Continuation 9 connects the already ported original AA-plan/gather routines to
+production Mesa/Glide and WGL on one/two/four VSA-100 dies. Private pre-submit
+negotiation reserves secondary attachments and supplies the texture budget;
+physical AA controls, sample-preserving swaps/transfers and original resolve
+serve both presentation paths under the existing reversible all-die owner.
+The [design/validation account](tdfx-ddx-port.md#fx-tdfxops-continuation-9-live-offscreen-fsaa-transaction)
+and `build/codex/tdfxops-report.md` distinguish forced `FX_GLIDE_AA_SAMPLE`
+operation from explicit multisample GL/WGL visuals, which remain unfinished.
+Original Voodoo1/2 init/INI and exact returned-pointer store tracking also remain
+unfinished; the earlier sentinel mechanism is not made exact by this change.
+No new owner decision or evidence waiver is required.
+
+## fx-tdfxops continuation 10: complete jitter transport and legacy-AA correction
+
+All 28 original per-offset jitter settings now cross the private copied
+configuration boundary and remain with the physical owner's immutable AA
+layout. The complete original table/control capture consumes them at each
+Y-origin change and during resolve. Nonfinite/out-of-range client conversion
+and malformed copied masks/values refuse before configuration or device writes.
+
+The generated original four-chip `forceOldAA` branch now consistently uses
+four SLI groups, two samples per chip and the existing per-chip two-sample
+jitter tables. This is a listed upstream bug fix; original sources retain
+their hashes. The source comparison and adaptations are recorded in
+[tdfx-ddx-port.md](tdfx-ddx-port.md#fx-tdfxops-continuation-10-copied-jitter-overrides)
+and Glide's `ciuki/PATCHES.md`/`UPSTREAM.json`.
+
+The lane is incomplete: explicit multisample GL/WGL visuals and sample-state
+semantics, whole-source Voodoo1/2 init and custom INI integration, exact
+returned-pointer LFB store events, and inherited active SLI/AA adoption remain.
+No image, QEMU, physical or default-policy sandbox-excluded evidence is claimed.
+
+## fx-tdfxfin: final integration and original DAC detection
+
+The family's reset retirement now composes with the integration's returned
+resident heaps, shared DRM lifetime exclusion and system-GL capability
+hooks. An idle parked service retires without accessing returned mappings;
+an active service still needs the restored baseline, fence and independent
+2D proof. Old contexts stay lost, and fresh qualification uses new handles.
+See [the integration contract](tdfx-ddx-port.md#fx-tdfxfin-integration-with-returned-heaps-and-reset-retirement).
+
+The saved custom-INI hardware continuation has real copied QUERY_INI and
+OPEN_INI callers, per-session ownership and shutdown/failed-open cleanup.
+The default detection path now also executes the complete original Glide
+DAC detection functions for both Voodoo Graphics and Voodoo2, replacing
+those detection transcriptions. Source identities, platform adaptations
+and the remaining method gaps are in
+[tdfx-ddx-port.md](tdfx-ddx-port.md#fx-tdfxfin-original-default-dac-detection)
+and Glide's `ciuki/PATCHES.md`/`UPSTREAM.json`. Exact final-round commands
+and the inherited numbered obligation audit are retained in the Codex
+reports. No implementation tier or physical qualification is promoted.

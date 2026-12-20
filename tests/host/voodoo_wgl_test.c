@@ -302,6 +302,11 @@ int cm_swap_control(struct cm_context *c) { (void)c; return 0; }
 int cm_set_swap_interval(struct cm_context *c, int i) { (void)c; (void)i; return -95; }
 int cm_wait_swap(struct cm_context *c) { (void)c; return -95; }
 int cm_flipped(struct cm_context *c) { (void)c; return 0; }
+int cm_resize(struct cm_context *c, unsigned w, unsigned h)
+{
+    (void)c; (void)w; (void)h;
+    return -95; /* This fixture's primary provider has no drawable storage. */
+}
 static void p_glClear(GLbitfield m) { (void)m; t.primary_clears++; }
 static const GLubyte *p_glGetString(unsigned int n) { return (const GLubyte *)(n == GL_VERSION ? "1.3 Mesa 7.11.2" : ""); }
 void *cm_get_proc(const char *n)

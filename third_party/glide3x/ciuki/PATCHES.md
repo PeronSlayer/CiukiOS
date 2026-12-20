@@ -1,0 +1,422 @@
+# Kernel compilation views of pinned Glide h5
+
+## fx-tdfxfin: original default DAC detection (2026-12-20)
+
+The production Voodoo1/2 owner now calls the same complete original
+`sst1InitDacDetect`, `sst1InitDacDetectICS`, `sst1InitDacDetectATT`,
+`sst1InitDacDetectTI` and DAC read/write bodies already retained by
+`generate_ini_hardware.py`. Each variant comes from its own pinned
+`glide3x/{cvg/init,sst1/init/initvg}/dac.c`. The former built-in detection
+transcriptions in `voodoo_hw.c` are removed. A stack-owned private context
+selects the original no-file branch; the owner maps its original DAC type
+to the existing owner enumeration only after successful restoration.
+Callback errors suppress later hardware accesses and leave output unchanged.
+No original or generated upstream body changes, new hardware algorithm,
+allocation, public SDK header or additional source inclusion is introduced.
+
+The native fixture covers both chips and all three known DACs, absence,
+register restoration and a failure at every callback in every successful
+trace. Kernel/client symbol namespaces are separately checked with `nm`.
+The remaining initialization units are still transcriptions; this closes
+the default-detection portion of that obligation, not the whole-init gate.
+
+## Continuation 12: original INI hardware transactions
+
+`generate_ini_hardware.py` verifies `SHA256SUMS` and retains complete
+`sst1InitDacRd`, `sst1InitDacWr`, `sst1InitDacDetect`,
+`sst1InitDacDetectATT`, `sst1InitDacDetectTI`, `sst1InitDacDetectICS`,
+`sst1InitSetVidClkINI`, `sst1InitSetGrxClkINI` and
+`sst1InitSetVidModeINI` from each pinned `glide3x/cvg/init/dac.c` and
+`glide3x/sst1/init/initvg/dac.c`. The generated
+`gen/ini_{sst1,cvg}_hardware.h` carry their original license/copyright
+and dated change notice. Constants come from each chip's own original
+register/init headers, with dependency closure. No original file changes.
+
+Listed platform adaptations:
+
+- Explicit instance parameters replace process-global selected DAC and
+  detected type. Debug-only first-call caches become local variables.
+  The register base becomes a non-null private token; all register
+  dereferences become checked offset callbacks (status, fbiInit0/1/2,
+  dacData), configuration accesses become checked 40h callbacks, and all
+  original idle calls use the bounded kernel idle proof.
+- Original DAC reads/writes execute the remapped dacData/fbiInit2 protocol.
+  The complete original reset, video-reset, refresh-disable, remap,
+  key-search, clock-settle, restoration and graphics-unreset sequences
+  remain. The clock record holds only the integer MHz key consumed by
+  the INI branch; no PLL search or floating-point arithmetic is introduced.
+- A latched callback error suppresses all later hardware callbacks and
+  ends search/settle loops. Original 100-attempt detection and 200000
+  settling reads remain bounded. The owner marks the operation faulted
+  and performs its existing relay-safe exit; this is never reported as
+  successful register restoration. A missing shutdown 30 MHz program is
+  a warning/continue outcome as in original sst1InitShutdown; other missing
+  required programs fail bring-up or OPEN.
+- Immutable source text is retained by the parser for copied
+  QUERY_INI/OPEN_INI requests. The kernel reparses its own copy. A query
+  destroys the copy after shutdown; a successful session retains it until
+  CLOSE/process exit. No pending global configuration can affect another
+  client's OPEN. Malformed input/allocation failure makes no hardware access.
+- `voodoo_hw.c` includes the implementation once, with every external
+  renamed `voodoo_ini_*`. The independent client uses `cg_ini_*`.
+  Native combined-object and complete Mesa archive `nm` checks enforce
+  distinct namespaces. Kernel parser nodes share aligned page blocks with
+  a 16 MiB committed-memory ceiling, released when their last node retires.
+
+The original INI sequences now have a production kernel caller. This does
+not replace the other transcribed Voodoo1/2 init units, implement exact
+returned-pointer store events, or teach the front/capability preselection
+path to enumerate a DAC detectable only through a custom file.
+
+## Continuation 11: original SST-1/CVG non-Linux INI parser
+
+`generate_ini.py` verifies original inputs against `SHA256SUMS`, then retains
+these **complete functions** from both `glide3x/sst1/init/initvg/parse.c`
+and `glide3x/cvg/init/parse.c`: `sst1_isspace`, `sst1InitFgetc`,
+`sst1InitFgets`, `sst1InitToLower`, `sst1InitParseFieldCfg`,
+`sst1InitParseFieldDac`, `sst1InitParseDacRdWr`,
+`sst1InitParseDacRdWrString`, `sst1InitParseSetVideoString`,
+`sst1InitParseSetMemClkString`, `sst1InitParseSetVideoModeString`.
+It also retains the **complete** `sst1InitExecuteDacRdWr` and
+`sst1InitDacDetectINI` from the respective `dac.c`, and the original INI
+record/type constants from CVG `sst1init.h`. Original copyright/license
+notices and a dated modification notice are in each generated view.
+Original vendored bytes and `SHA256SUMS` do not change.
+
+Listed adaptations, with no new register or clock algorithm:
+
+- Every routine receives an explicit private context. Original globals,
+  static parser cursors, selected DAC, `strtok` cursor and interpreter
+  stack belong to it. Separate contexts may run concurrently.
+- All original routines have internal linkage. The eight `cg_ini_*`
+  entries are the private platform API, not SDK exports. The SDK wrapper
+  includes `ini.c` once; `test_voodoo_mesa.py` uses `llvm-nm` across the
+  Mesa core/fx/glue/Glide archives to prove one definition of every new
+  external. The four game DLLs also link through their actual recipes.
+- File input is caller-owned immutable text. The original section loop
+  is retained in `ini.c`; file discovery is in the SDK platform wrapper.
+  SST-1 uses `[CFG]` and uppercase keys, CVG `[VOODOO2]` and lowercase
+  keys. Values retain the original lowercase conversion and the first
+  duplicate wins. A new `[DAC]` requires its own manufacturer.
+- Allocations are zeroed, tracked and freed on all failures/destruction.
+  The original fixed scratch/line arrays become allocated, length-checked
+  storage. File/aggregate allocation bounds are 1/16 MiB, rejected without
+  truncation; the documented 256-command sequences are tested beyond the
+  original 1024/2048-byte arrays. EOF retains a final unterminated line;
+  DOS text EOF is honored. Fixed environment/manufacturer/device fields
+  reject overflow. Input text is never modified.
+- `%i` uses checked 32-bit conversion and consumes the complete token.
+  One-argument command closing parentheses are stripped before conversion;
+  short names are length-checked before lookahead. DAC addresses reject
+  values outside 0..3 before the original byte field can truncate them.
+- The pop bound precedes the original decrement/read. Push checks precede
+  access and all 16 declared entries are usable. Successful sequences retain
+  original cross-call stack behavior; failed sequences restore their incoming
+  stack before a possible detect retry. Callback failures stop later
+  accesses, retain the exact error and clear selection on failed detect.
+  Debug-printing/environment access is left to the platform; the pure
+  interpreter has no process environment or logger of its own.
+
+`sdk/voodoo/glide/ini.c` supplies explicit `VOODOO{,2}_FILE`, semicolon
+`VOODOO{,2}_PATH`, current-directory and PATH discovery. CVG searches the
+original non-Linux `voodoo2.var` name first, then the documented/example
+`voodoo2.ini` alias. Missing explicit overrides do not select another
+file. Environment (and CVG registry) precedes file settings. Concurrent
+lookups publish one immutable cache with a pointer compare/exchange and
+free losing candidates, without a lock or spin wait. Bind/unbind retires
+the cache after callers retire. `environment_sst1.h` is force-included only into the
+original SST-1 units, after the CRT declaration, so the hook is a local
+function rather than a renamed PE import. The actual original initialization
+units and the kernel DAC/clock/video caller are still missing; executable
+parser/interpreter fixtures do not establish that production integration.
+
+## FSAA configuration and independent-aperture gather continuation
+
+Pinned commit and original inputs remain unchanged. `generate_napalm.py`
+also compiles these original blocks/functions, in their entirety:
+
+- `gpci.c` jitter-table initialization, `aaXOffset[1][0]` through the end
+  of table 12 (original lines 1461-1734); its SHA-256 is
+  `0ef0a3e377522f6513d8e9bb5f17ecec41531145b99e4ad047b9e3959d7a6d55`.
+  The block was compared byte for byte with the pinned primary GitHub file.
+  Unrelated listed identity hunks in the containing file do not bypass this
+  block's integrity check. `h3defs.h` is checked against SHA256SUMS too.
+- `gsst.c` complete old/new sample-configuration block through the end of
+  the table-13/14 adjustments (original lines 1699-2023), wrapped as
+  `tdfx_napalm_up_aa_configure` with private context inputs. Both original
+  conditional branches and the four-chip special cases are retained.
+- The complete `_grAAOffsetValue`, with private linkage name and the same
+  register-capture seam used by `_grEnableSliCtrl`. The capture supplies
+  `aaCtrl` versus `sliCtrl` by their original register names, not an
+  independently encoded hardware value. Fog-cache invalidation is a no-op
+  only in this pure capture, which has no client Glide context/cache.
+
+The table defaults are converted from the original decimal strings at
+generation time using exact decimal arithmetic and upstream's
+`((signed char)(value*16)+8)&127` rule. The obsolete `*_DEF_VAL` constants
+are explicitly different and are not used. An optional private callback
+can supply the same encoded environment override. Every override is
+checked for its seven-bit width; failure leaves the plan output unchanged.
+`legacy_offsets` preserves the table-selection effect of an explicitly
+present `FX_GLIDE_AA_SAMPLE`, including the upstream +3-index distinction.
+
+`tdfx_port_napalm_gather_samples` calls the already compiled complete
+`hwcReadRegion565/1555/8888` bodies for each actual contributing chip and
+primary/secondary sample, through independent caller-owned aperture loads.
+It validates geometry/output extents and actual per-row contributor counts
+before reads, accumulates the original B/G/R/A sums and returns the sample
+shift only on success. A failed read latches and suppresses further loads;
+its partial output is invalid. No physical/process pointer or new `.c`
+inclusion is introduced. Existing `tdfx_port_napalm_gather` and production
+single-sample SLI behavior remain unchanged.
+
+The original four-chip forceOldAA branch selects four SLI groups but
+`_grEnableSliCtrl` still selects two; upstream labels the former as not
+working. Capture preserves that discrepancy; the gather refuses the
+inconsistent sample count before reading rather than returning an
+incorrect resolved image. This is not a new working four-chip legacy mode.
+
+Host evidence: `test_tdfx_napalm.py` covers the original configuration,
+120 exact independent-aperture format/topology/band/origin combinations,
+nonzero subrectangles, secondary samples, callback failures and malformed
+inputs, plus canonical no-FPU objects and namespace checks. This closes
+dependencies, not production FSAA: live sample/visual selection, secondary
+attachment allocation, draw/swap/transfer and WGL presentation wiring
+remain required. No operational capability is newly published.
+
+## Operational split-scanline continuation
+
+The continuation below supersedes older paragraphs in this record saying
+the production multi-chip caller is missing. `tdfx/mesa_platform.c` and
+`mesa_owner.c` now bind the original routines to two/four independently
+owned register/FIFO/framebuffer interfaces. Mesa/Glide sees one virtual DRI
+screen; the client sources and their GL state/geometry remain unchanged.
+
+- `napalm.c` offscreen begin captures the same complete readable snapshot
+  and calls the **complete original `initSlave`**. It preserves the master
+  scanout and does not enable video muxing or address snooping. Independent
+  CPU apertures and verified streams replace the bare-Linux shared/snooped
+  aperture. Each slave BAR1 has a reserved independent decode before use.
+- The complete original `_grEnableSliCtrl` can be captured without hardware
+  access into a per-die mask array. Band log2 zero is now accepted: the
+  original function supports it and `gsst.c` clamps to it for heights with
+  no larger common power of two. This is not a new mask encoder. Odd-sized
+  virtual drawables permute those original masks and adjust the owned
+  physical Y origin; vertices, viewport and logical clipping are unchanged.
+- The three **complete original** `hwcReadRegion565/1555/8888` bodies now
+  have private external `tdfx_napalm_up_read*` names, rather than static
+  linkage, so the checked independent-aperture gather can call them. Their
+  original remapping/AA caller still uses those same functions. The new
+  gather validates input/output extents and supplies only checked raw
+  attachment reads. Production colour resolve and both present paths use
+  that gather followed by the original pack dispatcher (one sample).
+- Restore writes only changed readable controls, verified afterwards.
+  In particular the unchanged master PLL is never rewritten. The legal
+  `SST_CHIP_MASK_ALL_CHIPS` all-ones value is distinguished from bus loss
+  by a separate STATUS read. `h3InitResetAll` is also called whole for an
+  abandoned offscreen slave; raw queue/status proof follows. The master
+  retains the original DDX reset, and old contexts remain retired.
+
+Every original input, version, licence and generated-view notice below is
+unchanged. No additional `.c` inclusion is introduced. Host coverage is in
+`test_tdfx_napalm.py` and `test_mesa_tdfx.py --sli` (full Mesa/Glide/DRM
+sessions, actual production platform, independent per-die memories and
+register fixtures), plus `test_mesa_tdfx_wgl.py --sli` for the production
+WGL front end, fullscreen/window swaps and shared contexts. FSAA visual
+creation is still a separate unwired path;
+this section claims operational split-scanline SLI, not complete AA admission.
+
+Source: sezero/glide `2f226f0f9225ce8ee83e6a4a7042981e719d19ee`.
+Original source files and their `SHA256SUMS` entries are unchanged. The
+generated views retain the 3dfx notice and the modification notice dated
+2026-12-03 required by licence section 3.2(d). They retain the 3DFX GLIDE
+Source Code General Public License; the MIT-labelled authority adapters
+do not relabel the copied code.
+
+`generate_napalm.py --check` verifies the original input hashes and exact
+generated output:
+
+- `minihwc/lin_mode.c`: its entire board section starting at `CFG_READ`,
+  including `mapSlavePhysical`, `initSlave`, VGA mode capture/programming,
+  and every enable/disable, digital/analog, one/two/four-chip SLI/AA branch
+  of `hwcSetSLIAAMode`.
+- `cinit/h3cinit.c`: complete `h3InitVga` and `h3InitResetAll`.
+- `glide3/src/gsst.c`: complete `_grEnableSliCtrl` and `_grDisableSliCtrl`,
+  including sample-count sharing and reversed compare masks for Y origin.
+- `minihwc/minihwc.c`: complete `hwcReadRegion565`, `hwcReadRegion1555`,
+  `hwcReadRegion8888`, `hwcAAReadRegion16`. Kernel compilation selects the
+  original scalar branch (no MMX). LFB loads and memset use checked platform
+  callbacks; offsets stay integers rather than fake pointers. The offscreen
+  attachment supplies its format and raw-LFB stride explicitly, and uses
+  the original per-chip accumulation path for 32-bit colour too (there is
+  no scanout AA resolver for that target). The 16-bit initial X offset is
+  corrected from x*4 to x*2. An owner-provided temporary BAR replaces the
+  uninitialized memBase1[1] on a single-chip board. The adapter snapshots
+  touched controls, checks the sample contributors for every scanline and
+  performs independent rollback/readback after a latched access failure.
+  Output and shift are published only after complete restoration. No
+  draw, mode, configuration branch or supported sample count is removed.
+  Trailing whitespace is normalized in the new reader compilation views;
+  the original source bytes are retained unchanged in minihwc.c.
+
+The platform header supplies only the fields these routines access and
+routes configuration, I/O-register, port and 3D-register accesses through
+checked owner callbacks. Physical addresses never become process pointers.
+The map entry point requires reservation of the proposed decode ranges
+before the first configuration write. It rejects address overflow and
+unsupported mux combinations before writes. An atomic entry guard serializes
+upstream statics; access failures latch and suppress subsequent callbacks.
+PCI-room polls have a finite cap and a monotonic-clock deadline.
+
+Production `tdfx/driver.c` now supplies the map routine's callbacks: all slave
+register decodes and the common slave framebuffer decode are claimed before
+PCI writes, original assignments are saved, and stop/failure rolls them back
+before releasing claims. A failed rollback retains the mappings and leases.
+The COMMAND register uses a 16-bit platform store to exclude W1C STATUS bits.
+This connects slave resource ownership; it does not yet connect the mode and
+render routines to dual-chip command execution or presentation.
+
+Symbols from the original units have private `tdfx_napalm_up_*` names, then
+the DDX partial link localizes everything except `tdfx_port_*`. The
+`CFG_VIDEOCTRL*` macros cast each field operand to `FxU32`: the original
+signed `0xff << 24` is undefined C; the unsigned cast retains the hardware
+bits and permits UBSan. No branch or register value is removed.
+
+`generate_texture.py --check` verifies the original input hashes and exact
+generated output. It includes the complete original tables and
+`_grTexTextureMemRequired` / `_grTexCalcBaseAddress` from `ditex.c`, and
+`_grTexCalcMipmapLevelOffsetTiled` from `gtex.c`. Tables and routines have
+internal linkage to coexist with the client Glide archive. The tiled
+routine has an explicit tile-stride argument in place of its original
+context lookup; its body, dimensions, parity and address calculations are
+unchanged. The integer-only type environment supplies the original enum
+values and the release build's disabled debug checks. The authority adapter
+validates inputs before calling it.
+
+These are standalone generated C/header units; no `.c` file is included.
+`test_tdfx_napalm.py`, the DDX target gate, and `test_mesa_tdfx.py` check
+linkage/exports and duplicate external symbols against the client archive.
+
+The board entry points are a ported programming primitive. Production slave
+leases, transaction rollback, dual-chip command delivery and resolved present
+are still required before the driver can call them. Their host test does not
+claim that the currently running Mesa DRI path uses two chips.
+
+The authority adapter's `tdfx_port_napalm_begin/end` adds a caller-owned
+mode snapshot around the same complete original `hwcSetSLIAAMode`. It captures
+all modified readable PCI/IO controls (offsets from the original register
+structures) and standard/extended VGA state before slave reset. Shared VGA
+ports have exactly one enabled chip during each capture/restore. PCI STATUS
+bits are excluded from command writes. Restore requires all chips idle with
+both FIFOs disabled, restores output last and checks readable controls and
+VGA data/selectors. Failed rollback retains valid state; a later independent
+attempt may finish it. Command ports, including DRAM commands, are never
+replayed as saved state. This is platform authority glue, not a replacement
+SLI algorithm, and is not yet a production dual-chip renderer.
+
+`generate_pack.py --check` checks the pinned minihwc.c hash and exact generated
+view `gen/napalm_pack_upstream.c`. It keeps all nine complete original
+`hwcCopyBuffer{8888,565,1555}{,Shifted,Dithered}` functions, scalar/MMX source
+branches included (the kernel selects the scalar branch), and the complete
+format/sample/dither dispatcher of `hwcAAReadRegion`. Caller-owned component
+and output buffers replace the allocation/read/free platform steps; the
+original per-chip readback remains the separate preceding transaction.
+The offscreen source format replaces the desktop overlay query.
+
+Listed source corrections in that compilation view:
+
+- Unsigned `UINT32_MAX` replaces left-shifting signed -1 in the dither masks.
+  Mask values and error diffusion are unchanged.
+- Advance the end-of-line pointer only when another row remains. This avoids
+  forming a pointer beyond the output allocation after the final row; visible
+  bytes and row padding are unchanged.
+- `hwcCopyBuffer1555Dithered` uses `rshift = 7 - aaShift`, as the original
+  non-dithered 1555 path does. The original 8 shifted red into bits 11-15,
+  rather than the format's 10-14, losing its low red bit and setting bit 15.
+
+The adapter validates the source sums' actual sample range, integer-loop
+bounds, strides, alignment, owned extents and input/output separation before
+writing output. It does not impose a display-size cap. The exact upstream
+row-spanning error diffusion and format dispatch remain in the copied bodies;
+CiukiOS does not implement a second packing algorithm. Host tests use separate
+integer pixel-format arithmetic over all source/target formats, sample counts,
+dither settings and padded rows, plus atomic refusal cases. This closes the
+packing dependency, not the production SLI submission/presentation bridge.
+
+
+The private `tdfx_port_napalm_idle` entry exposes the mode transaction's
+existing bounded raw proof independently of a mode change. The caller must
+exclude every producer and own all register mappings. It checks every die's
+STATUS and both FIFO enable/depth pairs with three stable idle samples,
+clock-reversal/deadline/read limits and no writes. `tdfx/driver.c` now uses
+it before granting a CPU/FIFO borrower, before reclaiming the desktop FIFO,
+and before returning any relocated assignment. Failed proof retains all
+claims and CPU exclusion. Partial-start cleanup first stops the master's
+DDX FIFO; an enabled empty FIFO still belongs to that producer. This changes
+only platform authority; the original Glide units and their hashes remain
+unchanged.
+
+## Production offscreen FSAA continuation
+
+The existing complete AA capture/gather bodies now have live callers in
+`tdfx/mesa_owner.c`, `mesa_sli.h` and `mesa_platform.c`. The private copied
+`CM_TDFX_CONFIGURE_AA` request runs before any submission, reserves secondary
+attachments inside the existing owned heap, creates the replacement verifier
+before publishing the reduced texture extent, and refuses later reconfiguration.
+Original `_grAAOffsetValue`/`_grEnableSliCtrl` output supplies physical state;
+client SLI/AA registers remain outside client authority. Secondary bases and
+strides follow original `gsst.c:2883-2916` and `SST_BUFFER_BASE_SELECT`.
+Sample-preserving CPU swap, raw upload replication and original sample gather
+connect colour reads and both present paths to the actual sample attachments.
+
+`napalm.c` also allows a one-chip offscreen snapshot: the original slave-init
+loop has zero iterations, while the same complete snapshot/rollback protects
+the master's AA controls. No generated/original upstream programming body or
+source hash changes. `sdk/mesa/drivers/tdfx/glue.c` keeps the original DRI RAM
+screen single-sample when its checked kernel has negotiated physical FSAA;
+the kernel owns all physical jitter and secondary buffers. This is a platform
+mapping distinction, not a second GL renderer. `FX_GLIDE_AA_SAMPLE` and
+`FX_GLIDE_FORCE_OLD_AA` reach negotiation; the original four-chip forceOldAA
+inconsistency is refused before memory or device changes. Explicit multisample
+visuals and arbitrary jitter overrides remain separately recorded in the report.
+No new `.c` inclusion is introduced; canonical symbol/no-FPU checks accompany
+the production fixtures. Voodoo1/2 whole-init, custom INI and exact pointer-store
+tracking are unchanged and remain incomplete.
+
+## Continuation 10: live jitter and four-chip legacy AA correction
+
+This section supersedes the earlier missing-jitter and inconsistent-old-AA
+statements. The original source pin remains
+`2f226f0f9225ce8ee83e6a4a7042981e719d19ee`; no original vendored byte changes.
+
+The private copied `cm_tdfx_aa` request now contains a presence mask and all
+28 distinct AA2/AA4/AA8 X/Y offset values from `gpci.c`. Client conversion
+uses the original `GLIDE_34GETENV` truncation/bias/mask on its defined input
+domain. Nonfinite/out-of-range conversions fail before configuration; no
+kernel floating point is introduced. The validated immutable values feed
+the original capture for both Y origins and the production resolve caller.
+
+Listed generated-view source corrections (`generate_napalm.py`):
+
+- `gsst.c` four-chip/two-sample `forceOldAA` selects the original table 1
+  (table 4 with the normal +3 adjustment), matching two samples per chip.
+  The original table 7/10 described one sample per chip and did not match
+  this branch's secondary-buffer allocation.
+- Extend original legacy table 1's four entries periodically to eight, so
+  the original per-chip offset function receives the same two sample
+  positions on chips 2/3 as on chips 0/1. Corrected table 4 already repeats
+  those pairs across all eight entries.
+- `_grEnableSliCtrl` uses divisor one for that branch's four SLI groups,
+  rather than unconditionally grouping every two chips. Other branches
+  and every register-packing statement in the complete routine remain.
+
+The upstream "doesn't work yet" note corresponds to a real mismatch:
+otherwise four samples contribute to each row while the plan allocates
+and resolves two. Fixtures now require exactly two contributions, default
+and overridden jitter fields, all four independent scanline groups, both
+origins and sample-preserving swap/read/fullscreen/window present. Original
+table initialization, complete selection and register bodies remain in the
+generated view with the original license and dated change notice.
+
+Explicit multisample GL/WGL visual selection and sample-state semantics
+remain incomplete; this correction and custom jitter do not implement them.

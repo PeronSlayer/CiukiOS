@@ -109,3 +109,536 @@ activation, refusals, failures, FIFO hand-over, stop, mode provider),
 `test_vesa_ddx.py`, `test_savage_ddx.py`, `test_tdfx3d*.py`,
 `test_mesa_tdfx*.py`, `test_display_driver_model.py`. Model evidence only;
 hardware qualification is the lead's (`docs/validation/fx-gap61-tdfxddx.md`).
+
+## fx-tdfxops: ownership audit and finite Mesa FIFO waits
+
+The operational single-chip DDX is already selected by `tdfx_driver` on the
+unified xddx server. This audit does not establish completion of fx-tdfxops:
+second-chip SLI, complete upstream texture admission and reset recovery are
+still missing. The older evidence requirements above do not reinstate the
+tester gate superseded by fx-gpugates.
+
+The retained upstream versions are xf86-video-tdfx 1.5.0, Mesa 7.11.2 tdfx,
+Linux v6.2 tdfx and Glide commit
+`2f226f0f9225ce8ee83e6a4a7042981e719d19ee`. This change imports no upstream
+unit and changes no upstream bytes or generated compilation view. Their
+PATCHES/UPSTREAM records continue to describe the existing ports.
+
+Primary source comparison:
+
+| Source | Finding and platform decision |
+| --- | --- |
+| [DDX 1.5.0 `src/tdfx_priv.c`](https://www.x.org/releases/individual/driver/xf86-video-tdfx-1.5.0.tar.bz2), `InstallFifo`, `TDFXSyncFifo`, `TDFXShutdownFifo` | Keep the existing install, NOP, completion and shutdown protocol. The platform's `mesa_transport.c` needs a finite read bound in addition to its clock deadline. Both PCI-room and drain polls now terminate on clock reversal or one million unsuccessful polls, retaining the existing two-second deadline. A failed drain returns before FIFO shutdown or register restoration; its owner retains the ring and quarantines. This is containment, not reset recovery. |
+| [Glide h5 `minihwc/linhwc.c`](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/linhwc.c), `hwcInit`, `hwcInitRegisters` | DRI sets `h3nwaySli=1`, `numChips=1`; it does not operate a Voodoo5 slave. |
+| [Glide h5 `minihwc/lin_mode.c`](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/lin_mode.c), `mapSlavePhysical`, `initSlave`, `hwcSetSLIAAMode` | Non-DRI code relocates decode/BARs, initializes slave timing/DRAM, and configures SLI/AA and the video mux. Those paths are not connected to the port's DRI client, verifier, resource authority or restore transaction. The new directive requires that implementation; the old master-only policy does not discharge it. |
+| [Linux v6.2 `tdfx_drv.c`](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/gpu/drm/tdfx/tdfx_drv.c?h=v6.2) | The complete module registers legacy DRM and PCI IDs, with no reset, command or SLI ioctl to port. Its completeness does not supply the missing multi-chip owner. |
+| Mesa 7.11.2 `tdfx_context.c` `tdfxInitGlide`, from the [release archive](https://archive.mesa3d.org/older-versions/7.x/7.11.2/) | Mesa requires `grDRIOpen/Position/ImportFifo/InvalidateAll/ResetSAREA/BufferSwap`; compiling non-DRI Glide alone cannot replace that interface. |
+
+`mesa_platform.c` now samples the owner's heap, scanout and pitch inside
+`fbdev_render3d_enter/leave`, as submissions and transfers already do. The
+previous unlocked `vidDesktopStartAddr` read could race LeaveVT, DOS handback
+or mapping revocation. A refused/stale section or unreadable scanout returns
+no owner, without overwriting a live owner snapshot. This closes the unlocked
+OPEN access recorded in fx-gap61-tdfxddx, decision 5.
+
+The Windows 98 Resource Kit `wrkc24_3.htm:203-214` was read from the owner's
+read-only copy: DIB fallback and generic display fallback provide context;
+they do not specify SLI, FIFO reset or device ownership. No book text is copied.
+Source hashes, obligation dispositions and host evidence are in
+[fx-tdfxops validation](../validation/fx-tdfxops.md) and
+`build/codex/tdfxops-report.md`.
+
+## fx-tdfxops continuation: original board and layout routines
+
+The continuation ports the original VSA-100 programming routines into the
+kernel's DDX object, adds the original ResetFifo primitive, and replaces
+invented texture size arithmetic with Glide's original layout routines.
+**Operational dual-chip admission is still incomplete.** The current driver
+has not yet supplied the slave resource/rollback/submit/present binding for
+the new board API, and automatic reset recovery still needs its caller's
+3D invalidation and recovery transaction. No tier is promoted on that basis.
+
+The input versions remain Glide
+`2f226f0f9225ce8ee83e6a4a7042981e719d19ee`, xf86-video-tdfx 1.5.0,
+Mesa 7.11.2 and Linux v6.2 tdfx. No original vendored source is edited.
+Every generated view retains the original notice and is reproducible with
+its `generate_*.py --check` gate. Adaptations are recorded in the two ports'
+PATCHES/UPSTREAM records and the release notice inventory.
+
+| Original source | Port and decision |
+| --- | --- |
+| [Glide `lin_mode.c`](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/lin_mode.c), board section `CFG_READ` through end | Compile the whole section: `mapSlavePhysical`, `initSlave`, master VGA capture, slave VGA programming, every SLI/AA mux branch and disable. Checked callbacks replace only platform accesses. Reservation must precede BAR/decode writes; failures suppress later accesses. Signed video-field shifts are made unsigned with identical register bits. |
+| [Glide `h3cinit.c`](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/cinit/h3cinit.c), `h3InitVga`, `h3InitResetAll` | Compile both complete callees; route register/port access through the same owner callbacks, without floating point or process mappings. |
+| [Glide `gsst.c`](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/glide3/src/gsst.c), `_grEnableSliCtrl`, `_grDisableSliCtrl` | Compile complete per-chip render-mask routines, including pixel-sample sharing and Y-origin reversal. These are actual register programming entry points, not a second hand-written mask encoder. |
+| [DDX 1.5.0 `tdfx_priv.c`](https://www.x.org/releases/individual/driver/xf86-video-tdfx-1.5.0.tar.bz2), `TDFXResetFifo` | Retain its complete reset sequence and FIFO install. Bound only its two delay loops. Require raw idle/readback proof and readable 2D context restore; no command replay or scanout programming. |
+| [Glide `ditex.c`](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/glide3/src/ditex.c), tables and `_grTexTextureMemRequired` / `_grTexCalcBaseAddress` | Use the complete upstream tables/routines inside the kernel memory validator. Preserve the compressed minimum blocks, signed aspect, split parity, alignment and the 256 anchor with negative offsets for larger textures. The old TBIG sum beginning at 2048 was wrong. |
+| [Glide `gtex.c`](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/glide3/src/gtex.c), `_grTexCalcMipmapLevelOffsetTiled`, `grTexSource`, `grTexMultibaseAddress` | Compile the complete tiled-offset routine with an explicit stride in place of its context field. Decode the client's hardware format/bases, compute each accessed physical rectangle, and require the complete footprint inside its owned texture extent. FXT1, DXT1/2/3/4/5, tiled and multibase textures now pass this boundary when their actual footprints are owned. |
+| [Linux v6.2 `tdfx_drv.c`](https://github.com/torvalds/linux/blob/v6.2/drivers/gpu/drm/tdfx/tdfx_drv.c) | Its complete registration has no reset/SLI ioctl or texture allocator. It cannot provide the missing multi-chip ownership transaction. |
+
+The GitHub connector successfully read the pinned primary sources during
+this continuation. The Windows 98 Resource Kit `wrkc24_3.htm:202-214` was
+read from the owner's read-only copy: generic/DIB fallback does not specify
+SLI, reset or texture layout and is not substituted for those source paths.
+
+Host fixtures cover the pair's exact relocation/timing/mask values,
+one/two/four-chip mux paths, Y-origin reversal, per-access fault injection,
+unsupported mux rejection, and frozen/reversed clocks. The reset fixture
+checks a recovered hang followed by real drawing, unchanged scanout, a
+persistent hang and a frozen timer. The Mesa fixture checks accepted and
+hostile compressed/multibase/tiled/TBIG footprints with transactional
+refusal, followed by the original complete client sessions. Exact commands,
+results, remaining integration and outside-sandbox reruns are in
+`build/codex/tdfxops-report.md`.
+
+## fx-tdfxops continuation: production ownership and reset calls
+
+The production recovery transaction uses the complete upstream
+`TDFXResetFifo` described above. The presenter excludes drawing, mode changes,
+and FIFO borrowers throughout reset. A borrower checkpoints the desktop's
+readable engine context before lending FIFO 0; recovery restores that context,
+not the interrupted client's destination or Y origin. Every affected 3D
+consumer is invalidated before reset. Failed commands are never replayed.
+The failed fence still reports partial damage; after a successful reset the
+presenter can keep the accelerator for subsequent batches. A failed reset
+retains the fault and all claims. A reset cannot repair a guard violation or
+an inaccessible device, and does not qualify a lost 3D context again.
+
+Sources: [xf86-video-tdfx 1.5.0](https://www.x.org/releases/individual/driver/xf86-video-tdfx-1.5.0.tar.bz2)
+`tdfx_priv.c:TDFXResetFifo/InstallFifo/TDFXSyncFifo`; the
+[pinned Glide board code](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/lin_mode.c)
+and `gsst.c:_grEnableSliCtrl` still require an independent multi-chip memory
+and presentation transaction. The new reset caller does not establish that
+transaction or complete dual-chip admission.
+
+The production board binding reserves each slave's complete 32 MiB register
+decode and the shared slave framebuffer decode before `mapSlavePhysical`
+can write PCI configuration. It maps only the register window actually used
+by the port. Configuration writes are restricted to that transaction's own
+functions and the upstream BAR/decode/init/command registers; PCI status
+write-one-to-clear bits are excluded. Failure and stop restore the saved
+assignments before dropping the claims. Failed rollback retains them. This
+ownership step alone does not enable SLI rendering or promote the ledger.
+
+## fx-tdfxops continuation: individual-chip framebuffer readback
+
+The next dependency is Glide's complete non-DRI read/resolve transaction:
+`minihwc.c:6215-6887` at commit
+[`2f226f0f9225ce8ee83e6a4a7042981e719d19ee`](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/minihwc.c).
+Compile the complete `hwcReadRegion565`, `hwcReadRegion1555`,
+`hwcReadRegion8888` and `hwcAAReadRegion16` bodies. Retain their per-chip
+BAR remapping, snoop/SLI/AA read controls, tile-mark changes, sample
+accumulation and restoration. Kernel code uses the upstream scalar branch
+and checked LFB reads rather than dereferencing a physical/process pointer.
+Offscreen format is an explicit input, since the desktop overlay format
+does not describe an offscreen attachment. Individual-chip readback also
+applies to 32-bit offscreen surfaces without a configured scanout resolve.
+
+Two source defects need listed adaptations: the 16-bit readers' initial
+`src_x*4` must be `src_x*2`; and the one-chip 16-bit path cannot fetch the
+uninitialized `memBase1[1]`. Use the source's same temporary decode on one
+chip, supplied by the resource owner. No failure can make the original
+routine's unconditional return into a success: the adapter snapshots all
+touched configuration and LFB controls, latches access errors, and attempts
+an independent bounded rollback with a fresh error latch. A rollback
+failure retains the owner's mappings and leases. Output is published only
+after successful readback and restoration.
+
+The Linux v6.2 tdfx registration supplies no framebuffer resolve ioctl.
+Mesa 7.11.2 still requires the Glide DRI interface. These facts require a
+platform bridge to the non-DRI routines, not replacement of Mesa by a
+different driver. Windows 98 Resource Kit `wrkc24_3.htm:202-214` supplies
+fallback policy, not a framebuffer readback algorithm. The source was
+rechecked online and the book was read at the owner's read-only path.
+
+Fresh 3D admission after a completed original DDX reset requires retiring
+the old service, not reviving its contexts. The family records the reset
+epoch before invalidation and records completion only after the DDX's raw
+idle/readback proof. The worker's service reservation runs an optional
+private backend recovery callback. It pins the unchanged mode, restores
+the full saved 3D baseline with a fence and independent 2D self-check, then
+retires old queued jobs, DRM state and resource shadows under the DRM
+lifetime exclusion. Old handles and fences stay invalid: the service's
+handle/sequence counters never rewind. No failed draw is replayed.
+
+After all old claim aliases are revoked, a fresh background Q1-Q4 run
+recreates the owner and service at the same display generation. Reset
+failure, a guard violation, stale epoch/mode, an active request, failed
+restore or failed lease retirement leaves admission closed. Marker I/O
+and qualification run outside the presenter. Other families keep their
+existing quarantine policy unless they supply the optional callback.
+
+A same-mode reset also revokes requests already copied by the transport.
+Linux v6.2 [`drm_ioctl.c`](https://github.com/torvalds/linux/blob/v6.2/drivers/gpu/drm/drm_ioctl.c)
+keeps the original `drm_file` identity across user copy and dispatch. The
+CiukiOS service can instead be retired and recreated at the same mode, so
+the private transport records a monotonic request epoch before copying.
+Retirement advances it while holding the service reservation; direct
+callers recheck after waiting for that reservation, and worker jobs recheck
+before dispatch. Saturation keeps the route closed. Queued/copying calls
+cannot bind to a replacement client, even if a driver reuses a context
+number. No public wire record or SDK ABI changes. The owner's read-only
+admission-pending callback covers both the initial and fresh Q1-Q4 worker,
+so clients retry a transient zero-feature answer while that worker runs.
+
+## fx-tdfxops continuation: reversible multi-chip mode transaction
+
+The original `lin_mode.c:364-1544` changes more than PCI assignment: it
+resets each slave, copies PLL/DRAM timings, programs its VGA CRTC/sequencer/
+attribute state and video processor, then enables SLI/AA snooping and the
+video mux. The six-control assignment snapshot cannot authorize that call.
+The platform must capture these controls before initialization, preserve
+the PCI STATUS write-one-to-clear bits, select exactly one relocated VGA
+I/O decoder at a time, and restore the saved output last. Raw idle on every
+chip precedes restoration; a failed proof retains the transaction and all
+claims. Readback of restored controls is required before releasing authority.
+DRAM command ports and FIFO/triangle commands are never replayed as state.
+
+Primary sources were reread online at the pinned Glide commit through the
+GitHub connector: [lin_mode.c](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/lin_mode.c),
+[minihwc.c](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/minihwc.c),
+[gsst.c](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/glide3/src/gsst.c),
+and [linhwc.c](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/linhwc.c).
+The [Linux v6.2 registration](https://github.com/torvalds/linux/blob/v6.2/drivers/gpu/drm/tdfx/tdfx_drv.c)
+again supplies no SLI command interface. The owner's read-only Resource Kit
+`wrkc24_3.htm:202-214` describes fallback, not this device transaction.
+This platform transaction does not replace the original programming bodies.
+
+The audited empty `tdfxDDReadBuffer` is a separate upstream defect. Mesa
+7.11.2 `main/buffers.c:500-504` sets the selected read renderbuffer before
+calling the driver; `tdfx_span.c` already computes the pitch from that
+renderbuffer, but locks the buffer cached by the draw callback. The colour
+span lock must use its actual `driRenderbuffer.backBuffer` for reads and
+writes, keeping pointer, pitch and attachment consistent. Read and draw
+selection remain independent. This is a listed upstream bug fix, tested
+through the complete Mesa/Glide/DRM chain with distinct front/back images.
+
+Final SLI/AA output uses the same pinned `minihwc.c:7656-8217`: all nine
+`hwcCopyBuffer{8888,565,1555}{,Shifted,Dithered}` functions and the complete
+format/dither dispatcher of `hwcAAReadRegion`. The platform supplies the
+already resolved component sums, source format and owned output storage;
+it performs no hardware access or allocation in this phase. Integer/extent,
+alignment, sample-range and overlap checks precede any output write.
+The original error diffusion carries across rows, so packing individual
+rows separately is not equivalent to packing the requested region.
+
+Listed source fixes are unsigned dither-mask shifts, avoiding an end-line
+pointer beyond the allocation, and the 1555 dither red shift (7 minus the
+sample shift, as the original non-dithered 1555 function, rather than 8).
+The latter put red in bits 11-15 instead of the format's 10-14. Tests use
+independent integer pixel-format arithmetic, distinct row padding and all
+three source/output formats, one/two/four/eight samples and both dither
+settings. This closes final packing as a dependency; it does not connect
+the still-missing multi-chip provider or establish a production present.
+
+
+## fx-tdfxops continuation: all-die completion and production handback
+
+The pinned Glide `glide3x/h5/glide3/src/fifo.c:1017-1040` samples each
+slave's read pointer before reclaiming command space. A completed master
+cannot prove the board idle. The original DDX 1.5.0 `tdfx_priv.c`
+`InstallFifo`/`TDFXSyncFifo`/`TDFXShutdownFifo` protocol remains the transport
+protocol; the platform now coordinates independently owned die interfaces
+through `tdfx_fifo_submit_group`. Each member supplies its already verified
+stream, physical layout and optional counters. Complete grammar, packet
+capacity, FIFO extent and distinct interface checks run before any MMIO;
+a malformed tail cannot execute an earlier valid chunk. Every member is
+snapshotted before the first write. FIFO1 is checked as well as FIFO0.
+All participating rings are installed and filled, then all are drained,
+before any is disabled or any desktop state returns. Unequal stream lengths
+keep independent positions. An unproved writer retains board authority;
+failed readable-state restoration returns an error. This API performs no
+SLI state encoding, layout translation or command replay after failure.
+
+The production single-chip `tdfx_fifo_submit` now uses that same group
+transport with one member. **The multi-chip production caller remains
+missing:** the DRI client still reports one chip and the physical layouts,
+per-die state, swap, resolve and both present paths are not connected.
+The group fixture therefore establishes the transport dependency, not
+operational SLI/FSAA or a second chip contributing pixels.
+
+Separately, actual driver FIFO lending and reclaim now invoke the existing
+Napalm raw idle proof for every discovered die. STATUS and both FIFO
+enable/depth pairs must be idle before CPU access or desktop reuse. This
+also gates assignment rollback at stop/DOS/firmware handback. An enabled
+empty slave FIFO1, queued depth, busy status or failed read retains every
+claim and excludes CPU access. Partial activation failure stops the master's
+DDX FIFO before the whole-board proof and assignment rollback. This fixes
+the previous rollback ordering, where the still-enabled desktop ring
+prevented a complete-board proof.
+
+Primary sources, read online at Glide commit
+`2f226f0f9225ce8ee83e6a4a7042981e719d19ee`:
+[Glide fifo.c](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/glide3/src/fifo.c),
+[lin_mode.c](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/lin_mode.c),
+[linhwc.c](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/linhwc.c),
+[minihwc.c](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/minihwc.c),
+[DDX 1.5.0](https://www.x.org/releases/individual/driver/xf86-video-tdfx-1.5.0.tar.bz2)
+and [Linux v6.2 tdfx](https://github.com/torvalds/linux/blob/v6.2/drivers/gpu/drm/tdfx/tdfx_drv.c).
+Linux still supplies no family SLI/reset ioctl. The read-only Resource Kit
+`wrkc24_3.htm:202-214` supplies fallback policy, not a hardware sequence.
+No upstream source was newly imported or included as a `.c` file; the private
+API and original-unit inventory are recorded in Glide's PATCHES/UPSTREAM.
+Exact commands, results and mandatory continuation work are in
+`build/codex/tdfxops-report.md` round 6.
+
+## fx-tdfxops continuation 7: operational split-scanline Mesa provider
+
+This section supersedes the earlier missing-production-caller statements
+for split-scanline SLI. The complete Mesa 7.11.2 tdfx/Glide3x client now
+reaches two/four independently owned VSA-100 dies through the actual
+`mesa_owner.c` and `mesa_platform.c`. The desktop DDX keeps its mode and
+scanout. Multisample visuals/production FSAA and the Voodoo1/2 gaps listed
+below remain incomplete; this is not a claim that the lane is complete.
+
+The primary sources were reread online through the GitHub connector at
+Glide commit `2f226f0f9225ce8ee83e6a4a7042981e719d19ee`:
+
+| Source | Operational use |
+| --- | --- |
+| [lin_mode.c:364-427](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/lin_mode.c) `initSlave` | The complete original slave PLL/DRAM/VGA initialization, inside the existing reversible control snapshot. Offscreen slaves do not need the scanout mux or snooped CPU aperture that the source's full video mode configures. |
+| [gsst.c:3928-4020](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/glide3/src/gsst.c) `_grEnableSliCtrl`, `_grDisableSliCtrl`; `:2155-2198` band/height calculations | Original per-die render/compare/scan masks, chip-count log2 and Y-origin reversal. The platform captures the original routine's output instead of implementing another mask encoder. One-line bands support arbitrary window heights. A partial last band permutes those masks and gives each die its physical Y origin, preserving the logical H-1-Y attachment. |
+| [minihwc.c:6215-6887,7656-8217](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/minihwc.c) | Complete original per-chip readers and final format packers gather packed scanlines from independent owned apertures. Both fullscreen and clipped-window presentation use them. The 16-bit X-offset correction remains listed in Glide's PATCHES record. |
+| [h3cinit.c `h3InitResetAll`](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/cinit/h3cinit.c) and [DDX 1.5.0 `TDFXResetFifo`](https://www.x.org/releases/individual/driver/xf86-video-tdfx-1.5.0.tar.bz2) | Original reset on abandoned offscreen slaves and original DDX reset on the master; raw queue/status and saved-control restoration must complete before fresh service admission. No interrupted command or old context is resumed. |
+| [linhwc.c](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/linhwc.c), [Mesa 7.11.2](https://archive.mesa3d.org/older-versions/7.x/7.11.2/), [Linux v6.2 tdfx](https://github.com/torvalds/linux/blob/v6.2/drivers/gpu/drm/tdfx/tdfx_drv.c) | DRI's original one-chip logical interface and Mesa's required `grDRI*` API stay intact. Linux's complete module supplies no SLI command implementation. The platform bridges the verified virtual screen to physical die authority. |
+
+`driver.c` reserves every slave's complete register and framebuffer decode
+before relocating any BAR. After original `mapSlavePhysical`, slave BAR1s
+receive disjoint addresses inside those claims. Only the detected VRAM
+extent is mapped. The master heap remains its existing 3D owner's claim;
+the same card offsets are privately owned on each slave. FIFO, textures,
+linear front and tiled back/depth therefore never share physical storage
+between dies. Temporary stream/staging allocations happen before presenter
+entry and use the service allocator; none is a process MMIO mapping.
+
+`mesa_sli.h` translates the **already completely verified** logical stream.
+It preserves vertices and GL state, replicates texture packets, substitutes
+the original per-die SLI masks, maps attachment Y to packed per-die rows,
+and completes every participating FIFO before any state or authority is
+returned. A dry pass validates all translation/extent/capacity decisions
+before entry. Packet-5 front writes keep their byte-disable masks and row
+ownership. Cross-die swap/copy uses a row stage with overlap ordering;
+these copies and resolved presentation are CPU work, not GPU blit evidence.
+SWRast is not used to supply a claimed GPU result.
+
+A private copied topology query reports physical chips, band height and
+sample count. Glide's original `realNumChips` identity field then reports
+Voodoo5 for a paired board; its logical DRI interface remains one screen.
+No public ABI or installed SDK header changes. A multi-chip owner missing
+any authority callback refuses OPEN instead of silently using the master.
+
+Offscreen initialization and restoration run inside one presenter/FIFO
+loan. The unchanged master PLL is never rewritten; only changed readable
+controls are restored and read back. `SST_CHIP_MASK_ALL_CHIPS` is a legal
+all-ones register value, checked against a separate live STATUS read.
+Stop, DOS/firmware handback and mode transitions retain every claim on any
+unproved die. Same-mode recovery invalidates old consumers first, resets
+offscreen slaves and the master through their original source paths, proves
+all queues and restores the snapshot, then uses the existing fresh Q1-Q4
+service-retirement path. Failed reset or rollback keeps admission closed.
+
+Host evidence includes the complete client on two/four dies at 16/32 bpp,
+independent physical texture memories, actual per-die colour/depth fastfill,
+both Y origins at heights 1/2/3/5/33/65/479/481, swaps, fullscreen/clipped
+window output, byte-masked row-crossing front uploads, overlapping linear
+front copies, refused entry/tail, all-die retained faults and original
+offscreen initialization/rollback access injection. Complete WGL paired
+sessions cover capability queries, window boxes, fullscreen swaps, resident
+textures and shared contexts at both pixel depths. The model counts
+triangle delivery; it does not establish physical triangle rasterization,
+timing or CRT behavior. Exact commands/results are in the report.
+
+Remaining implementation: production multisample visual/AA wiring;
+Voodoo Graphics/Voodoo2 whole-source initialization replacement/account,
+custom INI DAC parser/execution integration, exact tracking of arbitrary
+stores through returned LFB lock pointers, and the iterated-alpha/W LFB fog
+model discrepancy. The read-only Windows 98 Resource Kit
+`wrkc24_3.htm:202-214` describes fallback; it supplies none of these device
+algorithms. No private book text is redistributed.
+
+## fx-tdfxops continuation 8: original FSAA configuration
+
+The next dependency is the original sample topology and offset configuration,
+not an independently encoded AA register. At pinned Glide commit
+`2f226f0f9225ce8ee83e6a4a7042981e719d19ee`,
+[`gpci.c:1461-1734`](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/glide3/src/gpci.c)
+initializes the complete jitter tables and
+[`gsst.c:1699-2023,3887-4020`](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/glide3/src/gsst.c)
+chooses the SLI groups, samples per chip, secondary-buffer enable and table
+index, then programs `aaCtrl` and `sliCtrl`. The generated kernel view will
+retain these complete blocks/functions. Exact decimal jitter defaults become
+integer 3.4 values at generation time, avoiding kernel floating point; the
+obsolete `*_DEF_VAL` constants are explicitly not equivalent.
+
+This planning/capture dependency alone does not establish production FSAA.
+The live client still needs sample selection, physical secondary attachments,
+all-sample transfer/swap/resolve, presentation and matching host evidence.
+The complete Linux v6.2 tdfx module has no AA ioctl or allocator to supply
+those platform services. No unsupported sample topology may silently reduce
+its sample count or publish a successful plan.
+
+Implemented: whole-source topology/table selection and `_grAAOffsetValue`
+capture, plus independent-aperture gather of every primary/secondary sample
+through the original readers. `test_tdfx_napalm.py` checks 120 exact
+format/topology/band/origin combinations, subrectangles, access faults,
+override bounds and contributor mismatches; canonical objects retain the
+private namespace and contain no FPU/SIMD. In four-chip forceOldAA the
+original selection and render-mask routines disagree, exactly as upstream's
+"doesn't work yet" note warns. Capture preserves the original result;
+gather checks actual contributors and refuses an inconsistent count before
+reading. PATCHES/UPSTREAM record every generated adaptation. These helpers
+do not yet have a production multisample caller. The ledger remains partial.
+
+## fx-tdfxops continuation 9: live offscreen FSAA transaction
+
+Connect the original AA plan to the virtual DRI screen through a private,
+copied configuration request before its first submission. The request reserves
+secondary colour/depth storage from the client's existing exclusive heap and
+returns the reduced texture extent before Mesa initializes its texture manager.
+It cannot change an active client's layout. Original `gsst.c:2883-2916`
+programs primary and secondary bases using `SST_BUFFER_BASE_SELECT`; original
+`_grAAOffsetValue` supplies jitter controls, and `_grEnableSliCtrl` supplies
+sample-sharing masks. Physical AA controls never enter client authority.
+
+Each sample keeps its own storage across LFB uploads, swaps and presentation.
+Colour reads/presents use original sample gather and format packing; depth reads
+select the primary sample. CPU writes replicate to all samples that own the row.
+Split rows are derived from the original masks, including reversed Y at partial
+last bands. Offscreen begin/end retains the existing reversible all-die snapshot,
+FIFO/presenter exclusion and retained-writer policy. No video mux or desktop mode
+change is needed for an offscreen resolve. Primary sources are the pinned
+[Glide gsst.c](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/glide3/src/gsst.c),
+[minihwc.c](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/minihwc.c)
+and the complete [Mesa 7.11.2 archive](https://archive.mesa3d.org/older-versions/7.x/7.11.2/).
+Verification and any unconnected paths are recorded in the continuation report;
+this section alone does not establish lane completion.
+
+## fx-tdfxops continuation 10: copied jitter overrides
+
+The original pinned [Glide gpci.c:1326-1333,1461-1734](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/glide3/src/gpci.c)
+reads 28 distinct AA2/AA4/AA8 X/Y offset variables. Its conversion truncates
+the signed value after multiplication by 16, adds 8, then masks to seven
+bits. The existing original table capture accepts a callback but production
+did not supply it. Carry a presence mask and all 28 encoded values across
+the private copied configuration request; validate before replacing the
+verifier and retain them in its immutable configuration for both Y origins
+and resolve. The client performs floating-point conversion; the kernel
+performs none. Values outside the defined signed-char conversion range are
+refused before configuration, rather than invoking upstream C undefined
+behavior. This changes neither public ABI nor installed SDK headers.
+
+The original `gsst.c` four-chip `forceOldAA` branch selects four SLI
+groups/two samples per chip but `_grEnableSliCtrl` still divides the chip
+index by two. Its selected offset table also describes one sample per
+chip, rather than a primary/secondary pair. Correct the generated original
+bodies in precisely that branch: select the existing two-sample-per-chip
+table, extend its legacy four entries periodically to eight, and use divisor
+one when old AA was requested. This preserves the complete original register
+routine and both original jitter families, while matching its declared
+four-way/two-sample allocation. Verify unique row ownership, exactly two
+contributors per row, sample-preserving swap and resolve in both Y origins.
+
+## fx-tdfxops continuation 11: original INI parser and executor
+
+Primary inputs remain Glide commit
+`2f226f0f9225ce8ee83e6a4a7042981e719d19ee`:
+[CVG parse.c](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/cvg/init/parse.c),
+[CVG dac.c](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/cvg/init/dac.c),
+[SST-1 parse.c](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/sst1/init/initvg/parse.c)
+and its adjacent `dac.c`; records/constants come from CVG `sst1init.h`.
+The web endpoint did not return these files in this continuation; source
+comparison uses the pinned local bytes, verified by the generator against
+`SHA256SUMS`. The complete parser helpers, six-operation interpreter and
+100-attempt DAC search are generated whole for both sources. Every
+adaptation, license notice, namespace and exact source file is listed in
+`third_party/glide3x/ciuki/PATCHES.md` and `UPSTREAM.json`.
+
+Decision: use the original file parser for the actual four Glide clients'
+setting fallback, after the existing environment/CVG-registry precedence.
+Own parsed records through binding retirement, isolate each parser's
+tokenization/stack and check all field, allocation and callback boundaries.
+Long command lines use allocated scratch, including the documented
+256-command case. A malformed file/failed allocation publishes no parser;
+a DAC callback error prevents later hardware callbacks. The original
+non-Linux CVG file-discovery branch uses `.var`, while the shipped example
+and contract use `.ini`; platform discovery accepts both, `.var` first.
+The payload input hash now includes every new original-source compilation
+view, rather than relying on unchanged upstream `SHA256SUMS`.
+
+The [ARB multisample specification](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_multisample.txt)
+was checked against the pinned Mesa tdfx implementation: `tdfx_screen.c`
+offers only a zero-sample visual; `tdfx_context.c` has no multisample
+extension and `tdfx_render.c:735-739` controls ordered line AA. Explicit
+visuals additionally require sample-state and per-sample behavior. They
+are still incomplete. Parser/interpreter callbacks also do not replace
+the whole kernel initialization units or establish production custom
+DAC detection/clock/video transactions. Exact returned-pointer LFB store
+events and inherited active SLI/AA adoption remain incomplete. No family
+admission tier is promoted by this continuation.
+
+## fx-tdfxfin: integration with returned heaps and reset retirement
+
+The integration's resident-row handoff returns an idle qualified 3D heap
+to the desktop. Mesa QUERY may inspect that parked address plan, while OPEN
+must reacquire the exact claims before reading registers or submitting work.
+The parked QUERY therefore takes presenter exclusion but does no MMIO;
+the post-reservation OPEN refreshes its scanout snapshot under the same
+exclusion. The physical mapping, live claim, device loss, generation and
+reset epoch all gate subsequent accesses. A failed snapshot leaves the old
+owner record unchanged. Retain the integration's system-GL capability and
+resident-release hooks alongside the family's all-die reset hooks.
+
+Primary comparison: xf86-video-tdfx 1.5.0
+[`tdfx_priv.c:TDFXResetFifo`](https://www.x.org/releases/individual/driver/xf86-video-tdfx-1.5.0.tar.bz2)
+resets the engine and reinstalls its FIFO without a mode change; pinned
+Glide [`lin_mode.c`](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/lin_mode.c)
+supplies the slave reset/restore transaction. Those bodies remain whole.
+The Linux v6.2
+[`tdfx_drv.c`](https://github.com/torvalds/linux/blob/v6.2/drivers/gpu/drm/tdfx/tdfx_drv.c)
+has no family reset or SLI ioctl and is a legacy driver, with no render
+minor. Its absence of render-node support is preserved.
+The online Mesa archive, X.Org archive index and Khronos multisample
+specification were available; pinned GitHub/raw-file endpoints did not
+return source, so implementation comparison uses the pinned local bytes.
+The read-only Resource Kit `wrkc24_3.htm:203-214,459-467` was reread for
+fallback and secondary-display criteria; no private text is redistributed.
+
+A completed reset must also retire an idle parked service, whose claims
+and aliases were already returned with idle proof. There is no old 3D
+writer or mapped heap on that path: skip old-baseline writes, retire its
+handles under the shared DRM exclusion, and queue fresh qualification.
+An active heap still requires full baseline emission, a fence and the
+independent 2D check before retirement. Lost contexts are never resumed.
+Tests distinguish both lifecycles and count qualification's earlier alias
+revocations separately from runtime reset retirement.
+
+## fx-tdfxfin: original default DAC detection
+
+The saved continuation 12 already connects the complete original custom INI
+DAC detection, graphics/video clocks and video-mode transactions to the
+copied kernel owner requests. It supersedes continuation 11's missing
+production-caller statement. The front/capability preselection path still
+uses the default query, so a DAC detectable only through a custom file is
+not yet covered by that integration.
+
+The default query now also calls the complete original per-chip
+`sst1InitDacDetect`, `sst1InitDacDetectICS`, `sst1InitDacDetectATT`,
+`sst1InitDacDetectTI` and DAC read/write functions in the existing generated
+source view. Primary sources are pinned Glide
+[`cvg/init/dac.c`](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/cvg/init/dac.c)
+and
+[`sst1/init/initvg/dac.c`](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/sst1/init/initvg/dac.c).
+Their complete original detection bracket, ICS/ATT/TI search order,
+100-attempt bounds and restoration run through the same checked hardware
+callbacks as the custom transactions. The old detection transcriptions are
+removed. A private stack-owned context takes the original no-file branch;
+only the existing owner enumeration conversion is CiukiOS glue. No original
+or generated upstream bytes change, no allocation or public ABI is added,
+and the kernel retains its existing relay-safe failure exit.
+
+Native fixtures cover both chip variants, all three DACs, unknown identity,
+restoration and injected failure at every callback; failed calls publish
+no DAC type. The kernel/client namespace audit includes the added private
+entry point before archive extraction. The remaining whole-init port,
+explicit multisample GL/WGL semantics, exact returned-pointer store events
+and inherited active SLI/AA adoption are still incomplete. Verification is
+recorded in `build/codex/tdfxfin-report.md`; this is no admission promotion.

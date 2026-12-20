@@ -3,6 +3,10 @@ static uint32_t texture_pixels[2][256*256];
 #ifndef TDFX3D_OWNER_HOST
 int tdfx3d_owner_attach(struct render3d_service *s,const struct render3d_host *h,uint32_t g)
 { (void)s; (void)h; (void)g; return -ENODEV; }
+int tdfx3d_owner_recover(struct render3d_service *s,void *d)
+{ (void)s; (void)d; return 0; }
+bool tdfx3d_owner_pending(uint32_t g)
+{ (void)g; return false; }
 #endif
 static void texture_setup(unsigned chip,unsigned size,unsigned format,bool two)
 {

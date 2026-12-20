@@ -186,6 +186,32 @@ static int monitor_3d(void) { return (model.fbi[VR_FBIINIT0] & VD_EN_VGA_PASSTHR
 static uint32_t fbits(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
 #define PKT1(reg, n, inc) (1u | ((uint32_t)(reg) << 3) | ((inc) ? VD_PKT1_INC : 0u) | ((uint32_t)(n) << 16))
 
+static void ini_binding(const char *path)
+{
+    FILE *f = fopen(path, "rb"); CHECK(f != NULL); if (!f) return;
+    char text[32768]; size_t bytes = fread(text, 1, sizeof(text), f); fclose(f);
+    CHECK(bytes && bytes < sizeof(text));
+    size_t size = sizeof(struct cm_voodoo_ini) + bytes;
+    struct cm_voodoo_ini *request = calloc(1, size); CHECK(request != NULL); if (!request) return;
+    request->text_bytes = (uint32_t)bytes; memcpy(request->text, text, bytes);
+    request->open = (struct cm_voodoo_open){640, 480, 60, 2, 1, CM_VOODOO_OPEN_FULLSCREEN};
+    uint32_t strap = model.fbi[VR_FBIINIT7]; model.fbi[VR_FBIINIT7] &= ~0xfcu;
+    CHECK(!call(&thread_a, CM_VOODOO_QUERY_INI, request, (uint32_t)size, request));
+    CHECK(request->info.dac == VOODOO_DAC_INI && !monitor_3d() && !vm_enable(&model));
+    CHECK(!call(&thread_a, CM_VOODOO_OPEN_INI, request, (uint32_t)size, request));
+    CHECK(request->info.dac == VOODOO_DAC_INI && request->info.fullscreen && monitor_3d());
+    CHECK(logged("dac=4 fbi=4MB"));
+    CHECK(call(&thread_b, CM_VOODOO_QUERY_INI, request, (uint32_t)size, NULL) == -16);
+    display_addin_process_exit(&proc_a); /* releases the parsed copy and arena pages */
+    CHECK(!monitor_3d() && !vm_enable(&model));
+    request->text_bytes--;
+    uint64_t writes = model.writes;
+    CHECK(call(&thread_a, CM_VOODOO_OPEN_INI, request, (uint32_t)size, NULL) == -22 && writes == model.writes);
+    model.fbi[VR_FBIINIT7] = strap;
+    free(request);
+    fprintf(stderr, "copied custom INI binding: detection, owned allocator, live session, foreign refusal, exit and bad size PASS\n");
+}
+
 static void add_function(uint16_t vendor, uint16_t device, uint8_t dev, uint32_t bar0)
 {
     functions[function_count++] = (struct pci_func){.bus = 1, .dev = dev, .fn = 0, .vendor = vendor, .device = device,
@@ -256,6 +282,7 @@ int main(int argc, char **argv)
     memset(&info, 0, sizeof(info));
     CHECK(call(&thread_b, CM_VOODOO_QUERY, &info, sizeof(info), &info) == 0);    /* kept: no board access */
     CHECK(info.fbi_mb == 4 && info.tmus == 2 && model.reads == reads && model.writes == writes);
+    if (argc > 1) ini_binding(argv[1]);
 
     /* record bounds: wrong kind, oversized, bad size */
     struct ciuki_w32_render3d_args bad = {.action = CIUKI_R3D_DRM, .kind = CIUKI_DRM_OPEN, .token = CIUKI_DRM_VOODOO_TOKEN,

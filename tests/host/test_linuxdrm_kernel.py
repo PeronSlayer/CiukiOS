@@ -6,6 +6,7 @@ SVGA II 3D owner): the platform on a fake PMM/ledger/linear map under
 ASan+UBSan, then every one of them compiled with the scripts/build_kernel.py
 flags (-Werror, 4 KiB frame limit), as the kernel build compiles them."""
 from pathlib import Path
+import os
 import runpy
 import subprocess
 import tempfile
@@ -40,7 +41,10 @@ def main():
              VIDEO / 'linuxdrm/kernel.c', VIDEO / 'linuxdrm/stolen_kernel.c', VIDEO / 'historical/dma_pool.c',
              ROOT / 'src/kernel/drivers/pcmcia/kernel_platform.c', '-Wl,--unresolved-symbols=ignore-all', '-Wl,-z,lazy',
              '-o', pcmcia])
-        run([pcmcia])
+        if os.environ.get('CIUKI_SKIP_I386') == '1':
+            print('SKIP linuxdrm i386 PC Card runtime; target compiled, lead reruns outside sandbox', flush=True)
+        else:
+            run([pcmcia])
         # Round 6 (N6): the kernel's firmware hook on a model of the
         # FIRMWARE folder, with the kernel's own SHA-256.
         fw = Path(tmp) / 'linuxdrm_firmware_kernel_test'
