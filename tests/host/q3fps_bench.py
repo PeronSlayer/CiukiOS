@@ -64,7 +64,10 @@ def main():
                     str(ROOT/'src/kernel/lib/fmt.c'), *map(str, sources), '-o', str(binary)], check=True)
     cli_source=(ROOT/'apps/update/update_main.c').read_text()
     begin=cli_source.index('static int display3d(')
-    end=cli_source.index('\nint main(',begin)
+    # Only display3d's own body (it ends at the first column-0 brace): the
+    # command-line OTA code that follows it (fx-updatedist) is not part of
+    # this fixture's settings/service boundary.
+    end=cli_source.index('\n}\n',begin)+3
     (OUT/'update_display3d.inc').write_text(cli_source[begin:end])
     cli_binary=OUT/'update-capture-test'
     subprocess.run(['clang',*flags,str(ROOT/'tests/host/update_capture_test.c'),'-o',str(cli_binary)],check=True)

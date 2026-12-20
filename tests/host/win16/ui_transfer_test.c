@@ -10,6 +10,7 @@
  * SPDX-License-Identifier: MIT */
 #include "../../../sdk/win16/ui/internal.h"
 #include <assert.h>
+#include <sanitizer/asan_interface.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -58,11 +59,22 @@ static int kernel(void *o,unsigned ordinal,const uint32_t *a,uint32_t *out){
 /* Native heap: a handle is the address of a block record. */
 struct native {uint32_t size;uint8_t *data;int live;};
 static unsigned native_live;
-static HANDLE W32API n_alloc(unsigned flags,uint32_t size){(void)flags;struct native *b=calloc(1,sizeof *b);b->size=size;b->data=calloc(1,size);b->live=1;native_live++;return (HANDLE)b;}
+/* fx-hostfix round 2: with `recycle` set, a freed block record is kept,
+ * poisoned (any later use is an ASan error) and handed back by the next
+ * allocation, as the production fixture's mmap heap reuses the address of
+ * the block it just unmapped. */
+static int recycle;
+static struct native *recycled;
+static HANDLE W32API n_alloc(unsigned flags,uint32_t size){(void)flags;struct native *b;
+    if(recycle && recycled){b=recycled;recycled=0;ASAN_UNPOISON_MEMORY_REGION(b,sizeof *b);memset(b,0,sizeof *b);}else b=calloc(1,sizeof *b);
+    b->size=size;b->data=calloc(1,size);b->live=1;native_live++;return (HANDLE)b;}
 static void *W32API n_lock(HANDLE h){struct native *b=(void *)h;assert(b->live);return b->data;}
 static int W32API n_unlock(HANDLE h){(void)h;return 1;}
 static uint32_t W32API n_size(HANDLE h){struct native *b=(void *)h;return b && b->live?b->size:0;}
-static HANDLE W32API n_free(HANDLE h){struct native *b=(void *)h;assert(b->live);b->live=0;free(b->data);free(b);native_live--;return 0;}
+static HANDLE W32API n_free(HANDLE h){struct native *b=(void *)h;assert(b->live);b->live=0;free(b->data);native_live--;
+    if(recycle){if(recycled){ASAN_UNPOISON_MEMORY_REGION(recycled,sizeof *recycled);free(recycled);}recycled=b;ASAN_POISON_MEMORY_REGION(b,sizeof *b);}
+    else free(b);
+    return 0;}
 static uintptr_t native_new(const void *bytes,uint32_t size){HANDLE h=n_alloc(0,size);memcpy(((struct native *)h)->data,bytes,size);return (uintptr_t)h;}
 /* PackDDElParam as sdk/win32/user32/progman.c: ACK/ADVISE/DATA/POKE pairs. */
 struct pair {uintptr_t lo,hi;};static unsigned pairs;static int pack_fail;
@@ -133,6 +145,12 @@ static struct w16ui_call post16(uintptr_t target,unsigned msg,uint32_t lparam,in
     w16ui_dde_posted(&ui,&a,ok);return a;
 }
 /* A native message for 16-bit window LOCAL from sender, consumed by GetMessage. */
+/* The same from any 16-bit window of this host. */
+static struct w16ui_call post16_from(uintptr_t sender,uintptr_t target,unsigned msg,uint32_t lparam){
+    struct w16ui_message m={window(target),(uint16_t)msg,window(sender),lparam};
+    struct w16ui_call a={(HWND)target,msg,0,0};
+    assert(w16ui_dde32(&ui,&m,&a,1));w16ui_dde_posted(&ui,&a,1);return a;
+}
 static uint32_t get16(uintptr_t sender,unsigned msg,intptr_t lparam,uintptr_t receiver){
     struct w16ui_call a={(HWND)receiver,msg,sender,lparam};struct w16ui_message m;
     assert(w16ui_dde16(&ui,&a,&m));assert(m.message==msg);
@@ -211,6 +229,46 @@ static void dde(void){
     g=data_block(0x8000,"late");a=post16(REMOTE,0x3e5,g|(uint32_t)ITEM<<16,1);free_param(0x3e5,a.lparam);
     w16ui_dde_shutdown(&ui);assert(native_live==n0);r[0]=g;kernel(0,17,r,&o);
     assert(guest_live==g0 && pairs==p0);
+}
+/* fx-hostfix round 2, the xfer16 hot link (tests/host/win16/apps/xfer16.c):
+ * the 16-bit server LOCAL2 removes the 16-bit client's ADVISE and dispatches
+ * it; DispatchMessage converts it to native again (a second copy) and the
+ * window procedure thunk back to 16-bit. The procedure posts a positive ACK,
+ * frees hOptions (Microsoft WM_DDE_ADVISE: "If the WM_DDE_ACK message is
+ * positive, the application should delete the global memory object"), which
+ * frees that copy, and posts the first hot-link DATA, whose copy the native
+ * heap places at the freed copy's address. The end of the callback must not
+ * take the DATA's copy for the ADVISE's: the client still receives the DATA,
+ * and every block ends with the owner the DDE rules name. */
+static unsigned transfer_count(void);
+static void recycled_copy(void){
+    unsigned g0=guest_live,n0=native_live,p0=pairs;
+    uint8_t options[4]={0,0x80,1,0};                        /* DDEADVISE: fAckReq, CF_TEXT */
+    uint16_t ho=guest_new(options,sizeof options);
+    recycle=1;
+    struct w16ui_call a=post16_from(LOCAL,LOCAL2,0x3e2,ho|(uint32_t)ITEM<<16);
+    assert(get16(LOCAL,0x3e2,a.lparam,LOCAL2)==(ho|(uint32_t)ITEM<<16) && native_live==n0);
+    struct w16ui_message m={window(LOCAL2),0x3e2,window(LOCAL),ho|(uint32_t)ITEM<<16},in;
+    struct w16ui_call d={(HWND)LOCAL2,0x3e2,0,0};
+    ui.dde_dispatch=1;assert(w16ui_dde32(&ui,&m,&d,0));ui.dde_dispatch=0;
+    assert(w16ui_dde16(&ui,&d,&in) && in.lparam==(ho|(uint32_t)ITEM<<16));
+    uint32_t bound=ui.dde_serial;                           /* callback.c: after the conversion */
+    uintptr_t copy,hi;unpack(0x3e2,d.lparam,&copy,&hi);assert(native_live==n0+1);
+    struct w16ui_call ack=post16_from(LOCAL2,LOCAL,0x3e4,0x8000|(uint32_t)ITEM<<16);
+    uint32_t r[1]={ho},o;kernel(0,17,r,&o);assert(native_live==n0);
+    uint16_t hot=data_block(0xa000,"hot");                  /* fAckReq|fRelease */
+    struct w16ui_call data=post16_from(LOCAL2,LOCAL,0x3e5,hot|(uint32_t)ITEM<<16);
+    uintptr_t lo;unpack(0x3e5,data.lparam,&lo,&hi);assert(lo==copy && native_live==n0+1);   /* the address came back */
+    /* Before fx-hostfix round 2 this retired the DATA's transfer and freed its
+     * copy; the client's GetMessage below then read the freed block (ASan). */
+    w16ui_dde_finish(&ui,&d,bound);
+    assert(get16(LOCAL2,0x3e4,ack.lparam,LOCAL)==(0x8000|(uint32_t)ITEM<<16));
+    assert(get16(LOCAL2,0x3e5,data.lparam,LOCAL)==(hot|(uint32_t)ITEM<<16) && native_live==n0);
+    struct w16ui_call back=post16_from(LOCAL,LOCAL2,0x3e4,0x8000|(uint32_t)ITEM<<16);
+    r[0]=hot;kernel(0,17,r,&o);                             /* the client's release */
+    (void)get16(LOCAL,0x3e4,back.lparam,LOCAL2);
+    recycle=0;if(recycled){ASAN_UNPOISON_MEMORY_REGION(recycled,sizeof *recycled);free(recycled);recycled=0;}
+    assert(guest_live==g0 && native_live==n0 && pairs==p0 && transfer_count()==0);
 }
 static void drop(void){
     unsigned n0=native_live,g0=guest_live;
@@ -468,7 +526,7 @@ int main(void){
     struct w16ui_ops ops={.read=read_guest,.write=write_guest,.allocate=allocate,.release=release,.resolve=resolve,
         .global_lock=global_lock,.global_unlock=global_unlock,.kernel=kernel,.invoke_words=invoke_words};
     w16ui_init(&ui,&ops,0,1);
-    dde();drop();clipboard_metafile();ownership_review();clipboard_generation();dde_graphics();malformed_metafile();
+    dde();recycled_copy();drop();clipboard_metafile();ownership_review();clipboard_generation();dde_graphics();malformed_metafile();
     assert(!scratch && !ui.depth);
     w16ui_shutdown(&ui);
     for(unsigned i=0;i<64;i++)if(guest[i].live)free(guest[i].data);

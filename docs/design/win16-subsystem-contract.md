@@ -2758,3 +2758,21 @@ Owner decision 2026-12-19 15:15: Win16 enters the 1.0 Beta. Record: [fx-win16bet
   Kit's Table 10.7 for ScanDisk). The lead kept TOOLHELP's group scope and its registration refusals (round 3
   decisions 2 and 3); both are recorded as deviations from Windows 3.1/9x, which have one shared Win16 address
   space.
+
+### fx-hostfix round 2 (2026-12-20): DDE receiver rules bind to the message's own transfers (fix)
+
+Amends "Class 8 ownership (P5)" of the fx-bc-w16c round 4 amendments. Defect: the receiver rules a 16-bit window procedure's
+return applies (`w16ui_dde_finish`) looked the transfer up by the native block address alone. When the procedure frees the
+block it received, as Microsoft's [WM_DDE_ADVISE](https://learn.microsoft.com/en-us/windows/win32/dataxchg/wm-dde-advise)
+remarks require of a server after a positive ACK ("If the WM_DDE_ACK message is positive, the application should delete the
+global memory object"), KERNEL.GlobalFree retires that transfer and frees its native copy; when the procedure then posts DATA
+(the first hot-link update, as `tests/host/win16/apps/xfer16.c` does), the native heap can give the new copy the freed copy's
+address, and the return of the procedure freed the new DATA's copy before its receiver removed it
+([WM_DDE_DATA](https://learn.microsoft.com/en-us/windows/win32/dataxchg/wm-dde-data): the client frees hData after
+processing it). Rule: every ledger entry carries a creation serial (`w16ui_transfer.serial`, `w16ui.dde_serial`); a message's
+receiver rules (DATA/POKE/ADVISE copy or original, EXECUTE ACK, TERMINATE copies, drop block) apply only to entries recorded
+by the time the message was converted (`callback.c` passes the serial taken after the conversion; GetMessage converts and
+removes with no guest code between, so `w16ui_dde_dequeue` uses the current serial). No ABI, export, message table or
+ownership-rule change. Evidence: `tests/host/win16/ui_transfer_test.c` `recycled_copy` (a recycling, ASan-poisoned native
+heap) fails with use-after-poison in `graphics16` on the previous `dde.c` and passes after; `win16.test_apps.test_data_transfers`
+went from 19 failing runs of 200 (SEGV in `GlobalSize` from `graphics16`) to 0 of 400 on the production host fixture.

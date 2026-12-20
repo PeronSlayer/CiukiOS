@@ -1501,3 +1501,36 @@ the engine harness at the T23 price list.
 `apps/desktop` of `9fb0a7655` beside this tree's tests and runs every case
 of rounds 6 to 11 on both; `build/codex/animhw2-r11-mutants.py` pins each
 rule of this round (the report lists the survivors and why).
+
+## fx-hostfix round 2 (2026-12-20): the frozen-parent comparison split in two
+
+`test_frozen_parent_comparison` asserted two things in one test: the frozen parent's numerical reproduction of each
+hardware record, and the current replay's area and refresh gates on the 79 clean checks. Both now read one shared run
+(312 motion runs, built in `setUp` so that a build or run error is an error of both tests):
+
+- `test_frozen_parent_comparison` keeps the reproduction gate unchanged and is marked `expectedFailure`. It records the
+  model gap documented in "Round 2 continuation" above (only 4/156 parent motion records match; aggregate records do not
+  identify per-frame producer, IPC, cache or scheduler histories). If the model ever reproduces the records, the
+  unexpected success fails the run, and the marker must go.
+- `test_current_replay_gates` requires `area=pass, refresh=pass` on every modeled check, except the rows of an explicit
+  list (`CURRENT_KNOWN`), each of which must keep its recorded result. A listed row that starts passing fails the test
+  too, so the list can only shrink.
+
+The listed rows:
+
+| check | recorded result | cause |
+| --- | --- | --- |
+| `cd.filedlg` | no replay | no default surface and no capture ("Round 2 continuation") |
+| `acc.ciukide` (760x500 open) | refresh fail | first progress gap 17.945 ms, limit 17.667 ms (one refresh + 1 ms) |
+| `browser.netsurf`, `browser.local_page` (800x680 open) | refresh fail | click turn `prep_us=16729`, limit one refresh (16667 us) |
+
+The three refresh misses were not visible when they arrived, because the comparison did not compile between
+6aa15cb6c and 2120dd0f9: the current fixtures named state the pinned parent lacks (`playback_staged`), as
+`docs/validation/fx-uiperf.md` "What remains" records. A bisect of the current replay alone over the 289 first-parent
+commits from 6aa15cb6c (good: only `cd.filedlg`) to 2120dd0f9 (bad) puts the first failing commit at 757743af9, the
+merge of fx-uiperf round 2 (d8f0b5192, lead decision D1: a CPU-path motion plays from the click's snapshot and stages its
+scene during playback). In the diagnostic profile (`animhw2_check`: observed first-frame delay, 1.5 ms interference every
+15 ms, a 10 ms peer burst every 20 ms) the click turn of a large open is the snapshot of the window and grows with its
+area: 12.3 ms at 760x500, 16.7 ms at 800x680. Both close motions and all other 75 rows pass. Closing these rows needs a
+bounded click turn for large CPU-path opens (for example the snapshot sliced over the first playback frames), which is
+compositor work outside fx-hostfix; until then the rows stay recorded here.

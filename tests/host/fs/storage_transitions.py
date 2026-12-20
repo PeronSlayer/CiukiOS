@@ -28,8 +28,14 @@ def main():
     names=('test_storage_power_flush','test_writeback_drained','test_storage_namespace','test_storage',
            'test_log_recovery','test_powercuts','test_update_apply','test_power_end')
     parser.add_argument('names',nargs='*',metavar='NAME')
+    # fx-hostfix round 2: the whole test_powercuts run exceeds a 15-minute
+    # host-test bound; --part runs its slices (test_powercuts.c main: prelude,
+    # cuts:P[:M[:A-[B]]], tail), each after a fresh fixture, in order.
+    parser.add_argument('--part',action='append',default=[],metavar='PART',
+                        help='a test_powercuts slice (repeatable; only with NAME test_powercuts)')
     args=parser.parse_args()
     if any(name not in names for name in args.names): parser.error('unknown storage gate')
+    if args.part and args.names!=['test_powercuts']: parser.error('--part needs exactly the NAME test_powercuts')
     OUT.mkdir(parents=True, exist_ok=True)
     for name in args.names or names:
         sources = FS + EXTRA
@@ -44,8 +50,9 @@ def main():
         run('clang', *COMMON, *sources, f'tests/host/fs/{name}.c', '-o', str(binary))
         images = [] if name in ('test_storage_power_flush', 'test_writeback_drained') else [
             str(OUT / f'fat{bits}.img') for bits in (32, 12, 16)]
-        if images: run('python3', '-B', 'tests/host/fs/fixtures.py')
-        run(str(binary), *images)
+        for part in args.part or [None]:
+            if images: run('python3', '-B', 'tests/host/fs/fixtures.py')
+            run(str(binary), *images, *(('--part', part) if part else ()))
         binary.unlink()
 
 
