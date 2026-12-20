@@ -410,6 +410,10 @@ static DWORD wait(DWORD n, const HANDLE *handles, BOOL all, DWORD ms,
   extern int k32_apc_register(void);
   if (alertable && !k32_apc_register())
     return ~0u;
+  if (n > 64) {   /* fx-hlperf2 review r1: MAXIMUM_WAIT_OBJECTS, before the stack copy */
+    SetLastError(87);
+    return ~0u;
+  }
   DWORD values[64];
   for (DWORD i = 0; i < n; i++)
     values[i] = K32_PTR(handles[i]);
