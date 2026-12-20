@@ -398,15 +398,15 @@ static int glfast_board_current(struct cm_context *c) { (void)c; return 1; }
 static void glfast_board_blend(float r,float g,float b,float a) { (void)r;(void)g;(void)b;(void)a; glfast_board_calls++; }
 static void glfast_board_width(float w) { (void)w; glfast_board_calls++; }
 static void *glfast_board_proc(const char *name) { (void)name; glfast_board_resolved++; return (void *)glfast_board_blend; }
-void *gl_test_module_load(const char *name) { return glfast_board_offered && !strcmp(name,"ciukigl-voodoo2.dll") ? &glfast_board_offered : 0; }
-void *gl_test_module_symbol(void *m,const char *name) {
+static void *glfast_module_load(const char *name) { return glfast_board_offered && !strcmp(name,"ciukigl-voodoo2.dll") ? &glfast_board_offered : 0; }
+static void *glfast_module_symbol(void *m,const char *name) {
     assert(m==&glfast_board_offered);
     if(!strcmp(name,"cm_platform_initialize") || !strcmp(name,"cm_platform_shutdown")) return (void *)glfast_board_noop;
     if(!strcmp(name,"cm_make_current")) return (void *)glfast_board_current;
     if(!strcmp(name,"cm_get_proc")) return (void *)glfast_board_proc;
     return !strncmp(name,"cm_",3) && strcmp(name,"cm_flipped") ? (void *)glfast_board_unused : 0;
 }
-void gl_test_module_free(void *m) { assert(m==&glfast_board_offered); }
+static void glfast_module_free(void *m) { assert(m==&glfast_board_offered); }
 static void glfast_module(void) {
     glfast_scene(glfast_image); glfast_fans(4);
     void (W32API *blend_color)(float,float,float,float)=wglGetProcAddress("glBlendColor"); assert(blend_color);

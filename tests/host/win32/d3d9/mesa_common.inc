@@ -321,7 +321,8 @@ int d3d_caps_screen_refused=1; /* platform.c: WineD3D calls the real gl_caps_con
  * the other contexts without GL_ARB_vertex_shader accept more units than
  * they report); at it, every command must be refused without touching
  * another stack. MAX_TEXTURE_COORDS is queried where the context exports
- * it; otherwise a unit >= 16 is beyond the stacks. */
+ * it; otherwise MAX_TEXTURE_UNITS is the coordinate-unit count (Savage's
+ * savage_xmesa.c:426 sets MaxTextureCoordUnits = MaxTextureUnits). */
 static void texture_matrix_units(void) {
     if(!native_multitexture) { printf("PASS texture matrices: GL 1.1, one unit\n"); return; }
     int top=-1;
@@ -332,35 +333,53 @@ static void texture_matrix_units(void) {
     }
     w32_glActiveTextureARB(GL_TEXTURE0_ARB);assert(top>=0 && !w32_glGetError());
     GLint coords=-1;w32_glGetIntegerv(0x8871 /* GL_MAX_TEXTURE_COORDS */,&coords);
-    if(w32_glGetError()) coords=-1;
-    int beyond=coords>=0 ? top>=coords : top>=16;
+    GLenum coord_error=w32_glGetError();
+    assert(coord_error==GL_NO_ERROR || coord_error==GL_INVALID_ENUM);
+    if(coord_error==GL_INVALID_ENUM) {
+        w32_glGetIntegerv(0x84e2 /* GL_MAX_TEXTURE_UNITS */,&coords);
+        assert(!w32_glGetError());
+    }
+    assert(coords>0 && coords-1<=top);
+    int units[]={coords-1,coords,top};
     GLfloat m[16];GLint depth=0;
-    /* A scaled modelview: a refused command must leave it as it is. */
-    w32_glMatrixMode(GL_MODELVIEW);w32_glLoadIdentity();w32_glScalef(2.0f,2.0f,2.0f);
-    w32_glMatrixMode(GL_TEXTURE);w32_glLoadIdentity();assert(!w32_glGetError());
-    w32_glActiveTextureARB(GL_TEXTURE0_ARB+(unsigned)top);assert(!w32_glGetError());
-    GLenum want=beyond?GL_INVALID_OPERATION:GL_NO_ERROR;
-    w32_glPushMatrix();assert(w32_glGetError()==want);
-    w32_glLoadIdentity();assert(w32_glGetError()==want);
-    w32_glRotatef(90.0f,0.0f,0.0f,1.0f);assert(w32_glGetError()==want);
-    w32_glGetFloatv(GL_TEXTURE_MATRIX,m);assert(w32_glGetError()==want);
-    w32_glGetIntegerv(GL_TEXTURE_STACK_DEPTH,&depth);assert(w32_glGetError()==want);
-    /* glMatrixMode(TEXTURE) at that unit is no error (the release core's
-     * glPopAttrib path); the commands after it are. */
-    w32_glMatrixMode(GL_MODELVIEW);w32_glMatrixMode(GL_TEXTURE);assert(!w32_glGetError());
-    w32_glLoadIdentity();assert(w32_glGetError()==want);
-    w32_glPopMatrix();assert(w32_glGetError()==(beyond?GL_INVALID_OPERATION:GL_NO_ERROR));
-    if(!beyond) { w32_glLoadIdentity();assert(!w32_glGetError()); }
-    w32_glActiveTextureARB(GL_TEXTURE0_ARB);
-    w32_glGetIntegerv(GL_TEXTURE_STACK_DEPTH,&depth);assert(!w32_glGetError() && depth==1);
-    w32_glGetFloatv(GL_TEXTURE_MATRIX,m);assert(!w32_glGetError() && m[0]==1.0f && m[1]==0.0f && m[5]==1.0f);
-    w32_glMatrixMode(GL_MODELVIEW);
-    w32_glGetIntegerv(GL_MODELVIEW_STACK_DEPTH,&depth);w32_glGetFloatv(GL_MODELVIEW_MATRIX,m);
-    assert(!w32_glGetError() && depth==1 && m[0]==2.0f && m[5]==2.0f && m[10]==2.0f);
-    w32_glLoadIdentity();assert(!w32_glGetError());
-    printf("PASS texture matrices: units 0-%d accepted, MAX_TEXTURE_COORDS %d, %s\n",top,(int)coords,
-        beyond?"the matrix commands and queries at the last unit refused (INVALID_OPERATION), no other stack touched"
-              :"every accepted unit has its stack");
+    for(unsigned i=0;i<sizeof(units)/sizeof(units[0]);i++) {
+        int unit=units[i],beyond=unit>=coords;
+        /* Some module families accept only their coordinate units. In that
+         * case coords itself is an invalid active unit, not a matrix stack. */
+        if(unit>top) {
+            w32_glActiveTextureARB(GL_TEXTURE0_ARB+(unsigned)unit);
+            assert(w32_glGetError()==GL_INVALID_ENUM);
+            printf("PASS texture matrix boundary: unit %d rejected (INVALID_ENUM), coords %d\n",unit,(int)coords);
+            continue;
+        }
+        /* A scaled modelview: a refused command must leave it as it is. */
+        w32_glMatrixMode(GL_MODELVIEW);w32_glLoadIdentity();w32_glScalef(2.0f,2.0f,2.0f);
+        w32_glMatrixMode(GL_TEXTURE);w32_glLoadIdentity();assert(!w32_glGetError());
+        w32_glActiveTextureARB(GL_TEXTURE0_ARB+(unsigned)unit);assert(!w32_glGetError());
+        GLenum want=beyond?GL_INVALID_OPERATION:GL_NO_ERROR;
+        w32_glPushMatrix();assert(w32_glGetError()==want);
+        w32_glLoadIdentity();assert(w32_glGetError()==want);
+        w32_glRotatef(90.0f,0.0f,0.0f,1.0f);assert(w32_glGetError()==want);
+        w32_glGetFloatv(GL_TEXTURE_MATRIX,m);assert(w32_glGetError()==want);
+        w32_glGetIntegerv(GL_TEXTURE_STACK_DEPTH,&depth);assert(w32_glGetError()==want);
+        /* glMatrixMode(TEXTURE) at that unit is no error (the release core's
+         * glPopAttrib path); the commands after it are. */
+        w32_glMatrixMode(GL_MODELVIEW);w32_glMatrixMode(GL_TEXTURE);assert(!w32_glGetError());
+        w32_glLoadIdentity();assert(w32_glGetError()==want);
+        w32_glPopMatrix();assert(w32_glGetError()==(beyond?GL_INVALID_OPERATION:GL_NO_ERROR));
+        if(!beyond) { w32_glLoadIdentity();assert(!w32_glGetError()); }
+        w32_glActiveTextureARB(GL_TEXTURE0_ARB);
+        w32_glGetIntegerv(GL_TEXTURE_STACK_DEPTH,&depth);assert(!w32_glGetError() && depth==1);
+        w32_glGetFloatv(GL_TEXTURE_MATRIX,m);assert(!w32_glGetError() && m[0]==1.0f && m[1]==0.0f && m[5]==1.0f);
+        w32_glMatrixMode(GL_MODELVIEW);
+        w32_glGetIntegerv(GL_MODELVIEW_STACK_DEPTH,&depth);w32_glGetFloatv(GL_MODELVIEW_MATRIX,m);
+        assert(!w32_glGetError() && depth==1 && m[0]==2.0f && m[5]==2.0f && m[10]==2.0f);
+        w32_glLoadIdentity();assert(!w32_glGetError());
+        printf("PASS texture matrix boundary: unit %d, coords %d, commands/queries %s, no other stack touched\n",unit,(int)coords,
+            beyond?"INVALID_OPERATION":"GL_NO_ERROR");
+    }
+    printf("PASS texture matrices: units 0-%d accepted, coordinate units %d (%s), boundary checks complete\n",top,(int)coords,
+        coord_error==GL_INVALID_ENUM?"GL_MAX_TEXTURE_UNITS":"GL_MAX_TEXTURE_COORDS");
 }
 static void capability_guard(void) {
     unsigned window=d3d_host_window_create();HDC dc=d3d_host_window_dc(window);

@@ -2,6 +2,7 @@
 """Real WGL/DRM mock, sequential; ASan/UBSan or the independent UBSan tier."""
 from pathlib import Path
 import importlib.util
+import os
 import subprocess
 import sys
 ROOT=Path(__file__).resolve().parents[2]
@@ -41,5 +42,17 @@ subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
  '-fsanitize='+san,'-ffunction-sections','-fdata-sections','-DMESA_PRESENT_FIXTURE',
  '-Dmain=presenter_baseline_main','-I'+str(ROOT/'src/kernel/include'),
  '-c',str(ROOT/'tests/host/display_present_test.c'),'-o',str(presenter)],check=True)
-subprocess.run(['clang',*flags,*map(str,units),str(lib),str(small),str(presenter),'-Wl,--gc-sections','-lm','-pthread','-o',str(binary)],check=True)
-subprocess.run([str(binary)],check=True)
+subprocess.run(['clang',*flags,*map(str,units),str(lib),str(small),str(presenter),'-Wl,--gc-sections','-lm','-pthread','-ldl','-o',str(binary)],check=True)
+classic_env=dict(os.environ)
+classic_env.pop('CIUKI_GL_SOFTWARE',None)
+classic_env.pop('MESA_WGL_SOFTPIPE',None)
+subprocess.run([str(binary)],env=classic_env,check=True)
+# A separate process keeps the provider choice independent of the classic
+# context. Exercise the real Mesa 21.3.9 module through production WGL.
+gallium=module('gallium_build','sdk/gallium/build.py')
+checked='--ubsan' not in sys.argv
+provider=gallium.build(ROOT/'build/host'/('gallium-core-sanitize' if checked else 'gallium-core'),
+                       sanitize=checked,jobs=2)
+env=dict(classic_env,CIUKI_GL_SOFTWARE='softpipe',MESA_WGL_SOFTPIPE=str(provider))
+env.pop('GALLIUM_DRIVER',None)
+subprocess.run([str(binary),'--extensions-softpipe'],env=env,check=True)

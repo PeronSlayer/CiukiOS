@@ -555,10 +555,13 @@ static void q3_world(void) {
 #include "mesa_glfast.inc" /* fx-glfast */
 #include "mesa_glcost.inc" /* fx-glcost */
 static void q3vid_after_open(void) { if(q3vid_revoke_after_open) { q3vid_revoke_after_open=0; q3vid_revoke(); } }
+#include "mesa_wgl_d3dtests.inc"
 int main(int argc,char **argv) {
     (void)argv;
     setbuf(stdout,NULL);
     model.token=11;model.generation=12;model.qualified=1;
+    int softpipe=argc>1 && !strcmp(argv[1],"--extensions-softpipe");
+    if(softpipe) { model.qualified=0;model.no_lease=1; }
     const struct drm_driver driver={.id = 1, .open = open_device, .close = close_device, .control = command,
         .transfer = transfer, .present = present, .present_window = present_window, .control_ref = command_ref};
     const struct render3d_backend backend={.drm=&driver,.qualified=qualified};
@@ -572,8 +575,17 @@ int main(int argc,char **argv) {
         .iPixelType=PFD_TYPE_RGBA,.cColorBits=32,.cDepthBits=24,.cStencilBits=8};
     int format=ChoosePixelFormat(model.dc,&pfd); assert(format && SetPixelFormat(model.dc,format,&pfd));
     HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
+    if(softpipe) {
+        assert(gl_current()->mesa_private && !model.opens && d3dtests_module);
+        d3dtests_extensions(1);
+        assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));
+        gl_mesa_shutdown();
+        assert(DeleteDC(model.dc));test_reset();free(model.texture);free(model.service);
+        return 0;
+    }
     open_sequence_first("Savage", "QO"); /* fx-i740 round 6 */
     assert(gl_current()->mesa_private && model.opens==1);
+    d3dtests_extensions(0);
     /* fx-cxwglswap: this integration head has no kernel vblank callback.
      * Procedure lookup and both WGL strings must reflect that absence. */
     const char *(W32API *wgl_ext)(void)=wglGetProcAddress("wglGetExtensionsStringEXT");
