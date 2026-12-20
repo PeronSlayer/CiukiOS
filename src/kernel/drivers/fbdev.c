@@ -741,9 +741,21 @@ static void accel_initialize(void)
 
 static struct fb_device accel_original;
 static bool accel_borrowed;
+/* fx-legacydrm round 5 (fbdev_power_begin below): inside the power
+ * transaction; power_parked: the accelerator's power(false) succeeded (its
+ * engine idle, its 3D client suspended), so firmware video may run as after
+ * a stop, until its power(true). */
+static bool powering, power_parked;
+/* fx-nvops round A6: an accelerator whose own front is the scanout (a KMS
+ * DDX: nv2d's NV30/NV40 port) withdraws it in its power(false) and
+ * publishes it again in its power(true); both run inside the power
+ * transaction under the presenter (fbdev_power_accel), the mode and
+ * generation kept. */
+static bool power_publishing(void) { return powering && changing && acceleration; }
 int fbdev_accel_scanout(uint32_t generation, const struct fb_device *view)
 {
-    if ((!drawing && (!changing || view)) || !device.present || device.generation != generation) return -EBUSY;
+    if ((!drawing && !power_publishing() && (!changing || view)) || !device.present || device.generation != generation)
+        return -EBUSY;
     if (!view) {
         if (!accel_borrowed) return 0;
         device = accel_original;
@@ -751,7 +763,7 @@ int fbdev_accel_scanout(uint32_t generation, const struct fb_device *view)
     } else {
         /* accel_initializing pins this generation. A mode request may set
          * changing before waiting for this presenter, but cannot commit. */
-        if (accel_borrowed || !accel_initializing || !layout_valid(view) ||
+        if (accel_borrowed || (!accel_initializing && !power_publishing()) || !layout_valid(view) ||
             !view->mapped || view->windowed || view->width != device.width ||
             view->height != device.height || view->bpp != device.bpp ||
             (uintptr_t)view->mapped > UINTPTR_MAX - view->size ||
@@ -3372,11 +3384,8 @@ bool fbdev_flip_firmware_ready(void)
 {
     return initialized && aperture_phase == APERTURE_NONE && device.present && !device.windowed && !changing && !acceleration && !accel_initializing;
 }
-/* fx-legacydrm round 5 (fbdev.h fbdev_power_begin): inside the power
- * transaction; power_parked: the accelerator's power(false) succeeded (its
- * engine idle, its 3D client suspended), so firmware video may run as after
- * a stop, until its power(true). */
-static bool powering, power_parked;
+/* fx-legacydrm round 5: powering/power_parked are declared above
+ * (fbdev_accel_scanout). */
 bool fbdev_firmware_ready(void)
 {
     if (aperture_phase != APERTURE_NONE) {
@@ -3422,6 +3431,11 @@ int fbdev_power_accel(bool resume)
         e=a->power(a->ctx,resume);
         if (!e && !resume) power_parked=true;
         if (resume) batch_cursor_shape=false;   /* the engine hid its cursor; the desktop sets it again */
+        /* fx-nvops round A6: video memory is not kept across a power cycle
+         * (S3 removes the adapter's power; D3hot may stop its refresh): no
+         * row of the desktop's resident cache stays valid (the same rule
+         * as a lease's, fbdev_resident_info). */
+        if (resume && video_cache_epoch<INT32_MAX) video_cache_epoch++;
     }
     if (e && resume && a && powering) {
         /* The 2D state is unproven after the cycle: the CPU path, as a

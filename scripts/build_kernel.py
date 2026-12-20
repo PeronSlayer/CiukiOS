@@ -328,7 +328,11 @@ NOUVEAU61_OWNER_KERNEL_IMPORTS = {
     "nouveau_ddx_cursor_capable", "nouveau_ddx_cursor_image", "nouveau_ddx_cursor_move", "nouveau_ddx_cursor_show",
     # fx-hlaccel (merged in upd13d): the resident GDI/DirectDraw primary on the NV30/NV40 owner reserves and
     # publishes DDX rows (nv2d/ddx/nouveau_port.c) and drains framebuffer writes before a flip (fbdev.c).
-    "nouveau_ddx_reserve_rows", "nouveau_ddx_resident_rows", "nouveau_ddx_surface", "framebuffer_write_drain"}
+    "nouveau_ddx_reserve_rows", "nouveau_ddx_resident_rows", "nouveau_ddx_surface", "framebuffer_write_drain",
+    # fx-nvops round A6 (nv30 design section 33): Stand by, retained -- LeaveVT/EnterVT
+    # (nv2d/ddx/nouveau_port.c) and the render3d service reservation around
+    # the driver's half of the cycle (core/render3d_transport.c).
+    "nouveau_ddx_leave", "nouveau_ddx_enter", "w32_render3d_locked"}
 # Upstream data the module keeps in .data/.bss at or above the boot-statics
 # limit (tests/host/test_kernel_boot_statics.py): none so far.
 NOUVEAU61_LARGE_STATICS = set()

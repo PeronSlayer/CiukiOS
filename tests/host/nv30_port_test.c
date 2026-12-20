@@ -40,6 +40,8 @@
 #include "nv30_libdrm_client.h"
 #include "nv30_ddx_client.h"
 extern int nouveau_ddx_model_run(struct nv61 *, uint16_t, void (*)(void *), void *, uint32_t (*)(void *,uint32_t)) __attribute__((weak));
+extern int nouveau_ddx_model_power(struct nv61 *, uint16_t, int (*)(void *, struct nv61 *, unsigned, int), void *,
+                                   uint32_t (*)(void *, uint32_t), void *) __attribute__((weak));
 #include "nv40_gpu_model.h"
 #include "nouveau_drm.h"    /* libdrm 2.4.110: the abi16 records (and drm.h) */
 
@@ -107,6 +109,19 @@ struct host {
     const uint8_t *pci_rom, *platform_rom;
     size_t rom_bytes;
     unsigned rom_calls;
+    /* fx-nvops round A6: a PCI Power Management capability (PCI Bus Power
+     * Management Interface 1.2: capability id 01, PMC version 2, PMCSR at
+     * +4) chained after the AGP/PCIe one, as on the NV3x/NV4x boards and
+     * the C51/C61 IGPs. In D3hot the function decodes no memory: a BAR
+     * access is a model error. D3hot -> D0 is the internal reset
+     * (No_Soft_Reset clear): the command register returns to 0 and, with
+     * pm_loss, the context is lost as after Stand by (VRAM, instance
+     * memory, the engines' registers). pm_stuck: the function never leaves
+     * D3hot (a failed resume). */
+    int pm_cap, pm_loss, pm_stuck;
+    int32_t temperature;
+    uint16_t pmcsr;
+    unsigned pm_d3_entries, pm_d0_entries, d3_accesses;
 };
 static struct host H;
 static struct linuxdrm_device *DEV;
@@ -128,10 +143,18 @@ static uint8_t *bus_ptr(void *ctx, uint64_t bus, uint32_t bytes)
  * (the 512 MiB GeForce 7 behind a 256 MiB BAR1, scaled: 64 MiB behind 32)
  * reaches only [0, bar1_bytes) through the CPU. */
 static uint32_t bar1_bytes = VRAM;
+/* Round A6: no memory decode in D3hot (PCI PM 1.2, the D3hot state). */
+static int in_d3(struct host *h, int bar, uint32_t off)
+{
+    if ((h->pmcsr & 3) != 3) return 0;
+    if (!h->d3_accesses++) nv40gm_fail(&h->g, "BAR access in D3hot", (uint32_t)bar, off);
+    return 1;
+}
 static uint32_t h_read(void *c, int bar, uint32_t off)
 {
     struct host *h = c;
     uint32_t v = 0;
+    if (in_d3(h, bar, off)) return ~0u;
     if (bar == 0) return nv40gm_read(&h->g, off);
     if (bar == 1 && off <= bar1_bytes - 4) { memcpy(&v, h->g.vram + off, 4); return v; }
     if (bar == 2) return nv40gm_ri32(&h->g, off);
@@ -141,6 +164,7 @@ static uint32_t h_read(void *c, int bar, uint32_t off)
 static void h_write(void *c, int bar, uint32_t off, uint32_t v)
 {
     struct host *h = c;
+    if (in_d3(h, bar, off)) return;
     if (bar == 0) { nv40gm_write(&h->g, off, v); return; }
     if (bar == 1 && off <= bar1_bytes - 4) { memcpy(h->g.vram + off, &v, 4); return; }
     if (bar == 2) { nv40gm_wi32(&h->g, off, v); return; }
@@ -151,6 +175,7 @@ static uint8_t h_read8(void *c, int bar, uint32_t off)
 {
     struct host *h = c;
     uint8_t v;
+    if (in_d3(h, bar, off)) return 0xff;
     if (bar == 0 && nv40gm_read8(&h->g, off, &v))
         return v;
     return (uint8_t)(h_read(c, bar, off & ~3u) >> ((off & 3) * 8));
@@ -163,6 +188,7 @@ static void h_write16(void *c, int bar, uint32_t off, uint16_t v)
 static void h_write8(void *c, int bar, uint32_t off, uint8_t v)
 {
     struct host *h = c;
+    if (in_d3(h, bar, off)) return;
     if (bar == 0 && nv40gm_write8(&h->g, off, v))
         return;
     uint32_t w = h_read(c, bar, off & ~3u), s = (off & 3) * 8;
@@ -187,15 +213,36 @@ static int h_config_read(void *c, int where, uint32_t *val, int bytes)
      * by them (engine/device/pci.c:1669-1671), and nv41_mmu_new/
      * nv44_mmu_new fall back to the NV04 MMU on an AGP device
      * (mmu/nv41.c:53-55, mmu/nv44.c:68-70). */
-    case 0x44: dw = h->pcie ? 0x00010010 : 0x00300002; break;
+    case 0x44: dw = (h->pcie ? 0x00010010 : 0x00300002) | (h->pm_cap ? 0x6000u : 0); break;
+    /* Round A6: PM capability at 0x60 (PMC: version 2, no D1/D2, no PME),
+     * PMCSR at 0x64. */
+    case 0x60: dw = h->pm_cap ? 0x00020001u : 0; break;
+    case 0x64: dw = h->pm_cap ? h->pmcsr : 0; break;
     default: dw = 0; break;
     }
     *val = bytes == 4 ? dw : bytes == 2 ? (dw >> ((where & 2) * 8)) & 0xffff : (dw >> ((where & 3) * 8)) & 0xff;
     return 0;
 }
+static void power_loss(void);
 static int h_config_write(void *c, int where, uint32_t val, int bytes)
 {
     struct host *h = c;
+    if (h->pm_cap && where == 0x64 && bytes == 2) {
+        unsigned from = h->pmcsr & 3, to = val & 3;
+        if (to == 1 || to == 2) return -EINVAL;          /* no D1/D2 in PMC */
+        if (h->pm_stuck && to == 0) return 0;            /* the function stays in D3hot */
+        h->pmcsr = (uint16_t)to;                         /* PME bits: none (no PME support) */
+        if (from == 0 && to == 3) {
+            h->pm_d3_entries++;
+            if (h->config_command & 4)
+                nv40gm_fail(&h->g, "D3hot entered with bus mastering on", h->config_command, 0);
+        } else if (from == 3 && to == 0) {
+            h->pm_d0_entries++;
+            h->config_command = 0;                       /* the internal reset */
+            if (h->pm_loss) power_loss();
+        }
+        return 0;
+    }
     if (where != 4 || bytes != 2) return -EINVAL;
     h->config_command = (uint16_t)val;
     return 0;
@@ -610,6 +657,35 @@ struct chip {
 enum rom_source { ROM_PROM, ROM_PCI, ROM_PLATFORM };
 static const char *const rom_source_name[] = { "PROM", "PCIROM", "PLATFORM" };
 
+/* Round A6: the owner's proof of its retained boundary (nv61.h
+ * power_ready), as nouveau61_platform.c power_ready gives it: D3hot only
+ * while the owner holds the layer device (linuxdrm_device_hold_views), then
+ * the device's interrupt dispatch suspended (the PM core's
+ * suspend_device_irqs); D0 asked back only from nv61_resume. `refuse`
+ * answers D3hot with -EBUSY (the owner's boundary not proven). */
+static struct {
+    unsigned d3, d0, refuse;
+    int held, irq_suspended;
+    uint16_t command, pmcsr;
+} pmt;
+static int h_power_ready(void *ctx, int state)
+{
+    struct host *h = ctx;
+    if (state == 3) {
+        pmt.d3++;
+        pmt.held = DEV && linuxdrm_device_held(DEV);
+        pmt.command = h->config_command;
+        pmt.pmcsr = h->pmcsr;
+        if (pmt.refuse || !pmt.held) return -EBUSY;
+        int e = linuxdrm_irq_suspend(DEV);
+        pmt.irq_suspended = linuxdrm_irq_suspended(DEV);
+        return e;
+    }
+    pmt.d0++;
+    pmt.pmcsr = h->pmcsr;
+    return state ? -EINVAL : 0;
+}
+
 static struct nv61_io make_io(void)
 {
     struct nv61_io io = {0};
@@ -619,6 +695,7 @@ static struct nv61_io make_io(void)
     io.config_read = h_config_read; io.config_write = h_config_write;
     io.bus_master = h_bus_master;
     io.rom = h_rom;
+    io.power_ready = h_power_ready;
     return io;
 }
 
@@ -689,6 +766,50 @@ static struct linuxdrm_owner make_owner(const struct chip *c, uint32_t heap_firs
     return o;
 }
 
+/* The registers the system BIOS leaves (board_up), and again after a power
+ * loss: the sensor's ADC (nv40_temp_get NEW_STYLE: 0x15b4 & 0x3fff), so the
+ * calibrated reading is the chip's temperature (the VBIOS's +1, +8 -8), and
+ * the POSTed PLLs (clk/nv40.c). */
+static void board_regs(void)
+{
+    if (H.temperature >= 0) H.g.regs[0x15b4 / 4] = (uint32_t)H.temperature - 1;
+    H.g.regs[0x00c040 / 4] = 0x00000033;
+    H.g.regs[0x004000 / 4] = 0x80000000; H.g.regs[0x004004 / 4] = 0x0000940a;
+    H.g.regs[0x004020 / 4] = 0x80000000; H.g.regs[0x004024 / 4] = 0x0000cb0a;
+}
+
+/* Round A6: what Stand by takes from the board (S3 removes its power; the
+ * system BIOS re-POSTs the VGA on resume): VRAM and instance memory hold
+ * garbage, every engine register is back at its reset value with the
+ * POSTed PLLs, the CRTCs' extended and timing registers are cleared (the
+ * BIOS's text state: vertical total only), no channel is loaded. Upstream
+ * nouveau restores all of it itself: nvkm's devinit re-POST
+ * (devinit/base.c nvkm_devinit_fini sets post on suspend), instmem's saved
+ * copies (instmem/base.c nvkm_instobj_save/load), TTM's evicted copies,
+ * nv17_fence_resume, nv04_display_init(resume) with
+ * drm_helper_resume_force_mode. */
+static unsigned power_losses;
+static void power_loss(void)
+{
+    power_losses++;
+    memset(vram, 0xa5, VRAM);
+    memset(H.g.ramin, 0x5a, NV40GM_BAR2_BYTES);
+    memset(H.g.regs, 0, NV40GM_BAR0_BYTES);
+    H.g.regs[0x3204 / 4] = NV40GM_CHANNELS - 1;      /* engine/fifo/regsnv04.h: CACHE1_PUSH1 at reset */
+    board_regs();
+    for (unsigned head = 0; head < 2; head++) {
+        memset(H.g.vga[head][0], 0, sizeof(H.g.vga[head][0]));
+        H.g.vga[head][0][0x06] = 0x5f;
+    }
+    /* No channel in CACHE1 (nvkm's channel stop at suspend saved it to
+     * RAMFC, fifo/nv04.c nv04_chan_stop). The model keeps each channel's
+     * subchannel bindings, M2MF/3D/DDX object state and DMA-call state in
+     * its own arrays, where the hardware keeps them in RAMFC and the
+     * graphics context image in instance memory, which nouveau's
+     * instance-memory restore brings back: they are not cleared. */
+    H.g.current = -1;
+}
+
 /* The board as the system BIOS left it (round 2): VBIOS through one source,
  * the VGA CRTC in 80x25 text (CR06 non-zero: devinit/nv04.c reads it as
  * POSTed), head 0 owns VGA, NV40 PLLs on source 3 (clk/nv40.c). */
@@ -713,7 +834,8 @@ static int board_up(const struct chip *c, enum rom_source source)
     vbios_build(rom, c->pci_device, c->bios_version, c->temperature);
     /* the sensor's ADC (nv40_temp_get NEW_STYLE: 0x15b4 & 0x3fff), so the
      * calibrated reading is c->temperature (the VBIOS's +1, +8 -8) */
-    if (c->temperature >= 0) H.g.regs[0x15b4 / 4] = (uint32_t)c->temperature - 1;
+    H.temperature = c->temperature;
+    board_regs();
     H.rom_bytes = VBIOS_BYTES;
     if (source == ROM_PROM) { H.g.prom = rom; H.g.prom_bytes = VBIOS_BYTES; }
     else if (source == ROM_PCI) H.pci_rom = rom;
@@ -722,9 +844,6 @@ static int board_up(const struct chip *c, enum rom_source source)
     /* Round 9: both heads in a graphics mode (AR10 bit 0), the desktop's VBE
      * mode in which CiukiOS binds the module (a GL client's OPEN). */
     H.g.ar[0][0x10] = H.g.ar[1][0x10] = 0x01;
-    H.g.regs[0x00c040 / 4] = 0x00000033;
-    H.g.regs[0x004000 / 4] = 0x80000000; H.g.regs[0x004004 / 4] = 0x0000940a;
-    H.g.regs[0x004020 / 4] = 0x80000000; H.g.regs[0x004024 / 4] = 0x0000cb0a;
     H.live = 1;
     log_bytes = 0;
     logbuf[0] = 0;
@@ -1804,7 +1923,11 @@ static void ring_and_channels(struct client *cl, const struct chip *c)
  * write any VRAM below its frame size, the VBIOS may reprogram the board);
  * the restore is a fresh bind in the new generation, which must draw
  * correctly with nothing of the old generation reused. */
+static int quick_clear_bo(struct client *cl, const struct chip *c, uint32_t value, uint32_t *object);
 static int quick_clear(struct client *cl, const struct chip *c, uint32_t value)
+{ return quick_clear_bo(cl, c, value, NULL); }
+/* `object`: the cleared VRAM object stays the caller's (round A6). */
+static int quick_clear_bo(struct client *cl, const struct chip *c, uint32_t value, uint32_t *object)
 {
     struct gr3d *gr = calloc(1, sizeof(*gr));
     struct nv40gm_gr3d_ctx gx = {&H.g, cl->chan};
@@ -1847,6 +1970,7 @@ static int quick_clear(struct client *cl, const struct chip *c, uint32_t value)
         r = -1;
     H.g.gr3d = NULL;
     free(gr);
+    if (object) *object = color;
     return r;
 }
 
@@ -1916,6 +2040,238 @@ static void test_dos_handoff(const struct chip *c)
            "client's close, VRAM and instance memory overwritten by the session, a fresh bind in the new "
            "generation draws correctly %s\n", c->name, failures == section ? "PASS" : "FAIL");
     board_down();
+}
+
+/* fx-nvops round A6 (directive "Round A6"; design section 33): Stand by of
+ * the bound module with nouveau's own dev_pm_ops (nv61_suspend/nv61_resume,
+ * nouveau_drm.c:960-1005 nouveau_pmops_suspend/_resume around
+ * nouveau_do_suspend/_resume), on a board with a PCI PM capability: the
+ * owner holds the layer device, nouveau suspends (display, VRAM evicted by
+ * TTM, channels idle, fences, the nvkm tree, instance memory saved), the
+ * function is saved, its bus mastering off, and enters D3hot through the
+ * owner's power_ready; Stand by then takes the board's whole context
+ * (power_loss). Resume: D0 (the internal reset clears the command
+ * register), the configuration restored, the dispatch resumed, nouveau
+ * resumed (devinit re-POST, instance memory reloaded, fences, VBIOS init,
+ * display). A client's VRAM object comes back with its contents (TTM's
+ * evicted copy), the kernel channel fences and the 3D engine clears again.
+ * Then: a suspend whose boundary is refused (nouveau running again in D0,
+ * nothing lost), and a function without a PM capability, which sleeps in
+ * D0 as on Linux (power_ready asked without a PMCSR write). */
+static void power_cycle_checks(const struct chip *c, struct nv61 *nv, struct linuxdrm_file *f, const char *what)
+{
+    CHECK(nv61_smoke(nv) == -EBUSY && nv61_poll(nv) == -EBUSY && nv61_suspend(nv) == -EBUSY &&
+          nv61_unbind(nv) == -EBUSY, "%s: %s: the module answered in system sleep", c->name, what);
+    void *pin = NULL;
+    CHECK(nv61_cpu_reach(nv, f, 1, &pin) == -EBUSY && !pin, "%s: %s: CPU reach in system sleep", c->name, what);
+    /* the refusal comes before the lookup: NV3x registers no hwmon file */
+    struct nv61_attribute a = {.id = 1};
+    char value[48];
+    (void)nv61_attribute_next(nv, 0, &a);
+    CHECK(nv61_attribute_read(nv, a.id, value, sizeof(value)) == -EBUSY, "%s: %s: a sensor read in system sleep",
+          c->name, what);
+    CHECK(linuxdrm_irq_suspended(DEV) == pmt.irq_suspended && linuxdrm_device_held(DEV),
+          "%s: %s: dispatch suspended %d (at D3hot %d), held %d", c->name, what, linuxdrm_irq_suspended(DEV),
+          pmt.irq_suspended, linuxdrm_device_held(DEV));
+}
+
+/* The owner's hold revokes every client mapping (linuxdrm map.c
+ * ldrm_revoke_mappings); the client's next access faults it in again, here
+ * a new MAP of the push object. */
+static int remap_push(struct client *cl)
+{
+    unmap_address(cl->push, 65536);
+    cl->push = map_bo(cl->f, cl->push_handle, 65536);
+    return cl->push ? 0 : -1;
+}
+
+static void test_power(const struct chip *c)
+{
+    struct nv61_io io = make_io();
+    struct nv61_config cfg = make_config(c);
+    struct linuxdrm_owner o = make_owner(c, HEAP_FIRST, HEAP_BYTES);
+    struct nv61 *nv = NULL;
+    struct nv61_stats st;
+    struct client cl;
+    long before = mallocs;
+    int section = failures, ret;
+    uint32_t object = 0;
+
+    /* shadowrom.c:51: no PROM on the NV4x IGPs (chipset >= 0x4c); their
+     * VBIOS is the system BIOS's shadow, the platform's io->rom. */
+    CHECK(board_up(c, c->chipset >= 0x4c ? ROM_PLATFORM : ROM_PROM) == 0, "model");
+    H.pm_cap = 1;
+    memset(&pmt, 0, sizeof(pmt));
+    ret = nv61_bind(&io, &cfg, &o, &nv);
+    CHECK(ret == 0 && nv, "%s: power: bind = %d", c->name, ret);
+    if (!nv) { board_down(); return; }
+    DEV = nv61_device(nv);
+    NV = nv;
+    CHECK(nv61_resume(nv) == -EINVAL, "%s: power: resume outside a sleep", c->name);
+    if (client_open(&cl, c)) {
+        nv61_unbind(nv);
+        board_down();
+        return;
+    }
+    struct drm_nouveau_grobj_alloc go = { cl.chan, 0xbeef3097, (int)c->cls3d };
+    CHECK(kioctl(cl.f, IOC_GROBJ_ALLOC, &go) == 0, "%s: GROBJ 3D", c->name);
+    CHECK(quick_clear_bo(&cl, c, 0xff2468acu, &object) == 0 && object, "%s: power: clear before (%s)", c->name,
+          H.g.error);
+
+    /* 1. Stand by and resume with the board's context lost */
+    unsigned revoked = revocations, losses = power_losses, d3 = H.pm_d3_entries, d0 = H.pm_d0_entries;
+    ret = linuxdrm_device_hold_views(DEV, 1);
+    CHECK(ret == -EBUSY, "%s: power: hold with a wrong view count = %d", c->name, ret);
+    ret = linuxdrm_device_hold_views(DEV, 0);
+    CHECK(ret == 0 && revocations > revoked, "%s: power: hold = %d (%u client mappings revoked)", c->name, ret,
+          revocations - revoked);
+    H.pm_loss = 1;
+    ret = nv61_suspend(nv);
+    CHECK(ret == 0 && pmt.d3 == 1 && pmt.held && !(pmt.command & 4) && (pmt.pmcsr & 3) == 0,
+          "%s: power: suspend = %d, power_ready D3hot %u times (held %d, command %04x, PMCSR %04x)", c->name, ret,
+          pmt.d3, pmt.held, pmt.command, pmt.pmcsr);
+    CHECK((H.pmcsr & 3) == 3 && H.pm_d3_entries == d3 + 1 && !(H.config_command & 4),
+          "%s: power: the function is not in D3hot (PMCSR %04x, command %04x)", c->name, H.pmcsr, H.config_command);
+    power_cycle_checks(c, nv, cl.f, "D3hot");
+    ret = nv61_resume(nv);
+    CHECK(ret == 0 && pmt.d0 == 1 && (pmt.pmcsr & 3) == 3 && H.pm_d0_entries == d0 + 1 && power_losses == losses + 1,
+          "%s: power: resume = %d, power_ready D0 %u times (PMCSR at the proof %04x), %u D0 entries, %u losses",
+          c->name, ret, pmt.d0, pmt.pmcsr, H.pm_d0_entries - d0, power_losses - losses);
+    H.pm_loss = 0;
+    CHECK((H.pmcsr & 3) == 0 && (H.config_command & 6) == 6 && !linuxdrm_irq_suspended(DEV),
+          "%s: power: after resume PMCSR %04x command %04x (memory and bus master), dispatch suspended %d",
+          c->name, H.pmcsr, H.config_command, linuxdrm_irq_suspended(DEV));
+    CHECK(linuxdrm_device_release(DEV) == 0, "%s: power: release", c->name);
+    CHECK(H.d3_accesses == 0 && !H.g.error[0], "%s: power: %u BAR accesses in D3hot, model: %s", c->name,
+          H.d3_accesses, H.g.error);
+    CHECK(nv61_smoke(nv) == 0, "%s: power: fence round trip after resume (%s)", c->name, H.g.error);
+    /* The object's contents come back from TTM's evicted copy when a push
+     * names it again (validated into VRAM: nouveau_gem.c validate_list). */
+    CHECK(remap_push(&cl) == 0, "%s: power: the push object maps again after resume", c->name);
+    if (cl.push) {
+        struct drm_nouveau_gem_pushbuf_bo bos[2] = {
+            { .handle = cl.push_handle, .read_domains = cl.push_domain, .valid_domains = cl.push_domain },
+            { .handle = object, .read_domains = NOUVEAU_GEM_DOMAIN_VRAM, .valid_domains = NOUVEAU_GEM_DOMAIN_VRAM } };
+        bos[1].presumed.offset = ~0ull;
+        ret = pushbuf(&cl, 0, bos, 2, NULL, 0);
+        if (!ret) ret = cpu_prep(&cl, object);
+        uint64_t at = bos[1].presumed.offset;
+        unsigned bad = 0;
+        for (uint32_t i = 0; !ret && at + 64 * 256 <= VRAM && i < 64 * 64; i++) {
+            uint32_t v;
+            memcpy(&v, vram + at + i * 4, 4);
+            bad += v != 0xff2468acu;
+        }
+        CHECK(ret == 0 && at + 64 * 256 <= VRAM && !bad, "%s: power: the evicted object came back with %u wrong "
+              "pixels at %llx (%d)", c->name, bad, (unsigned long long)at, ret);
+        CHECK(quick_clear(&cl, c, 0xff13579bu) == 0, "%s: power: 3D clear after resume (%s)", c->name, H.g.error);
+    }
+    nv61_get_stats(nv, &st);
+    CHECK(st.pm_suspends == 1 && st.pm_resumes == 1 && !st.pm_refusals && !st.pm_resume_failures,
+          "%s: power: stats %u/%u/%u/%u", c->name, st.pm_suspends, st.pm_resumes, st.pm_refusals,
+          st.pm_resume_failures);
+
+    /* 2. The owner's boundary refused: nouveau resumed in D0, nothing lost */
+    memset(&pmt, 0, sizeof(pmt));
+    pmt.refuse = 1;
+    d3 = H.pm_d3_entries;
+    CHECK(linuxdrm_device_hold_views(DEV, 0) == 0, "%s: power: hold (refusal)", c->name);
+    ret = nv61_suspend(nv);
+    CHECK(ret == -EBUSY && pmt.d3 == 1 && H.pm_d3_entries == d3 && (H.pmcsr & 3) == 0,
+          "%s: power: refused boundary: suspend = %d, power_ready %u, PMCSR %04x", c->name, ret, pmt.d3, H.pmcsr);
+    CHECK(!linuxdrm_irq_suspended(DEV) && linuxdrm_device_release(DEV) == 0, "%s: power: refusal left the dispatch "
+          "suspended or the hold unreleasable", c->name);
+    pmt.refuse = 0;
+    CHECK(remap_push(&cl) == 0 && nv61_smoke(nv) == 0 && quick_clear(&cl, c, 0xff998877u) == 0,
+          "%s: power: the module does not run after the refused suspend (%s)", c->name, H.g.error);
+    nv61_get_stats(nv, &st);
+    CHECK(st.pm_refusals == 1 && st.pm_suspends == 1, "%s: power: refusal not counted", c->name);
+
+    /* 3. No PM capability: the function sleeps in D0, as on Linux */
+    memset(&pmt, 0, sizeof(pmt));
+    H.pm_cap = 0;
+    d3 = H.pm_d3_entries;
+    d0 = H.pm_d0_entries;
+    CHECK(linuxdrm_device_hold_views(DEV, 0) == 0, "%s: power: hold (no PM capability)", c->name);
+    ret = nv61_suspend(nv);
+    CHECK(ret == 0 && pmt.d3 == 1 && pmt.held && H.pm_d3_entries == d3,
+          "%s: power: no PM capability: suspend = %d, power_ready %u", c->name, ret, pmt.d3);
+    power_cycle_checks(c, nv, cl.f, "D0 sleep");
+    power_loss();                     /* S3 takes the board's power all the same */
+    H.config_command = 0;             /* and the platform resets the function */
+    ret = nv61_resume(nv);
+    CHECK(ret == 0 && pmt.d0 == 1 && H.pm_d0_entries == d0 && (H.config_command & 6) == 6 &&
+          !linuxdrm_irq_suspended(DEV), "%s: power: no PM capability: resume = %d, power_ready D0 %u, command %04x",
+          c->name, ret, pmt.d0, H.config_command);
+    CHECK(linuxdrm_device_release(DEV) == 0 && remap_push(&cl) == 0 && nv61_smoke(nv) == 0 &&
+          quick_clear(&cl, c, 0xff112244u) == 0,
+          "%s: power: no PM capability: the module does not run after resume (%s)", c->name, H.g.error);
+    H.pm_cap = 1;
+
+    struct drm_gem_close gc = { .handle = object };
+    CHECK(kioctl(cl.f, DRM_IOCTL_GEM_CLOSE, &gc) == 0, "%s: power: GEM_CLOSE", c->name);
+    client_close(&cl, c);
+    unmap_all();
+    ret = nv61_unbind(nv);
+    CHECK(ret == 0 && iom.live == 0, "%s: power: unbind = %d, %u io maps", c->name, ret, iom.live);
+    nv = NULL;
+    DEV = NULL;
+    NV = NULL;
+    CHECK(H.d3_accesses == 0 && !H.g.error[0] && H.g.errors == 0, "%s: power: model %s (%u D3hot accesses)",
+          c->name, H.g.error, H.d3_accesses);
+    CHECK(mallocs - before == 0 && runs_live == 0 && vmaps_live == 0, "%s: power: %ld allocations, %u runs, "
+          "%u vmaps left", c->name, mallocs - before, runs_live, vmaps_live);
+    printf("%s Stand by: hold, nouveau_pmops_suspend to D3hot through the owner's proof, context lost, "
+           "nouveau_pmops_resume (re-POST, instance memory, fences), evicted object back intact, fence and 3D after "
+           "resume; refused boundary resumed in D0; no PM capability sleeps in D0 %s\n", c->name,
+           failures == section ? "PASS" : "FAIL");
+    board_down();
+}
+
+/* Round A6: a resume that fails (the function never leaves D3hot: the
+ * PMCSR read back after the D0 write still says D3hot, a PCI fault).
+ * nouveau_pmops_resume has no unwind: the device is out of service for the
+ * boot (nv61_resume -EIO, then every entry -EIO, the removal refused), the
+ * owner takes it out of service (linuxdrm_quarantine_by_owner, as
+ * nouveau61_platform.c pm_resume_locked), and its backing is retained:
+ * the process ends with it, as the hang tests. */
+static int test_power_fault(const struct chip *c)
+{
+    struct nv61_io io = make_io();
+    struct nv61_config cfg = make_config(c);
+    struct linuxdrm_owner o = make_owner(c, HEAP_FIRST, HEAP_BYTES);
+    struct nv61 *nv = NULL;
+    struct nv61_stats st;
+    int section = failures, ret;
+
+    CHECK(board_up(c, ROM_PROM) == 0, "model");
+    H.pm_cap = 1;
+    memset(&pmt, 0, sizeof(pmt));
+    ret = nv61_bind(&io, &cfg, &o, &nv);
+    CHECK(ret == 0 && nv, "%s: power fault: bind = %d", c->name, ret);
+    if (!nv) return -1;
+    DEV = nv61_device(nv);
+    NV = nv;
+    CHECK(linuxdrm_device_hold_views(DEV, 0) == 0 && nv61_suspend(nv) == 0 && (H.pmcsr & 3) == 3,
+          "%s: power fault: suspend", c->name);
+    H.pm_stuck = 1;
+    ret = nv61_resume(nv);
+    CHECK(ret == -EIO, "%s: power fault: resume = %d (want -EIO)", c->name, ret);
+    nv61_get_stats(nv, &st);
+    CHECK(st.pm_resume_failures == 1 && !st.pm_resumes, "%s: power fault: stats %u failures %u resumes", c->name,
+          st.pm_resume_failures, st.pm_resumes);
+    char value[48];
+    CHECK(nv61_resume(nv) == -EIO && nv61_suspend(nv) == -EIO && nv61_smoke(nv) == -EIO && nv61_unbind(nv) == -EIO &&
+          nv61_poll(nv) == -EIO && nv61_attribute_read(nv, 1, value, sizeof(value)) == -EIO,
+          "%s: power fault: the module did not stay out of service", c->name);
+    CHECK(linuxdrm_quarantine_by_owner(DEV, "power-resume") == 0 && linuxdrm_owner_lost(DEV) &&
+          nv61_unbind(nv) == -EIO && nv61_poll(nv) != 0, "%s: power fault: owner's quarantine", c->name);
+    CHECK(H.d3_accesses == 0 && (H.pmcsr & 3) == 3, "%s: power fault: %u BAR accesses in D3hot", c->name,
+          H.d3_accesses);
+    printf("%s failed resume: the function stuck in D3hot is a PCI fault, nv61_resume -EIO, every entry refused "
+           "with -EIO, removal refused, the owner's quarantine, nothing touched in D3hot, backing retained %s\n",
+           c->name, failures == section ? "PASS" : "FAIL");
+    return failures == section ? 0 : -1;   /* the device and its backing stay until exit */
 }
 
 /* Round 9 (directive "Round 9": KMS, dispnv04 on fx-gpuplat's KMS core;
@@ -2689,6 +3045,84 @@ static void ddx_chip(const struct chip *c)
     board_down();
 }
 
+/* fx-nvops round A6: the owner's part of the DDX's Stand by
+ * (nouveau61_platform.c pm_suspend_locked/pm_resume_locked) between its
+ * LeaveVT and EnterVT, with the board's context lost; after the resume
+ * nouveau forced every CRTC's mode again (nv04_display_init(resume) ->
+ * drm_helper_resume_force_mode): the cleared timing and pixel-depth
+ * registers hold the current mode's (dispnv04/crtc.c nv_crtc_mode_set_vga
+ * CR01 = hdisplay / 8 - 1; nv_crtc_mode_set_regs CR28 pixel depth 3 for
+ * 32 bpp, 2 for 16 bpp). */
+static int ddx_pm_cycle(void *ctx, struct nv61 *nv, unsigned views, int phase)
+{
+    const struct chip *c = ctx;
+    int section = failures, ret;
+    unsigned losses = power_losses;
+    memset(&pmt, 0, sizeof(pmt));
+    CHECK(linuxdrm_device_hold_views(DEV, views + 1) == -EBUSY, "%s: DDX power: hold with %u views admitted",
+          c->name, views + 1);
+    ret = linuxdrm_device_hold_views(DEV, views);
+    CHECK(ret == 0, "%s: DDX power: hold with the DDX's %u views = %d", c->name, views, ret);
+    H.pm_loss = 1;
+    ret = nv61_suspend(nv);
+    CHECK(ret == 0 && pmt.d3 == 1 && (H.pmcsr & 3) == 3, "%s: DDX power %d: suspend = %d (power_ready %u, PMCSR %04x)",
+          c->name, phase, ret, pmt.d3, H.pmcsr);
+    ret = nv61_resume(nv);
+    H.pm_loss = 0;
+    CHECK(ret == 0 && pmt.d0 == 1 && power_losses == losses + 1 && (H.pmcsr & 3) == 0,
+          "%s: DDX power %d: resume = %d", c->name, phase, ret);
+    CHECK(linuxdrm_device_release(DEV) == 0, "%s: DDX power: release", c->name);
+    uint8_t hde = phase ? 800 / 8 - 1 : 640 / 8 - 1, depth = phase ? 2 : 3;
+    int head = H.g.vga[0][0][0x01] == hde ? 0 : H.g.vga[1][0][0x01] == hde ? 1 : -1;
+    CHECK(head >= 0 && (H.g.vga[head][0][0x28] & 3) == depth, "%s: DDX power %d: the mode was not forced again "
+          "(CR01 %02x/%02x, want %02x; CR28 %02x/%02x)", c->name, phase, H.g.vga[0][0][0x01], H.g.vga[1][0][0x01],
+          hde, H.g.vga[0][0][0x28], H.g.vga[1][0][0x28]);
+    CHECK(H.d3_accesses == 0 && !H.g.error[0], "%s: DDX power: model %s (%u D3hot accesses)", c->name, H.g.error,
+          H.d3_accesses);
+    return failures == section ? 0 : -1;
+}
+
+static void ddx_power_chip(const struct chip *c)
+{
+    if (failures || !nouveau_ddx_model_power) return;
+    struct nv61_io io = make_io();
+    struct nv61_config cfg = make_config(c);
+    struct linuxdrm_owner owner = make_owner(c, HEAP_FIRST, HEAP_BYTES);
+    struct nv61 *nv = NULL;
+    CHECK(board_up(c, ROM_PROM) == 0, "%s DDX power model", c->name);
+    H.g.dac_load = 1;
+    H.pm_cap = 1;
+    int e = nv61_bind_display(&io, &cfg, &owner, &nv);
+    CHECK(!e && nv, "%s DDX power: provider bind %d", c->name, e);
+    if (!nv) return;
+    DEV = nv61_device(nv);
+    NV = nv;
+    struct gr3d *gr = calloc(1, sizeof(*gr));
+    struct nv40gm_gr3d_ctx *gx = calloc(1, sizeof(*gx));
+    CHECK(gr && gx, "%s DDX power: 3D model allocation", c->name);
+    if (!gr || !gx) return;
+    *gx = (struct nv40gm_gr3d_ctx){.g = &H.g, .chid = -1};
+    gr3d_init(gr, c->cls3d >= 0x4097, gx, nv40gm_gr3d_dma);
+    H.g.gr3d = gr; H.g.gr3d_chid = -1; H.g.ddx_auto3d = 1;
+    e = nouveau_ddx_model_power(nv, c->pci_device, ddx_pm_cycle, (void *)c, ddx_register, &H.g);
+    CHECK(!e, "%s whole DDX Stand by (%d): %s", c->name, e, H.g.error);
+    if (e) {
+        printf("---- DDX power log ----\n%s-----------------------\n", logbuf);
+        return;   /* the failed board and its backing stay until exit */
+    }
+    struct nv61_stats st;
+    nv61_get_stats(nv, &st);
+    CHECK(st.pm_suspends == 2 && st.pm_resumes == 2 && !st.pm_refusals && !st.pm_resume_failures,
+          "%s DDX power: stats %u/%u/%u/%u", c->name, st.pm_suspends, st.pm_resumes, st.pm_refusals,
+          st.pm_resume_failures);
+    e = nv61_unbind(nv);
+    CHECK(!e, "%s DDX power: provider unbind %d", c->name, e);
+    if (e) return;
+    H.g.gr3d = NULL; free(gr); free(gx);
+    DEV = NULL; NV = NULL;
+    board_down();
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -2781,26 +3215,60 @@ int main(void)
         ((0x4980u * 6 + 16 * 1024) * 32 + 1024 * 1024 + 4095) & ~4095u,
         0x406e, 0x4497, 0x4097, {0x05, 0x4a, 0x02, 0x13, 0x01}, 399600, 399600, 548100, -19, 0,
     };
+    /* fx-nvops round A6: the C61 IGP (GeForce 6150SE nForce 430, 03d0;
+     * engine/device/base.c:758-781 nv4c_chipset: nv46 fb with nv44 RAM on
+     * the UMA size register, nv44 MMU, nv40 instmem, CURIE 0x4497,
+     * nv44_gr_class reservation). The real IGP has no AGP or PCI Express
+     * capability (nvkm then types it PCI); the model gives it the PCI
+     * Express one, which selects the same nv44 MMU (mmu/nv44.c:68-70). */
+    const struct chip c61 = {
+        "C61", 0x04c000a1, 0x03d0, 0x4c, 0x40, 0x05,
+        ((0x4980u * 6 + 16 * 1024) * 32 + 1024 * 1024 + 4095) & ~4095u,
+        0x406e, 0x4497, 0x4097, {0x05, 0x4c, 0x02, 0x13, 0x01}, 399600, 399600, 548100, -19, 1,
+    };
     int mutant_run = getenv("NV30_MUTANT_RUN") != NULL;
     /* Round 6: test_nv30_port.py runs the G7x/NV44A set in a second
      * process (a second boot for the layer's per-boot record budget). */
     const char *set = getenv("NV30_CHIP_SET");
+    if (getenv("NV30_PM_ONLY")) {
+        /* round A6: the power mutants' run (test_nv30_port.py PM_MUTANTS) */
+        test_power(&nv40);
+        if (failures) {
+            printf("%d check(s) FAILED\n", failures);
+            return 1;
+        }
+        printf("nv30 port: power PASS\n");
+        return 0;
+    }
+    if (getenv("NV30_PM_FAULT")) {
+        /* round A6: the failed resume retains its device: its own boot */
+        int r = test_power_fault(&nv40);
+        if (r || failures) {
+            printf("%d check(s) FAILED\n", failures);
+            return 1;
+        }
+        printf("nv30 port: failed resume PASS\n");
+        return 0;
+    }
     if (getenv("NV30_DDX_MODEL")) {
+        /* round A6: ddx_power_chip, the DDX's Stand by, once per set */
         if (getenv("NV30_DDX_FAULT")) ddx_chip(&nv40);
-        else if (set && !strcmp(set,"pcx")) { ddx_chip(&pcx34);ddx_chip(&pcx35);ddx_chip(&pcx36); }
-        else if (set && !strcmp(set,"hsi")) { ddx_chip(&pcx40);ddx_chip(&hsi43); }
-        else if (set && !strcmp(set,"g7x")) { ddx_chip(&nv47);ddx_chip(&nv49);ddx_chip(&nv4a); }
-        else { ddx_chip(&nv40);ddx_chip(&nv34);ddx_chip(&nv4b);ddx_chip(&nv46); }
+        else if (set && !strcmp(set,"pcx")) { ddx_chip(&pcx34);ddx_chip(&pcx35);ddx_chip(&pcx36);ddx_power_chip(&pcx36); }
+        else if (set && !strcmp(set,"hsi")) { ddx_chip(&pcx40);ddx_chip(&hsi43);ddx_power_chip(&hsi43); }
+        else if (set && !strcmp(set,"g7x")) { ddx_chip(&nv47);ddx_chip(&nv49);ddx_chip(&nv4a);ddx_power_chip(&nv4a); }
+        else { ddx_chip(&nv40);ddx_chip(&nv34);ddx_chip(&nv4b);ddx_chip(&nv46);ddx_power_chip(&nv40);ddx_power_chip(&nv34); }
     } else if (set && !strcmp(set, "hsi")) {
         test_chip(&pcx40, ROM_PROM);
         test_chip(&hsi43, ROM_PROM);
         test_dos_handoff(&hsi43);
+        test_power(&hsi43);        /* round A6: a native NV43 behind the AGP HSI bridge */
     } else if (set && !strcmp(set, "pcx")) {
         test_chip(&pcx34, ROM_PROM);
         test_chip(&pcx35, ROM_PROM);
         test_chip(&pcx36, ROM_PROM);
         test_dos_handoff(&pcx34);
         test_dos_handoff(&pcx36);
+        test_power(&pcx36);        /* round A6: an NV3x on PCI Express */
     } else if (set && !strcmp(set, "g7x")) {
         test_chip(&nv47, ROM_PROM);
         test_chip(&nv49, ROM_PROM);
@@ -2808,6 +3276,8 @@ int main(void)
         test_dos_handoff(&nv4a);   /* the AGP NV44A: NV04 MMU, nv44-class RAMFC */
         test_dos_handoff(&nv49);   /* a PCIe G71: the NV41 PCIE GART */
         test_above_bar1(&nv49);    /* round 10: a G71 with more VRAM than BAR1 */
+        test_power(&nv49);         /* round A6: the NV41 PCIE GART */
+        test_power(&nv4a);         /* round A6: NV44A, the NV04 MMU's scatter-gather ctxdmas */
     } else {
         if (!mutant_run)
             test_refusals();
@@ -2822,6 +3292,12 @@ int main(void)
         test_dos_handoff(&nv40);
         test_dos_handoff(&nv34);
         test_above_bar1(&nv40);    /* round 10: an AGP NV40 with more VRAM than BAR1 (the mutants' run) */
+        if (!mutant_run) {
+            test_power(&nv40);     /* round A6: Stand by of the module */
+            test_power(&nv34);
+            test_power(&nv46);     /* the NV44 PCIE GART the IGPs use */
+            test_power(&c61);      /* an IGP identity (nv4c_chipset) */
+        }
     }
     /* Run after the first real device has filled the original radix preload
      * and PID caches. The encoder fixture must leave no additional storage

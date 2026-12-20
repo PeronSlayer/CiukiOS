@@ -38,6 +38,7 @@ import importlib.util
 import os
 import subprocess
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -646,6 +647,62 @@ MODULE_MUTANTS = (
      '            ret = cpu_reachable(nvbo);       /* round 10 */', '            ret = 0;', 'pushed range'),
 )
 
+# fx-nvops round A6 (design section 33): Stand by of the module. Each runs
+# only the power tests (NV30_PM_ONLY: test_power on the NV40; NV30_PM_FAULT:
+# the failed resume) and must fail with the named check.
+PM_MUTANTS = (
+    ('device.c', 'resume without the dispatch resumed (resume_device_irqs)',
+     'ret = linuxdrm_irq_resume(nv->ldev);', 'ret = 0;', 'dispatch suspended', 'NV30_PM_ONLY'),
+    ('device.c', 'a suspend kept in D0 (the owner\'s boundary refused) taken for a sleep',
+     '    if (nv->env.pci_d3)\n        return 0;\n    if (!pci_find', '    if (1)\n        return 0;\n    if (!pci_find',
+     'refused boundary', 'NV30_PM_ONLY'),
+    ('device.c', 'a function without a PM capability refused (Linux sleeps it in D0)',
+     'if (!pci_find_capability(&nv->pdev, 1 /* PCI_CAP_ID_PM */) && !nv->env.pci_failed &&',
+     'if (0 && !nv->env.pci_failed &&', 'no PM capability', 'NV30_PM_ONLY'),
+    ('device.c', 'engine work admitted in system sleep',
+     '        return nv->suspended > 1 ? -EIO : -EBUSY;   /* round A6: no engine work in system sleep */',
+     '        (void)0;', 'system sleep', 'NV30_PM_ONLY'),
+    ('device.c', 'resume without D0 (pci_set_power_state skipped)',
+     'int ret = pci_set_power_state(&nv->pdev, PCI_D0);', 'int ret = 0;', 'power: resume', 'NV30_PM_ONLY'),
+    ('pci.c', 'D3hot without the owner\'s proof (power_ready not asked)',
+     '    int ret = e->io.power_ready(e->io.ctx, state);\n    if (ret) return ret;', '    int ret = 0;\n    (void)ret;',
+     'power_ready', 'NV30_PM_ONLY'),
+    ('device.c', 'a failed resume leaves the device in service',
+     '        nv->suspended = 2;', '        nv->suspended = 0;', 'power fault', 'NV30_PM_FAULT'),
+)
+
+
+def run_bounded(cmd, env, needle, timeout=600, limit=16 << 20, keep=4096):
+    """fx-nvops round A6: run a mutant with its output streamed, never kept
+    whole: the lines containing `needle` (at most 64, 512 bytes each) and the
+    last `keep` bytes. Past `limit` bytes or `timeout` seconds the mutant is
+    killed; returns (returncode, matching lines, tail, killed)."""
+    lines, tail, partial, total, killed = [], b'', b'', 0, False
+    want = needle.encode()
+    with subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as p:
+        timer = threading.Timer(timeout, p.kill)
+        timer.start()
+        try:
+            for chunk in iter(lambda: p.stdout.read1(65536), b''):
+                total += len(chunk)
+                tail = (tail + chunk)[-keep:]
+                parts = (partial + chunk).split(b'\n')
+                partial = parts.pop()[-512:]
+                lines += [l[:512].decode(errors='replace') for l in parts if want in l][:64 - len(lines)]
+                if total > limit:
+                    killed = True
+                    p.kill()
+                    break
+        finally:
+            timer.cancel()
+        if p.poll() is None:
+            p.kill()
+        rc = p.wait()
+    killed = killed or rc == -9
+    if partial and want in partial and len(lines) < 64:
+        lines.append(partial.decode(errors='replace'))
+    return rc, lines, tail.decode(errors='replace'), killed
+
 
 def mutate(source, old, new, target):
     text = Path(source).read_text()
@@ -663,8 +720,8 @@ def verifier_mutants(san, out):
         subprocess.run(['clang', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
                         '-fsanitize=' + san, '-fno-sanitize-recover=undefined', '-I', str(PORT),
                         str(ROOT / 'tests/host/nv30_verify_test.c'), str(src), '-o', str(binary)], check=True)
-        r = subprocess.run([str(binary)], cwd=ROOT, env=ENV, capture_output=True, text=True)
-        assert r.returncode != 0 and expect in r.stdout + r.stderr, (what, r.returncode, (r.stdout + r.stderr)[-400:])
+        rc, hits, tail, killed = run_bounded([str(binary)], ENV, expect)
+        assert rc != 0 and not killed and hits, (what, rc, killed, tail[-400:])
         print(f'verifier mutant {n} ({what}): caught by "{expect}" PASS', flush=True)
 
 
@@ -672,7 +729,8 @@ def module_mutants(link, out):
     folder = out / 'mutants'
     folder.mkdir(parents=True, exist_ok=True)
     recipe = link['recipe']
-    for n, (unit, what, old, new, expect) in enumerate(MODULE_MUTANTS):
+    mutants = [(*m, 'NV30_MUTANT_RUN') for m in MODULE_MUTANTS] + list(PM_MUTANTS)
+    for n, (unit, what, old, new, expect, selector) in enumerate(mutants):
         glue = PORT / unit
         index = [i for i, u in enumerate(link['units']) if Path(u) == glue]
         assert len(index) == 1, unit
@@ -688,10 +746,9 @@ def module_mutants(link, out):
         binary = folder / f'nv30_port_m{n}'
         subprocess.run(['clang', *link_flags(link['common']), str(link['test']), *map(str, link['user']), str(module),
                         str(link['lib']), '-lm', '-pthread', '-o', str(binary)], check=True)
-        r = subprocess.run([str(binary)], cwd=ROOT, env=dict(ENV, NV30_MUTANT_RUN='1'), capture_output=True,
-                           text=True)
-        fails = [l for l in r.stdout.splitlines() if l.startswith('FAIL') and expect in l]
-        assert r.returncode != 0 and fails, (what, r.returncode, r.stdout[-600:])
+        rc, hits, tail, killed = run_bounded([str(binary)], dict(ENV, **{selector: '1'}), expect)
+        fails = [l for l in hits if l.startswith('FAIL')]
+        assert rc != 0 and not killed and fails, (what, rc, killed, tail[-600:])
         print(f'module mutant {n} ({what}): caught, {len(fails)} failing checks, first: {fails[0][:160]} PASS',
               flush=True)
 
@@ -778,6 +835,8 @@ def main():
     subprocess.run([str(binary)], check=True, cwd=ROOT, env=dict(env, NV30_CHIP_SET='hsi'))
     if ddx:
         subprocess.run([str(binary)], check=True, cwd=ROOT, env=dict(env,NV30_DDX_FAULT='1'),timeout=90)
+    # fx-nvops round A6: a failed resume retains its device (its own boot).
+    subprocess.run([str(binary)], check=True, cwd=ROOT, env=dict(ENV, NV30_PM_FAULT='1'), timeout=90)
     if not ddx and '--no-mutants' not in sys.argv:
         module_mutants(link, out)
     if '--mesa' in sys.argv and not ubsan:

@@ -155,7 +155,9 @@ static struct {
     struct {
         void *window;
         uint32_t used[NV61_IO_PAGES / 32];
-        struct { uint32_t first, pages, bytes; void *address; } maps[NV61_IO_MAPS];
+        /* Round A6: phys/uncached let a revoked mapping come back on the
+         * same pages (pm_io_restore). */
+        struct { uint32_t first, pages, bytes, phys; void *address; bool uncached; } maps[NV61_IO_MAPS];
         uint32_t live, total, wc, uc, refusals, leaked, pages_live, peak_pages;
     } io;
     /* Round 8: the render3d backend. qualified: a passing probe in
@@ -195,6 +197,22 @@ static struct {
     bool resident_enabled;
     struct linuxdrm_bo_view present_view;
     void *present_pin;                 /* retained with the view on release failure */
+    /* fx-nvops round A6 (docs/design/f7-family-nvidia-nv30.md section 33):
+     * Stand by of the KMS display, retained. ddx_layout/ddx_mode: the
+     * DDX's screen at its start (EnterVT sets the same again). away: the
+     * accelerator's power(false) ran (LeaveVT, the front withdrawn from
+     * fbdev); held: the layer device is held across the cycle; suspending/
+     * resuming: inside nv61_suspend/nv61_resume, the only time power_ready
+     * answers 0; suspended: the module in system sleep (D3hot proven);
+     * io_revoked: the module's io mappings have no CPU pages (VA kept). */
+    struct xddx_layout ddx_layout;
+    struct xddx_mode ddx_mode;
+    struct {
+        bool away, held, suspending, resuming, suspended, io_revoked;
+        uint32_t suspends, resumes, refusals, failures;
+        int last_error;
+        const char *reason;
+    } pm;
 } nv;
 
 static bool owner_valid(void)
@@ -452,10 +470,12 @@ static int system_supplied(void *ctx)
 /* Round 4: allocation, time, pages, DMA and the log are the shared layer's
  * kernel platform (struct linuxdrm_platform); the owner gives the module only
  * its function's registers, configuration cycles and VGA ports. */
+static int power_ready(void *ctx, int state);   /* round A6, after the io mappings below */
 static const struct nv61_io io = {.read = read32, .write = write32, .read16 = read16, .write16 = write16,
     .read8 = read8, .write8 = write8, .config_read = config_read, .config_write = config_write, .peer_read = config_peer_read,
     .port_in = port_in, .port_out = port_out, .bus_master = bus_master,
-    .panel_edid = panel_edid, .lid_open = lid_open, .system_supplied = system_supplied};
+    .panel_edid = panel_edid, .lid_open = lid_open, .system_supplied = system_supplied,
+    .power_ready = power_ready};
 
 /* D3: the 3D heap is the VRAM from the first 1 MiB boundary after the
  * scanout to the owner's tail (nv2d_tail_bytes); nvkm's RAMIN reservation
@@ -587,7 +607,7 @@ static void *io_map(void *ctx, uint32_t bar, uint32_t offset, uint32_t bytes, in
     uint32_t rel = offset - nv.heap_first;
     if (bar != 1 || !nv.heap || !bytes || offset < nv.heap_first || rel >= nv.heap_bytes ||
         bytes > nv.heap_bytes - rel || (caching != LINUXDRM_CACHING_CACHED && caching != LINUXDRM_CACHING_WC &&
-        caching != LINUXDRM_CACHING_UC) || !owner_valid()) {
+        caching != LINUXDRM_CACHING_UC) || !owner_valid() || nv.pm.io_revoked) {
         nv.io.refusals++;
         klog("[3d] nouveau61 io_map bar=%u %x+%x refused (outside the 3D heap %x+%x)", bar, offset, bytes,
              nv.heap_first, nv.heap_bytes);
@@ -623,6 +643,8 @@ static void *io_map(void *ctx, uint32_t bar, uint32_t offset, uint32_t bytes, in
     nv.io.maps[slot].first = first;
     nv.io.maps[slot].pages = (uint32_t)need;
     nv.io.maps[slot].bytes = bytes;
+    nv.io.maps[slot].phys = phys;
+    nv.io.maps[slot].uncached = caching == LINUXDRM_CACHING_UC;
     nv.io.maps[slot].address = v;
     nv.io.live++;
     nv.io.total++;
@@ -660,6 +682,78 @@ static void io_revoke_all(void)
             nv.io.leaked++;
             io_drop(i);
         }
+    nv.pm.io_revoked = false;
+}
+
+/* ---- fx-nvops round A6: the retained power cycle's CPU boundary --------
+ * (docs/design/f7-family-nvidia-nv30.md section 33). In D3hot a function
+ * answers configuration cycles only (PCI Bus Power Management Interface
+ * Specification 1.2, the D3hot state: memory and I/O space disabled), so no
+ * CPU view of BAR1 may stay usable. What nouveau_do_suspend leaves mapped
+ * are the persistent kernel views of pinned objects (the NV17 fence page,
+ * nv17_fence.c:131-141; the DDX's views, ddx/drm_linux.c map_file: pinned
+ * before vmap). Their PTEs go (the VA stays reserved in the io window) and
+ * come back on the same pages: a pinned object does not move
+ * (ttm_resource_manager_evict_all skips pinned objects, ttm_bo.c v6.1.100
+ * ttm_bo_pin). A later access between the two faults instead of reading a
+ * powered-down aperture. */
+static void pm_io_revoke(void)
+{
+    for (unsigned i = 0; i < NV61_IO_MAPS; i++)
+        if (nv.io.maps[i].pages) vmm_revoke_mmio(nv.io.maps[i].address, nv.io.maps[i].bytes);
+    nv.pm.io_revoked = true;
+}
+static int pm_io_restore(void)
+{
+    if (!nv.pm.io_revoked) return 0;
+    for (unsigned i = 0; i < NV61_IO_MAPS; i++) {
+        if (!nv.io.maps[i].pages) continue;
+        char *at = (char *)nv.io.window + (uint64_t)nv.io.maps[i].first * NV61_PAGE;
+        bool wc = false;
+        void *v = io_window_map(at, (nv.io.maps[i].pages - 1u) * NV61_PAGE, nv.io.maps[i].phys,
+                                nv.io.maps[i].bytes, nv.io.maps[i].uncached, &wc);
+        if (v != nv.io.maps[i].address) {
+            if (v) vmm_revoke_mmio(v, nv.io.maps[i].bytes);
+            klog("[3d] nouveau61 power io_map %x+%x not restored", nv.io.maps[i].phys, nv.io.maps[i].bytes);
+            return -EIO;
+        }
+    }
+    nv.pm.io_revoked = false;
+    return 0;
+}
+static int pm_refuse(const char *why, int e)
+{
+    nv.pm.refusals++;
+    nv.pm.last_error = e;
+    nv.pm.reason = why;
+    klog("[3d] nouveau61 power refused=%d reason=%s", e, why);
+    return e;
+}
+/* nv61_io power_ready (nv61.h): the proof nouveau61/pci.c asks before the
+ * PMCSR write. D3hot only inside this owner's nv61_suspend, with the DDX
+ * away (LeaveVT ran, fbdev's alias withdrawn), no render3d client or
+ * present view, and the layer device held with exactly the DDX's pinned
+ * views (no client file can map or ioctl, no layer poll or deferred work
+ * runs); then the function's interrupt dispatch is suspended and the io
+ * mappings revoked. D0 only inside nv61_resume, the mappings already back
+ * (pm_resume_locked restores them before). Every other request: -EBUSY. */
+#define NV61_PM_D0 0
+#define NV61_PM_D3HOT 3
+static int power_ready(void *ctx, int state)
+{
+    (void)ctx;
+    struct linuxdrm_device *dev = nv.port ? nv61_device(nv.port) : NULL;
+    if (state == NV61_PM_D0)
+        return nv.pm.resuming && !nv.pm.io_revoked ? 0 : pm_refuse("d0_outside_resume", -EBUSY);
+    if (state != NV61_PM_D3HOT) return pm_refuse("state", -EINVAL);
+    const char *why = !nv.pm.suspending ? "d3_outside_suspend" : !nv.pm.away || nv.published ? "front_published" :
+        nv.consumer ? "client" : nv.present_pin || nv.present_view.pixels ? "present_view" :
+        !dev || !linuxdrm_device_held(dev) ? "not_held" : NULL;
+    if (why) return pm_refuse(why, -EBUSY);
+    int e = linuxdrm_irq_suspend(dev);
+    if (e) return pm_refuse("irq_thread", e);
+    pm_io_revoke();
+    return 0;
 }
 
 /* The layer's view of the owner's function (linuxdrm.h struct
@@ -920,7 +1014,7 @@ static uint32_t ddx_resident_rows(void *ctx,uint32_t *first)
 static int ddx_vblank(void *ctx)
 {
     (void)ctx;struct nv2d *g=nv.view.engine;
-    if(!owner_valid() || !g || !nv.scanout_heads || !g->io.read8 || !g->io.now || !g->io.delay)return -EOPNOTSUPP;
+    if(!owner_valid() || nv.pm.away || !g || !nv.scanout_heads || !g->io.read8 || !g->io.now || !g->io.delay)return -EOPNOTSUPP;
     uint32_t head=(nv.scanout_heads&1u)?0:0x2000u;
     uint64_t start=g->io.now(g->io.ctx);bool left=false;
     for(unsigned n=0;n<65536;n++) {
@@ -1023,12 +1117,184 @@ static int ddx_cursor_move(void *ctx, int32_t x, int32_t y)
 static int ddx_cursor_show(void *ctx, bool show)
 { (void)ctx; return ddx_cpu(NULL) ? ddx_result(nouveau_ddx_cursor_show(nv.ddx,show)) : -EIO; }
 static int ddx_cursor_off(void *ctx) { return ddx_cursor_show(ctx,false); }
+/* ---- fx-nvops round A6: Stand by, retained (design section 33) ----------
+ * Linux keeps the bound nouveau device across system sleep
+ * (nouveau_pmops_suspend/resume, nouveau_drm.c:960-1005) and X.Org's
+ * xf86PM.c, without a driver PMEvent (xf86-video-nouveau 1.0.1 registers
+ * none), suspends the server with LeaveVT and resumes it with EnterVT
+ * (nv_driver.c:328-367 NVLeaveVT: drmDropMaster; NVEnterVT: drmSetMaster,
+ * xf86SetDesiredModes on the same front). display.c's kept path
+ * (power_suspend_kept) runs the cycle inside fbdev's power transaction,
+ * the mode and generation kept:
+ *   suspend: this accelerator's power(false) under the presenter (the
+ *     engine idle, the cursor hidden, LeaveVT, fbdev's alias of the front
+ *     withdrawn), then the display driver's power(false) outside it
+ *     (nv2d_driver -> nv2d_nv61_power: the layer device held, nouveau's
+ *     own suspend to D3hot through power_ready above);
+ *   resume: the driver's power(true) (the io mappings back, nouveau's own
+ *     resume, the hold released), then power(true) here (EnterVT, the
+ *     DDX's same pinned front checked, published again).
+ * VRAM has no power in S3: the front's content and the desktop's resident
+ * cache are regenerated (fbdev invalidates its video cache at the resume,
+ * the desktop repaints after display.c's change). A render3d client, a
+ * flipped scanout row, a probe or a bind in progress refuse with -EBUSY:
+ * display.c then takes the stop path (the device stopped and set again at
+ * the resume, the client's device lost) as before this round. */
+static int pm_reenter(void)
+{
+    int e = nouveau_ddx_enter(nv.ddx, &nv.ddx_layout, &nv.ddx_mode);
+    /* xddx_leave forgets the resident rows (server.c); the BO keeps them. */
+    if (!e && nv.resident_enabled) e = nouveau_ddx_resident_rows(nv.ddx, nv.resident_rows);
+    struct nouveau_ddx_surface front = {0};
+    if (!e) e = nouveau_ddx_surface(nv.ddx, &front);
+    /* The DDX's mappings keep the front pinned, so EnterVT shows the same
+     * object at the same place (nv04_display_init re-pins it, :147-160). */
+    if (!e && (front.pixels != nv.front.mapped || front.offset != nv.scanout_offset ||
+        front.pitch != nv.front.pitch || front.height != nv.resident_rows)) e = -EIO;
+    if (e) return ddx_result(e == -EINVAL || e == -EOPNOTSUPP ? -EIO : e);
+    nv.scanout_row = 0;
+    nv.scanout_heads = 0;
+    struct nv2d *g = nv.view.engine;
+    if (g && g->io.read)
+        for (unsigned head = 0; head < 2; head++)
+            if (g->io.read(g->io.ctx, 0x600800u + head * 0x2000u) == nv.scanout_offset) nv.scanout_heads |= 1u << head;
+    return 0;
+}
+static int ddx_power(void *ctx, bool resume)
+{
+    (void)ctx;
+    if (!resume) {
+        if (nv.pm.away) return 0;
+        /* Lost, or not this owner's published front: as before this round
+         * (no power op), display.c's stop path. */
+        if (!nv.display || !nv.ddx || !nv.published || !nv.port || !owner_valid()) return -EOPNOTSUPP;
+        if (nv.consumer) return pm_refuse("client", -EBUSY);
+        if (nv.probing || nv.binding) return pm_refuse("bind", -EBUSY);
+        if (nv.scanout_row) return pm_refuse("flipped", -EBUSY);
+        if (nv.present_pin || nv.present_view.pixels) return pm_refuse("present_view", -EBUSY);
+        int e = ddx_sync(NULL);
+        if (e) return e;
+        if (nouveau_ddx_cursor_capable(nv.ddx)) {
+            e = ddx_result(nouveau_ddx_cursor_show(nv.ddx, false));
+            if (e && e != -EOPNOTSUPP) return e;
+        }
+        e = nouveau_ddx_leave(nv.ddx);
+        if (e) return ddx_result(e == -EBUSY ? -EIO : e);
+        e = fbdev_accel_scanout(nv.generation, NULL);
+        if (e) {
+            int r = pm_reenter();
+            klog("[3d] nouveau61 power withdraw=%d reenter=%d", e, r);
+            return r ? r : e;
+        }
+        nv.published = false;
+        nv.ddx_idle = false;
+        nv.pm.away = true;
+        return 0;
+    }
+    if (!nv.pm.away) return 0;
+    /* The driver's resume did not run or failed: the device is lost. */
+    if (nv.pm.suspended || nv.pm.held || nv.lost || !nv.ddx || !owner_valid()) return -EIO;
+    int e = pm_reenter();
+    if (!e) e = fbdev_accel_scanout(nv.generation, &nv.front);
+    if (e) {
+        klog("[3d] nouveau61 power resume publish=%d", e);
+        return ddx_result(e == -EINVAL || e == -EOPNOTSUPP || e == -EBUSY ? -EIO : e);
+    }
+    nv.published = true;
+    nv.ddx_idle = true;
+    nv.pm.away = false;
+    return 0;
+}
 static const struct accel_ops ddx_accel = {
     .sync=ddx_sync, .copy_rect=ddx_copy, .fill_rect=ddx_fill, .stop=owner_stop,
     .cpu_ready=ddx_cpu, .capabilities=ddx_caps, .offscreen=ddx_resident_rows,
     .cursor_set=ddx_cursor_set, .cursor_move=ddx_cursor_move, .cursor_show=ddx_cursor_show, .cursor_off=ddx_cursor_off,
-    .resident_release=ddx_resident_release,.flip=ddx_flip,.wait_vblank=ddx_vblank,.panic_home=ddx_panic_home,.write_rect=ddx_write_rows
+    .resident_release=ddx_resident_release,.flip=ddx_flip,.wait_vblank=ddx_vblank,.panic_home=ddx_panic_home,.write_rect=ddx_write_rows,
+    .power=ddx_power
 };
+
+/* The display driver's power (nv2d_driver.power -> nv2d_nv61_power),
+ * outside the presenter, under the render3d service reservation (as the
+ * v3.3 port's native_suspend/native_resume, mesa_platform.c): no client
+ * OPEN, attach or request runs beside it. 1: not this owner's cycle (the
+ * accelerator did not leave the DDX); the firmware's state save applies. */
+static int pm_suspend_locked(void *arg)
+{
+    (void)arg;
+    if (!nv.pm.away) return 1;
+    if (nv.pm.suspended || nv.pm.held) return -EBUSY;
+    struct linuxdrm_device *dev = nv.port ? nv61_device(nv.port) : NULL;
+    if (nv.lost || !dev || !owner_valid()) return pm_refuse("lost", -EIO);
+    if (nv.consumer) return pm_refuse("client", -EBUSY);
+    if (nv.probing || nv.binding) return pm_refuse("bind", -EBUSY);
+    /* A layer operation (the IRQ thread's worker, a deferred run) may be
+     * at work: bounded retries, then the stop path decides. */
+    int e = -EBUSY;
+    for (unsigned n = 0; n < 100 && e == -EBUSY; n++) {
+        e = linuxdrm_device_hold_views(dev, nv.drm.views);
+        if (e == -EBUSY) task_sleep_ms(1);
+    }
+    if (e) return pm_refuse("hold", e == -EIO ? -EIO : -EBUSY);
+    nv.pm.held = true;
+    nv.pm.suspending = true;
+    e = nv61_suspend(nv.port);
+    nv.pm.suspending = false;
+    if (!e) {
+        nv.pm.suspended = true;
+        nv.pm.suspends++;
+        klog("[3d] nouveau61 power phase=suspend result=0 views=%u io=%u", nv.drm.views, nv.io.live);
+        return 0;
+    }
+    if (e != -EIO && !linuxdrm_quarantined(dev) && !linuxdrm_device_release(dev)) {
+        nv.pm.held = false;
+        return pm_refuse("module", e == -EOPNOTSUPP ? e : -EBUSY);   /* nouveau runs again in D0 */
+    }
+    /* A PCI fault or a failed undo: out of service, everything retained. */
+    nv.pm.failures++;
+    nv.pm.last_error = e;
+    nv.pm.reason = "suspend_failed";
+    lose();
+    nv.r3.last_error = e; nv.r3.reason = "power_suspend_failed";
+    if (nv.view.engine) nv.view.engine->cpu_safe = false;
+    (void)linuxdrm_quarantine_by_owner(dev, "power-suspend");
+    nv.pm.held = false;
+    klog("[3d] nouveau61 power phase=suspend result=%d lost=1", e);
+    return -EIO;
+}
+static int pm_resume_locked(void *arg)
+{
+    (void)arg;
+    if (!nv.pm.suspended) return 1;
+    struct linuxdrm_device *dev = nv.port ? nv61_device(nv.port) : NULL;
+    int e = dev ? pm_io_restore() : -EIO;
+    if (!e) {
+        nv.pm.resuming = true;
+        e = nv61_resume(nv.port);
+        nv.pm.resuming = false;
+    }
+    if (!e) e = linuxdrm_device_release(dev);
+    nv.pm.suspended = false;
+    if (!e) {
+        nv.pm.held = false;
+        nv.pm.resumes++;
+        klog("[3d] nouveau61 power phase=resume result=0");
+        return 0;
+    }
+    /* nouveau's resume has no unwind: the device is quarantined for the
+     * boot, its claims and backing retained, as any loss of this owner. */
+    nv.pm.failures++;
+    nv.pm.last_error = e;
+    nv.pm.reason = "resume_failed";
+    lose();
+    nv.r3.last_error = e; nv.r3.reason = "power_resume_failed";
+    if (nv.view.engine) nv.view.engine->cpu_safe = false;
+    if (dev) (void)linuxdrm_quarantine_by_owner(dev, "power-resume");
+    nv.pm.held = false;
+    klog("[3d] nouveau61 power phase=resume result=%d lost=1", e);
+    return -EIO;
+}
+int nv2d_nv61_power(bool resume)
+{ return w32_render3d_locked(resume ? pm_resume_locked : pm_suspend_locked, NULL); }
 static const struct accel_ops *ddx_fallback(void)
 { return nv.display && (nv.ddx || nv.lost) ? &ddx_accel : NULL; }
 
@@ -1038,6 +1304,9 @@ const struct accel_ops *nv2d_nv61_start(const struct fb_device *fb)
 {
     if (!fb || nv.port || nv.ddx || nv.lost) return NULL;
     nv.display=true; nv.generation=fb->generation;
+    /* Round A6: a new bind starts outside any power cycle (the stop of the
+     * old mode ended it; a lost one never gets here). */
+    nv.pm.away=nv.pm.held=nv.pm.suspending=nv.pm.resuming=nv.pm.suspended=nv.pm.io_revoked=false;
     nv.bar0_tail.handle=nv.ramin.handle=-1;
     struct nv61_config cfg;
     int created=-1; bool lent=false;
@@ -1057,6 +1326,7 @@ const struct accel_ops *nv2d_nv61_start(const struct fb_device *fb)
     if (!e) {
         struct xddx_layout l={.bpp=fb->bpp,.depth=fb->red_size+fb->green_size+fb->blue_size,.pitch_pixels=fb->width};
         struct xddx_mode m={.width=fb->width,.height=fb->height,.refresh=60};
+        nv.ddx_layout=l; nv.ddx_mode=m;   /* round A6: EnterVT's screen after Stand by */
         e=nouveau_ddx_start(&nv.drm.pci,&nv.services,&l,&m,&nv.ddx,&front);
         if(!e) {
             uint32_t rows=fb->height<=1024?fb->height*4u:4096u;
@@ -1636,6 +1906,7 @@ static int attach(struct render3d_service *s, const struct render3d_host *host, 
         return -ENODEV;
     }
     if (nv.consumer) return -EBUSY;
+    if (nv.pm.away) return -EBUSY;    /* round A6: no client joins a Stand by cycle */
     render3d_init(s, host, generation, backend(), &nv, (struct render3d_extent){0, 0});
     nv.owner = (struct linuxdrm_ciuki_owner){ .service = s, .device = nv61_device(nv.port), .ctx = NULL,
                                               .layout = lease_layout, .present_bo = present_bo,
@@ -1667,6 +1938,7 @@ static int reserve(void *dev)
 {
     (void)dev;
     if (!r3_qualified(nv.qualified_generation) || nv.probing || !nv.port) return -ENODEV;
+    if (nv.pm.away) return -EBUSY;    /* round A6: the device is in a Stand by cycle */
     nv.r3.opens++;
     return 0;
 }
@@ -1725,7 +1997,7 @@ void nv2d_nv61_module_release(void);
 static const struct nv2d_nv61_operations nv61_operations = {
     .backend = nv2d_nv61_backend, .detected = nv2d_nv61_detected, .desktop_presented = nv2d_nv61_desktop_presented,
     .bind_vfs = nv2d_nv61_bind_vfs, .probe = nv2d_nv61_probe, .module_release = nv2d_nv61_module_release,
-    .start = nv2d_nv61_start, .fallback = ddx_fallback,
+    .start = nv2d_nv61_start, .fallback = ddx_fallback, .power = nv2d_nv61_power,
 };
 const struct nv2d_nv61_operations *const nv2d_nv61_port = &nv61_operations;
 /* fx-kmod K2 (KM10.5): NVIDIA.CKM's exit returns the port's kernel MMIO windows (claim slots, the

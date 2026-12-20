@@ -553,8 +553,25 @@ int linuxdrm_owner_lost(const struct linuxdrm_device *);
  * Success synchronously revokes existing client PTEs through platform.unmap;
  * live mappings without that hook refuse the hold with -EOPNOTSUPP. */
 int linuxdrm_device_hold(struct linuxdrm_device *);
+/* fx-nvops round A6 (retained power management, docs/design/
+ * f7-family-nvidia-nv30.md section 33): the same exclusion for an owner
+ * whose own kernel views (linuxdrm_bo_vmap of objects it keeps pinned)
+ * stay across it. `views` is the count the owner accounts for; any other
+ * live view (a client's, a present's) still refuses with -EBUSY. The owner
+ * proves its views unused and revokes their CPU pages itself. */
+int linuxdrm_device_hold_views(struct linuxdrm_device *, unsigned views);
 int linuxdrm_device_release(struct linuxdrm_device *);
 int linuxdrm_device_held(const struct linuxdrm_device *);
+/* fx-nvops round A6: kernel/irq/pm.c suspend_device_irqs/resume_device_irqs
+ * for the device's one action (flags only, any context, never enters the
+ * module). While suspended the action is neither dispatched (interrupt or
+ * polled) nor its thread run. suspend: 0, -EINVAL for a device that is not
+ * the bound one, -EBUSY while a threaded handler is still queued (Linux's
+ * synchronize_irq would wait for it; nothing is changed), 0 also without a
+ * requested action. resume: 0 (also when not suspended or freed meanwhile). */
+int linuxdrm_irq_suspend(struct linuxdrm_device *);
+int linuxdrm_irq_resume(struct linuxdrm_device *);
+int linuxdrm_irq_suspended(const struct linuxdrm_device *);
 /* Round 3 (doc 4.7): the interrupt callback of the device's line (the
  * platform's chain member calls it with interrupts disabled). Runs the
  * module's handler (request_irq/request_threaded_irq) in an interrupt

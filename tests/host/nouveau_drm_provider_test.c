@@ -85,20 +85,20 @@ int main(void)
                 assert(!pins && !d.mappings && !d.retained_mappings && !owner.fault);
                 assert(!ops->close(&d,file));
             } else {
-                assert(pins==1 && d.mappings==1 && d.retained_mappings && owner.fault);
+                assert(pins==1 && d.mappings==1 && d.retained_mappings && owner.fault && !d.views);
                 assert(ops->close(&d,file)==-16);
             }
         } else {
-            assert(!e && address==pixels && lease && pins==1 && views==1);
+            assert(!e && address==pixels && lease && pins==1 && views==1 && d.views==1);
             if(scenario==1)unmap_error=-5;
             if(scenario==2)unpin_error=-5;
             e=ops->unmap(&d,lease);
             if(!scenario) {
-                assert(!e && !pins && !views && !d.mappings && !owner.fault);
+                assert(!e && !pins && !views && !d.views && !d.mappings && !owner.fault);
                 assert(!ops->close(&d,file));
             } else {
                 assert(e==-5 && d.mappings==1 && owner.fault && pins==1);
-                assert(views==(scenario==1));
+                assert(views==(scenario==1) && d.views==views);   /* round A6: the owner's hold count */
                 unsigned uc=unmap_calls,pc=unpin_calls;
                 assert(ops->unmap(&d,lease)==-5 && unmap_calls==uc && unpin_calls==pc);
                 assert(ops->close(&d,file)==-16);

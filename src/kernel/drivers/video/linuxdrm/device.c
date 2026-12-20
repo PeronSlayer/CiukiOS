@@ -249,11 +249,11 @@ struct drm_device *linuxdrm_drm_device(const struct linuxdrm_device *dev) { retu
 const struct linuxdrm_owner *linuxdrm_owner_of(const struct linuxdrm_device *dev) { return dev ? &dev->owner : NULL; }
 int linuxdrm_quarantined(const struct linuxdrm_device *dev) { return dev ? dev->quarantined : 0; }
 
-int linuxdrm_device_hold(struct linuxdrm_device *dev)
+static int device_hold(struct linuxdrm_device *dev, unsigned views)
 {
     if (!dev || dev != ldrm.bound) return -EINVAL;
     unsigned long flags = ldrm_irq_save();
-    int ret = dev->owner_lost || dev->quarantined ? -EIO : dev->held || dev->views || ldrm.frame ||
+    int ret = dev->owner_lost || dev->quarantined ? -EIO : dev->held || dev->views != views || ldrm.frame ||
         ldrm.owner_operation || ldrm.running_deferred ? -EBUSY : 0;
     if (!ret) {
         dev->held = 1; /* close the fault gate before revoking installed PTEs */
@@ -263,6 +263,9 @@ int linuxdrm_device_hold(struct linuxdrm_device *dev)
     ldrm_irq_restore(flags);
     return ret;
 }
+int linuxdrm_device_hold(struct linuxdrm_device *dev) { return device_hold(dev, 0); }
+/* fx-nvops round A6 (linuxdrm.h): the owner's own pinned views stay. */
+int linuxdrm_device_hold_views(struct linuxdrm_device *dev, unsigned views) { return device_hold(dev, views); }
 int linuxdrm_device_release(struct linuxdrm_device *dev)
 {
     if (!dev || dev != ldrm.bound) return -EINVAL;

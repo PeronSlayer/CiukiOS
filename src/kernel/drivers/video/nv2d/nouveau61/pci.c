@@ -309,14 +309,18 @@ int pci_set_power_state(struct pci_dev *d, pci_power_t state)
     unsigned old = csr & 3;
     if (old == (unsigned)state) { e->pci_d3 = state != PCI_D0; return 0; }
     if (!e->io.power_ready) return -EOPNOTSUPP;
-    int ret = e->io.power_ready(e->io.ctx, state);
-    if (ret) return ret;
+    /* fx-nvops round A6: the PCI core's own preconditions come before the
+     * owner's proof, so a refusal leaves the owner's boundary untouched
+     * (power_ready suspends the function's interrupt dispatch and revokes
+     * its CPU views; nothing would give them back after a later -EBUSY). */
     if (state == PCI_D3hot && (pci_read_config_word(d, 4, &command) ||
         (command & 4) || !e->state_saved)) return -EBUSY;
-    /* PME Status is W1C. D0 clears PME enable as in pci_power_up. */
-    u16 next = state == PCI_D0 ? 0 : (csr & ~0x8003u) | state;
-    ret = pci_write_config_word(d, cap + 4, next);
+    int ret = e->io.power_ready(e->io.ctx, state);
     if (ret) return ret;
+    /* PME Status is W1C. D0 clears PME enable as in pci_power_up. Past the
+     * owner's proof a failed write leaves the state unknown: a fault. */
+    u16 next = state == PCI_D0 ? 0 : (csr & ~0x8003u) | state;
+    if (pci_write_config_word(d, cap + 4, next)) return fault(e, "pci_power_write");
     e->pci_d3 = true;
     if (old == PCI_D3hot || state == PCI_D3hot) udelay(10000);
     else if (old == 2) udelay(200);

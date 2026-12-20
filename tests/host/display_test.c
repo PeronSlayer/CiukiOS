@@ -678,11 +678,26 @@ static const struct accel_ops test_acceleration={.ctx=&accel_ports_owned,.stop=s
  * while firmware video is allowed. */
 static unsigned kept_suspends,kept_resumes;
 static int kept_suspend_error,kept_resume_error;
+/* fx-nvops round A6: an accelerator whose own front is the scanout (nv2d's
+ * NV30/NV40 KMS DDX) withdraws it in power(false) and publishes it again in
+ * power(true), inside the transaction under the presenter. */
+static bool kept_front;
+static int kept_front_result;
+static uint8_t kept_front_pixels[640*480*4];
 static int kept_power(void *ctx,bool resume)
 {
     assert(ctx==&accel_ports_owned && changing && presenter.owner && accel_ports_owned && !fbdev_firmware_ready());
-    if(resume){kept_resumes++;return kept_resume_error;}
-    kept_suspends++;return kept_suspend_error;
+    if(resume){
+        kept_resumes++;
+        if(kept_front && !kept_resume_error){
+            struct fb_device front=*fbdev_get();front.mapped=kept_front_pixels;front.phys+=0x100000u;
+            kept_front_result=fbdev_accel_scanout(front.generation,&front);
+        }
+        return kept_resume_error;
+    }
+    kept_suspends++;
+    if(kept_front && !kept_suspend_error)kept_front_result=fbdev_accel_scanout(fbdev_get()->generation,NULL);
+    return kept_suspend_error;
 }
 static int test_accel_dpms(void *ctx,int mode) { assert(ctx==&accel_ports_owned); native_dpms_calls++; native_dpms_mode=mode; return native_dpms_result; }
 static const struct accel_ops dpms_acceleration={.ctx=&accel_ports_owned,.stop=stop_accel,
@@ -1858,7 +1873,7 @@ static void power_display_tests(void)
 static void kept_fixture(void)
 {
     fixture();acceleration=&kept_acceleration;accel_ports_owned=true;kept_firmware_check=true;
-    kept_suspends=kept_resumes=0;kept_suspend_error=kept_resume_error=0;
+    kept_suspends=kept_resumes=0;kept_suspend_error=kept_resume_error=0;kept_front=false;kept_front_result=0;
 }
 static void power_kept_tests(void)
 {
@@ -1887,10 +1902,28 @@ static void power_kept_tests(void)
     kept_fixture();kept_resume_error=-EIO;gen=fbdev_get()->generation;
     assert(!display_power_suspend() && !display_power_resume() && kept_resumes==1);
     assert(!acceleration && !switching && !changing && fbdev_get()->generation==gen && fbdev_get()->present);
+    /* fx-nvops round A6: the accelerator's own front published again by
+     * its power(true) (accepted inside the transaction only), withdrawn by
+     * its next power(false) (the firmware's framebuffer back meanwhile);
+     * the video cache is invalid after every power resume. */
+    kept_fixture();kept_front=true;gen=fbdev_get()->generation;
+    uint8_t *firmware_pixels=fbdev_get()->mapped;uint32_t epoch=video_cache_epoch;
+    assert(fbdev_accel_scanout(gen,&(struct fb_device){0})==-EBUSY);   /* outside a transaction: refused */
+    assert(!display_power_suspend() && !kept_front_result && fbdev_get()->mapped==firmware_pixels);
+    assert(!display_power_resume() && !kept_front_result && kept_resumes==1 && video_cache_epoch==epoch+1);
+    assert(fbdev_get()->mapped==kept_front_pixels && accel_borrowed && fbdev_get()->generation==gen);
+    assert(!display_power_suspend() && !kept_front_result && fbdev_get()->mapped==firmware_pixels && !accel_borrowed);
+    assert(!display_power_resume() && fbdev_get()->mapped==kept_front_pixels && video_cache_epoch==epoch+2);
+    assert(fbdev_accel_scanout(gen,NULL)==-EBUSY && accel_borrowed);   /* withdrawal outside: refused too */
+    kept_front=false;accel_borrowed=false;device=accel_original;
+    /* A failed power resume invalidates the cache as well. */
+    kept_fixture();kept_resume_error=-EIO;epoch=video_cache_epoch;
+    assert(!display_power_suspend() && !display_power_resume() && video_cache_epoch==epoch+1);
     kept_firmware_check=false;
     puts("PASS kept power: accelerator power op inside one transaction, mode/framebuffer/generation kept, no 3D "
          "section meanwhile, firmware only while parked, stop-path fallback for a refused client or no firmware state, "
-         "failed resume to the CPU path");
+         "failed resume to the CPU path; round A6: a KMS front withdrawn/published by the accelerator's own power op "
+         "inside the transaction only, the video cache invalidated by every power resume");
 }
 /* fx-panelbios: display_panel_boot_sync (init.c, before the 2D activation)
  * runs only when the boot lit a Savage panel by its register, inside one

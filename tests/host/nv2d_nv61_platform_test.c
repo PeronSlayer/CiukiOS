@@ -254,10 +254,11 @@ int nouveau_ddx_enter(struct xddx *p,const struct xddx_layout *l,const struct xd
     assert(l->depth==(unsigned)(engine.fb.red_size+engine.fb.green_size+engine.fb.blue_size));
     ddx_enters++; return l->depth==15 ? -EOPNOTSUPP : 0; /* upstream NVPreInit refuses depth 15 */
 }
+static uint32_t surface_shift;   /* round A6: a front EnterVT would show elsewhere */
 int nouveau_ddx_surface(struct xddx *p,struct nouveau_ddx_surface *out)
 {
     assert(p==ddx_cookie);
-    *out=(struct nouveau_ddx_surface){.pixels=ddx_pixels,.offset=nv.heap_first,.bytes=sizeof(ddx_pixels),
+    *out=(struct nouveau_ddx_surface){.pixels=ddx_pixels,.offset=nv.heap_first+surface_shift,.bytes=sizeof(ddx_pixels),
         .pitch=4096,.width=1024,.height=ddx_storage_rows,.bpp=engine.fb.bpp,
         .depth=engine.fb.red_size+engine.fb.green_size+engine.fb.blue_size}; return 0;
 }
@@ -272,11 +273,13 @@ int nouveau_ddx_start(const struct xddx_pci *pci,const struct xddx_services *sv,
 }
 int nouveau_ddx_reserve_rows(struct xddx *p,unsigned rows,struct nouveau_ddx_surface *surface)
 {assert(p==ddx_cookie && rows<=3072 && rows>=768);ddx_storage_rows=rows;display_start[0]=nv.heap_first;return nouveau_ddx_surface(p,surface);}
+static unsigned resident_sets;
 int nouveau_ddx_resident_rows(struct xddx *p,unsigned rows)
-{assert(p==ddx_cookie && (rows==0 || rows==ddx_storage_rows));return ddx_error;}
+{assert(p==ddx_cookie && (rows==0 || rows==ddx_storage_rows));if(rows)resident_sets++;return ddx_error;}
 int nouveau_ddx_sync(struct xddx *p) { assert(p==ddx_cookie && !nv.ddx_idle); return ddx_error; }
+static bool scanout_borrowed;
 int nouveau_ddx_destroy(struct xddx *p)
-{ assert(p==ddx_cookie && !nv.published); if (ddx_error) return ddx_error; ddx_destroys++; return 0; }
+{ assert(p==ddx_cookie && !nv.published && !scanout_borrowed); if (ddx_error) return ddx_error; ddx_destroys++; return 0; }
 int nouveau_ddx_fill(struct xddx *p,int x,int y,int w,int h,uint32_t pixel)
 {
     assert(p==ddx_cookie && nv.published && !ddx_cpu(NULL));
@@ -298,18 +301,29 @@ int nouveau_ddx_cursor_move(struct xddx *p,int x,int y)
 { assert(p==ddx_cookie && ddx_cpu(NULL) && x==-1 && y==7);return ddx_error; }
 int nouveau_ddx_cursor_show(struct xddx *p,bool show)
 { assert(p==ddx_cookie && ddx_cpu(NULL));(void)show;return ddx_error; }
+static unsigned scanout_publishes, scanout_withdrawals;
+static int scanout_error;
 int fbdev_accel_scanout(uint32_t generation,const struct fb_device *view)
 {
-    assert(generation==7 && presenter_depth==1 && port_bound);
-    if(view) assert(view->mapped==ddx_pixels && view->phys==BAR1+nv.heap_first);
-    else assert(nv.published && nv.ddx && !ddx_destroys);
+    assert(generation==current_generation && presenter_depth==1 && port_bound);
+    if(scanout_error)return scanout_error;
+    if(view) {
+        assert(view->mapped==ddx_pixels && view->phys==BAR1+nv.heap_first && !scanout_borrowed);
+        assert(view->bpp==engine.fb.bpp && view->width==engine.fb.width && view->height==engine.fb.height);
+        scanout_borrowed=true; scanout_publishes++;
+    } else {
+        assert(nv.published && nv.ddx && scanout_borrowed);   /* withdrawn before the DDX's destroy */
+        scanout_borrowed=false; scanout_withdrawals++;
+    }
     return 0;
 }
 static struct linuxdrm_owner bound_owner;     /* the layer's view of the last bind */
 static struct nv61_config bound_config;
+static const struct nv61_io *bound_io;        /* round A6: the owner's power_ready, as pci.c asks it */
 int nv61_bind(const struct nv61_io *io, const struct nv61_config *c, const struct linuxdrm_owner *o, struct nv61 **out)
 {
-    (void)io;
+    bound_io = io;
+    assert(io->power_ready);   /* round A6: the production retained-PM proof is installed */
     bool curie = nv2d_architecture(view_device) >= 0x40;
     assert(c->bar_bus[0] == BAR0 && c->bar_bytes[0] == (16u << 20) && c->bar_bus[1] == BAR1);
     assert(curie ? c->bar_bytes[2] != 0 : c->bar_bytes[2] == 0 && c->bar_bytes[3] == 0);
@@ -376,7 +390,52 @@ void nv61_hwmon_get_stats(struct nv61 *n, struct nv61_hwmon_stats *s)
     s->files = sizeof(fake_attributes) / sizeof(fake_attributes[0]);
 }
 struct linuxdrm_device *nv61_device(struct nv61 *n) { (void)n; return (struct linuxdrm_device *)&engine; }
-int linuxdrm_quarantined(const struct linuxdrm_device *d) { (void)d; return 0; }
+/* ---- fx-nvops round A6: Stand by -- the layer's hold and interrupt
+ * suspension, nouveau61/device.c's system sleep and LeaveVT ---- */
+static bool device_held, irq_suspended, module_d3, module_quarantined, resume_in_d3, irq_thread_queued;
+static unsigned holds, hold_busy, hold_views, releases, irq_suspends, quarantines, ddx_leaves;
+static unsigned module_suspends, module_resumes, render3d_locks;
+static int suspend_result, resume_result, leave_error;
+int linuxdrm_quarantined(const struct linuxdrm_device *d) { (void)d; return module_quarantined; }
+int w32_render3d_locked(int (*fn)(void *), void *arg) { assert(!presenter_depth); render3d_locks++; return fn(arg); }
+int linuxdrm_device_hold_views(struct linuxdrm_device *d, unsigned views)
+{
+    assert(d == (struct linuxdrm_device *)&engine && !presenter_depth && !device_held);
+    holds++; hold_views = views;
+    if (hold_busy) { hold_busy--; return -EBUSY; }   /* a layer operation at work */
+    device_held = true; return 0;
+}
+int linuxdrm_device_release(struct linuxdrm_device *d)
+{ assert(d == (struct linuxdrm_device *)&engine); if (!device_held) return -EINVAL; device_held = false; releases++; return 0; }
+int linuxdrm_device_held(const struct linuxdrm_device *d) { (void)d; return device_held; }
+int linuxdrm_irq_suspend(struct linuxdrm_device *d)
+{ assert(d == (struct linuxdrm_device *)&engine); irq_suspends++; if (irq_thread_queued) return -EBUSY; irq_suspended = true; return 0; }
+int linuxdrm_quarantine_by_owner(struct linuxdrm_device *d, const char *why)
+{ assert(d == (struct linuxdrm_device *)&engine && why && *why); quarantines++; device_held = false; module_quarantined = true; return 0; }
+int nouveau_ddx_leave(struct xddx *p)
+{ assert(p == ddx_cookie && presenter_depth == 1 && nv.published && scanout_borrowed); ddx_leaves++; return leave_error; }
+/* device.c nv61_suspend: nouveau_pmops_suspend reaches pci_set_power_state(D3hot), whose proof is the
+ * owner's power_ready (pci.c); a refusal is undone by the module (pm->resume) and answered -EBUSY. */
+int nv61_suspend(struct nv61 *n)
+{
+    assert(n == port_cookie && device_held && !presenter_depth && !module_d3 && nv.pm.suspending && !nv.published);
+    module_suspends++;
+    if (suspend_result) return suspend_result;
+    if (bound_io->power_ready(bound_io->ctx, 3)) return -EBUSY;
+    module_d3 = true;
+    return 0;
+}
+/* nv61_resume: D0 first (power_ready(D0) only while the function is still in D3hot: Stand by S1),
+ * the interrupts back, then nouveau_pmops_resume. */
+int nv61_resume(struct nv61 *n)
+{
+    assert(n == port_cookie && device_held && module_d3 && !presenter_depth && nv.pm.resuming);
+    assert(!nv.pm.io_revoked);   /* the module's io mappings are back before nouveau runs */
+    module_resumes++;
+    if (resume_in_d3) assert(!bound_io->power_ready(bound_io->ctx, 0));
+    module_d3 = false; irq_suspended = false;
+    return resume_result;
+}
 static unsigned kernel_inits;
 int linuxdrm_kernel_init(void) { kernel_inits++; return 0; }   /* round 7: before every bind */
 /* ---- round 8: render3d, the DRM framework and the layer's adapter ---- */
@@ -606,11 +665,12 @@ bool mtrr_framebuffer_extend(uint32_t phys, uint32_t bytes)
     assert(phys == BAR1 && bytes <= (256u << 20));
     return wc_extend;
 }
+static uint32_t remap_shift;   /* round A6: a mapping that would not come back on its own VA */
 void *vmm_alias_write_combined(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes)
 {
     assert(window && bytes <= capacity);
     mapped++; aliases++;
-    return (char *)window + (phys & 4095u);
+    return (char *)window + (phys & 4095u) + remap_shift;
 }
 
 static unsigned live_claims(const char *owner)
@@ -1402,6 +1462,148 @@ static void production_ddx(void)
     fbdev_render3d_leave();
 }
 
+/* ---- fx-nvops round A6 (design section 33): Stand by, retained ------------
+ * display.c's kept path: the accelerator's power(false) under the
+ * presenter, then the driver's (nv2d_driver.power -> the port's power)
+ * outside it; the resume in the reverse order. */
+static void power_start(uint32_t generation, unsigned bpp)
+{
+    mode(generation);
+    if (bpp == 16) {
+        engine.fb.bpp = 16; engine.fb.red_size = 5; engine.fb.green_size = 6; engine.fb.blue_size = 5;
+        engine.fb.red_pos = 11; engine.fb.green_pos = 5; engine.fb.blue_pos = 0;
+    }
+    engine.active = true;   /* the mode set's 2D start */
+    assert(!fbdev_render3d_enter(generation));
+    const struct accel_ops *ops = nv2d_nv61_port->start(&engine.fb);
+    assert(ops == &ddx_accel && nv.published && scanout_borrowed && !nv.pm.away && nv.resident_enabled);
+    assert(nv.ddx_layout.bpp == bpp && nv.ddx_mode.width == 1024 && nv.ddx_mode.height == 768);
+    fbdev_render3d_leave();
+}
+static void *power_fence;   /* a pinned object's kernel view nouveau keeps (the NV17 fence page) */
+static void power_suspend(void)
+{
+    const struct accel_ops *ops = &ddx_accel;
+    unsigned leaves = ddx_leaves, withdrawals = scanout_withdrawals, before_revokes = revokes;
+    assert(!fbdev_render3d_enter(current_generation));
+    assert(!ops->power(NULL, false));
+    assert(nv.pm.away && !nv.published && !scanout_borrowed && ddx_leaves == leaves + 1 &&
+           scanout_withdrawals == withdrawals + 1 && !ops->cpu_ready(NULL) && !ops->capabilities(NULL));
+    assert(!ops->power(NULL, false) && ddx_leaves == leaves + 1);   /* again: nothing more */
+    struct fb_rect rect = {2, 3, 8, 8};
+    assert(ops->fill_rect(NULL, &rect, 0) < 0 && ops->wait_vblank(NULL) == -EOPNOTSUPP && !nv.lost);
+    fbdev_render3d_leave();
+    /* no client joins the cycle */
+    assert(attach(&service, NULL, current_generation) == -EBUSY && reserve(NULL) == -EBUSY && !nv.consumer);
+    nv.drm.views = 2;   /* the DDX's pinned views (ddx/drm_linux.c), accounted in the hold */
+    unsigned busy = hold_busy, sleeps_before = sleeps;
+    assert(nv2d_nv61_port->power(false) == 0);
+    assert(device_held && hold_views == 2 && module_d3 && irq_suspended && nv.pm.suspended && !nv.pm.suspending);
+    assert(irq_suspends && holds);
+    assert(sleeps == sleeps_before + busy && nv.pm.io_revoked && revokes == before_revokes + nv.io.live);
+    /* nothing more reaches the function in D3hot */
+    assert(bound_io->power_ready(bound_io->ctx, 3) == -EBUSY && bound_io->power_ready(bound_io->ctx, 0) == -EBUSY);
+    assert(!bound_owner.io_map(NULL, 1, nv.heap_first + 0x20000, 4096, LINUXDRM_CACHING_WC));
+    assert(nv2d_nv61_port->power(false) == -EBUSY);   /* a second suspend */
+}
+static void power_resume(bool standby)
+{
+    const struct accel_ops *ops = &ddx_accel;
+    unsigned enters = ddx_enters, publishes = scanout_publishes, rows = resident_sets, before_mapped = mapped;
+    resume_in_d3 = standby;
+    assert(nv2d_nv61_port->power(true) == 0);
+    assert(!device_held && !module_d3 && !irq_suspended && !nv.pm.suspended && !nv.pm.io_revoked && nv.pm.away);
+    assert(mapped == before_mapped + nv.io.live && !nv.lost);
+    assert(nv2d_nv61_port->power(true) == 1);   /* nothing of the port's left: the firmware's turn */
+    assert(!fbdev_render3d_enter(current_generation));
+    display_start[0] = nv.heap_first;   /* EnterVT's SetCrtc shows the same front */
+    assert(!ops->power(NULL, true));
+    assert(!nv.pm.away && nv.published && scanout_borrowed && ddx_enters == enters + 1 &&
+           scanout_publishes == publishes + 1 && resident_sets == rows + 1 && nv.scanout_heads == 1u);
+    assert(ops->cpu_ready(NULL) && ops->capabilities(NULL) == 3 && !ops->power(NULL, true));
+    struct fb_rect rect = {2, 3, 8, 8};
+    assert(!ops->fill_rect(NULL, &rect, 0x0badcafe));
+    fbdev_render3d_leave();
+}
+static void production_power(const char *which)
+{
+    board();
+    power_start(7, 32);
+    const struct accel_ops *ops = &ddx_accel;
+    /* the module keeps a pinned object mapped across the cycle */
+    power_fence = bound_owner.io_map(NULL, 1, nv.heap_first + 0x10000, 4096, LINUXDRM_CACHING_WC);
+    assert(power_fence && nv.io.live == 1);
+    if (!strcmp(which, "cycle")) {
+        /* Not the port's cycle: the driver's power falls to the firmware (1). */
+        assert(nv2d_nv61_port->power(false) == 1 && nv2d_nv61_port->power(true) == 1 && !holds);
+        /* Refusals under the presenter change nothing; display.c takes the stop path. */
+        assert(!fbdev_render3d_enter(7));
+        nv.consumer = &service;
+        assert(ops->power(NULL, false) == -EBUSY && nv.published && !ddx_leaves && nv.pm.refusals == 1);
+        nv.consumer = NULL;
+        assert(!ops->flip(NULL, 768, false) && ops->power(NULL, false) == -EBUSY && nv.published && !ddx_leaves);
+        ops->panic_home(NULL); assert(!nv.scanout_row);
+        fbdev_render3d_leave();
+        /* The module refuses (the proof's interrupt drain): nouveau runs again in D0, the hold goes, the
+         * accelerator's undo enters the DDX again. */
+        assert(!fbdev_render3d_enter(7) && !ops->power(NULL, false) && nv.pm.away);
+        fbdev_render3d_leave();
+        irq_thread_queued = true;
+        assert(nv2d_nv61_port->power(false) == -EBUSY && module_suspends == 1 && !module_d3 && !device_held);
+        assert(releases == 1 && !nv.pm.suspended && !nv.pm.io_revoked && !irq_suspended && !nv.lost);
+        irq_thread_queued = false;
+        assert(!fbdev_render3d_enter(7) && !ops->power(NULL, true) && nv.published && !nv.pm.away);
+        fbdev_render3d_leave();
+        /* Suspend to RAM (the function in D0 after the power loss), then Stand by (still in D3hot). */
+        hold_busy = 3;
+        power_suspend(); power_resume(false);
+        power_suspend(); power_resume(true);
+        assert(nv.pm.suspends == 2 && nv.pm.resumes == 2 && !nv.pm.failures && render3d_locks >= 6);
+        /* A mode change, then a cycle on the new mode: the new DDX screen enters at the resume. */
+        assert(!fbdev_render3d_enter(7) && !ops->stop(NULL) && !port_bound && !nv.ddx && !scanout_borrowed);
+        fbdev_render3d_leave();
+        assert(!nv.io.live);   /* the unbind's teardown gave the io mappings back */
+        power_start(8, 16);
+        power_suspend(); power_resume(false);
+        assert(nv.pm.suspends == 3 && nv.pm.resumes == 3 && nv.ddx_layout.bpp == 16);
+        assert(!fbdev_render3d_enter(8) && !ops->stop(NULL) && !port_bound && !nv.lost);
+        fbdev_render3d_leave();
+        puts("nv2d production DDX power: LeaveVT and withdrawal under the presenter, the layer held with the DDX's "
+             "pinned views, nouveau's suspend with power_ready's proof (interrupts drained, io mappings revoked), "
+             "resume (mappings back, D0, EnterVT on the same front) after Suspend and Stand by, refusals undone, "
+             "a new mode's cycle PASS");
+        return;
+    }
+    power_suspend();
+    if (!strcmp(which, "resume_fail") || !strcmp(which, "restore_fail")) {
+        bool restore = !strcmp(which, "restore_fail");
+        if (restore) remap_shift = 4096; else resume_result = -EIO;
+        assert(nv2d_nv61_port->power(true) == -EIO);
+        assert(module_resumes == (restore ? 0u : 1u) && nv.lost && quarantines == 1 && !device_held);
+        assert(nv.pm.failures == 1 && !nv.pm.suspended && !engine.cpu_safe);
+        /* display.c skips the accelerator's resume and recovers the mode: the lost port keeps everything. */
+        assert(!fbdev_render3d_enter(7));
+        unsigned enters = ddx_enters;
+        assert(ops->power(NULL, true) == -EIO && ddx_enters == enters && !nv.published);
+        assert(ops->stop(NULL) < 0 && port_bound && nv.ddx && nv.port && !ddx_destroys);
+        assert(nv2d_nv61_port->fallback() == ops && !ops->cpu_ready(NULL));
+        fbdev_render3d_leave();
+        printf("nv2d production DDX power: failed %s quarantines the device, retains port, DDX and claims PASS\n",
+               restore ? "mapping restore" : "resume");
+        return;
+    }
+    if (!strcmp(which, "moved")) {
+        assert(nv2d_nv61_port->power(true) == 0);
+        surface_shift = 0x100000;   /* EnterVT would show another front */
+        assert(!fbdev_render3d_enter(7));
+        assert(ops->power(NULL, true) == -EIO && nv.lost && !nv.published && !scanout_borrowed);
+        fbdev_render3d_leave();
+        puts("nv2d production DDX power: a front that moved at EnterVT loses the port PASS");
+        return;
+    }
+    abort();
+}
+
 int main(void)
 {
     /* fx-bootmap2 moved the registry's resource, PCI and IRQ tables into one
@@ -1411,6 +1613,7 @@ int main(void)
     if (getenv("NV61_PCX")) { pcx_bridge(); return 0; }
     if (getenv("NV61_DMA_FAULT")) { dma_ownership(getenv("NV61_DMA_FAULT")); return 0; }
     if(getenv("NV61_DDX_OWNER")) { production_ddx(); return 0; }
+    if(getenv("NV61_DDX_POWER")) { production_power(getenv("NV61_DDX_POWER")); return 0; }
     heap_layout();
     bind_at_detection();
     test_backend();

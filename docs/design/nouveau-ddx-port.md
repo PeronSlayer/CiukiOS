@@ -579,3 +579,24 @@ Native publication of rotated, non-origin or multi-front scanouts stays open:
 the same BO), because the common presenter has one scanout and no CiukiOS
 configuration surface asks for an extended, rotated or different-front
 layout; it needs the common multi-head/rotation display contract.
+
+## fx-nvops round A6: the 6.1 DDX across Stand by (2026-12-20)
+
+The nouveau61 owner keeps the DDX across Stand by as X.Org does with a
+driver that registers no `PMEvent` (xorg-server `hw/xfree86/common/xf86PM.c`):
+`nouveau_ddx_leave` (xf86-video-nouveau 1.0.1 `nv_driver.c:356-367`
+`NVLeaveVT`: `drmDropMaster`) before nouveau's own suspend and
+`nouveau_ddx_enter` with the same layout and mode after its resume
+(`nv_driver.c:328-354` `NVEnterVT`: `drmSetMaster`, `xf86SetDesiredModes`).
+`xddx_leave` forgets the resident rows, so the owner applies them again.
+The DDX's kernel views stay: `drm_linux.c` counts them
+(`struct nouveau_ddx_drm` `views`, incremented when `map_file` maps an
+object, decremented after its `vunmap`) and the owner holds the layer
+device with exactly that count (`linuxdrm_device_hold_views`). Each view's
+object is pinned before its `vmap`, so TTM's eviction at suspend does not
+move it and EnterVT finds the same front at the same offset (checked; any
+difference is a fault). This replaces, for the 6.1 port, the "NV61 movable
+native views" the previous section left open for retained PM: the views do
+not move, and the contents of pinned objects are regenerated after the
+resume (desktop repaint, fbdev's video-cache epoch, cursor image).
+Details and deviations: f7-family-nvidia-nv30.md section 33.

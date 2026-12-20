@@ -899,3 +899,66 @@ proof; GL and Direct3D stay `absent`, no IGP 3D path host-tested) and
 (`tests/host/vmwgfx_owner_test.c`) links the shared `linuxdrm/adapter.c`
 without the layer and got the new `linuxdrm_wait_vblank` seam as a
 must-not-be-called stub.
+
+## Round A6 2026-12-20: retained Stand by of the 6.1 port (host evidence)
+
+Design: f7-family-nvidia-nv30.md section 33, nouveau-ddx-port.md ("fx-nvops
+round A6: the 6.1 DDX across Stand by").
+
+Host evidence (all under `nice -n 19`, 900 s cap, one at a time; commands
+and exit codes in the lane report):
+
+- `tests/host/test_nv30_port.py` (the unchanged 6.1.100 module on the GPU
+  model; the model now has a PCI PM capability, decodes nothing in D3hot and
+  resets at D3hot -> D0): `test_power` on NV40, NV34, NV46 (the NV44 PCIE
+  GART of the IGPs), the C61 IGP identity (`nv4c_chipset`; its VBIOS from
+  the platform shadow, since `shadowrom.c:51` skips PROM on chipsets 0x4c
+  and later), PCX-NV36, HSI-NV43, NV49 and NV4A: the hold
+  (a wrong view count refused, client mappings revoked), `nv61_suspend` to
+  D3hot through `power_ready` (asked once, the device held, bus mastering
+  off), every module entry refused in sleep, Stand by taking VRAM, instance
+  memory, engine registers and CRTC timing, `nv61_resume` (D0, the command
+  register restored, the dispatch resumed), the kernel fence and a 3D clear
+  after resume, a client's VRAM object evicted at suspend and back intact;
+  a refused proof (nouveau resumed in D0, `-EBUSY`, nothing lost); a
+  function without a PM capability (D0 kept, `power_ready` asked without a
+  PMCSR write). `test_power_fault` (own process): the function stuck in
+  D3hot after the D0 write, `nv61_resume` `-EIO`, every entry `-EIO`, the
+  owner's quarantine, no BAR access in D3hot, backing retained. Seven
+  `PM_MUTANTS` (dispatch not resumed, a refused proof taken for a sleep, no
+  D0-sleep path without a PM capability, engine work in sleep, resume
+  without D0, D3hot without the proof, a failed resume left in service)
+  each fail on their named check.
+- `test_nv30_port.py --ddx`, `--ddx-lp64` (and `--ubsan` variants):
+  `ddx_power_chip` on NV40, NV34, PCX-NV36, HSI-NV43, NV4A through the whole
+  xf86-video-nouveau 1.0.1 DDX: LeaveVT, the hold with the DDX's own view
+  count, Stand by with the context lost, nouveau's resume forcing the CRTC
+  mode (CR01/CR28 checked), EnterVT on the same pinned front at the same
+  offset, `PCRTC_START` on it, a full repaint and the cursor; then a mode
+  change to 800x600x16 and a second cycle.
+- `tests/host/test_nv2d.py`: `nv2d_nv61_platform_test.c` `NV61_DDX_POWER`
+  (`cycle`: not this owner's cycle, client/flipped refusals, the module's
+  refusal undone, Suspend and Stand by cycles with hold retries, a cycle
+  after a mode change; `resume_fail`; `restore_fail`; `moved`) and 15
+  `NV61_POWER_MUTANTS`. `nv2d_adapter_test.c` `power_op`: the display
+  driver's power op asks the 6.1 module only when the 6.1 port is the
+  board's port, and falls back to the firmware's video state only on its
+  positive "not this module" answer; `0`, `-EBUSY` and `-EIO` stand.
+- `tests/host/test_display_modes.py` (`display_test.c`): fbdev's power
+  transaction withdraws and republishes the accelerator's front, a
+  publication outside it is refused, and every power resume advances the
+  video-cache epoch (a failed resume too).
+- `tests/host/test_linuxdrm.py` (`linuxdrm_round3_test.c`): the dispatch
+  suspend: a line raised while suspended is not handled, interrupts flow
+  after the resume; a queued threaded handler refuses the suspend.
+- `tests/host/test_nv30_port.py` `nv61_pci_test.c`: the PCI core's D3hot
+  preconditions before the proof, a PMCSR write fault after it.
+
+What the lead must verify on hardware (QEMU has no NVIDIA board): on an
+NV34/NV43 desktop and a C51/C61 board, Start > Shut Down > Stand by with
+the desktop showing, resume: the desktop comes back in the same mode
+without a mode set (no flicker through text mode), the log has
+`[3d] nouveau61 power phase=suspend result=0` and `phase=resume result=0`;
+with a GL program open the log shows `power refused=-16 reason=client`
+and the stop path (the program's device is lost); after resume a GL game
+starts and renders.

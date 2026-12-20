@@ -9,6 +9,11 @@ struct nouveau_ddx_drm {
     struct nv61 *device;
     struct xddx_pci pci;
     unsigned files, mappings;
+    /* fx-nvops round A6: the live kernel views (linuxdrm_bo_vmap) of the
+     * mappings, each of an object pinned by nv61_cpu_reach until its unmap:
+     * the views the owner's retained power cycle accounts for
+     * (linuxdrm_device_hold_views), retained broken mappings included. */
+    unsigned views;
     void *master;
     void *retained_mappings; /* failed map acquisition whose release also failed */
 };

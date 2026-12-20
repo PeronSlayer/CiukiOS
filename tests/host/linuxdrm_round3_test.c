@@ -721,6 +721,26 @@ static void irq_tests(void)
     CHECK(m.handled_inside == 0 && m.handled_after == 1);
     printf("masking: an interrupt raised under spin_lock_irqsave is taken at spin_unlock_irqrestore; "
            "disable_irq/enable_irq keep the handler out PASS\n");
+    /* fx-nvops round A6 (linuxdrm.h linuxdrm_irq_suspend/_resume): the PM
+     * core's suspend_device_irqs/resume_device_irqs (kernel/irq/pm.c) for
+     * the bound device only: a line raised in between never enters the
+     * module; the module's interrupts flow again after the resume. */
+    {
+        struct linuxdrm_stats s0 = stats();
+        unsigned long long claimed0 = irqs_claimed, delivered0 = irqs_delivered;
+        CHECK(linuxdrm_irq_suspend(NULL) == -EINVAL && linuxdrm_irq_resume(NULL) == -EINVAL);
+        CHECK(!linuxdrm_irq_suspended(dev) && !linuxdrm_irq_suspended(NULL));
+        CHECK(!linuxdrm_irq_suspend(dev) && linuxdrm_irq_suspended(dev) && !linuxdrm_irq_suspend(dev));
+        assert_line(R3_HW_FENCE);
+        struct linuxdrm_stats s1 = stats();
+        CHECK(irqs_delivered == delivered0 + 1 && irqs_claimed == claimed0 &&
+              s1.interrupts == s0.interrupts && s1.interrupts_handled == s0.interrupts_handled);
+        CHECK(!linuxdrm_irq_resume(dev) && !linuxdrm_irq_suspended(dev));
+        fence_round(f, "after resume_device_irqs");
+        CHECK(stats().interrupts_handled > s1.interrupts_handled && !linuxdrm_quarantined(dev));
+        printf("dispatch suspend (round A6): a line raised while suspended is not handled, the module's interrupts "
+               "are handled again after the resume PASS\n");
+    }
     struct r3_fw_report fr = {0};
     RUN(ciuki_r3_firmware, &fr);
     CHECK(fr.ok && fw_cookies == 0 && stats().firmware_loaded >= 4 && stats().firmware_refused >= 10);
@@ -781,6 +801,19 @@ static void irq_tests(void)
     CHECK(ciuki_r3_hw.threaded == threaded);           /* not in the interrupt */
     CHECK(!linuxdrm_poll(dev));
     CHECK(ciuki_r3_hw.threaded == threaded + 1);
+    /* fx-nvops round A6: no suspend with the thread function still queued
+     * (the PM core's suspend waits for it: synchronize_irq); once it ran,
+     * the suspend holds it out, the resume lets it run again. */
+    assert_line(R3_HW_THREAD);
+    CHECK(linuxdrm_irq_suspend(dev) == -EBUSY && !linuxdrm_irq_suspended(dev));
+    CHECK(!linuxdrm_poll(dev) && ciuki_r3_hw.threaded == threaded + 2);
+    CHECK(!linuxdrm_irq_suspend(dev) && linuxdrm_irq_suspended(dev));
+    assert_line(R3_HW_THREAD);
+    CHECK(!linuxdrm_poll(dev) && ciuki_r3_hw.threaded == threaded + 2);
+    CHECK(!linuxdrm_irq_resume(dev));
+    assert_line(R3_HW_THREAD);
+    CHECK(!linuxdrm_poll(dev) && ciuki_r3_hw.threaded == threaded + 3);
+    threaded += 2;
     /* A queued thread must not enter a module the owner has lost. */
     assert_line(R3_HW_THREAD);
     CHECK(!linuxdrm_quarantine_by_owner(dev, "threaded owner loss"));

@@ -7,6 +7,7 @@
 #include <ciuki/mm.h>
 #include <ciuki/mtrr.h>
 #include <ciuki/timing.h>
+#include <ciuki/biosvm.h>   /* round A6: biosvm_video_power_state (power) */
 #include "../../../fs/vfs.h"
 #include "../../../fs/vfs_table_pages.h"
 #include "nv2d.h"
@@ -44,10 +45,11 @@ int nv2d_nv61_probe(uint32_t generation) __attribute__((weak));
 void nv2d_nv61_module_release(void) __attribute__((weak));
 const struct accel_ops *nv2d_nv61_start(const struct fb_device *) __attribute__((weak));
 const struct accel_ops *nv2d_nv61_fallback(void) __attribute__((weak));
+int nv2d_nv61_power(bool resume) __attribute__((weak));
 static const struct nv2d_nv61_operations nv61_hosted = {
     .backend = nv2d_nv61_backend, .detected = nv2d_nv61_detected, .desktop_presented = nv2d_nv61_desktop_presented,
     .bind_vfs = nv2d_nv61_bind_vfs, .probe = nv2d_nv61_probe, .module_release = nv2d_nv61_module_release,
-    .start = nv2d_nv61_start, .fallback = nv2d_nv61_fallback,
+    .start = nv2d_nv61_start, .fallback = nv2d_nv61_fallback, .power = nv2d_nv61_power,
 };
 #define NV61 (&nv61_hosted)
 #else
@@ -1101,6 +1103,23 @@ void nv2d_module_exit(void)
     register_capacity=tail_capacity=heap_window_bytes=0;
     nv2d_mesa_module_release();
 }
+/* fx-nvops round A6 (docs/design/f7-family-nvidia-nv30.md section 33):
+ * Stand by, outside the presenter (display.c power_suspend_kept and the
+ * stop path). The NV30/NV40 KMS port's retained cycle when its accelerator
+ * left the DDX (power(false) under the presenter); otherwise the
+ * firmware's state save/restore, exactly what display.c calls for a driver
+ * without this hook (every other nv2d board, the v3.3 port, the stop
+ * path). */
+static int power(const struct fb_device *fb, bool resume)
+{
+    (void)fb;
+    if (board_port == NV2D_3D_NV61 && NV61 && NV61->power) {
+        int e = NV61->power(resume);
+        if (e <= 0) return e;
+    }
+    return biosvm_video_power_state(resume);
+}
+
 const struct display_driver nv2d_driver={
     .render3d=&render_family,
     .modes=&nv2d_native_modes,
@@ -1110,5 +1129,5 @@ const struct display_driver nv2d_driver={
     .start=start,.fallback=fallback,.attempt_begin=attempt_begin,.attempt_end=attempt_end,
     .attempt_failed=attempt_failed,.desktop_presented=desktop_presented,.record=record,.quarantine=quarantine,
     .summary=summary,.snapshot=snapshot,.check_begin=check_begin,.selftest=selftest,.cursor_test=cursor_test,
-    .qualify_3d=qualify_3d,.unbind_ready=unbind_ready
+    .qualify_3d=qualify_3d,.unbind_ready=unbind_ready,.power=power
 };

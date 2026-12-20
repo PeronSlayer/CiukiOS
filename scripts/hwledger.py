@@ -203,8 +203,10 @@ NV30_DDX_RUNTIME = ("xf86-video-nouveau 1.0.1 EXA on NVIDIA.CKM nouveau 6.1.100 
                     "services and complete original CH7006/SiI164 encoder drivers with shared I2C "
                     "binding/lifetime/allocation-failure fixtures implemented; vblank/MSC waits "
                     "routed to the display file, the Gallium swap interval and C51 UMA ownership by "
-                    "E820 proof host-tested (fx-gpunv); native rotated/multihead publication, movable "
-                    "NV61 CPU views, full retained NV61 console PM and remaining owner services incomplete "
+                    "E820 proof host-tested (fx-gpunv); retained console Stand by (nouveau's own "
+                    "suspend/resume, D3hot through the owner's proof, LeaveVT/EnterVT on the pinned "
+                    "front) host-tested (fx-nvops A6); native rotated/multihead publication, movable "
+                    "NV61 CPU views and remaining owner services incomplete "
                     "(docs/validation/fx-nvops.md)")
 NV30_GL = ("Mesa 21.3.9 Gallium nv30 + Linux 6.1.100 nouveau in NVIDIA.CKM; " + NV30_DDX_LINK +
                   "; live bind/fence authorizes hardware, marker diagnostics never veto "

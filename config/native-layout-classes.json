@@ -31546,6 +31546,7 @@
     "src/kernel/drivers/fbdev.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["a889a8970fb510e14f05bfb68aa6b3b99a42a949287a1133979a92267d1ec241", [3436]],
          ["057366fddc6a96eb789b5b1c72d4bae2774c53b3b4d1d3866da90c54f78f84b1", [2725]],
          ["8e0087e79de2667c2ab528b76dfd110b612d3624a43ddbcbd6b9d993ea77c4e9", [4670]],
          ["c21990aa68e10323400110b6daebb325352225df6b416a4e79516822d2a853ef", [902]],
@@ -32598,6 +32599,8 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["a9aa9b65a27965945fba10d3203dad0e0260fa03189de903b7e510129b716402", [1137]],
+         ["98a801b9535fbcf78c6050712305675ddc1a6a92a87655651e5405c16bfda460", [1139]],
          ["6791c0070684ed482b9a9fe2559f8ce90e3cbc801f5af4570ef359f92f86c543", [108]],
          ["d24a9f94be7f1cdd50a5f779f85a50b2a61721033ce5eeab91cfa5e5cecd0a4c", [1147]],
          ["d0fdf31d99cd5fc7afb93855fce54341e3436e7bfa499904aa6a17fa52036ce1", [1113]],

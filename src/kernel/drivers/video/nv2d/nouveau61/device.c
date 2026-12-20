@@ -61,6 +61,11 @@ struct nv61 {
     char config[128], debug[128];     /* nouveau.config / nouveau.debug of this bind */
     struct pci_driver *driver;
     int probed;
+    /* fx-nvops round A6: the PM core's system sleep of the function
+     * (nv61_suspend done, nv61_resume not yet); 2: a resume failed, the
+     * device is out of service for the boot. nopm: the function has no PCI
+     * PM capability, so the sleep kept it in D0 (see pm_suspend). */
+    int suspended, nopm;
     unsigned encoder_drivers;
     /* D3: pinned VRAM objects covering the owner's VRAM outside its 3D
      * heap ([0, vram_first) and [vram_first + vram_bytes, ram_user), or,
@@ -477,6 +482,9 @@ int nv61_unbind(struct nv61 *nv)
     int ret;
     if (!nv || nv != &instance || !nv->ldev)
         return -EINVAL;
+    /* round A6: no removal in system sleep (resume first); after a failed
+     * resume the device is retained as after an I/O fault */
+    if (nv->suspended) return nv->suspended > 1 || nv->env.pci_failed ? -EIO : -EBUSY;
     if (nv->env.pci_failed || nv->env.pci_d3) return -EIO;
     ret = linuxdrm_unbind(nv->ldev);
     if (ret)
@@ -495,7 +503,122 @@ struct linuxdrm_device *nv61_device(struct nv61 *nv)
 
 int nv61_poll(struct nv61 *nv)
 {
+    if (nv && nv->suspended) return nv->suspended > 1 ? -EIO : -EBUSY;   /* round A6 */
     return nv && nv->ldev ? linuxdrm_poll(nv->ldev) : -EINVAL;
+}
+
+/* fx-nvops round A6 (docs/design/f7-family-nvidia-nv30.md section 33): the
+ * PCI core's system sleep of the one function, with the registered
+ * driver's own dev_pm_ops (nouveau_drm.c:1315-1325 nouveau_pm_ops, the
+ * .driver.pm of nouveau_drm_pci_driver, :1333), in the order of
+ * drivers/base/power/main.c and drivers/pci/pci-driver.c (v6.1.100):
+ *   suspend: pci_pm_suspend -> pm->suspend (nouveau_pmops_suspend,
+ *     nouveau_drm.c:960-980: nouveau_do_suspend, pci_save_state,
+ *     pci_disable_device, pci_set_power_state(D3hot), udelay(200));
+ *   resume: pci_pm_resume_noirq (pci_pm_default_resume_early: the function
+ *     back in D0, pci_restore_state), resume_device_irqs (kernel/irq/pm.c),
+ *     pci_pm_resume -> pm->resume (nouveau_pmops_resume, :982-1005).
+ * nouveau_pmops_suspend ignores pci_set_power_state's answer. Here that
+ * answer is the owner's proof of its retained boundary (nv61_io
+ * power_ready: interrupts drained, CPU views revoked); a refusal leaves
+ * nvkm suspended in D0, which the PM core's own error path undoes as
+ * dpm_resume does (pm->resume), and the suspend is refused (-EBUSY).
+ * A function without a PM capability (pci.c pci_set_power_state: -ENODEV;
+ * Linux 6.1 pci_set_low_power_state and pci_power_up: -EIO without
+ * pm_cap, both answers ignored by nouveau_pmops_suspend/_resume) sleeps in
+ * D0 as on Linux; the owner's boundary is still due, as the PM core's
+ * suspend_device_irqs/resume_device_irqs run for every device, so it is
+ * asked here with the state the function was meant to enter. */
+static int pm_ops_ready(const struct nv61 *nv)
+{
+    const struct dev_pm_ops *pm = nv->driver ? nv->driver->driver.pm : NULL;
+    return pm && pm->suspend && pm->resume ? 0 : -EOPNOTSUPP;
+}
+
+static int pm_suspend(void *arg)
+{
+    struct nv61 *nv = arg;
+    const struct dev_pm_ops *pm = nv->driver->driver.pm;
+    int ret = pm->suspend(&nv->pdev.dev);
+    if (ret)
+        return ret;        /* nouveau_do_suspend unwound itself (fail_client/fail_display) */
+    if (nv->env.pci_failed)
+        return -EIO;
+    if (nv->env.pci_d3)
+        return 0;
+    if (!pci_find_capability(&nv->pdev, 1 /* PCI_CAP_ID_PM */) && !nv->env.pci_failed &&
+        nv->env.io.power_ready && !nv->env.io.power_ready(nv->env.io.ctx, PCI_D3hot)) {
+        nv->nopm = 1;
+        return 0;
+    }
+    ldrm_record("[nouveau61] %s: suspend kept D0 (the owner's boundary was not proven): resumed again", nv->name);
+    ret = pm->resume(&nv->pdev.dev);
+    return ret || nv->env.pci_failed ? -EIO : -EBUSY;
+}
+
+static int pm_resume(void *arg)
+{
+    struct nv61 *nv = arg;
+    const struct dev_pm_ops *pm = nv->driver->driver.pm;
+    int ret = pci_set_power_state(&nv->pdev, PCI_D0);
+    if (ret == -ENODEV && nv->nopm)
+        ret = nv->env.io.power_ready(nv->env.io.ctx, PCI_D0);
+    if (ret || nv->env.pci_failed || nv->env.pci_d3)
+        return ret ? ret : -EIO;
+    pci_restore_state(&nv->pdev);
+    if (nv->env.pci_failed)
+        return -EIO;
+    ret = linuxdrm_irq_resume(nv->ldev);
+    if (!ret)
+        ret = pm->resume(&nv->pdev.dev);
+    return ret ? ret : nv->env.pci_failed || linuxdrm_quarantined(nv->ldev) ? -EIO : 0;
+}
+
+int nv61_suspend(struct nv61 *nv)
+{
+    int ret;
+    if (!nv || nv != &instance || !nv->ldev || !nv->probed)
+        return -EINVAL;
+    if (nv->suspended)
+        return nv->suspended > 1 ? -EIO : -EBUSY;
+    if (nv->env.pci_failed || nv->env.pci_d3 || linuxdrm_quarantined(nv->ldev))
+        return -EIO;
+    ret = pm_ops_ready(nv);
+    if (ret)
+        return ret;
+    nv->nopm = 0;
+    ret = linuxdrm_call(pm_suspend, nv);
+    if (!ret) {
+        nv->suspended = 1;
+        nv->env.stats.pm_suspends++;
+    } else {
+        nv->env.stats.pm_refusals++;
+        ldrm_record("[nouveau61] %s: system suspend refused (%d)", nv->name, ret);
+    }
+    return ret == -ETIMEDOUT ? -EIO : ret;
+}
+
+int nv61_resume(struct nv61 *nv)
+{
+    int ret;
+    if (!nv || nv != &instance || !nv->ldev)
+        return -EINVAL;
+    if (nv->suspended != 1)
+        return nv->suspended ? -EIO : -EINVAL;
+    ret = linuxdrm_call(pm_resume, nv);
+    if (ret == -ETIMEDOUT)
+        ret = -EIO;
+    if (ret) {
+        /* nouveau_pmops_resume has no unwind: the device state is unknown. */
+        nv->suspended = 2;
+        nv->env.stats.pm_resume_failures++;
+        ldrm_record("[nouveau61] %s: system resume failed (%d); out of service", nv->name, ret);
+        return ret;
+    }
+    nv->suspended = 0;
+    nv->nopm = 0;
+    nv->env.stats.pm_resumes++;
+    return 0;
 }
 
 struct stats_call {
@@ -557,7 +680,8 @@ void nv61_get_stats(const struct nv61 *nv, struct nv61_stats *s)
     s->clk_core_khz = s->clk_shader_khz = s->clk_mem_khz = s->temperature = -ENODEV;
     s->excluded_calls = nv->env.excluded_count;
     s->cookie_used = nv->env.cookie_next;   /* round 8 */
-    if (nv->ldev && !linuxdrm_quarantined(nv->ldev))
+    /* Round A6: the subdevices are not read in system sleep (D3hot). */
+    if (nv->ldev && !linuxdrm_quarantined(nv->ldev) && !nv->suspended && !nv->env.pci_d3 && !nv->env.pci_failed)
         (void)linuxdrm_call(read_stats, &c);
 }
 
@@ -587,6 +711,8 @@ int nv61_smoke(struct nv61 *nv)
 {
     if (!nv || nv != &instance || !nv->ldev)
         return -EINVAL;
+    if (nv->suspended)
+        return nv->suspended > 1 ? -EIO : -EBUSY;   /* round A6: no engine work in system sleep */
     return linuxdrm_call(smoke, nv);
 }
 
@@ -649,6 +775,8 @@ int nv61_attribute_read(struct nv61 *nv, uint32_t id, char *buf, uint32_t bytes)
         return ret;
     if (!buf || !bytes)
         return -EINVAL;
+    if (nv->suspended)
+        return nv->suspended > 1 ? -EIO : -EBUSY;   /* round A6: no sensor read in system sleep */
     if (nv->env.pci_failed || nv->env.pci_d3)
         return -EIO;
     return linuxdrm_call(attr_read, &c);
@@ -761,6 +889,8 @@ static int cpu_reach(struct nv61 *nv, struct reach_call *call, void **pin)
     int ret;
     if (!nv || nv != &instance || !nv->ldev)
         return -EINVAL;
+    if (nv->suspended)
+        return nv->suspended > 1 ? -EIO : -EBUSY;   /* round A6: no placement in system sleep */
     ret = linuxdrm_call(reach, &c);
     if (ret)
         return ret;

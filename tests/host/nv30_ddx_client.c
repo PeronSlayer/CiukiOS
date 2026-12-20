@@ -204,6 +204,78 @@ int nouveau_ddx_model_run(struct nv61 *device,uint16_t pci_device,void (*stall)(
     return 0;
 }
 
+/* fx-nvops round A6 (design section 33): Stand by of the whole DDX as
+ * nouveau61_platform.c runs it. Suspend (ddx_power): the DDX's sync, the
+ * cursor hidden, LeaveVT (nouveau_ddx_leave: xf86-video-nouveau
+ * NVLeaveVT, drmDropMaster); then `cycle` (the test's owner: hold with
+ * the DDX's kernel views, nv61_suspend, the board's context lost,
+ * nv61_resume, release). Resume (pm_reenter): EnterVT with the same
+ * layout and mode (NVEnterVT, drmSetMaster, xf86SetDesiredModes), the same
+ * pinned front at the same place, scanned out from it again, drawing and
+ * the cursor again. Phase 1 repeats it after a mode change (a new screen
+ * at 800x600, 16 bpp). */
+int nouveau_ddx_model_power(struct nv61 *device,uint16_t pci_device,
+                            int (*cycle)(void *,struct nv61 *,unsigned views,int phase),void *cycle_ctx,
+                            uint32_t (*read_register)(void *,uint32_t),void *reg_ctx)
+{
+    struct xddx *port=NULL;
+    struct fixture { struct nouveau_ddx_drm drm;struct xddx_services services; } *fixture=calloc(1,sizeof(*fixture));
+    CHECK(fixture);
+    struct nouveau_ddx_drm *drm=&fixture->drm;
+    *drm=(struct nouveau_ddx_drm){.device=device,.pci={.vendor=0x10de,.device=pci_device,.bus=1,.primary=true}};
+    fixture->services=(struct xddx_services){.ctx=device,.map=map_absent,.unmap=unmap_absent,.reg_read=read_absent,
+        .reg_write=write_absent,.port_in=in_absent,.port_out=out_absent,.delay_us=delay,.now_us=clock_us,
+        .alloc=allocate,.free=release,.log=message,.gpu_quiesce=stopped,.drm=&nouveau_ddx_drm_ops,.drm_ctx=drm};
+    const struct xddx_layout layouts[2]={{.bpp=32,.depth=24,.pitch_pixels=640},{.bpp=16,.depth=16,.pitch_pixels=800}};
+    const struct xddx_mode modes[2]={{.width=640,.height=480,.refresh=60},{.width=800,.height=600,.refresh=60}};
+    static const uint32_t colours[2][2]={{0x00123456,0x00778899},{0x00001234,0x0000a5c3}};
+    uint8_t cursor_source[512]={1},cursor_mask[512]={3};
+    for(int phase=0;phase<2;phase++) {
+        const struct xddx_layout *l=&layouts[phase];const struct xddx_mode *m=&modes[phase];
+        struct nouveau_ddx_surface published,again;
+        CHECK(!nouveau_ddx_start(&drm->pci,&fixture->services,l,m,&port,&published));
+        CHECK(published.width==m->width && published.height==m->height && published.bpp==l->bpp);
+        PixmapPtr screen=&port->current->screen.pixmap;
+        CHECK(!nouveau_ddx_fill(port,3,5,32,16,colours[phase][0]) && !verify_pixel(screen,4,6,colours[phase][0]));
+        CHECK(nouveau_ddx_cursor_capable(port));
+        CHECK(!nouveau_ddx_cursor_image(port,cursor_source,cursor_mask,0x123456,0xabcdef));
+        CHECK(!nouveau_ddx_cursor_move(port,23,29) && !nouveau_ddx_cursor_show(port,true));
+        /* ddx_power(false) */
+        CHECK(!nouveau_ddx_sync(port) && !nouveau_ddx_cursor_show(port,false));
+        CHECK(!nouveau_ddx_leave(port));
+        CHECK(drm->views);
+        CHECK(!cycle(cycle_ctx,device,drm->views,phase));
+        /* ddx_power(true): pm_reenter */
+        CHECK(!nouveau_ddx_enter(port,l,m));
+        CHECK(!nouveau_ddx_surface(port,&again));
+        CHECK(again.pixels==published.pixels && again.offset==published.offset && again.pitch==published.pitch &&
+              again.height==published.height && again.bpp==l->bpp);
+        /* nv04_display_init(resume) re-pinned the front and forced its mode:
+         * a head scans out from it again (PCRTC_START, dispnv04/crtc.c
+         * nv04_crtc_do_mode_set_base). */
+        CHECK(read_register(reg_ctx,0x600800)==again.offset || read_register(reg_ctx,0x602800)==again.offset);
+        /* the desktop's repaint after Stand by (fbdev's epoch) */
+        CHECK(!nouveau_ddx_fill(port,0,0,(int)m->width,(int)m->height,colours[phase][1]));
+        screen=&port->current->screen.pixmap;
+        CHECK(!verify_pixel(screen,2,2,colours[phase][1]) && !verify_pixel(screen,(int)m->width-1,(int)m->height-1,
+              colours[phase][1]));
+        uint32_t front=0;
+        memcpy(&front,(char *)again.pixels+(m->height-1)*again.pitch+(m->width-1)*(again.bpp/8),again.bpp/8);
+        CHECK((front&((1u<<(l->bpp==32?24:16))-1))==(colours[phase][1]&((1u<<(l->bpp==32?24:16))-1)));
+        CHECK(!nouveau_ddx_cursor_image(port,cursor_source,cursor_mask,0x123456,0xabcdef));
+        CHECK(!nouveau_ddx_cursor_move(port,31,37) && !nouveau_ddx_cursor_show(port,true));
+        CHECK(read_register(reg_ctx,0x680300)==0x0025001f || read_register(reg_ctx,0x682300)==0x0025001f);
+        CHECK(!nouveau_ddx_fault(port));
+        /* the mode change of phase 1: a new screen, as the platform's
+         * generation change (ddx_withdraw, nouveau_ddx_start) */
+        CHECK(!nouveau_ddx_destroy(port));port=NULL;
+        CHECK(!drm->files && !drm->mappings && !drm->master && !drm->views);
+    }
+    free(fixture);
+    puts("nouveau whole DDX Stand by: LeaveVT, nouveau suspend to D3hot, context lost, resume, EnterVT on the same pinned front, scanout, repaint and cursor; again after a mode change to 800x600x16 PASS");
+    return 0;
+}
+
 /* fx-fslife Round 4: retain the same whole-DDX client for the common
  * lifecycle harness, instead of running unrelated driver/policy tests. */
 #include "fullscreen_model.h"

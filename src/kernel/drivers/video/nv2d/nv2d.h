@@ -122,6 +122,11 @@ struct nv2d_nv61_operations {
     void (*module_release)(void);
     const struct accel_ops *(*start)(const struct fb_device *);
     const struct accel_ops *(*fallback)(void);
+    /* fx-nvops round A6: Stand by of the NV30/NV40 KMS display, outside
+     * the presenter (nv2d_driver.power): 0 or -errno for the port's
+     * retained cycle; 1 when the port's accelerator did not leave its DDX
+     * (not its cycle: the firmware's state save/restore applies). */
+    int (*power)(bool resume);
 };
 extern const struct nv2d_nv61_operations *const nv2d_nv61_port;
 uint16_t nv2d_chipset(const struct nv2d_io *, uint16_t);

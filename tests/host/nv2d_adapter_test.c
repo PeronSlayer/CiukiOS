@@ -718,9 +718,40 @@ static void module_lifecycle(void)
     assert(register_claim<0 && tail_claim<0 && window_releases==4 && kfam_enters==kfam_leaves);
     puts("nv2d adapter: NVIDIA.CKM stub nomination, bind, start, query, stop, exit (pinned claims and windows), reload PASS");
 }
+/* fx-nvops round A6 (design 33.1): the driver's power op outside the
+ * presenter. The 6.1 port's answer stands when it ran the cycle (0) or
+ * refused it (-errno, display.c's stop path); its 1 (not its cycle: no DDX
+ * left, another board, the stop path) gives the firmware's state
+ * save/restore, as display.c calls it for a driver without the op. */
+static int nv61_power_answer, nv61_power_calls, firmware_power_calls;
+static bool nv61_power_resume;
+int nv2d_nv61_power(bool resume) { nv61_power_calls++; nv61_power_resume=resume; return nv61_power_answer; }
+int biosvm_video_power_state(bool restore) { firmware_power_calls++; return restore ? 7 : 5; }
+static void power_op(void)
+{
+    struct fb_device fb={0};
+    assert(nv2d_driver.power);
+    int saved_port=board_port;
+    board_port=NV2D_3D_V33;   /* an NV04-NV2x board: the firmware's, the 6.1 port not asked */
+    nv61_power_answer=0;
+    assert(nv2d_driver.power(&fb,false)==5 && firmware_power_calls==1 && !nv61_power_calls);
+    firmware_power_calls=0;
+    board_port=NV2D_3D_NV61;
+    assert(nv2d_driver.power(&fb,false)==0 && nv61_power_calls==1 && !nv61_power_resume && !firmware_power_calls);
+    nv61_power_answer=-EBUSY;
+    assert(nv2d_driver.power(&fb,true)==-EBUSY && nv61_power_calls==2 && nv61_power_resume && !firmware_power_calls);
+    nv61_power_answer=-EIO;
+    assert(nv2d_driver.power(&fb,true)==-EIO && !firmware_power_calls);
+    nv61_power_answer=1;
+    assert(nv2d_driver.power(&fb,false)==5 && nv2d_driver.power(&fb,true)==7 && firmware_power_calls==2 &&
+           nv61_power_calls==5);
+    board_port=saved_port;
+    puts("nv2d power op: the 6.1 port's cycle or refusal stands, otherwise the firmware's state save/restore PASS");
+}
 int main(void)
 {
     kfam_load(&ckm_module,metas,1,NULL,0);
+    power_op();
     selection();policy_and_records();
     const uint16_t devices[]={0x0250,0x0322,0x0040,0x00f1,0x0091,0x01d1,0x0291,0x0391,0x02e0};
     for (unsigned i=0;i<ARRAY_SIZE(devices);i++) {

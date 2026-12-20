@@ -1929,7 +1929,7 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "xf86-video-nouveau 1.0.1 EXA on NVIDIA.CKM nouveau 6.1.100 DRM/KMS; pinned front-buffer production owner and original KMS cursor; original Render rotation and cached supply-policy service host-tested; bound PCI config/peer/save/restore/D-state services and complete original CH7006/SiI164 encoder drivers with shared I2C binding/lifetime/allocation-failure fixtures implemented; vblank/MSC waits routed to the display file, the Gallium swap interval and C51 UMA ownership by E820 proof host-tested (fx-gpunv); native rotated/multihead publication, movable NV61 CPU views, full retained NV61 console PM and remaining owner services incomplete (docs/validation/fx-nvops.md)"
+     "basis": "xf86-video-nouveau 1.0.1 EXA on NVIDIA.CKM nouveau 6.1.100 DRM/KMS; pinned front-buffer production owner and original KMS cursor; original Render rotation and cached supply-policy service host-tested; bound PCI config/peer/save/restore/D-state services and complete original CH7006/SiI164 encoder drivers with shared I2C binding/lifetime/allocation-failure fixtures implemented; vblank/MSC waits routed to the display file, the Gallium swap interval and C51 UMA ownership by E820 proof host-tested (fx-gpunv); retained console Stand by (nouveau's own suspend/resume, D3hot through the owner's proof, LeaveVT/EnterVT on the pinned front) host-tested (fx-nvops A6); native rotated/multihead publication, movable NV61 CPU views and remaining owner services incomplete (docs/validation/fx-nvops.md)"
     },
     "opengl": {
      "tier": "partial",
@@ -2478,7 +2478,7 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "xf86-video-nouveau 1.0.1 EXA on NVIDIA.CKM nouveau 6.1.100 DRM/KMS; pinned front-buffer production owner and original KMS cursor; original Render rotation and cached supply-policy service host-tested; bound PCI config/peer/save/restore/D-state services and complete original CH7006/SiI164 encoder drivers with shared I2C binding/lifetime/allocation-failure fixtures implemented; vblank/MSC waits routed to the display file, the Gallium swap interval and C51 UMA ownership by E820 proof host-tested (fx-gpunv); native rotated/multihead publication, movable NV61 CPU views, full retained NV61 console PM and remaining owner services incomplete (docs/validation/fx-nvops.md)"
+     "basis": "xf86-video-nouveau 1.0.1 EXA on NVIDIA.CKM nouveau 6.1.100 DRM/KMS; pinned front-buffer production owner and original KMS cursor; original Render rotation and cached supply-policy service host-tested; bound PCI config/peer/save/restore/D-state services and complete original CH7006/SiI164 encoder drivers with shared I2C binding/lifetime/allocation-failure fixtures implemented; vblank/MSC waits routed to the display file, the Gallium swap interval and C51 UMA ownership by E820 proof host-tested (fx-gpunv); retained console Stand by (nouveau's own suspend/resume, D3hot through the owner's proof, LeaveVT/EnterVT on the pinned front) host-tested (fx-nvops A6); native rotated/multihead publication, movable NV61 CPU views and remaining owner services incomplete (docs/validation/fx-nvops.md)"
     },
     "opengl": {
      "tier": "partial",
@@ -2853,7 +2853,7 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "xf86-video-nouveau 1.0.1 EXA on NVIDIA.CKM nouveau 6.1.100 DRM/KMS; pinned front-buffer production owner and original KMS cursor; original Render rotation and cached supply-policy service host-tested; bound PCI config/peer/save/restore/D-state services and complete original CH7006/SiI164 encoder drivers with shared I2C binding/lifetime/allocation-failure fixtures implemented; vblank/MSC waits routed to the display file, the Gallium swap interval and C51 UMA ownership by E820 proof host-tested (fx-gpunv); native rotated/multihead publication, movable NV61 CPU views, full retained NV61 console PM and remaining owner services incomplete (docs/validation/fx-nvops.md); UMA owned only with the E820/top-of-memory proof (nv2d_uma_stolen; size from PFB 0x10020c as Linux v6.1.100 ramnv44.c), hardware evidence pending (f7-family-nvidia-nv30.md 32.2)"
+     "basis": "xf86-video-nouveau 1.0.1 EXA on NVIDIA.CKM nouveau 6.1.100 DRM/KMS; pinned front-buffer production owner and original KMS cursor; original Render rotation and cached supply-policy service host-tested; bound PCI config/peer/save/restore/D-state services and complete original CH7006/SiI164 encoder drivers with shared I2C binding/lifetime/allocation-failure fixtures implemented; vblank/MSC waits routed to the display file, the Gallium swap interval and C51 UMA ownership by E820 proof host-tested (fx-gpunv); retained console Stand by (nouveau's own suspend/resume, D3hot through the owner's proof, LeaveVT/EnterVT on the pinned front) host-tested (fx-nvops A6); native rotated/multihead publication, movable NV61 CPU views and remaining owner services incomplete (docs/validation/fx-nvops.md); UMA owned only with the E820/top-of-memory proof (nv2d_uma_stolen; size from PFB 0x10020c as Linux v6.1.100 ramnv44.c), hardware evidence pending (f7-family-nvidia-nv30.md 32.2)"
     },
     "opengl": {
      "tier": "absent",

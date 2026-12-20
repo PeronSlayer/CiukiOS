@@ -149,11 +149,19 @@ static void save_restore_and_pm(void)
     setup(); CHECK(!pci_save_state(&owner) && e.state_saved && e.saved_control_count == 3);
     e.io.power_ready = NULL; CHECK(pci_set_power_state(&owner, PCI_D3hot) == -EOPNOTSUPP);
     e.io.power_ready = ready; ready_result = -EBUSY;
-    CHECK(pci_set_power_state(&owner, PCI_D3hot) == -EBUSY && !e.pci_d3);
-    ready_result = 0; CHECK(pci_set_power_state(&owner, PCI_D3hot) == -EBUSY); /* DMA active */
+    /* fx-nvops round A6: the PCI core's preconditions (DMA off, state saved)
+     * refuse before the owner's proof is asked, so its boundary stays as it
+     * was; then the owner's own refusal changes nothing either. */
+    CHECK(pci_set_power_state(&owner, PCI_D3hot) == -EBUSY && !e.pci_d3 && !ready_calls);
+    ready_result = 0; CHECK(pci_set_power_state(&owner, PCI_D3hot) == -EBUSY && !ready_calls); /* DMA active */
     ciuki_nv61_pci_disable_device(&owner);
     CHECK(!e.pci_failed && !owner.is_busmaster && (get(config, 4, 2) & 7) == 3);
-    CHECK(!pci_set_power_state(&owner, PCI_D3hot) && e.pci_d3 && delays == 10000);
+    e.state_saved = false; CHECK(pci_set_power_state(&owner, PCI_D3hot) == -EBUSY && !ready_calls);
+    e.state_saved = true; ready_result = -EBUSY;
+    CHECK(pci_set_power_state(&owner, PCI_D3hot) == -EBUSY && ready_calls == 1 && !e.pci_d3 &&
+          (get(config, 0xa4, 2) & 3) == 0);
+    ready_result = 0;
+    CHECK(!pci_set_power_state(&owner, PCI_D3hot) && e.pci_d3 && delays == 10000 && ready_calls == 2);
     CHECK(get(config, 0xa4, 2) == 0x8103); /* PME status survived */
     CHECK(ciuki_nv61_pci_enable_device(&owner) == -EBUSY && pci_save_state(&owner) == -EBUSY);
     CHECK(!pci_set_power_state(&owner, PCI_D0) && !e.pci_d3 && delays == 20000);
@@ -194,6 +202,10 @@ static void failure_and_io(void)
     pci_restore_state(&owner); CHECK(e.pci_failed && e.state_saved && errors == 1);
     setup(); CHECK(!pci_save_state(&owner)); ciuki_nv61_pci_disable_device(&owner); dropped = true;
     CHECK(pci_set_power_state(&owner, PCI_D3hot) == -EIO && e.pci_d3 && e.pci_failed);
+    /* fx-nvops round A6: past the owner's proof a failed PMCSR write is a
+     * fault (state unknown), never a plain refusal. */
+    setup(); CHECK(!pci_save_state(&owner)); ciuki_nv61_pci_disable_device(&owner); write_error = true;
+    CHECK(pci_set_power_state(&owner, PCI_D3hot) == -EIO && e.pci_failed && ready_calls == 1 && errors == 1);
     setup(); read_error = true; ciuki_nv61_pci_set_master(&owner);
     CHECK(owner.is_busmaster && e.pci_failed);
     setup(); dropped = true; ciuki_nv61_pci_disable_device(&owner); CHECK(e.pci_failed);

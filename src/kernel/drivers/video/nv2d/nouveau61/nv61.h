@@ -68,7 +68,16 @@ struct nv61_io {
     int (*peer_read)(void *, uint16_t bdf, unsigned offset, unsigned width, uint32_t *);
     /* A retained PM owner must first drain clients/IRQ and revoke CPU/BAR
      * views. 0 proves that boundary for the requested native D-state.
-     * Without this callback a state-changing request is refused. */
+     * Without this callback a state-changing request is refused.
+     * fx-nvops round A6: asked only after the PCI core's own D3hot
+     * preconditions (DMA off, state saved) held; past a 0 a failed PMCSR
+     * write is a PCI fault. D3hot comes from nv61_suspend (nouveau's
+     * pci_set_power_state), D0 from nv61_resume when the function is still
+     * in D3hot (after a power loss it is in D0 and D0 is not asked). A
+     * function without a PCI PM capability sleeps in D0 as on Linux (its
+     * pci_set_power_state answers are ignored by nouveau): power_ready is
+     * then asked once with D3hot after nouveau's suspend and once with D0
+     * before its resume, the PMCSR untouched. */
     int (*power_ready)(void *, int state);
 };
 
@@ -123,6 +132,8 @@ struct nv61_stats {
      * mappable for them, and unpins that failed (the object stays pinned). */
     uint64_t vram_gpu_bytes;
     uint32_t cpu_pins, cpu_moves, cpu_pin_leaks;
+    /* fx-nvops round A6: system sleep cycles (nv61_suspend/nv61_resume). */
+    uint32_t pm_suspends, pm_resumes, pm_refusals, pm_resume_failures;
 };
 
 struct nv61;
@@ -144,7 +155,9 @@ int nv61_bind(const struct nv61_io *, const struct nv61_config *, const struct l
 /* The DDX owner selects this before the bind, while the display is
  * stopped. Same device/probe, KMS PROVIDER policy. No live policy change. */
 int nv61_bind_display(const struct nv61_io *, const struct nv61_config *, const struct linuxdrm_owner *, struct nv61 **);
-/* nouveau_drm_remove through linuxdrm_unbind; -EBUSY while a file is open. */
+/* nouveau_drm_remove through linuxdrm_unbind; -EBUSY while a file is open
+ * or the function is in system sleep (round A6), -EIO after a PCI fault or
+ * a failed resume (the device is retained). */
 int nv61_unbind(struct nv61 *);
 /* The bound layer device (files, ioctls: linuxdrm.h). */
 struct linuxdrm_device *nv61_device(struct nv61 *);
@@ -152,6 +165,25 @@ struct linuxdrm_device *nv61_device(struct nv61 *);
  * timers and work; nonzero once the device is quarantined. */
 int nv61_poll(struct nv61 *);
 void nv61_get_stats(const struct nv61 *, struct nv61_stats *);
+/* fx-nvops round A6 (design section 33): Stand by of the bound function,
+ * Linux's PCI system sleep with nouveau's own dev_pm_ops (device.c).
+ * suspend: nouveau_pmops_suspend (console and display suspended, VRAM
+ * evicted, channels idle, fences and the nvkm object tree suspended, the
+ * function saved, DMA off, D3hot through the owner's power_ready); 0, or
+ * -errno with the device running again in D0 (-EBUSY: power_ready refused,
+ * -EOPNOTSUPP: no PM callbacks), or -EIO (a PCI fault or a failed undo:
+ * out of service). The owner holds the layer device (linuxdrm_device_hold
+ * or _views) around the whole cycle and keeps no engine work running.
+ * resume: D0 and the saved configuration back, the device's interrupt
+ * dispatch resumed (linuxdrm_irq_resume), nouveau_pmops_resume (nvkm
+ * resumed with a devinit re-POST, fences, VBIOS init tables, display
+ * resumed with every CRTC's mode forced again, connectors re-probed).
+ * 0, or -errno: the device is out of service for the boot (nouveau's
+ * resume has no unwind; nv61_unbind then answers -EIO). While suspended
+ * nv61_smoke, nv61_cpu_reach and nv61_poll refuse with -EBUSY, and with
+ * -EIO after a failed resume. */
+int nv61_suspend(struct nv61 *);
+int nv61_resume(struct nv61 *);
 /* One fence round trip on the module's kernel channel (the board's DMA
  * fetch from the GART push buffer and the PFIFO reference counter): 0, or
  * -errno (a timeout quarantines through the layer's bounded wait). */
