@@ -204,10 +204,10 @@ contents at boot.
 | --- | --- |
 | File | `C:/SYSTEM/PAGEFILE.SWP`, hidden+system, writable fixed FAT system volume only |
 | Initial size / minimum | 16 MiB (one extent) |
-| Growth / maximum | 16 MiB extents, before admission needs them (headroom < one extent; an admission leaving less wakes the manager at once); ahead of demand while headroom < max(2 extents, commit limit / 10) and the disk sample allows the next extent (fx-pagergrow); 64 extents = 1 GiB metadata bound |
+| Growth / maximum | 16 MiB extents, before admission needs them (headroom < one extent; an admission leaving less wakes the manager at once); ahead of demand while headroom < max(2 extents, commit limit / 10) and the disk sample allows the next extent (fx-pagergrow); since fx-hlperf3 one growth adds the extents that the waiting commit, the low-water mark and the commit rise of the last 4 s need (at most 7 beyond a waiter's own extents, fitted to the disk reserve, reserved at most 7 at a time, several only on an exact free count; review r1); 64 extents = 1 GiB metadata bound |
 | Disk-free reserve | growth only while free ≥ max(16 MiB, 5 % of volume) + 16 MiB |
 | Shrink | trailing extents with no live slot, after 30 s without page I/O or growth, never below commitment + one extent of headroom, and only while the headroom left stays ≥ the grow-ahead mark + one extent |
-| Bounded storage steps | growth: 1 MiB metadata-only reservations accepted by the cache (ordered write-behind), then one durability barrier per extent before the extent is mapped (fx-pagergrow; was 256 KiB durable steps); shrink 1 MiB; map 512 FAT hops per volume reservation, continuing from the previous extent's last cluster |
+| Bounded storage steps | growth: 1 MiB metadata-only reservations accepted by the cache (ordered write-behind), then one durability barrier per growth before its extents are mapped (fx-pagergrow: one per extent; fx-hlperf3: one per reservation of up to 7 extents of a growth; was 256 KiB durable steps); a growth that ends early in an active store trims the file back to its published extents (review r1); shrink 1 MiB; map 512 FAT hops per volume reservation, continuing from the previous extent's last cluster |
 | Page-out batch | ≤ 8 contiguous slots per request, 8 pinned bounce pages (one f0-43 token) |
 | Reserved f1-83 records | 4 page-in, 1 page-out; ordinary requests never consume them |
 | Prewrite | no pressure, NORMAL free ≤ 1.5 × high, no dirty cache bytes and empty controller queue, ≥ 100 ms after demand I/O, one slice per 50 ms, ≤ 8 speculative queue entries, > 8 free slots kept for mandatory page-out |
@@ -446,6 +446,68 @@ fx-pagergrow round 2 (2026-12-18, review r1 findings, report
   boot-187 estimate with no processor saving credited (73.0 ms). The host
   processor ratio (0.68 under ASan, 54.5 ms) is reported, not asserted.
 
+fx-hlperf3 (2026-12-20, directive `docs/directives/fx-hlperf3.md`,
+validation `docs/validation/fx-hlperf3.md`): **one growth per load, not one
+per extent.** The first Half-Life load of trial boot 197 grew the file eight
+times by one extent (8.9 s of growth behind the game's own I/O; two commits
+waited 295 and 565 ms). Windows 98 documents no growth step: its swap file is
+dynamic and "can shrink or grow based on the operations performed on the
+system and based on available disk space" (Resource Kit ch. 26); the
+Windows 95 DDK's `PageFile_Grow_File` grows by the pages its caller asks for.
+- **Step.** The manager samples the commit charge (limit − headroom) every
+  250 ms in its own context. A growth targets the low-water mark plus the
+  largest commit rise of the last 4 s plus the waiting commit (`want`),
+  rounded up to extents. Beyond the waiters' own extents it adds at most
+  `PAGER_GROW_MAX_EXTENTS` (7, 112 MiB); a waiter always gets all of its own
+  extents in one growth. A backend without `reserve` keeps one extent per
+  growth.
+- **One barrier.** The backend's new `reserve(ctx, extents)` makes the file
+  reach all the extents with 1 MiB cache-accepted reservations and then one
+  durability barrier (`vfs_pagefile_commit`). The manager then maps and
+  publishes each extent in turn (no flush per map) and wakes waiters after
+  each one. Why 7: with 4 KiB clusters each extent changes 64 FAT sectors in
+  two FATs, and each phased FAT sector holds seven spare ordered copies, so
+  one extent's FAT update costs 256 KiB of the cache's ordered budget
+  (twice its dirty budget, at most 1 MiB in all). Seven extents fit that
+  budget at a 16 MiB cache and are drained by the growth's one barrier
+  (3 device flushes, the same as one extent). With 8 the cache drains on its
+  own before the barrier (6 flushes); at a 2 MiB cache 7 extents take 12
+  flushes, still fewer than 7 one-extent growths (21).
+- **Rules kept.** fx-pagergrow's rules are unchanged: the disk reserve bounds
+  the count (`fit`), a refused reservation is a refusal for the whole
+  growth, a quiesce between two maps publishes nothing more (the resumed
+  store maps the reserved extents without a new allocation, as `pf_grow`
+  maps an extent the file already holds), and growth ahead of demand
+  backs off as before.
+- **Review r1 (2026-12-20).** (1) A growth that ends early in an active
+  store (a reservation that failed part-way, or a map or publication after
+  it) calls the backend's `shrink` with the published extents, so the file
+  holds nothing unpublished: before, the steps a failed reservation had
+  made durable stayed in the file until the next boot, and on a nearly full
+  disk every later growth was refused because its admission counted them as
+  new clusters. A quiesced store still keeps the tail for the resumed store.
+  (2) More than one extent per growth only on an exact free count; while FAT
+  still counts after mount (an upper bound) one extent per growth, as
+  before. (3) Every reservation takes at most `PAGER_GROW_MAX_EXTENTS`; a
+  waiter's larger growth takes one barrier per chunk of 7 and checks for a
+  quiesce between chunks, so a shutdown waits for one chunk at most.
+  (4) The cap stays a constant: its conditions (1 MiB dirty budget, i.e. a
+  cache of 8 MiB or more, 4 KiB clusters, no other ordered data) are stated
+  in `pager.h`, and on a 2 MiB cache reservations of 2 (the cap its live
+  budget would give) took 21 flushes against 12 for one reservation of 7.
+- **Host evidence.** `pager_test.c` `hl_load_growth` (a 192 MiB load,
+  1 MiB every 50 ms plus VirtualAllocs of 48 and 40 MiB, 128 MiB of it
+  beyond the low-water mark; T23 cost model per extent and per barrier): 2
+  growths instead of 9, one commit wait of 626 ms instead of four (1882 ms
+  in all, longest 1010 ms); `big_waiter` (a 200 MiB commit: one growth of
+  13 extents in two reservations, its wait bounded by its own extents'
+  reservation); `multi_extent_rules`; review r1: `partial_reservation`,
+  `bound_sample_one_extent`, `chunked_waiter` (pager_test.c) and
+  `partial_reserve_release` (test_pagefile.c). `test_pagergrow.c` `grow_many_case`: 7 extents in
+  one growth on the T23-shaped volume, 3 flushes at a 16 MiB cache
+  (495.2 ms from counts, 1092.8 ms behind 200 ms of game I/O per flush, against
+  542.5 and 4725.7 ms for seven one-extent growths) and 12 at 2 MiB.
+
 **Page-out.** The reclaim worker queues cold private pages through the uaddr
 provider (sole owner, not busy, not pinned or VirtualLocked, and either a
 valid copy or a reservable slot). The pager worker takes up to eight entries
@@ -511,11 +573,17 @@ Records: `[pager] attach/grow/shrink/shutdown/resume/stats` (stats at most
 every 30 s from cpustat), `[storage] pagefile`, `[mem] ledger … swap_*`.
 Since fx-pagergrow, `[pager] grow` carries `ms=` (time of the growth),
 `reason=` (`commit` for a waiting admission, `floor` below one extent,
-`ahead` for the low-water mark, `minimum` at open), `headroom=` and `low=`.
+`ahead` for the low-water mark, `minimum` at open), `headroom=` and `low=`;
+since fx-hlperf3 also `added=` (extents published by this growth) and
+`result=`, and a refused growth names the extents it asked for (`count=`);
+since review r1 both carry `release=` (the trim of what a growth that ended
+early did not publish: 0 when nothing was held or the trim succeeded, an
+error when the tail stays until the next open).
 `[pager] commit-wait task=… pages= ms= extents=a->b want= result=` names each
 wait of at least 20 ms (at most 8 per 2 s). A second statistics line,
-`[pager] stats growth=total/ahead/failed grow_ms=max/last wait_ms=max unneeded=`,
-follows the counters.
+`[pager] stats growth=total/ahead/failed grow_ms=max/last wait_ms=max unneeded=
+extents=total/last`, follows the counters (`extents=` since fx-hlperf3: the
+extents all growths added and the last growth's count).
 Host evidence: `tests/host/pager_test.c` (kernel suite) and
 `tests/host/fs/test_pagefile.c` (filesystem suite); report
 `build/codex/f0-49-report.md`.

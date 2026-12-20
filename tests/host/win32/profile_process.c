@@ -33,6 +33,10 @@ DWORD W32API GetFileAttributesA(const char *s){(void)s;return 128;}
 void w32_diag(const char *a,const char *b,const char *c){(void)a;(void)b;(void)c;}
 void *k32_alloc(DWORD n){return malloc(n);}
 void k32_free(void *p,DWORD n){(void)n;free(p);}
+/* fx-hlperf3: profile.c's buffers come from the process heap. */
+HANDLE W32API GetProcessHeap(void){return (HANDLE)&peb;}
+void *W32API HeapAlloc(HANDLE h,DWORD f,DWORD n){(void)h;(void)f;return malloc(n);}
+BOOL W32API HeapFree(HANDLE h,DWORD f,void *p){(void)h;(void)f;free(p);return 1;}
 void *w32_copy(void *a,const void *b,ULONG n){return memmove(a,b,n);}
 void *w32_fill(void *a,uint8_t b,ULONG n){return memset(a,b,n);}
 ULONG w32_strlen(const char *s){return s?(ULONG)strlen(s):0;}

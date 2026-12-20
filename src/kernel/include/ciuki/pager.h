@@ -31,6 +31,35 @@
  * commit limit. Shrink keeps one more extent than that (hysteresis). */
 #define PAGER_AHEAD_EXTENTS 2u                         /* 32 MiB floor of the low-water mark */
 #define PAGER_AHEAD_FRACTION 10u                       /* a tenth of the commit limit */
+/* fx-hlperf3: one growth adds as many extents as the waiting commit, the
+ * low-water mark and the commit made during the last PAGER_RATE_WINDOW_MS
+ * need (the step follows the commit rate: the next window is assumed to
+ * commit as much again), behind one durability barrier (backend reserve).
+ * Beyond a waiter's own extents a growth adds at most PAGER_GROW_MAX_EXTENTS,
+ * and every growth reserves at most that many at once (review r1: a
+ * waiter's larger growth takes one barrier per chunk, and a quiesce is seen
+ * between chunks). Why 7: one extent's FAT update with 4 KiB clusters is
+ * 32-33 sectors in each of two FATs, and each sector is held in eight
+ * ordered phases (CACHE_HINT), 256-264 KiB of the cache's ordered write
+ * limit, which is twice its dirty budget (an eighth of the cache, at most
+ * 1 MiB: fs/cache.c). Seven extents (1.75-1.85 MiB) fit that limit, so the
+ * reservation's one barrier drains them, only when all of these hold: the
+ * dirty budget is at its 1 MiB cap (a cache of 8 MiB or more: it starts at
+ * 8 MiB and adapts between 2 and 32 MiB, fs/cache.h), the clusters are 4 KiB
+ * or larger (smaller ones multiply the FAT sectors per extent) and the cache
+ * holds no other dirty, phased or reserved data. Otherwise the cache drains
+ * at its limit during the reservation: more flushes, the same order and
+ * durability (the barrier still precedes every map). Measured (tests/host/fs/test_pagergrow.c):
+ * 16 MiB cache, 3 flushes for 7 extents (one extent: 3); 2 MiB cache, 12
+ * flushes for 7 in one reservation, 21 in reservations of 2 (the cap that
+ * cache's live budget gives) and 21 in seven one-extent growths, so the cap
+ * stays a constant rather than following the live budget. Windows 98's swap
+ * file "can shrink or grow based on the operations performed on the system"
+ * with no documented step (Resource Kit ch. 26). */
+#define PAGER_GROW_MAX_EXTENTS 7u                      /* 112 MiB beyond a waiter's own need; per reservation */
+#define PAGER_RATE_WINDOW_MS 4000u                     /* commit rise measured over this window */
+#define PAGER_RATE_SAMPLE_MS 250u                      /* commit charge samples, manager context */
+#define PAGER_RATE_SAMPLES 20u                         /* > window / interval (16): late samples still cover it */
 #define PAGER_WAIT_RECORD_MS 20u                       /* commit waits at least this long are logged */
 #define PAGER_SPACE_SAMPLE_MS 10000u                   /* disk free sample for growable commit */
 #define PAGER_SPACE_RETRY_MS 1000u                     /* same, while the free count is not final */
@@ -78,10 +107,19 @@ struct pager_io {
  * only and never allocate, evict cache, take the VFS namespace or FAT locks.
  * submit returns -PAGER_EAGAIN when the reservation is momentarily
  * exhausted. grow ensures extent exists (allocated and flushed) and maps
- * it; for an existing extent it only maps. */
+ * it; for an existing extent it only maps. fx-hlperf3: reserve makes the
+ * file hold `extents` extents (clamped to the configured maximum), all of
+ * them durable behind one barrier, and maps nothing; grow then only maps
+ * each of them. A failed reserve or grow may leave part of the reservation
+ * in the file (never mapped before it is durable: a later grow takes the
+ * barrier first); review r1: an active store then calls shrink with its
+ * published extents, which must release that tail and leave published
+ * extents alone (a no-op when the file holds no more). NULL: one extent per
+ * growth, each with its own barrier. */
 struct pager_backend {
     int (*open)(void *ctx, uint32_t *existing_extents);
     int (*grow)(void *ctx, uint32_t extent, struct pager_map *out);
+    int (*reserve)(void *ctx, uint32_t extents);
     int (*shrink)(void *ctx, uint32_t extents);
     int (*space)(void *ctx, uint64_t *free_bytes, uint64_t *capacity_bytes);
     uint32_t (*allocation_unit)(void *ctx); /* disk clusters; NULL means page granularity */
@@ -115,6 +153,10 @@ struct pager_stats {
     uint64_t ahead_grows;
     uint32_t max_grow_ms, last_grow_ms, max_wait_ms;
     uint64_t waits_unneeded;
+    /* fx-hlperf3: extents all growths added (grows counts the growths,
+     * one barrier each) and the extents of the last one. */
+    uint64_t grown_extents;
+    uint32_t last_grow_extents;
     int sticky;
     bool grow_blocked;
 };

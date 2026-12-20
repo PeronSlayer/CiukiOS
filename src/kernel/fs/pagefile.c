@@ -5,7 +5,8 @@
  * length), shrink publishes the shorter length before releasing the tail,
  * and live clusters never move. fx-pagergrow: growth reserves 1 MiB steps
  * accepted by the cache (FAT write-behind keeps that order) and issues one
- * durability barrier (FAT_TX_COMMIT) per extent before mapping it; the map
+ * durability barrier (FAT_TX_COMMIT) per growth before mapping it
+ * (fx-hlperf3: pf_reserve takes several extents behind one barrier); the map
  * continues from the previous extent's last cluster (vfs_pagefile_reserve). Page I/O bypasses FAT and the block cache:
  * prevalidated slot runs, reserved f1-83 request records, the physical
  * controller queue. No namespace, FAT or cache lock on that path.
@@ -115,20 +116,17 @@ static void map_add(struct pager_map *map, uint64_t offset, const struct vfs_pag
     if (map->runs == PAGER_RUNS) return;
     map->run[map->runs++] = (struct pager_run){ .first = (uint32_t)first, .count = (uint32_t)(end - first), .lba = lba };
 }
-static int pf_grow(void *ctx, uint32_t extent, struct pager_map *map)
+/* Allocate the file up to target bytes and make it durable before any
+ * slot is published. fx-pagergrow: each step is one cache-accepted
+ * reservation (ordered chain, link, length) under one volume reservation;
+ * what the steps accepted then becomes durable with a single barrier,
+ * before the pager can write a slot of it with page I/O that bypasses the
+ * cache. Clusters a cached delete released are on the medium as the
+ * pagefile's own before the first swap write reaches them. */
+static int extend_to(struct pagefile *pf, uint32_t target)
 {
-    struct pagefile *pf = ctx;
-    if (!pf->open || extent >= PAGER_MAX_EXTENTS) return -FS_EINVAL;
-    uint32_t target = pagefile_target(extent + 1), size;
-    uint32_t first_byte = extent * PAGER_EXTENT_BYTES;
-    if (target <= first_byte) return -FS_ENOSPC;
+    uint32_t size;
     int e = file_size(pf, &size);
-    /* Allocate and flush before any slot is published. fx-pagergrow: each
-     * step is one cache-accepted reservation (ordered chain, link, length)
-     * under one volume reservation; the extent then becomes durable with a
-     * single barrier, before the pager can write a slot of it with page I/O
-     * that bypasses the cache. Clusters a cached delete released are on the
-     * medium as the pagefile's own before the first swap write reaches them. */
     while (!e && size < target) {
         uint32_t step = target - size > PAGER_GROW_STEP ? size + PAGER_GROW_STEP : target;
         e = vfs_pagefile_reserve(&pf->table, pf->handle, step, &pf->cursor);
@@ -137,14 +135,35 @@ static int pf_grow(void *ctx, uint32_t extent, struct pager_map *map)
     }
     if (pf->uncommitted) {
         /* Also after a failed step (what the earlier steps accepted is the
-         * file's; a later trim or the next open releases a tail), and again
-         * at the next growth when this barrier failed: an extent is never
-         * mapped before its reservation is durable. */
+         * file's; fx-hlperf3 review r1: an active pager trims it at once,
+         * pf_shrink to its published extents, else the next open releases a
+         * tail), and again at the next growth when this barrier failed: an
+         * extent is never mapped before its reservation is durable. */
         int barrier = vfs_pagefile_commit(&pf->table, pf->handle);
         pf->commits++;
         if (!barrier) pf->uncommitted = false;
         if (!e) e = barrier;
     }
+    return e;
+}
+/* fx-hlperf3: several extents behind one barrier; pf_grow then only maps
+ * them (the file holds them and nothing is uncommitted). */
+static int pf_reserve(void *ctx, uint32_t extents)
+{
+    struct pagefile *pf = ctx;
+    if (!pf->open || !extents || extents > PAGER_MAX_EXTENTS) return -FS_EINVAL;
+    uint32_t target = pagefile_target(extents);
+    if (target <= (extents - 1) * PAGER_EXTENT_BYTES) return -FS_ENOSPC;
+    return extend_to(pf, target);
+}
+static int pf_grow(void *ctx, uint32_t extent, struct pager_map *map)
+{
+    struct pagefile *pf = ctx;
+    if (!pf->open || extent >= PAGER_MAX_EXTENTS) return -FS_EINVAL;
+    uint32_t target = pagefile_target(extent + 1);
+    uint32_t first_byte = extent * PAGER_EXTENT_BYTES;
+    if (target <= first_byte) return -FS_ENOSPC;
+    int e = extend_to(pf, target);
     if (e) return e;
     memset(map, 0, sizeof(*map));
     uint32_t bytes = target - first_byte;
@@ -297,7 +316,7 @@ int pagefile_reattach(void *ctx)
     return e;
 }
 const struct pager_backend pagefile_backend = {
-    .open = pf_open, .grow = pf_grow, .shrink = pf_shrink, .space = pf_space, .allocation_unit = pf_allocation_unit,
+    .open = pf_open, .grow = pf_grow, .reserve = pf_reserve, .shrink = pf_shrink, .space = pf_space, .allocation_unit = pf_allocation_unit,
     .space_exact = pf_space_exact,
     .submit = pf_submit, .wait = pf_wait, .cancel = pf_cancel, .idle = pf_idle,
     .writable = pf_writable, .close = pagefile_close, .detach = pagefile_detach,

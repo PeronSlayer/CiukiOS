@@ -5680,6 +5680,114 @@ static void test_peek_yield(void) {
       CHECK(!PeekMessageA(&m, 0, 0, 0, PM_NOREMOVE | 2 /* PM_NOYIELD */));
       printf("TRACE fx-turncost empty-peek record written above (301 empty PeekMessage calls, no yield)\n");
     }
+    /* fx-hlperf3 item 3: window lookups. On the T23 (boot 197) Half-Life's
+     * level transitions spent 16.7% of their samples in USER32, led by
+     * u32_root and u32_window (a slot-by-slot handle search from the first
+     * of 512 records) and by u32_display_cache's pass over all 512 slots.
+     * Windows finds a window from its handle in O(1) (Wine 10.0
+     * get_user_handle_ptr). Slots compared per lookup and per
+     * u32_display_cache, now and with the scans of before (every slot from
+     * the first, the cache pass over all 512). */
+    {
+      extern UINT u32_window_probes;
+      extern BOOL u32_window_hint_off;
+      struct u32_window *last = 0;
+      for (UINT i = 0; i < U32_WINDOWS; i++)
+        if (u32_windows[i].handle && u32_windows[i].tid == GetCurrentThreadId() && u32_windows[i].parent == launcher)
+          last = &u32_windows[i];
+      struct u32_window *top = u32_window(launcher);
+      CHECK(last && top);
+      HWND child = last->handle, foreign = (HWND)(uintptr_t)0x7ffef;
+      CHECK(!u32_window(foreign));
+      struct { double hit, miss, root, cache, cache_ns, visible_ns; } cost[2];
+      UINT bounded = u32_window_end;
+      for (unsigned before = 0; before < 2; before++) {
+        u32_window_hint_off = before != 0;
+        if (before)
+          u32_window_end = U32_WINDOWS;
+        CHECK(u32_window(child) == last && !u32_window(foreign)); /* the hints are in place */
+        unsigned k = 1000;
+        UINT p = u32_window_probes;
+        for (unsigned i = 0; i < k; i++)
+          CHECK(u32_window(child) == last);
+        cost[before].hit = (double)(u32_window_probes - p) / k;
+        p = u32_window_probes;
+        for (unsigned i = 0; i < k; i++)
+          CHECK(!u32_window(foreign));
+        cost[before].miss = (double)(u32_window_probes - p) / k;
+        p = u32_window_probes;
+        for (unsigned i = 0; i < k; i++)
+          CHECK(u32_root(last) == top);
+        cost[before].root = (double)(u32_window_probes - p) / k;
+        p = u32_window_probes;
+        u32_display_cache();
+        cost[before].cache = (double)(u32_window_probes - p);
+        timespec_get(&t0, TIME_UTC);
+        for (unsigned i = 0; i < 200; i++)
+          u32_display_cache();
+        timespec_get(&t1, TIME_UTC);
+        cost[before].cache_ns = ((t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec)) / 200;
+        timespec_get(&t0, TIME_UTC);
+        for (unsigned i = 0; i < k; i++)
+          CHECK(IsWindowVisible(child));
+        timespec_get(&t1, TIME_UTC);
+        cost[before].visible_ns = ((t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec)) / k;
+      }
+      u32_window_hint_off = 0;
+      u32_window_end = bounded;
+      UINT slot = (UINT)(last - u32_windows);
+      printf("COST fx-hlperf3 window lookups (%u windows, highest slot %u, end %u): slots compared per lookup of the "
+             "child in the highest slot %.0f (before %.0f), of a handle not in the process %.0f (before %.0f), "
+             "per u32_root of the child %.0f (before %.0f); per u32_display_cache %.0f (before %.0f), "
+             "host_ns=%.0f (before %.0f); IsWindowVisible host_ns=%.0f (before %.0f)\n",
+             mine, slot, bounded, cost[0].hit, cost[1].hit, cost[0].miss, cost[1].miss, cost[0].root, cost[1].root,
+             cost[0].cache, cost[1].cache, cost[0].cache_ns, cost[1].cache_ns, cost[0].visible_ns, cost[1].visible_ns);
+      /* Before: the slot index plus one, all 512 for a miss. Now: one slot
+       * for a handle found before, the used slots for a miss, one lookup
+       * (the parent) per u32_root of a child. */
+      CHECK(cost[1].hit == slot + 1 && cost[1].miss == U32_WINDOWS);
+      CHECK(cost[0].hit == 1 && cost[0].miss <= bounded + 1 && cost[0].root == 1);
+      CHECK(cost[0].cache * 4 < cost[1].cache);
+    }
+    /* fx-hlperf3 review r1 item 4: a hint whose slot was destroyed, and then
+     * reused by another window. The hint remembers the slot where a handle
+     * was found; the handle compare rejects it once that window is gone, and
+     * the miss scans only up to u32_window_end. A new window takes the first
+     * free slot (windows.c), so B lands in A's; handles are never reused
+     * (apps/w32srv/directory.c wr_new_id), so B's handle differs. */
+    {
+      extern UINT u32_window_probes;
+      HWND a = CreateWindowExA(0, "Static", "a", WS_CHILD, 0, 0, 8, 8, launcher, 0, 0, 0);
+      CHECK(a);
+      struct u32_window *slot = u32_window(a);
+      CHECK(slot);
+      UINT p = u32_window_probes;
+      CHECK(u32_window(a) == slot && u32_window_probes == p + 1); /* the hint is in place */
+      CHECK(DestroyWindow(a));
+      CHECK(!slot->handle);
+      p = u32_window_probes;
+      CHECK(!u32_window(a) && !IsWindow(a));
+      UINT destroyed = u32_window_probes - p;
+      p = u32_window_probes;
+      CHECK(!u32_window(a));
+      UINT destroyed_miss = u32_window_probes - p;
+      CHECK(destroyed_miss <= u32_window_end + 1);
+      HWND b = CreateWindowExA(0, "Static", "b", WS_CHILD, 0, 0, 8, 8, launcher, 0, 0, 0);
+      CHECK(b && b != a && u32_window(b) == slot && slot->handle == b);
+      p = u32_window_probes;
+      CHECK(!u32_window(a));
+      UINT reused_miss = u32_window_probes - p;
+      CHECK(reused_miss <= u32_window_end + 1);
+      p = u32_window_probes;
+      CHECK(u32_window(b) == slot && u32_window_probes == p + 1);
+      CHECK(!IsWindow(a) && IsWindow(b) && GetParent(b) == launcher);
+      CHECK(DestroyWindow(b));
+      CHECK(!slot->handle && !u32_window(b) && !u32_window(a) && !IsWindow(b));
+      printf("PASS fx-hlperf3 review r1 USER window hints: a destroyed window's hint misses (%u slots compared, end %u; "
+             "%u with IsWindow), and after another window reused its slot (slot %u) the old handle misses (%u) while "
+             "the new one is found in 1\n", destroyed_miss, u32_window_end, destroyed, (UINT)(slot - u32_windows),
+             reused_miss);
+    }
     CHECK(DestroyWindow(launcher));
     while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE)) {
     }
@@ -9312,6 +9420,54 @@ static void test_progress_notifications(void) {
   CHECK(DestroyWindow(h));discard();CHECK(UnregisterClassA(cls.lpszClassName,0));
   puts("PASS fx-instmore USER progress: 512 paints without pumping, zero notification tokens, subsequent request works");
 }
+/* fx-hlperf3 item 3: a resize carries the old bits to the top left of the
+ * new surface and lays the paper (here COLOR_BTNFACE: a class without a
+ * background brush) everywhere else; desktop.c surface_carry now writes the
+ * paper into at most two rows and copies it, instead of one call per pixel.
+ * The procedure erases nothing, so the surface shows what was carried. */
+static LRESULT W32API hlperf3_paper_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == WM_ERASEBKGND)
+    return 1;
+  return DefWindowProcA(h, msg, wp, lp);
+}
+static void test_hlperf3_resize_paper(void) {
+  WNDCLASSA cls = {.lpfnWndProc = hlperf3_paper_proc, .lpszClassName = "hlperf3 paper"};
+  CHECK(RegisterClassA(&cls));
+  static const struct { int w0, h0, w1, h1; } step[] = { { 64, 48, 200, 120 }, { 200, 120, 90, 160 }, { 90, 160, 40, 30 } };
+  HWND h = CreateWindowExA(0, "hlperf3 paper", "paper", WS_POPUP | WS_VISIBLE, 10, 10, step[0].w0, step[0].h0, 0, 0, 0, 0);
+  CHECK(h);
+  DWORD c = GetSysColor(15 /* COLOR_BTNFACE */);
+  uint32_t paper = (c & 0xff) << 16 | (c & 0xff00) | (c >> 16 & 0xff);
+  unsigned checked = 0;
+  wp_desktop_window = u32_window(h);
+  desk_reply_hook = wp_desktop; /* the desktop answers each placement (winpos_test.inc) */
+  discard();
+  for (unsigned k = 0; k < sizeof(step) / sizeof(step[0]); k++) {
+    struct u32_window *w = u32_window(h);
+    CHECK(w && w->surface.pixels && w->surface.format == U32_SURFACE_XRGB8888 &&
+          w->surface.width == (DWORD)step[k].w0 && w->surface.height == (DWORD)step[k].h0);
+    for (int y = 0; y < step[k].h0; y++)
+      for (int x = 0; x < step[k].w0; x++)
+        ((uint32_t *)w->surface.pixels)[y * (w->surface.pitch / 4) + x] = 0x800000u | (uint32_t)(k << 16) | (uint32_t)(y << 8) | (uint32_t)x;
+    CHECK(SetWindowPos(h, 0, 0, 0, step[k].w1, step[k].h1, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE));
+    w = u32_window(h);
+    CHECK(w && w->surface.pixels && w->surface.width == (DWORD)step[k].w1 && w->surface.height == (DWORD)step[k].h1);
+    for (int y = 0; y < step[k].h1; y++)
+      for (int x = 0; x < step[k].w1; x++) {
+        uint32_t px = ((const uint32_t *)w->surface.pixels)[y * (w->surface.pitch / 4) + x] & 0xffffffu;
+        BOOL kept = x < step[k].w0 && y < step[k].h0;
+        CHECK(px == (kept ? (0x800000u | (uint32_t)(k << 16) | (uint32_t)(y << 8) | (uint32_t)x) : paper));
+        checked++;
+      }
+  }
+  desk_reply_hook = 0;
+  wp_desktop_window = 0;
+  CHECK(DestroyWindow(h));
+  discard();
+  CHECK(UnregisterClassA("hlperf3 paper", 0));
+  printf("PASS fx-hlperf3 USER resize paper: %u pixels after three resizes (larger, taller and narrower, smaller) "
+         "hold the carried bits or the class paper\n", checked);
+}
 static void test_creation_round_trips(void) {
   enum { CONTROLS = 12 };
   static uint16_t words[1024];
@@ -9677,6 +9833,7 @@ static void run(void) {
   HANDLE process_imm = ImmCreateContext();
   CHECK(process_imm);
   test_creation_round_trips();
+  test_hlperf3_resize_paper(); /* fx-hlperf3 */
   test_progress_notifications();
   test_process_exit_detach(); /* process teardown precedes broker teardown */
   CHECK(!ImmSetOpenStatus(process_imm,0));

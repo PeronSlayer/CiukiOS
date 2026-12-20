@@ -15,12 +15,12 @@ static struct w32_teb teb;
 static struct w32_peb peb;
 static struct w32_process_parameters parameters;
 static RTL_CRITICAL_SECTION lock;
-static unsigned locked,allocations,notes;
+static unsigned locked,allocations,notes,mappings;
 static char last_site[32];
 static DWORD values[4];
 void *k32_alloc(DWORD bytes) {
     void *p=mmap(0,(bytes+4095u)&~4095u,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_32BIT,-1,0);
-    CHECK(p!=MAP_FAILED && (uintptr_t)p<=UINT32_MAX);allocations++;return p;
+    CHECK(p!=MAP_FAILED && (uintptr_t)p<=UINT32_MAX);allocations++;mappings++;return p;
 }
 void k32_free(void *p,DWORD bytes) {CHECK(!munmap(p,(bytes+4095u)&~4095u));allocations--;}
 DWORD W32API GetLastError(void){return teb.LastErrorValue;}
@@ -80,6 +80,33 @@ int main(void) {
         entry.threads==1 && entry.priority==8 && !strcmp(entry.exe,"fixture.exe"));
     CHECK(!strcmp(last_site,"Process32First") && values[0]==35 && values[1]==34 && GetLastError()==0x1234);
     CHECK(notes==4 && !locked && allocations==1); /* process-lifetime ANSI command-line cache */
+    /* fx-hlperf3 item 2: a value is read in the stack; a long one (700
+     * characters here) maps a buffer of its own size, once. Before, every
+     * call mapped and released 64 KiB (a W32_VM_ALLOC, a demand-zero fault
+     * and a W32_VM_FREE); gdi32 asks for USERPROFILE once a second. */
+    {
+        static WCHAR big[800];
+        static const char head[]="USERPROFILE=C:\\Users\\Ciuki\0LONG=";
+        unsigned at=0;
+        for(unsigned i=0;i<sizeof(head)-1;i++)big[at++]=(unsigned char)head[i];
+        for(unsigned i=0;i<700;i++)big[at++]='x';
+        big[at++]=0;big[at++]=0;
+        parameters.Environment=big;
+        unsigned before=mappings,before_notes=notes;
+        char path[64];
+        for(unsigned i=0;i<10;i++)
+            CHECK(GetEnvironmentVariableA("USERPROFILE",path,sizeof(path))==14 && !strcmp(path,"C:\\Users\\Ciuki"));
+        unsigned short_maps=mappings-before;
+        static char longer[701];
+        before=mappings;
+        CHECK(GetEnvironmentVariableA("LONG",longer,sizeof(longer))==700 && longer[699]=='x' && !longer[700]);
+        CHECK(GetEnvironmentVariableA("LONG",longer,100)==701);
+        unsigned long_maps=mappings-before;
+        printf("COST fx-hlperf3 GetEnvironmentVariableA: 10 short reads map %u pages (before 10 of 64 KiB), "
+               "2 reads of a 700-character value map %u (before 2)\n",short_maps,long_maps);
+        CHECK(!short_maps && long_maps==2 && allocations==1 && !locked && notes==before_notes+12);
+        puts("PASS fx-hlperf3 GetEnvironmentVariableA: values in the stack, a long one in a buffer of its size");
+    }
     puts("PASS fx-safedisc round 11 Toolhelp facade and process parameters: parent ID, command/environment unchanged, numeric records only");
     return 0;
 }

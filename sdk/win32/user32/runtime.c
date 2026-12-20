@@ -716,10 +716,61 @@ void u32_keyboard_prune(UINT mask) {
     }
   }
 }
+/* fx-hlperf3: a window handle is found in O(1), as Windows finds it. On the
+ * T23 (boot 197) Half-Life's level transitions spent 16.7% of their samples
+ * in USER32, led by u32_root and u32_window: each lookup compared handles
+ * slot by slot from the first of the 512 (a 5.7 KB record each: a cache line
+ * and a TLB entry per slot), and a handle not in this process (an owner or
+ * parent elsewhere, a destroyed window) walked all 512. Wine 10.0 indexes
+ * its handle table by the handle's low word (dlls/win32u/window.c,
+ * get_user_handle_ptr: USER_HANDLE_TO_INDEX) and checks the full handle; the
+ * desktop's directory hands out CiukiOS handles, so a direct-mapped hint
+ * table remembers the slot where a handle was last found and is checked the
+ * same way. A miss scans only up to u32_window_end (fx-scperf round 2: no
+ * slot at or above it was ever used). A handle lives in one slot at a time
+ * (windows.c clears the slot before it is reused), so the hint returns what
+ * the scan would. The hint is a cache: any thread may store a stale one, and
+ * the handle comparison rejects it. */
+#define U32_WINDOW_HINTS 1024u
+static uint16_t window_hint[U32_WINDOW_HINTS]; /* slot + 1, 0: none */
+#ifdef W32_HOST_MODEL
+UINT u32_window_probes;   /* host tests: slots compared by u32_window */
+BOOL u32_window_hint_off; /* host tests: the scan of every slot from the first (before fx-hlperf3) */
+#endif
+static UINT window_hint_index(HWND h) {
+  uint32_t k = (uint32_t)(uintptr_t)h;
+  k ^= k >> 16;
+  return (UINT)((k * 2654435761u) >> 22) & (U32_WINDOW_HINTS - 1);
+}
 struct u32_window *u32_window(HWND h) {
-  for (UINT i = 0; i < U32_WINDOWS; i++)
-    if (h && u32_windows[i].handle == h)
+  if (!h)
+    return 0;
+#ifdef W32_HOST_MODEL
+  if (u32_window_hint_off) {
+    for (UINT i = 0; i < U32_WINDOWS; i++) {
+      u32_window_probes++;
+      if (u32_windows[i].handle == h)
+        return &u32_windows[i];
+    }
+    return 0;
+  }
+#endif
+  UINT k = window_hint_index(h), slot = __atomic_load_n(&window_hint[k], __ATOMIC_RELAXED);
+#ifdef W32_HOST_MODEL
+  u32_window_probes++;
+#endif
+  if (slot && slot <= U32_WINDOWS && u32_windows[slot - 1].handle == h)
+    return &u32_windows[slot - 1];
+  UINT end = u32_window_end < U32_WINDOWS ? u32_window_end : U32_WINDOWS;
+  for (UINT i = 0; i < end; i++) {
+#ifdef W32_HOST_MODEL
+    u32_window_probes++;
+#endif
+    if (u32_windows[i].handle == h) {
+      __atomic_store_n(&window_hint[k], (uint16_t)(i + 1), __ATOMIC_RELAXED);
       return &u32_windows[i];
+    }
+  }
   return 0;
 }
 struct u32_window *u32_root(struct u32_window *w) {

@@ -28194,6 +28194,7 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Comment or documentation text that names a location; not a path the code opens.", "hits": [
+         ["5b5ecbe99e4e3c4ff23227a46565f0cd5a4a2a4caa99511815f4e335c12a7826", [93]],
          ["00cf21fb22c230564e70423b5dd0fc4bb96d0585a121f93be2ee93cc6a2e2136", [163]],
          ["3d7e1eaf1188d6638aafad84202c7da4345a591db7da81eba9b41ebace7cf4dc", [158]],
          ["74c051beea65088e271f175cb5f662e9a3669c0b5062d01c21bacce8fae312da", [71]],
@@ -29735,6 +29736,7 @@
     "sdk/win32/user32/runtime.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["3332714ec0cf2ec1d648c779279095d623dcb607dc2e1699545d804192e31e2f", [727]],
          ["97440ea56a9e94c8dda4d298be67875ff83d2291227a86e556eb945f8bfd6d60", [774]],
          ["792394bae2ecbeafe9a8e3a2d7eb6e9004fc69082a70f8d5eed93291eedc0110", [1096]],
          ["a0a5e7540350379e1aebbc8f05de541804a3ec48ac3b4939de4885160ca976ca", [983]],
@@ -31332,6 +31334,8 @@
     "src/kernel/core/pager.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["a91748e4efbafcb8d16f1aa4ed4215d08478a507d401c6bfbc22d7b244cc0a86", [835]],
+         ["aa7ce9d331b9f09e469536acaf3c7697c6e286416e2b257c764ae55e76192817", [553]],
          ["0f77c038d90dcf95ba488fe18de80134944826c1ed3c5ce219d8e3f9b5386292", [625]],
          ["30e6924774b18b7dd66761954a745616e37c8776fada4d8a71e91f86cb52ae15", [826]]
        ]}

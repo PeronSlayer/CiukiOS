@@ -87,6 +87,16 @@ static int windows_win_ini(const char *path) {
  * cache hit in the filesystem, since a DOS timestamp cannot distinguish
  * two edits of equal length in the same two seconds. */
 #define INI_SMALL 1024
+/* fx-hlperf3: a larger file, the writers' output and the struct texts take
+ * process-heap blocks of their own size. Before, each took a 64 KiB mapping
+ * (W32_VM_ALLOC, demand-zero faults, W32_VM_FREE) per call: on the T23
+ * (boot 197) Half-Life opened WIN.INI 172 times. Wine 10.0 kernel32
+ * profile.c reads a file into a process-heap buffer (PROFILE_Load). */
+static void *ini_alloc(DWORD n) { return HeapAlloc(GetProcessHeap(), 0, n ? n : 1); }
+static void ini_free(void *p) {
+  if (p)
+    HeapFree(GetProcessHeap(), 0, p);
+}
 static char *read_ini(const char *file, DWORD *size, char *small) {
   char path[260];
   if (!file)
@@ -108,45 +118,43 @@ static char *read_ini(const char *file, DWORD *size, char *small) {
     w32_copy_string(path, sizeof(path), "C:\\WINDOWS\\");
     w32_copy_string(path + 11, sizeof(path) - 11, file);
   }
-  char *text = small ? small : k32_alloc(INI_MAX + 1);
-  if (!text) {
-    SetLastError(8);
-    return 0;
-  }
   *size = 0;
-  text[0] = 0;
+  if (small)
+    small[0] = 0;
   HANDLE h = CreateFileA(path, 0x80000000u, 3, 0, 3, 0, 0);
   if (h == K32_INVALID && GetLastError() == 2 && windows_win_ini(path)) {
     h = CreateFileA(default_win_ini, 0x80000000u, 3, 0, 3, 0, 0);
     if (h == K32_INVALID) SetLastError(2);   /* neither: an empty WIN.INI, as before */
   }
   if (h == K32_INVALID) {
-    if (GetLastError() == 2 || GetLastError() == 3)
-      return text;
-    if (text != small) k32_free(text, INI_MAX + 1);
-    return 0;
+    if (GetLastError() != 2 && GetLastError() != 3)
+      return 0;
+    /* A missing file reads as an empty one. */
+    char *empty = small ? small : ini_alloc(1);
+    if (!empty)
+      SetLastError(8);
+    else
+      empty[0] = 0;
+    return empty;
   }
   DWORD high = 0, n = GetFileSize(h, &high);
   if (high || n > INI_MAX) {
     CloseHandle(h);
-    if (text != small) k32_free(text, INI_MAX + 1);
     SetLastError(111);
     return 0;
   }
-  if (small && n >= INI_SMALL) {
-    text = k32_alloc(INI_MAX + 1);
-    if (!text) {
-      CloseHandle(h);
-      SetLastError(8);
-      return 0;
-    }
+  char *text = small && n < INI_SMALL ? small : ini_alloc(n + 1);
+  if (!text) {
+    CloseHandle(h);
+    SetLastError(8);
+    return 0;
   }
   DWORD got = 0;
   BOOL ok = ReadFile(h, text, n, &got, 0);
   DWORD e = GetLastError();
   CloseHandle(h);
   if (!ok || got != n) {
-    if (text != small) k32_free(text, INI_MAX + 1);
+    if (text != small) ini_free(text);
     SetLastError(ok ? 1117 : e);
     return 0;
   }
@@ -275,7 +283,7 @@ static DWORD read_entry(const char *section, const char *key, const char *def, c
       out[total] = 0;
     if (!total && cap > 1)
       out[1] = 0;
-    if (s != small) k32_free(s, INI_MAX + 1);
+    if (s != small) ini_free(s);
     return total;
   }
   if (found) {
@@ -296,7 +304,7 @@ static DWORD read_entry(const char *section, const char *key, const char *def, c
     total = copy_value(def, value, out, cap);
   }
   (void)seen;
-  if (s != small) k32_free(s, INI_MAX + 1);
+  if (s != small) ini_free(s);
   return total;
 truncated:
   /* Copy the prefix that fits, even when a single entry exceeds capacity. */
@@ -305,7 +313,7 @@ truncated:
     out[cap - 1] = 0;
   } else
     out[0] = 0;
-  if (s != small) k32_free(s, INI_MAX + 1);
+  if (s != small) ini_free(s);
   return total;
 }
 DWORD W32API GetPrivateProfileStringA(const char *s, const char *k,
@@ -411,7 +419,7 @@ BOOL W32API WritePrivateProfileStringA(const char *section, const char *key,
   RtlEnterCriticalSection(lock);
   if (!k32_profile_begin()) { RtlLeaveCriticalSection(lock); return 0; }
   DWORD size;
-  char *s = read_ini(file, &size, 0), *out = k32_alloc(INI_MAX + 1);
+  char *s = read_ini(file, &size, 0), *out = ini_alloc(INI_MAX + 1);
   BOOL ok = s && out;
   DWORD n = 0, at = 0, ins = 0, ien = 0, fen = 2;
   char fe[2] = {'\r', '\n'}, ie[2] = {0, 0}, le[2];
@@ -510,8 +518,8 @@ BOOL W32API WritePrivateProfileStringA(const char *section, const char *key,
     }
   } else
     SetLastError(s && out ? 112 : 8);
-  k32_free(s, INI_MAX + 1);
-  k32_free(out, INI_MAX + 1);
+  ini_free(s);
+  ini_free(out);
   k32_profile_end();
   RtlLeaveCriticalSection(lock);
   return ok;
@@ -539,11 +547,11 @@ BOOL W32API GetPrivateProfileStructA(const char *section, const char *key,
     return 0;
   }
   DWORD n = bytes * 2 + 4;
-  char *text = k32_alloc(n);
-  uint8_t *copy = k32_alloc(bytes ? bytes : 1);
+  char *text = ini_alloc(n);
+  uint8_t *copy = ini_alloc(bytes);
   if (!text || !copy) {
-    k32_free(text, n);
-    k32_free(copy, bytes ? bytes : 1);
+    ini_free(text);
+    ini_free(copy);
     SetLastError(8);
     return 0;
   }
@@ -566,8 +574,8 @@ BOOL W32API GetPrivateProfileStructA(const char *section, const char *key,
   }
   if (ok && bytes)
     w32_copy(out, copy, bytes);
-  k32_free(text, n);
-  k32_free(copy, bytes ? bytes : 1);
+  ini_free(text);
+  ini_free(copy);
   if (!ok)
     SetLastError(13);
   return ok;
@@ -582,7 +590,7 @@ BOOL W32API WritePrivateProfileStructA(const char *section, const char *key,
     return 0;
   }
   DWORD n = bytes * 2 + 3;
-  char *text = k32_alloc(n);
+  char *text = ini_alloc(n);
   if (!text) {
     SetLastError(8);
     return 0;
@@ -596,7 +604,7 @@ BOOL W32API WritePrivateProfileStructA(const char *section, const char *key,
   }
   text[n - 1] = 0;
   BOOL ok = WritePrivateProfileStringA(section, key, text, file);
-  k32_free(text, n);
+  ini_free(text);
   return ok;
 }
 static BOOL save_ini(const char *file, const char *text, DWORD n) {
@@ -650,7 +658,7 @@ BOOL W32API WritePrivateProfileSectionA(const char *section, const char *values,
   RtlEnterCriticalSection(lock);
   if (!k32_profile_begin()) { RtlLeaveCriticalSection(lock); return 0; }
   DWORD size = 0, n = 0;
-  char *s = read_ini(file, &size, 0), *out = k32_alloc(INI_MAX + 1);
+  char *s = read_ini(file, &size, 0), *out = ini_alloc(INI_MAX + 1);
   BOOL ok = s && out;
   int active = 0, matched = 0;
   for (DWORD at = 0; ok && at < size;) {
@@ -681,8 +689,8 @@ BOOL W32API WritePrivateProfileSectionA(const char *section, const char *values,
     ok = save_ini(file, out, n);
   else
     SetLastError(s && out ? 112 : 8);
-  k32_free(s, INI_MAX + 1);
-  k32_free(out, INI_MAX + 1);
+  ini_free(s);
+  ini_free(out);
   k32_profile_end();
   RtlLeaveCriticalSection(lock);
   return ok;

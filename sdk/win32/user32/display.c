@@ -471,7 +471,13 @@ void u32_display_cache(void) {
   u32_geometry_touch(); /* fx-xprocwin: every placement and restacking comes here */
   gdi_leased = 0;
   gdi_buffering=0;
-  for (UINT i = 0; i < U32_WINDOWS; i++) {
+  /* fx-hlperf3: the slots up to u32_window_end; a slot above it was never
+   * used, its cached[] tuple is still empty and nothing below changes it
+   * (T23 boot 197: this function, its w32_copy/w32_fill and the lookups of
+   * visible_area for all 512 slots were a fifth of USER32's samples in
+   * Half-Life's level transitions). */
+  UINT end = u32_window_end < U32_WINDOWS ? u32_window_end : U32_WINDOWS;
+  for (UINT i = 0; i < end; i++) {
     struct u32_window *w=&u32_windows[i];
     if (!w->handle || w->parent) continue;
     if (w->lease.active) gdi_leased=1;
@@ -484,7 +490,7 @@ void u32_display_cache(void) {
    * 2,900 IRQ0 samples of 233 seconds in this function and the memset
    * (w32_fill) it called (boot 141). Readers (snapshot) see the same values
    * either way; visible_area sets the count before any rectangle. */
-  for (UINT i = 0; i < U32_WINDOWS; i++) {
+  for (UINT i = 0; i < end; i++) {
     struct u32_window *w = &u32_windows[i];
     /* A page can be offscreen and not yet have acquired a DC when the
      * process restores the desktop. It still belongs to this publication
@@ -2574,7 +2580,10 @@ static void placement_check(void) {
    * a restack, exposes what it changed. */
   UINT above;
   const struct u32_window *peer = compose_peer(&above);
-  for (UINT i = 0; i < U32_WINDOWS; i++) {
+  /* fx-hlperf3: no slot at or above u32_window_end was ever used, so its
+   * placed[] record is empty and stays so (under_gl stops there too). */
+  UINT end = u32_window_end < U32_WINDOWS ? u32_window_end : U32_WINDOWS;
+  for (UINT i = 0; i < end; i++) {
     struct u32_window *w = &u32_windows[i];
     HWND handle = w->handle && !w->parent ? w->handle : 0;
     shown[i] = w->handle && !w->parent && !w->destroying && w->surface.pixels &&
@@ -2598,10 +2607,10 @@ static void placement_check(void) {
    * whole rectangle when any window appeared below it, so a MessageBox(NULL)
    * shown under a topmost DirectDraw game, and every activation of it, put
    * the game's GDI backing store over its last frame. */
-  for (UINT i = 0; i < U32_WINDOWS; i++) {
+  for (UINT i = 0; i < end; i++) {
     if (!kept[i])
       continue;
-    for (UINT j = i + 1; j < U32_WINDOWS; j++) {
+    for (UINT j = i + 1; j < end; j++) {
       if (!kept[j] || (placed[i].key < placed[j].key) == (key[i] < key[j]))
         continue;
       restacked[i] = restacked[j] = 1;
@@ -2616,11 +2625,11 @@ static void placement_check(void) {
     }
   }
   /* An OpenGL window shown draws nothing itself before its first frame. */
-  for (UINT i = 0; i < U32_WINDOWS; i++) {
+  for (UINT i = 0; i < end; i++) {
     under_old[i] = gl && placed[i].shown && under_gl(rect, key, shown, placed[i].rect, placed[i].key, 1);
     under_new[i] = gl && shown[i] && (u32_windows[i].pixel_format || under_gl(rect, key, shown, rect[i], key[i], 0));
   }
-  for (UINT i = 0; i < U32_WINDOWS; i++) {
+  for (UINT i = 0; i < end; i++) {
     struct u32_window *w = &u32_windows[i];
     HWND handle = w->handle && !w->parent ? w->handle : 0;
     BOOL moved = !(placed[i].handle == handle && placed[i].shown == shown[i] &&

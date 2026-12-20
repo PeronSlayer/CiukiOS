@@ -56,6 +56,25 @@ void k32_free(void *p, DWORD n) {
     free(p);
   }
 }
+/* fx-hlperf3: profile.c's per-call buffers come from the process heap
+ * (no kernel call); k32_alloc above is the page allocator (one W32_VM_ALLOC
+ * and one W32_VM_FREE in production). */
+static unsigned heap_allocated;
+HANDLE W32API GetProcessHeap(void) { return (HANDLE)&peb; }
+void *W32API HeapAlloc(HANDLE h, DWORD flags, DWORD n) {
+  CHECK(h == (HANDLE)&peb && !flags && n);
+  heap_allocated++;
+  void *p = malloc(n);
+  if (p)
+    allocations++;
+  return p;
+}
+BOOL W32API HeapFree(HANDLE h, DWORD flags, void *p) {
+  CHECK(h == (HANDLE)&peb && !flags && p);
+  allocations--;
+  free(p);
+  return 1;
+}
 void *w32_copy(void *d, const void *s, uint32_t n) { return memmove(d, s, n); }
 void *w32_fill(void *d, uint8_t c, uint32_t n) { return memset(d, c, n); }
 DWORD w32_strlen(const char *s) { return s ? (DWORD)strlen(s) : 0; }
@@ -327,6 +346,35 @@ int main(void) {
     CHECK(GetProfileStringA("s", "k", "", ini, sizeof(ini)) == 1 && ini[0] == disk[7]);
   }
   CHECK(allocated == small_before && disk_size == 911);
+  /* fx-hlperf3: a WIN.INI of 4 KiB (installed programs add sections) is
+   * read into one heap block of its size per query, never a mapping; the
+   * writers' buffers too. Before: a 64 KiB k32_alloc per read, two per
+   * write. */
+  {
+    extern DWORD W32API GetProfileIntA(const char *, const char *, int);
+    extern BOOL W32API WritePrivateProfileStructA(const char *, const char *, const void *, DWORD, const char *);
+    extern BOOL W32API GetPrivateProfileStructA(const char *, const char *, void *, DWORD, const char *);
+    static char big_ini[4097];
+    memcpy(big_ini, "[s]\r\nk=7\r\n;", 11);
+    memset(big_ini + 11, 'y', sizeof(big_ini) - 12);
+    big_ini[sizeof(big_ini) - 1] = 0;
+    seed(big_ini);
+    unsigned pages = allocated, heap = heap_allocated;
+    for (int i = 0; i < 12; i++)
+      CHECK(GetProfileStringA("s", "k", "", ini, sizeof(ini)) == 1 && ini[0] == '7');
+    CHECK(GetProfileIntA("s", "k", 0) == 7);
+    CHECK(WriteProfileStringA("s", "k", "8") && GetProfileIntA("s", "k", 0) == 8);
+    CHECK(WritePrivateProfileStructA("t", "v", "ab", 2, 0) &&
+          GetPrivateProfileStructA("t", "v", short_ini, 2, 0) && !memcmp(short_ini, "ab", 2));
+    /* Before: one 64 KiB mapping per file read (15: twelve strings, two
+     * integers, the struct's text), two per write (2: the string and the
+     * struct's), the struct texts' own (3). */
+    unsigned heap_calls = heap_allocated - heap;
+    CHECK(allocated == pages && !allocations && heap_calls == 15 + 2 * 2 + 3);
+    printf("COST fx-hlperf3 profile: 15 reads and 2 writes of a %u-byte WIN.INI: page mappings 0 (before 22), "
+           "process-heap blocks %u\n", (unsigned)(sizeof(big_ini) - 1), heap_calls);
+    puts("PASS fx-hlperf3 profile buffers: process heap, no page mapping per call");
+  }
   traced = 1;
   seed("[windows]\r\ndevice=Printer,WINSPOOL,LPT1:\r\n[mci extensions]\r\nwav=waveaudio\r\n");
   SetLastError(0x77);

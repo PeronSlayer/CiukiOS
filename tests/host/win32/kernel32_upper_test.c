@@ -40,7 +40,8 @@ int k32_status(int32_t s) {
     last_error = 87;
   return !s;
 }
-void *k32_alloc(DWORD n) { return calloc(1, n ? n : 1); }
+static unsigned k32_pages; /* fx-hlperf3: page mappings (W32_VM_ALLOC in production) */
+void *k32_alloc(DWORD n) { k32_pages++; return calloc(1, n ? n : 1); }
 void k32_free(void *p, DWORD n) {
   (void)n;
   free(p);
@@ -461,6 +462,24 @@ BOOL W32API GetVolumeInformationA(const char *r, char *label, DWORD ls, DWORD *s
   *comp = 255;
   *flags = 6;
   return 1;
+}
+/* fx-ntfsbeta round 2 made GetVolumeInformationW read the kernel's UTF-8
+ * volume record (files.c k32_volume_query), which this fixture does not
+ * link: the fixture's volume, as GetVolumeInformationA above gives it
+ * (fx-hlperf3: the link failed since 25273361b). */
+BOOL k32_volume_query(const char *r, struct ciuki_w32_disk_info *i) {
+  record(0, r);
+  memset(i, 0, sizeof(*i));
+  snprintf(i->label, sizeof(i->label), "CIUKI\xc3\xa9");
+  snprintf(i->filesystem, sizeof(i->filesystem), "FAT32");
+  i->serial = 0x1234;
+  i->max_component = 255;
+  i->filesystem_flags = 6;
+  return 1;
+}
+void k32_volume_done(const struct ciuki_w32_disk_info *i, DWORD error) {
+  (void)i;
+  (void)error;
 }
 DWORD W32API GetPrivateProfileStringA(const char *s, const char *k, const char *d, char *out,
                                       DWORD n, const char *f) {
@@ -1558,10 +1577,38 @@ static void console_and_w21(void) {
   CHECK(!ActivateActCtx(0, &cookie) && diagnostics == 11);
   puts("PASS kernel32 upper W21 activation context WOW64 description");
 }
+/* fx-hlperf3 item 2: the W profile, search and debug entry points convert
+ * their string arguments and short results in the frame; only a string
+ * longer than a path (263 characters) maps a buffer of its own. Before,
+ * every argument and the result buffer mapped and released a page (one
+ * W32_VM_ALLOC and one W32_VM_FREE each, and a demand-zero fault). */
+static void hlperf3_wide_buffers(void) {
+  WCHAR out[300], *part = 0;
+  unsigned before = k32_pages;
+  CHECK(GetPrivateProfileStringW(W("Sect\xe9"), W("Key"), W("def"), out, 300, W("C:\\A.INI")) == 5 &&
+        wide_equal(out, "valu\xe9"));
+  CHECK(GetProfileStringW(W("windows"), W("device"), W(""), out, 300) == 5);
+  CHECK(WritePrivateProfileStringW(W("S"), W("K"), W("v\xe9"), W("f.ini")));
+  CHECK(GetPrivateProfileIntW(W("S"), W("K"), 41, W("f.ini")) == 42);
+  (void)SearchPathW(W("C:\\GAME"), W("hl"), W(".exe"), 300, out, &part);
+  OutputDebugStringW(W("hlperf3"));
+  unsigned short_pages = k32_pages - before;
+  char text[281];
+  memset(text, 'a', 280);
+  text[280] = 0;
+  before = k32_pages;
+  CHECK(WritePrivateProfileStringW(W("S"), W("K"), W(text), W("f.ini")));
+  unsigned long_pages = k32_pages - before;
+  printf("COST fx-hlperf3 W entry points: 6 calls with short strings, page mappings %u (before 19: one per "
+         "string argument and result buffer); a 280-character value %u\n", short_pages, long_pages);
+  CHECK(!short_pages && long_pages == 1);
+  puts("PASS fx-hlperf3 W strings in the frame: profile, SearchPath and debug text map no page");
+}
 int main(void) {
   teb.ProcessEnvironmentBlock = &peb;
   peb.ProcessParameters = &parameters;
   unicode_layer();
+  hlperf3_wide_buffers();
   search_and_legacy_files();
   locale_tests();
   message_tests();

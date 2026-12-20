@@ -452,6 +452,13 @@ static void surface_carry(const struct u32_surface *from, struct u32_surface *to
   BOOL same = from->pixels && from->format == to->format;
   DWORD keep_w = same ? (from->width < to->width ? from->width : to->width) : 0,
         keep_h = same ? (from->height < to->height ? from->height : to->height) : 0;
+  /* fx-hlperf3: the paper is written pixel by pixel into at most two rows
+   * (the first carried row's strip and the first full row) and copied from
+   * there. One call per pixel (T23 boot 197: w32_put16 under surface_carry
+   * in Half-Life's level transitions) was a full-screen surface's worth,
+   * for each of the two or three surfaces a resize carries. */
+  const uint8_t *paper_row = 0;
+  DWORD paper_from = to->width; /* paper_row holds paper from this column on */
   for (DWORD y = 0; y < to->height; y++) {
     uint8_t *row = (uint8_t *)to->pixels + (size_t)y * to->pitch;
     DWORD x = 0;
@@ -459,9 +466,17 @@ static void surface_carry(const struct u32_surface *from, struct u32_surface *to
       w32_copy(row, (const uint8_t *)from->pixels + (size_t)y * from->pitch, keep_w * bytes);
       x = keep_w;
     }
-    for (; x < to->width; x++)
-      if (bytes==4) w32_put32(row+x*bytes,paper);
-      else w32_put16(row+x*bytes,(uint16_t)paper);
+    if (x >= to->width)
+      continue;
+    if (paper_row && paper_from <= x) {
+      w32_copy(row + x * bytes, paper_row + x * bytes, (to->width - x) * bytes);
+      continue;
+    }
+    for (DWORD p = x; p < to->width; p++)
+      if (bytes==4) w32_put32(row+p*bytes,paper);
+      else w32_put16(row+p*bytes,(uint16_t)paper);
+    paper_row = row;
+    paper_from = x;
   }
 }
 BOOL u32_resize(struct u32_window *w) {
