@@ -443,6 +443,7 @@ class DeskuiTests(unittest.TestCase):
         stdout, _ = self.run_harness("files-model", ["tests/host/desktop/files_model_test.c", "tests/host/desktop/fake_vfs.c",
                                                      "apps/files/model.c"])
         self.assertIn("PASS Files model", stdout)
+        self.assertIn("PASS fx-isofollow Files:", stdout)
         self.assertIn("PASS fx-ntfsbeta round 2 Files: a junction is deleted as a link", stdout)
         self.assertIn("PASS fx-ntfsreparse Files: a junction copy copies its target's content into an ordinary folder", stdout)
         self.assertIn("PASS fx-ntfsreparse Files: a move to another volume of a folder holding a junction is refused before anything is created", stdout)

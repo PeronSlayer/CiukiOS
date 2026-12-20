@@ -346,17 +346,17 @@ static void sectest_raw_tests(void)
     CHECK(call(CIUKI_SYS_READ,fd,USER,512,0,0)==-ESPIPE && !probe_table_reads && !probe_data_reads);
     probe_close(NULL,fd);
     /* The probe: the live table sector is returned, C:'s boot sector is not. */
-    CHECK(st_raw_disk_probe(&io,"/dev/ata0")==-EPERM);
+    CHECK(st_raw_disk_probe(&io,"/dev/ata0",ST_ADMIN)==-EPERM);
     CHECK(probe_table_reads>=1 && !probe_data_reads && st_denied(-EPERM));
     CHECK(s->raw[0].lease.reads==1);   /* the table sector only */
     /* Standard and Guest: the open itself is refused; the device is never asked. */
     unsigned tables=probe_table_reads;
-    identity(client,1001,false);CHECK(st_raw_disk_probe(&io,"/dev/ata0")==-EACCES);
-    identity(client,501,false);CHECK(st_raw_disk_probe(&io,"/dev/ata0")==-EACCES);
+    identity(client,1001,false);CHECK(st_raw_disk_probe(&io,"/dev/ata0",ST_STANDARD)==-EACCES);
+    identity(client,501,false);CHECK(st_raw_disk_probe(&io,"/dev/ata0",ST_GUEST)==-EACCES);
     CHECK(probe_table_reads==tables && !probe_data_reads);
     /* An empty slot is ENXIO at the open: sectest reports it absent, never refused. */
     identity(client,1000,true);
-    s->raw[0].dev=0;CHECK(st_raw_disk_probe(&io,"/dev/ata0")==-ENXIO);
+    s->raw[0].dev=0;CHECK(st_raw_disk_probe(&io,"/dev/ata0",ST_ADMIN)==-ENXIO);
     s->raw[0].dev=&sys;
     CHECK(raw_writes+raw_flushes+backend_calls==effects && file_descriptions==descriptions);
     identity(client,0,true);memset(s->raw,0,sizeof(s->raw));

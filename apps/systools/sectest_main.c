@@ -209,11 +209,11 @@ static int raw_pread(void *ctx, int fd, void *buffer, uint32_t bytes, uint64_t o
     return n < 0 ? fail_errno() : (int)n;
 }
 static void raw_close(void *ctx, int fd) { (void)ctx; close(fd); }
-static int raw_disk(void *ctx)
+static int raw_disk(void *ctx, int role)
 {
     (void)ctx;
     static const struct st_raw_io io = { NULL, raw_open, raw_pread, raw_close };
-    return st_raw_disk_probe(&io, "/dev/ata0");
+    return st_raw_disk_probe(&io, "/dev/ata0", role);
 }
 static int open_listing(const char *path)
 {

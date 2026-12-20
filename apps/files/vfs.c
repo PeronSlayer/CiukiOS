@@ -182,11 +182,36 @@ int fm_holder_text(const char *path, char out[FM_HOLDER_TEXT])
 #endif
 }
 static int holder(void *ctx, const char *path, char out[FM_HOLDER_TEXT]) { (void)ctx; return fm_holder_text(path, out); }
+static int link_target(void *ctx, const char *path, char out[FM_PATH])
+{
+    (void)ctx;
+    /* Redirected drives and UNC shares belong to the SMB provider, not the
+     * kernel's local namespace. It cannot describe a remote link target. */
+    struct fm_meta meta;
+    int handled = 0, r = net_stat(path, &meta, &handled);
+    if (handled) return r ? r : (meta.attributes & FM_ATTR_REPARSE) ? -EOPNOTSUPP : -EINVAL;
+#if defined(__ciuki__) || defined(__i386__)
+    struct ciuki_file_link link;
+    if (ciuki_file_link(path, &link)) return -errno;
+    if (!(link.flags & CIUKI_LINK_REACHABLE)) return -EOPNOTSUPP;
+    snprintf(out, FM_PATH, "%s", link.path);
+    return 0;
+#else
+    struct stat s;
+    if (lstat(path, &s)) return -errno;
+    if (!S_ISLNK(s.st_mode)) return -EINVAL;
+    char *resolved = realpath(path, NULL);
+    if (!resolved) return -errno;
+    int n = snprintf(out, FM_PATH, "%s", resolved);
+    free(resolved);
+    return n >= FM_PATH ? -ENAMETOOLONG : 0;
+#endif
+}
 const struct fm_vfs *fm_native_vfs(void)
 {
     static const struct fm_vfs fs = {NULL, list, metadata_stat, make_dir, move, remove_file, remove_dir,
                                      open_file, read_file, write_file, sync_file, close_file, copy_metadata, NULL, NULL, NULL,
-                                     holder};
+                                     holder, link_target};
     return &fs;
 }
 
@@ -239,7 +264,7 @@ const struct fm_vfs *fm_native_cleanup_vfs(void)
 {
     static const struct fm_vfs fs = {NULL, list, cleanup_metadata_stat, make_dir, move, remove_file, remove_dir,
                                      open_file, read_file, write_file, sync_file, close_file, NULL, NULL, cleanup_remove_if, cleanup_internet_cache,
-                                     holder};
+                                     holder, link_target};
     return &fs;
 }
 
@@ -257,7 +282,7 @@ static int backup_metadata(void *ctx,const char *path,const struct fm_meta *m)
 const struct fm_vfs *fm_native_backup_vfs(void)
 {
     static const struct fm_vfs fs={NULL,list,cleanup_metadata_stat,make_dir,move,remove_file,remove_dir,
-        open_file,read_file,write_file,sync_file,close_file,backup_metadata,NULL,NULL,NULL,holder};
+        open_file,read_file,write_file,sync_file,close_file,backup_metadata,NULL,NULL,NULL,holder,link_target};
     return &fs;
 }
 

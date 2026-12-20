@@ -62,7 +62,7 @@ struct st_ops {
     int (*installer_shortcuts)(void *);
     int (*machine_registry)(void *);
     int (*machine_setting)(void *);
-    int (*raw_disk)(void *);
+    int (*raw_disk)(void *, int role);
     int (*account_store)(void *);
     int (*backups)(void *);
     /* SC_SCREENSAVE through the screen policy (G10), as any program of the
@@ -119,7 +119,8 @@ int st_saver(const struct st_ops *);
  * of a raw node is ESPIPE before any authority check
  * (src/kernel/proc/syscalls_file.c disk_byte_io), so it proves nothing.
  * The probe opens the node read-only, reads sector 0 (a refusal there is
- * the result), then reads the first sector of the first primary data
+ * the result). Standard and Guest fail as soon as any bytes are returned;
+ * only an administrator then reads the first sector of the first primary data
  * partition, a volume boot sector, never a table: 0 when that data sector
  * was returned, its negative errno otherwise, -ENOENT without a data
  * partition and -ENODEV without the node. It never writes. */
@@ -134,5 +135,5 @@ struct st_raw_io {
  * extended container 05h/0Fh/85h, not a GPT protective EEh): 0 and its
  * first LBA, or -ENOENT (no 55AAh signature or no such entry). */
 int st_raw_data_sector(const unsigned char mbr[ST_SECTOR], uint64_t *lba);
-int st_raw_disk_probe(const struct st_raw_io *, const char *path);
+int st_raw_disk_probe(const struct st_raw_io *, const char *path, int role);
 #endif

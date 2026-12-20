@@ -1881,6 +1881,53 @@ static int trash_target(struct fm_job *j, const char *source, char *target)
     return -EEXIST;
 }
 
+/* Resolve links in every component, including an ancestor of the selection
+ * or destination. link_target already follows a chain through the kernel's
+ * bounded resolver; no process-wide chdir or current directory is changed. */
+static int final_path(const struct fm_vfs *fs, const char *path, char out[FM_PATH])
+{
+    if (!fs->link_target) { strcpy(out, path); return 0; }
+    size_t used = path[1] == '/' ? 2 : 1;
+    memcpy(out, path, used); out[used] = 0;
+    const char *p = path + used;
+    while (*p) {
+        while (*p == '/') p++;
+        if (!*p) break;
+        const char *end = strchr(p, '/');
+        size_t n = end ? (size_t)(end - p) : strlen(p);
+        if (n == 1 && p[0] == '.') { p += n; continue; }
+        if (n == 2 && p[0] == '.' && p[1] == '.') {
+            if (fm_parent(out, out)) return -EINVAL;
+            used = strlen(out); p += n; continue;
+        }
+        if (used && out[used - 1] != '/') {
+            if (used + 1 >= FM_PATH) return -ENAMETOOLONG;
+            out[used++] = '/';
+        }
+        if (n >= FM_PATH - used) return -ENAMETOOLONG;
+        memcpy(out + used, p, n); used += n; out[used] = 0;
+        char target[FM_PATH] = "";
+        /* A server alone is a shell location, not a filesystem entry. */
+        int r = out[1] == '/' && !unc_root(out) ? -EINVAL : fs->link_target(fs->ctx, out, target);
+        if (!r) {
+            if (target[0] != '/' || !memchr(target, 0, sizeof(target))) return -EIO;
+            strcpy(out, target); used = strlen(out);
+        } else if (r != -EINVAL) return r;
+        p += n;
+    }
+    return 0;
+}
+static int copy_subtree(struct fm_job *j, const char *source)
+{
+    int r = 0;
+    if (!j->resolved_destination[0])
+        r = final_path(&j->fs, j->destination, j->resolved_destination);
+    char resolved[FM_PATH];
+    if (!r) r = final_path(&j->fs, source, resolved);
+    if (!r && fm_beneath(j->resolved_destination, resolved)) { j->subtree = 1; return -EINVAL; }
+    return r;
+}
+
 /* Count using directory metadata, never opening/sniffing file contents.
  * The same bounded stack is reused by the mutation pass. */
 static int count_step(struct fm_job *j)
@@ -1903,6 +1950,12 @@ static int count_step(struct fm_job *j)
         }
         if (f->meta.type == FM_OTHER) return fail(j, -ENOTSUP);
         if (f->meta.attributes & FM_ATTR_VIEW) return fail(j, -EBUSY);
+        if (j->kind == FM_COPY && f->meta.type == FM_DIR &&
+            (j->depth == 1 || FM_REPARSE_DIR(&f->meta))) {
+            if (FM_REPARSE_DIR(&f->meta) && !j->fs.link_target) return fail(j, -EOPNOTSUPP);
+            int r = copy_subtree(j, f->source);
+            if (r) return fail(j, r);
+        }
         j->total_items++; t->items++;
         /* fx-ntfsbeta: a reparse-point folder is one item, never entered.
          * fx-ntfsreparse: a copy enters it (the kernel follows the link). */
@@ -1937,7 +1990,8 @@ static int interrupted(void)
 static int job_step(struct fm_job *j);
 int fm_job_step(struct fm_job *j)
 {
-    if (j->state == FM_RUNNING && !j->cancel && j->record_undo && !j->undo_locked) {
+    if (j->state == FM_RUNNING && !j->cancel && j->record_undo && !j->undo_locked &&
+        !(j->kind == FM_COPY && j->counting)) {
         int e = undo_lock(&j->fs);
         if (e == -EEXIST) { /* yield while another worker owns publication/execution */
             struct timespec delay={.tv_nsec=25000000}; nanosleep(&delay,NULL); return 0;

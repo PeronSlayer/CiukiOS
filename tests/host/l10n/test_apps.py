@@ -151,6 +151,19 @@ class AppsItalianRenders(unittest.TestCase):
         result = self.run_languages("mines", lambda out: [str(binary), str(out)])
         self.check("mines", result, ("menu-game", "best-times"))
 
+    def test_files_subtree_report(self):
+        binary = self.folder / "files-subtree-report"
+        self.cc("-std=c17", *BASE_FLAGS, "-D_POSIX_C_SOURCE=200809L",
+                "-I", str(ROOT / "src/kernel/include"),
+                str(ROOT / "tests/host/l10n/files_subtree_report.c"),
+                str(ROOT / "apps/files/model.c"), "-o", str(binary))
+        for language, extra in self.languages.items():
+            with self.subTest(language=language):
+                r = subprocess.run([str(binary), "it" if language == "it" else "en"],
+                                   env={**self.base, **extra}, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("PASS fx-isofollow transfer report", r.stdout)
+
     def test_files(self):
         include = self.folder / "files-include/ciuki"
         include.mkdir(parents=True)

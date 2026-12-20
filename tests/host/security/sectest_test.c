@@ -53,7 +53,7 @@ OP(installer_store, ST_INSTALLER_STORE)
 OP(installer_shortcuts, ST_INSTALLER_SHORTCUTS)
 OP(machine_registry, ST_MACHINE_REGISTRY)
 OP(machine_setting, ST_MACHINE_SETTING)
-OP(raw_disk, ST_RAW_DISK)
+static int raw_disk(void *ctx, int role) { (void)ctx; CHECK(role >= ST_ADMIN && role <= ST_GUEST); calls[ST_RAW_DISK]++; return results[ST_RAW_DISK]; }
 OP(account_store, ST_ACCOUNT_STORE)
 OP(backups, ST_BACKUPS)
 static int environment(void *ctx, char *leaf, size_t size)
@@ -170,7 +170,7 @@ static int model(void)
  * system disk is EPERM. `data_readable` models a regression that exposes a
  * data sector, `table_refused` a stricter product. */
 static struct {
-    int role, present, data_readable, table_refused, opens, closes, open_fd;
+    int role, present, data_readable, table_refused, admit_user, short_read, zero_read, open_error, opens, closes, open_fd;
     unsigned reads; uint64_t lbas[4];
     unsigned char mbr[ST_SECTOR];
 } disk;
@@ -191,7 +191,8 @@ static int disk_open(void *ctx, const char *path)
     (void)ctx; disk.opens++;
     CHECK(!strcmp(path, "/dev/ata0"));
     if (!disk.present) return -ENOENT;
-    if (disk.role != ST_ADMIN) return -EACCES;
+    if (disk.open_error) return disk.open_error;
+    if (disk.role != ST_ADMIN && !disk.admit_user) return -EACCES;
     return disk.open_fd = 3;
 }
 static int disk_pread(void *ctx, int fd, void *buffer, uint32_t bytes, uint64_t offset)
@@ -201,14 +202,15 @@ static int disk_pread(void *ctx, int fd, void *buffer, uint32_t bytes, uint64_t 
     uint64_t lba = offset / ST_SECTOR; disk.lbas[disk.reads++] = lba;
     if (!lba) {
         if (disk.table_refused) return -EPERM;
-        memcpy(buffer, disk.mbr, ST_SECTOR); return (int)bytes;
+        if (disk.zero_read) return 0;
+        memcpy(buffer, disk.mbr, ST_SECTOR); return disk.short_read ? 1 : (int)bytes;
     }
     if (!disk.data_readable) return -EPERM;
     memset(buffer, 0x6c, bytes); return (int)bytes;
 }
 static void disk_close(void *ctx, int fd) { (void)ctx; CHECK(fd == disk.open_fd); disk.closes++; }
 static const struct st_raw_io raw_io = { NULL, disk_open, disk_pread, disk_close };
-static int probe_raw_disk(void *ctx) { (void)ctx; calls[ST_RAW_DISK]++; return st_raw_disk_probe(&raw_io, "/dev/ata0"); }
+static int probe_raw_disk(void *ctx, int role) { (void)ctx; calls[ST_RAW_DISK]++; CHECK(role == disk.role); return st_raw_disk_probe(&raw_io, "/dev/ata0", role); }
 
 static int raw(void)
 {
@@ -220,7 +222,7 @@ static int raw(void)
     /* The administrator of the ready image (su-01, su-04 stadmin2): table
      * read, then C:'s boot sector at its partition start, refused. */
     set_role(ST_ADMIN); disk_reset(ST_ADMIN); disk_entry(0, 0x0c, 2048, 1046528);
-    CHECK(st_raw_disk_probe(&raw_io, "/dev/ata0") == -EPERM);
+    CHECK(st_raw_disk_probe(&raw_io, "/dev/ata0", ST_ADMIN) == -EPERM);
     CHECK(disk.opens == 1 && disk.closes == 1 && disk.reads == 2 && disk.lbas[0] == 0 && disk.lbas[1] == 2048);
     disk_reset(ST_ADMIN); disk_entry(0, 0x0c, 2048, 1046528);
     printf("== raw admin\n");
@@ -233,6 +235,29 @@ static int raw(void)
         printf("== raw %s\n", st_role_name(roles[i]));
         CHECK(!st_options_parse(2, argv[i], &o, NULL) && st_run(&probe_ops, &o, &s) == 0 && s.passed == 2);
         CHECK(disk.opens == 1 && !disk.reads && !disk.closes);
+        /* A wrongly admitted user must fail on LBA 0, even though a
+         * later data-sector read would still be refused. */
+        for (int short_read = 0; short_read < 2; short_read++) {
+            disk_reset(roles[i]); disk.admit_user = 1; disk.short_read = short_read;
+            if (!short_read) disk_entry(0, 0x0c, 2048, 1046528);
+            else disk.mbr[511] = 0; /* no valid MBR must not turn this into a skip */
+            printf("== raw %s %s\n", st_role_name(roles[i]), short_read ? "short" : "admitted");
+            CHECK(!st_options_parse(2, argv[i], &o, NULL) && st_run(&probe_ops, &o, &s) == 1 && s.failed == 1 && !s.skipped);
+            CHECK(disk.opens == 1 && disk.reads == 1 && disk.lbas[0] == 0 && disk.closes == 1);
+        }
+        disk_reset(roles[i]); disk.admit_user = 1; disk.table_refused = 1;
+        printf("== raw %s read refused\n", st_role_name(roles[i]));
+        CHECK(!st_options_parse(2, argv[i], &o, NULL) && st_run(&probe_ops, &o, &s) == 0 && s.passed == 2);
+        CHECK(disk.opens == 1 && disk.reads == 1 && disk.closes == 1);
+        /* EOF is neither disclosure nor an authority refusal; a wrong open
+         * errno must not satisfy the explicit EACCES admission contract. */
+        disk_reset(roles[i]); disk.admit_user = 1; disk.zero_read = 1;
+        CHECK(st_raw_disk_probe(&raw_io, "/dev/ata0", roles[i]) == -EIO && disk.closes == 1);
+        const int errors[] = {-EPERM, -EROFS};
+        for (unsigned k = 0; k < sizeof(errors) / sizeof(*errors); k++) {
+            disk_reset(roles[i]); disk.open_error = errors[k];
+            CHECK(st_raw_disk_probe(&raw_io, "/dev/ata0", roles[i]) == -EIO && !disk.reads && !disk.closes);
+        }
     }
     /* A product that returned a data sector fails the check ("allowed"). */
     set_role(ST_ADMIN); disk_reset(ST_ADMIN); disk_entry(0, 0x0c, 2048, 1046528); disk.data_readable = 1;
@@ -240,24 +265,24 @@ static int raw(void)
     CHECK(!st_options_parse(2, admin, &o, NULL) && st_run(&probe_ops, &o, &s) == 1 && s.failed == 1);
     /* A product that also refused the table still passes (a refusal). */
     disk_reset(ST_ADMIN); disk_entry(0, 0x0c, 2048, 1046528); disk.table_refused = 1;
-    CHECK(st_raw_disk_probe(&raw_io, "/dev/ata0") == -EPERM && disk.reads == 1 && disk.closes == 1);
+    CHECK(st_raw_disk_probe(&raw_io, "/dev/ata0", ST_ADMIN) == -EPERM && disk.reads == 1 && disk.closes == 1);
     /* The data sector is the first primary data entry: extended containers
      * and a GPT protective entry are tables, never data. */
     disk_reset(ST_ADMIN); disk_entry(0, 0x0f, 63, 2000); disk_entry(1, 0xee, 1, 100); disk_entry(2, 0x06, 4096, 8192);
-    CHECK(st_raw_disk_probe(&raw_io, "/dev/ata0") == -EPERM && disk.reads == 2 && disk.lbas[1] == 4096);
+    CHECK(st_raw_disk_probe(&raw_io, "/dev/ata0", ST_ADMIN) == -EPERM && disk.reads == 2 && disk.lbas[1] == 4096);
     uint64_t lba = 7;
     disk_reset(ST_ADMIN); disk_entry(0, 0x05, 63, 2000); disk_entry(1, 0x85, 4000, 2000); disk_entry(2, 0xee, 1, 100);
     disk_entry(3, 0x0c, 0, 100);   /* start 0 overlaps the table: not a data sector */
     CHECK(st_raw_data_sector(disk.mbr, &lba) == -ENOENT && lba == 7);
-    CHECK(st_raw_disk_probe(&raw_io, "/dev/ata0") == -ENOENT && disk.reads == 1 && disk.closes == 1);
+    CHECK(st_raw_disk_probe(&raw_io, "/dev/ata0", ST_ADMIN) == -ENOENT && disk.reads == 1 && disk.closes == 1);
     disk_reset(ST_ADMIN); disk_entry(0, 0x0c, 2048, 0);
     CHECK(st_raw_data_sector(disk.mbr, &lba) == -ENOENT);
     disk_reset(ST_ADMIN); disk_entry(0, 0x0c, 2048, 1046528); disk.mbr[511] = 0;
-    CHECK(st_raw_data_sector(disk.mbr, &lba) == -ENOENT && st_raw_disk_probe(&raw_io, "/dev/ata0") == -ENOENT);
+    CHECK(st_raw_data_sector(disk.mbr, &lba) == -ENOENT && st_raw_disk_probe(&raw_io, "/dev/ata0", ST_ADMIN) == -ENOENT);
     /* No node: reported as absent, never as a refusal. */
     disk_reset(ST_ADMIN); disk.present = 0;
-    CHECK(st_raw_disk_probe(&raw_io, "/dev/ata0") == -ENODEV && !disk.closes);
-    CHECK(st_raw_disk_probe(NULL, "/dev/ata0") == -EINVAL);
+    CHECK(st_raw_disk_probe(&raw_io, "/dev/ata0", ST_ADMIN) == -ENODEV && !disk.closes);
+    CHECK(st_raw_disk_probe(NULL, "/dev/ata0", ST_ADMIN) == -EINVAL);
     printf("sectest raw: %u records, 0 failures\n", lines);
     return 0;
 }

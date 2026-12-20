@@ -27076,6 +27076,11 @@
        ]}
     ],
     "sdk/tests/check_sdk.py": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-isofollow required inventory review: existing restore-frame comments name desktop.c and compositor.c as compilation units and optional weak-call owners; no installed pathname or folder lookup.", "hits": [
+         ["ed4d241062c85ad43fefe549c5074e75cfccfb85d5ad2e2180b50b6c81cd063c", [50]],
+         ["d741196aa5aaba52b2292e08aa37f5bf01e106ce13c990b3cc24a7ab78eb1758", [51]]
+       ]},
       {"action": "move", "folders": ["PROFILE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["bdb6848023f9cf0d5ed7e17afc97341324a41e00058abe171c6ad71c6b9609b0", [69]]
