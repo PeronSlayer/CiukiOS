@@ -1,0 +1,15 @@
+CiukiOS listed change 5 (third_party/linux-nouveau-6.1.100/PATCHES.md):
+the original LVDS detector uses the typed owner EDID declaration rather
+than Linux's CONFIG_ACPI-disabled inline fallback. No detector logic or
+shared record configuration changes.
+--- a/drivers/gpu/drm/nouveau/nouveau_connector.c
++++ b/drivers/gpu/drm/nouveau/nouveau_connector.c
+@@ -39,7 +39,7 @@
+ #include "nouveau_drv.h"
+ #include "dispnv04/hw.h"
+ #include "dispnv50/disp.h"
+-#include "nouveau_acpi.h"
++#include "ciuki_nv61_acpi.h"
+ 
+ #include "nouveau_display.h"
+ #include "nouveau_connector.h"

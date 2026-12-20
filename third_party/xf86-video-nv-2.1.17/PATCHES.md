@@ -131,3 +131,15 @@ memory through dword MMIO stores; RAM buffers retain the existing byte-copy
 path. Both original NV03 FIFO and buffered expansion branches run.
 NV03 has no upstream mobile-panel path and no established Mesa/DRM hardware
 3D pair. Neither is invented by this port.
+
+
+## fx-nvops: bridge identity in platform glue
+
+No additional upstream source modification. `nv_driver.c:712-758,895-923`
+resolves 00f/02e aliases and checks the full supported table, with no NV30
+lower bound. `nv2d/engine.c` now follows that whole-table resolution;
+`adapter.c` rechecks the actual alias before native entry. The v3.3 owner
+keeps the actual PCI requester/config identity while separately verifying
+the resolved GPU programming identity. Exact source comparison, original
+DDX models and remaining front/PM integration are in
+`docs/validation/fx-nvops.md`; no physical bridge qualification is claimed.

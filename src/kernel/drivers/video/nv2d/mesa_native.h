@@ -19,10 +19,17 @@ int nv2d_mesa_native_end(void);
 int nv2d_mesa_native_pause(void);
 int nv2d_mesa_native_publish(uint32_t offset, uint32_t bytes);
 int nv2d_mesa_native_reclaim(void);
+/* A published DDX keeps CPU pointers at the retained heap VA. Delegate
+ * only the exact live fbdev front into that VA, with a registry view;
+ * close/revoke it from stop before fbdev quiesces its parent claim. */
+int nv2d_mesa_native_cpu_begin(const struct fb_device *);
+int nv2d_mesa_native_cpu_end(void);
 bool nv2d_mesa_native_ready(const struct fb_device *);
 const struct accel_ops *nv2d_mesa_native_accel(const struct fb_device *);
 bool nv2d_mesa_native_matches(const struct fb_device *);
 const struct accel_ops *nv2d_mesa_native_guard(void);
+/* First completed classic desktop frame queues ordinary console adoption. */
+void nv2d_mesa_desktop_presented(uint32_t generation);
 /* Shared native display/GL lifetime. Indexed/legacy modes retain the
  * provider's software refusal and the display service's firmware path. */
 extern const struct display_mode_provider nv2d_native_modes;

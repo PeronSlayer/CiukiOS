@@ -42,6 +42,11 @@ struct ciuki_nv_port {
     unsigned nwindows;
     int fault;
     int irq_installed, irq_routed, in_irq, in_step, in_work;
+    /* fx-gpunv A9: a WGL client's DRM_IOCTL_WAIT_VBLANK (nv_mesa_wait_vblank)
+     * sleeps outside the presenter section: drm_wait_vblank's DRM_WAIT_ON
+     * checks once per call (1: answer -EAGAIN until reached; 2: the 3 s bound
+     * expired, answer -EBUSY with the reply as upstream). 0: DRM_WAIT_ON. */
+    int vblank_poll;
     int lost;
     int in_bios, bios_error;
     void *rom_snapshot;
@@ -68,7 +73,23 @@ struct ciuki_nv_port {
     uintptr_t reloc_user;
     uint32_t reloc_bytes, reloc_buffers;
     int reloc_refused;
+    /* Only the trusted kernel display transport may copy native nested
+     * pointers. Process CONTROL/CONTROL_REF never enable this scope. */
+    bool display_copy;
+    bool display_paused; /* pinned display leases, no CPU views or DDX entry */
+    bool drawable_borrowed;
+    bool display_used; /* saved pre-load graph needs checked restore after DDX closes */
+    unsigned display_files, display_maps;
+    struct list_head display_file_list;
+    struct ciuki_nv_vmap *vmaps;
 };
+struct ciuki_nv_port *ciuki_nv_display_port(struct nv_mesa *);
+struct drm_file *ciuki_nv_file_open(struct drm_device *, int);
+void ciuki_nv_file_close(struct drm_device *, struct drm_file *);
+int ciuki_nv_display_ioctl(struct nv_mesa *, struct drm_file *, uint32_t, void *, uint32_t);
+int ciuki_nv_scanout_check(struct ciuki_nv_port *, struct drm_crtc *, uint32_t);
+int ciuki_nv_display_target(struct ciuki_nv_port *, struct drm_file *, uint32_t *, struct nv_mesa_scanout *);
+void ciuki_nv_display_refresh(struct ciuki_nv_port *);
 
 void ciuki_nv_agp_init(struct ciuki_nv_port *, struct drm_device *);
 void ciuki_nv_agp_fini(struct drm_device *);

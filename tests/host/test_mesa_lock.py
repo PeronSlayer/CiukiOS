@@ -110,15 +110,19 @@ class Nouveau(Family, unittest.TestCase):
     # fx-nv30 round 6: the real render3d.c serves the owner stop's service close
     units = ('nv2d/mesa_owner.c', 'drm/drm.c', 'render3d.c', 'linuxdrm/agp_kernel.c')
     scenarios = ('concurrent', 'refused', 'probe', 'handoff', 'handoff_refused', 'handoff_lost',
-                 'probe_teardown', 'probe_dma', 'open_cleanup', 'close_heap', 'close_unpin',
+                 'bridge_identity', 'probe_teardown', 'probe_dma', 'open_cleanup', 'close_heap', 'close_unpin',
                  'admission', 'admission_fail', 'admission_missing', 'marker_store', 'marker_previous',
                  'marker_deferred', 'marker_deferred_fail', 'marker_end', 'marker_cancel', 'agp', 'agp_map_refused', 'agp_retained',
                  'rom', 'rom_lost', 'native', 'native_load', 'native_nomode', 'native_restore', 'native_publish', 'native_reclaim',
-                 'native_gl', 'native_gl_stop', 'native_gl_refused', 'native_irq')
+                 'native_gl', 'native_gl_stop', 'native_gl_refused', 'native_irq', 'native_render')
     # fx-nv30 round 6 (the DOS hand-off, design f7-family-nvidia-nv30.md
     # 18.1): one safeguard of mesa_platform.c taken out of a scratch copy;
     # the named scenario must fail.
     mutants = (
+        ('published mode replacement crosses the private scanout API',
+         'int e=nv2d_mesa_native_reclaim();',
+         'int e=nv2d_mesa_native_reclaim(); if (!e) e=nv_mesa_kms_cpu(native.nv,1,&native.scanout);',
+         'native_publish'),
         ('probe discards teardown loss after request refusal',
          'if (d) e = d; /* teardown loss outranks an earlier request refusal */', 'if (!e) e = d;', 'probe_teardown'),
         ('failed PCI update discards possible DMA ownership',
@@ -141,6 +145,12 @@ class Nouveau(Family, unittest.TestCase):
         ('the heap claim kept after a clean unload', '    if (clean) release_heap();', '', 'probe'),
         ('the qualification survives the stop', '    platform.qualified = false;        /*',
          '    /*', 'handoff_refused'),
+        # fx-gpunv render minor: a render file only on the published native device.
+        ('a render file opens on an unpublished native device',
+         'static int native_render_device(void *ctx, struct nv_mesa **out)\n{\n    (void)ctx;\n'
+         '    if (!platform.native || !native.published ||',
+         'static int native_render_device(void *ctx, struct nv_mesa **out)\n{\n    (void)ctx;\n'
+         '    if (!platform.native ||', 'native_render'),
     )
 
     def test_mutants(self):

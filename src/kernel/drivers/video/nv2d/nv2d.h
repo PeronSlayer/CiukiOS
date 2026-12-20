@@ -122,10 +122,22 @@ struct nv2d_nv61_operations {
     void (*module_release)(void);
     const struct accel_ops *(*start)(const struct fb_device *);
     const struct accel_ops *(*fallback)(void);
+    /* fx-nvops round A6: Stand by of the NV30/NV40 KMS display, outside
+     * the presenter (nv2d_driver.power): 0 or -errno for the port's
+     * retained cycle; 1 when the port's accelerator did not leave its DDX
+     * (not its cycle: the firmware's state save/restore applies). */
+    int (*power)(bool resume);
 };
 extern const struct nv2d_nv61_operations *const nv2d_nv61_port;
 uint16_t nv2d_chipset(const struct nv2d_io *, uint16_t);
 bool nv2d_uma(uint16_t device);
+bool nv2d_uma_sized(uint16_t device);
+uint32_t nv2d_uma_bytes(uint16_t device, uint32_t bridge, uint32_t pfb);
+struct ciuki_e820;
+/* fx-gpunv review r1: the IGP memory's derived base only (top of memory);
+ * ownership is display_stolen_memory's answer (adapter.c uma_owned). */
+int nv2d_uma_base(uint32_t bytes, const struct ciuki_e820 *map, unsigned count, uint32_t *base,
+                  const char **reason);
 uint32_t nv2d_tail_bytes(unsigned architecture);
 bool nv2d_format(const struct fb_device *);
 uint32_t nv2d_vram(const struct nv2d_io *, unsigned architecture);

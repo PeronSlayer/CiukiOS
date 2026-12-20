@@ -21,6 +21,7 @@ static int valid(uint16_t device, const struct xddx_layout *l, const struct xddx
 }
 static int last_row(ScrnInfoPtr s) { return s->virtualY - 1; }
 static bool individual_modes(void) { return true; }
+static bool driver_render(void) { return true; }
 static int sync_pixmap(PixmapPtr pixmap)
 {
     NVPtr n = NVPTR(xf86ScreenToScrn(pixmap->drawable.pScreen));
@@ -80,7 +81,8 @@ static bool halt(void) { return true; }
 static const struct xddx_hooks hooks = {
     .individual_modes = individual_modes, .screen_dispose = dispose,
     .release_ready = release_ready, .driver_halt_on_fault = halt,
-    .driver_timeout_proof = halt, .sync_pixmap = sync_pixmap, .driver_abort_start = abort_start
+    .driver_timeout_proof = halt, .sync_pixmap = sync_pixmap, .driver_abort_start = abort_start,
+    .driver_render = driver_render
 };
 static const struct xddx_driver driver = {
     .driver = &NV, .mode_valid = valid, .last_row = last_row,
@@ -108,6 +110,27 @@ int nouveau_ddx_fill(struct xddx *p, int x, int y, int w, int h, uint32_t pixel)
 { return xddx_fill(p, x, y, w, h, pixel); }
 int nouveau_ddx_copy(struct xddx *p, int sx, int sy, int dx, int dy, int w, int h)
 { return xddx_copy(p, sx, sy, dx, dy, w, h); }
+bool nouveau_ddx_cursor_capable(const struct xddx *p)
+{ return p && p->state == XDDX_ACTIVE && p->current && p->current->cursor && !p->fault && !p->engine_timeouts; }
+int nouveau_ddx_cursor_image(struct xddx *p, const uint8_t source[512], const uint8_t mask[512], uint32_t bg, uint32_t fg)
+{
+    if (!p || p->fault || p->engine_timeouts) return -5;
+    if (!source || !mask) return -22;
+    int e = xddx_cursor_use(p, 0, 0);
+    if (!e) e = xddx_cursor_colors(p, bg, fg);
+    if (!e) e = xddx_cursor_image(p, source, mask);
+    return p && p->fault ? -5 : e;
+}
+int nouveau_ddx_cursor_move(struct xddx *p, int x, int y)
+{
+    if (!p || p->fault || p->engine_timeouts) return -5;
+    int e=xddx_cursor_move(p,x,y);return p->fault ? -5 : e;
+}
+int nouveau_ddx_cursor_show(struct xddx *p, bool show)
+{
+    if (!p || p->fault || p->engine_timeouts) return -5;
+    int e=xddx_cursor_show(p,show);return p->fault ? -5 : e;
+}
 const char *nouveau_ddx_fault(const struct xddx *p) { return xddx_fault(p); }
 int nouveau_ddx_surface(struct xddx *p, struct nouveau_ddx_surface *out)
 {
@@ -133,8 +156,17 @@ int nouveau_ddx_start(const struct xddx_pci *pci, const struct xddx_services *se
 {
     if (!out || !surface) return -22;
     *out=NULL;
-    static const struct xddx_option options[]={{"GLXVBlank","false"},{"PageFlip","false"},{"HWCursor","false"}};
-    int e=nouveau_ddx_open(pci,services,options,sizeof(options)/sizeof(*options),out);
+    /* fx-gpunv A9: no option overrides. The DDX takes its own defaults as
+     * an X server without an xorg.conf Device section gives them
+     * (xf86-video-nouveau 1.0.1 nv_driver.c 816-842): GLXVBlank stays its
+     * X_DEFAULT (disabled; can_sync_to_vblank answers false, so a DRI2
+     * swap blits at once), PageFlip follows NOUVEAU_GETPARAM_HAS_PAGEFLIP,
+     * which both kernels answer 1 (Linux v3.3 nouveau_state.c 1232-1234,
+     * v6.1.100 nouveau_abi16.c 233-235); can_exchange still needs
+     * DRI2CanFlip (xddx/dri2.c). GL clients pace their swaps on the
+     * kernel's vblank themselves (Mesa nouveau.c / Gallium frontend.c
+     * through CIUKI_DRM_WAIT_VBLANK). */
+    int e=nouveau_ddx_open(pci,services,NULL,0,out);
     if (!e) e=nouveau_ddx_enter(*out,layout,mode);
     if (!e) e=nouveau_ddx_surface(*out,surface);
     return e;

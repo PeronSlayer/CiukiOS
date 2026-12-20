@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
+#include <stdio.h>
 #define CIUKI_CPU_H
 static uint16_t command=2;
 static uint32_t irq_save(void) { return 0; }
@@ -18,7 +19,43 @@ static void cpu_outw(uint16_t port,uint16_t v) { (void)port;command=v; }
 _Alignas(4096) static uint8_t ram[8u<<20];
 #define P2V(p) (ram+((p)-0x100000u))
 #define V2P(p) ((uint32_t)((uint8_t *)(p)-ram)+0x100000u)
+#define task_create_kernel nvvieux_boot_create
+#define task_start nvvieux_boot_start
+#define task_reap nvvieux_boot_reap
 #include "src/kernel/drivers/video/nv2d/mesa_platform.c"
+static struct task boot_task;
+static void (*boot_entry)(void *);
+static void *boot_arg;
+static unsigned boot_starts, boot_reaps;
+static bool boot_oom;
+struct task *nvvieux_boot_create(const char *name,void (*entry)(void *),void *arg,enum task_prio priority)
+{
+    assert(!strcmp(name,"nouveau-ddx") && entry && !arg && priority==P_IDLE);
+    if (boot_oom) return NULL;
+    assert(!boot_entry);
+    boot_entry=entry;boot_arg=arg;boot_task.state=T_READY;
+    return &boot_task;
+}
+void nvvieux_boot_start(struct task *task) { assert(task==&boot_task);boot_starts++; }
+void nvvieux_boot_reap(struct task *task)
+{ assert(task==&boot_task && task->state==T_ZOMBIE);boot_reaps++;boot_entry=NULL; }
+void nvvieux_display_boot_oom(bool fail) { boot_oom=fail; }
+unsigned nvvieux_display_boot_queued(void) { return boot_starts; }
+unsigned nvvieux_display_boot_reaped(void) { return boot_reaps; }
+void nvvieux_display_boot_run(void)
+{
+    assert(boot_entry && boot_task.state==T_READY);
+    struct task *previous=g_current;g_current=&boot_task;boot_task.state=T_RUNNING;
+    boot_entry(boot_arg);
+    nv2d_mesa_maintain(); /* finished does not yet mean a reapable zombie */
+    assert(boot_adoption.task==&boot_task);
+    boot_task.state=T_ZOMBIE;g_current=previous;
+    nv2d_mesa_maintain();
+}
+void *(kmalloc)(size_t bytes) { return malloc(bytes); }
+void kfree(void *p) { free(p); }
+int ksnprintf(char *buf,size_t bytes,const char *format,...)
+{ va_list args;va_start(args,format);int n=vsnprintf(buf,bytes,format,args);va_end(args);return n; }
 
 /* Existing kernel services, modelled cache-only; no firmware call. */
 void power_source_snapshot(struct power_source_snapshot *out)
@@ -33,9 +70,24 @@ static struct fb_device saved;
 static uint8_t *vram;
 static uint32_t regs[NV2D_MMIO_BYTES/4];
 static unsigned grant, pages, pins, instances, borrowed;
+/* fx-gpunv render minor: the render files open on the native device (nv_mesa.h nv_mesa_render_*). */
+unsigned nvvieux_render_files;
 static bool drm_reserved;
+static bool front_alias;
+static struct nv_mesa_scanout ddx_frame;
+uint32_t nvvieux_display_pixel(unsigned x,unsigned y)
+{ uint32_t pixel=0;memcpy(&pixel,(const void *)(ddx_frame.pixels[0]+y*ddx_frame.pitch+x*ddx_frame.cpp),ddx_frame.cpp);return pixel; }
 static int create_error, pm_refuse;
 void nvvieux_display_pm_refuse(int e) { pm_refuse=e; }
+uint16_t nvvieux_display_command(void);
+uint16_t nvvieux_display_command(void) { return command; }   /* fx-gpunv review r1: the owner's PCI Command */
+bool nvvieux_display_contained(void);
+bool nvvieux_display_contained(void) { return platform.lost && !platform.master; }
+/* The model's nv_mesa does not enable bus mastering at load (nouveau's
+ * pci_set_master runs in the real port): the fault case turns it on through
+ * the platform's own seam first, as a live device has it. */
+void nvvieux_display_master_on(void);
+void nvvieux_display_master_on(void) { assert(!bus_master(NULL,1) && platform.master && (command&4u)); }
 static bool bios_restore_required;
 void nvvieux_display_create_error(int e) { create_error=e; }
 void nvvieux_display_bios_restore(bool needed) { bios_restore_required=needed; }
@@ -88,6 +140,9 @@ int nv2d_mesa_native_heap(uint32_t first,uint32_t bytes) { assert(grant==1 && fi
 volatile uint8_t *nv2d_mesa_heap(uint32_t first,uint32_t bytes) { assert(grant==2 && first+bytes<=(32u<<20));return vram+first; }
 int nv2d_mesa_heap_release(void) { assert(!instances || (drm_reserved && !native.published && !borrowed));return 0; }
 int nv2d_mesa_native_publish(uint32_t first,uint32_t bytes) { assert(grant==2 && first && bytes);return 0; }
+int nv2d_mesa_native_cpu_begin(const struct fb_device *f)
+{ assert(grant==2 && f->present && f->phys==saved.phys+(4u<<20));front_alias=true;return 0; }
+int nv2d_mesa_native_cpu_end(void) { front_alias=false;return 0; }
 int nv2d_mesa_native_reclaim(void)
 {
     const struct fb_device *f=fbdev_get();
@@ -105,6 +160,9 @@ void pmm_free_owned(uint32_t phys,enum mm_owner o) { (void)o;pmm_free(phys); }
 int mm_pin(struct mm_pin *p) { p->ticket=++pins;return 0; }
 int mm_unpin(struct mm_pin *p,uint32_t gen) { assert(gen==p->generation && pins);p->ticket=0;pins--;return 0; }
 void vmm_release_mmio(void *p,uint32_t bytes) { assert(bytes==(16u<<20));free(p); }
+uint32_t vmm_kernel_pte(uint32_t address) { (void)address;abort(); }
+int vmm_replace_frames(void *p,uint32_t bytes,const uint32_t *frames,uint32_t count,uint32_t cache)
+{ (void)p;(void)bytes;(void)frames;(void)count;(void)cache;abort(); }
 void *vmm_ioremap(uint32_t phys,uint32_t bytes,int requested,int *applied)
 { (void)phys;(void)bytes;(void)requested;(void)applied;abort(); }
 void vmm_iounmap(void *p,uint32_t bytes) { (void)p;(void)bytes;abort(); }
@@ -129,7 +187,54 @@ int display_attempt_session(struct vfs *fs,const char *key,const struct pci_func
 
 /* Upstream seam model: all original device/BO/TTM semantics run separately
  * in test_nouveau_port.py --mesa, including native drawable reuse. */
-struct nv_mesa { const struct nv_mesa_io *io; struct nv_mesa_config cfg; bool asleep; };
+struct nv_mesa { const struct nv_mesa_io *io; struct nv_mesa_config cfg; bool asleep, paused; };
+const struct xddx_drm_ops nv2d_vieux_drm_ops={0}; /* transport exercised by the complete DDX fixture */
+int nouveau_ddx_start(const struct xddx_pci *pci,const struct xddx_services *services,
+    const struct xddx_layout *l,const struct xddx_mode *m,struct xddx **out,struct nouveau_ddx_surface *front)
+{
+    assert(instances && !borrowed && pci->device==0x0110 && services->drm==&nv2d_vieux_drm_ops);
+    ddx_frame=(struct nv_mesa_scanout){.pixels={vram+(4u<<20)},.offset={4u<<20},.width=m->width,
+        .height=m->height,.cpp=l->bpp/8,.pitch=m->width*(l->bpp/8),.bytes=m->width*m->height*(l->bpp/8),.connector_id=1};
+    *front=(struct nouveau_ddx_surface){.pixels=(void *)ddx_frame.pixels[0],.offset=ddx_frame.offset[0],
+        .width=m->width,.height=m->height,.bpp=l->bpp,.depth=l->depth,.pitch=ddx_frame.pitch,.bytes=ddx_frame.bytes};
+    *out=(struct xddx *)&ddx_frame;return 0;
+}
+int nouveau_ddx_sync(struct xddx *p) { assert(p && !native.nv->paused && !native.nv->asleep);return 0; }
+int nouveau_ddx_destroy(struct xddx *p) { assert(p && !borrowed && !front_alias && !native.nv->paused);return 0; }
+const char *nouveau_ddx_fault(const struct xddx *p) { (void)p;return NULL; }
+int nouveau_ddx_fill(struct xddx *p,int x,int y,int w,int h,uint32_t color)
+{
+    assert(!nouveau_ddx_sync(p) && front_alias);
+    for(int row=0;row<h;row++)for(int col=0;col<w;col++)
+        memcpy((void *)(ddx_frame.pixels[0]+(y+row)*ddx_frame.pitch+(x+col)*ddx_frame.cpp),&color,ddx_frame.cpp);
+    return 0;
+}
+int nouveau_ddx_copy(struct xddx *p,int sx,int sy,int dx,int dy,int w,int h)
+{
+    assert(!nouveau_ddx_sync(p) && front_alias);
+    for(int j=0;j<h;j++){int row=dy>sy?h-j-1:j;memmove((void *)(ddx_frame.pixels[0]+(dy+row)*ddx_frame.pitch+dx*ddx_frame.cpp),
+        (const void *)(ddx_frame.pixels[0]+(sy+row)*ddx_frame.pitch+sx*ddx_frame.cpp),w*ddx_frame.cpp);}
+    return 0;
+}
+bool nouveau_ddx_cursor_capable(const struct xddx *p) { return p!=NULL; }
+int nouveau_ddx_cursor_image(struct xddx *p,const uint8_t source[512],const uint8_t mask[512],uint32_t bg,uint32_t fg)
+{
+    assert(!nouveau_ddx_sync(p) && front_alias && source[0]==1 && mask[0]==3);
+    assert((bg==0x123456 && fg==0xabcdef) || (!bg && fg==0xffffff));
+    struct fb_device packed={.red_size=5,.red_pos=11,.green_size=6,.green_pos=5,.blue_size=5};
+    assert(nv2d_ddx_cursor_rgb(0xf800,&packed)==0xff0000 && nv2d_ddx_cursor_rgb(0x7e0,&packed)==0xff00);
+    assert(nv2d_ddx_cursor_rgb(0x1f,&packed)==0xff && nv2d_ddx_cursor_rgb(0xffff,&packed)==0xffffff);
+    packed.red_pos=10;packed.green_size=5;
+    assert(nv2d_ddx_cursor_rgb(0x7c00,&packed)==0xff0000 && nv2d_ddx_cursor_rgb(0x3e0,&packed)==0xff00);
+    for(unsigned y=0;y<64;y++)for(unsigned x=0;x<8;x++)if(y || x)assert(!source[y*8+x] && !mask[y*8+x]);
+    return 0;
+}
+int nouveau_ddx_cursor_move(struct xddx *p,int x,int y) { assert(!nouveau_ddx_sync(p) && x==-1 && y==7);return 0; }
+int nouveau_ddx_cursor_show(struct xddx *p,bool show) { assert(!nouveau_ddx_sync(p));(void)show;return 0; }
+int nv_mesa_display_scanout(struct nv_mesa *nv,struct nv_mesa_scanout *out)
+{ assert(nv && !nv->asleep);*out=ddx_frame;out->pixels[0]=NULL;return 0; }
+int nv_mesa_display_cpu(struct nv_mesa *nv,int acquire)
+{ assert(nv && !borrowed && !nv->asleep && nv->paused==!!acquire);nv->paused=!acquire;return 0; }
 int nv_mesa_create(const struct nv_mesa_io *ops,const struct nv_mesa_config *c,struct nv_mesa **out)
 {
     assert(!instances && !c->heap && ops->heap_acquire);
@@ -145,7 +250,7 @@ int nv_mesa_create(const struct nv_mesa_io *ops,const struct nv_mesa_config *c,s
     volatile uint8_t *heap=NULL;assert(!ops->heap_acquire(NULL,c->heap_first,c->heap_bytes,&heap));
     *out=calloc(1,sizeof(**out));assert(*out);(*out)->io=ops;(*out)->cfg=*c;instances++;return 0;
 }
-int nv_mesa_destroy(struct nv_mesa *nv) { assert(instances==1 && !borrowed);free(nv);instances--;return 0; }
+int nv_mesa_destroy(struct nv_mesa *nv) { assert(instances==1 && !borrowed && !nvvieux_render_files);free(nv);instances--;return 0; }
 int nv_mesa_unload_ready(void) { return instances ? -EBUSY : 0; }
 void nv_mesa_get_stats(const struct nv_mesa *nv,struct nv_mesa_stats *s)
 { (void)nv;memset(s,0,sizeof(*s));s->kms_connectors=1;s->bios_restore_required=bios_restore_required; }
@@ -163,6 +268,10 @@ int nv_mesa_kms_output(struct nv_mesa *nv,uint32_t index,struct linuxdrm_kms_out
 int nv_mesa_idle(struct nv_mesa *nv) { assert(nv && instances);return 0; }
 int nv_mesa_poll(struct nv_mesa *nv) { assert(nv && instances);return 0; }
 int nv_mesa_swap(struct nv_mesa *nv) { (void)nv;return 0; }
+/* fx-gpunv A9: this model's device has no vblank interrupt line (Linux v3.3
+ * drm_wait_vblank: !dev->irq_enabled -> -EINVAL); no client here waits. */
+int nv_mesa_wait_vblank(struct nv_mesa *nv,struct nv_mesa_vblank *v,int poll)
+{ (void)nv;(void)v;(void)poll;return -EINVAL; }
 int nv_mesa_present(struct nv_mesa *nv) { assert(nv && borrowed);return 0; }
 /* fx-gpuhist rounds 24 and 26: mesa_owner.c's window present and its 16-bit CPU conversion; this NV04-NV2x
  * display test never presents a window, so both only check that a drawable is borrowed. */
@@ -180,10 +289,28 @@ int nv_mesa_control_ref(struct nv_mesa *nv,uint32_t cmd,void *arg,uint32_t bytes
 { (void)address;(void)n;(void)user;return nv_mesa_wire(nv,cmd,arg,bytes); }
 uint32_t nv_mesa_reply_bytes(uint32_t cmd,const void *data,uint32_t bytes)
 { (void)cmd;(void)data;(void)bytes;return 0; }
+/* fx-gpunv render minor: a render file opens on the published native device beside a borrowed client, never
+ * while the display is paused or asleep (the production port answers -EBUSY there), and the owner stop closes it
+ * before the port may be suspended or destroyed (asserted in nv_mesa_suspend and nv_mesa_destroy). */
+struct nv_mesa_render { struct nv_mesa *nv; };
+int nv_mesa_render_open(struct nv_mesa *nv,struct nv_mesa_render **out)
+{
+    assert(nv && instances==1 && native.published && nv==native.nv);
+    if (nv->asleep || nv->paused) return -EBUSY;
+    struct nv_mesa_render *r=calloc(1,sizeof(*r));if(!r)return -ENOMEM;
+    r->nv=nv;nvvieux_render_files++;*out=r;return 0;
+}
+int nv_mesa_render_close(struct nv_mesa_render *r)
+{ assert(r && r->nv==native.nv && nvvieux_render_files);nvvieux_render_files--;free(r);return 0; }
+int nv_mesa_render_wire(struct nv_mesa_render *r,uint32_t cmd,void *data,uint32_t bytes)
+{ (void)cmd;(void)data;(void)bytes;assert(r && r->nv==native.nv && instances);return 0; }
+int nv_mesa_render_control_ref(struct nv_mesa_render *r,uint32_t cmd,void *arg,uint32_t bytes,uint32_t address,
+    uint32_t n,const struct nv_mesa_user *user)
+{ (void)address;(void)n;(void)user;return nv_mesa_render_wire(r,cmd,arg,bytes); }
 
 int nv_mesa_suspend(struct nv_mesa *nv)
 {
-    assert(drm_reserved && instances==1 && !borrowed && !nv->asleep);
+    assert(drm_reserved && instances==1 && !borrowed && !nvvieux_render_files && !nv->asleep && nv->paused && !front_alias);
     if (pm_refuse) return pm_refuse;
     assert(!nv->io->bus_master(NULL,0));
     assert(!nv->io->heap_release(NULL)); nv->asleep=true; return 0;

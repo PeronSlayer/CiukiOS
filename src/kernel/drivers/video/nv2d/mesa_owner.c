@@ -6,7 +6,12 @@
  * PRESENT copies the front buffer to the leased scanout with the 2D engine,
  * CLOSE unloads it and gives the engines back to the 2D owner. BO data
  * travels as copied CONTROL requests (BO_WRITE/BO_READ), so TRANSFER is
- * refused, as in the client glue of sdk/mesa/drivers/nouveau. */
+ * refused, as in the client glue of sdk/mesa/drivers/nouveau.
+ * fx-gpunv render minor (drm.h open_render, abi.h CIUKI_DRM_RENDER_TOKEN):
+ * a render client is a render file of the owner's retained device
+ * (nv_mesa_render_open), opened beside the lease holder's client; CONTROL
+ * and CONTROL_REF run under the upstream render-file permission, CLOSE
+ * releases the file, every present answers EACCES. */
 #include <ciuki/kernel.h>
 #include <ciuki/abi.h>
 #include <ciuki/fbdev.h>
@@ -22,6 +27,10 @@ struct client {
     struct nv_mesa_config config;
     bool checked, admitted;
     bool borrowed;
+    /* fx-gpunv render minor: a render client (open_render); nv is the
+     * owner's retained device, file its render file. */
+    bool render;
+    struct nv_mesa_render *file;
 };
 
 static void quarantine(struct client *c)
@@ -106,6 +115,16 @@ static int close_device(void *ctx)
     if (c->service->busy || c->service->queued) return -EBUSY;
     int e = section(c->owner);
     if (e) return e; /* refused: the port stays loaded, untouched */
+    if (c->render) {
+        /* fx-gpunv: drm_release of the render file; the device stays the
+         * owner's. A refusal (-EBUSY) keeps the client; -EIO retains the
+         * file with the lost device and quarantines. */
+        e = nv_mesa_render_close(c->file);
+        unsection(c->owner);
+        if (e) { if (e == -EIO) quarantine(c); return e; }
+        c->service->host.free(c->service->host.ctx, c);
+        return 0;
+    }
     if (c->borrowed) {
         e = c->owner->return_device(c->owner->ctx, c->nv);
         unsection(c->owner);
@@ -142,6 +161,16 @@ static int control(void *ctx, struct ciuki_w32_render3d_args *a, void *data, uin
 {
     struct client *c = ctx;
     if (a->format) return -EINVAL;
+    if (c->render) {
+        /* fx-gpunv: the render file's request under the upstream render
+         * permission (ADMISSION and SWAP answer EACCES in the port). */
+        int e = section(c->owner);
+        if (e) return e;
+        e = nv_mesa_render_wire(c->file, a->resource, data, bytes);
+        unsection(c->owner);
+        if (e == -EIO) quarantine(c);
+        return e;
+    }
     if (a->resource == CM_NOUVEAU_ADMISSION && c->checked) return -EINVAL;
     if (c->checked && !c->admitted) return -EACCES;
     int e = section(c->owner);
@@ -160,9 +189,18 @@ static int control_ref(void *ctx, struct ciuki_w32_render3d_args *a, const struc
 {
     struct client *c = ctx;
     if (a->format || a->bytes != sizeof(r->ioctl)) return -EINVAL;
+    struct nv_mesa_user user = {r->user->ctx, r->user->read, r->user->write};
+    if (c->render) {   /* fx-gpunv: as control */
+        int e = section(c->owner);
+        if (e) return e;
+        e = nv_mesa_render_control_ref(c->file, a->resource, r->argument, r->argument_bytes, r->ioctl.data_address,
+                                       r->ioctl.data_bytes, &user);
+        unsection(c->owner);
+        if (e == -EIO) quarantine(c);
+        return e;
+    }
     if (a->resource == CM_NOUVEAU_ADMISSION && c->checked) return -EINVAL;
     if (c->checked && !c->admitted) return -EACCES;
-    struct nv_mesa_user user = {r->user->ctx, r->user->read, r->user->write};
     int e = section(c->owner);
     if (e) return e;
     e = nv_mesa_control_ref(c->nv, a->resource, r->argument, r->argument_bytes, r->ioctl.data_address,
@@ -198,7 +236,7 @@ static int present(void *ctx, const struct fb_device *fb)
 {
     struct client *c = ctx;
     const struct nv_mesa_config *k = &c->config;
-    if (!c->admitted) return -EACCES;
+    if (c->render || !c->admitted) return -EACCES;   /* fx-gpunv: the lease holder's (drm.c never sends it) */
     /* The leased scanout is the owner's (offset and pitch from begin). */
     if (!fb || fb->generation != c->owner->generation || fb->bpp != k->cpp * 8u || fb->width < k->width ||
         fb->height < k->height || fb->pitch != k->scanout_pitch) return -EACCES;
@@ -218,6 +256,7 @@ static int present(void *ctx, const struct fb_device *fb)
 
 static int present_plane(void *ctx, const struct fb_device *fb, uint32_t plane)
 {
+    if (((struct client *)ctx)->render) return -EACCES;   /* fx-gpunv, as present */
     /* A single-buffered context renders into the DRI2 front buffer. */
     return plane == CIUKI_DRM_FRONT ? present(ctx, fb) : -EOPNOTSUPP;
 }
@@ -239,7 +278,7 @@ static int present_window(void *ctx, const struct fb_device *fb, uint32_t plane,
 {
     struct client *c = ctx;
     const struct nv_mesa_config *k = &c->config;
-    if (!c->admitted) return -EACCES;
+    if (c->render || !c->admitted) return -EACCES;   /* fx-gpunv, as present */
     if (plane != CIUKI_DRM_FRONT && plane != CIUKI_DRM_BACK) return -EINVAL;
     if (!fb || drm_window_boxes_check(w, fb, k->width, k->height)) return -EINVAL;
     if (fb->generation != c->owner->generation || fb->bpp != k->cpp * 8u || fb->pitch != k->scanout_pitch) return -EACCES;
@@ -273,6 +312,87 @@ static int poll(void *ctx)
     return e;
 }
 
+/* fx-gpunv render minor (drm.h open_render; abi.h CIUKI_DRM_RENDER_TOKEN;
+ * Linux v6.1.100 drm_file.c drm_open_helper on DRM_MINOR_RENDER): the
+ * request is laid out as for QUERY (the same refusals: owner, generation,
+ * format, size, heap) and names no lease object, so front, back,
+ * color_pitch and flags are 0. The file opens on the device the owner
+ * retains (render_device, the native display's), inside one presenter
+ * section; nothing is handed over, borrowed or loaded, and no provisional
+ * session starts (the native display's covers the device's lifetime). */
+static int open_render(struct render3d_service *s, const struct ciuki_w32_render3d_args *a, struct ciuki_drm_info *i,
+                       void **out)
+{
+    *out = NULL;
+    struct ciuki_w32_render3d_args q = *a;
+    q.kind = CIUKI_DRM_QUERY;
+    void *none = NULL;
+    int e = open_device(s, &q, i, &none);
+    if (e) return e;
+    i->front = i->back = i->color_pitch = i->flags = 0;
+    struct nv_mesa_owner *o = s->device;
+    if (!o->render_device) return -EOPNOTSUPP;
+    struct client *c = s->host.alloc(s->host.ctx, sizeof(*c));
+    if (!c) return -ENOMEM;
+    memset(c, 0, sizeof(*c));
+    c->service = s;
+    c->owner = o;
+    c->render = true;
+    e = section(o);
+    if (e) { s->host.free(s->host.ctx, c); return e; }
+    e = o->render_device(o->ctx, &c->nv);
+    if (!e) e = nv_mesa_render_open(c->nv, &c->file);
+    unsection(o);
+    if (e) {
+        if (e == -EIO) quarantine(c);
+        s->host.free(s->host.ctx, c);
+        return e;
+    }
+    *out = c;
+    return 0;
+}
+
+/* fx-gpunv A9: DRM_IOCTL_WAIT_VBLANK (drm.h wait_vblank; Linux v3.3
+ * drm_irq.c drm_wait_vblank, DRM_UNLOCKED) for the WGL client, in the
+ * calling thread after the transport released its reservation. Each check
+ * runs in one presenter section and the wait sleeps outside it, so the
+ * display worker, the cursor and other CONTROLs keep running: upstream
+ * DRM_WAIT_ON sleeps without the struct_mutex and the lock. The bound is
+ * DRM_WAIT_ON's 3 * DRM_HZ; its expiry is upstream's -EBUSY with the
+ * reply filled. fx-gpunv review r1 finding 4: -EBUSY is only that expiry
+ * (the client withdraws its swap control on it); a presenter still busy at
+ * the bound and the transient refusals of nv_mesa_wait_vblank (Stand by,
+ * the scanout lent) answer -EAGAIN, which fails that frame only. The
+ * render file has no lease, so no vblank wait. */
+static int wait_vblank(void *ctx, struct ciuki_drm_wait_vblank *w)
+{
+    struct client *c = ctx;
+    struct nv_mesa_owner *o = c->owner;
+    if (c->render) return -EACCES;
+    if (!o->pause || !o->io || !o->io->now_ns) return -EOPNOTSUPP;
+    if (!c->checked || !c->admitted) return -EACCES;
+    struct nv_mesa_vblank v = {w->type, w->sequence, 0, 0};
+    uint64_t end = o->io->now_ns(o->io->ctx) + 3000000000ull;
+    for (;;) {
+        int last = o->io->now_ns(o->io->ctx) >= end;
+        int e = section(o);
+        /* The presenter busy (a 2D presenter draw, a mode change): the wait
+         * sleeps outside it as the IRQ-driven Linux wait does, within the
+         * same 3 s bound (DRM_WAIT_ON 3 * DRM_HZ). */
+        if (e == -EBUSY && !last) { o->pause(o->ctx); continue; }
+        if (e == -EBUSY) return -EAGAIN;   /* busy through the whole bound: transient */
+        if (e) return e;
+        e = nv_mesa_wait_vblank(c->nv, &v, last ? 2 : 1);
+        unsection(o);
+        if (e == NV_MESA_VBLANK_PENDING && !last) { o->pause(o->ctx); continue; }
+        if (e == NV_MESA_VBLANK_PENDING) e = -EBUSY;   /* never at poll 2: DRM_WAIT_ON's expiry */
+        if (e == -EIO) quarantine(c);
+        if (!e || e == -EBUSY) *w = (struct ciuki_drm_wait_vblank){v.type, v.sequence, v.tval_sec, v.tval_usec};
+        return e;
+    }
+}
+
 const struct drm_driver nv_mesa_drm_driver = {.id = NV_MESA_DRIVER_ID, .open = open_device, .close = close_device,
     .control = control, .transfer = transfer, .present = present, .present_plane = present_plane, .poll = poll,
-    .present_window = present_window, .control_ref = control_ref, .control_out = nv_mesa_reply_bytes};
+    .present_window = present_window, .control_ref = control_ref, .control_out = nv_mesa_reply_bytes,
+    .open_render = open_render, .wait_vblank = wait_vblank};

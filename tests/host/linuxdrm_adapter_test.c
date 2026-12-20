@@ -63,6 +63,13 @@ static int present_window_convert(void *ctx, struct linuxdrm_file *f, struct drm
     return linuxdrm_ciuki_convert_frame(f, frame, p, fb, rect, count, mode);
 }
 static bool live(uint32_t p, uint32_t t, uint32_t g) { (void)p; (void)t; (void)g; return true; }
+/* fx-gpunv A9: the transport's service reservation (render3d.h; weak in
+ * adapter.c) and the service host's clock and tick for ld_wait_vblank. */
+static unsigned reservations;
+int w32_render3d_locked(int (*fn)(void *), void *arg) { reservations++; return fn(arg); }
+static uint64_t host_us;
+static uint64_t now_us(void *x) { (void)x; return host_us; }
+static void tick(void *x) { (void)x; host_us += 1000; }
 /* fx-svga round 4: the owner's PRESENT hook, recording what it was given. */
 static unsigned presents;
 static int present_answer;
@@ -332,6 +339,28 @@ int ciuki_adapter_tests(struct linuxdrm_device *dev)
     /* The display worker's poll while the lease lives. */
     drm_reap(s, live);
     CHECK(s->drm && !s->quarantined);
+    /* fx-gpunv A9: WAIT_VBLANK (drm.c drm_wait_vblank -> ld_wait_vblank).
+     * Without the service host's clock and tick there is no wait; with
+     * them each check takes the reservation and reaches drm_ioctl, whose
+     * drm_ioctl_permit refuses the render-minor file of this DRIVER_RENDER
+     * module (WAIT_VBLANK is not DRM_RENDER_ALLOW: -EACCES), with no
+     * restart. */
+    struct ciuki_drm_wait_vblank wv = { .type = 1 /* _DRM_VBLANK_RELATIVE */ };
+    CHECK(drm_wait_vblank(s, 10, &a, &wv, NULL, NULL) == -EOPNOTSUPP && !reservations);
+    s->host.now_us = now_us; s->host.yield = tick;
+    int waited = drm_wait_vblank(s, 10, &a, &wv, NULL, NULL);
+    if (waited != -EACCES) printf("wait_vblank answered %d\n", waited);
+    CHECK(waited == -EACCES && reservations == 1 && !host_us);
+    CHECK(drm_wait_vblank(s, 11, &a, &wv, NULL, NULL) == -EACCES && reservations == 1);
+    /* fx-gpunv review r1 finding 4: a device held across its owner's Stand
+     * by refuses the wait for now: -EAGAIN at once (one reservation, no
+     * restart tick, nothing copied back), never the bound's -EBUSY. */
+    CHECK(!linuxdrm_device_hold(dev));
+    wv = (struct ciuki_drm_wait_vblank){ .type = 1, .sequence = 7, .tval_sec = 0x5a5a };
+    CHECK(drm_wait_vblank(s, 10, &a, &wv, NULL, NULL) == -EAGAIN && reservations == 2 && !host_us &&
+          wv.type == 1 && wv.sequence == 7 && wv.tval_sec == 0x5a5a);
+    CHECK(!linuxdrm_device_release(dev));
+    s->host.now_us = NULL; s->host.yield = NULL;
     /* CLOSE: drm_release drops the handle. */
     a.kind = CIUKI_DRM_CLOSE; a.bytes = 0;
     CHECK(!drm_dispatch(s, 10, &a, NULL, 0, &fb, true) && !s->drm && ciuki_test_objects == 0);

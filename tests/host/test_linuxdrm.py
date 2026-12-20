@@ -174,7 +174,10 @@ def kernel_object():
     # translation (V/drm/drm.c drm_window_boxes_check, drm_window_rects, CKM_EXPORT), built into the kernel
     # beside adapter.c as the framework that calls linuxdrm_ciuki_driver; nothing of the kernel platform.
     # Round 26 (lead decision 2): and its converted copy (drm_frame_conversion, drm_convert_copy: linuxdrm_ciuki_convert_frame).
-    framework = {'drm_window_boxes_check', 'drm_window_rects', 'drm_frame_conversion', 'drm_convert_copy'}
+    framework = {'drm_window_boxes_check', 'drm_window_rects', 'drm_frame_conversion', 'drm_convert_copy',
+                 # fx-gpunv A9: the WGL vblank wait's checks take the transport's service reservation
+                 # (render3d.h w32_render3d_locked, CKM_EXPORT; weak in adapter.c).
+                 'w32_render3d_locked'}
     leftover = set(combine.undefined(linked)) - ALLOWED_UNDEFINED - framework - {'ciuki_test_gpu_step', 'ciuki_r3_fail'}
     assert not leftover, sorted(leftover)
     size = sum(int(x) for x in subprocess.run(['llvm-size', '-B', lib], capture_output=True, text=True,
@@ -407,13 +410,13 @@ def main():
     if not ubsan and '--no-kernel' not in sys.argv:
         kernel_object()
     binary, r3_binary, kms_binary = host_build(san, out)
-    for mode in ('main', 'bug', 'hang'):
+    for mode in ('main', 'bug', 'hang', 'iofault'):
         run([binary, mode], cwd=ROOT, env=ENV)
     for mode in ('main', 'irqbug', 'vsyncstuck', 'vsyncbusy', 'detachbusy', 'probebusy'):
         run([r3_binary, mode], cwd=ROOT, env=ENV)
     run([kms_binary], cwd=ROOT, env=ENV)
     irq_kernel_tier(san)
-    if '--no-personality' in sys.argv:
+    if '--no-personality' in sys.argv or os.environ.get('CIUKI_SKIP_I386') == '1':
         print('SKIP linuxdrm i386 personality: lead reruns outside sandbox', flush=True)
     else:
         personality_tier(san)

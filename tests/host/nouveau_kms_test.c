@@ -25,6 +25,17 @@ static void *alloc(void *ctx, size_t bytes)
 { (void)ctx; if (++calls == fail_at) return NULL; void *p = malloc(bytes); if (p) live++; return p; }
 static void release(void *ctx, void *p) { (void)ctx; if (p) { CHECK(live); live--; free(p); } }
 static u64 clock_ns(void *ctx) { (void)ctx; return now; }
+/* fx-gpunv A9: a wait step is where a CRTC interrupt is serviced. step_mode
+ * 1 delivers one vblank a refresh later at each step, 2 only lets a refresh
+ * pass (an interrupt that never arrives). */
+static unsigned step_mode, steps;
+static void step(void *ctx)
+{
+    (void)ctx; steps++;
+    if (!step_mode) return;
+    now += 16683000ULL;
+    if (step_mode == 1) (void)drm_handle_vblank(&dev, 0);
+}
 static int enable(struct drm_device *d, int crtc)
 { CHECK(d == &dev && crtc >= 0 && crtc < 2); enables++; return refuse_enable ? -EIO : 0; }
 static void disable(struct drm_device *d, int crtc)
@@ -51,7 +62,7 @@ static int environment(void *ctx, struct nv_mesa_environment *out)
     *out = (struct nv_mesa_environment){.power_provider = 1, .ac = UINT32_MAX, .lid = lid_state};
     return 0;
 }
-static const struct nv_mesa_io io = {.alloc = alloc, .free = release, .now_ns = clock_ns,
+static const struct nv_mesa_io io = {.alloc = alloc, .free = release, .now_ns = clock_ns, .step = step,
     .acpi_panel_edid = panel_edid, .environment = environment};
 static int configure(struct drm_mode_set *set) { set->crtc->fb = set->fb; return 0; }
 static int flip_error;
@@ -138,6 +149,119 @@ static void acpi_services(void)
     printf("v3.3 LVDS ACPI services: LCD/eDP-only cached _DDC copy, bound device, short/absent refusal, "
            "upstream OOM result, lid open/closed/unknown PASS\n");
 }
+/* fx-gpunv A9: DRM_IOCTL_WAIT_VBLANK and DRM_IOCTL_MODESET_CTL of Linux v3.3
+ * drm_irq.c 1030-1238 on the production port, then the clock and the file
+ * are as the flip checks expect them. */
+static void wait_vblank_cases(struct drm_file *file, struct file *filp, const u64 *restore)
+{
+    struct pci_dev line = {.irq = 11};
+    union drm_wait_vblank w = {.request = {.type = _DRM_VBLANK_RELATIVE}};
+    dev.pdev = &line;
+    CHECK(drm_wait_vblank(&dev, &w, file) == -EINVAL);           /* no interrupt installed */
+    line.irq = 0; dev.irq_enabled = 1;
+    CHECK(drm_wait_vblank(&dev, &w, file) == -EINVAL);           /* no interrupt line */
+    line.irq = 11;
+    w.request.type = _DRM_VBLANK_RELATIVE | _DRM_VBLANK_SIGNAL; CHECK(drm_wait_vblank(&dev, &w, file) == -EINVAL);
+    w.request.type = 0x80u; CHECK(drm_wait_vblank(&dev, &w, file) == -EINVAL);   /* unknown type bit */
+    w.request.type = _DRM_VBLANK_RELATIVE | (2u << _DRM_VBLANK_HIGH_CRTC_SHIFT);
+    CHECK(drm_wait_vblank(&dev, &w, file) == -EINVAL);           /* CRTC 2 of 2 */
+    CHECK(!dev.vblank_refs[0] && !dev.vblank_refs[1]);
+    /* RELATIVE 0 reads the count and the timestamp of that vblank. */
+    u32 base = drm_vblank_count(&dev, 0);
+    struct timeval at; CHECK(drm_vblank_count_and_time(&dev, 0, &at) == base);
+    w = (union drm_wait_vblank){.request = {.type = _DRM_VBLANK_RELATIVE, .sequence = 0}};
+    CHECK(!drm_wait_vblank(&dev, &w, file) && w.reply.sequence == base);
+    CHECK(w.reply.tval_sec == at.tv_sec && w.reply.tval_usec == at.tv_usec && !dev.vblank_refs[0]);
+    CHECK(dev.last_vblank_wait[0] == base);
+    /* The WGL seam's check (vblank_poll 1): ahead answers -EAGAIN with the
+     * absolute target for the next call; the wait step services the CRTC. */
+    port.vblank_poll = 1;
+    w = (union drm_wait_vblank){.request = {.type = _DRM_VBLANK_RELATIVE, .sequence = 1}};
+    unsigned before_steps = steps;
+    CHECK(drm_wait_vblank(&dev, &w, file) == -EAGAIN && steps == before_steps + 1);
+    CHECK(w.request.type == _DRM_VBLANK_ABSOLUTE && w.request.sequence == base + 1 && !dev.vblank_refs[0]);
+    step_mode = 1;
+    CHECK(!drm_wait_vblank(&dev, &w, file) && w.reply.sequence == base + 1 && drm_vblank_count(&dev, 0) == base + 1);
+    CHECK(drm_vblank_count_and_time(&dev, 0, &at) == base + 1 && w.reply.tval_sec == at.tv_sec &&
+          w.reply.tval_usec == at.tv_usec);
+    step_mode = 0;
+    /* NEXTONMISS on a passed target moves it to the next vblank. */
+    w = (union drm_wait_vblank){.request = {.type = _DRM_VBLANK_ABSOLUTE | _DRM_VBLANK_NEXTONMISS, .sequence = base}};
+    CHECK(drm_wait_vblank(&dev, &w, file) == -EAGAIN && w.request.sequence == base + 2);
+    /* The caller's 3 s bound (vblank_poll 2): DRM_WAIT_ON's -EBUSY with the
+     * reply filled (drm_irq.c 1226-1234). */
+    port.vblank_poll = 2;
+    w = (union drm_wait_vblank){.request = {.type = _DRM_VBLANK_ABSOLUTE, .sequence = base + 5}};
+    CHECK(drm_wait_vblank(&dev, &w, file) == -EBUSY && w.reply.sequence == base + 1 && w.reply.tval_sec == at.tv_sec);
+    port.vblank_poll = 0;
+    /* A blocking wait (DRM_WAIT_ON at the wait steps) until the target ... */
+    step_mode = 1;
+    w = (union drm_wait_vblank){.request = {.type = _DRM_VBLANK_RELATIVE, .sequence = 2}};
+    CHECK(!drm_wait_vblank(&dev, &w, file));
+    CHECK((s32)(w.reply.sequence - (base + 3)) >= 0 && (s32)(w.reply.sequence - (base + 3)) <= 2);
+    /* ... and an interrupt that never comes ends at 3 * DRM_HZ with -EBUSY. */
+    step_mode = 2;
+    u32 stuck = drm_vblank_count(&dev, 0);
+    u64 started = now;
+    w = (union drm_wait_vblank){.request = {.type = _DRM_VBLANK_RELATIVE, .sequence = 1}};
+    CHECK(drm_wait_vblank(&dev, &w, file) == -EBUSY && w.reply.sequence == stuck && !dev.vblank_refs[0]);
+    CHECK(now - started >= 3000000000ULL && now - started < 3100000000ULL);
+    step_mode = 0;
+    /* SECONDARY and HIGH_CRTC 1 name the second CRTC; its first wait enables it. */
+    unsigned before_enables = enables;
+    w = (union drm_wait_vblank){.request = {.type = _DRM_VBLANK_RELATIVE | _DRM_VBLANK_SECONDARY}};
+    CHECK(!drm_wait_vblank(&dev, &w, file) && !w.reply.sequence && enables == before_enables + 1 && dev.vblank_enabled[1]);
+    w = (union drm_wait_vblank){.request = {.type = _DRM_VBLANK_RELATIVE | (1u << _DRM_VBLANK_HIGH_CRTC_SHIFT)}};
+    CHECK(!drm_wait_vblank(&dev, &w, file) && !w.reply.sequence && enables == before_enables + 1);
+    /* EVENT (drm_queue_vblank_event): a future target holds the reference
+     * until the vblank delivers it to the file. */
+    u32 seq = drm_vblank_count(&dev, 0);
+    unsigned before_live = live;
+    w = (union drm_wait_vblank){.request = {.type = _DRM_VBLANK_RELATIVE | _DRM_VBLANK_EVENT, .sequence = 1,
+                                            .signal = 0xabcUL}};
+    CHECK(!drm_wait_vblank(&dev, &w, file) && w.reply.sequence == seq + 1 && dev.vblank_refs[0] == 1);
+    CHECK(!list_empty(&dev.vblank_event_list) && list_empty(&file->event_list) && live == before_live + 1);
+    CHECK(file->event_space == 4096 - (int)sizeof(struct drm_event_vblank) && !drm_poll(filp, NULL));
+    now += 16683000ULL; CHECK(drm_handle_vblank(&dev, 0));
+    CHECK(list_empty(&dev.vblank_event_list) && drm_poll(filp, NULL) && !dev.vblank_refs[0]);
+    struct drm_event_vblank event = {0};
+    ciuki_nv_window(&event, sizeof(event), 1);
+    CHECK(drm_read(filp, (char *)&event, sizeof(event), NULL) == sizeof(event));
+    ciuki_nv_windows_clear();
+    CHECK(drm_vblank_count_and_time(&dev, 0, &at) == seq + 1);
+    CHECK(event.base.type == DRM_EVENT_VBLANK && event.base.length == sizeof(event) && event.user_data == 0xabc);
+    CHECK(event.sequence == seq + 1 && event.tv_sec == at.tv_sec && event.tv_usec == at.tv_usec);
+    CHECK(file->event_space == 4096 && live == before_live);
+    /* A passed target is delivered at once, NEXTONMISS moves it ahead. */
+    w = (union drm_wait_vblank){.request = {.type = _DRM_VBLANK_ABSOLUTE | _DRM_VBLANK_EVENT, .sequence = seq}};
+    CHECK(!drm_wait_vblank(&dev, &w, file) && w.reply.sequence == seq + 1 && drm_poll(filp, NULL) && !dev.vblank_refs[0]);
+    ciuki_nv_window(&event, sizeof(event), 1);
+    CHECK(drm_read(filp, (char *)&event, sizeof(event), NULL) == sizeof(event) && event.sequence == seq + 1);
+    ciuki_nv_windows_clear();
+    w = (union drm_wait_vblank){.request = {.type = _DRM_VBLANK_ABSOLUTE | _DRM_VBLANK_EVENT | _DRM_VBLANK_NEXTONMISS,
+                                            .sequence = seq}};
+    CHECK(!drm_wait_vblank(&dev, &w, file) && w.reply.sequence == seq + 2 && dev.vblank_refs[0] == 1 && !drm_poll(filp, NULL));
+    /* drm_events_release (drm_fops.c 441-447) drops it with its reference. */
+    ciuki_nv_events_release(file);
+    CHECK(list_empty(&dev.vblank_event_list) && !dev.vblank_refs[0] && live == before_live);
+    file->event_space = 4096;
+    /* No event space (-EBUSY) and no memory (-ENOMEM) put the reference. */
+    file->event_space = (int)sizeof(struct drm_event_vblank) - 1;
+    w = (union drm_wait_vblank){.request = {.type = _DRM_VBLANK_RELATIVE | _DRM_VBLANK_EVENT, .sequence = 1}};
+    CHECK(drm_wait_vblank(&dev, &w, file) == -EBUSY && !dev.vblank_refs[0] && live == before_live);
+    file->event_space = 4096; fail_at = calls + 1;
+    CHECK(drm_wait_vblank(&dev, &w, file) == -ENOMEM && !dev.vblank_refs[0] && live == before_live); fail_at = 0;
+    /* DRM_IOCTL_MODESET_CTL (drm_irq.c 1030-1061). */
+    struct drm_modeset_ctl ctl = {.crtc = 0, .cmd = _DRM_PRE_MODESET};
+    CHECK(!drm_modeset_ctl(&dev, &ctl, file) && dev.vblank_refs[0] == 1 && dev.vblank_inmodeset[0] == 3);
+    ctl.cmd = _DRM_POST_MODESET; CHECK(!drm_modeset_ctl(&dev, &ctl, file) && !dev.vblank_refs[0] && !dev.vblank_inmodeset[0]);
+    ctl.cmd = 7; CHECK(drm_modeset_ctl(&dev, &ctl, file) == -EINVAL);
+    ctl = (struct drm_modeset_ctl){.crtc = 2, .cmd = _DRM_PRE_MODESET}; CHECK(drm_modeset_ctl(&dev, &ctl, file) == -EINVAL);
+    CHECK(list_empty(&file->event_list) && file->event_space == 4096);
+    dev.pdev = NULL; dev.irq_enabled = 0; now = *restore;
+    printf("v3.3 vblank: WAIT_VBLANK refusals, RELATIVE/ABSOLUTE/NEXTONMISS, poll seam, 3 s bound, SECONDARY/HIGH_CRTC, "
+           "events delivered/released/refused, MODESET_CTL, redundant-IRQ filter PASS\n");
+}
 int main(void)
 {
     port.io = &io; INIT_LIST_HEAD(&port.works); port.start_ns = now;
@@ -219,6 +343,11 @@ int main(void)
     drm_vblank_pre_modeset(&dev, 0); drm_vblank_pre_modeset(&dev, 0); CHECK(dev.vblank_refs[0] == 2);
     drm_vblank_post_modeset(&dev, 0); drm_vblank_post_modeset(&dev, 0); CHECK(dev.vblank_refs[0] == 1);
     drm_vblank_put(&dev, 0); CHECK(!dev.vblank_refs[0] && dev.vblank_enabled[0]);
+    /* drm_irq.c 1323-1330: an interrupt within 1 ms of the last counted
+     * one is redundant (counted once). */
+    u64 saved_now = now;
+    CHECK(drm_handle_vblank(&dev, 0) && drm_vblank_count(&dev, 0) == 1);
+    now += 16683000ULL;
     dev.vblank_sequence[0] = UINT32_MAX; CHECK(drm_handle_vblank(&dev, 0) && !drm_vblank_count(&dev, 0));
     CHECK(!drm_handle_vblank(&dev, -1) && drm_vblank_get(&dev, 2) == -EINVAL);
     crtc.hwmode.clock = 25175; crtc.hwmode.crtc_htotal = 800; crtc.hwmode.crtc_vtotal = 525;
@@ -229,6 +358,24 @@ int main(void)
     struct drm_minor minor = {.dev = &dev};
     struct drm_file file = {.minor = &minor, .event_space = 4096}; INIT_LIST_HEAD(&file.event_list); INIT_LIST_HEAD(&file.fbs);
     struct file filp = {.private_data = &file};
+    wait_vblank_cases(&file, &filp, &saved_now);
+    /* SETCRTC's mode is a temporary passed to set_config, never an owned
+     * mode-list entry. Check allocation refusal and both return paths. */
+    u32 connector_id = connector.base.id;
+    struct drm_mode_crtc modeset = {.crtc_id = crtc.base.id, .fb_id = fb[0].base.id,
+        .set_connectors_ptr = (uintptr_t)&connector_id, .count_connectors = 1, .mode_valid = 1,
+        .mode = {.clock = 25200, .hdisplay = 640, .hsync_start = 656, .hsync_end = 752, .htotal = 800,
+                 .vdisplay = 480, .vsync_start = 490, .vsync_end = 492, .vtotal = 525}};
+    unsigned before_modeset = live;
+    fail_at = calls + 1;
+    CHECK(drm_mode_setcrtc(&dev, &modeset, &file) == -ENOMEM && live == before_modeset);
+    fail_at = 0;
+    ciuki_nv_window(&connector_id, sizeof(connector_id), 0);
+    CHECK(!drm_mode_setcrtc(&dev, &modeset, &file) && live == before_modeset);
+    connector_id = UINT32_MAX;
+    CHECK(drm_mode_setcrtc(&dev, &modeset, &file) == -EINVAL && live == before_modeset);
+    ciuki_nv_windows_clear();
+    printf("v3.3 SETCRTC: temporary mode allocation refusal, success/error cleanup, no leaked mode ID PASS\n");
     struct drm_mode_crtc_page_flip req = {.crtc_id = crtc.base.id, .fb_id = fb[1].base.id,
         .flags = DRM_MODE_PAGE_FLIP_EVENT, .user_data = 0x123456789abcdef0ULL};
     CHECK(!drm_mode_page_flip_ioctl(&dev, &req, &file));
@@ -257,7 +404,14 @@ int main(void)
     ciuki_nv_events_release(&file);
     CHECK(!nouveau_finish_page_flip(&channel, &state) && !state.event);
     CHECK(!drm_poll(&filp, NULL)); dev.dev_private = NULL;
-    drm_vblank_cleanup(&dev); CHECK(disables == 1 && !dev.num_crtcs && enables == 2);
+    /* drm_vblank_cleanup destroys an event no file took (drm_irq.c). */
+    struct pci_dev line = {.irq = 11};
+    dev.pdev = &line; dev.irq_enabled = 1;
+    union drm_wait_vblank left = {.request = {.type = _DRM_VBLANK_RELATIVE | _DRM_VBLANK_EVENT, .sequence = 9}};
+    unsigned before_left = live;
+    CHECK(!drm_wait_vblank(&dev, &left, &file) && live == before_left + 1 && !list_empty(&dev.vblank_event_list));
+    drm_vblank_cleanup(&dev); CHECK(disables == 2 && !dev.num_crtcs && enables == 3 && live == before_left);
+    dev.pdev = NULL; dev.irq_enabled = 0;
     crtc.fb = NULL; for (unsigned i = 0; i < 2; i++) drm_framebuffer_cleanup(&fb[i]);
     drm_mode_config_cleanup(&dev);
     for (unsigned i = 0; i < ARRAY_SIZE(dev.published_connectors); i++) CHECK(!dev.published_connectors[i]);

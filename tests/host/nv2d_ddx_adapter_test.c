@@ -5,6 +5,9 @@
 #include "nv2d_adapter_test.c"
 #undef main
 static unsigned ddx_attempts, outcome;
+static unsigned boot_notifications;
+void nv2d_mesa_desktop_presented(uint32_t generation)
+{ assert(generation==fb.generation && engine.active && board_port==NV2D_3D_V33);boot_notifications++; }
 static bool ddx_ready(void *ctx) { (void)ctx; return outcome!=2; }
 static unsigned ddx_capabilities(void *ctx) { return ddx_ready(ctx) ? 1u : 0; }
 static const struct accel_ops ddx_fixture_ops={.cpu_ready=ddx_ready,.capabilities=ddx_capabilities};
@@ -48,6 +51,11 @@ int main(void)
     device_baseline(0x0250); allow_maps=true; exists=false; file_size=0; ddx_attempts=0; ddx_ops=NULL;
     m.regs[0]=0x025000a1u;
     assert(!attempt_begin(&filesystem) && nv2d_driver.start(&fb,&filesystem)==&engine.ops && !ddx_attempts);
+    desktop_presented(fb.generation+1);assert(!boot_notifications);
+    blocked=true;desktop_presented(fb.generation);assert(!boot_notifications);blocked=false;
+    persisted=false;desktop_presented(fb.generation);assert(!boot_notifications);persisted=true;
+    desktop_presented(fb.generation);assert(boot_notifications==1);
+    engine.active=false;desktop_presented(fb.generation);assert(boot_notifications==1);engine.active=true;
     vfs_table_close(&marker_table);
     puts("nv2d adapter DDX selection: NV40 dispatch, one presenter claim, clean fault rollback/restart, retained fault guard, NV25 unchanged PASS");
     return 0;

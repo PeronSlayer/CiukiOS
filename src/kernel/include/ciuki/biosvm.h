@@ -124,7 +124,10 @@ int biosvm_video_fullscreen_end(uint16_t desktop_mode, uint8_t info[256]);
  * written the prior values back and read them back. Negative otherwise
  * (-EINVAL: no failed entry to answer for). */
 int biosvm_video_fullscreen_reapply(void);
-int biosvm_video_power_state(bool restore);
+/* fx-nvops round A6: exported for a display driver's power hook whose
+ * own cycle does not apply (nv2d adapter.c power): the same call display.c
+ * makes for a driver without one. */
+CKM_EXPORT int biosvm_video_power_state(bool restore);
 /* Present a windowed desktop's RAM shadow through the VESA driver's bank
  * window; -EBUSY while a lease, recovery or mode transaction owns video. */
 int biosvm_video_window_sync(const void *surface, uint32_t bytes, uint32_t *written);

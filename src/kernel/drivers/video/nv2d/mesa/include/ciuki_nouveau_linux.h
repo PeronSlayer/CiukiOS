@@ -492,7 +492,7 @@ static inline void hlist_del_init(struct hlist_node *n) { if (n->pprev) { hlist_
 #define list_del_rcu list_del
 #define list_for_each_entry_rcu list_for_each_entry
 static inline unsigned long hash_long(unsigned long val, unsigned int bits)
-{ return (unsigned long)(((u32)val * 0x9e370001UL) >> (32 - bits)); }
+{ return (unsigned long)((u32)((u32)val * 0x9e370001u) >> (32 - bits)); }
 
 /* ---- kref, kobject (refcounted; no sysfs) ----------------------------------- */
 struct kref { atomic_t refcount; };
@@ -621,12 +621,12 @@ void ciuki_nv_free_page(struct page *);
 #define __kunmap_atomic(a) ((void)(a))
 #define kunmap_atomic(a, ...) ((void)(a))
 #define kmap_atomic_prot(p, prot) page_address(p)
-/* vmap: the owner's pages are mapped one by one; a multi-page vmap succeeds
- * only when the pages are virtually consecutive, else it fails like an
- * exhausted vmalloc area (NULL), which every caller handles. */
+/* vmap: owned aliases of arbitrary pinned pages, paired with vunmap. A
+ * service-less fixture can still borrow a genuinely contiguous raw view. */
 void *ciuki_nv_vmap(struct page **, unsigned int);
 #define vmap(pages, n, f, prot) ciuki_nv_vmap((pages), (n))
-#define vunmap(a) ((void)(a))
+void ciuki_nv_vunmap(void *);
+#define vunmap(a) ciuki_nv_vunmap(a)
 #define VM_MAP 0
 #define VM_NORESERVE 0
 #define set_page_dirty(p) ((void)(p))

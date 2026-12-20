@@ -7,6 +7,7 @@
 #include <ciuki/mm.h>
 #include <ciuki/mtrr.h>
 #include <ciuki/timing.h>
+#include <ciuki/biosvm.h>   /* round A6: biosvm_video_power_state (power) */
 #include "../../../fs/vfs.h"
 #include "../../../fs/vfs_table_pages.h"
 #include "nv2d.h"
@@ -44,10 +45,11 @@ int nv2d_nv61_probe(uint32_t generation) __attribute__((weak));
 void nv2d_nv61_module_release(void) __attribute__((weak));
 const struct accel_ops *nv2d_nv61_start(const struct fb_device *) __attribute__((weak));
 const struct accel_ops *nv2d_nv61_fallback(void) __attribute__((weak));
+int nv2d_nv61_power(bool resume) __attribute__((weak));
 static const struct nv2d_nv61_operations nv61_hosted = {
     .backend = nv2d_nv61_backend, .detected = nv2d_nv61_detected, .desktop_presented = nv2d_nv61_desktop_presented,
     .bind_vfs = nv2d_nv61_bind_vfs, .probe = nv2d_nv61_probe, .module_release = nv2d_nv61_module_release,
-    .start = nv2d_nv61_start, .fallback = nv2d_nv61_fallback,
+    .start = nv2d_nv61_start, .fallback = nv2d_nv61_fallback, .power = nv2d_nv61_power,
 };
 #define NV61 (&nv61_hosted)
 #else
@@ -56,6 +58,7 @@ static const struct nv2d_nv61_operations nv61_hosted = {
 #if __STDC_HOSTED__
 void nv2d_mesa_bind_vfs(struct vfs *) __attribute__((weak));
 void nv2d_mesa_maintain(void) __attribute__((weak));
+void nv2d_mesa_desktop_presented(uint32_t) __attribute__((weak));
 int nv2d_mesa_unload_ready(void) __attribute__((weak));
 const struct accel_ops *nv2d_mesa_native_accel(const struct fb_device *) __attribute__((weak));
 bool nv2d_mesa_native_matches(const struct fb_device *) __attribute__((weak));
@@ -64,6 +67,7 @@ extern const struct display_mode_provider nv2d_native_modes __attribute__((weak)
 #else
 void nv2d_mesa_bind_vfs(struct vfs *);
 void nv2d_mesa_maintain(void);
+void nv2d_mesa_desktop_presented(uint32_t);
 int nv2d_mesa_unload_ready(void);
 #endif
 static int board_port;
@@ -165,6 +169,56 @@ static bool owns(const struct fb_device *f)
         !strncmp(r->owner,"fbdev",sizeof("fbdev")) &&
         r->start==f->phys && r->end==(uint64_t)f->phys+f->size;
 }
+/* fx-gpunv A3 (lead decision D4 A3, 2026-12-19): an IGP's memory is the top
+ * of the board's DRAM (engine.c nv2d_uma_base). Its size is read as the
+ * original drivers read it: the host bridge 0:0.1 for nForce/nForce2, which
+ * Linux requires ("no bridge device" -ENODEV, ramnv1a.c 41-45), PFB
+ * 0x10020c for C51/C61/C67/C68. fx-gpunv review r1 finding 1 (2026-12-20):
+ * the ownership answer is the one rule every family shares,
+ * display_stolen_memory (linuxdrm/stolen_kernel.c, called directly: the v3.3
+ * port and the 2D owner run without the linuxdrm layer): the E820
+ * top-of-memory rule (linuxdrm/stolen_rule.h), every page the memory
+ * manager manages reserved, no kernel mapping other than uncached, no
+ * assigned PCI memory BAR inside, and the range claimed in the resource
+ * registry for the boot ("stolen-memory"), so the PC Card port's window
+ * allocator, whose minimum is exactly an unlisted top-of-memory base, never
+ * places a CardBus window over it. The CPU reaches the memory only through
+ * BAR1, mapped as device memory by map_claim. One record either way; proof=
+ * is the shared answer's class or reason (the derivation's own refusals
+ * before it). */
+#if __STDC_HOSTED__
+int nv2d_host_bridge_read(unsigned offset, uint32_t *value);   /* the host test's chipset */
+#else
+#include "mesa_pci.h"
+static int nv2d_host_bridge_read(unsigned offset, uint32_t *value)
+{ return nv2d_pci_read(false, 0x0001, offset, 4, value); }   /* 0:0.1, as pci_get_bus_and_slot(0, PCI_DEVFN(0, 1)) */
+#endif
+static uint32_t read32(void *ctx, uint32_t reg);
+static bool uma_owned(uint16_t chip, uint32_t *vram)
+{
+    uint32_t bridge=0, pfb=UINT32_MAX, bytes=0, base=0;
+    const char *proof="uma_bridge_absent";
+    bool bridged=chip==0x01a0 || chip==0x01f0, ok=false;
+    const struct pci_func *host=NULL;
+    for (unsigned i=0;i<pci_count();i++) {
+        const struct pci_func *p=pci_get(i);
+        if (p && !p->bus && !p->dev && p->fn==1) host=p;
+    }
+    if (bridged && (!host || nv2d_host_bridge_read(chip==0x01a0 ? 0x7c : 0x84,&bridge))) goto out;
+    if (!bridged) pfb=read32(NULL,0x10020c);
+    bytes=nv2d_uma_bytes(chip,bridge,pfb);
+    proof="uma_size_unread";
+    if (!bytes) goto out;
+    if (nv2d_uma_base(bytes,bootinfo_get()->e820,bootinfo_get()->e820_count,&base,&proof)) goto out;
+    if (display_stolen_memory(base,bytes,&proof)) goto out;
+    ok=true;
+    *vram=bytes>256u*1024*1024 ? 256u*1024*1024 : bytes;   /* nv_setup.c 319-320, as nv2d_vram */
+out:
+    klog("[accel] driver=nv2d uma=%s device=%04x bytes=%u base=0x%08x proof=%s",ok ? "owned" : "refused",
+         chip,bytes,base,proof);
+    if (!ok) declined="uma_stolen_unproved";
+    return ok;
+}
 static bool eligible(const struct fb_device *f)
 {
     const char *reason;
@@ -182,7 +236,7 @@ static bool eligible(const struct fb_device *f)
     else if (!transport_reviewed) declined="transport_review_required";
     else {
         const struct pci_func *p=display_driver_owner();
-        if (nv2d_uma(p->device))
+        if (nv2d_uma(p->device) && !nv2d_uma_sized(p->device))
             declined="uma_ownership_unproved";
         else if (!ring_transport_reviewed &&
                  (nv2d_architecture(p->device)>=0x30 || (p->device&0xfff0)==0x00f0 ||
@@ -347,8 +401,10 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *vfs)
     uint16_t chip=nv2d_chipset(&io,display_driver_owner()->device);
     board_port=nv2d_3d_port(read32(NULL,0));   /* round 8: the render3d family's port */
     unsigned arch=nv2d_architecture(chip);
-    if (!arch || nv2d_uma(chip)) { declined="chipset_unproved"; return NULL; }
-    uint32_t vram=nv2d_vram(&io,arch);
+    if (!arch || (nv2d_uma(chip) && !nv2d_uma_sized(chip))) { declined="chipset_unproved"; return NULL; }
+    uint32_t vram=0;
+    if (nv2d_uma(chip)) { if (!uma_owned(chip,&vram)) return NULL; }
+    else vram=nv2d_vram(&io,arch);
     /* Round 9 (design 21.1): the 2D window is the smallest of the VRAM,
      * the BAR1 aperture and the firmware's figure (aperture above), every
      * layout limit below derives from it as xf86-video-nv's from FbMapSize
@@ -458,6 +514,8 @@ static bool heap_split;
 static int heap_parts[3]={-1,-1,-1};
 static gen_t heap_part_generations[3];
 static uint32_t heap_hole_phys, heap_hole_bytes;
+static struct registry_mmio_view heap_front_view;
+static bool heap_front_live;
 volatile uint8_t *nv2d_mesa_heap(uint32_t first, uint32_t bytes)
 {
     if (heap_mapping) return heap_phys==activation_fb.phys+first && heap_bytes==bytes ? heap_mapping : NULL;
@@ -750,6 +808,18 @@ static void desktop_presented(uint32_t generation)
 #else
     nv2d_mesa_maintain();
 #endif
+    /* Notification only: the v3.3 provider queues its console transaction
+     * after the first real desktop frame. Never nest it in start's
+     * presenter or initialize another DRM device on a GL request. */
+    const struct fb_device *f=fbdev_get();
+    if (board_port==NV2D_3D_V33 && engine.active && persisted &&
+        f && f->present && f->generation==generation && eligible(f)) {
+#if __STDC_HOSTED__
+        if (nv2d_mesa_desktop_presented) nv2d_mesa_desktop_presented(generation);
+#else
+        nv2d_mesa_desktop_presented(generation);
+#endif
+    }
     if (NV61 && NV61->desktop_presented) NV61->desktop_presented(generation);
 }
 /* fx-kmod K2 (KM3, KM10.5, section 11). The 2D owner keeps its register and VRAM-tail claims and
@@ -810,7 +880,7 @@ int nv2d_mesa_native_begin(struct nv2d_mesa_view *v)
         !r->owner || strncmp(r->owner,"fbdev",sizeof("fbdev")) || r->start!=activation_fb.phys ||
         r->end!=(uint64_t)activation_fb.phys+activation_fb.size ||
         f->generation!=activation_fb.generation || f->phys!=activation_fb.phys ||
-        p->vendor!=0x10de || p->device!=engine.device || nv2d_architecture(engine.device)>=0x30)
+        p->vendor!=0x10de || nv2d_chipset(&engine.io,p->device)!=engine.device || nv2d_architecture(engine.device)>=0x30)
         return -EBUSY;
     /* Revoke the old 2D tail before allowing INIT_COMPUTE_MEM to map the
      * whole measured aperture. The old fbdev claim is already idle-proven;
@@ -940,6 +1010,7 @@ int nv2d_mesa_native_publish(uint32_t offset, uint32_t bytes)
 }
 int nv2d_mesa_native_reclaim(void)
 {
+    if (heap_front_live) return -EBUSY;
     if (!heap_split || native_grant!=2 || !native_access_valid()) return -EINVAL;
     int h=heap_parts[1];gen_t g=heap_part_generations[1];
     const struct resource *r=registry_get((unsigned)h);
@@ -963,6 +1034,38 @@ int nv2d_mesa_native_reclaim(void)
         registry_quarantine(h,heap_generation);return -EIO;
     }
     return 0;
+}
+static bool native_front_idle(void *ctx)
+{
+    (void)ctx;
+    vmm_revoke_mmio((uint8_t *)heap_window + (heap_hole_phys - heap_phys), heap_hole_bytes);
+    return true; /* caller drained DDX/GL and detached their CPU views */
+}
+int nv2d_mesa_native_cpu_begin(const struct fb_device *f)
+{
+    if (!f || !f->present || !heap_split || native_grant != 2 || !native_access_valid() ||
+        f->phys != heap_hole_phys || f->size != heap_hole_bytes || f->handle < 0 || !f->mapped) return -EINVAL;
+    if (heap_front_live) return registry_mmio_view_valid(&heap_front_view) &&
+        heap_front_view.parent == f->handle && heap_front_view.parent_generation == f->generation ? 0 : -EIO;
+    int e = registry_mmio_view_open(f->handle, f->generation, heap_hole_phys,
+        heap_hole_phys + heap_hole_bytes, &heap_front_view);
+    if (e) return e;
+    heap_front_live = true;
+    /* fbdev and this view select the same applied framebuffer cache type.
+     * The VMM's alias oracle rejects any incompatible existing alias. */
+    if (!vmm_replace_framebuffer((uint8_t *)heap_window + (heap_hole_phys - heap_phys),
+        heap_hole_bytes, heap_hole_phys, heap_hole_bytes)) {
+        (void)nv2d_mesa_native_cpu_end();
+        return -EIO;
+    }
+    return 0;
+}
+int nv2d_mesa_native_cpu_end(void)
+{
+    if (!heap_front_live) return 0;
+    int e = registry_mmio_view_close(&heap_front_view, native_front_idle, NULL);
+    if (!e) { heap_front_live = false; memset(&heap_front_view, 0, sizeof(heap_front_view)); }
+    return e;
 }
 extern void nv2d_mesa_module_release(void);
 static int mesa_idle(void)
@@ -1000,6 +1103,23 @@ void nv2d_module_exit(void)
     register_capacity=tail_capacity=heap_window_bytes=0;
     nv2d_mesa_module_release();
 }
+/* fx-nvops round A6 (docs/design/f7-family-nvidia-nv30.md section 33):
+ * Stand by, outside the presenter (display.c power_suspend_kept and the
+ * stop path). The NV30/NV40 KMS port's retained cycle when its accelerator
+ * left the DDX (power(false) under the presenter); otherwise the
+ * firmware's state save/restore, exactly what display.c calls for a driver
+ * without this hook (every other nv2d board, the v3.3 port, the stop
+ * path). */
+static int power(const struct fb_device *fb, bool resume)
+{
+    (void)fb;
+    if (board_port == NV2D_3D_NV61 && NV61 && NV61->power) {
+        int e = NV61->power(resume);
+        if (e <= 0) return e;
+    }
+    return biosvm_video_power_state(resume);
+}
+
 const struct display_driver nv2d_driver={
     .render3d=&render_family,
     .modes=&nv2d_native_modes,
@@ -1009,5 +1129,5 @@ const struct display_driver nv2d_driver={
     .start=start,.fallback=fallback,.attempt_begin=attempt_begin,.attempt_end=attempt_end,
     .attempt_failed=attempt_failed,.desktop_presented=desktop_presented,.record=record,.quarantine=quarantine,
     .summary=summary,.snapshot=snapshot,.check_begin=check_begin,.selftest=selftest,.cursor_test=cursor_test,
-    .qualify_3d=qualify_3d,.unbind_ready=unbind_ready
+    .qualify_3d=qualify_3d,.unbind_ready=unbind_ready,.power=power
 };

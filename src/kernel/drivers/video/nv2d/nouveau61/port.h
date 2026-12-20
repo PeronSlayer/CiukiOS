@@ -34,7 +34,14 @@ struct ciuki_nv61_env {
     size_t platform_rom_bytes;
     struct device *pci_device;  /* &pdev->dev of the owner's function */
     struct pci_driver *pci_driver; /* nouveau_drm_init's pci_register_driver */
+    struct list_head pci_peers;
+    u32 saved_config[16];
+    struct { u16 offset, value; } saved_controls[8];
+    unsigned saved_control_count;
+    bool state_saved, pci_d3, pci_failed;
 };
+
+void ciuki_nv61_pci_cleanup(void);
 
 /* The bound module's environment (device.c sets it at bind). */
 extern struct ciuki_nv61_env *ciuki_nv61_env;

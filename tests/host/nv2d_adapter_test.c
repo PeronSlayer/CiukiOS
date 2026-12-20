@@ -2,6 +2,7 @@
  * Includes only Ciuki adaptation glue to exercise the private marker path.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <assert.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <ciuki/kernel.h>
@@ -48,6 +49,7 @@ static unsigned functions=1, claims, maps, file_ops, opens, commits, closes, des
 static struct resource lease, extra[32];
 static const char *offered[32];
 static bool allow_maps;
+static bool front_view_live;
 static unsigned probes;
 static struct vfs filesystem;
 static struct fat_volume volume;
@@ -60,8 +62,37 @@ const struct pci_func *pci_get(unsigned n) { return n<functions ? pci+n : NULL; 
 /* fx-nv30 round 9: the registry's BAR sizes (core/registry.c pci_size_bars);
  * BAR1 is the framebuffer aperture (0: not sized). */
 static uint32_t bar1_bytes;
+/* fx-gpunv A3: pci[1] is the nForce host bridge 0:0.1 when present */
+static uint32_t bridge_bar_bytes;
 uint32_t pci_bar_bytes(const struct pci_func *f,unsigned bar)
-{ assert(f==pci);return bar==1 ? bar1_bytes : 0; }
+{ assert(f==pci || f==pci+1);return f==pci ? (bar==1 ? bar1_bytes : 0) : (bar==0 ? bridge_bar_bytes : 0); }
+static uint32_t bridge_value, bridge_reads, bridge_offset;
+static int bridge_error;
+int nv2d_host_bridge_read(unsigned offset,uint32_t *value)
+{ bridge_reads++;bridge_offset=offset;*value=bridge_error ? UINT32_MAX : bridge_value;return bridge_error; }
+/* fx-gpunv review r1 finding 1: the shared stolen-memory answer
+ * (linuxdrm/stolen_kernel.c, linked unchanged) reads the BAR flags as
+ * __pci_read_base leaves them (registry.h PCI_RES_*): memory or I/O from
+ * the value, 64-bit from its type bits, unset or disabled from the test. */
+static uint32_t bridge_bar_extra_flags;
+uint32_t pci_bar_flags(const struct pci_func *f,unsigned bar)
+{
+    if (!pci_bar_bytes(f,bar)) return 0;
+    uint32_t v=f->bar[bar];
+    if (v&1) return PCI_RES_IO;
+    return PCI_RES_MEM|((v&6)==4 ? PCI_RES_MEM_64 : 0)|(f==pci+1 ? bridge_bar_extra_flags : 0);
+}
+/* The memory manager's answer (pmm.c pmm_is_reserved): a page lent to the
+ * OS inside the IGP's interval is the "pmm_owned" refusal. */
+static uint32_t pmm_lent_page=UINT32_MAX;
+static unsigned reserved_questions;
+bool pmm_is_reserved(uint32_t phys) { reserved_questions++;return phys!=pmm_lent_page; }
+void kpreempt_point(void) { }
+void display_test_stolen_reset(void);
+static bool cached_alias;
+static uint32_t alias_base, alias_bytes;
+bool vmm_cache_alias_ok(uint32_t phys,uint32_t bytes,uint32_t flags)
+{ assert(flags==(PTE_PCD|PTE_PWT));alias_base=phys;alias_bytes=bytes;return !cached_alias; }
 bool registry_valid(int h,gen_t gen)
 {
     const struct resource *r=h>=0 ? registry_get((unsigned)h) : NULL;
@@ -94,6 +125,7 @@ int registry_quarantine(int h,gen_t gen)
 { assert(h>0 && h<=32 && gen==extra[h-1].generation);extra[h-1].state=RS_QUARANTINED;return 0; }
 int registry_quiesce(int h,gen_t gen,registry_idle_proof_fn proof)
 {
+    if (front_view_live && h==heap_front_view.parent) return -EBUSY;
     assert(h>0 && h<=32 && gen==extra[h-1].generation && extra[h-1].state==RS_ACTIVE && proof);
     quiesces++;extra[h-1].state=RS_QUIESCING;
     if (!proof(h,gen)) { extra[h-1].state=RS_QUARANTINED;return -EFAULT; }
@@ -127,6 +159,17 @@ int registry_mmio_partition(int h,gen_t gen,uint32_t first,uint32_t end,int piec
     }
     return 0;
 }
+int registry_mmio_view_open(int h,gen_t gen,uint32_t first,uint32_t end,struct registry_mmio_view *out)
+{
+    const struct resource *r=registry_get((unsigned)h);
+    if(front_view_live || !r || r->state!=RS_ACTIVE || r->generation!=gen || first<r->start || end>r->end)return -EBUSY;
+    *out=(struct registry_mmio_view){.slot=1,.generation=1,.parent=h,.parent_generation=gen,.start=first,.end=end};
+    front_view_live=true;return 0;
+}
+bool registry_mmio_view_valid(const struct registry_mmio_view *v)
+{ return front_view_live && registry_valid(v->parent,v->parent_generation); }
+int registry_mmio_view_close(const struct registry_mmio_view *v,registry_mmio_view_proof_fn proof,void *ctx)
+{ assert(front_view_live && v->slot==1 && proof(ctx));front_view_live=false;return 0; }
 int registry_mmio_join(const int pieces[3],const gen_t generations[3],int *handle,gen_t *generation)
 {
     int first=pieces[0];assert(first>0);
@@ -161,6 +204,8 @@ void *vmm_reserve_mmio(uint32_t n)
 }
 void *vmm_replace_mmio(void *w,uint32_t n,uint32_t p,uint32_t b)
 { assert(n>=b && p);maps++;return w; }
+void *vmm_replace_framebuffer(void *w,uint32_t n,uint32_t p,uint32_t b)
+{ return vmm_replace_mmio(w,n,p,b); }
 const struct fb_device *fbdev_get(void) { return &fb; }
 bool fbdev_firmware_ready(void) {
     const struct resource *r=fb.handle>=0 ? registry_get((unsigned)fb.handle) : NULL;
@@ -179,7 +224,12 @@ int fbdev_accel_diagnostic(struct vfs *v,uint64_t d,bool (*c)(void *),void *ctx,
 void framebuffer_write_drain(void) { }
 uint64_t ktime_cycles(void) { return 0; }
 int udelay(uint32_t us) { (void)us;return 0; }
-void klog(const char *fmt,...) { (void)fmt; }
+static char last_klog[256];   /* fx-gpunv A3: the last uma= record */
+void klog(const char *fmt,...)
+{
+    if (!strstr(fmt,"uma=")) return;
+    va_list a;va_start(a,fmt);vsnprintf(last_klog,sizeof(last_klog),fmt,a);va_end(a);
+}
 int vfs_table_init(struct vfs *v,struct vfs_table *t,unsigned drive)
 { assert(v==&filesystem && t==marker_table && drive==2);file_ops++;return init_error; }
 void vfs_table_destroy(struct vfs_table *t) { assert(t==marker_table);destroys++; }
@@ -215,7 +265,7 @@ int vfs_close(struct vfs_table *t,int fd)
 static void baseline(void)
 {
     memset(&g_boot,0,sizeof(g_boot)); memset(&engine,0,sizeof(engine)); memset(&m,0,sizeof(m));
-    memset(extra,0,sizeof(extra));
+    memset(extra,0,sizeof(extra));display_test_stolen_reset();   /* a fresh boot: no stolen-memory claim */
     memset(offered,0,sizeof(offered));heap_split=false;heap_hole_phys=heap_hole_bytes=0;
     for (unsigned i=0;i<3;i++) heap_parts[i]=-1;
     register_claim=tail_claim=-1;registers=tail_mapping=NULL;register_window=tail_window=NULL;
@@ -290,10 +340,14 @@ static void policy_and_records(void)
     for (unsigned i=0;i<ARRAY_SIZE(approved);i++) {
         pci[0].device=approved[i];assert(eligible(&fb));
     }
-    const uint16_t uma[]={0x00a0,0x01a0,0x01f0,0x0240,0x0242,0x03d0,0x03d5,0x0531,0x053e};
-    for (unsigned i=0;i<ARRAY_SIZE(uma);i++) {
-        pci[0].device=uma[i];assert(!eligible(&fb) && !strcmp(declined,"uma_ownership_unproved"));
+    /* fx-gpunv A3: the sized IGPs are eligible, their memory is proved at
+     * activation (uma below); the Aladdin TNT2 has no proof */
+    const uint16_t uma_sized[]={0x01a0,0x01f0,0x0240,0x0242,0x03d0,0x03d5,0x0531,0x053e};
+    for (unsigned i=0;i<ARRAY_SIZE(uma_sized);i++) {
+        pci[0].device=uma_sized[i];assert(eligible(&fb));
     }
+    pci[0].device=0x00a0;assert(!eligible(&fb) && !strcmp(declined,"uma_ownership_unproved"));
+    pci[0].device=0x0250;
     g_boot.flags=CBI_F_SAFE_MODE;assert(!eligible(&fb) && !strcmp(declined,"safe_mode"));
     g_boot.flags=0;strcpy(g_boot.options,"accel=0");
     assert(!eligible(&fb) && !strcmp(declined,"boot_disabled"));
@@ -357,6 +411,114 @@ static void activation(uint16_t id)
     display_driver_info(&info);
     assert(info.ready && info.cpu_ready);
     assert(!engine.ops.stop(&engine));
+}
+/* fx-gpunv A3 (lead decision D4 A3): an IGP binds only when its memory,
+ * sized as the original drivers size it, is the device's stolen memory;
+ * fx-gpunv review r1 finding 1: that answer is the shared rule
+ * (display_stolen_memory, linuxdrm/stolen_kernel.c linked unchanged): the
+ * E820 top-of-memory rule, every managed page reserved in the PMM, no
+ * cached kernel alias, no assigned PCI memory BAR, and the range claimed in
+ * the resource registry for the boot. Every other case refuses the bind
+ * with one record naming the shared reason. */
+static void uma_map(bool reserved)
+{
+    g_boot.e820_count=4;
+    g_boot.e820[0]=(struct ciuki_e820){.base=0x100000,.length=0x1fef0000,.type=CBI_E820_RAM};
+    g_boot.e820[1]=(struct ciuki_e820){.base=0x1fff0000,.length=0x8000,.type=3};
+    g_boot.e820[2]=(struct ciuki_e820){.base=0x1fff8000,.length=0x8000,.type=4};
+    g_boot.e820[3]=reserved ? (struct ciuki_e820){.base=0x20000000,.length=8u<<20,.type=2}
+                            : (struct ciuki_e820){.base=0xfec00000,.length=0x1400000,.type=2};
+}
+static void uma_device(uint16_t id,bool reserved)
+{
+    device_baseline(id);allow_maps=true;exists=false;file_size=0;
+    functions=2;pci[1]=(struct pci_func){.vendor=0x10de,.device=0x01eb,.bus=0,.dev=0,.fn=1,.class_code=5};
+    bridge_value=id==0x01a0 ? 7u<<6 : 7u<<4;   /* 8 MiB */
+    bridge_reads=bridge_offset=0;bridge_error=0;bridge_bar_bytes=0;bridge_bar_extra_flags=0;cached_alias=false;
+    alias_base=alias_bytes=0;pmm_lent_page=UINT32_MAX;reserved_questions=0;
+    last_klog[0]=0;uma_map(reserved);
+    assert(!attempt_begin(&filesystem));
+}
+static void uma_refused(const char *proof)
+{
+    assert(!start(&fb,&filesystem) && !engine.active && !strcmp(declined,"uma_stolen_unproved"));
+    assert(strstr(last_klog,"[accel] driver=nv2d uma=refused") && strstr(last_klog,proof));
+    assert(!attempt_end(&filesystem));
+}
+/* The registry's "stolen-memory" claims over [start, end). */
+static unsigned stolen_claims(uint32_t start,uint32_t end)
+{
+    unsigned n=0;
+    for (unsigned i=0;i<32;i++)
+        if (extra[i].state!=RS_RELEASED && extra[i].owner && !strcmp(extra[i].owner,"stolen-memory")) {
+            assert(extra[i].type==RES_MMIO && extra[i].start==start && extra[i].end==end);
+            n++;
+        }
+    return n;
+}
+static void uma(uint16_t id)
+{
+    for (int reserved=0;reserved<2;reserved++) {
+        uma_device(id,reserved);
+        const struct accel_ops *ops=start(&fb,&filesystem);
+        assert(ops==&engine.ops && engine.active && !engine.quarantined && active_vram==(8u<<20));
+        assert(strstr(last_klog,"uma=owned") && strstr(last_klog,"bytes=8388608 base=0x20000000") &&
+               strstr(last_klog,reserved ? "proof=e820_reserved" : "proof=top_of_memory"));
+        assert(alias_base==0x20000000u && alias_bytes==(8u<<20) && reserved_questions==(8u<<20)/4096u);
+        if (id==0x01a0 || id==0x01f0) assert(bridge_reads==1 && bridge_offset==(id==0x01a0 ? 0x7cu : 0x84u));
+        else assert(!bridge_reads);
+        /* The boot's claim: a CardBus window (or any other claim) inside it
+         * is refused; the owner's stop keeps it, its next start reuses it. */
+        assert(stolen_claims(0x20000000u,0x20800000u)==1);
+        assert(registry_claim(RES_MMIO,0x20400000u,0x20401000u,"pccard",false)==-EBUSY);
+        assert(!attempt_end(&filesystem) && !ops->stop(ops->ctx));
+        assert(stolen_claims(0x20000000u,0x20800000u)==1);
+        assert(!attempt_begin(&filesystem) && start(&fb,&filesystem)==&engine.ops);
+        assert(strstr(last_klog,"uma=owned") && stolen_claims(0x20000000u,0x20800000u)==1);
+        assert(!attempt_end(&filesystem) && !engine.ops.stop(&engine));
+    }
+    if (id==0x01a0 || id==0x01f0) {
+        uma_device(id,false);functions=1;uma_refused("proof=uma_bridge_absent");
+        uma_device(id,false);bridge_error=-ENODEV;uma_refused("proof=uma_bridge_absent");
+    } else {
+        uma_device(id,false);m.regs[0x10020c/4]=0;uma_refused("proof=uma_size_unread");
+    }
+    /* The derivation's refusals (no shared question asked) */
+    uma_device(id,false);g_boot.e820[2].length=0x7000;uma_refused("proof=uma_top_unaligned");
+    assert(!reserved_questions && !stolen_claims(0,0));
+    uma_device(id,false);g_boot.e820_count=0;uma_refused("proof=uma_map_absent");
+    /* The shared answer's refusals, nothing claimed */
+    uma_device(id,false);g_boot.e820[3]=(struct ciuki_e820){.base=0x20400000,.length=0x1000,.type=5};
+    uma_refused("proof=e820_firmware");
+    assert(!stolen_claims(0,0));
+    uma_device(id,false);pmm_lent_page=0x20400000u;uma_refused("proof=pmm_owned");
+    uma_device(id,false);cached_alias=true;uma_refused("proof=cached_alias");
+    uma_device(id,false);pci[1].bar[0]=0x20400000;bridge_bar_bytes=0x1000;uma_refused("proof=pci_bar");
+    assert(!stolen_claims(0,0));
+    uma_device(id,false);pci[1].bar[0]=0x20400001;bridge_bar_bytes=0x100;   /* an I/O BAR: no memory */
+    assert(start(&fb,&filesystem)==&engine.ops && !attempt_end(&filesystem) && !engine.ops.stop(&engine));
+    uma_device(id,false);pci[1].bar[0]=0x20400000;bridge_bar_bytes=0x1000;bridge_bar_extra_flags=PCI_RES_UNSET;
+    assert(start(&fb,&filesystem)==&engine.ops && !attempt_end(&filesystem) && !engine.ops.stop(&engine));
+    /* A live claim inside the range before the bind (a CardBus window the
+     * PC Card port placed first): "claimed", and the window stays. */
+    uma_device(id,false);
+    int window=registry_claim(RES_MMIO,0x20400000u,0x20401000u,"pccard",false);
+    assert(window>0);
+    uma_refused("proof=claimed");
+    assert(!stolen_claims(0,0) && extra[window-1].state==RS_CLAIMED);
+    /* Another range of the same boot already claimed: "other_range_claimed" */
+    uma_device(id,false);
+    const char *why=NULL;
+    assert(!display_stolen_memory(0x20000000u,4u<<20,&why) && !strcmp(why,"top_of_memory"));
+    uma_refused("proof=other_range_claimed");
+    assert(stolen_claims(0x20000000u,0x20400000u)==1);
+    bridge_bar_bytes=0;bridge_bar_extra_flags=0;cached_alias=false;pmm_lent_page=UINT32_MAX;functions=1;
+    display_test_stolen_reset();
+    printf("nv2d adapter UMA %04x: binds on the E820 top-of-memory hole and on a reserved entry (8 MiB at 512 MiB) "
+           "through the shared stolen-memory answer, which claims the range for the boot (a window inside "
+           "refused, the stop keeps it, the restart reuses it); refuses with one record: bridge/size unread, "
+           "unaligned top, no map, e820_firmware, pmm_owned, cached_alias, pci_bar, claimed, other_range_claimed "
+           "(I/O and unset BARs ignored) PASS\n",id);
 }
 /* fx-nv30 round 6 (the DOS hand-off adopted by the v3.3 port; design
  * f7-family-nvidia-nv30.md 18.1-18.2): both ports lend the engines with
@@ -471,6 +633,16 @@ static void native_handoff(bool consume)
         assert(frame==hole && extra[frame-1].generation!=hole_gen);
         fb.phys=heap_hole_phys;fb.size=heap_hole_bytes;fb.handle=frame;fb.generation=extra[frame-1].generation;
         assert(!registry_activate(frame,fb.generation));fb.present=true;
+        fb.mapped=(uint8_t *)heap_window+(heap_hole_phys-heap_phys);
+        assert(!nv2d_mesa_native_cpu_begin(&fb) && heap_front_live && front_view_live);
+        assert(!nv2d_mesa_native_cpu_begin(&fb)); /* one retained view, same generation */
+        struct fb_device stale=fb;stale.generation++;
+        assert(nv2d_mesa_native_cpu_begin(&stale)==-EIO);
+        assert(nv2d_mesa_native_reclaim()==-EBUSY);
+        assert(registry_quiesce(frame,fb.generation,framebuffer_idle_fixture)==-EBUSY);
+        unsigned old_revokes=revokes;
+        assert(!nv2d_mesa_native_cpu_end() && !heap_front_live && !front_view_live && revokes==old_revokes+1);
+        assert(!nv2d_mesa_native_cpu_end());
         assert(nv2d_mesa_native_reclaim()==-EIO); /* live fbdev alias cannot be borrowed */
         fb.present=false;assert(!registry_quiesce(frame,fb.generation,framebuffer_idle_fixture));
     }
@@ -613,15 +785,47 @@ static void module_lifecycle(void)
     assert(register_claim<0 && tail_claim<0 && window_releases==4 && kfam_enters==kfam_leaves);
     puts("nv2d adapter: NVIDIA.CKM stub nomination, bind, start, query, stop, exit (pinned claims and windows), reload PASS");
 }
+/* fx-nvops round A6 (design 33.1): the driver's power op outside the
+ * presenter. The 6.1 port's answer stands when it ran the cycle (0) or
+ * refused it (-errno, display.c's stop path); its 1 (not its cycle: no DDX
+ * left, another board, the stop path) gives the firmware's state
+ * save/restore, as display.c calls it for a driver without the op. */
+static int nv61_power_answer, nv61_power_calls, firmware_power_calls;
+static bool nv61_power_resume;
+int nv2d_nv61_power(bool resume) { nv61_power_calls++; nv61_power_resume=resume; return nv61_power_answer; }
+int biosvm_video_power_state(bool restore) { firmware_power_calls++; return restore ? 7 : 5; }
+static void power_op(void)
+{
+    struct fb_device fb={0};
+    assert(nv2d_driver.power);
+    int saved_port=board_port;
+    board_port=NV2D_3D_V33;   /* an NV04-NV2x board: the firmware's, the 6.1 port not asked */
+    nv61_power_answer=0;
+    assert(nv2d_driver.power(&fb,false)==5 && firmware_power_calls==1 && !nv61_power_calls);
+    firmware_power_calls=0;
+    board_port=NV2D_3D_NV61;
+    assert(nv2d_driver.power(&fb,false)==0 && nv61_power_calls==1 && !nv61_power_resume && !firmware_power_calls);
+    nv61_power_answer=-EBUSY;
+    assert(nv2d_driver.power(&fb,true)==-EBUSY && nv61_power_calls==2 && nv61_power_resume && !firmware_power_calls);
+    nv61_power_answer=-EIO;
+    assert(nv2d_driver.power(&fb,true)==-EIO && !firmware_power_calls);
+    nv61_power_answer=1;
+    assert(nv2d_driver.power(&fb,false)==5 && nv2d_driver.power(&fb,true)==7 && firmware_power_calls==2 &&
+           nv61_power_calls==5);
+    board_port=saved_port;
+    puts("nv2d power op: the 6.1 port's cycle or refusal stands, otherwise the firmware's state save/restore PASS");
+}
 int main(void)
 {
     kfam_load(&ckm_module,metas,1,NULL,0);
+    power_op();
     selection();policy_and_records();
     const uint16_t devices[]={0x0250,0x0322,0x0040,0x00f1,0x0091,0x01d1,0x0291,0x0391,0x02e0};
     for (unsigned i=0;i<ARRAY_SIZE(devices);i++) {
         activation(devices[i]);activation_refusals(devices[i]);
     }
     larger_than_bar(0x0040);larger_than_bar(0x0091);larger_than_bar(0x0291);larger_than_bar(0x0322);
+    uma(0x01a0);uma(0x01f0);uma(0x0240);uma(0x03d0);uma(0x0531);   /* fx-gpunv A3 */
     lend_and_heap(0x0250);   /* NV25: the Linux v3.3 port */
     lend_and_heap(0x0040);   /* NV40: the Linux 6.1.100 port */
     native_handoff(false);native_handoff(true);

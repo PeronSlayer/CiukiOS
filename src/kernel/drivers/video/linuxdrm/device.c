@@ -24,6 +24,7 @@
 #include <drm/drm_auth.h>
 #include <drm/drm_ioctl.h>
 #include <drm/drm_print.h>
+#include <drm/drm_vblank.h>
 #include "drm_internal.h"
 
 int ldrm_init_drm_drv(void);   /* module_init(drm_core_init), drm_drv.c */
@@ -248,11 +249,11 @@ struct drm_device *linuxdrm_drm_device(const struct linuxdrm_device *dev) { retu
 const struct linuxdrm_owner *linuxdrm_owner_of(const struct linuxdrm_device *dev) { return dev ? &dev->owner : NULL; }
 int linuxdrm_quarantined(const struct linuxdrm_device *dev) { return dev ? dev->quarantined : 0; }
 
-int linuxdrm_device_hold(struct linuxdrm_device *dev)
+static int device_hold(struct linuxdrm_device *dev, unsigned views)
 {
     if (!dev || dev != ldrm.bound) return -EINVAL;
     unsigned long flags = ldrm_irq_save();
-    int ret = dev->owner_lost || dev->quarantined ? -EIO : dev->held || dev->views || ldrm.frame ||
+    int ret = dev->owner_lost || dev->quarantined ? -EIO : dev->held || dev->views != views || ldrm.frame ||
         ldrm.owner_operation || ldrm.running_deferred ? -EBUSY : 0;
     if (!ret) {
         dev->held = 1; /* close the fault gate before revoking installed PTEs */
@@ -262,6 +263,9 @@ int linuxdrm_device_hold(struct linuxdrm_device *dev)
     ldrm_irq_restore(flags);
     return ret;
 }
+int linuxdrm_device_hold(struct linuxdrm_device *dev) { return device_hold(dev, 0); }
+/* fx-nvops round A6 (linuxdrm.h): the owner's own pinned views stay. */
+int linuxdrm_device_hold_views(struct linuxdrm_device *dev, unsigned views) { return device_hold(dev, views); }
 int linuxdrm_device_release(struct linuxdrm_device *dev)
 {
     if (!dev || dev != ldrm.bound) return -EINVAL;
@@ -483,8 +487,73 @@ static void truthful_caps(uint32_t cmd, void *argument, long ret)
         cap->capability == DRM_CAP_SYNCOBJ_TIMELINE) cap->value = 0;
 }
 
+static int ioctl_frame(struct linuxdrm_file *file, uint32_t cmd, void *argument, uint32_t argument_bytes,
+                       linuxdrm_u64 argument_address, const struct linuxdrm_user *user, int restart);
 int linuxdrm_ioctl(struct linuxdrm_file *file, uint32_t cmd, void *argument, uint32_t argument_bytes,
                    linuxdrm_u64 argument_address, const struct linuxdrm_user *user)
+{
+    return ioctl_frame(file, cmd, argument, argument_bytes, argument_address, user, 0);
+}
+
+/* fx-gpunv A9 (linuxdrm.h linuxdrm_wait_vblank). The union is its own user
+ * window: drm_ioctl's copies of the argument land in it; nothing else of a
+ * user is read. */
+static int no_user_read(void *ctx, void *dst, linuxdrm_u64 address, uint32_t bytes)
+{ (void)ctx; (void)dst; (void)address; (void)bytes; return -EFAULT; }
+static int no_user_write(void *ctx, linuxdrm_u64 address, const void *src, uint32_t bytes)
+{ (void)ctx; (void)address; (void)src; (void)bytes; return -EFAULT; }
+static const struct linuxdrm_user no_user = {NULL, no_user_read, no_user_write};
+int linuxdrm_wait_vblank(struct linuxdrm_file *file, struct linuxdrm_vblank *w, int restart)
+{
+    if (!file || !w || restart < 0 || restart > 2) return -EINVAL;
+    /* abi.h CIUKI_DRM_WAIT_VBLANK refuses EVENT (EINVAL): the caller has no
+     * readable DRM file, and a routed wait must never queue an event on the
+     * display server's file. FLIP and SIGNAL get upstream's EINVAL. */
+    if (w->type & _DRM_VBLANK_EVENT) return -EINVAL;
+    union drm_wait_vblank u;
+    memset(&u, 0, sizeof(u));
+    u.request.type = (enum drm_vblank_seq_type)w->type;
+    u.request.sequence = w->sequence;
+    /* A render client's file (the lease holder of a module with
+     * DRIVER_RENDER, adapter.c ld_open) is refused WAIT_VBLANK upstream
+     * (drm_ioctl_permit: not DRM_RENDER_ALLOW); its swaps are scheduled by
+     * the display server on its own primary file, as the X server's DRI2
+     * scheduler waits for its clients: the DDX master's file
+     * (linuxdrm_open_display) or the CiukiOS owner's in-kernel client
+     * (linuxdrm_kms_open). Without either, the render file's own answer. */
+    struct linuxdrm_device *dev = file->device;
+    struct drm_file *client = linuxdrm_drm_file(file);
+    int ret;
+    /* The owner's Stand by hold (every route: ioctl_frame refuses a held
+     * device too): a transient refusal (linuxdrm.h). */
+    if (dev->held) return -EAGAIN;
+    if (client && drm_is_render_client(client) && dev->display_file)
+        ret = ioctl_frame(dev->display_file, DRM_IOCTL_WAIT_VBLANK, &u, sizeof(u), (uintptr_t)&u, &no_user, restart);
+    else if (client && drm_is_render_client(client) && dev->kms_client)
+        ret = owner_lost_refusal(dev) ? -EIO : ldrm_kms_wait_vblank(dev, &u, restart);
+    else
+        ret = ioctl_frame(file, DRM_IOCTL_WAIT_VBLANK, &u, sizeof(u), (uintptr_t)&u, &no_user, restart);
+    if (ret == -EINTR && restart == 1) {
+        *w = (struct linuxdrm_vblank){(uint32_t)u.request.type, u.request.sequence, 0, 0};
+        return LINUXDRM_VBLANK_PENDING;
+    }
+    *w = (struct linuxdrm_vblank){(uint32_t)u.reply.type, u.reply.sequence, (uint32_t)u.reply.tval_sec,
+                                  (uint32_t)u.reply.tval_usec};
+    return ret;
+}
+
+int ldrm_wait_restart(const struct wait_queue_head *wq)
+{
+    const struct ldrm_frame *f = ldrm.frame;
+    if (!f || !f->restart || ldrm.in_irq || !f->device || !f->device->drm || !f->device->drm->vblank) return 0;
+    const struct drm_device *drm = f->device->drm;
+    for (unsigned i = 0; i < drm->num_crtcs; i++)
+        if (wq == &drm->vblank[i].queue) return f->restart;
+    return 0;
+}
+
+static int ioctl_frame(struct linuxdrm_file *file, uint32_t cmd, void *argument, uint32_t argument_bytes,
+                       linuxdrm_u64 argument_address, const struct linuxdrm_user *user, int restart)
 {
     struct ldrm_frame f;
     if (!file) return -EINVAL;
@@ -499,6 +568,7 @@ int linuxdrm_ioctl(struct linuxdrm_file *file, uint32_t cmd, void *argument, uin
     if (cmd != DRM_IOCTL_GEM_CLOSE && owner_lost_refusal(dev)) return -EIO;
     int ret = ldrm_enter(&f, dev);
     if (ret) return ret;
+    f.restart = restart;
     if (__builtin_setjmp(f.jmp)) {
         ret = ldrm_unwound(&f);
         dev->reply_cmd = cmd;

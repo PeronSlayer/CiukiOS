@@ -2,6 +2,27 @@
   "schema": 1,
   "basis": "L0 implementer classification against approved D1-D4 and native-layout-contract; exact-line assessment for lead review, not permission to move files. Fingerprints bind text and tags; line numbers are advisory. Multi-target hits require caller review and planner ownership evidence.",
   "files": {
+    "src/kernel/drivers/video/nv2d/mesa_pci.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed NVIDIA DRM command/configuration and desktop lifecycle vocabulary; no installed pathname or folder lookup.", "hits": [
+         ["57d002430e80093129b5d97e5455233f3957768cf4735f7fdad19cae959c3f6a", [29]],
+         ["63d6e4287a9477f493b31239750cdf38ab9259ba942cfb2638cb24634d559b91", [39]],
+         ["f67cdb15ebaf3ace32ebc11321284bee6fb9f7630579534085929231f6e00159", [41]],
+         ["a71ce9d8b3dffa824b6d88274f1a4be6b5dd1de9e7fd5ebfbae97af51e79b211", [43]],
+         ["904265035886c416b79a53d515c6ae53f47eda3491aeb7cd9be2013e1bd3eb36", [55]],
+         ["d70e25d4ca762a2e45bc7fcffebccf0f0d8a6cf626ecdbe2dfbeb971c1a3aabe", [56]]
+       ]}
+    ],
+    "src/kernel/drivers/video/nv2d/nouveau61/hwmon.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-nvops final round: Linux v6.1.100 drivers/hwmon/hwmon.c attribute-template vocabulary (sensor attribute name templates) in the NV61 hwmon class glue; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["925a794c45d1fbd4b461a19912fab3bc0bdb3c7e4c394d41720801729375b586", [11]],
+         ["99667532c96c15be06946664252f037931e62c0a47f4d5cd4a993d7891228b7d", [239]],
+         ["04b158c15a48c7a9eb6b3c194a25a0a7ad239c1fcaada4ff03f0ec32c094bff4", [451]],
+         ["404bb0ca9c7c745501231abe0cdf94b23bc5c9609bfecdddedf66c8fe2cbd96e", [458]],
+         ["60d04348e0c6c082f05b08aff6d1eb37dc4f59f5d75683fa76ed457db16b893b", [473]]
+       ]}
+    ],
     "apps/w32srv/driver_pack.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
@@ -21382,6 +21403,10 @@
     ],
     "scripts/build_image.py": [
       {"action": "move", "folders": ["SYSTEM"],
+       "reason": "Common NVIDIA DDX notices are native installation payloads, following the SYSTEM folder migration with component licenses.", "hits": [
+         ["5bff8661be6e3727443939e747ac927272b7c5610d3d1b13d7465f40dc1e8160", [426]]
+       ]},
+      {"action": "move", "folders": ["SYSTEM"],
        "reason": "Point and Print trust-anchor provenance and notices are native installation payloads; follow the SYSTEM folder migration alongside the existing component licenses.", "hits": [
          ["844474c2c8f02695ff7fd2440cfbac55589eb2187c55b08452a5d8123374bc71", [326]],
          ["7af21aaa98970a1e53e1f43e5346bf485727d0f6681555e0b68205692305d378", [532]],
@@ -31868,6 +31893,7 @@
     "src/kernel/drivers/fbdev.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["a889a8970fb510e14f05bfb68aa6b3b99a42a949287a1133979a92267d1ec241", [3436]],
          ["057366fddc6a96eb789b5b1c72d4bae2774c53b3b4d1d3866da90c54f78f84b1", [2725]],
          ["8e0087e79de2667c2ab528b76dfd110b612d3624a43ddbcbd6b9d993ea77c4e9", [4670]],
          ["c21990aa68e10323400110b6daebb325352225df6b416a4e79516822d2a853ef", [902]],
@@ -32722,6 +32748,10 @@
     ],
     "src/kernel/drivers/video/nv2d/adapter.c": [
       {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed NVIDIA DRM command/configuration and desktop lifecycle vocabulary; no installed pathname or folder lookup.", "hits": [
+         ["af0686c0668a95151816b1903201929ebc9bfec85caedb3179ec3270c221e75d", [758]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["4257b732ff29e81baf38c284fa73b8314f80f7cf13e9cb93b77bcb3019ea2e04", [708]],
          ["ed78dc4bf9f8378f3d563326e2d3bb703423fa3df2e9514775b2479f5d25598a", [550]],
@@ -32745,33 +32775,34 @@
     ],
     "src/kernel/drivers/video/nv2d/mesa/device.c": [
       {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed NVIDIA DRM command/configuration and desktop lifecycle vocabulary; no installed pathname or folder lookup.", "hits": [
+         ["044cac66815d54c63748bd345ad2e3189d847e0c74d56b3eceba09b7fecf53a4", [230]],
+         ["275b28360a84537e2ed28a8278c088eae54109822914e72bea1222706f12e31c", [233]],
+         ["ceae5e9f5cc274dbdb67d254d8ae5fbbeaacc4cd67cf9357b402d90695cb7ab7", [235]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["318a4b9c29be26fff7f9863f922de2fa05fc02d7e88ee8fdd1ecffa956a9fe44", [36]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["267650e1a859ce8214407af089f3e1f643c8caa75d3e0faf9dace93fa11d3fdd", [979]],
-         ["2be6c48caf8e2bb5ed55fc94f3472f7ab21c93af2feda47a9b124533a9168294", [852]],
+         ["2be6c48caf8e2bb5ed55fc94f3472f7ab21c93af2feda47a9b124533a9168294", [971, 1183]],
          ["330f12ba9c2f62acdad9f444ae4d15c70f5387c7dc0a5b7d132df29f68e5d83d", [312]],
          ["42dedff625305d4ece4cdc984a5150d89aba1ba4cf3372cf383da7265113c023", [985]],
          ["5476d99c9d3fbbe9171c3e450570ebccd3555bb5ce87e949cb2a9e6c960270c7", [328]],
          ["5ab3882f123025bd3cc84a4991db30da7b8035d6d79da8b1acbe6e69740e19e1", [223]],
-         ["8e3bd7932457a27933f0e2f26d4971d53babab1391a2a88f053d1bfa45b9ff3d", [851]],
+         ["8e3bd7932457a27933f0e2f26d4971d53babab1391a2a88f053d1bfa45b9ff3d", [970, 1182]],
          ["92ff8993a1d0e7e636f0dce56637a2f0b16ae34ffc611d180025796fa2b84d7c", [330]],
          ["97976f63101cc7fc399a6e83a9ed874391fc9f69a8aa68d288c7faf32d05680d", [224]],
-         ["a52d8c3e546436fda8e9e4da14b0d17a9eeeae4c4e8b64ced0528c8bbffb2595", [858]],
          ["aec94ae0519002c23fa9beec1b815957cf294263a7eefae18b2ab390b121bf1b", [824]],
-         ["bb264f9858b4292c058207fe319fcc93420bf11eb28c5476db6cd61659ab9d14", [833]],
-         ["c4aa3212561495c4da6b4319dace4a0ce200ad69e32b2d9e05e32358b28b56d5", [865]],
+         ["bb264f9858b4292c058207fe319fcc93420bf11eb28c5476db6cd61659ab9d14", [953, 1176]],
+         ["c4aa3212561495c4da6b4319dace4a0ce200ad69e32b2d9e05e32358b28b56d5", [984, 1190]],
          ["d956e8f7bc048f9999dfcd3cdcec0be1f6f99014620c0cfdbb1ae51b81c30183", [221]],
-         ["edc84d6cdcbb5c03b9e3ab79587811540a8abfead5e26227f4b7b613d22d240d", [322]],
-         ["a8d33170e4141251fbe7e71ab65fcf237404ea0c594b9104d02122db42f4f41a", [304]],
-         ["2c48bb6a67d3044becb82ca413b741a1b2cb4bdb509937e957fcecc84fe9b0fd", [324]],
          ["4a610a4ba043a7fd9e080bd3f3b704628d4b3dcef8ecd5c2c5739fe184e3f40c", [918]],
-         ["800ed411e8420302c4d97ba4a7174fd7cffc77d4ee201c39dece117a022dcdde", [928]],
+         ["800ed411e8420302c4d97ba4a7174fd7cffc77d4ee201c39dece117a022dcdde", [1047, 1251]],
          ["952c3dadb217af2998e7ab772b008022f1acd887b546495b55fa522c15b8128b", [930]],
-         ["d8ef5fece20e7ab66b7b1a2cde3c5dd1526564e3b24fe802cabe5331f40d83fe", [938]],
-         ["d06b8a6e87451500597e063992d782a41959228dff0683257b4f90a1fc8d20ee", [943]],
+         ["d8ef5fece20e7ab66b7b1a2cde3c5dd1526564e3b24fe802cabe5331f40d83fe", [1057, 1262]],
          ["409a868c847b811980786778e344c3f627b01d1e7de6452c977529d517a4dc6f", [953]],
          ["cca9c1b1417b3e656f1d11c9a8ae59c598654545072edda54f2d2db5205276d6", [958]],
          ["b5611e20435f7de083c448a8bdaafbb67d73e4363d3785b8bee56037243f7986", [961]],
@@ -32780,8 +32811,22 @@
          ["36e20d350d450a85a7a9c7556174b1fbc5f21c88937596f104e80c4957be8fa2", [965]],
          ["f426f52b7762254ce80272802461bc3b142e23b1ef34e1a57f788518f4c2c227", [966]],
          ["e35a3358ac8bacab2620dabbc435fafea8b9e4ad5f8447450dff469d956a2346", [971]],
-         ["6fe6c732f39f4ffe20946abb05730dbafb131603cb3a740f14a8c6ace471bb47", [924]],
-         ["3b8f1e6fa4c72a7755629381d9ae4f96335d2d17bb9a07d0e4800250060556ed", [984]]
+         ["6fe6c732f39f4ffe20946abb05730dbafb131603cb3a740f14a8c6ace471bb47", [1043, 1247]],
+         ["3b8f1e6fa4c72a7755629381d9ae4f96335d2d17bb9a07d0e4800250060556ed", [1103, 1236]],
+         ["9e9c2c679eda6948cff73a01b81b7afb7f8a799bb526e58038493c3f19aadb9b", [405]],
+         ["30871ef8ce3cbf3b5980cad9264a7e5d7d7ce624320dc62487c86c6240ed8981", [423]],
+         ["b83f329c7e8b61493bb7a16b6b71d625b91bd8bd271aac5ea4f125ade97669ca", [425]],
+         ["522a1169e7f04e41d5ac9516b5d2a012ab251a393f1cb412cd9f7b0fdcc3265e", [977]],
+         ["739205c8d690e3c2470895b3bd9ccdc3b59c345dde28da7dc32c5be51cd2ddd6", [1062]],
+         ["30e90e4a025b1a4380371c5a1dd6a00fe9d5958dd1ac08e70895c71bc8b0a48a", [1173]],
+         ["4f56445303fc06152778784581e67367132285fd6a049b0233472d95344a17e0", [1188]],
+         ["4e2be8e154e2eb5f5c9118c74110d5c4f65fa2ee85850d8805c36c3263647d50", [1212]],
+         ["f08ca19fbdced2ce01e9cd3d2150e6f41ef7e26c6c87da99d97cc1a744ed8d26", [1220]],
+         ["fdf00946d9eb575ffce28444d405c7d667335785f0fda7e508510ec9001b77e2", [1229]],
+         ["2a59c1fe65c4e16fca91cd75269276eed9164b20055e1633c5f274de2b91818c", [1237]],
+         ["b43c35d9756520ef93f19df5527d45282d9baf998f510ff312370d327376a3bd", [1242]],
+         ["f58b91c6bef89e2e95b84ed9695896ea6dbfa287a55026f9190cbbbf4377b3b8", [1253]],
+         ["1be16e964e639ce109beaf21475f2aab8f63c4f299916c37583ced7cbeff81ee", [1267]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
@@ -32796,7 +32841,9 @@
          ["a47de554dc609958ba410aafb45ec9268af88037d9091ccea99cfab6463050fd", [235]],
          ["8f3e9e714db9f391b2e0c446a297d0c11eb3317768e58522ef1448248626fe1f", [252]],
          ["fcd46567f205db2a7b3a97b3c93d143c080adf2636849592890bcd3d2f4ca250", [256]],
-         ["dd2f9b661ec9df3315b15a3196870b8ea4e2eff7539d42123dee7d2c6e318618", [259]]
+         ["dd2f9b661ec9df3315b15a3196870b8ea4e2eff7539d42123dee7d2c6e318618", [259]],
+         ["e61308b371ebeb464d1405392dd9b7988a9c61bdc7433ca3930b01b97f74468f", [315]],
+         ["e0875112559b0fe74df5ccad991a6d038ab406dbba89772bd603bff1b0379cd1", [316]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
@@ -32819,7 +32866,11 @@
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["28566a10cb980e886f926da0d4156718f164469aac05367f6b7e20235df834d1", [98]],
          ["091635d192e422bbc0107ac4ee984eea462ad40f38cf3ce0d6f007f6f4f49447", [989]],
-         ["1139d33c5079d8a786784b7133fc746f8be40623a265ec9fc6924004012e89a2", [1050]]
+         ["1139d33c5079d8a786784b7133fc746f8be40623a265ec9fc6924004012e89a2", [1050]],
+         ["75b32b05fddceb06a59b6070da4f1e4ceac87603cb3a170363abb76b08675649", [307]],
+         ["637c88ff104868d8609283e487e3267fc69c8e748995a9bd026006cd50b09321", [311]],
+         ["c12d6efc1e8b7fd39283a4035639fb533d3e2ed3e9e1652a9409ebbb685a7ddb", [312]],
+         ["ff2e1edbbb6a49d3cda450d8434bb0c01434b82c5739a0db40a7ef9fbde6be55", [314]]
        ]}
     ],
     "src/kernel/drivers/video/nv2d/nouveau61/excluded_drm.c": [
@@ -32867,21 +32918,59 @@
          ["79da3d627e7fb4b3077690de281360390ca45ecacd1e8ab1d3ba46dd8888c89d", [4]]
        ]}
     ],
+    "src/kernel/drivers/video/nv2d/mesa/display.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed NVIDIA DRM command/configuration and desktop lifecycle vocabulary; no installed pathname or folder lookup.", "hits": [
+         ["ae1d0a7a9f9c173375047c84beec5c94c2e20ef38906e80fbdf7dd3c41211452", [197]]
+       ]}
+    ],
+    "src/kernel/drivers/video/nv2d/mesa_native.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed NVIDIA DRM command/configuration and desktop lifecycle vocabulary; no installed pathname or folder lookup.", "hits": [
+         ["2dc77d1cb6dc37da15756477ccc1fc729f700fdb732b963645dec97e3e27586b", [31]]
+       ]}
+    ],
+    "src/kernel/drivers/video/nv2d/nouveau61/pci.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed NVIDIA DRM command/configuration and desktop lifecycle vocabulary; no installed pathname or folder lookup.", "hits": [
+         ["09ffd82e75011442e90bdf8b65eecbf9827f8fc5320543d78e4d5756d84e8b41", [247]],
+         ["24bb665fd7edc9812aeaa10130e3fa5a512ef4c620eb59525b84984b4928024a", [290]],
+         ["381a8a740b20e5af50e6ef50f3498c0f25e8d16f83f6d80ce9d6c35771cb7947", [315]],
+         ["8e3b527b6d9da09f5c6abc4eaa0fdf0397032a8fd0a56a9b471d42f6133b655e", [225]],
+         ["a29d7b8a8b8c40aa38860a4bd6705bddd33d1da47b961c67390a1aa089deef13", [226]],
+         ["b9e73e2f2da0fd1c970d007ba3b18a2fa9cb58efdf5ca3048126689ec7e53a5c", [307]],
+         ["e0ca63ec846150381741aa05106425c950a1ea4de8f3ad26a7941a6c24e3be69", [224, 233, 246, 289]],
+         ["ea39fe2947565f0aeb71914578b5f9472a616cef91cee5125b55e4a091f7a406", [314]],
+         ["fd7c2745dac938a17ad4cdcc3c05679af020fdcc379d39baf0f3193fa9d1764a", [234]]
+       ]}
+    ],
     "src/kernel/drivers/video/nv2d/nouveau61_platform.c": [
       {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Reviewed NVIDIA DRM command/configuration and desktop lifecycle vocabulary; no installed pathname or folder lookup.", "hits": [
+         ["502d640c1f94daa97a80a294d921f7aeb320dbc91e69083a5d24b09e62400760", [239]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["a9aa9b65a27965945fba10d3203dad0e0260fa03189de903b7e510129b716402", [1137]],
+         ["98a801b9535fbcf78c6050712305675ddc1a6a92a87655651e5405c16bfda460", [1139]],
          ["6791c0070684ed482b9a9fe2559f8ce90e3cbc801f5af4570ef359f92f86c543", [108]],
          ["d24a9f94be7f1cdd50a5f779f85a50b2a61721033ce5eeab91cfa5e5cecd0a4c", [1147]],
          ["d0fdf31d99cd5fc7afb93855fce54341e3436e7bfa499904aa6a17fa52036ce1", [1113]],
          ["a7e40e2b21885e2b284f7559daa23f8d3ad47c5b6309e86d14a2901ffe2140da", [990]],
          ["b044faa8ea7932983f674d55e3c125c6f87226761d84dcc2813fa8a17e171894", [959]],
          ["3b63aef4ed399122b661555c9bf5c787c1adcc39319c52bc627613c9e7b1e4bc", [727]],
-         ["5a4becd4a2f26396732f821d88303a5a0ed1392cf74bdc92812183ea73e6851d", [240]],
-         ["02fddbd056b813caf94dff77e29ede438077e23533b7c395b8337573d40d2b6e", [208]],
          ["f286797b8bec9c3cbec9a65d86a97521e8051dde67d9bffd714ab5fc9f3e3baf", [89]],
          ["5243973a8261e650444545bdfabb34e7702b0e11166f07a5830247013f515fbb", [78]],
          ["870fcb0b967255a3c8f803eec84e28d5c118c025e683a56691645fe513265813", [70]],
-         ["4d92d41305678d5a1f626ea7691bbc84316528d60a7818f434b7c6da6e8ca0d6", [60]]
+         ["4d92d41305678d5a1f626ea7691bbc84316528d60a7818f434b7c6da6e8ca0d6", [60]],
+         ["19c1588da23ae16571c7ccdecfbc693f1f65e6c3c6e4506128c13777776c8725", [216]],
+         ["1546e0f5d90ae8238388df03f3d156c11fa80593a37d202f1c4039668a0ecea0", [1231]],
+         ["7ad2449e2c239a1319caf0d362703f7f97fde76ef0e9542fd09e0ff7e1a402be", [1233]],
+         ["c8104a19bbbadf2138898719af8490571da075641af034a9b61f1ee5df615a0f", [1237]],
+         ["3b77e006344b47e6970a6318ebe962b86469091692098857b513ab637ba1773b", [1238]],
+         ["94ca93595e0422ff992b28a9960f68ecb1d9493ad6fbcff8090a044367dd2145", [1242]],
+         ["3c910cfeff87069d167f8d383686ffe1091e6a6a1491c8a0390546996283c6fb", [1285]],
+         ["0ad6960f92ee34a395c1093cf065a639a0d24fdbd72d1283196fd34ce41cf5ac", [1319]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [

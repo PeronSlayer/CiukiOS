@@ -146,6 +146,13 @@ void ldrm_hang(const char *file, int line)
     unwind(-ETIMEDOUT);
 }
 
+int ldrm_io_fault(const char *reason)
+{
+    quarantine(-EIO, "device_io", 0, reason ? reason : "I/O fault");
+    if (ldrm.frame) unwind(-EIO);
+    return -EIO;
+}
+
 int ldrm_warn(const char *file, int line, const char *what)
 {
     const char *base = file;
@@ -1820,7 +1827,7 @@ unsigned linuxdrm_deferred_references(uint32_t lo,uint32_t hi)
 unsigned linuxdrm_layer_references(uint32_t lo,uint32_t hi)
 {
     return linuxdrm_deferred_references(lo,hi)+linuxdrm_memory_references(lo,hi)+
-        linuxdrm_device_references(lo,hi)+linuxdrm_irq_references(lo,hi);
+        linuxdrm_device_references(lo,hi)+linuxdrm_irq_references(lo,hi)+ldrm_i2c_references(lo,hi);
 }
 
 bool ldrm_callbacks_pending(void)
@@ -1828,14 +1835,14 @@ bool ldrm_callbacks_pending(void)
     lists_ready();
     return !list_empty(&ldrm.timers) || !list_empty(&ldrm.works) || !list_empty(&ldrm.irq_works) ||
         (ldrm.kworkers.next && !list_empty(&ldrm.kworkers)) || ldrm.rcu_first || ldrm.callbacks ||
-        ldrm_memory_callbacks_pending();
+        ldrm_memory_callbacks_pending() || ldrm_i2c_callbacks_pending();
 }
 /* Devices whose final put has not run can retain release/devres callbacks
  * even after unregister. Compare pointers only; never invoke them here. */
 static unsigned device_slots(const struct device *d,uint32_t lo,uint32_t hi)
 {
     unsigned n=ldrm_reference(d,lo,hi)+ldrm_reference(d->init_name,lo,hi)+
-        ldrm_reference(d->driver_data,lo,hi)+ldrm_reference(d->driver,lo,hi)+
+        ldrm_reference(d->driver_data,lo,hi)+ldrm_reference(d->platform_data,lo,hi)+ldrm_reference(d->driver,lo,hi)+
         ldrm_reference((const void *)d->release,lo,hi);
     if(d->devres_ciuki.next) {
         const struct ldrm_devres *r;

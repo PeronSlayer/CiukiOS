@@ -35,7 +35,12 @@
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); exit(1); } } while (0)
 
 static long long allocs;
-static void *p_alloc(void *c, size_t n) { (void)c; void *p = calloc(1, n); if (p) allocs++; return p; }
+static bool fail_next_alloc;
+static void *p_alloc(void *c, size_t n) {
+    (void)c;
+    if (fail_next_alloc) { fail_next_alloc=false; return NULL; }
+    void *p = calloc(1, n); if (p) allocs++; return p;
+}
 static void p_free(void *c, void *p) { (void)c; if (p) allocs--; free(p); }
 static uint64_t clock_ns = 1000000000ull;
 static linuxdrm_u64 p_now(void *c) { (void)c; return clock_ns; }
@@ -377,6 +382,51 @@ static void provider(void)
     dev = NULL;
 }
 
+/* fx-gpunv A9: a render client's WAIT_VBLANK (linuxdrm_wait_vblank) is
+ * answered on the display server's file, as the X server's DRI2 scheduler
+ * waits on its own primary file for its clients (xserver 1.11.0 dri2.c
+ * DRI2SwapBuffers -> the DDX's ScheduleSwap): the DDX master's file first,
+ * else the owner's in-kernel client; alone, the render file's own answer
+ * (drm_ioctl_permit: WAIT_VBLANK is not DRM_RENDER_ALLOW, -EACCES). This
+ * display has no vblank interrupt (drm_vblank_init never ran), so a routed
+ * wait answers drm_wait_vblank_ioctl's -EOPNOTSUPP. */
+static void render_vblank(void)
+{
+    memset(&ciuki_kms_hw, 0, sizeof(ciuki_kms_hw));
+    ciuki_kms_hw.connected = 1;
+    CHECK(!linuxdrm_bind(&ciuki_kms_render_provider, &(struct linuxdrm_owner){ .size = sizeof(struct linuxdrm_owner),
+                                                                                 .name = "0000:01:00.0" }, &dev));
+    struct linuxdrm_file *rf, *f;
+    CHECK(!linuxdrm_open(dev, 10, 1, &rf));
+    struct linuxdrm_vblank w = {_DRM_VBLANK_RELATIVE, 0, 0, 0};
+    CHECK(linuxdrm_wait_vblank(rf, &w, 0) == -EACCES);               /* its own file: not DRM_RENDER_ALLOW */
+    CHECK(!linuxdrm_open_display(dev, 7, &f));
+    w = (struct linuxdrm_vblank){_DRM_VBLANK_RELATIVE, 0, 0, 0};
+    CHECK(linuxdrm_wait_vblank(rf, &w, 1) == -EOPNOTSUPP);           /* the DDX master's file answers */
+    w = (struct linuxdrm_vblank){_DRM_VBLANK_RELATIVE | _DRM_VBLANK_EVENT, 0, 0, 0};
+    CHECK(linuxdrm_wait_vblank(rf, &w, 1) == -EINVAL && linuxdrm_wait_vblank(f, &w, 0) == -EINVAL);  /* abi.h */
+    w = (struct linuxdrm_vblank){_DRM_VBLANK_RELATIVE, 0, 0, 0};
+    CHECK(linuxdrm_wait_vblank(f, &w, 0) == -EOPNOTSUPP);
+    CHECK(!linuxdrm_device_hold(dev));
+    CHECK(linuxdrm_wait_vblank(rf, &w, 1) == -EAGAIN);               /* held: transient, nothing entered (review r1 4) */
+    CHECK(linuxdrm_wait_vblank(rf, &w, 2) == -EAGAIN && linuxdrm_wait_vblank(f, &w, 0) == -EAGAIN);
+    CHECK(!linuxdrm_device_release(dev));
+    CHECK(linuxdrm_wait_vblank(rf, &w, 3) == -EINVAL && linuxdrm_wait_vblank(NULL, &w, 0) == -EINVAL);
+    CHECK(!linuxdrm_close(f));
+    CHECK(linuxdrm_wait_vblank(rf, &w, 0) == -EACCES);
+    struct linuxdrm_kms *k;
+    CHECK(!linuxdrm_kms_open(dev, &k));
+    CHECK(linuxdrm_wait_vblank(rf, &w, 2) == -EOPNOTSUPP);           /* the owner's in-kernel client answers */
+    CHECK(!linuxdrm_close(rf));
+    linuxdrm_kms_close(k);
+    CHECK(stats().warns == 0);
+    CHECK(!linuxdrm_unbind(dev));
+    dev = NULL;
+    printf("WAIT_VBLANK of a render client (DRIVER_RENDER module): -EACCES on its own file, answered on the DDX "
+           "master's file, then on the owner's in-kernel client; EVENT -EINVAL (abi.h); held -EBUSY; restart 3 -EINVAL "
+           "PASS\n");
+}
+
 static void objects(const struct linuxdrm_module *module)
 {
     memset(&ciuki_kms_hw, 0, sizeof(ciuki_kms_hw));
@@ -479,6 +529,11 @@ int main(void)
           strstr(last_log, "[linuxdrm] stolen memory refused module=radeon base=0xc000000 bytes=67108864 "
                            "reason=no_platform_check error=-19"));
     long long base = allocs;
+    CHECK(!linuxdrm_call(ciuki_kms_i2c_test,NULL) && allocs == base);
+    fail_next_alloc=true;
+    CHECK(!linuxdrm_call(ciuki_kms_i2c_oom,NULL) && !fail_next_alloc && allocs == base);
+    CHECK(!linuxdrm_call(ciuki_kms_i2c_test,NULL) && allocs == base);
+    printf("I2C explicit devices: late binding, probe/refusal/devres, detach/rebind, address modes, refs and OOM PASS\n");
     struct linuxdrm_device *d = NULL;
     struct linuxdrm_owner owner = { .size = sizeof(owner), .name = "0000:01:00.0" };
     unsigned enables = ciuki_kms_hw.enables;
@@ -492,6 +547,8 @@ int main(void)
     printf("policy refusals before the probe: PROVIDER without LINUXDRM_SVC_KMS, an unknown policy PASS\n");
     provider();
     long long after_provider = allocs;
+    render_vblank();
+    CHECK(allocs == after_provider);
     objects(&ciuki_kms_objects);
     CHECK(!defaults_logged);
     objects(&ciuki_kms_nopolicy);

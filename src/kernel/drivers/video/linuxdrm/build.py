@@ -83,7 +83,8 @@ KMS_EXTRA = ("drivers/video/hdmi.c", "lib/sort.c", "lib/list_sort.c", "lib/llist
 # layer compiles in place of the vendored file; the vendored files stay
 # byte-identical to the release archive. N8 (lead decision, round 5): an
 # object moved back into TT is bound into the GATT again.
-PATCHES = {"drivers/gpu/drm/ttm/ttm_agp_backend.c": ("0001-ttm-agp-rebind-after-unbind.patch",)}
+PATCHES = {"drivers/gpu/drm/ttm/ttm_agp_backend.c": ("0001-ttm-agp-rebind-after-unbind.patch",),
+           "drivers/gpu/drm/drm_encoder_slave.c": ("0002-encoder-init-unwind.patch",)}
 PATCHED = ROOT / "build/external/linux-drm-6.1.100-ciuki"
 GLUE = ("port.c", "device.c", "excluded.c", "mem.c", "irq.c", "firmware.c", "agp.c", "map.c", "kms.c")
 SEAM = ("linuxdrm_*",)

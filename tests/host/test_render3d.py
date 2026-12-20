@@ -268,6 +268,9 @@ class RenderTests(unittest.TestCase):
             obj=OUT/f'owner_mode_{i}.o'; bridge_objects.append(str(obj))
             subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
                 '-fsanitize='+sanitizer,'-fno-sanitize-recover=undefined','-ffunction-sections','-fdata-sections',
+                # Retain this fixture's instrumented globals: ASan COMDAT
+                # signatures precede objcopy's hardware-namespace localization.
+                *(['-fno-sanitize-address-globals-dead-stripping'] if 'address' in sanitizer else []),
                 # Name the fixture before ASan creates its global/ODR group;
                 # objcopy localization alone leaves a colliding COMDAT name.
                 *['-D'+n+'=owner_mode_'+n for n in ('g_boot','g_current','g_ticks','g_cpu_tsc','g_tsc_per_ms')],

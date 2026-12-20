@@ -61,6 +61,10 @@ uint32_t linuxdrm_ioctl_out(const struct linuxdrm_device *d, uint32_t cmd, uint3
 { (void)d; (void)cmd; (void)bytes; return 0; }
 struct linuxdrm_device *linuxdrm_bound(void) { return (struct linuxdrm_device *)&layer_device; }
 int linuxdrm_poll(struct linuxdrm_device *d) { (void)d; return 0; }
+/* fx-gpunv: adapter.c's CIUKI_DRM_WAIT_VBLANK seam; this owner test never
+ * drives a vblank wait, so a call is a fixture failure. */
+int linuxdrm_wait_vblank(struct linuxdrm_file *f, struct linuxdrm_vblank *w, int restart)
+{ (void)f; (void)w; (void)restart; CHECK(!"unexpected vblank wait"); return -EINVAL; }
 /* fx-gpuplat round 5: the layer's mapping seam (adapter.c's MAP/UNMAP) and
  * the kernel's client-mapping hooks (kernel.c), faked: a two-page TT
  * object at mmap offset 0x10000 of the client's file. */

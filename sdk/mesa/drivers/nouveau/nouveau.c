@@ -22,6 +22,7 @@
  * GL state, texture layout, TNL and command generation stay in Mesa. */
 #include "driver.h"
 #include "dri_platform.h"
+#include <xf86drm.h>
 #include "dri_util.h"
 #include "nouveau_driver.h"
 #include "nouveau_context.h"
@@ -64,6 +65,7 @@ struct device {
      * handles, sizes and the GEM_OPEN references libdrm holds on them. */
     uint32_t local[3],local_size[3];
     unsigned local_opens[3];
+    int vblank; /* fx-gpunv A9: 0 not asked yet, 1 the kernel counts vblanks, -1 it does not */
 };
 struct context {
     struct device *device;
@@ -490,15 +492,52 @@ static int finish(void *opaque) {
     struct context *c=opaque;if(!c || !make_current(c)) return -EINVAL;
     _mesa_Finish();return c->device->cost.error;
 }
+/* fx-gpunv A9: swap control. Upstream the DRI2 swap interval is the X
+ * server's: DRI2SwapInterval stores it and DRI2SwapBuffers (xserver
+ * 1.11.0 hw/xfree86/dri2/dri2.c 845-887) schedules the swap at
+ * last_swap_target + swap_interval, re-based on the CRTC's current MSC,
+ * through the DDX's drmWaitVBlank (xf86-video-nouveau 1.0.1
+ * nouveau_dri2.c nouveau_dri2_schedule_swap). Here the kernel performs
+ * the DRI2 copy (CM_NOUVEAU_SWAP), so the client waits before it with
+ * Mesa 7.11.2's own driWaitForVBlank (common/vblank.c 369-437: deadline =
+ * last vblank + interval, the same arithmetic) on DRM_IOCTL_WAIT_VBLANK
+ * of the Linux 3.3 port (drm_irq.c drm_wait_vblank). Linux 3.3 nouveau
+ * installs its interrupt at load (nouveau_irq.c 117 drm_irq_install,
+ * nouveau_display.c 320 drm_vblank_init). */
+/* Linux 3.3 nouveau has no IRQ_NR GETPARAM; the DDX learns it from its
+ * first drmWaitVBlank (nouveau_dri2.c nouveau_dri2_schedule_swap "first
+ * get vblank counter failed", then the swap blits unsynchronised), which
+ * drm_wait_vblank answers -EINVAL without an installed interrupt
+ * (drm_irq.c 1160) and the CiukiOS owner -EOPNOTSUPP without a vblank
+ * path. The same RELATIVE 0 query decides here, once per DRI screen; a
+ * transient refusal is asked again. */
+static unsigned vblank_irq(struct device *d) {
+    if(!d->vblank) {
+        drmVBlank vbl={0}; vbl.request.type=DRM_VBLANK_RELATIVE;
+        int e=d->display.wait_vblank && !d->display.read_only ? drmWaitVBlank(d->screen.fd,&vbl) : -ENOTSUP;
+        if(!e) d->vblank=1;
+        else if(e==-ENOTSUP || e==-EINVAL || e==-ENODEV || e==-EBUSY) d->vblank=-1;
+    }
+    return d->vblank>0;
+}
+static int wait_swap(void *opaque) {
+    struct context *c=opaque;
+    return c ? cm_dri_wait_swap(&c->device->platform,&c->drawable) : -EINVAL;
+}
+static int swap_interval(void *opaque,int interval) {
+    struct context *c=opaque;
+    return c ? cm_dri_swap_interval(&c->device->platform,&c->drawable,vblank_irq(c->device),interval) : -EINVAL;
+}
 static int swap(void *opaque) {
     struct context *c=opaque;if(!c || !make_current(c)) return -EINVAL;
     _mesa_Flush(); /* Mesa 7.11.2 src/glx/dri2_glx.c dri2SwapBuffers: glFlush, then the server swap */
     struct device *d=c->device;
     if(d->cost.error) return d->cost.error;
     flush_front(&c->drawable,c);
+    int waited=cm_dri_wait_swap(&d->platform,&c->drawable);   /* fx-gpunv A9: no-op at interval 0 */
     struct cm_nouveau_bo_range plane={CM_NOUVEAU_NAME_BACK,0,0,0};
     int e=call(d,CM_NOUVEAU_SWAP,&plane,sizeof(plane));
-    return e?fatal(d,e):d->cost.error;
+    return e?fatal(d,e):waited?waited:d->cost.error;
 }
 static void cost(void *opaque,struct cm_cost *out) {
     struct context *c=opaque;*out=c->device->cost;
@@ -535,6 +574,7 @@ static int bootstrap(const struct cm_display *s) {
  * the kernel to recreate them (cm_device_follow keeps the original lease). */
 const struct cm_driver cm_nouveau_driver={CM_NOUVEAU_DRIVER_ID,create,destroy,make_current,swap,finish,cost,
     cm_nouveau_wire_control,share,CM_NOUVEAU_RANGE_BYTES,0,.bootstrap=bootstrap,
+    .swap_interval=swap_interval,.wait_swap=wait_swap, /* fx-gpunv A9 */
     .window_present=1 /* fx-gpuhist round 24: the kernel's nv2d/mesa_owner.c present_window */,
     /* fx-drmrender: a capability device asks for a render client; the
      * kernel's nv2d/mesa_owner.c (Linux 3.3 nouveau, one borrowed client)

@@ -35,6 +35,10 @@ struct ldrm_frame {
     int saved_running_deferred, saved_running_irq_work;
     void (*operation_end)(void *, int);
     void *operation_ctx;
+    /* fx-gpunv A9 (linuxdrm_wait_vblank): 1 or 2 while this frame runs a
+     * WGL client's DRM_IOCTL_WAIT_VBLANK whose caller sleeps outside the
+     * service reservation (ldrm_wait_restart). 0 for every other frame. */
+    int restart;
 };
 
 struct linuxdrm_device {
@@ -71,6 +75,11 @@ int ldrm_kms_bind(struct linuxdrm_device *);
 int ldrm_kms_ioctl_refused(const struct linuxdrm_device *, uint32_t cmd, const void *argument);
 void ldrm_kms_unbind(struct linuxdrm_device *);
 void ldrm_kms_hotplug(struct drm_device *, uint32_t connector_id);
+/* fx-gpunv A9 (kms.c): drm_wait_vblank_ioctl on the in-kernel display
+ * client's file, in one frame with the given restart mode
+ * (linuxdrm_wait_vblank); -ENODEV without that client. */
+union drm_wait_vblank;
+int ldrm_kms_wait_vblank(struct linuxdrm_device *, union drm_wait_vblank *, int restart);
 
 struct linuxdrm_file {
     struct linuxdrm_device *device;
@@ -130,6 +139,8 @@ void ldrm_leave(struct ldrm_frame *);
 void ldrm_leave_quiet(struct ldrm_frame *);
 bool ldrm_callbacks_pending(void);
 bool ldrm_memory_callbacks_pending(void);
+unsigned ldrm_i2c_references(uint32_t lo, uint32_t hi);
+bool ldrm_i2c_callbacks_pending(void);
 int ldrm_unwound(struct ldrm_frame *);
 void ldrm_set_window(const struct linuxdrm_user *, uintptr_t arg_user, void *arg_kernel, uint32_t arg_bytes);
 int ldrm_set_pid(uint32_t pid);

@@ -28,7 +28,41 @@ def driver_sources():
     wrappers = {'nv_driver.c': 'native_driver.c', 'drmmode_display.c': 'native_drmmode.c'}
     return [DDX / 'ciuki' / wrappers[n] if n in wrappers else
             checked_dri2() if n == 'nouveau_dri2.c' else
-            checked_nv04_exa() if n == 'nv04_exa.c' else DDX / 'src' / n for n in UPSTREAM]
+            checked_nv04_exa() if n == 'nv04_exa.c' else
+            checked_nv10_exa() if n == 'nv10_exa.c' else
+            checked_nv30_exa() if n == 'nv30_exa.c' else DDX / 'src' / n for n in UPSTREAM]
+
+def checked_nv10_exa():
+    """G4: preserve the zero border of a nonrepeating Render picture."""
+    source = (DDX / 'src/nv10_exa.c').read_text()
+    needle = ('\tformat = NV10_3D_TEX_FORMAT_WRAP_T_CLAMP_TO_EDGE |\n'
+              '\t\t NV10_3D_TEX_FORMAT_WRAP_S_CLAMP_TO_EDGE |')
+    if source.count(needle) != 1:
+        raise SystemExit('nouveau Celsius RepeatNone context changed')
+    checked = source.replace(needle,
+        '\tformat = (pict->repeat ?\n'
+        '\t\t (NV10_3D_TEX_FORMAT_WRAP_T_CLAMP_TO_EDGE |\n'
+        '\t\t  NV10_3D_TEX_FORMAT_WRAP_S_CLAMP_TO_EDGE) :\n'
+        '\t\t (NV10_3D_TEX_FORMAT_WRAP_T_CLAMP_TO_BORDER |\n'
+        '\t\t  NV10_3D_TEX_FORMAT_WRAP_S_CLAMP_TO_BORDER)) |')
+    output = ROOT / 'build/external/xf86-video-nouveau-1.0.1/nv10_exa.c'
+    if not output.is_file() or output.read_text() != checked:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(checked)
+    return output
+
+def checked_nv30_exa():
+    """G3: RepeatNone samples the driver's zero border, rather than an edge."""
+    source = (DDX / 'src/nv30_exa.c').read_text()
+    needle = '\tcard_repeat = 3; /* repeatNone */'
+    if source.count(needle) != 1:
+        raise SystemExit('nouveau NV30 RepeatNone context changed')
+    checked = source.replace(needle, '\tcard_repeat = 4; /* repeatNone: CLAMP_TO_BORDER */')
+    output = ROOT / 'build/external/xf86-video-nouveau-1.0.1/nv30_exa.c'
+    if not output.is_file() or output.read_text() != checked:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(checked)
+    return output
 
 def checked_nv04_exa():
     """G2: defined unsigned planemask extension, including bpp == 32."""

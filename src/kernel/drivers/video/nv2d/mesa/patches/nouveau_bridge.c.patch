@@ -1,0 +1,11 @@
+--- a/drivers/gpu/drm/nouveau/nouveau_state.c
++++ b/drivers/gpu/drm/nouveau/nouveau_state.c
+@@ -1204,7 +1204,7 @@
+ 		getparam->value = dev->pci_vendor;
+ 		break;
+ 	case NOUVEAU_GETPARAM_PCI_DEVICE:
+-		getparam->value = dev->pci_device;
++		getparam->value = dev->pdev->device;
+ 		break;
+ 	case NOUVEAU_GETPARAM_BUS_TYPE:
+ 		if (drm_pci_device_is_agp(dev))

@@ -614,3 +614,340 @@ backend or 3D qualification in its record hook. RIVA128 remains
 `R3D_NOT_IMPLEMENTED` with no backend. There is no synchronous 3D job or cached
 mode evidence to move/recheck. The existing software-3D refusal test remains
 regression evidence. See [the complete family audit](../validation/f7-bgqual.md).
+
+## fx-nvops admission boundary
+
+The current v3.3 port/PM completion at the top of this document supersedes
+the historical software-only paragraphs. It does not complete the separate
+requirement for the whole X.Org accelerated DDX as the operational 2D owner.
+The present v3.3 native provider owns scanout and borrowed nouveau_vieux
+rendering, while `nv2d/ddx/drm_linux.c` only transports nv61 devices/files.
+Those versioned KMS records cannot be shared by casting. The missing v3.3
+trusted display-file transport and DDX/front/DRI2/DOS/PM lifetime work, UMA
+ownership, and recovery after a hang are explicit remaining implementation
+obligations in [fx-nvops validation](../validation/fx-nvops.md).
+
+## fx-nvops continuation: trusted display files
+
+The original v3.3 authentication unit now builds whole alongside its KMS
+core (93 compile units, 142 original source pins). A private typed
+display-file transport runs the existing complete nouveau 1.0.1 DDX and
+libdrm 2.4.110 ABI16 path without sharing any NV61 Linux record. Host
+composition covers actual KMS, EXA solid/copy, authenticated DRI2 name
+import/swap, VT transitions and balanced teardown on all ten older chips,
+also under synthetic bridge identities. Checked mappings retain GEM/pin/
+TTM backing, and live files block native modes, PM and unload. Source
+patches fix GET_MAGIC allocation failure and SETCRTC temporary-mode
+allocation/cleanup; original bytes remain pinned.
+
+This does not replace the production native provider's CPU 2D: the DDX
+front still needs reconciliation with its existing retained BO publication,
+GL borrow, DOS and PM transactions. UMA and same-mode hang recovery remain
+open. See the continuation in [the validation record](../validation/fx-nvops.md).
+
+## fx-nvops continuation: operational DDX front and retained lifetime
+
+The native provider now runs the same complete nouveau 1.0.1 DDX through
+the retained v3.3 DRM device. `mesa_platform.c` selects the original DDX
+Probe/PreInit/ScreenInit and EXA fill/copy/sync; it no longer constructs a
+competing private scanout for this provider. `mesa/display.c` obtains the
+front from the actual original KMS CRTC/framebuffer/BO graph, checks its
+master/heap/pin ownership and hardware scanout address, and gives GL a
+server-owned reference to that same BO. Window presents check the front's
+actual byte extent. Admission compares the exact original channel set,
+including the DDX channel, after the disposable GL context leaves.
+
+Persistent DDX TTM views detach with GEM references and pins retained before
+front publication or sleep. A registry view delegates only the new fbdev
+front into the retained heap VA; it closes before parent claim retirement.
+All DDX map addresses must be reproduced before callbacks resume. GL
+borrowers exclude CRTC/framebuffer replacement, flips, master withdrawal,
+sleep and teardown. The existing presenter/device reservation covers DDX,
+GL, DOS mode-provider return, IRQ, retained PCI PM and module handback.
+The original saved display is restored only after DDX files/maps have left.
+
+Programming sources remain Linux v3.3 `drm_crtc.c`, `nouveau_display.c`,
+`nv04_display.c`, `nouveau_drv.c` and the complete 1.0.1 DDX, with private
+libdrm 2.4.110's ABI16 path and Mesa 7.11.2 nouveau_vieux. No donor byte,
+source inventory or public ABI changes. Host composition exercises both
+16/32-bit Mesa rendering and repeated PCI/AGP retained-PM cycles on all ten
+discrete chip models. The actual native display/fbdev and concurrency
+fixtures cover delegated front publication and DOS/console return using
+modeled upstream callbacks; they are separate from the complete DRM/DDX
+GPU composition. Exact results are in `build/codex/nvops-report.md`.
+
+This supersedes the production CPU-2D/borrowed-GL/PM integration hold in the
+previous section. UMA backing ownership, same-mode hang recovery, forced
+DDX options/WFB/rotated shadows and NV61 platform-service reconciliation
+remain whole-family admission obligations.
+
+The subsequent cursor continuation removes HWCursor=false and exposes the
+original DDX KMS image/colour/move/show path through native accel_ops. Native
+bitmap/colour conversion is shared with the NV61 platform in the private
+`nv2d/ddx_cursor.h`; original upload/programming stays in the full drivers.
+Shared-server cursor registration supports the original ScreenInit ordering
+before vtSema, while runtime callbacks retain VT checks. See the latest
+cursor section of [nouveau-ddx-port.md](nouveau-ddx-port.md).
+
+Startup boundary: the DDX is the active 2D owner after the native provider
+is adopted. Ordinary boot acceleration still starts the classic adapter
+until a native mode/console transaction selects that provider
+(`adapter.c:start/desktop_presented`, `mesa_platform.c:prepare`). Automatic
+DDX console adoption before any GL request is not wired for this older
+personality and remains part of whole-family A1 admission.
+
+## fx-nvops continuation: automatic boot console adoption
+
+The first completed classic desktop frame now queues a bounded idle task
+that runs the existing display console adoption transaction. It requires
+the same bound module, native provider and framebuffer generation when it
+executes, and holds the display binding while the existing global DRM
+reservation serializes adoption. Notification itself never revokes fbdev.
+A busy refusal may retry on a later frame; a real transaction result is
+remembered for its resulting generation. Worker allocation refusal leaves
+the classic desktop available. Module stop/unload refuses a live worker;
+its finished task is reaped only after it becomes a zombie.
+
+This supersedes only the unwired automatic-start boundary above. The
+attempted DDX rotation integration exposed the movable-BO CPU-view gap
+described in [nouveau-ddx-port.md](nouveau-ddx-port.md). UMA ownership, same-mode
+hang recovery and the remaining native multihead/vblank/page-flip services
+still prevent whole-family admission. No public SDK or syscall ABI changes.
+
+## fx-nvops continuation: movable display mappings
+
+Native display mappings now follow original GEM mmap lifetime: retained
+references and stable virtual addresses, with original TTM placement and
+eviction still active. The native owner maps arbitrary pinned RAM pages
+and live VRAM heap pages with their existing cache attributes. The adapter
+refreshes the mappings before returning from serialized driver operations,
+and revokes/restores them for publication and retained PM. Extra native
+placement pins are removed; original KMS/channel pins are preserved.
+Temporary original TTM kmaps reserve the BO before touching its LRU state.
+
+The complete original DDX/server/DRM composition exercises explicit
+VRAM/GART moves on noncontiguous pages, stable shared CPU stores, rotation,
+unrotation and subsequent retained PM/2D reuse. The front may repin at a
+different physical VRAM offset; fresh native publication reads the actual
+original CRTC/BO graph. Reference, cursor, DRI2, VT and teardown checks
+remain mandatory. See the latest [DDX contract](nouveau-ddx-port.md) and
+[validation](../validation/fx-nvops.md) for precise evidence and limits.
+UMA ownership, same-mode recovery, native multiple/different scanout
+publication and vblank/page-flip scheduling remain admission work.
+
+## fx-gpunv: render minor on the v3.3 device (2026-12-19)
+
+Lead decision of 2026-12-19 (fx-nvops directive, "Restart and lead
+decisions", item 2): the nv2d backend gets the render-node client that
+fx-drmrender (merge `658c955e5`) gave the Linux v6.1 families, so NV04-NV2x
+open a capability (probe) screen and Direct3D (wined3d) finds a HAL on real
+hardware. Before this, `nv_mesa_drm_driver` had no `open_render`, so drm.c
+answered a render OPEN with `-EOPNOTSUPP` and the probe screen was refused.
+
+Upstream behaviour followed (Linux v6.1.100, vendored in
+`third_party/linux-drm-6.1.100` and `third_party/linux-nouveau-6.1.100`):
+
+- `drm_file.c` `drm_open_helper` on a `DRM_MINOR_RENDER` minor: the file
+  never becomes master and needs no authentication.
+- `drm_ioctl.c` `drm_ioctl_permit` (531-553): `DRM_ROOT_ONLY` needs
+  `CAP_SYS_ADMIN`; `DRM_AUTH` is waived for a render client; `DRM_MASTER`
+  needs the current master (a render file never is); an entry without
+  `DRM_RENDER_ALLOW` is refused with `-EACCES`.
+- `nouveau_drm.c` `nouveau_ioctls[]` (1183-1198): every nouveau ioctl
+  carries `DRM_RENDER_ALLOW` except `SETPARAM`; `drm_ioctl.c`
+  `drm_ioctls[]` 650-652: `GEM_CLOSE` carries it, `GEM_FLINK` and
+  `GEM_OPEN` do not.
+
+Linux v3.3 predates render nodes (they arrived in v3.12), so the v3.3 port
+takes the v6.1 flags:
+
+| Piece | Kind | What it does |
+| --- | --- | --- |
+| `nv2d/mesa/patches/nouveau_channel.c.patch` | derived-copy patch (recorded in `third_party/linux-nouveau-3.3/PATCHES.md`) | adds `DRM_RENDER_ALLOW` to the v3.3 `nouveau_ioctls[]` entries that carry it in v6.1; the v3.3 flags stay, so the primary client keeps its v3.3 checks |
+| `nv2d/mesa/include/ciuki_nouveau_drm.h` | glue header | `DRM_RENDER_ALLOW` = BIT(5) (v6.1.100 `drm_ioctl.h`), `DRM_MINOR_RENDER` = 3 |
+| `nv2d/mesa/device.c` `run_ioctl` | glue | `drm_ioctl_permit` of v6.1.100 for a file of the render minor; the v3.3 check for every other file |
+| `nv2d/mesa/device.c` `nv_mesa_render_open/close/wire/control_ref` | glue | a render file is `ciuki_nv_file_open` (v3.3 `drm_open_helper`: `drm_gem_open`, `nouveau_open`) on the render minor, never master, not authenticated; close proves its channels idle, then `ciuki_nv_file_close` (v3.3 `drm_release`: `nouveau_preclose` frees its channels, `drm_gem_release` its handles) |
+| `nv2d/mesa_owner.c` `open_render` | glue | drm.h `open_render`: the request laid out as for QUERY (no lease object named), the file opened on the owner's retained device inside one presenter section |
+| `nv2d/mesa_platform.c` `native_render_device` | glue | the published native device, under the same conditions as a borrow, without a drawable or the DDX sync |
+
+Ownership rules:
+
+- A render file opens beside the server's files, the display files and a
+  borrowed (lease holder's) client. It never loads, borrows or hands over a
+  device and owns only what it creates. It gets no DRI2 buffer, name, swap
+  or present: the private `CM_NOUVEAU_SWAP` and `CM_NOUVEAU_ADMISSION`, and
+  drm.c's present, upload, buffers, vblank and ages kinds, answer `-EACCES`.
+- `BO_WRITE`/`BO_READ` reach the file's own handles only, as a render
+  node's mmap of its own GEM offsets.
+- Its channels and submissions are kept out of the borrowed client's
+  admission evidence (`admission_channel_set`, `render_pushbufs`,
+  `render_reads`), so a probe beside a game cannot satisfy or break the
+  game's provisional check.
+- `nv_mesa_destroy` and `nv_mesa_suspend` answer `-EBUSY` while a render
+  file is open. The owner stop (`nv2d_mesa_owner_stop`) closes the render
+  clients first through `drm_close_excluded`, before the native display
+  pauses, switches mode or ends, so a DOS session, a mode change and the
+  desktop stop close every probe as fx-drmrender does for nouveau61,
+  vmwgfx and radeon.
+- A render file whose channel does not idle at its close (a hang) answers
+  `-EIO`: the file stays retained with the lost device and the service is
+  quarantined, as for the lease holder's client.
+- Process exit reaps the file through drm.c (`drm_reap`).
+
+No ABI, syscall or message number changed: the render token
+(`CIUKI_DRM_RENDER_TOKEN`) and drm.h `open_render` are fx-drmrender's.
+
+**Isolation is at the API level only (review r1, Medium 2; upstream
+behaviour, no CiukiOS mitigation).** The rules above hold for what a render
+file can name: no present, mode set, scanout or master ioctl, no handle to
+another file's buffer (`GEM_FLINK`/`GEM_OPEN` refused, `BO_READ`/`BO_WRITE`
+on the file's own handles, a channel per file as v3.3
+`nouveau_channel_get` checks `chan->file_priv`). They do not hold for what
+the GPU can reach. NV04-NV2x have no per-channel address space: every
+channel's VRAM ctxdma covers `[0, fb_available_size)`
+(`third_party/linux-nouveau-3.3/drivers/gpu/drm/nouveau/nouveau_object.c:829-832`,
+`nouveau_mem.c:436-442`: all of VRAM except RAMIN), so a render client's
+push buffer (M2MF, 2D blits) can read and write the scanout and the lease
+holder's buffers by offset. Linux v6.1.100 is the same: it grants
+`DRM_RENDER_ALLOW` to the nouveau ioctls on pre-NV50 boards
+(`nouveau_drm.c:1183-1198`) and builds the same ctxdma
+(`nouveau_chan.c:414-418`, `NV_DMA_V0_TARGET_VRAM`, `[0, ram_user)`).
+CiukiOS adds no mitigation: the only one possible would be command-stream
+validation of every method that names an offset, which neither Linux nor
+Windows 9x drivers of these boards do. A primary client could already do
+this before the render minor; the render minor only lets a process without
+the lease submit beside the lease holder. The statement that a render file
+"owns only what it creates" is therefore an API-level statement. The same
+holds for the 6.1 port's render minor on NV30/NV40
+(f7-family-nvidia-nv30.md section 34). Accepted by the lead for the beta:
+pending (review r1 report).
+
+The ioctls the NV04-NV2x capability screen issues (Mesa 7.11.2
+`nouveau_screen.c`/`nv04_context.c`/`nv10_context.c`/`nv20_context.c`/
+`nv04_surface.c` on libdrm 2.4.33 `libdrm_nouveau`, vendored in
+`third_party/libdrm-nouveau`), with their Linux v6.1.100 render-node flag:
+
+| Ioctl | Issued by | v6.1.100 flag |
+| --- | --- | --- |
+| `VERSION` | `nouveau_device_open_existing` (`drmGetVersion`; answered by `sdk/mesa/dri_platform.c` from the device record) | `DRM_RENDER_ALLOW` (core table) |
+| `NOUVEAU_GETPARAM` ×5 (VM_VRAM_BASE, FB_SIZE, AGP_SIZE, CHIPSET_ID, HAS_BO_USAGE) | `nouveau_device_open_existing` | `DRM_RENDER_ALLOW` |
+| `NOUVEAU_CHANNEL_ALLOC` | `nouveau_channel_alloc` | `DRM_RENDER_ALLOW` |
+| `NOUVEAU_GEM_INFO` (notifier BO) | `nouveau_bo_wrap` in `nouveau_channel_alloc` | `DRM_RENDER_ALLOW` |
+| `NOUVEAU_GEM_CPU_PREP` / `CPU_FINI` | `nouveau_bo_map` (through `nouveau_bo_wait`) / `nouveau_bo_unmap` | `DRM_RENDER_ALLOW` |
+| `NOUVEAU_GROBJ_ALLOC` (null object 0x0030; 3D, M2MF, SURF2D, ROP, pattern, GDI, swizzled surface, SIFM objects) | `nouveau_channel_alloc`, `nv04/nv10/nv20_context_create`, `nv04_surface_init` | `DRM_RENDER_ALLOW` |
+| `NOUVEAU_NOTIFIEROBJ_ALLOC` | `nv04_surface_init` | `DRM_RENDER_ALLOW` |
+| `NOUVEAU_GEM_NEW` (push buffers, then objects) | `nouveau_bo_kalloc` (from `nouveau_pushbuf_init` and `nouveau_bo_new`) | `DRM_RENDER_ALLOW` |
+| `NOUVEAU_GEM_PUSHBUF` (nr_push 0, then submits) | `nouveau_pushbuf_init_call`, `nouveau_pushbuf_flush` | `DRM_RENDER_ALLOW` |
+| `GEM_CLOSE` | `nouveau_bo_kfree` | `DRM_RENDER_ALLOW` (core table) |
+| `NOUVEAU_GPUOBJ_FREE`, `NOUVEAU_CHANNEL_FREE` | context and channel destruction | `DRM_RENDER_ALLOW` |
+
+Not issued by a capability screen: `NOUVEAU_SETPARAM` (no render flag),
+`GEM_FLINK` and `GEM_OPEN` (`DRM_AUTH` only); a render file gets `-EACCES`
+for all three, as on a Linux render node. Host evidence:
+`tests/host/test_nv2d_render.py` (NV04 and NV20 models) in
+[the validation record](../validation/fx-nvops.md).
+
+## fx-gpunv: vblank, swap interval and UMA ownership (2026-12-19)
+
+Primary sources: Linux v3.3 `drivers/gpu/drm/drm_irq.c` (SHA-256
+`cad86d61dbab1b310ab3a04abbe6b454841610345b9078ca720ba1c73de4b4ac`,
+https://raw.githubusercontent.com/torvalds/linux/v3.3/drivers/gpu/drm/drm_irq.c),
+`drm_fops.c:441-447`, pinned `nouveau_display.c:320` (`drm_vblank_init`),
+`nv04_display.c:182-183,252-262` (CRTC0/1 vblank ISRs on PMC bits 24/25),
+`nouveau_mem.c:218-240`; Mesa 7.11.2 `src/mesa/drivers/dri/common/vblank.c:369-437`
+(`driWaitForVBlank`); xorg-server 1.11.0 `hw/xfree86/dri2/dri2.c:845-887`
+(`DRI2SwapBuffers`, SHA-256
+`8ef14dcc01f99dfce6aa3dc2dd87dcc63aebbdd3cf72f490c819da245a74b200`,
+https://gitlab.freedesktop.org/xorg/xserver/-/raw/xorg-server-1.11.0/hw/xfree86/dri2/dri2.c);
+xf86-video-nouveau 1.0.1 `nouveau_dri2.c:203-212,408-480`, `nv_driver.c:816-842`;
+xf86-video-nv 2.1.17 `nv_setup.c:290-320`; the `WGL_EXT_swap_control`
+specification (default interval 1).
+
+**Vblank core (A9).** The v3.3 port now carries upstream's vblank core
+(`drm_vblank_init/cleanup`, `drm_vblank_count[_and_time]`, `drm_handle_vblank`
+with its 1 ms redundant-interrupt filter, `drm_vblank_get/put`,
+`drm_vblank_pre/post_modeset`, `DRM_IOCTL_MODESET_CTL`, `drm_queue_vblank_event`
+and `DRM_IOCTL_WAIT_VBLANK`) in `nv2d/mesa/kms.c`, in the port's serialized
+context. Recorded differences, none visible to a client: `drm_vblank_offdelay`
+is 0 (Linux's `drm.vblankoffdelay=0`), timestamps are `do_gettimeofday` (v3.3
+nouveau has no `get_vblank_timestamp`), and the arrays hold the two pre-NV50
+CRTCs. A file's queued vblank events are released with their reference at
+close (`drm_fops.c:441-447`). Display-file reads take one wait point first, so
+an interrupt the line has not delivered yet completes its events before the
+nonblocking read, as the interrupt would have.
+
+**Waiting without holding the presenter.** `DRM_WAIT_ON` sleeps with the
+interrupt enabled; the CiukiOS port runs under the presenter section, which
+the desktop also needs. `nv_mesa_wait_vblank` therefore checks once per
+section (poll 1: one wait step, then the internal `NV_MESA_VBLANK_PENDING`
+with the request rewritten to the absolute target and
+`_DRM_VBLANK_NEXTONMISS` cleared, as v6.1's `drm_wait_vblank_ioctl` restart
+does); the owner (`mesa_owner.c` `wait_vblank`) leaves the section, sleeps
+1 ms (`owner.pause`, `task_sleep_ms`) and retries, and a busy presenter is
+retried the same way. The last attempt after 3 s is poll 2 and answers
+v3.3's `-EBUSY` (`DRM_WAIT_ON` 3 * `DRM_HZ`) with the reply filled; that is
+the only `-EBUSY`. Transient conditions answer `-EAGAIN` (review r1, Low 4):
+the device asleep for Stand by, the borrowed client or device not there yet
+(a DDX scan-out or display file without a borrow), and a presenter still
+busy at the 3 s bound. Clients treat `-EAGAIN` as a failure of that frame
+only (Gallium's `vblank_wait`, `dri_platform.c` `drmWaitVBlank`), and
+`-EBUSY` as a broken interrupt that withdraws swap control for the context.
+Render files get `-EACCES` (v6.1 `drm_ioctl_permit`: `WAIT_VBLANK` is not
+`DRM_RENDER_ALLOW`); an owner without `pause` answers `-EOPNOTSUPP`; a hang
+(`-EIO`) quarantines.
+
+**Swap interval.** Upstream the DRI2 swap interval is the X server's: it
+schedules at `last_swap_target + swap_interval`, re-based on the current MSC,
+through the DDX's `drmWaitVBlank`. Here the kernel performs the DRI2 copy
+(`CM_NOUVEAU_SWAP`), so `sdk/mesa/drivers/nouveau/nouveau.c` waits before it
+with Mesa 7.11.2's own `driWaitForVBlank` arithmetic (deadline = last vblank +
+interval) through `cm_dri_wait_swap`. `WGL_EXT_swap_control` is offered only
+after a `RELATIVE 0` probe answers (cached `-1` on `ENOTSUP`, `EINVAL`, `ENODEV`,
+`EBUSY`), so a board without the interrupt keeps unthrottled swaps instead of
+failing them; a wait that times out presents the frame and withdraws the
+extension. The default interval is the WGL specification's 1. On Linux the
+same game under the 1.0.1 DDX's defaults would not be synchronised
+(`GLXVBlank` defaults off); CiukiOS follows the WGL contract the games use.
+
+**DDX options.** `nouveau_ddx_start` no longer overrides `GLXVBlank` and
+`PageFlip` (see nouveau-ddx-port.md): the DDX takes the defaults of an X server
+without an xorg.conf Device section.
+
+**UMA ownership (A3, lead decision D4).** nForce (NV1A, `01a0`) and nForce2
+(NV1F, `01f0`) now bind. Their memory size is read as Linux v3.3 and
+xf86-video-nv read it: host bridge 0:0.1 dword `0x7c` bits 6-10 or `0x84`
+bits 4-10, plus 1 MiB (`nouveau_mem.c:218-240`, `nv_setup.c:290-316`). Linux
+reads only the size and relies on the firmware's reservation; CiukiOS requires
+a proof (`nv2d/engine.c` `nv2d_uma_stolen`). The firmware gives the CPU the
+lower part of the board's DRAM and the IGP the upper part ("The lower
+(TOTALMEM-VIDEOMEM) MB will be given to the CPU, and the upper memory will be
+available to the video hardware only", M. Steil, xbox-linux-devel,
+2005-08-01, https://xbox-linux-devel.narkive.com/BKYFQ4zT/xbox-linux-xbox-nforce-shared-memory-video-base-address),
+so the interval is `[top, top + size)`, `top` being the end of the highest
+DRAM-backed E820 entry (RAM, ACPI, NVS) below 4 GiB. It must start on a MiB,
+end at or below 4 GiB, meet no E820 entry but reserved ones, meet no PCI
+memory BAR, and have no kernel mapping other than uncached
+(`vmm_cache_alias_ok`). `pmm.c` hands out E820 RAM pages only and `vmm.c`'s
+direct map covers RAM pages only, so CiukiOS never allocates or caches it;
+the CPU reaches it only through BAR1, mapped as device memory by the
+existing claims. Every case logs one record,
+`[accel] driver=nv2d uma=owned|refused device= bytes= base= proof=`, and a
+refusal declines the bind (`uma_stolen_unproved`). The Aladdin TNT2 (`00a0`)
+has no size reading in either driver and stays declined
+(`uma_ownership_unproved`). The 2D layout uses the bridge size, clamped to
+256 MiB as `nv_setup.c:319-320`. The informal source above does not name the
+host-bridge register that holds the base; no base register is read, and a map
+that does not show the hole or reserved entry refuses the bind. This
+supersedes "UMA ownership" in the open lists of the earlier continuations
+above; same-mode recovery follows upstream (f7-family-nvidia-nv30.md 32.3)
+and multiple/different scanout publication moves to a common display
+directive after the ISO (lead decision D10, f7-family-nvidia-nv30.md 34.4).
+
+The acceptance rule of this paragraph is superseded by section 34.1 of
+f7-family-nvidia-nv30.md (review r1, High 1): nv2d keeps its own size
+reading and derives only `top`, then asks the shared kernel answer
+`display_stolen_memory` (`linuxdrm/stolen_kernel.c`, gpu-platform-complete.md
+section 29), so the interval is also checked against the memory manager,
+claimed in the resource registry for the boot and refused over a PCI BAR,
+as every other family's stolen memory is. The record's `proof=` now carries
+the shared rule's class or reason.

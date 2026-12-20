@@ -39,6 +39,7 @@ struct ldrm_irq_action {
     unsigned long flags;
     uint32_t mode;               /* LINUXDRM_IRQ_* */
     unsigned int disabled;       /* disable_irq depth */
+    int suspended;               /* fx-nvops A6: suspend_device_irqs (linuxdrm_irq_suspend) */
     int freed;                   /* free_irq ran: never dispatched again */
     int thread_pending, thread_result;
     int detach_pending;          /* the platform refused the detach: retry */
@@ -111,7 +112,7 @@ static void thread_work_fn(struct work_struct *w)
     struct ldrm_irq_action *a = container_of(w, struct ldrm_irq_action, thread_work);
     if (!a->thread_pending) return;
     a->thread_result = 0;
-    if (a->used && !a->freed && !a->disabled && a->device && !a->device->quarantined &&
+    if (a->used && !a->freed && !a->disabled && !a->suspended && a->device && !a->device->quarantined &&
         !a->device->owner_lost && a->thread_fn)
     {
         struct ldrm_callback cb;ldrm_callback_begin(&cb,a->dev_id,(uintptr_t)a->thread_fn);
@@ -150,7 +151,8 @@ static int run_handler(void *arg)
 
 static bool dispatchable(const struct ldrm_irq_action *a, const struct linuxdrm_device *dev)
 {
-    return a->used && a->device == dev && !a->freed && !a->disabled && !dev->quarantined && !dev->owner_lost;
+    return a->used && a->device == dev && !a->freed && !a->disabled && !a->suspended && !dev->quarantined &&
+        !dev->owner_lost;
 }
 
 int linuxdrm_irq(struct linuxdrm_device *dev)
@@ -302,6 +304,39 @@ void ldrm_enable_irq(unsigned int irq)
 /* One CPU: a handler can only be running in the interrupt the caller is
  * itself, so nothing is in flight when thread code calls this. */
 void ldrm_synchronize_irq(unsigned int irq) { (void)irq; WARN_ON(ldrm.in_irq); }
+
+/* fx-nvops round A6 (linuxdrm.h): kernel/irq/pm.c v6.1.100. Linux's
+ * suspend_device_irqs marks every action IRQS_SUSPENDED after the devices'
+ * .suspend and synchronize_irq waits for running handlers; on one CPU no
+ * handler can be running in thread context, and a queued threaded half is
+ * a refusal (-EBUSY, nothing changed) instead of a wait. The caller (a
+ * retained-PM owner) runs it before its function leaves D0, where Linux
+ * runs it after: a handler reaching a D3hot function's registers is a
+ * fault here (nouveau61/port.c), not an all-ones read. resume_device_irqs
+ * runs before the devices' .resume, after their noirq phase. */
+int linuxdrm_irq_suspend(struct linuxdrm_device *dev)
+{
+    if (!ldrm.initialised || !dev || dev != ldrm.bound) return -EINVAL;
+    struct ldrm_irq_action *a = &action;
+    unsigned long flags = ldrm_irq_save();
+    int ret = 0;
+    if (a->used && a->device == dev && !a->freed) {
+        if (a->thread_pending) ret = -EBUSY;
+        else a->suspended = 1;
+    }
+    ldrm_irq_restore(flags);
+    return ret;
+}
+int linuxdrm_irq_resume(struct linuxdrm_device *dev)
+{
+    if (!ldrm.initialised || !dev || dev != ldrm.bound) return -EINVAL;
+    unsigned long flags = ldrm_irq_save();
+    if (action.device == dev) action.suspended = 0;
+    ldrm_irq_restore(flags);
+    return 0;
+}
+int linuxdrm_irq_suspended(const struct linuxdrm_device *dev)
+{ return dev && action.used && action.device == dev && !action.freed && action.suspended; }
 
 /* Unbind: a handler the module left registered is freed with a record; a
  * detach still refused keeps the action (never dispatched) for retry. */

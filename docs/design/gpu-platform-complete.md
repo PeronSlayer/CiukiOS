@@ -3946,6 +3946,59 @@ The protocol behavior was checked against Microsoft's
 [mouse_event reference](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-mouse_event) and
 [SetForegroundWindow rules](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setforegroundwindow).
 
+## NVIDIA native movable-view continuation
+
+The v3.3 NVIDIA personality uses kernel-private `vmm_replace_frames` over
+its own retained MMIO-window reservations. The owner validates every RAM
+frame against its pinned DMA run or every VRAM frame against the live
+registry-backed heap mapping, and supplies those mappings' cache bits.
+The VMM validates the full address/table/frame/cache-alias range before
+replacing PTEs and invalidates each changed virtual page. Refusal preserves
+the old PTEs. This adds neither user-mapping authority nor a RAM limit.
+BO movement stays in the original v3.3 TTM/nouveau; the private serialized
+return boundary refreshes native DDX views, while publication/PM explicitly
+revokes and restores them. See [the DDX continuation](nouveau-ddx-port.md).
+
+## NVIDIA operational continuation: I2C client lifetime
+
+Research checked after `date -Iseconds` on 2026-12-14. Section 23 is now
+an implementation contract for the NVIDIA operational lane. The original
+Linux v6.1 [I2C core](https://raw.githubusercontent.com/torvalds/linux/v6.1/drivers/i2c/i2c-core-base.c)
+(`i2c_match_id`, `i2c_device_probe/remove`, `i2c_new_client_device`,
+`i2c_register_driver/del_driver`, `i2c_del_adapter`) and the
+[managed-resource contract](https://docs.kernel.org/6.1/driver-api/driver-model/devres.html)
+were read online. The pinned v6.1.100 encoder units and
+`drm_encoder_slave.c` remain the exact chip-driver reference.
+
+Implement client/driver binding in the existing serialized LinuxDRM I2C
+service, retaining the registered client's device reference, ID match,
+probe failure, remove and managed-action lifetimes. A failed probe leaves
+an unbound client and releases its managed resources; adapter deletion
+retires clients before the adapter. Driver registration before or after a
+client must work. Duplicate addresses distinguish 7-bit and 10-bit clients.
+Callbacks and retained driver/adapter/client pointers join the existing
+module-reference scanner. Native device initialization and final put own
+client storage, including references surviving unregister. No second bus,
+Linux record cast, successful placeholder probe, or chip-state algorithm
+is introduced. Linux OF/ACPI automatic enumeration and I2C mux topology
+are not provided by this flat, explicitly instantiated GPU bus service.
+
+The three complete original v6.1.100 CH7006/SiI164 encoder units must then
+link in NVIDIA.CKM, with their original module initialization before probe.
+Their original DRM encoder callbacks perform all output programming. The
+v3.3 personality keeps its separate existing I2C implementation.
+
+Allocation audit before enabling the encoder modules: the v6.1.100
+`drm_encoder_slave.c:91-100` failure path frees the client but leaves
+`encoder->bus_priv` dangling after a failed encoder initializer. Clear its
+three slave fields on that failure, as the older personality already does.
+The original CH7006 `get_modes` passes an unchecked mode duplicate to the
+core, `create_resources` ignores TV-property allocation failure, and destroy
+unconditionally destroys an optional scale property. Carry the corresponding
+explicit allocation guards in exact derived-source patches and test each
+allocation failure; retain all pristine release bytes. This changes error
+unwind only, with every successful programming callback still upstream's.
+
 ### fx-radeonops continuation: process GEM mapping retirement
 
 The shared Gallium transport now preserves an exact mapping/callback record
@@ -4087,3 +4140,22 @@ same rule).
   the same test built for i686 with `drivers/pcmcia/kernel_platform.c`
   linked: before the claim the unlisted top-of-memory range is free for
   `pcp_space_busy`, after it the range is busy up to its end.
+
+**fx-gpunv review r1 (2026-12-20): one kernel answer for nouveau too.** The
+kernel answer moved unchanged from `kernel.c` to
+`linuxdrm/stolen_kernel.c` as `display_stolen_memory(base, bytes, &reason)`
+(`ciuki/display_driver.h`, `CKM_EXPORT`); `kernel.c` `ldk_stolen_memory`
+is now a wrapper of it, so the 6.1 layer's platform member is unchanged.
+NVIDIA.CKM's v3.3 owner (`nv2d/adapter.c` `uma_owned`: nForce, nForce2 and
+the C51/C61/C67 IGPs of the 2D donor) used its own acceptance, which had no
+registry claim and no PMM check; it now asks the same function, so every
+family shares the E820 rule, the PMM and cache-alias checks, the `pci_bar`
+refusal and the one boot claim (`other_range_claimed` across families). nv2d
+keeps its size reading (host bridge or PFB) and derives only the base, the
+end of the highest DRAM-backed entry below 4 GiB (`nv2d/engine.c`
+`nv2d_uma_base`). Host evidence: `linuxdrm_kernel_test.c` (the PC Card
+case: on a 512 MiB nForce2 map the allocator's minimum is the proved base,
+the claimed range is busy for `pcp_space_busy` up to its end, a CardBus
+claim inside it is refused) and `nv2d_adapter_test.c` (nouveau's bind
+through the shared answer: one claim, a PC Card claim refused, every
+refusal reason).

@@ -49,6 +49,12 @@ struct cg_family {
      * shared/scanout buffer object and ask the kernel to present it. */
     int (*present)(const struct cm_display *, struct pipe_screen *, struct pipe_context *,
                    struct pipe_resource *color);
+    /* fx-gpunv A9: 1 when the family's kernel module answers
+     * DRM_IOCTL_WAIT_VBLANK (cm_display.wait_vblank, CIUKI_DRM_WAIT_VBLANK)
+     * for its lease: the frontend then offers WGL_EXT_swap_control and
+     * schedules each swap as the DRI2 server and the family's DDX do
+     * (frontend.c swap_wait). 0: no swap control from this module. */
+    int vblank;
 };
 
 extern const struct cg_family *const cg_families[];

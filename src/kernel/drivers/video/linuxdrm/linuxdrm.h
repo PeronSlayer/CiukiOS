@@ -510,6 +510,28 @@ int linuxdrm_events_ready(struct linuxdrm_file *);
  * PRIME and syncobj, which the layer refuses (doc 4.2, section 3). */
 int linuxdrm_ioctl(struct linuxdrm_file *, uint32_t cmd, void *argument, uint32_t argument_bytes,
                    linuxdrm_u64 argument_address, const struct linuxdrm_user *user);
+/* fx-gpunv A9: DRM_IOCTL_WAIT_VBLANK (Linux v6.1.100 drm_vblank.c
+ * drm_wait_vblank_ioctl, DRM_UNLOCKED) for the lease holder's WGL client
+ * (V/drm/drm.h wait_vblank, the four words of abi.h ciuki_drm_wait_vblank),
+ * through drm_ioctl on its file; a render client's wait (refused there by
+ * drm_ioctl_permit) runs on the display server's file as the X server's
+ * DRI2 scheduler waits for its clients: the DDX master's, else the owner's
+ * in-kernel KMS client's. _DRM_VBLANK_EVENT is refused (-EINVAL, abi.h):
+ * no event is queued on a file the client cannot read. The caller holds
+ * the service reservation for this call only and sleeps outside it:
+ * restart 1 makes the vblank wait end after one wait step and one check as
+ * a signalled wait ends (ldrm_wait_restart); upstream's -EINTR then leaves the
+ * absolute request (RELATIVE and NEXTONMISS consumed) in the record and
+ * this call answers LINUXDRM_VBLANK_PENDING, for the restart. restart 2 is
+ * the caller's 3 s bound: upstream's -EBUSY with the reply. fx-gpunv review
+ * r1 finding 4: a device held across its owner's Stand by cycle refuses the
+ * wait for now with -EAGAIN on every route, never -EBUSY (which the client
+ * reads as the expired bound and withdraws its swap control on:
+ * sdk/gallium/frontend.c vblank_wait). 0 (or any other answer) is
+ * upstream's, the record holding the copied-back union (_IOWR). */
+#define LINUXDRM_VBLANK_PENDING 1
+struct linuxdrm_vblank { uint32_t type, sequence, tval_sec, tval_usec; };
+int linuxdrm_wait_vblank(struct linuxdrm_file *, struct linuxdrm_vblank *, int restart);
 /* The bytes of the argument the last linuxdrm_ioctl of cmd wrote back:
  * upstream drm_ioctl's copy_to_user of out_size bytes of its kdata after
  * the handler (also after a handler error), which lands in the transport's
@@ -566,8 +588,25 @@ int linuxdrm_owner_lost(const struct linuxdrm_device *);
  * Success synchronously revokes existing client PTEs through platform.unmap;
  * live mappings without that hook refuse the hold with -EOPNOTSUPP. */
 int linuxdrm_device_hold(struct linuxdrm_device *);
+/* fx-nvops round A6 (retained power management, docs/design/
+ * f7-family-nvidia-nv30.md section 33): the same exclusion for an owner
+ * whose own kernel views (linuxdrm_bo_vmap of objects it keeps pinned)
+ * stay across it. `views` is the count the owner accounts for; any other
+ * live view (a client's, a present's) still refuses with -EBUSY. The owner
+ * proves its views unused and revokes their CPU pages itself. */
+int linuxdrm_device_hold_views(struct linuxdrm_device *, unsigned views);
 int linuxdrm_device_release(struct linuxdrm_device *);
 int linuxdrm_device_held(const struct linuxdrm_device *);
+/* fx-nvops round A6: kernel/irq/pm.c suspend_device_irqs/resume_device_irqs
+ * for the device's one action (flags only, any context, never enters the
+ * module). While suspended the action is neither dispatched (interrupt or
+ * polled) nor its thread run. suspend: 0, -EINVAL for a device that is not
+ * the bound one, -EBUSY while a threaded handler is still queued (Linux's
+ * synchronize_irq would wait for it; nothing is changed), 0 also without a
+ * requested action. resume: 0 (also when not suspended or freed meanwhile). */
+int linuxdrm_irq_suspend(struct linuxdrm_device *);
+int linuxdrm_irq_resume(struct linuxdrm_device *);
+int linuxdrm_irq_suspended(const struct linuxdrm_device *);
 /* Round 3 (doc 4.7): the interrupt callback of the device's line (the
  * platform's chain member calls it with interrupts disabled). Runs the
  * module's handler (request_irq/request_threaded_irq) in an interrupt
@@ -728,6 +767,8 @@ struct linuxdrm_stats {
     uint32_t caching_converted_ciuki, user_releases_ciuki, user_invalidations_ciuki;
     /* fx-gpuhist round 25 (appended): object references held (linuxdrm_bo_hold) */
     uint32_t bo_holds_ciuki;
+    /* Explicit I2C device/driver binding; clients counts registrations. */
+    uint32_t i2c_clients, i2c_probes, i2c_probe_failures;
 };
 #define LINUXDRM_IRQ_NONE      0u      /* no handler requested */
 #define LINUXDRM_IRQ_INTERRUPT 1u      /* attached to the owner's line */

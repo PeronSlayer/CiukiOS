@@ -199,6 +199,17 @@ class NouveauDdxTests(unittest.TestCase):
              '-Wl,--gc-sections','-lm','-o',binary],capture_output=True,text=True)
         run([binary],timeout=60)
 
+    def test_vieux_cursor_errors(self):
+        binary=self.out/'vieux-cursor-errors'
+        run(['clang','-O1','-g','-fsanitize=address,undefined','-fno-sanitize-recover=all',
+             '-Wall','-Wextra','-Werror','-std=c17','-I',ROOT/'src/kernel/include',
+             ROOT/'tests/host/nouveau_drm_vieux_provider_test.c',
+             ROOT/'src/kernel/drivers/video/nv2d/ddx_vieux.c','-o',binary],capture_output=True,text=True)
+        listing=run(['nm','-g','--defined-only',binary],capture_output=True,text=True).stdout
+        names=[line.split()[-1] for line in listing.splitlines() if len(line.split())==3]
+        self.assertEqual(len(names),len(set(names)))
+        run([binary],timeout=60)
+
     def test_linuxdrm_display_sharing(self):
         # Reuse the canonical host build, without its i386 personality/H1
         # runtime. Do not modify its sanitizer policy or scripts. This test's

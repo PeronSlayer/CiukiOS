@@ -50,7 +50,20 @@ int main(void)
         refuse = allocations + fail; assert(!xf86_cursors_init(&screen, 64, 64, flags)); refuse = 0;
         assert(live == held && !cfg->cursor_info && !cfg->cursor_image && !instance.crtc_cursors && !instance.screens[0].cursor);
     }
-    scrn.vtSema = FALSE; assert(!xf86_cursors_init(&screen, 64, 64, flags)); scrn.vtSema = TRUE;
+    /* Registration precedes VT entry in nouveau ScreenInit. Keep the
+     * runtime callbacks blocked even after that registration succeeds. */
+    scrn.vtSema = FALSE;
+    assert(xf86_cursors_init(&screen, 64, 64, flags));
+    unsigned pre_vt_calls = calls;
+    CARD8 pre_vt_image[1024] = {0};
+    cfg->cursor_info->ShowCursor(&scrn);
+    cfg->cursor_info->LoadCursorImage(&scrn, pre_vt_image);
+    cfg->cursor_info->SetCursorPosition(&scrn, 1, 1);
+    xf86_reload_cursors(&screen);
+    assert(calls == pre_vt_calls);
+    scrn.vtSema = TRUE;
+    xf86_cursors_fini(&screen);
+    assert(live == held && !cfg->cursor_info && !cfg->cursor_image && !instance.crtc_cursors);
     assert(!xf86_cursors_init(&screen, 65, 64, flags));
     a->rotation = RR_Rotate_90 | RR_Rotate_0; assert(!xf86_cursors_init(&screen, 64, 64, flags)); a->rotation = RR_Rotate_0;
     assert(xf86_cursors_init(&screen, 64, 64, flags));

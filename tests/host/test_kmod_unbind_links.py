@@ -145,8 +145,14 @@ class UnbindLinks(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='nv04-module-', dir=OUT) as work:
             work = Path(work)
             gen, mods = work / 'kmod-generated', work / 'modules'
+            self.assertIn('drivers/video/nv2d/ddx/build.py',spec['recipes'])
+            ddx = self.bk['module_port_object']('drivers/video/nv2d/ddx/build.py',work/'ddx',
+                server_dir=work,nv61_link=False)
+            needed = {f[-1] for f in nm(ddx,'-u') if f}
+            self.assertFalse(any(n.startswith('nv61_') for n in needed))
+            libraries = ke.library_exports(self.bk['library_specs'](work,None),needed)
             exports = ke.generate(gen, mods / 'exports.tsv', self.bk['CFLAGS'],
-                                  ['-I', str(SRC / 'include')], self.bk['KERNEL_LIBC'])
+                                  ['-I', str(SRC / 'include')], self.bk['KERNEL_LIBC'],libraries=libraries)
             tsv = kb.read_exports_tsv(mods / 'exports.tsv')
             self.assertEqual(exports['exports']['linuxdrm_kernel_agp_bind']['retains'],
                              ('linuxdrm', 'linuxdrm_kernel_agp_unbind'))
@@ -157,7 +163,7 @@ class UnbindLinks(unittest.TestCase):
                                 '-c', str(c), '-o', str(o)], check=True)
                 objects.append(o)
             drm = recipe['combine'](lambda cmd: subprocess.run(cmd, check=True), objects, work / 'nouveau_drm.o')
-            objects = [drm]
+            objects = [drm,ddx]
             for rel in family_sources:
                 c = SRC / rel
                 o = work / ('family_' + c.stem + '.o')
@@ -177,7 +183,8 @@ class UnbindLinks(unittest.TestCase):
                                     exports['exports_version'], exports['layout_version'],
                                     audit=self.bk['module_audit'])
             for n in ('nv2d_rom_copy', 'nv2d_rom_unload_ready', 'nv2d_mesa_fini', 'nv_mesa_create',
-                      'nv2d_native_modes', 'nv_mesa_drawable_acquire', 'nv_mesa_drawable_release', 'nv_mesa_idle'):
+                      'nv2d_native_modes', 'nv_mesa_drawable_acquire', 'nv_mesa_drawable_release', 'nv_mesa_idle',
+                      'nouveau_ddx_start','nouveau_ddx_cursor_image','nv_mesa_display_cpu'):
                 self.assertIn(n, module.globals_before)
             self.assertIn('linuxdrm_kernel_agp_bind', module.imports)
             self.assertIn('linuxdrm_kernel_agp_unbind', module.imports)

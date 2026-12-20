@@ -105,7 +105,12 @@ static void user_clear(struct ciuki_nv_port *p)
 
 void ciuki_nv_leave(void)
 {
-    if (ciuki_nv_current) { ciuki_nv_current->nwindows = 0; user_clear(ciuki_nv_current); }
+    if (ciuki_nv_current) {
+        ciuki_nv_display_refresh(ciuki_nv_current);
+        ciuki_nv_current->nwindows = 0;
+        user_clear(ciuki_nv_current);
+        ciuki_nv_current->display_copy = false;
+    }
 }
 
 void ciuki_nv_user_window(uint64_t base, uint32_t bytes, int writable)
@@ -149,6 +154,7 @@ static int inside(const void *at, unsigned long n, int write)
     struct ciuki_nv_port *p = ciuki_nv_current;
     if (!p || !at) return 0;
     uintptr_t a = (uintptr_t)at;
+    if (p->display_copy && n <= UINTPTR_MAX - a) return 1;
     for (unsigned i = 0; i < p->nwindows; i++) {
         uintptr_t b = (uintptr_t)p->windows[i].base;
         if ((!write || p->windows[i].writable) && a >= b && n <= p->windows[i].bytes &&
@@ -416,12 +422,52 @@ int ciuki_nv_set_pages_caching(struct page **pages, int n, int caching)
     return 0;
 }
 
+struct ciuki_nv_vmap {
+    struct ciuki_nv_vmap *next;
+    void *address;
+    uint32_t count;
+};
 void *ciuki_nv_vmap(struct page **pages, unsigned int n)
 {
-    if (!n) return NULL;
+    struct ciuki_nv_port *p = ciuki_nv_current;
+    if (!p || !pages || !n || n > UINT32_MAX / PAGE_SIZE || p->lost) return NULL;
+    if (p->io->cpu_reserve && p->io->cpu_bind && p->io->cpu_release) {
+        struct ciuki_nv_vmap *v = kzalloc(sizeof(*v), GFP_KERNEL);
+        uint32_t *frames = kmalloc((size_t)n * sizeof(*frames), GFP_KERNEL);
+        if (!v || !frames) { kfree(v); kfree(frames); return NULL; }
+        for (unsigned i = 0; i < n; i++) {
+            if (!pages[i]) { kfree(v); kfree(frames); return NULL; }
+            frames[i] = pages[i]->bus;
+        }
+        v->count = n;
+        v->address = p->io->cpu_reserve(p->io->ctx, n * PAGE_SIZE);
+        int ret = v->address ? p->io->cpu_bind(p->io->ctx, v->address, frames, n, 0) : -ENOMEM;
+        kfree(frames);
+        if (ret) {
+            if (v->address) p->io->cpu_release(p->io->ctx, v->address, n * PAGE_SIZE);
+            kfree(v);
+            return NULL;
+        }
+        v->next = p->vmaps; p->vmaps = v;
+        return v->address;
+    }
+    if (!pages[0]) return NULL;
     for (unsigned int i = 1; i < n; i++)
-        if ((char *)pages[i]->virtual != (char *)pages[0]->virtual + i * PAGE_SIZE) return NULL;
+        if (!pages[i] || (char *)pages[i]->virtual != (char *)pages[0]->virtual + i * PAGE_SIZE) return NULL;
     return pages[0]->virtual;
+}
+void ciuki_nv_vunmap(void *address)
+{
+    struct ciuki_nv_port *p = ciuki_nv_current;
+    if (!p || p->lost) return;
+    for (struct ciuki_nv_vmap **link = &p->vmaps; *link; link = &(*link)->next) {
+        struct ciuki_nv_vmap *v = *link;
+        if (v->address != address) continue;
+        p->io->cpu_release(p->io->ctx, address, v->count * PAGE_SIZE);
+        *link = v->next;
+        kfree(v);
+        return;
+    }
 }
 
 void ciuki_nv_si_meminfo(struct sysinfo *si)
@@ -904,7 +950,7 @@ int drm_get_pci_dev(struct pci_dev *pdev, const struct pci_device_id *ent, struc
     if (!dev) return -ENOMEM;
     dev->pdev = pdev;
     dev->dev = &pdev->dev;
-    dev->pci_device = pdev->device;
+    dev->pci_device = p->cfg.engine_device ? p->cfg.engine_device : pdev->device;
     dev->pci_vendor = pdev->vendor;
     INIT_LIST_HEAD(&dev->filelist);
     INIT_LIST_HEAD(&dev->maplist);
@@ -912,6 +958,7 @@ int drm_get_pci_dev(struct pci_dev *pdev, const struct pci_device_id *ent, struc
     INIT_LIST_HEAD(&dev->mode_config.connector_list);
     INIT_LIST_HEAD(&dev->mode_config.encoder_list);
     INIT_LIST_HEAD(&dev->mode_config.fb_list);
+    INIT_LIST_HEAD(&dev->vblank_event_list); /* fx-gpunv A9: drm_events_release walks it before any vblank init */
     spin_lock_init(&dev->count_lock);
     mutex_init(&dev->struct_mutex);
     dev->driver = driver;

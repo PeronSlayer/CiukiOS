@@ -7,6 +7,9 @@
 #include <ciuki/mtrr.h>
 
 void __attribute__((weak)) framebuffer_write_drain(void) { }
+/* fx-nvops round A6: the firmware's video state save/restore (vm/biosvm.c)
+ * a display driver's power op falls back to; no firmware here. */
+int __attribute__((weak)) biosvm_video_power_state(bool restore) { (void)restore; return -EOPNOTSUPP; }
 void *__attribute__((weak)) vmm_replace_mmio(void *p,uint32_t capacity,uint32_t phys,uint32_t bytes)
 { (void)p;(void)capacity;(void)phys;(void)bytes;return NULL; }
 const struct resource *__attribute__((weak)) registry_get(unsigned handle)

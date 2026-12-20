@@ -37,7 +37,7 @@ static int mapping_release(struct nouveau_ddx_drm *d, struct native_mapping *m)
     int e = 0;
     if (m->mapped) {
         e = linuxdrm_bo_vunmap_checked(m->file->file, &m->view);
-        if (!e) m->mapped = FALSE;
+        if (!e) { m->mapped = FALSE; d->views--; }
     }
     if (!e && m->pin) {
         e = nv61_cpu_release_checked(d->device, m->pin);
@@ -119,7 +119,7 @@ static int ioctl_file(void *ctx, void *file, uint32_t cmd, void *arg, uint32_t b
     /* Fatal engine errors may be ignored by void upstream callbacks. Keep
      * them visible at the native request boundary and retain all backing. */
     if ((e == -5 || e == -110 ||
-         (nr == DRM_COMMAND_BASE + DRM_NOUVEAU_GEM_PUSHBUF && e && e != -4 && e != -11)) &&
+         ((nr == DRM_COMMAND_BASE + DRM_NOUVEAU_GEM_PUSHBUF || cmd == DRM_IOCTL_MODE_CURSOR) && e && e != -4 && e != -11)) &&
         xddx_current && !xddx_current->fault)
         xddx_current->fault = "nouveau_ddx_drm_failure";
     return e;
@@ -139,7 +139,7 @@ static int map_file(void *ctx, void *file, uint64_t offset, size_t bytes, void *
      * cpu_reach also applies the pre-NV50 placement rule below BAR1. */
     int e = nv61_cpu_reach(d->device, f->file, o->handle, &m->pin);
     if (!e) e = linuxdrm_bo_vmap(f->file, o->handle, &m->view);
-    if (!e) m->mapped = TRUE;
+    if (!e) { m->mapped = TRUE; d->views++; }
     if (!e && (!m->view.pixels || bytes > m->view.bytes)) e = -5;
     if (e) {
         if (e == -5 || e == -110) release_failed();

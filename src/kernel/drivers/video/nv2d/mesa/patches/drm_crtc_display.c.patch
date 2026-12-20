@@ -1,0 +1,18 @@
+--- a/drivers/gpu/drm/drm_crtc.c
++++ b/drivers/gpu/drm/drm_crtc.c
+@@ -1917,6 +1917,7 @@
+ 		}
+ 
+ 		mode = drm_mode_create(dev);
++		if (!mode) { ret = -ENOMEM; goto out; }
+ 		drm_crtc_convert_umode(mode, &crtc_req->mode);
+ 		drm_mode_set_crtcinfo(mode, CRTC_INTERLACE_HALVE_V);
+ 	}
+@@ -1985,6 +1986,7 @@
+ 	ret = crtc->funcs->set_config(&set);
+ 
+ out:
++	if (mode) drm_mode_destroy(dev, mode);
+ 	kfree(connector_set);
+ 	mutex_unlock(&dev->mode_config.mutex);
+ 	return ret;

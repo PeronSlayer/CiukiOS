@@ -287,6 +287,10 @@ NOUVEAU61_LINK = True
 # goldens re-pinned) is caught.
 NOUVEAU61_CREDITS = (
     ("Linux nouveau DRM (GeForce FX to 7)", "Linux v6.1.100", "MIT; GPL-2.0"),
+)
+# The complete DDX/private libdrm also serve the retained v3.3 provider.
+# Keep these records with NVIDIA.CKM even when the optional NV61 is absent.
+NOUVEAU_DDX_CREDITS = (
     ("X.Org nouveau DDX", "1.0.1", "MIT/X11"),
     ("libdrm_nouveau (GeForce FX to 7)", "2.4.110", "MIT"),
 )
@@ -295,6 +299,8 @@ NOUVEAU61_NOTICES = {
     "Nouveau61-COPYING.txt": "third_party/linux-nouveau-6.1.100/COPYING",
     "Nouveau61-GPL-2.txt": "third_party/linux-nouveau-6.1.100/LICENSES/preferred/GPL-2.0",
     "Nouveau61-MIT.txt": "third_party/linux-nouveau-6.1.100/LICENSES/preferred/MIT",
+}
+NOUVEAU_DDX_NOTICES = {
     "Nouveau-DDX-NOTICE.txt": "third_party/xf86-video-nouveau-1.0.1/NOTICE.txt",
     "Nouveau-DDX-COPYING.txt": "third_party/xf86-video-nouveau-1.0.1/COPYING",
     "Nouveau-DDX-UPSTREAM.json": "third_party/xf86-video-nouveau-1.0.1/UPSTREAM.json",
@@ -306,13 +312,14 @@ NOUVEAU61_NOTICES = {
 # layer's kernel side outside its library: linuxdrm/adapter.c and kernel.c,
 # klog) besides the layer library's seam and the kernel libc.
 NOUVEAU61_OWNER_KERNEL_IMPORTS = {
+    'display_monitor_acpi_panel_edid', 'power_source_lid', 'power_source_snapshot',
     "crit_begin", "crit_end", "crit_label", "display_driver_owner", "drm_close_excluded", "fbdev_render3d_enter",
     "fbdev_render3d_leave", "klog", "linuxdrm_ciuki_driver", "linuxdrm_ciuki_present_view",
     "linuxdrm_ciuki_present_view_end", "linuxdrm_ciuki_register", "linuxdrm_ciuki_unregister",
     "drm_frame_conversion", "drm_convert_copy",   # fx-gpuhist round 26: the converted copy (drm.h)
     "linuxdrm_kernel_init", "linuxdrm_kernel_owner_hooks", "mtrr_framebuffer_extend", "nv2d_3d_port",
     "nv2d_architecture", "nv2d_mesa_heap_release", "nv2d_mesa_restart", "nv2d_mesa_unlend", "nv2d_mesa_view",
-    "nv2d_nv61_heap", "nv2d_nv61_lend", "nv2d_tail_bytes", "pci_bar_bytes", "registry_activate",
+    "nv2d_nv61_heap", "nv2d_nv61_lend", "nv2d_tail_bytes", "pci_bar_bytes", "pci_count", "pci_get", "registry_activate",
     "registry_claim", "registry_get", "registry_quarantine", "registry_quiesce", "registry_release",
     "render3d_close", "render3d_close_retained", "render3d_device_lost", "render3d_init",
     "vmm_alias_write_combined", "vmm_cache_alias_ok", "vmm_replace_mmio", "vmm_reserve_mmio", "vmm_revoke_mmio",
@@ -329,9 +336,14 @@ NOUVEAU61_OWNER_KERNEL_IMPORTS = {
     "ledger_move", "fbdev_accel_scanout",
     "nouveau_ddx_start", "nouveau_ddx_destroy", "nouveau_ddx_sync",
     "nouveau_ddx_fill", "nouveau_ddx_copy", "nouveau_ddx_drm_ops",
+    "nouveau_ddx_cursor_capable", "nouveau_ddx_cursor_image", "nouveau_ddx_cursor_move", "nouveau_ddx_cursor_show",
     # fx-hlaccel (merged in upd13d): the resident GDI/DirectDraw primary on the NV30/NV40 owner reserves and
     # publishes DDX rows (nv2d/ddx/nouveau_port.c) and drains framebuffer writes before a flip (fbdev.c).
-    "nouveau_ddx_reserve_rows", "nouveau_ddx_resident_rows", "nouveau_ddx_surface", "framebuffer_write_drain"}
+    "nouveau_ddx_reserve_rows", "nouveau_ddx_resident_rows", "nouveau_ddx_surface", "framebuffer_write_drain",
+    # fx-nvops round A6 (nv30 design section 33): Stand by, retained -- LeaveVT/EnterVT
+    # (nv2d/ddx/nouveau_port.c) and the render3d service reservation around
+    # the driver's half of the cycle (core/render3d_transport.c).
+    "nouveau_ddx_leave", "nouveau_ddx_enter", "w32_render3d_locked"}
 # Upstream data the module keeps in .data/.bss at or above the boot-statics
 # limit (tests/host/test_kernel_boot_statics.py): none so far.
 NOUVEAU61_LARGE_STATICS = set()
@@ -777,10 +789,10 @@ MODULES = [
     # without it nv61_absent.c defines the pointer as NULL (nv2d.h), so the
     # module never carries a weak or unexported reference to the port (KM2).
     {"name": "NVIDIA.CKM", "class": "display",
-     "sources": ["drivers/video/nv2d/adapter.c", "drivers/video/nv2d/engine.c", "drivers/video/nv2d/hardware.c", "drivers/video/nv2d/dma_hw.c", "drivers/video/nv2d/rom.c", "drivers/video/nv2d/mesa_owner.c", "drivers/video/nv2d/mesa_platform.c",
+     "sources": ["drivers/video/nv2d/adapter.c", "drivers/video/nv2d/engine.c", "drivers/video/nv2d/hardware.c", "drivers/video/nv2d/dma_hw.c", "drivers/video/nv2d/rom.c", "drivers/video/nv2d/mesa_owner.c", "drivers/video/nv2d/mesa_platform.c", "drivers/video/nv2d/ddx_vieux.c",
                  *([] if NOUVEAU61_LINK else ["drivers/video/nv2d/nv61_absent.c"]), "drivers/video/nv2d/module.c"],
      "prebuilt": ["nouveau_drm", "nouveau61"],
-     "recipes": ["drivers/video/nv2d/ddx/build.py"] if NOUVEAU61_LINK else []},
+     "recipes": ["drivers/video/nv2d/ddx/build.py"]},
     {"name": "SIS.CKM", "class": "display",
      "sources": ["drivers/video/sis/engine.c", "drivers/video/sis/cursor.c", "drivers/video/sis/ddx.c", "drivers/video/sis/register.c", "drivers/video/sis/mesa_drm.c", "drivers/video/sis/mesa_owner.c", "drivers/video/sis/sis3d.c", "drivers/video/sis/sis3d_owner.c", "drivers/video/sis/sis315_3d_verify.c", "drivers/video/sis/sis315_3d_exec.c", "drivers/video/sis/sis315_3d_owner.c", "drivers/video/sis/sis315_3d_gl.c", "drivers/video/sis/module.c"],
      "recipes": ["drivers/video/sis/build.py"]},
@@ -873,7 +885,7 @@ def xddx_server_objects(obj_dir: Path, run_cmd=None) -> list[Path]:
     return objects
 
 
-def ddx_port_objects(recipe_path: str, obj_dir: Path, run_cmd=None) -> tuple[list[Path], str, bool]:
+def ddx_port_objects(recipe_path: str, obj_dir: Path, run_cmd=None, nv61_link: bool | None = None) -> tuple[list[Path], str, bool]:
     """A DDX recipe's own objects (kernel CFLAGS, the recipe's flags at the
     kernel frame limit and its includes, plus one section per function and
     object): (objects, exports wildcard, native profile). A native port's
@@ -884,6 +896,10 @@ def ddx_port_objects(recipe_path: str, obj_dir: Path, run_cmd=None) -> tuple[lis
     family = xddx_family(recipe_path)
     obj_dir.mkdir(parents=True, exist_ok=True)
     files = recipe["sources"]()
+    # The complete DDX serves both DRM generations. Only this native
+    # transport depends on the optional NV61 object; v3.3 uses ddx_vieux.c.
+    if recipe_path == "drivers/video/nv2d/ddx/build.py" and not (NOUVEAU61_LINK if nv61_link is None else nv61_link):
+        files = [c for c in files if c != SRC / "drivers/video/nv2d/ddx/drm_linux.c"]
     native = xddx["uses_server"](files)
     port_objs = []
     for c in (xddx["driver_sources"](files) if native else files):
@@ -894,7 +910,8 @@ def ddx_port_objects(recipe_path: str, obj_dir: Path, run_cmd=None) -> tuple[lis
     return port_objs, recipe["EXPORTS"], native
 
 
-def module_port_object(recipe_path: str, obj_dir: Path, run_cmd=None, server_dir: Path | None = None) -> Path:
+def module_port_object(recipe_path: str, obj_dir: Path, run_cmd=None, server_dir: Path | None = None,
+                       nv61_link: bool | None = None) -> Path:
     """A module's DDX port: its own objects (ddx_port_objects), keeping only
     <family>_port_*, into obj_dir/<family>_ddxport.o. fx-kmod K2: a native
     port no longer links a private copy of the shared X server; it imports the
@@ -904,7 +921,7 @@ def module_port_object(recipe_path: str, obj_dir: Path, run_cmd=None, server_dir
     its own server view in its translation unit and is linked alone."""
     run_cmd = run_cmd or run
     xddx = runpy.run_path(str(XDDX_BUILD))
-    objects, exports, native = ddx_port_objects(recipe_path, obj_dir, run_cmd)
+    objects, exports, native = ddx_port_objects(recipe_path, obj_dir, run_cmd, nv61_link)
     recipe = runpy.run_path(str(SRC / recipe_path))
     imported = xddx["server_globals"](xddx_server_objects(server_dir or obj_dir, run_cmd)) if native else None
     # fx-r300 continuation 18: a recipe's MODULE_IMPORTS are names another
@@ -1114,7 +1131,8 @@ def build_modules(out: Path, obj: Path, ident: dict, kernel_objects=None, work: 
             (descriptors if Path(rel).name == "module.c" else objects).append(rel)
         objects = [compile_unit(SRC / rel, mobj) for rel in objects]
         for recipe_path in spec.get("recipes", ()):      # fx-xddxinteg round 4: the family's DDX port
-            objects.append(module_port_object(recipe_path, mobj, server_dir=obj))
+            objects.append(module_port_object(recipe_path, mobj, server_dir=obj,
+                nv61_link="nouveau61" in (prebuilt or {})))
         for key in spec.get("prebuilt", ()):            # fx-kmod K2: combined DRI1/Linux objects, staged modules
             if prebuilt is None or key not in (prebuilt or {}):
                 if key in ("nouveau61", "i915"):         # behind NOUVEAU61_LINK / I915_LINK
@@ -1510,7 +1528,7 @@ def main(argv: list[str] | None = None) -> int:
                     # fx-voodoo12 round 2: the Voodoo Graphics/Voodoo2 owner and its binding
                     [SRC / "drivers/video/voodoo" / name for name in ("voodoo_hw.c", "voodoo_verify.c", "voodoo_owner.c", "driver.c")] +
                     [SRC / "drivers/video/drm" / name for name in ("drm.c", "dri1_irq.c", "dri1_irq_kernel.c", "shared_map.c")] +
-                    [SRC / "drivers/video/linuxdrm" / name for name in ("adapter.c", "kernel.c", "irq_kernel.c", "firmware_kernel.c", "agp_kernel.c")] +
+                    [SRC / "drivers/video/linuxdrm" / name for name in ("adapter.c", "kernel.c", "irq_kernel.c", "firmware_kernel.c", "agp_kernel.c", "stolen_kernel.c")] +
                     [SRC / "drivers/video/xddx" / name for name in ("services.c", "vga_mode.c", "vgahw.c", "resources.c", "dri1.c")] +
                     [SRC / "drivers/video/s3savage" / name for name in ("register.c", "owner.c", "savage3d.c", "savage3d_owner.c", "mesa_drm.c", "platform.c", "engine_ddx.c")] +
                     [SRC / "drivers/video/radeon2d" / name for name in ("engine.c", "cursor.c", "driver.c", "radeon3d.c", "radeon3d_owner.c", "mesa_owner.c", "mesa_platform.c", "kms_vram.c", "kms_host.c", "kms_front.c", "kms_ddx.c", "kms_worker.c")] +

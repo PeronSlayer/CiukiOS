@@ -37,6 +37,8 @@
 static struct {
     unsigned controls, refs, ioctl_refs, replies, vblank_waits, ages, addin_probes;
     uint64_t copied, replied, data_read, data_written;
+    void (*before_vblank)(void);   /* fx-gpunv A9: runs as a WAIT_VBLANK reaches drm.c */
+    void (*after_vblank)(void);    /* fx-gpunv review r1: runs as drm.c answers the WAIT_VBLANK */
 } drm_model;
 static int drm_model_read(void *ctx, void *dst, uint32_t address, uint32_t bytes)
 {
@@ -116,8 +118,10 @@ static int drm_model_dispatch(struct render3d_service *s, uint32_t pid, struct c
         struct ciuki_drm_wait_vblank w;
         if (a->bytes != sizeof(w) || !data) return -22;
         memcpy(&w, data, sizeof(w));
+        if (drm_model.before_vblank) drm_model.before_vblank();
         /* The service/lease generation pair is drm_wait_vblank's own check here. */
         int e = drm_wait_vblank(s, pid, a, &w, NULL, NULL);
+        if (drm_model.after_vblank) drm_model.after_vblank();
         memcpy(data, &w, sizeof(w));
         drm_model.vblank_waits++;
         return e;

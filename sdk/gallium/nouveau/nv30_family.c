@@ -146,4 +146,8 @@ const struct cg_family cg_nv30_family = {
     .name = "nv30",
     .screen_create = screen_create,
     .present = present,
+    /* fx-gpunv A9: Linux 6.1.100 nouveau's drm_vblank (nouveau_display.c
+     * drm_vblank_init on the NV04-class heads) through the shared layer's
+     * WAIT_VBLANK (linuxdrm/adapter.c ld_wait_vblank). */
+    .vblank = 1,
 };

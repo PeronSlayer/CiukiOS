@@ -54,6 +54,13 @@ extern unsigned int drm_debug;
 #define DRM_ROOT_ONLY 0x4
 #define DRM_CONTROL_ALLOW 0x8
 #define DRM_UNLOCKED 0x10
+/* fx-gpunv render minor: render nodes came after v3.3. Linux v6.1.100
+ * include/drm/drm_ioctl.h (enum drm_ioctl_flags) DRM_RENDER_ALLOW = BIT(5);
+ * patches/nouveau_channel.c.patch puts it on the v3.3 nouveau_ioctls[] as
+ * v6.1.100 nouveau_drm.c nouveau_ioctls[] (1183-1198) has it, and
+ * mesa/device.c applies v6.1.100 drm_ioctl.c drm_ioctl_permit (531-553) to a
+ * file of the render minor. */
+#define DRM_RENDER_ALLOW 0x20
 struct drm_device;
 struct drm_file;
 typedef int drm_ioctl_t(struct drm_device *dev, void *data, struct drm_file *file_priv);
@@ -105,9 +112,23 @@ struct drm_gem_object {
 };
 #include "drm_crtc.h"
 #define DRM_MINOR_CONTROL 2
+/* v3.3 include/drm/drmP.h 933-936; v6.1.100 drm_file.h drm_is_render_client
+ * is minor->type == DRM_MINOR_RENDER. */
+#define DRM_MINOR_RENDER 3
 struct drm_minor { int index; int type; struct drm_device *dev; struct drm_master *master;
     struct drm_mode_group mode_group; };
-struct drm_master { struct kref refcount; struct drm_minor *minor; void *driver_priv; };
+struct drm_magic_entry {
+    struct list_head head;
+    struct drm_hash_item hash_item;
+    struct drm_file *priv;
+};
+struct drm_master {
+    struct kref refcount;
+    struct drm_minor *minor;
+    void *driver_priv;
+    struct drm_open_hash magiclist;
+    struct list_head magicfree;
+};
 struct drm_file {
     int authenticated;
     pid_t pid;
@@ -121,11 +142,15 @@ struct drm_file {
     void *driver_priv;
     int is_master;
     struct drm_master *master;
+    drm_magic_t magic;
     struct list_head fbs;
     wait_queue_head_t event_wait;
     struct list_head event_list;
     int event_space;
 };
+int drm_getmagic(struct drm_device *, void *, struct drm_file *);
+int drm_authmagic(struct drm_device *, void *, struct drm_file *);
+int drm_remove_magic(struct drm_master *, drm_magic_t);
 /* Original v3.3 drmP.h event records; lists belong to their DRM file. */
 struct drm_pending_event {
     struct drm_event *event;
@@ -207,7 +232,13 @@ struct drm_device {
     int vblank_enabled[2];
     int num_crtcs;
     unsigned vblank_refs[2], vblank_inmodeset[2];
-    u32 vblank_sequence[2];
+    u32 vblank_sequence[2];          /* v3.3 drmP.h _vblank_count (the cooked count) */
+    /* fx-gpunv A9, v3.3 drmP.h 1110-1127: the timestamp ring
+     * (_vblank_time, DRM_VBLANKTIME_RBSIZE 2 per CRTC), last_vblank_wait and
+     * vblank_event_list (queued DRM_EVENT_VBLANK records of drm_queue_vblank_event). */
+    struct timeval vblank_time[2][2];
+    u32 last_vblank_wait[2];
+    struct list_head vblank_event_list;
     struct drm_connector *published_connectors[16];
     u32 hotplug_generation;
     unsigned console_accel_blocked;
@@ -261,6 +292,14 @@ void drm_vblank_pre_modeset(struct drm_device *, int);
 void drm_vblank_post_modeset(struct drm_device *, int);
 int drm_vblank_get(struct drm_device *, int);
 void drm_vblank_put(struct drm_device *, int);
+/* fx-gpunv A9: Linux v3.3 drm_irq.c 785-802, 1030-1061, 1063-1137, 1153-1238,
+ * 1240-1272 (kms.c). drm_wait_vblank and drm_modeset_ctl are the
+ * DRM_IOCTL_WAIT_VBLANK (DRM_UNLOCKED) and DRM_IOCTL_MODESET_CTL (0) handlers
+ * of v3.3 drm_drv.c 128-130. */
+u32 drm_vblank_count_and_time(struct drm_device *, int, struct timeval *);
+int drm_wait_vblank(struct drm_device *, void *, struct drm_file *);
+int drm_modeset_ctl(struct drm_device *, void *, struct drm_file *);
+void drm_handle_vblank_events(struct drm_device *, int);
 void drm_core_reclaim_buffers(struct drm_device *, struct drm_file *);
 int drm_sysfs_connector_add(struct drm_connector *);
 void drm_sysfs_connector_remove(struct drm_connector *);

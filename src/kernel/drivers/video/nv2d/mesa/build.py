@@ -15,7 +15,8 @@ nouveau_connector.c builds with CONFIG_ACPI/CONFIG_ACPI_BUTTON (acpi_video.h):
 acpi.c supplies its LVDS _DDC EDID and lid services from the kernel's cached
 ACPI facts. The nine
 listed KMS allocation/unwind patches, PM publication unwind, retained PCI PM
-and inaccessible-device wait-cancellation patches are applied to
+and inaccessible-device wait-cancellation patches, and the render-node
+flags of the ioctl table (fx-gpunv), are applied to
 derived copies (third_party/linux-nouveau-3.3/PATCHES.md). excluded.c retains
 Linux fbcon exclusions (the native console owns that lifetime) and NV30+
 engine exclusions; pm.c integrates the original retained PCI PM. device.c
@@ -42,20 +43,24 @@ NOUVEAU_UNITS = (
 )
 TTM_UNITS = ("ttm_bo.c", "ttm_bo_util.c", "ttm_bo_manager.c", "ttm_tt.c", "ttm_memory.c",
              "ttm_page_alloc.c", "ttm_module.c")
-CORE_UNITS = ("drm_gem.c", "drm_mm.c", "drm_hashtab.c", "drm_global.c",
+CORE_UNITS = ("drm_gem.c", "drm_mm.c", "drm_hashtab.c", "drm_global.c", "drm_auth.c",
               "drm_crtc.c", "drm_modes.c", "drm_edid.c", "drm_crtc_helper.c",
               "drm_encoder_slave.c", "drm_dp_i2c_helper.c")
-GLUE = ("port.c", "excluded.c", "device.c", "fence.c", "bios_platform.c", "agp.c", "agp_ttm.c", "kms.c", "i2c.c", "scanout.c", "pci.c", "monitor.c", "pm.c", "acpi.c")
+GLUE = ("port.c", "excluded.c", "device.c", "display.c", "fence.c", "bios_platform.c", "agp.c", "agp_ttm.c", "kms.c", "i2c.c", "scanout.c", "pci.c", "monitor.c", "pm.c", "acpi.c")
 
 
 PATCHES = {
+    "drivers/gpu/drm/drm_auth.c": ("drm_auth.c.patch",),
     "drivers/gpu/drm/nouveau/nouveau_drv.c": ("nouveau_drv.c.patch",),
     "drivers/gpu/drm/nouveau/nouveau_pm.c": ("nouveau_pm.c.patch",),
-    "drivers/gpu/drm/nouveau/nouveau_state.c": ("nouveau_state.c.patch",),
+    "drivers/gpu/drm/nouveau/nouveau_state.c": ("nouveau_state.c.patch", "nouveau_bridge.c.patch"),
+    # fx-gpunv render minor: the DRM_RENDER_ALLOW flags of Linux v6.1.100
+    # nouveau_drm.c nouveau_ioctls[] (1183-1198) on the v3.3 table.
+    "drivers/gpu/drm/nouveau/nouveau_channel.c": ("nouveau_channel.c.patch",),
     "drivers/gpu/drm/drm_crtc_helper.c": ("drm_crtc_helper.c.patch",),
     "drivers/gpu/drm/drm_encoder_slave.c": ("drm_encoder_slave.c.patch",),
     'drivers/gpu/drm/i2c/ch7006_drv.c': ('ch7006_drv.c.patch',),
-    'drivers/gpu/drm/drm_crtc.c': ('drm_crtc.c.patch',),
+    'drivers/gpu/drm/drm_crtc.c': ('drm_crtc.c.patch', 'drm_crtc_display.c.patch'),
     'drivers/gpu/drm/nouveau/nouveau_display.c': ('nouveau_display.c.patch',),
     'drivers/gpu/drm/nouveau/nv04_crtc.c': ('nv04_crtc.c.patch',),
     'drivers/gpu/drm/nouveau/nv04_display.c': ('nv04_display.c.patch',),

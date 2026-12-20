@@ -943,6 +943,10 @@ static int fixture_ioctl(void *opaque, unsigned request, void *arg, size_t bytes
 static const int32_t sclass_nv34[] = {0x0012, 0x0019, 0x0030, 0x0039, 0x0043, 0x0044, 0x004a, 0x0062, 0x0072,
                                       0x0089, 0x008a, 0x009f, 0x0362, 0x0389, 0x038a, 0x039e, 0x0597, 0x0697,
                                       0x016e, 0};
+/* nvkm/engine/gr/nv35.c:110-130 (also selected by NV36). */
+static const int32_t sclass_nv35[] = {0x0012, 0x0019, 0x0030, 0x0039, 0x0043, 0x0044, 0x004a, 0x0062, 0x0072,
+                                      0x0089, 0x008a, 0x009f, 0x0362, 0x0389, 0x038a, 0x039e, 0x0497, 0x0597,
+                                      0x016e, 0};
 static const int32_t sclass_nv40[] = {0x0012, 0x0019, 0x0030, 0x0039, 0x0043, 0x0044, 0x004a, 0x0062, 0x0072,
                                       0x0089, 0x008a, 0x009f, 0x3062, 0x3089, 0x309e, 0x4097, 0x016e, 0};
 /* fx-nv30 round 5: the nv44-class graphics engine (nvkm gr/nv44.c:84-99) */
@@ -1518,6 +1522,124 @@ static void probe(struct kdev *k, unsigned render_targets) {
     CHECK(k->maps == k->unmaps, "[%s] %u maps, %u unmaps", k->label, k->maps, k->unmaps);
 }
 
+/* fx-gpunv A9: WGL_EXT_swap_control of the frontend (frontend.c swap_wait)
+ * on a kernel vblank wait modelled on Linux v6.1.100 drm_wait_vblank_ioctl:
+ * RELATIVE adds the current count, a target ahead sleeps until the count
+ * reaches it (the model's vblanks pass), the reply is the count. */
+static struct {
+    uint32_t count;
+    unsigned calls, waits, relative, absolute;
+    int fail_absolute;
+    uint32_t last_target;
+} vbl;
+/* abi.h ciuki_drm_wait_vblank (four 32-bit words); abi.h itself collides
+ * with this unit's host C library headers (cg_drm.h), drm_wire.c passes
+ * the real record. */
+struct vbl_record { uint32_t type, sequence, tval_sec, tval_usec; };
+static int fixture_vblank(void *opaque, struct ciuki_drm_wait_vblank *record) {
+    (void)opaque;
+    struct vbl_record *w = (struct vbl_record *)(void *)record;
+    vbl.calls++;
+    uint32_t target = (w->type & 1u) ? vbl.count + w->sequence : w->sequence;
+    if (w->type & 1u)
+        vbl.relative++;
+    else {
+        vbl.absolute++;
+        vbl.last_target = target;
+        if (vbl.fail_absolute) {
+            w->sequence = vbl.count;
+            return vbl.fail_absolute;
+        }
+    }
+    if ((int32_t)(target - vbl.count) > 0) {
+        vbl.waits++;
+        vbl.count = target;
+    }
+    *w = (struct vbl_record){w->type & ~1u, vbl.count, vbl.count / 60u, (vbl.count % 60u) * 16666u};
+    return 0;
+}
+
+static void swap_control(struct kdev *k) {
+    const unsigned W = 32, H = 32;
+    struct cm_display d = display_for(k, W, H);
+    k->display = &d;
+    struct cm_context *c = cm_create(&d, NULL);
+    CHECK(c, "[%s] swap control context (fixture: %s)", k->label, k->error[0] ? k->error : "no error");
+    /* No kernel wait on this display: the classic loader's answers. */
+    CHECK(!cm_swap_control(c) && cm_set_swap_interval(c, 1) == -95 && cm_set_swap_interval(c, -2) == -22 &&
+              cm_wait_swap(c) == -95, "[%s] swap control without a kernel wait", k->label);
+    cm_destroy(c);
+    memset(&vbl, 0, sizeof(vbl));
+    vbl.count = 1000;
+    d.wait_vblank = fixture_vblank;
+    c = cm_create(&d, NULL);
+    CHECK(c, "[%s] swap control context with the kernel wait", k->label);
+    CHECK(cm_swap_control(c) && vbl.calls == 1 && vbl.relative == 1, "[%s] the RELATIVE 0 query", k->label);
+    CHECK(cm_swap_control(c) && vbl.calls == 1, "[%s] the answer is kept", k->label);
+    CHECK(!cm_set_swap_interval(c, -1) && cm_set_swap_interval(c, -2) == -22 && vbl.calls == 1,
+          "[%s] query and negative interval", k->label);
+    unsigned presents = k->presents;
+    /* Interval 0: no wait at all. */
+    CHECK(!cm_set_swap_interval(c, 0) && vbl.calls == 1, "[%s] interval 0", k->label);
+    gl.ClearColor(0, 0, 1, 1); gl.Clear(GL_COLOR_BUFFER_BIT);
+    CHECK(!cm_swap(c) && vbl.calls == 1 && k->presents == presents + 1, "[%s] swap at interval 0", k->label);
+    /* Interval 1 re-bases on the count; each swap shows one vblank after the last. */
+    CHECK(!cm_set_swap_interval(c, 1) && vbl.calls == 2, "[%s] interval 1 re-base", k->label);
+    for (unsigned i = 0; i < 3; i++) {
+        uint32_t before = vbl.count;
+        gl.Clear(GL_COLOR_BUFFER_BIT);
+        CHECK(!cm_swap(c) && vbl.last_target == before + 1 && vbl.count == before + 1,
+              "[%s] interval 1 swap %u: target %u after %u", k->label, i, vbl.last_target, before);
+    }
+    /* Interval 2: last target + 2. */
+    CHECK(!cm_set_swap_interval(c, 2), "[%s] interval 2", k->label);
+    uint32_t last = vbl.count;
+    gl.Clear(GL_COLOR_BUFFER_BIT);
+    CHECK(!cm_swap(c) && vbl.last_target == last + 2 && vbl.count == last + 2, "[%s] interval 2 swap", k->label);
+    /* A late frame (the count passed the target): the next vblank
+     * (nouveau_dri2.c max(current, target - 1) + 1); a lower count
+     * (another CRTC) re-bases the last target (dri2.c 849-861). */
+    vbl.count += 7;
+    last = vbl.count;
+    gl.Clear(GL_COLOR_BUFFER_BIT);
+    CHECK(!cm_swap(c) && vbl.last_target == last + 1, "[%s] late frame target %u", k->label, vbl.last_target);
+    vbl.count -= 50;
+    last = vbl.count;
+    gl.Clear(GL_COLOR_BUFFER_BIT);
+    CHECK(!cm_swap(c) && vbl.last_target == last + 2, "[%s] re-based target %u", k->label, vbl.last_target);
+    /* The selected-plane present's wait. */
+    last = vbl.count;
+    CHECK(!cm_wait_swap(c) && vbl.last_target == last + 2, "[%s] cm_wait_swap", k->label);
+    /* Another kernel error: the frame still presents, the swap reports it. */
+    vbl.fail_absolute = -5;
+    presents = k->presents;
+    gl.Clear(GL_COLOR_BUFFER_BIT);
+    CHECK(cm_swap(c) == -5 && k->presents == presents + 1 && cm_swap_control(c), "[%s] EIO wait", k->label);
+    /* The kernel's 3 s bound (-EBUSY): the frame presents, control is withdrawn. */
+    vbl.fail_absolute = -16;
+    gl.Clear(GL_COLOR_BUFFER_BIT);
+    CHECK(!cm_swap(c) && k->presents == presents + 2, "[%s] EBUSY wait presents", k->label);
+    unsigned calls = vbl.calls;
+    CHECK(!cm_swap_control(c) && cm_set_swap_interval(c, 1) == -95 && cm_wait_swap(c) == -95,
+          "[%s] control withdrawn", k->label);
+    gl.Clear(GL_COLOR_BUFFER_BIT);
+    CHECK(!cm_swap(c) && vbl.calls == calls && k->presents == presents + 3, "[%s] swap without control", k->label);
+    struct cm_cost cost;
+    cm_get_cost(c, &cost);
+    CHECK(!cost.error && gl.GetError() == GL_NO_ERROR, "[%s] context error %d", k->label, cost.error);
+    printf("PASS [%s] swap control (frontend.c swap_wait): RELATIVE 0 query, interval 0/1/2, late frame, "
+           "re-base, selected-plane wait, EIO reported, EBUSY withdraws; %u kernel waits, %u slept\n", k->label,
+           vbl.calls, vbl.waits);
+    cm_destroy(c);
+    CHECK(!k->error[0], "[%s] fixture error at the swap control teardown: %s", k->label, k->error);
+    for (unsigned i = 0; i < MAX_OBJS; i++) /* the file close, as in probe */
+        if (k->objs[i].live && k->objs[i].kind == OBJ_DEVICE)
+            k->objs[i].live = 0;
+    CHECK(live_chans(k) == 0 && live_objs(k) == 0 && live_bos(k) == 0, "[%s] state left after swap control",
+          k->label);
+    free(k->framebuffer);
+}
+
 /* A board the winsys does not route to nv30 (nouveau_drm_winsys.c:88-117):
  * NV25 is not in the 0x30/0x40/0x60 groups, so no screen and nothing left. */
 static void refused(void) {
@@ -1546,6 +1668,20 @@ int main(void) {
                                  sclass_nv34, 512u << 10);
     frame(nv34, 0x0697, 0x039e, 0x0389);
     kdev_free(nv34);
+    /* PCI bridge IDs must not select the shader class. Mesa asks nouveau
+     * for the underlying chipset and chooses 0697 or 0497 accordingly. */
+    struct kdev *pcx34 = kdev_new("PCX-NV34", 0x34, 0x00fc, NV_DEVICE_INFO_V0_RANKINE, "NV34", "GeForce PCX 5300",
+                                  sclass_nv34, 512u << 10);
+    frame(pcx34, 0x0697, 0x039e, 0x0389);
+    kdev_free(pcx34);
+    struct kdev *pcx35 = kdev_new("PCX-NV35", 0x35, 0x00fb, NV_DEVICE_INFO_V0_RANKINE, "NV35", "GeForce PCX 5900",
+                                  sclass_nv35, 512u << 10);
+    frame(pcx35, 0x0497, 0x039e, 0x0389);
+    kdev_free(pcx35);
+    struct kdev *pcx36 = kdev_new("PCX-NV36", 0x36, 0x00fa, NV_DEVICE_INFO_V0_RANKINE, "NV36", "GeForce PCX 5750",
+                                  sclass_nv35, 512u << 10);
+    frame(pcx36, 0x0497, 0x039e, 0x0389);
+    kdev_free(pcx36);
     /* NV40: GeForce 6800 Ultra (10de:0040), CURIE 0x4097; instmem nv40
      * reserves 6.5 MiB on a 6-vertex-unit part (round 1). */
     struct kdev *nv40 = kdev_new("NV40", 0x40, 0x0040, NV_DEVICE_INFO_V0_CURIE, "NV40", "GeForce 6800 Ultra",
@@ -1581,6 +1717,10 @@ int main(void) {
     frame(nv4a, 0x4497, 0x309e, 0x3089);
     kdev_free(nv4a);
     refused();
+    struct kdev *sc = kdev_new("NV34 swap control", 0x34, 0x0322, NV_DEVICE_INFO_V0_RANKINE, "NV34",
+                               "GeForce FX 5200", sclass_nv34, 512u << 10);
+    swap_control(sc);
+    kdev_free(sc);
     /* fx-drmrender: the capability screens of NV34 (RANKINE, one render
      * target) and NV40 (CURIE, four) on render clients. */
     struct kdev *p34 = kdev_new("NV34 probe", 0x34, 0x0322, NV_DEVICE_INFO_V0_RANKINE, "NV34", "GeForce FX 5200",

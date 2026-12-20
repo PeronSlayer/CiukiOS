@@ -31,6 +31,7 @@
 #include <ciuki/power_source.h>
 #include "src/kernel/drivers/video/linuxdrm/stolen_rule.h"
 #include <ciuki/registry.h>
+#include <ciuki/display_driver.h>   /* fx-gpunv review r1: display_stolen_memory (linuxdrm/stolen_kernel.c) */
 #ifdef LDK_TEST_PCMCIA
 /* The second (i686) build links the PC Card port's kernel platform
  * (drivers/pcmcia/kernel_platform.c) for its pcp_space_busy, the CardBus
@@ -165,10 +166,10 @@ uint32_t pci_bar_flags(const struct pci_func *f, unsigned bar)
     CHECK(i < fake_npci && bar < PCI_BAR_SLOTS);
     return bar < 6 ? fake_bar_flags[i][bar] : 0;
 }
-void ldk_test_stolen_reset(void);
+void display_test_stolen_reset(void);
 static void stolen_reset(void)
 {
-    ldk_test_stolen_reset();
+    display_test_stolen_reset();
     memset(fake_res, 0, sizeof(fake_res)); fake_nres = 0;
     memset(fake_pci, 0, sizeof(fake_pci)); memset(fake_bar_bytes, 0, sizeof(fake_bar_bytes));
     memset(fake_bar_flags, 0, sizeof(fake_bar_flags)); fake_npci = 0;
@@ -591,6 +592,41 @@ static void test_stolen_memory(const struct linuxdrm_platform *p)
     CHECK(!pcp_space_busy(PCP_SPACE_MEM, 0x0f000000u, 0x0f000fffu, &next));
     printf("linuxdrm kernel platform (review r2 finding 1, i686 with drivers/pcmcia/kernel_platform.c): an accepted "
            "top-of-memory stolen range is busy for pcp_space_busy, free without the claim PASS\n");
+    /* fx-gpunv review r1 finding 1 (the review's PC Card allocator case):
+     * an nForce2 board with 512 MiB whose firmware gives the CPU 448 MiB
+     * (RAM, then ACPI data and NVS at its top) and leaves the IGP's 32 MiB
+     * unlisted above it, the range nv2d/adapter.c derives (top of memory)
+     * and hands to display_stolen_memory. The CardBus window minimum
+     * (pcp_min_mem, Linux's PCIBIOS_MIN_MEM: the start of the largest E820
+     * gap) is exactly the UMA base; once the shared answer accepted and
+     * claimed the range, the allocator sees it busy to its end, and a
+     * second claim inside it (a CardBus window) is refused. */
+    static const struct ciuki_e820 nforce2[] = {
+        {.base = 0, .length = 0x9fc00, .type = CBI_E820_RAM}, {.base = 0x9fc00, .length = 0x400, .type = 2},
+        {.base = 0xf0000, .length = 0x10000, .type = 2},
+        {.base = 0x100000, .length = 0x1bef0000, .type = CBI_E820_RAM},
+        {.base = 0x1bff0000, .length = 0x8000, .type = 3}, {.base = 0x1bff8000, .length = 0x8000, .type = 4},
+        {.base = 0xfec00000, .length = 0x1000, .type = 2}, {.base = 0xfee00000, .length = 0x1000, .type = 2},
+        {.base = 0xffff0000, .length = 0x10000, .type = 2},
+    };
+    stolen_reset();
+    memset(&g_boot, 0, sizeof(g_boot));
+    memcpy(g_boot.e820, nforce2, sizeof(nforce2)); g_boot.e820_count = N(nforce2);
+    g_boot.kernel_start = 0x100000u; g_boot.kernel_end = 0x400000u;
+    CHECK(pcp_min_mem() == 0x1c000000u);
+    CHECK(!pcp_space_busy(PCP_SPACE_MEM, 0x1c000000u, 0x1c000fffu, &next));   /* before: the window lands on the UMA */
+    CHECK(display_stolen_memory(0x1c000000u, 32 * MIB, &why) == 0 && !strcmp(why, "top_of_memory"));
+    CHECK(fake_nres == 1 && fake_res[0].start == 0x1c000000u && fake_res[0].end == 0x1e000000u &&
+          !strcmp(fake_res[0].owner, "stolen-memory"));
+    CHECK(pcp_space_busy(PCP_SPACE_MEM, 0x1c000000u, 0x1c000fffu, &next) && next == 0x1e000000u);
+    CHECK(pcp_space_busy(PCP_SPACE_MEM, 0x1dfff000u, 0x1dffffffu, &next) && next == 0x1e000000u);
+    CHECK(registry_claim(RES_MMIO, 0x1d000000u, 0x1d001000u, "pccard", false) < 0);
+    CHECK(display_stolen_memory(0x1c000000u, 32 * MIB, &why) == 0 && fake_nres == 1);   /* the 2D owner's reload */
+    CHECK(display_stolen_memory(0x1c000000u, 16 * MIB, &why) == -EBUSY && !strcmp(why, "other_range_claimed"));
+    printf("linuxdrm kernel platform (fx-gpunv review r1 finding 1, i686 with drivers/pcmcia/kernel_platform.c): "
+           "the nForce2 top-of-memory UMA at the CardBus minimum (pcp_min_mem 0x1c000000) is claimed by "
+           "display_stolen_memory, busy for pcp_space_busy, a window inside refused, the reload reuses the claim, "
+           "another range refused PASS\n");
 #endif
     stolen_reset();
     memset(&g_boot, 0, sizeof(g_boot));
