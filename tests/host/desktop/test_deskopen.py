@@ -54,6 +54,13 @@ class DeskOpenTests(unittest.TestCase):
             self.assertEqual(result.stdout.count("PASS fx-ptdesk "), 12, result.stdout[-4000:])
             self.assertNotIn("FAIL fx-ptdesk ", result.stdout)
             self.assertIn("[desktop] repair done=1 ", result.stderr)
+            # fx-restoreframe: a lease-end repair ends within its bound whatever
+            # its cost samples (the paced shortcut scan beside the first repair of
+            # acc-indexed-ddraw-640), the frame latency does not span the lease,
+            # and the restore-frame record attributes the time after it.
+            self.assertEqual(result.stdout.count("PASS fx-restoreframe "), 9, result.stdout[-4000:])
+            self.assertNotIn("FAIL fx-restoreframe ", result.stdout)
+            self.assertIn("[desktop] restore-frame done=1 ", result.stderr)
 
     def test_area_selftest_window_figures(self):
         parent = ROOT / "build/host"

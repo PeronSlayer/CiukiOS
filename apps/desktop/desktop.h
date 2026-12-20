@@ -995,6 +995,15 @@ struct desktop {
      * completion_repair_begin): 1 while its rows are owed, 2 in the frame
      * that began it (that frame's screen is lost by definition). */
     int completion_repair;
+    /* fx-restoreframe: when this desktop last got the output back (the end
+     * of a display lease, the monitor back on, the display out of recovery
+     * text; 0: never lost). A frame's latency (frame_ns, frame_max_us) starts
+     * no earlier: an input made while another program held the screen is not
+     * one desktop frame (compositor.c, redraw_frame's end). */
+    uint64_t output_regained_ns;
+    /* fx-restoreframe: the time the frames above could not draw because the
+     * desktop did not own the output (set on each such refusal). */
+    uint64_t output_unowned_ns;
     /* fx-animhw2 round 8, one frame only (compositor.c completion_copy_share):
      * rows of the debt admitted at the destination of this frame's window
      * copy (the copy leaves them out, the move composes them), and the rows
@@ -2132,6 +2141,17 @@ void desk_v3_lease_restore(struct desktop *, uint32_t pid);
 int desk_lease_same_app(const struct desktop *, int, uint32_t);
 void desk_v3_lease_failed(struct desktop *, int error);
 void desk_v3_restore_frame(struct desktop *,uint64_t now_ns);
+/* fx-restoreframe (compositor.c): the desktop owns the output again at
+ * now_ns (a display lease ended): the frame latency restarts there and the
+ * restore-frame record begins, `input_ns` being the oldest input the next
+ * frame would have been measured from (0: none). */
+void desk_output_regained(struct desktop *, uint64_t now_ns, uint64_t input_ns);
+/* fx-restoreframe: 1 while the screen is coming back to the desktop (a lease
+ * being revoked, its restore frame not yet presented, or the repair of the
+ * lost screen still owing rows): background work that can wait (the
+ * shortcut worker's scans) is held until the desktop is whole again, as
+ * Windows repaints every window on WM_DISPLAYCHANGE before idle work. */
+int desk_display_returning(const struct desktop *);
 int desk_v3_restore_watchdog(struct desktop *,uint32_t now_ms,char *,size_t);
 int desk_v3_mode(const struct ciuki_display_info *, unsigned w, unsigned h, unsigned bpp);
 int desk_v3_dialog_accept(struct desktop *);

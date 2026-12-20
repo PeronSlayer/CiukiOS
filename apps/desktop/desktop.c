@@ -298,6 +298,8 @@ static unsigned pause_reason;
 static struct desk_turn_due turn_due;
 static struct links_pace links_pace;
 static int links_starting;   /* the shell thread's desk_launch_starting, read by a running scan */
+/* fx-restoreframe: the shortcut worker's last scan (monotonic ns; end 0 while it runs), for the restore-frame record. */
+static uint64_t links_scan_begin_ns, links_scan_end_ns;
 #pragma weak desk_launch_starting   /* input.c; harnesses without it never hold */
 #define LINKS_WATCH_MAX 8u          /* fx-idlework2: shortcut roots with a directory watch */
 #include "links_watch.h"            /* fx-duke3dperf: what a folder signal re-arms */
@@ -1733,10 +1735,28 @@ unsigned desk_clock_mhz(void)
 {
     return precise_clock.scale ? (unsigned)((1000ull<<32)/precise_clock.scale) : 0u;
 }
+/* fx-restoreframe item 1: the loop's stages and its sleep while a
+ * restore-frame record is collected (compositor.c restore_record), in the
+ * same time-stamp counter cycles; desk_restore_outside_line converts them. */
+#define RESTORE_MARKS 16u
+static struct { const char *name; uint64_t cycles; } restore_marks[RESTORE_MARKS];
+static uint64_t restore_sleep_cycles;
+static int restore_collect;
+static void restore_mark(const char *name, uint64_t cycles)
+{
+    unsigned i=0;
+    while (i<RESTORE_MARKS && restore_marks[i].name && restore_marks[i].name!=name) i++;
+    if (i==RESTORE_MARKS) return;
+    restore_marks[i].name=name; restore_marks[i].cycles+=cycles;
+}
 static void turn_mark(const char *name)
 {
     if (!turn_thread()) return;
     uint64_t now=turn_tsc();
+    if (restore_collect) {
+        if (turn_mark_name) restore_mark(turn_mark_name,now-turn_mark_at);
+        else if (turn_mark_at && now>turn_mark_at) restore_sleep_cycles+=now-turn_mark_at;
+    }
     if (turn_mark_name) {
         unsigned i=0;
         while (i<TURN_MARKS && turn_marks[i].name && turn_marks[i].name!=turn_mark_name) i++;
@@ -5163,6 +5183,7 @@ __attribute__((noinline)) static void links_scan_once(struct links_worker *w, in
     pthread_mutex_unlock(&w->mutex);
     links_priority(s.pausable ? CIUKI_THREAD_PRIORITY_IDLE : CIUKI_THREAD_PRIORITY_NORMAL);
     uint64_t start=monotonic();
+    __atomic_store_n(&links_scan_end_ns,0,__ATOMIC_RELEASE); __atomic_store_n(&links_scan_begin_ns,start ? start : 1,__ATOMIC_RELEASE);
     int count=links_list(&s);
     uint64_t walked=monotonic();
     memset(w->scratch_icon_valid,0,sizeof(w->scratch_icon_valid));
@@ -5200,6 +5221,7 @@ __attribute__((noinline)) static void links_scan_once(struct links_worker *w, in
     memcpy(w->fallbacks,w->scratch_fallbacks,sizeof(w->fallbacks));
     w->dos_count=w->dos_scratch_count; memcpy(w->dos_published,w->dos_scratch,w->dos_count*sizeof(*w->dos_published));
     uint64_t end=w->scanned_ns=monotonic(); w->scanning=0;
+    __atomic_store_n(&links_scan_end_ns,end ? end : 1,__ATOMIC_RELEASE);
     w->scans++; w->game_scans+=!!games; w->stats+=s.stats; w->reads+=s.reads; w->published_gen++;
     unsigned scan=w->scans;
     pthread_mutex_unlock(&w->mutex);
@@ -5207,6 +5229,45 @@ __attribute__((noinline)) static void links_scan_once(struct links_worker *w, in
     links_priority(CIUKI_THREAD_PRIORITY_NORMAL);
     links_scan_record(scan,&s,start,walked,end,games,prio,w->scan_why,w->scan_asked_ns);
     desk_wake(w->desktop);
+}
+/* fx-restoreframe item 1: the restore-frame record's time outside its
+ * frames (compositor.c restore_record_write): the loop's stages other than
+ * the frames ("render"), the three largest named, its sleep in poll, and
+ * the shortcut worker's scan time inside the record's window (a scan holds
+ * the CPU and the file system the frames need: acc-indexed-ddraw-640's
+ * links-scan why=0x4 beside the first repair). Storage and other processes
+ * show as sleep or as the stage that waited for them. */
+void desk_restore_outside_collect(int on)
+{
+    if (on) { memset(restore_marks,0,sizeof(restore_marks)); restore_sleep_cycles=0; }
+    restore_collect=on;
+}
+int desk_restore_outside_line(char *line, size_t size, uint64_t begin_ns, uint64_t end_ns, uint64_t outside_ns)
+{
+    (void)outside_ns;
+    unsigned mhz=desk_clock_mhz();
+    uint64_t stages=0; unsigned top[3]={RESTORE_MARKS,RESTORE_MARKS,RESTORE_MARKS};
+    for (unsigned i=0;i<RESTORE_MARKS && restore_marks[i].name;i++) {
+        if (!strcmp(restore_marks[i].name,"render")) continue;
+        stages+=restore_marks[i].cycles;
+        for (unsigned k=0;k<3;k++) {
+            if (top[k]<RESTORE_MARKS && restore_marks[top[k]].cycles>=restore_marks[i].cycles) continue;
+            for (unsigned j=2;j>k;j--) top[j]=top[j-1];
+            top[k]=i; break;
+        }
+    }
+    uint64_t sb=__atomic_load_n(&links_scan_begin_ns,__ATOMIC_ACQUIRE), se=__atomic_load_n(&links_scan_end_ns,__ATOMIC_ACQUIRE);
+    if (sb && !se) se=end_ns;   /* still scanning */
+    uint64_t lb=sb>begin_ns ? sb : begin_ns, le=se<end_ns ? se : end_ns, links=sb && le>lb ? le-lb : 0;
+#define RESTORE_US(c) (mhz ? (unsigned long long)((c)/mhz) : 0ull)
+    int n=snprintf(line,size," stages_us=%llu sleep_us=%llu links_us=%llu",RESTORE_US(stages),RESTORE_US(restore_sleep_cycles),
+                   (unsigned long long)(links/1000ull));
+    for (unsigned k=0;k<3 && n>0 && (size_t)n<size;k++) {
+        if (top[k]>=RESTORE_MARKS) break;
+        n+=snprintf(line+n,size-(size_t)n," stage%u=%s stage%u_us=%llu",k+1,restore_marks[top[k]].name,k+1,RESTORE_US(restore_marks[top[k]].cycles));
+    }
+#undef RESTORE_US
+    return n>0 && (size_t)n<size ? n : 0;
 }
 static int open_with_record(const char *path,struct desk_launch_record *record)
 {
@@ -5646,8 +5707,21 @@ static void links_watch_turn(struct desktop *d)
         if (full || links_watch_probe || links_watch_ended) links_watch_submit(d,full);
     }
     int starting=desk_launch_starting && desk_launch_starting(d);
-    __atomic_store_n(&links_starting,starting,__ATOMIC_RELEASE);   /* a running scan pauses (links_scan_pause) */
-    if (links_pace_due(&links_pace,d->now_ns,starting || links_seeding(d))) {
+    /* fx-restoreframe item 2: while the screen comes back to the desktop
+     * (a lease being revoked, its restore frame, the repair of the lost
+     * screen) a burst's scan waits and a running one pauses between
+     * entries, as for a program starting. On acc-indexed-ddraw-640 the paced
+     * scan (why=0x4) started 150 ms after every revoke and ran 240-310 ms
+     * beside the first repair, whose frames it made two to three times
+     * dearer (compositor.c repair_schedule_fit). Windows sends
+     * WM_DISPLAYCHANGE to every top-level window when the resolution has
+     * changed (Microsoft Learn, WM_DISPLAYCHANGE) and they repaint; the
+     * shell's background work runs below the user's (links_pace.h). The
+     * hold ends with the repair: within its bound (compositor.c
+     * repair_bound_ns). */
+    int returning=desk_display_returning(d);
+    __atomic_store_n(&links_starting,starting || returning,__ATOMIC_RELEASE);   /* a running scan pauses (links_scan_pause) */
+    if (links_pace_due(&links_pace,d->now_ns,starting || returning || links_seeding(d))) {
         d->v3_links_force|=DESK_LINKS_SCAN; d->v3_links_next=0; links_why|=LINKS_WHY_PACE;
     }
     /* A finished scan is shown on the turn its worker woke, not at the

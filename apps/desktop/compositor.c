@@ -9313,6 +9313,8 @@ static void completion_limit_damage(struct desktop *d, uint64_t fit, struct desk
  * (hold_ration_outside); cleared when the debt is paid (redraw_frame). */
 static int playback_debt;
 int desk_completion_playback_debt(const struct desktop *d) { return d && d->completion_owed.count && playback_debt; }
+/* fx-restoreframe: a lost screen's repair is never paced past its bound (repair_schedule_fit, below the repair record). */
+static uint64_t repair_schedule_fit(struct desktop *d, const struct desk_damage *pending, uint64_t fit);
 static void completion_pay(struct desktop *d, uint64_t frame_begin, struct desk_damage *deferred)
 {
     if (d->completion_paid) return;
@@ -9370,6 +9372,7 @@ static void completion_pay(struct desktop *d, uint64_t frame_begin, struct desk_
          * debt has what the frame's other damage leaves, not a quarter. */
         else if (d->animation.hold.active && d->animation.hold.playback_staged && available>requested+share) share=available-requested;
         uint64_t fit=completion_fit(share,rate);
+        fit=repair_schedule_fit(d,&pending,fit);   /* fx-restoreframe: the repair's bound */
         /* The copy stays: the rows of the debt it would carry are paid
          * first, at its destination; the others where they are. */
         if (d->copy_pending) fit=completion_copy_share(d,&pending,fit,deferred);
@@ -10552,8 +10555,10 @@ int desk_lease_compose_stall_line(struct desktop *d, char *line, size_t size)
 static struct desk_repair_record {
     uint64_t begin_ns, last_ns, rate_begin_ps, work_max_ns, stall_max_ns, gap_max_ns, px;
     unsigned frames, held, owed_rows_1s, active, reported;
+    unsigned scheduled;   /* fx-restoreframe: frames whose share the repair's bound raised (repair_schedule_fit) */
     char line[320];   /* the last record (host tests) */
 } repair_record;
+const char *desk_repair_record_last(void) { return repair_record.line; }   /* fx-restoreframe: host tests */
 static unsigned completion_owed_rows(const struct desktop *d)
 {
     /* The rows from the first owed row to the bottom of the last one. */
@@ -10573,11 +10578,11 @@ static void repair_record_write(struct desktop *d, uint64_t now, int done)
     r->reported=1;
     uint64_t rate=d->completion_px ? d->completion_ns*1000ull/d->completion_px : 0;
     int n=snprintf(r->line,sizeof(r->line),"[desktop] repair done=%d ms=%llu frames=%u px=%llu rate_begin_ps=%llu rate_end_ps=%llu "
-        "work_max_us=%llu stall_max_us=%llu held=%u owed_rows_1s=%u owed_rows=%u gap_max_us=%llu screen=%ux%u\n",
+        "work_max_us=%llu stall_max_us=%llu held=%u owed_rows_1s=%u owed_rows=%u gap_max_us=%llu scheduled=%u screen=%ux%u\n",
         done,(unsigned long long)((now>r->begin_ns ? now-r->begin_ns : 0)/1000000ull),r->frames,(unsigned long long)r->px,
         (unsigned long long)r->rate_begin_ps,(unsigned long long)rate,(unsigned long long)(r->work_max_ns/1000ull),
         (unsigned long long)(r->stall_max_ns/1000ull),r->held,r->owed_rows_1s,completion_owed_rows(d),
-        (unsigned long long)(r->gap_max_ns/1000ull),d->width,d->height);
+        (unsigned long long)(r->gap_max_ns/1000ull),r->scheduled,d->width,d->height);
     if (n>0 && (size_t)n<sizeof(r->line)) fputs(r->line,stderr);
 }
 /* One repair frame: its work for `px` admitted pixels, and the rate held before it. */
@@ -10592,6 +10597,145 @@ static void repair_record_frame(struct desktop *d, uint64_t begin, uint64_t end,
     if (work>due && work-due>r->stall_max_ns) r->stall_max_ns=work-due;
     if (!r->owed_rows_1s && end>=r->begin_ns+1000000000ull) r->owed_rows_1s=completion_owed_rows(d)+1u;   /* +1: 0 is "not reached" */
     if (end>=r->begin_ns+2000000000ull) repair_record_write(d,end,0);
+}
+/* fx-restoreframe: THE REPAIR'S BOUND. A repair's shares are sized by the
+ * rate its own frames measure (completion_pay), and that rate is each
+ * frame's wall time over the pixels it admitted, fixed work included
+ * (redraw_frame's end). A sample taken while something else holds the CPU
+ * (acc-indexed-ddraw-640 lost-1, images f3f4aa762 and b70c6346: the
+ * shortcut worker's paced rescan, links-scan why=0x4, starts 150 ms after
+ * the revoke and runs 240-310 ms beside the repair) is dearer than the
+ * pixels: the share shrinks, the frame's fixed work weighs more in the next
+ * sample, the share shrinks again. The first repair after the lease took
+ * 599 and 633 ms there (rate 91-108 ns a pixel at its start, 185-196 at its
+ * end) against 222 ms without the overlap, and twice it had painted rows
+ * 0-528 of 768 when the acceptance step read the screen one second after
+ * the loss. When the exclusive program loses the screen its surfaces are
+ * lost (Microsoft Learn, IDirectDrawSurface7::Restore: "because the mode of
+ * the graphics adapter was changed"), the desktop's mode returns and
+ * WM_DISPLAYCHANGE goes to every top-level window (Microsoft Learn,
+ * WM_DISPLAYCHANGE), which repaint as for any invalidated area; the user
+ * never sees a partly drawn desktop for a visible time. So whatever its
+ * samples say, a repair never
+ * falls behind a schedule that ends repair_bound_ns after it began.
+ * Each frame admits at least the owed pixels divided by the refreshes left
+ * until that bound (this one included); the frame at or past the bound
+ * pays everything still owed. The rate-sized share stays the rule while
+ * it keeps the schedule (every measured repair of a TCG or T23 desktop at
+ * its usual price: 279-336 ms), so no frame of a repair at the true price
+ * of its pixels is made dearer than before; only a repair the rate would
+ * spread past the bound gets larger shares. The bound is a pace: 500 ms for
+ * a 1024x768 screen (the acceptance profile, the T23's panel), and the same
+ * pixels a second on a larger one (833 ms at 1280x1024), where a fixed
+ * 500 ms would put frames of a repair at its true price over the refresh
+ * (deskopen stress seed 4 at 1280x1024: 9 frames over it instead of 1). */
+#define DESK_REPAIR_BOUND_NS 500000000ull
+#define DESK_REPAIR_BOUND_PX (1024ull*768ull)
+static uint64_t repair_bound_ns(const struct desktop *d)
+{
+    uint64_t px=(uint64_t)d->width*(uint64_t)d->height;
+    return px>DESK_REPAIR_BOUND_PX ? DESK_REPAIR_BOUND_NS*px/DESK_REPAIR_BOUND_PX : DESK_REPAIR_BOUND_NS;
+}
+static uint64_t repair_schedule_fit(struct desktop *d, const struct desk_damage *pending, uint64_t fit)
+{
+    if (!d->completion_repair || !repair_record.active) return fit;
+    uint64_t owed=0;
+    for (unsigned k=0;k<pending->count;k++) owed+=(uint64_t)pending->boxes[k].w*(uint64_t)pending->boxes[k].h;
+    uint64_t now=time_now(d), bound=repair_record.begin_ns+repair_bound_ns(d);
+    uint64_t after=bound>now ? (bound-now)/DESK_FRAME_NS : 0;   /* the refreshes left after this one */
+    uint64_t need=(owed+after)/(after+1u);
+    if (need<=fit) return fit;
+    repair_record.scheduled++;
+    return need;
+}
+/* fx-restoreframe item 1: THE RESTORE-FRAME RECORD. One per end of a display
+ * lease, from the moment the desktop has the output back (client.c
+ * v3_revoke, desk_output_regained) to the frame that presents the last row
+ * of the lost screen (or 2 s), so the first desktop frame after a
+ * full-screen program says where its time went: the frames' composition,
+ * present and display waits (vertical blank, beam, flip: what
+ * desk_accel_waited_ns counts), their other work, the time outside the
+ * frames (the loop's other stages, its sleep, the shortcut worker's scan:
+ * desk_restore_outside_line, desktop.c) and the rows the first frame
+ * presented. input_us is what the frame latency counted before
+ * fx-restoreframe: from the oldest input still unanswered (a key pressed
+ * before or during the lease) to the first frame. */
+static struct desk_restore_record {
+    uint64_t begin_ns, first_ns, last_end_ns, input_ns;
+    uint64_t frames_ns, compose_ns, present_ns, wait_ns, frame_max_ns, outside_max_ns;
+    unsigned frames, refused, rows_first, active;
+    char line[512];   /* the last record (host tests) */
+} restore_record;
+extern int desk_restore_outside_line(char *line, size_t size, uint64_t begin_ns, uint64_t end_ns, uint64_t outside_ns) __attribute__((weak));
+extern void desk_restore_outside_collect(int on) __attribute__((weak));
+const char *desk_restore_record_last(void) { return restore_record.line; }   /* host tests */
+static void restore_record_write(struct desktop *d, uint64_t now, int done)
+{
+    struct desk_restore_record *r=&restore_record;
+    if (!r->active) return;
+    r->active=0;
+    if (desk_restore_outside_collect) desk_restore_outside_collect(0);
+    uint64_t total=now>r->begin_ns ? now-r->begin_ns : 0, outside=total>r->frames_ns ? total-r->frames_ns : 0;
+    uint64_t other=r->frames_ns>r->compose_ns+r->present_ns+r->wait_ns ? r->frames_ns-r->compose_ns-r->present_ns-r->wait_ns : 0;
+    int n=snprintf(r->line,sizeof(r->line),"[desktop] restore-frame done=%d ms=%llu first_us=%llu frames=%u refused=%u rows_first=%u "
+        "frames_us=%llu compose_us=%llu present_us=%llu wait_us=%llu other_us=%llu frame_max_us=%llu outside_us=%llu outside_max_us=%llu "
+        "input_us=%llu screen=%ux%u",
+        done,(unsigned long long)(total/1000000ull),
+        (unsigned long long)((r->first_ns>r->begin_ns ? r->first_ns-r->begin_ns : 0)/1000ull),r->frames,r->refused,r->rows_first,
+        (unsigned long long)(r->frames_ns/1000ull),(unsigned long long)(r->compose_ns/1000ull),(unsigned long long)(r->present_ns/1000ull),
+        (unsigned long long)(r->wait_ns/1000ull),(unsigned long long)(other/1000ull),(unsigned long long)(r->frame_max_ns/1000ull),
+        (unsigned long long)(outside/1000ull),(unsigned long long)(r->outside_max_ns/1000ull),
+        (unsigned long long)(r->input_ns && r->first_ns>r->input_ns ? (r->first_ns-r->input_ns)/1000ull : 0),d->width,d->height);
+    if (n<=0 || (size_t)n>=sizeof(r->line)) { r->line[0]=0; return; }
+    if (desk_restore_outside_line) {
+        int m=desk_restore_outside_line(r->line+n,sizeof(r->line)-(size_t)n,r->begin_ns,now,outside);
+        if (m>0 && (size_t)m<sizeof(r->line)-(size_t)n) n+=m;
+        else r->line[n]=0;
+    }
+    if ((size_t)n+1<sizeof(r->line)) { r->line[n++]='\n'; r->line[n]=0; }
+    fputs(r->line,stderr);
+}
+/* One frame of the restore window: its time, parts and display waits; the
+ * record ends with the frame that leaves nothing of the lost screen owed. */
+static void restore_record_frame(struct desktop *d, uint64_t begin, uint64_t end, const struct desk_frame_stats *s,
+                                 uint64_t waited, int complete)
+{
+    struct desk_restore_record *r=&restore_record;
+    if (!r->active) return;
+    uint64_t since=r->last_end_ns>r->begin_ns ? r->last_end_ns : r->begin_ns;
+    if (begin>since && begin-since>r->outside_max_ns) r->outside_max_ns=begin-since;
+    uint64_t spent=end>begin ? end-begin : 0;
+    r->frames_ns+=spent; r->compose_ns+=s->composite_ns; r->present_ns+=s->present_ns; r->wait_ns+=waited;
+    if (spent>r->frame_max_ns) r->frame_max_ns=spent;
+    r->last_end_ns=end;
+    if (!complete) { r->refused++; return; }
+    r->frames++;
+    if (r->frames==1) {
+        r->first_ns=end;
+        /* The rows from the top that the first frame left on the screen: all
+         * of them, or those above the first row the repair still owes. */
+        unsigned top=d->height;
+        if (d->completion_repair) for (unsigned k=0;k<d->completion_owed.count;k++)
+            if (d->completion_owed.boxes[k].y>=0 && (unsigned)d->completion_owed.boxes[k].y<top) top=(unsigned)d->completion_owed.boxes[k].y;
+        r->rows_first=top;
+    }
+    if (!d->completion_repair && !d->v3_restoring) restore_record_write(d,end,1);
+    else if (end>=r->begin_ns+2000000000ull) restore_record_write(d,end,0);
+}
+void desk_output_regained(struct desktop *d, uint64_t now, uint64_t input_ns)
+{
+    if (!d) return;
+    if (!now) now=1;
+    d->output_regained_ns=now;
+    if (restore_record.active) restore_record_write(d,now,0);   /* a lease that ended again before its restore was whole */
+    restore_record=(struct desk_restore_record){.begin_ns=now,.input_ns=input_ns,.active=1};
+    if (desk_restore_outside_collect) desk_restore_outside_collect(1);
+}
+int desk_display_returning(const struct desktop *d)
+{
+    /* A restore that failed for good (v3_lease_state 3) is not coming back:
+     * nothing is held for it. */
+    return d && (d->v3_lease_state==2 || (d->v3_restoring && !d->v3_lease_state) || d->completion_repair);
 }
 /* fx-animoff: THE REPAIR OF A LOST SCREEN. Rule 6 repainted a screen that
  * cannot be trusted (a mode or output re-created, the display watchdog, a
@@ -10652,11 +10796,12 @@ static int redraw_frame(struct desktop *d)
     desk_v3_present_update(d);
     lease_pointer_tick_resend(d);   /* fx-gamecursor: also records a lease that ended */
     if (d->display_recovery_state==CIUKI_DISPLAY_RECOVERY_TEXT) {
+        d->output_unowned_ns=time_now(d);   /* fx-restoreframe: no frame of the desktop's while it lasts */
         d->next_frame_ns=time_now(d)+DESK_FRAME_NS; return 0;
     }
     /* Retain damage for lease return without cursor synchronization, fence
      * polls or composition against a display owned by another process. */
-    if ((d->v3_lease_state && !d->v3_lease_composed)) return 0;
+    if ((d->v3_lease_state && !d->v3_lease_composed)) { d->output_unowned_ns=time_now(d); return 0; }
     int composing=d->v3_lease_state && d->v3_lease_composed;
     if (composing) composed_frames.turns++;
     if (d->v3_lease_composed && d->display_info) {
@@ -10720,7 +10865,7 @@ static int redraw_frame(struct desktop *d)
         command_query(d);
     }
 
-    if (d->monitor_off) { d->next_frame_ns=time_now(d)+DESK_FRAME_NS; return 0; }
+    if (d->monitor_off) { d->output_unowned_ns=time_now(d); d->next_frame_ns=time_now(d)+DESK_FRAME_NS; return 0; }
     if (d->saver_active) {
         d->hw_cursor=0; pointer_hide(d);
         if (d->hw_cursor_shown || d->recovering_fence) { d->next_frame_ns=time_now(d)+DESK_FRAME_NS; return 0; }
@@ -11175,6 +11320,15 @@ static int redraw_frame(struct desktop *d)
             }
         }
         uint64_t start=input && input<=end ? input : frame_begin;
+        /* fx-restoreframe item 3: a frame's latency starts no earlier than
+         * the moment the desktop owned the output again. An input made
+         * before or during a display lease (the Alt+Tab that ended it, a key
+         * the program got) left frame_input_ns over the whole lease: the
+         * first frame after it measured 0.9-1.0 s under TCG (turn-cost
+         * frame_max_us 943103-1020655) and 94 s once on the trial machine,
+         * none of it a desktop frame. */
+        uint64_t owned=d->output_regained_ns>d->output_unowned_ns ? d->output_regained_ns : d->output_unowned_ns;
+        if (owned && start<owned) start=owned<=frame_begin ? owned : frame_begin;
         s->frame_ns=end>=start ? end-start : 0; s->completed=1;
         latency_record(d,s->frame_ns); d->frame_input_ns=0;
         d->damage.count=d->present_damage.count=0; d->scanout_valid=1; d->restore_cpu_frame=0;
@@ -11441,6 +11595,10 @@ static int redraw_frame(struct desktop *d)
     }
     /* fx-ptdesk: the repair's record, once its last row went out (or it ended otherwise). */
     if (repair_record.active && !d->completion_repair) { repair_record_write(d,end,!d->completion_owed.count); repair_record.active=0; }
+    if (restore_record.active) {   /* fx-restoreframe item 1 */
+        uint64_t waited=desk_accel_waited_ns(d);
+        restore_record_frame(d,frame_begin,end,s,waited>completion_waited ? waited-completion_waited : 0,complete);
+    }
     /* fx-animhw2 round 9 (F3): the price of a carried pixel, from every
      * frame that moved a window by copy. A dearer frame counts at once, a
      * cheaper one by a quarter: the debt's share is never sized by a copy
