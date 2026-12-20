@@ -1920,10 +1920,24 @@ void u32_input_window_destroyed(HWND h) {
 static DWORD lease_cursor_window;
 static BOOL desktop_warp(struct u32_window *w, POINT screen, const uint8_t *b); /* fx-wormsmouse round 5 */
 static struct u32_window *lease_cursor_root(DWORD wire) {
-  for (UINT i = 0; wire && i < u32_window_end; i++)
-    if (u32_windows[i].handle && !u32_windows[i].parent && !u32_windows[i].destroying &&
-        u32_windows[i].wire == wire)
-      return &u32_windows[i];
+  /* fx-hlfps: the slot found last is asked first (GoldSrc's mouse reads and
+   * recentres the cursor twice a frame: four searches of every window). A
+   * desktop window id names one window at most (desktop.c u32_create_wire
+   * skips every id a window with a handle holds), so a slot that still
+   * matches is the one the search would return. */
+  static UINT slot;
+  if (wire && slot < u32_window_end) {
+    const struct u32_window *w = &u32_windows[slot];
+    if (w->handle && !w->parent && !w->destroying && w->wire == wire)
+      return &u32_windows[slot];
+  }
+  if (wire)
+    U32_EACH_WINDOW(i) /* fx-hlfps: the windows in use only */
+      if (u32_windows[i].handle && !u32_windows[i].parent && !u32_windows[i].destroying &&
+          u32_windows[i].wire == wire) {
+        slot = i;
+        return &u32_windows[i];
+      }
   HWND target = u32_input_exclusive ? u32_input_exclusive : u32_capture ? u32_capture : u32_foreground;
   return u32_root(u32_window(target));
 }

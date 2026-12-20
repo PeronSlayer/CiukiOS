@@ -1338,10 +1338,11 @@ static int lease_stash_n, lease_stash_k, lease_stash_cover;
 #endif
 #ifdef CIUKI_INPUT_LEASE_COVER_FD
 static struct u32_window *lease_wire_window(DWORD wire) {
-  for (UINT i = 0; wire && i < u32_window_end; i++)
-    if (u32_windows[i].handle && !u32_windows[i].parent && !u32_windows[i].destroying &&
-        u32_windows[i].wire == wire)
-      return &u32_windows[i];
+  if (wire)
+    U32_EACH_WINDOW(i) /* fx-hlfps */
+      if (u32_windows[i].handle && !u32_windows[i].parent && !u32_windows[i].destroying &&
+          u32_windows[i].wire == wire)
+        return &u32_windows[i];
   return 0;
 }
 #endif
@@ -1395,9 +1396,11 @@ static void lease_input_drain(int channel_empty) {
       if (s && !(s->flags & CIUKI_W32_QUEUE_LEASE))
         return;
       BOOL leased = 0;
-      for (UINT i = 0; i < u32_window_end && !leased; i++)
-        if (u32_windows[i].handle && u32_windows[i].lease.active)
+      U32_EACH_WINDOW(i) /* fx-hlfps */
+        if (u32_windows[i].handle && u32_windows[i].lease.active) {
           leased = 1;
+          break;
+        }
       if (!leased)
         return;
 #ifdef CIUKI_INPUT_LEASE_COVER_FD
@@ -1496,7 +1499,7 @@ static void pump(BOOL session) {
   u32_caret_sync();
   u32_flush();
   DWORD me = u32_tid();   /* fx-turncost: once, not a backend call per window slot */
-  for (UINT i = 0; i < u32_window_end; i++) {
+  U32_EACH_WINDOW(i) { /* fx-hlfps: the windows in use only */
     struct u32_window *w = &u32_windows[i];
     if (w->handle && w->tid == me && w->ping) {
       /* q3exec3: the answer names a live window, as u32_wire requires:

@@ -66,6 +66,8 @@ def build_chain(tag, substitute=None):
         # The old presenter has no private publication buffer: keep its
         # direct shared-surface behavior beside the current paint caller.
         data+='\nBOOL u32_display_publish(struct u32_window *w) {(void)w;return 1;}\n'
+        # fx-hlfps: today's paint.c asks whether a paint scan is open.
+        data+='\nBOOL u32_paint_scanning(void) {return scan.active;}\n'
         target=work/'parent-user-display.c';target.write_text(data)
         user_substitute={ROOT/'sdk/win32/user32/display.c':target}
     return build_fixture(work/'user',extra_libraries=(desktop,),extra_flags=('-DMODESEAM_CHAIN',),

@@ -27079,6 +27079,11 @@
       {"action": "move", "folders": ["PROFILE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["bdb6848023f9cf0d5ed7e17afc97341324a41e00058abe171c6ad71c6b9609b0", [69]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text naming a component (desktop, system, command), not a CiukiOS location; preserve semantics.", "hits": [
+         ["d741196aa5aaba52b2292e08aa37f5bf01e106ce13c990b3cc24a7ab78eb1758", [51]],
+         ["ed4d241062c85ad43fefe549c5074e75cfccfb85d5ad2e2180b50b6c81cd063c", [50]]
        ]}
     ],
     "sdk/tests/font_smoke.c": [
@@ -29468,6 +29473,7 @@
     "sdk/win32/user32/input.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["41ec311ed05584bc2e071995c8d633ff50e172bf75baeb8cc3319aba75acb938", [1925]],
          ["10f93b81d85bbd16c3974308d6dfc9f5f4dee6b54335ae541d6100c834308562", [1893]],
          ["ac315eed24ff72cd66ea80d49927b46692dc964480340cbff0175c094f2e2374", [1734]],
          ["7f5fbaf9ed1731300ec817ce0926b71997b052a151ed36964b3f21acbdaee1eb", [1732]],
@@ -29703,6 +29709,7 @@
     "sdk/win32/user32/paint.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["129165eca072cd264de4fae5307afe992bbec806c3c2c1df2c55dcbf4f97334a", [1997]],
          ["01538c33d32b166e42c005bc466e25e2914336ba9acbec530bf2aa356a5164ba", [758]],
          ["77487a5d881e738a0c97e1e4847b3d4ab13db857f7ab72f04287cc92911157fa", [2139]],
          ["66c85ec4dfd32dc563a50cc48c2bf6a28a5051a7d435b7945efc20a94d0d1f8c", [142]],
@@ -29786,7 +29793,6 @@
     "sdk/win32/user32/runtime.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["3332714ec0cf2ec1d648c779279095d623dcb607dc2e1699545d804192e31e2f", [727]],
          ["97440ea56a9e94c8dda4d298be67875ff83d2291227a86e556eb945f8bfd6d60", [774]],
          ["792394bae2ecbeafe9a8e3a2d7eb6e9004fc69082a70f8d5eed93291eedc0110", [1096]],
          ["a0a5e7540350379e1aebbc8f05de541804a3ec48ac3b4939de4885160ca976ca", [983]],

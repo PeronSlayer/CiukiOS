@@ -85,6 +85,11 @@ static void test_g5b_handles(void)
   WCHAR upper[]={0x3a3,0x414,0xd801,0xdc00,0},lower[]={0x3c3,0x434,0xd801,0xdc28,0},mixed[]={0x3c3,0x434,0xd801,0xdc00,0},name[16];
   UINT a=RegisterClipboardFormatW(upper),b=RegisterClipboardFormatW(lower),c=RegisterClipboardFormatW(mixed);
   CHECK(a>=0xc000 && a==c && b>=0xc000 && a!=b && GetClipboardFormatNameW(a,name,16)==4 && !memcmp(name,upper,sizeof(upper)));
+  /* fx-hlfps: each format keeps the spelling it was first registered with (sdk/libreg/upcase.h folds no
+   * surrogate), and a name of folding letters alone is one format whatever its case. */
+  CHECK(GetClipboardFormatNameW(b,name,16)==4 && !memcmp(name,lower,sizeof(lower)));
+  WCHAR greek[]={0x3c3,0x434,0};
+  CHECK(RegisterClipboardFormatW(greek)==RegisterClipboardFormatW((WCHAR[]){0x3a3,0x414,0}));
   CHECK(OpenClipboard(windows[0]) && EmptyClipboard());
   SetLastError(0); CHECK(!SetClipboardData(CF_TEXT,0) && !GetLastError());
   CHECK(!SetClipboardData(CF_LOCALE,0) && !GetLastError() && CloseClipboard());

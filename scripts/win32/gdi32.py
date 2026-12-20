@@ -112,8 +112,10 @@ def build(out, base=0x72000000, flags=None):
     image = out/'gdi32.dll'
     owned_run(['lld-link', '/machine:x86', '/dll', '/entry:GdiDllMain@12', '/nodefaultlib', '/safeseh:no',
                     '/timestamp:0', '/incremental:no', '/base:'+hex(base), '/subsystem:windows,4.0', '/osversion:4.0',
-                    '/def:'+str(definition), '/out:'+str(image), *objects, str(resource),
+                    '/def:'+str(definition), '/out:'+str(image), '/map:'+str(out/'gdi32.map'), *objects, str(resource),
                     str(out/'gdi32-ntdll.lib'), str(out/'gdi32-kernel32.lib')], check=True)
+    from scripts.win32 import symtab  # fx-hlfps: the profiler's function names
+    symtab.embed(image, out/'gdi32.map')
     dis = owned_run(['llvm-objdump', '-d', '--no-show-raw-insn', str(image)], check=True, capture_output=True, text=True).stdout
     bad = build_kernel.audit_disassembly(dis, {})
     if bad:

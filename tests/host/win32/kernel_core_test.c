@@ -3759,7 +3759,7 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--context-zero")) { test_context_zero_fcw(); return 0; }
     if (argc == 3 && !strcmp(argv[1], "--pe")) {
         FILE *f = fopen(argv[2], "rb"); CHECK(f);
-        CHECK(!fseek(f,0,SEEK_END)); long size = ftell(f); CHECK(size >= 0 && size <= 1048576);
+        CHECK(!fseek(f,0,SEEK_END)); long size = ftell(f); CHECK(size >= 0 && size <= 4194304);
         rewind(f); struct file_blob b = { malloc((size_t)size + 1), (uint32_t)size }; CHECK(b.data);
         CHECK(fread(b.data,1,b.bytes,f)==b.bytes); fclose(f);
         struct ciuki_file image={&b,b.bytes,blob_read,0};

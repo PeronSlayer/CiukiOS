@@ -141,6 +141,8 @@ def build(out,base=0x76000000,flags=None):
  rc=objdir/'version.rc';rc.write_text(win98_versions.apply('opengl32.dll','1 VERSIONINFO\nFILEVERSION 0,0,0,0\nPRODUCTVERSION 0,0,0,0\nFILEFLAGSMASK 0x3f\nFILEFLAGS 0\nFILEOS 0x40004\nFILETYPE 2\nBEGIN\nBLOCK "StringFileInfo"\nBEGIN\nBLOCK "040904E4"\nBEGIN\nVALUE "FileDescription", "CiukiOS OpenGL (Mesa and TinyGL)\\0"\nEND\nEND\nEND\n'));res=rc.with_suffix('.res');subprocess.run(['llvm-rc','/fo',str(res),str(rc)],check=True)
  image=out/'opengl32.dll';subprocess.run(['lld-link','/machine:x86','/dll','/entry:GlDllMain@12','/nodefaultlib','/safeseh:no','/timestamp:0','/incremental:no','/base:'+hex(base),'/subsystem:windows,4.0','/osversion:4.0','/def:'+str(definition),'/out:'+str(image),'/map:'+str(objdir/'opengl32.map'),*objects,str(res),*libraries],check=True)
  linked_map=(objdir/'opengl32.map').read_text()
+ from scripts.win32 import symtab  # fx-hlfps: the profiler's function names
+ symtab.embed(image,objdir/'opengl32.map')
  kept=[n for n in UNREFERENCED_SIMD if re.search(r'\s'+re.escape(n)+r'\s',linked_map)]
  if kept:raise ValueError('OpenGL unreferenced upstream SIMD code was linked: '+str(kept))
  dis=subprocess.check_output(['llvm-objdump','-d','--no-show-raw-insn',str(image)],text=True)
