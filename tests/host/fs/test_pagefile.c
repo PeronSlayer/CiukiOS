@@ -499,6 +499,65 @@ static void trim_regrow_reuse(void)
            released, n);
 }
 
+/* ---- 2c (fx-hlperf3 review r1): a reservation of several extents that
+ * fails part-way on a nearly full volume. extend_to keeps the 1 MiB steps
+ * the cache accepted and makes them durable (the barrier after a failed
+ * step); the pager then gives them back with shrink to its published
+ * extents (core/pager.c grow_for), so the volume is as before the growth
+ * and the next growth with room succeeds. Room: two extents and 1.5 MiB
+ * beyond the published extent; a reservation of four more accepts 33 steps
+ * and fails at the 34th. */
+static void partial_reserve_release(void)
+{
+    CHECK(!fake_open(&f, image)); mount();
+    uint32_t existing; open_pagefile(&existing); CHECK(existing == 1);
+    struct pager_map m0, again; CHECK(!pagefile_backend.grow(&pf, 0, &m0));
+    struct vfs_table t; CHECK(!vfs_table_init(&space, &t, 2));
+    int h = vfs_open(&t, "C:/FILLER.BIN", VFS_READ | VFS_WRITE | VFS_CREATE, VFS_DENY_ALL, 0); CHECK(h >= 0);
+    uint64_t free0, capacity; CHECK(!pagefile_backend.space(&pf, &free0, &capacity));
+    const uint64_t room = 2ull * PAGER_EXTENT_BYTES + PAGER_GROW_STEP + PAGER_GROW_STEP / 2;
+    CHECK(free0 > room + PAGER_GROW_STEP && !(free0 % pf.cluster_bytes));
+    uint32_t filler = (uint32_t)(free0 - room);
+    for (uint32_t size = 0; size < filler;) {
+        size = filler - size > PAGER_GROW_STEP ? size + PAGER_GROW_STEP : filler;
+        CHECK(!vfs_pagefile_reserve(&t, h, size, 0));
+    }
+    CHECK(!vfs_pagefile_commit(&t, h));
+    uint64_t before; CHECK(!pagefile_backend.space(&pf, &before, &capacity) && before == room);
+    uint64_t commits = pf.commits;
+    int e = pagefile_backend.reserve(&pf, 1 + 4);
+    struct fat_entry entry; CHECK(!vfs_handle_stat(&pf.table, pf.handle, &entry, 0));
+    uint64_t held; CHECK(!pagefile_backend.space(&pf, &held, &capacity));
+    uint32_t kept = entry.size - PAGER_EXTENT_BYTES;
+    CHECK(e == -FS_ENOSPC && kept == 2 * PAGER_EXTENT_BYTES + PAGER_GROW_STEP && held == room - kept);
+    CHECK(pf.commits == commits + 1 && !pf.uncommitted); /* the accepted steps are durable */
+    /* The pager's release: shrink to its published extent. */
+    CHECK(!pagefile_backend.shrink(&pf, 1));
+    uint64_t after; CHECK(!pagefile_backend.space(&pf, &after, &capacity));
+    CHECK(!vfs_handle_stat(&pf.table, pf.handle, &entry, 0) && entry.size == PAGER_EXTENT_BYTES && after == before);
+    CHECK(!pagefile_backend.grow(&pf, 0, &again) && !memcmp(&again, &m0, sizeof(m0)));
+    /* A release that finds nothing to give back changes nothing. */
+    unsigned writes = (unsigned)f.writes;
+    CHECK(!pagefile_backend.shrink(&pf, 1) && f.writes == writes);
+    /* The next growth with room: two extents behind one barrier. */
+    commits = pf.commits;
+    struct pager_map m1, m2;
+    CHECK(!pagefile_backend.reserve(&pf, 3) && pf.commits == commits + 1);
+    CHECK(!pagefile_backend.grow(&pf, 1, &m1) && !pagefile_backend.grow(&pf, 2, &m2) && pf.commits == commits + 1);
+    CHECK(mapped(&m1) == PAGER_EXTENT_SLOTS && mapped(&m2) == PAGER_EXTENT_SLOTS);
+    uint64_t grown; CHECK(!pagefile_backend.space(&pf, &grown, &capacity) && grown == room - 2ull * PAGER_EXTENT_BYTES);
+    printf("TRACE fx-hlperf3 review r1 partial reservation: 4 extents asked with %llu KiB free, result=%d, kept %u KiB "
+           "(durable), released to %u KiB of file, free %llu KiB again; the next 2-extent growth fits\n",
+           (unsigned long long)(room >> 10), e, kept >> 10, PAGER_EXTENT_BYTES >> 10, (unsigned long long)(after >> 10));
+    /* Leave the image as found: one extent, no extra file. */
+    CHECK(!pagefile_backend.shrink(&pf, 1));
+    CHECK(!vfs_close(&t, h) && !vfs_delete(&t, "C:/FILLER.BIN")); vfs_table_destroy(&t);
+    pagefile_close(&pf); unmount(); clean_scan(false); CHECK(!fsck_status());
+    fake_close(&f);
+    puts("PASS fx-hlperf3 review r1 pagefile: a reservation that fails part-way keeps durable steps, the pager's "
+         "release gives them back, fsck clean");
+}
+
 /* ---- 3: small clusters and a full volume ---- */
 static void small_and_full(const char *small, const char *full)
 {
@@ -541,6 +600,7 @@ int main(int argc, char **argv)
     persistent_reboots();
     power_cuts();
     trim_regrow_reuse();
+    partial_reserve_release(); /* fx-hlperf3 review r1 */
     small_and_full(argv[2], argv[3]);
     CHECK(!blk_request_pool_host_cleanup());
     printf("PASS M4-FS pagefile adapter checks=%u\n", checks);

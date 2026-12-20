@@ -72,6 +72,7 @@ growth's own barrier drains them. A trace of 8 extents (stack trace in
 | 7 extents, one growth | 16 MiB | 3 | 235 / 676 | 495.2 ms | 1092.8 ms |
 | 8 extents, one growth (rejected size) | 16 MiB | 6 | 271 / 776 | 567.9 ms | 1763.1 ms |
 | 7 extents, one growth | 2 MiB | 12 | 244 / 688 | 511.0 ms | 2901.4 ms |
+| 7 extents in 4 reservations of ≤ 2 (review r1: the cap a 2 MiB cache's live budget gives) | 2 MiB | 21 | | | 4710.8 ms |
 
 `tests/host/pager_test.c` (production pager, T23 cost model: 586 ms per barrier,
 66 ms per extent):
@@ -79,7 +80,7 @@ growth's own barrier drains them. A trace of 8 extents (stack trace in
 | Case | Before (one extent per growth) | After |
 | --- | --- | --- |
 | `hl_load_growth`: 192 MiB load, 128 MiB beyond the mark | 9 growths, 4 commit waits (1882 ms in all, longest 1010 ms) | 2 growths (12 extents, ≤ 7 at once, 2 barriers), 1 wait of 626 ms |
-| `big_waiter`: 200 MiB commit, no headroom | (one growth per extent) | 1 growth 1 → 14 extents, 1 barrier, waited 2040 ms (its own extents' reservation) |
+| `big_waiter`: 200 MiB commit, no headroom | (one growth per extent) | 1 growth 1 → 14 extents, waited 2040 ms (its own extents' reservation); since review r1 two reservations (7 + 6), the same modelled time |
 | `multi_extent_rules` | | quiesce: 1 of 4 published, resumed store at 5 extents (file 5); refusal; disk reserve |
 
 ## 2. Per-call page buffers (class audit)
@@ -148,6 +149,53 @@ memoises by generation; it was left unchanged.
 
 System-call exit work and `kernel_ms` accounting (directive item 4).
 
+## Review r1 fixes (2026-12-20)
+
+The review (`build/codex/evidence/hlperf3-review-r1.md`) found one Medium and three Low
+items; the lead's directive section "Review r1 fixes" decided them.
+
+1. **Medium: a reservation that fails part-way.** `pagefile.c extend_to` keeps the
+   1 MiB steps the cache accepted and makes them durable (the barrier after a failed
+   step). The pager neither mapped nor released them, so the file held up to seven
+   unpublished extents until the next boot, and on a nearly full disk every later
+   growth was refused: its admission counted those extents as new clusters. Now
+   `grow_for` calls the backend's `shrink(published extents)` when a growth that
+   reached the backend ends early in an active store: a failed reservation, or a
+   failed map or publication after it (the same class). A quiesced store keeps the
+   tail for the resumed store, as fx-pagergrow designed. More than one extent per
+   growth is admitted only from an exact free count (`space_known`): while FAT
+   still counts after mount its sample is an upper bound, and a growth adds one
+   extent, as before fx-hlperf3. `[pager] grow` records carry `release=`.
+2. **Low 2: a waiter's reservation had no size cap.** `grow_for` reserves at most
+   `PAGER_GROW_MAX_EXTENTS` at once. A waiter's larger growth takes one barrier per
+   chunk of 7, publishes each chunk's extents, and checks for a quiesce before the
+   next chunk, so a shutdown waits for one chunk at most.
+3. **Low 3: the conditions of the cap.** Kept as a constant; `pager.h` now states
+   when 7 extents fit one barrier (dirty budget at its 1 MiB cap, i.e. a cache of
+   8 MiB or more; 4 KiB clusters or larger; no other dirty, phased or reserved data)
+   and what happens otherwise (more flushes, same order and durability). A cap
+   derived from the live budget was measured and rejected: on a 2 MiB cache the
+   same 7 extents in reservations of 2 took 21 flushes and 4710.8 ms behind game
+   I/O, against 12 flushes and 2901.4 ms for one reservation of 7 (and 21 flushes
+   for seven one-extent growths).
+4. **Low 4: the window hint after destroy and slot reuse.** `user32_test.c` creates
+   a child, looks it up (hint stored), destroys it, and checks the lookup misses
+   (33 slots compared, `u32_window_end` 32); a new window takes the same slot
+   (slot 31) and the old handle still misses while the new one is found in 1.
+
+Host evidence:
+
+| Test | Result | Against HEAD `8dfe7e153` `pager.c` |
+| --- | --- | --- |
+| `pager_test.c` `partial_reservation` (the review's scenario: free = reserve + 4 extents + 4 KiB, the reservation keeps 2 and fails; also with another writer filling the disk) | refusal; file trimmed to the published extent, free space as before (+ 2 extents after the other writer); the retry grows 4 (2 with the other writer) | FAIL: file 3 extents, released 0 |
+| same, a map failure after the reservation | 2 of 4 published, the rest released, counted as a growth | |
+| same, a refusal before any step | `shrink` called, no change | |
+| `bound_sample_one_extent` | 1 extent per growth while FAT counts (no reservation), then 3 in one reservation | FAIL: several reserved while counting |
+| `chunked_waiter` (20-extent waiter) | 1 growth, 3 reservations (≤ 7); quiesced in the first chunk: 1 reservation, 7 held, 0 published, resumed store maps them and reserves 2 more | FAIL: one reservation of 20 |
+| `test_pagefile.c` `partial_reserve_release` (production FAT, 288 MiB image filled to 2 extents + 1.5 MiB) | reserve of 4 more: -ENOSPC, 33 MiB kept and durable; `shrink(1)`: file 16 MiB, free 34304 KiB again; a release with nothing held writes nothing; the next 2-extent growth fits; fsck clean | |
+| `test_pagergrow.c` `grow_chunked_case` | 21 flushes in 4 reservations of ≤ 2 at 2 MiB (12 in one of 7) | |
+| `user32_test.c` window hints | destroyed handle misses (33 ≤ end + 1), reused slot found in 1, old handle misses | |
+
 ## Host verification
 
 Commands and exit codes are in `build/codex/hlperf3-report.md`. Passing: the filesystem
@@ -173,5 +221,7 @@ Failures that do not come from this change:
   `added=` up to 7, and `[pager] commit-wait` records shorter and fewer than 295 and
   565 ms.
 - `[pager] stats ... extents=total/last`.
+- `[pager] grow ... release=`: 0 on every record (a non-zero value names a trim that
+  failed; the tail then stays until the next boot).
 - `[prof]` for hl.exe: `u32_root` and `u32_window` samples near zero.
 - `[3d] vm` `small` during play, against 476 in boot 197.

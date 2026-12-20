@@ -268,6 +268,7 @@ class User32Tests(unittest.TestCase):
         self.assertIn('PASS fx-hlperf USER: a repeated ClipCursor is not sent until the desktop changes the pointer state',output)   # trial upd12t Half-Life
         self.assertIn('COST fx-hlperf3 window lookups',output)   # fx-hlperf3 item 3: O(1) lookups, bounded passes
         self.assertIn('PASS fx-hlperf3 USER resize paper:',output)
+        self.assertIn('PASS fx-hlperf3 review r1 USER window hints:',output)   # stale hint after destroy and slot reuse
         self.assertIn('PASS fx-deskfocus USER: a pointer state the desktop reduces or releases resets the cursor clip',output)   # fx-deskfocus
         self.assertIn('PASS fx-deskfocus round 2 USER: activation of another window keeps capture and clip inside the thread input',output)   # fx-deskfocus round 2
         self.assertIn('PASS fx-deskfocus round 3 USER: SetCapture from a background thread input is accepted and dormant',output)   # fx-deskfocus round 3

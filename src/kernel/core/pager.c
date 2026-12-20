@@ -652,6 +652,12 @@ static int grow_for(const char *reason, uint32_t count)
     uint32_t unit, first = pager.extents;
     int e = space_sample(&free, &capacity, &unit);
     if (!unit || unit>PAGER_EXTENT_BYTES) return -PAGER_EIO;
+    /* fx-hlperf3 review r1: several extents only on an exact free count.
+     * While FAT still counts its free clusters after mount the sample is an
+     * upper bound (fat_free_estimate), and a reservation admitted from it
+     * can fail part-way: one extent per growth then, as before fx-hlperf3
+     * (its own extension fails if it does not fit). */
+    if (!pager.space_known && count > 1) count = 1;
     /* grow_one's admission for every extent of the growth: free >= reserve
      * + the rounded sizes of all of them; the count shrinks to what fits. */
     uint64_t needed = 0;
@@ -670,22 +676,44 @@ static int grow_for(const char *reason, uint32_t count)
      * barrier; grow then maps each one (no barrier of its own). Each extent
      * is published as soon as it is mapped and the waiters are woken, so a
      * commit whose pages the first extent covers does not wait for the rest.
-     * A quiesce between two backend calls publishes nothing more. */
-    if (!e && fit > 1 && pager.backend->reserve) e = pager.backend->reserve(pager.ctx, first + fit);
+     * A quiesce between two backend calls publishes nothing more.
+     * Review r1: a growth reserves at most PAGER_GROW_MAX_EXTENTS at once (a
+     * waiter's larger growth takes one barrier per chunk), and a quiesce is
+     * seen before the next chunk: the shutdown waits for one chunk at most,
+     * and every reservation fits the cache's ordered limit (pager.h). */
     uint32_t added = 0, runs = 0;
+    bool allocated = false; /* a backend call that may have extended the file ran */
     while (!e && added < fit) {
-        struct pager_map map;
-        e = pager.backend->grow(pager.ctx, pager.extents, &map);
-        if (!e && pager.state != PAGER_ACTIVE) e = -PAGER_ECANCELED;
-        if (!e) e = publish_extent(pager.extents, &map);
-        if (!e) { added++; runs += map.runs; if (added < fit) wake_waiters(); }
+        if (pager.state != PAGER_ACTIVE) { e = -PAGER_ECANCELED; break; }
+        uint32_t chunk = fit - added > PAGER_GROW_MAX_EXTENTS ? PAGER_GROW_MAX_EXTENTS : fit - added;
+        allocated = true;
+        if (chunk > 1 && pager.backend->reserve) e = pager.backend->reserve(pager.ctx, first + added + chunk);
+        for (uint32_t k = 0; !e && k < chunk; k++) {
+            struct pager_map map;
+            e = pager.backend->grow(pager.ctx, pager.extents, &map);
+            if (!e && pager.state != PAGER_ACTIVE) e = -PAGER_ECANCELED;
+            if (!e) e = publish_extent(pager.extents, &map);
+            if (!e) { added++; runs += map.runs; if (added < fit) wake_waiters(); }
+        }
     }
+    /* Review r1: a growth that ends early in an active store gives back what
+     * it reserved and did not publish: a reservation that failed part-way
+     * (its accepted steps are durable, pagefile.c extend_to) or a map that
+     * failed after it. The file is trimmed to the published extents, so no
+     * swap space stays held until the next boot and the next growth's
+     * admission (which counts every extent it adds as new clusters) sees the
+     * disk as it is. A quiesced store keeps the tail for the resumed store to
+     * map (above); the next open adopts its whole extents and trims a part. */
+    int release = 0;
+    if (e && allocated && pager.state == PAGER_ACTIVE && pager.backend->shrink)
+        release = pager.backend->shrink(pager.ctx, pager.extents);
     pager.growing = false;
     uint32_t ms = (uint32_t)(now_ms() - begin);
     if (!added) {
         pager.stats.grow_failures++;
-        klog("[pager] grow extents=%u result=%d free_mib=%u reserve_mib=%u ms=%u reason=%s count=%u",
-             pager.extents, e, (unsigned)(free >> 20), (unsigned)(disk_reserve(capacity) >> 20), ms, reason, fit);
+        klog("[pager] grow extents=%u result=%d free_mib=%u reserve_mib=%u ms=%u reason=%s count=%u release=%d",
+             pager.extents, e, (unsigned)(free >> 20), (unsigned)(disk_reserve(capacity) >> 20), ms, reason, fit,
+             release);
         return e ? e : -PAGER_EIO;
     }
     pager.stats.grows++;
@@ -698,11 +726,13 @@ static int grow_for(const char *reason, uint32_t count)
     if (pager.space_known) pager.space_free = pager.space_free > used ? pager.space_free - used : 0;
     /* fx-pagergrow: ms is the whole backend growth (cache-accepted FAT
      * reservation, one durability barrier, chain map) on the manager.
-     * fx-hlperf3: added= the extents this growth published (one barrier),
-     * result= an error that ended it early (the rest stays unmapped). */
-    klog("[pager] grow extents=%u capacity=%u runs=%u free_mib=%u ms=%u reason=%s headroom=%lld low=%lld added=%u result=%d",
+     * fx-hlperf3: added= the extents this growth published (one barrier
+     * per PAGER_GROW_MAX_EXTENTS), result= an error that ended it early;
+     * review r1: release= the trim of what it did not publish (0: none
+     * needed or done; an error: the tail stays until the next open). */
+    klog("[pager] grow extents=%u capacity=%u runs=%u free_mib=%u ms=%u reason=%s headroom=%lld low=%lld added=%u result=%d release=%d",
          pager.extents, pager.capacity, runs, (unsigned)((free > used ? free - used : 0) >> 20), ms,
-         reason, (long long)commit_headroom(), (long long)low_water(), added, e);
+         reason, (long long)commit_headroom(), (long long)low_water(), added, e, release);
     return 0;
 }
 static int grow_one(void) { return grow_for("minimum", 1); }

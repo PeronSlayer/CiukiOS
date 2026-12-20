@@ -5749,6 +5749,45 @@ static void test_peek_yield(void) {
       CHECK(cost[0].hit == 1 && cost[0].miss <= bounded + 1 && cost[0].root == 1);
       CHECK(cost[0].cache * 4 < cost[1].cache);
     }
+    /* fx-hlperf3 review r1 item 4: a hint whose slot was destroyed, and then
+     * reused by another window. The hint remembers the slot where a handle
+     * was found; the handle compare rejects it once that window is gone, and
+     * the miss scans only up to u32_window_end. A new window takes the first
+     * free slot (windows.c), so B lands in A's; handles are never reused
+     * (apps/w32srv/directory.c wr_new_id), so B's handle differs. */
+    {
+      extern UINT u32_window_probes;
+      HWND a = CreateWindowExA(0, "Static", "a", WS_CHILD, 0, 0, 8, 8, launcher, 0, 0, 0);
+      CHECK(a);
+      struct u32_window *slot = u32_window(a);
+      CHECK(slot);
+      UINT p = u32_window_probes;
+      CHECK(u32_window(a) == slot && u32_window_probes == p + 1); /* the hint is in place */
+      CHECK(DestroyWindow(a));
+      CHECK(!slot->handle);
+      p = u32_window_probes;
+      CHECK(!u32_window(a) && !IsWindow(a));
+      UINT destroyed = u32_window_probes - p;
+      p = u32_window_probes;
+      CHECK(!u32_window(a));
+      UINT destroyed_miss = u32_window_probes - p;
+      CHECK(destroyed_miss <= u32_window_end + 1);
+      HWND b = CreateWindowExA(0, "Static", "b", WS_CHILD, 0, 0, 8, 8, launcher, 0, 0, 0);
+      CHECK(b && b != a && u32_window(b) == slot && slot->handle == b);
+      p = u32_window_probes;
+      CHECK(!u32_window(a));
+      UINT reused_miss = u32_window_probes - p;
+      CHECK(reused_miss <= u32_window_end + 1);
+      p = u32_window_probes;
+      CHECK(u32_window(b) == slot && u32_window_probes == p + 1);
+      CHECK(!IsWindow(a) && IsWindow(b) && GetParent(b) == launcher);
+      CHECK(DestroyWindow(b));
+      CHECK(!slot->handle && !u32_window(b) && !u32_window(a) && !IsWindow(b));
+      printf("PASS fx-hlperf3 review r1 USER window hints: a destroyed window's hint misses (%u slots compared, end %u; "
+             "%u with IsWindow), and after another window reused its slot (slot %u) the old handle misses (%u) while "
+             "the new one is found in 1\n", destroyed_miss, u32_window_end, destroyed, (UINT)(slot - u32_windows),
+             reused_miss);
+    }
     CHECK(DestroyWindow(launcher));
     while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE)) {
     }

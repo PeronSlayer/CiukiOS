@@ -283,6 +283,8 @@ static uint32_t stream_barrier(uint32_t extent)
  * budget (an eighth of the cache, at most 1 MiB: cache.c) is smaller than
  * the growth's FAT updates, write-behind runs during the reservation and
  * adds flushes of its own. Returns the next extent index. */
+static uint64_t many_flushes; /* the last grow_many_case: flushes and T23 ms behind game I/O */
+static double many_io_ms;
 static uint32_t grow_many_case(uint32_t extent, size_t cache_bytes, double wake, double step_cpu)
 {
     pagefile_close(&pf);
@@ -333,10 +335,57 @@ static uint32_t grow_many_case(uint32_t extent, size_t cache_bytes, double wake,
      * growths, and less time behind game I/O. */
     CHECK(!map_flushes && many.flushes < GROW_MANY * one.flushes && many_io < ones_io);
     if (cache_bytes >= 16 * MIB) CHECK(many.flushes <= one.flushes && many_io * 3 < ones_io);
+    many_flushes = many.flushes; many_io_ms = many_io;
     printf("PASS fx-hlperf3 cache %u MiB: %u extents in one growth (one commit barrier), %llu flushes (one extent: %llu), "
            "maps none\n",
            (unsigned)(cache_bytes >> 20), GROW_MANY, (unsigned long long)many.flushes, (unsigned long long)one.flushes);
     return extent;
+}
+/* fx-hlperf3 review r1 (finding 3): a cap derived from the cache's live
+ * ordered budget instead of PAGER_GROW_MAX_EXTENTS. A 2 MiB cache (dirty
+ * budget 256 KiB, ordered limit 512 KiB) holds the FAT updates of about two
+ * extents; here the same GROW_MANY extents are reserved in chunks of two
+ * (one barrier each) on the same mount kind as grow_many_case's one
+ * reservation. The cache drains at its ordered limit either way, so the
+ * smaller chunks add barriers without removing drains. */
+static uint32_t grow_chunked_case(uint32_t extent, size_t cache_bytes, uint32_t chunk, double wake, double step_cpu)
+{
+    pagefile_close(&pf);
+    unmount();
+    mount(cache_bytes);
+    uint32_t existing = 0;
+    CHECK(!pagefile_init(&pf, &space, 2, "C:/PAGEFILE.SWP", &f.dev));
+    CHECK(!pagefile_backend.open(&pf, &existing) && existing == extent);
+    struct pager_map m;
+    for (uint32_t i = 0; i < existing; i++) CHECK(!pagefile_backend.grow(&pf, i, &m));
+    uint64_t commits = pf.commits, reservations = 0;
+    memset(&meter, 0, sizeof(meter));
+    f.dev.read = meter_read; f.dev.write = meter_write; f.dev.flush = meter_flush;
+    for (uint32_t done = 0; done < GROW_MANY; ) {
+        uint32_t n = GROW_MANY - done < chunk ? GROW_MANY - done : chunk;
+        CHECK(!pagefile_backend.reserve(&pf, extent + done + n));
+        reservations++;
+        for (uint32_t i = 0; i < n; i++) {
+            CHECK(!pagefile_backend.grow(&pf, extent + done + i, &m));
+            CHECK(mapped(&m) == PAGER_EXTENT_SLOTS && m.runs == 1);
+        }
+        done += n;
+    }
+    f.dev.read = base_read; f.dev.write = base_write; f.dev.flush = base_flush;
+    struct cost c = meter;
+    CHECK(pf.commits == commits + reservations && !pf.uncommitted);
+    double io = 200.0 - T23_FLUSH_US / 1000.0;
+    double ms = (double)device_us(&c) / 1000.0 + (double)c.flushes * wake + step_cpu * GROW_MANY;
+    double with_io = ms + (double)c.flushes * io;
+    printf("TRACE fx-hlperf3 review r1 cache %u MiB: %u extents in %llu reservations of at most %u: flushes=%llu "
+           "(one reservation: %llu), T23 from counts %.1f ms behind game I/O (one reservation: %.1f ms)\n",
+           (unsigned)(cache_bytes >> 20), GROW_MANY, (unsigned long long)reservations, chunk,
+           (unsigned long long)c.flushes, (unsigned long long)many_flushes, with_io, many_io_ms);
+    CHECK(c.flushes >= many_flushes && with_io >= many_io_ms);
+    printf("PASS fx-hlperf3 review r1 cache %u MiB: reservations of %u (the cap its live budget gives) take %llu "
+           "flushes, no fewer than one reservation of %u (%llu)\n", (unsigned)(cache_bytes >> 20), chunk,
+           (unsigned long long)c.flushes, GROW_MANY, (unsigned long long)many_flushes);
+    return extent + GROW_MANY;
 }
 int main(int argc, char **argv)
 {
@@ -436,6 +485,7 @@ int main(int argc, char **argv)
      * growths, with the T23-class 16 MiB cache and the 2 MiB one above. */
     extent = grow_many_case(extent, 16 * MIB, wake, step_cpu);
     extent = grow_many_case(extent, 2 * MIB, wake, step_cpu);
+    extent = grow_chunked_case(extent, 2 * MIB, 2, wake, step_cpu); /* fx-hlperf3 review r1 */
     pagefile_close(&pf);
     unmount();
     struct scan_result r = independent_scan(f.fd, 0);

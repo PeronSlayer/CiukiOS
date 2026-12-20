@@ -135,9 +135,10 @@ static int extend_to(struct pagefile *pf, uint32_t target)
     }
     if (pf->uncommitted) {
         /* Also after a failed step (what the earlier steps accepted is the
-         * file's; a later trim or the next open releases a tail), and again
-         * at the next growth when this barrier failed: an extent is never
-         * mapped before its reservation is durable. */
+         * file's; fx-hlperf3 review r1: an active pager trims it at once,
+         * pf_shrink to its published extents, else the next open releases a
+         * tail), and again at the next growth when this barrier failed: an
+         * extent is never mapped before its reservation is durable. */
         int barrier = vfs_pagefile_commit(&pf->table, pf->handle);
         pf->commits++;
         if (!barrier) pf->uncommitted = false;
