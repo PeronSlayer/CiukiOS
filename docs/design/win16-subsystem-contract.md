@@ -2751,3 +2751,10 @@ Owner decision 2026-12-19 15:15: Win16 enters the 1.0 Beta. Record: [fx-win16bet
   host (`sdk/win16/host/toolhelp16.inc`), because their callbacks run on a task's own 16-bit frame. A registration
   sees the tasks of its own group only, one Win16 VM per group. The record lists the deviations from Windows 3.1
   TOOLHELP.
+- **Shell dialogs from native programs (round 3, 2026-12-20)**: SHELL.400 SHFormatDrive and SHELL.401 SHCheckDrive
+  run CiukiOS's own Format dialog (`/Programs/files --format=X:`) and ScanDisk (`/Programs/scandisk`) as a child
+  process the bridge waits for as a modal dialog waits (owner disabled, caller's messages dispatched, the group's
+  wake polled, WM_QUIT posted again); the child's exit code is the answer (SHFMT_* values; the Windows 98 Resource
+  Kit's Table 10.7 for ScanDisk). The lead kept TOOLHELP's group scope and its registration refusals (round 3
+  decisions 2 and 3); both are recorded as deviations from Windows 3.1/9x, which have one shared Win16 address
+  space.

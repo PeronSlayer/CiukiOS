@@ -912,6 +912,136 @@ static int gdi(struct w16ui *c,const struct w16ui_export *e,const uint32_t *a,st
     return w16ui_fail(c,50,"win16-gdi-export");
 }
 
+/* ------------------------------------------------------------------ SHELL: SHFormatDrive, SHCheckDrive */
+/* fx-win16beta round 3. Windows 98's 16-bit SHELL.DLL shows the Format dialog (SHELL.400 SHFormatDrive) and the
+ * ScanDisk dialog (SHELL.401 SHCheckDrive, which loads DSKMAINT.DLL) modally for its caller: WINFILE's Disk menu,
+ * SCANDSKW.EXE and UNINSTAL.EXE (W95UNDO) of the Windows 98 SE media wait for their answer. CiukiOS's Format and
+ * ScanDisk are native programs, so the bridge runs the one asked as a child process and waits for it as a modal
+ * dialog waits: the caller's top-level window is disabled, the caller's messages keep being dispatched (its windows
+ * repaint, its timers run, the other tasks of its group run while USER32 waits, sdk/win16/host/main.c before_block),
+ * a WM_QUIT is posted again once the dialog is gone, and the answer comes from the child's exit code
+ * (apps/files/disk_tools.h, apps/accessories/scandisk.h). Deviations: the dialog is a window of another process, not
+ * a window owned by hwnd; a WM_QUIT does not end it (the format or check in progress finishes, the quit is posted
+ * after); a task told to end (TerminateApp, its group dying) stops waiting and the child finishes on its own. */
+struct shell_child { void *process,*thread; uint32_t pid,tid; };
+struct shell_startup16 {
+    uint32_t size; char *reserved,*desktop,*title;
+    uint32_t x,y,width,height,chars_x,chars_y,fill,flags;
+    uint16_t show,reserved_bytes; uint8_t *reserved2; void *input,*output,*error;
+};
+/* Runs `command` and waits for it with the owner disabled. 1 with *code its exit code, or with *error the
+ * CreateProcess error when it could not start; 0 when the bridge failed (a missing native, a task that must end). */
+static int shell_program(struct w16ui *c,uint16_t hwnd,char *command,uint32_t *code,uint32_t *error) {
+    *code=0;*error=0;
+    uintptr_t owner;if(!w16ui_window32(c,hwnd,&owner))return 0;
+    uintptr_t create=c->ops.resolve(c->opaque,"kernel32.dll","CreateProcessA"),
+        close=c->ops.resolve(c->opaque,"kernel32.dll","CloseHandle"),
+        result=c->ops.resolve(c->opaque,"kernel32.dll","GetExitCodeProcess"),
+        last=c->ops.resolve(c->opaque,"kernel32.dll","GetLastError"),
+        wait=c->ops.resolve(c->opaque,"user32.dll","MsgWaitForMultipleObjects"),
+        peek=c->ops.resolve(c->opaque,"user32.dll","PeekMessageA"),
+        translate=c->ops.resolve(c->opaque,"user32.dll","TranslateMessage"),
+        dispatch=c->ops.resolve(c->opaque,"user32.dll","DispatchMessageA"),
+        enable=c->ops.resolve(c->opaque,"user32.dll","EnableWindow"),
+        ancestor=c->ops.resolve(c->opaque,"user32.dll","GetAncestor"),
+        quit=c->ops.resolve(c->opaque,"user32.dll","PostQuitMessage");
+    if(!create || !close || !result || !last || !wait || !peek || !translate || !dispatch || !enable || !ancestor || !quit)
+        return w16ui_fail(c,127,"win16-native-export-missing");
+    typedef uint32_t (W32API *last_fn)(void);
+    typedef BOOL (W32API *close_fn)(void *);
+    typedef BOOL (W32API *enable_fn)(HWND,BOOL);
+    struct shell_startup16 startup={.size=sizeof(startup)};struct shell_child child={0};
+    if(!((BOOL (W32API *)(const char *,char *,void *,void *,BOOL,uint32_t,void *,const char *,struct shell_startup16 *,
+                          struct shell_child *))create)(0,command,0,0,0,0,0,0,&startup,&child)) {
+        *error=((last_fn)last)();if(!*error)*error=31;   /* ERROR_GEN_FAILURE */
+        return 1;
+    }
+    ((close_fn)close)(child.thread);
+    /* The dialog's owner is the caller's top-level window (GA_ROOT 2); one already disabled stays so. */
+    HWND root=owner?((HWND (W32API *)(HWND,UINT))ancestor)((HWND)owner,2):0;
+    int disabled=root && !((enable_fn)enable)(root,0);
+    int ok=1,quitting=0;intptr_t quit_code=0;
+    while(ok) {
+        /* QS_ALLINPUT is FFh in Windows 98 and CiukiOS's USER32 (w32/user32.h); 0 is the child, 1 a message */
+        uint32_t woken=((uint32_t (W32API *)(uint32_t,void *const *,BOOL,uint32_t,uint32_t))wait)(1,&child.process,0,0xffffffffu,0xffu);
+        if(!woken)break;
+        if(woken!=1){uint32_t e=((last_fn)last)();ok=w16ui_fail(c,e?e:31,"win16-shell-program-wait");break;}
+        MSG msg;
+        while(ok && ((BOOL (W32API *)(MSG *,HWND,UINT,UINT,UINT))peek)(&msg,0,0,0,1 /* PM_REMOVE */)) {
+            if(msg.message==0x12 /* WM_QUIT */){quitting=1;quit_code=(intptr_t)msg.wParam;continue;}
+            if(!msg.hwnd && msg.message==W16UI_WAKE_MESSAGE && msg.wParam==W16UI_WAKE_PARAM && !msg.lParam) {
+                if(c->ops.poll && !c->ops.poll(c->opaque))ok=0;   /* as w16ui_get_message's wake (native.c) */
+            } else {
+                ((BOOL (W32API *)(const MSG *))translate)(&msg);((LRESULT (W32API *)(const MSG *))dispatch)(&msg);
+            }
+            if(ok && ((c->ops.escaping && c->ops.escaping(c->opaque)) || c->dying))ok=w16ui_fail(c,50,"win16-callback-escaped");
+        }
+    }
+    if(disabled)((enable_fn)enable)(root,1);
+    if(ok && !((BOOL (W32API *)(void *,uint32_t *))result)(child.process,code)) {
+        uint32_t e=((last_fn)last)();ok=w16ui_fail(c,e?e:31,"win16-shell-program-exit");
+    }
+    ((close_fn)close)(child.process);
+    if(quitting)((void (W32API *)(int))quit)((int)quit_code);
+    return ok;
+}
+/* SHELL.400 SHFormatDrive(HWND hwnd, UINT drive, UINT fmtID, UINT options), RETF 8 (Windows 98 SE SHELL.DLL), the
+ * 16-bit form of shell32's SHFormatDrive (Microsoft Learn, shlobj_core.h SHFormatDrive): the Format dialog of `drive`
+ * (0 = A:) opens, its options preset by SHFMT_OPT_FULL (1, Quick cleared) and SHFMT_OPT_SYSONLY (2, Copy system files,
+ * "Create an MS-DOS startup disk"); Windows 98's SHELL.DLL clears bit 15 of options first. The answer is the format
+ * ID of the last format that completed, or SHFMT_NOFORMAT FFFFFFFDh (the drive cannot be formatted), SHFMT_CANCEL
+ * FFFFFFFEh or SHFMT_ERROR FFFFFFFFh (Windows SDK shlobj.h; Wine include/shlobj.h). Deviations: CiukiOS formats the
+ * medium to its own capacity only, so fmtID (SHFMT_ID_DEFAULT FFFFh or an earlier ID) selects nothing and the ID of
+ * a completed format is 0; one format per call (the dialog closes after it). */
+static int format_drive(struct w16ui *c,const uint32_t *a,uintptr_t *out) {
+    unsigned drive=(uint16_t)a[1],options=(uint16_t)a[3]&0x7fffu;
+    if(drive>25){*out=0xfffffffdu;return 1;}
+    char command[64];unsigned n=0;
+    const char *head="\"/Programs/files\" --format=";
+    while(head[n]){command[n]=head[n];n++;}
+    command[n++]=(char)('A'+drive);command[n++]=':';
+    const char *full=",full",*system=",sysonly";
+    if(options&1)for(unsigned i=0;full[i];i++)command[n++]=full[i];
+    if(options&2)for(unsigned i=0;system[i];i++)command[n++]=system[i];
+    command[n]=0;
+    uint32_t code,error;
+    if(!shell_program(c,(uint16_t)a[0],command,&code,&error))return 0;
+    *out=error?0xffffffffu:code==0?0:code==0xfd || code==0xfe || code==0xff?0xffffff00u|code:0xffffffffu;
+    return 1;
+}
+/* SHELL.401 SHCheckDrive(HWND hwnd, DWORD options, DWORD drives, WORD FAR *result), RETF 0Eh: ScanDisk for the drives
+ * of the mask (bit 0 = A:). Its options and answers, as Windows 98 SE's SCANDSKW.EXE and UNINSTAL.EXE pass and read
+ * them (their observed calls; SCANDSKW exits with the answer's low byte, the codes the Windows 98 Resource Kit lists
+ * in chapter 10, Table 10.7 "Exit codes after ScanDisk has finished"): 2 is /P (Preview: nothing is written), 8000h
+ * (/N) and 100000h (UNINSTAL's check) start and close ScanDisk by itself ("this switch does not prevent ScanDisk from
+ * stopping to report errors found on the drive"); the answer is 0 (no errors), 1 (all errors fixed) or FFFFFFxxh
+ * with xx FAh (DSKMAINT.DLL cannot be loaded), FBh (insufficient memory), FCh (errors not all fixed), FDh (a drive
+ * could not be checked), FEh (cancelled), FFh (an error). Windows 98's SHELL.DLL first writes a WORD 0 at a non-NULL
+ * `result`; UNINSTAL passes NULL. The 04000000h and 08000000h options (/SAGESET:n, /SAGERUN:n: the mask is then a
+ * saved-settings set number) need a Maintenance Wizard settings set, which CiukiOS's ScanDisk does not have: they
+ * answer FFFFFFFFh. Deviations: 2000h (the saved ScanDisk settings), 80000h (SILENT), 02000000h (minimized), 10h,
+ * 40000h and 01000000h change nothing (ScanDisk keeps its own settings, shows its window and its error reports). */
+static int check_drive(struct w16ui *c,const uint32_t *a,uintptr_t *out) {
+    uint32_t options=a[1],mask=a[2];
+    if(a[3]){const uint16_t zero=0;if(!w16ui_write(c,a[3],&zero,2))return 0;}
+    if(options&0x0c000000u) {
+        if(c->ops.diagnostic)c->ops.diagnostic(c->opaque,"win16-checkdrive-settings-set",options>>24);
+        *out=0xffffffffu;return 1;
+    }
+    char command[160];unsigned n=0;
+    const char *head="\"/Programs/scandisk\"",*preview=" --preview",*automatic=" --noninteractive";
+    while(head[n]){command[n]=head[n];n++;}
+    if(options&2)for(unsigned i=0;preview[i];i++)command[n++]=preview[i];
+    if(options&0x108000u)for(unsigned i=0;automatic[i];i++)command[n++]=automatic[i];
+    for(unsigned d=0;d<26;d++)if(mask&(1u<<d)){command[n++]=' ';command[n++]=(char)('A'+d);command[n++]=':';}
+    command[n]=0;
+    uint32_t code,error;
+    if(!shell_program(c,(uint16_t)a[0],command,&code,&error))return 0;
+    if(error)*out=error==2 || error==3?0xfffffffau:error==8 || error==14?0xfffffffbu:0xffffffffu;
+    else *out=code<=1?code:code>=0xfa && code<=0xff?0xffffff00u|code:0xffffffffu;
+    return 1;
+}
+
 /* ------------------------------------------------------------------ SHELL */
 static int shell(struct w16ui *c,const struct w16ui_export *e,const uint32_t *a,struct w16ui_scope *s,uintptr_t *out) {
     switch(e->ordinal) {
@@ -980,6 +1110,8 @@ static int shell(struct w16ui *c,const struct w16ui_export *e,const uint32_t *a,
 done:
         *out=(result_length&0xffffu)|status<<16;return 1;
     }
+    case 400: return format_drive(c,a,out);
+    case 401: return check_drive(c,a,out);
     }
     return w16ui_fail(c,50,"win16-shell-export");
 }
@@ -989,7 +1121,7 @@ int w16ui_win98_owned(const struct w16ui_export *e) {
     static const uint16_t user_list[]={30,99,100,116,153,163,185,188,191,194,195,196,197,225,258,259,260,261,308,368,397,398,407,422,423,445,447,
         459,475,476,499,501,502,503,504,505,506,507,508,509,510,511,513,514,515,516,519,520,523,525,526,527,528,529,530,531,532,533,534,606};
     static const uint16_t gdi_list[]={67,79,99,100,307,450,461,462,602,603};
-    static const uint16_t shell_list[]={21,37,262};
+    static const uint16_t shell_list[]={21,37,262,400,401};
     const uint16_t *list=0;unsigned count=0;
     if(e->module[0]=='K'){list=kernel_list;count=sizeof(kernel_list)/sizeof(*kernel_list);}
     else if(e->module[0]=='U' && e->module[1]=='S'){list=user_list;count=sizeof(user_list)/sizeof(*user_list);}

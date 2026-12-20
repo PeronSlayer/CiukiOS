@@ -45,7 +45,8 @@ class UiTests(unittest.TestCase):
         for line in ('KERNEL files on the task\'s DOS session','KERNEL GetVersionEx/lstrcatn/FileCDR and KERNEL.216-227 registry','USER points, PostAppMessage',
                      'GDI coordinate maps','USER.483 SystemParametersInfo: Windows 95/98',
                      'USER.131/132 Get/SetClassLong','USER DlgDirList/DlgDirSelect on the task\'s directory',
-                     'win31api.c: DeletePathName, FlushCachedFileHandle','USER.606 FormatMessage'):
+                     'win31api.c: DeletePathName, FlushCachedFileHandle','USER.606 FormatMessage',
+                     'round 3 SHELL.400 SHFormatDrive and SHELL.401 SHCheckDrive'):
             self.assertIn('PASS fx-win16beta '+line,result.stdout)
 
     def test_ole1(self):
@@ -96,6 +97,9 @@ class UiTests(unittest.TestCase):
         # fx-win16beta: the OLEOBJECTVTBL DoVerb slot of ole1.c; neither Wine's spec nor Windows 98 SE's OLECLI.DLL
         # exports an ordinal for it (217 is the gap between LEACTIVATE 216 and LEUPDATE 218).
         private={('OLECLI',217):'ledoverb'}
+        # fx-win16beta round 3: Windows 98 SE SHELL.DLL's resident name for ordinal 400, which Wine 10.0's shell.dll16
+        # spec does not list (it lists 401 as "stub SHCHECKDRIVE"); sdk/win16/ui/win98api.c format_drive.
+        private[('SHELL',400)]='shformatdrive'
         for entry in json.loads((ui.DIRECTORY/'exports.json').read_text())['entries']:
             key=(entry['module'],entry['ordinal'])
             if key in private:

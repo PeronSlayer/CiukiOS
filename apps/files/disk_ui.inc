@@ -437,6 +437,12 @@ static void disk_format_options(struct files_app *a)
     du_property_control(a->ui,9,DU_CHECKBOX,629,(struct du_rect){24,148,400,24},_("&Quick format (skip the surface check)"))->value=1;
     du_property_control(a->ui,10,DU_CHECKBOX,630,(struct du_rect){24,180,450,24},_("Copy &system files (unified CiukiDOS)"))->disabled=w->drive>=2 || !w->image_call;
     du_property_control(a->ui,11,DU_CHECKBOX,631,(struct du_rect){24,210,450,24},_("Copy system files &only (keep existing files)"))->disabled=w->drive>=2 || !w->image_call || w->format.filesystem!=12;
+    /* fx-win16beta round 3: SHFormatDrive's options preset the dialog, which the user can still change (Microsoft
+     * Learn, SHFormatDrive: they "alter the default format options in the dialog box"): SHFMT_OPT_FULL clears Quick,
+     * SHFMT_OPT_SYSONLY selects the startup disk (the system files copied after the format). */
+    if (a->format_options & FM_FORMAT_FULL) d->items[9].value=0;
+    if ((a->format_options & FM_FORMAT_SYSONLY) && !d->items[10].disabled) d->items[10].value=1;
+    a->format_options=0;
 }
 enum { D_DISK_TOOL=5300, W_DISK_TOOL };
 static void disk_tool_queue(struct files_app *a,int tool,unsigned drive)
@@ -546,6 +552,15 @@ static void disk_service(struct files_app *a)
             else disk_tool_choose(a,tool);
         }
     }
+    /* fx-win16beta round 3: --format=X: (SHELL.400 SHFormatDrive) opens the Format dialog of that drive once the
+     * window's first listing has read the media state. A drive the dialog refuses (C:, a fixed or optical drive, a
+     * letter without a drive) answers SHFMT_NOFORMAT, "the drive cannot be formatted" (Microsoft Learn,
+     * SHFormatDrive). */
+    if (a->format_request && !a->reading && !a->loading && !a->job_active && !du_dialog_id(a->ui) && !files_disk_busy(a) && !a->disk_pending) {
+        a->format_request=0;
+        int e=files_disk_open(a,(unsigned)a->format_drive,1);
+        if (e) a->format_result=e==-EINVAL || e==-EOPNOTSUPP ? FM_FORMAT_NOFORMAT : FM_FORMAT_ERROR;
+    }
     struct files_disk *w=a->disk;
     if (w && w->started) {
         pthread_mutex_lock(&w->lock); int done=w->done,error=w->error; struct fm_cleanup_progress view=w->view; struct bk_result backup=w->backup_result; pthread_mutex_unlock(&w->lock);
@@ -583,6 +598,11 @@ static void disk_service(struct files_app *a)
             return;
         }
         pthread_join(w->thread,NULL); w->started=0;
+        /* fx-win16beta round 3: the outcome --format=X: reports (FM_FORMAT_*): a completed format, a cancelled one, a
+         * failure, or a disk no format fits; a query that succeeds leaves the choice to the dialog that follows. */
+        if (w->mode==DISK_FORMAT_RUN) a->format_result=!error ? FM_FORMAT_DONE : error==-ECANCELED ? FM_FORMAT_CANCEL : FM_FORMAT_ERROR;
+        else if (w->mode==DISK_FORMAT_QUERY && (error || !w->format.supported_filesystems))
+            a->format_result=error==-ECANCELED ? FM_FORMAT_CANCEL : error ? FM_FORMAT_ERROR : FM_FORMAT_NOFORMAT;
         if (w->mode==DISK_COPY_WRITE || (w->mode==DISK_COPY_READ && error)) { free(w->image_data); w->image_data=NULL; }
         if (a->close_pending) { if (a->close) a->close(a); return; }
         if (w->mode!=DISK_SPACE_QUERY) du_dialog_close(a->ui);

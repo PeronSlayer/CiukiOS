@@ -1150,57 +1150,51 @@ case 505: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 506: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 507: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 508: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 509: {
+case 509: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 510: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 511: {
     typedef uint32_t (W32API *function)(const char *);
     value = (uintptr_t)((function)address)((const char *)args[0]);
     break; }
-case 510: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 511: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 512: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 513: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 514: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 515: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 516: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 517: {
+case 517: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 518: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 519: {
     typedef unsigned (W32API *function)(const char *);
     value = (uintptr_t)((function)address)((const char *)args[0]);
     break; }
-case 518: {
+case 520: {
     typedef unsigned (W32API *function)(unsigned,char *,unsigned);
     value = (uintptr_t)((function)address)((unsigned)args[0],(char *)args[1],(unsigned)args[2]);
     break; }
-case 519: {
+case 521: {
     typedef int (W32API *function)(const char *,const char *);
     value = (uintptr_t)((function)address)((const char *)args[0],(const char *)args[1]);
     break; }
-case 520: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 521: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 522: {
+case 522: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 523: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 524: {
     typedef uint32_t (W32API *function)(int,int,uint32_t);
     value = (uintptr_t)((function)address)((int)args[0],(int)args[1],(uint32_t)args[2]);
     break; }
-case 523: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 524: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 525: {
+case 525: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 526: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 527: {
     typedef unsigned (W32API *function)(const char *);
     value = (uintptr_t)((function)address)((const char *)args[0]);
     break; }
-case 526: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 527: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 528: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 529: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 530: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 531: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 532: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 533: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 534: {
-    typedef int (W32API *function)(unsigned);
-    value = (uintptr_t)((function)address)((unsigned)args[0]);
-    break; }
-case 535: {
-    typedef int (W32API *function)(unsigned);
-    value = (uintptr_t)((function)address)((unsigned)args[0]);
-    break; }
+case 534: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 535: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 536: {
     typedef int (W32API *function)(unsigned);
     value = (uintptr_t)((function)address)((unsigned)args[0]);
@@ -1209,8 +1203,14 @@ case 537: {
     typedef int (W32API *function)(unsigned);
     value = (uintptr_t)((function)address)((unsigned)args[0]);
     break; }
-case 538: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 539: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 538: {
+    typedef int (W32API *function)(unsigned);
+    value = (uintptr_t)((function)address)((unsigned)args[0]);
+    break; }
+case 539: {
+    typedef int (W32API *function)(unsigned);
+    value = (uintptr_t)((function)address)((unsigned)args[0]);
+    break; }
 case 540: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 541: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 542: ok = w16ui_special(c,entry,original,&scope,&value); break;
@@ -1260,20 +1260,20 @@ case 585: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 586: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 587: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 588: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 589: {
+case 589: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 590: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 591: {
     typedef int (W32API *function)(void *,unsigned,char *,int,unsigned);
     value = (uintptr_t)((function)address)((void *)args[0],(unsigned)args[1],(char *)args[2],(int)args[3],(unsigned)args[4]);
     break; }
-case 590: {
+case 592: {
     typedef void * (W32API *function)(void *);
     value = (uintptr_t)((function)address)((void *)args[0]);
     break; }
-case 591: {
+case 593: {
     typedef void (W32API *function)(void *,RECT *);
     ((function)address)((void *)args[0],(RECT *)args[1]); value = 0;
     break; }
-case 592: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 593: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 594: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 595: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 596: ok = w16ui_special(c,entry,original,&scope,&value); break;
@@ -1289,20 +1289,20 @@ case 605: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 606: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 607: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 608: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 609: {
+case 609: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 610: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 611: {
     typedef int (W32API *function)(uint32_t,int,int,POINT *);
     value = (uintptr_t)((function)address)((uint32_t)args[0],(int)args[1],(int)args[2],(POINT *)args[3]);
     break; }
-case 610: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 611: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 612: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 613: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 614: {
+case 614: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 615: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 616: {
     typedef int (W32API *function)(uint32_t,int,int,uint32_t);
     value = (uintptr_t)((function)address)((uint32_t)args[0],(int)args[1],(int)args[2],(uint32_t)args[3]);
     break; }
-case 615: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 616: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 617: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 618: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 619: ok = w16ui_special(c,entry,original,&scope,&value); break;
@@ -1339,111 +1339,105 @@ case 649: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 650: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 651: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 652: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 653: {
+case 653: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 654: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 655: {
     typedef void (W32API *function)(void *,int,int,RECT *,RECT *);
     ((function)address)((void *)args[0],(int)args[1],(int)args[2],(RECT *)args[3],(RECT *)args[4]); value = 0;
     break; }
-case 654: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 655: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 656: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 657: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 658: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 659: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 660: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 661: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 662: {
+case 662: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 663: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 664: {
     typedef uint32_t (W32API *function)(RECT *);
     value = (uintptr_t)((function)address)((RECT *)args[0]);
     break; }
-case 663: {
+case 665: {
     typedef uint32_t (W32API *function)(RECT *);
     value = (uintptr_t)((function)address)((RECT *)args[0]);
     break; }
-case 664: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 665: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 666: {
+case 666: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 667: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 668: {
     typedef int (W32API *function)(uint32_t,int,char *);
     value = (uintptr_t)((function)address)((uint32_t)args[0],(int)args[1],(char *)args[2]);
     break; }
-case 667: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 668: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 669: {
+case 669: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 670: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 671: {
     typedef int (W32API *function)(uint32_t,int,int);
     value = (uintptr_t)((function)address)((uint32_t)args[0],(int)args[1],(int)args[2]);
     break; }
-case 670: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 671: {
+case 672: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 673: {
     typedef int (W32API *function)(uint32_t,RECT *);
     value = (uintptr_t)((function)address)((uint32_t)args[0],(RECT *)args[1]);
     break; }
-case 672: {
+case 674: {
     typedef int (W32API *function)(const char *);
     value = (uintptr_t)((function)address)((const char *)args[0]);
     break; }
-case 673: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 674: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 675: {
+case 675: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 676: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 677: {
     typedef int (W32API *function)(uint32_t,RECT *);
     value = (uintptr_t)((function)address)((uint32_t)args[0],(RECT *)args[1]);
     break; }
-case 676: {
+case 678: {
     typedef unsigned (W32API *function)(uint32_t,RECT *,unsigned);
     value = (uintptr_t)((function)address)((uint32_t)args[0],(RECT *)args[1],(unsigned)args[2]);
     break; }
-case 677: {
+case 679: {
     typedef unsigned (W32API *function)(uint32_t,RECT *,unsigned);
     value = (uintptr_t)((function)address)((uint32_t)args[0],(RECT *)args[1],(unsigned)args[2]);
     break; }
-case 678: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 679: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 680: {
+case 680: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 681: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 682: {
     typedef uint32_t (W32API *function)(uint32_t,uint32_t);
     value = (uintptr_t)((function)address)((uint32_t)args[0],(uint32_t)args[1]);
     break; }
-case 681: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 682: {
+case 683: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 684: {
     typedef int (W32API *function)(uint32_t,unsigned);
     value = (uintptr_t)((function)address)((uint32_t)args[0],(unsigned)args[1]);
     break; }
-case 683: {
+case 685: {
     typedef unsigned (W32API *function)(uint32_t,uint32_t);
     value = (uintptr_t)((function)address)((uint32_t)args[0],(uint32_t)args[1]);
     break; }
-case 684: {
+case 686: {
     typedef int (W32API *function)(uint32_t,int,int,uint32_t,unsigned);
     value = (uintptr_t)((function)address)((uint32_t)args[0],(int)args[1],(int)args[2],(uint32_t)args[3],(unsigned)args[4]);
     break; }
-case 685: {
+case 687: {
     typedef unsigned (W32API *function)(uint32_t,unsigned);
     value = (uintptr_t)((function)address)((uint32_t)args[0],(unsigned)args[1]);
     break; }
-case 686: {
+case 688: {
     typedef unsigned (W32API *function)(uint32_t);
     value = (uintptr_t)((function)address)((uint32_t)args[0]);
     break; }
-case 687: {
+case 689: {
     typedef int (W32API *function)(uint32_t);
     value = (uintptr_t)((function)address)((uint32_t)args[0]);
     break; }
-case 688: {
+case 690: {
     typedef uint32_t (W32API *function)(int,int,int,int,int,int);
     value = (uintptr_t)((function)address)((int)args[0],(int)args[1],(int)args[2],(int)args[3],(int)args[4],(int)args[5]);
     break; }
-case 689: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 690: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 691: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 692: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 693: {
+case 693: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 694: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 695: {
     typedef int (W32API *function)(uint32_t,uint32_t,unsigned);
     value = (uintptr_t)((function)address)((uint32_t)args[0],(uint32_t)args[1],(unsigned)args[2]);
-    break; }
-case 694: {
-    typedef int (W32API *function)(uint32_t);
-    value = (uintptr_t)((function)address)((uint32_t)args[0]);
-    break; }
-case 695: {
-    typedef int (W32API *function)(uint32_t);
-    value = (uintptr_t)((function)address)((uint32_t)args[0]);
     break; }
 case 696: {
     typedef int (W32API *function)(uint32_t);
@@ -1462,100 +1456,106 @@ case 699: {
     value = (uintptr_t)((function)address)((uint32_t)args[0]);
     break; }
 case 700: {
-    typedef uint32_t (W32API *function)(uint32_t);
+    typedef int (W32API *function)(uint32_t);
     value = (uintptr_t)((function)address)((uint32_t)args[0]);
     break; }
 case 701: {
-    typedef int (W32API *function)(uint32_t,unsigned);
-    value = (uintptr_t)((function)address)((uint32_t)args[0],(unsigned)args[1]);
+    typedef int (W32API *function)(uint32_t);
+    value = (uintptr_t)((function)address)((uint32_t)args[0]);
     break; }
 case 702: {
-    typedef int (W32API *function)(uint32_t);
+    typedef uint32_t (W32API *function)(uint32_t);
     value = (uintptr_t)((function)address)((uint32_t)args[0]);
     break; }
 case 703: {
-    typedef int (W32API *function)(uint32_t);
-    value = (uintptr_t)((function)address)((uint32_t)args[0]);
+    typedef int (W32API *function)(uint32_t,unsigned);
+    value = (uintptr_t)((function)address)((uint32_t)args[0],(unsigned)args[1]);
     break; }
 case 704: {
     typedef int (W32API *function)(uint32_t);
     value = (uintptr_t)((function)address)((uint32_t)args[0]);
     break; }
 case 705: {
-    typedef unsigned (W32API *function)(uint32_t);
+    typedef int (W32API *function)(uint32_t);
     value = (uintptr_t)((function)address)((uint32_t)args[0]);
     break; }
 case 706: {
-    typedef unsigned (W32API *function)(uint32_t,unsigned);
-    value = (uintptr_t)((function)address)((uint32_t)args[0],(unsigned)args[1]);
-    break; }
-case 707: {
-    typedef uint32_t (W32API *function)(uint32_t);
+    typedef int (W32API *function)(uint32_t);
     value = (uintptr_t)((function)address)((uint32_t)args[0]);
     break; }
-case 708: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 709: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 710: {
+case 707: {
     typedef unsigned (W32API *function)(uint32_t);
     value = (uintptr_t)((function)address)((uint32_t)args[0]);
     break; }
-case 711: {
+case 708: {
+    typedef unsigned (W32API *function)(uint32_t,unsigned);
+    value = (uintptr_t)((function)address)((uint32_t)args[0],(unsigned)args[1]);
+    break; }
+case 709: {
     typedef uint32_t (W32API *function)(uint32_t);
     value = (uintptr_t)((function)address)((uint32_t)args[0]);
     break; }
-case 712: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 710: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 711: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 712: {
+    typedef unsigned (W32API *function)(uint32_t);
+    value = (uintptr_t)((function)address)((uint32_t)args[0]);
+    break; }
 case 713: {
+    typedef uint32_t (W32API *function)(uint32_t);
+    value = (uintptr_t)((function)address)((uint32_t)args[0]);
+    break; }
+case 714: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 715: {
     typedef void * (W32API *function)(int);
     value = (uintptr_t)((function)address)((int)args[0]);
     break; }
-case 714: {
+case 716: {
     typedef void * (W32API *function)(void *,void *,const char *,const char *);
     value = (uintptr_t)((function)address)((void *)args[0],(void *)args[1],(const char *)args[2],(const char *)args[3]);
     break; }
-case 715: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 716: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 717: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 718: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 719: {
+case 719: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 720: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 721: {
     typedef int (W32API *function)(const char *,const char *,char *,unsigned,const char *);
     value = (uintptr_t)((function)address)((const char *)args[0],(const char *)args[1],(char *)args[2],(unsigned)args[3],(const char *)args[4]);
     break; }
-case 720: {
+case 722: {
     typedef int (W32API *function)(const char *,const char *,char *,unsigned,const char *);
     value = (uintptr_t)((function)address)((const char *)args[0],(const char *)args[1],(char *)args[2],(unsigned)args[3],(const char *)args[4]);
     break; }
-case 721: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 722: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 723: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 724: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 725: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 726: {
+case 726: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 727: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 728: {
     typedef int (W32API *function)(const char *,const char *,const char *);
     value = (uintptr_t)((function)address)((const char *)args[0],(const char *)args[1],(const char *)args[2]);
     break; }
-case 727: {
+case 729: {
     typedef int (W32API *function)(const char *,const char *);
     value = (uintptr_t)((function)address)((const char *)args[0],(const char *)args[1]);
     break; }
-case 728: {
+case 730: {
     typedef unsigned (W32API *function)(const char *,char *,unsigned,const char *);
     value = (uintptr_t)((function)address)((const char *)args[0],(char *)args[1],(unsigned)args[2],(const char *)args[3]);
     break; }
-case 729: {
+case 731: {
     typedef unsigned (W32API *function)(const char *,char *,unsigned);
     value = (uintptr_t)((function)address)((const char *)args[0],(char *)args[1],(unsigned)args[2]);
     break; }
-case 730: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 731: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 732: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 733: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 734: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 735: {
+case 735: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 736: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 737: {
     typedef uint32_t (W32API *function)(uint32_t,uint32_t);
     value = (uintptr_t)((function)address)((uint32_t)args[0],(uint32_t)args[1]);
     break; }
-case 736: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 737: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 738: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 739: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 740: ok = w16ui_special(c,entry,original,&scope,&value); break;
@@ -1627,91 +1627,91 @@ case 805: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 806: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 807: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 808: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 809: {
+case 809: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 810: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 811: {
     typedef int (W32API *function)(RECT *,uint32_t,int);
     value = (uintptr_t)((function)address)((RECT *)args[0],(uint32_t)args[1],(int)args[2]);
     break; }
-case 810: {
+case 812: {
     typedef int (W32API *function)(void *,int);
     value = (uintptr_t)((function)address)((void *)args[0],(int)args[1]);
     break; }
-case 811: {
+case 813: {
     typedef void (W32API *function)(void);
     ((function)address)(); value = 0;
     break; }
-case 812: {
+case 814: {
     typedef void (W32API *function)(uint32_t);
     ((function)address)((uint32_t)args[0]); value = 0;
     break; }
-case 813: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 814: {
+case 815: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 816: {
     typedef void * (W32API *function)(void *);
     value = (uintptr_t)((function)address)((void *)args[0]);
     break; }
-case 815: {
-    typedef uint32_t (W32API *function)(void);
-    value = (uintptr_t)((function)address)();
-    break; }
-case 816: {
-    typedef uint32_t (W32API *function)(void);
-    value = (uintptr_t)((function)address)();
-    break; }
 case 817: {
+    typedef uint32_t (W32API *function)(void);
+    value = (uintptr_t)((function)address)();
+    break; }
+case 818: {
+    typedef uint32_t (W32API *function)(void);
+    value = (uintptr_t)((function)address)();
+    break; }
+case 819: {
     typedef void (W32API *function)(void *,void *);
     ((function)address)((void *)args[0],(void *)args[1]); value = 0;
     break; }
-case 818: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 819: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 820: {
+case 820: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 821: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 822: {
     typedef int (W32API *function)(void *,void *,unsigned,unsigned);
     value = (uintptr_t)((function)address)((void *)args[0],(void *)args[1],(unsigned)args[2],(unsigned)args[3]);
     break; }
-case 821: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 822: {
+case 823: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 824: {
     typedef void (W32API *function)(void);
     ((function)address)(); value = 0;
     break; }
-case 823: {
+case 825: {
     typedef void (W32API *function)(int,int);
     ((function)address)((int)args[0],(int)args[1]); value = 0;
     break; }
-case 824: {
+case 826: {
     typedef void (W32API *function)(unsigned);
     ((function)address)((unsigned)args[0]); value = 0;
     break; }
-case 825: {
+case 827: {
     typedef unsigned (W32API *function)(void);
     value = (uintptr_t)((function)address)();
     break; }
-case 826: {
+case 828: {
     typedef unsigned (W32API *function)(void *);
     value = (uintptr_t)((function)address)((void *)args[0]);
     break; }
-case 827: {
+case 829: {
     typedef void (W32API *function)(void *,int);
     ((function)address)((void *)args[0],(int)args[1]); value = 0;
     break; }
-case 828: {
+case 830: {
     typedef void (W32API *function)(POINT *);
     ((function)address)((POINT *)args[0]); value = 0;
     break; }
-case 829: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 830: {
+case 831: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 832: {
     typedef int (W32API *function)(int);
     value = (uintptr_t)((function)address)((int)args[0]);
     break; }
-case 831: {
+case 833: {
     typedef void (W32API *function)(void);
     ((function)address)(); value = 0;
     break; }
-case 832: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 833: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 834: {
+case 834: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 835: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 836: {
     typedef int (W32API *function)(void);
     value = (uintptr_t)((function)address)();
     break; }
-case 835: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 836: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 837: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 838: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 839: ok = w16ui_special(c,entry,original,&scope,&value); break;
@@ -1730,41 +1730,41 @@ case 851: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 852: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 853: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 854: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 855: {
+case 855: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 856: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 857: {
     typedef int (W32API *function)(void *,int,int,RECT *,RECT *,void *,RECT *);
     value = (uintptr_t)((function)address)((void *)args[0],(int)args[1],(int)args[2],(RECT *)args[3],(RECT *)args[4],(void *)args[5],(RECT *)args[6]);
     break; }
-case 856: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 857: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 858: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 859: {
-    typedef void * (W32API *function)(void *,void *,int);
-    value = (uintptr_t)((function)address)((void *)args[0],(void *)args[1],(int)args[2]);
-    break; }
-case 860: {
-    typedef void * (W32API *function)(void *,void *,int);
-    value = (uintptr_t)((function)address)((void *)args[0],(void *)args[1],(int)args[2]);
-    break; }
+case 859: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 860: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 861: {
+    typedef void * (W32API *function)(void *,void *,int);
+    value = (uintptr_t)((function)address)((void *)args[0],(void *)args[1],(int)args[2]);
+    break; }
+case 862: {
+    typedef void * (W32API *function)(void *,void *,int);
+    value = (uintptr_t)((function)address)((void *)args[0],(void *)args[1],(int)args[2]);
+    break; }
+case 863: {
     typedef void * (W32API *function)(void *);
     value = (uintptr_t)((function)address)((void *)args[0]);
     break; }
-case 862: {
+case 864: {
     typedef void * (W32API *function)(void *,unsigned);
     value = (uintptr_t)((function)address)((void *)args[0],(unsigned)args[1]);
     break; }
-case 863: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 864: {
+case 865: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 866: {
     typedef int (W32API *function)(void *,void *,int);
     value = (uintptr_t)((function)address)((void *)args[0],(void *)args[1],(int)args[2]);
     break; }
-case 865: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 866: {
+case 867: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 868: {
     typedef unsigned (W32API *function)(void *,unsigned,unsigned);
     value = (uintptr_t)((function)address)((void *)args[0],(unsigned)args[1],(unsigned)args[2]);
     break; }
-case 867: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 868: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 869: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 870: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 871: ok = w16ui_special(c,entry,original,&scope,&value); break;
@@ -1774,116 +1774,116 @@ case 874: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 875: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 876: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 877: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 878: {
+case 878: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 879: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 880: {
     typedef void (W32API *function)(void *,int);
     ((function)address)((void *)args[0],(int)args[1]); value = 0;
     break; }
-case 879: {
+case 881: {
     typedef void (W32API *function)(void *,unsigned,int);
     ((function)address)((void *)args[0],(unsigned)args[1],(int)args[2]); value = 0;
     break; }
-case 880: {
+case 882: {
     typedef int (W32API *function)(void *);
     value = (uintptr_t)((function)address)((void *)args[0]);
     break; }
-case 881: {
+case 883: {
     typedef void * (W32API *function)(void);
     value = (uintptr_t)((function)address)();
     break; }
-case 882: {
+case 884: {
     typedef unsigned (W32API *function)(unsigned);
     value = (uintptr_t)((function)address)((unsigned)args[0]);
     break; }
-case 883: {
+case 885: {
     typedef uint32_t (W32API *function)(void);
     value = (uintptr_t)((function)address)();
     break; }
-case 884: {
+case 886: {
     typedef int (W32API *function)(void *);
     value = (uintptr_t)((function)address)((void *)args[0]);
     break; }
-case 885: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 886: {
+case 887: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 888: {
     typedef void (W32API *function)(RECT *);
     ((function)address)((RECT *)args[0]); value = 0;
     break; }
-case 887: {
+case 889: {
     typedef int (W32API *function)(void *,int,int,RECT *,RECT *,void *,RECT *,unsigned);
     value = (uintptr_t)((function)address)((void *)args[0],(int)args[1],(int)args[2],(RECT *)args[3],(RECT *)args[4],(void *)args[5],(RECT *)args[6],(unsigned)args[7]);
     break; }
-case 888: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 889: {
+case 890: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 891: {
     typedef uint32_t (W32API *function)(unsigned);
     value = (uintptr_t)((function)address)((unsigned)args[0]);
     break; }
-case 890: {
+case 892: {
     typedef int (W32API *function)(void);
     value = (uintptr_t)((function)address)();
     break; }
-case 891: {
+case 893: {
     typedef int (W32API *function)(void *);
     value = (uintptr_t)((function)address)((void *)args[0]);
     break; }
-case 892: {
+case 894: {
     typedef void * (W32API *function)(void *,void *,uint32_t);
     value = (uintptr_t)((function)address)((void *)args[0],(void *)args[1],(uint32_t)args[2]);
     break; }
-case 893: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 894: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 895: {
+case 895: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 896: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 897: {
     typedef int (W32API *function)(void *,int,int,void *,int,int,unsigned,void *,unsigned);
     value = (uintptr_t)((function)address)((void *)args[0],(int)args[1],(int)args[2],(void *)args[3],(int)args[4],(int)args[5],(unsigned)args[6],(void *)args[7],(unsigned)args[8]);
     break; }
-case 896: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 897: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 898: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 899: {
+case 899: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 900: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 901: {
     typedef int (W32API *function)(void *,unsigned,int,int,int,void *,RECT *);
     value = (uintptr_t)((function)address)((void *)args[0],(unsigned)args[1],(int)args[2],(int)args[3],(int)args[4],(void *)args[5],(RECT *)args[6]);
     break; }
-case 900: {
+case 902: {
     typedef uint32_t (W32API *function)(void);
     value = (uintptr_t)((function)address)();
     break; }
-case 901: {
+case 903: {
     typedef int (W32API *function)(void *,unsigned,unsigned,void *,void *);
     value = (uintptr_t)((function)address)((void *)args[0],(unsigned)args[1],(unsigned)args[2],(void *)args[3],(void *)args[4]);
     break; }
-case 902: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 903: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 904: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 905: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 906: {
+case 906: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 907: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 908: {
     typedef int (W32API *function)(void *,int,RECT *,RECT *);
     value = (uintptr_t)((function)address)((void *)args[0],(int)args[1],(RECT *)args[2],(RECT *)args[3]);
     break; }
-case 907: {
+case 909: {
     typedef int (W32API *function)(void *,MSG *);
     value = (uintptr_t)((function)address)((void *)args[0],(MSG *)args[1]);
     break; }
-case 908: {
+case 910: {
     typedef int (W32API *function)(RECT *,uint32_t,int,uint32_t);
     value = (uintptr_t)((function)address)((RECT *)args[0],(uint32_t)args[1],(int)args[2],(uint32_t)args[3]);
     break; }
-case 909: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 910: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 911: {
+case 911: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 912: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 913: {
     typedef void (W32API *function)(void *,unsigned);
     ((function)address)((void *)args[0],(unsigned)args[1]); value = 0;
     break; }
-case 912: {
+case 914: {
     typedef void (W32API *function)(void *,unsigned,unsigned,uint32_t);
     ((function)address)((void *)args[0],(unsigned)args[1],(unsigned)args[2],(uint32_t)args[3]); value = 0;
     break; }
-case 913: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 914: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 915: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 916: {
+case 916: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 917: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 918: {
     typedef int (W32API *function)(void *,unsigned,unsigned);
     value = (uintptr_t)((function)address)((void *)args[0],(unsigned)args[1],(unsigned)args[2]);
     break; }
-case 917: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 918: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 919: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 920: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 921: ok = w16ui_special(c,entry,original,&scope,&value); break;
@@ -1911,42 +1911,44 @@ case 942: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 943: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 944: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 945: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 946: {
-    typedef void * (W32API *function)(void);
-    value = (uintptr_t)((function)address)();
-    break; }
+case 946: ok = w16ui_special(c,entry,original,&scope,&value); break;
 case 947: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 948: ok = w16ui_special(c,entry,original,&scope,&value); break;
-case 949: {
+case 948: {
     typedef void * (W32API *function)(void);
     value = (uintptr_t)((function)address)();
     break; }
-case 950: {
+case 949: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 950: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 951: {
+    typedef void * (W32API *function)(void);
+    value = (uintptr_t)((function)address)();
+    break; }
+case 952: {
     typedef int (W32API *function)(void *);
     value = (uintptr_t)((function)address)((void *)args[0]);
     break; }
-case 951: {
-    typedef int (W32API *function)(void *,RECT *,unsigned,unsigned);
-    value = (uintptr_t)((function)address)((void *)args[0],(RECT *)args[1],(unsigned)args[2],(unsigned)args[3]);
-    break; }
-case 952: {
-    typedef int (W32API *function)(void *,RECT *,unsigned,unsigned);
-    value = (uintptr_t)((function)address)((void *)args[0],(RECT *)args[1],(unsigned)args[2],(unsigned)args[3]);
-    break; }
 case 953: {
+    typedef int (W32API *function)(void *,RECT *,unsigned,unsigned);
+    value = (uintptr_t)((function)address)((void *)args[0],(RECT *)args[1],(unsigned)args[2],(unsigned)args[3]);
+    break; }
+case 954: {
+    typedef int (W32API *function)(void *,RECT *,unsigned,unsigned);
+    value = (uintptr_t)((function)address)((void *)args[0],(RECT *)args[1],(unsigned)args[2],(unsigned)args[3]);
+    break; }
+case 955: {
     typedef int (W32API *function)(void *,void *,RECT *,unsigned);
     value = (uintptr_t)((function)address)((void *)args[0],(void *)args[1],(RECT *)args[2],(unsigned)args[3]);
     break; }
-case 954: {
+case 956: {
     typedef int (W32API *function)(void *,void *,unsigned,RECT *);
     value = (uintptr_t)((function)address)((void *)args[0],(void *)args[1],(unsigned)args[2],(RECT *)args[3]);
     break; }
-case 955: {
+case 957: {
     typedef int (W32API *function)(void *,unsigned,unsigned,unsigned,unsigned);
     value = (uintptr_t)((function)address)((void *)args[0],(unsigned)args[1],(unsigned)args[2],(unsigned)args[3],(unsigned)args[4]);
     break; }
-case 956: {
+case 958: {
     typedef int (W32API *function)(void *,void *,int);
     value = (uintptr_t)((function)address)((void *)args[0],(void *)args[1],(int)args[2]);
     break; }
-case 957: ok = w16ui_special(c,entry,original,&scope,&value); break;
+case 959: ok = w16ui_special(c,entry,original,&scope,&value); break;

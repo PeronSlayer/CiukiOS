@@ -365,6 +365,53 @@ static int W32API wide_to_multi(unsigned page,uint32_t flags,const uint16_t *in,
     for(int i=0;i<n;i++)out[i]=in[i]<256?(char)in[i]:fallback[0];
     return n;
 }
+/* ----------------------------------------------------------------- fx-win16beta round 3: SHELL.400/401 natives */
+/* CreateProcessA starts the fake child 9001h (thread 9002h); MsgWaitForMultipleObjects reports messages while the
+ * script holds some (two per wake) and the child's end after; EnableWindow keeps one disabled state per root. */
+static struct {char command[200];unsigned creates,closes,waits,peeks,translated,dispatched,enables,polls,quits,exits,diagnostics;
+    uint32_t exit_code,create_error,wait_error,error,diagnostic_code;int quit_code,escape_after,escaping,poll_fails,disabled,quit_enabled;
+    uintptr_t closed[4],enabled[4];int enable_value[4];MSG queue[8];unsigned queued,next,window;uint16_t seen[8];
+    char diagnostic[48];} sh;
+/* win98api.c's STARTUPINFOA and PROCESS_INFORMATION layouts, under its tags (the function type the bridge calls) */
+struct shell_child { void *process,*thread; uint32_t pid,tid; };
+struct shell_startup16 {
+    uint32_t size; char *reserved,*desktop,*title;
+    uint32_t x,y,width,height,chars_x,chars_y,fill,flags;
+    uint16_t show,reserved_bytes; uint8_t *reserved2; void *input,*output,*error;
+};
+static BOOL W32API sh_create(const char *app,char *command,void *pa,void *ta,BOOL inherit,uint32_t flags,void *env,const char *dir,
+                             struct shell_startup16 *startup,struct shell_child *out){
+    assert(!app && command && !pa && !ta && !inherit && !flags && !env && !dir && startup->size==sizeof(*startup) && out);
+    assert(!startup->flags && !startup->title && !startup->desktop);
+    assert(strlen(command)<sizeof(sh.command));strcpy(sh.command,command);sh.creates++;
+    if(sh.create_error){sh.error=sh.create_error;return 0;}
+    out->process=(void *)0x9001;out->thread=(void *)0x9002;out->pid=0x41;out->tid=0x42;return 1;
+}
+static BOOL W32API sh_close(void *h){assert(sh.closes<4);sh.closed[sh.closes++]=(uintptr_t)h;return 1;}
+static BOOL W32API sh_exit_code(void *h,uint32_t *code){assert((uintptr_t)h==0x9001 && sh.closes==1);sh.exits++;*code=sh.exit_code;return 1;}
+static uint32_t W32API sh_last(void){return sh.error;}
+static uint32_t W32API sh_wait(uint32_t n,void *const *h,BOOL all,uint32_t ms,uint32_t mask){
+    assert(n==1 && (uintptr_t)h[0]==0x9001 && !all && ms==0xffffffffu && mask==0xff);sh.waits++;
+    if(sh.wait_error){sh.error=sh.wait_error;return 0xffffffffu;}
+    if(sh.next<sh.queued){sh.window=sh.next+2;return 1;}
+    return 0;
+}
+static BOOL W32API sh_peek(MSG *m,HWND h,UINT first,UINT last,UINT flags){
+    assert(!h && !first && !last && flags==1);sh.peeks++;
+    if(sh.next>=sh.queued || sh.next>=sh.window)return 0;
+    *m=sh.queue[sh.next++];return 1;
+}
+static BOOL W32API sh_translate(const MSG *m){(void)m;sh.translated++;return 0;}
+static LRESULT W32API sh_dispatch(const MSG *m){assert(sh.dispatched<8);sh.seen[sh.dispatched++]=(uint16_t)m->message;
+    if(sh.escape_after && sh.dispatched==(unsigned)sh.escape_after)sh.escaping=1;return 0;}
+static BOOL W32API sh_enable(HWND h,BOOL on){assert(sh.enables<4 && (uintptr_t)h==0x6001);sh.enabled[sh.enables]=(uintptr_t)h;
+    sh.enable_value[sh.enables++]=on;int previous=sh.disabled;sh.disabled=!on;return previous;}
+static HWND W32API sh_ancestor(HWND h,UINT flags){assert(flags==2 && ((uintptr_t)h==0x6002 || (uintptr_t)h==0x6001));return (HWND)0x6001;}
+static void W32API sh_quit(int code){sh.quits++;sh.quit_code=code;sh.quit_enabled=!sh.disabled;}
+static int sh_poll(void *o){(void)o;sh.polls++;return !sh.poll_fails;}
+static int sh_escaping(void *o){(void)o;return sh.escaping;}
+static void sh_diagnostic(void *o,const char *what,uint32_t code){(void)o;assert(strlen(what)<sizeof(sh.diagnostic));
+    strcpy(sh.diagnostic,what);sh.diagnostic_code=code;sh.diagnostics++;}
 static uintptr_t resolve(void *o,const char *module,const char *name){
     (void)o;(void)module;
     static const struct {const char *name;void *fn;} table[]={
@@ -396,6 +443,10 @@ static uintptr_t resolve(void *o,const char *module,const char *name){
         {"IsWindowEnabled",(void *)drag_enabled},{"ScreenToClient",(void *)drag_to_client},{"GetClientRect",(void *)drag_client_rect},
         {"LoadCursorA",(void *)drag_load_cursor},{"SetCursor",(void *)drag_set_cursor},{"SetCapture",(void *)drag_capture},
         {"ReleaseCapture",(void *)drag_release},{"ShowCursor",(void *)drag_show},{"GetMessageA",(void *)drag_get_message},
+        {"CreateProcessA",(void *)sh_create},{"CloseHandle",(void *)sh_close},{"GetExitCodeProcess",(void *)sh_exit_code},
+        {"GetLastError",(void *)sh_last},{"MsgWaitForMultipleObjects",(void *)sh_wait},{"PeekMessageA",(void *)sh_peek},
+        {"TranslateMessage",(void *)sh_translate},{"DispatchMessageA",(void *)sh_dispatch},{"EnableWindow",(void *)sh_enable},
+        {"GetAncestor",(void *)sh_ancestor},{"PostQuitMessage",(void *)sh_quit},
     };
     for(unsigned i=0;i<sizeof(table)/sizeof(*table);i++)if(!strcmp(table[i].name,name))return (uintptr_t)table[i].fn;
     return 0;
@@ -930,6 +981,91 @@ static void format_message(void) {
     assert(format16(0x500,FAR(0x9100),0,FAR(0x9800),0,FAR(0x9400))==900 && local16.bytes==901 && local16.allocs==2);
     local16.live=0;
 }
+/* fx-win16beta round 3: SHELL.400 SHFormatDrive and SHELL.401 SHCheckDrive run Files' Format dialog and ScanDisk as
+ * a modal child: the command line, the owner disabled and enabled again, the caller's messages dispatched, the
+ * group's wake polled, a WM_QUIT posted again, the exit code mapped; the bridge failures end the call. */
+static void sh_reset(uint32_t exit_code){
+    memset(&sh,0,sizeof(sh));sh.exit_code=exit_code;
+}
+static void sh_message(HWND h,unsigned message,uintptr_t wp,intptr_t lp){
+    assert(sh.queued<8);MSG m={0};m.hwnd=h;m.message=message;m.wParam=wp;m.lParam=lp;sh.queue[sh.queued++]=m;}
+static void sh_fails(unsigned ordinal,const uint32_t *a,const char *reason){
+    const struct w16ui_export *e=w16ui_find_export("SHELL",ordinal,0);assert(e);
+    struct w16ui_scope scope;const struct w16ui_message empty={0};uintptr_t out=0x5a5a5a5a;
+    assert(w16ui_begin(&ui,&scope,&empty,0,0));
+    assert(!w16ui_special(&ui,e,a,&scope,&out) && ui.reason && !strcmp(ui.reason,reason));
+    w16ui_cancel(&ui,&scope);assert(!temp_live);
+}
+static void shell_dialogs(void) {
+    ui.ops.poll=sh_poll;ui.ops.escaping=sh_escaping;ui.ops.diagnostic=sh_diagnostic;
+    const struct w16ui_export *format=w16ui_find_export("SHELL",400,0),*check=w16ui_find_export("SHELL",401,0);
+    assert(format && check && w16ui_win98_owned(format) && w16ui_win98_owned(check));
+    assert(format->stack_bytes==8 && !strcmp(format->arguments,"Wwww") && format->result=='l');
+    assert(check->stack_bytes==14 && !strcmp(check->arguments,"Wllp") && check->result=='l');
+    assert(w16ui_find_export("SHELL",0,"SHFORMATDRIVE")==format && w16ui_find_export("SHELL",0,"SHCHECKDRIVE")==check);
+    uint16_t child=handle(W16UI_WINDOW,0x6002);
+    /* Format A: with SHFMT_OPT_FULL and bit 15 (cleared, as Windows 98's SHELL.DLL does): the owner's top-level window
+     * is disabled, a paint, the group's wake and a WM_QUIT arrive while the dialog is up; 0 is the completed format */
+    sh_reset(0);
+    sh_message((HWND)0x6001,0x000f,0,0);sh_message(0,W16UI_WAKE_MESSAGE,W16UI_WAKE_PARAM,0);sh_message(0,0x0012,7,0);
+    uint32_t a[4]={child,0,0xffff,0x8001};
+    assert(call("SHELL",400,a)==0 && !strcmp(sh.command,"\"/Programs/files\" --format=A:,full"));
+    assert(sh.creates==1 && sh.waits==3 && sh.dispatched==1 && sh.seen[0]==0x000f && sh.translated==1 && sh.polls==1);
+    assert(sh.enables==2 && !sh.enable_value[0] && sh.enable_value[1] && !sh.disabled);
+    assert(sh.closes==2 && sh.closed[0]==0x9002 && sh.closed[1]==0x9001 && sh.exits==1);
+    assert(sh.quits==1 && sh.quit_code==7 && sh.quit_enabled);
+    /* Z: with Full and system files; the child's outcomes: SHFMT_NOFORMAT, SHFMT_CANCEL, SHFMT_ERROR; any other exit
+     * (a usage error, the window that could not open) is SHFMT_ERROR */
+    static const struct {uint32_t code,answer;} formats[]={{0xfd,0xfffffffdu},{0xfe,0xfffffffeu},{0xff,0xffffffffu},{1,0xffffffffu},{2,0xffffffffu}};
+    for(unsigned k=0;k<sizeof(formats)/sizeof(*formats);k++) {
+        sh_reset(formats[k].code);a[1]=25;a[3]=3;
+        assert(call("SHELL",400,a)==formats[k].answer && !strcmp(sh.command,"\"/Programs/files\" --format=Z:,full,sysonly"));
+        assert(sh.waits==1 && sh.enables==2 && !sh.quits && sh.closes==2);
+    }
+    /* No drive 26; a Files that cannot start; no owner window; an owner already disabled stays disabled */
+    sh_reset(0);a[1]=26;assert(call("SHELL",400,a)==0xfffffffdu && !sh.creates && !sh.enables);
+    sh_reset(0);sh.create_error=2;a[1]=0;a[3]=0;assert(call("SHELL",400,a)==0xffffffffu && sh.creates==1 && !sh.enables && !sh.closes);
+    sh_reset(0);a[0]=0;a[3]=2;assert(call("SHELL",400,a)==0 && !strcmp(sh.command,"\"/Programs/files\" --format=A:,sysonly") && !sh.enables);
+    sh_reset(0);sh.disabled=1;a[0]=child;assert(call("SHELL",400,a)==0 && sh.enables==1 && !sh.enable_value[0] && sh.disabled);
+    /* SCANDSKW's default check of C: and D: (options 2000h): a WORD 0 at the result first, Table 10.7's codes after */
+    static const struct {uint32_t code,answer;} checks[]={{0,0},{1,1},{0xfa,0xfffffffau},{0xfb,0xfffffffbu},{0xfc,0xfffffffcu},
+        {0xfd,0xfffffffdu},{0xfe,0xfffffffeu},{0xff,0xffffffffu},{0x42,0xffffffffu}};
+    for(unsigned k=0;k<sizeof(checks)/sizeof(*checks);k++) {
+        sh_reset(checks[k].code);memset(memory+0x300,0xff,4);
+        uint32_t b[4]={child,0x2000,0x0c,FAR(0x300)};
+        assert(call("SHELL",401,b)==checks[k].answer && !strcmp(sh.command,"\"/Programs/scandisk\" C: D:"));
+        assert(get16(0x300)==0 && memory[0x302]==0xff && sh.enables==2 && sh.closes==2 && sh.exits==1);
+    }
+    /* /N /P (A002h), UNINSTAL's 01088010h with a NULL result, no drive (ScanDisk's own default) and bits past Z: */
+    sh_reset(0);uint32_t b[4]={child,0xa002,0x04,0};
+    assert(call("SHELL",401,b)==0 && !strcmp(sh.command,"\"/Programs/scandisk\" --preview --noninteractive C:"));
+    sh_reset(1);b[1]=0x01088010;assert(call("SHELL",401,b)==1 && !strcmp(sh.command,"\"/Programs/scandisk\" --noninteractive C:"));
+    sh_reset(0);b[1]=0x100000;b[2]=0xfc000000u|1u|(1u<<25);
+    assert(call("SHELL",401,b)==0 && !strcmp(sh.command,"\"/Programs/scandisk\" --noninteractive A: Z:"));
+    sh_reset(0);b[1]=0x2000;b[2]=0;assert(call("SHELL",401,b)==0 && !strcmp(sh.command,"\"/Programs/scandisk\""));
+    /* ScanDisk that cannot start: not found is FAh (DSKMAINT.DLL cannot be loaded), no memory FBh, else FFh */
+    static const struct {uint32_t error,answer;} starts[]={{2,0xfffffffau},{3,0xfffffffau},{8,0xfffffffbu},{14,0xfffffffbu},{5,0xffffffffu}};
+    for(unsigned k=0;k<sizeof(starts)/sizeof(*starts);k++){sh_reset(0);sh.create_error=starts[k].error;b[2]=4;
+        assert(call("SHELL",401,b)==starts[k].answer && sh.creates==1 && !sh.enables);}
+    /* /SAGESET:n and /SAGERUN:n need a Maintenance Wizard settings set: FFFFFFFFh, nothing started, a diagnostic */
+    sh_reset(0);b[1]=0x04002000;b[2]=3;b[3]=FAR(0x300);memset(memory+0x300,0xff,2);
+    assert(call("SHELL",401,b)==0xffffffffu && !sh.creates && get16(0x300)==0 && sh.diagnostics==1 &&
+           !strcmp(sh.diagnostic,"win16-checkdrive-settings-set") && sh.diagnostic_code==4);
+    sh_reset(0);b[1]=0x08000000;assert(call("SHELL",401,b)==0xffffffffu && !sh.creates && sh.diagnostic_code==8);
+    /* A result pointer the task does not own fails before anything starts */
+    sh_reset(0);b[1]=0x2000;b[3]=0x00570000u;sh_fails(401,b,"win16-buffer-write");assert(!sh.creates);
+    /* A task told to end (TerminateApp) stops waiting after the message it was dispatching: the owner is enabled
+     * again, the handles closed, the child left to finish; a wait or a poll that fails ends the call too */
+    sh_reset(0);sh.escape_after=1;sh_message((HWND)0x6001,0x000f,0,0);sh_message((HWND)0x6001,0x0113,1,0);
+    b[3]=0;b[2]=4;sh_fails(401,b,"win16-callback-escaped");
+    assert(sh.dispatched==1 && sh.enables==2 && !sh.disabled && sh.closes==2 && !sh.exits && !sh.quits);
+    sh_reset(0);sh.wait_error=6;sh_fails(400,a,"win16-shell-program-wait");assert(sh.enables==2 && !sh.disabled && sh.closes==2 && !sh.exits);
+    sh_reset(0);sh.poll_fails=1;sh_message(0,W16UI_WAKE_MESSAGE,W16UI_WAKE_PARAM,0);sh_message(0,0x0012,3,0);
+    {const struct w16ui_export *e=format;struct w16ui_scope scope;const struct w16ui_message empty={0};uintptr_t out=0;
+     assert(w16ui_begin(&ui,&scope,&empty,0,0) && !w16ui_special(&ui,e,a,&scope,&out));w16ui_cancel(&ui,&scope);}
+    assert(sh.polls==1 && sh.enables==2 && sh.closes==2 && !sh.exits && !sh.quits);
+    ui.ops.poll=0;ui.ops.escaping=0;ui.ops.diagnostic=0;
+}
 int main(void) {
     memset(pe_image,0,sizeof(pe_image));pe_image[0]='M';pe_image[1]='Z';pe_image[60]=64;memcpy(pe_image+64,"PE\0\0",4);
     memcpy(ne_image,pe_image,sizeof(ne_image));memcpy(ne_image+64,"NE\0\0",4);
@@ -941,6 +1077,7 @@ int main(void) {
         .enter16_typed=enter16_typed,.resource=resource};
     w16ui_init(&ui,&ops,0,1);ui.group_handles=1;
     kernel_files();kernel_other();registry();user();gdi();shell();system_parameters();class_longs();directories_and_network();win31();format_message();
+    shell_dialogs();
     assert(!ui.depth && !ui.copies && !stray);w16ui_shutdown(&ui);assert(!live);
     puts("PASS fx-win16beta KERNEL files on the task's DOS session: current directory, directories, attributes, long-name search, free space, IsPeFormat");
     puts("PASS fx-win16beta KERNEL GetVersionEx/lstrcatn/FileCDR and KERNEL.216-227 registry (HKEY 0/1, REG_SZ length, RegEnumValue)");
@@ -950,6 +1087,7 @@ int main(void) {
     puts("PASS fx-win16beta USER.483 SystemParametersInfo: Windows 95/98 BOOL/INT/UINT, mouse, work area, wallpaper, NONCLIENTMETRICS 16/32-bit, cbSize records");
     puts("PASS fx-win16beta win31api.c: DeletePathName, FlushCachedFileHandle, FileTimeToLocalFileTime, Cascade/TileChildWindows, keyboard state, SysErrorBox, GetInternalIconHeader, LoadIconHandler, BroadcastSystemMessage, WNet jobs/user, ExtractAssociatedIcon, FindEnvironmentString, InternalExtractIcon, RegisterShellHook, AnimatePalette, mmioRename, UnicodeToAnsi, installable drivers (Open/Close/SendDriverMessage, DefDriverProc, GetDriverInfo, GetNextDriver), DragObject");
     puts("PASS fx-win16beta USER.606 FormatMessage: inserts through the 16-bit wsprintf, stars, escapes, line breaks, IGNORE_INSERTS, ALLOCATE_BUFFER, FROM_HMODULE, refusals");
+    puts("PASS fx-win16beta round 3 SHELL.400 SHFormatDrive and SHELL.401 SHCheckDrive: modal child, owner disabled, messages, wake, WM_QUIT, Table 10.7 and SHFMT answers, SAGESET refusal, escape");
     puts("PASS fx-win16beta GDI coordinate maps, DC origin, LineDDA, ABC widths, PolyPolygon, IsGDIObject, DIB colour tables; SHELL FindExecutable/DoEnvironmentSubst");
     return 0;
 }

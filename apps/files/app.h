@@ -477,6 +477,11 @@ struct files_app {
     int global_resource_warnings; /* native desktop owns ER-6 session episodes */
     int disk_pending, disk_drive;
     int disk_tool_request, disk_tool_drive, disk_tool_active;
+    /* fx-win16beta round 3 (--format=X:, disk_tools.h): the Format dialog of format_drive opens once the window is idle,
+     * preset with format_options (FM_FORMAT_FULL, FM_FORMAT_SYSONLY); the process is that dialog alone and ends with
+     * format_result (FM_FORMAT_*), the outcome of its format. */
+    int format_request, format_drive, format_standalone, format_result;
+    unsigned format_options;
     struct du_item disk_tool_items[26];
     char disk_tool_labels[26][16];
     unsigned disk_tool_drives[26], disk_tool_count;

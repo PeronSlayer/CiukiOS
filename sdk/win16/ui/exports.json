@@ -5723,6 +5723,30 @@
       "status": "fx-win16beta: Windows 98 SE export; win98api.c (Wine 10.0 shell.dll16 shell.c)"
     },
     {
+      "module": "SHELL",
+      "ordinal": 400,
+      "name": "SHFormatDrive",
+      "arguments": "Wwww",
+      "stack_bytes": 8,
+      "result": "l",
+      "backend": "kernel32.dll",
+      "symbol": "CreateProcessA",
+      "strategy": "special",
+      "status": "fx-win16beta round 3: Windows 98 SE export (RETF 8); win98api.c, the Files Format dialog (--format=X:) as a modal child (Microsoft Learn SHFormatDrive)"
+    },
+    {
+      "module": "SHELL",
+      "ordinal": 401,
+      "name": "SHCheckDrive",
+      "arguments": "Wllp",
+      "stack_bytes": 14,
+      "result": "l",
+      "backend": "kernel32.dll",
+      "symbol": "CreateProcessA",
+      "strategy": "special",
+      "status": "fx-win16beta round 3: Windows 98 SE export (RETF 0Eh); win98api.c, ScanDisk as a modal child, Table 10.7 exit codes (Windows 98 Resource Kit ch. 10)"
+    },
+    {
       "module": "GDI",
       "ordinal": 123,
       "name": "PlayMetaFile",

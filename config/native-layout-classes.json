@@ -2,6 +2,18 @@
   "schema": 1,
   "basis": "L0 implementer classification against approved D1-D4 and native-layout-contract; exact-line assessment for lead review, not permission to move files. Fingerprints bind text and tags; line numbers are advisory. Multi-target hits require caller review and planner ownership evidence.",
   "files": {
+    "apps/accessories/scandisk_view.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["a6bf50dac6db0e170c80574729fab94eb8b22a9fa39bf042e98dda3d78fb7944", [81]]
+       ]}
+    ],
+    "apps/files/disk_tools.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Lexical desktop/command/startup/network API or algorithm vocabulary, not a filesystem location.", "hits": [
+         ["3dca75b9e5fc62a84e437dc31e5953dea4b096d4d734ce6f5b7f284df8ecc2b5", [22]]
+       ]}
+    ],
     "sdk/libreg/upcase.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-regcase: header comments naming the registry implementations that share the comparison (REGEDIT, the desktop's master instance) and the Windows XP/Vista/Windows 7 versions of the uppercase table; no installed-path operation.", "hits": [
@@ -411,6 +423,42 @@
           ]
         ]
       }
+    ],
+    "sdk/win16/host/toolhelp16.inc": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["529080526902a1e4799dfb2665cbedbf124e98d58fee50176b1a2a3d559d4fa8", [15]]
+       ]}
+    ],
+    "sdk/win16/ui/win98api.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["e36d85520e6a75c8d7eadf79080c65a9da6cfab44e9a0d95172c1ef7c56d1590", [928]],
+         ["52e248514fb239d16f1d0574a53c51717bf05e739c7ff46bdb519dba13f2fcaa", [932]],
+         ["75d67a1f5d2aaeafec09dc8bda05de59d10c6f94da448216555998a43f321710", [934]],
+         ["c2180a5e77949e3228311072e5f04f6f3fa1c97b31764a213323b7878bceaab6", [999]],
+         ["6c9d9481864abdb91321a965a0ef3c93336a97064837e51b59cf1b90ccc6a603", [1001, 1033]],
+         ["292c8a6f1e01283bc1195a152e96d82fb53dd5b69281c01d947f51bb40a5e956", [1002]],
+         ["81034f15de3731a836583deb44740ce0105adf23892a3e7d48cb0bc718b433f3", [1004]],
+         ["23b96aa644c75f35fd255844cdcd7735828142aac5cccf21fd41dd2a7f274878", [1005]],
+         ["ad6ea7d8dca09dd1e34e63683a814629945837c9a74bb024ec6ba942dc0e24fb", [1006, 1037]],
+         ["c2dac628bc47682c293541e74d775c9c9a2b7c50d2e0099cd8e71b2197d10ab2", [1008, 1039]],
+         ["bf4f4ff8c773dd3acc595066b174dc82636e5e16906e5ccb9fdabe11052bbe15", [1031]],
+         ["5afedc0720f85dbf77bc9042a72338c4be22a14afbdaaaa45940432840f0399e", [1034]],
+         ["5c555b0f3dec0e29b9a56b136473178b07fbb6302f61f1496027bcb6ebe72fa1", [1035]],
+         ["b09effcd89bfff99376f1ed25fb8801405dc15bacd62257bb1b77a3027d6ec1e", [1036]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Lexical desktop/command/startup/network API or algorithm vocabulary, not a filesystem location.", "hits": [
+         ["a3e4de33bf76539f640506d0449bb7b55ba63aed49e15a67378ccbe0c11284de", [953]],
+         ["8425c136325d647c98c2c0c57002f1fc1bce4ec7b4b42cc0874528b97bb57afb", [955]],
+         ["bbe605eed7cc2b0e452361887baf37e484af9f527fc0d4f0611b274b90344844", [991]]
+       ]},
+      {"action": "view", "folders": ["APPLICATIONS"],
+       "reason": "fx-win16beta round 3: SHELL.400/401 start the bundled Files and ScanDisk processes through their retained logical Programs entries (/Programs/files --format=X:, /Programs/scandisk), as a Win32 CreateProcess caller does.", "hits": [
+         ["853c783fecbda9f86711c7a08ab9f0f716dbc34c05275a1cfd928382f27863b4", [1000]],
+         ["e48a3d1f0bc91f918744f4850cf28e0c9485e563e4404d580666f2a680111e43", [1032]]
+       ]}
     ],
     "src/kernel/proc/resize_program.c": [
       {
@@ -1546,6 +1594,11 @@
       {"action": "move", "folders": ["APPLICATIONS", "PROGRAM_FILES"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["cd459fdb2f00a392f33010bb174f4d5ce770cc4ea65fd6eba0958525ecf1a549", [2]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["752e003f076c7a21b8667ebeae5f597cf3bc799b55b0b65beb3efe9b5d57d1f9", [23]],
+         ["9aa331359bafdb10cc318c72fd461d5569a5b8623b9191266f8295638c443628", [25]]
        ]}
     ],
     "apps/accessories/scandisk_main.c": [
@@ -1555,7 +1608,7 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["db9db663b1e96957a5876bf1e6fd76969fec5f23f9d8fb4313759158cb36657c", [23]]
+         ["02c18ecaf5d8d1ec3e47ca5bfcbcdd40f60f588d4bcb890168eb1dc2b2ff93c4", [24]]
        ]}
     ],
     "apps/accessories/send.c": [
@@ -13183,6 +13236,10 @@
       {"action": "view", "folders": ["COMMON_DOCUMENTS"],
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["ec269b06e605e921a3932b541107b23b0ff6580a8c364ccddd0f8f07b42934e5", [302]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-u13pp2: Lexical desktop/command/startup/network API or algorithm vocabulary, not a filesystem location.", "hits": [
+         ["abe425764da466fc1c5026404c320982556613fdec04843dd62e730f72012ca7", [442]]
        ]}
     ],
     "apps/files/dos_page.inc": [
@@ -13337,6 +13394,10 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-u13integ: reviewed integrated API, UI copy, source/build path or lexical vocabulary; no installed filesystem access on this line.", "hits": [
          ["c7aae7cbc51ca34c8b612b24e6fb2a28aaa3975f13b7dd6b7dc250c8e760a040", [963]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["b64ba3a595e6fcd1b486dd81e608cc73c79724f3c476466658be8c181bd55714", [1071]]
        ]}
     ],
     "apps/files/folder_custom.inc": [
@@ -41935,8 +41996,10 @@
          ["06cc19fc1d4cad77d32ec04932fed821af891d6595bdafa2c23682010a8d89d8", [15]],
          ["11a31414c01d8d2119f955087efc03c3e0d75e551903cbe814eda84153d9cc4b", [57]],
          ["21641f79d7b94c2ec2674f4fcc07a00051c8f728f783f0921f0544e326c9e118", [59]],
+         ["22f8ddb895e6dace857726ac0e0ed128e9557edf8a27534f792cb419dd2302e8", [22]],
          ["40536b7c67dd6ed4f53314452542d313b0b5b0aba59ea23cd974f7cd981092df", [58]],
          ["48f8ae68ace4b5e71b2516305adbfe5e92a3db94690106c70eaef68a7ce86a5a", [22]],
+         ["5978336898104d61e966cf0b8a750544dceeedbb8610f4eabf4f37904c925544", [23]],
          ["8f0ce20434456e965be97b243b6eb22b4f6d9d2f90e81be45a50b5279af558df", [61]],
          ["93f2f790a932d4b0ee10641f3de972546638560294e9298de370daf5747b621f", [20]],
          ["ba3ae8e78cf32a47aac31407943c8ec2e95850033de4f4ba5766b140fa4fd2a2", [19]],

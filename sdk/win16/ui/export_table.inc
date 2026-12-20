@@ -506,6 +506,8 @@
 {"SHELL","InternalExtractIcon","Izsw",39,10,'w',"shell32.dll"},
 {"SHELL","RegisterShellHook","ww",102,4,'b',"shell32.dll"},
 {"SHELL","DriveType","l",262,4,'w',"kernel32.dll"},
+{"SHELL","SHFormatDrive","Wwww",400,8,'l',"kernel32.dll"},
+{"SHELL","SHCheckDrive","Wllp",401,14,'l',"kernel32.dll"},
 {"GDI","PlayMetaFile","Dw",123,4,'b',"gdi32.dll"},
 {"GDI","GetMetaFile","z",124,4,'w',"gdi32.dll"},
 {"GDI","CreateMetaFile","z",125,4,'D',"gdi32.dll"},

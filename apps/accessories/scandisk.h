@@ -20,10 +20,25 @@ struct scandisk_app {
     unsigned completed, selected_count;
     struct scandisk_worker *worker;
     void (*quit)(void *); void *host;      /* closes the window (main) */
+    /* fx-win16beta round 3: Windows 98's "scandskw [drive:] [/N] [/P]" (Resource Kit ch. 10, ScanDisk command syntax).
+     * noninteractive (/N): the check starts and the window closes by themselves; a drive with errors still stops for
+     * its report. requested: the drives named on the command line (bit 0 = A:); missing: those ScanDisk cannot list. */
+    int noninteractive, auto_quit;
+    uint32_t requested, missing;
+    /* The last check's outcome, for scandisk_exit_code (Table 10.7) */
+    unsigned checked, unchecked, unfixed, fixed;
+    int cancelled, failed, short_memory;
 };
-/* drive: the drive to select first (0 = A:), or -1 for C:. */
-int scandisk_arguments(int argc, char **argv, int *channel, int *test, const char **path, int *preview);
+/* fx-win16beta round 3: [--channel-fd=N] [--test=scandisk] [--preview] [--noninteractive] [drive ...], a drive being a
+ * root ("/", "/mnt/d") or "D:"; 0, or 2 for a usage error. */
+struct scandisk_options { int channel, test, preview, noninteractive; uint32_t drives; };
+int scandisk_arguments(int argc, char **argv, struct scandisk_options *);
+/* drive: the drive to select first (0 = A:), or -1 for C:; a->requested, when set before, selects those drives. */
 void scandisk_attach(struct scandisk_app *, struct du_ui *, int drive);
+/* The Windows 98 ScanDisk exit code of the last check (Resource Kit, Table 10.7 "Exit codes after ScanDisk has
+ * finished"): 0 no errors, 1 errors found and all fixed, FBh insufficient memory, FCh errors not all fixed, FDh a drive
+ * could not be checked, FEh the check was cancelled (or never started), FFh terminated because of an error. */
+int scandisk_exit_code(const struct scandisk_app *);
 void scandisk_event(struct du_ui *, const struct du_event *, void *);
 /* Drive letter index of an absolute path ("/" C:, "/mnt/d/..." D:), or -1. */
 int scandisk_drive_of(const char *path);
