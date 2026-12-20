@@ -2362,6 +2362,7 @@ static void lease_route_tick_test(void)
     struct ciuki_message m; msg(&m,DESK_V3_POINTER,20,1,1);
     desk_put32(m.data+16,DESK_V3_CAPTURE|DESK_V3_CLIP|DESK_V3_RELATIVE|DESK_V3_HIDDEN);
     desk_put32(m.data+28,30); desk_put32(m.data+32,20); assert(!desk_v3_receive(&d,root,&m));
+    assert(route_count==1);  /* fx-cursorshm: the clip reached the kernel before the reply */
     desk_lease_route_tick(&d);
     assert(route_count==1 && (route_calls[0].flags&CIUKI_INPUT_LEASE_ARM) && (route_calls[0].flags&CIUKI_INPUT_LEASE_RELATIVE) &&
            (route_calls[0].flags&CIUKI_INPUT_LEASE_CLIP) && route_calls[0].holder==42 &&
@@ -2775,6 +2776,17 @@ static void mouse_route_settings(void)
     /* An invalid tuple rolls back and never renews the route. */
     desk_put32(m.data+20,3); desk_put32(m.data+32,3);
     assert(desk_v3_receive(&d,root,&m)==-EINVAL); desk_lease_route_tick(&d); assert(route_count==5);
+    /* fx-cursorshm: narrow and release the clip on an existing route.
+     * The client may issue its next warp before the normal end-of-turn tick. */
+    msg(&m,DESK_V3_POINTER,20,1,1);
+    desk_put32(m.data+16,DESK_V3_CAPTURE|DESK_V3_CLIP);
+    desk_put32(m.data+28,30); desk_put32(m.data+32,20);
+    assert(!desk_v3_receive(&d,root,&m));
+    assert(route_count==6 && (route_calls[5].flags&CIUKI_INPUT_LEASE_CLIP));
+    msg(&m,DESK_V3_POINTER,20,1,1); desk_put32(m.data+16,DESK_V3_CAPTURE);
+    assert(!desk_v3_receive(&d,root,&m));
+    assert(route_count==7 && !(route_calls[6].flags&CIUKI_INPUT_LEASE_CLIP));
+    desk_lease_route_tick(&d); assert(route_count==7);
     cleanup();
     puts("PASS fx-mouseaccel live lease settings: each threshold/level and atomic SPI tuple renew once; unchanged and rejected tuples do not renew");
 }

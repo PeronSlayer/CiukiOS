@@ -120,6 +120,98 @@ static BOOL wmo_desktop_warp(int x, int y, int held_x, int held_y, uint64_t held
   wmo_recording = 0;
   return ok;
 }
+/* fx-cursorshm: the production publisher races the production reader.
+ * The second window has a different origin, so a torn window id is
+ * observable even when x and y came from the same publication. */
+struct cursor_race {
+  void *page;
+  DWORD first, second;
+  unsigned started, stop;
+};
+static void *cursor_writer(void *arg) {
+  struct cursor_race *r = arg;
+  do {
+    for (unsigned i = 0; i < 256; i++) {
+      lease_cursor_publish(r->page, true, r->first, 13, 27);
+      lease_cursor_publish(r->page, true, r->second, 41, 63);
+    }
+    __atomic_store_n(&r->started, 1, __ATOMIC_RELEASE);
+    sched_yield();
+  } while (!__atomic_load_n(&r->stop, __ATOMIC_ACQUIRE));
+  return 0;
+}
+static void cursor_clip_reply(const struct ciuki_message *sent, BOOL after_result) {
+  if (after_result || sent->data[0] != DESK_V3_VERSION || sent->data[1] != DESK_V3_POINTER)
+    return;
+  if (desk_get32(sent->data + 16) & DESK_V3_CLIP) {
+    int x = (int)desk_get32(sent->data + 20), y = (int)desk_get32(sent->data + 24);
+    route_x = x + route_clamp(route_x - x, (int)desk_get32(sent->data + 28) - 1);
+    route_y = y + route_clamp(route_y - y, (int)desk_get32(sent->data + 32) - 1);
+  }
+  route_publish();
+}
+static void test_cursor_page(void) {
+  POINT p;
+  UINT gates = route_gates;
+  CHECK(!GetCursorPos(NULL) && GetLastError() == 87);
+  CHECK(GetCursorPos(&p) && p.x == wmo_cx && p.y == wmo_cy && route_gates == gates);
+  desk_reply_hook = cursor_clip_reply;
+  CHECK(ClipCursor(&(RECT){10, 20, 100, 120}));
+  CHECK(GetCursorPos(&p) && p.x == 99 && p.y == 119 && route_gates == gates);
+  CHECK(SetCursorPos(999, -5));
+  CHECK(GetCursorPos(&p) && p.x == 99 && p.y == 20 && route_gates == gates + 1);
+  CHECK(ClipCursor(NULL));
+  desk_reply_hook = 0;
+  CHECK(SetCursorPos(210, 220));
+  CHECK(GetCursorPos(&p) && p.x == 210 && p.y == 220 && route_gates == gates + 2);
+  lease_queued = 0;
+
+  /* The legacy descriptor remains usable with no page or a v1 page
+   * whose cursor extension has never been initialized. */
+  const volatile struct ciuki_w32_queue_status *(*saved)(void) = u32_backend.queue_status;
+  u32_backend.queue_status = 0;
+  CHECK(GetCursorPos(&p) && p.x == 210 && p.y == 220 && route_gates == gates + 3);
+  u32_backend.queue_status = saved;
+  uint8_t *page = (void *)ui_kernel_queue_status();
+  struct ciuki_w32_queue_cursor *c = (void *)(page + CIUKI_W32_QUEUE_CURSOR);
+  memset(c, 0, sizeof(*c));
+  CHECK(GetCursorPos(&p) && p.x == 210 && p.y == 220 && route_gates == gates + 4);
+  route_publish();
+
+  HWND other = CreateWindowExA(0, "Static", "cursor origin", WS_POPUP, 40, 55, 100, 100, 0, 0, 0, 0);
+  CHECK(other && u32_window(other)->wire && u32_display_leased());
+  POINT origin = u32_surface_origin(u32_window(other));
+  CHECK(origin.x == 40 && origin.y == 55);
+  struct cursor_race race = {.page = page, .first = route_window, .second = u32_window(other)->wire};
+  gates = route_gates;
+  lease_cursor_publish(page, true, race.second, 41, 63);
+  CHECK(GetCursorPos(&p) && p.x == 81 && p.y == 118);
+  pthread_t writer;
+  CHECK(!pthread_create(&writer, 0, cursor_writer, &race));
+  while (!__atomic_load_n(&race.started, __ATOMIC_ACQUIRE)) sched_yield();
+  uint32_t seq = __atomic_load_n(&c->sequence, __ATOMIC_RELAXED);
+  for (unsigned i = 0; i < 20000; i++) {
+    CHECK(GetCursorPos(&p));
+    CHECK((p.x == 13 && p.y == 27) || (p.x == 81 && p.y == 118));
+    if (i == 10000)
+      while (__atomic_load_n(&c->sequence, __ATOMIC_RELAXED) == seq) sched_yield();
+  }
+  __atomic_store_n(&race.stop, 1, __ATOMIC_RELEASE);
+  CHECK(!pthread_join(writer, 0));
+  CHECK(c->sequence != seq && route_gates == gates);
+  /* The last racing read may have selected either window. Resolve the
+   * original route again before retiring the second window. */
+  route_publish();
+  CHECK(GetCursorPos(&p) && p.x == 210 && p.y == 220 && route_gates == gates);
+  CHECK(DestroyWindow(other));
+
+  /* Kernel revoke can precede the desktop lease notification. */
+  route_armed = 0;
+  route_publish();
+  u32_pointer = (POINT){17, 91};
+  CHECK(u32_display_leased() && GetCursorPos(&p) && p.x == 17 && p.y == 91 && route_gates == gates);
+  puts("PASS fx-cursorshm USER: clip, warp, legacy, 20000 concurrent reads and revoke");
+}
 static void test_wormsmouse(void) {
   UINT saved_override[3] = {display_override[0], display_override[1], display_override[2]};
   HWND saved_capture = u32_capture, saved_exclusive = u32_input_exclusive;
@@ -169,6 +261,7 @@ static void test_wormsmouse(void) {
    * the same hand moves the camera exactly as far as the mouse moved, with
    * no desktop round trip. */
   route_refuse = 0;
+  route_publish();
   wmo_pump();
   lease_queued = 0;
   wmo_reset();
@@ -225,8 +318,9 @@ static void test_wormsmouse(void) {
     CHECK(SetCursorPos(wmo_cx, wmo_cy));
     lease_queued = 0; /* the frame's moves are the game's to read; drop them here */
   }
-  CHECK(look == 12 * 10 - 13 * 3 && route_gets >= 25);
+  CHECK(look == 12 * 10 - 13 * 3 && !route_gets);
   puts("PASS fx-wormsmouse USER: raced moves superseded, GetCursorPos reads the routed position");
+  test_cursor_page();
 
   /* 5. The desktop's path (no route): the move the desktop computed before
    * the warp waits behind the request; it takes the new position, so the
@@ -236,7 +330,14 @@ static void test_wormsmouse(void) {
   wmo_window->lease.active = 0;
   u32_display_cache();
   CHECK(!u32_display_leased());
+  UINT outside_gates = route_gates;
+  CHECK(ClipCursor(&(RECT){10, 20, 100, 120}) && SetCursorPos(999, -5));
+  POINT outside;
+  CHECK(GetCursorPos(&outside) && outside.x == 99 && outside.y == 20 && route_gates == outside_gates);
+  CHECK(ClipCursor(NULL));
+  wmo_recording = 1;
   wmo_pump();
+  wmo_recording = 0;
   wmo_reset();
   wmo_held_sent = 0;
   desk_reply_hook = wmo_warp_hook;
@@ -277,6 +378,7 @@ static void test_wormsmouse(void) {
   DWORD saved_route_window = route_window;
   route_x = 10;
   route_y = 20;
+  route_publish();
   UINT refused0 = route_refused, warps0 = route_warps;
   warps_sent = sent_count(DESK_V3_WARP);
   route_rewire = 1;
@@ -291,6 +393,7 @@ static void test_wormsmouse(void) {
   CHECK(route_refused == refused0 + 2 && route_warps == warps0 && route_x == 10 && route_y == 20 && !lease_queued);
   CHECK(GetCursorPos(&p) && p.x == 10 && p.y == 20);
   route_window = saved_route_window;
+  route_publish();
   route_error = -14; /* EFAULT: the record refused */
   SetLastError(0);
   warped = SetCursorPos(wmo_cx, wmo_cy);
@@ -298,8 +401,10 @@ static void test_wormsmouse(void) {
   route_error = 0;
   CHECK(!warped && warp_error == 5 && sent_count(DESK_V3_WARP) == warps_sent && route_x == 10 && !lease_queued);
   route_refuse = 1; /* ENODEV: no route for this process, the desktop's warp */
+  route_publish();
   CHECK(SetCursorPos(wmo_cx, wmo_cy) && sent_count(DESK_V3_WARP) == warps_sent + 1);
   route_refuse = 0;
+  route_publish();
   wmo_recording = 1; /* the move the desktop path queued */
   wmo_pump();
   wmo_recording = 0;
@@ -319,6 +424,7 @@ static void test_wormsmouse(void) {
    * the warp's move). Before: it was rewritten to the warp's point and
    * delivered here, outside the window. */
   route_armed = 0;
+  route_publish();
   wmo_window->lease.active = 0;
   u32_display_cache();
   CHECK(!u32_display_leased());

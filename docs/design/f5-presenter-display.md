@@ -537,3 +537,55 @@ presenting still shows the pointer where the mouse left it. `deferred` counts
 each wait once, and `[display] lease-cursor-owed token= deferred= paid=`
 follows the two records when the lease had a wait (`paid`: waits a later
 draw settled).
+
+## Reading the routed cursor (fx-cursorshm)
+
+Microsoft documents [GetCursorPos](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getcursorpos)
+in screen coordinates. [SetCursorPos](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setcursorpos)
+and mouse movement both respect [ClipCursor](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-clipcursor).
+A null rectangle releases confinement. [GetPhysicalCursorPos](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getphysicalcursorpos)
+describes physical coordinates. The leased display has one logical screen
+and no per-monitor DPI transform. The Windows 98 Resource Kit, chapter 28,
+“User” (`wrkc28_8.htm`), describes input arriving asynchronously through
+the raw input thread. A queued message can predate the current position.
+
+Wine 10.0 [get_cursor_pos and NtUserSetCursorPos](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/input.c#L669-L720)
+read the desktop cursor under [get_shared_desktop's sequence lock](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/winstation.c#L198-L231)
+and send a synchronous server request for a warp. The [writer](https://github.com/wine-mirror/wine/blob/wine-10.0/server/file.h#L201-L215)
+marks an update odd and completes it even. The [server](https://github.com/wine-mirror/wine/blob/wine-10.0/server/queue.c#L527-L601)
+queues motion and confines the existing position when the clip changes.
+Wine can ask its host driver for a refresh after 100 ms. CiukiOS owns
+the routed input directly and can publish each change at its source.
+
+The existing `CIUKI_INPUT_LEASE_CURSOR_FD` read and warp both enter the
+kernel. Keep the warp there, including its window check, motion merge and
+raw delta preservation. Even a recentre at the current position can change
+the pending messages. Publish the resulting client x/y, route window and
+armed state in the holder's read-only queue page with interrupts disabled.
+Use the same publication on arm, renewal, relative motion, disarm and
+holder replacement. Resolve the current status frame by process slot and
+PID on each write. The deferred queue wake cannot provide this ordering.
+Apply a changed clip on the active lease before the desktop acknowledges
+the pointer request, including a clamp without an intervening mouse event.
+The desktop supplies the intersection with the screen. The kernel checks
+that the clip fits and the screen-to-client subtraction fits in 32 bits
+before publishing. Route admission and publication share IRQ exclusion
+so secure attention cannot revoke the route between those operations.
+
+The version 1 queue prefix stays frozen. `CIUKI_W32_QUEUE_CURSOR` starts
+at offset `0x820` in the page at `0x7ffe1000`. The next free offset is
+`0x834`, before paint clocks at `0x900`. The next queue flag is `0x10`
+and the next input pseudo-descriptor is `-5`. Neither is consumed.
+Sequence zero identifies a kernel without the record. USER32 retries
+until two even sequence reads agree, then adds the route window's surface
+origin. An inactive record selects the desktop position even if USER still
+holds a display lease. A missing record retains the old descriptor read.
+Outside a display lease USER continues to use the desktop path. The
+kernel's cursor `gets` counter measures only descriptor reads.
+
+Host coverage in `test_lease_input` checks publication before the worker
+runs, scaling, clipping, wrap, handoff and revoke. The desktop v3 fixture
+checks the ordering of clip changes. The USER32 fixture races the kernel
+writer against 20,000 reads across two window origins and exercises the
+legacy and desktop paths. `test_hlfps` counts the two reads and two warps
+per frame separately.

@@ -1941,6 +1941,33 @@ static struct u32_window *lease_cursor_root(DWORD wire) {
   HWND target = u32_input_exclusive ? u32_input_exclusive : u32_capture ? u32_capture : u32_foreground;
   return u32_root(u32_window(target));
 }
+#ifdef CIUKI_W32_QUEUE_CURSOR
+/* fx-cursorshm: Wine 10.0 win32u/input.c get_cursor_pos and
+ * winstation.c get_shared_desktop. The kernel writes the process page
+ * with IRQs off. Sample the window with the coordinates, even if the
+ * calling thread has no message queue. Zero sequence is a legacy page. */
+static int lease_cursor_snapshot(struct ciuki_input_lease_cursor *c) {
+  const volatile struct ciuki_w32_queue_status *page = u32_queue_page();
+  if (!page)
+    return -38;
+  const volatile struct ciuki_w32_queue_cursor *s =
+      (const volatile void *)((uintptr_t)page + CIUKI_W32_QUEUE_CURSOR);
+  for (;;) {
+    uint32_t seq = __atomic_load_n(&s->sequence, __ATOMIC_ACQUIRE);
+    if (!seq)
+      return -38;
+    if (seq & 1)
+      continue;
+    uint32_t armed = __atomic_load_n(&s->armed, __ATOMIC_RELAXED);
+    c->window = __atomic_load_n(&s->window, __ATOMIC_RELAXED);
+    c->x = __atomic_load_n(&s->x, __ATOMIC_RELAXED);
+    c->y = __atomic_load_n(&s->y, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    if (__atomic_load_n(&s->sequence, __ATOMIC_RELAXED) == seq)
+      return armed ? 0 : -19;
+  }
+}
+#endif
 static int lease_cursor(UINT flags, POINT *screen) {
 #ifndef CIUKI_INPUT_LEASE_CURSOR_FD
   (void)flags;
@@ -1950,23 +1977,29 @@ static int lease_cursor(UINT flags, POINT *screen) {
   if (!u32_display_leased())
     return -19; /* ENODEV: no lease, no route */
   for (UINT attempt = 0; attempt < 2; attempt++) {
-    struct u32_window *root = lease_cursor_root(lease_cursor_window);
-    POINT origin = root ? u32_surface_origin(root) : (POINT){0, 0};
     struct ciuki_input_lease_cursor c = {.size = sizeof(c), .flags = flags};
+    int r = -38; /* ENOSYS: missing page or old kernel */
     if (flags) {
+      struct u32_window *root = lease_cursor_root(lease_cursor_window);
+      POINT origin = root ? u32_surface_origin(root) : (POINT){0, 0};
       c.x = screen->x - origin.x;
       c.y = screen->y - origin.y;
       c.window = lease_cursor_window;
     }
-    int r = (int)u32_backend.gate(CIUKI_SYS_INPUT_READ, (DWORD)CIUKI_INPUT_LEASE_CURSOR_FD, U32_PTR(&c),
-                                  sizeof(c));
+#ifdef CIUKI_W32_QUEUE_CURSOR
+    else
+      r = lease_cursor_snapshot(&c);
+#endif
+    if (r == -38)
+      r = (int)u32_backend.gate(CIUKI_SYS_INPUT_READ, (DWORD)CIUKI_INPUT_LEASE_CURSOR_FD, U32_PTR(&c),
+                                sizeof(c));
     if (r && r != -11 /* EAGAIN */)
       return r;
     lease_cursor_window = c.window;
     if (r)
       continue;
-    root = lease_cursor_root(c.window);
-    origin = root ? u32_surface_origin(root) : (POINT){0, 0};
+    struct u32_window *root = lease_cursor_root(c.window);
+    POINT origin = root ? u32_surface_origin(root) : (POINT){0, 0};
     *screen = (POINT){c.x + origin.x, c.y + origin.y};
     return 0;
   }
