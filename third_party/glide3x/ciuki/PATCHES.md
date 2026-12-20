@@ -1,5 +1,88 @@
 # Kernel compilation views of pinned Glide h5
 
+## fx-tdfxfin Part 3: further original Voodoo1/2 init functions (2026-12-20)
+
+`generate_init.py` verifies every input against `SHA256SUMS`, preserving the
+original sources at commit `2f226f0f9225ce8ee83e6a4a7042981e719d19ee`.
+It generates `gen/init_{sst1,cvg}_upstream.h` for the kernel owner only.
+All original functions have internal linkage; no client or SDK symbol is
+added. The complete original register declarations from CVG `cvgregs.h`
+and SST-1 `sst.h` supply offsets through `offsetof`, with separate names.
+Each input unit's copyright/license notice and the dated change notice
+are retained in its compilation view.
+
+Complete original functions, each from its own chip's source:
+
+| Source under `glide3x/cvg/init` or `glide3x/sst1/init/initvg` | Functions |
+| --- | --- |
+| `sst1init.c` (both) | `sst1InitRenderingRegisters` |
+| `util.c` (both) | `sst1InitIdle`, `sst1InitIdleLoop`, `sst1InitIdleFBI`, `sst1InitIdleFBINoNOP`, `sst1InitReturnStatus`, `sst1InitClearSwapPending`, `sst1InitVgaPassCtrl`, `sst1InitResetTmus` |
+| `video.c` (both) | `sst1InitSetResolution` |
+| `gamma.c` (both) | `sst1InitGammaTable` |
+| `util.c` (CVG) | `sst1InitIdleNoNOP`, `sst1InitPciFifoIdleLoop`, `sst1InitResetFbi`, `sst1InitIdleWithTimeoutLoop`, `sst1InitIdleFBIWithTimeout`, `sst1InitCmdFifo`, `sst1InitCmdFifoDirect`, `sst1InitLfbLock`, `sst1InitLfbLockDirect`, `sst1InitLfbUnlock`, `sst1InitLfbUnlockDirect`, `sst1InitMeasureSiProcess`, `sst1InitCalcTClkDelay`, `sst1InitCheckTmuMemConst`, `sst1InitDrawRectUsingTris` |
+| `video.c` (CVG) | `sst1InitVideoShutdown`, `sst1InitSetClkDelays`, `sst1InitMonitorDetect` |
+
+Listed adaptations:
+
+- Replace MMIO lvalues, physical pointers, config macros and delay sites
+  with checked owner services. A private instance token replaces the base
+  pointer. Every address comes from the original declarations; no client
+  pointer grants authority. The one-board Voodoo1/2 contract supplies no
+  SLI peer. Original peer branches remain present and cannot access an
+  absent peer. PCI access is limited to initEnable, VCLK enable and the
+  silicon counter, with initEnable's existing bit mask enforced.
+- Original globals and board fields use explicit instance/owner fields.
+  The original SST-1 gamma `calledBefore` belongs to the board. Debug-only
+  unused locals are removed or marked unused. Selected functions are
+  `noinline` to keep their original 3 KiB gamma scratch separate from the
+  caller's expansion buffer and under the kernel's frame-size limit.
+- All unbounded polls and fixed read loops stop on the latched failure.
+  The platform adds the existing 200 ms deadline, monotonic reversal
+  detection and four-million-step frozen-clock bound. Monitor detection
+  retains its existing 800 ms total allowance. Original silicon-test
+  timeouts return a negative test result without faulting the board;
+  actual access/time supervision failures still fault it. The prior owner's
+  six-attempt TMU-reset bound is retained around the original retry loop.
+  Original
+  processor-dependent 10000-iteration delays use the existing 100 us
+  platform service at every original site.
+- CVG's original idle calls select no additional direct-register NOP when
+  the kernel's command FIFO is active: its transport already supplies the
+  ordered NOP and drain. Original PCI-FIFO idle inside an LFB lock remains.
+  The complete original FIFO allocation/programming and lock/unlock bodies
+  run in production, after a page-extent preflight. FIFO callback addresses
+  stay private tokens; no process callback or physical mapping is installed.
+- INI setting lookup and checked integer conversion use the existing
+  parsed owner input. The original colour conversion macros are retained
+  whole. FT/TF diagnostic fields capture the original routine's outputs.
+- Gamma requests contain 32 control points. Expand their storage for
+  SST-1's original 256-entry/every-eighth-entry interface; CVG consumes the
+  original 32-entry table directly. The original table loader now writes
+  white to the 33rd entry for both default and explicit tables. This
+  replaces the former default loader's red-only endpoint. Floating-point
+  Gamma/GammaRGB entry points are not newly claimed as kernel ports.
+- Keep the owner's independent relay-safe fault exit, monitor gamma
+  restoration, session bookkeeping and final sstfb shutdown writes.
+  These are platform lifecycle services, outside the generated algorithms.
+  Ordinary owner reads, config accesses, delays and 16-bit LFB stores also
+  honor the fault latch, so a still-transcribed caller cannot access hardware
+  after a generated callee fails. Only the explicit relay-safe exit uses
+  the raw callbacks on a faulted board.
+
+`voodoo_hw.c` removes the corresponding transcriptions. The host owner
+suite exercises the live callers, original per-chip defaults, whole
+register-model sessions and canonical i686 objects without FPU/SIMD.
+`voodoo_init_test.c` covers every selected dependency with access-failure
+injection, frozen/reversed clocks, gamma reset/clock behavior and FIFO
+extent refusal. Existing kernel/client direct-object and raw companion
+archive `nm` audits remain required for the included `ini.c` implementation.
+
+The original register bring-up, information/FBI/TMU sizing, complete video
+setup/clock-selection wrappers and shutdown remain transcribed. This is
+progress on whole initialization, not closure. Explicit GL/WGL multisample
+semantics, exact arbitrary LFB pointer access events and inherited live
+SLI/AA adoption remain incomplete. No hardware tier is promoted.
+
 ## fx-tdfxfin Part 2: original built-in DAC programming (2026-12-20)
 
 `generate_ini_hardware.py` now retains the complete original

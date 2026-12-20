@@ -20816,7 +20816,7 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Hardware-support evidence prose; its retained Windows path documents the historical Win32 payload, not a native installed-path operation.", "hits": [
-         ["82b328a497d17634d9d6740720bd2dd91b8c21cc87e84d7dab400f51c1475a60", [3468]]
+         ["72944e96fe4f960074ef1259534ec1add998a6d2ac020011e18ec190bebb37a5", [3468]]
        ]}
     ],
     "config/l10n.json": [
@@ -41851,7 +41851,6 @@
     "src/kernel/drivers/video/voodoo/voodoo_hw.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["0576588fc3f9cf3f66df2663db5a6859a03989cc727f064735c75799ffd5d368", [102]],
          ["129cc838c33a91dfbad91df8dfd52da9fe55b45b2eb33b1ca22dbdde77e82ea3", [998]]
        ]}
     ],

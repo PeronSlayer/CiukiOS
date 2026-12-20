@@ -457,6 +457,8 @@ FAMILIES = [
           "continuation 12 connects original custom DAC detection/clock/video transactions through copied per-session requests; "
           "fx-tdfxfin also uses complete original built-in ICS/ATT/TI detection on both chips, with callback-fault and restoration tests; "
           "Part 2 ports original built-in indexed DAC/PLL/video-mode programming and selects custom-only DAC clients before detection; "
+          "Part 3 ports 40 complete original per-chip rendering/idle/reset/resolution/gamma-table/relay and CVG FIFO/LFB/silicon/delay/monitor functions, "
+          "with bounded checked accesses, native register-model fault sweeps and canonical no-FPU target checks; "
           "whole remaining initialization and exact arbitrary LFB store events remain incomplete",
           "partial", "fx-voodoo12 round 3: WineD3D over the board's Mesa 6.2.1 fxMesa as Direct3D's second adapter (DirectDraw "
           "non-display device, D3D8/9 adapter 1), feature level 6 (Voodoo2) / 5 (Voodoo Graphics) from the measured GL strings, "

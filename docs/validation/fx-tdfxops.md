@@ -736,3 +736,29 @@ remaining implementation are in `build/codex/tdfxfin-report.md`. Explicit
 multisample semantics, other whole original initialization units, exact
 returned-pointer LFB access events and inherited active SLI/AA remain
 unfinished. The lane is incomplete independently of sandbox exclusions.
+
+## fx-tdfxfin Part 3: further complete original initialization functions
+
+The kernel now executes 40 complete original per-chip Glide functions for
+rendering defaults, idle/reset, resolution, gamma tables and relay control,
+plus CVG FIFO/LFB locking, silicon measurement, dynamic delay programming,
+monitor detection and video shutdown. The complete original register
+declarations supply the offsets. Source files, pinned version and every
+adaptation are recorded in
+[tdfx-ddx-port.md](../design/tdfx-ddx-port.md#fx-tdfxfin-part-3-remaining-original-initialization-bodies)
+and Glide's `ciuki/PATCHES.md`/`UPSTREAM.json`. No original vendored byte
+changes. The former transcriptions of these routines are removed.
+
+The new native fixture exercises 36 operation/variant cases and injects
+faults at every nonrepeating I/O seam and the first/middle/last of repeated
+read runs. It checks original chip-specific defaults, gamma entries and
+video-reset restoration, FIFO extents/locking, relay handback, silicon
+timeouts, frozen/reversed clocks and no post-error callback. Full commands,
+results and external default-policy/i386/H1 reruns are in the Part 3 section
+of `build/codex/tdfxfin-report.md`; host results do not establish silicon
+timing or raster accuracy.
+
+Explicit multisample GL/WGL semantics, remaining whole original register/
+information/video/shutdown initialization, exact arbitrary LFB pointer
+access events and inherited live SLI/AA adoption are still incomplete.
+The family tiers are retained. This section does not claim lane completion.

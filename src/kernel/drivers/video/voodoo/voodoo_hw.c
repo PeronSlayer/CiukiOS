@@ -88,7 +88,7 @@ const struct voodoo_mode *voodoo_find_mode(enum voodoo_chip chip, uint32_t width
 }
 
 /* ---- access ---- */
-static uint32_t rd(struct voodoo_board *b, uint32_t at) { return b->io.read(b->io.ctx, at); }
+static uint32_t rd(struct voodoo_board *b, uint32_t at) { return b->fault ? 0 : b->io.read(b->io.ctx, at); }
 static void wr(struct voodoo_board *b, uint32_t at, uint32_t v) { if (!b->fault) b->io.write(b->io.ctx, at, v); }
 static uint32_t rreg(struct voodoo_board *b, uint32_t i) { return rd(b, REG(i)); }
 static void wreg(struct voodoo_board *b, uint32_t i, uint32_t v) { wr(b, REG(i), v); }
@@ -96,37 +96,28 @@ static void setbits(struct voodoo_board *b, uint32_t i, uint32_t v) { wreg(b, i,
 static void clrbits(struct voodoo_board *b, uint32_t i, uint32_t v) { wreg(b, i, rreg(b, i) & ~v); }
 static void cfg(struct voodoo_board *b, uint32_t at, uint32_t v)
 {
-    if (b->fault && at != VD_PCI_INIT_ENABLE) return;
+    if (b->fault) return;
     if (at == VD_PCI_INIT_ENABLE) b->init_enable = v;
     b->io.cfg_write(b->io.ctx, at, v);
 }
-static uint32_t cfg_rd(struct voodoo_board *b, uint32_t at) { return b->io.cfg_read(b->io.ctx, at); }
+static uint32_t cfg_rd(struct voodoo_board *b, uint32_t at) { return b->fault ? 0 : b->io.cfg_read(b->io.ctx, at); }
 static uint64_t now(struct voodoo_board *b) { return b->io.now(b->io.ctx); }
-static void spin(struct voodoo_board *b) { if (b->io.delay) b->io.delay(b->io.ctx, SPIN_US); }
+static void spin(struct voodoo_board *b) { if (!b->fault && b->io.delay) b->io.delay(b->io.ctx, SPIN_US); }
 static uint32_t status(struct voodoo_board *b) { b->status_reads++; return rd(b, REG(VR_STATUS)); }
 static int fail(struct voodoo_board *b, int e, const char *why)
 {
     if (!b->fault) { b->fault = e; b->reason = why; }
     return b->fault;
 }
+#include "voodoo_upstream.h"
 
-/* sst1InitIdleLoop (cvg util.c:184-199), sst1InitIdleFBI (:228-248),
- * sst1InitIdleFBINoNOP (:259-277), sst1InitPciFifoIdleLoop (:201-214);
- * sstfb __sst_wait_idle (sstfb.c:217-237, 5 FBI-not-busy reads). Bounded. */
-static int wait_status(struct voodoo_board *b, uint32_t busy, uint32_t need, bool nop, bool fifo_full)
+/* Complete original per-chip idle routines, with platform wait bounds. */
+static int idle_fbi_nonop(struct voodoo_board *b)
 {
-    if (b->fault) return b->fault;
-    if (nop) wreg(b, VR_NOPCMD, 0);
-    uint64_t start = now(b);
-    uint32_t count = 0;
-    for (uint32_t reads = 0;; reads++) {
-        uint32_t s = status(b);
-        bool idle = fifo_full ? (s & VD_FIFOLEVEL) == VD_FIFOLEVEL : !(s & busy);
-        if (idle) { if (++count >= need) return 0; } else count = 0;
-        if (reads >= VOODOO_READ_CAP || now(b) - start > VOODOO_WAIT_US) return fail(b, -ETIMEDOUT_, "idle_timeout");
-    }
+    struct voodoo_init u = vinit_begin(b);
+    VINIT_CALL(&u, sst1InitIdleFBINoNOP);
+    return b->fault;
 }
-static int idle_fbi_nonop(struct voodoo_board *b) { return wait_status(b, VD_FBI_BUSY, 6, false, false); }
 static int ini_register_read(void *ctx, unsigned offset, uint32_t *value)
 {
     struct voodoo_board *b = ctx;
@@ -173,13 +164,19 @@ static int ini_program(struct voodoo_board *b, enum cg_ini_program kind, unsigne
     int e = voodoo_ini_hardware_run(b->ini, &hardware, kind, w, h, hz, v16);
     return e ? fail(b, e, "ini_dac_program") : 0;
 }
-static int idle_fbi(struct voodoo_board *b) { return wait_status(b, VD_FBI_BUSY, 3, true, false); }
+static int idle_fbi(struct voodoo_board *b)
+{
+    struct voodoo_init u = vinit_begin(b);
+    VINIT_CALL(&u, sst1InitIdleFBI);
+    return b->fault;
+}
 int voodoo_idle(struct voodoo_board *b)
 {
-    /* sst1InitIdle (util.c:55-94): with the command FIFO enabled the NOP
-     * would have to travel through it; the owner's transport queues that
-     * NOP itself, so the register path only polls (sst1InitIdleNoNOP). */
-    return wait_status(b, VD_BUSY, 3, !b->cmdfifo, false);
+    if (!b) return -EINVAL_;
+    struct voodoo_init u = vinit_begin(b);
+    if (b->chip == VOODOO_CVG && b->cmdfifo) vinit_cvg_sst1InitIdleNoNOP(&u, &u);
+    else VINIT_CALL(&u, sst1InitIdle);
+    return b->fault;
 }
 uint32_t voodoo_fifo_free(struct voodoo_board *b) { return status(b) & VD_FIFOLEVEL; }
 /* "for(n=0; n<N; n++) sst1InitReturnStatus(sstbase);" with a time bound. */
@@ -258,81 +255,12 @@ static int set_vid_mode(struct voodoo_board *b, bool video16)
     return builtin_program(b, CG_INI_VIDEOMODE, NULL, video16);
 }
 
-/* sst1InitResetFbi (cvg util.c:491-536). */
-static void reset_fbi(struct voodoo_board *b)
-{
-    uint32_t v = rreg(b, VR_FBIINIT0) | VD_GRX_RESET | VD_PCI_FIFO_RESET;
-    wreg(b, VR_FBIINIT0, v); spin(b);
-    v &= ~VD_PCI_FIFO_RESET;
-    wreg(b, VR_FBIINIT0, v); spin(b);
-    v &= ~VD_GRX_RESET;
-    wreg(b, VR_FBIINIT0, v); spin(b);
-}
-/* sst1InitResetTmus: cvg util.c:369-489 (Voodoo2), sst1/init/initvg
- * util.c:248-330 (Voodoo Graphics, overflow/flush triangle). */
+/* Complete original per-chip TMU reset and its CVG FBI-reset callee. */
 static int reset_tmus(struct voodoo_board *b)
 {
-    if (b->chip == VOODOO_CVG) {
-        setbits(b, VR_FBIINIT3, VD_TEXMAP_DISABLE);
-        spin(b);
-        for (int tries = 0;; tries++) {   /* upstream: do { } while (delay == 50000), unbounded */
-            wr(b, TREX(0, VR_TREXINIT0), b->tmu_init0[0]);
-            wr(b, TREX(1, VR_TREXINIT0), b->tmu_init0[1]);
-            spin(b);
-            wr(b, TREX(0, VR_TREXINIT1), b->tmu_init1[0]);
-            wr(b, TREX(1, VR_TREXINIT1), b->tmu_init1[1]);
-            spin(b);
-            wr(b, TREX(0, VR_TREXINIT1), b->tmu_init1[0] | VD_TEX_RESET_FIFO | VD_TEX_RESET_GRX);
-            wr(b, TREX(1, VR_TREXINIT1), b->tmu_init1[1] | VD_TEX_RESET_FIFO | VD_TEX_RESET_GRX);
-            spin(b);
-            wr(b, TREX(1, VR_TREXINIT1), b->tmu_init1[1]);
-            spin(b);
-            wr(b, TREX(0, VR_TREXINIT1), b->tmu_init1[0]);
-            spin(b);
-            reset_fbi(b);
-            clrbits(b, VR_FBIINIT3, VD_TEXMAP_DISABLE);
-            spin(b);
-            uint32_t n = 0;
-            while ((status(b) & (VD_TMU_BUSY | VD_FBI_BUSY)) && n < 50000u) n++;
-            if (n < 50000u) break;
-            if (b->fault || tries >= 5) return fail(b, -ETIMEDOUT_, "tmu_reset");
-        }
-        wr(b, 0xf00000u, 0xdeadbeefu);     /* "first Texture downloads to TMU" fix */
-        return voodoo_idle(b);
-    }
-    static const uint8_t clear_fbi[] = {VR_FBZCOLORPATH, VR_FOGMODE, VR_ALPHAMODE, VR_FBZMODE, VR_LFBMODE, VR_FOGCOLOR,
-                                        VR_ZACOLOR, VR_CHROMAKEY, VR_STIPPLE, VR_C0, VR_C1, VR_TEXTUREMODE, VR_TLOD,
-                                        VR_TDETAIL, VR_TEXBASEADDR, VR_TEXBASEADDR1, VR_TEXBASEADDR2, VR_TEXBASEADDR38};
-    for (size_t i = 0; i < sizeof(clear_fbi); i++) wreg(b, clear_fbi[i], 0);
-    wr(b, TREX(0, VR_TREXINIT1), b->tmu_init1[0] & ~(0xfu << 7));      /* ~SST_TEX_TT_FIFO_SIL */
-    idle_fbi_nonop(b);
-    wreg(b, VR_FBZCOLORPATH, VD_ENTEXTUREMAP);
-    wreg(b, VR_FBZMODE, 0);                                            /* SST_DRAWBUFFER_FRONT */
-    wreg(b, VR_VAX, 0); wreg(b, VR_VAY, 0);
-    wreg(b, VR_VBX, 25u << VD_XY_FRACBITS); wreg(b, VR_VBY, 0);
-    wreg(b, VR_VCX, 0); wreg(b, VR_VCY, 25u << VD_XY_FRACBITS);
-    wreg(b, VR_S, 0); wreg(b, VR_T, 0); wreg(b, VR_W, 0);
-    wreg(b, VR_DWDX, 0); wreg(b, VR_DWDY, 0);
-    for (int i = 0; i < 2; i++) {
-        wr(b, TREX(0, VR_DSDX), 69u << VD_ST_FRACBITS);
-        wr(b, TREX(0, VR_DSDY), 69u << VD_ST_FRACBITS);
-    }
-    for (int i = 0; i < 2; i++) {
-        wr(b, TREX(1, VR_DSDX), 0);
-        wr(b, TREX(1, VR_DSDY), 0);
-    }
-    wreg(b, VR_TRIANGLECMD, 0);
-    wreg(b, VR_NOPCMD, 0x1);
-    status_reads(b, 25000, 100000);
-    wr(b, TREX(0, VR_TREXINIT1), b->tmu_init1[0] | (1u << 16) | (1u << 17));   /* RG_TTCII_INH | USE_RG_TTCII_INH */
-    status_reads(b, 100, 1000);
-    status_reads(b, 25000, 100000);
-    wr(b, TREX(0, VR_TREXINIT1), b->tmu_init1[0]);
-    wreg(b, VR_FBZCOLORPATH, 0);
-    wreg(b, VR_FBZMODE, 0);
-    status_reads(b, 100, 1000);
-    if (b->fault) return b->fault;
-    return (status(b) & VD_TMU_BUSY) ? fail(b, -EIO_, "tmu_reset") : 0;
+    struct voodoo_init u = vinit_begin(b);
+    int ok = VINIT_CALL(&u, sst1InitResetTmus);
+    return !ok && !b->fault ? fail(b, -EIO_, "tmu_reset") : b->fault;
 }
 /* sst1InitSetGrxClk (cvg video.c:902-976, initvg video.c:1077-1110) around
  * sst1InitSetGrxClkATT / ICS (cvg dac.c:925-1053, initvg :767-895): reset
@@ -363,45 +291,17 @@ static int set_grx_clock(struct voodoo_board *b, uint32_t mhz)
 /* sst1InitSetResolution: cvg video.c:835-864, sst1 initvg video.c:1021-1041. */
 static void set_resolution(struct voodoo_board *b, const struct voodoo_mode *m, bool banked)
 {
-    uint32_t i2 = (rreg(b, VR_FBIINIT2) & ~VD_VIDEO_BUFFER_OFFSET) | ((uint32_t)m->mem_offset << VD_VIDEO_BUFFER_OFFSET_SHIFT);
-    if (banked) i2 |= VD_DRAM_BANKING_CONFIG | VD_EN_DRAM_BANKED;
-    wreg(b, VR_FBIINIT2, i2);
-    if (b->chip == VOODOO_CVG) {
-        wreg(b, VR_FBIINIT1, (rreg(b, VR_FBIINIT1) & ~VD_TILES_MASK_V2) |
-             ((((uint32_t)m->tiles_in_x >> 1) & 0xfu) << VD_TILES_IN_X_SHIFT) |
-             ((((uint32_t)m->tiles_in_x >> 5) & 0x1u) << VD_TILES_IN_X_MSB_SHIFT));
-        b->fbi_init6 = (b->fbi_init6 & ~VD_TILES_IN_X_LSB) | (((uint32_t)m->tiles_in_x & 1u) << VD_TILES_IN_X_LSB_SHIFT);
-        wreg(b, VR_FBIINIT6, b->fbi_init6);
-    } else {
-        wreg(b, VR_FBIINIT1, (rreg(b, VR_FBIINIT1) & ~VD_TILES_MASK_V1) |
-             ((((uint32_t)m->tiles_in_x >> 1) & 0xfu) << VD_TILES_IN_X_SHIFT));
-    }
+    struct voodoo_init_timing timing = {m->mem_offset, m->tiles_in_x, m->tiles_in_x >> 1};
+    struct voodoo_init u = vinit_begin(b);
+    VINIT_CALL(&u, sst1InitSetResolution, &timing, banked);
 }
 
 /* sst1InitRenderingRegisters (cvg sst1init.c:749-855); the Voodoo2-only
  * setup and blit registers are skipped on Voodoo Graphics, which has none. */
 static void rendering_registers(struct voodoo_board *b)
 {
-    for (uint32_t i = VR_VAX; i <= VR_DWDY; i++) wreg(b, i, 0);
-    static const uint8_t fbi[] = {VR_FBZCOLORPATH, VR_FOGMODE, VR_ALPHAMODE, VR_FBZMODE, VR_LFBMODE, VR_CLIPLEFTRIGHT,
-                                  VR_CLIPBOTTOMTOP, VR_FOGCOLOR, VR_ZACOLOR, VR_CHROMAKEY, VR_CHROMARANGE, VR_STIPPLE,
-                                  VR_C0, VR_C1};
-    for (size_t i = 0; i < sizeof(fbi); i++)
-        if (fbi[i] != VR_CHROMARANGE || b->chip == VOODOO_CVG) wreg(b, fbi[i], 0);
-    if (b->chip == VOODOO_CVG)
-        for (uint32_t i = VR_SSETUPMODE; i <= VR_SSETUPMODE + 15u; i++) wreg(b, i, 0);
-    wreg(b, VR_NOPCMD, 0x3);
-    for (uint32_t i = 0; i < 32; i++) wreg(b, VR_FOGTABLE + i, 0);
-    if (b->chip == VOODOO_CVG) {
-        static const uint8_t blt[] = {VR_BLTSRCBASE, VR_BLTDSTBASE, VR_BLTXYSTRIDES, VR_BLTSRCCHROMA, VR_BLTDSTCHROMA,
-                                      VR_BLTCLIPX, VR_BLTCLIPY, VR_BLTSRCXY, VR_BLTDSTXY, VR_BLTSIZE, VR_BLTROP,
-                                      VR_BLTCOLOR, VR_BLTCOMMAND};
-        for (size_t i = 0; i < sizeof(blt); i++) wreg(b, blt[i], 0);
-    }
-    for (uint32_t i = VR_TEXTUREMODE; i <= VR_TEXBASEADDR38; i++) wreg(b, i, 0);
-    for (uint32_t i = 0; i < 24; i++) wreg(b, VR_NCCTABLE0 + i, 0);
-    voodoo_idle(b);
-    if (b->chip == VOODOO_CVG) { wreg(b, VR_TCHROMAKEY, 0); wreg(b, VR_TCHROMARANGE, 0); }
+    struct voodoo_init u = vinit_begin(b);
+    VINIT_CALL(&u, sst1InitRenderingRegisters);
 }
 
 /* ---- device information (cvg info.c; initvg info.c is the same method) ---- */
@@ -512,7 +412,7 @@ static int tmu_memory(struct voodoo_board *b, uint32_t tmu, uint32_t *mb)       
 }
 static void lfb_put(struct voodoo_board *b, uint32_t x, uint32_t y, uint32_t v)
 {
-    b->io.write16(b->io.ctx, VD_LFB_ADDR + (x << 1) + (y << 11), v & 0xffffu);
+    if (!b->fault) b->io.write16(b->io.ctx, VD_LFB_ADDR + (x << 1) + (y << 11), v & 0xffffu);
 }
 static uint32_t lfb_get(struct voodoo_board *b, uint32_t x, uint32_t y)
 {
@@ -577,15 +477,9 @@ done:
  * for the counter is bounded (upstream loops until it reaches 0). */
 static uint32_t measure_si_process(struct voodoo_board *b, bool nor)
 {
-    uint32_t load = VD_SIPROCESS_PCI_LOAD << VD_SIPROCESS_PCI_CNTR_SHIFT, sel = nor ? VD_SIPROCESS_OSC_NOR_SEL : 0u;
-    cfg(b, VD_PCI_SIPROCESS, load | sel);                    /* SST_SIPROCESS_OSC_CNTR_RESET_N is 0 */
-    (void)cfg_rd(b, VD_PCI_SIPROCESS);
-    cfg(b, VD_PCI_SIPROCESS, load | VD_SIPROCESS_OSC_CNTR_RUN | sel);
-    uint64_t start = now(b);
-    for (uint32_t reads = 0; cfg_rd(b, VD_PCI_SIPROCESS) & VD_SIPROCESS_PCI_CNTR; reads++)
-        if (reads >= VOODOO_READ_CAP || now(b) - start > VOODOO_WAIT_US) { fail(b, -ETIMEDOUT_, "siprocess_timeout"); return 0; }
-    uint32_t osc = cfg_rd(b, VD_PCI_SIPROCESS) & VD_SIPROCESS_OSC_CNTR;
-    return osc < 3000u ? osc << 1 : osc;
+    struct voodoo_init u = vinit_begin(b);
+    vinit_cvg_sst1InitMeasureSiProcess(&u, &u, nor);
+    return nor ? b->nor_tree : b->nand_tree;
 }
 /* sst1InitFillDeviceInfo (cvg info.c:566-636): up to five attempts of
  * sst1InitGetFbiInfo (:515-548) then sst1InitGetTmuInfo (:348-410), then
@@ -745,117 +639,34 @@ int voodoo_gamma(struct voodoo_board *b, const uint8_t *red, const uint8_t *gree
 }
 static int load_gamma(struct voodoo_board *b, const uint8_t *red, const uint8_t *green, const uint8_t *blue)
 {
-    bool reset = (rreg(b, VR_FBIINIT1) & VD_VIDEO_RESET) != 0;
-    if (reset) { idle_fbi_nonop(b); clrbits(b, VR_FBIINIT1, VD_VIDEO_RESET); idle_fbi_nonop(b); }
-    for (uint32_t x = 0; x < 32; x++) {
-        uint32_t r = red ? red[x] : x << 3, g = green ? green[x] : x << 3, bl = blue ? blue[x] : x << 3;
-        wreg(b, VR_CLUTDATA, (x << 24) | (r << 16) | (g << 8) | bl);
+    /* The copied request supplies 32 CLUT control points. SST-1's original
+     * GammaTable takes 256 entries and samples every eighth; CVG consumes
+     * the 32 points directly. Expand storage only, without redoing the
+     * original register/reset/clock sequence. */
+    uint32_t table[3][256];
+    for (unsigned i = 0; i < 256; i++) {
+        unsigned point = b->chip == VOODOO_SST1 ? i >> 3 : i & 31u;
+        table[0][i] = red ? red[point] : point << 3;
+        table[1][i] = green ? green[point] : point << 3;
+        table[2][i] = blue ? blue[point] : point << 3;
     }
-    wreg(b, VR_CLUTDATA, red && green && blue ? (32u << 24) | 0xffffffu : (32u << 24) | (0xffu << 16));
-    if (reset) { idle_fbi_nonop(b); setbits(b, VR_FBIINIT1, VD_VIDEO_RESET); idle_fbi_nonop(b); }
-    return b->fault;
+    struct voodoo_init u = vinit_begin(b);
+    int ok = VINIT_CALL(&u, sst1InitGammaTable, b->chip == VOODOO_SST1 ? 256u : 32u,
+                        table[0], table[1], table[2]);
+    return !ok && !b->fault ? fail(b, -EIO_, "gamma_table") : b->fault;
 }
 /* ---- round 2 point 3: Voodoo2 clock delays and monitor detection ---- */
-/* sst1InitIdleFBIWithTimeout / sst1InitIdleWithTimeoutLoop (cvg util.c:97-148):
- * a NOP, then up to `timeout` status reads for three not-busy reads in a
- * row. A timeout is an answer here (the delay test may hang the TMU), not a
- * fault; sst1InitResetTmus recovers. */
-static bool idle_timeout(struct voodoo_board *b, uint32_t timeout)
-{
-    wreg(b, VR_NOPCMD, 0);
-    uint32_t count = 0, loop = 0;
-    while (++loop < timeout && !b->fault) {
-        if (!(status(b) & VD_BUSY)) { if (++count >= 3) break; } else count = 0;
-    }
-    return loop < timeout && !b->fault;
-}
-/* sst1InitDrawRectUsingTris (cvg util.c:1156-1183): two triangles, red
- * iterator 0xff, no texture coordinates. */
-static void draw_rect_using_tris(struct voodoo_board *b, uint32_t x, uint32_t y, uint32_t size)
-{
-    wreg(b, VR_VAX, x << VD_XY_FRACBITS); wreg(b, VR_VAY, y << VD_XY_FRACBITS);
-    wreg(b, VR_VBX, (x + size) << VD_XY_FRACBITS); wreg(b, VR_VBY, y << VD_XY_FRACBITS);
-    wreg(b, VR_VCX, (x + size) << VD_XY_FRACBITS); wreg(b, VR_VCY, (y + size) << VD_XY_FRACBITS);
-    wreg(b, VR_S, 0); wreg(b, VR_T, 0); wreg(b, VR_W, 0);
-    wreg(b, VR_R, 0xffu << VD_XY_INTBITS); wreg(b, VR_G, 0); wreg(b, VR_B, 0);
-    wreg(b, VR_DSDX, 0); wreg(b, VR_DTDX, 0); wreg(b, VR_DWDX, 0);
-    wreg(b, VR_DSDY, 0); wreg(b, VR_DTDY, 0); wreg(b, VR_DWDY, 0);
-    wreg(b, VR_TRIANGLECMD, 0);
-    wreg(b, VR_VBX, x << VD_XY_FRACBITS); wreg(b, VR_VBY, (y + size) << VD_XY_FRACBITS);
-    wreg(b, VR_TRIANGLECMD, 0xffffffffu);
-}
-/* COLOR32TOCOLOR24_6666 / COLOR24_6666TOCOLOR32 (cvg util.c:1106-1115). */
-static uint32_t c32_to_6666(uint32_t x)
-{
-    return ((x >> 2) & 0x3fu) | (((x >> 10) & 0x3fu) << 6) | (((x >> 18) & 0x3fu) << 12) | (((x >> 26) & 0x3fu) << 18);
-}
-static uint32_t c6666_to_32(uint32_t x)
-{
-    return ((((x >> 0) & 0x3fu) << 2) | ((x >> 4) & 0x3u)) | ((((x >> 6) & 0x3fu) << 10) | (((x >> 10) & 0x3u) << 8)) |
-        ((((x >> 12) & 0x3fu) << 18) | (((x >> 16) & 0x3u) << 16)) | ((((x >> 18) & 0x3fu) << 26) | (((x >> 22) & 0x3u) << 24));
-}
-/* sst1InitCheckTmuMemConst (cvg util.c:1117-1154): palette entry 0 holds
- * the expected colour, the chroma range rejects any other colour, two
- * triangles are drawn from the 8-bit palette texel at (0,0). */
-static void check_tmu_mem_const(struct voodoo_board *b, uint32_t tmu, uint32_t expect32)
-{
-    uint32_t e6666 = c32_to_6666(expect32), e32 = c6666_to_32(e6666) & 0xffffffu;
-    uint32_t replace = VD_TFORMAT_P8_6666 | VD_TC_REPLACE | VD_TCA_ZERO, pass = VD_TFORMAT_P8_6666;
-    wreg(b, VR_CHROMAKEY, e32);
-    wreg(b, VR_CHROMARANGE, e32 | VD_ENCHROMARANGE | VD_CHROMARANGE_RGB_EX | VD_CHROMARANGE_BLOCK_OR);
-    if (!tmu) wreg(b, VR_TEXTUREMODE, replace);
-    else {
-        wr(b, TREX(0, VR_TEXTUREMODE), pass);
-        wr(b, TREX(1, VR_TEXTUREMODE), tmu == 1 ? replace : pass);
-        wr(b, TREX(2, VR_TEXTUREMODE), replace);
-    }
-    wreg(b, VR_NCCTABLE0 + 4u, (1u << 31) | e6666);
-    draw_rect_using_tris(b, 0, 0, 128);
-}
-/* sst1InitCalcTClkDelay (cvg util.c:1055-1104): true when the TMU renders
- * eight constant patterns without a chroma failure at TF delay `delay`. */
-static bool calc_tclk_delay(struct voodoo_board *b, uint32_t tmu, uint32_t delay)
-{
-    static const uint32_t patterns[8] = {0xff0000u, 0x00ffffu, 0xf0f0f0u, 0x0f0f0fu,
-                                         0x55aa55u, 0xaa55aau, 0x5a5a5au, 0xa5a5a5u};
-    wreg(b, VR_TLOD, 0); wreg(b, VR_TDETAIL, 0); wreg(b, VR_TEXBASEADDR, 0);
-    wreg(b, VR_FOGMODE, 0); wreg(b, VR_ALPHAMODE, 0);
-    wreg(b, VR_FBZMODE, VD_ENCHROMAKEY);
-    wreg(b, VR_FBZCOLORPATH, VD_RGBSEL_TMUOUT | VD_ENTEXTUREMAP);     /* SST_RGBSEL_TREXOUT | SST_CC_PASS */
-    for (uint32_t t = 0; t < 3; t++) wr(b, VD_TEX_ADDR + (t << 21), 0);
-    wr(b, TREX(tmu, VR_TREXINIT1), (b->tmu_init1[tmu] & ~VD_TEX_TF_CLK_DEL) | (delay << VD_TEX_TF_CLK_DEL_SHIFT));
-    if (!idle_timeout(b, 10000)) return false;
-    wreg(b, VR_NOPCMD, 0x3);                                         /* reset the pixel statistics */
-    for (int i = 0; i < 8; i++) check_tmu_mem_const(b, tmu, patterns[i]);
-    if (!idle_timeout(b, 10000)) return false;
-    return rreg(b, VD_STAT_CHROMA_FAIL) == 0;
-}
 /* sst1InitSetClkDelays (cvg video.c:1344-1484; called by
  * sst1InitVideoBuffers after the video clock, :604-608): FT from the NAND
  * tree, TF per TMU from a render test at the reset delay (11 for TMU 1 and
  * 2, 9 for TMU 0): 7 when it passes (fast silicon), 6 otherwise, plus one
- * below 80 MHz; board ID 3 keeps its fixed values. Environment overrides
- * absent (their defaults apply). */
+ * below 80 MHz; board ID 3 keeps its fixed values. Original INI fallback
+ * settings are read through the explicit owner instance. */
 static int set_clk_delays(struct voodoo_board *b)
 {
-    uint32_t ft, tf[3];
-    if (b->board_id == 0x3) {
-        bool slow = b->grx_mhz <= 80u;
-        ft = slow ? 0x5u : 0x4u; tf[0] = slow ? 0x7u : 0x6u; tf[1] = tf[2] = slow ? 0x8u : 0x7u;
-    } else {
-        ft = b->nand_tree < 5000u ? 0x3u : 0x4u;
-        tf[2] = b->tmus > 2 ? (calc_tclk_delay(b, 2, 11) ? 0x7u : 0x6u) : 0x6u;
-        tf[1] = b->tmus > 1 ? (calc_tclk_delay(b, 1, 11) ? 0x7u : 0x6u) : 0x6u;
-        if (reset_tmus(b)) return b->fault;
-        tf[0] = calc_tclk_delay(b, 0, 9) ? 0x7u : 0x6u;
-        if (reset_tmus(b)) return b->fault;
-        if (b->grx_mhz < 80u) { ft++; tf[0]++; tf[1]++; tf[2]++; }
-    }
-    wreg(b, VR_FBIINIT3, (rreg(b, VR_FBIINIT3) & ~VD_FT_CLK_DEL) | (ft << VD_FT_CLK_DEL_SHIFT));
-    idle_fbi_nonop(b);
-    for (int t = 0; t < 3; t++) b->tmu_init1[t] = (b->tmu_init1[t] & ~VD_TEX_TF_CLK_DEL) | (tf[t] << VD_TEX_TF_CLK_DEL_SHIFT);
-    b->ft_clkdel = ft; b->tf_clkdel[0] = tf[0]; b->tf_clkdel[1] = tf[1]; b->tf_clkdel[2] = tf[2];
-    return reset_tmus(b);
+    struct voodoo_init u = vinit_begin(b);
+    int ok = vinit_cvg_sst1InitSetClkDelays(&u, &u);
+    return !ok && !b->fault ? fail(b, -EIO_, "clock_delays") : b->fault;
 }
 /* sst1InitMonitorDetect (cvg video.c:1256-1337), after the relay switch of
  * sst1InitVideoBuffers(switchPassThru) (:637-660): a constant 0x5c gamma
@@ -866,30 +677,10 @@ int voodoo_monitor_detect(struct voodoo_board *b)
 {
     if (!b || !b->mapped || b->fault || !b->mode) return b && b->fault ? b->fault : -ENODEV_;
     if (b->chip != VOODOO_CVG) return 0;
-    uint8_t k[32];
-    for (int i = 0; i < 32; i++) k[i] = 0x5c;
-    load_gamma(b, k, k, k);
-    voodoo_idle(b);
-    uint64_t start = now(b);
-    for (uint32_t n = 0; n < (uint32_t)(b->mode->refresh >> 2) && !b->fault; n++) {
-        while (!(status(b) & VD_VRETRACE) && !b->fault)
-            if (now(b) - start > 4u * VOODOO_WAIT_US) fail(b, -ETIMEDOUT_, "monitor_vsync");
-        while ((status(b) & VD_VRETRACE) && !b->fault)
-            if (now(b) - start > 4u * VOODOO_WAIT_US) fail(b, -ETIMEDOUT_, "monitor_vsync");
-    }
-    const struct voodoo_mode *m = b->mode;
-    start = now(b);
-    while (!b->fault) {
-        uint32_t first = rreg(b, VR_FBIINIT6) & VD_GPIO_3, hv = rreg(b, VR_HVRETRACE), second = rreg(b, VR_FBIINIT6) & VD_GPIO_3;
-        uint32_t vbeam = hv & 0x1fffu, hbeam = (hv >> 16) & 0x7ffu;
-        if (vbeam > m->vback + 10u && vbeam < m->vback + m->height - 10u && hbeam > m->hback + m->hsync_on + 10u &&
-            hbeam < m->hback + m->hsync_on + m->width - 10u && first == second) {
-            b->monitor = first ? 1 : 0;
-            break;
-        }
-        if (now(b) - start > VOODOO_WAIT_US) fail(b, -ETIMEDOUT_, "monitor_sense");
-    }
-    if (b->fault) return b->fault;
+    struct voodoo_init u = vinit_begin(b);
+    u.limit = 4u * VOODOO_WAIT_US;
+    int ok = vinit_cvg_sst1InitMonitorDetect(&u, &u);
+    if (!ok || b->fault) return b->fault ? b->fault : fail(b, -EIO_, "monitor_detect");
     return b->gamma_set ? load_gamma(b, b->gamma[0], b->gamma[1], b->gamma[2]) : load_gamma(b, 0, 0, 0);
 }
 /* Round 2 point 7 (owner/lead: texture memory cleared at each session
@@ -927,18 +718,8 @@ int voodoo_clear_texture_memory(struct voodoo_board *b)
 /* sst1InitClearSwapPending (cvg util.c:297-336), bounded vsync wait. */
 static void clear_swap_pending(struct voodoo_board *b)
 {
-    voodoo_idle(b);
-    uint32_t shown = VD_DISPLAYED(status(b));
-    uint64_t start = now(b);
-    while (!b->fault) {
-        uint32_t v = rreg(b, VR_VRETRACE) & 0xfffu;
-        if ((status(b) & VD_VRETRACE) && v <= 100 && v >= 10) break;
-        if (now(b) - start > VOODOO_WAIT_US) { fail(b, -ETIMEDOUT_, "vsync_timeout"); return; }
-    }
-    wreg(b, VR_SWAPBUFFERCMD, 0x1); wreg(b, VR_NOPCMD, 0);
-    for (int i = 0; i < 17; i++) { wreg(b, VR_SWAPBUFFERCMD, 0); wreg(b, VR_NOPCMD, 0); }
-    if (shown) { wreg(b, VR_SWAPBUFFERCMD, 0); wreg(b, VR_NOPCMD, 0); }
-    voodoo_idle(b);
+    struct voodoo_init u = vinit_begin(b);
+    VINIT_CALL(&u, sst1InitClearSwapPending);
 }
 /* sst1InitSetVidClk (cvg video.c:866-900, initvg video.c:1043-1069): the
  * A/VCLK0 PLL with Glide's parameters for the mode's clkFreq16bpp or
@@ -1112,16 +893,14 @@ int voodoo_video_open(struct voodoo_board *b, uint32_t width, uint32_t height, u
 int voodoo_relay(struct voodoo_board *b, bool vga)
 {
     if (!b || !b->mapped) return -ENODEV_;
-    if (b->fault && !vga) return b->fault;
-    uint32_t i0 = rreg(b, VR_FBIINIT0) & ~VD_EN_VGA_PASSTHRU, i1 = rreg(b, VR_FBIINIT1);
-    if (vga) {
-        b->io.write(b->io.ctx, REG(VR_FBIINIT0), i0 | b->pass_enable);
-        b->io.write(b->io.ctx, REG(VR_FBIINIT1), i1 | VD_VIDEO_BLANK_EN);
-    } else {
-        if (!b->video_on) return -EINVAL_;
-        wreg(b, VR_FBIINIT0, i0 | b->pass_disable);
-        wreg(b, VR_FBIINIT1, i1 & ~VD_VIDEO_BLANK_EN);
+    if (b->fault) {
+        if (vga) voodoo_exit(b, b->reason);
+        return b->fault;
     }
+    if (!vga && !b->video_on) return -EINVAL_;
+    struct voodoo_init u = vinit_begin(b);
+    int ok = VINIT_CALL(&u, sst1InitVgaPassCtrl, vga);
+    if (!ok || b->fault) return b->fault ? b->fault : fail(b, -EIO_, "relay");
     b->vga = vga;
     return 0;
 }
@@ -1132,50 +911,29 @@ int voodoo_cmdfifo_enable(struct voodoo_board *b)
 {
     if (!b || !b->video_on || b->chip != VOODOO_CVG) return -EOPNOTSUPP_;
     if (b->fault) return b->fault;
-    if (b->cmdfifo || (rreg(b, VR_FBIINIT7) & VD_EN_CMDFIFO)) wait_status(b, VD_BUSY, 3, false, false);
-    else voodoo_idle(b);
-    voodoo_idle(b);
-    uint32_t start = ((rreg(b, VR_FBIINIT4) & VD_MEM_FIFO_ROW_BASE) >> VD_MEM_FIFO_ROW_BASE_SHIFT) << 12;
-    uint32_t size = (b->mem_pages - (start >> 12)) << 12;
-    if (size > (256u << 10)) size = 256u << 10;
-    uint32_t page_start = start >> 12, page_end = (start + size - 1u) >> 12;
-    voodoo_idle(b);
-    wreg(b, VR_FBIINIT0, rreg(b, VR_FBIINIT0) & ~(VD_MEM_FIFO_EN | VD_EN_LFB_MEMFIFO | VD_EN_TEX_MEMFIFO));
-    (void)status(b);
-    uint32_t i7 = rreg(b, VR_FBIINIT7) & ~(VD_EN_CMDFIFO | VD_EN_CMDFIFO_OFFSCREEN | VD_CMDFIFO_DISABLE_HOLES |
-        VD_CMDFIFO_SYNC_WRITES | VD_CMDFIFO_SYNC_READS | VD_CMDFIFO_RDFETCH_THRESH | VD_CMDFIFO_PCI_TIMEOUT);
-    i7 |= VD_CMDFIFO_SYNC_WRITES | VD_CMDFIFO_SYNC_READS | (0x10u << VD_CMDFIFO_RDFETCH_THRESH_SHIFT) |
-        (127u << VD_CMDFIFO_PCI_TIMEOUT_SHIFT);
-    wreg(b, VR_FBIINIT7, i7);
-    (void)status(b);
-    uint32_t enable = cfg_rd(b, VD_PCI_INIT_ENABLE);
-    cfg(b, VD_PCI_INIT_ENABLE, (enable & ~(VD_INITWR_EN | VD_PCI_FIFOWR_EN) & VD_INIT_ENABLE_OWNED) | VD_INITWR_EN);
-    wreg(b, VR_CMDFIFOBASE, (page_end << VD_CMDFIFO_END_SHIFT) | page_start); (void)status(b);
-    wreg(b, VR_CMDFIFORDPTR, start); (void)status(b);
-    wreg(b, VR_CMDFIFOAMIN, start - 4u); (void)status(b);
-    wreg(b, VR_CMDFIFOAMAX, start - 4u); (void)status(b);
-    wreg(b, VR_CMDFIFODEPTH, 0); (void)status(b);
-    wreg(b, VR_CMDFIFOHOLES, 0); (void)status(b);
-    voodoo_idle(b);
-    wreg(b, VR_FBIINIT7, i7 | VD_EN_CMDFIFO | VD_EN_CMDFIFO_OFFSCREEN);
-    (void)status(b);
-    cfg(b, VD_PCI_INIT_ENABLE, ((enable & VD_INIT_ENABLE_OWNED) | VD_INITWR_EN | VD_PCI_FIFOWR_EN));
-    if (b->fault) return b->fault;
-    b->cmdfifo = true; b->fifo_start = start; b->fifo_size = size;
+    /* Prove the allocator's live page range before original unsigned
+     * subtraction or any FIFO programming. The original maximum is 256 KiB. */
+    uint32_t first = (rreg(b, VR_FBIINIT4) & VD_MEM_FIFO_ROW_BASE) >> VD_MEM_FIFO_ROW_BASE_SHIFT;
+    if (first < voodoo_buffer_pages(b) || first >= b->mem_pages)
+        return fail(b, -EINVAL_, "cmdfifo_extent");
+    struct voodoo_init u = vinit_begin(b);
+    unsigned long virtual_token = 0;
+    uint32_t start = 0, size = 0;
+    int ok = vinit_cvg_sst1InitCmdFifo(&u, &u, true, &virtual_token, &start, &size, NULL);
+    if (!ok || b->fault) return b->fault ? b->fault : fail(b, -EIO_, "cmdfifo");
+    b->fifo_start = start; b->fifo_size = size;
     return 0;
 }
-int voodoo_cmdfifo_disable(struct voodoo_board *b)                /* sst1InitCmdFifo(enable FXFALSE) */
+int voodoo_cmdfifo_disable(struct voodoo_board *b)
 {
     if (!b || b->chip != VOODOO_CVG) return -EOPNOTSUPP_;
+    if (b->fault) return b->fault;
     if (!b->cmdfifo && !(rreg(b, VR_FBIINIT7) & VD_EN_CMDFIFO)) return 0;
-    wait_status(b, VD_BUSY, 3, false, false);
-    b->cmdfifo = false;
+    struct voodoo_init u = vinit_begin(b);
+    int ok = vinit_cvg_sst1InitCmdFifo(&u, &u, false, NULL, NULL, NULL, NULL);
+    if (!ok || b->fault) return b->fault ? b->fault : fail(b, -EIO_, "cmdfifo_disable");
     b->lfb_locked = false;
-    wreg(b, VR_FBIINIT7, rreg(b, VR_FBIINIT7) & ~VD_EN_CMDFIFO);
-    wreg(b, VR_FBIINIT0, rreg(b, VR_FBIINIT0) | VD_GRX_RESET | VD_EN_LFB_MEMFIFO | VD_EN_TEX_MEMFIFO);
-    (void)status(b); (void)status(b); (void)status(b);
-    wreg(b, VR_FBIINIT0, rreg(b, VR_FBIINIT0) & ~VD_GRX_RESET);
-    return b->fault;
+    return 0;
 }
 /* sst1InitLfbLock + sst1InitLfbLockDirect (cvg util.c:820-861): idle, then
  * clear SST_EN_CMDFIFO_OFFSCREEN so LFB/texture stores bypass the FIFO. */
@@ -1183,12 +941,9 @@ int voodoo_lfb_lock(struct voodoo_board *b)
 {
     if (!b || b->chip != VOODOO_CVG) return -EOPNOTSUPP_;
     if (b->fault) return b->fault;
-    if ((!(rreg(b, VR_FBIINIT7) & VD_EN_CMDFIFO) && !b->cmdfifo) || b->lfb_locked) return 0;
-    voodoo_idle(b);
-    b->lfb_locked = true;
-    wreg(b, VR_FBIINIT7, rreg(b, VR_FBIINIT7) & ~VD_EN_CMDFIFO_OFFSCREEN);
-    (void)status(b); (void)status(b); (void)status(b);
-    return b->fault;
+    struct voodoo_init u = vinit_begin(b);
+    int ok = vinit_cvg_sst1InitLfbLock(&u, &u);
+    return !ok && !b->fault ? fail(b, -EIO_, "lfb_lock") : b->fault;
 }
 /* sst1InitLfbUnlock + sst1InitLfbUnlockDirect (util.c:880-935): with the
  * lock set sst1InitIdle uses sst1InitPciFifoIdleLoop (free level 0x3f six
@@ -1196,26 +951,25 @@ int voodoo_lfb_lock(struct voodoo_board *b)
 int voodoo_lfb_unlock(struct voodoo_board *b)
 {
     if (!b || b->chip != VOODOO_CVG) return -EOPNOTSUPP_;
-    if (!b->cmdfifo || !b->lfb_locked) return b->fault;
-    wait_status(b, 0, 6, false, true);
-    wreg(b, VR_FBIINIT7, rreg(b, VR_FBIINIT7) | VD_EN_CMDFIFO_OFFSCREEN);
-    b->lfb_locked = false;
-    (void)status(b); (void)status(b); (void)status(b);
-    voodoo_idle(b);
-    return b->fault;
+    if (b->fault) return b->fault;
+    struct voodoo_init u = vinit_begin(b);
+    int ok = vinit_cvg_sst1InitLfbUnlock(&u, &u);
+    return !ok && !b->fault ? fail(b, -EIO_, "lfb_unlock") : b->fault;
 }
 /* sst1InitVideoShutdown (cvg video.c:773-801), switchPassThruToVGA. */
 int voodoo_video_close(struct voodoo_board *b)
 {
     if (!b || !b->mapped) return -ENODEV_;
-    wreg(b, VR_FBIINIT1, (rreg(b, VR_FBIINIT1) & ~(VD_VIDEO_DATA_OE_EN | VD_VIDEO_DCLK_OE_EN | VD_VIDEO_HVSYNC_OE_EN)) |
-         VD_VIDEO_BLANK_EN);
-    (void)status(b);
     if (b->chip == VOODOO_CVG) {
-        wreg(b, VR_FBIINIT5, rreg(b, VR_FBIINIT5) & ~(VD_VIDEO_CLK_SLAVE_OE_EN | VD_VID_CLK_2X_OUT_OE_EN));
+        struct voodoo_init u = vinit_begin(b);
+        vinit_cvg_sst1InitVideoShutdown(&u, &u, true);
+        if (!b->fault) b->vga = true;
+    } else {
+        wreg(b, VR_FBIINIT1, (rreg(b, VR_FBIINIT1) & ~(VD_VIDEO_DATA_OE_EN | VD_VIDEO_DCLK_OE_EN | VD_VIDEO_HVSYNC_OE_EN)) |
+             VD_VIDEO_BLANK_EN);
         (void)status(b);
+        voodoo_relay(b, true);
     }
-    voodoo_relay(b, true);
     b->video_on = false;
     b->mode = 0;
     return b->fault;

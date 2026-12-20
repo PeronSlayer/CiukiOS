@@ -258,6 +258,18 @@ class VoodooOwner(unittest.TestCase):
         self.assertEqual(set(spec['sources']), {f'drivers/video/voodoo/{s}.c'
                          for s in ('driver', 'module') + SOURCES})
 
+    def test_original_initialization(self):
+        run([sys.executable, '-B', GLIDE / 'ciuki/generate_init.py', '--check'])
+        binary = Path(self.temp.name) / 'original-init'
+        run(['clang', '-std=gnu17', '-D_DEFAULT_SOURCE', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+             '-Wno-unused-parameter', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+             '-I', ROOT, '-I', ROOT / 'src/kernel/include',
+             ROOT / 'tests/host/voodoo_init_test.c', '-lm', '-o', binary])
+        run([binary])
+        names = subprocess.check_output(['nm', '-g', '--defined-only', binary], text=True)
+        self.assertNotRegex(names, r'\b(?:vinit_|sst1Init)')
+        print('original init: nm original functions have internal linkage PASS', flush=True)
+
     @unittest.skipIf(os.environ.get("CIUKI_SKIP_I386") == "1", "i386 runtime: lead reruns outside sandbox")
     def test_binding(self):
         self.binding_model(32)
@@ -330,6 +342,12 @@ class VoodooOwner(unittest.TestCase):
         self.assertIn('#define CIUKI_DRM_VOODOO_TOKEN 0x3DF00012u', abi)
         allowed = set(re.findall(r'offset == (VD_PCI_\w+)', driver))
         written = set(re.findall(r'cfg\(b, (VD_PCI_\w+)', (VOODOO / 'voodoo_hw.c').read_text()))
+        # Original compilation views now issue some config accesses through
+        # the checked platform adapter instead of transcribed cfg() calls.
+        for chip in ('sst1', 'cvg'):
+            original = (GLIDE / f'ciuki/gen/init_{chip}_upstream.h').read_text()
+            written.update('VD_PCI_' + name for name in
+                           re.findall(r'vinit_config_write\(u, SST1_PCI_(\w+)', original))
         self.assertEqual(allowed, written)
         self.assertEqual(allowed, {'VD_PCI_INIT_ENABLE', 'VD_PCI_BUS_SNOOP0', 'VD_PCI_BUS_SNOOP1', 'VD_PCI_SIPROCESS',
                                    'VD_PCI_VCLK_ENABLE', 'VD_PCI_VCLK_DISABLE'})

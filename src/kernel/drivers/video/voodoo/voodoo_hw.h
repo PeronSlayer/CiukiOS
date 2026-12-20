@@ -14,8 +14,11 @@
  * marks the board faulted and later calls only perform the relay-safe
  * exit; environment-variable overrides are absent (their defaults apply);
  * SLI is absent (one board). Built-in DAC detection and custom INI clock/mode
- * transactions now execute complete original source through checked kernel
- * callbacks; the remaining initialization routines are transcriptions.
+ * transactions, rendering defaults, idle/reset, resolution, gamma tables,
+ * FIFO/LFB/relay and Voodoo2 silicon/delay/monitor routines now execute
+ * complete original source through checked kernel callbacks. Register
+ * bring-up, information/memory sizing, full video setup and shutdown still
+ * contain transcriptions; whole initialization remains incomplete.
  * Pure with respect to the kernel: all hardware access goes through
  * struct voodoo_io, so the host tests drive the same code on a chip model. */
 #ifndef CIUKI_VOODOO_HW_H
@@ -108,6 +111,7 @@ struct voodoo_board {
     uint32_t nand_tree, nor_tree, ft_clkdel, tf_clkdel[3];
     int monitor;
     bool gamma_set;
+    bool init_gamma_called;        /* original SST-1 gamma-table clock state */
     uint8_t gamma[3][32];
     uint32_t texture_cleared;
 };
@@ -138,8 +142,8 @@ int voodoo_relay(struct voodoo_board *, bool vga);
 /* sst1InitGammaTable with a caller-computed 32-entry table per channel
  * (gamma.c sst1InitGammaRGB builds it with pow(); the kernel only loads the
  * bytes, then the fixed 33rd entry 0xffffff exactly as upstream). NULL
- * tables load the linear 1.0 ramp sst1InitVideoBuffers loads (entry
- * i = i * 255 / 31 per channel; gamma.c with gamma 1.0). */
+ * tables load the linear 1.0 control points (entry i = i * 8, the
+ * original gamma 1.0 table sampled every eighth entry). */
 int voodoo_gamma(struct voodoo_board *, const uint8_t *red, const uint8_t *green, const uint8_t *blue);
 /* sst1InitCmdFifo / sst1InitCmdFifoDirect (V2): memory command FIFO after
  * the session's buffers, executed offscreen, holes enabled. */

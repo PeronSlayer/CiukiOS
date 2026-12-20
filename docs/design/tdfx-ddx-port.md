@@ -710,3 +710,35 @@ queries cover both original clients; the i386 fixtures additionally assert
 that querying during a live fxMesa session leaves the binding and hardware
 untouched. Their execution remains the lead's external gate. The supported
 language modes follow the [Clang manual](https://clang.llvm.org/docs/UsersManual.html#differences-between-various-standard-modes).
+
+## fx-tdfxfin Part 3: remaining original initialization bodies
+
+Research before implementation compares the hash-checked pinned Glide
+`cvg/init/{sst1init,util,video,gamma}.c` and
+`sst1/init/initvg/{sst1init,util,video,gamma}.c`. The
+[pinned source](https://github.com/sezero/glide/tree/2f226f0f9225ce8ee83e6a4a7042981e719d19ee)
+and raw-file web requests failed; the GitHub connector subsequently read
+the pinned CVG idle and SST-1 gamma-table bodies, h5 multisample enable and
+Linux v6.2 tdfx registration. Full generation uses hash-checked local bytes.
+The [ARB multisample specification](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_multisample.txt)
+and [Mesa release index](https://archive.mesa3d.org/older-versions/7.x/7.11.2/)
+were accessible. The read-only Resource Kit `wrkc24_3.htm:203-214,459-467`
+was checked for fallback and secondary-display criteria; it specifies no
+device initialization or sample algorithm. No private text is copied.
+
+Decision: replace further kernel transcriptions with complete generated
+original functions, retaining their per-chip register layouts, source
+notices and call order. Platform adaptations provide checked owned accesses,
+explicit board state, finite waits and delay services. The one-board
+Voodoo1/2 contract continues to supply no SLI peer. Ordinary access failure
+suppresses later accesses; the separate relay-safe fault exit remains the
+owner's responsibility. The generator verifies source hashes and rejects
+unknown access forms. Exact imported functions and adaptations are recorded
+in Glide's PATCHES/UPSTREAM records, with host evidence in the Part 3 report.
+
+This does not equate forced FSAA with an explicit multisample visual. The
+pinned Mesa tdfx visual/state hooks still lack coverage, alpha-to-coverage,
+alpha-to-one and per-sample GL framebuffer integration. Exact arbitrary LFB
+pointer access events and inherited live SLI/AA adoption also require their
+own complete platform transactions; the existing refusal gates cannot be
+removed on the strength of the initialization port.
