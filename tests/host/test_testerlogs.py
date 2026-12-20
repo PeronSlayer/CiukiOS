@@ -302,6 +302,34 @@ class TesterLogs(unittest.TestCase):
                                     text=True, env={**os.environ, "TMPDIR": temp}, check=True)
         self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
 
+    def test_gtatexconv_round2_create_and_eof_records_survive_the_filter(self):
+        """fx-gtatexconv round 2: the files a program created in its own folder (file-create, its limit record) and
+        a positioned read at the end of a file (file-fail error=38) reach the lead whole; a path in a user's
+        documents is still scrubbed."""
+        kept = [
+            '[win32] file-create pid=50 tid=79 handle=1c disposition=2 existed=0 creates=1 '
+            'path="C:\\Programs\\Rockstar Games\\GTAIII\\MODELS\\TXD.IMG"',
+            '[win32] file-create pid=4294967295 tid=4294967295 handle=ffffffff disposition=5 existed=1 '
+            'creates=4294967295 path="C:\\PROGRAMS\\GTAIII\\DATA\\CAPS.DAT"',
+            "[win32] file-create-limit pid=50 tid=79 paths=16",
+            '[win32] file-fail pid=50 tid=81 api=ReadFile action=2 error=38 '
+            'path="C:\\Programs\\Rockstar Games\\GTAIII\\MODELS\\GTA3.IMG" handle=4 id=f9dd618c',
+        ]
+        private = ('[win32] file-create pid=50 tid=79 handle=1c disposition=2 existed=0 creates=1 '
+                   'path="C:\\Users\\alice\\Documents\\letter.doc"')
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-gtatexconv-r2-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join([*kept, private]) + "\n",
+                                    capture_output=True, text=True, env={**os.environ, "TMPDIR": temp}, check=True)
+        out = result.stdout.split("\n")
+        self.assertEqual(out[:len(kept)], kept)
+        self.assertTrue(out[len(kept)].startswith("[win32] file-create pid=50 tid=79 handle=1c disposition=2 "))
+        self.assertNotIn("alice", out[len(kept)])
+        self.assertNotIn("letter", out[len(kept)])
+
     def test_gtad3d_round3_stop_records_survive_the_filter(self):
         """fx-gtad3d round 3 (items 2 and 3): why the watchdog ended a lease, the calls an ended process's threads
         were in, and the Savage stop's waits (the kernel's cause, call, wait and task names and numbers) reach the

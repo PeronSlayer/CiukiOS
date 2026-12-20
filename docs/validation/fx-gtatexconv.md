@@ -342,3 +342,267 @@ carry.
    outside this loop, with their own regression risk for programs that run
    today.
 2. The +32 bytes per Win32 object: within the heap class, and now asserted.
+
+## 8. Round 2 (lead decisions of 2026-12-20 04:00)
+
+Written 2026-12-20 by the implementer. Host evidence only, as in round 1.
+
+### 8.1 Sources
+
+- Wine 10.0, `dlls/kernelbase/file.c` (`ReadFile`, `GetOverlappedResultEx`)
+  and `dlls/ntdll/unix/file.c` (`NtReadFile`, `NtWriteFile`): a read with an
+  OVERLAPPED that returns `STATUS_END_OF_FILE` is FALSE with
+  `ERROR_HANDLE_EOF`; without one it is TRUE with 0 bytes. On a handle
+  opened without `FILE_FLAG_OVERLAPPED`, a read or write at an explicit
+  offset sets the position to offset + bytes (`lseek(offset + result)`).
+  Upstream: https://gitlab.winehq.org/wine/wine/-/blob/wine-10.0/dlls/kernelbase/file.c
+  and https://gitlab.winehq.org/wine/wine/-/blob/wine-10.0/dlls/ntdll/unix/file.c
+  (read from the local wine-10.0 source tree).
+- Wine 10.0 conformance tests, which run on Windows and mark old-Windows
+  answers with `broken()`:
+  - `dlls/ntdll/tests/file.c` `test_read_write`: on a synchronous handle,
+    `ReadFile` with an OVERLAPPED at the end returns FALSE,
+    `ERROR_HANDLE_EOF`, 0 bytes, `Internal == STATUS_END_OF_FILE`,
+    `InternalHigh == 0`; a 0-byte read there returns TRUE with
+    `STATUS_SUCCESS`; without an OVERLAPPED it returns TRUE with 0 bytes and
+    the last error untouched. On an overlapped handle the same read returns
+    `ERROR_IO_PENDING`, "broken" `ERROR_HANDLE_EOF` before Vista, and then
+    `GetOverlappedResult` FALSE, `ERROR_HANDLE_EOF`, 0 bytes,
+    `Internal == STATUS_END_OF_FILE`. A plain `ReadFile`/`WriteFile` (no
+    OVERLAPPED) on an overlapped handle is `ERROR_INVALID_PARAMETER`.
+  - `dlls/kernel32/tests/file.c` `test_overlapped_read`, GTA III's own flags
+    (`FILE_FLAG_OVERLAPPED | FILE_FLAG_NO_BUFFERING`): at the end "Win8+
+    return ERROR_IO_PENDING like stated in MSDN, while older ones return
+    ERROR_HANDLE_EOF right away". Windows XP is one of the older ones.
+  - `dlls/kernel32/tests/file.c` (the `SetEndOfFile` test): a synchronous
+    handle's `ReadFile` with an OVERLAPPED past the end is FALSE,
+    `ERROR_HANDLE_EOF`, 0 bytes, `Internal` `STATUS_PENDING` or
+    `STATUS_END_OF_FILE`, `InternalHigh` 0.
+- Microsoft's FAT driver sample, fastfat (`filesys/fastfat/read.c` and
+  `write.c`, https://github.com/microsoft/Windows-driver-samples): for a
+  file object opened for synchronous I/O, `CurrentByteOffset = StartingVbo +
+  (NT_ERROR(Status) ? 0 : bytes)` after a read or write that was not
+  posted; a read starting at or after the file size is `STATUS_END_OF_FILE`.
+- Microsoft Learn (checked 2026-12-20):
+  - ReadFile, https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-readfile:
+    "If a read operation on a file begins at or beyond the end of the file,
+    then the read operation fails with the error ERROR_HANDLE_EOF. If a read
+    operation on a file begins before the end of the file, but the read
+    operation extends past the end of the file, then the read operation
+    succeeds"; for synchronous handles, "If lpOverlapped is not NULL, the
+    read operation starts at the offset that is specified in the OVERLAPPED
+    structure ... The system updates the OVERLAPPED offset and the file
+    pointer before ReadFile returns."
+  - WriteFile, https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-writefile:
+    for synchronous handles with an OVERLAPPED, "The system updates the
+    OVERLAPPED Internal and InternalHigh fields and the file pointer before
+    WriteFile returns."
+  - Testing for the End of a File,
+    https://learn.microsoft.com/en-us/windows/win32/fileio/testing-for-the-end-of-a-file:
+    a synchronous read at the end returns TRUE with 0 bytes; an asynchronous
+    one reports `ERROR_HANDLE_EOF` from ReadFile or GetOverlappedResult.
+- re3 `src/core/CdStream.cpp` and `src/core/Streaming.cpp` (the mirror of
+  §2, behaviour only, no code copied).
+
+### 8.2 How CdStream reports a failed or short read to the game
+
+In the mode the trial shows (asynchronous: the probe read on the first
+handle returned TRUE, then the reader thread does positioned reads, no
+SetFilePointer):
+
+1. The reader thread calls `ReadFile(h, buffer, sectors * 2048, NULL, &ov)`
+   with `ov.Offset = sector * 2048`, `OffsetHigh` 0 and `hEvent` NULL (the
+   channel table is zero-filled once and the event is never set).
+   - TRUE: the request is done (`STREAM_NONE`). The byte count is never
+     read, so a short read is a success and the buffer's tail keeps the
+     previous request's bytes.
+   - FALSE with `ERROR_IO_PENDING`: `GetOverlappedResult(h, &ov, &n, TRUE)`;
+     TRUE is done, FALSE is `STREAM_ERROR`.
+   - Any other FALSE: `STREAM_ERROR`.
+2. `CdStreamSync` waits on the channel's semaphore while the request is
+   pending and returns that status.
+3. `CStreaming::LoadAllRequestedModels` repeats `CdStreamRead` and
+   `CdStreamSync` for the same request while `CdStreamSync` is not
+   `STREAM_NONE`: a read the game treats as failed is read again for ever,
+   with no frame drawn. The streaming path (`ProcessLoadingChannel`) turns
+   the same status into a channel error and `RetryLoadFile`.
+
+**What CiukiOS answered.** kernel32 `io()` returns FALSE only when the
+kernel's read fails, and the kernel counts every such failure in the
+interval's `errors=`. The trial's windows had `errors=0` and
+`requested == bytes`: every ReadFile returned TRUE with its full count, so
+CdStream reported success for every request and its inner retry was not
+the loop. Neither deviation of round 1 was reachable there: no read met the
+end of the archive (that read is now FALSE with error 38, and before round
+2 it was a 0-byte TRUE, which would have shown as `requested > bytes`), and
+the game's handle is overlapped, which keeps no file pointer. The loop is
+still a correctly read request that the game rejects and requests again
+(§3, the outer loop), and round 1's records will name it.
+
+**After round 2.** A request at or after the end now fails as on Windows
+XP: `STREAM_ERROR`, the inner loop. Before, the same request returned TRUE
+with 0 bytes and the game parsed the stale buffer, which for a texture
+dictionary is a load failure and the outer loop. Either way the game loops,
+as it would on Windows; the difference for the next trial is that each such
+read is now counted (`errors=` in file-load-io) and named by a
+`[win32] file-fail ... api=ReadFile ... error=38 path="...GTA3.IMG"` record.
+
+### 8.3 Changes
+
+**Decision 1, end of file** (`src/kernel/proc/win32/files.c`, the
+W32_F_READ/W32_F_WRITE relay). A positioned read (KERNEL32's flag 0x10000)
+of at least one byte that starts at or after the end of a file answers
+`ERROR_HANDLE_EOF` (38) with 0 bytes, on either handle kind. A read crossing
+the end still returns its short count; a 0-byte read succeeds; a read at the
+file pointer (no OVERLAPPED) still answers TRUE with 0 bytes. Only files
+(`PX_FILE`) change; devices keep their answers.
+
+KERNEL32 `io()` (`sdk/win32/kernel32/files.c`) completes that answer as
+`Internal = STATUS_END_OF_FILE` (0xC0000011), `InternalHigh = 0`, the event
+set, `*lpNumberOfBytesRead = 0`, FALSE with last error 38;
+`GetOverlappedResult` then answers FALSE, 38, 0 bytes (`io_status.h` maps
+0xC0000011 to 38 for both GetOverlappedResult paths; the fallback in
+files.c now reports `InternalHigh` for every completed status, as Wine and
+npipe.c do). Windows XP's overlapped handle fails the call at once, as here,
+but leaves `Internal` at `STATUS_PENDING` and the event reset; a
+`GetOverlappedResult` after it would wait for ever. The completed state is
+the one the synchronous handle shows on XP and the one Vista and later
+report through `GetOverlappedResult`, so it serves every caller. Other
+failures keep the private `0xC007xxxx` encoding.
+
+**Decision 2, the file pointer.** The kernel now records
+`FILE_FLAG_OVERLAPPED` on the Win32 file object (`w32_object.u.file.overlapped`,
+set at CreateFile; objects made from a native descriptor are synchronous).
+After a positioned read or write on a file whose object is not overlapped,
+the description's position is offset + bytes transferred, also at and past
+the end (offset + 0); a failed transfer leaves it (Wine). An overlapped
+object's pointer stays. Writes are included: fastfat's write path and
+Wine's `NtWriteFile` apply the same rule, and WriteFile's documentation
+gives synchronous handles the same position semantics.
+
+**Decision 4, created files.** A new record, published like the file-fail
+records:
+
+```
+[win32] file-create pid=50 tid=79 handle=1c disposition=2 existed=0 creates=1 path="C:\Programs\Rockstar Games\GTAIII\MODELS\TXD.IMG"
+[win32] file-create-limit pid=50 tid=79 paths=16
+```
+
+- When: a successful CreateFile that created or truncated a file
+  (`CREATE_NEW`, `CREATE_ALWAYS`, `TRUNCATE_EXISTING`, `OPEN_ALWAYS` of a
+  missing file), inside the folder of the process's executable or below it
+  (`native_image`, compared without case). Never a drive root, a device,
+  another folder or a failed open.
+- Privacy: the normalized drive path quoted by the file-fail quoting
+  (control bytes and quotes replaced, a long path keeps its tail); only the
+  program's own folder. The tester filter keeps such a path whole and still
+  scrubs a path in a user's documents (test below).
+- Bounds: per process, the first create of each of 16 distinct paths
+  (case-blind key), the same path again at creates 2, 4, 8, ...; at the
+  first distinct path past 16, one `file-create-limit` record; nothing after
+  it. At most 32 records per path (creates 1, 2, 4, ..., 2^31; the count
+  saturates), so at most 16 × 32 + 1 lines per process; each line is at
+  most 252 bytes.
+- Storage: `struct w32_process` gains 136 bytes (1,020 → 1,156 bytes on
+  i686), still in the kernel heap's 2,048-byte class. The Win32 object gains
+  4 bytes (236 → 240; 248 with the heap header, the 256-byte class), checked
+  by the existing i686 assertion.
+- `apps/hwreport/log_schema.inc` regenerated: two templates, four keys.
+
+`handle=` names the handle. The file-load records' `file=` field carries
+`w32_object.id`, which no code sets for file objects, so it is always 0;
+the next trial cannot tell two handles on one file apart by it (§8.6).
+
+### 8.4 Host tests
+
+- `tests/host/fs/gtaimg.py` (`gtaimg_paths.c`, the production Win32/VFS/FAT
+  path, three geometries) gains:
+  - `end_of_file`: on GTA III's handle (NO_BUFFERING|OVERLAPPED|RANDOM_ACCESS),
+    reads exactly at the end, after it and at `OffsetHigh` 1 answer 38 with 0
+    bytes and the pointer unmoved; a crossing read returns its short count
+    and the exact bytes; a 0-byte read at the end succeeds; the archive's
+    last 117 sectors read exact. One file-fail record names the first
+    end-of-file read and folds the others; the interval record counts
+    `reads=6 errors=3`, `requested` above `bytes`. On a synchronous handle
+    the positioned read at the end answers 38 and the pointer reads (cached
+    and complete paths) at and past the end answer 0 bytes without error.
+  - `positioned_pointer`: on a synchronous handle a positioned read moves
+    the pointer to offset + bytes (5 sectors at sector 3 → 8 sectors, and
+    the next plain read continues there with the right bytes), over relay
+    chunks, crossing the end (→ the end), past it (→ the offset) and with 0
+    bytes (→ the offset); GTA III's overlapped handle keeps its pointer;
+    TXD.IMG's synchronous writer moves its pointer with positioned writes,
+    an overlapped writer does not, and the file reads back exact.
+  - `create_records`: TXD.IMG created by CREATE_ALWAYS gives the exact
+    record; the same name in lower case is creates=2 existed=1; creates 3
+    and 5-7 are silent, 4 and 8 recorded; OPEN_EXISTING and OPEN_ALWAYS of
+    an existing file give none; OPEN_ALWAYS of a missing file
+    (disposition=4 existed=0), TRUNCATE_EXISTING (5, existed=1) and
+    CREATE_NEW (1) are recorded, a second CREATE_NEW is a file-fail record
+    (error 80) only; files outside the folder, at the root and the NUL
+    device give none; a 204-character name keeps its tail within 256 bytes;
+    16 paths, then exactly one limit record; no record for an image at a
+    drive root or without an image path; `image_folder_holds` cases.
+- `tests/host/win32/kernel32_file_wrappers.c` (`test_kernel32`
+  `test_file_wrapper_transport`): GTA III's exact call,
+  `ReadFile(h, buffer, n * 2048, NULL, &ov)` with `hEvent` NULL: inside the
+  archive TRUE, `Internal` 0, `InternalHigh` = bytes, GetOverlappedResult
+  TRUE; at the end FALSE, 38, `Internal` 0xC0000011, `InternalHigh` 0, no
+  event call, GetOverlappedResult FALSE/38/0, and CdStream's decision
+  (`STREAM_ERROR`); with an event and a byte count: 0 bytes and the event
+  set; a 0-byte read and a read without OVERLAPPED stay TRUE; a failed
+  write keeps the private encoding.
+- `tests/host/win32/io_status_test.c` (`test_ntdevice`
+  `test_device_completion_status_decoding`): npipe.c's production
+  `k32_overlapped_result` decodes 0xC0000011 as 38 with `InternalHigh`.
+- `tests/host/test_testerlogs.py`
+  `test_gtatexconv_round2_create_and_eof_records_survive_the_filter`.
+
+### 8.5 Not changed (decisions for the lead)
+
+- A plain `ReadFile`/`WriteFile` (no OVERLAPPED) on a handle opened with
+  `FILE_FLAG_OVERLAPPED` is `ERROR_INVALID_PARAMETER` on Windows (Wine's
+  `test_read_write`; NT has no file position for it). CiukiOS still serves
+  it at the pointer. The kernel now knows the flag, so the change is one
+  condition, but it can break a program that works today.
+- The H1 installer fixture (`tests/host/win32/installers/host_services.py`)
+  models W32_F_READ in Python and keeps the old answers (0 bytes at the end,
+  no pointer move). Its section emulation (`h1_services.c`) reads files with
+  positioned reads inside the file, so the end-of-file answer does not reach
+  it; moving the pointer in the model would move it for a file mapping,
+  which Windows does not. Left as it was.
+
+- **Which CdStream mode GTA III would take on Windows 98.** CiukiOS reports
+  Windows 98 (`test_kernel32` `test_windows98_version_identity`), but it
+  serves overlapped reads on disk files with NT semantics, so GTA III's
+  start-up probe (one overlapped 1-sector read of `MODELS\GTA3.IMG`,
+  `ReadFile(h, buffer, 2048, NULL, &ov)`, re3 `CdStreamInit`, read for
+  behaviour only) succeeds and the game streams in its overlapped mode.
+  The Win32 SDK's ReadFile page of the Windows 98 era (archived copies:
+  <https://techshelps.github.io/MSDN/WINBASE/devdoc/live/pdwbase/filesio_39id.htm>,
+  <https://www.cs.rpi.edu/courses/fall01/os/ReadFile.html>, both fetched
+  2026-12-20, identical text) says "Windows 95 does not support asynchronous
+  read operations on disk files." and, of `lpNumberOfBytesRead`, "Windows 95
+  and Windows 98: This parameter cannot be NULL." The page states the
+  asynchronous limit for Windows 95 only, and neither copy names the error
+  either case returns. If the probe fails, as those two rules suggest for
+  Windows 98, re3 reopens the archive without `FILE_FLAG_OVERLAPPED` and its
+  reader thread uses `SetFilePointer` + `ReadFile(h, buffer, n, &read, NULL)`.
+  In that mode a failed or short read leaves the channel's status at
+  `STREAM_NONE`: no read is ever retried by the inner loop, and a read at
+  the end is TRUE with 0 bytes. CiukiOS thus puts the game in a mode that
+  real Windows 98 most likely never runs it in. Round 2's ERROR_HANDLE_EOF is
+  exact for that mode (XP), but on the platform CiukiOS reports, the game
+  would not see it. Changing this (refusing overlapped reads on disk files,
+  or a NULL byte count, for a Windows 98 identity) is a platform decision with
+  regressions for programs that use overlapped file I/O today; it is not
+  made here. The trial's records show it was not the loop (every read
+  returned TRUE with its full count).
+
+### 8.6 Remaining gaps
+
+- The loop's cause is still not reproduced; the round 1 records
+  (`file-load-pattern`, Direct3D device failures) and `file-create` will show
+  it on the next trial.
+- `file=` in the file-load records is always 0 (no id for file objects).
+- No QEMU run, no image, no hardware evidence.

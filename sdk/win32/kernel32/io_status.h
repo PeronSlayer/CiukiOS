@@ -42,6 +42,7 @@ static inline uint32_t k32_io_error(uintptr_t status) {
   switch (status) {
   case 0: return 0;
   case 0xc000009cu: return 23; /* DEVICE_DATA_ERROR also maps to ERROR_CRC */
+  case 0xc0000011u: return 38; /* END_OF_FILE: ERROR_HANDLE_EOF (files.c io(), fx-gtatexconv round 2) */
 #define K32_ERROR_ROW(e,s) case s: return e;
   K32_DEVICE_STATUS_ROWS(K32_ERROR_ROW)
 #undef K32_ERROR_ROW

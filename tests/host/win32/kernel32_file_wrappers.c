@@ -23,6 +23,7 @@
   } while (0)
 static DWORD last_error, calls, signals, io_flags, io_bytes, io_low, io_high;
 static DWORD injected_error, opened, closes, copied, stat_path, seek_method;
+static int eof_read; /* fx-gtatexconv round 2: the kernel's answer to a positioned read at the end */
 static int mapped_drive;
 static int is5_large_volume;
 static int cd_joliet;
@@ -228,6 +229,11 @@ int32_t w32_ciuki_call(void *record, uint32_t bytes) {
     io_bytes = a->bytes;
     io_low = a->low;
     io_high = a->high;
+    if (eof_read && a->action == W32_F_READ && (a->flags & 0x10000u) && a->bytes) {
+      a->error = 38;   /* src/kernel/proc/win32/files.c: ERROR_HANDLE_EOF, 0 bytes */
+      a->result = 0;
+      break;
+    }
     if (injected_error || (a->action == W32_F_WRITE && write_error)) {
       a->error = injected_error ? injected_error : write_error;
       break;
@@ -738,6 +744,63 @@ static void device_facade(void) {
   CHECK(CreateFileA("CONOUT$",0x40000000u,3,0,3,0,0)!=(HANDLE)(intptr_t)-1&&network_opens==1&&!strcmp(network_path,"CONOUT$"));
   puts("PASS file wrappers fx-cfgloss round 2 printer capture names, GetFileType, CopyFile/MoveFile/GetFullPathName on devices, console names");
 }
+/* fx-gtatexconv round 2: GTA III's CdStream read (re3 CdStream.cpp, read
+ * for behaviour only): ReadFile(h, buffer, sectors * 2048, NULL, &ov) with
+ * ov.Offset = sector * 2048, OffsetHigh 0 and hEvent NULL. TRUE is a read
+ * done; FALSE with ERROR_IO_PENDING waits in GetOverlappedResult(TRUE); any
+ * other FALSE is STREAM_ERROR, which CStreaming::LoadAllRequestedModels
+ * answers by reading the same request again (its inner do/while). The byte
+ * count is never looked at. */
+extern BOOL W32API GetOverlappedResult(HANDLE, OVERLAPPED *, DWORD *, BOOL);
+enum { CD_STREAM_DONE, CD_STREAM_ERROR };
+static uint8_t cd_buffer[4 * 2048];
+static int cd_stream_read(OVERLAPPED *ov, uint32_t sector, uint32_t sectors) {
+  ov->offset = sector * 2048u;
+  DWORD n = 0;
+  if (ReadFile((HANDLE)4, cd_buffer, sectors * 2048u, NULL, ov)) return CD_STREAM_DONE;
+  if (GetLastError() == 997 && GetOverlappedResult((HANDLE)4, ov, &n, 1)) return CD_STREAM_DONE;
+  return CD_STREAM_ERROR;
+}
+static void overlapped_eof(void) {
+  DWORD before = signals, n = 0xfeed;
+  /* A read inside the archive: TRUE, Internal STATUS_SUCCESS, InternalHigh
+   * the bytes; GetOverlappedResult agrees. */
+  OVERLAPPED cd = {.internal = ~(uintptr_t)0, .internal_high = ~(uintptr_t)0};
+  CHECK(cd_stream_read(&cd, 4097, 2) == CD_STREAM_DONE);
+  CHECK(io_flags == 0x10000 && io_low == 4097u * 2048u && !io_high && io_bytes == 4096);
+  CHECK(!cd.internal && cd.internal_high == 4096 && signals == before);
+  CHECK(GetOverlappedResult((HANDLE)4, &cd, &n, 1) && n == 4096);
+  /* At the end: FALSE with ERROR_HANDLE_EOF (38), Internal
+   * STATUS_END_OF_FILE, InternalHigh 0, no event to set (hEvent NULL);
+   * GetOverlappedResult FALSE, 38, 0 bytes. CdStream: STREAM_ERROR. */
+  eof_read = 1;
+  cd = (OVERLAPPED){.internal = ~(uintptr_t)0, .internal_high = ~(uintptr_t)0};
+  SetLastError(0xdeadbeef);
+  CHECK(!ReadFile((HANDLE)4, cd_buffer, 2048, NULL, &cd) && GetLastError() == 38);
+  CHECK(cd.internal == 0xc0000011u && cd.internal_high == 0 && signals == before);
+  n = 0xfeed;
+  CHECK(!GetOverlappedResult((HANDLE)4, &cd, &n, 1) && GetLastError() == 38 && n == 0);
+  CHECK(cd_stream_read(&cd, 83443, 1) == CD_STREAM_ERROR && io_low == 83443u * 2048u);
+  /* With lpNumberOfBytesRead and an event: 0 bytes, the event set. */
+  OVERLAPPED ev = {.offset = 4096, .event = (HANDLE)12};
+  DWORD done = 0xfeed;
+  CHECK(!ReadFile((HANDLE)4, cd_buffer, 1, &done, &ev) && done == 0 && GetLastError() == 38);
+  CHECK(ev.internal == 0xc0000011u && !ev.internal_high && signals == before + 1);
+  /* A 0-byte read at the end succeeds (the kernel answers 0 bytes, no error). */
+  ev = (OVERLAPPED){.offset = 4096, .event = (HANDLE)12};
+  CHECK(ReadFile((HANDLE)4, cd_buffer, 0, &done, &ev) && !done && !ev.internal && signals == before + 2);
+  /* Without an OVERLAPPED the kernel's 0-byte answer stays TRUE with 0
+   * (eof_read applies to positioned reads only, as the kernel's answer). */
+  CHECK(ReadFile((HANDLE)4, cd_buffer, 0, &done, 0) && !done);
+  eof_read = 0;
+  /* Other failures keep the private encoding: a write error is not EOF. */
+  injected_error = 38;
+  OVERLAPPED w = {0};
+  CHECK(!WriteFile((HANDLE)4, cd_buffer, 1, &done, &w) && GetLastError() == 38 && w.internal == 0xc0070026u);
+  injected_error = 0;
+  puts("PASS file wrappers fx-gtatexconv round 2 overlapped end of file: FALSE/ERROR_HANDLE_EOF, Internal "
+       "STATUS_END_OF_FILE, InternalHigh 0, event set; GetOverlappedResult FALSE/38/0; CdStream STREAM_ERROR");
+}
 static void *run(void *unused) {
   (void)unused;
   DWORD done = 0xfeed;
@@ -761,6 +824,7 @@ static void *run(void *unused) {
   done = 99;
   CHECK(!ReadFile((HANDLE)4, 0, 1, &done, 0) && done == 0 && calls == before &&
         GetLastError() == 87);
+  overlapped_eof();
   source.attributes = 0x27;
   source.create_date = 0x5821;
   source.create_time = 0x1122;
