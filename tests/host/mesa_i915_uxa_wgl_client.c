@@ -12,8 +12,17 @@
  * provider bound and xf86-video-intel 2.21.15 UXA its DRM master: every
  * PRESENT and PRESENT_WINDOW of the client is the server's DRI2 copy
  * (i915_uxa.inc uxa_present_frame -> intel_uxa_present ->
- * I830DRI2CopyRegion), checked on what the display planes scan out. */
+ * I830DRI2CopyRegion), checked on what the display planes scan out.
+ * fx-intelops round 5 (gen3, uxa-wgl-gen3): on the 945GM the kernel
+ * reports the Gallium family (14), and opengl32's module selection
+ * (sdk/win32/opengl32/module.c select_dll) loads ciukigl-i915.dll: here the
+ * 32-bit host build of that module (Mesa 21.3.9 st/mesa, the i915 pipe
+ * driver and its winsys, libdrm 2.4.110 libdrm_intel and the CiukiOS
+ * glue: sdk/gallium/build.py build_host_i686) through the module loader's
+ * test hooks below, with the same requests on the same owner. */
+#include <dlfcn.h>
 #include "sdk/win32/opengl32/internal.h"
+#include "sdk/win32/opengl32/module.h"
 #include "sdk/win32/opengl32/mesa.h"
 #undef NDEBUG
 #include <assert.h>
@@ -31,6 +40,9 @@
 #include "mesa_window_refusal.h"
 #include "i915_aperture_host_api.h"
 #include "mesa_i915_uxa_wgl.h"
+
+/* opengl32's capability question (mesa.c): the kernel's DRM QUERY for a format. */
+extern BOOL W32API w32_gl_caps_format(HDC, int);
 
 static struct wgl_uxa_env *env;
 static HDC client_dc;
@@ -62,6 +74,24 @@ int32_t w32_user_display_lease(uintptr_t window, DWORD w, DWORD h, DWORD bpp, st
 }
 void w32_user_display_release(uintptr_t window) { assert(window == 7); }
 int32_t gl_host_display_frame(struct ciuki_w32_display_args *a, const void *p) { (void)p; a->result = 1; return 0; }
+
+/* opengl32's module loader (module.c load/symbol/unload under
+ * W32_HOST_MODEL): the Win32 loader's LoadLibraryA/GetProcAddress/
+ * FreeLibrary of ciukigl-i915.dll, here dlopen of its host build. Any
+ * other name is a DLL this process does not have. */
+void *gl_test_module_load(const char *name);
+void *gl_test_module_symbol(void *module, const char *name);
+void gl_test_module_free(void *module);
+void *gl_test_module_load(const char *name)
+{
+    if (!env || !env->gallium_module || strcmp(name, "ciukigl-i915.dll")) return 0;
+    void *m = dlopen(env->gallium_module, RTLD_NOW | RTLD_LOCAL);
+    if (!m) fprintf(stderr, "%s: dlopen %s: %s\n", env->family, env->gallium_module, dlerror());
+    else env->module_loads++;
+    return m;
+}
+void *gl_test_module_symbol(void *module, const char *name) { return dlsym(module, name); }
+void gl_test_module_free(void *module) { dlclose(module); }
 
 /* The kernel side of the client's DRM requests: the production transport's
  * copies into drm.c, the leased scanout being fbdev's framebuffer (the
@@ -110,6 +140,12 @@ int wgl_uxa_client(struct wgl_uxa_env *e)
     HGLRC rc = wglCreateContext(client_dc);
     assert(rc && wglMakeCurrent(client_dc, rc));
     if (!gl_current()->mesa_private) FAIL("%s: no hardware context\n", env->family);
+    /* gen2: the classic module (family 15); gen3: the Gallium module the
+     * loader just loaded (family 14), and nothing else. */
+    snprintf(env->module, sizeof(env->module), "%s", gl_module_name());
+    if (env->gallium_module ? strcmp(env->module, "ciukigl-i915.dll") || env->module_loads != 1
+                            : strcmp(env->module, "classic") || env->module_loads)
+        FAIL("%s: module %s (%u loads)\n", env->family, env->module, env->module_loads);
     GLint viewport[4] = {0};
     w32_glGetIntegerv(GL_VIEWPORT, viewport);
     assert(viewport[2] == (GLint)SW && viewport[3] == (GLint)SH);
@@ -189,13 +225,56 @@ int wgl_uxa_client(struct wgl_uxa_env *e)
         printf("%s: the window's frame in its two boxes of the scanned-out front through the server's clipped copy, "
                "the covered part and the desktop untouched PASS\n", env->family);
     }
-    /* Single buffer: glFlush presents the front buffer. */
     assert(DeleteDC(client_dc));
     client_dc = w32_gdi_surface_dc(&dib, (POINT){0}, 0, 0);
     assert(client_dc);
+    /* fx-intelops round 5: the depth formats the family's GL renders, as
+     * the kernel's DRM QUERY admits them (i915_platform.c layout; WineD3D's
+     * pixel-format enumeration asks it through w32_gl_caps_format): the
+     * classic gen2 client renders Z16 and Z24, Mesa 21.3.9's Gallium i915
+     * Z24 only (i915_screen.c depth_supported), so every D16 format is
+     * refused on gen3 and every D24 format admitted on both (a D16 format
+     * with stencil is opengl32's refusal on every family, mesa.c
+     * w32_gl_caps_format). */
+    PIXELFORMATDESCRIPTOR got;
+    unsigned d16 = 0, d24 = 0;
+    for (int n = 1; n <= DescribePixelFormat(client_dc, 1, 40, &got); n++) {
+        assert(DescribePixelFormat(client_dc, n, 40, &got));
+        if (got.cColorBits != 32) continue;
+        int admitted = w32_gl_caps_format(client_dc, n);
+        if (admitted != (got.cDepthBits == 24 || (!env->gallium_module && !got.cStencilBits)))
+            FAIL("%s: format %d (%u/%u/%u) admitted %d\n", env->family, n, got.cColorBits, got.cDepthBits,
+                 got.cStencilBits, admitted);
+        if (got.cDepthBits == 16) d16++; else d24++;
+    }
+    assert(d16 && d24);
+    printf("%s: the DRM QUERY admits %s of the 32-bit formats (%u D16, %u D24) PASS\n", env->family,
+           env->gallium_module ? "the D24 formats only (the Gallium screen has no Z16)" : "the D16 and D24 formats",
+           d16, d24);
+    /* Single buffer: glFlush presents the front buffer. */
     pfd = (PIXELFORMATDESCRIPTOR){.nSize = 40, .nVersion = 1, .dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL,
         .iPixelType = PFD_TYPE_RGBA, .cColorBits = 32, .cDepthBits = 24};
     format = ChoosePixelFormat(client_dc, &pfd);
+    if (env->gallium_module) {
+        /* gdi32's single-buffered formats are D16 only (pixelformat.c
+         * formats[] 3-4) and its ranking asks the render3d caps, which no
+         * DRM-served family answers (i915_platform.c caps), so the request
+         * takes D16, which the Gallium screen does not render: the context
+         * opens no device and stays on the software provider (lead decision
+         * in the report). */
+        if (!format || !DescribePixelFormat(client_dc, format, 40, &got) || got.cDepthBits != 16 ||
+            (got.dwFlags & PFD_DOUBLEBUFFER) || !SetPixelFormat(client_dc, format, &pfd))
+            FAIL("%s: single-buffered request took format %d depth %u flags %#lx\n", env->family, format,
+                 got.cDepthBits, (unsigned long)got.dwFlags);
+        rc = wglCreateContext(client_dc);
+        int bound = rc && wglMakeCurrent(client_dc, rc);
+        if (bound && gl_current()->mesa_private) FAIL("%s: a D16 context bound the Gallium module\n", env->family);
+        if (rc) { (void)wglMakeCurrent(0, 0); assert(wglDeleteContext(rc)); }
+        assert(!env->service->drm);
+        printf("%s: single buffer takes gdi32's D16 format: no hardware context (bound %d), no device opened PASS\n",
+               env->family, bound);
+        goto maps;
+    }
     assert(format && SetPixelFormat(client_dc, format, &pfd));
     rc = wglCreateContext(client_dc);
     assert(rc && wglMakeCurrent(client_dc, rc) && gl_current()->mesa_private);
@@ -212,6 +291,7 @@ int wgl_uxa_client(struct wgl_uxa_env *e)
     assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc) && !env->service->drm);
     printf("%s: single buffer, glFlush presents the front buffer through the server PASS\n", env->family);
     /* The client's GTT maps (libdrm's map_gtt of tiled objects), every one ended. */
+maps:;
     const struct aph_stats *maps = aph_stats();
     if (!maps->maps || maps->maps != maps->unmaps || maps->live || maps->failure)
         FAIL("%s GTT maps: %u made, %u ended, %u live, failure %s\n", env->family, maps->maps, maps->unmaps, maps->live,

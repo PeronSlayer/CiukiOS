@@ -3649,3 +3649,49 @@ the libdrm 2.4.41 backport recorded in `third_party/libdrm-intel/PATCHES.md`.
 Gen3 (Gallium i915, family 14) on the owner has no host evidence yet: the
 X side is ILP32 and the host Gallium build is x86-64. So
 `config/hardware-support.json` does not move this round.
+
+## fx-intelops round 5 (2026-12-20): gen3 Gallium i915 on the UXA owner
+
+**Host evidence.** `tests/host/test_intel_uxa.py` `test_gallium_wgl_on_uxa`
+(scenario `uxa-wgl-gen3`, 945GM model, device 27a2): opengl32's module
+selection loads the host-i686 build of `ciukigl-i915.dll`
+(`docs/design/gpu-platform-complete.md` 7.6) once; WGL drives Gallium Mesa
+21.3.9 i915 with libdrm 2.4.110 libdrm_intel through the module's libdrm
+personality into drm.c, the layer's adapter and the platform, with
+xf86-video-intel 2.21.15 UXA as master. 7 full-screen presents and 2 window
+presents (2 boxes each) are the server's DRI2 copy, checked on the
+scanned-out X-tiled front; 35 verified batches, 0 refused; the client's 3
+GTT maps end; shutdown balanced. The gen2 twin (`test_mesa_wgl_on_uxa`,
+855GM) runs the same client.
+
+**Defects found and fixed.**
+
+- *The gen3 reply.* `i915_platform.c layout` answered gen3 with the classic
+  layout's `aperture_pitch`, and `sdk/mesa/device.c bo_device_open` refuses
+  a buffer-object family's reply that names a plane, heap or aperture
+  image, so no gen3 context through opengl32 could open a device (the
+  earlier e2e test drove the module without `device.c`). Gen3's reply is
+  now the buffer-object layout of every Gallium owner (`vmwgfx_owner.c`,
+  `nouveau61_platform.c`, `radeon2d/kms_owner.c`); the E7221 keeps the
+  classic layout. `tests/host/gallium_i915_port_kernel.c` asserts it.
+- *Z16.* Gallium i915 has no 16-bit depth buffer (Mesa 21.3.9
+  `src/gallium/drivers/i915/i915_screen.c` `depth_supported`: "XXX why
+  not? PIPE_FORMAT_Z16_UNORM"), and both upstream frontends offer only the
+  depths a screen supports (`frontends/dri/dri_screen.c` 196-218,
+  `frontends/wgl/stw_pixelformat.c` 277-296). The gen3 QUERY/OPEN now
+  refuses D16; the classic gen2/E7221 client keeps it (Mesa 7.11.2
+  `intel_screen.c` 447-451). WineD3D's format enumeration therefore sees
+  only the D24 formats on gen3 (`w32_gl_caps_format`, asserted by the test).
+- *The swap's PRESENT.* opengl32 followed every Gallium swap with a
+  dispatcher PRESENT that the adapter refuses for an owner without a
+  `present` hook, so `SwapBuffers` returned FALSE: the frontend's
+  `cm_flipped` (`docs/design/gpu-platform-complete.md` 7.3).
+
+**Open.** A single-buffered request on gen3 takes gdi32's D16
+single-buffered format and gets no hardware context: gdi32 ranks formats by
+the render3d caps, which DRM-served families do not answer, and its
+single-buffered formats carry D16 only. Lead decision in the round-5 report.
+`config/hardware-support.json` (through `scripts/hwledger.py`): the gen2 and
+gen3 OpenGL bases name this host evidence and its gap, tiers stay
+`partial`; host evidence entries for 8086:3582 (works) and 8086:27a2
+(partial).

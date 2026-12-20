@@ -121,3 +121,17 @@ retained-mapping list. Legacy void callers remain supported.
     include; no line of the original unit changes. The ATI port's generated
     `drmmode_display.c` and the Intel UXA `config.h` make the same
     substitution.
+14. `ciuki/native_driver.c` (fx-intelops round 5, N-DRIMASTER):
+    `NVOpenDRMMaster` calls `DRIOpenDRMMaster` and `DRIMasterFD`. The
+    shared server now compiles xorg-server 1.7.7 `hw/xfree86/dri/dri.c`
+    whole, whose `DRIOpenDRMMaster` also creates the DRI1 lock SAREA
+    (`drmAddMap(..., DRM_SHM, DRM_CONTAINS_LOCK, ...)`, dri.c 247-260).
+    Linux 6.1 serves `DRM_IOCTL_ADD_MAP` only with `CONFIG_DRM_LEGACY` and a
+    `DRIVER_LEGACY` or `DRIVER_KMS_LEGACY_CONTEXT` driver (drm_ioctl.c
+    `DRM_LEGACY_IOCTL_DEF`; nouveau_drm.c sets the latter only under
+    `CONFIG_NOUVEAU_LEGACY_CTX_SUPPORT`); the linuxdrm layer builds neither
+    (`linuxdrm/device.c`). The wrapper defines the two names as the
+    server's KMS master open (`xddx_kms_open_master`, `xddx_kms_master_fd`,
+    `xddx/drm.c`: drmOpen by name and bus id, then `drmSetMaster`, the
+    master this DDX had before round 5) around the include; the macros are
+    undefined after it and no line of the original unit changes.

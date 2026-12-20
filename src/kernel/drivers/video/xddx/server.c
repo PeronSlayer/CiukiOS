@@ -546,7 +546,12 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
          * privates (XF86SCRNINFO, used by MGA); set before ScreenInit so a
          * failed allocation touches no hardware. */
         if (!dixSetPrivate(&s->screen.devPrivates, xf86ScreenKey, scrn)) return -ENOMEM_;
-        if (!scrn->ScreenInit(index, &s->screen, 0, NULL) ||
+        /* dix/main.c 204-216: InitOutput (the screens' ScreenInit), then
+         * InitExtensions (the loaded modules' extensions, xserver.c), then
+         * each screen's CreateScreenResources. */
+        Bool screen_ok = scrn->ScreenInit(index, &s->screen, 0, NULL);
+        if (screen_ok) xddx_init_extensions();
+        if (!screen_ok ||
             (s->screen.CreateScreenResources && !s->screen.CreateScreenResources(&s->screen))) {
             if (checked_profile(p)) {
                 /* Do not attempt LeaveVT with a latched access fault or

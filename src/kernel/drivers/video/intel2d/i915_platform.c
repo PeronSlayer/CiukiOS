@@ -388,16 +388,40 @@ static int layout(void *ctx, const struct render3d_service *s, const struct ciuk
      * context; i915/device.c classic_client), which takes the DRI2 buffers
      * of the gen2 layout. */
     bool gen3 = platform.view.gen3 && platform.view.device != 0x258a;
-    if ((a->format != 16 && a->format != 32) || (a->levels != 16 && a->levels != 24 && !(gen3 && !a->levels)) ||
+    /* fx-intelops round 5: the Gallium client renders no 16-bit depth
+     * buffer. Mesa 21.3.9's i915 screen lists only Z24X8 and Z24S8 as depth
+     * formats (src/gallium/drivers/i915/i915_screen.c i915_is_format_supported,
+     * depth_supported: "XXX why not? PIPE_FORMAT_Z16_UNORM"), and both
+     * upstream frontends offer only the depths the screen supports: the DRI
+     * frontend's visuals (src/gallium/frontends/dri/dri_screen.c
+     * dri_fill_in_modes, 196-218: depth 16 only with pf_z16) and the WGL
+     * frontend's pixel formats (src/gallium/frontends/wgl/stw_pixelformat.c
+     * add_color_format_variants, 277-296). The QUERY answers which formats
+     * the family's GL renders (gdi32 pixelformat.c accelerated_formats), so
+     * a D16 format is not the Gallium family's: before this, every D16
+     * format was reported accelerated and its context failed to create
+     * (sdk/gallium/frontend.c visual_of). The classic client (gen2, the
+     * E7221) renders Z16 (Mesa 7.11.2 intel_screen.c intelCreateBuffer,
+     * 447-451: MESA_FORMAT_Z16). */
+    if ((a->format != 16 && a->format != 32) || (a->levels != 24 && !(gen3 ? !a->levels : a->levels == 16)) ||
         !a->width || !a->height || a->width > 2048 || a->height > 2048) return -EOPNOTSUPP;
     if (!fb->mapped || fb->bpp != a->format || fb->width < a->width || fb->height < a->height) return -EOPNOTSUPP;
     uint32_t cpp = a->format / 8u, zcpp = a->levels == 16 ? 2u : 4u;
-    *i = (struct ciuki_drm_info){.version = CIUKI_DRM_VERSION,
-        .driver = gen3 ? INTEL_I915_GALLIUM_FAMILY : INTEL_I915_DRIVER_ID,
-        .chipset = platform.view.device, .generation = s->generation, .width = a->width, .height = a->height,
-        .color_bits = a->format, .depth_bits = a->levels,
-        .color_pitch = (a->width * cpp + 63u) & ~63u, .depth_pitch = (a->width * zcpp + 63u) & ~63u,
-        .aperture_pitch = a->width * 4u};
+    /* fx-intelops round 5: the Gallium family's reply is the buffer-object
+     * layout of every Gallium owner (vmwgfx_owner.c, nouveau61_platform.c,
+     * radeon2d/kms_owner.c): the client creates its own objects, so no
+     * plane pitch and no aperture image (sdk/mesa/device.c bo_device_open
+     * refuses a reply that names one; the classic layout's aperture_pitch
+     * made every gen3 OPEN through opengl32 fail). The classic client
+     * (gen2, the E7221) takes the DRI2 buffers' pitches and its aperture. */
+    *i = gen3 ? (struct ciuki_drm_info){.version = CIUKI_DRM_VERSION, .driver = INTEL_I915_GALLIUM_FAMILY,
+                    .chipset = platform.view.device, .generation = s->generation, .width = a->width,
+                    .height = a->height, .color_bits = a->format, .depth_bits = a->levels}
+              : (struct ciuki_drm_info){.version = CIUKI_DRM_VERSION, .driver = INTEL_I915_DRIVER_ID,
+                    .chipset = platform.view.device, .generation = s->generation, .width = a->width,
+                    .height = a->height, .color_bits = a->format, .depth_bits = a->levels,
+                    .color_pitch = (a->width * cpp + 63u) & ~63u, .depth_pitch = (a->width * zcpp + 63u) & ~63u,
+                    .aperture_pitch = a->width * 4u};
     platform.layouts++;
     return 0;
 }

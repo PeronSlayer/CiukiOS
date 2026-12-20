@@ -156,9 +156,9 @@ static void initializer_tests(void)
         }
     }
     legacy_bus_id = FALSE;
-    int descriptor = 123;
-    assert(!DRIScreenInit(&screen, NULL, &descriptor) && descriptor == 123);
-    assert(!DRIScreenInit(NULL, NULL, NULL));
+    /* fx-intelops round 5: DRIScreenInit is xorg-server 1.7.7 dri.c whole
+     * (it dereferences its DRIInfoRec and opens the DRM master); the
+     * refused registration above never reaches it. */
 }
 static void visual_tests(void)
 {
@@ -225,47 +225,32 @@ void __real_DRICloseScreen(ScreenPtr);
 Bool __real_DRIFinishScreenInit(ScreenPtr);
 Bool __real_DRIGetDeviceInfo(ScreenPtr, drm_handle_t *, int *, int *, int *, int *, void **);
 void __real_GlxSetVisualConfigs(int, __GLXvisualConfig *, void **);
-/* xorg-server 1.7.7 dri.c/glxscreens.c branches for a NULL DRI screen
- * private; DRIScreenInit never publishes one (design 21.21). */
+/* xorg-server 1.7.7 dri.c (compiled whole since fx-intelops round 5) and
+ * glxscreens.c branches for a screen without a DRI private: DRIGetContext
+ * and DRIGetSAREAPrivate answer 0, DRILock/DRIUnlock and DRICloseScreen do
+ * nothing. DRIGetDeviceInfo and DRIFinishScreenInit read the private
+ * unconditionally upstream; a DDX calls them only after its DRIScreenInit
+ * succeeded, which the Radeon version gate (no GLX module) never lets
+ * happen here. */
 static void no_screen_tests(void)
 {
     ScreenRec screen = {.myNum = 0, .CloseScreen = close_screen};
     ScrnInfoRec scrn = {.scrnIndex = 0};
     setup(&screen, &scrn);
-    int descriptor = 77;
-    assert(!DRIScreenInit(&screen, NULL, &descriptor) && descriptor == 77);
     unsigned calls = visual_calls, before = live;
     for (int round = 0; round < 3; round++) {
-        assert(__real_DRIGetContext(&screen) == 0 && __real_DRIGetContext(NULL) == 0);
-        assert(!__real_DRIGetSAREAPrivate(&screen) && !__real_DRIGetSAREAPrivate(NULL));
+        assert(__real_DRIGetContext(&screen) == 0);
+        assert(!__real_DRIGetSAREAPrivate(&screen));
         __real_DRILock(&screen, 0); __real_DRILock(&screen, 1); __real_DRIUnlock(&screen);
-        __real_DRIUnlock(&screen); __real_DRICloseScreen(&screen); __real_DRICloseScreen(NULL);
+        __real_DRIUnlock(&screen); __real_DRICloseScreen(&screen);
         __GLXvisualConfig config = {0}; void *private_config = &config;
         __real_GlxSetVisualConfigs(1, &config, &private_config);
         __real_GlxSetVisualConfigs(0, NULL, NULL);
         assert(private_config == &config && !instance.fault && live == before && visual_calls == calls);
-        assert(screen.CloseScreen == close_screen && descriptor == 77);
+        assert(screen.CloseScreen == close_screen);
     }
-    /* GLX and the DRM library remain absent to the DDX's version gate. */
-    assert(!xf86LoaderCheckSymbol("GlxSetVisualConfigs") && !xf86LoaderCheckSymbol("drmAvailable"));
-    /* Unchecked upstream dereferences become a bounded refusal. */
-    drm_handle_t handle = 0x1234; int origin = 5, size = 6, stride = 7, private_size = 8;
-    void *private_record = &handle;
-    assert(!__real_DRIGetDeviceInfo(&screen, &handle, &origin, &size, &stride, &private_size, &private_record));
-    assert(instance.fault && !strcmp(instance.fault, "dri1_screen_absent"));
-    assert(handle == 0x1234 && origin == 5 && size == 6 && stride == 7 && private_size == 8 &&
-           private_record == &handle);
-    instance.fault = "earlier";
-    assert(!__real_DRIFinishScreenInit(&screen) && !strcmp(instance.fault, "earlier"));
-    instance.fault = NULL;
-    assert(!__real_DRIFinishScreenInit(&screen) && instance.fault && !strcmp(instance.fault, "dri1_screen_absent"));
-    assert(screen.CloseScreen == close_screen && live == before);
-    instance.fault = NULL;
-    xddx_current = NULL;                  /* no bound server: still no write */
-    assert(!__real_DRIFinishScreenInit(&screen));
-    assert(!__real_DRIGetDeviceInfo(&screen, &handle, &origin, &size, &stride, &private_size, &private_record));
-    assert(handle == 0x1234 && private_record == &handle);
-    xddx_current = &instance;
+    /* GLX remains absent to the DDX's version gate (RADEONDRIGetVersion). */
+    assert(!xf86LoaderCheckSymbol("GlxSetVisualConfigs"));
     assert(!instance.fault);
 }
 int main(void)
@@ -273,6 +258,6 @@ int main(void)
     xddx_current = &instance; instance.sv = &sv;
     record_tests(); initializer_tests(); visual_tests(); region_tests(); no_screen_tests();
     xddx_free_all(); assert(!live);
-    puts("Radeon DRI1: pinned init refusal/OOM/retry, records/visuals/regions/errno, no-DRI1-screen entry points PASS; no DRM admission");
+    puts("Radeon DRI1: pinned init refusal/OOM/retry, records/visuals/regions/errno, 1.7.7 no-DRI1-screen entry points PASS; no DRM admission");
     return 0;
 }

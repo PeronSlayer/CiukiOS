@@ -1538,3 +1538,23 @@ Round 4 also changed `xf86LoaderCheckSymbol` (`DRI2Version`), `fbScreenInit`
 device for a port with the `single_configuration` hook) and `drmClose`
 (release deferred to the last unmap):
 `third_party/xorg-server-headers/PATCHES.md` R4-1..R4-4.
+
+## DRI1 module whole (fx-intelops round 5, 2026-12-20)
+
+The server carries xorg-server 1.7.7 `hw/xfree86/dri` whole: `dri.c`
+(`xddx/dri.c`), `xf86dri.c` and `drimodule.c` (`xddx/dri_ext.c`), from
+`generate.py` views (patches L3-L7, `third_party/xorg-server-headers/
+PATCHES.md`). Their vocabulary is `include/xddx_dri.h` (xf86driproto
+2.1.0, the pristine `xf86Module.h`, the 1.7.7 `misc.h`/`dixstruct.h`/
+`protocol-versions.h` definitions they use). Server services added for
+them: `LookupClientResourceComplex` (dix/resource.c 697-724,
+`dix_resources.c`), `strtol`, `LocalClient`, `LoadExtension` with the
+per-generation `xddx_init_extensions` (after ScreenInit, before
+CreateScreenResources, as dix/main.c), the built-in `dri` module load
+(`xddx_dri_module_load`) and the crtc notify wrappers (`xf86Crtc.c`
+`xf86_wrap_crtc_notify`, `xf86_unwrap_crtc_notify`, `xf86_crtc_notify`,
+selected into `gen/xf86Crtc.c.inc`). `test_xddx.py`'s configuration
+comparator drops i386 REL addends into `.rodata.str*` and `.text` (unit
+layout, not record members); `DRIScreenInit` is configuration-dependent
+(its PANORAMIX branch). Details and the open i810 step:
+`docs/design/i810-drm-complete.md` section 10.

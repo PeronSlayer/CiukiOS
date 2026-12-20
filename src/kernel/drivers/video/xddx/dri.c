@@ -1,77 +1,61 @@
-/* Pinned DRI1 record helpers and the entry points of a server without a DRI1
- * screen; the full screen/GLX provider is absent.
+/* The X server's DRI1 screen: xorg-server 1.7.7 hw/xfree86/dri/dri.c compiled
+ * whole (gen/dri.c.inc; generate.py, PATCHES.md L2), with the platform
+ * answers below. fx-intelops round 5 replaced the refusing DRIScreenInit
+ * and the NULL-private entry points that stood here (round 4 and earlier):
+ * the module's own definitions now serve every screen.
  * SPDX-License-Identifier: MIT */
 #define __CIUKIOS__ 1
 #include "xddx_dri.h"
 #include <stdio.h>
+/* xorg-server 1.7.7 is not -Wsign-compare clean, and dri.c carries a
+ * drawable's XID as resource data (a pointer, 1280/1351/1367: widened and
+ * narrowed back, the same value); the native fixtures' -Werror is kept for
+ * this file's own definitions below (monitor.c does the same for its
+ * pinned views). */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wsign-compare"
+#pragma GCC diagnostic ignored "-Wint-to-void-pointer-cast"
+#pragma GCC diagnostic ignored "-Wvoid-pointer-to-int-cast"
 #include "gen/dri.c.inc"
+#pragma GCC diagnostic pop
 
-/* This refusal precedes all Radeon DRM/GART/CP work. No fd, screen hook,
- * SAREA, GLX visual or ownership is published. Do not advertise a full DRI
- * module merely because its version/record utilities are present. */
-Bool DRIScreenInit(ScreenPtr screen, DRIInfoPtr info, int *fd)
-{
-    (void)screen; (void)info; (void)fd;
-    return FALSE;
-}
+/* os/utils.c 1.7.7 line 173: the -nodri switch's flag (globals.h 101). The
+ * server takes no command line; DRI is enabled, as an Xorg server started
+ * without -extension XFree86-DRI. drimodule.c's ExtensionModule points at it. */
+Bool noXFree86DRIExtension = FALSE;
 
-/* The DRI1 module's other entry points with no DRI1 screen private
- * (f7-family-radeon-r300.md 21.21). DRIScreenInit above never reaches the
- * pinned dixSetPrivate(DRIScreenPrivKey) (xorg-server 1.7.7
- * hw/xfree86/dri/dri.c 362-366), so DRI_SCREEN_PRIV is NULL on every screen
- * and these are the branches upstream takes for a NULL private. A KMS
- * screen never initializes DRI1 (xf86-video-ati 6.14.6 radeon_kms.c
- * 660-679, 941-943): Linux resolves these names from the loaded DRI module
- * without creating a DRI1 screen for it. No DRM, SAREA, lock or GLX is
- * reached; xf86LoaderCheckSymbol keeps reporting GLX absent. */
-static void dri1_screen_absent(void)
-{
-    if (xddx_current && !xddx_current->fault) xddx_current->fault = "dri1_screen_absent";
-}
-drm_context_t DRIGetContext(ScreenPtr pScreen)       /* dri.c 2246-2253: !pDRIPriv -> 0 */
+/* hw/xfree86/common/xf86Config.c 1.7.7 configDRI 2238-2248 without a DRI
+ * section (drip NULL): no device group, mode 0, no buffer list; dri.c's
+ * dri_drm_get_perms hands these to libdrm's drmOpen through
+ * DRIDRMServerInfo. The server reads no xorg.conf. */
+confDRIRec xf86ConfigDRI = {.group = -1, .mode = 0, .bufs_count = 0, .bufs = NULL};
+
+/* hw/xfree86/common/xf86VGAarbiter.c 1.7.7 1105-1113: the build without
+ * libpciaccess's VGA arbiter (no HAVE_PCI_DEVICE_VGAARB_INIT). CiukiOS's
+ * display core grants one display owner the legacy VGA decode, so no
+ * second decoder can contend for it while a DRI screen runs. */
+Bool xf86VGAarbiterAllowDRI(ScreenPtr pScreen)
 {
     (void)pScreen;
+    return TRUE;
+}
+
+/* hw/xfree86/os-support/shared/sigiostubs.c 1.7.7: the operating-system
+ * layer of a platform without SIGIO. The server has no signals (the
+ * kernel's display worker runs it), so no handler is installed: dri.c's
+ * drmInstallSIGIOHandler answers 0 and DRIScreenInit refuses a driver that
+ * asks for DRI_KERNEL_SWAP ("[drm] failed to setup DRM signal handler"),
+ * as on any server without SIGIO. */
+int xf86InstallSIGIOHandler(int fd, void (*f)(int, void *), void *closure)
+{
+    (void)fd; (void)f; (void)closure;
     return 0;
 }
-void *DRIGetSAREAPrivate(ScreenPtr pScreen)          /* dri.c 2237-2244: !pDRIPriv -> 0 */
+int xf86RemoveSIGIOHandler(int fd)
 {
-    (void)pScreen;
-    return NULL;
+    (void)fd;
+    return 0;
 }
-void DRILock(ScreenPtr pScreen, int flags)           /* dri.c 2191-2197: !pDRIPriv returns */
-{
-    (void)pScreen; (void)flags;
-}
-void DRIUnlock(ScreenPtr pScreen)                    /* dri.c 2212-2218: !pDRIPriv returns */
-{
-    (void)pScreen;
-}
-void DRICloseScreen(ScreenPtr pScreen)               /* dri.c 640-763: body inside if (pDRIPriv) */
-{
-    (void)pScreen;
-}
-/* Upstream dereferences the private unchecked (dri.c 597-598, 1569); it is
- * reached only after a successful DRIScreenInit. Without one this is a
- * driver error: latch a bounded server fault, write no output, never panic. */
-Bool DRIFinishScreenInit(ScreenPtr pScreen)
-{
-    (void)pScreen;
-    dri1_screen_absent();
-    return FALSE;
-}
-Bool DRIGetDeviceInfo(ScreenPtr pScreen, drm_handle_t *hFrameBuffer, int *fbOrigin, int *fbSize,
-                      int *fbStride, int *devPrivateSize, void **pDevPrivate)
-{
-    (void)pScreen; (void)hFrameBuffer; (void)fbOrigin; (void)fbSize;
-    (void)fbStride; (void)devPrivateSize; (void)pDevPrivate;
-    dri1_screen_absent();
-    return FALSE;
-}
-/* GlxSetVisualConfigs: defined once by the shared server's native GLX visual
- * registry (xddx/glx.c, fx-gpuhist round 12); the no-DRI1-screen stub that
- * stood here (xorg-server 1.7.7 glx/glxscreens.c 228-233) was retired at the
- * c24 merge so the server links one definition. Without a GLX screen owner
- * (alloc_owner) that registry ignores the call, as the stub did. */
 
 /* Native DRM providers must set this private errno slot for libdrm-style
  * failures. Host fixtures use their system errno; no TLS/global libc symbol

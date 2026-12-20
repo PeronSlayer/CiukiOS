@@ -24489,9 +24489,25 @@
          ["ed4a061cf6e37027969a190a4411abc2c2a99b5929f5ac0cc73e62adb951438c", [11]]
        ]}
     ],
+    "src/kernel/drivers/video/xddx/dri.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["f7e231430473238e9487b64d885145b8facb5f699d30a3b4034466188f91f3b9", [23]]
+       ]}
+    ],
     "sdk/gallium/build.py": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["7d91bd8d51ffbb3489560c69de170c15f040685a9d11b6cba6898f1433abf866", [753]],
+         ["9bd2e185a920932613542818a80f86ba8f41c07c397203636003bd9ace654bd1", [756]],
+         ["d1b453a4bfcbfae429153e363d53a96d611584ead3732bc26ed7c99fc5fc7633", [761]],
+         ["29fcff0e37811243beec6bb4da694ec867a3e183f334726723a3eecfa19da0ee", [763]],
+         ["b25d8203e5df8e7bc571f08bcf6d8fa7d389952955bba8b9870a5e81dcadbb4a", [764]],
+         ["85f7018628496375eeeecb2f645f674247d8e762eeacb51a244db697de1ab685", [770]],
+         ["043675e7470a7865bea6b9ed4631d675a873d478f54fec257d593430b7057c02", [775]],
+         ["393cf5ecdb8e1f859aba50e2263463a838305da0f77f160a4766fe6e483dffea", [786]],
+         ["413383bffa0b41964bcd7151a256feebbbcb86d0a4d249c681145dae9f9afa56", [792]],
+         ["7fb649ef632fdb34718e9f8060e467f73b509fec3aa20d5563c7f60d8ac09b40", [941]],
          ["e79d4da29e494702f127a17541fd47cbf1657893d18f7c7dbf4cb8009d0f264e", [827]],
          ["3aa5a7d0422bb3ca47f9cd13d2b67360250e12adf405cd79fbbb3d53fb1186a9", [789]],
          ["a9f59b1a47b104aee7f3cf8861c3519a64efd09d9937f3e9d4539a530dafdbdd", [788]],
@@ -24500,7 +24516,6 @@
          ["6867f81a020cc9dd4e21fdbeff956d154774e55c8eadfe257f001e5b21afa95a", [583]],
          ["60e2e086acf5c887fe64ce0e3fdb48d8dcd1b00db7cd5d85f5747b070b535a88", [498]],
          ["a93bddf7c7ff1f8219ff6fd67809197ba6676c5b5cbb6f28e4fc091a4e5970b8", [840]],
-         ["8e334ea207ff119ec5f19af321388018f0017f0cc201fadc00aed82b11a65b11", [839]],
          ["b930b9ee9cb17e3e1f877ad13f5c51b780603e96b7342eb7151380612cdf38d9", [830]],
          ["af30e7a07889374e291d2ef1d572f55d8a862d9180ee59cb8c778f8f1f0cfd34", [829]],
          ["b227778437844d38ca958d2865e0011a8c18755cd9ac4105069e1585eaf5c42c", [822]],

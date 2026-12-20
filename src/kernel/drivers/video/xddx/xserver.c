@@ -10,6 +10,7 @@
 #include "xddx.h"
 #include "xddx_drm.h"
 #include <string.h>
+#include <limits.h>  /* strtol */
 #include "xddx_objects.h"
 #include "xddx_fb.h"
 #include "miline.h" /* DEFAULTZEROLINEBIAS, miSetZeroLineBias */
@@ -378,6 +379,35 @@ int atoi(const char *s)
     if (*s == '-' || *s == '+') negative = *s++ == '-';
     for (; *s >= '0' && *s <= '9'; s++) v = v * 10 + (*s - '0');
     return negative ? -v : v;
+}
+/* <stdlib.h> strtol, ISO C 7.20.1.4 in the "C" locale: optional white space
+ * and sign; base 0 takes 0x/0X as 16 and a leading 0 as 8; the value is
+ * clamped to LONG_MIN/LONG_MAX on overflow (errno is not this subset's);
+ * *end names the first unparsed character, or s when no digit was read.
+ * fx-intelops round 5: dri.c drmSIGIOHandler. */
+long strtol(const char *s, char **end, int base)
+{
+    const char *p = s;
+    unsigned long v = 0, limit;
+    int negative = 0, any = 0, overflow = 0;
+    while (*p == ' ' || (*p >= '\t' && *p <= '\r')) p++;
+    if (*p == '-' || *p == '+') negative = *p++ == '-';
+    if ((base == 0 || base == 16) && p[0] == '0' && (p[1] == 'x' || p[1] == 'X') &&
+        ((p[2] >= '0' && p[2] <= '9') || ((p[2] | 0x20) >= 'a' && (p[2] | 0x20) <= 'f'))) {
+        p += 2; base = 16;
+    } else if (base == 0) base = *p == '0' ? 8 : 10;
+    if (base < 2 || base > 36) { if (end) *end = (char *)s; return 0; }
+    limit = negative ? (unsigned long)LONG_MAX + 1ul : (unsigned long)LONG_MAX;
+    for (;; p++) {
+        int d = *p >= '0' && *p <= '9' ? *p - '0' : (*p | 0x20) >= 'a' && (*p | 0x20) <= 'z' ? (*p | 0x20) - 'a' + 10 : 99;
+        if (d >= base) break;
+        any = 1;
+        if (overflow || v > (limit - (unsigned long)d) / (unsigned long)base) { overflow = 1; continue; }
+        v = v * (unsigned long)base + (unsigned long)d;
+    }
+    if (end) *end = (char *)(any ? p : s);
+    if (overflow) return negative ? LONG_MIN : LONG_MAX;
+    return negative ? (long)(0ul - v) : (long)v;
 }
 /* <sys/time.h> gettimeofday over the platform's microsecond clock. */
 int gettimeofday(struct timeval *tv, void *tz)
@@ -1375,6 +1405,9 @@ pointer xf86LoadSubModule(ScrnInfoPtr pScrn, const char *name)
      * (xddx_driver_vbe_ddc, fx-ddxintel); the firmware profile owns every
      * other VBE operation. */
     if (!xf86NameCmp(name, "ddc") && xddx_driver_ddc()) return (pointer)1;
+    /* The DRI1 module (xorg-server 1.7.7 hw/xfree86/dri, built in): its
+     * setup runs at every load, as LoadSubModule's (dri_ext.c). */
+    if (!xf86NameCmp(name, "dri")) return xddx_dri_module_load(NULL, NULL);
     static const char *const present[] = {"vgahw", "fb", "xaa", "exa", "ramdac", "shadowfb", "i2c"};
     for (unsigned i = 0; i < sizeof(present) / sizeof(*present); i++)
         if (!xf86NameCmp(name, present[i])) return (pointer)1;
@@ -2028,6 +2061,45 @@ void xddx_extensions_close(void)
     P->extensions_closing = false;
 }
 unsigned short StandardMinorOpcode(ClientPtr client) { return ((xReq *)client->requestBuffer)->data; }
+/* hw/xfree86/loader/loadext.c 1.7.7 NewExtensionModule and LoadExtension
+ * (47-94): a module's ExtensionModule is copied into the server's list
+ * and its setupFunc runs at once; mi/miinitext.c InitExtensions 560-567
+ * calls each listed initFunc whose disable flag is clear, once per server
+ * generation, after InitOutput has initialised the screens (dix/main.c
+ * 204-208; xddx_init_extensions, server.c after ScreenInit). The list
+ * lives as long as the loaded modules, beyond any generation, so it is
+ * static storage, not the generation's allocator (whose blocks a
+ * generation end frees); a full list is NewExtensionModule's failed
+ * xrealloc, after which LoadExtension returns without the entry. The
+ * built-in modules that call it: dri (drimodule.c driSetup). */
+#define XDDX_EXTENSION_MODULES 8
+static ExtensionModule extension_modules[XDDX_EXTENSION_MODULES + 1];
+static unsigned extension_module_count;
+void LoadExtension(ExtensionModule *e, Bool builtin)
+{
+    (void)builtin;
+    if (!e || !e->name || extension_module_count >= XDDX_EXTENSION_MODULES) return;
+    ExtensionModule *n = &extension_modules[extension_module_count++];
+    n->name = e->name;
+    n->initFunc = e->initFunc;
+    n->disablePtr = e->disablePtr;
+    n->setupFunc = e->setupFunc;
+    n->initDependencies = e->initDependencies;
+    if (e->setupFunc) e->setupFunc();
+}
+void xddx_init_extensions(void)
+{
+    for (unsigned i = 0; i < extension_module_count; i++) {
+        ExtensionModule *ext = &extension_modules[i];
+        if (ext->initFunc && (!ext->disablePtr || !*ext->disablePtr)) ext->initFunc();
+        /* The native frontend dispatches what an audited provider enables
+         * (xddx_extension_enable): the listed modules are the server's
+         * built-in ones, whose protocol units are compiled whole (dri:
+         * xf86dri.c, dri_ext.c). An initFunc that registered nothing (DRI
+         * without a DRI screen in this generation) enables nothing. */
+        if (CheckExtension(ext->name)) xddx_extension_enable(ext->name);
+    }
+}
 Bool xddx_extension_enable(const char *name)
 {
     if (!P || !name || xddx_extensions_busy()) return FALSE;
@@ -2591,7 +2663,7 @@ pointer LoadSubModule(pointer mod, const char *name, const char **paths, const c
     pointer options, const XF86ModReqInfo *req, int *major, int *minor)
 {
     if (!xf86NameCmp(name, "exa") && (!req || req->majorversion == 2)) return (pointer)1;
-    if (!xf86NameCmp(name, "dri") && xddx_drm_available()) return (pointer)1;
+    if (!xf86NameCmp(name, "dri")) return xddx_dri_module_load(major, minor);
     if (major) *major = 1; if (minor) *minor = 0; return NULL;
 }
 void LoaderErrorMsg(const char *name, const char *sub, int major, int minor) {}

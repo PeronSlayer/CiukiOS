@@ -31,7 +31,11 @@ BOUNDARY = {'cm_create', 'cm_destroy', 'cm_make_current', 'cm_swap', 'cm_finish'
             'cm_get_cost', 'cm_share', 'cm_error', 'cm_platform_initialize', 'cm_platform_shutdown',
             # fx-cxwglswap's swap-control boundary (sdk/mesa/ciuki_mesa.h), as
             # tests/host/test_gallium_core.py lists it (round-7 merge).
-            'cm_swap_control', 'cm_set_swap_interval', 'cm_wait_swap'}
+            'cm_swap_control', 'cm_set_swap_interval', 'cm_wait_swap',
+            # fx-intelops round 5 (lead decision R5.5-1): the frontend's
+            # optional cm_flipped, so opengl32 sends no dispatcher PRESENT
+            # after a hardware family's swap (sdk/gallium/frontend.c).
+            'cm_flipped'}
 FAMILY_LIBRARIES = ('libnouveau', 'libnouveauwinsys', 'libgalliumvl_stub')
 # fx-gpuplat round 2: the module also exports the device adapter of
 # sdk/mesa/device.h (tests/host/test_gallium_core.py, the same rule).

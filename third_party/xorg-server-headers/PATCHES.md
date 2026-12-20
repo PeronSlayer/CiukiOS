@@ -750,8 +750,13 @@ once; CRTC, regions, DDC, EXA and pixmap implementations are not duplicated.
 | T6 | `fi1236.c` | Clear afc_timer_installed if scheduling the AFC callback fails. |
 | T7 | `msp3430.c` | Initialize the two-byte read buffer, so a NACK cannot feed uninitialized data into chip classification. |
 | T8 | `tda9885.c` | Return on a failed status transfer, preserving the previous decoded status. |
-| L1 | dri.c | Leave native info-record X tree wrapper defaults unset while the full DRI context/drawable/GLX provider is absent. |
+| L1 | dri.c | Retired in fx-intelops round 5: `dri.c` is compiled whole, so `DRICreateInfoRec` installs upstream's wrapped-function defaults (`DRIDoWakeupHandler` ... `DRIAdjustFrame`) again. |
 | L2 | dri.c | Make owned info-record destruction accept NULL for repeated refusal cleanup. |
+| L3 | dri.c | fx-intelops round 5: `drmSIGIOHandler`'s `count` is `long` (the freestanding server has no `ssize_t`). |
+| L4 | dri.c | fx-intelops round 5: `drmSIGIOHandler` reads its libdrm descriptor through `xddx_drm_read` (`xddx/drm.c`: the DRM file's read, Linux `drm_read`); the server has no other descriptors. The handler runs only from SIGIO, which this platform does not deliver (`xddx/dri.c` keeps `sigiostubs.c`'s answers). |
+| L5 | dri.c | fx-intelops round 5: `drmSIGIOHandler`'s `DRM_IOCTL_NEW_CTX` goes through libdrm's `drmIoctl` on the same descriptor (ioctl(2) with libdrm's EINTR/EAGAIN restart). |
+| L6 | drimodule.c | fx-intelops round 5: `drmServerInfo DRIDRMServerInfo;` becomes `extern`. `dri.c` carries the same tentative definition; upstream links both into one `libdri.so` with the `-fcommon` of its compilers, while the kernel build uses `-fno-common`. The object is `dri.c`'s. |
+| L7 | dri.c | fx-intelops round 5: `DRIAdjustFrame` calls the shared ScreenRec's `SetCursorPosition(pScreen, x, y, generateEvent)` (`xddx_dix.h`, the type the historical 2003 DRI server calls), without 1.7.7's leading pointer device. The call is in the fullscreen branch, which 1.7.7 never enters: nothing sets `pDRIPriv->fullscreen` since `XF86DRIOpenFullScreen` was removed. |
 
 The shared CRTC multiplexer now uses the checked pinned cursor selection
 once, replacing its former mono-only callbacks (H1-H7). Cursor and CursorBits

@@ -5,6 +5,7 @@
 #include "xddx_objects.h"
 #include "resource.h"
 #include "xddx_legacy.h"
+#include "xddx_events.h"   /* serverClient */
 
 #define NATIVE_TYPES 64u
 #define NATIVE_RESOURCES 4096u
@@ -180,6 +181,27 @@ pointer LookupIDByType(XID id, RESTYPE type)
     if (!db || !valid_id(id) || !db->clients[CLIENT_ID(id)].live) return NULL;
     for (struct resource_entry *r = db->head; r; r = r->next)
         if (r->id == id && r->type == type && !r->pending) return r->value;
+    return NULL;
+}
+/* dix/resource.c 1.7.7 697-724 LookupClientResourceComplex: the first of
+ * the client's resources (serverClient when NULL) of the type, or of any
+ * type for RT_NONE, that func accepts. The next entry is taken before func
+ * runs: hw/xfree86/dri/dri.c DRIDestroyDrawableCB frees the matched
+ * resource from inside it ("workaround func freeing the type as DRI1
+ * does"). A creation's pending ticket is not a resource yet. fx-intelops
+ * round 5. */
+pointer LookupClientResourceComplex(ClientPtr client, RESTYPE type, FindComplexResType func, pointer cdata)
+{
+    struct xddx_resource_db *db = database(FALSE);
+    if (!client) client = serverClient;
+    if (!db || !client || !func || client->index < 0 || client->index >= (int)NATIVE_CLIENTS) return NULL;
+    struct resource_entry *next;
+    for (struct resource_entry *r = db->head; r; r = next) {
+        next = r->next;
+        if (r->pending || CLIENT_ID(r->id) != (unsigned)client->index || (type && r->type != type)) continue;
+        pointer value = r->value;
+        if (func(value, r->id, cdata)) return value;
+    }
     return NULL;
 }
 /* dix/resource.c 1.7.7 857-885 dixLookupResourceByType over the native

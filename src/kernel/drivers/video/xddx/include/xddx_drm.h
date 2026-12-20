@@ -46,6 +46,15 @@ int xddx_drm_fini(struct xddx *);
 void *xddx_mmap(void *, size_t, int, int, int, int64_t);
 int xddx_munmap(void *, size_t);
 long xddx_drm_read(int, void *, size_t);
+/* fx-intelops round 5: libdrm 2.4.110 drmGetKeyFromFd's answer (the
+ * descriptor's st_rdev): the server's one DRM device, 0 for a closed or
+ * unknown descriptor (fstat fails, st_rdev stays 0). */
+unsigned long xddx_drm_key(int fd);
+/* A KMS DDX's DRM master without the DRI1 lock SAREA (drm.c; the DRI1
+ * DRIOpenDRMMaster and DRIMasterFD are dri.c's, xorg-server 1.7.7). */
+struct _ScrnInfoRec;
+int xddx_kms_open_master(struct _ScrnInfoRec *scrn, unsigned long sarea, const char *busid, const char *name);
+int xddx_kms_master_fd(struct _ScrnInfoRec *scrn);
 /* A BO library's mapping of a GEM_MMAP offset, released by its record.
  * Plain munmap cannot select these views by a possibly shared address. */
 void *xddx_drm_map_view(int fd, int64_t offset, size_t bytes, void **view);

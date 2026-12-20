@@ -22,11 +22,18 @@ struct wgl_uxa_env {
     uint32_t token, generation;         /* the display lease the full-screen client holds */
     unsigned lease_width, lease_height, bpp;
     const char *family;                 /* the label of the PASS lines */
+    /* fx-intelops round 5 (gen3): the 32-bit host build of the Gallium
+     * module (sdk/gallium/build.py build_host_i686, family i915) that
+     * opengl32's module selection loads for ciukigl-i915.dll; NULL on gen2
+     * (the classic module serves family 15). */
+    const char *gallium_module;
     /* The kernel half's oracle: the pixel the display planes scan out at
      * (x, y) of the front (through the fenced aperture). */
     uint32_t (*front_pixel)(unsigned x, unsigned y);
     /* Results for the kernel half's summary. */
     unsigned presents, window_frames, single_presents, maps, unmaps, aperture_pages;
+    unsigned module_loads;              /* dlopen()s of the Gallium module */
+    char module[32];                    /* gl_module_name() of the client's contexts */
 };
 
 /* The Win32 process: full-screen frames, the share group, the windowed

@@ -92,6 +92,35 @@ int drmOpen(const char *name, const char *busid)
     return e ? fail(e) : f->fd;
 }
 /* The provider's release of a file and its record. */
+/* fx-intelops round 5: libdrm 2.4.110 keys a descriptor's context-tag
+ * entry by the device it names (drmGetKeyFromFd: fstat's st_rdev). Every
+ * descriptor of this server names its one DRM device, character major 226
+ * minor 0 (Linux drm_core_init/drm_minor_alloc: /dev/dri/card0). */
+unsigned long xddx_drm_key(int fd)
+{
+    return lookup(fd) ? (226ul << 8) : 0ul;
+}
+/* libdrm 2.4.110 drmClose 1688-1700: the context-tag entry of the device
+ * the descriptor names goes with it (it is keyed by the device, so every
+ * descriptor of the device shares it, as upstream). */
+static void drop_tag_entry(int fd)
+{
+    void *table = xddx_current ? xddx_current->drm_hash_table : NULL, *value;
+    unsigned long key = xddx_drm_key(fd);
+    if (!table || drmHashLookup(table, key, &value)) return;
+    drmHashEntry *entry = value;
+    if (entry->tagTable) drmHashDestroy(entry->tagTable);
+    drmHashDelete(table, key);
+    drmFree(entry);
+}
+/* libdrm 2.4.110 drmAvailable 925-946: whether DRM minor 0 opens and
+ * answers DRM_IOCTL_VERSION. The server's provider is its DRM device: it
+ * is available when the provider is bound with its file operations (the
+ * open/close/ioctl/map/read set a libdrm descriptor needs). */
+int drmAvailable(void)
+{
+    return xddx_drm_available();
+}
 static int release_file(struct xddx_drm_file *f)
 {
     struct xddx *p = xddx_current;
@@ -111,6 +140,7 @@ int drmClose(int fd)
 {
     struct xddx_drm_file *f = lookup(fd);
     if (!f) return fail(9);
+    drop_tag_entry(fd);
     if (f->maps) { f->closed = 1; return 0; }
     int e = release_file(f);
     return e ? fail(e) : 0;
@@ -270,7 +300,17 @@ int drmCheckModesettingSupported(const char *busid)
     if (drmClose(fd) && !e) e = -*xddx_errno_location();
     return e;
 }
-Bool DRIOpenDRMMaster(ScrnInfoPtr scrn, unsigned long sarea, const char *busid, const char *name)
+/* The KMS DDX's master: what xorg-server 1.7.7 dri.c DRIOpenDRMMaster does
+ * (drmOpen by name and bus id, then the interface version that makes the
+ * file the device's master) without its lock SAREA. That SAREA is a
+ * DRM_IOCTL_ADD_MAP of _DRM_SHM/_DRM_CONTAINS_LOCK, which Linux 6.1 serves
+ * only with CONFIG_DRM_LEGACY and a DRIVER_LEGACY or
+ * DRIVER_KMS_LEGACY_CONTEXT driver (drm_ioctl.c DRM_LEGACY_IOCTL_DEF,
+ * nouveau_drm.c CONFIG_NOUVEAU_LEGACY_CTX_SUPPORT); the linuxdrm layer
+ * builds neither (linuxdrm/device.c). DRIOpenDRMMaster itself is the whole
+ * 1.7.7 one (gen/dri.c.inc, the DRI1 screens); xf86-video-nouveau 1.0.1,
+ * the one KMS DDX calling it, is routed here (its ciuki/native_driver.c). */
+Bool xddx_kms_open_master(ScrnInfoPtr scrn, unsigned long sarea, const char *busid, const char *name)
 {
     (void)sarea;
     struct xddx_screen *s = xddx_screen(scrn);
@@ -281,7 +321,7 @@ Bool DRIOpenDRMMaster(ScrnInfoPtr scrn, unsigned long sarea, const char *busid, 
     s->drm_master_fd = fd;
     return TRUE;
 }
-int DRIMasterFD(ScrnInfoPtr scrn)
+int xddx_kms_master_fd(ScrnInfoPtr scrn)
 { struct xddx_screen *s = xddx_screen(scrn); return s && lookup(s->drm_master_fd) ? s->drm_master_fd : -1; }
 
 static struct xddx_drm_map *map(int fd, int64_t offset, size_t bytes)
@@ -408,5 +448,20 @@ int xddx_drm_fini(struct xddx *p)
         int e = release_file(p->drm_files);
         if (e) return e < 0 ? e : -e;
     }
+    /* fx-intelops round 5: libdrm's per-process table (drmHashTable) of
+     * this server: every device entry and its tag table, then the table. */
+    if (p->drm_hash_table) {
+        unsigned long key;
+        void *value;
+        while (drmHashFirst(p->drm_hash_table, &key, &value) == 1) {   /* 1: an entry */
+            drmHashEntry *entry = value;
+            if (entry->tagTable) drmHashDestroy(entry->tagTable);
+            drmHashDelete(p->drm_hash_table, key);
+            drmFree(entry);
+        }
+        drmHashDestroy(p->drm_hash_table);
+        p->drm_hash_table = NULL;
+    }
+    p->drm_server_info = NULL;
     return 0;
 }

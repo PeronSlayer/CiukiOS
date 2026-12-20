@@ -309,6 +309,11 @@ struct xddx {
     int libc_errno; /* serialized native libdrm failures, never host errno */
     struct xddx_drm_file *drm_files;
     struct xddx_drm_map *drm_maps;
+    /* fx-intelops round 5: libdrm 2.4.110 xf86drm.c's process state, per
+     * server: drmHashTable (the context-tag entries, drmGetEntry) and
+     * drm_server_info (drmSetServerInfo, from the DRI module's driSetup). */
+    void *drm_hash_table;
+    const void *drm_server_info;
     OsTimerPtr timers;
     struct xddx_native_cursor *crtc_cursors;
     struct xddx_randr *randr_screens;
@@ -501,6 +506,12 @@ void xddx_subsystem(struct xddx *, uint16_t subvendor, uint16_t subdevice);
  * registered extension's CloseDown, most recent first, then its record
  * (fx-svga round 2). */
 void xddx_extensions_close(void);
+/* mi/miinitext.c InitExtensions for the loaded extension modules (xserver.c
+ * LoadExtension), once per generation after the screens are initialised. */
+void xddx_init_extensions(void);
+/* The built-in dri module's load (dri_ext.c): driModuleData.setup, or NULL
+ * with *errmaj LDR_NOENT when the server has no DRM provider. */
+void *xddx_dri_module_load(int *errmaj, int *errmin);
 /* The cursor record of xddx_cursor_use: shown to the driver's UseHWCursor
  * (0, or -1: declined), and released when its screen closes. */
 int xddx_cursor_decide(struct xddx_screen *, unsigned hot_x, unsigned hot_y);

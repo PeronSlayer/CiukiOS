@@ -616,6 +616,41 @@ The software family's `present` is the drisw path:
 display plane (`framebuffer + front`, `color_pitch`, XRGB8888 or RGB565,
 bounds-checked against `framebuffer_bytes`).
 
+**`cm_flipped` (fx-intelops round 5, 2026-12-20; a frontend change for the
+lead to adopt, see the round-5 report).** The frontend exports the optional
+`cm_flipped` (`sdk/gallium/frontend.c`): 1 for a hardware family's context
+on a display that is not a read-only capability display, 0 for softpipe and
+capability contexts. A hardware family's swap and front flush already
+showed the frame through its own `present` (the device's present of a BO,
+4.8; the owner's `present_bo`), so `gl_mesa_present` (opengl32 `mesa.c`)
+sends no dispatcher PRESENT after it, as for a classic family that page-flips
+(`docs/design/mesa-drm-port.md` L.10.5). Before, every Gallium family's
+full-screen swap was followed by that PRESENT, which the Linux DRM adapter
+refuses for an owner without a `present` hook
+(`linuxdrm/adapter.c ld_present`: -EOPNOTSUPP; no Gallium owner has one:
+i915, nouveau61, radeon KMS and vmwgfx use `present_bo`), so `SwapBuffers`
+returned FALSE after a correctly shown frame and opengl32 never reported the
+lease's frame to USER (`gl_lease_presented`). Found by the gen3 WGL-on-UXA
+host test (`tests/host/test_intel_uxa.py` `test_gallium_wgl_on_uxa`). The
+export pins: `tests/host/test_gallium_profiles.py` `BOUNDARY`,
+`tests/host/test_glmodules_image.py`.
+
+**Depth formats (fx-intelops round 5).** A family's DRM QUERY/OPEN admits
+only the depth buffers its Gallium screen renders, as both upstream
+frontends advertise only supported depth formats (Mesa 21.3.9
+`src/gallium/frontends/dri/dri_screen.c` `dri_fill_in_modes` 196-218,
+`src/gallium/frontends/wgl/stw_pixelformat.c` `add_color_format_variants`
+277-296). Gallium i915 has no `Z16_UNORM` depth buffer
+(`src/gallium/drivers/i915/i915_screen.c` `depth_supported`), so the i915
+platform refuses a D16 QUERY or OPEN on gen3 (`intel2d/i915_platform.c`
+`layout`); before, the kernel admitted D16 and `visual_of` refused the
+context afterwards. Open (lead decision in the round-5 report): gdi32's
+pixel-format ranking asks the render3d caps, which no DRM-served family
+answers, and gdi32's single-buffered formats carry D16 only
+(`sdk/win32/gdi32/pixelformat.c formats[]`), so a single-buffered request
+on gen3 has no accelerated format; upstream's WGL frontend offers single-
+and double-buffered formats for every supported depth.
+
 ### 7.4 libdrm personality
 
 The Gallium module carries the one libdrm personality of
@@ -693,6 +728,21 @@ PE profile descriptors, mappings, `ioctl` binding, `poll` and errno: 13.3.4.
   sysroot additions and Mesa's non-pthread fallbacks, records every define
   the meson configure would have probed, and measures the module's size and
   memory on the baseline profile.
+- **host-i686** (fx-intelops round 5, lead decision 1, 2026-12-20): the
+  host profile's units built for i686 (`-m32 -march=pentiumpro`, no
+  SSE/SSE2/MMX, x87 maths) as one ELF32 shared object that exports only
+  `cm_*` (a version script hides `cm_drivers` and `cm_device_staging`) and
+  binds its own `cm_*` names (`-Bsymbolic`), so a 32-bit host test loads it
+  beside the classic `cm_*` of opengl32's test link
+  (`sdk/gallium/build.py build_host_i686`, `--profile host-i686`).
+  Dropped defines, each a configure probe the i686 target answers
+  differently: `HAVE_CET_H`, `HAVE_UINT128`, `USE_SSE41`,
+  `USE_X86_64_ASM`, and `MESA_EXECMEM` (lead decision D6, W^X). Families
+  omit their omitted libraries and glue as in the module profiles.
+  Purpose: gen3 OpenGL through the ILP32 X server side
+  (`tests/host/test_intel_uxa.py test_gallium_wgl_on_uxa`, opengl32's
+  module selection `dlopen`s it for `ciukigl-i915.dll`). Measured: 866
+  units, i915 family, ASan/UBSan.
 
 ## 8. Evidence
 
@@ -3895,6 +3945,21 @@ The integration uses one native server service for each upstream layer:
   even when two views share a kernel address. Plain munmap excludes BO
   views; exit releases each mapping by its record. Refused unmap/close retains
   the record; shutdown releases views, files, then the transport generation.
+  `drmClose` of a file that a mapping still holds removes the descriptor at
+  once (`lookup` no longer finds it) and releases the file at its last
+  `drmUnmap`; `xddx_drm_fini` releases what is left. This is the contract of
+  every port on the unified server (lead decision 4 of fx-intelops round 5,
+  2026-12-20), replacing the former EBUSY refusal of such a close. Linux
+  releases a file at its last reference and a mapping holds one
+  ([Linux 6.1 `mm/mmap.c`](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/mm/mmap.c?h=v6.1.100)
+  `remove_vma` → `fput`, `fs/file_table.c` `__fput`), and libdrm's
+  `drmClose` is `close(2)` on the descriptor (libdrm 2.4.110 `xf86drm.c`).
+  xf86-video-intel 2.21.15 `I830FreeScreen` closes the master descriptor
+  before `intel_bufmgr_fini` unmaps its objects (`intel_driver.c`
+  1095-1097), which the refusal broke. Pinned change:
+  `third_party/xorg-server-headers/PATCHES.md` R4-4; the shared
+  `tests/host/xddx_dri2_test.c` and `test_nouveau_ddx` check the deferred
+  release.
 - Every Linux DRM KMS console registers the same `display_kms_provider`
   through `display_kms_register`, retaining one exclusive owner in the
   display core. i915 supplies its native mode-inventory operations;

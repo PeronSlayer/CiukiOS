@@ -279,3 +279,49 @@ the transaction's aperture alias. `sdk/mesa/drivers/i810/i810.c` admits
 Deviation (recorded): the vertex bytes are copied into the granted buffer
 (the staging copy accepted by the lead) instead of the client writing the
 mapped buffer (`drmMap` of the AGP buffers, D5).
+
+## 10. Round 5: the X server's DRI1 module (fx-intelops round 5, 2026-12-20)
+
+Section 6 item 2, server half, done: xorg-server 1.7.7
+`hw/xfree86/dri/dri.c` is compiled whole in the shared server
+(`xddx/dri.c`, `gen/dri.c.inc`), with `xf86dri.c` and `drimodule.c`
+(`xddx/dri_ext.c`). The refusing `DRIScreenInit` and its stubs are gone.
+View patches: L3-L5 (`drmSIGIOHandler`'s descriptor read and NEW_CTX),
+L6 (`drimodule.c`'s tentative `DRIDRMServerInfo` becomes `extern`) and L7
+(the shared ScreenRec `SetCursorPosition` type, in a branch 1.7.7 never
+enters); `third_party/xorg-server-headers/PATCHES.md`. The libdrm calls the
+module adds (context tags over `xf86drmHash.c`/`xf86drmRandom.c`,
+`drmSetServerInfo`, `drmAvailable`) are in the legacy view
+(`third_party/libdrm-2.4.110/PATCHES.md`).
+
+Loading follows 1.7.7: `xf86LoadSubModule(scrn, "dri")` and
+`LoadSubModule(..., "dri", ...)` run `driModuleData.setup` (loadmod.c
+doLoadModule 944-1007) when the server has a DRM provider; `driSetup`
+calls `LoadExtension` (loadext.c 47-94, a static list in `xserver.c`),
+and the server runs the listed `initFunc`s after the screens' ScreenInit
+and before CreateScreenResources (dix/main.c 204-216,
+`xddx_init_extensions`). `XFree86DRIExtensionInit` registers XFree86-DRI
+only when `DRIExtensionInit` finds a DRI screen of this generation; the
+registered built-in extension is then enabled for the bounded native
+dispatch (`xddx_extension_dispatch`). `LocalClient` (os/access.c
+1120-1150) is TRUE for a client the kernel frontend registered: the server
+has no network transport.
+
+`DRIOpenDRMMaster` is 1.7.7's (it creates the lock SAREA with
+`drmAddMap(DRM_SHM, DRM_CONTAINS_LOCK)`, which the i810 module serves).
+xf86-video-nouveau 1.0.1, a KMS DDX on a DRM layer without
+`CONFIG_DRM_LEGACY`, keeps the server's KMS master open
+(`xddx_kms_open_master`; its PATCHES.md item 14).
+
+Not done: `legacy/i810/i810_dri.c` in the DDX recipe. With `HAVE_DRI1`
+the whole i810 DDX compiles with the kernel flags, but PreInit then gives
+`xf86ValidateModes` the DRI1 pitch list {512, 1024, 2048, 4096}
+(`i810_driver.c` 516-520). 1.7.7 picks the smallest member at least the
+virtual width (xf86Mode.c 1366-1372, `displayWidth` 1024 for 640 and 800
+wide modes); the native `xf86ValidateModes` (`xddx/xserver.c`) accepts
+only an exact member, so every 640/800 mode fails PreInit
+(`test_intel_ddx` model: enter -ENODEV). Cirrus, MGA, S3 ViRGE and Trident
+pass pitch lists through the same rule, so the change belongs to the
+shared server and is a lead decision (report R5 decisions). The GLX DRI
+provider and the end-to-end i810 OpenGL test (section 6 items 2 and 4
+through a live X master) follow it.

@@ -13,8 +13,8 @@
    lists the six paths and the source tree includes the vendored trees, the credits list Mesa 21.3.9;
 3. recipe (builds once into build/host/glmodules-test, cached on the inputs): each DLL imports only
    msvcrt.dll and kernel32.dll with every imported name in Wine 10.0's msvcrt export list or the reviewed
-   kernel32 list / CiukiOS's kernel32 sources, the Gallium modules export exactly the cm_* boundary and the
-   Riva 128 module the boundary plus the optional cm_flipped, stage() names the six image paths and refuses
+   kernel32 list / CiukiOS's kernel32 sources, the Gallium modules export exactly the cm_* boundary with the
+   optional cm_flipped (fx-intelops round 5) and the Riva 128 module the boundary plus cm_flipped, stage() names the six image paths and refuses
    a changed DLL.
 No guest, no image, no hardware.
 """
@@ -255,7 +255,8 @@ class Recipe(unittest.TestCase):
                 self.assertEqual([n for n in functions.get('kernel32.dll', []) if n not in kernel32], [])
                 if family not in HISTORICAL:         # the reviewed list of the Gallium PE profile
                     self.assertEqual([n for n in functions['kernel32.dll'] if n not in reviewed], [])
-                    self.assertEqual(set(entry['exports']), boundary)
+                    # fx-intelops round 5: the Gallium frontend's optional cm_flipped too
+                    self.assertEqual(set(entry['exports']), boundary | {'cm_flipped'})
                 elif family in ('i740', 'sis315'):
                     # fx-gpumerge round 4 (round 5: also the SiS 315/330 module, sis315_module.py PE_PLATFORM): the i740 module links the Gallium PE profile's platform units
                     # (sdk/mesa-historical/i740/build.py PE_PLATFORM) and the shared device, so its kernel32

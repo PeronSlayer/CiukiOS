@@ -239,3 +239,36 @@ ownership. `test_xddx_drm_legacy.py` covers original wire structures,
 two-pass list changes, every allocation ordinal, failed-release retry and
 bounded lock failure. Intel BO/server and unified DDX target gates audit
 raw `nm` definitions before localization to detect included-C collisions.
+
+## fx-intelops round 5: the X server's DRI1 module
+
+xorg-server 1.7.7 `hw/xfree86/dri/dri.c` is now compiled whole in the
+shared server (`xddx/dri.c`), with `xf86dri.c` and `drimodule.c`
+(`xddx/dri_ext.c`). They call six more `xf86drm.c` functions, added to
+the inventory: `drmSetServerInfo`, `drmGetHashTable`, `drmGetEntry`,
+`drmAddContextTag`, `drmDelContextTag`, `drmGetContextTag`. Those keep the
+X context tags in libdrm's hash table, so `xf86drmHash.c` and
+`xf86drmRandom.c` (its key scatter) are appended whole with their headers.
+`xf86drmRandom.c` and `xf86drmRandom.h` were added to this tree from the
+same archive, byte for byte (`SHA256SUMS`, `UPSTREAM.json` paths).
+
+View adaptations (`xddx/drm_legacy_generate.py`):
+
+- `drmHashTable` and `drm_server_info`, process statics in libdrm, are
+  members of the running server (`xddx_current->drm_hash_table`,
+  `->drm_server_info`), so that a server's end (`xddx_drm_fini`, which
+  destroys the table) leaves nothing to the next one.
+- `drmGetKeyFromFd` (an `fstat` of the descriptor's character device) is
+  `xddx_drm_key` (`xddx/drm.c`): the DRM major's key for a live libdrm
+  descriptor, 0 otherwise.
+- The NULL results of `drmGetEntry` (table or entry allocation failure)
+  are checked by the callers that dereference them: `drmGetEntry` itself
+  returns NULL, `drmAddContextTag` -ENOMEM, `drmDelContextTag` 1 (not
+  found), `drmGetContextTag` NULL.
+
+`xddx/drm.c` also defines `drmAvailable` (the server has a DRM provider)
+and `drmClose` releases the descriptor's hash entry and its tag table as
+libdrm's `drmClose` does (xf86drm.c 1688-1700). The `DRIOpenDRMMaster` and
+`DRIMasterFD` of the DRI1 screens are `dri.c`'s now; the KMS master open
+the nouveau DDX used is `xddx_kms_open_master` (xf86-video-nouveau
+PATCHES.md item 14).

@@ -324,76 +324,104 @@ class IntelUxaComposition(unittest.TestCase):
         the client units carry UBSan (as the WGL test), the kernel half
         ASan/UBSan; the heap, aliases and model allocations are balanced by
         the fixture's own counts (LSan off: Mesa's process lifetime state)."""
-        out, port, x_objects, owner_objects, module, library, common, link = owner_composition(
-            ('tests/host/mesa_i915_uxa_wgl_owner.c', 'tests/host/i915_aperture_host.c'))
-        mesa = runpy.run_path(str(ROOT / 'sdk/mesa/build.py'))
-        tiny = runpy.run_path(str(ROOT / 'sdk/libgl/build.py'))
-        sys.path.insert(0, str(ROOT))
-        from scripts.win32 import gdi32
-        i686 = ['-m32', '-march=pentiumpro', '-mno-sse', '-mno-sse2', '-mno-mmx', '-mfpmath=387', '-fno-builtin',
-                '-fno-jump-tables']
-        shared = ROOT / 'build/host/mesa-x86asm/wgl'      # test_mesa_i915_wgl_kernel.py's i686 libraries
-        lib = mesa['build'](shared / 'mesa', extra_flags=i686, x86_asm=True)
-        small = tiny['build_tinygl'](shared / 'tinygl', flags=tiny['host_flags'](False) + i686)
-        wgl = out / 'wgl'
-        wgl.mkdir(parents=True, exist_ok=True)
-        # The X side as one module: every definition local but the owner's imports.
-        combined, local, keep = wgl / 'x-side.o', wgl / 'x-side-local.o', wgl / 'x-side.keep'
-        run(['ld.lld', '-m', 'elf_i386', '-r', '-o', combined, *x_objects])
-        imported = set()
-        for obj in (*owner_objects, module, library):
-            imported |= names(obj, '--undefined-only')
-        defined = names(combined, '--defined-only', '--extern-only')
-        # ASan's ELF globals registration flag (___asan_globals_registered,
-        # weak and shared by every instrumented object) stays one symbol:
-        # a local copy would register and unregister the globals twice.
-        exported = sorted((defined & imported) | {n for n in defined if n.startswith(('___asan', '__asan'))})
-        keep.write_text('\n'.join(exported) + '\n')
-        run(['llvm-objcopy', f'--keep-global-symbols={keep}', combined, local])
-        flags = ['-std=gnu11', '-O1', '-g', '-D_GNU_SOURCE', '-D__user=', '-DW32_HOST_MODEL', '-DCIUKI_MESA_HOST',
-                 '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-unused-parameter',
-                 '-fsanitize=undefined', '-fno-sanitize-recover=undefined', *i686,
-                 '-I' + str(ROOT), '-I' + str(ROOT / 'src/kernel/include'), '-I' + str(ROOT / 'sdk/win32/include'),
-                 '-I' + str(ROOT / 'sdk/libgl/vendor/include'), '-I' + str(ROOT / 'sdk/mesa'),
-                 '-I' + str(ROOT / 'tests/host')]
-        units = [ROOT / 'tests/host/mesa_i915_uxa_wgl_client.c', *sorted((ROOT / 'sdk/win32/opengl32').glob('*.c')),
-                 *[ROOT / 'sdk/win32/gdi32' / n for n in gdi32.SOURCES if n not in ('compiler.c', 'compiler.S')],
-                 ROOT / 'sdk/win32/services/bytes.c', ROOT / 'tests/host/win32/gdi32/support.c',
-                 ROOT / 'tests/host/win32/no_environment.c', ROOT / 'sdk/libgl/software/renderer.c']
-        headers = max(p.stat().st_mtime for d in (ROOT / 'sdk/win32', ROOT / 'sdk/mesa', ROOT / 'tests/host',
-                                                     ROOT / 'src/kernel/include', VIDEO / 'drm')
-                      for p in d.rglob('*.h'))
+        wgl_on_uxa('uxa-wgl-gen2')
 
-        def client(job):
-            index, src = job
-            obj = wgl / 'client' / f'{index:03d}-{src.stem}.o'
-            stamp, cmd = obj.with_suffix('.cmd'), ['clang', *flags, '-c', str(src), '-o', str(obj)]
-            if not (obj.is_file() and stamp.is_file() and stamp.read_text() == repr(cmd) and
-                    obj.stat().st_mtime >= max(src.stat().st_mtime, headers)):
-                obj.parent.mkdir(parents=True, exist_ok=True)
-                r = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
-                if r.returncode:
-                    raise RuntimeError(f'compile failed: {src}\n{r.stderr[-6000:]}')
-                stamp.write_text(repr(cmd))
-            return obj
-        with ThreadPoolExecutor(2) as pool:
-            client_objects = list(pool.map(client, enumerate(units)))
-        binary = wgl / 'mesa_i915_uxa_wgl'
-        run(['clang', *link, *owner_objects, local, *client_objects, module, library, lib, small, '-pthread', '-lm',
-             '-Wl,-z,notext',
-             '-Wl,--gc-sections,--wrap=i915_port_console_retire,--wrap=i915_port_create,--wrap=linuxdrm_ciuki_register',
-             '-o', binary])
-        env = dict(os.environ, ASAN_OPTIONS='detect_leaks=0:handle_segv=0:allow_user_segv_handler=1',
-                   UBSAN_OPTIONS='print_stacktrace=1:halt_on_error=1')
-        for scenario in ('uxa-wgl-gen2',):
-            log = wgl / f'{scenario}.log'
-            with open(log, 'wb') as handle:
-                code = subprocess.run([str(binary), scenario], stdout=handle, stderr=subprocess.STDOUT, env=env,
-                                      timeout=600).returncode
-            data = log.read_bytes()[-TAIL:].decode('utf-8', 'replace')
-            self.assertEqual(code, 0, data)
-            self.assertIn(f'PASS {scenario} ', data)
-            print('\n'.join(l for l in data.strip().splitlines() if 'PASS' in l), flush=True)
+    def test_gallium_wgl_on_uxa(self):
+        """fx-intelops round 5 (lead decision 1 of round 4): the same Win32
+        GL process on the 945GM model (gen3). The kernel reports the Gallium
+        family (14) and opengl32's module selection loads ciukigl-i915.dll:
+        here its 32-bit host build (sdk/gallium/build.py build_host_i686:
+        the host profile's Mesa 21.3.9 units, the i915 pipe driver and its
+        DRM winsys, libdrm 2.4.110 libdrm_intel and the CiukiOS glue, -m32
+        for the i686 baseline, ASan/UBSan as the host Gallium tier) through
+        the module loader's test hooks (dlopen). Every swap, window frame
+        and single-buffer flush is the X server's DRI2 copy, checked on the
+        scanned-out X-tiled front; every batch is the module's verifier's."""
+        gallium = runpy.run_path(str(ROOT / 'sdk/gallium/build.py'))
+        jobs = max(1, min(2, int(os.environ.get('GALLIUM_JOBS', '2'))))
+        module = gallium['build_host_i686'](ROOT / 'build/host/gallium-i915-i686', 'i915', True, jobs)
+        wgl_on_uxa('uxa-wgl-gen3', module)
+
+
+def wgl_on_uxa(scenario, gallium_module=None):
+    """Build and run one scenario of the WGL-on-UXA composition (see
+    IntelUxaComposition.test_mesa_wgl_on_uxa); gallium_module: the host-i686
+    Gallium module the gen3 client loads."""
+    out, port, x_objects, owner_objects, module, library, common, link = owner_composition(
+        ('tests/host/mesa_i915_uxa_wgl_owner.c', 'tests/host/i915_aperture_host.c'))
+    mesa = runpy.run_path(str(ROOT / 'sdk/mesa/build.py'))
+    tiny = runpy.run_path(str(ROOT / 'sdk/libgl/build.py'))
+    sys.path.insert(0, str(ROOT))
+    from scripts.win32 import gdi32
+    i686 = ['-m32', '-march=pentiumpro', '-mno-sse', '-mno-sse2', '-mno-mmx', '-mfpmath=387', '-fno-builtin',
+            '-fno-jump-tables']
+    shared = ROOT / 'build/host/mesa-x86asm/wgl'      # test_mesa_i915_wgl_kernel.py's i686 libraries
+    lib = mesa['build'](shared / 'mesa', extra_flags=i686, x86_asm=True)
+    small = tiny['build_tinygl'](shared / 'tinygl', flags=tiny['host_flags'](False) + i686)
+    wgl = out / 'wgl'
+    wgl.mkdir(parents=True, exist_ok=True)
+    # The X side as one module: every definition local but the owner's imports.
+    combined, local, keep = wgl / 'x-side.o', wgl / 'x-side-local.o', wgl / 'x-side.keep'
+    run(['ld.lld', '-m', 'elf_i386', '-r', '-o', combined, *x_objects])
+    imported = set()
+    for obj in (*owner_objects, module, library):
+        imported |= names(obj, '--undefined-only')
+    defined = names(combined, '--defined-only', '--extern-only')
+    # ASan's ELF globals registration flag (___asan_globals_registered,
+    # weak and shared by every instrumented object) stays one symbol:
+    # a local copy would register and unregister the globals twice.
+    exported = sorted((defined & imported) | {n for n in defined if n.startswith(('___asan', '__asan'))})
+    keep.write_text('\n'.join(exported) + '\n')
+    run(['llvm-objcopy', f'--keep-global-symbols={keep}', combined, local])
+    flags = ['-std=gnu11', '-O1', '-g', '-D_GNU_SOURCE', '-D__user=', '-DW32_HOST_MODEL', '-DCIUKI_MESA_HOST',
+             '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-unused-parameter',
+             '-fsanitize=undefined', '-fno-sanitize-recover=undefined', *i686,
+             '-I' + str(ROOT), '-I' + str(ROOT / 'src/kernel/include'), '-I' + str(ROOT / 'sdk/win32/include'),
+             '-I' + str(ROOT / 'sdk/libgl/vendor/include'), '-I' + str(ROOT / 'sdk/mesa'),
+             '-I' + str(ROOT / 'tests/host')]
+    units = [ROOT / 'tests/host/mesa_i915_uxa_wgl_client.c', *sorted((ROOT / 'sdk/win32/opengl32').glob('*.c')),
+             *[ROOT / 'sdk/win32/gdi32' / n for n in gdi32.SOURCES if n not in ('compiler.c', 'compiler.S')],
+             ROOT / 'sdk/win32/services/bytes.c', ROOT / 'tests/host/win32/gdi32/support.c',
+             ROOT / 'tests/host/win32/no_environment.c', ROOT / 'sdk/libgl/software/renderer.c']
+    headers = max(p.stat().st_mtime for d in (ROOT / 'sdk/win32', ROOT / 'sdk/mesa', ROOT / 'tests/host',
+                                                 ROOT / 'src/kernel/include', VIDEO / 'drm')
+                  for p in d.rglob('*.h'))
+
+    def client(job):
+        index, src = job
+        obj = wgl / 'client' / f'{index:03d}-{src.stem}.o'
+        stamp, cmd = obj.with_suffix('.cmd'), ['clang', *flags, '-c', str(src), '-o', str(obj)]
+        if not (obj.is_file() and stamp.is_file() and stamp.read_text() == repr(cmd) and
+                obj.stat().st_mtime >= max(src.stat().st_mtime, headers)):
+            obj.parent.mkdir(parents=True, exist_ok=True)
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
+            if r.returncode:
+                raise RuntimeError(f'compile failed: {src}\n{r.stderr[-6000:]}')
+            stamp.write_text(repr(cmd))
+        return obj
+    with ThreadPoolExecutor(2) as pool:
+        client_objects = list(pool.map(client, enumerate(units)))
+    binary = wgl / 'mesa_i915_uxa_wgl'
+    run(['clang', *link, *owner_objects, local, *client_objects, module, library, lib, small, '-pthread', '-lm',
+         '-ldl', '-Wl,-z,notext',
+         '-Wl,--gc-sections,--wrap=i915_port_console_retire,--wrap=i915_port_create,--wrap=linuxdrm_ciuki_register',
+         '-o', binary])
+    env = dict(os.environ, ASAN_OPTIONS='detect_leaks=0:handle_segv=0:allow_user_segv_handler=1',
+               UBSAN_OPTIONS='print_stacktrace=1:halt_on_error=1')
+    for key in ('GALLIUM_DRIVER', 'I915_NO_HW', 'I915_NO_TILING', 'I915_DUMP_CMD', 'I915_LOSE_CONTEXT',
+                'GALLIUM_I915_DUMP', 'GALLIUM_I915_RAW', 'INTEL_DEBUG', 'I915_UXA_GALLIUM'):
+        env.pop(key, None)
+    if gallium_module:
+        env['I915_UXA_GALLIUM'] = str(gallium_module)
+    log = wgl / f'{scenario}.log'
+    with open(log, 'wb') as handle:
+        code = subprocess.run([str(binary), scenario], stdout=handle, stderr=subprocess.STDOUT, env=env,
+                              timeout=600).returncode
+    data = log.read_bytes()[-TAIL:].decode('utf-8', 'replace')
+    if code or f'PASS {scenario} ' not in data:
+        raise AssertionError(f'{scenario}: exit {code}\n{data}')
+    print('\n'.join(l for l in data.strip().splitlines() if 'PASS' in l), flush=True)
+
 
 if __name__ == '__main__':
     unittest.main()
