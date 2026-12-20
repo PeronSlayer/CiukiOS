@@ -104,6 +104,8 @@ again:
     if(ret>0 && !msg.hwnd && msg.message==W16UI_WAKE_MESSAGE && msg.wParam==W16UI_WAKE_PARAM && !msg.lParam) {
         if(peek && !(flags&1))PeekMessageA(&msg,0,W16UI_WAKE_MESSAGE,W16UI_WAKE_MESSAGE,1);
         if(c->ops.poll && !c->ops.poll(c->opaque))return 0;
+        /* fx-win16beta round 2: the wake of a task that must end (TOOLHELP TerminateApp) or escape returns to the host */
+        if(c->ops.escaping && c->ops.escaping(c->opaque))return w16ui_fail(c,50,"win16-callback-escaped");
         goto again;
     }
     if (ret < 0) return w16ui_fail(c,GetLastError(),"win16-getmessage-backend");

@@ -513,7 +513,7 @@ uint32_t w32_process_call(struct proc_thread *t,
                  : err == -EACCES || err == -EPERM || err == -EROFS ? 5
                  : err == -ENOMEM                                   ? 8
                  : err == -ENOEXEC                                  ? 193
-                 : err == -ENOTSUP                                  ? 50 /* f5-19b: win16-member-launch */
+                 : err == -ENOTSUP                                  ? 50
                  : err == -EFAULT                                   ? 998
                  : err == -EINTR                                    ? 995
                  : err == -EIO                                      ? 1117

@@ -8222,9 +8222,17 @@ void desk_w32_fault_dialog(struct desktop *d,const struct ciuki_w32_fault *f)
     case W32_REFUSE_MISSING_DLL:snprintf(text,sizeof(text),_("The dynamic link library %.63s could not be found in the specified path."),f->module);break;
     case W32_REFUSE_EXPORT:snprintf(text,sizeof(text),_("The %.63s file is linked to missing export %.63s."),f->exe,f->module);break;
     case W32_REFUSE_SERVER:snprintf(text,sizeof(text),"%s",_("The Windows program server is not available. Please try again."));break;
-    /* fx-autorun: a 16-bit Windows (NE) program other than an InstallShield 5
-     * setup stub; Windows 98 runs these in its Win16 subsystem. */
-    case W32_REFUSE_WIN16:snprintf(text,sizeof(text),_("%.63s is a 16-bit Windows program. It needs 16-bit Windows support, which this version of CiukiOS does not include."),f->exe);break;
+    /* fx-win16beta: the kernel refuses a 16-bit Windows (NE) program only when
+     * its Win16 group cannot be created: error 8 when the group table or the
+     * 16-bit arena is exhausted (Windows 98's "not enough memory" wording),
+     * 193 when the image's Win16 host (win16host.exe) is
+     * missing from the installation, 31 (review r1 F8) for any other
+     * failure to create the group. */
+    case W32_REFUSE_WIN16:
+        if(f->offset==8)snprintf(text,sizeof(text),_("There is not enough memory to run %.63s. Quit one or more programs, and then try again."),f->exe);
+        else if(f->offset==31)snprintf(text,sizeof(text),_("%.63s cannot be started: its 16-bit Windows environment could not be created."),f->exe);
+        else snprintf(text,sizeof(text),_("%.63s is a 16-bit Windows program, but the CiukiOS 16-bit Windows support files are missing. Run CiukiOS Setup again to repair the installation."),f->exe);
+        break;
     default:snprintf(text,sizeof(text),_("%.63s is not a valid Win32 application."),f->exe);break;
     }
     desk_shell_notice_dialog(d,_("Error Starting Program"),text,DU_DLG_ICON_ERROR,3,f->pid,0,NULL);

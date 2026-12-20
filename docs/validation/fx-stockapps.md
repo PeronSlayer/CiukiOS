@@ -125,6 +125,13 @@ Implementation details and regression coverage:
   if checkbox state is changed programmatically. Preview also skips the
   persistent scan log. The worker regression
   asserts that FIX/FREE_LOST/NO_COPY never reach the scan in preview mode.
+- Extended by fx-win16beta round 3 (2026-12-20,
+  [fx-win16beta](fx-win16beta.md)): SCANDSKW now takes the Resource Kit's
+  whole syntax `scandskw [drive:] [/A] [/N] [/P]` (several drives including
+  A:/B:, `/A`/`/All` for the fixed disks, `/N`/`/NonInteractive`, and
+  Windows 98 SE SCANDSKW's `/SILENT`), waits for ScanDisk and exits with its
+  Table 10.7 code; invalid switches exit FFh and a launch failure FAh/FBh/FFh
+  instead of a Win32 error.
 
 The Explorer interpretation was also checked against
 [Wine 10.0 explorer](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/programs/explorer/explorer.c).

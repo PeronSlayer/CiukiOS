@@ -15,6 +15,7 @@ uint32_t w16ui_runtime_invoke(struct w16ui *c,const struct w16_export *runtime,
        runtime->convention!=(entry->module[0]=='U' && entry->ordinal==420?W16_CC_CDECL:W16_CC_PASCAL))
         return w16ui_fail(c,50,"win16-runtime-export-signature"),50;
     if(c->multimedia && !w16ui_multimedia_poll(c))return c->error?c->error:50;
+    if(w16ui_comm_poll_hook && !w16ui_comm_poll_hook(c))return c->error?c->error:50;   /* fx-win16beta: comm16.c event words */
     if(c->retained_dialogs && !w16ui_modeless_collect(c))return c->error?c->error:50;
     return w16ui_export_call(c,entry,arguments,result)?0:c->error?c->error:50;
 }

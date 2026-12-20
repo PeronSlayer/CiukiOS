@@ -688,8 +688,18 @@ msgstr "Il server dei programmi Windows non è disponibile. Riprovare."
 
 #: apps/desktop/client.c
 #, c-format
-msgid "%.63s is a 16-bit Windows program. It needs 16-bit Windows support, which this version of CiukiOS does not include."
-msgstr "%.63s è un programma Windows a 16 bit. Richiede il supporto per Windows a 16 bit, che questa versione di CiukiOS non include."
+msgid "%.63s is a 16-bit Windows program, but the CiukiOS 16-bit Windows support files are missing. Run CiukiOS Setup again to repair the installation."
+msgstr "%.63s è un programma Windows a 16 bit, ma i file di supporto per Windows a 16 bit di CiukiOS sono mancanti. Eseguire di nuovo l'installazione di CiukiOS per ripristinarla."
+
+#: apps/desktop/client.c
+#, c-format
+msgid "There is not enough memory to run %.63s. Quit one or more programs, and then try again."
+msgstr "Memoria insufficiente per eseguire %.63s. Chiudere uno o più programmi e riprovare."
+
+#: apps/desktop/client.c
+#, c-format
+msgid "%.63s cannot be started: its 16-bit Windows environment could not be created."
+msgstr "Impossibile avviare %.63s: non è stato possibile creare il relativo ambiente Windows a 16 bit."
 
 #: apps/desktop/client.c
 #, c-format

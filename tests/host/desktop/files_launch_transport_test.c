@@ -56,6 +56,12 @@ void files_desktop_icons_changed(struct files_app *a) { (void)a; assert(!"no set
 int files_presentation_argument(const char *arg) { return !strcmp(arg,"--open") ? 1 : !strcmp(arg,"--explore") ? 2 : 0; }
 int fm_disk_tool_parse(const char *arg,int *tool,int *drive)
 { (void)arg;(void)tool;(void)drive;assert(!"no disk tool in this fixture");return 2; }
+/* fx-win16beta round 3: transfer.c's --format= parser is not linked; this fixture sends only "--format=A:" (its
+ * grammar is covered by tests/host/win32/stockapps_parsers_test.c). files_disk_busy is the disk worker's state. */
+int fm_format_parse(const char *arg,int *drive,unsigned *options)
+{ assert(!strcmp(arg,"--format=A:")); *drive=0; *options=0; return 0; }
+static int disk_busy;
+int files_disk_busy(const struct files_app *a) { (void)a; return disk_busy; }
 void fm_drag_free(char **paths,char *types,unsigned count)
 { for(unsigned k=0;k<count;k++)free(paths[k]);free(paths);free(types); }
 uint64_t du_now(void) { return 1000000000ull; }
@@ -115,7 +121,21 @@ static void properties_requests(void)
         assert(property_window_idle(m) && window_closes==closed+1);m->app.show_bin_properties=0;
         receive_folder(&sheets[k],1,0); /* even a misrouted sheet never turns into a plain folder */
     }
-    files_request_init(r); assert(!files_window_properties(m,r) && !m->app.property_standalone && !property_window_idle(m));
+    /* fx-win16beta round 3: the Format dialog alone (SHELL.400) is a detached window that stays while its open is
+     * pending, its worker runs or a dialog is up, and closes after the last one */
+    files_request_init(r); char *format[]={"files","--format=A:",NULL};
+    assert(!files_parse(r,2,format,0) && !files_request_plain(r) && r->format_drive==0);
+    unsigned before=flags_calls; assert(!files_window_properties(m,r));
+    assert(m->app.format_standalone && !m->app.property_standalone && m->ui.dialog_only && flags_calls==before+1 && last_flags==DU_WINDOW_DETACHED);
+    unsigned closed=window_closes;
+    m->app.format_request=1; assert(property_window_idle(m) && window_closes==closed); m->app.format_request=0;
+    m->app.disk_pending=2; assert(property_window_idle(m) && window_closes==closed); m->app.disk_pending=0;
+    disk_busy=1; assert(property_window_idle(m) && window_closes==closed); disk_busy=0;
+    m->ui.dialog.kind=DU_DLG_MESSAGE; m->ui.dialog.id=219; assert(property_window_idle(m) && window_closes==closed); m->ui.dialog.kind=0;
+    assert(property_window_idle(m) && window_closes==closed+1);
+    receive_folder((const char *const *)&format[1],1,0);   /* never a plain folder of the resident Files either */
+    files_request_init(r); assert(!files_window_properties(m,r) && !m->app.property_standalone && !m->app.format_standalone &&
+        !m->ui.dialog_only && !property_window_idle(m));
     receive_folder(NULL,0,1); assert(!started_path[0] && !selected_path[0]);
     const char *open[]={"--open","/Documents/My Folder"};receive_folder(open,2,1);
     assert(!strcmp(started_path,open[1]) && started_presentation==1);
@@ -129,7 +149,7 @@ static void properties_requests(void)
     const char *long_args[]={long_select};receive_folder(long_args,1,1);
     assert(!strcmp(selected_path,long_select+9));
     free(m);free(r);
-    puts("PASS fx-deskprops Files requests: standalone file/link/drive/bin/documents sheets detach and close; real resident chunks admit open/explore/select, reject sheets and Find");
+    puts("PASS fx-deskprops Files requests: standalone file/link/drive/bin/documents sheets and the Format dialog detach and close; real resident chunks admit open/explore/select, reject sheets and Find");
 }
 int main(void)
 {

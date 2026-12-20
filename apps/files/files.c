@@ -244,11 +244,13 @@ static void areatest_point_publish(struct files_main *m)
     p.serial=++serial;p.checksum=at_point_checksum(&p);
     if(pwrite(areatest_point_fd,&p,sizeof(p),0)==sizeof(p))previous=p;
 }
-/* A standalone sheet's hidden transport closes when its last dialog and worker request end. */
+/* A standalone sheet's hidden transport closes when its last dialog and worker request end. fx-win16beta round 3: the
+ * Format dialog alone (--format=X:) also waits for its pending open and its disk worker. */
 static int property_window_idle(struct files_main *m)
 {
-    if (!m->app.property_standalone) return 0;
-    if (!du_dialog_id(&m->ui) && !m->app.property_request[0] &&
+    if (!m->app.property_standalone && !m->app.format_standalone) return 0;
+    int format_busy=m->app.format_standalone && (m->app.format_request || m->app.disk_pending || files_disk_busy(&m->app));
+    if (!du_dialog_id(&m->ui) && !m->app.property_request[0] && !format_busy &&
         !m->app.loading && !m->app.job_active && !m->app.reading) close_window(&m->app);
     return 1;
 }
@@ -579,6 +581,7 @@ struct files_request {
     int documents_properties, cleanup_drive, presentation, network_drive, disk_tool, disk_tool_drive, builtin, zip_drop_move;
     int host_fd, spare_base, spare_count;   /* fx-filesresident: --host-fds, the inherited connection and spares */
     int host_only;   /* fx-uiperf round 2 (D2): --host-only, the resident Files started at session idle, no window yet */
+    int format_drive; unsigned format_options;   /* fx-win16beta round 3: --format=X: (disk_tools.h), -1 without it */
     const char *network_password, *shell_path, *open_document, *select_target, *zip_drop_archive;
     const char *builtin_program, *builtin_argument, *builtin_label, *path, *property;
     char **shell_paths; unsigned shell_count;
@@ -589,15 +592,16 @@ struct files_request {
 static void files_request_init(struct files_request *r)
 {
     memset(r,0,sizeof(*r));
-    r->channel=3; r->cleanup_drive=-1; r->disk_tool=FM_TOOL_NONE; r->disk_tool_drive=-1;
+    r->channel=3; r->cleanup_drive=-1; r->disk_tool=FM_TOOL_NONE; r->disk_tool_drive=-1; r->format_drive=-1;
     r->builtin_argument=""; r->path=FM_COMPUTER;
 }
 static int files_window_properties(struct files_main *m,const struct files_request *r)
 {
     m->app.user=m;
     m->app.property_standalone=r->property || r->bin_properties || r->documents_properties;
-    m->ui.dialog_only=m->app.property_standalone;
-    return m->app.property_standalone ? detach_window(&m->app) : 0;
+    m->app.format_standalone=r->format_drive>=0;   /* fx-win16beta round 3: the Format dialog alone */
+    m->ui.dialog_only=m->app.property_standalone || m->app.format_standalone;
+    return m->ui.dialog_only ? detach_window(&m->app) : 0;
 }
 /* main's argument rules. routed: a request the desktop sent to the resident process, which never changes
  * process-wide state (--areatest-undo, --channel-fd and --test are refused there). 0, or 2 for a usage error. */
@@ -623,6 +627,8 @@ static int files_parse(struct files_request *r, int argc, char **argv, int route
         else if (!strncmp(argv[i],"--disk-tool=",12)) {
             if (fm_disk_tool_parse(argv[i],&r->disk_tool,&r->disk_tool_drive)) return 2;
         }
+        /* fx-win16beta round 3: the Format dialog of one drive alone, its outcome the exit status (disk_tools.h) */
+        else if (!strncmp(argv[i],"--format=",9)) { if (r->format_drive>=0 || fm_format_parse(argv[i],&r->format_drive,&r->format_options)) return 2; }
         else if (!strcmp(argv[i],"--explore") || !strcmp(argv[i],"--open")) {
             r->presentation=files_presentation_argument(argv[i]);
         }
@@ -698,7 +704,7 @@ static int files_request_plain(const struct files_request *r)
 {
     return !r->mount_path && !r->test && !fm_undo_private && !r->find_target && !r->bin_properties && !r->find && !r->people && !r->computer &&
            !r->dialup && !r->shell_action && !r->folder_options && !r->documents_properties && r->cleanup_drive<0 &&
-           !r->network_drive && r->disk_tool==FM_TOOL_NONE && !r->builtin && !r->property && !r->open_document &&
+           !r->network_drive && r->disk_tool==FM_TOOL_NONE && r->format_drive<0 && !r->builtin && !r->property && !r->open_document &&
            !r->zip_drop_paths && !r->shell_paths && !r->network_password && !r->builtin_program;
 }
 /* Opens the request's window and prepares its contents (main's former body up to du_run). 0, or the exit status. */
@@ -723,7 +729,7 @@ static int files_window_start(struct files_request *r, struct files_main **out)
         if (!r->builtin_program || fm_builtin_source(fm_native_vfs(),r->builtin_source,profile_root_path(),r->builtin_program,r->builtin_argument,r->builtin_label)) return 2;
         r->property=r->builtin_source;
     }
-    if (r->disk_tool) r->path=FM_COMPUTER;
+    if (r->disk_tool || r->format_drive>=0) r->path=FM_COMPUTER;
     if (r->property) { if (r->property[0]!='/' || fm_parent(r->property_parent,r->property)) return 2; r->path=r->property_parent; }
     const char *path=r->path;
     int test=r->test;
@@ -794,6 +800,9 @@ static int files_window_start(struct files_request *r, struct files_main **out)
     if (files_setup(a, &m->ui, browser_fs, path)) { du_window_destroy(&m->window); free(m); return 1; }
     if (r->cleanup_drive>=2) { a->disk_drive=r->cleanup_drive; a->disk_pending=1; }
     a->disk_tool_request=r->disk_tool; a->disk_tool_drive=r->disk_tool_drive;
+    if (r->format_drive>=0) {   /* fx-win16beta round 3: cancelled until a format completes or fails */
+        a->format_request=1; a->format_drive=r->format_drive; a->format_options=r->format_options; a->format_result=FM_FORMAT_CANCEL;
+    }
     if (r->documents_properties) files_documents_properties(a);
     if (r->shell_action) files_shell_action(a,r->shell_action,r->shell_path);
     if (r->zip_drop_paths) {
@@ -1066,6 +1075,10 @@ int main(int argc, char **argv)
         }
         r = du_run(&m->window, idle, &m->app);
         if (m->window.error) r=-1;
+        /* fx-win16beta round 3: --format=X: ends with its outcome (disk_tools.h); a desktop connection lost before any
+         * format is an error, not a cancellation */
+        int format=m->app.format_standalone ? (r<0 && m->app.format_result==FM_FORMAT_CANCEL ? FM_FORMAT_ERROR : m->app.format_result) : -1;
+        if (format>=0) fprintf(stderr,"[files] format drive=%c result=%d\n",'A'+m->app.format_drive,format);
         if(areatest_point_fd>=0) {close(areatest_point_fd);unlink(areatest_point_path);areatest_point_fd=-1;}
         /* The former order: the icon worker wakes the window's completion, so it stops before the window goes. */
         files_destroy(&m->app);
@@ -1074,6 +1087,7 @@ int main(int argc, char **argv)
         du_file_icons_stop();
         du_window_destroy(&m->window);
         free(m);
+        if (format>=0) return format;
         return r < 0 ? 1 : 0;
     }
     fm_network_shutdown();
