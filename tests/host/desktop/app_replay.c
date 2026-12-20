@@ -929,6 +929,10 @@ int ciuki_set_attributes(const char *path,uint32_t attributes)
  * replay's volumes are FAT, which has no compression (as the kernel answers there). */
 int ciuki_compression_step(const char *path,struct ciuki_compression_step *step)
 { (void)path; (void)step; errno=EOPNOTSUPP; return -1; }
+/* fx-ntfsreparse (apps/files/files.c native_link, the Properties sheet's link
+ * section): the replay's FAT volumes hold no junctions or symbolic links. */
+int ciuki_file_link(const char *path,struct ciuki_file_link *out)
+{ (void)path; (void)out; errno=ENOSYS; return -1; }
 
 static int cn_stat(void *ctx, const char *path, struct cn_stat *st)
 {

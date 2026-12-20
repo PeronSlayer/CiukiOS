@@ -38,6 +38,14 @@ static int ctl(void *c,int h,uint32_t op,void *record,uint32_t size)
         i->flags=CIUKI_DISK_PRESENT|CIUKI_DISK_FLUSH_CACHE; i->sectors=capacity;i->sector_size=512;
         i->write_cache=CIUKI_DISK_CACHE_ENABLED; return 0;
     }
+    if(op==DISK_GET_PATH) {
+        /* fx-isosata (31e4a9ab2): disk_probe reads the controller path (DISK_GET_PATH);
+         * the image is a legacy primary-channel slave task file, stable across calls. */
+        struct ciuki_disk_path *p=record;
+        memset(p,0,sizeof(*p)); p->version=CIUKI_DISK_VERSION; p->size=sizeof(*p);
+        p->channel=0; p->unit=1; p->taskfile=0x1f0; p->control=0x3f6; p->generation=1;
+        return 0;
+    }
     if(op==DISK_FLUSH) { CHECK(held); flushes++; return fsync(h) ? -errno : 0; }
     if(op==DISK_LEASE_RELEASE) { CHECK(held); held=0; return 0; }
     return -ENOTTY;

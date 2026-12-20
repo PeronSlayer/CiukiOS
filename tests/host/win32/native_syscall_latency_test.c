@@ -23,6 +23,18 @@ uint64_t w32_now(void) { return g_ticks; }
 static uint32_t irq_save(void) { return 0; }      /* fx-acc10: the longest-call update */
 static void irq_restore(uint32_t flags) { (void)flags; }
 uint32_t channel_peer_pid(struct process *p,int32_t fd) { return p && fd==5 ? 33 : 0; } /* fx-q3ping */
+/* fx-gtad3d rounds 3-4: the hooks tail also holds the End Task report
+ * (w32_stop_report and its stop_frames/stop_site/stop_address readers).
+ * This fixture tests the latency policy only and never asks for that
+ * report: a call into any of its kernel services fails the test. Its own
+ * fixture is tests/host/win32/kernel_exit_threads_test.inc. */
+#define STOP_REPORT_UNUSED(name) do { fprintf(stderr,"native latency: unexpected %s\n",name); exit(1); } while (0)
+struct proc_thread *proc_thread_slot(unsigned slot) { (void)slot; STOP_REPORT_UNUSED("proc_thread_slot"); }
+struct proc_thread *proc_thread_find(struct process *p,uint32_t tid) { (void)p;(void)tid; STOP_REPORT_UNUSED("proc_thread_find"); }
+bool task_alive(const struct task *t) { (void)t; STOP_REPORT_UNUSED("task_alive"); }
+struct ua_extent *ua_find(const struct uaddr *u,uint32_t address) { (void)u;(void)address; STOP_REPORT_UNUSED("ua_find"); }
+int ua_user_read_resident(const struct uaddr *u,void *dst,uint32_t src,uint32_t bytes)
+{ (void)u;(void)dst;(void)src;(void)bytes; STOP_REPORT_UNUSED("ua_user_read_resident"); }
 #include "syscall_latency_policy.inc"
 void w32_native_call_begin(const struct trap_frame *,uint64_t *,uint64_t *) __attribute__((weak));
 void w32_native_call_end(uint32_t,uint64_t,uint64_t) __attribute__((weak));

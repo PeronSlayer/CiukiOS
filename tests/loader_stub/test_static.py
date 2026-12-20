@@ -93,9 +93,10 @@ class StaticTests(unittest.TestCase):
                           "\ndw ciuki_boot_info_size, ciuki_e820_size\n")
         run("nasm", "-f", "bin", source, "-o", binary)
         actual = struct.unpack("<" + "H"*(len(OFFSETS)+2), binary.read_bytes())
-        # The v1 field offsets remain frozen; the v2 DISP block extends the
-        # handoff to 0x1344 (docs/design/boot-memory.md, version 2 amendment).
-        self.assertEqual(actual, tuple(OFFSETS.values()) + (0x1344, 24))
+        # The v1 field offsets remain frozen; the size is the current loader's
+        # handoff: v2 (f1-23) 0x1344, v3 (fx-edid) 0x1954, v4 (fx-isosata boot
+        # disk identity) 0x1964 (docs/design/boot-memory.md amendments).
+        self.assertEqual(actual, tuple(OFFSETS.values()) + (0x1964, 24))
         cc = shutil.which("cc")
         self.assertIsNotNone(cc, "a C compiler is needed for C/NASM ABI agreement")
         source_c = self.scratch / "offsets.c"

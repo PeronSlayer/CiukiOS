@@ -154,7 +154,7 @@ G6_FRAMES = {'fx-areafix-life2-program-page.xrgb': 'a88f66c2d36f7ff188fe727e8283
 # fx-files-nav: keyboard/mouse popup and warning frames, inspected before pinning.
 # fx-pins46: reviewed against dd6a10f74; fx-accountsui fits Details data columns.
 NAVIGATION_FRAMES = {'navigation-arrange.xrgb': 'c743fac5a68a03cedfb551fe9cb3372a760f7f5ea969e5c8d93ee0153be4fbba',
- 'navigation-back-history.xrgb': '94c70a516bd2ff1d1be8efef10b7d21f6a9dced81105f013ebf9ecb055b83675',
+ 'navigation-back-history.xrgb': '38e9c1d86204892855734d58701f722d99447333b25ce6c6ecc97254535de4f0',   # fx-hostfix: b473a951b (fx-isoclean) moved demo/hello/libc_smoke out of /Programs: 3 objects, same tree and popup
  'navigation-completion.xrgb': '4e4e75cfa4c5cfd4f7c317d5d455ab2edd6df8fbce71254e7f94eec007634a5f',
  'navigation-extension-warning.xrgb': 'bc295a11b306ae9c21cebfc0203dba8800863aecaf3c51701c7ac20188a38b0d',
  'navigation-manual-icons.xrgb': 'a7d9ff8e8c57d8e7e9d415cb2bc0451c8284167dd73cc85e6a0809e09d897064',

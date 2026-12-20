@@ -119,6 +119,12 @@ def build(output=None):
                 raise RuntimeError('DOS-hosted checker compilation failed')
         elif result.returncode:
             raise subprocess.CalledProcessError(result.returncode, result.args)
+        # fx-hostfix: the runtime audit is a sibling module; build() also runs when
+        # this file is loaded by path (build_image.py, test_rescue_fsck.py,
+        # test_startup_disk.py), where scripts/ is not on sys.path.
+        import sys
+        if str(ROOT / 'scripts') not in sys.path:
+            sys.path.insert(0, str(ROOT / 'scripts'))
         import openwatcom_runtime
         maps = [p for p in source.iterdir() if p.name.lower() == 'dosfsck.map']
         if len(maps) != 1:

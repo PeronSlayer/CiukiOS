@@ -436,7 +436,9 @@ class InventoryTests(unittest.TestCase):
             if data.get("acceptance") or any(c.get("kind") == "acceptance" for c in data["cases"]):
                 self.assertIn(path.stem, suites)
         self.assertTrue({"f0-smoke", "f9-setup-install", "sec-users", "lan-t23", "f5-installers"} <= suites)
-        self.assertTrue(all(g["required"] for g in inventory))
+        # Owner decision 2026-12-19 (eb9fce4c7, docs/validation/fx-scstart.md "D1 superseded"): the StarCraft
+        # CD install is not a 1.0 Beta gate. Every other gate stays required.
+        self.assertEqual({g["id"] for g in inventory if not g["required"]}, {"acc-starcraft"})
         for item in inventory:
             gates.definition(ROOT, item)
         cases, _ = gates.suite_definition(ROOT, "acc-t23")

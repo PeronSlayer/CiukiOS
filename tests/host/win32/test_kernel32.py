@@ -174,7 +174,9 @@ class Kernel32Files(unittest.TestCase):
         # fx-glfast (fast.h) added the per-thread fast-call records and their arming to the same span. The lock
         # bodies keep them (gl_fast_revoke runs in every lock); fast_hold, fast_release and gl_fast_arm (the
         # arming that needs a Mesa context) sit before the lock and are left out whole.
-        extract('sdk/win32/opengl32/context.c','static unsigned tid(void) {','void *gl_alloc(','gl_lock.inc',
+        # fx-glcost (d594bd0ec) put opengl32's private heap (HeapCreate/HeapFree declarations, gl_heap) before
+        # gl_alloc, after gl_unlock: it is an allocator, not a lock body, so the extract ends at its comment.
+        extract('sdk/win32/opengl32/context.c','static unsigned tid(void) {',"/* fx-glcost: opengl32's own memory",'gl_lock.inc',
                 skip=('/* The calling thread\'s record, taking a free one','/* fx-q3mesa: the lock word'))
         # fx-syscolor's w32_gdi_system_brush sits between gdi_lock and gdi_unlock (it uses GDI objects).
         # fx-hlpaint's release_gdi and release_gdi_output follow it and are part of the unlock body.
