@@ -7938,6 +7938,9 @@ static void v3_revoke(struct desktop *d)
     d->v3_revoke_keep_pointer=0; d->cursor_dirty=1; d->scanout_valid=0;
     desk_accel_reset(d,0); d->cursor_loaded=DESK_CURSOR_COUNT; d->hw_cursor=0;
     desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
+    /* fx-restoreframe: the output is the desktop's again from here (frame
+     * latency, the restore-frame record, background work held). */
+    desk_output_regained(d,d->time_ns ? d->time_ns() : d->now_ns,d->frame_input_ns);
 }
 /* The desktop's independent 100 ms watchdog can observe a blocked revoke or
  * repaint without touching the lease state from another thread. It reports

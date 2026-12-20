@@ -2573,11 +2573,33 @@ static void animoff_uncover(void)
  * one second after the program reported the loss. */
 static uint64_t ptdesk_pixel_ns, ptdesk_fixed_ns, ptdesk_stall_ns;
 static unsigned ptdesk_stall_frame, ptdesk_frame_no;
+/* fx-restoreframe: a window [ptdesk_inflate_from_ns, +ptdesk_inflate_ns) after the revoke
+ * (ptdesk_revoke_ns) in which every frame's work takes ptdesk_inflate_x10/10
+ * times as long: the frame thread shares the CPU (the shortcut worker's
+ * paced rescan beside the first repair on acc-indexed-ddraw-640). */
+static uint64_t ptdesk_revoke_ns, ptdesk_inflate_from_ns, ptdesk_inflate_ns;
+static unsigned ptdesk_inflate_x10;
+/* fx-restoreframe: and `ptdesk_wait_ns` of display waits before the debt
+ * is sized, which the frame's cost sample leaves out (redraw_frame's end
+ * subtracts desk_accel_waited_ns: vertical blank, beam, flip). TCG's quiet
+ * repairs (acc-t23 e79f7b1f, image b70c6346: 18-20 frames, 295-317 ms,
+ * 104-116 ns a pixel at their end, composition plus present 100-130 ns a
+ * pixel in their turn-cost windows) are this model at 100 ns a pixel, 0.5 ms
+ * of fixed work and 5 ms of such waits: 19 frames at 112 ns. The weak
+ * compositor.c default answers 0; this one counts the model's waits. */
+static uint64_t ptdesk_wait_ns, ptdesk_waited_ns;
+uint64_t desk_accel_waited_ns(const struct desktop *dd)
+{ (void)dd; return ptdesk_waited_ns+(d.frame_stats.frames ? ptdesk_wait_ns : 0); }
 static uint64_t ptdesk_clock(void)
 {
-    uint64_t px=d.frame_stats.scene_px, t=d.now_ns+px*ptdesk_pixel_ns;
-    if (px) t+=ptdesk_fixed_ns+(ptdesk_frame_no==ptdesk_stall_frame ? ptdesk_stall_ns : 0);
-    return t;
+    uint64_t px=d.frame_stats.scene_px, w=px*ptdesk_pixel_ns;
+    if (d.frame_stats.frames) w+=ptdesk_wait_ns;
+    if (px) w+=ptdesk_fixed_ns+(ptdesk_frame_no==ptdesk_stall_frame ? ptdesk_stall_ns : 0);
+    if (ptdesk_inflate_x10 && d.now_ns>=ptdesk_revoke_ns+ptdesk_inflate_from_ns && d.now_ns<ptdesk_revoke_ns+ptdesk_inflate_from_ns+ptdesk_inflate_ns) {
+        uint64_t waited=d.frame_stats.frames ? ptdesk_wait_ns : 0;   /* a display wait is the display's time: not inflated */
+        w=(w-waited)*ptdesk_inflate_x10/10u+waited;
+    }
+    return d.now_ns+w;
 }
 #define PTDESK_REPAIR_NS 600000000ull
 static unsigned ptdesk_repair(unsigned w, unsigned h, uint64_t pixel_ns, uint64_t fixed_ns, uint64_t stall_ns, unsigned stall_frame,
@@ -2600,6 +2622,190 @@ static unsigned ptdesk_repair(unsigned w, unsigned h, uint64_t pixel_ns, uint64_
     assert(!in && !out);
     d.time_ns=NULL; round8_done();
     return frames;
+}
+/* fx-restoreframe (the addendum of 2026-12-20 08:20: a regression that
+ * blocks the package). acc-indexed-ddraw-640 lost-1 failed twice in three
+ * runs on image b70c6346 (source 24ba1278b): one second after the loss the
+ * screen had rows 0-528 of 768, taskbar missing. The first repair after the
+ * lease measured: 222 ms in 12 frames, rate 88.8 -> 53.1 ns a pixel (854e92f9a,
+ * the paced scan began after most of it); 599 ms in 35 frames, 91.3 -> 185.5
+ * (f3f4aa762) and 633 ms in 37 frames, 108.1 -> 195.8 (24ba1278b), both with
+ * the shortcut worker's paced rescan (links-scan why=0x4, 237-264 ms) running
+ * from 150 ms after the revoke; the later repairs, with nothing beside them,
+ * 279-317 ms in 17-19 frames at about 105 ns. The model: TCG's frame (5 ms of
+ * work before the debt is sized, 2 ms after its composition, 60 ns a pixel:
+ * the later repairs' 18 frames at ~105 ns measured) and the scan's window,
+ * in which the frame thread gets a fraction of the CPU. The repair's rows a
+ * frame follow its cost samples down; it must still end within its bound
+ * (compositor.c repair_bound_ns: 500 ms at 1024x768, so within 31 refreshes
+ * of the loss in this model) whatever the samples, and a repair at its true price
+ * must be what it was (no share raised: `scheduled=0`). */
+const char *desk_repair_record_last(void);   /* compositor.c (host tests) */
+/* One frame; 1 when it drew (whose display waits then count). Review r1
+ * finding 2: at real cadence a frame longer than a refresh delays the next to
+ * the first refresh after its end (compositor.c's frame pacing), so the model
+ * advances the clock past the frame's modelled end. */
+static uint64_t restoreframe_end_ns;   /* the modelled end of the last frame */
+static int restoreframe_step(void)
+{
+    memset(&d.frame_stats,0,sizeof(d.frame_stats));
+    d.now_ns+=DESK_FRAME_NS; desk_animation_tick(&d); d.next_frame_ns=d.now_ns;
+    int drew=frame();
+    uint64_t end=ptdesk_clock();
+    restoreframe_end_ns=end;
+    while (d.now_ns+DESK_FRAME_NS<end) d.now_ns+=DESK_FRAME_NS;
+    return drew;
+}
+static unsigned restoreframe_repair(unsigned w, unsigned h, uint64_t pixel_ns, uint64_t wait_ns, uint64_t fixed_ns,
+                                    unsigned inflate_x10, uint64_t from_ns, uint64_t len_ns, int trace, unsigned *rows_1s, unsigned *scheduled,
+                                    uint64_t *wall_ns)
+{
+    W=w; H=h; setup(); settle();
+    int a=round9_window(12,600,420,20,44,1); (void)round9_window(14,500,350,(int)W-560,(int)H-420,2);
+    ptdesk_pixel_ns=pixel_ns; ptdesk_fixed_ns=fixed_ns; ptdesk_wait_ns=wait_ns; ptdesk_waited_ns=0;
+    ptdesk_stall_ns=0; ptdesk_stall_frame=0; ptdesk_frame_no=0; ptdesk_inflate_x10=0;
+    d.time_ns=ptdesk_clock;
+    for (uint32_t k=0;k<8;k++) { round9_paint(a,3u+k); damage(a); unsigned n=0; while (round9_pending()) { if (restoreframe_step()) ptdesk_waited_ns+=ptdesk_wait_ns; assert(++n<3000); } }
+    d.v3_lease_state=1; d.v3_lease_window=0x7ffffff0u; d.v3_lease_pid=0; d.v3_lease=NULL;
+    ptdesk_revoke_ns=d.now_ns; ptdesk_inflate_x10=inflate_x10; ptdesk_inflate_from_ns=from_ns; ptdesk_inflate_ns=len_ns;
+    memset(&d.frame_stats,0,sizeof(d.frame_stats));   /* the revoke is not inside the last frame (the clock reads its pixels) */
+    desk_v3_revoke(&d);
+    assert(!d.v3_lease_state);
+    for (size_t k=0;k<(size_t)W*H;k++) screen[k]=0xff00ffu;
+    unsigned frames=0; *rows_1s=0; *scheduled=0; *wall_ns=0;
+    uint64_t last_ns=d.completion_ns, last_px=d.completion_px;
+    while (count_colour(ROUND8_FULL,0xff00ffu) && frames<3000u) {
+        uint64_t begin=d.now_ns+DESK_FRAME_NS;
+        if (restoreframe_step()) ptdesk_waited_ns+=ptdesk_wait_ns;
+        frames++;
+        *wall_ns=restoreframe_end_ns-ptdesk_revoke_ns;   /* the end of the repair's last frame so far */
+        if (trace) {
+            /* the frame's admitted pixels and the cost sample the repair took from it (ps a pixel) */
+            uint64_t px=d.completion_px>last_px ? d.completion_px-last_px : 0, ns=d.completion_ns>last_ns ? d.completion_ns-last_ns : 0;
+            printf("  restoreframe trace %ux%u x%u.%u frame %2u at %4llu ms: scene_px=%7llu sample_ps=%7llu rate_ps=%7llu lost_rows=%u\n",W,H,inflate_x10/10u,inflate_x10%10u,frames,
+                (unsigned long long)((begin-ptdesk_revoke_ns)/1000000u),(unsigned long long)d.frame_stats.scene_px,
+                (unsigned long long)(px ? ns*1000u/px : 0),(unsigned long long)(d.completion_px ? d.completion_ns*1000u/d.completion_px : 0),
+                (unsigned)(count_colour(ROUND8_FULL,0xff00ffu)/W));
+        }
+        last_ns=d.completion_ns; last_px=d.completion_px;
+        if (!*rows_1s && d.now_ns-ptdesk_revoke_ns>=1000000000ull) *rows_1s=(unsigned)(H-count_colour(ROUND8_FULL,0xff00ffu)/W)+1u;
+    }
+    unsigned n=0; ptdesk_frame_no=0; ptdesk_inflate_x10=0;
+    while (round9_pending() || d.completion_owed.count || d.completion_repair) { if (restoreframe_step()) ptdesk_waited_ns+=ptdesk_wait_ns; assert(++n<6000); }
+    uint64_t out=0, in=round9_wrong(ROUND8_FULL,&out);
+    assert(!in && !out);
+    d.time_ns=NULL; round8_done();
+    ptdesk_wait_ns=ptdesk_waited_ns=0;
+    return frames;
+}
+static void restoreframe_repair_bound(void)
+{
+    /* parent_ms: a machine whose pixels cost more than the bound allows (review
+     * r1 finding 1: 400-800 ns, an estimate for a 1998 baseline desktop): the
+     * bound is best effort there, so the repair must end no later than the
+     * parent compositor's (634, 971, 1273 ms) with no frame over the budget.
+     * heavy: a competitor taking most of the CPU for the whole repair (review
+     * r1 finding 2): the bound is out of reach, and no frame may carry the
+     * debt left at the bound (each frame within inflate x the budget). */
+    static const struct { unsigned w, h; uint64_t pixel_ns, wait_ns, fixed_ns; unsigned x10; uint64_t from_ns, len_ns; int at_price; unsigned parent_ms; int heavy; const char *what; } cases[]={
+        {1024,768,100,5000000,500000,0,0,0,1,0,0,"TCG, nothing beside the repair"},
+        {1024,768,100,5000000,500000,20,150000000,260000000,0,0,0,"TCG, paced scan from 150 ms for 260 ms, 2x"},
+        {1024,768,100,5000000,500000,30,150000000,260000000,0,0,0,"TCG, paced scan from 150 ms for 260 ms, 3x"},
+        {1024,768,100,5000000,500000,30,0,2000000000,0,0,1,"TCG, 3x for the whole repair"},
+        {1024,768,100,5000000,500000,40,0,2000000000,0,0,1,"TCG, 4x for the whole repair"},
+        {1024,768,100,5000000,500000,80,40000000,1000000000,0,0,1,"TCG, 8x from 40 ms for 1 s"},
+        {1024,768,122,0,1000000,0,0,0,1,0,0,"T23 (8.2 px/us), nothing beside the repair"},
+        {1024,768,122,0,1000000,20,150000000,260000000,0,0,0,"T23, paced scan from 150 ms for 260 ms, 2x"},
+        {1024,768,122,0,1000000,40,0,2000000000,0,0,1,"T23, 4x for the whole repair"},
+        {1024,768,400,0,1000000,0,0,0,1,634,0,"400 ns a pixel, nothing beside the repair"},
+        {1024,768,600,0,1000000,0,0,0,1,971,0,"600 ns a pixel, nothing beside the repair"},
+        {1024,768,800,0,1000000,0,0,0,1,1273,0,"800 ns a pixel, nothing beside the repair"},
+        {1280,1024,100,5000000,500000,20,150000000,260000000,0,0,0,"TCG 1280x1024, paced scan, 2x"}};
+    unsigned failed=0;
+    for (unsigned k=0;k<sizeof(cases)/sizeof(*cases);k++) {
+        /* 500 ms at 1024x768, the same pace on a larger screen (compositor.c repair_bound_ns), plus the loss's own refresh */
+        uint64_t px=(uint64_t)cases[k].w*cases[k].h, bound_ns=px>1024u*768u ? 500000000ull*px/(1024u*768u) : 500000000ull;
+        uint64_t limit_ns=cases[k].parent_ms ? (uint64_t)cases[k].parent_ms*1000000ull : bound_ns+DESK_FRAME_NS;
+        unsigned rows_1s=0, scheduled=0; uint64_t wall_ns=0;
+        unsigned frames=restoreframe_repair(cases[k].w,cases[k].h,cases[k].pixel_ns,cases[k].wait_ns,cases[k].fixed_ns,cases[k].x10,
+                                            cases[k].from_ns,cases[k].len_ns,k==1,&rows_1s,&scheduled,&wall_ns);
+        const char *rec=strstr(desk_repair_record_last(),"scheduled="), *work=strstr(desk_repair_record_last(),"work_max_us=");
+        if (rec) scheduled=(unsigned)strtoul(rec+10,NULL,10);
+        unsigned long work_max_us=work ? strtoul(work+12,NULL,10) : 0;
+        /* At its true price no repair frame is over the refresh budget,
+         * whatever share the bound gave it; beside a heavy competitor no frame
+         * is over the budget the competitor leaves (inflate x budget). */
+        uint64_t frame_limit_ns=cases[k].heavy ? (uint64_t)ROUND9_BUDGET_NS*cases[k].x10/10u : ROUND9_BUDGET_NS;
+        int bad=(!cases[k].heavy && wall_ns>limit_ns) || ((cases[k].at_price || cases[k].heavy) && work_max_us*1000u>frame_limit_ns);
+        if (bad) failed++;
+        printf("%s fx-restoreframe %ux%u lease repair, %s: last repair frame ends %llu ms after the loss (limit %llu ms%s), %u frames, rows on screen 1 s after the loss %s%u, shares raised by the bound %u, work_max_us=%lu (limit %llu)\n",
+            bad ? "FAIL" : "PASS",cases[k].w,cases[k].h,cases[k].what,(unsigned long long)(wall_ns/1000000u),(unsigned long long)(limit_ns/1000000u),
+            cases[k].heavy ? ", best effort" : cases[k].parent_ms ? ", the parent's" : "",frames,
+            rows_1s ? "" : "all ",rows_1s ? rows_1s-1u : cases[k].h,scheduled,work_max_us,
+            (unsigned long long)((cases[k].at_price || cases[k].heavy) ? frame_limit_ns/1000u : 0));
+    }
+    W=800; H=600;
+    assert(!failed);
+}
+/* fx-restoreframe items 1-3: the frame after a lease. A key pressed during
+ * the lease (the program's, or the Alt+Tab that ends it) left
+ * frame_input_ns under the whole lease and the first frame after it
+ * measured the lease (turn-cost frame_max_us 943103-1020655 under TCG,
+ * 94169038 once on the trial machine): the latency now starts when the
+ * desktop has the output back. From the revoke to the repair's last row
+ * the desktop is "returning" (desk_display_returning: the shortcut worker's
+ * scans wait), and one restore-frame record attributes that time. */
+const char *desk_restore_record_last(void);   /* compositor.c (host tests) */
+static void restoreframe_latency(void)
+{
+    W=1024; H=768; setup(); settle();
+    int a=round9_window(12,600,420,20,44,1); (void)a;
+    ptdesk_pixel_ns=100; ptdesk_fixed_ns=500000; ptdesk_wait_ns=5000000; ptdesk_waited_ns=0;
+    ptdesk_stall_ns=0; ptdesk_stall_frame=0; ptdesk_frame_no=0; ptdesk_inflate_x10=0;
+    d.time_ns=ptdesk_clock;
+    for (unsigned k=0;k<4;k++) if (restoreframe_step()) ptdesk_waited_ns+=ptdesk_wait_ns;
+    d.v3_lease_state=1; d.v3_lease_window=0x7ffffff0u; d.v3_lease_pid=0; d.v3_lease=NULL;
+    /* the lease lasts 90 refreshes; a key reaches the program 1.4 s before it ends */
+    for (unsigned k=0;k<90;k++) { (void)restoreframe_step(); if (k==6) d.frame_input_ns=d.now_ns; }
+    uint64_t pressed=d.frame_input_ns, revoked=d.now_ns;
+    assert(pressed && revoked-pressed>1000000000ull && !desk_display_returning(&d));
+    d.stats.frame_max_ns=0;
+    desk_v3_revoke(&d);
+    assert(!d.v3_lease_state);
+    int regained=d.output_regained_ns && desk_display_returning(&d);
+    for (size_t k=0;k<(size_t)W*H;k++) screen[k]=0xff00ffu;
+    unsigned frames=0, returning_frames=0;
+    while ((count_colour(ROUND8_FULL,0xff00ffu) || d.completion_repair) && frames<600u) {
+        if (restoreframe_step()) ptdesk_waited_ns+=ptdesk_wait_ns;
+        frames++; returning_frames+=desk_display_returning(&d)!=0;
+        if (frames==1) {
+            /* Review r1 finding 4: a lease or a dark monitor begun mid-repair
+             * leaves completion_repair set; it does not hold the links scan. */
+            assert(d.completion_repair && desk_display_returning(&d));
+            d.v3_lease_state=1; assert(!desk_display_returning(&d)); d.v3_lease_state=0;
+            d.monitor_off=1; assert(!desk_display_returning(&d)); d.monitor_off=0;
+        }
+    }
+    int returning_after=desk_display_returning(&d);
+    const char *line=desk_restore_record_last();
+    unsigned long input_us=0, first_us=0, rows_first=0, frames_rec=0;
+    const char *p;
+    if ((p=strstr(line,"input_us="))) input_us=strtoul(p+9,NULL,10);
+    if ((p=strstr(line,"first_us="))) first_us=strtoul(p+9,NULL,10);
+    if ((p=strstr(line,"rows_first="))) rows_first=strtoul(p+11,NULL,10);
+    if ((p=strstr(line,"frames="))) frames_rec=strtoul(p+7,NULL,10);
+    uint64_t frame_max=d.stats.frame_max_ns;
+    /* the latency of the first frame is the revoke's refresh to that frame's end: under two refreshes, not the lease */
+    int bad=!regained || frame_max>=2u*DESK_FRAME_NS || returning_after || !returning_frames || !strstr(line,"[desktop] restore-frame done=1 ") ||
+            input_us<1000000u || first_us>=DESK_FRAME_NS/1000u*2u || !rows_first || rows_first>=H || frames_rec!=frames;
+    printf("%s fx-restoreframe 1024x768 frame latency after a lease with a key pressed 1.4 s before its end: frame_max_us=%llu (was the lease: input_us=%lu), "
+           "returning for %u of %u repair frames and not after, first_us=%lu rows_first=%lu\n",
+           bad ? "FAIL" : "PASS",(unsigned long long)(frame_max/1000u),input_us,returning_frames,frames,first_us,rows_first);
+    if (bad) fprintf(stderr,"restoreframe record: %s",line);
+    unsigned n=0; while (round9_pending() || d.completion_owed.count) { (void)restoreframe_step(); assert(++n<3000); }
+    d.time_ns=NULL; round8_done(); ptdesk_wait_ns=ptdesk_waited_ns=0;
+    W=800; H=600;
+    assert(!bad);
 }
 static void ptdesk_lease_repair(void)
 {
@@ -2630,6 +2836,7 @@ static void ptdesk_lease_repair(void)
 }
 static const struct { const char *name; void (*run)(void); } completion_round6_more[]={
     {"ptdesk-lease-repair",ptdesk_lease_repair},
+    {"restoreframe-repair-bound",restoreframe_repair_bound},{"restoreframe-latency",restoreframe_latency},
     {"round6-late",completion_round6_late},{"round6-outside",completion_round6_outside},
     {"round6-replace",completion_round6_replace},{"round6-newmotion",completion_round6_newmotion},{"round6-prepared",completion_round6_prepared},
     {"round7-newhold",completion_round7_newhold},{"round7-drag",completion_round7_drag},

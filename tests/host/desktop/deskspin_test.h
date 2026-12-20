@@ -105,6 +105,28 @@ static void test_deskspin(void)
     assert(forced_at>=205000 && forced_at<=205300 && !__atomic_load_n(&links_starting,__ATOMIC_ACQUIRE));
     printf("deskspin turn: no scan during the %u seed writes, one %u ms after the last; a burst during a start scanned at +%u ms (start ends at +5000)\n",
            (unsigned)DESKSPIN_SEEDS,seed_scan_ms,forced_at-200000);
+    d->v3_links_force=0;
+    /* fx-restoreframe item 2: the end of a display lease. A burst signalled
+     * as the lease is revoked (acc-indexed-ddraw-640: the paced scan, why=0x4,
+     * 150 ms after every revoke) waits while the restore frame is owed
+     * (v3_restoring) and while the repair of the lost screen owes rows
+     * (completion_repair), and a running scan pauses meanwhile
+     * (links_starting); the scan is asked for within one hold period of the
+     * repair's end. */
+    deskspin_signal(d,300000); d->v3_restoring=1;
+    assert(desk_display_returning(d));
+    for (t=300000;t<=301400;t+=50) {
+        if (t==300100) { d->v3_restoring=0; d->completion_repair=1; }   /* the first frame shown: the repair goes on */
+        deskspin_turn(d,t); assert(!(d->v3_links_force&DESK_LINKS_SCAN)); assert(__atomic_load_n(&links_starting,__ATOMIC_ACQUIRE)==1);
+    }
+    d->completion_repair=0;   /* the last owed row presented at +1400 */
+    assert(!desk_display_returning(d));
+    for (forced_at=0;t<=302500 && !forced_at;t+=50) { deskspin_turn(d,t); if (d->v3_links_force&DESK_LINKS_SCAN) forced_at=(unsigned)t; }
+    assert(forced_at && forced_at<=301450+LINKS_PACE_HOLD_NS/1000000ull && !__atomic_load_n(&links_starting,__ATOMIC_ACQUIRE));
+    /* A restore that failed for good holds nothing. */
+    d->v3_restoring=1; d->v3_lease_state=3; assert(!desk_display_returning(d)); d->v3_restoring=0; d->v3_lease_state=0;
+    printf("PASS fx-restoreframe deskspin: a burst at a lease's end waits for the restore frame and the repair (no scan for 1400 ms, running scans paused), scanned at +%u ms\n",
+           forced_at-300000);
     links_watch=(struct links_watch_set){0}; links_pace=(struct links_pace){0};
     custom_worker=saved_custom;
 
