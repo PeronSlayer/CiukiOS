@@ -1952,12 +1952,16 @@ static int lease_cursor_snapshot(struct ciuki_input_lease_cursor *c) {
     return -38;
   const volatile struct ciuki_w32_queue_cursor *s =
       (const volatile void *)((uintptr_t)page + CIUKI_W32_QUEUE_CURSOR);
-  for (;;) {
+  /* fx-cursorshm review r1: bounded; with no stable snapshot the
+   * descriptor read (one gate call) is authoritative. */
+  for (unsigned tries = 0; tries < 64; tries++) {
     uint32_t seq = __atomic_load_n(&s->sequence, __ATOMIC_ACQUIRE);
     if (!seq)
       return -38;
-    if (seq & 1)
+    if (seq & 1) {
+      __asm__ __volatile__("rep; nop"); /* PAUSE, valid on every i686 */
       continue;
+    }
     uint32_t armed = __atomic_load_n(&s->armed, __ATOMIC_RELAXED);
     c->window = __atomic_load_n(&s->window, __ATOMIC_RELAXED);
     c->x = __atomic_load_n(&s->x, __ATOMIC_RELAXED);
@@ -1966,6 +1970,7 @@ static int lease_cursor_snapshot(struct ciuki_input_lease_cursor *c) {
     if (__atomic_load_n(&s->sequence, __ATOMIC_RELAXED) == seq)
       return armed ? 0 : -19;
   }
+  return -38; /* no stable snapshot: the descriptor read is authoritative */
 }
 #endif
 static int lease_cursor(UINT flags, POINT *screen) {

@@ -8668,7 +8668,9 @@ _Static_assert(sizeof(struct ciuki_w32_queue_status) == 2080, "ciuki_w32_queue_s
  * means unavailable, odd means writing. Read armed/window/x/y between
  * matching even sequence loads, with acquire ordering at both ends.
  * armed=1 uses the same window and client coordinates as the cursor FD
- * (window 0 is legal). Disarm publishes armed=0 and clears the payload. */
+ * (window 0 is legal). Disarm publishes armed=0 and clears the payload.
+ * A reader that sees no stable snapshot within a bounded number of
+ * attempts uses CIUKI_INPUT_LEASE_CURSOR_FD. */
 #define CIUKI_W32_QUEUE_CURSOR 0x820u
 struct ciuki_w32_queue_cursor {
     uint32_t sequence;

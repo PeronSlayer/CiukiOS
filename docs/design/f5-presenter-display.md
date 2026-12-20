@@ -576,12 +576,16 @@ The version 1 queue prefix stays frozen. `CIUKI_W32_QUEUE_CURSOR` starts
 at offset `0x820` in the page at `0x7ffe1000`. The next free offset is
 `0x834`, before paint clocks at `0x900`. The next queue flag is `0x10`
 and the next input pseudo-descriptor is `-5`. Neither is consumed.
-Sequence zero identifies a kernel without the record. USER32 retries
-until two even sequence reads agree, then adds the route window's surface
+Sequence zero identifies a kernel without the record. USER32 retries up
+to 64 times until two even sequence reads agree, then uses the descriptor
+read; with a snapshot it adds the route window's surface
 origin. An inactive record selects the desktop position even if USER still
 holds a display lease. A missing record retains the old descriptor read.
 Outside a display lease USER continues to use the desktop path. The
-kernel's cursor `gets` counter measures only descriptor reads.
+kernel's cursor `gets` counter measures only descriptor reads. On images
+with this record, `gets`, `get_max_dx` and `get_max_dy` stay 0 and say
+nothing about how often the program reads the cursor; recentring drift is
+read from `msg_max_dx`/`msg_max_dy`.
 
 Host coverage in `test_lease_input` checks publication before the worker
 runs, scaling, clipping, wrap, handoff and revoke. The desktop v3 fixture

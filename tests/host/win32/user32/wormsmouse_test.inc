@@ -176,6 +176,9 @@ static void test_cursor_page(void) {
   struct ciuki_w32_queue_cursor *c = (void *)(page + CIUKI_W32_QUEUE_CURSOR);
   memset(c, 0, sizeof(*c));
   CHECK(GetCursorPos(&p) && p.x == 210 && p.y == 220 && route_gates == gates + 4);
+  c->sequence = 3; /* review r1: a writer that never finished: bounded retry, then the descriptor */
+  CHECK(GetCursorPos(&p) && p.x == 210 && p.y == 220 && route_gates == gates + 5);
+  c->sequence = 2; /* even again before the writer publishes (seq + 1, seq + 2) */
   route_publish();
 
   HWND other = CreateWindowExA(0, "Static", "cursor origin", WS_POPUP, 40, 55, 100, 100, 0, 0, 0, 0);
@@ -190,15 +193,27 @@ static void test_cursor_page(void) {
   CHECK(!pthread_create(&writer, 0, cursor_writer, &race));
   while (!__atomic_load_n(&race.started, __ATOMIC_ACQUIRE)) sched_yield();
   uint32_t seq = __atomic_load_n(&c->sequence, __ATOMIC_RELAXED);
+  /* Review r1: a reader that finds no stable snapshot within its bound
+   * (this host writer publishes in a tight loop on another CPU, which the
+   * uniprocessor kernel never does) answers from the descriptor; it is
+   * never torn either way. */
+  unsigned fallbacks = 0;
   for (unsigned i = 0; i < 20000; i++) {
+    UINT before = route_gates;
     CHECK(GetCursorPos(&p));
-    CHECK((p.x == 13 && p.y == 27) || (p.x == 81 && p.y == 118));
+    if (route_gates != before) {
+      fallbacks++;
+      CHECK(route_gates == before + 1 && p.x == 210 && p.y == 220);
+    } else
+      CHECK((p.x == 13 && p.y == 27) || (p.x == 81 && p.y == 118));
     if (i == 10000)
       while (__atomic_load_n(&c->sequence, __ATOMIC_RELAXED) == seq) sched_yield();
   }
   __atomic_store_n(&race.stop, 1, __ATOMIC_RELEASE);
   CHECK(!pthread_join(writer, 0));
-  CHECK(c->sequence != seq && route_gates == gates);
+  CHECK(c->sequence != seq && route_gates == gates + fallbacks && fallbacks < 20000);
+  printf("TRACE fx-cursorshm race: %u of 20000 reads fell back to the descriptor\n", fallbacks);
+  gates = route_gates;
   /* The last racing read may have selected either window. Resolve the
    * original route again before retiring the second window. */
   route_publish();
