@@ -20,6 +20,22 @@ Bool viaNativeVideoWait(VIAPtr, CARD32 offset, CARD32 mask, CARD32 done,
  * device mapping is accepted/returned by this private copied-storage seam. */
 int viaNativeXvMCCopy(ScrnInfoPtr, ClientPtr, XID child, Bool subpicture, size_t offset,
                     void *data, size_t bytes, Bool to_device);
+/* A staged one-plane IA44/AI44 image, never an Xlib or application pointer.
+ * Dimensions follow the protocol's 16-bit range; extent includes row gaps. */
+struct via_native_xvmc_image {
+    const void *data;
+    size_t bytes;
+    size_t offset;
+    size_t pitch;
+    unsigned width;
+    unsigned height;
+    int format;
+};
+int viaNativeXvMCComposite(ScrnInfoPtr, ClientPtr, XID subpicture,
+                          const struct via_native_xvmc_image *, int16_t src_x, int16_t src_y,
+                          uint16_t width, uint16_t height, int16_t dst_x, int16_t dst_y);
+int viaNativeXvMCClear(ScrnInfoPtr, ClientPtr, XID subpicture, int16_t x, int16_t y,
+                      uint16_t width, uint16_t height, unsigned color);
 struct via_native_xvmc_slice {
     const void *data; size_t bytes;
     bool separate_code; unsigned char code;

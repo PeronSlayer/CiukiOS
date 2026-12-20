@@ -175,6 +175,34 @@ static void precr_word(uint32_t w)
     default: break;
     }
 }
+/* One physical H2 write, shared by actual PCI writes and executed AGP
+ * packets. Eight-bit mode is used by the original subpicture clear. */
+static void execute_2d_write(unsigned offset, uint32_t b)
+{
+    if (!H.execute_2d) return;
+    if(offset>=0xc00 && offset<=0xcfc)memcpy(H.mmio+offset,&b,4);
+    if(offset<sizeof(H.twod))H.twod[offset/4]=b;
+    if(!offset && ((b&0xff000001u)==0xf0000001u || (b&0xff000001u)==0xcc000001u)) {
+        unsigned cpp=(H.twod[1]&0x300)==0x300?4:(H.twod[1]&0x300)==0x100?2:1;
+        unsigned pitch=(H.twod[0x38/4]>>16&0x7fff)*8;
+        unsigned x=H.twod[0x0c/4]&0xffff,y=H.twod[0x0c/4]>>16;
+        unsigned width=(H.twod[0x10/4]&0xffff)+1,height=(H.twod[0x10/4]>>16)+1;
+        int step_x=b&0x8000?-1:1,step_y=b&0x4000?-1:1;
+        for(unsigned row=0;row<height;row++)for(unsigned col=0;col<width;col++) {
+            int64_t dst=((uint64_t)H.twod[0x34/4]<<3)+
+                ((int64_t)y+(int64_t)row*step_y)*pitch+((int64_t)x+(int64_t)col*step_x)*cpp;
+            assert(dst>=0 && dst+cpp<=VRAM_BYTES);
+            if(b>>24==0xcc) {
+                unsigned sp=(H.twod[0x38/4]&0x7fff)*8;
+                unsigned sx=H.twod[0x08/4]&0xffff,sy=H.twod[0x08/4]>>16;
+                int64_t src=((uint64_t)H.twod[0x30/4]<<3)+
+                    ((int64_t)sy+(int64_t)row*step_y)*sp+((int64_t)sx+(int64_t)col*step_x)*cpp;
+                assert(src>=0 && src+cpp<=VRAM_BYTES);
+                memmove(H.vram+dst,H.vram+src,cpp);
+            } else memcpy(H.vram+dst,&H.twod[0x18/4],cpp);
+        }
+    }
+}
 /* One executed quadword of the ring: PreCR blocks program the regulator,
  * HC_DUMMY and the pad blocks of via_pad_cache are dropped, everything else
  * is the executed command stream compared with the submitted payloads. */
@@ -217,33 +245,7 @@ static void decode_qw(uint32_t a, uint32_t b)
         H.precr = false;
     }
     if (a == HC_HEADER2 && b == (HC_ParaType_NotTex << 16)) { H.pend_pad = true; H.pend[0] = a; H.pend[1] = b; return; }
-    if (H.execute_2d && (a&0xfffffc00u)==0xf0000000u) {
-        /* Literal H2 header-1 register grammar. Completion writes derive
-         * only from executed packets, never a clock or expected marker. */
-        unsigned offset=(a&0x3ffu)*4;
-        if(offset>=0xc00 && offset<=0xcfc)memcpy(H.mmio+offset,&b,4);
-        if(offset<sizeof(H.twod))H.twod[offset/4]=b;
-        if(!offset && ((b&0xff000001u)==0xf0000001u || (b&0xff000001u)==0xcc000001u)) {
-            unsigned cpp=(H.twod[1]&0x300)==0x300?4:2;
-            unsigned pitch=(H.twod[0x38/4]>>16&0x7fff)*8;
-            unsigned x=H.twod[0x0c/4]&0xffff,y=H.twod[0x0c/4]>>16;
-            unsigned width=(H.twod[0x10/4]&0xffff)+1,height=(H.twod[0x10/4]>>16)+1;
-            int step_x=b&0x8000?-1:1,step_y=b&0x4000?-1:1;
-            for(unsigned row=0;row<height;row++)for(unsigned col=0;col<width;col++) {
-                int64_t dst=((uint64_t)H.twod[0x34/4]<<3)+
-                    ((int64_t)y+(int64_t)row*step_y)*pitch+((int64_t)x+(int64_t)col*step_x)*cpp;
-                assert(dst>=0 && dst+cpp<=VRAM_BYTES);
-                if(b>>24==0xcc) {
-                    unsigned sp=(H.twod[0x38/4]&0x7fff)*8;
-                    unsigned sx=H.twod[0x08/4]&0xffff,sy=H.twod[0x08/4]>>16;
-                    int64_t src=((uint64_t)H.twod[0x30/4]<<3)+
-                        ((int64_t)sy+(int64_t)row*step_y)*sp+((int64_t)sx+(int64_t)col*step_x)*cpp;
-                    assert(src>=0 && src+cpp<=VRAM_BYTES);
-                    memmove(H.vram+dst,H.vram+src,cpp);
-                } else memcpy(H.vram+dst,&H.twod[0x18/4],cpp);
-            }
-        }
-    }
+    if ((a&0xfffffc00u)==0xf0000000u) execute_2d_write((a&0x3ffu)*4,b);
     if (a != HC_DUMMY) exec_push(a);
     if (b != HC_DUMMY) exec_push(b);
 }
@@ -351,6 +353,7 @@ static void model_write(uint32_t reg, uint32_t v)
     default: break;
     }
     if (reg >= VIA_REG_TRANSPACE && reg < VIA_REG_TRANSPACE + 64) { regulator_mmio(v); return; }
+    if (reg < sizeof(H.twod)) execute_2d_write(reg,v);
     memcpy(H.mmio + reg, &v, 4);
 }
 static void tick(uint64_t us)

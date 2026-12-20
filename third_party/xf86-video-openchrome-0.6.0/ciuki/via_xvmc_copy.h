@@ -11,14 +11,13 @@ struct via_xvmc_copy {
 };
 
 static int
-viaNativeXvMCStorage(ScreenPtr screen, void *child, bool subpicture, void *opaque)
+viaNativeXvMCBacking(ScrnInfoPtr scrn, ScreenPtr screen, void *child, bool subpicture,
+                    struct buffer_object **backing, size_t *extent)
 {
-    struct via_xvmc_copy *copy = opaque;
     XvMCContextPtr context = subpicture ? ((XvMCSubpicturePtr)child)->context :
         ((XvMCSurfacePtr)child)->context;
     XID id = subpicture ? ((XvMCSubpicturePtr)child)->subpicture_id :
         ((XvMCSurfacePtr)child)->surface_id;
-    ScrnInfoPtr scrn = copy->scrn;
     VIAPtr via = VIAPTR(scrn);
     if (!via || !via->XvMCEnabled || !viaNativeVideoReady(via) ||
         via->directRenderingType != DRI_1 || via->KMS || scrn->pScreen != screen ||
@@ -38,8 +37,23 @@ viaNativeXvMCStorage(ScreenPtr screen, void *child, bool subpicture, void *opaqu
     if (!bo || !bo->native_claimed || bo->native_front || bo->native_allocator_released ||
         bo->domain != TTM_PL_FLAG_VRAM ||
         !logical || bo->size < logical || private->offsets[0] != bo->offset ||
-        bo->offset > via->videoRambytes || bo->size > via->videoRambytes - bo->offset ||
-        copy->offset > logical || copy->bytes > logical - copy->offset) return -22;
+        bo->offset > via->videoRambytes || bo->size > via->videoRambytes - bo->offset) return -22;
+    *backing = bo;
+    *extent = logical;
+    return 0;
+}
+
+static int
+viaNativeXvMCStorage(ScreenPtr screen, void *child, bool subpicture, void *opaque)
+{
+    struct via_xvmc_copy *copy = opaque;
+    ScrnInfoPtr scrn = copy->scrn;
+    VIAPtr via = VIAPTR(scrn);
+    struct buffer_object *bo;
+    size_t logical;
+    int error = viaNativeXvMCBacking(scrn, screen, child, subpicture, &bo, &logical);
+    if (error) return error;
+    if (copy->offset > logical || copy->bytes > logical - copy->offset) return -22;
     if (!viaNativeXvMCIdle(via)) return -13;
     void *mapped = drm_bo_map(scrn, bo);
     if (!mapped) return -12;

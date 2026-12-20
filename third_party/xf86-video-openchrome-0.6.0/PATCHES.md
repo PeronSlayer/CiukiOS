@@ -750,3 +750,39 @@ VX900 `rxrbln/via-chrome9` kernel/Gallium/UAPI tree. Exact immutable file
 hashes are recorded; no code from either is imported into runtime. Its
 rotation refusal, init-only 2D reset and reboot retention do not provide the
 missing whole-client hang recovery. No H6 positive tier is inferred.
+
+## 40. Native subpicture clear and composition (fx-chromefin Part 2)
+
+`ciuki/xvmc_subpicture_view.py` selects complete `findOverlap`,
+`XvMCClearSubpicture` and `XvMCCompositeSubpicture` definitions from the
+retained 0.6.0 `src/xvmc/viaXvMC.c`. Preserve its clipping, byte copies,
+clear call and synchronization order. Namespace all definitions privately;
+retain the original MIT notice. Correct only its negative-coordinate unsigned
+comparison, widen clipped short intermediates and initialize clear's dummy
+source coordinates before adjustment. These are native bounds/UB corrections.
+
+Both complete `viaBlit` definitions now join the normal/Pro packet views.
+Import their original register/mask constants and widen the signed ROP shifts
+to CARD32. The original eight-bit clear is emitted through the actual existing
+master's copied PCI/AGP transport. No substitute register sequence or CPU fill
+is used. The native boundary synchronously drains original packet/fence/wait
+operations; failed submissions retain BO/DIX/client state and quarantine.
+
+`ciuki/via_xvmc_subpicture.h` projects temporary private client records onto
+the actual typed child's BO under the existing native guard. Shared backing
+validation with Copy checks the real claim, domain, allocator state and logical
+extent. Original context pitch is used even for a smaller subpicture. Composite
+validates the complete staged image extent, pitch, offset and IA44/AI44 format
+before hardware access, and maps only the owned BO until return. A full WC
+barrier completes CPU writes. Original CPU mutex operations borrow the
+enclosing resource/presenter exclusion; original hardware waits remain real.
+
+The host oracle checks normal PCI and Pro AGP packet registers, then exact
+pixels for clear and composite in the canonical existing-master fixture.
+Negative clips, both short extremes, zero/outside rectangles, exact-end padded
+sources, smaller AI44 children, allocator/map/identity/generation failures and
+wait/submission retention are covered. The physical register model now routes
+actual PCI writes and executed AGP packets through the same independent H2
+side effect, with the original 8/16/32-bit mode decoding. No MPEG decoding,
+hardware board qualification, complete application frontend, rotation, hang
+recovery or positive H6 qualification is claimed by this extension.

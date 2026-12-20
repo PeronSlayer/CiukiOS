@@ -22,6 +22,10 @@ int chrome_xvmc_packets_reset(struct chrome_xvmc_packets *);
 int chrome_xvmc_packets_stride(struct chrome_xvmc_packets *, unsigned y_stride);
 int chrome_xvmc_packets_surface(struct chrome_xvmc_packets *, unsigned index,
                                uint32_t y, uint32_t u, uint32_t v);
+/* Original eight-bit subpicture clear through the complete viaBlit encoder.
+ * The native caller must validate the entire destination against its BO. */
+int chrome_xvmc_packets_fill(struct chrome_xvmc_packets *, uint32_t destination,
+                            unsigned pitch, unsigned width, unsigned height, unsigned color);
 int chrome_xvmc_packets_picture(struct chrome_xvmc_packets *, unsigned width, unsigned height,
                                const XvMCMpegControl *, const XvMCQMatrix *);
 int chrome_xvmc_packets_validate_picture(unsigned width, unsigned height, const XvMCMpegControl *);

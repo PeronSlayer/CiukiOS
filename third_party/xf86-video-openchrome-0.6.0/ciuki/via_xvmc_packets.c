@@ -102,6 +102,20 @@ int chrome_xvmc_packets_stride(struct chrome_xvmc_packets *p, unsigned stride)
         NXN_viaMpegSetSurfaceStride(&p->state.normal.xl, &p->state.normal.context); }
     return packet_result(p);
 }
+int chrome_xvmc_packets_fill(struct chrome_xvmc_packets *p, uint32_t destination,
+                            unsigned pitch, unsigned width, unsigned height, unsigned color)
+{
+    if (!packet_ready(p)) return p ? (p->error ? p->error : -16) : -22;
+    if (!width || !height || width > 65536 || height > 65536 || !pitch ||
+        (pitch & 7) || (pitch >> 3) > 65535 || (destination & 31) + width > pitch ||
+        width - 1 > UINT32_MAX - destination ||
+        height - 1 > (UINT32_MAX - destination - (width - 1)) / pitch) return -22;
+    if (p->pro) NXP_viaBlit(&p->state.pro.xl, 8, 0, pitch, destination, pitch,
+                           width, height, 1, 1, 2, color);
+    else NXN_viaBlit(&p->state.normal.xl, 8, 0, pitch, destination, pitch,
+                     width, height, 1, 1, 2, color);
+    return packet_result(p);
+}
 int chrome_xvmc_packets_surface(struct chrome_xvmc_packets *p, unsigned index,
                                uint32_t y, uint32_t u, uint32_t v)
 {

@@ -37,6 +37,54 @@
 
 #define NXP_LL_SLICE_FAULT 0x00000008
 
+#define NXP_LL_MODE_2D 0x08
+
+#define NXP_VIABLIT_FILL 2
+
+#define NXP_VIABLIT_TRANSCOPY 0
+
+#define NXP_VIA_BLIT_COPY 0xCC
+
+#define NXP_VIA_BLIT_FILL 0xF0
+
+#define NXP_VIA_GEC_BLT 0x00000001
+
+#define NXP_VIA_GEC_DECX 0x00008000
+
+#define NXP_VIA_GEC_DECY 0x00004000
+
+#define NXP_VIA_GEC_FIXCOLOR_PAT 0x00002000
+
+#define NXP_VIA_GEM_16bpp 0x00000100
+
+#define NXP_VIA_GEM_32bpp 0x00000300
+
+#define NXP_VIA_GEM_8bpp 0x00000000
+
+#define NXP_VIA_PITCH_ENABLE 0x80000000
+
+#define NXP_VIA_REG_DIMENSION 0x010  /* width and height */
+
+#define NXP_VIA_REG_DSTBASE 0x034
+
+#define NXP_VIA_REG_DSTPOS 0x00C
+
+#define NXP_VIA_REG_FGCOLOR 0x018
+
+#define NXP_VIA_REG_GECMD 0x000
+
+#define NXP_VIA_REG_GEMODE 0x004
+
+#define NXP_VIA_REG_KEYCONTROL 0x02C
+
+#define NXP_VIA_REG_PITCH 0x038
+
+#define NXP_VIA_REG_SRCBASE 0x030
+
+#define NXP_VIA_REG_SRCCOLORKEY 0x01C
+
+#define NXP_VIA_REG_SRCPOS 0x008
+
 #define NXP_VIA_AGP_HEADER5 0xFE040000
 
 #define NXP_VIA_AGP_HEADER6 0xFE050000
@@ -396,6 +444,96 @@ NXP_viaMpegWriteSlice(void *xlp, CARD8 * slice, int nBytes, CARD32 sCode)
     NXP_OUT_RING_AGP(cb, 0);
     NXP_finish_header_agp(cb);
 }
+
+static void
+NXP_viaBlit(void *xlp, unsigned bpp, unsigned srcBase,
+    unsigned srcPitch, unsigned dstBase, unsigned dstPitch,
+    unsigned w, unsigned h, int xdir, int ydir, unsigned blitMode,
+    unsigned color)
+{
+
+    CARD32 dwGEMode = 0, srcY = 0, srcX, dstY = 0, dstX;
+    CARD32 cmd;
+    NXP_XvMCLowLevel *xl = (NXP_XvMCLowLevel *) xlp;
+    NXP_ViaCommandBuffer *cb = &xl->agpBuf;
+
+    if (!w || !h)
+        return;
+
+    NXP_finish_header_agp(cb);
+
+    switch (bpp) {
+    case 16:
+        dwGEMode |= NXP_VIA_GEM_16bpp;
+        break;
+    case 32:
+        dwGEMode |= NXP_VIA_GEM_32bpp;
+        break;
+    default:
+        dwGEMode |= NXP_VIA_GEM_8bpp;
+        break;
+    }
+
+    srcX = srcBase & 31;
+    dstX = dstBase & 31;
+    switch (bpp) {
+    case 16:
+        dwGEMode |= NXP_VIA_GEM_16bpp;
+        srcX >>= 2;
+        dstX >>= 2;
+        break;
+    case 32:
+        dwGEMode |= NXP_VIA_GEM_32bpp;
+        srcX >>= 4;
+        dstX >>= 4;
+        break;
+    default:
+        dwGEMode |= NXP_VIA_GEM_8bpp;
+        break;
+    }
+
+    NXP_BEGIN_RING_AGP(cb, xl, 20);
+    NXP_WAITFLAGS(cb, NXP_LL_MODE_2D);
+
+    NXP_OUT_RING_QW_AGP(cb, NXP_H1_ADDR(NXP_VIA_REG_GEMODE), dwGEMode);
+    cmd = 0;
+
+    if (xdir < 0) {
+        cmd |= NXP_VIA_GEC_DECX;
+        srcX += (w - 1);
+        dstX += (w - 1);
+    }
+    if (ydir < 0) {
+        cmd |= NXP_VIA_GEC_DECY;
+        srcY += (h - 1);
+        dstY += (h - 1);
+    }
+
+    switch (blitMode) {
+    case NXP_VIABLIT_TRANSCOPY:
+        NXP_OUT_RING_QW_AGP(cb, NXP_H1_ADDR(NXP_VIA_REG_SRCCOLORKEY), color);
+        NXP_OUT_RING_QW_AGP(cb, NXP_H1_ADDR(NXP_VIA_REG_KEYCONTROL), 0x4000);
+        cmd |= NXP_VIA_GEC_BLT | ((CARD32)NXP_VIA_BLIT_COPY << 24);
+        break;
+    case NXP_VIABLIT_FILL:
+        NXP_OUT_RING_QW_AGP(cb, NXP_H1_ADDR(NXP_VIA_REG_FGCOLOR), color);
+        cmd |= NXP_VIA_GEC_BLT | NXP_VIA_GEC_FIXCOLOR_PAT | ((CARD32)NXP_VIA_BLIT_FILL << 24);
+        break;
+    default:
+        NXP_OUT_RING_QW_AGP(cb, NXP_H1_ADDR(NXP_VIA_REG_KEYCONTROL), 0x0);
+        cmd |= NXP_VIA_GEC_BLT | ((CARD32)NXP_VIA_BLIT_COPY << 24);
+    }
+
+    NXP_OUT_RING_QW_AGP(cb, NXP_H1_ADDR(NXP_VIA_REG_SRCBASE), (srcBase & ~31) >> 3);
+    NXP_OUT_RING_QW_AGP(cb, NXP_H1_ADDR(NXP_VIA_REG_DSTBASE), (dstBase & ~31) >> 3);
+    NXP_OUT_RING_QW_AGP(cb, NXP_H1_ADDR(NXP_VIA_REG_PITCH), NXP_VIA_PITCH_ENABLE |
+        (srcPitch >> 3) | (((dstPitch) >> 3) << 16));
+    NXP_OUT_RING_QW_AGP(cb, NXP_H1_ADDR(NXP_VIA_REG_SRCPOS), ((srcY << 16) | srcX));
+    NXP_OUT_RING_QW_AGP(cb, NXP_H1_ADDR(NXP_VIA_REG_DSTPOS), ((dstY << 16) | dstX));
+    NXP_OUT_RING_QW_AGP(cb, NXP_H1_ADDR(NXP_VIA_REG_DIMENSION),
+        (((h - 1) << 16) | (w - 1)));
+    NXP_OUT_RING_QW_AGP(cb, NXP_H1_ADDR(NXP_VIA_REG_GECMD), cmd);
+}
 #undef NXP_BEGIN_HEADER5_AGP
 #undef NXP_BEGIN_HEADER5_DATA
 #undef NXP_BEGIN_HEADER6_AGP
@@ -405,11 +543,35 @@ NXP_viaMpegWriteSlice(void *xlp, CARD8 * slice, int nBytes, CARD32 sCode)
 #undef NXP_LL_AGP_CMDBUF_SIZE
 #undef NXP_LL_DECODER_TIMEDOUT
 #undef NXP_LL_IDCT_FIFO_ERROR
+#undef NXP_LL_MODE_2D
 #undef NXP_LL_MODE_DECODER_IDLE
 #undef NXP_LL_SLICE_FAULT
 #undef NXP_LL_SLICE_FIFO_ERROR
 #undef NXP_OUT_RING_AGP
 #undef NXP_OUT_RING_QW_AGP
+#undef NXP_VIABLIT_FILL
+#undef NXP_VIABLIT_TRANSCOPY
 #undef NXP_VIA_AGP_HEADER5
 #undef NXP_VIA_AGP_HEADER6
+#undef NXP_VIA_BLIT_COPY
+#undef NXP_VIA_BLIT_FILL
+#undef NXP_VIA_GEC_BLT
+#undef NXP_VIA_GEC_DECX
+#undef NXP_VIA_GEC_DECY
+#undef NXP_VIA_GEC_FIXCOLOR_PAT
+#undef NXP_VIA_GEM_16bpp
+#undef NXP_VIA_GEM_32bpp
+#undef NXP_VIA_GEM_8bpp
+#undef NXP_VIA_PITCH_ENABLE
+#undef NXP_VIA_REG_DIMENSION
+#undef NXP_VIA_REG_DSTBASE
+#undef NXP_VIA_REG_DSTPOS
+#undef NXP_VIA_REG_FGCOLOR
+#undef NXP_VIA_REG_GECMD
+#undef NXP_VIA_REG_GEMODE
+#undef NXP_VIA_REG_KEYCONTROL
+#undef NXP_VIA_REG_PITCH
+#undef NXP_VIA_REG_SRCBASE
+#undef NXP_VIA_REG_SRCCOLORKEY
+#undef NXP_VIA_REG_SRCPOS
 #undef NXP_WAITFLAGS

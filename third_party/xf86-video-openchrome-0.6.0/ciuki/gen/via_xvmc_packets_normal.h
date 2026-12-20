@@ -37,6 +37,54 @@
 
 #define NXN_LL_SLICE_FAULT 0x00000008
 
+#define NXN_LL_MODE_2D 0x08
+
+#define NXN_VIABLIT_FILL 2
+
+#define NXN_VIABLIT_TRANSCOPY 0
+
+#define NXN_VIA_BLIT_COPY 0xCC
+
+#define NXN_VIA_BLIT_FILL 0xF0
+
+#define NXN_VIA_GEC_BLT 0x00000001
+
+#define NXN_VIA_GEC_DECX 0x00008000
+
+#define NXN_VIA_GEC_DECY 0x00004000
+
+#define NXN_VIA_GEC_FIXCOLOR_PAT 0x00002000
+
+#define NXN_VIA_GEM_16bpp 0x00000100
+
+#define NXN_VIA_GEM_32bpp 0x00000300
+
+#define NXN_VIA_GEM_8bpp 0x00000000
+
+#define NXN_VIA_PITCH_ENABLE 0x80000000
+
+#define NXN_VIA_REG_DIMENSION 0x010  /* width and height */
+
+#define NXN_VIA_REG_DSTBASE 0x034
+
+#define NXN_VIA_REG_DSTPOS 0x00C
+
+#define NXN_VIA_REG_FGCOLOR 0x018
+
+#define NXN_VIA_REG_GECMD 0x000
+
+#define NXN_VIA_REG_GEMODE 0x004
+
+#define NXN_VIA_REG_KEYCONTROL 0x02C
+
+#define NXN_VIA_REG_PITCH 0x038
+
+#define NXN_VIA_REG_SRCBASE 0x030
+
+#define NXN_VIA_REG_SRCCOLORKEY 0x01C
+
+#define NXN_VIA_REG_SRCPOS 0x008
+
 typedef struct {
     unsigned yStride;
     unsigned char intra_quantiser_matrix[64], non_intra_quantiser_matrix[64];
@@ -292,14 +340,125 @@ NXN_viaMpegWriteSlice(void *xlp, CARD8 * slice, int nBytes, CARD32 sCode)
     NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(0xca0), 0);
 
 }
+
+static void
+NXN_viaBlit(void *xlp, unsigned bpp, unsigned srcBase,
+    unsigned srcPitch, unsigned dstBase, unsigned dstPitch,
+    unsigned w, unsigned h, int xdir, int ydir, unsigned blitMode,
+    unsigned color)
+{
+
+    CARD32 dwGEMode = 0, srcY = 0, srcX, dstY = 0, dstX;
+    CARD32 cmd;
+    NXN_XvMCLowLevel *xl = (NXN_XvMCLowLevel *) xlp;
+
+    if (!w || !h)
+        return;
+
+    switch (bpp) {
+    case 16:
+        dwGEMode |= NXN_VIA_GEM_16bpp;
+        break;
+    case 32:
+        dwGEMode |= NXN_VIA_GEM_32bpp;
+        break;
+    default:
+        dwGEMode |= NXN_VIA_GEM_8bpp;
+        break;
+    }
+
+    srcX = srcBase & 31;
+    dstX = dstBase & 31;
+    switch (bpp) {
+    case 16:
+        dwGEMode |= NXN_VIA_GEM_16bpp;
+        srcX >>= 2;
+        dstX >>= 2;
+        break;
+    case 32:
+        dwGEMode |= NXN_VIA_GEM_32bpp;
+        srcX >>= 4;
+        dstX >>= 4;
+        break;
+    default:
+        dwGEMode |= NXN_VIA_GEM_8bpp;
+        break;
+    }
+
+    NXN_BEGIN_RING_AGP(xl, 20);
+    NXN_WAITFLAGS(xl, NXN_LL_MODE_2D);
+
+    NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(NXN_VIA_REG_GEMODE), dwGEMode);
+    cmd = 0;
+
+    if (xdir < 0) {
+        cmd |= NXN_VIA_GEC_DECX;
+        srcX += (w - 1);
+        dstX += (w - 1);
+    }
+    if (ydir < 0) {
+        cmd |= NXN_VIA_GEC_DECY;
+        srcY += (h - 1);
+        dstY += (h - 1);
+    }
+
+    switch (blitMode) {
+    case NXN_VIABLIT_TRANSCOPY:
+        NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(NXN_VIA_REG_SRCCOLORKEY), color);
+        NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(NXN_VIA_REG_KEYCONTROL), 0x4000);
+        cmd |= NXN_VIA_GEC_BLT | ((CARD32)NXN_VIA_BLIT_COPY << 24);
+        break;
+    case NXN_VIABLIT_FILL:
+        NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(NXN_VIA_REG_FGCOLOR), color);
+        cmd |= NXN_VIA_GEC_BLT | NXN_VIA_GEC_FIXCOLOR_PAT | ((CARD32)NXN_VIA_BLIT_FILL << 24);
+        break;
+    default:
+        NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(NXN_VIA_REG_KEYCONTROL), 0x0);
+        cmd |= NXN_VIA_GEC_BLT | ((CARD32)NXN_VIA_BLIT_COPY << 24);
+    }
+
+    NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(NXN_VIA_REG_SRCBASE), (srcBase & ~31) >> 3);
+    NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(NXN_VIA_REG_DSTBASE), (dstBase & ~31) >> 3);
+    NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(NXN_VIA_REG_PITCH), NXN_VIA_PITCH_ENABLE |
+        (srcPitch >> 3) | (((dstPitch) >> 3) << 16));
+    NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(NXN_VIA_REG_SRCPOS), ((srcY << 16) | srcX));
+    NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(NXN_VIA_REG_DSTPOS), ((dstY << 16) | dstX));
+    NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(NXN_VIA_REG_DIMENSION),
+        (((h - 1) << 16) | (w - 1)));
+    NXN_OUT_RING_QW_AGP(xl, NXN_H1_ADDR(NXN_VIA_REG_GECMD), cmd);
+}
 #undef NXN_BEGIN_RING_AGP
 #undef NXN_H1_ADDR
 #undef NXN_LL_AGP_CMDBUF_SIZE
 #undef NXN_LL_DECODER_TIMEDOUT
 #undef NXN_LL_IDCT_FIFO_ERROR
+#undef NXN_LL_MODE_2D
 #undef NXN_LL_MODE_DECODER_IDLE
 #undef NXN_LL_SLICE_FAULT
 #undef NXN_LL_SLICE_FIFO_ERROR
 #undef NXN_OUT_RING_AGP
 #undef NXN_OUT_RING_QW_AGP
+#undef NXN_VIABLIT_FILL
+#undef NXN_VIABLIT_TRANSCOPY
+#undef NXN_VIA_BLIT_COPY
+#undef NXN_VIA_BLIT_FILL
+#undef NXN_VIA_GEC_BLT
+#undef NXN_VIA_GEC_DECX
+#undef NXN_VIA_GEC_DECY
+#undef NXN_VIA_GEC_FIXCOLOR_PAT
+#undef NXN_VIA_GEM_16bpp
+#undef NXN_VIA_GEM_32bpp
+#undef NXN_VIA_GEM_8bpp
+#undef NXN_VIA_PITCH_ENABLE
+#undef NXN_VIA_REG_DIMENSION
+#undef NXN_VIA_REG_DSTBASE
+#undef NXN_VIA_REG_DSTPOS
+#undef NXN_VIA_REG_FGCOLOR
+#undef NXN_VIA_REG_GECMD
+#undef NXN_VIA_REG_GEMODE
+#undef NXN_VIA_REG_KEYCONTROL
+#undef NXN_VIA_REG_PITCH
+#undef NXN_VIA_REG_SRCBASE
+#undef NXN_VIA_REG_SRCCOLORKEY
+#undef NXN_VIA_REG_SRCPOS
 #undef NXN_WAITFLAGS

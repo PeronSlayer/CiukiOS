@@ -9,12 +9,13 @@ TREE = HERE.parent
 generate_mono = runpy.run_path(str(HERE / 'mono_view.py'))['generate']
 generate_xvmc_sync = runpy.run_path(str(HERE / 'xvmc_sync_view.py'))['generate']
 generate_xvmc_packets = runpy.run_path(str(HERE / 'xvmc_packets_view.py'))['generate']
+generate_xvmc_subpicture = runpy.run_path(str(HERE / 'xvmc_subpicture_view.py'))['generate']
 PATCHES = {
     'via_memmgr.h': [
         ('    int             domain;', '    int             domain;\n    Bool native_front;\n    Bool native_claimed;\n    Bool native_allocator_released;'),
     ],
     'via_xvmc.c': [
-        ('#endif /* HAVE_DRI */', '#include "via_xvmc_copy.h"\n#include "via_xvmc_decode.h"\n\n#endif /* HAVE_DRI */'),
+        ('#endif /* HAVE_DRI */', '#include "via_xvmc_copy.h"\n#include "via_xvmc_decode.h"\n#include "via_xvmc_subpicture.h"\n\n#endif /* HAVE_DRI */'),
         ('    contextRec->chipId = pVia->ChipId;',
          '    cPriv->native_use_agp = contextRec->useAGP;\n    contextRec->chipId = pVia->ChipId;'),
         ('#include "dristruct.h"', '/* Unused DRI server internals; public DRI records are in dri.h. */'),
@@ -795,6 +796,7 @@ def main():
     generated.add('via_cursor_mono.c')
     generated.add('via_xvmc_sync.h')
     packet_views = generate_xvmc_packets(TREE)
+    packet_views['via_xvmc_subpicture_client.h'] = generate_xvmc_subpicture(TREE)
     generated.update(packet_views)
     if '--check' in sys.argv and {p.name for p in (HERE / 'gen').iterdir()} != generated:
         raise SystemExit('compilation view inventory changed')

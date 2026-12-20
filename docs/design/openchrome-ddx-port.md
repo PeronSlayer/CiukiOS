@@ -1590,3 +1590,44 @@ whole generated BeginSurface function binds the already validated target's
 planes in place of its original framebuffer-zero operands. This is native
 footprint isolation, not a new MPEG sequence or a decoded-pixel claim. The
 complete application frontend still needs codec/data-path qualification.
+
+## Part 2: native subpicture composition
+
+Research rechecks the complete pinned
+[`viaXvMC.c:1327–1464`](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaXvMC.c#L1327-L1464)
+against the owned-storage boundary above. Port the whole `findOverlap` and
+`XvMCCompositeSubpicture` definitions; use the existing typed DIX guard,
+original BO geometry and complete decoder/HQV waits. A temporary private
+client record may borrow only that child's mapped BO while the guard is held.
+It must never expose the complete framebuffer or keep a mapping after return.
+Validate the staged image's format, pitch, offset and complete readable extent
+before device access. Finish CPU writes with the existing WC barrier.
+
+The upstream clipping test converts negative destination coordinates to
+unsigned before comparing them to the dimensions, so its following negative
+coordinate branches are unreachable. Preserve the clipping algorithm, but
+check nonnegative coordinates before the unsigned comparison. Widen its
+coordinate temporaries to int so clipping cannot wrap a protocol short.
+This is a bounds correction in the generated whole function, not a local
+compositing algorithm. Mutex operations borrow the enclosing native resource
+and presenter exclusion; decoder synchronization uses the existing real wait.
+
+The [DDX lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+and [DRM primary ownership](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication)
+were checked online. The pinned empty rotation hooks and newer DRM candidate's
+`drm_invalid_op` legacy command table were rechecked through the GitHub
+connector. Those candidates still provide no complete VIA rotation or legacy
+H6 submission path. Resource Kit `wrkc24_3.htm:202–212` and
+`wrkc26_5.htm:12–27` were re-read; their generic fallback guidance supplies
+no VIA decoder, rotation or reset sequence. Complete frontend, recovery,
+positive H6 and live-context DOS preservation remain independent obligations.
+
+For `XvMCClearSubpicture`, port its complete frontend and both libraries'
+complete `viaBlit` encoders from the same pin. Keep original packet/register
+order; the native boundary validates the clipped destination against the
+resolved BO and synchronously completes its original marker/decoder waits.
+Import every referenced register/mask from the original source. Widen the
+ROP shift to unsigned and initialize clipping-only dummy coordinates before
+the original negative-coordinate adjustment reads them. No CPU-fill substitute
+or raw client device address is introduced. Online `viaLowLevel.c:876–965`
+was compared with the authenticated release before implementing this path.

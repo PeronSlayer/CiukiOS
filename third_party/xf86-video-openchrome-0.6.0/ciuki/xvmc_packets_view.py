@@ -36,13 +36,22 @@ def generate(tree):
                                    (True, 'viaLowLevelPro.c', 'NXP_')):
         source = (root / filename).read_text(encoding='latin-1')
         funcs = ['viaMpegSetSurfaceStride', 'viaMpegSetFB', 'viaMpegBeginPicture',
-                 'viaMpegReset', 'viaMpegWriteSlice']
+                 'viaMpegReset', 'viaMpegWriteSlice', 'viaBlit']
         header = (root / 'viaLowLevel.h').read_text(encoding='latin-1')
         constants = []
         for name in ('LL_AGP_CMDBUF_SIZE', 'LL_MODE_DECODER_IDLE', 'LL_DECODER_TIMEDOUT',
                      'LL_IDCT_FIFO_ERROR', 'LL_SLICE_FIFO_ERROR', 'LL_SLICE_FAULT'):
             found = re.findall(r'(?m)^#define\s+' + name + r'\s+([^\n]+)', header)
             assert len(found) == 1, name
+            constants.append(f'#define {name} {found[0]}')
+        # Both complete low-level libraries supply the client's subpicture
+        # clear blit. Import every original constant its body references.
+        private_header = (root / 'viaXvMCPriv.h').read_text(encoding='latin-1')
+        blit = definition(source, 'viaBlit')
+        for name in sorted(set(re.findall(r'\b(?:VIA_|VIABLIT_|LL_MODE_)\w+', blit))):
+            found = re.findall(r'(?m)^#define\s+' + name + r'\s+([^\n]+)',
+                               source + '\n' + header + '\n' + private_header)
+            assert found and len(set(found)) == 1, (filename, name)
             constants.append(f'#define {name} {found[0]}')
         begin = source.index('#define H1_ADDR(')
         end = source.index('#define HQV_SHADOW_BASE', begin) if pro else source.index('#define LL_HW_LOCK', begin)
@@ -100,14 +109,17 @@ static void agpFlush(XvMCLowLevel *);
         # the high byte is shifted into bit 31.
         bodies = [re.sub(r'(ctx->\w+_matrix\[j \+ 3\]) << 24', r'((CARD32)\1) << 24', b)
                   for b in bodies]
-        slice_body = bodies[-1]
+        slice_index = funcs.index('viaMpegWriteSlice')
+        slice_body = bodies[slice_index]
         for old, new in (('CARD32 *buf;', 'const unsigned char *buf;'),
                          ('buf = (CARD32 *) slice;', 'buf = slice;'),
                          ('*buf++', 'packet_take_word(&buf)'),
                          ('*buf & ((1 << (r << 3)) - 1)', 'packet_tail_word(buf, r)')):
             assert slice_body.count(old) == 1, (filename, old)
             slice_body = slice_body.replace(old, new)
-        bodies[-1] = slice_body
+        bodies[slice_index] = slice_body
+        bodies = [b.replace('(VIA_BLIT_FILL << 24)', '((CARD32)VIA_BLIT_FILL << 24)')
+                   .replace('(VIA_BLIT_COPY << 24)', '((CARD32)VIA_BLIT_COPY << 24)') for b in bodies]
         # No external exports from selected functions; the private wrapper
         # below is the sole entry, including both normal and Pro libraries.
         bodies = ['static ' + b if not b.startswith('static ') else b for b in bodies]

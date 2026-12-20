@@ -681,3 +681,23 @@ retirement statistics are examined; hardware completion alone cannot free
 still-pinned pages. The Linux v6.1.100 primary references and exact additional
 H6-source findings are in the OpenChrome design and UPSTREAM/PATCHES records.
 No PCI table, command grammar, public ABI or missing recovery result changes.
+
+## Part 2: copied subpicture clear and composition
+
+The native resource boundary now also binds complete pinned 0.6.0 client
+`XvMCClearSubpicture`/`XvMCCompositeSubpicture`, its clipping helper and both
+whole `viaBlit` definitions. Clear submits original eight-bit packets through
+the same actual master/module, then completes the existing marker and real
+decoder/HQV waits. Composite borrows only the resolved BO, copies a checked
+staged IA44/AI44 image and completes the WC barrier. Shared backing validation
+preserves the original allocation pitch for smaller subpictures. The design
+and import's PATCHES item 40 record source URLs/hashes and bounds/UB changes.
+
+Canonical normal PCI K8M800 and Pro AGP PM800 models check every clipped
+clear/composite pixel at 16/32 desktop bpp, with independent packet/rectangle
+oracles, source exact-end/padding, short extremes, ownership/type/map/OOM and
+wait/submission retention. The physical model dispatches real PCI writes and
+executed AGP packets through the same H2 effects, including eight-bit mode.
+This is subpicture pixel evidence, not MPEG decoded pixels or full frontend
+admission. Rotation, whole hang recovery, positive H6 and live-context DOS
+handback remain open; no missing provider returns fabricated success.
