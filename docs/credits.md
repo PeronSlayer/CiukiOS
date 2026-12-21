@@ -64,6 +64,7 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | Linux exFAT file system driver | Linux v6.12.118 | GPL-2.0-or-later; GPL-2.0 | `third_party/linux-exfat/NOTICE.txt` | image |
 | Linux usb-storage unusual-device table | Linux v6.12 | GPL-2.0+; GPL-2.0 | `third_party/linux-usb-storage/NOTICE.txt` | image |
 | Linux shared DRM services | Linux v6.1.100 | GPL-2.0; MIT-style grants | `third_party/linux-drm-6.1.100/NOTICE.txt` | image |
+| Linux ACPI video backlight detection | Linux v6.1.100 | GPL-2.0 | `third_party/linux-acpi-6.1.100/NOTICE.txt` | image |
 | Linux Radeon KMS module | Linux v6.1.100 | MIT; GPL-2.0; UAPI exception | `third_party/linux-radeon-6.1.100/NOTICE.txt` | image |
 | Linux vmwgfx module | Linux v6.1.100 | GPL-2.0 OR MIT; per file | `third_party/linux-vmwgfx-6.1.100/NOTICE.txt` | image |
 | X.Org VMware DDX | 13.4.0 | MIT/X11 | `third_party/xf86-video-vmware-13.4.0/NOTICE.txt` | image |
@@ -88,6 +89,9 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | Historical Trident DDX | 531140293054 | MIT-style | `third_party/historical-dri1-ddx/trident/NOTICE.txt` | image |
 | Utah-GLX Riva 128 GLX driver | cvs-20010702 | NVIDIA grant; MIT/XFree86 | `third_party/utah-glx-historical/NOTICE.txt` | image |
 | X.Org client headers (Utah-GLX) | 2024.1 / 1.8.12 | MIT/X11 (Open Group) | `third_party/xorg-client-headers/NOTICE.txt` | image |
+| X.Org fontsproto (font records) | 2.1.0 | MIT/X11 | `third_party/fontsproto-2.1.0/COPYING` | image |
+| X.Org libXfont (glyphs, pattern cache) | 1.4.1 | MIT/X11 | `third_party/libXfont-1.4.1/COPYING` | image |
+| X.Org xf86driproto (DRI headers) | 2.1.0 | MIT/X11 | `third_party/xf86driproto-2.1.0/COPYING` | image |
 | libtxc_dxtn S3TC/DXTn library | 1.0 (Mesa 21.3.9 copy) | MIT | `third_party/libtxc_dxtn/texcompress_s3tc_tmp.h` | image |
 | 3dfx Glide 3 library (glide3x h5) | sezero 2f226f0f | 3dfx Glide Source Code GPL | `third_party/glide3x/NOTICE.txt` | image |
 | 3dfx Glide 2 and 3 (Voodoo, Voodoo2) | sezero 2f226f0f | 3dfx Glide Source Code GPL | `third_party/glide3x/NOTICE.txt` | image |
