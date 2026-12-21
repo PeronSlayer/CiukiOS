@@ -183,7 +183,7 @@ int nouveau_ddx_model_run(struct nv61 *device,uint16_t pci_device,void (*stall)(
     const struct linuxdrm_user user={0};
     /* GET_MAGIC has no nested pointers; its argument is the trusted window. */
     CHECK(!linuxdrm_ioctl(client_file,DRM_IOCTL_GET_MAGIC,&auth,sizeof(auth),(uintptr_t)&auth,&user));
-    CHECK(!drmAuthMagic(DRIMasterFD(port->current->scrn),auth.magic));
+    CHECK(!drmAuthMagic(xddx_kms_master_fd(port->current->scrn),auth.magic));
     struct drm_gem_open imported={.name=buffers[1]->name};
     CHECK(!linuxdrm_ioctl(client_file,DRM_IOCTL_GEM_OPEN,&imported,sizeof(imported),(uintptr_t)&imported,&user));
     CHECK(imported.handle && imported.size>=32u*16u*4u);

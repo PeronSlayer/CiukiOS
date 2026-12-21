@@ -30,6 +30,7 @@
 #include "../drivers/video/xddx/include/bios.h" /* fx-biosfast: struct xddx_bios_cost */
 #include "pnpbios.h"
 #include "../acpi/device.h"
+#include "../drivers/video/xddx/include/ddc_broker.h"
 
 extern void v86_enter(const struct v86_frame *f, uint32_t *continuation);
 extern void v86_leave(uint32_t continuation) __attribute__((noreturn));
@@ -3536,6 +3537,29 @@ static int ddx_borrowed_int10(void *ctx,struct xddx_regs *x)
 { return ddx_borrowed_data(ctx,x,NULL,0); }
 void biosvm_xddx_services(const struct xddx_bios_lease *lease,struct xddx_services *out)
 { *out=(struct xddx_services){.ctx=(void *)lease,.int10=ddx_borrowed_int10,.int10_data=ddx_borrowed_data}; }
+
+/* Native VBEExtendedInit/vbeDoEDID use a retained real-mode page. Marshal
+ * only their read-only queries through the normalized borrowed broker;
+ * firmware pointers are never exposed to the DDX. */
+static void *ddx_ddc_page(void *ctx,uint32_t linear,unsigned bytes)
+{
+    (void)ctx;
+    if (!bytes || bytes>PAGE_SIZE || linear<BIOSVM_VIDEO_STATE || linear>=BIOSVM_VIDEO_STATE+DDX_PAGES*PAGE_SIZE ||
+        (linear&4095) || !(ddx_pages&(1u<<((linear-BIOSVM_VIDEO_STATE)/PAGE_SIZE)))) return NULL;
+    return P2V(linear);
+}
+static int ddx_ddc_int10(void *ctx,struct xddx_regs *x)
+{ return xddx_ddc_broker(ctx,x,ddx_borrowed_data,ddx_ddc_page); }
+static const void *ddx_ddc_view(void *ctx,uint32_t linear)
+{
+    const uint8_t *base=ddx_ddc_page(ctx,linear&~4095u,PAGE_SIZE);
+    return base ? base+(linear&4095u) : NULL;
+}
+void biosvm_xddx_ddc_services(const struct xddx_bios_lease *lease,struct xddx_services *out)
+{
+    *out=(struct xddx_services){.ctx=(void *)lease,.int10=ddx_ddc_int10,
+        .real_alloc=ddx_real_alloc,.real_free=ddx_real_free,.real_view=ddx_ddc_view};
+}
 
 /* Return to the desktop through VESAEnterVT after the client lease. */
 int biosvm_video_fullscreen_end(uint16_t mode, uint8_t info[256])

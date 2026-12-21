@@ -31,6 +31,7 @@ struct cm_device {
     /* q3vid: the lease this device was opened on is gone (cm_device_follow). */
     int lost;
     int paused,restoring;
+    int replaying; /* fx-intelops round 9: inside a claimed heap's replay */
     unsigned rebinds;
     uint32_t refused_token,refused_generation; /* a lease whose layout differs: not reopened again */
     int last_follow_error;
@@ -232,6 +233,25 @@ static int exchange(struct cm_device *d,struct ciuki_w32_render3d_args *a,void *
     a->token=d->request.token; a->generation=d->request.generation;
     a->width=d->request.width; a->height=d->request.height;
     int e=d->exchange(d->opaque,a,data);
+    /* fx-intelops round 9 item 14 (i810/mesa_module.c texture_claim): -116
+     * (ESTALE) means a heap shared with other clients was claimed for this
+     * one and emptied, nothing else done. Write every uploaded granule again
+     * from the RAM image, as a DRI1 client re-uploads the textures another
+     * context kicked out of the shared heap, then retry. Bounded: another
+     * client may claim the heap back between the replay and the retry.
+     * fx-intelops round 10 (review r3 finding 5): after four replays the
+     * -ESTALE goes back to the driver, and Mesa 7.11.2 i810's
+     * i810FlushPrimsLocked ignores DRM_I810_VERTEX's result (i810ioctl.c
+     * 407-409 and 454-456), so that one batch of primitives is dropped
+     * (missing from the frame, no error). It takes four claims by other
+     * processes, each between this replay and its retry; the bound keeps a
+     * process from spinning against them. */
+    for(unsigned tries=0;e==-116 && !d->replaying && tries<4;tries++) {
+        d->replaying=1;
+        int r=replay(d);
+        d->replaying=0;
+        e=r ? r : d->exchange(d->opaque,a,data);
+    }
     if(!e && (a->kind==CIUKI_DRM_PRESENT || a->kind==CIUKI_DRM_PRESENT_PLANE ||
               a->kind==CIUKI_DRM_PRESENT_WINDOW || a->kind==CIUKI_DRM_PRESENT_BOXES))
         d->presents++;

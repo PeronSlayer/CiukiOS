@@ -70,7 +70,10 @@ HOST = ROOT / 'build/host/gallium-core'
 JOBS = int(os.environ.get('GALLIUM_JOBS', '4'))
 BOUNDARY = {'cm_create', 'cm_destroy', 'cm_make_current', 'cm_swap', 'cm_finish', 'cm_get_proc', 'cm_get_cost',
             'cm_share', 'cm_error', 'cm_platform_initialize', 'cm_platform_shutdown', 'cm_swap_control',
-            'cm_set_swap_interval', 'cm_wait_swap'}
+            'cm_set_swap_interval', 'cm_wait_swap',
+            # fx-intelops round 5: the optional export opengl32 asks after a
+            # swap (sdk/gallium/frontend.c cm_flipped).
+            'cm_flipped'}
 DEVICE = set(re.findall(r'\b(cm_device_[a-z_]+)\(', (ROOT / 'sdk/mesa/device.h').read_text()))
 MEASURE = {}
 

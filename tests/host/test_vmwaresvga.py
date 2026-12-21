@@ -115,8 +115,13 @@ class SvgaTests(unittest.TestCase):
         # so another lane's addition to the same list does not break the check.
         direct = re.search(r'\[SRC / "drivers/video/linuxdrm" / name for name in \(([^)]*)\)\]', builder)
         self.assertTrue(direct, 'the linuxdrm kernel files in the direct list')
-        for name in ('adapter.c', 'kernel.c', 'irq_kernel.c', 'firmware_kernel.c', 'agp_kernel.c', 'stolen_kernel.c'):
+        for name in ('adapter.c', 'kernel.c', 'irq_kernel.c', 'firmware_kernel.c', 'agp_kernel.c', 'stolen_kernel.c',
+                     'native_ddx.c', 'native_vm_kernel.c'):
             self.assertIn('"%s"' % name, direct.group(1))
+        # fx-intelops round 3: the kernel BO VM (native_vm_kernel.c) last.
+        self.assertLess(direct.group(1).index('"native_ddx.c"'),
+                        direct.group(1).index('"native_vm_kernel.c"'))
+        self.assertTrue(direct.group(1).rstrip().endswith('"native_vm_kernel.c"'))
 
 
 if __name__ == '__main__':

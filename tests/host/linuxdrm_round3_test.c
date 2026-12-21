@@ -74,10 +74,11 @@ static uint64_t steps;
 static char last_log[256];
 static unsigned logs;
 static int async_mode;
+static unsigned heap_calls, heap_fail_at;
 static void *p_alloc(void *c, size_t n)
 {
     unsigned long f = p_irq_save(c);
-    void *p = malloc(n);
+    void *p = ++heap_calls == heap_fail_at ? NULL : malloc(n);
     p_irq_restore(c, f);
     return p;
 }
@@ -433,6 +434,32 @@ static void ttm_tests(void)
     CHECK(linuxdrm_iomap_query(vram_bar, 1, &bus, &applied) == -19 && bus == 99 && applied == 99);
     struct linuxdrm_stats s = stats();
     CHECK(s.pages_live == 1);                         /* the dummy read page */
+    uint64_t shmem_allocs = s.allocations_live;
+    unsigned shmem_pages = s.pages_live;
+    heap_calls = 0;
+    RUN(ciuki_r3_shmem, NULL);
+    unsigned shmem_calls = heap_calls;
+    unsigned shmem_refused = 0;
+    for (unsigned ordinal = 1; ordinal <= shmem_calls; ordinal++) {
+        heap_calls = 0; heap_fail_at = ordinal;
+        int error = linuxdrm_call(ciuki_r3_shmem, NULL);
+        heap_fail_at = 0;
+        /* XArray may retry its allocation; either a real ENOMEM or a
+         * completed operation is valid, with the same final balance. */
+        CHECK(error == -ENOMEM || error == 0);
+        if (error == -ENOMEM) shmem_refused++;
+        CHECK(stats().allocations_live == shmem_allocs && stats().pages_live == shmem_pages);
+        RUN(ciuki_r3_shmem, NULL);
+    }
+    CHECK(shmem_refused);
+    unsigned saved_run = max_run; max_run = 0;
+    CHECK(linuxdrm_call(ciuki_r3_shmem, NULL) == -ENOMEM);
+    max_run = saved_run;
+    CHECK(stats().allocations_live == shmem_allocs && stats().pages_live == shmem_pages);
+    RUN(ciuki_r3_shmem, NULL);
+    printf("resident shmem: cached page identity, zeroing, dirty/write/truncate, references beyond last fput, "
+           "%u allocation injections (%u ENOMEM) and PMM refusal with complete cleanup/retry PASS\n",
+           shmem_calls, shmem_refused);
     RUN(ciuki_r3_ttm_basic, &rep);
     printf("TTM (drivers/gpu/drm/ttm, unchanged): SYSTEM -> TT (GART entries = pool DMA addresses) -> VRAM "
            "(CPU copy into the owner's BAR at heap offset 0x%x) -> SYSTEM -> TT, contents kept; 3-page kmap %s PASS\n",

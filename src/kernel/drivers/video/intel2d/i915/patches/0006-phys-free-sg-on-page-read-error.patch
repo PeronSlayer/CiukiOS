@@ -1,0 +1,20 @@
+--- a/drivers/gpu/drm/i915/gem/i915_gem_phys.c
++++ b/drivers/gpu/drm/i915/gem/i915_gem_phys.c
+@@ -64,7 +64,7 @@
+ 
+ 		page = shmem_read_mapping_page(mapping, i);
+ 		if (IS_ERR(page))
+-			goto err_st;
++			goto err_sg;
+ 
+ 		src = kmap_atomic(page);
+ 		memcpy(dst, src, PAGE_SIZE);
+@@ -83,6 +83,8 @@
+ 
+ 	return 0;
+ 
++err_sg:
++	sg_free_table(st);
+ err_st:
+ 	kfree(st);
+ err_pci:

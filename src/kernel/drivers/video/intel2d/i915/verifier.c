@@ -130,6 +130,8 @@ struct verifier {
     struct range { u32 start, end; } ranges[512];
     unsigned nranges;
     bool present;                         /* round 9: the batch is the present client's (present.c) */
+    bool server;                          /* fx-intelops round 4: the owner's X server's (fbdev.c scanout) */
+    u32 scan_pipe;                        /* the pipe of the scan-line loads before a wait */
 };
 static struct verifier *V;
 
@@ -167,6 +169,7 @@ static int client_ranges(struct i915_request *rq)
     if (!ctx || !ctx->file_priv || !ctx->file_priv->file) return -EACCES;
     struct drm_file *file = ctx->file_priv->file;
     V->present = ciuki_i915_present_client(file);
+    V->server = !V->present && ciuki_i915_server_client(file);
     struct drm_gem_object *base;
     int id;
     idr_for_each_entry(&file->object_idr, base, id) {
@@ -1094,6 +1097,7 @@ static int verify(u32 words)
     u32 setup[4] = { 0 };
     if (V->gen3) state915_init(&s3);
     unsigned scanlines = 0;
+    u32 scan_pipe = 0, scan_lines = 0;
     for (u32 at = 0; at < words;) {
         u32 dw0 = V->words[at], type = dw0 >> 29, len = V->gen3 ? command_len3(dw0) : command_len(dw0);
         /* Round 9: MI_LOAD_SCAN_LINES_INCL is two dwords (libdrm 2.4.33
@@ -1111,26 +1115,33 @@ static int verify(u32 words)
              * (intel_dri.c; i830_reg.h 54-66): two MI_LOAD_SCAN_LINES_INCL
              * of the scanout's pipe with a window inside its visible lines,
              * then MI_WAIT_FOR_EVENT on that pipe's scan-line window. Only
-             * for the module's own present client: a client's batch keeps
-             * the refusal (a wait on an idle pipe never ends). */
+             * for the module's own present client and, fx-intelops round 4,
+             * the owner's X server, that driver itself, on a pipe whose
+             * active CRTC scans its published front out (its covering CRTC,
+             * intel_covering_crtc): a client's batch keeps the refusal (a
+             * wait on an idle pipe never ends). Each wait follows its own
+             * pair of loads, of the pipe it waits for. */
             case 0x12: {
-                u32 y1 = V->words[at + 1] >> 16, y2 = V->words[at + 1] & 0xffff;
-                if (!V->present) return refuse("MI command not admitted", at, dw0);
-                u32 scan_pipe, scan_lines;
-                ciuki_i915_present_scanout(ciuki_i915_current, &scan_pipe, &scan_lines);
-                if (len != 2 || (dw0 & ~((0x3fu << 23) | (1u << 20))) || ((dw0 >> 20) & 1u) != scan_pipe ||
-                    y1 > y2 || y2 >= scan_lines)
+                u32 y1 = V->words[at + 1] >> 16, y2 = V->words[at + 1] & 0xffff, pipe = (dw0 >> 20) & 1u;
+                if (!V->present && !V->server) return refuse("MI command not admitted", at, dw0);
+                if (V->server) {
+                    const struct i915_port *p = ciuki_i915_current;
+                    scan_lines = p->server_pipes & (1u << pipe) ? p->server_lines[pipe] : 0;
+                    scan_pipe = pipe;
+                } else ciuki_i915_present_scanout(ciuki_i915_current, &scan_pipe, &scan_lines);
+                if (len != 2 || (dw0 & ~((0x3fu << 23) | (1u << 20))) || pipe != scan_pipe ||
+                    (scanlines && pipe != V->scan_pipe) || y1 > y2 || y2 >= scan_lines)
                     return refuse("MI_LOAD_SCAN_LINES_INCL outside the scanout's pipe", at, dw0);
+                V->scan_pipe = pipe;
                 scanlines++;
                 break;
             }
             case 0x03: {
-                u32 scan_pipe, scan_lines;
-                ciuki_i915_present_scanout(ciuki_i915_current, &scan_pipe, &scan_lines);
-                u32 event = scan_pipe ? (1u << 5) : (1u << 1);
-                if (!V->present) return refuse("MI command not admitted", at, dw0);
+                if (!V->present && !V->server) return refuse("MI command not admitted", at, dw0);
+                u32 event = V->scan_pipe ? (1u << 5) : (1u << 1);
                 if (scanlines < 2 || (dw0 & ~(0x3fu << 23)) != event)
                     return refuse("MI_WAIT_FOR_EVENT other than the scanout's scan-line window", at, dw0);
+                scanlines = 0;
                 break;
             }
             default: return refuse("MI command not admitted", at, dw0);

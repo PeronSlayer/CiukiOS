@@ -15,6 +15,8 @@ long xddx_math_lrint(double);
 double xddx_math_sqrt(double), xddx_math_exp(double), xddx_math_atan(double);
 double xddx_math_atan2(double, double);
 float xddx_math_sqrtf(float);
+/* fx-intelops round 3 (mi/miwideline.c): math/entries.c over e_hypot.c. */
+double xddx_math_hypot(double, double);
 static uint64_t seed = 0x61592ab5c87343ull;
 static unsigned checks;
 static uint64_t max_ulp;
@@ -62,12 +64,17 @@ int main(void)
             same(xddx_math_fmod(from_bits(edges[i]), from_bits(edges[j])), fmod(from_bits(edges[i]), from_bits(edges[j])), 0);
             same(xddx_math_pow(from_bits(edges[i]), from_bits(edges[j])), pow(from_bits(edges[i]), from_bits(edges[j])), 8);
             same(xddx_math_atan2(from_bits(edges[i]), from_bits(edges[j])), atan2(from_bits(edges[i]), from_bits(edges[j])), 4);
+            same(xddx_math_hypot(from_bits(edges[i]), from_bits(edges[j])), hypot(from_bits(edges[i]), from_bits(edges[j])), 1);
         }
     }
     for (unsigned i = 0; i < 100000; i++) {
         double x = from_bits(random64()), y = from_bits(random64());
         unary(x); same(xddx_math_fmod(x, y), fmod(x, y), 0);
         same(xddx_math_atan2(x, y), atan2(x, y), 4);
+        same(xddx_math_hypot(x, y), hypot(x, y), 1);
+        /* miwideline.c's range: line deltas of the 16-bit coordinate space. */
+        double dx = (double)(int16_t)random64(), dy = (double)(int16_t)random64();
+        same(xddx_math_hypot(dx, dy), hypot(dx, dy), 1);
         double small = (double)((int32_t)random64()) / 4194304.0;  /* exp's whole finite range and beyond */
         same(xddx_math_exp(small), exp(small), 4);
         union { float f; uint32_t u; } s = {.u = (uint32_t)random64()};

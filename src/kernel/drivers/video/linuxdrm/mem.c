@@ -213,6 +213,26 @@ static struct page *find_page(const void *v)
     return found;
 }
 
+/* Sparse page descriptors: file-cache pages need not have been allocated
+ * directly by a module. Look up their actual frame, never use descriptor
+ * pointer arithmetic across separate PMM runs. */
+struct page *ldrm_pfn_to_page(unsigned long pfn)
+{
+    struct ldrm_run *r;
+    struct page *page = NULL;
+    unsigned long flags = ldrm_irq_save();
+    ready();
+    list_for_each_entry(r, &mem.runs, node) {
+        unsigned long first = (unsigned long)(r->bus >> PAGE_SHIFT);
+        if (pfn >= first && pfn - first < (1UL << r->order)) {
+            page = &r->page[pfn - first];
+            break;
+        }
+    }
+    ldrm_irq_restore(flags);
+    return page;
+}
+
 int ldrm_pfn_caching(unsigned long pfn, int *caching)
 {
     struct ldrm_run *r;

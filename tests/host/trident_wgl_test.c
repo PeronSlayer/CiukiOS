@@ -383,12 +383,14 @@ static void scenario_window(unsigned chip, unsigned bits, int x555)
         assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc) && !k.open && DeleteDC(dc));
     }
 
-    /* a single-buffered window context: served by the hardware (round 9 and earlier: the software provider). gdi32's
-     * system formats offer single buffering with a 16-bit Z only (pixelformat.c); at 32 bpp the Trident module serves
-     * it with the layout's 24-bit buffer (round 11) */
+    /* a single-buffered window context: served by the hardware (round 9 and earlier: the software provider). Since
+     * fx-intelops round 6 (lead decision R5-2) gdi32's system formats offer single buffering with a 24-bit Z too
+     * (pixelformat.c formats 11-16, as stw_pixelformat.c lists both buffer modes for every depth), so the 32 bpp
+     * request for a 24-bit Z takes a 24-bit format, which the Trident module serves with the layout's 24-bit buffer
+     * (round 11); at 16 bpp the request is for a 16-bit Z, as before */
     const unsigned releases = t.window_releases, calls = t.window_calls;
     dc = window_surface(0, bits);
-    assert(format_depth(dc) == 16);
+    assert(format_depth(dc) == (bits == 32 ? 24u : 16u));
     rc = wglCreateContext(dc);
     assert(rc && wglMakeCurrent(dc, rc));
     assert(gl_current()->mesa_private && gl_current()->mesa_window && !gl_current()->doublebuffer);

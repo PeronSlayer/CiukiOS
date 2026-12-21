@@ -296,7 +296,18 @@ static void test_hltrain(void) {
   CHECK(!pthread_create(&animation,0,hltrain_animation,0));
   hltrain_wait(1); /* USER is held by the other thread from here on */
   CHECK(!u32_try_lock());
-  CHECK(!pthread_create(&engine,0,hltrain_engine,0));
+  /* Like run()'s ucontext stack, this worker calls the 32-bit syscall
+   * boundary. A default x86-64 pthread stack truncates its display-query
+   * record address. Keep the actual query and gate, with a low stack and
+   * guard pages; pthread_attr_setstack leaves guard ownership to us. */
+  size_t page=(size_t)sysconf(_SC_PAGESIZE),stack_bytes=4u*1024u*1024u;
+  void *stack=mmap(0,stack_bytes+2*page,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_32BIT,-1,0);
+  CHECK(stack!=MAP_FAILED && !mprotect((char *)stack+page,stack_bytes,PROT_READ|PROT_WRITE));
+  pthread_attr_t attr;
+  CHECK(!pthread_attr_init(&attr));
+  CHECK(!pthread_attr_setstack(&attr,(char *)stack+page,stack_bytes));
+  CHECK(!pthread_create(&engine,&attr,hltrain_engine,0));
+  CHECK(!pthread_attr_destroy(&attr));
   struct timespec until;
   clock_gettime(CLOCK_REALTIME,&until);until.tv_sec+=10;
   int joined=pthread_timedjoin_np(engine,0,&until);
@@ -305,6 +316,7 @@ static void test_hltrain(void) {
   hltrain_set(2);
   pthread_join(animation,0);
   if (joined) pthread_join(engine,0);
+  CHECK(!munmap(stack,stack_bytes+2*page));
   u32_set_backend(&saved);
   CHECK(hltrain_engine_result.chosen>0 && hltrain_engine_result.described>0);
   CHECK(hltrain_engine_result.mode && hltrain_engine_result.values[0]==640 &&

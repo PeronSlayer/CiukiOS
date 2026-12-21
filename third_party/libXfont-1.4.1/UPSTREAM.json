@@ -1,0 +1,17 @@
+{
+  "component": "libXfont 1.4.1: GetGlyphs (src/util/fontutil.c) and the font pattern cache (src/util/patcache.c) the xorg-server 1.7.7 fb/mi GC layer links (fx-intelops round 3; third_party/xorg-server-headers/ciuki/fbmi_generate.py)",
+  "version": "1.4.1",
+  "archive_url": "https://www.x.org/archive/individual/lib/libXfont-1.4.1.tar.bz2",
+  "archive": "libXfont-1.4.1.tar.bz2",
+  "archive_sha256": "112bfc30820b98deec4c9914536c5aa2f8b5162bd2b0bdb342343168e06f7679",
+  "original_paths": {
+    "COPYING": "libXfont-1.4.1/COPYING",
+    "src/util/fontutil.c": "libXfont-1.4.1/src/util/fontutil.c",
+    "src/util/patcache.c": "libXfont-1.4.1/src/util/patcache.c"
+  },
+  "files": {
+    "COPYING": "f77ae27d49c28a4adf317e53fcfab1c776adc338e26775551520e7124b35ddba",
+    "src/util/fontutil.c": "6aaad89ebaf53fcf5b4322beb16a8ce62ef0e12b99ee22bfd05edb18614dfa90",
+    "src/util/patcache.c": "231a2f8b958de215b1ab514bb9dcf2bf3216c9bd28572fbe504e387d1a72dd29"
+  }
+}

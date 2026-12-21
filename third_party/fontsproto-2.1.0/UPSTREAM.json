@@ -1,0 +1,21 @@
+{
+  "component": "fontsproto 2.1.0: the X font records (font.h, fontstruct.h, fsmasks.h, fontproto.h) of the xorg-server 1.7.7 fb/mi GC layer (fx-intelops round 3; third_party/xorg-server-headers/ciuki/fbmi_generate.py)",
+  "version": "2.1.0",
+  "archive_url": "https://www.x.org/archive/individual/proto/fontsproto-2.1.0.tar.bz2",
+  "archive": "fontsproto-2.1.0.tar.bz2",
+  "archive_sha256": "5a9af61dc9142488c9ba6e4ae30a9d970ea0f889a1ab7f59de1c1898c83aeb35",
+  "original_paths": {
+    "COPYING": "fontsproto-2.1.0/COPYING",
+    "font.h": "fontsproto-2.1.0/font.h",
+    "fontproto.h": "fontsproto-2.1.0/fontproto.h",
+    "fontstruct.h": "fontsproto-2.1.0/fontstruct.h",
+    "fsmasks.h": "fontsproto-2.1.0/fsmasks.h"
+  },
+  "files": {
+    "COPYING": "f4af05774b02ae149357cc26f7bf5ef1116c2e09373c2492081a3a1892c58417",
+    "font.h": "dd195103d56e0bde8feb7acbda5d27a9ca851c12c3d336f902d8665ca8c79903",
+    "fontproto.h": "2bb9e10448869a3a30bf05c49dd345218d6a8d5d7631121573a47147ed5838a2",
+    "fontstruct.h": "ed4afcea017bc097420208176dc52f76463b293e1ce073ecb577ee6c9b750eac",
+    "fsmasks.h": "e4e7f0248c73f2a5878f0d65b1e4145951f1b1ccc0901b1ea752a84cc0fe121d"
+  }
+}

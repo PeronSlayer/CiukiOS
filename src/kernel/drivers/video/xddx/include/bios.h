@@ -71,7 +71,8 @@ static inline bool xddx_bios_request(const struct biosvm_regs *r,unsigned bytes)
     case 0x4f02: return !bytes && (bx&0x3fff)<0x200;
     case 0x4f03: return !bytes;
     case 0x4f10: return !bytes && (bx&255)<=1 && (bx>>8)<=4;
-    case 0x4f15: return bytes==128 && (bx&255)==1 && !r->edx;
+    case 0x4f15: return !r->edx &&
+        ((!bx && !r->ecx && !bytes) || ((bx&255)==1 && bytes==128));
     case 0x4f14:
         if (bytes) return false;
         switch (bx) {
@@ -96,4 +97,6 @@ static inline bool xddx_bios_request(const struct biosvm_regs *r,unsigned bytes)
 }
 CKM_EXPORT int biosvm_xddx_quarantine(const struct xddx_bios_lease *);
 CKM_EXPORT void biosvm_xddx_services(const struct xddx_bios_lease *,struct xddx_services *);
+/* Read-only native VBE/DDC adapter; uses the same broker and lease checks. */
+CKM_EXPORT void biosvm_xddx_ddc_services(const struct xddx_bios_lease *,struct xddx_services *);
 #endif

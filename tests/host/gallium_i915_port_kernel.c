@@ -125,6 +125,7 @@ int intel2d_i915_handover(struct intel_handover *h)
     return e;
 }
 int intel2d_i915_takeback(void) { own.takebacks++; return intel_engine_takeback(&own.engine, o_now(0) + INTEL_WAIT_US); }
+int intel2d_i915_release(void) { return intel_engine_release(&own.engine); }   /* fx-intelops round 2 addendum: the owner stop */
 void intel2d_i915_quarantine(const char *why) { own.quarantines++; intel_engine_quarantine(&own.engine, why); }
 int fbdev_render3d_enter(uint32_t generation) { own.sections++; return generation == own.fb.generation ? 0 : -EBUSY; }
 void fbdev_render3d_leave(void) { }
@@ -531,6 +532,23 @@ static int platform_open(struct shim *s, struct gallium_i915_kernel *k)
     struct ciuki_w32_render3d_args oa = {.kind = CIUKI_DRM_OPEN, .format = 32, .levels = 24, .width = 256, .height = 128};
     CHECK(!own.owner->layout(own.owner->ctx, own.svc, &oa, &own.info));
     CHECK(own.info.driver == 14u && own.info.chipset == s->pci);   /* CG_FAMILY_I915: the Gallium i915 client */
+    /* fx-intelops round 5: the buffer-object reply sdk/mesa/device.c
+     * bo_device_open admits (no heap, texture, AGP or aperture image). */
+    CHECK(!own.info.heap_first && !own.info.heap_bytes && !own.info.texture && !own.info.texture_bytes &&
+          !own.info.agp_texture && !own.info.agp_texture_bytes && !own.info.aperture_pitch);
+    /* fx-intelops round 5: the Gallium i915 screen renders no Z16 (Mesa
+     * 21.3.9 i915_screen.c depth_supported), so a D16 QUERY or OPEN is
+     * refused; no depth and Z24 are the family's. The reply is untouched. */
+    {
+        struct ciuki_drm_info none = own.info, spare = {0};
+        struct ciuki_w32_render3d_args d16 = oa, d0 = oa;
+        d16.levels = 16; d0.levels = 0;
+        CHECK(own.owner->layout(own.owner->ctx, own.svc, &d16, &spare) == -EOPNOTSUPP && !spare.version);
+        d16.kind = CIUKI_DRM_QUERY;
+        CHECK(own.owner->layout(own.owner->ctx, own.svc, &d16, &spare) == -EOPNOTSUPP && !spare.version);
+        CHECK(!own.owner->layout(own.owner->ctx, own.svc, &d0, &spare) && !spare.depth_bits && spare.driver == 14u);
+        CHECK(!memcmp(&none, &own.info, sizeof(none)));
+    }
     e = backend->reserve(own.svc->device);
     if (e) { fprintf(stderr, "gallium e2e platform %04x: reserve %d %s / %s\n", s->pci, e, own.lastklog, M.lastlog); exit(1); }
     CHECK(own.engine.handed);                                   /* the 2D path is stopped while the module runs */
@@ -552,8 +570,7 @@ int gallium_i915_kernel_open(struct gallium_i915_kernel *k, uint32_t pci_device,
     k->ctx = s;
     k->renders = 1;
     if (!M.window) {
-        M.window = aligned_alloc(4096, (size_t)(RAM_PAGES + OWNER_PAGES) * 4096u);
-        M.scan = aligned_alloc(4096, SCAN_BYTES);
+        model_memory_alloc();
         shim_scan = aligned_alloc(4096, SHIM_SCAN_BYTES);
         CHECK(M.window && M.scan && shim_scan);
     }

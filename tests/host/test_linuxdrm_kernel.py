@@ -41,6 +41,7 @@ def main():
              ROOT / 'src/kernel/drivers/pcmcia/kernel_platform.c', '-Wl,--unresolved-symbols=ignore-all', '-Wl,-z,lazy',
              '-o', pcmcia])
         run([pcmcia])
+        run([binary, 'acpi-unsettled'])          # fx-intelops round 2: the bounded ACPI settle wait
         # Round 6 (N6): the kernel's firmware hook on a model of the
         # FIRMWARE folder, with the kernel's own SHA-256.
         fw = Path(tmp) / 'linuxdrm_firmware_kernel_test'
@@ -62,13 +63,14 @@ def main():
         for source in (VIDEO / 'linuxdrm/kernel.c', VIDEO / 'linuxdrm/adapter.c', VIDEO / 'linuxdrm/irq_kernel.c',
                        VIDEO / 'linuxdrm/firmware_kernel.c', VIDEO / 'linuxdrm/agp_kernel.c',
                        VIDEO / 'linuxdrm/stolen_kernel.c',   # fx-gpunv review r1: the shared stolen-memory answer
+                       VIDEO / 'linuxdrm/native_ddx.c',
                        VIDEO / 'vmwaresvga/vmwgfx_owner.c',
                        VIDEO / 'vmwaresvga/driver.c', VIDEO / 'vmwaresvga/io.c', VIDEO / 'vmwaresvga/ddx.c'):
             run(['clang', *kflags, '-I', ROOT / 'src/kernel/include', '-c', source, '-o',
                  Path(tmp) / (source.parent.name + '_' + source.stem + '.o')])
         undefined = subprocess.run(['llvm-nm', '-u', Path(tmp) / 'linuxdrm_kernel.o'], capture_output=True, text=True,
                                    check=True).stdout.split()
-        assert 'linuxdrm_init' in undefined and 'kmalloc' in undefined and 'pmm_alloc_contig' in undefined, undefined
+        assert 'linuxdrm_init' in undefined and 'kmalloc' in undefined and 'pmm_alloc_contig_aligned' in undefined, undefined
         stolen = subprocess.run(['llvm-nm', '-u', Path(tmp) / 'linuxdrm_kernel.o'], capture_output=True, text=True,
                                 check=True).stdout.split()
         assert 'display_stolen_memory' in stolen and 'pmm_is_reserved' not in stolen, stolen   # the wrapper only

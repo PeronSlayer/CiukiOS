@@ -293,7 +293,7 @@ class RadeonDdxTests(unittest.TestCase):
         # entries ATI calls (link-time wraps, as the dri1/exa fixtures).
         self._fixture('kms-present', 'radeon_ddx_present_test.c', kms=True,
             link=['-Wl,--wrap=drmIsMaster,--wrap=drmIoctl,--wrap=drmCloseBufferHandle,--wrap=drmCommandWrite,'
-                  '--wrap=drmCommandWriteRead,--wrap=drmCommandNone'],
+                  '--wrap=drmCommandWriteRead,--wrap=drmCommandNone,--wrap=drmDMA'],  # drmDMA: xddx/drm_legacy.c
             extra=[DDX / 'ciuki/radeon_present.c', DDX / 'ciuki/gen/radeon_kms.c',
                    DDX / 'ciuki/gen/radeon_accel.c', DDX / 'upstream/src/radeon_vbo.c', *objects],
             runtime_env=dict(os.environ, R300_DDX_PRESENT_DUMP=str(self.out / 'present.cs')))
@@ -397,12 +397,18 @@ class RadeonDdxTests(unittest.TestCase):
         # Design 21.21: the server's no-DRI1-screen entry points are real;
         # the DDX's references stay trapped so refusal reaches none of them.
         wraps = ('xf86LoaderCheckSymbol', 'GlxSetVisualConfigs', 'DRICloseScreen', 'DRIFinishScreenInit',
+                 'DRIScreenInit',  # fx-intelops round 6: refusal model (radeon_dri1_test.c)
                  'DRIGetContext', 'DRIGetDeviceInfo', 'DRIGetSAREAPrivate', 'DRILock', 'DRIUnlock',
                  'xf86ForceHWCursor',  # design 21.22: the shared ramdac service
                  # fx-gpumerge round 3: the core entry points the shared server's libdrm
                  # personality (xddx/drm.c) defines; the DDX's references stay trapped.
                  'drmClose', 'drmCommandNone', 'drmCommandWrite', 'drmCommandWriteRead', 'drmFreeVersion',
-                 'drmGetLibVersion', 'drmGetVersion', 'drmIoctl', 'drmOpen')
+                 'drmGetLibVersion', 'drmGetVersion', 'drmIoctl', 'drmOpen',
+                 # fx-intelops round 6: the legacy entry points the server's libdrm 2.4.110
+                 # xf86drm.c view (xddx/drm_legacy.c) defines; trapped the same way.
+                 'drmAddBufs', 'drmAddMap', 'drmAgpAcquire', 'drmAgpAlloc', 'drmAgpBase', 'drmAgpBind', 'drmAgpDeviceId', 'drmAgpEnable',
+                 'drmAgpFree', 'drmAgpGetMode', 'drmAgpRelease', 'drmAgpUnbind', 'drmAgpVendorId', 'drmCtlInstHandler', 'drmCtlUninstHandler',
+                 'drmGetInterruptFromBusID', 'drmMap', 'drmMapBufs', 'drmScatterGatherAlloc', 'drmScatterGatherFree', 'drmUnmap', 'drmUnmapBufs')
         self._fixture('dri1-refusal', 'radeon_dri1_test.c', dri1=True,
                       link=['-Wl,' + ','.join('--wrap=' + name for name in wraps)])
 
@@ -520,6 +526,7 @@ class RadeonDdxTests(unittest.TestCase):
             drmCtlUninstHandler drmDMA drmFreeVersion drmGetInterruptFromBusID drmGetLibVersion
             drmGetVersion drmIoctl drmMap drmMapBufs drmOpen drmScatterGatherAlloc
             drmScatterGatherFree drmUnmap drmUnmapBufs xf86ForceHWCursor""".split())
+        conditional -= set(runpy.run_path(str(VIDEO / 'xddx/drm_legacy_generate.py'))['LEGACY_DRM'])
         conditional.discard('xf86ForceHWCursor')  # design 21.22: the shared ramdac service
         # fx-gpumerge round 3: resolved by the shared server's libdrm personality (xddx/drm.c,
         # fx-ddxnouveau) over the provider's DRM transport; the other DRI1 entries stay missing.

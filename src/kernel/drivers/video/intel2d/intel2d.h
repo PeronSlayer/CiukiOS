@@ -66,6 +66,10 @@ struct intel_engine {
      * the registers it found there, which the port must put back. */
     uint32_t handed_hws, handed_hwstam, handed_first, handed_pages;
     bool mapped, touched, active, quarantined, cpu_safe, pending, stopped, handed;
+    /* fx-intelops round 4: while handed, the i915 owner's 2D operations on
+     * the scanout it published (xf86-video-intel 2.21.15 UXA on the Linux
+     * module, i915_uxa.inc); NULL: every 2D operation refuses, as before. */
+    const struct accel_ops *delegate;
     const char *reason;
     uint64_t operations, waits, fallbacks;
     int (*pause)(void *);
@@ -97,6 +101,9 @@ int intel_engine_handover(struct intel_engine *, struct intel_handover *);
  * window entries and HWS_PGA/HWSTAM, then starts the 2D ring again and runs
  * the 2D self-check. A refusal leaves the engine handed (not started). */
 int intel_engine_takeback(struct intel_engine *, uint64_t deadline);
+/* fx-intelops round 2 addendum: the same checks, the engine left stopped
+ * and no longer handed (the owner's stop proceeds to intel_engine_stop). */
+int intel_engine_release(struct intel_engine *);
 void intel_engine_quarantine(struct intel_engine *, const char *);
 extern const struct display_driver intel2d_gen2_driver, intel2d_gen3_driver;
 #endif

@@ -2,7 +2,7 @@
  * propagation, bounded DMA retries and failure-atomic allocations.
  * SPDX-License-Identifier: MIT */
 #include "radeon_drm_platform.h"
-#include "gen/libdrm_legacy.c"
+#include "xddx_drm_legacy.h"
 #undef malloc
 #undef calloc
 #undef realloc

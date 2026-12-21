@@ -5,6 +5,8 @@
 #include "xddx_objects.h"
 #include "resource.h"
 #include "xddx_legacy.h"
+#include "xddx_events.h"   /* serverClient */
+extern int xddx_glx_client_close(ClientPtr) __attribute__((weak));
 
 #define NATIVE_TYPES 64u
 #define NATIVE_RESOURCES 4096u
@@ -102,7 +104,7 @@ Bool LegalNewID(XID id, ClientPtr client)
 uint64_t xddx_client_generation(unsigned index)
 {
     struct xddx_resource_db *db = database(FALSE);
-    return db && index < NATIVE_CLIENTS && db->clients[index].live && !db->clients[index].closing ?
+    return db && index < NATIVE_CLIENTS && db->clients[index].live ?
         db->clients[index].generation : 0;
 }
 static DeleteType destructor_for(struct xddx_resource_db *db, RESTYPE type)
@@ -114,14 +116,16 @@ Bool AddResource(XID id, RESTYPE type, pointer value)
 {
     struct xddx_resource_db *db = database(FALSE);
     DeleteType destructor = destructor_for(db, type);
-    /* Invalid registrations are programming errors, reported by refusal,
-     * never FatalError. Only allocation failure consumes a valid value. */
-    if (!db || db->draining || db->guard || !valid_id(id) || !destructor ||
-        (type & ~(TypeMask | RC_DRAWABLE | RC_NEVERRETAIN)) ||
-        !db->clients[CLIENT_ID(id)].live || db->clients[CLIENT_ID(id)].closing) return FALSE;
+    /* As upstream resource.c, registration transfers ownership even on
+     * failure. Request entry points exclude resources_busy(), so draining
+     * and guard callbacks cannot register resources or re-enter destructors.
+     * Those programming errors refuse without recursion (never panic). */
+    if (!db || db->draining || db->guard || !destructor) return FALSE;
+    Bool refused = !valid_id(id) || (type & ~(TypeMask | RC_DRAWABLE | RC_NEVERRETAIN));
+    if (!refused) refused = !db->clients[CLIENT_ID(id)].live || db->clients[CLIENT_ID(id)].closing;
     for (struct resource_entry *r = db->head; r; r = r->next)
-        if (r->id == id && r->type == type) return FALSE;
-    struct resource_entry *r = db->count < NATIVE_RESOURCES ? xddx_global_alloc(sizeof(*r), 0) : NULL;
+        if (r->id == id && r->type == type) refused = TRUE;
+    struct resource_entry *r = !refused && db->count < NATIVE_RESOURCES ? xddx_global_alloc(sizeof(*r), 0) : NULL;
     if (!r) { db->dispatch++; destructor(value, id); db->dispatch--; return FALSE; }
     *r = (struct resource_entry){.next=db->head, .id=id, .type=type, .value=value,
                                  .owner=xddx_current->alloc_owner};
@@ -182,6 +186,42 @@ pointer LookupIDByType(XID id, RESTYPE type)
         if (r->id == id && r->type == type && !r->pending) return r->value;
     return NULL;
 }
+/* dix/resource.c 1.7.7 697-724 LookupClientResourceComplex: the first of
+ * the client's resources (serverClient when NULL) of the type, or of any
+ * type for RT_NONE, that func accepts. The next entry is taken before func
+ * runs: hw/xfree86/dri/dri.c DRIDestroyDrawableCB frees the matched
+ * resource from inside it ("workaround func freeing the type as DRI1
+ * does"). A creation's pending ticket is not a resource yet. fx-intelops
+ * round 5. */
+pointer LookupClientResourceComplex(ClientPtr client, RESTYPE type, FindComplexResType func, pointer cdata)
+{
+    struct xddx_resource_db *db = database(FALSE);
+    if (!client) client = serverClient;
+    if (!db || !client || !func || client->index < 0 || client->index >= (int)NATIVE_CLIENTS) return NULL;
+    struct resource_entry *next;
+    for (struct resource_entry *r = db->head; r; r = next) {
+        next = r->next;
+        if (r->pending || CLIENT_ID(r->id) != (unsigned)client->index || (type && r->type != type)) continue;
+        pointer value = r->value;
+        if (func(value, r->id, cdata)) return value;
+    }
+    return NULL;
+}
+/* dix/resource.c 1.7.7 857-885 dixLookupResourceByType over the native
+ * database (fx-intelops round 3: xf86-video-intel 2.21.15 uxa/intel_dri.c
+ * get_resource): an exact (id, type) match, BadValue when absent; with a
+ * client, its errorValue is the ID and XACE admits (no security
+ * extension). The value is stored only on success, as upstream. */
+int dixLookupResourceByType(pointer *result, XID id, RESTYPE rtype, ClientPtr client, Mask mode)
+{
+    (void)mode;
+    *result = NULL;
+    pointer value = LookupIDByType(id, rtype);
+    if (!value) return BadValue;
+    if (client) client->errorValue = id;
+    *result = value;
+    return Success;
+}
 /* Unlink before invoking arbitrary extension code. A callback can delete
  * other resources, allocate, or recursively free this ID. Keep no cursor
  * into a list a callback may have modified. */
@@ -238,6 +278,7 @@ void FreeClientResources(ClientPtr client)
         (!xddx_client_active(client) && !xddx_client_closing(client))) return;
     /* Refuse new resources for this client before invoking any destructor. */
     db->clients[client->index].closing = TRUE;
+    if (xddx_glx_client_close && xddx_glx_client_close(client)) return;
     if (xddx_current->historical_dri_client_drain) {
         /* File cleanup must precede even the FIRST destructor, and must
          * still run when the client's last context was deleted earlier.

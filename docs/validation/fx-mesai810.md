@@ -132,7 +132,8 @@ core remains unchanged by this port.
 | `third_party/linux-dri1-drm/i810/i810_dma.c:513` | Exclude Linux lifecycle; unsigned class masks (UBSan); explicit private-front clear destination. |
 | `third_party/linux-dri1-drm/i810/i810_dma.c:640` | Exclude Linux lifecycle; unsigned class masks (UBSan); explicit private-front clear destination. |
 | `third_party/linux-dri1-drm/i810/i810_dma.c:796` | Exclude Linux lifecycle; unsigned class masks (UBSan); explicit private-front clear destination. |
-| `third_party/linux-dri1-drm/i810/i810_dma.c:1273` | Exclude Linux lifecycle; unsigned class masks (UBSan); explicit private-front clear destination. |
+| `third_party/linux-dri1-drm/i810/i810_dma.c:1275` | Exclude Linux lifecycle; unsigned class masks (UBSan); explicit private-front clear destination. |
+| `third_party/linux-dri1-drm/i810/i810_dma.c:828` | QWord pad after the flip's FRONTBUFFER_INFO (whole-module build only; see `i810/PATCHES.md`). |
 | `third_party/linux-dri1-drm/i810/i810_drm.h:5` | Kernel-port clip declaration without Linux drm.h; original UAPI layout unchanged. |
 | `third_party/linux-dri1-drm/i810/i810_drm.h:7` | Kernel-port clip declaration without Linux drm.h; original UAPI layout unchanged. |
 | `third_party/linux-dri1-drm/i810/i810_drv.h:35` | Private platform declarations and verifier back-pointer; original types/register constants retained. |

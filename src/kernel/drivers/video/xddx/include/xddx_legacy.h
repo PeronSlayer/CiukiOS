@@ -14,9 +14,8 @@ WindowPtr xddx_legacy_lookup(XID, ClientPtr);
 Bool xddx_legacy_id_exists(XID);
 void xddx_legacy_release(unsigned long owner);
 void xddx_legacy_reset(void);
-#define WT_WALKCHILDREN 0
-#define WT_DONTWALKCHILDREN 1
-#define WT_STOPWALKING 2
+/* WT_STOPWALKING/WT_WALKCHILDREN/WT_DONTWALKCHILDREN/WT_NOMATCH: xddx_dix.h,
+ * with window.h 1.7.7's values (63-66). */
 int TraverseTree(WindowPtr, int (*)(WindowPtr, pointer), pointer);
 /* One block/wakeup handler list per server. The DIX registration
  * (RegisterBlockAndWakeupHandlers/RemoveBlockAndWakeupHandlers, xddx_dix.h)

@@ -134,6 +134,7 @@ int intel2d_i915_handover(struct intel_handover *h)
     return e;
 }
 int intel2d_i915_takeback(void) { own.takebacks++; return intel_engine_takeback(&own.engine, o_now(0) + INTEL_WAIT_US); }
+int intel2d_i915_release(void) { return intel_engine_release(&own.engine); }   /* fx-intelops round 2 addendum: the owner stop */
 void intel2d_i915_quarantine(const char *why) { own.quarantines++; intel_engine_quarantine(&own.engine, why); }
 int fbdev_render3d_enter(uint32_t generation) { return generation == own.fb.generation ? 0 : -EBUSY; }
 void fbdev_render3d_leave(void) { }
@@ -183,6 +184,20 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a, void *data)
         fprintf(stderr, "DRM kind=%u command=%08x bytes=%u error=%d\n", a->kind, a->resource, a->bytes, e);
     return e;
 }
+/* fx-intelops round 6 (lead decision R5-2): gdi32's render3d syscall
+ * (render3d.c exchange). gdi32 ranks the pixel formats through the family's
+ * DRM QUERY when the render3d capability query ranks none
+ * (pixelformat.c accelerated_formats, gdi_render3d_drm_rank); the kernel
+ * answers that QUERY through the same drm.c path as opengl32's (the
+ * transport model, no lease: a QUERY needs none). It is gdi32's request,
+ * not opengl32's module selection, so the open sequence does not note it.
+ * Every other render3d request keeps the answer it had with no host
+ * exchange linked (-ENOSYS). */
+int w32_render3d_host_exchange(struct ciuki_w32_render3d_args *a, void *payload)
+{
+    if (a->action != CIUKI_R3D_DRM || a->kind != CIUKI_DRM_QUERY) return -ENOSYS;
+    return drm_model_dispatch(model.service, 10, a, payload, &own.fb, false);
+}
 static void triangle(void)
 {
     w32_glBegin(GL_TRIANGLES); w32_glColor4f(1, .5f, .25f, 1);
@@ -196,10 +211,8 @@ static uint32_t scan_pixel(unsigned x, unsigned y) { uint32_t v; memcpy(&v, M.sc
 int main(void)
 {
     setbuf(stdout, NULL);
-    M.window = aligned_alloc(4096, (size_t)(RAM_PAGES + OWNER_PAGES) * 4096u);
-    M.scan = aligned_alloc(4096, SCAN_BYTES);
+    model_memory_alloc();
     assert(M.window && M.scan);
-    uint8_t *window_memory = M.window, *scan_memory = M.scan;
     model_platform_init();
     model_reset(0x3582, 0x3580, false);                  /* 855GM */
     model.token = 11; model.generation = 12;
@@ -359,6 +372,15 @@ int main(void)
         .iPixelType = PFD_TYPE_RGBA, .cColorBits = 32, .cDepthBits = 24};
     format = ChoosePixelFormat(model.dc, &pfd);
     assert(format && SetPixelFormat(model.dc, format, &pfd));
+    {
+        /* fx-intelops round 6 (R5-2): gdi32 ranks the formats through the
+         * DRM QUERY (w32_render3d_host_exchange above), which admits a Z24
+         * format only with S8 (Mesa 7.11.2 intel_screen.c 710-760), so the
+         * single-buffered D24 request takes the accelerated D24S8 format. */
+        PIXELFORMATDESCRIPTOR got;
+        assert(DescribePixelFormat(model.dc, format, sizeof(got), &got) && got.cDepthBits == 24 &&
+               got.cStencilBits == 8 && !(got.dwFlags & PFD_DOUBLEBUFFER) && !(got.dwFlags & PFD_GENERIC_FORMAT));
+    }
     rc = wglCreateContext(model.dc);
     assert(rc && wglMakeCurrent(model.dc, rc) && gl_current()->mesa_private);
     GLboolean double_buffer = 1;
@@ -405,7 +427,7 @@ int main(void)
     backend->detach(model.service, model.service->device);
     free(model.service);
     assert(!intel_engine_stop(&own.engine) && !M.runs_live && M.allocs == M.frees && !M.error && !M.warns);
-    free(window_memory); free(scan_memory);
+    model_memory_free();
     printf("WGL -> shared Mesa i915 (classic 7.11.2) -> copied DRM dispatcher -> layer adapter -> intel2d i915 platform -> "
            "Linux v6.1.100 i915 module: %u verified batches, frames, share group, windowed context, single buffer, "
            "software provider without qualification PASS\n", verified);

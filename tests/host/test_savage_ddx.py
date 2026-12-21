@@ -56,6 +56,10 @@ def main():
     first=broker_source.index('/* Kernel display driver firmware calls')
     last=broker_source.index('\nint biosvm_video_fullscreen_end',first)
     (OUT/'xddx_broker.inc').write_text(broker_source[first:last])
+    pages = re.search(r'^#define DDX_PAGES [^\n]+', broker_source, re.M).group()
+    first = broker_source.index('static void *ddx_real_alloc(')
+    last = broker_source.index('/* Under the firmware-video leases', first)
+    (OUT/'xddx_real.inc').write_text(pages + '\nstatic uint8_t ddx_pages;\n' + broker_source[first:last])
     first=broker_source.index('#define VIDEO_METER_INTS')
     last=broker_source.index('/* fx-e500vid:',first)
     meter=broker_source[first:last]

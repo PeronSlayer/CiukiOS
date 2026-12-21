@@ -3,7 +3,7 @@
   "url": "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.1.100.tar.xz",
   "archive_sha256": "b9aa6ec1a00f234d6c6f2d428fbb0a6bf459606c259263df978f86685b65a8b9",
   "archive_checksum_source": "https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc (entry linux-6.1.100.tar.xz matched; the PGP signature was not verified: no kernel.org key in the local keyring)",
-  "fetched": "2026-11-25 (round 1; round 2 added units and headers from the same archive); round 8 (2026-11-25) added gem/i915_gem_mman.c, i915_mm.c, i915_mm.h and gem/i915_gem_userptr.c from the same archive; round 9 (2026-11-25) added gem/i915_gem_stolen.c from the same archive; round 11 (2026-11-26) added the display units of build.py DISPLAY (drivers/gpu/drm/i915/display: 44 units, intel_pm.c, i915_irq.c, i915_suspend.c, gem/i915_gem_phys.c, gem/i915_gem_pm.c) and the headers they include (i915 display headers, include/drm/display/{drm_dp_dual_mode_helper,drm_dsc,drm_dsc_helper,drm_hdcp,drm_hdcp_helper,drm_hdmi_helper}.h, include/drm/drm_mipi_dsi.h, include/drm/i915_mei_hdcp_interface.h, include/linux/circ_buf.h, include/video/vga.h) from the same archive: 144 files; later in round 11 the fbdev console: display/intel_fbdev.c, drivers/gpu/drm/drm_fb_helper.c with the two private headers it includes (drivers/gpu/drm/drm_internal.h, drm_crtc_helper_internal.h) and include/linux/fb.h (the layer keeps a reduced fb.h; this module compiles against upstream's): 438 files in all",
+  "fetched": "2026-11-25 (round 1; round 2 added units and headers from the same archive); round 8 (2026-11-25) added gem/i915_gem_mman.c, i915_mm.c, i915_mm.h and gem/i915_gem_userptr.c from the same archive; round 9 (2026-11-25) added gem/i915_gem_stolen.c from the same archive; round 11 (2026-11-26) added the display units of build.py DISPLAY (drivers/gpu/drm/i915/display: 44 units, intel_pm.c, i915_irq.c, i915_suspend.c, gem/i915_gem_phys.c, gem/i915_gem_pm.c) and the headers they include (i915 display headers, include/drm/display/{drm_dp_dual_mode_helper,drm_dsc,drm_dsc_helper,drm_hdcp,drm_hdcp_helper,drm_hdmi_helper}.h, include/drm/drm_mipi_dsi.h, include/drm/i915_mei_hdcp_interface.h, include/linux/circ_buf.h, include/video/vga.h) from the same archive: 144 files; later in round 11 the fbdev console: display/intel_fbdev.c, drivers/gpu/drm/drm_fb_helper.c with the two private headers it includes (drivers/gpu/drm/drm_internal.h, drm_crtc_helper_internal.h) and include/linux/fb.h (the layer keeps a reduced fb.h; this module compiles against upstream's): 438 files in all; fx-intelops Round 2 adds complete display/intel_overlay.c from gregkh/linux tag v6.1.100 (Git blob c12bdca8da9ba60b0ccc55ce30e49ad1e7a43102); fx-intelops Round 3 (2026-12-03) adds complete gem/i915_gem_shmem.c and gem/i915_gemfs.c with i915_gemfs.h from gregkh/linux tag v6.1.100; bytes verified through the GitHub primary-source connector; fx-intelops round 2 (2026-12-19) adds i915_ioctl.c, i915_ioctl.h, i915_query.c, i915_query.h, i915_perf.c and gt/intel_sseu.c from gregkh/linux tag v6.1.100 (intelops_round2_ioctls)",
   "paths": "the files compiled by src/kernel/drivers/video/intel2d/i915/build.py and every header they include (clang -M closure of the units and the glue), the i915 Makefile (upstream unit lists for the port plan) and the license texts",
   "files": {
     "COPYING": "fb5a425bd3b3cd6071a3a9aff9909a859e7c1158d54d32e07658398cd67eb6a0",
@@ -31,6 +31,7 @@
     "drivers/gpu/drm/i915/display/i9xx_plane.h": "77f50629639d85e12af20731dd1884cba6222701ad820fafb73ed74ae3f1fd96",
     "drivers/gpu/drm/i915/display/icl_dsi.h": "c99228302baa21f6410858245357e80b398dd0451ff9c223a3313b821144c2ce",
     "drivers/gpu/drm/i915/display/icl_dsi_regs.h": "4d026290cc48c6e37fd499452d8f8d815ba99439bc13bb7fb5151e1659a2edc9",
+    "drivers/gpu/drm/i915/display/intel_acpi.c": "d3eac26fd4054e9e62019ef349962e8996dc4a5ed868ad66765b2542898e0d0a",
     "drivers/gpu/drm/i915/display/intel_acpi.h": "2c5e4007fc2085580df00106b6de2ff06eea2b28c8580da58c590b95aca5985e",
     "drivers/gpu/drm/i915/display/intel_atomic.c": "7287d5f3cc8d211ba7f378c58283489759dc95a7933dd6262f7d60762ff9085a",
     "drivers/gpu/drm/i915/display/intel_atomic.h": "cc5bcd43a0a6bac377b987e63465ecf59044b9ed5e6c2761603ca33879697a4c",
@@ -122,7 +123,9 @@
     "drivers/gpu/drm/i915/display/intel_modeset_setup.h": "2d93fa8d6058c018016e6646a3d3dbd5548bf06088905c3f0e020c4ac9b555fb",
     "drivers/gpu/drm/i915/display/intel_modeset_verify.c": "275d8ed5a7d4956b82109cbaa03719c1e485569e010ec6604d908f306b2a258f",
     "drivers/gpu/drm/i915/display/intel_modeset_verify.h": "f2ba967a1a6ea32256a2191041228400af1910b9e39458def2beb6260b99c561",
+    "drivers/gpu/drm/i915/display/intel_opregion.c": "0eacd7425171521f725d0865131831fa3fc6db8aaf5693369bb879833fea7c1c",
     "drivers/gpu/drm/i915/display/intel_opregion.h": "ab247ac907c4901a1afb3a7d3bad2dbbdac042e700adaec4b5519556135397f2",
+    "drivers/gpu/drm/i915/display/intel_overlay.c": "86d8e6405b71f30517736b0537c135df33337d2dc23e054346f147f4f358c141",
     "drivers/gpu/drm/i915/display/intel_overlay.h": "9ec932084548e176be32fb8d4414956755071bcd6f237862a8f37fd0f731e9dd",
     "drivers/gpu/drm/i915/display/intel_panel.c": "892ebb2e10593ac323051650c423a498cd06559d470f97c521d9b58042cdb54b",
     "drivers/gpu/drm/i915/display/intel_panel.h": "387de0b5178a82fb9baaa578985bf0eef05fa8f9b3999a84030bc057528eb2e0",
@@ -182,6 +185,7 @@
     "drivers/gpu/drm/i915/gem/i915_gem_pm.h": "8dc39f11e035da2294d6c5490b88847b7040c8ee4cd42f1f9eb3ad81e38a9777",
     "drivers/gpu/drm/i915/gem/i915_gem_region.c": "5a2c2a9402947caa5694c8e2b9286e45190ac0eae3dd8a0143cbee6eddef2cbe",
     "drivers/gpu/drm/i915/gem/i915_gem_region.h": "d54bc0881e6526c93fd20ba7668383b08f5459bc8e5e3a20bca63d4c9c5aa702",
+    "drivers/gpu/drm/i915/gem/i915_gem_shmem.c": "72225ac888ff6bc837cef2ad01e60fcec81c66bf687f4d69ee90b1acb1baec51",
     "drivers/gpu/drm/i915/gem/i915_gem_shrinker.h": "a53006275bab8004cd146c781a38d279fc514c610c6db18c815e3995c4809f31",
     "drivers/gpu/drm/i915/gem/i915_gem_stolen.c": "2495276a0f6a5d444e944090f26f0b77cd2da613202aa878d2b2c221fd0d85b6",
     "drivers/gpu/drm/i915/gem/i915_gem_stolen.h": "a12e91a3ab7deb51c1f8d6db66b6d1b47f39d29614032a6c039c78d445695756",
@@ -193,6 +197,8 @@
     "drivers/gpu/drm/i915/gem/i915_gem_userptr.c": "3a2112c18ea5f2afd90a9afd8f09759e9679dc888ea44d8172bed13ee2469152",
     "drivers/gpu/drm/i915/gem/i915_gem_userptr.h": "ba0f503e61d728cba1b4a7ea5288f532b28a43eadd5516d97339b7d7328dc5fb",
     "drivers/gpu/drm/i915/gem/i915_gem_wait.c": "3638fff5587455b3a25a37be8d441ccaaeb62577f78aef86c19f32256771e883",
+    "drivers/gpu/drm/i915/gem/i915_gemfs.c": "ff68ed49f5ba746d8e8aeb5245cea359bed01af5bfef2677084c838e4d302f88",
+    "drivers/gpu/drm/i915/gem/i915_gemfs.h": "7c7ac869a85cdc856148bf54cadd1c929d131996466d166b441970ebdf0db4e1",
     "drivers/gpu/drm/i915/gt/gen2_engine_cs.c": "66b78fe894e6f4d957e197633235fee19df8a1508975cc5a29d7b574832f7241",
     "drivers/gpu/drm/i915/gt/gen2_engine_cs.h": "4087071ec26afeaac353850cf786d4465cb179f2524ba42d82725e2d17a962bb",
     "drivers/gpu/drm/i915/gt/gen6_engine_cs.h": "4fcce560ed744353856cda3bb154da2aaf9380b7b106ca43b79362a09a31eee4",
@@ -266,6 +272,7 @@
     "drivers/gpu/drm/i915/gt/intel_rps.h": "7bc443abc065fee0ed5b218d82efe4bd1fcddfcf1130a2d73205cb4236a7b3c0",
     "drivers/gpu/drm/i915/gt/intel_rps_types.h": "1873d6ecaa0ab52dfb3553b60b7a538d306536528758281c109f3bc340c24bb1",
     "drivers/gpu/drm/i915/gt/intel_sa_media.h": "ef4839c15e1103f096636f760b983e850b04f97c32fd343882b39afc2bd38c8b",
+    "drivers/gpu/drm/i915/gt/intel_sseu.c": "3fcb17d37d5a80bb9701029af5b5b3c53098526df93f76bd3b5d27ab3b26df43",
     "drivers/gpu/drm/i915/gt/intel_sseu.h": "0986f94c4b3cce30e07887aa8f274d224487cfd30102faf811d0e15a76d43246",
     "drivers/gpu/drm/i915/gt/intel_timeline.c": "d017b7fa02964bfd45ec7ee27f2cf24880976e4f31eebd1ce38d959fe8561a9a",
     "drivers/gpu/drm/i915/gt/intel_timeline.h": "8180ca84e5a91e96e0213fcc7b4621f491cf12c9b886e6d70f6654f5461a8968",
@@ -319,6 +326,8 @@
     "drivers/gpu/drm/i915/i915_getparam.c": "3ef1c8060f3006bebfa814eebfed7589c8fca66329f01dc8a6e702ac4ff684a0",
     "drivers/gpu/drm/i915/i915_getparam.h": "ebf91c8a8c788ffd918d26f62b6227a8c509f08ab346b063b0195902526bcdd4",
     "drivers/gpu/drm/i915/i915_gpu_error.h": "e7482ec821a7e4abfbbfdb04b3ee155f3942f678a1782e6ef32416a1410739aa",
+    "drivers/gpu/drm/i915/i915_ioctl.c": "39320e1fe22fc5a9f6c39a81938a05e2d259ce53ed240435ae4ccbf9fa163ebd",
+    "drivers/gpu/drm/i915/i915_ioctl.h": "5a22c07530f9dd25ad03ced2518e7923c9f4c22016007aef17da370a0f3ceacf",
     "drivers/gpu/drm/i915/i915_iosf_mbi.h": "1d210d709961001308407c0b71727d0235f6e4d616e1ff791a66b89500759603",
     "drivers/gpu/drm/i915/i915_irq.c": "9ff81056d311397d2b214835fae5452c514143c6e5a4221f82ce111ee2708f09",
     "drivers/gpu/drm/i915/i915_irq.h": "471153423351ce188b408543cb731093211e3b5a04a3665d27199559cc3eb40a",
@@ -329,12 +338,15 @@
     "drivers/gpu/drm/i915/i915_params.h": "495e1906915cd8e1b58527f3a687526ef0a8b0a9cb74d3d33eb7daaf870c1134",
     "drivers/gpu/drm/i915/i915_pci.c": "862dc5e1a44fb1c3b4769de7f38112c725439d130b17e6745b5e8c2b0ea4069e",
     "drivers/gpu/drm/i915/i915_pci.h": "1416cb230e83ad9f03da8572941bface01cfd56a147e2bdd86a92dfaf46d4f9b",
+    "drivers/gpu/drm/i915/i915_perf.c": "2158db3407b16cc8ca721f80cb469c7c5ea491ca463db733563f0b0a4baea411",
     "drivers/gpu/drm/i915/i915_perf.h": "41b1f6f9cfd7e7e3cd9ff39763af06feac6ce1c9d9bd929b98b4116ea4ba810f",
     "drivers/gpu/drm/i915/i915_perf_oa_regs.h": "7c98870ec39067f07283a8a4baee9de628cfc829e985d202a1afd248843a751e",
     "drivers/gpu/drm/i915/i915_perf_types.h": "9763a6cc18fe5bc72ceef4b2750d862628750d6497abb2af11ac5dd43d5c1785",
     "drivers/gpu/drm/i915/i915_pmu.h": "765ba3f083d0422a40a1c6d0cccb7559bbd5d0192e1c0b82afed07e4fa007eaa",
     "drivers/gpu/drm/i915/i915_priolist_types.h": "bb7ebff06a0176c370dcdbccda0c4895a751dd55d64896c75b36b387109b1334",
     "drivers/gpu/drm/i915/i915_pvinfo.h": "49daf3b37b339f1554ad72479cf258486753cbc600858a635f37e9f816618587",
+    "drivers/gpu/drm/i915/i915_query.c": "4c4d7821a1b191bd45a24c4b43f1fac7c08d67a63193c14464668253c45dede5",
+    "drivers/gpu/drm/i915/i915_query.h": "98754a816c17beb86307a8d2b05d38be31dc1b8810f2321e3bbb3f210395b695",
     "drivers/gpu/drm/i915/i915_reg.h": "6cb75b338df85f5207648bef3793775f7b34ed7cfa02fbd6868872266eb0c8d1",
     "drivers/gpu/drm/i915/i915_reg_defs.h": "d31d6165d8f5fffcc1fe4385957dafe667b3b347b8d26bf2b97d2edfc7e743b6",
     "drivers/gpu/drm/i915/i915_request.c": "a08e8e8d2291951b6c6edfdbb484f1e7559036978caa59959b7609ce6b8486b3",
@@ -477,6 +489,8 @@
     "drivers/gpu/drm/i915/gem/i915_gem_pages.c",
     "drivers/gpu/drm/i915/gem/i915_gem_domain.c",
     "drivers/gpu/drm/i915/gem/i915_gem_region.c",
+    "drivers/gpu/drm/i915/gem/i915_gem_shmem.c",
+    "drivers/gpu/drm/i915/gem/i915_gemfs.c",
     "drivers/gpu/drm/i915/intel_memory_region.c",
     "drivers/gpu/drm/i915/gem/i915_gem_clflush.c",
     "drivers/gpu/drm/i915/i915_gem_ww.c",
@@ -558,10 +572,17 @@
     "drivers/gpu/drm/i915/gem/i915_gem_pm.c",
     "drivers/gpu/drm/i915/display/intel_fbdev.c",
     "drivers/char/agp/intel-gtt.c",
-    "drivers/gpu/drm/drm_fb_helper.c"
+    "drivers/gpu/drm/drm_fb_helper.c",
+    "drivers/gpu/drm/i915/display/intel_overlay.c",
+    "drivers/gpu/drm/i915/display/intel_acpi.c",
+    "drivers/gpu/drm/i915/display/intel_opregion.c",
+    "drivers/gpu/drm/i915/i915_ioctl.c",
+    "drivers/gpu/drm/i915/i915_query.c",
+    "drivers/gpu/drm/i915/i915_perf.c",
+    "drivers/gpu/drm/i915/gt/intel_sseu.c"
   ],
-  "not_ported_yet": "see docs/design/f7-family-intel-gen2-gen3.md: section 22 (round 11) for the display (port plan P4: P4a and upstream's fbdev console with Display Properties mode changes done on the host model; the production wiring of the display lease, the overlay and the hardware evidence open), src/kernel/drivers/video/intel2d/i915/excluded.c and excluded_display.c for the functions of units not compiled",
-  "build": "src/kernel/drivers/video/intel2d/i915/build.py compiles the units unmodified (two of them from patched copies in build/external, PATCHES.md) against the shared layer's Linux service header with the family overlay (include/ciuki_i915_overlay.h, include/ciuki_i915_display.h) and links them with the glue (glue.c, device.c, probe.c, region.c, verifier.c, excluded.c, selftest.c, present.c, display.c, excluded_display.c, fbdev.c) into one object exporting only i915_port_*",
+  "not_ported_yet": "See docs/design/intel-ddx-port.md fx-intelops Round 3 and f7-family-intel-gen2-gen3.md sections 22-25. The persistent KMS owner, original overlay, resident shmem, physical/GGTT cursor and reset/display bracket have host coverage. Failed gen3 reset follows the pinned sequence with retained CPU-console fallback. Complete UXA/native libdrm-intel BO/file/mapping/event transport, board qualification remain open; OpRegion is ported (fx-intelops final round). excluded.c and excluded_display.c list the functions of units not compiled.",
+  "build": "src/kernel/drivers/video/intel2d/i915/build.py compiles the complete units (six from listed patched copies in build/external, PATCHES.md) against the shared layer's Linux service header with the family overlay (include/ciuki_i915_overlay.h, include/ciuki_i915_display.h) and links them with the glue (glue.c, device.c, probe.c, verifier.c, excluded.c, selftest.c, present.c, display.c, excluded_display.c, fbdev.c) into one object exporting only i915_port_*; Round 3 retires region.c in favor of complete gem/i915_gem_shmem.c and gem/i915_gemfs.c",
   "license": "GPL-2.0 WITH Linux-syscall-note (kernel, COPYING); the i915 and DRM files carry SPDX MIT headers; drivers/char/agp files GPL-2.0; LICENSES/preferred/{GPL-2.0,MIT}",
   "patches": {
     "drivers/char/agp/intel-gtt.c": [
@@ -569,6 +590,101 @@
     ],
     "drivers/gpu/drm/i915/display/intel_display.c": [
       "0002-i830-enable-pipe-before-crtc-init.patch"
+    ],
+    "drivers/gpu/drm/i915/display/intel_fbdev.c": [
+      "0003-fbdev-transaction-seam.patch"
+    ],
+    "drivers/gpu/drm/i915/display/intel_overlay.c": [
+      "0004-overlay-source-offset-overflow.patch"
+    ],
+    "drivers/gpu/drm/i915/gem/i915_gem_shmem.c": [
+      "0005-shmem-release-partial-first-segment.patch"
+    ],
+    "drivers/gpu/drm/i915/gem/i915_gem_phys.c": [
+      "0006-phys-free-sg-on-page-read-error.patch"
     ]
+  },
+  "intelops_round3": {
+    "source_tag": "https://github.com/gregkh/linux/tree/v6.1.100",
+    "upstream_added": [
+      "drivers/gpu/drm/i915/gem/i915_gem_shmem.c",
+      "drivers/gpu/drm/i915/gem/i915_gemfs.c",
+      "drivers/gpu/drm/i915/gem/i915_gemfs.h"
+    ],
+    "platform_glue": "Shared budgeted resident pagecache, file/page references, dirty/write/truncate operations and sparse PFN lookup replace region.c's private system objects and extracted shmem substitutes. Shared coherent DMA uses order-aligned PMM runs. Original physical/GGTT cursor ioctls and failed-reset CPU-console fallback are host-model tested; native implicit VMA transport and complete UXA/DDX composition remain incomplete.",
+    "error_unwind_patches": [
+      "0005-shmem-release-partial-first-segment.patch",
+      "0006-phys-free-sg-on-page-read-error.patch"
+    ]
+  },
+  "intelops_round2": {
+    "upstream_added": {
+      "drivers/gpu/drm/i915/display/intel_overlay.c": {
+        "source": "https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/i915/display/intel_overlay.c",
+        "git_blob": "c12bdca8da9ba60b0ccc55ce30e49ad1e7a43102"
+      }
+    },
+    "compilation_patch": "src/kernel/drivers/video/intel2d/i915/patches/0004-overlay-source-offset-overflow.patch",
+    "platform_glue": "Native upstream error uevents and owner error entry; boot-long render wedge after failed recovery; retained aperture BO scalar access; i830 bridge clock-gate workaround; PCI INTx and route-proven IER. Original reset/display bracket compiled unchanged. Continuation: kernel diagnostic import/string boundary; RAM membership without speculative page conversion; retain module/backing when failed upstream reset leaves display interrupts disabled."
+  },
+  "intelops_round3_continuation": "fx-intelops Round 3 continuation: the family overlay delegates vm_mmap and serialized VMA lookup/lock to the shared file mapping service; unchanged GEM_MMAP handler, WB/WC/no-PAT and lifetime models. Production native DDX VM/file composition remains incomplete. No new upstream hunk.",
+  "intelops_round3_native_ddx": "No upstream hunk. intel_i915_ddx_services borrows the persistent owner/device through the shared native file transport and complete caller VM callbacks. Binding identity, console/master exclusion, publication error propagation and shutdown retention host-tested. Actual kernel lazy VM adapter, full UXA and operational DDX admission remain incomplete.",
+  "intelops_round3_dmi": "No upstream i915 source bytes change: ciuki_i915_display.h consumes exact shared Linux 6.1.100 DMI declarations and the layer decodes real SMBIOS firmware, replacing the former always-no-match personality. Original i915 quirk tables/callbacks are unchanged. The actual intel_lvds.c AOpen no-LVDS quirk and nonmatching panel are host-tested on 915GM, including suspend/resume and repeated binding. Complete OpRegion VBT/mailboxes and operational UXA/DDX admission remain incomplete. See PATCHES.md and docs/design/intel-ddx-port.md.",
+  "intelops_round3_kernel_vm": {
+    "upstream_changes": "None; original files and hashes unchanged.",
+    "platform": "Shared native_vm_kernel.c/.h outside the Linux library; lazy supervisor aliases, original map_pages fault service, synchronous PTE revocation, checked release and task/IRQ-scoped native callback on an existing device. Existing DRM quarantine/unwind retains backing after a failed data fault.",
+    "owner": "intel_i915_ddx_services(services, NULL) selects the real kernel mapper; intel_i915_ddx_call supplies the guarded display/DRM callback.",
+    "evidence": "Ten-chip original i915 CPU/GTT VM model; production VMM page-table fixture; persistent owner default mapper/master/lastclose fixture; i386 fault return remains target/board execution evidence.",
+    "remaining": "Full freestanding original libdrm-intel, DRI1, selected UXA/DRI2/overlay composition, OpRegion mailboxes and operational admission.",
+    "record": "PATCHES.md; docs/design/intel-ddx-port.md"
+  },
+  "intelops_final_opregion": {
+    "date": "2026-12-19",
+    "upstream_added": {
+      "drivers/gpu/drm/i915/display/intel_acpi.c": {
+        "source": "https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/i915/display/intel_acpi.c",
+        "git_blob": "9df78e7caa2bd7886c4df3376802179f6be91532"
+      },
+      "drivers/gpu/drm/i915/display/intel_opregion.c": {
+        "source": "https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/i915/display/intel_opregion.c",
+        "git_blob": "caa07ef34f21ef75fb53a0ea6b8d4649161f8038"
+      }
+    },
+    "verification": "Git blob ids recomputed locally (git hash-object) and equal to the GitHub contents API entries for tag v6.1.100; display/intel_opregion.h and display/intel_acpi.h fetched from the same tag are byte-identical to the archive copies already recorded here.",
+    "configuration": "CONFIG_ACPI on for the module (include/ciuki_i915_display.h); CONFIG_ACPI_VIDEO semantics answered by the platform (display.c). No upstream hunk.",
+    "platform_glue": "memremap(MEMREMAP_WB) of firmware memory through the layer (E820 ACPI/NVS pages reserved from the page allocator), ASLS read and SWSCI/LBPC configuration writes admitted under the display lease, ACPI video notifier chain fed by the kernel ACPI worker, no ACPI device companions (ACPI_HANDLE NULL: upstream no-companion paths)."
+  },
+  "intelops_round2_ioctls": {
+    "date": "2026-12-19",
+    "upstream_added": {
+      "drivers/gpu/drm/i915/i915_ioctl.c": {
+        "source": "https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/i915/i915_ioctl.c",
+        "git_blob": "06a10ccea80b7c7bb6a1babb14afc129813de7dd"
+      },
+      "drivers/gpu/drm/i915/i915_ioctl.h": {
+        "source": "https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/i915/i915_ioctl.h",
+        "git_blob": "f16ae87b8b8af9fa96f50ed7ea74e944161cd0f4"
+      },
+      "drivers/gpu/drm/i915/i915_query.c": {
+        "source": "https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/i915/i915_query.c",
+        "git_blob": "6ec9c9fb7b0d34d62bcaa3613c4f6a52e7ee817f"
+      },
+      "drivers/gpu/drm/i915/i915_query.h": {
+        "source": "https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/i915/i915_query.h",
+        "git_blob": "31dcef181f639c79b701c2f969f6edc6a381da82"
+      },
+      "drivers/gpu/drm/i915/i915_perf.c": {
+        "source": "https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/i915/i915_perf.c",
+        "git_blob": "2d4f09813a15b6c926536101d6cd4db63aeca10d"
+      },
+      "drivers/gpu/drm/i915/gt/intel_sseu.c": {
+        "source": "https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/i915/gt/intel_sseu.c",
+        "git_blob": "66f21c735d548a5301773cdb12cda9dae319bde2"
+      }
+    },
+    "verification": "Bytes fetched from https://raw.githubusercontent.com/gregkh/linux/v6.1.100/<path>; git blob ids recomputed locally (git hash-object) and equal to the GitHub contents API entries for tag v6.1.100 (api.github.com/repos/gregkh/linux/contents/<path>?ref=v6.1.100); gt/intel_sseu.h, i915_perf.h, i915_perf_types.h and i915_perf_oa_regs.h fetched from the same tag are byte-identical to the archive copies already recorded here.",
+    "handlers": "i915_driver.c 1883-1891: I915_REG_READ i915_reg_read_ioctl, I915_PERF_OPEN/ADD_CONFIG/REMOVE_CONFIG i915_perf_open_ioctl/i915_perf_add_config_ioctl/i915_perf_remove_config_ioctl, I915_QUERY i915_query_ioctl, all DRM_RENDER_ALLOW (device.c i915_ioctls).",
+    "configuration": "CONFIG_SYSCTL and CONFIG_SYSFS off (include/linux/sysctl.h and sysfs.h inline answers, the overlay); kernel/sysctl.c definitions without CONFIG_PROC_SYSCTL (excluded.c). No upstream hunk.",
+    "platform_glue": "Overlay: lib/bitmap.c bitmap_from_arr32/bitmap_intersects/bitmap_shift_right, hrtimer_forward(_now) on the overlay hrtimers, poll_wait as a function, fs/anon_inodes.c anon_inode_getfd over the overlay descriptors (none), lib/uuid.c uuid_is_valid, struct kobj_attribute show/store, struct ctl_table. excluded.c: kobject_create_and_add/kobject_put and the gt/intel_gt_clock_utils.c conversions as EXCLUDED (OA paths only, never on gen2/gen3), the former intel_sseu.c stubs and i915_perf_ioctl_version stub removed. probe.c/device.c: i915_perf_init/fini/register/unregister and the perf sysctl module init at upstream places."
   }
 }

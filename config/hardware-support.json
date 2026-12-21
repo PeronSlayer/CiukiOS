@@ -3719,18 +3719,18 @@
     "driver": "i810",
     "source": {
      "kind": "table",
-     "path": "src/kernel/drivers/video/i810/driver.c",
+     "path": "src/kernel/drivers/video/intelddx/driver.c",
      "symbol": "matches"
     }
    },
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native 2D; whole xf86-video-intel legacy/i810 DDX absent"
+     "basis": "complete xf86-video-intel 2.21.15 legacy/i810 candidate host-tested on the unified xddx server; typed kernel AGP and whole-aperture GTT handover with the original DDX host-tested on shared physical pages; fbdev aperture and retained native-front publication/attachment with original 2D/cursor/DPMS, indexed/RGB555/RGB565/packed24 layouts and palette restoration host-tested on all four chips at 32/64 MiB, including attached loss/hang retention and firmware handback; with i810_dri.c the DDX is a live xorg-server 1.7.7 DRI1 master of the Linux v6.1.100 i810 DRM module, host-tested; INTEL.CKM now stages the DDX owner in place of the native descriptor, with read-only firmware DDC/monitor wiring and common activation/automatic handback; native module clients now have isolated offscreen planes and retired fullscreen, selected-plane and clipped window publication; the real Mesa provider drives private native GLX prepare/commit, rollback, bind/swap, disconnect and reconnect in the host composition; canonical link/load, normal LeakSanitizer and exact-chip operational admission remain lead gates (docs/design/intel-ddx-port.md Round 8, docs/design/i810-drm-complete.md)"
     },
     "opengl": {
      "tier": "partial",
-     "basis": "complete Mesa 7.11.2 i810 + Linux verifier/emitters; hardware DMA, AGP/mmap lifecycle, overlay/pageflip excluded (docs/validation/fx-mesai810.md)"
+     "basis": "complete Mesa 7.11.2 i810 + Linux verifier/emitters; hardware DMA, AGP/mmap lifecycle, overlay/pageflip excluded (docs/validation/fx-mesai810.md); Mesa 7.11.2 i810 clear/swap through the Linux v6.1.100 i810 DMA module under a live X DRI1 master host-tested end to end; staged in INTEL.CKM; its live-module isolated fullscreen/selected-plane/window presentation and real native Mesa/GLX lifecycle are implemented and host-composed through the production backend/SDK device API; no canonical image or exact-chip evidence is claimed here (docs/design/i810-drm-complete.md Round 8)"
     },
     "direct3d": {
      "tier": "partial",
@@ -3782,11 +3782,11 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native intel2d with live BIOS GTT/publication checks on all gen2 IDs; no tested-board whitelist"
+     "basis": "native intel2d and persistent Linux i915 KMS console with live ownership/publication checks; upstream overlay, resident GEM backing, physical/GGTT cursor and gen2 render wedge host-model tested; shared original GEM_MMAP file/VMA transport host-tested; native primary/master/map/event transport and persistent-owner seam host-tested with a model VM; shared complete Linux DMI decoder/matcher and original AOpen no-LVDS quirk host-tested; kernel lazy CPU/GTT BO mapper, fault scope and default persistent-owner installation host-tested; all five native libdrm-intel 2.4.33 BO units, shared freestanding runtime, default kernel CPU/GTT mapper scope, original relocation/exec and AUB capture host-model tested; xf86-video-intel 2.21.15 UXA compiled whole with the xorg-server 1.7.7 fb/mi layer as the i915 DRM master of the owner, intel2d fills/copies through UXA hooks, DRI2 presents as the server's copy, host-tested; INTEL.CKM links in the scripts/build_kernel.py module stage (host build), canonical image build pending; Round 8 retained-fault retirement is implemented and its 855GM/945GM fixtures compile/link, with i386 execution still an outside-sandbox lead gate (docs/design/intel-ddx-port.md)"
     },
     "opengl": {
      "tier": "partial",
-     "basis": "Mesa 7.11.2 classic i915 + Linux v6.1.100 i915; DRM admission follows functional bring-up and fault containment on the running machine (docs/design/f7-family-intel-gen2-gen3.md)"
+     "basis": "Mesa 7.11.2 classic i915 + Linux v6.1.100 i915; WGL full-screen, windowed and single-buffered presents through the UXA DRM master host-tested on the 855GM model (tests/host/test_intel_uxa.py); DRM admission follows functional bring-up and fault containment on the running machine (docs/design/f7-family-intel-gen2-gen3.md)"
     },
     "direct3d": {
      "tier": "partial",
@@ -3837,11 +3837,11 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native intel2d 2D"
+     "basis": "native intel2d and persistent Linux i915 KMS console; upstream overlay, resident GEM backing, physical cursor and same-mode gen3 reset host-model tested; failed reset follows upstream with retained CPU-console fallback; shared original GEM_MMAP file/VMA transport host-tested; native primary/master/map/event transport and persistent-owner seam host-tested with a model VM; shared complete Linux DMI decoder/matcher and original AOpen no-LVDS quirk host-tested; kernel lazy CPU/GTT BO mapper, fault scope and default persistent-owner installation host-tested; all five native libdrm-intel 2.4.33 BO units, shared freestanding runtime, default kernel CPU/GTT mapper scope, original relocation/exec and AUB capture host-model tested; xf86-video-intel 2.21.15 UXA compiled whole with the xorg-server 1.7.7 fb/mi layer as the i915 DRM master of the owner, intel2d fills/copies through UXA hooks, DRI2 presents as the server's copy, host-tested; INTEL.CKM links in the scripts/build_kernel.py module stage (host build), canonical image build pending; Round 8 retained-fault retirement is implemented and its 855GM/945GM fixtures compile/link, with i386 execution still an outside-sandbox lead gate (docs/design/intel-ddx-port.md)"
     },
     "opengl": {
      "tier": "partial",
-     "basis": "Mesa 21.3.9 Gallium i915 on 915G, Mesa 7.11.2 classic i915 on E7221; Linux v6.1.100 i915 with per-boot functional bring-up and fault containment (docs/design/f7-family-intel-gen2-gen3.md)"
+     "basis": "Mesa 21.3.9 Gallium i915 on 915G, Mesa 7.11.2 classic i915 on E7221; Linux v6.1.100 i915 with per-boot functional bring-up and fault containment; the Gallium client through WGL on the UXA DRM master host-tested on the 945GM model, no exact-chip evidence (docs/design/f7-family-intel-gen2-gen3.md)"
     },
     "direct3d": {
      "tier": "partial",
@@ -3881,11 +3881,11 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native intel2d 2D"
+     "basis": "native intel2d and persistent Linux i915 KMS console; upstream overlay, resident GEM backing, physical cursor and same-mode gen3 reset host-model tested; failed reset follows upstream with retained CPU-console fallback; shared original GEM_MMAP file/VMA transport host-tested; native primary/master/map/event transport and persistent-owner seam host-tested with a model VM; shared complete Linux DMI decoder/matcher and original AOpen no-LVDS quirk host-tested; kernel lazy CPU/GTT BO mapper, fault scope and default persistent-owner installation host-tested; all five native libdrm-intel 2.4.33 BO units, shared freestanding runtime, default kernel CPU/GTT mapper scope, original relocation/exec and AUB capture host-model tested; xf86-video-intel 2.21.15 UXA compiled whole with the xorg-server 1.7.7 fb/mi layer as the i915 DRM master of the owner, intel2d fills/copies through UXA hooks, DRI2 presents as the server's copy, host-tested; INTEL.CKM links in the scripts/build_kernel.py module stage (host build), canonical image build pending; Round 8 retained-fault retirement is implemented and its 855GM/945GM fixtures compile/link, with i386 execution still an outside-sandbox lead gate (docs/design/intel-ddx-port.md)"
     },
     "opengl": {
      "tier": "partial",
-     "basis": "Mesa 21.3.9 Gallium i915 + Linux v6.1.100 i915; DRM admission follows functional bring-up and fault containment on the running machine (docs/design/f7-family-intel-gen2-gen3.md)"
+     "basis": "Mesa 21.3.9 Gallium i915 (ciukigl-i915.dll) + Linux v6.1.100 i915; WGL full-screen DRI2 copies, windowed present, single-buffered D24 flushes and share groups through the UXA DRM master host-tested on the 945GM model (tests/host/test_intel_uxa.py); gdi32 ranks pixel formats through the DRM QUERY, so D16 formats (no Z16 in the Gallium i915 screen) are not offered as accelerated; DRM admission follows functional bring-up and fault containment on the running machine (docs/design/f7-family-intel-gen2-gen3.md)"
     },
     "direct3d": {
      "tier": "partial",
@@ -3919,11 +3919,11 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native intel2d 2D"
+     "basis": "native intel2d and persistent Linux i915 KMS console; upstream overlay, resident GEM backing, physical cursor and same-mode gen3 reset host-model tested; failed reset follows upstream with retained CPU-console fallback; shared original GEM_MMAP file/VMA transport host-tested; native primary/master/map/event transport and persistent-owner seam host-tested with a model VM; shared complete Linux DMI decoder/matcher and original AOpen no-LVDS quirk host-tested; kernel lazy CPU/GTT BO mapper, fault scope and default persistent-owner installation host-tested; all five native libdrm-intel 2.4.33 BO units, shared freestanding runtime, default kernel CPU/GTT mapper scope, original relocation/exec and AUB capture host-model tested; xf86-video-intel 2.21.15 UXA compiled whole with the xorg-server 1.7.7 fb/mi layer as the i915 DRM master of the owner, intel2d fills/copies through UXA hooks, DRI2 presents as the server's copy, host-tested; INTEL.CKM links in the scripts/build_kernel.py module stage (host build), canonical image build pending; Round 8 retained-fault retirement is implemented and its 855GM/945GM fixtures compile/link, with i386 execution still an outside-sandbox lead gate (docs/design/intel-ddx-port.md)"
     },
     "opengl": {
      "tier": "partial",
-     "basis": "Mesa 21.3.9 Gallium i915 + Linux v6.1.100 i915; DRM admission follows functional bring-up and fault containment on the running machine (docs/design/f7-family-intel-gen2-gen3.md)"
+     "basis": "Mesa 21.3.9 Gallium i915 (ciukigl-i915.dll) + Linux v6.1.100 i915; WGL full-screen DRI2 copies, windowed present, single-buffered D24 flushes and share groups through the UXA DRM master host-tested on the 945GM model (tests/host/test_intel_uxa.py); gdi32 ranks pixel formats through the DRM QUERY, so D16 formats (no Z16 in the Gallium i915 screen) are not offered as accelerated; DRM admission follows functional bring-up and fault containment on the running machine (docs/design/f7-family-intel-gen2-gen3.md)"
     },
     "direct3d": {
      "tier": "partial",
@@ -3959,11 +3959,11 @@
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native intel2d 2D"
+     "basis": "native intel2d and persistent Linux i915 KMS console; upstream overlay, resident GEM backing, physical cursor and same-mode gen3 reset host-model tested; failed reset follows upstream with retained CPU-console fallback; shared original GEM_MMAP file/VMA transport host-tested; native primary/master/map/event transport and persistent-owner seam host-tested with a model VM; shared complete Linux DMI decoder/matcher and original AOpen no-LVDS quirk host-tested; kernel lazy CPU/GTT BO mapper, fault scope and default persistent-owner installation host-tested; all five native libdrm-intel 2.4.33 BO units, shared freestanding runtime, default kernel CPU/GTT mapper scope, original relocation/exec and AUB capture host-model tested; xf86-video-intel 2.21.15 UXA compiled whole with the xorg-server 1.7.7 fb/mi layer as the i915 DRM master of the owner, intel2d fills/copies through UXA hooks, DRI2 presents as the server's copy, host-tested; INTEL.CKM links in the scripts/build_kernel.py module stage (host build), canonical image build pending; Round 8 retained-fault retirement is implemented and its 855GM/945GM fixtures compile/link, with i386 execution still an outside-sandbox lead gate (docs/design/intel-ddx-port.md)"
     },
     "opengl": {
      "tier": "partial",
-     "basis": "Mesa 21.3.9 Gallium i915 + Linux v6.1.100 i915; DRM admission follows functional bring-up and fault containment on the running machine (docs/design/f7-family-intel-gen2-gen3.md)"
+     "basis": "Mesa 21.3.9 Gallium i915 (ciukigl-i915.dll) + Linux v6.1.100 i915; WGL full-screen DRI2 copies, windowed present, single-buffered D24 flushes and share groups through the UXA DRM master host-tested on the 945GM model (tests/host/test_intel_uxa.py); gdi32 ranks pixel formats through the DRM QUERY, so D16 formats (no Z16 in the Gallium i915 screen) are not offered as accelerated; DRM admission follows functional bring-up and fault containment on the running machine (docs/design/f7-family-intel-gen2-gen3.md)"
     },
     "direct3d": {
      "tier": "partial",
@@ -8758,6 +8758,44 @@
    "date": "2026-11-25",
    "detail": "Independent numeric model through the production backend; representative subsystem/revision fixtures, DSP/DMA/IRQ/capture/PM. No board evidence.",
    "id": "ev-f3474c435c417bbc"
+  },
+  {
+   "family": "display.intel.gen2",
+   "entry": "pci:8086:3582",
+   "observed": {
+    "bus": "pci",
+    "vendor": "8086",
+    "device": "3582"
+   },
+   "function": "opengl",
+   "result": "works",
+   "tier": "host",
+   "provenance": {
+    "test": "tests/host/test_intel_uxa.py",
+    "case": "uxa-wgl-gen2"
+   },
+   "date": "2026-12-20",
+   "detail": "Classic Mesa 7.11.2 i915 through WGL and the libdrm 2.4.33 wire to the production i915 owner with xf86-video-intel 2.21.15 UXA as DRM master on the 855GM GPU model: full-screen, windowed and single-buffered presents as the X server's DRI2 copy, checked on the scanned-out X-tiled front. No board evidence.",
+   "id": "ev-fc833d6b2a3cb572"
+  },
+  {
+   "family": "display.intel.i945gm",
+   "entry": "pci:8086:27a2",
+   "observed": {
+    "bus": "pci",
+    "vendor": "8086",
+    "device": "27a2"
+   },
+   "function": "opengl",
+   "result": "partial",
+   "tier": "host",
+   "provenance": {
+    "test": "tests/host/test_intel_uxa.py",
+    "case": "uxa-wgl-gen3"
+   },
+   "date": "2026-12-20",
+   "detail": "Gallium Mesa 21.3.9 i915 (host-i686 build of ciukigl-i915.dll) through opengl32 module selection, WGL and the libdrm personality to the production i915 owner with xf86-video-intel 2.21.15 UXA as DRM master on the 945GM GPU model: 7 full-screen presents and 2 windowed presents as the X server's DRI2 copy, checked on the scanned-out X-tiled front; D16 formats refused by the DRM QUERY (no Z16 in the Gallium screen), so a single-buffered request has no hardware context. No board evidence.",
+   "id": "ev-4c52cc4e2e5ace4d"
   }
  ],
  "unknown_devices": []

@@ -151,7 +151,7 @@ int linuxdrm_bind(const struct linuxdrm_module *m, const struct linuxdrm_owner *
         /* A BUG during probe: the device stays allocated and quarantined
          * (doc section 6); it is never published. */
         ldrm.binding = NULL;
-        if (dev && !dev->quarantined) { dev->quarantined = 1; ldrm.stats.quarantined++; }
+        if (dev && !dev->quarantined) { dev->quarantined = 1; ldrm.stats.quarantined++; ldrm_backlight_lost(dev); }
         return ldrm_unwound(&f);
     }
     dev = ldrm_kmalloc(sizeof(*dev), GFP_KERNEL | __GFP_ZERO);
@@ -165,7 +165,8 @@ int linuxdrm_bind(const struct linuxdrm_module *m, const struct linuxdrm_owner *
     dev->parent.init_name = o->name ? o->name : m->name;
     device_initialize(&dev->parent);
     ldrm.binding = dev;
-    ret = m->probe ? m->probe(dev, &dev->owner) : generic_probe(dev, &dev->owner);
+    ret = ldrm_dmi_setup();
+    if (!ret) ret = m->probe ? m->probe(dev, &dev->owner) : generic_probe(dev, &dev->owner);
     ldrm.binding = NULL;
     if (!ret && !dev->drm) {
         ldrm_record("[linuxdrm] %s: probe registered no drm_device", m->name ? m->name : "module");
@@ -191,12 +192,16 @@ int linuxdrm_bind(const struct linuxdrm_module *m, const struct linuxdrm_owner *
         ldrm_synchronize_rcu();
         if (detached || ldrm_callbacks_pending() || dev->parent.refs_ciuki > 1) {
             dev->quarantined = 1;
+            ldrm_backlight_lost(dev);
             ldrm_record("[linuxdrm] failed probe retained: callbacks, device or interrupt");
             ldrm_leave_quiet(&f);
             return ret;
         }
         ldrm_put_device(&dev->parent);
         list_del_init(&dev->retained_ciuki);
+        ldrm_dmi_release();
+        ldrm_acpi_release();
+        ldrm_backlight_release(dev);
         ldrm_kfree(dev);
         ldrm_leave(&f);
         return ret;
@@ -229,6 +234,7 @@ int linuxdrm_unbind(struct linuxdrm_device *dev)
         /* Removal has crossed its commit point. Retain the device/module
          * and block all future dispatch rather than freeing callback data. */
         dev->quarantined=1;
+        ldrm_backlight_lost(dev);
         ldrm_record("[linuxdrm] unbind refused: retained callbacks, device or interrupt");
         ldrm_leave_quiet(&f);
         return -EBUSY;
@@ -236,6 +242,9 @@ int linuxdrm_unbind(struct linuxdrm_device *dev)
     ldrm_put_device(&dev->parent);
     list_del_init(&dev->retained_ciuki);
     ldrm.bound = NULL;
+    ldrm_dmi_release();
+    ldrm_acpi_release();
+    ldrm_backlight_release(dev);
     ldrm_kfree(dev);
     ldrm_leave(&f);
     ldrm_mem_unbind_check();
@@ -287,6 +296,7 @@ int linuxdrm_quarantine_by_owner(struct linuxdrm_device *dev, const char *reason
     dev->held = 0; /* permanent containment permits the existing teardown paths */
     if (first) ldrm.stats.owner_lost++;
     ldrm_irq_restore(flags);
+    ldrm_backlight_lost(dev);   /* fx-intelops round 2, addendum 2 */
     if (first) ldrm_record("[linuxdrm] device taken out of service by its owner: %.40s", reason ? reason : "lost");
     return 0;
 }
@@ -489,6 +499,24 @@ static void truthful_caps(uint32_t cmd, void *argument, long ret)
 
 static int ioctl_frame(struct linuxdrm_file *file, uint32_t cmd, void *argument, uint32_t argument_bytes,
                        linuxdrm_u64 argument_address, const struct linuxdrm_user *user, int restart);
+int linuxdrm_ioctl_mapped(struct linuxdrm_file *file, uint32_t cmd, void *argument, uint32_t argument_bytes,
+                          linuxdrm_u64 argument_address, const struct linuxdrm_user *user,
+                          const struct linuxdrm_file_mapper *mapper)
+{
+    if (!file || !mapper || !mapper->map || !mapper->release || !mapper->revoke) return -EINVAL;
+    if (file->device->held) return -EBUSY;
+    if (owner_lost_refusal(file->device)) return -EIO;
+    struct ldrm_frame frame;
+    int e = ldrm_enter(&frame, file->device);
+    if (e) return e;
+    if (__builtin_setjmp(frame.jmp)) return ldrm_unwound(&frame);
+    ldrm.implicit_file = file;
+    ldrm.file_mapper = mapper;
+    e = linuxdrm_ioctl(file, cmd, argument, argument_bytes, argument_address, user);
+    ldrm_leave(&frame);
+    return e;
+}
+
 int linuxdrm_ioctl(struct linuxdrm_file *file, uint32_t cmd, void *argument, uint32_t argument_bytes,
                    linuxdrm_u64 argument_address, const struct linuxdrm_user *user)
 {
@@ -578,6 +606,10 @@ static int ioctl_frame(struct linuxdrm_file *file, uint32_t cmd, void *argument,
     }
     ldrm_set_pid(file->pid);
     ldrm_set_window(user, (uintptr_t)argument_address, argument, argument_bytes);
+    if (ldrm.implicit_file != file) {
+        ldrm.implicit_file = NULL;
+        ldrm.file_mapper = NULL;
+    }
     ldrm.reply_bytes = 0;
     dev->ioctls++;
     ldrm_agp_coherence();             /* round 6, N7: no PAT, write-back pages bound in the aperture */
@@ -632,6 +664,20 @@ int linuxdrm_call(int (*fn)(void *), void *arg)
     struct ldrm_frame f;
     if (!fn) return -EINVAL;
     int ret = ldrm_enter(&f, NULL);
+    if (ret) return ret;
+    if (__builtin_setjmp(f.jmp)) return ldrm_unwound(&f);
+    ret = fn(arg);
+    ldrm_leave(&f);
+    return ret;
+}
+
+int linuxdrm_execute(struct linuxdrm_device *dev, int (*fn)(void *), void *arg)
+{
+    struct ldrm_frame f;
+    if (!dev || !fn) return -EINVAL;
+    if (dev->held) return -EBUSY;
+    if (dev->owner_lost) return -EIO;
+    int ret = ldrm_enter(&f, dev);
     if (ret) return ret;
     if (__builtin_setjmp(f.jmp)) return ldrm_unwound(&f);
     ret = fn(arg);

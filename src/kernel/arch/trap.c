@@ -24,6 +24,9 @@ extern void ndis_execution_irq_leave(void) __attribute__((weak));
 extern bool ndis_user_trap(struct trap_frame *) __attribute__((weak));
 extern bool ndis_system_vm_native_trap(struct trap_frame *) __attribute__((weak));
 extern void ndis_user_timer(void) __attribute__((weak));
+extern bool linuxdrm_native_kernel_exception(struct trap_frame *) __attribute__((weak));
+extern void linuxdrm_native_kernel_irq_enter(void) __attribute__((weak));
+extern void linuxdrm_native_kernel_irq_leave(void) __attribute__((weak));
 
 extern char copy_user_fault_start[], copy_user_fault_end[], copy_user_fixup[];
 
@@ -72,6 +75,7 @@ static void handle_irq(struct trap_frame *tf)
     };
     unsigned irq = tf->vector - 0x20;
     if (ndis_execution_irq_enter) ndis_execution_irq_enter();
+    if (linuxdrm_native_kernel_irq_enter) linuxdrm_native_kernel_irq_enter();
     if (ledger_irq_context) ledger_irq_context(true);
     if (crit_label) crit_label(sections[irq]);
     if (crit_owner) crit_owner(sections[irq], (uint32_t)(uintptr_t)irq_handlers[irq]);
@@ -80,6 +84,7 @@ static void handle_irq(struct trap_frame *tf)
         irq_chain_spurious(7);
         if (ledger_irq_context) ledger_irq_context(false);
         if (ndis_execution_irq_leave) ndis_execution_irq_leave();
+        if (linuxdrm_native_kernel_irq_leave) linuxdrm_native_kernel_irq_leave();
         return;
     }
     if (irq == 15 && !(pic_isr(0xA0) & 0x80)) {
@@ -88,6 +93,7 @@ static void handle_irq(struct trap_frame *tf)
         outb(0x20, 0x62);               /* acknowledge the master cascade only */
         if (ledger_irq_context) ledger_irq_context(false);
         if (ndis_execution_irq_leave) ndis_execution_irq_leave();
+        if (linuxdrm_native_kernel_irq_leave) linuxdrm_native_kernel_irq_leave();
         return;
     }
     if (entropy_irq) entropy_irq(irq);
@@ -104,6 +110,7 @@ static void handle_irq(struct trap_frame *tf)
     biosvm_account_irq(irq, true, irq_handlers[irq] != 0);
     if (ledger_irq_context) ledger_irq_context(false);
     if (ndis_execution_irq_leave) ndis_execution_irq_leave();
+    if (linuxdrm_native_kernel_irq_leave) linuxdrm_native_kernel_irq_leave();
     if (irq==0 && ndis_user_timer) ndis_user_timer(); /* all hosts, after EOI */
 }
 
@@ -135,6 +142,7 @@ void trap_dispatch(struct trap_frame *tf)
     /* Recover before the pinned-context assertion/fatal exception path.
      * No registered foreign callback means this hook is inert. */
     if (ndis_execution_exception && ndis_execution_exception(tf)) return;
+    if (linuxdrm_native_kernel_exception && linuxdrm_native_kernel_exception(tf)) return;
     /* Native VIF belongs to the CPU in V86 and guarded DPMI PM windows.
      * Import before fast paths and before physical IRQ dispatch. */
     if (((tf->eflags & V86_VM) || (tf->cs & 3) == 3) && dosvm_vme_enter) dosvm_vme_enter(tf);

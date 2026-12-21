@@ -329,6 +329,7 @@ python3 -B -m unittest discover -s "$root/tests/host" -p test_update_stream.py
 python3 -B -m unittest discover -s "$root/tests/host" -p test_updateux_reporting.py
 python3 -B -m unittest discover -s "$root/tests/host/reliability" -p 'test_*.py'
 nice -n 19 python3 -B "$root/tests/host/test_xddx.py"
+nice -n 19 python3 -B "$root/tests/host/test_xddx_drm_legacy.py"
 nice -n 19 python3 -B "$root/tests/host/test_xddx_i2c.py"
 nice -n 19 python3 -B "$root/tests/host/test_xddx_ddc.py"
 # fx-ddxi740: all seven release units on the unified server, source inventory,
@@ -346,6 +347,7 @@ nice -n 19 python3 -B "$root/tests/host/test_gpuhist_window_present.py" i740
 nice -n 19 python3 -B "$root/tests/host/test_openchrome_ddx.py"
 # fx-ddxintel: legacy i810 DDX, AGP ledger, VBE DDC, objects/regions models.
 nice -n 19 python3 -B "$root/tests/host/test_intel_ddx.py"
+nice -n 19 python3 -B "$root/tests/host/test_intel_bufmgr.py"
 nice -n 19 python3 -B "$root/tests/host/test_vesa_ddx.py"
 python3 -B "$root/tests/host/test_gpu_admission.py"
 python3 -B "$root/tests/host/test_display_driver_model.py"
@@ -364,7 +366,8 @@ nice -n 19 python3 -B "$root/tests/host/test_riva_ddx.py"
 python3 -B "$root/tests/host/test_intel2d.py"
 # fx-i915 round 2: the port plus Mesa 7.11.2 i830 end to end through the
 # intel2d DRM driver (tests/host/mesa_i915_kernel_test.c).
-python3 -B "$root/tests/host/test_i915_port.py" --mesa
+nice -n 19 python3 -B "$root/tests/host/test_i915_port.py" --mesa --freestanding-bufmgr
+nice -n 19 python3 -B "$root/tests/host/test_i915_native_vm.py"
 python3 -B "$root/tests/host/test_unichrome.py"
 python3 -B "$root/tests/host/test_unichrome3d.py"
 # Whole SiS DDX includes the production owner/resource gate.
@@ -451,6 +454,9 @@ python3 -B "$root/tests/host/test_mesa_unichrome_wgl.py"
 # fx-viadrm: the whole Linux v6.1.100 VIA DRM module (AGP ring, IRQ/vblank,
 # PCI DMA blit, XvMC futex) against a VIA hardware model; i686 objects.
 python3 -B "$root/tests/host/test_via_drm.py"
+# fx-intelops round 3 item 3: the whole Linux v6.1.100 i810 DRM module
+# against an i810 model (ring executor, status page); i686 objects.
+python3 -B "$root/tests/host/test_i810_drm.py"
 # fx-legacydrm: the shared DRI1 interrupt and vblank core (radeon, r128 interrupts).
 python3 -B "$root/tests/host/test_dri1_irq.py"
 python3 -B "$root/tests/host/test_mesa_r128.py"

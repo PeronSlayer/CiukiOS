@@ -1,0 +1,11 @@
+--- a/drivers/gpu/drm/i915/gem/i915_gem_shmem.c
++++ b/drivers/gpu/drm/i915/gem/i915_gem_shmem.c
+@@ -166,7 +166,7 @@
+ 	return 0;
+ err_sg:
+ 	sg_mark_end(sg);
+-	if (sg != st->sgl) {
++	if (st->nents) {
+ 		shmem_sg_free_table(st, mapping, false, false);
+ 	} else {
+ 		mapping_clear_unevictable(mapping);

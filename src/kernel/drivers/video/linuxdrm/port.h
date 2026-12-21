@@ -11,6 +11,26 @@
 #define LDRM_LOCK_DEPTH 64u
 #define LDRM_RECORDS 512u
 
+/* Firmware snapshot established before probe and retained through remove
+ * and every quarantined callback. A failed allocation refuses binding. */
+int ldrm_dmi_setup(void);
+void ldrm_dmi_release(void);
+/* fx-intelops final round (acpi.c): one queued ACPI event through the
+ * modules' notifier chain (false: none queued); what a module left at its
+ * unbind (firmware mappings, notifiers); the queue's counters. */
+bool ldrm_acpi_deliver(void);
+void ldrm_acpi_release(void);
+void ldrm_acpi_stats(unsigned *queued, unsigned *delivered, unsigned *dropped, unsigned *vetoed);
+/* fx-intelops round 2, addendum 2 (backlight.c): the queued brightness
+ * request on the published class device (false: none applied; run_deferred,
+ * no lock held); a binding quarantined or lost (its published device takes
+ * no more requests); what a module left registered at its unbind; the
+ * counters. */
+bool ldrm_backlight_apply(void);
+void ldrm_backlight_lost(const struct linuxdrm_device *);
+void ldrm_backlight_release(const struct linuxdrm_device *);
+void ldrm_backlight_stats(unsigned *applied, unsigned *replaced);
+
 /* An entry frame (linuxdrm.h header comment). The seam function keeps it
  * on its stack and calls __builtin_setjmp(frame.jmp) right after
  * ldrm_enter; BUG() and a hung untimed wait unwind to the innermost frame,
@@ -28,6 +48,8 @@ struct ldrm_frame {
     uintptr_t arg_user;
     void *arg_kernel;
     uint32_t arg_bytes;
+    struct linuxdrm_file *implicit_file;
+    const struct linuxdrm_file_mapper *file_mapper;
     /* Round 3: an interrupt frame (linuxdrm_irq, a polled handler run):
      * its leave runs only the irq work it queued, never timers, work
      * items or RCU callbacks, and its unwind keeps the thread's state. */
@@ -103,6 +125,8 @@ struct ldrm_state {
     uintptr_t arg_user;
     void *arg_kernel;
     uint32_t arg_bytes;
+    struct linuxdrm_file *implicit_file;
+    const struct linuxdrm_file_mapper *file_mapper;
     /* Held locks, innermost last (the unwind releases the frame's). */
     struct spinlock *locks[LDRM_LOCK_DEPTH];
     unsigned nlocks;
@@ -178,6 +202,7 @@ int ldrm_pfn_request_caching(unsigned long pfn, int caching, int *applied);
 uint32_t ldrm_mem_converted(void);
 void ldrm_mem_unbind_check(void);
 int ldrm_revoke_mappings(struct linuxdrm_device *);
+void ldrm_revoke_file_mappings(struct address_space *, u64 offset, u64 bytes);
 int ldrm_agp_aperture(u64 address, size_t bytes);
 /* irq.c, firmware.c: statistics. */
 void ldrm_irq_stats(const struct linuxdrm_device *, struct linuxdrm_stats *);

@@ -10,8 +10,10 @@
 #include "xddx.h"
 #include "xddx_drm.h"
 #include <string.h>
+#include <limits.h>  /* strtol */
 #include "xddx_objects.h"
 #include "xddx_fb.h"
+#include "miline.h" /* DEFAULTZEROLINEBIAS, miSetZeroLineBias */
 #include "xf86i2c.h"
 #include "xf86DDC.h"
 #include "vbe.h"
@@ -24,6 +26,9 @@
 /* Firmware-profile fixtures do not link the optional native stream unit.
  * The native server inventory always includes it. */
 extern void xddx_io_release(unsigned long) __attribute__((weak));
+/* Firmware-only compositions keep their earlier integer formatter. Every
+ * native server links the pinned Newlib conversion engine once. */
+extern int xddx_format_fixed(char *, size_t, double, unsigned) __attribute__((weak));
 extern void xddx_timer_release(unsigned long) __attribute__((weak));
 extern void xddx_events_release(unsigned long) __attribute__((weak));
 extern unsigned xddx_events_references(uint32_t, uint32_t) __attribute__((weak));
@@ -41,6 +46,7 @@ extern Bool xddx_legacy_busy(void) __attribute__((weak));
 extern Bool xddx_client_active(ClientPtr) __attribute__((weak));
 extern WindowPtr xddx_legacy_lookup(XID, ClientPtr) __attribute__((weak));
 extern void xddx_glx_release(unsigned long) __attribute__((weak));
+extern unsigned xddx_glx_references(uint32_t, uint32_t) __attribute__((weak));
 /* The protocol/extension/cursor-record vocabulary of fx-svga round 2
  * (xf86-video-vmware); reached by ports through the extnsionst.h,
  * cursorstr.h, randrstr.h, damage.h and panoramiXproto.h wrappers. */
@@ -237,9 +243,9 @@ static void platform_log(const char *format, ...)
 {
     va_list args; va_start(args, format); P->sv->log(P->sv->ctx, format, args); va_end(args);
 }
-/* Integer-only formatting (the kernel has no floating-point printf): flags
- * '-' and '0', width, precision of %s, l/ll; %f/%e/%g consume a double and
- * print '~'. Always terminated; returns the full length (C99 vsnprintf). */
+/* Native C formatting without FPU: integer fields, %s and Newlib %f.
+ * Firmware-only compositions keep '~' for floating fields; %e/%g retain
+ * that earlier behavior. Always terminated; returns the full length. */
 static int format_text(char *out, size_t size, const char *f, va_list args)
 {
     size_t n = 0;
@@ -260,7 +266,8 @@ static int format_text(char *out, size_t size, const char *f, va_list args)
         int longs = 0;
         while (*f == 'l') { longs++; f++; }
         while (*f == 'h' || *f == 'z') f++;
-        char digits[24];
+        char digits[400];
+        char *allocated_text = NULL;
         unsigned count = 0;
         const char *text = digits;
         bool negative = false;
@@ -271,9 +278,21 @@ static int format_text(char *out, size_t size, const char *f, va_list args)
             zero = false;
         } else if (*f == 'c') {
             digits[0] = (char)va_arg(args, int); count = 1; zero = false;
+        } else if (*f == 'f' && xddx_format_fixed) {
+            double value = va_arg(args, double);
+            int length = xddx_format_fixed(digits, sizeof(digits), value, precision == ~0u ? 6 : precision);
+            if (length < 0) { if (size) out[n < size ? n : size - 1] = 0; return -1; }
+            count = (unsigned)length;
+            if (count >= sizeof(digits)) {
+                allocated_text = xddx_malloc((size_t)count + 1);
+                if (!allocated_text || xddx_format_fixed(allocated_text, (size_t)count + 1, value, precision) < 0) {
+                    xfree(allocated_text); if (size) out[n < size ? n : size - 1] = 0; return -1;
+                }
+                text = allocated_text;
+            }
+            if (*text == '-') { negative = true; text++; count--; }
         } else if (*f == 'f' || *f == 'g' || *f == 'e') {
-            (void)va_arg(args, double);
-            digits[0] = '~'; count = 1; zero = false;
+            (void)va_arg(args, double); digits[0] = '~'; count = 1; zero = false;
         } else if (*f == 'd' || *f == 'i' || *f == 'u' || *f == 'x' || *f == 'X' || *f == 'p') {
             unsigned long long v;
             if (*f == 'p') v = (uintptr_t)va_arg(args, void *);
@@ -298,11 +317,14 @@ static int format_text(char *out, size_t size, const char *f, va_list args)
         if (!left && zero) while (pad) { PUT('0'); pad--; }
         for (unsigned i = 0; i < count; i++) PUT(text[i]);
         while (pad) { PUT(' '); pad--; }
+        xfree(allocated_text);
     }
     if (size) out[n < size ? n : size - 1] = 0;
 #undef PUT
     return (int)n;
 }
+int xddx_vsnprintf(char *out, size_t size, const char *format, va_list args)
+{ return format_text(out, size, format, args); }
 #if !__STDC_HOSTED__
 /* The freestanding C library subset (include/libc). */
 int vsnprintf(char *out, size_t size, const char *format, va_list args) { return format_text(out, size, format, args); }
@@ -359,6 +381,35 @@ int atoi(const char *s)
     for (; *s >= '0' && *s <= '9'; s++) v = v * 10 + (*s - '0');
     return negative ? -v : v;
 }
+/* <stdlib.h> strtol, ISO C 7.20.1.4 in the "C" locale: optional white space
+ * and sign; base 0 takes 0x/0X as 16 and a leading 0 as 8; the value is
+ * clamped to LONG_MIN/LONG_MAX on overflow (errno is not this subset's);
+ * *end names the first unparsed character, or s when no digit was read.
+ * fx-intelops round 5: dri.c drmSIGIOHandler. */
+long strtol(const char *s, char **end, int base)
+{
+    const char *p = s;
+    unsigned long v = 0, limit;
+    int negative = 0, any = 0, overflow = 0;
+    while (*p == ' ' || (*p >= '\t' && *p <= '\r')) p++;
+    if (*p == '-' || *p == '+') negative = *p++ == '-';
+    if ((base == 0 || base == 16) && p[0] == '0' && (p[1] == 'x' || p[1] == 'X') &&
+        ((p[2] >= '0' && p[2] <= '9') || ((p[2] | 0x20) >= 'a' && (p[2] | 0x20) <= 'f'))) {
+        p += 2; base = 16;
+    } else if (base == 0) base = *p == '0' ? 8 : 10;
+    if (base < 2 || base > 36) { if (end) *end = (char *)s; return 0; }
+    limit = negative ? (unsigned long)LONG_MAX + 1ul : (unsigned long)LONG_MAX;
+    for (;; p++) {
+        int d = *p >= '0' && *p <= '9' ? *p - '0' : (*p | 0x20) >= 'a' && (*p | 0x20) <= 'z' ? (*p | 0x20) - 'a' + 10 : 99;
+        if (d >= base) break;
+        any = 1;
+        if (overflow || v > (limit - (unsigned long)d) / (unsigned long)base) { overflow = 1; continue; }
+        v = v * (unsigned long)base + (unsigned long)d;
+    }
+    if (end) *end = (char *)(any ? p : s);
+    if (overflow) return negative ? LONG_MIN : LONG_MAX;
+    return negative ? (long)(0ul - v) : (long)v;
+}
 /* <sys/time.h> gettimeofday over the platform's microsecond clock. */
 int gettimeofday(struct timeval *tv, void *tz)
 {
@@ -401,6 +452,101 @@ void FatalError(const char *format, ...)
 {
     va_list a; va_start(a, format); emit(X_ERROR, format, a); va_end(a);
     if (P && !P->fault) P->fault = "x_fatal_error";
+}
+/* os/log.c 1.7.7 LogVMessageVerb/LogMessage (fx-intelops round 3: the
+ * xf86-video-intel 2.21.15 UXA debug log, intel.h intel_debug_flush): the
+ * server's one message sink, as the xf86*Msg family above. */
+void LogVMessageVerb(MessageType type, int verb, const char *format, va_list args)
+{ (void)verb; emit(type, format, args); }
+void LogMessage(MessageType type, const char *format, ...)
+{ va_list a; va_start(a, format); emit(type, format, a); va_end(a); }
+/* hw/xfree86/common/xf86Option.c 1.7.7 457-482 GetBoolValue, which later
+ * servers export as xf86getBoolValue(Bool *, const char *), the form
+ * xf86-video-intel 2.21.15 calls (uxa/intel_driver.c 228, intel_dri.c
+ * 1536): an empty value is TRUE; 1/on/true/yes and 0/off/false/no by
+ * xf86NameCmp; anything else is not a boolean (FALSE, *val unchanged).
+ * The option parser's OPTV_BOOLEAN below uses it, as ParseOptionValue
+ * 548-549 uses GetBoolValue. */
+Bool xf86getBoolValue(Bool *val, const char *str)
+{
+    if (!val || !str) return FALSE;
+    if (!*str || !xf86NameCmp(str, "1") || !xf86NameCmp(str, "on") || !xf86NameCmp(str, "true") ||
+        !xf86NameCmp(str, "yes")) *val = TRUE;
+    else if (!xf86NameCmp(str, "0") || !xf86NameCmp(str, "off") || !xf86NameCmp(str, "false") ||
+             !xf86NameCmp(str, "no")) *val = FALSE;
+    else return FALSE;
+    return TRUE;
+}
+/* dix/window.c 1.7.7 3125-3250 (dixSaveScreens, SaveScreens) on the native
+ * server: XACE admits the server client, no external screen saver
+ * registers (ExternalScreenSaver NULL), ScreenSaverBlanking is the default
+ * PreferBlanking, and the native server has no window tree for a saver
+ * window, so TileScreenSaver fails and a screen whose DDX refuses to blank
+ * is SCREEN_ISNT_SAVED, as upstream after a failed tile. The saver timer is
+ * the session's blanking policy (no SetScreenSaverTimer). */
+int SaveScreens(int on, int mode)
+{
+    enum { IS_BLANKED = 0, ISNT_SAVED = 1 };   /* windowstr.h 217-218 */
+    if (!P) return BadImplementation;
+    int what, type, saved = P->screen_saved ? P->screen_saved - 1 : SCREEN_SAVER_OFF;
+    if (on == SCREEN_SAVER_FORCER) { what = mode == ScreenSaverReset ? SCREEN_SAVER_OFF : SCREEN_SAVER_ON; type = what; }
+    else { what = on; type = what == saved ? SCREEN_SAVER_CYCLE : what; }
+    for (int i = 0; i < screenInfo.numScreens && i < (int)XDDX_MAX_SCREENS; i++) {
+        ScreenPtr s = screenInfo.screens[i];
+        if (!s || !s->SaveScreen) continue;
+        if (on == SCREEN_SAVER_FORCER) (*s->SaveScreen)(s, on);
+        if (type == saved) continue;
+        switch (type) {
+        case SCREEN_SAVER_OFF:
+            if (P->saver_blanked[i] == IS_BLANKED) (*s->SaveScreen)(s, what);
+            break;
+        case SCREEN_SAVER_CYCLE:
+            if (P->saver_blanked[i] == IS_BLANKED) (*s->SaveScreen)(s, type);
+            break;
+        case SCREEN_SAVER_ON:
+            P->saver_blanked[i] = (*s->SaveScreen)(s, what) ? IS_BLANKED : ISNT_SAVED;
+            break;
+        }
+    }
+    P->screen_saved = what + 1;
+    return Success;
+}
+/* dix/window.c's screenIsSaved for the fb/mi GC layer (fbmi/native_fbmi_glue.h,
+ * window.c NotClippedByChildren): the state SaveScreens above keeps. */
+int xddx_screen_is_saved(void) { return P && P->screen_saved ? P->screen_saved - 1 : SCREEN_SAVER_OFF; }
+/* dix/dispatch.c 184 clientErrorValue and include/globals.h 22 WindowTable
+ * (no window tree: every root is NULL), read by the fb/mi GC layer. */
+XID clientErrorValue;
+WindowPtr WindowTable[MAXSCREENS];
+/* hw/xfree86/os-support/linux/lnx_kmod.c 1.7.7 xf86LoadKernelModule runs
+ * modprobe and answers 0 when the module cannot be loaded. CiukiOS loads a
+ * display family's module by PCI ID before its DDX runs (KM7); there is no
+ * on-demand loading by name, so a DDX's request is the failed modprobe and
+ * the caller keeps its own answer (intel_device.c re-checks KMS). */
+int xf86LoadKernelModule(const char *name) { (void)name; return 0; }
+/* ISO C 7.22.2.2's portable rand() (RAND_MAX 32767), the server's libc
+ * rand for driver caches (uxa-glyphs.c/uxa-render.c eviction slots), per
+ * server run. */
+static unsigned long xddx_rand_next = 1;
+int xddx_rand(void)
+{
+    xddx_rand_next = xddx_rand_next * 1103515245ul + 12345ul;
+    return (int)((xddx_rand_next / 65536ul) % 32768ul);
+}
+/* ISO C 7.22.5.2 qsort for driver code over the server's libdrm (libdrm
+ * 2.4.110 xf86drmMode.c drmModeAtomicCommit sorts its items): a bounded
+ * in-place insertion sort, as the nouveau port's private libdrm runtime;
+ * the inputs are a handful of atomic property items. */
+void xddx_qsort(void *data, size_t n, size_t size, int (*compare)(const void *, const void *))
+{
+    if (!data || !size || !compare || n > (size_t)-1 / size) return;
+    unsigned char *base = data;
+    for (size_t i = 1; i < n; i++)
+        for (size_t j = i; j && compare(base + (j - 1) * size, base + j * size) > 0; j--)
+            for (size_t k = 0; k < size; k++) {
+                unsigned char v = base[(j - 1) * size + k];
+                base[(j - 1) * size + k] = base[j * size + k]; base[j * size + k] = v;
+            }
 }
 /* hw/xfree86/loader/dlloader.c:136-142 (xorg-server 1.7.7) opens driver
  * modules RTLD_LAZY: a function reference that no loaded object defines
@@ -478,6 +624,8 @@ __attribute__((weak)) bool xddx_virtual_from_mode(void)
 { bool (*h)(void) = XDDX_HOOK(virtual_from_mode); return h ? h() : false; }
 __attribute__((weak)) bool xddx_individual_modes(void)
 { bool (*h)(void) = XDDX_HOOK(individual_modes); return h ? h() : false; }
+__attribute__((weak)) bool xddx_single_configuration(void)
+{ bool (*h)(void) = XDDX_HOOK(single_configuration); return h ? h() : false; }
 __attribute__((weak)) const struct xddx_wait *xddx_indexed_wait(unsigned long port, unsigned width)
 { const struct xddx_wait *(*h)(unsigned long, unsigned) = XDDX_HOOK(indexed_wait); return h ? h(port, width) : NULL; }
 __attribute__((weak)) bool xddx_writes_allowed(void)
@@ -919,6 +1067,45 @@ void xf86UnMapVidMem(int screenNum, pointer base, unsigned long size)
 }
 
 /* ---- configuration: one PCI entity, one device section, Option list ---- */
+#include "xf86Parser.h" /* XF86ConfigRec, XF86OptionRec (xf86Optrec.h) */
+/* parser/scan.c 952-983 xf86nameCompare (the parser's own comparison,
+ * which common/xf86Helper.c xf86NameCmp forwards to), ASCII case folding:
+ * the server's C locale. */
+int xf86nameCompare(const char *s1, const char *s2)
+{
+    if (!s1 || *s1 == 0) return !s2 || *s2 == 0 ? 0 : 1;
+    while (*s1 == '_' || *s1 == ' ' || *s1 == '\t') s1++;
+    while (*s2 == '_' || *s2 == ' ' || *s2 == '\t') s2++;
+    char c1 = *s1 >= 'A' && *s1 <= 'Z' ? (char)(*s1 + 32) : *s1;
+    char c2 = *s2 >= 'A' && *s2 <= 'Z' ? (char)(*s2 + 32) : *s2;
+    while (c1 == c2) {
+        if (c1 == '\0') return 0;
+        s1++; s2++;
+        while (*s1 == '_' || *s1 == ' ' || *s1 == '\t') s1++;
+        while (*s2 == '_' || *s2 == ' ' || *s2 == '\t') s2++;
+        c1 = *s1 >= 'A' && *s1 <= 'Z' ? (char)(*s1 + 32) : *s1;
+        c2 = *s2 >= 'A' && *s2 <= 'Z' ? (char)(*s2 + 32) : *s2;
+    }
+    return c1 - c2;
+}
+/* parser/Flags.c 315-347 xf86findOption/xf86findOptionValue, which
+ * common/xf86Option.c xf86FindOptionValue forwards to: an option without a
+ * value answers "". */
+char *xf86FindOptionValue(pointer options, const char *name)
+{
+    for (XF86OptionPtr list = options; list; list = list->list.next)
+        if (xf86nameCompare(list->opt_name, name) == 0) return list->opt_val ? list->opt_val : (char *)"";
+    return NULL;
+}
+/* common/xf86Globals.c:153 defines xf86configptr (xf86Config.c assigns
+ * the parsed configuration). The native server reads
+ * no xorg.conf; like Xorg without one (xf86AutoConfig) it has a
+ * configuration with no Device section list, so a driver that looks its
+ * own section up (xf86-video-intel 2.21.15 intel_module.c
+ * get_accel_method) finds none and keeps its configure default. The
+ * port's options reach the screen's GDevRec (xddx_option), as before. */
+static XF86ConfigRec native_config;
+XF86ConfigPtr xf86configptr = &native_config;
 int xf86NameCmp(const char *s1, const char *s2) /* parser/scan.c: case, space, tab, underscore insensitive */
 {
     if (!s1 || !*s1) return s2 && *s2 ? 1 : 0;
@@ -979,13 +1166,15 @@ int xf86MatchPciInstances(const char *driverName, int vendorID, SymTabPtr chipse
 /* common/xf86Bus.c xf86EnableDisableFBAccess clips the root window away
  * while the framebuffer is not accessible; there are no X windows here. */
 void xf86EnableDisableFBAccess(int scrnIndex, Bool enable) {}
-ScrnInfoPtr xf86ConfigPciEntity(ScrnInfoPtr pScrn, int scrnFlag, int entityIndex, PciChipsets *p_chip,
-                                void *dummy, EntityProc init, EntityProc enter, EntityProc leave, pointer private)
+/* common/xf86Helper.c 173-199 xf86AllocateScreen: one ScrnInfoRec in the
+ * next screen configuration the port prepared (the server's screen slots
+ * stand for xf86Screens), its driver and DriverFunc. Entities are added by
+ * xf86AddEntityToScreen. fx-intelops round 4: xf86-video-intel 2.21.15
+ * (intel_module.c intel_scrn_create) calls the pair directly;
+ * xf86ConfigPciEntity is the same pair (xf86Bus.c), as upstream. */
+ScrnInfoPtr xf86AllocateScreen(DriverPtr drv, int flags)
 {
-    if (P && p_chip) for (PciChipsets *m = p_chip; m->numChipset >= 0; m++)
-        if ((unsigned)m->PCIid == P->pci.device) { P->entity_chipset = m->numChipset; break; }
-
-    /* One ScrnInfoRec per screen configuration the port prepared. */
+    (void)flags;
     if (!P) return NULL;
     for (unsigned i = 0; i < XDDX_MAX_SCREENS; i++) {
         struct xddx_screen *s = &P->screens[i];
@@ -993,13 +1182,12 @@ ScrnInfoPtr xf86ConfigPciEntity(ScrnInfoPtr pScrn, int scrnFlag, int entityIndex
         ScrnInfoPtr scrn = xnfcalloc(sizeof(ScrnInfoRec), 1);
         if (!scrn) return NULL;
         scrn->privates = xnfcalloc(sizeof(DevUnion), 8);
+        /* One entity per screen in this server: the list's one slot. */
         scrn->entityList = xnfcalloc(sizeof(int), 1);
         scrn->entityInstanceList = xnfcalloc(sizeof(int), 1);
         if (!scrn->privates || !scrn->entityList || !scrn->entityInstanceList) return NULL;
         scrn->scrnIndex = (int)i;
         scrn->origIndex = (int)i;
-        scrn->numEntities = 1;
-        scrn->entityList[0] = entityIndex;
         scrn->imageByteOrder = IMAGE_BYTE_ORDER;
         scrn->bitmapBitOrder = BITMAP_BIT_ORDER;
         scrn->bitmapScanlineUnit = 32;
@@ -1007,7 +1195,8 @@ ScrnInfoPtr xf86ConfigPciEntity(ScrnInfoPtr pScrn, int scrnFlag, int entityIndex
         scrn->confScreen = &s->conf;
         scrn->display = &s->display;
         scrn->pScreen = &s->screen;
-        scrn->drv = P->driver->driver;
+        scrn->drv = drv ? drv : P->driver->driver;
+        scrn->DriverFunc = scrn->drv ? scrn->drv->driverFunc : NULL;
         /* common/xf86Init.c:1034 (InitOutput) gives every screen the
          * server's default (fx-svga round 2: xf86-video-vmware
          * VMWAREModeInit calls it around a mode change). */
@@ -1020,6 +1209,35 @@ ScrnInfoPtr xf86ConfigPciEntity(ScrnInfoPtr pScrn, int scrnFlag, int entityIndex
         return scrn;
     }
     return NULL;
+}
+/* common/xf86Bus.c 206-225 xf86AddEntityToScreen: the one PCI entity of
+ * this server joins the screen's entity list; an entity already in a
+ * screen's list is refused ("Requested Entity already in use!"), as no
+ * entity of this server is ever shared (xf86IsEntitySharable). */
+void xf86AddEntityToScreen(ScrnInfoPtr pScrn, int entityIndex)
+{
+    if (!pScrn || entityIndex == -1) return;
+    if (pScrn->numEntities) { ErrorF("Requested Entity already in use!\n"); return; }
+    pScrn->entityList[0] = entityIndex;
+    pScrn->entityInstanceList[0] = 0;
+    pScrn->numEntities = 1;
+}
+/* common/xf86Bus.c 598-614: ACCEL_IS_SHARABLE is set only by
+ * xf86SetEntitySharable, which this server's ports never call (one screen
+ * per entity); IS_SHARED_ACCEL therefore never matters either. */
+Bool xf86IsEntitySharable(int entityIndex) { (void)entityIndex; return FALSE; }
+void xf86SetEntityShared(int entityIndex) { (void)entityIndex; }
+ScrnInfoPtr xf86ConfigPciEntity(ScrnInfoPtr pScrn, int scrnFlag, int entityIndex, PciChipsets *p_chip,
+                                void *dummy, EntityProc init, EntityProc enter, EntityProc leave, pointer private)
+{
+    if (P && p_chip) for (PciChipsets *m = p_chip; m->numChipset >= 0; m++)
+        if ((unsigned)m->PCIid == P->pci.device) { P->entity_chipset = m->numChipset; break; }
+
+    /* One ScrnInfoRec per screen configuration the port prepared. */
+    if (!P) return NULL;
+    ScrnInfoPtr scrn = xf86AllocateScreen(P->driver->driver, scrnFlag);
+    if (scrn) xf86AddEntityToScreen(scrn, entityIndex);
+    return scrn;
 }
 EntityInfoPtr xf86GetEntityInfo(int entityIndex)
 {
@@ -1126,7 +1344,7 @@ unsigned xddx_references(uint32_t lo, uint32_t hi)
          * in a family module. Inspect the independent retained roots too. */
         if (p->sv && !xddx_in(p->sv, lo, hi))
             n += xddx_in(p->sv->drm, lo, hi) + xddx_in(p->sv->drm_ctx, lo, hi);
-        n += xddx_in(p->framebuffer_owner, lo, hi);
+        n += xddx_in(p->framebuffer_owner, lo, hi) + xddx_in(p->scanout_owner, lo, hi);
     }
     for (unsigned i = 0; i < MAXSCREENS; i++)
         n += xddx_in(screens[i], lo, hi) + xddx_in(screenInfo.screens[i], lo, hi);
@@ -1135,6 +1353,7 @@ unsigned xddx_references(uint32_t lo, uint32_t hi)
      * pointer handle. */
     n += xddx_in(ConfiguredMonitor, lo, hi) + xddx_in(inputInfo.pointer, lo, hi);
     if (xddx_events_references) n += xddx_events_references(lo, hi);
+    if (xddx_glx_references) n += xddx_glx_references(lo, hi);
     return n;
 }
 /* fx-kmod K2 (KM10.4 step 4, KM10.5 step 6): the display binding's end,
@@ -1189,6 +1408,9 @@ pointer xf86LoadSubModule(ScrnInfoPtr pScrn, const char *name)
      * (xddx_driver_vbe_ddc, fx-ddxintel); the firmware profile owns every
      * other VBE operation. */
     if (!xf86NameCmp(name, "ddc") && xddx_driver_ddc()) return (pointer)1;
+    /* The DRI1 module (xorg-server 1.7.7 hw/xfree86/dri, built in): its
+     * setup runs at every load, as LoadSubModule's (dri_ext.c). */
+    if (!xf86NameCmp(name, "dri")) return xddx_dri_module_load(NULL, NULL);
     static const char *const present[] = {"vgahw", "fb", "xaa", "exa", "ramdac", "shadowfb", "i2c"};
     for (unsigned i = 0; i < sizeof(present) / sizeof(*present); i++)
         if (!xf86NameCmp(name, present[i])) return (pointer)1;
@@ -1289,8 +1511,7 @@ void xf86ProcessOptions(int scrnIndex, pointer options, OptionInfoPtr optinfo) /
             if ((o->value.str = xddx_strdup(v))) o->found = TRUE;
             break;
         case OPTV_BOOLEAN:
-            if (!*v || !xf86NameCmp(v, "1") || !xf86NameCmp(v, "on") || !xf86NameCmp(v, "true") || !xf86NameCmp(v, "yes")) { *option_bool(o) = TRUE; o->found = TRUE; }
-            else if (!xf86NameCmp(v, "0") || !xf86NameCmp(v, "off") || !xf86NameCmp(v, "false") || !xf86NameCmp(v, "no")) { *option_bool(o) = FALSE; o->found = TRUE; }
+            if (xf86getBoolValue(option_bool(o), v)) o->found = TRUE;
             break;
         case OPTV_FREQ: /* the port's option values are kHz */
             if (number(v, &n)) { o->value.freq.freq = (double)n; o->value.freq.units = OPTUNITS_KHZ; o->found = TRUE; }
@@ -1492,6 +1713,22 @@ static ModeStatus initial_check(ScrnInfoPtr scrp, DisplayModePtr m)
     m->SynthClock = m->Clock;
     return scrp->ValidMode(scrp->scrnIndex, m, FALSE, MODECHECK_INITIAL);
 }
+/* mi/mibank.c miLCM and miScanLineWidth, selected whole (generate.py
+ * SELECT['mibank.c']): xf86ValidateModes' line pitch rule below. */
+#include "gen/mibank.c.inc"
+/* xf86Mode.c 1366-1372 and 1610-1620 (fx-intelops round 6, lead decision
+ * R5-3): the first member of the driver's pitch list, in the list's order,
+ * that is at least the virtual width and at least the pitch already chosen,
+ * and that miScanLineWidth keeps unchanged for the virtual size. -1: none. */
+static int list_pitch(const int *linePitches, int virtX, int virtY, int atLeast, int apertureSize,
+                      PixmapFormatRec *bank, int pitchInc)
+{
+    for (int i = 0; linePitches[i] != 0; i++)
+        if (linePitches[i] >= virtX && linePitches[i] >= atLeast &&
+            linePitches[i] == miScanLineWidth(virtX, virtY, linePitches[i], apertureSize, bank, pitchInc))
+            return linePitches[i];
+    return -1;
+}
 int xf86ValidateModes(ScrnInfoPtr scrp, DisplayModePtr availModes, char **modeNames,
                       ClockRangePtr clockRanges, int *linePitches, int minPitch, int maxPitch,
                       int pitchInc, int minHeight, int maxHeight, int virtualX, int virtualY,
@@ -1501,21 +1738,58 @@ int xf86ValidateModes(ScrnInfoPtr scrp, DisplayModePtr availModes, char **modeNa
      * i740 passes 8 at every framebuffer depth. Validate the resulting
      * pitch below rather than rejecting a subpixel increment. */
     if (!scrp || !availModes || !clockRanges || pitchInc <= 0 || scrp->bitsPerPixel <= 0) return -1;
-    int pitch = virtualX > minPitch ? virtualX : minPitch;
-    if (virtualX <= 0 || (maxPitch > 0 && pitch > maxPitch)) return -1;
-    /* xf86ValidateModes accepts a driver-supplied discrete pitch list
-     * instead of min/max. CiukiOS's frame already has its pitch: accept an
-     * exact list member, rather than silently rounding to another frame. */
+    /* xf86Mode.c 1216-1219: an empty list is a driver error. */
+    if (linePitches && linePitches[0] <= 0) return -1;
+    /* xf86Mode.c 1319-1326: the pixmap format miScanLineWidth pads by, and
+     * the virtual width increment (8 unless the driver set one). The server
+     * runs depths 8, 15, 16 and 24 only (xf86SetDepthBpp), so the depth-1
+     * format of a depth <= 4 screen is never needed. */
+    PixmapFormatRec *bank = scrp->depth > 4 ? &scrp->fbFormat : NULL;
+    if (scrp->xInc <= 0) scrp->xInc = 8;
+    int pitch;
     if (linePitches) {
-        int i;
-        for (i = 0; linePitches[i] && linePitches[i] != pitch; i++) {}
-        if (!linePitches[i]) return -1;
-    } else if (((long)pitch * scrp->bitsPerPixel) % pitchInc) return -1;
+        /* xf86Mode.c 1335-1343: the list's extremes replace minPitch and
+         * maxPitch. 1366-1372: the virtual width (the Display subsection's
+         * Virtual line, the layout's pitch) is rounded up to xInc and the
+         * pitch is the first list member that holds it (R5-3: the screen's
+         * displayWidth may then exceed the layout's pitch; the port reports
+         * the DDX's pitch, which is the frame's). The virtual height grows
+         * with the modes below (1592-1640), so the pitch is chosen per mode. */
+        minPitch = maxPitch = linePitches[0];
+        for (int i = 1; linePitches[i] > 0; i++) {
+            if (linePitches[i] > maxPitch) maxPitch = linePitches[i];
+            if (linePitches[i] < minPitch) minPitch = linePitches[i];
+        }
+        if (virtualX <= 0) return -1;
+        virtualX = ((virtualX + scrp->xInc - 1) / scrp->xInc) * scrp->xInc;
+        pitch = -1;
+        if (virtualY > 0) {
+            pitch = list_pitch(linePitches, virtualX, virtualY, -1, apertureSize, bank, pitchInc);
+            if (pitch < minPitch || pitch > maxPitch) return -1;
+        }
+    } else {
+        /* Without a list the frame keeps the layout's pitch: a pitch that
+         * pitchInc does not divide is refused, not rounded (deviation from
+         * 1.7.7's miScanLineWidth rounding, recorded in xddx.md). */
+        pitch = virtualX > minPitch ? virtualX : minPitch;
+        if (virtualX <= 0 || (maxPitch > 0 && pitch > maxPitch)) return -1;
+        if (((long)pitch * scrp->bitsPerPixel) % pitchInc) return -1;
+    }
     int bytes = (scrp->bitsPerPixel + 7) / 8, count = 0, height = 0;
     DisplayModePtr first = NULL, last = NULL;
     for (DisplayModePtr m = availModes; m; m = m->next) {
         m->status = MODE_OK;
+        /* xf86Mode.c 1597-1640: with a list and no fixed virtual height, a
+         * mode taller than the accepted ones revalidates the pitch for the
+         * new virtual height (never below the pitch already chosen). */
+        int mode_pitch = pitch, mode_height = height;
+        if (linePitches && virtualY <= 0 && (m->VDisplay > height || pitch < 0)) {
+            mode_height = m->VDisplay > height ? m->VDisplay : height;
+            mode_pitch = mode_height > 0 ? list_pitch(linePitches, virtualX, mode_height, pitch, apertureSize,
+                                                      bank, pitchInc) : -1;
+        }
         if (m->HDisplay > virtualX) m->status = MODE_VIRTUAL_X;
+        else if (linePitches && (mode_pitch < minPitch || mode_pitch > maxPitch)) m->status = MODE_BAD_WIDTH;
         else if (virtualY > 0 && m->VDisplay > virtualY) m->status = MODE_VIRTUAL_Y;
         else if (maxHeight > 0 && m->VDisplay > maxHeight) m->status = MODE_VIRTUAL_Y;
         else if ((m->Flags & V_INTERLACE) && !clockRanges->interlaceAllowed) m->status = MODE_NO_INTERLACE;
@@ -1538,12 +1812,21 @@ int xf86ValidateModes(ScrnInfoPtr scrp, DisplayModePtr availModes, char **modeNa
          * in videoRam. The aperture limit applies when the driver gives one;
          * xf86-video-tdfx passes a negative availableMem, which the real
          * server's miScanLineWidth ignores for linear (unbanked) formats. */
-        else if (scrp->videoRam > 0 && (long)pitch * (m->VDisplay - 1) * bytes + (long)m->HDisplay * bytes >
+        else if (scrp->videoRam > 0 && (long)mode_pitch * (m->VDisplay - 1) * bytes + (long)m->HDisplay * bytes >
                  (long)scrp->videoRam * 1024) m->status = MODE_MEM;
-        else if (apertureSize > 0 && (long)pitch * m->VDisplay * bytes > (long)apertureSize) m->status = MODE_MEM;
+        else if (apertureSize > 0 && (long)mode_pitch * m->VDisplay * bytes > (long)apertureSize) m->status = MODE_MEM;
         else if (P->sv->mode_allowed && !P->sv->mode_allowed(P->sv->ctx, (unsigned)m->HDisplay, (unsigned)m->VDisplay)) m->status = MODE_BAD;
         else if (P->sv->timing_allowed && !P->sv->timing_allowed(P->sv->ctx, (uint32_t)m->Clock * 1000, (unsigned)m->HTotal, (unsigned)m->VTotal)) m->status = MODE_BAD;
-        else if (scrp->ValidMode) m->status = scrp->ValidMode(scrp->scrnIndex, m, FALSE, MODECHECK_FINAL);
+        else if (scrp->ValidMode) {
+            /* xf86Mode.c 1641-1654: the driver's final say sees the
+             * proposed virtual geometry. */
+            if (linePitches) {
+                scrp->virtualX = virtualX;
+                scrp->virtualY = virtualY > 0 ? virtualY : mode_height;
+                scrp->displayWidth = mode_pitch;
+            }
+            m->status = scrp->ValidMode(scrp->scrnIndex, m, FALSE, MODECHECK_FINAL);
+        }
         if (m->status != MODE_OK) continue;
         if (scrp->monitor && scrp->monitor->DDC &&
             scrp->monitor->nHsync && scrp->monitor->nVrefresh) {
@@ -1556,6 +1839,7 @@ int xf86ValidateModes(ScrnInfoPtr scrp, DisplayModePtr availModes, char **modeNa
         if (scrp->monitor && scrp->monitor->DDC && scrp->monitor->maxPixClock > 0 &&
             m->Clock > scrp->monitor->maxPixClock) { m->status = MODE_CLOCK_HIGH; continue; }
         if (m->VDisplay > height) height = m->VDisplay;
+        pitch = mode_pitch;
         m->prev = last;
         if (last) last->next = m; else first = m;
         last = m;
@@ -1606,11 +1890,34 @@ int miGetDefaultVisualMask(int depth) { return depth == 8 ? PseudoColorMask | St
 Bool miCreateDefColormap(ScreenPtr pScreen) { return TRUE; }
 void miInitializeBackingStore(ScreenPtr pScreen) {}
 Bool miDCInitialize(ScreenPtr pScreen, miPointerScreenFuncPtr funcs) { return TRUE; }
-static Bool close_screen(int index, ScreenPtr pScreen) { return TRUE; }
+/* fb/fbscreen.c fbSetupScreen's registrations from the fb GC layer
+ * (xddx/build.py FBMI): the running port's xddx_hooks fb_layer when its
+ * composition links that layer (the Intel UXA composition), NULL otherwise.
+ * fx-intelops round 4: a hook, not weak references: in the kernel the layer
+ * lives in INTEL.CKM with its names private (link_ports), where a weak
+ * reference of the kernel's server could never resolve (KM14). */
+static const struct xddx_fb_layer *fb_layer(void)
+{
+    const struct xddx_fb_layer *l = XDDX_HOOK(fb_layer);
+    return l && l->create_gc && l->get_spans && l->get_image && l->change_window_attributes ? l : NULL;
+}
+DevPrivateKey fbGetScreenPrivateKey(void); /* fb/fballpriv.c (FB_SCREEN_PRIVATE) */
+static Bool close_screen(int index, ScreenPtr pScreen)
+{
+    /* fb/fbscreen.c fbCloseScreen 40-42: the fb screen private that
+     * fbAllocatePrivates allocated (fbScreenInit, with the fb GC layer). The
+     * native screen owns no depths, visuals or devPrivate to free. */
+    (void)index;
+    if (fb_layer() && pScreen) {
+        xfree(dixLookupPrivate(&pScreen->devPrivates, fbGetScreenPrivateKey()));
+        dixSetPrivate(&pScreen->devPrivates, fbGetScreenPrivateKey(), NULL);
+    }
+    return TRUE;
+}
 void NoopDDA(void) {}
-/* mi/miline.h: the zero-width line bias is a GC-layer registration; no
- * CiukiOS client draws lines through XAA. */
-void miSetZeroLineBias(ScreenPtr pScreen, unsigned int bias) {}
+/* miSetZeroLineBias: the pinned mi/miscrinit.c (ciuki/fbmi/miscrinit.c),
+ * since fx-intelops round 3 the screen private the fb/mi zero-width lines
+ * read (miGetZeroLineBias). */
 void SetTimeSinceLastInputEvent(void) {}
 int xddx_pixmap_byte_pad(int width, int depth)
 {
@@ -1628,8 +1935,22 @@ void xf86AddDriver(DriverPtr driver, pointer module, int flags) {}
 Bool xf86LoaderCheckSymbol(const char *name)
 {
     if (name && !xf86NameCmp(name, "drmGetLibVersion") && xddx_drm_available()) return TRUE;
+    /* fx-intelops round 6: drmAvailable is libdrm's, which the dri module
+     * brings into the server's namespace (hw/xfree86/dri links libdrm;
+     * loader.c LoaderSymbol 250-253 finds it once the module is loaded):
+     * resolvable exactly when this server loaded the dri module, as at
+     * start with a DRM provider (server.c xddx_open, ModuleDefaults). The
+     * GLX module's GlxSetVisualConfigs stays unresolvable: the server has
+     * no GLX extension module (decision R5-4 keeps Radeon UMS DRI1 gated). */
+    if (name && xddx_current && xddx_current->dri_module_loaded &&
+        ((!xf86NameCmp(name, "drmAvailable") && xddx_drm_available()) ||
+         !xf86NameCmp(name, "DRIQueryVersion") || !xf86NameCmp(name, "DRICreatePCIBusID"))) return TRUE;
+    /* fx-intelops round 4: DRI2Version, the entry of the dri2 module that
+     * 1.7.7 loads by default (xf86Config.c 116-118 ModuleDefaults) and that
+     * this server has built in (dri2.c); xf86-video-intel 2.21.15
+     * I830DRI2ScreenInit (intel_dri.c 1563-1570) asks for it. */
     static const char *const built_in[] = {"vgaHWFreeHWRec", "vgaHWGetHWRec", "vgaHWSetStdFuncs",
-        "DRIQueryVersion", "DRICreatePCIBusID"}; /* record utilities, never drmAvailable/GLX */
+        "DRI2Version"}; /* dri symbols above, never GLX */
     for (unsigned i = 0; name && i < sizeof(built_in) / sizeof(*built_in); i++) {
         const char *a = name, *b = built_in[i];
         while (*a && *a == *b) { a++; b++; }
@@ -1643,6 +1964,15 @@ void UpdateCurrentTime(void) {}
 /* fb/fbscreen.c fbGetScreenPixmap: the screen header borrows the frame
  * the driver gives it. CPU pixmaps use the pinned DIX/FB routines. */
 static PixmapPtr get_screen_pixmap(ScreenPtr pScreen) { return &pScreen->pixmap; }
+/* fb/fbwindow.c 1.7.7 _fbGetWindowPixmap answers the window's private,
+ * which fbCreateWindow (fbwindow.c 36-46) sets to the screen pixmap; this
+ * server has no Composite (no window has a pixmap of its own), so every
+ * window's pixmap is the screen pixmap. */
+static PixmapPtr get_window_pixmap(WindowPtr w)
+{
+    ScreenPtr screen = w ? w->drawable.pScreen : NULL;
+    return screen && screen->GetScreenPixmap ? screen->GetScreenPixmap(screen) : NULL;
+}
 static void block_handler(int index, pointer data, pointer timeout, pointer mask) {}
 static void wakeup_handler(int index, pointer data, unsigned long result, pointer mask) {}
 /* miScreenInit: CreateScreenResources; the screen pixmap header exists. */
@@ -1678,6 +2008,39 @@ Bool fbScreenInit(ScreenPtr pScreen, pointer bits, int xsize, int ysize, int dpi
     pScreen->pixmap.refcnt = 1;
     pScreen->GetImage = get_image;
     pScreen->CopyWindow = copy_window;
+    /* fb/fbscreen.c fbSetupScreen 111 and 125: QueryBestSize (dix/gc.c
+     * CreateDefaultTile asks it) and UnrealizeFont (dixfonts.c CloseFont). */
+    pScreen->QueryBestSize = fbQueryBestSize;
+    pScreen->UnrealizeFont = fbUnrealizeFont;
+    /* With the port's fb GC layer (xddx_hooks fb_layer: the Intel UXA
+     * composition): the rest of
+     * fbSetupScreen 106-134 that layer serves (the fb GC and screen
+     * privates, CreateGC, GetSpans, GetImage, ChangeWindowAttributes) and
+     * miScreenInit's zero-line bias (mi/miscrinit.c 291), which its
+     * zero-width lines read. Without it no GC of the server has fb's
+     * private and nothing reads the bias, so the other ports' screens
+     * allocate nothing more. */
+    const struct xddx_fb_layer *fb = fb_layer();
+    if (fb) {
+        if (!fbAllocatePrivates(pScreen, NULL)) return FALSE;
+        pScreen->CreateGC = fb->create_gc;
+        pScreen->GetSpans = fb->get_spans;
+        pScreen->GetImage = fb->get_image;
+        pScreen->ChangeWindowAttributes = fb->change_window_attributes;
+        /* fbSetupScreen's GetWindowPixmap (fx-intelops round 4, item 1b):
+         * the pixmap a window is drawn into, read by fb (the native
+         * view's fbGetWindowPixmap, native_fbmi.h) and by UXA
+         * (uxa_get_drawable_pixmap) for the DRI2 windows (dri2.c). */
+        pScreen->GetWindowPixmap = get_window_pixmap;
+        miSetZeroLineBias(pScreen, DEFAULTZEROLINEBIAS);
+        /* mi/miscrinit.c miCreateScreenResources 170: devPrivate is the screen
+         * pixmap, which the driver's close path destroys before chaining
+         * down (xf86-video-intel 2.21.15 uxa.c uxa_close_screen 385-392:
+         * DestroyPixmap drops UXA's reference of the front BO). Here it is
+         * the screen's own record: fbDestroyPixmap frees its privates and
+         * never the record (xddx_pixmap_untrack). */
+        pScreen->devPrivate = &pScreen->pixmap;
+    }
     pScreen->pixmap.devKind = width * bpp / 8;
     pScreen->pixmap.devPrivate.ptr = bits;
     s->visual.class = (short)scrn->defaultVisual;
@@ -1774,6 +2137,45 @@ void xddx_extensions_close(void)
     P->extensions_closing = false;
 }
 unsigned short StandardMinorOpcode(ClientPtr client) { return ((xReq *)client->requestBuffer)->data; }
+/* hw/xfree86/loader/loadext.c 1.7.7 NewExtensionModule and LoadExtension
+ * (47-94): a module's ExtensionModule is copied into the server's list
+ * and its setupFunc runs at once; mi/miinitext.c InitExtensions 560-567
+ * calls each listed initFunc whose disable flag is clear, once per server
+ * generation, after InitOutput has initialised the screens (dix/main.c
+ * 204-208; xddx_init_extensions, server.c after ScreenInit). The list
+ * lives as long as the loaded modules, beyond any generation, so it is
+ * static storage, not the generation's allocator (whose blocks a
+ * generation end frees); a full list is NewExtensionModule's failed
+ * xrealloc, after which LoadExtension returns without the entry. The
+ * built-in modules that call it: dri (drimodule.c driSetup). */
+#define XDDX_EXTENSION_MODULES 8
+static ExtensionModule extension_modules[XDDX_EXTENSION_MODULES + 1];
+static unsigned extension_module_count;
+void LoadExtension(ExtensionModule *e, Bool builtin)
+{
+    (void)builtin;
+    if (!e || !e->name || extension_module_count >= XDDX_EXTENSION_MODULES) return;
+    ExtensionModule *n = &extension_modules[extension_module_count++];
+    n->name = e->name;
+    n->initFunc = e->initFunc;
+    n->disablePtr = e->disablePtr;
+    n->setupFunc = e->setupFunc;
+    n->initDependencies = e->initDependencies;
+    if (e->setupFunc) e->setupFunc();
+}
+void xddx_init_extensions(void)
+{
+    for (unsigned i = 0; i < extension_module_count; i++) {
+        ExtensionModule *ext = &extension_modules[i];
+        if (ext->initFunc && (!ext->disablePtr || !*ext->disablePtr)) ext->initFunc();
+        /* The native frontend dispatches what an audited provider enables
+         * (xddx_extension_enable): the listed modules are the server's
+         * built-in ones, whose protocol units are compiled whole (dri:
+         * xf86dri.c, dri_ext.c). An initFunc that registered nothing (DRI
+         * without a DRI screen in this generation) enables nothing. */
+        if (CheckExtension(ext->name)) xddx_extension_enable(ext->name);
+    }
+}
 Bool xddx_extension_enable(const char *name)
 {
     if (!P || !name || xddx_extensions_busy()) return FALSE;
@@ -1803,7 +2205,7 @@ int xddx_extension_dispatch(ClientPtr client, const void *request, unsigned byte
     if (written) *written = 0;
     if (!P || P->fault || !written || !request || (!reply && capacity) || capacity > 65536 ||
         !xddx_client_active || !xddx_client_active(client)) return BadAccess;
-    if (xddx_extensions_busy()) return BadAccess;
+    if (xddx_extensions_busy() || (xddx_resources_busy && xddx_resources_busy())) return BadAccess;
     if (bytes < sizeof(xReq) || bytes > 65536 || (bytes & 3)) return BadLength;
     xReq header; memcpy(&header, request, sizeof(header));
     unsigned length = header.length;
@@ -1812,8 +2214,12 @@ int xddx_extension_dispatch(ClientPtr client, const void *request, unsigned byte
     struct extension *e = P->extensions;
     while (e && e->entry.base != header.reqType) e = e->next;
     if (!e || !e->dispatchable) return BadRequest;
+    /* fx-intelops round 6: a request runs between the DRI wakeup and block
+     * (dri.c xddx_request_begin); a DRM lock a client keeps past the bounded
+     * wait refuses it. */
+    if (xddx_request_begin(P)) return BadAccess;
     void *copy = xalloc(bytes);
-    if (!copy) return BadAlloc;
+    if (!copy) { xddx_request_end(P); return BadAlloc; }
     memcpy(copy, request, bytes);
     pointer saved_buffer = client->requestBuffer;
     unsigned saved_length = client->req_len;
@@ -1828,6 +2234,7 @@ int xddx_extension_dispatch(ClientPtr client, const void *request, unsigned byte
     P->extension_dispatch = NULL;
     P->alloc_owner = saved_owner;
     xfree(copy);
+    xddx_request_end(P);
     if (r.error) result = r.error;
     if (result == Success) *written = r.used;
     else if (r.used) memset(reply, 0, r.used); /* no partial reply on refusal */
@@ -2251,6 +2658,18 @@ int pci_device_cfg_write_u8(struct pci_device *dev, uint8_t v, pciaddr_t o)
 int xddx_no_file_open(const char *path, int flags, ...) { return -1; }
 int xddx_no_file_close(int fd) { return -1; }
 int xddx_no_file_ioctl(int fd, unsigned long request, ...) { return -1; }
+/* fx-intelops round 3: the rest of the file namespace xf86-video-intel
+ * 2.21.15 UXA names (sysfs backlight write, stat of a backlight interface,
+ * access(2) of a DRI driver path). Nothing exists to find: ENOENT, as on a
+ * system without sysfs, and a write to a descriptor open never returned is
+ * EBADF. */
+int *xddx_errno_location(void);
+long xddx_no_file_write(int fd, const void *buffer, size_t bytes)
+{ (void)fd; (void)buffer; (void)bytes; *xddx_errno_location() = 9; return -1; }
+int xddx_no_file_stat(const char *path, void *buffer)
+{ (void)path; (void)buffer; *xddx_errno_location() = 2; return -1; }
+int xddx_no_file_access(const char *path, int mode)
+{ (void)path; (void)mode; *xddx_errno_location() = 2; return -1; }
 
 /* The device section of the configuration being probed (fx-ddxmga: it carries
  * the measured videoRam); one native head serves every instance. */
@@ -2325,7 +2744,7 @@ pointer LoadSubModule(pointer mod, const char *name, const char **paths, const c
     pointer options, const XF86ModReqInfo *req, int *major, int *minor)
 {
     if (!xf86NameCmp(name, "exa") && (!req || req->majorversion == 2)) return (pointer)1;
-    if (!xf86NameCmp(name, "dri") && xddx_drm_available()) return (pointer)1;
+    if (!xf86NameCmp(name, "dri")) return xddx_dri_module_load(major, minor);
     if (major) *major = 1; if (minor) *minor = 0; return NULL;
 }
 void LoaderErrorMsg(const char *name, const char *sub, int major, int minor) {}

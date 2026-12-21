@@ -44,6 +44,10 @@ pointer xddx_resource_reserve(XID, RESTYPE);
 Bool xddx_resource_commit(pointer ticket, pointer value);
 Bool xddx_resource_cancel(pointer ticket);
 pointer LookupIDByType(XID, RESTYPE);
+/* dix/resource.c 1.7.7 697-724 (fx-intelops round 5: hw/xfree86/dri/dri.c
+ * DRIDestroyDrawable). */
+typedef Bool (*FindComplexResType)(pointer, XID, pointer);
+pointer LookupClientResourceComplex(ClientPtr, RESTYPE, FindComplexResType, pointer);
 void FreeResourceByType(XID, RESTYPE, Bool);
 void FreeResource(XID, RESTYPE);
 void FreeClientResources(ClientPtr);

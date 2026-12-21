@@ -8,7 +8,9 @@ double __ieee754_sqrt(double);
 float __ieee754_sqrtf(float);
 double __ieee754_exp(double);
 double __ieee754_atan2(double, double);
+double __ieee754_hypot(double, double); /* fx-intelops round 3: mi/miwideline.c */
 double sqrt(double x) { return __ieee754_sqrt(x); }
 float sqrtf(float x) { return __ieee754_sqrtf(x); }
 double exp(double x) { return __ieee754_exp(x); }
 double atan2(double y, double x) { return __ieee754_atan2(y, x); }
+double hypot(double x, double y) { return __ieee754_hypot(x, y); }

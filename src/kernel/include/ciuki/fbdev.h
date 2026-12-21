@@ -79,7 +79,7 @@ CKM_EXPORT const struct fb_device *fbdev_get(void);
 /* f1-23 transaction: submissions stop and both presenter/console mappings
  * are revoked before firmware. commit remaps validated, claimed geometry;
  * failure leaves the device unavailable until a confirmed restore commits. */
-int fbdev_change_begin(void);
+CKM_EXPORT int fbdev_change_begin(void);
 /* fx-revokebusy: a mode change is waiting for the DRM client transactions in
  * flight or admitting (fbdev_change_begin, from after its wait for a 3D job
  * in flight to its return): its accelerator stop closes the 3D owner's
@@ -118,7 +118,7 @@ int fbdev_change_recover_begin(void);
  * On success the framebuffer is revoked and the change remains admitted. */
 const char *fbdev_display_reset_access(void);
 int fbdev_change_reset_begin(void);
-int fbdev_change_commit(const struct fb_device *next);
+CKM_EXPORT int fbdev_change_commit(const struct fb_device *next);
 /* Reserve and clear a stopped scanout span before programming its next mode.
  * Temporary kernel alias only; no presentation authority is published.
  * expand=false preserves a provider preflight's generation: any extra span
@@ -132,7 +132,11 @@ CKM_EXPORT int fbdev_kms_begin(void);
 CKM_EXPORT int fbdev_kms_publish(const struct fb_device *);
 CKM_EXPORT int fbdev_kms_withdraw(void);
 CKM_EXPORT void fbdev_kms_end(bool drawable, bool firmware);
-void fbdev_change_end(void);
+/* fx-intelops round 11 (lead decision 1 of R10.8): the change transaction
+ * (begin, commit, end) is the common display-driver interface the in-kernel
+ * families use; INTEL.CKM's i810/i815 DDX owner (intelddx/owner.c) runs it
+ * for its native publication and hand-back. */
+CKM_EXPORT void fbdev_change_end(void);
 /* Private native-driver aperture transaction (family contract 21.17).
  * Inside an admitted, stopped linear mode change, replace its proven claim
  * atomically with a containing page-aligned aperture. Output is immutable;

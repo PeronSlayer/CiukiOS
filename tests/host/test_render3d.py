@@ -604,6 +604,14 @@ class RenderTests(unittest.TestCase):
             # fx-r300: the staged Linux radeon KMS module (radeon_kms/) includes the pinned Linux units
             # through its recipe's paths; test_radeon_kms.py's kernel tier compiles it so.
             if rel.startswith('src/kernel/drivers/video/radeon_kms/'): continue
+            # fx-intelops round 6: the Linux v6.1.100 i810 DRM module (i810/i810_drm/: module.c with
+            # core.c in its translation unit) builds only with its recipe's flags and include paths
+            # (i810_drm/build.py, staged into INTEL.CKM by scripts/build_kernel.py); test_i810_drm.py
+            # kernel_objects compiles it so with the kernel CFLAGS.
+            if rel.startswith('src/kernel/drivers/video/i810/i810_drm/'): continue
+            # fx-intelops round 3: fbComposite's pixman half and the pixman glue build only with
+            # pixman's headers (xddx/build.py server_library_units); test_xddx_pixman.py and test_intel_uxa.py compile them so.
+            if rel in ('src/kernel/drivers/video/xddx/render_pixman.c','src/kernel/drivers/video/xddx/pixman_glue.c'): continue
             obj=OUT/(rel.removeprefix('src/kernel/').replace('/','_')+'.o')
             extra=[]
             if rel.startswith('src/kernel/drivers/video/xddx/'):
@@ -611,6 +619,11 @@ class RenderTests(unittest.TestCase):
                 # with the same stack bound as the production recipe.
                 recipe=runpy.run_path(str(VIDEO/'xddx/build.py'))
                 extra=[*recipe['server_flags'](env['KERNEL_FRAME_LIMIT']),*recipe['server_includes']()]
+            if rel == 'src/kernel/drivers/video/intelddx/uxa_port.c':
+                # The native UXA adapter shares the original DDX's private
+                # header view, just as the canonical INTEL.CKM recipe does.
+                recipe=runpy.run_path(str(VIDEO/'intelddx/uxa_build.py'))
+                extra=recipe['unit_arguments'](ROOT/rel,env['KERNEL_FRAME_LIMIT'],OUT/'uxa-pixman')
             subprocess.run(['clang',*env['CFLAGS'],'-I',str(ROOT/'src/kernel/include'),
                             *extra,'-c',str(ROOT/rel),'-o',str(obj)],check=True)
             objects.append(obj)

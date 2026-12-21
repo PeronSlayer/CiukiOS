@@ -77,6 +77,28 @@ typedef void (*CompositeProcPtr)(CARD8 op, PicturePtr pSrc, PicturePtr pMask, Pi
                                  INT16 ySrc, INT16 xMask, INT16 yMask, INT16 xDst, INT16 yDst, CARD16 width,
                                  CARD16 height);
 typedef void (*XddxRenderSlotProcPtr)(void); /* a pinned slot this server leaves NULL */
+/* picturestr.h 1.7.7 250-334 (fx-intelops round 3): the Render screen
+ * functions a DDX's acceleration installs (xf86-video-intel 2.21.15
+ * uxa.c uxa_driver_init), typed as upstream; renderproto's trapezoid. */
+typedef struct { xPointFixed p1, p2; } xLineFixed;
+typedef struct { xFixed top, bottom; xLineFixed left, right; } xTrapezoid;
+typedef struct { unsigned int type; unsigned int class; CARD32 color; } PictSolidFill, *PictSolidFillPtr;
+typedef void (*GlyphsProcPtr)(CARD8 op, PicturePtr pSrc, PicturePtr pDst, PictFormatPtr maskFormat, INT16 xSrc,
+                              INT16 ySrc, int nlists, GlyphListPtr lists, GlyphPtr *glyphs);
+typedef void (*CompositeRectsProcPtr)(CARD8 op, PicturePtr pDst, xRenderColor *color, int nRect, xRectangle *rects);
+typedef void (*RasterizeTrapezoidProcPtr)(PicturePtr pMask, xTrapezoid *trap, int x_off, int y_off);
+typedef void (*TrapezoidsProcPtr)(CARD8 op, PicturePtr pSrc, PicturePtr pDst, PictFormatPtr maskFormat, INT16 xSrc,
+                                  INT16 ySrc, int ntrap, xTrapezoid *traps);
+typedef void (*TrianglesProcPtr)(CARD8 op, PicturePtr pSrc, PicturePtr pDst, PictFormatPtr maskFormat, INT16 xSrc,
+                                 INT16 ySrc, int ntri, xTriangle *tris);
+typedef void (*TriStripProcPtr)(CARD8 op, PicturePtr pSrc, PicturePtr pDst, PictFormatPtr maskFormat, INT16 xSrc,
+                                INT16 ySrc, int npoint, xPointFixed *points);
+typedef void (*TriFanProcPtr)(CARD8 op, PicturePtr pSrc, PicturePtr pDst, PictFormatPtr maskFormat, INT16 xSrc,
+                              INT16 ySrc, int npoint, xPointFixed *points);
+typedef void (*AddTrapsProcPtr)(PicturePtr pPicture, INT16 xOff, INT16 yOff, int ntrap, xTrap *traps);
+typedef void (*AddTrianglesProcPtr)(PicturePtr pPicture, INT16 xOff, INT16 yOff, int ntri, xTriangle *tris);
+typedef Bool (*RealizeGlyphProcPtr)(ScreenPtr pScreen, GlyphPtr glyph);
+typedef void (*UnrealizeGlyphProcPtr)(ScreenPtr pScreen, GlyphPtr glyph);
 typedef struct _PictureScreen {
     PictFormatPtr formats;
     PictFormatPtr fallback;
@@ -88,8 +110,8 @@ typedef struct _PictureScreen {
     ChangePictureProcPtr ChangePicture;
     ValidatePictureProcPtr ValidatePicture;
     CompositeProcPtr Composite;
-    XddxRenderSlotProcPtr Glyphs;          /* GlyphsProcPtr */
-    XddxRenderSlotProcPtr CompositeRects;  /* CompositeRectsProcPtr */
+    GlyphsProcPtr Glyphs;
+    CompositeRectsProcPtr CompositeRects;
     XddxRenderSlotProcPtr DestroyWindow;   /* DestroyWindowProcPtr */
     CloseScreenProcPtr CloseScreen;
     XddxRenderSlotProcPtr StoreColors;     /* StoreColorsProcPtr */
@@ -104,15 +126,15 @@ typedef struct _PictureScreen {
     ChangePictureTransformProcPtr ChangePictureTransform;
     ChangePictureFilterProcPtr ChangePictureFilter;
     DestroyPictureFilterProcPtr DestroyPictureFilter;
-    XddxRenderSlotProcPtr Trapezoids;
-    XddxRenderSlotProcPtr Triangles;
-    XddxRenderSlotProcPtr TriStrip;
-    XddxRenderSlotProcPtr TriFan;
-    XddxRenderSlotProcPtr RasterizeTrapezoid;
-    XddxRenderSlotProcPtr AddTriangles;
-    XddxRenderSlotProcPtr AddTraps;
-    XddxRenderSlotProcPtr RealizeGlyph;
-    XddxRenderSlotProcPtr UnrealizeGlyph;
+    TrapezoidsProcPtr Trapezoids;
+    TrianglesProcPtr Triangles;
+    TriStripProcPtr TriStrip;
+    TriFanProcPtr TriFan;
+    RasterizeTrapezoidProcPtr RasterizeTrapezoid;
+    AddTrianglesProcPtr AddTriangles;
+    AddTrapsProcPtr AddTraps;
+    RealizeGlyphProcPtr RealizeGlyph;
+    UnrealizeGlyphProcPtr UnrealizeGlyph;
 } PictureScreenRec, *PictureScreenPtr;
 /* picturestr.h 156-157: the screen's Render private. NULL while the port
  * has not opted in (render.c xddx_picture_screen). */
@@ -143,4 +165,9 @@ Bool miComputeCompositeRegion(RegionPtr, PicturePtr pSrc, PicturePtr pMask, Pict
                               INT16 ySrc, INT16 xMask, INT16 yMask, INT16 xDst, INT16 yDst, CARD16 width,
                               CARD16 height);
 Bool fbPictureInit(ScreenPtr, PictFormatPtr formats, int nformats);
+/* fb/fbpict.c fbComposite and fb/fbtrap.c fbAddTraps (render.c), the fb
+ * Render entry points a DDX's acceleration calls directly (UXA). */
+void fbComposite(CARD8 op, PicturePtr pSrc, PicturePtr pMask, PicturePtr pDst, INT16 xSrc, INT16 ySrc,
+                 INT16 xMask, INT16 yMask, INT16 xDst, INT16 yDst, CARD16 width, CARD16 height);
+void fbAddTraps(PicturePtr pPicture, INT16 x_off, INT16 y_off, int ntrap, xTrap *traps);
 #endif

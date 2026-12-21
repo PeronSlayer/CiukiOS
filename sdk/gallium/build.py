@@ -738,6 +738,108 @@ def link_module(folder, sanitize=False):
     return module
 
 
+# ---- the host profile's i686 twin (fx-intelops round 5) --------------------
+# Lead decision 1 of fx-intelops round 4 (directive round 5): gen3 OpenGL on
+# the i915 owner's X server is proved by one 32-bit host process, as the gen2
+# case is (tests/host/test_intel_uxa.py test_mesa_wgl_on_uxa): the X server,
+# pixman, UXA and the kernel half keep the kernel's ILP32 layouts, and the
+# Gallium module joins them as a 32-bit host shared object that opengl32's
+# module selection loads in place of ciukigl-i915.dll (the test's
+# gl_test_module_load hook, sdk/win32/opengl32/module.c). 'host-i686' is the
+# host profile's configuration (manifest.json host_profile: the oracle's
+# units, meson flags and defines, the host C library, the sanitizer tier)
+# compiled -m32 for the i686 baseline's instruction set (x87, no MMX/SSE, as
+# the classic Mesa i686 host tier: tests/host/test_mesa_i915_wgl_kernel.py
+# I686), carrying one family's module as the i686 profiles do (profiles.py
+# FAMILY_LIBRARIES, lead decision D1). Only the answers that are x86-64
+# facts, or that the CiukiOS module answers otherwise for a reason that
+# changes the code path, take the i686 profiles' value (profiles.PROBES).
+HOST_I686_FLAGS = ['-m32', '-march=pentiumpro', '-mno-sse', '-mno-sse2', '-mno-mmx', '-mfpmath=387']
+HOST_I686_DROPPED = {
+    '-DHAVE_CET_H': 'x86-64 CET header; i686 has none (PROBES)',
+    '-DHAVE_UINT128': 'i686 has no __int128 (PROBES)',
+    '-DUSE_SSE41': 'no SSE4.1 on the baseline; libmesa_sse41 is omitted (profiles.OMITTED_LIBRARIES)',
+    '-DUSE_X86_64_ASM': 'x86-64 assembly (glapi_x86-64.S, xform4.S); the C dispatch of glapitemp.h, as the i686 '
+                        'profiles',
+    '-DMESA_EXECMEM': 'lead decision D6 (W^X), as the i686 profiles: translate_create returns translate_generic, the '
+                      'vertex path the CiukiOS module runs',
+}
+
+
+def _host_i686(cmd, family=None):
+    """A host-profile command for the i686 twin: the i686 flags after the
+    compiler, the dropped defines removed, and (glue) the family's module
+    define (families.c lists softpipe and that family)."""
+    out = [cmd[0], *HOST_I686_FLAGS, *[a for a in cmd[1:] if a not in HOST_I686_DROPPED]]
+    if family:
+        out.insert(1 + len(HOST_I686_FLAGS), profiles.family_define(family))
+    return out
+
+
+def host_i686_commands(folder, family='i915', sanitize=True, m=None):
+    """[(library, object, argv, source)] of the i686 twin's module for one
+    family: the host profile's units without the x86-64 assembly units,
+    the SSE4.1 library and the other families' libraries; the glue without
+    the other families' units."""
+    m = m or manifest()
+    folder = Path(folder).resolve()
+    omitted = profiles.OMITTED_LIBRARIES | profiles.family_omitted_libraries(family)
+    out = []
+    for lib, obj, cmd, path in unit_commands(folder, 'host', sanitize, m):
+        if lib in omitted or str(path).endswith('.S'):
+            continue
+        out.append((lib, obj, _host_i686(cmd), path))
+    glue_omitted = profiles.family_omitted_glue(family)
+    for source in GLUE:
+        if source in glue_omitted:
+            continue
+        obj, cmd = glue_command(folder, source, sanitize, m)
+        out.append(('glue', obj, _host_i686(cmd, family), HERE / source))
+    return out
+
+
+def build_host_i686(folder, family='i915', sanitize=True, jobs=2):
+    """Generate, compile, archive and link the i686 twin's module of one
+    family (a 32-bit host shared object exporting only the cm_* boundary).
+    Returns the module path."""
+    folder = Path(folder).resolve()
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / '.build.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        m = manifest()
+        generate(folder, m)
+        libdrm_config(folder)
+        all_jobs = host_i686_commands(folder, family, sanitize, m)
+        with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+            rebuilt = sum(pool.map(_compile, all_jobs))
+        by_lib = {}
+        for lib, obj, _, _ in all_jobs:
+            by_lib.setdefault(lib, []).append(obj)
+        libdir = folder / 'lib'
+        for lib, objs in by_lib.items():
+            target = libdir / (('libciuki-gallium-glue' if lib == 'glue' else lib) + '.a')
+            if rebuilt or not target.exists():
+                _archive(target, objs)
+        print(f'Gallium module (host-i686, {family}): {len(all_jobs)} units ({rebuilt} compiled) -> {libdir}',
+              flush=True)
+        libraries = [libdir / (lib + '.a') for lib in LANE_LINK + LINK_ORDER if lib in by_lib]
+        exports = folder / 'exports.map'
+        exports.write_text('{\n  global:\n    cm_*;\n  local:\n    cm_drivers;\n    cm_device_staging;\n    *;\n};\n')
+        module = folder / 'libciuki-gallium.so'
+        staging = folder / 'libciuki-gallium.so.new'
+        # -Bsymbolic: the module's references to its own boundary names bind
+        # inside it, as a PE DLL's do; the test process also links the
+        # classic module, which defines the same cm_* names.
+        cmd = ['clang++', '-m32', '-shared', '-o', str(staging), '-Wl,--version-script=' + str(exports),
+               '-Wl,-Bsymbolic', '-Wl,--gc-sections', '-Wl,--whole-archive', str(libdir / 'libciuki-gallium-glue.a'),
+               '-Wl,--no-whole-archive', '-Wl,--start-group', *map(str, libraries), '-Wl,--end-group',
+               '-lm', '-pthread', '-ldl']
+        cmd += ['-fsanitize=address,undefined'] if sanitize else ['-Wl,--no-undefined']
+        subprocess.run(cmd, check=True)
+        os.replace(staging, module)
+        return module
+
+
 # ---- CiukiOS i686 profiles (fx-gpuplat round 4; profiles.py) ---------------
 
 def profile_glue_command(folder, source, profile, m=None, family='softpipe'):
@@ -836,12 +938,14 @@ if __name__ == '__main__':
     ap.add_argument('--sanitize', action='store_true')
     ap.add_argument('--jobs', type=int, default=4)
     ap.add_argument('--generate-only', action='store_true')
-    ap.add_argument('--profile', choices=profiles.PROFILES, default='host')
+    ap.add_argument('--profile', choices=(*profiles.PROFILES, 'host-i686'), default='host')
     ap.add_argument('--family', choices=profiles.MODULE_FAMILIES, default='softpipe',
                     help='the module of an i686 profile (lead decision D1)')
     args = ap.parse_args()
     if args.generate_only:
         print(generate(args.out))
+    elif args.profile == 'host-i686':
+        print(build_host_i686(args.out, args.family, args.sanitize, args.jobs))
     elif args.profile != 'host':
         print(build_profile(args.out, args.profile, args.jobs, args.family))
     else:

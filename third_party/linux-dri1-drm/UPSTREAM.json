@@ -8,5 +8,23 @@
   ],
   "fetched": "2026-11-14",
   "note": "DRI1 sources from stable v6.1.100; via is consolidated in via_dri1.c since 6.0.",
-  "fx-viadrm": "2026-11-25: include/drm/drm_pciids.h fetched from git.kernel.org stable v6.1.100 (plain/include/drm/drm_pciids.h?h=v6.1.100) for viadrv_PCI_IDS; byte-identical to tdfx/drm_pciids.h (SHA-256 cb85b74a...86e733). via_dri1.c is now also compiled whole in its Linux branch (src/kernel/drivers/video/unichrome/via_drm); every change is listed in via/PATCHES.md."
+  "fx-viadrm": "2026-11-25: include/drm/drm_pciids.h fetched from git.kernel.org stable v6.1.100 (plain/include/drm/drm_pciids.h?h=v6.1.100) for viadrv_PCI_IDS; byte-identical to tdfx/drm_pciids.h (SHA-256 cb85b74a...86e733). via_dri1.c is now also compiled whole in its Linux branch (src/kernel/drivers/video/unichrome/via_drm); every change is listed in via/PATCHES.md.",
+  "i810": {
+    "linux": "stable v6.1.100 (last shipped in v6.2.16 with identical bytes; removed in v6.3 by cab18866feade5ffa0cadc5e632528b2050e8e28)",
+    "paths": [
+      "drivers/gpu/drm/i810/i810_dma.c",
+      "drivers/gpu/drm/i810/i810_drv.c",
+      "drivers/gpu/drm/i810/i810_drv.h",
+      "include/uapi/drm/i810_drm.h"
+    ],
+    "sha256_original": {
+      "i810_dma.c": "e66daad89a05fc8d3ad9b3c5da7ae7c180dd302b2d617a54ebb595141a94d0ce",
+      "i810_drv.c": "1aba4932858243125e6e49304832d472027a7605fbeb6ed2ae6472d5d476271d",
+      "i810_drv.h": "dc444d39670488aeea11e280b2edfdcbb2c6bd43e8b0e4745ab33048da73aa83",
+      "i810_drm.h": "3b46b5c9e943420bcdf2683d65f6feec81555bc89a1a710d1bf6dc527edab3c2"
+    },
+    "changes": "i810/PATCHES.md",
+    "fx-intelops": "2026-12-19: whole module in src/kernel/drivers/video/i810/i810_drm (docs/design/i810-drm-complete.md)"
+  },
+  "intelops_round8": "Native offscreen i810 allocation/target scopes, full-capacity chunked texture staging, checked CPU publication and private GLX file transport; original Linux GPU modules unchanged. All deviations listed in i810/PATCHES.md Round 8."
 }

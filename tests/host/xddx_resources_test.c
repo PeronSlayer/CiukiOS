@@ -28,7 +28,7 @@ static void release(void *ctx, void *p, unsigned long bytes)
 static const struct xddx_services services = {.alloc = allocate, .free = release};
 static int destroy(pointer value, XID id)
 {
-    assert(!LookupIDByType(id, type_a)); /* already unlinked */
+    assert(!value || LookupIDByType(id, type_a) != value); /* unlinked, or refused registration */
     events[count++] = (unsigned)(uintptr_t)value;
     deleted++;
     if (nested) {
@@ -142,13 +142,15 @@ static void legacy(void)
     assert(xddx_legacy_window_init(&d));
     a.firstChild = &b; b.parent = &a; b.nextSib = &d; d.parent = &a;
     visits = 0; suppress = NULL;
-    assert(TraverseTree(&a, visit, (pointer)9) == WT_WALKCHILDREN && visits == 3);
+    /* xorg-server 1.7.7 dix/window.c TraverseTree (224-248): a complete
+     * walk returns WT_NOMATCH, only the visitor's WT_STOPWALKING stops it. */
+    assert(TraverseTree(&a, visit, (pointer)9) == WT_NOMATCH && visits == 3);
     visits = 0; suppress = &a; action = WT_DONTWALKCHILDREN;
-    assert(TraverseTree(&a, visit, (pointer)9) == WT_WALKCHILDREN && visits == 1);
+    assert(TraverseTree(&a, visit, (pointer)9) == WT_NOMATCH && visits == 1);
     visits = 0; suppress = &b; action = WT_STOPWALKING;
     assert(TraverseTree(&a, visit, (pointer)9) == WT_STOPWALKING && visits == 2);
     suppress = NULL; b.parent = NULL; b.nextSib = NULL;
-    assert(TraverseTree(&a, visit, (pointer)9) == WT_WALKCHILDREN); /* malformed parent terminates */
+    assert(TraverseTree(&a, visit, (pointer)9) == WT_NOMATCH); /* malformed parent terminates */
     a.firstChild = &a;
     assert(TraverseTree(&a, visit, (pointer)9) == WT_STOPWALKING); /* bounded cyclic tree */
     a.firstChild = NULL;
@@ -318,6 +320,9 @@ int main(void)
     pointer ticket=xddx_resource_reserve(id, type_a);
     assert(ticket && xddx_resources_busy() && xddx_resources_pending(1));
     assert(!xddx_resource_reserve(id, type_a) && !AddResource(id, type_a, (pointer)1));
+    /* As upstream AddResource, the refused registration consumed its value
+     * (once); the pending ticket is untouched. */
+    assert(count == 1 && events[0] == 1); count = 0;
     assert(!LookupIDByType(id, type_a));
     FreeResourceByType(id, type_a, TRUE); FreeResource(id, RT_NONE); xddx_resources_release(1);
     assert(xddx_resources_busy() && !count);
@@ -342,12 +347,14 @@ int main(void)
     port.alloc_owner=0;
     assert(AddResource(id, type_a, (pointer)1) && AddResource(id, type_b, (pointer)2));
     assert(!AddResource(id, type_a, (pointer)3));
+    assert(count == 1 && events[0] == 3); count = 0;
     assert(LookupIDByType(id, type_a) == (pointer)1 && LookupIDByType(id, type_b) == (pointer)2);
     assert(!LookupIDByType(id, type_a | RC_DRAWABLE));
     assert(!AddResource(id | ((XID)1 << 29), type_a, NULL));
     if (sizeof(XID) > 4) assert(!AddResource(id | ((XID)0x10000 << 16), type_a, NULL));
     assert(!AddResource(0, type_a, NULL) && !AddResource(SERVER_BIT, type_a, NULL));
     assert(!AddResource(id, 63, NULL) && !AddResource(id, type_a | ((RESTYPE)1 << 31), NULL));
+    count=0; /* malformed registrations consumed their supplied values too */
     xddx_current = &other;
     assert(!LookupIDByType(id, type_a));
     xddx_current = &port;

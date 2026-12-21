@@ -155,3 +155,34 @@ retained-mapping list. Legacy void callers remain supported.
     pixel oracle checks rotated interior/outside pixels through a dedicated
     bounded Celsius quad model, as well as NV04's complete pixman fallback.
     Production server composition and all pristine donor hashes are unchanged.
+
+17. `ciuki/native_drmmode.c` (fx-intelops round 4, EDID ownership audit):
+    `drmmode_output_get_modes` hands `xf86InterpretEDID` the data of the
+    libdrm EDID property blob it keeps, and frees that blob itself
+    (`drmModeFreePropertyBlob` before each re-probe and in
+    `drmmode_output_destroy`). The shared `xf86OutputSetEDID`
+    (`xddx/crtc.c`, "balanced raw EDID cleanup") frees the `rawData` of the
+    record it replaces or drops, so both freed one block: on the second
+    probe of a connector with an EDID and in `xf86OutputDestroy` after the
+    destroy hook. The wrapper defines `xf86InterpretEDID` as
+    `xddx_interpret_edid_blob` (`xddx/edid.c`) around the include: the
+    pristine parser receives an owned copy of the whole blob (libdrm
+    allocates blob data as one X heap block of the property length), the
+    driver's blob stays the driver's. The macro is undefined after the
+    include; no line of the original unit changes. The ATI port's generated
+    `drmmode_display.c` and the Intel UXA `config.h` make the same
+    substitution.
+18. `ciuki/native_driver.c` (fx-intelops round 5, N-DRIMASTER):
+    `NVOpenDRMMaster` calls `DRIOpenDRMMaster` and `DRIMasterFD`. The
+    shared server now compiles xorg-server 1.7.7 `hw/xfree86/dri/dri.c`
+    whole, whose `DRIOpenDRMMaster` also creates the DRI1 lock SAREA
+    (`drmAddMap(..., DRM_SHM, DRM_CONTAINS_LOCK, ...)`, dri.c 247-260).
+    Linux 6.1 serves `DRM_IOCTL_ADD_MAP` only with `CONFIG_DRM_LEGACY` and a
+    `DRIVER_LEGACY` or `DRIVER_KMS_LEGACY_CONTEXT` driver (drm_ioctl.c
+    `DRM_LEGACY_IOCTL_DEF`; nouveau_drm.c sets the latter only under
+    `CONFIG_NOUVEAU_LEGACY_CTX_SUPPORT`); the linuxdrm layer builds neither
+    (`linuxdrm/device.c`). The wrapper defines the two names as the
+    server's KMS master open (`xddx_kms_open_master`, `xddx_kms_master_fd`,
+    `xddx/drm.c`: drmOpen by name and bus id, then `drmSetMaster`, the
+    master this DDX had before round 5) around the include; the macros are
+    undefined after it and no line of the original unit changes.

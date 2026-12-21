@@ -47,6 +47,10 @@ static const xf86CrtcFuncsRec crtc_funcs={.lock=lock,.unlock=unlock,.mode_fixup=
     .dpms=crtc_dpms,.destroy=destroyed_crtc};
 static const xf86OutputFuncsRec output_funcs={.mode_fixup=output_fix,.prepare=output_prepare,
     .mode_set=output_mode,.commit=output_commit,.dpms=output_dpms,.destroy=destroyed_output};
+/* fx-intelops round 6: the screen's CRTC notify chain (the hook DRI1's
+ * dri_crtc_notify wraps, xf86_wrap_crtc_notify). */
+static unsigned notifications;
+static void notified(ScreenPtr s) { assert(s==scrn.pScreen); notifications++; }
 static void ordered(const char *wanted)
 { assert(count==strlen(wanted) && !memcmp(events,wanted,count)); count=0; }
 static DisplayModeRec mode={.name="640x480",.Clock=25175,.HDisplay=640,.HSyncStart=656,.HSyncEnd=752,
@@ -269,6 +273,17 @@ int main(void)
     }
     expected_dpms=DPMSModeOff;fault_at='d';xf86DPMSSet(&scrn,expected_dpms,0);ordered("d");
     port.fault=NULL;fault_at=0;
+    /* fx-intelops round 6: a CRTC no output uses is a disabled modeset;
+     * xf86DisableUnusedFunctions turns the unused output and CRTC off and
+     * ends with xf86_crtc_notify (xf86Crtc.c 1.7.7 2817-2846). A latched
+     * fault runs nothing, the notify included. */
+    c->xf86_crtc_notify=notified;output->crtc=NULL;
+    assert(xf86CrtcSetMode(crtc,&mode,RR_Rotate_0,5,7));ordered("dD");
+    assert(notifications==1 && !crtc->enabled && !crtc->active && !crtc->mode.Clock);
+    port.fault="held";xf86DisableUnusedFunctions(&scrn);port.fault=NULL;
+    assert(notifications==1 && !count);
+    xf86DisableUnusedFunctions(&scrn);ordered("dD");assert(notifications==2);
+    c->xf86_crtc_notify=NULL;output->crtc=crtc;
     xf86CrtcDestroy(crtc);ordered("X");assert(!output->crtc && c->num_crtc==0);
     xf86OutputDestroy(output);ordered("x");assert(c->num_output==0 && c->compat_output==-1);
     for(int i=0;i<32;i++)assert(xf86CrtcCreate(&scrn,&crtc_funcs));

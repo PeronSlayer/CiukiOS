@@ -180,7 +180,7 @@ def generate(out):
                      'ec-events', 'ec-timeout', 'route', 'enable-timeout', 'rollback',
                      'init-failure', 'pts-failure', 'storm', 'thermal-change', 'global-lock',
                      'gpe-loop', 'shared-power', 'critical-battery', 'lid-open', 'battery-limit', 'eisa-button', 'cid-button', 'already-enabled',
-                     'provider-busy', 't23-legacy', 'video', 'video-index', 'video-none', 'tzp-poll', 'tzp-zero', 'tzp-ec', 'sleep-button', 's1', 's1-timeout', 's1-pts-failure', 's3', 's3-timeout', 's3-vector-failure', 's4', 's4-timeout', 's4-no-bios', 's4-legacy', 's4-enable-timeout',
+                     'provider-busy', 't23-legacy', 'video', 'video-index', 'video-none', 'nodes', 'tzp-poll', 'tzp-zero', 'tzp-ec', 'sleep-button', 's1', 's1-timeout', 's1-pts-failure', 's3', 's3-timeout', 's3-vector-failure', 's4', 's4-timeout', 's4-no-bios', 's4-legacy', 's4-enable-timeout',
                      'partial-load', 'apm-rule',
                      'isa-srs', 'isa-disabled', 'isa-readback', 'isa-shape', 'isa-timeout', 'isa-ports', 'isa-conflict',
                      'isa-check', 'isa-bus', 'isa-remove', 'isa-eject', 'isa-eject-veto', 'isa-eject-native', 'isa-eject-addressed', 'isa-eject-readback', 'isa-eject-dock', 'isa-arrival',
@@ -268,7 +268,32 @@ def generate(out):
             out_body = name('_ADR', integer(0x110)) + name('_BCL', package([integer(v) for v in bcl]))
             if case != 'video-none': out_body += pkg(b'\x14', b'_BCM\x01' + bcm) + bqc
             out_body += method('HKUP', b'\x86' + lcd_path + b'\x0a\x86') + method('HKDN', b'\x86' + lcd_path + b'\x0a\x87')
-            sb += device('VID_', name('_ADR', integer(0x00020000)) + pkg(b'\x14', b'_DOS\x01\x70\x68\\DOSV') + device('LCD0', out_body))
+            # fx-intelops final round: SWIT raises the adapter's output-switch
+            # notification 0x80 (ACPI B.6), which reaches the display
+            # modules' ACPI notifier chain (Linux acpi_video_bus_notify).
+            vid_path = b'\\\x2e_SB_VID_'
+            sb += device('VID_', name('_ADR', integer(0x00020000)) + pkg(b'\x14', b'_DOS\x01\x70\x68\\DOSV') +
+                         method('SWIT', b'\x86' + vid_path + b'\x0a\x80') + device('LCD0', out_body))
+        if case == 'nodes':
+            # fx-intelops round 2: the device nodes of ciuki/acpi_nodes.h. A
+            # PCI root (PNP0A03, _BBN 0) with the IGD at 00:02.0 (_ADR
+            # 20000h, _DOS, a _DSM that stores Arg2 in \DSMF and answers a
+            # one-byte buffer), its LCD output without _BCL/_BCM (the native
+            # case: HKUP raises 0x86 on it), a second child with the same
+            # _ADR whose _STA is 0, and a WMI device (PNP0C14) with one
+            # method block in _WDG (nvidia-wmi-ec-backlight.h's GUID, object
+            # id AA, one instance) and its WMAA.
+            import uuid
+            lcd = b'\\\x2f\x04_SB_PCI0GFX0LCD0'
+            dsm = pkg(b'\x14', b'_DSM\x04' + b'\x70\x6a\\DSMF' + b'\xa4' + buffer(b'\x03'))
+            gfx = device('GFX0', name('_ADR', integer(0x00020000)) + pkg(b'\x14', b'_DOS\x01\x70\x68\\DOSV') + dsm +
+                         device('LCD0', name('_ADR', integer(0x400)) + method('HKUP', b'\x86' + lcd + b'\x0a\x86')))
+            gfx += device('GFX1', name('_ADR', integer(0x00020000)) + name('_STA', integer(0)))
+            sb += device('PCI0', name('_HID', string('PNP0A03')) + name('_BBN', integer(0)) + gfx)
+            wdg = uuid.UUID('603E9613-EF25-4338-A3D0-C46177516DB7').bytes_le + b'AA' + bytes([1, 2])
+            reply = bytearray(24); reply[8] = 1
+            sb += device('WMI0', name('_HID', string('PNP0C14')) + name('_WDG', buffer(wdg)) +
+                         pkg(b'\x14', b'WMAA\x03' + b'\xa4' + buffer(bytes(reply))))
         thermal = name('_TMP', integer(3200))
         # fx-3 follow-up 2: _TZP present (5 s), zero, absent (other cases);
         # tzp-ec: _TMP reads the EC (Return((\_SB.EC00.REG0 * 10) + 2732)) and asks for 1 s.
@@ -304,6 +329,7 @@ def generate(out):
         aml += name('\\PTSV',integer(0)) + pkg(b'\x14',b'_PTS\x01'+pts)
         if case.startswith('video'):
             aml += name('\\DOSV',integer(7)) + name('\\BRTV',integer(30)) + name('\\BIDX',integer(2))
+        if case == 'nodes': aml += name('\\DOSV',integer(7)) + name('\\DSMF',integer(0))
         if case == 'partial-load':
             # fx-e500in: a module-level CMOS bank-2 read (no lease at load).
             aml += name('FLAG',integer(0)) + b'\x5b\x80CMS2\x01' + integer(0x72) + integer(2)

@@ -411,7 +411,10 @@ class HistoricalGPU(unittest.TestCase):
             for index, source in enumerate(xddx['SHARED']):
                 obj = out / f'native-{index}.o'
                 subprocess.run(['clang', *native_flags, '-Wno-everything', '-c', str(source), '-o', str(obj)], check=True)
-                if source.name == 'drm.c' and source.parent.name == 'xddx':
+                # fx-intelops rounds 5-6: the shared server also defines libdrm 2.4.110 xf86drm.c's legacy
+                # calls (xddx/drm_legacy.c) and 1.7.7 dri.c's drmInstallSIGIOHandler/drmRemoveSIGIOHandler
+                # (xddx/dri.c), so the model takes precedence over every xddx unit's drm* definitions.
+                if source.parent.name == 'xddx':
                     # The server's libdrm personality (xddx/drm.c, fx-ddxnouveau) serves the current DDX drivers;
                     # this test's explicit DRM model (gpuhist_dri_server_test.c) stands in for the device the
                     # original dri.c opens, so the model's drm* entry points take precedence here. In the image

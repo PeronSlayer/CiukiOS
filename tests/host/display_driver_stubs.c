@@ -10,6 +10,21 @@ void __attribute__((weak)) framebuffer_write_drain(void) { }
 /* fx-nvops round A6: the firmware's video state save/restore (vm/biosvm.c)
  * a display driver's power op falls back to; no firmware here. */
 int __attribute__((weak)) biosvm_video_power_state(bool restore) { (void)restore; return -EOPNOTSUPP; }
+/* fx-intelops round 4: the kernel services the i915 owner's X server
+ * (intel2d/i915_uxa.inc: its heap, log text, sleep and PIT ticks) imports
+ * from the kernel; a fixture that runs the server defines its own
+ * (tests/host/i915_owner_test.c counts the heap). The host C library's
+ * prototypes are declared here: its headers are not included beside the
+ * kernel's. */
+void *malloc(size_t);
+void free(void *);
+int vsnprintf(char *, size_t, const char *, va_list);
+void *__attribute__((weak)) (kmalloc)(size_t size) { return malloc(size ? size : 1); }
+void __attribute__((weak)) kfree(void *p) { free(p); }
+int __attribute__((weak)) kvsnprintf(char *buf, size_t size, const char *fmt, va_list ap)
+{ return vsnprintf(buf, size, fmt, ap); }
+void __attribute__((weak)) task_sleep_ms(uint32_t ms) { (void)ms; }
+volatile uint64_t __attribute__((weak)) g_ticks;
 void *__attribute__((weak)) vmm_replace_mmio(void *p,uint32_t capacity,uint32_t phys,uint32_t bytes)
 { (void)p;(void)capacity;(void)phys;(void)bytes;return NULL; }
 const struct resource *__attribute__((weak)) registry_get(unsigned handle)

@@ -538,6 +538,10 @@ BOOL W32API w32_gl_caps_format(HDC dc,int format) {
     unsigned w,h,window;
     if(!gl_target(dc,&w,&h,&window) || !DescribePixelFormat(dc,format,sizeof(pfd),&pfd)) return 0;
     if(pfd.cStencilBits && pfd.cDepthBits!=24) return 0;
+    /* Wine's i915 path uses D24S8 for D24X8 (adapter_gl.c 4517-4521).
+     * The DRM QUERY has no stencil field; these loaders require S8 with
+     * Z24. FBO depth attachments remain the Mesa driver's decision. */
+    if(pfd.cDepthBits==24 && !pfd.cStencilBits) return 0;
     unsigned w0=w,h0=h;
     DWORD mode[4];
     caps_extent_mode(&w,&h,mode);

@@ -68,22 +68,41 @@ static inline unsigned backlight_thinkpad_level(uint8_t nvram)
 
 /* ---- service ---- */
 struct backlight_method {
-    uint32_t method;                /* CIUKI_BACKLIGHT_ACPI / _THINKPAD */
+    uint32_t method;                /* CIUKI_BACKLIGHT_ACPI / _THINKPAD / _NATIVE */
     uint32_t flags;                 /* CIUKI_BACKLIGHT_CAN_SET / _HOTKEYS */
     struct backlight_levels levels;
     /* Hands a level index to the method's worker; never blocks, never
      * calls firmware. NULL for a read-only method. */
     int (*request)(void *ctx, uint32_t index);
     void *ctx;
+    /* fx-intelops round 2: a brightness key for a method the firmware does
+     * not step itself (NATIVE): the level index backlight_hotkey chose,
+     * handed to the method's worker like a request but reported as a
+     * firmware change (`changes`). NULL: keys are not applied. */
+    int (*hotkey)(void *ctx, uint32_t index);
 };
-/* First registration wins (ACPI video precedes the ThinkPad NVRAM level);
- * -EBUSY when a method is already registered, -EINVAL for a bad record. */
+/* One method at a time, in Linux v6.1 acpi_video_get_backlight_type's
+ * order (fx-intelops round 3 lead decision, core/backlight.c prefers):
+ * ACPI video, then NATIVE (before ACPI video on Windows 8+ firmware), then
+ * the ThinkPad NVRAM level. A registration the order prefers replaces the
+ * registered method (whose hooks are then never called again); any other
+ * is -EBUSY. -EINVAL for a bad record. */
 int backlight_register(const struct backlight_method *);
 /* fx-brightset: a registered read-only method proved it can set the level
  * (ThinkPad \CMOS read-back, ciuki/thinkpad_cmos.h): CAN_SET and the
  * request hook are added and the method line is logged again with set=1.
  * 0, -ENOENT when `method` is not the registered one, -EALREADY. */
 int backlight_enable_set(uint32_t method, int (*request)(void *ctx, uint32_t index), void *ctx);
+/* fx-intelops round 2, lead decision 4a: an ACPI video-bus brightness
+ * notification (BACKLIGHT_NOTIFY_*) while no ACPI backlight output exists:
+ * Linux's acpi_video reports it as a KEY_BRIGHTNESS* input event that user
+ * space applies to the native backlight; here the registered method's
+ * hotkey hook gets the next step by index from the current one (cycle,
+ * increase, decrease, zero/off: acpi_video_get_next_level's choices over
+ * the method's ascending steps). 0, -ENOENT without such a method,
+ * -EINVAL. Any context that may not block (the ACPI worker's notify
+ * handler). */
+int backlight_hotkey(uint32_t event);
 /* A method withdrawn (ACPI ownership stopped): the record becomes NONE. */
 void backlight_unregister(uint32_t method);
 /* The method's current firmware value. `requested` true when it answers a

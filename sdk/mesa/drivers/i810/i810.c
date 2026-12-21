@@ -7,10 +7,12 @@
 #include "i810context.h"
 #define CM_I810_USER 1
 #include "wire.h"
+#include "glx_wire.h"
 #include "main/context.h"
 #include "main/framebuffer.h"
 #include "drirenderbuffer.h"
 #include "i810span.h"
+#include "utils.h"
 #include "math/m_matrix.h"
 #include "main/hash.h"
 #include <errno.h>
@@ -32,6 +34,8 @@ struct loader {
     const __DRIconfig **configs;
     unsigned slot,stamp;
     int screen_live,context_live,drawable_live;
+    int remote;
+    uint32_t remote_context, remote_draw, remote_epoch, remote_connection;
     unsigned char dma[4104];
     struct cm_cost cost;
 };
@@ -39,6 +43,32 @@ static struct loader *slots[16];
 static struct loader *by_fd(int fd) {
     for(unsigned i=0;i<16;i++) if(slots[i] && slots[i]->screen.fd==fd) return slots[i];
     return NULL;
+}
+/* Each request is copied through the authenticated DRM file. The kernel
+ * retains DRI resources; these calls never publish a process address. */
+static int remote_call(struct loader *c,unsigned op,struct cm_i810_glx_wire *reply) {
+    struct cm_i810_glx_wire w={.version=CM_I810_GLX_VERSION,.op=op,.context=c->remote_context,
+        .draw=c->remote_draw,.read=c->remote_draw,.width=c->display.width,.height=c->display.height,.format=(c->display.double_buffer?1u:0u)|(c->display.stencil_bits<<8)};
+    int e=c->display.ioctl(c->display.opaque,CM_I810_GLX_COMMAND,&w,sizeof(w));
+    if(!e && reply)*reply=w;
+    return e;
+}
+static int remote_configs(struct loader *c) {
+        unsigned n=0;while(c->configs[n])n++;
+        if(!n || n>256)return -EINVAL;
+        unsigned bytes=sizeof(struct cm_i810_glx_wire)+n*sizeof(struct cm_i810_glx_config);
+        struct cm_i810_glx_wire *w=calloc(1,bytes);if(!w)return -ENOMEM;
+        w->version=CM_I810_GLX_VERSION;w->op=CM_GLX_CONFIG;w->config_count=n;
+        struct cm_i810_glx_config *configs=(void *)(w+1);
+        for(unsigned i=0;i<n;i++) {
+            const struct gl_config *v=&c->configs[i]->modes;
+            configs[i]=(struct cm_i810_glx_config){.red=v->redBits,.green=v->greenBits,.blue=v->blueBits,.alpha=v->alphaBits,
+                .depth=v->depthBits,.stencil=v->stencilBits,.double_buffer=v->doubleBufferMode,
+                .accum_red=v->accumRedBits,.accum_green=v->accumGreenBits,.accum_blue=v->accumBlueBits,.accum_alpha=v->accumAlphaBits,
+                .rating=v->visualRating,.transparent=v->transparentPixel};
+        }
+        int e=c->display.ioctl(c->display.opaque,CM_I810_GLX_COMMAND,w,bytes);free(w);if(e)return e;
+    return 0;
 }
 static int command(void *ctx,unsigned cmd,void *data,size_t bytes) {
     struct loader *c=ctx;
@@ -55,7 +85,7 @@ static int command(void *ctx,unsigned cmd,void *data,size_t bytes) {
         vb=(unsigned)v->used;
     } else if(cmd==DRM_I810_CLEAR) {
         if(bytes!=sizeof(drmI810Clear) || !data) return -EINVAL;
-    } else if((cmd!=DRM_I810_SWAP && cmd!=DRM_I810_GETAGE && cmd!=DRM_I810_FLUSH) || bytes) return -EINVAL;
+    } else if((cmd!=DRM_I810_SWAP && cmd!=DRM_I810_GETAGE && cmd!=DRM_I810_FLUSH && cmd!=DRM_I810_FLIP) || bytes) return -EINVAL;
     unsigned size=sizeof(struct cm_i810_wire)+vb;
     struct cm_i810_wire *w=calloc(1,size);
     if(!w) { fputs("Out of memory.\n",stderr); exit(1); }
@@ -71,8 +101,11 @@ static int command(void *ctx,unsigned cmd,void *data,size_t bytes) {
         c->area->driver.last_dispatch=w->state.last_dispatch;
         c->area->driver.last_enqueue=w->state.last_enqueue;
         c->area->driver.last_quiescent=w->state.last_quiescent;
+        /* fx-intelops round 4: I810_FLIP's page, read by i810PageFlip from the SAREA. */
+        c->area->driver.pf_active=w->state.pf_active;
+        c->area->driver.pf_current_page=w->state.pf_current_page;
         if(vb) { c->cost.draws++;c->cost.vertex_bytes+=vb; }
-        if(cmd==DRM_I810_VERTEX || cmd==DRM_I810_CLEAR || cmd==DRM_I810_SWAP) {
+        if(cmd==DRM_I810_VERTEX || cmd==DRM_I810_CLEAR || cmd==DRM_I810_SWAP || cmd==DRM_I810_FLIP) {
             c->cost.submissions++;c->cost.command_bytes+=size;
         }
     }
@@ -108,22 +141,41 @@ void cm_i810_span(int fd,int write) {
     if(c->display.span && (c->cost.error=c->display.span(c->display.opaque,write))) exit(1);
 }
 static int make_current(void *ctx) {
-    struct loader *c=ctx;if(!c)return _mesa_make_current(NULL,NULL,NULL);
+    struct loader *c=ctx;
+    struct gl_context *old=_mesa_get_current_context();
+    struct loader *previous=NULL;
+    for(unsigned i=0;i<16;i++)if(slots[i] && slots[i]->context_live &&
+        ((i810ContextPtr)slots[i]->context.driverPrivate)->glCtx==old)previous=slots[i];
+    if(previous && previous!=c) {
+        if(!cm_i810_driDriverAPI.UnbindContext(&previous->context))return 0;
+        if(previous->remote && remote_call(previous,CM_GLX_UNBIND,NULL)) {
+            if(!c)_mesa_make_current(NULL,NULL,NULL);return 0;
+        }
+    }
+    if(!c)return _mesa_make_current(NULL,NULL,NULL);
     if(c->textures)c->textures->heap->driverContext=c->context.driverPrivate;
-    if(_mesa_get_current_context()==((i810ContextPtr)c->context.driverPrivate)->glCtx)return 1;
+    if(old==((i810ContextPtr)c->context.driverPrivate)->glCtx)return 1;
     c->context.driDrawablePriv=&c->drawable;c->context.driReadablePriv=&c->drawable;
-    return cm_i810_driDriverAPI.MakeCurrent(&c->context,&c->drawable,&c->drawable);
+    if(!cm_i810_driDriverAPI.MakeCurrent(&c->context,&c->drawable,&c->drawable))return 0;
+    if(c->remote && remote_call(c,CM_GLX_BIND,NULL)) {
+        cm_i810_driDriverAPI.UnbindContext(&c->context);_mesa_make_current(NULL,NULL,NULL);return 0;
+    }
+    return 1;
 }
 static void destroy(void *ctx) {
     struct loader *c=ctx;if(!c)return;
     if(c->context_live) {
-        if(_mesa_get_current_context()==((i810ContextPtr)c->context.driverPrivate)->glCtx) _mesa_make_current(NULL,NULL,NULL);
+        if(_mesa_get_current_context()==((i810ContextPtr)c->context.driverPrivate)->glCtx) (void)make_current(NULL);
         if(c->drawable_live)cm_i810_driDriverAPI.DestroyBuffer(&c->drawable);
         i810ContextPtr driver=c->context.driverPrivate;
         driTexHeap *heap=driver->texture_heaps[0];
         /* DRI1 ties texture heap ownership to a context, but WGL groups can
          * outlive that context. Keep one heap and stable swapped-list head
          * per shared group, with a live callback context. */
+        /* A failed create before the group was installed still owns a
+         * heap whose swapped-list head is embedded in this driver context.
+         * Retire that unpublished heap while its original head is alive. */
+        if(!c->textures) {driDestroyTextureHeap(heap);driver->texture_heaps[0]=NULL;heap=NULL;}
         driver->nr_heaps=0;
         /* Mesa 7.11.2 i810CreateContext calls _math_matrix_ctr on
          * imesa->ViewportMatrix, but i810DestroyContext frees imesa without
@@ -135,9 +187,15 @@ static void destroy(void *ctx) {
         if(c->textures && --c->textures->refs) {
             for(unsigned i=0;i<16;i++) if(slots[i] && slots[i]!=c && slots[i]->textures==c->textures)
                 heap->driverContext=slots[i]->context.driverPrivate;
-        } else {
+        } else if(c->textures) {
             heap->driverContext=NULL;driDestroyTextureHeap(heap);free(c->textures);
         }
+    }
+    if(c->remote) {
+        /* Real Mesa destruction completed above; pending failed creations
+         * use the same path to roll the native DRI records back. */
+        if(c->remote_context)(void)remote_call(c,CM_GLX_CONTEXT_DESTROY,NULL);
+        if(c->remote_draw)(void)remote_call(c,CM_GLX_DRAWABLE_DESTROY,NULL);
     }
     /* Upstream never frees its aligned DMA-buffer descriptor array. */
     if(c->screen.private) {
@@ -181,7 +239,20 @@ static void *create(const struct cm_display *d,void *shared) {
     ((i810ScreenPrivate *)c->screen.private)->backPitch=d->aperture_pitch;
     struct gl_config visual={.rgbMode=GL_TRUE,.haveDepthBuffer=GL_TRUE,.haveStencilBuffer=d->stencil_bits?GL_TRUE:GL_FALSE,.doubleBufferMode=d->double_buffer?GL_TRUE:GL_FALSE,.redBits=5,.greenBits=6,.blueBits=5,.rgbBits=16,.depthBits=16,.stencilBits=d->stencil_bits};
     struct loader *share=shared;c->context.driScreenPriv=&c->screen;c->context.hHWContext=slot+1;
+    struct cm_i810_glx_wire reply;
+    /* A QUERY capability context has no DRM file and may perform no
+     * hardware operation. It still uses the real Mesa visual/context API. */
+    int hello=d->read_only?-EOPNOTSUPP:remote_call(c,CM_GLX_HELLO,&reply);
+    if(hello && hello!=-EOPNOTSUPP)goto fail;
+    c->remote=!hello;
+    if(c->remote) {c->remote_epoch=reply.epoch;c->remote_connection=reply.connection;}
+    if(c->remote && reply.hardware && remote_configs(c))goto fail;
+    if(c->remote) {
+        if(remote_call(c,CM_GLX_CONTEXT,&reply))goto fail;
+        c->remote_context=reply.context;c->context.hHWContext=reply.hardware;
+    }
     if(!cm_i810_driDriverAPI.CreateContext(API_OPENGL,&visual,&c->context,share?share->context.driverPrivate:NULL))goto fail;c->context_live=1;
+    if(c->remote && remote_call(c,CM_GLX_CONTEXT_COMMIT,NULL))goto fail;
     i810ContextPtr driver=c->context.driverPrivate;
     if(share) {
         driDestroyTextureHeap(driver->texture_heaps[0]);c->textures=share->textures;
@@ -194,7 +265,12 @@ static void *create(const struct cm_display *d,void *shared) {
     c->stamp=1;c->clip=(drm_clip_rect_t){0,0,d->width,d->height};
     c->drawable=(__DRIdrawable){.driScreenPriv=&c->screen,.driContextPriv=&c->context,.w=d->width,.h=d->height,.pStamp=&c->stamp,.lastStamp=1,
         .numClipRects=1,.pClipRects=&c->clip,.numBackClipRects=1,.pBackClipRects=&c->clip,.swap_interval=0};
+    if(c->remote) {
+        if(remote_call(c,CM_GLX_DRAWABLE,&reply))goto fail;
+        c->remote_draw=reply.draw;c->drawable.index=reply.hardware;
+    }
     if(!cm_i810_driDriverAPI.CreateBuffer(&c->screen,&c->drawable,&visual,GL_FALSE))goto fail;c->drawable_live=1;
+    if(c->remote && remote_call(c,CM_GLX_DRAWABLE_COMMIT,NULL))goto fail;
     /* driNewRenderbuffer resolves cpp=2 to GL_RGB/RGB565, but the original
      * i810 span installer only recognizes GL_RGBA for its RGB565 callbacks.
      * Install those upstream callbacks without changing the actual format. */
@@ -213,7 +289,9 @@ static void *create(const struct cm_display *d,void *shared) {
 fail:destroy(c);return NULL;
 }
 static int finish(void *ctx) { struct loader *c=ctx;if(!make_current(c))return -EINVAL;glFinish();return c->cost.error; }
-static int swap(void *ctx) { struct loader *c=ctx;if(!make_current(c))return -EINVAL;cm_i810_driDriverAPI.SwapBuffers(&c->drawable);return c->cost.error; }
+static int swap(void *ctx) { struct loader *c=ctx;if(!make_current(c))return -EINVAL;cm_i810_driDriverAPI.SwapBuffers(&c->drawable);
+    if(!c->cost.error && c->remote)c->cost.error=remote_call(c,CM_GLX_SWAP,NULL);
+    return c->cost.error; }
 static void cost(void *ctx,struct cm_cost *out) { struct loader *c=ctx;*out=c->cost;out->fallback_mask=((i810ContextPtr)c->context.driverPrivate)->Fallback; }
 static int share(void *a,void *b) {
     struct gl_context *dst=((i810ContextPtr)((struct loader *)a)->context.driverPrivate)->glCtx;
@@ -240,6 +318,33 @@ static void rebound(void *device) {
         struct loader *c=slots[i];
         if(!c || c->display.opaque!=device || c->display.read_only) continue;
         c->cost.error=0; c->area->common.lock.lock=0;
+        if(c->remote) {
+            struct cm_i810_glx_wire reply;
+            int e=remote_call(c,CM_GLX_HELLO,&reply);
+            if(e){c->cost.error=e;continue;}
+            if(reply.epoch==c->remote_epoch && reply.connection==c->remote_connection)continue;
+            c->remote_context=c->remote_draw=0;
+            if(reply.hardware && (e=remote_configs(c)))goto refused;
+            uint32_t epoch=reply.epoch,connection=reply.connection;
+            if((e=remote_call(c,CM_GLX_CONTEXT,&reply)))goto refused;
+            c->remote_context=reply.context;c->context.hHWContext=reply.hardware;
+            ((i810ContextPtr)c->context.driverPrivate)->hHWContext=reply.hardware;
+            if((e=remote_call(c,CM_GLX_CONTEXT_COMMIT,NULL)))goto refused;
+            if((e=remote_call(c,CM_GLX_DRAWABLE,&reply)))goto refused;
+            c->remote_draw=reply.draw;c->drawable.index=reply.hardware;
+            if((e=remote_call(c,CM_GLX_DRAWABLE_COMMIT,NULL)))goto refused;
+            if(_mesa_get_current_context()==((i810ContextPtr)c->context.driverPrivate)->glCtx) {
+                if(!cm_i810_driDriverAPI.UnbindContext(&c->context) ||
+                   !cm_i810_driDriverAPI.MakeCurrent(&c->context,&c->drawable,&c->drawable)){e=-EIO;goto refused;}
+                if((e=remote_call(c,CM_GLX_BIND,NULL)))goto refused;
+            }
+            c->remote_epoch=epoch;c->remote_connection=connection;
+            continue;
+refused:
+            if(c->remote_context)(void)remote_call(c,CM_GLX_CONTEXT_DESTROY,NULL);
+            if(c->remote_draw)(void)remote_call(c,CM_GLX_DRAWABLE_DESTROY,NULL);
+            c->remote_context=c->remote_draw=0;c->cost.error=e;
+        }
     }
 }
 const struct cm_driver cm_i810_driver={4,create,destroy,make_current,swap,finish,cost,cm_i810_wire_control,share,65536,rebound,

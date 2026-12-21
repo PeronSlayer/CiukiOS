@@ -193,7 +193,8 @@ def gpu(t2d, b2d, tgl, bgl, td3d, bd3d):
 
 D3D_SHARED = "Wine 9.0 WineD3D compatibility subset over this family's GL provider; device caps follow the live GL implementation (docs/design/wine9-direct3d-port.md)"
 D3D_NONE = "no hardware GL provider: Direct3D runs only on the software renderer"
-INTEL_GEN3_GL = "Mesa 21.3.9 Gallium i915 + Linux v6.1.100 i915; DRM admission follows functional bring-up and fault containment on the running machine (docs/design/f7-family-intel-gen2-gen3.md)"
+INTEL_UXA_2D = "xf86-video-intel 2.21.15 UXA compiled whole with the xorg-server 1.7.7 fb/mi layer as the i915 DRM master of the owner, intel2d fills/copies through UXA hooks, DRI2 presents as the server's copy, host-tested; INTEL.CKM links in the scripts/build_kernel.py module stage (host build), canonical image build pending; Round 8 retained-fault retirement is implemented and its 855GM/945GM fixtures compile/link, with i386 execution still an outside-sandbox lead gate (docs/design/intel-ddx-port.md)"
+INTEL_GEN3_GL = "Mesa 21.3.9 Gallium i915 (ciukigl-i915.dll) + Linux v6.1.100 i915; WGL full-screen DRI2 copies, windowed present, single-buffered D24 flushes and share groups through the UXA DRM master host-tested on the 945GM model (tests/host/test_intel_uxa.py); gdi32 ranks pixel formats through the DRM QUERY, so D16 formats (no Z16 in the Gallium i915 screen) are not offered as accelerated; DRM admission follows functional bring-up and fault containment on the running machine (docs/design/f7-family-intel-gen2-gen3.md)"
 INTEL_GEN3_IDS = "xf86-video-intel 2.21.15 src/i915_pciids.h; Linux v6.1.100 include/drm/i915_pciids.h"
 
 NV30_DDX_LINK = "NOUVEAU61_LINK=True after accelerated X.Org nouveau DDX 2D integration"
@@ -515,36 +516,36 @@ FAMILIES = [
             "convention the HAL passes through: integer pixel centres, top-left rule, register 13 as LOD bias); (8) register 13 "
             "values other than 0x70/0x78 and 8-bit index formats with fewer than 256 palette entries."),
     F("display.intel.i810", "display", "Intel i810 / i810-DC100 / i810E / i815", "i810",
-      gpu("partial", "native 2D; whole xf86-video-intel legacy/i810 DDX absent",
-          "partial", "complete Mesa 7.11.2 i810 + Linux verifier/emitters; hardware DMA, AGP/mmap lifecycle, overlay/pageflip excluded (docs/validation/fx-mesai810.md)",
+      gpu("partial", "complete xf86-video-intel 2.21.15 legacy/i810 candidate host-tested on the unified xddx server; typed kernel AGP and whole-aperture GTT handover with the original DDX host-tested on shared physical pages; fbdev aperture and retained native-front publication/attachment with original 2D/cursor/DPMS, indexed/RGB555/RGB565/packed24 layouts and palette restoration host-tested on all four chips at 32/64 MiB, including attached loss/hang retention and firmware handback; with i810_dri.c the DDX is a live xorg-server 1.7.7 DRI1 master of the Linux v6.1.100 i810 DRM module, host-tested; INTEL.CKM now stages the DDX owner in place of the native descriptor, with read-only firmware DDC/monitor wiring and common activation/automatic handback; native module clients now have isolated offscreen planes and retired fullscreen, selected-plane and clipped window publication; the real Mesa provider drives private native GLX prepare/commit, rollback, bind/swap, disconnect and reconnect in the host composition; canonical link/load, normal LeakSanitizer and exact-chip operational admission remain lead gates (docs/design/intel-ddx-port.md Round 8, docs/design/i810-drm-complete.md)",
+          "partial", "complete Mesa 7.11.2 i810 + Linux verifier/emitters; hardware DMA, AGP/mmap lifecycle, overlay/pageflip excluded (docs/validation/fx-mesai810.md); Mesa 7.11.2 i810 clear/swap through the Linux v6.1.100 i810 DMA module under a live X DRI1 master host-tested end to end; staged in INTEL.CKM; its live-module isolated fullscreen/selected-plane/window presentation and real native Mesa/GLX lifecycle are implemented and host-composed through the production backend/SDK device API; no canonical image or exact-chip evidence is claimed here (docs/design/i810-drm-complete.md Round 8)",
           "partial", D3D_SHARED),
-      source=T(V + "i810/driver.c", "matches"),
+      source=T(V + "intelddx/driver.c", "matches"),
       ids=[I("8086", "7121", "i810"), I("8086", "7123", "i810-DC100"), I("8086", "7125", "i810E"), I("8086", "1132", "i815")],
       upstream="M7 i810/, Linux v6.1.100 drivers/gpu/drm/i810"),
     F("display.intel.gen2", "display", "Intel i830M / i845G / i855GM / i865G", "intel2d",
-      gpu("partial", "native intel2d with live BIOS GTT/publication checks on all gen2 IDs; no tested-board whitelist",
-          "partial", "Mesa 7.11.2 classic i915 + Linux v6.1.100 i915; DRM admission follows functional bring-up and fault containment on the running machine (docs/design/f7-family-intel-gen2-gen3.md)",
+      gpu("partial", "native intel2d and persistent Linux i915 KMS console with live ownership/publication checks; upstream overlay, resident GEM backing, physical/GGTT cursor and gen2 render wedge host-model tested; shared original GEM_MMAP file/VMA transport host-tested; native primary/master/map/event transport and persistent-owner seam host-tested with a model VM; shared complete Linux DMI decoder/matcher and original AOpen no-LVDS quirk host-tested; kernel lazy CPU/GTT BO mapper, fault scope and default persistent-owner installation host-tested; all five native libdrm-intel 2.4.33 BO units, shared freestanding runtime, default kernel CPU/GTT mapper scope, original relocation/exec and AUB capture host-model tested; " + INTEL_UXA_2D,
+          "partial", "Mesa 7.11.2 classic i915 + Linux v6.1.100 i915; WGL full-screen, windowed and single-buffered presents through the UXA DRM master host-tested on the 855GM model (tests/host/test_intel_uxa.py); DRM admission follows functional bring-up and fault containment on the running machine (docs/design/f7-family-intel-gen2-gen3.md)",
           "partial", D3D_SHARED),
       source=T(V + "intel2d/driver.c", "gen2_matches"),
       ids=[I("8086", "3577", "i830M"), I("8086", "2562", "i845G"), I("8086", "3582", "i852GM/i855GM"), I("8086", "2572", "i865G")]),
     F("display.intel.i915g", "display", "Intel i915G / E7221 (gen3)", "intel2d",
-      gpu("partial", "native intel2d 2D",
-          "partial", "Mesa 21.3.9 Gallium i915 on 915G, Mesa 7.11.2 classic i915 on E7221; Linux v6.1.100 i915 with per-boot functional bring-up and fault containment (docs/design/f7-family-intel-gen2-gen3.md)",
+      gpu("partial", "native intel2d and persistent Linux i915 KMS console; upstream overlay, resident GEM backing, physical cursor and same-mode gen3 reset host-model tested; failed reset follows upstream with retained CPU-console fallback; shared original GEM_MMAP file/VMA transport host-tested; native primary/master/map/event transport and persistent-owner seam host-tested with a model VM; shared complete Linux DMI decoder/matcher and original AOpen no-LVDS quirk host-tested; kernel lazy CPU/GTT BO mapper, fault scope and default persistent-owner installation host-tested; all five native libdrm-intel 2.4.33 BO units, shared freestanding runtime, default kernel CPU/GTT mapper scope, original relocation/exec and AUB capture host-model tested; " + INTEL_UXA_2D,
+          "partial", "Mesa 21.3.9 Gallium i915 on 915G, Mesa 7.11.2 classic i915 on E7221; Linux v6.1.100 i915 with per-boot functional bring-up and fault containment; the Gallium client through WGL on the UXA DRM master host-tested on the 945GM model, no exact-chip evidence (docs/design/f7-family-intel-gen2-gen3.md)",
           "partial", D3D_SHARED),
       source=T(V + "intel2d/driver.c", "gen3_matches"),
       ids=[I("8086", "2582", "i915G"), I("8086", "258a", "E7221")], upstream=INTEL_GEN3_IDS),
     F("display.intel.i915gm", "display", "Intel i915GM (gen3)", "intel2d",
-      gpu("partial", "native intel2d 2D",
+      gpu("partial", "native intel2d and persistent Linux i915 KMS console; upstream overlay, resident GEM backing, physical cursor and same-mode gen3 reset host-model tested; failed reset follows upstream with retained CPU-console fallback; shared original GEM_MMAP file/VMA transport host-tested; native primary/master/map/event transport and persistent-owner seam host-tested with a model VM; shared complete Linux DMI decoder/matcher and original AOpen no-LVDS quirk host-tested; kernel lazy CPU/GTT BO mapper, fault scope and default persistent-owner installation host-tested; all five native libdrm-intel 2.4.33 BO units, shared freestanding runtime, default kernel CPU/GTT mapper scope, original relocation/exec and AUB capture host-model tested; " + INTEL_UXA_2D,
           "partial", INTEL_GEN3_GL, "partial", D3D_SHARED),
       source=T(V + "intel2d/driver.c", "gen3_matches"),
       ids=[I("8086", "2592", "i915GM")], upstream=INTEL_GEN3_IDS),
     F("display.intel.i945g", "display", "Intel i945G (gen3)", "intel2d",
-      gpu("partial", "native intel2d 2D",
+      gpu("partial", "native intel2d and persistent Linux i915 KMS console; upstream overlay, resident GEM backing, physical cursor and same-mode gen3 reset host-model tested; failed reset follows upstream with retained CPU-console fallback; shared original GEM_MMAP file/VMA transport host-tested; native primary/master/map/event transport and persistent-owner seam host-tested with a model VM; shared complete Linux DMI decoder/matcher and original AOpen no-LVDS quirk host-tested; kernel lazy CPU/GTT BO mapper, fault scope and default persistent-owner installation host-tested; all five native libdrm-intel 2.4.33 BO units, shared freestanding runtime, default kernel CPU/GTT mapper scope, original relocation/exec and AUB capture host-model tested; " + INTEL_UXA_2D,
           "partial", INTEL_GEN3_GL, "partial", D3D_SHARED),
       source=T(V + "intel2d/driver.c", "gen3_matches"),
       ids=[I("8086", "2772", "i945G")], upstream=INTEL_GEN3_IDS),
     F("display.intel.i945gm", "display", "Intel i945GM / i945GME (gen3)", "intel2d",
-      gpu("partial", "native intel2d 2D",
+      gpu("partial", "native intel2d and persistent Linux i915 KMS console; upstream overlay, resident GEM backing, physical cursor and same-mode gen3 reset host-model tested; failed reset follows upstream with retained CPU-console fallback; shared original GEM_MMAP file/VMA transport host-tested; native primary/master/map/event transport and persistent-owner seam host-tested with a model VM; shared complete Linux DMI decoder/matcher and original AOpen no-LVDS quirk host-tested; kernel lazy CPU/GTT BO mapper, fault scope and default persistent-owner installation host-tested; all five native libdrm-intel 2.4.33 BO units, shared freestanding runtime, default kernel CPU/GTT mapper scope, original relocation/exec and AUB capture host-model tested; " + INTEL_UXA_2D,
           "partial", INTEL_GEN3_GL, "partial", D3D_SHARED),
       source=T(V + "intel2d/driver.c", "gen3_matches"),
       ids=[I("8086", "27a2", "i945GM"), I("8086", "27ae", "i945GME")], upstream=INTEL_GEN3_IDS),
@@ -1944,7 +1945,10 @@ def main(argv=None):
             return 1
         prov = {k: v for k, v in (("test", a.test), ("case", a.case), ("image_sha256", a.image_sha256), ("board", a.board),
                                   ("boot_log_sha256", a.boot_log_sha256)) if v}
-        e = {"family": fam["id"], "entry": a.entry, "observed": {k: v for k, v in entry.items() if k != "label"},
+        # An ID entry's label and baseline scope describe the entry, not the
+        # observed device (the evidence schema's observed keys).
+        e = {"family": fam["id"], "entry": a.entry,
+             "observed": {k: v for k, v in entry.items() if k not in ("label", "scope", "scope_basis")},
              "function": a.function, "result": a.result, "tier": a.tier, "provenance": prov,
              "date": a.date or datetime.date.today().isoformat()}
         if a.detail:

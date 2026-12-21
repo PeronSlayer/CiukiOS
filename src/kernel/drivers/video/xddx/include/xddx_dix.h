@@ -73,6 +73,10 @@ typedef int32_t INT32;
 typedef int64_t INT64;
 typedef CARD8 BYTE;
 typedef CARD8 BOOL;
+/* Xmd.h (xproto 7.0.16) bit-field suffixes of the protocol records, empty
+ * off WORD64 (xf86driproto 2.1.0's request/reply records use them). */
+#define B32
+#define B16
 typedef int Bool;
 typedef void *pointer;
 typedef CARD32 XID;
@@ -198,7 +202,6 @@ typedef struct _DrawableStub *DrawablePtr;
 typedef struct _PixmapStub *PixmapPtr;
 struct _ScrnInfoRec;
 typedef struct _GC *GCPtr; /* complete pinned record below */
-typedef void (*GetSpansProcPtr)(void);
 typedef void (*BackingStoreSaveAreasProcPtr)(void);
 typedef void (*BackingStoreRestoreAreasProcPtr)(void);
 typedef struct _WindowStub *WindowPtr;
@@ -248,6 +251,10 @@ typedef struct _ClientStub {
     int sequence;
     int noClientException;
     unsigned int req_len;
+    /* fx-intelops round 3: dixstruct.h ClientRec devPrivates (1.7.7 keeps it
+     * after the members above; xf86-video-intel uxa/intel_dri.c keys its
+     * per-client swap state on it). Last member. */
+    PrivateRec *devPrivates;
 } ClientRec, *ClientPtr;
 typedef struct _ColormapStub *ColormapPtr;
 typedef struct _CursorBits {
@@ -268,8 +275,8 @@ typedef struct _XvPort *XvPortPtr;
 typedef struct _XvAdaptor *XvAdaptorPtr;
 typedef struct _XvImage *XvImagePtr;
 pointer exaGetPixmapDriverPrivate(PixmapPtr);
-typedef struct _FontStub *FontPtr;
-typedef struct _CharInfoStub *CharInfoPtr;
+typedef struct _Font *FontPtr; /* fontsproto 2.1.0 font.h */
+typedef struct _CharInfo *CharInfoPtr; /* font.h */
 typedef struct _GlyphStub *GlyphPtr;
 typedef struct _GlyphListStub *GlyphListPtr;
 typedef struct _PictFormatStub *PictFormatPtr;
@@ -328,12 +335,23 @@ typedef struct _PictFormatStub *PictFormatPtr;
 #define PICT_b8g8r8 PICT_FORMAT(24,3,0,8,8,8)
 typedef uint32_t PictFormatShort;
 typedef int32_t xFixed;
-typedef struct { xFixed matrix[3][3]; } PictTransform, *PictTransformPtr;
+/* render/picture.h 1.7.7: PictTransform is pixman's transform. A unit that
+ * includes pixman.h first (xf86-video-intel's UXA, fx-intelops round 3)
+ * uses pixman's records; the others get the same layouts here. */
+#ifndef PIXMAN_H__
+struct pixman_transform { xFixed matrix[3][3]; };
+#endif
+typedef struct pixman_transform PictTransform, *PictTransformPtr;
 /* xorg-server 1.7.7 render/picturestr.h: filter indices and PictFilterRec
  * (fx-r300 continuation 20: the record the Render picture layer keeps). */
 #define PictFilterNearest 0
 #define PictFilterBilinear 1
+#ifdef PIXMAN_H__
+#define pict_f_vector pixman_f_vector       /* picturestr.h 1.7.7 59-60 */
+#define pict_f_transform pixman_f_transform
+#else
 struct pict_f_transform { double m[3][3]; };
+#endif
 typedef Bool (*PictFilterValidateParamsProcPtr)(ScreenPtr pScreen, int id, xFixed *params, int nparams,
                                                 int *width, int *height);
 typedef struct {
@@ -363,7 +381,11 @@ typedef struct { INT32 l, r, y; } xSpanFix;
 typedef struct { xSpanFix top, bot; } xTrap;
 typedef struct { xPointFixed p1, p2, p3; } xTriangle;
 typedef struct { INT16 x, y; CARD16 width, height; } xGlyphInfoStub;
-typedef struct _Box { short x1, y1, x2, y2; } BoxRec, *BoxPtr;
+/* regionstr.h 1.7.7: typedef pixman_box16_t BoxRec (same rule as above). */
+#ifndef PIXMAN_H__
+struct pixman_box16 { short x1, y1, x2, y2; };
+#endif
+typedef struct pixman_box16 BoxRec, *BoxPtr;
 typedef struct _RegData { long size, numRects; } RegDataRec, *RegDataPtr;
 typedef struct _Region { BoxRec extents; RegDataPtr data; } RegionRec, *RegionPtr;
 #define NullBox ((BoxPtr)0)
@@ -424,6 +446,12 @@ void DamageDamageRegion(DrawablePtr, RegionPtr);
 typedef void (*GetImageProcPtr)(DrawablePtr, int sx, int sy, int w, int h, unsigned int format,
                                 unsigned long planeMask, char *pdstLine);
 typedef void (*CopyWindowProcPtr)(WindowPtr, DDXPointRec ptOldOrg, RegionPtr prgnSrc);
+/* scrnintstr.h 1.7.7 (fx-intelops round 3: the screen functions UXA wraps). */
+typedef void (*GetSpansProcPtr)(DrawablePtr, int wMax, DDXPointPtr ppt, int *pwidth, int nspans,
+                                char *pdstStart);
+typedef Bool (*CreateGCProcPtr)(GCPtr);
+typedef Bool (*ChangeWindowAttributesProcPtr)(WindowPtr, unsigned long mask);
+typedef RegionPtr (*BitmapToRegionProcPtr)(PixmapPtr);
 /* The pinned MI region API (mi/miregion.c over the vendored pixman 16-bit
  * algorithm, fx-ddxintel) replaces the earlier extent-only REGION_* macros
  * (also fx-svga round 2's xddx_region_equal). */
@@ -488,8 +516,36 @@ struct _WindowStub {
     WindowPtr parent, firstChild, nextSib;
     Bool viewable;
     Mask eventMask;
-    pointer optional;
+    struct _WindowOpt *optional; /* windowstr.h WindowOptPtr (record: fbmi/native_fbmi.h) */
+    /* fx-intelops round 3: windowstr.h 1.7.7 WindowRec background/border
+     * (PixUnion), backgroundState/borderIsPixel and borderClip, read by
+     * the UXA acceleration of xf86-video-intel 2.21.15 (uxa.c
+     * uxa_change_window_attributes, uxa-accel.c uxa_paint_window).
+     * Last members. */
+    PixUnion background, border;
+    unsigned backgroundState : 2;
+    unsigned borderIsPixel : 1;
+    RegionRec borderClip;
+    /* fx-intelops round 3: the windowstr.h 1.7.7 WindowRec members the fb/mi
+     * GC layer reads (third_party/xorg-server-headers/ciuki/fbmi: micopy.c
+     * miDoCopy, miexpose.c miHandleExposures, window.c
+     * NotClippedByChildren). Last members. */
+    RegionRec winSize;
+    pointer backStorage;
+    unsigned realized : 1;
+    /* fx-intelops round 4 item 3: windowstr.h 1.7.7 WindowRec devPrivates
+     * (line 131): the keyed DIX privates hw/xfree86/dri/dri.c
+     * (DRI_WINDOW_PRIV, dixLookupPrivate/dixSetPrivate on
+     * &pWin->devPrivates) and fb's fbGetWindowPixmap use. Last member. */
+    PrivateRec *devPrivates;
 };
+/* window.h 1.7.7 63-66: TraverseTree visitor results (dri.c DRITreeTraversal). */
+#define WT_STOPWALKING 0
+#define WT_WALKCHILDREN 1
+#define WT_DONTWALKCHILDREN 2
+#define WT_NOMATCH 3
+/* globals.h 1.7.7 line 22: the root window of each screen (NULL: none). */
+extern WindowPtr WindowTable[MAXSCREENS];
 struct _PixmapStub {
     DrawableRec drawable;
     PrivateRec *devPrivates;
@@ -545,7 +601,24 @@ typedef struct _Screen {
     PostValidateTreeProcPtr PostValidateTree;
     ClipNotifyProcPtr ClipNotify;
     Bool (*SetCursorPosition)(ScreenPtr, int, int, Bool);
+    /* fx-intelops round 3: scrnintstr.h 1.7.7 GetSpans, CreateGC and
+     * ChangeWindowAttributes, the screen functions xf86-video-intel's UXA
+     * wraps (uxa.c uxa_driver_init) beside GetImage, CopyWindow and
+     * BitmapToRegion above. Last members. */
+    GetSpansProcPtr GetSpans;
+    CreateGCProcPtr CreateGC;
+    ChangeWindowAttributesProcPtr ChangeWindowAttributes;
+    /* scrnintstr.h 1.7.7 QueryBestSize (fb/fbscreen.c fbScreenInit installs
+     * fbQueryBestSize; dix/gc.c CreateDefaultTile calls it). Last member. */
+    void (*QueryBestSize)(int, unsigned short *, unsigned short *, ScreenPtr);
+    /* scrnintstr.h 1.7.7 UnrealizeFont (dix/dixfonts.c CloseFont asks every
+     * screen; the native server installs none). Last member. */
+    Bool (*UnrealizeFont)(ScreenPtr, FontPtr);
+    /* fx-intelops round 4 item 3: scrnintstr.h 1.7.7 DestroyWindow (139,
+     * 489), wrapped by hw/xfree86/dri/dri.c DRIDestroyWindow. Last member. */
+    Bool (*DestroyWindow)(WindowPtr);
 } ScreenRec;
+typedef Bool (*DestroyWindowProcPtr)(WindowPtr);
 typedef struct { ScreenPtr screens[MAXSCREENS]; int numScreens; } ScreenInfo;
 typedef struct { unsigned short red, green, blue; } LOCO;
 typedef struct { CARD8 depth, bitsPerPixel, scanlinePad; } PixmapFormatRec, *PixmapFormatPtr;
@@ -710,6 +783,17 @@ void xf86UnblockSIGIO(int);
 void xf86UnMapVidMem(int screenNum, pointer base, unsigned long size);
 void ErrorF(const char *format, ...) _X_ATTRIBUTE_PRINTF(1, 2);
 void FatalError(const char *format, ...) _X_ATTRIBUTE_PRINTF(1, 2);
+/* fx-intelops round 3 (xserver.c): os.h LogVMessageVerb/LogMessage, dix.h
+ * SaveScreens, xf86.h xf86LoadKernelModule, the later servers' exported
+ * xf86getBoolValue (1.7.7 xf86Option.c GetBoolValue) and the server's libc
+ * rand. */
+void LogVMessageVerb(MessageType type, int verb, const char *format, va_list args);
+void LogMessage(MessageType type, const char *format, ...) _X_ATTRIBUTE_PRINTF(2, 3);
+int SaveScreens(int on, int mode);
+int xf86LoadKernelModule(const char *name);
+Bool xf86getBoolValue(Bool *val, const char *str);
+int xddx_rand(void);
+void xddx_qsort(void *data, size_t n, size_t size, int (*compare)(const void *, const void *));
 Atom MakeAtom(const char *string, unsigned length, Bool makeit);
 void NoopDDA(void); /* dix.h */
 void UpdateCurrentTime(void); /* dix.h */
@@ -740,6 +824,11 @@ void miInitializeBackingStore(ScreenPtr);
 Bool miDCInitialize(ScreenPtr, miPointerScreenFuncPtr);
 Bool fbScreenInit(ScreenPtr, pointer bits, int xsize, int ysize, int dpix, int dpiy, int width, int bpp);
 Bool fbPictureInit(ScreenPtr, PictFormatPtr, int);
+/* fb/fbscreen.c 53 and 59, fb/fballpriv.c 50
+ * (third_party/xorg-server-headers/ciuki/fbmi). */
+void fbQueryBestSize(int, unsigned short *, unsigned short *, ScreenPtr);
+Bool fbUnrealizeFont(ScreenPtr, FontPtr);
+Bool fbAllocatePrivates(ScreenPtr, DevPrivateKey *);
 Bool fbCreateDefColormap(ScreenPtr); /* fb.h: miCreateDefColormap */
 #define DEGREES_0 0
 #define DEGREES_90 1
@@ -786,6 +875,9 @@ int pci_device_cfg_write_u8(struct pci_device *, uint8_t, pciaddr_t);
 int xddx_no_file_open(const char *, int, ...);
 int xddx_no_file_close(int);
 int xddx_no_file_ioctl(int, unsigned long, ...);
+long xddx_no_file_write(int, const void *, size_t);
+int xddx_no_file_stat(const char *, void *);
+int xddx_no_file_access(const char *, int);
 int xddx_sscanf(const char *, const char *, ...);
 struct pci_device_iterator *pci_id_match_iterator_create(const struct pci_id_match *);
 /* The pinned dix/privates.c API (dixLookupPrivate, dixSetPrivate, ...),

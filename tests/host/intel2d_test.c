@@ -4,6 +4,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <pthread.h>
+/* pthread's host time.h and the target ABI name the same clock unit. */
+#undef CLOCKS_PER_SEC
 #include <ciuki/kernel.h>
 #include <ciuki/swdib.h>
 #include "../../src/kernel/drivers/video/intel2d/intel2d.h"
@@ -572,8 +575,58 @@ static void resident_surfaces(void)
     f.ptes[2]=saved_ptes[0];f.ptes[3]=saved_ptes[1];
     restored();checks+=10;
 }
-int main(void)
+static unsigned delegate_tags[] = {11, 22};
+#define TEST_DELEGATE(N, I) \
+static int N##_sync(void *ctx) { CHECK(ctx == &delegate_tags[I]); return 0; } \
+static int N##_fill(void *ctx, const struct fb_rect *r, uint32_t color) \
+{ CHECK(ctx == &delegate_tags[I] && r && color == 7); return 0; } \
+static int N##_copy(void *ctx, const struct fb_rect *r, int32_t x, int32_t y) \
+{ CHECK(ctx == &delegate_tags[I] && r && x == 3 && y == 4); return 0; } \
+static unsigned N##_caps(void *ctx) { CHECK(ctx == &delegate_tags[I]); return 1; } \
+static bool N##_cpu(void *ctx) { CHECK(ctx == &delegate_tags[I]); return true; } \
+static const struct accel_ops N = {.ctx = &delegate_tags[I], .sync = N##_sync, .fill_rect = N##_fill, \
+    .copy_rect = N##_copy, .capabilities = N##_caps, .cpu_ready = N##_cpu}
+TEST_DELEGATE(delegate_a, 0);
+TEST_DELEGATE(delegate_b, 1);
+#undef TEST_DELEGATE
+static unsigned delegate_started, delegate_done;
+static void *delegate_writer(void *ctx)
 {
+    struct intel_engine *s = ctx;
+    __atomic_store_n(&delegate_started, 1, __ATOMIC_RELEASE);
+    while (!__atomic_load_n(&delegate_done, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&s->delegate, &delegate_a, __ATOMIC_RELEASE);
+        __atomic_store_n(&s->delegate, &delegate_b, __ATOMIC_RELEASE);
+        __atomic_store_n(&s->delegate, NULL, __ATOMIC_RELEASE);
+    }
+    return NULL;
+}
+static void delegate_publication(void)
+{
+    setup(32);
+    f.engine.active = false; f.engine.handed = true; f.engine.cpu_safe = true;
+    unsigned writes = f.writes, tails = f.tails;
+    pthread_t writer;
+    CHECK(!pthread_create(&writer, NULL, delegate_writer, &f.engine));
+    while (!__atomic_load_n(&delegate_started, __ATOMIC_ACQUIRE)) {}
+    const struct accel_ops *ops = &f.engine.ops;
+    const struct fb_rect r = {0, 0, 2, 2};
+    for (unsigned i = 0; i < 200000; i++) {
+        int e = ops->fill_rect(ops->ctx, &r, 7); CHECK(!e || e == -EIO);
+        e = ops->copy_rect(ops->ctx, &r, 3, 4); CHECK(!e || e == -EIO);
+        CHECK(!ops->sync(ops->ctx) && ops->cpu_ready(ops->ctx));
+        CHECK(ops->capabilities(ops->ctx) <= 1);
+    }
+    __atomic_store_n(&delegate_done, 1, __ATOMIC_RELEASE);
+    CHECK(!pthread_join(writer, NULL));
+    CHECK(f.writes == writes && f.tails == tails); /* no fallback GPU access */
+    f.engine.handed = false; f.engine.active = true;
+    CHECK(!intel_engine_stop(&f.engine));
+    puts("PASS R7 delegate publication: five hooks, immutable callback/context pairs, concurrent replace/withdraw, no fallback GPU access");
+}
+int main(int argc, char **argv)
+{
+    if (argc == 2 && !strcmp(argv[1], "delegate")) { delegate_publication(); return 0; }
     /* fx-i915 round 3, lead decision 7: the 830M and the 865G run the whole
      * battery as the other gen2 chips. */
     const uint16_t enabled[]={0x2582,0x2562,0x3582,0x3577,0x2572};

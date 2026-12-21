@@ -103,7 +103,9 @@ __attribute__((noreturn)) void forbidden(void) { abort(); }
 #define FORBID_SYMBOL(name) __asm__(".globl " #name "\n.set " #name ", forbidden\n")
 #define FORBID(name) FORBID_SYMBOL(name)
 FORBID(radeon_pick_best_crtc);
-FORBID(drmDMA);
+/* fx-intelops round 6: xddx/drm_legacy.c defines drmDMA; the DDX reference is
+ * wrapped (test_radeon_ddx.py) and the wrapper trapped. */
+FORBID(__wrap_drmDMA);
 int __wrap_drmCommandNone(int fd, unsigned long request) { (void)fd; (void)request; abort(); }
 
 int main(void)

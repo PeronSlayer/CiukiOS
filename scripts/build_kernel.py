@@ -623,10 +623,39 @@ I915_KERNEL_IMPORTS = {"intel2d_i915_view", "intel2d_i915_mmio_ok", "intel2d_i91
                        "fbdev_get", "fbdev_kms_begin", "fbdev_kms_publish", "fbdev_kms_withdraw", "fbdev_kms_end",
                        "display_kms_register", "display_kms_unregister", "display_kms_changed",
                        "biosvm_video_prepare", "biosvm_video_rom", "biosvm_video_switch", "display_attempt_session",
-                       "w32_render3d_locked", "w32_render3d_try_locked"}
+                       "w32_render3d_locked", "w32_render3d_try_locked",
+                       # fx-intelops: upstream GPU error notifications use
+                       # the existing kernel diagnostic recorder.
+                       "hangdiag_event", "linuxdrm_kernel_platform", "linuxdrm_native_init",
+                       "linuxdrm_native_fini", "linuxdrm_native_ops", "linuxdrm_native_context",
+                       "linuxdrm_native_kernel_mapper", "linuxdrm_native_kernel_call",
+                       # fx-intelops round 2 addendum: the owner's stop with a
+                       # render client (the take-back without the restart,
+                       # the client's close and the admission's).
+                       "intel2d_i915_release", "drm_close_excluded", "render3d_close", "render3d_close_retained",
+                       # fx-intelops round 4: the provider's X server
+                       # (intel2d/i915_uxa.inc): the server's DPMS, the
+                       # services' memory, clock and log.
+                       "xddx_dpms", "kmalloc", "kfree", "kvsnprintf",
+                       "ktime_ticks", "task_sleep_ms",
+                       # and the X server's DRM file (linuxdrm/native_ddx.c).
+                       "linuxdrm_native_layer_file"}
+# fx-intelops round 4: names the staged object imports from another object
+# of INTEL.CKM, the UXA composition (build_family_objects "intel_uxa",
+# intelddx/uxa_build.py EXPORTS); they resolve in the module link, never
+# from the kernel.
+I915_MODULE_IMPORTS = {"intel_uxa_start", "intel_uxa_fill", "intel_uxa_copy", "intel_uxa_sync", "intel_uxa_leave",
+                       "intel_uxa_enter", "intel_uxa_surface", "intel_uxa_destroy", "intel_uxa_retire", "intel_uxa_drm_file",
+                       "intel_uxa_fault", "intel_uxa_present",
+                       # fx-intelops round 9: CloseScreen's readiness check.
+                       "intel_uxa_destroy_ready"}
 # Names the stage defines for the family module, besides i915_port_*.
 I915_EXPORTS = {"render3d_intel_i915_backend", "intel_i915_probe", "intel_i915_stats",
-                "intel_i915_bind", "intel_i915_shutdown", "intel_i915_desktop_presented"}
+                "intel_i915_bind", "intel_i915_shutdown", "intel_i915_desktop_presented", "intel_i915_ddx_services",
+                "intel_i915_ddx_call", "intel_i915_owner_stop",
+                # fx-intelops round 11 (review r4 finding 3): the provider's
+                # unbind_ready (fbdev display_ops_stop's last gate).
+                "intel_i915_unbind_ready"}
 
 
 def stage_i915(obj_dir: Path, library, kernel_objects=None, pool_map=map) -> dict:
@@ -676,7 +705,7 @@ def stage_i915(obj_dir: Path, library, kernel_objects=None, pool_map=map) -> dic
     sh(["ld.lld", "-m", "elf_i386", "-r", "-o", staged, module, platform])
     namespaced = {combine["NAMESPACE"] + n for n in names}
     undefined = {line.split()[-1] for line in nm(staged, "-u")}
-    leftover = undefined - KERNEL_LIBC - I915_KERNEL_IMPORTS - namespaced
+    leftover = undefined - KERNEL_LIBC - I915_KERNEL_IMPORTS - I915_MODULE_IMPORTS - namespaced
     leftover -= {n for n in leftover if n.startswith("linuxdrm_") and not n.startswith("linuxdrm__")}
     if leftover:
         raise SystemExit(f"i915 staged object: undefined {sorted(leftover)}")
@@ -692,7 +721,7 @@ def stage_i915(obj_dir: Path, library, kernel_objects=None, pool_map=map) -> dic
                 defined.add(f[-1])
                 if len(f) == 3 and f[1] not in "wWvV":
                     strong.add(f[-1])
-        missing = sorted(undefined - defined - KERNEL_LIBC)
+        missing = sorted(undefined - defined - KERNEL_LIBC - I915_MODULE_IMPORTS)
         if missing:
             raise SystemExit(f"i915 staged object: not defined by the kernel objects {missing[:12]}")
         clash = sorted({line.split()[-1] for line in nm(staged, "-g", "--defined-only")
@@ -804,11 +833,11 @@ MODULES = [
      "recipes": ["drivers/video/tdfx/build.py"],
      "prebuilt": ["tdfx_linux"]},
     {"name": "INTEL.CKM", "class": "display",
-     "sources": ["drivers/video/intel2d/engine.c", "drivers/video/intel2d/driver.c", "drivers/video/intel2d/module.c", "drivers/video/i810/driver.c", "drivers/video/i810/memory.c", "drivers/video/i810/i8103d.c", "drivers/video/i810/i8103d_runtime.c", "drivers/video/i810/i8103d_probe.c", "drivers/video/i810/i8103d_owner.c", "drivers/video/i810/mesa_drm.c", "drivers/video/i740/ddx.c", "drivers/video/i740/owner.c", "drivers/video/i740/platform.c",
+     "sources": ["drivers/video/intel2d/engine.c", "drivers/video/intel2d/driver.c", "drivers/video/intel2d/module.c", "drivers/video/intelddx/driver.c", "drivers/video/intelddx/owner.c", "drivers/video/i810/i8103d.c", "drivers/video/i810/i8103d_runtime.c", "drivers/video/i810/i8103d_probe.c", "drivers/video/i810/i8103d_owner.c", "drivers/video/i810/mesa_drm.c", "drivers/video/i810/memory.c", "drivers/video/i810/drm_owner.c", "drivers/video/i810/drm_provider.c", "drivers/video/i810/mesa_module.c", "drivers/video/i740/ddx.c", "drivers/video/i740/owner.c", "drivers/video/i740/platform.c",
                  "drivers/video/i740/i740_3d_verify.c", "drivers/video/i740/i740_3d_exec.c", "drivers/video/i740/i740_3d_owner.c",
                  "drivers/video/i740/i740_3d_drm.c"],
-     "recipes": ["drivers/video/i740/build.py"],
-     "prebuilt": ["i915"]},
+     "recipes": ["drivers/video/i740/build.py", "drivers/video/intelddx/build.py"],
+     "prebuilt": ["i915", "intel_uxa", "i810_drm"]},
     {"name": "VOODOO.CKM", "class": "addin",
      "sources": ["drivers/video/voodoo/voodoo_hw.c", "drivers/video/voodoo/voodoo_verify.c", "drivers/video/voodoo/voodoo_owner.c", "drivers/video/voodoo/driver.c", "drivers/video/voodoo/module.c"]},
     {"name": "VMSVGA.CKM", "class": "display",
@@ -1012,6 +1041,29 @@ def build_linuxdrm_library(obj: Path) -> tuple[Path, list]:
     return lib, runpy.run_path(str(ROOT / "scripts/linuxdrm_combine.py"))["library_symbols"](lib)
 
 
+def stage_intel_uxa(obj_dir: Path, server_dir: Path, run_cmd=None) -> Path:
+    """fx-intelops round 4: the UXA composition (intelddx/uxa_build.py
+    composition_sources: the driver, its port glue uxa_port.c, libdrm-intel
+    and the xorg-server 1.7.7 fb/mi GC layer), each unit with its own
+    arguments (unit_arguments) at the kernel frame limit, linked as one port
+    (xddx/build.py link_ports): only intel_uxa_* stays global, the kernel's
+    one server (compiled once in server_dir) is imported, as
+    module_port_object links a native DDX port."""
+    run_cmd = run_cmd or run
+    xddx = runpy.run_path(str(XDDX_BUILD))
+    recipe = runpy.run_path(str(SRC / "drivers/video/intelddx/uxa_build.py"))
+    obj_dir.mkdir(parents=True, exist_ok=True)
+    objects = []
+    for c in recipe["composition_sources"]():
+        o = obj_dir / ("intel_uxa_" + c.parent.name + "_" + c.stem + ".o")
+        run_cmd(["clang", *CFLAGS, *recipe["unit_arguments"](c, KERNEL_FRAME_LIMIT, obj_dir / "pixman"),
+                 "-c", str(c), "-o", str(o)])
+        objects.append(o)
+    imported = xddx["server_globals"](xddx_server_objects(server_dir, run_cmd))
+    return xddx["link_ports"](run_cmd, [], [(objects, recipe["EXPORTS"])], obj_dir / "intel_uxa.o",
+                              imported=imported, allowed=set(recipe["ALLOWED_UNDEFINED"]))
+
+
 def build_family_objects(obj: Path, linuxdrm: tuple[Path, list]) -> dict:
     """fx-kmod K2: the graphics families' combined DRI1/Linux objects and
     staged whole modules, built before the module stage because each joins
@@ -1060,10 +1112,17 @@ def build_family_objects(obj: Path, linuxdrm: tuple[Path, list]) -> dict:
     # fx-r300 rounds 4-7: the R300/R4xx whole module with the handover owner and
     # radeon2d's render3d backend; directive K2: RADEON.CKM absorbs it.
     out["radeon_kms"] = stage_radeon_kms(obj / "radeon_kms", linuxdrm)["staged"]
+    # fx-intelops round 4 item 3: the whole Linux v6.1.100 i810 DRM module (ci810_* only;
+    # its owner glue i810/drm_owner.c and provider i810/drm_provider.c are INTEL.CKM sources).
+    out["i810_drm"] = combined("drivers/video/i810/i810_drm/build.py", "i810_drm_", "i810_drm.o")
     # fx-i915 round 5: the Intel gen2/gen3 i915 module and its platform glue (INTEL.CKM).
     staged_i915 = stage_i915(obj / "i915", linuxdrm)["staged"]
     if I915_LINK:
         out["i915"] = staged_i915
+        # fx-intelops round 4: xf86-video-intel 2.21.15 UXA/DRI2 with libdrm,
+        # libdrm-intel and the fb/mi GC layer, the X server of the i915
+        # provider (intel2d/i915_uxa.inc), on the kernel's one server.
+        out["intel_uxa"] = stage_intel_uxa(obj / "intel_uxa", obj)
     # fx-nv30 round 7: the NV30-NV4x/G7x whole module, always staged (dry run),
     # in NVIDIA.CKM only with NOUVEAU61_LINK (the lead's switch).
     staged_nv61 = stage_nouveau61(obj / "nouveau61", linuxdrm)["staged"]
@@ -1135,7 +1194,7 @@ def build_modules(out: Path, obj: Path, ident: dict, kernel_objects=None, work: 
                 nv61_link="nouveau61" in (prebuilt or {})))
         for key in spec.get("prebuilt", ()):            # fx-kmod K2: combined DRI1/Linux objects, staged modules
             if prebuilt is None or key not in (prebuilt or {}):
-                if key in ("nouveau61", "i915"):         # behind NOUVEAU61_LINK / I915_LINK
+                if key in ("nouveau61", "i915", "intel_uxa"):   # behind NOUVEAU61_LINK / I915_LINK
                     continue
                 raise SystemExit(f"{spec['name']}: prebuilt object {key!r} was not built")
             objects.append(prebuilt[key])
@@ -1524,12 +1583,12 @@ def main(argv: list[str] | None = None) -> int:
                         "tdfx/tdfx3d_experiment.c", "tdfx/tdfx3d_backend.c", "tdfx/tdfx3d_owner.c", "tdfx/tdfx3d_probe.c",
                         "tdfx/mesa_drm.c", "tdfx/mesa_owner.c", "tdfx/mesa_transport.c", "tdfx/mesa_platform.c", "s3legacy/engine.c",
                         "s3legacy/driver.c", "s3legacy/platform.c", "s3trio64/engine.c", "s3virge/driver.c", "s3virge/ddx.c",
-                        "i810/driver.c", "i810/memory.c", "i810/i8103d.c", "i810/i8103d_runtime.c", "i810/i8103d_probe.c", "i810/i8103d_owner.c", "i810/mesa_drm.c")] +
+                        "i810/memory.c")] +
                     # fx-voodoo12 round 2: the Voodoo Graphics/Voodoo2 owner and its binding
                     [SRC / "drivers/video/voodoo" / name for name in ("voodoo_hw.c", "voodoo_verify.c", "voodoo_owner.c", "driver.c")] +
                     [SRC / "drivers/video/drm" / name for name in ("drm.c", "dri1_irq.c", "dri1_irq_kernel.c", "shared_map.c")] +
-                    [SRC / "drivers/video/linuxdrm" / name for name in ("adapter.c", "kernel.c", "irq_kernel.c", "firmware_kernel.c", "agp_kernel.c", "stolen_kernel.c")] +
-                    [SRC / "drivers/video/xddx" / name for name in ("services.c", "vga_mode.c", "vgahw.c", "resources.c", "dri1.c")] +
+                    [SRC / "drivers/video/linuxdrm" / name for name in ("adapter.c", "kernel.c", "irq_kernel.c", "firmware_kernel.c", "agp_kernel.c", "stolen_kernel.c", "native_ddx.c", "native_vm_kernel.c")] +
+                    [SRC / "drivers/video/xddx" / name for name in ("services.c", "agp_kernel.c", "vga_mode.c", "vgahw.c", "resources.c", "dri1.c")] +
                     [SRC / "drivers/video/s3savage" / name for name in ("register.c", "owner.c", "savage3d.c", "savage3d_owner.c", "mesa_drm.c", "platform.c", "engine_ddx.c")] +
                     [SRC / "drivers/video/radeon2d" / name for name in ("engine.c", "cursor.c", "driver.c", "radeon3d.c", "radeon3d_owner.c", "mesa_owner.c", "mesa_platform.c", "kms_vram.c", "kms_host.c", "kms_front.c", "kms_ddx.c", "kms_worker.c")] +
                     [SRC / "drivers/video/nv2d" / name for name in ("adapter.c", "engine.c", "hardware.c", "dma_hw.c", "rom.c", "mesa_owner.c", "mesa_platform.c")] +

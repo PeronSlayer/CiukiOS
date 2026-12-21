@@ -2869,11 +2869,16 @@ int main(int argc,char **argv)
     }
     if (variant3==45 || variant3==46) {
         owner_enumerate_formats();
-        assert(enumeration_queries==73);
+        /* fx-intelops round 6 (R5-2): 18 enumerations (the count, 16
+         * DescribePixelFormat, one ChoosePixelFormat) of the 8 of gdi32's 16
+         * formats opengl32 admits (admission.h gl_hw_format_supported:
+         * formats 1-5, 9, 11 and 15), and the driver's own query: 145 (ten
+         * formats: 12 x 6 + 1 = 73). */
+        assert(enumeration_queries==18*8+1);
         assert(client_sleeps3==SAVAGE3D_PROBE_CLIENT_US/1000);
         assert(savage3d_owner_prepare(42)==-ETIMEDOUT);
         assert(client_sleeps3==SAVAGE3D_PROBE_CLIENT_US/1000);
-        puts("actual GDI descriptor/ten-format enumeration/choose: one shared wait, including frozen clock PASS");
+        puts("actual GDI descriptor/sixteen-format enumeration/choose: one shared wait, including frozen clock PASS");
     }
     if (variant3==44) {
         fb3.generation=43;

@@ -2,13 +2,65 @@
 
 Every file in this directory is byte-identical to the file of the same path
 in `linux-6.1.100.tar.xz` (SHA256SUMS; tests/host/test_i915_port.py checks
-every hash on each run). The two changes to upstream code (rounds 4 and 11)
+every hash on each run). The six listed changes to upstream code
 are patches applied exactly (`patch --fuzz=0`) to copies in
 `build/external/linux-i915-6.1.100-ciuki` by the recipe
 (`src/kernel/drivers/video/intel2d/i915/build.py`, `PATCHES`), as fx-svga's
 vmwgfx recipe does; the vendored bytes stay unchanged.
 
 ## Patches
+
+fx-intelops Round 3 compiles complete Linux 6.1.100
+`gem/i915_gem_shmem.c` and `gem/i915_gemfs.c` (plus its header), replacing
+`region.c` and the extracted shmem release/predicate substitutes. Their
+pristine bytes and MIT notices remain intact; SHA256SUMS/UPSTREAM.json
+record them. Source: gregkh/linux tag v6.1.100, verified through its GitHub
+contents endpoint. Shared platform shmem supplies resident, budgeted cached
+pages, dirty/accessed state, write operations, file/page references and
+truncation; PFN lookup covers pagecache allocations as well as direct
+module allocations. SG walkers resolve PFNs across separately allocated
+descriptors. The hugepage mount branch is unused on these generations
+without an IOMMU; unavailable mount calls fail. Legacy implicit user-VMA
+transport remains unavailable (-ENODEV); explicit mmap offsets retain the
+original fault/revocation path. The whole upstream reset/display sequence
+is preserved, including CPU-console fallback on a failed gen3 reset.
+
+- `0005-shmem-release-partial-first-segment.patch`: in
+  `shmem_sg_alloc_table`'s error path, test `st->nents`, not whether `sg`
+  advanced beyond its first entry. OOM can occur after pinning pages into
+  that first contiguous segment. The original branch loses those pins;
+  release every populated segment with the existing upstream helper.
+  Reproduced by the host `shmem-failure` case before the correction.
+- `0006-phys-free-sg-on-page-read-error.patch`: in
+  `i915_gem_object_get_pages_phys`, release the allocated SG table before
+  freeing its descriptor when a backing-page read fails during copy-in.
+  The existing coherent allocation unwind stays unchanged. Cursor models
+  refuse a replacement after one cache page and verify the old cursor
+  stays active, then verify complete cleanup and retry.
+
+Both patches change error ownership only, applied to build copies with
+`--fuzz=0`; no drawing, conversion, register or reset algorithm is replaced.
+No new included-C source is selected; target/combined nm audits still
+check that no external definition duplicates the shared Linux DRM library.
+
+fx-intelops Round 2 continuation changes platform glue only: the native
+diagnostic uses the kernel string/export boundary; scalar buffer access
+proves live RAM membership without probing ROM through `virt_to_page`;
+teardown refuses a display whose upstream interrupt service remains
+disabled after a failed gen3 reset. The original reset/display algorithms
+are unchanged. Owner tests cover native diagnostics, framebuffer lifetime,
+gen2 wedging, successful gen3 reset and failed-reset retention. Overlay
+tests cover all ten retained gen2/gen3 display IDs and packed/planar input.
+
+- `src/kernel/drivers/video/intel2d/i915/patches/0004-overlay-source-offset-overflow.patch`
+  (`display/intel_overlay.c`, `check_overlay_src`, fx-intelops Round 2):
+  promote the Y/U/V source offsets to u64 before adding the bounded plane
+  size. A source at 0xffffc000 plus 64 rows of 256 bytes wraps to zero in
+  the original u32 addition, passing the object's extent check. The original
+  format, size, stride, scale, filter and command paths are unchanged. The
+  native primary/master ioctl is now wired to this whole upstream unit;
+  malformed extents must not escape its BO. Host overlay tests cover packed
+  Y and both planar chroma offsets, rejecting them before another flip.
 
 - `src/kernel/drivers/video/intel2d/i915/patches/0001-intel-gtt-scratch-page-teardown-once.patch`
   (`drivers/char/agp/intel-gtt.c`, `intel_gtt_teardown_scratch_page`):
@@ -82,7 +134,10 @@ copies (the test checks it) but are compiled once, by the layer.
 - `src/kernel/drivers/video/intel2d/i915/device.c`: the seam
   (`i915_port.h`), `struct drm_driver` (`i915_driver.c` 1812-1938 minus KMS,
   syncobj, PRIME, dumb buffers, mmap and the ioctls of units not compiled:
-  NULL entries, which `drm_ioctl` answers `-EINVAL`), the
+  NULL entries, which `drm_ioctl` answers `-EINVAL`; later rounds restored
+  them: KMS, dumb buffers and mmap in rounds 8 and 11, the overlay ioctls in
+  fx-intelops round 2 of 2026-12-03, REG_READ, PERF and QUERY in fx-intelops
+  round 2 of 2026-12-19, so no entry is NULL any more), the
   `struct linuxdrm_module` and its probe/remove glue around `linuxdrm_bind`.
   Round 7's `i915_port_gtt_copy` (a software fence emulation behind the
   private GTT_COPY request) is gone in round 8: clients map objects through
@@ -289,7 +344,9 @@ copy.
   `device.c`: the `drm_driver` has `DRIVER_MODESET | DRIVER_ATOMIC`,
   `dumb_create`, `dumb_map_offset`, `lastclose` and the
   `GET_PIPE_FROM_CRTC_ID` and `SET_SPRITE_COLORKEY` ioctls as upstream; the
-  overlay ioctls stay NULL (plan P4e); the module record declares
+  overlay ioctls stayed NULL until plan P4e (since fx-intelops round 2 of
+  2026-12-03 they are `display/intel_overlay.c`'s, `DRM_MASTER`); the module
+  record declares
   `LINUXDRM_KMS_PROVIDER` with `LINUXDRM_SVC_KMS | LINUXDRM_SVC_VBLANK`.
 - **Glue** `excluded_display.c`: 216 functions of units not compiled, in
   three kinds: 133 EXCLUDED (a fault if reached), 70 ABSENT (the upstream
@@ -468,3 +525,224 @@ io_mapping_map_wc seam now returns NULL on failure, as i915_vma_pin_iomap
 checks; only the one-page atomic/local forms use the bounded sink. Resume
 checks platform authority between stages and contains a late loss before
 readout; no upstream file is changed for these platform checks.
+
+## fx-intelops Round 3 continuation: original GEM_MMAP
+
+No new upstream patch or source import. The family overlay delegates
+vm_mmap/find_vma/mmap_write_lock_killable to the shared DRM file/VMA
+service. This executes the unchanged 6.1.100 `gem/i915_gem_mman.c` handler,
+including its WC-protection adjustment. A missing caller mapping
+transport returns ENODEV, and no kernel pointer reaches an ordinary
+process ioctl. The shared adaptation and native-mmap model are recorded
+in `third_party/linux-drm-6.1.100/PATCHES.md`.
+
+## fx-intelops persistent-owner native transport
+
+No upstream hunk. `intel2d/i915_kms.inc: intel_i915_ddx_services` installs
+the shared native primary-file transport on this persistent provider,
+requiring complete caller VM callbacks. The original operation hooks
+exclude/republish the console across master changes; shutdown refuses
+retained files/maps before module removal. A binding generation survives
+scanout changes. Failed console publication reaches the native caller;
+a consumed close token retries without releasing the Linux file twice.
+Refused module removal preserves the installed service for re-entry.
+This is host-tested platform glue, not a kernel lazy-VM
+implementation or full UXA/DDX admission. Source decisions and exact
+upstream master/event/GEM_MMAP references are recorded in the latest
+continuation of `docs/design/intel-ddx-port.md`.
+
+## fx-intelops complete shared DMI matching
+
+`include/ciuki_i915_display.h` now imports the exact shared Linux 6.1.100
+DMI declarations instead of its former always-no-match functions. The
+shared layer owns BIOS/SMBIOS scan, complete field/device/OEM decoding and
+the original matcher/callback routines on a binding-owned snapshot. All
+original i915 DMI tables and callbacks remain unchanged. The actual AOpen
+no-LVDS callback in `display/intel_lvds.c` is exercised on 915GM, beside
+the nonmatching connected panel and repeated suspend/resume/bind cycles.
+No original i915 source byte, source list, register or reset sequence is
+changed. Shared decoder adaptations and the DRM minor OOM cleanup patch
+are enumerated in `third_party/linux-drm-6.1.100/PATCHES.md`.
+The original OpRegion VBT and mailbox services remain implementation work;
+this shared metadata service alone does not admit operational UXA/DDX.
+
+## fx-intelops native kernel mapping continuation
+
+No upstream file, patch hunk or unit list changes. The persistent owner's
+`intel_i915_ddx_services(services, NULL)` selects the shared native kernel
+CPU/GTT mapper on its existing device. `intel_i915_ddx_call` supplies the
+guarded callback and display reservation. The original GEM/file VMA fault,
+fence, reset, mode-setting and firmware sequences are unchanged. Default
+installation/master/lastclose and ten-chip VM/fault fixtures are host
+evidence; they do not supply full UXA/DRI1 or OpRegion admission.
+
+## fx-intelops final round (2026-12-19): the ACPI OpRegion
+
+No upstream hunk; two whole units added. `drivers/gpu/drm/i915/display/intel_opregion.c`
+(git blob caa07ef34f21ef75fb53a0ea6b8d4649161f8038) and `display/intel_acpi.c`
+(blob 9df78e7caa2bd7886c4df3376802179f6be91532) are vendored byte-identical
+from v6.1.100 (`SHA256SUMS`, `UPSTREAM.json` record `intelops_final_opregion`)
+and compiled by the recipe's `DISPLAY` list, as `i915-$(CONFIG_ACPI)` of the
+i915 Makefile (263-265) adds them. The family overlay
+(`include/ciuki_i915_display.h`) turns on `CONFIG_ACPI` and `CONFIG_ACPI_VIDEO`
+(i915 Kconfig 22-29: DRM_I915 selects ACPI_VIDEO if ACPI) and supplies the
+ACPI vocabulary those units name: `ACPI_HANDLE`/`ACPI_COMPANION` answer NULL
+(CiukiOS attaches no ACPI companion to the PCI device, so `_DSM` and the
+connector firmware nodes are never evaluated: `intel_dsm_detect`,
+`intel_dsm_get_bios_data_funcs_supported` and
+`intel_acpi_assign_connector_fwnodes` take their upstream no-handle exits),
+and include/acpi/video.h's backlight type from the shared layer's port of
+`drivers/acpi/video_detect.c` autodetection. The shared layer adds memremap
+of firmware memory (kernel/iomem.c) and the ACPI notifier chain
+(drivers/acpi/event.c, kernel/notifier.c); see
+`third_party/linux-drm-6.1.100/PATCHES.md`. CiukiOS glue calls the unchanged
+entry points at upstream's places: `intel_opregion_setup` after
+`i915_ggtt_enable_hw` (i915_driver.c 674), `intel_register_dsm_handler` /
+`intel_unregister_dsm_handler` (757, 774), `intel_opregion_suspend(PCI_D1)` /
+`intel_opregion_resume` around the firmware hand-over (1200-1201, 1356), and
+`intel_opregion_unregister` from `intel_display_driver_unregister` (or at a
+failed probe's teardown). The ASLE interrupt is upstream's
+(`i915_irq.c` I915_ASLE_INTERRUPT and the PIPESTAT BLC event).
+
+## fx-intelops round 2 (2026-12-19): the ioctl table's handlers, no new patch
+
+No upstream hunk; four whole units added, vendored byte-identical from tag
+v6.1.100 of https://github.com/gregkh/linux (bytes from
+`https://raw.githubusercontent.com/gregkh/linux/v6.1.100/<path>`, git blob ids
+equal to the GitHub contents API; `SHA256SUMS`, `UPSTREAM.json` record
+`intelops_round2_ioctls`): `drivers/gpu/drm/i915/i915_ioctl.c` (with
+`i915_ioctl.h`), `i915_query.c` (with `i915_query.h`), `i915_perf.c` and
+`gt/intel_sseu.c`, all `i915-y` units of the i915 Makefile, compiled by the
+recipe's `IOCTLS` list. `device.c`'s table now names upstream's handlers with
+upstream's flags (`i915_driver.c` 1883-1891): `I915_REG_READ`
+`i915_reg_read_ioctl`, `I915_PERF_OPEN`/`ADD_CONFIG`/`REMOVE_CONFIG`
+`i915_perf_*_ioctl`, `I915_QUERY` `i915_query_ioctl`, each
+`DRM_RENDER_ALLOW`. On gen2/gen3 they answer as Linux 6.1 does: `REG_READ`
+`-EINVAL` (its whitelist, `RING_TIMESTAMP`, starts at graphics version 4),
+the PERF ioctls `-ENOTSUPP` (`i915_perf_init` sets no OA operation below
+Haswell, so `perf->i915` stays NULL), `QUERY` the engine list (RCS0) and the
+system memory region with data, `-ENODEV` for topology (no slices),
+perf configs, the hwconfig blob and geometry subslices.
+
+CiukiOS glue at upstream's places: `i915_perf_init` before
+`intel_gt_assign_ggtt` (`i915_driver_hw_probe` 612, `probe.c`),
+`i915_perf_fini` where `i915_driver_hw_remove` runs (712, `probe.c`
+teardown, also the probe's `err_perf` unwinding), `i915_perf_register`
+after `drm_dev_register` and `i915_perf_unregister` before
+`drm_dev_unregister` (747, 784, `device.c`), and
+`i915_perf_sysctl_register`/`_unregister` in the module's init functions
+(`i915_module.c` 73-74, `probe.c`). `I915_PARAM_PERF_REVISION` now comes
+from `i915_perf.c`'s own `i915_perf_ioctl_version`.
+
+Overlay additions (`include/ciuki_i915_overlay.h`, upstream semantics):
+`lib/bitmap.c` `bitmap_from_arr32` (both word sizes), `bitmap_intersects`,
+`bitmap_shift_right` and `include/linux/bitmap.h` `bitmap_copy_clear_tail`;
+`kernel/time/hrtimer.c` `hrtimer_forward` and `hrtimer_forward_now` on the
+overlay's hrtimers (resolution one tick, `LOW_RES_NSEC` without
+`CONFIG_HIGH_RES_TIMERS`); `poll_wait` as `include/linux/poll.h`'s function
+instead of the layer's function-like macro, which would expand the stream
+operation call `stream->ops->poll_wait(...)`; `fs/anon_inodes.c`
+`anon_inode_getfd` over the overlay's descriptor policy (no descriptor to
+give: `-EOPNOTSUPP`, never reached on gen2/gen3); `lib/uuid.c`
+`uuid_is_valid`; `struct kobj_attribute` with its `show`/`store` members
+(`include/linux/kobject.h` 143-149); `include/linux/sysfs.h` without
+`CONFIG_SYSFS` (`sysfs_create_group` 0, `sysfs_remove_group` nothing,
+`sysfs_attr_init` empty) and `S_IRUGO`; `include/linux/sysctl.h` without
+`CONFIG_SYSCTL` (`struct ctl_table`, `register_sysctl` NULL,
+`unregister_sysctl_table` nothing).
+
+`excluded.c`: `kobject_create_and_add`/`kobject_put` (`lib/kobject.c`) and
+`intel_gt_clock_interval_to_ns`/`intel_gt_ns_to_clock_interval`
+(`gt/intel_gt_clock_utils.c`) are EXCLUDED: only `i915_perf.c`'s OA paths
+name them, after `perf->i915` is set; `sysctl_vals` and
+`proc_dointvec_minmax` (`-ENOSYS`) are `kernel/sysctl.c`'s definitions
+without `CONFIG_PROC_SYSCTL`. The former stubs of `intel_sseu.c`
+(`intel_sseu_info_init`, `intel_sseu_dump`, `intel_sseu_subslice_total`,
+`intel_sseu_get_hsw_subslices`, `intel_slicemask_from_xehp_dssmask`) and of
+`i915_perf_ioctl_version` are gone: the compiled units define them
+(`intel_sseu_info_init` has no branch below Haswell, so the topology stays
+empty, as before).
+
+## fx-intelops round 2, addendum 2 (2026-12-19): the layer's backlight class
+
+No upstream hunk. `CONFIG_BACKLIGHT_CLASS_DEVICE` stays on, but the class is
+no longer the overlay's private copy kept by `display.c`: `ciuki_i915_display.h`
+includes the shared layer's `ciuki_linuxdrm_backlight.h`
+(`src/kernel/drivers/video/linuxdrm/backlight.c`, Linux v6.1.100
+`drivers/video/backlight/backlight.c`, see
+`third_party/linux-drm-6.1.100/PATCHES.md`), and `display/intel_backlight.c`
+links to it unchanged: `intel_backlight_device_register` (941-1021)
+registers `intel_backlight` only when `acpi_video_backlight_use_native()`
+answers true (958, `drivers/acpi/video_detect.c` compiled whole in the
+layer), and `intel_backlight_device_unregister` (1023-1031) removes it. The port's
+backlight seam (`i915_port_backlight`, `_set`) finds the binding's device
+through the layer (`ldrm_backlight_of`), and `i915_port_stats` counts them
+(`ldrm_backlight_count`). The layer publishes the device to the kernel's
+NATIVE brightness method (`core/backlight.c`, third after ACPI video and
+the ThinkPad NVRAM level), so call 73 and the ACPI video bus's brightness
+notifications reach it; `asle_set_backlight` (`intel_opregion.c` 470-474)
+still ignores the firmware's ASLE requests when the type is native. The
+SWSCI configuration word (E8h) is written through the owner with the
+display lent (lead decision 4b; `glue.c`, `driver.c` admits only SCISEL and
+GSSCIE changes), and the firmware's IGD handlers reach the OpRegion and
+E4h/E8h through the ACPI runtime's grant (`src/kernel/acpi/regions.c`).
+
+## fx-intelops round 3 (2026-12-19): brightness precedence
+
+No upstream hunk. Addendum 2's "third after ACPI video and the ThinkPad NVRAM
+level" is superseded by the lead's round-3 decision: the kernel's method
+service ranks the published `intel_backlight` as
+`__acpi_video_get_backlight_type` does (ACPI video, unless Windows 8+
+firmware prefers native; then native; then the vendor method), so on
+firmware without ACPI brightness control `intel_backlight` replaces the
+ThinkPad NVRAM level and the ThinkPad level stays off
+(`third_party/linux-drm-6.1.100/PATCHES.md`, round 3).
+
+## fx-intelops round 4 (2026-12-20): the X server's scanout and flink
+
+No upstream hunk. The owner's X server (`intel2d/i915_uxa.inc`) needs two
+glue functions:
+- `i915_port_scanout` (`i915/fbdev.c`) reads the front the master's
+  framebuffer puts on the planes, under `drm_modeset_lock_all`. Every
+  configured CRTC (`drm_crtc_state.enable`) must have that object as its
+  primary plane's framebuffer, through the GGTT view the module pinned
+  (`intel_plane_state.ggtt_vma`, `intel_plane_pin_fb`; on gen2/gen3 a tiled
+  scanout is fenced, `intel_pin_and_fence_fb_obj`). The function returns the
+  offset, pitch, format and the aperture bus address. `enable` and not
+  `active`: the master's DPMS off (`drm_atomic_connector_commit_dpms`) clears
+  only `active`, and the plane keeps its framebuffer and pinned view
+  (`intel_plane_copy_uapi_to_hw_state` 328, `intel_prepare_plane_fb`
+  1027-1031).
+- `i915_port_flink` (`i915/present.c`) names a client's object for the
+  server with `drm_gem_flink_ioctl`. An object the adapter holds without a
+  handle gets a temporary handle on the owner's present file
+  (`drm_gem_handle_create`). In Linux a flink name lives only while the
+  object has a handle: the last handle's close removes it
+  (`drm_gem.c` `drm_gem_object_handle_put_unlocked` 218-219,
+  `drm_gem_object_handle_free` 182-191), and `drm_gem_open_ioctl` finds
+  names only in `object_name_idr` (870). So the temporary handle stays
+  until the server's copy has opened and released the object
+  (`i915_port_flink_put`, after `intel_uxa_present`). Closing it right
+  after the flink made the server's GEM_OPEN fail with -ENOENT.
+- `i915_port_scanout` (`i915/fbdev.c`) also records which file committed
+  the scanout while it is the DRM master (`drm_is_current_master`), the
+  pipes of its active CRTCs and each pipe's visible lines (the mode's
+  `vdisplay`, at most the framebuffer's height). `i915_port_server_clear`
+  forgets them when the owner's server leaves or stops (LeaveVT, close),
+  inside the port's section. `ciuki_i915_server_client` answers for the
+  verifier (below).
+
+The CiukiOS gen2/gen3 batch verifier (`i915/verifier.c`, decision D5 of
+`docs/design/f7-family-intel-gen2-gen3.md`) admits
+`MI_LOAD_SCAN_LINES_INCL` and `MI_WAIT_FOR_EVENT` from that file, which is
+what `I830DRI2CopyRegion` (xf86-video-intel 2.21.15 `src/uxa/intel_dri.c`
+427-545) emits before its copy: two loads of one pipe (bit 20 of the first
+dword selects pipe B) whose pipe must be one the server scans out and whose
+lines must lie within that pipe's visible lines, then one wait on the same
+pipe's scan-line window event (`MI_WAIT_FOR_PIPEA_SCAN_LINE_WINDOW` bit 1,
+`MI_WAIT_FOR_PIPEB_SCAN_LINE_WINDOW` bit 5). Before this round only the
+owner's own present client could emit the sequence. Each wait now needs its
+own pair of loads, for the present client too (`present.c` emits one pair
+per wait). A wait without its loads, on the other pipe, or on a pipe the
+server does not scan out is refused (-EACCES), as before for any other
+client.

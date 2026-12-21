@@ -25,7 +25,7 @@ void owner_enumerate_formats(void)
 {
     PIXELFORMATDESCRIPTOR p={0};
     int count=DescribePixelFormat(1,1,sizeof(p),&p);
-    assert(count==10);
+    assert(count==16); /* fx-intelops round 6: gdi32 formats 11-16 (R5-2) */
     for (int i=1;i<=count;i++) assert(DescribePixelFormat(1,i,sizeof(p),&p)==count);
     assert(ChoosePixelFormat(1,&p)>0);
     const struct gl_hw_driver *driver=w32_gdi_render3d(GL_HW_VERSION);

@@ -15,6 +15,7 @@ PRIVATE_DRIVERS=(
     'src/kernel/drivers/video/i740/',
     'src/kernel/drivers/video/i810/',
     'src/kernel/drivers/video/intel2d/',
+    'src/kernel/drivers/video/intelddx/',      # fx-intelops: private legacy DDX display transaction
     'src/kernel/drivers/video/mach64/',
     'src/kernel/drivers/video/matrox/',
     'src/kernel/drivers/video/neomagic/',

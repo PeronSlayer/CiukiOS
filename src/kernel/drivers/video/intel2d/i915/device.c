@@ -20,10 +20,11 @@
  * The struct drm_driver is i915_driver.c's (v6.1.100, 1812-1938) minus what
  * the port does not provide, each listed in
  * third_party/linux-i915-6.1.100/PATCHES.md ("linuxdrm module overlay"):
- * DRIVER_SYNCOBJ and PRIME (refused by the layer, doc 4.2) and the ioctls
- * whose units the port does not compile (overlay until plan P4e, perf,
- * query, REG_READ): NULL entries, which upstream drm_ioctl answers with
- * -EINVAL ("no function"). Round 11 (port plan P4a, contract section 22):
+ * DRIVER_SYNCOBJ and PRIME (refused by the layer, doc 4.2). Every ioctl
+ * entry has upstream's handler and flags (fx-intelops round 2: REG_READ,
+ * the PERF ioctls and QUERY from the compiled i915_ioctl.c, i915_perf.c and
+ * i915_query.c; the overlay ioctls since fx-intelops round 2 of 2026-12-03,
+ * display/intel_overlay.c). Round 11 (port plan P4a, contract section 22):
  * DRIVER_MODESET/DRIVER_ATOMIC, the dumb buffers, the lastclose fbdev
  * restore and the display ioctls are upstream's; the module is the family's
  * mode provider (gpu-platform-complete.md D3: LINUXDRM_KMS_PROVIDER) when
@@ -54,12 +55,17 @@
 #include "gem/i915_gem_tiling.h"
 #include "gem/i915_gem_object.h"
 #include "i915_getparam.h"
+#include "i915_ioctl.h"
+#include "i915_perf.h"
+#include "i915_query.h"
 #include "i915_driver.h"
+#include "i915_irq.h"
 #include "i915_drm_client.h"
 #include "i915_file_private.h"
 #include "display/intel_display.h"
 #include "display/intel_fbdev.h"
 #include "display/intel_sprite.h"
+#include "display/intel_overlay.h"
 #include <drm/drm_drv.h>
 #include <drm/drm_file.h>
 #include <drm/drm_ioctl.h>
@@ -110,6 +116,12 @@ static void i915_driver_lastclose(struct drm_device *dev)
 static long i915_driver_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 {
     if (ciuki_i915_handover_refuses(ciuki_i915_current)) return -EBUSY;
+    /* A DOS hand-back is not Linux's D3-cold power cycle. Keep the lead's
+     * boot-long render failure even if upstream's resume sanitizes GT state.
+     * KMS, object cleanup and the CPU console remain usable. */
+    if (ciuki_i915_current->render_wedged &&
+        (cmd == DRM_IOCTL_I915_GEM_EXECBUFFER || cmd == DRM_IOCTL_I915_GEM_EXECBUFFER2 ||
+         cmd == DRM_IOCTL_I915_GEM_EXECBUFFER2_WR)) return -EIO;
     return drm_ioctl(filp, cmd, arg);
 }
 static const struct file_operations i915_driver_fops = {
@@ -168,22 +180,22 @@ static const struct drm_ioctl_desc i915_ioctls[] = {
     DRM_IOCTL_DEF_DRV(I915_GEM_GET_APERTURE, i915_gem_get_aperture_ioctl, DRM_RENDER_ALLOW),
     DRM_IOCTL_DEF_DRV(I915_GET_PIPE_FROM_CRTC_ID, intel_get_pipe_from_crtc_id_ioctl, 0),
     DRM_IOCTL_DEF_DRV(I915_GEM_MADVISE, i915_gem_madvise_ioctl, DRM_RENDER_ALLOW),
-    DRM_IOCTL_DEF_DRV(I915_OVERLAY_PUT_IMAGE, NULL, DRM_MASTER),
-    DRM_IOCTL_DEF_DRV(I915_OVERLAY_ATTRS, NULL, DRM_MASTER),
+    DRM_IOCTL_DEF_DRV(I915_OVERLAY_PUT_IMAGE, intel_overlay_put_image_ioctl, DRM_MASTER),
+    DRM_IOCTL_DEF_DRV(I915_OVERLAY_ATTRS, intel_overlay_attrs_ioctl, DRM_MASTER),
     DRM_IOCTL_DEF_DRV(I915_SET_SPRITE_COLORKEY, intel_sprite_set_colorkey_ioctl, DRM_MASTER),
     DRM_IOCTL_DEF_DRV(I915_GET_SPRITE_COLORKEY, drm_noop, DRM_MASTER),
     DRM_IOCTL_DEF_DRV(I915_GEM_WAIT, i915_gem_wait_ioctl, DRM_RENDER_ALLOW),
     DRM_IOCTL_DEF_DRV(I915_GEM_CONTEXT_CREATE_EXT, i915_gem_context_create_ioctl, DRM_RENDER_ALLOW),
     DRM_IOCTL_DEF_DRV(I915_GEM_CONTEXT_DESTROY, i915_gem_context_destroy_ioctl, DRM_RENDER_ALLOW),
-    DRM_IOCTL_DEF_DRV(I915_REG_READ, NULL, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_REG_READ, i915_reg_read_ioctl, DRM_RENDER_ALLOW),
     DRM_IOCTL_DEF_DRV(I915_GET_RESET_STATS, i915_gem_context_reset_stats_ioctl, DRM_RENDER_ALLOW),
     DRM_IOCTL_DEF_DRV(I915_GEM_USERPTR, i915_gem_userptr_ioctl, DRM_RENDER_ALLOW),
     DRM_IOCTL_DEF_DRV(I915_GEM_CONTEXT_GETPARAM, i915_gem_context_getparam_ioctl, DRM_RENDER_ALLOW),
     DRM_IOCTL_DEF_DRV(I915_GEM_CONTEXT_SETPARAM, i915_gem_context_setparam_ioctl, DRM_RENDER_ALLOW),
-    DRM_IOCTL_DEF_DRV(I915_PERF_OPEN, NULL, DRM_RENDER_ALLOW),
-    DRM_IOCTL_DEF_DRV(I915_PERF_ADD_CONFIG, NULL, DRM_RENDER_ALLOW),
-    DRM_IOCTL_DEF_DRV(I915_PERF_REMOVE_CONFIG, NULL, DRM_RENDER_ALLOW),
-    DRM_IOCTL_DEF_DRV(I915_QUERY, NULL, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_PERF_OPEN, i915_perf_open_ioctl, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_PERF_ADD_CONFIG, i915_perf_add_config_ioctl, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_PERF_REMOVE_CONFIG, i915_perf_remove_config_ioctl, DRM_RENDER_ALLOW),
+    DRM_IOCTL_DEF_DRV(I915_QUERY, i915_query_ioctl, DRM_RENDER_ALLOW),
     DRM_IOCTL_DEF_DRV(I915_GEM_VM_CREATE, i915_gem_vm_create_ioctl, DRM_RENDER_ALLOW),
     DRM_IOCTL_DEF_DRV(I915_GEM_VM_DESTROY, i915_gem_vm_destroy_ioctl, DRM_RENDER_ALLOW),
 };
@@ -226,6 +238,10 @@ static int i915_module_probe(struct linuxdrm_device *ldev, const struct linuxdrm
         err = drm_dev_register(&p->i915->drm, 0);
         if (!err) {
             p->registered = true;
+            /* fx-intelops round 2: i915_driver_register 747, after the
+             * device is exposed (nothing to expose on gen2/gen3: perf->i915
+             * stays NULL, i915_perf_init). */
+            i915_perf_register(p->i915);
             /* Round 11: i915_driver_register 745-750 (output polling,
              * power domains enabled). */
             if (ciuki_i915_has_display(p)) ciuki_i915_display_register(p);
@@ -244,7 +260,11 @@ static void i915_module_remove(struct linuxdrm_device *ldev)
     /* Round 11: i915_driver_unregister 775-787: the display first (polling
      * off, every CRTC off: drm_atomic_helper_shutdown), then the device. */
     ciuki_i915_display_unregister(p);
-    if (p->registered) { drm_dev_unregister(&p->i915->drm); p->registered = false; }
+    if (p->registered) {
+        i915_perf_unregister(p->i915);    /* fx-intelops round 2: i915_driver_unregister 784 */
+        drm_dev_unregister(&p->i915->drm);
+        p->registered = false;
+    }
     ciuki_i915_teardown(p);
 }
 /* Gen2 is served by the classic Mesa 7.11.2 i915 driver (registry id 15,
@@ -303,6 +323,18 @@ static bool classic_client(uint16_t id) { return gen2_id(id) || id == 0x258a; }
  * (gt/intel_ggtt.c 94-98). A leased window or page budget below this is
  * refused here, before any upstream code runs. */
 #define CIUKI_I915_WINDOW_MIN 256u
+static int operation_begin(void *ctx)
+{
+    struct i915_port *p = ctx;
+    return p->io.console_enter ? p->io.console_enter(p->io.ctx) : 0;
+}
+static void operation_end(void *ctx, int error)
+{
+    struct i915_port *p = ctx;
+    if (p->i915 && p->gt_init && !p->abandoned && p->stats.gpu_errors && intel_gt_is_wedged(to_gt(p->i915)))
+        p->render_wedged = true;
+    if (p->io.console_leave) p->io.console_leave(p->io.ctx, error);
+}
 int i915_port_create(const struct i915_port_io *io, const struct i915_port_config *cfg, struct i915_port **out)
 {
     if (cfg && ((cfg->gtt_count && cfg->gtt_count < CIUKI_I915_WINDOW_MIN) ||
@@ -314,7 +346,7 @@ int i915_port_create(const struct i915_port_io *io, const struct i915_port_confi
         (u64)cfg->gtt_first + cfg->gtt_count > cfg->aperture_bytes / PAGE_SIZE ||
         cfg->ram_pages > (UINT_MAX >> PAGE_SHIFT)) return -EINVAL;
     /* Round 11: the display comes with the whole GTT (i915_port.h). */
-    if (cfg->display && (cfg->gtt_first || cfg->gtt_count != cfg->aperture_bytes / PAGE_SIZE)) return -EINVAL;
+    if (cfg->display && (cfg->gtt_first || cfg->gtt_count != cfg->aperture_bytes / PAGE_SIZE || cfg->irq >= 16)) return -EINVAL;
     *out = NULL;
     if (!gen2_id(cfg->pci_device) && !gen3_id(cfg->pci_device)) return -ENODEV;
     if (ciuki_i915_current) return -EBUSY;
@@ -332,11 +364,11 @@ int i915_port_create(const struct i915_port_io *io, const struct i915_port_confi
         .size = sizeof(owner), .name = "0000:00:02.0", .vendor = PCI_VENDOR_ID_INTEL, .device = cfg->pci_device,
         .subsystem_vendor = cfg->subsystem_vendor, .subsystem_device = cfg->subsystem_device,
         .revision = cfg->revision, .bus = 0, .slot = 2, .function = 0, .pci_class = PCI_CLASS_DISPLAY_VGA << 8,
-        .irq = 0,                                   /* polled: GEN2_IER is never written (glue.c) */
+        .irq = cfg->display ? cfg->irq : 0,
         .ram_budget = cfg->ram_pages << PAGE_SHIFT,
-        .operation_begin = p->io.console_enter,
-        .operation_end = p->io.console_leave,
-        .operation_ctx = p->io.ctx,
+        .operation_begin = operation_begin,
+        .operation_end = operation_end,
+        .operation_ctx = p,
     };
     bool gen3 = cfg->gtt_bus != 0;
     owner.bar[gen3 ? 0 : 1] = cfg->mmio_bus; owner.bar_bytes[gen3 ? 0 : 1] = CIUKI_I915_MMIO_BYTES;
@@ -392,6 +424,28 @@ int i915_port_create(const struct i915_port_io *io, const struct i915_port_confi
 
 struct linuxdrm_device *i915_port_device(const struct i915_port *p) { return p ? p->ldev : NULL; }
 
+/* Linux's sysfs event consumers are native owner diagnostics here. Preserve
+ * the original event ordering and payload; this is not a second recovery
+ * state machine, and no notification revokes the display or GEM lifetime. */
+int ciuki_i915_uevent(struct kobject *object, enum kobject_action action, char **env)
+{
+    struct i915_port *p = ciuki_i915_current;
+    if (!p || !p->i915 || p->abandoned) return -ENODEV;
+    if (!p->i915->drm.primary || !p->i915->drm.primary->kdev ||
+        object != &p->i915->drm.primary->kdev->kobj || action != KOBJ_CHANGE || !env)
+        return 0;
+    for (unsigned i = 0; env[i]; i++) {
+        const char *event = env[i];
+        if (!strcmp(event, "ERROR=1")) p->stats.gpu_errors++;
+        else if (!strcmp(event, "RESET=1")) p->stats.gpu_resets++;
+        else if (!strcmp(event, "ERROR=0")) p->stats.gpu_recovered++;
+        else continue;
+        ciuki_i915_log("[i915] gpu_event=%s\n", event);
+        if (p->io.gpu_event) p->io.gpu_event(p->io.ctx, event);
+    }
+    return 0;
+}
+
 static int run(struct i915_port *p, int (*fn)(void *), void *arg)
 {
     if (!p || !p->ldev || p->abandoned) return -ENODEV;
@@ -399,6 +453,18 @@ static int run(struct i915_port *p, int (*fn)(void *), void *arg)
     int e = linuxdrm_call(fn, arg);
     return e == -ETIMEDOUT ? -EIO : e;
 }
+
+static int gpu_error_fn(void *arg)
+{
+    struct i915_port *p = arg;
+    if (ciuki_i915_handover_refuses(p)) return -EBUSY;
+    if (!p->gt_init || p->fault || !p->io.valid(p->io.ctx)) return -EIO;
+    struct intel_gt *gt = to_gt(p->i915);
+    if (p->render_wedged || intel_gt_is_wedged(gt)) return -EIO;
+    intel_gt_handle_error(gt, ALL_ENGINES, I915_ERROR_CAPTURE, "native owner reported a GPU hang");
+    return intel_gt_is_wedged(gt) ? -EIO : 0;
+}
+int i915_port_gpu_error(struct i915_port *p) { return run(p, gpu_error_fn, p); }
 
 int i915_port_pread(struct linuxdrm_file *f, uint32_t handle, uint64_t offset, uint64_t bytes, uint64_t to,
                     const struct linuxdrm_user *user)
@@ -535,18 +601,42 @@ static int idle_fn(void *arg)
     bool idle = p->fault ? ciuki_i915_engine_stopped(p) : intel_gt_wait_for_idle(gt, (long)msecs_to_jiffies(100)) == 0;
     return idle ? 0 : -EBUSY;
 }
-int i915_port_destroy(struct i915_port *p)
+int i915_port_retire_ready(struct i915_port *p)
 {
     if (!p) return 0;
     if (p->abandoned) return -EIO;
     if (!p->io.valid(p->io.ctx)) return -ENODEV;   /* lease lost: i915_port_abandon */
     if (linuxdrm_device_held(p->ldev)) return -EBUSY;
+    /* A failed upstream gen3 reset can leave display interrupts disabled.
+     * The saved-state commit then has outstanding flip completions: engine
+     * idle alone cannot authorize removing its framebuffer or module. */
+    if (p->display_irq && !intel_irqs_enabled(p->i915)) {
+        ciuki_i915_log("[i915] destroy refused: display interrupt service is disabled; everything is kept\n");
+        return -EBUSY;
+    }
     int e = run(p, idle_fn, p);
     if (e == -EBUSY) {
         ciuki_i915_log("[i915] destroy refused: the engine is not idle; everything is kept\n");
         return -EBUSY;
     }
     if (e) return -EIO;
+    return 0;
+}
+int i915_port_stop_ready(struct i915_port *p, struct linuxdrm_file *server)
+{
+    int e = i915_port_retire_ready(p);
+    if (e || !p) return e;
+    struct linuxdrm_stats stats;
+    linuxdrm_get_stats(p->ldev, &stats);
+    struct drm_file *file = server ? linuxdrm_drm_file(server) : NULL;
+    if (server && (!file || file->minor->dev != &p->i915->drm)) return -EINVAL;
+    if (stats.files_open > (server ? 1u : 0u) + (p->present_file ? 1u : 0u)) return -EBUSY;
+    return 0;
+}
+int i915_port_destroy(struct i915_port *p)
+{
+    int e = i915_port_stop_ready(p, NULL);
+    if (e || !p) return e;
     bool faulted = p->fault != NULL;
     ciuki_i915_present_close(p);                    /* round 9: the present client's file */
     e = linuxdrm_unbind(p->ldev);
@@ -587,6 +677,8 @@ void i915_port_stats(const struct i915_port *p, struct i915_port_stats *out)
 {
     if (!p || !out) return;
     *out = p->stats;
+    /* fx-intelops round 2, addendum 2: the class devices are the layer's. */
+    out->backlights = p->ldev ? ldrm_backlight_count(p->ldev) : 0;
     struct linuxdrm_stats ls;
     linuxdrm_get_stats(p->ldev, &ls);
     out->layer_bugs = ls.bugs;
@@ -594,8 +686,18 @@ void i915_port_stats(const struct i915_port *p, struct i915_port_stats *out)
     out->quarantined = p->ldev ? (uint32_t)linuxdrm_quarantined(p->ldev) : 0;
     out->files = ls.files_open;
     out->ioctls = (uint32_t)ls.ioctls;
+    out->irq_mode = ls.irq_mode;
+    /* Resident pagecache and physical DMA objects use the common page
+     * service directly, in addition to the module's internal allocations. */
+    if (p->ldev) {
+        out->pages_used = ls.pages_live;
+        out->pages_peak = ls.pages_peak;
+        out->runs = ls.runs_live;
+    }
+    out->render_wedged = p->render_wedged;
     out->display = p->i915 && !p->abandoned && drm_core_check_feature(&p->i915->drm, DRIVER_MODESET);   /* round 11 */
     if (p->i915 && p->gt_init && !p->abandoned) {
+        out->wedged = intel_gt_is_wedged(to_gt(p->i915));
         struct intel_engine_cs *engine = to_gt(p->i915)->engine[RCS0];
         if (engine && engine->legacy.timeline) out->seqno = engine->legacy.timeline->seqno;
     }

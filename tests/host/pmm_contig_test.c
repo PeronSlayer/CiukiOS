@@ -70,6 +70,15 @@ int main(void)
     CHECK(permanent>=0x1000000u && zone_normal()==normal-808 && zone_dma()==dma);
     release(permanent,808);
     CHECK(zone_normal()==normal && zone_dma()==dma && ledger_reconcile());
+    uint32_t blocker = pmm_alloc_contig(1);
+    CHECK(blocker);
+    uint32_t aligned = pmm_alloc_contig_aligned(4, 4);
+    CHECK(aligned && !(aligned & (4 * PAGE_SIZE - 1)) && aligned > blocker);
+    CHECK(zone_normal() == normal - 5 && zone_dma() == dma);
+    release(aligned, 4); release(blocker, 1);
+    CHECK(!pmm_alloc_contig_aligned(0, 4) && !pmm_alloc_contig_aligned(4, 0) &&
+          !pmm_alloc_contig_aligned(4, 3) && !pmm_alloc_contig_aligned(1, PMM_MAX_PAGES * 2));
+    CHECK(zone_normal() == normal && zone_dma() == dma && ledger_reconcile());
     CHECK(!pmm_alloc_dma_run(0,8) && !pmm_alloc_dma_run(8,0) && !pmm_alloc_dma_run(8,3) && !pmm_alloc_dma_run(3841,8));
     uint32_t isa=pmm_alloc_dma_run(8,8);
     CHECK(isa>=0x300000 && isa+32768<=0x1000000 && !(isa&32767));

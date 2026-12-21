@@ -27,6 +27,21 @@
     "newlib/libm/math/e_atan2.c",
     "newlib/libm/math/s_atan.c",
     "newlib/libm/math/e_exp.c",
-    "newlib/libm/math/ef_sqrt.c"
-  ]
+    "newlib/libm/math/ef_sqrt.c",
+    "newlib/libm/math/e_hypot.c",
+    "newlib/libc/stdlib/strtod.c",
+    "newlib/libc/stdlib/dtoa.c",
+    "newlib/libc/stdlib/mprec.c",
+    "newlib/libc/stdlib/gdtoa-gethex.c",
+    "newlib/libc/stdlib/gdtoa-hexnan.c",
+    "newlib/libc/stdlib/mprec.h",
+    "newlib/libc/stdlib/gdtoa.h"
+  ],
+  "numeric_compilation": {
+    "recipe": "src/kernel/drivers/video/xddx/numeric_build.py",
+    "platform": "src/kernel/drivers/video/xddx/numeric_config.h",
+    "transport": "src/kernel/drivers/video/xddx/numeric.c",
+    "adaptations": "All listed in PATCHES.md; only includes, namespace/reentrancy/C-locale transport, and explicit existing soft-float int64 conversion. Full original parsing/digit/rounding algorithms unchanged.",
+    "evidence": "tests/host/test_intel_bufmgr.py"
+  }
 }

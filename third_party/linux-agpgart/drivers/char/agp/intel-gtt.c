@@ -275,8 +275,21 @@ static struct agp_memory *alloc_agpphysmem_i8xx(size_t pg_count, int type)
 		return NULL;
 
 	new = agp_create_memory(pg_count);
-	if (new == NULL)
+	if (new == NULL) {
+#ifdef CIUKI_AGP_PORT
+		/* fx-intelops: no agp_memory took ownership of this physical
+		 * cursor run. Match intel_i810_free_by_type's page release. */
+		if (pg_count == 4)
+			i8xx_destroy_pages(page);
+		else {
+			agp_bridge->driver->agp_destroy_page(page,
+						     AGP_PAGE_DESTROY_UNMAP);
+			agp_bridge->driver->agp_destroy_page(page,
+						     AGP_PAGE_DESTROY_FREE);
+		}
+#endif
 		return NULL;
+	}
 
 	new->pages[0] = page;
 	if (pg_count == 4) {

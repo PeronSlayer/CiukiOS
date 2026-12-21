@@ -45,6 +45,46 @@ typedef unsigned long long linuxdrm_u64;
  * address space `mapping` (doc 4.3; drm_vma_node_unmap), may be NULL while
  * no client mapping exists. */
 struct linuxdrm_agp;
+/* fx-intelops round 2: the kernel's ACPI device node and WMI block
+ * (ciuki/acpi_nodes.h struct acpi_node and struct acpi_wmi_block, restated
+ * with the same fields and LINUXDRM_ACPI_NODE_* values; kernel.c copies
+ * them) and one PCI function of the kernel's list. */
+#define LINUXDRM_ACPI_NODE_DEVICE 1u
+#define LINUXDRM_ACPI_NODE_ADR 2u
+#define LINUXDRM_ACPI_NODE_ROOT_BRIDGE 4u
+#define LINUXDRM_ACPI_NODE_PRESENT 8u
+#define LINUXDRM_ACPI_NODE_ENABLED 16u
+#define LINUXDRM_ACPI_NODE_HAS_STA 32u
+#define LINUXDRM_ACPI_NODE_STA_FAILED 64u
+#define LINUXDRM_ACPI_M_DOD (1u << 0)
+#define LINUXDRM_ACPI_M_DOS (1u << 1)
+#define LINUXDRM_ACPI_M_ROM (1u << 2)
+#define LINUXDRM_ACPI_M_VPO (1u << 3)
+#define LINUXDRM_ACPI_M_GPD (1u << 4)
+#define LINUXDRM_ACPI_M_SPD (1u << 5)
+#define LINUXDRM_ACPI_M_BCM (1u << 6)
+#define LINUXDRM_ACPI_M_BCL (1u << 7)
+#define LINUXDRM_ACPI_M_DSM (1u << 8)
+#define LINUXDRM_ACPI_M_WDG (1u << 9)
+struct linuxdrm_acpi_node {
+    const char *path, *hid;
+    const char (*cid)[32];
+    unsigned cid_count, parent, flags, methods;
+    uint32_t adr;
+    uint8_t bbn;
+};
+struct linuxdrm_acpi_wmi {
+    unsigned node;
+    uint8_t guid[16];
+    char object_id[2];
+    uint8_t instance_count, flags;
+};
+struct linuxdrm_pci_function {
+    uint16_t vendor, device;
+    uint8_t bus, devfn;
+    uint8_t bridge, secondary;         /* a PCI-PCI bridge (header type 1) and its secondary bus */
+    uint32_t class_code;               /* class << 16 | subclass << 8 | prog-if */
+};
 struct linuxdrm_platform {
     void *ctx;
     void *(*alloc)(void *ctx, size_t bytes);
@@ -59,7 +99,8 @@ struct linuxdrm_platform {
     /* ---- round 3 (appended; every hook optional, NULL is a bounded
      * refusal recorded by the layer) ---------------------------------------
      * Page service (doc 4.6). dma_alloc_run gives `pages` physically
-     * contiguous, pinned, zeroed 4 KiB pages whose bus addresses all lie
+     * contiguous, pinned, zeroed 4 KiB pages, aligned to the next power of
+     * two of `pages` as alloc_pages/dma_alloc_coherent require, whose bus addresses all lie
      * below `limit` (the device's DMA mask, 0xffffffff for 32 bits) and
      * which the kernel addresses linearly from the returned pointer; NULL
      * when no such run exists (the layer then tries smaller runs, as
@@ -167,6 +208,10 @@ struct linuxdrm_platform {
      * a module directly. NULL: host/polled deferred-work service. */
     int (*irq_thread_queue)(void *ctx, uint32_t irq);
     void (*irq_thread_complete)(void *ctx, uint32_t irq, int recognized);
+    /* Read-only system firmware bytes for Linux's original DMI scanner.
+     * The kernel validates physical coverage; no pointer escapes this copy.
+     * Absent firmware returns negative errno. No GPU lease is acquired. */
+    int (*dmi_read)(void *ctx, linuxdrm_u64 physical, void *out, size_t bytes);
     /* ---- fx-patwc (appended, optional) -------------------------------------
      * x86 arch_phys_wc_add/arch_phys_wc_del (arch/x86/kernel/cpu/mtrr/
      * mtrr.c): a write-combining variable MTRR over [base, base + size)
@@ -200,7 +245,102 @@ struct linuxdrm_platform {
      * "no_platform_check"): a platform that cannot prove it never lends
      * the range. Modules ask through linuxdrm_stolen_memory. */
     int (*stolen_memory)(void *ctx, linuxdrm_u64 base, linuxdrm_u64 bytes, const char **reason);
+    /* ---- fx-intelops final round (appended, optional) ----------------------
+     * kernel/iomem.c memremap(MEMREMAP_WB) of memory outside the owner's
+     * BARs: arch_memremap_wb, ioremap_cache of memory that is not RAM
+     * (v6.1.100 memremap 71-127). A kernel, write-back, writable view of
+     * [physical, physical + bytes) when every page of it is firmware memory
+     * (the BIOS area, or E820 reserved, ACPI or NVS pages, never RAM), NULL
+     * otherwise; firmware_unmap gives one back (with the address and bytes
+     * firmware_map answered for). The i915 OpRegion (ASLS) and its RVDA.
+     * NULL: memremap of such memory fails. */
+    void *(*firmware_map)(void *ctx, linuxdrm_u64 physical, size_t bytes);
+    void (*firmware_unmap)(void *ctx, void *mapping, size_t bytes);
+    /* The ACPI facts outside the namespace that drivers/acpi/video_detect.c
+     * (v6.1.100) reads, as LINUXDRM_ACPI_* bits: acpi_osi_is_win8
+     * (drivers/acpi/osi.c). NULL: none. (fx-intelops round 2: the namespace
+     * facts, find_video's walk, come from acpi_nodes below; the former
+     * bit 1, an output with _BCL and _BCM, is gone.) */
+    unsigned (*acpi_video)(void *ctx);
+    /* ---- fx-intelops round 2 (appended, optional) --------------------------
+     * The kernel's ACPI device nodes (src/kernel/include/ciuki/acpi_nodes.h),
+     * which the layer's Linux ACPI glue (acpi.c, ciuki_linuxdrm_acpi.h)
+     * serves the modules' and video_detect.c's acpi_walk_namespace,
+     * acpi_fetch_acpi_dev, ACPI companions and evaluations from.
+     * acpi_nodes answers the counts (0, -EAGAIN before the inventory
+     * settled: the kernel platform waits for it, bounded, before the first
+     * probe, linuxdrm_kernel_init); acpi_node and acpi_wmi fill one record (0, -EINVAL past the
+     * end). acpi_evaluate runs method `method` of node `node` in the
+     * kernel's ACPI worker and waits for it (a bounded wait): `args` holds
+     * `nargs` ACPICA external objects (union acpi_object, object_size its
+     * sizeof, which the kernel checks against ACPICA's; every pointer
+     * inside [args, args + args_bytes), one package level), the result is
+     * copied to out (*used bytes, relocated to out; 0 when the method
+     * returned nothing). Answer 0 with *status the ACPI status, or -EAGAIN
+     * (the OS does not own ACPI), -EBUSY (another evaluation stayed
+     * pending past the bound), -ETIMEDOUT (the worker did not answer in
+     * the bound; the request is cancelled), -ENOSPC (*used is the size
+     * needed), -EINVAL. Never called with a module lock held by the layer
+     * (the callers are probe and work paths). NULL: the kernel has no
+     * ACPI nodes (an empty namespace). pci_function enumerates the kernel's
+     * PCI functions (0, -ENOENT past the end) for pci_get_device and the
+     * companions' PCI devices. */
+    int (*acpi_nodes)(void *ctx, unsigned *nodes, unsigned *wmi_blocks);
+    int (*acpi_node)(void *ctx, unsigned index, struct linuxdrm_acpi_node *out);
+    int (*acpi_wmi)(void *ctx, unsigned index, struct linuxdrm_acpi_wmi *out);
+    int (*acpi_evaluate)(void *ctx, unsigned node, const char method[4], const void *args, size_t args_bytes,
+                         unsigned nargs, size_t object_size, void *out, size_t out_bytes, size_t *used,
+                         uint32_t *status);
+    int (*pci_function)(void *ctx, unsigned index, struct linuxdrm_pci_function *out);
+    /* ---- fx-intelops round 2, addendum 2 (appended, optional): the
+     * backlight class (linuxdrm/backlight.c, ciuki_linuxdrm_backlight.h) ----
+     * The class device a module registers on its binding
+     * (drivers/video/backlight/backlight.c backlight_device_register) is
+     * published to the kernel's backlight service: backlight_publish with
+     * its max_brightness, brightness and type (enum backlight_type:
+     * BACKLIGHT_RAW 1, PLATFORM 2, FIRMWARE 3); 0, or -errno when the
+     * kernel keeps another method (the device stays registered,
+     * unpublished, recorded). One device is published at a time: the first
+     * registered; at its unregister the next registered one, if any.
+     * backlight_report gives the published device's brightness
+     * (actual_brightness: get_brightness, else props.brightness) after a
+     * request of linuxdrm_backlight_request was applied (its tag, error the
+     * answer of backlight_device_set_brightness) or after
+     * backlight_force_update (tag 0, the module's hotkey or firmware
+     * change). backlight_withdraw: the published device is gone
+     * (unregistered, or its binding ended). Called inside a layer
+     * operation, interrupts enabled; they must not enter the layer.
+     * NULL backlight_publish: nothing is published. */
+    int (*backlight_publish)(void *ctx, uint32_t max_brightness, uint32_t brightness, uint32_t type);
+    void (*backlight_report)(void *ctx, uint32_t brightness, uint32_t tag, int error);
+    void (*backlight_withdraw)(void *ctx);
 };
+#define LINUXDRM_ACPI_OSI_WIN8 2u
+
+/* fx-intelops round 2, addendum 2: a brightness for the published backlight
+ * class device (the sysfs brightness_store of backlight.c 253-267): applied
+ * with backlight_device_set_brightness in the owner's context at its next
+ * deferred-work point without a held lock (the end of the next operation
+ * of the bound device: linuxdrm_poll, an ioctl), then reported through
+ * backlight_report with `tag`. A request not yet applied is replaced by a
+ * newer one. Any context but an interrupt; never waits. 0; -ENODEV when no
+ * device is published; -EIO when its binding is quarantined or its owner
+ * lost; -EINVAL for a tag outside 1..LINUXDRM_BACKLIGHT_TAG_MAX or a
+ * brightness of LINUXDRM_BACKLIGHT_LIMIT or more. */
+#define LINUXDRM_BACKLIGHT_TAG_MAX 3u
+#define LINUXDRM_BACKLIGHT_LIMIT (1u << 30)
+int linuxdrm_backlight_request(uint32_t brightness, uint32_t tag);
+
+/* fx-intelops final round: an ACPI notification for the modules' ACPI
+ * notifier chain (drivers/acpi/event.c acpi_notifier_call_chain: the
+ * device's class and bus id, the notification value, its data). Called by
+ * the kernel's ACPI worker, never from an interrupt; the event is queued
+ * (LINUXDRM_ACPI_EVENTS, a full queue drops the newest and counts it) and
+ * delivered in the owner's context at its next deferred-work point. 0, or
+ * -ENODEV when no notifier is registered, -ENOSPC when the queue is full,
+ * -EINVAL for a missing class. */
+#define LINUXDRM_ACPI_EVENTS 16u
+int linuxdrm_acpi_event(const char *device_class, const char *bus_id, uint32_t type, uint32_t data);
 
 /* Caching modes of vmap and set_caching (ttm_caching values renamed). */
 #define LINUXDRM_CACHING_CACHED 0
@@ -376,6 +516,21 @@ struct drm_driver_linux;   /* upstream struct drm_driver (6.1.100) */
 struct drm_device;
 struct linuxdrm_device;
 struct linuxdrm_file;
+struct linuxdrm_mapping;
+/* A trusted native file/VMA transport. map must reserve a distinct, lazy
+ * alias of the supplied mapping; its fault service uses map_pages, so
+ * later protection changes and revocations are observed. It owns no GEM
+ * object or GPU device. release revokes/releases only its CPU alias and
+ * may refuse, retaining the VMA for retry. A failed map owns no alias;
+ * revoke only removes CPU PTEs, never re-enters DRM or releases the VMA.
+ * The record is copied per VMA. */
+struct linuxdrm_file_mapper {
+    void *ctx;
+    int (*map)(void *, struct linuxdrm_mapping *, const void *space,
+               linuxdrm_u64 offset, uint32_t pages, int writable, unsigned long *address);
+    void (*revoke)(void *, struct linuxdrm_mapping *, uint32_t first, uint32_t pages);
+    int (*release)(void *, struct linuxdrm_mapping *);
+};
 
 /* One whole Linux module (doc 4.1). family is ciuki_drm_info.driver
  * (CG_FAMILY_* of sdk/gallium/ciuki_gallium.h). probe is the module's
@@ -532,6 +687,15 @@ int linuxdrm_ioctl(struct linuxdrm_file *, uint32_t cmd, void *argument, uint32_
 #define LINUXDRM_VBLANK_PENDING 1
 struct linuxdrm_vblank { uint32_t type, sequence, tval_sec, tval_usec; };
 int linuxdrm_wait_vblank(struct linuxdrm_file *, struct linuxdrm_vblank *, int restart);
+/* Same original ioctl, with an explicit file-to-VMA transport for vm_mmap.
+ * Ordinary process ioctls cannot obtain a kernel pointer through it. */
+int linuxdrm_ioctl_mapped(struct linuxdrm_file *, uint32_t cmd, void *argument, uint32_t argument_bytes,
+                          linuxdrm_u64 argument_address, const struct linuxdrm_user *,
+                          const struct linuxdrm_file_mapper *);
+int linuxdrm_unmap_address(struct linuxdrm_file *, unsigned long address, linuxdrm_u64 bytes);
+/* Explicit mmap offset through the same trusted alias/lifetime service. */
+int linuxdrm_map_mapped(struct linuxdrm_file *, linuxdrm_u64 offset, linuxdrm_u64 bytes, int writable,
+                        const struct linuxdrm_file_mapper *, unsigned long *address);
 /* The bytes of the argument the last linuxdrm_ioctl of cmd wrote back:
  * upstream drm_ioctl's copy_to_user of out_size bytes of its kdata after
  * the handler (also after a handler error), which lands in the transport's
@@ -552,6 +716,13 @@ int linuxdrm_call(int (*fn)(void *), void *arg);
  * module refuses its bind on any nonzero answer. Not an entry: callable
  * before linuxdrm_bind, outside the layer's frames. */
 int linuxdrm_stolen_memory(const char *module, linuxdrm_u64 base, linuxdrm_u64 bytes);
+/* A native display callback on a retained device. The platform serializes
+ * it with the DRM service and owns the CPU exception/fault execution scope.
+ * A failed native BO data fault may unwind the current frame with backing
+ * quarantined, exactly like an upstream BUG or failed wait. */
+int linuxdrm_execute(struct linuxdrm_device *, int (*fn)(void *), void *arg);
+int linuxdrm_execution_active(const struct linuxdrm_device *);
+void linuxdrm_execution_fault(struct linuxdrm_device *, int error) __attribute__((noreturn));
 /* fx-i915 round 11 (listed for fx-gpuplat): linuxdrm_call for an in-kernel
  * DRM client (upstream drm_client.c: a drm_file on dev->filelist_internal,
  * whose requests are the ioctl functions called in the kernel with that

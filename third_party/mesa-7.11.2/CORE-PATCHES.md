@@ -223,3 +223,53 @@ WC write drains, uncached fallback and AGP cache writeback are retained.
 See [validation](../../docs/validation/fx-hlslow.md) for sources, evidence and
 hardware limits. Tests: `tests/host/test_mesa_savage.py` and the Mesa transfer,
 async and owner cases in `tests/host/test_render3d.py`.
+
+## fx-intelops Round 8: i810 native frontend (platform glue only)
+
+No pristine Mesa source changed. `sdk/mesa/drivers/i810/i810.c` and
+`i810_wire.c` connect the real original InitScreen/CreateContext/CreateBuffer/
+MakeCurrent/UnbindContext/SwapBuffers/Destroy methods to the kernel's native
+DRI records through private `glx_wire.h` requests. The complete configuration
+list comes from original InitScreen; this is not a substituted renderer or
+in-kernel Mesa. Failed creation rolls native PREPARE back. Rebound compares
+server/connection generations and reinstalls the records for surviving real
+Mesa objects after a file/lease transition. The old copied verifier explicitly
+refuses this transport, preserving its existing personality.
+
+A newly tested failure before the texture group was installed exposed a heap
+whose swapped-list head lived inside the soon-freed i810 context. The native
+loader now destroys that unpublished heap through original driDestroyTextureHeap
+while its head is live; normal shared-group lifetime is unchanged. This fixes
+the entire pre-group failure path, including context-commit/OOM failures.
+Read-only QUERY capability contexts have no opened DRM file: they skip the
+native GLX handshake while retaining the actual Mesa visual/context API and
+the existing prohibition on hardware operations. The WGL capability/window
+regression exercises this alongside ordinary rendering contexts.
+
+## fx-intelops Round 9 private transport corrections
+
+No original Mesa unit changed. drivers/i810/glx_wire.h (private, uninstalled)
+documents HELLO's output-only epoch/connection and CONFIG-needed flag. Native
+module no-DRI returns ENODEV, so frontend fallback on EOPNOTSUPP continues to
+mean transport absent. Kernel admission is shared with the copied verifier;
+Mesa i810EmitDrawingRectangle's DR3 (width/height, one past the last pixel
+on an inclusive hardware maximum; "exclusive" corrected in Round 10) stays
+accepted. The kernel
+keeps no texel copy: module clients share the original AGP texture heap, one
+owner at a time; a claim empties it and answers -ESTALE, and sdk/mesa/device.c
+(CiukiOS glue, not a Mesa unit) replays every uploaded granule from the
+process's RAM image and retries the request (bounded), as a DRI1 client
+re-uploads textures another context kicked out (driAgeTextures). The
+original heap capacity is retained.
+
+## fx-intelops Round 10 (review r3 findings 2 and 5)
+
+No original Mesa unit changed. i810state.c:660-667's DR3 stays accepted; the
+kernel module gives each client one guard scanline after its depth plane
+(third_party/linux-dri1-drm/i810/PATCHES.md, Round 10). sdk/mesa/device.c
+(CiukiOS glue) documents its replay bound: a request still -ESTALE after four
+replays (four claims by other processes, each between a replay and its
+retry) returns -ESTALE to the driver, and i810FlushPrimsLocked ignores
+DRM_I810_VERTEX's result (i810ioctl.c:407-409, 454-456), so that batch is
+dropped from the frame. The heap scrub on a claim is a CiukiOS isolation
+addition, now limited to the granules written since the previous claim.

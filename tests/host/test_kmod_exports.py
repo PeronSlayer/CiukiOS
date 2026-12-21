@@ -386,6 +386,21 @@ class RealTree(unittest.TestCase):
             self.assertEqual(entry["kind"], "code", name)
             self.assertIsNone(entry["retains"], name)
 
+    def test_intel_display_owner_imports_are_exported(self):
+        # fx-intelops round 11 (lead decision 1 of R10.8): INTEL.CKM's i810/i815 DDX owner
+        # (intelddx/owner.c) runs fbdev's change transaction and the i81x GTT handover; its i810 3D
+        # owner (i810/i8103d_owner.c) reads the native engine's GTT backing.
+        ex = self.res["exports"]
+        for name in ("fbdev_change_begin", "fbdev_change_commit", "fbdev_change_end",
+                     "ciuki_agp_i81x_handover_end", "i810_gtt_region"):
+            self.assertEqual(ex[name]["kind"], "code", name)
+            self.assertIsNone(ex[name]["retains"], name)
+        # begin keeps the owner's context and callbacks until a successful end (KM10.7).
+        self.assertEqual(ex["ciuki_agp_i81x_handover_begin"]["kind"], "code")
+        self.assertEqual(ex["ciuki_agp_i81x_handover_begin"]["retains"],
+                         ("ciuki_agp_i81x", "ciuki_agp_i81x_handover_end"))
+        self.assertIn("ciuki_agp_i81x_references", self.res["scanners"])
+
     def test_retains_registrations_are_paired(self):
         ex = self.res["exports"]
         for name, (table, release) in {n: e["retains"] for n, e in ex.items() if e["retains"]}.items():

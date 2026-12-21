@@ -317,3 +317,261 @@ slave fields before the client is freed. The upstream path otherwise leaves
 `bus_priv` dangling. CH7006's matching error guards are listed by the
 nouveau donor. The complete original CH7006/SiI164 modules are linked there;
 all source hashes in this archive remain unchanged.
+
+## fx-intelops Round 3 continuation: implicit file mappings
+
+No upstream source changes. The shared `shmem.c` resident file has real
+file mmap and pagecache-fault operations (Linux 6.1.100 `mm/shmem.c`
+shmem_fault/shmem_mmap semantics). `map.c` shares VMA setup with explicit
+GEM offsets; `device.c` exposes `linuxdrm_ioctl_mapped` only with a complete
+caller VM transport. `port.c/port.h` save/restore that transport across
+entry frames and route address-space revocations to its copied VMA
+callbacks. Unmap release refusal keeps the mapping and file reference;
+successful removal unlinks before the final file put. The ordinary
+process ioctl still has no implicit kernel mapping capability. Private
+declarations are in `linuxdrm.h` and `ciuki_linuxdrm.h`; no SDK/syscall ABI
+changes. `i915_port_test.c:native-mmap` tests the unchanged i915 GEM_MMAP
+handler with real shared aliases and WB/WC page faults, revocation,
+refault, handle-close lifetime and release failure/retry. Production
+kernel DDX VM/file composition remains to be wired.
+Before a native file fault changes a resident page's type from WB, the
+collector revokes its earlier file aliases; refault reports the applied
+type. The same-page WB/WC test covers this ordering. The optional
+`test_i915_port.py --native-bufmgr` gate compiles the five unchanged
+libdrm-intel 2.4.33 units and exercises their CPU map/reloc/exec/lifetime
+caller on this service. It does not replace the missing production
+native mapping callbacks. See the continuation in `intel-ddx-port.md`
+and the Linux 6.1 PAT driver API cited there.
+
+## fx-intelops native primary/file transport
+
+Platform glue only, no new upstream patch: `linuxdrm/native_ddx.c/.h`
+borrows the existing provider and original primary/display files. It
+transports original master/magic authentication, ioctls, complete event
+reads and poll; copied VM callbacks give each CPU/GTT VMA a distinct
+retained lease. `map.c:linuxdrm_map_mapped` reuses the same alias/lifetime
+operation as implicit vm_mmap. `xddx/drm.c` reserves bookkeeping before an
+ioctl can create an alias and retains it on later error, without retry.
+Explicit mappings preserve 64-bit DRM byte offsets on i686 until the
+existing layer validates their page offsets.
+Owner operation-completion errors propagate through the transport;
+consumed file/VMA cleanup tokens survive for a retry without double release.
+Binding contexts have monotonic identities too, so old services cannot
+open a later owner binding that reused the same storage.
+The kernel build links the native transport outside the Linux library.
+All upstream hashes remain unchanged. See the latest continuation in
+`docs/design/intel-ddx-port.md` for source lines and evidence boundaries.
+
+## fx-intelops complete DMI driver services (Linux 6.1.100)
+
+The pristine `drivers/firmware/dmi_scan.c` and reference copies of
+`include/linux/dmi.h` and `include/linux/mod_devicetable.h` come from the
+exact `gregkh/linux` tag `v6.1.100`. `UPSTREAM.json` records their original
+Git blob identities and SHA256SUMS covers their untouched bytes. They
+remain GPL-2.0 licensed. `linuxdrm/dmi_generate.py` checks those hashes and
+produces the deterministic `ciuki/dmi_scan.inc` and `dmi_records.h` views.
+
+The view keeps the complete BIOS scan, SMBIOS2/3/legacy entry validation,
+record decoder, all identification fields, OEM/onboard/slot/IPMI and DIMM
+catalogues, matching/callback functions, date/vendor/serial and walk APIs.
+Only sysfs table-file publication (`raw_table_read` through `dmi_init`) is
+outside the native display personality. EFI discovery is not selected by
+the BIOS boot contract; the original non-EFI scan path is selected. There
+is no substituted parser or per-card quirk algorithm. Changes to the view:
+
+1. Replace Linux includes with the existing shared service declarations;
+   retain exact DMI records and public Linux function declarations.
+2. Before advancing a formatted record, bound its length by the remaining
+   table. Stop before advancing past a missing double-NUL terminator.
+3. `dmi_save_release` requires the indexed minor byte to exist (`<=`, not
+   `<`). OEM string allocation failure must not create a NULL device name.
+4. Read the original potentially unaligned device/slot u16 fields with
+   the packed unaligned service, retaining all original field offsets.
+5. Route printk's `%pUl`/`%pUb` UUID conversion to deterministic native
+   formatting with Linux's original byte order; keep the version choice.
+6. Make the DIMM save index binding-owned and resettable with the snapshot.
+7. Bound invalid DMI field/slot indexes; preserve NULL/equality semantics.
+8. Reject a SMBIOS3 physical address unrepresentable by this non-PAE
+   kernel before conversion to `phys_addr_t`; the scanner may then find
+   its original 32-bit fallback.
+
+`linuxdrm/dmi.c` supplies the firmware-copy and tracked allocation services.
+Snapshot OOM refuses driver probe; a failed probe, normal removal and
+quarantine retain/release it with the module's actual lifetime. Native
+firmware copying uses existing direct PTEs or a reserved read-only firmware
+mapping, revoked on return. No sysfs/EFI/GPU operation reports a fabricated
+success. The layer exports these Linux names through its existing
+`linuxdrm__` namespace. The original source view has its raw strong symbols
+checked against the other library and module objects by the Intel gates.
+
+The full bind allocation sweep also exposes a pristine `drm_drv.c`
+managed-release bug: `drm_minor_alloc` registers `drm_minor_alloc_release`,
+then stores `drm_sysfs_minor_alloc`'s error pointer in `minor->kdev`.
+Its registered cleanup calls `put_device` on that failed value. Listed
+patch `0002-drm-minor-failed-device.patch` saves the errno and clears
+`minor->kdev` before returning, so cleanup releases only real devices.
+The original file remains pristine; `build.py` applies the single hunk.
+Every allocation ordinal in a real bind is covered with retry/accounting.
+
+## fx-intelops native supervisor BO VM
+
+No upstream source byte, compilation view, source list or hash changes.
+`native_vm_kernel.c/.h` is shared platform glue outside this Linux library:
+lazy VMM alias reservation, the existing map_pages CPU/GTT fault service,
+synchronous revocation, checked CPU-only release and a guarded native
+callback on the retained device. The library's new linuxdrm_execute entry
+uses the existing ldrm_frame; native fault containment uses its existing
+quarantine/unwind and preserves the innermost ioctl's bookkeeping.
+An error removes every native PTE of that owner while retaining GEM/file
+references. Task/IRQ scope checks prevent borrowing a caller's authority.
+Active callbacks retain their native owner through the completion hook,
+so checked fini refuses even when no file has been opened yet.
+The VMM shares its existing vmap arena and ioremap memory-type selection;
+no driver register, firmware mailbox or command algorithm is added here.
+See docs/design/intel-ddx-port.md for primary sources and host boundaries.
+
+
+## Native BO-library invariant transport (fx-intelops continuation)
+
+No Linux source/pin change. The shared native primary-file operations now
+lend a fatal-library callback to the same retained execution scope as the
+native BO mapper. Upstream process-fatal invariants and unchecked realloc
+failure unwind that scope and retain/quarantine the display device rather
+than returning to the failed operation or panicking. The common execution
+fault diagnostic now names a native display callback, covering both BO
+invariants and validated alias faults. The original Linux frame/quarantine
+algorithm and all file/VMA references remain unchanged. Caller, complete
+library/source records and model evidence are in the Intel DDX contract.
+
+## fx-intelops final round (2026-12-19): ACPI services for the display modules
+
+No upstream file of this tree changes. The layer glue gains
+`linuxdrm/acpi.c`, one shared copy of the ACPI services a v6.1.100 display
+module reaches with `CONFIG_ACPI` (first user: i915's
+`display/intel_opregion.c`), each written from the cited upstream source:
+
+- `drivers/acpi/event.c` 25-50 (`register_acpi_notifier`,
+  `unregister_acpi_notifier`, `acpi_notifier_call_chain`) on
+  `kernel/notifier.c` 22-94 (`notifier_chain_register`: priority order,
+  -EEXIST with a WARN for a block already registered;
+  `notifier_chain_unregister`: -ENOENT; `notifier_call_chain`: stops at
+  `NOTIFY_STOP_MASK`). The kernel's ACPI video worker
+  (`src/kernel/acpi/video.c`) hands each notification of the video bus or of
+  an output to the seam `linuxdrm_acpi_event` with Linux's
+  `acpi_bus_event` fields (class "video", the 4-character ACPI name, the
+  notify value, data 0), as `acpi_video_bus_notify`/`acpi_video_device_notify`
+  call `acpi_notifier_call_chain` (drivers/acpi/acpi_video.c 1588, 1629,
+  1662). Linux runs the chain on the kacpi_notify workqueue; the layer
+  queues the event (16 entries, single producer, single consumer, no lock)
+  and runs the chain in the owner's context at its next deferred-work point
+  with no lock held (`port.c run_deferred`). A full queue drops the event
+  with -ENOSPC; the chain's answer does not reach the producer (Linux's
+  acpi_video uses NOTIFY_BAD only to suppress its own key event, and the
+  kernel's ACPI video sends no key events).
+- `drivers/acpi/video_detect.c` 814-874 `__acpi_video_get_backlight_type`
+  (6.1.100 stable): the kernel parameter, the DMI quirk table,
+  nvidia-wmi-ec and apple-gmux do not exist in CiukiOS, so the answer is the
+  autodetection branch: ACPI video when the firmware has a backlight-capable
+  video output (`_BCL`/`_BCM`, platform `acpi_video` fact) unless a native
+  driver asked and the firmware answers Windows 8 `_OSI`
+  (`prefer_native_over_acpi_video`), native once a native driver asked,
+  vendor otherwise.
+- `kernel/iomem.c` 71-160 `memremap`/`memunmap`, upstream's order (WB,
+  then WT, then WC): MEMREMAP_WB outside the owner's BARs and aperture is
+  firmware memory mapped through the new optional platform callback
+  `firmware_map` (8 live mappings per binding); inside them, WB alone is the
+  owner's cached ioremap (the behaviour of the former macro), and WB with
+  other types (TTM's `ttm_cached` I/O: WB | WT | WC) goes straight to WT
+  (uncached) and WC, since the platform never maps device memory
+  write-back, where upstream's chain also ends when `arch_memremap_wb`
+  cannot map. What a module leaves mapped or registered is given back at
+  the unbind, with a record, and events still queued are dropped.
+
+The kernel platform (`linuxdrm/kernel.c`) maps firmware memory only when
+every page lies in one E820 reserved, ACPI or NVS entry (never RAM), below
+4 GiB and at most 1 MiB, write-back after `vmm_cache_alias_ok`; the mapping
+window stays for the boot (the kernel's MMIO window allocator does not free).
+Host evidence: `tests/host/linuxdrm/acpi_test.c` (test_linuxdrm.py),
+`tests/host/linuxdrm_kernel_test.c` (firmware memremap) and the i915
+`display-opregion` scenario.
+
+## fx-intelops round 2 (2026-12-19): ACPI device nodes and the backlight class
+
+No upstream file of this tree changes.
+
+ACPI device nodes (lead item 5). `drivers/acpi/video_detect.c` (v6.1.100)
+is now compiled whole from `third_party/linux-acpi-6.1.100` (its notice,
+licence and hashes there) instead of being restated: its command-line
+parsing (empty `acpi_video_backlight_string`, no kernel command line), its
+DMI quirk table (through the layer's DMI services), the nvidia-wmi-ec and
+apple-gmux checks, the `find_video` walk and `__acpi_video_get_backlight_type`
+814-874. `linuxdrm/acpi.c` serves what it and the modules' ACPI code call
+(`include/ciuki_linuxdrm_acpi.h`, `acpi_include/linux/{acpi,pci,pnp,backlight}.h`)
+over the kernel's ACPI device nodes (platform `acpi_nodes`/`acpi_node`/
+`acpi_wmi`/`acpi_evaluate`/`pci_function`, `src/kernel/include/ciuki/acpi_nodes.h`):
+`acpi_walk_namespace` (drivers/acpi/acpica/nswalk.c order), `acpi_fetch_acpi_dev`,
+`acpi_match_device_ids`, `acpi_has_method`, `acpi_is_video_device` and
+`acpi_backlight_cap_match` (drivers/acpi/scan.c), PCI companions with
+`find_child_checks` scoring (drivers/acpi/glue.c), `acpi_get_pci_dev`,
+`pci_get_device` (drivers/pci/search.c), `acpi_evaluate_object`,
+`acpi_evaluate_dsm`, `acpi_check_dsm` (drivers/acpi/utils.c 742-768) and
+`wmi_evaluate_method`, the results relocated from the kernel's answer. The
+former platform bit "an output with _BCL and _BCM" is gone. The kernel
+platform waits for the node inventory, bounded at 15000 ms, before the first
+probe (`linuxdrm/kernel.c ldk_acpi_settle`, lead decision 4c).
+
+Backlight class (lead decision 4a, addendum 2). `linuxdrm/backlight.c` with
+the opt-in header `include/ciuki_linuxdrm_backlight.h` is one shared copy of
+`drivers/video/backlight/backlight.c` (v6.1.100, blob
+b788ff3d0f45ea0c1cd751a01b83762ad53a69d0) for every display module:
+`include/linux/backlight.h` 23-461 (enums, `backlight_ops`,
+`backlight_properties`, `struct backlight_device`, `backlight_update_status`,
+`bl_get_data`, the FB_BLANK helpers when the module has `<linux/fb.h>`),
+`backlight_device_register` 405-462 (props copied, an invalid type made
+`BACKLIGHT_RAW` with a WARN, `BACKLIGHT_REGISTERED` notified),
+`backlight_device_unregister` 520-549, `backlight_device_set_brightness`
+230-251 (`-EINVAL` past `max_brightness`), `backlight_force_update` 384-402,
+`backlight_device_get_by_name` (a reference) and `_by_type`,
+`backlight_register_notifier`/`_unregister_notifier` 574-595 and
+`actual_brightness_show` 288-305 for the value read back. The layer's
+names carry the `ldrm_` prefix behind the header's macros, so a module that
+still defines Linux's names (radeon's `excluded.c`) links unchanged. Its
+CiukiOS side: the oldest registered device of the bound module is published
+to the kernel through the optional platform callbacks `backlight_publish`,
+`backlight_report` and `backlight_withdraw` (the kernel's NATIVE method,
+`core/backlight.c`); `linuxdrm_backlight_request` (a seam, any context)
+queues one value (a newer one replaces it, counted), applied by
+`backlight_device_set_brightness` at the owner's next deferred-work point
+with no layer lock held (`port.c run_deferred`, as sysfs writes run in
+process context), and reported back with the device's value; a quarantined
+or lost binding answers `-EIO`; the unbind withdraws the device and
+publishes the next one; what a module left registered is unlinked at the
+unbind with a record. Host evidence: `tests/host/linuxdrm/backlight_test.c`
+(test_linuxdrm.py), `tests/host/linuxdrm_kernel_test.c` (the NATIVE method)
+and the i915 `display-opregion` scenarios.
+
+## fx-intelops round 3 (2026-12-19): the backlight class is a CiukiOS layer; brightness precedence
+
+Lead decisions on round 2. The backlight class above is platform glue, not
+an upstream copy: `linuxdrm/backlight.c` and
+`include/ciuki_linuxdrm_backlight.h` restate
+`drivers/video/backlight/backlight.c` and `include/linux/backlight.h`
+(v6.1.100) without sysfs and with `ldrm_` names. No byte of them is listed in
+`UPSTREAM.json` `files` (its `intelops_round3_backlight_class` entry says so);
+where this file's addendum-2 text calls the class "one shared copy", read
+"one shared restatement". No upstream hunk.
+
+Brightness precedence follows `__acpi_video_get_backlight_type`
+(`drivers/acpi/video_detect.c` 814-874) exactly, replacing addendum 2's
+"NATIVE is the third method": with no command line, DMI quirk, nvidia-wmi-ec
+or Apple gmux on these machines, ACPI video wins when the firmware has a
+brightness output unless a native device exists and
+`prefer_native_over_acpi_video` holds (`acpi_osi_is_win8`; no ChromeOS EC);
+then native; then the vendor method (thinkpad_acpi's `brightness_init`
+registers only for `acpi_backlight_vendor`). The kernel's method service
+applies that order whichever registers first (`src/kernel/core/backlight.c`
+`prefers`, Windows 8 `_OSI` from `acpi/video.c fw_video_caps`): on firmware
+without ACPI brightness control the NATIVE device replaces the ThinkPad
+NVRAM level, and a ThinkPad registration is refused while NATIVE is
+registered, so call 73 (the Control Panel slider) drives `intel_backlight` on
+855GM ThinkPads. Host evidence: `tests/host/backlight_test.c` `test_native`.

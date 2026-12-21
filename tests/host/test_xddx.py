@@ -119,7 +119,11 @@ CONFIGURATION_DEPENDENT = {'XAACreateInfoRec', 'xf86CreateCursorInfoRec', 'xddx_
                            # it reads only CRTC/output records, whose layout is invariant.
                            'xf86CrtcSetScreenSubpixelOrder',
                            # Native ARGB preflight is referenced only by the Render cursor core.
-                           'xddx_crtc_use_argb'}
+                           'xddx_crtc_use_argb',
+                           # fx-intelops round 5: xorg-server 1.7.7 dri.c (whole)
+                           # refuses a DRI screen under Xinerama only with PANORAMIX
+                           # (dri.c 341-349, the global noPanoramiXExtension; no record).
+                           'DRIScreenInit'}
 
 
 def quiet(argv, **kwargs):
@@ -142,6 +146,17 @@ def functions(obj):
         if not name or not words:
             continue
         if words[0].startswith('R_386'):
+            # i386 REL relocations keep the addend in the instruction: an
+            # offset into a merged string section or into .text (a static
+            # function's address) moves when a configuration adds a message
+            # string or code anywhere before it (xorg-server 1.7.7 dri.c
+            # DRIScreenInit's PANORAMIX branch, fx-intelops round 5). That is
+            # the unit's layout, not a record member, so it is dropped; data
+            # and bss addends (which include a static record's member offset)
+            # are kept.
+            if (words[-1].startswith('.rodata.str') or words[-1] == '.text') and found[name]:
+                found[name][-1] = re.sub(r'\s*# imm = 0x[0-9A-F]+$', '',
+                                         re.sub(r'\$0x[0-9a-f]+', '$addend', found[name][-1]))
             found[name].append(words[0] + ' ' + re.sub(r'\.L\S+|[+-]0x[0-9a-f]+', '', words[-1]))
         elif words[0].startswith(('j', 'call')):
             found[name].append(words[0])
@@ -367,7 +382,8 @@ const unsigned crtc_layout[] __attribute__((section(".xddx_crtc_layout"))) = {
                 objects.append(obj)
             binary = out / 'test'
             quiet(['clang', *flags, '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
-                   ROOT / 'tests/host/xddx_unbind_test.c', *objects, '-o', binary])
+                   ROOT / 'tests/host/xddx_unbind_test.c', *objects,
+                   '-Wl,--wrap=xddx_glx_references', '-o', binary])
             print(quiet([binary], timeout=60).stdout.strip())
 
     def test_ramdac_force_hw_cursor(self):

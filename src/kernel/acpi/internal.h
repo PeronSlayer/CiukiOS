@@ -50,6 +50,11 @@ struct fw_ops {
     /* fx-e500in: read one CMOS byte; bank 0 = 70h/71h, bank 1 = 72h/73h.
      * NULL: AML CMOS access is refused like any unleased port. */
     uint8_t (*cmos_read)(unsigned bank, uint8_t index);
+    /* fx-intelops round 2: a writable, write-back kernel view of firmware
+     * memory inside the granted IGD OpRegion (fw_igd_memory), for AML
+     * SystemMemory regions there; unmapped with table_unmap. NULL: such
+     * regions are refused like any other memory outside the tables. */
+    void *(*igd_map)(uint32_t address, uint32_t bytes);
 };
 extern const struct fw_ops fw_kernel_ops;
 extern const struct fw_ops *fw_os;
@@ -139,4 +144,8 @@ void fw_pnp_discover(void);
 int fw_region_grant(unsigned space, int handle, uint32_t generation, const ACPI_PCI_ID *pci);
 bool fw_region_check(unsigned space, uint64_t address, unsigned width, const ACPI_PCI_ID *pci);
 void fw_regions_reset(void);
+/* fx-intelops round 2 (regions.c): inside the granted IGD OpRegion / its
+ * ASLE and SWSCI configuration dwords (ciuki/acpi_nodes.h acpi_igd_grant). */
+bool fw_igd_memory(uint64_t address, uint64_t bytes);
+bool fw_igd_config(const ACPI_PCI_ID *pci, uint64_t address, unsigned width);
 #endif

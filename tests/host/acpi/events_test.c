@@ -13,6 +13,7 @@ void *fw_inventory_storage(size_t bytes) { return calloc(1, bytes); }
 #include <ciuki/registry.h>
 #include <ciuki/apm_ports.h>
 #include <ciuki/backlight.h>
+#include <ciuki/acpi_nodes.h>
 static uint8_t rom[0x100000], io[65536];
 static struct resource leases[16];
 static unsigned lease_count, enables, disables, writes, maps, allocation_count, callbacks;
@@ -198,8 +199,13 @@ static int sleep_enter(int (*enter)(void *),void *arg) {
     if(!strcmp(scenario,"s4-legacy") || !strcmp(scenario,"s4-enable-timeout"))io[0x604]&=~1u;
     return e;
 }
+/* fx-intelops round 2: the granted IGD OpRegion (platform.c igd_map). */
+static _Alignas(8) uint8_t opregion[8192];
+static unsigned igd_maps;
+static void *igd_map(uint32_t a, uint32_t n) { assert(a>=0x30000 && a+n<=0x32000); igd_maps++; maps++; return opregion+(a-0x30000); }
 static const struct fw_ops ops={allocate,release,charge,map,unmap,clock100ns,pause_ms,stall,thread,lock,unlock,access,
-    write_access,claim,sci,unsci,finish,reserve,activate,retire,publish,NULL,sleep_notice,wake_prepare,wake_finish,sleep_enter,NULL};
+    write_access,claim,sci,unsci,finish,reserve,activate,retire,publish,NULL,sleep_notice,wake_prepare,wake_finish,sleep_enter,NULL,
+    igd_map};
 static void fire(void)
 { assert(irq_fn); fw_interrupt=true; (void)irq_fn(irq_context); fw_interrupt=false; }
 static void repeat(void *arg)
@@ -390,16 +396,54 @@ void backlight_report(uint32_t method, uint32_t value, bool requested, int error
 }
 static uint32_t aml_value(const char *path)
 { uint32_t v=0; assert(!fw_integer(ACPI_ROOT_OBJECT,(char *)path,&v)); return v; }
+/* fx-intelops round 2 (lead decision 4a): a video-bus brightness key with
+ * no ACPI backlight output goes to the native method (core/backlight.c). */
+static unsigned hotkeys;
+static uint32_t hotkey_event;
+int backlight_hotkey(uint32_t event) { assert(fw_owned); hotkeys++; hotkey_event=event; return 0; }
+static int node_by_path(const char *path)
+{
+    unsigned n=0,w=0; assert(!acpi_nodes_count(&n,&w));
+    for (unsigned i=0;i<n;i++) { struct acpi_node x; if (!acpi_node_get(i,&x) && !strcmp(x.path,path)) return (int)i; }
+    return -1;
+}
+/* fx-intelops final round: the layer's ACPI notifier chain entry
+ * (linuxdrm.h linuxdrm_acpi_event), recorded. */
+static unsigned chain_events;
+static char chain_class[24], chain_bus[8];
+static uint32_t chain_type, chain_data;
+int linuxdrm_acpi_event(const char *cls, const char *bus, uint32_t type, uint32_t data)
+{
+    assert(cls && bus && fw_owned);
+    snprintf(chain_class, sizeof(chain_class), "%s", cls);
+    snprintf(chain_bus, sizeof(chain_bus), "%s", bus);
+    chain_type = type; chain_data = data; chain_events++;
+    return 0;
+}
 /* ACPI Appendix B and Linux v6.12 acpi_video.c on an ACPI-owned machine:
  * _DOS(0) at start, _BCL parsed, _BQC read and its index quirk detected,
  * the current level restored with _BCM, SET through the worker, hotkey
  * notifications 0x86/0x87 stepped with acpi_video_get_next_level. */
 static void video_checks(void)
 {
+    /* fx-intelops final round: the adapter's 0x80 reaches the chain as
+     * Linux's acpi_video_bus_notify sends it (class "video", the bus's ACPI
+     * name, data 0); the backlight fact is find_video's _BCL+_BCM. */
+    unsigned before=chain_events;
+    assert(!fw_eval(ACPI_ROOT_OBJECT,"\\_SB.VID_.SWIT",NULL,NULL)); fw_power_poll(); fw_power_poll();
+    assert(chain_events==before+1 && !strcmp(chain_class,"video") && !strcmp(chain_bus,"VID_") &&
+           chain_type==0x80 && !chain_data);
+    /* fx-intelops round 2: find_video's facts are the device nodes (the
+     * layer walks them); fw_video_caps keeps only acpi_osi_is_win8. */
+    struct acpi_node vid, lcd;
+    assert(!acpi_node_get((unsigned)node_by_path("\\_SB_.VID_"),&vid) && (vid.methods&ACPI_NODE_M_DOS) && vid.adr==0x20000);
+    assert(!acpi_node_get((unsigned)node_by_path("\\_SB_.VID_.LCD0"),&lcd) && (lcd.methods&ACPI_NODE_M_BCL) && lcd.adr==0x110);
+    assert(fw_video_caps()==0);
     if (!strcmp(scenario,"video-none")) {
-        assert(!video_registers && !video_reports && aml_value("\\DOSV")==7);
-        puts("PASS power video-none: _BCL without _BCM is no backlight method; _DOS untouched"); return;
+        assert(!video_registers && !video_reports && aml_value("\\DOSV")==7 && !(lcd.methods&ACPI_NODE_M_BCM));
+        puts("PASS power video-none: _BCL without _BCM is no backlight method; _DOS untouched; adapter 0x80 on the chain"); return;
     }
+    assert(lcd.methods&ACPI_NODE_M_BCM);
     bool index=!strcmp(scenario,"video-index");
     assert(video_registers==1 && video_method.method==CIUKI_BACKLIGHT_ACPI);
     assert(video_method.flags==(CIUKI_BACKLIGHT_CAN_SET|CIUKI_BACKLIGHT_HOTKEYS) && video_method.request);
@@ -425,8 +469,98 @@ static void video_checks(void)
     assert(!fw_eval(ACPI_ROOT_OBJECT,"\\_SB.VID_.LCD0.HKDN",NULL,NULL)); fw_power_poll(); fw_power_poll();
     want=index ? 60u : 70u;
     assert(aml_value("\\BRTV")==want && video_value==want);
-    printf("PASS power %s: _DOS(0), _BCL %u levels, _BQC%s, SET via worker, hotkeys 0x86/0x87\n",
+    /* The output's notifications reach the chain too (acpi_video_device_notify 1662). */
+    assert(chain_events==before+4 && !strcmp(chain_bus,"LCD0") && chain_type==0x87);
+    printf("PASS power %s: _DOS(0), _BCL %u levels, _BQC%s, SET via worker, hotkeys 0x86/0x87, ACPI chain\n",
            scenario,video_method.levels.count,index ? " index quirk" : "");
+}
+/* fx-intelops round 2: the device nodes (ciuki/acpi_nodes.h), one _DSM
+ * evaluated by the worker with its argument block relocated, its result
+ * relocated to the caller; the native brightness keys; the IGD grant
+ * (lead decision 4b, regions.c). */
+static void nodes_checks(void)
+{
+    unsigned n=0,w=0;
+    assert(!acpi_nodes_count(&n,&w) && w==1);
+    int pci=node_by_path("\\_SB_.PCI0"), gfx=node_by_path("\\_SB_.PCI0.GFX0"), gfx1=node_by_path("\\_SB_.PCI0.GFX1");
+    int lcd=node_by_path("\\_SB_.PCI0.GFX0.LCD0"), wmi=node_by_path("\\_SB_.WMI0");
+    assert(pci>=0 && gfx>pci && gfx1>gfx && lcd>gfx && wmi>=0);
+    struct acpi_node a;
+    assert(!acpi_node_get((unsigned)pci,&a) && (a.flags&ACPI_NODE_ROOT_BRIDGE) && !a.bbn && !strcmp(a.hid,"PNP0A03"));
+    assert(!acpi_node_get((unsigned)gfx,&a) && a.parent==(unsigned)pci+1 && a.adr==0x20000);
+    assert(a.flags==(ACPI_NODE_DEVICE|ACPI_NODE_ADR|ACPI_NODE_PRESENT|ACPI_NODE_ENABLED));
+    assert(a.methods==(ACPI_NODE_M_DOS|ACPI_NODE_M_DSM));
+    assert(!acpi_node_get((unsigned)gfx1,&a) && a.adr==0x20000 && (a.flags&ACPI_NODE_HAS_STA));
+    assert(!(a.flags&(ACPI_NODE_PRESENT|ACPI_NODE_ENABLED|ACPI_NODE_STA_FAILED)));
+    assert(!acpi_node_get((unsigned)lcd,&a) && a.parent==(unsigned)gfx+1 && a.adr==0x400 && !a.methods);
+    assert(acpi_node_get(n,&a)==-22);
+    struct acpi_wmi_block b;
+    static const uint8_t nvidia[16]={0x13,0x96,0x3e,0x60,0x25,0xef,0x38,0x43,0xa3,0xd0,0xc4,0x61,0x77,0x51,0x6d,0xb7};
+    assert(!acpi_wmi_block_get(0,&b) && b.node==(unsigned)wmi && !memcmp(b.guid,nvidia,16));
+    assert(b.object_id[0]=='A' && b.object_id[1]=='A' && b.instance_count==1 && b.flags==2);
+    assert(acpi_wmi_block_get(1,&b)==-22);
+    /* _DSM(guid, 1, 5, Package(){}): one contiguous block, as the layer sends it. */
+    struct { ACPI_OBJECT o[4]; uint8_t guid[16]; } blk;
+    memset(&blk,0,sizeof(blk)); memcpy(blk.guid,nvidia,16);
+    blk.o[0].Buffer.Type=ACPI_TYPE_BUFFER; blk.o[0].Buffer.Length=16; blk.o[0].Buffer.Pointer=blk.guid;
+    blk.o[1].Integer.Type=ACPI_TYPE_INTEGER; blk.o[1].Integer.Value=1;
+    blk.o[2].Integer.Type=ACPI_TYPE_INTEGER; blk.o[2].Integer.Value=5;
+    blk.o[3].Package.Type=ACPI_TYPE_PACKAGE;
+    uint32_t t=0,t2=0,st=0; size_t used=0;
+    _Alignas(8) uint8_t out[256];
+    assert(acpi_node_request((unsigned)gfx,"_dsm",&blk,sizeof(blk),4,sizeof(ACPI_OBJECT),&t)==-22);
+    assert(acpi_node_request((unsigned)gfx,"_DSM",&blk,sizeof(blk),4,sizeof(ACPI_OBJECT)+4,&t)==-22);
+    assert(acpi_node_request(n,"_DSM",&blk,sizeof(blk),4,sizeof(ACPI_OBJECT),&t)==-22);
+    uint8_t outside[16]; blk.o[0].Buffer.Pointer=outside;
+    assert(acpi_node_request((unsigned)gfx,"_DSM",&blk,sizeof(blk),4,sizeof(ACPI_OBJECT),&t)==-22);
+    blk.o[0].Buffer.Pointer=blk.guid;
+    assert(!acpi_node_request((unsigned)gfx,"_DSM",&blk,sizeof(blk),4,sizeof(ACPI_OBJECT),&t));
+    assert(acpi_node_request((unsigned)gfx,"_DSM",&blk,sizeof(blk),4,sizeof(ACPI_OBJECT),&t2)==-16);
+    assert(acpi_node_result(t,&st,out,sizeof(out),&used)==-115);   /* EINPROGRESS until the worker ran */
+    fw_power_poll();
+    assert(!acpi_node_result(t,&st,out,sizeof(out),&used) && !st && used>sizeof(ACPI_OBJECT));
+    const ACPI_OBJECT *r=(const ACPI_OBJECT *)out;
+    assert(r->Type==ACPI_TYPE_BUFFER && r->Buffer.Length==1 && r->Buffer.Pointer[0]==3);
+    assert(r->Buffer.Pointer>=out && r->Buffer.Pointer<out+used);
+    assert(aml_value("\\DSMF")==5);
+    /* A result that does not fit: -ENOSPC with the size, the slot free again. */
+    assert(!acpi_node_request((unsigned)gfx,"_DSM",&blk,sizeof(blk),4,sizeof(ACPI_OBJECT),&t)); fw_power_poll();
+    assert(acpi_node_result(t,&st,out,4,&used)==-28 && used>sizeof(ACPI_OBJECT));
+    /* Cancelled while queued: dropped; WMAA(0, 2, buffer) through the same slot. */
+    assert(!acpi_node_request((unsigned)gfx,"_DSM",&blk,sizeof(blk),4,sizeof(ACPI_OBJECT),&t));
+    acpi_node_cancel(t);
+    blk.o[0].Integer.Type=ACPI_TYPE_INTEGER; blk.o[0].Integer.Value=0;
+    blk.o[1].Integer.Value=2;
+    blk.o[2].Buffer.Type=ACPI_TYPE_BUFFER; blk.o[2].Buffer.Length=16; blk.o[2].Buffer.Pointer=blk.guid;
+    assert(!acpi_node_request((unsigned)wmi,"WMAA",&blk,sizeof(blk),3,sizeof(ACPI_OBJECT),&t)); fw_power_poll();
+    assert(!acpi_node_result(t,&st,out,sizeof(out),&used) && !st && r->Type==ACPI_TYPE_BUFFER && r->Buffer.Length==24 &&
+           r->Buffer.Pointer[8]==1);
+    /* A missing method answers its ACPI status. */
+    assert(!acpi_node_request((unsigned)lcd,"_DSM",NULL,0,0,sizeof(ACPI_OBJECT),&t)); fw_power_poll();
+    assert(!acpi_node_result(t,&st,out,sizeof(out),&used) && st==AE_NOT_FOUND && !used);
+    /* Native brightness keys: no ACPI output (no _BCL/_BCM). */
+    assert(!video_registers);
+    assert(!fw_eval(ACPI_ROOT_OBJECT,"\\_SB.PCI0.GFX0.LCD0.HKUP",NULL,NULL)); fw_power_poll(); fw_power_poll();
+    assert(hotkeys==1 && hotkey_event==0x86 && !strcmp(chain_bus,"LCD0") && chain_type==0x86);
+    /* The IGD grant: its OpRegion and its E4h/E8h dwords, nothing else. */
+    ACPI_PCI_ID igd={0,0,2,0}, other={0,0,3,0};
+    assert(!fw_region_check(2,0xe8,16,&igd) && !fw_igd_memory(0x30000,4));
+    assert(acpi_igd_grant(0,0x10,0,8192)==-22 && acpi_igd_grant(256,0x10,0x30000,8192)==-22);
+    assert(!acpi_igd_grant(0,0x10,0x30000,8192));
+    assert(fw_region_check(2,0xe8,16,&igd) && fw_region_check(2,0xe4,32,&igd) && fw_region_check(2,0xeb,8,&igd));
+    assert(!fw_region_check(2,0xe0,32,&igd) && !fw_region_check(2,0xec,32,&igd) && !fw_region_check(2,0xe8,16,&other));
+    assert(fw_region_check(1,0x30000,32,NULL) && fw_region_check(1,0x31ffc,32,NULL));
+    assert(!fw_region_check(1,0x31ffe,32,NULL) && !fw_region_check(1,0x2fffc,32,NULL));
+    assert(fw_writes && AcpiCiukiMemoryWrite(0x30010,32)==AE_OK && AcpiCiukiMemoryWrite(0x32000,32)==AE_ACCESS);
+    void *mapped=AcpiOsMapMemory(0x30100,0x100);
+    assert(mapped==opregion+0x100 && igd_maps==1);
+    AcpiOsUnmapMemory(mapped,0x100);
+    assert(!AcpiOsMapMemory(0x31f00,0x200));     /* past the 8 KiB grant */
+    acpi_igd_revoke();
+    assert(!AcpiOsMapMemory(0x30100,0x100) && AcpiCiukiMemoryWrite(0x30010,32)==AE_ACCESS && igd_maps==1);
+    assert(!fw_region_check(2,0xe8,16,&igd) && !fw_igd_memory(0x30000,4) && !fw_igd_config(&igd,0xe8,16));
+    printf("PASS power %s: device nodes (root bus, _ADR, _STA, methods, WMI _WDG), _DSM and WMAA through the worker, "
+           "native hotkey, IGD OpRegion/E4h/E8h grant\n",scenario);
 }
 /* fx-e500in combined round (IN-2): the platform's rule inputs per scenario. */
 int fw_power_rule_inputs(char date[16], unsigned *apm)
@@ -545,6 +679,7 @@ int main(int argc, char **argv)
         }
         assert(p.ownership==CIUKI_POWER_OWNED && p.ac_online==1 && p.lid_open==1 && p.battery_count==1 && p.zone_count==1);
         if (!strncmp(scenario,"video",5)) video_checks();
+        if (!strcmp(scenario,"nodes")) nodes_checks();
         if (!strcmp(scenario,"unit")) assert(p.batteries[0].unit==CIUKI_POWER_UNKNOWN && p.batteries[0].remaining==CIUKI_POWER_UNKNOWN);
         else assert(p.batteries[0].unit==0 && p.batteries[0].full==5000 && p.batteries[0].remaining==(!strcmp(scenario,"unknown") ? CIUKI_POWER_UNKNOWN : 2500));
         uint32_t on=0; assert(!fw_integer(ACPI_ROOT_OBJECT,"\\_SB.FANR._STA",&on) && on==1);

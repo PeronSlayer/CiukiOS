@@ -162,7 +162,7 @@ class Gdi32Tests(unittest.TestCase):
         cls.env = dict(os.environ, ASAN_OPTIONS='detect_leaks=0', TMPDIR=str(cls.out))
         cls.fontlib = freetype.build(cls.out/'freetype', flags=['-O2', '-fPIC'], env=cls.env)
         sources = [ROOT/'sdk/win32/gdi32'/n for n in gdi32.SOURCES if n not in ('compiler.c','compiler.S')]
-        sources += [ROOT/'sdk/win32/gdi32/native_font.c', ROOT/'sdk/win32/services/bytes.c', ROOT/'sdk/libfont/font.c', HERE/'support.c', ROOT/'tests/host/win32/no_environment.c', HERE/'engine_test.c']
+        sources += [ROOT/'sdk/win32/gdi32/native_font.c', ROOT/'sdk/win32/services/bytes.c', ROOT/'sdk/libfont/font.c', HERE/'support.c', ROOT/'tests/host/win32/no_environment.c', HERE/'drm_rank_test.c', HERE/'engine_test.c']
         cls.sources = sources
         cls.program = cls.out/'gdi-tests'
         # fx-safedisc round 7: -DW32_LOCK_INLINE, the production GDI lock's inline fast path (gdi32/internal.h GDI_GUARD).
@@ -379,6 +379,9 @@ class Gdi32Tests(unittest.TestCase):
     def test_quake3_display_caps_driver_formats_and_gamma_ramps(self):
         # fx-hltrain: the USER mode query is made before GDI's lock (lock order USER -> GDI).
         self.assertIn('PASS fx-hltrain GDI:', self.execute('quake3'))
+    def test_pixel_formats_ranked_through_the_drm_query(self):
+        # fx-intelops round 6 (lead decision R5-2).
+        self.assertIn('PASS fx-intelops R5-2 GDI:', self.execute('drm-rank'))
     def test_demoshield_display_dc_without_desktop_surface(self):
         for mode in ('demoshield', 'demoshield-16', 'demoshield-565', 'demoshield-8'):
             with self.subTest(mode=mode): self.execute(mode)

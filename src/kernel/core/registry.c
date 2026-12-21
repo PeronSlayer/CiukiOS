@@ -702,6 +702,17 @@ static uint32_t pci_read(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off)
     return v;
 }
 
+/* fx-intelops round 2: the secondary bus number (config 19h) of
+ * enumerated PCI-PCI bridge i (header type 1), as the enumeration above
+ * reads it; -1 for another function. The ACPI device nodes bind the
+ * children of a bridge's node to that bus (acpi/video.c fw_nodes_bind,
+ * Linux drivers/acpi/glue.c acpi_pci_find_companion). */
+int pci_bridge_secondary(unsigned i)
+{
+    if (i >= npci || (pci[i].header_type & 0x7f) != 1) return -1;
+    return (int)((pci_read(pci[i].bus, pci[i].dev, pci[i].fn, 0x18) >> 8) & 0xFF);
+}
+
 /* Configuration mechanism #1 dword and word writes (PCI Local Bus 3.0
  * 3.2.2.3.2; a word at offset 2 of the dword is data port 0CFEh, as Linux
  * arch/x86/pci/direct.c pci_conf1_write does it); only pci_size_bars calls

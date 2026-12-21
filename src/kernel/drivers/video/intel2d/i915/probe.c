@@ -18,8 +18,10 @@
  *                                         early + MMIO map)
  *   i915_driver_mmio_probe      440-480   bridge, intel_uncore_init_mmio,
  *                                         intel_gt_init_mmio (engines)
- *   i915_driver_hw_probe        574-640   intel_gt_assign_ggtt, GGTT probe,
- *                                         GGTT init, memory regions
+ *   i915_driver_hw_probe        574-640   i915_perf_init (612; fx-intelops
+ *                                         round 2), intel_gt_assign_ggtt,
+ *                                         GGTT probe, GGTT init, memory
+ *                                         regions
  *   i915_gem_init               i915_gem.c 1130-1200: i915_init_ggtt,
  *                                         intel_gt_init
  *   intel_irq_install           the polled handler (request_irq on the
@@ -103,6 +105,7 @@
 #include "gt/gen2_engine_cs.h"
 #include "gem/i915_gem_userptr.h"
 #include "i915_driver.h"
+#include "i915_perf.h"
 #include <drm/drm_managed.h>
 #include <drm/intel-gtt.h>
 
@@ -288,6 +291,7 @@ static void setup_pci(struct i915_port *p, struct device *parent)
     g->vendor = PCI_VENDOR_ID_INTEL; g->device = p->cfg.pci_device; g->revision = p->cfg.revision;
     g->subsystem_vendor = p->cfg.subsystem_vendor; g->subsystem_device = p->cfg.subsystem_device;
     g->devfn = PCI_DEVFN(2, 0); g->bus = &p->bus0; g->class = PCI_CLASS_DISPLAY_VGA << 8;
+    g->irq = p->cfg.display ? p->cfg.irq : 0;
     bool gen3 = p->cfg.gtt_bus != 0;
     set_bar(g, gen3 ? 0 : 1, p->cfg.mmio_bus, CIUKI_I915_MMIO_BYTES);
     set_bar(g, gen3 ? 2 : 0, p->cfg.aperture_bus, p->cfg.aperture_bytes);
@@ -304,8 +308,10 @@ static const struct pci_device_id *match(struct i915_port *p)
 }
 /* i915_module.c i915_init (init_funcs[], 20-60): the module's slab caches
  * and its PCI table, for the life of one port (i915_exit at destroy). The
- * nomodeset check, the PMU, the selftests and perf sysctls are not part of
- * the port. */
+ * nomodeset check, the PMU and the selftests are not part of the port.
+ * fx-intelops round 2: the perf sysctls are (init_funcs 73-74, i915_perf.c
+ * compiled); without CONFIG_SYSCTL register_sysctl answers NULL and the
+ * unregister does nothing (include/linux/sysctl.h 287-294, the overlay). */
 static const struct { int (*init)(void); void (*exit)(void); } module_funcs[] = {
     { i915_active_module_init, i915_active_module_exit },
     { i915_context_module_init, i915_context_module_exit },
@@ -316,6 +322,7 @@ static const struct { int (*init)(void); void (*exit)(void); } module_funcs[] = 
     { i915_vma_module_init, i915_vma_module_exit },
     { i915_vma_resource_module_init, i915_vma_resource_module_exit },
     { i915_pci_register_driver, i915_pci_unregister_driver },
+    { i915_perf_sysctl_register, i915_perf_sysctl_unregister },
 };
 static unsigned modules_up;
 static void module_exit_all(void)
@@ -464,6 +471,12 @@ static int probe(struct i915_port *p)
     if (err) return err;
     p->probed_mmio = true;
     /* i915_driver_hw_probe */
+    /* fx-intelops round 2: i915_driver_hw_probe 612. On gen2/gen3 no OA
+     * operation is set (i915_perf.c 4419-4555): perf->i915 stays NULL and
+     * the PERF ioctls answer -ENOTSUPP as upstream's on these chips. Its
+     * i915_perf_fini (err_perf 699-700, i915_driver_hw_remove 712) is in
+     * teardown. */
+    i915_perf_init(i915);
     err = intel_gt_assign_ggtt(gt);
     if (err) return err;
     p->window_touched = true;                 /* intel_gmch_probe may write the scratch page */
@@ -490,6 +503,8 @@ static int probe(struct i915_port *p)
             drm_err(&i915->drm, "failed to enable GGTT\n");
             return err;
         }
+        /* fx-intelops final round: i915_driver_hw_probe 674 (display.c). */
+        ciuki_i915_display_opregion(p);
     }
     p->stats.stolen_usable_pages = drm_mm_initialized(&i915->mm.stolen) ? (u32)(i915->stolen_usable_size >> PAGE_SHIFT) : 0;
     /* Round 9 (P4): intel_modeset_init_nogem's initial plane takeover runs
@@ -556,6 +571,10 @@ static void teardown(struct i915_port *p)
         i915_gem_driver_remove(i915);        /* intel_gt_driver_remove: wedge on fini, suspend, rings stopped */
     }
     ciuki_i915_display_remove_nogem(p);
+    /* fx-intelops round 2: i915_driver_hw_remove 712 (and the probe's
+     * out_cleanup_hw/err_perf): i915_perf_fini returns at once while
+     * perf->i915 is NULL (before i915_perf_init, and always on gen2/gen3). */
+    i915_perf_fini(i915);
     if (p->gt_init) {
         i915_gem_driver_release(i915);       /* intel_gt_driver_release */
         p->gt_init = false;
@@ -612,6 +631,7 @@ static void teardown(struct i915_port *p)
         destroy_workqueue(i915->wq);
         i915->wq = NULL;
     }
+    ciuki_i915_display_opregion_fini(p);      /* fx-intelops final round: an OpRegion a failed probe left */
     ciuki_i915_display_late_release(p);       /* round 11: intel_irq_fini, intel_power_domains_cleanup */
     if (p->probed_early) {
         /* i915_driver_late_release */

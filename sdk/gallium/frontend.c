@@ -432,6 +432,24 @@ int cm_swap(struct cm_context *c) {
     return waited ? waited : c->cost.error;
 }
 
+/* fx-intelops round 5: the optional cm_flipped export (opengl32 module.c
+ * gl_module_flipped; the cm_driver.flipped contract of the classic module,
+ * sdk/mesa/drivers/i915/i915.c). A hardware family's swap and single-buffer
+ * flush show their frame themselves: the family's present blits into the
+ * shared or scanout object and asks the kernel to present it
+ * (CG_DRM_IOCTL_PRESENT, which every Gallium owner of the linuxdrm layer
+ * shows through its present_bo hook: intel2d/i915_platform.c,
+ * nv2d/nouveau61_platform.c, radeon2d/kms_owner.c, vmwaresvga/
+ * vmwgfx_owner.c; r300's GPU copy into the X server's front). Those owners
+ * have no dispatcher PRESENT hook (linuxdrm/adapter.h `present`), so
+ * opengl32 must send none after the swap: the adapter answers it
+ * -EOPNOTSUPP and the swap would be reported failed although its frame is
+ * on the screen. softpipe presents into the RAM plane opengl32 itself shows
+ * (mesa.c's software branch), and a capability context presents nothing. */
+int cm_flipped(struct cm_context *c) {
+    return c && c->family != &cg_softpipe_family && !c->display.read_only;
+}
+
 /* WGL_EXT_swap_control's driver interval (fx-cxwglswap boundary,
  * sdk/mesa/ciuki_mesa.h; the classic loader is sdk/mesa/loader.c). A family
  * without a kernel vblank wait (cg_family.vblank 0), a capability context,

@@ -154,6 +154,19 @@ static DisplayModePtr find_mode(struct xddx *p, ScrnInfoPtr scrn, const struct x
     } while (m && m != scrn->modes);
     return best;
 }
+/* Discard a configuration that does not own the hardware: a server
+ * restart with another configuration. */
+static void discard_configuration(struct xddx *p, struct xddx_screen *s)
+{
+    unsigned index = (unsigned)(s - p->screens);
+    xddx_screen_dispose(s->scrn);
+    xddx_i2c_forget((int)index);
+    xddx_free_owner(index + 1);
+    xddx_forget_screen((int)index);
+    unsigned char *raw = (unsigned char *)s;
+    for (size_t i = 0; i < sizeof(*s); i++) raw[i] = 0;
+    s->device.chipID = s->device.chipRev = -1;
+}
 static struct xddx_screen *screen_for(struct xddx *p, const struct xddx_layout *l)
 {
     struct xddx_screen *spare = NULL, *oldest = NULL;
@@ -167,17 +180,19 @@ static struct xddx_screen *screen_for(struct xddx *p, const struct xddx_layout *
         if (!s->used) { if (!spare) spare = s; }
         else if (s != p->current && (!oldest || s->last_use < oldest->last_use)) oldest = s;
     }
-    if (!spare && oldest) {
-        /* Discard the least recently used configuration that does not own
-         * the hardware: a server restart with another configuration. */
-        unsigned index = (unsigned)(oldest - p->screens);
-        xddx_screen_dispose(oldest->scrn);
-        xddx_i2c_forget((int)index);
-        xddx_free_owner(index + 1);
-        xddx_forget_screen((int)index);
-        unsigned char *raw = (unsigned char *)oldest;
-        for (size_t i = 0; i < sizeof(*oldest); i++) raw[i] = 0;
-        oldest->device.chipID = oldest->device.chipRev = -1;
+    if (xddx_single_configuration()) {
+        /* fx-intelops round 4 (xddx.h single_configuration): every other
+         * configuration goes first; one that still owns the hardware (the
+         * current screen) refuses the new layout. */
+        for (unsigned i = 0; i < XDDX_MAX_SCREENS; i++) {
+            struct xddx_screen *s = &p->screens[i];
+            if (!s->used) continue;
+            if (s == p->current) return NULL;
+            discard_configuration(p, s);
+            if (!spare || s < spare) spare = s;
+        }
+    } else if (!spare && oldest) {
+        discard_configuration(p, oldest);
         spare = oldest;
     }
     if (!spare) return NULL;
@@ -237,6 +252,13 @@ static bool kept(const struct xddx *p) { return p->driver->scanout_kept && p->dr
  * profile retains resources while the engine stays busy). */
 __attribute__((weak)) bool xddx_driver_timeout_proof(void)
 { bool (*h)(void) = XDDX_HOOK(driver_timeout_proof); return h ? h() : false; }
+/* The checked profile (fx-ddxriva physical reads; a KMS or native BO
+ * DRM provider): a latched fault is kept until the owner's proof, a failed
+ * start keeps its VT obligation. A DRI1 legacy provider (xddx_drm_ops
+ * legacy, fx-intelops round 4) keeps the legacy profile: its DDX drives
+ * the engine itself, as without a DRM provider. */
+static bool checked_drm(const struct xddx *p) { return p->sv->drm && !p->sv->drm->legacy; }
+static bool checked_profile(const struct xddx *p) { return p->sv->physical_read || checked_drm(p); }
 static bool engine_lost(const struct xddx *p) { return p->engine_timeouts && xddx_driver_timeout_proof(); }
 static void quiesce(struct xddx *p, struct xddx_screen *s)
 {
@@ -248,7 +270,7 @@ static void quiesce(struct xddx *p, struct xddx_screen *s)
     }
     if (s->exa) { exaMarkSync(&s->screen); exaWaitSync(&s->screen); }
     /* Physical profile: a fault leaves the deferred sync/cursor state set. */
-    if ((p->sv->physical_read || p->sv->drm) && p->fault) return;
+    if (checked_profile(p) && p->fault) return;
     if (s->cursor && p->cursor_shown) {
         s->cursor->HideCursor(s->scrn);
         if (!p->sv->physical_read || !p->fault) p->cursor_shown = false;
@@ -288,6 +310,8 @@ static void generation_end(struct xddx *p, struct xddx_screen *s, bool failed_st
 }
 static int close_screen(struct xddx *p, struct xddx_screen *s)
 {
+    extern bool xddx_glx_screen_busy(ScreenPtr) __attribute__((weak));
+    if (xddx_glx_screen_busy && xddx_glx_screen_busy(&s->screen)) return -16;
     if (p->event_dispatch) return -EBUSY_;
     if (xddx_exa_access_active(&s->screen)) return -EBUSY_;
     if (!s->open && !s->failed_start) return 0;
@@ -302,7 +326,7 @@ static int close_screen(struct xddx *p, struct xddx_screen *s)
         if (!xddx_release_ready(s->scrn)) return -EBUSY_;
         xddx_resources_release((unsigned long)s->scrn->scrnIndex + 1);
         if (xddx_resources_pending((unsigned long)s->scrn->scrnIndex + 1)) return -EBUSY_;
-        if (p->sv->physical_read || p->sv->drm) {
+        if (checked_profile(p)) {
             int e = xddx_driver_abort_start(s->scrn);
             if (e || p->fault) return e ? e : result(p);
         } else if (s->scrn->vtSema) s->scrn->LeaveVT(s->scrn->scrnIndex, 0);
@@ -316,7 +340,7 @@ static int close_screen(struct xddx *p, struct xddx_screen *s)
         if (p->state == XDDX_ACTIVE && !engine_lost(p)) quiesce(p, s);
         /* Checked owners must retain the old screen and its mapping ledger
          * until the engine drained. Legacy drivers may reset in CloseScreen. */
-        if ((p->sv->physical_read || p->sv->drm) && p->fault) return result(p);
+        if (checked_profile(p) && p->fault) return result(p);
         if (!xddx_release_ready(s->scrn)) return -EBUSY_;
         xddx_resources_release((unsigned long)s->scrn->scrnIndex + 1);
         if (xddx_resources_pending((unsigned long)s->scrn->scrnIndex + 1)) return -EBUSY_;
@@ -330,7 +354,7 @@ static int close_screen(struct xddx *p, struct xddx_screen *s)
             s->cursor->HideCursor(s->scrn); s->ramdac->is_up = false; p->cursor_shown = false;
         }
         s->screen.CloseScreen(s->scrn->scrnIndex, &s->screen);
-        if ((p->sv->physical_read || p->sv->drm) && p->fault) return result(p);
+        if (checked_profile(p) && p->fault) return result(p);
     }
     if (p->historical_dri_backend && (!p->historical_dri_detach ||
         p->historical_dri_detach(p->historical_dri_backend))) return -EBUSY_;
@@ -380,13 +404,20 @@ int xddx_open(const struct xddx_driver *driver, const struct xddx_pci *pci, cons
         sv->free(sv->ctx, p, sizeof(*p));
         return -ENODEV_;
     }
+    /* xorg-server 1.7.7 xf86Config.c ModuleDefaults 102-120 with
+     * xf86LoadModules (InitOutput, before any driver's PreInit): the dri
+     * module is loaded by default. Its setup registers the XFree86-DRI
+     * extension module and gives libdrm the server's information; a server
+     * without a DRM provider fails the load (dri_ext.c), as a server
+     * without a DRM device has no drmAvailable(). fx-intelops round 6. */
+    (void)xddx_dri_module_load(NULL, NULL);
     *out = p;
     return 0;
 }
 enum xddx_state xddx_state(const struct xddx *p) { return p ? p->state : XDDX_CLOSED; }
 int xddx_destroy(struct xddx *p)
 {
-    if (p && (p->framebuffer_owner || p->mapping_callbacks)) return -EBUSY_;
+    if (p && (p->framebuffer_owner || p->scanout_owner || p->mapping_callbacks)) return -EBUSY_;
     if (!p) return 0;
     if (p != xddx_current) return -EINVAL_;
     if (p->event_dispatch) return -EBUSY_;
@@ -398,7 +429,7 @@ int xddx_destroy(struct xddx *p)
     if (p->current) return e ? e : -EBUSY_;
     if (p->historical_dri_backend && (!p->historical_dri_detach ||
         p->historical_dri_detach(p->historical_dri_backend))) return -EBUSY_;
-    if (e && (p->sv->physical_read || p->sv->drm)) return e;
+    if (e && checked_profile(p)) return e;
     release_maps(p);
     /* fx-ddxintel: AGP allocations still bound/retained refuse destruction. */
     for (unsigned i = 0; i < XDDX_MAX_SCREENS; i++)
@@ -427,12 +458,12 @@ void xddx_subsystem(struct xddx *p, uint16_t subvendor, uint16_t subdevice)
 }
 int xddx_close(struct xddx *p)
 {
-    if (p && (p->framebuffer_owner || p->mapping_callbacks)) return -EBUSY_;
+    if (p && (p->framebuffer_owner || p->scanout_owner || p->mapping_callbacks)) return -EBUSY_;
     if (!p || p != xddx_current) return -EINVAL_;
     if (p->event_dispatch) return -EBUSY_;
     if (xddx_resources_busy() || xddx_legacy_busy() || xddx_extensions_busy()) return -EBUSY_;
     xddx_wait_begin();
-    if (!p->sv->drm) p->fault = NULL;
+    if (!checked_drm(p)) p->fault = NULL;
     if (p->current) {
         int e = close_screen(p, p->current);
         if (e) return e;
@@ -443,11 +474,11 @@ int xddx_close(struct xddx *p)
 int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mode *want)
 {
     if (!p || p != xddx_current || !l || !want) return -EINVAL_;
-    if (p->event_dispatch || p->framebuffer_owner || p->mapping_callbacks || p->vt_switch_disabled) return -EBUSY_;
+    if (p->event_dispatch || p->framebuffer_owner || p->scanout_owner || p->mapping_callbacks || p->vt_switch_disabled) return -EBUSY_;
     if (p->state == XDDX_BORROWED_3D) return -EBUSY_;
     if (p->driver->mode_valid(p->pci.device, l, want, 0)) return -EINVAL_;
     xddx_wait_begin();
-    if (!p->sv->drm) p->fault = NULL;
+    if (!checked_drm(p)) p->fault = NULL;
     if (p->current && p->current->failed_start) {
         int e = close_screen(p, p->current);
         if (e) return e;
@@ -509,7 +540,7 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
         }
         /* The multi-aperture profile retains the persistent mappings that
          * drivers such as NV03 create in PreInit for later VT operations. */
-        if (!p->sv->physical_read && !p->sv->drm) release_maps(p);
+        if (!checked_profile(p)) release_maps(p);
         s->preinit = true;
     }
     DisplayModePtr m = find_mode(p, scrn, want);
@@ -524,9 +555,14 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
          * privates (XF86SCRNINFO, used by MGA); set before ScreenInit so a
          * failed allocation touches no hardware. */
         if (!dixSetPrivate(&s->screen.devPrivates, xf86ScreenKey, scrn)) return -ENOMEM_;
-        if (!scrn->ScreenInit(index, &s->screen, 0, NULL) ||
+        /* dix/main.c 204-216: InitOutput (the screens' ScreenInit), then
+         * InitExtensions (the loaded modules' extensions, xserver.c), then
+         * each screen's CreateScreenResources. */
+        Bool screen_ok = scrn->ScreenInit(index, &s->screen, 0, NULL);
+        if (screen_ok) xddx_init_extensions();
+        if (!screen_ok ||
             (s->screen.CreateScreenResources && !s->screen.CreateScreenResources(&s->screen))) {
-            if (p->sv->physical_read || p->sv->drm) {
+            if (checked_profile(p)) {
                 /* Do not attempt LeaveVT with a latched access fault or
                  * forget its VT obligation. No native drawing is admitted. */
                 s->failed_start = true;
@@ -571,7 +607,7 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
     } else if (m != scrn->currentMode) {
         /* xf86SwitchMode. */
         quiesce(p, s);
-        if ((p->sv->physical_read || p->sv->drm) && p->fault) return result(p);
+        if (checked_profile(p) && p->fault) return result(p);
         xddx_dri2_invalidate(&s->screen);
         if (!scrn->SwitchMode(index, m, 0)) return p->fault ? result(p) : -EIO_;
         scrn->currentMode = m;
@@ -586,7 +622,7 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
 }
 int xddx_leave(struct xddx *p)
 {
-    if (p && (p->framebuffer_owner || p->mapping_callbacks)) return -EBUSY_;
+    if (p && (p->framebuffer_owner || p->scanout_owner || p->mapping_callbacks)) return -EBUSY_;
     if (!p || p != xddx_current) return -EINVAL_;
     if (p->event_dispatch) return -EBUSY_;
     if (p->vt_switch_disabled) return -EBUSY_;
@@ -594,9 +630,9 @@ int xddx_leave(struct xddx *p)
     if (p->state != XDDX_ACTIVE || !p->current) return p->state == XDDX_AWAY ? 0 : -EINVAL_;
     struct xddx_screen *s = p->current;
     if (xddx_exa_access_active(&s->screen)) return -EBUSY_;
-    if (!p->sv->drm) p->fault = NULL;
+    if (!checked_drm(p)) p->fault = NULL;
     if (!engine_lost(p)) quiesce(p, s);
-    if ((p->sv->physical_read || p->sv->drm) && p->fault) return result(p);
+    if (checked_profile(p) && p->fault) return result(p);
     if (!xddx_release_ready(s->scrn)) return -EBUSY_;
     /* xf86VTSwitch, leaving. As in the X server the mappings stay: the driver
      * touches none of them until the next EnterVT. fx-r300 c22 (design
@@ -666,7 +702,7 @@ int xddx_sync(struct xddx *p)
 }
 int xddx_handoff_3d(struct xddx *p)
 {
-    if (p && (p->framebuffer_owner || p->mapping_callbacks)) return -EBUSY_;
+    if (p && (p->framebuffer_owner || p->scanout_owner || p->mapping_callbacks)) return -EBUSY_;
     if (!p || p != xddx_current || !p->current) return -EINVAL_;
     if (p->event_dispatch) return -EBUSY_;
     if (p->state != XDDX_ACTIVE) return -EBUSY_;

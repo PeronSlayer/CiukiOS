@@ -177,6 +177,7 @@ int intel2d_i915_handover(struct intel_handover *h)
     return e;
 }
 int intel2d_i915_takeback(void) { own.takebacks++; return intel_engine_takeback(&own.engine, o_now(0) + INTEL_WAIT_US); }
+int intel2d_i915_release(void) { return intel_engine_release(&own.engine); }   /* fx-intelops round 2 addendum: the owner stop */
 void intel2d_i915_quarantine(const char *why) { own.quarantines++; intel_engine_quarantine(&own.engine, why); }
 int fbdev_render3d_enter(uint32_t generation) { own.sections++; return generation == own.fb.generation ? 0 : -EBUSY; }
 void fbdev_render3d_leave(void) { }
@@ -776,9 +777,7 @@ static void tiled_scenes(const char *name, bool gen3)
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
-    M.window = aligned_alloc(4096, (size_t)(RAM_PAGES + OWNER_PAGES) * 4096u);
-    M.scan = aligned_alloc(4096, SCAN_BYTES);
-    uint8_t *w = M.window, *scan = M.scan;
+    model_memory_alloc();
     model_platform_init();
     run(0x3577, 0x3575, "830M", 512, 0, false);      /* lead decision 7: the 2D owner admits it */
     run(0x2562, 0x2560, "845G", 256, 0, false);
@@ -801,7 +800,7 @@ int main(void)
      * every access is the hardware's, so nothing needs the swizzle. */
     run(0x258a, 0x2588, "E7221 MCHBAR unreadable, swizzle 9/10/17", 512, 2u | (1u << 9), true);
     CHECK(M.swizzled_spans);
-    free(w); free(scan);
+    model_memory_free();
     printf("PASS mesa i915 -> layer adapter -> intel2d i915 platform -> Linux v6.1.100 i915 module: Mesa 7.11.2 i830 end to end on the gen2 model, "
            "its i915 context on the E7221 (gen3 model; round 7: tiled textures and renderbuffers by upstream's default, also "
            "under the 9/10 and 9/10/17 swizzles; round 8: through the GTT mmap path, also with the MCHBAR unreadable)\n");

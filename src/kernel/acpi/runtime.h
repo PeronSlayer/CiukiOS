@@ -35,6 +35,16 @@ void fw_video_reset(void);
 void fw_video_add(ACPI_HANDLE);
 void fw_video_start(void);
 bool fw_video_notify(ACPI_HANDLE, UINT32);
+unsigned fw_video_caps(void); /* fx-intelops final round: linuxdrm.h acpi_video facts */
+/* fx-intelops round 2 (video.c): the device nodes of ciuki/acpi_nodes.h.
+ * reset at the inventory's start, add for each record of the walk (the
+ * record's index, the handle live), settle when the inventory completed
+ * (the table is then published); poll serves the pending evaluation
+ * request in the worker. */
+void fw_nodes_reset(void);
+void fw_nodes_add(unsigned index, ACPI_HANDLE, ACPI_OBJECT_TYPE, const struct ciuki_firmware_record *);
+void fw_nodes_settle(void);
+void fw_nodes_poll(void);
 void fw_video_poll(void);
 void fw_video_resume(void);
 void fw_video_stop(void);

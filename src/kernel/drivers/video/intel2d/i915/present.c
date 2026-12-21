@@ -297,6 +297,11 @@ bool ciuki_i915_present_client(const struct drm_file *file)
     struct i915_port *p = ciuki_i915_current;
     return p && file && file == p->present_drm_file;
 }
+bool ciuki_i915_server_client(struct drm_file *file)
+{
+    struct i915_port *p = ciuki_i915_current;
+    return p && file && file == p->server_drm_file && drm_is_current_master(file);
+}
 
 /* GEM_OPEN's core for the client's object (the X server opens the DRI2
  * buffer's name): a handle in the present client, and its tiling. Round 25
@@ -600,6 +605,66 @@ int i915_port_present_blt(struct linuxdrm_file *f, uint32_t handle, uint64_t off
     return present_blt(f, NULL, handle, offset, pitch, width, height, cpp, whole, 1);
 }
 
+/* fx-intelops round 4: the global name of a client's object (the GEM_FLINK
+ * ioctl, drm_gem.c drm_gem_flink_ioctl), by its handle on the client's file
+ * or, held, through the port's own file: the name a DRI2 buffer carries,
+ * opened by the X server (drm_intel_bo_gem_create_from_name, GEM_OPEN) for
+ * its DRI2 copy while it is the DRM master. A name lives while the object
+ * has a handle: the last handle's release removes it (drm_gem.c
+ * drm_gem_object_handle_free 182-191). A held object (its client handle may
+ * be closed) keeps the port file's handle the name was made from until
+ * i915_port_flink_put, after the server opened the name (*kept); a client
+ * handle needs none (*kept = 0). */
+struct flink_args { struct linuxdrm_file *f; struct drm_gem_object *held; u32 handle; u32 *name, *kept; };
+static int flink_fn(void *arg)
+{
+    struct flink_args *a = arg;
+    struct i915_port *p = ciuki_i915_current;
+    struct drm_device *dev = &p->i915->drm;
+    struct drm_file *file = a->held ? p->present_drm_file : linuxdrm_drm_file(a->f);
+    u32 handle = a->handle;
+    if (!file) return -ENODEV;
+    int e = a->held ? drm_gem_handle_create(file, a->held, &handle) : 0;
+    if (e) return e;
+    struct drm_gem_flink flink = { .handle = handle };
+    e = drm_gem_flink_ioctl(dev, &flink, file);
+    if (e && a->held) (void)drm_gem_handle_delete(file, handle);
+    if (!e) {
+        *a->name = flink.name;
+        *a->kept = a->held ? handle : 0;
+    }
+    return e;
+}
+int i915_port_flink(struct linuxdrm_file *f, uint32_t handle, struct drm_gem_object *held, uint32_t *name,
+                    uint32_t *kept)
+{
+    struct i915_port *p = ciuki_i915_current;
+    if (!name || !kept || (!held && !f)) return -EINVAL;
+    *kept = 0;
+    if (!p || !p->ldev || p->abandoned) return -ENODEV;
+    if (linuxdrm_quarantined(p->ldev)) return -EIO;
+    struct flink_args a = { .f = f, .held = held, .handle = handle, .name = name, .kept = kept };
+    int e = linuxdrm_call(flink_fn, &a);
+    if (!e && p->fault) e = -EIO;
+    return e == -ETIMEDOUT ? -EIO : e;
+}
+static int flink_put_fn(void *arg)
+{
+    struct i915_port *p = ciuki_i915_current;
+    u32 handle = *(u32 *)arg;
+    return p->present_drm_file ? drm_gem_handle_delete(p->present_drm_file, handle) : -ENODEV;
+}
+int i915_port_flink_put(uint32_t kept)
+{
+    struct i915_port *p = ciuki_i915_current;
+    if (!kept) return 0;
+    if (!p || !p->ldev || p->abandoned) return -ENODEV;
+    /* A quarantined layer runs no operation: the port's file and its
+     * handles go with the module's teardown. */
+    if (linuxdrm_quarantined(p->ldev)) return -EIO;
+    int e = linuxdrm_call(flink_put_fn, &kept);
+    return e == -ETIMEDOUT ? -EIO : e;
+}
 int i915_port_present_blt_rects(struct linuxdrm_file *f, struct drm_gem_object *obj, uint64_t offset, uint32_t pitch,
                                 uint32_t width, uint32_t height, uint32_t cpp, const uint32_t (*rect)[6], unsigned count)
 {

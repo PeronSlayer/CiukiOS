@@ -359,12 +359,20 @@ PATCHES = [
 # Optional native server services consumed by ATI, shared once.
 SOURCES.update({
     'WaitFor.c': (HEADERS / 'src' / 'WaitFor.c', 'xorg-server-1.7.7/os/WaitFor.c'),
+    # fx-intelops round 5: the DRI1 screen whole (DRIScreenInit and the
+    # wrapped screen procedures), its XFree86-DRI protocol extension and
+    # the module's data, xorg-server 1.7.7 hw/xfree86/dri.
     'dri.c': (HEADERS / 'src' / 'dri.c', 'xorg-server-1.7.7/hw/xfree86/dri/dri.c'),
+    'xf86dri.c': (HEADERS / 'src' / 'xf86dri.c', 'xorg-server-1.7.7/hw/xfree86/dri/xf86dri.c'),
+    'drimodule.c': (HEADERS / 'src' / 'drimodule.c', 'xorg-server-1.7.7/hw/xfree86/dri/drimodule.c'),
     'fi1236.c': (HEADERS / 'src' / 'fi1236.c', 'xorg-server-1.7.7/hw/xfree86/i2c/fi1236.c'),
     'msp3430.c': (HEADERS / 'src' / 'msp3430.c', 'xorg-server-1.7.7/hw/xfree86/i2c/msp3430.c'),
     'tda9885.c': (HEADERS / 'src' / 'tda9885.c', 'xorg-server-1.7.7/hw/xfree86/i2c/tda9885.c'),
     'uda1380.c': (HEADERS / 'src' / 'uda1380.c', 'xorg-server-1.7.7/hw/xfree86/i2c/uda1380.c'),
     'xf86xvmc.c': (HEADERS / 'src' / 'xf86xvmc.c', 'xorg-server-1.7.7/hw/xfree86/common/xf86xvmc.c'),
+    # fx-intelops round 6 (R5-3): xf86ValidateModes' line pitch selection
+    # (xf86Mode.c 1366-1378, 1610-1628) calls miScanLineWidth.
+    'mibank.c': (HEADERS / 'src' / 'mibank.c', 'xorg-server-1.7.7/mi/mibank.c'),
 })
 SELECT = {'WaitFor.c': ('static void\nDoTimer',
                'OsTimerPtr\nTimerSet',
@@ -372,12 +380,8 @@ SELECT = {'WaitFor.c': ('static void\nDoTimer',
                'void\nTimerCancel',
                'void\nTimerFree',
                'void\nTimerCheck'),
- 'dri.c': ('DRIInfoPtr\nDRICreateInfoRec',
-           'void\nDRIDestroyInfoRec',
-           'void\nDRIQueryVersion',
-           'void\nDRIMoveBuffersHelper',
-           'char *\nDRICreatePCIBusID'),
- 'xf86xvmc.c': ('XF86MCAdaptorPtr xf86XvMCCreateAdaptorRec', 'void xf86XvMCDestroyAdaptorRec')}
+ 'xf86xvmc.c': ('XF86MCAdaptorPtr xf86XvMCCreateAdaptorRec', 'void xf86XvMCDestroyAdaptorRec'),
+ 'mibank.c': ('static unsigned int\nmiLCM', 'int\nmiScanLineWidth')}
 PATCHES += [('O7',
   'WaitFor.c',
   '\t\tif (flags & TimerForceOld)\n\t\t    (void)(*timer->callback)(timer, now, timer->arg);',
@@ -448,19 +452,45 @@ PATCHES += [('O7',
   'while(1) {\n'
   '    if (++xok_attempts > 16) { FatalError("MT2032 XOK timeout\\n"); return; }\n'
   '\tusleep(15000);'),
- ('L1',
-  'dri.c',
-  '    /* Wrapped function defaults */\n'
-  '    inforec->wrap.WakeupHandler         = DRIDoWakeupHandler;\n'
-  '    inforec->wrap.BlockHandler          = DRIDoBlockHandler;\n'
-  '    inforec->wrap.WindowExposures       = DRIWindowExposures;\n'
-  '    inforec->wrap.CopyWindow            = DRICopyWindow;\n'
-  '    inforec->wrap.ValidateTree          = DRIValidateTree;\n'
-  '    inforec->wrap.PostValidateTree      = DRIPostValidateTree;\n'
-  '    inforec->wrap.ClipNotify            = DRIClipNotify;\n'
-  '    inforec->wrap.AdjustFrame           = DRIAdjustFrame;\n',
-  '    /* Native provider absent: no X tree hooks are installed. */'),
- ('L2', 'dri.c', '    if (DRIInfo->busIdString)', '    if (!DRIInfo) return;\n    if (DRIInfo->busIdString)')]
+ ('L2', 'dri.c', '    if (DRIInfo->busIdString)', '    if (!DRIInfo) return;\n    if (DRIInfo->busIdString)'),
+ # fx-intelops round 5: dri.c whole. drmSIGIOHandler reads and ioctls a
+ # libdrm descriptor of the server (xddx/drm.c): its read is the DRM
+ # file's read (Linux drm_read) and its ioctl libdrm's drmIoctl; the
+ # freestanding server has no other descriptors and no ssize_t.
+ ('L3', 'dri.c', '    ssize_t       count;', '    long          count; /* CiukiOS L3 */'),
+ ('L4', 'dri.c', '\t    if ((count = read(entry->fd, buf, sizeof(buf) - 1)) > 0) {',
+  '\t    if ((count = xddx_drm_read(entry->fd, buf, sizeof(buf) - 1)) > 0) { /* CiukiOS L4 */'),
+ ('L5', 'dri.c', '\t\tioctl(entry->fd, DRM_IOCTL_NEW_CTX, &ctx);',
+  '\t\tdrmIoctl(entry->fd, DRM_IOCTL_NEW_CTX, &ctx); /* CiukiOS L5 */'),
+ # drimodule.c and dri.c both carry the tentative definition
+ # `drmServerInfo DRIDRMServerInfo;`; upstream links them into one
+ # libdri.so with the -fcommon of its compilers, the kernel build uses
+ # -fno-common: drimodule.c's becomes the declaration of dri.c's object.
+ ('L6', 'drimodule.c', 'drmServerInfo DRIDRMServerInfo;',
+  'extern drmServerInfo DRIDRMServerInfo; /* CiukiOS L6 */'),
+ # The shared ScreenRec (xddx_dix.h) carries one SetCursorPosition type,
+ # the one the historical 2003 DRI server calls (ScreenPtr, x, y,
+ # generateEvent); 1.7.7 added the pointer device first. DRIAdjustFrame's
+ # call is in the fullscreen branch, which 1.7.7 never enters (nothing
+ # sets pDRIPriv->fullscreen since XF86DRIOpenFullScreen was removed).
+ ('L7', 'dri.c', '\tpScreen->SetCursorPosition(inputInfo.pointer, pScreen, px, py, TRUE);',
+  '\tpScreen->SetCursorPosition(pScreen, px, py, TRUE); /* CiukiOS L7 */'),
+ ('L8', 'dri.c', '    entry     = drmGetEntry(fd);\n    entry->f  = f;',
+  '    entry     = drmGetEntry(fd);\n    if (!entry) return 0; /* CiukiOS L8: allocation failure */\n    entry->f  = f;'),
+ ('L9', 'dri.c', '    drmHashEntry     *entry = drmGetEntry(fd);\n\n    entry->f = NULL;',
+  '    drmHashEntry     *entry = drmGetEntry(fd);\n    if (!entry) return 0; /* CiukiOS L9: allocation failure */\n\n    entry->f = NULL;'),
+ ('L10', 'dri.c', '    AddResource(context, DRIContextPrivResType, (pointer)pDRIContextPriv);',
+  '    if (!AddResource(context, DRIContextPrivResType, (pointer)pDRIContextPriv)) {\n'
+  '        return FALSE; /* CiukiOS L10: AddResource consumed the value */\n    }'),
+ ('L11', 'dri.c', '    if (!(pDRIContextPriv = xcalloc(1, contextPrivSize))) {\n\treturn NULL;\n    }',
+  '    if (!(pDRIContextPriv = xcalloc(1, contextPrivSize))) {\n'
+  '        if (!(flags & DRI_CONTEXT_RESERVED))\n'
+  '            drmDestroyContext(pDRIPriv->drmFD, hHWContext); /* CiukiOS L11 */\n'
+  '\treturn NULL;\n    }'),
+ ('L12', 'dri.c', '\tAddResource(FakeClientID(client->index), DRIDrawablePrivResType,\n\t\t    (pointer)pDrawable->id);',
+  '\tif (!AddResource(FakeClientID(client->index), DRIDrawablePrivResType,\n'
+  '\t\t    (pointer)pDrawable->id)) {\n'
+  '            return FALSE; /* CiukiOS L12: AddResource consumed the value */\n        }')]
 
 SOURCES['xf86Cursors.c'] = (HEADERS / 'src' / 'xf86Cursors.c', 'xorg-server-1.7.7/hw/xfree86/modes/xf86Cursors.c')
 # fx-r300 continuation 20 (f7-family-radeon-r300.md 21.31): the Render
@@ -755,7 +785,10 @@ SELECT['xf86Crtc.c'] = ('void\nxf86CrtcSetScreenSubpixelOrder',
                       'DisplayModePtr\nxf86OutputFindClosestMode',
                       'static void\nx86_crtc_box_intersect', 'static void\nx86_crtc_box',
                       'static int\nxf86_crtc_box_area', 'static xf86CrtcPtr\nxf86_covering_crtc',
-                      'Bool\nxf86_crtc_clip_video_helper')
+                      'Bool\nxf86_crtc_clip_video_helper',
+                      # fx-intelops round 5: dri.c's dri_crtc_notify chain.
+                      'xf86_crtc_notify_proc_ptr\nxf86_wrap_crtc_notify',
+                      'void\nxf86_unwrap_crtc_notify', 'void\nxf86_crtc_notify')
 PATCHES += [('C1', 'xf86Crtc.c', '    for (scan = output->probed_modes;',
              '    if (!output || !desired || !config_for(output->scrn)) return NULL;\n    for (scan = output->probed_modes;'),
             ('C2', 'xf86Crtc.c', '    Bool\tret;\n    RegionRec',
@@ -1139,7 +1172,7 @@ def render(sources, patches):
 
 MODE_HELPERS = ('xf86ModeHSync', 'xf86ModeVRefresh', 'xf86DuplicateMode',
                 'xf86ModesEqual', 'xf86ModeIsReduced', 'xf86ModesAdd',
-                'xf86PruneDuplicateModes', 'xf86ValidateModesSync',
+                'xf86PruneDuplicateModes', 'xf86ValidateModesSync', 'xf86ValidateModesSize',
                 'xf86ModeWidth', 'xf86ModeHeight', 'xf86ModeBandwidth')
 
 
@@ -1282,6 +1315,9 @@ def transform_helpers():
     return ''.join(parts).encode()
 
 
+OTHER_GENERATORS = frozenset({'libdrm_legacy.c.inc'})
+
+
 def write(folder, views, check):
     for name, content in views.items():
         path = folder / (name + '.inc')  # .inc: never picked up as a kernel source
@@ -1291,7 +1327,9 @@ def write(folder, views, check):
         else:
             path.write_bytes(content)
     if check:
-        extra = {p.name for p in folder.iterdir()} - {name + '.inc' for name in views}
+        # gen/libdrm_legacy.c.inc is drm_legacy_generate.py's view (checked
+        # there, test_xddx_drm_legacy.py); every other file is this script's.
+        extra = {p.name for p in folder.iterdir()} - {name + '.inc' for name in views} - OTHER_GENERATORS
         if extra:
             raise ValueError('unexpected files in ' + str(folder) + ': ' + ', '.join(sorted(extra)))
 

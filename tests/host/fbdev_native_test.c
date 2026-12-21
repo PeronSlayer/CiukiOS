@@ -87,9 +87,8 @@ static int pixels(void *ctx, const struct fb_device *frame)
     ((struct fb_device *)frame)->mapped = NULL;
     return pixel_error;
 }
-static void native_setup(void)
+static void native_parameters(void)
 {
-    setup(); take();
     memset(&native_front, 0, sizeof(native_front));
     native_geometry = confirmed_frame;
     native_geometry.width = 3; native_geometry.height = 2;
@@ -107,6 +106,7 @@ static void native_setup(void)
     provider_physical = native_geometry.phys; provider_pixels = fake_lfb + 4093;
     memset(fake_lfb, 0xa5, 8192);
 }
+static void native_setup(void) { setup(); take(); native_parameters(); }
 static void publish(void)
 {
     unsigned calls = provider_calls, callbacks = pixel_calls;
@@ -184,6 +184,32 @@ static void detach_by_change(void)
     CHECK(aperture_phase == APERTURE_HELD && !fbdev_native_attached() && native_front.state == NATIVE_LIVE);
     CHECK(registry_get((unsigned)token.handle)->state == RS_ACTIVE && !proofs && !fbdev_firmware_ready());
     fbdev_change_end(); CHECK(changing);   /* the aperture keeps the transaction closed */
+}
+static void packed_scanout_tests(void)
+{
+    native_setup();
+    memset(test_window, 0xa5, 8192);
+    native_geometry.bpp = 24;
+    native_geometry.rsvd_size = native_geometry.rsvd_pos = 0;
+    publish();
+    CHECK(!fbdev_native_attach(&token, publication, 0, NULL));
+    attached_check(test_window + 4093);
+    struct fb_rect pixel = {2, 1, 1, 1};
+    CHECK(!fbdev_fill(&pixel, 0x123456));
+    CHECK(test_window[4093 + 16 + 6] == 0x56 && test_window[4093 + 16 + 7] == 0x34 &&
+        test_window[4093 + 16 + 8] == 0x12 && test_window[4093 + 16 + 9] == 0xa5);
+    detach_by_change(); withdraw();
+    CHECK(!fbdev_aperture_quiesce(&token, stop_native)); console_publications = 0; confirm_return();
+    native_setup(); memset(test_window, 0xa5, 8192);
+    native_geometry.bpp = 8; native_geometry.rsvd_size = native_geometry.rsvd_pos = 0;
+    native_geometry.red_size = native_geometry.green_size = 3; native_geometry.blue_size = 2;
+    native_geometry.red_pos = 5; native_geometry.green_pos = 2;
+    publish(); CHECK(!fbdev_native_attach(&token, publication, 0, NULL));
+    attached_check(test_window + 4093);
+    CHECK(!fbdev_fill(&pixel, 0x123456));
+    CHECK(test_window[4093 + 16 + 2] == 5 && test_window[4093 + 16 + 3] == 0xa5);
+    detach_by_change(); withdraw();
+    CHECK(!fbdev_aperture_quiesce(&token, stop_native)); console_publications = 0; confirm_return();
 }
 static void scanout_tests(void)
 {
@@ -278,6 +304,62 @@ static void scanout_tests(void)
     console_publications = 0; confirm_return();
     scanout.shadow = false;
     puts("fbdev native scanout (P1): direct WC/UC alias of the pinned front, engine and CPU drawing at the scanout, change detaches with the lease kept, re-attach, hand-back to the firmware frame; shadow damage union, refused copy kept, console rows, 50 ms rounds PASS");
+}
+static unsigned handbacks;
+static bool handback_refuse;
+static int activation_handback(void *ctx)
+{
+    CHECK(ctx == &publication && changing && !locks && !fbdev_native_attached() && !device.present);
+    handbacks++;
+    if (native_front.state != NATIVE_NONE) CHECK(!fbdev_native_withdraw(&token, publication));
+    if (handback_refuse) { handback_refuse = false; return -EBUSY; }
+    CHECK(!fbdev_aperture_quiesce(&token, stop_native));
+    CHECK(!fbdev_aperture_restore(&token, &confirmed_frame));
+    CHECK(changing); /* the firmware caller still owns this change */
+    return 0;
+}
+static int activation_transaction(void *ctx)
+{
+    CHECK(ctx == &publication && accel_initializing && native_activation_self());
+    CHECK(fbdev_native_start(activation_transaction, ctx) == -EBUSY);
+    CHECK(!fbdev_change_begin());
+    CHECK(!fbdev_change_take_aperture(aperture_start, aperture_bytes, "native-test", &token));
+    CHECK(!registry_activate(token.handle, token.generation));
+    native_parameters();
+    publish();
+    CHECK(fbdev_native_handback(publication + 1, activation_handback) == -EINVAL);
+    CHECK(!fbdev_native_handback(publication, activation_handback));
+    CHECK(fbdev_native_references(0, UINT32_MAX) == 3);
+    CHECK(!fbdev_native_attach(&token, publication, 0, &scan_engine));
+    CHECK(!changing && accel_initializing && fbdev_native_attached());
+    return 0;
+}
+static void activation_tests(void)
+{
+    setup();
+    struct task worker = {0}, foreign = {0};
+    accel_marker_task = &worker;
+    accel_initializing = true;
+    acceleration = NULL;
+    g_current = &foreign;
+    CHECK(fbdev_native_start(activation_transaction, &publication) == -EBUSY);
+    g_current = &worker;
+    CHECK(!fbdev_native_start(activation_transaction, &publication));
+    CHECK(!native_activation_task && accel_initializing);
+    accel_initializing = false;
+    unsigned before = handbacks;
+    handback_refuse = true;
+    CHECK(fbdev_change_begin() == -EBUSY && handbacks == before + 1 && changing &&
+        aperture_phase == APERTURE_HELD && native_front.state == NATIVE_NONE &&
+        fbdev_native_references(0, UINT32_MAX) == 2);
+    CHECK(!fbdev_change_begin() && handbacks == before + 2 && changing && device.present &&
+          aperture_phase == APERTURE_NONE && native_front.state == NATIVE_NONE);
+    CHECK(!fbdev_native_references(0, UINT32_MAX));
+    fbdev_change_end();
+    CHECK(!changing && live());
+    accel_marker_task = NULL; g_current = NULL;
+    puts("R7 native activation: current-worker scope, foreign/nested refusal, aperture publication and attach, "
+         "outside-presenter handback retains the caller's change PASS");
 }
 #ifndef FBDEV_NATIVE_MAIN
 #define FBDEV_NATIVE_MAIN main
@@ -397,6 +479,8 @@ int FBDEV_NATIVE_MAIN(void)
     CHECK(!fbdev_native_withdraw(&token, 0) && native_front.state == NATIVE_NONE);
     CHECK(!fbdev_aperture_quiesce(&token, stop_native)); confirm_return();
     scanout_tests();
+    packed_scanout_tests();
+    activation_tests();
     free(fake_lfb); free(test_window); free(shadow_ram);
     puts("fbdev native front: real registry/view + scoped provider, pixels/cache/identity/exclusion/reentry/withdrawal/quarantine/module slots PASS");
     return 0;

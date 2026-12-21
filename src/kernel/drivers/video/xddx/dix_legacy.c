@@ -126,13 +126,14 @@ void xddx_legacy_window_fini(WindowPtr window)
 WindowPtr xddx_legacy_lookup(XID id, ClientPtr client)
 {
     struct xddx_legacy *d = state(FALSE);
-    if (!d || !xddx_client_active(client) || !id || (id & ~(XID)0x5fffffff) ||
-        CLIENT_ID(id) != (unsigned)client->index) return NULL;
+    if (!d || !client || !id || (id & ~(XID)0x5fffffff) ||
+        (client != serverClient && ((!xddx_client_active(client) && !xddx_client_closing(client)) ||
+        CLIENT_ID(id) != (unsigned)client->index))) return NULL;
     WindowPtr found = NULL;
     for (struct legacy_window *n = d->head; n; n = n->next) if (n->window->drawable.id == id) {
         /* An ambiguous borrowed ID never resolves to an arbitrary window. */
         if (found || !n->client_generation ||
-            n->client_generation != xddx_client_generation((unsigned)client->index) ||
+            n->client_generation != xddx_client_generation(CLIENT_ID(id)) ||
             screen_index(n->window->drawable.pScreen) < 0 ||
             n->window->drawable.type != DRAWABLE_WINDOW) return NULL;
         found = n->window;
@@ -149,7 +150,10 @@ Bool xddx_legacy_id_exists(XID id)
 int TraverseTree(WindowPtr root, int (*visit)(WindowPtr, pointer), pointer data)
 {
     struct xddx_legacy *d = state(FALSE);
-    if (!d || !root || !visit) return WT_STOPWALKING;
+    /* xorg-server 1.7.7 dix/window.c TraverseTree: WT_NOMATCH for no root
+     * and after a complete walk; WT_STOPWALKING only when the visitor says
+     * so (here also when the walk exceeds the server's window bound). */
+    if (!d || !root || !visit) return WT_NOMATCH;
     unsigned steps = 0;
     WindowPtr node = root;
     d->dispatch++;
@@ -162,7 +166,7 @@ int TraverseTree(WindowPtr root, int (*visit)(WindowPtr, pointer), pointer data)
         node = node->nextSib;
     }
     d->dispatch--;
-    return steps > NATIVE_WINDOWS * 2u ? WT_STOPWALKING : WT_WALKCHILDREN;
+    return steps > NATIVE_WINDOWS * 2u ? WT_STOPWALKING : WT_NOMATCH;
 }
 /* Block/wakeup handlers: the server's one list (xddx/events.c
  * xddx_events_run, as xorg-server 1.7.7 dix/dixutils.c BlockHandler and

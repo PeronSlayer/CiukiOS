@@ -253,3 +253,81 @@ an active/saved callback owner and drain exact releases after descriptor
 close. This is native platform glue; pinned libdrm source bytes and public
 SDK types are unchanged. The native mapping-retirement fixture runs from
 test_gallium_r300.py; its i386 wire fixture checks callback registration.
+
+## fx-intelops: shared legacy client services
+
+`xddx/drm_legacy_generate.py` selects complete original functions from
+`xf86drm.c` into `xddx/gen/libdrm_legacy.c.inc`, included by the shared
+`drm_legacy.c`. The exact function inventory is `UPSTREAM.json.xddx_legacy`.
+It includes ATI's earlier 23 wrappers and the context, drawable, lock,
+SAREA, buffer-info, watermark and AGP queries required by i810 DRI1.
+ATI's generator consumes the same inventory for its shared-core namespace
+exclusions and no longer supplies a private legacy implementation.
+All pristine files, archive bytes and hashes remain unchanged.
+
+Every compilation-view adaptation:
+
+- Replace host includes with the shared native declarations; bind errno,
+  allocation, ioctl, mmap and munmap to existing server services. Use the
+  native 4096-byte page size and reject map-size rounding overflow.
+- Validate negative/overflowing buffer and reserved-context counts before
+  `drmMalloc(int)`. Save first-pass capacity and reject a growing/negative
+  second response. Check all result/list allocations and release temporaries.
+  Fix `drmGetReservedContextList` failure labels: its original second-list
+  allocation failure frees an uninitialized result, and second-ioctl failure
+  loses the temporary context list. Both lists now have balanced cleanup.
+- `drmGetLock` propagates a failed bounded native ioctl instead of repeating
+  it forever. No lock is reported acquired on failure; original flag mapping
+  and successful transport remain unchanged.
+- Validate required DMA/AGP/SG output pointers, initialize the DMA record and
+  route its direct ioctl through the existing native retry boundary.
+- Check `drmUnmapBufs` input and each release result; preserve the buffer list
+  on failure and clear only successfully released addresses for safe retry.
+- Validate finite, ordered watermark fractions in [0,1] and nonnegative
+  buffer counts before the original double-to-int calculation; reject
+  malformed second-pass results and free the temporary list.
+
+No DRM context, map, SAREA, DMA buffer or hardware state is manufactured.
+Actual capabilities remain the provider's ioctl decision. This service does
+not implement `DRIScreenInit`, the i810 DRM DMA lifecycle or operational
+ownership. `test_xddx_drm_legacy.py` covers original wire structures,
+two-pass list changes, every allocation ordinal, failed-release retry and
+bounded lock failure. Intel BO/server and unified DDX target gates audit
+raw `nm` definitions before localization to detect included-C collisions.
+
+## fx-intelops round 5: the X server's DRI1 module
+
+xorg-server 1.7.7 `hw/xfree86/dri/dri.c` is now compiled whole in the
+shared server (`xddx/dri.c`), with `xf86dri.c` and `drimodule.c`
+(`xddx/dri_ext.c`). They call six more `xf86drm.c` functions, added to
+the inventory: `drmSetServerInfo`, `drmGetHashTable`, `drmGetEntry`,
+`drmAddContextTag`, `drmDelContextTag`, `drmGetContextTag`. Those keep the
+X context tags in libdrm's hash table, so `xf86drmHash.c` and
+`xf86drmRandom.c` (its key scatter) are appended whole with their headers.
+`xf86drmRandom.c` and `xf86drmRandom.h` were added to this tree from the
+same archive, byte for byte (`SHA256SUMS`, `UPSTREAM.json` paths).
+
+View adaptations (`xddx/drm_legacy_generate.py`):
+
+- `drmHashTable` and `drm_server_info`, process statics in libdrm, are
+  members of the running server (`xddx_current->drm_hash_table`,
+  `->drm_server_info`), so that a server's end (`xddx_drm_fini`, which
+  destroys the table) leaves nothing to the next one.
+- `drmGetKeyFromFd` (an `fstat` of the descriptor's character device) is
+  `xddx_drm_key` (`xddx/drm.c`): the DRM major's key for a live libdrm
+  descriptor, 0 otherwise.
+- The NULL results of `drmGetEntry` (table or entry allocation failure)
+  are checked by the callers that dereference them: `drmGetEntry` itself
+  returns NULL, `drmAddContextTag` -ENOMEM, `drmDelContextTag` 1 (not
+  found), `drmGetContextTag` NULL.
+  The whole X server DRI module's `drmInstallSIGIOHandler` and
+  `drmRemoveSIGIOHandler` also check the result, through generated-view
+  patches L8/L9 in `third_party/xorg-server-headers/PATCHES.md` (fx-intelops
+  Round 7); neither installs/removes a handler on allocation failure.
+
+`xddx/drm.c` also defines `drmAvailable` (the server has a DRM provider)
+and `drmClose` releases the descriptor's hash entry and its tag table as
+libdrm's `drmClose` does (xf86drm.c 1688-1700). The `DRIOpenDRMMaster` and
+`DRIMasterFD` of the DRI1 screens are `dri.c`'s now; the KMS master open
+the nouveau DDX used is `xddx_kms_open_master` (xf86-video-nouveau
+PATCHES.md item 18).

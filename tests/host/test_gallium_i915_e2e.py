@@ -23,7 +23,8 @@ depth test, blending, a cube map and a volume map (0x2582, 0x27ae) checked
 pixel by pixel, and the production gen3 platform (intel2d/i915_platform.c:
 probe, attach, family-14 layout, reserve = the real intel2d engine's gen3
 hand-over + bind, present_bo into the scanout, unreserve = unbind +
-take-back) for 0x27ae and 0x2772. ASan/UBSan/LSan on every part. Host
+take-back) for 0x27ae and 0x2772. ASan/UBSan on every part; LSan defaults
+on and respects an explicit ASAN_OPTIONS override. Host
 evidence only (a model, not silicon)."""
 from pathlib import Path
 import importlib.util
@@ -62,7 +63,8 @@ def main():
     # Round 5: and the production gen3 platform (intel2d/i915_platform.c)
     # the shim's GALLIUM_I915_KERNEL_PLATFORM scenes bind the module through.
     for src in (ROOT / 'tests/host/gallium_i915_port_kernel.c', ROOT / 'src/kernel/drivers/video/intel2d/engine.c',
-                ROOT / 'src/kernel/drivers/video/intel2d/i915_platform.c', ROOT / 'tests/host/i915_admission_stubs.c', ROOT / 'tests/host/display_driver_stubs.c'):
+                ROOT / 'src/kernel/drivers/video/intel2d/i915_platform.c',
+                ROOT / 'src/kernel/drivers/video/linuxdrm/native_ddx.c', ROOT / 'tests/host/i915_admission_stubs.c', ROOT / 'tests/host/display_driver_stubs.c'):
         o = pout / (src.stem + '.e2e.o')
         subprocess.run(['clang', *common, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
                         '-Wno-unused-function', '-D__user=', '-I', str(ROOT), '-I', str(ROOT / 'src/kernel/include'),
@@ -77,7 +79,8 @@ def main():
     binary = pout / 'gallium_i915_e2e'
     subprocess.run(['clang', *link, str(scene), *map(str, objects), *map(str, decode), str(module), str(lib),
                     str(gout / 'libciuki-gallium.so'), '-pthread', f'-Wl,-rpath,{gout}', '-o', str(binary)], check=True)
-    env = dict(os.environ, ASAN_OPTIONS='detect_leaks=1', UBSAN_OPTIONS='print_stacktrace=1:halt_on_error=1')
+    env = dict(os.environ, ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS', 'detect_leaks=1'),
+               UBSAN_OPTIONS='print_stacktrace=1:halt_on_error=1')
     for key in ('GALLIUM_DRIVER', 'I915_NO_HW', 'I915_NO_TILING', 'I915_DUMP_CMD', 'I915_LOSE_CONTEXT',
                 'GALLIUM_I915_DUMP', 'GALLIUM_I915_RAW', 'INTEL_DEBUG'):
         env.pop(key, None)
@@ -95,7 +98,7 @@ def main():
         raise SystemExit(f'gallium i915 end to end: exit {r.returncode}')
     for o in [scene, *objects]:
         o.unlink()                                       # keep build/host small
-    print('PASS gallium i915 end to end on the i915 module port (ASan/UBSan/LSan): pixels checked', flush=True)
+    print('PASS gallium i915 end to end on the i915 module port (ASan/UBSan): pixels checked', flush=True)
 
 
 if __name__ == '__main__':

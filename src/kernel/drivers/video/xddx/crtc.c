@@ -184,9 +184,11 @@ static Bool transformed(xf86CrtcPtr crtc)
 {
     return crtc->rotation != RR_Rotate_0 || crtc->transform_in_use || crtc->rotatedPixmap || crtc->rotatedData;
 }
-/* xf86Crtc.c 1.7.7: outputs without a CRTC and disabled CRTCs are turned off
- * (DPMS Off), the disabled CRTCs forget their mode and become inactive. No
- * rotation shadow or RandR notification exists here; missing hooks are skipped. */
+/* xf86Crtc.c 1.7.7 2817-2846: outputs without a CRTC and disabled CRTCs are
+ * turned off (DPMS Off), the disabled CRTCs forget their mode, lose their
+ * rotation shadow (xf86RotateDestroy, rotate.c) and become inactive; then
+ * the screen's CRTC notify chain runs (xf86_crtc_notify, the chain DRI1's
+ * dri_crtc_notify wraps; fx-intelops round 6). Missing hooks are skipped. */
 void xf86DisableUnusedFunctions(ScrnInfoPtr s)
 {
     xf86CrtcConfigPtr c = config_for(s);
@@ -198,8 +200,10 @@ void xf86DisableUnusedFunctions(ScrnInfoPtr s)
         if (crtc->enabled) continue;
         if (crtc->funcs->dpms) crtc->funcs->dpms(crtc, DPMSModeOff);
         memset(&crtc->mode, 0, sizeof(crtc->mode));
+        if (healthy()) xf86RotateDestroy(crtc);
         crtc->active = FALSE;
     }
+    if (healthy() && s->pScreen) xf86_crtc_notify(s->pScreen);
 }
 Bool xf86CrtcSetMode(xf86CrtcPtr crtc, DisplayModePtr mode, Rotation rotation, int x, int y)
 {

@@ -490,6 +490,9 @@ static void *create(const struct cm_display *s,void *sharing) {
        /* intel_screen.c intelInitScreen2 configs: RGB565 and XRGB/ARGB8888 with Z16 or Z24S8 */
        (s->color_bits!=16 && s->color_bits!=32) || (s->depth_bits!=16 && s->depth_bits!=24) ||
        (s->stencil_bits && (s->stencil_bits!=8 || s->depth_bits!=24)) ||
+       /* fx-intelops round 6: Z24 only with S8 (intelCreateBuffer 424
+        * asserts it); a Z24 visual without stencil aborted the process. */
+       (s->depth_bits==24 && s->stencil_bits!=8) ||
        (s->alpha_bits && (s->alpha_bits!=8 || s->color_bits!=32)) ||
        s->color_pitch<s->width*(s->color_bits/8) || s->depth_pitch<s->width*(s->depth_bits==16?2:4) ||
        (s->color_pitch|s->depth_pitch)%64) return NULL;

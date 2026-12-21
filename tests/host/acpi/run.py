@@ -33,7 +33,7 @@ def main():
     headers += b''.join((ROOT / p).read_bytes() for p in ('src/kernel/ndis/isa_cm.h',
                         'src/kernel/ndis/firmware_resources.h', 'src/kernel/vm/pnpbios.h', 'sdk/pe/pe.h'))
     headers += b''.join((ROOT / 'src/kernel/include/ciuki' / n).read_bytes() for n in
-                        ('abi.h', 'firmware.h', 'firmware_abi.h', 'registry.h', 'sync.h', 'backlight.h'))
+                        ('abi.h', 'firmware.h', 'firmware_abi.h', 'registry.h', 'sync.h', 'backlight.h', 'acpi_nodes.h'))
     for p in [*sources, *(ROOT / 'src/kernel/acpi' / n for n in ('osl.c', 'tables.c', 'inventory.c', 'regions.c', 'sources.c', 'thermal.c', 'ec.c', 'events.c', 'video.c', 'device.c', 'pnpbios.c')),
               ROOT / 'src/kernel/ndis/isa_cm.c', ROOT / 'src/kernel/ndis/firmware_resources.c']:
         obj = OUT / (p.stem + '.o')
@@ -64,7 +64,7 @@ def main():
     cases += [[OUT / 'events_test', OUT, case] for case in ('events', 'no-crt', 'passive', 'hot', 'unit', 'unknown', 'bix',
         'ec-events', 'ec-timeout', 'route', 'enable-timeout', 'rollback', 'init-failure', 'pts-failure', 'storm', 'thermal-change', 'global-lock',
         'gpe-loop', 'shared-power', 'critical-battery', 'lid-open', 'battery-limit', 'eisa-button', 'cid-button', 'already-enabled',
-        'provider-busy', 't23-legacy', 'video', 'video-index', 'video-none', 'tzp-poll', 'tzp-zero', 'tzp-ec', 'sleep-button', 's1', 's1-timeout', 's1-pts-failure', 's3', 's3-timeout', 's3-vector-failure', 's4', 's4-timeout', 's4-no-bios', 's4-legacy', 's4-enable-timeout', 'partial-load', 'apm-rule')]
+        'provider-busy', 't23-legacy', 'video', 'video-index', 'video-none', 'nodes', 'tzp-poll', 'tzp-zero', 'tzp-ec', 'sleep-button', 's1', 's1-timeout', 's1-pts-failure', 's3', 's3-timeout', 's3-vector-failure', 's4', 's4-timeout', 's4-no-bios', 's4-legacy', 's4-enable-timeout', 'partial-load', 'apm-rule')]
     cases += [[OUT / 'events_test', OUT, case] for case in ('isa-srs', 'isa-disabled', 'isa-readback', 'isa-shape', 'isa-timeout', 'isa-ports', 'isa-conflict')]
     cases += [[OUT / 'events_test', OUT, case] for case in ('isa-check', 'isa-bus', 'isa-remove', 'isa-eject', 'isa-eject-veto', 'isa-eject-native', 'isa-eject-addressed', 'isa-eject-readback', 'isa-eject-dock', 'isa-arrival', 'isa-inactive', 'isa-no-disable')]
     cases += [[OUT / 'test', OUT, case] for case in ('inventory', 'ssdt', 'checksum', 'root64', 'dsdt64', 'length', 'aml', 'loop', 'sleep', 'write', 'region', 'osl', 'broker', 'pnp', 'page')]

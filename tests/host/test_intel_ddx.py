@@ -20,6 +20,92 @@ MODEL_SOURCES = [(s, True) for s in X['driver_sources'](R['sources']())] + [
 def run(args, **kwargs):
     return subprocess.run([str(a) for a in args], check=True, **kwargs)
 class IntelDdx(unittest.TestCase):
+    def test_gtt_provider(self):
+        """The actual DDX binds/draws through the one kernel GTT provider."""
+        agp = runpy.run_path(str(ROOT / 'src/kernel/drivers/agp/build.py'))
+        folder = ROOT / 'build/host'; folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='intel-gtt-', dir=folder) as temp:
+            out = Path(temp); objects = []
+            for i, (src, driver) in enumerate(MODEL_SOURCES):
+                obj = out / f'ddx-{i}.o'
+                inc = R['includes']() if driver else X['server_includes']()
+                config = [] if driver else X['SERVER_DEFINES']
+                upstream = bool({'gen', 'upstream', 'xorg-server-headers', 'newlib-xddx-math'} & set(src.parts))
+                sanitizer = 'address' if upstream else 'address,undefined'
+                run(['clang', '-std=gnu99', '-O1', '-g', '-fno-strict-aliasing',
+                     '-fsanitize=' + sanitizer, '-fno-sanitize-recover=all',
+                     '-Wno-everything', *inc, *config, '-DHAVE_CONFIG_H', '-DHAVE_XORG_CONFIG_H',
+                     '-c', src, '-o', obj]); objects.append(obj)
+            provider = []
+            for i, src in enumerate(agp['sources']()):
+                obj = out / f'agp-{i}.o'
+                run(['clang', '-std=c17', '-O1', '-g', '-fsanitize=address,undefined',
+                     '-fno-sanitize-recover=all', '-mllvm', '-asan-globals-live-support=0',
+                     *agp['flags'](), *agp['includes'](),
+                     '-c', src, '-o', obj]); provider.append(obj)
+            combined = agp['combine'](run, provider, out / 'agp.o', linker=('ld.lld',))
+            binary = out / 'intel-gtt'
+            run(['clang', '-std=c17', '-O1', '-g', '-fsanitize=address,undefined',
+                 '-fno-sanitize-recover=all', *R['includes'](False),
+                 '-I', ROOT / 'src/kernel/include', ROOT / 'tests/host/intel_ddx_gtt_test.c',
+                 VIDEO / 'xddx/agp_kernel.c', *objects, combined, '-o', binary])
+            run([binary])
+            # fx-intelops round 4 item 3: the whole i810 DRM module (combined by its
+            # recipe: only ci810_* global), its owner glue and the libdrm provider.
+            i810 = runpy.run_path(str(VIDEO / 'i810/i810_drm/build.py'))
+            module = []
+            for i, src in enumerate(i810['sources']()):
+                obj = out / f'i810-drm-{i}.o'
+                run(['clang', '-std=gnu17', '-O1', '-g', '-fsanitize=address,undefined',
+                     '-fno-sanitize-recover=all', '-mllvm', '-asan-globals-live-support=0',
+                     *i810['flags'](), *i810['includes'](), '-c', src, '-o', obj]); module.append(obj)
+            module = [i810['combine'](run, module, out / 'i810_drm.o', linker=('ld.lld',))]
+            for name in ('drm_owner.c', 'drm_provider.c', 'mesa_module.c'):
+                obj = out / ('i810-' + name[:-2] + '.o')
+                run(['clang', '-std=gnu17', '-O1', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                     '-DI810_DRM_OWNER_HOST', '-c', VIDEO / 'i810' / name, '-o', obj]); module.append(obj)
+            # fx-intelops round 6 item D: Mesa 7.11.2 i810 (the host library
+            # test_mesa_i810.py builds) as the module's client. A partial link
+            # keeps only the two intel_owner_mesa_* test entries global, so Mesa's libdrm
+            # personality (sdk/mesa/dri_platform.c) never meets the server's.
+            mesa = runpy.run_path(str(ROOT / 'sdk/mesa/build.py'))
+            library = mesa['build'](ROOT / 'build/host/mesa-i810-sanitize', sanitize='address,undefined')
+            client = out / 'owner-mesa.o'
+            run(['clang', '-std=c17', '-D_GNU_SOURCE', '-DPTHREADS', '-DHAVE_PTHREAD', '-DIN_DRI_DRIVER', '-D__user=',
+                 '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                 *[a for d in [ROOT, ROOT / 'sdk/mesa', *mesa['includes']()] for a in ('-I', d)],
+                 '-c', ROOT / 'tests/host/intel_ddx_owner_mesa.c', '-o', client])
+            bridge = out / 'owner-mesa-bridge.o'
+            run(['ld', '-r', client, library, '-o', bridge])
+            run(['objcopy', '--keep-global-symbol=intel_owner_mesa_frame', '--keep-global-symbol=intel_owner_mesa_device_frame', bridge])
+            module.append(bridge)
+            for i, src in enumerate((ROOT / 'tests/host/i810_module_backend_test.c',
+                                     VIDEO / 'i810/mesa_drm.c', VIDEO / 'drm/drm.c')):
+                obj = out / f'module-backend-{i}.o'
+                run(['clang', '-std=gnu17', '-O1', '-g', '-Wno-everything',
+                     '-ffunction-sections', '-fdata-sections', '-fsanitize=address,undefined',
+                     '-fno-sanitize-recover=all', '-I', ROOT / 'src/kernel/include', '-c', src, '-o', obj])
+                module.append(obj)
+
+            # Keep each allocation sweep within the host command bound on
+            # a busy workstation. Two sequential 32/64 shards cover the
+            # same default cases; this selects no image/build variant.
+            apertures = tuple(int(a) for a in os.environ.get('CIUKI_INTEL_GTT_APERTURES', '32,64').split(','))
+            self.assertTrue(apertures and set(apertures) <= {32, 64} and len(set(apertures)) == len(apertures))
+            chips = tuple(os.environ.get('CIUKI_INTEL_GTT_CHIPS', '7121,7123,7125,1132').split(','))
+            self.assertTrue(chips and set(chips) <= {'7121', '7123', '7125', '1132'} and len(set(chips)) == len(chips))
+            for aperture in apertures:
+                owner_binary = out / f'intel-owner-{aperture}'
+                run(['clang', '-std=c17', '-O1', '-g', '-fsanitize=address,undefined',
+                     '-fno-sanitize-recover=all', '-DINTEL_DDX_OWNER_HOST', f'-DAPERTURE=({aperture}u<<20)',
+                     *R['includes'](False), '-I', ROOT / 'src/kernel/include',
+                     ROOT / 'tests/host/intel_ddx_owner_test.c', VIDEO / 'intelddx/owner.c',
+                     ROOT / 'tests/host/intel_ddx_record_host.c',     # fx-intelops round 10: driver.c's record()
+                     VIDEO / 'xddx/agp_kernel.c', *objects, combined, *module, '-Wl,--gc-sections', '-lm', '-pthread', '-o', owner_binary])
+                for chip in chips:
+                    print(f'Intel DDX allocation sweep: {aperture} MiB, chip {chip}', flush=True)
+                    run([owner_binary, chip])
+
     def test_object_layout(self):
         # Independent oracle from the pristine pinned record declarations.
         # Neither a public SDK record nor a host's assumed pointer width.
@@ -180,6 +266,21 @@ class IntelDdx(unittest.TestCase):
             self.assertLessEqual(undefined, R['ALLOWED_UNDEFINED'])
             dis = run(['llvm-objdump', '-d', '--no-show-raw-insn', port], capture_output=True, text=True).stdout
             self.assertEqual(k['audit_disassembly'](dis, {}), [])
+            owner = out / 'owner.o'
+            run(['clang', *k['CFLAGS'], '-I', ROOT / 'src/kernel/include', '-c',
+                 VIDEO / 'intelddx/owner.c', '-o', owner])
+            owner_names = {l.split()[-1] for l in run(['nm', '-g', '--defined-only', owner],
+                           capture_output=True, text=True).stdout.splitlines() if len(l.split()) == 3}
+            self.assertEqual(owner_names, {'intel_ddx_owner_begin', 'intel_ddx_owner_end', 'intel_ddx_owner_port',
+                                           'intel_ddx_owner_publish', 'intel_ddx_owner_end_in_change'})
+            self.assertFalse(owner_names & names)
+            run(['ld.lld', '-m', 'elf_i386', '-r', '-o', out / 'owned.o', port, owner])
+            dis = run(['llvm-objdump', '-d', '--no-show-raw-insn', owner], capture_output=True, text=True).stdout
+            self.assertEqual(k['audit_disassembly'](dis, {}), [])
+            registration = out / 'registration.o'
+            run(['clang', *k['CFLAGS'], '-I', ROOT / 'src/kernel/include', '-c',
+                 VIDEO / 'intelddx/driver.c', '-o', registration])
+            run(['ld.lld', '-m', 'elf_i386', '-r', '-o', out / 'registered.o', port, owner, registration])
     def test_unified_target(self):
         """The production link machinery, with Intel beside another port;
         no Intel copy of the server and no canonical image admission."""

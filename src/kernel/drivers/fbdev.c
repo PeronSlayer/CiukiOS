@@ -82,6 +82,7 @@ int w32_render3d_unbind(void) __attribute__((weak));
 unsigned render3d_references(uint32_t lo, uint32_t hi) __attribute__((weak));
 unsigned xddx_references(uint32_t lo, uint32_t hi) __attribute__((weak));
 unsigned gpuhist_dri_owner_references(uint32_t lo, uint32_t hi) __attribute__((weak));
+unsigned ciuki_agp_i81x_references(uint32_t lo, uint32_t hi) __attribute__((weak));   /* fx-intelops round 11 */
 int xddx_unbind(uint32_t lo, uint32_t hi) __attribute__((weak));
 unsigned linuxdrm_references(uint32_t lo, uint32_t hi) __attribute__((weak));
 unsigned linuxdrm_kernel_references(uint32_t lo, uint32_t hi) __attribute__((weak));
@@ -127,9 +128,17 @@ static struct {
     struct fb_device frame;
     struct registry_mmio_view view;
     fbdev_native_provider_fn provider;
+    int (*handback)(void *);
     void *ctx;
     bool busy;
 } native_front;
+/* A refused automatic handback can outlive publication withdrawal. Keep
+ * its module reference and retry entry until the whole aperture returns. */
+static struct {
+    int (*fn)(void *);
+    void *ctx;
+    bool busy;
+} native_return;
 /* P1 (drm_fb_helper / radeonfb): the attached scanout. Direct: device.mapped
  * is fbdev's own alias of the pinned front through the aperture, with the
  * provider's applied cache type. Shadow (a BO the CPU cannot map, Linux
@@ -156,6 +165,9 @@ static bool accel_blocked;
 /* One reusable normal-priority thread owns marker I/O and initialization.
  * Synchronous serial trace must stay outside the 1-ms device-work budget. */
 static struct task *accel_marker_task;
+static struct task *native_activation_task;
+static bool native_activation_self(void)
+{ return native_activation_task && native_activation_task == g_current; }
 static struct kwait accel_marker_wait;
 static enum { ACCEL_MARKER_IDLE, ACCEL_MARKER_BEGIN, ACCEL_MARKER_INIT, ACCEL_MARKER_CLEAR, ACCEL_MARKER_STATUS,
               ACCEL_MARKER_RETIRE } accel_marker_request;
@@ -737,6 +749,16 @@ static void accel_initialize(void)
     }
     accel_marker_request = ready ? ACCEL_MARKER_CLEAR : ACCEL_MARKER_STATUS;
     kwait_wake_all(&accel_marker_wait);
+}
+
+int fbdev_native_start(int (*activate)(void *), void *ctx)
+{
+    if (!activate || !g_current || g_current != accel_marker_task || !accel_initializing ||
+        native_activation_task || changing || acceleration || presenter.owner == g_current) return -EBUSY;
+    native_activation_task = g_current;
+    int e = activate(ctx);
+    native_activation_task = NULL;
+    return e;
 }
 
 static struct fb_device accel_original;
@@ -2563,9 +2585,26 @@ bool fbdev_change_stopping(void)
 {
     return mode_stop && mode_stop_task==g_current;
 }
+static int native_return_run(void)
+{
+    kmutex_lock(&presenter);
+    if (!changing || !native_return.fn || native_return.busy) { presenter_unlock(); return -EBUSY; }
+    native_return.busy = true;
+    int (*fn)(void *) = native_return.fn;
+    void *ctx = native_return.ctx;
+    presenter_unlock();
+    int e = fn(ctx);
+    kmutex_lock(&presenter);
+    if (!e) { native_return.fn = NULL; native_return.ctx = NULL; }
+    native_return.busy = false;
+    presenter_unlock();
+    if (!e) runtime_retire_schedule();
+    return e;
+}
 static int change_begin(bool recovery, bool reset)
 {
     if (native_front.busy) return -EBUSY;
+    if (changing && native_return.fn && !reset) return native_return_run();
     bool eligible=initialized && !changing && !render3d_mode_waiting && !__atomic_load_n(&render3d_draining,__ATOMIC_ACQUIRE);
     bool drained=false;
     if (eligible && __atomic_load_n(&accel_inflight,__ATOMIC_ACQUIRE) && inflight_owner!=g_current) {
@@ -2613,7 +2652,8 @@ static int change_admit(bool recovery, bool reset)
     bool retired=recovery && change_retired();
     /* A probe callback cannot wait for the initialization it is running.
      * External callers wait below with neither the presenter nor its pin. */
-    if (accel_initializing && ((accel_marker_task && g_current==accel_marker_task) ||
+    bool initializing = accel_initializing && !native_activation_self();
+    if (initializing && ((accel_marker_task && g_current==accel_marker_task) ||
         (drawing & PRESENT_BUSY) || (presenter.owner && presenter.owner==g_current))) return -EBUSY;
     if (batch_owner) {
         batch_owner->cancel=true;
@@ -2631,7 +2671,7 @@ static int change_admit(bool recovery, bool reset)
      * Reserve the next mode change while leaving the current pin usable:
      * its owner must still enter the engine to restore/return its cache.
      * Never sleep with the presenter held or revoke an unproven writer. */
-    if (render3d_preparing || accel_initializing) {
+    if (render3d_preparing || initializing) {
         const unsigned bound_ms=5000;
         uint64_t started=g_ticks;
         unsigned sleeps=0;
@@ -2653,7 +2693,7 @@ static int change_admit(bool recovery, bool reset)
     changing = true; /* stop submissions before waiting for the last presenter */
     render3d_mode_waiting=false;
     kmutex_lock(&presenter);
-    if (accel_initializing || accel_inflight || render3d_preparing || (reset && drawing)) {
+    if ((accel_initializing && !native_activation_self()) || accel_inflight || render3d_preparing || (reset && drawing)) {
         changing = false; presenter_unlock(); return -EBUSY;
     }
     if (reset) {
@@ -2727,8 +2767,12 @@ static int change_admit(bool recovery, bool reset)
      * the console go, as change_idle does for a firmware frame. */
     if (aperture_phase == APERTURE_SCANOUT) {
         int e = scanout_revoke();
+        int (*handback)(void *) = native_front.handback;
+        void *ctx = native_front.ctx;
         if (e) changing = false;
+        else if (handback) { native_return.fn = handback; native_return.ctx = ctx; }
         presenter_unlock();
+        if (!e && handback) return native_return_run();
         if (!e) runtime_retire_schedule();
         return e;
     }
@@ -2933,7 +2977,7 @@ int fbdev_change_take_aperture(uint32_t start, uint32_t bytes, const char *owner
     kmutex_lock(&presenter);
     int e = -EBUSY;
     if (!initialized || !changing || aperture_phase != APERTURE_NONE || device.windowed ||
-        device.present || device.mapped || acceleration || accel_initializing || accel_inflight ||
+        device.present || device.mapped || acceleration || (accel_initializing && !native_activation_self()) || accel_inflight ||
         render3d_preparing || batch_owner || drawing) goto done;
     /* Only the retired framebuffer's containing aperture is transferable.
      * The registry checks the successful idle proof and all other claims. */
@@ -3030,7 +3074,7 @@ int fbdev_native_publish(const struct fbdev_aperture_lease *lease, const struct 
                          fbdev_native_provider_fn provider, void *ctx, gen_t *publication)
 {
     if (!lease || !frame || !provider || !publication || !layout_valid(frame) || frame->mapped ||
-        frame->windowed || (frame->bpp != 16 && frame->bpp != 32) || !frame->size ||
+        frame->windowed || !frame->size ||
         (uint64_t)frame->pitch * frame->height != frame->size ||
         (uint64_t)frame->phys + frame->size + PAGE_SIZE - 1u > UINT32_MAX) return -EINVAL;
     if (native_front.busy || (presenter.owner && presenter.owner == g_current)) return -EBUSY;
@@ -3038,7 +3082,7 @@ int fbdev_native_publish(const struct fbdev_aperture_lease *lease, const struct 
     int e = -EINVAL;
     if (!aperture_matches(lease)) goto done;
     if (aperture_phase != APERTURE_HELD || native_front.state != NATIVE_NONE ||
-        device.present || device.mapped || acceleration || accel_initializing || accel_inflight ||
+        device.present || device.mapped || acceleration || (accel_initializing && !native_activation_self()) || accel_inflight ||
         render3d_preparing || batch_owner || drawing) { e = -EBUSY; goto done; }
     if (frame->phys < lease->start || frame->phys >= lease->end ||
         frame->size > lease->end - frame->phys) goto done;
@@ -3069,6 +3113,17 @@ int fbdev_native_publish(const struct fbdev_aperture_lease *lease, const struct 
         *publication = next;
     }
 done:
+    presenter_unlock();
+    return e;
+}
+int fbdev_native_handback(gen_t publication, int (*handback)(void *))
+{
+    if (!publication || !handback) return -EINVAL;
+    if (native_front.busy || (presenter.owner && presenter.owner == g_current)) return -EBUSY;
+    kmutex_lock(&presenter);
+    int e = native_front.state != NATIVE_LIVE || native_front.publication != publication ? -EINVAL :
+        !changing || aperture_phase != APERTURE_HELD || native_front.handback ? -EBUSY : 0;
+    if (!e) native_front.handback = handback;
     presenter_unlock();
     return e;
 }
@@ -3114,9 +3169,14 @@ int fbdev_native_withdraw(const struct fbdev_aperture_lease *lease, gen_t public
 }
 unsigned fbdev_native_references(uint32_t lo, uint32_t hi)
 {
-    if (native_front.state == NATIVE_NONE) return 0;
+    uint32_t pending = (uint32_t)(uintptr_t)native_return.fn, pending_ctx = (uint32_t)(uintptr_t)native_return.ctx;
+    unsigned references = (native_return.fn && pending >= lo && pending < hi) +
+        (native_return.ctx && pending_ctx >= lo && pending_ctx < hi);
+    if (native_front.state == NATIVE_NONE) return references;
     uint32_t fn = (uint32_t)(uintptr_t)native_front.provider, ctx = (uint32_t)(uintptr_t)native_front.ctx;
-    return (native_front.provider && fn >= lo && fn < hi) + (native_front.ctx && ctx >= lo && ctx < hi);
+    uint32_t back = (uint32_t)(uintptr_t)native_front.handback;
+    return references + (native_front.provider && fn >= lo && fn < hi) + (native_front.ctx && ctx >= lo && ctx < hi) +
+        (native_front.handback && back >= lo && back < hi);
 }
 
 /* ---- P1: the native scanout as the display's frame (21.30) ---- */
@@ -3202,7 +3262,7 @@ int fbdev_native_attach(const struct fbdev_aperture_lease *lease, gen_t publicat
         goto done;
     e = -EBUSY;
     if (aperture_phase != APERTURE_HELD || !changing || device.present || device.mapped || acceleration ||
-        accel_initializing || accel_inflight || render3d_preparing || batch_owner || drawing) goto done;
+        (accel_initializing && !native_activation_self()) || accel_inflight || render3d_preparing || batch_owner || drawing) goto done;
     d = native_front.frame;
     e = -EINVAL;
     if (!change_window || (uint64_t)d.size + (d.phys & (PAGE_SIZE - 1u)) > change_capacity) goto done;
@@ -3663,6 +3723,7 @@ void fbdev_change_end(void)
     if (native_front.busy) return;
     kmutex_lock(&presenter);
     if (aperture_phase != APERTURE_NONE) { presenter_unlock(); return; }
+    if (!native_return.busy) { native_return.fn = NULL; native_return.ctx = NULL; }
     changing = false;
     /* KM10.6 step 9: a module's hand-back leaves 2D blocked (module_unloaded)
      * until a new binding; nothing of the old driver is asked or restarted. */
@@ -5863,6 +5924,9 @@ static unsigned display_ops_slots(uint32_t lo, uint32_t hi)
     if (render3d_references) n += render3d_references(lo, hi);
     if (xddx_references) n += xddx_references(lo, hi);
     if (gpuhist_dri_owner_references) n += gpuhist_dri_owner_references(lo, hi);
+    /* fx-intelops round 11: the i810/i815 GTT handover's retained owner
+     * (agp/i81x_owner.h, a RETAINS export to INTEL.CKM). */
+    if (ciuki_agp_i81x_references) n += ciuki_agp_i81x_references(lo, hi);
     if (linuxdrm_references) n += linuxdrm_references(lo, hi);
     if (linuxdrm_kernel_references) n += linuxdrm_kernel_references(lo, hi);
     if (linuxdrm_kernel_irq_references) n += linuxdrm_kernel_irq_references(lo, hi);

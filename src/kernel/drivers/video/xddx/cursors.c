@@ -22,6 +22,7 @@ static struct xddx_native_cursor *find_cursor(ScrnInfoPtr scrn)
     while (p && p->scrn != scrn) p = p->next;
     return p;
 }
+/* The screen's CRTC cursor configuration (hooks, rotation, frame). */
 static Bool cursor_graph(ScrnInfoPtr scrn, Bool argb)
 {
     if (!xddx_current || xddx_current->fault || !scrn ||
@@ -44,8 +45,11 @@ static Bool cursor_graph(ScrnInfoPtr scrn, Bool argb)
     }
     return TRUE;
 }
+/* The hardware is the driver's only while it holds the VT. */
 static Bool cursor_ready(ScrnInfoPtr scrn, Bool argb)
-{ return scrn && scrn->vtSema && cursor_graph(scrn,argb); }
+{
+    return scrn && scrn->vtSema && cursor_graph(scrn, argb);
+}
 static CARD8 *xddx_saved_cursor_mono(ScrnInfoPtr scrn)
 {
     struct xddx_native_cursor *s = find_cursor(scrn);
@@ -259,6 +263,11 @@ Bool xf86_cursors_init(ScreenPtr screen, int width, int height, int flags)
     ScrnInfoPtr scrn = xf86Screens[screen->myNum];
     /* Registration belongs to ScreenInit, before nouveau sets vtSema.
      * Runtime image/move/show and VT reload still require the active VT. */
+    /* xorg-server 1.7.7 xf86Cursors.c xf86_cursors_init allocates and
+     * registers only, touching no CRTC: a driver may call it from
+     * ScreenInit before it holds the VT (xf86-video-intel 2.21.15
+     * I830ScreenInit sets vtSema just before I830EnterVT; Xorg's InitOutput
+     * sets it after ScreenInit). Every hardware hook below still needs it. */
     if (!cursor_graph(scrn, !!(flags & HARDWARE_CURSOR_ARGB)) || find_cursor(scrn)) return FALSE;
     xf86CrtcConfigPtr cfg = XF86_CRTC_CONFIG_PTR(scrn);
     if (cfg->cursor_info || cfg->cursor_image) return FALSE;

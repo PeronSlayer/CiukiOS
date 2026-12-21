@@ -219,14 +219,18 @@ void *AcpiOsMapMemory(ACPI_PHYSICAL_ADDRESS address, ACPI_SIZE length)
     if (!allowed && load_tolerant && address >= 0xe0000 && address + length <= 0x100000) {
         allowed = true; report.rom_maps++;
     }
-    if (!allowed) { fw_deny("map", address, (unsigned)length, false); return NULL; }
+    /* fx-intelops round 2 (lead decision 4b): the granted IGD OpRegion,
+     * mapped writable (fw_os->igd_map); its stores are admitted by
+     * AcpiCiukiMemoryWrite while the grant lasts. */
+    bool igd = !allowed && fw_os->igd_map && fw_igd_memory(address, length);
+    if (!allowed && !igd) { fw_deny("map", address, (unsigned)length, false); return NULL; }
     for (unsigned i = 0; i < FW_MAX; i++) if (mappings[i].refs &&
         mappings[i].address == address && mappings[i].length == length) {
         if (mappings[i].refs == UINT32_MAX) return NULL;
         mappings[i].refs++; return mappings[i].ptr;
     }
     for (unsigned i = 0; i < FW_MAX; i++) if (!mappings[i].refs) {
-        void *p = (void *)fw_os->table_map(address, length);
+        void *p = igd ? fw_os->igd_map(address, length) : (void *)fw_os->table_map(address, length);
         if (!p) { fw_fail(AE_NO_MEMORY); return NULL; }
         mappings[i] = (struct mapping){p, address, length, 1}; return p;
     }
@@ -370,9 +374,14 @@ static int cmos_port(unsigned space, uint64_t address, unsigned width)
  * window E0000h-FFFFFh during the load), so a store would be a kernel page
  * fault (CR0.WP). It is refused and logged (denied ... write=1) and fails
  * with AE_ACCESS, which the load tolerates like any other refusal and which
- * stays sticky afterwards. */
+ * stays sticky afterwards. The one exception is the granted IGD OpRegion
+ * (fx-intelops round 2, regions.c), mapped writable, while the OS owns
+ * ACPI writes (fw_writes). */
 ACPI_STATUS AcpiCiukiMemoryWrite(UINT64 address, UINT32 width)
 {
+    /* fx-intelops round 2 (lead decision 4b): inside the granted IGD
+     * OpRegion, which AcpiOsMapMemory mapped writable. */
+    if (fw_writes && fw_igd_memory(address, width / 8)) return AE_OK;
     fw_deny("mem", address, width, true);
     return AE_ACCESS;
 }

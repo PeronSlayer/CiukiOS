@@ -142,6 +142,20 @@ int xddx_gc_destroy(GCPtr gc)
     xfree(node);
     return 0;
 }
+/* fx-intelops round 4 (item 1c): the record of a GC whose screen's
+ * CreateGC installed its own funcs (fb's GC layer through UXA): FreeGC
+ * already ran the funcs' DestroyClip and DestroyGC; only the record and its
+ * privates go (dixFreeObjectWithPrivates). */
+int xddx_gc_release(GCPtr gc)
+{
+    struct xddx_gc_node **link = find(gc);
+    if (!link) return -22;
+    struct xddx_gc_node *node = *link;
+    *link = node->next;
+    dixFreePrivates(gc->devPrivates);
+    xfree(node);
+    return 0;
+}
 void xddx_gc_screen_fini(ScreenPtr screen)
 {
     struct xddx_screen *s = screen_state(screen);

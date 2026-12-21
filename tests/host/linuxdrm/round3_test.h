@@ -55,6 +55,7 @@ struct r3_mask_report {
 
 /* The Linux-side tests (run with linuxdrm_call) and modules. */
 int ciuki_r3_ttm_basic(void *);
+int ciuki_r3_shmem(void *);
 int ciuki_r3_ttm_evict(void *);
 int ciuki_r3_ttm_wc(void *);
 int ciuki_r3_ttm_execbuf(void *);

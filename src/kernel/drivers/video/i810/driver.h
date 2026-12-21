@@ -28,7 +28,9 @@ struct i810_engine {
     struct mm_pin pin;
 };
 int i810_engine_prepare(struct i810_engine *);
-bool i810_gtt_region(struct i810_engine *, uint32_t, uint32_t, uint32_t *);
+/* fx-intelops round 11 (lead decision 1 of R10.8): exported to INTEL.CKM,
+ * whose i810 3D owner (i810/i8103d_owner.c) reads the engine's backing. */
+CKM_EXPORT bool i810_gtt_region(struct i810_engine *, uint32_t, uint32_t, uint32_t *);
 extern const struct display_driver i810_driver;
 /* Physical allocation/cache/PCI boundary, replaced by the host device model. */
 void *i810_dma_allocate(uint32_t *physical);

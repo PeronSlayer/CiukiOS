@@ -247,6 +247,8 @@ static int submit(struct intel_engine *s, const uint32_t *words, unsigned n,
 static int sync_engine(void *ctx)
 {
     struct intel_engine *s=ctx;
+    const struct accel_ops *delegate = __atomic_load_n(&s->delegate, __ATOMIC_ACQUIRE);
+    if (s->handed && delegate) return delegate->sync(delegate->ctx);
     if (!s->active || s->quarantined) return s->cpu_safe ? 0 : -EIO;
     struct intel_wait b=budget(s);
     return submit(s,0,0,&b);
@@ -304,9 +306,8 @@ int intel_engine_handover(struct intel_engine *s, struct intel_handover *out)
         .hws=s->handed_hws,.hwstam=s->handed_hwstam,.pgtbl=s->pgtbl};
     return 0;
 }
-int intel_engine_takeback(struct intel_engine *s, uint64_t deadline)
+static int takeback_proof(struct intel_engine *s)
 {
-    if (!s || !s->handed) return -EINVAL;
     if (!s->io.valid(s->io.ctx) || rd(s,INTEL_PGTBL)!=s->pgtbl) return -EIO;
     /* The port's destroy put back what it found (i915_port.h): the window
      * is invalid entries again, the owner's own entries are untouched. */
@@ -316,10 +317,27 @@ int intel_engine_takeback(struct intel_engine *s, uint64_t deadline)
         if (s->io.pte(s->io.ctx,s->first+i)!=s->saved_ptes[i]) return -EBUSY;
     if (rd(s,INTEL_HWS)!=s->handed_hws || hwstam(s)!=s->handed_hwstam ||
         (rd(s,INTEL_CTL)&1u) || rd(s,INTEL_TAIL) || (rd(s,INTEL_HEAD)&0x001ffffcu) || !chip_idle(s)) return -EBUSY;
+    return 0;
+}
+int intel_engine_takeback(struct intel_engine *s, uint64_t deadline)
+{
+    if (!s || !s->handed) return -EINVAL;
+    int e=takeback_proof(s);
+    if (e) return e;
     s->handed=false; s->stopped=false;
-    int e=intel_engine_start(s);
+    e=intel_engine_start(s);
     if (e) { if (!s->mapped) s->handed=true; return e; }
     return intel_engine_selfcheck(s,deadline);
+}
+/* fx-intelops round 2 addendum: the owner's stop takes the engine back
+ * stopped (a mode change ends with intel_engine_stop): the take-back's
+ * proofs without the restart and the self-check. */
+int intel_engine_release(struct intel_engine *s)
+{
+    if (!s || !s->handed) return -EINVAL;
+    int e=takeback_proof(s);
+    if (!e) s->handed=false;
+    return e;
 }
 static bool rect_valid(struct intel_engine *s, const struct fb_rect *r)
 {
@@ -336,6 +354,8 @@ static uint32_t control(struct intel_engine *s, unsigned rop, unsigned pitch)
 static int fill(void *ctx, const struct fb_rect *r, uint32_t color)
 {
     struct intel_engine *s=ctx;
+    const struct accel_ops *delegate = __atomic_load_n(&s->delegate, __ATOMIC_ACQUIRE);
+    if (s->handed && delegate) return delegate->fill_rect(delegate->ctx,r,color);
     if (!s->active || s->quarantined) return -EIO;
     if (!rect_valid(s,r)) { s->fallbacks++; return -EOPNOTSUPP; }
     uint32_t p[]={command(s,XY_FILL),control(s,0xf0,s->fb.pitch),
@@ -357,6 +377,8 @@ static void copy_packet(struct intel_engine *s, uint32_t p[8], uint32_t dest,
 static int copy(void *ctx, const struct fb_rect *r, int32_t dx, int32_t dy)
 {
     struct intel_engine *s=ctx;
+    const struct accel_ops *delegate = __atomic_load_n(&s->delegate, __ATOMIC_ACQUIRE);
+    if (s->handed && delegate) return delegate->copy_rect(delegate->ctx,r,dx,dy);
     if (!s->active || s->quarantined) return -EIO;
     struct fb_rect dst={dx,dy,r ? r->width : 0,r ? r->height : 0};
     if (!rect_valid(s,r) || !rect_valid(s,&dst)) { s->fallbacks++; return -EOPNOTSUPP; }
@@ -435,7 +457,12 @@ static int flip(void *ctx,uint32_t row,bool wait)
     wr(s,0x70184u,(uint32_t)offset);s->scanout_row=row;
     return wait?wait_vblank(s):0;
 }
-static bool cpu_ready(void *ctx) { return ((struct intel_engine *)ctx)->cpu_safe; }
+static bool cpu_ready(void *ctx)
+{
+    struct intel_engine *s=ctx;
+    const struct accel_ops *delegate = __atomic_load_n(&s->delegate, __ATOMIC_ACQUIRE);
+    return s->handed && delegate ? delegate->cpu_ready(delegate->ctx) : s->cpu_safe;
+}
 
 int intel_engine_selfcheck(struct intel_engine *s,uint64_t deadline)
 {
@@ -484,7 +511,12 @@ int intel_engine_selfcheck(struct intel_engine *s,uint64_t deadline)
 }
 
 static unsigned caps(void *ctx)
-{ struct intel_engine *s=ctx; return s->active && !s->quarantined ? 1u : 0; }
+{
+    struct intel_engine *s=ctx;
+    const struct accel_ops *delegate = __atomic_load_n(&s->delegate, __ATOMIC_ACQUIRE);
+    if (s->handed && delegate) return delegate->capabilities(delegate->ctx)&1u;
+    return s->active && !s->quarantined ? 1u : 0;
+}
 static void set_pause(void *ctx, int (*pause)(void *), void *arg)
 { struct intel_engine *s=ctx; s->pause=pause; s->pause_arg=arg; }
 static int stop(void *ctx) { return intel_engine_stop(ctx); }

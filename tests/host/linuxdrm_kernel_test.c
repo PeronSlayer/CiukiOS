@@ -22,9 +22,14 @@
 #include <string.h>
 #include <ciuki/kernel.h>
 #include <ciuki/mm.h>
+#include <ciuki/cpu.h>
+#undef irq_save /* the test invokes the platform callback with a context */
 #include <ciuki/ledger.h>
 #include <ciuki/process.h>
 #include <ciuki/uaddr.h>
+#include <ciuki/acpi_nodes.h>
+#include <ciuki/registry.h>
+#include <ciuki/backlight.h>
 #include "src/kernel/drivers/video/linuxdrm/adapter.h"
 #include "src/kernel/drivers/video/linuxdrm/kernel.h"
 #include "src/kernel/drivers/video/historical/dma_pool.h"
@@ -61,9 +66,14 @@ static int pin_error, unpin_error, alias_refuse, high_next, contig_fail, init_er
 static const struct linuxdrm_platform *installed;
 volatile uint64_t g_ticks = 5;
 uint64_t g_tsc_per_ms;
+struct ciuki_boot_info g_boot;
+static unsigned char dmi_bios[65536], dmi_high[8192];
+static unsigned dmi_maps, dmi_unmaps;
+static bool dmi_map_fail;
 
 void *ldk_test_p2v(uint32_t p)
 {
+    if (p >= 0xf0000 && p < 0x100000) return dmi_bios + (p - 0xf0000);
     if (p >= POOL_BASE && p < POOL_BASE + sizeof(pool)) return pool + (p - POOL_BASE);
     if (p >= ISA_BASE && p < ISA_BASE + sizeof(isa)) return isa + (p - ISA_BASE);
     if (p == HIGH_PAGE) return high;
@@ -73,9 +83,10 @@ void *ldk_test_p2v(uint32_t p)
 uint32_t ldk_test_irq_save(void) { return irq_depth++; }
 void ldk_test_irq_restore(uint32_t f) { CHECK(irq_depth == f + 1); irq_depth = f; }
 
-static uint32_t take(bool *map, unsigned count, uint32_t base, uint32_t pages)
+static uint32_t take(bool *map, unsigned count, uint32_t base, uint32_t pages, uint32_t alignment)
 {
     for (unsigned i = 0; i + pages <= count; i++) {
+        if (((base / 4096u + i) & (alignment - 1)) != 0) continue;
         bool free_run = true;
         for (unsigned j = 0; j < pages; j++) if (map[i + j]) free_run = false;
         if (!free_run) continue;
@@ -86,16 +97,20 @@ static uint32_t take(bool *map, unsigned count, uint32_t base, uint32_t pages)
 }
 uint32_t pmm_alloc_contig(uint32_t pages)
 {
+    return pmm_alloc_contig_aligned(pages, 1);
+}
+uint32_t pmm_alloc_contig_aligned(uint32_t pages, uint32_t alignment)
+{
     if (contig_fail) return 0;
     if (high_next) { high_next = 0; CHECK(pages == 1 && !high_used); high_used = true; return HIGH_PAGE; }
-    uint32_t p = take(used, POOL_PAGES, POOL_BASE, pages);
+    uint32_t p = take(used, POOL_PAGES, POOL_BASE, pages, alignment);
     if (p) memset(ldk_test_p2v(p), 0xa5, (size_t)pages * 4096u);   /* never zeroed by the PMM */
     return p;
 }
 uint32_t pmm_alloc_dma_run(uint32_t pages, uint32_t alignment)
 {
-    CHECK(alignment == 1);
-    uint32_t p = take(isa_used, ISA_PAGES, ISA_BASE, pages);
+    CHECK(alignment && !(alignment & (alignment - 1)));
+    uint32_t p = take(isa_used, ISA_PAGES, ISA_BASE, pages, alignment);
     if (p) memset(ldk_test_p2v(p), 0x5a, (size_t)pages * 4096u);
     return p;
 }
@@ -128,7 +143,6 @@ bool vmm_cache_alias_ok(uint32_t physical, uint32_t bytes, uint32_t flags)
 struct ciuki_boot_info g_boot;
 static uint32_t pmm_lent_page = UINT32_MAX; static unsigned reserved_questions;
 bool pmm_is_reserved(uint32_t phys) { reserved_questions++; return phys != pmm_lent_page; }
-uint32_t vmm_kernel_pte(uint32_t va) { (void)va; CHECK(0); return 0; }
 /* Review r2 finding 1: the resource registry (core/registry.c claim: an
  * overlap with a live claim of the same type is refused) and the PCI
  * inventory with its sized BARs, as stolen_memory and pcp_space_busy read
@@ -152,8 +166,7 @@ const struct resource *registry_get(unsigned i) { return i < fake_nres ? &fake_r
 static struct pci_func fake_pci[2];
 static uint32_t fake_bar_bytes[2][6], fake_bar_flags[2][6];
 static unsigned fake_npci;
-unsigned pci_count(void) { return fake_npci; }
-const struct pci_func *pci_get(unsigned i) { return i < fake_npci ? &fake_pci[i] : NULL; }
+static bool stolen_pci_inventory;
 uint32_t pci_bar_bytes(const struct pci_func *f, unsigned bar)
 {
     unsigned i = (unsigned)(f - fake_pci);
@@ -169,14 +182,114 @@ uint32_t pci_bar_flags(const struct pci_func *f, unsigned bar)
 void display_test_stolen_reset(void);
 static void stolen_reset(void)
 {
+    stolen_pci_inventory = true;
     display_test_stolen_reset();
     memset(fake_res, 0, sizeof(fake_res)); fake_nres = 0;
     memset(fake_pci, 0, sizeof(fake_pci)); memset(fake_bar_bytes, 0, sizeof(fake_bar_bytes));
     memset(fake_bar_flags, 0, sizeof(fake_bar_flags)); fake_npci = 0;
 }
+uint32_t vmm_kernel_pte(uint32_t va)
+{
+    uint32_t p = va - KERNEL_VBASE;
+    return p >= 0xf0000 && p < 0x100000 ? p | PTE_P : 0;
+}
+const void *vmm_map_physical_ro(uint32_t physical, uint32_t bytes)
+{
+    CHECK(physical >= 0x90000000u && (uint64_t)physical + bytes <= 0x90002000ull);
+    dmi_maps++;
+    return dmi_map_fail ? NULL : dmi_high + (physical - 0x90000000u);
+}
+void vmm_revoke_mmio(void *p, uint32_t bytes)
+{
+    CHECK(p >= (void *)dmi_high && p < (void *)(dmi_high + sizeof(dmi_high)) && bytes);
+    dmi_unmaps++;
+}
+/* fx-intelops final round: the MMIO region's write-back windows of
+ * firmware memory (vmm_map_mmio, never given back) and the kernel ACPI
+ * video's facts. */
+_Alignas(4096) static unsigned char fw_window[4 * 4096];
+static unsigned fw_window_maps;
+static uint32_t fw_window_phys, fw_window_bytes;
+void *vmm_map_mmio(uint32_t phys, uint32_t bytes, bool uncached)
+{
+    CHECK(!uncached && !(phys & 4095) && bytes && !(bytes & 4095) && bytes <= sizeof(fw_window));
+    fw_window_maps++; fw_window_phys = phys; fw_window_bytes = bytes;
+    return fw_window;
+}
+static unsigned video_caps;
+unsigned fw_video_caps(void) { return video_caps; }
+/* fx-intelops round 2: the kernel's ACPI device nodes (acpi/video.c) and
+ * PCI list (core/registry.c) as fixtures, and the task's sleep. */
+static int nodes_pending;               /* -EAGAIN answers before the inventory settles; < 0: never */
+static bool still_pending(int *count) { if (*count < 0) return true; if (!*count) return false; --*count; return true; }
+static unsigned settle_polls, sleeps, slept_ms;
+void task_sleep_ms(uint32_t ms) { sleeps++; slept_ms += ms; }
+int acpi_nodes_count(unsigned *nodes, unsigned *wmi)
+{
+    settle_polls++;
+    if (still_pending(&nodes_pending)) return -EAGAIN;
+    *nodes = 2; *wmi = 1;
+    return 0;
+}
+static const char root_cids[][32] = {"PNP0A03"};
+int acpi_node_get(unsigned i, struct acpi_node *n)
+{
+    if (i >= 2) return -EINVAL;
+    *n = i ? (struct acpi_node){.path = "\\_SB_.PCI0.GFX0", .parent = 1, .methods = ACPI_NODE_M_DSM, .adr = 0x20000,
+                                .flags = ACPI_NODE_DEVICE | ACPI_NODE_ADR | ACPI_NODE_PRESENT | ACPI_NODE_ENABLED}
+           : (struct acpi_node){.path = "\\_SB_.PCI0", .hid = "PNP0A08", .cid = root_cids, .cid_count = 1, .bbn = 3,
+                                .flags = ACPI_NODE_DEVICE | ACPI_NODE_ROOT_BRIDGE | ACPI_NODE_PRESENT | ACPI_NODE_ENABLED};
+    return 0;
+}
+int acpi_wmi_block_get(unsigned i, struct acpi_wmi_block *b)
+{
+    if (i) return -EINVAL;
+    *b = (struct acpi_wmi_block){.node = 0, .object_id = {'A', 'B'}, .instance_count = 2, .flags = 2};
+    for (unsigned k = 0; k < 16; k++) b->guid[k] = (uint8_t)(k + 1);
+    return 0;
+}
+static int request_busy, result_pending;   /* answers before the slot frees / the worker answers; < 0: never */
+static unsigned requests, results, cancels;
+static uint32_t cancelled;
+int acpi_node_request(unsigned index, const char method[4], const void *args, size_t bytes, unsigned nargs,
+                      size_t object_size, uint32_t *ticket)
+{
+    requests++;
+    if (still_pending(&request_busy)) return -EBUSY;
+    if (index > 1) return -EINVAL;
+    CHECK(!memcmp(method, "_DSM", 4) && args && bytes == 64 && nargs == 2 && object_size == 24);
+    *ticket = 77;
+    return 0;
+}
+int acpi_node_result(uint32_t ticket, uint32_t *status, void *out, size_t bytes, size_t *used)
+{
+    results++;
+    CHECK(ticket == 77);
+    if (still_pending(&result_pending)) return -EINPROGRESS;
+    *status = 0x3003;
+    *used = 4;
+    if (bytes < 4) return -ENOSPC;
+    memcpy(out, "done", 4);
+    return 0;
+}
+void acpi_node_cancel(uint32_t ticket) { cancels++; cancelled = ticket; }
+static struct pci_func pci_list[2] = {
+    {.bus = 0, .dev = 2, .fn = 1, .vendor = 0x8086, .device = 0x3582, .class_code = 3, .subclass = 0x80, .prog_if = 1},
+    {.bus = 0, .dev = 0x1e, .fn = 0, .vendor = 0x8086, .device = 0x2448, .class_code = 6, .subclass = 4, .header_type = 0x81},
+};
+static int bridge_secondary = 2;
+unsigned pci_count(void) { return stolen_pci_inventory ? fake_npci : 2; }
+const struct pci_func *pci_get(unsigned i)
+{
+    if (stolen_pci_inventory) return i < fake_npci ? &fake_pci[i] : NULL;
+    return i < 2 ? &pci_list[i] : NULL;
+}
+int pci_bridge_secondary(unsigned i) { CHECK(i == 1); return bridge_secondary; }
 int mm_pin(struct mm_pin *pin)
 {
-    CHECK(pin->generation == 1 && pin->pages && pin->alignment == 4096 && pin->direction == MM_PIN_BIDIRECTIONAL);
+    CHECK(pin->generation == 1 && pin->pages && pin->alignment >= pin->pages * 4096 &&
+          !(pin->alignment & (pin->alignment - 1)) &&
+          !((pin->first_pfn * 4096) & (pin->alignment - 1)) && pin->direction == MM_PIN_BIDIRECTIONAL);
     if (pin_error) return pin_error;
     pins++; pin->ticket = pins; return 0;
 }
@@ -374,6 +487,26 @@ void klog(const char *fmt, ...)
     klogs++;
 }
 int udelay(uint32_t us) { (void)us; return 0; }
+/* fx-intelops round 2, addendum 2: the kernel service (core/backlight.c)
+ * and the layer seam the published class device goes through. */
+static struct backlight_method bl_method;
+static unsigned bl_registers, bl_reports, bl_unregisters, bl_wakes, bl_requests;
+static uint32_t bl_value, bl_req_value, bl_req_tag, bl_unregistered;
+static bool bl_requested;
+static int bl_error, bl_register_answer, bl_request_answer;
+int backlight_register(const struct backlight_method *m) { bl_registers++; bl_method = *m; return bl_register_answer; }
+void backlight_report(uint32_t which, uint32_t value, bool requested, int error)
+{
+    CHECK(which == CIUKI_BACKLIGHT_NATIVE);
+    bl_reports++; bl_value = value; bl_requested = requested; bl_error = error;
+}
+void backlight_unregister(uint32_t which) { bl_unregisters++; bl_unregistered = which; }
+void display_worker_wake(void) { bl_wakes++; }
+int linuxdrm_backlight_request(uint32_t brightness, uint32_t tag)
+{
+    bl_requests++; bl_req_value = brightness; bl_req_tag = tag;
+    return bl_request_answer;
+}
 void kpreempt_point(void) { }
 /* fx-radeonops final round: the kernel's power-source record
  * (core/power_source.c power_source_snapshot, a cache copy). */
@@ -629,6 +762,7 @@ static void test_stolen_memory(const struct linuxdrm_platform *p)
            "another range refused PASS\n");
 #endif
     stolen_reset();
+    stolen_pci_inventory = false;
     memset(&g_boot, 0, sizeof(g_boot));
     printf("linuxdrm kernel platform (fx-radeonops row 4): stolen_memory over the boot E820 map (reserved, top of "
            "memory, reserved to top, reserved over RAM; RAM, ACPI, hole, detached from memory, unaligned, below 1 MiB, "
@@ -638,19 +772,220 @@ static void test_stolen_memory(const struct linuxdrm_platform *p)
            "inside refused, the range claimed in the registry for the boot (reload reuses it, another range and "
            "a live claim inside refused) PASS\n");
 }
-int main(void)
+int main(int argc, char **argv)
 {
-    /* Initialisation: a refused linuxdrm_init installs nothing and may be
-     * retried; once installed, later calls are no-ops. */
     struct linuxdrm_kernel_stats st;
+    if (argc > 1 && !strcmp(argv[1], "acpi-unsettled")) {
+        /* fx-intelops round 2 (4c): an inventory that never settles: the
+         * wait ends at LDK_ACPI_SETTLE_MS with its record, the first probe
+         * goes on (the modules see no namespace), and nobody waits again. */
+        nodes_pending = -1;
+        CHECK(!linuxdrm_kernel_init() && installed);
+        linuxdrm_kernel_get_stats(&st);
+        CHECK(st.acpi_wait_ms == 15000 && sleeps == 1500 && slept_ms == 15000 && settle_polls == 1501);
+        const struct linuxdrm_platform *q = installed;
+        unsigned n = 0, w = 0;
+        CHECK(q->acpi_nodes(q->ctx, &n, &w) == -EAGAIN && settle_polls == 1502 && sleeps == 1500);
+        installed = NULL;
+        CHECK(!linuxdrm_kernel_init() && settle_polls == 1502);
+        puts("ACPI nodes never settled: bounded 15000 ms wait before the first probe, recorded, not repeated PASS");
+        return 0;
+    }
+    /* Initialisation: a refused linuxdrm_init installs nothing and may be
+     * retried; once installed, later calls are no-ops. fx-intelops round
+     * 2 (4c): the first call waits for the ACPI nodes (three -EAGAIN
+     * answers: 30 ms in 10 ms task sleeps), once. */
     linuxdrm_kernel_get_stats(&st);
     CHECK(st.init_result == 1);
     init_error = -ENOMEM;
+    nodes_pending = 3;
     CHECK(linuxdrm_kernel_init() == -ENOMEM && inits == 1 && !installed && strstr(last_log, "error=-12"));
+    linuxdrm_kernel_get_stats(&st);
+    CHECK(st.acpi_wait_ms == 30 && settle_polls == 4 && sleeps == 3 && slept_ms == 30);
     init_error = 0;
     CHECK(!linuxdrm_kernel_init() && inits == 2 && installed == linuxdrm_kernel_platform());
-    CHECK(!linuxdrm_kernel_init() && inits == 2);
+    CHECK(!linuxdrm_kernel_init() && inits == 2 && settle_polls == 4);
     const struct linuxdrm_platform *p = installed;
+    CHECK(p->dmi_read);
+    {
+        unsigned char copied[8];
+        memcpy(dmi_bios + 7, "DMIbios!", 8);
+        CHECK(!p->dmi_read(p->ctx, 0xf0007, copied, 8) && !memcmp(copied, "DMIbios!", 8) && !dmi_maps);
+        CHECK(p->dmi_read(p->ctx, 0x100000000ull, copied, 8) == -EINVAL);
+        CHECK(p->dmi_read(p->ctx, 0xfffffffeull, copied, 8) == -EINVAL);
+        CHECK(p->dmi_read(p->ctx, 0xf0000, NULL, 8) == -EINVAL);
+        CHECK(p->dmi_read(p->ctx, 0xf0000, copied, 0) == -EINVAL);
+        CHECK(p->dmi_read(p->ctx, 0x90000007, copied, 8) == -EFAULT && !dmi_maps);
+        g_boot.e820_count = 1;
+        g_boot.e820[0] = (struct ciuki_e820){ .base = 0x90000000, .length = 8192, .type = 1 };
+        CHECK(p->dmi_read(p->ctx, 0x90000007, copied, 8) == -EFAULT);
+        g_boot.e820[0].type = 2;
+        memcpy(dmi_high + 7, "DMIhigh!", 8);
+        CHECK(!p->dmi_read(p->ctx, 0x90000007, copied, 8) && !memcmp(copied, "DMIhigh!", 8));
+        CHECK(dmi_maps == 1 && dmi_unmaps == 1);
+        dmi_map_fail = true;
+        CHECK(p->dmi_read(p->ctx, 0x90000007, copied, 8) == -ENOMEM && dmi_maps == 2 && dmi_unmaps == 1);
+        dmi_map_fail = false;
+        g_boot.e820[0].base++; g_boot.e820[0].length--;
+        CHECK(p->dmi_read(p->ctx, 0x90000007, copied, 8) == -EFAULT && dmi_maps == 2);
+        memset(&g_boot, 0, sizeof(g_boot));
+        puts("DMI firmware copy: existing direct map, reserved read-only alias, overflow/hole/map failure and revoke PASS");
+    }
+    /* fx-intelops final round: memremap(MEMREMAP_WB) of firmware memory. */
+    {
+        CHECK(p->firmware_map && p->firmware_unmap && p->acpi_video);
+        CHECK(!p->firmware_map(p->ctx, 0x3f000010, 0x2000));                  /* no E820 range */
+        g_boot.e820_count = 2;
+        g_boot.e820[0] = (struct ciuki_e820){ .base = 0x00100000, .length = 0x3ef00000, .type = 1 };
+        g_boot.e820[1] = (struct ciuki_e820){ .base = 0x3f000000, .length = 0x3000, .type = 4 };   /* ACPI NVS */
+        unsigned char *a = p->firmware_map(p->ctx, 0x3f000010, 0x2000);
+        CHECK(a == fw_window + 0x10 && fw_window_maps == 1 && fw_window_phys == 0x3f000000 && fw_window_bytes == 0x3000);
+        unsigned char *b = p->firmware_map(p->ctx, 0x3f001000, 0x100);        /* inside the window: no new map */
+        CHECK(b == fw_window + 0x1000 && fw_window_maps == 1);
+        p->firmware_unmap(p->ctx, a, 0x2000);
+        p->firmware_unmap(p->ctx, b, 0x100);
+        CHECK(p->firmware_map(p->ctx, 0x3f000010, 0x2000) == a && fw_window_maps == 1);   /* kept for the boot */
+        p->firmware_unmap(p->ctx, a, 0x2000);
+        CHECK(!p->firmware_map(p->ctx, 0x3f002800, 0x1000));                 /* runs past the NVS range */
+        CHECK(!p->firmware_map(p->ctx, 0x3f000000, 0));
+        CHECK(!p->firmware_map(p->ctx, 0x100000000ull, 16) && !p->firmware_map(p->ctx, 0xfffff000u, 0x2000));
+        CHECK(!p->firmware_map(p->ctx, 0x3f000000, 1024 * 1024 + 1));        /* LDK_FIRMWARE_MAX */
+        g_boot.e820[1].type = 2;                                              /* reserved: admitted, no new map */
+        CHECK(p->firmware_map(p->ctx, 0x3f000000, 0x1000) == fw_window && fw_window_maps == 1);
+        p->firmware_unmap(p->ctx, fw_window, 0x1000);
+        g_boot.e820[0].length = 0x3ef01000;                                   /* RAM touches the first page */
+        g_boot.e820[2] = (struct ciuki_e820){ .base = 0x3e000000, .length = 0x1000, .type = 3 };
+        g_boot.e820_count = 3;
+        CHECK(!p->firmware_map(p->ctx, 0x3f000000, 0x1000));
+        alias_refuse = 0x3e000000;                                             /* another memory type over it */
+        CHECK(!p->firmware_map(p->ctx, 0x3e000000, 0x1000) && fw_window_maps == 1);
+        alias_refuse = 0;
+        /* The direct map's view, without a second alias (the BIOS area here). */
+        g_boot.e820[0] = (struct ciuki_e820){ .base = 0xf0000, .length = 0x10000, .type = 2 };
+        g_boot.e820_count = 1;
+        CHECK(p->firmware_map(p->ctx, 0xf0007, 8) == dmi_bios + 7 && fw_window_maps == 1);
+        p->firmware_unmap(p->ctx, dmi_bios + 7, 8);
+        memset(&g_boot, 0, sizeof(g_boot));
+        video_caps = 2;
+        CHECK(p->acpi_video(p->ctx) == 2);
+        video_caps = 0;
+        puts("firmware memremap: NVS/reserved only, no RAM page, alias check, window kept and reused, direct view; ACPI video facts PASS");
+    }
+    /* fx-intelops round 2: the ACPI device nodes, WMI blocks, evaluation
+     * and PCI functions the layer's Linux ACPI glue reads. */
+    {
+        CHECK(p->acpi_nodes && p->acpi_node && p->acpi_wmi && p->acpi_evaluate && p->pci_function);
+        unsigned n = 0, w = 0;
+        CHECK(!p->acpi_nodes(p->ctx, &n, &w) && n == 2 && w == 1);
+        struct linuxdrm_acpi_node node;
+        CHECK(!p->acpi_node(p->ctx, 0, &node) && !strcmp(node.path, "\\_SB_.PCI0") && !strcmp(node.hid, "PNP0A08") &&
+              node.cid_count == 1 && !strcmp(node.cid[0], "PNP0A03") && node.bbn == 3 && !node.parent &&
+              node.flags == (LINUXDRM_ACPI_NODE_DEVICE | LINUXDRM_ACPI_NODE_ROOT_BRIDGE | LINUXDRM_ACPI_NODE_PRESENT |
+                             LINUXDRM_ACPI_NODE_ENABLED));
+        CHECK(!p->acpi_node(p->ctx, 1, &node) && node.parent == 1 && node.adr == 0x20000 &&
+              node.methods == LINUXDRM_ACPI_M_DSM && !node.hid);
+        CHECK(p->acpi_node(p->ctx, 2, &node) == -EINVAL);
+        struct linuxdrm_acpi_wmi block;
+        CHECK(!p->acpi_wmi(p->ctx, 0, &block) && !block.node && block.guid[0] == 1 && block.guid[15] == 16 &&
+              block.object_id[0] == 'A' && block.object_id[1] == 'B' && block.instance_count == 2 && block.flags == 2);
+        CHECK(p->acpi_wmi(p->ctx, 1, &block) == -EINVAL);
+        /* Evaluation: the request retried while the slot is busy, the
+         * answer collected in 10 ms task sleeps; the AML status passed on. */
+        unsigned char args[64] = {0}, out[16];
+        size_t used = 0;
+        uint32_t status = 0;
+        request_busy = 2; result_pending = 3; sleeps = slept_ms = 0;
+        CHECK(!p->acpi_evaluate(p->ctx, 1, "_DSM", args, sizeof(args), 2, 24, out, sizeof(out), &used, &status));
+        CHECK(requests == 3 && results == 4 && sleeps == 5 && slept_ms == 50 && used == 4 && status == 0x3003 &&
+              !memcmp(out, "done", 4) && !cancels);
+        CHECK(p->acpi_evaluate(p->ctx, 1, "_DSM", args, sizeof(args), 2, 24, out, 2, &used, &status) == -ENOSPC &&
+              used == 4);
+        CHECK(p->acpi_evaluate(p->ctx, 5, "_DSM", args, sizeof(args), 2, 24, out, sizeof(out), &used, &status) == -EINVAL);
+        /* Bounds: a slot that never frees answers -EBUSY, a worker that
+         * never answers -ETIMEDOUT with the request cancelled and recorded,
+         * each after LDK_ACPI_EVAL_MS (5000 ms). */
+        request_busy = -1; sleeps = slept_ms = 0;
+        CHECK(p->acpi_evaluate(p->ctx, 1, "_DSM", args, sizeof(args), 2, 24, out, sizeof(out), &used, &status) == -EBUSY &&
+              slept_ms == 5000 && !cancels);
+        request_busy = 0; result_pending = -1; sleeps = slept_ms = 0;
+        CHECK(p->acpi_evaluate(p->ctx, 1, "_DSM", args, sizeof(args), 2, 24, out, sizeof(out), &used, &status) ==
+              -ETIMEDOUT && slept_ms == 5000 && cancels == 1 && cancelled == 77 && strstr(last_log, "_DSM of node 1") &&
+              strstr(last_log, "request cancelled"));
+        result_pending = 0;
+        /* PCI functions: devfn, class, a bridge's secondary bus. */
+        struct linuxdrm_pci_function fn;
+        CHECK(!p->pci_function(p->ctx, 0, &fn) && fn.vendor == 0x8086 && fn.device == 0x3582 && fn.bus == 0 &&
+              fn.devfn == 0x11 && fn.class_code == 0x038001 && !fn.bridge && !fn.secondary);
+        CHECK(!p->pci_function(p->ctx, 1, &fn) && fn.devfn == 0xf0 && fn.bridge && fn.secondary == 2 &&
+              fn.class_code == 0x060400);
+        bridge_secondary = -1;                  /* not readable: a bridge without a secondary bus */
+        CHECK(!p->pci_function(p->ctx, 1, &fn) && fn.bridge && !fn.secondary);
+        bridge_secondary = 2;
+        CHECK(p->pci_function(p->ctx, 2, &fn) == -ENOENT);
+        puts("ACPI nodes: settle wait before the first probe (bounded, once), node/WMI copies, evaluation retry/collect "
+             "in task sleeps with -EBUSY/-ETIMEDOUT bounds and cancel, PCI functions and bridges PASS");
+    }
+    {
+        /* fx-intelops round 2, addendum 2: the layer's published backlight
+         * class device as the kernel's NATIVE method. intel_backlight.c's
+         * 0..65535 (a PWM cycle): 16 steps max*(i+1)/16, never 0. */
+        CHECK(p->backlight_publish && p->backlight_report && p->backlight_withdraw);
+        CHECK(p->backlight_publish(p->ctx, 0, 0, 1) == -EINVAL && p->backlight_publish(p->ctx, 10, 11, 1) == -EINVAL);
+        CHECK(!bl_registers);
+        p->backlight_report(p->ctx, 5, 1, 0);           /* nothing published: nothing reported */
+        p->backlight_withdraw(p->ctx);
+        CHECK(!bl_reports && !bl_unregisters);
+        CHECK(!p->backlight_publish(p->ctx, 65535, 32768, 1));
+        CHECK(bl_registers == 1 && bl_method.method == CIUKI_BACKLIGHT_NATIVE &&
+              bl_method.flags == (CIUKI_BACKLIGHT_CAN_SET | CIUKI_BACKLIGHT_HOTKEYS) && bl_method.request &&
+              bl_method.hotkey && bl_method.levels.count == 16 && bl_method.levels.level[0] == 4095 &&
+              bl_method.levels.level[7] == 32767 && bl_method.levels.level[15] == 65535 &&
+              bl_method.levels.max == 65535 && bl_method.levels.ac == 65535 && bl_method.levels.battery == 65535 &&
+              bl_method.levels.no_ac_battery && !bl_method.levels.reversed);
+        for (unsigned i = 1; i < 16; i++) CHECK(bl_method.levels.level[i] > bl_method.levels.level[i - 1]);
+        CHECK(bl_reports == 1 && bl_value == 32768 && !bl_requested && !bl_error);   /* the initial value */
+        CHECK(strstr(klog_last, "backlight native type=1 max=65535 brightness=32768 steps=16 result=0"));
+        /* A SET (call 73) by index: the step's value to the layer, tag SET,
+         * the display worker woken; a key: tag KEY. */
+        CHECK(!bl_method.request(bl_method.ctx, 7) && bl_requests == 1 && bl_req_value == 32767 && bl_req_tag == 1 &&
+              bl_wakes == 1);
+        CHECK(!bl_method.hotkey(bl_method.ctx, 15) && bl_req_value == 65535 && bl_req_tag == 2 && bl_wakes == 2);
+        CHECK(bl_method.request(bl_method.ctx, 16) == -ERANGE && bl_requests == 2);
+        bl_request_answer = -EIO;                        /* a quarantined device: no wake */
+        CHECK(bl_method.request(bl_method.ctx, 0) == -EIO && bl_requests == 3 && bl_wakes == 2);
+        bl_request_answer = 0;
+        /* The layer's reports: tag SET answers the request, others are the
+         * device's own changes. */
+        p->backlight_report(p->ctx, 32767, 1, 0);
+        CHECK(bl_reports == 2 && bl_value == 32767 && bl_requested && !bl_error);
+        p->backlight_report(p->ctx, 65535, 2, 0);
+        CHECK(bl_reports == 3 && !bl_requested);
+        p->backlight_report(p->ctx, 4000, 1, -EINVAL);
+        CHECK(bl_reports == 4 && bl_requested && bl_error == -EINVAL);
+        p->backlight_withdraw(p->ctx);
+        CHECK(bl_unregisters == 1 && bl_unregistered == CIUKI_BACKLIGHT_NATIVE);
+        p->backlight_withdraw(p->ctx);
+        p->backlight_report(p->ctx, 1, 1, 0);
+        CHECK(bl_unregisters == 1 && bl_reports == 4);
+        /* A small scale: every value 1..max; a 0/1 switch keeps both. */
+        CHECK(!p->backlight_publish(p->ctx, 7, 7, 2) && bl_method.levels.count == 7 &&
+              bl_method.levels.level[0] == 1 && bl_method.levels.level[6] == 7);
+        p->backlight_withdraw(p->ctx);
+        CHECK(!p->backlight_publish(p->ctx, 1, 0, 1) && bl_method.levels.count == 2 &&
+              bl_method.levels.level[0] == 0 && bl_method.levels.level[1] == 1 && bl_value == 0);
+        p->backlight_withdraw(p->ctx);
+        /* The service refuses (another method holds it): not published. */
+        bl_register_answer = -EBUSY;
+        unsigned reports = bl_reports;
+        CHECK(p->backlight_publish(p->ctx, 100, 50, 1) == -EBUSY && bl_reports == reports);
+        CHECK(strstr(klog_last, "result=-16"));
+        p->backlight_withdraw(p->ctx);
+        CHECK(bl_unregisters == 3);
+        bl_register_answer = 0;
+        puts("backlight (fx-intelops round 2, addendum 2): the layer's class device as the NATIVE method, 16 even "
+             "steps never 0 (every value on a small scale), SET/key requests to the layer with the worker woken, "
+             "reports, withdraw once, refused publication PASS");
+    }
     /* The 12.1 table: what the kernel provides and what it refuses. */
     CHECK(p->alloc && p->free && p->now_ns && p->delay_us && p->step && p->log && p->dma_alloc && p->dma_free &&
           p->dma_alloc_run && p->dma_free_run && p->ram_bytes && p->irq_attach && p->irq_detach && p->irq_save &&
@@ -711,6 +1046,16 @@ int main(void)
                "heap/SAREA alignment, publication and exact raw-run retirement PASS\n");
     }
     /* DMA runs: contiguous, zeroed, MM_DMA, pinned, on the run list. */
+    reset();
+    uint32_t guard_bus = 0;
+    void *guard_page = p->dma_alloc(p->ctx, &guard_bus);
+    CHECK(guard_page);
+    uint32_t aligned_bus = 0;
+    void *aligned_run = p->dma_alloc_run(p->ctx, 4, UINT32_MAX, &aligned_bus);
+    CHECK(aligned_run && !(aligned_bus & 16383u) && !((uintptr_t)aligned_run & 16383u) && aligned_bus > guard_bus);
+    p->dma_free_run(p->ctx, aligned_run, aligned_bus, 4);
+    p->dma_free(p->ctx, guard_page, guard_bus);
+    CHECK(!pool_used() && !heap_live);
     reset();
     uint32_t bus = 0;
     unsigned char *run = p->dma_alloc_run(p->ctx, 4, 0xffffffffu, &bus);

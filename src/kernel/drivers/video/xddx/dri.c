@@ -1,77 +1,114 @@
-/* Pinned DRI1 record helpers and the entry points of a server without a DRI1
- * screen; the full screen/GLX provider is absent.
+/* The X server's DRI1 screen: xorg-server 1.7.7 hw/xfree86/dri/dri.c compiled
+ * whole (gen/dri.c.inc; generate.py, PATCHES.md L2), with the platform
+ * answers below. fx-intelops round 5 replaced the refusing DRIScreenInit
+ * and the NULL-private entry points that stood here (round 4 and earlier):
+ * the module's own definitions now serve every screen.
  * SPDX-License-Identifier: MIT */
 #define __CIUKIOS__ 1
 #include "xddx_dri.h"
 #include <stdio.h>
+/* xorg-server 1.7.7 is not -Wsign-compare clean, and dri.c carries a
+ * drawable's XID as resource data (a pointer, 1280/1351/1367: widened and
+ * narrowed back, the same value); the native fixtures' -Werror is kept for
+ * this file's own definitions below (monitor.c does the same for its
+ * pinned views). */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wsign-compare"
+#pragma GCC diagnostic ignored "-Wint-to-void-pointer-cast"
+#pragma GCC diagnostic ignored "-Wvoid-pointer-to-int-cast"
 #include "gen/dri.c.inc"
+#pragma GCC diagnostic pop
 
-/* This refusal precedes all Radeon DRM/GART/CP work. No fd, screen hook,
- * SAREA, GLX visual or ownership is published. Do not advertise a full DRI
- * module merely because its version/record utilities are present. */
-Bool DRIScreenInit(ScreenPtr screen, DRIInfoPtr info, int *fd)
+/* os/utils.c 1.7.7 line 173: the -nodri switch's flag (globals.h 101). The
+ * server takes no command line; DRI is enabled, as an Xorg server started
+ * without -extension XFree86-DRI. drimodule.c's ExtensionModule points at it. */
+Bool noXFree86DRIExtension = FALSE;
+
+/* hw/xfree86/common/xf86Config.c 1.7.7 configDRI 2238-2248 without a DRI
+ * section (drip NULL): no device group, mode 0, no buffer list; dri.c's
+ * dri_drm_get_perms hands these to libdrm's drmOpen through
+ * DRIDRMServerInfo. The server reads no xorg.conf. */
+confDRIRec xf86ConfigDRI = {.group = -1, .mode = 0, .bufs_count = 0, .bufs = NULL};
+
+/* hw/xfree86/common/xf86VGAarbiter.c 1.7.7 1105-1113: the build without
+ * libpciaccess's VGA arbiter (no HAVE_PCI_DEVICE_VGAARB_INIT). CiukiOS's
+ * display core grants one display owner the legacy VGA decode, so no
+ * second decoder can contend for it while a DRI screen runs. */
+Bool xf86VGAarbiterAllowDRI(ScreenPtr pScreen)
 {
-    (void)screen; (void)info; (void)fd;
-    return FALSE;
+    (void)pScreen;
+    return TRUE;
 }
 
-/* The DRI1 module's other entry points with no DRI1 screen private
- * (f7-family-radeon-r300.md 21.21). DRIScreenInit above never reaches the
- * pinned dixSetPrivate(DRIScreenPrivKey) (xorg-server 1.7.7
- * hw/xfree86/dri/dri.c 362-366), so DRI_SCREEN_PRIV is NULL on every screen
- * and these are the branches upstream takes for a NULL private. A KMS
- * screen never initializes DRI1 (xf86-video-ati 6.14.6 radeon_kms.c
- * 660-679, 941-943): Linux resolves these names from the loaded DRI module
- * without creating a DRI1 screen for it. No DRM, SAREA, lock or GLX is
- * reached; xf86LoaderCheckSymbol keeps reporting GLX absent. */
-static void dri1_screen_absent(void)
+/* xf86InstallSIGIOHandler/xf86RemoveSIGIOHandler: hw/xfree86/os-support/
+ * shared/sigio.c 1.7.7, the Linux server's (events.c, fx-intelops round 6;
+ * round 5 used sigiostubs.c's answer, which refused every DRI_SERVER_SWAP
+ * screen: "[drm] failed to setup DRM signal handler"). */
+
+/* The native server's request boundary (fx-intelops round 6). xorg-server
+ * 1.7.7 os/WaitFor.c WaitForSomething runs the BlockHandler pass before the
+ * server waits and the WakeupHandler pass after it; the DRI module's pair
+ * gives the DRM lock to direct-rendering clients only while the server
+ * waits (DRIDoBlockHandler: SwapContext out, DRIUnlock; DRIDoWakeupHandler:
+ * DRILock, SwapContext in; dri.c 1651-1691), and the DDX draws only between
+ * them (i810: I810Sync is a no-op unless LockHeld, i810_accel.c 158-163;
+ * I810DRISwapContext sets LockHeld and refreshes the ring after client DMA,
+ * i810_dri.c 985-1009). The native server waits between native requests,
+ * so a port entry runs the DRI module's wakeup first and its block after;
+ * the first block after DRIScreenInit releases the lock that DRIScreenInit
+ * took (dri.c 525-526), as the first WaitForSomething does. Only screens
+ * whose DRIFinishScreenInit completed (pDRIPriv->wrapped) take part: after
+ * a failed DRIScreenInit the private stays while the DDX has freed its
+ * DRIInfoRec (I810DRIScreenInit: DRIDestroyInfoRec). */
+/* The screen's DRI record without allocating: DRI_SCREEN_PRIV's
+ * dixLookupPrivate creates a missing private table, and the boundary runs
+ * around every request, including the close that freed the screen's
+ * privates (native_privates.c xddx_lookup_private). */
+pointer xddx_lookup_private(PrivateRec **, const DevPrivateKey);
+static DRIScreenPrivPtr dri_record(ScreenPtr s)
 {
-    if (xddx_current && !xddx_current->fault) xddx_current->fault = "dri1_screen_absent";
+    return s ? (DRIScreenPrivPtr)xddx_lookup_private(&s->devPrivates, DRIScreenPrivKey) : NULL;
 }
-drm_context_t DRIGetContext(ScreenPtr pScreen)       /* dri.c 2246-2253: !pDRIPriv -> 0 */
+static Bool dri_live(ScreenPtr s)
 {
-    (void)pScreen;
-    return 0;
+    DRIScreenPrivPtr d = dri_record(s);
+    return d && d->wrapped && d->pLockRefCount && d->pLSAREA;
 }
-void *DRIGetSAREAPrivate(ScreenPtr pScreen)          /* dri.c 2237-2244: !pDRIPriv -> 0 */
+static Bool dri_any(void)
 {
-    (void)pScreen;
-    return NULL;
-}
-void DRILock(ScreenPtr pScreen, int flags)           /* dri.c 2191-2197: !pDRIPriv returns */
-{
-    (void)pScreen; (void)flags;
-}
-void DRIUnlock(ScreenPtr pScreen)                    /* dri.c 2212-2218: !pDRIPriv returns */
-{
-    (void)pScreen;
-}
-void DRICloseScreen(ScreenPtr pScreen)               /* dri.c 640-763: body inside if (pDRIPriv) */
-{
-    (void)pScreen;
-}
-/* Upstream dereferences the private unchecked (dri.c 597-598, 1569); it is
- * reached only after a successful DRIScreenInit. Without one this is a
- * driver error: latch a bounded server fault, write no output, never panic. */
-Bool DRIFinishScreenInit(ScreenPtr pScreen)
-{
-    (void)pScreen;
-    dri1_screen_absent();
+    for (int i = 0; i < screenInfo.numScreens && i < MAXSCREENS; i++)
+        if (dri_live(screenInfo.screens[i])) return TRUE;
     return FALSE;
 }
-Bool DRIGetDeviceInfo(ScreenPtr pScreen, drm_handle_t *hFrameBuffer, int *fbOrigin, int *fbSize,
-                      int *fbStride, int *devPrivateSize, void **pDevPrivate)
+int xddx_request_begin(struct xddx *p)
 {
-    (void)pScreen; (void)hFrameBuffer; (void)fbOrigin; (void)fbSize;
-    (void)fbStride; (void)devPrivateSize; (void)pDevPrivate;
-    dri1_screen_absent();
-    return FALSE;
+    if (!p || p != xddx_current) return 0;
+    if (p->dri_requests++ || !dri_any()) return 0;
+    /* DRILock waits as drmGetLock does but ignores its result, and the
+     * module bounds a contended wait (i810-drm-complete.md section 8): the
+     * server takes the lock first and draws only when the lock word names
+     * its context. */
+    Bool held = TRUE;
+    for (int i = 0; i < screenInfo.numScreens && i < MAXSCREENS; i++) {
+        ScreenPtr s = screenInfo.screens[i];
+        if (!dri_live(s)) continue;
+        DRIScreenPrivPtr d = dri_record(s);
+        DRILock(s, 0);
+        unsigned word = d->pLSAREA->lock.lock;
+        if (!(word & DRM_LOCK_HELD) || (word & ~(DRM_LOCK_HELD | DRM_LOCK_CONT)) != (unsigned)d->myContext) held = FALSE;
+    }
+    if (held) DRIWakeupHandler(NULL, 0, NULL);
+    for (int i = 0; i < screenInfo.numScreens && i < MAXSCREENS; i++)
+        if (dri_live(screenInfo.screens[i])) DRIUnlock(screenInfo.screens[i]);
+    if (held) return 0;
+    p->dri_requests--;
+    return -EBUSY;
 }
-/* GlxSetVisualConfigs: defined once by the shared server's native GLX visual
- * registry (xddx/glx.c, fx-gpuhist round 12); the no-DRI1-screen stub that
- * stood here (xorg-server 1.7.7 glx/glxscreens.c 228-233) was retired at the
- * c24 merge so the server links one definition. Without a GLX screen owner
- * (alloc_owner) that registry ignores the call, as the stub did. */
+void xddx_request_end(struct xddx *p)
+{
+    if (!p || p != xddx_current || !p->dri_requests || --p->dri_requests) return;
+    if (dri_any()) DRIBlockHandler(NULL, NULL, NULL);
+}
 
 /* Native DRM providers must set this private errno slot for libdrm-style
  * failures. Host fixtures use their system errno; no TLS/global libc symbol

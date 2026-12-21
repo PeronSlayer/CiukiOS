@@ -15,15 +15,17 @@
  * Linux v6.1.100 sources: gt/gen6_engine_cs.c, gt/gen6_ppgtt.c,
  * gt/gen7_renderclear.c, gt/intel_gt_irq.c, gt/intel_ppgtt.c,
  * gt/intel_execlists_submission.c, gt/uc/, gt/intel_rc6.c, gt/intel_rps.c,
- * gt/intel_sseu.c, gt/intel_gt_mcr.c, gt/intel_mocs.c, gt/intel_llc.c,
+ * gt/intel_gt_mcr.c, gt/intel_mocs.c, gt/intel_llc.c,
  * gt/intel_gt_clock_utils.c, gt/intel_hwconfig.c, gt/intel_gsc.c,
  * gt/intel_migrate.c, gt/intel_region_lmem.c, gt/intel_sa_media.c,
  * gt/intel_gt_sysfs.c, gt/intel_gt_debugfs.c, gem/i915_gem_shrinker.c,
- * gem/i915_gem_shmem.c (one helper, round 8), gem/i915_gem_dmabuf.c, gem/i915_gem_lmem.c,
+ * gem/i915_gem_dmabuf.c, gem/i915_gem_lmem.c,
  * gem/i915_gem_ttm.c, gem/i915_gem_pm.c, i915_ttm_buddy_manager.c,
- * i915_vgpu.c, i915_perf.c, i915_memcpy.c, i915_irq.c, intel_runtime_pm.c,
+ * i915_vgpu.c, i915_memcpy.c, i915_irq.c, intel_runtime_pm.c,
  * intel_pm.c, intel_wopcm.c, i915_mitigations.c, gt/shmem_utils.c,
- * gt/intel_renderstate.c's per-gen tables, display/ and drm_syncobj.c. */
+ * gt/intel_renderstate.c's per-gen tables, display/ and drm_syncobj.c;
+ * fx-intelops round 2: lib/kobject.c and kernel/sysctl.c (for the compiled
+ * i915_perf.c). */
 #include "port.h"
 #include "gt/intel_engine.h"
 #include "gt/intel_context.h"
@@ -45,7 +47,6 @@
 #include "gt/intel_rps.h"
 #include "gt/intel_region_lmem.h"
 #include "gt/intel_sa_media.h"
-#include "gt/intel_sseu.h"
 #include "gt/intel_execlists_submission.h"
 #include "gt/intel_renderstate.h"
 #include "gt/uc/intel_uc.h"
@@ -131,13 +132,10 @@ bool intel_guc_virtual_engine_has_heartbeat(const struct intel_engine_cs *ve) { 
 int intel_guc_wait_for_idle(struct intel_guc *guc, long timeout) { return 0; }
 ABSENT_VOID(intel_guc_busyness_park, struct intel_gt *gt)     /* only with GuC submission */
 ABSENT_VOID(intel_guc_busyness_unpark, struct intel_gt *gt)
-/* SSEU and multicast steering (gen8+/gen11+) */
+/* SSEU reconfiguration and multicast steering (gen8+/gen11+); fx-intelops
+ * round 2: gt/intel_sseu.c itself is compiled (intel_sseu_info_init has no
+ * branch below Haswell, 640-658: the topology stays empty on gen2/gen3). */
 EXCLUDED_INT(intel_context_reconfigure_sseu, struct intel_context *ce, const struct intel_sseu sseu)
-u16 intel_slicemask_from_xehp_dssmask(intel_sseu_ss_mask_t dss_mask, int dss_per_slice) { excluded("intel_slicemask_from_xehp_dssmask"); return 0; }
-u32 intel_sseu_get_hsw_subslices(const struct sseu_dev_info *sseu, u8 slice) { excluded("intel_sseu_get_hsw_subslices"); return 0; }
-unsigned int intel_sseu_subslice_total(const struct sseu_dev_info *sseu) { return 0; }  /* no subslices before gen8 */
-ABSENT_VOID(intel_sseu_dump, const struct sseu_dev_info *sseu, struct drm_printer *p)
-ABSENT_VOID(intel_sseu_info_init, struct intel_gt *gt)        /* gen7+ only (intel_sseu.c 637-660) */
 ABSENT_VOID(intel_gt_mcr_init, struct intel_gt *gt)           /* gen11+ steering */
 u32 intel_gt_mcr_read(struct intel_gt *gt, i915_reg_t reg, int group, int instance) { excluded("intel_gt_mcr_read"); return 0; }
 u32 intel_gt_mcr_read_any_fw(struct intel_gt *gt, i915_reg_t reg) { excluded("intel_gt_mcr_read_any_fw"); return 0; }
@@ -147,6 +145,13 @@ ABSENT_VOID(intel_gt_mcr_report_steering, struct drm_printer *p, struct intel_gt
 /* render state tables exist for gen6-gen9 only (intel_renderstate.c
  * render_state_get_rodata returns NULL below gen6: these are never read) */
 const struct intel_renderstate_rodata gen6_null_state, gen7_null_state, gen8_null_state, gen9_null_state;
+/* fx-intelops round 2: lib/kobject.c for i915_perf.c's sysfs "metrics"
+ * directory. Only i915_perf_register (3846-3866) and i915_perf_unregister
+ * (3875-3884) name them, the first after perf->i915 is set, the second with
+ * a metrics_kobj; i915_perf_init (4419-4555) sets perf->i915 only with OA
+ * operations (Haswell, gen8 and later), so on gen2/gen3 neither is called. */
+EXCLUDED_PTR(struct kobject *, kobject_create_and_add, const char *name, struct kobject *parent)
+EXCLUDED_VOID(kobject_put, struct kobject *kobj)
 EXCLUDED_PTR(struct file *, shmem_create_from_object, struct drm_i915_gem_object *obj)
 int shmem_read(struct file *file, loff_t off, void *dst, size_t len) { excluded("shmem_read"); return -ENODEV; }
 
@@ -203,6 +208,12 @@ int intel_sa_mediagt_setup(struct intel_gt *gt, phys_addr_t phys_addr, u32 gsi_o
  * needs the display rawclk). The port measures time with the owner's clock;
  * a zero frequency keeps the ns<->clock helpers at their "unknown" value. */
 ABSENT_VOID(intel_gt_init_clock_frequency, struct intel_gt *gt)
+/* fx-intelops round 2: the conversions (181-194) i915_perf.c names in its OA
+ * stream paths only (oa_exponent_to_ns 3566-3570 and alloc_noa_wait
+ * 1636-1643, both after perf->i915 is set): never taken on gen2/gen3
+ * (i915_perf_init leaves it NULL there). */
+u64 intel_gt_clock_interval_to_ns(const struct intel_gt *gt, u64 count) { excluded("intel_gt_clock_interval_to_ns"); return 0; }
+u64 intel_gt_ns_to_clock_interval(const struct intel_gt *gt, u64 ns) { excluded("intel_gt_ns_to_clock_interval"); return 0; }
 ABSENT_VOID(intel_gt_sysfs_register, struct intel_gt *gt)
 ABSENT_VOID(intel_gt_sysfs_unregister, struct intel_gt *gt)
 ABSENT_VOID(intel_gt_debugfs_register, struct intel_gt *gt)
@@ -314,16 +325,20 @@ void i915_gem_object_make_purgeable(struct drm_i915_gem_object *obj)
     GEM_BUG_ON(!i915_gem_object_has_pages(obj));
     __i915_gem_object_make_purgeable(obj);
 }
-/* I915_PARAM_PERF_REVISION: i915_perf.c i915_perf_ioctl_version (5 in
- * v6.1.100); the perf ioctls themselves are not in the port's table. */
-int i915_perf_ioctl_version(void) { return 5; }
+/* I915_PARAM_PERF_REVISION: i915_perf.c's own i915_perf_ioctl_version
+ * (fx-intelops round 2: the unit is compiled). kernel/sysctl.c v6.1.100
+ * without CONFIG_PROC_SYSCTL (CiukiOS has no /proc/sys): the shared bounds
+ * (86) and proc_dointvec_minmax's -ENOSYS (1542-1546), which i915_perf.c's
+ * oa_table names; the table is never registered (register_sysctl is
+ * include/linux/sysctl.h's NULL without CONFIG_SYSCTL, the overlay). */
+const int sysctl_vals[] = { 0, 1, 2, 3, 4, 100, 200, 1000, 3000, INT_MAX, 65535, -1 };
+int proc_dointvec_minmax(struct ctl_table *table, int write, void *buffer, size_t *lenp, loff_t *ppos) { return -ENOSYS; }
 /* i915_memcpy.c: the SSE4.1 MOVNTDQA path is absent on the i686 baselines
  * (i915_has_memcpy_from_wc() false): callers fall back to memcpy. */
 bool i915_memcpy_from_wc(void *dst, const void *src, unsigned long len) { return false; }
 void i915_unaligned_memcpy_from_wc(void *dst, const void *src, unsigned long len) { memcpy(dst, src, len); }
 /* display (P4, the mode provider): the port owns no plane, frontbuffer or
  * power domain yet; the GEM paths that consult them see "none". */
-ABSENT_VOID(intel_overlay_reset, struct drm_i915_private *dev_priv)
 /* intel_pm.c intel_init_clock_gating: on gen2/gen3 only display FIFO and
  * memory-arbitration bits (i830/i85x/gen3_init_clock_gating), which belong
  * to the display owner until the port provides modes (P4). */
@@ -342,22 +357,7 @@ ABSENT_VOID(add_taint_for_CI, struct drm_i915_private *i915, unsigned int taint)
 /* ==== REFUSED: uAPI features CiukiOS does not offer ====================== */
 /* dma-buf export (gpu-platform-complete.md 3: PRIME refused) */
 struct dma_buf *i915_gem_prime_export(struct drm_gem_object *gem_obj, int flags) { return ERR_PTR(-EOPNOTSUPP); }
-/* Round 8: USERPTR is compiled (gem/i915_gem_userptr.c); its put_pages
- * calls this helper of gem/i915_gem_shmem.c (not compiled: region.c is the
- * port's system region), its body as upstream's (v6.1.100 353-381). */
-void __i915_gem_object_release_shmem(struct drm_i915_gem_object *obj, struct sg_table *pages, bool needs_clflush)
-{
-    struct drm_i915_private *i915 = to_i915(obj->base.dev);
-    GEM_BUG_ON(obj->mm.madv == __I915_MADV_PURGED);
-    if (obj->mm.madv == I915_MADV_DONTNEED)
-        obj->mm.dirty = false;
-    if (needs_clflush && (obj->read_domains & I915_GEM_DOMAIN_CPU) == 0 &&
-        !(obj->cache_coherent & I915_BO_CACHE_COHERENT_FOR_READ))
-        drm_clflush_sg(pages);
-    __start_cpu_write(obj);
-    if (!HAS_LLC(i915) && !IS_DGFX(i915))
-        obj->cache_dirty = true;
-}
+/* USERPTR's release helper is now the complete gem/i915_gem_shmem.c. */
 /* local memory and TTM regions (discrete GPUs only) */
 struct drm_i915_gem_object *i915_gem_object_create_lmem(struct drm_i915_private *i915, resource_size_t size, unsigned int flags) { return ERR_PTR(-ENODEV); }
 struct drm_i915_gem_object *__i915_gem_object_create_lmem_with_ps(struct drm_i915_private *i915, resource_size_t size, resource_size_t page_size, unsigned int flags) { return ERR_PTR(-ENODEV); }

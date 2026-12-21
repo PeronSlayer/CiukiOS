@@ -14,12 +14,14 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdarg.h>
+#include <poll.h>
 
 struct xddx_drm_file {
     struct xddx_drm_file *next;
     void *file;
     int fd;
     unsigned maps;
+    unsigned closed;    /* fx-intelops round 4: close(2)d, released at its last unmap */
 };
 struct xddx_drm_map {
     struct xddx_drm_map *next;
@@ -39,13 +41,41 @@ int xddx_drm_available(void)
 static struct xddx_drm_file *lookup(int fd)
 {
     for (struct xddx_drm_file *f = xddx_current ? xddx_current->drm_files : NULL; f; f = f->next)
-        if (f->fd == fd) return f;
+        if (f->fd == fd && !f->closed) return f;
     return NULL;
 }
 int xddx_drm_fd_valid(int fd) { return lookup(fd) != NULL; }
 /* The provider's file behind a libdrm descriptor (a port's own transport
  * calls on the same file: ATI's front lease, its event readiness). */
 void *xddx_drm_file_of(int fd) { struct xddx_drm_file *f = lookup(fd); return f ? f->file : NULL; }
+int xddx_drm_ready(int fd)
+{
+    struct xddx_drm_file *f = lookup(fd);
+    if (!f) return -9;
+    return ops()->ready ? ops()->ready(xddx_current->sv->drm_ctx, f->file) : 1;
+}
+/* poll(2) over the server's libdrm descriptors (fx-intelops round 3:
+ * xf86-video-intel 2.21.15 uxa/intel_display.c has_pending_events, a
+ * zero-timeout readiness query). A DRM file is readable when its provider
+ * reports a queued event (Linux drm_poll: EPOLLIN | EPOLLRDNORM while
+ * event_list is non-empty); an unknown descriptor is POLLNVAL, as Linux
+ * do_pollfd for a closed fd. The server sleeps only at its block-handler
+ * boundary, so a caller's wait (timeout_ms != 0) is EINVAL, not a sleep. */
+int xddx_poll(struct pollfd *fds, nfds_t count, int timeout_ms)
+{
+    if (!fds || !count || count > 256 || timeout_ms != 0) return fail(22);
+    int ready = 0;
+    for (nfds_t i = 0; i < count; i++) {
+        fds[i].revents = 0;
+        if (fds[i].fd < 0) continue;
+        int r = xddx_drm_ready(fds[i].fd);
+        if (r == -9) fds[i].revents = POLLNVAL;
+        else if (r < 0) fds[i].revents = POLLERR;
+        else if (r > 0) fds[i].revents = (short)(fds[i].events & POLLIN);
+        if (fds[i].revents) ready++;
+    }
+    return ready;
+}
 int drmOpen(const char *name, const char *busid)
 {
     if (!xddx_drm_available()) return fail(38);
@@ -55,22 +85,65 @@ int drmOpen(const char *name, const char *busid)
     for (f->fd = 32; f->fd < 256 && lookup(f->fd); f->fd++) {}
     if (f->fd == 256) { xfree(f); return fail(24); }
     int e = ops()->open(p->sv->drm_ctx, name, busid, &f->file);
-    if (e || !f->file) { xfree(f); return fail(e ? e : -5); }
+    if (!f->file) { xfree(f); return fail(e ? e : -5); }
     f->next = p->drm_files; p->drm_files = f;
-    return f->fd;
+    /* A provider can finish open before its console publication fails.
+     * Keep that cleanup token for fini; it is not a usable returned fd. */
+    return e ? fail(e) : f->fd;
 }
-int drmClose(int fd)
+/* The provider's release of a file and its record. */
+/* fx-intelops round 5: libdrm 2.4.110 keys a descriptor's context-tag
+ * entry by the device it names (drmGetKeyFromFd: fstat's st_rdev). Every
+ * descriptor of this server names its one DRM device, character major 226
+ * minor 0 (Linux drm_core_init/drm_minor_alloc: /dev/dri/card0). */
+unsigned long xddx_drm_key(int fd)
+{
+    return lookup(fd) ? (226ul << 8) : 0ul;
+}
+/* libdrm 2.4.110 drmClose 1688-1700: the context-tag entry of the device
+ * the descriptor names goes with it (it is keyed by the device, so every
+ * descriptor of the device shares it, as upstream). */
+static void drop_tag_entry(int fd)
+{
+    void *table = xddx_current ? xddx_current->drm_hash_table : NULL, *value;
+    unsigned long key = xddx_drm_key(fd);
+    if (!table || drmHashLookup(table, key, &value)) return;
+    drmHashEntry *entry = value;
+    if (entry->tagTable) drmHashDestroy(entry->tagTable);
+    drmHashDelete(table, key);
+    drmFree(entry);
+}
+/* libdrm 2.4.110 drmAvailable 925-946: whether DRM minor 0 opens and
+ * answers DRM_IOCTL_VERSION. The server's provider is its DRM device: it
+ * is available when the provider is bound with its file operations (the
+ * open/close/ioctl/map/read set a libdrm descriptor needs). */
+int drmAvailable(void)
+{
+    return xddx_drm_available();
+}
+static int release_file(struct xddx_drm_file *f)
 {
     struct xddx *p = xddx_current;
-    struct xddx_drm_file *f = lookup(fd);
-    if (!f) return fail(9);
-    if (f->maps) return fail(16);
     int e = ops()->close(p->sv->drm_ctx, f->file);
-    if (e) return fail(e);
+    if (e) return e;
     struct xddx_drm_file **link = &p->drm_files;
     while (*link != f) link = &(*link)->next;
     *link = f->next; xfree(f);
     return 0;
+}
+/* close(2): the descriptor is gone at once; a file a mapping still holds
+ * is released when its last mapping goes, as a vma holds vm_file on Linux
+ * (mm/mmap.c remove_vma's fput, fs/file_table.c __fput). fx-intelops
+ * round 4: xf86-video-intel 2.21.15 I830FreeScreen closes the master fd
+ * before intel_bufmgr_fini unmaps its BOs (intel_driver.c 1095-1097). */
+int drmClose(int fd)
+{
+    struct xddx_drm_file *f = lookup(fd);
+    if (!f) return fail(9);
+    drop_tag_entry(fd);
+    if (f->maps) { f->closed = 1; return 0; }
+    int e = release_file(f);
+    return e ? fail(e) : 0;
 }
 int drmIoctl(int fd, unsigned long command, void *arg)
 {
@@ -79,20 +152,41 @@ int drmIoctl(int fd, unsigned long command, void *arg)
     uint32_t bytes = (command >> 16) & 0x3fffu;
     if (command != (uint32_t)command || bytes > 4096 || (bytes && !arg)) return fail(22);
     struct xddx *p = xddx_current;
+    struct xddx_drm_map *mapping = NULL;
+    if (ops()->ioctl_mapped) {
+        mapping = xddx_global_alloc(sizeof(*mapping), 1);
+        if (!mapping) return fail(12);
+    }
     /* Preserve partial in/out arguments across restart, as ioctl(2) does.
      * Retry is time-bounded even when a provider reports EAGAIN forever. */
     uint64_t start = p->sv->now_us ? p->sv->now_us(p->sv->ctx) : 0;
     for (unsigned n = 0; n < 4096; n++) {
-        int e = ops()->ioctl(p->sv->drm_ctx, f->file, command, arg, bytes);
-        if (!e) return 0;
-        if (e != -4 && e != -11) return fail(e);
+        struct xddx_drm_ioctl_map alias = {0};
+        int e = mapping ? ops()->ioctl_mapped(p->sv->drm_ctx, f->file, command, arg, bytes, &alias) :
+                          ops()->ioctl(p->sv->drm_ctx, f->file, command, arg, bytes);
+        if (alias.lease) {
+            /* A successful map owns an alias even if a later ioctl step
+             * fails. Never retry that ioctl or lose its cleanup record. */
+            mapping->file = f; mapping->address = alias.address;
+            mapping->lease = alias.lease; mapping->bytes = alias.bytes;
+            mapping->next = p->drm_maps; p->drm_maps = mapping; f->maps++;
+            if (!alias.address || !alias.bytes) return fail(e ? e : -5);
+            return e ? fail(e) : 0;
+        }
+        if (!e) { xfree(mapping); return 0; }
+        /* ioctl(2), and libdrm 2.4.110 drmIoctl over it, return a
+         * driver's nonnegative result unchanged (Linux i810_drv's
+         * DRM_I810_GETAGE/FSTATUS answer a positive value, drm_ioctl
+         * 853-858 passes it through). */
+        if (e > 0) { xfree(mapping); return e; }
+        if (e != -4 && e != -11) { xfree(mapping); return fail(e); }
         if (p->sv->now_us && p->sv->now_us(p->sv->ctx) - start >= XDDX_ENGINE_BUDGET_US) {
             if (!p->fault) p->fault = "xddx_drm_retry_timeout";
-            return fail(110);
+            xfree(mapping); return fail(110);
         }
     }
     if (!p->fault) p->fault = "xddx_drm_retry_timeout";
-    return fail(110);
+    xfree(mapping); return fail(110);
 }
 static int command(int fd, unsigned long index, void *data, unsigned long bytes, unsigned direction)
 {
@@ -206,7 +300,17 @@ int drmCheckModesettingSupported(const char *busid)
     if (drmClose(fd) && !e) e = -*xddx_errno_location();
     return e;
 }
-Bool DRIOpenDRMMaster(ScrnInfoPtr scrn, unsigned long sarea, const char *busid, const char *name)
+/* The KMS DDX's master: what xorg-server 1.7.7 dri.c DRIOpenDRMMaster does
+ * (drmOpen by name and bus id, then the interface version that makes the
+ * file the device's master) without its lock SAREA. That SAREA is a
+ * DRM_IOCTL_ADD_MAP of _DRM_SHM/_DRM_CONTAINS_LOCK, which Linux 6.1 serves
+ * only with CONFIG_DRM_LEGACY and a DRIVER_LEGACY or
+ * DRIVER_KMS_LEGACY_CONTEXT driver (drm_ioctl.c DRM_LEGACY_IOCTL_DEF,
+ * nouveau_drm.c CONFIG_NOUVEAU_LEGACY_CTX_SUPPORT); the linuxdrm layer
+ * builds neither (linuxdrm/device.c). DRIOpenDRMMaster itself is the whole
+ * 1.7.7 one (gen/dri.c.inc, the DRI1 screens); xf86-video-nouveau 1.0.1,
+ * the one KMS DDX calling it, is routed here (its ciuki/native_driver.c). */
+Bool xddx_kms_open_master(ScrnInfoPtr scrn, unsigned long sarea, const char *busid, const char *name)
 {
     (void)sarea;
     struct xddx_screen *s = xddx_screen(scrn);
@@ -217,7 +321,7 @@ Bool DRIOpenDRMMaster(ScrnInfoPtr scrn, unsigned long sarea, const char *busid, 
     s->drm_master_fd = fd;
     return TRUE;
 }
-int DRIMasterFD(ScrnInfoPtr scrn)
+int xddx_kms_master_fd(ScrnInfoPtr scrn)
 { struct xddx_screen *s = xddx_screen(scrn); return s && lookup(s->drm_master_fd) ? s->drm_master_fd : -1; }
 
 static struct xddx_drm_map *map(int fd, int64_t offset, size_t bytes)
@@ -228,8 +332,9 @@ static struct xddx_drm_map *map(int fd, int64_t offset, size_t bytes)
     struct xddx_drm_map *m = xddx_global_alloc(sizeof(*m), 1);
     if (!m) { fail(12); return NULL; }
     int e = ops()->map(p->sv->drm_ctx, f->file, offset, bytes, &m->address, &m->lease);
-    if (e || !m->address || !m->lease) { xfree(m); fail(e ? e : -5); return NULL; }
+    if (!m->lease) { xfree(m); fail(e ? e : -5); return NULL; }
     m->file = f; m->bytes = bytes; m->next = p->drm_maps; p->drm_maps = m; f->maps++;
+    if (e || !m->address) { fail(e ? e : -5); return NULL; }
     return m;
 }
 static int unmap(struct xddx_drm_map **link)
@@ -238,7 +343,12 @@ static int unmap(struct xddx_drm_map **link)
     struct xddx_drm_map *m = *link;
     int e = ops()->unmap(p->sv->drm_ctx, m->lease);
     if (e) return fail(e);
-    *link = m->next; m->file->maps--; xfree(m); return 0;
+    struct xddx_drm_file *f = m->file;
+    *link = m->next; f->maps--; xfree(m);
+    /* A closed file's last mapping: its release (a refused one is retried
+     * by xddx_drm_fini; the munmap itself succeeded). */
+    if (f->closed && !f->maps) (void)release_file(f);
+    return 0;
 }
 void *xddx_mmap(void *address, size_t bytes, int protection, int flags, int fd, int64_t offset)
 {
@@ -334,6 +444,25 @@ int xddx_drm_fini(struct xddx *p)
     /* Release each identity directly, including BO views which plain
      * munmap must never select by their possibly shared address. */
     while (p->drm_maps) if (unmap(&p->drm_maps)) return -*xddx_errno_location();
-    while (p->drm_files) if (drmClose(p->drm_files->fd)) return -*xddx_errno_location();
+    while (p->drm_files) {
+        int e = release_file(p->drm_files);
+        if (e) return e < 0 ? e : -e;
+    }
+    /* fx-intelops round 5: libdrm's per-process table (drmHashTable) of
+     * this server: every device entry and its tag table, then the table. */
+    if (p->drm_hash_table) {
+        unsigned long key;
+        void *value;
+        while (drmHashFirst(p->drm_hash_table, &key, &value) == 1) {   /* 1: an entry */
+            drmHashEntry *entry = value;
+            if (entry->tagTable) drmHashDestroy(entry->tagTable);
+            drmHashDelete(p->drm_hash_table, key);
+            drmFree(entry);
+        }
+        drmHashDestroy(p->drm_hash_table);
+        p->drm_hash_table = NULL;
+    }
+    p->drm_server_info = NULL;
+    p->dri_module_loaded = false;
     return 0;
 }

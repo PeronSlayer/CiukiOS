@@ -222,6 +222,10 @@ class OpenChromeDdxTests(unittest.TestCase):
         # E1/E6 are the mode_helpers() selection; C5/R4 are the trailing-
         # whitespace passes on the xf86Crtc.c/rrtransform.c views (render()).
         applied = {row[0] for row in shared['PATCHES']} | {'U0', 'I1', 'E1', 'E6', 'C5', 'R4'}
+        # fx-intelops round 3: the fb/mi GC layer's rows (G1-G12), applied by
+        # ciuki/fbmi_generate.py and the server code its DEVIATIONS names.
+        fbmi = runpy.run_path(str(ROOT / 'third_party/xorg-server-headers/ciuki/fbmi_generate.py'))
+        applied |= {row[0] for row in fbmi['DEVIATIONS']}
         documented = set(re.findall(r'^\| ([A-Z][A-Z0-9]*[0-9]) \|',
                          (ROOT / 'third_party/xorg-server-headers/PATCHES.md').read_text(), re.M))
         self.assertEqual(applied, documented)

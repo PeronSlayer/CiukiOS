@@ -28,7 +28,10 @@ static bool record_differs(struct ciuki_backlight before)
 }
 
 static const char *name(uint32_t m)
-{ return m == CIUKI_BACKLIGHT_ACPI ? "acpi" : m == CIUKI_BACKLIGHT_THINKPAD ? "thinkpad-nvram" : "none"; }
+{
+    return m == CIUKI_BACKLIGHT_ACPI ? "acpi" : m == CIUKI_BACKLIGHT_THINKPAD ? "thinkpad-nvram" :
+           m == CIUKI_BACKLIGHT_NATIVE ? "native" : "none";
+}
 
 static uint32_t suggested(const struct backlight_levels *l, uint32_t value)
 {
@@ -57,14 +60,38 @@ static void log_method(const struct backlight_method *m)
          m->levels.reversed, m->levels.no_ac_battery, m->levels.unordered, m->levels.truncated);
 }
 
+/* fx-intelops round 3, lead decision (brightness precedence): the order of
+ * drivers/acpi/video_detect.c __acpi_video_get_backlight_type (v6.1.100
+ * 814-874) without a kernel parameter, DMI quirk, nvidia-wmi-ec or Apple gmux
+ * (none exists on these machines): ACPI video when the firmware has a
+ * brightness output, unless a native device exists and
+ * prefer_native_over_acpi_video (acpi_osi_is_win8; no ChromeOS EC here);
+ * then native; then the vendor method (thinkpad_acpi registers only for
+ * acpi_backlight_vendor, brightness_init). A registration replaces the
+ * registered method when video_detect.c would pick it over that one; the
+ * method it would not pick is refused. acpi/video.c fw_video_caps (bit 1:
+ * Windows 8 or later _OSI); weak for kernels and hosts without ACPI. */
+unsigned fw_video_caps(void) __attribute__((weak));
+static bool prefers(uint32_t candidate, uint32_t owner)
+{
+    bool win8 = fw_video_caps && (fw_video_caps() & 2u);
+    if (candidate == owner) return false;
+    if (owner == CIUKI_BACKLIGHT_THINKPAD) return true;                 /* vendor ranks last */
+    if (candidate == CIUKI_BACKLIGHT_THINKPAD) return false;
+    return candidate == CIUKI_BACKLIGHT_NATIVE ? win8 : !win8;          /* native vs video */
+}
+
 int backlight_register(const struct backlight_method *m)
 {
-    if (!m || (m->method != CIUKI_BACKLIGHT_ACPI && m->method != CIUKI_BACKLIGHT_THINKPAD) ||
+    if (!m || (m->method != CIUKI_BACKLIGHT_ACPI && m->method != CIUKI_BACKLIGHT_THINKPAD &&
+               m->method != CIUKI_BACKLIGHT_NATIVE) ||
         m->levels.count < 2 || m->levels.count > BACKLIGHT_MAX ||
         ((m->flags & CIUKI_BACKLIGHT_CAN_SET) && !m->request) ||
         (m->flags & ~(uint32_t)(CIUKI_BACKLIGHT_CAN_SET | CIUKI_BACKLIGHT_HOTKEYS))) return -EINVAL;
     uint32_t f = irq_save();
-    int e = registered ? -EBUSY : 0;
+    uint32_t replaced = registered ? method.method : CIUKI_BACKLIGHT_NONE;
+    bool replaces = registered && prefers(m->method, method.method);
+    int e = registered && !replaces ? -EBUSY : 0;
     if (!e) {
         method = *m; registered = true;
         record.method = m->method; record.flags = m->flags; record.levels = m->levels.count;
@@ -75,6 +102,7 @@ int backlight_register(const struct backlight_method *m)
     }
     irq_restore(f);
     if (e) { klog("[backlight] method=%s refused reason=busy owner=%s", name(m->method), name(method.method)); return e; }
+    if (replaces) klog("[backlight] method=%s replaces %s", name(m->method), name(replaced));
     published();
     log_method(m);
     return 0;
@@ -93,6 +121,31 @@ int backlight_enable_set(uint32_t which, int (*request)(void *, uint32_t), void 
     } else if (!e) e = -EALREADY;
     irq_restore(f);
     if (!e) { published(); log_method(&now); }
+    return e;
+}
+
+int backlight_hotkey(uint32_t event)
+{
+    if (event < BACKLIGHT_NOTIFY_CYCLE || event > BACKLIGHT_NOTIFY_OFF) return -EINVAL;
+    uint32_t f = irq_save();
+    struct backlight_method m = method;
+    bool ok = registered && m.hotkey;
+    uint32_t current = record.current;
+    irq_restore(f);
+    if (!ok) return -ENOENT;
+    /* acpi_video_get_next_level's step (cycle, increase, decrease, zero,
+     * off) over the method's ascending, distinct steps by index: a native
+     * device's scale runs past the 0..255 that function assumes for _BCL
+     * values. From the current step (the top when unknown). */
+    uint32_t top = m.levels.count - 1, now = current <= top ? current : top, index;
+    switch (event) {
+    case BACKLIGHT_NOTIFY_CYCLE: index = now < top ? now + 1 : 0; break;
+    case BACKLIGHT_NOTIFY_INC: index = now < top ? now + 1 : top; break;
+    case BACKLIGHT_NOTIFY_DEC: index = now ? now - 1 : 0; break;
+    default: index = 0; break;   /* ZERO, OFF */
+    }
+    int e = m.hotkey(m.ctx, index);
+    if (e) klog("[backlight] method=%s hotkey=%02x refused error=%d", name(m.method), event, e);
     return e;
 }
 

@@ -739,7 +739,7 @@ drmmode_output_get_modes(xf86OutputPtr output)
 	}
 
 	if (drmmode_output->edid_blob) {
-		mon = xf86InterpretEDID(output->scrn->scrnIndex,
+		mon = xddx_interpret_edid_blob(output->scrn->scrnIndex,
 					drmmode_output->edid_blob->data);
 		if (mon && drmmode_output->edid_blob->length > 128)
 			mon->flags |= MONITOR_EDID_COMPLETE_RAWDATA;

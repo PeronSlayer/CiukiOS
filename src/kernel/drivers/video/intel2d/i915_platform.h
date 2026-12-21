@@ -25,6 +25,7 @@ struct intel2d_i915_view {
      * pipe plane A scans out on (DSPACNTR bit 24); the plane itself is
      * scanout_valid's: enabled, linear, base 0 (DSPAADDR), pitch fb.pitch. */
     uint32_t stolen_bus, stolen_bytes, plane_pipe;
+    uint32_t irq;
 };
 /* -ENODEV unless an engine of this owner is active (or handed): gen2 and
  * (round 5) gen3. */
@@ -59,6 +60,9 @@ uint64_t intel2d_i915_now_us(void);
  * take-back (takes the presenter itself, as the boot activation). */
 int intel2d_i915_handover(struct intel_handover *);
 int intel2d_i915_takeback(void);
+/* fx-intelops round 2 addendum: the take-back inside the owner's stop
+ * (under the presenter, which it does not take): the engine stays stopped. */
+int intel2d_i915_release(void);
 void intel2d_i915_quarantine(const char *why);
 int intel2d_i915_display_lease(bool acquire);
 int intel2d_i915_firmware_ports(bool release);
@@ -67,10 +71,27 @@ void intel2d_i915_port_write(uint16_t, uint8_t);
 void intel2d_i915_revoke(void);
 int intel_i915_bind(struct vfs *, const struct pci_func *) __attribute__((weak));
 int intel_i915_shutdown(void) __attribute__((weak));
+/* fx-intelops round 2 addendum: the owner's stop (driver.c runtime_stop,
+ * under the presenter) while the port holds the engine for a render client
+ * without the KMS provider: 0 once the client is closed and the module
+ * unloaded (the engine back, stopped); -EBUSY while a request is at work
+ * (the mode change retries). */
+int intel_i915_owner_stop(void) __attribute__((weak));
+struct xddx_services;
+struct linuxdrm_file_mapper;
+/* Borrow the persistent provider for the unified DDX. NULL selects the real
+ * kernel lazy BO mapper; a supplied transport must implement the same
+ * fault/revocation contract. Calls using kernel aliases run through
+ * ddx_call's guarded display/DRM scope. Shutdown refuses retained files/VMAs. */
+int intel_i915_ddx_services(struct xddx_services *, const struct linuxdrm_file_mapper *);
+int intel_i915_ddx_call(int (*fn)(void *), void *);
 /* i915_platform.c: functional bring-up (ordinary desktop/first OPEN and
  * display_driver.qualify_3d). QUERY never starts a probe. */
 int intel_i915_probe(uint32_t generation) __attribute__((weak));
 void intel_i915_desktop_presented(uint32_t generation) __attribute__((weak));
+/* Round 11: the gen2/gen3 providers' unbind_ready (display_driver.h): 0, or
+ * -EBUSY while the probe worker runs or the X front's view is still mapped. */
+int intel_i915_unbind_ready(void) __attribute__((weak));
 /* Round 4: the bound module's counters (the probe record, host fixtures):
  * -ENODEV while no module is bound. */
 struct i915_port_stats;

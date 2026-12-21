@@ -5,20 +5,28 @@
  * overlay provides. Included at the end of ciuki_i915_overlay.h; the
  * one-line headers of this directory (linux/dmi.h, linux/backlight.h,
  * linux/async.h, acpi/video.h, acpi/button.h, ...) lead here. Semantics are
- * Linux v6.1.100's for the configuration CiukiOS builds (no ACPI, no DMI
- * table, no VGA switcheroo, no backlight class device, no fbcon); each
- * block cites the upstream source it answers for. The implementations are
- * display.c. */
+ * Linux v6.1.100's for the configuration CiukiOS builds (ACPI with the
+ * OpRegion since fx-intelops' final round, the layer's DMI decoder, no VGA
+ * switcheroo, no fbcon); each block cites the upstream source it answers
+ * for. The implementations are display.c. */
 #ifndef CIUKI_I915_DISPLAY_H
 #define CIUKI_I915_DISPLAY_H
 
 /* ---- configuration (drivers/gpu/drm/i915/Kconfig, v6.1.100) ----------------
- * CONFIG_ACPI, CONFIG_DEBUG_FS, CONFIG_VGA_SWITCHEROO, CONFIG_PWM, CONFIG_DMI,
+ * CONFIG_DEBUG_FS, CONFIG_VGA_SWITCHEROO, CONFIG_PWM, CONFIG_DMI,
  * CONFIG_VGA_ARB and CONFIG_DRM_I915_DEBUGFS stay off: the units' own
- * header stubs answer (display/intel_acpi.h, intel_opregion.h,
- * intel_display_debugfs.h). CONFIG_BACKLIGHT_CLASS_DEVICE is on: the class
- * device display/intel_backlight.c registers is the brightness seam
- * (display.c keeps the registered devices). */
+ * header stubs answer (intel_display_debugfs.h). CONFIG_BACKLIGHT_CLASS_DEVICE
+ * is on: the class device display/intel_backlight.c registers is the
+ * brightness seam (the shared layer's class since fx-intelops round 2,
+ * addendum 2: linuxdrm/backlight.c keeps and publishes the devices).
+ * fx-intelops final round: CONFIG_ACPI is on, and with it ACPI_VIDEO
+ * (Kconfig 22-29: DRM_I915 selects ACPI_VIDEO, BACKLIGHT_CLASS_DEVICE,
+ * INPUT and ACPI_BUTTON if ACPI): display/intel_acpi.h and
+ * intel_opregion.h declare the real units (build.py DISPLAY:
+ * display/intel_acpi.c, display/intel_opregion.c, i915-$(CONFIG_ACPI) of
+ * the Makefile 263-265); the ACPI vocabulary they name is below. */
+#define CONFIG_ACPI 1
+#define CONFIG_ACPI_VIDEO 1
 #define CONFIG_BACKLIGHT_CLASS_DEVICE 1
 /* Port plan P4b: upstream's fbdev emulation (display/intel_fbdev.c on
  * drivers/gpu/drm/drm_fb_helper.c) with the fbdev core's services from
@@ -30,29 +38,8 @@
 #define CONFIG_FB_DEFERRED_IO 1
 #define CONFIG_FB 1
 
-/* ---- linux/dmi.h without CONFIG_DMI (include/linux/dmi.h 137-164; the
- * table types of include/linux/mod_devicetable.h 541-588). No SMBIOS
- * strings reach the module yet, so no quirk table matches. ----------------- */
-enum dmi_field {
-    DMI_NONE, DMI_BIOS_VENDOR, DMI_BIOS_VERSION, DMI_BIOS_DATE, DMI_BIOS_RELEASE, DMI_EC_FIRMWARE_RELEASE,
-    DMI_SYS_VENDOR, DMI_PRODUCT_NAME, DMI_PRODUCT_VERSION, DMI_PRODUCT_SERIAL, DMI_PRODUCT_UUID, DMI_PRODUCT_SKU,
-    DMI_PRODUCT_FAMILY, DMI_BOARD_VENDOR, DMI_BOARD_NAME, DMI_BOARD_VERSION, DMI_BOARD_SERIAL, DMI_BOARD_ASSET_TAG,
-    DMI_CHASSIS_VENDOR, DMI_CHASSIS_TYPE, DMI_CHASSIS_VERSION, DMI_CHASSIS_SERIAL, DMI_CHASSIS_ASSET_TAG,
-    DMI_STRING_MAX, DMI_OEM_STRING,
-};
-struct dmi_strmatch { unsigned char slot:7; unsigned char exact_match:1; char substr[79]; };
-struct dmi_system_id {
-    int (*callback)(const struct dmi_system_id *);
-    const char *ident;
-    struct dmi_strmatch matches[4];
-    void *driver_data;
-};
-#define DMI_MATCH(a, b) { .slot = a, .substr = b }
-#define DMI_EXACT_MATCH(a, b) { .slot = a, .substr = b, .exact_match = 1 }
-static inline int dmi_check_system(const struct dmi_system_id *list) { (void)list; return 0; }
-static inline const char *dmi_get_system_info(int field) { (void)field; return NULL; }
-static inline const struct dmi_system_id *dmi_first_match(const struct dmi_system_id *list) { (void)list; return NULL; }
-static inline bool dmi_match(enum dmi_field f, const char *str) { (void)f; (void)str; return false; }
+/* The shared layer owns the complete Linux DMI decoder and matcher. */
+#include "dmi_records.h"
 
 /* ---- linux/pwm.h without CONFIG_PWM (include/linux/pwm.h 61-67, 102-106,
  * 209-238, 419-430, 475-480): pwm_get answers -ENODEV, so no panel takes the
@@ -80,73 +67,16 @@ static inline void pwm_put(struct pwm_device *pwm) { (void)pwm; }
 static inline bool pwm_is_enabled(const struct pwm_device *pwm) { return pwm->state.enabled; }
 static inline void pwm_apply_args(struct pwm_device *pwm) { (void)pwm; }
 
-/* ---- linux/backlight.h (v6.1.100 26-38, 61-85, 158-205, 216-313): the
- * class device of display/intel_backlight.c, kept by display.c (no sysfs,
- * no notifier chain). ------------------------------------------------------- */
-enum backlight_update_reason { BACKLIGHT_UPDATE_HOTKEY, BACKLIGHT_UPDATE_SYSFS };
-enum backlight_type { BACKLIGHT_RAW = 1, BACKLIGHT_PLATFORM, BACKLIGHT_FIRMWARE, BACKLIGHT_TYPE_MAX };
-enum backlight_scale { BACKLIGHT_SCALE_UNKNOWN = 0, BACKLIGHT_SCALE_LINEAR, BACKLIGHT_SCALE_NON_LINEAR };
-struct backlight_device;
-struct fb_info;
-#ifndef BL_CORE_SUSPENDRESUME
-#define BL_CORE_SUSPENDRESUME (1 << 0)
-#endif
-struct backlight_ops {
-    unsigned int options;
-    int (*update_status)(struct backlight_device *);
-    int (*get_brightness)(struct backlight_device *);
-    int (*check_fb)(struct backlight_device *bd, struct fb_info *info);
-};
-#define BL_CORE_SUSPENDED (1 << 0)
-#define BL_CORE_FBBLANK (1 << 1)
-struct backlight_properties {
-    int brightness;
-    int max_brightness;
-    int power;
-    int fb_blank;
-    enum backlight_type type;
-    unsigned int state;
-    enum backlight_scale scale;
-};
-struct backlight_device {
-    struct backlight_properties props;
-    struct mutex update_lock;
-    struct mutex ops_lock;
-    const struct backlight_ops *ops;
-    struct device dev;
-    struct list_head entry;
-    bool fb_bl_on[32];
-    int use_count;
-};
-struct backlight_device *ciuki_i915_backlight_register(const char *name, struct device *parent, void *devdata,
-                                                       const struct backlight_ops *ops,
-                                                       const struct backlight_properties *props);
-void ciuki_i915_backlight_unregister(struct backlight_device *bd);
-#define backlight_device_register(n, p, d, o, pr) ciuki_i915_backlight_register((n), (p), (d), (o), (pr))
-#define backlight_device_unregister(bd) ciuki_i915_backlight_unregister(bd)
-static inline struct backlight_device *backlight_device_get_by_name(const char *name) { (void)name; return NULL; }
-static inline void *bl_get_data(struct backlight_device *bl_dev) { return dev_get_drvdata(&bl_dev->dev); }
-static inline int backlight_update_status(struct backlight_device *bd)
-{
-    int ret = -ENOENT;
-    mutex_lock(&bd->update_lock);
-    if (bd->ops && bd->ops->update_status) ret = bd->ops->update_status(bd);
-    mutex_unlock(&bd->update_lock);
-    return ret;
-}
-static inline void backlight_force_update(struct backlight_device *bd, enum backlight_update_reason reason)
-{ (void)bd; (void)reason; }
-static inline int backlight_device_set_brightness(struct backlight_device *bd, unsigned long brightness)
-{
-    int rc = -ENXIO;
-    mutex_lock(&bd->ops_lock);
-    if (bd->ops) {
-        if (brightness > (unsigned long)bd->props.max_brightness) rc = -EINVAL;
-        else { bd->props.brightness = (int)brightness; rc = backlight_update_status(bd); }
-    }
-    mutex_unlock(&bd->ops_lock);
-    return rc;
-}
+/* ---- linux/backlight.h: the shared layer's backlight class (fx-intelops
+ * round 2, addendum 2; ciuki_linuxdrm_backlight.h: include/linux/backlight.h
+ * of v6.1.100 and drivers/video/backlight/backlight.c's functions, served
+ * by linuxdrm/backlight.c for every module). display/intel_backlight.c
+ * registers its class device there unchanged; the layer publishes it to
+ * the kernel's backlight service. Included here, before <linux/fb.h>: the
+ * header's FB_BLANK helpers (backlight_enable and the like), which no i915
+ * unit calls, stay undefined; include/linux/backlight.h's own <linux/fb.h>
+ * is this directory's linux/backlight.h. ------------------------------------- */
+#include <ciuki_linuxdrm_backlight.h>
 
 /* ---- wait-queue entries of a sleeping task (kernel/sched/wait.c 248-306,
  * 404-415; include/linux/wait.h 1178-1188): prepare_to_wait queues the
@@ -238,12 +168,68 @@ void __iomem *ciuki_i915_map_rom(struct pci_dev *pdev, size_t *size);
  * not compiled; display/intel_display_types.h only names the type. --------- */
 struct cec_notifier;
 
-/* ---- acpi/video.h without CONFIG_ACPI_VIDEO (include/acpi/video.h 78-104):
- * the native backlight is the one to register. ------------------------------ */
-static inline int acpi_video_register(void) { return -ENODEV; }
+/* ---- the ACPI vocabulary of display/intel_opregion.c and intel_acpi.c ------
+ * fx-intelops round 2 (directive item 5): the layer's Linux ACPI device
+ * interface (ciuki_linuxdrm_acpi.h: ACPICA's types and objects, the
+ * enumerated devices, acpi_evaluate_dsm/acpi_check_dsm/acpi_get_name of
+ * drivers/acpi/utils.c and ACPICA, acpi_find_child_device of
+ * drivers/acpi/glue.c, served by linuxdrm/acpi.c over the kernel's ACPI
+ * device nodes; AML runs in the kernel's ACPI worker). A PCI device's
+ * ACPI companion is drivers/pci/pci-acpi.c acpi_pci_find_companion's,
+ * found by its bus and devfn (the GPU's struct device is the layer's
+ * struct pci_dev's), so ACPI_HANDLE and ACPI_COMPANION answer as Linux's
+ * (include/linux/acpi.h 47-52, 776-781): intel_dsm_pci_probe and
+ * intel_dsm_get_bios_data_funcs_supported evaluate the IGD's _DSM,
+ * intel_dsm_detect names it, intel_acpi_assign_connector_fwnodes walks
+ * its child devices (device_get_next_child_node: drivers/base/property.c
+ * over acpi_get_next_subnode). */
+#include <ciuki_linuxdrm_acpi.h>
+static inline struct acpi_device *ciuki_i915_acpi_companion(const struct device *dev)
+{
+    const struct pci_dev *pdev = dev ? to_pci_dev((struct device *)dev) : NULL;
+    return pdev && pdev->bus ? ldrm_acpi_pci_companion(pdev->bus->number, pdev->devfn) : NULL;
+}
+#define ACPI_COMPANION(dev) ciuki_i915_acpi_companion(dev)
+#define ACPI_HANDLE(dev) acpi_device_handle(ACPI_COMPANION(dev))
+static inline struct fwnode_handle *device_get_next_child_node(const struct device *dev, struct fwnode_handle *child)
+{ return ldrm_acpi_next_child_node(ACPI_COMPANION(dev), child); }
+/* include/linux/pci.h 136-143: the PCI power states upstream's
+ * intel_opregion.c maps (power_state_map). */
+#define PCI_D1 1
+#define PCI_D2 2
+#define PCI_D3cold 4
+/* ---- acpi/video.h with CONFIG_ACPI_VIDEO (include/acpi/video.h 21-82). The
+ * acpi_video module is the kernel's (src/kernel/acpi/video.c, the ACPI
+ * worker): it registers its video bus and backlight method itself when the
+ * OS owns ACPI, whether or not this module is loaded, rather than waiting
+ * for i915 as Linux's acpi_video_init does with an Intel OpRegion
+ * (drivers/acpi/acpi_video.c acpi_video_init: intel_opregion_present).
+ * So acpi_video_register finds it registered (upstream's register_count
+ * path: 0), acpi_video_unregister leaves the kernel's in place and
+ * acpi_video_register_backlight has no class device to add (the kernel's
+ * method is core/backlight.c's). The backlight type is upstream's
+ * __acpi_video_get_backlight_type (drivers/acpi/video_detect.c, compiled
+ * whole into the layer: fx-intelops round 2). The kernel's ACPI video
+ * sends no brightness key events (it steps the level itself):
+ * acpi_video_handles_brightness_key_presses is false. */
+#define ACPI_VIDEO_CLASS "video"
+enum acpi_backlight_type {
+    acpi_backlight_undef = -1,
+    acpi_backlight_none = 0,
+    acpi_backlight_video,
+    acpi_backlight_vendor,
+    acpi_backlight_native,
+    acpi_backlight_nvidia_wmi_ec,
+    acpi_backlight_apple_gmux,
+};
+static inline int acpi_video_register(void) { return 0; }
 static inline void acpi_video_unregister(void) { }
 static inline void acpi_video_register_backlight(void) { }
-static inline bool acpi_video_backlight_use_native(void) { return true; }
+enum acpi_backlight_type __acpi_video_get_backlight_type(bool native, bool *auto_detect);
+static inline enum acpi_backlight_type acpi_video_get_backlight_type(void)
+{ return __acpi_video_get_backlight_type(false, NULL); }
+static inline bool acpi_video_backlight_use_native(void)
+{ return __acpi_video_get_backlight_type(true, NULL) == acpi_backlight_native; }
 static inline bool acpi_video_handles_brightness_key_presses(void) { return false; }
 
 /* ---- debugfs attributes (CONFIG_DEBUG_FS off: the files are never created,

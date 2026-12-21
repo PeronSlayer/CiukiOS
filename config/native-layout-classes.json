@@ -24908,9 +24908,25 @@
          ["ed4a061cf6e37027969a190a4411abc2c2a99b5929f5ac0cc73e62adb951438c", [11]]
        ]}
     ],
+    "src/kernel/drivers/video/xddx/dri.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["f7e231430473238e9487b64d885145b8facb5f699d30a3b4034466188f91f3b9", [23]]
+       ]}
+    ],
     "sdk/gallium/build.py": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
+         ["7d91bd8d51ffbb3489560c69de170c15f040685a9d11b6cba6898f1433abf866", [753]],
+         ["9bd2e185a920932613542818a80f86ba8f41c07c397203636003bd9ace654bd1", [756]],
+         ["d1b453a4bfcbfae429153e363d53a96d611584ead3732bc26ed7c99fc5fc7633", [761]],
+         ["29fcff0e37811243beec6bb4da694ec867a3e183f334726723a3eecfa19da0ee", [763]],
+         ["b25d8203e5df8e7bc571f08bcf6d8fa7d389952955bba8b9870a5e81dcadbb4a", [764]],
+         ["85f7018628496375eeeecb2f645f674247d8e762eeacb51a244db697de1ab685", [770]],
+         ["043675e7470a7865bea6b9ed4631d675a873d478f54fec257d593430b7057c02", [775]],
+         ["393cf5ecdb8e1f859aba50e2263463a838305da0f77f160a4766fe6e483dffea", [786]],
+         ["413383bffa0b41964bcd7151a256feebbbcb86d0a4d249c681145dae9f9afa56", [792]],
+         ["7fb649ef632fdb34718e9f8060e467f73b509fec3aa20d5563c7f60d8ac09b40", [941]],
          ["e79d4da29e494702f127a17541fd47cbf1657893d18f7c7dbf4cb8009d0f264e", [827]],
          ["3aa5a7d0422bb3ca47f9cd13d2b67360250e12adf405cd79fbbb3d53fb1186a9", [789]],
          ["a9f59b1a47b104aee7f3cf8861c3519a64efd09d9937f3e9d4539a530dafdbdd", [788]],
@@ -24919,7 +24935,6 @@
          ["6867f81a020cc9dd4e21fdbeff956d154774e55c8eadfe257f001e5b21afa95a", [583]],
          ["60e2e086acf5c887fe64ce0e3fdb48d8dcd1b00db7cd5d85f5747b070b535a88", [498]],
          ["a93bddf7c7ff1f8219ff6fd67809197ba6676c5b5cbb6f28e4fc091a4e5970b8", [840]],
-         ["8e334ea207ff119ec5f19af321388018f0017f0cc201fadc00aed82b11a65b11", [839]],
          ["b930b9ee9cb17e3e1f877ad13f5c51b780603e96b7342eb7151380612cdf38d9", [830]],
          ["af30e7a07889374e291d2ef1d572f55d8a862d9180ee59cb8c778f8f1f0cfd34", [829]],
          ["b227778437844d38ca958d2865e0011a8c18755cd9ac4105069e1585eaf5c42c", [822]],
@@ -25645,8 +25660,9 @@
     "sdk/mesa/drivers/i810/i810_wire.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
-         ["3790a96efc64889dd34f061649ee829a78ec70d23d9ef89a34ec84e70154aeb7", [8]],
-         ["b294cb599c4e5a4da07868f7a71984cec1e249fa06b7bb64ef17f0db67cede34", [5]]
+         ["b294cb599c4e5a4da07868f7a71984cec1e249fa06b7bb64ef17f0db67cede34", [6]],
+         ["6edac928d29a25f7c3338c52a39f110a90f70429b00847009f52b7c40e434c85", [8]],
+         ["3790a96efc64889dd34f061649ee829a78ec70d23d9ef89a34ec84e70154aeb7", [11]]
        ]}
     ],
     "sdk/mesa/drivers/i915/i915.c": [
@@ -27778,6 +27794,10 @@
        ]}
     ],
     "sdk/win32/gdi32/pixelformat.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-intelops round 7: physical desktop capability extent in a comment; no filesystem location or relocation authority.", "hits": [
+         ["ec62c1ce0a9bdc9710fb498c599982196ff265a08ff71134332edbc53b5ace50", [126]]
+       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["6c7eaed27172ad8f1ab53518813e9ec2a06b54106acb618c1a3d31776d6bfda9", [235]]
@@ -32519,17 +32539,60 @@
     "src/kernel/drivers/video/i810/mesa_drm.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
-         ["0d3f6fe95a52d79626678eb71403bd1b1526bce0658efa9f96bcd583a3d0b772", [144]],
-         ["309d7f47b9227c3f91646597d34f37f7be030b0f461c98202767a033dfa3a642", [174]],
-         ["587c1e0c473210937a23a4dcde78604f8570072aa69e9d7ee883450784ae3710", [185]],
-         ["adf46171bb67e41c760d0230880975350bbb1f7e6dc6e0a49cbe39d3b4040a65", [176]],
-         ["b8386584c7576b500287f87fd101177b84ac9eb8e21a7fc863f07f627ac784a0", [151]],
-         ["c88f9131adc86d71b1c4dc88e46c6b9ed33be5824ddb17c16373c58c4b47cbe1", [171]]
-       ]},
+         ["0d3f6fe95a52d79626678eb71403bd1b1526bce0658efa9f96bcd583a3d0b772", [145]],
+         ["5ac95a0b5b8f9054ac55f8dac8317a660e1948f080831b357b4f8b93e4c719aa", [146]],
+         ["b8386584c7576b500287f87fd101177b84ac9eb8e21a7fc863f07f627ac784a0", [153]],
+         ["c88f9131adc86d71b1c4dc88e46c6b9ed33be5824ddb17c16373c58c4b47cbe1", [173]],
+         ["309d7f47b9227c3f91646597d34f37f7be030b0f461c98202767a033dfa3a642", [176]],
+         ["adf46171bb67e41c760d0230880975350bbb1f7e6dc6e0a49cbe39d3b4040a65", [178]],
+         ["587c1e0c473210937a23a4dcde78604f8570072aa69e9d7ee883450784ae3710", [187]],
+         ["f813428f7ce6f662b4061814063e4118e9c8ba6fe05fc3735c8cd8e3a0db23e8", [193]],
+         ["59667f757b09001392d39c18ea1b435c69cd2b009f4b26a546d05c15f68601b3", [194]],
+         ["cd09fa459935d596b648dc405409d430d56c3b6bca6df78a4ed65ab53e4dab79", [213]]
+       ]}
+    ],
+    "src/kernel/drivers/video/i810/mesa_module.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["f813428f7ce6f662b4061814063e4118e9c8ba6fe05fc3735c8cd8e3a0db23e8", [191]],
-         ["426751910ded9528c63359981b27314768d9a68e543a74008f8e4ee419b99309", [192]]
+         ["fabe1f21761ce9df3481ea851b94d7100b06ab57b11a1486d1a9a9f0b16a5085", [148]],
+         ["09eaa220f2fa484b6547f1593d22069979e6c648dedcf46515fcfa419a8fbbd7", [172]],
+         ["1134a7f495902af8a9e10db679884a622ea8f2232b63c7b5dad4f75c4cb035fc", [176]],
+         ["ca4bbbe2374caea089e8e828ab3bb1ba0bb312994e5cd80652653dc3bb202c1d", [190]],
+         ["351d3929d7bd053d825f6b292dc24c037ae447eae735cffaf8be9851a30a68b3", [194]],
+         ["fe4d9e451f34268fa5608f27ccf5384960caab506ae20b034681c1dfeeaa79f4", [195]],
+         ["095259eae9206b8ae14b5bdcd5d4d5360d2ce40dd2e97b85da3d8448a2d96275", [222]],
+         ["82c48298b27b67bfd088690787ba579a4619cc4f698363aa7035c96008c54dc1", [223]],
+         ["46e5f974d1f72462e17b4d2d97d476005a0aa9f7177b4468ffd34da31a51bd55", [237]],
+         ["1ddb2819f2e4c8fa1cfa3808bc724cf8083f9827a53027ef0bdd17f4d51fc086", [241]],
+         ["d101c84924eab59095d53ace894c2c78f7214f8e4fb2c194ab2b56320f17d4be", [243]],
+         ["ad2dfb84538906163be98f38ead3d491f0667c5c03c16d875cb7b42455f33897", [247]]
+       ]}
+    ],
+    "src/kernel/drivers/video/i810/mesa_module.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["ea997c3a1e076dc32a4bb3e44d898bc87ce9a0cacef3ea37733768ffee42f327", [23]],
+         ["eb62efbdabff7a6b0a4a7236f0f02183ef4e24cdd698ed8bc67cb480b78eb7b5", [25]]
+       ]}
+    ],
+    "src/kernel/drivers/video/intel2d/i915/i915_port.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["46aee7b2ddc6d831094592355f1bbd3c480186bd26897beebd3b45e3e62d11e2", [439]]
+       ]}
+    ],
+    "src/kernel/drivers/video/intel2d/i915_kms.inc": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["0b3283f446beb15927e0af6526e9f99caa85f684f2bb22691a68c781bcfaecf4", [436]]
+       ]}
+    ],
+    "src/kernel/drivers/video/intel2d/i915_uxa.inc": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["c1f8c217ab13d5d183215827280198e5c1c8590d3863e0f0a211f3779c15431a", [5]],
+         ["933abc5051f814989656c666d0d6b1a7fe558fdce45df491acefdce663341e5d", [19]],
+         ["9bc0e4d4b6f1aa2ef1fa098264ac3711e0bfe3636ee9bf56881805546570a009", [153]]
        ]}
     ],
     "src/kernel/drivers/video/intel2d/driver.c": [
@@ -32578,7 +32641,7 @@
          ["45c734a294dec2066f671f57b5cdb0de2b366ae3fe5a7ab1b7ff1fec959230d0", [492]],
          ["cb61b40476ec7ff2a6768cd0f0fdaf7d032e257a883f1247ea3ab04d73d2f1e3", [494]],
          ["238e8fd48886dea55dc11fd7f1969de6bdc619ce6fcba519c1f08cbc53ccdb3f", [496]],
-         ["58fe9ee1a2ce5b5abf62a7ba4082edbfd795762ff538b7dd4cbf51fb4353070e", [1118, 1131]]
+         ["f557759861ddb2d957dfced36f7b2090e666b2bece124d9ce6a25ba4db3aa8cd", [1126, 1140]]
        ]}
     ],
     "src/kernel/drivers/video/intel2d/i915_platform.c": [
@@ -32591,13 +32654,21 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
-         ["858c72589a8e36a7ba4c6837d9678dc49fbd9a65783c46e0ab630ab6f4af435d", [441]]
+         ["858c72589a8e36a7ba4c6837d9678dc49fbd9a65783c46e0ab630ab6f4af435d", [441]],
+         ["4fe19725be7035b8b8c6f2d3860d98a1ca1c598eebb0a6327304838eca0104d6", [813]]
        ]}
     ],
     "src/kernel/drivers/video/intel2d/i915_platform.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["73a63c65d379ef9bfb0615a2955e874c70199dcb04da8ed137918f8f86e00cf5", [70]]
+       ]}
+    ],
+    "src/kernel/drivers/video/linuxdrm/acpi.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-intelops round 2: comments naming Linux's acpi_backlight= kernel command line parameter (drivers/acpi/video_detect.c, utils.c), which CiukiOS does not have; no path, folder lookup or namespace operation.", "hits": [
+         ["00dffa3b46f259b54d159c0fd610ae7c539761d88a09385aed8d7550663f9ab8", [22]],
+         ["6b86619ede1f205bad8d8ef067fdc9ed5903d1435b8f9b4b0aacac1ac9771938", [575]]
        ]}
     ],
     "src/kernel/drivers/video/linuxdrm/adapter.c": [
@@ -42187,6 +42258,10 @@
       {"action": "reference", "folders": ["DRIVERS"],
        "reason": "Reviewed DRM ioctl command identifiers, command streams and desktop activation vocabulary; no installed-path operation.", "hits": [
          ["9f11bea6a582f2917a06363639d59d7f3f7e9b5dec17f8f0d30d7d063b863cca", [9]]
+       ]},
+      {"action": "reference", "folders": ["DRIVERS"],
+       "reason": "Reviewed native DRM ioctl command identifiers and argument transport; no installed-path operation.", "hits": [
+         ["abbc0b7a449cb609fba2369405365d51c2f232886c348f1582ede6d424c8ac68", [24]]
        ]}
     ],
     "src/kernel/drivers/video/xddx/drm.c": [
@@ -42195,12 +42270,16 @@
          ["bcddd474dbf584e3cbb237d9cece207d773710bfbc5855f027f0d961c7eb0cf9", [75]],
          ["5a769f574a512c2479d2d2fc297bd34675f9ea9665d0e5f5c30f5e292be0abdb", [79]],
          ["bfe317cfdfb39c47056201f05dfe46812a072803652606c6349b549b60aba30b", [80]],
-         ["b0ccd6b4d5be2af685f49e3b4059378d3396d045131a1e37322b1fc1a2f0d7c1", [86]],
          ["26d6a3edd9b752bab8c7d5d57ea99b43e45f62ee3fcd8020f1fcee0f31e04ebc", [97]],
          ["cce7a9e8df089be3df0a6ca59f5073177354daefec2c9d31b53149438b4c1fad", [103]],
          ["db719691066e455628e5c674e2b4d2f3eb3812a2b2d201c1e0704bf071ef9f2f", [105]],
          ["b4d08997e5b6dfc8361ae13755be8fbf87b299ef983fbadf01dfef9f436beda6", [107]],
          ["8431917099fae1198f64c63f9e6826486e41977d3f8565e41a63143a7136d8e3", [109]]
+       ]},
+      {"action": "reference", "folders": ["DRIVERS"],
+       "reason": "Reviewed native DRM ioctl command identifiers and argument transport; no installed-path operation.", "hits": [
+         ["42a6cefdec89de26948b2c347641c49d2daf1f6950167d7768a6c6b5548c6247", [100]],
+         ["783aed22792b9237207adaeca1d6a5c94d5909ecd774fe7dd71dac206a9f08b9", [101]]
        ]}
     ],
     "src/kernel/drivers/video/unichrome/via_drm/uc_via_drm.h": [
@@ -43364,6 +43443,12 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
          ["5fd29e79cd28c4ad119860f0639084060f4a0fda85cb8b32d8bbc6225772fcd4", [36]]
+       ]}
+    ],
+    "src/kernel/drivers/video/i810/mesa_state.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-intelops round 9: header comment naming copied i810 state (command) admission checks shared by the DRM and module paths; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["83404de666840d2d8821f61b25a77d34755546e510884dbf053853add79ade7f", [1]]
        ]}
     ],
     "src/kernel/drivers/video/mach64/mesa_owner.c": [
@@ -44824,6 +44909,48 @@
          ["df21b2111b644e58a445ebc46ea42fb63b1bb7aff3d36f3c54da72df99262377", [399]],
          ["aa64eadf01b0962dbf7c0ad9b085756b5ad20e814fab42b0a12f53da01dfc2f1", [202]],
          ["13377a582dba4c7ceab8debf0e928fc028439d639e68d8ea0a4766d9ecfde993", [195]]
+       ]}
+    ],
+    "src/kernel/drivers/video/intelddx/driver.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-intelops round 7: PCI command-register validation and the DDX firmware desktop depth policy; round 10: the handback worker's firmware-desktop comment and record (round 11: rate-limited, the restore record carries the refusal count); lexical command/desktop vocabulary, no installed path operation.", "hits": [
+         ["44ed3a96d7ba75fa5509ecf1e8a36e688706b7e99ac2a46d8752e74bb8f24b05", [38]],
+         ["e0b6ff3781dec440be0d87696c2140d5cc346d0df981a53b0b5d866cf76bab02", [102]],
+         ["7a9b078b09b188e5f2c01dde90b060dd814e7ef7a04a17dbcbaa1d8368424478", [149]],
+         ["6e216509d004077ec055481624de311f033809af35fa895be9e604aa8eb5d7fd", [181]]
+       ]}
+    ],
+    "src/kernel/drivers/video/intelddx/owner.c": [
+      {"action": "reference", "folders": ["DRIVERS"],
+       "reason": "Reviewed PCI command-register bits and the shared desktop RGB332 palette comment; fx-intelops round 10: the handback preflight comment (a held change freezes the desktop; reworded in round 11); no installed-path operation.", "hits": [
+         ["40a8b4f34ab982a31805ffb6ac1db84c72790c92cc3f131d18b50a5970f2e595", [62]],
+         ["6004840c0035f95e8b71e9222146b21e9f7cf19722f7c8cf8ca43aa5c5c5cafa", [398]],
+         ["7f23f5d70182b1ca9be46e82acc0290ad0c2d088e68c26631c7e662ada9d5fe4", [599]]
+       ]}
+    ],
+    "src/kernel/drivers/video/linuxdrm/native_ddx.c": [
+      {"action": "reference", "folders": ["DRIVERS"],
+       "reason": "Reviewed native DRM ioctl command identifiers and argument transport; no installed-path operation.", "hits": [
+         ["88c8a486f1775c62beec46def8744ea733b3541e1b9f85e518a536ac2cc9deba", [193]],
+         ["d1b012f153e8f3f08ac4de40b7cd3d84462a90861f18542d45ce7b9adea304d5", [199]],
+         ["4ad8efff9f27038ea7726e517cd3881b74b62b46c2b0ebba966156490d84f488", [207]],
+         ["8c5bb1dff4855e3664c0ea08aeae50bc8aa3d97deac96854eca678f7370e4f9f", [212]],
+         ["2e954c772dab1276a1cbe08dbb0a8d1c95fcf923b10cd580b9e43b41b42e283b", [217]],
+         ["5393bcb6704bea6b4565ea4a71ea2d9eb3bc731f961098f7285d2794a096fd28", [221]]
+       ]}
+    ],
+    "src/kernel/drivers/video/xddx/include/xddx_services.h": [
+      {"action": "reference", "folders": ["DRIVERS"],
+       "reason": "Reviewed upstream command-decoder/AUB stream capability comment; no installed-path operation.", "hits": [
+         ["0ec886e55d0d3e9c01751be421faa9477af8324cd319112a75c120caf0471f6d", [46]]
+       ]}
+    ],
+    "src/kernel/drivers/video/xddx/libdrm_runtime.c": [
+      {"action": "reference", "folders": ["DRIVERS"],
+       "reason": "Reviewed native DRM ioctl command identifiers and argument transport; no installed-path operation.", "hits": [
+         ["30180d9317ac51d691802d53c9a10e14bd9982fbc94154f1720fd82f58c55e5e", [64]],
+         ["badb3c1528e65ef6defdf7cc8cd768bc42ef80d92f168602b284077d5541e6b3", [66]],
+         ["750cfb224369599ffe6265e7ed50e4eb5a4532fc3df1deccd469db2aa5ca947c", [67]]
        ]}
     ]
   }
