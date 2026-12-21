@@ -432,6 +432,13 @@ class OpenChromeDdxTests(unittest.TestCase):
                       '-Werror=return-mismatch'], RECIPE['includes'](False))):
                 for source in files:
                     obj = Path(tmp) / f'{len(objects)}.o'
+                    if dri and source in (DDX/'ciuki/via_xvmc_client_normal.c',DDX/'ciuki/via_xvmc_client_pro.c'):
+                        # The complete private unit plus host-only failure
+                        # injection/ownership assertions (review r2 #2).
+                        wrapper=Path(tmp)/(source.stem+'-release.c')
+                        wrapper.write_text('#include "'+str(source)+'"\n#include "'+
+                            str(ROOT/'tests/host/openchrome_xvmc_release_test.h')+'"\n')
+                        source=wrapper
                     run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
                          '-Wno-everything', '-Werror=implicit-function-declaration', *SANITIZE,
                          *flags, *includes, '-c', source, '-o', obj])

@@ -43,6 +43,7 @@ struct chrome_xvmc_connection {
     int fd;                   /* the connection's own DRM file (drmOpen) */
     drm_handle_t sarea_handle; /* DRIOpenConnection's hSAREA */
     XID dri_id;               /* the XF86DRI context resource */
+    struct chrome_dri_release *dri_release; /* reserved before the DRI context */
     int error;
     bool retiring;
     bool retirement_proven,dri_context,failed_call;
@@ -179,11 +180,12 @@ static int XUnlockDisplay(CX_Display *d) { return XLockDisplay(d); }
 static int XSync(CX_Display *d,int discard) { (void)discard;return XLockDisplay(d); }
 static int XMatchVisualInfo(CX_Display *d,int screen,int depth,int type,CX_VisualInfo *v)
 { ScrnInfoPtr s=d->transport.scrn;if(!CX_ready() || screen!=s->scrnIndex || depth!=s->depth || type!=TrueColor)return 0;v->visual=&xddx_current->current->visual;return 1; }
-/* The X.Org 1.7.7 XF86DRI server side of this in-kernel client: every
- * request reaches the compiled hw/xfree86/dri/dri.c function that its
+/* The X.Org 1.7.7 XF86DRI server side of this in-kernel client: context
+ * and connection requests reach the compiled dri.c function that their
  * xf86dri.c ProcXF86DRI* handler calls, with that handler's arguments. The
  * xf86dri.c handlers themselves (dispatch, byte swapping) are not imported;
- * PATCHES item 46 lists every request. The client is local (LocalClient). */
+ * PATCHES item 46a lists every request, including the local drawable
+ * adapters. The client is local (LocalClient). */
 static Bool uniDRIQueryDirectRenderingCapable(CX_Display *d,int screen,int *capable)
 {
     Bool value=FALSE;*capable=0;
@@ -219,8 +221,11 @@ static Bool uniDRICreateContext(CX_Display *d,int screen,XID id,drm_context_t *c
     /* ProcXF86DRICreateContext passes a NULL visual. DRIExtensionInit runs
      * once per generation first, as XFree86DRIExtensionInit does. */
     if(!CX_ready() || d->dri_context || !id || screen!=d->transport.scrn->scrnIndex ||
-       !xddx_dri1_extension_init() ||
-       !DRICreateContext(d->transport.scrn->pScreen,NULL,id,context))return FALSE;
+       !xddx_dri1_extension_init())return FALSE;
+    struct chrome_dri_release *r=d->transport.reserve_dri(d->transport.ctx,id);
+    if(!r)return FALSE;
+    if(!DRICreateContext(d->transport.scrn->pScreen,NULL,id,context)){xfree(r);return FALSE;}
+    d->dri_release=r;
     d->dri_context=true;d->dri_id=id;return TRUE;
 }
 static Bool uniDRIDestroyContext(CX_Display *d,int screen,XID id)
@@ -231,7 +236,10 @@ static Bool uniDRIDestroyContext(CX_Display *d,int screen,XID id)
      * where the database refuses frees: this asynchronous request is then
      * completed by the owner once the request that ran the guard returns. */
     if(!DRIDestroyContext(d->transport.scrn->pScreen,id))return FALSE;
-    if(xddx_dri1_context_listed(id) && !d->transport.release_dri(d->transport.ctx,id))return FALSE;
+    if(xddx_dri1_context_listed(id)) {
+        if(!d->transport.release_dri(d->transport.ctx,d->dri_release))return FALSE;
+    } else xfree(d->dri_release);
+    d->dri_release=NULL;
     d->dri_context=false;d->dri_id=0;return TRUE;
 }
 static XID CX_alloc_id(CX_Display *d)
@@ -364,7 +372,8 @@ static char *CX_strdup(const char *s)
 int CX_CREATE(const struct chrome_xvmc_client_transport *t,XID id,XID port,int format,
     unsigned width,unsigned height,unsigned flags,struct chrome_xvmc_connection **out)
 {
-    if(!t || !t->scrn || !t->client || !t->protocol || !t->ready || !out || CX_current)return -22;
+    if(!t || !t->scrn || !t->client || !t->protocol || !t->ready || !t->alloc_id ||
+       !t->reserve_dri || !t->release_dri || !out || CX_current)return -22;
     CX_Display *d=xcalloc(1,sizeof(*d));if(!d)return -12;
     d->transport=*t;d->context.context_id=id;CX_current=d;
     d->call_start=xddx_current->sv->now_us(xddx_current->sv->ctx);CX_wait_begin();
@@ -401,7 +410,7 @@ int CX_DESTROY(struct chrome_xvmc_connection *d)
     /* Retirement authority is scoped to this call. A retained endpoint
      * never becomes ready again for ordinary operations. */
     d->retiring=false;d->retirement_proven=false;
-    if(e || d->bos || d->maps || d->fd_refs || d->connection_refs || d->dri_context){viaNativeVideoFail(VIAPTR(d->transport.scrn),"openchrome_xvmc_client_retained");return -13;}
+    if(e || d->bos || d->maps || d->fd_refs || d->connection_refs || d->dri_context || d->dri_release){viaNativeVideoFail(VIAPTR(d->transport.scrn),"openchrome_xvmc_client_retained");return -13;}
     xfree(d);return 0;
 }
 struct chrome_xvmc_connection **CX_LINK(struct chrome_xvmc_connection *d)

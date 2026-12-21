@@ -94,6 +94,29 @@ def generate(tree):
         '\tpthread_mutex_destroy(&pViaXvMC->ctxMutex); pViaXvMC->resources=context_drmContext;')
     frontend=frontend.replace('drmHashDestroy(pViaXvMC->drawHash);',
         'drmHashDestroy(pViaXvMC->drawHash); pViaXvMC->drawHash=NULL; pViaXvMC->resources=context_lowLevel;')
+    # Native DRI destruction/file close may refuse. Remember every completed
+    # original stage, including the single numContexts decrement, so a retry
+    # never repeats a release or loses the still-owned connection (r2 #2).
+    start=frontend.index('    case context_drmContext:')
+    end=frontend.index('    case context_context:',start)
+    release=frontend[start:end]
+    steps=(
+        ('\tXUnlockDisplay(display);\n    case context_sAreaMap:',
+         '\tXUnlockDisplay(display);\n'
+         '        if (CX_current->dri_context) return BadAccess;\n'
+         '        pViaXvMC->resources=context_sAreaMap;\n    case context_sAreaMap:'),
+        ('    case context_fbMap:', '        pViaXvMC->resources=context_fbMap;\n    case context_fbMap:'),
+        ('    case context_mmioMap:', '        pViaXvMC->resources=context_mmioMap;\n    case context_mmioMap:'),
+        ('    case context_fd:', '        pViaXvMC->resources=context_fd;\n    case context_fd:'),
+        ('\tpViaXvMC->fd = -1;',
+         '        if (CX_current->fd_refs) return BadAccess;\n'
+         '\tpViaXvMC->fd = -1;\n        pViaXvMC->resources=context_driConnection;'),
+    )
+    for old,new in steps:
+        assert release.count(old)==1,old
+        release=release.replace(old,new)
+    release+='        if (CX_current->connection_refs) return BadAccess;\n        pViaXvMC->resources=context_context;\n'
+    frontend=frontend[:start]+release+frontend[end:]
     for pro, filename, prefix in ((False,'viaLowLevel.c','CXN_'),(True,'viaLowLevelPro.c','CXP_')):
         low=strip(read(filename))
         low=low.replace('exit(-1);','CX_fail(); return;')

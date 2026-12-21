@@ -87,7 +87,12 @@ static int fake_write(void *ctx,const struct fb_rect *r,const struct fb_rect *c,
     if (refuse) return refuse;
     swdib_write(&device,r,c,rows,stride); return 0;
 }
-static int fake_stop(void *ctx) { (void)ctx; CHECK(locks==1); stops++; hides++; return stop_fail ? -EIO : 0; }
+static int fake_stop(void *ctx)
+{
+    (void)ctx; CHECK(locks==1);
+    if(batch_recovery_active) CHECK(!mode_stop && mode_stop_task==g_current && fbdev_stop_task()==(g_current!=NULL));
+    stops++; hides++; return stop_fail ? -EIO : 0;
+}
 static uint32_t fake_rows(void *ctx,uint32_t *first) { (void)ctx; *first=32; return quarantined ? 0 : 48; }
 static void fake_pause(void *ctx,int (*pause)(void *),void *arg) { (void)ctx; pause_fn=pause; pause_ctx=arg; }
 /* fx-animfluid round 4: the driver's write-combined alias of off-screen rows

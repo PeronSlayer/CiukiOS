@@ -171,6 +171,7 @@ void task_set_base(struct task *t, enum task_prio prio, unsigned level)
 static int raise_stop_op(void *ctx)
 {
     (void)ctx; raise_stops++;
+    CHECK(fbdev_stop_task());
     raise_seen_level = g_current->configured_priority; raise_seen_prio = g_current->prio;
     return raise_stop_result;
 }
@@ -205,7 +206,13 @@ static void stop_raise_tests(void)
     /* 5. The restart's terminal stop (fbdev_power_stop) uses the same path. */
     g_current = &worker; revoke_fixture(&ops); base_sets = raise_stops = 0; raise_seen_level = 0;
     CHECK(!fbdev_power_stop(100) && raise_stops == 1 && raise_seen_level == SCHED_BOOST_CAP && !worker.configured_priority && base_sets == 2);
+    CHECK(!fbdev_stop_task() && !fbdev_change_stopping());
     render3d_shutdown = false;
+    /* Recovery admission keeps the narrow ordinary-mode flag false, but
+     * still identifies its own presenter-held accelerator stop. */
+    g_current=&worker;revoke_fixture(&ops);base_sets=raise_stops=0;
+    CHECK(!fbdev_change_recover_begin() && raise_stops==1 && !mode_stop && !fbdev_stop_task());
+    fbdev_change_end();
     g_current = saved;
     acceleration = 0; initialized = changing = false; drawing = 0; windowed_fixture = false;
     memset(&device, 0, sizeof(device)); memset(&reservation, 0, sizeof(reservation));

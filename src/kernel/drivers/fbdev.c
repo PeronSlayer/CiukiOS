@@ -191,8 +191,9 @@ static bool close_stuck;
  * on that task (inside its own yield) is refused at once, never waited for. */
 static struct task *inflight_owner;
 /* fx-modeset round 3 (N1): the accelerator stop of a mode change's own
- * admission (change_admit, presenter held) and its task. Every other stop
- * (fbdev_power_stop, recoveries, diagnostics) runs with it clear. */
+ * admission (change_admit, presenter held). Other stops keep mode_stop
+ * clear; mode_stop_task also identifies recovery, power and batch stops
+ * that hold the presenter and may retire media clients. */
 static bool mode_stop;
 static struct task *mode_stop_task;
 /* fx-gtad3d round 3 (item 3): every accelerator stop runs at the transaction
@@ -2563,6 +2564,10 @@ bool fbdev_change_stopping(void)
 {
     return mode_stop && mode_stop_task==g_current;
 }
+bool fbdev_stop_task(void)
+{
+    return mode_stop_task && mode_stop_task==g_current;
+}
 static int change_begin(bool recovery, bool reset)
 {
     if (native_front.busy) return -EBUSY;
@@ -3825,7 +3830,9 @@ int fbdev_power_stop(uint32_t bound_ms)
     int e=0;
     if (render3d_preparing || accel_initializing || accel_inflight || batch_owner) e=-EBUSY;
     else if (acceleration) {
+        mode_stop_task=g_current;
         e=accel_stop(acceleration);
+        mode_stop_task=0;
         if (!e) acceleration=0;
     }
     presenter_unlock();
@@ -4056,7 +4063,9 @@ static bool batch_recovery(void *arg)
         /* stop is also the authoritative cursor disable. Quarantine by itself
          * never authorizes CPU pixels or the desktop software cursor. */
         if (acceleration) {
+            mode_stop_task=g_current;
             e=accel_stop(acceleration);
+            mode_stop_task=0;
             if (!e && acceleration->cpu_ready(acceleration->ctx)) acceleration=0;
             else if (!e) e=-EIO;
         }

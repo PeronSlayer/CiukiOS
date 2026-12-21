@@ -561,10 +561,22 @@ static void copy_fallback_tests(void)
 static unsigned power_stops, power_cancels;
 static int power_stop_result;
 static bool power_cancel_ends;
-static int power_stop_op(void *ctx) { (void)ctx; CHECK(locks == 1 && changing); power_stops++; return power_stop_result; }
+static int power_stop_op(void *ctx)
+{
+    (void)ctx; CHECK(locks == 1 && changing && mode_stop_task==g_current);
+    CHECK(fbdev_stop_task()==(g_current!=NULL));
+    power_stops++; return power_stop_result;
+}
 static void power_cancel(void) { power_cancels++; if (power_cancel_ends) render3d_preparing = false; }
 static void power_stop_tests(void)
 {
+    struct task stop_task={0},foreign_task={0};struct task *saved_task=g_current;
+    g_current=&stop_task;
+    CHECK(!fbdev_stop_task());
+    mode_stop_task=g_current;mode_stop=false;
+    CHECK(fbdev_stop_task() && !fbdev_change_stopping());
+    g_current=&foreign_task;CHECK(!fbdev_stop_task() && !fbdev_change_stopping());
+    g_current=&stop_task;mode_stop_task=NULL;
     initialized = false;
     CHECK(fbdev_power_stop(2000) == 0 && !fbdev_attempts_busy());
     fbdev_attempts_shutdown(true); CHECK(!render3d_shutdown);
@@ -575,6 +587,7 @@ static void power_stop_tests(void)
     /* The bound accelerator is stopped under the presenter; nothing re-arms it. */
     acceleration = &ops; changing = false;
     CHECK(!fbdev_power_stop(2000) && power_stops == 1 && !acceleration && changing && render3d_shutdown && !locks);
+    CHECK(!fbdev_stop_task() && !fbdev_change_stopping() && !mode_stop_task);
     /* A 3D preparation pin is cancelled first and its end awaited. */
     changing = render3d_shutdown = false; acceleration = &ops; render3d_preparing = true;
     render3d_cancel_prepare = power_cancel; power_cancel_ends = true;
@@ -585,6 +598,7 @@ static void power_stop_tests(void)
     /* A failed stop is returned and the accelerator kept (the caller records it). */
     render3d_preparing = false; changing = false; power_stop_result = -EIO;
     CHECK(fbdev_power_stop(10) == -EIO && acceleration == &ops && power_stops == 3);
+    CHECK(!fbdev_stop_task() && !fbdev_change_stopping() && !mode_stop_task);
     power_stop_result = 0;
     /* The settle: no new pin, the pin in progress cancelled; a refusal reopens. */
     changing = render3d_shutdown = false; render3d_preparing = true; render3d_cancel_prepare = power_cancel;
@@ -609,6 +623,7 @@ static void power_stop_tests(void)
     accel_blocked = false; CHECK(!fbdev_render3d_mode_refused(7) && !locks);
     acceleration = 0; initialized = changing = render3d_shutdown = false;
     memset(&device, 0, sizeof(device)); memset(&reservation, 0, sizeof(reservation));
+    g_current=saved_task;
 }
 
 static void boot_fixture(bool vbe3)

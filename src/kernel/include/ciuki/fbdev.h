@@ -93,6 +93,9 @@ CKM_EXPORT bool fbdev_change_pending(void);
  * The Savage owner gives a native lease's return to the provider's LeaveVT
  * only in that stop (s3savage/owner.c lease_handover). No lock. */
 CKM_EXPORT bool fbdev_change_stopping(void);
+/* True only on the task running a presenter-owned accelerator stop during
+ * mode/recovery admission, power shutdown or batch recovery. No lock. */
+CKM_EXPORT bool fbdev_stop_task(void);
 /* fx-kmod K2: a display attempt (marker worker) is queued or running (drivers/fbdev.c). */
 CKM_EXPORT bool fbdev_attempts_busy(void);
 /* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.11, L.7.3 P1-P3):

@@ -20,6 +20,13 @@
 static struct uc_via_master_transport *binding;
 static struct uc_engine *bound_engine;
 static bool refuse_allocator_free;
+static bool refuse_client_close;
+static unsigned refused_client_closes;
+static int checked_close(void *ctx,void *file)
+{
+    if(refuse_client_close){refuse_client_close=false;refused_client_closes++;return -ESTALE;}
+    return uc_via_master_drm_ops.close(ctx,file);
+}
 static unsigned allocator_frees;
 static int decoder_error;
 static bool palette_after_submit_error;
@@ -69,7 +76,7 @@ int uc_via_kernel_ddx_bind(struct uc_engine *e,struct xddx_services *services)
         generation_valid,"pci:0000:01:00.0",&binding);
     if(error)return error;
     static struct xddx_drm_ops checked;
-    checked=uc_via_master_drm_ops;checked.ioctl=checked_ioctl;
+    checked=uc_via_master_drm_ops;checked.ioctl=checked_ioctl;checked.close=checked_close;
     services->drm=&checked;services->drm_ctx=binding;
     services->dri1_authorize=authorize;services->dri1_attach=uc_via_master_ddx_attach;
     services->dri1_retire=uc_via_master_ddx_retire;

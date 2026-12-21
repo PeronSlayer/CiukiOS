@@ -401,6 +401,10 @@ static int kept_route(uint32_t pid,struct ciuki_w32_render3d_args *a,int state)
 }
 static int kept_dispatch(uint32_t pid,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes)
 {
+    if (a->token!=CIUKI_DRM_RENDER_TOKEN &&
+        (a->kind==CIUKI_DRM_CONTROL || a->kind==CIUKI_DRM_CONTROL_REF) &&
+        drm_window_clip_wanted(service,a))
+        return -EAGAIN; /* as a kept OPEN: windowed requests go through the drawable module */
     switch (a->kind) {
     case CIUKI_DRM_OPEN: return -EAGAIN;
     case CIUKI_DRM_PRESENT_WINDOW: return -ENODEV;

@@ -532,28 +532,37 @@ releaseContextResources(CX_Display * display, XvMCContext * context,
         XLockDisplay(display);
         uniDRIDestroyContext(display, pViaXvMC->screen, pViaXvMC->id);
         XUnlockDisplay(display);
+        if (CX_current->dri_context) return BadAccess;
+        pViaXvMC->resources=context_sAreaMap;
     case context_sAreaMap:
         numContexts--;
         if (numContexts == 0)
             drmUnmap(pViaXvMC->sAreaAddress, pViaXvMC->sAreaSize);
+        pViaXvMC->resources=context_fbMap;
     case context_fbMap:
         if (numContexts == 0)
             drmUnmap(pViaXvMC->fbAddress, pViaXvMC->fbSize);
+        pViaXvMC->resources=context_mmioMap;
     case context_mmioMap:
         if (numContexts == 0)
             drmUnmap(pViaXvMC->mmioAddress, pViaXvMC->mmioSize);
+        pViaXvMC->resources=context_fd;
     case context_fd:
         if (numContexts == 0) {
             if (pViaXvMC->fd >= 0)
                 drmClose(pViaXvMC->fd);
         }
+        if (CX_current->fd_refs) return BadAccess;
         pViaXvMC->fd = -1;
+        pViaXvMC->resources=context_driConnection;
     case context_driConnection:
         if (numContexts == 0) {
             XLockDisplay(display);
             uniDRICloseConnection(display, pViaXvMC->screen);
             XUnlockDisplay(display);
         }
+        if (CX_current->connection_refs) return BadAccess;
+        pViaXvMC->resources=context_context;
     case context_context:
         XLockDisplay(display);
         if (_xvmc_destroy_context(display, context)) { XUnlockDisplay(display); return BadAccess; }

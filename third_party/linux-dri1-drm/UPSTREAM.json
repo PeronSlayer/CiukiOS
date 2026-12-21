@@ -18,8 +18,8 @@
       "via_dma_blit_sync"
     ],
     "platform_glue": "src/kernel/drivers/video/unichrome/via_drm/module.c:uc_via_native_ioctl validates the native kernel-only command against the actual upstream descriptor; the existing master lends its file to the shared libdrm core.",
-    "source_changes": "No additional upstream source hunk; see via/PATCHES.md.",
-    "scope": "Host-tested existing-master native transport; full DRI1 screen/VT, VIA XvMC frontend, rotation and hang recovery remain incomplete."
+    "source_changes": "No additional upstream VIA device-source hunk; Part 9 reimplements DRM core services in platform glue, recorded below and in via/PATCHES.md.",
+    "scope": "Host-tested existing-master native transport; Part 9 adds connection/context DRM core rules below. The shared DRI1/XvMC screen is provided by X.Org/OpenChrome, not this transport; rotation is unsupported by owner decision, H6/recovery/live-DOS belong to other lanes."
   },
   "fx-chromeops-descriptor-bounds": {
     "upstream": "Linux stable v6.1.100 drivers/gpu/drm/via/via_dri1.c",
@@ -50,5 +50,45 @@
       "tests/host/openchrome_dri_kernel_test.c"
     ],
     "source_changes": "No new hunk to via_dri1.c or PCI tables; no new source runtime pin. See via/PATCHES.md."
+  },
+  "fx-chromefin-part9-core-rules": {
+    "version": "Linux stable v6.1.100",
+    "sources": [
+      {
+        "file": "drivers/gpu/drm/drm_auth.c",
+        "url": "https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/drm_auth.c",
+        "sha256": "eb58d23d1a7e74a2156fcbb55cd93c27ec9cbc696ca1f30450cc039658841290",
+        "use": "drm_master_open/drm_new_set_master, drm_getmagic/drm_authmagic"
+      },
+      {
+        "file": "drivers/gpu/drm/drm_ioctl.c",
+        "url": "https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/drm_ioctl.c",
+        "sha256": "c3a364783bb600fd3a5da71bf1f303ebd38be072cffd8876ecf7b653c0a61038",
+        "use": "drm_ioctl_permit and drm_ioctls[] flags"
+      },
+      {
+        "file": "drivers/gpu/drm/drm_file.c",
+        "url": "https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/drm_file.c",
+        "sha256": "095a4bc699c8bc02785382c7fbd824dfa00bca66e794612d180d160cfb137bb5",
+        "use": "drm_file_free: drm_legacy_ctxbitmap_flush before drm_master_release"
+      },
+      {
+        "file": "Linux v6.1.100 drivers/gpu/drm/drm_context.c",
+        "url": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/gpu/drm/drm_context.c?h=v6.1.100",
+        "sha256": "c228bdbd5a72ee5f2795bb13f059986abf02c3338f61aecb3ab009766d4ac521",
+        "use": "ADD_CTX/RM_CTX semantics of the VIA master transport (further contexts, owner context)"
+      },
+      {
+        "file": "Linux v6.1.100 drivers/gpu/drm/drm_vm.c",
+        "url": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/gpu/drm/drm_vm.c?h=v6.1.100",
+        "sha256": "2d47b769f28b63a0fda526c6988aecc715c54d45fe6a9a84fdd4da69b8f9529b",
+        "use": "no user mapping is granted to the in-kernel connection"
+      }
+    ],
+    "glue": "via_drm/ddx.c reimplements first-master authentication, lowest-free single-use magic kept until close, drm_ioctl_permit/core-table flags, per-file further contexts, close-time context flush/master release and authenticated mappings. module.c uc_via_ioctl_permit checks actual via_ioctls[]. No new VIA device algorithm or source hunk; see via/PATCHES.md Part 9.",
+    "tests": [
+      "tests/host/openchrome_master_transport_test.c",
+      "tests/host/openchrome_platform_test.c"
+    ]
   }
 }

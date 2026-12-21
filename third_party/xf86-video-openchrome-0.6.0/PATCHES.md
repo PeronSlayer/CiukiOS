@@ -1193,6 +1193,15 @@ the client is local to the kernel.
 | GetDeviceInfo | `ProcXF86DRIGetDeviceInfo` :540 | `DRIGetDeviceInfo` :1560 | `CX_wire_reply` case `X_XF86DRIGetDeviceInfo` | Calls the 1.7.7 function and replies its framebuffer handle, origin, size, stride and private data. |
 | (dispatch, swapped requests) | `ProcXF86DRIDispatch` :591, `SProcXF86DRI*` :637-660 | none | not imported | The client's private request copy selects the request; no byte-swapped client exists. |
 
+Part 10 (r2 finding 4): after a successful lazy `DRIExtensionInit`,
+`xddx_dri1_extension_init` removes the original DRIBlockHandler and
+DRIWakeupHandler registered by 1.7.7 `dri.c:795`. The native platform's
+lock points are `xddx_dri1_resume`/`pause`, not the X select loop; retaining
+those registrations would add another unlock/lock pass and a record per
+generation. The original constructor and resource-type creation remain
+whole. The application fixture asserts that no event handler remains after
+context creation, over repeated generations.
+
 ## 47. Review r1 corrections of the application connection (fx-chromefin Part 9)
 
 Pin unchanged. Every change below is in a hash-checked view
@@ -1247,12 +1256,32 @@ headers named; no upstream algorithm or register sequence changes.
   OOM patch anchors at `return 1; /* Already in table */`, so the comment
   stays on its line.
 - **XF86DRI server side (r1 finding 4).** See item 46a.
+- **Resumable release (Part 10, r2 finding 2).** In the whole original
+  `releaseContextResources`, record the next case label after each completed
+  stage from `context_drmContext` through `context_driConnection`. Retain
+  `context_drmContext` and return `BadAccess` if `uniDRIDestroyContext`
+  leaves `dri_context` set. After `numContexts--` and the SAREA unmap,
+  advance to `context_fbMap`; the decrement occurs once. Advance after
+  each remaining original unmap. Retain `context_fd` on a failed `drmClose`
+  (`fd_refs` still set), and `context_driConnection` while connection
+  references remain. No completed low-level, map or count release repeats.
+  `uniDRICreateContext` reserves its `chrome_dri_release` through a transport
+  hook before calling the actual DRI constructor; failed creation frees the
+  reservation. Deferred `release_dri` only links that record, with no
+  teardown allocation; immediate destruction frees it. Host-only wrappers
+  inject one refusal at each of deferred DRI release and actual transport
+  close; the second original `CX_DESTROY` completes with all owned counts
+  zero, for normal/Pro clients at both desktop depths.
 - **DRI1 drawable lock (r1 finding 10).** Recorded in
   `third_party/xorg-server-headers/PATCHES.md` (DRI-N1 Part 9 note):
   upstream `DRISpinLockTimeout` waits 10 s and then steals the lock; the
   native view waits at most 500 ms (`XDDX_ENGINE_BUDGET_US / 1000`) or 256
   attempts without clock progress, and faults `dri1_drawable_lock_timeout`
   without stealing.
+  With a frozen clock the worst-case bound is 256 attempts of up to
+  2^20 spins each (at most 268,435,456 spins, roughly 0.3–1 s on an i686;
+  an estimate, not hardware timing). No native X window reaches
+  `DRIClipNotify`/`DRILockTree` on the unified server.
 
 Rotation: the owner decided on 2026-12-21 that VIA keeps no rotation, as
 upstream 0.6.0 and Windows 98. The IGA shadow hooks stay as released and

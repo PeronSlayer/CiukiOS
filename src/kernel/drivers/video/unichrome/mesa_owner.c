@@ -25,7 +25,7 @@ struct uc_client {
 extern int uc3d_media_enter(uint32_t) __attribute__((weak));
 extern void uc3d_media_leave(void) __attribute__((weak));
 /* drivers/fbdev.c (<ciuki/fbdev.h>): weak for compositions without fbdev. */
-extern bool fbdev_change_stopping(void) __attribute__((weak));
+extern bool fbdev_stop_task(void) __attribute__((weak));
 static int media_enter(struct uc_client *m)
 {
     if(uc3d_media_enter && uc3d_media_leave)return uc3d_media_enter(m->device->generation);
@@ -111,14 +111,14 @@ static int close_device(void *ctx) {
     if(m->application) {
         if(!uc_ddx_xvmc_close)return -EOPNOTSUPP;
         /* As uc3d_mesa_retire: the presenter section is taken whenever it
-         * is granted. Only the mode change's own accelerator stop (a mode
-         * set or a lease revoke, fbdev_change_stopping on its task), which
+         * is granted. Only a presenter-owned accelerator stop (mode or
+         * recovery admission, power or batch recovery, fbdev_stop_task), which
          * already holds the presenter with submissions stopped, retires the
          * session without it; any other refusal keeps the session (review
-         * r1 finding 2). */
+         * r2 finding 1). */
         int entered=media_enter(m);
         bool held=!entered;
-        if(!held && !(entered==-EBUSY && fbdev_change_stopping && fbdev_change_stopping()))return entered;
+        if(!held && !(entered==-EBUSY && fbdev_stop_task && fbdev_stop_task()))return entered;
         e=uc_ddx_xvmc_close(engine,m->application,m->application_pid);
         if(held)media_leave(m);
         if(e)return e;

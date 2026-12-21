@@ -15,6 +15,8 @@ static void application_exercise(application_exchange call, void *ctx)
     struct ciuki_drm_xvmc r={.version=CIUKI_XVMC_VERSION,.operation=CIUKI_XVMC_CREATE_CONTEXT,
         .width=64,.height=64,.format=FOURCC_YV12};
     assert(!call(ctx,&r,NULL,0));uint32_t parent=r.object;assert(parent && parent<=RESOURCE_ID_MASK);
+    /* Native DRI uses resume/pause, never the select loop's DRI handlers. */
+    assert(!xddx_current->event_handlers);
     r=(struct ciuki_drm_xvmc){.version=1,.operation=CIUKI_XVMC_CREATE_SURFACE,.context=parent};
     assert(!call(ctx,&r,NULL,0));uint32_t surface=r.object;assert(surface && surface!=parent);
     r=(struct ciuki_drm_xvmc){.version=1,.operation=CIUKI_XVMC_CREATE_SUBPICTURE,
@@ -183,6 +185,46 @@ static void application_flush_timeout(ScrnInfoPtr scrn)
     assert(application_drm_files()==files && application_module_contexts()==contexts);
     puts("Original first-context flush timeout on a fresh file: poisoned call, single low-level free, file close retires the connection to its baseline PASS");
 }
+/* Private original client units expose these host-only inspectors through
+ * openchrome_xvmc_release_test.h. Each case refuses once; the second actual
+ * CX_DESTROY must finish (its final guard requires zero BOs/maps/fd/DRI/
+ * connection references) and the whole session returns to its baseline. */
+void CXN_test_refuse_dri_once(struct chrome_xvmc_connection *);
+void CXP_test_refuse_dri_once(struct chrome_xvmc_connection *);
+void CXN_test_release_pending(struct chrome_xvmc_connection *,bool);
+void CXP_test_release_pending(struct chrome_xvmc_connection *,bool);
+static void application_release_retry(struct direct_application *a,ScrnInfoPtr scrn)
+{
+    VIAPtr via=VIAPTR(scrn);bool pro=via->ChipId==0x3118;
+    for(unsigned dri=0;dri<2;dri++) {
+        unsigned held_claims=active_claims(),memory=live,files=application_drm_files();
+        uint32_t contexts=application_module_contexts();
+        struct ciuki_drm_xvmc r={.version=1,.operation=CIUKI_XVMC_CREATE_CONTEXT,
+            .format=FOURCC_YV12,.width=64,.height=64};
+        assert(!application_direct(a,&r,NULL,0));
+        ViaXvMCContextPriv *p=NULL;
+        for(unsigned i=0;i<VIA_XVMC_MAX_CONTEXTS;i++)if(via->xvmc.cPrivs[i])p=via->xvmc.cPrivs[i];
+        assert(p && p->native_connection && via->xvmc.nContexts==1);
+        struct chrome_xvmc_connection *connection=p->native_connection;
+        unsigned closes=refused_client_closes;
+        if(dri)(pro?CXP_test_refuse_dri_once:CXN_test_refuse_dri_once)(connection);
+        else refuse_client_close=true;
+        r.operation=CIUKI_XVMC_DESTROY_CONTEXT;
+        assert(application_direct(a,&r,NULL,0)<0 && xddx_current->fault &&
+            !strcmp(xddx_current->fault,"openchrome_xvmc_client_retained"));
+        (pro?CXP_test_release_pending:CXN_test_release_pending)(connection,dri!=0);
+        assert(!refuse_client_close && refused_client_closes==closes+(dri?0:1));
+        assert(via->xvmc.nContexts==1 && application_drm_files()==files+1);
+        assert(application_module_contexts()==contexts+(dri?1:0));
+        /* Fixture-only independent stop authorizes retirement retry. */
+        assert(!module_quiesce(bound_engine));xddx_fault_clear(xddx_current);
+        via->native_vt_failed=FALSE;via->xv_surface_quarantined=FALSE;xddx_current->engine_timeouts=0;
+        assert(!application_direct(a,&r,NULL,0));
+        assert(!via->xvmc.nContexts && active_claims()==held_claims && live==memory);
+        assert(application_drm_files()==files && application_module_contexts()==contexts);
+    }
+    puts("Original normal/Pro teardown: deferred DRI release and transport close each fail once, completed stages retained, second CX_DESTROY releases every BO/map/file/connection/context PASS");
+}
 static void application_native(ScrnInfoPtr scrn)
 {
     int32_t boxes[1][4]={{0,0,640,480}};
@@ -191,6 +233,7 @@ static void application_native(ScrnInfoPtr scrn)
     application_exercise(application_direct,&a);
     application_connection_cuts(&a,scrn);
     application_flush_timeout(scrn);
+    application_release_retry(&a,scrn);
     if(VIAPTR(scrn)->ChipId==0x3118){
         unsigned client_claims_before=active_claims(),client_memory_before=live;
         struct ciuki_drm_xvmc q={.version=1,.operation=CIUKI_XVMC_CREATE_CONTEXT,.format=FOURCC_YV12,.width=64,.height=64};

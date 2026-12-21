@@ -119,7 +119,13 @@ Bool DRIScreenInit(ScreenPtr screen, DRIInfoPtr info, int *fd)
 static Bool dri_extension_live;
 Bool xddx_dri1_extension_init(void)
 {
-    if (!dri_extension_live) dri_extension_live = DRIExtensionInit();
+    if (!dri_extension_live) {
+        dri_extension_live = DRIExtensionInit();
+        /* The native owner brackets requests with resume/pause; it does
+         * not use the X server select loop's additional unlock/lock pass. */
+        if (dri_extension_live)
+            RemoveBlockAndWakeupHandlers(DRIBlockHandler, DRIWakeupHandler, NULL);
+    }
     return dri_extension_live && DRIContextPrivResType != RT_NONE;
 }
 /* TRUE while an XF86DRI context resource of this name is still listed

@@ -422,9 +422,11 @@ static void borrowed_scanout(void)
 }
 int main(void)
 {
+    struct task stop_task={0};g_current=&stop_task;
     borrowed_scanout();
     edge_sampling(16); edge_sampling(24); edge_sampling(32);
     goldens(16); goldens(24); goldens(32); batch_tests();
+    CHECK(!fbdev_stop_task() && !fbdev_change_stopping());g_current=NULL;
     printf("display commands: %u literal pixel checks, %u failures\n",vectors,failures);
     return failures ? 1 : 0;
 }

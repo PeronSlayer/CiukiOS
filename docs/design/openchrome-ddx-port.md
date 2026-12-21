@@ -2075,3 +2075,52 @@ free with the previous view) and passes with LeakSanitizer.
 as upstream 0.6.0 and Windows 98 (Part 8 source finding above).
 Hang recovery, H6 and the live-context DOS handback remain with the
 `wt/chromerec` and `wt/chromeh6` lanes.
+
+## Part 10: review r2 lifetime and stop authority
+
+This supersedes Part 9's mode-change coverage and its pending scope
+decisions. The lead accepts the context/connection glue over compiled
+1.7.7 `dri.c`; the three drawable requests remain local (PATCHES 46a).
+The original [0.6.0 teardown](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaXvMC.c#L199-L247)
+falls through its release stages. The native view now records completion
+of every stage through `context_driConnection`, and returns without
+advancing when DRI destroy or file close retains its reference. Its
+context-count decrement and completed unmaps never repeat. The transport
+reserves `chrome_dri_release` before the actual context constructor;
+deferred destruction only links that record, with no fallible allocation.
+PATCHES 47 and UPSTREAM record the unchanged pin and each adaptation.
+
+`fbdev_stop_task` is a marked kernel-module export, discovered by the
+ordinary export generator. It identifies the task whose presenter-owned
+accelerator stop is in progress, including normal/recovery admission,
+power shutdown and batch recovery. Media close accepts `-EBUSY` only on
+that task; another task still retains the session. `mode_stop` and
+`fbdev_change_stopping` keep their narrower ordinary-mode meaning, so
+Savage LeaveVT policy is unchanged. This supplies recovery-admission,
+orphaned-revoke and kmod hand-back stop authority without changing the
+parallel lane's device recovery or live-context hand-back algorithms.
+
+A kept windowed CONTROL/CONTROL_REF needing a clip returns `-EAGAIN`
+before DRM dispatch, so its next request obtains the drawable module's
+current snapshot. No refusal-only clip clearing is added. A kept render
+node or a request that does not need a clip retains its existing route.
+
+The original [1.7.7 DRIExtensionInit](https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/hw/xfree86/dri/dri.c#L786-L799)
+registers DRI block/wakeup callbacks. After successful lazy initialization,
+native glue removes those callbacks: `xddx_dri1_resume`/`pause` already
+own the lock points, and the select loop is unused. The frozen-clock
+`DRISpinLockTimeout` rule stays by lead decision: at most 256 attempts
+of up to 2^20 spins, about 0.3–1 s on an i686 (estimate, not board timing).
+No native X window reaches that drawable-lock path on this server.
+
+Host evidence includes the complete normal/Pro teardown failing once at
+each DRI release/file close and succeeding on its second destruction,
+zero owned counters/balanced resources, absence of DRI event handlers,
+recovery/power/batch media stop authority and kept clip-request refusal.
+The DRM request transport in the WGL composition is a model; the drawable
+module, media exclusion and VIA platform seam are production code. The
+read-only Resource Kit display overview/compatibility sections were checked;
+their fallback policy supplies no missing VIA device algorithm. The
+[DDX lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+was checked online; exact interfaces remain pinned to 1.7.7. Part 10's
+report lists sandbox tests and the lead's LSan/i386/H1 reruns separately.

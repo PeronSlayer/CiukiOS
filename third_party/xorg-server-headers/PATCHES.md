@@ -1704,3 +1704,13 @@ Two corrections of the DRI-N1 view (`xddx/dri_generate.py`, generated
   controlled clock: running clock 500 attempts, frozen clock 256, a clock
   that stops after 3 ms 258; the lock is never stolen. The same test fails
   on the previous view (plain cap of 256 attempts).
+  A frozen clock permits at most 256 attempts of up to 2^20 spins each
+  (268,435,456 spins; roughly 0.3–1 s on an i686, an estimate rather than
+  measured board evidence). This path is not reached on the unified server:
+  no native X window reaches `DRIClipNotify`/`DRILockTree`. Part 10 keeps
+  this rule by the lead's decision; expiration faults instead of stealing.
+
+Part 10 also removes the DRI block/wakeup handler registration immediately
+after a successful lazy `DRIExtensionInit` in `xddx/dri.c`. The original
+constructor remains compiled whole; native `xddx_dri1_resume`/`pause` own
+the lock points instead of the X server select loop (OpenChrome PATCHES 46a).

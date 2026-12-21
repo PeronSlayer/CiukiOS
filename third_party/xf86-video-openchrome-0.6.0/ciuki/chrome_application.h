@@ -2,9 +2,6 @@
  * No MPEG, overlay, allocation-layout or resource-lifetime algorithm here.
  * Included once by chrome_port.c; private to its existing server instance.
  * SPDX-License-Identifier: MIT */
-/* An XF86DRI DestroyContext the in-kernel client sent inside a DIX
- * pre-unlink guard (via_xvmc_client_impl.h uniDRIDestroyContext). */
-struct chrome_dri_release { struct chrome_dri_release *next; XID id; };
 struct chrome_application {
     ClientRec client;
     struct chrome_port *port;
@@ -61,12 +58,17 @@ static XID application_client_alloc_id(void *ctx)
     struct chrome_application *a=ctx;
     return a->next<=RESOURCE_ID_MASK ? application_id(a,a->next++) : 0;
 }
-static bool application_client_release_dri(void *ctx,XID id)
+static struct chrome_dri_release *application_client_reserve_dri(void *ctx,XID id)
+{
+    (void)ctx;
+    struct chrome_dri_release *r=xalloc(sizeof(*r));
+    if(r)*r=(struct chrome_dri_release){NULL,id};
+    return r;
+}
+static bool application_client_release_dri(void *ctx,struct chrome_dri_release *r)
 {
     struct chrome_application *a=ctx;
-    struct chrome_dri_release *r=xalloc(sizeof(*r));
-    if(!r)return false;
-    *r=(struct chrome_dri_release){a->dri_released,id};a->dri_released=r;
+    r->next=a->dri_released;a->dri_released=r;
     return true;
 }
 /* X.Org processes the client's asynchronous XF86DRIDestroyContext after the
@@ -151,7 +153,7 @@ static int application_create(struct chrome_application *a, ScrnInfoPtr scrn,
             .width=(r->width+15)&~15u, .height=(r->height+15)&~15u, .flags=r->flags};
         if (!q.port) return -95;
         struct chrome_xvmc_client_transport t={scrn,&a->client,a,application_client_protocol,application_client_ready,
-            application_client_alloc_id,application_client_release_dri};
+            application_client_alloc_id,application_client_reserve_dri,application_client_release_dri};
         struct chrome_xvmc_connection *connection=NULL;
         VIAPtr via=VIAPTR(scrn);
         bool pro=via->ChipId==PCI_CHIP_VT3259 || via->ChipId==PCI_CHIP_VT3364;

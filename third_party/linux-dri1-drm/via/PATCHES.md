@@ -17,7 +17,8 @@ numbers). The file is compiled twice:
 
 Without either macro the file is the upstream text plus inert guards.
 
-The fx-chromeops borrowed-master transport adds no upstream source hunk.
+The fx-chromeops borrowed-master transport changes no upstream VIA device
+source. Part 9's reimplemented DRM core services are recorded below.
 `module.c:uc_via_native_ioctl` validates native kernel-only requests against
 the actual compiled `via_ioctls[]` descriptors before calling them. Type,
 record size and required input direction must match. OpenChrome uses
@@ -25,7 +26,40 @@ CommandWrite for IOWR setup and WriteRead for IOW DMA_BLIT; those original
 native call conventions are preserved. `uc_via_version_get` reads metadata
 from the compiled upstream drm_driver. The existing copied client decoder,
 permissions, verifier and IOC_OUT policy are unchanged. This transport is
-not a client raw-pointer ABI or a DRI1/XvMC screen provider.
+not a client raw-pointer ABI. The shared X.Org/OpenChrome services supply
+the DRI1/XvMC screen above it.
+
+## fx-chromefin Part 9: connection/context core rules (recorded in Part 10)
+
+The upstream VIA device source receives no additional hunk for this
+transport. `via_drm/ddx.c` reimplements the following Linux stable
+v6.1.100 **core** rules; these are platform services, separate from the
+whole device module:
+
+- [`drm_auth.c`](https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/drm_auth.c):
+  `drm_master_open`/`drm_new_set_master` authenticate the first master;
+  `drm_getmagic` reserves the lowest free magic until file close;
+  `drm_authmagic` permits master authentication once per magic.
+- [`drm_ioctl.c`](https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/drm_ioctl.c#L531-L644):
+  `drm_ioctl_permit` with the actual `drm_ioctls[]` flags, including
+  `AUTH_MAGIC` master-only, `ADD_CTX` authenticated/root-only and `RM_CTX`
+  authenticated/master/root-only. The module's own `via_ioctls[]` flags
+  are checked by `module.c:uc_via_ioctl_permit`.
+- [`drm_context.c`](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/gpu/drm/drm_context.c?h=v6.1.100):
+  `drm_legacy_addctx`/`drm_legacy_rmctx` semantics for further contexts,
+  tagged to the creating file, through `uc_via_context_add`/`remove`.
+- [`drm_file.c`](https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/drm_file.c#L278-L281):
+  `drm_file_free` flushes per-file contexts (`drm_legacy_ctxbitmap_flush`)
+  before `drm_master_release`. Refused removal retains the open file.
+- [`drm_vm.c`](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/gpu/drm/drm_vm.c?h=v6.1.100):
+  mappings require an authenticated file (`drm_mmap_locked`).
+
+`../UPSTREAM.json` lists source URLs/hashes in
+`fx-chromefin-part9-core-rules`; `docs/design/via-drm-complete.md` Part 9
+maps the rules to the actual adapter. The master-transport and real-platform
+fixtures cover authentication, permission refusal, context/file lifetime,
+stale generation and balanced unbind. No second device/master or raw
+client MMIO/framebuffer/AGP map is introduced.
 
 ## `via_dri1.c`
 

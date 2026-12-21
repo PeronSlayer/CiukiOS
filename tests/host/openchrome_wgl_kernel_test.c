@@ -66,10 +66,9 @@ static bool model_qualified(void *ctx,uint32_t generation)
  * extracted unchanged by the recipe, over fbdev's presenter section. These
  * fakes keep drivers/fbdev.c's refusals: fbdev_render3d_enter answers -EBUSY
  * while a mode change is set (live() is false while changing), while the
- * section is held, or for another generation; fbdev_change_stopping is
- * fbdev.c's proof that the caller is the change's own accelerator stop
- * (mode_stop && mode_stop_task==g_current). */
-static bool fb_changing,fb_stopping,fb_held;
+ * section is held, or for another generation. fbdev_stop_task also holds
+ * for recovery, power and batch stops with mode_stop false (review r2). */
+static bool fb_changing,fb_stopping,fb_held,fb_stop_owner;
 static unsigned fb_enters,fb_leaves,fb_refusals;
 int fbdev_render3d_enter(uint32_t generation)
 {
@@ -78,6 +77,7 @@ int fbdev_render3d_enter(uint32_t generation)
 }
 void fbdev_render3d_leave(void) { assert(fb_held);fb_held=false;fb_leaves++; }
 bool fbdev_change_stopping(void) { return fb_stopping; }
+bool fbdev_stop_task(void) { return fb_stop_owner; }
 /* The fake compositor and the transport's windowed routing
  * (openchrome_wgl_display.c around the production display_drawable.c). */
 void chrome_window_frame(const struct fb_device *);
@@ -270,9 +270,9 @@ static void media_window_clips(struct media_exchange *m,uint32_t surface)
  * service through the same accelerator stop: change_begin sets changing and
  * takes the presenter, then accel_stop -> stop_adapter -> uc3d_owner_stop ->
  * render3d_close(consumer) -> drm_close_excluded -> close_device. Only that
- * stop (fbdev_change_stopping) retires the session without the presenter
+ * stop (fbdev_stop_task) retires the session without the presenter
  * section; any other refusal keeps it for a retry. */
-static void media_change_stop(const char *what,const struct media_baseline *b)
+static void media_change_stop(const char *what,const struct media_baseline *b,bool ordinary)
 {
     VIAPtr via=VIAPTR(xddx_current->current->scrn);
     struct uc3d_device *d=wgl_service->device;
@@ -282,9 +282,9 @@ static void media_change_stop(const char *what,const struct media_baseline *b)
     assert(render3d_close(wgl_service)==-EBUSY && fb_refusals==refusals+1);
     assert(wgl_service->drm && wgl_service->admission && d->consumer==wgl_service);
     assert(via->xvmc.nContexts==contexts && via->xvmc.nSurfaces==surfaces && active_claims()==held);
-    fb_stopping=true;
+    fb_stop_owner=true;fb_stopping=ordinary;
     assert(!render3d_close(wgl_service));
-    fb_changing=fb_stopping=false;
+    fb_changing=fb_stopping=fb_stop_owner=false;
     assert(!wgl_service->admission && !d->consumer && fb_refusals==refusals+2);
     media_settled(b);
     /* The next mode's service: the fixture re-admits the same one. */
@@ -336,9 +336,18 @@ static void media_file(bool window)
         e->resident_first=saved.resident_first;e->resident_end=saved.resident_end;e->reason=saved.reason;
         e->cpu_safe=saved.cpu_safe;
         wgl_service->quarantined=false;wgl_service->close_refused=false;wgl_service->admission=true;
-        media_change_stop("lease revoke",&b);
+        media_change_stop("lease revoke",&b,true);
     } else {
-        media_change_stop("display mode change",&b);
+        media_change_stop("display mode change",&b,true);
+        /* Recovery admission also covers an orphaned revoke and kmod
+         * hand-back. Power/batch stops hold the same presenter authority
+         * while mode_stop (fb_stopping) stays false. Each keeps another
+         * task's close refused, then retires on the actual stop task. */
+        const char *stops[]={"recovery/orphaned revoke/kmod hand-back","power stop","batch-recovery stop"};
+        for(unsigned i=0;i<sizeof(stops)/sizeof(stops[0]);i++) {
+            media_open(&m,true);media_context(&m,&surface);
+            media_change_stop(stops[i],&b,false);
+        }
         /* The windowed client's exit: drm_reap closes the file with its
          * session (render3d_transport.c reap_live false). */
         media_open(&m,true);

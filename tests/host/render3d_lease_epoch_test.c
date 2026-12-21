@@ -84,6 +84,10 @@ static int k_buffers(void *p, const struct ciuki_w32_render3d_args *a, struct ci
 static const struct drm_driver kdrm = {.id = 11, .open = k_open, .close = k_close, .control_ref = k_control_ref,
                                        .present_window = k_present_window, .poll = k_poll, .buffers = k_buffers};
 static struct render3d_backend kbackend;
+static int k_window_clip(void *p,const struct render3d_window *w)
+{ (void)p;(void)w;CHECK(false);return -EIO; } /* kept requests must never set a clip */
+static bool k_clip_wanted(const struct ciuki_w32_render3d_args *a)
+{ return a->resource==0x1234; }
 
 /* ---- the desktop's window region (core/display_drawable.c contract) ----- */
 struct window_region { bool live; uint32_t handle, owner, generation, width, height; };
@@ -224,6 +228,21 @@ int main(void)
     away();
     w32_render3d_poll();   /* the reap: the window still exists, the epoch holds */
     CHECK(service && service->drm == c && service->generation == 42 && !kdev.closes && kdev.polls);
+    /* Review r2 #3: a kept CONTROL/CONTROL_REF needing a window snapshot
+     * must return through the drawable module, never inherit an old clip.
+     * This exercises the actual kept route at the syscall boundary. */
+    kbackend.drm_window_clip=k_window_clip;kbackend.drm_window_clip_wanted=k_clip_wanted;
+    for(unsigned i=0;i<2;i++) {
+        struct ciuki_drm_ioctl_ref ref={0};memcpy(user_memory,&ref,sizeof(ref));
+        struct ciuki_w32_render3d_args a={.action=CIUKI_R3D_DRM,
+            .kind=i?CIUKI_DRM_CONTROL_REF:CIUKI_DRM_CONTROL,.token=77,
+            .generation=client_generation,.context=client_context,.address=1,
+            .bytes=i?sizeof(ref):0,.resource=0x1234};
+        unsigned before=kdev.eagains,controls=kdev.controls;
+        w32_render3d_call(&thread,&a);
+        CHECK(answer(&a)==-EAGAIN && kdev.eagains==before && kdev.controls==controls);
+    }
+    kbackend.drm_window_clip=NULL;kbackend.drm_window_clip_wanted=NULL;
     /* While away the device answers for itself (EAGAIN), the gate backs off,
      * libdrm repeats; the device returns at the 12th answer and the next
      * repeat completes. */

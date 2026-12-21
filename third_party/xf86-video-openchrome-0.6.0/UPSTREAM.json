@@ -798,5 +798,17 @@
     ],
     "changes": "F1 low-level retention report; F2 XvMC close during the stopping mode change/lease revoke; F3 frozen-clock bounds (50,000 polls without clock progress, 500 ms engine budget) instead of iteration caps, also for the DRI1 drawable lock (256 frozen attempts, 500 ms); F4 XF86DRI requests through the compiled 1.7.7 dri.c functions with the item 46a table; F5 Pro return -1 and -Werror=return-mismatch; F7 clip only for XvMC requests; F9a-e lifetime edges; F10 software backup for a refused DMA_BLIT, generator hygiene, numeric lock record.",
     "rotation": "Owner decision 2026-12-21: no rotation on VIA, as upstream 0.6.0 and Windows 98."
+  },
+  "chromefin_part10_review": {
+    "review": "build/codex/evidence/chromefin-review-r2.md; directive Part 10 lead decisions",
+    "pin": "OpenChrome 0.6.0 unchanged; X.Org 1.7.7 and Linux v6.1.100 unchanged",
+    "changes": "PATCHES 46a: remove DRI select-loop block/wakeup handlers after successful lazy extension init. PATCHES 47: advance every releaseContextResources stage through context_driConnection; retain stage on DRI/file-close refusal; reserve chrome_dri_release at context creation and only link at retirement. fbdev_stop_task authorizes presenter-owned recovery/power/batch stops; kept windowed CONTROL/CONTROL_REF needing a clip return EAGAIN. Records distinguish local drawable requests, modeled transport and outside-sandbox gates.",
+    "tests": [
+      "tests/host/openchrome_xvmc_release_test.h",
+      "tests/host/openchrome_application_test.h",
+      "tests/host/openchrome_wgl_kernel_test.c",
+      "tests/host/render3d_lease_epoch_test.c",
+      "tests/host/fbdev_test.c"
+    ]
   }
 }
