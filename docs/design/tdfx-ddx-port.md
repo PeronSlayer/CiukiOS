@@ -963,3 +963,43 @@ board array for a proxy DAC. Its checked view must resolve that index to
 the owned root/peer records instead of performing array arithmetic on the
 current record; recursive clock selection retains the original current-
 board save/restore behavior. The two-domain fixture covers that branch.
+
+## fx-tdfxfin Part 8: binding the original paired initialization
+
+Research before implementation (2026-12-21) rechecks pinned Glide
+[CVG sli.c:49–125](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/cvg/init/sli.c#L49-L125),
+[SST-1 sli.c:43–105](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/sst1/init/initvg/sli.c#L43-L105)
+and [CVG util.c:610–715](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/cvg/init/util.c#L610-L715),
+retrieved from the connected primary-source repository. CVG retains separate
+BARs and snoops the master's command window; SST-1 temporarily shares the
+master's BAR and switches PCI read ownership. The original routines own
+those programming algorithms. The binding must own both complete decodes
+before either can run, provide the real board count during detection, and
+retain both domains after an unproved writer. Boot resource reservation
+does not itself establish that a ribbon connects two cards: original
+strap/setting detection and setup decide that at the first request.
+
+Keep the original video selection and pair's packed buffer offsets together
+with the verifier/FIFO extent. Validate both timing values before sharing
+their original timing identity. Completion, cleanup and assignment handback
+must account for both independent devices. A missing peer, incomplete
+storage transaction or failed rollback must not become a successful paired
+session. The primary-source h5 relocation code, Linux legacy registration,
+Mesa release index and ARB_multisample were rechecked separately; they do
+not provide the missing exact pointer-access or explicit multisample API
+semantics. The read-only Resource Kit display-driver and secondary-display
+sections provide platform context only. Verification and remaining code
+obligations are recorded in the Part 8 report.
+
+Implemented result: the add-in binding now owns both full PCI/BAR domains;
+the owner executes both original initializers, video paths, SLI setup and
+shutdown. SST-1 BAR writes are restricted to its owned peer and the two
+reserved bases, with hardware readback before decode routing changes.
+Original packed spacing is captured and checked per card. Native fixtures
+exercise both real binding domains, command snooping/shared decode, fills,
+texture replication, readback, lifecycle and retained failure. A repeated
+terminal callback cannot erase a failed pair's retention state. No tier
+promotion follows from these host models. Optional monitor/master routing,
+SST-1 triple-buffer storage, exact pointer events, explicit multisample API
+semantics and inherited active VSA adoption remain open; the Part 8 report
+also records the external default-LSan and i386 execution gates.

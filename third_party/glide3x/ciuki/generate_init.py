@@ -182,10 +182,17 @@ def render(chip):
             b = b.replace('drawTriangle(sst,', 'drawTriangle(sstbase,')
             b = re.sub(r'(?m)^\s*(?:volatile )?Sst[Rr]egs\s*\*\s*sst = \(Sst[Rr]egs \*\) sstbase;', '', b)
             b = re.sub(r'(?m)^\s*SstRegs \*slaveSst = \(SstRegs \*\) sst1CurrentBoard->sliSlaveVirtAddr;', '', b)
-            b = b.replace('if(!sst)', 'if(!vinit_check(u, sstbase))')
+            # Preserve the original NULL false-return (not an access
+            # error). AllocBuffers deliberately tries its not-yet-selected
+            # SLI slave during initial video setup and ignores that false.
+            # Non-NULL accesses still resolve through checked callbacks.
+            b = b.replace('if(!sst)', 'if(!sstbase)')
             b = b.replace('sst1InitCheckBoard(', 'vinit_check(u, ')
             b = b.replace('sst1InitSliSlaveVirtAddr', 'u->slave').replace('sst1InitSliEnabled', 'u->sli')
             b = b.replace('sst1CurrentBoard->sliSlaveVirtAddr', 'u->slave')
+            if name == 'sst1InitAllocBuffers':
+                b = b.replace('sst1InitAllocBuffersDirect(u->slave,',
+                              'sst1InitAllocBuffersDirect(vinit_optional_slave(u),')
             b = b.replace('sst1CurrentBoard->set32', 'u->set32')
             for old, new in sorted(FIELDS.items(), key=lambda entry: -len(entry[0])):
                 b = re.sub(r'\b(sst1CurrentBoard|info|sst1M|sst1S|infoMaster|infoSlave)->' + old + r'\b',
@@ -437,13 +444,15 @@ def render(chip):
 
 
 def video_settings():
-    # GETENV operands in both complete video units are string literals.
+    # Include the full original initialization closure: discovery and SLI
+    # consume settings before/after the video entry itself.
     # Use their original spelling (including CVG's mixed-case resolutions).
     names = set()
-    for path in ('glide3x/cvg/init/video.c', 'glide3x/sst1/init/initvg/video.c'):
-        source = read(path)
-        names.update(re.findall(r'GETENV\(\s*\(*\s*"([^"]+)"', source))
-    return ('/* Generated from hash-checked original Glide video.c units. */\n'
+    for base in ('glide3x/cvg/init/', 'glide3x/sst1/init/initvg/'):
+        for unit in ('video.c', 'sst1init.c', 'info.c', 'util.c', 'dac.c', 'gamma.c', 'sli.c'):
+            source = read(base + unit)
+            names.update(re.findall(r'GETENV\(\s*\(*\s*"([^"]+)"', source))
+    return ('/* Generated from hash-checked original Glide initialization units. */\n'
             '#ifndef CIUKI_VOODOO_VIDEO_SETTINGS_H\n#define CIUKI_VOODOO_VIDEO_SETTINGS_H\n'
             '#define CM_VOODOO_VIDEO_SETTINGS ' + str(len(names)) + 'u\n'
             'static const char *const cm_voodoo_video_settings[CM_VOODOO_VIDEO_SETTINGS] '

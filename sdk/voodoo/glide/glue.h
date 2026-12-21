@@ -33,7 +33,10 @@
 #include <stdint.h>
 #include "voodoo_wire.h"
 
-#define CM_VOODOO_GLIDE_WINDOW_BYTES 0x1000000u
+#define CM_VOODOO_GLIDE_BOARD_BYTES 0x1000000u
+/* Two reserved virtual board identities. Only the master's ring/LFB
+ * subranges are committed; the peer is accessed through the checked seam. */
+#define CM_VOODOO_GLIDE_WINDOW_BYTES (2u * CM_VOODOO_GLIDE_BOARD_BYTES)
 #define CM_VOODOO_GLIDE_RAM_FIRST 0x200000u
 #define CM_VOODOO_GLIDE_RAM_END 0x800000u
 

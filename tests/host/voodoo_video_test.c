@@ -25,6 +25,7 @@ extern int test_video_counts(unsigned, unsigned, const struct cm_voodoo_timing *
 #if CVG
 extern int test_buffers(unsigned,unsigned);
 extern int test_buffers_invalid_base(void);
+extern int test_pair_identity(void),test_pair_video(void),test_pair_ready(void);
 #endif
 static struct vm model;
 static struct voodoo_owner owner;
@@ -42,6 +43,8 @@ static int acquire(void *p) { (void)p; return 0; }
 static void release(void *p) { (void)p; }
 static int exchange(unsigned cmd, void *p, uint32_t bytes)
 {
+    if (cmd==CM_VOODOO_QUERY_VIDEO) { query_calls++; return voodoo_owner_query_video(&owner,7,p,bytes,&memory); }
+    if (cmd==CM_VOODOO_PAIR_VIDEO) return voodoo_owner_pair_video(&owner,7,p,bytes);
     if (cmd==CM_VOODOO_OPEN_VIDEO) {
         struct cm_voodoo_video *v=p;
         video_calls++;
@@ -77,6 +80,46 @@ static unsigned registry(const char *path,const char *name,char *out,unsigned si
     assert(size>strlen(value)); strcpy(out,value); return (unsigned)strlen(value);
 }
 static uint32_t bits(float n) { uint32_t r; memcpy(&r,&n,4); return r; }
+static void closed(void);
+static void paired(unsigned char *window)
+{
+    struct vm peer;
+    vm_init(&model,CVG,DAC_ICS,4,2,4,4);
+    vm_init(&peer,CVG,DAC_ICS,4,2,4,4);
+    model.sli_cable=peer.sli_cable=1;
+    const uint32_t phys[2]={0xd0000000u,0xd1000000u};
+    model.cfg[4]=phys[0]; peer.cfg[4]=phys[1];
+    if (!CVG) {
+        model.tmu_config_word=(model.tmu_config_word & ~63u)|(3u<<3)|2u;
+        peer.tmu_config_word=(peer.tmu_config_word & ~63u)|(2u<<3)|2u;
+    }
+    struct vm_pair_endpoint p[2]={{&model,&peer,0},{&model,&peer,1}};
+    struct voodoo_io io={p,vm_pair_cfg_read,vm_pair_cfg_write,vm_pair_read,vm_pair_write,
+        vm_pair_write16,vm_pair_now,vm_pair_delay},slave=io;
+    slave.ctx=p+1;
+    const struct voodoo_display display={NULL,acquire,release};
+    assert(!voodoo_owner_claim(&owner,&io,CVG ? 2 : 1,2,&display));
+    assert(!voodoo_owner_claim_peer(&owner,&slave,2,phys));
+    struct cm_voodoo_glide_io client={exchange,window,0,registry};
+    cm_voodoo_glide_bind(&client);
+    assert(!cm_voodoo_glide_board());
+    assert(cm_voodoo_glide_info()->sli && cm_voodoo_glide_info()->boards==2);
+#if CVG
+    assert(test_pair_identity());
+#endif
+    assert(test_video(7,0,NULL));
+    assert(owner.board.sli_enabled && owner.board.mode->mem_offset==vm_pages(&model));
+    assert(owner.peer_ini && owner.ini && owner.peer_ini!=owner.ini);
+#if CVG
+    assert(test_pair_video() && test_pair_ready());
+#endif
+    closed();
+    assert(!owner.peer_ini && !owner.peer_board.video && !vm_enable(&peer) && peer.cfg[4]==phys[1]);
+    assert(!allocations && !owner.pair_retained);
+    cm_voodoo_glide_bind(NULL);
+    vm_free(&model); vm_free(&peer);
+    printf("original paired video client %s: discovery, separate INI state, original setup, peer result, full cleanup PASS\n",CVG ? "cvg" : "sst1");
+}
 static void closed(void)
 {
     assert(!cm_voodoo_glide_close());
@@ -321,7 +364,9 @@ int main(void)
     assert(owner.board.fbi_mem_mb==1 && owner.board.mode->width==512 && owner.board.mode->height==256);
     assert((owner.board.ncol+owner.board.naux)*owner.board.mode->mem_offset<=256);
     closed();
-    cm_voodoo_glide_bind(NULL); free(window); vm_free(&model); assert(!unlink(file));
+    cm_voodoo_glide_bind(NULL); vm_free(&model);
+    paired(window);
+    free(window); assert(!unlink(file));
     printf("original video client %s: CFG-only DAC fallback, environment/registry/file precedence, raw ordinals, complete alternate record, mutation isolation, malformed payloads, allocation failure, storage refusal/retry and owned cleanup PASS (%u opens)\n",CVG ? "cvg" : "sst1",video_calls);
     return 0;
 }

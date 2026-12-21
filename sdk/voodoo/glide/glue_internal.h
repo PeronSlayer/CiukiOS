@@ -20,6 +20,9 @@ int cm_voodoo_glide_open(uint32_t width, uint32_t height, uint32_t refresh, uint
 int cm_voodoo_glide_alloc_buffers(uint32_t ncol, uint32_t naux);
 int cm_voodoo_glide_video(uint32_t resolution, uint32_t refresh, uint32_t ncol, uint32_t naux,
                           const struct cm_voodoo_timing *);
+int cm_voodoo_glide_video_peer(uint32_t resolution, uint32_t refresh, uint32_t ncol, uint32_t naux,
+                               const struct cm_voodoo_timing *);
+int cm_voodoo_glide_pair_ready(void);
 int cm_voodoo_glide_idle(void);
 int cm_voodoo_glide_close(void);
 int cm_voodoo_glide_sync(void);

@@ -1,5 +1,50 @@
 # Kernel compilation views of pinned Glide h5
 
+## fx-tdfxfin Part 8: production paired authority (2026-12-21)
+
+Pin remains sezero/glide `2f226f0f9225ce8ee83e6a4a7042981e719d19ee`.
+No original bytes, hashes or function inventory change. The production
+Voodoo1/2 binding reserves/maps two same-chip PCI apertures before either
+original initializer executes. The real board count, independent parser/
+DAC state and copied original settings are present at first discovery.
+The original video entries and original paired setup/shutdown/PCI-owner
+routines execute under one owner's request exclusion. Capture their final
+buffer-spacing field for verification/FIFO placement; do not recalculate
+the SST-1 rounding. Both CVG ring readers must complete before handback.
+SST-1 BAR writes are restricted to its owned peer and the two reserved
+bases, with readback, shared-aperture mapping and original restore proof.
+An unresolved peer retains both claims and mappings and cannot be reopened
+as a fresh single card. Registry/map rollback happens before hardware use.
+
+One generator correction preserves original optional NULL semantics:
+`if(!sst)` becomes the equivalent token test `if(!sstbase)`, rather than a
+checked-access failure. CVG `video.c:738-766` deliberately attempts the
+not-yet-selected SLI slave from AllocBuffers and ignores its false return.
+The original subsequent CheckBoard and every actual access remain checked.
+The optional-slave operand also checks reciprocal peer/base authority:
+an absent peer still latches the original owner refusal. This preserves
+the existing missing-authority test while permitting an owned, not-yet-
+selected slave during initial video setup.
+This changes no original source and adds no successful stub.
+
+The settings inventory now covers all seven original init units per chip
+(video, sst1init, info, util, dac, gamma, sli): 164 literal names. Private
+QUERY_VIDEO carries the same resolved settings during discovery, with
+independent cleanup and no session created. OPEN_VIDEO retains the owned
+copy and separate original parser instances. The paired client consumes
+the peer-video result only for exactly that transaction's immutable input;
+PAIR_READY additionally proves all participating engines idle. Source
+programming remains entirely in the original functions.
+
+Native fixtures cover both production bindings, independent packed
+memories, readback and texture delivery, clean decode/claim handback,
+unconnected cards, second-claim/map failures and retained slave hangs.
+All four original client adapters exercise discovery and paired video
+entry/cleanup. Complete i386 Glide/fxMesa execution remains an external
+sandbox gate. SST-1 triple-buffer storage, alternate monitor-master
+selection, exact arbitrary LFB events, explicit multisample semantics and
+inherited active VSA state remain open; see the Part 8 report.
+
 ## fx-tdfxfin Part 7: original paired initialization (2026-12-21)
 
 Pin: sezero/glide `2f226f0f9225ce8ee83e6a4a7042981e719d19ee`.

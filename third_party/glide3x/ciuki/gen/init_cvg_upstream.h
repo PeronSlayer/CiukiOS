@@ -2094,7 +2094,7 @@ static __attribute__((unused, noinline)) FxBool vinit_cvg_sst1InitRegisters(stru
     const char *envp;
     int i;
 
-    if(!vinit_check(u, sstbase))
+    if(!sstbase)
         return(FXFALSE);
 
     if(vinit_check(u, sstbase) == FXFALSE)
@@ -3570,7 +3570,7 @@ static __attribute__((unused, noinline)) FxBool vinit_cvg_sst1InitIdleFBI(struct
     FxU32 cntr;
 
 
-    if(!vinit_check(u, sstbase))
+    if(!sstbase)
         return(FXFALSE);
 
     vinit_write(u, sstbase, VINIT_OFFSET(nopCMD), 0x0);
@@ -3591,7 +3591,7 @@ static __attribute__((unused, noinline)) FxBool vinit_cvg_sst1InitIdleFBINoNOP(s
     FxU32 cntr;
 
 
-    if(!vinit_check(u, sstbase))
+    if(!sstbase)
         return(FXFALSE);
 
     // vinit_write(u, sstbase, VINIT_OFFSET(nopCMD), 0x0);
@@ -3684,7 +3684,7 @@ static __attribute__((unused, noinline)) FxBool vinit_cvg_sst1InitResetTmus(stru
 
   FxU32 allowTexturing = (vinit_getenv(u, ("SSTV2_TEXMAP_DISABLE"))) ? 0 : 1;
 
-  if(!vinit_check(u, sstbase))
+  if(!sstbase)
       return(FXFALSE);
 
   if(vinit_check(u, sstbase) == FXFALSE)
@@ -3938,7 +3938,7 @@ static __attribute__((unused, noinline)) FxBool vinit_cvg_sst1InitCmdFifo(struct
     FxBool directExec = (vinit_getenv(u, ("SSTV2_CMDFIFO_DIRECT"))) ? FXTRUE : FXFALSE;
     FxBool disableHoles = (vinit_getenv(u, ("SSTV2_CMDFIFO_NOHOLES"))) ? FXTRUE : FXFALSE;
 
-    if(!vinit_check(u, sstbase))
+    if(!sstbase)
         return(FXFALSE);
 
     if(vinit_check(u, sstbase) == FXFALSE)
@@ -4038,7 +4038,7 @@ static __attribute__((unused, noinline)) FxBool vinit_cvg_sst1InitCmdFifoDirect(
     FxU32 pageStart = start >> 12;
     FxU32 pageEnd = (start+size-1) >> 12;
 
-    if(!vinit_check(u, sstbase))
+    if(!sstbase)
         return(FXFALSE);
 
     if(vinit_check(u, sstbase) == FXFALSE)
@@ -4148,7 +4148,7 @@ static __attribute__((unused, noinline)) FxBool vinit_cvg_sst1InitLfbLockDirect(
     (void)sstbase;
 
 
-   if(!vinit_check(u, sstbase))
+   if(!sstbase)
        return(FXFALSE);
 
    if(vinit_check(u, sstbase) == FXFALSE)
@@ -4202,7 +4202,7 @@ static __attribute__((unused, noinline)) FxBool vinit_cvg_sst1InitLfbUnlockDirec
     (void)sstbase;
 
 
-   if(!vinit_check(u, sstbase))
+   if(!sstbase)
        return(FXFALSE);
 
    if(vinit_check(u, sstbase) == FXFALSE)
@@ -4836,7 +4836,7 @@ static __attribute__((unused, noinline)) FxBool vinit_cvg_sst1InitVideoShutdown(
     (void)sstbase;
 
 
-   if(!vinit_check(u, sstbase))
+   if(!sstbase)
       return(FXFALSE);
 
    if(vinit_check(u, sstbase) == FXFALSE)
@@ -5013,7 +5013,7 @@ static __attribute__((unused, noinline)) FxBool vinit_cvg_sst1InitMonitorDetect(
    FxU32 gammaCorrectConstant = 0x5c;
    const char *envp;
 
-   if(!vinit_check(u, sstbase))
+   if(!sstbase)
        return(FXFALSE);
 
    if(vinit_check(u, sstbase) == FXFALSE)
@@ -5095,7 +5095,7 @@ vinit_cvg_sst1InitAllocBuffersDirect(struct voodoo_init *u, void *sstbase, FxU32
    FxU32 nCol = nColorBuffs;
    FxU32 nAux = nAuxBuffs;
 
-   if(!vinit_check(u, sstbase))
+   if(!sstbase)
        return(FXFALSE);
 
    // Setup buffer management...
@@ -5127,7 +5127,7 @@ static __attribute__((unused, noinline)) FxBool vinit_cvg_sst1InitAllocBuffers(s
 
    FxBool retVal;
 
-   if(!vinit_check(u, sstbase))
+   if(!sstbase)
        return(FXFALSE);
 
    if(vinit_check(u, sstbase) == FXFALSE)
@@ -5143,7 +5143,7 @@ static __attribute__((unused, noinline)) FxBool vinit_cvg_sst1InitAllocBuffers(s
      FxSet32Proc saveProc = u->set32;
      u->set32 = NULL;
 
-     vinit_cvg_sst1InitAllocBuffersDirect(u, u->slave,
+     vinit_cvg_sst1InitAllocBuffersDirect(u, vinit_optional_slave(u),
                                 nColorBuffs, nAuxBuffs);
 
      u->set32 = saveProc;
@@ -5174,7 +5174,7 @@ static __attribute__((unused, noinline)) FxBool vinit_cvg_sst1InitVideoBuffers(s
     const char *envp;
     int envval;
 
-    if(!vinit_check(u, sstbase))
+    if(!sstbase)
         return(FXFALSE);
 
     if(vinit_check(u, sstbase) == FXFALSE)
@@ -5749,7 +5749,7 @@ static __attribute__((unused, noinline)) FxBool vinit_cvg_sst1InitVideoBorder(st
     FxU32 fbiInit5;
 
 
-    if(!vinit_check(u, sstbase))
+    if(!sstbase)
         return(FXFALSE);
 
     if(vinit_check(u, sstbase) == FXFALSE)

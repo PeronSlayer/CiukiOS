@@ -330,6 +330,13 @@ static int decode(const volatile void *p, uint32_t *offset)
     uintptr_t a = (uintptr_t)p, b = (uintptr_t)io.board;
     if (a < b || a - b >= CM_VOODOO_GLIDE_WINDOW_BYTES) return A_PLAIN;
     uint32_t o = (uint32_t)(a - b);
+    /* Original paired FIFO polling addresses the slave's virtual identity.
+     * The kernel's completed transport has already fenced both physical
+     * rings before reporting a reader. No device pointer enters the client. */
+    if (o >= CM_VOODOO_GLIDE_BOARD_BYTES) {
+        if (!info.sli) return A_PLAIN;
+        o -= CM_VOODOO_GLIDE_BOARD_BYTES;
+    }
     *offset = o;
     if (o < 0x200000u) return A_REG;
     if (o < 0x400000u) {
@@ -877,6 +884,7 @@ int cm_voodoo_glide_sync(void)
     return stream_flush();
 }
 static int board_known;
+static int video_call(unsigned, uint32_t, uint32_t, uint32_t, uint32_t, const struct cm_voodoo_timing *);
 static int configured_call(unsigned command, void *record, uint32_t bytes)
 {
     uint32_t text_bytes = 0;
@@ -898,17 +906,14 @@ int cm_voodoo_glide_board(void)
 {
     if (!io.call || !io.board) return -E_NODEV;
     if (board_known || cm_voodoo_glide_opened) return 0;
-    struct cm_voodoo_info q;
-    memset(&q, 0, sizeof(q));
     /* fx-voodoo12 round 3: the kernel answers QUERY from Glide's own
      * detection path (sst1InitMapBoard + sst1InitRegisters with
      * sst1InitFillDeviceInfo + sst1InitGetDeviceInfo, voodoo_owner_detect),
      * run once on an idle board as grGlideInit runs it (cvg gpci.c:432-476
      * _grSstDetectResources, sst1 init/init.c:155-163); no OPEN is needed. */
-    int e = configured_call(CM_VOODOO_QUERY, &q, sizeof(q));
+    int e = video_call(CM_VOODOO_QUERY_VIDEO, 7, 0, 2, 1, NULL);
     if (e) return e;
-    if (!q.fbi_mb || !q.tmus) return -E_NODEV;
-    info = q;
+    if (!info.fbi_mb || !info.tmus) return -E_NODEV;
     board_known = 1;
     return 0;
 }
@@ -959,8 +964,8 @@ int cm_voodoo_glide_open(uint32_t width, uint32_t height, uint32_t refresh, uint
     int e = configured_call(CM_VOODOO_OPEN, &u, sizeof(u.i));
     return e ? e : session_open(&u.i);
 }
-int cm_voodoo_glide_video(uint32_t resolution, uint32_t refresh, uint32_t ncol, uint32_t naux,
-                          const struct cm_voodoo_timing *timing)
+static int video_call(unsigned command, uint32_t resolution, uint32_t refresh, uint32_t ncol, uint32_t naux,
+                       const struct cm_voodoo_timing *timing)
 {
     struct cm_voodoo_video *request = calloc(1, sizeof(*request));
     if (!request) return -12;
@@ -990,14 +995,34 @@ int cm_voodoo_glide_video(uint32_t resolution, uint32_t refresh, uint32_t ncol, 
             memcpy(request->data + used, text, text_bytes); used += text_bytes;
         }
     }
-    if (!e) e = call(CM_VOODOO_OPEN_VIDEO, request, (uint32_t)sizeof(*request) + used);
+    if (!e) e = call(command, request, (uint32_t)sizeof(*request) + used);
     if (!e) {
-        e = session_open(&request->info);
+        if (command == CM_VOODOO_OPEN_VIDEO) e = session_open(&request->info);
+        else info = request->info;
         memcpy(gamma_shadow[0], request->table.red, 32);
         memcpy(gamma_shadow[1], request->table.green, 32);
         memcpy(gamma_shadow[2], request->table.blue, 32);
     }
     free(request);
+    return e;
+}
+int cm_voodoo_glide_video(uint32_t resolution, uint32_t refresh, uint32_t ncol, uint32_t naux,
+                          const struct cm_voodoo_timing *timing)
+{
+    return video_call(CM_VOODOO_OPEN_VIDEO, resolution, refresh, ncol, naux, timing);
+}
+int cm_voodoo_glide_video_peer(uint32_t resolution, uint32_t refresh, uint32_t ncol, uint32_t naux,
+                               const struct cm_voodoo_timing *timing)
+{
+    if (!cm_voodoo_glide_opened || !info.sli) return -E_NODEV;
+    return video_call(CM_VOODOO_PAIR_VIDEO, resolution, refresh, ncol, naux, timing);
+}
+int cm_voodoo_glide_pair_ready(void)
+{
+    if (!cm_voodoo_glide_opened || !info.sli) return -E_NODEV;
+    struct cm_voodoo_info reply = {0};
+    int e = call(CM_VOODOO_PAIR_READY, &reply, sizeof(reply));
+    if (!e) info = reply;
     return e;
 }
 uint32_t cm_voodoo_glide_ring_bytes(void)

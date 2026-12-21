@@ -41,12 +41,38 @@ static int failures;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
 
 /* ---- the board behind the binding's VOODOO_BINDING_HOST calls ---- */
-static struct vm model;
-uint32_t voodoo_host_cfg_read(uint32_t offset) { return vm_cfg_read(&model, offset); }
-void voodoo_host_cfg_write(uint32_t offset, uint32_t value) { vm_cfg_write(&model, offset, value); }
-uint32_t voodoo_host_read(uint32_t offset) { return vm_read(&model, offset); }
-void voodoo_host_write(uint32_t offset, uint32_t value) { vm_write(&model, offset, value); }
-void voodoo_host_write16(uint32_t offset, uint32_t value) { vm_write16(&model, offset, value); }
+static struct vm model, peer_model;
+static bool pair_mode;
+static unsigned pair_failure;
+uint32_t voodoo_host_cfg_read(unsigned endpoint, uint32_t offset) { return vm_cfg_read(endpoint ? &peer_model : &model, offset); }
+void voodoo_host_cfg_write(unsigned endpoint, uint32_t offset, uint32_t value) { vm_cfg_write(endpoint ? &peer_model : &model, offset, value); }
+uint32_t voodoo_host_read(unsigned endpoint, uint32_t offset)
+{
+    if (pair_mode && !model.cvg && peer_model.cfg[4] == model.cfg[4]) {
+        CHECK(!endpoint);
+        endpoint = (vm_enable(&model) >> 10) & 1u;
+    }
+    return vm_read(endpoint ? &peer_model : &model, offset);
+}
+static void bus_write(unsigned endpoint, uint32_t offset, uint32_t value, bool half)
+{
+    unsigned last = endpoint;
+    if (pair_mode && !endpoint) {
+        bool shared = !model.cvg && peer_model.cfg[4] == model.cfg[4];
+        bool snooped = model.cvg && (vm_enable(&peer_model) & 0xff800000u) == (model.cfg[4] | (1u << 23));
+        if (shared || (snooped && (offset >= VD_CMDFIFO_ADDR || !vm_direct_reg((offset >> 2) & 255u)))) last = 1;
+    }
+    for (unsigned i = endpoint; i <= last; i++) {
+        struct vm *m = i ? &peer_model : &model;
+        if (pair_mode && !model.cvg && peer_model.cfg[4] == model.cfg[4] && offset < VD_CMDFIFO_ADDR) {
+            uint32_t required = vm_direct_reg((offset >> 2) & 255u) ? VD_INITWR_EN : VD_PCI_FIFOWR_EN;
+            if (!(vm_enable(m) & required)) continue;
+        }
+        if (half) vm_write16(m,offset,value); else vm_write(m,offset,value);
+    }
+}
+void voodoo_host_write(unsigned endpoint, uint32_t offset, uint32_t value) { bus_write(endpoint,offset,value,false); }
+void voodoo_host_write16(unsigned endpoint, uint32_t offset, uint32_t value) { bus_write(endpoint,offset,value,true); }
 
 /* ---- kernel services ---- */
 static char log_text[65536];
@@ -82,6 +108,7 @@ static struct resource resources[4];
 static unsigned claims, activations, releases, windows_returned, wc_returned;
 int registry_claim(enum res_type type, uint32_t start, uint32_t end, const char *owner, bool share)
 {
+    if (pair_failure==1 && claims==1) return -16;
     if (claims >= 4) return -16;
     resources[claims] = (struct resource){.type = type, .start = start, .end = end, .owner = owner, .generation = 7u + claims,
                                           .shareable = share};
@@ -93,21 +120,28 @@ int registry_quiesce(int handle, gen_t generation, bool (*idle)(int,gen_t))
 { CHECK(resources[handle].generation==generation && idle(handle,generation)); resources[handle].state=RS_QUIESCING; return 0; }
 int registry_release(int handle, gen_t generation) { CHECK(resources[handle].generation==generation); resources[handle].state=RS_RELEASED; releases++; return 0; }
 
-static uint8_t mapping_uc[64], mapping_wc[64];
+static uint8_t mapping_uc[128], mapping_wc[128];
 static uint32_t mapped_uc_bytes, mapped_wc_bytes;
 static bool pat_wc = true, mtrr_ok;
 static unsigned mtrr_calls, maps_before_mtrr;
 static uint32_t mtrr_phys, mtrr_wc_bytes, mtrr_uc_bytes;
-void *vmm_map_mmio(uint32_t phys, uint32_t bytes, bool uncached) { (void)phys; CHECK(uncached); mapped_uc_bytes = bytes; return mapping_uc; }
+void *vmm_map_mmio(uint32_t phys, uint32_t bytes, bool uncached)
+{
+    CHECK(uncached); mapped_uc_bytes = bytes;
+    if (pair_failure==2 && phys>=0xd9000000u) return NULL;
+    return mapping_uc + (pair_mode && phys >= 0xd9000000u ? 64 : 0);
+}
 void *vmm_ioremap(uint32_t phys, uint32_t bytes, int mode, int *applied)
 {
     (void)phys; CHECK(mode == VMM_CACHE_WC); mapped_wc_bytes = bytes;
     if (applied) *applied = pat_wc ? VMM_CACHE_WC : VMM_CACHE_UC;     /* without PAT: UC- (PCD) */
-    return mapping_wc;
+    return mapping_wc + (pair_mode && phys >= 0xd9000000u ? 64 : 0);
 }
 void vmm_revoke_mmio(void *mapped, uint32_t bytes) { (void)mapped; (void)bytes; }
-void vmm_iounmap(void *mapping, uint32_t bytes) { CHECK(mapping==mapping_wc && bytes==(14u<<20)); wc_returned++; }
-void vmm_release_mmio(void *mapping, uint32_t bytes) { CHECK(mapping==mapping_uc && bytes==(2u<<20)); windows_returned++; }
+void vmm_iounmap(void *mapping, uint32_t bytes)
+{ CHECK((mapping==mapping_wc || mapping==mapping_wc+64) && bytes==(14u<<20)); wc_returned++; }
+void vmm_release_mmio(void *mapping, uint32_t bytes)
+{ CHECK((mapping==mapping_uc || mapping==mapping_uc+64) && bytes==(2u<<20)); windows_returned++; }
 bool mtrr_pat_write_combining(void) { return pat_wc; }
 bool mtrr_device_write_combining(uint32_t phys, uint32_t wc_bytes, uint32_t uc_bytes)
 {
@@ -246,6 +280,136 @@ static void add_function(uint16_t vendor, uint16_t device, uint8_t dev, uint32_t
     functions[function_count++] = (struct pci_func){.bus = 1, .dev = dev, .fn = 0, .vendor = vendor, .device = device,
                                                     .revision = 2, .bar = {bar0}};
 }
+static int paired_binding(bool cvg,unsigned failure,const char *name)
+{
+    pair_mode = true;
+    pair_failure = failure;
+    proc_a.pid = 41; proc_b.pid = 42;
+    thread_a.process = &proc_a; thread_b.process = &proc_b;
+    add_function(0x121a,cvg ? 2 : 1,9,0xd8000000u);
+    add_function(0x121a,cvg ? 2 : 1,10,0xd9000000u);
+    vm_init(&model,cvg,DAC_ICS,4,2,4,4);
+    vm_init(&peer_model,cvg,DAC_ICS,4,2,4,4);
+    bool connected = failure!=4 && failure!=6;
+    model.sli_cable = peer_model.sli_cable = connected;
+    model.cfg[4] = 0xd8000000u; peer_model.cfg[4] = 0xd9000000u;
+    /* Original SST-1 master/slave clock straps, sli.c:60-73. */
+    if (!cvg) {
+        model.tmu_config_word = (model.tmu_config_word & ~63u) | (3u << 3) | 2u;
+        peer_model.tmu_config_word = (peer_model.tmu_config_word & ~63u) | (2u << 3) | 2u;
+    }
+    display_addin_boot();
+    if (failure==1 || failure==2) {
+        CHECK(!module_live && !model.writes && !peer_model.writes);
+        CHECK(releases==(failure==1 ? 1u : 2u));
+        CHECK(windows_returned==1 && wc_returned==(failure==1 ? 1u : 2u));
+        goto failed_bind;
+    }
+    CHECK(claims==2 && activations==2 && !model.writes && !peer_model.writes);
+    CHECK(resources[0].start==0xd8000000u && resources[1].start==0xd9000000u);
+    struct cm_voodoo_info info={0};
+    int e=call(&thread_a,CM_VOODOO_QUERY,&info,sizeof(info),&info);
+    CHECK(!e && info.boards==2 && info.sli==connected && info.peer_fbi_mb==(cvg || !connected ? 4u : 2u) && info.peer_tmus==2);
+    CHECK(!vm_enable(&model) && !vm_enable(&peer_model));
+    if (e) goto done;
+    struct cm_voodoo_video *v=calloc(1,sizeof(*v)); CHECK(v);
+    if (!v) goto done;
+    v->resolution=7; v->ncol=2; v->naux=1;
+    e=call(&thread_a,CM_VOODOO_OPEN_VIDEO,v,sizeof(*v),v);
+    CHECK(!e && v->info.sli==connected && v->info.width==640 && v->info.height==480);
+    if (e) { free(v); goto done; }
+    if (failure==3 || failure==6) {
+        if (failure==3) {
+            peer_model.hang=1;
+            CHECK(call(&thread_a,CM_VOODOO_IDLE,NULL,0,NULL)==-32);
+        } else model.hang=1; /* unconnected peer, master stalls during CLOSE */
+        CHECK(!call(&thread_a,CM_VOODOO_CLOSE,NULL,0,NULL));
+        CHECK(!monitor_3d() && !releases && !windows_returned && !wc_returned);
+        uint64_t before=model.reads+model.writes+peer_model.reads+peer_model.writes;
+        CHECK(call(&thread_a,CM_VOODOO_OPEN_VIDEO,v,sizeof(*v),NULL)==-32);
+        CHECK(before==model.reads+model.writes+peer_model.reads+peer_model.writes);
+        voodoo_power_down();
+        voodoo_power_down();
+        CHECK(unload_addin()<0 && module_live && !releases && !windows_returned && !wc_returned);
+        free(v);
+        goto failed_bind; /* deliberately retained failed writer, no fabricated recovery */
+    }
+    if (failure==4) {
+        CHECK(!(model.fbi[VR_FBIINIT1] & (1u<<23)) && !(peer_model.fbi[VR_FBIINIT1] & (1u<<23)));
+        CHECK(!call(&thread_a,CM_VOODOO_CLOSE,NULL,0,NULL));
+        CHECK(!vm_enable(&model) && !vm_enable(&peer_model));
+        free(v); goto done;
+    }
+    CHECK(v->info.mem_offset==vm_pages(&model) && vm_pages(&model)==vm_pages(&peer_model));
+    CHECK(v->info.tiles_x==20 && model.fbi[VR_FBIINIT1] & (1u<<23));
+    CHECK(peer_model.fbi[VR_FBIINIT1] & (1u<<23));
+    CHECK(!cvg || (v->info.fifo_start==vm_fifo_start(&model) && v->info.fifo_start==vm_fifo_start(&peer_model)));
+    CHECK(!cvg ? peer_model.cfg[4]==model.cfg[4] : peer_model.cfg[4]==0xd9000000u);
+    CHECK(call(&thread_b,CM_VOODOO_PAIR_READY,&info,sizeof(info),NULL)==-13);
+    CHECK(!call(&thread_a,CM_VOODOO_PAIR_VIDEO,v,sizeof(*v),v));
+    uint64_t writes=model.writes+peer_model.writes;
+    v->refresh=3;
+    CHECK(call(&thread_a,CM_VOODOO_PAIR_VIDEO,v,sizeof(*v),NULL)==-22);
+    CHECK(writes==model.writes+peer_model.writes); v->refresh=0;
+    CHECK(!call(&thread_a,CM_VOODOO_PAIR_READY,&info,sizeof(info),&info));
+    model.check=peer_model.check=1;
+    struct {uint32_t words,flags,data[128];} stream={0};
+    const uint32_t registers[]={VR_FBZMODE,VR_CLIPLEFTRIGHT,VR_CLIPBOTTOMTOP,VR_C1,VR_ZACOLOR,VR_FASTFILLCMD};
+    const uint32_t values[]={VD_ENRECTCLIP|VD_RGBWRMASK|VD_ZAWRMASK|(1u<<VD_DRAWBUFFER_SHIFT),640,480,0xff0000u,0x3344u,0};
+    stream.words=12;
+    for (unsigned i=0;i<6;i++) {
+        stream.data[i*2]=cvg ? PKT1(registers[i],1,0) : registers[i]<<2;
+        stream.data[i*2+1]=values[i];
+    }
+    uint64_t mf=model.fills,sf=peer_model.fills;
+    CHECK(!call(&thread_a,cvg ? CM_VOODOO_PACKETS : CM_VOODOO_RECORDS,&stream,8+12*4,NULL));
+    CHECK(!call(&thread_a,CM_VOODOO_IDLE,NULL,0,NULL));
+    CHECK(model.fills==mf+1 && peer_model.fills==sf+1);
+    uint32_t filled;
+    CHECK(vm_phys(&model,1,4,0,&filled) && vm_fb_load16(&model,filled)==0xf800);
+    CHECK(vm_phys(&peer_model,1,4,1,&filled) && vm_fb_load16(&peer_model,filled)==0xf800);
+    stream.words=2;
+    stream.data[0]=cvg ? PKT1(VR_LFBMODE,1,0) : (uint32_t)VR_LFBMODE<<2;
+    stream.data[1]=1u<<VD_LFB_WRITEBUF_SHIFT;
+    CHECK(!call(&thread_a,cvg ? CM_VOODOO_PACKETS : CM_VOODOO_RECORDS,&stream,16,NULL));
+    stream.words=64;
+    for (unsigned y=0;y<32;y++) {
+        stream.data[y*2]=VOODOO_REC_16BIT | (VD_LFB_ADDR+y*VD_LFB_STRIDE+8u);
+        stream.data[y*2+1]=0x1000u+y;
+    }
+    CHECK(!call(&thread_a,CM_VOODOO_RECORDS,&stream,8+64*4,NULL));
+    struct {struct cm_voodoo_read_buffer r; uint16_t pixels[32];} read={.r={4,0,1,32,CM_VOODOO_READ_BACK}};
+    CHECK(!call(&thread_a,CM_VOODOO_READ_BUFFER,&read,sizeof(read),&read));
+    for (unsigned y=0;y<32;y++) CHECK(read.pixels[y]==0x1000u+y);
+    uint32_t at;
+    CHECK(vm_phys(&model,1,4,0,&at) && vm_fb_load16(&model,at)==0x1000);
+    CHECK(vm_phys(&peer_model,1,4,1,&at) && vm_fb_load16(&peer_model,at)==0x1001);
+    CHECK(vm_phys(&model,1,4,2,&at) && vm_fb_load16(&model,at)==0x1002);
+    CHECK(vm_phys(&peer_model,1,4,3,&at) && vm_fb_load16(&peer_model,at)==0x1003);
+    stream.words=2; stream.data[0]=VD_TEX_ADDR; stream.data[1]=0x12345678u;
+    CHECK(!call(&thread_a,CM_VOODOO_RECORDS,&stream,16,NULL));
+    CHECK(model.tex[0][0]==0x78 && peer_model.tex[0][0]==0x78);
+    CHECK(!memcmp(model.tex[0],peer_model.tex[0],4));
+    CHECK(!call(&thread_a,CM_VOODOO_IDLE,NULL,0,NULL));
+    model.check=peer_model.check=0;
+    CHECK(!call(&thread_a,CM_VOODOO_CLOSE,NULL,0,NULL));
+    CHECK(!vm_enable(&model) && !vm_enable(&peer_model) && peer_model.cfg[4]==0xd9000000u);
+    CHECK(!model.fifo_hits && !peer_model.fifo_hits && !model.outside && !peer_model.outside);
+    CHECK(!call(&thread_a,CM_VOODOO_OPEN_VIDEO,v,sizeof(*v),v));
+    struct cm_voodoo_relay relay={1};
+    CHECK(!call(&thread_a,CM_VOODOO_RELAY,&relay,sizeof(relay),NULL) && monitor_3d());
+    display_addin_display_event(0,"dos");
+    CHECK(!monitor_3d() && !call(&thread_a,CM_VOODOO_IDLE,NULL,0,NULL));
+    display_addin_process_exit(&proc_a);
+    CHECK(!vm_enable(&model) && !vm_enable(&peer_model) && peer_model.cfg[4]==0xd9000000u);
+    free(v);
+done:
+    CHECK(!unload_addin() && releases==2 && windows_returned==2 && wc_returned==2);
+failed_bind:
+    vm_free(&model); vm_free(&peer_model);
+    fprintf(stderr,"voodoo binding %s: %s\n",name,failures ? "FAIL" : "PASS");
+    return failures ? 1 : 0;
+}
 
 /* Round 3: a CPU without PAT WC (Pentium II class). */
 static int no_pat(bool refused)
@@ -278,6 +442,12 @@ static int no_pat(bool refused)
 
 int main(int argc, char **argv)
 {
+    if (argc>1 && !strncmp(argv[1],"pair-",5)) {
+        bool cvg=strstr(argv[1],"sst1")==NULL;
+        unsigned failure=strstr(argv[1],"claim") ? 1 : strstr(argv[1],"map") ? 2 :
+            strstr(argv[1],"close-hang") ? 6 : strstr(argv[1],"hang") ? 3 : strstr(argv[1],"unconnected") ? 4 : 0;
+        return paired_binding(cvg,failure,argv[1]);
+    }
     if (argc > 1 && !strcmp(argv[1], "nopat")) return no_pat(false);
     if (argc > 1 && !strcmp(argv[1], "nopat-refused")) return no_pat(true);
     proc_a.pid = 41; proc_b.pid = 42;

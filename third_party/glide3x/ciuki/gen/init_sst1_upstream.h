@@ -1767,7 +1767,7 @@ static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitRegisters(str
     const char *envp;
     int i;
 
-    if(!vinit_check(u, sstbase))
+    if(!sstbase)
         return(FXFALSE);
 
     if(vinit_check(u, sstbase) == FXFALSE)
@@ -2967,7 +2967,7 @@ static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitIdleFBI(struc
     FxU32 cntr;
 
 
-    if(!vinit_check(u, sstbase))
+    if(!sstbase)
         return(FXFALSE);
 
     vinit_write(u, sstbase, VINIT_OFFSET(nopCMD), 0x0);
@@ -2988,7 +2988,7 @@ static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitIdleFBINoNOP(
     FxU32 cntr;
 
 
-    if(!vinit_check(u, sstbase))
+    if(!sstbase)
         return(FXFALSE);
 
     /* vinit_write(u, sstbase, VINIT_OFFSET(nopCMD), 0x0); */
@@ -3288,7 +3288,7 @@ static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitVideo(struct 
     const char *envp;
     int envval;
 
-    if(!vinit_check(u, sstbase))
+    if(!sstbase)
         return(FXFALSE);
 
     if(vinit_check(u, sstbase) == FXFALSE)

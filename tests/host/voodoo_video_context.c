@@ -49,6 +49,21 @@ int test_video(unsigned resolution, unsigned rate, const struct cm_voodoo_timing
     return test_video_counts(resolution,rate,input,2,1);
 }
 #ifndef CIUKI_GLIDE_SST1
+int test_pair_identity(void)
+{
+    assert(sst1InitNumBoardsInSystem()==2);
+    FxU32 *master=sst1InitMapBoard(0),*slave=sst1InitMapBoard(1);
+    assert(master && slave && master!=slave && !sst1InitMapBoard(2));
+    sst1DeviceInfoStruct info={0};
+    assert(sst1InitGetDeviceInfo(slave,&info) && info.sliDetected && info.sliPaired);
+    assert(info.numberTmus==2 && info.fbiMemSize==4);
+    return 1;
+}
+int test_pair_video(void)
+{
+    return sst1InitVideoBuffers(sst1InitMapBoard(1),7,0,2,1,NULL,0);
+}
+int test_pair_ready(void) { return sst1InitSli(sst1InitMapBoard(0),sst1InitMapBoard(1)); }
 int test_buffers(unsigned ncol,unsigned naux)
 {
     return sst1InitAllocBuffers((void *)cm_voodoo_glide_window(),ncol,naux);

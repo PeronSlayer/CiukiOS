@@ -1,17 +1,17 @@
 /* SPDX-License-Identifier: GPL-2.0-only
- * fx-voodoo12: kernel owner of one Voodoo Graphics (121a:0001) or Voodoo2
- * (121a:0002) add-in board. Decisions of the owner (2026-11-25 20:00):
+ * fx-voodoo12: kernel owner of Voodoo Graphics (121a:0001) or Voodoo2
+ * (121a:0002) add-in boards. Decisions of the owner (2026-11-25 20:00):
  *   1. clients submit verified streams (voodoo_verify.h);
  *   2. PCI configuration writes (initEnable, VCLK) only here, in the
  *      upstream sequences (voodoo_hw.c);
  *   3. second display owner: while a session holds the pass-through relay
  *      the monitor shows the board; the desktop presenter grants it
  *      (display ops) and gets it back on exit, crash and mode change;
- *   5. one board, its own detection; a second board is reported, untouched.
+ *   5. Originally one board. fx-tdfxfin Part 8 reserves a same-chip peer;
+ *      only the original detection and setup may admit it as SLI.
  * Host-testable: hardware through struct voodoo_io, the desktop through
- * struct voodoo_display. The kernel binding (PCI claim of BAR0, the DRM
- * control dispatch, the process-exit and presenter hooks) is the next lane
- * of the contract and is not in this file. */
+ * struct voodoo_display. driver.c supplies the PCI/BAR claims, DRM control
+ * dispatch, process-exit and presenter hooks. */
 #ifndef CIUKI_VOODOO_OWNER_H
 #define CIUKI_VOODOO_OWNER_H
 #include "voodoo_hw.h"
@@ -42,7 +42,13 @@ struct voodoo_owner_stats {
 struct voodoo_found { uint32_t dac, fbi_mb, tmus, tmu_mb[2]; };
 struct voodoo_owner {
     struct voodoo_board board;
+    struct voodoo_board peer_board;
+    struct voodoo_io peer_io;
+    uint32_t phys[2];
+    uint8_t peer_revision;
+    bool peer_bound, paired, pair_retained;
     struct cg_ini *ini;             /* exclusive live session's parsed copy */
+    struct cg_ini *peer_ini;        /* independent original DAC/stack state */
     struct cm_voodoo_video *video;  /* exclusively owned copy, never a user pointer */
     struct cg_ini_memory video_memory;
     struct voodoo_verifier verifier;
@@ -67,6 +73,10 @@ struct voodoo_owner {
 /* Identity only (sstfb_id_tbl: 121a:0001, 121a:0002); no hardware access. */
 int voodoo_owner_claim(struct voodoo_owner *, const struct voodoo_io *, uint16_t device, uint8_t revision,
                        const struct voodoo_display *);
+/* Binding-only authority, after both full PCI/BAR domains are reserved.
+ * Does not touch hardware or infer a ribbon from the inventory. */
+int voodoo_owner_claim_peer(struct voodoo_owner *, const struct voodoo_io *, uint8_t revision,
+                            const uint32_t phys[2]);
 /* fx-voodoo12 round 3: board memory from Glide's own detection path, as
  * grGlideInit runs it before any window (cvg glide3/src/gpci.c:432-476
  * _grSstDetectResources: sst1InitMapBoard, sst1InitRegisters, which calls
@@ -120,6 +130,9 @@ int voodoo_owner_control_ini(struct voodoo_owner *, uint32_t session, unsigned c
                              const struct cg_ini_memory *);
 int voodoo_owner_control_video(struct voodoo_owner *, uint32_t session, void *, uint32_t bytes,
                                const struct cg_ini_memory *);
+int voodoo_owner_pair_video(struct voodoo_owner *, uint32_t session, void *, uint32_t bytes);
+int voodoo_owner_query_video(struct voodoo_owner *, uint32_t session, void *, uint32_t bytes,
+                             const struct cg_ini_memory *);
 
 /* Decision 5: of the 3D-only boards found, the first in bus order is used;
  * the others are reported and left alone. Returns the index or -1. */

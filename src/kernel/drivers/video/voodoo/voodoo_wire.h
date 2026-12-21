@@ -35,12 +35,17 @@ enum {
     CM_VOODOO_GAMMA_VALUE,     /* copied cm_voodoo_gamma_value; original Gamma/GammaRGB */
     CM_VOODOO_OPEN_VIDEO,      /* copied original resolution/refresh/timing/settings */
     CM_VOODOO_ALLOC_BUFFERS,   /* original CVG buffer selector within OPEN's storage */
+    CM_VOODOO_PAIR_VIDEO,      /* same copied video input: result of the peer in OPEN's paired transaction */
+    CM_VOODOO_PAIR_READY,      /* completed original SLI setup, all-die idle proof */
+    CM_VOODOO_QUERY_VIDEO,     /* copied initialization settings during original discovery */
 };
 struct cm_voodoo_info {
     uint32_t device, revision, dac, fbi_mb, tmus, tmu_mb[2];
     uint32_t width, height, refresh, ncol, naux, mem_offset;
     uint32_t fifo_start, fifo_bytes;   /* Voodoo2: the address Glide's local jump targets */
     uint32_t fullscreen, lost;
+    uint32_t boards, sli, tiles_x;
+    uint32_t peer_revision, peer_dac, peer_fbi_mb, peer_tmus, peer_tmu_mb[2];
 };
 struct cm_voodoo_open { uint32_t width, height, refresh, ncol, naux, flags; };
 struct cm_voodoo_buffers { uint32_t ncol, naux; };

@@ -105,7 +105,7 @@ FxBool initGetDeviceInfo(FxU32 device, InitDeviceInfo *d)
     d->hwDep.vgInfo.nTFX = i->tmus;
     d->hwDep.vgInfo.tfxRev = 1;
     d->hwDep.vgInfo.tfxRam = i->tmu_mb[0];
-    d->hwDep.vgInfo.sliDetect = FXFALSE;
+    d->hwDep.vgInfo.sliDetect = i->sli ? FXTRUE : FXFALSE;
     d->regs.hwDep.VGRegDesc.baseAddress = (FxU32 *)(void *)cm_voodoo_glide_window();
     return FXTRUE;
 }

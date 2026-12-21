@@ -14,7 +14,8 @@
  * clock deadline and a read cap (upstream loops forever); a failed wait
  * marks the board faulted and later calls only perform the relay-safe
  * exit; settings come from copied original INI/video arguments, with no
- * process environment access. SLI is absent (one board). Built-in DAC detection and custom INI clock/mode
+ * process environment access. Original paired SLI executes only after the
+ * binding reserves both PCI/BAR domains. Built-in DAC detection and custom INI clock/mode
  * transactions, rendering defaults, idle/reset, resolution, gamma tables,
  * FIFO/LFB/relay and Voodoo2 silicon/delay/monitor routines now execute
  * complete original source through checked kernel callbacks. Register
@@ -158,6 +159,13 @@ enum voodoo_chip voodoo_chip_of(uint16_t vendor, uint16_t device);
 int voodoo_board_init(struct voodoo_board *, const struct voodoo_io *, uint16_t device, uint8_t revision);
 int voodoo_board_init_ini(struct voodoo_board *, const struct voodoo_io *, uint16_t device, uint8_t revision,
                           struct cg_ini *);
+int voodoo_board_init_configured(struct voodoo_board *, const struct voodoo_io *, uint16_t device, uint8_t revision,
+                                 struct cg_ini *, const struct cm_voodoo_video *);
+/* Both complete reserved BARs, same chip type. The original routines see
+ * the peer and real count from their first detection access onwards. */
+int voodoo_boards_init(struct voodoo_board *master, struct voodoo_board *slave, const struct voodoo_io io[2],
+                       uint16_t device, const uint8_t revision[2], const uint32_t phys[2],
+                       struct cg_ini *const ini[2], const struct cm_voodoo_video *);
 /* sst1InitVideoBuffers (switchPassThru FXFALSE): mode, buffers, memory FIFO,
  * graphics and video clocks, DAC mode, video unit, memory clear. The relay
  * stays where it is; voodoo_relay() moves it. ncol 2..3, naux 0..1. */

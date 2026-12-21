@@ -44,7 +44,7 @@ static struct vm m;
 static struct voodoo_owner owner;
 struct desk { int acquires, releases, refuse; };
 static struct desk desk;
-static unsigned commands[16];
+static unsigned commands[32];
 static int last_error;
 /* Register stores the model counted outside the FIFO before the session's
  * streams started (the kernel owner's own OPEN sequence, not Glide's). */
@@ -57,7 +57,7 @@ static void desk_release(void *c) { struct desk *d = c; d->releases++; }
 static int transport(unsigned command, void *record, uint32_t bytes)
 {
     void *k = NULL;
-    if (command >= 0x50u && command < 0x60u) commands[command - 0x50u]++;
+    if (command >= 0x50u && command < 0x70u) commands[command - 0x50u]++;
     if (bytes) {
         k = malloc(bytes);
         memcpy(k, record, bytes);
@@ -264,7 +264,7 @@ static void scenario_fullscreen(void)
     CHECK(desk.acquires == 1);
     /* round 3: QUERY reports the memory from the kernel's detection, no probe OPEN */
     CHECK(commands[CM_VOODOO_OPEN_VIDEO - 0x50] == 1 && cm_voodoo_glide_stats.probe_opens == 0);
-    CHECK(owner.stats.detects == 1 && commands[CM_VOODOO_QUERY - 0x50] >= 1);
+    CHECK(owner.stats.detects == 1 && commands[CM_VOODOO_QUERY_VIDEO - 0x50] >= 1);
 
     /* flat triangles (Glide 3 vertex layout, constant colour) */
     grVertexLayout(GR_PARAM_XY, 0, GR_PARAM_ENABLE);

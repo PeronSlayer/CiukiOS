@@ -64,6 +64,10 @@ static int vinit_video_extent(struct voodoo_init *u, const struct voodoo_init_ti
 {
     uint32_t tiles = u->b->chip == VOODOO_CVG ? t->tilesInX : t->tilesInX_Over2 * 2u;
     uint32_t pages = u->b->fbi_mem_mb == 1 ? 256u : u->b->fbi_mem_mb == 2 ? 512u : 1024u;
+    /* The complete original video entry uses aggregate capacity before
+     * SLI setup installs packed per-card spacing. Only an owned peer can
+     * supply it. No client is admitted until the final physical check. */
+    if (u->b->peer && u->b->sli_detected) pages *= 2u;
     if (!t->xDimension || t->xDimension > 1024u || !t->yDimension || t->yDimension > 1024u ||
         (u->b->chip != VOODOO_CVG && t->tilesInX_Over2 > 16u) ||
         !tiles || tiles > 32u || tiles < (t->xDimension + 31u) / 32u ||
@@ -126,6 +130,17 @@ static int vinit_check(struct voodoo_init *u, void *base)
 static void *vinit_current_token(struct voodoo_init *u)
 {
     return u->b == u->root ? (void *)u : (void *)u->peer;
+}
+static void *vinit_optional_slave(struct voodoo_init *u)
+{
+    /* A detected pair may reach AllocBuffers before setup has selected its
+     * slave. Preserve that original NULL/false result only within genuine
+     * reciprocal authority; a claimed pair without a peer still faults. */
+    if (!u->peer || u->peer->peer != u->root || !u->root->phys_addr || !u->peer->phys_addr ||
+        u->root->phys_addr == u->peer->phys_addr) {
+        fail(u->root, -EINVAL_, "original_init_peer"); return NULL;
+    }
+    return u->slave;
 }
 static int vinit_reset_retry(struct voodoo_init *u, int again)
 {

@@ -282,8 +282,8 @@ int voodoo_board_init(struct voodoo_board *b, const struct voodoo_io *io, uint16
 {
     return voodoo_board_init_ini(b, io, device, revision, NULL);
 }
-int voodoo_board_init_ini(struct voodoo_board *b, const struct voodoo_io *io, uint16_t device, uint8_t revision,
-                          struct cg_ini *ini)
+static int board_prepare(struct voodoo_board *b, const struct voodoo_io *io, uint16_t device, uint8_t revision,
+                         struct cg_ini *ini)
 {
     if (!b || !io || !io->cfg_read || !io->cfg_write || !io->read || !io->write || !io->write16 || !io->now || !io->delay)
         return -EINVAL_;
@@ -296,14 +296,54 @@ int voodoo_board_init_ini(struct voodoo_board *b, const struct voodoo_io *io, ui
     b->pass_disable = VD_EN_VGA_PASSTHRU; b->pass_enable = 0;
     for (int t = 0; t < 3; t++) { b->tmu_init0[t] = VD_TREXINIT0_DEFAULT; b->tmu_init1[t] = VD_TREXINIT1_DEFAULT; }
     b->tmu_revision = 0xdead;
+    return 0;
+}
+static int board_registers(struct voodoo_board *b)
+{
     struct voodoo_init u = vinit_begin(b);
     int ok = VINIT_CALL(&u, sst1InitRegisters);
     if (!ok && !b->fault) fail(b, -EIO_, "register_init");
-    if (!b->fault && (!b->fbi_mem_mb || b->tmus < 1 || b->tmus > 2 || b->sli_detected))
+    if (!b->fault && (!b->fbi_mem_mb || b->tmus < 1 || b->tmus > 2 || (b->sli_detected && !b->peer)))
         fail(b, -EOPNOTSUPP_, "topology");
     if (b->fault) { voodoo_exit(b, b->reason); return b->fault; }
     b->mapped = true;
     return 0;
+}
+int voodoo_board_init_ini(struct voodoo_board *b, const struct voodoo_io *io, uint16_t device, uint8_t revision,
+                          struct cg_ini *ini)
+{
+    return voodoo_board_init_configured(b, io, device, revision, ini, NULL);
+}
+int voodoo_board_init_configured(struct voodoo_board *b, const struct voodoo_io *io, uint16_t device, uint8_t revision,
+                                 struct cg_ini *ini, const struct cm_voodoo_video *video)
+{
+    int e = board_prepare(b, io, device, revision, ini);
+    if (!e) b->video = video;
+    return e ? e : board_registers(b);
+}
+int voodoo_boards_init(struct voodoo_board *master, struct voodoo_board *slave,
+                       const struct voodoo_io io[2], uint16_t device, const uint8_t revision[2],
+                       const uint32_t phys[2], struct cg_ini *const ini[2], const struct cm_voodoo_video *video)
+{
+    /* Establish both authority records before the first original detection
+     * call. Initializing one board and attaching its peer afterwards loses
+     * boardsInSystem and the original per-board cached strap result. */
+    if (!master || !slave || master == slave || !io || !revision || !phys || !phys[0] || !phys[1] ||
+        phys[0] == phys[1] || ((phys[0] | phys[1]) & (VD_BAR_BYTES - 1u))) return -EINVAL_;
+    int e = board_prepare(master, &io[0], device, revision[0], ini ? ini[0] : NULL);
+    if (!e) e = board_prepare(slave, &io[1], device, revision[1], ini ? ini[1] : NULL);
+    if (e) return e;
+    master->peer = slave; slave->peer = master;
+    master->phys_addr = phys[0]; slave->phys_addr = phys[1];
+    master->video = slave->video = video;
+    e = board_registers(master);
+    if (!e) e = board_registers(slave);
+    if (!e && !!master->sli_detected != !!slave->sli_detected) e = -EINVAL_;
+    if (e) {
+        fail(master, e, "paired_register_init"); fail(slave, e, "paired_register_init");
+        voodoo_exit(master, master->reason); voodoo_exit(slave, slave->reason);
+    }
+    return e;
 }
 
 /* sst1InitCalcGrxClk: cvg dac.c:473-506, initvg dac.c (board straps). */
@@ -466,7 +506,8 @@ static int video_open(struct voodoo_board *b, uint32_t width, uint32_t height, u
     if (!m || ncol < 2 || ncol > 3 || naux > 1) return -EINVAL_;
     if (b->chip == VOODOO_SST1 && (ncol != 2 || naux != 1)) return -EINVAL_;
     uint32_t pages = b->fbi_mem_mb == 1 ? 256u : b->fbi_mem_mb == 2 ? 512u : 1024u;
-    if (!request && pages < (ncol + naux) * m->mem_offset) return -ENOMEM_;
+    uint32_t logical_pages = pages * (b->peer && b->sli_detected ? 2u : 1u);
+    if (!request && logical_pages < (ncol + naux) * m->mem_offset) return -ENOMEM_;
     if (!request && b->chip == VOODOO_SST1 && !m->memfifo[b->fbi_mem_mb == 1 ? 0 : b->fbi_mem_mb == 2 ? 1 : 2])
         return -ENOMEM_;
     int resolution = width == 512 ? (height == 256 ? 0xb : 3) :
@@ -550,6 +591,7 @@ int voodoo_alloc_buffers(struct voodoo_board *b, uint32_t ncol, uint32_t naux)
     if (ncol < 2u || ncol > 3u || naux > 1u || ncol + naux > b->buffer_capacity) return -EINVAL_;
     struct voodoo_init u = vinit_begin(b);
     int ok = vinit_cvg_sst1InitAllocBuffers(&u, &u, ncol, naux);
+    if (!vinit_poll(&u)) return b->fault;
     if (!ok || b->fault) return b->fault ? b->fault : fail(b, -EIO_, "buffer_allocation");
     b->ncol = ncol; b->naux = naux;
     return 0;
@@ -576,12 +618,32 @@ int voodoo_sli_setup(struct voodoo_board *master, struct voodoo_board *slave)
         !master->init_timing || !slave->init_timing || master->sli_enabled || slave->sli_enabled) return -EINVAL_;
     if (master->fault || slave->fault) return master->fault ? master->fault : slave->fault;
     struct voodoo_init u = vinit_begin(master);
+    u.fresh_storage = true;
     int ok = master->chip == VOODOO_CVG ? vinit_cvg_sst1InitSli(&u, &u, slave) :
                                         vinit_sst1_sst1InitSli(&u, &u, slave);
     int e = sli_result(&u, ok, "sli_setup");
     if (!e) {
         master->sli_enabled = true;
         master->master_pci_owner = u.master_pci_owner != 0;
+        /* SLI changes the physical buffer spacing, not the logical screen.
+         * Preserve the original result in the private live mode used by
+         * both the verifier and the FIFO allocator. */
+        struct voodoo_board *boards[2] = {master, slave};
+        for (unsigned i = 0; i < 2; i++) {
+            struct voodoo_board *b = boards[i];
+            /* SST-1's original SLI routine updates the mapper register but
+             * has no corresponding device-info field assignment. Capture
+             * the programmed field; never recalculate its rounding. */
+            b->video_memoffset = (rreg(master->chip == VOODOO_SST1 ? master : b, VR_FBIINIT2) &
+                                   VD_VIDEO_BUFFER_OFFSET) >> VD_VIDEO_BUFFER_OFFSET_SHIFT;
+            if (master->fault || slave->fault) { e = master->fault ? master->fault : slave->fault; break; }
+            b->active_mode.mem_offset = (uint16_t)b->video_memoffset;
+            b->mode = &b->active_mode;
+            b->mem_pages = b->fbi_mem_mb * 256u;
+            if (!b->video_memoffset || b->video_memoffset > b->mem_pages / (b->ncol + b->naux))
+                { e = fail(b, -EINVAL_, "sli_storage"); break; }
+        }
+        if (e) { fail(master, e, "sli_storage"); fail(slave, e, "sli_storage"); }
     }
     return e;
 }
@@ -592,6 +654,8 @@ int voodoo_sli_shutdown(struct voodoo_board *master)
     int ok = master->chip == VOODOO_CVG ? vinit_cvg_sst1InitShutdownSli(&u, &u) :
                                         vinit_sst1_sst1InitShutdownSli(&u, &u);
     int e = sli_result(&u, ok, "sli_shutdown");
+    if (!e && master->chip == VOODOO_SST1 && (cfg_rd(master->peer, 0x10u) & ~15u) != master->peer->phys_addr)
+        e = fail(master, -EIO_, "sli_bar_restore");
     if (!e) master->sli_enabled = false;
     return e;
 }
@@ -637,6 +701,7 @@ int voodoo_cmdfifo_enable(struct voodoo_board *b)
     unsigned long virtual_token = 0;
     uint32_t start = 0, size = 0;
     int ok = vinit_cvg_sst1InitCmdFifo(&u, &u, true, &virtual_token, &start, &size, NULL);
+    if (!vinit_poll(&u)) return b->fault;
     if (!ok || b->fault) return b->fault ? b->fault : fail(b, -EIO_, "cmdfifo");
     b->fifo_start = start; b->fifo_size = size;
     return 0;
@@ -648,6 +713,7 @@ int voodoo_cmdfifo_disable(struct voodoo_board *b)
     if (!b->cmdfifo && !(rreg(b, VR_FBIINIT7) & VD_EN_CMDFIFO)) return 0;
     struct voodoo_init u = vinit_begin(b);
     int ok = vinit_cvg_sst1InitCmdFifo(&u, &u, false, NULL, NULL, NULL, NULL);
+    if (!vinit_poll(&u)) return b->fault;
     if (!ok || b->fault) return b->fault ? b->fault : fail(b, -EIO_, "cmdfifo_disable");
     b->lfb_locked = false;
     return 0;
@@ -660,6 +726,7 @@ int voodoo_lfb_lock(struct voodoo_board *b)
     if (b->fault) return b->fault;
     struct voodoo_init u = vinit_begin(b);
     int ok = vinit_cvg_sst1InitLfbLock(&u, &u);
+    if (!vinit_poll(&u)) return b->fault;
     return !ok && !b->fault ? fail(b, -EIO_, "lfb_lock") : b->fault;
 }
 /* sst1InitLfbUnlock + sst1InitLfbUnlockDirect (util.c:880-935): with the
@@ -671,6 +738,7 @@ int voodoo_lfb_unlock(struct voodoo_board *b)
     if (b->fault) return b->fault;
     struct voodoo_init u = vinit_begin(b);
     int ok = vinit_cvg_sst1InitLfbUnlock(&u, &u);
+    if (!vinit_poll(&u)) return b->fault;
     return !ok && !b->fault ? fail(b, -EIO_, "lfb_unlock") : b->fault;
 }
 /* sst1InitVideoShutdown (cvg video.c:773-801), switchPassThruToVGA. */

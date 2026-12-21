@@ -53,6 +53,7 @@ struct vm_pll { uint32_t m, n, p, l, ib, set; };
 struct vm_svert { float x, y, r, g, b, a, z, wb, w0, s0, t0, w1, s1, t1; };
 struct vm {
     int cvg, dac, tmus, fb_mb, tmu_mb[2], revision, hang;
+    int sli_cable;
     uint32_t cfg[64];
     uint32_t vclk_enable_writes, vclk_disable_writes, init_enable_writes;
     uint32_t enable_log[256]; unsigned enable_log_n;
@@ -209,8 +210,14 @@ static uint32_t vm_height(const struct vm *m) { return (m->fbi[VR_VIDEODIMENSION
 static int vm_phys(const struct vm *m, int buffer /* 0 front 1 back 2 aux */, uint32_t x, uint32_t y, uint32_t *out)
 {
     uint32_t idx = buffer == 2 ? vm_ncol(m) : buffer == 0 ? m->displayed : m->displayed ^ 1u;
+    if (m->fbi[VR_FBIINIT1] & (1u << 23)) y >>= 1;
     *out = idx * vm_pages(m) * 4096u + y * vm_tiles(m) * 64u + x * 2u;
     return *out + 1u < (uint32_t)m->fb_mb << 20;
+}
+static int vm_owns_row(const struct vm *m, uint32_t y)
+{
+    return !(m->fbi[VR_FBIINIT1] & (1u << 23)) ||
+        (y & 1u) == ((vm_enable(m) >> 11) & 1u);
 }
 static uint32_t vm_fifo_start(const struct vm *m) { return (m->fbi[VR_CMDFIFOBASE] & 0x3ffu) << 12; }
 static uint32_t vm_fifo_end(const struct vm *m) { return (((m->fbi[VR_CMDFIFOBASE] >> 16) & 0x3ffu) + 1u) << 12; }
@@ -227,6 +234,7 @@ static uint32_t vm_fb_load16(struct vm *m, uint32_t at)
 }
 static void vm_pixel(struct vm *m, int buffer, uint32_t x, uint32_t y, uint32_t v)
 {
+    if (!vm_owns_row(m, y)) return;
     uint32_t at;
     if (m->check && (x >= vm_width(m) || y >= vm_height(m))) m->outside++;
     if (!vm_phys(m, buffer, x, y, &at)) { m->beyond++; return; }
@@ -781,6 +789,7 @@ static void vm_shade(struct vm *m, const struct vm_tri *q, int32_t x, int32_t y,
     uint32_t fbz = m->fbi[VR_FBZMODE], cp = m->fbi[VR_FBZCOLORPATH], am = m->fbi[VR_ALPHAMODE];
     uint32_t yorigin = (m->fbi[VR_FBIINIT3] >> VD_YORIGIN_SHIFT) & 0x3ffu;
     int32_t scry = (fbz & (1u << 17)) ? (int32_t)yorigin - y : y;
+    if (!vm_owns_row(m, (uint32_t)scry)) return;
     if (fbz & VD_ENRECTCLIP) {
         uint32_t lr = m->fbi[VR_CLIPLEFTRIGHT], bt = m->fbi[VR_CLIPBOTTOMTOP];
         if (scry < (int32_t)((bt >> 16) & 0x3ffu) || scry >= (int32_t)(bt & 0x3ffu) ||
@@ -1129,6 +1138,7 @@ static void vm_lfb_pixel(struct vm *m, uint32_t x, uint32_t y, uint32_t rgb, uin
      * 2148-2215): the store's colour enters after the colour combine unit. */
     m->lfb_pipeline++;
     uint32_t sy = (fbz & (1u << 17)) ? (yorigin - y) & 0x3ffu : y, at;
+    if (!vm_owns_row(m, sy)) return;
     uint32_t lr = m->fbi[VR_CLIPLEFTRIGHT], bt = m->fbi[VR_CLIPBOTTOMTOP];
     if ((fbz & VD_ENRECTCLIP) && (x < ((lr >> 16) & 0x3ffu) || x >= (lr & 0x3ffu) || sy < ((bt >> 16) & 0x3ffu) ||
                                   sy >= (bt & 0x3ffu))) return;
@@ -1344,6 +1354,12 @@ static uint32_t vm_read(void *c, uint32_t at)
         return s;
     }
     if (i == VR_VRETRACE) return m->vretrace;
+    /* Read-only ribbon/memory straps consumed by the original MapBoard/
+     * information code. Programming defaults cannot erase board straps. */
+    if (m->sli_cable && m->cvg && i == VR_FBIINIT5) return m->fbi[i] | (1u << 14);
+    if (m->sli_cable && !m->cvg && i == VR_FBIINIT1) return m->fbi[i] | (1u << 2);
+    if (m->sli_cable && !m->cvg && i == VR_FBIINIT3 && !(vm_enable(m) & VD_FBIINIT23_REMAP))
+        return m->fbi[i] | (6u << 8);
     if (i == VD_STAT_CHROMA_FAIL && chip == 0) return m->chroma_fail;
     if (i == VR_FBIINIT6 && m->cvg) return (m->fbi_init6 & ~VD_GPIO_3) | (m->monitor ? VD_GPIO_3 : 0u);
     if (i == VR_HVRETRACE) {                             /* a beam somewhere in the frame */
@@ -1408,4 +1424,46 @@ static void vm_init(struct vm *m, int cvg, int dac, int fb_mb, int tmus, int tmu
     m->nand_osc = 6000u; m->nor_osc = 6400u; m->monitor = 1u; m->tf_limit[0] = m->tf_limit[1] = 11u;
 }
 static void vm_free(struct vm *m) { free(m->fb); free(m->tex[0]); free(m->tex[1]); free(m->valid); }
+/* Independent PCI endpoints for fixtures using the real paired owner.
+ * Address routing follows original CVG snoop/SST-1 shared-BAR controls. */
+struct vm_pair_endpoint { struct vm *master, *slave; unsigned index; };
+static inline uint32_t vm_pair_cfg_read(void *ctx,uint32_t at)
+{
+    struct vm_pair_endpoint *p=ctx;
+    return vm_cfg_read(p->index ? p->slave : p->master,at);
+}
+static inline void vm_pair_cfg_write(void *ctx,uint32_t at,uint32_t value)
+{
+    struct vm_pair_endpoint *p=ctx;
+    vm_cfg_write(p->index ? p->slave : p->master,at,value);
+}
+static inline uint32_t vm_pair_read(void *ctx,uint32_t at)
+{
+    struct vm_pair_endpoint *p=ctx;
+    unsigned index=p->index;
+    if (!p->master->cvg && p->slave->cfg[4]==p->master->cfg[4]) index=(vm_enable(p->master)>>10)&1u;
+    return vm_read(index ? p->slave : p->master,at);
+}
+static inline void vm_pair_store(void *ctx,uint32_t at,uint32_t value,int half)
+{
+    struct vm_pair_endpoint *p=ctx;
+    unsigned first=p->index,last=p->index;
+    bool shared=!p->master->cvg && p->slave->cfg[4]==p->master->cfg[4];
+    if (shared) { first=0; last=1; }
+    bool snooped=p->master->cvg &&
+        (vm_enable(p->slave)&0xff800000u)==(p->master->cfg[4] | (1u<<23));
+    if (!first && snooped && (at>=VD_CMDFIFO_ADDR || !vm_direct_reg((at>>2)&255u))) last=1;
+    for (unsigned i=first;i<=last;i++) {
+        struct vm *m=i ? p->slave : p->master;
+        if (shared && at<VD_CMDFIFO_ADDR) {
+            uint32_t bit=vm_direct_reg((at>>2)&255u) ? VD_INITWR_EN : VD_PCI_FIFOWR_EN;
+            if (!(vm_enable(m)&bit)) continue;
+        }
+        if (half) vm_write16(m,at,value); else vm_write(m,at,value);
+    }
+}
+static inline void vm_pair_write(void *ctx,uint32_t at,uint32_t value) { vm_pair_store(ctx,at,value,0); }
+static inline void vm_pair_write16(void *ctx,uint32_t at,uint32_t value) { vm_pair_store(ctx,at,value,1); }
+static inline uint64_t vm_pair_now(void *ctx) { return vm_now(((struct vm_pair_endpoint *)ctx)->master); }
+static inline void vm_pair_delay(void *ctx,uint32_t us) { vm_delay(((struct vm_pair_endpoint *)ctx)->master,us); }
 #endif

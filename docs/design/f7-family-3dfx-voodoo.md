@@ -2394,3 +2394,47 @@ account also remain unfinished. Exact returned-pointer LFB access events,
 explicit GL/WGL multisampling and inherited active VSA SLI/AA remain open.
 Current verification and the lead's default-policy/i386/H1 commands are in
 the Part 7 report; implementation tiers and physical evidence are retained.
+
+## fx-tdfxfin Part 8: production Voodoo1/2 paired ownership
+
+The production add-in binding now reserves and maps two independent 16 MiB
+same-chip PCI domains before either original initializer executes. Original
+strap/setting detection decides whether they form an SLI pair; an inventory
+peer alone is insufficient. Independent original parser/DAC state receives
+the same validated copied video settings. The complete original video,
+SLI, command-FIFO and shutdown routines run under that authority. CVG keeps
+separate decodes and command snooping; SST-1 shares only the two reserved
+BAR bases and restores the peer decode before successful handback. The
+source comparison and decision are in
+[tdfx-ddx-port.md, Part 8](tdfx-ddx-port.md#fx-tdfxfin-part-8-binding-the-original-paired-initialization).
+
+The owner captures the original programmed packed spacing and validates
+each physical card's storage before exposing it. Completion checks both
+FIFO readers, textures follow the original broadcast route, and readback
+selects each physical line owner. Client discovery carries the original
+settings before detection; CVG's second original video caller consumes its
+actual result from the atomic paired OPEN transaction only for identical
+input, the same owner and an all-die idle proof. There is no successful
+stand-in for an unexecuted initializer. The generated setting-name inventory
+now covers all seven original init units per chip (164 names); original
+source bytes and the 106-function inventory remain unchanged.
+
+Native fixtures exercise production claims/mappings and routing, original
+two-card discovery/video/SLI/shutdown, actual packed fills and readback,
+texture replication, clean close/reopen, DOS and process-exit handback.
+Second-domain reservation failures unwind without device initialization.
+An unconnected peer stays out of SLI. A hung peer retains both claims and
+mappings and refuses reopen; repeated terminal callbacks must preserve that
+retention. The allocator keeps its pre-existing aggregate 16 MiB parser
+arena limit; the client adds virtual board identity space without committing
+additional peer RAM. No memory cap is raised and no admission tier changes.
+
+This closes the missing production paired binding and base two-colour/one-
+aux storage path. It does not close the whole initialization obligation:
+optional physical monitor/master routing and SST-1 triple-buffer storage
+and live callers remain incomplete. Exact arbitrary returned-pointer LFB
+access events, explicit GL/WGL multisample semantics and inherited active
+VSA SLI/AA adoption remain incomplete. Full i386 Glide/fxMesa execution and
+the repository's forced LeakSanitizer gates require the lead's normal host
+environment. Current exact results and rerun commands are in the Part 8
+report. No OS image, physical timing or hardware qualification is claimed.

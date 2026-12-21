@@ -20816,7 +20816,7 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Hardware-support evidence prose; its retained Windows path documents the historical Win32 payload, not a native installed-path operation.", "hits": [
-         ["f69a2a3373a789a37682df2d6ac15f4c097dbf9dd065a24c98ddd8998076db2c", [3468]]
+         ["500069be205eae9ebe4fbf499f776fe30c3dfd5e075cc46e2872d2dc1b958263", [3468]]
        ]}
     ],
     "config/l10n.json": [
@@ -41844,8 +41844,10 @@
        "reason": "Private Voodoo command/program names and typed kernel/client dispatch; no installed-folder or filesystem operation.", "hits": [
          ["51652fd6faa8bcc875021407ff0981b220936130398f3c5114ee9527cfcda400", [425]],
          ["d20b4ec4939d76a6a57a030d162dc3dcefdc9035c361f4834d36fa2dd56fae7a", [427]],
-         ["a52cca7219be49b5cd559a41822eb71f266cb7ef8891f70f3acbcae174eb1322", [428]],
-         ["d296365ab6aa847f602e8d0c6a9b14b2ece736912de9ab51f35a73a30124ad85", [431]],
+         ["80a87da47d9322756a5ad183af62638e586b002ce22cb006e5991f67b27ffd92", [476]],
+         ["67543481a3346740ca38114a2632d6081c5a651995ac7798ba3d104986b6b8ca", [478]],
+         ["31ba5bd18c21fa6575245b80c7e962c68b1b2ccf6a7a9dc9de996f37c3e31bcd", [480]],
+         ["ad2c6ca0947da31e0e872e8cc13d416daac6cec4327c70c195715c7fe73fdd62", [481]],
          ["d0d1998a053040e36fecf40667ce5200188945ef8ea412318f783a4f05bbb68e", [435]]
        ]}
     ],
@@ -42002,7 +42004,10 @@
          ["f85907aa8c7115d265ed3d1da5c14fea90694017809470dcb0972d11635580cb", [878]],
          ["f074233192259d30a4002aabeaab0b16e3b71984c7d8040c1168d89a9008dc25", [882]],
          ["4930cc80cf4c2e8320b8826b02a32d2d5afcfa8be423a44200092efb973a4412", [887]],
-         ["c7b8cd2e58dc6072042cd4c0469aec1a8e44e6c1fe1c8c340adeb985966c4500", [890]]
+         ["c7b8cd2e58dc6072042cd4c0469aec1a8e44e6c1fe1c8c340adeb985966c4500", [890]],
+         ["36c1bfd4d9672dd2e9f8d6c83189e2dcd55d1cf6fe7e9d2f9f3e9579f779b680", [967]],
+         ["53ff1471bc37ca5cbe27b4958459bdecee34aa42444870c1b8abc6ca583dd23c", [998]],
+         ["570a1053be45e9b1a3a99d937d858109db513cd536feb17b3e60f81c4d401e34", [1000]]
        ]}
     ],
     "sdk/voodoo/glide/glue.h": [

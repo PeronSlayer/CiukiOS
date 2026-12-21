@@ -256,6 +256,8 @@ static void relinquish(void *ctx) { (void)ctx; }
 static struct voodoo_owner owner;
 static int exchange(unsigned command, void *data, uint32_t bytes)
 {
+    if (command == CM_VOODOO_QUERY_VIDEO)
+        return voodoo_owner_query_video(&owner, 7, data, bytes, &memory);
     if (command == CM_VOODOO_OPEN_VIDEO)
         return voodoo_owner_control_video(&owner, 7, data, bytes, &memory);
     if (command == CM_VOODOO_QUERY_INI || command == CM_VOODOO_OPEN_INI)

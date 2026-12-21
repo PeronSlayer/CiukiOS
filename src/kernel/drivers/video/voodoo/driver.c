@@ -5,7 +5,9 @@
  *
  *   - Boot (voodoo_boot, init.c platform devices): identity only, as Linux
  *     sstfb_id_tbl matches the two IDs; the first function in bus order is
- *     used, the others are reported once and left alone (owner decision 5).
+ *     used. Part 8 also reserves the first same-chip peer before detection;
+ *     original hardware straps decide whether that owned pair is SLI.
+ *     Other functions are reported once and left alone.
  *     No register or configuration access at boot (round 2 point 8: the
  *     full bring-up runs at the first session, as Glide's grSstWinOpen).
  *     Round 3: the first CM_VOODOO_QUERY runs Glide's detection path
@@ -31,8 +33,9 @@
  *     register alias stays UC (PCD|PWT; SDM Table 12-7). Linux sstfb maps
  *     with plain ioremap and programs none (v6.1 sstfb.c:1371-1378).
  *   - PCI configuration: only the registers the upstream sequences write
- *     (initEnable 40h, busSnoop 44h/48h, siProcess 54h, VCLK C0h/E0h); any
- *     other write is refused and logged.
+ *     (initEnable 40h, busSnoop 44h/48h, siProcess 54h, VCLK C0h/E0h);
+ *     SST-1's original SLI sequence may also switch the reserved peer's
+ *     BAR0 between the two claimed bases. Other writes are refused.
  *   - Clients: CIUKI_DRM_VOODOO_TOKEN render3d calls (abi.h) in the calling
  *     thread, one session per board, owned by the opening process.
  *   - Hooks: process exit ends the owner's session (relay back to VGA,
@@ -76,14 +79,18 @@ int voodoo_buffers_reserve(void)
     return owner_storage ? 0 : -ENOMEM;
 }
 static struct kmutex lock;
-static struct pci_func board;
+struct voodoo_endpoint {
+    struct pci_func pci;
+    int handle;
+    gen_t generation;
+    volatile uint8_t *mapped_uc, *mapped_wc;
+    int cache_mode, mtrr_state;
+    uint32_t cache_phys, cache_bytes;
+    bool shared_decode;
+};
+static struct voodoo_endpoint endpoints[2] = {{.handle=-1}, {.handle=-1}};
+static unsigned endpoint_count;
 static bool present;
-static int claim = -1;
-static gen_t claim_generation;
-static volatile uint8_t *uc, *wc;
-static int wc_applied;
-static int mtrr_wc;                       /* round 3: 1 MTRR WC (no PAT), -1 refused, 0 not asked */
-static uint32_t mtrr_phys, mtrr_bytes;    /* fx-patwc: the WC range held, given back at stop */
 static uint32_t others;
 static bool lost_logged;
 
@@ -108,28 +115,28 @@ static void relay_unlock(void)
 #ifdef VOODOO_BINDING_HOST
 /* tests/host/voodoo_binding_test.c: the chip model behind the same calls
  * (configuration space and BAR0 offsets), as tdfx/driver.c's TDFX_HOST. */
-uint32_t voodoo_host_cfg_read(uint32_t offset);
-void voodoo_host_cfg_write(uint32_t offset, uint32_t value);
-uint32_t voodoo_host_read(uint32_t offset);
-void voodoo_host_write(uint32_t offset, uint32_t value);
-void voodoo_host_write16(uint32_t offset, uint32_t value);
+uint32_t voodoo_host_cfg_read(unsigned endpoint, uint32_t offset);
+void voodoo_host_cfg_write(unsigned endpoint, uint32_t offset, uint32_t value);
+uint32_t voodoo_host_read(unsigned endpoint, uint32_t offset);
+void voodoo_host_write(unsigned endpoint, uint32_t offset, uint32_t value);
+void voodoo_host_write16(unsigned endpoint, uint32_t offset, uint32_t value);
 void voodoo_host_drain(void);
 #define wc_drain voodoo_host_drain
 #else
 #define wc_drain cpu_write_drain
 #endif
-static uint32_t cfg_address(uint32_t offset)
+static uint32_t cfg_address(const struct voodoo_endpoint *p, uint32_t offset)
 {
-    return 0x80000000u | (uint32_t)board.bus << 16 | (uint32_t)board.dev << 11 | (uint32_t)board.fn << 8 | (offset & 0xfcu);
+    return 0x80000000u | (uint32_t)p->pci.bus << 16 | (uint32_t)p->pci.dev << 11 | (uint32_t)p->pci.fn << 8 | (offset & 0xfcu);
 }
 static uint32_t io_cfg_read(void *ctx, uint32_t offset)
 {
-    (void)ctx;
+    struct voodoo_endpoint *p = ctx;
 #ifdef VOODOO_BINDING_HOST
-    if (cfg_address(offset)) return voodoo_host_cfg_read(offset);
+    if (cfg_address(p, offset)) return voodoo_host_cfg_read((unsigned)(p-endpoints), offset);
 #endif
     uint32_t f = irq_save();
-    outl(0xcf8, cfg_address(offset));
+    outl(0xcf8, cfg_address(p, offset));
     uint32_t v = inl(0xcfc);
     irq_restore(f);
     return v;
@@ -141,52 +148,72 @@ bool voodoo_config_write_allowed(uint32_t offset)
 }
 static void io_cfg_write(void *ctx, uint32_t offset, uint32_t value)
 {
-    (void)ctx;
+    struct voodoo_endpoint *p = ctx;
     static bool refused_logged;
-    if (!voodoo_config_write_allowed(offset)) {
+    /* Only the owned SST-1 peer may move, and only between the two ranges
+     * held by this binding. No process supplies an address. */
+    bool paired_bar = offset == 0x10u && endpoint_count == 2u && p == &endpoints[1] && p->pci.device == 1u &&
+        (value == (endpoints[0].pci.bar[0] & ~15u) || value == (p->pci.bar[0] & ~15u));
+    if (!voodoo_config_write_allowed(offset) && !paired_bar) {
         if (!refused_logged) klog("[voodoo] config write refused offset=%02x", offset);
         refused_logged = true;
         return;
     }
 #ifdef VOODOO_BINDING_HOST
-    if (cfg_address(offset)) { voodoo_host_cfg_write(offset, value); return; }
-#endif
+    if (cfg_address(p, offset)) voodoo_host_cfg_write((unsigned)(p-endpoints), offset, value);
+#else
     uint32_t f = irq_save();
-    outl(0xcf8, cfg_address(offset));
+    outl(0xcf8, cfg_address(p, offset));
     outl(0xcfc, value);
     irq_restore(f);
+#endif
+    if (paired_bar) {
+        if ((io_cfg_read(ctx, offset) & ~15u) != value) {
+            owner_storage->board.fault = owner_storage->peer_board.fault = -EIO;
+            owner_storage->board.reason = owner_storage->peer_board.reason = "bar_readback";
+            return;
+        }
+        p->shared_decode = value == (endpoints[0].pci.bar[0] & ~15u);
+    }
 }
-static volatile uint32_t *word(uint32_t offset)
+static struct voodoo_endpoint *decode_endpoint(struct voodoo_endpoint *p)
 {
-    return offset < UC_BYTES ? (volatile uint32_t *)(uc + offset) : (volatile uint32_t *)(wc + (offset - UC_BYTES));
+    return p->shared_decode ? &endpoints[0] : p;
+}
+static volatile uint32_t *word(struct voodoo_endpoint *p, uint32_t offset)
+{
+    return offset < UC_BYTES ? (volatile uint32_t *)(p->mapped_uc + offset) : (volatile uint32_t *)(p->mapped_wc + (offset - UC_BYTES));
 }
 static uint32_t io_read(void *ctx, uint32_t offset)
 {
-    (void)ctx;
+    struct voodoo_endpoint *p = ctx;
+    p = decode_endpoint(p);
     if (offset >= BAR0_BYTES) return 0xffffffffu;
     if (offset >= UC_BYTES) wc_drain();            /* WC stores land before an LFB read (PAT or MTRR WC) */
 #ifdef VOODOO_BINDING_HOST
-    return voodoo_host_read(offset & ~3u);
+    return voodoo_host_read((unsigned)(p-endpoints), offset & ~3u);
 #endif
-    return *word(offset & ~3u);
+    return *word(p, offset & ~3u);
 }
 static void io_write(void *ctx, uint32_t offset, uint32_t value)
 {
-    (void)ctx;
+    struct voodoo_endpoint *p = ctx;
+    p = decode_endpoint(p);
     if (offset >= BAR0_BYTES) return;
 #ifdef VOODOO_BINDING_HOST
-    voodoo_host_write(offset & ~3u, value); return;
+    voodoo_host_write((unsigned)(p-endpoints), offset & ~3u, value); return;
 #endif
-    *word(offset & ~3u) = value;
+    *word(p, offset & ~3u) = value;
 }
 static void io_write16(void *ctx, uint32_t offset, uint32_t value)
 {
-    (void)ctx;
+    struct voodoo_endpoint *p = ctx;
+    p = decode_endpoint(p);
     if (offset < UC_BYTES || offset >= BAR0_BYTES) return;     /* LFB only */
 #ifdef VOODOO_BINDING_HOST
-    voodoo_host_write16(offset, value); return;
+    voodoo_host_write16((unsigned)(p-endpoints), offset, value); return;
 #endif
-    *(volatile uint16_t *)(wc + (offset - UC_BYTES)) = (uint16_t)value;
+    *(volatile uint16_t *)(p->mapped_wc + (offset - UC_BYTES)) = (uint16_t)value;
 }
 static uint64_t io_now(void *ctx)
 {
@@ -226,6 +253,34 @@ static void display_release(void *ctx)
 }
 
 /* ---- boot: identity ---- */
+static int endpoint_reserve(struct voodoo_endpoint *p)
+{
+    uint32_t phys = p->pci.bar[0] & ~15u, size = pci_bar_bytes(&p->pci, 0);
+    if ((p->pci.bar[0] & 7u) || !phys || (phys & (BAR0_BYTES-1u)) ||
+        phys > UINT32_MAX-BAR0_BYTES || size < BAR0_BYTES) {
+        klog("[voodoo] board refused pci=121a:%04x at=%02x:%02x.%u bar0=%08x size=%u reason=bar", p->pci.device,
+             p->pci.bus, p->pci.dev, p->pci.fn, p->pci.bar[0], size);
+        return -ENODEV;
+    }
+    p->handle = registry_claim(RES_MMIO, phys, phys + BAR0_BYTES, "voodoo", false);
+    if (p->handle < 0) {
+        klog("[voodoo] board refused pci=121a:%04x reason=claim error=%d", p->pci.device, p->handle);
+        return p->handle;
+    }
+    p->generation = registry_get((unsigned)p->handle)->generation;
+    if (!mtrr_pat_write_combining()) {
+        bool cvg = p->pci.device == 2u;
+        p->mtrr_state = mtrr_device_write_combining(phys, cvg ? 8u << 20 : BAR0_BYTES, cvg ? 4096u : 0u) ? 1 : -1;
+        if (p->mtrr_state > 0) { p->cache_phys = phys; p->cache_bytes = cvg ? 8u << 20 : BAR0_BYTES; }
+    }
+    p->mapped_uc = vmm_map_mmio(phys, UC_BYTES, true);
+    p->mapped_wc = vmm_ioremap(phys + UC_BYTES, BAR0_BYTES - UC_BYTES, VMM_CACHE_WC, &p->cache_mode);
+    if (!p->mapped_uc || !p->mapped_wc || registry_activate(p->handle, p->generation) < 0) {
+        klog("[voodoo] board refused pci=121a:%04x reason=map", p->pci.device);
+        return -EIO;
+    }
+    return 0;
+}
 static int voodoo_bind(const struct pci_func *candidate)
 {
     if (!owner_storage) return -ENOMEM;
@@ -246,53 +301,39 @@ static int voodoo_bind(const struct pci_func *candidate)
     if (pick < 0) return -ENODEV;
     if (candidate && (candidate->bus!=fns[pick]->bus || candidate->dev!=fns[pick]->dev ||
                       candidate->fn!=fns[pick]->fn)) return -ENODEV;
-    board = *fns[pick];
-    uint32_t phys = board.bar[0] & ~0xfu, size = pci_bar_bytes(&board, 0);
-    if ((board.bar[0] & 1u) || !phys || size < BAR0_BYTES) {
-        klog("[voodoo] board refused pci=121a:%04x at=%02x:%02x.%u bar0=%08x size=%u reason=bar", board.device,
-             board.bus, board.dev, board.fn, board.bar[0], size);
-        return -ENODEV;
+    endpoint_count = 1;
+    endpoints[0].pci = *fns[pick];
+    /* Original SLI detection needs a real second same-chip card. Reserve
+     * its complete aperture before any original init access. A different
+     * family card remains an independently reported add-in. */
+    for (unsigned i = (unsigned)pick + 1u; i < n; i++) {
+        if (fns[i]->device != endpoints[0].pci.device) continue;
+        endpoints[1].pci = *fns[i];
+        endpoint_count = 2;
+        if (others) others--;
+        break;
     }
-    claim = registry_claim(RES_MMIO, phys, phys + BAR0_BYTES, "voodoo", false);    /* end exclusive */
-    if (claim < 0) {
-        klog("[voodoo] board refused pci=121a:%04x reason=claim error=%d", board.device, claim);
-        return claim;
-    }
-    claim_generation = registry_get((unsigned)claim)->generation;
-    /* Round 3: Glide's MTRR pairs where PAT cannot give WC, before the
-     * aliases are made (the order of Glide's sst1InitCaching before the
-     * board is used, and of Linux arch_phys_wc_add before ioremap_wc). */
-    /* fx-patwc: mtrr_pat_write_combining is false on the PAT-erratum CPUs
-     * too (Pentium Pro to Core Duo), where Linux turns PAT off. */
-    if (!mtrr_pat_write_combining()) {
-        bool cvg = board.device == 0x0002u;
-        mtrr_wc = mtrr_device_write_combining(phys, cvg ? 8u << 20 : BAR0_BYTES, cvg ? 4096u : 0u) ? 1 : -1;
-        if (mtrr_wc > 0) { mtrr_phys = phys; mtrr_bytes = cvg ? 8u << 20 : BAR0_BYTES; }
-    }
-    uc = vmm_map_mmio(phys, UC_BYTES, true);
-    wc = vmm_ioremap(phys + UC_BYTES, BAR0_BYTES - UC_BYTES, VMM_CACHE_WC, &wc_applied);
-    if (!uc || !wc || registry_activate(claim, claim_generation) < 0) {
-        klog("[voodoo] board refused pci=121a:%04x reason=map", board.device);
-        if (uc) vmm_release_mmio((void *)uc, UC_BYTES);
-        if (wc) vmm_iounmap((void *)wc, BAR0_BYTES - UC_BYTES);
-        uc = wc = 0;
-        if (mtrr_wc > 0) (void)mtrr_device_release(mtrr_phys, mtrr_bytes);   /* fx-patwc */
-        mtrr_wc = 0; mtrr_phys = mtrr_bytes = 0;
-        (void)registry_release(claim, claim_generation);
-        claim = -1;
-        return -EIO;
+    for (unsigned i = 0; i < endpoint_count; i++) {
+        int e = endpoint_reserve(&endpoints[i]);
+        if (e) return e; /* module exit releases every already reserved domain */
     }
     kmutex_init_named(&lock, "voodoo");
-    const struct voodoo_io io = {0, io_cfg_read, io_cfg_write, io_read, io_write, io_write16, io_now, io_delay};
+    const struct voodoo_io io = {&endpoints[0], io_cfg_read, io_cfg_write, io_read, io_write, io_write16, io_now, io_delay};
     const struct voodoo_display display = {0, display_acquire, display_release};
-    int e=voodoo_owner_claim(owner_storage, &io, board.device, board.revision, &display);
+    int e=voodoo_owner_claim(owner_storage, &io, endpoints[0].pci.device, endpoints[0].pci.revision, &display);
+    if (!e && endpoint_count == 2u) {
+        struct voodoo_io peer_io = io;
+        peer_io.ctx = &endpoints[1];
+        const uint32_t bases[2] = {endpoints[0].pci.bar[0] & ~15u, endpoints[1].pci.bar[0] & ~15u};
+        e = voodoo_owner_claim_peer(owner_storage, &peer_io, endpoints[1].pci.revision, bases);
+    }
     if (e) return e;  /* the rejected binding's module exit withdraws its resources */
     present = true;
     klog("[voodoo] board pci=121a:%04x rev=%u at=%02x:%02x.%u bar0=%08x cache=%s others=%u detect=first-query bringup=per-program shutdown=per-program",
-         board.device, board.revision, board.bus, board.dev, board.fn, phys,
+         endpoints[0].pci.device, endpoints[0].pci.revision, endpoints[0].pci.bus, endpoints[0].pci.dev, endpoints[0].pci.fn, endpoints[0].pci.bar[0] & ~15u,
          /* fx-patwc: the MTRR method first (vmm_ioremap now reports WC under
           * the device pair too); "uc+wc" is the PAT method. */
-         mtrr_wc > 0 ? (board.device == 0x0002u ? "uc+mtrr-wc8" : "uc+mtrr-wc16") : wc_applied == VMM_CACHE_WC ? "uc+wc"
+         endpoints[0].mtrr_state > 0 ? (endpoints[0].pci.device == 0x0002u ? "uc+mtrr-wc8" : "uc+mtrr-wc16") : endpoints[0].cache_mode == VMM_CACHE_WC ? "uc+wc"
                                              : "uc", others);
     return 0;
 }
@@ -304,6 +345,7 @@ static uint32_t max_bytes(unsigned command)
 {
     switch (command) {
     case CM_VOODOO_IDENTITY:
+    case CM_VOODOO_PAIR_READY:
     case CM_VOODOO_QUERY:
     case CM_VOODOO_OPEN: return sizeof(struct cm_voodoo_info);
     case CM_VOODOO_ALLOC_BUFFERS: return sizeof(struct cm_voodoo_buffers);
@@ -314,6 +356,8 @@ static uint32_t max_bytes(unsigned command)
     case CM_VOODOO_READ_BUFFER: return sizeof(struct cm_voodoo_read_buffer) + 1024u * 768u * 2u;
     case CM_VOODOO_GAMMA: return sizeof(struct cm_voodoo_gamma);
     case CM_VOODOO_GAMMA_VALUE: return sizeof(struct cm_voodoo_gamma_value) + CM_VOODOO_INI_MAX_TEXT;
+    case CM_VOODOO_PAIR_VIDEO:
+    case CM_VOODOO_QUERY_VIDEO:
     case CM_VOODOO_OPEN_VIDEO: return sizeof(struct cm_voodoo_video) + CM_VOODOO_INI_MAX_TEXT;
     case CM_VOODOO_QUERY_INI:
     case CM_VOODOO_OPEN_INI: return sizeof(struct cm_voodoo_ini) + CM_VOODOO_INI_MAX_TEXT;
@@ -429,10 +473,12 @@ uint32_t voodoo_render3d_call(struct proc_thread *t, struct ciuki_w32_render3d_a
             if (command == CM_VOODOO_QUERY_INI || command == CM_VOODOO_OPEN_INI) {
                 const struct cg_ini_memory memory = {&ini_memory, ini_allocate, ini_release};
                 e = voodoo_owner_control_ini(owner_storage, pid, command, k, bytes, &memory);
-            } else if (command == CM_VOODOO_OPEN_VIDEO) {
+            } else if (command == CM_VOODOO_OPEN_VIDEO || command == CM_VOODOO_QUERY_VIDEO) {
                 const struct cg_ini_memory memory = {&ini_memory, ini_allocate, ini_release};
-                e = voodoo_owner_control_video(owner_storage, pid, k, bytes, &memory);
-            } else e = voodoo_owner_control(owner_storage, pid, command, k, bytes);
+                e = command == CM_VOODOO_OPEN_VIDEO ? voodoo_owner_control_video(owner_storage, pid, k, bytes, &memory) :
+                    voodoo_owner_query_video(owner_storage, pid, k, bytes, &memory);
+            } else if (command == CM_VOODOO_PAIR_VIDEO) e = voodoo_owner_pair_video(owner_storage, pid, k, bytes);
+            else e = voodoo_owner_control(owner_storage, pid, command, k, bytes);
             if (command == CM_VOODOO_OPEN || command == CM_VOODOO_OPEN_INI || command == CM_VOODOO_OPEN_VIDEO)
                 log_open(e, pid, k);
             if (owner_storage->stats.detects != detects) log_detect(e, pid);
@@ -534,23 +580,23 @@ static int voodoo_stop(void)
     }
     /* The owner returned the pass-through relay before withdrawing aliases.
      * A failed claim release retains the module in quarantine. */
-    if (uc) vmm_release_mmio((void *)uc,UC_BYTES);
-    if (wc) vmm_iounmap((void *)wc,BAR0_BYTES-UC_BYTES);
-    uc=wc=NULL;
-    /* fx-patwc: the WC (and UC) pairs go back with the aliases, as Glide's
-     * shutdown turns its caching off (sst1InitCaching with enable FALSE)
-     * and Linux arch_phys_wc_del at a driver's fini; a later bind decides
-     * afresh. */
-    if (mtrr_wc > 0) (void)mtrr_device_release(mtrr_phys, mtrr_bytes);
-    mtrr_wc = 0; mtrr_phys = mtrr_bytes = 0;
-    if (claim>=0) {
-        const struct resource *r=registry_get((unsigned)claim);
-        if (!r || r->generation!=claim_generation) return -EIO;
-        int e=r->state==RS_ACTIVE ? registry_quiesce(claim,claim_generation,resource_idle) : 0;
-        if (!e) e=registry_release(claim,claim_generation);
-        if (e) return e;
-        claim=-1;
+    for (unsigned i = endpoint_count; i > 0; i--) {
+        struct voodoo_endpoint *p = &endpoints[i-1u];
+        if (p->mapped_uc) vmm_release_mmio((void *)p->mapped_uc, UC_BYTES);
+        if (p->mapped_wc) vmm_iounmap((void *)p->mapped_wc, BAR0_BYTES-UC_BYTES);
+        p->mapped_uc = p->mapped_wc = NULL;
+        if (p->mtrr_state > 0) (void)mtrr_device_release(p->cache_phys, p->cache_bytes);
+        p->mtrr_state = 0; p->cache_phys = p->cache_bytes = 0;
+        if (p->handle >= 0) {
+            const struct resource *r = registry_get((unsigned)p->handle);
+            if (!r || r->generation != p->generation) return -EIO;
+            int e = r->state == RS_ACTIVE ? registry_quiesce(p->handle,p->generation,resource_idle) : 0;
+            if (!e) e = registry_release(p->handle,p->generation);
+            if (e) return e;
+            p->handle = -1;
+        }
     }
+    endpoint_count = 0;
     present=false;
     pending_reason=NULL;
     return 0;

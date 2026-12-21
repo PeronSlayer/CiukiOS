@@ -1,5 +1,32 @@
 # Glide3x and Glide2x sst1/cvg — changes to upstream (fx-voodoo12 rounds 2-4)
 
+## fx-tdfxfin Part 8: paired discovery and video results (2026-12-21)
+
+The pinned original files and existing patch hunks are unchanged. Platform
+init adapters expose the physical pair discovered by the kernel: CVG has
+two distinct virtual board identities, and SST-1's logical init device
+reports SLI. The reservation grows to 32 MiB of virtual address space;
+only the existing 6 MiB master ring/LFB range is committed. Slave FIFO
+loads cross the same seam and receive the completed all-die reader result.
+No process hardware mapping or new committed peer RAM is introduced.
+
+OPEN_VIDEO executes both original video entries and paired setup as one
+owner transaction. CVG's second original video caller supplies the same
+raw input through PAIR_VIDEO, which compares every input byte against
+the owned copy and consumes that peer's actual result after an idle proof.
+The original SLI caller uses PAIR_READY and validates both identities;
+it no longer returns an unconditional false. Query and OPEN now transport
+all 164 literal setting names from the original initialization closure,
+including process/registry overrides during first discovery. CVG receives
+the actual original tile count rather than inferring it from a packed
+buffer spacing. Native four-client adapters and paired owner fixtures
+cover these paths; full i386 GL/game sessions require the lead rerun.
+
+Optional monitor-master selection, SST-1 triple-buffer storage and the
+other open obligations in the Part 8 report remain incomplete. The
+returned-pointer LFB mechanism still compares final values; no exact
+access-event claim is added.
+
 ## fx-tdfxfin Part 6: original video callers (2026-12-21)
 
 `init_sst1.c`/`init_cvg.c` now serialize raw resolution/refresh ordinals

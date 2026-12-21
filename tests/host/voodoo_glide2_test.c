@@ -35,14 +35,14 @@ static int failures;
 static struct vm m;
 static struct voodoo_owner owner;
 static int acquires, releases, last_error;
-static unsigned commands[16];
+static unsigned commands[32];
 static uint64_t open_fifo_violations;
 static int desk_acquire(void *c) { (void)c; acquires++; return 0; }
 static void desk_release(void *c) { (void)c; releases++; }
 static int transport(unsigned command, void *record, uint32_t bytes)
 {
     void *k = NULL;
-    if (command >= 0x50u && command < 0x60u) commands[command - 0x50u]++;
+    if (command >= 0x50u && command < 0x70u) commands[command - 0x50u]++;
     if (bytes) { k = malloc(bytes); memcpy(k, record, bytes); }
     if ((command == CM_VOODOO_OPEN || command == CM_VOODOO_OPEN_VIDEO || command == CM_VOODOO_OPEN_INI)) m.check = 0;
     int e = voodoo_host_control(&owner, PID, command, k, bytes);

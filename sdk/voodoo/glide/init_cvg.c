@@ -61,19 +61,26 @@ char *sst1InitGetenv(char *name) { return (char *)cm_voodoo_glide_getenv(name); 
 /* ---- board ---------------------------------------------------------------- */
 FxU32 *sst1InitMapBoard(FxU32 board)
 {
-    if (board != 0 || cm_voodoo_glide_board()) return NULL;    /* one board (owner decision 5) */
-    return (FxU32 *)(void *)cm_voodoo_glide_window();
+    if (cm_voodoo_glide_board() || board > (cm_voodoo_glide_info()->sli ? 1u : 0u)) return NULL;
+    return (FxU32 *)(void *)(cm_voodoo_glide_window() + board * CM_VOODOO_GLIDE_BOARD_BYTES);
 }
-FxU32 sst1InitNumBoardsInSystem(void) { return cm_voodoo_glide_board() ? 0 : 1; }
+FxU32 sst1InitNumBoardsInSystem(void) { return cm_voodoo_glide_board() ? 0 : cm_voodoo_glide_info()->sli ? 2 : 1; }
 /* sst1InitRegisters (sst1init.c:421-747) is the kernel's bring-up, done at
  * the first QUERY of a process (cm_voodoo_glide_board). */
-FxBool sst1InitRegisters(FxU32 *base) { return base && !cm_voodoo_glide_board(); }
+static int board_index(const void *base)
+{
+    if (base == cm_voodoo_glide_window()) return 0;
+    if (cm_voodoo_glide_info()->sli && base == cm_voodoo_glide_window() + CM_VOODOO_GLIDE_BOARD_BYTES) return 1;
+    return -1;
+}
+FxBool sst1InitRegisters(FxU32 *base) { return !cm_voodoo_glide_board() && board_index(base) >= 0; }
 FxBool sst1InitCaching(FxU32 *base, FxBool enable) { (void)base; (void)enable; return FXTRUE; }
 
 FxBool sst1InitGetDeviceInfo(FxU32 *base, sst1DeviceInfoStruct *d)
 {
-    if (!base || !d || cm_voodoo_glide_board()) return FXFALSE;
+    if (!base || !d || cm_voodoo_glide_board() || board_index(base) < 0) return FXFALSE;
     const struct cm_voodoo_info *i = cm_voodoo_glide_info();
+    int peer = board_index(base);
     memset(d, 0, sizeof(*d));
     d->size = sizeof(*d);
     d->virtAddr[0] = (void *)base;
@@ -84,22 +91,21 @@ FxBool sst1InitGetDeviceInfo(FxU32 *base, sst1DeviceInfoStruct *d)
      * requires >= 4). */
     d->fbiRevision = 4;
     d->tmuRevision = 4;
-    d->fbiMemSize = i->fbi_mb;
-    d->numberTmus = i->tmus;
-    d->tmuMemSize[0] = i->tmu_mb[0];
-    d->tmuMemSize[1] = i->tmus > 1 ? i->tmu_mb[1] : 0;
+    d->fbiMemSize = peer ? i->peer_fbi_mb : i->fbi_mb;
+    d->numberTmus = peer ? i->peer_tmus : i->tmus;
+    d->tmuMemSize[0] = peer ? i->peer_tmu_mb[0] : i->tmu_mb[0];
+    d->tmuMemSize[1] = d->numberTmus > 1 ? (peer ? i->peer_tmu_mb[1] : i->tmu_mb[1]) : 0;
+    d->sliDetected = d->sliPaired = i->sli;
     d->fbiVideoWidth = i->width;
     d->fbiVideoHeight = i->height;
     d->fbiVideoRefresh = i->refresh;
     d->fbiVideoColBuffs = i->ncol;
     d->fbiVideoAuxBuffs = i->naux;
     d->fbiVideoMemOffset = i->mem_offset;
-    /* gsst.c:1173-1187 sizes grBufferClear's SGRAM page fill from tilesInX.
-     * Every cvg/init/sst1init.h SST_VREZ_* entry has memOffset = tilesInX *
-     * ceil(yDimension / 32) / 2 (two 32x32 16-bit tiles per 4 KiB page:
-     * 640x480 150/20, 800x600 247/26, 1024x768 384/32, 512x384 96/16), so
-     * the mode's tilesInX follows from the kernel's memOffset. */
-    if (i->height) d->fbiVideoTilesInX = 2u * i->mem_offset / ((i->height + 31u) / 32u);
+    /* gsst.c sizes grBufferClear's SGRAM fill from the original tilesInX.
+     * The kernel reports it directly: SLI's packed spacing cannot be used
+     * to infer the original logical tile count. */
+    if (i->height) d->fbiVideoTilesInX = i->tiles_x;
     d->fbiVideo16BPP = 1;
     d->fbiVideoDacType = i->dac;
     d->fbiCmdFifoEn = cm_voodoo_glide_opened;
@@ -114,7 +120,7 @@ FxBool sst1InitVideoBuffers(FxU32 *base, GrScreenResolution_t res, GrScreenRefre
                             FxU32 naux, sst1VideoTimingStruct *timing, FxBool switch_pass_thru)
 {
     (void)switch_pass_thru; /* the presenter's lease decides the relay */
-    if (!base) return FXFALSE;
+    if (board_index(base) < 0) return FXFALSE;
     struct cm_voodoo_timing copy = {0};
     if (timing) {
         copy = (struct cm_voodoo_timing){
@@ -128,6 +134,8 @@ FxBool sst1InitVideoBuffers(FxU32 *base, GrScreenResolution_t res, GrScreenRefre
         memcpy(&copy.clock16_bits, &timing->clkFreq16bpp, sizeof(copy.clock16_bits));
         memcpy(&copy.clock24_bits, &timing->clkFreq24bpp, sizeof(copy.clock24_bits));
     }
+    if (board_index(base) == 1)
+        return cm_voodoo_glide_video_peer((uint32_t)res, (uint32_t)refresh, ncol, naux, timing ? &copy : NULL) ? FXFALSE : FXTRUE;
     if (cm_voodoo_glide_opened) cm_voodoo_glide_close();
     return cm_voodoo_glide_video((uint32_t)res, (uint32_t)refresh, ncol, naux, timing ? &copy : NULL) ?
         FXFALSE : FXTRUE;
@@ -139,7 +147,10 @@ FxBool sst1InitAllocBuffers(FxU32 *base, FxU32 ncol, FxU32 naux)
     if ((void *)base != cm_voodoo_glide_window()) return FXFALSE;
     return cm_voodoo_glide_alloc_buffers(ncol, naux) ? FXFALSE : FXTRUE;
 }
-FxBool sst1InitSli(FxU32 *master, FxU32 *slave) { (void)master; (void)slave; return FXFALSE; }
+FxBool sst1InitSli(FxU32 *master, FxU32 *slave)
+{
+    return board_index(master) == 0 && board_index(slave) == 1 && !cm_voodoo_glide_pair_ready();
+}
 
 FxBool sst1InitVgaPassCtrl(FxU32 *base, FxU32 enable)
 {
