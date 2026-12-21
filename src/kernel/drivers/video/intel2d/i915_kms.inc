@@ -105,10 +105,11 @@ static int kms_abandon(const char *why)
 }
 static int kms_contain(const char *why)
 {
-    /* Keep authority while the failed UXA generation awaits its module's
-     * retirement proof. No CPU/firmware grant precedes that proof. */
-    if (uxa_retain_fault()) return -EIO;
     return kms_abandon(why);
+}
+static int kms_retain_uxa(void)
+{
+    return uxa_retain_fault() ? -EIO : kms_abandon("uxa_fault");
 }
 /* operation_end cannot change the upstream return value. A successful
  * commit is acknowledged only after its view was published and retired. */
@@ -125,14 +126,19 @@ static int kms_console_enter(void *ctx)
      * changes no plane; fbdev's view stays as published. */
     if (uxa_in_op()) return 0;
     platform.console_error=0;
-    return platform.stopping ? 0 : fbdev_kms_begin();
+    return platform.stopping || platform.retiring ? 0 : fbdev_kms_begin();
 }
-static void kms_console_leave(void *ctx,int error)
+/* The publication after an operation, with fbdev's guard held by the
+ * caller; it always ends that guard. uxa_retire_pending calls it directly,
+ * with platform.retiring silencing the hooks of its own nested layer calls. */
+static void kms_console_publish(int error)
 {
-    (void)ctx;
     bool drawable=false;
-    if (uxa_in_op()) { uxa_op_leave(error); return; }
-    if (platform.stopping) { fbdev_kms_end(false,false); return; }
+    if (uxa_waiting() && error != -EIO && error != -EFAULT && uxa_retain_fault()) {
+        platform.console_error=error;
+        fbdev_kms_end(false,false);
+        return;
+    }
     if (uxa_fault_result(error) || !platform.port) {
         /* Probe can finish an operation before create publishes its port.
          * There is no console view to publish until that output exists. */
@@ -183,6 +189,14 @@ static void kms_console_leave(void *ctx,int error)
         (void)kms_contain("console_publication"); drawable=firmware=false;
     }
     fbdev_kms_end(drawable,firmware);
+}
+static void kms_console_leave(void *ctx,int error)
+{
+    (void)ctx;
+    if (uxa_in_op()) { uxa_op_leave(error); return; }
+    if (platform.retiring) return; /* caller owns the console guard/change */
+    if (platform.stopping) { fbdev_kms_end(false,false); return; }
+    kms_console_publish(error);
 }
 static uint8_t kms_port_read(void *ctx,uint16_t port)
 { (void)ctx; return intel2d_i915_port_read(port); }
@@ -293,6 +307,7 @@ static int kms_set_locked(void *arg)
 }
 static int kms_blank_locked(void *arg)
 {
+    if (uxa_waiting()) return -EBUSY;
     if (platform.firmware) return -EBUSY;
     /* The master blanks its own outputs (xf86DPMSSet). */
     if (uxa_master()) return uxa_blank_locked(*(bool *)arg);
@@ -302,6 +317,7 @@ static int kms_firmware_begin_locked(void *arg)
 {
     (void)arg;
     if (!platform.port || platform.lost || platform.firmware) return -EBUSY;
+    if (uxa_waiting()) return -EBUSY;
     /* xf86VTSwitch: the X server leaves its VT before the console's
      * owner gives the display to the firmware. */
     int e=uxa_away_locked();
@@ -350,6 +366,8 @@ static int kms_poll_locked(void *arg)
     if (platform.firmware || platform.lost || !platform.port) return 0;
     int e = i915_port_poll(platform.port);
     int retirement = uxa_retire_pending();
+    /* No restart here: a refusal after CloseScreen abandons the device
+     * (kms_shutdown_locked), so no live port is left without its server. */
     return retirement ? retirement : e;
 }
 /* The persistent owner already has the device; do not load or unload it
@@ -463,20 +481,26 @@ static int kms_shutdown_locked(void *arg)
     (void)arg;
     if (!platform.persistent || !platform.port) return 0;
     if (platform.lost || platform.firmware) return -EBUSY;
+    int pending = uxa_retire_pending();
+    if (pending) return pending == -EAGAIN ? -EBUSY : pending;
     /* A stop holding the presenter cannot wait for clients. Refuse with
      * the server and its scanned-out front intact, before CloseScreen.
      * No opener can interleave under the display reservation. */
     struct linuxdrm_file *server = uxa_file();
     if (platform.ddx.executions || (platform.ddx.files && !server)) return -EBUSY;
+    platform.retiring=true; /* fbdev's stop already holds changing */
     int ready = i915_port_stop_ready(platform.port, server);
-    if (ready) return ready;
+    if (ready) { platform.retiring=false; return ready; }
     int x=uxa_destroy_locked();
-    if (x) return x;
-    if (platform.ddx.files || platform.ddx.executions) return -EBUSY;
+    if (x) { platform.retiring=false; return uxa_file() ? x : kms_abandon("shutdown_console"); }
+    if (platform.ddx.files || platform.ddx.executions) {
+        platform.retiring=false; return kms_abandon("shutdown_files");
+    }
     platform.stopping=true;
     int e=i915_port_destroy(platform.port);
     platform.stopping=false;
-    if (e) return e;
+    platform.retiring=false;
+    if (e) return kms_abandon("shutdown_destroy");
     /* A refusal (including an unrelated render file) keeps the native
      * service usable for VT re-entry. No file can appear under this lock. */
     (void)linuxdrm_native_fini(&platform.ddx);

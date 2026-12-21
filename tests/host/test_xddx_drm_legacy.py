@@ -15,6 +15,22 @@ def run(command, **kw):
 
 
 class LegacyDrm(unittest.TestCase):
+    def test_production_dri_dix_ownership(self):
+        folder = ROOT / 'build/host'
+        folder.mkdir(exist_ok=True, parents=True)
+        with tempfile.TemporaryDirectory(prefix='xddx-dri-dix-', dir=folder) as temp:
+            binary = Path(temp) / 'dri-dix'
+            run(['clang', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                 '-Wno-unused-parameter', '-Wno-unused-function', '-Wno-sign-compare',
+                 '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                 '-ffunction-sections', '-fdata-sections', *RECIPE['SERVER_DEFINES'],
+                 *RECIPE['server_includes'](False), ROOT / 'tests/host/xddx_dri_composition_test.c',
+                 *[SERVER / n for n in ('xserver.c', 'objects.c', 'dix_resources.c', 'dix_legacy.c', 'events.c',
+                                        'glx_dri.c', 'glx_remote.c', 'glx.c', 'dri2.c')],
+                 *[ROOT / 'third_party/xorg-server-headers/ciuki' / n for n in
+                   ('native_privates.c', 'native_callbacks.c')], '-Wl,--gc-sections', '-o', binary])
+            run([binary])
+
     def test_dri_context_allocation(self):
         folder = ROOT / 'build/host'
         folder.mkdir(exist_ok=True, parents=True)

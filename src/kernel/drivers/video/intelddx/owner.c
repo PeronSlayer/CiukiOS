@@ -411,6 +411,8 @@ static bool draw_ready(struct intel_ddx_owner *o)
 static int clients_stopped(struct intel_ddx_owner *o)
 {
     if (!o->drm) return 0;
+    int pending = i810_drm_owner_reap(o->drm);
+    if (pending) return pending;
     struct ci810_device *d = i810_drm_owner_device(o->drm);
     int e = ci810_stop_ready(d);
     if (e) return e;
@@ -494,6 +496,8 @@ static int native_stop(void *ctx)
 {
     struct intel_ddx_owner *o = ctx;
     if (!o || active != o || o->callback_busy) return -EBUSY;
+    int retired = o->drm ? ci810_retire_ready(i810_drm_owner_device(o->drm)) : 0;
+    if (retired) return retired;
     int preflight = o->before_stop ? o->before_stop(o->stop_ctx) : 0;
     if (!preflight) preflight = clients_stopped(o);
     if (preflight) return preflight;
@@ -579,6 +583,7 @@ static int owner_end(struct intel_ddx_owner *o, bool keep_change)
     /* Upstream may dereference its ring mapping before its next MMIO read.
      * Refuse before entering it when authority was lost, retaining all RAM. */
     if ((o->ddx || o->lent) && (e = access(o))) return e;
+    if (o->drm && (e = ci810_retire_ready(i810_drm_owner_device(o->drm)))) return e;
     if ((e = clients_stopped(o))) return e;
     if (o->native_pending) {
         e = fbdev_native_withdraw(&o->aperture, o->publication);
@@ -595,7 +600,9 @@ static int owner_end(struct intel_ddx_owner *o, bool keep_change)
     }
     if (o->ddx) {
         if (xddx_state(o->ddx) == XDDX_ACTIVE) {
-            int sync = intel_ddx_sync(o->ddx);
+            struct ci810_stats stats = {0};
+            if (o->drm) ci810_stats_get(i810_drm_owner_device(o->drm), &stats);
+            int sync = stats.lost ? -EIO : intel_ddx_sync(o->ddx);
             e = stopped_engine(o, false);
             if (e) return sync ? sync : e; /* no unbind/free after an unproved writer */
             /* A latched DDX timeout is not permanent teardown authority or

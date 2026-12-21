@@ -104,7 +104,7 @@ Bool LegalNewID(XID id, ClientPtr client)
 uint64_t xddx_client_generation(unsigned index)
 {
     struct xddx_resource_db *db = database(FALSE);
-    return db && index < NATIVE_CLIENTS && db->clients[index].live && !db->clients[index].closing ?
+    return db && index < NATIVE_CLIENTS && db->clients[index].live ?
         db->clients[index].generation : 0;
 }
 static DeleteType destructor_for(struct xddx_resource_db *db, RESTYPE type)
@@ -116,14 +116,16 @@ Bool AddResource(XID id, RESTYPE type, pointer value)
 {
     struct xddx_resource_db *db = database(FALSE);
     DeleteType destructor = destructor_for(db, type);
-    /* Invalid registrations are programming errors, reported by refusal,
-     * never FatalError. Only allocation failure consumes a valid value. */
-    if (!db || db->draining || db->guard || !valid_id(id) || !destructor ||
-        (type & ~(TypeMask | RC_DRAWABLE | RC_NEVERRETAIN)) ||
-        !db->clients[CLIENT_ID(id)].live || db->clients[CLIENT_ID(id)].closing) return FALSE;
+    /* As upstream resource.c, registration transfers ownership even on
+     * failure. Request entry points exclude resources_busy(), so draining
+     * and guard callbacks cannot register resources or re-enter destructors.
+     * Those programming errors refuse without recursion (never panic). */
+    if (!db || db->draining || db->guard || !destructor) return FALSE;
+    Bool refused = !valid_id(id) || (type & ~(TypeMask | RC_DRAWABLE | RC_NEVERRETAIN));
+    if (!refused) refused = !db->clients[CLIENT_ID(id)].live || db->clients[CLIENT_ID(id)].closing;
     for (struct resource_entry *r = db->head; r; r = r->next)
-        if (r->id == id && r->type == type) return FALSE;
-    struct resource_entry *r = db->count < NATIVE_RESOURCES ? xddx_global_alloc(sizeof(*r), 0) : NULL;
+        if (r->id == id && r->type == type) refused = TRUE;
+    struct resource_entry *r = !refused && db->count < NATIVE_RESOURCES ? xddx_global_alloc(sizeof(*r), 0) : NULL;
     if (!r) { db->dispatch++; destructor(value, id); db->dispatch--; return FALSE; }
     *r = (struct resource_entry){.next=db->head, .id=id, .type=type, .value=value,
                                  .owner=xddx_current->alloc_owner};

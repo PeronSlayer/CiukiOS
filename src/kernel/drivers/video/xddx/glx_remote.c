@@ -8,6 +8,8 @@
 #include "xddx_legacy.h"
 #include "xddx_dri.h"
 #include "../../../../../sdk/mesa/drivers/i810/glx_wire.h"
+#define REMOTE_CONTEXTS 32u /* leave DRM contexts for other connections */
+#define REMOTE_DRAWABLES 64u /* never exhaust the shared DIX/window tables */
 struct remote;
 struct proxy {
     struct proxy *next;
@@ -39,7 +41,11 @@ static void collect(struct remote *r)
     while (*link) {
         struct proxy *p = *link;
         if (!p->retired) { link = &p->next; continue; }
-        if (p->is_draw) xddx_legacy_window_fini(&p->window);
+        if (p->is_draw) {
+            xddx_legacy_window_fini(&p->window);
+            dixFreePrivates(p->window.devPrivates);
+            p->window.devPrivates=NULL;
+        }
         *link = p->next; xfree(p);
     }
 }
@@ -139,11 +145,12 @@ int xddx_glx_remote_request(ScreenPtr screen, const void *identity, struct cm_i8
     struct remote **link = (struct remote **)&owner->glx_remotes;
     while (*link && (*link)->identity != identity) link = &(*link)->next;
     struct remote *r = *link;
+    if (xddx_resources_busy()) return -EBUSY;
     if (w->op == CM_GLX_HELLO) {
         if (r && r->screen != screen) return -EACCES;
         if (r) { w->hardware = !owner->glx[screen->myNum].pGlxVisual; w->epoch = serverGeneration; w->connection = r->serial; return 0; }
         Bool capable = FALSE;
-        if (!DRIQueryDirectRenderingCapable(screen, &capable) || !capable) return -EOPNOTSUPP;
+        if (!DRIQueryDirectRenderingCapable(screen, &capable) || !capable) return -ENODEV;
         if (owner->glx[screen->myNum].pGlxVisual) {
             int visual_error = native_visuals(screen);
             if (visual_error) return visual_error;
@@ -159,7 +166,9 @@ int xddx_glx_remote_request(ScreenPtr screen, const void *identity, struct cm_i8
         if (r->client.index == 256) { xfree(r); return -ENOSPC; }
         *link = r; return 0;
     }
-    if (!r || r->screen != screen) return w->op == CM_GLX_EXIT ? 0 : -EACCES;
+    if (!r) return w->op == CM_GLX_EXIT ? 0 : -EACCES;
+    /* A connection's screen is part of its ownership, including EXIT. */
+    if (r->screen != screen) return -EACCES;
     if (r->op) return -EBUSY;
     r->op = w->op;
     struct xddx_glx_core core = {r, new_context, destroy_context, new_drawable, destroy_drawable, bind, unbind, swap};
@@ -167,35 +176,24 @@ int xddx_glx_remote_request(ScreenPtr screen, const void *identity, struct cm_i8
     int e = -EINVAL;
     if (w->op == CM_GLX_CONFIG) {
         xddx_glx_screen *g = &owner->glx[screen->myNum];
-        /* i810screen.c i810FillInModes + common/utils.c driCreateConfigs:
-         * 16-bit depth, stencil 0/8, single/double, accumulation 0/16.
-         * Validate the complete pinned provider set before publishing any
-         * global visual. One process cannot omit/poison another's formats. */
-        if (w->config_count != 8) { e = -EINVAL; goto done; }
         const struct cm_i810_glx_config *config = (const void *)(w + 1);
-        unsigned seen = 0;
-        for (uint32_t i = 0; i < w->config_count; i++) {
-            unsigned accum = config[i].accum_red;
-            if (config[i].red != 5 || config[i].green != 6 || config[i].blue != 5 || config[i].alpha ||
-                config[i].depth != 16 || (config[i].stencil != 0 && config[i].stencil != 8) ||
-                config[i].double_buffer > 1 || (accum != 0 && accum != 16) ||
-                config[i].accum_green != accum || config[i].accum_blue != accum || config[i].accum_alpha != 0 ||
-                config[i].transparent != 0x8000u /* GLX_NONE */ ||
-                config[i].rating != ((accum || config[i].stencil) ? 0x8001u /* GLX_SLOW_CONFIG */ : 0x8000u)) {
-                e = -EINVAL; goto done;
-            }
-            unsigned bit = 1u << (config[i].double_buffer | (!!config[i].stencil << 1) | (!!accum << 2));
-            if (seen & bit) { e = -EINVAL; goto done; }
-            seen |= bit;
+        const struct xddx_hooks *hooks = owner->driver ? owner->driver->hooks : NULL;
+        if (!hooks || !hooks->glx_configs_valid || !hooks->glx_configs_valid(config,w->config_count)) {
+            e = -EINVAL; goto done;
         }
         if (g->pGlxVisual) { e = 0; goto done; } /* identical provider, concurrent HELLO/CONFIG */
         __GLXvisualConfig *configs = xcalloc(w->config_count, sizeof(*configs));
         void **privates = xcalloc(w->config_count, sizeof(*privates));
         if (!configs || !privates) { xfree(configs); xfree(privates); e = -ENOMEM; goto done; }
         for (uint32_t i = 0; i < w->config_count; i++) {
+            /* The descriptor validates the provider set; constructing X
+             * masks from its component sizes is family-neutral glue. */
+            uint32_t red=config[i].red, green=config[i].green, blue=config[i].blue;
             configs[i] = (__GLXvisualConfig){.vid = (VisualID)-1, .class = TrueColor, .rgba = TRUE,
                 .redSize = config[i].red, .greenSize = config[i].green, .blueSize = config[i].blue,
-                .redMask = 0xf800, .greenMask = 0x07e0, .blueMask = 0x001f, .bufferSize = 16,
+                .redMask = ((1ull << red)-1) << (green+blue),
+                .greenMask = ((1ull << green)-1) << blue, .blueMask = (1ull << blue)-1,
+                .bufferSize = red+green+blue+config[i].alpha,
                 .depthSize = config[i].depth, .stencilSize = config[i].stencil, .doubleBuffer = config[i].double_buffer,
                 .accumRedSize = config[i].accum_red, .accumGreenSize = config[i].accum_green,
                 .accumBlueSize = config[i].accum_blue, .accumAlphaSize = config[i].accum_alpha,
@@ -207,6 +205,10 @@ int xddx_glx_remote_request(ScreenPtr screen, const void *identity, struct cm_i8
         if (e) { xfree(configs); xfree(privates); g->pGlxVisual = NULL; g->pVisualPriv = NULL; g->pending = 0; }
     } else if (w->op == CM_GLX_CONTEXT || w->op == CM_GLX_DRAWABLE) {
         Bool draw = w->op == CM_GLX_DRAWABLE;
+        unsigned count = 0;
+        for (struct proxy *p = r->objects; p; p = p->next)
+            if (!p->retired && p->is_draw == draw) count++;
+        if (count >= (draw ? REMOTE_DRAWABLES : REMOTE_CONTEXTS)) { e = -ENOSPC; goto done; }
         if (owner->glx_remote_serial == UINT32_MAX) { e = -ENOSPC; goto done; }
         struct proxy *share = w->share ? lookup(r, w->share, FALSE) : NULL;
         if (w->share && (!share || !share->ready)) { e = -EACCES; goto done; }
@@ -237,7 +239,10 @@ int xddx_glx_remote_request(ScreenPtr screen, const void *identity, struct cm_i8
             }
         }
         r->candidate = NULL;
-        if (e) xfree(p);
+        if (e) {
+            if (draw) dixFreePrivates(p->window.devPrivates);
+            xfree(p);
+        }
         else {
             p->next = r->objects; r->objects = p; w->hardware = p->hardware;
             if (draw) w->draw = p->id; else w->context = p->id;

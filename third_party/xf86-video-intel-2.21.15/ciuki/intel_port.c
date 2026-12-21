@@ -10,6 +10,7 @@
 #undef free
 #include "xddx.h"
 #include "intel_port.h"
+#include "../../../../sdk/mesa/drivers/i810/glx_wire.h"
 #include "../upstream/src/legacy/legacy.h"
 
 static Bool probe(DriverPtr d, int flags)
@@ -121,11 +122,37 @@ static int abort_start(ScrnInfoPtr scrn)
     scrn->vtSema = FALSE;
     return 0;
 }
+/* Native table admission for the pinned i810 Mesa provider. */
+static bool glx_configs_valid(const void *records, unsigned count)
+{
+        /* i810screen.c i810FillInModes + common/utils.c driCreateConfigs:
+         * 16-bit depth, stencil 0/8, single/double, accumulation 0/16.
+         * Validate the complete pinned provider set before publishing any
+         * global visual. One process cannot omit/poison another's formats. */
+        if (count != 8) return false;
+        const struct cm_i810_glx_config *config = records;
+        unsigned seen = 0;
+        for (uint32_t i = 0; i < count; i++) {
+            unsigned accum = config[i].accum_red;
+            if (config[i].red != 5 || config[i].green != 6 || config[i].blue != 5 || config[i].alpha ||
+                config[i].depth != 16 || (config[i].stencil != 0 && config[i].stencil != 8) ||
+                config[i].double_buffer > 1 || (accum != 0 && accum != 16) ||
+                config[i].accum_green != accum || config[i].accum_blue != accum || config[i].accum_alpha != 0 ||
+                config[i].transparent != 0x8000u /* GLX_NONE */ ||
+                config[i].rating != ((accum || config[i].stencil) ? 0x8001u /* GLX_SLOW_CONFIG */ : 0x8000u)) {
+                return false;
+            }
+            unsigned bit = 1u << (config[i].double_buffer | (!!config[i].stencil << 1) | (!!accum << 2));
+            if (seen & bit) return false;
+            seen |= bit;
+        }
+    return true;
+}
 /* The port's server hooks (xddx.h struct xddx_hooks; fx-xddxinteg round 5:
  * one X server for every port, so they are registered, not link-time). */
 static const struct xddx_hooks hooks = { .wait_answer = wait_answer, .driver_vbe_ddc = driver_vbe_ddc,
     .driver_timeout_proof = driver_timeout_proof, .release_ready = release_ready, .supported_3d = supported_3d,
-    .resume_2d = resume_2d, .driver_abort_start = abort_start };
+    .glx_configs_valid = glx_configs_valid, .resume_2d = resume_2d, .driver_abort_start = abort_start };
 static const struct xddx_driver driver = { .driver = &record, .mode_valid = valid, .last_row = last_row, .generation_end = generation_end,
     .waits = waits, .wait_count = sizeof(waits) / sizeof(*waits), .hooks = &hooks };
 int intel_ddx_open(const struct xddx_pci *p, const struct xddx_services *s,

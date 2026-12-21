@@ -226,6 +226,8 @@ struct xddx_hooks {
      * PreInit, so a driver that holds its device (xf86-video-intel 2.21.15
      * intel_device.c: one DRM fd per entity) holds one, false. */
     bool (*single_configuration)(void);
+    /* Native GLX provider table admission belongs to the family descriptor. */
+    bool (*glx_configs_valid)(const void *, unsigned);
 };
 /* fb/fbscreen.c fbSetupScreen 106-134: the screen functions the fb GC layer
  * serves. The kernel links one server and a module's composition keeps its

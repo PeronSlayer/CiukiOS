@@ -33,6 +33,21 @@ def host_test(ubsan):
     subprocess.run([str(binary)], check=True, timeout=600)
 
 
+def device_claim_test():
+    """fx-intelops round 9 item 14: sdk/mesa/device.c, unchanged, against the
+    module's shared-heap claim (-ESTALE): replay of every uploaded granule
+    from the process's RAM image and a bounded retry
+    (tests/host/mesa_device_claim_test.c). ASan+UBSan, leak checking on."""
+    out = ROOT / "build/host/mesa-device-claim"
+    out.mkdir(parents=True, exist_ok=True)
+    binary = out / "mesa_device_claim_test"
+    subprocess.run(["clang", "-std=gnu17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                    "-fno-sanitize-recover=all", "-fno-omit-frame-pointer", "-I", str(ROOT / "sdk/mesa"),
+                    "-I", str(ROOT / "src/kernel/include"), str(ROOT / "sdk/mesa/device.c"),
+                    str(ROOT / "tests/host/mesa_device_claim_test.c"), "-o", str(binary)], check=True, timeout=600)
+    subprocess.run([str(binary)], check=True, timeout=600)
+
+
 def kernel_objects():
     build = runpy.run_path(str(ROOT / "scripts/build_kernel.py"))
     flags = build["CFLAGS"]
@@ -66,4 +81,5 @@ def kernel_objects():
 if __name__ == "__main__":
     if "--kernel-only" not in sys.argv:
         host_test("--ubsan" in sys.argv)
+        device_claim_test()
     kernel_objects()

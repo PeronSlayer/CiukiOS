@@ -18,6 +18,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../../src/kernel/drivers/video/i810/i810_drm/module.c"
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wmacro-redefined"
+#include "../../third_party/mesa-7.11.2/src/mesa/drivers/dri/i810/i810_3d_reg.h"
+#pragma clang diagnostic pop
 
 #define MMIO_BUS 0xfeb80000u
 #define MMIO_BYTES 0x80000u
@@ -219,10 +223,12 @@ static int a_info(void *c, int *maj, int *min, uint32_t *mode, uint32_t *max, ui
     return 0;
 }
 static void (*agp_allocation_hook)(void);
+static int agp_allocation_error;    /* the hook may refuse this allocation */
 static int a_alloc(void *c, uint32_t pages, uint32_t type, uint32_t *key, uint32_t *physical)
 {
     (void)c;
     if (agp_allocation_hook) agp_allocation_hook();
+    if (agp_allocation_error) { int e = agp_allocation_error; agp_allocation_error = 0; return e; }
     for (uint32_t i = 0; i < 32; i++)
         if (!agp.key[i].used) {
             agp.key[i].used = true; agp.key[i].bound = false; agp.key[i].pages = pages; agp.key[i].type = type;
@@ -1033,7 +1039,25 @@ static void test_faults(void)
  * with -DI810_DRM_OWNER_HOST over this model ---- */
 #include "../../src/kernel/drivers/video/i810/drm_owner.h"
 #include "../../src/kernel/drivers/video/i810/drm_provider.h"
-void *i810_drm_host_alloc(size_t n) { return p_alloc(NULL, n); }
+static bool rollback_lost;
+static size_t largest_native_allocation;
+/* fx-intelops round 9 item 5: the client's DRM file is open and its plane
+ * storage is being allocated when the device becomes busy (an i8103d idle
+ * borrow) or is lost; the allocation then fails. */
+static void open_rollback_injection(void)
+{
+    agp_allocation_hook = NULL;
+    struct ci810_device *d = ciuki_i810_current;
+    assert(d && d->open_count == 2);
+    if (rollback_lost) { d->lost = true; *(uint16_t *)(m.mmio + 0x2090) = 0; }
+    else d->idle_locked = true;
+    agp_allocation_error = -ENOMEM;
+}
+void *i810_drm_host_alloc(size_t n)
+{
+    if (n > largest_native_allocation) largest_native_allocation = n;
+    return p_alloc(NULL, n);
+}
 void i810_drm_host_free(void *p, size_t n) { (void)n; p_free(NULL, p); }
 void *i810_drm_host_page(uint32_t *bus) { return p_page_alloc(NULL, bus); }
 void i810_drm_host_page_free(void *p, uint32_t bus) { p_page_free(NULL, p, bus); }
@@ -1205,20 +1229,41 @@ static void test_mesa_module(void)
     uint32_t tail_before = rd(LP_RING + RING_TAIL);
     assert(!i810_mesa_module_query(&info) && info.texture == screen.texture_offset && info.front == 0);
     assert(m.live == live_before && m.allocs == allocs_before && rd(LP_RING + RING_TAIL) == tail_before);
-    for (long failure = 0; failure < 4; failure++) {
+    /* Every allocation of an open fails cleanly (the client record and its
+     * DRM file; round 9: no texel image or texture table is allocated). */
+    long failure = 0;
+    for (;; failure++) {
         m.allocs = 0; m.fail_alloc_at = failure;
-        assert(i810_mesa_module_open(&c, &info) == -ENOMEM && !c && m.live == live_before);
+        int opened = i810_mesa_module_open(&c, &info);
         m.fail_alloc_at = -1;
+        if (!opened) break;
+        assert(opened == -ENOMEM && !c && m.live == live_before);
     }
+    assert(failure == 2 && c && !i810_mesa_module_close(c) && m.live == live_before);
+    c = NULL;
+    largest_native_allocation = 0;
     agp_allocation_hook = allocation_exclusion;
     assert(i810_mesa_module_open(&c, &info) == 0 && c && info.back != BACK_OFFSET && info.pitch == PITCH);
     assert(!(info.front & 65535u) && !(info.back % (16u * PITCH)) && !(info.depth % (16u * PITCH)));
     assert(!agp_allocation_hook && !ciuki_i810_current);
     struct i810_mesa_module_screen other;
     assert(i810_mesa_module_open(&c2, &other) == 0 && c2);
+    /* Opening clients must not commit an entire private texture image. */
+    assert(largest_native_allocation < screen.texture_bytes);
     assert(other.front != info.front && other.back != info.back && other.depth != info.depth);
     struct ci810_device *d = i810_drm_owner_device(o);
     drm_i810_sarea_t *s = sarea_priv(d);
+    struct ci810_file *private_file=d->files;
+    assert(!ci810_lock(private_file,0x02,1000000u));
+    struct ci810_target target={info.front,info.back,info.depth,W,H,PITCH,PITCH_BITS,0};
+    assert(ci810_target_exchange(private_file,&target)==-EACCES);
+    target=(struct ci810_target){other.front,other.back,other.depth,W,H,PITCH,PITCH_BITS,0};
+    assert(!ci810_target_exchange(private_file,&target));
+    owner_access_error=-EACCES;
+    ci810_target_restore(private_file,&target);
+    assert(priv(d)->front_offset==0 && priv(d)->back_offset==BACK_OFFSET && priv(d)->depth_offset==DEPTH_OFFSET);
+    owner_access_error=0;
+    assert(!ci810_unlock(private_file));
     assert(ci810_close(mf) == -EBUSY); /* native allocations retain their X master */
     assert(ci810_lock(mf, 0, 1000) == 0);
     drm_i810_init_t cleanup = {.func = I810_CLEANUP_DMA};
@@ -1234,9 +1279,14 @@ static void test_mesa_module(void)
     /* a VERTEX call: SAREA image in, GETBUF + copy + VERTEX(discard), SAREA back */
     struct { struct mesa_wire w; uint32_t v[19]; } call;
     memset(&call, 0, sizeof(call));
-    for (int i = 0; i < I810_CTX_SETUP_SIZE; i++) call.w.state.ContextState[i] = 0x6a000000u | (uint32_t)i;
+    const uint32_t context_ops[16] = {GFX_OP_VERTEX_FMT,GFX_OP_MAP_TEXELS,GFX_OP_MAP_COLOR_STAGES,
+        GFX_OP_MAP_COLOR_STAGES,GFX_OP_MAP_COLOR_STAGES,GFX_OP_MAP_ALPHA_STAGES,GFX_OP_MAP_ALPHA_STAGES,
+        GFX_OP_MAP_ALPHA_STAGES,GFX_OP_SRC_DEST_MONO,GFX_OP_FOG_COLOR,GFX_OP_BOOL_1,GFX_OP_BOOL_2,
+        GFX_OP_LINEWIDTH_CULL_SHADE_MODE,GFX_OP_PV_RULE,GFX_OP_ZBIAS_ALPHAFUNC,GFX_OP_ANTIALIAS};
+    for (int i = 0; i < 16; i++) call.w.state.ContextState[i+4] = context_ops[i];
     call.w.state.BufferState[I810_DESTREG_DI1] = info.back | PITCH_BITS;
-    call.w.state.BufferState[I810_DESTREG_DV1] = 0x00000a00u;
+    call.w.state.BufferState[I810_DESTREG_DV1] = DV_PF_565;
+    call.w.state.BufferState[I810_DESTREG_DR3] = (screen.height << 16) | screen.width;
     call.w.state.dirty = 0;                                           /* a stale client cache */
     call.w.state.nbox = 1; call.w.state.boxes[0] = (struct drm_clip_rect){ 0, 0, 64, 64 };
     call.w.state.vertex_prim = PR_TRIFAN;
@@ -1246,6 +1296,29 @@ static void test_mesa_module(void)
     s->ctxOwner = 0; s->pf_enabled = 0;
     unsigned batches = m.batches;
     assert(ci810_engine_idle(d) == 0);
+    drm_i810_sarea_t valid_state = call.w.state;
+    const unsigned before_bad = m.batches;
+    for (unsigned bad = 0; bad < 7; bad++) {
+        call.w.state = valid_state;
+        switch (bad) {
+        case 0: call.w.state.BufferState[I810_DESTREG_DI1] = other.back | PITCH_BITS; break;
+        case 1: call.w.state.BufferState[I810_DESTREG_DI1] = PITCH_BITS; break; /* desktop */
+        case 2: call.w.state.BufferState[I810_DESTREG_DR3] = ((H+1) << 16) | W; break;
+        case 3: call.w.state.boxes[0].x2 = W+1; break;
+        case 4: call.w.state.BufferState[I810_DESTREG_DR2] = call.w.state.BufferState[I810_DESTREG_DR3]+1; break;
+        case 5: call.w.state.BufferState[I810_DESTREG_DR4] = W; break;
+        case 6:
+            call.w.state.ContextState[I810_CTXREG_MT] |= MT_TEXEL0_ENABLE;
+            call.w.state.TexState[0][0] = GFX_OP_MAP_INFO;
+            call.w.state.TexState[0][1] = 0;
+            call.w.state.TexState[0][2] = 0;
+            call.w.state.TexState[0][3] = other.front;
+            break;
+        }
+        assert(i810_mesa_module_control(c, DRM_I810_VERTEX, &call, sizeof(call.w)+76) == -EINVAL);
+        assert(m.batches == before_bad && priv(d)->front_offset == 0 && priv(d)->back_offset == BACK_OFFSET);
+    }
+    call.w.state = valid_state;
     assert(i810_mesa_module_control(c, DRM_I810_VERTEX, &call, sizeof(call.w) + 76) == 0);
     assert(ci810_engine_idle(d) == -EBUSY);                         /* dispatched, not retired: no stop proof */
     execute();
@@ -1284,14 +1357,53 @@ static void test_mesa_module(void)
     plain.vertex_bytes = 0;
     assert(i810_mesa_module_control(c, DRM_I810_MC, &plain, sizeof(plain)) == -EINVAL);
     assert(i810_mesa_module_control(c, DRM_I810_SWAP, &plain, 8) == -EINVAL);
-    /* texture upload and plane readback through the owner's aperture */
+    /* fx-intelops round 9 item 14: texture upload into the master's shared
+     * AGP heap, no kernel texel copy and no allocation. The first access of
+     * a client that does not own the heap claims it emptied (-ESTALE, nothing
+     * written: the process replays its RAM image, sdk/mesa/device.c); the
+     * owner then writes and reads it in place. */
     uint8_t tex[64], back[64];
     for (int i = 0; i < 64; i++) tex[i] = (uint8_t)i;
-    assert(i810_mesa_module_access(c, info.texture, tex, 64, true) == 0);
+    unsigned untouched_live = m.live;
+    memset(m.ap + info.texture, 0xa5, 64);             /* an earlier client's texels */
+    m.allocs = 0; m.fail_alloc_at = 0;                 /* every allocation would fail */
+    assert(i810_mesa_module_access(c, info.texture, tex, 64, true) == -ESTALE);
+    for (unsigned i = 0; i < 64; i++) assert(!m.ap[info.texture + i]);
+    assert(!m.ap[info.texture + info.texture_bytes - 1]);
+    assert(!_DRM_LOCK_IS_HELD(hw_lock(d)->lock));
+    assert(i810_mesa_module_access(c, info.texture, tex, 64, true) == 0 && !memcmp(m.ap + info.texture, tex, 64));
+    memset(back, 0xff, sizeof(back));
     assert(i810_mesa_module_access(c, info.texture, back, 64, false) == 0 && !memcmp(back, tex, 64));
-    assert(i810_mesa_module_access(c2, other.texture, back, 64, false) == 0 && back[1] == 0);
-    assert(!i810_mesa_module_control(c, DRM_I810_GETAGE, &plain, sizeof(plain)) && !memcmp(m.ap + info.texture, tex, 64));
-    assert(!i810_mesa_module_control(c2, DRM_I810_GETAGE, &plain, sizeof(plain)) && m.ap[info.texture + 1] == 0);
+    m.fail_alloc_at = -1;
+    assert(m.live == untouched_live && !_DRM_LOCK_IS_HELD(hw_lock(d)->lock));
+    /* Another process never reads c's texels: its access claims and empties
+     * the heap first; untextured calls claim nothing. */
+    assert(!i810_mesa_module_control(c2, DRM_I810_GETAGE, &plain, sizeof(plain)) && !memcmp(m.ap + info.texture, tex, 64));
+    memset(back, 0xff, sizeof(back));
+    assert(i810_mesa_module_access(c2, other.texture, back, 64, false) == -ESTALE && back[0] == 0xff);
+    assert(!m.ap[info.texture + 1]);
+    assert(i810_mesa_module_access(c2, other.texture, back, 64, false) == 0 && !back[1]);
+    memset(m.ap + info.texture, 0x5c, 32);             /* c2's texels */
+    /* c's textured VERTEX while c2 owns the heap: claimed under the
+     * QUIESCENT lock, no batch, targets restored; after c's replay it runs. */
+    struct { struct mesa_wire w; uint32_t v[19]; } textured;
+    memcpy(&textured, &call, sizeof(textured));
+    textured.w.state.BufferState[I810_DESTREG_DI1] = info.back | PITCH_BITS;
+    textured.w.state.ContextState[I810_CTXREG_MT] |= MT_TEXEL0_ENABLE;
+    const uint32_t texel_state[8] = {GFX_OP_MAP_INFO, MI1_FMT_16BPP, 3u | (3u << 16), info.texture,
+        GFX_OP_MAP_FILTER, GFX_OP_MAP_LOD_CTL, GFX_OP_MAP_LOD_LIMITS, GFX_OP_MAP_COORD_SETS};
+    memcpy(textured.w.state.TexState[0], texel_state, sizeof(texel_state));
+    unsigned textured_batches = m.batches;
+    assert(i810_mesa_module_control(c, DRM_I810_VERTEX, &textured, sizeof(textured.w) + 76) == -ESTALE);
+    assert(m.batches == textured_batches && !m.ap[info.texture] && !_DRM_LOCK_IS_HELD(hw_lock(d)->lock));
+    assert(priv(d)->front_offset == 0 && priv(d)->back_offset == BACK_OFFSET && priv(d)->depth_offset == DEPTH_OFFSET);
+    assert(!i810_mesa_module_access(c, info.texture, tex, 64, true));          /* the replay */
+    assert(!i810_mesa_module_control(c, DRM_I810_VERTEX, &textured, sizeof(textured.w) + 76));
+    execute();
+    assert(m.batches == textured_batches + 1 && !m.unknown && !memcmp(m.ap + info.texture, tex, 64));
+    assert(!i810_mesa_module_control(c2, DRM_I810_VERTEX, &call, sizeof(call.w) + 76));   /* untextured */
+    execute();
+    assert(m.batches == textured_batches + 2 && !memcmp(m.ap + info.texture, tex, 64));
     assert(i810_mesa_module_access(c, info.back, back, 64, false) == 0);
     assert(i810_mesa_module_access(c, 0x00100000u, back, 64, false) == -EINVAL);   /* DMA buffers: not a plane */
     assert(i810_mesa_module_access(c, info.texture + info.texture_bytes - 32, tex, 64, true) == -EINVAL);
@@ -1347,7 +1459,42 @@ static void test_mesa_module(void)
     assert(m.live == 0 && !m.status_taken);
     printf("mesa module: open only with a live published module, VERTEX via GETBUF/copy/VERTEX, SAREA image in/out "
            "with kernel fields kept, context takeover re-upload, CLEAR/SWAP/GETAGE/FLUSH/FLIP, engine-idle stop proof (dispatched buffer, client-held lock), wire refusals, "
-           "aperture access bounds, lost authority, borrow-deferred close PASS\n");
+           "aperture access bounds, shared texture heap claim (emptied, -ESTALE, no kernel texel copy, textured VERTEX after replay), "
+           "lost authority, borrow-deferred close PASS\n");
+}
+
+static void test_open_orphans(void)
+{
+    for (unsigned lost = 0; lost < 2; lost++) {
+        reset_model(); memset(&agp,0,sizeof(agp));
+        struct i810_drm_owner_desc desc = {.ctx=&owner_ctx,.pci_device=lost ? 0x1132 : 0x7121,
+            .mmio=m.mmio,.mmio_bus=MMIO_BUS,.mmio_bytes=MMIO_BYTES,.aperture=m.ap,
+            .aperture_bus=AP_BASE,.aperture_bytes=AP_BYTES,.access=o_access,.set_master=o_master,.agp=&agp_ops};
+        struct i810_drm_owner *o=NULL;
+        assert(!i810_drm_owner_create(&desc,&o));
+        struct ci810_device *d=i810_drm_owner_device(o);
+        struct ci810_file *master=ci810_open_master(d);
+        struct tokens tk; drm_i810_init_t init;
+        master_bound_bytes=4u<<20;
+        assert(!a_acquire(NULL) && !master_sequence(master,&tk,&init));
+        struct i810_drm_screen screen={.device_id=desc.pci_device,.width=W,.height=H,.cpp=2,
+            .pitch=PITCH,.pitch_bits=PITCH_BITS,.back_offset=BACK_OFFSET,.depth_offset=DEPTH_OFFSET,
+            .texture_offset=0x240000,.texture_bytes=0x40000,.sarea_priv_offset=DRI_SAREA_BYTES,
+            .sarea_token=tk.sarea};
+        assert(!i810_drm_owner_publish(o,&screen));
+        long baseline=m.live;
+        agp_allocation_hook=open_rollback_injection; rollback_lost=lost;
+        struct i810_mesa_module *c=NULL; struct i810_mesa_module_screen info;
+        assert(i810_mesa_module_open(&c,&info)==-ENOMEM && !c && d->open_count==2 && !agp_allocation_hook);
+        assert(i810_drm_owner_reap(o)<0 && m.live>baseline);
+        assert(i810_drm_owner_destroy(o)<0);                 /* the orphan retains its owner */
+        d->idle_locked=false; *(uint16_t *)(m.mmio+0x2090)=0x7b;
+        execute();
+        assert(!i810_drm_owner_reap(o) && d->open_count==1 && m.live==baseline);
+        assert(!i810_drm_provider_ops.close(o,master));
+        assert(!i810_drm_owner_destroy(o) && !m.live && !m.status_taken);
+    }
+    puts("PASS R9 failed-open busy/lost orphans retain their file, reap after independent proof, and permit final owner stop");
 }
 
 int main(void)
@@ -1366,6 +1513,7 @@ int main(void)
     test_owner_provider();
     test_mesa_module();
     test_faults();
+    test_open_orphans();
     printf("i810 DRM module (Linux v6.1.100 i810_dma.c/i810_drv.c whole): PASS\n");
     return 0;
 }

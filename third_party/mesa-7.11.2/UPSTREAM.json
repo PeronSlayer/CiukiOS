@@ -1489,5 +1489,6 @@
   "generated": {
     "src/glsl/builtin_function.cpp": "sdk/mesa/generate_builtins.py; original Mesa compiler and Python generators, all builtin profiles"
   },
-  "intelops_round8": "Native i810 frontend wires the original real Mesa methods/configurations to private direct-GLX records, rollback and rebound epochs. Pre-group creation failure destroys its unpublished texture heap before its embedded list head expires. Pristine Mesa unchanged; see CORE-PATCHES.md Round 8."
+  "intelops_round8": "Native i810 frontend wires the original real Mesa methods/configurations to private direct-GLX records, rollback and rebound epochs. Pre-group creation failure destroys its unpublished texture heap before its embedded list head expires. Pristine Mesa unchanged; see CORE-PATCHES.md Round 8.",
+  "intelops_round9": "Round 9: private i810 GLX wire documents output-only epoch/connection and HELLO CONFIG-needed flag. Module HELLO answers ENODEV when DRI is unavailable; EOPNOTSUPP remains transport-absent. Shared native verifier and lazy upload backing are kernel glue, with pinned i810EmitDrawingRectangle exclusive upper bounds preserved. Mesa algorithms unchanged; see CORE-PATCHES.md."
 }

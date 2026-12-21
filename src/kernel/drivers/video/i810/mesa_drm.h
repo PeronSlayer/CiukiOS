@@ -4,7 +4,11 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
+#ifndef I810_DRM_OWNER_HOST
 #include "../drm/drm.h"
+#else
+struct drm_driver;
+#endif
 struct i810_mesa_config {
     uint32_t chipset,width,height,pitch,heap_first,heap_bytes;
     uint32_t front,back,depth,texture,texture_bytes;

@@ -486,11 +486,8 @@ DRM lock leaves the upstream verification/dispatch unchanged and restores
 the master's words/SAREA before releasing the lock. A native allocation tag
 refuses master close, DMA reinitialization and AGP removal until its client
 has drained and freed it. Errors retain bound storage rather than freeing
-an unretired writer. The kernel's existing per-request allocation limit is
-unchanged: full texture images use one-MiB RAM chunks. Their bytes become
-visible in the original shared AGP texture heap only under a quiescent lock.
-This staging is an explicit native transport deviation, with memory and copy
-cost; it does not reduce the original advertised heap capacity.
+an unretired writer. Round 8 staged a per-client RAM image of the whole
+texture heap; round 9 removes it (below).
 
 Module WGL PRESENT, PRESENT_PLANE and PRESENT_WINDOW publish the selected
 private plane only after QUIESCENT retirement. All rectangles are validated
@@ -522,3 +519,30 @@ exact behavior was compared against the repository's pinned bytes.
 The original [Intel 810 PRM, order 298026-001](https://downloads.bl4ckb0x.de/download.intel.com/design/chipsets/manuals/29802601.pdf)
 is retained online by a mirror of Intel's download tree; sections 11.2.7
 and 11.2.9 were available through indexed excerpts.
+
+## Round 9: native client admission and lost cleanup
+
+See the Intel DDX contract's Round 9 for shared state checks, checked target
+ownership and unconditional rollback, retained open rollback and independent
+lost-device retirement.
+
+Texture heap (round 9 item 14): module clients share the X master's original
+AGP texture heap (I810DRIScreenInit's TexMem) as DRI1 clients share it; the
+kernel keeps no texel copy and allocates nothing per client for textures.
+`mesa_module.c` records the heap's owner. The owner writes and reads it in
+place under the DRM lock. A texture access, or a VERTEX with an enabled texel
+unit, from another client claims the heap under the QUIESCENT lock (the
+previous owner's batches have retired), empties it, so no process samples
+another's texels, and answers -ESTALE with nothing else done.
+`sdk/mesa/device.c` then writes every 64-KiB granule the process ever
+uploaded again from its RAM image (its existing `replay`) and retries the
+request, at most four times. This stands in for Mesa's driAgeTextures
+kick-out through the shared SAREA texture LRU, which the copied SAREA cannot
+share between processes. Cost: one heap clear and one replay per owner
+switch; with one GL process there is no switch. Host evidence:
+`tests/host/i810_drm_test.c` (claim, in-place owner access, textured VERTEX
+refused then run after the replay, no allocation) and
+`tests/host/mesa_device_claim_test.c` (device.c replay, nested claim, bound). All changes are native glue;
+original Linux translation units remain whole. Production DRI/DIX tests use
+real resource registration, server window lookup, private storage and GLX
+request paths, including failure, destroy, EXIT and wrong-screen EXIT.

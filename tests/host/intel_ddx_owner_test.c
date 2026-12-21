@@ -341,6 +341,9 @@ int main(int argc, char **argv)
     struct intel_ddx_owner owner = {0}, second = {0};
     uint32_t saved[16384]; memcpy(saved, &I810_PTE(0), sizeof(saved));
     CHECK(!intel_ddx_owner_begin(&owner, &gpu, &layout, &mode));
+    /* Sweep startup allocations, before runtime Mesa/GLX allocations add
+     * unrelated ordinals that no later owner_begin can reach. */
+    unsigned allocations = owner_alloc_calls;
     struct xddx *ddx = intel_ddx_owner_port(&owner);
     CHECK(ddx && changing && taken && !current.present);
     struct xddx_regs ddc_query = {.num = 0x10, .ax = 0x4f15};
@@ -410,6 +413,17 @@ int main(int argc, char **argv)
         mesa.glx_ops[CM_GLX_DRAWABLE] && mesa.glx_ops[CM_GLX_DRAWABLE_COMMIT] &&
         mesa.glx_ops[CM_GLX_BIND] && mesa.glx_ops[CM_GLX_SWAP] &&
         mesa.glx_ops[CM_GLX_CONTEXT_DESTROY] && mesa.glx_ops[CM_GLX_DRAWABLE_DESTROY]);
+    /* Production remote + DRI + DIX limits, including pending objects. */
+    hello.op=CM_GLX_HELLO;
+    CHECK(!i810_mesa_module_control(gl,CM_I810_GLX_COMMAND,&hello,sizeof(hello)));
+    struct cm_i810_glx_wire object={.version=CM_I810_GLX_VERSION,.op=CM_GLX_CONTEXT,.format=1};
+    for (unsigned i=0;i<32;i++) CHECK(!i810_mesa_module_control(gl,CM_I810_GLX_COMMAND,&object,sizeof(object)));
+    CHECK(i810_mesa_module_control(gl,CM_I810_GLX_COMMAND,&object,sizeof(object))==-ENOSPC);
+    object.op=CM_GLX_DRAWABLE; object.width=64; object.height=64;
+    for (unsigned i=0;i<64;i++) CHECK(!i810_mesa_module_control(gl,CM_I810_GLX_COMMAND,&object,sizeof(object)));
+    CHECK(i810_mesa_module_control(gl,CM_I810_GLX_COMMAND,&object,sizeof(object))==-ENOSPC);
+    object.op=CM_GLX_EXIT;
+    CHECK(!i810_mesa_module_control(gl,CM_I810_GLX_COMMAND,&object,sizeof(object)));
     run_ring(&chip);
     const uint32_t whole[1][6] = {{0,0,0,0,640,480}};
     CHECK(!i810_mesa_module_present(gl, false, &desktop, whole, 1));
@@ -429,7 +443,6 @@ int main(int argc, char **argv)
     CHECK(intel_ddx_fill(ddx, 0, 0, 1, 1, 0xffff) < 0);
     CHECK(!intel_ddx_handback_2d(ddx));
     CHECK(!intel_ddx_fill(ddx, 0, 0, 1, 1, 0xabcd));
-    unsigned allocations = owner_alloc_calls;
     /* A completed head/tail alone does not permit release after an engine
      * fault: retain the DDX, its AGP pages and all leases before unbinding. */
     uint32_t live_before = live_pages;
@@ -671,6 +684,25 @@ int main(int argc, char **argv)
     CHECK(!dops->close(owner.services.drm_ctx, client));
     CHECK(!intel_ddx_owner_end(&owner)); empty();
     CHECK(!memcmp(saved, &I810_PTE(0), sizeof(saved)));
+    /* A lost module with client storage must still retire to firmware.
+     * The independent proof refuses while the modeled ring cannot drain. */
+    CHECK(!intel_ddx_owner_begin(&owner,&gpu,&layout,&mode));
+    CHECK(!intel_ddx_owner_publish(&owner));
+    gl=NULL;
+    CHECK(!i810_mesa_module_open(&gl,&gl_screen));
+    memset(&swap,0,sizeof(swap));
+    swap.state.nbox=1; swap.state.boxes[0]=(struct drm_clip_rect){0,0,8,8};
+    swap.clear=(drm_i810_clear_t){0x1234,0,I810_BACK};
+    run_ring(&chip);
+    CHECK(!i810_mesa_module_control(gl,DRM_I810_CLEAR,&swap,sizeof(swap)));
+    chip.hang=true;
+    CHECK(ci810_quiescent(i810_drm_owner_device(owner.drm))==-5);
+    owner.faulted=true; owner.cpu_safe=false;
+    CHECK(i810_mesa_module_close(gl)<0 && !owner.cpu_safe);
+    chip.hang=false; run_ring(&chip);
+    CHECK(!i810_mesa_module_close(gl));
+    CHECK(!intel_ddx_owner_end(&owner)); empty();
+    CHECK(!memcmp(saved,&I810_PTE(0),sizeof(saved)));
     /* another live module device: the transaction refuses and rolls back */
     static uint8_t other_mmio[0x80000], other_aperture[1u << 20];
     const struct i810_drm_owner_desc other_desc = {.ctx = NULL, .pci_device = 0x7121, .mmio = other_mmio,

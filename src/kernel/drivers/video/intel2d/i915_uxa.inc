@@ -55,6 +55,7 @@
 #pragma weak intel_uxa_surface
 #pragma weak intel_uxa_retire
 #pragma weak intel_uxa_destroy
+#pragma weak intel_uxa_destroy_ready
 #pragma weak intel_uxa_drm_file
 #pragma weak intel_uxa_fault
 #pragma weak intel_uxa_present
@@ -123,6 +124,7 @@ static bool uxa_linked(void)
 }
 /* The server is the master and its front is this owner's to publish. */
 static bool uxa_master(void) { return uxa.server && uxa.front.handle && !uxa.away && !uxa.quarantined; }
+static bool uxa_waiting(void) { return uxa.server && uxa.quarantined; }
 static struct linuxdrm_file *uxa_file(void)
 {
     return uxa.server ? linuxdrm_native_layer_file(&platform.ddx, intel_uxa_drm_file(uxa.server)) : NULL;
@@ -131,7 +133,7 @@ static bool uxa_usable(void) { return uxa_master() && uxa.view && !platform.lost
 static bool uxa_fault_result(int error)
 {
     return error == -EIO || error == -EFAULT || platform.lost ||
-        (uxa.server && intel_uxa_fault(uxa.server));
+        (uxa.server && (uxa.quarantined || uxa.op) && intel_uxa_fault(uxa.server));
 }
 
 static void uxa_view_drop(void)
@@ -146,7 +148,8 @@ static void uxa_quarantine(const char *why)
     uxa.quarantined = true;
     uxa.cpu_safe = false;
     uxa.reason = why;
-    __atomic_store_n(&platform.view.engine->delegate, NULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&platform.view.engine->delegate, &uxa.ops, __ATOMIC_RELEASE);
+    if (!platform.retiring && !fbdev_kms_begin()) fbdev_kms_end(false, false);
 }
 
 /* kms_console_leave while the server is the master: its front, as the
@@ -194,11 +197,11 @@ static int uxa_publish(const struct i915_port_console *c, bool *drawable)
 }
 
 /* ---- intel2d's 2D operations on the server (engine delegate) ------------ */
-struct uxa_op { int kind; const struct fb_rect *r; uint32_t pixel; int32_t dx, dy; bool entered; };
+struct uxa_op { int kind; const struct fb_rect *r; uint32_t pixel; int32_t dx, dy; bool entered, synced; };
 enum { UXA_FILL, UXA_COPY, UXA_SYNC };
 static int uxa_op_run(void *arg)
 {
-    const struct uxa_op *o = arg;
+    struct uxa_op *o = arg;
     int e = 0;
     if (o->kind == UXA_FILL) e = intel_uxa_fill(uxa.server, o->r->x, o->r->y, o->r->width, o->r->height, o->pixel);
     else if (o->kind == UXA_COPY)
@@ -206,6 +209,7 @@ static int uxa_op_run(void *arg)
     /* Submitted and awaited: the CPU's drawing may follow at once. A UXA
      * fallback ran nothing; the wait still proves the front idle. */
     int s = intel_uxa_sync(uxa.server);
+    o->synced = !s;
     return s ? s : e;
 }
 /* The reservation's holder only: the flag the console hooks read. */
@@ -220,10 +224,10 @@ static int uxa_op_locked(void *arg)
     uxa.op = outer;
     if (uxa_fault_result(e)) {
         uxa_quarantine("operation_failed");
-        if (!platform.lost) (void)kms_contain("uxa_fault");
+        if (!platform.lost) (void)kms_retain_uxa();
         return -EIO;
     }
-    uxa.cpu_safe = !uxa.quarantined;
+    uxa.cpu_safe = ((struct uxa_op *)arg)->synced && !uxa.quarantined;
     return e;
 }
 static int uxa_op(struct uxa_op *o)
@@ -239,7 +243,7 @@ static int uxa_op(struct uxa_op *o)
      * server busy with a mapping) or UXA's fallback: nothing was drawn,
      * and every earlier operation was awaited. */
     if (!e || e == -EOPNOTSUPP || e == -EINVAL || e == -EBUSY) {
-        uxa.cpu_safe = !uxa.quarantined && !platform.lost;
+        uxa.cpu_safe = o->synced && !uxa.quarantined && !platform.lost;
         if (e) uxa.fallbacks++;
         return uxa.cpu_safe ? (e ? -EOPNOTSUPP : 0) : -EIO;
     }
@@ -320,16 +324,32 @@ static int uxa_call(int (*fn)(void))
 }
 static int uxa_destroy_locked(void)
 {
+    if (uxa.retirement_pending) return -EBUSY;
     if (!uxa.server) {
         __atomic_store_n(&platform.view.engine->delegate, NULL, __ATOMIC_RELEASE);
         return 0;
     }
+    int ready = intel_uxa_destroy_ready ? intel_uxa_destroy_ready(uxa.server) : -ENOSYS;
+    if (ready) return ready;
+    struct intel_uxa_surface saved = uxa.front;
     __atomic_store_n(&platform.view.engine->delegate, NULL, __ATOMIC_RELEASE);
     uxa.front.handle = 0;           /* nothing of the server's is published from here */
     i915_port_server_clear(platform.port);   /* no scan-line wait of the server's after this */
     int e = uxa_call(uxa_run_destroy);
     if (e) {
-        uxa_quarantine("destroy_refused");
+        uxa.front = saved;
+        if (uxa_fault_result(e)) { uxa_quarantine("destroy_refused"); (void)kms_retain_uxa(); }
+        else {
+            /* The view never moved. Re-register its scan-line permissions
+             * without entering fbdev under the caller's changing flag. */
+            if (saved.handle) {
+                struct i915_port_scanout sc;
+                struct linuxdrm_file *file = uxa_file();
+                if (!file || i915_port_scanout(platform.port,file,saved.handle,&sc))
+                    return kms_abandon("uxa_republish");
+                __atomic_store_n(&platform.view.engine->delegate, &uxa.ops, __ATOMIC_RELEASE);
+            }
+        }
         klog("[display] i915 uxa stop error=%d", e);
         return e;
     }
@@ -342,6 +362,7 @@ static int uxa_destroy_locked(void)
     if (e) return e;
     uxa_view_drop();
     uxa.away = uxa.quarantined = false;
+    uxa.retirement_pending = false;
     uxa.stops++;
     klog("[display] i915 uxa stop");
     return 0;
@@ -401,6 +422,7 @@ static int uxa_start_locked(void *arg)
 /* xf86VTSwitch around the console's own use of the display. */
 static int uxa_away_locked(void)
 {
+    if (uxa.retirement_pending) return -EBUSY;
     if (!uxa.server || uxa.away) return 0;
     __atomic_store_n(&platform.view.engine->delegate, NULL, __ATOMIC_RELEASE);
     /* The console's operation may switch pipes off: the server's batches
@@ -412,7 +434,7 @@ static int uxa_away_locked(void)
         /* The server keeps the master: CloseScreen ends it, and the
          * primary file's lastclose gives the console back. */
         uxa_quarantine("leave_failed");
-        return uxa_destroy_locked() ? e : 0;
+        (void)kms_retain_uxa(); return e;
     }
     uxa.away = true;
     uxa.aways++;
@@ -421,6 +443,7 @@ static int uxa_away_locked(void)
 }
 static int uxa_back_locked(void)
 {
+    if (uxa.retirement_pending) return -EBUSY;
     if (!uxa.server || !uxa.away) return 0;
     if (!platform.port || platform.lost || platform.firmware) return -ENODEV;
     struct i915_port_console c;
@@ -432,7 +455,7 @@ static int uxa_back_locked(void)
     if (e) {
         if (!uxa_fault_result(e)) { uxa.away = true; return e; }
         uxa_quarantine("enter_failed");
-        return uxa_destroy_locked() ? e : 0;   /* the console stays the desktop's view */
+        (void)kms_retain_uxa(); return e;
     }
     klog("[display] i915 uxa back %ux%u published=%u", uxa.front.width, uxa.front.height, uxa.view != NULL);
     return uxa.view ? 0 : -EIO;
@@ -440,6 +463,7 @@ static int uxa_back_locked(void)
 /* A console operation with the server away for its duration. */
 static int uxa_console_op(int (*fn)(void *), void *arg)
 {
+    if (uxa.retirement_pending) return -EBUSY;
     bool server = uxa.server && !uxa.away;
     if (server) {
         int e = uxa_away_locked();
@@ -465,7 +489,7 @@ static int uxa_blank_locked(bool blank)
     uxa.op = outer;
     if (uxa_fault_result(e)) {
         uxa_quarantine("dpms_failed");
-        if (!platform.lost) (void)kms_contain("uxa_fault");
+        if (!platform.lost) (void)kms_retain_uxa();
     }
     return e;
 }
@@ -480,7 +504,7 @@ static void uxa_op_leave(int error)
     if (!uxa_fault_result(error)) return;
     uxa_quarantine("operation_unwound");
     platform.console_error = error ? error : -EIO;
-    if (!platform.lost) (void)kms_contain("uxa_operation");
+    if (!platform.lost) (void)kms_retain_uxa();
     if (!fbdev_kms_begin()) fbdev_kms_end(false, false);
 }
 
@@ -539,7 +563,7 @@ static int uxa_present_frame(struct linuxdrm_file *file, uint32_t handle, struct
     if (!e) e = put;
     if (uxa_fault_result(e)) {
         uxa_quarantine("present_failed");
-        if (!platform.lost) (void)kms_contain("uxa_fault");
+        if (!platform.lost) (void)kms_retain_uxa();
     }
     return e;
 }
@@ -551,6 +575,9 @@ static bool uxa_render_refused(void) { return uxa.quarantined; }
 static bool uxa_retain_fault(void)
 {
     if (!uxa.server || !uxa.quarantined || !platform.port || platform.lost) return false;
+    struct i915_port_stats stats;
+    i915_port_stats(platform.port, &stats);
+    if (stats.fault || linuxdrm_quarantined(i915_port_device(platform.port))) return false;
     if (!uxa.retirement_pending) klog("[display] i915 uxa retirement pending");
     uxa.retirement_pending = true;
     return true;
@@ -564,34 +591,54 @@ static int uxa_run_retire(void)
 static int uxa_retire_pending(void)
 {
     if (!uxa.retirement_pending) return 0;
+    if (!uxa_retain_fault()) {
+        uxa.retirement_pending=false;
+        return platform.lost ? -EIO : kms_abandon("uxa_retirement_authority");
+    }
     struct render3d_service *s = platform.service;
     if (platform.ddx.executions || (s && !render3d_drm_exclude(s))) return -EBUSY;
     int e = s && __atomic_load_n(&s->drm_users, __ATOMIC_SEQ_CST) ? -EBUSY : 0;
+    /* No unbind/file-count check: this retires X, not the module. Its own
+     * file may already be gone after a partially completed CloseScreen. */
     platform.console_error = 0;
+    /* Only render3d's unreserve uses stopping; X cleanup needs ddx_access. */
     platform.stopping = true;
     if (!e && s) e = drm_close_excluded(s);
-    if (!e) e = i915_port_stop_ready(platform.port, uxa_file());
-    if (!e) e = uxa_call(uxa_run_retire);
+    platform.stopping = false;
+    bool guarded = false, closed = false;
+    if (!e) { e = fbdev_kms_begin(); guarded = !e; }
+    platform.retiring = guarded;
+    if (!e) e = i915_port_retire_ready(platform.port);
+    if (!e) {
+        i915_port_server_clear(platform.port);
+        e = uxa_call(uxa_run_retire);
+        closed = !e;
+    }
     if (!e) {
         /* Original CloseScreen releases master and restores the fbdev
          * client; explicitly verify/restore it if lastclose was postponed. */
         struct i915_port_console c;
         e = i915_port_console(platform.port, &c);
         if (!e && c.master) e = i915_port_console_restore(platform.port);
-        if (!e) e = i915_port_stop_ready(platform.port, NULL);
+        if (!e) e = i915_port_retire_ready(platform.port);
     }
-    platform.stopping = false;
     if (s) render3d_drm_unexclude(s);
-    if (e == -EBUSY || e == -EAGAIN) return e;
-    if (e) { uxa.retirement_pending = false; return kms_abandon("uxa_retirement_failed"); }
+    if (e) {
+        platform.retiring = false;
+        if (guarded) fbdev_kms_end(false, false);
+        if (!closed && (e == -EBUSY || e == -EAGAIN)) return e;
+        uxa.retirement_pending = false; return kms_abandon("uxa_retirement_failed");
+    }
     if (s) s->admission = false;
     i915_port_server_clear(platform.port);
-    uxa.front.handle = 0; uxa_view_drop();
+    uxa.front.handle = 0;
     uxa.retirement_pending = false; uxa.away = true;
     /* Publish the module's separately owned, retired console through the
-     * existing KMS path. The failed UXA/3D generation remains refused. */
-    if (fbdev_kms_begin()) return kms_abandon("uxa_console_guard");
-    kms_console_leave(NULL, 0);
+     * existing KMS publication, under the guard taken above (it ends it);
+     * `retiring` keeps its nested layer calls from re-entering fbdev.
+     * The failed UXA/3D generation remains refused. */
+    kms_console_publish(0);
+    platform.retiring = false;
     if (platform.lost) return -EIO;
     uxa.cpu_safe = true;
     __atomic_store_n(&platform.view.engine->delegate, &uxa.ops, __ATOMIC_RELEASE);

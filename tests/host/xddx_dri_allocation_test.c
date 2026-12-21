@@ -40,7 +40,9 @@ int drmDelContextTag(int fd, drm_context_t handle) { assert(fd == 32 && handle =
 int drmSetContextFlags(int fd, drm_context_t handle, drm_context_tFlags flags)
 { (void)fd; (void)handle; (void)flags; return 0; }
 Bool AddResource(XID id, RESTYPE type, pointer p)
-{ assert(((id == 12 && type == DRIContextPrivResType) || (id == 13 && type == DRIDrawablePrivResType)) && !registered); if (fail_resource) return FALSE; registered = p; return TRUE; }
+{ assert(((id == 12 && type == DRIContextPrivResType) || (id == 13 && type == DRIDrawablePrivResType)) && !registered);
+  if (fail_resource) { if (type == DRIContextPrivResType) DRIContextPrivDelete(p, id);
+      else DRIDrawablePrivDelete(p, id); return FALSE; } registered = p; return TRUE; }
 void FreeResourceByType(XID id, RESTYPE type, Bool skip)
 { assert(!skip && registered); if (type == DRIContextPrivResType) { assert(id == 12); DRIContextPrivDelete(registered, id); }
   else { assert(id == 13 && type == DRIDrawablePrivResType); DRIDrawablePrivDelete(registered, id); } registered = NULL; }

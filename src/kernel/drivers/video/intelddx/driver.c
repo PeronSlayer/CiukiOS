@@ -141,7 +141,15 @@ static const struct accel_ops *fallback(void)
 static int attempt_begin(struct vfs *v) { struct intel_display *d = bind(); return d ? video_marker_begin(&d->status, v) : -ENOMEM; }
 static int attempt_end(struct vfs *v) { return display ? video_marker_end(&display->status, v) : -ENODEV; }
 static int attempt_failed(struct vfs *v) { return display ? video_marker_failed(&display->status, v) : 0; }
-static void record(void) { refresh(); if (display) video_record(&display->status); }
+static void record(void)
+{
+    /* Deferred, outside the presenter: stop clients and let the existing
+     * native handback restore the firmware desktop after an idle proof. */
+    if (display && display->status.quarantined && display->owner.changing)
+        (void)intel_ddx_owner_end(&display->owner);
+    refresh();
+    if (display) video_record(&display->status);
+}
 static void quarantine(const char *why)
 {
     if (!display) return;

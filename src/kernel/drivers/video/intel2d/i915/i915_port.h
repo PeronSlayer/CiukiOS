@@ -437,6 +437,8 @@ int i915_port_console(struct i915_port *, struct i915_port_console *);
 /* Stop preflight, under the display reservation. Only the server file
  * and the port's own present file may remain. No state is destroyed. */
 int i915_port_stop_ready(struct i915_port *, struct linuxdrm_file *server);
+/* Idle/lease/IRQ proof without unbind's foreign-file restriction. */
+int i915_port_retire_ready(struct i915_port *);
 /* Restore the upstream fbdev client after the X master closed even when
  * other render files keep drm_lastclose from running. */
 int i915_port_console_restore(struct i915_port *);

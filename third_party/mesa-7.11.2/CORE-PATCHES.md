@@ -48,3 +48,17 @@ Read-only QUERY capability contexts have no opened DRM file: they skip the
 native GLX handshake while retaining the actual Mesa visual/context API and
 the existing prohibition on hardware operations. The WGL capability/window
 regression exercises this alongside ordinary rendering contexts.
+
+## fx-intelops Round 9 private transport corrections
+
+No original Mesa unit changed. drivers/i810/glx_wire.h (private, uninstalled)
+documents HELLO's output-only epoch/connection and CONFIG-needed flag. Native
+module no-DRI returns ENODEV, so frontend fallback on EOPNOTSUPP continues to
+mean transport absent. Kernel admission is shared with the copied verifier;
+Mesa i810EmitDrawingRectangle's exclusive DR3 edge is preserved. The kernel
+keeps no texel copy: module clients share the original AGP texture heap, one
+owner at a time; a claim empties it and answers -ESTALE, and sdk/mesa/device.c
+(CiukiOS glue, not a Mesa unit) replays every uploaded granule from the
+process's RAM image and retries the request (bounded), as a DRI1 client
+re-uploads textures another context kicked out (driAgeTextures). The
+original heap capacity is retained.

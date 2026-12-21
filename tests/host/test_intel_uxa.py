@@ -302,7 +302,8 @@ class IntelUxaComposition(unittest.TestCase):
                    UBSAN_OPTIONS='print_stacktrace=1:halt_on_error=1')
         for scenario in ('uxa-gen3', 'uxa-gen2',
                          'uxa-fault-eio-gen3', 'uxa-fault-efault-gen3',
-                         'uxa-fault-eio-gen2', 'uxa-fault-efault-gen2'):
+                         'uxa-fault-eio-gen2', 'uxa-fault-efault-gen2',
+                         'uxa-fault-contain-gen3', 'uxa-fault-contain-gen2'):
             log = out / f'{scenario}.log'
             with open(log, 'wb') as handle:
                 code = subprocess.run([str(binary), scenario], stdout=handle, stderr=subprocess.STDOUT, env=env,

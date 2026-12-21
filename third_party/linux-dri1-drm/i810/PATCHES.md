@@ -72,10 +72,9 @@ No pristine Linux file or generated upstream emitter changed. Native glue:
   to a complete tile row at the original maximum pitch (Intel 810 PRM
   11.2.7/11.2.9 target-address alignment).
 - `drm_owner.c` and `mesa_module.c` retain each client's private front/back/
-  depth extent, and a complete RAM texture image published into the original
-  AGP texture heap only after its previous reader retires. One-MiB backing
-  chunks preserve the original texture capacity and the owner's existing
-  per-allocation limit. No texture-memory or hardware limit is changed.
+  depth extent. Round 9 replaces the round-8 per-client RAM texture image:
+  the clients share the original AGP texture heap, claimed for one owner at a
+  time (see "Round 9" below). No texture-memory or hardware limit is changed.
 - `mesa_drm.c` publishes only retired, validated rectangles of the selected
   private plane. CPU RGB565 copy/XRGB8888 conversion is platform presentation
   glue. SWAP cannot write the desktop before that clipped publication.
@@ -91,3 +90,42 @@ No pristine Linux file or generated upstream emitter changed. Native glue:
 Sources: retained Linux v6.1.100 `i810_dma.c` 595-714 (clear/swap), 938-997
 (ioctls), and the unchanged legacy DRM AGP allocation and lock lifetimes.
 See `docs/design/i810-drm-complete.md`, Round 8, for the native deviations.
+
+## fx-intelops Round 9 native service corrections
+
+Original i810_dma.c/i810_drv.c bytes/views are unchanged in this round.
+Native mesa_state.h shares destination, clipping and enabled-texture admission
+between mesa_drm.c and mesa_module.c. Texture addresses stay within the master's
+original AGP texture heap shared by the clients. Mesa i810state.c:641-667
+emits exclusive DR3 upper bounds, so width/height are accepted there; clip
+boxes are also bounded and DR4's origin must be inside the plane.
+
+module.c validates target extents against native_file zones and restores
+saved target fields unconditionally through a private, non-fallible rollback.
+The checked exchange cannot be used to address another file's allocation.
+Owner-held failed-open records retry bounded close and retain every live file
+and storage token. Before stop counts files, the owner reaps those records.
+
+A lost device is only retired after independent lease, exclusion, INSTDONE,
+LP/HP ring head/tail-or-disabled and PGTBL_ER checks. It stays submission-lost
+until original lastclose; retired file close frees its native zones and CPU
+records without preclose ring reclaim or dma_quiescent. No GPU reset or
+synthetic completion is added. Normal native owner handback runs the original
+DDX close and restores the firmware aperture before publication.
+
+A full additional AGP heap cannot coexist with the master's full reserved
+heap on 32-MiB i810 apertures, so module clients share the master's original
+AGP texture heap as DRI1 clients do, and the kernel keeps no texel copy (the
+round-8 per-client RAM image and round-9 lazy chunks are removed). Only the
+owner's texels are in the heap; the owner writes and reads it in place under
+the DRM lock (Mesa i810UploadTexImagesLocked writes the heap's map under
+LOCK_HARDWARE after i810WaitAgeLocked). A texture access, or a VERTEX with an
+enabled texel unit, of any other client claims the heap under the QUIESCENT
+lock: the previous owner's batches have retired, the heap is emptied (no
+texel of one process is sampled by another) and -ESTALE asks the process to
+write its own texels again from its RAM image (sdk/mesa/device.c replay of
+every uploaded 64-KiB granule, bounded retry). This is the kernel half of
+the native transport, standing in for Mesa's driAgeTextures kick-out of the
+shared SAREA LRU, which a copied SAREA cannot share between processes; no
+original Linux or Mesa unit changes. Each owner switch costs one heap clear
+and the new owner's replay (performance qualification item).

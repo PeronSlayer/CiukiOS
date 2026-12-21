@@ -126,13 +126,14 @@ void xddx_legacy_window_fini(WindowPtr window)
 WindowPtr xddx_legacy_lookup(XID id, ClientPtr client)
 {
     struct xddx_legacy *d = state(FALSE);
-    if (!d || (!xddx_client_active(client) && !xddx_client_closing(client)) || !id || (id & ~(XID)0x5fffffff) ||
-        CLIENT_ID(id) != (unsigned)client->index) return NULL;
+    if (!d || !client || !id || (id & ~(XID)0x5fffffff) ||
+        (client != serverClient && ((!xddx_client_active(client) && !xddx_client_closing(client)) ||
+        CLIENT_ID(id) != (unsigned)client->index))) return NULL;
     WindowPtr found = NULL;
     for (struct legacy_window *n = d->head; n; n = n->next) if (n->window->drawable.id == id) {
         /* An ambiguous borrowed ID never resolves to an arbitrary window. */
         if (found || !n->client_generation ||
-            n->client_generation != xddx_client_generation((unsigned)client->index) ||
+            n->client_generation != xddx_client_generation(CLIENT_ID(id)) ||
             screen_index(n->window->drawable.pScreen) < 0 ||
             n->window->drawable.type != DRAWABLE_WINDOW) return NULL;
         found = n->window;

@@ -13,6 +13,10 @@
 #include "dri2.h"
 #include "xddx_dri2.h"
 #include "xddx_events.h"
+#include "xddx_glx_dri.h"
+#include "xddx_legacy.h"
+#include "xddx_objects.h"
+#include "resource.h"
 #include "uxa_port.h"
 /* config.h maps open() for the upstream units (the server has no file
  * namespace); the glue opens nothing and reads the screen's `open` flag. */
@@ -321,19 +325,34 @@ void *intel_uxa_drm_file(struct xddx *p)
     return intel && intel->drmSubFD >= 0 ? xddx_drm_file_of(intel->drmSubFD) : NULL;
 }
 int intel_uxa_destroy(struct xddx *p) { return xddx_destroy(p); }
+int intel_uxa_destroy_ready(struct xddx *p)
+{
+    if (!p) return 0;
+    if (p != xddx_current) return -22;
+    if (p->framebuffer_owner || p->scanout_owner || p->mapping_callbacks || p->event_dispatch ||
+        xddx_resources_busy() || xddx_legacy_busy() || xddx_extensions_busy()) return -16;
+    struct xddx_screen *s = p->current;
+    if (s && (xddx_glx_screen_busy(&s->screen) || xddx_dri2_busy(&s->screen) ||
+        xddx_exa_access_active(&s->screen) || !release_ready(s->scrn))) return -16;
+    return 0;
+}
 
 int intel_uxa_retire(struct xddx *p)
 {
-    if (!p || p != xddx_current || !p->current || xddx_dri2_busy(&p->current->screen) || p->event_dispatch) return -16;
+    if (!p || p != xddx_current || p->event_dispatch) return -16;
+    if (!p->current) return xddx_destroy(p); /* retry the post-CloseScreen cleanup */
+    if (xddx_dri2_busy(&p->current->screen)) return -16;
     /* The owner has retired the last accepted tail with the original DRM
      * module. CloseScreen's intel_batch_teardown drops the unpublished CPU
      * batch; an AWAY generation skips server.c's pre-close quiesce/submit.
      * vtSema remains set so original I830CloseScreen drops DRM master. */
     const char *fault = p->fault;
     unsigned timeouts = p->engine_timeouts;
+    enum xddx_state previous = p->state;
     p->fault = NULL; p->engine_timeouts = 0; p->state = XDDX_AWAY;
     int e = xddx_destroy(p);
     if (e) {
+        p->state = previous;
         if (!p->fault) p->fault = fault;
         p->engine_timeouts += timeouts;
     }

@@ -38,6 +38,7 @@ struct i810_drm_owner {
     struct ci810_device *device;
     struct i810_drm_screen screen;
     bool published, exclusive;
+    struct i810_drm_orphan *orphans;
 #ifndef I810_DRM_OWNER_HOST
     struct mm_pin status_pin;
 #endif
@@ -256,6 +257,8 @@ int i810_drm_owner_destroy(struct i810_drm_owner *o)
 {
     if (!o || o != live) return -EINVAL;
     if (o->exclusive) return -EBUSY;
+    int pending = i810_drm_owner_reap(o);
+    if (pending) return pending;
     int e = ci810_destroy(o->device);                   /* -EBUSY while files are open */
     if (e) return e;
     live = NULL;
@@ -269,6 +272,29 @@ int i810_drm_owner_access(struct i810_drm_owner *o)
     return o->desc.access(o->desc.ctx);
 }
 struct i810_drm_owner *i810_drm_owner_live(void) { return live; }
+int i810_drm_owner_close_file(struct i810_drm_owner *o, struct ci810_file *f)
+{
+    int e = -EBUSY;
+    for (unsigned n = 0; n < 2000u && e == -EBUSY; n++) {
+        e = ci810_close(f);
+        if (e == -EBUSY) i810_drm_owner_sleep(o, 1000);
+    }
+    return e;
+}
+void i810_drm_owner_orphan(struct i810_drm_owner *o, struct i810_drm_orphan *p)
+{ p->next = o->orphans; o->orphans = p; }
+int i810_drm_owner_reap(struct i810_drm_owner *o)
+{
+    int result = 0;
+    struct i810_drm_orphan **link = &o->orphans;
+    while (*link) {
+        struct i810_drm_orphan *p = *link, *next = p->next;
+        int e = p->close(p);
+        if (e) { result = e; link = &p->next; }
+        else *link = next;
+    }
+    return result;
+}
 int i810_drm_owner_engine_idle(struct i810_drm_owner *o) { return o && o == live ? ci810_engine_idle(o->device) : 0; }
 int i810_drm_owner_pci(struct i810_drm_owner *o, unsigned *bus, unsigned *slot, unsigned *function)
 {

@@ -266,3 +266,19 @@ retired original fbdev console through KMS; unproved DMA still uses the
 existing lease revocation/abandon containment. No register/reset sequence,
 Linux fault clearing or new panic path was added. The failed UXA/3D generation
 stays refused while CPU drawing and KMS console services remain available.
+
+## fx-intelops Round 9 native owner corrections
+
+No pristine/generated Intel unit changed. ciuki/intel_port.c owns the pinned
+i810 format validation via xddx_hooks.glx_configs_valid. intelddx/uxa_port.c
+adds destroy preflight for server owners, callbacks, DIX/GLX/DRI2 and EXA
+activity and the release proof; a failed retire restores the X state.
+intel2d/i915_{kms,uxa}.inc separates retiring from stopping: native DRM access
+remains live while console hooks are suppressed under the caller's guard.
+Retirement uses the original idle/lease/held/IRQ proof without module-unbind's
+foreign-file count. Ordinary stops preserve preflight refusal under fbdev's
+changing flag. Only UXA faults use retained retirement; unrelated containment
+always abandons. The rejecting delegate stays installed until a proven retired
+console is published. Pending paths refuse firmware, console, present and new
+render requests. Lost i810 cleanup and deferred firmware handback are native
+platform lifecycle code (Linux i810 PATCHES), with original CloseScreen intact.

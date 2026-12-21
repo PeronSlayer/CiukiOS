@@ -80,11 +80,8 @@ static int p_close(void *ctx, void *file)
     int access = i810_drm_owner_access(o);
     if (access) return access;
     bool master = ci810_file_master(file);
-    int e = -EBUSY;
-    for (unsigned n = 0; n < CLOSE_RETRIES && e == -EBUSY; n++) {
-        e = ci810_close(file);
-        if (e == -EBUSY) i810_drm_owner_sleep(o, 1000);
-    }
+    int e = ci810_retire_ready(i810_drm_owner_device(o));
+    if (!e) e = i810_drm_owner_close_file(o, file);
     if (!e && master) i810_drm_owner_withdraw(o);
     return e;
 }

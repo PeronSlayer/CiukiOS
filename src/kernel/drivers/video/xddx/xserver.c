@@ -2205,7 +2205,7 @@ int xddx_extension_dispatch(ClientPtr client, const void *request, unsigned byte
     if (written) *written = 0;
     if (!P || P->fault || !written || !request || (!reply && capacity) || capacity > 65536 ||
         !xddx_client_active || !xddx_client_active(client)) return BadAccess;
-    if (xddx_extensions_busy()) return BadAccess;
+    if (xddx_extensions_busy() || (xddx_resources_busy && xddx_resources_busy())) return BadAccess;
     if (bytes < sizeof(xReq) || bytes > 65536 || (bytes & 3)) return BadLength;
     xReq header; memcpy(&header, request, sizeof(header));
     unsigned length = header.length;

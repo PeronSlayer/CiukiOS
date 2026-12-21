@@ -1048,8 +1048,7 @@ DRICreateContext(ScreenPtr pScreen, VisualPtr visual,
 
     /* track this in case the client dies before cleanup */
     if (!AddResource(context, DRIContextPrivResType, (pointer)pDRIContextPriv)) {
-        DRIContextPrivDelete(pDRIContextPriv, context); /* CiukiOS L10 */
-        return FALSE;
+        return FALSE; /* CiukiOS L10: AddResource consumed the value */
     }
 
     return TRUE;
@@ -1286,8 +1285,7 @@ DRICreateDrawable(ScreenPtr pScreen, ClientPtr client, DrawablePtr pDrawable,
 	/* track this in case the client dies */
 	if (!AddResource(FakeClientID(client->index), DRIDrawablePrivResType,
 		    (pointer)pDrawable->id)) {
-            DRIDrawablePrivDelete((pointer)pDrawable->id, 0); /* CiukiOS L12 */
-            return FALSE;
+            return FALSE; /* CiukiOS L12: AddResource consumed the value */
         }
 
 	if (pDRIDrawablePriv->hwDrawable) {

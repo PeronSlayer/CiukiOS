@@ -94,7 +94,7 @@ static struct {
     int probe_error;
     bool probing;
     bool loaded, lost, probed, qualified, registered;
-    bool persistent, stopping, firmware, bind_attempted;
+    bool persistent, stopping, retiring, firmware, bind_attempted;
     int console_error;
     const struct pci_func *pci;
     uint16_t firmware_mode, mode_id;
@@ -444,6 +444,7 @@ static int sink_write(void *ctx, linuxdrm_u64 address, const void *src, uint32_t
 }
 /* fx-intelops round 4: the provider's X server (i915_uxa.inc). */
 static bool uxa_master(void);
+static bool uxa_waiting(void);
 static int uxa_present_frame(struct linuxdrm_file *, uint32_t handle, struct drm_gem_object *held,
                              const struct ciuki_drm_present *, const uint32_t (*rect)[6], unsigned count);
 static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_drm_present *r,
@@ -452,6 +453,7 @@ static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_
     (void)ctx;
     const struct fb_device *fb = &platform.view.fb;
     if (!platform.port || platform.lost) return -ENODEV;
+    if (uxa_waiting()) return -EAGAIN;
     if (uxa_master()) {
         /* The master presents its clients (DRI2): the server's copy. */
         if (!r->width || !r->height || r->width > lease->width || r->height > lease->height) return -EINVAL;
@@ -512,6 +514,7 @@ static int present_window_bo(void *ctx, struct linuxdrm_file *file, struct drm_g
     if (!frame) return -EINVAL;
     const struct fb_device *fb = &platform.view.fb;
     if (!platform.port || platform.lost) return -ENODEV;
+    if (uxa_waiting()) return -EAGAIN;
     if (!screen || screen->width != fb->width || screen->height != fb->height || screen->bpp != fb->bpp ||
         screen->generation != fb->generation || r->cpp * 8u != fb->bpp) return -EACCES;
     if (!r->width || !r->height || r->width > lease->width || r->height > lease->height || count > I915_PORT_PRESENT_RECTS ||
@@ -618,7 +621,7 @@ static int reserve(void *dev)
 {
     (void)dev;
     if (!platform.qualified || platform.lost) return -ENODEV;
-    if (uxa_render_refused()) return -EIO;
+    if (uxa_render_refused()) return uxa_waiting() ? -EAGAIN : -EIO;
     if (platform.port) {
         if (!platform.persistent) return -EBUSY;
         platform.owner.device=i915_port_device(platform.port);

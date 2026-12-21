@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * fx-intelops round 4 item 3: Mesa i810 over the i810 DRM module (glue). */
 #include "mesa_module.h"
+#include "mesa_drm.h"
 #include "../../../../../sdk/mesa/drivers/i810/glx_wire.h"
 #include "drm_owner.h"
 #ifdef I810_DRM_OWNER_HOST
@@ -20,22 +21,37 @@
 #pragma clang diagnostic ignored "-Wmacro-redefined"
 #include "../../../../../third_party/mesa-7.11.2/src/mesa/drivers/dri/i810/i810_3d_reg.h"
 #pragma clang diagnostic pop
+#include "mesa_state.h"
 
 /* A client waits for the DRM lock as drmGetLock does, bounded. */
 #define LOCK_BUDGET_US 1000000u
-#define TEXTURE_CHUNK (1u << 20) /* backing granularity, not a texture-heap limit */
 #define BUFFER_BYTES 4096u                 /* I810_DMA_BUF_SZ of I810DRIScreenInit */
 
 struct i810_mesa_module {
+    struct i810_drm_orphan orphan;
     struct i810_drm_owner *owner;
     struct ci810_file *file;
     struct i810_drm_screen screen;
     uint32_t storage;
-    uint8_t **textures;
-    uint32_t texture_chunks;
-    uint32_t texture_first, texture_end;
 };
+/* fx-intelops round 9 item 14: the X DRI1 master's original AGP texture heap
+ * (I810DRIScreenInit's TexMem) is shared by every client, as DRI1 clients
+ * share it; the kernel keeps no texel copy. Only the owner's texels are in
+ * it. A request of another client that needs the heap claims it under the
+ * QUIESCENT lock: the previous owner's batches have retired, the heap is
+ * emptied (no texel of one process is sampled by another) and -ESTALE asks
+ * the client to write its own texels again (sdk/mesa/device.c replay, the
+ * process's RAM image) and retry, as a DRI1 client re-uploads the textures
+ * another context kicked out of the shared heap (driAgeTextures). */
 static struct i810_mesa_module *texture_owner;
+static int texture_claim(struct i810_mesa_module *c)
+{
+    volatile void *view = i810_drm_owner_aperture(c->owner, c->screen.texture_offset, c->screen.texture_bytes);
+    if (!view) return -EIO;
+    memset((void *)view, 0, c->screen.texture_bytes);
+    texture_owner = c;
+    return -ESTALE;
+}
 int i810_mesa_module_query(struct i810_mesa_module_screen *info)
 {
     if (!info) return -EINVAL;
@@ -46,21 +62,30 @@ int i810_mesa_module_query(struct i810_mesa_module_screen *info)
         s.front_offset, s.back_offset, s.depth_offset, s.texture_offset, s.texture_bytes};
     return 0;
 }
-static void textures_free(struct i810_mesa_module *c)
+static int rollback(struct i810_drm_orphan *orphan)
 {
-    if (!c->textures) return;
-    for (uint32_t i = 0; i < c->texture_chunks; i++) i810_drm_owner_free(c->owner, c->textures[i]);
-    i810_drm_owner_free(c->owner, c->textures); c->textures = NULL;
-}
-static void texture_copy(struct i810_mesa_module *c, uint32_t at, void *data, uint32_t bytes, bool write)
-{
-    for (uint32_t n = 0; n < bytes;) {
-        uint32_t pos = at + n, offset = pos % TEXTURE_CHUNK;
-        uint32_t span = TEXTURE_CHUNK - offset < bytes - n ? TEXTURE_CHUNK - offset : bytes - n;
-        uint8_t *p = c->textures[pos / TEXTURE_CHUNK] + offset;
-        if (write) memcpy(p, (uint8_t *)data + n, span); else memcpy((uint8_t *)data + n, p, span);
-        n += span;
+    struct i810_mesa_module *c = (void *)orphan;
+    struct ci810_device *d = i810_drm_owner_device(c->owner);
+    struct ci810_stats stats;
+    ci810_stats_get(d, &stats);
+    int e = ci810_retire_ready(d);
+    if (e) return e;
+    if (c->storage && !stats.lost) {
+        e = ci810_lock(c->file, 0x02, LOCK_BUDGET_US);
+        if (!e) e = ci810_storage_free(c->file, c->storage);
+        (void)ci810_unlock(c->file);
+        if (e) return e;
+        c->storage = 0;
     }
+    e = i810_drm_owner_close_file(c->owner, c->file);
+    if (e) return e;
+    i810_drm_owner_free(c->owner, c);
+    return 0;
+}
+static void retain_rollback(struct i810_mesa_module *c)
+{
+    c->orphan.close = rollback;
+    if (rollback(&c->orphan)) i810_drm_owner_orphan(c->owner, &c->orphan);
 }
 /* Every client call needs the module this file belongs to, still live. */
 static int alive(struct i810_mesa_module *c)
@@ -90,15 +115,6 @@ int i810_mesa_module_open(struct i810_mesa_module **out, struct i810_mesa_module
      * private plane on that boundary too, including non-tile-height modes. */
     uint64_t plane = ((uint64_t)s.pitch * ((s.height + 15u) & ~15u) + 4095u) & ~4095ull;
     uint64_t bytes = plane * 3;
-    c->texture_chunks = s.texture_bytes / TEXTURE_CHUNK + !!(s.texture_bytes % TEXTURE_CHUNK);
-    c->textures = i810_drm_owner_alloc(o, (size_t)c->texture_chunks * sizeof(*c->textures));
-    if (c->textures) for (uint32_t i = 0; i < c->texture_chunks; i++) {
-        uint32_t left = s.texture_bytes - i * TEXTURE_CHUNK;
-        c->textures[i] = i810_drm_owner_alloc(o, left < TEXTURE_CHUNK ? left : TEXTURE_CHUNK);
-        if (!c->textures[i]) { textures_free(c); break; }
-    }
-    if (!c->textures) { (void)ci810_close(c->file); i810_drm_owner_free(o, c); return -ENOMEM; }
-    c->texture_first = s.texture_bytes;
     int e = bytes > UINT32_MAX - 4095u ? -ENOSPC : ci810_lock(c->file, 0x02, LOCK_BUDGET_US);
     uint32_t base = 0;
     if (!e) {
@@ -114,7 +130,7 @@ int i810_mesa_module_open(struct i810_mesa_module **out, struct i810_mesa_module
     if (e) {
         /* A refused rollback remains in the master's AGP ledger. Its final
          * close drains before freeing it; no DMA-visible allocation is lost. */
-        (void)ci810_close(c->file); textures_free(c); i810_drm_owner_free(o, c); return e;
+        retain_rollback(c); return e;
     }
     c->screen.front_offset = base;
     c->screen.back_offset = base + (uint32_t)plane;
@@ -128,14 +144,18 @@ int i810_mesa_module_open(struct i810_mesa_module **out, struct i810_mesa_module
 int i810_mesa_module_close(struct i810_mesa_module *c)
 {
     if (!c) return 0;
-    int e;
-    e = ci810_lock(c->file, 0x02, LOCK_BUDGET_US);
+    struct ci810_device *d = i810_drm_owner_device(c->owner);
+    struct ci810_stats stats;
+    ci810_stats_get(d, &stats);
+    int e = ci810_retire_ready(d);
+    if (e) return e;
+    e = stats.lost ? 0 : ci810_lock(c->file, 0x02, LOCK_BUDGET_US);
     if (e) { (void)ci810_unlock(c->file); return e; }
     (void)ci810_unlock(c->file);
     struct cm_i810_glx_wire exit = {.version = CM_I810_GLX_VERSION, .op = CM_GLX_EXIT};
     e = i810_drm_owner_glx(c->owner, c, &exit, sizeof(exit));
     if (e && e != -EOPNOTSUPP) return e;
-    if (c->storage) {
+    if (c->storage && !stats.lost) {
         e = ci810_lock(c->file, 0x02, LOCK_BUDGET_US);
         if (e) { (void)ci810_unlock(c->file); return e; }
         e = ci810_storage_free(c->file, c->storage);
@@ -143,10 +163,9 @@ int i810_mesa_module_close(struct i810_mesa_module *c)
         if (e) return e;
         c->storage = 0;
     }
-    e = ci810_close(c->file);            /* drm_file_free: lock release, buffer reclaim */
+    e = i810_drm_owner_close_file(c->owner, c->file);
     if (e) return e;
     if (texture_owner == c) texture_owner = NULL;
-    textures_free(c);
     i810_drm_owner_free(c->owner, c);
     return 0;
 }
@@ -211,23 +230,22 @@ int i810_mesa_module_control(struct i810_mesa_module *c, unsigned command, void 
     if (e) { (void)ci810_unlock(c->file); return e; }
     drm_i810_sarea_t *s = shared(c);
     if (!s) { (void)ci810_unlock(c->file); return -ENODEV; }
-    /* The X master's original texture heap retains its full advertised
-     * size. Each process owns a RAM image; retire the previous reader before
-     * publishing this image into the original AGP heap. No GTT is replaced. */
-    uint32_t first = texture_owner == c ? c->texture_first : 0;
-    uint32_t end = texture_owner == c ? c->texture_end : c->screen.texture_bytes;
-    if (first < end) {
-        volatile void *view = i810_drm_owner_aperture(c->owner, c->screen.texture_offset + first, end - first);
-        if (!view) { (void)ci810_unlock(c->file); return -EIO; }
-        texture_copy(c, first, (void *)view, end - first, false);
-    }
-    texture_owner = c; c->texture_first = c->screen.texture_bytes; c->texture_end = 0;
     drm_i810_sarea_t saved = *s;
     struct ci810_target target = {c->screen.front_offset, c->screen.back_offset, c->screen.depth_offset,
         c->screen.width, c->screen.height, c->screen.pitch, c->screen.pitch_bits, 0};
     e = ci810_target_exchange(c->file, &target);
     if (e) { (void)ci810_unlock(c->file); return e; }
     copy_in(c, s, &w->state);
+    struct i810_mesa_config config = {.width=c->screen.width, .height=c->screen.height,
+        .pitch=c->screen.pitch, .front=c->screen.front_offset, .back=c->screen.back_offset,
+        .texture=c->screen.texture_offset, .texture_bytes=c->screen.texture_bytes};
+    if (!i810_mesa_clips_valid(&config, s) ||
+        (command == DRM_I810_VERTEX && !i810_mesa_state_valid(&config, s))) e = -EINVAL;
+    /* Texels are sampled only by a VERTEX with an enabled texel unit: the
+     * heap must hold this client's (QUIESCENT lock held: the previous
+     * owner's batches retired before the claim empties it). */
+    if (!e && command == DRM_I810_VERTEX && w->vertex_bytes && texture_owner != c &&
+        (s->ContextState[I810_CTXREG_MT] & (MT_TEXEL0_ENABLE | MT_TEXEL1_ENABLE))) e = texture_claim(c);
     /* Native WGL drawables use offscreen planes. Never emit a display-base
      * flip from a process request. The DRI1 server advertises no page flip
      * for these drawables; a forged FLIP is refused before submission. */
@@ -259,9 +277,9 @@ int i810_mesa_module_control(struct i810_mesa_module *c, unsigned command, void 
     saved.last_enqueue = s->last_enqueue; saved.last_dispatch = s->last_dispatch;
     saved.last_quiescent = s->last_quiescent; saved.ctxOwner = -1;
     *s = saved;
-    int restore = ci810_target_exchange(c->file, &target);
+    ci810_target_restore(c->file, &target);
     int u = ci810_unlock(c->file);
-    return e ? e : restore ? restore : u;
+    return e ? e : u;
 }
 int i810_mesa_module_access(struct i810_mesa_module *c, uint32_t offset, void *data, uint32_t bytes, bool write)
 {
@@ -276,13 +294,22 @@ int i810_mesa_module_access(struct i810_mesa_module *c, uint32_t offset, void *d
                   (offset >= s->depth_offset && end <= s->depth_offset + plane);
     if (!inside) return -EINVAL;
     if (offset >= s->texture_offset && end <= (uint64_t)s->texture_offset + s->texture_bytes) {
-        uint32_t at = offset - s->texture_offset;
-        if (write) {
-            texture_copy(c, at, data, bytes, true);
-            if (at < c->texture_first) c->texture_first = at;
-            if (at + bytes > c->texture_end) c->texture_end = at + bytes;
-        } else texture_copy(c, at, data, bytes, false);
-        return 0;
+        /* The owner writes or reads the shared heap in place under the DRM
+         * lock (Mesa i810UploadTexImagesLocked writes the heap's map under
+         * LOCK_HARDWARE after i810WaitAgeLocked). Any other client claims
+         * it first, after the engine is quiescent. */
+        e = ci810_lock(c->file, 0x00, LOCK_BUDGET_US);
+        if (!e && texture_owner != c) {
+            e = ci810_quiescent(i810_drm_owner_device(c->owner));
+            if (!e) e = texture_claim(c);
+        } else if (!e) {
+            volatile uint8_t *t = i810_drm_owner_aperture(c->owner, offset, bytes);
+            if (!t) e = -EIO;
+            else if (write) memcpy((void *)t, data, bytes);
+            else memcpy(data, (const void *)t, bytes);
+        }
+        int u = ci810_unlock(c->file);
+        return e ? e : u;
     }
     volatile uint8_t *p = i810_drm_owner_aperture(c->owner, offset, bytes);
     if (!p) return -EIO;

@@ -45,6 +45,7 @@ int intel_uxa_sync(struct xddx *);
 int intel_uxa_leave(struct xddx *);
 int intel_uxa_enter(struct xddx *, const struct xddx_layout *, const struct xddx_mode *);
 int intel_uxa_destroy(struct xddx *);
+int intel_uxa_destroy_ready(struct xddx *);
 /* After the owner's module stop/idle proof only: discard this failed X
  * generation through original CloseScreen, without submitting its pending
  * CPU-side batch. Failure retains the server for containment. */

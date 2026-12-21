@@ -28,7 +28,7 @@ static void release(void *ctx, void *p, unsigned long bytes)
 static const struct xddx_services services = {.alloc = allocate, .free = release};
 static int destroy(pointer value, XID id)
 {
-    assert(!LookupIDByType(id, type_a)); /* already unlinked */
+    assert(!value || LookupIDByType(id, type_a) != value); /* unlinked, or refused registration */
     events[count++] = (unsigned)(uintptr_t)value;
     deleted++;
     if (nested) {
@@ -320,6 +320,9 @@ int main(void)
     pointer ticket=xddx_resource_reserve(id, type_a);
     assert(ticket && xddx_resources_busy() && xddx_resources_pending(1));
     assert(!xddx_resource_reserve(id, type_a) && !AddResource(id, type_a, (pointer)1));
+    /* As upstream AddResource, the refused registration consumed its value
+     * (once); the pending ticket is untouched. */
+    assert(count == 1 && events[0] == 1); count = 0;
     assert(!LookupIDByType(id, type_a));
     FreeResourceByType(id, type_a, TRUE); FreeResource(id, RT_NONE); xddx_resources_release(1);
     assert(xddx_resources_busy() && !count);
@@ -344,12 +347,14 @@ int main(void)
     port.alloc_owner=0;
     assert(AddResource(id, type_a, (pointer)1) && AddResource(id, type_b, (pointer)2));
     assert(!AddResource(id, type_a, (pointer)3));
+    assert(count == 1 && events[0] == 3); count = 0;
     assert(LookupIDByType(id, type_a) == (pointer)1 && LookupIDByType(id, type_b) == (pointer)2);
     assert(!LookupIDByType(id, type_a | RC_DRAWABLE));
     assert(!AddResource(id | ((XID)1 << 29), type_a, NULL));
     if (sizeof(XID) > 4) assert(!AddResource(id | ((XID)0x10000 << 16), type_a, NULL));
     assert(!AddResource(0, type_a, NULL) && !AddResource(SERVER_BIT, type_a, NULL));
     assert(!AddResource(id, 63, NULL) && !AddResource(id, type_a | ((RESTYPE)1 << 31), NULL));
+    count=0; /* malformed registrations consumed their supplied values too */
     xddx_current = &other;
     assert(!LookupIDByType(id, type_a));
     xddx_current = &port;

@@ -336,15 +336,33 @@ static int uxa_scenario(const char *scenario, struct linuxdrm_device *dev, const
         CHECK(!linuxdrm_open(i915_port_device(bound_port), 991, 0, &blocker));
         fill_error = strstr(scenario, "efault") ? -EFAULT : -EIO;
         CHECK(ops->fill_rect(ops->ctx, &busy, 0) == -EIO && !fill_error);
-        CHECK(!owner_engine.delegate && !ops->cpu_ready(ops->ctx));
+        CHECK(owner_engine.delegate && !ops->cpu_ready(ops->ctx));
         CHECK(!M.lost && !revocations && !can_draw && !guard && !firmware_ready && !ports_free);
         const unsigned retained_heap = kheap_live;
+        changing = true;
         provider->poll();
         CHECK(!M.lost && !revocations && !can_draw && !guard && kheap_live == retained_heap);
-        CHECK(!linuxdrm_close(blocker));
+        CHECK(intel_i915_shutdown() == -EBUSY);
+        CHECK(provider->firmware_begin() == -EBUSY);
+        CHECK(provider->blank(true) == -EBUSY);
+        struct ciuki_display_info pending_info={0};
+        CHECK(provider->query(&pending_info) == -EBUSY);
+        changing = false;
+        if (strstr(scenario,"contain")) {
+            /* An unrelated lease/native fault must contain rather than
+             * inherit the UXA-only retained-retirement permission. */
+            M.lost=true;
+            provider->poll();
+            CHECK(revocations && !can_draw && !guard && !firmware_ready && !ops->cpu_ready(ops->ctx));
+            free(want);
+            puts("PASS R9 UXA pending plus native authority loss remains contained without CPU/firmware grant");
+            return 0;
+        }
         provider->poll();
         CHECK(!M.lost && !revocations && can_draw && !guard && !firmware_ready && !ports_free);
         CHECK(owner_engine.delegate && ops->cpu_ready(ops->ctx) && !ops->capabilities(ops->ctx));
+        /* A foreign read-only file does not prevent display retirement. */
+        CHECK(!linuxdrm_close(blocker));
         struct i915_port_console console;
         CHECK(!i915_port_console(bound_port, &console) && !console.master && console.pixels == owner_fb.mapped);
         const unsigned tails = M.tail_writes;
@@ -354,10 +372,20 @@ static int uxa_scenario(const char *scenario, struct linuxdrm_device *dev, const
         memset(owner_fb.mapped, 0x5a, owner_fb.pitch);
         CHECK(((uint8_t *)owner_fb.mapped)[0] == 0x5a && can_draw);
         free(want);
+        changing = true;
         CHECK(!intel_i915_shutdown() && !owner_engine.delegate);
-        CHECK(!bound_port && !host_aliases && !kheap_live);
-        printf("PASS %s: fault quarantines X, foreign client defers retirement, original idle/CloseScreen/fbdev "
-               "retires storage and publishes a drawable CPU console; no later UXA GPU work, clean shutdown\n", scenario);
+        changing = false;
+        /* The module's checked shutdown, as the ordinary stop below proves
+         * it (bound_port records only the create wrap and is never reset). */
+        CHECK(!provider && !lent && !linuxdrm_bound());
+        CHECK(!host_aliases && !kheap_live && !klog_x_errors);
+        const unsigned dvo_leak = M.gen3 ? 0u : 1u;   /* PATCHES.md "Upstream defects met" 1 */
+        CHECK(!M.error && !M.runs_live && M.allocs == M.frees + dvo_leak);
+        model_memory_free();
+        printf("PASS %s: fault quarantines X with a refusing delegate, an fbdev change defers retirement (stop, "
+               "firmware, blank and query refused meanwhile), a foreign read-only file does not; original "
+               "idle/CloseScreen/fbdev retires storage and publishes a drawable CPU console; no later UXA GPU work, "
+               "clean shutdown inside fbdev's change\n", scenario);
         return 0;
     }
 
@@ -371,8 +399,12 @@ static int uxa_scenario(const char *scenario, struct linuxdrm_device *dev, const
     struct linuxdrm_file *client = NULL;
     CHECK(!file_open(bound_port, 41, &client) && client);
     /* R7 finding 1: a refusal must leave the live X front and server
-     * intact. An unrelated render file is not ours to tear down. */
+     * intact. An unrelated render file is not ours to tear down. R9 item
+     * 7: fbdev's stop paths (recovery, power stop, change admission) call
+     * it with their change open, where fbdev_kms_begin refuses. */
+    changing = true;
     CHECK(intel_i915_shutdown() == -EBUSY);
+    changing = false;
     struct scan retained = published(&width, &height, &bpp, "refused stop with client");
     CHECK(retained.base == s.base && retained.stride == s.stride);
     fill(want, width, bpp, 8, 8, 8, 8, colour(bpp, 3));
@@ -498,7 +530,9 @@ static int uxa_scenario(const char *scenario, struct linuxdrm_device *dev, const
 
     /* Stop: CloseScreen and FreeScreen through the server, the module's
      * checked shutdown. */
+    changing = true;            /* inside fbdev's change, as accel_stop runs it */
     CHECK(!intel_i915_shutdown() && !provider && !lent && !linuxdrm_bound());
+    changing = false;
     CHECK(strstr(klog_last_uxa, "[display] i915 uxa stop") && !owner_engine.delegate);
     CHECK(!host_aliases && !kheap_live && !klog_x_errors);
     /* Pinned upstream leak, accounted by count as tests/host/i915_port_test.c

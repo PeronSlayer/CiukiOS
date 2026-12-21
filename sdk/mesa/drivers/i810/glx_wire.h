@@ -19,9 +19,9 @@ struct cm_i810_glx_wire {
     uint32_t share;
     uint32_t width;
     uint32_t height;
-    uint32_t epoch;
-    uint32_t connection;
-    uint32_t hardware;
+    uint32_t epoch; /* HELLO output only; frontend checks before each lifecycle request */
+    uint32_t connection; /* HELLO output only; identity is the kernel module file */
+    uint32_t hardware; /* HELLO: 1 means CONFIG needed; PREPARE: hardware object ID */
     uint32_t config_count;
     uint32_t format; /* bit 0 double buffer, bits 8..15 stencil bits */
 };

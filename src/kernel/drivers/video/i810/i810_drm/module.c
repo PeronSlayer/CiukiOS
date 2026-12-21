@@ -28,6 +28,7 @@
 
 /* ---- module init, device ---------------------------------------------------- */
 static bool module_loaded;
+static int storage_free_locked(struct ci810_file *, uint32_t);
 static bool in_table(uint16_t device)
 {
     const struct pci_driver *pdriver = NULL;
@@ -156,7 +157,25 @@ unsigned ci810_context(const struct ci810_file *f) { return f ? f->context : 0; 
 bool ci810_file_master(const struct ci810_file *f) { return f && f->d->master_file == f; }
 bool ci810_has_master(const struct ci810_device *d) { return d && d->master_file; }
 int ci810_stop_ready(const struct ci810_device *d)
-{ return !d ? 0 : ciuki_i810_busy(d) || d->idle_locked ? -EBUSY : d->lost ? -EIO : 0; }
+{ return !d ? 0 : ciuki_i810_busy(d) || d->idle_locked ? -EBUSY : d->lost && !d->retired ? -EIO : 0; }
+int ci810_retire_ready(struct ci810_device *d)
+{
+    if (!d || !d->lost) return 0;
+    if (ciuki_i810_busy(d) || d->idle_locked) return -EBUSY;
+    if (d->p.access) { int e = d->p.access(d->p.ctx); if (e) return e; }
+    volatile uint8_t *m = d->p.mmio;
+    uint32_t done = *(volatile uint16_t *)(m + 0x2090);
+    if (done == 0xffff || (done & 0x7b) != 0x7b || *(volatile uint32_t *)(m + 0x2024)) return -EIO;
+    const unsigned ring[] = {0x2030, 0x2040};
+    for (unsigned i = 0; i < 2; i++) {
+        uint32_t control = *(volatile uint32_t *)(m + ring[i] + 12);
+        if (control == UINT32_MAX || ((control & 1u) &&
+            ((*(volatile uint32_t *)(m + ring[i]) & 0x1ffff8u) !=
+             (*(volatile uint32_t *)(m + ring[i] + 4) & 0x1ffffcu)))) return -EBUSY;
+    }
+    d->retired = true;
+    return 0;
+}
 bool ci810_sarea_valid(const struct ci810_device *d, uint64_t token, uint32_t offset)
 {
     if (!d || !d->master_file || !d->sarea || offset < sizeof(struct drm_hw_lock) || (offset & 3u) || offset > d->sarea_bytes ||
@@ -177,6 +196,7 @@ static void lastclose(struct ci810_device *d)
     ciuki_i810_dma_takedown(&d->dev);
     ciuki_i810_rmmaps(d);
     d->lost = false;
+    d->retired = false;
     d->log_lines = 0;
 }
 int ci810_close(struct ci810_file *f)
@@ -184,16 +204,23 @@ int ci810_close(struct ci810_file *f)
     if (!f) return 0;
     if (f->waiters) return -EBUSY;
     struct ci810_device *d = f->d;
-    for (int i = 0; i < CI810_AGP_ZONES; i++)
-        if (d->zone[i].native_file && (d->zone[i].native_file == f || d->master_file == f)) return -EBUSY;
     /* preclose/reclaim emit on the ring: not during a borrow (retry). */
     if (ciuki_i810_busy(d) || d->idle_locked) return -EBUSY;
-    if (d->lost) return -EIO;
+    if (d->lost && !d->retired) return -EIO;
     if (d->p.access) { int e = d->p.access(d->p.ctx); if (e) return e; }
     struct ci810_device *previous = ciuki_i810_enter(d);
     d->busy = true;
-    driver.preclose(&d->dev, &f->f);                    /* i810_driver_preclose: pageflip cleanup, reclaim */
-    int e = d->lockup ? -EIO : drain_locked(d);
+    int e = 0;
+    for (int i = 0; i < CI810_AGP_ZONES; i++) if (d->zone[i].native_file &&
+        (d->zone[i].native_file == f || d->master_file == f)) {
+        if (!d->retired || d->zone[i].native_file != f) { e = -EBUSY; break; }
+        e = storage_free_locked(f, (uint32_t)d->zone[i].handle);
+        if (e) break;
+    }
+    if (!e && !d->retired) {
+        driver.preclose(&d->dev, &f->f);                /* original ring reclaim only when healthy */
+        e = d->lockup ? -EIO : drain_locked(d);
+    }
     if (e) {
         if (d->lockup) { d->lost = true; d->stats.lockups++; d->lockup = false; }
         d->busy = false;
@@ -208,7 +235,10 @@ int ci810_close(struct ci810_file *f)
         (void)ciuki_i810_lock_free(lock, _DRM_LOCKING_CONTEXT(lock->hw_lock->lock));
     if (ciuki_i810_i_have_hw_lock(&f->f))               /* drm_legacy_lock_release (drm_lock.c:339-353) */
         (void)ciuki_i810_lock_free(&f->f.master->lock, _DRM_LOCKING_CONTEXT(f->f.master->lock.hw_lock->lock));
-    ciuki_i810_reclaim_buffers(&d->dev, &f->f);         /* DRIVER_HAVE_DMA */
+    if (!d->retired) ciuki_i810_reclaim_buffers(&d->dev, &f->f); /* no ring emission on retirement */
+    else for (int i = 0; d->dev.dma && i < d->dev.dma->buf_count; i++)
+        if (d->dev.dma->buflist[i]->file_priv == &f->f)
+            d->dev.dma->buflist[i]->file_priv = NULL; /* never retain a freed file tag */
     ciuki_i810_drop_views(d, &f->filp);
     for (int i = 0; i < CI810_CONTEXTS; i++)            /* drm_legacy_ctxbitmap_flush (drm_context.c:150-172) */
         if (d->ctx[i].used && d->ctx[i].tag == f) d->ctx[i] = (struct ci810_ctx){ 0 };
@@ -574,7 +604,7 @@ static const struct ci810_file *context_file(const struct ci810_device *d, unsig
 int ci810_engine_idle(const struct ci810_device *d)
 {
     if (!d) return 0;
-    if (d->lost) return -EIO;
+    if (d->lost) return d->retired ? 0 : -EIO;
     const struct drm_hw_lock *lock = d->master.lock.hw_lock;
     if (lock && _DRM_LOCK_IS_HELD(lock->lock)) {
         unsigned holder = _DRM_LOCKING_CONTEXT(lock->lock);
@@ -681,6 +711,24 @@ int ci810_storage_free(struct ci810_file *f, uint32_t token)
     e = storage_free_locked(f, token);
     d->busy = false; ciuki_i810_leave(previous); return e;
 }
+void ci810_target_restore(struct ci810_file *f, const struct ci810_target *t)
+{
+    drm_i810_private_t *p = priv(f->d);
+    p->front_offset = t->front; p->back_offset = t->back; p->depth_offset = t->depth;
+    p->w = t->width; p->h = t->height; p->pitch = t->pitch;
+    p->front_di1 = t->front | t->pitch_bits; p->back_di1 = t->back | t->pitch_bits;
+    p->zi1 = t->depth | t->pitch_bits; p->current_page = t->page;
+}
+static bool target_owned(struct ci810_file *f, uint32_t offset, uint64_t bytes)
+{
+    for (unsigned i = 0; i < CI810_AGP_ZONES; i++) {
+        const struct drm_agp_mem *z = &f->d->zone[i];
+        uint64_t base = z->bound - f->d->dev.agp->base;
+        if (z->native_file == f && z->bound && offset >= base &&
+            (uint64_t)offset + bytes <= base + (uint64_t)z->pages * PAGE_SIZE) return true;
+    }
+    return false;
+}
 int ci810_target_exchange(struct ci810_file *f, struct ci810_target *t)
 {
     int e = storage_access(f);
@@ -692,12 +740,11 @@ int ci810_target_exchange(struct ci810_file *f, struct ci810_target *t)
     uint64_t bytes = (uint64_t)t->pitch * t->height;
     if (t->front + bytes > f->d->p.aperture_bytes || t->back + bytes > f->d->p.aperture_bytes ||
         t->depth + bytes > f->d->p.aperture_bytes) return -EINVAL;
+    if (!target_owned(f,t->front,bytes) || !target_owned(f,t->back,bytes) || !target_owned(f,t->depth,bytes))
+        return -EACCES;
     struct ci810_target saved = {p->front_offset, p->back_offset, p->depth_offset,
         p->w, p->h, p->pitch, p->front_di1 & 3u, p->current_page};
-    p->front_offset = t->front; p->back_offset = t->back; p->depth_offset = t->depth;
-    p->w = t->width; p->h = t->height; p->pitch = t->pitch;
-    p->front_di1 = t->front | t->pitch_bits; p->back_di1 = t->back | t->pitch_bits;
-    p->zi1 = t->depth | t->pitch_bits; p->current_page = t->page;
+    ci810_target_restore(f, t);
     *t = saved;
     return 0;
 }

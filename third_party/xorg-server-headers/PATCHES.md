@@ -759,9 +759,9 @@ once; CRTC, regions, DDC, EXA and pixmap implementations are not duplicated.
 | L7 | dri.c | fx-intelops round 5: `DRIAdjustFrame` calls the shared ScreenRec's `SetCursorPosition(pScreen, x, y, generateEvent)` (`xddx_dix.h`, the type the historical 2003 DRI server calls), without 1.7.7's leading pointer device. The call is in the fullscreen branch, which 1.7.7 never enters: nothing sets `pDRIPriv->fullscreen` since `XF86DRIOpenFullScreen` was removed. |
 | L8 | dri.c | Round 7: `drmInstallSIGIOHandler` returns failure when `drmGetEntry` cannot allocate its entry; no handler is installed and no NULL pointer is dereferenced. |
 | L9 | dri.c | Round 7: the same NULL-entry check for `drmRemoveSIGIOHandler`, before clearing the callback. |
-| L10 | dri.c | Round 7: failed DIX registration of a newly created DRI context runs its normal DDX/DRM destructor and refuses creation, instead of returning an untracked context. |
+| L10 | dri.c | Round 7, corrected in round 9: refuses context creation; AddResource has already run the DDX/DRM destructor. No second destructor is called. |
 | L11 | dri.c | Round 7: failure to allocate a context-private record returns its newly owned, non-reserved DRM context; reserved handles remain kernel-owned. |
-| L12 | dri.c | Round 7: failed DIX registration of a drawable releases the new DRI window reference through its normal destructor and refuses creation. |
+| L12 | dri.c | Round 7, corrected in round 9: refuses drawable creation; AddResource has already run the drawable destructor and released the window reference. No second destructor is called. |
 
 Round 7 clarifies R6-1: this follows 1.7.7's **line-pitch selection**,
 not the complete `xf86ValidateModes`. The native caller supplies a virtual
@@ -1582,3 +1582,26 @@ closing identity for cleanup. Neither lookup accepts another client identity.
 `include/xddx.h` and `include/GL/glxint.h` add only private server ownership
 and visual-table bookkeeping. All provider roots remain in the unload scan.
 See `docs/design/intel-ddx-port.md`, Round 8, for the request contract.
+
+## fx-intelops Round 9 native GLX/DIX corrections
+
+The shared native AddResource consumes a valid, typed value on allocation,
+duplicate-ID and dead/closing-client refusal. Requests check resources_busy
+before entry; draining/guard callbacks may not create resources or re-enter
+the database. Programming-error refusals remain non-panicking. Server-client
+window lookup resolves registered windows using their owning generation,
+including closing clients, and still refuses ambiguous or recycled IDs.
+
+The native GLX direct transport limits each connection to 32 contexts and
+64 drawables (including pending creates), preserving capacity for other
+connections. EXIT resolves the connection by kernel identity and refuses a
+different screen without releasing any objects. Epoch/connection are HELLO outputs checked by the real frontend;
+HELLO hardware means CONFIG-needed, not acceleration. A module with no DRI
+answers ENODEV; transport-absent personalities alone use EOPNOTSUPP.
+
+Native visual setup is an explicit platform deviation from glxscreens.c's
+pickFBConfig/AddScreenVisuals: provider RGB masks and depth enter newly assigned
+server XIDs; bitsPerRGBValue and ColormapEntries come from the root visual.
+Original screen visuals are retained and restored at close. The pinned i810
+eight-format validation is now the Intel descriptor's hook, rather than a
+family table embedded in the common server. No pristine source changed.

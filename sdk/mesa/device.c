@@ -26,6 +26,7 @@ struct cm_device {
     /* q3vid: the lease this device was opened on is gone (cm_device_follow). */
     int lost;
     int paused,restoring;
+    int replaying; /* fx-intelops round 9: inside a claimed heap's replay */
     unsigned rebinds;
     uint32_t refused_token,refused_generation; /* a lease whose layout differs: not reopened again */
     int last_follow_error;
@@ -215,6 +216,18 @@ static int exchange(struct cm_device *d,struct ciuki_w32_render3d_args *a,void *
     a->token=d->request.token; a->generation=d->request.generation;
     a->width=d->request.width; a->height=d->request.height;
     int e=d->exchange(d->opaque,a,data);
+    /* fx-intelops round 9 item 14 (i810/mesa_module.c texture_claim): -116
+     * (ESTALE) means a heap shared with other clients was claimed for this
+     * one and emptied, nothing else done. Write every uploaded granule again
+     * from the RAM image, as a DRI1 client re-uploads the textures another
+     * context kicked out of the shared heap, then retry. Bounded: another
+     * client may claim the heap back between the replay and the retry. */
+    for(unsigned tries=0;e==-116 && !d->replaying && tries<4;tries++) {
+        d->replaying=1;
+        int r=replay(d);
+        d->replaying=0;
+        e=r ? r : d->exchange(d->opaque,a,data);
+    }
     if((e==-11 || e==-16) && d->request.context && lease_bound(a->kind) && d->driver && d->driver->rebound) {
         d->paused=1;
         if(a->kind==CIUKI_DRM_READ && data) memset(data,0,a->bytes);

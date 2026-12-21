@@ -32142,7 +32142,9 @@
          ["095259eae9206b8ae14b5bdcd5d4d5360d2ce40dd2e97b85da3d8448a2d96275", [222]],
          ["82c48298b27b67bfd088690787ba579a4619cc4f698363aa7035c96008c54dc1", [223]],
          ["46e5f974d1f72462e17b4d2d97d476005a0aa9f7177b4468ffd34da31a51bd55", [237]],
-         ["1ddb2819f2e4c8fa1cfa3808bc724cf8083f9827a53027ef0bdd17f4d51fc086", [241]]
+         ["1ddb2819f2e4c8fa1cfa3808bc724cf8083f9827a53027ef0bdd17f4d51fc086", [241]],
+         ["d101c84924eab59095d53ace894c2c78f7214f8e4fb2c194ab2b56320f17d4be", [243]],
+         ["ad2dfb84538906163be98f38ead3d491f0667c5c03c16d875cb7b42455f33897", [247]]
        ]}
     ],
     "src/kernel/drivers/video/i810/mesa_module.h": [
@@ -32168,8 +32170,7 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["c1f8c217ab13d5d183215827280198e5c1c8590d3863e0f0a211f3779c15431a", [5]],
-         ["933abc5051f814989656c666d0d6b1a7fe558fdce45df491acefdce663341e5d", [19]],
-         ["5336a0662c0a20b69e26fe97a05e0d48607a6653ad26961ecef0fcff5be0e7e9", [406]]
+         ["933abc5051f814989656c666d0d6b1a7fe558fdce45df491acefdce663341e5d", [19]]
        ]}
     ],
     "src/kernel/drivers/video/intel2d/driver.c": [
@@ -42748,6 +42749,12 @@
          ["5fd29e79cd28c4ad119860f0639084060f4a0fda85cb8b32d8bbc6225772fcd4", [36]]
        ]}
     ],
+    "src/kernel/drivers/video/i810/mesa_state.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-intelops round 9: header comment naming copied i810 state (command) admission checks shared by the DRM and module paths; no installed folder lookup, allocation or namespace operation.", "hits": [
+         ["83404de666840d2d8821f61b25a77d34755546e510884dbf053853add79ade7f", [1]]
+       ]}
+    ],
     "src/kernel/drivers/video/mach64/mesa_owner.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
@@ -44169,7 +44176,8 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "fx-intelops round 7: PCI command-register validation and the DDX firmware desktop depth policy; lexical command/desktop vocabulary, no installed path operation.", "hits": [
          ["44ed3a96d7ba75fa5509ecf1e8a36e688706b7e99ac2a46d8752e74bb8f24b05", [37]],
-         ["e0b6ff3781dec440be0d87696c2140d5cc346d0df981a53b0b5d866cf76bab02", [101]]
+         ["e0b6ff3781dec440be0d87696c2140d5cc346d0df981a53b0b5d866cf76bab02", [101]],
+         ["fde319be9366a957e3e87f48bc48b618d2e26fa318800e687a29b466ab54fb6e", [147]]
        ]}
     ],
     "src/kernel/drivers/video/intelddx/owner.c": [

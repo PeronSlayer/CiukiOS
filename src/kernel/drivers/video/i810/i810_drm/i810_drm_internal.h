@@ -44,7 +44,7 @@ struct ci810_device {
     struct drm_minor minor;
     struct drm_master master;
     uint16_t pci_device;
-    bool loaded, lost, busy;
+    bool loaded, lost, busy, retired;
     int open_count;
     unsigned next_context;
     struct ci810_file *master_file;

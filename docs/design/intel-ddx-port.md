@@ -1590,3 +1590,93 @@ accumulation0/16); accumulation alpha stays zero. HELLO connections retain
 the screen even before CONFIG, so teardown cannot partly close that server.
 Connection serials and server generations allow surviving Mesa objects to
 recreate their DRI records after a native client reconnects.
+
+## Round 9: review-r2 ownership, isolation and retirement corrections
+
+This section supersedes the Round 8 retirement and per-client texture RAM
+implementation details. Scope is the seventeen findings in the lead's review
+r2, starting from cee4ea96a. No public SDK or syscall record changes.
+
+Source decisions: X server 1.7.7 dix/resource.c:438-463 transfers a value to
+AddResource, including invoking its destructor on allocation failure. L10/L12
+therefore only refuse creation; they never invoke a second destructor. Native
+valid typed registrations also consume on duplicate/dead-client refusal.
+Request dispatch excludes resource draining/guard callbacks without a new
+panic path. Server-client window lookups resolve the actual owning generation,
+including closing clients, and retain ambiguity/recycled-ID refusals.
+
+GLX connections retain at most 32 contexts and 64 drawables, including pending
+creates. The context limit leaves part of the shared 64-context DRM table for
+other connections. EXIT resolves kernel identity and refuses a different
+screen without releasing the original connection or its objects. Private
+wire epoch/connection are HELLO outputs: the actual Mesa
+frontend compares them before lifecycle requests. HELLO hardware means that
+CONFIG is needed. No-DRI is ENODEV; transport absent alone is EOPNOTSUPP.
+The i810 configuration table now belongs to its family descriptor. Native
+visual setup preserves root bitsPerRGBValue/ColormapEntries, assigns server
+visual XIDs and copies provider masks; it restores original visuals on close.
+This differs explicitly from glxscreens.c pickFBConfig/AddScreenVisuals and is
+recorded as native platform glue, not an upstream algorithm copy.
+
+Both i810 submission personalities share destination, DR rectangle, clip and
+enabled-texture admission in mesa_state.h. Scoped targets must name allocations
+owned by the file, and saved target fields restore unconditionally after a
+yield, even when access has been revoked. Mesa 7.11.2 i810state.c:641-667 emits
+exclusive DR3 maxima (width/height); those original values remain accepted.
+The other plane bounds and origin are checked before any dispatch. A full
+extra private AGP heap cannot coexist with the master's reserved heap on
+32-MiB apertures, so module clients share the master's original texture heap
+as DRI1 clients do, and the kernel keeps no texel copy (no per-client RAM
+image, no lazy chunks). The heap has one owner. Another client's texture
+access, or VERTEX with an enabled texel unit, claims it under the QUIESCENT
+lock, empties it and answers -ESTALE; sdk/mesa/device.c replays every granule
+the process uploaded from its RAM image and retries, at most four times
+(docs/design/i810-drm-complete.md, Round 9). Owner-switch latency (one heap
+clear and one replay) remains a performance qualification item.
+
+Failed i810 opens use bounded close retry and retain an owner-held orphan
+record when close/storage cleanup refuses. Stop reaps them before counting
+files. A lost module can retire only after the independent authority,
+INSTDONE, LP/HP head-tail-or-disabled and PGTBL_ER proof. Retirement keeps
+submission lost and skips ring reclaim/quiescence while closing CPU records
+and native storage. Original lastclose ends the lost state; native handback
+runs original DDX cleanup and restores firmware aperture/mode publication.
+Without that proof the same unsafe rejecting guard remains. Deferred driver
+record work retries native handback outside the presenter.
+
+For i915, stopping no longer blocks the X server's own retirement calls.
+A separate retiring scope silences console hooks without rejecting DRM access;
+retirement takes the framebuffer guard before destructive cleanup. The
+original idle, held-device, lease and display-IRQ proof remains, while the
+foreign-file count used for module unbind does not veto display retirement.
+The rejecting UXA delegate stays installed until the separately owned retired
+console is published. Pending paths refuse console/firmware and presents,
+and new render requests return EAGAIN. Only the UXA fault sites can retain;
+unrelated native/module faults always use the existing revoke/abandon path.
+Ordinary stops run preflight under the caller's fbdev changing flag before
+CloseScreen, with server destroy-readiness checks and transient registration
+restoration. Successful destruction clears retirement bookkeeping; a failed
+retire restores X state. CPU-ready is granted only after successful sync or
+retired-console publication. A refusal after CloseScreen (module destroy, or
+a file that appeared) abandons the device, so no live port is left without
+its server and the poll starts nothing. The retirement publishes the console
+under its own fbdev guard with `retiring` silencing its nested layer calls
+(kms_console_publish); the earlier direct kms_console_leave re-entered
+fbdev_kms_begin under that guard and never completed (lead gate g2).
+
+Primary sources researched online and checked against pinned local bytes:
+[X server 1.7.7](https://www.x.org/releases/individual/xserver/xorg-server-1.7.7.tar.bz2),
+[resource.c](https://cgit.freedesktop.org/xorg/xserver/tree/dix/resource.c?h=xorg-server-1.7.7),
+[Intel DDX 2.21.15](https://www.x.org/releases/individual/driver/xf86-video-intel-2.21.15.tar.bz2),
+[Linux 6.1.100 i810](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/gpu/drm/i810/i810_dma.c?h=v6.1.100),
+[GLX 1.4](https://registry.khronos.org/OpenGL/specs/gl/glx1.4.pdf),
+[Linux KMS helpers](https://docs.kernel.org/6.1/gpu/drm-kms-helpers.html), and
+[X server lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt).
+The versioned source browsers were inaccessible; retained 1.7.7 resource.c,
+Linux i810 sources and pinned Mesa/DDX bytes supply version-specific authority.
+The read-only Resource Kit wrkc24_3.htm:202-214 was consulted for common DIB
+and firmware fallback policy; no private text is reproduced here.
+
+Tests and results are in build/codex/gpuintel-report.md Round 9; they ran
+outside the Codex sandbox with leak detection on and the i386/H1 fixtures
+executed. Host composition is not hardware qualification.

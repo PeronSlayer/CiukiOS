@@ -57,54 +57,10 @@ struct i810_mesa *i810_mesa_create(const struct i810_mesa_host *host,const struc
     return m;
 }
 void i810_mesa_destroy(struct i810_mesa *m) { if(m)m->host.free(m->host.ctx,m); }
-static int clips_valid(const struct i810_mesa *m,const drm_i810_sarea_t *s) {
-    if(s->nbox>I810_NR_SAREA_CLIPRECTS)return 0;
-    for(unsigned i=0;i<s->nbox;i++) {
-        const struct drm_clip_rect *b=&s->boxes[i];
-        if(b->x1>=b->x2 || b->y1>=b->y2 || b->x2>m->config.width || b->y2>m->config.height)return 0;
-    }
-    return !s->pf_enabled && !s->pf_active && !s->pf_current_page;
-}
-static int texture_valid(const struct i810_mesa *m,unsigned unit) {
-    const uint32_t *t=m->state.TexState[unit];
-    if(t[0]!=GFX_OP_MAP_INFO || ((t[1]>>28)&15)!=unit ||
-       (t[1] & (MI1_ENABLE_FENCE_REGS|MI1_TILED_SURFACE|MI1_VERT_STRIDE_1|MI1_VERT_OFFSET_1)) ||
-       (((t[1]>>24)&7)>2 && ((t[1]>>24)&7)!=5) || (t[1]&15)>9 || (t[3]&15))return 0;
-    unsigned w,h;
-    if(t[2]&0x80000000u) {
-        if((t[2]&~0x800f000fu) || (t[2]&15)>11 || ((t[2]>>16)&15)>11)return 0;
-        w=1u<<(t[2]&15);h=1u<<((t[2]>>16)&15);
-    } else {
-        if(t[2]&~0x01ff01ffu)return 0;w=(t[2]&511)+1;h=((t[2]>>16)&511)+1;
-    }
-    unsigned pitch=8u<<(t[1]&15),levels=(t[6]&15)+1,rows=0;
-    unsigned bpp=((t[1]>>24)&7)<2?1:2,max_levels=1,edge=w>h?w:h;
-    while(edge>1){edge/=2;max_levels++;}
-    if(w*bpp>pitch || levels>max_levels || ((t[6]>>5)&255u)>(levels-1)*16u)return 0;
-    for(unsigned i=0;i<levels;i++){rows+=h;h=h>1?h/2:1;}
-    uint64_t bytes=(uint64_t)pitch*rows;
-    if(t[3]<m->config.texture || (uint64_t)t[3]+bytes>(uint64_t)m->config.texture+m->config.texture_bytes)return 0;
-    const uint32_t op[4]={GFX_OP_MAP_FILTER,GFX_OP_MAP_LOD_CTL,GFX_OP_MAP_LOD_LIMITS,GFX_OP_MAP_COORD_SETS};
-    for(unsigned i=0;i<4;i++)if((t[4+i]&0xfff80000u)!=op[i] ||
-        (t[4+i]&0x70000u)!=(unit<<16))return 0;
-    return 1;
-}
+#include "mesa_state.h"
 static int state_valid(struct i810_mesa *m,unsigned used) {
     drm_i810_sarea_t *s=&m->state;
-    const uint32_t ops[16]={GFX_OP_VERTEX_FMT,GFX_OP_MAP_TEXELS,GFX_OP_MAP_COLOR_STAGES,GFX_OP_MAP_COLOR_STAGES,GFX_OP_MAP_COLOR_STAGES,
-        GFX_OP_MAP_ALPHA_STAGES,GFX_OP_MAP_ALPHA_STAGES,GFX_OP_MAP_ALPHA_STAGES,GFX_OP_SRC_DEST_MONO,GFX_OP_FOG_COLOR,GFX_OP_BOOL_1,GFX_OP_BOOL_2,
-        GFX_OP_LINEWIDTH_CULL_SHADE_MODE,GFX_OP_PV_RULE,GFX_OP_ZBIAS_ALPHAFUNC,GFX_OP_ANTIALIAS};
-    for(unsigned i=0;i<16;i++) {
-        uint32_t mask=i==1?0xfff80000u:0xff000000u;
-        if((s->ContextState[i+4]&mask)!=ops[i])return 0;
-    }
-    const uint32_t *b=s->BufferState;
-    if((b[1]!=m->upstream.front_di1 && b[1]!=m->upstream.back_di1) ||
-       b[3]!=DV_PF_565 || b[5] || b[6] || b[7]!=((m->config.height<<16)|m->config.width) || b[8])return 0;
-    unsigned enabled=s->ContextState[I810_CTXREG_MT];
-    for(unsigned i=0;i<2;i++)if(enabled&(i?MT_TEXEL1_ENABLE:MT_TEXEL0_ENABLE)) {
-        unsigned map=(enabled>>(i?8:0))&1u;if(!texture_valid(m,map))return 0;
-    }
+    if (!i810_mesa_state_valid(&m->config,s)) return 0;
     uint32_t vf=s->ContextState[I810_CTXREG_VF];
     unsigned coords=(vf>>8)&3,position=(vf>>1)&7;
     if(coords>2 || (vf&~(GFX_OP_VERTEX_FMT|0x3deu)) || !(vf&VF_RGBA_ENABLE) || (position!=1 && position!=2))return 0;
@@ -146,7 +102,7 @@ int i810_mesa_control(struct i810_mesa *m,unsigned command,void *data,uint32_t b
     if(command==CM_I810_GLX_COMMAND)return -EOPNOTSUPP;
     if(!m || !data || bytes<sizeof(struct cm_i810_wire))return -EINVAL;
     struct cm_i810_wire *w=data;
-    if(w->vertex_bytes>4096 || bytes!=sizeof(*w)+w->vertex_bytes || !clips_valid(m,&w->state))return -EINVAL;
+    if(w->vertex_bytes>4096 || bytes!=sizeof(*w)+w->vertex_bytes || !i810_mesa_clips_valid(&m->config,&w->state))return -EINVAL;
     if(m->age==0x7fffffffu)return -ENOSPC;
     m->state=w->state;m->count=m->error=0;
     struct drm_device device={.dev_private=&m->upstream};int e=0;

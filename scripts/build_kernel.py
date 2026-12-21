@@ -623,7 +623,9 @@ I915_KERNEL_IMPORTS = {"intel2d_i915_view", "intel2d_i915_mmio_ok", "intel2d_i91
 # from the kernel.
 I915_MODULE_IMPORTS = {"intel_uxa_start", "intel_uxa_fill", "intel_uxa_copy", "intel_uxa_sync", "intel_uxa_leave",
                        "intel_uxa_enter", "intel_uxa_surface", "intel_uxa_destroy", "intel_uxa_retire", "intel_uxa_drm_file",
-                       "intel_uxa_fault", "intel_uxa_present"}
+                       "intel_uxa_fault", "intel_uxa_present",
+                       # fx-intelops round 9: CloseScreen's readiness check.
+                       "intel_uxa_destroy_ready"}
 # Names the stage defines for the family module, besides i915_port_*.
 I915_EXPORTS = {"render3d_intel_i915_backend", "intel_i915_probe", "intel_i915_stats",
                 "intel_i915_bind", "intel_i915_shutdown", "intel_i915_desktop_presented", "intel_i915_ddx_services",

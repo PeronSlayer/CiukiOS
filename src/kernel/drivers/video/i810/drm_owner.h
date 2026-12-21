@@ -45,6 +45,13 @@ struct i810_drm_screen {
 };
 
 struct i810_drm_owner;
+struct i810_drm_orphan {
+    struct i810_drm_orphan *next;
+    int (*close)(struct i810_drm_orphan *); /* success consumes this record */
+};
+void i810_drm_owner_orphan(struct i810_drm_owner *, struct i810_drm_orphan *);
+int i810_drm_owner_reap(struct i810_drm_owner *);
+int i810_drm_owner_close_file(struct i810_drm_owner *, struct ci810_file *);
 /* One owner at a time (-EBUSY); -ENODEV when the module does not drive the
  * device (i810_PCI_IDS); -ENOMEM. */
 int i810_drm_owner_create(const struct i810_drm_owner_desc *, struct i810_drm_owner **);

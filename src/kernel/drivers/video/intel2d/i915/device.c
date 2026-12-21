@@ -601,7 +601,7 @@ static int idle_fn(void *arg)
     bool idle = p->fault ? ciuki_i915_engine_stopped(p) : intel_gt_wait_for_idle(gt, (long)msecs_to_jiffies(100)) == 0;
     return idle ? 0 : -EBUSY;
 }
-int i915_port_stop_ready(struct i915_port *p, struct linuxdrm_file *server)
+int i915_port_retire_ready(struct i915_port *p)
 {
     if (!p) return 0;
     if (p->abandoned) return -EIO;
@@ -620,6 +620,12 @@ int i915_port_stop_ready(struct i915_port *p, struct linuxdrm_file *server)
         return -EBUSY;
     }
     if (e) return -EIO;
+    return 0;
+}
+int i915_port_stop_ready(struct i915_port *p, struct linuxdrm_file *server)
+{
+    int e = i915_port_retire_ready(p);
+    if (e || !p) return e;
     struct linuxdrm_stats stats;
     linuxdrm_get_stats(p->ldev, &stats);
     struct drm_file *file = server ? linuxdrm_drm_file(server) : NULL;

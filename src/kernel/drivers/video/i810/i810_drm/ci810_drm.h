@@ -102,6 +102,8 @@ bool ci810_file_master(const struct ci810_file *);
 bool ci810_has_master(const struct ci810_device *);
 /* Stop preflight, before entering the X server or emitting work. */
 int ci810_stop_ready(const struct ci810_device *);
+/* Independent INSTDONE/ring/error proof; a lost device stays submission-disabled. */
+int ci810_retire_ready(struct ci810_device *);
 bool ci810_sarea_valid(const struct ci810_device *, uint64_t token, uint32_t offset);
 
 /* Master services of the legacy core (drm_bufs.c, drm_agpsupport.c), the
@@ -184,4 +186,6 @@ struct ci810_target {
 /* Exchange only the native drawable addresses; the unchanged upstream DMA
  * dispatch/verification emits the actual commands. Requires the DRM lock. */
 int ci810_target_exchange(struct ci810_file *, struct ci810_target *);
+/* Kernel rollback of a successful exchange: cannot fail after a yield. */
+void ci810_target_restore(struct ci810_file *, const struct ci810_target *);
 #endif

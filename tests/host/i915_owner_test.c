@@ -42,7 +42,7 @@ const struct render3d_backend *render3d_intel_i915_backend(void);
 static struct intel_engine owner_engine;
 static struct fb_device owner_fb;
 static const struct display_kms_provider *provider;
-static bool lent,ports_free,guard,can_draw=true,firmware_ready,service_busy,late_failure;
+static bool lent,ports_free,guard,changing,can_draw=true,firmware_ready,service_busy,late_failure;
 static unsigned publishes,changes_seen,takebacks,markers,bios_retries,revocations;
 static bool fail_publish,fail_retire,fail_withdraw;
 static bool bind_publish_failure;
@@ -87,7 +87,7 @@ int fbdev_accel_exclusive(const struct fb_device *fb,int (*fn)(void *),void *ctx
 { CHECK(fb==&owner_fb && !presenter_held); return fn(ctx); }
 int fbdev_render3d_enter(uint32_t generation) { CHECK(!presenter_held); return generation==owner_fb.generation ? 0 : -EBUSY; }
 void fbdev_render3d_leave(void) { }
-int fbdev_kms_begin(void) { CHECK(!guard); guard=true; can_draw=false; return 0; }
+int fbdev_kms_begin(void) { if (changing || guard) return -EBUSY; guard=true; can_draw=false; return 0; }
 int fbdev_kms_publish(const struct fb_device *fb)
 {
     CHECK(guard && fb->mapped && fb->phys>=GMADR_BUS);
