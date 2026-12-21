@@ -165,18 +165,23 @@ drm_bo_alloc(ScrnInfoPtr pScrn, unsigned int size, unsigned int alignment, int d
             } else if (pVia->directRenderingType == DRI_1) {
                 drm_via_mem_t drm;
 
+                /* The legacy module has no alignment argument. Reserve the
+                 * leading alignment gap as well as the complete logical BO;
+                 * rounding only its returned offset can overlap a neighbour. */
+                if (size > UINT_MAX - 2 * (alignment - 1)) { free(obj); return NULL; }
                 size = ALIGN_TO(size, alignment);
+                unsigned int native_allocation = size + alignment - 1;
                 drm.context = DRIGetContext(pScrn->pScreen);
-                drm.size = size;
+                drm.size = native_allocation;
                 drm.type = (domain == TTM_PL_FLAG_TT ? VIA_MEM_AGP : VIA_MEM_VIDEO);
                 ret = drmCommandWriteRead(pVia->drmmode.fd, DRM_VIA_ALLOCMEM,
                                             &drm, sizeof(drm_via_mem_t));
-                if (!ret && (size == drm.size)) {
+                if (!ret && (native_allocation == drm.size)) {
                     /* Linux returns an absolute framebuffer offset. */
                     obj->offset = ALIGN_TO(drm.offset, alignment);
                     obj->handle = drm.index;
                     obj->domain = domain;
-                    obj->size = drm.size;
+                    obj->size = size;
                     DEBUG(ErrorF("%lu bytes of DRI memory allocated at %lx, handle %lu\n",
                                 obj->size, obj->offset, obj->handle));
                 }

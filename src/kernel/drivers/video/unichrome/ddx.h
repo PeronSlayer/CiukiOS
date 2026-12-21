@@ -8,4 +8,9 @@ int uc_ddx_stop(struct uc_engine *);
 int uc_ddx_probe(void *);
 int uc_ddx_resident_rows(struct uc_engine *,uint32_t,uint32_t);
 void uc_ddx_module_release(void);
+struct chrome_application;
+struct chrome_application_clip;
+int uc_ddx_xvmc(struct uc_engine *, struct chrome_application **, uint32_t,
+                struct ciuki_drm_xvmc *, void *, unsigned, const struct chrome_application_clip *);
+int uc_ddx_xvmc_close(struct uc_engine *, struct chrome_application *, uint32_t);
 #endif

@@ -645,7 +645,11 @@ static int download(void *owner,struct render3d_resource *r) { return uc3d_downl
 /* The owner claims/maps its heap for the first hardware context and returns
  * it after the last one, outside execution (f7-15 lead decision). */
 static int reserve_context(void *owner)
-{ struct uc3d_device *d=owner; return d && d->reserve ? d->reserve(d->memory.ctx) : 0; }
+{
+    struct uc3d_device *d=owner;
+    if(d && d->consumer && d->consumer->media_open)return 0;
+    return d && d->reserve ? d->reserve(d->memory.ctx) : 0;
+}
 static void unreserve_context(void *owner)
 { struct uc3d_device *d=owner; if (d && d->unreserve) d->unreserve(d->memory.ctx); }
 int uc3d_budgets(struct uc3d_device *d)
@@ -683,6 +687,16 @@ extern int uc3d_owner_attach(struct render3d_service *,const struct render3d_hos
 extern int uc3d_owner_prepare(uint32_t) __attribute__((weak));
 extern bool uc3d_owner_admission_pending(uint32_t) __attribute__((weak));
 extern const struct drm_driver unichrome_mesa_drm_driver __attribute__((weak));
+extern int drm_window_boxes_check(const struct render3d_window *,const struct fb_device *,uint32_t,uint32_t) __attribute__((weak));
+static int mesa_window_clip(void *ctx,const struct render3d_window *w)
+{
+    struct uc3d_device *d=ctx;
+    if(!d)return -EINVAL;
+    d->xvmc_clip_valid=false;
+    if(!drm_window_boxes_check)return -EOPNOTSUPP;
+    if(!d->engine || drm_window_boxes_check(w,d->engine->fb,d->mode_width,d->mode_height))return -EINVAL;
+    d->xvmc_window=*w;d->xvmc_clip_valid=true;return 0;
+}
 const struct render3d_backend *uc3d_backend(void)
 {
     static const struct render3d_backend backend={.drm=&unichrome_mesa_drm_driver,.features=UC3D_FEATURES,.qualified=qualified,
@@ -691,7 +705,7 @@ const struct render3d_backend *uc3d_backend(void)
         .detach=detach,.texture_pool_bytes=pool,.query_caps=caps,
         .resident_bytes=(sizeof(struct uc3d_device)+4095u)&~4095u,
         .prepare=uc3d_owner_prepare,.admission_pending=uc3d_owner_admission_pending,.reserve=reserve_context,.unreserve=unreserve_context,
-        .download=download};
+        .download=download,.drm_window_clip=mesa_window_clip};
     return &backend;
 }
 

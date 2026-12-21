@@ -788,3 +788,32 @@ Source URL/hash and the platform adaptation are OpenChrome PATCHES 44 and
 openchrome-ddx-port.md Part 6. No module/master/file/map or public ABI change.
 The full application frontend and rotation/hang/H6/live-context DOS paths
 remain incomplete.
+
+## Part 7: media application ownership
+
+The same master serves a copied native application channel under the
+existing authenticated logical DRM file. Each file owns its DIX identity
+and local names. Original XvMC discovery/lifecycle handlers, decoder
+functions and video callbacks supply the work. Only staged records/payloads
+cross the boundary; private creation replies and device maps stay private.
+Failed retirement retains client/resources and blocks display teardown
+before resident/VGA changes. Window presentation consumes the actual shared
+drawable's locked clip snapshot; fullscreen lease authority is captured at
+OPEN. A media-only OPEN claims no Mesa planes/heap; requests still hold the
+ordinary fbdev presenter. Normal clients retain their original reservation.
+
+Fragmentation exposed the DRI1 allocator's missing leading alignment gap.
+The complete generated allocator now reserves it before publishing the
+logical interval. Last-session close returns the original video cache
+through complete StopVideo/destruction, retaining failed BOs and remembering
+successful frees. This is allocation/lifetime glue, with no new registers,
+master, module ioctl policy, hardware identity or device algorithm.
+
+OpenChrome PATCHES 45 and its Part 7 design record sources, hashes, ABI/API
+changes and evidence. The pinned constructor/server and allocator sources
+were rechecked through GitHub against
+[DRM primary ownership](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication)
+and the [DDX lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt).
+The complete original Xlib/DRI client-library lifecycle, remaining whole
+low-level services, MPEG decoded pixels, rotation, hang recovery, positive
+H6 and live-context DOS remain incomplete; admission tiers are unchanged.

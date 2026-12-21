@@ -943,6 +943,7 @@ static void xvmc_presentation(ScrnInfoPtr scrn,ClientPtr client,ClientPtr foreig
     xvmc_storage_model=false;
     puts("XvMC whole upstream PutSurface/hide/attributes: actual XVideo overlay, normal/Pro field flips, owned surfaces/subpictures, SAREA, persistent attributes, identity/bounds/stale/OOM refusals PASS (application bridge and MPEG pixels incomplete)");
 }
+#include "openchrome_application_test.h"
 static void xvmc_resources(ScrnInfoPtr scrn,bool timeout)
 {
     VIAPtr via=VIAPTR(scrn);ScreenPtr screen=scrn->pScreen;
@@ -1027,6 +1028,7 @@ static void xvmc_resources(ScrnInfoPtr scrn,bool timeout)
     }
     FreeClientResources(&client);FreeClientResources(&foreign);
     assert(!via->xvmc.nContexts && !via->xvmc.nSurfaces && !xddx_xvmc_busy(screen));
+    application_native(scrn);
     puts("Actual VIA XvMC resource callbacks: context/surface/subpicture, multi-port wrappers, allocator/map refusal, foreign owner, raw hardware maps refused, child retention and client cleanup PASS (full application frontend incomplete)");
     xvmc_storage_model=false;
     assert(!xddx_dri1_pause(xddx_current));
@@ -1059,6 +1061,12 @@ int main(int argc,char **argv)
         assert(!via->drmmode.front_bo->offset && via->drmmode.front_bo->size==fb.size &&
             scrn->pScreen->GetScreenPixmap(scrn->pScreen)->devPrivate.ptr==pixels);
         xvmc_resources(scrn,cycle==2);
+        /* These direct internal BO calls are a server request too. The
+         * application path returns the DRI lock, rather than leaving a
+         * residual nested lock for this fixture to borrow accidentally. */
+        assert(!xddx_dri1_resume(xddx_current));
+        assert(!drm_bo_alloc(scrn,UINT32_MAX,4096,TTM_PL_FLAG_VRAM));
+        assert(!drm_bo_alloc(scrn,UINT32_MAX-4095,4096,TTM_PL_FLAG_VRAM));
         if(!cycle)for(unsigned cut=0;cut<2;cut++) {
             unsigned held=active_claims();
             struct buffer_object *bo=drm_bo_alloc(scrn,8192,4096,TTM_PL_FLAG_VRAM);
@@ -1075,6 +1083,7 @@ int main(int argc,char **argv)
             drm_bo_free(scrn,bo);
             assert(!xddx_current->fault && active_claims()==held && allocator_frees==frees+!cut);
         }
+        assert(!xddx_dri1_pause(xddx_current));
         uint32_t end=fb.size;
         for(unsigned i=0;i<claim_count;i++)if(claims[i].state==RS_ACTIVE && claims[i].type==RES_MMIO &&
             claims[i].start>=fb.phys && claims[i].end<=fb.phys+(8u<<20) && end<claims[i].end-fb.phys)

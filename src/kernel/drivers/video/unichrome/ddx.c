@@ -423,6 +423,7 @@ int uc_ddx_probe(void *ctx)
 int uc_ddx_stop(struct uc_engine *s)
 {
     if(s!=owner)return -EINVAL;
+    if(chrome_port_application_busy(port))return -EBUSY;
     if(port && platform.services.dri1_retire) {
         int e=platform.services.dri1_retire(platform.services.drm_ctx);
         if(e)return e==-EBUSY?e:result(s,e);
@@ -449,6 +450,18 @@ int uc_ddx_stop(struct uc_engine *s)
     return e?result(s,e):0;
 }
 static int stop(void *ctx) { return uc_ddx_stop(ctx); }
+int uc_ddx_xvmc(struct uc_engine *s, struct chrome_application **session, uint32_t pid,
+                struct ciuki_drm_xvmc *r, void *data, unsigned bytes, const struct chrome_application_clip *clip)
+{
+    if (s!=owner || !port || !s->active || s->quarantined || !lease(s,s->generation)) return -EACCES;
+    return chrome_port_application(port,session,pid,r,data,bytes,clip);
+}
+int uc_ddx_xvmc_close(struct uc_engine *s, struct chrome_application *session, uint32_t pid)
+{
+    if (!session) return 0;
+    if (s!=owner || !port || !s->active || s->quarantined || !lease(s,s->generation)) return -EACCES;
+    return chrome_port_application_close(port,session,pid);
+}
 int uc_ddx_start(struct uc_engine *s,const struct pci_func *p,const struct fb_device *fb,
                  const struct uc_io *io,volatile uint8_t *mmio,uint32_t bytes)
 {

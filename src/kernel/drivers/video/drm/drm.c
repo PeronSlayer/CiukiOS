@@ -321,7 +321,8 @@ static int drm_open_excluded(struct render3d_service *s,uint32_t pid,struct ciuk
     memset(c,0,sizeof(*c)); c->driver=s->backend->drm;
     /* fx-anim3d round 5 (abi.h): the desktop's client names the
      * off-screen rows its 2D cache keeps; the reserve claims the rest. */
-    s->keep_rows=desktop ? a->resource : 0;
+    s->media_open=a->resource==CIUKI_DRM_IOCTL_XVMC && !a->levels;
+    s->keep_rows=desktop && !s->media_open ? a->resource : 0;
     s->window_open=!lease && !desktop;   /* fx-gpuhist round 19: a window drawable's client */
     /* fx-legacydrm round 5 (abi.h CIUKI_DRM_INFO_PAGE_FLIP): only an OPEN
      * of the present lease whose client is the leased mode, in its format,
@@ -335,14 +336,14 @@ static int drm_open_excluded(struct render3d_service *s,uint32_t pid,struct ciuk
     /* fx-drmrender: the device's first open only (an open render client
      * holds it reserved already). */
     int e=device_reserve(s);
-    if(e) { s->keep_rows=0; s->flip_lease=s->screen_lease=false; s->window_open=false; s->host.free(s->host.ctx,c); return e; }
+    if(e) { s->keep_rows=0; s->flip_lease=s->screen_lease=false; s->window_open=s->media_open=false; s->host.free(s->host.ctx,c); return e; }
     e=c->driver->open(s,a,&c->info,&c->private);
     if(!s->flip_lease) c->info.flags&=~CIUKI_DRM_INFO_PAGE_FLIP;
     /* fx-d3d89 round 3 (abi.h CIUKI_DRM_INFO_PRESENT_PLANE): the family's
      * driver reports the capability; a table without present_plane (the
      * request would answer EOPNOTSUPP) never claims it. */
     if(!c->driver->present_plane) c->info.flags&=~CIUKI_DRM_INFO_PRESENT_PLANE;
-    s->keep_rows=0; s->flip_lease=s->screen_lease=false; s->window_open=false;
+    s->keep_rows=0; s->flip_lease=s->screen_lease=false; s->window_open=s->media_open=false;
     if(e) { device_unreserve(s); s->host.free(s->host.ctx,c); return e; }
     c->pid=pid; c->token=a->token; c->generation=a->generation; c->desktop=desktop;
     c->origin=a->generation;

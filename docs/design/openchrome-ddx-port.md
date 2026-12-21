@@ -1833,3 +1833,66 @@ retained release, without a new source pin. Read-only Resource Kit
 not the missing VIA device algorithms. This corrects a frontend lifetime
 prerequisite; application transport and the other admission obligations
 remain required.
+
+## Part 7: copied application and DRM-file boundary
+
+The copied native application channel binds the existing authenticated DRM
+client to a private DIX ClientRec and nonreused file-local object names.
+MPEG, matrix and image payloads are copied once. The existing typed guards
+and complete original decoder, video and attribute functions supply the
+work. Discovery and resource creation/destruction run the complete pinned
+X.Org 1.7.7 XvMC protocol handlers and OpenChrome callbacks. Private creation
+replies, BO offsets and hardware tokens stay kernel-owned. Failed retirement
+retains the namespace, client identity, BOs and port lifetime. Even an empty
+live application session blocks display stop before resident/VGA changes.
+
+OPEN with resource CIUKI_DRM_IOCTL_XVMC and levels zero is a media-only
+client, with no Mesa planes or private texture heap. The transient shared
+media_open hint lets this family's reserve callback leave that unneeded
+heap unclaimed. Media requests hold the actual generation-checked fbdev
+presenter independently of a Mesa heap mapping. Ordinary Mesa layouts and
+reservations remain the same. No fixed video reservation, fabricated memory
+size, additional master or client device mapping is introduced.
+The DIX/application session is initialized lazily at the first copied
+request; an earlier media OPEN has only its ordinary transport descriptor.
+Once created, the session pins its server generation even after its last
+decoder resource retires, until logical-file close succeeds.
+
+The actual shared drawable lock supplies each window request's copied
+screen boxes. A fullscreen lease is captured when its file opens. No user
+clip or raw drawable pointer is accepted. Presentation borrows the current
+tracked root pixmap, uses shared regions and the complete original PutSurface
+path, and retains no pointer after return. Native libciuki helpers expose
+the existing /dev/dri/card0 DEVCTL/CONTROL_REF channel, preserving the
+channel after a refused close. Public records/constants have ABI oracles.
+
+Application use exposed two allocator/lifetime edges. Pinned
+[via_memmgr.c](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_memmgr.c)
+rounds only the returned DRI1 offset, but Linux's record has no alignment
+argument. After overlay fragmentation that logical interval can overlap a
+neighbor. The generated whole allocator reserves the leading alignment gap
+as well as the aligned logical size, with checked arithmetic; the registry
+claims the logical device-accessible interval. UMS/DRI2 keep their paths.
+The last media session also returns its overlay cache through the complete
+original StopVideo(TRUE)/ViaSwovSurfaceDestroy, after its decoder resources
+retire. Otherwise a later Mesa heap claim collides with that cache. Preserve
+each refused BO, and null each successfully freed BO before attempting the
+next, including native DRI1. Fault clearing never authorizes reuse.
+
+Research rechecked the pinned
+[client lifecycle](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaXvMC.c),
+[X.Org lifetime/protocol](https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/Xext/xvmc.c),
+[DDX lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+and [DRM primary ownership](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication).
+Individual source web fetches failed; the GitHub connector successfully
+retrieved pinned constructor/retirement and allocator ranges. Exact hashes
+and adaptations are in UPSTREAM.json/PATCHES 45; pristine bytes are unchanged.
+Read-only Resource Kit wrkc24_3.htm:202–212 and wrkc26_5.htm:12–30 were
+re-read; generic drawing/fallback policy provides no VIA reset or rotation.
+
+This supplies a native copied application bridge. The original complete
+libchromeXvMC/libchromeXvMCPro Xlib connection lifecycle and remaining
+low-level services still require their whole-source port. MPEG decoded
+pixels remain unqualified. Those requirements, rotation/shadow resize,
+whole hung-device recovery, actual-ID H6 qualification and live-context
+DOS handback remain mandatory. No hardware tier is promoted.

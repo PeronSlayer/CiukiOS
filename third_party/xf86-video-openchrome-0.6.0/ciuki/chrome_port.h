@@ -2,6 +2,7 @@
 #ifndef CIUKI_CHROME_PORT_H
 #define CIUKI_CHROME_PORT_H
 #include "../../../src/kernel/drivers/video/xddx/include/xddx_port.h"
+#include "../../../src/kernel/include/ciuki/abi.h"
 
 /* The existing display owner supplies these leases; this port never binds
  * another device or starts a DRM master. Keep this record alive until destroy.
@@ -37,4 +38,17 @@ int chrome_port_cursor_colors(struct chrome_port *, uint32_t, uint32_t);
 int chrome_port_cursor_move(struct chrome_port *, int, int);
 int chrome_port_cursor_show(struct chrome_port *, bool);
 int chrome_port_dpms(struct chrome_port *, int);
+/* Copied application boundary: caller holds presenter exclusion and binds
+ * pid to the actual DRM file. Sessions/IDs never cross between files. */
+struct chrome_application;
+struct chrome_application_clip {
+    int x, y;
+    unsigned width, height, count;
+    const int32_t (*boxes)[4];
+};
+int chrome_port_application(struct chrome_port *, struct chrome_application **,
+                            uint32_t pid, struct ciuki_drm_xvmc *, void *, unsigned,
+                            const struct chrome_application_clip *);
+int chrome_port_application_close(struct chrome_port *, struct chrome_application *, uint32_t pid);
+bool chrome_port_application_busy(const struct chrome_port *);
 #endif

@@ -1049,3 +1049,37 @@ publishes it. Hardware/SAREA effects already completed are not rolled back
 or disguised as missing device recovery. This closes a native frontend
 publication defect, not the complete application transport, rotation,
 whole hung-device recovery, positive H6 or live-context DOS obligations.
+
+## 45. Copied native application/file transport (fx-chromefin Part 7)
+
+No additional upstream version is imported. Source/version/function hashes
+are in UPSTREAM chromefin_part7_application. The existing complete 0.6.0
+decoder, palette, composition, presentation and attributes functions are
+called through their typed resource adapters. Complete X.Org 1.7.7 XvMC
+protocol handlers and original OpenChrome callbacks supply discovery and
+resource lifecycle. Native chrome_application.h adds copied payloads,
+logical DRM-file ownership, private ClientRec/name translation, trusted
+drawable clips and guarded close. Private DDX creation replies never leave
+the kernel. Public ABI records and the libciuki transport are platform glue.
+
+Media-only OPEN borrows the existing display/master lifetime without a Mesa
+heap or planes. Its generation-checked fbdev presenter is real; no missing
+hardware service returns fabricated success. Ordinary Mesa clients retain
+their existing allocation. The last media file returns its original overlay
+cache through StopVideo(TRUE) and ViaSwovSurfaceDestroy so a later normal
+Mesa reservation does not collide. Native DRI1 destruction has the same
+readiness/stop checks as UMS, retains each failed BO and nulls each completed
+free before proceeding. No new device register sequence is added.
+
+The whole generated DRI1 drm_bo_alloc also reserves alignment-1 leading
+bytes, with overflow checks, before aligning its returned logical interval.
+The Linux legacy record has no alignment field; aligning only the offset
+can otherwise overlap a neighbor after the application's overlay-cache
+fragmentation. Logical size/registry claims exclude the reserved gap;
+original allocation/free handles and UMS/DRI2 behavior are preserved.
+
+Host evidence distinguishes the native copied application path from the
+still-missing whole original Xlib/DRI libchromeXvMC/libchromeXvMCPro lifecycle
+and remaining low-level services. MPEG pixels, rotation, whole hang recovery,
+actual-ID H6 and live-context DOS remain required. No full-lane completion
+or hardware admission is asserted by this platform work.

@@ -3982,6 +3982,18 @@ The integration uses one native server service for each upstream layer:
   This does not roll back hardware/SAREA effects or close application
   transport, MPEG pixels, rotation, recovery, H6 or live-context DOS gaps.
 
+  Part 7 adds the copied application/logical-file bridge to those same
+  native XvMC resources and complete original functions. A transient
+  media_open hint during DRM OPEN lets VIA avoid an unneeded Mesa heap;
+  normal clients keep their reservation. File-owned DIX identities/names
+  persist through failed retirement, and live sessions block display stop
+  before resident/VGA changes. Per-request window clips come from the actual
+  shared drawable lock. Public records have ABI oracles and libciuki supplies
+  the native channel. Original Xlib/DRI client connection and remaining
+  low-level libraries, decoded pixels and independent rotation/recovery/H6/
+  live-context DOS obligations remain open. OpenChrome PATCHES 45 records
+  source pins, alignment/overlay-cache lifetime corrections and evidence.
+
 - `xddx/gc_copy.c` serves every port's `GetScratchGC`/`ValidateGC`/`CopyArea`.
   The pixmap subset follows X.Org 1.7.7 `mi/micopy.c` (`miDoCopy`,
   `miCopyRegion`) and `exa/exa_accel.c` (`exaCopyNtoN`, including the two

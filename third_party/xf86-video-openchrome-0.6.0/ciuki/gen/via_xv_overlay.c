@@ -1236,13 +1236,11 @@ ViaSwovSurfaceDestroy(ScrnInfoPtr pScrn, viaPortPrivPtr pPriv)
 {
     VIAPtr pVia = VIAPTR(pScrn);
 
-#ifndef HAVE_DRI
     if (!viaNativeVideoReady(pVia)) return;
     if ((pVia->VideoStatus & VIDEO_SWOV_ON) || pVia->swov.SWVideo_ON) {
         viaNativeVideoFail(pVia, "openchrome_video_stop_required");
         return;
     }
-#endif
     DBG_DD(ErrorF("ViaSwovSurfaceDestroy: FourCC =0x%08lx\n", pPriv->FourCC));
 
     if (pVia->VideoStatus & VIDEO_SWOV_SURFACE_CREATED) {
@@ -1258,15 +1256,21 @@ ViaSwovSurfaceDestroy(ScrnInfoPtr pScrn, viaPortPrivPtr pPriv)
 
                 drm_bo_unmap(pScrn, pVia->swov.SWfbMem);
                 drm_bo_free(pScrn, pVia->swov.SWfbMem);
+                if (!viaNativeVideoReady(pVia)) return;
+                pVia->swov.SWfbMem = NULL;
                 if ((pVia->swov.gdwVideoFlagSW & SW_USE_HQV)) {
                     drm_bo_unmap(pScrn, pVia->swov.HQVMem);
                     drm_bo_free(pScrn, pVia->swov.HQVMem);
+                if (!viaNativeVideoReady(pVia)) return;
+                pVia->swov.HQVMem = NULL;
                 }
                 pVia->swov.gdwVideoFlagSW = 0;
                 break;
 
             case FOURCC_HQVSW:
                 drm_bo_free(pScrn, pVia->swov.HQVMem);
+                if (!viaNativeVideoReady(pVia)) return;
+                pVia->swov.HQVMem = NULL;
                 pVia->swov.gdwVideoFlagSW = 0;
                 break;
 
@@ -1274,10 +1278,14 @@ ViaSwovSurfaceDestroy(ScrnInfoPtr pScrn, viaPortPrivPtr pPriv)
             case FOURCC_I420:
                 drm_bo_unmap(pScrn, pVia->swov.SWfbMem);
                 drm_bo_free(pScrn, pVia->swov.SWfbMem);
+                if (!viaNativeVideoReady(pVia)) return;
+                pVia->swov.SWfbMem = NULL;
             case FOURCC_XVMC:
                 pVia->swov.SrcFourCC = 0;
 
                 drm_bo_free(pScrn, pVia->swov.HQVMem);
+                if (!viaNativeVideoReady(pVia)) return;
+                pVia->swov.HQVMem = NULL;
                 pVia->swov.gdwVideoFlagSW = 0;
                 break;
         }

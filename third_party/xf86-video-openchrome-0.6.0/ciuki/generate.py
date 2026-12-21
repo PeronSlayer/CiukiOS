@@ -400,13 +400,11 @@ PATCHES = {
         pVia->VideoStatus |= VIDEO_SWOV_SURFACE_CREATED;
 #endif'''),
         ('    DBG_DD(ErrorF("ViaSwovSurfaceDestroy: FourCC =0x%08lx\\n", pPriv->FourCC));',
-         '''#ifndef HAVE_DRI
-    if (!viaNativeVideoReady(pVia)) return;
+         '''    if (!viaNativeVideoReady(pVia)) return;
     if ((pVia->VideoStatus & VIDEO_SWOV_ON) || pVia->swov.SWVideo_ON) {
         viaNativeVideoFail(pVia, "openchrome_video_stop_required");
         return;
     }
-#endif
     DBG_DD(ErrorF("ViaSwovSurfaceDestroy: FourCC =0x%08lx\\n", pPriv->FourCC));'''),
         ('        pPriv->FourCC = 0;\n        pVia->VideoStatus &= ~VIDEO_SWOV_SURFACE_CREATED;',
          '''        pVia->swov.SWfbMem = pVia->swov.HQVMem = NULL;
@@ -888,8 +886,35 @@ def main():
                     vXvMC->sPrivs[j]->native_subpicture == vXvMC->surfaces[i])
                     vXvMC->sPrivs[j]->native_subpicture = 0;
 ''' + old)
+        if name == 'via_xv_overlay.c':
+            start = text.index('void\nViaSwovSurfaceDestroy(')
+            end = text.index('\nstatic void', start)
+            body = text[start:end]
+            pattern = r'drm_bo_free\(pScrn, (pVia->swov\.(?:SWfbMem|HQVMem))\);'
+            assert len(re.findall(pattern, body)) == 5
+            body = re.sub(pattern, lambda m: m[0] +
+                '\n                if (!viaNativeVideoReady(pVia)) return;\n                ' + m[1] + ' = NULL;', body)
+            text = text[:start] + body + text[end:]
         if name == 'via_memmgr.c':
             text=text.replace('#include "via_screen.h"', '#include "via_screen.h"\n#include "xddx.h"')
+            old = '''                size = ALIGN_TO(size, alignment);
+                drm.context = DRIGetContext(pScrn->pScreen);
+                drm.size = size;'''
+            assert text.count(old) == 1
+            text = text.replace(old, '''                /* The legacy module has no alignment argument. Reserve the
+                 * leading alignment gap as well as the complete logical BO;
+                 * rounding only its returned offset can overlap a neighbour. */
+                if (size > UINT_MAX - 2 * (alignment - 1)) { free(obj); return NULL; }
+                size = ALIGN_TO(size, alignment);
+                unsigned int native_allocation = size + alignment - 1;
+                drm.context = DRIGetContext(pScrn->pScreen);
+                drm.size = native_allocation;''')
+            old = '                if (!ret && (size == drm.size)) {'
+            assert text.count(old) == 1
+            text = text.replace(old, '                if (!ret && (native_allocation == drm.size)) {')
+            old = '                    obj->size = drm.size;'
+            assert text.count(old) == 1
+            text = text.replace(old, '                    obj->size = size;')
             anchor = '    obj = drm_bo_alloc(pScrn, pitch * height, alignment, domain);'
             assert text.count(anchor) == 1
             text = text.replace(anchor, '''    VIAPtr via=VIAPTR(pScrn);

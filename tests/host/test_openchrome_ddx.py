@@ -6,6 +6,7 @@ emulator or repository leak-detection override is used here.
 """
 from pathlib import Path
 import hashlib
+import os
 import json
 import runpy
 import re
@@ -28,6 +29,33 @@ def run(args, **kwargs):
 
 
 class OpenChromeDdxTests(unittest.TestCase):
+    def test_native_application_sdk(self):
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        source = ROOT / 'sdk/libciuki/xvmc.c'
+        with tempfile.TemporaryDirectory(prefix='chrome-sdk-', dir=folder) as tmp:
+            binary = Path(tmp) / 'sdk'
+            paths = [ROOT / 'sdk/sysroot-overlay/include', ROOT / 'src/kernel/include']
+            includes = [v for p in paths for v in ('-I', p)]
+            run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', *SANITIZE,
+                 *includes, source, ROOT / 'tests/host/openchrome_xvmc_sdk_test.c', '-o', binary])
+            run([binary], timeout=30)
+            build = runpy.run_path(str(ROOT / 'scripts/build_kernel.py'))
+            target = Path(tmp) / 'sdk.o'
+            run(['clang', *build['CFLAGS'], *includes,
+                 '-I', VIDEO / 'xddx/include/libc', '-c', source, '-o', target])
+            dis = subprocess.check_output(['llvm-objdump', '-d', str(target)], text=True)
+            self.assertNotRegex(dis, r'\b(?:xmm|ymm|zmm|mm[0-7])\b|\b(?:fld|fst|fadd|fmul|fdiv)\w*\b')
+            fixture = Path(tmp) / 'sdk-i386.o'
+            run(['clang', *build['CFLAGS'], *includes,
+                 '-I', VIDEO / 'xddx/include/libc', '-c', ROOT / 'tests/host/openchrome_xvmc_i386_test.c', '-o', fixture])
+            native = Path(tmp) / 'sdk-i386'
+            run(['ld.lld', '-m', 'elf_i386', '-static', '-e', '_start', target, fixture, '-o', native])
+            if os.environ.get('CIUKI_SKIP_I386') == '1':
+                print('SKIP sandbox i386 SDK execution: lead reruns test_native_application_sdk with CIUKI_SKIP_I386 unset')
+            else:
+                run([native], timeout=30)
+
     def test_upstream_mpeg_packets(self):
         folder = ROOT / 'build/host'
         folder.mkdir(parents=True, exist_ok=True)

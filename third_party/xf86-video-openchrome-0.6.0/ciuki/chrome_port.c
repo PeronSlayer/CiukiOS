@@ -12,13 +12,33 @@
 #include "chrome_port.h"
 #include "xddx_dri.h"
 #include <limits.h>
+#include "xddx_xvmc.h"
+#include "xddx_xv.h"
+#include "xddx_protocol.h"
+#include "resource.h"
+#include <X11/extensions/XvMCproto.h>
 
 extern DriverRec VIA;
 struct chrome_port {
     struct xddx *server;
     const struct chrome_platform *platform;
     uint64_t generation;
+    unsigned applications;
+    bool application_video;
 };
+#ifdef HAVE_DRI
+#include "chrome_application.h"
+#else
+/* XvMC requires DRI in the original release. The UMS-only host composition
+ * exercises 2D and must refuse this absent application service. */
+bool chrome_port_application_busy(const struct chrome_port *p) { return p && p->applications; }
+int chrome_port_application(struct chrome_port *p, struct chrome_application **a, uint32_t pid,
+                            struct ciuki_drm_xvmc *r, void *data, unsigned bytes,
+                            const struct chrome_application_clip *clip)
+{ (void)p;(void)a;(void)pid;(void)r;(void)data;(void)bytes;(void)clip;return -95; }
+int chrome_port_application_close(struct chrome_port *p, struct chrome_application *a, uint32_t pid)
+{ (void)p;(void)pid;return a ? -95 : 0; }
+#endif
 static int live(struct chrome_port *port)
 {
     if (!port || !port->server || !port->platform) return -22;
@@ -130,12 +150,24 @@ int chrome_port_open(const struct xddx_pci *pci, const struct chrome_platform *p
     return error;
 }
 int chrome_port_enter(struct chrome_port *p, const struct xddx_layout *l, const struct xddx_mode *m)
-{ int e=live(p);if(!e)e=xddx_enter(p->server,l,m);return e?e:work_end(p,0); }
+{
+    int e=live(p);
+    if(!e && p->applications) {
+        struct xddx_screen *s=p->server->current;
+        if(!l || !m || !s || !s->scrn)return -22;
+        if(l->bpp!=(unsigned)s->scrn->bitsPerPixel || l->depth!=(unsigned)s->scrn->depth ||
+            l->pitch_pixels!=(unsigned)s->scrn->displayWidth || m->width!=(unsigned)s->scrn->virtualX ||
+            m->height!=(unsigned)s->scrn->virtualY)return -16;
+    }
+    if(!e)e=xddx_enter(p->server,l,m);
+    return e?e:work_end(p,0);
+}
 int chrome_port_leave(struct chrome_port *p)
 { int e=work_begin(p);return e?e:work_end(p,xddx_leave(p->server)); }
 int chrome_port_close(struct chrome_port *p)
 {
     int e=live(p);
+    if(!e && p->applications)return -16;
     if(!e && p->platform->services.dri1_retire)
         e=p->platform->services.dri1_retire(p->platform->services.drm_ctx);
     if(!e)e=xddx_dri1_resume(p->server);
@@ -190,6 +222,7 @@ const char *chrome_port_fault(const struct chrome_port *p)
 int chrome_port_destroy(struct chrome_port *p)
 {
     if (!p) return 0;
+    if (p->applications) return -16;
     int e=live(p);
     if (e) return e;
     if(p->platform->services.dri1_retire) {

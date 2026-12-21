@@ -35,7 +35,8 @@ def sources(dri=True):
 def includes(freestanding=True):
     return XDDX['includes']([ROOT / 'third_party/libdrm-2.4.110',
         ROOT / 'third_party/libdrm-2.4.110/include/drm',
-        DDX / 'ciuki', DDX / 'ciuki/gen', DDX / 'upstream/src', ROOT / 'third_party/mesa-7.11.2/include'], freestanding)
+        DDX / 'ciuki', DDX / 'ciuki/gen', DDX / 'upstream/src', ROOT / 'third_party/mesa-7.11.2/include',
+        ROOT / 'src/kernel/include'], freestanding)
 def flags(frame_limit):
     return XDDX['flags'](frame_limit) + ['-DHAVE_DRI', '-DNDEBUG', '-DCIUKI_NO_FPU', '-Werror=implicit-function-declaration']
 def combine(run, objects, output):

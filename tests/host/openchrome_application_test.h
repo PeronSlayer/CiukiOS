@@ -1,0 +1,122 @@
+/* Complete copied frontend transaction against the actual master/module.
+ * Shared by native-port and authenticated-file compositions. No decoder
+ * pixel model: subpicture copy/clear pixels have independent oracles.
+ * SPDX-License-Identifier: MIT */
+typedef int (*application_exchange)(void *, struct ciuki_drm_xvmc *, void *, unsigned);
+static void application_exercise(application_exchange call, void *ctx)
+{
+    uint8_t discovery[512]={0};
+    struct ciuki_drm_xvmc query={.version=1,.operation=CIUKI_XVMC_QUERY_VERSION,.bytes=sizeof(discovery)};
+    assert(!call(ctx,&query,discovery,sizeof(discovery)) && discovery[0]==1);
+    query.operation=CIUKI_XVMC_LIST_SURFACES;
+    assert(!call(ctx,&query,discovery,sizeof(discovery)) && query.count);
+    query.operation=CIUKI_XVMC_LIST_SUBPICTURES;query.format=FOURCC_YV12;
+    assert(!call(ctx,&query,discovery,sizeof(discovery)) && query.count==2);
+    struct ciuki_drm_xvmc r={.version=CIUKI_XVMC_VERSION,.operation=CIUKI_XVMC_CREATE_CONTEXT,
+        .width=64,.height=64,.format=FOURCC_YV12};
+    assert(!call(ctx,&r,NULL,0));uint32_t parent=r.object;assert(parent && parent<=RESOURCE_ID_MASK);
+    r=(struct ciuki_drm_xvmc){.version=1,.operation=CIUKI_XVMC_CREATE_SURFACE,.context=parent};
+    assert(!call(ctx,&r,NULL,0));uint32_t surface=r.object;assert(surface && surface!=parent);
+    r=(struct ciuki_drm_xvmc){.version=1,.operation=CIUKI_XVMC_CREATE_SUBPICTURE,
+        .context=parent,.width=64,.height=64,.format=FOURCC_IA44};
+    assert(!call(ctx,&r,NULL,0));uint32_t sub=r.object;assert(sub && sub!=surface);
+    uint8_t bytes[64];memset(bytes,0xa5,sizeof(bytes));
+    r=(struct ciuki_drm_xvmc){.version=1,.operation=CIUKI_XVMC_COPY,.object=sub,
+        .format=1,.count=1,.bytes=sizeof(bytes)};
+    assert(!call(ctx,&r,bytes,sizeof(bytes)));
+    memset(bytes,0,sizeof(bytes));r.format=0;
+    assert(!call(ctx,&r,bytes,sizeof(bytes)));
+    for(unsigned i=0;i<sizeof(bytes);i++)assert(bytes[i]==0xa5);
+    r=(struct ciuki_drm_xvmc){.version=1,.operation=CIUKI_XVMC_CLEAR,.object=sub,
+        .dst_width=64,.dst_height=1,.flags=0x5a};
+    assert(!call(ctx,&r,NULL,0));
+    r=(struct ciuki_drm_xvmc){.version=1,.operation=CIUKI_XVMC_COPY,.object=sub,.count=1,.bytes=sizeof(bytes)};
+    assert(!call(ctx,&r,bytes,sizeof(bytes)));
+    for(unsigned i=0;i<sizeof(bytes);i++)assert(bytes[i]==0x5a);
+    memset(bytes,0x39,sizeof(bytes));
+    r=(struct ciuki_drm_xvmc){.version=1,.operation=CIUKI_XVMC_COMPOSITE,.object=sub,
+        .width=64,.height=1,.format=FOURCC_IA44,.flags=64,.src_width=64,.src_height=1,.bytes=sizeof(bytes)};
+    assert(!call(ctx,&r,bytes,sizeof(bytes)));
+    r=(struct ciuki_drm_xvmc){.version=1,.operation=CIUKI_XVMC_COPY,.object=sub,.count=1,.bytes=sizeof(bytes)};
+    memset(bytes,0,sizeof(bytes));assert(!call(ctx,&r,bytes,sizeof(bytes)));
+    for(unsigned i=0;i<sizeof(bytes);i++)assert(bytes[i]==0x39);
+    r=(struct ciuki_drm_xvmc){.version=1,.operation=CIUKI_XVMC_PALETTE,.object=sub,.bytes=48};
+    assert(!call(ctx,&r,bytes,48));
+    struct ciuki_xvmc_matrix matrix={.load_non_intra=1};memset(matrix.non_intra,0x1f,64);
+    r=(struct ciuki_drm_xvmc){.version=1,.operation=CIUKI_XVMC_MATRIX,.context=parent,.bytes=sizeof(matrix)};
+    assert(!call(ctx,&r,&matrix,sizeof(matrix)));
+    struct { struct ciuki_xvmc_mpeg control; struct ciuki_xvmc_slice slice; uint8_t data[7]; } frame={
+        .control={.picture_structure=XVMC_FRAME_PICTURE,.picture_coding_type=XVMC_I_PICTURE,
+            .mpeg_coding=XVMC_MPEG_2,.flags=XVMC_PROGRESSIVE_SEQUENCE},
+        .slice={.offset=48,.bytes=7,.code=0x18},.data={0x21,0x43,0x65,0x87,0x10,0x32,0x54}};
+    r=(struct ciuki_drm_xvmc){.version=1,.operation=CIUKI_XVMC_DECODE,.object=surface,
+        .bytes=sizeof(frame),.count=1};
+    unsigned commands=decoder_commands;assert(!call(ctx,&r,&frame,sizeof(frame)) && decoder_commands>commands);
+    unsigned held=active_claims();commands=decoder_commands;
+    frame.slice.offset=47;assert(call(ctx,&r,&frame,sizeof(frame))==-22);
+    frame.slice.offset=48;frame.slice.bytes=100;assert(call(ctx,&r,&frame,sizeof(frame))==-22);
+    frame.slice.bytes=7;frame.slice.code=257;assert(call(ctx,&r,&frame,sizeof(frame))==-22);
+    frame.slice.code=0x18;r.past=RESOURCE_ID_MASK+1;assert(call(ctx,&r,&frame,sizeof(frame))==-22);
+    r.past=0;r.count=UINT32_MAX;assert(call(ctx,&r,&frame,sizeof(frame))==-22);
+    assert(decoder_commands==commands && active_claims()==held);
+    struct ciuki_xvmc_attribute attrs[VIA_NUM_XVMC_ATTRIBUTES];memset(attrs,0xcc,sizeof(attrs));
+    r=(struct ciuki_drm_xvmc){.version=1,.operation=CIUKI_XVMC_ATTRIBUTES,.context=parent,.bytes=sizeof(attrs)};
+    assert(!call(ctx,&r,attrs,sizeof(attrs)) && r.count && r.count<=VIA_NUM_XVMC_ATTRIBUTES);
+    uint32_t atom=attrs[0].atom;assert(atom && memchr(attrs[0].name,0,sizeof(attrs[0].name)));
+    r=(struct ciuki_drm_xvmc){.version=1,.operation=CIUKI_XVMC_GET_ATTRIBUTE,.context=parent,.flags=atom};
+    assert(!call(ctx,&r,NULL,0));int value=r.result;
+    r.operation=CIUKI_XVMC_SET_ATTRIBUTE;assert(!call(ctx,&r,NULL,0));
+    r.operation=CIUKI_XVMC_GET_ATTRIBUTE;r.result=0x1234;
+    assert(!call(ctx,&r,NULL,0) && r.result==value);
+    r=(struct ciuki_drm_xvmc){.version=1,.operation=CIUKI_XVMC_BLEND,.object=surface,.past=sub,
+        .src_width=64,.src_height=64,.dst_width=64,.dst_height=64};
+    assert(!call(ctx,&r,NULL,0));
+    r=(struct ciuki_drm_xvmc){.version=1,.operation=CIUKI_XVMC_PRESENT,.object=surface,.past=sub,
+        .src_width=64,.src_height=64,.dst_width=64,.dst_height=64,.flags=XVMC_FRAME_PICTURE};
+    xvmc_hqv_status=9;assert(!call(ctx,&r,NULL,0));
+    r.operation=CIUKI_XVMC_STATUS;r.format=0;r.result=-1;
+    assert(!call(ctx,&r,NULL,0) && (r.result&XVMC_DISPLAYING));
+    r.operation=CIUKI_XVMC_HIDE;assert(!call(ctx,&r,NULL,0));
+    r.operation=CIUKI_XVMC_STATUS;assert(!call(ctx,&r,NULL,0) && !r.result);
+    r=(struct ciuki_drm_xvmc){.version=1,.operation=CIUKI_XVMC_DESTROY_CONTEXT,.object=parent};
+    assert(!call(ctx,&r,NULL,0));
+    /* The original context survives its name while children hold references. */
+    r.operation=CIUKI_XVMC_DESTROY_SURFACE;r.object=surface;assert(!call(ctx,&r,NULL,0));
+    r.operation=CIUKI_XVMC_DESTROY_SUBPICTURE;r.object=sub;assert(!call(ctx,&r,NULL,0));
+    assert(call(ctx,&r,NULL,0)<0);
+    r.version=2;assert(call(ctx,&r,NULL,0)==-22);r.version=1;r.reserved=1;
+    assert(call(ctx,&r,NULL,0)==-22);
+    puts("Copied XvMC application: lifecycle, original MPEG/matrices, clear/composite pixels, palette/blend/present/hide/status/attributes/copies, malformed ranges and parent-held retirement PASS");
+}
+struct direct_application { struct chrome_application *session; struct chrome_application_clip clip; };
+static int application_direct(void *ctx,struct ciuki_drm_xvmc *r,void *data,unsigned bytes)
+{
+    struct direct_application *a=ctx;
+    return uc_ddx_xvmc(bound_engine,&a->session,77,r,data,bytes,&a->clip);
+}
+static void application_native(ScrnInfoPtr scrn)
+{
+    int32_t boxes[1][4]={{0,0,640,480}};
+    struct direct_application a={.clip={0,0,640,480,1,boxes}};
+    xvmc_storage_model=true;xvmc_mpeg_status=0x204;xvmc_hqv_status=0;
+    application_exercise(application_direct,&a);
+    unsigned held=active_claims(),aliases=live_aliases;
+    assert(uc_ddx_stop(bound_engine)==-EBUSY && held==active_claims() && aliases==live_aliases);
+    assert(uc_ddx_xvmc_close(bound_engine,a.session,78)==-13);
+    stale=true;assert(uc_ddx_xvmc_close(bound_engine,a.session,77)<0);stale=false;
+    struct ciuki_drm_xvmc r={.version=1,.operation=CIUKI_XVMC_CREATE_CONTEXT,.format=FOURCC_YV12,.width=64,.height=64};
+    assert(!application_direct(&a,&r,NULL,0));uint32_t parent=r.object;
+    r=(struct ciuki_drm_xvmc){.version=1,.operation=CIUKI_XVMC_CREATE_SURFACE,.context=parent};
+    assert(!application_direct(&a,&r,NULL,0));
+    held=active_claims();refuse_allocator_free=true;
+    assert(uc_ddx_xvmc_close(bound_engine,a.session,77)<0 && VIAPTR(scrn)->native_vt_failed);
+    assert(active_claims()==held && VIAPTR(scrn)->xvmc.nSurfaces==1);
+    xddx_fault_clear(xddx_current);
+    assert(uc_ddx_xvmc_close(bound_engine,a.session,77)<0 && active_claims()==held);
+    /* Fixture disposal only, after the independent actual module stop. */
+    refuse_allocator_free=false;assert(!module_quiesce(bound_engine));
+    xddx_fault_clear(xddx_current);VIAPTR(scrn)->native_vt_failed=FALSE;
+    xddx_current->engine_timeouts=0;
+    assert(!uc_ddx_xvmc_close(bound_engine,a.session,77));
+    assert(!VIAPTR(scrn)->xvmc.nContexts && !VIAPTR(scrn)->xvmc.nSurfaces);
+}

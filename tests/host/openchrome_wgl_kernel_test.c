@@ -62,6 +62,87 @@ static bool model_qualified(void *ctx,uint32_t generation)
     return d->qualified && d->fullsize_qualified && d->perspective_qualified && !d->lost &&
         generation_valid(d->engine,generation);
 }
+struct media_exchange {
+    struct ciuki_w32_render3d_args args;
+    void *payload;
+    unsigned bytes, reads, writes;
+    bool window, read_fault, write_fault;
+};
+static int media_read(void *ctx,void *out,uint32_t address,uint32_t bytes)
+{
+    struct media_exchange *m=ctx;
+    if(m->read_fault || address!=1 || bytes!=m->bytes)return -EFAULT;
+    memcpy(out,m->payload,bytes);m->reads++;return 0;
+}
+static int media_write(void *ctx,uint32_t address,const void *data,uint32_t bytes)
+{
+    struct media_exchange *m=ctx;
+    if(m->write_fault || address!=1 || bytes!=m->bytes)return -EFAULT;
+    memcpy(m->payload,data,bytes);m->writes++;return 0;
+}
+static int media_call(void *ctx,struct ciuki_drm_xvmc *r,void *data,unsigned bytes)
+{
+    struct media_exchange *m=ctx;m->payload=data;m->bytes=bytes;
+    struct ciuki_drm_xvmc staged=*r;
+    const struct drm_user_copy user={m,media_read,media_write};
+    struct drm_control_ref ref={.user=&user,.argument=&staged,.argument_bytes=sizeof(staged),
+        .record_bytes=sizeof(struct ciuki_drm_ioctl_ref),
+        .ioctl={.argument_address=2,.argument_bytes=sizeof(staged),.data_address=bytes?1:0,.data_bytes=bytes}};
+    m->args.kind=CIUKI_DRM_CONTROL_REF;m->args.resource=CIUKI_DRM_IOCTL_XVMC;
+    m->args.bytes=sizeof(ref.ioctl);m->args.format=0;
+    if(m->window) {
+        /* Production display_drawable holds its lock and supplies this
+         * snapshot immediately before dispatching the copied request. */
+        struct render3d_window window={.x=16,.y=16,.count=2,.box={{16,16,48,80},{48,16,80,48}}};
+        assert(!drm_window_clip(wgl_service,10,&m->args,&window));
+    }
+    int error=drm_dispatch_lease(wgl_service,10,&m->args,&ref,sizeof(ref.ioctl),wgl_frame);
+    if(!error)*r=staged;
+    return error;
+}
+static void media_file(bool window)
+{
+    struct media_exchange m={.window=window,.args={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,
+        .resource=CIUKI_DRM_IOCTL_XVMC,.token=window?21:11,.generation=wgl_frame->generation,
+        .width=window?128:640,.height=window?128:480,.format=wgl_frame->bpp}};
+    struct ciuki_drm_info info={0};m.args.bytes=sizeof(info);
+    assert(!drm_dispatch_lease(wgl_service,10,&m.args,&info,sizeof(info),wgl_frame));
+    assert(!info.front && !info.back && !info.texture && !info.texture_bytes && !info.heap_bytes && !info.flags);
+    unsigned claims_before=active_claims();
+    xvmc_storage_model=true;xvmc_mpeg_status=0x204;xvmc_hqv_status=0;
+    application_exercise(media_call,&m);
+    /* PutSurface may populate the original DDX's reusable overlay cache;
+     * file-owned decoder children and contexts must nevertheless retire. */
+    assert(active_claims()>=claims_before && m.reads && m.writes);
+    VIAPtr via=VIAPTR(xddx_current->current->scrn);
+    assert(!via->xvmc.nContexts && !via->xvmc.nSurfaces);
+    claims_before=active_claims();
+    struct ciuki_drm_xvmc r={.version=1,.operation=CIUKI_XVMC_MATRIX,.bytes=sizeof(struct ciuki_xvmc_matrix)};
+    struct ciuki_xvmc_matrix matrix={0};m.read_fault=true;
+    unsigned writes=m.writes;
+    assert(media_call(&m,&r,&matrix,sizeof(matrix))==-EFAULT && m.writes==writes);m.read_fault=false;
+    /* A live empty file still retains its session/master and refuses DOS
+     * before changing scanout or releasing any display claim. */
+    unsigned aliases=live_aliases;
+    assert(uc_ddx_stop(bound_engine)==-EBUSY && active_claims()==claims_before && live_aliases==aliases);
+    m.args.kind=CIUKI_DRM_CLOSE;m.args.bytes=0;
+    if(!window) {
+        refuse_allocator_free=true;
+        assert(drm_dispatch_lease(wgl_service,10,&m.args,NULL,0,wgl_frame)<0 && wgl_service->drm);
+        assert(via->native_vt_failed && active_claims()==claims_before && via->swov.HQVMem);
+        xddx_fault_clear(xddx_current);
+        assert(drm_dispatch_lease(wgl_service,10,&m.args,NULL,0,wgl_frame)<0 && active_claims()==claims_before);
+        /* Fixture-only independent stop; the production owner has no hang
+         * recovery path and cannot clear quarantine this way. */
+        refuse_allocator_free=false;assert(!module_quiesce(bound_engine));
+        xddx_fault_clear(xddx_current);via->native_vt_failed=FALSE;via->xv_surface_quarantined=FALSE;
+        xddx_current->engine_timeouts=0;
+    }
+    assert(!drm_dispatch_lease(wgl_service,10,&m.args,NULL,0,wgl_frame));
+    assert(!wgl_service->drm && !wgl_entered && !wgl_service->media_open);
+    xvmc_storage_model=false;
+    puts("Authenticated XvMC media file: copied process/file requests, no Mesa heap/buffers, full/window trusted clip, payload copies and file-owned retirement PASS");
+}
 /* Known plane pixels exercise the real presenter separately from command
  * acceptance. The regulator does not model triangle rasterization. */
 static uint32_t pattern(unsigned x,unsigned y)
@@ -131,18 +212,20 @@ int main(int argc,char **argv)
             claims[i].start>=fb.phys && claims[i].end<=fb.phys+(8u<<20) && end<claims[i].end-fb.phys)
             end=claims[i].end-fb.phys;
         end=(end+4095u)&~4095u;
-        int heap=registry_claim(RES_MMIO,fb.phys+end,fb.phys+(8u<<20),"unichrome-3d",false);
-        assert(heap>=0 && !registry_activate(heap,claims[heap].generation));
         struct uc3d_device d={.engine=&e,.generation=e.generation,.mode_width=640,.mode_height=480,
             .heap={end,(8u<<20)-end},.mesa_chipset=0x3108,
             .qualified=true,.fullsize_qualified=true,.perspective_qualified=true,
             .memory={&e,mem_read,mem_write,mem_enter,mem_leave,mem_valid}};
         assert(!chrome_wgl_baseline(&d));
-        const struct render3d_backend backend={.drm=&unichrome_mesa_drm_driver,.qualified=model_qualified};
+        struct render3d_backend backend=*uc3d_backend();backend.qualified=model_qualified;
         wgl_service=calloc(1,sizeof(*wgl_service));assert(wgl_service);
         wgl_service->backend=&backend;wgl_service->device=&d;wgl_service->admission=true;
         wgl_service->generation=e.generation;wgl_service->heap_first=end;wgl_service->heap_end=8u<<20;
         wgl_service->host=(struct render3d_host){.alloc=host_allocate,.free=host_free};
+        d.consumer=wgl_service;
+        media_file(false);media_file(true);
+        int heap=registry_claim(RES_MMIO,fb.phys+end,fb.phys+(8u<<20),"unichrome-3d",false);
+        assert(heap>=0 && !registry_activate(heap,claims[heap].generation));
         for(unsigned window=0;window<2;window++) {
             chrome_wgl_begin(bpp,e.generation,window);chrome_wgl_draw();
             unsigned held=active_claims(),aliases=live_aliases;

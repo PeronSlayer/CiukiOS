@@ -373,6 +373,9 @@ struct render3d_service {
      * family lays out a client whose screen writes are bounded by the
      * desktop's boxes (drm_driver window_clip). false otherwise. */
     bool window_open;
+    /* Transient OPEN hint, like window_open: a copied media application
+     * needs the display/module lifetime but no Mesa framebuffer heap. */
+    bool media_open;
     uint64_t sequence;
     bool admission, quarantined, busy;
     /* fx-q3exit: the DRM lifetime exclusion and the client's users.
