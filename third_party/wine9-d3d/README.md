@@ -2111,3 +2111,17 @@ Two Wine 9 graphics builds reproduce the four PE hashes in
 `config/wine9-d3d.json`. The updated wined3d.dll SHA-256 is
 `13cd9d446f82496e2b6c073542ebf7a38e76a8c27e1927eafd62d291604da1b3`.
 Runtime qualification remains open.
+
+### fx-gtaperf round 2
+
+The local changes in `ciuki-platform.patch` report the first 32 distinct
+legacy texture-stage failures in `state.c`. Each WARN also sends the numeric
+tuple to the fixed diagnostic parser because the Wine site collector folds
+numbers. The successful legacy equations and fallback decisions are unchanged.
+`texture.c`, `swapchain.c` and `wined3d_private.h` aggregate successful
+shader-resource texture allocations by D3DFORMAT per device. A creation or
+present checks the one-second clock. The byte count uses Wine's resource
+size, including mip levels and alignment. The conversion follows Wine 9's
+`dlls/d3d9/device.c` format mapping, including FourCCs. These counters do
+not measure transfers or residency. The new wined3d.dll SHA-256 is
+`f124675c27c11be5bd50ceb01ed78b5088421c013eed0d108aab0eac9adc46b8`.

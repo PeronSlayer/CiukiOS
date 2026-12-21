@@ -26,6 +26,11 @@ static int fail_command=-1,fail_malloc;
  * context; a file-scope reference keeps it reachable for LeakSanitizer
  * whatever register allocation main gets. */
 static struct cm_context *volatile live_context;
+static void check_split_color(struct mock *m,uint32_t header,const uint32_t *v,unsigned count,unsigned stride) {
+    (void)m; (void)header;
+    assert(count==3 && stride>=5);
+    for(unsigned i=0;i<count;i++) assert(v[i*stride+4]==0xffcb8040u);
+}
 void *__real_malloc(size_t);
 void *__wrap_malloc(size_t bytes) {
     if(fail_malloc) { fail_malloc=0; return NULL; }
@@ -973,14 +978,45 @@ int main(int argc,char **argv) {
     struct cm_cost cost; cm_get_cost(ctx,&cost);
     assert(!cost.error && !cost.fallback_mask && !cost.software_spans && cost.draws);
     assert(m.triangles==1 && m.states && !m.rejected);
+    struct cm_texture_stats textures_before,textures_after;
+    assert(cm_get_texture_stats(ctx,&textures_before));
+    assert(textures_before.textured==1 && !textures_before.untextured);
+    assert(textures_before.heap[0].used && textures_before.heap[0].largest &&
+           textures_before.heap[0].largest<=textures_before.heap[0].size-textures_before.heap[0].used);
     /* fx-agpport: without an AGP heap every texture stays in card memory. */
     assert((m.state[SAVAGE_TEXADDR0_S4]&7u)==2u && SAVAGE_CONTEXT(_mesa_get_current_context())->lastTexHeap==1);
     assert(!cm_swap(ctx)); assert(m.swaps);
     lost_context_state(&m,ctx,0,2,triangle);   /* fx-hlstep */
+    {
+        /* More than MaxArrayLockSize between the index bounds forces
+         * vbo_split_copy even though the draw has only one triangle. */
+        static const GLfloat pos[3200][2]={{-.5f,-.5f},{.5f,-.5f},[3199]={0,.5f}};
+        static const GLushort idx[]={0,1,3199};
+        static GLubyte colors[3200][4];
+        for(unsigned i=0;i<3200;i++) memcpy(colors[i],(GLubyte[]){0x40,0x80,0xcb,0xff},4);
+        unsigned before=m.draws;
+        glVertexPointer(2,GL_FLOAT,0,pos);
+        glColorPointer(GL_BGRA,GL_UNSIGNED_BYTE,0,colors);
+        glEnableClientState(GL_VERTEX_ARRAY);
+        glEnableClientState(GL_COLOR_ARRAY);
+        m.on_draw=check_split_color;
+        glDrawElements(GL_TRIANGLES,3,GL_UNSIGNED_SHORT,idx);
+        glFinish();
+        m.on_draw=NULL;
+        glDisableClientState(GL_COLOR_ARRAY);
+        glDisableClientState(GL_VERTEX_ARRAY);
+        assert(m.draws==before+1 && glGetError()==GL_NO_ERROR);
+        puts("Savage split indexed BGRA 0..3199 PASS");
+    }
     /* A large base is legal state on a temporarily incomplete texture.
      * The driver sees it before Mesa's completeness check. */
     glActiveTextureARB(GL_TEXTURE0_ARB);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_BASE_LEVEL,1000);
+    assert(cm_get_texture_stats(ctx,&textures_after));
+    assert(textures_after.parameters==textures_before.parameters+1 &&
+           textures_after.nonalloc==textures_before.nonalloc+1 &&
+           textures_after.heap[0].used<textures_before.heap[0].used &&
+           !textures_after.lru && !textures_after.mru);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_BASE_LEVEL,0);
     triangle(); glFinish(); assert(glGetError()==GL_NO_ERROR && !m.rejected);
     {

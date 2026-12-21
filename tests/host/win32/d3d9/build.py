@@ -220,7 +220,7 @@ def build_runner(sanitize=False, mga=False, driver=None, color=None):
     link=[]
     if driver=='savage':
         link += ['-Wl,--wrap=wined3d_buffer_load','-Wl,--wrap=wined3d_device_context_set_samplers',
-                 '-Wl,--wrap=_mesa_validate_all_lighting_tables']
+                 '-Wl,--wrap=_mesa_validate_all_lighting_tables','-Wl,--wrap=GetTickCount']
     if driver in module_family.FAMILIES:
         # fx-i740 round 7: a family whose GL is a module DLL (module_family.py):
         # its host module object, its boundary and its production kernel units;

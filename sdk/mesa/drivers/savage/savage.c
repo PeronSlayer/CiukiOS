@@ -28,6 +28,7 @@ struct savage_loader_context {
     unsigned stamp,slot,probe_event;
     int screen_live,context_live,drawable_live;
     struct cm_cost cost;
+    unsigned texture_enabled,textured,untextured;
 };
 static void savage_loader_destroy(struct savage_loader_context *);
 static int savage_loader_make_current(struct savage_loader_context *);
@@ -118,13 +119,29 @@ static int savage_command(void *ctx,unsigned command,void *data,size_t size) {
         const drm_savage_cmdbuf_t *b=data;
         c->cost.submissions++; c->cost.command_bytes+=(uint64_t)b->size*8;
         c->cost.vertex_bytes+=b->vb_size;
+        /* Follow the actual STATE packets, including state inherited by
+         * later draws. The GL binding alone cannot tell us this. */
+        int s4=c->device.chipset>=S3_SAVAGE4;
+        unsigned reg=s4 ? SAVAGE_TEXDESCR_S4 : SAVAGE_TEXCTRL_S3D;
         for (unsigned at=0;at<b->size;) {
             const drm_savage_cmd_header_t *h=b->cmd_addr+at++;
             switch(h->cmd.cmd) {
-            case SAVAGE_CMD_STATE: at+=(h->state.count+1)/2; break;
+            case SAVAGE_CMD_STATE: {
+                unsigned i=reg-h->state.start;
+                if(i<h->state.count && i/2<b->size-at) {
+                    uint32_t word=((const uint32_t *)(b->cmd_addr+at))[i];
+                    c->texture_enabled=word & (s4 ? 0x06000000u : 0x00010000u);
+                }
+                at+=(h->state.count+1)/2;
+                break;
+            }
             case SAVAGE_CMD_CLEAR: at++; break;
-            case SAVAGE_CMD_VB_PRIM: c->cost.draws++; break;
-            case SAVAGE_CMD_VB_IDX: c->cost.draws++; at+=(h->idx.count+3)/4; break;
+            case SAVAGE_CMD_VB_IDX:
+            case SAVAGE_CMD_VB_PRIM:
+                c->cost.draws++;
+                if(c->texture_enabled) c->textured++; else c->untextured++;
+                if(h->cmd.cmd==SAVAGE_CMD_VB_IDX) at+=(h->idx.count+3)/4;
+                break;
             default: break;
             }
         }
@@ -306,6 +323,28 @@ static int make_current(void *p) { return savage_loader_make_current(p); }
 static int swap(void *p) { return savage_loader_swap(p); }
 static int finish(void *p) { return savage_loader_finish(p); }
 static void cost(void *p,struct cm_cost *out) { savage_loader_get_cost(p,out); }
+static void texture_stats(void *p,struct cm_texture_stats *out) {
+    struct savage_loader_context *c=p;
+    savageContextPtr s=c->context.driverPrivate;
+    *out=(struct cm_texture_stats){.textured=c->textured,.untextured=c->untextured};
+    for(unsigned i=0;i<2 && i<(unsigned)s->lastTexHeap;i++) {
+        const driTexHeap *h=s->textureHeaps[i];
+        if(!h) continue;
+        out->lru+=h->evicted_lru;
+        out->mru+=h->evicted_mru;
+        unsigned other=h->swapped-h->evicted_lru-h->evicted_mru;
+        out->nonalloc+=other;
+        /* On Savage, 0018 is the sole direct caller. The other
+         * non-allocation swaps are DRI invalidations (TexturesGone). */
+        out->parameters+=other-h->displaced;
+        out->heap[i].size=out->heap[i].used=h->size;
+        const struct mem_block *head=h->memory_heap;
+        for(const struct mem_block *b=head->next_free;b!=head;b=b->next_free) {
+            out->heap[i].used-=b->size;
+            if(b->size>out->heap[i].largest) out->heap[i].largest=b->size;
+        }
+    }
+}
 static int share(void *a,void *b) {
     struct savage_loader_context *d=a,*s=b;
     struct gl_context *dst=((savageContextPtr)d->context.driverPrivate)->glCtx;
@@ -346,4 +385,5 @@ static void rebound(void *device) {
  * one EXA copy per box, fx-glwindow), the DRI1 savage_dispatch_swap of
  * Linux drivers/gpu/drm/savage/savage_state.c; no other family's kernel
  * driver has a present_window. */
-const struct cm_driver cm_savage_driver={1,create,destroy,make_current,swap,finish,cost,cm_savage_wire_control,share,262144,rebound,1,1};
+const struct cm_driver cm_savage_driver={1,create,destroy,make_current,swap,finish,cost,cm_savage_wire_control,share,262144,rebound,1,1,
+    .texture_stats=texture_stats};

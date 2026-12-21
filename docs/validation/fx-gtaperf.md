@@ -1,5 +1,28 @@
 # Fixed-function Direct3D on the T23
 
+## Round 2 checks
+
+[EXT_vertex_array_bgra, revision 5](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_vertex_array_bgra.txt)
+defines component order as part of the array description. Mesa 7.11.2
+vbo_split_copy.c copies raw bytes but sets RGBA at line 515. Preserve the
+source format and inspect the submitted vertex on both sides of the
+3,000-vertex software TNL limit.
+
+[D3DTEXTUREOP](https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dtextureop)
+and [ARB_texture_env_combine](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_texture_env_combine.txt)
+allow separate RGB modulation and texture alpha selection. Wine 9.0
+state.c uses separate combine targets. Savage 7.11.2 savagetex.h defines
+the apparent combine parser as an empty macro. In savage_bci.h the alpha
+half of TBC_Modul matches TBC_NoTexMap and TBC_Decal, whereas TBC_Copy
+uses a different value. Keep the caps and equations unchanged. Record
+rejections, actual packet enables, allocation victims, other swap-outs,
+heap free space and created bytes separately.
+
+The [x86 calling convention](https://learn.microsoft.com/en-us/cpp/cpp/argument-passing-and-naming-conventions)
+and the recorded Wine 10 msvcrt PE disassembly distinguish entry ESP
+from ESP after the prologue. Recover the entry word only on a resident
+private user page. Keep module lookup, ranking and output outside IRQ0.
+
 ## Evidence and implementation criteria
 
 [IBM's T23 specification](https://psref.lenovo.com/syspool/Sys/PDF/withdrawnbook/tawbook.pdf#page=40)

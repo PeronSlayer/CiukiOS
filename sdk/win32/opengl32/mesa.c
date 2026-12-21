@@ -48,6 +48,7 @@ struct mesa_state {
     struct shared_device *shared;
     struct cm_context *context;
     struct cm_cost previous,window_cost;
+    struct cm_texture_stats texture_previous;
     unsigned frames,window_frames,fallback;
     uint64_t window_ms;
     unsigned window_swapping; /* fx-glwindow: the desktop was told of the first windowed swap */
@@ -1173,6 +1174,29 @@ int gl_mesa_present(struct gl_context *c,int front) {
         number(line,&at," upload_bytes=",now.upload_bytes-m->window_cost.upload_bytes);
         number(line,&at," fallback=",m->fallback);
         text(line,&at,"\n"); line[at]=0; gl_debug_write(line,at);
+        struct cm_texture_stats t,*old=&m->texture_previous;
+        if(gl_module_get_texture_stats(m->context,&t)) {
+            at=0;
+            text(line,&at,"[3d] textures");
+            number(line,&at," ms=",clock-m->window_ms);
+            number(line,&at," textured=",t.textured-old->textured);
+            number(line,&at," untextured=",t.untextured-old->untextured);
+            number(line,&at," lru=",t.lru-old->lru);
+            number(line,&at," mru=",t.mru-old->mru);
+            number(line,&at," nonalloc=",t.nonalloc-old->nonalloc);
+            number(line,&at," parameters=",t.parameters-old->parameters);
+            text(line,&at,"\n"); line[at]=0; gl_debug_write(line,at);
+            for(unsigned i=0;i<2;i++) if(t.heap[i].size) {
+                at=0;
+                text(line,&at,"[3d] texture-heap");
+                number(line,&at," heap=",i);
+                number(line,&at," size=",t.heap[i].size);
+                number(line,&at," used=",t.heap[i].used);
+                number(line,&at," largest=",t.heap[i].largest);
+                text(line,&at,"\n"); line[at]=0; gl_debug_write(line,at);
+            }
+            *old=t;
+        }
         m->window_ms=clock;m->window_frames=m->frames;m->window_cost=now;m->fallback=0;
     }
     /* fx-q3mesa2: the owner's hardware runs need the software-fallback and

@@ -1,0 +1,23 @@
+CiukiOS fx-gtaperf, Mesa 7.11.2. See third_party/mesa-7.11.2/CORE-PATCHES.md.
+
+--- a/src/mesa/vbo/vbo_split_copy.c
++++ b/src/mesa/vbo/vbo_split_copy.c
+@@ -449,2 +449,3 @@
+-	 copy->varying[j].src_ptr = ADD_POINTERS(vbo->Pointer,
+-						 copy->array[i]->Ptr);
++	 copy->varying[j].src_ptr = _mesa_is_bufferobj(vbo)
++            ? ADD_POINTERS(vbo->Pointer, copy->array[i]->Ptr)
++            : copy->array[i]->Ptr;
+@@ -465,2 +466,3 @@
+-   srcptr = (const GLubyte *) ADD_POINTERS(copy->ib->obj->Pointer,
+-                                           copy->ib->ptr);
++   srcptr = _mesa_is_bufferobj(copy->ib->obj)
++      ? ADD_POINTERS(copy->ib->obj->Pointer, copy->ib->ptr)
++      : copy->ib->ptr;
+@@ -513,5 +515,5 @@
+       dst->Size = src->Size;
+       dst->Type = src->Type;
+-      dst->Format = GL_RGBA;
++      dst->Format = src->Format;
+       dst->Stride = copy->vertex_size;
+       dst->StrideB = copy->vertex_size;

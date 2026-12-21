@@ -101,4 +101,11 @@ void cm_error(unsigned);
 /* Submission/driver accounting, no inferred hardware-pixel claims. */
 struct cm_cost { uint64_t submissions,command_bytes,vertex_bytes,draws,upload_bytes,software_spans; uint32_t fallback_mask; int error; };
 void cm_get_cost(struct cm_context *,struct cm_cost *);
+/* Classic module only. Sample the free list on the one-second boundary,
+ * never in cm_get_cost (also called from the dispatch path). */
+struct cm_texture_stats {
+    uint32_t textured,untextured,lru,mru,nonalloc,parameters;
+    struct { uint32_t size,used,largest; } heap[2];
+};
+int cm_get_texture_stats(struct cm_context *,struct cm_texture_stats *);
 #endif

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""fx-d3dbeta round 2 and fx-gtaperf, Mesa 7.11.2 core patches 0005-0019
+"""fx-d3dbeta round 2 and fx-gtaperf, Mesa 7.11.2 core patches 0005-0020
 (third_party/mesa-7.11.2/CORE-PATCHES.md, sdk/mesa/build.py CORE_PATCHES).
 
 1. Each vendored file is the release file (its UPSTREAM.json pin), its listed
@@ -22,6 +22,7 @@ The behaviour itself runs in every Direct3D family boundary
 unit glActiveTexture accepts) and under UBSan on Intel gen2 and the E7221
 (tests/host/win32/d3d9 build_runner(sanitize='undefined'))."""
 from pathlib import Path
+import ast
 import hashlib
 import json
 import re
@@ -89,7 +90,14 @@ BOUNDED = {
 
 def main():
     sys.dont_write_bytecode = True
-    mesa = runpy.run_path(str(ROOT / 'sdk/mesa/build.py'))
+    recipe = ROOT / 'sdk/mesa/build.py'
+    # A duplicate key would silently discard the preceding patch series.
+    literal, = (node.value for node in ast.parse(recipe.read_text()).body
+                if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'CORE_PATCHES'
+                                                        for t in node.targets))
+    keys = [ast.literal_eval(k) for k in literal.keys]
+    assert len(set(keys)) == len(keys), 'duplicate CORE_PATCHES key'
+    mesa = runpy.run_path(str(recipe))
     pins = json.loads((VENDOR / 'UPSTREAM.json').read_text())['files']
     # 0018 applies to the port at a2bba879b. Keep the upstream manifest
     # intact and pin the input including cm_texture_update and fx-gtamenu2.
@@ -97,7 +105,12 @@ def main():
                  '1434c0cbeb4d31d66deb61629602606de57e6c0b45d9c4bb91d3e415ea5051d0'}
     listing = (VENDOR / 'CORE-PATCHES.md').read_text()
     sources = mesa['sources']()
-    extra = ('tnl/t_vb_light.c', 'tnl/t_draw.c', 'tnl/t_context.c', 'main/api_arrayelt.c',
+    header = 'src/mesa/drivers/dri/common/texmem.h'
+    assert hashlib.sha256((VENDOR / header).read_bytes()).hexdigest() == pins[header]
+    assert all(n in listing for n in mesa['CORE_PATCHES'][header])
+    assert next(Path(d) / 'texmem.h' for d in mesa['includes']()
+                if (Path(d) / 'texmem.h').exists()) == mesa['core_patched'](header)
+    extra = ('tnl/t_vb_light.c', 'tnl/t_draw.c', 'tnl/t_context.c', 'main/api_arrayelt.c', 'vbo/vbo_split_copy.c',
              'main/varray.c', 'main/texstore.c', 'drivers/dri/savage/savagetex.c', 'drivers/dri/common/texmem.c')
     for rel in [*EXPECTED, *('src/mesa/' + unit for unit in extra)]:
         vendored = VENDOR / rel

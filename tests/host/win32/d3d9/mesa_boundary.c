@@ -171,6 +171,12 @@ static int transfer(void *p,uint32_t region,uint32_t at,void *data,uint32_t byte
 }
 static int present(void *p,const struct fb_device *fb) { (void)p;assert(fb->generation==model.generation);model.presents++;return 0; }
 #include "rwframe.h"
+extern DWORD W32API __real_GetTickCount(void);
+DWORD W32API __wrap_GetTickCount(void) { return d3d_rwframe ? rw.ms : __real_GetTickCount(); }
+uint64_t gl_test_now_ms(void) { return d3d_rwframe ? (uint64_t)rw.ms+1 : 0; }
+void test_gl_diagnostic(const char *line) {
+    if(d3d_rwframe && !strncmp(line,"[3d] texture",12)) fputs(line,stdout);
+}
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
     if(d3d_rwframe) {
         rw.exchanges++;
@@ -263,6 +269,17 @@ void rw_measure(struct rw_metrics *out) {
     w32_glFinish();
     assert(!w32_glGetError() && !current.agp_texture_bytes && current.texture_bytes==13037568);
     model.gpu.on_draw=rw_draw;
+    struct cm_texture_stats stats;
+    assert(cm_get_texture_stats(gl_mesa_context(gl_current()),&stats));
+    rw.enabled=stats.textured;
+    rw.disabled=stats.untextured;
+    rw.lru=stats.lru;
+    rw.mru=stats.mru;
+    rw.nonalloc=stats.nonalloc;
+    rw.parameters=stats.parameters;
+    rw.used=stats.heap[0].used;
+    rw.largest=stats.heap[0].largest;
+    assert(stats.heap[0].size && rw.used+rw.largest<=stats.heap[0].size);
     rw.triangles=model.gpu.triangles;
     rw.uploaded=model.uploaded;
     rw.display_queries=d3d_native_display_queries();

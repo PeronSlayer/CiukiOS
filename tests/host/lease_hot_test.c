@@ -65,6 +65,17 @@ void klog_periodic(const char *format, ...)
  * hot list ends its body twice: before the names and after them, so the
  * names count in neither the call nor its tail (fx-hlfpsmerge). */
 static unsigned call_ends;
+static uint32_t crt,stack_word,return_pc,reads;
+uint32_t w32_profile_crt(uint32_t pid) {
+    assert(!in_irq && in_call && pid==62);
+    return crt;
+}
+bool ua_profile_word(struct uaddr *u,uint32_t va,uint32_t *word) {
+    assert(in_irq && !u && va==stack_word);
+    reads++;
+    *word=return_pc;
+    return return_pc!=0;
+}
 uint64_t cpu_call_end(void) { assert(in_call && !in_irq); call_ends++; return 0; }
 static struct process game = {.pid = 62}, other = {.pid = 63};
 static struct task a = {.id = 1, .process = &game}, b = {.id = 2, .process = &game}, c = {.id = 3, .process = &other};
@@ -149,6 +160,51 @@ int main(void)
     g_ticks += 20000;
     lease_perf_poll();
     assert(hot == 21);
+    /* A second lease. The pinned CRT is relocated, and memcpy tail jumps
+     * to memmove. Each interruption has the same entry ESP. */
+    crt=0x74000000;
+    stack_word=0x10800;
+    lease_perf_begin(62,9,2,1);
+    call(62);
+    in_irq=1;
+    return_pc=0x00412345;
+    lease_crt_sample(&a,crt+0x4c18b,stack_word,0); /* padding */
+    lease_crt_sample(&c,crt+0x4c180,stack_word,0); /* other PID */
+    lease_crt_sample(&a,crt+0x4d280,0xfffffffc,36);
+    lease_crt_sample(&a,crt+0x4d280,stack_word-44,0);
+    assert(!reads);
+    for(unsigned i=0;i<20;i++) lease_crt_sample(&a,crt+0x4d280,stack_word-44,stack_word-4);
+    lease_crt_sample(&a,crt+0x4d040,stack_word-12,stack_word-4);
+    lease_crt_sample(&a,crt+0x4cf90,stack_word-48,stack_word-4);
+    lease_crt_sample(&a,crt+0x4c186,stack_word,0);
+    lease_crt_sample(&a,crt+0x4c183,stack_word-4,0);
+    for(unsigned i=0;i<10;i++) {
+        return_pc=0x76012101+i;
+        for(unsigned j=0;j<=i;j++) lease_crt_sample(&b,crt+0x4ced0,stack_word,0);
+    }
+    return_pc=0;
+    lease_crt_sample(&b,crt+0x4d050,stack_word,0);
+    return_pc=0xc0010000;
+    lease_crt_sample(&b,crt+0x4d050,stack_word,0);
+    in_irq=0;
+    assert(reads==81);
+    second(0);
+    assert(hot==30 && strstr(lines[21],"crt=74000000 window_ms=1000 hits=79 missed=4"));
+    assert(strstr(lines[22],"rank=1 caller=00412345 samples=24 memmove=20 memcpy=2 memcmp=2 module=hl.exe rva=00012345"));
+    assert(strstr(lines[23],"rank=2 caller=7601210a samples=10"));
+    assert(strstr(lines[29],"rank=8 caller=76012104 samples=4"));
+    second(0);
+    assert(hot==31 && strstr(lines[30],"hits=0 missed=0"));
+    in_irq=1;
+    for(unsigned i=0;i<LEASE_CRT_SLOTS+3;i++) {
+        return_pc=0x76012101+i;
+        lease_crt_sample(&a,crt+0x4d050,stack_word,0);
+    }
+    in_irq=0;
+    second(0);
+    assert(hot==40 && strstr(lines[31],"hits=128 missed=3"));
+    lease_perf_end(2);
+    puts("PASS per-second CRT top eight, exact caller PCs, frame offsets and refused reads");
     puts("PASS fx-hlfps 10-second hot list: busiest thread, names in the process's own call, 2 s fallback, bounded, lease end");
     return 0;
 }

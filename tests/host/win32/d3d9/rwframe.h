@@ -7,6 +7,8 @@ struct rw_metrics {
     unsigned packets, textured, begin, elements, exchanges, queued, uploaded, triangles;
     unsigned desc, control, blend, diffuse, display_queries;
     unsigned pressure_start, draws_per_texture;
+    unsigned ms, lru, mru, nonalloc, parameters, used, largest;
+    unsigned enabled, disabled;
 };
 extern struct rw_metrics rw;
 extern int d3d_rwframe;

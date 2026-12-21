@@ -210,6 +210,7 @@ void *gl_module_get_proc(const char *);
 int gl_module_share(struct cm_context *, struct cm_context *);
 void gl_module_error(unsigned);
 void gl_module_get_cost(struct cm_context *, struct cm_cost *);
+int gl_module_get_texture_stats(struct cm_context *, struct cm_texture_stats *);
 struct cm_device *gl_module_device_open(cm_exchange, void *, const struct ciuki_w32_render3d_args *);
 struct cm_device *gl_module_device_probe(cm_exchange, void *, const struct ciuki_w32_render3d_args *);
 void gl_module_device_close(struct cm_device *);

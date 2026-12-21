@@ -63,11 +63,13 @@ CORE_PATCHES = {'src/mesa/program/prog_cache.c': ('0001-mesa-dont-memcmp-off-the
                 'src/mesa/main/api_arrayelt.c': ('0012-mesa-bgra-array-element.patch',),
                 'src/mesa/drivers/dri/savage/savagetex.c': ('0018-savage-active-mips.patch',),
                 'src/mesa/drivers/dri/common/texmem.c': ('0019-dri-texture-eviction.patch',),
+                'src/mesa/drivers/dri/common/texmem.h': ('0019-dri-texture-eviction-header.patch',),
                 'src/mesa/main/texstore.c': ('0015-mesa-compressed-mip-rows.patch',),
                 'src/mesa/main/varray.c': ('0014-mesa-bgra-attribute.patch',),
                 'src/mesa/tnl/t_vb_light.c': ('0011-tnl-validate-changing-shininess.patch',),
                 'src/mesa/tnl/t_draw.c': ('0016-tnl-draw-scratch.patch',),
                 'src/mesa/tnl/t_context.c': ('0017-tnl-destroy-scratch.patch',),
+                'src/mesa/vbo/vbo_split_copy.c': ('0020-vbo-split-copy-keep-bgra.patch',),
                 'src/glsl/opt_copy_propagation.cpp': ('0008-glsl-copy-propagation-killed-all-initialized.patch',),
                 'src/glsl/opt_copy_propagation_elements.cpp':
                     ('0009-glsl-copy-propagation-elements-killed-all-initialized.patch',),
@@ -286,7 +288,8 @@ def core_headers():
 def includes():
     return [str(p) for p in (HERE, HERE / 'compat', ROOT / 'third_party/libdrm-headers',
             ROOT / 'third_party/linux-savage-drm', ROOT / 'third_party/linux-dri1-drm/mga', MESA / 'src/mesa/drivers/dri/mga', MESA / 'src/mesa/drivers/dri/mga/server', MESA / 'include', MESA / 'src/mapi',
-            *core_headers(), MESA / 'src/mesa', MESA / 'src/glsl', MESA / 'src/mesa/drivers/dri/common',
+            *core_headers(), MESA / 'src/mesa', MESA / 'src/glsl',
+            core_patched('src/mesa/drivers/dri/common/texmem.h').parent, MESA / 'src/mesa/drivers/dri/common',
             MESA / 'src/mesa/drivers/dri/sis', MESA / 'src/mesa/drivers/dri/sis/server',
             MESA / 'src/mesa/drivers/dri/savage', MESA / 'src/mesa/drivers/dri/savage/server',
             MESA / 'src/mesa/drivers/dri/i810', MESA / 'src/mesa/drivers/dri/i810/server',

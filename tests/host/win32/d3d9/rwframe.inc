@@ -62,6 +62,8 @@ static void frame_textures(IDirect3DDevice8 *device) {
             quad(device,80,40,360,144,0xffcb8040);
             rw_measure(&after);
             assert(after.packets==before.packets+1 && after.textured==before.textured+passes[pass].enabled);
+            assert(after.enabled==before.enabled+passes[pass].enabled);
+            assert(after.disabled==before.disabled+!passes[pass].enabled);
             if(!passes[pass].enabled) continue;
             assert((after.desc&0xfff)==(formats[i].savage<<8|0x56)); /* log2 64x32 */
             assert((after.control&0xf004)==0x6004 && after.blend==0x00110011); /* mip 6, ModulateAlpha */
@@ -75,6 +77,8 @@ static void frame_textures(IDirect3DDevice8 *device) {
             /* SetLOD mutates the bound managed texture in place. Both
              * that and an explicit sampler change must bypass reuse. */
             assert(rw_base_level && !rw_base_level());
+            struct rw_metrics a,b;
+            rw_measure(&a);
             assert(!IDirect3DTexture8_SetLOD(tex,2));
             check_lod(device,2);
             assert(IDirect3DTexture8_SetLOD(tex,0)==2);
@@ -83,6 +87,14 @@ static void frame_textures(IDirect3DDevice8 *device) {
             check_lod(device,1);
             CHECK(IDirect3DDevice8_SetTextureStageState(device,0,D3DTSS_MAXMIPLEVEL,0));
             check_lod(device,0);
+            CHECK(IDirect3DDevice8_SetTextureStageState(device,0,D3DTSS_MIPFILTER,D3DTEXF_NONE));
+            quad(device,80,40,360,144,0xffcb8040);
+            rw_measure(&b);
+            assert(b.parameters>=a.parameters+5 && b.parameters-a.parameters==b.nonalloc-a.nonalloc);
+            CHECK(IDirect3DDevice8_SetTextureStageState(device,0,D3DTSS_MIPFILTER,D3DTEXF_LINEAR));
+            check_lod(device,0);
+            rw_measure(&a);
+            assert(a.parameters==b.parameters+1 && a.uploaded>b.uploaded);
         }
         CHECK(IDirect3DDevice8_SetTexture(device,0,NULL));
         IDirect3DTexture8_Release(tex);
@@ -121,6 +133,26 @@ static void indexed_frame(IDirect3DDevice8 *device,unsigned variant) {
                 raster(device,i,128,128,8,i%2?D3DFMT_DXT1:D3DFMT_A8R8G8B8);
     CHECK(IDirect3DDevice8_SetVertexShader(device,fvf));
     CHECK(IDirect3DDevice8_SetStreamSource(device,0,vb,sizeof(struct vertex)));
+    if(variant==1) {
+        struct rw_metrics before,after;
+        IDirect3DIndexBuffer8 *wide;
+        CHECK(IDirect3DDevice8_CreateIndexBuffer(device,3*sizeof(WORD),D3DUSAGE_WRITEONLY,D3DFMT_INDEX16,D3DPOOL_DEFAULT,&wide));
+        CHECK(IDirect3DIndexBuffer8_Lock(wide,0,0,&data,0));
+        memcpy(data,(WORD[]){0,1,3071},3*sizeof(WORD));
+        CHECK(IDirect3DIndexBuffer8_Unlock(wide));
+        CHECK(IDirect3DDevice8_SetIndices(device,wide,0));
+        CHECK(IDirect3DDevice8_SetTexture(device,0,(IDirect3DBaseTexture8 *)tex[0]));
+        rw_measure(&before);
+        CHECK(IDirect3DDevice8_BeginScene(device));
+        CHECK(IDirect3DDevice8_DrawIndexedPrimitive(device,D3DPT_TRIANGLELIST,0,3072,0,1));
+        CHECK(IDirect3DDevice8_EndScene(device));
+        rw_measure(&after);
+        assert(after.elements==before.elements+1 && after.packets==before.packets+1);
+        assert(after.diffuse==0xffcb8040);
+        CHECK(IDirect3DDevice8_SetIndices(device,NULL,0));
+        assert(!IDirect3DIndexBuffer8_Release(wide));
+        puts("PASS D3D8 split indexed BGRA 0..3071");
+    }
     D3DMATERIAL8 mat={.Diffuse={1,1,1,1},.Ambient={1,1,1,1}};
     for(unsigned frame=0;frame<4;frame++) {
         struct rw_metrics before,after;
@@ -138,6 +170,7 @@ static void indexed_frame(IDirect3DDevice8 *device,unsigned variant) {
             CHECK(IDirect3DDevice8_DrawIndexedPrimitive(device,D3DPT_TRIANGLELIST,0,VERTICES,0,INDICES/3));
         }
         CHECK(IDirect3DDevice8_EndScene(device));
+        rw.ms+=1000; /* Drive both real reporting paths without wall-clock sleeps. */
         CHECK(IDirect3DDevice8_Present(device,NULL,NULL,NULL,NULL));
         clock_t elapsed=clock()-start;
         rw_measure(&after);
@@ -152,7 +185,10 @@ static void indexed_frame(IDirect3DDevice8 *device,unsigned variant) {
         assert(after.begin==before.begin && after.elements-before.elements==DRAWS);
         assert(after.textured-before.textured==DRAWS && after.triangles-before.triangles==DRAWS*INDICES/3);
         assert(after.diffuse==0xffcb8040);
+        assert(after.enabled-before.enabled==DRAWS && after.disabled==before.disabled);
         if(pressure) {
+            assert(after.used && after.largest && after.lru+after.mru>before.lru+before.mru);
+            if(frame==3) assert(after.mru>before.mru);
             unsigned bytes=after.uploaded-before.uploaded;
             if(!frame) {
                 cold=bytes;

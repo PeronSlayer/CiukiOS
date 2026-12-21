@@ -62,6 +62,11 @@ void *cm_get_proc(const char *name) {
     return (void *)_glapi_get_proc_address(mangled);
 }
 void cm_get_cost(struct cm_context *c,struct cm_cost *out) { if(c) c->driver->cost(c->private,out); }
+int cm_get_texture_stats(struct cm_context *c,struct cm_texture_stats *out) {
+    if(!c || !c->driver->texture_stats) return 0;
+    c->driver->texture_stats(c->private,out);
+    return 1;
+}
 
 int cm_share(struct cm_context *d,struct cm_context *s) { return d && s && d->driver==s->driver && d->driver->share(d->private,s->private); }
 void cm_error(unsigned error) { struct gl_context *c=_mesa_get_current_context(); if(c) _mesa_error(c,error,"CiukiOS device control"); }

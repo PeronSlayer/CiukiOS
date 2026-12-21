@@ -77,6 +77,11 @@ static char query_records[32768];
 static unsigned query_count[2]; /* fx-gtad3d round 3: records sent by d3d8.dll and d3d9.dll */
 static int query_diag(const char *event, const char *module, const char *detail)
 {
+    if (!strcmp(event,"d3d-texenv") || !strcmp(event,"d3d-created")) {
+        assert(!strcmp(module,"wined3d.dll"));
+        printf("%s %s\n",event,detail);
+        return 1;
+    }
     if (strcmp(event, "d3d-query")) return 0;
     query_count[!strcmp(module,"d3d9.dll")]++;
     size_t n=strlen(query_records);
