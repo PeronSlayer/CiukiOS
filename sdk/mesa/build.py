@@ -59,12 +59,19 @@ CORE_PATCHES = {'src/mesa/program/prog_cache.c': ('0001-mesa-dont-memcmp-off-the
                 'src/mesa/tnl_dd/t_dd_vbtmp.h': ('0004-tnl_dd-fake-projective-texture-clip-interpolation.patch',),
                 'src/mesa/main/texstate.c': ('0005-mesa-texture-matrix-stack-texstate.patch',),
                 'src/mesa/main/matrix.c': ('0006-mesa-texture-matrix-stack-matrix.patch',),
-                'src/mesa/main/get.c': ('0007-mesa-texture-matrix-stack-get.patch',),
+                'src/mesa/main/get.c': ('0007-mesa-texture-matrix-stack-get.patch', '0013-mesa-bgra-array-size.patch'),
+                'src/mesa/main/api_arrayelt.c': ('0012-mesa-bgra-array-element.patch',),
+                'src/mesa/drivers/dri/savage/savagetex.c': ('0018-savage-active-mips.patch','0021-savage-dirty-texture-upload.patch'),
+                'src/mesa/drivers/dri/common/texmem.c': ('0019-dri-texture-eviction.patch',),
+                'src/mesa/main/texstore.c': ('0015-mesa-compressed-mip-rows.patch',),
+                'src/mesa/main/varray.c': ('0014-mesa-bgra-attribute.patch',),
+                'src/mesa/tnl/t_vb_light.c': ('0011-tnl-validate-changing-shininess.patch',),
+                'src/mesa/tnl/t_draw.c': ('0016-tnl-draw-scratch.patch',),
+                'src/mesa/tnl/t_context.c': ('0017-tnl-destroy-scratch.patch',),
                 'src/glsl/opt_copy_propagation.cpp': ('0008-glsl-copy-propagation-killed-all-initialized.patch',),
                 'src/glsl/opt_copy_propagation_elements.cpp':
                     ('0009-glsl-copy-propagation-elements-killed-all-initialized.patch',),
-                'src/glsl/opt_constant_propagation.cpp': ('0010-glsl-constant-propagation-killed-all-initialized.patch',),
-                'src/mesa/drivers/dri/savage/savagetex.c': ('0011-savage-dirty-texture-upload.patch',)}
+                'src/glsl/opt_constant_propagation.cpp': ('0010-glsl-constant-propagation-killed-all-initialized.patch',)}
 # A worktree may share a read-only build/external cache. Host checks can
 # generate new content-addressed views in their own writable cache instead.
 # Keep the logical worktree path: _build names objects relative to ROOT,
@@ -120,7 +127,8 @@ def sources():
     result += [HERE / "drivers/i810/i810.c", HERE / "drivers/i810/i810_wire.c"]
     result += [MESA / 'src/mesa/drivers/dri/unichrome' / p for p in variables(MESA / 'src/mesa/drivers/dri/unichrome/Makefile')('DRIVER_SOURCES')]
     result += [HERE / 'drivers/unichrome/unichrome.c', HERE / 'drivers/unichrome/unichrome_wire.c']
-    result += [MESA / 'src/mesa/drivers/dri/common' / p for p in ('utils.c','vblank.c','dri_util.c','texmem.c','drirenderbuffer.c')]
+    result += [MESA / 'src/mesa/drivers/dri/common' / p for p in ('utils.c','vblank.c','dri_util.c','drirenderbuffer.c')]
+    result.append(core_patched('src/mesa/drivers/dri/common/texmem.c'))
     return result + [s for f in FAMILIES for s in f['sources'](ROOT, variables)] + [HERE / "options.c", HERE / "dxtn.c", HERE / "cxx_runtime.cpp", HERE / "loader.c", HERE / "drivers/savage/savage.c", HERE / "drivers.c", HERE / "dri_platform.c", HERE / "device.c", HERE / "drivers/savage/savage_wire.c", HERE / "compositor.c"]
 
 

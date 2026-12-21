@@ -551,6 +551,30 @@ int d3d_backport_mode;
 /* fx-gtatexconv: GTA III's first-run texture conversion on D3D8 (rwconv.c). */
 extern void rwconv8(void);
 int d3d_rwconv_mode,d3d_rwconv_draw,d3d_rwstream;
+#include "rwframe.h"
+int d3d_rwframe;
+struct rw_metrics rw;
+
+/* Count the upstream work even if a redundant load or sampler call
+ * returns early. Only linked into the Savage runner. */
+extern void __real_wined3d_buffer_load(struct wined3d_buffer *,struct wined3d_context *,const struct wined3d_state *);
+void __wrap_wined3d_buffer_load(struct wined3d_buffer *b,struct wined3d_context *c,const struct wined3d_state *s) {
+    if(d3d_rwframe) rw.loads++;
+    __real_wined3d_buffer_load(b,c,s);
+}
+extern void __real_wined3d_device_context_set_samplers(struct wined3d_device_context *,enum wined3d_shader_type,
+        unsigned,unsigned,struct wined3d_sampler *const *);
+void __wrap_wined3d_device_context_set_samplers(struct wined3d_device_context *c,enum wined3d_shader_type type,
+        unsigned start,unsigned count,struct wined3d_sampler *const *samplers) {
+    if(d3d_rwframe) rw.samplers++;
+    __real_wined3d_device_context_set_samplers(c,type,start,count,samplers);
+}
+struct gl_context;
+extern void __real__mesa_validate_all_lighting_tables(struct gl_context *);
+void __wrap__mesa_validate_all_lighting_tables(struct gl_context *c) {
+    if(d3d_rwframe) rw.tables++;
+    __real__mesa_validate_all_lighting_tables(c);
+}
 /* One calloc of d3d_calloc_fail_size bytes fails (the link wraps calloc). */
 extern void *__real_calloc(size_t,size_t);
 size_t d3d_calloc_fail_size;
@@ -568,6 +592,7 @@ extern void *__real_malloc(size_t);
 size_t d3d_malloc_fail_size;
 unsigned d3d_malloc_failures;
 void *__wrap_malloc(size_t size) {
+    if(d3d_rwframe) rw.allocations++;
     if(d3d_malloc_fail_size && size==d3d_malloc_fail_size) { d3d_malloc_fail_size=0;d3d_malloc_failures++;return NULL; }
     return __real_malloc(size);
 }
@@ -600,6 +625,7 @@ int main(int argc,char **argv) {
         else if(!strcmp(argv[i],"--rwconv-draw"))d3d_rwconv_mode=d3d_rwconv_draw=1;
         else if(!strcmp(argv[i],"--rwstream"))d3d_rwconv_mode=d3d_rwstream=1;
         else if(!strcmp(argv[i],"--rwstream-local")) { d3d_rwconv_mode=1;d3d_rwstream=2; }
+        else if(!strcmp(argv[i],"--rwframe")) { d3d_rwconv_mode=d3d_rwframe=1;d3d_rwstream=2; }
         else if(!strncmp(argv[i],"--texture=",10))d3d_texture_format=strtoul(argv[i]+10,NULL,0);
         else if(!strncmp(argv[i],"--depth=",8))d3d_depth_format=strtoul(argv[i]+8,NULL,0);
         else if(!strncmp(argv[i],"--mode=",7)) {

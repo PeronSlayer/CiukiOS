@@ -81,5 +81,7 @@ struct cm_driver {
 };
 extern const struct cm_driver *const cm_drivers[];
 int cm_option_set(void *,const char *,int);
+/* Private eviction hint. Zero denotes a display without a device counter. */
+unsigned cm_device_texture_frame(const struct cm_display *);
 void *cm_device_staging(void *,size_t); /* the wire_control opaque; retained, not freed by the caller */
 #endif

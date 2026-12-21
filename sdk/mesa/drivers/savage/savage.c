@@ -8,6 +8,7 @@
 #include "savage_dri.h"
 #include "glapi/glapi.h"
 #include "main/context.h"
+#include "main/extensions.h"
 #include "main/hash.h"
 #include <errno.h>
 #include <stdlib.h>
@@ -36,6 +37,10 @@ static struct savage_loader_context *slots[16];
 static struct savage_loader_context *by_fd(int fd) {
     for(unsigned i=0;i<16;i++) if(slots[i] && slots[i]->screen.fd==fd) return slots[i];
     return NULL;
+}
+unsigned cm_savage_texture_frame(int fd) {
+    struct savage_loader_context *c=by_fd(fd);
+    return c ? cm_device_texture_frame(&c->display) : 0;
 }
 /* fx-q3cpu2 round 2: the leading bytes of a command buffer's vertex range
  * that none of its draws names: everything below its lowest vertex.
@@ -211,6 +216,9 @@ static struct savage_loader_context *savage_loader_create(const struct cm_displa
     c->context.driScreenPriv=&c->screen; c->context.hHWContext=slot+1;
     if (!driDriverAPI.CreateContext(API_OPENGL,&visual,&c->context,share?share->context.driverPrivate:NULL)) goto fail;
     c->context_live=1;
+    /* The software TNL path decodes normalised BGRA bytes in t_draw.c.
+     * Let Wine submit D3DCOLOR without converting the whole stream. */
+    _mesa_enable_extension(((savageContextPtr)c->context.driverPrivate)->glCtx,"GL_EXT_vertex_array_bgra");
     c->stamp=1; c->clip=(drm_clip_rect_t){0,0,d->width,d->height};
     c->drawable=(__DRIdrawable){.driScreenPriv=&c->screen,.driContextPriv=&c->context,
         .w=d->width,.h=d->height,.pStamp=&c->stamp,.lastStamp=1,

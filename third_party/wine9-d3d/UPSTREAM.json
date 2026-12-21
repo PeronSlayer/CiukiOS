@@ -116,6 +116,7 @@
     "libs/vkd3d/AUTHORS": "fc1928a69e08dadcc810fed1f771040c6398b7b7ec8dd50024d7d2e34b161c85",
     "libs/vkd3d/COPYING": "c9fee3367e5042e32ee4a7d8dd178ed792a4890d43360fd289677d9f7725b8a3"
   },
+  "local_changes": "ciuki-platform.patch, documented in README.md including fx-gtaperf (legacy texenv, stream loads, sampler reuse and WGL format lookup)",
   "source_url": "https://dl.winehq.org/wine/source/9.0/wine-9.0.tar.xz",
   "version": "wine-9.0"
 }

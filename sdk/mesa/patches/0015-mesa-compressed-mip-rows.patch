@@ -1,0 +1,24 @@
+CiukiOS fx-gtaperf, Mesa 7.11.2. See third_party/mesa-7.11.2/CORE-PATCHES.md.
+
+--- a/src/mesa/main/texstore.c
++++ b/src/mesa/main/texstore.c
+@@ -4932,4 +4932,11 @@
+    ASSERT((yoffset % bh) == 0);
+
++   /* Validate the destination before copying even a single short mip. */
++   if (xoffset < 0 || yoffset < 0 || xoffset % bw || yoffset % bh ||
++       width > destWidth - xoffset || height > (GLint) texImage->Height - yoffset) {
++      _mesa_error(ctx, GL_INVALID_VALUE, "glCompressedTexSubImage2D(offset)");
++      return;
++   }
++
+    /* get pointer to src pixels (may be in a pbo which we'll map here) */
+    data = _mesa_validate_pbo_compressed_teximage(ctx, imageSize, data,
+@@ -4948,5 +4955,6 @@
+
+    bytesPerRow = srcRowStride;  /* bytes per row of blocks */
+-   rows = height / bh;  /* rows in blocks */
++   /* A final 1- or 2-texel mip still occupies a full block row. */
++   rows = (height + bh - 1) / bh;
+
+    /* copy rows of blocks */

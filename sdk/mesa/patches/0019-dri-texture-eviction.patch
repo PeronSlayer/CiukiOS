@@ -1,0 +1,30 @@
+CiukiOS fx-gtaperf, Mesa 7.11.2. See third_party/mesa-7.11.2/CORE-PATCHES.md.
+
+--- a/src/mesa/drivers/dri/common/texmem.c
++++ b/src/mesa/drivers/dri/common/texmem.c
+@@ -493,6 +493,6 @@
+
+ int
+-driAllocateTexture( driTexHeap * const * heap_array, unsigned nr_heaps,
+-		    driTextureObject * t )
++driAllocateTextureOrdered( driTexHeap * const * heap_array, unsigned nr_heaps,
++                           driTextureObject * t, GLboolean mru )
+ {
+    driTexHeap       * heap;
+@@ -564,1 +564,1 @@
+-	 for ( cursor = heap->texture_objects.prev, temp = cursor->prev;
++	 for ( cursor = mru ? heap->texture_objects.next : heap->texture_objects.prev;
+@@ -566,1 +566,2 @@
+-	       cursor = temp, temp = cursor->prev ) {
++	       cursor = temp ) {
++	    temp = mru ? cursor->next : cursor->prev;
+@@ -633,2 +634,9 @@
+    }
++}
++
++int
++driAllocateTexture( driTexHeap * const * heap_array, unsigned nr_heaps,
++                    driTextureObject * t )
++{
++   return driAllocateTextureOrdered(heap_array, nr_heaps, t, GL_FALSE);
+ }

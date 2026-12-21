@@ -35,6 +35,7 @@ struct cm_device {
     uint32_t refused_token,refused_generation; /* a lease whose layout differs: not reopened again */
     int last_follow_error;
     uint64_t replayed_bytes;
+    unsigned presents;
     unsigned char *touched[2]; /* 64 KiB granules of the card / AGP texture heaps ever uploaded */
     /* fx-anim3d: lazily committed RAM images (cm_device_open_lazy): their
      * mapping sizes, and whether the aperture became accessible. */
@@ -231,6 +232,9 @@ static int exchange(struct cm_device *d,struct ciuki_w32_render3d_args *a,void *
     a->token=d->request.token; a->generation=d->request.generation;
     a->width=d->request.width; a->height=d->request.height;
     int e=d->exchange(d->opaque,a,data);
+    if(!e && (a->kind==CIUKI_DRM_PRESENT || a->kind==CIUKI_DRM_PRESENT_PLANE ||
+              a->kind==CIUKI_DRM_PRESENT_WINDOW || a->kind==CIUKI_DRM_PRESENT_BOXES))
+        d->presents++;
     if((e==-11 || e==-16) && d->request.context && lease_bound(a->kind) && d->driver && d->driver->rebound) {
         d->paused=1;
         if(a->kind==CIUKI_DRM_READ && data) memset(data,0,a->bytes);
@@ -562,6 +566,12 @@ struct cm_context *cm_device_context(struct cm_device *d,struct cm_context *shar
         d->bootstrapped=1;
     }
     return cm_create(&display,share);
+}
+/* The Savage heap may also be driven by a raw cm_display. Only a
+ * display using our upload callback has a cm_device as its opaque. */
+unsigned cm_device_texture_frame(const struct cm_display *display) {
+    if(display->upload!=upload) return 0;
+    return ((struct cm_device *)display->opaque)->presents+1;
 }
 int cm_device_present(struct cm_device *d) {
     struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_PRESENT}; return exchange(d,&a,NULL);

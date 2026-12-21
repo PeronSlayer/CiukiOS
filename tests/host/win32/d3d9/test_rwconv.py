@@ -51,6 +51,14 @@ class RenderWareConversionTests(unittest.TestCase):
         self.assertIn('draw=1', out)
         self.assertIn('PASS fx-gtatexconv RenderWare conversion sequence on D3D8', out)
 
+    def test_legacy_texture_transitions_and_indexed_frames(self):
+        out = self.run_case('--rwframe')
+        self.assertIn('PASS legacy sampler transitions, seven formats and DXT1/3/5 alpha mips', out)
+        for variant in range(4):
+            self.assertIn(f'RWFRAME variant={variant} frame=3 draws=384 begin=0 elements=384', out)
+        self.assertIn('D3D_MESA GL_errors=0', out)
+        self.assertIn('fallback=0 software_spans=0', out)
+
     def test_dictionary_after_live_menu(self):
         for mode, grant in (('--rwstream', 16 << 20), ('--rwstream-local', 0)):
             with self.subTest(mode=mode):
