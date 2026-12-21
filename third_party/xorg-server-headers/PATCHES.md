@@ -1636,3 +1636,21 @@ resource mutation/reentry guard and captured retirement authority. Generation,
 client and fault postconditions apply after it returns. This is native
 transport/lifetime glue, with no new generated patch ID or upstream-source
 change. Generic and actual VIA module fixtures cover the boundary.
+
+Native context access uses that same typed DIX lookup and exclusion for
+the original XvMC context (fx-chromefin Part 4). Validate active client,
+screen, VT, original owner retirement proof and nonretiring context before
+the trusted callback; reject mutation/reentry while it runs, and check
+client/generation/fault after return. Generic tests cover null/foreign IDs,
+VT/owner refusal, nested access, callback failure, late fault/generation
+loss and retained destruction. This is native platform glue, with no
+new generated patch ID, upstream record, SDK ABI or device algorithm.
+
+The shared native XVideo dispatcher optionally returns the actual DDX
+PutImage reply in addition to its original native error. Validation before
+the callback leaves that output unchanged, and the original entry's error
+and synchronization semantics are unchanged. This preserves VIA XvMC's
+defined deferred-attribute reply 1 without concealing a missing callback or
+fault. Shared fixtures cover unchanged sentinels, success, actual refusals
+and a late callback fault. The native VIA fixture covers two contending
+contexts and restoration of the deferred attributes on the next display.

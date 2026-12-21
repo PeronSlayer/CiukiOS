@@ -10,6 +10,7 @@ generate_mono = runpy.run_path(str(HERE / 'mono_view.py'))['generate']
 generate_xvmc_sync = runpy.run_path(str(HERE / 'xvmc_sync_view.py'))['generate']
 generate_xvmc_packets = runpy.run_path(str(HERE / 'xvmc_packets_view.py'))['generate']
 generate_xvmc_subpicture = runpy.run_path(str(HERE / 'xvmc_subpicture_view.py'))['generate']
+generate_xvmc_present = runpy.run_path(str(HERE / 'xvmc_present_view.py'))['generate']
 PATCHES = {
     'via_memmgr.h': [
         ('    int             domain;', '    int             domain;\n    Bool native_front;\n    Bool native_claimed;\n    Bool native_allocator_released;'),
@@ -37,9 +38,9 @@ PATCHES = {
          '        if (sAPriv->XvMCSubPicOn[vx->xvmc_port] & VIA_XVMC_VALID) {\n            if (viaNativeXvMCVideoOff(pScrn, NULL)) return BadAccess;'),
         ('            VIASETREG(SUBP_CONTROL_STRIDE,\n                    VIAGETREG(SUBP_CONTROL_STRIDE) & ~SUBP_HQV_ENABLE);',
          '            /* Whole original normal/Pro disable completed before SAREA changes. */'),
-        ('#endif /* HAVE_DRI */', '#include "via_xvmc_copy.h"\n#include "via_xvmc_decode.h"\n#include "via_xvmc_subpicture.h"\n\n#endif /* HAVE_DRI */'),
+        ('#endif /* HAVE_DRI */', '#include "via_xvmc_copy.h"\n#include "via_xvmc_decode.h"\n#include "via_xvmc_subpicture.h"\n#include "via_xvmc_present.h"\n\n#endif /* HAVE_DRI */'),
         ('    contextRec->chipId = pVia->ChipId;',
-         '    cPriv->native_use_agp = contextRec->useAGP;\n    contextRec->chipId = pVia->ChipId;'),
+         '    cPriv->native_use_agp = contextRec->useAGP;\n    cPriv->native_attributes = contextRec->initAttrs;\n    cPriv->native_attributes_changed = TRUE;\n    contextRec->chipId = pVia->ChipId;'),
         ('#include "dristruct.h"', '/* Unused DRI server internals; public DRI records are in dri.h. */'),
         ('#include "via_xv.h"', '#include "via_xv.h"\n#include "via_screen.h"\n#include "xddx_xvmc.h"'),
         ('initViaXvMC(ViaXvMCPtr vXvMC)\n{\n    unsigned i;',
@@ -788,8 +789,15 @@ viaExitAccel(ScreenPtr pScreen)'''),
     'via_sii164.h': [('const xf86OutputFuncsRec via_sii164_funcs;', 'extern const xf86OutputFuncsRec via_sii164_funcs;')],
     'via_driver.h': [('const xf86CrtcFuncsRec iga1_crtc_funcs;', 'extern const xf86CrtcFuncsRec iga1_crtc_funcs;'), ('const xf86CrtcFuncsRec iga2_crtc_funcs;', 'extern const xf86CrtcFuncsRec iga2_crtc_funcs;'),
                      ('    unsigned long offsets[VIA_XVMC_MAX_BUFFERS];',
-                      '    unsigned long offsets[VIA_XVMC_MAX_BUFFERS];\n    CARD32 native_palette[16];\n    XID native_subpicture;'),
-                     ('    drm_context_t drmCtx;', '    drm_context_t drmCtx;\n    Bool native_use_agp;'),
+                      '    unsigned long offsets[VIA_XVMC_MAX_BUFFERS];\n    CARD32 native_palette[16];\n    XID native_subpicture;\n    Bool native_progressive;'),
+                     ('#define VIA_XVMC_MAX_BUFFERS 2', '#include "via_xvmc.h"\n#define VIA_XVMC_MAX_BUFFERS 2'),
+                     ('    drm_context_t drmCtx;', '''    drm_context_t drmCtx;
+    Bool native_use_agp;
+    ViaXvMCAttrHolder native_attributes;
+    Bool native_attributes_changed;
+    Bool native_have_xv;
+    unsigned native_last_displayed;
+    int native_source[4], native_destination[4];'''),
                      ('    drmmode_rec         drmmode;', '    drmmode_rec         drmmode;\n    struct buffer_object *resize_retained_bo; /* failed native scanout restore */\n    Bool xv_surface_quarantined;\n    Bool accel_quarantined;\n    Bool video_regs_valid;\n    Bool native_vt_entering; /* scoped to the actual owned EnterVT call */\n    Bool native_vt_failed; /* survives clearing the transport fault */\n    XF86VideoAdaptorPtr xv_adaptors[1];\n    XF86VideoAdaptorPtr *xv_all_adaptors;'),
                      ('#include "xf86Cursor.h"', '#include "xf86Cursor.h"\n#include "xf86xv.h"'),
                      ('int viaOffScreenLinear(struct buffer_object *obj, ScrnInfoPtr pScrn, unsigned long size);',
@@ -821,6 +829,7 @@ def main():
     generated.add('via_xvmc_sync.h')
     packet_views = generate_xvmc_packets(TREE)
     packet_views['via_xvmc_subpicture_client.h'] = generate_xvmc_subpicture(TREE)
+    packet_views['via_xvmc_present_client.h'] = generate_xvmc_present(TREE)
     generated.update(packet_views)
     if '--check' in sys.argv and {p.name for p in (HERE / 'gen').iterdir()} != generated:
         raise SystemExit('compilation view inventory changed')
@@ -839,6 +848,14 @@ def main():
             text = text.replace('    struct buffer_object *resize_retained_bo;',
                 '    struct via_mono_cursor *native_mono;\n    Bool native_vt_saved;\n    Bool native_aborting;\n    struct buffer_object *native_dri_snapshot_bo;\n    unsigned long native_dri_snapshot_bytes;\n    unsigned long native_dri_snapshot_offset;\n    Bool native_dri_snapshot_dma;\n    Bool native_dri_borrowed;\n    unsigned long native_dri_snapshot_allocation;\n    struct buffer_object *resize_retained_bo;')
         if name == 'via_xvmc.c':
+            match = re.search(r'(?m)^static int\nviaXvMCInterceptPutImage\([^;{]*\)\n\{.*?^\}', text, re.S)
+            assert match
+            original = match[0]
+            checked = original.replace('{\n', '{\n    int native_attribute_error;\n', 1)
+            checked, changes = re.subn(r'(?m)^(\s*)viaXvMCDisplayAttributes\(([^;]+)\);',
+                r'\1if ((native_attribute_error = viaXvMCDisplayAttributes(\2)) != Success) return native_attribute_error;', checked)
+            assert changes == 5
+            text = text[:match.start()] + checked + text[match.end():]
             assert text.count('INT32 ** priv') == 6
             text = text.replace('INT32 ** priv', 'CARD32 ** priv')
             assert text.count('(INT32 *) calloc') == 2

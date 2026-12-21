@@ -5,6 +5,34 @@
   "archive_sha256": "da2975c6379358de52c1257710c67eb59139a7f0a1cd28d00cc64cc3e1c02f75",
   "license": "MIT/X11; see upstream/COPYING and per-file notices",
   "import": "Complete archive and unmodified extraction; no upstream file is modified",
+  "chromefin_part4_presentation": {
+    "version": "xf86-video-openchrome 0.6.0",
+    "commit": "5e158c76eb3a0fb0db207229697139f8da2faaae",
+    "sources": [
+      {
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaXvMC.c",
+        "sha256": "f82e5da01084d2781b1464dae89dd6060c6ca2a13b356054e97500b379a8c8c3",
+        "functions": ["updateXVOverlay", "XvMCPutSurface", "XvMCHideSurface", "XvMCQueryAttributes", "XvMCSetAttribute", "XvMCGetAttribute", "setupAttribDesc", "releaseAttribDesc", "XvMCLoadQMatrix"]
+      },
+      {
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevel.c",
+        "sha256": "c10859c7d25e02aeff42d957e834c57b0b0936c7f35eda3b900bd5790e1ea3d0",
+        "functions": ["viaVideoSetSWFLipLocked", "viaVideoSWFlipLocked"]
+      },
+      {
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevelPro.c",
+        "sha256": "c7b1760014dea1b78667147d630976e5c8c16ac436a7316f9c44940fa493a937",
+        "functions": ["viaVideoSetSWFLipLocked", "viaVideoSWFlipLocked", "initHQVShadow", "setHQVDeblocking", "setHQVStartAddress", "setHQVDeinterlacing", "setHQVTripleBuffer", "uploadHQVShadow"]
+      },
+      {
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_xvmc.c",
+        "sha256": "87c359287d4a7b419b3dff1d51c6a011bf287712a3baa18eb4f6276a16edcdbf",
+        "adaptation": "Propagate all five original viaXvMCDisplayAttributes callback refusals from the complete interceptor."
+      }
+    ],
+    "adaptations": "PATCHES 42: complete original presentation, descriptor setup/release and matrix-loading functions, typed common-parent/context exclusion, original BO planes and XVideo callbacks, ephemeral native screen/clip/image records and owned descriptor names, per-context scalar display/attribute state, per-encoder HQV shadow and matrices, bounded owner checks, fallible allocation cleanup and unsigned HQV shifts. No application device map or public ABI.",
+    "scope": "Native screen-pixmap PutSurface/hide and context attributes. Application/Xlib/DRI/drawable bridge, complete remaining low-level services, MPEG decoded pixels, rotation, hang recovery, positive H6 and live-context DOS remain incomplete."
+  },
   "chromefin_part3_subpictures": {
     "version": "xf86-video-openchrome 0.6.0",
     "commit": "5e158c76eb3a0fb0db207229697139f8da2faaae",

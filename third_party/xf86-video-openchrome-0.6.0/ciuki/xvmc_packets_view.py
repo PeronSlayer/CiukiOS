@@ -37,7 +37,9 @@ def generate(tree):
         source = (root / filename).read_text(encoding='latin-1')
         funcs = ['viaMpegSetSurfaceStride', 'viaMpegSetFB', 'viaMpegBeginPicture',
                  'viaMpegReset', 'viaMpegWriteSlice', 'viaBlit', 'viaVideoSubPictureLocked',
-                 'viaVideoSubPictureOffLocked']
+                 'viaVideoSubPictureOffLocked', 'viaVideoSetSWFLipLocked', 'viaVideoSWFlipLocked']
+        helpers = (['initHQVShadow', 'setHQVDeblocking', 'setHQVStartAddress',
+                    'setHQVDeinterlacing', 'setHQVTripleBuffer', 'uploadHQVShadow'] if pro else [])
         header = (root / 'viaLowLevel.h').read_text(encoding='latin-1')
         constants = []
         for name in ('LL_AGP_CMDBUF_SIZE', 'LL_MODE_DECODER_IDLE', 'LL_DECODER_TIMEDOUT',
@@ -50,8 +52,9 @@ def generate(tree):
         private_header = (root / 'viaXvMCPriv.h').read_text(encoding='latin-1')
         blit = definition(source, 'viaBlit')
         subpicture = definition(source, 'viaVideoSubPictureLocked')
-        for name in sorted(set(re.findall(r'\b(?:VIA_|VIABLIT_|LL_MODE_|SUBP_|RAM_TABLE_|REG_HQV1_)\w+',
-                                         blit + subpicture))):
+        video = '\n'.join(definition(source, n) for n in funcs[-2:] + helpers)
+        for name in sorted(set(re.findall(r'\b(?:VIA_|VIABLIT_|LL_MODE_|SUBP_|RAM_TABLE_|REG_HQV1_|HQV_)\w+',
+                                         blit + subpicture + video)) - {'HQV_SHADOW_SIZE', 'HQV_SHADOW_BASE'}):
             found = re.findall(r'(?m)^#define\s+' + name + r'\s+([^\n]+)',
                                source + '\n' + header + '\n' + private_header)
             assert found and len(set(found)) == 1, (filename, name)
@@ -93,6 +96,7 @@ typedef struct _XvMCLowLevel {
 } XvMCLowLevel;
 static void agpFlush(ViaCommandBuffer *, XvMCLowLevel *);
 static void syncDMA(XvMCLowLevel *, unsigned);
+static void syncVideo(XvMCLowLevel *, unsigned);
 static CARD32 VIDIN(XvMCLowLevel *, unsigned);
 '''
         else:
@@ -135,16 +139,30 @@ static CARD32 VIDIN(XvMCLowLevel *, unsigned);
             slice_body = slice_body.replace(old, new)
         bodies[slice_index] = slice_body
         bodies = [b.replace('(VIA_BLIT_FILL << 24)', '((CARD32)VIA_BLIT_FILL << 24)')
-                   .replace('(VIA_BLIT_COPY << 24)', '((CARD32)VIA_BLIT_COPY << 24)') for b in bodies]
+                   .replace('(VIA_BLIT_COPY << 24)', '((CARD32)VIA_BLIT_COPY << 24)')
+                   .replace('(19 << 27)', '((CARD32)19 << 27)')
+                   .replace('(0x0C << 28)', '((CARD32)0x0C << 28)') for b in bodies]
         # No external exports from selected functions; the private wrapper
         # below is the sole entry, including both normal and Pro libraries.
         bodies = ['static ' + b if not b.startswith('static ') else b for b in bodies]
         if pro:
             bodies.insert(0, definition(source, 'finish_header_agp'))
-        names = set(funcs + ['defaultQMatrices', 'XvMCLowLevel', '_XvMCLowLevel',
+            shadow_macros = source[source.index('#define HQV_SHADOW_BASE'):source.index('#define LL_HW_LOCK')]
+            # The original process-global shadow belongs to this encoder.
+            # Each native transaction initializes it before its first flip.
+            shadow_macros += '\ntypedef struct { CARD32 data; int set; } HQVRegister;\n'
+            shadow_macros += '#define hqvShadow (xl->shadow)\n'
+            record = record.replace('    struct chrome_xvmc_packets *transport;',
+                                    '    struct chrome_xvmc_packets *transport;\n    HQVRegister shadow[HQV_SHADOW_SIZE];')
+            bodies[1:1] = [definition(source, name) for name in helpers]
+            constants += ['#define TRUE 1', '#define FALSE 0', '#define Bool int']
+            macros = shadow_macros + macros
+        names = set(funcs + helpers + ['defaultQMatrices', 'XvMCLowLevel', '_XvMCLowLevel',
                             'ViaCommandBuffer', '_ViaCommandBuffer', 'ViaXvMCContext',
+                            'XvMCLoadQMatrix', 'XvMCContext', 'Display', 'error_base',
+                            'ppthread_mutex_lock', 'ppthread_mutex_unlock',
                             'agpFlush', 'finish_header_agp', 'ViaXvMCSubPicture',
-                            'pciCommand', 'pciFlush', 'syncDMA', 'VIDIN',
+                            'pciCommand', 'pciFlush', 'syncDMA', 'syncVideo', 'VIDIN', 'HQVRegister',
                             'native_subpicture_control', 'native_subpicture_address', 'native_subpicture_enable'])
         names.update(re.findall(r'(?m)^#define\s+(\w+)', '\n'.join(constants) + '\n' + macros))
         context = '''typedef struct {
@@ -156,18 +174,33 @@ static CARD32 VIDIN(XvMCLowLevel *, unsigned);
 typedef struct {
     CARD32 palette[16]; unsigned offset, stride; int ia44;
 } ViaXvMCSubPicture;
+/* A packet entry already owns this encoder exclusively; no callback runs
+ * during quantizer copying. Borrow that exclusion for the original mutex. */
+typedef struct chrome_xvmc_packets Display;
+typedef struct { ViaXvMCContext *privData; } XvMCContext;
+#define error_base BadValue
+#define ppthread_mutex_lock(arg) ((void)display)
+#define ppthread_mutex_unlock(arg) ((void)display)
 '''
+        matrix = re.findall(r'(?m)^_X_EXPORT Status\nXvMCLoadQMatrix\([^;{]*\)\n\{.*?^\}', frontend, re.S)
+        assert len(matrix) == 1
+        matrix = matrix[0].replace('_X_EXPORT Status', 'static int')
         registers = 'enum { native_subpicture_control = SUBP_CONTROL_STRIDE, native_subpicture_address = SUBP_STARTADDR, native_subpicture_enable = SUBP_HQV_ENABLE };'
         if pro:
             registers = registers.replace('= SUBP_', '= REG_HQV1_INDEX | SUBP_')
             # The enable bit is a value, never a register offset.
             registers = registers.replace('native_subpicture_enable = REG_HQV1_INDEX |', 'native_subpicture_enable =')
         text = '\n\n'.join([license_notice(source), '/* Generated whole 0.6.0 definitions. */',
-                              *constants, registers, context, record, macros, defaults, *bodies])
+                              *constants, registers, context,
+                              *( [shadow_macros, record, macros[len(shadow_macros):]] if pro else [record, macros]),
+                              defaults, matrix, *bodies])
+        text = text.replace('(19 << 27)', '((CARD32)19 << 27)').replace('(0x0C << 28)', '((CARD32)0x0C << 28)')
         for name in sorted(names, key=len, reverse=True):
             text = re.sub(r'\b' + name + r'\b', prefix + name, text)
         text += '\n' + '\n'.join('#undef ' + prefix + name for name in
             sorted(names) if name in re.findall(r'(?m)^#define\s+(\w+)', '\n'.join(constants) + '\n' + macros))
+        text += '\n' + '\n'.join('#undef ' + prefix + name for name in
+                                   ('error_base', 'ppthread_mutex_lock', 'ppthread_mutex_unlock'))
         result['via_xvmc_packets_' + ('pro' if pro else 'normal') + '.h'] = text.expandtabs(8) + '\n'
     # Keep the actual client picture/slice/flush/sync control flow too. Its
     # CPU mutex is replaced by the enclosing native presenter/resource guard;

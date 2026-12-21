@@ -3945,6 +3945,21 @@ The integration uses one native server service for each upstream layer:
   retention. This does not complete application/Xlib/PutSurface dispatch,
   rotation/recovery/H6 or live-context DOS handback. No public ABI changes.
 
+  The fx-chromefin Part 4 native presentation/attribute binding uses the
+  same original master and shared XVideo service. Whole original PutSurface,
+  hide and context attribute functions, normal/Pro flip encoders and Pro
+  shadow helpers run under typed context/child guards, checked BO/clip bounds,
+  real waits and generation/client/fault postchecks. Context state retains
+  scalar values only; copied query/get outputs publish after authority holds.
+  Canonical K8M800/PM800 models at both depths check original plane/control
+  words, SAREA, attribute persistence and retained submission failure. HQV
+  completion status is modeled; overlay raster, decoded MPEG and complete
+  application/Xlib/DRI/drawable dispatch remain unqualified. Rotation,
+  recovery, positive H6 and live-context DOS obligations are unchanged.
+  Whole original descriptor setup/release uses the registered adaptor and
+  per-request owned names with OOM rollback; whole original matrix loading
+  preserves all four selectors and loaded flags in each packet encoder.
+
 - `xddx/gc_copy.c` serves every port's `GetScratchGC`/`ValidateGC`/`CopyArea`.
   The pixmap subset follows X.Org 1.7.7 `mi/micopy.c` (`miDoCopy`,
   `miCopyRegion`) and `exa/exa_accel.c` (`exaCopyNtoN`, including the two

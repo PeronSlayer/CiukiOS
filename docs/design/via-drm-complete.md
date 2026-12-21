@@ -724,3 +724,31 @@ client map nor a second master/public ABI. Exact functions, hashes, primary
 source links and bounds/UB adaptations are in the OpenChrome design and
 UPSTREAM/PATCHES 41. Complete application frontend/PutSurface, decoded pixels,
 rotation, hang recovery, positive H6 and live-context DOS remain open.
+
+## Part 4: original native XvMC presentation
+
+The private native boundary now runs complete original OpenChrome 0.6.0
+PutSurface/hide and context query/set/get attribute functions, complete
+normal/Pro flip encoders and whole Pro HQV shadow helpers on the same
+master/module. Actual typed surface/subpicture/context access, BO claims,
+original waits and shared XVideo provide the storage/ownership boundary.
+No raw client map, new master or public ABI is introduced. Exact source
+URLs/hashes/functions and integer/lifetime adaptations are in the OpenChrome
+design and UPSTREAM/PATCHES 42. Original DDX attribute callback errors are
+propagated; failed submissions retain DIX/BO/client/quarantine state.
+
+Canonical actual-ID K8M800/PM800 at both desktop depths exercise overlay/hide,
+attributes, SAREA and original plane words, with repeated generations,
+OOM/identity/stale/bounds refusal and failure retention. The model supplies
+HQV status, not decoded pixels or overlay rasterization. Separate literal
+normal/Pro packet tests preserve all field/progressive, triple-buffer and
+deblock behavior. The full application/Xlib/DRI/drawable bridge, remaining
+low-level services, MPEG data path, rotation, whole hang recovery, positive
+H6 and live-context DOS remain incomplete. No hardware tier is promoted.
+
+The continuation also retains whole original descriptor setup/release and
+matrix-loading helpers. Descriptor records come from the actual adaptor,
+with per-request owned names and complete allocation-failure cleanup;
+normal/Pro matrix loading uses the same encoder's private context and
+original loaded flags. These change no master, file, map or module policy.
+See OpenChrome PATCHES 42 for the exact functions and literal/OOM oracles.

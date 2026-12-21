@@ -406,6 +406,21 @@ int xddx_xvmc_access_surfaces(ScreenPtr expected, ClientPtr client, const XID *i
     const bool subpictures[3] = {false, false, false};
     return xddx_xvmc_access_children(expected, client, ids, subpictures, count, visit, ctx);
 }
+int xddx_xvmc_access_context(ScreenPtr expected, ClientPtr client, XID id,
+                            xddx_xvmc_context_visit visit, void *ctx)
+{
+    pointer value = NULL;
+    struct xddx_screen *s = native_screen(expected);
+    if (!visit || !s || !xddx_current->xvmc) return -22;
+    if (xddx_current->state != XDDX_ACTIVE || !s->scrn->vtSema ||
+        native_lookup(&value, id, XvMCRTContext, client, DixUseAccess) != Success ||
+        ((XvMCContextPtr)value)->pScreen != expected || !native_retire_ready(expected)) return -13;
+    s->xvmc->checking = true;
+    int error = visit(expected, value, ctx);
+    s->xvmc->checking = false;
+    if (!xddx_client_active(client) || !native_ready(expected, FALSE)) return -13;
+    return error;
+}
 int xddx_xvmc_access_children(ScreenPtr expected, ClientPtr client, const XID *ids,
                             const bool *subpictures, unsigned count,
                             xddx_xvmc_surfaces_visit visit, void *ctx)

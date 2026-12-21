@@ -600,9 +600,45 @@ static void mixed_references(void)
     generation=9;visit_stale=false;assert(visits==4);
     destroy_error=-1;finish(TRUE);
 }
+static int visit_context(ScreenPtr p, void *parent, void *opaque)
+{
+    assert(p==screen && parent==last_context && opaque==&visits);visits++;
+    assert(xddx_xvmc_access_context(screen,&client,xid(1),visit_context,opaque)==-13);
+    unsigned attempts=destroy_attempts[0];FreeResource(xid(1),RT_NONE);
+    assert(destroy_attempts[0]==attempts && !screen->CloseScreen(0,screen));
+    if(visit_fault)server.fault="context_callback_fault";
+    if(visit_stale)generation++;
+    return visit_error;
+}
+static void context_access(void)
+{
+    setup();initialize();assert(!make_context(xid(1),0,64,64,sizeof(reply)));
+    visits=0;visit_error=0;visit_fault=visit_stale=false;
+    assert(xddx_xvmc_access_context(NULL,&client,xid(1),visit_context,&visits)==-22);
+    assert(xddx_xvmc_access_context(screen,&client,xid(1),NULL,&visits)==-22);
+    assert(xddx_xvmc_access_context(screen,&foreign,xid(1),visit_context,&visits)==-13);
+    assert(xddx_xvmc_access_context(screen,&client,xid(99),visit_context,&visits)==-13);
+    assert(!visits && !xddx_xvmc_access_context(screen,&client,xid(1),visit_context,&visits));
+    visit_error=-5;assert(xddx_xvmc_access_context(screen,&client,xid(1),visit_context,&visits)==-5);
+    visit_error=0;retirement=false;
+    assert(xddx_xvmc_access_context(screen,&client,xid(1),visit_context,&visits)==-13);retirement=true;
+    lease=false;assert(xddx_xvmc_access_context(screen,&client,xid(1),visit_context,&visits)==-13);lease=true;
+    scrn.vtSema=FALSE;assert(xddx_xvmc_access_context(screen,&client,xid(1),visit_context,&visits)==-13);scrn.vtSema=TRUE;
+    server.state=XDDX_AWAY;assert(xddx_xvmc_access_context(screen,&client,xid(1),visit_context,&visits)==-13);
+    server.state=XDDX_BORROWED_3D;assert(xddx_xvmc_access_context(screen,&client,xid(1),visit_context,&visits)==-13);
+    server.state=XDDX_ACTIVE;assert(visits==2);
+    visit_fault=true;assert(xddx_xvmc_access_context(screen,&client,xid(1),visit_context,&visits)==-13);
+    server.fault=NULL;visit_fault=false;visit_stale=true;
+    assert(xddx_xvmc_access_context(screen,&client,xid(1),visit_context,&visits)==-13);
+    generation=9;visit_stale=false;assert(visits==4);
+    destroy_error=0;FreeResource(xid(1),RT_NONE);assert(server.fault);server.fault=NULL;
+    assert(xddx_xvmc_access_context(screen,&client,xid(1),visit_context,&visits)==-13 && visits==4);
+    destroy_error=-1;finish(TRUE);
+    puts("XvMC context access: typed identity, owner/VT/retirement guard, reentry, fault/generation postcheck and retained destructor PASS");
+}
 int main(void)
 {
-    lifecycle(); failures(); failed_destruction(); storage_access(); surface_references(); mixed_references(); creation_cuts(); allocation_cuts(); screen_cuts(); lifecycle();
+    lifecycle(); failures(); failed_destruction(); storage_access(); surface_references(); mixed_references(); context_access(); creation_cuts(); allocation_cuts(); screen_cuts(); lifecycle();
     puts("X.Org 1.7.7 XvMC: whole screen bridge/protocol/resources, two adaptors, child references, identity/generation/3D/retirement refusal, reply rollback and repeated generations PASS");
     return 0;
 }

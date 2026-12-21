@@ -9,6 +9,7 @@
 #include "xddx_xvmc.h"
 #include "xddx_dri.h"
 #include "xddx_protocol.h"
+#include "xddx_xv.h"
 #include "resource.h"
 #include "via_xvmc.h"
 #include "via_xvpriv.h"
@@ -97,6 +98,7 @@ void chrome_mesa_end(void);
 static bool xvmc_authority(void *ctx,uint64_t epoch,bool retiring)
 { return generation_valid(ctx,epoch) && (!retiring || !module_quiesce(ctx)); }
 static unsigned attribute_reads;
+static int attribute_error;
 static const struct xddx_services *xvmc_services;
 static unsigned xvmc_allocations,xvmc_cut;
 static void *xvmc_allocate(void *ctx,size_t bytes)
@@ -104,7 +106,7 @@ static void *xvmc_allocate(void *ctx,size_t bytes)
 static int attribute_get(ScrnInfoPtr s,Atom atom,INT32 *value,pointer data)
 { (void)s;(void)atom;*value=((viaPortPrivPtr)data)->xv_portnum;attribute_reads++;return Success; }
 static int attribute_set(ScrnInfoPtr s,Atom atom,INT32 value,pointer data)
-{ (void)s;(void)atom;(void)value;(void)data;return Success; }
+{ (void)s;(void)atom;(void)value;(void)data;return attribute_error; }
 static void xvmc_port_wrappers(ScrnInfoPtr scrn)
 {
     VIAPtr via=VIAPTR(scrn);viaPortPrivRec ports[2]={{0},{0}};
@@ -124,6 +126,12 @@ static void xvmc_port_wrappers(ScrnInfoPtr scrn)
     attribute_reads=0;
     assert(!viaXvMCInitXv(scrn,&a));
     assert(attribute_reads==12);
+    /* A real original callback refusal must cross the actual interceptor;
+     * it cannot be concealed by its original void-like call sites. */
+    int was_enabled=via->XvMCEnabled;via->XvMCEnabled=TRUE;attribute_error=BadValue;
+    assert(a.PutImage(scrn,0,0,0,0,1,1,1,1,FOURCC_YV12,NULL,
+        2,2,TRUE,NULL,&ports[0],NULL)==BadValue);
+    attribute_error=0;via->XvMCEnabled=was_enabled;
     for(unsigned i=0;i<2;i++) {
         INT32 value=0;assert(!a.GetPortAttribute(scrn,0,&value,&ports[i]) && value==(INT32)(11+i));
         xfree(ports[i].xvmc_priv);ports[i].xvmc_priv=NULL;
@@ -615,6 +623,143 @@ static void xvmc_decode(ScrnInfoPtr scrn,ClientPtr client,ClientPtr foreign,XID 
     xvmc_storage_model=false;
     puts("XvMC native MPEG frame: original begin/slice/flush/sync through actual master/module, three owned references, exact addresses, allocation/refusal/frozen-clock retention PASS (packet/status evidence, no decoded pixels)");
 }
+static void xvmc_presentation(ScrnInfoPtr scrn,ClientPtr client,ClientPtr foreign,
+                               XID parent,XID surface,XID subpicture,unsigned port)
+{
+    VIAPtr via=VIAPTR(scrn);unsigned si,pi;
+    ViaXvMCSurfacePriv *record=xvmc_record(scrn,surface,&si),*sub=xvmc_record(scrn,subpicture,&pi);
+    struct buffer_object *bo=record->memory_ref;
+    ViaXvMCSAreaPriv *sarea=DRIGetSAREAPrivate(scrn->pScreen);
+    unsigned claims_before=active_claims(),memory_before=live;
+    /* Literal idle + completed-flip status. No MPEG pixels are modeled. */
+    xvmc_storage_model=true;xvmc_mpeg_status=0x204;xvmc_hqv_status=9;
+    struct via_native_xvmc_attribute attributes[6],sentinels[6];
+    memset(attributes,0xa5,sizeof(attributes));memcpy(sentinels,attributes,sizeof(attributes));unsigned count=0x1234;
+    assert(viaNativeXvMCAttributes(scrn,foreign,parent,attributes,6,&count)<0 && count==0x1234 &&
+        !memcmp(attributes,sentinels,sizeof(attributes)));
+    assert(viaNativeXvMCAttributes(scrn,client,surface,attributes,6,&count)<0 && count==0x1234);
+    assert(viaNativeXvMCAttributes(scrn,client,parent,attributes,5,&count)==-22);
+    assert(!viaNativeXvMCAttributes(scrn,client,parent,attributes,6,&count) && count==6);
+    assert(!strcmp(attributes[0].name,"XV_COLORKEY") && attributes[0].atom &&
+        attributes[0].flags==(XvGettable|XvSettable) && attributes[0].minimum==0 && attributes[0].maximum==0xffffff);
+    XF86VideoAdaptorPtr adaptor=via->xv_adaptors[0];
+    XF86AttributePtr originals=adaptor->pAttributes;int original_count=adaptor->nAttributes;
+    XF86AttributeRec duplicates[2]={originals[0],originals[0]};duplicates[1].max_value=7;
+    adaptor->pAttributes=duplicates;adaptor->nAttributes=2;
+    assert(!viaNativeXvMCAttributes(scrn,client,parent,attributes,6,&count) && attributes[0].maximum==0xffffff);
+    assert(!attributes[1].flags && !attributes[1].minimum && !attributes[1].maximum && !attributes[1].name[0]);
+    adaptor->pAttributes=originals;adaptor->nAttributes=original_count;
+    int original=0,value=0;
+    assert(!viaNativeXvMCGetAttribute(scrn,client,parent,attributes[0].atom,&original));
+    assert(!viaNativeXvMCSetAttribute(scrn,client,parent,attributes[0].atom,0x123456));
+    assert(!viaNativeXvMCGetAttribute(scrn,client,parent,attributes[0].atom,&value) && value==0x123456);
+    assert(viaNativeXvMCSetAttribute(scrn,client,parent,attributes[0].atom,-1)==-22);
+    assert(viaNativeXvMCSetAttribute(scrn,client,parent,attributes[0].atom,0x1000000)==-22);
+    assert(viaNativeXvMCSetAttribute(scrn,foreign,parent,attributes[0].atom,0)<0);
+    value=0x1234;assert(viaNativeXvMCGetAttribute(scrn,client,parent,0x7fffffff,&value)==-22 && value==0x1234);
+    assert(viaNativeXvMCSetAttribute(scrn,client,parent,0x7fffffff,0)==-22);
+    const struct xddx_services *services=xddx_current->sv;
+    struct xddx_services failing=*services;failing.alloc=xvmc_allocate;
+    xvmc_services=services;xvmc_allocations=0;xvmc_cut=1;xddx_current->sv=&failing;
+    count=0x1234;memcpy(attributes,sentinels,sizeof(attributes));
+    assert(viaNativeXvMCAttributes(scrn,client,parent,attributes,6,&count)==-12 && count==0x1234 &&
+        !memcmp(attributes,sentinels,sizeof(attributes)));
+    xvmc_cut=0;xvmc_allocations=0;
+    assert(!viaNativeXvMCAttributes(scrn,client,parent,attributes,6,&count));
+    unsigned attribute_allocations=xvmc_allocations;
+    unsigned attribute_commands=decoder_commands;
+    assert(attribute_allocations==8 && live==memory_before);
+    for(unsigned cut=1;cut<=attribute_allocations;cut++) {
+        xvmc_allocations=0;xvmc_cut=cut;count=0x1234;memcpy(attributes,sentinels,sizeof(attributes));
+        assert(viaNativeXvMCAttributes(scrn,client,parent,attributes,6,&count)==-12 && count==0x1234 &&
+            !memcmp(attributes,sentinels,sizeof(attributes)) && live==memory_before &&
+            decoder_commands==attribute_commands && !via->native_vt_failed);
+    }
+    xddx_current->sv=services;xvmc_cut=0;
+    assert(!viaNativeXvMCSetAttribute(scrn,client,parent,MakeAtom("XV_COLORKEY",11,FALSE),original));
+    PixmapPtr root=scrn->pScreen->GetScreenPixmap(scrn->pScreen);
+    BoxRec box={8,12,72,76};RegionRec clip;REGION_INIT(scrn->pScreen,&clip,&box,1);
+    struct via_native_xvmc_present r={.src_width=64,.src_height=64,.dst_x=8,.dst_y=12,
+        .dst_width=64,.dst_height=64,.flags=XVMC_FRAME_PICTURE};
+    unsigned commands=decoder_commands;
+    assert(viaNativeXvMCPresent(scrn,foreign,surface,0,root,&clip,&r)<0);
+    assert(viaNativeXvMCPresent(scrn,client,subpicture,0,root,&clip,&r)<0);
+    assert(viaNativeXvMCPresent(scrn,client,surface,subpicture,root,&clip,&r)==-22);
+    struct via_native_xvmc_present bad=r;bad.src_x=1;
+    assert(viaNativeXvMCPresent(scrn,client,surface,0,root,&clip,&bad)==-22);
+    bad=r;bad.flags=0;assert(viaNativeXvMCPresent(scrn,client,surface,0,root,&clip,&bad)==-22);
+    BoxRec outside={-1,0,64,64};RegionRec invalid;REGION_INIT(scrn->pScreen,&invalid,&outside,1);
+    assert(viaNativeXvMCPresent(scrn,client,surface,0,root,&invalid,&r)==-22);REGION_UNINIT(scrn->pScreen,&invalid);
+    stale=true;assert(viaNativeXvMCPresent(scrn,client,surface,0,root,&clip,&r)<0);stale=false;
+    assert(decoder_commands==commands);
+    for(unsigned flags=1;flags<=3;flags++) {
+        r.flags=flags;
+        assert(!viaNativeXvMCPresent(scrn,client,surface,0,root,&clip,&r));
+        assert(sarea->XvMCDisplaying[port]==(si|0x80000000u));
+        uint32_t bank=via->ChipId==0x3118?0x1000:0;
+        assert((uc_replay_register_read(bank+0x3d4)&0x03fffff0)==bo->offset);
+        assert((uc_replay_register_read(bank+0x3d8)&0x03fffff0)==bo->offset+(via->ChipId==0x3118?4096:5120));
+        if(!bank)assert(uc_replay_register_read(0x3dc)==bo->offset+4096);
+    }
+    assert(decoder_commands>commands);
+    Atom key=MakeAtom("XV_COLORKEY",11,FALSE);
+    assert(!viaNativeXvMCSetAttribute(scrn,client,parent,key,0x654321));
+    value=0;assert(!viaNativeXvMCGetAttribute(scrn,client,parent,key,&value) && value==0x654321);
+    /* The original attribute retry result is normal overlay contention.
+     * Keep values deferred until this same context displays again. */
+    XID other=surface+30;
+    xvmcCreateContextReq create_context={.reqType=CheckExtension(XvMCName)->base,.length=sizeof(create_context)/4,
+        .xvmcReqType=xvmc_CreateContext,.context_id=other,.port=xddx_xvmc_port(scrn->pScreen,0,0),
+        .surface_type_id=FOURCC_YV12,.width=64,.height=64};
+    uint8_t reply[512];unsigned used=0;
+    assert(!xddx_extension_dispatch(client,&create_context,sizeof(create_context),reply,sizeof(reply),&used));
+    xvmcCreateSurfaceReq create_surface={.reqType=create_context.reqType,.length=sizeof(create_surface)/4,
+        .xvmcReqType=xvmc_CreateSurface,.context_id=other,.surface_id=other+1};
+    assert(!xddx_extension_dispatch(client,&create_surface,sizeof(create_surface),reply,sizeof(reply),&used));
+    assert(!viaNativeXvMCPresent(scrn,client,other+1,0,root,&clip,&r));commands=decoder_commands;
+    assert(!viaNativeXvMCSetAttribute(scrn,client,parent,key,0x345678) && decoder_commands==commands && !via->native_vt_failed);
+    assert(!viaNativeXvMCGetAttribute(scrn,client,parent,key,&value) && value==0x345678);
+    /* Retire the actual displayed child, through its original CAS/hide/BO
+     * destructor and the shared pre-unlink guard, before reusing the port. */
+    FreeResource(other+1,RT_NONE);
+    assert(!sarea->XvMCDisplaying[port] && via->xvmc.nSurfaces==2 && !xddx_current->fault &&
+        !(via->VideoStatus&VIDEO_SWOV_ON));
+    assert(!viaNativeXvMCPresent(scrn,client,surface,0,root,&clip,&r) && !via->native_vt_failed);
+    FreeResource(other,RT_NONE);
+    RegionRec empty;REGION_NULL(scrn->pScreen,&empty);
+    assert(!viaNativeXvMCPresent(scrn,client,surface,0,root,&empty,&r) && !sarea->XvMCDisplaying[port] &&
+        record->memory_ref==bo && !via->native_vt_failed);
+    REGION_UNINIT(scrn->pScreen,&empty);
+    assert(!viaNativeXvMCHide(scrn,client,surface,0) && !sarea->XvMCDisplaying[port]);
+    struct via_native_xvmc_blend blend={.sub_width=64,.sub_height=64,.surface_width=64,.surface_height=64};
+    assert(!viaNativeXvMCBlend(scrn,client,0,surface,subpicture,&blend));
+    assert(!viaNativeXvMCPresent(scrn,client,surface,subpicture,root,&clip,&r));
+    assert(sarea->XvMCSubPicOn[port]==(pi|0x80000000u));
+    assert(viaNativeXvMCHide(scrn,foreign,surface,subpicture)<0);
+    assert(!viaNativeXvMCHide(scrn,client,surface,subpicture) && !sarea->XvMCDisplaying[port] &&
+        !(sarea->XvMCSubPicOn[port]&0x80000000u));
+    assert(!viaNativeXvMCSetAttribute(scrn,client,parent,key,original));
+    assert(!viaNativeXvMCBlend(scrn,client,0,surface,0,&blend));
+    assert(!xddx_xv_stop(scrn->pScreen,0,0));
+    commands=decoder_commands;
+    xvmc_allocations=0;xvmc_cut=1;xddx_current->sv=&failing;
+    assert(viaNativeXvMCPresent(scrn,client,surface,0,root,&clip,&r)==-12 && decoder_commands==commands);
+    xddx_current->sv=services;xvmc_cut=0;
+    decoder_error=-13;
+    assert(viaNativeXvMCPresent(scrn,client,surface,0,root,&clip,&r)<0 && via->native_vt_failed &&
+        record->memory_ref==bo && via->xvmc.sPrivs[pi]==sub && active_claims()==claims_before);
+    decoder_error=0;xddx_current->fault=NULL;
+    assert(viaNativeXvMCPresent(scrn,client,surface,0,root,&clip,&r)<0);
+    assert(viaNativeXvMCHide(scrn,client,surface,0)<0);
+    /* Fixture-only independent stop, not production hang recovery. */
+    assert(!module_quiesce(bound_engine));via->native_vt_failed=FALSE;via->xv_surface_quarantined=FALSE;
+    via->accel_quarantined=FALSE;xddx_current->fault=NULL;
+    REGION_UNINIT(scrn->pScreen,&clip);
+    assert(active_claims()==claims_before && live==memory_before && record->memory_ref==bo &&
+        via->xvmc.sPrivs[pi]==sub && !via->native_vt_failed);
+    xvmc_storage_model=false;
+    puts("XvMC whole upstream PutSurface/hide/attributes: actual XVideo overlay, normal/Pro field flips, owned surfaces/subpictures, SAREA, persistent attributes, identity/bounds/stale/OOM refusals PASS (application bridge and MPEG pixels incomplete)");
+}
 static void xvmc_resources(ScrnInfoPtr scrn,bool timeout)
 {
     VIAPtr via=VIAPTR(scrn);ScreenPtr screen=scrn->pScreen;
@@ -663,6 +808,7 @@ static void xvmc_resources(ScrnInfoPtr scrn,bool timeout)
     xvmc_composite(scrn,&client,&foreign,surface,subpicture);
     xvmc_palette_blend(scrn,&client,&foreign,context,surface,subpicture,info.xvmc_port);
     xvmc_decode(scrn,&client,&foreign,context,surface,subpicture);
+    xvmc_presentation(scrn,&client,&foreign,context,surface,subpicture,info.xvmc_port);
     xvmc_storage_model=true;xvmc_mpeg_status=0x204;xvmc_hqv_status=0;
     memcpy(data,reply+32,8);
     drm_via_sarea_t *sarea=DRIGetSAREAPrivate(screen);

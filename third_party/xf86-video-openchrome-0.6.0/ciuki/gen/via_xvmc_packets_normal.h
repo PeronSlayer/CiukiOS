@@ -37,6 +37,30 @@
 
 #define NXN_LL_SLICE_FAULT 0x00000008
 
+#define NXN_HQV_CONTROL 0x3D0
+
+#define NXN_HQV_DEINTERLACE 0x00010000
+
+#define NXN_HQV_FIELD_2_FRAME 0x00020000
+
+#define NXN_HQV_FIELD_UV 0x00100000
+
+#define NXN_HQV_FLIP_ODD 0x00000020
+
+#define NXN_HQV_FLIP_STATUS 0x00000001
+
+#define NXN_HQV_FRAME_2_FIELD 0x00040000
+
+#define NXN_HQV_SRC_STARTADDR_U 0x3D8
+
+#define NXN_HQV_SRC_STARTADDR_V 0x3DC
+
+#define NXN_HQV_SRC_STARTADDR_Y 0x3D4
+
+#define NXN_HQV_SUBPIC_FLIP 0x00008000
+
+#define NXN_HQV_SW_FLIP 0x00000010
+
 #define NXN_LL_MODE_2D 0x08
 
 #define NXN_LL_MODE_VIDEO 0x04
@@ -116,6 +140,13 @@ typedef struct {
 typedef struct {
     CARD32 palette[16]; unsigned offset, stride; int ia44;
 } NXN_ViaXvMCSubPicture;
+/* A packet entry already owns this encoder exclusively; no callback runs
+ * during quantizer copying. Borrow that exclusion for the original mutex. */
+typedef struct chrome_xvmc_packets NXN_Display;
+typedef struct { NXN_ViaXvMCContext *privData; } NXN_XvMCContext;
+#define NXN_error_base BadValue
+#define NXN_ppthread_mutex_lock(arg) ((void)display)
+#define NXN_ppthread_mutex_unlock(arg) ((void)display)
 
 
 typedef struct {
@@ -165,6 +196,51 @@ NXN_defaultQMatrices(NXN_ViaXvMCContext * ctx)
     }
     ctx->intraLoaded = 0;
     ctx->nonIntraLoaded = 0;
+}
+
+static int
+NXN_XvMCLoadQMatrix(NXN_Display * display, NXN_XvMCContext * context,
+    const XvMCQMatrix * qmx)
+{
+    NXN_ViaXvMCContext * pViaXvMC;
+
+    if ((display == NULL) || (context == NULL)) {
+        return BadValue;
+    }
+    if (NULL == (pViaXvMC = context->privData)) {
+        return (NXN_error_base + XvMCBadContext);
+    }
+
+    NXN_ppthread_mutex_lock(&pViaXvMC->ctxMutex);
+    if (qmx->load_intra_quantiser_matrix) {
+        memcpy(pViaXvMC->intra_quantiser_matrix,
+            qmx->intra_quantiser_matrix, sizeof(qmx->intra_quantiser_matrix));
+        pViaXvMC->intraLoaded = 0;
+    }
+
+    if (qmx->load_non_intra_quantiser_matrix) {
+        memcpy(pViaXvMC->non_intra_quantiser_matrix,
+            qmx->non_intra_quantiser_matrix,
+            sizeof(qmx->non_intra_quantiser_matrix));
+        pViaXvMC->nonIntraLoaded = 0;
+    }
+
+    if (qmx->load_chroma_intra_quantiser_matrix) {
+        memcpy(pViaXvMC->chroma_intra_quantiser_matrix,
+            qmx->chroma_intra_quantiser_matrix,
+            sizeof(qmx->chroma_intra_quantiser_matrix));
+        pViaXvMC->chromaIntraLoaded = 0;
+    }
+
+    if (qmx->load_chroma_non_intra_quantiser_matrix) {
+        memcpy(pViaXvMC->chroma_non_intra_quantiser_matrix,
+            qmx->chroma_non_intra_quantiser_matrix,
+            sizeof(qmx->chroma_non_intra_quantiser_matrix));
+        pViaXvMC->chromaNonIntraLoaded = 0;
+    }
+    NXN_ppthread_mutex_unlock(&pViaXvMC->ctxMutex);
+
+    return Success;
 }
 
 static void
@@ -500,8 +576,68 @@ NXN_viaVideoSubPictureOffLocked(void *xlp)
     NXN_pciCommand(xl, NXN_SUBP_CONTROL_STRIDE, stride & ~NXN_SUBP_HQV_ENABLE,
         NXN_LL_MODE_VIDEO);
 }
+
+static void
+NXN_viaVideoSetSWFLipLocked(void *xlp, unsigned yOffs, unsigned uOffs,
+    unsigned vOffs, unsigned yStride, unsigned uvStride)
+{
+    NXN_XvMCLowLevel *xl = (NXN_XvMCLowLevel *) xlp;
+
+    NXN_pciCommand(xl, NXN_HQV_SRC_STARTADDR_Y, yOffs, NXN_LL_MODE_VIDEO);
+    NXN_pciCommand(xl, NXN_HQV_SRC_STARTADDR_U, uOffs, 0);
+    NXN_pciCommand(xl, NXN_HQV_SRC_STARTADDR_V, vOffs, 0);
+}
+
+static void
+NXN_viaVideoSWFlipLocked(void *xlp, unsigned flags, int progressiveSequence)
+{
+    CARD32 andWd, orWd;
+    NXN_XvMCLowLevel *xl = (NXN_XvMCLowLevel *) xlp;
+
+    andWd = 0;
+    orWd = 0;
+
+    if ((flags & XVMC_FRAME_PICTURE) == XVMC_BOTTOM_FIELD) {
+        andWd = 0xFFFFFFFFU;
+        orWd = NXN_HQV_FIELD_UV |
+            NXN_HQV_DEINTERLACE |
+            NXN_HQV_FIELD_2_FRAME |
+            NXN_HQV_FRAME_2_FIELD |
+            NXN_HQV_SW_FLIP | NXN_HQV_FLIP_ODD | NXN_HQV_FLIP_STATUS | NXN_HQV_SUBPIC_FLIP;
+    } else if ((flags & XVMC_FRAME_PICTURE) == XVMC_TOP_FIELD) {
+        andWd = ~NXN_HQV_FLIP_ODD;
+        orWd = NXN_HQV_FIELD_UV |
+            NXN_HQV_DEINTERLACE |
+            NXN_HQV_FIELD_2_FRAME |
+            NXN_HQV_FRAME_2_FIELD |
+            NXN_HQV_SW_FLIP | NXN_HQV_FLIP_STATUS | NXN_HQV_SUBPIC_FLIP;
+    } else if ((flags & XVMC_FRAME_PICTURE) == XVMC_FRAME_PICTURE) {
+        andWd = ~(NXN_HQV_DEINTERLACE |
+            NXN_HQV_FRAME_2_FIELD | NXN_HQV_FIELD_2_FRAME | NXN_HQV_FIELD_UV);
+        orWd = NXN_HQV_SW_FLIP | NXN_HQV_FLIP_STATUS | NXN_HQV_SUBPIC_FLIP;
+    }
+    if (progressiveSequence) {
+        andWd &= ~NXN_HQV_FIELD_UV;
+        orWd &= ~NXN_HQV_FIELD_UV;
+    }
+
+    NXN_pciCommand(xl, NXN_HQV_CONTROL, (NXN_VIDIN(xl,
+                NXN_HQV_CONTROL) & andWd) | orWd, 0);
+}
 #undef NXN_BEGIN_RING_AGP
 #undef NXN_H1_ADDR
+#undef NXN_HQV_CONTROL
+#undef NXN_HQV_DEINTERLACE
+#undef NXN_HQV_FIELD_2_FRAME
+#undef NXN_HQV_FIELD_UV
+#undef NXN_HQV_FLIP_ODD
+#undef NXN_HQV_FLIP_STATUS
+#undef NXN_HQV_FRAME_2_FIELD
+#undef NXN_HQV_SRC_STARTADDR_U
+#undef NXN_HQV_SRC_STARTADDR_V
+#undef NXN_HQV_SRC_STARTADDR_Y
+#undef NXN_HQV_SUBPIC_FLIP
+#undef NXN_HQV_SW_FLIP
 #undef NXN_LL_AGP_CMDBUF_SIZE
 #undef NXN_LL_DECODER_TIMEDOUT
 #undef NXN_LL_IDCT_FIFO_ERROR
@@ -545,3 +681,6 @@ NXN_viaVideoSubPictureOffLocked(void *xlp)
 #undef NXN_VIA_REG_SRCPOS
 #undef NXN_VIA_SUBPIC_PALETTE_SIZE
 #undef NXN_WAITFLAGS
+#undef NXN_error_base
+#undef NXN_ppthread_mutex_lock
+#undef NXN_ppthread_mutex_unlock

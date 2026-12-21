@@ -39,6 +39,25 @@ int viaNativeXvMCClear(ScrnInfoPtr, ClientPtr, XID subpicture, int16_t x, int16_
 /* Copied YUV triples (16 entries, 48 bytes), never an application pointer. */
 int viaNativeXvMCPalette(ScrnInfoPtr, ClientPtr, XID subpicture, const void *, size_t bytes);
 int viaNativeXvMCStatus(ScrnInfoPtr, ClientPtr, XID child, Bool subpicture, int *status);
+/* Kernel-owned screen pixmap and clip, held by the native presenter. The
+ * application bridge must resolve its drawable before calling this seam. */
+struct via_native_xvmc_present {
+    int16_t src_x, src_y, dst_x, dst_y;
+    uint16_t src_width, src_height, dst_width, dst_height;
+    unsigned flags;
+};
+int viaNativeXvMCPresent(ScrnInfoPtr, ClientPtr, XID surface, XID subpicture,
+                        PixmapPtr destination, RegionPtr, const struct via_native_xvmc_present *);
+int viaNativeXvMCHide(ScrnInfoPtr, ClientPtr, XID surface, XID subpicture);
+struct via_native_xvmc_attribute {
+    Atom atom;
+    int flags, minimum, maximum;
+    char name[64];
+};
+int viaNativeXvMCAttributes(ScrnInfoPtr, ClientPtr, XID context,
+                           struct via_native_xvmc_attribute *, unsigned capacity, unsigned *count);
+int viaNativeXvMCSetAttribute(ScrnInfoPtr, ClientPtr, XID context, Atom, int value);
+int viaNativeXvMCGetAttribute(ScrnInfoPtr, ClientPtr, XID context, Atom, int *value);
 /* Original subpicture disable before BO retirement or XVideo handoff.
  * expected==NULL is the original global port handoff; otherwise touch only
  * the BO actually selected by hardware. Caller holds native owner exclusion. */

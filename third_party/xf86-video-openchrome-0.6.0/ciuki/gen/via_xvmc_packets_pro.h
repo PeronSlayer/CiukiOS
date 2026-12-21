@@ -37,6 +37,26 @@
 
 #define NXP_LL_SLICE_FAULT 0x00000008
 
+#define NXP_HQV_CONTROL 0x3D0
+
+#define NXP_HQV_DEINTERLACE 0x00010000
+
+#define NXP_HQV_ENABLE 0x08000000
+
+#define NXP_HQV_FIELD_2_FRAME 0x00020000
+
+#define NXP_HQV_FIELD_UV 0x00100000
+
+#define NXP_HQV_FLIP_ODD 0x00000020
+
+#define NXP_HQV_FRAME_2_FIELD 0x00040000
+
+#define NXP_HQV_GEN_IRQ 0x00000080
+
+#define NXP_HQV_SUBPIC_FLIP 0x00008000
+
+#define NXP_HQV_SW_FLIP 0x00000010
+
 #define NXP_LL_MODE_2D 0x08
 
 #define NXP_LL_MODE_VIDEO 0x04
@@ -109,6 +129,12 @@
 
 #define NXP_VIA_AGP_HEADER6 0xFE050000
 
+#define NXP_TRUE 1
+
+#define NXP_FALSE 0
+
+#define NXP_Bool int
+
 enum { NXP_native_subpicture_control = NXP_REG_HQV1_INDEX | NXP_SUBP_CONTROL_STRIDE, NXP_native_subpicture_address = NXP_REG_HQV1_INDEX | NXP_SUBP_STARTADDR, NXP_native_subpicture_enable = NXP_SUBP_HQV_ENABLE };
 
 typedef struct {
@@ -120,6 +146,30 @@ typedef struct {
 typedef struct {
     CARD32 palette[16]; unsigned offset, stride; int ia44;
 } NXP_ViaXvMCSubPicture;
+/* A packet entry already owns this encoder exclusively; no callback runs
+ * during quantizer copying. Borrow that exclusion for the original mutex. */
+typedef struct chrome_xvmc_packets NXP_Display;
+typedef struct { NXP_ViaXvMCContext *privData; } NXP_XvMCContext;
+#define NXP_error_base BadValue
+#define NXP_ppthread_mutex_lock(arg) ((void)display)
+#define NXP_ppthread_mutex_unlock(arg) ((void)display)
+
+
+#define NXP_HQV_SHADOW_BASE 0x3CC
+#define NXP_HQV_SHADOW_SIZE 13
+
+#define NXP_SETHQVSHADOW(shadow, offset, value)                         \
+    do {                                                                \
+        NXP_HQVRegister *r = (shadow) + (((offset) - NXP_HQV_SHADOW_BASE) >> 2); \
+        r->data = (value);                                              \
+        r->set = NXP_TRUE;                                                      \
+    } while(0)
+
+#define NXP_GETHQVSHADOW(shadow, offset)  ((shadow)[(offset - NXP_HQV_SHADOW_BASE) >> 2].data)
+
+
+typedef struct { CARD32 data; int set; } NXP_HQVRegister;
+#define NXP_hqvShadow (xl->shadow)
 
 
 struct NXP__XvMCLowLevel;
@@ -132,9 +182,11 @@ typedef struct NXP__ViaCommandBuffer {
 typedef struct NXP__XvMCLowLevel {
     NXP_ViaCommandBuffer agpBuf, *videoBuf; unsigned errors;
     struct chrome_xvmc_packets *transport;
+    NXP_HQVRegister shadow[NXP_HQV_SHADOW_SIZE];
 } NXP_XvMCLowLevel;
 static void NXP_agpFlush(NXP_ViaCommandBuffer *, NXP_XvMCLowLevel *);
 static void NXP_syncDMA(NXP_XvMCLowLevel *, unsigned);
+static void NXP_syncVideo(NXP_XvMCLowLevel *, unsigned);
 static CARD32 NXP_VIDIN(NXP_XvMCLowLevel *, unsigned);
 
 
@@ -224,6 +276,51 @@ NXP_defaultQMatrices(NXP_ViaXvMCContext * ctx)
     ctx->nonIntraLoaded = 0;
 }
 
+static int
+NXP_XvMCLoadQMatrix(NXP_Display * display, NXP_XvMCContext * context,
+    const XvMCQMatrix * qmx)
+{
+    NXP_ViaXvMCContext * pViaXvMC;
+
+    if ((display == NULL) || (context == NULL)) {
+        return BadValue;
+    }
+    if (NULL == (pViaXvMC = context->privData)) {
+        return (NXP_error_base + XvMCBadContext);
+    }
+
+    NXP_ppthread_mutex_lock(&pViaXvMC->ctxMutex);
+    if (qmx->load_intra_quantiser_matrix) {
+        memcpy(pViaXvMC->intra_quantiser_matrix,
+            qmx->intra_quantiser_matrix, sizeof(qmx->intra_quantiser_matrix));
+        pViaXvMC->intraLoaded = 0;
+    }
+
+    if (qmx->load_non_intra_quantiser_matrix) {
+        memcpy(pViaXvMC->non_intra_quantiser_matrix,
+            qmx->non_intra_quantiser_matrix,
+            sizeof(qmx->non_intra_quantiser_matrix));
+        pViaXvMC->nonIntraLoaded = 0;
+    }
+
+    if (qmx->load_chroma_intra_quantiser_matrix) {
+        memcpy(pViaXvMC->chroma_intra_quantiser_matrix,
+            qmx->chroma_intra_quantiser_matrix,
+            sizeof(qmx->chroma_intra_quantiser_matrix));
+        pViaXvMC->chromaIntraLoaded = 0;
+    }
+
+    if (qmx->load_chroma_non_intra_quantiser_matrix) {
+        memcpy(pViaXvMC->chroma_non_intra_quantiser_matrix,
+            qmx->chroma_non_intra_quantiser_matrix,
+            sizeof(qmx->chroma_non_intra_quantiser_matrix));
+        pViaXvMC->chromaNonIntraLoaded = 0;
+    }
+    NXP_ppthread_mutex_unlock(&pViaXvMC->ctxMutex);
+
+    return Success;
+}
+
 static void
 NXP_finish_header_agp(NXP_ViaCommandBuffer * cb)
 {
@@ -253,6 +350,140 @@ NXP_finish_header_agp(NXP_ViaCommandBuffer * cb)
             NXP_OUT_RING_AGP(cb, 0x00000000);
     }
     cb->mode = 0;
+}
+
+static void
+NXP_initHQVShadow(NXP_HQVRegister * r)
+{
+    int i;
+
+    for (i = 0; i < NXP_HQV_SHADOW_SIZE; ++i) {
+        r->data = 0;
+        r++->set = NXP_FALSE;
+    }
+}
+
+static void
+NXP_setHQVDeblocking(NXP_HQVRegister * shadow, NXP_Bool on, NXP_Bool lowPass)
+{
+    CARD32 tmp = NXP_GETHQVSHADOW(shadow, 0x3DC);
+
+    if (!on) {
+        tmp &= ~(1 << 27);
+        NXP_SETHQVSHADOW(shadow, 0x3DC, tmp);
+        return;
+    }
+
+    tmp |= (8 << 16) | (1 << 27);
+    if (lowPass)
+        tmp |= (1 << 26);
+    NXP_SETHQVSHADOW(shadow, 0x3DC, tmp);
+
+    tmp = NXP_GETHQVSHADOW(shadow, 0x3D4);
+    tmp |= (6 << 27);
+    NXP_SETHQVSHADOW(shadow, 0x3D4, tmp);
+
+    tmp = NXP_GETHQVSHADOW(shadow, 0x3D8);
+    tmp |= ((CARD32)19 << 27);
+    NXP_SETHQVSHADOW(shadow, 0x3D8, tmp);
+}
+
+static void
+NXP_setHQVStartAddress(NXP_HQVRegister * shadow, unsigned yOffs, unsigned uOffs,
+    unsigned stride, unsigned format)
+{
+    CARD32 tmp = NXP_GETHQVSHADOW(shadow, 0x3D4);
+
+    tmp |= yOffs & 0x03FFFFF0;
+    NXP_SETHQVSHADOW(shadow, 0x3D4, tmp);
+    tmp = NXP_GETHQVSHADOW(shadow, 0x3D8);
+    tmp |= uOffs & 0x03FFFFF0;
+    NXP_SETHQVSHADOW(shadow, 0x3D8, tmp);
+    tmp = NXP_GETHQVSHADOW(shadow, 0x3F8);
+    tmp |= (stride & 0x1FF8);
+    NXP_SETHQVSHADOW(shadow, 0x3F8, tmp);
+    tmp = NXP_GETHQVSHADOW(shadow, 0x3D0);
+
+    if (format == 0) {
+        /*
+         * NV12
+         */
+        tmp |= ((CARD32)0x0C << 28);
+    } else if (format == 1) {
+        /*
+         * RGB16
+         */
+        tmp |= (0x02 << 28);
+    } else if (format == 2) {
+        /*
+         * RGB32
+         */
+        ;
+    }
+    NXP_SETHQVSHADOW(shadow, 0x3D0, tmp);
+}
+
+static void
+NXP_setHQVDeinterlacing(NXP_HQVRegister * shadow, CARD32 frameType)
+{
+    CARD32 tmp = NXP_GETHQVSHADOW(shadow, 0x3D0);
+
+    if ((frameType & XVMC_FRAME_PICTURE) == XVMC_TOP_FIELD) {
+        tmp |= NXP_HQV_FIELD_UV |
+            NXP_HQV_DEINTERLACE | NXP_HQV_FIELD_2_FRAME | NXP_HQV_FRAME_2_FIELD;
+    } else if ((frameType & XVMC_FRAME_PICTURE) == XVMC_BOTTOM_FIELD) {
+        tmp |= NXP_HQV_FIELD_UV |
+            NXP_HQV_DEINTERLACE |
+            NXP_HQV_FIELD_2_FRAME | NXP_HQV_FRAME_2_FIELD | NXP_HQV_FLIP_ODD;
+    }
+    NXP_SETHQVSHADOW(shadow, 0x3D0, tmp);
+}
+
+static void
+NXP_setHQVTripleBuffer(NXP_HQVRegister * shadow, NXP_Bool on)
+{
+    CARD32 tmp = NXP_GETHQVSHADOW(shadow, 0x3D0);
+
+    if (on)
+        tmp |= (1 << 26);
+    else
+        tmp &= ~(1 << 26);
+    NXP_SETHQVSHADOW(shadow, 0x3D0, tmp);
+}
+
+static void
+NXP_uploadHQVShadow(NXP_XvMCLowLevel * xl, unsigned offset, NXP_HQVRegister * shadow,
+    NXP_Bool flip)
+{
+    int i;
+    CARD32 tmp;
+    NXP_ViaCommandBuffer *cb = xl->videoBuf;
+
+    NXP_BEGIN_HEADER6_DATA(cb, xl, NXP_HQV_SHADOW_SIZE);
+    NXP_WAITFLAGS(cb, NXP_LL_MODE_VIDEO);
+
+    if (shadow[0].set)
+        NXP_OUT_RING_QW_AGP(cb, 0x3CC + offset, 0);
+
+    for (i = 2; i < NXP_HQV_SHADOW_SIZE; ++i) {
+        if (shadow[i].set) {
+            NXP_OUT_RING_QW_AGP(cb, offset + NXP_HQV_SHADOW_BASE + (i << 2),
+                shadow[i].data);
+            shadow[i].set = NXP_FALSE;
+        }
+    }
+
+    /*
+     * Finally the control register for flip.
+     */
+
+    if (flip) {
+        tmp = NXP_GETHQVSHADOW(shadow, 0x3D0);
+        NXP_OUT_RING_QW_AGP(cb, offset + NXP_HQV_CONTROL,
+            NXP_HQV_ENABLE | NXP_HQV_GEN_IRQ | NXP_HQV_SUBPIC_FLIP | NXP_HQV_SW_FLIP | tmp);
+    }
+    shadow[0].set = NXP_FALSE;
+    shadow[1].set = NXP_FALSE;
 }
 
 static void
@@ -604,12 +835,58 @@ NXP_viaVideoSubPictureOffLocked(void *xlp)
     NXP_OUT_RING_QW_AGP(cb, proReg | NXP_SUBP_CONTROL_STRIDE,
         stride & ~NXP_SUBP_HQV_ENABLE);
 }
+
+static void
+NXP_viaVideoSetSWFLipLocked(void *xlp, unsigned yOffs, unsigned uOffs,
+    unsigned vOffs, unsigned yStride, unsigned uvStride)
+{
+    NXP_XvMCLowLevel *xl = (NXP_XvMCLowLevel *) xlp;
+
+    NXP_initHQVShadow(NXP_hqvShadow);
+    NXP_setHQVStartAddress(NXP_hqvShadow, yOffs, vOffs, yStride, 0);
+    if (xl->videoBuf == &xl->agpBuf)
+        NXP_syncDMA(xl, 1);
+    NXP_syncVideo(xl, 1);
+    NXP_uploadHQVShadow(xl, NXP_REG_HQV1_INDEX, NXP_hqvShadow, NXP_FALSE);
+    xl->videoBuf->flushFunc(xl->videoBuf, xl);
+}
+
+static void
+NXP_viaVideoSWFlipLocked(void *xlp, unsigned flags, NXP_Bool progressiveSequence)
+{
+    NXP_XvMCLowLevel *xl = (NXP_XvMCLowLevel *) xlp;
+
+    NXP_setHQVDeinterlacing(NXP_hqvShadow, flags);
+    NXP_setHQVDeblocking(NXP_hqvShadow,
+        ((flags & XVMC_FRAME_PICTURE) == XVMC_FRAME_PICTURE), NXP_TRUE);
+    NXP_setHQVTripleBuffer(NXP_hqvShadow, NXP_TRUE);
+    if (xl->videoBuf == &xl->agpBuf)
+        NXP_syncDMA(xl, 1);
+    NXP_syncVideo(xl, 1);
+    NXP_uploadHQVShadow(xl, NXP_REG_HQV1_INDEX, NXP_hqvShadow, NXP_TRUE);
+    xl->videoBuf->flushFunc(xl->videoBuf, xl);
+}
 #undef NXP_BEGIN_HEADER5_AGP
 #undef NXP_BEGIN_HEADER5_DATA
 #undef NXP_BEGIN_HEADER6_AGP
 #undef NXP_BEGIN_HEADER6_DATA
 #undef NXP_BEGIN_RING_AGP
+#undef NXP_Bool
+#undef NXP_FALSE
+#undef NXP_GETHQVSHADOW
 #undef NXP_H1_ADDR
+#undef NXP_HQV_CONTROL
+#undef NXP_HQV_DEINTERLACE
+#undef NXP_HQV_ENABLE
+#undef NXP_HQV_FIELD_2_FRAME
+#undef NXP_HQV_FIELD_UV
+#undef NXP_HQV_FLIP_ODD
+#undef NXP_HQV_FRAME_2_FIELD
+#undef NXP_HQV_GEN_IRQ
+#undef NXP_HQV_SHADOW_BASE
+#undef NXP_HQV_SHADOW_SIZE
+#undef NXP_HQV_SUBPIC_FLIP
+#undef NXP_HQV_SW_FLIP
 #undef NXP_LL_AGP_CMDBUF_SIZE
 #undef NXP_LL_DECODER_TIMEDOUT
 #undef NXP_LL_IDCT_FIFO_ERROR
@@ -622,12 +899,14 @@ NXP_viaVideoSubPictureOffLocked(void *xlp)
 #undef NXP_OUT_RING_QW_AGP
 #undef NXP_RAM_TABLE_CONTROL
 #undef NXP_REG_HQV1_INDEX
+#undef NXP_SETHQVSHADOW
 #undef NXP_SUBP_AI44
 #undef NXP_SUBP_CONTROL_STRIDE
 #undef NXP_SUBP_HQV_ENABLE
 #undef NXP_SUBP_IA44
 #undef NXP_SUBP_STARTADDR
 #undef NXP_SUBP_STRIDE_MASK
+#undef NXP_TRUE
 #undef NXP_VIABLIT_FILL
 #undef NXP_VIABLIT_TRANSCOPY
 #undef NXP_VIA_AGP_HEADER5
@@ -655,3 +934,7 @@ NXP_viaVideoSubPictureOffLocked(void *xlp)
 #undef NXP_VIA_REG_SRCPOS
 #undef NXP_VIA_SUBPIC_PALETTE_SIZE
 #undef NXP_WAITFLAGS
+#undef NXP_hqvShadow
+#undef NXP_error_base
+#undef NXP_ppthread_mutex_lock
+#undef NXP_ppthread_mutex_unlock

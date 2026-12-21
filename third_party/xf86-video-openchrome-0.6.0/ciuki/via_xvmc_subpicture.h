@@ -1,6 +1,9 @@
 /* Native storage/identity adapter for whole upstream subpicture composition.
  * The existing typed DIX guard holds presenter/resource exclusion throughout.
  * SPDX-License-Identifier: MIT */
+typedef struct { int x, y, w, h; } NXC_XvMCRegion;
+typedef struct { Bool touched; } NXC_drawableInfo;
+typedef struct { unsigned width, height; char *data; } NXC_PresentImage;
 typedef struct NXC_ViaXvMCContext {
     VIAPtr via;
     unsigned char *fbAddress;
@@ -9,6 +12,14 @@ typedef struct NXC_ViaXvMCContext {
     unsigned xvMCPort, chipId, rendSurf[3];
     int useAGP;
     CARD32 timeStamp;
+    unsigned ctxNo, port, lastSrfDisplaying;
+    int haveXv, attribChanged;
+    ViaXvMCAttrHolder attrib;
+    XF86AttributeRec attribDesc[VIA_NUM_XVMC_ATTRIBUTES];
+    NXC_XvMCRegion sRegion, dRegion;
+    PixmapPtr draw;
+    RegionPtr gc;
+    NXC_PresentImage *xvImage;
 } NXC_ViaXvMCContext;
 typedef struct {
     NXC_ViaXvMCContext *privContext;
@@ -24,7 +35,7 @@ typedef struct {
     NXC_ViaXvMCContext *privContext;
     NXC_ViaXvMCSubPicture *privSubPic;
     unsigned srfNo, width, height, yStride, offsets[2];
-    int needsSync, syncMode;
+    int needsSync, syncMode, progressiveSequence;
     CARD32 timeStamp;
 } NXC_ViaXvMCSurface;
 typedef struct { void *privData; } NXC_XvMCSurface;
@@ -35,7 +46,18 @@ typedef struct {
     unsigned width, height;
     int id;
 } NXC_XvImage;
-typedef struct { int error; } NXC_Display;
+typedef struct {
+    int error;
+    PixmapPtr destination;
+    RegionPtr clip;
+    NXC_PresentImage image;
+    NXC_ViaXvMCContext *context;
+    unsigned adaptor, port;
+    unsigned drawable_visits;
+    NXC_drawableInfo drawable;
+    XF86VideoAdaptorPtr attribute_source;
+    bool defer_attributes;
+} NXC_Display;
 static unsigned NXC_syncXvMCLowLevel(struct via_native_xvmc_frame *frame, unsigned mode,
                                    unsigned sleep, CARD32 stamp)
 {

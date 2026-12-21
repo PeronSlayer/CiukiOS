@@ -518,6 +518,8 @@ ViaXvMCCreateContext(ScrnInfoPtr pScrn, XvMCContextPtr pContext,
                            (pVia->Chipset == VIA_PM800) ||
                            (pVia->Chipset == VIA_P4M900)));
     cPriv->native_use_agp = contextRec->useAGP;
+    cPriv->native_attributes = contextRec->initAttrs;
+    cPriv->native_attributes_changed = TRUE;
     contextRec->chipId = pVia->ChipId;
     contextRec->screen = pScrn->scrnIndex;
     contextRec->depth = pScrn->bitsPerPixel;
@@ -1005,6 +1007,7 @@ viaXvMCInterceptPutImage(ScrnInfoPtr pScrn, short src_x, short src_y,
                          short height, Bool sync, RegionPtr clipBoxes,
                          pointer data, DrawablePtr pDraw)
 {
+    int native_attribute_error;
     viaPortPrivPtr pPriv = (viaPortPrivPtr) data;
     ViaXvMCXVPriv *vx = (ViaXvMCXVPriv *) pPriv->xvmc_priv;
 
@@ -1019,17 +1022,17 @@ viaXvMCInterceptPutImage(ScrnInfoPtr pScrn, short src_x, short src_y,
             case VIA_XVMC_COMMAND_ATTRIBUTES:
                 if ((vXvMCData->ctxNo | VIA_XVMC_VALID) != vx->ctxDisplaying)
                     return 1;
-                viaXvMCDisplayAttributes(pScrn, &vXvMCData->attrib, pPriv);
+                if ((native_attribute_error = viaXvMCDisplayAttributes(pScrn, &vXvMCData->attrib, pPriv)) != Success) return native_attribute_error;
                 return 0;
             case VIA_XVMC_COMMAND_FDISPLAY:
                 if (sAPriv->XvMCDisplaying[vx->xvmc_port] != vXvMCData->srfNo)
                     return 1;
-                viaXvMCDisplayAttributes(pScrn, &vXvMCData->attrib, pPriv);
+                if ((native_attribute_error = viaXvMCDisplayAttributes(pScrn, &vXvMCData->attrib, pPriv)) != Success) return native_attribute_error;
                 vx->ctxDisplaying = vXvMCData->ctxNo;
                 break;
             case VIA_XVMC_COMMAND_DISPLAY:
                 if ((vXvMCData->ctxNo | VIA_XVMC_VALID) != vx->ctxDisplaying) {
-                    viaXvMCDisplayAttributes(pScrn, &vXvMCData->attrib, pPriv);
+                    if ((native_attribute_error = viaXvMCDisplayAttributes(pScrn, &vXvMCData->attrib, pPriv)) != Success) return native_attribute_error;
                 }
                 if (sAPriv->XvMCDisplaying[vx->xvmc_port] != vXvMCData->srfNo)
                     return 1;
@@ -1049,11 +1052,11 @@ viaXvMCInterceptPutImage(ScrnInfoPtr pScrn, short src_x, short src_y,
             }
         } else {
             if ((VIA_XVMC_MAX_CONTEXTS | VIA_XVMC_VALID) != vx->ctxDisplaying) {
-                viaXvMCDisplayAttributes(pScrn, &vx->xvAttr, pPriv);
+                if ((native_attribute_error = viaXvMCDisplayAttributes(pScrn, &vx->xvAttr, pPriv)) != Success) return native_attribute_error;
                 vx->ctxDisplaying = VIA_XVMC_MAX_CONTEXTS | VIA_XVMC_VALID;
             } else if (vx->newAttribute) {
                 vx->newAttribute = 0;
-                viaXvMCDisplayAttributes(pScrn, &vx->xvAttr, pPriv);
+                if ((native_attribute_error = viaXvMCDisplayAttributes(pScrn, &vx->xvAttr, pPriv)) != Success) return native_attribute_error;
             }
             if (viaXvMCSetDisplayLock(pScrn, vx)) return BadAccess;
         }
@@ -1074,5 +1077,6 @@ viaXvMCPutImageSize(ScrnInfoPtr pScrn)
 #include "via_xvmc_copy.h"
 #include "via_xvmc_decode.h"
 #include "via_xvmc_subpicture.h"
+#include "via_xvmc_present.h"
 
 #endif /* HAVE_DRI */

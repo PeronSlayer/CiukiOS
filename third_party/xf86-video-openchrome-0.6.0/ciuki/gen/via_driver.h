@@ -147,6 +147,7 @@ enum dri_type {
 
 #ifdef HAVE_DRI
 
+#include "via_xvmc.h"
 #define VIA_XVMC_MAX_BUFFERS 2
 #define VIA_XVMC_MAX_CONTEXTS 4
 #define VIA_XVMC_MAX_SURFACES 20
@@ -156,11 +157,17 @@ typedef struct {
     unsigned long offsets[VIA_XVMC_MAX_BUFFERS];
     CARD32 native_palette[16];
     XID native_subpicture;
+    Bool native_progressive;
 } ViaXvMCSurfacePriv;
 
 typedef struct {
     drm_context_t drmCtx;
     Bool native_use_agp;
+    ViaXvMCAttrHolder native_attributes;
+    Bool native_attributes_changed;
+    Bool native_have_xv;
+    unsigned native_last_displayed;
+    int native_source[4], native_destination[4];
 } ViaXvMCContextPriv;
 
 typedef struct {

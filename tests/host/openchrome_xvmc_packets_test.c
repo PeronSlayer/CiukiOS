@@ -12,7 +12,7 @@ struct rig {
     bool pro, fail_alloc, reenter, idle_error, read_error;
     unsigned idles;
     unsigned pci_batches;
-    uint32_t control, address;
+    uint32_t control, address, hqv;
     unsigned live, batches, fail_at, count;
     struct chrome_xvmc_packets *encoder;
     struct write *writes;
@@ -24,10 +24,11 @@ static void release(void *ctx, void *p)
 static void write_word(struct rig *r, uint32_t reg, uint32_t value)
 {
     assert(r->count < 100000 && (reg < 0x60 || (reg >= 0xc00 && reg <= 0xcff) ||
-        (reg >= 0x3c0 && reg <= 0x3cc) || (reg >= 0x13c0 && reg <= 0x13cc)) && !(reg & 3));
+        (reg >= 0x3c0 && reg <= 0x3fc) || (reg >= 0x13c0 && reg <= 0x13fc)) && !(reg & 3));
     r->writes[r->count++] = (struct write){reg, value};
     if(reg==(r->pro?0x13c0:0x3c0))r->control=value;
     if(reg==(r->pro?0x13c4:0x3c4))r->address=value;
+    if(reg==(r->pro?0x13d0:0x3d0))r->hqv=value;
 }
 static int submit(void *ctx, const uint32_t *p, unsigned count, unsigned flags, bool pci)
 {
@@ -35,6 +36,8 @@ static int submit(void *ctx, const uint32_t *p, unsigned count, unsigned flags, 
     if (pci) { assert(!r->pro && (flags & 4)); r->pci_batches++; }
     if (r->reenter) {
         assert(chrome_xvmc_packets_reset(r->encoder) == -16);
+        assert(chrome_xvmc_packets_video_address(r->encoder,0x100000,0x118000,0x110000,256)==-16);
+        assert(chrome_xvmc_packets_video_flip(r->encoder,3,false)==-16);
         assert(chrome_xvmc_packets_flush(r->encoder) == -16);
         assert(chrome_xvmc_packets_slice(r->encoder, p, 4, 0) == -16);
         chrome_xvmc_packets_destroy(r->encoder); assert(r->live == 1);
@@ -82,8 +85,8 @@ static int read_register(void *ctx,uint32_t offset,uint32_t *value)
         chrome_xvmc_packets_destroy(r->encoder);assert(r->live==1);
     }
     if(r->read_error)return -5;
-    assert(offset==(r->pro?0x13c0:0x3c0) || offset==(r->pro?0x13c4:0x3c4));
-    *value=offset==(r->pro?0x13c0:0x3c0)?r->control:r->address;return 0;
+    assert(offset==(r->pro?0x13c0:0x3c0) || offset==(r->pro?0x13c4:0x3c4) || offset==0x3d0);
+    *value=offset==(r->pro?0x13c0:0x3c0)?r->control:offset==0x3d0?r->hqv:r->address;return 0;
 }
 static void begin(struct rig *r, bool pro)
 {
@@ -95,7 +98,12 @@ static void begin(struct rig *r, bool pro)
 static void end(struct rig *r)
 { chrome_xvmc_packets_destroy(r->encoder); assert(!r->live); free(r->writes); }
 static void expect(struct rig *r, unsigned *index, uint32_t reg, uint32_t value)
-{ assert(*index < r->count && r->writes[*index].reg == reg && r->writes[*index].value == value); (*index)++; }
+{
+    if (*index < r->count && (r->writes[*index].reg != reg || r->writes[*index].value != value))
+        fprintf(stderr,"packet %u pro=%u: got %x=%x, expected %x=%x\n",*index,r->pro,
+                r->writes[*index].reg,r->writes[*index].value,reg,value);
+    assert(*index < r->count && r->writes[*index].reg == reg && r->writes[*index].value == value); (*index)++;
+}
 static void reset_test(bool pro)
 {
     struct rig r; begin(&r, pro); assert(!chrome_xvmc_packets_reset(r.encoder));
@@ -260,6 +268,30 @@ static void picture_test(bool pro)
     assert(!chrome_xvmc_packets_picture(r.encoder, 720, 480, &c, &matrix));
     assert(!chrome_xvmc_packets_flush(r.encoder)); assert(r.count == 72);
     for (unsigned j = 0; j < r.count; j++) if (r.writes[j].reg == 0xc60) assert(r.writes[j].value == UINT32_MAX);
+    for(unsigned slot=0;slot<4;slot++) {
+        memset(&matrix,0,sizeof(matrix));
+        unsigned char *tables[]={matrix.intra_quantiser_matrix,matrix.non_intra_quantiser_matrix,
+            matrix.chroma_intra_quantiser_matrix,matrix.chroma_non_intra_quantiser_matrix};
+        matrix.load_intra_quantiser_matrix=slot==0;
+        matrix.load_non_intra_quantiser_matrix=slot==1;
+        matrix.load_chroma_intra_quantiser_matrix=slot==2;
+        matrix.load_chroma_non_intra_quantiser_matrix=slot==3;
+        for(unsigned j=0;j<64;j++)tables[slot][j]=(unsigned char)(slot*61+j*7+0x81);
+        r.count=0;i=0;
+        assert(!chrome_xvmc_packets_picture(r.encoder,720,480,&c,&matrix));
+        assert(!chrome_xvmc_packets_flush(r.encoder));
+        expect(&r,&i,0xc00,0x5c);expect(&r,&i,0xc5c,slot);
+        for(unsigned j=0;j<64;j+=4) {
+            uint32_t word=0;
+            for(unsigned k=0;k<4;k++)word|=(uint32_t)(unsigned char)(slot*61+(j+k)*7+0x81)<<(k*8);
+            expect(&r,&i,0xc60,word);
+        }
+        expect(&r,&i,0xc90,0x00b5c546);expect(&r,&i,0xc94,0x0105b06b);expect(&r,&i,0xc98,0x00a67654);
+        assert(i==r.count && i==21);
+        memset(&matrix,0,sizeof(matrix));r.count=0;
+        assert(!chrome_xvmc_packets_picture(r.encoder,720,480,&c,&matrix));
+        assert(!chrome_xvmc_packets_flush(r.encoder) && r.count==4);
+    }
     end(&r);
 }
 static void slices(bool pro)
@@ -330,9 +362,55 @@ static void failures(bool pro)
         free(data); end(&r);
     }
 }
+static void video_test(bool pro)
+{
+    for (unsigned field=1;field<=3;field++) for (unsigned progressive=0;progressive<2;progressive++) {
+        struct rig r;begin(&r,pro);r.reenter=true;
+        assert(!chrome_xvmc_packets_video_address(r.encoder,0x100000,0x118000,0x110000,256));
+        assert(!chrome_xvmc_packets_video_flip(r.encoder,field,progressive));
+        assert(!chrome_xvmc_packets_flush(r.encoder));unsigned i=0;
+        if(pro) {
+            expect(&r,&i,0x13d4,0x100000);expect(&r,&i,0x13d8,0x110000);expect(&r,&i,0x13f8,256);
+            uint32_t mask=field==3?0:field==1?0x170000:0x170020;
+            /* Pro's original path ignores progressiveSequence, and enables
+             * triple buffering/deblocking for a frame. Literal oracle. */
+            if(field==3) {
+                expect(&r,&i,0x13d4,0x30100000);expect(&r,&i,0x13d8,0x98110000);
+                expect(&r,&i,0x13dc,0x0c080000);
+            } else expect(&r,&i,0x13dc,0);
+            expect(&r,&i,0x13d0,0xcc008090|mask);assert(r.idles==4);
+        } else {
+            expect(&r,&i,0x3d4,0x100000);expect(&r,&i,0x3d8,0x118000);expect(&r,&i,0x3dc,0x110000);
+            uint32_t mask=field==3?0x8011:field==1?0x178011:0x178031;
+            if(progressive)mask&=~0x100000u;
+            expect(&r,&i,0x3d0,mask);assert(r.pci_batches==1);
+        }
+        assert(i==r.count);end(&r);
+    }
+    struct rig r;begin(&r,pro);
+    assert(chrome_xvmc_packets_video_address(r.encoder,1,0,0,256)==-22);
+    assert(chrome_xvmc_packets_video_address(r.encoder,0,0,0,0)==-22);
+    assert(chrome_xvmc_packets_video_flip(r.encoder,0,false)==-22);
+    assert(!r.batches);end(&r);
+    begin(&r,pro);r.fail_at=1;
+    int error=chrome_xvmc_packets_video_address(r.encoder,0x100000,0x118000,0x110000,256);
+    if(!error)error=chrome_xvmc_packets_flush(r.encoder);
+    assert(error==-5 && r.batches==1);
+    assert(chrome_xvmc_packets_video_flip(r.encoder,3,true)==-5);end(&r);
+    if(pro) {
+        begin(&r,pro);r.idle_error=true;
+        assert(chrome_xvmc_packets_video_address(r.encoder,0x100000,0x118000,0x110000,256)==-5 && !r.batches);
+        end(&r);
+    } else {
+        begin(&r,pro);r.read_error=true;
+        assert(!chrome_xvmc_packets_video_address(r.encoder,0x100000,0x118000,0x110000,256));
+        assert(chrome_xvmc_packets_video_flip(r.encoder,3,false)==-5 && !r.batches);
+        end(&r);
+    }
+}
 int main(void)
 {
-    for (unsigned pro = 0; pro < 2; pro++) { reset_test(pro); picture_test(pro); slices(pro); failures(pro); fill_test(pro); copy_test(pro); palette_test(pro); subpicture_off_test(pro); }
+    for (unsigned pro = 0; pro < 2; pro++) { reset_test(pro); picture_test(pro); slices(pro); failures(pro); fill_test(pro); copy_test(pro); palette_test(pro); subpicture_off_test(pro); video_test(pro); }
     puts("OpenChrome MPEG packets: normal/Pro reset, references, matrices, slices, boundaries and failure retention PASS");
     return 0;
 }

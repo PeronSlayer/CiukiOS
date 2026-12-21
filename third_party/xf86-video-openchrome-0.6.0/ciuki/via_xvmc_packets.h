@@ -28,6 +28,10 @@ int chrome_xvmc_packets_reset(struct chrome_xvmc_packets *);
 int chrome_xvmc_packets_stride(struct chrome_xvmc_packets *, unsigned y_stride);
 int chrome_xvmc_packets_surface(struct chrome_xvmc_packets *, unsigned index,
                                uint32_t y, uint32_t u, uint32_t v);
+/* Trusted caller validates all original plane footprints against owned BOs. */
+int chrome_xvmc_packets_video_address(struct chrome_xvmc_packets *, uint32_t y, uint32_t u,
+                                      uint32_t v, unsigned pitch);
+int chrome_xvmc_packets_video_flip(struct chrome_xvmc_packets *, unsigned flags, bool progressive);
 /* Original eight-bit subpicture clear through the complete viaBlit encoder.
  * The native caller must validate the entire destination against its BO. */
 int chrome_xvmc_packets_fill(struct chrome_xvmc_packets *, uint32_t destination,

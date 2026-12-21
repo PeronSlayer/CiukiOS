@@ -318,7 +318,8 @@
     "protocol": "third_party/videoproto-2.3.2/UPSTREAM.json",
     "retirement": "Original driver destructors run in the native pre-unlink resource guard; preallocated staged completion retains client identity/IDs/references on refusal, prevents duplicate child/final-context destruction and freezes retiring records. No decoder frontend or device recovery is provided.",
     "storage": "Private kernel access (no generated patch ID): actual active client typed child on expected screen, captured authority and idle proof, mutation/reentry exclusion during trusted native copy, post client/generation/fault checks. No decoder frontend or public ABI.",
-    "surface_references": "Kernel-only atomic lookup of up to three owned surfaces on one screen and original parent, native retirement proof and mutation/reentry guard through trusted callback, post generation/client/fault check; no new generated patch ID or SDK ABI."
+    "surface_references": "Kernel-only atomic lookup of up to three owned surfaces on one screen and original parent, native retirement proof and mutation/reentry guard through trusted callback, post generation/client/fault check; no new generated patch ID or SDK ABI.",
+    "context_access": "Kernel-only typed context lookup under the same active-client/screen/VT/owner/retirement guard, mutation and reentry exclusion, post client/generation/fault checks. Used for actual VIA native attributes. No generated patch ID, public record, hardware map or device algorithm."
   },
   "native_dri1": {
     "sources": [

@@ -250,7 +250,10 @@ static int viaFrameVisit(ScreenPtr screen, void *const *children, unsigned count
     if(error && !f->error)viaFrameFail(f,-5);
     /* Whole BeginSurface clears its target's deferred subpicture. Publish
      * that original state only after this synchronous frame completes. */
-    if (!f->error) target_record->native_subpicture = 0;
+    if (!f->error) {
+        target_record->native_subpicture = 0;
+        target_record->native_progressive = surfaces[0].progressiveSequence;
+    }
     chrome_xvmc_packets_destroy(f->packets); f->packets=NULL;
     return f->error;
 }

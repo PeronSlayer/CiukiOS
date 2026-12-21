@@ -17,7 +17,7 @@ static XF86VideoAdaptorPtr adaptor(struct xddx_screen *s, unsigned a, unsigned p
     XF86VideoAdaptorPtr p = s->adaptors[a];
     return p && port < (unsigned)p->nPorts && p->pPortPrivates ? p : NULL;
 }
-int xddx_xv_put_image(PixmapPtr dst, const struct xddx_xv_image *q, RegionPtr region)
+static int put_image(PixmapPtr dst, const struct xddx_xv_image *q, RegionPtr region, int *status)
 {
     if (!dst || !q || !xddx_pixmap_tracked(dst) || !region || REGION_NAR(region)) return -22;
     struct xddx_screen *s = state(dst->drawable.pScreen);
@@ -43,11 +43,16 @@ int xddx_xv_put_image(PixmapPtr dst, const struct xddx_xv_image *q, RegionPtr re
     int e = a->PutImage(s->scrn, q->src_x, q->src_y, q->dst_x, q->dst_y,
                          q->src_w, q->src_h, q->dst_w, q->dst_h, q->format, (unsigned char *)q->data,
                          width, height, TRUE, &clip, a->pPortPrivates[q->port].ptr, &dst->drawable);
+    if (status) *status = e;
     REGION_UNINIT(dst->drawable.pScreen, &clip);
     if (xddx_current->fault) return -5;
     if (e != Success) return e == BadAlloc ? -12 : -95;
     return s->exa ? xddx_exa_sync_pixmap(dst) : xddx_sync(xddx_current);
 }
+int xddx_xv_put_image(PixmapPtr dst, const struct xddx_xv_image *q, RegionPtr region)
+{ return put_image(dst, q, region, NULL); }
+int xddx_xv_put_image_status(PixmapPtr dst, const struct xddx_xv_image *q, RegionPtr region, int *status)
+{ return status ? put_image(dst, q, region, status) : -22; }
 int xddx_xv_stop(ScreenPtr screen, unsigned a, unsigned port)
 {
     struct xddx_screen *s = state(screen); XF86VideoAdaptorPtr p = adaptor(s, a, port);

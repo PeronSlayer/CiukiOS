@@ -1687,3 +1687,96 @@ destructor guard may accept completion. The native reader and idle/submit
 callbacks all exclude packet reentry and use checked owner services.
 PATCHES 41 records the exact adaptation. This closes the new native palette
 retirement boundary; the complete frontend and admission gaps above remain.
+
+## Part 4: original native presentation and context attributes
+
+Compare the complete pinned [client overlay/presentation functions](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaXvMC.c#L737-L945)
+and [hide/context attributes](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaXvMC.c#L1774-L1945)
+with the existing owned-resource and shared XVideo services. Port the whole
+definitions through the exact generator, using the original normal/Pro
+flip encoders and whole Pro HQV shadow helpers. UPSTREAM and PATCHES 42
+record every source/version/function/hash. Keep all original register/packet
+ordering. Unsigned HQV shifts correct source UB without changing bit values;
+the original global HQV shadow belongs to each native encoder.
+
+The private native seam resolves a surface and its actual deferred subpicture
+under one typed common-parent DIX guard, with existing BO/extent/lease and
+real decoder/HQV waits. It accepts a kernel-owned tracked screen pixmap and
+bounded clip, held by the native presenter. Original Xlib image/GC/cache
+operations borrow per-call native records over the actual XVideo provider;
+no pointer survives. A fresh clip has no reusable Xlib drawable stamp, so
+the whole original path requests an overlay update every call. Recheck
+authority at each lookup and apply the existing 500 ms transaction deadline
+plus an independent 50,000-lookup bound. Original CPU/hardware locks borrow
+the enclosing guard. Preserve native quarantine and backing after failure.
+
+Context attributes, source/destination regions and last-display scalar state
+live with the actual original context. Initialize attributes from the actual
+server reply and descriptors from the registered adaptor/atoms. Shared typed
+context access uses the same client/screen/VT/owner/retirement guard, excludes
+mutation/reentry and checks generation/client/fault after callbacks. Stage
+query/get outputs until those checks pass. Attribute commands reuse the
+context's real image dimensions, preserving VIA's even-image normalization.
+Check image/GC construction failures and propagate all five original DDX
+attribute callback errors before later overlay work. An absent subpicture
+cannot name a valid resource-zero operand. Commit BeginSurface's original
+progressive flag only after its synchronous native frame succeeds.
+
+The canonical existing-master fixture exercises actual XVideo overlay/hide,
+normal PCI K8M800 and Pro AGP PM800 at 16/32 bpp over three generations,
+SAREA display/subpicture state, original plane words, attribute persistence,
+OOM/stale/foreign/type/clip refusal and retained submission failure. The
+separate literal packet oracle covers every field/progressive combination,
+HQV control/plane words, reentry and idle/submit failure. The physical model
+supplies HQV idle/completed-flip status 0x9; this is neither overlay raster
+nor decoded-MPEG evidence. Pre-collection nm and no-FPU gates remain.
+
+The [DDX lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+and [primary ownership](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication)
+were checked online. The pinned NULL rotation hooks, Linux STOP/idle reset,
+absent H6 PCI IDs and newer drm-openchrome invalid legacy ioctl handlers
+were rechecked through the GitHub connector. They supply none of the required
+missing device algorithms. Read-only Resource Kit `wrkc24_3.htm:202–212` and
+`wrkc26_5.htm:12–27` were re-read; generic fallback guidance does not close
+these obligations. The complete callable application/Xlib/DRI/drawable bridge,
+remaining low-level services and MPEG data-path qualification remain open,
+as do VIA rotation/shadow resize, whole no-mode-change hung-device recovery,
+positive H6 module/client/ownership qualification and preservation of live
+contexts across DOS. These are implementation gaps, not accepted deferrals.
+
+Preserve the original ATTRIBUTES reply 1 when another context owns the
+overlay: the whole client defers its changed values until it next displays.
+The shared XVideo dispatch optionally exposes that actual DDX reply alongside
+its unchanged native result. Only this real protocol reply with valid
+owner/fault state takes the original deferred branch; transport failure
+still quarantines and retains backing. The two-context native fixture
+checks the deferred values and the next complete original display/update.
+
+The X.Org XVideo lifecycle requires temporary hiding when a window is clipped,
+without retiring its offscreen storage (DESIGN.txt, StopVideo). A native
+empty visible clip therefore executes the complete original XvMCHideSurface
+transaction after the same typed-resource/bounds checks; it never submits a
+new display or retires the decoder BO. Match attribute descriptors at the
+first matching atom, as the original setupAttribDesc does. Canonical fixtures
+cover empty-clip hide/restore and duplicate-descriptor first-match behavior.
+
+The continuation also imports complete original `setupAttribDesc` and
+`releaseAttribDesc` (`viaXvMC.c:156–195`) from that same pinned client.
+Replace the local descriptor-selection loop with these whole functions.
+Copy the actual registered adaptor's descriptors at the native XVideo
+query edge; use the existing atom table and fallible server-owned names.
+Release all per-call names through the original helper on success and
+every failure. Query/name/reply allocation cuts preserve output sentinels,
+context state and BO claims, without device work or quarantine. This closes
+that native helper gap; application transport and the other admission
+obligations above remain incomplete.
+
+Both native packet personalities now use the complete original
+[`XvMCLoadQMatrix`](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaXvMC.c#L1127-L1172)
+to copy their private context's four matrices and reset original loaded
+flags. This replaces the earlier local copy macros. The packet entry
+already excludes mutation/reentry, so its original CPU mutex borrows that
+exclusion; no device work occurs during copying. Independent normal/Pro
+oracles check every individual selector, literal words and unchanged/reused
+matrix uploads. A persistent application context/matrix transport remains
+part of the missing full frontend.

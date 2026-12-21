@@ -222,7 +222,7 @@ static void decode_qw(uint32_t a, uint32_t b)
             uint32_t pair[2]={a,b};
             if(H.video_kind==6 && H.video_words) {
             assert(H.video_words>=2 && !(a&3) && ((a>=0xc00 && a<=0xcfc) ||
-                a==0x13c0 || a==0x13c4 || a==0x13c8));
+                (a>=0x13c0 && a<=0x13fc)));
                 memcpy(H.mmio+a,&b,4);H.video_words-=2;
             } else for(unsigned i=0;i<2;i++) {
                 if(H.video_words) {memcpy(H.mmio+H.video_register,&pair[i],4);H.video_words--;}

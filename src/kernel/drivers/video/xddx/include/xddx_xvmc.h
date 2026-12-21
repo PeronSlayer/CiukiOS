@@ -32,6 +32,9 @@ int xddx_xvmc_access_surfaces(ScreenPtr, ClientPtr, const XID *children, unsigne
 int xddx_xvmc_access_children(ScreenPtr, ClientPtr, const XID *children,
                             const bool *subpictures, unsigned count,
                             xddx_xvmc_surfaces_visit, void *ctx);
+/* Context operations borrow the same typed-resource and presenter guard. */
+typedef int (*xddx_xvmc_context_visit)(ScreenPtr, void *context, void *ctx);
+int xddx_xvmc_access_context(ScreenPtr, ClientPtr, XID context, xddx_xvmc_context_visit, void *ctx);
 /* Reset only after all screens unbind and the resource database resets. */
 void xddx_xvmc_reset(void);
 #endif

@@ -71,6 +71,10 @@ static void NXP_syncDMA(NXP_XvMCLowLevel *xl, unsigned sleep)
     p->submitting = false;
     if (error) xl->errors = 1;
 }
+/* The native idle provider executes the complete original normal/Pro MPEG
+ * and HQV waits. Keep this edge separate from copied-batch acceptance. */
+static void NXP_syncVideo(NXP_XvMCLowLevel *xl, unsigned sleep)
+{ NXP_syncDMA(xl, sleep); }
 static int packet_read(struct chrome_xvmc_packets *p, unsigned offset, uint32_t *value)
 {
     if (!packet_ready(p) || !p->io.read) return -22;
@@ -142,6 +146,24 @@ int chrome_xvmc_packets_stride(struct chrome_xvmc_packets *p, unsigned stride)
         NXP_viaMpegSetSurfaceStride(&p->state.pro.xl, &p->state.pro.context); }
     else { p->state.normal.context.yStride = stride;
         NXN_viaMpegSetSurfaceStride(&p->state.normal.xl, &p->state.normal.context); }
+    return packet_result(p);
+}
+int chrome_xvmc_packets_video_address(struct chrome_xvmc_packets *p, uint32_t y, uint32_t u,
+                                      uint32_t v, unsigned pitch)
+{
+    if (!packet_ready(p)) return p ? (p->error ? p->error : -16) : -22;
+    if (!pitch || (pitch & 31) || (pitch >> 3) > 65535 || ((y | u | v) & 15) ||
+        (p->pro && (pitch > 0x1ff8 || (y | v) > 0x03fffff0))) return -22;
+    if (p->pro) NXP_viaVideoSetSWFLipLocked(&p->state.pro.xl, y, u, v, pitch, pitch >> 1);
+    else NXN_viaVideoSetSWFLipLocked(&p->state.normal.xl, y, u, v, pitch, pitch >> 1);
+    return packet_result(p);
+}
+int chrome_xvmc_packets_video_flip(struct chrome_xvmc_packets *p, unsigned flags, bool progressive)
+{
+    if (!packet_ready(p)) return p ? (p->error ? p->error : -16) : -22;
+    if (flags != XVMC_TOP_FIELD && flags != XVMC_BOTTOM_FIELD && flags != XVMC_FRAME_PICTURE) return -22;
+    if (p->pro) NXP_viaVideoSWFlipLocked(&p->state.pro.xl, flags, progressive);
+    else NXN_viaVideoSWFlipLocked(&p->state.normal.xl, flags, progressive);
     return packet_result(p);
 }
 int chrome_xvmc_packets_fill(struct chrome_xvmc_packets *p, uint32_t destination,
@@ -250,21 +272,16 @@ int chrome_xvmc_packets_picture(struct chrome_xvmc_packets *p, unsigned width, u
 {
     if (!packet_ready(p)) return p ? (p->error ? p->error : -16) : -22;
     if (chrome_xvmc_packets_validate_picture(width, height, control)) return -22;
-    /* Only copying quantizer storage belongs to this layer. Original loaded
-     * flags and register writes remain in the complete generated functions. */
-#define LOAD_MATRIX(c, name, loaded) do { if (matrix && matrix->load_##name) { \
-    memcpy((c)->name, matrix->name, sizeof((c)->name)); (c)->loaded = 0; } } while (0)
-#define LOAD_MATRICES(c) do { \
-    LOAD_MATRIX(c, intra_quantiser_matrix, intraLoaded); \
-    LOAD_MATRIX(c, non_intra_quantiser_matrix, nonIntraLoaded); \
-    LOAD_MATRIX(c, chroma_intra_quantiser_matrix, chromaIntraLoaded); \
-    LOAD_MATRIX(c, chroma_non_intra_quantiser_matrix, chromaNonIntraLoaded); } while (0)
-    if (p->pro) { LOAD_MATRICES(&p->state.pro.context);
+    /* Whole original client matrix loading operates on this encoder's own
+     * context; the packet entry excludes reentry throughout the copy. */
+    if (p->pro) {
+        NXP_XvMCContext context = {&p->state.pro.context};
+        if (matrix && NXP_XvMCLoadQMatrix(p, &context, matrix)) return -22;
         NXP_viaMpegBeginPicture(&p->state.pro.xl, &p->state.pro.context, width, height, control); }
-    else { LOAD_MATRICES(&p->state.normal.context);
+    else {
+        NXN_XvMCContext context = {&p->state.normal.context};
+        if (matrix && NXN_XvMCLoadQMatrix(p, &context, matrix)) return -22;
         NXN_viaMpegBeginPicture(&p->state.normal.xl, &p->state.normal.context, width, height, control); }
-#undef LOAD_MATRICES
-#undef LOAD_MATRIX
     return packet_result(p);
 }
 int chrome_xvmc_packets_slice(struct chrome_xvmc_packets *p, const void *data, size_t bytes, uint32_t code)
