@@ -117,7 +117,11 @@ class Coverage(unittest.TestCase):
         families = opengl32_families()
         staged = {number: name for name, (_f, number, _s) in glm.MODULES.items()}
         radeon = (ROOT / 'src/kernel/drivers/video/radeon_kms/device.c').read_text()
-        r300 = int(re.search(r'\.name = "radeon", \.family = (\d+)u', radeon).group(1))
+        # fx-radeonops: R100/R200 boards name the classic family, R300-R500 the Gallium r300 family.
+        self.assertIn('.name = "radeon", .family = family < CHIP_R300 ? RADEON_KMS_CLASSIC_FAMILY : RADEON_KMS_R300_FAMILY',
+                      radeon)
+        kms = (ROOT / 'src/kernel/drivers/video/radeon_kms/ciuki_radeon_kms.h').read_text()
+        r300 = int(re.search(r'#define RADEON_KMS_R300_FAMILY (\d+)u', kms).group(1))
         owner = (ROOT / 'src/kernel/drivers/video/radeon2d/kms_owner.h').read_text()
         self.assertEqual(int(re.search(r'#define RADEON_KMS_GALLIUM_FAMILY (\d+)u', owner).group(1)), r300)
         self.assertEqual(r300, 11)

@@ -248,7 +248,7 @@ class ImagePayloadTests(unittest.TestCase):
         self.assertIn("Licence: MIT", whence)
         self.assertIn("Copyright 2000 Advanced Micro Devices, Inc.", whence)
         self.assertIn("Permission is hereby granted", sources["/System/firmware/r128-LICENSE.txt"].read_text())
-        self.assertEqual(len(record["files"]), 7)   # r128 (3) + fx-r300 round 5 R300/R420 (4)
+        self.assertEqual(len(record["files"]), 9)   # r128 (3) + fx-r300 round 5 R300/R420 (4) + fx-radeonops R100/R200 (2)
         image.stage_sfc(self.work / "sfc", sources)
         baseline = sources["/System/SFC.LST"].read_text()
         for row in record["files"]:
