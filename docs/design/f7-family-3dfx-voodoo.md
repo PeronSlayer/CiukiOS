@@ -2786,6 +2786,12 @@ transfer traps at its target), TF is the program's again. DR6 is reset when
 the copy is armed. A page fault the address space resolves (the stack a far
 CALL pushes, a scratch page) resumes the copy; any other exception of the
 copy is delivered at the original instruction with its registers. The
+completion itself runs under the board's lock (Part 15, review r3 finding
+1): a page it needs and finds not resident there (the scratch data page or
+the far CALL's stack reclaimed before it runs, the ordinary head or tail of
+a store straddling the window) undoes the copy, is resolved like the
+executor's own (`user_trap_result.resolve`, `arch/trap.c` `ua_fault`) and
+the instruction runs again; no window byte is stored before that undo. The
 return path to ring 3 (`proc/signal.c`) shows the original EIP and EFLAGS
 to signals, APCs, suspensions and context reads, and drops the copy when
 they change the frame (the instruction then faults again and is re-armed).
@@ -3076,3 +3082,92 @@ hold for a not-present and a copy-on-write page), `kernel32_files`
 (`WriteFile`/`ReadFile`, cached-size and positioned, through a trapped
 window with no lock held) and `voodoo_binding_test` (the resolve record
 out of `user_fault`).
+
+## fx-tdfxfin Part 15: review r3 findings
+
+Part 15 closes findings 1 and 2 of the lane's review r3
+(`build/codex/evidence/tdfxfin-review-r3.md`) with the review's exact fixes
+and the lead decisions of `docs/directives/fx-tdfxfin.md` Part 15 (lead
+decision 4 of Part 14 stands: undo and re-execute; decision 2: no retry
+limit).
+
+Sources: Intel 64 and IA-32 Architectures Software Developer's Manual
+(<https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html>):
+Vol. 3A 6.5 (a fault is reported with the machine state before the
+faulting instruction, so the handler can make the page present and restart
+it; the faulting instruction leaves no partial store), Vol. 3A 4.7
+(page-fault error code and CR2), Vol. 2A ARPL (the destination is written
+only when ZF is set), MASKMOVDQU/MASKMOVQ (the selected bytes of one
+instruction), FXSAVE (Table 3-53: without CR4.OSFXSR, MXCSR and XMM0-7 are
+not saved, so the image is stored in two parts, bytes 0-23 and 32-159).
+CiukiOS contracts: `proc/uaddr.c` `resolve_page` (no frame, swap-in or
+section fault under a preemption hold: -EBUSY; a swapped slot is paged in
+as a private writable frame, a never-touched page read in maps the shared
+zero frame copy-on-write), `ua_fault`, the reclaim eligibility of
+`frame_slot` (a Win32 scratch is `w32_locked` and never reclaimed; a native
+scratch and any stack page can be).
+
+Decisions and their implementation:
+
+- **Undo and retry at the completion (finding 1).** `user_trap_step_finish`
+  runs under the board's kmutex. Its accesses of process memory are the
+  scratch data read (stores and ARPL), the store's ordinary head or tail
+  beside the window part, and a far CALL's return fix-up on the stack. Each
+  can find a page not resident there: the scratch or the stack reclaimed
+  while the #DB slept on the board's lock, or a store's ordinary part that
+  the native step never touched (it wrote only the scratch copy), first
+  touch, copy-on-write or swapped out. Part 14 turned these into a page
+  fault the program saw. `step_retry` now restores the original frame
+  (EIP at the instruction, the program's TF, the registers before the
+  copy) and returns the page in `user_trap_result.resolve` with its access's
+  error code; `voodoo_user_step` passes it out of the `user_step` add-in
+  hook (new `struct user_trap_page *resolve` parameter of
+  `display_addin_user_step`), and `arch/trap.c` resolves it with `ua_fault`
+  after the board's lock is released and resumes the thread: the
+  instruction faults on the window again and is executed anew. Restoring
+  the frame undoes the copy completely, because nothing has reached the
+  window when the undo runs (the readiness check below refuses the store
+  before its window part) and every stepped form that stores changes only
+  the scratch and the registers of the saved frame (ARPL's ZF is in
+  EFLAGS; a far CALL's pushes lie below the restored ESP). A page that
+  cannot be resolved is delivered as the processor would: at the ordinary
+  page (the store's head or tail, the stack) with that access's error code,
+  or, for the scratch the program does not know about, as the original
+  window fault. The window gone (no board) still unwinds as before.
+  Repeated window loads on a retry are reads; a store reaches the board
+  once.
+- **Stores ready before the window part (finding 2).** New
+  `ua_user_write_ready` (`proc/uaddr.c`, `ciuki/uaddr.h`): the
+  `transfer_plain` prologue (bounds, the pin transaction, the whole range's
+  read/write rights, naming the first denied byte) and then `resolve_page`
+  on every page in ascending order, copying nothing. `ua_user_write_at`
+  runs it before it copies, so the executor's store is all or nothing on
+  resident pages too: a page-split store whose later page is refused under
+  the hold leaves the earlier page unwritten (the review's `files_test.c`
+  case). In `vm/user_trap.c`, `store_ready` checks the ordinary head and
+  tail of a store straddling the window (lowest page first) before the
+  window part is made; it replaces Part 13's rights-only `ua_range` checks,
+  so a store whose ordinary page must first be resolved makes no window
+  access before the retry (probe B1 of the review: two LFB stores for one
+  `mov [win-2], eax`, now one). The same class, audited in the executors:
+  the instructions that make more than one store, FXSAVE without
+  CR4.OSFXSR (two parts) and MASKMOVQ/MASKMOVDQU (one store per run of
+  selected bytes), check every part's ordinary bytes before the first part
+  reaches the window. Every other executor form makes at most one store,
+  after its loads; a retry repeats only loads.
+
+Evidence (host, Part 15 report `build/codex/tdfxfin-report.md`):
+`test_user_trap.py` (295 i386 cases, ASan/UBSan/LSan) adds the review's
+rows: PEXTRD and ARPL (ZF set) with the scratch data page reclaimed at the
+#DB, a far CALL m16:32 with its stack page reclaimed at the #DB (probe A1),
+PEXTRD and ARPL straddling the window's first byte with the head page not
+present or copy-on-write (probe A3), `mov [win-2], eax` with the head page
+not present (probe B1), MASKMOVDQU across the window's last byte with the
+tail page not present, and FXSAVE without OSFXSR with its second part
+ending in a tail page not present; each completes with the native result,
+one resolution per page and each window store once.
+`files_test` (production `uaddr.c`): under a hold, `ua_user_write_at` and
+`ua_user_write_ready` across a boundary whose second page is not present
+return -EBUSY naming that page and leave the first page unwritten.
+`voodoo_binding_test`: the resolve record out of `user_step`. The
+reverted-fix check makes a focused test fail for each fix.

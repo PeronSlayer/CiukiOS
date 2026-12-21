@@ -75,8 +75,14 @@ struct CKM_SCHEMA(CKM_ADDIN) display_addin {
      * thread with interrupts enabled: the board completes it with its
      * window (user_trap_step_finish). 0: not this board's window; 1: the
      * thread resumes from the frame; 2: the exception tf names is delivered
-     * (#DB after the instruction, or the original page fault at *cr2). */
-    int (*user_step)(struct proc_thread *, struct trap_frame *, uint32_t *cr2);
+     * (#DB after the instruction, or the original page fault at *cr2).
+     * Part 15 (review r3 finding 1): on 2 with a page fault the board also
+     * leaves in *resolve user_trap_result.resolve, a page the completion
+     * needed that was not resident under the board's lock ({0, 0}: none);
+     * the copy is undone (tf: the original instruction), the kernel
+     * resolves the page after the call and, when it can, resumes the
+     * thread, which runs the instruction again, as for user_fault. */
+    int (*user_step)(struct proc_thread *, struct trap_frame *, uint32_t *cr2, struct user_trap_page *resolve);
     /* fx-tdfxfin Part 13 (review r1 finding 5): a kernel copy of a syscall
      * buffer reaches [va, va + bytes) of the board's trapped window in the
      * space u (ciuki/uaddr.h ua_trap_set), in the copying thread with
@@ -103,7 +109,7 @@ void display_addin_display_event(uint32_t pid, const char *reason);
 void display_addin_power_down(void);
 bool display_addin_user_fault(struct proc_thread *, struct trap_frame *, uint32_t *address,
                               struct user_trap_page *resolve);
-int display_addin_user_step(struct proc_thread *, struct trap_frame *, uint32_t *cr2);
+int display_addin_user_step(struct proc_thread *, struct trap_frame *, uint32_t *cr2, struct user_trap_page *resolve);
 int display_addin_user_access(struct uaddr *u, uint32_t va, void *buffer, uint32_t bytes, bool write, uint32_t *done);
 /* Part 14 (review r2 finding 1): proc/uaddr.c refused a kernel copy of
  * `operands` window operands made under `holds` preemption holds (a lock

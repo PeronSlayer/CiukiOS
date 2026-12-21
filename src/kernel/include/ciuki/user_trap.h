@@ -147,7 +147,11 @@ struct user_trap_result {
      * exact page that failed: ua_user_read_at/ua_user_write_at); a page of
      * the single-step scratch names that page (error code write) while cr2
      * stays the window fault. When the page cannot be resolved, the page
-     * fault tf and cr2 name is delivered as before. */
+     * fault tf and cr2 name is delivered as before. Part 15 (review r3
+     * finding 1): user_trap_step_finish reports a page its completion
+     * needs the same way (see there); a store's ordinary part is checked
+     * resident before its window part is made (ua_user_write_ready), so a
+     * retried instruction never repeats a window store. */
     struct user_trap_page resolve;
 };
 /* The instruction at tf->eip faulted at `address` inside w. Executes it and
@@ -270,7 +274,21 @@ struct user_trap_step {
  * user_trap_step_window(), NULL when that window is gone; a store into the
  * window then is not made and the original page fault is delivered).
  * true: resume from tf. false: deliver tf->vector (1: #DB, r->dr6 its DR6;
- * 14: the page fault at *cr2 with tf->err) from the frame in tf. */
+ * 14: the page fault at *cr2 with tf->err) from the frame in tf.
+ * fx-tdfxfin Part 15 (review r3 finding 1): the completion runs under the
+ * board's lock too. A page it needs that is not resident there (the
+ * scratch data page or a far CALL's stack reclaimed while the #DB waited
+ * for the lock; the ordinary head or tail of a store straddling the
+ * window, never touched by the native step) undoes the copy: false with
+ * tf the original instruction's frame (EIP at it, the program's TF),
+ * vector 14, and r->resolve the page with its access's error code. The
+ * kernel resolves it after the lock (arch/trap.c ua_fault) and resumes
+ * from tf, so the instruction faults on the window again and is executed
+ * anew; no window byte was stored before the undo. When the page cannot be
+ * resolved, the fault in tf and *cr2 is delivered: at the ordinary page
+ * for a store's head or tail and for the stack, at the window (the
+ * original fault) for the scratch. Each retry is a new ring-3 fault; no
+ * retry limit is kept (lead decision 2 of Part 14). */
 CKM_EXPORT bool user_trap_step_finish(const struct uaddr *u, struct trap_frame *tf, const struct user_trap_window *w,
                                       struct user_trap_result *r, uint32_t *cr2);
 /* The fault address the armed step was made for (the driver resolves its

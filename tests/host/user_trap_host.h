@@ -28,6 +28,9 @@ struct user_trap_host_stats {
      * one page at one instruction (a wrong address would loop) */
     uint64_t resolutions;
     uint32_t first_resolved, resolved_address, resolved_err, resolved_eip, repeats;
+    /* Part 15 (review r3 finding 1): of those, the pages the single-step
+     * completion reported (the copy undone, the instruction run again) */
+    uint64_t step_resolutions;
 };
 extern struct user_trap_host_stats user_trap_host_stats;
 /* resolve: the window a fault address belongs to (true), as a driver's
@@ -57,6 +60,7 @@ extern void (*user_trap_host_debug)(struct trap_frame *tf, uint32_t dr6);
 extern void (*user_trap_host_return)(struct trap_frame *tf);
 extern uint32_t user_trap_host_dr7, user_trap_host_dr[4];
 extern int user_trap_host_osxsave;
+extern int user_trap_host_osfxsr;            /* Part 15: CR4.OSFXSR as reported (1: set) */
 /* Part 13: a selector whose descriptor arch_user_segment reports not
  * present (0: none). */
 extern uint16_t user_trap_host_absent;
@@ -69,6 +73,16 @@ uint32_t user_trap_host_scratch(void);
  * and the instruction runs again (arch/trap.c). */
 void user_trap_host_evict(uint32_t address, uint32_t bytes, bool cow);
 void user_trap_host_evict_clear(void);
+/* Part 15 (review r3 finding 1): mark [address, address + bytes) paged out
+ * (reclaimed after use: a private page written to the swap), refused both
+ * ways under the board's lock; resolving it for any access makes it
+ * resident and writable (proc/uaddr.c resolve_page pages a swapped slot in
+ * as a private frame). user_trap_host_step_hook runs at the single step's
+ * SIGTRAP before the completion (arch/trap.c's #DB waiting for the board's
+ * lock while the pager reclaims): a test marks the scratch or the stack
+ * there; the hook is called once and then cleared. */
+void user_trap_host_page_out(uint32_t address, uint32_t bytes);
+extern void (*user_trap_host_step_hook)(const struct trap_frame *tf);
 void user_trap_host_chain_trap(void (*fn)(int, siginfo_t *, void *));
 
 #ifdef CIUKI_VOODOO_OWNER_H

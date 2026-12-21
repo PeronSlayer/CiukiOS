@@ -263,15 +263,26 @@ bool user_trap_execute(const struct uaddr *u, struct trap_frame *tf, uint32_t ad
 }
 /* Part 12: the single-step executor's completion behind the module's
  * user_step hook; a recording double that stores one word through the
- * window it receives (the copy's store). */
-static struct { unsigned calls; uint32_t window, base, bytes; int operand_result; bool resume; } stepper;
+ * window it receives (the copy's store). Part 15 (review r3 finding 1):
+ * `resolvable` stands for a page the completion found not resident under
+ * the board's lock (the copy undone, r->resolve naming the page). */
+static struct { unsigned calls; uint32_t window, base, bytes; int operand_result; bool resume, resolvable, result; } stepper;
 uint32_t user_trap_step_window(void) { return stepper.window; }
 bool user_trap_step_finish(const struct uaddr *u, struct trap_frame *tf, const struct user_trap_window *w,
                            struct user_trap_result *r, uint32_t *cr2)
 {
-    (void)u; (void)r; (void)cr2;
+    (void)u;
     stepper.calls++;
+    stepper.result = r != NULL;
+    if (r) *r = (struct user_trap_result){0};
     stepper.base = w ? w->base : 0; stepper.bytes = w ? w->bytes : 0;
+    if (stepper.resolvable && r) {
+        tf->vector = 14;
+        tf->eip = 0x00401000u;                          /* the original instruction */
+        r->resolve = (struct user_trap_page){0x00500ffeu, 6u};
+        if (cr2) *cr2 = 0x00500ffeu;
+        return false;
+    }
     uint32_t value = 0x001fu;
     stepper.operand_result = w ? w->operand(w->ctx, stepper.window - w->base, 2u, true, &value) : -1;
     if (!stepper.resume || stepper.operand_result) { tf->vector = 14; return false; }
@@ -790,24 +801,39 @@ int main(int argc, char **argv)
         {
             struct trap_frame db = {.vector = 1, .eip = 0x00a00007u, .cs = 0x1b};
             uint32_t cr2 = 0;
+            struct user_trap_page step_resolve = {0, 0};
             memset(&stepper, 0, sizeof(stepper));
-            CHECK(display_addin_user_step(&thread_a, &db, &cr2) == 0 && stepper.calls == 0);   /* nothing armed */
+            CHECK(display_addin_user_step(&thread_a, &db, &cr2, &step_resolve) == 0 && stepper.calls == 0);   /* nothing armed */
             stepper.window = at;
             stepper.resume = true;
             operands = model.lfb_operands;
-            CHECK(display_addin_user_step(&thread_a, &db, &cr2) == 1 && stepper.calls == 1 &&
-                  stepper.base == 0x10000000u && stepper.bytes == CM_VOODOO_LFB_TRAP_BYTES && db.eip == 0x00401010u);
+            CHECK(display_addin_user_step(&thread_a, &db, &cr2, &step_resolve) == 1 && stepper.calls == 1 &&
+                  stepper.base == 0x10000000u && stepper.bytes == CM_VOODOO_LFB_TRAP_BYTES && db.eip == 0x00401010u &&
+                  stepper.result && !step_resolve.address);
             CHECK(model.lfb_operands == operands + 1 && vm_phys(&model, 1, 40, 30, &phys) &&
                   vm_fb_load16(&model, phys) == 0x001fu);
-            CHECK(display_addin_user_step(&thread_b, &db, &cr2) == 0 && stepper.calls == 1);    /* another process */
+            CHECK(display_addin_user_step(&thread_b, &db, &cr2, &step_resolve) == 0 && stepper.calls == 1);    /* another process */
             db.vector = 14;
-            CHECK(display_addin_user_step(&thread_a, &db, &cr2) == 0 && stepper.calls == 1);    /* not a #DB */
+            CHECK(display_addin_user_step(&thread_a, &db, &cr2, &step_resolve) == 0 && stepper.calls == 1);    /* not a #DB */
             db.vector = 1;
             stepper.window = 0x10400000u;
-            CHECK(display_addin_user_step(&thread_a, &db, &cr2) == 0 && stepper.calls == 1);    /* not the window */
+            CHECK(display_addin_user_step(&thread_a, &db, &cr2, &step_resolve) == 0 && stepper.calls == 1);    /* not the window */
             stepper.window = at;
             stepper.resume = false;                                         /* not completed: delivered */
-            CHECK(display_addin_user_step(&thread_a, &db, &cr2) == 2 && stepper.calls == 2 && db.vector == 14);
+            CHECK(display_addin_user_step(&thread_a, &db, &cr2, &step_resolve) == 2 && stepper.calls == 2 &&
+                  db.vector == 14 && !step_resolve.address);
+            /* Part 15 (review r3 finding 1): a page the completion found not
+             * resident under the board's lock is passed out (the copy
+             * undone) for arch/trap.c to resolve after the lock; no board
+             * operand was made and the board's lock is released */
+            db = (struct trap_frame){.vector = 1, .eip = 0x00a00007u, .cs = 0x1b};
+            stepper.resolvable = true;
+            operands = model.lfb_operands;
+            CHECK(display_addin_user_step(&thread_a, &db, &cr2, &step_resolve) == 2 && stepper.calls == 3 &&
+                  db.vector == 14 && db.eip == 0x00401000u && cr2 == 0x00500ffeu &&
+                  step_resolve.address == 0x00500ffeu && step_resolve.err == 6u &&
+                  model.lfb_operands == operands && !lock_held);
+            stepper.resolvable = false;
             stepper.window = 0;
         }
         /* Part 13 (review r1 finding 5): a syscall buffer in the window,

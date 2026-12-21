@@ -133,7 +133,8 @@ static bool try_expected(struct trap_frame *tf)
 
 bool display_addin_user_fault(struct proc_thread *, struct trap_frame *, uint32_t *, struct user_trap_page *)
     __attribute__((weak)); /* ciuki/display_addin.h */
-int display_addin_user_step(struct proc_thread *, struct trap_frame *, uint32_t *) __attribute__((weak));
+int display_addin_user_step(struct proc_thread *, struct trap_frame *, uint32_t *, struct user_trap_page *)
+    __attribute__((weak));
 void trap_dispatch(struct trap_frame *tf)
 {
     /* Recover before the pinned-context assertion/fatal exception path.
@@ -280,9 +281,18 @@ native:
                  * exception is the original instruction's, at its own EIP. */
                 addin=false;
                 if (tf->vector==1) {
-                    int done=display_addin_user_step?display_addin_user_step(thread,tf,&cr2):0;
+                    /* Part 15 (review r3 finding 1): a page the completion
+                     * needed and found not resident under the board's lock
+                     * (the copy undone, tf the original instruction) is
+                     * resolved here with the lock released, and the thread
+                     * runs the instruction again; one that cannot be
+                     * resolved is delivered at cr2 below */
+                    struct user_trap_page resolve={0,0};
+                    int done=display_addin_user_step?display_addin_user_step(thread,tf,&cr2,&resolve):0;
                     if (!done) done=user_trap_step_finish(thread->process->memory,tf,0,0,&cr2)?1:2;
                     if (done==1) page=0;
+                    else if (tf->vector==14 && resolve.address &&
+                             !ua_fault(thread->process->memory,resolve.address,resolve.err)) page=0;
                 } else {
                     if (tf->vector==14) page=ua_fault(thread->process->memory,cr2,tf->err);
                     if (page) user_trap_step_cancel(tf,&cr2);

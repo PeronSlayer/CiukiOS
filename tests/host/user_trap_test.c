@@ -186,6 +186,9 @@ SNIP(budget_copy, "1:\nmovl (%esi), %eax\nmovl %eax, (%edi)\naddl $4, %esi\naddl
 SNIP(budget_movq, "1:\nmovq %mm1, (%edi)\naddl $8, %edi\ndecl %ecx\njnz 1b")
 SNIP(store_split, "movl %eax, 0x10(%esi)\nmovl %ebx, (%edi)")
 SNIP(seg_rpl0, "movw 0xca(%esi), %es\nmovw %es, %cx\npushl %ds\npopl %es")
+/* Part 15 (review r3 finding 2): a store straddling the window's first
+ * byte (ESI at the window) */
+SNIP(st32_head, "movl %eax, -2(%esi)")
 
 /* Part 12: the single-step executor's forms */
 void far_jmp_target(void);
@@ -1308,6 +1311,194 @@ static void part14_tests(void)
     }
 }
 
+/* ---- Part 15 (review r3): the single-step completion and stores whose
+ * ordinary part is not resident, under the board's lock.
+ * Finding 1: a page the completion needs and finds not resident is
+ * resolved and the instruction runs again (the copy undone), never a page
+ * fault the program sees: the scratch data page or the stack a far CALL
+ * pushed, reclaimed between the step and its finish (arch/trap.c's #DB
+ * waiting for the board's lock while the pager runs:
+ * user_trap_host_step_hook), and the ordinary head of a store straddling
+ * the window's first byte, which the native step never touched.
+ * Finding 2: a store makes its window part once: the ordinary part is
+ * checked resident and writable before the window part (store_ready). Each
+ * differential row runs natively and trapped and compares the registers,
+ * the bytes, the window stores and the resolutions. */
+static unsigned reclaim_what;               /* 1: the scratch data page, 2: the stack page */
+static uint32_t reclaimed;
+static void reclaim_hook(const struct trap_frame *tf)
+{
+    const struct user_trap_step *s = arch_user_step(false);
+    user_trap_host_step_hook = NULL;          /* one reclaim, before this finish */
+    reclaimed = reclaim_what == 1u ? s->data : tf->user_esp;
+    user_trap_host_page_out(reclaimed, reclaim_what == 1u ? s->bytes : 8u);
+}
+static unsigned window_stores(void)
+{
+    unsigned n = 0;
+    for (unsigned i = 0; i < nops; i++) n += ops[i].store;
+    return n;
+}
+static void resolutions_reset(void)
+{
+    user_trap_host_stats.first_resolved = user_trap_host_stats.resolved_address = 0;
+    user_trap_host_stats.resolved_eip = user_trap_host_stats.repeats = user_trap_host_stats.resolved_err = 0;
+}
+static void reclaim_case(const char *name, void (*snippet)(void), uint32_t flags, uint32_t ecx, unsigned feature,
+                         unsigned what, unsigned stores, uint32_t err)
+{
+    if (feature != NONE && !(features & (1u << feature))) return;
+    static uint8_t native_a[AREA];
+    cases++;
+    const struct tcase c = {name, snippet, SA | STEP, flags, 0, 0, ecx, 0, feature, -1};
+    struct state n, t;
+    fill(ram_a);
+    initial(&n, &c, (uint32_t)(uintptr_t)ram_a, 0);
+    int vn = run(&n, snippet);
+    memcpy(native_a, ram_a, AREA);
+    fill(device);
+    initial(&t, &c, (uint32_t)(uintptr_t)window, 0);
+    reclaim_what = what;
+    reclaimed = 0;
+    resolutions_reset();
+    const struct user_trap_host_stats before = user_trap_host_stats;
+    nops = 0;
+    user_trap_host_step_hook = reclaim_hook;
+    int vt = run(&t, snippet);
+    user_trap_host_step_hook = NULL;
+    user_trap_host_evict_clear();
+    const struct user_trap_host_stats *a = &user_trap_host_stats;
+    unsigned got = (unsigned)(a->resolutions - before.resolutions);
+    unsigned from_step = (unsigned)(a->step_resolutions - before.step_resolutions);
+    bool ok = vn == -1 && vt == -1 && equal_state(&c, &n, &t, (uint32_t)(uintptr_t)ram_a) &&
+              !memcmp(native_a, device, AREA) && reclaimed && got == 1u && from_step == 1u &&
+              a->first_resolved == reclaimed && a->resolved_err == err && window_stores() == stores &&
+              a->stepped - before.stepped == 2u && a->completed - before.completed == 1u && !user_trap_step_window();
+    if (!ok) failures++;
+    fprintf(stderr, "  %-34s %s vector=%d native=%d resolutions=%u (step %u) err=%x window stores=%u armed=%u\n", name,
+            ok ? "ok" : "MISMATCH", vt, vn, got, from_step, a->resolved_err, window_stores(),
+            (unsigned)(a->stepped - before.stepped));
+}
+/* An ordinary page, the window (one page), an ordinary page: an operand
+ * straddling the window's first or last byte. The native run has three
+ * read/write pages; the trapped run makes the middle one the window
+ * (PROT_NONE, the global `window` while it runs) and marks the head or
+ * tail page not resident (1) or copy-on-write (2). */
+static uint8_t *edge;
+struct ecase {
+    const char *name; void (*snippet)(void); unsigned feature;
+    int32_t esi, edi;                         /* relative to the window */
+    uint32_t flags, eax, ecx;
+    uint32_t mark; unsigned kind;             /* the page marked, relative to the window (-4096: head, 4096: tail) */
+    unsigned want, from_step;                 /* resolutions, of which by the step's completion */
+    int32_t first; uint32_t err;              /* the first page resolved (relative), the last error code */
+    unsigned stores;                          /* window stores */
+};
+static void edge_case(const struct ecase *e)
+{
+    if (e->feature != NONE && !(features & (1u << e->feature))) return;
+    static uint8_t native[3 * AREA];
+    cases++;
+    uint8_t *win = edge + AREA;
+    const uint32_t w = (uint32_t)(uintptr_t)win;
+    const struct tcase c = {e->name, e->snippet, 0, e->flags, e->eax, 0, e->ecx, 0, e->feature, -1};
+    struct state n, t;
+    bool ok = !mprotect(win, AREA, PROT_READ | PROT_WRITE);
+    for (unsigned i = 0; i < 3u * AREA; i++) edge[i] = (uint8_t)(i * 5u + 1u);
+    fill(win);
+    edge[AREA - 1u] = 0xf4;                   /* a selector's low byte, RPL 0 (ARPL) */
+    initial(&n, &c, w, 0);
+    n.esi = w + (uint32_t)e->esi; n.edi = w + (uint32_t)e->edi;
+    int vn = run(&n, e->snippet);
+    memcpy(native, edge, sizeof(native));
+    for (unsigned i = 0; i < 3u * AREA; i++) edge[i] = (uint8_t)(i * 5u + 1u);
+    fill(device);
+    edge[AREA - 1u] = 0xf4;
+    ok = ok && !mprotect(win, AREA, PROT_NONE);
+    uint8_t *const saved = window;
+    window = win;
+    initial(&t, &c, w, 0);
+    t.esi = n.esi; t.edi = n.edi;             /* the same addresses */
+    user_trap_host_evict(w + (uint32_t)e->mark, AREA, e->kind == 2u);
+    resolutions_reset();
+    const struct user_trap_host_stats before = user_trap_host_stats;
+    nops = 0;
+    int vt = run(&t, e->snippet);
+    user_trap_host_evict_clear();
+    ok = ok && equal_state(&c, &n, &t, w);
+    window = saved;
+    const struct user_trap_host_stats *a = &user_trap_host_stats;
+    unsigned got = (unsigned)(a->resolutions - before.resolutions);
+    unsigned from_step = (unsigned)(a->step_resolutions - before.step_resolutions);
+    ok = ok && vn == -1 && vt == -1 && !memcmp(native, edge, AREA) && !memcmp(native + AREA, device, AREA) &&
+         !memcmp(native + 2u * AREA, edge + 2u * AREA, AREA) && got == e->want && from_step == e->from_step &&
+         a->first_resolved == w + (uint32_t)e->first && a->resolved_err == e->err && window_stores() == e->stores &&
+         !user_trap_step_window();
+    if (!ok) failures++;
+    fprintf(stderr, "  %-34s %s vector=%d native=%d resolutions=%u (step %u) first=%+d err=%x window stores=%u\n",
+            e->name, ok ? "ok" : "MISMATCH", vt, vn, got, from_step, (int)(a->first_resolved - w), a->resolved_err,
+            window_stores());
+}
+static void part15_tests(void)
+{
+    /* finding 1, trigger A: a reclaim between the step and its finish
+     * (the reviewer's probe A1); ARPL with ZF set and PEXTRD store through
+     * the scratch data page, a far CALL's return fix-up on the stack */
+    reclaim_case("pextrd m32, scratch reclaimed at #DB", snip_pextrd_st, 0, 0, SSE41, 1, 1, 4u);
+    reclaim_case("arpl adjusts, scratch reclaimed at #DB", snip_arpl_adjust, 0x40u, 3, NONE, 1, 1, 4u);
+    reclaim_case("far call m16:32, stack reclaimed at #DB", snip_lcall, 0, 0, NONE, 2, 0, 6u);
+    /* trigger B: a stepped store straddling the window's first byte, its
+     * head page never touched by the native step (probe A3). ARPL reads
+     * its operand at the arm: a page not present is first mapped to the
+     * shared zero frame for that load, then broken by the store (two
+     * resolutions, as the kernel's own faults on a read and then a write);
+     * a copy-on-write head needs the store's resolution only. */
+    static const struct ecase rows[] = {
+        {"pextrd [win-2], head not present", snip_pextrd_st, SSE41, -0x24, 0, 0, 0, 0, -4096, 1, 1, 1, -2, 6u, 1},
+        {"arpl [win-1], head copy-on-write", snip_arpl_adjust, NONE, -0xc9, 0, 0x40u, 0, 3, -4096, 2, 1, 1, -1, 7u, 1},
+        {"arpl [win-1], head not present", snip_arpl_adjust, NONE, -0xc9, 0, 0x40u, 0, 3, -4096, 1, 2, 1, -1, 7u, 1},
+        /* finding 2: the emulator's store (probe B1: two window stores) */
+        {"mov [win-2], eax, head not present", snip_st32_head, NONE, 0, 0, 0, 0xa1b2c3d4u, 0, -4096, 1, 1, 0, -2, 6u, 1},
+        /* the same class: MASKMOVDQU across the window's last byte (AT&T
+         * order: XMM1 is the mask, its bytes 10-15 selected), two selected
+         * bytes in the window, then four in a tail page not present: every
+         * run is checked before the first window store */
+        {"maskmovdqu [end-12], tail not present", snip_maskmovdqu, SSE2, 0, 4096 - 12, 0, 0, 0, 4096, 1, 1, 0, 4096, 6u, 1},
+    };
+    for (unsigned i = 0; i < sizeof(rows) / sizeof(*rows); i++) edge_case(&rows[i]);
+    /* finding 2, FXSAVE without CR4.OSFXSR: two stores of one instruction
+     * (bytes 0-23, then 32-159), the first wholly in the window, the
+     * second ending in a tail page not present: nothing reaches the window
+     * before the tail's resolution, then each store once (unit) */
+    {
+        cases++;
+        uint8_t *win = edge + AREA;
+        const uint32_t w = (uint32_t)(uintptr_t)win, at = w + AREA - 64u;
+        const struct user_trap_window tw = {w, AREA, NULL, operand};
+        static const uint8_t fxsave_esi[3] = {0x0f, 0xae, 0x06};          /* fxsave [esi] */
+        uint8_t fsave[108], fx[512] __attribute__((aligned(16)));
+        __asm__ volatile("fxsave %0\n\tfnsave %1\n\tfrstor %1" : "=m"(*(uint8_t(*)[512])fx), "=m"(*(uint8_t(*)[108])fsave));
+        struct trap_frame tf;
+        struct user_trap_result r;
+        bool ok = !mprotect(win, AREA, PROT_NONE);
+        memset(edge + 2u * AREA, 0x5a, AREA);
+        fill(device);
+        user_trap_host_osfxsr = 0;
+        user_trap_host_fpu(fsave, fx, NULL);
+        user_trap_host_evict(w + AREA, AREA, false);
+        ok = ok && !direct(fxsave_esi, 3, at, at, &tw, &tf, &r) && tf.vector == 14 && nops == 0 && !r.error &&
+             r.resolve.address == w + AREA && r.resolve.err == 6u && edge[2u * AREA] == 0x5a;
+        user_trap_host_evict_clear();
+        ok = ok && direct(fxsave_esi, 3, at, at, &tw, &tf, &r) && nops == 14u && window_stores() == 14u &&
+             !memcmp(device + AREA - 64u, fx, 24) && !memcmp(device + AREA - 32u, fx + 32, 32) &&
+             !memcmp(edge + 2u * AREA, fx + 64, 96) && edge[2u * AREA + 96u] == 0x5a;
+        user_trap_host_fpu(NULL, NULL, NULL);
+        user_trap_host_osfxsr = 1;
+        if (!ok) failures++;
+        fprintf(stderr, "  %-34s %s\n", "fxsave (no OSFXSR), tail not present (unit)", ok ? "ok" : "MISMATCH");
+    }
+}
+
 int main(int argc, char **argv)
 {
     const char *only = argc > 1 ? argv[1] : NULL;
@@ -1318,7 +1509,9 @@ int main(int argc, char **argv)
     ram_b = mmap(NULL, AREA, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     ram_ro = mmap(NULL, 2 * AREA, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     fresh = mmap(NULL, 3 * AREA, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    edge = mmap(NULL, 3 * AREA, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (window == MAP_FAILED || ram_a == MAP_FAILED || ram_b == MAP_FAILED || ram_ro == MAP_FAILED || fresh == MAP_FAILED ||
+        edge == MAP_FAILED ||
         mprotect(ram_ro + AREA, AREA, PROT_READ)) { perror("mmap"); return 1; }
     user_trap_host_install(resolve, NULL);
     user_trap_host_fallback = fallback;
@@ -1458,6 +1651,7 @@ int main(int argc, char **argv)
         unit_checks();
         part13_tests();
         part14_tests();
+        part15_tests();
     }
     user_trap_host_remove();
     fprintf(stderr, "user-trap: %d cases (%u resumed through the executor, %u through the single-step executor, "

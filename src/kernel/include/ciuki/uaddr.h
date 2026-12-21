@@ -210,6 +210,19 @@ int ua_user_write(const struct uaddr *u, uint32_t dst, const void *src, uint32_t
  * kernel resolves exactly that page. */
 int ua_user_read_at(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes, uint32_t *at);
 int ua_user_write_at(const struct uaddr *u, uint32_t dst, const void *src, uint32_t bytes, uint32_t *at);
+/* fx-tdfxfin Part 15 (review r3 finding 2): 0 when every page of [va, va +
+ * bytes) is ordinary user memory the caller may write and is resident and
+ * writable now (each page resolved in ascending order, nothing copied);
+ * else the error a transfer would return, with *at the first byte that
+ * failed as above. A trapped window's pages fail (no extent rights).
+ * Under a preemption hold, where pages are not made resident
+ * (resolve_page: -EBUSY), a store checked first writes all of its bytes or
+ * none; ua_user_write_at runs it before it copies (all or nothing, as the
+ * processor's store, Intel SDM Vol. 3A 6.5; it therefore writes ordinary
+ * memory only: vm/user_trap.c, its one caller, never stores to a window
+ * through it), and vm/user_trap.c runs it on the ordinary part of a store
+ * before the window part is made. */
+int ua_user_write_ready(const struct uaddr *u, uint32_t va, uint32_t bytes, uint32_t *at);
 /* Part 14 (review r2 finding 4): copy_from_user, copy_to_user, ua_read,
  * ua_write, ua_user_read and ua_user_write move all or nothing of a range
  * that reaches a trapped window (ua_trap_set): its ordinary runs are

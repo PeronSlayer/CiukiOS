@@ -708,6 +708,10 @@ static void test_trapped_window(void)
     uint32_t at = 0;
     CHECK(ua_user_read_at(u, probe, trap_window + PAGE_SIZE - 100u, 200, &at) == -EFAULT &&
           at == trap_window + PAGE_SIZE);
+    /* Part 15 (review r3 finding 2): ua_user_write_ready checks the whole
+     * range's rights first and names the same byte, writing nothing */
+    at = 0;
+    CHECK(ua_user_write_ready(u, trap_window + PAGE_SIZE - 100u, 200, &at) == -EFAULT && at == trap_window + PAGE_SIZE);
     /* ... and, under a preemption hold (the board's lock), where the space
      * does not page in, the exact page that is not resident: not present,
      * then copy-on-write. The kernel's own fault resolves it without the
@@ -723,6 +727,21 @@ static void test_trapped_window(void)
     g_current->preempt_holds++;
     CHECK(ua_user_write_at(u, fresh + PAGE_SIZE - 2u, word, 4, &at) == -EBUSY && at == fresh + PAGE_SIZE);
     g_current->preempt_holds--;
+    /* Part 15 (review r3 finding 2): that refused page-split store wrote
+     * nothing; its first page is resident and still as it was (the
+     * processor's store leaves no state on a page fault, Intel SDM Vol. 3A
+     * 6.5): ua_user_write_at makes every page ready before it copies.
+     * ua_user_write_ready alone names the same page and copies nothing;
+     * the resident page alone is ready. */
+    uint8_t head2[2] = {0xee, 0xee};
+    CHECK(!ua_read(u, head2, fresh + PAGE_SIZE - 2u, 2) && !head2[0] && !head2[1]);
+    g_current->preempt_holds++;
+    uint32_t ready_at = 0;
+    CHECK(ua_user_write_ready(u, fresh + PAGE_SIZE - 2u, 4, &ready_at) == -EBUSY && ready_at == fresh + PAGE_SIZE);
+    CHECK(!ua_user_write_ready(u, fresh + PAGE_SIZE - 2u, 2, &ready_at));
+    g_current->preempt_holds--;
+    head2[0] = head2[1] = 0xee;
+    CHECK(!ua_read(u, head2, fresh + PAGE_SIZE - 2u, 2) && !head2[0] && !head2[1]);
     CHECK(!ua_fault(u, at, 6));
     g_current->preempt_holds++;
     CHECK(!ua_user_write_at(u, fresh + PAGE_SIZE - 2u, word, 4, &at));
@@ -749,6 +768,8 @@ static void test_trapped_window(void)
            "(%u hook calls), %u operands under a hold refused once, all-or-nothing plain copies, "
            "EFAULT with nothing moved past the window, exact failing page (not present, copy-on-write) "
            "under a hold resolved by the fault path PASS\n", trap_calls, trap_refused_operands);
+    printf("files trapped window (fx-tdfxfin Part 15): a page-split store refused under a hold writes nothing "
+           "(ua_user_write_at, ua_user_write_ready) PASS\n");
 }
 static void test_lifetime_and_legacy(void)
 {

@@ -25,7 +25,12 @@
  *    (user_trap_result.resolve) as arch/trap.c does with ua_fault (a marked
  *    page becomes resident; an accessible page is already resolved; any
  *    other page fails) and resumes the thread, which runs the instruction
- *    again;
+ *    again. Part 15 (review r3): a third mark, "paged out" (a page
+ *    reclaimed after use, refused both ways, resident and writable once
+ *    resolved for any access); ua_user_write_ready (every page's rights and
+ *    residency, nothing written); and the single step's SIGTRAP resolves
+ *    the page user_trap_step_finish reports and resumes the original
+ *    instruction, as arch/trap.c's #DB path does;
  *  - arch_user_segment: Linux's i386 user selectors (flat code and data,
  *    the glibc TLS segment in GS);
  *  - the FPU image: the signal frame's FNSAVE header and FXSAVE area
@@ -101,7 +106,7 @@ bool ua_range(const struct uaddr *u, uint32_t address, uint32_t bytes, uint32_t 
     return true;
 }
 /* Part 14: pages not resident under the board's lock (1: not present,
- * 2: copy-on-write) */
+ * 2: copy-on-write; Part 15: 3, paged out) */
 static struct { uint32_t page; unsigned kind; } evicted[32];
 static unsigned evicted_count;
 static unsigned residency(uint32_t page)
@@ -109,7 +114,7 @@ static unsigned residency(uint32_t page)
     for (unsigned i = 0; i < evicted_count; i++) if (evicted[i].page == page) return evicted[i].kind;
     return 0;
 }
-void user_trap_host_evict(uint32_t address, uint32_t bytes, bool cow)
+static void mark(uint32_t address, uint32_t bytes, unsigned kind)
 {
     for (uint32_t page = address & ~4095u; bytes && page <= address + bytes - 1u; page += 4096u) {
         unsigned i = 0;
@@ -119,10 +124,12 @@ void user_trap_host_evict(uint32_t address, uint32_t bytes, bool cow)
             evicted_count++;
         }
         evicted[i].page = page;
-        evicted[i].kind = cow ? 2u : 1u;
+        evicted[i].kind = kind;
         if (page + 4096u < page) break;
     }
 }
+void user_trap_host_evict(uint32_t address, uint32_t bytes, bool cow) { mark(address, bytes, cow ? 2u : 1u); }
+void user_trap_host_page_out(uint32_t address, uint32_t bytes) { mark(address, bytes, 3u); }
 void user_trap_host_evict_clear(void) { evicted_count = 0; }
 static void resident(uint32_t page)
 {
@@ -163,7 +170,9 @@ static bool mapped(uint32_t va, uint32_t bytes, bool write, uint32_t *at)
     }
     return true;
 }
-static int transfer(uint32_t va, void *buffer, uint32_t bytes, bool write, uint32_t *at)
+/* every page's rights, then its residency, nothing moved (Part 15:
+ * proc/uaddr.c ua_user_write_ready for a store) */
+static int ready(uint32_t va, uint32_t bytes, bool write, uint32_t *at)
 {
     uint32_t first = va;
     if (at) *at = va;
@@ -174,10 +183,21 @@ static int transfer(uint32_t va, void *buffer, uint32_t bytes, bool write, uint3
     }
     for (uint32_t p = va; p - va < bytes; p = (p | 4095u) + 1u) {
         unsigned kind = residency(p & ~4095u);
-        if (kind == 1u || (kind == 2u && write)) { if (at) *at = p; return -16; }   /* -EBUSY */
+        if (kind == 1u || kind == 3u || (kind == 2u && write)) { if (at) *at = p; return -16; }   /* -EBUSY */
         if ((p | 4095u) == 0xffffffffu) break;
     }
+    return 0;
+}
+static int transfer(uint32_t va, void *buffer, uint32_t bytes, bool write, uint32_t *at)
+{
+    int e = ready(va, bytes, write, at);
+    if (e || !bytes) return e;
     return write ? vm_write(va, buffer, bytes) : vm_read(buffer, va, bytes);
+}
+int ua_user_write_ready(const struct uaddr *u, uint32_t va, uint32_t bytes, uint32_t *at)
+{
+    (void)u;
+    return ready(va, bytes, true, at);
 }
 int ua_user_read_at(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes, uint32_t *at)
 {
@@ -206,7 +226,8 @@ int ua_user_read_resident(const struct uaddr *u, void *dst, uint32_t src, uint32
     if (bytes > 256u) return -1;
     for (uint32_t page = src & ~4095u; bytes && page <= src + bytes - 1u; page += 4096u) {
         unsigned char in = 0;
-        if (mincore((void *)(uintptr_t)page, 4096, &in) || !(in & 1u) || residency(page) == 1u) return -1;
+        if (mincore((void *)(uintptr_t)page, 4096, &in) || !(in & 1u) || residency(page) == 1u || residency(page) == 3u)
+            return -1;
         if (page + 4096u < page) break;
     }
     return vm_read(dst, src, bytes);
@@ -215,14 +236,15 @@ int ua_user_read_resident(const struct uaddr *u, void *dst, uint32_t src, uint32
  * proc/uaddr.c resolve_page does for anonymous memory: a load of a page
  * not present maps the shared zero frame (copy-on-write: a later store
  * still needs its own frame), a store makes the page private and
- * resident; a page the access may already make is resolved (the kernel's
- * fault returns 0 for it); anything else fails (-EFAULT). */
+ * resident, a paged-out page comes back private and writable for either;
+ * a page the access may already make is resolved (the kernel's fault
+ * returns 0 for it); anything else fails (-EFAULT). */
 static int resolve_page(uint32_t address, uint32_t err)
 {
     uint32_t page = address & ~4095u;
     unsigned kind = residency(page);
     if (kind == 1u && !(err & 2u)) user_trap_host_evict(page, 1u, true);
-    else if (kind && (err & 2u)) resident(page);
+    else if (kind == 3u || (kind && (err & 2u))) resident(page);
     else if (!kind) return ua_range(NULL, address, 1u, (err & 2u) ? 3u : 1u) ? 0 : -14;
     return 0;
 }
@@ -313,13 +335,16 @@ void arch_user_fpu_leave(uint32_t token) { (void)token; }
 /* CR4.OSXSAVE (bit 2): Linux sets it where XSAVE exists; a test reports
  * CiukiOS's (clear) through user_trap_host_osxsave = 0. */
 int user_trap_host_osxsave = -1;
+/* Part 15: CR4.OSFXSR as reported to a direct executor call (0: clear,
+ * FXSAVE stores only the x87/MMX part, SDM Vol. 2A FXSAVE Table 3-53) */
+int user_trap_host_osfxsr = 1;
 unsigned arch_user_simd(void)
 {
     unsigned osxsave = 0;
     if (user_trap_host_osxsave >= 0) osxsave = (unsigned)user_trap_host_osxsave;
     else { unsigned a, b, c, d; __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1), "c"(0));
            osxsave = (c >> 27) & 1u; }
-    return (cur_fx ? 3u : 0u) | (osxsave ? 4u : 0u);
+    return (cur_fx ? (user_trap_host_osfxsr ? 3u : 2u) : 0u) | (osxsave ? 4u : 0u);
 }
 uint32_t arch_user_mxcsr_mask(void)
 {
@@ -428,6 +453,32 @@ bool user_trap_host_cancel(void *ctx)
     return true;
 }
 
+/* Part 14: arch/trap.c resolves the page the instruction needs after the
+ * board's lock, and resumes the thread from the frame (string elements
+ * already retired stay retired); the processor runs the instruction again.
+ * Part 15: the same for a page the single step's completion reported (tf
+ * is then the original instruction, the copy undone). The host's retry
+ * bound only keeps a wrong address (a loop in the kernel) from running
+ * forever here. true: resumed. */
+static bool retried(ucontext_t *uc, greg_t *g, const struct trap_frame *tf, const struct user_trap_result *r, bool step)
+{
+    if (tf->vector != 14 || !r->resolve.address || resolve_page(r->resolve.address, r->resolve.err)) return false;
+    bool same = r->resolve.address == user_trap_host_stats.resolved_address &&
+                tf->eip == user_trap_host_stats.resolved_eip;
+    user_trap_host_stats.repeats = same ? user_trap_host_stats.repeats + 1u : 0u;
+    if (user_trap_host_stats.repeats >= 8u) {
+        give_up("retry loop", uc, r->resolve.address, 14);
+        return true;
+    }
+    user_trap_host_stats.resolutions++;
+    user_trap_host_stats.step_resolutions += step;
+    user_trap_host_stats.resolved_address = r->resolve.address;
+    user_trap_host_stats.resolved_err = r->resolve.err;
+    user_trap_host_stats.resolved_eip = tf->eip;
+    if (!user_trap_host_stats.first_resolved) user_trap_host_stats.first_resolved = r->resolve.address;
+    frame_out(g, tf);
+    return true;
+}
 static void handler_c(int sig, siginfo_t *si, void *ctx)
 {
     (void)sig;
@@ -467,29 +518,7 @@ static void handler_c(int sig, siginfo_t *si, void *ctx)
     user_trap_host_stats.last_error = r.error;
     user_trap_host_fpu(NULL, NULL, NULL);
     if (!done && tf.vector == 1 && deliver_debug(g, &tf, r.dr6)) return;
-    if (!done && tf.vector == 14 && r.resolve.address) {
-        /* Part 14: arch/trap.c resolves the page the instruction needs
-         * after the board's lock, and resumes the thread from the frame
-         * (string elements already retired stay retired); the processor
-         * runs the instruction again. The host's retry bound only keeps a
-         * wrong address (a loop in the kernel) from running forever here. */
-        if (!resolve_page(r.resolve.address, r.resolve.err)) {
-            bool same = r.resolve.address == user_trap_host_stats.resolved_address &&
-                        (uint32_t)g[REG_EIP] == user_trap_host_stats.resolved_eip;
-            user_trap_host_stats.repeats = same ? user_trap_host_stats.repeats + 1u : 0u;
-            if (user_trap_host_stats.repeats >= 8u) {
-                give_up("retry loop", uc, r.resolve.address, 14);
-                return;
-            }
-            user_trap_host_stats.resolutions++;
-            user_trap_host_stats.resolved_address = r.resolve.address;
-            user_trap_host_stats.resolved_err = r.resolve.err;
-            user_trap_host_stats.resolved_eip = (uint32_t)g[REG_EIP];
-            if (!user_trap_host_stats.first_resolved) user_trap_host_stats.first_resolved = r.resolve.address;
-            frame_out(g, &tf);
-            return;
-        }
-    }
+    if (!done && retried(uc, g, &tf, &r, false)) return;
     if (!done) {
         /* Part 13: the page fault names the access that faulted (r.cr2,
          * tf.err); a REP's retired elements stay retired */
@@ -508,6 +537,7 @@ static void handler_c(int sig, siginfo_t *si, void *ctx)
 /* The single step of an armed copy (arch/trap.c's #DB); any other SIGTRAP
  * (a native perf breakpoint) goes to the test's own handler. */
 static struct sigaction previous_trap;
+void (*user_trap_host_step_hook)(const struct trap_frame *tf);
 static void trap_c(int sig, siginfo_t *si, void *ctx)
 {
     ucontext_t *uc = ctx;
@@ -522,6 +552,7 @@ static void trap_c(int sig, siginfo_t *si, void *ctx)
     if (resolver && resolver(resolver_ctx, window, &w)) pw = &w;
     struct trap_frame tf;
     frame_in(&tf, g, 1);
+    if (user_trap_host_step_hook) user_trap_host_step_hook(&tf);   /* Part 15: a reclaim before the finish */
     struct user_trap_result r;
     uint32_t cr2 = 0;
     bool done = user_trap_step_finish((const struct uaddr *)(const void *)&process_memory, &tf, pw, &r, &cr2);
@@ -530,6 +561,7 @@ static void trap_c(int sig, siginfo_t *si, void *ctx)
     user_trap_host_stats.last_vector = (int)tf.vector;
     if (done) { user_trap_host_stats.completed++; frame_out(g, &tf); return; }
     if (tf.vector == 1) { user_trap_host_stats.completed++; if (deliver_debug(g, &tf, r.dr6)) return; }
+    if (retried(uc, g, &tf, &r, true)) return;           /* Part 15: undone, resolved, run again */
     frame_out(g, &tf);
     give_up("step not completed", uc, cr2, (int)tf.vector);
 }

@@ -150,22 +150,10 @@ static uint32_t fault_code(const struct run *x, uint32_t at, bool store)
     uint8_t probe;
     return 4u | (store ? 2u : 0u) | (store && !ua_user_read_resident(x->u, &probe, at, 1u) ? 1u : 0u);
 }
-/* Part 13 (review r1 findings 6, 8c): ordinary memory [linear, linear + n),
- * one permission-checked transfer (all or nothing: transfer() checks the
- * whole range before it copies). A failure records the page fault the
- * processor would report. Part 14 (review r2 finding 2): at the byte the
- * transfer names (ua_user_read_at: the operand's first byte, or the first
- * byte of the later page that failed), never a guess from the extent
- * rights, so the page the kernel then resolves (user_trap_result.resolve)
- * is the one that failed. A store of a burst instruction is refused
- * without an access. */
-static int ordinary(struct run *x, uint32_t linear, void *b, unsigned n, bool store)
+/* The first ordinary access of the instruction that failed, at `at` in
+ * [linear, linear + n): the page fault the processor would report. */
+static int refused(struct run *x, uint32_t linear, unsigned n, uint32_t at, bool store)
 {
-    if (!n) return 0;
-    if (store && x->burst) { x->spent = true; return -1; }
-    note(x, linear, n, store);
-    uint32_t at = linear;
-    if (!(store ? ua_user_write_at(x->u, linear, b, n, &at) : ua_user_read_at(x->u, b, linear, n, &at))) return 0;
     if (!x->fault) {
         if (at - linear >= n) at = linear;
         x->fault = store ? 2u : 1u;
@@ -173,6 +161,36 @@ static int ordinary(struct run *x, uint32_t linear, void *b, unsigned n, bool st
         x->fault_err = fault_code(x, at, store);
     }
     return -1;
+}
+/* Part 13 (review r1 findings 6, 8c): ordinary memory [linear, linear + n),
+ * one permission-checked transfer (all or nothing: transfer() checks the
+ * whole range before it copies). A failure records the page fault the
+ * processor would report. Part 14 (review r2 finding 2): at the byte the
+ * transfer names (ua_user_read_at: the operand's first byte, or the first
+ * byte of the later page that failed), never a guess from the extent
+ * rights, so the page the kernel then resolves (user_trap_result.resolve)
+ * is the one that failed. Part 15 (review r3 finding 2): a store is all
+ * or nothing on resident pages too (ua_user_write_at makes every page
+ * ready, ua_user_write_ready, before it copies), so a page-split store
+ * whose later page is not resident writes nothing before the retry. A
+ * store of a burst instruction is refused without an access. */
+static int ordinary(struct run *x, uint32_t linear, void *b, unsigned n, bool store)
+{
+    if (!n) return 0;
+    if (store && x->burst) { x->spent = true; return -1; }
+    note(x, linear, n, store);
+    uint32_t at = linear;
+    if (!(store ? ua_user_write_at(x->u, linear, b, n, &at) : ua_user_read_at(x->u, b, linear, n, &at))) return 0;
+    return refused(x, linear, n, at, store);
+}
+/* Part 15 (review r3 finding 2): ordinary bytes [linear, linear + n) of a
+ * store are writable and resident now (ua_user_write_ready), without
+ * writing them; else the fault is recorded as ordinary() records it. */
+static int ready(struct run *x, uint32_t linear, unsigned n)
+{
+    uint32_t at = linear;
+    if (!n || !ua_user_write_ready(x->u, linear, n, &at)) return 0;
+    return refused(x, linear, n, at, true);
 }
 static int CVGA_CALL bus_read(void *c, uint32_t linear, uint8_t *value)
 {
@@ -237,12 +255,34 @@ static int window_bytes(struct run *x, uint32_t linear, uint8_t *b, unsigned n, 
     }
     return 0;
 }
+/* Part 15 (review r3 finding 2): the ordinary bytes a store to [linear,
+ * linear + n) will write (the head below the window, the tail above it,
+ * or the whole operand outside it) are writable and resident before any
+ * byte of the store moves, checked head first (the lowest failing page is
+ * the one named, as the processor's CR2). A store whose ordinary part must
+ * first be resolved therefore makes no window access before the retry:
+ * the board sees each store once (an LFB write through the pixel pipeline,
+ * with blending or the depth/alpha test, is not idempotent). A burst
+ * instruction stores to no ordinary memory (review r1 finding 6). */
+static int store_ready(struct run *x, uint32_t linear, unsigned n)
+{
+    if (!n) return 0;
+    if (linear > USER_TOP - n) return -1;
+    uint32_t lo = x->w->base, hi = x->w->base + x->w->bytes;
+    uint32_t a = linear < lo ? lo : linear, e = linear + n > hi ? hi : linear + n;
+    unsigned head = a < e ? a - linear : n, tail = a < e ? linear + n - e : 0u;
+    if (!head && !tail) return 0;
+    if (x->burst) { x->spent = true; return -1; }
+    return ready(x, linear, head) || ready(x, linear + n - tail, tail) ? -1 : 0;
+}
 /* Any operand [linear, linear + n). A load reads the bytes outside the
  * window first (user memory, permission checked), then the window part.
  * Part 13 (review r1 finding 6): a store checks that its ordinary part is
  * writable, makes the window part, then writes the ordinary part, so a
- * store the processor would fault on outside the window writes nothing.
- * The window part's accesses fit the call's budget or none is made. */
+ * store the processor would fault on outside the window writes nothing;
+ * Part 15 (review r3 finding 2): writable and resident (store_ready), so
+ * the window part is made once. The window part's accesses fit the call's
+ * budget or none is made. */
 static int operand_bytes(struct run *x, uint32_t linear, uint8_t *b, unsigned n, int store, bool whole)
 {
     if (!n) return 0;
@@ -255,9 +295,7 @@ static int operand_bytes(struct run *x, uint32_t linear, uint8_t *b, unsigned n,
     unsigned head = a - linear, tail = linear + n - e;
     uint8_t *t = b + (e - linear);
     if (store) {
-        if ((head || tail) && x->burst) { x->spent = true; return -1; }
-        if (head && !ua_range(x->u, linear, head, PROT_READ | PROT_WRITE)) return ordinary(x, linear, b, head, true);
-        if (tail && !ua_range(x->u, e, tail, PROT_READ | PROT_WRITE)) return ordinary(x, e, t, tail, true);
+        if (store_ready(x, linear, n)) return -1;
         if (window_bytes(x, a, b + head, e - a, store, one)) return -1;
         return ordinary(x, linear, b, head, true) || ordinary(x, e, t, tail, true) ? -1 : 0;
     }
@@ -841,13 +879,19 @@ __attribute__((noinline)) static int maskmov(struct run *x, struct trap_frame *t
     uint32_t off = d->a16 ? tf->edi & 0xffffu : tf->edi, linear;
     unsigned s = d->seg >= 0 ? (unsigned)d->seg : CVX_DS;
     if (!linear_of(tf, s, off, n, d->a16, &linear)) return X_FAULT;
-    for (unsigned i = 0; i < n;) {
-        if (!(k[i] & 0x80u)) { i++; continue; }
-        unsigned e = i;
-        while (e < n && (k[e] & 0x80u) && (e == i || ((linear + e) & 3u))) e++;
-        if (operand_bytes(x, linear + i, v + i, e - i, 1, false)) return X_FAULT;
-        i = e;
-    }
+    /* Part 15 (review r3 finding 2, the same class): one instruction, one
+     * store per run of selected bytes; every run's ordinary part is ready
+     * before the first run reaches the window (pass 0), so a retry repeats
+     * no window store */
+    for (unsigned pass = 0; pass < 2u; pass++)
+        for (unsigned i = 0; i < n;) {
+            if (!(k[i] & 0x80u)) { i++; continue; }
+            unsigned e = i;
+            while (e < n && (k[e] & 0x80u) && (e == i || ((linear + e) & 3u))) e++;
+            if (pass ? operand_bytes(x, linear + i, v + i, e - i, 1, false) : store_ready(x, linear + i, e - i))
+                return X_FAULT;
+            i = e;
+        }
     if (!sse) arch_user_fpu_import(f.b);
     return X_DONE;
 }
@@ -891,7 +935,11 @@ __attribute__((noinline)) static int group_ae(struct run *x, struct trap_frame *
     if (linear & 15u) return raise(tf, 13, 0);
     if (d->reg == 0u) {
         if (os & 1u) return operand_bytes(x, linear, f.b, 288, 1, false) ? X_FAULT : X_DONE;
-        if (operand_bytes(x, linear, f.b, 24, 1, false) || operand_bytes(x, linear + 32u, f.b + 32, 128, 1, false))
+        /* Part 15 (review r3 finding 2): two stores of one instruction,
+         * both parts' ordinary bytes ready before the first reaches the
+         * window */
+        if (store_ready(x, linear, 24) || store_ready(x, linear + 32u, 128) ||
+            operand_bytes(x, linear, f.b, 24, 1, false) || operand_bytes(x, linear + 32u, f.b + 32, 128, 1, false))
             return X_FAULT;
         return X_DONE;
     }
@@ -1538,6 +1586,33 @@ static bool step_unwind(const struct user_trap_step *s, struct trap_frame *tf, u
     if (cr2) *cr2 = s->address;
     return false;
 }
+/* fx-tdfxfin Part 15 (review r3 finding 1; lead decision 4 of Part 14): a
+ * page the completion needs is not resident under the board's lock: the
+ * scratch data page or a far CALL's stack, reclaimed while the #DB waited
+ * for that lock, or the ordinary head or tail of a store straddling the
+ * window, which the native step never touched (fresh, copy-on-write or
+ * swapped out). The copy is undone and the instruction runs again once the
+ * kernel has resolved the page (arch/trap.c, as for the executor's own
+ * user_trap_result.resolve). Nothing has reached the window when this runs
+ * (store_ready refuses the store before its window part), and every
+ * stepped form that stores changes only the scratch and the registers of
+ * s->frame (ARPL's ZF is in EFLAGS; a far CALL's pushes lie below the
+ * restored ESP), so restoring the frame undoes the copy completely: EIP at
+ * the instruction, the program's own TF. resolve names the page with the
+ * access's error code; tf->err and *cr2 are the fault delivered when the
+ * page cannot be resolved: the ordinary access's own (own_page), or the
+ * window fault for the scratch, as the program sees no scratch. */
+static bool step_retry(const struct user_trap_step *s, struct trap_frame *tf, struct user_trap_result *r,
+                       uint32_t *cr2, uint32_t at, uint32_t err, bool own_page)
+{
+    *tf = s->frame;
+    tf->vector = 14;
+    tf->err = own_page ? err : s->err;
+    r->cr2 = own_page ? at : s->address;
+    if (cr2) *cr2 = r->cr2;
+    r->resolve = (struct user_trap_page){at, err};
+    return false;
+}
 bool user_trap_step_finish(const struct uaddr *u, struct trap_frame *tf, const struct user_trap_window *w,
                            struct user_trap_result *r, uint32_t *cr2)
 {
@@ -1558,21 +1633,31 @@ bool user_trap_step_finish(const struct uaddr *u, struct trap_frame *tf, const s
     if ((s->access & S_STORE) && !(s->arpl && !(tf->eflags & F_ZF))) {
         /* ARPL writes its destination only with ZF set (SDM Vol. 2A ARPL) */
         uint8_t m[16];
-        if (!w || w->base != s->window || !w->operand || ua_user_read(u, m, s->data, s->bytes) ||
-            operand_bytes(&x, s->linear, m, s->bytes, 1, s->bytes <= 4u)) {
+        uint32_t at = s->data;
+        if (!w || w->base != s->window || !w->operand) return step_unwind(s, tf, cr2);    /* the board is gone */
+        /* Part 15 (review r3 finding 1): the scratch data page reclaimed
+         * since the step, or the store's ordinary head or tail not
+         * resident (refused before the window part): undo and retry */
+        if (ua_user_read_at(u, m, s->data, s->bytes, &at))
+            return step_retry(s, tf, r, cr2, at, fault_code(&x, at, false), false);
+        if (operand_bytes(&x, s->linear, m, s->bytes, 1, s->bytes <= 4u)) {
+            if (x.fault && !x.error) return step_retry(s, tf, r, cr2, x.fault_at, x.fault_err, true);
             r->error = x.error;
             return step_unwind(s, tf, cr2);
         }
         hits |= x.hits;
     }
     if (far == 2u) {
-        /* far CALL pushed the copy's return offset: the original's */
+        /* far CALL pushed the copy's return offset: the original's (Part
+         * 15: a stack page reclaimed since the step is resolved and the
+         * far CALL runs again) */
         bool ok;
         unsigned k = (s->far & 4u) ? 2u : 4u;
         uint8_t ret[4];
         put(ret, s->frame.eip + length, k);
-        uint32_t sp = stack_linear(tf, tf->user_esp, k, &ok);
-        if (!ok || ua_user_write(u, sp, ret, k)) return step_unwind(s, tf, cr2);
+        uint32_t sp = stack_linear(tf, tf->user_esp, k, &ok), at = sp;
+        if (!ok) return step_unwind(s, tf, cr2);
+        if (ua_user_write_at(u, sp, ret, k, &at)) return step_retry(s, tf, r, cr2, at, fault_code(&x, at, true), true);
     } else if (!far) tf->eip = s->frame.eip + length;
     tf->eflags = (tf->eflags & ~(F_TF | F_RF)) | (s->frame.eflags & F_TF);
     r->stepped = 2;

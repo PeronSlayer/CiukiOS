@@ -558,8 +558,10 @@ static bool voodoo_user_fault(struct proc_thread *t, struct trap_frame *tf, uint
 }
 /* fx-tdfxfin Part 12: the single-step #DB of a copy this session's window
  * armed (vm/user_trap.c): its stores reach the board through the same
- * operand callback. */
-static int voodoo_user_step(struct proc_thread *t, struct trap_frame *tf, uint32_t *cr2)
+ * operand callback. Part 15 (review r3 finding 1): a page the completion
+ * needed and found not resident under `lock` is passed out for arch/trap.c
+ * to resolve without it (the copy was undone; the instruction runs again). */
+static int voodoo_user_step(struct proc_thread *t, struct trap_frame *tf, uint32_t *cr2, struct user_trap_page *resolve)
 {
     uint32_t window = user_trap_step_window();
     if (!present || !t || !t->process || !owner_storage || !window || tf->vector != 1) return 0;
@@ -570,9 +572,11 @@ static int voodoo_user_step(struct proc_thread *t, struct trap_frame *tf, uint32
     if (voodoo_owner_trap_window(owner_storage, pid, window, &base)) {
         struct trap_target target = {owner_storage, pid};
         const struct user_trap_window w = {base, CM_VOODOO_LFB_TRAP_BYTES, &target, trap_operand};
+        struct user_trap_result r;
         trap_thread = task_current();
-        result = user_trap_step_finish(t->process->memory, tf, &w, NULL, cr2) ? 1 : 2;
+        result = user_trap_step_finish(t->process->memory, tf, &w, &r, cr2) ? 1 : 2;
         trap_thread = 0;
+        if (result == 2 && tf->vector == 14 && resolve) *resolve = r.resolve;
         trap_log(pid, tf, window, NULL, false);
     }
     relay_unlock();

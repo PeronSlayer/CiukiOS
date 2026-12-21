@@ -2121,8 +2121,47 @@ int ua_user_read(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes)
 { return transfer(u,src,dst,bytes,false,false,0); }
 int ua_user_read_at(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes, uint32_t *at)
 { return transfer(u,src,dst,bytes,false,false,at); }
+/* fx-tdfxfin Part 15 (review r3 finding 2): transfer_plain's prologue
+ * (bounds, the pin transaction, the whole range's user read/write rights)
+ * and then its resolution of every page in ascending order, without
+ * copying. Under a preemption hold (a trapped window's executor runs under
+ * the board's lock) resolve_page refuses a page that would need a frame,
+ * a swap-in or a section fault (-EBUSY), and nothing else can change a
+ * page between this check and the copy; so a store that passes it writes
+ * every byte, and one that fails it has written none, as the processor's
+ * store leaves no state on a page fault (Intel SDM Vol. 3A 6.5). */
+int ua_user_write_ready(const struct uaddr *u, uint32_t va, uint32_t bytes, uint32_t *at)
+{
+    if (at) *at = va;
+    if (!u || va < (u->win32 ? CIUKI_W32_LOW : CIUKI_IMAGE_BASE) || va >= CIUKI_MAIN_STACK_LIMIT ||
+        bytes > CIUKI_MAIN_STACK_LIMIT - va)
+        return -EFAULT;
+    struct uaddr *owner=(struct uaddr *)u;
+    struct ua_pin transaction={.base=va,.end=va+bytes,.mutation=true,.task=g_current,.next=owner->pins};
+    owner->pins=&transaction;
+    unsigned pages=0; int result=0;
+    if (!ua_range(u,va,bytes,PROT_READ | PROT_WRITE)) {
+        if (at) *at = first_denied(u, va, bytes, PROT_READ | PROT_WRITE);
+        result=-EFAULT;
+    }
+    for (uint32_t p=va; !result && p-va<bytes; p=(p|(PAGE_SIZE-1))+1u) {
+        if (at) *at = p;                         /* the page being resolved, as transfer_plain names it */
+        result=resolve_page(owner,p,true,false); if (result) break;
+        uint32_t *entry = pte(owner, p, false);
+        if (!entry || !(*entry & PTE_OWN)) { result=-EFAULT; break; }
+        if (!(++pages & 15u)) kpreempt_point();
+    }
+    ua_unpin(owner,&transaction);
+    return result;
+}
+/* Part 15 (review r3 finding 2): all or nothing, as the processor's store:
+ * every page is made ready first (a page-split store whose later page is
+ * refused leaves the earlier one unwritten), then the bytes move. */
 int ua_user_write_at(const struct uaddr *u, uint32_t dst, const void *src, uint32_t bytes, uint32_t *at)
-{ return transfer(u,dst,(void *)src,bytes,true,false,at); }
+{
+    int e = ua_user_write_ready(u, dst, bytes, at);
+    return e ? e : transfer(u,dst,(void *)src,bytes,true,false,at);
+}
 
 static uint32_t sample_page(struct uaddr *u, uint32_t va, uint32_t restore, bool exports)
 {
