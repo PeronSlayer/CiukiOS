@@ -602,6 +602,7 @@ struct cg_family {
 #define CG_FAMILY_NV30     12u      /* reserved */
 #define CG_FAMILY_SVGA     13u      /* reserved */
 #define CG_FAMILY_I915     14u      /* reserved, Gallium gen3 */
+#define CG_FAMILY_CHROME9  24u      /* fx-chromeh6 part 4: VIA Chrome9 HD (VX900, 1106:7122) */
 #define CG_FAMILY_SOFTPIPE 0x8001u  /* never reported by the kernel */
 ```
 
@@ -1557,7 +1558,9 @@ Client Driver",
   `cm_platform_initialize` runs once at selection, and `opengl32`'s
   shutdown reaches only the selected module.
 - DLL names: family 11 `ciukigl-r300.dll`, 12 `ciukigl-nv30.dll`, 13
-  `ciukigl-svga.dll`, 14 `ciukigl-i915.dll`, softpipe (`0x8001`)
+  `ciukigl-svga.dll`, 14 `ciukigl-i915.dll`, 24 `ciukigl-chrome9.dll`
+  (fx-chromeh6 part 4: the Mesa 26.2.2 Chrome9 driver back-ported onto the
+  21.3.9 core; its own winsys, `chrome9_drm.c`), softpipe (`0x8001`)
   `ciukigl-softpipe.dll`; families 0-10 select the classic module.
 - `gl_module_select(family)`: 1 when that module now serves (or already
   served) the process; 0 when the DLL does not load or lacks a boundary

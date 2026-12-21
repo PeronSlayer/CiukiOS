@@ -151,6 +151,10 @@ def ddx_object(out, common):
                 continue
             assert f[2] not in definitions, (f[2], definitions.get(f[2]), str(source))
             definitions[f[2]] = str(source)
+    # fx-chromeh6 part 4 item 3: the owner's log service takes "%s" and a
+    # finished line; drmMsg (xddx drm.c) would hand it libdrm's raw format
+    raw = [str(s) for s, o in zip(sources, objects) if any(l.split()[-1] == 'drmMsg' for l in nm(o, '-u'))]
+    assert not raw, ('drmMsg referenced', raw)
     whole = folder / 'ddx.whole.o'
     combined = out / 'chrome9_ddx.o'
     run(['ld.lld', '-m', 'elf_i386' if '-m32' in common else 'elf_x86_64', '-r', '-o', whole, *objects])

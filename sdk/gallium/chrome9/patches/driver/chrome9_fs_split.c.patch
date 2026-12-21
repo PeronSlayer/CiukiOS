@@ -1,0 +1,48 @@
+fx-chromeh6 part 4 (owner decision D1): The VIA Chrome9 Gallium driver file chrome9_fs_split.c back-ported onto the CiukiOS Mesa 21.3.9
+core. Every hunk is listed, with the Mesa 26.2.2 interface it replaces, in
+third_party/via-chrome9-f27a5925/PATCHES.md "fx-chromeh6 part 4".
+
+--- a/src/gallium/drivers/chrome9/chrome9_fs_split.c
++++ b/src/gallium/drivers/chrome9/chrome9_fs_split.c
+@@ -216,7 +216,7 @@
+          continue;
+       }
+       const unsigned width = info->input_sizes[s] ?
+-         info->input_sizes[s] : alu->def.num_components;
++         info->input_sizes[s] : alu->dest.dest.ssa.num_components;
+ 
+       for (unsigned l = 0; l < width; l++)
+          if (!split_add_dep(graph, &alu->src[s].src, alu->src[s].swizzle[l]))
+@@ -261,7 +261,7 @@
+    for (unsigned s = 0; !vec && s < info->num_inputs; s++)
+       if (info->input_sizes[s])
+          return;
+-   for (unsigned c = 1; c < alu->def.num_components; c++)
++   for (unsigned c = 1; c < alu->dest.dest.ssa.num_components; c++)
+       for (unsigned e = 0; e < c; e++) {
+          bool same = true;
+ 
+@@ -629,9 +629,9 @@
+    tex->texture_index = unit;
+    tex->sampler_index = unit;
+    tex->src[0] = nir_tex_src_for_ssa(nir_tex_src_coord, coord);
+-   nir_def_init(&tex->instr, &tex->def, 4, 32);
++   nir_def_init(&tex->instr, &tex->dest.ssa, 4, 32);
+    nir_builder_instr_insert(b, &tex->instr);
+-   return nir_channel(b, &tex->def, 0);
++   return nir_channel(b, &tex->dest.ssa, 0);
+ }
+ 
+ /* The NIR of one job: carried lanes become carrier reads, and an
+@@ -661,9 +661,9 @@
+    b = nir_builder_at(nir_before_impl(impl));
+    if (read_count) {
+       nir_def *position = nir_load_frag_coord(&b);
++      /* 21.3.9 load_ubo_vec4 has no BASE: the register is the offset. */
+       nir_def *inverse = nir_load_ubo_vec4(&b, 4, 32, nir_imm_int(&b, 0),
+-                                           nir_imm_int(&b, 0),
+-                                           .base = inverse_register);
++                                           nir_imm_int(&b, inverse_register));
+ 
+       coord = nir_ffma(&b, nir_channels(&b, position, 0x3),
+                        nir_channels(&b, inverse, 0x3),

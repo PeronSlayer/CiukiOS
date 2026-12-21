@@ -493,6 +493,10 @@ python3 -B "$root/tests/host/test_chrome9_ddx.py"
 host_h1 python3 -B "$root/tests/host/test_chrome9_ddx.py" --m32
 python3 -B "$root/tests/host/test_chrome9_owner.py"
 host_h1 python3 -B "$root/tests/host/test_chrome9_owner.py" --m32
+# fx-chromeh6 part 4: the Mesa 26.2.2 Chrome9 Gallium driver back-ported onto the 21.3.9 core -> the WGL
+# bridge -> the owner's render3d layout/validate/execute -> the Chrome9 module -> VX900 model, all sanitized
+# (clear, texture, readback, fixed-function, window present, control flow).
+python3 -B "$root/tests/host/test_gallium_chrome9_e2e.py"
 # fx-svga round 2: xf86-video-vmware 13.4.0 legacy path on xddx against the SVGA II 2D model;
 # round 3: the 2D owner glue (vmwaresvga/ddx.c) on it and the owner measurement (test_owner_glue).
 nice -n 19 python3 -B "$root/tests/host/test_vmware_ddx.py"

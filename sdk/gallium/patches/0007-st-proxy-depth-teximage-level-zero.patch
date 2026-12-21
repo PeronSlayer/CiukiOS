@@ -1,0 +1,31 @@
+CiukiOS listed change to Mesa 21.3.9 (third_party/mesa-21.3.9/PATCHES.md), fx-chromeh6
+part 4: the VIA Chrome9 upstream core patch mesa-st-depth-preflight.patch
+(third_party/via-chrome9-f27a5925/patches, Signed-off-by: René Rebe), unchanged on
+21.3.9's identical st_TestProxyTexImage (st_cb_texture.c:3418-3423). A mutable
+depth/stencil TexImage at level 0 allocates only that level (allocate_full_mipmap,
+st_cb_texture.c:866-870: "depth/stencil textures are seldom mipmapped"), so the proxy
+test now asks the driver's can_create_resource about that level instead of a full
+chain the proxy's default sampler state suggested. Affects every driver with
+can_create_resource the same way: its answer now matches the allocation TexImage makes.
+
+--- a/src/mesa/state_tracker/st_cb_texture.c
++++ b/src/mesa/state_tracker/st_cb_texture.c
+@@ -3417,9 +3417,15 @@
+          /* For immutable textures we know the final number of mip levels */
+          pt.last_level = numLevels - 1;
+       }
+-      else if (level == 0 && (texObj->Sampler.Attrib.MinFilter == GL_LINEAR ||
+-                              texObj->Sampler.Attrib.MinFilter == GL_NEAREST)) {
+-         /* assume just one mipmap level */
++      else if (level == 0 &&
++               (texObj->Sampler.Attrib.MinFilter == GL_LINEAR ||
++                texObj->Sampler.Attrib.MinFilter == GL_NEAREST ||
++                util_format_has_depth(util_format_description(pt.format)))) {
++         /* Mutable depth/stencil TexImage allocates only its defined level
++          * unless the application explicitly requests further levels.
++          * This proxy object does not carry the bound texture's sampler
++          * state, so its default mipmap filter is not evidence that a full
++          * chain will be allocated. */
+          pt.last_level = 0;
+       }
+       else {

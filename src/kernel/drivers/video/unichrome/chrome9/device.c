@@ -431,6 +431,28 @@ long chrome9_port_timeout_segment(struct chrome9_port *port, void *buffer, uint6
     return e ? e : s.result;
 }
 
+/* fx-chromeh6 part 4 (chrome9_port.h): PREPARE_READ alone is a flag set the
+ * ioctl admits (chrome9_gem_cpu_access_ioctl's check), so the object
+ * function runs exactly the ioctl's work for it. */
+struct cpu_read_args { struct chrome9_port *port; struct drm_gem_object *obj; uint64_t offset, size; };
+static int do_cpu_read(void *a)
+{
+    struct cpu_read_args *c = a;
+    struct drm_chrome9_gem_cpu_access args = { .flags = DRM_CHROME9_GEM_CPU_PREPARE_READ,
+                                               .offset = c->offset, .size = c->size };
+    return chrome9_gem_cpu_access_object(c->port->drm, c->obj, &args);
+}
+
+int chrome9_port_cpu_read_object(struct chrome9_port *port, struct drm_gem_object *obj, uint64_t offset,
+                                 uint64_t size)
+{
+    if (!obj) return -EINVAL;
+    struct cpu_read_args c = { port, obj, offset, size };
+    int e = port_call(port, do_cpu_read, &c);
+    if (!e) port->stats.cpu_reads++;
+    return e;
+}
+
 void chrome9_port_get_stats(const struct chrome9_port *port, struct chrome9_port_stats *out)
 {
     memset(out, 0, sizeof(*out));

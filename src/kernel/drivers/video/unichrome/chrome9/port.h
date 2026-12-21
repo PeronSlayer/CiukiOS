@@ -31,6 +31,10 @@ struct chrome9_port {
 };
 
 extern struct chrome9_port *ciuki_chrome9_current;
+/* chrome9_engine.c (patch 0005-engine-cpu-access-object): the body of
+ * chrome9_gem_cpu_access_ioctl after its handle lookup, flags admitted. */
+int chrome9_gem_cpu_access_object(struct drm_device *drm, struct drm_gem_object *obj,
+                                  struct drm_chrome9_gem_cpu_access *args);
 /* The owner revoked the lease (io.valid false): count it once and have the
  * owner quarantine the device (linuxdrm_quarantine_by_owner). */
 bool ciuki_chrome9_lease_ok(struct chrome9_port *);

@@ -20,15 +20,17 @@
  *                    kernel platform (linuxdrm_kernel_init: pages below the
  *                    module's dma_bits mask, freeable ioremap of BAR2
  *                    ranges, the routed INTx line), the module parameters
- *                    enable=1, engine=1, kms=1 and fixed_iga1=1,
- *                    chrome9_port_create; the module stays bound while this
+ *                    enable=1, engine=1, kms=1, fixed_iga1=1 and
+ *                    cursor_sf=1, chrome9_port_create; the module stays bound while this
  *                    mode is in force (as Linux binds it once at boot); then
  *                    the presentation (part 3 obligation 4c, decision D2):
  *                    the X.Org modesetting DDX 0.9.0 in xddx (msddx/) opens
  *                    the module's primary node, sets the firmware mode's
  *                    size on IGA1 with its dumb front, the firmware picture
  *                    is copied into that front and fbdev borrows it
- *                    (fbdev_accel_scanout)
+ *                    (fbdev_accel_scanout); the server's errors and
+ *                    warnings go to klog ("[display] chrome9 ddx",
+ *                    ratelimited as printk_ratelimited)
  *   render3d attach  the service registered with the adapter
  *                    (linuxdrm_ciuki_register) on the bound device
  *   stop             (ops->stop, the sole stop authority; a mode change,
@@ -49,10 +51,13 @@
  *
  * The 2D desktop draws with the CPU into the DDX's front (modesetting 0.9.0
  * has no 2D acceleration: capabilities 0); IGA1 scans it out through the
- * snooped GART. The cursor plane needs the module's local pool (cursor_sf),
- * which the kernel's 64 MiB vmap region cannot map, so the release's
- * software cursor applies (capability bit 1 only if the DDX reports a
- * hardware cursor). */
+ * snooped GART. The cursor is the module's IGA1 hardware icon (cursor_sf=1,
+ * its two images in the module's local pool, which the module maps page
+ * range by page range: patches 0006-0008), driven through the DDX
+ * (capability bit 1 when the DDX reports the cursor plane); a module that
+ * cannot initialise it is bound again with upstream's default cursor_sf=0,
+ * whose path continues without the pool, and the release's software cursor
+ * applies. */
 #ifndef CIUKI_UNICHROME_CHROME9_OWNER_H
 #define CIUKI_UNICHROME_CHROME9_OWNER_H
 #include <stdbool.h>
@@ -72,9 +77,19 @@ struct chrome9_owner_stats {
     const char *decision, *reason;
     int last_error, create_error;
     uint32_t starts, stops, creates, create_failures, destroys, retained;
+    /* fx-chromeh6 part 4: binds repeated with cursor_sf=0 after the
+     * cursor's refusal; the cursor_sf of the bound module */
+    uint32_t cursor_rebinds;
+    bool cursor_sf;
+    /* fx-chromeh6 part 4: X server log lines written to klog, and those
+     * the ratelimit suppressed */
+    uint32_t ddx_log_lines, ddx_log_suppressed;
     uint32_t mmio_reads, mmio_writes, mmio_refused, port_reads, port_writes, port_refused;
     uint32_t cfg_reads, cfg_writes, cfg_refused, clflushes, wbinvds, lease_checks, lease_failures;
     uint32_t attaches, layouts, presents;
+    /* fx-chromeh6 part 4: layouts granted to the Chrome9 Gallium client,
+     * PRESENT/window copies that failed, window presents with boxes */
+    uint32_t layouts_granted, present_failures, window_presents;
     uint32_t irq;
     /* the presentation (obligation 4c) */
     bool presenting;

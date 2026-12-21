@@ -8,13 +8,26 @@
 const char *xddx_drm_getenv(const char *name) { (void)name; return NULL; } /* no KMSDEVICE */
 FILE *xddx_drm_fopen(const char *path, const char *mode)
 { (void)path; (void)mode; return NULL; }
+static void log_line(const char *format, ...)
+{
+    va_list args; va_start(args, format);
+    xddx_current->sv->log(xddx_current->sv->ctx, format, args);
+    va_end(args);
+}
+/* stderr to the server's log, formatted here by the server's formatter
+ * (xddx xserver.c vsnprintf), so that the log service receives "%s" and a
+ * finished line, as from the server's own messages (chrome9_owner.c
+ * ddx_log). */
 int xddx_drm_fprintf(FILE *stream, const char *format, ...)
 {
     (void)stream;
     if (!xddx_current || !xddx_current->sv->log) return 0;
+    char line[160];
     va_list args; va_start(args, format);
-    xddx_current->sv->log(xddx_current->sv->ctx, format, args);
-    va_end(args); return 0;
+    int n = vsnprintf(line, sizeof(line), format, args);
+    va_end(args);
+    log_line("%s", line);
+    return n;
 }
 long xddx_drm_strtol(const char *s, char **end, int base)
 { return (long)xddx_strtoul(s, end, base); }

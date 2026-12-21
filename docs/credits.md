@@ -74,6 +74,10 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | Linux nouveau DRM (GeForce FX to 7) | Linux v6.1.100 | MIT; GPL-2.0 | `third_party/linux-nouveau-6.1.100/NOTICE.txt` | image |
 | X.Org nouveau DDX | 1.0.1 | MIT/X11 | `third_party/xf86-video-nouveau-1.0.1/NOTICE.txt` | image |
 | libdrm_nouveau (GeForce FX to 7) | 2.4.110 | MIT | `third_party/libdrm-2.4.110/NOTICE.txt` | image |
+| VIA Chrome9 HD DRM and Gallium drivers | f27a5925 | GPL-2.0-only; MIT | `third_party/via-chrome9-f27a5925/NOTICE.txt` | image |
+| Linux DRM helpers for Chrome9 | Linux v6.1.100 / v7.2 | GPL-2.0; MIT; per file | `third_party/linux-chrome9-support/README.md` | image |
+| X.Org modesetting DDX | 0.9.0 | MIT/X11 | `third_party/xf86-video-modesetting-0.9.0/NOTICE.txt` | image |
+| Mesa NIR passes for Chrome9 | 26.2.2 | MIT | `third_party/mesa-26.2.2-nir/NOTICE.txt` | image |
 | Matrox WARP microcode | linux-firmware | Matrox permissive | `third_party/linux-firmware/matrox/LICENSE.mga` | image |
 | ATI Rage 128 CCE microcode | linux-firmware | MIT | `third_party/linux-firmware/r128/COPYING.MIT` | image |
 | libdrm headers | 2.4.134 | MIT | `third_party/libdrm-headers/NOTICE.txt` | image |

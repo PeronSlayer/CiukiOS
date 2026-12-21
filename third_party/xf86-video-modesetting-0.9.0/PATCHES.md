@@ -47,7 +47,14 @@ kernel's one X server (xddx).
    is the personality's `xddx_drm_read`.
 6. `ciuki/native_libc.h` is the nouveau import's native libc mapping
    (errno, getenv, fprintf, strtol, qsort, mmap/munmap to the server's DRM
-   personality), under its own include guard.
+   personality), under its own include guard. fx-chromeh6 part 4: the
+   `fprintf` of that mapping (`msddx/libc.c` `xddx_drm_fprintf`) formats its
+   line with the server's formatter (xddx `xserver.c` `vsnprintf`) and hands
+   the log service `"%s"`, as the server's own messages arrive
+   (`xserver.c` `emit`), because the owner's service (`chrome9_owner.c`
+   `ddx_log`) writes klog through the kernel's `kvsnprintf` subset. No unit
+   of this composition calls libdrm's `drmMsg` (checked by
+   `tests/host/test_chrome9_ddx.py`).
 
 Server additions this release needs (src/kernel/drivers/video/xddx, each
 from the pinned source it names): `drmGetBusid`/`drmFreeBusid` (libdrm

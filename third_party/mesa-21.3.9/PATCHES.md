@@ -22,6 +22,13 @@ compiles instead of the vendored file:
 | Patch | File | Change | Why |
 | --- | --- | --- | --- |
 | `0001-st-glsl-to-tgsi-bound-the-input-mapping-copy.patch` (fx-svga round 3, decision S11.13) | `src/mesa/state_tracker/st_glsl_to_tgsi.cpp` | `st_translate_program` copies from `attrToIndex` only the entries its caller's array has: `VERT_ATTRIB_MAX` for vertex programs, `VARYING_SLOT_MAX` for fragment programs, `sizeof(inputMapping)` (`VARYING_SLOT_TESS_MAX`) for the other stages | Upstream copied `sizeof` its own `inputMapping[VARYING_SLOT_TESS_MAX]` (96 bytes, `:6705`) from the vertex caller's `input_to_index[VERT_ATTRIB_MAX]` (32 bytes, `st_program.c:626`) and the fragment caller's `inputMapping[VARYING_SLOT_MAX]` (64 bytes, `st_program.c:1058`): a stack over-read on every TGSI vertex and fragment program (svga; softpipe takes NIR). See "fx-svga round 3" below for the provenance. |
+| `0002-draw-wide-point-gl.patch` (fx-chromeh6 part 4) | `src/gallium/auxiliary/draw/draw_pipe_wide_point.c` | `draw_wide_point_gl(draw, gl)`: the wide point stage emits GL-rounded point sizes at snapped positions without the 1/8 pixel bias, and exact squares for sprites; off by default | The VIA Chrome9 upstream core patch `mesa-draw-wide-points.patch` (`third_party/via-chrome9-f27a5925/patches`), which only the Chrome9 driver enables. Adapted: upstream keeps the flag in `draw_context.pipeline.wide_point_gl` (`draw_private.h`) and declares the function in `draw_context.h`; here the flag is in the file-private `widepoint_stage` and the declaration in `sdk/gallium/chrome9/mesa26.h`, so no shared struct layout or vendored header changes. |
+| `0003-draw-zero-wide-line-threshold.patch` (fx-chromeh6 part 4) | `src/gallium/auxiliary/draw/draw_pipe_validate.c` | A zero wide-line threshold converts every line, width 1.0 included | Upstream `mesa-draw-wide-lines.patch`, unchanged in substance. No other 21.3.9 driver sets a zero threshold (`draw_pipe.c` default 1.0, nv30/r300 1e7, svga >= 1). |
+| `0004-draw-fs-scan-texcoord-cap.patch` (fx-chromeh6 part 4) | `src/gallium/auxiliary/draw/draw_fs.c` | `draw_create_fragment_shader` scans a NIR fragment shader with the screen's `PIPE_CAP_TGSI_TEXCOORD` instead of always `TGSI_SEMANTIC_TEXCOORD` | Upstream `mesa-draw-fs-texcoord.patch`; its 26.2.2 `screen->caps.tgsi_texcoord` read is `get_param(PIPE_CAP_TGSI_TEXCOORD)`, as `draw_pipe_wide_point.c:325` reads it. i915, the only other driver handing draw a NIR fragment shader, reports the cap as 1; svga, nv30, r300 and softpipe hand draw TGSI. |
+| `0005-nir-algebraic-sincos-constant-args.patch` (fx-chromeh6 part 4) | `src/compiler/nir/nir_opt_algebraic.py` (a generator input: `sdk/gallium/build.py` `generate()` runs the patched copy with the vendored sibling modules) | The `lower_sincos` polynomial replaces `fsin`/`fcos` only of a non-constant argument (`a(is_not_const)`, `nir_search_helpers.h:230`); constant folding evaluates the constant ones exactly | Upstream `mesa-nir-sincos.patch` (piglit glsl-fs-tan-2). No other 21.3.9 driver sets `lower_sincos` (i915 lowers sin/cos with its own pass, `i915_nir.c:77`; `nv50_ir_from_nir.cpp:3234` sets it false). The generated `nir_opt_algebraic.c` differs only in the two rules (a new `is_not_const` search variable shared by both). |
+| `0006-st-lowered-clip-planes-dirty-constants.patch` (fx-chromeh6 part 4) | `src/mesa/state_tracker/st_context.c` | With lowered user clip planes, enabling or disabling a plane also marks the VS and GS constants dirty | Upstream `mesa-st-clip-planes.patch`, second hunk: the lowered variant adds the plane parameters while it is created (`st_program.c:819`), after the constants were last marked dirty, so the first draw after enabling a plane used a buffer without them. The first hunk has no 21.3.9 counterpart (21.3.9's `lower_ucp` assigns no `driver_location`; a state reference's parameter index is its vec4 slot because matrix state is registered row by row, `ffvertex_prog.c:499-511`). Affects only drivers without `PIPE_CAP_CLIP_PLANES`. |
+| `0007-st-proxy-depth-teximage-level-zero.patch` (fx-chromeh6 part 4) | `src/mesa/state_tracker/st_cb_texture.c` | `st_TestProxyTexImage` tests one level for a mutable depth/stencil TexImage at level 0 | Upstream `mesa-st-depth-preflight.patch`, unchanged: TexImage allocates only that level (`allocate_full_mipmap`, "depth/stencil textures are seldom mipmapped"), so the proxy answer now matches the allocation for every driver with `can_create_resource`. |
+| `0008-st-finalize-nir-unshifted-varying-slots.patch` (fx-chromeh6 part 4) | `src/mesa/state_tracker/st_glsl_to_nir.cpp` | `st_nir_fixup_varying_slots` returns before the `!PIPE_CAP_TGSI_TEXCOORD` shift (VARn to VAR(n+9), TEXn to VARn, PNTC to VAR8) when the screen has `finalize_nir` | 21.3.9 asserts no `finalize_nir` driver reaches the shift (`st_finalize_nir` runs at link time and per variant, so it would apply twice); Mesa 25.0 removed it for every driver (commit `000679b9`, MR 33146), and the back-ported Chrome9 driver (`finalize_nir`, no `TGSI_TEXCOORD`) reads the linker's slots. Found by `tests/host/test_gallium_chrome9_e2e.py` texture: glamor's `source_texture` arrived as VAR9 and the FS was rejected. Only Chrome9 is affected: i915, the other `finalize_nir` driver here, reports `TGSI_TEXCOORD`; svga, nv30, r300 and softpipe have no `finalize_nir`. |
 
 ## Build-time adaptations (outside the vendored bytes)
 
@@ -243,3 +250,32 @@ libdrm-headers pin. Family subsets share the same tree. No Mesa byte
 changed. The ATI DDX's previous-front radeon_bo_wait is explicitly retained
 by the Round 10 contract; the actual DDX GPU-copy provider is not present
 in this merge, so no claim of that presentation path is added here.
+
+
+## fx-chromeh6 part 4: the VIA Chrome9 upstream core patches (2026-12-21)
+
+`third_party/via-chrome9-f27a5925/patches/` holds eleven patches against
+Mesa 26.2.2 and Linux 7.2. Six Mesa ones have 21.3.9 ports (0002-0007
+above). The rest:
+
+- `mesa-build.patch`: meson registration of the driver; replaced by
+  `sdk/gallium/build.py` (`CHROME9_UNITS`, libchrome9 of the driver's
+  `meson.build`).
+- `mesa-dri-backbuffer.patch`: the DRI frontend passes
+  `__DRI_IMAGE_USE_BACKBUFFER` on as `PIPE_BIND_BACKBUFFER` (the bit is
+  defined in `sdk/gallium/chrome9/mesa26.h`). CiukiOS has no DRI frontend or
+  loader; its frontend (`sdk/gallium/frontend.c:167`) creates window colour
+  buffers that are not shared images (no `PIPE_BIND_SHARED`), and the
+  driver tiles only shared back buffers (`chrome9_resource.c`
+  `chrome9_tiled_back_buffer`: `BACKBUFFER` and `SHARED`), which the owner's
+  CPU PRESENT copy could not read linearly anyway.
+- `mesa-gallivm-legacy-booleans.patch`: gallivm (llvmpipe and the LLVM draw
+  path); the CiukiOS core compiles no gallivm unit (`manifest.json`).
+- `mesa-ntt-vertex-lod.patch`: sets 26.2.2's
+  `nir_lower_tex_options.lower_invalid_implicit_lod` in `nir_to_tgsi`. 21.3.9
+  has no such option because its `nir_lower_tex` always lowers an
+  implicit-derivative lookup outside the fragment stage to an explicit LOD 0
+  (`nir_lower_tex.c:1436-1443`), and `nir_to_tgsi.c:3006` runs it: already
+  the patched behaviour.
+- `linux-build.patch`: the kernel side (Kconfig/Makefile), replaced by
+  `src/kernel/drivers/video/unichrome/chrome9/build.py`.

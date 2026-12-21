@@ -555,3 +555,148 @@ tracked). Exact commands, exit codes and times are in the lane report.
 | xddx (shared server changes): xddx, xddx_i2c, xddx_ddc, xddx_render, xddx_pixman, edid, and every DDX suite (openchrome, nouveau, intel, riva, sis, mga, trident, r128, cirrus, s3virge, savage, vmware, i740, tdfx, mach64, radeon), savage_owner, sis315, tdfx, tdfx_mesa_platform, gpuhist_s3v_retained | PASS (radeon after the shared cursor fixture learned the offered cursor) |
 | UniChrome family and build graph: unichrome, via_drm, mesa_unichrome(_wgl), unichrome3d, gpu_admission, gpuhist window, render3d (Part 1 list), display_driver_model, kmod_build, kmod_exports, kmod_unbind_links, source_closure, hwledger, hwreport, ABI section | PASS (via_drm and render3d after the fixes in the report) |
 | Pre-existing failures, inputs unchanged from HEAD | vesa_ddx (`xddx/gen` headers), gpuhist historical DRI server link, glmodules_image (radeon family regex), image_payloads (firmware count): reported to the lead, not touched |
+
+## Part 4 — the Gallium driver on 21.3.9, the on-demand SL pool and the server log (2026-12-21)
+
+Lead decisions (directive Part 4): `fe33_fence` stays off; presenter writes
+without X damage, the always-connected `fixed_iga1` connector and the
+absence of a uevent source are accepted; shared changes 1 and 2 of Part 3
+are accepted subject to the lane review; the SL pool is mapped on demand so
+that `cursor_sf=1` works. Owner decision D1: the upstream Gallium driver is
+back-ported onto the CiukiOS Gallium 21.3.9 core.
+
+### Sources read for this part
+
+- Upstream driver and module at the pin: `mesa/src/gallium/drivers/chrome9/`
+  (`meson.build`, `chrome9_screen.c`, `chrome9_context.c`, `chrome9_draw.c`,
+  `chrome9_resource.c`, `chrome9_tcl.c`, `chrome9_drm.c`,
+  `chrome9_public.h`), `linux/drivers/gpu/drm/chrome9/` (`chrome9_gem.c`
+  `chrome9_sl_init`, `chrome9_engine.c` 7954-7958 and 184-187,
+  `chrome9_kms.c` 62-64, `chrome9_cbu.c`, `chrome9_drv.c` 2636), and
+  `patches/mesa-*.patch`.
+- Mesa 26.2.2 (tag `mesa-26.2.2`, archive
+  `build/downloads/chromeh6-mesa/mesa-26.2.2.tar.xz`, read from the
+  extracted copy and gitlab.freedesktop.org/mesa/mesa at the tag):
+  `src/compiler/nir/nir.h` (1357-1368 `nir_op_is_vec`, 1553-1605
+  `fp_math_ctrl`), `nir.c` `nir_def_init`, `nir_opt_loop.c`,
+  `nir_opt_peephole_select.c`, `nir_lower_tex_shadow.c`,
+  `nir_opt_shrink_vectors.c` 244-634, `src/util/hash_table.c` 862-881,
+  `src/gallium/auxiliary/util/u_screen.c` 41-197,
+  `src/gallium/include/pipe/p_defines.h` 642-861,
+  `src/gallium/auxiliary/util/u_framebuffer.c` 93-139,
+  `src/gallium/auxiliary/draw/draw_context.c` 429-443,
+  `src/compiler/glsl/glsl_to_nir.cpp` 1899-1902 and 2152-2537; Mesa commit
+  `000679b9` (MR 33146, the varying-slot shift removed in 25.0).
+- Mesa 21.3.9 (`third_party/mesa-21.3.9`): `nir.h` 1246-1260, `nir.c`
+  1018-1025 and 1608-1639, `nir_from_ssa.c` `dest_replace_ssa_with_reg`,
+  `nir_opt_if.c` 219-226 and 1529-1549, `util/hash_table.c` 767-823,
+  `st_nir_fixup_varying_slots`, `st_cb_clear.c`, `sp_texture.c` 290-342,
+  `nir_opt_shrink_vectors.c`.
+- Linux `include/linux/ratelimit_types.h` (`DEFAULT_RATELIMIT_INTERVAL`
+  `5 * HZ`, `DEFAULT_RATELIMIT_BURST` 10) and `lib/ratelimit.c`
+  `___ratelimit` ("callbacks suppressed").
+- xf86-video-modesetting 0.9.0 (`third_party/xf86-video-modesetting-0.9.0`):
+  `drmmode_display.c` 393-399 (a failed `drmModeSetCrtc` is returned as
+  TRUE by `drmmode_set_mode_major`).
+- C11 7.24.1p2 (null pointers to the string functions, even for zero
+  lengths).
+
+### The Gallium driver (obligation 3)
+
+The sixteen units of upstream `libchrome9` (its `meson.build`) are
+compiled into `ciukigl-chrome9.dll`, Gallium family `CG_FAMILY_CHROME9` 24
+(`sdk/gallium/ciuki_gallium.h`, `GL_MODULE_FAMILY_CHROME9` in
+`sdk/win32/opengl32/module.h`), glue `sdk/gallium/chrome9.c`.
+`chrome9_swfb.c` is not compiled because upstream builds it only with
+llvmpipe, which CiukiOS does not have. The driver is its own winsys
+(`chrome9_drm.c` unchanged); `sdk/gallium/chrome9/chrome9_platform.h`
+binds its `ioctl`/`mmap`/`munmap` on the DRM descriptor to the module's
+libdrm personality, as for the other families. The renames and interface
+restatements are in `sdk/gallium/chrome9/` (`mesa26.h`,
+`chrome9_compat.c`/`.h`, `chrome9_pipe_caps.h`,
+`chrome9_framebuffer26.h`, `chrome9_nir26.c`, `include/util/`). The three
+26.2.2 NIR passes the driver calls are vendored pristine in
+`third_party/mesa-26.2.2-nir/` and compiled under renamed entry points.
+Every adapted hunk (driver, NIR passes, core patches `0002`–`0008`) is
+listed in `third_party/via-chrome9-f27a5925/PATCHES.md` ("fx-chromeh6
+part 4") and `third_party/mesa-21.3.9/PATCHES.md`.
+
+Same-named interfaces with a different meaning in the two releases were
+audited as one class. Six were found and are restated under the 26.2.2
+meaning: `nir_op_is_vec` (mov), the varying-slot shift (core patch 0008),
+`nir_def_init` (a 21.3.9 destination's `is_ssa` and write mask; ASan SEGV
+before the fix), the `nir_opt_loop` initial-break peel order (exit phis
+before header defs; reproduced by restoring the 26.2.2 order),
+`_mesa_hash_table_u64_create` ownership (LeakSanitizer leak per compiled
+shader before the fix), and the boolean argument of
+`nir_opt_shrink_vectors` (`shrink_start` in 26.2.2, `shrink_image_store` in
+21.3.9: mapped to `false`; the 21.3.9 pass is weaker but does not change
+results).
+
+Bridge and owner: the client opens the module's DRM device through the
+WGL family's personality; the owner's `layout` (registered with
+`linuxdrm_ciuki_register`, as `vmwgfx_owner.c` does) leases a 32-bit
+colour buffer of at most 2048x2048 and the screen, with a Z16 depth buffer
+for a 16- or 24-bit request (the driver's X8Z24/S8Z24 stay behind its
+`CHROME9_EXPERIMENTAL_X8Z24` switch, `chrome9_resource.c` 366-380); the
+driver's command streams go to the module's own DRM requests;
+`CG_DRM_IOCTL_PRESENT` reaches `present_bo`, and a window present of a
+held object reads it under the module's CPU access rule
+(`chrome9_gem_cpu_access_object`, kernel patch 0005). The native render3d
+contexts stay software (no heap extent), as for the other linuxdrm owners.
+
+### The local (SL) pool on demand
+
+Upstream maps the whole pool (BAR2 from 16 MiB to the occlusion page)
+with one `ioremap_wc`; the kernel's 64 MiB vmap region cannot hold it.
+Kernel patches 0006-0008 map only what the module touches: the first page
+as a probe at init, each 16 KiB cursor image on its node, a new object's
+clear through windows of at most 1 MiB, and each CBU scratch surface on
+its node. If the probe mapping fails, `chrome9_sl_init` returns `-ENOMEM`
+and upstream's "no local frame buffer pool" path runs unchanged. The owner
+now binds with `cursor_sf=1`. If the module then cannot initialise the
+IGA1 cursor, the owner rebinds with `cursor_sf=0` (software cursor, as in
+Part 3).
+
+### The server log
+
+The DDX's services now carry `.log`, as the radeon KMS host does
+(`radeon2d/kms_host.c` `sv_log`). Nouveau's KMS DDX services set no
+`.log` (`nv2d/nouveau61_platform.c` 1347), so there was no nouveau
+behaviour to copy. Every line reaches the owner already formatted
+(`"%s"`):
+
+- xddx's `emit` formats the server's errors and warnings with its own
+  formatter.
+- libdrm's `fprintf` (`msddx/libc.c`) now formats with the server's
+  `vsnprintf`.
+- No unit of the composition references `drmMsg` (`test_chrome9_ddx.py`
+  checks this with `nm -u`).
+
+The kernel's `kvsnprintf` subset is therefore never given X's
+conversions. The owner limits the log as `printk_ratelimited` does with
+Linux's defaults: at most 10 lines per 5 s, lines cut at 159 characters,
+and the suppressed count logged when the next interval opens.
+
+### Verification (Part 4; host only, no QEMU, no image build)
+
+Every command ran alone under `nice -n 19 chrt --idle 0 ionice -c3 timeout
+900`, with at most 2 build jobs (`GALLIUM_JOBS=2`), the default
+LeakSanitizer and the native-i386/H1 paths (`env -u ASAN_OPTIONS -u
+CIUKI_SKIP_H1 -u CIUKI_SKIP_I386 CIUKI_DISPLAY_ASAN=1`). Logs are in
+`build/codex/chromeh6-p4-*.log` (not tracked). Exact commands, exit codes
+and times are in the lane report.
+
+| Gate | Result |
+| --- | --- |
+| `tests/host/test_chrome9_owner.py` (ASan+UBSan+LSan; `--ubsan`; `--m32`; `--module-stage`) | PASS, 16 scenarios each (new: `nopool`, `ddxlog`; `bind` with the hardware cursor, `pool` on demand); module stage links UNICHROM.CKM (638 imports, all exported) |
+| `tests/host/test_chrome9_port.py` (ASan+UBSan+LSan; `--ubsan`; `--m32`) | PASS, 22 scenarios each |
+| `tests/host/test_chrome9_ddx.py` (ASan+UBSan+LSan; `--ubsan`; `--m32`) | PASS, 3 scenarios each; no `drmMsg` in the composition; EnterVT under another master logs both `(EE)` lines |
+| `tests/host/test_gallium_chrome9_e2e.py` | PASS, 6 scenarios (clear, texture, texture-readback, texture-ff, window, flow), ASan/UBSan/LSan on the Gallium module too |
+| `tests/host/test_gallium_profiles.py --pe-family chrome9` | PASS: `ciukigl-chrome9.dll` (i386, 32 boundary exports) and H1, loaded by name under Wine with the softpipe frame correct |
+| `tests/host/test_chrome9.py` | PASS |
+| Gallium core patches 0002-0008 on every family: gallium_core (sanitized and plain), gallium_svga, gallium_svga_e2e, gallium_i915, gallium_i915_e2e, gallium_nv30, gallium_r300, module selection (13 scenarios) | PASS |
+| Inventory and build graph: display_driver_names, display_driver_model, kmod_build, kmod_exports, kmod_unbind_links, source_closure, hwledger, hwreport, via_drm, unichrome, sis315, voodoo_image, ABI section, `gen_api_reference.py --check` | PASS |
+| `test_glmodules_image.py` | 9 of 10 (eleven DLLs, `test_2_cached` cached); the radeon family regex fails before this lane |
+| `test_credits.py`, `test_release_beta.py` | the four trees of this lane pass; `third_party/videoproto-2.3.2` (fx-chromeops, tracked at 8bae0ef5c) has no credits row and no inventory entry (pre-existing); `mesa-26.2.2-nir` is matched once committed |
+| `test_riva_module.py`, `test_i740_3d.py`, `test_voodoo_mesa.py` | one test each fails to link (`undefined reference to cm_resize`, opengl32 `module.c`); identical with `module.c`/`module.h` at HEAD (pre-existing) |

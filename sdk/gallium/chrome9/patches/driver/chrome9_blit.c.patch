@@ -1,0 +1,33 @@
+fx-chromeh6 part 4 (owner decision D1): The VIA Chrome9 Gallium driver file chrome9_blit.c back-ported onto the CiukiOS Mesa 21.3.9
+core. Every hunk is listed, with the Mesa 26.2.2 interface it replaces, in
+third_party/via-chrome9-f27a5925/PATCHES.md "fx-chromeh6 part 4".
+
+--- a/src/gallium/drivers/chrome9/chrome9_blit.c
++++ b/src/gallium/drivers/chrome9/chrome9_blit.c
+@@ -171,15 +171,8 @@
+                chrome9_blit_fetch(src, fetch_src, (int)floorf(fx),
+                                   (int)floorf(fy), sz, c);
+             }
+-            if (info->swizzle_enable) {
+-               float s[4];
+-
+-               memcpy(s, c, sizeof(s));
+-               for (unsigned i = 0; i < 4; i++)
+-                  c[i] = info->swizzle[i] < 4 ? s[info->swizzle[i]] :
+-                         info->swizzle[i] == PIPE_SWIZZLE_1 ?
+-                            (integer ? uif(1) : 1.0f) : 0.0f;
+-            }
++            /* 26.2.2 pipe_blit_info.swizzle_enable/swizzle[] (p_state.h):
++             * a 21.3.9 blit has no swizzle, i.e. the identity. */
+             uint8_t *texel = chrome9_blit_texel(dst, x, y, z);
+ 
+             if (mask != PIPE_MASK_RGBA || info->alpha_blend) {
+@@ -304,7 +297,7 @@
+ 
+ void
+ chrome9_clear_surface_masked(struct pipe_context *pipe,
+-                             struct pipe_surface *surface,
++                             const struct chrome9_surface *surface,
+                              const union pipe_color_union *color,
+                              unsigned mask, unsigned x, unsigned y,
+                              unsigned width, unsigned height)

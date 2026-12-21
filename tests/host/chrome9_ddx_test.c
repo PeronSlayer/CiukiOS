@@ -39,6 +39,11 @@ static uint64_t s_now(void *ctx) { (void)ctx; return M.clock_ns / 1000u; }
 static void s_log(void *ctx, const char *format, va_list args)
 {
     (void)ctx;
+    /* fx-chromeh6 part 4 item 3: the owner's service (chrome9_owner.c
+     * ddx_log) formats with the kernel's kvsnprintf subset, so every line
+     * arrives finished: the server's own formatter (xddx xserver.c emit)
+     * or libdrm's fprintf (msddx/libc.c) made it */
+    CHECK(!strcmp(format, "%s"));
     char line[512];
     vsnprintf(line, sizeof(line), format, args);
     ddx_log_lines++;
@@ -159,6 +164,23 @@ static void scenario_dvi(void)
     unsigned starts = M.disp.timing_starts;
     struct xddx_layout l = { .bpp = 32, .depth = 24, .pitch_pixels = 1280 };
     struct xddx_mode m = { .width = 1280, .height = 1024, .refresh = 60 };
+    /* another primary client opened while X is away takes mastership
+     * (drm_auth.c drm_master_open); EnterVT's SetMaster and mode set fail
+     * and the server logs both (driver.c SetMaster, drmmode_display.c
+     * drmmode_set_mode_major). Upstream 0.9.0 returns the failed
+     * drmModeSetCrtc's nonzero value as its Bool (drmmode_display.c
+     * 393-399), so EnterVT reports success, the CRTC as LeaveVT left it.
+     * With that client closed, the next LeaveVT/EnterVT sets the mode. */
+    unsigned lines = ddx_log_lines;
+    struct linuxdrm_file *other = open_client(77);
+    CHECK_EQ(chrome9_ddx_enter(p, &l, &m), 0);
+    CHECK(log_find("(EE) drmSetMaster failed: Device or resource busy"));
+    CHECK(log_find("(EE) failed to set mode: Permission denied"));
+    unsigned refused_lines = ddx_log_lines - lines;
+    CHECK(refused_lines >= 2);
+    CHECK_EQ(M.disp.timing_starts, starts);                   /* no mode set reached the CRTC */
+    CHECK_EQ(linuxdrm_close(other), 0);
+    CHECK_EQ(chrome9_ddx_leave(p), 0);
     CHECK_EQ(chrome9_ddx_enter(p, &l, &m), 0);
     display_settle();
     check_timing(&big, s.pitch);
@@ -167,7 +189,6 @@ static void scenario_dvi(void)
     CHECK_EQ(chrome9_ddx_surface(p, &s2), 0);
     CHECK(s2.pixels == s.pixels && s2.fb_id == s.fb_id);
     check_frame(&b, &big);
-    (void)starts;
     /* CloseScreen: the front's framebuffer removed (the CRTC off), the
      * file closed; then the module's unload restores the firmware picture */
     ddx_stop(p);
@@ -180,8 +201,9 @@ static void scenario_dvi(void)
     printf("dvi: xf86-video-modesetting 0.9.0 on xddx drove fixed_iga1 KMS: DVI-I lit at the sink's preferred "
            "1280x1024@60 (timing/PLL/pitch/fetch/LUT/DVP1 decoded equal), the root is the DDX's dumb front through "
            "the GART (%u samples equal), server turn ok, software cursor fallback without cursor_sf, LeaveVT/EnterVT "
-           "re-set the mode on the same front; CloseScreen turned the CRTC off and closed the DRM file; the unload "
-           "restored the firmware picture; %u server log lines PASS\n", samples, ddx_log_lines);
+           "re-set the mode on the same front (refused first while another client held mastership: %u server error "
+           "lines, each handed over finished); CloseScreen turned the CRTC off and closed the DRM file; the unload "
+           "restored the firmware picture; %u server log lines PASS\n", samples, refused_lines, ddx_log_lines);
 }
 
 static void scenario_clone(void)

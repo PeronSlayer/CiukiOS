@@ -778,5 +778,20 @@
     ],
     "note_blobs_verified": "git blob of each note equal to the GitHub contents API sha at the pinned commit (gh api repos/rxrbln/via-chrome9/contents/docs/research/<name>?ref=f27a5925a27d3420b7ffac73e6ec3d6c28ba1543)",
     "validation": "docs/validation/fx-chromeh6.md (Part 3)"
+  },
+  "chromeh6_part4_2026_12_21": {
+    "status": "Gallium driver (mesa/src/gallium/drivers/chrome9, Mesa 26.2.2) back-ported onto the CiukiOS Gallium 21.3.9 core as ciukigl-chrome9.dll (CG_FAMILY_CHROME9 24) with its libdrm/WGL bridge to the owner; local (SL) pool mapped on demand (cursor_sf=1 on the owner path); modesetting server errors and warnings to klog",
+    "kernel_patches": [
+      "src/kernel/drivers/video/unichrome/chrome9/patches/0005-engine-cpu-access-object.patch",
+      "src/kernel/drivers/video/unichrome/chrome9/patches/0006-gem-sl-pool-on-demand.patch",
+      "src/kernel/drivers/video/unichrome/chrome9/patches/0007-kms-cursor-sl-on-demand.patch",
+      "src/kernel/drivers/video/unichrome/chrome9/patches/0008-cbu-sl-on-demand.patch"
+    ],
+    "gallium_driver_patches": "sdk/gallium/chrome9/patches/driver/*.patch (applied with --fuzz=0 to copies in build/external/via-chrome9-f27a5925-ciuki/)",
+    "nir26_patches": "sdk/gallium/chrome9/patches/nir26/*.patch over third_party/mesa-26.2.2-nir (renamed entry points, libchrome9 only)",
+    "core_patches": "sdk/gallium/patches/0002-0008 (upstream patches/mesa-*.patch on 21.3.9, and the 26.2.2 varying slots)",
+    "not_compiled": "mesa/src/gallium/drivers/chrome9/chrome9_swfb.c (upstream builds it only if with_any_llvmpipe; CiukiOS has no llvmpipe)",
+    "adapted_hunks": "PATCHES.md, section 'fx-chromeh6 part 4'",
+    "validation": "docs/validation/fx-chromeh6.md (Part 4)"
   }
 }

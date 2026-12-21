@@ -33,8 +33,10 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 OWNER = ROOT / 'src/kernel/drivers/video/unichrome/chrome9_owner.c'
-SCENARIOS = ('bind', 'fe33', 'pool', 'dos', 'lease', 'fbgen', 'wbinvd', 'polled', 'hang', 'refusals', 'module',
-             'noedid', 'refused')
+SCENARIOS = ('bind', 'fe33', 'pool', 'nopool', 'ddxlog', 'dos', 'lease', 'fbgen', 'wbinvd', 'polled', 'hang', 'refusals', 'module',
+             'noedid', 'refused',
+             # fx-chromeh6 part 4: the Chrome9 Gallium client's lease, PRESENT and window present
+             'client')
 
 
 def load(name, path):
@@ -97,8 +99,14 @@ def kernel_object():
     exports = kernel_exports()
     # chrome9_port_* (the module) and chrome9_ddx_* (msddx/, the DDX port
     # object) are UNICHROM.CKM's own; the kernel libc (64-bit division).
+    # fx-chromeh6 part 4: the shared layer library's seam (linuxdrm.h, the
+    # library exports of scripts/kmod_exports.py, fx-kmod K2) the owner's
+    # PRESENT copy calls: linuxdrm_ioctl, linuxdrm_bo_vmap_object/vunmap.
+    seam = (ROOT / 'src/kernel/drivers/video/linuxdrm/linuxdrm.h').read_text()
+    library = {n for n in undefined if n.startswith('linuxdrm_') and not n.startswith('linuxdrm__')
+               and re.search(r'\b' + n + r'\s*\(', seam)}
     missing = [n for n in undefined if n not in exports and not n.startswith(('chrome9_port_', 'chrome9_ddx_'))
-               and n not in bk['KERNEL_LIBC']]
+               and n not in bk['KERNEL_LIBC'] and n not in library]
     assert not missing, f'chrome9_owner.o imports outside the export table: {missing}'
     dis = subprocess.run(['llvm-objdump', '-d', str(obj)], capture_output=True, text=True, check=True).stdout
     owners = re.findall(r'^[0-9a-f]+ <(\w+)>:\n((?:(?!^[0-9a-f]+ <).*\n)*)', dis, re.M)
@@ -109,7 +117,9 @@ def kernel_object():
             raise SystemExit(f'CLFLUSH outside chrome9_clflush_range: {name}')
     assert any(name == 'chrome9_clflush_range' and '\tclflush' in body for name, body in owners)
     used = [n for n in undefined if n in exports]
+    assert library == {'linuxdrm_ioctl', 'linuxdrm_bo_vmap_object', 'linuxdrm_bo_vunmap'}, sorted(library)
     print(f'i686 owner object: kernel CFLAGS (frame limit), {len(used)} imports all in the CKM_EXPORT table, '
+          f'{len(library)} of the layer library seam ({", ".join(sorted(library))}), '
           f'{sum(n.startswith("chrome9_port_") for n in undefined)} chrome9_port_* from the module, '
           f'{sum(n.startswith("chrome9_ddx_") for n in undefined)} chrome9_ddx_* from the DDX port, CLFLUSH only in '
           'chrome9_clflush_range, no FPU/SIMD PASS', flush=True)
@@ -187,25 +197,32 @@ def module_stage():
           f'records; {sink.dropped} build commands PASS', flush=True)
 
 
-def host_build(san, out, m32):
+def host_build(san, out, m32, harness=ROOT / 'tests/host/chrome9_owner_test.c', harness_flags=(), libraries=(),
+               name='chrome9_owner_test'):
+    """The owner's host binary. fx-chromeh6 part 4: tests/host/
+    test_gallium_chrome9_e2e.py builds its harness (which includes
+    chrome9_owner_test.c) with the same objects, plus the Gallium module."""
     module, lib, common = port.kernel_side(san, out, m32)
     composition = ddx.ddx_object(out, common)
     flags = [*common, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-DCIUKI_CHROME9_HOST_TEST',
              '-I', port.PORT, '-I', ROOT / 'tests/host', '-I', port.UPSTREAM / 'linux/include/uapi/drm',
              '-I', ROOT / 'third_party/linux-drm-6.1.100/include/uapi/drm', '-I', ROOT / 'src/kernel/include']
     objects = []
-    # the owner, the test (UNICHROM.CKM's module.c included), and the real
+    # the owner, the test (UNICHROM.CKM's module.c included), the real
     # adapter and DRM framework the owner registers with (as test_i915_owner)
-    for source, extra in ((ROOT / 'tests/host/chrome9_owner_test.c', []),
+    # and the kernel's kvsnprintf
+    for source, extra in ((harness, list(harness_flags)),
                           (OWNER, ['-DCHROME9_OWNER_HOST_TEST']),
                           (ROOT / 'src/kernel/drivers/video/linuxdrm/adapter.c', ['-D__user=', '-I', ROOT]),
-                          (ROOT / 'src/kernel/drivers/video/drm/drm.c', ['-D__user=', '-I', ROOT])):
+                          (ROOT / 'src/kernel/drivers/video/drm/drm.c', ['-D__user=', '-I', ROOT]),
+                          # the kernel's formatter: the owner's X server log (ddx_log)
+                          (ROOT / 'src/kernel/lib/fmt.c', [])):
         obj = out / (source.stem + '_owner.o')
         run(['clang', *flags, *extra, '-c', source, '-o', obj])
         objects.append(obj)
-    binary = out / 'chrome9_owner_test'
+    binary = out / name
     link = [f for f in common if f not in ('-mllvm', '-asan-globals-live-support=0')]
-    run(['clang', *link, *objects, composition, module, lib, '-pthread', '-ldl', '-lm', '-o', binary])
+    run(['clang', *link, *objects, composition, module, lib, *libraries, '-pthread', '-ldl', '-lm', '-o', binary])
     return binary
 
 

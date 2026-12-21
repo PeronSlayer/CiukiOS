@@ -105,6 +105,7 @@ struct chrome9_port_stats {
      * engine->wedged; it is the driver's only get_device. */
     bool probed, engine_ready, engine_wedged, quarantined, retained;
     uint32_t debugfs_files, threads_run;
+    uint32_t cpu_reads;                 /* fx-chromeh6 part 4: chrome9_port_cpu_read_object answered 0 */
     uint32_t layer_bugs, layer_hangs;
 };
 
@@ -133,5 +134,17 @@ struct linuxdrm_device *chrome9_port_device(const struct chrome9_port *);
 int chrome9_port_quiesce(struct chrome9_port *);
 long chrome9_port_timeout_segment(struct chrome9_port *, void *buffer, uint64_t offset, size_t bytes);
 void chrome9_port_get_stats(const struct chrome9_port *, struct chrome9_port_stats *);
+/* fx-chromeh6 part 4: the CPU read of an object the caller holds (the
+ * adapter's frame of a window present, adapter.h present_window_bo): the
+ * module's DRM_IOCTL_CHROME9_GEM_CPU_ACCESS with PREPARE_READ over
+ * [offset, offset + size) (size 0: to the object's end) on the object
+ * itself, as one layer operation (chrome9_engine.c
+ * chrome9_gem_cpu_access_object, patch 0005): the wait until the device no
+ * longer uses it (5 s, -ETIMEDOUT), then, for a GART object the device
+ * wrote, the invalidate of the range's CPU cache lines (CLFLUSH or WBINVD
+ * through the owner). -EINVAL: no object, another device's or an imported
+ * one, a range outside it; -EIO: a lost or retained device. */
+struct drm_gem_object;
+int chrome9_port_cpu_read_object(struct chrome9_port *, struct drm_gem_object *, uint64_t offset, uint64_t size);
 
 #endif

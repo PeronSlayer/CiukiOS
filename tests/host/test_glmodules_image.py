@@ -59,7 +59,7 @@ def opengl32_families():
 class Coverage(unittest.TestCase):
     def test_every_family_has_a_module_or_a_recorded_fallback(self):
         families = opengl32_families()
-        self.assertEqual(sorted(families), [11, 12, 13, 14, 16, 17, 19, 20, 21, 0x8001])
+        self.assertEqual(sorted(families), [11, 12, 13, 14, 16, 17, 19, 20, 21, 24, 0x8001])   # 24: fx-chromeh6 part 4
         staged = {number: source for _, (_f, number, source) in glm.MODULES.items()}
         for number, dll in families.items():
             with self.subTest(family=number, dll=dll):

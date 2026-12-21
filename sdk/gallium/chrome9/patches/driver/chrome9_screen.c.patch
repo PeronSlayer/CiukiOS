@@ -1,0 +1,204 @@
+fx-chromeh6 part 4 (owner decision D1): The VIA Chrome9 Gallium driver file chrome9_screen.c back-ported onto the CiukiOS Mesa 21.3.9
+core. Every hunk is listed, with the Mesa 26.2.2 interface it replaces, in
+third_party/via-chrome9-f27a5925/PATCHES.md "fx-chromeh6 part 4".
+
+--- a/src/gallium/drivers/chrome9/chrome9_screen.c
++++ b/src/gallium/drivers/chrome9/chrome9_screen.c
+@@ -20,6 +20,8 @@
+ #include "pipe/p_context.h"
+ #include "pipe/p_screen.h"
+ #include "tgsi/tgsi_exec.h"
++#include "tgsi/tgsi_from_mesa.h"
++#include "chrome9_compat.h"
+ #include "util/u_debug.h"
+ #include "util/u_inlines.h"
+ #include "util/u_memory.h"
+@@ -50,6 +52,11 @@
+    struct pipe_screen *sw_screen;
+    bool sw_tried;
+    struct nir_shader_compiler_options fs_nir_options;
++   /* Mesa 26.2.2 pipe_screen.caps, shader_caps[] and nir_options[]
++    * (p_screen.h); 21.3.9 queries them through get_param() and friends. */
++   struct pipe_caps caps;
++   struct pipe_shader_caps shader_caps[MESA_SHADER_STAGES];
++   const struct nir_shader_compiler_options *nir_options[MESA_SHADER_STAGES];
+    /* Idle buffer objects kept with their pages and mapping for reuse. */
+    simple_mtx_t bo_cache_lock;
+    struct util_dynarray bo_cache;
+@@ -233,7 +240,7 @@
+    return chrome9_screen(screen)->vs_flow_depth;
+ }
+ 
+-static int
++int
+ chrome9_screen_fd(struct pipe_screen *screen)
+ {
+    return chrome9_screen(screen)->fd;
+@@ -442,46 +449,52 @@
+    .max_unroll_iterations = 31,
+    /* Flat interpolation covers colours only: keep convergent generic
+     * varyings interpolated. */
+-   .io_options = nir_io_always_interpolate_convergent_fs_inputs,
++   /* 26.2.2 .io_options = nir_io_always_interpolate_convergent_fs_inputs
++    * stops the varying optimizer from flattening convergent inputs; 21.3.9
++    * has no such optimizer, so every generic varying stays interpolated. */
+    /* Integer bit operations have no float lowering. */
+    .lower_bitops = true,
+-   .no_integers = true,
++   /* 26.2.2 .no_integers = true: 21.3.9 derives the same from the
++    * integers shader cap and GLSL 1.20 (NativeIntegers false). */
++   /* 26.2.2 float_mul_add32 = 0 (no fused or unfused MAD): ffma splits. */
++   .lower_ffma32 = true,
+ };
+ 
+ /* Keep specialization metadata on the linked program: the state tracker
+  * uses it to deliver exactly the current control-uniform values to the
+  * context.  Chrome9 fragment programs are float-only, so integer lowering
+  * happens before the metadata is discovered. */
+-static void
+-chrome9_finalize_nir(struct pipe_screen *screen, nir_shader *nir,
+-                     bool optimize)
++static char *
++chrome9_finalize_nir(struct pipe_screen *screen, void *nir_ptr)
+ {
++   nir_shader *nir = nir_ptr;
++
+    (void)screen;
+-   (void)optimize;
+    chrome9_nir_lower_ubo_index_shifts(nir);
+    if (nir->info.stage != MESA_SHADER_FRAGMENT)
+-      return;
++      return NULL;
+    chrome9_nir_lower_integers(nir);
+    chrome9_nir_flatten_ifs(nir);
+    /* The state tracker finalizes again per variant but delivers the values
+     * of the link-time list: keep it. */
+    if (!nir->info.num_inlinable_uniforms)
+       chrome9_nir_find_inlinable_uniforms(nir);
++   return NULL;
+ }
+ 
+ static void
+ chrome9_init_shader_caps(struct chrome9_screen *screen)
+ {
+    struct pipe_shader_caps *vs =
+-      (struct pipe_shader_caps *)&screen->base.shader_caps[MESA_SHADER_VERTEX];
++      &screen->shader_caps[MESA_SHADER_VERTEX];
+    struct pipe_shader_caps *fs =
+-      (struct pipe_shader_caps *)&screen->base.shader_caps[MESA_SHADER_FRAGMENT];
++      &screen->shader_caps[MESA_SHADER_FRAGMENT];
+    unsigned fs_samplers;
+    int debug_fs_samplers;
+ 
+    /* Chrome9 uses the interpreter path so its vertex texture callback is
+     * active even in Mesa builds that also contain LLVM draw support. */
+-   tgsi_exec_init_shader_caps(vs);
++   chrome9_tgsi_exec_init_shader_caps(vs);
+    vs->supported_irs = 1 << PIPE_SHADER_IR_NIR;
+    /* GLSL 1.20 uses float-encoded integer uniforms unless both shader
+     * stages expose native integers.  Keep the draw module's vertex lowering
+@@ -562,6 +575,49 @@
+    }
+ }
+ 
++/* Mesa 21.3.9 queries (p_screen.h:115-127, 412) answered from the 26.2.2
++ * records filled below. */
++static int
++chrome9_screen_get_param(struct pipe_screen *pscreen, enum pipe_cap cap)
++{
++   return chrome9_caps_param(&chrome9_screen(pscreen)->caps, cap);
++}
++
++static float
++chrome9_screen_get_paramf(struct pipe_screen *pscreen, enum pipe_capf cap)
++{
++   return chrome9_caps_paramf(&chrome9_screen(pscreen)->caps, cap);
++}
++
++static int
++chrome9_screen_get_shader_param(struct pipe_screen *pscreen,
++                                enum pipe_shader_type shader,
++                                enum pipe_shader_cap cap)
++{
++   if ((unsigned)shader >= PIPE_SHADER_TYPES)
++      return 0;
++   return chrome9_caps_shader_param(
++      &chrome9_screen(pscreen)->shader_caps[
++         tgsi_processor_to_shader_stage(shader)], cap);
++}
++
++static const void *
++chrome9_screen_get_compiler_options(struct pipe_screen *pscreen,
++                                    enum pipe_shader_ir ir,
++                                    enum pipe_shader_type shader)
++{
++   if (ir != PIPE_SHADER_IR_NIR || (unsigned)shader >= PIPE_SHADER_TYPES)
++      return NULL;
++   return chrome9_screen(pscreen)->nir_options[
++      tgsi_processor_to_shader_stage(shader)];
++}
++
++const struct pipe_caps *
++chrome9_screen_caps(struct pipe_screen *pscreen)
++{
++   return &chrome9_screen(pscreen)->caps;
++}
++
+ static void
+ chrome9_restrict_generic_caps(struct pipe_caps *caps)
+ {
+@@ -637,21 +693,25 @@
+       chrome9_get_param(screen->fd, DRM_CHROME9_PARAM_VS_FLOW_DEPTH, &value) ?
+       value : 1;
+ 
+-   screen->base.get_screen_fd = chrome9_screen_fd;
+-   u_init_pipe_screen_caps(&screen->base,
+-                           !!(screen->capabilities &
+-                              DRM_CHROME9_CAP_DRAW_TRIANGLE));
+-   screen->base.nir_options[MESA_SHADER_VERTEX] = &chrome9_nir_options;
++   chrome9_u_init_pipe_screen_caps(&screen->base, &screen->caps,
++                                   &screen->shader_caps[MESA_SHADER_FRAGMENT],
++                                   &screen->shader_caps[MESA_SHADER_GEOMETRY],
++                                   screen->fd,
++                                   !!(screen->capabilities &
++                                      DRM_CHROME9_CAP_DRAW_TRIANGLE));
++   screen->nir_options[MESA_SHADER_VERTEX] = &chrome9_nir_options;
+    /* The PS rounds with FRC of |x|: FRC of a negative x can return 1.0. */
+    screen->fs_nir_options = chrome9_nir_options;
+    screen->fs_nir_options.lower_fceil = false;
+    /* MAD and SUB are single records: fuse and recombine late. */
+-   screen->fs_nir_options.float_mul_add32 =
+-      nir_float_muladd_support_has_fmad | nir_float_muladd_support_fuse;
++   /* 26.2.2 float_mul_add32 = has_fmad | fuse: 21.3.9 fuses inexact
++    * fmul+fadd into ffma, which this backend emits as its unfused MAD. */
++   screen->fs_nir_options.lower_ffma32 = false;
++   screen->fs_nir_options.fuse_ffma32 = true;
+    screen->fs_nir_options.has_fsub = true;
+-   screen->base.nir_options[MESA_SHADER_FRAGMENT] = &screen->fs_nir_options;
++   screen->nir_options[MESA_SHADER_FRAGMENT] = &screen->fs_nir_options;
+    chrome9_init_shader_caps(screen);
+-   caps = (struct pipe_caps *)&screen->base.caps;
++   caps = &screen->caps;
+    chrome9_restrict_generic_caps(caps);
+    /* Normalized NPOT sampling is part of the validated textured-triangle
+     * contract.  Besides describing the hardware truthfully, this makes DRI
+@@ -722,7 +782,7 @@
+    caps->prefer_imm_arrays_as_constbuf = false;
+    /* Every varying, generic or colour, takes one fragment input slot. */
+    caps->max_varyings =
+-      screen->base.shader_caps[MESA_SHADER_FRAGMENT].max_inputs;
++      screen->shader_caps[MESA_SHADER_FRAGMENT].max_inputs;
+    caps->constant_buffer_offset_alignment = 16;
+    caps->user_vertex_buffers = true;
+    caps->vertex_color_clamped = true;
+@@ -747,6 +807,10 @@
+    caps->call_finalize_nir_in_linker = true;
+ 
+    screen->base.destroy = chrome9_screen_destroy;
++   screen->base.get_param = chrome9_screen_get_param;
++   screen->base.get_paramf = chrome9_screen_get_paramf;
++   screen->base.get_shader_param = chrome9_screen_get_shader_param;
++   screen->base.get_compiler_options = chrome9_screen_get_compiler_options;
+    screen->base.finalize_nir = chrome9_finalize_nir;
+    screen->base.get_name = chrome9_screen_name;
+    screen->base.get_vendor = chrome9_screen_vendor;

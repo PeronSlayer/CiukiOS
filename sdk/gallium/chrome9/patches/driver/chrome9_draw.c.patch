@@ -1,0 +1,124 @@
+fx-chromeh6 part 4 (owner decision D1): The VIA Chrome9 Gallium driver file chrome9_draw.c back-ported onto the CiukiOS Mesa 21.3.9
+core. Every hunk is listed, with the Mesa 26.2.2 interface it replaces, in
+third_party/via-chrome9-f27a5925/PATCHES.md "fx-chromeh6 part 4".
+
+--- a/src/gallium/drivers/chrome9/chrome9_draw.c
++++ b/src/gallium/drivers/chrome9/chrome9_draw.c
+@@ -208,7 +208,7 @@
+ bool
+ chrome9_draw_tiled_surfaces(const struct chrome9_context *ctx)
+ {
+-   const struct pipe_framebuffer_state *fb = &ctx->framebuffer;
++   const struct chrome9_framebuffer_state *fb = &ctx->framebuffer;
+ 
+    if ((fb->nr_cbufs && fb->cbufs[0].texture &&
+         chrome9_draw_fixed_unaddressable(
+@@ -402,7 +402,7 @@
+    }
+ }
+ 
+-static bool
++static boolean
+ chrome9_vbuf_need_pipeline(const struct vbuf_render *render,
+                            const struct pipe_rasterizer_state *rasterizer,
+                            unsigned prim)
+@@ -733,7 +733,7 @@
+    return true;
+ }
+ 
+-static bool
++static boolean
+ chrome9_vbuf_allocate_vertices(struct vbuf_render *render,
+                                uint16_t vertex_size, uint16_t nr_vertices)
+ {
+@@ -975,8 +975,7 @@
+    if (state->logicop_enable ||
+        state->alpha_to_coverage ||
+        state->alpha_to_coverage_dither || state->alpha_to_one ||
+-       state->max_rt > 3 || state->advanced_blend_func ||
+-       state->blend_coherent)
++       state->max_rt > 3 || state->advanced_blend_func)
+       return false;
+    /* Colour targets share RT0's blend equation and write mask. */
+    for (unsigned i = 1; state->independent_blend_enable &&
+@@ -1293,7 +1292,7 @@
+                              struct drm_chrome9_blend_state *blend,
+                              bool *blend_successor, const char **reason)
+ {
+-   const struct pipe_surface *surface;
++   const struct chrome9_surface *surface;
+    struct pipe_resource *resource;
+    const bool depth_only = !ctx->framebuffer.nr_cbufs &&
+       ctx->framebuffer.zsbuf.texture &&
+@@ -1394,7 +1393,7 @@
+    if (!chrome9_draw_stencil_supported(ctx))
+       return false;
+    if (ctx->dsa && (ctx->dsa->depth_enabled || chrome9_stencil_active(ctx))) {
+-      const struct pipe_surface *surface = &ctx->framebuffer.zsbuf;
++      const struct chrome9_surface *surface = &ctx->framebuffer.zsbuf;
+       const bool d24 = chrome9_format_is_d24(surface->format);
+       const bool depth_test = ctx->dsa->depth_enabled;
+ 
+@@ -2554,7 +2553,7 @@
+    struct chrome9_context *ctx = crender->ctx;
+    const struct chrome9_fs_split *split = crender->split;
+    const unsigned count = crender->split_count;
+-   const int fd = ctx->base.screen->get_screen_fd(ctx->base.screen);
++   const int fd = chrome9_screen_fd(ctx->base.screen);
+    struct drm_chrome9_fragment_instruction
+       instructions[DRM_CHROME9_FRAGMENT_MAX_INSTRUCTIONS];
+    uint32_t constants[DRM_CHROME9_FRAGMENT_MAX_CONSTANTS][4];
+@@ -3082,7 +3081,7 @@
+       crender->batch_generic_program = false;
+       return;
+    }
+-   const int fd = ctx->base.screen->get_screen_fd(ctx->base.screen);
++   const int fd = chrome9_screen_fd(ctx->base.screen);
+    bool submitted;
+    bool direct_external = false;
+ 
+@@ -4295,7 +4294,7 @@
+       CHROME9_REJECT(ctx, 1);
+       return;
+    }
+-   const int fd = ctx->base.screen->get_screen_fd(ctx->base.screen);
++   const int fd = chrome9_screen_fd(ctx->base.screen);
+    chrome9_context_prepare_render_target(ctx);
+    const bool submitted = crender->texture_count == 2 && depth_active &&
+                           blend_successor ?
+@@ -4717,7 +4716,7 @@
+                            const struct chrome9_resource *target,
+                            struct drm_chrome9_draw_colors *colors)
+ {
+-   const struct pipe_framebuffer_state *fb = &ctx->framebuffer;
++   const struct chrome9_framebuffer_state *fb = &ctx->framebuffer;
+ 
+    unsigned outputs = 0;
+ 
+@@ -4733,7 +4732,7 @@
+       return false;
+    colors->count = fb->nr_cbufs;
+    for (unsigned i = 1; i < fb->nr_cbufs; i++) {
+-      const struct pipe_surface *surface = &fb->cbufs[i];
++      const struct chrome9_surface *surface = &fb->cbufs[i];
+       const struct chrome9_resource *res = surface->texture ?
+          chrome9_resource_const(surface->texture) : NULL;
+       struct drm_chrome9_color_target *c = &colors->target[i - 1];
+@@ -4908,7 +4907,7 @@
+ chrome9_tcl_batch_flush(struct chrome9_context *ctx)
+ {
+    struct chrome9_tcl_batch *b = ctx->tcl_batch;
+-   const int fd = ctx->base.screen->get_screen_fd(ctx->base.screen);
++   const int fd = chrome9_screen_fd(ctx->base.screen);
+ 
+    if (!b || !b->count)
+       return;
+@@ -5087,7 +5086,7 @@
+                         struct pipe_resource *const *buffers,
+                         unsigned buffer_count)
+ {
+-   const int fd = ctx->base.screen->get_screen_fd(ctx->base.screen);
++   const int fd = chrome9_screen_fd(ctx->base.screen);
+ 
+    draw->fragment = fragment->draw;
+    draw->fragment.instructions_ptr = (uintptr_t)fragment->instructions;

@@ -279,11 +279,18 @@ static linuxdrm_u64 t_ram(void *ctx) { (void)ctx; return 512ull << 20; }
  * budget of 0 is unlimited; ioremap_refused counts refusals. */
 static uint64_t ioremap_budget, ioremap_live, ioremap_peak;
 static unsigned ioremaps, ioremap_refused;
+/* fx-chromeh6 part 4: BAR2 offsets [refuse_first, refuse_end) the platform
+ * will not map (none when equal): a platform without room for the pool. */
+static uint64_t ioremap_refuse_first, ioremap_refuse_end;
 static void *t_ioremap(void *ctx, linuxdrm_u64 bus, uint32_t bytes, int caching, int *applied)
 {
     (void)ctx;
     if (bus < BAR2_BUS || bus + bytes > BAR2_BUS + (uint64_t)VRAM_BYTES || !M.vram) return NULL;
     if (ioremap_budget && ioremap_live + bytes > ioremap_budget) { ioremap_refused++; return NULL; }
+    if (bus - BAR2_BUS < ioremap_refuse_end && bus - BAR2_BUS + bytes > ioremap_refuse_first) {
+        ioremap_refused++;
+        return NULL;
+    }
     ioremap_live += bytes;
     if (ioremap_live > ioremap_peak) ioremap_peak = ioremap_live;
     ioremaps++;

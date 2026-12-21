@@ -67,6 +67,8 @@ static struct {
     struct xddx_services services;
     struct fb_device front;
     bool published;
+    /* fx-chromeh6 part 4: a PRESENT view whose release failed (contained). */
+    struct linuxdrm_bo_view present_view;
     struct chrome9_owner_stats st;
 } c9 = { .claim = {-1, -1, -1, -1, -1}, .decision = "pending", .reason = "unconfigured", .cpu_safe = true };
 
@@ -469,27 +471,183 @@ static void lose(const char *why)
     c9.cpu_safe = false;
     if (c9.service && !c9.service->quarantined) render3d_device_lost(c9.service);
 }
-/* QUERY/OPEN: the Chrome9 Gallium client (CG_FAMILY of sdk/gallium) is
- * obligation 3 of fx-chromeh6, held for decision D1: no client driver
- * exists to load, so no layout is offered. */
+/* ---- fx-chromeh6 part 4: the Chrome9 Gallium client's lease and PRESENT -------
+ * The client is the Mesa 26.2.2 chrome9 driver back-ported onto the 21.3.9
+ * Gallium core (sdk/gallium/chrome9.c, ciukigl-chrome9.dll, CG_FAMILY_CHROME9
+ * 24): a buffer-object family (sdk/mesa/device.c bo_device_open) whose GEM
+ * objects live in the module; the native render3d contexts stay software
+ * (no heap extent), as for the other linuxdrm owners (vmwgfx_owner.c,
+ * nouveau61_platform.c). */
+#define C9_GALLIUM_FAMILY 24u      /* CG_FAMILY_CHROME9, sdk/gallium/ciuki_gallium.h; GL_MODULE_FAMILY_CHROME9 */
+#define C9_LAYOUT_MAX 2048u        /* chrome9_resource.c CHROME9_MAX_SURFACE_DIMENSION */
+/* chrome9_drm.h (f27a5925): DRM_IOCTL_CHROME9_GEM_CPU_ACCESS =
+ * DRM_IOW(DRM_COMMAND_BASE + 0x1f, struct drm_chrome9_gem_cpu_access
+ * {__u32 handle, flags; __u64 offset, size;}): 'd' 0x5f, 24 bytes;
+ * DRM_CHROME9_GEM_CPU_PREPARE_READ (1 << 2). tests/host/chrome9_owner_test.c
+ * checks both against the UAPI header. */
+#define C9_GEM_CPU_ACCESS 0x4018645fu
+#define C9_GEM_CPU_PREPARE_READ (1u << 2)
+struct c9_cpu_access { uint32_t handle, flags; uint64_t offset, size; };
+
+/* The scanout this owner presents into: the DDX's published front, or the
+ * firmware view before it (ddx_present publishes it before any client). */
+static const struct fb_device *present_target(void) { return c9.published ? &c9.front : &c9.fb; }
+
+/* QUERY/OPEN: the client's ciuki_drm_info. The desktop is the DDX's
+ * XRGB8888 front (ddx_present: depth 24, 32 bpp), so the client renders
+ * 32-bit colour (B8G8R8X8/A8: sdk/gallium/chrome9.c present); its colour
+ * buffers are linear display targets (chrome9_resource.c
+ * chrome9_resource_local: DISPLAY_TARGET stays in GART pages), at most the
+ * surface limit and the screen. A depth request (16 or 24 bits) is granted
+ * Z16: the driver's depth targets are Z16 (DRAW_TRIANGLE_D16), while X8Z24
+ * and S8Z24 stay behind its CHROME9_EXPERIMENTAL_X8Z24 switch, off by
+ * default "until the complete Gallium FBO/draw/clear/rebind path passes on
+ * silicon" (chrome9_resource.c chrome9_format_supported), so a 24-bit
+ * lease would leave the client without a visual; WGL's pixel format choice
+ * is a best match, and the mach64 owner grants Z16 the same way. */
 static int layout(void *ctx, const struct render3d_service *s, const struct ciuki_w32_render3d_args *a,
                   struct ciuki_drm_info *info)
 {
-    (void)ctx; (void)a; (void)info;
+    (void)ctx;
     c9.st.layouts++;
-    if (!c9.port || c9.lost || s->generation != c9.fb.generation) return -ENODEV;
-    return -EOPNOTSUPP;
+    const struct fb_device *fb = present_target();
+    if (!c9.port || c9.lost || !c9.active || s->generation != c9.fb.generation || !fb->mapped ||
+        fb->generation != s->generation) return -ENODEV;
+    if (!a->width || !a->height || a->width > fb->width || a->height > fb->height || a->width > C9_LAYOUT_MAX ||
+        a->height > C9_LAYOUT_MAX) return -EINVAL;
+    if (a->format != 32 || fb->bpp != 32 || (a->levels != 0 && a->levels != 16 && a->levels != 24))
+        return -EOPNOTSUPP;
+    *info = (struct ciuki_drm_info){ .version = CIUKI_DRM_VERSION, .driver = C9_GALLIUM_FAMILY,
+                                     .chipset = c9.pci.device, .generation = s->generation,
+                                     .width = a->width, .height = a->height, .color_bits = a->format,
+                                     .depth_bits = a->levels ? 16u : 0u };
+    c9.st.layouts_granted++;
+    return 0;
 }
-/* PRESENT of a client's buffer: no client can hold one, since QUERY/OPEN
- * offer no layout until the Chrome9 Gallium client exists (obligation 3,
- * decision D1). The desktop's own frames reach IGA1 through the DDX's
- * front (ddx_present). */
-static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_drm_present *record,
+
+/* The bytes of the record's rows inside its object: [offset, offset + span). */
+static uint64_t record_span(const struct ciuki_drm_present *r)
+{
+    return (uint64_t)(r->height - 1u) * r->pitch + (uint64_t)r->width * r->cpp;
+}
+
+/* The CPU copy of PRESENT and the window present (adapter.h present_bo,
+ * present_window_bo), as upstream's X server copies a linear client buffer
+ * with the CPU (the modesetting DDX 0.9.0 has no acceleration;
+ * chrome9_resource.c "Linear shadows are copied by the CPU to the
+ * drawable"): first the driver's own CPU access rule, GEM_CPU_ACCESS
+ * PREPARE_READ over the record's rows (chrome9_engine.c
+ * chrome9_gem_cpu_access_ioctl: the wait until the device no longer uses
+ * the object, 5 s, then the invalidate of the CPU lines the device's
+ * non-snooped writes made stale), through the client's handle (present_bo)
+ * or on the object the adapter holds (present_window_bo,
+ * chrome9_port_cpu_read_object); then the object's kernel view (the
+ * module's shmem vmap) and the rows copied into the scanout inside one
+ * presenter section. The front is the DDX's GART object, which IGA1 reads
+ * through snooped PTEs (chrome9_drm.h: "Scanout reads snoop the CPU caches
+ * and need no announcement"). rect[i] = {source x, y in the record's plane,
+ * destination x, y on the scanout, width, height}. */
+static int present_rects(struct linuxdrm_file *file, struct drm_gem_object *frame, const struct ciuki_drm_present *r,
+                         uint32_t generation, const struct fb_device *fb, const uint32_t (*rect)[6], unsigned count)
+{
+    for (unsigned i = 0; i < count; i++)
+        if (rect[i][0] + (uint64_t)rect[i][4] > r->width || rect[i][1] + (uint64_t)rect[i][5] > r->height ||
+            rect[i][2] + (uint64_t)rect[i][4] > fb->width || rect[i][3] + (uint64_t)rect[i][5] > fb->height)
+            return -EINVAL;
+    if ((uint64_t)r->width * r->cpp > r->pitch) return -EINVAL;
+    int e;
+    if (frame) {
+        e = chrome9_port_cpu_read_object(c9.port, frame, r->offset, record_span(r));
+    } else {
+        struct c9_cpu_access access = { r->handle, C9_GEM_CPU_PREPARE_READ, r->offset, record_span(r) };
+        e = linuxdrm_ioctl(file, C9_GEM_CPU_ACCESS, &access, sizeof(access), (uintptr_t)&access, NULL);
+    }
+    struct linuxdrm_bo_view view = {0};
+    if (!e) e = frame ? linuxdrm_bo_vmap_object(file, frame, &view) : linuxdrm_ciuki_present_view(file, r, &view);
+    if (!e && frame && (uint64_t)r->offset + record_span(r) > view.bytes) {
+        int u = linuxdrm_bo_vunmap(file, &view);   /* a failed release keeps the view (below) */
+        e = u ? u : -EINVAL;
+    }
+    int view_error = e;
+    if (!e) {
+        e = fbdev_render3d_enter(generation);
+        if (!e) {
+            /* The DDX's own writes to the front first (op_sync: modesetting
+             * queues none; its sync answers its fault state). */
+            if (c9.ddx && chrome9_ddx_sync(c9.ddx)) e = -EIO;
+            if (!e) {
+                const uint8_t *src = (const uint8_t *)view.pixels + r->offset;
+                for (unsigned i = 0; i < count; i++) {
+                    size_t bytes = (size_t)rect[i][4] * r->cpp;
+                    const uint8_t *from = src + (size_t)rect[i][1] * r->pitch + (size_t)rect[i][0] * r->cpp;
+                    uint8_t *to = fb->mapped + (size_t)rect[i][3] * fb->pitch + (size_t)rect[i][2] * r->cpp;
+                    for (uint32_t y = 0; y < rect[i][5]; y++)
+                        memcpy(to + (size_t)y * fb->pitch, from + (size_t)y * r->pitch, bytes);
+                }
+            }
+            fbdev_render3d_leave();
+        }
+    }
+    int release_error = 0;
+    if (view_error && (view.pixels || view.priv[0])) release_error = view_error;
+    else if (view.pixels) release_error = frame ? linuxdrm_bo_vunmap(file, &view) : linuxdrm_ciuki_present_view_end(file, &view);
+    else if (view.priv[0]) release_error = -EIO;
+    if (release_error) {
+        /* An uncompleted release keeps the view record: the device is contained. */
+        c9.present_view = view;
+        e = release_error;
+        c9.last_error = e;
+        lose("present_release");
+    } else if (e == -EIO || e == -ETIMEDOUT) {
+        c9.last_error = e;
+        lose(e == -EIO ? "present_lost" : "present_timeout");
+    }
+    if (e) c9.st.present_failures++;
+    else c9.st.presents++;
+    return e;
+}
+
+/* CIUKI_DRM_IOCTL_PRESENT: the client's colour object on its lease, at the
+ * scanout's origin. No conversion hook (adapter.h present_window_convert):
+ * this owner's screen is always XRGB8888, so drm_frame_conversion is
+ * DRM_CONVERT_NONE for every frame it presents (a 16-bit layout is refused
+ * at the layout). */
+static int present_bo(void *ctx, struct linuxdrm_file *file, const struct ciuki_drm_present *r,
                       const struct ciuki_drm_info *lease)
 {
-    (void)ctx; (void)file; (void)record; (void)lease;
-    c9.st.presents++;
-    return c9.port && !c9.lost ? -EOPNOTSUPP : -ENODEV;
+    (void)ctx;
+    const struct fb_device *fb = present_target();
+    if (!c9.port || c9.lost || !c9.active || !fb->mapped || fb->windowed || fb->generation != lease->generation)
+        return -ENODEV;
+    if (!r->width || !r->height || r->width > lease->width || r->height > lease->height || r->cpp * 8u != fb->bpp)
+        return -EINVAL;
+    const uint32_t whole[1][6] = { { 0, 0, 0, 0, r->width < fb->width ? r->width : fb->width,
+                                     r->height < fb->height ? r->height : fb->height } };
+    return present_rects(file, NULL, r, lease->generation, fb, whole, 1);
+}
+
+/* PRESENT_WINDOW of a window drawable's client (adapter.h
+ * present_window_bo): the object the adapter holds (`frame`, never the
+ * record's handle) copied into the window's visible boxes by present_bo's
+ * CPU copy. The screen the kernel names must be this owner's scanout. No
+ * box: nothing of this owner is in flight (every copy completes inside its
+ * request). */
+static int present_window_bo(void *ctx, struct linuxdrm_file *file, struct drm_gem_object *frame,
+                             const struct ciuki_drm_present *r, const struct ciuki_drm_info *lease,
+                             const struct fb_device *screen, const uint32_t (*rect)[6], unsigned count)
+{
+    (void)ctx;
+    const struct fb_device *fb = present_target();
+    if (!c9.port || c9.lost || !c9.active || !fb->mapped || fb->windowed || fb->generation != lease->generation)
+        return -ENODEV;
+    if (!screen || screen->generation != fb->generation || screen->width != fb->width ||
+        screen->height != fb->height || screen->bpp != fb->bpp || r->cpp * 8u != fb->bpp) return -EACCES;
+    if (!r->width || !r->height || r->width > lease->width || r->height > lease->height || count > R3D_WINDOW_BOXES)
+        return -EINVAL;
+    if (!frame) return -EINVAL;
+    if (!count) return 0;
+    c9.st.window_presents++;
+    return present_rects(file, frame, r, lease->generation, fb, rect, count);
 }
 static bool qualified(void *dev, uint32_t generation)
 {
@@ -514,7 +672,8 @@ static int attach(struct render3d_service *s, const struct render3d_host *host, 
     if (c9.service) return -EBUSY;
     render3d_init(s, host, generation, backend(), &c9, (struct render3d_extent){0, 0});
     c9.owner = (struct linuxdrm_ciuki_owner){ .service = s, .device = chrome9_port_device(c9.port), .ctx = &c9,
-                                              .layout = layout, .present_bo = present_bo };
+                                              .layout = layout, .present_bo = present_bo,
+                                              .present_window_bo = present_window_bo };
     linuxdrm_kernel_owner_hooks(&c9.owner);
     int e = linuxdrm_ciuki_register(&c9.owner);
     if (e) { s->backend = NULL; s->admission = false; return e; }
@@ -581,6 +740,40 @@ static uint64_t ddx_now(void *ctx)
     return c / per_ms * 1000u + c % per_ms * 1000u / per_ms;
 #endif
 }
+/* The X server's log to klog (fx-chromeh6 part 4 item 3), as the other KMS
+ * DDX owners route theirs (radeon2d/kms_host.c sv_log). What reaches it is
+ * always "%s" with a finished line: the server's messages (xddx xserver.c
+ * emit, its errors and warnings, formatted by the server's own integer
+ * formatter) and libdrm's fprintf (msddx/libc.c, formatted by the same
+ * formatter); the composition references no drmMsg, the one raw-format
+ * path (test_chrome9_ddx.py). Bounded like printk_ratelimited, with
+ * Linux's defaults (include/linux/ratelimit_types.h
+ * DEFAULT_RATELIMIT_INTERVAL 5 * HZ, DEFAULT_RATELIMIT_BURST 10): at most
+ * 10 lines per 5 s, the suppressed count logged when the next interval
+ * opens (lib/ratelimit.c ___ratelimit "callbacks suppressed"). */
+#define DDX_LOG_INTERVAL_US 5000000u
+#define DDX_LOG_BURST 10u
+static struct { uint64_t begin; uint32_t printed, missed; bool open; } ddx_log_rs;
+static void ddx_log(void *ctx, const char *format, va_list args)
+{
+    uint64_t now = ddx_now(ctx);
+    if (!ddx_log_rs.open || now - ddx_log_rs.begin >= DDX_LOG_INTERVAL_US) {
+        if (ddx_log_rs.missed) klog("[display] chrome9 ddx: %u server messages suppressed", ddx_log_rs.missed);
+        ddx_log_rs.begin = now;
+        ddx_log_rs.printed = ddx_log_rs.missed = 0;
+        ddx_log_rs.open = true;
+    }
+    if (ddx_log_rs.printed >= DDX_LOG_BURST) {
+        ddx_log_rs.missed++;
+        c9.st.ddx_log_suppressed++;
+        return;
+    }
+    ddx_log_rs.printed++;
+    c9.st.ddx_log_lines++;
+    char line[160];
+    kvsnprintf(line, sizeof(line), format, args);
+    klog("[display] chrome9 ddx %s", line);
+}
 static void *ddx_alloc(void *ctx, size_t bytes)
 { (void)ctx; return bytes <= KHEAP_MAX_REQUEST ? kmalloc(bytes) : kpages_alloc(bytes); }
 static void ddx_free(void *ctx, void *mapped, size_t bytes)
@@ -620,10 +813,7 @@ static int ddx_present(const struct fb_device *fb, const struct pci_func *p)
                  .domain = 0, .bus = p->bus, .dev = p->dev, .func = p->fn } };
     c9.services = (struct xddx_services){ .ctx = &c9, .map = ddx_map, .unmap = ddx_unmap, .reg_read = ddx_reg_read,
         .reg_write = ddx_reg_write, .port_in = ddx_in, .port_out = ddx_out, .delay_us = ddx_delay, .now_us = ddx_now,
-        /* No log service: the server's messages are not routed to klog
-         * (kvsnprintf takes a subset of the X server's conversions), as
-         * for nouveau's KMS DDX. */
-        .alloc = ddx_alloc, .free = ddx_free, .drm = &chrome9_ddx_drm_ops, .drm_ctx = &c9.drm };
+        .log = ddx_log, .alloc = ddx_alloc, .free = ddx_free, .drm = &chrome9_ddx_drm_ops, .drm_ctx = &c9.drm };
     const struct xddx_layout l = { .bpp = 32, .depth = 24, .pitch_pixels = fb->width };
     const struct xddx_mode m = { .width = fb->width, .height = fb->height, .refresh = 60 };
     struct chrome9_ddx_surface s = {0};
@@ -781,10 +971,14 @@ static const struct accel_ops *start(const struct fb_device *fb, struct vfs *vfs
     if (!e) e = unichrome_c9_param("engine", "1");
     /* chrome9_drv.c kms (native IGA1 KMS, 0400) and fixed_iga1 (IGA1 drives
      * every connector: the IGA2 path is not silicon-tested upstream,
-     * docs/research/chrome9-kms-bringup.md); cursor_sf stays at upstream's
-     * 0 (its plane needs the local pool, refused in the 64 MiB vmap). */
+     * docs/research/chrome9-kms-bringup.md); chrome9_kms.c cursor_sf (0400,
+     * opt-in): the IGA1 hardware icon with its images in the local pool,
+     * which the module maps on demand (patches 0006-0008; upstream's notes,
+     * chrome9-hdmi-cursor.md "Hardware cursor": HI images fetched from SL,
+     * as openchrome does). */
     if (!e) e = unichrome_c9_param("kms", "1");
     if (!e) e = unichrome_c9_param("fixed_iga1", "1");
+    if (!e) e = unichrome_c9_param("cursor_sf", "1");
     if (e) { c9.decision = "parameters"; goto refused; }
     uint32_t pool = c9.bar_bytes[2] - CHROME9_OWNER_LOCAL_FIRST - CHROME9_OWNER_TAIL_RESERVED;
     const struct chrome9_port_config cfg = {
@@ -806,7 +1000,19 @@ static const struct accel_ops *start(const struct fb_device *fb, struct vfs *vfs
     };
     c9.st.irq = cfg.irq;
     struct chrome9_port *port = NULL;
+    c9.st.cursor_sf = true;
     e = chrome9_port_create(&port_io, &cfg, &port);
+    if (e && e != -EIO) {
+        /* With cursor_sf=1 the probe fails when the icon cannot be set up
+         * (chrome9_kms.c chrome9_cursor_init: no local pool, as when the
+         * platform refuses its pages, or no engine; "cannot initialize
+         * opt-in IGA1 cursor"). Bind again with upstream's default 0, whose
+         * path continues without them: the software cursor. */
+        c9.st.cursor_rebinds++;
+        c9.st.cursor_sf = false;
+        int p = unichrome_c9_param("cursor_sf", "0");
+        e = p ? p : chrome9_port_create(&port_io, &cfg, &port);
+    }
     c9.create_error = e;
     if (e) {
         c9.st.create_failures++;
@@ -967,6 +1173,23 @@ void chrome9_owner_get_stats(struct chrome9_owner_stats *out)
     out->engine_ready = ps.engine_ready;
 }
 struct chrome9_port *chrome9_owner_port(void) { return c9.port; }
+#ifdef CHROME9_OWNER_HOST_TEST
+static void test_ddx_line(const char *format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    c9.services.log(c9.services.ctx, format, args);
+    va_end(args);
+}
+/* A line as the bound DDX's server hands it to the log service it holds
+ * (xddx xserver.c emit: "%s" and the finished line). */
+bool chrome9_owner_test_ddx_log(const char *line)
+{
+    if (!c9.ddx || !c9.services.log) return false;
+    test_ddx_line("%s", line);
+    return true;
+}
+#endif
 
 void chrome9_owner_module_release(void)
 {

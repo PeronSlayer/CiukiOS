@@ -1,0 +1,84 @@
+--- a/linux/drivers/gpu/drm/chrome9/chrome9_gem.c
++++ b/linux/drivers/gpu/drm/chrome9/chrome9_gem.c
+@@ -122,19 +122,48 @@
+ /*
+  * GEM_CREATE_LOCAL objects occupy an SL range: the engine addresses it with
+  * location code 00, the CPU through a write-combined BAR mapping.
++ *
++ * CiukiOS (fx-chromeh6 part 4): the pool is not mapped whole (sl_wc stays
++ * NULL); each user maps the SL pages it touches, write-combined, when it
++ * touches them: the cursor images (chrome9_kms.c), a new object's clear
++ * (below) and the CBU scratch surfaces (chrome9_cbu.c).  User mappings of
++ * local objects were already per object (chrome9_local_mmap).  A kernel
++ * whose vmap region cannot hold the pool keeps it this way.
+  */
+ static void chrome9_sl_takedown(struct drm_device *drm, void *data)
+ {
+ 	struct chrome9_device *cdev = to_chrome9(drm);
+ 
+ 	drm_mm_takedown(&cdev->sl_mm);
+-	iounmap(cdev->sl_wc);
++}
++
++/* CiukiOS: an SL range cleared through write-combined windows of at most
++ * CHROME9_SL_CLEAR_WINDOW bytes, each unmapped before the next. */
++#define CHROME9_SL_CLEAR_WINDOW SZ_1M
++
++static int chrome9_sl_clear(struct chrome9_device *cdev,
++			    resource_size_t offset, size_t size)
++{
++	while (size) {
++		const size_t n = min_t(size_t, size, CHROME9_SL_CLEAR_WINDOW);
++		void __iomem *io = ioremap_wc(pci_resource_start(cdev->pdev, 2) +
++					      offset, n);
++
++		if (!io)
++			return -ENOMEM;
++		memset_io(io, 0, n);
++		iounmap(io);
++		offset += n;
++		size -= n;
++	}
++	return 0;
+ }
+ 
+ /* The pool ends below the engine's SL use (occlusion page, GART table). */
+ int chrome9_sl_init(struct chrome9_device *cdev, resource_size_t end)
+ {
+ 	resource_size_t start = SZ_16M;
++	void __iomem *probe;
+ 
+ 	if (cdev->sl_ready)
+ 		return 0;
+@@ -147,10 +176,13 @@
+ 			       pci_resource_len(cdev->pdev, 2)), PAGE_SIZE);
+ 	if (end <= start + SZ_16M)
+ 		return -ENOSPC;
+-	cdev->sl_wc = ioremap_wc(pci_resource_start(cdev->pdev, 2) + start,
+-				 end - start);
+-	if (!cdev->sl_wc)
++	/* CiukiOS: the pool's first page, where the cursor images go
++	 * (DRM_MM_INSERT_LOW), proves that the platform maps it on demand; a
++	 * refusal keeps upstream's no-pool path. */
++	probe = ioremap_wc(pci_resource_start(cdev->pdev, 2) + start, PAGE_SIZE);
++	if (!probe)
+ 		return -ENOMEM;
++	iounmap(probe);
+ 	drm_mm_init(&cdev->sl_mm, start, end - start);
+ 	cdev->sl_pool_start = start;
+ 	cdev->sl_ready = true;
+@@ -244,8 +276,12 @@
+ 		return ret == -ENOSPC ? -ENOMEM : ret;
+ 	}
+ 	/* The range held another process's data. */
+-	memset_io(cdev->sl_wc + (bo->local.start - cdev->sl_pool_start), 0,
+-		  size);
++	ret = chrome9_sl_clear(cdev, bo->local.start, size);
++	if (ret) {
++		/* chrome9_local_free returns the range. */
++		drm_gem_object_put(&bo->base.base);
++		return ret;
++	}
+ 	wmb();
+ 	ret = drm_gem_create_mmap_offset(&bo->base.base);
+ 	if (!ret)

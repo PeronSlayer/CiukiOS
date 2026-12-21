@@ -1,0 +1,78 @@
+fx-chromeh6 part 4 (owner decision D1): The VIA Chrome9 Gallium driver file chrome9_resource.c back-ported onto the CiukiOS Mesa 21.3.9
+core. Every hunk is listed, with the Mesa 26.2.2 interface it replaces, in
+third_party/via-chrome9-f27a5925/PATCHES.md "fx-chromeh6 part 4".
+
+--- a/src/gallium/drivers/chrome9/chrome9_resource.c
++++ b/src/gallium/drivers/chrome9/chrome9_resource.c
+@@ -594,7 +594,7 @@
+    /* Importers learn the tiled layout of a shared object from GEM_INFO. */
+    if (layout.tiled && layout.guarded && (templ->bind & PIPE_BIND_SHARED))
+       create_flags |= DRM_CHROME9_GEM_CREATE_TILED;
+-   fd = screen->get_screen_fd(screen);
++   fd = chrome9_screen_fd(screen);
+    if (fd < 0)
+       goto fail;
+    /* Private depth buffers and render targets go to the local frame
+@@ -685,7 +685,7 @@
+    resource = CALLOC_STRUCT(chrome9_resource);
+    if (!resource)
+       return NULL;
+-   fd = screen->get_screen_fd(screen);
++   fd = chrome9_screen_fd(screen);
+    if (fd < 0 ||
+        !chrome9_screen_bo_import_fd(screen, whandle->handle, &resource->bo))
+       goto fail;
+@@ -770,7 +770,7 @@
+    }
+    /* Every access also waits for asynchronously retiring jobs. */
+    if (chrome9_screen_has_capability(screen, DRM_CHROME9_CAP_GEM_CPU_ACCESS) &&
+-       !chrome9_bo_cpu_access_range(screen->get_screen_fd(screen),
++       !chrome9_bo_cpu_access_range(chrome9_screen_fd(screen),
+                                     &resource->bo,
+                                     write ? DRM_CHROME9_GEM_CPU_PREPARE_WRITE :
+                                             DRM_CHROME9_GEM_CPU_PREPARE_READ,
+@@ -1005,7 +1005,7 @@
+                       const struct pipe_box *box)
+ {
+    struct pipe_screen *screen = resource->base.screen;
+-   const int fd = screen->get_screen_fd(screen);
++   const int fd = chrome9_screen_fd(screen);
+    struct chrome9_bo old = resource->bo, bo;
+    const uint64_t copy = (usage & PIPE_MAP_DISCARD_WHOLE_RESOURCE) ? 0 :
+                          (usage & PIPE_MAP_DISCARD_RANGE) ?
+@@ -1166,7 +1166,7 @@
+                                       DRM_CHROME9_CAP2_GEM_CPU_NOWAIT)) {
+       cresource->cpu_write_generation++;
+       if (!chrome9_bo_cpu_access_range(
+-             resource->screen->get_screen_fd(resource->screen),
++             chrome9_screen_fd(resource->screen),
+              &cresource->bo,
+              DRM_CHROME9_GEM_CPU_PREPARE_WRITE | DRM_CHROME9_GEM_CPU_NOWAIT,
+              box->x, box->width))
+@@ -1611,7 +1611,7 @@
+       fui(1.0f), fui(1.0f), fui(1.0f), fui(1.0f),
+    };
+    struct pipe_screen *screen = pipe->screen;
+-   const int fd = screen->get_screen_fd(screen);
++   const int fd = chrome9_screen_fd(screen);
+    const long page = sysconf(_SC_PAGESIZE);
+    const unsigned pitch = align(DIV_ROUND_UP(depth->base.width0, 8) * 16, 32);
+    const unsigned rows = DIV_ROUND_UP(depth->base.height0, 8);
+@@ -1721,7 +1721,7 @@
+    };
+    struct pipe_resource *pres = &resource->base;
+    const bool bgra = pres->format == PIPE_FORMAT_B8G8R8A8_UNORM;
+-   const int fd = ctx->base.screen->get_screen_fd(ctx->base.screen);
++   const int fd = chrome9_screen_fd(ctx->base.screen);
+    struct drm_chrome9_fragment_texture_state texture = { 0 };
+    struct drm_chrome9_fragment_vertex vertices[6];
+    unsigned first_row = 0;
+@@ -1865,7 +1865,7 @@
+    const uint64_t src_face_offset = (uint64_t)src_face * src->layer_stride;
+    const uint64_t dst_offset = dst->level_offset[dst_level] +
+                                (uint64_t)dst_face * dst->layer_stride;
+-   const int fd = ctx->base.screen->get_screen_fd(ctx->base.screen);
++   const int fd = chrome9_screen_fd(ctx->base.screen);
+    struct drm_chrome9_fragment_texture_state texture = { 0 };
+    struct drm_chrome9_fragment_vertex vertices[6];
+    struct drm_chrome9_draw_fragment_program draw = {

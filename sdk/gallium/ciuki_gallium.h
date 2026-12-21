@@ -26,6 +26,7 @@ struct pipe_resource;
 #define CG_FAMILY_NV30     12u      /* fx-nv30: nv30 Gallium (sdk/gallium/nouveau/nv30_family.c) */
 #define CG_FAMILY_SVGA     13u      /* fx-svga-gallium (reserved) */
 #define CG_FAMILY_I915     14u      /* fx-i915, Gallium gen3 (915G/915GM/945G/945GM/945GME): i915.c */
+#define CG_FAMILY_CHROME9  24u      /* fx-chromeh6 part 4: VIA Chrome9 HD (VX900, 1106:7122): chrome9.c */
 #define CG_FAMILY_SOFTPIPE 0x8001u  /* softpipe on the CiukiOS software winsys */
 
 /* The display memory a software family presents into (cm_display fields):
@@ -64,6 +65,8 @@ extern const struct cg_family cg_svga_family; /* fx-svga round 2 (svga.c) */
 extern const struct cg_family cg_i915_family; /* fx-i915 round 4 (i915.c) */
 /* fx-nv30: GeForce FX / GeForce 6 (sdk/gallium/nouveau/nv30_family.c). */
 extern const struct cg_family cg_nv30_family;
+/* fx-chromeh6 part 4: VIA Chrome9 HD (chrome9.c). */
+extern const struct cg_family cg_chrome9_family;
 
 /* The software winsys (winsys_sw.c): display targets in process memory; its
  * displaytarget_display copies into the cm_display passed as the context

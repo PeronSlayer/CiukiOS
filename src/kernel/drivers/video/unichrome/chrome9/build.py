@@ -77,14 +77,23 @@ UNIT_DEFINES = {
 # Changes to upstream code (third_party/via-chrome9-f27a5925/PATCHES.md,
 # "fx-chromeh6 part 2"): unified diffs against the pristine import, applied
 # exactly (--fuzz=0) to a copy in build/external; the imported files stay
-# byte-identical to the upstream commit. Each is a Linux 7.2 -> 6.1.100
-# interface difference the overlay cannot express (a structure field or a
-# callback type of the 6.1.100 core).
+# byte-identical to the upstream commit. 0001-0004 are Linux 7.2 -> 6.1.100
+# interface differences the overlay cannot express (a structure field or a
+# callback type of the 6.1.100 core). fx-chromeh6 part 4: 0005 factors the
+# body of chrome9_gem_cpu_access_ioctl after its handle lookup into
+# chrome9_gem_cpu_access_object (the ioctl unchanged: same checks, same
+# order, same answers), so the kernel owner's window present reads an object
+# the adapter holds through the driver's own wait and cache maintenance
+# (device.c chrome9_port_cpu_read_object; PATCHES.md "fx-chromeh6 part 4").
 PATCHES = {
     "chrome9_drv.c": ("0001-drv-linux61-driver-fields.patch",),
-    "chrome9_engine.c": ("0002-engine-linux61-seqno64-fence.patch",),
-    "chrome9_kms.c": ("0003-kms-linux61-fb-create.patch",),
+    "chrome9_engine.c": ("0002-engine-linux61-seqno64-fence.patch", "0005-engine-cpu-access-object.patch"),
+    "chrome9_kms.c": ("0003-kms-linux61-fb-create.patch", "0007-kms-cursor-sl-on-demand.patch"),
     "chrome9_hdmi.c": ("0004-hdmi-linux61-mode-valid.patch",),
+    # fx-chromeh6 part 4: the local (SL) pool mapped on demand, range by
+    # range, instead of whole (the kernel vmap region cannot hold it).
+    "chrome9_gem.c": ("0006-gem-sl-pool-on-demand.patch",),
+    "chrome9_cbu.c": ("0008-cbu-sl-on-demand.patch",),
 }
 PATCHED = ROOT / "build/external/via-chrome9-f27a5925-ciuki"
 GLUE = ("glue.c", "device.c")

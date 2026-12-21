@@ -29,6 +29,9 @@ by scripts/build_image.py (win32_payloads) from its manifest, never built from t
                          Windows ICD, owner decision 2026-11-28), its DRI bootstrap and the shared copied device
                          (sdk/mesa-historical/sis315_module.py build_pe), family 17 (fx-sis315 round 3; its own
                          recipe scripts/win32/sis315.py was folded into this one by fx-gpumerge round 5, as the i740's).
+  CIUKIGL-CHROME9.DLL    softpipe + the VIA Chrome9 Gallium driver (rxrbln/via-chrome9 f27a5925, written for Mesa 26.2.2)
+                         back-ported onto the Mesa 21.3.9 core with three Mesa 26.2.2 NIR passes, family 24 (VX900
+                         Chrome9 HD; fx-chromeh6 part 4, owner decision D1; sdk/gallium/chrome9/).
 
 All go to C:\\WINDOWS\\SYSTEM beside the 3dfx modules (scripts/win32/voodoo.py), where LoadLibrary finds
 them: plain system DLLs, so the System File Checker baseline (/windows/system/) covers them.
@@ -77,6 +80,7 @@ MODULES = {
     'CIUKIGL-I740.DLL': ('i740', 19, 'ciukigl-i740.dll'),        # fx-i740 round 3; here since fx-gpumerge round 4
     'CIUKIGL-R300.DLL': ('r300', 11, 'ciukigl-r300.dll'),        # fx-gpumerge round 4, lead decision 2
     'CIUKIGL-SIS315.DLL': ('sis315', 17, 'ciukigl-sis315.dll'),  # fx-sis315 round 3; here since fx-gpumerge round 5
+    'CIUKIGL-CHROME9.DLL': ('chrome9', 24, 'ciukigl-chrome9.dll'),  # fx-chromeh6 part 4 (Mesa 26.2.2 driver back-port)
 }
 # opengl32 families whose module is not staged, with the reason (the software provider serves them).
 # fx-gpumerge round 4 (lead decision 2): empty; family 11 (ATI R300) left it when its module was staged.
@@ -91,12 +95,17 @@ NOTICES = {
     '/system/licenses/Mesa-6.5.3-historical-UPSTREAM.json': ROOT / 'third_party/mesa-6.5.3-historical/UPSTREAM.json',
     '/system/licenses/XorgClientHeaders-NOTICE.txt': ROOT / 'third_party/xorg-client-headers/NOTICE.txt',
     '/system/licenses/XorgClientHeaders-UPSTREAM.json': ROOT / 'third_party/xorg-client-headers/UPSTREAM.json',
+    # fx-chromeh6 part 4: the Chrome9 Gallium driver and the Mesa 26.2.2 NIR passes in CIUKIGL-CHROME9.DLL
+    '/system/licenses/VIA-Chrome9-NOTICE.txt': ROOT / 'third_party/via-chrome9-f27a5925/NOTICE.txt',
+    '/system/licenses/VIA-Chrome9-UPSTREAM.json': ROOT / 'third_party/via-chrome9-f27a5925/UPSTREAM.json',
+    '/system/licenses/Mesa-26.2.2-NIR-NOTICE.txt': ROOT / 'third_party/mesa-26.2.2-nir/NOTICE.txt',
+    '/system/licenses/Mesa-26.2.2-NIR-UPSTREAM.json': ROOT / 'third_party/mesa-26.2.2-nir/UPSTREAM.json',
 }
 # The vendored trees the modules are compiled from (hashed whole into the cache key).
 TREES = ('third_party/mesa-21.3.9', 'third_party/libdrm-2.4.110', 'third_party/libdrm-intel',
          'third_party/libdrm-nouveau', 'third_party/libdrm-headers', 'third_party/utah-glx-historical',
          'third_party/xorg-client-headers/upstream', 'third_party/mesa-6.5.3-historical',
-         'third_party/historical-dri1-ddx/s3v')
+         'third_party/historical-dri1-ddx/s3v', 'third_party/via-chrome9-f27a5925/mesa', 'third_party/mesa-26.2.2-nir')
 
 
 def sha(path):
@@ -120,7 +129,7 @@ def _files(folder, suffixes=None):
 
 
 def inputs():
-    """The files the ten DLLs are built from, relative to ROOT."""
+    """The files the eleven DLLs are built from, relative to ROOT."""
     files = [Path(__file__).resolve()]
     for folder in ('sdk/gallium', 'sdk/utah-historical', 'sdk/mesa-historical'):
         files += _files(ROOT / folder)
@@ -178,7 +187,7 @@ def manifest_ok(out=OUT, key=None):
 
 
 def build(out=OUT, jobs=4, log=print):
-    """Build the ten DLLs (or accept the cached build of the same inputs); returns the manifest."""
+    """Build the eleven DLLs (or accept the cached build of the same inputs); returns the manifest."""
     out = Path(out)
     key = inputs_key()
     if manifest_ok(out, key):
@@ -230,7 +239,7 @@ def build(out=OUT, jobs=4, log=print):
 
 
 def stage(out=OUT):
-    """The image paths of the ten DLLs, verified against the manifest (build_image.py
+    """The image paths of the eleven DLLs, verified against the manifest (build_image.py
     win32_payloads); never builds."""
     out = Path(out)
     if not manifest_ok(out):

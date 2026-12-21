@@ -1,0 +1,105 @@
+--- a/linux/drivers/gpu/drm/chrome9/chrome9_cbu.c
++++ b/linux/drivers/gpu/drm/chrome9/chrome9_cbu.c
+@@ -171,6 +171,8 @@
+ };
+ 
+ #define CHROME9_CBU_GUARD	0x13579bdfU
++/* CiukiOS: live scratch surfaces at once (the merge case uses three). */
++#define CHROME9_CBU_MAPPED	4
+ #define CHROME9_CBU_TAG_RAW	0xa5U
+ #define CHROME9_CBU_TAG_LIN	0x5aU
+ 
+@@ -187,6 +189,8 @@
+ 	u64 gart_hash;
+ 	int mode;
+ 	const char *step;
++	/* CiukiOS: the live scratch surfaces, each with its own mapping. */
++	struct chrome9_cbu_surface *mapped[CHROME9_CBU_MAPPED];
+ };
+ 
+ struct chrome9_cbu_surface {
+@@ -199,6 +203,9 @@
+ 	u32 tile_rows;
+ 	u32 extent;
+ 	u32 *buf;
++	/* CiukiOS: write-combined map of the node (the pool is mapped on
++	 * demand, chrome9_gem.c). */
++	void __iomem *io;
+ };
+ 
+ static const char * const chrome9_cbu_field_name[CHROME9_CBU_FIELDS] = {
+@@ -215,10 +222,23 @@
+ 	return mode == CHROME9_CBU_PITCH_TILES ? "columns" : "pixels";
+ }
+ 
+-/* Scratch surfaces live in the local pool, mapped write-combined only. */
++/* Scratch surfaces live in the local pool, mapped write-combined only.
++ * CiukiOS: through the mapping of the live surface whose node holds the
++ * offset (every access is inside one: its guards or its rows). */
+ static void __iomem *chrome9_cbu_sl(struct chrome9_cbu_test *t, u64 offset)
+ {
+-	return t->cdev->sl_wc + (offset - t->cdev->sl_pool_start);
++	unsigned int i;
++
++	for (i = 0; i < CHROME9_CBU_MAPPED; i++) {
++		const struct chrome9_cbu_surface *s = t->mapped[i];
++
++		if (s && offset >= s->node.start &&
++		    offset - s->node.start < s->node.size)
++			return s->io + (offset - s->node.start);
++	}
++	WARN_ONCE(1, "chrome9: CBU access at SL %#llx outside its surfaces\n",
++		  (unsigned long long)offset);
++	return NULL;
+ }
+ 
+ static u64 chrome9_cbu_gart_hash(struct chrome9_cbu_test *t)
+@@ -262,6 +282,23 @@
+ 		s->buf = NULL;
+ 		return ret;
+ 	}
++	/* CiukiOS: map the node, guards included, and list the surface. */
++	s->io = ioremap_wc(pci_resource_start(cdev->pdev, 2) + s->node.start,
++			   size);
++	for (o = 0; s->io && o < CHROME9_CBU_MAPPED && t->mapped[o]; o++)
++		;
++	if (!s->io || o == CHROME9_CBU_MAPPED) {
++		if (s->io)
++			iounmap(s->io);
++		s->io = NULL;
++		mutex_lock(&cdev->sl_lock);
++		drm_mm_remove_node(&s->node);
++		mutex_unlock(&cdev->sl_lock);
++		vfree(s->buf);
++		s->buf = NULL;
++		return -ENOMEM;
++	}
++	t->mapped[o] = s;
+ 	s->base = s->node.start + PAGE_SIZE;
+ 	for (o = s->node.start; o < s->base; o += 4)
+ 		writel(CHROME9_CBU_GUARD, chrome9_cbu_sl(t, o));
+@@ -288,8 +325,15 @@
+ static void chrome9_cbu_surface_free(struct chrome9_cbu_test *t,
+ 				     struct chrome9_cbu_surface *s)
+ {
++	unsigned int i;
++
+ 	if (!drm_mm_node_allocated(&s->node))
+ 		return;
++	for (i = 0; i < CHROME9_CBU_MAPPED; i++)
++		if (t->mapped[i] == s)
++			t->mapped[i] = NULL;
++	iounmap(s->io);
++	s->io = NULL;
+ 	mutex_lock(&t->cdev->sl_lock);
+ 	drm_mm_remove_node(&s->node);
+ 	mutex_unlock(&t->cdev->sl_lock);
+@@ -1420,7 +1464,7 @@
+ 	u32 ctl;
+ 	u64 hash;
+ 
+-	if (!cdev->sl_ready || !cdev->mmio || !cdev->sl_wc) {
++	if (!cdev->sl_ready || !cdev->mmio) {
+ 		dev_warn(&cdev->pdev->dev,
+ 			 "CBU ladder skipped: no engine or local pool\n");
+ 		return;

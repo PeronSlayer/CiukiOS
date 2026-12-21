@@ -1,0 +1,71 @@
+fx-chromeh6 part 4 (owner decision D1): The VIA Chrome9 Gallium driver file chrome9_tex_lower.c back-ported onto the CiukiOS Mesa 21.3.9
+core. Every hunk is listed, with the Mesa 26.2.2 interface it replaces, in
+third_party/via-chrome9-f27a5925/PATCHES.md "fx-chromeh6 part 4".
+
+--- a/src/gallium/drivers/chrome9/chrome9_tex_lower.c
++++ b/src/gallium/drivers/chrome9/chrome9_tex_lower.c
+@@ -8,32 +8,37 @@
+ #include "pipe/p_state.h"
+ #include "util/macros.h"
+ 
++/* 26.2.2 derivatives are the ddx/ddy intrinsics (nir_intrinsics.py); in
++ * 21.3.9 they are the fddx/fddy ALU opcodes (nir_opcodes.py), which
++ * glsl_to_nir emits for dFdx/dFdy. */
+ static bool
+ chrome9_is_derivative(nir_scalar s, bool y_axis)
+ {
+-   if (!nir_scalar_is_intrinsic(s))
++   if (!nir_scalar_is_alu(s))
+       return false;
+-   switch (nir_scalar_intrinsic_op(s)) {
+-   case nir_intrinsic_ddx:
+-   case nir_intrinsic_ddx_fine:
+-   case nir_intrinsic_ddx_coarse:
++   switch (nir_scalar_alu_op(s)) {
++   case nir_op_fddx:
++   case nir_op_fddx_fine:
++   case nir_op_fddx_coarse:
+       return !y_axis;
+-   case nir_intrinsic_ddy:
+-   case nir_intrinsic_ddy_fine:
+-   case nir_intrinsic_ddy_coarse:
++   case nir_op_fddy:
++   case nir_op_fddy_fine:
++   case nir_op_fddy_coarse:
+       return y_axis;
+    default:
+       return false;
+    }
+ }
+ 
+-/* Derivative operand of the scalar s = ddx(v) or ddy(v). */
++/* Derivative operand of the scalar s = ddx(v) or ddy(v): the ALU source
++ * through its swizzle (the 26.2.2 intrinsic source is the whole vector,
++ * selected by s.comp). */
+ static nir_scalar
+ chrome9_derivative_operand(nir_scalar s)
+ {
+-   nir_intrinsic_instr *intr = nir_def_as_intrinsic(s.def);
++   nir_scalar src = nir_scalar_chase_alu_src(s, 0);
+ 
+-   return nir_scalar_resolved(intr->src[0].ssa, s.comp);
++   return nir_scalar_resolved(src.def, src.comp);
+ }
+ 
+ /*
+@@ -102,12 +107,11 @@
+ bool
+ chrome9_nir_lower_hw_textures(nir_shader *nir)
+ {
+-   const nir_lower_tex_options options = {
+-      .lower_1d = true,
+-   };
+    bool progress = false;
+ 
+-   NIR_PASS(progress, nir, nir_lower_tex, &options);
++   /* 26.2.2 nir_lower_tex with only .lower_1d set; 21.3.9 nir_lower_tex has
++    * no lower_1d, so its 26.2.2 lowering runs as chrome9_nir_lower_tex_1d. */
++   NIR_PASS(progress, nir, chrome9_nir_lower_tex_1d);
+    NIR_PASS(progress, nir, nir_shader_tex_pass, chrome9_lower_saturated_txd,
+             nir_metadata_control_flow, NULL);
+    if (progress)

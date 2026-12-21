@@ -1,0 +1,70 @@
+fx-chromeh6 part 4 (owner decision D1): The Mesa 26.2.2 NIR pass nir_opt_loop.c back-ported onto the CiukiOS Mesa 21.3.9
+core. Every hunk is listed, with the Mesa 26.2.2 interface it replaces, in
+third_party/via-chrome9-f27a5925/PATCHES.md "fx-chromeh6 part 4".
+
+--- a/src/compiler/nir/nir_opt_loop.c
++++ b/src/compiler/nir/nir_opt_loop.c
+@@ -364,7 +364,7 @@
+       return can_constant_fold(nir_get_scalar(nif->condition.ssa, 0), header_block);
+ 
+    /* This loop is already in do-while form. */
+-   if (loop->do_while)
++   if (chrome9_nir_loop_do_while(loop))
+       return false;
+ 
+    /* If there is a phi with a constant loop-carried value, we can remove
+@@ -462,10 +462,16 @@
+          nir_rematerialize_deref_in_use_blocks(nir_instr_as_deref(instr));
+    }
+ 
+-   /* Lower loop header and LCSSA-phis to regs. */
++   /* Lower loop header and LCSSA-phis to regs.  CiukiOS (21.3.9 core): the
++    * exit block's phis before the header's defs, the order of 21.3.9's own
++    * peel (nir_opt_if.c opt_peel_loop_initial_if: phis, then defs).  21.3.9
++    * lowers a def to a nir_register and rewrites every use, the LCSSA phis'
++    * sources too, into register sources (nir_from_ssa.c
++    * dest_replace_ssa_with_reg), which nir_lower_phis_to_regs_block reads
++    * as SSA defs; 26.2.2 rewrites them to load_reg values, still SSA. */
+    nir_lower_phis_to_regs_block(header_block, false);
+-   nir_lower_ssa_defs_to_regs_block(header_block);
+    nir_lower_phis_to_regs_block(exit_block, false);
++   nir_lower_ssa_defs_to_regs_block(header_block);
+ 
+    /* Extract the loop header including the first break. */
+    nir_cf_list tmp;
+@@ -489,7 +495,7 @@
+    nir_cf_reinsert(&tmp, nir_after_block(nir_if_first_else_block(nif)));
+ 
+    /* This loop is now in do-while form. */
+-   loop->do_while = true;
++   chrome9_nir_loop_set_do_while(loop);
+ 
+    return true;
+ }
+@@ -520,7 +526,7 @@
+           (!nir_src_is_if(src) && nir_src_use_instr(src)->block != nir_def_block(def))) {
+          if (!phi_created) {
+             phi_instr = nir_phi_instr_create(m_state->shader);
+-            nir_def_init(&phi_instr->instr, &phi_instr->def, def->num_components,
++            nir_def_init(&phi_instr->instr, &phi_instr->dest.ssa, def->num_components,
+                          def->bit_size);
+             nir_instr_insert(nir_after_block(m_state->after_src_if.block),
+                              &phi_instr->instr);
+@@ -543,7 +549,7 @@
+             phi_created = true;
+          }
+          assert(phi_instr);
+-         nir_src_rewrite(src, &phi_instr->def);
++         nir_src_rewrite(src, &phi_instr->dest.ssa);
+       }
+    }
+ 
+@@ -583,7 +589,7 @@
+       if (instr->type == nir_instr_type_deref)
+          nir_rematerialize_deref_in_use_blocks(nir_instr_as_deref(instr));
+       else
+-         nir_foreach_def(instr, insert_phis_after_terminator_merge, &m_state);
++         nir_foreach_ssa_def(instr, insert_phis_after_terminator_merge, &m_state);
+    }
+ 
+    b->cursor = nir_before_src(&dest_if->condition);
