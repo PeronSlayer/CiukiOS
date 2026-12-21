@@ -61,6 +61,25 @@ static int acquire(struct uc_via_device *d, uint64_t budget_us)
     return 0;
 }
 static void release(struct uc_via_device *d) { d->lock_depth = 0; }
+/* Admission also spans native services that can allocate or yield before
+ * taking the engine lock. The context list alone cannot name an OPEN
+ * that has not published its file yet. */
+static bool client_enter(struct uc_via_device *d)
+{
+    ciuki_via_enter(d);
+    unsigned long flags=ciuki_via_irq_save();
+    bool admitted=!d->clients_paused;
+    if (admitted) d->client_entries++;
+    ciuki_via_irq_restore(flags); ciuki_via_leave(d);
+    return admitted;
+}
+static void client_leave(struct uc_via_device *d)
+{
+    ciuki_via_enter(d);
+    unsigned long flags=ciuki_via_irq_save();
+    d->client_entries--;
+    ciuki_via_irq_restore(flags); ciuki_via_leave(d);
+}
 
 struct uc_via_device *uc_via_create(const struct uc_via_platform *p, uint16_t pci_device)
 {
@@ -152,22 +171,23 @@ void uc_via_set_agp(struct uc_via_device *d, uint32_t base)
 /* ---- files (drm_file.c drm_open_helper / drm_file_free order) ------------------- */
 static struct uc_via_file *file_open(struct uc_via_device *d, bool master, struct uc_mesa_drm *pio)
 {
-    if (!d || (master && d->master_file)) return NULL;
+    if (!d || (master && d->master_file) || !client_enter(d)) return NULL;
     struct uc_via_file *f = d->p.alloc(d->p.ctx, sizeof(*f));
-    if (!f) return NULL;
+    if (!f) { client_leave(d); return NULL; }
     memset(f, 0, sizeof(*f));
     f->d = d; f->pio = pio;
     f->f = (struct drm_file){ .authenticated = true, .is_master = master, .master = &d->master, .ciuki = f };
     ciuki_via_enter(d);
     int e = driver.open(&d->dev, &f->f);
     ciuki_via_leave(d);
-    if (e) { d->p.free(d->p.ctx, f); return NULL; }
+    if (e) { d->p.free(d->p.ctx, f); client_leave(d); return NULL; }
     /* drm_legacy_addctx: one context per CiukiOS client (DRM_KERNEL_CONTEXT
      * 0 is never handed out), on dev->ctxlist as Linux keeps them. */
     f->ctx.handle = ++d->next_context; f->ctx.file = f;
     list_add_tail(&f->ctx.head, &d->dev.ctxlist);
     d->open_files++;
     if (master) d->master_file = f;
+    client_leave(d);
     return f;
 }
 struct uc_via_file *uc_via_open_master(struct uc_via_device *d) { return file_open(d, true, NULL); }
@@ -201,10 +221,13 @@ int uc_via_native_unlock(struct uc_via_file *f, uint32_t context)
 int uc_via_close(struct uc_via_file *f)
 {
     if (!f) return 0;
+    if (f->d->clients_paused) return -EBUSY;
     if (__atomic_load_n(&f->waiters,__ATOMIC_ACQUIRE)) return -EBUSY;
     struct uc_via_device *d = f->d;
+    if (d->client_entries) return -EBUSY;
     if(f->f.is_master && d->lost && priv(d) && priv(d)->ring.map.handle) return -EBUSY;
     if (acquire(d, UC_VIA_WAIT_BUDGET_US)) return -EBUSY;
+    if (d->clients_paused || d->client_entries) { release(d); return -EBUSY; }
     ciuki_via_enter(d);
     ciuki_via_request_begin(d, f, UC_VIA_WAIT_BUDGET_US);
     driver.preclose(&d->dev, &f->f);                 /* via_reclaim_buffers_locked */
@@ -315,7 +338,8 @@ static int call_locked(struct uc_via_file *f, unsigned nr, void *data)
 static int call(struct uc_via_file *f, unsigned nr, void *data)
 {
     if (acquire(f->d, budget_of(nr))) return -EBUSY;
-    int e = call_locked(f, nr, data);
+    int e = f->d->clients_paused && !f->f.is_master ? -EAGAIN :
+        f->d->parked ? -EAGAIN : call_locked(f, nr, data);
     release(f->d);
     return e;
 }
@@ -345,6 +369,7 @@ int uc_via_irq_install(struct uc_via_file *f, int irq)
 {
     if (!f || !f->f.is_master) return -EACCES;
     struct uc_via_device *d = f->d;
+    if (d->parked) return -EAGAIN;
     if (!maps_ready(d)) return -EINVAL;  /* irq_preinstall reads VIA_REG_INTERRUPT */
     if (acquire(d, UC_VIA_RING_BUDGET_US)) return -EBUSY;
     ciuki_via_enter(d);
@@ -358,6 +383,7 @@ int uc_via_irq_uninstall(struct uc_via_file *f)
 {
     if (!f || !f->f.is_master) return -EACCES;
     struct uc_via_device *d = f->d;
+    if (d->parked) return -EAGAIN;
     if (acquire(d, UC_VIA_RING_BUDGET_US)) return -EBUSY;
     ciuki_via_enter(d);
     ciuki_via_request_begin(d, f, UC_VIA_RING_BUDGET_US);
@@ -370,6 +396,7 @@ int uc_via_wait_vblank(struct uc_via_file *f, uint32_t w[4])
 {
     if (!f || !w) return -EINVAL;
     struct uc_via_device *d = f->d;
+    if (d->clients_paused) return -EAGAIN;
     union drm_wait_vblank v = { .request = { .type = (enum drm_vblank_seq_type)w[0], .sequence = w[1], .signal = w[2] } };
     /* DRM_IOCTL_WAIT_VBLANK is DRM_UNLOCKED: the shared transport holds a
      * client reference while the wait runs, not the device/engine lock. */
@@ -389,7 +416,7 @@ irqreturn_t ciuki_via_irq_entry(struct uc_via_device *d)
 }
 int uc_via_irq_handler(struct uc_via_device *d)
 {
-    if (!d || !d->dev.irq_enabled || !d->dev.dev_private) return IRQ_NONE;
+    if (!d || d->parked || !d->dev.irq_enabled || !d->dev.dev_private) return IRQ_NONE;
     ciuki_via_enter(d);
     irqreturn_t r = ciuki_via_irq_entry(d);
     ciuki_via_leave(d);
@@ -397,7 +424,7 @@ int uc_via_irq_handler(struct uc_via_device *d)
 }
 void uc_via_poll(struct uc_via_device *d)
 {
-    if (!d || !d->loaded) return;
+    if (!d || !d->loaded || d->parked) return;
     ciuki_via_enter(d);
     if (d->lock_depth) ciuki_via_run_deferred(d, false);   /* the holder runs timers/work in its waits */
     else {
@@ -412,6 +439,7 @@ void uc_via_poll(struct uc_via_device *d)
 int uc_via_engine_claim(struct uc_via_device *d)
 {
     if (!d) return 0;
+    if (d->parked) return -EAGAIN;
     if (acquire(d, UC_VIA_RING_BUDGET_US)) return -EBUSY;
     int e = 0;
     drm_via_private_t *v = priv(d);
@@ -430,7 +458,98 @@ void uc_via_engine_release(struct uc_via_device *d) { if (d && d->lock_depth) re
 bool uc_via_ring_ready(const struct uc_via_device *d)
 {
     const drm_via_private_t *v = d ? d->dev.dev_private : NULL;
-    return v && v->ring.virtual_start && !d->lost;
+    return v && v->ring.virtual_start && !d->lost && !d->parked;
+}
+/* Retained DRI1 VT transaction. The original OpenChrome callbacks own the
+ * register/ring/offscreen sequences; this layer owns client admission and
+ * IRQ/deferred-work lifetime only. No lost-device state is ever cleared. */
+static int session_master(struct uc_via_file *f)
+{
+    return !f || !f->f.is_master ? -EACCES : f->d->lost ? -EIO : !maps_ready(f->d) ? -EINVAL : 0;
+}
+int uc_via_session_begin(struct uc_via_file *f)
+{
+    int e=session_master(f);
+    if (e) return e;
+    struct uc_via_device *d=f->d;
+    /* A waiter may have dropped the device lock while retaining its file
+     * and vblank reference. Never invalidate that reference under it. */
+    if (d->lock_depth || d->clients_paused || d->client_entries) return -EBUSY;
+    ciuki_via_enter(d);
+    unsigned long flags=ciuki_via_irq_save();
+    struct uc_via_ctx *ctx;
+    list_for_each_entry(ctx,&d->dev.ctxlist,head) {
+        if (__atomic_load_n(&ctx->file->waiters,__ATOMIC_ACQUIRE)) {
+            ciuki_via_irq_restore(flags); ciuki_via_leave(d); return -EBUSY;
+        }
+    }
+    d->clients_paused=true;
+    ciuki_via_irq_restore(flags);
+    ciuki_via_leave(d);
+    return 0;
+}
+int uc_via_session_park(struct uc_via_file *f)
+{
+    int e=session_master(f);
+    if (e) return e;
+    struct uc_via_device *d=f->d;
+    if (!d->clients_paused || d->lock_depth) return -EBUSY;
+    if (d->parked) return 0;
+    /* STOP/cleanup and the offscreen snapshot must already have completed
+     * through the actual upstream DDX. A paused ring is still a live ring. */
+    if (priv(d)->ring.virtual_start || priv(d)->ring.map.handle) return -EBUSY;
+    uc_via_poll(d);
+    if (d->lost || d->stats.pinned_pages || d->staging) return -EBUSY;
+    if (!d->session_captured) {
+        d->session_irq=d->dev.irq_enabled;
+        d->session_line=d->irq_line;
+        d->session_irq_number=d->dev.irq;
+        d->session_captured=true;
+    }
+    if (d->session_line && !d->p.irq_detached) return -EOPNOTSUPP;
+    if (d->dev.irq_enabled) {
+        e=uc_via_irq_uninstall(f);
+        if (e) return e;
+    }
+    if (d->session_line && (e=d->p.irq_detached(d->p.ctx))) return e;
+    d->session_returning=false;
+    d->parked=true;
+    return 0;
+}
+int uc_via_session_return(struct uc_via_file *f)
+{
+    int e=session_master(f);
+    if (e) return e;
+    struct uc_via_device *d=f->d;
+    if (!d->clients_paused || !d->parked || d->lock_depth) return -EBUSY;
+    /* The owner has reacquired hardware authority. Leave client admission
+     * closed through the original EnterVT ring/BO/lock restoration. */
+    d->parked=false;
+    d->session_returning=true;
+    if (d->session_irq) e=uc_via_irq_install(f,d->session_irq_number);
+    if (e) { d->parked=true; d->session_returning=false; }
+    return e;
+}
+int uc_via_session_commit(struct uc_via_file *f)
+{
+    int e=session_master(f);
+    if (e) return e;
+    struct uc_via_device *d=f->d;
+    if (!d->clients_paused || d->parked || !d->session_returning || d->lock_depth) return -EBUSY;
+    d->session_returning=false;
+    d->clients_paused=false;
+    d->session_captured=false;
+    return 0;
+}
+int uc_via_session_abort(struct uc_via_file *f)
+{
+    int e=session_master(f);
+    if (e) return e;
+    struct uc_via_device *d=f->d;
+    if (!d->clients_paused || d->parked || d->session_returning || d->lock_depth) return -EBUSY;
+    d->clients_paused=false;
+    d->session_captured=false;
+    return 0;
 }
 void uc_via_stats_get(const struct uc_via_device *d, struct uc_via_stats *s)
 {
@@ -440,6 +559,7 @@ void uc_via_stats_get(const struct uc_via_device *d, struct uc_via_stats *s)
     s->irq_installed = d->dev.irq_enabled; s->irq_line = d->irq_line;
     const drm_via_private_t *v = d->dev.dev_private;
     s->maps_ready = v && v->mmio && v->sarea_priv;
+    s->clients_paused=d->clients_paused; s->parked=d->parked;
 }
 
 /* ---- client commands over the CiukiOS transport (i686 UAPI records) ----------------- */
@@ -548,11 +668,12 @@ uint32_t uc_via_reply_bytes(unsigned command, uint32_t bytes)
     default: return 0u;
     }
 }
-int uc_via_wire(struct uc_via_file *f, unsigned command, void *record, uint32_t bytes, uint32_t data_address,
+static int wire_entry(struct uc_via_file *f, unsigned command, void *record, uint32_t bytes, uint32_t data_address,
                 uint32_t data_bytes, const struct uc_mesa_user *user)
 {
     if (!f || (bytes && !record)) return -EINVAL;
     struct uc_via_device *d = f->d;
+    if (d->clients_paused) return -EAGAIN;
     uint32_t *w = record;
     switch (command) {
     case DRM_VIA_ALLOCMEM: case DRM_VIA_FREEMEM: case DRM_VIA_PCICMD:
@@ -620,4 +741,17 @@ int uc_via_wire(struct uc_via_file *f, unsigned command, void *record, uint32_t 
     default:
         return -EINVAL;
     }
+}
+int uc_via_wire(struct uc_via_file *f, unsigned command, void *record, uint32_t bytes, uint32_t data_address,
+                uint32_t data_bytes, const struct uc_mesa_user *user)
+{
+    if (!f) return -EINVAL;
+    struct uc_via_device *d=f->d;
+    /* A copied payload/provider may yield before it takes the hardware
+     * lock. Keep the whole entry visible to VT preparation, including PIO
+     * allocations and final copy-out, not just its individual ioctls. */
+    if (!client_enter(d)) return -EAGAIN;
+    int e=wire_entry(f,command,record,bytes,data_address,data_bytes,user);
+    client_leave(d);
+    return e;
 }

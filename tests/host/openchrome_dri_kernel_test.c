@@ -54,6 +54,42 @@ static int module_start(struct uc_engine *e,uint32_t first,uint32_t bytes)
 { (void)first;(void)bytes;return e==bound_engine && e->drm?0:-ENODEV; }
 static int module_stop(struct uc_engine *e)
 { return e==bound_engine && binding?0:-EBUSY; }
+static void retained_vt_leave(void)
+{
+    struct xddx *server=xddx_current;
+    uint8_t *sarea=uc_via_sarea(bound_engine->drm);
+    sarea[8191]=0x6a;
+    assert(!xddx_dri1_resume(server));
+    uc_replay_native_fail_allocation(1);
+    assert(xddx_leave(server)==-ENOMEM && !server->current->dri1_vt_retained);
+    struct uc_via_stats stats;uc_via_stats_get(bound_engine->drm,&stats);
+    assert(!stats.clients_paused && !stats.parked && server->state==XDDX_ACTIVE && !server->fault);
+    stale=true;assert(xddx_leave(server)==-ESTALE && !server->current->dri1_vt_retained);stale=false;
+    assert(!xddx_leave(server));
+    uc_via_stats_get(bound_engine->drm,&stats);
+    assert(server->state==XDDX_AWAY && stats.clients_paused && stats.parked && !stats.irq_installed);
+    assert(uc_via_master_ddx_retire(binding)==-EBUSY);
+    assert(xddx_close(server)==-EBUSY);
+    /* A userspace SAREA alias can still be written while its syscalls wait.
+     * The retained kernel copy, including the original DRI lock, is restored
+     * before any original EnterVT callback observes the allocation again. */
+    memset(sarea,0xa5,8192);
+    assert(bound_engine->ops.sync(bound_engine)==-EAGAIN && bound_engine->active && !bound_engine->quarantined);
+    uint64_t before=uc_replay_native_now();
+    uc_via_poll(bound_engine->drm);uc_via_irq_handler(bound_engine->drm);
+    assert(uc_replay_native_now()==before);
+}
+static void retained_vt_enter(void)
+{
+    struct xddx *server=xddx_current;
+    struct xddx_layout layout=server->current->layout;
+    struct xddx_mode mode=server->mode;
+    assert(!xddx_enter(server,&layout,&mode));
+    assert(!xddx_dri1_pause(server));
+    struct uc_via_stats stats;uc_via_stats_get(bound_engine->drm,&stats);
+    assert(!stats.clients_paused && !stats.parked && !stats.lost);
+    assert(((uint8_t *)uc_via_sarea(bound_engine->drm))[8191]==0x6a);
+}
 void uc_via_kernel_bind(struct uc_engine *e,const struct pci_func *p,volatile uint8_t *mmio,uint32_t bytes)
 {
     (void)mmio;assert(p==&functions[3] && bytes==(8u<<20) && !binding);
@@ -73,6 +109,7 @@ int uc_via_kernel_ddx_bind(struct uc_engine *e,struct xddx_services *services)
     services->drm=&checked;services->drm_ctx=binding;
     services->dri1_authorize=authorize;services->dri1_attach=uc_via_master_ddx_attach;
     services->dri1_retire=uc_via_master_ddx_retire;
+    services->dri1_vt=uc_via_master_ddx_vt;
     services->log=message;
     return 0;
 }
@@ -728,11 +765,11 @@ static void xvmc_decode(ScrnInfoPtr scrn,ClientPtr client,ClientPtr foreign,XID 
     struct chrome_xvmc_matrices retained_matrices = context_record->native_matrices;
     uint8_t before_vt[32],after_vt[32];
     assert(!viaNativeXvMCCopy(scrn,client,surface,FALSE,6080,before_vt,sizeof(before_vt),FALSE));
-    scrn->LeaveVT(scrn->scrnIndex,0);
+    retained_vt_leave();
     assert(!scrn->vtSema && !uc_via_ring_ready(bound_engine->drm) && via->driOffScreenSave);
     unsigned away_commands=decoder_commands;
     assert(viaNativeXvMCDecode(scrn,client,surface,0,0,&control,NULL,&slice,1)<0 && decoder_commands==away_commands);
-    assert(scrn->EnterVT(scrn->scrnIndex,0));scrn->vtSema=TRUE;
+    retained_vt_enter();
     assert(uc_via_ring_ready(bound_engine->drm) && !via->driOffScreenSave);
     assert(!viaNativeXvMCCopy(scrn,client,surface,FALSE,6080,after_vt,sizeof(after_vt),FALSE));
     assert(!memcmp(before_vt,after_vt,sizeof(before_vt)));
@@ -1111,9 +1148,9 @@ int main(int argc,char **argv)
             scrn->vtSema && uc_via_ring_ready(e.drm) && !xddx_current->fault);
         /* Ordinary VT transitions preserve a live Mesa client and its SAREA.
          * This is not a GPU-hang reset. */
-        scrn->LeaveVT(scrn->scrnIndex,0);
+        retained_vt_leave();
         assert(!scrn->vtSema && !uc_via_ring_ready(e.drm) && via->driOffScreenSave);
-        assert(scrn->EnterVT(scrn->scrnIndex,0));scrn->vtSema=TRUE;
+        retained_vt_enter();
         assert(uc_via_ring_ready(e.drm) && !via->driOffScreenSave);
         chrome_mesa_draw();chrome_mesa_end();
         assert(!uc_via_master_ddx_retire(binding) && !e.drm_stop(&e) && e.drm);

@@ -168,10 +168,28 @@ int main(void)
         assert(drmIoctl(fd,(query&0x3fffffffu)|0x80000000u,&ring)<0); /* absent input */
         assert(drmIoctl(fd,DRM_IO(DRM_COMMAND_BASE+0x3f),NULL)<0);
         assert(uc_via_ring_ready(device));
+        /* Native transaction grammar/rollback on the real transport. The
+         * full original VT callbacks are covered by the canonical fixture;
+         * this test deliberately has no screen and claims no VGA handback. */
+        assert(uc_via_master_ddx_vt(transport,99)==-22);
+        assert(uc_via_master_ddx_vt(transport,XDDX_DRI1_ENTER_PREPARE)==-16);
+        assert(!uc_via_master_ddx_vt(transport,XDDX_DRI1_LEAVE_PREPARE));
+        assert(uc_via_master_ddx_vt(transport,XDDX_DRI1_LEAVE_PREPARE)==-16);
+        assert(uc_via_master_ddx_vt(transport,XDDX_DRI1_LEAVE_COMMIT)==-16); /* live ring */
+        assert(!uc_via_master_ddx_vt(transport,XDDX_DRI1_LEAVE_ABORT));
+        uc_via_stats_get(device,&stats);assert(!stats.clients_paused && !stats.parked);
         ring.func=VIA_CLEANUP_DMA;
         assert(!drmCommandWrite(fd,DRM_VIA_DMA_INIT,&ring,sizeof(ring)) && !uc_via_ring_ready(device));
+        assert(!uc_via_master_ddx_vt(transport,XDDX_DRI1_LEAVE_PREPARE));
+        assert(!uc_via_master_ddx_vt(transport,XDDX_DRI1_LEAVE_COMMIT));
+        assert(uc_via_master_ddx_retire(transport)==-16);
+        sarea[4096]=0x9b;
+        assert(!uc_via_master_ddx_vt(transport,XDDX_DRI1_ENTER_PREPARE) && sarea[4096]==0x6a);
+        /* Original EnterVT is allowed to enable a ring which was absent
+         * before preparation. This must not create a false quarantine. */
         ring=(drm_via_dma_init_t){.func=VIA_INIT_DMA,.offset=30u<<20,.size=2u<<20,.reg_pause_addr=0x418};
         assert(!drmCommandWriteRead(fd,DRM_VIA_DMA_INIT,&ring,sizeof(ring)) && uc_via_ring_ready(device));
+        assert(!uc_via_master_ddx_vt(transport,XDDX_DRI1_ENTER_COMMIT));
         drmVBlank vblank={.request={.type=DRM_VBLANK_RELATIVE,.sequence=1}};
         assert(!drmWaitVBlank(fd,&vblank) && vblank.reply.sequence);
         vblank=(drmVBlank){.request={.type=DRM_VBLANK_RELATIVE,.sequence=1,.signal=1}};

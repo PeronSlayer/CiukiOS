@@ -60,6 +60,10 @@ struct uc_via_platform {
     /* Optional: true once the caller of the running request is being ended
      * (process exit); waits then end with -EINTR as under a Linux signal. */
     bool (*caller_ending)(void *);
+    /* A VT handback needs positive callback-detach evidence after free_irq.
+     * The void Linux callback alone cannot report a refused native detach.
+     * NULL is sufficient only when no physical interrupt was attached. */
+    int (*irq_detached)(void *);
 };
 
 struct uc_via_stats {
@@ -68,6 +72,7 @@ struct uc_via_stats {
     uint64_t sleeps_us, log_dropped;
     uint32_t pinned_pages, staging_buffers, open_files;
     bool lost, ring_up, irq_installed, irq_line, maps_ready;
+    bool clients_paused, parked;
 };
 struct uc_via_version {
     int major, minor, patchlevel;
@@ -145,6 +150,16 @@ void uc_via_poll(struct uc_via_device *);
  * budget, or the ring did not reach idle (device lost); nothing is held and
  * release must not be called. */
 int uc_via_engine_claim(struct uc_via_device *);
+/* Kernel master only. begin closes client admission without changing their
+ * files/BOs. park follows the original DDX ring/offscreen save and detaches
+ * hardware progress; return restores IRQ service before EnterVT. commit is
+ * permitted only after the actual DDX restoration; abort is pre-LeaveVT only.
+ * These functions never clear loss/quarantine or reset a hung device. */
+int uc_via_session_begin(struct uc_via_file *);
+int uc_via_session_park(struct uc_via_file *);
+int uc_via_session_return(struct uc_via_file *);
+int uc_via_session_commit(struct uc_via_file *);
+int uc_via_session_abort(struct uc_via_file *);
 void uc_via_engine_release(struct uc_via_device *);
 /* True while the AGP ring is initialized and the device is not lost. */
 bool uc_via_ring_ready(const struct uc_via_device *);

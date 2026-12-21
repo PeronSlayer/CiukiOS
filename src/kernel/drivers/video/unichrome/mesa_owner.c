@@ -24,10 +24,24 @@ struct uc_client {
 };
 extern int uc3d_media_enter(uint32_t) __attribute__((weak));
 extern void uc3d_media_leave(void) __attribute__((weak));
+static bool session_paused(struct uc3d_device *d)
+{
+    if (!d || !d->engine || !d->engine->drm) return false;
+    struct uc_via_stats stats;uc_via_stats_get(d->engine->drm,&stats);
+    return stats.clients_paused;
+}
 static int media_enter(struct uc_client *m)
 {
-    if(uc3d_media_enter && uc3d_media_leave)return uc3d_media_enter(m->device->generation);
-    return m->device->memory.enter(m->device->memory.ctx,m->device->generation);
+    if(session_paused(m->device))return -EAGAIN;
+    bool native=uc3d_media_enter && uc3d_media_leave;
+    int e=native ? uc3d_media_enter(m->device->generation) :
+        m->device->memory.enter(m->device->memory.ctx,m->device->generation);
+    /* The presenter acquisition may have slept behind the VT transition. */
+    if(!e && session_paused(m->device)) {
+        if(native)uc3d_media_leave();else m->device->memory.leave(m->device->memory.ctx);
+        return -EAGAIN;
+    }
+    return e;
 }
 static void media_leave(struct uc_client *m)
 {
@@ -45,6 +59,7 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
        !uc3d_chip_class(0x1106,d->mesa_chipset) || !a->width || !a->height ||
        a->width>d->mode_width || a->height>d->mode_height || !d->engine || !d->engine->fb || a->format!=d->engine->fb->bpp ||
        (!media && a->levels!=16 && a->levels!=24)) return -EOPNOTSUPP;
+    if(session_paused(d))return -EAGAIN;
     struct uc_client *m=s->host.alloc(s->host.ctx,sizeof(*m));if(!m) return -ENOMEM;
     memset(m,0,sizeof(*m));m->service=s;m->device=d;struct uc_mesa_config *c=&m->config;
     m->media=media;m->present_lease=s->screen_lease;
@@ -104,6 +119,7 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
 static int close_device(void *ctx) {
     if(!ctx) return 0;
     struct uc_client *m=ctx;if(m->service->busy || m->service->queued) return -EBUSY;
+    if(session_paused(m->device))return -EBUSY;
     struct uc_engine *engine=m->device->engine;
     int e=0;
     if(m->application) {
@@ -164,6 +180,7 @@ static int inline_read(void *ctx,void *out,uint32_t address,uint32_t bytes)
 static int control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,uint32_t n)
 {
     struct uc_client *m=ctx;if(a->format) return -EINVAL;
+    if(session_paused(m->device))return -EAGAIN;
     if(m->media)return -EOPNOTSUPP;
     if(!m->file) return uc_mesa_wire(m->drm,a->resource,data,n);
     if(a->resource==8 || a->resource==10) {
@@ -175,6 +192,7 @@ static int control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,uint32
 static int control_ref(void *ctx,struct ciuki_w32_render3d_args *a,const struct drm_control_ref *r)
 {
     struct uc_client *m=ctx;
+    if(session_paused(m->device))return -EAGAIN;
     if(a->format || (a->bytes && a->bytes!=sizeof(r->ioctl))) return -EINVAL;
     if(a->resource==CIUKI_DRM_IOCTL_XVMC) {
         if(!uc_ddx_xvmc)return -EOPNOTSUPP;
@@ -235,6 +253,7 @@ static uint32_t control_out(uint32_t command,const void *record,uint32_t bytes)
 static int wait_vblank(void *ctx,struct ciuki_drm_wait_vblank *w)
 {
     struct uc_client *m=ctx;if(!m->file) return -EOPNOTSUPP;
+    if(session_paused(m->device))return -EAGAIN;
     uint32_t wire[4]={w->type,w->sequence,0,0};
     int e=uc_via_wait_vblank(m->file,wire);
     w->type=wire[0];w->sequence=wire[1];w->tval_sec=wire[2];w->tval_usec=wire[3];return e;
@@ -242,11 +261,16 @@ static int wait_vblank(void *ctx,struct ciuki_drm_wait_vblank *w)
 static int poll(void *ctx)
 { struct uc_client *m=ctx;if(m->file) uc_via_poll(m->device->engine->drm);return 0; }
 static int transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_t n,bool write) {
-    struct uc_client *m=ctx;return m->media?-EOPNOTSUPP:uc3d_mesa_transfer(m->device,&m->config,plane,at,data,n,write);
+    struct uc_client *m=ctx;if(session_paused(m->device))return -EAGAIN;
+    return m->media?-EOPNOTSUPP:uc3d_mesa_transfer(m->device,&m->config,plane,at,data,n,write);
 }
-static int present(void *ctx,const struct fb_device *fb) { struct uc_client *m=ctx;return m->media?-EOPNOTSUPP:uc3d_mesa_present(m->device,&m->config,fb); }
+static int present(void *ctx,const struct fb_device *fb) {
+    struct uc_client *m=ctx;if(session_paused(m->device))return -EAGAIN;
+    return m->media?-EOPNOTSUPP:uc3d_mesa_present(m->device,&m->config,fb);
+}
 static int present_plane(void *ctx,const struct fb_device *fb,uint32_t plane) {
-    struct uc_client *m=ctx;return m->media?-EOPNOTSUPP:uc3d_mesa_present_plane(m->device,&m->config,fb,plane);
+    struct uc_client *m=ctx;if(session_paused(m->device))return -EAGAIN;
+    return m->media?-EOPNOTSUPP:uc3d_mesa_present_plane(m->device,&m->config,fb,plane);
 }
 /* fx-gpuhist round 24 (lead decision 4): PRESENT_WINDOW of a window
  * drawable's client (drm.c drm_present_window, boxes placed and clipped by
@@ -259,6 +283,7 @@ static int present_plane(void *ctx,const struct fb_device *fb,uint32_t plane) {
  * nothing; engine faults are the owner's (unichrome3d_backend.c quarantine). */
 static int present_window(void *ctx,const struct fb_device *fb,uint32_t plane,const struct render3d_window *w) {
     struct uc_client *m=ctx;
+    if(session_paused(m->device))return -EAGAIN;
     if(m->media)return -EOPNOTSUPP;
     if(plane!=CIUKI_DRM_FRONT && plane!=CIUKI_DRM_BACK) return -EINVAL;
     if(!fb || drm_window_boxes_check(w,fb,m->config.width,m->config.height)) return -EINVAL;

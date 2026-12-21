@@ -15,7 +15,9 @@ int chrome_wgl_baseline(struct uc3d_device *);
 static struct render3d_service *wgl_service;
 static const struct fb_device *wgl_frame;
 static struct ciuki_drm_info wgl_layout;
+static struct ciuki_w32_render3d_args wgl_active_file;
 static bool wgl_entered,wgl_mapped;
+static bool park_on_enter;
 static unsigned full_presents,window_presents,wgl_commands;
 static bool retired_idle(int h,gen_t generation)
 { (void)h;(void)generation;return !wgl_service && !wgl_entered && !wgl_mapped; }
@@ -25,7 +27,12 @@ static void mem_write(void *ctx,uint32_t at,uint32_t value,unsigned bytes)
 { (void)ctx;assert(bytes<=4 && at+bytes<=8u<<20);memcpy(pixels+at,&value,bytes); }
 static bool mem_valid(void *ctx) { return generation_valid(ctx,((struct uc_engine *)ctx)->generation); }
 static int mem_enter(void *ctx,uint32_t generation)
-{ if(!generation_valid(ctx,generation))return -ESTALE;assert(!wgl_entered);wgl_entered=true;return 0; }
+{
+    if(!generation_valid(ctx,generation))return -ESTALE;
+    assert(!wgl_entered);
+    if(park_on_enter) { park_on_enter=false;retained_vt_leave(); }
+    wgl_entered=true;return 0;
+}
 static void mem_leave(void *ctx) { assert(ctx==bound_engine && wgl_entered);wgl_entered=false; }
 static void engine_write(void *ctx,unsigned reg,uint32_t value)
 {
@@ -116,6 +123,14 @@ static void media_file(bool window)
     assert(active_claims()>=claims_before && m.reads && m.writes);
     VIAPtr via=VIAPTR(xddx_current->current->scrn);
     assert(!via->xvmc.nContexts && !via->xvmc.nSurfaces);
+    retained_vt_leave();
+    uint8_t version_reply[32];memset(version_reply,0xa5,sizeof(version_reply));
+    struct ciuki_drm_xvmc query={.version=1,.operation=CIUKI_XVMC_QUERY_VERSION,.bytes=sizeof(version_reply)};
+    assert(media_call(&m,&query,version_reply,sizeof(version_reply))==-EAGAIN &&
+        !wgl_service->quarantined && !xddx_current->fault);
+    for(unsigned i=0;i<sizeof(version_reply);i++)assert(version_reply[i]==0xa5);
+    retained_vt_enter();
+    assert(!media_call(&m,&query,version_reply,sizeof(version_reply)) && version_reply[0]==1);
     claims_before=active_claims();
     struct ciuki_drm_xvmc r={.version=1,.operation=CIUKI_XVMC_MATRIX,.bytes=sizeof(struct ciuki_xvmc_matrix)};
     struct ciuki_xvmc_matrix matrix={0};m.read_fault=true;
@@ -179,10 +194,32 @@ int chrome_wgl_exchange(struct ciuki_w32_render3d_args *a,void *data)
     bool presenting=a->kind==CIUKI_DRM_PRESENT || a->kind==CIUKI_DRM_PRESENT_PLANE;
     if(presenting)present_pixels(a->kind==CIUKI_DRM_PRESENT?CIUKI_DRM_FRONT:a->resource);
     int e=drm_model_dispatch(wgl_service,10,a,data,wgl_frame,lease);
-    if(!e && a->kind==CIUKI_DRM_OPEN)memcpy(&wgl_layout,data,sizeof(wgl_layout));
+    if(!e && a->kind==CIUKI_DRM_OPEN) {
+        memcpy(&wgl_layout,data,sizeof(wgl_layout));wgl_active_file=*a;
+    }
     if(!e && (a->kind==CIUKI_DRM_CONTROL || a->kind==CIUKI_DRM_CONTROL_REF))wgl_commands++;
     if(!e && presenting){check_pixels(false);full_presents++;}
     return e;
+}
+static void paused_client_checks(bool window)
+{
+#ifdef CHROME_DOS_BROKER
+    assert(chrome_display_try_render()==-EAGAIN);
+#endif
+    struct ciuki_w32_render3d_args a=wgl_active_file;
+    a.kind=CIUKI_DRM_CONTROL;a.resource=DRM_VIA_FLUSH;a.bytes=0;a.format=0;
+    assert(drm_dispatch_lease(wgl_service,10,&a,NULL,0,wgl_frame)==-EAGAIN);
+    if(window) {
+        struct render3d_window w={.count=1,.box={{0,0,320,240}}};
+        a.resource=CIUKI_DRM_FRONT;
+        assert(drm_present_window(wgl_service,10,&a,wgl_frame,&w)==-EAGAIN);
+    } else {
+        a.kind=CIUKI_DRM_PRESENT_PLANE;a.resource=CIUKI_DRM_FRONT;
+        assert(drm_dispatch_lease(wgl_service,10,&a,NULL,0,wgl_frame)==-EAGAIN);
+    }
+    a.kind=CIUKI_DRM_CLOSE;a.resource=0;
+    assert(drm_dispatch_lease(wgl_service,10,&a,NULL,0,wgl_frame)==-EBUSY);
+    assert(wgl_service->drm && !wgl_service->quarantined && !xddx_current->fault);
 }
 int main(int argc,char **argv)
 {
@@ -235,12 +272,22 @@ int main(int argc,char **argv)
             assert(chrome_display_begin()==-EBUSY && chrome_bios_calls()==calls && !chrome_bios_leases());
             assert(active_claims()==held && live_aliases==aliases && !e.quarantined);
 #endif
+            /* The request passed its first admission check, then its owner
+             * acquisition waited behind a complete VT suspension. It must
+             * return EAGAIN before saving or writing device state. */
+            struct ciuki_w32_render3d_args raced=wgl_active_file;
+            raced.kind=CIUKI_DRM_CONTROL;raced.resource=DRM_VIA_FLUSH;raced.bytes=0;raced.format=0;
+            park_on_enter=true;
+            assert(drm_dispatch_lease(wgl_service,10,&raced,NULL,0,wgl_frame)==-EAGAIN);
+            assert(!park_on_enter && !wgl_entered && !d.lost && !e.quarantined && !wgl_service->quarantined);
+            retained_vt_enter();
             struct fb_rect rect={0,0,8,8};assert(!e.ops.copy_rect(&e,&rect,16,16));
             for(unsigned y=0;y<8;y++)for(unsigned x=0;x<8;x++)
                 assert(mem_read(NULL,(y+16)*fb.pitch+(x+16)*cpp,cpp)==pattern(x,y));
             ScrnInfoPtr s=xddx_current->current->scrn;
-            s->LeaveVT(s->scrnIndex,0);assert(!s->vtSema && !uc_via_ring_ready(e.drm));
-            assert(s->EnterVT(s->scrnIndex,0));s->vtSema=TRUE;
+            retained_vt_leave();assert(!s->vtSema && !uc_via_ring_ready(e.drm));
+            paused_client_checks(window!=0);
+            retained_vt_enter();
             chrome_wgl_draw();chrome_wgl_end();
             assert(!wgl_service->drm && !wgl_mapped && !wgl_entered && !d.lost && !e.quarantined);
         }

@@ -11,6 +11,7 @@
 #include "dri2.h"
 #include "xddx_xvmc.h"
 extern bool xddx_xvmc_busy(ScreenPtr) __attribute__((weak));
+extern bool xddx_xvmc_transition_busy(ScreenPtr) __attribute__((weak));
 extern int xddx_xvmc_unbind(ScreenPtr) __attribute__((weak));
 #include "xddx_events.h"
 #include "xf86Crtc.h"
@@ -292,6 +293,7 @@ static void generation_end(struct xddx *p, struct xddx_screen *s, bool failed_st
 static int close_screen(struct xddx *p, struct xddx_screen *s)
 {
     if (p->event_dispatch) return -EBUSY_;
+    if (s->dri1_vt_retained) return -EBUSY_;
     if (xddx_exa_access_active(&s->screen)) return -EBUSY_;
     if (xddx_xvmc_busy && xddx_xvmc_busy(&s->screen)) return -EBUSY_;
     if (!s->open && !s->failed_start) return 0;
@@ -447,11 +449,29 @@ int xddx_close(struct xddx *p)
     return result(p);
 }
 
+/* This is the common native DRI1 lifetime boundary, not a chip-specific
+ * replacement for EnterVT/LeaveVT. Providers must retain all client state
+ * on failure and issue no new hardware authority. */
+static int dri1_vt(struct xddx *p, unsigned event)
+{
+    if (!p->current || !p->current->dri1_live || !p->sv->dri1_vt) return 0;
+    int e=p->sv->dri1_vt(p->sv->drm_ctx,event);
+    if (!e && event==XDDX_DRI1_LEAVE_PREPARE) p->current->dri1_vt_retained=true;
+    if (!e && (event==XDDX_DRI1_LEAVE_ABORT || event==XDDX_DRI1_ENTER_COMMIT))
+        p->current->dri1_vt_retained=false;
+    return e;
+}
 int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mode *want)
 {
     if (!p || p != xddx_current || !l || !want) return -EINVAL_;
     if (p->event_dispatch || p->framebuffer_owner || p->mapping_callbacks || p->vt_switch_disabled) return -EBUSY_;
+    if (p->current && xddx_xvmc_transition_busy &&
+        xddx_xvmc_transition_busy(&p->current->screen)) return -EBUSY_;
     if (p->state == XDDX_BORROWED_3D) return -EBUSY_;
+    if (p->current && p->current->dri1_vt_retained) {
+        if (p->fault) return result(p);
+        if (p->state!=XDDX_AWAY) return -EBUSY_;
+    }
     if (p->driver->mode_valid(p->pci.device, l, want, 0)) return -EINVAL_;
     xddx_wait_begin();
     if (!p->sv->drm) p->fault = NULL;
@@ -565,15 +585,27 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
         }
     } else if (p->state == XDDX_AWAY) {
         /* xf86VTSwitch, entering. */
+        int prepared=dri1_vt(p,XDDX_DRI1_ENTER_PREPARE);
+        if (prepared) return prepared;
         scrn->currentMode = m;
         scrn->frameX0 = scrn->frameY0 = 0;
         scrn->frameX1 = m->HDisplay - 1; scrn->frameY1 = m->VDisplay - 1;
-        if (!scrn->EnterVT(index, 0)) return p->fault ? result(p) : -EIO_;
+        if (!scrn->EnterVT(index, 0)) {
+            (void)dri1_vt(p,XDDX_DRI1_ENTER_ABORT);
+            if (s->dri1_vt_retained && !p->fault) p->fault="dri1_vt_restore_failed";
+            return p->fault ? result(p) : -EIO_;
+        }
         scrn->vtSema = TRUE;
         p->state = XDDX_ACTIVE;
         if (!kept(p)) {
             load_palette(p, s); /* CMapEnterVT */
             s->screen.SaveScreen(&s->screen, SCREEN_SAVER_FORCER); /* xf86VTSwitch */
+        }
+        int restored=p->fault ? result(p) : dri1_vt(p,XDDX_DRI1_ENTER_COMMIT);
+        if (restored) {
+            (void)dri1_vt(p,XDDX_DRI1_ENTER_ABORT);
+            if (s->dri1_vt_retained && !p->fault) p->fault="dri1_vt_commit_failed";
+            return restored;
         }
     } else if (m != scrn->currentMode) {
         /* xf86SwitchMode. */
@@ -597,14 +629,31 @@ int xddx_leave(struct xddx *p)
     if (!p || p != xddx_current) return -EINVAL_;
     if (p->event_dispatch) return -EBUSY_;
     if (p->vt_switch_disabled) return -EBUSY_;
+    if (p->current && xddx_xvmc_transition_busy &&
+        xddx_xvmc_transition_busy(&p->current->screen)) return -EBUSY_;
     xddx_wait_begin();
-    if (p->state != XDDX_ACTIVE || !p->current) return p->state == XDDX_AWAY ? 0 : -EINVAL_;
+    if (p->state != XDDX_ACTIVE || !p->current)
+        return p->state == XDDX_AWAY ? dri1_vt(p,XDDX_DRI1_LEAVE_COMMIT) : -EINVAL_;
     struct xddx_screen *s = p->current;
     if (xddx_exa_access_active(&s->screen)) return -EBUSY_;
+    if ((p->sv->physical_read || p->sv->drm) && p->fault) return result(p);
+    int prepared=dri1_vt(p,XDDX_DRI1_LEAVE_PREPARE);
+    if (prepared) return prepared;
     if (!p->sv->drm) p->fault = NULL;
     if (!engine_lost(p)) quiesce(p, s);
-    if ((p->sv->physical_read || p->sv->drm) && p->fault) return result(p);
-    if (!xddx_release_ready(s->scrn)) return -EBUSY_;
+    if ((p->sv->physical_read || p->sv->drm) && p->fault) {
+        /* Quiesce itself failed after admission closed. Keep every client
+         * excluded; clearing the generic fault is not a stop certificate. */
+        return result(p);
+    }
+    if (!xddx_release_ready(s->scrn)) {
+        if (!p->fault) (void)dri1_vt(p,XDDX_DRI1_LEAVE_ABORT);
+        return -EBUSY_;
+    }
+    if (XDDX_HOOK(vt_ready) && !XDDX_HOOK(vt_ready)(s->scrn)) {
+        if (!p->fault) (void)dri1_vt(p,XDDX_DRI1_LEAVE_ABORT);
+        return -EBUSY_;
+    }
     /* xf86VTSwitch, leaving. As in the X server the mappings stay: the driver
      * touches none of them until the next EnterVT. fx-r300 c22 (design
      * f7-family-radeon-r300.md 21.35): so do the DRI2 drawables and their
@@ -631,11 +680,18 @@ int xddx_leave(struct xddx *p)
     s->scrn->vtSema = FALSE;
     s->resident_rows = 0;
     p->state = XDDX_AWAY;
-    return result(p);
+    int parked=dri1_vt(p,XDDX_DRI1_LEAVE_COMMIT);
+    return parked ? parked : result(p);
 }
 
 const char *xddx_fault(const struct xddx *p) { return p ? p->fault : "closed"; }
-void xddx_fault_clear(struct xddx *p) { if (p) p->fault = NULL; }
+void xddx_fault_clear(struct xddx *p)
+{
+    /* A failed retained-client transition owns more than a generic access
+     * fault: its original device callbacks/snapshots must be restored by a
+     * qualified owner. Keep its failure across ordinary fault clearing. */
+    if (p && (!p->current || !p->current->dri1_vt_retained)) p->fault = NULL;
+}
 
 /* ---- 2D ---- */
 static struct xddx_screen *engine(struct xddx *p, int x, int y, int w, int h, int *error)

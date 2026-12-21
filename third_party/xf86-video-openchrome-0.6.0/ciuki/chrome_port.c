@@ -88,6 +88,9 @@ static bool release_ready(ScrnInfoPtr scrn)
     return xddx_current->sv->gpu_quiesce &&
         !xddx_current->sv->gpu_quiesce(xddx_current->sv->ctx);
 }
+#ifdef HAVE_DRI
+static bool vt_ready(ScrnInfoPtr scrn) { return viaNativeXvMCQuiesce(scrn)!=FALSE; }
+#endif
 static void dispose(ScrnInfoPtr scrn)
 {
     if (!scrn) return;
@@ -123,6 +126,9 @@ static const struct xddx_hooks hooks = {
     .driver_i2c=yes, .driver_ddc=yes, .driver_halt_on_fault=yes,
     .driver_timeout_proof=yes, .mapping_kind=mapping_kind,
     .physical_wait=physical_wait, .release_ready=release_ready,
+#ifdef HAVE_DRI
+    .vt_ready=vt_ready,
+#endif
     .driver_probe_modes=yes,
     .driver_abort_start=viaNativeAbortStart,
     .screen_dispose=dispose
@@ -163,7 +169,13 @@ int chrome_port_enter(struct chrome_port *p, const struct xddx_layout *l, const 
     return e?e:work_end(p,0);
 }
 int chrome_port_leave(struct chrome_port *p)
-{ int e=work_begin(p);return e?e:work_end(p,xddx_leave(p->server)); }
+{
+    int e=live(p);if(e)return e;
+    /* An interrupted final detach retries its commit without reacquiring a
+     * client hardware lock on a device whose original LeaveVT completed. */
+    if (p->server->state==XDDX_AWAY) return xddx_leave(p->server);
+    e=work_begin(p);return e?e:work_end(p,xddx_leave(p->server));
+}
 int chrome_port_close(struct chrome_port *p)
 {
     int e=live(p);

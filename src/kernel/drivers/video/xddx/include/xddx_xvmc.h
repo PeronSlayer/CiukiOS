@@ -14,6 +14,9 @@ int xddx_xvmc_bind(ScreenPtr, uint64_t generation, xddx_xvmc_authorize, void *ct
 int xddx_xvmc_unbind(ScreenPtr);
 XID xddx_xvmc_port(ScreenPtr, unsigned adaptor, unsigned port);
 bool xddx_xvmc_busy(ScreenPtr);
+/* A native visit/commit/retirement callback is in flight. Unlike busy(),
+ * idle live contexts/children do not themselves refuse a retained VT. */
+bool xddx_xvmc_transition_busy(ScreenPtr);
 /* Kernel-only copied-storage boundary. The caller holds presenter exclusion;
  * visit is trusted server code, never a client-supplied function. Resolve the
  * actual typed, owned child and prove owner idle before invoking it. Same-screen

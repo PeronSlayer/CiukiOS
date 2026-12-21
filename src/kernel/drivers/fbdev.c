@@ -3867,9 +3867,10 @@ int fbdev_render3d_enter(uint32_t generation)
     accel_inflight=true; inflight_owner=g_current;
     /* This unsliced transition retains presenter until both engines drain. */
     if (acceleration->set_pause) acceleration->set_pause(acceleration->ctx,0,0);
-    if (acceleration->sync(acceleration->ctx)) {
+    int sync_error=acceleration->sync(acceleration->ctx);
+    if (sync_error) {
         accel_inflight=false; inflight_owner=0; __atomic_store_n(&drawing,0,__ATOMIC_RELEASE);
-        presenter_unlock(); return -EIO;
+        presenter_unlock(); return sync_error==-EAGAIN ? -EAGAIN : -EIO;
     }
     scanout_home_locked();   /* fx-deskaccel round 3: 3D draws and presents row 0 */
     render3d_pin_generation=generation;

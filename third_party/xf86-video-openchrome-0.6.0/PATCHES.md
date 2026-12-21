@@ -1083,3 +1083,30 @@ still-missing whole original Xlib/DRI libchromeXvMC/libchromeXvMCPro lifecycle
 and remaining low-level services. MPEG pixels, rotation, whole hang recovery,
 actual-ID H6 and live-context DOS remain required. No full-lane completion
 or hardware admission is asserted by this platform work.
+
+## 2026-12-21 — fx-chromerec retained-client VT transaction
+
+The immutable 0.6.0 sources and all whole generated VT/offscreen callbacks
+remain unchanged. The native chrome_port VT-ready hook additionally
+calls viaNativeXvMCQuiesce for live decoder contexts. That exported native
+adapter reuses the already ported complete normal/Pro MPEG and HQV wait
+functions from viaLowLevel.c/viaLowLevelPro.c; it adds no device algorithm
+or register sequence. Its generator and generated header change together.
+
+The shared native DRI1 server surrounds the original callbacks with a
+retained-client transaction on the existing VIA master. Reserve private
+SAREA storage before changing admission; reject active client calls and
+waiters; keep files, names, contexts and BOs. After the whole original
+LeaveVT stops the ring and saves offscreen/video, require completed DMA
+cleanup and positive IRQ detach evidence. Parked IRQ/poll/deferred entries
+touch no hardware. Restore the private SAREA copy and original IRQ service
+before original EnterVT; verify original ring restoration and completed
+DMA cleanup before reopening clients. The master's new entry is an explicit
+root in its relocatable build. Failed hardware transitions retain snapshots,
+closed admission and the screen across generic fault clearing/close.
+
+This is native lifetime glue, not a local hang-reset sequence or completed
+firmware-exclusive live-context DOS/generation transaction. Full recovery
+and safe quarantine release remain mandatory. UPSTREAM's dated section
+records exact versions, source hashes and URLs. Host evidence belongs in
+docs/validation/fx-chromerec.md and build/codex/chromerec-report.md.

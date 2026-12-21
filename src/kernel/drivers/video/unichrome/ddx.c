@@ -275,6 +275,12 @@ static int result(struct uc_engine *s,int error)
 static int sync(void *ctx)
 {
     struct uc_engine *s=ctx;
+    /* Checked again inside fbdev's presenter, after any wait to acquire it.
+     * A parked VT is retryable; it is not a failed GPU idle observation. */
+    if(port && s->active && !s->quarantined && !chrome_port_fault(port)) {
+        struct chrome_info info;
+        if(!chrome_port_info(port,&info) && info.state==XDDX_AWAY)return -EAGAIN;
+    }
     int e=s->drm_quiesce?s->drm_quiesce(s):0;
     if(!e)e=chrome_port_sync(port);
     return result(s,e);

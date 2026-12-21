@@ -31,6 +31,8 @@ int uc_via_wire(struct uc_via_file *f, unsigned command, void *record, uint32_t 
 { (void)f; (void)command; (void)record; (void)bytes; (void)data_address; (void)data_bytes; (void)user; abort(); }
 uint32_t uc_via_reply_bytes(unsigned command, uint32_t bytes) { return uc_mesa_reply_bytes(command, NULL, bytes); }
 void uc_via_poll(struct uc_via_device *d) { (void)d; abort(); }
+void uc_via_stats_get(const struct uc_via_device *d, struct uc_via_stats *s)
+{ (void)d; (void)s; abort(); } /* No complete-module device exists in this PIO fixture. */
 
 #define SCREEN_W 256u
 #define SCREEN_H 192u

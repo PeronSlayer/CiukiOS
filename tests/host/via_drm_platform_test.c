@@ -50,6 +50,7 @@ int uc_via_master_transport_unbind(struct uc_via_master_transport *t)
 { assert(t==(void *)4 && borrowed);if(!borrow_valid(borrow_ctx,42))return -ESTALE;borrowed=0;return 0; }
 int uc_via_master_ddx_attach(void *t,void *r,size_t n) { (void)t;(void)r;(void)n;return -ENODEV; }
 int uc_via_master_ddx_retire(void *t) { assert(t==(void *)4);return device_stats.open_files>1?-EBUSY:0; }
+int uc_via_master_ddx_vt(void *t,unsigned event) { assert(t==(void *)4);(void)event;return -ENODEV; }
 void task_sleep_ms(uint32_t ms) { assert(ms); }
 void *vmm_reserve_mmio(uint32_t bytes) { windows++;return bytes==2u<<20 ? (void *)0xa0000000 : (void *)0xa1000000; }
 void *vmm_replace_mmio(void *window,uint32_t capacity,uint32_t physical,uint32_t bytes)
@@ -149,17 +150,28 @@ int main(void)
     assert(!p->request_irq(NULL,engine.drm,11) && irq_claimed==1 && attached==1);
     assert(dri1_irq_dispatch(bound) && handler_calls==1);
     detach_error=-EBUSY;p->free_irq(NULL,11);assert(attached && !dri1_irq_dispatch(bound) && handler_calls==1);
+    assert(p->irq_detached(NULL)==-EBUSY && attached);
     assert(engine.drm_stop(&engine)==-EBUSY && attached);detach_error=0;
     assert(!engine.drm_stop(&engine) && !irq_claimed && !attached && released==1 && !engine.drm);
     assert(!engine.drm_start(&engine,0x100000,0xf00000));
+    for (unsigned cycle=0;cycle<3;cycle++) {
+        assert(!p->request_irq(NULL,engine.drm,11) && irq_claimed==1 && attached==1);
+        assert(p->irq_detached(NULL)==-EBUSY);
+        p->free_irq(NULL,11);
+        assert(!p->irq_detached(NULL) && !irq_claimed && !attached);
+    }
     stop_error=-EBUSY;assert(engine.drm_stop(&engine)==-EBUSY && engine.drm);stop_error=0;
+    device_stats.parked=true;engine.quarantined=false;engine.cpu_safe=true;
+    assert(engine.drm_quiesce(&engine)==-EAGAIN && !engine.quarantined && engine.cpu_safe);
+    device_stats.parked=false;
     quiesce_error=-EBUSY;assert(engine.drm_quiesce(&engine)==-EBUSY);quiesce_error=0;assert(!engine.drm_quiesce(&engine));
     assert(!engine.drm_stop(&engine));
     engine.quarantined=false;fb.size=640*480*4;
     struct xddx_services services={0};
     assert(!uc_via_kernel_ddx_bind(&engine,&services));
     assert(borrowed && services.drm==&uc_via_master_drm_ops &&
-        services.dri1_attach && services.dri1_retire && !services.dri1_authorize(&engine));
+        services.dri1_attach && services.dri1_retire && services.dri1_vt==uc_via_master_ddx_vt &&
+        !services.dri1_authorize(&engine));
     assert(config.heap_first==fb.size && config.heap_bytes==(16u<<20)-fb.size);
     stops=master_stops;
     assert(!engine.drm_stop(&engine) && engine.drm && master_stops==stops);

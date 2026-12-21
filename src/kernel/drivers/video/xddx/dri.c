@@ -60,6 +60,10 @@ int xddx_dri1_resume(struct xddx *server)
 {
     if (!server || server!=xddx_current) return -22;
     if (!server->current) return 0;
+    /* A client request must wait before attempting the server lock. Retrying
+     * that lock against a parked device would turn suspension into a timeout
+     * and poison the retained screen. The owner returns through xddx_enter. */
+    if (server->current->dri1_vt_retained) return -11;
     ScreenPtr screen=&server->current->screen;
     DRIScreenPrivPtr dri=DRI_SCREEN_PRIV(screen);
     if (!dri) return 0;

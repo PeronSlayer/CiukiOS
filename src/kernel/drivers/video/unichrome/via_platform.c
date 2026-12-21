@@ -224,6 +224,22 @@ static void free_irq(void *ctx, int irq)
      * platform object stays alive until release below succeeds. */
     (void)dri1_irq_uninstall(&kp.irq);
 }
+static int irq_detached(void *ctx)
+{
+    (void)ctx;
+    /* A refused chain removal stays masked and retained. Retry only its
+     * existing detach transaction, before lending the device to firmware. */
+    if (kp.irq.irq_enabled) return -EBUSY;
+    int e=kp.irq.irq ? dri1_irq_detach(&kp.irq) : 0;
+    if (!e && kp.irq_claimed) {
+        e=dri1_kernel_release(DRI1_DISPLAY_SLOT);
+        if (!e) {
+            (void)dri1_kernel_bind(DRI1_DISPLAY_SLOT,NULL);
+            kp.irq_claimed=false;
+        }
+    }
+    return e;
+}
 static struct ciuki_agp_pci pci_requester(void)
 {
     const struct pci_func *p = kp.pci;
@@ -274,6 +290,8 @@ static int quiesce(struct uc_engine *e)
 {
     if (e != kp.engine || !valid()) return -ESTALE;
     if (!e->drm) return 0;
+    struct uc_via_stats stats;uc_via_stats_get(e->drm,&stats);
+    if (stats.parked) return -EAGAIN;
     int err = uc_via_engine_claim(e->drm);
     if (!err) uc_via_engine_release(e->drm);
     else { e->cpu_safe=false;uc_engine_quarantine(e,"via_drm_quiesce_failed"); }
@@ -293,7 +311,8 @@ static int start_mode(struct uc_engine *e, uint32_t first, uint32_t bytes, bool 
             .fb_bus = e->fb->phys, .fb_bytes = kp.vram_bytes, .alloc = allocate, .free = deallocate,
             .page_alloc = page_alloc, .page_free = deallocate, .virt_to_bus = bus, .pin = pin, .unpin = unpin,
             .ioremap = map_ring, .iounmap = unmap_ring, .now_us = now, .sleep_us = sleep_us,
-            .request_irq = request_irq, .free_irq = free_irq, .irq_save = save_irq, .irq_restore = restore_irq,
+            .request_irq = request_irq, .free_irq = free_irq, .irq_detached = irq_detached,
+            .irq_save = save_irq, .irq_restore = restore_irq,
             .set_master = set_master, .vformat = kvsnprintf, .log = log_line },
         .agp = { .acquire = agp_acquire, .release = agp_release, .info = agp_info, .enable = agp_enable,
             .alloc = agp_alloc, .bind = agp_bind, .unbind = agp_unbind, .free = agp_free } };
@@ -361,6 +380,7 @@ int uc_via_kernel_ddx_bind(struct uc_engine *e,struct xddx_services *services)
     services->dri1_authorize=ddx_authorize;
     services->dri1_attach=uc_via_master_ddx_attach;
     services->dri1_retire=uc_via_master_ddx_retire;
+    services->dri1_vt=uc_via_master_ddx_vt;
     return 0;
 }
 int uc_via_kernel_ddx_unbind(struct uc_engine *e)

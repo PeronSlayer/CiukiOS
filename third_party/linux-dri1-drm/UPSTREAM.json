@@ -50,5 +50,18 @@
       "tests/host/openchrome_dri_kernel_test.c"
     ],
     "source_changes": "No new hunk to via_dri1.c or PCI tables; no new source runtime pin. See via/PATCHES.md."
+  },
+  "fx_chromerec_2026_12_21": {
+    "sources": [
+      {
+        "version": "v6.1.100",
+        "path": "via/via_dri1.c",
+        "url": "https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/via/via_dri1.c",
+        "sha256_ported": "5f56fd2965943cd05d07dfe6b294a4099e18ab7ca32a5f8ee6736a8e5fb5fefa",
+        "sha256_original": "a771a2993492494c09bf611a286711efd4df5111d9b1d1096202f4f7f78271c1"
+      }
+    ],
+    "adaptations": "via/PATCHES 2026-12-21 fx-chromerec: no additional upstream hunk. Native module/master glue adds live-client admission, whole-entry/waiter exclusion, SAREA snapshot, original ring-stop prerequisite, IRQ detach proof/retention, no away IRQ/poll/deferred work and guarded return. Never clears lost or supplies a hung-device reset.",
+    "evidence": "docs/validation/fx-chromerec.md"
   }
 }

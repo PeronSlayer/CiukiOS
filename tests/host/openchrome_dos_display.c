@@ -36,6 +36,13 @@ int chrome_display_begin(void)
     else assert(!changing);
     return error;
 }
+int chrome_display_try_render(void)
+{
+    int e=fbdev_render3d_enter(device.generation);
+    if(!e)fbdev_render3d_leave();
+    assert(!accel_inflight && !drawing);
+    return e;
+}
 int chrome_display_end(struct fb_device *fb)
 {
     gen_t old=fb->generation;

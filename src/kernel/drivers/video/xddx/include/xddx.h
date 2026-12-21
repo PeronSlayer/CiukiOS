@@ -64,6 +64,7 @@ struct xddx_screen {
     struct xddx_dri2 *dri2;
     bool dri1_quarantined; /* partial failed close; generic fault clear is insufficient */
     bool dri1_live; /* permits cleanup checks without following arena DIX pointers */
+    bool dri1_vt_retained; /* native client suspension must return before close/layout replacement */
     struct xddx_xvmc_screen *xvmc;
     struct _PictureScreen *picture; /* render.c: the Render private (picturestr.h SetPictureScreen) */
     xf86CursorInfoPtr cursor;
@@ -191,6 +192,9 @@ struct xddx_hooks {
     bool (*writes_allowed)(void);
     int (*driver_abort_start)(ScrnInfoPtr);
     bool (*release_ready)(ScrnInfoPtr);
+    /* Optional additional complete engine waits for a VT transfer. Kept
+     * separate from resource retirement, which may precede bounds checks. */
+    bool (*vt_ready)(ScrnInfoPtr);
     bool (*supported_3d)(void);
     int (*resume_2d)(ScrnInfoPtr);
     /* Optional multi-aperture wait decoding (OpenChrome status is in BAR1).

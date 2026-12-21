@@ -110,3 +110,25 @@ snapshot. Only the module's actual completion/abort state can release pins;
 uncertain work stays retained. This is scheduling/lifetime glue, not a local
 DMA completion or GPU recovery implementation. Actual canonical VT/close
 composition tests this deferred-cleanup boundary.
+
+## 2026-12-21 — fx-chromerec native retained-client suspension
+
+No additional hunk to the complete Linux v6.1.100 via_dri1.c, UAPI or PCI
+table. Native module/master glue adds a checked admission barrier spanning
+whole copied client entries, OPEN allocation before context publication,
+active vblank waiters, files and BO lifetime. Both successful and failed
+OPEN allocations balance their entry reference before VT can proceed.
+Only the existing master may prepare/park/return/commit. Park requires the
+original DDX to have stopped/unmapped its ring and completed pinned DMA
+cleanup. Original IRQ uninstall/install hooks control interrupt programming;
+a new native irq_detached callback proves refused chain removal has ended
+and returns its registry claim before handback. No IRQ, timer/work polling
+or client entry touches the device while parked. Failed transitions retain
+the original allocations and never clear lost.
+
+The existing master saves the full SAREA to a separately owned allocation
+after original LeaveVT, restores it before IRQ/EnterVT, and commits client
+admission last. Shared-server retained state prevents teardown/layout
+replacement after partial failure. Exact source/version hashes are in the
+parent UPSTREAM's dated section. This does not implement a missing hardware
+reset, safe release of a hung-device quarantine or complete DOS handback.

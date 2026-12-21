@@ -377,6 +377,11 @@ bool xddx_xvmc_busy(ScreenPtr screen)
     struct xddx_screen *s = native_screen(screen);
     return s && s->xvmc && (s->xvmc->checking || s->xvmc->live || !native_retire_ready(screen));
 }
+bool xddx_xvmc_transition_busy(ScreenPtr screen)
+{
+    struct xddx_screen *s=native_screen(screen);
+    return xddx_resources_busy() || (s && s->xvmc && s->xvmc->checking);
+}
 int xddx_xvmc_access(ScreenPtr expected, ClientPtr client, XID id, bool subpicture,
                      xddx_xvmc_visit visit, void *ctx)
 {

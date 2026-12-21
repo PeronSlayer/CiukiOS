@@ -389,9 +389,17 @@ static void p_write8(void *c, uint32_t reg, uint8_t v)
 }
 /* Like the kernel's page runs, allocations of a page or more are whole
  * pages, so the page-aligned extent upstream pins is translatable. */
+static struct uc_via_file *freeze_at_allocation;
+static unsigned freeze_allocation_refusals;
 static void *p_alloc(void *c, size_t n)
 {
     (void)c;
+    if (freeze_at_allocation) {
+        struct uc_via_file *master=freeze_at_allocation;freeze_at_allocation=NULL;
+        assert(!master->d->lock_depth && uc_via_session_begin(master)==-EBUSY);
+        assert(uc_via_close(master)==-EBUSY);
+        freeze_allocation_refusals++;
+    }
     if (H.fail_allocation && !--H.fail_allocation) return NULL;
     size_t whole = n >= 4096 ? (n + 4095u) & ~(size_t)4095u : n;
     uint8_t *p = n >= 4096 ? aligned_alloc(4096, whole) : calloc(1, n);
@@ -428,6 +436,8 @@ static int p_request_irq(void *c, struct uc_via_device *d, int irq)
     H.line_attached = true; H.dev = d; return 0;
 }
 static void p_free_irq(void *c, int irq) { (void)c; (void)irq; H.line_attached = false; }
+static int detach_refusal;
+static int p_irq_detached(void *c) { (void)c; return detach_refusal ? detach_refusal : H.line_attached ? -EBUSY : 0; }
 static unsigned long p_irq_save(void *c) { (void)c; H.irq_disabled++; return 0; }
 static void p_irq_restore(void *c, unsigned long f)
 {
@@ -443,14 +453,23 @@ static const struct uc_via_platform platform_template = {
     .alloc = p_alloc, .free = p_free, .page_alloc = p_page_alloc, .page_free = p_page_free,
     .virt_to_bus = p_virt_to_bus, .pin = p_pin, .unpin = p_unpin, .ioremap = p_ioremap, .iounmap = p_iounmap,
     .now_us = p_now, .sleep_us = p_sleep, .request_irq = p_request_irq, .free_irq = p_free_irq,
+    .irq_detached = p_irq_detached,
     .irq_save = p_irq_save, .irq_restore = p_irq_restore, .set_master = p_set_master,
     .vformat = p_vformat, .log = p_log, .caller_ending = p_ending,
 };
 
 /* ---- user memory and the PIO owner -------------------------------------------------- */
+static struct uc_via_file *freeze_at_copy;
+static unsigned freeze_copy_refusals;
 static int u_read(void *c, void *dst, uint32_t at, uint32_t n)
 {
     (void)c;
+    if (freeze_at_copy) {
+        struct uc_via_file *master=freeze_at_copy;freeze_at_copy=NULL;
+        assert(!master->d->lock_depth && uc_via_session_begin(master)==-EBUSY);
+        assert(uc_via_close(master)==-EBUSY);
+        freeze_copy_refusals++;
+    }
     if (at < USER_BASE || at - USER_BASE + (uint64_t)n > USER_BYTES) return -EFAULT;
     memcpy(dst, H.user + (at - USER_BASE), n); return 0;
 }
@@ -798,6 +817,8 @@ static void test_flush_busy(void)
     assert(wire(&r, DRM_VIA_FLUSH, NULL, 0) == -EBUSY);
     struct uc_via_stats st; uc_via_stats_get(r.d, &st);
     assert(st.lost && H.now_us - t0 < 1000000u);
+    assert(uc_via_session_begin(r.master)==-EIO && uc_via_session_commit(r.master)==-EIO);
+    assert(r.d->lost && !r.d->clients_paused); /* no loss/quarantine clearing */
     H.dead = false; H.stalled = true;
     tear_down(&r);
     puts("VIA DRM module: FLUSH on a regulator that never idles is bounded and marks the device lost PASS");
@@ -1134,6 +1155,82 @@ static void test_lifecycle(void)
     assert(!H.allocations && !H.pages && !H.pins && !H.nregions);
     puts("VIA DRM module: lifecycle: one master, client closes keep IRQ/ring, the master's last context runs via_final_context (IRQ uninstall, ring STOP), lastclose, unload, no leaks PASS");
 }
+static void test_retained_session(unsigned irq_mode)
+{
+    model_reset();
+    struct rig r; bring_up(&r,0x3118,true);
+    if (irq_mode) install_irq(&r,irq_mode==2);
+    assert(!ring_init(&r,1u<<20,0x418));
+    uint32_t words[64];unsigned count=stream(words,7,layout().front);
+    memcpy(H.user,words,count*4);freeze_at_copy=r.master;
+    unsigned refused=freeze_copy_refusals;
+    assert(!uc_via_wire(r.client,DRM_VIA_PCICMD,NULL,0,USER_BASE,count*4,&user));
+    assert(freeze_copy_refusals==refused+1 && !r.d->clients_paused);
+    /* OPEN can allocate before it publishes a context. Its whole lifetime,
+     * including an allocation failure, excludes VT and master retirement. */
+    for (unsigned fail=0;fail<3;fail++) {
+        freeze_at_allocation=r.master;H.fail_allocation=fail;
+        unsigned allocations=freeze_allocation_refusals,files=r.d->open_files;
+        struct uc_via_file *extra=uc_via_open(r.d,r.pio);
+        assert(freeze_allocation_refusals==allocations+1 && !r.d->client_entries && !r.d->clients_paused);
+        if (fail) assert(!extra && r.d->open_files==files);
+        else { assert(extra && r.d->open_files==files+1);assert(!uc_via_close(extra)); }
+    }
+    assert(uc_via_session_begin(r.client)==-EACCES);
+    r.client->waiters=1;
+    assert(uc_via_session_begin(r.master)==-EBUSY && !r.d->clients_paused);
+    r.client->waiters=0;
+    r.d->client_entries=1;
+    assert(uc_via_session_begin(r.master)==-EBUSY && !r.d->clients_paused);
+    r.d->client_entries=0;
+    assert(!uc_via_session_begin(r.master));
+    assert(uc_via_session_begin(r.master)==-EBUSY);
+    assert(!uc_via_session_abort(r.master) && !r.d->clients_paused);
+    uint32_t mem[4]={VIA_MEM_VIDEO,4096,0,0};
+    assert(!wire(&r,DRM_VIA_ALLOCMEM,mem,sizeof(mem)));
+    uint32_t saved_mem[4];memcpy(saved_mem,mem,sizeof(mem));
+    for (unsigned cycle=0;cycle<3;cycle++) {
+        assert(!uc_via_session_begin(r.master));
+        assert(uc_via_session_park(r.master)==-EBUSY); /* ring is still live */
+        assert(!uc_via_open(r.d,r.pio) && uc_via_close(r.client)==-EBUSY);
+        assert(uc_via_close(r.master)==-EBUSY && uc_via_destroy(r.d)==-EBUSY);
+        assert(wire(&r,DRM_VIA_FREEMEM,mem,sizeof(mem))==-EAGAIN && !memcmp(mem,saved_mem,sizeof(mem)));
+        assert(uc_via_ioctl(r.client,DRM_VIA_FLUSH,NULL)==-EAGAIN);
+        uint32_t vblank[4]={1,1,0,0},before[4];memcpy(before,vblank,sizeof(before));
+        assert(uc_via_wait_vblank(r.client,vblank)==-EAGAIN && !memcmp(before,vblank,sizeof(before)));
+        drm_via_dma_init_t stop={.func=VIA_CLEANUP_DMA};
+        assert(!uc_via_ioctl(r.master,DRM_VIA_DMA_INIT,&stop));
+        if (irq_mode==2 && !cycle) {
+            int (*query)(void *)=r.d->p.irq_detached;r.d->p.irq_detached=NULL;
+            assert(uc_via_session_park(r.master)==-EOPNOTSUPP && r.d->dev.irq_enabled);
+            r.d->p.irq_detached=query;
+            detach_refusal=-EBUSY;
+            assert(uc_via_session_park(r.master)==-EBUSY && !r.d->dev.irq_enabled && !r.d->parked);
+            assert(r.d->clients_paused);
+            detach_refusal=0;
+        }
+        assert(!uc_via_session_park(r.master) && !uc_via_session_park(r.master));
+        assert(r.d->parked && !r.d->dev.irq_enabled && !H.line_attached);
+        uint64_t clock=H.now_us;
+        struct uc_via_stats before_poll,after_poll;uc_via_stats_get(r.d,&before_poll);
+        uc_via_poll(r.d);assert(uc_via_irq_handler(r.d)==IRQ_NONE);
+        uc_via_stats_get(r.d,&after_poll);
+        assert(H.now_us==clock && before_poll.polls==after_poll.polls && before_poll.irqs==after_poll.irqs);
+        assert(uc_via_engine_claim(r.d)==-EAGAIN);
+        assert(uc_via_ioctl(r.master,DRM_VIA_FLUSH,NULL)==-EAGAIN);
+        assert(uc_via_irq_install(r.master,11)==-EAGAIN && uc_via_irq_uninstall(r.master)==-EAGAIN);
+        assert(uc_via_session_abort(r.master)==-EBUSY && uc_via_session_commit(r.master)==-EBUSY);
+        assert(!uc_via_session_return(r.master) && r.d->dev.irq_enabled==(irq_mode!=0));
+        assert(r.d->clients_paused && !r.d->parked);
+        assert(!ring_init(&r,1u<<20,0x418));
+        assert(!uc_via_session_commit(r.master) && !r.d->clients_paused);
+        assert(uc_via_session_commit(r.master)==-EBUSY);
+        assert(!wire(&r,DRM_VIA_FLUSH,NULL,0));
+    }
+    assert(!wire(&r,DRM_VIA_FREEMEM,mem,sizeof(mem)));
+    tear_down(&r);
+    puts("VIA retained session: live files/BOs, whole-entry and waiter exclusion, original ring cleanup/restart, IRQ detach proof/retry, no away hardware access, repeated return and admission commit PASS");
+}
 static void test_lock_contention(void)
 {
     model_reset();
@@ -1181,6 +1278,9 @@ int main(void)
     test_dma_slots_and_wrap();
     test_futex();
     test_lifecycle();
+    test_retained_session(0);
+    test_retained_session(1);
+    test_retained_session(2);
     test_lock_contention();
     free(expected); free(H.exec);
     puts("VIA DRM module: all host tests PASS");

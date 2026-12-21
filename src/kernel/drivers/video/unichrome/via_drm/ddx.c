@@ -15,6 +15,7 @@
 #undef log
 #include "master.h"
 #include "xddx_drm.h"
+#include "xddx_services.h"
 #include <stdarg.h>
 
 struct uc_via_master {
@@ -243,6 +244,9 @@ struct uc_via_master_transport {
     bool (*valid)(void *, uint64_t);
     unsigned files, maps;
     void *context_owner;
+    unsigned vt_state;
+    bool vt_ring;
+    void *vt_sarea;
     char busid[64];
 };
 struct master_fd {
@@ -310,6 +314,7 @@ int uc_via_master_ddx_retire(void *transport)
     struct uc_via_master_transport *t=transport;
     int e=transport_live(t);
     if (e) return e;
+    if (t->vt_state) return -16;
     /* BLIT_SYNC observes hardware completion; the upstream work item may
      * still own completed descriptor/user-page pins. Run the existing
      * bounded module poll/work service before deciding retirement. It
@@ -318,11 +323,80 @@ int uc_via_master_ddx_retire(void *transport)
     struct uc_via_stats s; uc_via_stats_get(t->master->device,&s);
     return s.open_files==1 && !s.pinned_pages && !s.staging_buffers ? 0 : -16;
 }
+enum { VT_RUNNING, VT_PREPARED, VT_AWAY, VT_RETURNING, VT_FAILED };
+int uc_via_master_ddx_vt(void *transport, unsigned event)
+{
+    struct uc_via_master_transport *t=transport;
+    int e=transport_live(t);
+    if (e) return e;
+    struct uc_via_master *m=t->master;
+    struct uc_via_stats s;
+    switch (event) {
+    case XDDX_DRI1_LEAVE_PREPARE:
+        if (t->vt_state!=VT_RUNNING) return -16;
+        /* Reserve the full private copy before admission or hardware changes.
+         * The userspace-writable SAREA is never the retained snapshot. */
+        t->vt_sarea=m->c.platform.alloc(m->c.platform.ctx,SAREA_MAX);
+        if (!t->vt_sarea) return -12;
+        e=uc_via_session_begin(m->file);
+        if (e) {
+            m->c.platform.free(m->c.platform.ctx,t->vt_sarea); t->vt_sarea=NULL;
+            return e;
+        }
+        uc_via_stats_get(m->device,&s); t->vt_ring=s.ring_up;
+        t->vt_state=VT_PREPARED;
+        return 0;
+    case XDDX_DRI1_LEAVE_ABORT:
+        if (t->vt_state!=VT_PREPARED) return -16;
+        e=uc_via_session_abort(m->file);
+        if (e) return e;
+        m->c.platform.free(m->c.platform.ctx,t->vt_sarea); t->vt_sarea=NULL;
+        t->vt_state=VT_RUNNING;
+        return 0;
+    case XDDX_DRI1_LEAVE_COMMIT:
+        if (t->vt_state==VT_AWAY) return 0;
+        if (t->vt_state!=VT_PREPARED) return -16;
+        e=uc_via_session_park(m->file);
+        if (e) return e;
+        memcpy(t->vt_sarea,uc_via_sarea(m->device),SAREA_MAX);
+        t->vt_state=VT_AWAY;
+        return 0;
+    case XDDX_DRI1_ENTER_PREPARE:
+        if (t->vt_state!=VT_AWAY) return -16;
+        memcpy(uc_via_sarea(m->device),t->vt_sarea,SAREA_MAX);
+        __sync_synchronize();
+        e=uc_via_session_return(m->file);
+        if (e) return e;
+        t->vt_state=VT_RETURNING;
+        return 0;
+    case XDDX_DRI1_ENTER_COMMIT:
+        if (t->vt_state!=VT_RETURNING) return -16;
+        uc_via_poll(m->device);
+        uc_via_stats_get(m->device,&s);
+        /* Original EnterVT retries ring initialization. It may legitimately
+         * enable a ring that was absent before the VT; a previously live
+         * ring must be restored before its clients are readmitted. */
+        if (s.lost || (t->vt_ring && !s.ring_up) || s.pinned_pages || s.staging_buffers) return -5;
+        e=uc_via_session_commit(m->file);
+        if (e) return e;
+        m->c.platform.free(m->c.platform.ctx,t->vt_sarea); t->vt_sarea=NULL;
+        t->vt_state=VT_RUNNING;
+        return 0;
+    case XDDX_DRI1_ENTER_ABORT:
+        /* The original callback may have partially restarted DMA. No generic
+         * fault clear, retry, close or snapshot free may re-admit it. */
+        if (t->vt_state!=VT_RETURNING) return -16;
+        t->vt_state=VT_FAILED;
+        return -5;
+    default:
+        return -22;
+    }
+}
 int uc_via_master_transport_unbind(struct uc_via_master_transport *t)
 {
     int e = transport_live(t);
     if (e) return e;
-    if (t->files || t->maps) return -16;
+    if (t->files || t->maps || t->vt_state || t->vt_sarea) return -16;
     struct uc_via_master *m = t->master;
     m->borrowers--;
     m->c.platform.free(m->c.platform.ctx, t);

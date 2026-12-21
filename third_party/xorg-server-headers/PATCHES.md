@@ -1,5 +1,32 @@
 # xorg-server 1.7.7 files vendored for the DDX ports: changes to upstream
 
+## 2026-12-21 — fx-chromerec shared native DRI1 VT lifetime
+
+No pristine upstream file or generated upstream function changes. The common
+native server adds optional dri1_vt prepare/commit/abort events around the
+original driver LeaveVT/EnterVT callbacks, following the retained 1.7.7 DRI
+lock/block/wakeup lifetime. Client admission closes before device callbacks
+and reopens only after mode/video/BO restoration and shared postconditions.
+The provider owns file/SAREA/BO retention and positive progress-detach proof;
+these events grant no VGA or framebuffer authority.
+
+A screen with a retained transition cannot close or change its layout. A
+pre-callback refusal can abort; an actual failed hardware callback keeps its
+snapshot and exclusion. Return/commit failure remains latched across generic
+fault clearing, so a partially restored ACTIVE state never reports a
+successful retry. Missing callbacks leave other families' established paths
+unchanged. UPSTREAM's dated section pins the original DRI source and records
+this platform adaptation. Common lifecycle fixtures and the real VIA/Mesa/
+WGL composition test it; this is not complete live-context DOS handback.
+
+Native request resume refuses a retained VT before attempting its hardware
+lock. Shared XvMC transition preflight rejects active resource visits and
+commits, without rejecting their idle live children. The surrounding native
+fbdev owner entry preserves the suspended driver's `EAGAIN` after a sleeping
+presenter acquisition and unwinds the drawing pin; it grants no CPU/device
+access on refusal. These are native lifetime/error boundaries, with no
+change to an original X.Org function or device sequence.
+
 ## OpenChrome operational dependency audit
 
 The native server selects the whole `xf86PrepareOutputs`, `xf86PrepareCrtcs`

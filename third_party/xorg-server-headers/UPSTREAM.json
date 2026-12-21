@@ -337,5 +337,17 @@
     "wrapper": "drmModeRmFB",
     "native_errno": "existing xddx libdrm core",
     "scope": "actual ioctl wrapper, legacy providers refuse missing KMS"
+  },
+  "fx_chromerec_2026_12_21": {
+    "sources": [
+      {
+        "version": "1.7.7",
+        "path": "src/dri.c",
+        "url": "https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/hw/xfree86/dri/dri.c",
+        "sha256": "056cd4b3afa28638c7887588f58476ec1630b4d567c6559ffab7da514e3b66c7"
+      }
+    ],
+    "adaptations": "PATCHES 2026-12-21 fx-chromerec: optional native dri1_vt transaction surrounds original LeaveVT/EnterVT in the common server. Original DRI block/wakeup/lock and screen functions unchanged; client admission commits last. Failed hardware transitions retain backing and closed admission. No new source import.",
+    "evidence": "docs/validation/fx-chromerec.md"
   }
 }
