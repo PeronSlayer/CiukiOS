@@ -34,7 +34,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 VOODOO = ROOT / 'src/kernel/drivers/video/voodoo'
 SOURCES = ('voodoo_hw', 'voodoo_verify', 'voodoo_owner')
-SCENARIOS = ('init', 'relay', 'triangle_cvg', 'triangle_sst1', 'fault', 'pick', 'wire', 'query', 'modes', 'lifecycle')
+SCENARIOS = ('init', 'relay', 'triangle_cvg', 'triangle_sst1', 'fault', 'pick', 'wire', 'query', 'modes', 'lifecycle', 'lfb_access')
 
 
 def run(argv, **kw):

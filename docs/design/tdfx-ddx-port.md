@@ -1071,3 +1071,38 @@ here and require execution outside the sandbox. No physical timing or image
 qualification follows. Exact arbitrary pointer access events, explicit
 GL/WGL multisample semantics and inherited active VSA adoption remain code
 obligations, separately from those execution gates.
+
+## fx-tdfxfin Part 10: individual copied accesses and protected origins
+
+The private `CM_VOODOO_LFB_ACCESS` record carries an aperture offset,
+16/32-bit width, load/store operation and value. The binding copies the
+record before acquiring its existing board reservation. Stores use the
+complete existing record verifier and original LFB lock/unlock sequence;
+loads fence the engine, keep the current hardware read controls and route
+the physical row to its owned die. Failed or malformed requests publish no
+read value. No register, framebuffer or process pointer enters the record.
+The literal ABI oracle covers the command, operations, record size and
+every field offset, although this protocol remains private.
+
+Both protected `fbiInit3.yOrigin` fields are captured before OPEN publishes
+the session, using the original SST-1 CPU-owner switch for its shared BAR.
+Original CVG SLI uses height for both origins; SST-1 uses height for its
+master and height minus one for its slave. See the [primary-source account](f7-family-3dfx-voodoo.md#fx-tdfxfin-part-10-copied-individual-lfb-accesses).
+The record/packet verifier now checks participating physical rows, including
+wrapped rows under origin reversal. A coherent copied load translates a
+slave's row using its own protected origin. Buffer reallocation retains
+these origin readbacks. No protected register algorithm is rewritten.
+
+Native fixtures cover both chip families and both actual Glide client
+generations, same-value additive stores, overlapping 16/32-bit stores,
+read/write aliases, read swizzle, reversed pair ownership, the physical
+master selected by the original monitor detector, and refusals before I/O.
+The host chip model now implements the vendor-documented read origin,
+word-swap and byte-swizzle controls; runtime reads leave them to hardware.
+No additional upstream source, generated body or listed source patch changes.
+
+This command does not intercept an application's pointer instructions.
+The existing returned-pointer window still compares final values. Explicit
+GL/WGL multisampling and inherited active VSA storage adoption also remain
+unfinished; the Part 10 report distinguishes these code gaps from the
+external i386/H1/LeakSanitizer execution gates.

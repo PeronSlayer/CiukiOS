@@ -1,5 +1,16 @@
 # Glide3x and Glide2x sst1/cvg — changes to upstream (fx-voodoo12 rounds 2-4)
 
+## fx-tdfxfin Part 10: private copied access boundary
+
+No additional vendor-byte or generated-view change. The kernel's private
+LFB access request retains individual admitted transactions and snapshots
+both original protected origins. Its existing record/packet verifier now
+checks actual participating physical rows. Native actual-init adapters and
+binding fixtures cover the boundary; the game's returned-pointer window
+still uses final-value comparison. No exact pointer-interception claim is
+made. Sources and implementation details are recorded in
+`docs/design/tdfx-ddx-port.md`, Part 10.
+
 ## fx-tdfxfin Part 9: real monitor reports and triple-color copies (2026-12-21)
 
 The original pin remains 2f226f0f9225ce8ee83e6a4a7042981e719d19ee.

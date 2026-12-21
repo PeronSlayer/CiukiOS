@@ -2469,3 +2469,55 @@ the 106-function inventory, public SDK/ABI and admission tiers are unchanged.
 Exact returned-pointer access events, explicit GL/WGL multisample semantics
 and inherited active VSA SLI/AA adoption remain incomplete. The Part 9 report
 records exact evidence, sanitizer limitations and lead reruns.
+
+## fx-tdfxfin Part 10: copied individual LFB accesses
+
+Research checked the pinned [CVG glfb.c:1160–1230](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/cvg/glide3/src/glfb.c#L1160-L1230):
+region reads issue individual GET/GET16 accesses; the pointer returned by
+Lock also permits applications to access memory without these macros.
+The original [Linux v6.2 tdfx module](https://github.com/torvalds/linux/blob/v6.2/drivers/gpu/drm/tdfx/tdfx_drv.c#L35-L93)
+supplies legacy mapping and registration, without an instruction/access
+interceptor. A final-value comparison cannot reconstruct those accesses.
+
+The private copied LFB access request retains individual admitted 16/32-bit
+transactions, including identical-value and overlapping stores. Stores use
+the existing verifier and original LFB lock/unlock; reads use the current
+hardware read selector and origin, without changing the LFB state. Ring and
+engine completion precede reads. Both paired chip domains remain owned and
+the original SST-1 PCI-owner selector is restored after a slave read. The
+binding serializes the whole request under the existing board mutex. This
+is a transport boundary, not a CPU instruction interceptor: arbitrary
+application pointer dereferences still use the existing window mechanism.
+The chip-model read oracle follows the vendor [SST-1 specification,
+section 5.20](https://vgamuseum.info/images/doc/3dfx/voodoo_graphics.pdf#page=46):
+LFB bit 13 also selects the read origin; read word swap and byte swizzle
+are bits 15 and 16. The previous model omitted these three read controls.
+The runtime preserves those controls and lets the hardware perform them.
+The paired fixture exposed a distinct original origin: [CVG sli.c:351–352](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/cvg/init/sli.c#L351-L352)
+programs the full video height, whereas video.c:319–320 uses height minus
+one. OPEN must retain the protected register's actual value. Validate
+physical rows after the original ten-bit subtraction in both the copied
+access path and the existing record/packet verifier; do not assume that a
+logical row inside the screen still reaches a visible physical row.
+Original [SST-1 sli.c:106–107](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/sst1/init/initvg/sli.c#L106-L107)
+uses height minus one for the slave and height for the master (:249–250).
+Keep both readbacks. Broadcast stores must fit every participating die's
+owned physical rows. The coherent copied read view uses the master's
+origin and translates a selected slave's address to that same physical row;
+it must not assume matching origin controls or alter those controls.
+
+The [ARB_multisample specification](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_multisample.txt)
+requires coverage/alpha controls and individual color/depth/stencil samples.
+The pinned [Mesa 7.11.2 source](https://archive.mesa3d.org/older-versions/7.x/7.11.2/)
+still supplies zero samples in tdfx_screen.c:378, no sample-coverage driver
+callback in tdfx_state.c, and no multisample extension in tdfx_context.c.
+Forced Glide FSAA is not proof of those semantics.
+
+The pinned [mapSlavePhysical](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5/minihwc/lin_mode.c#L265-L345)
+changes PCI decode and BARs; it does not save inherited sample storage.
+Active-state adoption therefore also needs storage capture before that
+relocation and before DDX writes, plus a verified complete restore.
+Neither the active-state admission gate nor zero-sample visual enumeration
+can be removed as an implementation substitute. The owner's read-only
+Resource Kit wrkc24_3.htm, Display Driver Overview, confirms the display
+minidriver/DIB split; it supplies none of these missing mechanisms.

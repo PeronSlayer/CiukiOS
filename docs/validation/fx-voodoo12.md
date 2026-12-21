@@ -438,6 +438,39 @@ final runs were 10:01-10:15 CET.
 
 Not run: the whole `scripts/test/host_kernel_tests.sh`; QEMU; an image build; any board.
 
+## fx-tdfxfin Part 10: copied individual accesses and paired origins
+
+The private aligned LFB access endpoint runs through the production copied
+add-in control route and its existing board reservation. It preserves
+individual admitted stores, including repeated additive stores and mixed
+16/32-bit overlap. Loads retain the read selector/swizzle controls and
+select the owned die for the physical row. The 16-bit copied load uses an
+aligned 32-bit device read plus extraction; it is not evidence of an exact
+16-bit bus transaction or of CPU pointer-instruction interception.
+
+The paired fixtures exposed the original per-die origin difference. OPEN
+now captures both protected origins; record/packet verification checks
+participating physical rows after origin subtraction. Native fixtures
+cover both chip families, both actual Glide client generations, reversed
+rows, monitor-selected physical masters, malformed/foreign requests and
+bounded hung-read loss. The model's raw read-origin and swizzle controls
+now follow the vendor specification. Sources and decisions are in the
+Part 10 sections of [the family contract](../design/f7-family-3dfx-voodoo.md)
+and [the port record](../design/tdfx-ddx-port.md).
+
+The sequential host invocation below passed (12 tests, two i386 skips;
+the scenario test includes the new individual-access cases):
+
+```bash
+env ASAN_OPTIONS=detect_leaks=0 CIUKI_SKIP_H1=1 CIUKI_SKIP_I386=1 CIUKI_DDX_NATIVE_ONLY=1 CIUKI_FSLIFE_FAMILIES=tdfx timeout 900 nice -n 19 python3 -B tests/host/test_voodoo.py
+```
+
+The complete Part 10 verification table and exact external reruns are in
+`build/codex/tdfxfin-report.md`. Returned-pointer instruction interception,
+explicit GL/WGL multisampling and inherited active VSA storage adoption
+remain code obligations. Native results do not establish original i386
+execution, H1, normal LeakSanitizer, an image or physical qualification.
+
 ## Round 5 (2026-11-26)
 
 Directive section "Round 5". Design record: `docs/design/f7-family-3dfx-voodoo.md` "fx-voodoo12 round 5". Host evidence

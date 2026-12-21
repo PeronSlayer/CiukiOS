@@ -355,6 +355,7 @@ static uint32_t max_bytes(unsigned command)
     case CM_VOODOO_READ: return sizeof(struct cm_voodoo_read) + 1024u * 768u * 2u;
     case CM_VOODOO_READ_BUFFER: return sizeof(struct cm_voodoo_read_buffer) + 1024u * 768u * 2u;
     case CM_VOODOO_GAMMA: return sizeof(struct cm_voodoo_gamma);
+    case CM_VOODOO_LFB_ACCESS: return sizeof(struct cm_voodoo_lfb_access);
     case CM_VOODOO_GAMMA_VALUE: return sizeof(struct cm_voodoo_gamma_value) + CM_VOODOO_INI_MAX_TEXT;
     case CM_VOODOO_PAIR_VIDEO:
     case CM_VOODOO_QUERY_VIDEO:

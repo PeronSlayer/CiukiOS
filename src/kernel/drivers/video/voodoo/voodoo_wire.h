@@ -38,6 +38,20 @@ enum {
     CM_VOODOO_PAIR_VIDEO,      /* same copied video input: result of the peer in OPEN's paired transaction */
     CM_VOODOO_PAIR_READY,      /* completed original SLI setup, all-die idle proof */
     CM_VOODOO_QUERY_VIDEO,     /* copied initialization settings during original discovery */
+    CM_VOODOO_LFB_ACCESS,      /* one copied, ordered CPU LFB transaction */
+};
+/* Private bus-access boundary. offset is relative to the 4 MiB LFB
+ * aperture, never a physical or process pointer. Reads preserve the
+ * current hardware selector/origin/swizzle and return value only on
+ * success. Store widths have exactly the existing RECORDS admission.
+ * This record does not intercept accesses to an application's RAM window. */
+#define CM_VOODOO_LFB_LOAD 0u
+#define CM_VOODOO_LFB_STORE 1u
+struct cm_voodoo_lfb_access {
+    uint32_t offset;
+    uint32_t bytes;
+    uint32_t operation;
+    uint32_t value;
 };
 struct cm_voodoo_info {
     uint32_t device, revision, dac, fbi_mb, tmus, tmu_mb[2];

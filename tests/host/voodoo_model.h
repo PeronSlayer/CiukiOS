@@ -1229,13 +1229,19 @@ static uint32_t vm_lfb_load(struct vm *m, uint32_t rel)
 {
     uint32_t mode = m->fbi[VR_LFBMODE], x = (rel >> 1) & 0x3ffu, y = (rel >> 11) & 0x3ffu, a0, a1;
     int buffer = (int)((mode >> VD_LFB_READBUF_SHIFT) & 3u);
+    /* SST-1 specification 5.20: the read origin is independent of the
+     * write pixel pipeline. Word swap precedes read byte swizzling. */
+    if (mode & VD_LFB_YORIGIN) y = (((m->fbi[VR_FBIINIT3] >> VD_YORIGIN_SHIFT) & 1023u)-y) & 1023u;
     /* Physical third-color read erratum, original Glide cvg glfb.c. It
      * changes CPU reads only, never drawing, LFB stores or scanout. */
     if (vm_ncol(m)==3u && buffer<2 &&
         (buffer==0 ? m->displayed : (m->displayed+1u)%3u)==2u) x^=32u;
     uint32_t lo = vm_phys(m, buffer, x, y, &a0) ? vm_fb_load16(m, a0) : 0xffffu;
     uint32_t hi = vm_phys(m, buffer, x + 1u, y, &a1) ? vm_fb_load16(m, a1) : 0xffffu;
-    return lo | (hi << 16);
+    uint32_t value = lo | (hi << 16);
+    if (mode & (1u << 15)) value = (value << 16) | (value >> 16);
+    if (mode & (1u << 16)) value = vm_bswap(value);
+    return value;
 }
 /* Texture space (internal_texture_w, voodoo.cpp:1882-1940): tdata swizzle/
  * swap, the LOD from address bits 17-20 (none above 8), t from bits 9-16, s

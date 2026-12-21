@@ -435,6 +435,23 @@ int voodoo_owner_open(struct voodoo_owner *o, uint32_t session, const struct cm_
             if (o->peer_bound) { o->pair_retained=true; voodoo_exit(&o->peer_board,"open_swap_timeout"); }
         }
     }
+    uint32_t origin = 0, peer_origin = 0;
+    if (!e) {
+        uint32_t init3 = rd(o, (uint32_t)VR_FBIINIT3 << 2);
+        uint32_t peer3 = init3;
+        if (o->board.sli_enabled && o->board.chip == VOODOO_SST1) {
+            if (voodoo_sli_pci_owner(&o->board, true)) e = -EPIPE_;
+            if (!e) peer3 = rd(o, (uint32_t)VR_FBIINIT3 << 2);
+            if (voodoo_sli_pci_owner(&o->board, false)) e = -EPIPE_;
+        } else if (o->board.sli_enabled) peer3 = o->peer_io.read(o->peer_io.ctx, (uint32_t)VR_FBIINIT3 << 2);
+        origin = (init3 & VD_YORIGIN) >> VD_YORIGIN_SHIFT;
+        peer_origin = (peer3 & VD_YORIGIN) >> VD_YORIGIN_SHIFT;
+        if (e || init3 == UINT32_MAX || peer3 == UINT32_MAX) {
+            voodoo_exit(&o->board, "open_origin_readback");
+            if (o->peer_bound) { o->pair_retained = true; voodoo_exit(&o->peer_board, "open_origin_readback"); }
+            e = -EPIPE_;
+        }
+    }
     /* A bring-up by this OPEN (sst1InitRegisters) detected the board again. */
     if (fresh && initialised(o) && o->board.fbi_mem_mb) keep_found(o);
     if (e) {
@@ -448,6 +465,8 @@ int voodoo_owner_open(struct voodoo_owner *o, uint32_t session, const struct cm_
     }
     struct voodoo_layout l;
     voodoo_layout_of(&o->board, &l);
+    l.yorigin = origin;
+    l.peer_yorigin = peer_origin;
     voodoo_verify_init(&o->verifier, &l);
     o->state = VOODOO_SESSION; o->session = session; o->ring_at = 0; o->fifo_free = 0; o->lost_reason = 0;
     o->stats.opens++;
@@ -516,6 +535,52 @@ int voodoo_owner_idle(struct voodoo_owner *o, uint32_t session)
     int e = live(o, session);
     if (e) return e;
     return engine_idle(o) ? lost(o, "idle_timeout") : 0;
+}
+
+/* Individual copied bus transactions. The caller holds the same owner
+ * reservation as RECORDS/PACKETS. In particular a load never borrows the
+ * region-copy routine, which temporarily substitutes a read selector. */
+static int lfb_access(struct voodoo_owner *o, uint32_t session, struct cm_voodoo_lfb_access *a)
+{
+    int e = live(o, session);
+    if (e) return e;
+    if ((a->bytes != 2u && a->bytes != 4u) || a->operation > CM_VOODOO_LFB_STORE ||
+        (a->offset & (a->bytes-1u)) || a->offset > 0x400000u-a->bytes) return -EINVAL_;
+    if (a->operation == CM_VOODOO_LFB_STORE) {
+        uint32_t words[2] = {VD_LFB_ADDR + a->offset, a->value};
+        if (a->bytes == 2u) words[0] |= VOODOO_REC_16BIT;
+        return voodoo_owner_submit(o, session, false, words, 2);
+    }
+    /* LFB reads always address 16-bit pixel pairs, independently of the
+     * write format. The existing session owns only its visible buffers;
+     * reject padding, missing auxiliary and reserved selectors before I/O. */
+    const struct voodoo_layout *l = &o->verifier.l;
+    uint32_t mode = o->verifier.cur[0][VR_LFBMODE];
+    uint32_t buffer = (mode >> VD_LFB_READBUF_SHIFT) & 3u;
+    uint32_t x = (a->offset >> 1) & 1023u, y = a->offset >> 11;
+    uint32_t physical_y = mode & VD_LFB_YORIGIN ? (l->yorigin-y) & 1023u : y;
+    if (buffer > CM_VOODOO_READ_AUX || (buffer == CM_VOODOO_READ_AUX && !l->naux) ||
+        a->offset >= 0x200000u || physical_y >= l->height || x >= l->width || a->bytes/2u > l->width-x) return -EINVAL_;
+    if (engine_idle(o)) return lost(o, "lfb_access_idle");
+    /* SST-1 has a shared BAR and an original PCI-owner switch. CVG has
+     * independent resources; address the die owning the physical scanline.
+     * Translate a slave's address when its protected origin differs; the
+     * hardware's read mode and both protected origins stay unchanged. */
+    bool slave = o->board.sli_enabled && (physical_y & 1u);
+    if (slave && o->board.chip == VOODOO_SST1 && voodoo_sli_pci_owner(&o->board, true))
+        return lost(o, "lfb_access_owner");
+    uint32_t offset = a->offset;
+    if (slave && (mode & VD_LFB_YORIGIN)) {
+        uint32_t peer_y = (l->peer_yorigin-physical_y) & 1023u;
+        offset = peer_y*VD_LFB_STRIDE + (a->offset & (VD_LFB_STRIDE-1u));
+    }
+    uint32_t at = VD_LFB_ADDR + (offset & ~3u);
+    uint32_t value = slave && o->board.chip == VOODOO_CVG ? o->peer_io.read(o->peer_io.ctx, at) : rd(o, at);
+    if (slave && o->board.chip == VOODOO_SST1 && voodoo_sli_pci_owner(&o->board, false))
+        return lost(o, "lfb_access_restore");
+    if (a->bytes == 2u) value = (value >> ((a->offset & 2u)*8u)) & 0xffffu;
+    a->value = value;
+    return 0;
 }
 
 /* The window copy of xm_glide.c FXgetImage (grLfbReadRegion of the front
@@ -653,7 +718,10 @@ int voodoo_owner_control(struct voodoo_owner *o, uint32_t session, unsigned comm
         if (voodoo_alloc_buffers(&o->board, a->ncol, a->naux)) return lost(o, "buffers");
         /* Preserve the client's complete register shadow. Retire only the
          * old logical attachment selection, never reset geometry state. */
+        uint32_t origin = o->verifier.l.yorigin, peer_origin = o->verifier.l.peer_yorigin;
         voodoo_layout_of(&o->board, &o->verifier.l);
+        o->verifier.l.yorigin = origin;
+        o->verifier.l.peer_yorigin = peer_origin;
         return 0;
     }
     case CM_VOODOO_RECORDS:
@@ -663,6 +731,9 @@ int voodoo_owner_control(struct voodoo_owner *o, uint32_t session, unsigned comm
             bytes != 8u + s->words * 4u) return -EINVAL_;
         return voodoo_owner_submit(o, session, command == CM_VOODOO_PACKETS, s->data, s->words);
     }
+    case CM_VOODOO_LFB_ACCESS:
+        if (!data || bytes != sizeof(struct cm_voodoo_lfb_access)) return -EINVAL_;
+        return lfb_access(o, session, data);
     case CM_VOODOO_RELAY:
         if (!data || bytes != sizeof(struct cm_voodoo_relay)) return -EINVAL_;
         return voodoo_owner_relay(o, session, ((const struct cm_voodoo_relay *)data)->fullscreen != 0);

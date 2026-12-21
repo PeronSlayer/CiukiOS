@@ -377,6 +377,23 @@ static int paired_binding(bool cvg,unsigned failure,const char *name)
     struct {struct cm_voodoo_read_buffer r; uint16_t pixels[32];} read={.r={4,0,1,32,CM_VOODOO_READ_BACK}};
     CHECK(!call(&thread_a,CM_VOODOO_READ_BUFFER,&read,sizeof(read),&read));
     for (unsigned y=0;y<32;y++) CHECK(read.pixels[y]==0x1000u+y);
+    stream.words=2;
+    stream.data[0]=cvg ? PKT1(VR_LFBMODE,1,0) : (uint32_t)VR_LFBMODE<<2;
+    stream.data[1]=(1u<<VD_LFB_WRITEBUF_SHIFT)|(1u<<VD_LFB_READBUF_SHIFT);
+    CHECK(!call(&thread_a,cvg ? CM_VOODOO_PACKETS : CM_VOODOO_RECORDS,&stream,16,NULL));
+    for (unsigned y=0;y<32;y++) {
+        struct cm_voodoo_lfb_access access={y*VD_LFB_STRIDE+8u,2,CM_VOODOO_LFB_LOAD,0};
+        CHECK(!call(&thread_a,CM_VOODOO_LFB_ACCESS,&access,sizeof(access),&access));
+        CHECK(access.value==0x1000u+y);
+    }
+    struct cm_voodoo_lfb_access access={0,4,CM_VOODOO_LFB_LOAD,0x10203040};
+    uint64_t before=model.reads+model.writes+peer_model.reads+peer_model.writes;
+    CHECK(call(&thread_b,CM_VOODOO_LFB_ACCESS,&access,sizeof(access),&access)==-13 && access.value==0x10203040);
+    CHECK(call(&thread_a,CM_VOODOO_LFB_ACCESS,&access,sizeof(access)-1,NULL)==-22);
+    unsigned char oversized[sizeof(access)+1]={0};
+    memcpy(oversized,&access,sizeof(access));
+    CHECK(call(&thread_a,CM_VOODOO_LFB_ACCESS,oversized,sizeof(oversized),NULL)==-22);
+    CHECK(before==model.reads+model.writes+peer_model.reads+peer_model.writes);
     uint32_t at;
     CHECK(vm_phys(master,1,4,0,&at) && vm_fb_load16(master,at)==0x1000);
     CHECK(vm_phys(slave,1,4,1,&at) && vm_fb_load16(slave,at)==0x1001);

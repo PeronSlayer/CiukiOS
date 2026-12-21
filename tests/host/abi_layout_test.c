@@ -5,6 +5,14 @@
 #include <string.h>
 #include <ciuki/abi.h>
 #include "../../src/kernel/drivers/video/voodoo/voodoo_wire.h"
+_Static_assert(CM_VOODOO_LFB_ACCESS == 0x63u, "private individual LFB command");
+_Static_assert(CM_VOODOO_LFB_LOAD == 0u, "private LFB load operation");
+_Static_assert(CM_VOODOO_LFB_STORE == 1u, "private LFB store operation");
+_Static_assert(sizeof(struct cm_voodoo_lfb_access) == 16u, "private LFB access size");
+_Static_assert(__builtin_offsetof(struct cm_voodoo_lfb_access, offset) == 0u, "private LFB byte offset");
+_Static_assert(__builtin_offsetof(struct cm_voodoo_lfb_access, bytes) == 4u, "private LFB access width");
+_Static_assert(__builtin_offsetof(struct cm_voodoo_lfb_access, operation) == 8u, "private LFB operation");
+_Static_assert(__builtin_offsetof(struct cm_voodoo_lfb_access, value) == 12u, "private LFB value/reply");
 _Static_assert(CM_VOODOO_GAMMA_VALUE == 0x5du, "private original gamma command");
 _Static_assert(CM_VOODOO_GAMMA_SCALAR == 0u, "private original scalar gamma");
 _Static_assert(CM_VOODOO_GAMMA_RGB == 1u, "private original RGB gamma");

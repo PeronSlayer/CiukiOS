@@ -43,6 +43,9 @@
 struct voodoo_layout {
     enum voodoo_chip chip;
     uint32_t width, height, ncol, naux, mem_offset, tmus, fifo_start;
+    uint32_t yorigin; /* protected fbiInit3 readback, not always height-1 in original CVG SLI */
+    uint32_t peer_yorigin;
+    bool sli;
 };
 struct voodoo_vstats {
     uint64_t submissions, words, draws, fills, blits, swaps, lfb_words, texture_words, refused, jumps;

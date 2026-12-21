@@ -791,6 +791,101 @@ static void lifecycle_case(int cvg)
     fprintf(stderr, "  lifecycle %s: detection + 4 sessions, 5 bring-ups and 5 shutdowns, terminal shutdown\n",
             cvg ? "voodoo2" : "voodoo1");
 }
+static void lfb_reg(uint32_t reg, uint32_t value)
+{
+    uint32_t w[] = {PKT1(reg, 1, 0), value};
+    if (!owner.board.cmdfifo) w[0] = reg << 2;
+    CHECK(voodoo_owner_submit(&owner, 91, owner.board.cmdfifo, w, 2) == 0);
+}
+static void test_lfb_access(void)
+{
+    CHECK(sizeof(struct cm_voodoo_lfb_access) == 16u);
+    CHECK(offsetof(struct cm_voodoo_lfb_access, value) == 12u);
+    for (unsigned cvg = 0; cvg < 2; cvg++) {
+        struct vm m;
+        vm_init(&m, cvg, DAC_ATT, cvg ? 4 : 2, 1, 2, 0);
+        struct voodoo_io io = io_of(&m);
+        struct desk d = {0};
+        struct voodoo_display disp = {&d, desk_acquire, desk_release};
+        CHECK(voodoo_owner_claim(&owner, &io, cvg ? 2 : 1, 2, &disp) == 0);
+        struct cm_voodoo_open open = {640, 480, 60, 2, 1, CM_VOODOO_OPEN_FULLSCREEN};
+        struct cm_voodoo_info info;
+        CHECK(voodoo_owner_open(&owner, 91, &open, &info) == 0);
+        uint32_t mode = (1u << VD_LFB_WRITEBUF_SHIFT) | (1u << VD_LFB_READBUF_SHIFT);
+        lfb_reg(VR_LFBMODE, mode);
+        struct cm_voodoo_lfb_access a = {0, 4, CM_VOODOO_LFB_STORE, 0x12345678};
+        uint64_t writes = m.lfb_writes;
+        CHECK(voodoo_owner_control(&owner, 91, CM_VOODOO_LFB_ACCESS, &a, sizeof(a)) == 0);
+        CHECK(voodoo_owner_control(&owner, 91, CM_VOODOO_LFB_ACCESS, &a, sizeof(a)) == 0);
+        CHECK(m.lfb_writes == writes + 2); /* identical stores are two events */
+        a.offset = 2; a.bytes = 2; a.value = 0xdef0;
+        CHECK(voodoo_owner_control(&owner, 91, CM_VOODOO_LFB_ACCESS, &a, sizeof(a)) == 0);
+        a.offset = 0; a.bytes = 4; a.operation = CM_VOODOO_LFB_LOAD; a.value = 0;
+        CHECK(voodoo_owner_control(&owner, 91, CM_VOODOO_LFB_ACCESS, &a, sizeof(a)) == 0);
+        CHECK(a.value == 0xdef05678 && m.fbi[VR_LFBMODE] == mode);
+        a.offset = 2; a.bytes = 2;
+        CHECK(voodoo_owner_control(&owner, 91, CM_VOODOO_LFB_ACCESS, &a, sizeof(a)) == 0 && a.value == 0xdef0);
+        /* Preserve the read controls in the actual device access. */
+        static const uint32_t swizzled[] = {0xdef05678, 0x5678def0, 0x7856f0de, 0xf0de7856};
+        for (unsigned flags = 0; flags < 4; flags++) {
+            lfb_reg(VR_LFBMODE, mode | flags << 15);
+            a.offset = 0; a.bytes = 4;
+            CHECK(voodoo_owner_control(&owner, 91, CM_VOODOO_LFB_ACCESS, &a, sizeof(a)) == 0 && a.value == swizzled[flags]);
+        }
+        /* Distinct read/write aliases are hardware state, not one RAM image. */
+        lfb_reg(VR_LFBMODE, 1u << VD_LFB_WRITEBUF_SHIFT);
+        a.offset = 0; a.bytes = 4;
+        CHECK(voodoo_owner_control(&owner, 91, CM_VOODOO_LFB_ACCESS, &a, sizeof(a)) == 0 && !a.value);
+        lfb_reg(VR_LFBMODE, mode | VD_LFB_YORIGIN);
+        a.offset = 479u * VD_LFB_STRIDE;
+        CHECK(voodoo_owner_control(&owner, 91, CM_VOODOO_LFB_ACCESS, &a, sizeof(a)) == 0 && a.value == 0xdef05678);
+        lfb_reg(VR_LFBMODE, mode);
+        /* Repeated pipelined stores must execute twice, even if a RAM
+         * comparison would have observed exactly one final stored value. */
+        lfb_reg(VR_FBZMODE, VD_ENRECTCLIP | VD_RGBWRMASK | 1u << VD_DRAWBUFFER_SHIFT);
+        lfb_reg(VR_CLIPLEFTRIGHT, 640); lfb_reg(VR_CLIPBOTTOMTOP, 480);
+        lfb_reg(VR_ALPHAMODE, (1u << 4) | (4u << 8) | (4u << 12)); /* additive ONE,ONE */
+        lfb_reg(VR_LFBMODE, mode | VD_LFB_ENPIXPIPE);
+        a = (struct cm_voodoo_lfb_access){8, 2, CM_VOODOO_LFB_STORE, 0x0800};
+        writes = m.lfb_writes;
+        CHECK(voodoo_owner_control(&owner, 91, CM_VOODOO_LFB_ACCESS, &a, sizeof(a)) == 0);
+        CHECK(voodoo_owner_control(&owner, 91, CM_VOODOO_LFB_ACCESS, &a, sizeof(a)) == 0 && m.lfb_writes == writes + 2);
+        a.operation = CM_VOODOO_LFB_LOAD;
+        CHECK(voodoo_owner_control(&owner, 91, CM_VOODOO_LFB_ACCESS, &a, sizeof(a)) == 0 && a.value == 0x1000);
+        lfb_reg(VR_LFBMODE, mode);
+        /* Every refusal precedes register, memory or selector I/O. */
+        static const uint32_t bad[][3] = {
+            {0, 0, 0}, {0, 1, 0}, {0, 8, 0}, {1, 2, 0}, {2, 4, 0},
+            {0x400000, 4, 0}, {0xfffffffc, 4, 1}, {0, 4, 2},
+            {640u*2u, 2, 0}, {480u*VD_LFB_STRIDE, 4, 0},
+            {640u*2u, 2, 1}, {480u*VD_LFB_STRIDE, 4, 1}
+        };
+        for (unsigned i = 0; i < sizeof(bad)/sizeof(*bad); i++) {
+            a = (struct cm_voodoo_lfb_access){bad[i][0], bad[i][1], bad[i][2], 0x98765432};
+            uint64_t before_reads = m.reads, before_writes = m.writes;
+            CHECK(voodoo_owner_control(&owner, 91, CM_VOODOO_LFB_ACCESS, &a, sizeof(a)) == -22);
+            CHECK(a.value == 0x98765432 && m.reads == before_reads && m.writes == before_writes);
+        }
+        a = (struct cm_voodoo_lfb_access){0, 4, CM_VOODOO_LFB_LOAD, 0x98765432};
+        uint64_t before_reads = m.reads, before_writes = m.writes;
+        CHECK(voodoo_owner_control(&owner, 92, CM_VOODOO_LFB_ACCESS, &a, sizeof(a)) == -13);
+        CHECK(voodoo_owner_control(&owner, 91, CM_VOODOO_LFB_ACCESS, &a, sizeof(a)-1) == -22);
+        CHECK(voodoo_owner_control(&owner, 91, CM_VOODOO_LFB_ACCESS, NULL, sizeof(a)) == -22);
+        CHECK(m.reads == before_reads && m.writes == before_writes && a.value == 0x98765432);
+        /* A hung read cannot publish a success or a partial value. */
+        m.hang = 1; m.freeze_clock = 1;
+        CHECK(voodoo_owner_control(&owner, 91, CM_VOODOO_LFB_ACCESS, &a, sizeof(a)) == -32);
+        CHECK(a.value == 0x98765432 && owner.state == VOODOO_LOST && monitor_vga(&m));
+        before_reads = m.reads;
+        CHECK(voodoo_owner_control(&owner, 91, CM_VOODOO_LFB_ACCESS, &a, sizeof(a)) == -32);
+        CHECK(m.reads == before_reads);
+        m.hang = m.freeze_clock = 0;
+        CHECK(voodoo_owner_close(&owner, 91) == 0);
+        CHECK(m.lock_violations == 0 && m.fifo_hits == 0 && m.outside == 0);
+        vm_free(&m);
+    }
+}
+
 static void test_lifecycle(void)
 {
     lifecycle_case(1);
@@ -814,7 +909,8 @@ int main(int argc, char **argv)
     struct { const char *n; void (*f)(void); } t[] = {{"init", test_init}, {"relay", test_relay}, {"triangle_cvg", test_triangle_cvg},
                                                      {"triangle_sst1", test_triangle_sst1}, {"fault", test_fault},
                                                      {"pick", test_pick}, {"wire", test_wire}, {"query", test_query},
-                                                     {"modes", test_modes}, {"lifecycle", test_lifecycle}};
+                                                     {"modes", test_modes}, {"lifecycle", test_lifecycle},
+                                                     {"lfb_access", test_lfb_access}};
     int ran = 0;
     for (unsigned i = 0; i < sizeof(t) / sizeof(*t); i++)
         if (!strcmp(name, "all") || !strcmp(name, t[i].n)) {

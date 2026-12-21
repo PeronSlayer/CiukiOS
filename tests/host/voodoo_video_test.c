@@ -129,6 +129,52 @@ static void paired(unsigned char *window, unsigned monitors)
 #if CVG
     if (!disabled) assert(test_pair_video() && test_pair_ready());
 #endif
+    /* Individual copied accesses use the real pair and original owner
+     * selection, including a monitor-selected physical master. */
+    assert(!cm_voodoo_glide_sync());
+    const uint32_t lfb_mode=(1u<<VD_LFB_WRITEBUF_SHIFT)|(1u<<VD_LFB_READBUF_SHIFT);
+    uint32_t state[]={VR_LFBMODE<<2,lfb_mode};
+    assert(!registers_submit(state,2));
+    for (unsigned y=0;y<2;y++) {
+        struct cm_voodoo_lfb_access a={y*VD_LFB_STRIDE+8u,2,CM_VOODOO_LFB_STORE,0x4100u+y};
+        assert(!exchange(CM_VOODOO_LFB_ACCESS,&a,sizeof(a)));
+    }
+    for (unsigned flip=0;flip<2;flip++) {
+        state[1]=lfb_mode|(flip ? VD_LFB_YORIGIN : 0u);
+        assert(!registers_submit(state,2));
+        for (unsigned y=0;y<2;y++) {
+            struct cm_voodoo_lfb_access a={(flip ? (owner.verifier.l.yorigin-y)&1023u : y)*VD_LFB_STRIDE+8u,2,CM_VOODOO_LFB_LOAD,0};
+            int e=exchange(CM_VOODOO_LFB_ACCESS,&a,sizeof(a));
+            if (e || a.value!=0x4100u+y) fprintf(stderr,"LFB pair cvg=%u monitors=%u master=%u flip=%u y=%u e=%d value=%08x modes=%08x/%08x init3=%08x/%08x\n",
+                CVG,monitors,master,flip,y,e,a.value,model.fbi[VR_LFBMODE],peer.fbi[VR_LFBMODE],model.fbi[VR_FBIINIT3],peer.fbi[VR_FBIINIT3]);
+            assert(!e && a.value==0x4100u+y);
+            if (!CVG) assert(!(owner.io.cfg_read(owner.io.ctx,0x40)&(1u<<10))); /* original SST-1 CPU owner */
+        }
+    }
+    if (!disabled) {
+        /* Original paired origins differ from height-1. Audit raw records,
+         * packet-5 and copied stores against physical rows before replay. */
+        uint64_t before=model.reads+model.writes+peer.reads+peer.writes;
+        struct cm_voodoo_lfb_access a={8u,2,CM_VOODOO_LFB_STORE,0x7321};
+        assert(exchange(CM_VOODOO_LFB_ACCESS,&a,sizeof(a))==-22);
+        uint32_t rejected[]={VOODOO_REC_16BIT|VD_LFB_ADDR+8u,0x7321};
+        assert(voodoo_owner_submit(&owner,7,false,rejected,2)==-22);
+        if (CVG) {
+            uint32_t packet[]={5u|(1u<<3)|(VD_PKT5_3DLFB<<30),8u,0x73217321};
+            assert(voodoo_owner_submit(&owner,7,true,packet,3)==-22);
+        }
+        assert(before==model.reads+model.writes+peer.reads+peer.writes);
+        a.offset=owner.verifier.l.yorigin*VD_LFB_STRIDE+8u;
+        if (CVG) {
+            assert(!exchange(CM_VOODOO_LFB_ACCESS,&a,sizeof(a)));
+            a.operation=CM_VOODOO_LFB_LOAD;
+            assert(!exchange(CM_VOODOO_LFB_ACCESS,&a,sizeof(a)) && a.value==0x7321);
+        } else {
+            /* The SST-1 slave has a different origin; its odd wrapped row
+             * would be outside the session even though the master fits. */
+            assert(exchange(CM_VOODOO_LFB_ACCESS,&a,sizeof(a))==-22);
+        }
+    }
     closed();
     assert(!owner.master_index && owner.io.ctx==p && owner.peer_io.ctx==p+1);
 #if !CVG
