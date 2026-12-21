@@ -287,6 +287,11 @@ for suite in test_chipshiqv test_neomagic test_riva128 test_trident_ddx test_s3l
 done
 # ---- END lane k2-families ----
 
+# fx-chromeh6: source integrity, matching UAPI and complete upstream shader
+# tests. This gate does not assert runtime admission of the unported H6 stack.
+k2_unichrome_chrome9_sources() { nice -n 19 python3 -B "$root/tests/host/test_chrome9.py"; }
+host_run_group k2-families-unichrome-chrome9-source k2_unichrome_chrome9_sources
+
 # ---- BEGIN lane k2-unbind (3D service, probe workers, shared layers, report3d, reporter, links) ----
 # KM10.4/KM10.7/KM10.7.1 at a display module's unbind (docs/validation/fx-kmod-k2-unbind.md).
 mkdir -p "$out/k2-unbind"
