@@ -4603,7 +4603,7 @@ static int pagefile_extend(struct vfs_table *t, int h, uint32_t size, bool accep
             uint64_t end=(uint64_t)d->node->entry.size+(uint32_t)d->node->volume->spc*512*FAT_TRANSACTION_CLUSTERS;
             if (end>size) end=size;
             e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){.op=FAT_TX_RESERVE,
-                .entry=&d->node->entry,.capacity=(uint32_t)end,.flag=accepted});
+                .entry=&d->node->entry,.capacity=(uint32_t)end,.flag=accepted,.reserve=t->pagefile_reserve});
         }
         if (!e && keep && d->node->entry.first==before.first) carry->generation=d->node->entry.chain_generation;
         t->vfs->io_file[d->node->drive]=0;
@@ -4622,18 +4622,20 @@ int vfs_pagefile_reserve(struct vfs_table *t, int h, uint32_t size, struct vfs_p
 int vfs_pagefile_commit(struct vfs_table *t, int h) {
     int admission=handle_lock(t,h); if (admission) return admission; operation_tag(t->vfs,"commit");
     struct vfs_description *d; int e=pagefile_handle(t,h,&d);
-    if (!e) e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){.op=FAT_TX_COMMIT});
+    if (!e) e=vfs_fat_transaction_locked(t->vfs,d->node->volume,
+        (struct fat_transaction_args){.op=FAT_TX_COMMIT,.reserve=t->pagefile_reserve});
     vfs_unlock(t->vfs); return e;
 }
 /* Shorter length first, then the trailing link and chain release: a cut
  * leaves owned excess (reused by the next extension). Caller holds the
  * handle's writer turn and validated the description. */
-static int trim_tail_locked(struct vfs_table *t, struct vfs_description *d, uint32_t size) {
+static int trim_tail_locked(struct vfs_table *t, struct vfs_description *d, uint32_t size, struct fat_tx_reserve *reserve) {
     if (size>d->node->entry.size) return -FS_EINVAL;
     if (size==d->node->entry.size) return 0;
     struct fat_entry before=d->node->entry;
     d->node->entry.size=size;
-    int e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){.op=FAT_TX_PUBLISH,.entry=&d->node->entry,.flag=true});
+    int e=vfs_fat_transaction_locked(t->vfs,d->node->volume,
+        (struct fat_transaction_args){.op=FAT_TX_PUBLISH,.entry=&d->node->entry,.flag=true,.reserve=reserve});
     if (px_legacy_changed) px_legacy_changed(t->vfs,d->node->volume,&before,&d->node->entry,false);
     return e;
 }
@@ -4642,7 +4644,7 @@ int vfs_pagefile_trim(struct vfs_table *t, int h, uint32_t size) {
     uint32_t turn;
     int admission=handle_lock_writer(t,h,&turn); if (admission) return admission; operation_tag(t->vfs,"truncate");
     struct vfs_description *d; int e=pagefile_handle(t,h,&d);
-    if (!e) e=trim_tail_locked(t,d,size);
+    if (!e) e=trim_tail_locked(t,d,size,t->pagefile_reserve);
     writer_unlock(t->vfs,turn); return e;
 }
 /* fx-acc12: the journal family's own trim (replay of dos_save_open cuts the
@@ -4664,7 +4666,7 @@ int vfs_journal_trim(struct vfs_table *t, int h, uint32_t size) {
     else if (d->node->generation!=t->vfs->generation[d->node->drive] ||
              !vfs_identity_live(t->vfs,d->node->identity)) e=-FS_EIO;
     else if (t->subject && !(d->granted&POLICY_WRITE)) e=-FS_EACCES;
-    if (!e) e=trim_tail_locked(t,d,size);
+    if (!e) e=trim_tail_locked(t,d,size,0);
     writer_unlock(t->vfs,turn); return e;
 }
 static bool pagefile_end(const struct fat_volume *v, uint32_t n) {
@@ -4723,6 +4725,8 @@ int vfs_pagefile_map(struct vfs_table *t, int h, struct vfs_pagefile_cursor *c, 
          * The caller clips returned physical runs to the logical byte limit. */
         uint32_t clusters=d->node->entry.size/cb+(d->node->entry.size%cb!=0);
         if (!d->node->entry.first || index>clusters || count>clusters-index) e=-FS_EINVAL;
+        /* The manager supplies runs from its transaction reserve. The
+         * walk reads the live chain directly, without a FAT transaction. */
         else e=VFS_IO(t->vfs,pagefile_walk(v,&d->node->entry,c,index,count,runs,max,used,mapped,v->start));
     }
     if (e) *c=(struct vfs_pagefile_cursor){0}; /* I/O, corruption or a lost handle */

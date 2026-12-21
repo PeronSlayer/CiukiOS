@@ -16,8 +16,12 @@
 #include "fat.h"
 #include "cache.h"
 #include <ciuki/system_settings.h>
+#ifndef FS_HOST
+#include <ciuki/ledger.h>
+#endif
 
 #define MAP_TEMP 16u
+_Static_assert(MAP_TEMP * sizeof(struct vfs_pagefile_run) <= PAGER_PAGE, "map scratch fits one reserved page");
 /* Metadata extents stay bounded; their final data extent may be partial. */
 static uint32_t pagefile_limit(void)
 {
@@ -45,6 +49,14 @@ static void release(struct pagefile *pf, bool reservations)
     if (reservations) {
         if (pf->in.live) (void)blk_request_unreserve(&pf->in);
         if (pf->out.live) (void)blk_request_unreserve(&pf->out);
+        while (pf->reserve.count) {
+            void *p = pf->reserve.page[--pf->reserve.count];
+            pf->reserve.page[pf->reserve.count] = 0;
+#ifndef FS_HOST
+            mm_release(V2P(p), 1, MM_PAGER);
+#endif
+            fs_page_free(p);
+        }
     }
 }
 static int reopen(struct pagefile *pf, bool create)
@@ -52,6 +64,7 @@ static int reopen(struct pagefile *pf, bool create)
     int e = vfs_table_init(pf->vfs, &pf->table, pf->drive);
     if (e) return e;
     pf->table_live = true;
+    pf->table.pagefile_reserve = &pf->reserve;
     /* Exclusive: no other description can read swap bytes or move the file. */
     /* CREATE means open-or-create, never TRUNCATE. Capture its action under
      * the same reservation so a fresh image is distinguishable from reuse. */
@@ -77,6 +90,16 @@ static int pf_open(void *ctx, uint32_t *existing)
     struct pagefile *pf = ctx;
     *existing = 0;
     if (pf->open) return -FS_EBUSY;
+    /* Reserve before the first possible trim. The manager serializes
+     * transactions, even when a FAT step drops the volume writer turn. */
+    while (pf->reserve.count < FAT_TX_RESERVE_PAGES) {
+        void *p = fs_page_alloc();
+        if (!p) { release(pf, true); return -FS_ENOMEM; }
+#ifndef FS_HOST
+        mm_claim(V2P(p), 1, MM_PAGER);
+#endif
+        pf->reserve.page[pf->reserve.count++] = p;
+    }
     int e = reopen(pf, true);
     uint64_t free = 0; uint32_t size = 0;
     if (!e) e = vfs_free_space(&pf->table, pf->drive, &free, &pf->cluster_bytes);
@@ -96,7 +119,8 @@ static int pf_open(void *ctx, uint32_t *existing)
     if (e) { release(pf, true); return e; }
     *existing = (size + PAGER_EXTENT_BYTES - 1) / PAGER_EXTENT_BYTES;
 #ifndef FS_HOST
-    klog("[pager] open created=%u bytes=%u existing=%u cluster_bytes=%u", pf->created, size, *existing, pf->cluster_bytes);
+    klog("[pager] open created=%u bytes=%u existing=%u cluster_bytes=%u fat_reserve_pages=%u",
+         pf->created, size, *existing, pf->cluster_bytes, pf->reserve.count);
 #endif
     return 0;
 }
@@ -169,8 +193,10 @@ static int pf_grow(void *ctx, uint32_t extent, struct pager_map *map)
     uint32_t bytes = target - first_byte;
     uint32_t per = (bytes + pf->cluster_bytes - 1) / pf->cluster_bytes;
     uint32_t index = first_byte / pf->cluster_bytes, done = 0;
+    /* No transaction overlaps the walk. Reuse its first page for the run
+     * array and copy the result into the pager's permanent map below. */
+    struct vfs_pagefile_run *runs = pf->reserve.page[0];
     while (!e && done < per) {
-        struct vfs_pagefile_run runs[MAP_TEMP];
         unsigned used = 0; uint32_t mapped = 0;
         uint64_t offset = (uint64_t)done * pf->cluster_bytes;
         e = vfs_pagefile_map(&pf->table, pf->handle, &pf->cursor, index + done, per - done,
@@ -197,6 +223,7 @@ static int pf_shrink(void *ctx, uint32_t extents)
     if (!pf->open) return -FS_EBADF;
     uint32_t target = pagefile_target(extents), size;
     int e = file_size(pf, &size);
+    if (!e && size > target) pf->cursor = (struct vfs_pagefile_cursor){0};
     /* Each step publishes a shorter length, then releases that tail: one
      * bounded volume reservation; a cut leaves a sub-extent tail, released
      * on the next open, never a live slot. */

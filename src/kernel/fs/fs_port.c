@@ -8,6 +8,7 @@
 #include <ciuki/memory_limits.h>
 unsigned fs_host_contig_fail, fs_host_contig_live;
 unsigned fs_host_page_fail;
+bool fs_host_page_fail_all;
 /* Physical ownership, not the host malloc arena, limits parser/cache pages.
  * Private host metadata records runs without adding a kernel table limit
  * or weakening ASan redzones. Buffers retain alignment and zero fill. */
@@ -76,16 +77,16 @@ static void memory_free(void *p) {
     pthread_mutex_unlock(&memory_mutex); free(p); free(run);
 }
 void *fs_page_alloc(void) {
-    if (fs_host_page_fail && !--fs_host_page_fail) return NULL;
+    if (fs_host_page_fail_all || (fs_host_page_fail && !--fs_host_page_fail)) return NULL;
     return memory_alloc(HOST_PAGE_SIZE,false,false);
 }
 void *fs_normal_page_alloc(void) {
-    if (fs_host_page_fail && !--fs_host_page_fail) return NULL;
+    if (fs_host_page_fail_all || (fs_host_page_fail && !--fs_host_page_fail)) return NULL;
     return memory_alloc(HOST_PAGE_SIZE,true,false);
 }
 void fs_page_free(void *p) { memory_free(p); }
 void *fs_contig_alloc(size_t n) {
-    if (fs_host_contig_fail && !--fs_host_contig_fail) return NULL;
+    if (fs_host_page_fail_all || (fs_host_contig_fail && !--fs_host_contig_fail)) return NULL;
     return memory_alloc(n,false,true);
 }
 void fs_contig_free(void *p,size_t n) { (void)n; memory_free(p); }

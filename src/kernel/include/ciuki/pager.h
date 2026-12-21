@@ -100,9 +100,10 @@ struct pager_io {
  * each of them. A failed reserve or grow may leave part of the reservation
  * in the file (never mapped before it is durable: a later grow takes the
  * barrier first); review r1: an active store then calls shrink with its
- * published extents, which must release that tail and leave published
- * extents alone (a no-op when the file holds no more). NULL: one extent per
- * growth, each with its own barrier. */
+ * published extents. Shrink leaves published extents alone. Even on
+ * failure it may have released part of the tail, so discard retired maps
+ * and call grow again before reusing those slots. With reserve NULL each
+ * growth takes one extent behind its own barrier. */
 struct pager_backend {
     int (*open)(void *ctx, uint32_t *existing_extents);
     int (*grow)(void *ctx, uint32_t extent, struct pager_map *out);
@@ -163,7 +164,8 @@ bool pager_slot_commit(uint32_t slot) __attribute__((weak)); /* reserved -> used
 void pager_slot_free(uint32_t slot) __attribute__((weak));   /* failed slots stay failed */
 bool pager_can_reserve(void) __attribute__((weak));
 bool pager_online(void) __attribute__((weak));
-/* The extent manager is growing the store or ready to do so. No waits. */
+/* Growth is running, ready, or delayed by backend ENOMEM with low slots.
+ * The query never waits. */
 bool pager_growth_pending(void) __attribute__((weak));
 /* A paged-in frame keeps its slot as a clean copy only while free slots
  * stay above max(capacity/8, 2 batches): resident pages never hoard swap. */

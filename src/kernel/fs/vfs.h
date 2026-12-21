@@ -443,6 +443,8 @@ struct vfs_table {
      * find). NULL only for kernel tables from vfs_table_init (SYSTEM work:
      * drivers, logs, OWNER backend); never for a user-reachable frontend. */
     struct security_subject *subject;
+    /* Only the pager manager's private SYSTEM table supplies this. */
+    struct fat_tx_reserve *pagefile_reserve;
 };
 struct vfs_find {
     unsigned drive; uint32_t generation, directory, cursor;

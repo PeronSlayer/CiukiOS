@@ -12,6 +12,7 @@ struct pagefile {
     struct fat_volume *volume;
     struct blkdev *target;            /* partition view or device: request routing */
     struct blk_reservation in, out;   /* f1-83 records for page I/O only */
+    struct fat_tx_reserve reserve;    /* manager only, survives detach */
     struct vfs_pagefile_cursor cursor;
     const char *path;
     unsigned drive;

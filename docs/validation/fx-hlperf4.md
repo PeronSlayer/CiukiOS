@@ -78,13 +78,38 @@ The following thresholds and retry bounds are CiukiOS policy.
   the last ceiling through the trim, then resample the volume immediately.
   An inexact free count still contributes zero until a fresh exact sample.
 
+## Round 3 storage and retry policy
+
+The Resource Kit, chapter 26 (`wrkc26_3.htm` and `wrkc26_9.htm`), treats
+swap size and use separately. [Microsoft KB 223294](https://www.betaarchive.com/wiki/index.php/Microsoft_KB_Archive/223294)
+describes asynchronous writes during VFAT idle time. Leave the growth
+margin and a full batch for mandatory writes when scheduling idle copies.
+
+* The pager's map frames cannot fund the FAT mutation that precedes a
+  map. Follow the [Linux memory pool allocation rule](https://www.kernel.org/doc/html/latest/core-api/mm-api.html#c.mempool_alloc)
+  of trying the normal allocator first. Keep 13 additional pages (52 KiB)
+  charged to the pager for one private FAT transaction, including lazy
+  read copies. File size and space are snapshots. The physical map walk
+  uses a stack sector and the existing cache. A cold read can fall back
+  to demand I/O if the optional contiguous read-ahead buffer fails.
+* [Linux FAT truncation](https://codebrowser.dev/linux/linux/fs/fat/file.c.html#373)
+  detaches the tail before [freeing its clusters](https://codebrowser.dev/linux/linux/fs/fat/fatent.c.html#554).
+  CiukiOS publishes the shorter length and releases clusters in separate
+  1 MiB steps. A late error cannot restore ownership. Retire the entire
+  unused map even on failure and require a fresh grow and map before reuse.
+* A missing map frame needs only a worker sleep. A backend allocation
+  failure can follow real I/O. Delay the next attempt by one second while
+  preserving growable commit and the bounded wait for faults under slot
+  pressure. Disk failures retain the 30-second backoff.
+
 ## Host results against `08f83402e`
 
 The M4 base and Round 1 page-out counts come from the review of
-`e251197f8`. The last four columns are Round 2 measurements. All three
-profiles passed the +2% page-out limit and had zero commit waits.
+`e251197f8`. Round 3 reproduced the Round 2 page-outs, clean discards,
+page-ins, peak extents and commit waits. All three profiles passed the
++2% page-out limit.
 
-| RAM | Page-outs, base | Round 1 | Round 2 | Change vs base | Clean discards | Page-ins | Peak extents | Commit waits |
+| RAM | Page-outs, base | Round 1 | Rounds 2 and 3 | Change vs base | Clean discards | Page-ins | Peak extents | Commit waits |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 128 MiB | 12,253 | 14,451 | 12,250 | −0.02% | 8,189 | 12,118 | 4 | 0 |
 | 256 MiB | 13,886 | 17,200 | 13,873 | −0.09% | 7,774 | 13,392 | 5 | 0 |
@@ -97,7 +122,7 @@ returned to one extent after idle shrink.
 * The simulated 192 MiB commit burst without paging previously had two
   growths, 626 ms waiting and 13 late admissions. All three counts fell to
   zero. The full-disk case verified all 5,119 pages. The Round 2 pager
-  run passed 38,756,950 checks.
+  run passed 38,756,950 checks and Round 3 passed 38,866,568.
 * With both zones empty, the pool supplied one urgent map and six more
   on the next step. An empty pool retried when one frame returned.
   Losing the last free frame during reservation preserved the disk
@@ -107,6 +132,17 @@ returned to one extent after idle shrink.
   and growth-pending 30,000 ms limits. Admission for physical headroom
   plus 4,096 pages succeeded immediately after successive trims. The
   partial-maximum and inexact free-count checks passed.
+* With all host page allocations refused after open, the production FAT32
+  adapter grew, reserved, mapped and trimmed successfully. In the control
+  without the fallback, allocation 118 failed during a 32 to 16 MiB trim.
+  The visible size reached 18 MiB and 13 MiB of clusters had been freed.
+  A fresh grow restored the extent and `fsck.fat -n` passed. In the pager
+  model no free slot mapped a released sector after the failed trim.
+* Persistent backend ENOMEM went from 100 to one attempt in one second
+  and from 3,000 to 30 attempts during a 30-second committed fault.
+  The 128 MiB idle test with 3,200 dirty pages stopped at 2,552 copies
+  with 1,544 slots free, zero page-outs and one extent. Round 2 grew to
+  two extents after 2,560 copies.
 * On FAT32 the 8,192 cached seek and 1 KiB read pairs averaged 2.57 µs
   before and 1.99 µs after. Exact first hits fell from 5.52 to 2.57 µs.
   The adaptive reader took three locks per read and still trained read-ahead.

@@ -73,6 +73,7 @@ static struct {
     void *ctx;
     bool opened, boot_ready, grow_blocked, out_busy, workers, cancel_requested;
     uint64_t idle_since, last_demand, last_prewrite, last_record, last_violation, grow_retry;
+    uint64_t grow_after; /* short backend ENOMEM delay, independent of disk headroom */
     /* fx-commitwait: the last disk sample (manager context only), read by
      * pager_growable_pages in any context. */
     uint64_t space_at;
@@ -432,10 +433,10 @@ bool pager_prewrite_step(uint64_t now)
     if (now - pager.last_prewrite < PAGER_PREWRITE_GAP_MS) return false;
     if (pager.last_demand && now - pager.last_demand < PAGER_DEMAND_QUIET_MS) return false;
     struct mm_ledger v; ledger_snapshot(&v);
-    /* Above the high watermark nothing approaches reclaim; under pressure
-     * mandatory reclaim owns the queue. Keep a batch of slots for it. */
+    /* A speculative batch must leave mandatory reclaim above the growth
+     * mark even when the last queued copy completes. */
     if (v.pressure || v.zone[ZONE_NORMAL].free > v.high + v.high / 2) return false;
-    if (pager.counts[ST_FREE] <= PAGER_BATCH) return false;
+    if (pager.counts[ST_FREE] <= keep_floor() + PAGER_SLOT_LOW + PAGER_BATCH) return false;
     if (pager.backend->idle && !pager.backend->idle(pager.ctx)) return false;
     pager.last_prewrite = now;
     pager.cancel_requested = false;
@@ -587,7 +588,7 @@ static int grow_for(const char *reason, uint32_t count)
     /* A map shortage retries in 10 ms. Avoid repeated volume queries and
      * disk failure logs until we have at least one frame to publish. */
     if (!pager.spares) refill_spares(1);
-    if (!pager.spares) { pager.stats.grow_failures++; return -PAGER_ENOMEM; }
+    if (!pager.spares) return -PAGER_EAGAIN;
     uint64_t begin = now_ms();
     uint64_t free = 0, capacity = 0;
     uint32_t unit, first = pager.extents;
@@ -732,23 +733,25 @@ static bool shrink_one(uint64_t now)
     retire_extent(index);
     pager.shrinking = true;
     int e = pager.backend->shrink ? pager.backend->shrink(pager.ctx, pager.extents) : 0;
-    if (e) {
-        pager.stats.shrink_failures++;
-        /* Restore the original frame and its bad slots without allocating. */
-        install_extent(x);
-    } else {
-        pager.stats.shrinks++;
-        if (pager.spares < PAGER_GROW_MAX_EXTENTS) pager.spare[pager.spares++] = x;
-        else mm_free(x->phys, MM_PAGER);
-    }
-    /* Keep the last ceiling through the trim, then account the actual
-     * disk result, including a failed trim with a restored extent. */
+    /* Even a failed trim may have released clusters. Only a fresh grow
+     * can establish ownership and publish a new map for this index. */
+    if (e) pager.stats.shrink_failures++;
+    else pager.stats.shrinks++;
+    if (pager.spares < PAGER_GROW_MAX_EXTENTS) pager.spare[pager.spares++] = x;
+    else mm_free(x->phys, MM_PAGER);
+    /* Keep the last ceiling through the trim, then sample the actual disk. */
     uint64_t free, capacity; uint32_t unit;
     (void)space_sample(&free, &capacity, &unit);
     pager.shrinking = false;
     (void)now; /* consecutive trailing extents may follow on later steps */
     klog("[pager] shrink extents=%u capacity=%u result=%d", pager.extents, pager.capacity, e);
     return true;
+}
+/* Both the worker predicate and timer-driven steps respect the backoff. */
+static bool growth_possible(uint64_t now)
+{
+    return pager.state == PAGER_ACTIVE && !pager.sticky && pager.extents < pager_max_extents() &&
+           now >= pager.grow_after && !(pager.grow_blocked && now - pager.grow_retry < GROW_RETRY_MS);
 }
 bool pager_manager_step(uint64_t now)
 {
@@ -770,18 +773,22 @@ bool pager_manager_step(uint64_t now)
     bool urgent = slots_low();
     uint32_t count = urgent ? 1 : followup_count();
     if (!count) pager.grow_more = false;
-    if (count && !pager.grow_blocked && pager.extents < pager_max_extents()) {
+    if (count && growth_possible(now)) {
         uint64_t began = now_ms();
         int e = grow_for("pageout", count);
         if (!e) {
             pager.grow_more = urgent && pager.backend->reserve && pager.space_known && commit_headroom() < 0;
-        } else if (e != -PAGER_ECANCELED && e != -PAGER_ENOMEM) {
+        } else if (e == -PAGER_ENOMEM) {
+            /* The backend may already have done disk work. Keep the
+             * commit allowance, but delay the next attempt from completion. */
+            pager.grow_after = now_ms() + PAGER_SPACE_RETRY_MS;
+        } else if (e != -PAGER_ECANCELED && e != -PAGER_EAGAIN) {
             pager.grow_blocked = true;
             pager.grow_retry = now + (now_ms() - began);
         }
         /* No map yet: let the worker sleep a tick and retry without
          * withdrawing growable commit or entering the disk backoff. */
-        progress = e != -PAGER_ENOMEM;
+        progress = e != -PAGER_EAGAIN;
         pager.idle_since = now;
     } else if (now - pager.idle_since >= PAGER_SHRINK_IDLE_MS && !pager.inflight &&
                !reclaim_writeback_waiting()) progress = shrink_one(now);
@@ -790,19 +797,17 @@ out:
     pager_order_exit(PAGER_ORDER_MANAGER);
     return progress;
 }
-/* Never keep the non-preemptible manager runnable through retry backoff. */
-static bool growth_possible(uint64_t now)
-{
-    return pager.state == PAGER_ACTIVE && !pager.sticky && pager.extents < pager_max_extents() &&
-           !(pager.grow_blocked && now - pager.grow_retry < GROW_RETRY_MS);
-}
 bool pager_manager_ready(uint64_t now)
 {
     if (!pager.boot_ready || !pager.backend) return false;
     if (!pager.opened) return true;
     return growth_possible(now) && (slots_low() || followup_count());
 }
-bool pager_growth_pending(void) { return pager.growing || pager_manager_ready(now_ms()); }
+bool pager_growth_pending(void)
+{
+    uint64_t now = now_ms();
+    return pager.growing || (now < pager.grow_after && slots_low()) || pager_manager_ready(now);
+}
 void pager_anticipate(void)
 {
     if (!pager.workers || !pager.boot_ready || !pager.backend || !pager.opened ||

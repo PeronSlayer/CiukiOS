@@ -9,7 +9,6 @@
 #pragma weak blackbox_checkpoint
 #include "../include/ciuki/fat_native.h"
 bool fat_native_ready(void) { return true; }
-#define FAT_TX_SECTORS CACHE_RESERVE_MAX
 #define FAT_TX_CLUSTERS FAT_TRANSACTION_CLUSTERS
 #define FAT_JOURNAL_CLUSTERS (4096u/sizeof(uint32_t))
 /* f1-89 Amendment 1 item 3: a transaction is built from ordinary 4 KiB
@@ -19,10 +18,9 @@ bool fat_native_ready(void) { return true; }
  * pages in all); a lookup adds read-copy pages only as it reads. */
 struct fat_tx_meta { struct fat_entry original, visible, replacement, unlink_entry; struct fat_cursor cursor;
     uint32_t *capacity_claim; uint32_t claim_pending, claim_credit; };
-#define FAT_TX_READ_PAGES 4u
-#define FAT_TX_PAGE_SECTORS 8u
 struct fat_transaction {
     struct fat_transaction *next;
+    struct fat_tx_reserve *reserve;
     struct fat_volume *source, view;
     struct fat_transaction_guard guard;
     struct fat_entry entry;
@@ -98,21 +96,49 @@ static uint8_t *tx_snap(struct fat_transaction *t, unsigned i) {
 static uint8_t *read_copy(struct fat_transaction *t, unsigned i) {
     return t->read_pages[i/FAT_TX_PAGE_SECTORS]+(size_t)(i%FAT_TX_PAGE_SECTORS)*512;
 }
+/* The pagefile manager cannot reclaim RAM by paging out until its FAT
+ * transaction succeeds. Keep the borrowed pages in the suffix so mixed
+ * allocations return precisely the frames the caller already owns. */
+static void *transaction_page(struct fat_tx_reserve *r) {
+    void *p=fs_page_alloc();
+    if (!p && r && r->count) {
+        p=r->page[--r->count];
+        memset(p,0,4096);
+    }
+    return p;
+}
+static void transaction_page_free(struct fat_tx_reserve *r, void *p) {
+    if (!p) return;
+    if (r) for (unsigned i=r->count;i<FAT_TX_RESERVE_PAGES;i++) {
+        if (r->page[i]!=p) continue;
+        r->page[i]=r->page[r->count];
+        r->page[r->count++]=p;
+        return;
+    }
+    fs_page_free(p);
+}
 static void transaction_free(struct fat_transaction *t) {
     if (!t) return;
-    fs_page_free(t->meta); fs_page_free(t->clusters);
+    struct fat_tx_reserve *r=t->reserve;
+    transaction_page_free(r,t->meta); transaction_page_free(r,t->clusters);
     for (unsigned i=0;i<FAT_TX_SECTORS/FAT_TX_PAGE_SECTORS;i++) {
-        fs_page_free(t->image_pages[i]); fs_page_free(t->base_pages[i]); fs_page_free(t->snap_pages[i]);
+        transaction_page_free(r,t->image_pages[i]);
+        transaction_page_free(r,t->base_pages[i]);
+        transaction_page_free(r,t->snap_pages[i]);
     }
-    for (unsigned i=0;i<FAT_TX_READ_PAGES;i++) fs_page_free(t->read_pages[i]);
-    fs_page_free(t);
+    for (unsigned i=0;i<FAT_TX_READ_PAGES;i++) transaction_page_free(r,t->read_pages[i]);
+    transaction_page_free(r,t);
 }
-static struct fat_transaction *transaction_alloc(bool mutation) {
-    struct fat_transaction *t=fs_page_alloc();
-    if (!t || !mutation) return t;
-    t->meta=fs_page_alloc(); t->clusters=fs_page_alloc();
+static struct fat_transaction *transaction_alloc(bool mutation, struct fat_tx_reserve *r) {
+    struct fat_transaction *t=transaction_page(r);
+    if (!t) return 0;
+    t->reserve=r;
+    if (!mutation) return t;
+    t->meta=transaction_page(r); t->clusters=transaction_page(r);
     for (unsigned i=0;i<FAT_TX_SECTORS/FAT_TX_PAGE_SECTORS;i++) {
-        t->image_pages[i]=fs_page_alloc(); t->base_pages[i]=fs_page_alloc(); t->snap_pages[i]=fs_page_alloc();
+        t->image_pages[i]=transaction_page(r);
+        t->base_pages[i]=transaction_page(r);
+        t->snap_pages[i]=transaction_page(r);
     }
     bool complete=t->meta && t->clusters;
     for (unsigned i=0;i<FAT_TX_SECTORS/FAT_TX_PAGE_SECTORS;i++)
@@ -364,7 +390,8 @@ static int readsec(struct fat_volume *v, uint64_t s, void *b) {
         int e=readsec_device(v,s,b);
         if (!e) {
             unsigned page=t->read_count/FAT_TX_PAGE_SECTORS;
-            if (t->read_count<FAT_TX_READ_PAGES*FAT_TX_PAGE_SECTORS && !t->read_pages[page]) t->read_pages[page]=fs_page_alloc();
+            if (t->read_count<FAT_TX_READ_PAGES*FAT_TX_PAGE_SECTORS && !t->read_pages[page])
+                t->read_pages[page]=transaction_page(t->reserve);
             if (t->read_count<FAT_TX_READ_PAGES*FAT_TX_PAGE_SECTORS && t->read_pages[page]) {
                 t->read_sectors[t->read_count]=s; memcpy(read_copy(t,t->read_count++),b,512);
             } else t->read_overflow=true; /* validated by the sequence only */
@@ -4424,7 +4451,7 @@ static int transaction_run(struct fat_volume *source, const struct fat_transacti
                            const struct fat_transaction_guard *guard) {
     if (!source || !a || !guard || !guard->enter || !guard->leave || !guard->retire || source->dev->logical) return -FS_EOPNOTSUPP;
     bool mutation=a->op!=FAT_TX_LOOKUP && a->op!=FAT_TX_NEXT && a->op!=FAT_TX_COMMIT;
-    struct fat_transaction *t=transaction_alloc(mutation);
+    struct fat_transaction *t=transaction_alloc(mutation,a->reserve);
     if (!t) return -FS_ENOMEM;
     t->source=source; t->guard=*guard;
     t->op=a->op;

@@ -273,6 +273,16 @@ struct fat_transaction_guard {
     int (*try_resume)(void *);
 };
 #define FAT_TRANSACTION_CLUSTERS 256u
+/* One transaction at a time per caller. The head, metadata and cluster
+ * claims, image/base/snapshot sets and lazy read copies all fit. */
+#define FAT_TX_SECTORS CACHE_RESERVE_MAX
+#define FAT_TX_PAGE_SECTORS 8u
+#define FAT_TX_READ_PAGES 4u
+#define FAT_TX_RESERVE_PAGES (3u + 3u * (FAT_TX_SECTORS / FAT_TX_PAGE_SECTORS) + FAT_TX_READ_PAGES)
+struct fat_tx_reserve {
+    void *page[FAT_TX_RESERVE_PAGES];
+    unsigned count; /* available prefix, borrowed pages stay in the suffix */
+};
 enum fat_transaction_op { FAT_TX_CREATE, FAT_TX_WRITE, FAT_TX_LOG_WRITE,
     FAT_TX_COMMIT, FAT_TX_REMOVE, FAT_TX_RENAME, FAT_TX_LOOKUP, FAT_TX_PUBLISH, FAT_TX_EXTEND,
     FAT_TX_RENAME_REPLACE, FAT_TX_TRUNCATE, FAT_TX_RESERVE, FAT_TX_NEXT, FAT_TX_SET_METADATA,
@@ -316,6 +326,7 @@ struct fat_transaction_args {
     void (*visible)(void *, const struct fat_entry *);
     void *visible_ctx;
     void (*unlinked)(void *, bool replacement);
+    struct fat_tx_reserve *reserve; /* optional, private to this caller */
 };
 int fat_transaction_run(struct fat_volume *, const struct fat_transaction_args *,
                          const struct fat_transaction_guard *);
