@@ -229,7 +229,7 @@ int display_drawable_drm_control(void *service, uint32_t pid, struct ciuki_w32_r
      * moment were handed to the family: the desktop cannot move or cover the window between the verification
      * and the hardware write (DRI1 held the hardware lock for the same reason). The desktop's own drawable
      * update waits for the request, which the family bounds (its drain deadlines). */
-    if (!e && (r->kind==CIUKI_DRM_CONTROL || r->kind==CIUKI_DRM_CONTROL_REF) && drm_window_clip_wanted(service)) {
+    if (!e && (r->kind==CIUKI_DRM_CONTROL || r->kind==CIUKI_DRM_CONTROL_REF) && drm_window_clip_wanted(service,r)) {
         struct render3d_window w; place(&w,d);
         w.flags=0;
         if (!d->count || !presentable(d)) w.count=0;   /* nothing of the window may be written */

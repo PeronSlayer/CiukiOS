@@ -86,7 +86,8 @@ def generate(tree):
     # Guard all fallthrough releases so a refused native backing retirement
     # retains the private state and its unfinished original stage for retry.
     frontend=frontend.replace('\tcloseXvMCLowLevel(pViaXvMC->xl);',
-        '\tcloseXvMCLowLevel(pViaXvMC->xl); if (CX_failed()) return BadAccess; pViaXvMC->resources=context_mutex;')
+        '\tcloseXvMCLowLevel(pViaXvMC->xl); if (CX_ll_retained()) return BadAccess; pViaXvMC->xl=NULL; '
+        'pViaXvMC->resources=context_mutex; if (CX_failed()) return BadAccess;')
     frontend=frontend.replace('\t_xvmc_destroy_context(display, context);',
         '\tif (_xvmc_destroy_context(display, context)) { XUnlockDisplay(display); return BadAccess; }')
     frontend=frontend.replace('\tpthread_mutex_destroy(&pViaXvMC->ctxMutex);',
@@ -105,11 +106,10 @@ def generate(tree):
         assert read_count==3
         low=low.replace('malloc(sizeof(XvMCLowLevel))','calloc(1,sizeof(XvMCLowLevel))')
         low=low.replace('*xl->tsP = 0;','*xl->tsP = 0; __sync_synchronize();')
-        low=low.replace('    xl->state = ll_init;', '    xl->state = ll_init;')
         low=low.replace('    xl->use_agp = useAgp;', '    xl->fbStride=fbStride; xl->fbDepth=fbDepth; xl->width=width; xl->height=height; xl->chipId=chipId;\n    xl->use_agp = useAgp;',1) if not pro else low
-        # A failed submission cannot be erased by the original read/clear
-        # error convention or followed by unsafe release.
-        low=low.replace('xl->errors = 0;', 'xl->errors = 0;')
+        # The original unbounded EAGAIN resubmission keeps its predicate and
+        # gains the checked native retry (owner readiness, clock progress
+        # and the client call budget; see CX_retry).
         low=low.replace('} while (-EAGAIN == ret);','} while (-EAGAIN == ret && CX_retry());')
         # A refused flush poisons this endpoint. Keep original packet
         # framing, but never let a void flush lead to a buffer overrun or a
@@ -117,6 +117,12 @@ def generate(tree):
         if pro:
             low=low.replace('cb->flushFunc(cb, xl);','cb->flushFunc(cb, xl); if(CX_failed())return;')
             low=low.replace('(cb)->flushFunc(cb, xl);','(cb)->flushFunc(cb, xl); if(CX_failed())return;')
+            # A refused CMDBUFFER keeps the original diagnostic dump, bounded
+            # to its first eight register pairs instead of the payload size
+            # (up to 4096 lines; review r1 finding 9e).
+            old='\t    for (i = 0; i < cb->pos; i += 2) {'
+            assert low.count(old)==1
+            low=low.replace(old,'\t    for (i = 0; i < cb->pos && i < 16; i += 2) {')
             low=low.replace('(cb)->buf[(cb)->pos++] = (val);',
                 'if(CX_failed() || (cb)->pos >= (cb)->bufSize){CX_fail();return;} (cb)->buf[(cb)->pos++] = (val);')
             low=low.replace('(cb)->buf[(cb)->pos++] = (val1);',
@@ -134,12 +140,25 @@ def generate(tree):
                 '    if(CX_failed() || xl->pci_pos>LL_PCI_CMDBUF_SIZE-2){CX_fail();return;}\n    if (flags)\n\txl->curWaitFlags |= flags;')
         low=low.replace('gettimeofday(&then, &here);','gettimeofday(&then, &here); CX_wait_begin();')
         low=low.replace('gettimeofday(&now, &here);','gettimeofday(&now, &here); if (!CX_retry()) { xl->errors|=LL_DMA_TIMEDOUT; break; }')
+        # The low-level close reports whether it actually retained xl. Its
+        # caller advances the context stage only on an actual release, so a
+        # freed record is never revisited (review r1 finding 1).
         low=low.replace('    viaDMACleanupTimeStamp(xl);\n    free(xl);',
-            '    if (viaDMACleanupTimeStamp(xl)) { CX_fail(); return; }\n    free(xl);')
+            '    if (viaDMACleanupTimeStamp(xl)) { CX_ll_retain(1); CX_fail(); return; }\n    CX_ll_retain(0); free(xl);')
+        if pro:
+            old='    XvMCLowLevel *xl = (XvMCLowLevel *) xlp;\n\n    releaseXvMCLowLevel(xl);\n}'
+            assert low.count(old)==1
+            low=low.replace(old,'    XvMCLowLevel *xl = (XvMCLowLevel *) xlp;\n\n    CX_ll_retain(releaseXvMCLowLevel(xl) != NULL);\n}')
         low=low.replace('\tviaDMACleanupTimeStamp(xl);',
             '\tif (viaDMACleanupTimeStamp(xl)) { CX_fail(); return xl; }')
         low=low.replace('\tcleanupLowLevelBuf(xl, &xl->scale);', '\tcleanupLowLevelBuf(xl, &xl->scale); if(CX_failed())return xl; xl->state=ll_timeStamp;')
-        low=low.replace('    mem->size = 0;', '    if (CX_failed()) return;\n    mem->size = 0;') if pro else low
+        if pro:
+            old='\t    mem->size = 0;\n\t    return -1;'
+            assert low.count(old)==1
+            low=low.replace(old,'\t    if (CX_failed()) return -1;\n\t    mem->size = 0;\n\t    return -1;')
+            old='\tdrmCommandWrite(xl->fd, DRM_VIA_FREEMEM, mem, sizeof(*mem));\n    mem->size = 0;'
+            assert low.count(old)==1
+            low=low.replace(old,'\tdrmCommandWrite(xl->fd, DRM_VIA_FREEMEM, mem, sizeof(*mem));\n    if (CX_failed()) return;\n    mem->size = 0;')
         # Original packet UB/tail fixes match the existing complete packet
         # port, without a change to grammar or register order.
         low=re.sub(r'(ctx->\w+_matrix\[j \+ 3\]) << 24',r'((CARD32)\1) << 24',low)

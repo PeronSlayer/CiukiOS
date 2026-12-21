@@ -38,7 +38,7 @@ def generate(tree):
             old = 'unsigned long hash = HashHash(key);'
             assert text.count(old) == 1
             text = text.replace(old, old + '\n    if (hash >= HASH_SIZE) { if (h) *h = hash; return NULL; }')
-            old = 'if (HashFind(table, key, &hash)) return 1;'
+            old = 'if (HashFind(table, key, &hash)) return 1; /* Already in table */'
             assert text.count(old) == 1
             text = text.replace(old, old + '\n    if (hash >= HASH_SIZE) return -1;')
         text = re.sub(r'\b(drm(?:Hash|Random)\w*)\b', r'NXD_\1', text)

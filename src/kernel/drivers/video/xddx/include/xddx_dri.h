@@ -12,6 +12,10 @@ int *xddx_errno_location(void);
 int xddx_dri1_available(void);
 void xddx_dri1_reset(void);
 int xddx_dri1_busy(void);
+/* DRIExtensionInit once per server generation (xf86dri.c XFree86DRIExtensionInit). */
+Bool xddx_dri1_extension_init(void);
+/* An XF86DRI context resource of this name is still listed. */
+Bool xddx_dri1_context_listed(XID id);
 /* Native synchronous request passes use the whole upstream block/wakeup
  * callbacks to lend/reacquire the server hardware lock between requests. */
 int xddx_dri1_resume(struct xddx *);

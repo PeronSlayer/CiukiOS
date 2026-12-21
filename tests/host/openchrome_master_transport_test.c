@@ -133,6 +133,26 @@ int main(void)
         uc_replay_native_fail_allocation(1);
         assert(drmMap(fd,handle,8192,&first)<0 && !server.drm_maps);
         assert(!drmMap(fd,handle,8192,&first) && first==sarea);
+        /* Linux v6.1.100 drm_master_open/drm_mmap_locked/drm_ioctl_permit:
+         * the first file is the master; an unauthenticated other file maps
+         * nothing and issues no DRM_AUTH or DRM_MASTER ioctl. */
+        assert(drmMap(second,handle,8192,&second_view)==-13); second_view=NULL;
+        assert(drmIsMaster(fd) && !drmIsMaster(second));
+        drm_via_dma_init_t probe={.func=VIA_DMA_INITIALIZED};
+        assert(drmCommandWrite(second,DRM_VIA_DMA_INIT,&probe,sizeof(probe))==-13);
+        drm_irq_busid_t busid={.busnum=1};
+        assert(drmIoctl(second,DRM_IOCTL_IRQ_BUSID,&busid)<0);
+        /* drm_getmagic/drm_authmagic: the lowest free magic names a file once
+         * and stays reserved; AUTH_MAGIC is the master's and single use. */
+        drm_magic_t magic=0,again=0,master_magic=0;
+        assert(!drmGetMagic(second,&magic) && magic==1 && !drmGetMagic(second,&again) && again==1);
+        assert(drmAuthMagic(second,magic)==-13);
+        assert(drmAuthMagic(fd,magic+1)==-22 && drmAuthMagic(fd,0)==-22);
+        assert(!drmAuthMagic(fd,magic) && drmAuthMagic(fd,magic)==-22);
+        assert(!drmGetMagic(second,&again) && again==magic);
+        assert(!drmGetMagic(fd,&master_magic) && master_magic==2);
+        assert(!drmCommandWrite(second,DRM_VIA_DMA_INIT,&probe,sizeof(probe)));
+        assert(drmIoctl(second,DRM_IOCTL_IRQ_BUSID,&busid)<0 && !drmIsMaster(second)); /* still not master */
         assert(!drmMap(second,handle,8192,&second_view) && second_view==sarea);
         assert(sarea[4096]==0x6a); /* ADD_MAP/map never zero the live SAREA */
         assert(drmClose(fd)<0 && uc_via_master_stop(master)==-16);
@@ -150,7 +170,17 @@ int main(void)
         assert(drmAddMap(fd,0,30u<<20,DRM_AGP,0,&forbidden)==-13);
         assert(!drmRmMap(fd,handle));
         drm_context_t missing=0; assert(!drmCreateContext(fd,&missing) && missing);
-        drm_context_t duplicate=0; assert(drmCreateContext(second,&duplicate)<0);
+        drm_context_t duplicate=0; assert(drmCreateContext(second,&duplicate)==-13);
+        /* drm_legacy_addctx/rmctx: further contexts of the master's file (an
+         * X server DRICreateContext); removal runs context_dtor; the file
+         * close flushes the remaining one (drm_legacy_ctxbitmap_flush). */
+        drm_context_t extra=0,kept=0;
+        assert(!drmCreateContext(fd,&extra) && extra && extra!=missing);
+        assert(!drmCreateContext(fd,&kept) && kept && kept!=extra && kept!=missing);
+        assert(drmDestroyContext(second,extra)==-13);
+        assert(!drmDestroyContext(fd,extra) && drmDestroyContext(fd,extra)==-22);
+        uc_replay_native_fail_allocation(1);
+        drm_context_t refused=0; assert(drmCreateContext(fd,&refused)==-12 && !refused);
         assert(!drmSetContextFlags(fd,missing,DRM_CONTEXT_PRESERVED));
         drm_context_t flags=0; assert(!drmGetContextFlags(fd,missing,&flags) && flags==DRM_CONTEXT_PRESERVED);
         assert(!drmGetLock(fd,missing,0) && !drmUnlock(fd,missing));

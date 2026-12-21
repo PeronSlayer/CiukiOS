@@ -100,10 +100,25 @@ def view():
           '    if (!record) drmDestroyContext(pDRIPriv->drmFD, *pHWContext);\n    return record;')
     patch('    drmAddContextTag(pDRIPriv->drmFD, hHWContext, pDRIContextPriv);',
           '    if (drmAddContextTag(pDRIPriv->drmFD, hHWContext, pDRIContextPriv)) { xfree(pDRIContextPriv); return NULL; }')
+    # 1.7.7 ignores AddResource's result although its allocation failure
+    # already ran the delete function (a dead context returned as live).
+    # Reserve the name first, so a refusal runs DRIContextPrivDelete exactly
+    # once (driver DestroyContext, then drmDestroyContext) and fails.
     patch('    AddResource(context, DRIContextPrivResType, (pointer)pDRIContextPriv);',
-          '    if (!AddResource(context, DRIContextPrivResType, (pointer)pDRIContextPriv)) { DRIDestroyContextPriv(pDRIContextPriv); return FALSE; }')
-    patch('    long prev  = 0;', '    long prev  = 0;\n    unsigned attempts = 0;')
+          '    pointer ticket = xddx_resource_reserve(context, DRIContextPrivResType);\n'
+          '    if (!ticket || !xddx_resource_commit(ticket, (pointer)pDRIContextPriv)) {\n'
+          '        if (ticket) xddx_resource_cancel(ticket);\n'
+          '        DRIContextPrivDelete((pointer)pDRIContextPriv, context);\n'
+          '        return FALSE;\n'
+          '    }')
+    # The drawable lock keeps upstream's clock budget, shortened from 10 s to
+    # the server's engine bound (XDDX_ENGINE_BUDGET_US), and faults instead
+    # of stealing the lock. The attempt count only detects a frozen clock: it
+    # restarts whenever the millisecond clock advances (fx-chromefin part 9,
+    # as the XvMC waits), so it never ends a running budget early.
+    patch('    long prev  = 0;', '    long prev  = 0;\n    long last = 0;\n    unsigned attempts = 0;')
     patch('\tif (msecs - prev < 250) count *= 2; /* Not more than 0.5S */',
+          '        if (msecs != last) { last = msecs; attempts = 0; }\n'
           '        if (++attempts >= 256 || msecs >= (long)(XDDX_ENGINE_BUDGET_US / 1000u)) { dri_native_fault("dri1_drawable_lock_timeout"); return; }\n'
           '        if (msecs - prev < 250 && count < (1 << 20)) count *= 2;')
     patch('    DRM_SPINLOCK_TAKE(lock, val);', '    dri_native_fault("dri1_drawable_lock_timeout");')

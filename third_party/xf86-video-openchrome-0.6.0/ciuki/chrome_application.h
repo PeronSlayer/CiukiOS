@@ -2,12 +2,20 @@
  * No MPEG, overlay, allocation-layout or resource-lifetime algorithm here.
  * Included once by chrome_port.c; private to its existing server instance.
  * SPDX-License-Identifier: MIT */
+/* An XF86DRI DestroyContext the in-kernel client sent inside a DIX
+ * pre-unlink guard (via_xvmc_client_impl.h uniDRIDestroyContext). */
+struct chrome_dri_release { struct chrome_dri_release *next; XID id; };
 struct chrome_application {
     ClientRec client;
     struct chrome_port *port;
     uint64_t generation;
     uint32_t pid, next;
     bool busy;
+    /* Endpoints whose DDX context already retired during a failed creation
+     * while DIX kept the name (review r1 finding 9b): no cPriv owns them. */
+    struct chrome_xvmc_connection *orphans;
+    bool orphans_pro;
+    struct chrome_dri_release *dri_released;
 };
 bool chrome_port_application_busy(const struct chrome_port *p) { return p && p->applications; }
 static int live(struct chrome_port *);
@@ -47,6 +55,35 @@ static int application_protocol(struct chrome_application *a, void *request, uns
 }
 static int application_client_protocol(void *ctx,void *request,unsigned bytes,void *reply,unsigned capacity,unsigned *written)
 { return application_protocol(ctx,request,bytes,reply,capacity,written); }
+/* XAllocID: names come from the session's one X11 resource range. */
+static XID application_client_alloc_id(void *ctx)
+{
+    struct chrome_application *a=ctx;
+    return a->next<=RESOURCE_ID_MASK ? application_id(a,a->next++) : 0;
+}
+static bool application_client_release_dri(void *ctx,XID id)
+{
+    struct chrome_application *a=ctx;
+    struct chrome_dri_release *r=xalloc(sizeof(*r));
+    if(!r)return false;
+    *r=(struct chrome_dri_release){a->dri_released,id};a->dri_released=r;
+    return true;
+}
+/* X.Org processes the client's asynchronous XF86DRIDestroyContext after the
+ * XvMC request that retired the context: complete the ones sent inside its
+ * guard (ProcXF86DRIDestroyContext's DRIDestroyContext). FALSE while one is
+ * still listed. */
+static bool application_dri_complete(struct chrome_application *a)
+{
+    ScreenPtr screen=a->port->server->current ? a->port->server->current->scrn->pScreen : NULL;
+    for(struct chrome_dri_release **link=&a->dri_released;*link;){
+        struct chrome_dri_release *r=*link;
+        if(screen)DRIDestroyContext(screen,r->id);
+        if(xddx_dri1_context_listed(r->id)){link=&r->next;continue;}
+        *link=r->next;xfree(r);
+    }
+    return !a->dri_released;
+}
 static bool application_client_ready(void *ctx)
 {
     struct chrome_application *a=ctx;
@@ -113,15 +150,22 @@ static int application_create(struct chrome_application *a, ScrnInfoPtr scrn,
             .context_id=id, .port=xddx_xvmc_port(scrn->pScreen, r->src_x, r->src_y), .surface_type_id=r->format,
             .width=(r->width+15)&~15u, .height=(r->height+15)&~15u, .flags=r->flags};
         if (!q.port) return -95;
-        struct chrome_xvmc_client_transport t={scrn,&a->client,a,application_client_protocol,application_client_ready};
+        struct chrome_xvmc_client_transport t={scrn,&a->client,a,application_client_protocol,application_client_ready,
+            application_client_alloc_id,application_client_release_dri};
         struct chrome_xvmc_connection *connection=NULL;
         VIAPtr via=VIAPTR(scrn);
         bool pro=via->ChipId==PCI_CHIP_VT3259 || via->ChipId==PCI_CHIP_VT3364;
         e=pro ? chrome_xvmc_pro_create(&t,id,q.port,r->format,r->width,r->height,r->flags,&connection) :
                 chrome_xvmc_normal_create(&t,id,q.port,r->format,r->width,r->height,r->flags,&connection);
+        bool attached=false;
         for(unsigned i=0;i<VIA_XVMC_MAX_CONTEXTS;i++)if(via->xvmc.contexts[i]==id && via->xvmc.cPrivs[i]){
             via->xvmc.cPrivs[i]->native_connection=connection;
             via->xvmc.cPrivs[i]->native_client_pro=pro;
+            attached=true;
+        }
+        if(connection && !attached) {
+            *(pro?chrome_xvmc_pro_link:chrome_xvmc_normal_link)(connection)=a->orphans;
+            a->orphans=connection;a->orphans_pro=pro;
         }
     } else if (r->operation == CIUKI_XVMC_CREATE_SURFACE) {
         if (!parent) return -22;
@@ -148,7 +192,9 @@ static int application_destroy(struct chrome_application *a, struct ciuki_drm_xv
         .xvmcReqType=r->operation==CIUKI_XVMC_DESTROY_CONTEXT ? xvmc_DestroyContext :
             r->operation==CIUKI_XVMC_DESTROY_SURFACE ? xvmc_DestroySurface : xvmc_DestroySubpicture};
     unsigned used = 0;
-    return application_protocol(a, &q, sizeof(q), NULL, 0, &used);
+    int e = application_protocol(a, &q, sizeof(q), NULL, 0, &used);
+    if (!application_dri_complete(a) && !e) e = -16;
+    return e;
 }
 static bool application_coordinates(const struct ciuki_drm_xvmc *r)
 {
@@ -333,8 +379,17 @@ int chrome_port_application_close(struct chrome_port *p, struct chrome_applicati
     int e=live(p); if (e) return e;
     if (a->port!=p || a->pid!=pid || a->generation!=p->generation || a->busy) return -13;
     e=work_begin(p); if (e) return e;
+    /* Unattached endpoints retire first, while the client still authorizes
+     * their transport; a refused one keeps the session for a retry. */
+    while(a->orphans) {
+        struct chrome_xvmc_connection *c=a->orphans,
+            *next=*(a->orphans_pro?chrome_xvmc_pro_link:chrome_xvmc_normal_link)(c);
+        if((a->orphans_pro?chrome_xvmc_pro_destroy:chrome_xvmc_normal_destroy)(c)) return work_end(p,-16);
+        a->orphans=next;
+    }
     FreeClientResources(&a->client);
-    bool retained=xddx_client_active(&a->client) || xddx_client_closing(&a->client);
+    bool retained=!application_dri_complete(a) ||
+        xddx_client_active(&a->client) || xddx_client_closing(&a->client);
     if(!retained && p->applications==1 && p->application_video) {
         /* Return the original overlay cache too, so a later Mesa OPEN can
          * claim its original heap. StopVideo(TRUE) owns the actual hide,

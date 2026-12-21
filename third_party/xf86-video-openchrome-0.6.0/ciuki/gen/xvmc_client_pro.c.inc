@@ -543,7 +543,7 @@ releaseContextResources(CX_Display * display, XvMCContext * context,
         driDestroyHashContents(pViaXvMC->drawHash);
         drmHashDestroy(pViaXvMC->drawHash); pViaXvMC->drawHash=NULL; pViaXvMC->resources=context_lowLevel;
     case context_lowLevel:
-        closeXvMCLowLevel(pViaXvMC->xl); if (CX_failed()) return BadAccess; pViaXvMC->resources=context_mutex;
+        closeXvMCLowLevel(pViaXvMC->xl); if (CX_ll_retained()) return BadAccess; pViaXvMC->xl=NULL; pViaXvMC->resources=context_mutex; if (CX_failed()) return BadAccess;
     case context_mutex:
         pthread_mutex_destroy(&pViaXvMC->ctxMutex); pViaXvMC->resources=context_drmContext;
     case context_drmContext:
@@ -3354,7 +3354,7 @@ agpFlush(CX_ViaCommandBuffer * cb, XvMCLowLevel * xl)
 
         if (ret) {
             xl->errors |= LL_AGP_COMMAND_ERR;
-            for (i = 0; i < cb->pos; i += 2) {
+            for (i = 0; i < cb->pos && i < 16; i += 2) {
                 printf("0x%x, 0x%x\n", (unsigned)cb->buf[i],
                     (unsigned)cb->buf[i + 1]);
             }
@@ -3923,8 +3923,8 @@ updateLowLevelBuf(XvMCLowLevel * xl, LowLevelBuffer * buf,
 
         if (((ret = drmCommandWriteRead(xl->fd, DRM_VIA_ALLOCMEM, mem,
                         sizeof(*mem))) < 0) || mem->size != size) {
-            if (CX_failed()) return;
-    mem->size = 0;
+            if (CX_failed()) return -1;
+            mem->size = 0;
             return -1;
         }
     }
@@ -4053,7 +4053,7 @@ closeXvMCLowLevel(void *xlp)
 {
     XvMCLowLevel *xl = (XvMCLowLevel *) xlp;
 
-    releaseXvMCLowLevel(xl);
+    CX_ll_retain(releaseXvMCLowLevel(xl) != NULL);
 }
 
 #if 0                                  /* Under development */

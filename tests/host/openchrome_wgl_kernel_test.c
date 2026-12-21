@@ -5,6 +5,7 @@
 #include "src/kernel/drivers/video/unichrome/unichrome3d.h"
 #include "src/kernel/drivers/video/drm/drm.h"
 #include "drm_transport_model.h"
+#include <sys/mman.h>
 
 bool uc3d_precision_gate=true; /* Precision-policy input for already qualified-device calls. */
 
@@ -54,94 +55,303 @@ static int sarea_control(void *p,uint32_t pid,uint32_t op,void *data,uint32_t by
     return 0;
 }
 static int sarea_close(void *p) { assert(p==uc_via_sarea(bound_engine->drm) && !wgl_mapped);return 0; }
-static void *host_allocate(void *ctx,size_t n) { (void)ctx;return calloc(1,n); }
-static void host_free(void *ctx,void *p) { (void)ctx;free(p); }
 static bool model_qualified(void *ctx,uint32_t generation)
 {
     struct uc3d_device *d=ctx;
     return d->qualified && d->fullsize_qualified && d->perspective_qualified && !d->lost &&
         generation_valid(d->engine,generation);
 }
+/* Review r1 findings 2 and 6 (fx-chromefin part 9). The production media
+ * exclusion is linked: unichrome3d_owner.c uc3d_media_enter / uc3d_media_leave,
+ * extracted unchanged by the recipe, over fbdev's presenter section. These
+ * fakes keep drivers/fbdev.c's refusals: fbdev_render3d_enter answers -EBUSY
+ * while a mode change is set (live() is false while changing), while the
+ * section is held, or for another generation; fbdev_change_stopping is
+ * fbdev.c's proof that the caller is the change's own accelerator stop
+ * (mode_stop && mode_stop_task==g_current). */
+static bool fb_changing,fb_stopping,fb_held;
+static unsigned fb_enters,fb_leaves,fb_refusals;
+int fbdev_render3d_enter(uint32_t generation)
+{
+    if(fb_changing || fb_held || generation!=wgl_frame->generation){fb_refusals++;return -EBUSY;}
+    fb_held=true;fb_enters++;return 0;
+}
+void fbdev_render3d_leave(void) { assert(fb_held);fb_held=false;fb_leaves++; }
+bool fbdev_change_stopping(void) { return fb_stopping; }
+/* The fake compositor and the transport's windowed routing
+ * (openchrome_wgl_display.c around the production display_drawable.c). */
+void chrome_window_frame(const struct fb_device *);
+void chrome_window_presentable(bool);
+bool chrome_window_locked(void);
+int chrome_window_publish(uint32_t *,int,int,unsigned,unsigned,unsigned,const int32_t (*)[4]);
+int chrome_window_destroy(uint32_t);
+int chrome_window_route(struct render3d_service *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,
+                        const struct fb_device *);
+int chrome_window_unclipped(struct render3d_service *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,
+                            const struct fb_device *);
+unsigned chrome_window_routed(void);
+bool chrome_window_client_gone(uint32_t,uint32_t,uint32_t);
+/* The copied transport's user addresses are 32-bit (drm_transport_model.h:
+ * a user address is the pointer itself), so the client's records live in a
+ * low mapping. */
+#define USER_ARENA (64u<<10)
+#define USER_PAYLOAD 1024u
+static uint8_t *user_arena;
+static void user_arena_map(void)
+{
+    int flags=MAP_PRIVATE|MAP_ANONYMOUS;
+#ifdef MAP_32BIT
+    flags|=MAP_32BIT;
+#endif
+    void *p=mmap(NULL,USER_ARENA,PROT_READ|PROT_WRITE,flags,-1,0);
+    assert(p!=MAP_FAILED && (uintptr_t)p+USER_ARENA<=UINT32_MAX);
+    user_arena=p;
+}
+static uint32_t user_address(const void *p) { return (uint32_t)(uintptr_t)p; }
 struct media_exchange {
     struct ciuki_w32_render3d_args args;
-    void *payload;
-    unsigned bytes, reads, writes;
+    uint32_t pid, format;
+    unsigned reads, writes;
     bool window, read_fault, write_fault;
 };
-static int media_read(void *ctx,void *out,uint32_t address,uint32_t bytes)
+/* One CONTROL_REF through the copied transport (drm_model_dispatch,
+ * render3d_transport.c direct_control): the ioctl record, its argument and
+ * the data range are user memory; the argument is copied in, the family's
+ * reply bytes (drm_control_out) are copied back after every answer. bytes is
+ * what the client stores in its range, data_bytes/data_address what the
+ * ioctl record names. */
+static int media_raw(struct media_exchange *m,const struct ciuki_drm_xvmc *argument,const void *data,
+                     uint32_t bytes,uint32_t data_bytes,bool data_address)
 {
-    struct media_exchange *m=ctx;
-    if(m->read_fault || address!=1 || bytes!=m->bytes)return -EFAULT;
-    memcpy(out,m->payload,bytes);m->reads++;return 0;
-}
-static int media_write(void *ctx,uint32_t address,const void *data,uint32_t bytes)
-{
-    struct media_exchange *m=ctx;
-    if(m->write_fault || address!=1 || bytes!=m->bytes)return -EFAULT;
-    memcpy(m->payload,data,bytes);m->writes++;return 0;
+    struct ciuki_drm_ioctl_ref *ref=(void *)user_arena;
+    struct ciuki_drm_xvmc *copy=(void *)(user_arena+256);
+    uint8_t *payload=user_arena+USER_PAYLOAD;
+    assert(bytes<=USER_ARENA-USER_PAYLOAD);
+    *copy=*argument;
+    if(bytes)memcpy(payload,data,bytes);
+    *ref=(struct ciuki_drm_ioctl_ref){.argument_address=user_address(copy),.argument_bytes=sizeof(*copy),
+        .data_address=data_address?user_address(payload):0,.data_bytes=data_bytes};
+    m->args.kind=CIUKI_DRM_CONTROL_REF;m->args.resource=CIUKI_DRM_IOCTL_XVMC;
+    m->args.bytes=sizeof(*ref);m->args.format=m->format;
+    uint64_t read=drm_model.data_read,written=drm_model.data_written;
+    drm_model.fault_read=m->read_fault;drm_model.fault_write=m->write_fault;
+    int error=drm_model_dispatch(wgl_service,m->pid,&m->args,ref,wgl_frame,!m->window);
+    drm_model.fault_read=drm_model.fault_write=false;
+    m->reads+=drm_model.data_read!=read;m->writes+=drm_model.data_written!=written;
+    return error;
 }
 static int media_call(void *ctx,struct ciuki_drm_xvmc *r,void *data,unsigned bytes)
 {
-    struct media_exchange *m=ctx;m->payload=data;m->bytes=bytes;
-    struct ciuki_drm_xvmc staged=*r;
-    const struct drm_user_copy user={m,media_read,media_write};
-    struct drm_control_ref ref={.user=&user,.argument=&staged,.argument_bytes=sizeof(staged),
-        .record_bytes=sizeof(struct ciuki_drm_ioctl_ref),
-        .ioctl={.argument_address=2,.argument_bytes=sizeof(staged),.data_address=bytes?1:0,.data_bytes=bytes}};
-    m->args.kind=CIUKI_DRM_CONTROL_REF;m->args.resource=CIUKI_DRM_IOCTL_XVMC;
-    m->args.bytes=sizeof(ref.ioctl);m->args.format=0;
-    if(m->window) {
-        /* Production display_drawable holds its lock and supplies this
-         * snapshot immediately before dispatching the copied request. */
-        struct render3d_window window={.x=16,.y=16,.count=2,.box={{16,16,48,80},{48,16,80,48}}};
-        assert(!drm_window_clip(wgl_service,10,&m->args,&window));
-    }
-    int error=drm_dispatch_lease(wgl_service,10,&m->args,&ref,sizeof(ref.ioctl),wgl_frame);
-    if(!error)*r=staged;
+    struct media_exchange *m=ctx;
+    int error=media_raw(m,r,data,bytes,bytes,bytes!=0);
+    memcpy(r,user_arena+256,sizeof(*r));
+    if(bytes)memcpy(data,user_arena+USER_PAYLOAD,bytes);
     return error;
+}
+static unsigned host_blocks;   /* live render3d host allocations (wgl_service->host) */
+static void *host_allocate(void *ctx,size_t n) { (void)ctx;void *p=calloc(1,n);if(p)host_blocks++;return p; }
+static void host_free(void *ctx,void *p) { (void)ctx;if(p){assert(host_blocks);host_blocks--;}free(p); }
+struct media_baseline { unsigned held,host,memory,dix,files; uint32_t contexts; };
+static unsigned dix_clients(void)
+{ unsigned n=0;for(unsigned i=1;i<256;i++)n+=xddx_client_generation(i)!=0;return n; }
+static struct media_baseline media_baseline(void)
+{
+    return (struct media_baseline){active_claims(),host_blocks,live,dix_clients(),
+        application_drm_files(),application_module_contexts()};
+}
+/* A retired media file: no client, no session, nothing held. Claims, host
+ * blocks, X server memory, DIX client slots, the connections' DRM files and
+ * module contexts are back at the pre-OPEN baseline and the original overlay
+ * cache (HQVMem) is returned. */
+static void media_settled(const struct media_baseline *b)
+{
+    VIAPtr via=VIAPTR(xddx_current->current->scrn);
+    struct media_baseline now=media_baseline();
+    if(memcmp(&now,b,sizeof(now)))
+        fprintf(stderr,"media baseline claims=%u/%u host=%u/%u memory=%u/%u dix=%u/%u files=%u/%u contexts=%u/%u\n",
+            now.held,b->held,now.host,b->host,now.memory,b->memory,now.dix,b->dix,now.files,b->files,
+            now.contexts,b->contexts);
+    assert(!memcmp(&now,b,sizeof(now)));
+    assert(!wgl_service->drm && !wgl_entered && !wgl_service->media_open && !fb_held && fb_enters==fb_leaves);
+    assert(!via->xvmc.nContexts && !via->xvmc.nSurfaces && !via->swov.HQVMem && !chrome_window_locked());
+}
+static uint32_t window_token;
+static const int32_t window_boxes[2][4]={{16,16,48,80},{48,16,80,48}};
+static void media_open(struct media_exchange *m,bool window)
+{
+    *m=(struct media_exchange){.window=window,.pid=10,.args={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,
+        .resource=CIUKI_DRM_IOCTL_XVMC,.token=window?window_token:11,.generation=wgl_frame->generation,
+        .width=window?128:640,.height=window?128:480,.format=wgl_frame->bpp}};
+    struct ciuki_drm_info info={0};m->args.bytes=sizeof(info);
+    /* A windowed client is no lease: its OPEN goes through the drawable
+     * module to drm_dispatch (window_open), the lease's to drm_dispatch_lease. */
+    drm_model.route=window?chrome_window_route:NULL;
+    unsigned routed=chrome_window_routed();
+    assert(!drm_model_dispatch(wgl_service,10,&m->args,&info,wgl_frame,!window));
+    assert(chrome_window_routed()==routed+window);
+    assert(!info.front && !info.back && !info.texture && !info.texture_bytes && !info.heap_bytes && !info.flags);
+    assert(wgl_service->drm && m->args.context);
+}
+static int media_close(struct media_exchange *m)
+{
+    m->args.kind=CIUKI_DRM_CLOSE;m->args.bytes=0;m->args.format=0;
+    return drm_model_dispatch(wgl_service,10,&m->args,NULL,wgl_frame,!m->window);
+}
+static uint32_t media_context(struct media_exchange *m,uint32_t *surface)
+{
+    struct ciuki_drm_xvmc r={.version=CIUKI_XVMC_VERSION,.operation=CIUKI_XVMC_CREATE_CONTEXT,
+        .width=64,.height=64,.format=FOURCC_YV12};
+    assert(!media_call(m,&r,NULL,0));uint32_t parent=r.object;
+    r=(struct ciuki_drm_xvmc){.version=1,.operation=CIUKI_XVMC_CREATE_SURFACE,.context=parent};
+    assert(!media_call(m,&r,NULL,0));*surface=r.object;
+    return parent;
+}
+/* Review r1 finding 6: the channel's refusals with exact codes, none of
+ * which reaches the decoder or changes a claim, a context or a copy. */
+static void media_refusals(struct media_exchange *m)
+{
+    VIAPtr via=VIAPTR(xddx_current->current->scrn);
+    unsigned held=active_claims(),commands=decoder_commands,contexts=via->xvmc.nContexts,writes=m->writes;
+    uint8_t discovery[512]={0};
+    struct ciuki_drm_xvmc q={.version=1,.operation=CIUKI_XVMC_QUERY_VERSION,.bytes=sizeof(discovery)};
+    struct ciuki_xvmc_matrix matrix={0};
+    struct ciuki_drm_xvmc r={.version=1,.operation=CIUKI_XVMC_MATRIX,.bytes=sizeof(matrix)};
+    /* User copies (ua_read/ua_write): -EFAULT, nothing written back. */
+    unsigned reads=m->reads;
+    m->read_fault=true;assert(media_call(m,&r,&matrix,sizeof(matrix))==-EFAULT && m->reads==reads);m->read_fault=false;
+    m->write_fault=true;assert(media_call(m,&q,discovery,sizeof(discovery))==-EFAULT);m->write_fault=false;
+    assert(m->writes==writes);
+    /* mesa_owner.c control_ref: the record and its range. */
+    assert(media_raw(m,&q,discovery,sizeof(discovery),sizeof(discovery)-4,true)==-EINVAL);
+    q.bytes=R3D_RAM_LIMIT+1;assert(media_raw(m,&q,NULL,0,R3D_RAM_LIMIT+1,true)==-EINVAL);
+    q.bytes=sizeof(discovery);assert(media_raw(m,&q,discovery,sizeof(discovery),sizeof(discovery),false)==-EINVAL);
+    m->format=1;assert(media_call(m,&q,discovery,sizeof(discovery))==-EINVAL);m->format=0;
+    /* Another process, another file: drm.c's client check (or the drawable
+     * module's ownership check), never the family. */
+    m->pid=11;assert(media_call(m,&q,discovery,sizeof(discovery))==-EACCES);m->pid=10;
+    m->args.context++;assert(media_call(m,&q,discovery,sizeof(discovery))==-EACCES);m->args.context--;
+    if(m->window) {
+        /* A windowed client's request that did not take the drawable
+         * module's clip (mesa_owner.c: no trusted clip, -EACCES). */
+        drm_model.route=chrome_window_unclipped;
+        assert(media_call(m,&q,discovery,sizeof(discovery))==-EACCES);
+        drm_model.route=chrome_window_route;
+    }
+    assert(decoder_commands==commands && active_claims()==held && via->xvmc.nContexts==contexts && m->writes==writes);
+    assert(!media_call(m,&q,discovery,sizeof(discovery)) && discovery[0]==1 && m->writes==writes+1);
+}
+/* Review r1 finding 6: the windowed clip comes from the drawable module:
+ * place() of the published boxes, and count 0 for a hidden window or one
+ * that is not presentable. */
+static void media_window_clips(struct media_exchange *m,uint32_t surface)
+{
+    struct uc3d_device *d=wgl_service->device;
+    struct ciuki_drm_xvmc r={.version=1,.operation=CIUKI_XVMC_PRESENT,.object=surface,
+        .src_width=64,.src_height=64,.dst_width=64,.dst_height=64,.flags=XVMC_FRAME_PICTURE};
+    xvmc_hqv_status=9;
+    assert(!media_call(m,&r,NULL,0) && !d->xvmc_clip_valid);
+    assert(d->xvmc_window.x==16 && d->xvmc_window.y==16 && d->xvmc_window.count==2);
+    for(unsigned i=0;i<2;i++)
+        assert(d->xvmc_window.box[i].x1==window_boxes[i][0] && d->xvmc_window.box[i].y1==window_boxes[i][1] &&
+               d->xvmc_window.box[i].x2==window_boxes[i][2] && d->xvmc_window.box[i].y2==window_boxes[i][3]);
+    assert(!chrome_window_publish(&window_token,16,16,128,128,0,NULL));
+    int hidden=media_call(m,&r,NULL,0);
+    assert(d->xvmc_window.count==0 && !d->xvmc_clip_valid);
+    assert(!chrome_window_publish(&window_token,16,16,128,128,2,window_boxes));
+    chrome_window_presentable(false);
+    int withdrawn=media_call(m,&r,NULL,0);
+    assert(d->xvmc_window.count==0 && withdrawn==hidden);
+    chrome_window_presentable(true);
+    assert(!hidden);
+    r.operation=CIUKI_XVMC_HIDE;assert(!media_call(m,&r,NULL,0));
+    r.operation=CIUKI_XVMC_STATUS;assert(!media_call(m,&r,NULL,0) && !r.result);
+}
+/* Review r1 finding 2: fbdev's mode change and its lease revoke stop the 3D
+ * service through the same accelerator stop: change_begin sets changing and
+ * takes the presenter, then accel_stop -> stop_adapter -> uc3d_owner_stop ->
+ * render3d_close(consumer) -> drm_close_excluded -> close_device. Only that
+ * stop (fbdev_change_stopping) retires the session without the presenter
+ * section; any other refusal keeps it for a retry. */
+static void media_change_stop(const char *what,const struct media_baseline *b)
+{
+    VIAPtr via=VIAPTR(xddx_current->current->scrn);
+    struct uc3d_device *d=wgl_service->device;
+    unsigned contexts=via->xvmc.nContexts,surfaces=via->xvmc.nSurfaces,refusals=fb_refusals,held=active_claims();
+    assert(wgl_service->drm && d->consumer==wgl_service);
+    fb_changing=true;
+    assert(render3d_close(wgl_service)==-EBUSY && fb_refusals==refusals+1);
+    assert(wgl_service->drm && wgl_service->admission && d->consumer==wgl_service);
+    assert(via->xvmc.nContexts==contexts && via->xvmc.nSurfaces==surfaces && active_claims()==held);
+    fb_stopping=true;
+    assert(!render3d_close(wgl_service));
+    fb_changing=fb_stopping=false;
+    assert(!wgl_service->admission && !d->consumer && fb_refusals==refusals+2);
+    media_settled(b);
+    /* The next mode's service: the fixture re-admits the same one. */
+    wgl_service->admission=true;d->consumer=wgl_service;
+    printf("XvMC media file under a %s: refused while another change holds the presenter, retired by the change's own accelerator stop, baseline restored PASS\n",what);
 }
 static void media_file(bool window)
 {
-    struct media_exchange m={.window=window,.args={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,
-        .resource=CIUKI_DRM_IOCTL_XVMC,.token=window?21:11,.generation=wgl_frame->generation,
-        .width=window?128:640,.height=window?128:480,.format=wgl_frame->bpp}};
-    struct ciuki_drm_info info={0};m.args.bytes=sizeof(info);
-    assert(!drm_dispatch_lease(wgl_service,10,&m.args,&info,sizeof(info),wgl_frame));
-    assert(!info.front && !info.back && !info.texture && !info.texture_bytes && !info.heap_bytes && !info.flags);
-    unsigned claims_before=active_claims();
+    VIAPtr via=VIAPTR(xddx_current->current->scrn);
+    if(window) {
+        chrome_window_frame(wgl_frame);
+        assert(!chrome_window_publish(&window_token,16,16,128,128,2,window_boxes) && window_token);
+    }
+    struct media_baseline b=media_baseline();
+    struct media_exchange m;
+    media_open(&m,window);
     xvmc_storage_model=true;xvmc_mpeg_status=0x204;xvmc_hqv_status=0;
     application_exercise(media_call,&m);
-    /* PutSurface may populate the original DDX's reusable overlay cache;
-     * file-owned decoder children and contexts must nevertheless retire. */
-    assert(active_claims()>=claims_before && m.reads && m.writes);
-    VIAPtr via=VIAPTR(xddx_current->current->scrn);
-    assert(!via->xvmc.nContexts && !via->xvmc.nSurfaces);
-    claims_before=active_claims();
-    struct ciuki_drm_xvmc r={.version=1,.operation=CIUKI_XVMC_MATRIX,.bytes=sizeof(struct ciuki_xvmc_matrix)};
-    struct ciuki_xvmc_matrix matrix={0};m.read_fault=true;
-    unsigned writes=m.writes;
-    assert(media_call(&m,&r,&matrix,sizeof(matrix))==-EFAULT && m.writes==writes);m.read_fault=false;
-    /* A live empty file still retains its session/master and refuses DOS
-     * before changing scanout or releasing any display claim. */
-    unsigned aliases=live_aliases;
-    assert(uc_ddx_stop(bound_engine)==-EBUSY && active_claims()==claims_before && live_aliases==aliases);
-    m.args.kind=CIUKI_DRM_CLOSE;m.args.bytes=0;
+    assert(m.reads && m.writes && !via->xvmc.nContexts && !via->xvmc.nSurfaces);
+    uint32_t surface,parent=media_context(&m,&surface);(void)parent;
+    media_refusals(&m);
+    if(window)media_window_clips(&m,surface);
+    /* A live file retains its session/master and refuses DOS before
+     * changing scanout or releasing any display claim. */
+    unsigned held=active_claims(),aliases=live_aliases;
+    assert(uc_ddx_stop(bound_engine)==-EBUSY && active_claims()==held && live_aliases==aliases);
     if(!window) {
         refuse_allocator_free=true;
-        assert(drm_dispatch_lease(wgl_service,10,&m.args,NULL,0,wgl_frame)<0 && wgl_service->drm);
-        assert(via->native_vt_failed && active_claims()==claims_before && via->swov.HQVMem);
+        assert(media_close(&m)<0 && wgl_service->drm);
+        assert(via->native_vt_failed && active_claims()==held && via->swov.HQVMem);
         xddx_fault_clear(xddx_current);
-        assert(drm_dispatch_lease(wgl_service,10,&m.args,NULL,0,wgl_frame)<0 && active_claims()==claims_before);
+        assert(media_close(&m)<0 && active_claims()==held);
         /* Fixture-only independent stop; the production owner has no hang
          * recovery path and cannot clear quarantine this way. */
         refuse_allocator_free=false;assert(!module_quiesce(bound_engine));
         xddx_fault_clear(xddx_current);via->native_vt_failed=FALSE;via->xv_surface_quarantined=FALSE;
         xddx_current->engine_timeouts=0;
+        /* An engine quarantined meanwhile (ddx.c uc_ddx_xvmc_close: inactive
+         * or quarantined) refuses the close with -EACCES, which drm.c does
+         * not treat as transient: the exited client's reap quarantines the
+         * service (close_refused) and keeps the client. */
+        struct uc_engine *e=bound_engine,saved=*bound_engine;
+        uc_engine_quarantine(e,"chromefin_fixture");
+        assert(media_close(&m)==-EACCES && wgl_service->drm && fb_enters==fb_leaves);
+        drm_reap(wgl_service,chrome_window_client_gone);
+        assert(wgl_service->quarantined && !wgl_service->admission && wgl_service->close_refused && wgl_service->drm);
+        /* Fixture-only restoration: production has no path back from either quarantine. */
+        e->quarantined=saved.quarantined;e->active=saved.active;e->verified_write=saved.verified_write;
+        e->resident_first=saved.resident_first;e->resident_end=saved.resident_end;e->reason=saved.reason;
+        e->cpu_safe=saved.cpu_safe;
+        wgl_service->quarantined=false;wgl_service->close_refused=false;wgl_service->admission=true;
+        media_change_stop("lease revoke",&b);
+    } else {
+        media_change_stop("display mode change",&b);
+        /* The windowed client's exit: drm_reap closes the file with its
+         * session (render3d_transport.c reap_live false). */
+        media_open(&m,true);
+        media_context(&m,&surface);
+        drm_reap(wgl_service,chrome_window_client_gone);
+        assert(!wgl_service->quarantined && wgl_service->admission);
+        media_settled(&b);
+        drm_model.route=NULL;
+        assert(!chrome_window_destroy(window_token));window_token=0;
     }
-    assert(!drm_dispatch_lease(wgl_service,10,&m.args,NULL,0,wgl_frame));
-    assert(!wgl_service->drm && !wgl_entered && !wgl_service->media_open);
     xvmc_storage_model=false;
-    puts("Authenticated XvMC media file: copied process/file requests, no Mesa heap/buffers, full/window trusted clip, payload copies and file-owned retirement PASS");
+    printf("Authenticated XvMC %s media file: copied transport, %s, refusal table, file-owned retirement to the pre-OPEN baseline PASS\n",
+        window?"windowed":"lease",window?"drawable-module clip (boxes, hidden, withdrawn)":"full-screen clip");
 }
 /* Known plane pixels exercise the real presenter separately from command
  * acceptance. The regulator does not model triangle rasterization. */
@@ -199,7 +409,7 @@ int main(int argc,char **argv)
     fb.handle=registry_claim(RES_MMIO,fb.phys,fb.phys+fb.size,"fbdev",false);
     fb.generation=claims[fb.handle].generation;assert(!registry_activate(fb.handle,fb.generation));
     struct uc_io io={NULL,io_read,engine_write,indexed,now,drain,valid,indexed_write};
-    struct uc_engine e={0};wgl_frame=&fb;
+    struct uc_engine e={0};wgl_frame=&fb;user_arena_map();
     for(unsigned cycle=0;cycle<3;cycle++) {
         assert(!uc_ddx_start(&e,&functions[3],&fb,&io,(uint8_t *)registers,8u<<20));
         assert(!uc_ddx_probe(&e));
@@ -224,6 +434,7 @@ int main(int argc,char **argv)
         wgl_service->host=(struct render3d_host){.alloc=host_allocate,.free=host_free};
         d.consumer=wgl_service;
         media_file(false);media_file(true);
+        assert(!drm_model.route);
         int heap=registry_claim(RES_MMIO,fb.phys+end,fb.phys+(8u<<20),"unichrome-3d",false);
         assert(heap>=0 && !registry_activate(heap,claims[heap].generation));
         for(unsigned window=0;window<2;window++) {
@@ -276,5 +487,6 @@ int main(int argc,char **argv)
     chrome_display_finish();
     puts("Canonical OpenChrome WGL/DOS: actual display/fbdev/BIOS broker/VESA/one registry, live-client refusal, exclusive VGA handback, mode readback and fresh-generation WGL return PASS");
 #endif
+    assert(!munmap(user_arena,USER_ARENA));user_arena=NULL;
     printf("Canonical OpenChrome WGL %u bpp: real frontend/Mesa/copied DRM/module/presenter, full/window pixels, HC/2D restore, native Copy, live-client VT, busy close and three generations PASS\n",bpp);
 }

@@ -1,6 +1,7 @@
 /* Xlib byte transport for the whole pinned xf86dri.c. Requests are private
- * stack-independent copies; replies borrow only the existing DRI owner and
- * current locked drawable snapshot. No socket/master/map is created. */
+ * stack-independent copies. Each request is answered by the compiled X.Org
+ * 1.7.7 dri.c function its xf86dri.c handler calls (via_xvmc_client_impl.h);
+ * the drawable requests keep the native pixmap snapshot (PATCHES item 46). */
 #include "gen/xvmc_client_dri_protocol.h"
 #define True TRUE
 #define False FALSE
@@ -15,6 +16,11 @@ static XExtDisplayInfo *find_display(CX_Display *d)
     if(d!=CX_current || !CX_ready() || !e)return NULL;
     codes=(XExtCodes){e->base,e->eventBase,e->errorBase};return &info;
 }
+/* ProcXF86DRIQueryVersion replies the server's version: X.Org 1.7.7
+ * include/protocol-versions.h:120-122 (not the client header's 4.1.0). */
+#define SERVER_XF86DRI_MAJOR_VERSION 4
+#define SERVER_XF86DRI_MINOR_VERSION 1
+#define SERVER_XF86DRI_PATCH_VERSION 20040604
 #define XextHasExtension(info) ((info)!=NULL)
 #define uniDRICheckExtension(dpy,info,value) do{if(!XextHasExtension(info) || !CX_ready())return value;}while(0)
 static CX_Drawable CX_root(CX_Display *d)
@@ -27,7 +33,7 @@ static void *CX_wire_request(CX_Display *d,unsigned bytes)
     memset(d->wire,0,sizeof(d->wire));((CARD16 *)d->wire)[1]=bytes/4;d->wire_pending=true;return d->wire;
 }
 #define GetReq(name,req) do{req=CX_wire_request(dpy,sizeof(x##name##Req));if(!req)return False;}while(0)
-#define XAllocID(dpy) ((dpy)->context.context_id)
+#define XAllocID(dpy) CX_alloc_id(dpy)
 #define Xcalloc xddx_calloc
 #define xFalse 0
 #define LockDisplay(dpy) XLockDisplay(dpy)
@@ -43,12 +49,13 @@ static Bool CX_wire_reply(CX_Display *d,void *reply,int extra,int discard)
     (void)extra;(void)discard;
     if(!CX_ready() || !d->wire_pending)return FALSE;
     d->wire_pending=false;unsigned op=((CARD8 *)d->wire)[1];
-    unsigned screen=d->wire[1];VIAPtr via=VIAPTR(d->transport.scrn);
+    unsigned screen=d->wire[1];
     if(op!=X_XF86DRIQueryVersion && screen!=(unsigned)d->transport.scrn->scrnIndex)return FALSE;
     memset(reply,0,32);xfree(d->wire_data);d->wire_data=NULL;d->wire_bytes=d->wire_pos=0;
     switch(op){
     case X_XF86DRIQueryVersion:{xXF86DRIQueryVersionReply *r=reply;
-        r->majorVersion=XF86DRI_MAJOR_VERSION;r->minorVersion=XF86DRI_MINOR_VERSION;r->patchVersion=XF86DRI_PATCH_VERSION;return TRUE;}
+        r->majorVersion=SERVER_XF86DRI_MAJOR_VERSION;r->minorVersion=SERVER_XF86DRI_MINOR_VERSION;
+        r->patchVersion=SERVER_XF86DRI_PATCH_VERSION;return TRUE;}
     case X_XF86DRIQueryDirectRenderingCapable:{xXF86DRIQueryDirectRenderingCapableReply *r=reply;int value=0;
         Bool ok=uniDRIQueryDirectRenderingCapable(d,screen,&value);r->isCapable=value;return ok;}
     case X_XF86DRIOpenConnection:{xXF86DRIOpenConnectionReply *r=reply;char *bus=NULL;drm_handle_t area=0;
@@ -58,16 +65,17 @@ static Bool CX_wire_reply(CX_Display *d,void *reply,int extra,int discard)
         bool ok=CX_wire_payload(d,bus,r->busIdStringLength);xfree(bus);
         if(!ok)uniDRICloseConnection(d,screen);return ok;}
     case X_XF86DRIAuthConnection:{xXF86DRIAuthConnectionReply *r=reply;xXF86DRIAuthConnectionReq *q=(void *)d->wire;
-        r->authenticated=uniDRIAuthConnection(d,screen,q->magic);return r->authenticated;}
-    case X_XF86DRIGetClientDriverName:{xXF86DRIGetClientDriverNameReply *r=reply;DRIInfoPtr p=via->pDRIInfo;
-        if(!p || !p->clientDriverName)return FALSE;
-        r->ddxDriverMajorVersion=p->ddxDriverMajorVersion;r->ddxDriverMinorVersion=p->ddxDriverMinorVersion;r->ddxDriverPatchVersion=p->ddxDriverPatchVersion;
-        r->clientDriverNameLength=strlen(p->clientDriverName);r->length=(r->clientDriverNameLength+3)/4;
-        return CX_wire_payload(d,p->clientDriverName,r->clientDriverNameLength);}
+        /* ProcXF86DRIAuthConnection replies authenticated=0 on refusal. */
+        r->authenticated=uniDRIAuthConnection(d,screen,q->magic);return CX_ready();}
+    case X_XF86DRIGetClientDriverName:{xXF86DRIGetClientDriverNameReply *r=reply;
+        int major=0,minor=0,patch=0;char *name=NULL;
+        if(!DRIGetClientDriverName(d->transport.scrn->pScreen,&major,&minor,&patch,&name))return FALSE;
+        r->ddxDriverMajorVersion=major;r->ddxDriverMinorVersion=minor;r->ddxDriverPatchVersion=patch;
+        r->clientDriverNameLength=name?strlen(name):0;r->length=(r->clientDriverNameLength+3)/4;
+        return CX_wire_payload(d,name,r->clientDriverNameLength);}
     case X_XF86DRICreateContext:{xXF86DRICreateContextReq *q=(void *)d->wire;xXF86DRICreateContextReply *r=reply;
-        XID id=0;drm_context_t context=0;
-        if(q->context!=d->context.context_id || q->visual!=xddx_current->current->visual.vid ||
-            !uniDRICreateContext(d,screen,&xddx_current->current->visual,&id,&context))return FALSE;
+        drm_context_t context=0;
+        if(!uniDRICreateContext(d,screen,q->context,&context))return FALSE;
         r->hHWContext=context;return TRUE;}
     case X_XF86DRICreateDrawable:{xXF86DRICreateDrawableReq *q=(void *)d->wire;xXF86DRICreateDrawableReply *r=reply;drm_drawable_t id=0;
         if(q->drawable!=1 || !uniDRICreateDrawable(d,screen,CX_root(d),&id))return FALSE;r->hHWDrawable=id;return TRUE;}
@@ -111,6 +119,8 @@ static void CX_wire_unlock(CX_Display *d)
     XUnlockDisplay(d);
 }
 #define UnlockDisplay CX_wire_unlock
-#define SyncHandle() do{xfree(dpy->wire_data);dpy->wire_data=NULL;dpy->wire_bytes=dpy->wire_pos=0;if(!CX_ready())return False;}while(0)
+/* Payload release only: a committed step stays for the original unwind;
+ * readiness is rechecked by every later CX_* call (review r1 finding 9a). */
+#define SyncHandle() do{xfree(dpy->wire_data);dpy->wire_data=NULL;dpy->wire_bytes=dpy->wire_pos=0;}while(0)
 /* The original source includes its own complete typed protocol wrappers. */
 #include "gen/xvmc_client_dri.c.inc"

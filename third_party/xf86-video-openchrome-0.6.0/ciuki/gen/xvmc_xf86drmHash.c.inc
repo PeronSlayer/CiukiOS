@@ -182,8 +182,8 @@ int NXD_drmHashInsert(void *t, unsigned long key, void *value)
 
     if (table->magic != HASH_MAGIC) return -1; /* Bad magic */
 
-    if (HashFind(table, key, &hash)) return 1;
-    if (hash >= HASH_SIZE) return -1; /* Already in table */
+    if (HashFind(table, key, &hash)) return 1; /* Already in table */
+    if (hash >= HASH_SIZE) return -1;
 
     bucket               = drmMalloc(sizeof(*bucket));
     if (!bucket) return -1;	/* Error */

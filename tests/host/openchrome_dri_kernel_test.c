@@ -208,20 +208,35 @@ static void xvmc_storage(ScrnInfoPtr scrn,ClientPtr client,ClientPtr foreign,
     assert(!viaNativeXvMCCopy(scrn,client,surface,FALSE,0,bytes,1,FALSE));
     assert(xvmc_hqv_address==0xd00013d0);
     via->ChipId=chip;
-    for(unsigned failure=0;failure<7;failure++) {
+    for(unsigned failure=0;failure<8;failure++) {
         const struct xddx_services *original=xddx_current->sv;
         struct xddx_services clocks=*original;
         xvmc_mpeg_status=failure==0?0:failure==1?0x274:0x204;
         xvmc_hqv_status=failure==2?0x10:failure==3?0x8000:0;
         xvmc_read_fault=failure==4;
         if(failure==5) {xvmc_mpeg_status=0;clocks.now_us=storage_frozen_now;}
-        if(failure==6)clocks.now_us=storage_late_now;
+        if(failure>=6)clocks.now_us=storage_late_now;
+        if(failure==7)xvmc_mpeg_status=0;
         xddx_current->sv=&clocks;
         uint8_t old=pixels[bo->offset];bytes[0]=old^0xff;
         reads=xvmc_mpeg_reads;
+        if(failure==6) {
+            /* Idle engines first observed after the clock passed upstream's
+             * budget: success, as upstream (review r1 finding 3). Case 7
+             * is the same late clock with a busy decoder: the deadline. */
+            assert(!viaNativeXvMCCopy(scrn,client,surface,FALSE,0,bytes,1,TRUE));
+            assert(pixels[bo->offset]==bytes[0] && !via->native_vt_failed && !xddx_current->fault &&
+                xvmc_mpeg_reads-reads<=4 && active_claims()==claims_before);
+            pixels[bo->offset]=old;xddx_current->sv=original;
+            continue;
+        }
         assert(viaNativeXvMCCopy(scrn,client,surface,FALSE,0,bytes,1,TRUE)<0);
         assert(pixels[bo->offset]==old && via->native_vt_failed && xddx_current->fault);
-        assert(xvmc_mpeg_reads-reads<=50002 && private->memory_ref==bo &&
+        /* Upstream syncMpeg at the fixture's 1 us clock step: timeDiff >
+         * VIA_XVMC_DECODERTIMEOUT (50000 us) after 50001 polls, then the
+         * timeout recheck and the final status read; a frozen clock faults
+         * after NXS_STALLED_POLLS (50000) polls without progress. */
+        assert(xvmc_mpeg_reads-reads<=50003 && private->memory_ref==bo &&
             via->xvmc.sPrivs[surface_index]==private && active_claims()==claims_before);
         xddx_current->sv=original;
         xddx_fault_clear(xddx_current);
@@ -236,7 +251,7 @@ static void xvmc_storage(ScrnInfoPtr scrn,ClientPtr client,ClientPtr foreign,
     }
     assert(active_claims()==claims_before && live==allocations_before && !bo->ptr);
     xvmc_storage_model=false;
-    puts("XvMC owned surface/subpicture copies: original layouts and decoder/HQV waits, guarded intervals, identity, stale generation, map/idle/error/deadline/frozen-clock refusal and retained backing PASS");
+    puts("XvMC owned surface/subpicture copies: original layouts and decoder/HQV waits, guarded intervals, identity, stale generation, map/idle/error/deadline/frozen-clock refusal, late idle success and retained backing PASS");
 }
 static void xvmc_composite(ScrnInfoPtr scrn,ClientPtr client,ClientPtr foreign,XID surface,XID subpicture)
 {

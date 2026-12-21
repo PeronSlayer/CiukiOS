@@ -7,6 +7,9 @@
 #include <limits.h>
 
 struct via_dri_transfer { uint64_t started; unsigned attempts; };
+/* viaDRIFBMemcpy: a DMA_BLIT submission was refused before Linux queued it
+ * (every earlier chunk synced). Positive, so no errno is mistaken for it. */
+#define VIA_DRI_BLIT_REFUSED 1
 static void viaNativeDRIFail(VIAPtr via, const char *reason)
 {
     if (via) via->native_vt_failed = TRUE;

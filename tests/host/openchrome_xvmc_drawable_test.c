@@ -33,8 +33,22 @@ int main(int argc,char **argv)
     struct chrome_xvmc_drawables *cache=NULL;
     Bool touched=0x1234;
     int error=chrome_xvmc_drawable(&cache,&pixmap,&region,ready,NULL,&touched);
-    if(error)assert(touched==0x1234);
-    else assert(touched);
+    /* Review r1 finding 6: the recipe first measures the first snapshot's
+     * allocations (cut 0, "count"), then cuts each of them, passing the
+     * count; every cut must be hit inside that snapshot. A hit cut fails the
+     * snapshot without touching anything, except the first-use scatter state
+     * (drmRandomCreate in HashHash): its failure is a miss on the table that
+     * cannot yet hold an entry, and the insert's HashHash allocates it again,
+     * so that snapshot succeeds with exactly one more allocation. */
+    unsigned first=allocated;
+    if(argc>2 && !strcmp(argv[2],"count"))printf("allocations=%u\n",first);
+    if(allocation_cut) {
+        unsigned measured=argc>2?(unsigned)strtoul(argv[2],NULL,10):0;
+        assert(measured && allocation_cut<=measured && allocation_cut<=first);
+        if(error)assert(touched==0x1234);
+        else assert(touched && first==measured+1);
+        printf("cut=%u result=%s\n",allocation_cut,error?"refused":"retried");
+    } else assert(!error && touched);
     allocation_cut=0;
     /* Each fresh snapshot replaces owned arrays; cache nodes survive. */
     for(unsigned i=0;i<12;i++){

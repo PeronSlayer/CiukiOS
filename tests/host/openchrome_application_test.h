@@ -80,6 +80,23 @@ static void application_exercise(application_exchange call, void *ctx)
     assert(!call(ctx,&r,NULL,0) && (r.result&XVMC_DISPLAYING));
     r.operation=CIUKI_XVMC_HIDE;assert(!call(ctx,&r,NULL,0));
     r.operation=CIUKI_XVMC_STATUS;assert(!call(ctx,&r,NULL,0) && !r.result);
+    /* Review r1 finding 6: PRESENT, COPY, STATUS and CLEAR refusals with
+     * exact codes; none reaches the decoder or changes a claim. */
+    commands=decoder_commands;held=active_claims();
+    r=(struct ciuki_drm_xvmc){.version=1,.operation=CIUKI_XVMC_PRESENT,.object=surface,.past=sub,
+        .src_width=64,.src_height=64,.dst_width=64,.dst_height=64,.flags=XVMC_FRAME_PICTURE};
+    r.dst_x=40000;assert(call(ctx,&r,NULL,0)==-13);              /* outside the protocol's INT16 */
+    r.dst_x=32767-32;assert(call(ctx,&r,NULL,0)==-22);           /* the destination leaves the X coordinate space */
+    r.dst_x=0;r.dst_y=-40000;assert(call(ctx,&r,NULL,0)==-13);
+    r.dst_y=0;assert(call(ctx,&r,bytes,sizeof(bytes))==-22);     /* PRESENT carries no data */
+    r=(struct ciuki_drm_xvmc){.version=1,.operation=CIUKI_XVMC_COPY,.object=sub,.format=2,.count=1,.bytes=sizeof(bytes)};
+    assert(call(ctx,&r,bytes,sizeof(bytes))==-22);
+    r.format=1;r.count=2;assert(call(ctx,&r,bytes,sizeof(bytes))==-22);
+    r=(struct ciuki_drm_xvmc){.version=1,.operation=CIUKI_XVMC_STATUS,.object=surface,.format=2};
+    assert(call(ctx,&r,NULL,0)==-22);
+    r=(struct ciuki_drm_xvmc){.version=1,.operation=CIUKI_XVMC_CLEAR,.object=sub,.dst_x=40000,.dst_width=1,.dst_height=1};
+    assert(call(ctx,&r,NULL,0)==-22);
+    assert(decoder_commands==commands && active_claims()==held);
     r=(struct ciuki_drm_xvmc){.version=1,.operation=CIUKI_XVMC_DESTROY_CONTEXT,.object=parent};
     assert(!call(ctx,&r,NULL,0));
     /* The original context survives its name while children hold references. */
@@ -96,15 +113,26 @@ static int application_direct(void *ctx,struct ciuki_drm_xvmc *r,void *data,unsi
     struct direct_application *a=ctx;
     return uc_ddx_xvmc(bound_engine,&a->session,77,r,data,bytes,&a->clip);
 }
+static unsigned application_drm_files(void)
+{ unsigned n=0;for(int fd=32;fd<256;fd++)n+=xddx_drm_fd_valid(fd)?1u:0u;return n; }
+static uint32_t application_module_contexts(void)
+{ struct uc_via_stats s;uc_via_stats_get(bound_engine->drm,&s);return s.contexts; }
 static void application_connection_cuts(struct direct_application *a,ScrnInfoPtr scrn)
 {
     const struct xddx_services *services=xddx_current->sv;
     struct xddx_services failing=*services;failing.alloc=xvmc_allocate;
+    /* Review r1 finding 4: the connection opens its own DRM file, the X
+     * server authenticates it (GET_MAGIC/AUTH_MAGIC) and DRICreateContext adds
+     * a module context; the DIX guard's DestroyContext completes after the
+     * request, so the file and the context are gone afterwards. */
+    unsigned files=application_drm_files();uint32_t contexts=application_module_contexts();
     xvmc_services=services;xvmc_cut=0;xvmc_allocations=0;xddx_current->sv=&failing;
     struct ciuki_drm_xvmc r={.version=1,.operation=CIUKI_XVMC_CREATE_CONTEXT,.format=FOURCC_YV12,.width=64,.height=64};
     assert(!application_direct(a,&r,NULL,0));unsigned allocations=xvmc_allocations;
     xddx_current->sv=services;
+    assert(application_drm_files()==files+1 && application_module_contexts()==contexts+1);
     r.operation=CIUKI_XVMC_DESTROY_CONTEXT;assert(!application_direct(a,&r,NULL,0));
+    assert(application_drm_files()==files && application_module_contexts()==contexts);
     assert(allocations>10);
     unsigned client_claims_before=active_claims(),client_memory_before=live;
     for(unsigned cut=1;cut<=allocations;cut++){
@@ -115,8 +143,45 @@ static void application_connection_cuts(struct direct_application *a,ScrnInfoPtr
         if(!error){r.operation=CIUKI_XVMC_DESTROY_CONTEXT;assert(!application_direct(a,&r,NULL,0));}
         assert(!VIAPTR(scrn)->xvmc.nContexts && !VIAPTR(scrn)->xvmc.nSurfaces &&
             !VIAPTR(scrn)->native_vt_failed && !xddx_current->fault && active_claims()==client_claims_before && live==client_memory_before);
+        assert(application_drm_files()==files && application_module_contexts()==contexts);
     }
     puts("Original XvMC connection constructors: every observed allocation cut, original DRI transport/maps/low-level/hash reverse cleanup and actual BO leases balanced PASS");
+}
+/* Review r1 finding 1: a fresh file whose first context's original flush
+ * (numContexts == 1: subpicture off, flushXvMCLowLevel) waits on an HQV
+ * subpicture flip that never completes while the clock is frozen: the
+ * in-kernel call budget poisons the endpoint after the server context was
+ * created, CX_CREATE's follow-up refuses and destroys the client context
+ * (closeXvMCLowLevel frees xl once and the stage records it), and the
+ * file's close then retires the connection without touching xl again.
+ * Runs under the default LeakSanitizer/ASan. */
+static void application_flush_timeout(ScrnInfoPtr scrn)
+{
+    VIAPtr via=VIAPTR(scrn);
+    int32_t boxes[1][4]={{0,0,640,480}};
+    struct direct_application b={.clip={0,0,640,480,1,boxes}};
+    unsigned claims_before=active_claims(),memory=live,files=application_drm_files();
+    uint32_t contexts=application_module_contexts();
+    const struct xddx_services *services=xddx_current->sv;
+    struct xddx_services frozen=*services;frozen.now_us=storage_frozen_now;
+    unsigned reads=xvmc_hqv_reads,mpeg=xvmc_mpeg_reads;uint32_t hqv=xvmc_hqv_status;
+    xvmc_hqv_status=HQV_SUBPIC_FLIP;xddx_current->sv=&frozen;
+    struct ciuki_drm_xvmc r={.version=1,.operation=CIUKI_XVMC_CREATE_CONTEXT,.format=FOURCC_YV12,.width=64,.height=64};
+    int error=application_direct(&b,&r,NULL,0);
+    xddx_current->sv=services;xvmc_hqv_status=hqv;
+    /* The normal client's syncVideo polls HQV_CONTROL until CX_STALLED_POLLS
+     * (50000) reads without clock progress poison the call; the Pro client
+     * (VT3259, interrupt-driven syncVideo) reads it once and then waits on
+     * DRM_VIA_WAIT_IRQ. Either way the DRI follow-up fails (CX_CREATE:
+     * BadAlloc) after the server context was created, so the session keeps
+     * the connection for the file's close. */
+    assert(error==-12 && b.session && via->xvmc.nContexts==1 && xvmc_mpeg_reads==mpeg);
+    assert(xvmc_hqv_reads-reads==(via->ChipId==0x3118?1u:50000u));
+    assert(!xddx_current->fault && !via->native_vt_failed);
+    assert(!uc_ddx_xvmc_close(bound_engine,b.session,77));
+    assert(!via->xvmc.nContexts && active_claims()==claims_before && live==memory);
+    assert(application_drm_files()==files && application_module_contexts()==contexts);
+    puts("Original first-context flush timeout on a fresh file: poisoned call, single low-level free, file close retires the connection to its baseline PASS");
 }
 static void application_native(ScrnInfoPtr scrn)
 {
@@ -125,6 +190,7 @@ static void application_native(ScrnInfoPtr scrn)
     xvmc_storage_model=true;xvmc_mpeg_status=0x204;xvmc_hqv_status=0;
     application_exercise(application_direct,&a);
     application_connection_cuts(&a,scrn);
+    application_flush_timeout(scrn);
     if(VIAPTR(scrn)->ChipId==0x3118){
         unsigned client_claims_before=active_claims(),client_memory_before=live;
         struct ciuki_drm_xvmc q={.version=1,.operation=CIUKI_XVMC_CREATE_CONTEXT,.format=FOURCC_YV12,.width=64,.height=64};

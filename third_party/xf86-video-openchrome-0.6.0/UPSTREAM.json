@@ -748,5 +748,55 @@
     "adaptations": "PATCHES 46: original connection/context/surface/subpicture constructors and retirement, private Xlib/DRI request bytes over the actual existing owner, generation/file identity and guarded typed DIX lifetime; kernel-only exact MMIO/framebuffer/SAREA borrows, original DDX BO allocation/leases, whole libdrm 2.4.110 drawable hash; checked access/deadlines, bounds/UB and failure cleanup. Original data operations keep their complete qualified native function views. No client device map or second master. HashFirst next-bucket cursor starts after its already-loaded bucket zero; HashNext drains queued last-bucket entries before terminating. Deterministic first/last bucket, last-bucket collision and first-use allocation-cut fixtures check complete, unique clip retirement.",
     "rotation": "Part 8 closes this lane by source finding, not runtime support: 0.6.0 via_display.c 3918-3932 and 4324-4338 are empty; upstream b2479a3833e87beb2c4bb6f98dbe09c3ddda2294 deletes those hooks (parent lines 3403-3418, 3584-3599). Legacy 0.2.904 CPU refresh is not the later CRTC BO/scanout path; ordinary packed ShadowFB resize is distinct. No qualified whole integrated implementation found.",
     "evidence_boundary": "Canonical K8M800/PM800 register models, exact source/target symbol audits and host native/file operations. No MPEG decoded pixels, physical overlay raster, board qualification or implementation claim for parallel H6/recovery/DOS lanes."
+  },
+  "chromefin_part9_review": {
+    "review": "build/codex/evidence/chromefin-review-r1.md (DO NOT SHIP; findings 1-10)",
+    "pin": "OpenChrome 0.6.0 unchanged (commit 5e158c76eb3a0fb0db207229697139f8da2faaae); PATCHES items 46a and 47",
+    "sources": [
+      {
+        "file": "xorg-server-1.7.7 hw/xfree86/dri/xf86dri.c",
+        "url": "https://www.x.org/releases/individual/xserver/xorg-server-1.7.7.tar.bz2",
+        "archive_sha256": "54c4d32bfeb8852adbea3ddae6981f3bc2eadb330124d9b35226c617c01926ff",
+        "sha256": "3b47e2798e8fb3bc71b09bbaefc43766a339531cc469a552cdc1c2054b08f978",
+        "use": "ProcXF86DRI* handlers mapped in PATCHES item 46a; handlers not imported"
+      },
+      {
+        "file": "xorg-server-1.7.7 include/protocol-versions.h",
+        "url": "https://www.x.org/releases/individual/xserver/xorg-server-1.7.7.tar.bz2",
+        "sha256": "526e033e26c98d2285bc07ed1fb1488affe4b272ee8f049768cba4f6909e43a4",
+        "use": "SERVER_XF86DRI_* 4.1.20040604 (lines 120-122), the QueryVersion reply"
+      },
+      {
+        "file": "xorg-server-1.7.7 hw/xfree86/dri/dri.c",
+        "path": "third_party/xorg-server-headers/src/dri.c",
+        "sha256": "056cd4b3afa28638c7887588f58476ec1630b4d567c6559ffab7da514e3b66c7",
+        "use": "the compiled server functions each request calls"
+      },
+      {
+        "file": "Linux v6.1.100 drivers/gpu/drm/drm_context.c",
+        "url": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/gpu/drm/drm_context.c?h=v6.1.100",
+        "sha256": "c228bdbd5a72ee5f2795bb13f059986abf02c3338f61aecb3ab009766d4ac521",
+        "use": "ADD_CTX/RM_CTX semantics of the VIA master transport (further contexts, owner context)"
+      },
+      {
+        "file": "Linux v6.1.100 drivers/gpu/drm/drm_vm.c",
+        "url": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/gpu/drm/drm_vm.c?h=v6.1.100",
+        "sha256": "2d47b769f28b63a0fda526c6988aecc715c54d45fe6a9a84fdd4da69b8f9529b",
+        "use": "no user mapping is granted to the in-kernel connection"
+      },
+      {
+        "file": "Linux v6.1.100 drivers/gpu/drm/drm_auth.c, drm_ioctl.c, drm_file.c",
+        "path": "third_party/linux-drm-6.1.100/drivers/gpu/drm/",
+        "use": "GET_MAGIC (0) and AUTH_MAGIC (DRM_MASTER), ADD_CTX (DRM_AUTH|DRM_ROOT_ONLY) and RM_CTX (DRM_AUTH|DRM_MASTER|DRM_ROOT_ONLY) permission flags (drm_ioctl.c:573,588,599-600), master open"
+      },
+      {
+        "file": "Linux v6.1.100 drivers/gpu/drm/via/via_dri1.c",
+        "path": "third_party/linux-dri1-drm/via/via_dri1.c",
+        "sha256": "5f56fd2965943cd05d07dfe6b294a4099e18ab7ca32a5f8ee6736a8e5fb5fefa",
+        "use": "via_dmablit (lines 2207-2247) fails only before queueing: a refused DMA_BLIT keeps the original software backup"
+      }
+    ],
+    "changes": "F1 low-level retention report; F2 XvMC close during the stopping mode change/lease revoke; F3 frozen-clock bounds (50,000 polls without clock progress, 500 ms engine budget) instead of iteration caps, also for the DRI1 drawable lock (256 frozen attempts, 500 ms); F4 XF86DRI requests through the compiled 1.7.7 dri.c functions with the item 46a table; F5 Pro return -1 and -Werror=return-mismatch; F7 clip only for XvMC requests; F9a-e lifetime edges; F10 software backup for a refused DMA_BLIT, generator hygiene, numeric lock record.",
+    "rotation": "Owner decision 2026-12-21: no rotation on VIA, as upstream 0.6.0 and Windows 98."
   }
 }

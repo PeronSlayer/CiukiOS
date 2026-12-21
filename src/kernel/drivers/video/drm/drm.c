@@ -784,9 +784,12 @@ bool drm_window_open_refused(const struct render3d_service *s)
     const struct drm_driver *d=s && s->backend ? s->backend->drm : 0;
     return d && !d->present_window;
 }
-bool drm_window_clip_wanted(const struct render3d_service *s)
+bool drm_window_clip_wanted(const struct render3d_service *s,const struct ciuki_w32_render3d_args *a)
 {
-    return s && s->backend && s->backend->drm && s->backend->drm_window_clip;
+    if(!s || !s->backend || !s->backend->drm || !s->backend->drm_window_clip) return false;
+    /* A backend whose clip binds only some requests (UniChrome: XvMC) names
+     * them, so its other requests keep running without the drawable lock. */
+    return !a || !s->backend->drm_window_clip_wanted || s->backend->drm_window_clip_wanted(a);
 }
 int drm_window_clip(struct render3d_service *s,uint32_t pid,const struct ciuki_w32_render3d_args *a,
                     const struct render3d_window *w)

@@ -838,3 +838,32 @@ distinct from physical MPEG/overlay qualification. Rotation is closed for
 this lane by the directive's source-finding rule, without a local device
 implementation or a runtime-support claim. Parallel lanes own H6, hang
 recovery and live-context DOS; no module/master ioctl policy changes here.
+
+## Part 9: XF86DRI connection files on the master transport (2026-12-21)
+
+Review r1 finding 4 (`build/codex/evidence/chromefin-review-r1.md`) routes
+the original client's XF86DRI requests through the compiled X.Org 1.7.7
+`dri.c` functions (openchrome-ddx-port.md Part 9). The master transport
+(`via_drm/ddx.c`) therefore serves several files with the Linux v6.1.100
+core rules (pinned `third_party/linux-drm-6.1.100`; `drm_context.c` and
+`drm_vm.c` from the stable tree, hashes in OpenChrome UPSTREAM
+`chromefin_part9_review`):
+
+| Linux v6.1.100 | Transport |
+| --- | --- |
+| `drm_file_alloc` + `drm_master_open` (`drm_file.c` 162-163, `drm_auth.c` 165-185, 333-352) | The first file opened while no master exists is the master and is authenticated; every other file starts unauthenticated. |
+| `drm_getmagic` (`drm_auth.c` 94-112) | The lowest free magic names the file once; the name stays reserved until the file closes. |
+| `drm_authmagic` (`drm_auth.c` 114-131), `AUTH_MAGIC` `DRM_MASTER` | Only the master authenticates; a magic authenticates once (`-EINVAL` after). |
+| `drm_ioctl_permit` (`drm_ioctl.c` 531-552) with `drm_ioctls[]` (571-644) | `transport_flags`/`transport_permit` for the core ioctls served: `ADD_CTX` `DRM_AUTH\|DRM_ROOT_ONLY`, `RM_CTX`/`MOD_CTX`/`ADD_MAP`/`CONTROL` `DRM_AUTH\|DRM_MASTER\|DRM_ROOT_ONLY`, `IRQ_BUSID` `DRM_MASTER\|DRM_ROOT_ONLY`, `LOCK`/`UNLOCK`/`GET_CTX`/`RES_CTX`/`RM_MAP` `DRM_AUTH`. `CAP_SYS_ADMIN` is the display owner's master file alone. |
+| `via_ioctls[]` flags | `uc_via_ioctl_permit` (`module.c`) applies the module's own table to transport files. |
+| `drm_legacy_addctx`/`drm_legacy_rmctx` (`drm_context.c` 366-519) | The first context is the owner's; every further context (`DRICreateContext` for an XF86DRI client) comes from `uc_via_context_add`, tagged to its file, and is removed by `RM_CTX` or `uc_via_context_remove`. |
+| `drm_file_free` (`drm_file.c` 278-281): `drm_legacy_ctxbitmap_flush`, `drm_master_release` | Closing a file removes its further contexts first, then its magic; a closing master drops the master. A context the module cannot remove keeps the file open. The owner context's file stays open until its context is removed (`-EBUSY`). |
+| `drm_mmap_locked` (`drm_vm.c` 534) | A mapping needs an authenticated file. |
+
+`stats.contexts` counts further contexts; every unbind requires it at zero.
+`tests/host/openchrome_master_transport_test.c` (authentication and
+contexts) and `tests/host/openchrome_platform_test.c` (the real
+`via_platform.c` with the real module, master and transport: bind, both
+files, magic, refused client `AUTH_MAGIC`/`ADD_CTX`, owner and further
+context, DMA allocation and free with wrong generation and size, close
+order, stale and real unbind, two cycles) cover these rules.

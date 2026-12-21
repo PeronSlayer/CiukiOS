@@ -112,9 +112,24 @@ Bool DRIScreenInit(ScreenPtr screen, DRIInfoPtr info, int *fd)
     xddx_current->screens[screen->myNum].dri1_live=DRI_SCREEN_PRIV(screen)!=NULL;
     return ok;
 }
+/* X.Org 1.7.7 hw/xfree86/dri/xf86dri.c XFree86DRIExtensionInit calls
+ * DRIExtensionInit once per server generation, before any XF86DRI request.
+ * The in-kernel XF86DRI client (OpenChrome XvMC) makes that call on first
+ * use; the xf86dri.c request handlers themselves are not imported. */
+static Bool dri_extension_live;
+Bool xddx_dri1_extension_init(void)
+{
+    if (!dri_extension_live) dri_extension_live = DRIExtensionInit();
+    return dri_extension_live && DRIContextPrivResType != RT_NONE;
+}
+/* TRUE while an XF86DRI context resource of this name is still listed
+ * (DRIDestroyContext's free was refused inside a pre-unlink guard). */
+Bool xddx_dri1_context_listed(XID id)
+{ return DRIContextPrivResType != RT_NONE && LookupIDByType(id, DRIContextPrivResType) != NULL; }
 void xddx_dri1_reset(void)
 {
     if (xddx_dri1_busy()) return;
+    dri_extension_live=FALSE;
     DRIEntPrivIndex=-1;
     DRIGeneration=0;
     DRIDrawableValidationStamp=0;

@@ -1988,3 +1988,90 @@ repository. The original source-only rotation limitation remains visible.
 MPEG decoded pixels, physical overlay raster and board qualification are
 outside the register model. Other Part 8 lanes retain their H6/recovery/DOS
 obligations; no admission tier is promoted by this client-source closure.
+
+## Part 9: review r1 corrections (2026-12-21)
+
+Part 9 starts at bdb4bd129 and fixes the ten findings of
+`build/codex/evidence/chromefin-review-r1.md`. PATCHES items 46a and 47 and
+UPSTREAM `chromefin_part9_review` record every source change and source.
+
+**XF86DRI server side.** Each XF86DRI request of the whole original client
+reaches the compiled X.Org 1.7.7 `dri.c` function that its
+`hw/xfree86/dri/xf86dri.c` handler calls: `DRIQueryDirectRenderingCapable`,
+`DRIOpenConnection`, `DRIAuthConnection`, `DRICloseConnection`,
+`DRIGetClientDriverName`, `DRICreateContext` (after
+`DRIExtensionInit` once per generation), `DRIDestroyContext` and
+`DRIGetDeviceInfo`. QueryVersion replies the 1.7.7 server's 4.1.20040604. The
+connection opens its own DRM file, gets its magic (`drmGetMagic`), and is
+authenticated by the server's master (`drmAuthMagic`). `DRICreateContext`
+receives a new DRM context from `ADD_CTX`. The three drawable requests stay
+local: 1.7.7 serves only `DRAWABLE_WINDOW` (its pixmap paths are `NOT_DONE`),
+and this platform has no native X window. The handlers themselves are not
+imported; PATCHES item 46a has one row per request. A context destroyed
+inside the DIX pre-unlink guard completes when the guarded request returns
+(`release_dri`), because the resource database refuses frees inside the
+guard. The 1.7.7 `DRICreateContext` freed a context twice when
+`AddResource` failed; the native view now reserves the name first
+(xorg-server PATCHES, Part 9 note).
+
+**Transport.** The VIA master transport follows Linux v6.1.100:
+`drm_master_open`/`drm_new_set_master` (first opener is master and
+authenticated), `drm_getmagic` (lowest free magic, kept until close),
+`drm_authmagic` (master only, a magic authenticates once), and
+`drm_ioctl_permit` with the `drm_ioctls[]` flags (`ADD_CTX`
+`DRM_AUTH|DRM_ROOT_ONLY`, `RM_CTX` `DRM_AUTH|DRM_MASTER|DRM_ROOT_ONLY`,
+`AUTH_MAGIC` `DRM_MASTER`). Contexts after the owner's use
+`uc_via_context_add`/`remove` and are tagged to their file;
+`drm_file_free` removes them before the file closes
+(`drm_legacy_ctxbitmap_flush`). Mappings need an authenticated file
+(`drm_vm.c`). See `docs/design/via-drm-complete.md` Part 9.
+
+**Timeouts.** Decoder and overlay waits end on upstream's 50 ms
+(`VIA_XVMC_DECODERTIMEOUT`, `VIA_SYNCWAITTIMEOUT`); an idle seen after the
+budget is success, as upstream. Two independent fault bounds remain:
+50,000 polls without any clock progress (the count restarts whenever the
+clock advances), and the server's 500 ms engine bound. The EAGAIN
+resubmission `CX_retry` and the shared DRI1 drawable lock follow the same
+rule (lock: 500 ms or 256 attempts without clock progress, then a fault
+instead of upstream's 10 s and lock steal).
+
+**Mode change and lease revoke with an open session.** The owner's stop
+(`fbdev` change → `uc3d_owner_stop` → `render3d_close` →
+`close_device`) closes an open XvMC session. `close_device` accepts the
+media exclusion's `-EBUSY` only from the task that runs the change
+(`fbdev_change_stopping`), and holds the exclusion itself otherwise. Any
+other XvMC request during the change still gets `-EBUSY`.
+
+**Windowed clip.** Only an XvMC `CONTROL_REF` request asks the drawable
+module for a window clip (`drm_window_clip_wanted`). Ordinary Mesa requests
+no longer take the drawable lock. The clip belongs to one request: the
+VIA backend consumes it on entry, before any refusal, so a refused request
+cannot leave it for a later one.
+
+**Lifetimes.** The low-level close reports whether it retained `xl`; a
+failed first flush no longer frees it twice. A connection left unattached
+by a refused DIX retirement stays on the application's orphan list until
+the application closes. Client FREEMEM retention uses the actual release
+count. A nested `CX_DESTROY` faults. A refused DMA_BLIT keeps upstream's
+software backup copy; only an uncertain completion retains the storage.
+
+**Host evidence.** The tests now drive the production paths. The windowed
+client runs through the real `core/display_drawable.c` with a fake
+compositor (no lease, `drm_dispatch` with `window_open`): placement,
+presentable state, a hidden window's empty clip and the drawable-owner
+check. Every request goes through `drm_model_dispatch`, with user
+read/write faults. The real `uc3d_media_enter`/`leave` run with counting
+`fbdev_render3d_enter`/`leave`. A composition links the real
+`via_platform.c` with the module, master and transport. Refusal tables cover
+a foreign pid and file, PRESENT/COPY/STATUS/CLEAR argument errors, byte
+counts, `R3D_RAM_LIMIT`, a missing data address, the missing clip, reap and
+close under `uc_engine_quarantine`. Baselines check claims, host
+allocations, DIX slots, files, contexts and `HQVMem`. The drawable-cache
+cuts are measured first, and each cut must either be refused or retried.
+The PCI flush-timeout fixture reproduces finding 1 (ASan heap use after
+free with the previous view) and passes with LeakSanitizer.
+
+**Rotation.** The owner decided on 2026-12-21 that VIA keeps no rotation,
+as upstream 0.6.0 and Windows 98 (Part 8 source finding above).
+Hang recovery, H6 and the live-context DOS handback remain with the
+`wt/chromerec` and `wt/chromeh6` lanes.

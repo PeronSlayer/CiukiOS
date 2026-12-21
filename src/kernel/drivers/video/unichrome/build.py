@@ -41,7 +41,10 @@ def includes(freestanding=True):
         DDX / 'ciuki', DDX / 'ciuki/gen', DDX / 'upstream/src', ROOT / 'third_party/mesa-7.11.2/include',
         ROOT / 'src/kernel/include'], freestanding)
 def flags(frame_limit):
-    return XDDX['flags'](frame_limit) + ['-DHAVE_DRI', '-DNDEBUG', '-DCIUKI_NO_FPU', '-Werror=implicit-function-declaration']
+    # return-mismatch: a generated view can never turn an original int
+    # return into a bare return (review r1 finding 5).
+    return XDDX['flags'](frame_limit) + ['-DHAVE_DRI', '-DNDEBUG', '-DCIUKI_NO_FPU', '-Werror=implicit-function-declaration',
+                                         '-Werror=return-mismatch']
 def combine(run, objects, output):
     import subprocess
     whole = output.with_suffix('.audit.o')

@@ -67,6 +67,7 @@ struct uc_via_stats {
     uint64_t irqs, irqs_unclaimed, polls, vblanks, waits_expired, blits, blit_bytes;
     uint64_t sleeps_us, log_dropped;
     uint32_t pinned_pages, staging_buffers, open_files;
+    uint32_t contexts;                  /* dev->ctxlist entries */
     bool lost, ring_up, irq_installed, irq_line, maps_ready;
 };
 struct uc_via_version {
@@ -115,6 +116,17 @@ int uc_via_ioctl(struct uc_via_file *, unsigned command, void *data);
  * actual upstream descriptor before passing native records/pointers. This
  * is never an untrusted client ioctl entry point. */
 int uc_via_native_ioctl(struct uc_via_file *, uint32_t encoded, void *, uint32_t bytes);
+/* drm_ioctl_permit for the upstream table entry of an encoded driver ioctl,
+ * for a borrowing transport file that keeps its own authenticated/master
+ * state (Linux drm_auth.c). -EINVAL for an ioctl absent from the table. */
+int uc_via_ioctl_permit(uint32_t encoded, bool authenticated, bool master);
+/* drm_legacy_addctx / drm_legacy_rmctx (Linux v6.1.100 drm_context.c) for a
+ * further context the master file adds beyond its own: an X server
+ * DRICreateContext on behalf of an XF86DRI client. Removal runs
+ * context_dtor (via_final_context) before the entry leaves dev->ctxlist.
+ * uc_via_close flushes the ones still tagged to the file. */
+int uc_via_context_add(struct uc_via_file *, uint32_t *handle);
+int uc_via_context_remove(struct uc_via_file *, uint32_t handle);
 /* drm_legacy_irq_control DRM_INST_HANDLER / DRM_UNINST_HANDLER (master). */
 int uc_via_irq_install(struct uc_via_file *, int irq);
 int uc_via_irq_uninstall(struct uc_via_file *);

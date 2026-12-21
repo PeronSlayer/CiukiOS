@@ -525,7 +525,7 @@ releaseContextResources(CX_Display * display, XvMCContext * context,
         driDestroyHashContents(pViaXvMC->drawHash);
         drmHashDestroy(pViaXvMC->drawHash); pViaXvMC->drawHash=NULL; pViaXvMC->resources=context_lowLevel;
     case context_lowLevel:
-        closeXvMCLowLevel(pViaXvMC->xl); if (CX_failed()) return BadAccess; pViaXvMC->resources=context_mutex;
+        closeXvMCLowLevel(pViaXvMC->xl); if (CX_ll_retained()) return BadAccess; pViaXvMC->xl=NULL; pViaXvMC->resources=context_mutex; if (CX_failed()) return BadAccess;
     case context_mutex:
         pthread_mutex_destroy(&pViaXvMC->ctxMutex); pViaXvMC->resources=context_drmContext;
     case context_drmContext:
@@ -3491,6 +3491,6 @@ closeXvMCLowLevel(void *xlp)
 {
     XvMCLowLevel *xl = (XvMCLowLevel *) xlp;
 
-    if (viaDMACleanupTimeStamp(xl)) { CX_fail(); return; }
-    free(xl);
+    if (viaDMACleanupTimeStamp(xl)) { CX_ll_retain(1); CX_fail(); return; }
+    CX_ll_retain(0); free(xl);
 }

@@ -299,7 +299,7 @@ drm_bo_free(ScrnInfoPtr pScrn, struct buffer_object *obj)
         } else if (obj->native_claimed && !viaNativeBoIdle(pScrn)) return;
         drm_bo_unmap(pScrn, obj);
         DEBUG(ErrorF("Freed %lu (pool %d)\n", obj->offset, obj->domain));
-        if (obj->native_front) { free(obj); return; }
+        if (obj->native_front) { pVia->native_bo_frees++; free(obj); return; }
         switch (obj->domain) {
         case TTM_PL_FLAG_VRAM:
         case TTM_PL_FLAG_TT:
@@ -345,6 +345,7 @@ drm_bo_free(ScrnInfoPtr pScrn, struct buffer_object *obj)
             if (!viaNativeBoRelease(pScrn,obj)) return;
             obj->native_claimed=FALSE;
         }
+        pVia->native_bo_frees++;
         free(obj);
     }
 }

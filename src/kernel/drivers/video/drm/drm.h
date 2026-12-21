@@ -233,7 +233,10 @@ bool drm_window_open_refused(const struct render3d_service *);
  * positional driver tables stay valid); and the hand-over itself, with the
  * same client checks as drm_present_window (the caller's client, the drawable
  * token, the generation). -EACCES, -EOPNOTSUPP without the hook. */
-bool drm_window_clip_wanted(const struct render3d_service *);
+/* fx-chromefin part 9: with a request, the backend's optional
+ * drm_window_clip_wanted narrows it to the requests its clip binds; NULL
+ * asks whether the family takes a clip at all. */
+bool drm_window_clip_wanted(const struct render3d_service *,const struct ciuki_w32_render3d_args *);
 int drm_window_clip(struct render3d_service *,uint32_t,const struct ciuki_w32_render3d_args *,const struct render3d_window *);
 int drm_dispatch(struct render3d_service *,uint32_t,struct ciuki_w32_render3d_args *,void *,uint32_t,const struct fb_device *,bool);
 /* fx-legacydrm round 5 (abi.h CIUKI_DRM_INFO_PAGE_FLIP): drm_dispatch for a

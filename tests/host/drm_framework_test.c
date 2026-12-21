@@ -255,6 +255,8 @@ static int window_open_device(struct render3d_service *s,const struct ciuki_w32_
     open_saw_window=s->window_open;
     return open_device(s,a,i,p);
 }
+static bool clip_wanted_xvmc(const struct ciuki_w32_render3d_args *a)
+{ return a->kind==CIUKI_DRM_CONTROL_REF && a->resource==CIUKI_DRM_IOCTL_XVMC; }
 static int clip_hook(void *p,const struct render3d_window *w) {
     assert(p);
     clip_hook_calls++; clip_hook_count=w->count; return clip_hook_result;
@@ -271,13 +273,20 @@ static void window_clip_tests(void) {
     struct ciuki_w32_render3d_args a={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=4,
         .generation=7,.width=320,.height=240,.bytes=sizeof(info)};
     struct render3d_window w={.x=40,.y=30,.count=1,.box={{40,30,360,270}}};
-    assert(!drm_window_clip_wanted(s) && !drm_window_clip_wanted(NULL));
+    assert(!drm_window_clip_wanted(s,NULL) && !drm_window_clip_wanted(NULL,NULL) && !drm_window_clip_wanted(s,&a));
     /* a window drawable's OPEN (not the lease, not the desktop's token) marks itself; the lease's and the desktop's do not */
     open_saw_window=false;
     assert(!drm_dispatch(s,10,&a,&info,sizeof(info),&fb,true) && open_saw_window && !s->window_open);
     assert(drm_window_clip(s,10,&a,&w)==-EOPNOTSUPP && !clip_hook_calls);             /* no hook */
     b.drm_window_clip=clip_hook;
-    assert(drm_window_clip_wanted(s));
+    assert(drm_window_clip_wanted(s,NULL) && drm_window_clip_wanted(s,&a));
+    /* fx-chromefin part 9: a backend narrowing its clip to some requests (UniChrome: XvMC) */
+    b.drm_window_clip_wanted=clip_wanted_xvmc;
+    struct ciuki_w32_render3d_args control=a; control.kind=CIUKI_DRM_CONTROL_REF; control.resource=8;
+    assert(drm_window_clip_wanted(s,NULL) && !drm_window_clip_wanted(s,&control));
+    control.resource=CIUKI_DRM_IOCTL_XVMC; assert(drm_window_clip_wanted(s,&control));
+    control.kind=CIUKI_DRM_CONTROL; assert(!drm_window_clip_wanted(s,&control));
+    b.drm_window_clip_wanted=NULL;
     assert(!drm_window_clip(s,10,&a,&w) && clip_hook_calls==1 && clip_hook_count==1);
     w.count=0; assert(!drm_window_clip(s,10,&a,&w) && clip_hook_count==0); w.count=1;
     assert(drm_window_clip(s,11,&a,&w)==-EACCES);                                      /* another process */

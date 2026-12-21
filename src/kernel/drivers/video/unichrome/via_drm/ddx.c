@@ -243,13 +243,47 @@ struct uc_via_master_transport {
     bool (*valid)(void *, uint64_t);
     unsigned files, maps;
     void *context_owner;
+    struct master_fd *filelist;   /* drm_device.filelist */
+    struct master_fd *drm_master; /* the file of drm_device.master */
+    struct master_ctx *contexts;  /* drm_legacy_addctx after the owner's */
     char busid[64];
 };
 struct master_fd {
     struct uc_via_master_transport *transport;
+    struct master_fd *next;
     unsigned maps;
     unsigned context_flags;
+    uint32_t magic;               /* drm_file.magic */
+    bool magic_named;             /* magic_map still names the file */
+    bool authenticated;           /* drm_file.authenticated */
 };
+struct master_ctx { struct master_ctx *next; struct master_fd *tag; uint32_t handle; };
+/* drm_ioctl_permit (Linux v6.1.100 drm_ioctl.c 531-552) with the flags of
+ * drm_ioctls[] (drm_ioctl.c 571-644) for the core ioctls served here.
+ * CAP_SYS_ADMIN is the display owner's alone: its master file (module.c
+ * permit applies the same rule to module files). */
+enum { T_AUTH = 1, T_MASTER = 2, T_ROOT_ONLY = 4 };
+static unsigned transport_flags(uint32_t command)
+{
+    switch (command) {
+    case DRM_IOCTL_IRQ_BUSID: return T_MASTER | T_ROOT_ONLY;
+    case DRM_IOCTL_SET_VERSION: case DRM_IOCTL_AUTH_MAGIC: return T_MASTER;
+    case DRM_IOCTL_ADD_MAP: case DRM_IOCTL_RM_CTX: case DRM_IOCTL_MOD_CTX:
+    case DRM_IOCTL_CONTROL: return T_AUTH | T_MASTER | T_ROOT_ONLY;
+    case DRM_IOCTL_ADD_CTX: return T_AUTH | T_ROOT_ONLY;
+    case DRM_IOCTL_RM_MAP: case DRM_IOCTL_GET_CTX: case DRM_IOCTL_RES_CTX:
+    case DRM_IOCTL_LOCK: case DRM_IOCTL_UNLOCK: return T_AUTH;
+    default: return 0; /* VERSION, GET_UNIQUE, GET_MAGIC, WAIT_VBLANK */
+    }
+}
+static int transport_permit(struct uc_via_master_transport *t, struct master_fd *f, unsigned flags)
+{
+    bool master = t->drm_master == f;
+    if ((flags & T_ROOT_ONLY) && !master) return -13;
+    if ((flags & T_AUTH) && !f->authenticated) return -13;
+    if ((flags & T_MASTER) && !master) return -13;
+    return 0;
+}
 struct master_view {
     struct master_fd *file;
 };
@@ -341,7 +375,13 @@ static int transport_open(void *ctx, const char *name, const char *bus, void **o
     struct uc_via_master *m = t->master;
     struct master_fd *f = m->c.platform.alloc(m->c.platform.ctx, sizeof(*f));
     if (!f) return -12;
-    *f = (struct master_fd){.transport=t};
+    /* drm_file_alloc + drm_master_open (Linux v6.1.100 drm_file.c 162-163,
+     * drm_auth.c 165-185, 333-352): the first opener while no master exists
+     * becomes the master and drm_new_set_master authenticates it. Any other
+     * file starts unauthenticated: it acts for an unprivileged client. */
+    *f = (struct master_fd){.transport=t, .next=t->filelist};
+    if (!t->drm_master) { t->drm_master = f; f->authenticated = true; }
+    t->filelist = f;
     t->files++;
     *out = f;
     return 0;
@@ -358,8 +398,25 @@ static int transport_close(void *ctx, void *file)
     int e = transport_file(t, f);
     if (e) return e;
     if (f->maps || t->context_owner == f) return -16;
+    /* drm_file_free (drm_file.c 278-281): drm_legacy_ctxbitmap_flush of the
+     * file's further contexts, then drm_master_release (the magic_map name
+     * is removed; a closing master drops drm_device.master). A context the
+     * module cannot remove keeps the file. */
+    struct uc_via_master *m = t->master;
+    for (struct master_ctx **link = &t->contexts; *link;) {
+        struct master_ctx *c = *link;
+        if (c->tag != f) { link = &c->next; continue; }
+        e = uc_via_context_remove(m->file, c->handle);
+        if (e) return e;
+        *link = c->next;
+        m->c.platform.free(m->c.platform.ctx, c);
+    }
+    struct master_fd **link = &t->filelist;
+    while (*link != f) link = &(*link)->next;
+    *link = f->next;
+    if (t->drm_master == f) t->drm_master = NULL;
     t->files--;
-    t->master->c.platform.free(t->master->c.platform.ctx, f);
+    m->c.platform.free(m->c.platform.ctx, f);
     return 0;
 }
 static int transport_pci_identity(const char *busid, unsigned *domain, unsigned *bus, unsigned *dev, unsigned *fn)
@@ -387,6 +444,33 @@ static int transport_ioctl(void *ctx, void *file, uint32_t command, void *argume
     if (bytes != ((command >> 16) & 0x3fffu) || (bytes && !argument)) return -22;
     struct uc_via_master *m = t->master;
     struct master_fd *f = file;
+    e = transport_permit(t, f, transport_flags(command));
+    if (e) return e;
+    if (command == DRM_IOCTL_GET_MAGIC) {
+        /* drm_getmagic (drm_auth.c 94-112): idr_alloc(magic_map, file, 1, 0)
+         * names the file once, with the lowest free magic; the name stays
+         * reserved until the file closes, even after authentication. */
+        drm_auth_t *a = argument;
+        if (!f->magic) {
+            uint32_t magic = 1;
+            for (struct master_fd *o = t->filelist; o;)
+                if (o->magic == magic) { magic++; o = t->filelist; } else o = o->next;
+            f->magic = magic; f->magic_named = true;
+        }
+        a->magic = f->magic;
+        return 0;
+    }
+    if (command == DRM_IOCTL_AUTH_MAGIC) {
+        /* drm_authmagic (drm_auth.c 114-131): idr_find, authenticate, then
+         * idr_replace(NULL) so the magic cannot authenticate again. */
+        drm_auth_t *a = argument;
+        for (struct master_fd *o = t->filelist; o; o = o->next)
+            if (a->magic && o->magic_named && o->magic == a->magic) {
+                o->authenticated = true; o->magic_named = false;
+                return 0;
+            }
+        return -22;
+    }
     if (command == DRM_IOCTL_IRQ_BUSID) {
         /* Linux v6.1.100 drm_legacy_pci_irq_by_busid: only this primary
          * device's exact domain/BDF may name its interrupt service. */
@@ -416,13 +500,35 @@ static int transport_ioctl(void *ctx, void *file, uint32_t command, void *argume
         r->count=1; return 0; /* DRM_KERNEL_CONTEXT, never handed to a client */
     }
     if (command == DRM_IOCTL_ADD_CTX) {
-        if (t->context_owner) return -16;
+        drm_ctx_t *c=argument;
+        if (t->context_owner) {
+            /* drm_legacy_addctx for every further context: the X server's
+             * DRICreateContext for an XF86DRI client, tagged to this file. */
+            struct master_ctx *x=m->c.platform.alloc(m->c.platform.ctx,sizeof(*x));
+            if (!x) return -12;
+            uint32_t handle=0;
+            e=uc_via_context_add(m->file,&handle);
+            if (e) { m->c.platform.free(m->c.platform.ctx,x); return e; }
+            *x=(struct master_ctx){t->contexts,f,handle}; t->contexts=x;
+            c->handle=handle; c->flags=0; return 0;
+        }
         struct uc_via_stats s; uc_via_stats_get(m->device,&s);
         if (s.open_files!=1) return -16;
-        drm_ctx_t *c=argument;
         c->handle=uc_via_native_context(m->file);
         if (!c->handle) return -5;
         c->flags=0; t->context_owner=f; return 0;
+    }
+    if (command == DRM_IOCTL_RM_CTX) {
+        /* drm_legacy_rmctx (drm_context.c 493-519) of a further context. */
+        drm_ctx_t *c=argument;
+        for (struct master_ctx **link=&t->contexts; *link; link=&(*link)->next) {
+            struct master_ctx *x=*link;
+            if (x->handle!=c->handle) continue;
+            e=uc_via_context_remove(m->file,x->handle);
+            if (e) return e;
+            *link=x->next; m->c.platform.free(m->c.platform.ctx,x);
+            return 0;
+        }
     }
     if (command == DRM_IOCTL_RM_CTX || command == DRM_IOCTL_MOD_CTX || command == DRM_IOCTL_GET_CTX) {
         drm_ctx_t *c=argument;
@@ -472,8 +578,11 @@ static int transport_ioctl(void *ctx, void *file, uint32_t command, void *argume
         unique->unique_len = n;
         return 0;
     }
-    if ((command & 0xffu) >= DRM_COMMAND_BASE)
-        return uc_via_native_ioctl(m->file, command, argument, bytes);
+    if ((command & 0xffu) >= DRM_COMMAND_BASE) {
+        /* via_ioctls[] flags for this transport file's own state. */
+        e = uc_via_ioctl_permit(command, f->authenticated, t->drm_master == f);
+        return e ? e : uc_via_native_ioctl(m->file, command, argument, bytes);
+    }
     if (command == DRM_IOCTL_CONTROL) {
         drm_control_t *control = argument;
         if (control->func == DRM_INST_HANDLER) return uc_via_irq_install(m->file, control->irq);
@@ -525,6 +634,8 @@ static int transport_map(void *ctx, void *file, uint64_t offset, size_t bytes, v
     int e = transport_file(t, f);
     if (e) return e;
     struct uc_via_master *m = t->master;
+    /* drm_mmap_locked (Linux v6.1.100 drm_vm.c 534): authenticated only. */
+    if (!f->authenticated) return -13;
     if (offset != m->sarea_token || bytes != SAREA_MAX) return -13;
     struct master_view *v = m->c.platform.alloc(m->c.platform.ctx, sizeof(*v));
     if (!v) return -12;

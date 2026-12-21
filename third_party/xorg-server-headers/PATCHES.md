@@ -1676,3 +1676,31 @@ and hashes are unchanged. Generic fixtures cover wrong types, foreign clients,
 distinct parents, staged failure, late fault/generation/VT loss and attempted
 retirement/nested access during commit. VIA's whole original frontend
 functions use this existing shared service for native metadata publication.
+
+## fx-chromefin Part 9: DRI1 context name and drawable lock (dri_generate.py)
+
+Two corrections of the DRI-N1 view (`xddx/dri_generate.py`, generated
+`xddx/gen/dri_native.c.inc`), with no new patch ID:
+
+- `DRICreateContext`: 1.7.7 ignores the result of
+  `AddResource(context, DRIContextPrivResType, ...)`, although a refused
+  `AddResource` has already run the delete function and freed the private.
+  The earlier view freed it a second time. The view now reserves the name
+  first (`xddx_resource_reserve`), commits the private
+  (`xddx_resource_commit`), and on refusal cancels the reservation and runs
+  `DRIContextPrivDelete` exactly once (driver `DestroyContext`, then
+  `drmDestroyContext`), returning FALSE.
+- `DRISpinLockTimeout`: upstream spins with growing counts (doubling while
+  under 250 ms) for its timeout (10,000 ms from `DRILockTree`) and then
+  steals the drawable lock (`DRM_SPINLOCK_TAKE`). The native view keeps the
+  compare/exchange loop and the doubling, bounded at 2^20 spins per attempt
+  (no `int` overflow). It ends the wait after 500 ms
+  (`XDDX_ENGINE_BUDGET_US / 1000`), or after 256 attempts without any
+  progress of the millisecond clock, and then faults
+  `dri1_drawable_lock_timeout` without stealing the lock. The attempt count
+  restarts whenever the clock advances, so it never ends a running wait
+  before the 500 ms budget. `tests/host/test_xddx.py`
+  (`test_dri1_drawable_lock_budget`) runs the generated function on a
+  controlled clock: running clock 500 attempts, frozen clock 256, a clock
+  that stops after 3 ms 258; the lock is never stolen. The same test fails
+  on the previous view (plain cap of 256 attempts).

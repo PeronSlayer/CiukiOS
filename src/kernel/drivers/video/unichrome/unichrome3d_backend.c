@@ -697,6 +697,10 @@ static int mesa_window_clip(void *ctx,const struct render3d_window *w)
     if(!d->engine || drm_window_boxes_check(w,d->engine->fb,d->mode_width,d->mode_height))return -EINVAL;
     d->xvmc_window=*w;d->xvmc_clip_valid=true;return 0;
 }
+/* Only the XvMC application request reads the window's clip (mesa_owner.c
+ * control_ref); Mesa command streams address the client's private heap. */
+static bool mesa_window_clip_wanted(const struct ciuki_w32_render3d_args *a)
+{ return a && a->kind==CIUKI_DRM_CONTROL_REF && a->resource==CIUKI_DRM_IOCTL_XVMC; }
 const struct render3d_backend *uc3d_backend(void)
 {
     static const struct render3d_backend backend={.drm=&unichrome_mesa_drm_driver,.features=UC3D_FEATURES,.qualified=qualified,
@@ -705,7 +709,8 @@ const struct render3d_backend *uc3d_backend(void)
         .detach=detach,.texture_pool_bytes=pool,.query_caps=caps,
         .resident_bytes=(sizeof(struct uc3d_device)+4095u)&~4095u,
         .prepare=uc3d_owner_prepare,.admission_pending=uc3d_owner_admission_pending,.reserve=reserve_context,.unreserve=unreserve_context,
-        .download=download,.drm_window_clip=mesa_window_clip};
+        .download=download,.drm_window_clip=mesa_window_clip,
+        .drm_window_clip_wanted=mesa_window_clip_wanted};
     return &backend;
 }
 

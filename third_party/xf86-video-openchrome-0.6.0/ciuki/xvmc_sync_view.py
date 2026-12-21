@@ -38,27 +38,39 @@ def generate(tree):
     result = ['/* Generated from complete pinned OpenChrome 0.6.0 functions. */']
     result += [f'#define NXS_{name} {value}' for name, value in definitions.items()]
     result += [r'''
-typedef struct { VIAPtr via; unsigned errors; } NativeXvMCSync;
-struct via_xvmc_wait { NativeXvMCSync *xl; uint64_t start; unsigned steps; };
+typedef struct { VIAPtr via; unsigned errors; Bool dead; } NativeXvMCSync;
+struct via_xvmc_wait { NativeXvMCSync *xl; uint64_t start, last; unsigned stalled; };
+/* Upstream's time budget alone decides a timeout: the check returns FALSE
+ * once timeDiff exceeds it, and the original recheck then reports only a
+ * still-busy engine (an idle seen late is success, as upstream). Separate
+ * from that budget, an unready owner, a frozen clock (NXS_STALLED_POLLS
+ * reads without any clock progress, when no budget can be measured) or the
+ * server's whole engine bound (XDDX_ENGINE_BUDGET_US, ten times upstream's)
+ * is a fault: errors latch and later reads answer the value that ends the
+ * original loop, as xddx poll_supervise does. Such an answer is never stop
+ * proof, because errors are already set (review r1 finding 3). */
+#define NXS_STALLED_POLLS 50000u
 static Bool viaNativeXvMCWaitBegin(struct via_xvmc_wait *w, NativeXvMCSync *xl)
 {
     if (!viaNativeVideoReady(xl->via)) return FALSE;
-    w->xl=xl; w->start=xddx_current->sv->now_us(xddx_current->sv->ctx); w->steps=0;
+    w->xl=xl; w->start=w->last=xddx_current->sv->now_us(xddx_current->sv->ctx); w->stalled=0;
     xddx_wait_begin();
     return TRUE;
 }
 static Bool viaNativeXvMCWaitCheck(struct via_xvmc_wait *w, unsigned budget, unsigned error)
 {
     const struct xddx_services *sv=xddx_current->sv;
-    if (!viaNativeVideoReady(w->xl->via) || ++w->steps >= 50000 ||
-        sv->now_us(sv->ctx)-w->start >= budget) {
-        w->xl->errors |= error;
+    uint64_t now=sv->now_us(sv->ctx);
+    if (now != w->last) { w->last=now; w->stalled=0; }
+    if (!viaNativeVideoReady(w->xl->via) || ++w->stalled >= NXS_STALLED_POLLS ||
+        now-w->start >= XDDX_ENGINE_BUDGET_US) {
+        w->xl->errors |= error; w->xl->dead=TRUE;
         return FALSE;
     }
-    return TRUE;
+    return now-w->start <= budget;
 }
-#define NXS_MPEGIN(xl,reg) MMIO_IN32((xl)->via->MapBase, 0xc00 + (reg))
-#define NXS_VIDIN(xl,reg) MMIO_IN32((xl)->via->MapBase, (reg))
+#define NXS_MPEGIN(xl,reg) ((xl)->dead ? NXS_VIA_IDLEVAL : MMIO_IN32((xl)->via->MapBase, 0xc00 + (reg)))
+#define NXS_VIDIN(xl,reg) ((xl)->dead ? 0u : MMIO_IN32((xl)->via->MapBase, (reg)))
 ''']
     for text, error in selections:
         if error:
@@ -79,13 +91,6 @@ static Bool viaNativeXvMCWaitCheck(struct via_xvmc_wait *w, unsigned budget, uns
             old = '\tif (doSleep)\n\t    nanosleep(&sleep, &rem);'
             assert text.count(old) == 1
             text = text.replace(old, '')
-            # Late idle and synthetic loop-ending status are never stop proof.
-            budget = 'VIA_XVMC_DECODERTIMEOUT' if error == 'LL_DECODER_TIMEDOUT' else 'VIA_SYNCWAITTIMEOUT'
-            final = f'    viaNativeXvMCWaitCheck(&wait, {budget}, {error});\n'
-            if text.endswith('    return;\n}'):
-                text = text[:-len('    return;\n}')] + final + '    return;\n}'
-            else:
-                text = text[:-1] + final + '}'
         text = text.replace('XvMCLowLevel', 'NativeXvMCSync')
         for name in (*names, 'MPEGIN', 'VIDIN', 'viaMpegGetStatus', 'viaMpegIsBusy', 'syncVideo', 'syncVideoPro', 'syncMpeg'):
             text = re.sub(r'\b' + name + r'\b', 'NXS_' + name, text)
@@ -93,7 +98,7 @@ static Bool viaNativeXvMCWaitCheck(struct via_xvmc_wait *w, unsigned budget, uns
     result.append(r'''
 static Bool viaNativeXvMCIdle(VIAPtr via)
 {
-    NativeXvMCSync sync={via,0};
+    NativeXvMCSync sync={via,0,FALSE};
     NXS_syncMpeg(&sync,NXS_LL_MODE_DECODER_IDLE,0);
     if (!sync.errors && viaNativeVideoReady(via)) {
         if (via->ChipId == PCI_CHIP_VT3259 || via->ChipId == PCI_CHIP_VT3364)

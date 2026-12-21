@@ -1100,9 +1100,11 @@ The original constructors now create native application contexts/surfaces/
 subpictures through the existing complete X.Org handlers. Original Xlib DRI
 request/reply wrappers run on a private copied byte transport, preserving
 actual reply geometry and child metadata. Its platform
-endpoint lends the actual existing DRI master/context and exact live kernel
-MMIO/framebuffer/SAREA aliases. Authentication borrows the already checked
-file/generation; it grants no new master or user mapping. Original map/fd/
+endpoint lends the exact live kernel MMIO/framebuffer/SAREA aliases. Since
+Part 9 (item 46a) each request reaches the compiled 1.7.7 dri.c function
+its server handler calls: the connection opens its own DRM file,
+authenticates its magic through `DRIAuthConnection` and receives a new DRM
+context from `DRICreateContext`; no user mapping is granted. Original map/fd/
 connection stages have paired private references. Original low-level timestamp
 and Pro scale BOs use the complete DDX allocator and actual registry leases.
 Context process-global caches become private to the authenticated endpoint.
@@ -1148,3 +1150,110 @@ complete later CRTC rotation/scanout/resize transaction. No replacement is
 written or runtime rotation claimed. Exact versions/files/lines are in the
 design and report for the lead's owner discussion. H6, hang recovery and
 live-context DOS belong to the separate Part 8 lanes.
+
+### 46a. XF86DRI server requests of the in-kernel client (fx-chromefin Part 9)
+
+The pinned client `src/xvmc/xf86dri.c` (SHA-256
+`6803007a94504a6e9b0736adb969e0731a31478a3ec6121451e43cc90ec8b535`) is
+compiled whole except lines 47-85: `_xf86dri_info_data`, `xf86dri_info`,
+`xf86dri_extension_name`, the `uniDRICheckExtension` macro, the
+`close_display` hooks and `XEXT_GENERATE_FIND_DISPLAY`/`CLOSE_DISPLAY`
+(removed by `ciuki/xvmc_client_view.py`, cut from line 47 to the `#if 0`
+at line 86). The private `find_display` and `uniDRICheckExtension` in
+`ciuki/via_xvmc_client_dri.h` replace them: they key on the XvMC
+extension entry of the same native server, as no Xlib display exists.
+
+**The X.Org 1.7.7 `hw/xfree86/dri/xf86dri.c` request handlers
+(`ProcXF86DRI*`, `ProcXF86DRIDispatch`, `SProcXF86DRI*`) are not
+imported.** Source: xorg-server-1.7.7 (`third_party/xorg-server-headers/
+xorg-server-1.7.7.tar.bz2`), `hw/xfree86/dri/xf86dri.c` SHA-256
+`3b47e2798e8fb3bc71b09bbaefc43766a339531cc469a552cdc1c2054b08f978`.
+The client's request bytes stay in a private copy; `CX_wire_reply` (replied
+requests) and `CX_wire_unlock` (unreplied requests) in
+`ciuki/via_xvmc_client_dri.h` call, for each request, the compiled 1.7.7
+`hw/xfree86/dri/dri.c` function that the handler calls (pinned copy
+`third_party/xorg-server-headers/src/dri.c`, SHA-256
+`056cd4b3afa28638c7887588f58476ec1630b4d567c6559ffab7da514e3b66c7`,
+generated as `xddx/gen/dri_native.c.inc`). Byte swapping is not needed:
+the client is local to the kernel.
+
+| Request | Upstream handler (xf86dri.c) | Upstream server function (dri.c) | Replacement location | Reason |
+| --- | --- | --- | --- | --- |
+| QueryVersion | `ProcXF86DRIQueryVersion` :127 | none (constant reply) | `CX_wire_reply` case `X_XF86DRIQueryVersion` | Replies the same `SERVER_XF86DRI_*` 4.1.20040604 (1.7.7 `include/protocol-versions.h:120-122`). |
+| QueryDirectRenderingCapable | `ProcXF86DRIQueryDirectRenderingCapable` :153 | `DRIQueryDirectRenderingCapable` :813 | `uniDRIQueryDirectRenderingCapable` (`via_xvmc_client_impl.h`) | Calls the 1.7.7 function; the result is also false while the platform has not lent DRI (`native_dri_borrowed`). The handler's `client->local` test is implicit (in-kernel client). |
+| OpenConnection | `ProcXF86DRIOpenConnection` :192 | `DRIOpenConnection` :826 | `uniDRIOpenConnection` | Calls the 1.7.7 function; the bus ID string is copied as the handler writes it. |
+| AuthConnection | `ProcXF86DRIAuthConnection` :235 | `DRIAuthConnection` :837 | `uniDRIAuthConnection`; reply in `CX_wire_reply` | Calls the 1.7.7 function (`drmAuthMagic` on the server's master file for the connection's own magic, Linux `drm_auth.c`); a refusal replies `authenticated=0` as the handler does. |
+| CloseConnection | `ProcXF86DRICloseConnection` :262 | `DRICloseConnection` :846 | `uniDRICloseConnection` from `CX_wire_unlock` | Calls the 1.7.7 function; no reply, as upstream. |
+| GetClientDriverName | `ProcXF86DRIGetClientDriverName` :279 | `DRIGetClientDriverName` :852 | `CX_wire_reply` case `X_XF86DRIGetClientDriverName` | Calls the 1.7.7 function and replies its name and versions. |
+| CreateContext | `ProcXF86DRICreateContext` :318 | `DRICreateContext` :1015 | `uniDRICreateContext` | Calls the 1.7.7 function with the handler's NULL visual and a client-range XID (`XAllocID` through `alloc_id`); `DRIExtensionInit` runs first once per generation (`xddx_dri1_extension_init`), as `XFree86DRIExtensionInit` does. The new DRM context comes from the transport's `ADD_CTX` (Linux `drm_context.c`). |
+| DestroyContext | `ProcXF86DRIDestroyContext` :350 | `DRIDestroyContext` :1051 | `uniDRIDestroyContext` from `CX_wire_unlock` | Calls the 1.7.7 function. Inside the DIX pre-unlink guard the resource database refuses the free; the request then completes when the guarded request returns (`release_dri`, `application_dri_complete`), with the same `FreeResourceByType` effect. |
+| CreateDrawable | `ProcXF86DRICreateDrawable` :370 | `DRICreateDrawable` :1234 | `uniDRICreateDrawable` (`via_xvmc_client_video.h`), `NXD_uniDRICreateDrawable` (`via_xvmc_drawable.c`) | No native X window exists: the drawable is the screen pixmap and the clip of the drawable module. 1.7.7 creates a DRM drawable only for `DRAWABLE_WINDOW`; a pixmap returns TRUE without a handle (:1291). The replacement accepts only the screen pixmap and returns handle 1. |
+| DestroyDrawable | `ProcXF86DRIDestroyDrawable` :404 | `DRIDestroyDrawable` :1346 | `uniDRIDestroyDrawable`, `NXD_uniDRIDestroyDrawable` | 1.7.7 refuses a pixmap (`NOT_DONE`, :1353); the replacement releases the pixmap reference. |
+| GetDrawableInfo | `ProcXF86DRIGetDrawableInfo` :432 | `DRIGetDrawableInfo` :1388 | `uniDRIGetDrawableInfo`, `NXD_uniDRIGetDrawableInfo` | 1.7.7 refuses a pixmap (`NOT_DONE`, :1551). The replacement replies the pixmap geometry, an owned copy of the current clip (no back clip, as the window path without a private back buffer), table index 0 and the SAREA stamp. The handler's clipping to the screen (:489-509) is an identity here: `application_present` (`chrome_application.h`) admits only non-empty boxes inside the screen pixmap. |
+| GetDeviceInfo | `ProcXF86DRIGetDeviceInfo` :540 | `DRIGetDeviceInfo` :1560 | `CX_wire_reply` case `X_XF86DRIGetDeviceInfo` | Calls the 1.7.7 function and replies its framebuffer handle, origin, size, stride and private data. |
+| (dispatch, swapped requests) | `ProcXF86DRIDispatch` :591, `SProcXF86DRI*` :637-660 | none | not imported | The client's private request copy selects the request; no byte-swapped client exists. |
+
+## 47. Review r1 corrections of the application connection (fx-chromefin Part 9)
+
+Pin unchanged. Every change below is in a hash-checked view
+(`ciuki/xvmc_client_view.py`, `ciuki/xvmc_sync_view.py`,
+`ciuki/xvmc_drawable_view.py`, `ciuki/generate.py`) or in the platform glue
+headers named; no upstream algorithm or register sequence changes.
+
+- **Low-level close reports retention (r1 finding 1).** Normal
+  `closeXvMCLowLevel` records `CX_ll_retain(1)` when
+  `viaDMACleanupTimeStamp` fails and `CX_ll_retain(0)` before `free(xl)`;
+  Pro records `releaseXvMCLowLevel(xl) != NULL`. `releaseContextResources`
+  advances its stage only on an actual release:
+  `closeXvMCLowLevel(xl); if (CX_ll_retained()) return BadAccess;
+  pViaXvMC->xl = NULL; pViaXvMC->resources = context_mutex;
+  if (CX_failed()) return BadAccess;`. A failed first flush no longer frees
+  `xl` twice (the earlier stage gave a heap use-after-free in
+  `viaDMACleanupTimeStamp` under ASan).
+- **Upstream time budgets decide timeouts (r1 finding 3).** The decoder and
+  overlay waits (`syncMpeg`, `syncVideo`, `syncVideoPro`) keep their
+  original predicates and `VIA_XVMC_DECODERTIMEOUT`/`VIA_SYNCWAITTIMEOUT`
+  (50 ms) budgets. The independent bounds are a frozen-clock detector
+  (`NXS_STALLED_POLLS`, 50,000 reads without clock progress; the count
+  restarts whenever the clock advances) and the server's whole engine bound
+  `XDDX_ENGINE_BUDGET_US` (500 ms). The appended post-loop check is gone: an
+  idle observed after the budget is success, as upstream. `CX_retry` (the
+  original EAGAIN resubmission, `VIA_DMAWAITTIMEOUT` 150 ms upstream) uses
+  the same rule with `CX_STALLED_POLLS` 50,000 and the 500 ms call budget.
+  The `nanosleep` yield stays removed (no sleeping in the kernel
+  presenter); the bounds no longer depend on the poll rate.
+- **Pro `updateLowLevelBuf` (r1 finding 5).** The failure stage returns
+  `-1` (`if (CX_failed()) return -1;`); the void `cleanupLowLevelBuf`
+  FREEMEM site keeps `return;`. The view compile adds
+  `-Werror=return-mismatch`.
+- **Lifetime edges (r1 finding 9).** (a) `SyncHandle` keeps only the payload
+  release; readiness is checked at the next client call. (b) A connection
+  left unattached after a refused DIX retirement stays on the application's
+  orphan list and is destroyed by `chrome_port_application_close`.
+  (c) The client transport's FREEMEM (`via_xvmc_client_impl.h`) decides
+  retention by the actual release count (`native_bo_frees`, incremented by
+  `drm_bo_free`), not by readiness.
+  (d) A `CX_DESTROY` re-entry or failure raises the native fault and clears
+  `retiring`. (e) A refused Pro CMDBUFFER dumps at most its first eight
+  register pairs (`i < 16`) instead of up to 4096 lines.
+- **DRI offscreen software backup (r1 finding 10).** Linux v6.1
+  `via_dmablit` returns an error only before it queues a blit. A refused
+  submission (`VIA_DRI_BLIT_REFUSED`: an error other than `-EIO` with the
+  transfer authority intact) keeps upstream's "slow software backup" CPU
+  copy. Only an uncertain completion (sync failure, lost authority, `-EIO`)
+  retains the storage and faults `openchrome_dri_offscreen_dma`.
+- **Generator hygiene (r1 finding 10).** The two replacements of a string
+  with itself in `xvmc_client_view.py` are deleted. The libdrm `HashInsert`
+  OOM patch anchors at `return 1; /* Already in table */`, so the comment
+  stays on its line.
+- **XF86DRI server side (r1 finding 4).** See item 46a.
+- **DRI1 drawable lock (r1 finding 10).** Recorded in
+  `third_party/xorg-server-headers/PATCHES.md` (DRI-N1 Part 9 note):
+  upstream `DRISpinLockTimeout` waits 10 s and then steals the lock; the
+  native view waits at most 500 ms (`XDDX_ENGINE_BUDGET_US / 1000`) or 256
+  attempts without clock progress, and faults `dri1_drawable_lock_timeout`
+  without stealing.
+
+Rotation: the owner decided on 2026-12-21 that VIA keeps no rotation, as
+upstream 0.6.0 and Windows 98. The IGA shadow hooks stay as released and
+`rotation_admitted` refuses rotation.

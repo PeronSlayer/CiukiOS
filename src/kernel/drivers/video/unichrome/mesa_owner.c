@@ -24,6 +24,8 @@ struct uc_client {
 };
 extern int uc3d_media_enter(uint32_t) __attribute__((weak));
 extern void uc3d_media_leave(void) __attribute__((weak));
+/* drivers/fbdev.c (<ciuki/fbdev.h>): weak for compositions without fbdev. */
+extern bool fbdev_change_stopping(void) __attribute__((weak));
 static int media_enter(struct uc_client *m)
 {
     if(uc3d_media_enter && uc3d_media_leave)return uc3d_media_enter(m->device->generation);
@@ -108,10 +110,17 @@ static int close_device(void *ctx) {
     int e=0;
     if(m->application) {
         if(!uc_ddx_xvmc_close)return -EOPNOTSUPP;
-        e=media_enter(m);
-        if(e)return e;
+        /* As uc3d_mesa_retire: the presenter section is taken whenever it
+         * is granted. Only the mode change's own accelerator stop (a mode
+         * set or a lease revoke, fbdev_change_stopping on its task), which
+         * already holds the presenter with submissions stopped, retires the
+         * session without it; any other refusal keeps the session (review
+         * r1 finding 2). */
+        int entered=media_enter(m);
+        bool held=!entered;
+        if(!held && !(entered==-EBUSY && fbdev_change_stopping && fbdev_change_stopping()))return entered;
         e=uc_ddx_xvmc_close(engine,m->application,m->application_pid);
-        media_leave(m);
+        if(held)media_leave(m);
         if(e)return e;
         m->application=NULL;
     }
@@ -175,11 +184,14 @@ static int control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,uint32
 static int control_ref(void *ctx,struct ciuki_w32_render3d_args *a,const struct drm_control_ref *r)
 {
     struct uc_client *m=ctx;
+    /* The drawable module's clip (drm_window_clip) belongs to this request
+     * alone, whatever its outcome: consumed before any refusal, so a refused
+     * request never leaves it to a later one (fx-chromefin part 9). */
+    struct uc3d_device *d=m->device;
+    bool clipped=d->xvmc_clip_valid;d->xvmc_clip_valid=false;
     if(a->format || (a->bytes && a->bytes!=sizeof(r->ioctl))) return -EINVAL;
     if(a->resource==CIUKI_DRM_IOCTL_XVMC) {
         if(!uc_ddx_xvmc)return -EOPNOTSUPP;
-        struct uc3d_device *d=m->device;
-        bool clipped=d->xvmc_clip_valid;d->xvmc_clip_valid=false;
         if(!a->bytes || !r->argument || r->argument_bytes!=sizeof(struct ciuki_drm_xvmc) ||
            !r->user || !r->user->read || !r->user->write)return -EINVAL;
         struct ciuki_drm_xvmc request;memcpy(&request,r->argument,sizeof(request));

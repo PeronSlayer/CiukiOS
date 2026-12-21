@@ -38,8 +38,20 @@ class OpenChromeDdxTests(unittest.TestCase):
                  '-Wno-everything','-Werror=implicit-function-declaration',*SANITIZE,
                  *RECIPE['includes'](False),ROOT/'tests/host/openchrome_xvmc_drawable_test.c',
                  '-Wl,--gc-sections','-o',binary])
-            for cut in range(9):
-                run([binary,str(cut)],timeout=30)
+            # Review r1 finding 6: measure the first snapshot's allocations,
+            # then cut each one (the fixture asserts every cut is hit).
+            counted=subprocess.run([str(binary),'0','count'],check=True,timeout=30,capture_output=True,text=True).stdout
+            allocations=int(re.search(r'allocations=(\d+)',counted).group(1))
+            self.assertGreater(allocations,0)
+            run([binary,'0'],timeout=30)
+            retried=0
+            for cut in range(1,allocations+1):
+                out=subprocess.run([str(binary),str(cut),str(allocations)],check=True,timeout=30,
+                                   capture_output=True,text=True).stdout
+                result=re.search(r'cut=(\d+) result=(refused|retried)',out)
+                self.assertTrue(result and int(result.group(1))==cut,out[-500:])
+                retried+=result.group(2)=='retried'
+            self.assertEqual(retried,1)   # the first-use scatter state only
 
     def test_native_application_sdk(self):
         folder = ROOT / 'build/host'
@@ -64,9 +76,8 @@ class OpenChromeDdxTests(unittest.TestCase):
             native = Path(tmp) / 'sdk-i386'
             run(['ld.lld', '-m', 'elf_i386', '-static', '-e', '_start', target, fixture, '-o', native])
             if os.environ.get('CIUKI_SKIP_I386') == '1':
-                print('SKIP sandbox i386 SDK execution: lead reruns test_native_application_sdk with CIUKI_SKIP_I386 unset')
-            else:
-                run([native], timeout=30)
+                self.skipTest('sandbox i386 SDK execution omitted: rerun test_native_application_sdk with CIUKI_SKIP_I386 unset')
+            run([native], timeout=30)
 
     def test_upstream_mpeg_packets(self):
         folder = ROOT / 'build/host'
@@ -128,6 +139,24 @@ class OpenChromeDdxTests(unittest.TestCase):
                  VIDEO / 'unichrome/mesa_drm.c', *objects, library,
                  '-I', ROOT / 'src/kernel/include', '-Wl,--gc-sections', '-lm', '-o', out / 'model'])
             run([out / 'model'], timeout=30)
+
+    def test_real_platform_ddx_seam(self):
+        # Review r1 finding 6 (fx-chromefin part 9): the production
+        # via_platform.c under the DDX's bind/DMA/unbind seam, with the
+        # complete module, master and transport (no replay owner).
+        from via_drm_build import host_library
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='chrome-platform-', dir=folder) as tmp:
+            out = Path(tmp)
+            library = host_library(out, master=True)
+            binary = out / 'platform'
+            run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', *SANITIZE,
+                 '-I', ROOT / 'src/kernel/include', '-I', ROOT / 'third_party/libdrm-2.4.110/include/drm',
+                 ROOT / 'tests/host/openchrome_platform_test.c',
+                 VIDEO / 'unichrome/via_platform.c', VIDEO / 'drm/dri1_irq.c', VIDEO / 'unichrome/mesa_drm.c',
+                 library, '-o', binary])
+            run([binary], timeout=60)
 
     def test_upstream_xvmc_resources(self):
         protocol = ROOT / 'third_party/videoproto-2.3.2'
@@ -399,7 +428,8 @@ class OpenChromeDdxTests(unittest.TestCase):
             for files, flags, includes in (
                     (shared['server_sources'](), shared['SERVER_DEFINES'], shared['server_includes'](False)),
                     (shared['driver_sources'](RECIPE['sources'](dri)),
-                     [*(['-DHAVE_DRI'] if dri else []), '-DHAVE_CONFIG_H', '-DHAVE_XORG_CONFIG_H', '-DNDEBUG', '-DCIUKI_NO_FPU'], RECIPE['includes'](False))):
+                     [*(['-DHAVE_DRI'] if dri else []), '-DHAVE_CONFIG_H', '-DHAVE_XORG_CONFIG_H', '-DNDEBUG', '-DCIUKI_NO_FPU',
+                      '-Werror=return-mismatch'], RECIPE['includes'](False))):
                 for source in files:
                     obj = Path(tmp) / f'{len(objects)}.o'
                     run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
@@ -425,9 +455,22 @@ class OpenChromeDdxTests(unittest.TestCase):
                     '-I',ROOT/'src/kernel/include','-c',VIDEO/'unichrome/mesa_drm.c','-o',obj])
                 objects.append(obj)
                 if wgl:
+                    # Review r1 findings 2 and 6 (fx-chromefin part 9): the
+                    # production media exclusion of unichrome3d_owner.c (its
+                    # two definitions, unchanged; the rest of that owner needs
+                    # the kernel's VMM, registry and probe worker) and the
+                    # production drawable module behind the fake compositor.
+                    owner=(VIDEO/'unichrome/unichrome3d_owner.c').read_text().splitlines()
+                    media=[l for l in owner if l.startswith(('int uc3d_media_enter(','void uc3d_media_leave('))]
+                    self.assertEqual(len(media),2)
+                    media_slice=Path(tmp)/'uc3d-media.c'
+                    media_slice.write_text('#include <stdint.h>\nint fbdev_render3d_enter(uint32_t);\n'
+                                           'void fbdev_render3d_leave(void);\n'+'\n'.join(media)+'\n')
                     for source in [VIDEO/'unichrome'/f'{n}.c' for n in ('mesa_owner','unichrome3d','unichrome3d_state')]+[
                             ROOT/'tests/host/openchrome_wgl_backend.c',VIDEO/'drm/drm.c',
-                            VIDEO/'render3d.c',VIDEO/'render3d_scalar.c',VIDEO/'swdib.c']:
+                            VIDEO/'render3d.c',VIDEO/'render3d_scalar.c',VIDEO/'swdib.c',
+                            media_slice,ROOT/'src/kernel/core/display_drawable.c',
+                            ROOT/'tests/host/openchrome_wgl_display.c']:
                         obj=Path(tmp)/f'kernel-wgl-{len(objects)}.o'
                         run(['clang','-std=c17','-O1','-g','-ffunction-sections','-fdata-sections',*SANITIZE,
                              '-I',ROOT,'-I',ROOT/'src/kernel/include','-c',source,'-o',obj])

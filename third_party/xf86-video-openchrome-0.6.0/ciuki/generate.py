@@ -197,13 +197,26 @@ PATCHES = {
                 drm_bo_unmap(pScrn, pVia->driOffScreenMem);
                 return;
             }'''),
+        # Linux v6.1 via_dmablit returns an error only before it queues the
+        # blit; every earlier chunk was synced. Such a refused submission
+        # leaves nothing in flight, so upstream's software backup stays.
+        # Only an uncertain completion (sync failure, lost authority, -EIO)
+        # retains the storage for the owner (review r1 finding 10).
+        ('            return err;\n        if (!viaNativeDRITransferCheck(&transfer)) return -EIO;\n\n        do {\n'
+         '            if (!viaNativeDRITransferCheck(&transfer)) return -EIO;\n            err = drmCommandWriteRead(fd, DRM_VIA_BLIT_SYNC,',
+         '            return err != -EIO && viaNativeDRITransferCheck(&transfer) ? VIA_DRI_BLIT_REFUSED : -EIO;\n'
+         '        if (!viaNativeDRITransferCheck(&transfer)) return -EIO;\n\n        do {\n'
+         '            if (!viaNativeDRITransferCheck(&transfer)) return -EIO;\n            err = drmCommandWriteRead(fd, DRM_VIA_BLIT_SYNC,'),
         ('                       "\\tUsing slow software backup instead.\\n",\n                       strerror(-err));',
-         '''                       "\\tRetaining offscreen storage for owner recovery.\\n",
-                       strerror(-err));
+         '''                       "\\t%s.\\n", err == VIA_DRI_BLIT_REFUSED ? "Submission refused" : strerror(-err),
+                       err == VIA_DRI_BLIT_REFUSED ? "Using slow software backup instead" :
+                       "Retaining offscreen storage for owner recovery");
             /* A failed asynchronous operation may still own dst. Never
              * CPU-copy, free or overwrite it without a device stop proof. */
-            viaNativeDRIFail(pVia, "openchrome_dri_offscreen_dma");
-            return;'''),
+            if (err != VIA_DRI_BLIT_REFUSED) {
+                viaNativeDRIFail(pVia, "openchrome_dri_offscreen_dma");
+                return;
+            }'''),
         ('    } else {\n        xf86DrvMsg(pScrn->scrnIndex, X_ERROR,\n                   "Out of memory trying to backup DRI offscreen memory.\\n");',
          '''    } else {
         viaNativeDRIFail(pVia, "openchrome_dri_offscreen_alloc");
@@ -803,7 +816,7 @@ viaExitAccel(ScreenPtr pScreen)'''),
     Bool native_client_pro;
     unsigned native_last_displayed;
     int native_source[4], native_destination[4];'''),
-                     ('    drmmode_rec         drmmode;', '    drmmode_rec         drmmode;\n    struct buffer_object *resize_retained_bo; /* failed native scanout restore */\n    Bool xv_surface_quarantined;\n    Bool accel_quarantined;\n    Bool video_regs_valid;\n    Bool native_vt_entering; /* scoped to the actual owned EnterVT call */\n    Bool native_vt_failed; /* survives clearing the transport fault */\n    XF86VideoAdaptorPtr xv_adaptors[1];\n    XF86VideoAdaptorPtr *xv_all_adaptors;'),
+                     ('    drmmode_rec         drmmode;', '    drmmode_rec         drmmode;\n    struct buffer_object *resize_retained_bo; /* failed native scanout restore */\n    Bool xv_surface_quarantined;\n    Bool accel_quarantined;\n    Bool video_regs_valid;\n    Bool native_vt_entering; /* scoped to the actual owned EnterVT call */\n    Bool native_vt_failed; /* survives clearing the transport fault */\n    unsigned native_bo_frees; /* actual drm_bo_free releases; retention proof */\n    XF86VideoAdaptorPtr xv_adaptors[1];\n    XF86VideoAdaptorPtr *xv_all_adaptors;'),
                      ('#include "xf86Cursor.h"', '#include "xf86Cursor.h"\n#include "xf86xv.h"'),
                      ('int viaOffScreenLinear(struct buffer_object *obj, ScrnInfoPtr pScrn, unsigned long size);',
                       'int viaOffScreenLinear(struct buffer_object *obj, ScrnInfoPtr pScrn, unsigned long size, unsigned int alignment);')],
@@ -959,7 +972,7 @@ def main():
             anchor='        switch (obj->domain) {'
             # The second occurrence is free, after drm_bo_unmap.
             pos=text.index(anchor,text.index('void\ndrm_bo_free('))
-            text=text[:pos]+'''        if (obj->native_front) { free(obj); return; }
+            text=text[:pos]+'''        if (obj->native_front) { pVia->native_bo_frees++; free(obj); return; }
 '''+text[pos:]
             anchor='                    ErrorF("DRM failed to free for handle %lu.\\n", obj->handle);'
             assert text.count(anchor)==2
@@ -983,6 +996,7 @@ def main():
             if (!viaNativeBoRelease(pScrn,obj)) return;
             obj->native_claimed=FALSE;
         }
+        pVia->native_bo_frees++;
 '''+text[pos:]
             text=text.replace('    if (!obj || !obj->size) return NULL;',
                               '    if (!obj || !obj->size || obj->native_allocator_released) return NULL;')

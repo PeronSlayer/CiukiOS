@@ -921,7 +921,7 @@ viaDRIFBMemcpy(int fd, struct buffer_object *vram, unsigned char *addr,
                                       &blit, sizeof(blit));
         } while (-EAGAIN == err && viaNativeDRITransferRetry(&transfer));
         if (err)
-            return err;
+            return err != -EIO && viaNativeDRITransferCheck(&transfer) ? VIA_DRI_BLIT_REFUSED : -EIO;
         if (!viaNativeDRITransferCheck(&transfer)) return -EIO;
 
         do {
@@ -978,12 +978,15 @@ viaDRIOffscreenSave(ScrnInfoPtr pScrn)
 
             xf86DrvMsg(pScrn->scrnIndex, X_WARNING,
                        "Hardware backup of DRI offscreen memory failed: %s.\n"
-                       "\tRetaining offscreen storage for owner recovery.\n",
-                       strerror(-err));
+                       "\t%s.\n", err == VIA_DRI_BLIT_REFUSED ? "Submission refused" : strerror(-err),
+                       err == VIA_DRI_BLIT_REFUSED ? "Using slow software backup instead" :
+                       "Retaining offscreen storage for owner recovery");
             /* A failed asynchronous operation may still own dst. Never
              * CPU-copy, free or overwrite it without a device stop proof. */
-            viaNativeDRIFail(pVia, "openchrome_dri_offscreen_dma");
-            return;
+            if (err != VIA_DRI_BLIT_REFUSED) {
+                viaNativeDRIFail(pVia, "openchrome_dri_offscreen_dma");
+                return;
+            }
         }
         memcpy(dst, src, srcSize);
         drm_bo_unmap(pScrn, pVia->driOffScreenMem);

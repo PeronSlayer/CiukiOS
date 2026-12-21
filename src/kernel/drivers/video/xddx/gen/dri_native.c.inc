@@ -997,7 +997,12 @@ DRICreateContext(ScreenPtr pScreen, VisualPtr visual,
     }
 
     /* track this in case the client dies before cleanup */
-    if (!AddResource(context, DRIContextPrivResType, (pointer)pDRIContextPriv)) { DRIDestroyContextPriv(pDRIContextPriv); return FALSE; }
+    pointer ticket = xddx_resource_reserve(context, DRIContextPrivResType);
+    if (!ticket || !xddx_resource_commit(ticket, (pointer)pDRIContextPriv)) {
+        if (ticket) xddx_resource_cancel(ticket);
+        DRIContextPrivDelete((pointer)pDRIContextPriv, context);
+        return FALSE;
+    }
 
     return TRUE;
 }
@@ -1952,6 +1957,7 @@ DRISpinLockTimeout(drmLock *lock, int val, unsigned long timeout /* in mS */)
     long f_secs, f_usecs;
     long msecs;
     long prev  = 0;
+    long last = 0;
     unsigned attempts = 0;
 
     DRIGetSecs(&s_secs, &s_usecs);
@@ -1961,6 +1967,7 @@ DRISpinLockTimeout(drmLock *lock, int val, unsigned long timeout /* in mS */)
 	if (!ret) return;	/* Got lock */
 	DRIGetSecs(&f_secs, &f_usecs);
 	msecs = DRIComputeMilliSeconds(s_secs, s_usecs, f_secs, f_usecs);
+        if (msecs != last) { last = msecs; attempts = 0; }
         if (++attempts >= 256 || msecs >= (long)(XDDX_ENGINE_BUDGET_US / 1000u)) { dri_native_fault("dri1_drawable_lock_timeout"); return; }
         if (msecs - prev < 250 && count < (1 << 20)) count *= 2;
     } while (msecs >= 0 && (unsigned long)msecs < timeout);

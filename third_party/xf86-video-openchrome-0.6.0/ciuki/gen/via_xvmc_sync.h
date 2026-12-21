@@ -29,27 +29,39 @@
 #define NXS_VIA_XVMC_DECODERTIMEOUT 50000  /*(microseconds) */
 
 
-typedef struct { VIAPtr via; unsigned errors; } NativeXvMCSync;
-struct via_xvmc_wait { NativeXvMCSync *xl; uint64_t start; unsigned steps; };
+typedef struct { VIAPtr via; unsigned errors; Bool dead; } NativeXvMCSync;
+struct via_xvmc_wait { NativeXvMCSync *xl; uint64_t start, last; unsigned stalled; };
+/* Upstream's time budget alone decides a timeout: the check returns FALSE
+ * once timeDiff exceeds it, and the original recheck then reports only a
+ * still-busy engine (an idle seen late is success, as upstream). Separate
+ * from that budget, an unready owner, a frozen clock (NXS_STALLED_POLLS
+ * reads without any clock progress, when no budget can be measured) or the
+ * server's whole engine bound (XDDX_ENGINE_BUDGET_US, ten times upstream's)
+ * is a fault: errors latch and later reads answer the value that ends the
+ * original loop, as xddx poll_supervise does. Such an answer is never stop
+ * proof, because errors are already set (review r1 finding 3). */
+#define NXS_STALLED_POLLS 50000u
 static Bool viaNativeXvMCWaitBegin(struct via_xvmc_wait *w, NativeXvMCSync *xl)
 {
     if (!viaNativeVideoReady(xl->via)) return FALSE;
-    w->xl=xl; w->start=xddx_current->sv->now_us(xddx_current->sv->ctx); w->steps=0;
+    w->xl=xl; w->start=w->last=xddx_current->sv->now_us(xddx_current->sv->ctx); w->stalled=0;
     xddx_wait_begin();
     return TRUE;
 }
 static Bool viaNativeXvMCWaitCheck(struct via_xvmc_wait *w, unsigned budget, unsigned error)
 {
     const struct xddx_services *sv=xddx_current->sv;
-    if (!viaNativeVideoReady(w->xl->via) || ++w->steps >= 50000 ||
-        sv->now_us(sv->ctx)-w->start >= budget) {
-        w->xl->errors |= error;
+    uint64_t now=sv->now_us(sv->ctx);
+    if (now != w->last) { w->last=now; w->stalled=0; }
+    if (!viaNativeVideoReady(w->xl->via) || ++w->stalled >= NXS_STALLED_POLLS ||
+        now-w->start >= XDDX_ENGINE_BUDGET_US) {
+        w->xl->errors |= error; w->xl->dead=TRUE;
         return FALSE;
     }
-    return TRUE;
+    return now-w->start <= budget;
 }
-#define NXS_MPEGIN(xl,reg) MMIO_IN32((xl)->via->MapBase, 0xc00 + (reg))
-#define NXS_VIDIN(xl,reg) MMIO_IN32((xl)->via->MapBase, (reg))
+#define NXS_MPEGIN(xl,reg) ((xl)->dead ? NXS_VIA_IDLEVAL : MMIO_IN32((xl)->via->MapBase, 0xc00 + (reg)))
+#define NXS_VIDIN(xl,reg) ((xl)->dead ? 0u : MMIO_IN32((xl)->via->MapBase, (reg)))
 
 
 static CARD32
@@ -97,7 +109,6 @@ NXS_syncVideo(NativeXvMCSync * xl, unsigned int doSleep)
         }
 
     }
-    viaNativeXvMCWaitCheck(&wait, NXS_VIA_SYNCWAITTIMEOUT, NXS_LL_VIDEO_TIMEDOUT);
 }
 
 static void
@@ -128,7 +139,6 @@ NXS_syncVideoPro(NativeXvMCSync * xl, unsigned int doSleep)
         }
 
     }
-    viaNativeXvMCWaitCheck(&wait, NXS_VIA_SYNCWAITTIMEOUT, NXS_LL_VIDEO_TIMEDOUT);
 }
 
 static void
@@ -169,14 +179,13 @@ NXS_syncMpeg(NativeXvMCSync * xl, unsigned int mode, unsigned int doSleep)
     if (ret & 0x70) {
         xl->errors |= ((ret & 0x70) >> 3);
     }
-    viaNativeXvMCWaitCheck(&wait, NXS_VIA_XVMC_DECODERTIMEOUT, NXS_LL_DECODER_TIMEDOUT);
     return;
 }
 
 
 static Bool viaNativeXvMCIdle(VIAPtr via)
 {
-    NativeXvMCSync sync={via,0};
+    NativeXvMCSync sync={via,0,FALSE};
     NXS_syncMpeg(&sync,NXS_LL_MODE_DECODER_IDLE,0);
     if (!sync.errors && viaNativeVideoReady(via)) {
         if (via->ChipId == PCI_CHIP_VT3259 || via->ChipId == PCI_CHIP_VT3364)
