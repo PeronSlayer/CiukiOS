@@ -965,6 +965,70 @@ static void file_fail_records(void) {
 #ifdef CHAINCACHE_PATHS
 #define main kernel32_fixture_main
 #endif
+/* fx-tdfxfin Part 14 (review r2 finding 1): WriteFile from and ReadFile
+ * into a Glide grLfbLock pointer (a display add-in's trapped window,
+ * ciuki/uaddr.h ua_trap_set). The board copies an operand at a time with
+ * preemption points between bounded runs, so the copy runs with the
+ * namespace lock released: the hook (files_test.c display_addin_user_access)
+ * checks that no filesystem lock is held at each entry. A read of the
+ * cached path's size goes to the complete path (cached_handle_call copies
+ * under the lock); the complete path drops the lock around each relay
+ * chunk's copy. */
+static void trapped_window_win32(void) {
+  struct uaddr *u = client->memory;
+  struct ciuki_mmap_args m = map_args(5 * PAGE_SIZE, PROT_READ | PROT_WRITE);
+  int32_t mapped = ua_mmap(u, &m);
+  CHECK(mapped > 0);
+  trap_window = (uint32_t)mapped + PAGE_SIZE;
+  CHECK(!ua_mprotect(u, trap_window, 4 * PAGE_SIZE, PROT_NONE) && !ua_trap_set(u, trap_window, 4 * PAGE_SIZE));
+  const uint32_t image = 64u * 64u * 2u;                          /* 64x64 RGB565 */
+  static uint8_t shot[sizeof(trap_device)];
+  for (uint32_t i = 0; i < image; i++) shot[i] = (uint8_t)(i * 13u + (i >> 9));
+  memcpy(trap_device, shot, image);
+  trap_moved = 0; trap_gone_after = -1;
+  unsigned calls = trap_calls, locked = trap_locked_entries;
+  struct ciuki_w32_file_args f = open_request("C:\\WINDOWS\\SHOT565.BIN", 0xc0000000u, 0, 2);
+  CHECK(!f.error && f.result);
+  struct ciuki_w32_file_args a = {.action = W32_F_WRITE, .handle = f.result, .buffer = trap_window, .bytes = image};
+  CHECK(!w32_file_call(client_thread, &a) && !a.error && a.result == image && trap_calls > calls);
+  a = (struct ciuki_w32_file_args){.action = W32_F_SEEK, .handle = f.result};
+  CHECK(!w32_file_call(client_thread, &a) && !a.error && !a.low);
+  memset(trap_device, 0, sizeof(trap_device));
+  /* the whole file into ordinary memory first: its sectors are then in
+   * the cache and the description's cursor holds its runs, so a later read
+   * of the cached size is one the cached path serves (fdtable.c
+   * file_read_cached_locked: cache hits only, the clusters from the
+   * cursor, never from a FAT walk) */
+  static uint8_t whole[64u * 64u * 2u];
+  struct ciuki_mmap_args om = map_args(2 * PAGE_SIZE, PROT_READ | PROT_WRITE);
+  int32_t ordinary = ua_mmap(u, &om);
+  CHECK(ordinary > 0 && image == sizeof(whole));
+  a = (struct ciuki_w32_file_args){.action = W32_F_READ, .handle = f.result, .buffer = (uint32_t)ordinary, .bytes = image};
+  CHECK(!w32_file_call(client_thread, &a) && !a.error && a.result == image);
+  CHECK(!ua_read(u, whole, (uint32_t)ordinary, image) && !memcmp(whole, shot, image));
+  CHECK(!ua_munmap(u, (uint32_t)ordinary, 2 * PAGE_SIZE));
+  a = (struct ciuki_w32_file_args){.action = W32_F_SEEK, .handle = f.result, .low = 2000};
+  CHECK(!w32_file_call(client_thread, &a) && !a.error && a.low == 2000);
+  calls = trap_calls;
+  a = (struct ciuki_w32_file_args){.action = W32_F_READ, .handle = f.result, .buffer = trap_window + 2000u, .bytes = 2000};
+  CHECK(W32_CACHED_READ >= 2000u);
+  CHECK(!w32_file_call(client_thread, &a) && !a.error && a.result == 2000 && trap_calls > calls);
+  a = (struct ciuki_w32_file_args){.action = W32_F_READ, .handle = f.result, .buffer = trap_window + 4000u,
+                                   .bytes = image - 4000u};
+  CHECK(!w32_file_call(client_thread, &a) && !a.error && a.result == image - 4000u);
+  CHECK(!memcmp(trap_device + 2000, shot + 2000, image - 2000u));
+  /* a positioned ReadFile (an OVERLAPPED offset) moves the pointer after it */
+  memset(trap_device, 0, sizeof(trap_device));
+  a = (struct ciuki_w32_file_args){.action = W32_F_READ, .handle = f.result, .buffer = trap_window + 6u,
+                                   .bytes = 4096, .low = 100, .flags = 0x10000u};
+  CHECK(!w32_file_call(client_thread, &a) && !a.error && a.result == 4096 && !memcmp(trap_device + 6, shot + 100, 4096));
+  CHECK(trap_locked_entries == locked);
+  close_handle(f.result);
+  CHECK(!path_request("C:\\WINDOWS\\SHOT565.BIN", W32_F_DELETE));
+  CHECK(!ua_trap_set(u, 0, 0) && !ua_munmap(u, (uint32_t)mapped, 5 * PAGE_SIZE));
+  puts("PASS fx-tdfxfin Part 14 WriteFile/ReadFile through a trapped window: cached-size read handed to the "
+       "complete path, complete-path and positioned reads, no filesystem lock held while the board copies");
+}
 int main(int argc, char **argv) {
   CHECK(argc == 5);
   ram = calloc(HOST_PAGES, PAGE_SIZE);
@@ -1258,6 +1322,7 @@ int main(int argc, char **argv) {
   CHECK(!ua_read(client->memory, short_name, USER2, a.result) &&
         !strcmp(short_name, "C:\\WINDOWS\\LONGFI~1.TXT"));
   comm_transport();
+  trapped_window_win32();
   for (unsigned d = 0; d < 26; d++)
     if (w32_state.drive_cwd[d])
       px_release(w32_state.drive_cwd[d]);

@@ -531,7 +531,7 @@ static void trap_log(uint32_t pid, const struct trap_frame *tf, uint32_t address
         o->retire_logged = true;
     }
 }
-static bool voodoo_user_fault(struct proc_thread *t, struct trap_frame *tf, uint32_t *cr2)
+static bool voodoo_user_fault(struct proc_thread *t, struct trap_frame *tf, uint32_t *cr2, struct user_trap_page *resolve)
 {
     if (!present || !t || !t->process || !owner_storage || !cr2 || tf->vector != 14) return false;
     uint32_t pid = t->process->pid, base = 0, address = *cr2;
@@ -546,8 +546,12 @@ static bool voodoo_user_fault(struct proc_thread *t, struct trap_frame *tf, uint
         done = user_trap_execute(t->process->memory, tf, address, &w, &r);
         trap_thread = 0;
         owner_storage->stats.lfb_traps++;
-        trap_log(pid, tf, address, &r, !done && tf->vector == 14);
-        if (!done && tf->vector == 14) *cr2 = r.cr2;       /* Part 13: the access that faulted */
+        /* Part 14: a page the kernel resolves and retries is no delivered fault */
+        trap_log(pid, tf, address, &r, !done && tf->vector == 14 && !r.resolve.address);
+        if (!done && tf->vector == 14) {
+            *cr2 = r.cr2;                                 /* Part 13: the access that faulted */
+            if (resolve) *resolve = r.resolve;            /* Part 14: a page to resolve without the lock */
+        }
     }
     relay_unlock();
     return done;
@@ -581,7 +585,12 @@ static int voodoo_user_step(struct proc_thread *t, struct trap_frame *tf, uint32
  * finding 4: a refused operand is retired), at most USER_TRAP_ELEMENTS
  * operands per hold of `lock` (ciuki/user_trap.h: about 1 ms of PCI
  * cycles) with a preemption point between holds, never inside one. The
- * trap path's own thread is refused: it already holds the lock. */
+ * trap path's own thread is refused: it already holds the lock. Part 14
+ * (review r2 finding 1): the copying thread holds no other lock (ciuki/
+ * display_addin.h user_access), so each point takes effect: read(2) copies
+ * out after the namespace lock (proc/syscalls_file.c), ReadFile/WriteFile
+ * drop it around each chunk's copy (proc/win32/files.c), and proc/uaddr.c
+ * refuses a longer run from a caller under a hold. */
 static int voodoo_user_access(struct uaddr *u, uint32_t va, void *buffer, uint32_t bytes, bool write, uint32_t *done)
 {
     if (done) *done = 0;
@@ -601,9 +610,7 @@ static int voodoo_user_access(struct uaddr *u, uint32_t va, void *buffer, uint32
         }
         struct trap_target target = {owner_storage, pid};
         for (uint32_t n = 0; !e && moved < bytes && n < USER_TRAP_ELEMENTS; n++) {
-            uint32_t offset = va + moved - base, k = 4u - (offset & 3u), left = bytes - moved, v = 0;
-            if (k > left) k = left;
-            if (k == 3u) k = (offset & 1u) ? 1u : 2u;
+            uint32_t offset = va + moved - base, v = 0, k = user_trap_piece(offset, bytes - moved);
             if (write) for (uint32_t i = 0; i < k; i++) v |= (uint32_t)b[moved + i] << (8u * i);
             e = trap_operand(&target, offset, k, write, &v);
             if (e) break;

@@ -1214,6 +1214,100 @@ static void part13_tests(void)
     }
 }
 
+/* ---- Part 14 (review r2 finding 2): ordinary pages not resident under the
+ * board's lock. proc/uaddr.c does not page in under a preemption hold; the
+ * executor reports the exact page (user_trap_result.resolve), arch/trap.c
+ * resolves it after the lock and the instruction runs again. Each case runs
+ * one instruction natively and trapped, with the ordinary buffer's pages
+ * marked not resident (or copy-on-write) for the trapped run only, and
+ * compares the results and the resolutions the trapped run needed. */
+static uint8_t *fresh;                      /* three ordinary pages */
+static unsigned wide_max;                   /* the largest operand count of one call */
+static bool resolved_case(const char *name, void (*snippet)(void), unsigned areas, uint32_t ecx, uint32_t other,
+                          uint32_t evict, uint32_t evict_bytes, bool cow, unsigned want, uint32_t first, uint32_t last,
+                          uint32_t err)
+{
+    static uint8_t native_fresh[3 * AREA], native_a[AREA];
+    cases++;
+    const struct tcase c = {name, snippet, areas, 0, 0x11223344u, 0, ecx, 0, NONE, -1};
+    struct state n, t;
+    fill(ram_a);
+    for (unsigned i = 0; i < 3u * AREA; i++) fresh[i] = (uint8_t)(i * 5u + 1u);
+    initial(&n, &c, (uint32_t)(uintptr_t)ram_a, other);
+    int vn = run(&n, snippet);
+    memcpy(native_fresh, fresh, sizeof(native_fresh)); memcpy(native_a, ram_a, AREA);
+    fill(device);
+    for (unsigned i = 0; i < 3u * AREA; i++) fresh[i] = (uint8_t)(i * 5u + 1u);
+    initial(&t, &c, (uint32_t)(uintptr_t)window, other);
+    user_trap_host_evict(evict, evict_bytes, cow);
+    uint64_t before = user_trap_host_stats.resolutions;
+    user_trap_host_stats.first_resolved = user_trap_host_stats.resolved_address = 0;   /* this case only */
+    user_trap_host_stats.resolved_eip = user_trap_host_stats.repeats = 0;
+    int vt = run(&t, snippet);
+    user_trap_host_evict_clear();
+    unsigned got = (unsigned)(user_trap_host_stats.resolutions - before);
+    bool ok = vn == -1 && vt == -1 && equal_state(&c, &n, &t, (uint32_t)(uintptr_t)ram_a) &&
+              !memcmp(native_a, device, AREA) && !memcmp(native_fresh, fresh, sizeof(native_fresh)) && got == want &&
+              user_trap_host_stats.first_resolved == first && user_trap_host_stats.resolved_address == last &&
+              user_trap_host_stats.resolved_err == err;
+    if (!ok) failures++;
+    fprintf(stderr, "  %-34s %s vector=%d native=%d resolutions=%u first=+%x last=+%x err=%x\n", name,
+            ok ? "ok" : "MISMATCH", vt, vn, got, user_trap_host_stats.first_resolved - (uint32_t)(uintptr_t)fresh,
+            user_trap_host_stats.resolved_address - (uint32_t)(uintptr_t)fresh, user_trap_host_stats.resolved_err);
+    return ok;
+}
+static void part14_tests(void)
+{
+    const uint32_t f = (uint32_t)(uintptr_t)fresh;
+    /* rep movsd from the window into a buffer never touched (a fresh
+     * malloc): one resolution of the destination page, then the copy */
+    resolved_case("rep movsd into a page not present", snip_movs_from, SA | DB, 9, f, f, AREA, false, 1, f + 0x100u,
+                  f + 0x100u, 6u);
+    /* the same into a copy-on-write page (resident: P set) */
+    resolved_case("rep movsd into a copy-on-write page", snip_movs_from, SA | DB, 9, f, f, AREA, true, 1, f + 0x100u,
+                  f + 0x100u, 7u);
+    /* rep movsd from a page not present into the window (a load: the
+     * shared zero frame, which a load may read) */
+    resolved_case("rep movsd from a page not present", snip_movs_to, SB | DA, 9, f, f, AREA, false, 1, f + 0x100u,
+                  f + 0x100u, 4u);
+    /* a store straddling two pages: the page that failed is named, the
+     * first when both are not present (CR2 of the processor's own access),
+     * never the next one by its rights (the Part 13 guess looped here) */
+    resolved_case("straddling store, first page", snip_movs_from, SA | DB, 1, f + AREA - 2u - 0x100u, f, AREA, false, 1,
+                  f + AREA - 2u, f + AREA - 2u, 6u);
+    resolved_case("straddling store, both pages", snip_movs_from, SA | DB, 1, f + AREA - 2u - 0x100u, f, 2u * AREA,
+                  false, 2, f + AREA - 2u, f + AREA, 6u);
+    resolved_case("straddling store, second page", snip_movs_from, SA | DB, 1, f + AREA - 2u - 0x100u, f + AREA, AREA,
+                  false, 1, f + AREA, f + AREA, 6u);
+    /* the single-step scratch paged out (a fresh mapping, or reclaimed):
+     * its code page, then its data page, resolved before the copy runs */
+    if (features & (1u << MMX)) {
+        cases++;
+        if (!user_trap_host_scratch()) (void)arch_user_step(true);
+        const uint32_t scratch = user_trap_host_scratch();
+        const struct tcase c = {"paddb mm, m64, scratch paged out", snip_paddb_mem, SA | STEP, 0, 0, 0, 0, 0, MMX, -1};
+        struct state n, t;
+        fill(ram_a);
+        initial(&n, &c, (uint32_t)(uintptr_t)ram_a, 0);
+        int vn = run(&n, snip_paddb_mem);
+        fill(device);
+        initial(&t, &c, (uint32_t)(uintptr_t)window, 0);
+        user_trap_host_evict(scratch, USER_TRAP_SCRATCH, false);
+        uint64_t before = user_trap_host_stats.resolutions, stepped = user_trap_host_stats.stepped;
+        user_trap_host_stats.first_resolved = user_trap_host_stats.resolved_address = 0;
+        user_trap_host_stats.resolved_eip = user_trap_host_stats.repeats = 0;
+        int vt = run(&t, snip_paddb_mem);
+        user_trap_host_evict_clear();
+        unsigned got = (unsigned)(user_trap_host_stats.resolutions - before);
+        bool ok = scratch && vn == -1 && vt == -1 && equal_state(&c, &n, &t, (uint32_t)(uintptr_t)ram_a) && got == 2u &&
+                  user_trap_host_stats.first_resolved == scratch &&
+                  user_trap_host_stats.resolved_address == scratch + 4096u + 0x110u &&
+                  user_trap_host_stats.stepped == stepped + 1u && !user_trap_step_window();
+        if (!ok) failures++;
+        fprintf(stderr, "  %-34s %s vector=%d native=%d resolutions=%u\n", c.name, ok ? "ok" : "MISMATCH", vt, vn, got);
+    }
+}
+
 int main(int argc, char **argv)
 {
     const char *only = argc > 1 ? argv[1] : NULL;
@@ -1223,7 +1317,8 @@ int main(int argc, char **argv)
     ram_a = mmap(NULL, AREA, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     ram_b = mmap(NULL, AREA, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     ram_ro = mmap(NULL, 2 * AREA, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (window == MAP_FAILED || ram_a == MAP_FAILED || ram_b == MAP_FAILED || ram_ro == MAP_FAILED ||
+    fresh = mmap(NULL, 3 * AREA, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (window == MAP_FAILED || ram_a == MAP_FAILED || ram_b == MAP_FAILED || ram_ro == MAP_FAILED || fresh == MAP_FAILED ||
         mprotect(ram_ro + AREA, AREA, PROT_READ)) { perror("mmap"); return 1; }
     user_trap_host_install(resolve, NULL);
     user_trap_host_fallback = fallback;
@@ -1270,6 +1365,15 @@ int main(int argc, char **argv)
                     user_trap_host_stats.max_operands, USER_TRAP_ELEMENTS);
             failures++;
         }
+        /* Part 14 (review r2 finding 3, accepted exception): an indivisible
+         * form (FXSAVE/FXRSTOR, FNSAVE/FRSTOR) stays within 72 operands,
+         * 4,752 us of PCI cycles, under the 5 ms kernel limit */
+        if (user_trap_host_stats.max_operands > USER_TRAP_INDIVISIBLE) {
+            fprintf(stderr, "  %s: %u window operands in one call (indivisible bound %u)\n", c->name,
+                    user_trap_host_stats.max_operands, USER_TRAP_INDIVISIBLE);
+            failures++;
+        }
+        if (user_trap_host_stats.max_operands > wide_max) wide_max = user_trap_host_stats.max_operands;
         if (!strncmp(c->name, "budget:", 7) && user_trap_host_stats.faults - faults < c->ecx / USER_TRAP_ELEMENTS) {
             fprintf(stderr, "  %s: %llu faults for %u iterations\n", c->name,
                     (unsigned long long)(user_trap_host_stats.faults - faults), c->ecx);
@@ -1353,6 +1457,7 @@ int main(int argc, char **argv)
         hide_show_tests();
         unit_checks();
         part13_tests();
+        part14_tests();
     }
     user_trap_host_remove();
     fprintf(stderr, "user-trap: %d cases (%u resumed through the executor, %u through the single-step executor, "
@@ -1362,6 +1467,8 @@ int main(int argc, char **argv)
             (unsigned long long)user_trap_host_stats.operands, (unsigned long long)user_trap_host_stats.extended,
             (unsigned long long)user_trap_host_stats.stepped, (unsigned long long)user_trap_host_stats.completed,
             (unsigned long long)user_trap_host_stats.cancelled, (unsigned long long)user_trap_host_stats.debugs);
+    fprintf(stderr, "user-trap: largest call %u window operands (budget %u, indivisible bound %u)\n", wide_max,
+            USER_TRAP_ELEMENTS, USER_TRAP_INDIVISIBLE);
     if (failures) { fprintf(stderr, "user-trap: FAIL (%d)\n", failures); return 1; }
     fprintf(stderr, "user-trap: PASS\n");
     return 0;

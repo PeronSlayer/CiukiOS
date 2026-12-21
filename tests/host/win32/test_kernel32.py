@@ -409,6 +409,7 @@ class Kernel32Files(unittest.TestCase):
             result=subprocess.run([program,out/'fat'/'fat32.img',out/'fat'/'fat16.img',*images],env=env,capture_output=True,text=True,timeout=60)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS kernel32 production VFS',result.stdout)
+        self.assertIn('PASS fx-tdfxfin Part 14 WriteFile/ReadFile through a trapped window',result.stdout)
         self.assertIn('PASS fx-emptydrive administrator and Standard user',result.stdout)
         self.assertIn('PASS fx-safedisc round 5 secdrv.sys',result.stdout)
         self.assertIn('PASS fx-gap61 change notification',result.stdout)

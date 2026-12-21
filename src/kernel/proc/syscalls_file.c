@@ -218,11 +218,14 @@ static int byte_io(struct file_operation *op, const struct trap_frame *tf)
     /* fx-tdfxfin Part 13 (review r1 finding 5): a buffer in a display
      * add-in's trapped window (ciuki/uaddr.h ua_trap_set) is copied through
      * the board; a window that goes away mid-copy makes a short count of
-     * the bytes that arrived, as any partially accessible buffer would. */
+     * the bytes that arrived, as any partially accessible buffer would.
+     * Part 14 (review r2 findings 1 and 4): both copies run with no lock
+     * held (this one before the namespace lock, the read's after it), and
+     * only the window's own errors (-ENODEV, -EACCES) make a short count. */
     uint32_t arrived = 0;
     bool short_copy = false;
     if (write && (err = copy_from_user_part(op->buffer, tf->ecx, bytes, &arrived))) {
-        if (!arrived) return err;
+        if (!arrived || (err != -ENODEV && err != -EACCES)) return err;
         bytes = arrived;
         short_copy = true;
         err = 0;
@@ -249,19 +252,32 @@ static int byte_io(struct file_operation *op, const struct trap_frame *tf)
         err = err && err != -EINTR && err != -VFS_ECANCELLED ? -EIO : -EINTR;
         done = 0;
     }
+    if (write && d->node->kind == PX_NULL && !err) done = short_copy ? arrived : tf->edx;
+    vfs_unlock(v);
+    /* Part 14 (review r2 finding 1): the read's copy-out runs after the
+     * namespace lock is released (op->buffer is this call's own and the
+     * output pin stays held), so a buffer in a trapped window, which the
+     * board serves an operand at a time with preemption points between its
+     * bounded runs, never holds the lock or the processor across the copy.
+     * A failed copy rewinds the file position under the lock again: to the
+     * bytes that reached a window before it went away (a short read), or to
+     * where the read started; a position another call moved meanwhile is
+     * left to it. */
     if (!write && done) {
         uint32_t copied = 0;
         int copy = copy_to_user_part(tf->ecx, op->buffer, (uint32_t)done, &copied);
         if (copy) {
-            /* Part 13: the bytes that reached a trapped window before it
-             * went away are a short read; nothing else counts */
-            d->position = saved_position + (positioned ? 0u : copied);
+            if (copy != -ENODEV && copy != -EACCES) copied = 0;
+            if (!positioned) {
+                vfs_lock(v, 0);
+                vfs_tag_locked(v, "read"); vfs_site_locked(v, "native");
+                if (d->position == saved_position + done) d->position = saved_position + copied;
+                vfs_unlock(v);
+            }
             done = copied;
             err = copy;
         }
     }
-    if (write && d->node->kind == PX_NULL && !err) done = short_copy ? arrived : tf->edx;
-    vfs_unlock(v);
     return done ? (int)done : err;
 }
 

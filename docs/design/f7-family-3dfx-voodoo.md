@@ -2893,8 +2893,9 @@ Decisions and their implementation:
   SLI store 17 (34 crossing a doubleword), load 35 + 1), so 15 x 66 =
   990 us at 1 us per uncached PCI read. Only the fault's own instruction
   may exceed the budget (an extended-executor form is indivisible:
-  FXSAVE/FXRSTOR 72-128 operands, about 5-8 ms; FNSAVE/FRSTOR 27). No
-  preemption point is taken with the Voodoo mutex held.
+  FXSAVE/FXRSTOR 72 operands, 4,752 us; FNSAVE/FRSTOR 27-29; corrected
+  and asserted in Part 14). No preemption point is taken with the Voodoo
+  mutex held.
 - **Ordinary memory beside the window (finding 6).** A later instruction of
   a burst never stores to ordinary memory: the burst ends there and the
   processor executes that instruction natively (so XCHG and other
@@ -2964,3 +2965,114 @@ past the width retires and reports at unlock; the write region's single
 flush), `tdfx_test` (inherited release/primitive, slave ring refusal) and
 `mesa_tdfx_wgl_test --sli` (each H1 session compares its own replicated
 textures).
+
+## fx-tdfxfin Part 14: review r2 findings
+
+Part 14 closes findings 1-4 of the lane's review r2
+(`build/codex/evidence/tdfxfin-review-r2.md`) with the lead decisions of
+`docs/directives/fx-tdfxfin.md` Part 14.
+
+Sources: Intel 64 and IA-32 Architectures Software Developer's Manual
+(<https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html>):
+Vol. 3A 4.7 (page-fault error code and CR2: the linear address of the
+access that faulted; a fault leaves the instruction to be restarted once
+the handler has made the page present, Vol. 3A 6.5), Vol. 1 10.5.1 and
+Vol. 2A FXSAVE (<https://www.felixcloutier.com/x86/fxsave>, Table 3-53:
+outside 64-bit mode the image's used bytes are 0-287, the header,
+ST0-ST7/MM0-MM7 and XMM0-XMM7; bytes 288-511 are reserved and not
+written; without CR4.OSFXSR the XMM registers are not saved), Vol. 1 8.1.10
+and Vol. 2A FNSAVE (<https://www.felixcloutier.com/x86/fsave:fnsave>: the
+32-bit protected-mode image is 108 bytes) and FSTENV (28 bytes). CiukiOS
+contracts: `docs/design/execution-abi.md:266-269` (ring 0 is voluntarily
+scheduled; `kpreempt_point()` does nothing under an automatic-preemption
+hold; kernel loops target one point per 1 ms with a 5 ms limit),
+`core/task.c` `kpreempt_hold` (taken by `fs_lock_take`, the VFS namespace
+lock, and by the Voodoo kmutex), `proc/uaddr.c` `resolve_page` (demand
+paging, copy-on-write and swap-in are refused with -EBUSY under a hold;
+`ua_fault` resolves them with no hold). POSIX `read`/`write`
+(<https://pubs.opengroup.org/onlinepubs/9799919799/functions/read.html>):
+a partial transfer returns the bytes transferred.
+
+Decisions and their implementation:
+
+- **No lock held while the board copies (finding 1).** The add-in serves
+  a trapped buffer an operand at a time with a preemption point after each
+  bounded run of `USER_TRAP_ELEMENTS` operands; under a lock those points
+  do nothing, so a copy of a whole frame inside the namespace lock held
+  the processor for its whole length. `read(2)` now copies out after
+  `vfs_unlock` (the write's copy-in already ran before the lock); a failed
+  copy-out retakes the lock only to rewind the descriptor's position (to
+  the bytes that reached a window before it went away, or to where the
+  read started), and leaves a position another call moved meanwhile. Win32
+  `ReadFile` into a trapped buffer skips the cached path (which copies
+  under the lock) and takes the complete path, which releases the
+  namespace lock around each relay chunk's copy in either direction; the
+  file position stays under the lock (`file_io_locked`) and the relay turn
+  keeps a file's synchronous calls serialized. Any other caller that still
+  holds a preemption hold gets at most `USER_TRAP_ELEMENTS` operands (one
+  bounded run, at most 990 us); a longer copy fails with -EFAULT and the
+  add-in layer logs `[display] addin user_access refused` once. The
+  `user_access` contract (`ciuki/display_addin.h`) states it is called with
+  no lock held, with that one exception.
+- **Ordinary operands not resident (finding 2).** The executor runs under
+  the Voodoo mutex, a preemption hold, so an ordinary operand on a page not
+  yet paged in, copy-on-write or swapped out was refused and, in Part 13,
+  delivered as a fatal page fault. The ordinary transfer now names the
+  exact byte that failed (`ua_user_read_at`/`ua_user_write_at`: the
+  operand's first byte, or the first byte of the later page); the
+  executor returns it with the error code in `user_trap_result.resolve`,
+  the add-in passes it out of `user_fault`, and `arch/trap.c`, after the
+  board's lock is released, resolves it with `ua_fault` (the kernel's own
+  resolver for a fault on that page) and resumes the thread at the same
+  instruction; REP elements already retired stay retired. A page the
+  resolver cannot make accessible falls through to the page fault the
+  processor would raise. The add-in's once-per-session `[voodoo] lfb
+  trap` line stays for a fault the program takes: a page sent for
+  resolution does not use it. Retry loop: the review's loop came from Part 13's
+  guess at `user_trap.c:158`, which named the next page whenever the
+  first page's extent allowed the access, even when that first page was
+  the one not resident, so the wrong page was resolved on every retry. The
+  address now comes from the transfer itself, so each retry makes the
+  failing page resident; a page reclaimed again before the retry repeats
+  the fault exactly as a native access would under the same pressure.
+  Same class, found while auditing: the single-step scratch (Part 12) is
+  ordinary demand-paged memory written under the same lock; its first use
+  in a process failed the same way. `step_arm` now writes the copy and,
+  for loads, pre-writes the data page before the window operands are
+  read, and reports a scratch page it could not write for the same
+  resolution.
+- **Indivisible forms (finding 3, accepted exception).** FXSAVE/FXRSTOR
+  move bytes 0-287: 72 doubleword operands (38 without CR4.OSFXSR),
+  72 x 66 = 4,752 us of PCI cycles; FNSAVE/FRSTOR 27 aligned, at most 29
+  misaligned (1,914 us); FSTENV/FLDENV 7-9. They stay indivisible within
+  the 5 ms kernel limit: `USER_TRAP_INDIVISIBLE` (72) with
+  `_Static_assert(USER_TRAP_INDIVISIBLE * USER_TRAP_OPERAND_CYCLES <=
+  5000u)`; the 1 ms assertion now covers "a call's budgeted operands".
+  Part 13's "72-128" was wrong: 128 operands would be the whole 512-byte
+  image, of which 224 bytes are reserved outside 64-bit mode. The host
+  differential fails any call above 72 operands and reports the largest
+  (72, the FXSAVE/FXRSTOR rows).
+- **All-or-nothing copies (finding 4).** `transfer()` and the copies of
+  `copy_*_user_part` check every ordinary run of the range before any run
+  moves (`runs_accessible`; a supervisor transfer still needs only a
+  non-guard extent): an inaccessible ordinary page fails the copy with
+  -EFAULT, nothing moved and the add-in not called, as before Part 13.
+  `copy_from_user`, `copy_to_user`, `ua_read`, `ua_write`, `ua_user_read`
+  and `ua_user_write` map the window's errors (-ENODEV, -EACCES, and
+  -EDEADLK from the trap path's own thread) to -EFAULT; the `_part` copies keep the window's own errno with a short
+  count only for -ENODEV/-EACCES (`read(2)`/`write(2)` short counts,
+  Part 13 finding 5). Errors of ordinary memory keep their values
+  (`ua_pin`'s -EBUSY/-EINTR/-ENOMEM; the f0-44 peer-walk case expects
+  -EBUSY from `copy_to_user`), as `ciuki/uaddr.h` documents.
+
+Evidence (host, Part 14 report): the reverted-fix check makes the focused
+test fail for findings 1, 2 and 4; `test_user_trap.py` (286 i386 cases;
+not-present, copy-on-write and straddling ordinary operands resolved once
+per page at the exact address; the scratch paged out; largest call 72
+operands), `files_test` (no filesystem lock held at any `user_access`
+entry; 16 operands under a hold refused once; -EFAULT with nothing moved
+past the window; the production `resolve_page`/`ua_fault` pair under a
+hold for a not-present and a copy-on-write page), `kernel32_files`
+(`WriteFile`/`ReadFile`, cached-size and positioned, through a trapped
+window with no lock held) and `voodoo_binding_test` (the resolve record
+out of `user_fault`).

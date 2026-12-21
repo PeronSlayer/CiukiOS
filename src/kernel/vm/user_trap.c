@@ -82,11 +82,14 @@ struct run {
      * (it is executed natively instead, so a store the processor would
      * fault on writes nothing). `fault`/`fault_at`/`fault_err`: the first
      * ordinary access of the instruction that failed (1 load, 2 store),
-     * the page fault the processor reports for it. */
+     * the page fault the processor reports for it. Part 14 (review r2
+     * finding 2): `scratch_at`, a page of the single-step scratch that
+     * could not be written (not resident under the board's lock). */
     uint32_t left;
     bool budget, burst, spent;
     uint8_t fault;
     uint32_t fault_at, fault_err;
+    uint32_t scratch_at;
 };
 
 static void copy(void *d, const void *s, unsigned n)
@@ -137,29 +140,37 @@ static int window(struct run *x, uint32_t linear, unsigned bytes, int store, uin
     x->window_ops++;
     return 0;
 }
+/* The page-fault error code of a user access at `at` that failed: user,
+ * write, and present for a store to a resident page (ua_user_read_resident:
+ * a write to read-only or copy-on-write memory already paged in is a
+ * protection violation; a page not yet paged in, unmapped, PROT_NONE or a
+ * guard page is not present, Intel SDM Vol. 3A 4.7). */
+static uint32_t fault_code(const struct run *x, uint32_t at, bool store)
+{
+    uint8_t probe;
+    return 4u | (store ? 2u : 0u) | (store && !ua_user_read_resident(x->u, &probe, at, 1u) ? 1u : 0u);
+}
 /* Part 13 (review r1 findings 6, 8c): ordinary memory [linear, linear + n),
  * one permission-checked transfer (all or nothing: transfer() checks the
  * whole range before it copies). A failure records the page fault the
- * processor would report: the first byte of the inaccessible page (the
- * operand's first byte when its own page is), error code user, write, and
- * present for a store to a resident page (ua_user_read_resident: a write
- * to read-only memory already paged in is a protection violation; a page
- * not yet paged in, unmapped, PROT_NONE or a guard page is not present,
- * Intel SDM Vol. 3A 4.7). A store of a burst instruction is refused
+ * processor would report. Part 14 (review r2 finding 2): at the byte the
+ * transfer names (ua_user_read_at: the operand's first byte, or the first
+ * byte of the later page that failed), never a guess from the extent
+ * rights, so the page the kernel then resolves (user_trap_result.resolve)
+ * is the one that failed. A store of a burst instruction is refused
  * without an access. */
 static int ordinary(struct run *x, uint32_t linear, void *b, unsigned n, bool store)
 {
     if (!n) return 0;
     if (store && x->burst) { x->spent = true; return -1; }
     note(x, linear, n, store);
-    if (!(store ? ua_user_write(x->u, linear, b, n) : ua_user_read(x->u, b, linear, n))) return 0;
+    uint32_t at = linear;
+    if (!(store ? ua_user_write_at(x->u, linear, b, n, &at) : ua_user_read_at(x->u, b, linear, n, &at))) return 0;
     if (!x->fault) {
-        uint32_t prot = PROT_READ | (store ? PROT_WRITE : 0u), at = linear, last = linear + n - 1u;
-        if ((at >> 12) != (last >> 12) && ua_range(x->u, at, 1u, prot)) at = (at | 0xfffu) + 1u;
+        if (at - linear >= n) at = linear;
         x->fault = store ? 2u : 1u;
         x->fault_at = at;
-        uint8_t probe;
-        x->fault_err = 4u | (store ? 2u : 0u) | (store && !ua_user_read_resident(x->u, &probe, at, 1u) ? 1u : 0u);
+        x->fault_err = fault_code(x, at, store);
     }
     return -1;
 }
@@ -1469,11 +1480,26 @@ __attribute__((noinline)) static int step_arm(struct run *x, struct trap_frame *
         }
         code[n++] = t;
     }
-    if (ua_user_write(x->u, s->scratch, code, n)) return X_REFUSE;
+    /* Part 14 (review r2 finding 2): the scratch is ordinary private
+     * memory, paged in on demand (a fresh mapping, or reclaimed since its
+     * last use), which the address space refuses to resolve under the
+     * board's lock. A page it cannot write yet is reported for resolution
+     * (scratch_at) and the instruction is not executed now; the data page
+     * is made resident before the operand's window loads, so a retry never
+     * repeats them for the scratch's sake. */
     uint8_t m[16] = {0};
+    uint32_t at = 0;
+    if (ua_user_write_at(x->u, s->scratch, code, n, &at) ||
+        ((f.access & S_LOAD) && ua_user_write_at(x->u, data, m, f.bytes, &at))) {
+        x->scratch_at = at;
+        return X_REFUSE;
+    }
     x->hits = 0;
     if ((f.access & S_LOAD) && operand_bytes(x, linear, m, f.bytes, 0, f.bytes <= 4u)) return X_FAULT;
-    if ((f.access & S_LOAD) && ua_user_write(x->u, data, m, f.bytes)) return X_REFUSE;
+    if ((f.access & S_LOAD) && ua_user_write_at(x->u, data, m, f.bytes, &at)) {
+        x->scratch_at = at;
+        return X_REFUSE;
+    }
     s->access = (uint8_t)f.access;
     s->far = (uint8_t)f.far;
     s->arpl = f.arpl;
@@ -1610,13 +1636,18 @@ void user_trap_step_show(struct trap_frame *tf)
 
 /* The fault's own instruction did not execute: deliver the page fault, at
  * the ordinary access that failed when one did (Part 13, review r1 finding
- * 8c), else the window fault as it came. */
+ * 8c), else the window fault as it came. Part 14 (review r2 finding 2):
+ * that ordinary page, or a scratch page the single-step copy needed, is
+ * also the page the kernel resolves before the instruction runs again
+ * (user_trap_result.resolve). */
 static bool unexecuted(const struct run *x, struct trap_frame *tf)
 {
     if (x->fault && !x->error) {
         x->r->cr2 = x->fault_at;
         tf->err = x->fault_err;
-    }
+        x->r->resolve = (struct user_trap_page){x->fault_at, x->fault_err};
+    } else if (x->scratch_at && !x->error)
+        x->r->resolve = (struct user_trap_page){x->scratch_at, fault_code(x, x->scratch_at, true)};
     return false;
 }
 void user_trap_step_drop(struct trap_frame *tf)

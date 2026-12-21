@@ -12,6 +12,20 @@
  *  - ua_user_read/ua_user_write: the process's own memory with its own
  *    permissions (process_vm_readv/writev fail on PROT_NONE or read-only
  *    pages as the kernel's user page walk does);
+ *  - Part 14 (review r2 finding 2): residency under the board's lock. The
+ *    kernel's transfers do not page in under a preemption hold
+ *    (proc/uaddr.c resolve_page: -EBUSY for a page never touched or paged
+ *    out, and for a store to a copy-on-write page), while the host's
+ *    process_vm_* fault every page in. user_trap_host_evict marks pages
+ *    "not resident" (both directions refused) or "copy-on-write" (stores
+ *    refused, the page reads as resident); ua_user_read_at/_write_at check
+ *    the whole range's permissions first, then each page in ascending
+ *    order, as transfer_plain does, and name the first byte that failed.
+ *    The SIGSEGV handler resolves the page the executor reports
+ *    (user_trap_result.resolve) as arch/trap.c does with ua_fault (a marked
+ *    page becomes resident; an accessible page is already resolved; any
+ *    other page fails) and resumes the thread, which runs the instruction
+ *    again;
  *  - arch_user_segment: Linux's i386 user selectors (flat code and data,
  *    the glibc TLS segment in GS);
  *  - the FPU image: the signal frame's FNSAVE header and FXSAVE area
@@ -33,6 +47,7 @@
  * The differential test (user_trap_test.c) calls user_trap_execute
  * directly; user_trap_host_fpu points the services at its own images. */
 #define _GNU_SOURCE
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -57,31 +72,17 @@ static void *resolver_ctx;
 static uint8_t *cur_fsave, *cur_fx, *cur_xsave;   /* FNSAVE header, FXSAVE area, XSAVE header or NULL */
 static const char process_memory;                  /* the non-NULL uaddr user_trap_execute requires */
 
-int ua_user_read(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes)
+static int vm_read(void *dst, uint32_t src, uint32_t bytes)
 {
-    (void)u;
     if (!bytes) return 0;
     struct iovec local = {dst, bytes}, remote = {(void *)(uintptr_t)src, bytes};
     return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == (ssize_t)bytes ? 0 : -1;
 }
-int ua_user_write(const struct uaddr *u, uint32_t dst, const void *src, uint32_t bytes)
+static int vm_write(uint32_t dst, const void *src, uint32_t bytes)
 {
-    (void)u;
     if (!bytes) return 0;
     struct iovec local = {(void *)src, bytes}, remote = {(void *)(uintptr_t)dst, bytes};
     return process_vm_writev(getpid(), &local, 1, &remote, 1, 0) == (ssize_t)bytes ? 0 : -1;
-}
-/* Part 13: a resident page's bytes (the kernel reads only frames already
- * paged in; here mincore's residency, then the process's permissions). */
-int ua_user_read_resident(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes)
-{
-    if (bytes > 256u) return -1;
-    for (uint32_t page = src & ~4095u; bytes && page <= src + bytes - 1u; page += 4096u) {
-        unsigned char in = 0;
-        if (mincore((void *)(uintptr_t)page, 4096, &in) || !(in & 1u)) return -1;
-        if (page + 4096u < page) break;
-    }
-    return ua_user_read(u, dst, src, bytes);
 }
 /* Part 13: the kernel's extent permission check, here the process's own
  * page permissions: readable when process_vm_readv reads the range,
@@ -89,14 +90,141 @@ int ua_user_read_resident(const struct uaddr *u, void *dst, uint32_t src, uint32
  * (the test processes are single-threaded while the executor runs). */
 bool ua_range(const struct uaddr *u, uint32_t address, uint32_t bytes, uint32_t prot)
 {
+    (void)u;
     uint8_t chunk[256];
     for (uint32_t done = 0; done < bytes;) {
         uint32_t n = bytes - done > sizeof(chunk) ? (uint32_t)sizeof(chunk) : bytes - done;
-        if (ua_user_read(u, chunk, address + done, n)) return false;
-        if ((prot & 2u) && ua_user_write(u, address + done, chunk, n)) return false;
+        if (vm_read(chunk, address + done, n)) return false;
+        if ((prot & 2u) && vm_write(address + done, chunk, n)) return false;
         done += n;
     }
     return true;
+}
+/* Part 14: pages not resident under the board's lock (1: not present,
+ * 2: copy-on-write) */
+static struct { uint32_t page; unsigned kind; } evicted[32];
+static unsigned evicted_count;
+static unsigned residency(uint32_t page)
+{
+    for (unsigned i = 0; i < evicted_count; i++) if (evicted[i].page == page) return evicted[i].kind;
+    return 0;
+}
+void user_trap_host_evict(uint32_t address, uint32_t bytes, bool cow)
+{
+    for (uint32_t page = address & ~4095u; bytes && page <= address + bytes - 1u; page += 4096u) {
+        unsigned i = 0;
+        while (i < evicted_count && evicted[i].page != page) i++;
+        if (i == evicted_count) {
+            if (evicted_count == sizeof(evicted) / sizeof(*evicted)) abort();
+            evicted_count++;
+        }
+        evicted[i].page = page;
+        evicted[i].kind = cow ? 2u : 1u;
+        if (page + 4096u < page) break;
+    }
+}
+void user_trap_host_evict_clear(void) { evicted_count = 0; }
+static void resident(uint32_t page)
+{
+    for (unsigned i = 0; i < evicted_count; i++)
+        if (evicted[i].page == page) { evicted[i] = evicted[--evicted_count]; return; }
+}
+/* proc/uaddr.c transfer_plain under a hold: the whole range's rights, then
+ * each page's residency in order; *at the first byte that failed */
+/* proc/uaddr.c checks the whole range against the extents before it
+ * copies, and that check pages nothing in (a page never touched stays not
+ * present, so its fault code keeps P clear). ua_range above reads the
+ * range, which would page a read-only page in: the transfer's own check
+ * reads the process's mappings instead (raw reads into a static buffer:
+ * this runs in the SIGSEGV handler). `*at`: the first byte not allowed. */
+static bool mapped(uint32_t va, uint32_t bytes, bool write, uint32_t *at)
+{
+    static char maps[1u << 18];
+    size_t have = 0;
+    int fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) abort();
+    for (ssize_t got; (got = read(fd, maps + have, sizeof(maps) - 1u - have)) > 0;) have += (size_t)got;
+    close(fd);
+    if (have >= sizeof(maps) - 1u) abort();
+    maps[have] = 0;
+    uint64_t p = va, end = (uint64_t)va + bytes;
+    while (p < end) {
+        bool found = false;
+        for (const char *line = maps; *line;) {
+            char *next;
+            uint64_t lo = strtoull(line, &next, 16), hi = strtoull(next + 1, &next, 16);
+            const char *perm = next + 1;
+            if (lo <= p && p < hi && perm[0] == 'r' && (!write || perm[1] == 'w')) { p = hi; found = true; break; }
+            line = strchr(line, '\n');
+            if (!line) break;
+            line++;
+        }
+        if (!found) { *at = (uint32_t)p; return false; }
+    }
+    return true;
+}
+static int transfer(uint32_t va, void *buffer, uint32_t bytes, bool write, uint32_t *at)
+{
+    uint32_t first = va;
+    if (at) *at = va;
+    if (!bytes) return 0;
+    if (!mapped(va, bytes, write, &first)) {
+        if (at) *at = first;
+        return -1;
+    }
+    for (uint32_t p = va; p - va < bytes; p = (p | 4095u) + 1u) {
+        unsigned kind = residency(p & ~4095u);
+        if (kind == 1u || (kind == 2u && write)) { if (at) *at = p; return -16; }   /* -EBUSY */
+        if ((p | 4095u) == 0xffffffffu) break;
+    }
+    return write ? vm_write(va, buffer, bytes) : vm_read(buffer, va, bytes);
+}
+int ua_user_read_at(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes, uint32_t *at)
+{
+    (void)u;
+    return transfer(src, dst, bytes, false, at);
+}
+int ua_user_write_at(const struct uaddr *u, uint32_t dst, const void *src, uint32_t bytes, uint32_t *at)
+{
+    (void)u;
+    return transfer(dst, (void *)src, bytes, true, at);
+}
+int ua_user_read(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes)
+{
+    return ua_user_read_at(u, dst, src, bytes, NULL);
+}
+int ua_user_write(const struct uaddr *u, uint32_t dst, const void *src, uint32_t bytes)
+{
+    return ua_user_write_at(u, dst, src, bytes, NULL);
+}
+/* Part 13: a resident page's bytes (the kernel reads only frames already
+ * paged in; here mincore's residency and the Part 14 model, then the
+ * process's permissions). */
+int ua_user_read_resident(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes)
+{
+    (void)u;
+    if (bytes > 256u) return -1;
+    for (uint32_t page = src & ~4095u; bytes && page <= src + bytes - 1u; page += 4096u) {
+        unsigned char in = 0;
+        if (mincore((void *)(uintptr_t)page, 4096, &in) || !(in & 1u) || residency(page) == 1u) return -1;
+        if (page + 4096u < page) break;
+    }
+    return vm_read(dst, src, bytes);
+}
+/* arch/trap.c's ua_fault for the page the executor reports, as
+ * proc/uaddr.c resolve_page does for anonymous memory: a load of a page
+ * not present maps the shared zero frame (copy-on-write: a later store
+ * still needs its own frame), a store makes the page private and
+ * resident; a page the access may already make is resolved (the kernel's
+ * fault returns 0 for it); anything else fails (-EFAULT). */
+static int resolve_page(uint32_t address, uint32_t err)
+{
+    uint32_t page = address & ~4095u;
+    unsigned kind = residency(page);
+    if (kind == 1u && !(err & 2u)) user_trap_host_evict(page, 1u, true);
+    else if (kind && (err & 2u)) resident(page);
+    else if (!kind) return ua_range(NULL, address, 1u, (err & 2u) ? 3u : 1u) ? 0 : -14;
+    return 0;
 }
 
 static uint16_t sel_of(const char *which)
@@ -240,7 +368,7 @@ static void give_up(const char *why, const ucontext_t *uc, uint32_t address, int
     user_trap_host_stats.fault_ecx = (uint32_t)g[REG_ECX];
     user_trap_host_stats.fault_esi = (uint32_t)g[REG_ESI];
     user_trap_host_stats.fault_edi = (uint32_t)g[REG_EDI];
-    if (ua_user_read(NULL, &user_trap_host_stats.fault_stack, (uint32_t)g[REG_ESP], 4))
+    if (vm_read(&user_trap_host_stats.fault_stack, (uint32_t)g[REG_ESP], 4))
         user_trap_host_stats.fault_stack = 0;
     if (user_trap_host_fallback) user_trap_host_fallback(vector);
     fprintf(stderr, "user_trap_host: %s address=%08x eip=%08x err=%x eax=%08x ecx=%08x edx=%08x ebx=%08x esi=%08x "
@@ -339,6 +467,29 @@ static void handler_c(int sig, siginfo_t *si, void *ctx)
     user_trap_host_stats.last_error = r.error;
     user_trap_host_fpu(NULL, NULL, NULL);
     if (!done && tf.vector == 1 && deliver_debug(g, &tf, r.dr6)) return;
+    if (!done && tf.vector == 14 && r.resolve.address) {
+        /* Part 14: arch/trap.c resolves the page the instruction needs
+         * after the board's lock, and resumes the thread from the frame
+         * (string elements already retired stay retired); the processor
+         * runs the instruction again. The host's retry bound only keeps a
+         * wrong address (a loop in the kernel) from running forever here. */
+        if (!resolve_page(r.resolve.address, r.resolve.err)) {
+            bool same = r.resolve.address == user_trap_host_stats.resolved_address &&
+                        (uint32_t)g[REG_EIP] == user_trap_host_stats.resolved_eip;
+            user_trap_host_stats.repeats = same ? user_trap_host_stats.repeats + 1u : 0u;
+            if (user_trap_host_stats.repeats >= 8u) {
+                give_up("retry loop", uc, r.resolve.address, 14);
+                return;
+            }
+            user_trap_host_stats.resolutions++;
+            user_trap_host_stats.resolved_address = r.resolve.address;
+            user_trap_host_stats.resolved_err = r.resolve.err;
+            user_trap_host_stats.resolved_eip = (uint32_t)g[REG_EIP];
+            if (!user_trap_host_stats.first_resolved) user_trap_host_stats.first_resolved = r.resolve.address;
+            frame_out(g, &tf);
+            return;
+        }
+    }
     if (!done) {
         /* Part 13: the page fault names the access that faulted (r.cr2,
          * tf.err); a REP's retired elements stay retired */

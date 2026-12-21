@@ -85,6 +85,38 @@ struct user_trap_window {
     void *ctx;
     int (*operand)(void *ctx, uint32_t offset, unsigned bytes, bool store, uint32_t *value);
 };
+/* The access a copy of window bytes makes at `linear` with `left` bytes to
+ * go: the rest of its aligned doubleword, a halfword before a lone byte
+ * (the ascending pieces a 32-bit bus carries; the executor's wide operands
+ * and an add-in's user_access copies split the same way, ciuki/
+ * display_addin.h), and the number of such accesses for [linear, linear +
+ * n) (fx-tdfxfin Part 14, review r2 finding 1: the bound uaddr.c applies
+ * to a copy made under a preemption hold). */
+static inline unsigned user_trap_piece(uint32_t linear, uint32_t left)
+{
+    unsigned k = 4u - (linear & 3u);
+    if (k > left) k = (unsigned)left;
+    if (k == 3u) k = (linear & 1u) ? 1u : 2u;
+    return k;
+}
+static inline uint32_t user_trap_pieces(uint32_t linear, uint32_t n)
+{
+    uint32_t count = 0;
+    while (n && (linear & 3u)) {           /* at most two: a byte, a halfword */
+        unsigned k = user_trap_piece(linear, n);
+        count++;
+        linear += k;
+        n -= k;
+    }
+    return count + n / 4u + (n % 4u == 3u ? 2u : n % 4u ? 1u : 0u);
+}
+/* fx-tdfxfin Part 14 (review r2 finding 2): a page of the faulting
+ * process the executor could not access because it is not resident (see
+ * user_trap_result.resolve), with the page-fault error code of the access
+ * (bit 0 present, bit 1 write, bit 2 user; Intel SDM Vol. 3A 4.7). */
+struct user_trap_page {
+    uint32_t address, err;
+};
 struct user_trap_result {
     uint32_t instructions;           /* executed and retired */
     uint32_t operands;               /* window operands of those instructions */
@@ -100,6 +132,23 @@ struct user_trap_result {
      * code), as the processor reports a fault on a later element of a
      * REP string or on the other operand. */
     uint32_t cr2;
+    /* Part 14 (review r2 finding 2): when false with tf->vector 14, the
+     * page an access of the instruction could not reach because it is not
+     * resident (address 0: none). Every access runs under the board's
+     * lock, a preemption hold, where the address space refuses to page in
+     * (proc/uaddr.c resolve_page: demand-zero, copy-on-write, swap-in,
+     * Win32 view pages). The kernel resolves it after the board's lock is
+     * released, as its own page fault would (arch/trap.c: ua_fault, then
+     * the Win32 view fault), and resumes the thread from tf: the processor
+     * runs the instruction again, faults on the window again, and the
+     * executor finds the page resident (a REP string keeps the elements it
+     * retired, as an interrupted REP). Each retry is a new ring-3 fault.
+     * An ordinary operand names its own fault here ({cr2, tf->err}, the
+     * exact page that failed: ua_user_read_at/ua_user_write_at); a page of
+     * the single-step scratch names that page (error code write) while cr2
+     * stays the window fault. When the page cannot be resolved, the page
+     * fault tf and cr2 name is delivered as before. */
+    struct user_trap_page resolve;
 };
 /* The instruction at tf->eip faulted at `address` inside w. Executes it and
  * then a bounded burst of the following instructions while they keep using
@@ -113,13 +162,22 @@ struct user_trap_result {
  * ends there (the processor executes it natively and faults again); a REP
  * string retires the elements that fit and resumes as an interrupted REP.
  * Only the fault's own instruction may exceed the budget, by its own
- * operands: an extended-executor form is indivisible (FXSAVE/FXRSTOR
- * 72-128 doubleword operands, FNSAVE/FRSTOR 27, FSTENV/FLDENV 7,
- * MOVDQU/CMPXCHG8B 4; the emulator's forms make at most 4). A later
+ * operands: an extended-executor form is indivisible. Part 14 (review r2
+ * finding 3; lead decision of 2026-12-21: the exception is accepted) counts
+ * them from the executors: FXSAVE/FXRSTOR use bytes 0-287 of the image in
+ * protected mode (SDM Vol. 2A FXSAVE, Table 3-53), 16-byte aligned or #GP,
+ * so 72 doubleword operands (FXSAVE without CR4.OSFXSR 24 + 128 bytes, 38);
+ * FNSAVE/FRSTOR 108 bytes, 27 operands aligned and at most 29 misaligned
+ * (a byte and a halfword at each unaligned edge); FSTENV/FLDENV 28 bytes,
+ * 7 to 9; CMPXCHG8B, BOUND and far pointers (6 or 8 bytes) 2 to 4; MOVDQU
+ * and the single-step copies (at most 16 bytes) 4 to 6; the emulator's
+ * forms make at most 4. USER_TRAP_INDIVISIBLE is the largest, 72. A later
  * instruction never stores to ordinary memory (review r1 finding 6).
  * Every access runs with the board's lock held and the kernel does not
  * preempt it, so no voluntary preemption point is taken inside a call
- * (docs/design/execution-abi.md: one point per 1 ms, 5 ms limit).
+ * (docs/design/execution-abi.md: one point per 1 ms, 5 ms limit); a page
+ * the call needs and finds not resident is resolved after it
+ * (user_trap_result.resolve, Part 14).
  * true: tf now describes the state after the retired instructions; resume
  * the thread. false: deliver the exception tf names. That is the original
  * page fault when nothing retired (tf unchanged except the count/index
@@ -160,13 +218,22 @@ struct user_trap_result {
  * A poll that waits for the board is bounded by VOODOO_WAIT_US instead
  * (the board is still drawing; Glide waits there without bound). A refused
  * operand retires before any PCI cycle (0). At 1 us per uncached PCI read
- * (the 1998 desktop baseline's 33 MHz PCI with target latency),
- * USER_TRAP_ELEMENTS * USER_TRAP_OPERAND_CYCLES = 15 * 66 = 990 us <=
- * 1 ms per call, and 15 <= 256 operands. */
+ * (the 1998 desktop baseline's 33 MHz PCI with target latency), a call's
+ * budgeted operands cost USER_TRAP_ELEMENTS * USER_TRAP_OPERAND_CYCLES =
+ * 15 * 66 = 990 us <= 1 ms, and 15 <= 256 operands. Part 14 (review r2
+ * finding 3, the lead's accepted exception): the fault's own indivisible
+ * instruction is bounded by USER_TRAP_INDIVISIBLE instead, FXSAVE/FXRSTOR
+ * 72 * 66 = 4,752 us (FNSAVE/FRSTOR at most 29 * 66 = 1,914 us), within
+ * the 5 ms limit of a kernel stretch without a preemption point
+ * (docs/design/execution-abi.md, "one point per 1 ms (5 ms limit)"); no
+ * Glide program saves FPU state into the linear frame buffer. */
 #define USER_TRAP_OPERAND_CYCLES 66u
 #define USER_TRAP_ELEMENTS 15u
+#define USER_TRAP_INDIVISIBLE 72u
 _Static_assert(USER_TRAP_ELEMENTS * USER_TRAP_OPERAND_CYCLES <= 1000u && USER_TRAP_ELEMENTS <= 256u,
-               "one trapped-window call stays within 1 ms of PCI cycles");
+               "a call's budgeted operands stay within 1 ms of PCI cycles");
+_Static_assert(USER_TRAP_INDIVISIBLE * USER_TRAP_OPERAND_CYCLES <= 5000u,
+               "the fault's own FXSAVE/FXRSTOR (72 operands) stays within the 5 ms kernel limit");
 CKM_EXPORT bool user_trap_execute(const struct uaddr *u, struct trap_frame *tf, uint32_t address,
                                   const struct user_trap_window *w, struct user_trap_result *result);
 

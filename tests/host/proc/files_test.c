@@ -577,9 +577,25 @@ static uint8_t trap_device[4 * PAGE_SIZE];
 static uint32_t trap_window, trap_moved;
 static int64_t trap_gone_after = -1;
 static unsigned trap_calls;
+/* fx-tdfxfin Part 14 (review r2 finding 1): the add-in polls the board for
+ * each operand, with preemption points between bounded runs; it is entered
+ * with no lock held (ciuki/display_addin.h user_access). Every filesystem
+ * lock is a preemption hold in the kernel (fs_lock_take -> kpreempt_hold),
+ * which FS_HOST does not keep: the host lock record (fs_port.c) stands for
+ * it. Under an explicit hold only one board hold's worth of operands. */
+unsigned fs_host_locks_held(void);
+static unsigned trap_refused, trap_refused_operands, trap_locked_entries;
+void display_addin_user_access_refused(uint32_t va, uint32_t bytes, uint32_t operands, uint32_t holds)
+{
+    (void)va; (void)bytes; CHECK(holds > 0);
+    trap_refused++; trap_refused_operands = operands;
+}
 int display_addin_user_access(struct uaddr *u, uint32_t va, void *buffer, uint32_t bytes, bool write, uint32_t *done)
 {
     trap_calls++;
+    if (fs_host_locks_held()) trap_locked_entries++;
+    CHECK(!fs_host_locks_held());
+    CHECK(!g_current->preempt_holds || user_trap_pieces(va, bytes) <= USER_TRAP_ELEMENTS);
     *done = 0;
     if (u != client->memory || va < trap_window || bytes > sizeof(trap_device) - (va - trap_window)) return -EFAULT;
     uint8_t *b = buffer, *dev = trap_device + (va - trap_window);
@@ -593,11 +609,12 @@ int display_addin_user_access(struct uaddr *u, uint32_t va, void *buffer, uint32
 static void test_trapped_window(void)
 {
     struct uaddr *u = client->memory;
-    struct ciuki_mmap_args a = map_args(5 * PAGE_SIZE, PROT_READ | PROT_WRITE);
+    /* an ordinary page, the four window pages, an inaccessible ordinary page */
+    struct ciuki_mmap_args a = map_args(6 * PAGE_SIZE, PROT_READ | PROT_WRITE);
     int32_t mapped = ua_mmap(u, &a); CHECK(mapped > 0);
     uint32_t region = (uint32_t)mapped, image = 64u * 64u * 2u;            /* 64x64 RGB565 */
     trap_window = region + PAGE_SIZE;
-    CHECK(!ua_mprotect(u, trap_window, 4 * PAGE_SIZE, PROT_NONE));
+    CHECK(!ua_mprotect(u, trap_window, 5 * PAGE_SIZE, PROT_NONE));
     uint8_t *expected = malloc(sizeof(trap_device)), *actual = malloc(sizeof(trap_device)); CHECK(expected && actual);
     for (uint32_t i = 0; i < image / 2u; i++) {
         uint16_t pixel = (uint16_t)(((i & 63u) >> 1) << 11 | (i >> 6) << 5 | ((i * 7u) & 31u));
@@ -642,7 +659,43 @@ static void test_trapped_window(void)
     CHECK(call(CIUKI_SYS_READ, fd, trap_window, 4000, 0, 0) == -EFAULT && file_fd(client, fd)->position == 1000);
     trap_moved = 0; trap_gone_after = 700;
     CHECK(call(CIUKI_SYS_WRITE, fd, trap_window, 4000, 0, 0) == 700 && file_fd(client, fd)->position == 1700);
+    /* Part 14 (review r2 finding 4): the plain copies move all or nothing;
+     * the window's errno stays with the _part copies */
+    uint8_t probe[4000];
+    trap_moved = 0; trap_gone_after = 1000;
+    CHECK(copy_from_user(probe, trap_window, sizeof(probe)) == -EFAULT);
+    trap_moved = 0;
+    CHECK(copy_to_user(trap_window, probe, sizeof(probe)) == -EFAULT);
+    trap_moved = 0;
+    CHECK(ua_read(u, probe, trap_window, sizeof(probe)) == -EFAULT);
+    trap_moved = 0;
+    CHECK(ua_write(u, trap_window, probe, 8) == 0);
+    trap_moved = 0;
+    uint32_t moved = 0;
+    CHECK(copy_from_user_part(probe, trap_window, sizeof(probe), &moved) == -ENODEV && moved == 1000);
     trap_gone_after = -1;
+    /* a buffer over the window's last page and an inaccessible ordinary
+     * page: EFAULT with nothing moved and the position kept, as before
+     * Part 13 (the whole range is checked first) */
+    unsigned before = trap_calls;
+    uint32_t edge = trap_window + 4 * PAGE_SIZE - 100u;
+    CHECK(call(CIUKI_SYS_LSEEK64, fd, 0, 0, SEEK_SET, region) == 0);
+    CHECK(call(CIUKI_SYS_WRITE, fd, edge, 200, 0, 0) == -EFAULT && file_fd(client, fd)->position == 0);
+    CHECK(call(CIUKI_SYS_READ, fd, edge, 200, 0, 0) == -EFAULT && file_fd(client, fd)->position == 0);
+    CHECK(copy_from_user(probe, edge, 200) == -EFAULT && copy_to_user(edge, probe, 200) == -EFAULT);
+    CHECK(copy_from_user_part(probe, edge, 200, &moved) == -EFAULT && !moved);
+    CHECK(ua_user_read(u, probe, edge, 200) == -EFAULT && trap_calls == before);
+    /* Part 14 (review r2 finding 1): a copy under a lock (a preemption
+     * hold) reaches the window for one hold of the board at most:
+     * USER_TRAP_ELEMENTS operands; a longer one is refused, named once */
+    g_current->preempt_holds++;
+    before = trap_calls;
+    CHECK(copy_to_user(trap_window, probe, 4u * USER_TRAP_ELEMENTS) == 0 && trap_calls == before + 1);
+    CHECK(copy_to_user(trap_window + 2, probe, 4u * USER_TRAP_ELEMENTS - 2u) == 0 && trap_calls == before + 2);
+    CHECK(copy_to_user(trap_window, probe, 4u * USER_TRAP_ELEMENTS + 1u) == -EFAULT && trap_calls == before + 2 &&
+          trap_refused == 1 && trap_refused_operands == USER_TRAP_ELEMENTS + 1u);
+    g_current->preempt_holds--;
+    CHECK(trap_refused == 1 && !trap_locked_entries);
     /* a page of the window the process can access is its memory again */
     unsigned calls = trap_calls;
     CHECK(!ua_mprotect(u, trap_window, PAGE_SIZE, PROT_READ | PROT_WRITE));
@@ -650,11 +703,52 @@ static void test_trapped_window(void)
     CHECK(call(CIUKI_SYS_READ, fd, trap_window, 64, 0, 0) == 64 && trap_calls == calls);
     CHECK(!ua_read(u, actual, trap_window, 64) && !memcmp(actual, expected, 64));
     CHECK(!ua_trap_set(u, 0, 0) && !u->trap_bytes);
+    /* Part 14 (review r2 finding 2): ua_user_read_at names the first byte
+     * that failed: a later page without access ... */
+    uint32_t at = 0;
+    CHECK(ua_user_read_at(u, probe, trap_window + PAGE_SIZE - 100u, 200, &at) == -EFAULT &&
+          at == trap_window + PAGE_SIZE);
+    /* ... and, under a preemption hold (the board's lock), where the space
+     * does not page in, the exact page that is not resident: not present,
+     * then copy-on-write. The kernel's own fault resolves it without the
+     * hold (arch/trap.c), and the access then succeeds under the hold. */
+    struct ciuki_mmap_args fa = map_args(3 * PAGE_SIZE, PROT_READ | PROT_WRITE);
+    int32_t fm = ua_mmap(u, &fa); CHECK(fm > 0);
+    uint32_t fresh = (uint32_t)fm;
+    uint8_t word[4] = {1, 2, 3, 4}, back[4] = {0};
+    g_current->preempt_holds++;
+    CHECK(ua_user_write_at(u, fresh + PAGE_SIZE - 2u, word, 4, &at) == -EBUSY && at == fresh + PAGE_SIZE - 2u);
+    g_current->preempt_holds--;
+    CHECK(!ua_fault(u, at, 6));                                   /* user write, not present */
+    g_current->preempt_holds++;
+    CHECK(ua_user_write_at(u, fresh + PAGE_SIZE - 2u, word, 4, &at) == -EBUSY && at == fresh + PAGE_SIZE);
+    g_current->preempt_holds--;
+    CHECK(!ua_fault(u, at, 6));
+    g_current->preempt_holds++;
+    CHECK(!ua_user_write_at(u, fresh + PAGE_SIZE - 2u, word, 4, &at));
+    g_current->preempt_holds--;
+    CHECK(!ua_user_read(u, back, fresh + 2u * PAGE_SIZE, 4) && !back[0]);   /* the shared zero frame */
+    uint8_t resident = 0;
+    CHECK(!ua_user_read_resident(u, &resident, fresh + 2u * PAGE_SIZE, 1));
+    g_current->preempt_holds++;
+    CHECK(ua_user_write_at(u, fresh + 2u * PAGE_SIZE, word, 4, &at) == -EBUSY && at == fresh + 2u * PAGE_SIZE);
+    g_current->preempt_holds--;
+    CHECK(!ua_fault(u, at, 7));                                   /* user write, present: copy-on-write */
+    g_current->preempt_holds++;
+    CHECK(!ua_user_write_at(u, fresh + 2u * PAGE_SIZE, word, 4, &at));
+    g_current->preempt_holds--;
+    CHECK(!ua_read(u, back, fresh + PAGE_SIZE - 2u, 4) && !memcmp(back, word, 4));
+    CHECK(!ua_read(u, back, fresh + 2u * PAGE_SIZE, 4) && !memcmp(back, word, 4));
+    CHECK(!ua_munmap(u, fresh, 3 * PAGE_SIZE));
     CHECK(!file_close(client, fd));
-    CHECK(!ua_munmap(u, region, 5 * PAGE_SIZE));
+    CHECK(!ua_munmap(u, region, 6 * PAGE_SIZE));
     free(expected); free(actual);
     printf("files trapped window (fx-tdfxfin Part 13): 565 image written from and read into the add-in's window, "
            "straddling buffer, short counts after the window goes, accessible page, no record EFAULT PASS\n");
+    printf("files trapped window (fx-tdfxfin Part 14): no filesystem lock held while the board copies "
+           "(%u hook calls), %u operands under a hold refused once, all-or-nothing plain copies, "
+           "EFAULT with nothing moved past the window, exact failing page (not present, copy-on-write) "
+           "under a hold resolved by the fault path PASS\n", trap_calls, trap_refused_operands);
 }
 static void test_lifetime_and_legacy(void)
 {

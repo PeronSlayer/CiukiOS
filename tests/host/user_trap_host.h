@@ -22,6 +22,12 @@ struct user_trap_host_stats {
      * up frame's error code and string registers */
     uint32_t max_operands, fault_err, fault_ecx, fault_esi, fault_edi;
     int last_vector, last_status, last_error;
+    /* Part 14: pages resolved after the executor reported them not
+     * resident (user_trap_result.resolve), the first and last of them, the
+     * last one's error code and instruction, and repeated resolutions of
+     * one page at one instruction (a wrong address would loop) */
+    uint64_t resolutions;
+    uint32_t first_resolved, resolved_address, resolved_err, resolved_eip, repeats;
 };
 extern struct user_trap_host_stats user_trap_host_stats;
 /* resolve: the window a fault address belongs to (true), as a driver's
@@ -55,6 +61,14 @@ extern int user_trap_host_osxsave;
  * present (0: none). */
 extern uint16_t user_trap_host_absent;
 uint32_t user_trap_host_scratch(void);
+/* Part 14 (review r2 finding 2): mark [address, address + bytes) not
+ * resident under the board's lock (cow false: a page never touched or
+ * paged out, refused both ways; cow true: a copy-on-write page, stores
+ * refused), as proc/uaddr.c resolve_page refuses under a preemption hold;
+ * clear forgets every mark. The SIGSEGV handler resolves a reported page
+ * and the instruction runs again (arch/trap.c). */
+void user_trap_host_evict(uint32_t address, uint32_t bytes, bool cow);
+void user_trap_host_evict_clear(void);
 void user_trap_host_chain_trap(void (*fn)(int, siginfo_t *, void *));
 
 #ifdef CIUKI_VOODOO_OWNER_H

@@ -215,7 +215,10 @@ int ua_trap_set(struct uaddr *u, uint32_t base, uint32_t bytes)
     return 0;
 }
 static unsigned preempt_points;
-void kpreempt_point(void) { CHECK(!lock_held); preempt_points++; }
+/* Part 14 (review r2 finding 1): a point between the board's holds takes
+ * effect only with no preemption hold (core/task.c kpreempt_point): the
+ * copying thread holds no lock (ciuki/display_addin.h user_access) */
+void kpreempt_point(void) { CHECK(!lock_held && !g_current->preempt_holds); preempt_points++; }
 static struct task current_task;
 struct task *g_current = &current_task;         /* ciuki/task.h task_current() on hosted builds */
 
@@ -233,7 +236,7 @@ bool display_present_holder(uint32_t pid) { return lease_active && pid && pid ==
  * module resolved and, as the executor does for one 16-bit store, sends one
  * operand through the window's callback. */
 #include <ciuki/user_trap.h>
-static struct { unsigned calls; uint32_t base, bytes, address, cr2; int operand_result; bool resume;
+static struct { unsigned calls; uint32_t base, bytes, address, cr2; int operand_result; bool resume, resolvable;
                 struct uaddr *reenter; int reenter_result; } executor;
 bool user_trap_execute(const struct uaddr *u, struct trap_frame *tf, uint32_t address, const struct user_trap_window *w,
                        struct user_trap_result *r)
@@ -249,6 +252,8 @@ bool user_trap_execute(const struct uaddr *u, struct trap_frame *tf, uint32_t ad
     executor.base = w->base; executor.bytes = w->bytes; executor.address = address;
     *r = (struct user_trap_result){0};
     r->cr2 = executor.cr2 ? executor.cr2 : address;   /* Part 13: the access the delivered fault names */
+    if (executor.cr2 && executor.resolvable)            /* Part 14: a page not resident under the lock */
+        r->resolve = (struct user_trap_page){executor.cr2, 6u};
     uint32_t value = 0x07e0u;
     executor.operand_result = w->operand(w->ctx, address - w->base, 2u, true, &value);
     if (!executor.resume || executor.operand_result) { r->error = executor.operand_result; return false; }
@@ -741,8 +746,9 @@ int main(int argc, char **argv)
         CHECK(call(&thread_a, CM_VOODOO_LFB_TRAP, &odd, sizeof(odd), NULL) == -22);     /* not page aligned */
         CHECK(call(&thread_b, CM_VOODOO_LFB_TRAP, &trap, sizeof(trap), NULL) == -13);   /* not the session */
         struct trap_frame tf = {.vector = 14, .err = 7, .eip = 0x00401000u, .cs = 0x1b};
+        struct user_trap_page resolve = {0, 0};
         memset(&executor, 0, sizeof(executor));
-        CHECK(!display_addin_user_fault(&thread_a, &tf, &(uint32_t){0x10000040u}) && executor.calls == 0);   /* nothing registered */
+        CHECK(!display_addin_user_fault(&thread_a, &tf, &(uint32_t){0x10000040u}, &resolve) && executor.calls == 0);   /* nothing registered */
         CHECK(call(&thread_a, CM_VOODOO_LFB_TRAP, &trap, sizeof(trap), NULL) == 0);
         uint32_t mode = (1u << VD_LFB_WRITEBUF_SHIFT);                     /* raw 565 into the back buffer */
         uint32_t lw[4] = {2, 0, PKT1(VR_LFBMODE, 1, 0), mode};
@@ -750,23 +756,34 @@ int main(int argc, char **argv)
         uint64_t operands = model.lfb_operands;
         executor.resume = true;
         uint32_t at = 0x10000000u + 30u * 2048u + 2u * 40u;                 /* pixel (40, 30) */
-        CHECK(display_addin_user_fault(&thread_a, &tf, &(uint32_t){at}));
+        CHECK(display_addin_user_fault(&thread_a, &tf, &(uint32_t){at}, &resolve));
         CHECK(executor.calls == 1 && executor.base == 0x10000000u && executor.bytes == CM_VOODOO_LFB_TRAP_BYTES &&
               executor.address == at && executor.operand_result == 0 && tf.eip == 0x00401003u);
         CHECK(model.lfb_operands == operands + 1 && model.last_lfb_at == VD_LFB_ADDR + 30u * 2048u + 80u &&
               model.last_lfb_bytes == 2u);
         uint32_t phys;
         CHECK(vm_phys(&model, 1, 40, 30, &phys) && vm_fb_load16(&model, phys) == 0x07e0u);
-        CHECK(!display_addin_user_fault(&thread_b, &tf, &(uint32_t){at}) && executor.calls == 1);           /* another process */
-        CHECK(!display_addin_user_fault(&thread_a, &tf, &(uint32_t){0x10400000u}) && executor.calls == 1);  /* past the range */
+        CHECK(!display_addin_user_fault(&thread_b, &tf, &(uint32_t){at}, &resolve) && executor.calls == 1);           /* another process */
+        CHECK(!display_addin_user_fault(&thread_a, &tf, &(uint32_t){0x10400000u}, &resolve) && executor.calls == 1);  /* past the range */
         tf.vector = 13;
-        CHECK(!display_addin_user_fault(&thread_a, &tf, &(uint32_t){at}) && executor.calls == 1);           /* not a page fault */
+        CHECK(!display_addin_user_fault(&thread_a, &tf, &(uint32_t){at}, &resolve) && executor.calls == 1);           /* not a page fault */
         tf.vector = 14;
         executor.resume = false;                                            /* not executed: the fault stands */
         uint32_t cr2 = at;
         executor.cr2 = 0x00500ffcu;                                         /* Part 13: an ordinary operand faulted */
-        CHECK(!display_addin_user_fault(&thread_a, &tf, &cr2) && executor.calls == 2 && tf.vector == 14 &&
-              cr2 == 0x00500ffcu);
+        /* Part 14 (review r2 finding 2): its page was only not resident
+         * under the board's lock: the record names it for arch/trap.c to
+         * resolve, and the once-per-session delivered-fault line stays free
+         * for a fault the program really takes */
+        executor.resolvable = true;
+        CHECK(!display_addin_user_fault(&thread_a, &tf, &cr2, &resolve) && executor.calls == 2 && tf.vector == 14 &&
+              cr2 == 0x00500ffcu && resolve.address == 0x00500ffcu && resolve.err == 6u);
+        CHECK(!logged("[voodoo] lfb trap"));
+        executor.resolvable = false;                                        /* a page fault the program takes */
+        cr2 = at;
+        resolve = (struct user_trap_page){0, 0};
+        CHECK(!display_addin_user_fault(&thread_a, &tf, &cr2, &resolve) && executor.calls == 3 && tf.vector == 14 &&
+              cr2 == 0x00500ffcu && !resolve.address);
         executor.cr2 = 0;
         CHECK(logged("[voodoo] lfb trap pid=41 eip=00401003 address=1000f050 status=0 error=0"));
         /* Part 12: the single-step #DB of a copy armed on this window */
@@ -823,7 +840,7 @@ int main(int argc, char **argv)
             /* from the trap path itself (the lock is held): refused */
             executor.reenter = proc_a.memory;
             executor.resume = true;
-            CHECK(display_addin_user_fault(&thread_a, &tf, &(uint32_t){at}) && executor.reenter_result == -EDEADLK);
+            CHECK(display_addin_user_fault(&thread_a, &tf, &(uint32_t){at}, &resolve) && executor.reenter_result == -EDEADLK);
             executor.reenter = NULL;
             executor.resume = false;
             tf.eip = 0x00401000u;
@@ -841,7 +858,7 @@ int main(int argc, char **argv)
         trap.enable = 0;
         CHECK(call(&thread_a, CM_VOODOO_LFB_TRAP, &trap, sizeof(trap), NULL) == 0);
         CHECK(trap_set.u == proc_a.memory && !trap_set.base && !trap_set.bytes);
-        CHECK(!display_addin_user_fault(&thread_a, &tf, &(uint32_t){at}) && executor.calls == 3);
+        CHECK(!display_addin_user_fault(&thread_a, &tf, &(uint32_t){at}, &resolve) && executor.calls == 4);
         uint32_t back[4] = {2, 0, PKT1(VR_LFBMODE, 1, 0), 0};
         CHECK(call(&thread_a, CM_VOODOO_PACKETS, back, sizeof(back), NULL) == 0);
     }

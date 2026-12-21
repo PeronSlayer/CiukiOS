@@ -131,7 +131,8 @@ static bool try_expected(struct trap_frame *tf)
     return true;
 }
 
-bool display_addin_user_fault(struct proc_thread *, struct trap_frame *, uint32_t *) __attribute__((weak)); /* ciuki/display_addin.h */
+bool display_addin_user_fault(struct proc_thread *, struct trap_frame *, uint32_t *, struct user_trap_page *)
+    __attribute__((weak)); /* ciuki/display_addin.h */
 int display_addin_user_step(struct proc_thread *, struct trap_frame *, uint32_t *) __attribute__((weak));
 void trap_dispatch(struct trap_frame *tf)
 {
@@ -288,8 +289,20 @@ native:
                 }
             } else if (tf->vector==14) page=ua_fault(thread->process->memory,cr2,tf->err);
             /* fx-tdfxfin Part 11: a 3D add-in board's trapped window
-             * (ciuki/user_trap.h) executes the instruction instead. */
-            if (addin && page && tf->vector==14 && display_addin_user_fault && display_addin_user_fault(thread,tf,&cr2)) page=0;
+             * (ciuki/user_trap.h) executes the instruction instead. Part 14
+             * (review r2 finding 2): a page the instruction needs that was
+             * not resident under the board's lock is resolved here, with
+             * the lock released, as this fault path resolves its own
+             * (ua_fault, then w32_fault below for a Win32 view page, at the
+             * cr2 an ordinary operand names); the thread then resumes from
+             * the frame and runs the instruction again (each retry is a new
+             * ring-3 fault, so the kernel stays preemptible). */
+            if (addin && page && tf->vector==14 && display_addin_user_fault) {
+                struct user_trap_page resolve={0,0};
+                if (display_addin_user_fault(thread,tf,&cr2,&resolve)) page=0;
+                else if (tf->vector==14 && resolve.address &&
+                         !ua_fault(thread->process->memory,resolve.address,resolve.err)) page=0;
+            }
             thread->in_syscall=saved_syscall;
             if (thread->process->state==PROC_STOPPING) task_exit(thread->process->raw_exit);
             if (page && (!w32_fault || !w32_fault(tf, cr2))) proc_signal_fault(tf, cr2);
