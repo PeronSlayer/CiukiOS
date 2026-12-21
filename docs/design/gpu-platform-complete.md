@@ -3960,6 +3960,17 @@ The integration uses one native server service for each upstream layer:
   per-request owned names with OOM rollback; whole original matrix loading
   preserves all four selectors and loaded flags in each packet encoder.
 
+  The fx-chromefin Part 5 native contexts retain those original quantizer
+  tables across temporary encoders, pictures and VT. Whole original
+  defaults/load functions initialize/update the owned context. Shared typed
+  context/surface staging now has a distinct infallible CPU metadata commit
+  after final authority/client/active-VT checks, under the resource guard.
+  Actual K8M800/PM800 module fixtures cover context switches, held parents,
+  name reuse and retained state after late authority or transport refusal.
+  This supplies persistent native state, not the missing process/application
+  frontend, MPEG decoded pixels or the rotation/recovery/H6/live-context DOS
+  implementations. No shared DRM ABI or device algorithm changes.
+
 - `xddx/gc_copy.c` serves every port's `GetScratchGC`/`ValidateGC`/`CopyArea`.
   The pixmap subset follows X.Org 1.7.7 `mi/micopy.c` (`miDoCopy`,
   `miCopyRegion`) and `exa/exa_accel.c` (`exaCopyNtoN`, including the two

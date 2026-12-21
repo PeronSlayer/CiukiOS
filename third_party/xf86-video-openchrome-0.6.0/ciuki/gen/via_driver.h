@@ -148,6 +148,7 @@ enum dri_type {
 #ifdef HAVE_DRI
 
 #include "via_xvmc.h"
+#include "via_xvmc_packets.h"
 #define VIA_XVMC_MAX_BUFFERS 2
 #define VIA_XVMC_MAX_CONTEXTS 4
 #define VIA_XVMC_MAX_SURFACES 20
@@ -163,6 +164,7 @@ typedef struct {
 typedef struct {
     drm_context_t drmCtx;
     Bool native_use_agp;
+    struct chrome_xvmc_matrices native_matrices;
     ViaXvMCAttrHolder native_attributes;
     Bool native_attributes_changed;
     Bool native_have_xv;

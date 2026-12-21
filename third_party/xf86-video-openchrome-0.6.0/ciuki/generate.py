@@ -40,7 +40,7 @@ PATCHES = {
          '            /* Whole original normal/Pro disable completed before SAREA changes. */'),
         ('#endif /* HAVE_DRI */', '#include "via_xvmc_copy.h"\n#include "via_xvmc_decode.h"\n#include "via_xvmc_subpicture.h"\n#include "via_xvmc_present.h"\n\n#endif /* HAVE_DRI */'),
         ('    contextRec->chipId = pVia->ChipId;',
-         '    cPriv->native_use_agp = contextRec->useAGP;\n    cPriv->native_attributes = contextRec->initAttrs;\n    cPriv->native_attributes_changed = TRUE;\n    contextRec->chipId = pVia->ChipId;'),
+         '    cPriv->native_use_agp = contextRec->useAGP;\n    chrome_xvmc_matrices_init(&cPriv->native_matrices);\n    cPriv->native_attributes = contextRec->initAttrs;\n    cPriv->native_attributes_changed = TRUE;\n    contextRec->chipId = pVia->ChipId;'),
         ('#include "dristruct.h"', '/* Unused DRI server internals; public DRI records are in dri.h. */'),
         ('#include "via_xv.h"', '#include "via_xv.h"\n#include "via_screen.h"\n#include "xddx_xvmc.h"'),
         ('initViaXvMC(ViaXvMCPtr vXvMC)\n{\n    unsigned i;',
@@ -790,9 +790,10 @@ viaExitAccel(ScreenPtr pScreen)'''),
     'via_driver.h': [('const xf86CrtcFuncsRec iga1_crtc_funcs;', 'extern const xf86CrtcFuncsRec iga1_crtc_funcs;'), ('const xf86CrtcFuncsRec iga2_crtc_funcs;', 'extern const xf86CrtcFuncsRec iga2_crtc_funcs;'),
                      ('    unsigned long offsets[VIA_XVMC_MAX_BUFFERS];',
                       '    unsigned long offsets[VIA_XVMC_MAX_BUFFERS];\n    CARD32 native_palette[16];\n    XID native_subpicture;\n    Bool native_progressive;'),
-                     ('#define VIA_XVMC_MAX_BUFFERS 2', '#include "via_xvmc.h"\n#define VIA_XVMC_MAX_BUFFERS 2'),
+                     ('#define VIA_XVMC_MAX_BUFFERS 2', '#include "via_xvmc.h"\n#include "via_xvmc_packets.h"\n#define VIA_XVMC_MAX_BUFFERS 2'),
                      ('    drm_context_t drmCtx;', '''    drm_context_t drmCtx;
     Bool native_use_agp;
+    struct chrome_xvmc_matrices native_matrices;
     ViaXvMCAttrHolder native_attributes;
     Bool native_attributes_changed;
     Bool native_have_xv;

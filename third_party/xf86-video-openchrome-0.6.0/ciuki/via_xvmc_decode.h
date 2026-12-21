@@ -38,6 +38,12 @@ struct via_native_xvmc_frame {
     int error;
     bool agp, pending_marker;
     CARD32 marker;
+    /* Borrowed only inside one update_surfaces transaction; CPU commit
+     * follows its final owner check. Never a persistent device pointer. */
+    ViaXvMCContextPriv *matrix_context;
+    ViaXvMCSurfacePriv *target_record;
+    struct chrome_xvmc_matrices staged_matrices;
+    Bool progressive;
 };
 static int viaFrameFail(struct via_native_xvmc_frame *f, int error)
 {
@@ -183,6 +189,46 @@ static int viaFrameRead(void *opaque, uint32_t offset, uint32_t *value)
 #undef NXF_ppthread_mutex_lock
 #undef NXF_ppthread_mutex_unlock
 
+static ViaXvMCContextPriv *viaFrameContext(VIAPtr via, XvMCContextPtr parent)
+{
+    ViaXvMCContextPriv *private = NULL;
+    for (unsigned i = 0; i < VIA_XVMC_MAX_CONTEXTS; i++) {
+        if (via->xvmc.contexts[i] != parent->context_id) continue;
+        if (private || !via->xvmc.cPrivs[i]) return NULL;
+        private = via->xvmc.cPrivs[i];
+    }
+    return private;
+}
+struct via_matrix_operation {
+    ScrnInfoPtr scrn;
+    XvMCQMatrix input;
+    struct chrome_xvmc_matrices staged;
+    ViaXvMCContextPriv *private;
+};
+static int viaMatrixStage(ScreenPtr screen, void *context, void *opaque)
+{
+    struct via_matrix_operation *operation = opaque;
+    VIAPtr via = VIAPTR(operation->scrn);
+    if (!via || !via->XvMCEnabled || !viaNativeVideoReady(via) ||
+        screen != operation->scrn->pScreen || via->directRenderingType != DRI_1 || via->KMS) return -13;
+    operation->private = viaFrameContext(via, context);
+    if (!operation->private) return -13;
+    operation->staged = operation->private->native_matrices;
+    return chrome_xvmc_matrices_load(&operation->staged, &operation->input);
+}
+static void viaMatrixCommit(void *context, void *opaque)
+{
+    (void)context;
+    struct via_matrix_operation *operation = opaque;
+    operation->private->native_matrices = operation->staged;
+}
+int viaNativeXvMCLoadQMatrix(ScrnInfoPtr scrn, ClientPtr client, XID context, const XvMCQMatrix *matrix)
+{
+    if (!scrn || !matrix) return -22;
+    struct via_matrix_operation operation = {.scrn = scrn, .input = *matrix};
+    return xddx_xvmc_update_context(scrn->pScreen, client, context, viaMatrixStage, viaMatrixCommit, &operation);
+}
+
 static int viaFrameVisit(ScreenPtr screen, void *const *children, unsigned count, void *opaque)
 {
     struct via_native_xvmc_frame *f = opaque;
@@ -200,11 +246,7 @@ static int viaFrameVisit(ScreenPtr screen, void *const *children, unsigned count
         (f->control->flags&XVMC_PROGRESSIVE_SEQUENCE) ?
         32*((parent->height+31u)/32u) : 16*((parent->height+15u)/16u);
     if(coded_height>parent->height)return -22;
-    ViaXvMCContextPriv *private = NULL;
-    for (unsigned i=0;i<VIA_XVMC_MAX_CONTEXTS;i++) if (via->xvmc.contexts[i]==parent->context_id) {
-        if(private)return -13;
-        private=via->xvmc.cPrivs[i];
-    }
+    ViaXvMCContextPriv *private = viaFrameContext(via, parent);
     if (!private) return -13;
     f->agp = private->native_use_agp;
     if (f->agp && (!via->exaDriverPtr || !via->exaDriverPtr->MarkSync || !via->exaDriverPtr->WaitMarker)) return -13;
@@ -236,10 +278,12 @@ static int viaFrameVisit(ScreenPtr screen, void *const *children, unsigned count
     bool pro=via->ChipId==PCI_CHIP_VT3259 || via->ChipId==PCI_CHIP_VT3364;
     f->packets=chrome_xvmc_packets_create(pro,&io);
     if(!f->packets)return -12;
+    int error = chrome_xvmc_packets_restore_matrices(f->packets, &private->native_matrices);
+    if (error) { chrome_xvmc_packets_destroy(f->packets); f->packets = NULL; return error; }
     unsigned next=1;
     NXF_XvMCSurface *past=f->ids[1]?&public_surfaces[next++]:NULL;
     NXF_XvMCSurface *future=f->ids[2]?&public_surfaces[next++]:NULL;
-    int error=NXF_XvMCBeginSurface(f,&public_context,&public_surfaces[0],past,future,f->control);
+    error=NXF_XvMCBeginSurface(f,&public_context,&public_surfaces[0],past,future,f->control);
     for(size_t i=0;!error && !f->error && i<f->count;i++) {
         const struct via_native_xvmc_slice *slice=&f->slices[i];
         error=slice->separate_code?NXF_XvMCPutSlice2(f,&public_context,(char *)slice->data,(int)slice->bytes,slice->code):
@@ -251,11 +295,24 @@ static int viaFrameVisit(ScreenPtr screen, void *const *children, unsigned count
     /* Whole BeginSurface clears its target's deferred subpicture. Publish
      * that original state only after this synchronous frame completes. */
     if (!f->error) {
-        target_record->native_subpicture = 0;
-        target_record->native_progressive = surfaces[0].progressiveSequence;
+        error = chrome_xvmc_packets_save_matrices(f->packets, &f->staged_matrices);
+        if (error) viaFrameFail(f, error);
+    }
+    if (!f->error) {
+        f->matrix_context = private;
+        f->target_record = target_record;
+        f->progressive = surfaces[0].progressiveSequence;
     }
     chrome_xvmc_packets_destroy(f->packets); f->packets=NULL;
     return f->error;
+}
+static void viaFrameCommit(void *const *children, unsigned count, void *opaque)
+{
+    (void)children; (void)count;
+    struct via_native_xvmc_frame *frame = opaque;
+    frame->matrix_context->native_matrices = frame->staged_matrices;
+    frame->target_record->native_subpicture = 0;
+    frame->target_record->native_progressive = frame->progressive;
 }
 int viaNativeXvMCDecode(ScrnInfoPtr scrn, ClientPtr client, XID target, XID past, XID future,
                        const XvMCMpegControl *control, const XvMCQMatrix *matrix,
@@ -270,7 +327,7 @@ int viaNativeXvMCDecode(ScrnInfoPtr scrn, ClientPtr client, XID target, XID past
     XID ids[3]={target,0,0};
     if(past)ids[f.reference_count++]=past;
     if(future)ids[f.reference_count++]=future;
-    return xddx_xvmc_access_surfaces(scrn->pScreen,client,ids,f.reference_count,viaFrameVisit,&f);
+    return xddx_xvmc_update_surfaces(scrn->pScreen,client,ids,f.reference_count,viaFrameVisit,viaFrameCommit,&f);
 }
 #undef LL_MODE_DECODER_IDLE
 #undef LL_MODE_2D

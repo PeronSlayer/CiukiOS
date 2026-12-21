@@ -95,8 +95,12 @@ void chrome_mesa_draw(void);
 void chrome_mesa_end(void);
 /* Resource callbacks use the real screen/master. This deliberately does not
  * model a successful decoder transport or grant any client hardware map. */
+static unsigned xvmc_authority_checks, xvmc_authority_refuse_at;
 static bool xvmc_authority(void *ctx,uint64_t epoch,bool retiring)
-{ return generation_valid(ctx,epoch) && (!retiring || !module_quiesce(ctx)); }
+{
+    if (!retiring && ++xvmc_authority_checks == xvmc_authority_refuse_at) return false;
+    return generation_valid(ctx,epoch) && (!retiring || !module_quiesce(ctx));
+}
 static unsigned attribute_reads;
 static int attribute_error;
 static const struct xddx_services *xvmc_services;
@@ -506,6 +510,112 @@ static void xvmc_palette_blend(ScrnInfoPtr scrn,ClientPtr client,ClientPtr forei
     assert(active_claims()==claims_before && live==memory_before);
     puts("XvMC whole upstream palette/blend/status: normal PCI/Pro AGP, IA44/AI44 register words, deferred association, complete YV12/NV12 plane pixels, typed common-parent guard, name reuse, OOM and retained submission failure PASS (PutSurface/frontend incomplete)");
 }
+static ViaXvMCContextPriv *xvmc_context_record(ScrnInfoPtr scrn, XID context)
+{
+    VIAPtr via = VIAPTR(scrn);
+    for (unsigned i = 0; i < VIA_XVMC_MAX_CONTEXTS; i++)
+        if (via->xvmc.contexts[i] == context) return via->xvmc.cPrivs[i];
+    return NULL;
+}
+static void xvmc_matrices(ScrnInfoPtr scrn, ClientPtr client, ClientPtr foreign,
+                         XID context, XID surface, XID subpicture,
+                         const XvMCMpegControl *control, const struct via_native_xvmc_slice *slice)
+{
+    ViaXvMCContextPriv *record = xvmc_context_record(scrn, context);
+    assert(record);
+    struct chrome_xvmc_matrices defaults = record->native_matrices;
+    assert(defaults.intra_quantiser_matrix[0] == 8 && defaults.intra_quantiser_matrix[63] == 83);
+    for (unsigned i = 0; i < 64; i++) assert(defaults.non_intra_quantiser_matrix[i] == 16);
+    unsigned commands = decoder_commands, held_claims = active_claims(), memory = live;
+    XvMCQMatrix matrix = {.load_non_intra_quantiser_matrix = 1};
+    for (unsigned i = 0; i < 64; i++) matrix.non_intra_quantiser_matrix[i] = (uint8_t)(0x81 + 7*i);
+    assert(viaNativeXvMCLoadQMatrix(scrn, foreign, context, &matrix) < 0);
+    assert(viaNativeXvMCLoadQMatrix(scrn, client, surface, &matrix) < 0);
+    assert(viaNativeXvMCLoadQMatrix(scrn, client, subpicture, &matrix) < 0);
+    assert(viaNativeXvMCLoadQMatrix(scrn, client, context + 500, &matrix) < 0);
+    assert(viaNativeXvMCLoadQMatrix(NULL, client, context, &matrix) == -22);
+    assert(viaNativeXvMCLoadQMatrix(scrn, client, context, NULL) == -22);
+    stale = true; assert(viaNativeXvMCLoadQMatrix(scrn, client, context, &matrix) < 0); stale = false;
+    assert(!memcmp(&record->native_matrices, &defaults, sizeof(defaults)) && decoder_commands == commands);
+    /* Reject after staging, rather than only before the helper was called. */
+    xvmc_authority_checks = 0; xvmc_authority_refuse_at = 2;
+    assert(viaNativeXvMCLoadQMatrix(scrn, client, context, &matrix) < 0);
+    xvmc_authority_refuse_at = 0;
+    assert(xvmc_authority_checks == 2 && decoder_commands == commands &&
+           !memcmp(&record->native_matrices, &defaults, sizeof(defaults)));
+    assert(!viaNativeXvMCLoadQMatrix(scrn, client, context, &matrix));
+    assert(!memcmp(record->native_matrices.non_intra_quantiser_matrix, matrix.non_intra_quantiser_matrix, 64));
+    assert(!memcmp(record->native_matrices.intra_quantiser_matrix, defaults.intra_quantiser_matrix, 64));
+    assert(decoder_commands == commands); /* Matrix loading itself is CPU state only. */
+    assert(!viaNativeXvMCDecode(scrn, client, surface, 0, 0, control, NULL, slice, 1));
+    assert(!module_quiesce(bound_engine));
+    uint32_t last = 0;
+    for (unsigned i = 0; i < 4; i++) last |= (uint32_t)matrix.non_intra_quantiser_matrix[60+i] << (8*i);
+    assert(uc_replay_register_read(0xc60) == last);
+    struct chrome_xvmc_matrices retained = record->native_matrices;
+    XvMCQMatrix rejected = {.load_non_intra_quantiser_matrix = 1};
+    memset(rejected.non_intra_quantiser_matrix, 0x55, 64);
+    xvmc_authority_checks = 0; xvmc_authority_refuse_at = 2;
+    assert(viaNativeXvMCDecode(scrn, client, surface, 0, 0, control, &rejected, slice, 1) < 0);
+    xvmc_authority_refuse_at = 0;
+    assert(xvmc_authority_checks == 2 && !memcmp(&record->native_matrices, &retained, sizeof(retained)));
+    assert(!module_quiesce(bound_engine) && uc_replay_register_read(0xc60) == 0x55555555u);
+    /* The failed request changed no retained context state. Its next reset
+     * must upload the old tables, even though the previous GPU batch ran. */
+    assert(!viaNativeXvMCDecode(scrn, client, surface, 0, 0, control, NULL, slice, 1));
+    assert(!module_quiesce(bound_engine) && uc_replay_register_read(0xc60) == last);
+    /* A later inline selective load must retain the previously loaded table. */
+    memset(&matrix, 0, sizeof(matrix)); matrix.load_intra_quantiser_matrix = 1;
+    memset(matrix.intra_quantiser_matrix, 0xb7, 64);
+    assert(!viaNativeXvMCDecode(scrn, client, surface, 0, 0, control, &matrix, slice, 1));
+    assert(!module_quiesce(bound_engine) && uc_replay_register_read(0xc60) == last);
+    assert(!memcmp(record->native_matrices.intra_quantiser_matrix, matrix.intra_quantiser_matrix, 64));
+    for (unsigned slot = 0; slot < 2; slot++) {
+        memset(&matrix, 0, sizeof(matrix));
+        matrix.load_chroma_intra_quantiser_matrix = !slot;
+        matrix.load_chroma_non_intra_quantiser_matrix = slot;
+        memset(slot ? matrix.chroma_non_intra_quantiser_matrix : matrix.chroma_intra_quantiser_matrix,
+               slot ? 0x9d : 0xe7, 64);
+        assert(!viaNativeXvMCLoadQMatrix(scrn, client, context, &matrix));
+    }
+    assert(record->native_matrices.chroma_intra_quantiser_matrix[63] == 0xe7 &&
+           record->native_matrices.chroma_non_intra_quantiser_matrix[63] == 0x9d);
+    /* Another actual context has its own defaults, even after name reuse. */
+    XID other = context + 110;
+    unsigned char reply[1024]; unsigned used;
+    xvmcCreateContextReq create = {.reqType = CheckExtension(XvMCName)->base, .length = sizeof(create)/4,
+        .xvmcReqType = xvmc_CreateContext, .context_id = other, .port = xddx_xvmc_port(scrn->pScreen, 0, 0),
+        .surface_type_id = FOURCC_YV12, .width = 64, .height = 64};
+    xvmcCreateSurfaceReq child = {.reqType = create.reqType, .length = sizeof(child)/4,
+        .xvmcReqType = xvmc_CreateSurface, .context_id = other, .surface_id = other + 1};
+    for (unsigned cycle = 0; cycle < 2; cycle++) {
+        assert(!xddx_extension_dispatch(client, &create, sizeof(create), reply, sizeof(reply), &used));
+        ViaXvMCContextPriv *second = xvmc_context_record(scrn, other); assert(second);
+        assert(second->native_matrices.non_intra_quantiser_matrix[63] == 16 &&
+               second->native_matrices.intra_quantiser_matrix[0] == 8);
+        assert(!xddx_extension_dispatch(client, &child, sizeof(child), reply, sizeof(reply), &used));
+        if (cycle) {
+            memset(&matrix, 0, sizeof(matrix)); matrix.load_non_intra_quantiser_matrix = 1;
+            memset(matrix.non_intra_quantiser_matrix, 0xc3, 64);
+            assert(!viaNativeXvMCLoadQMatrix(scrn, client, other, &matrix));
+            FreeResource(other, RT_NONE);
+            /* A child still retains its actual parent, while the deleted
+             * parent name cannot authorize another matrix update. */
+            assert(viaNativeXvMCLoadQMatrix(scrn, client, other, &matrix) < 0);
+        }
+        assert(!viaNativeXvMCDecode(scrn, client, other + 1, 0, 0, control, NULL, slice, 1));
+        assert(!module_quiesce(bound_engine) && uc_replay_register_read(0xc60) == (cycle ? 0xc3c3c3c3u : 0x10101010u));
+        assert(!viaNativeXvMCDecode(scrn, client, surface, 0, 0, control, NULL, slice, 1));
+        /* Original chroma load flags emit their tables once. The next
+         * decoder-context switch invalidates only the two luma flags. */
+        assert(!module_quiesce(bound_engine) &&
+               uc_replay_register_read(0xc60) == (cycle ? last : 0x9d9d9d9du));
+        FreeResource(other + 1, RT_NONE);
+        if (!cycle) FreeResource(other, RT_NONE);
+    }
+    assert(active_claims() == held_claims && live == memory && !xddx_current->fault);
+    puts("XvMC persistent context matrices: whole defaults/load, selective inline/deferred updates, actual normal/Pro module words, context switches, held parent and name reuse PASS");
+}
 static void xvmc_decode(ScrnInfoPtr scrn,ClientPtr client,ClientPtr foreign,XID context,XID surface,XID subpicture)
 {
     VIAPtr via=VIAPTR(scrn); unsigned held=active_claims(),memory=live;
@@ -579,6 +689,9 @@ static void xvmc_decode(ScrnInfoPtr scrn,ClientPtr client,ClientPtr foreign,XID 
     unsigned dormant=via->ChipId==0x3118?0xc30:0xc2c;
     unsigned target_base=via->ChipId==0x3118?0xc28:0xc20;
     assert(uc_replay_register_read(dormant)==uc_replay_register_read(target_base));
+    xvmc_matrices(scrn,client,foreign,context,surface,subpicture,&control,&slice);
+    ViaXvMCContextPriv *context_record = xvmc_context_record(scrn, context);
+    struct chrome_xvmc_matrices retained_matrices = context_record->native_matrices;
     uint8_t before_vt[32],after_vt[32];
     assert(!viaNativeXvMCCopy(scrn,client,surface,FALSE,6080,before_vt,sizeof(before_vt),FALSE));
     scrn->LeaveVT(scrn->scrnIndex,0);
@@ -590,13 +703,19 @@ static void xvmc_decode(ScrnInfoPtr scrn,ClientPtr client,ClientPtr foreign,XID 
     assert(!viaNativeXvMCCopy(scrn,client,surface,FALSE,6080,after_vt,sizeof(after_vt),FALSE));
     assert(!memcmp(before_vt,after_vt,sizeof(before_vt)));
     assert(!viaNativeXvMCDecode(scrn,client,surface,refs[0],refs[1],&control,NULL,&slice,1));
+    assert(!memcmp(context_record->native_matrices.intra_quantiser_matrix,
+                   retained_matrices.intra_quantiser_matrix,64));
     assert(active_claims()==all_claims && live==all_memory);
     /* Allocation refusal happens before decoder reset/submission. */
     const struct xddx_services *services=xddx_current->sv;
     struct xddx_services failing=*services;failing.alloc=xvmc_allocate;
     xvmc_services=services;xvmc_allocations=0;xvmc_cut=1;xddx_current->sv=&failing;
     unsigned commands=decoder_commands;
-    assert(viaNativeXvMCDecode(scrn,client,surface,0,0,&control,NULL,&slice,1)==-12);
+    XvMCQMatrix failed_matrix = {.load_non_intra_quantiser_matrix = 1};
+    memset(failed_matrix.non_intra_quantiser_matrix,0x33,64);
+    retained_matrices = context_record->native_matrices;
+    assert(viaNativeXvMCDecode(scrn,client,surface,0,0,&control,&failed_matrix,&slice,1)==-12);
+    assert(!memcmp(&context_record->native_matrices,&retained_matrices,sizeof(retained_matrices)));
     xddx_current->sv=services;
     assert(decoder_commands==commands && !xddx_current->fault && live==all_memory);
     for(unsigned failure=0;failure<3;failure++) {
@@ -606,7 +725,8 @@ static void xvmc_decode(ScrnInfoPtr scrn,ClientPtr client,ClientPtr foreign,XID 
         xvmc_mpeg_status=failure==2?0x274:0x204;
         struct xddx_services frozen=*services;
         if(failure==1) {frozen.now_us=storage_frozen_now;xddx_current->sv=&frozen;}
-        assert(viaNativeXvMCDecode(scrn,client,surface,refs[0],refs[1],&control,NULL,&slice,1)<0);
+        assert(viaNativeXvMCDecode(scrn,client,surface,refs[0],refs[1],&control,&failed_matrix,&slice,1)<0);
+        assert(!memcmp(&context_record->native_matrices,&retained_matrices,sizeof(retained_matrices)));
         xddx_current->sv=services;
         assert(via->native_vt_failed && xddx_current->fault && active_claims()==all_claims && live==all_memory);
         decoder_error=0;xvmc_mpeg_status=0x204;

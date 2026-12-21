@@ -406,8 +406,8 @@ int xddx_xvmc_access_surfaces(ScreenPtr expected, ClientPtr client, const XID *i
     const bool subpictures[3] = {false, false, false};
     return xddx_xvmc_access_children(expected, client, ids, subpictures, count, visit, ctx);
 }
-int xddx_xvmc_access_context(ScreenPtr expected, ClientPtr client, XID id,
-                            xddx_xvmc_context_visit visit, void *ctx)
+static int native_context_access(ScreenPtr expected, ClientPtr client, XID id,
+                                  xddx_xvmc_context_visit visit, xddx_xvmc_context_commit commit, void *ctx)
 {
     pointer value = NULL;
     struct xddx_screen *s = native_screen(expected);
@@ -418,12 +418,27 @@ int xddx_xvmc_access_context(ScreenPtr expected, ClientPtr client, XID id,
     s->xvmc->checking = true;
     int error = visit(expected, value, ctx);
     s->xvmc->checking = false;
-    if (!xddx_client_active(client) || !native_ready(expected, FALSE)) return -13;
+    if (!native_ready(expected, FALSE) || !xddx_client_active(client) ||
+        xddx_current->state != XDDX_ACTIVE || !s->scrn->vtSema) return -13;
+    if (!error && commit) {
+        s->xvmc->checking = true;
+        commit(value, ctx);
+        s->xvmc->checking = false;
+    }
     return error;
 }
-int xddx_xvmc_access_children(ScreenPtr expected, ClientPtr client, const XID *ids,
-                            const bool *subpictures, unsigned count,
-                            xddx_xvmc_surfaces_visit visit, void *ctx)
+int xddx_xvmc_access_context(ScreenPtr expected, ClientPtr client, XID id,
+                            xddx_xvmc_context_visit visit, void *ctx)
+{ return native_context_access(expected, client, id, visit, NULL, ctx); }
+int xddx_xvmc_update_context(ScreenPtr expected, ClientPtr client, XID id,
+                            xddx_xvmc_context_visit visit, xddx_xvmc_context_commit commit, void *ctx)
+{
+    if (!commit) return -22;
+    return native_context_access(expected, client, id, visit, commit, ctx);
+}
+static int native_children_access(ScreenPtr expected, ClientPtr client, const XID *ids,
+                                  const bool *subpictures, unsigned count,
+                                  xddx_xvmc_surfaces_visit visit, xddx_xvmc_surfaces_commit commit, void *ctx)
 {
     pointer children[3] = {NULL, NULL, NULL};
     struct xddx_screen *s = native_screen(expected);
@@ -442,8 +457,24 @@ int xddx_xvmc_access_children(ScreenPtr expected, ClientPtr client, const XID *i
     s->xvmc->checking = true;
     int error = visit(expected, children, count, ctx);
     s->xvmc->checking = false;
-    if (!xddx_client_active(client) || !native_ready(expected, FALSE)) return -13;
+    if (!native_ready(expected, FALSE) || !xddx_client_active(client) ||
+        xddx_current->state != XDDX_ACTIVE || !s->scrn->vtSema) return -13;
+    if (!error && commit) {
+        s->xvmc->checking = true;
+        commit(children, count, ctx);
+        s->xvmc->checking = false;
+    }
     return error;
+}
+int xddx_xvmc_access_children(ScreenPtr expected, ClientPtr client, const XID *ids,
+                            const bool *subpictures, unsigned count, xddx_xvmc_surfaces_visit visit, void *ctx)
+{ return native_children_access(expected, client, ids, subpictures, count, visit, NULL, ctx); }
+int xddx_xvmc_update_surfaces(ScreenPtr expected, ClientPtr client, const XID *ids, unsigned count,
+                            xddx_xvmc_surfaces_visit visit, xddx_xvmc_surfaces_commit commit, void *ctx)
+{
+    if (!commit) return -22;
+    const bool subpictures[3] = {false, false, false};
+    return native_children_access(expected, client, ids, subpictures, count, visit, commit, ctx);
 }
 int xddx_xvmc_unbind(ScreenPtr screen)
 {

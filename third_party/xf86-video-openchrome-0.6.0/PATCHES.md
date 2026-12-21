@@ -976,3 +976,45 @@ literal packet oracle checks all four individual selectors and unsigned
 matrix words, unchanged flags and suppression of redundant uploads for
 both libraries. This supplies per-encoder matrix loading, without claiming
 a complete application context library or persistent application matrix API.
+
+## 43. Persistent native matrix state (fx-chromefin Part 5)
+
+The original 0.6.0 `src/xvmc/vldXvMC.h:124–155` makes matrix loads persistent
+across frames and decoder context switches. The prior temporary native
+encoder discarded them at each frame. Move the existing private matrix/stride
+projection to `chrome_xvmc_matrices`, shared by the two original encoder
+views and each actual `ViaXvMCContextPriv`. No upstream/public record changes.
+
+Use the complete original `viaXvMC.c:99–117 defaultQMatrices` for defaults
+and `1127–1172 XvMCLoadQMatrix` for selective updates, already retained and
+generated whole at commit `5e158c76eb3a0fb0db207229697139f8da2faaae` (source
+SHA-256 `f82e5da01084d2781b1464dae89dd6060c6ca2a13b356054e97500b379a8c8c3`).
+Unused original chroma storage is zero-initialized instead of retaining
+allocator bytes. Original context initialization marks chroma loaded; actual
+chroma loads retain their original one-time packet behavior. Only luma's two
+loaded flags are invalidated when restoring a relinquished decoder context,
+matching complete original BeginSurface. No quantizer or register algorithm
+is reimplemented. Both whole normal/Pro BeginPicture functions are unchanged.
+The matrix-only helper's private Display typedef is opaque void: its original
+body checks a non-NULL exclusion token and never reads an Xlib record. Native
+CPU state therefore supplies that token without a cast to an unrelated,
+possibly more strongly aligned packet object.
+
+The private native matrix call copies staged input, resolves the actual owned
+typed context and invokes the original helper without device commands. Shared
+two-phase native context/surface access keeps the original resources alive
+through staging and the final authority/VT/client/fault check, then invokes
+an infallible CPU-only metadata commit under the same exclusion. Failed
+inline frame loads preserve the prior matrices and target association/flags,
+including owner refusal after actual command completion. Temporary encoders
+own no command storage when restored and exclude submit/read/idle reentry.
+No device address, raw map, new master or application pointer is introduced.
+
+Independent literal normal/Pro fixtures cover all four tables/selectors,
+fresh encoder uploads, pending-command/reentry/failed-save refusal and output
+sentinels. Canonical actual-ID K8M800/PM800 fixtures exercise deferred/inline
+loads, actual module words, context alternation, parent-name deletion with a
+retained child, name reuse, VT persistence, OOM, submit/wait failure and final
+authority refusal. These are native state/packet/lifetime results, not the
+complete application/Xlib/DRI/drawable bridge or MPEG decoded pixels. Rotation,
+whole hang recovery, positive H6 and live-context DOS remain incomplete.

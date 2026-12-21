@@ -35,6 +35,10 @@ static int submit(void *ctx, const uint32_t *p, unsigned count, unsigned flags, 
     struct rig *r = ctx; assert(count && count <= 8192 && !(flags & ~14u)); r->batches++;
     if (pci) { assert(!r->pro && (flags & 4)); r->pci_batches++; }
     if (r->reenter) {
+        struct chrome_xvmc_matrices state;
+        chrome_xvmc_matrices_init(&state);
+        assert(chrome_xvmc_packets_restore_matrices(r->encoder, &state) == -16);
+        assert(chrome_xvmc_packets_save_matrices(r->encoder, &state) == -16);
         assert(chrome_xvmc_packets_reset(r->encoder) == -16);
         assert(chrome_xvmc_packets_video_address(r->encoder,0x100000,0x118000,0x110000,256)==-16);
         assert(chrome_xvmc_packets_video_flip(r->encoder,3,false)==-16);
@@ -294,6 +298,71 @@ static void picture_test(bool pro)
     }
     end(&r);
 }
+static void persistent_matrices(bool pro)
+{
+    struct chrome_xvmc_matrices state, saved, defaults;
+    chrome_xvmc_matrices_init(&state); defaults = state;
+    assert(state.intra_quantiser_matrix[0] == 8 && state.intra_quantiser_matrix[63] == 83);
+    for (unsigned i = 0; i < 64; i++) assert(state.non_intra_quantiser_matrix[i] == 16 &&
+        !state.chroma_intra_quantiser_matrix[i] && !state.chroma_non_intra_quantiser_matrix[i]);
+    assert(chrome_xvmc_matrices_load(NULL, NULL) == -22);
+    assert(chrome_xvmc_matrices_load(&state, NULL) == -22 && !memcmp(&state, &defaults, sizeof(state)));
+    for (unsigned slot = 0; slot < 4; slot++) {
+        XvMCQMatrix matrix = {0};
+        int *flags[] = {&matrix.load_intra_quantiser_matrix, &matrix.load_non_intra_quantiser_matrix,
+            &matrix.load_chroma_intra_quantiser_matrix, &matrix.load_chroma_non_intra_quantiser_matrix};
+        unsigned char *tables[] = {matrix.intra_quantiser_matrix, matrix.non_intra_quantiser_matrix,
+            matrix.chroma_intra_quantiser_matrix, matrix.chroma_non_intra_quantiser_matrix};
+        *flags[slot] = 1;
+        for (unsigned i = 0; i < 64; i++) tables[slot][i] = (unsigned char)(0x81 + 7*i + slot*61);
+        assert(!chrome_xvmc_matrices_load(&state, &matrix));
+    }
+    /* Each new encoder starts in another decoder context. It must upload
+     * the retained luma tables even when the previous encoder loaded them. */
+    for (unsigned cycle = 0; cycle < 3; cycle++) {
+        struct rig r; begin(&r, pro);
+        assert(chrome_xvmc_packets_restore_matrices(r.encoder, NULL) == -22);
+        assert(!chrome_xvmc_packets_save_matrices(r.encoder, &saved));
+        assert(!memcmp(&saved, &defaults, sizeof(saved)));
+        state.intraLoaded = state.nonIntraLoaded = 1;
+        assert(!chrome_xvmc_packets_restore_matrices(r.encoder, &state));
+        XvMCMpegControl c = control();
+        assert(!chrome_xvmc_packets_picture(r.encoder, 720, 480, &c, NULL));
+        assert(chrome_xvmc_packets_restore_matrices(r.encoder, &defaults) == -16);
+        r.reenter = true;
+        assert(!chrome_xvmc_packets_flush(r.encoder));
+        unsigned i = 0;
+        expect(&r, &i, 0xc00, 0x5c);
+        for (unsigned slot = 0; slot < 4; slot++) {
+            expect(&r, &i, 0xc5c, slot);
+            for (unsigned j = 0; j < 64; j += 4) {
+                uint32_t word = 0;
+                for (unsigned k = 0; k < 4; k++) word |=
+                    (uint32_t)(unsigned char)(0x81 + (j+k)*7 + slot*61) << (k*8);
+                expect(&r, &i, 0xc60, word);
+            }
+        }
+        expect(&r, &i, 0xc90, 0x00b5c546);
+        expect(&r, &i, 0xc94, 0x0105b06b);
+        expect(&r, &i, 0xc98, 0x00a67654);
+        assert(i == r.count);
+        assert(!chrome_xvmc_packets_save_matrices(r.encoder, &saved));
+        assert(!memcmp(saved.intra_quantiser_matrix, state.intra_quantiser_matrix, 64));
+        assert(!memcmp(saved.non_intra_quantiser_matrix, state.non_intra_quantiser_matrix, 64));
+        assert(!memcmp(saved.chroma_intra_quantiser_matrix, state.chroma_intra_quantiser_matrix, 64));
+        assert(!memcmp(saved.chroma_non_intra_quantiser_matrix, state.chroma_non_intra_quantiser_matrix, 64));
+        end(&r);
+    }
+    struct rig r; begin(&r, pro); r.fail_at = 1;
+    assert(!chrome_xvmc_packets_restore_matrices(r.encoder, &state));
+    XvMCMpegControl c = control();
+    assert(!chrome_xvmc_packets_picture(r.encoder, 720, 480, &c, NULL));
+    assert(chrome_xvmc_packets_flush(r.encoder) == -5);
+    saved = defaults;
+    assert(chrome_xvmc_packets_save_matrices(r.encoder, &saved) == -5 && !memcmp(&saved, &defaults, sizeof(saved)));
+    assert(chrome_xvmc_packets_restore_matrices(r.encoder, &state) == -5);
+    end(&r);
+}
 static void slices(bool pro)
 {
     static const unsigned sizes[] = {1,2,3,4,5,6,7,8,15,16,32751,32752,32753,32767,32768,32769,65539};
@@ -410,7 +479,7 @@ static void video_test(bool pro)
 }
 int main(void)
 {
-    for (unsigned pro = 0; pro < 2; pro++) { reset_test(pro); picture_test(pro); slices(pro); failures(pro); fill_test(pro); copy_test(pro); palette_test(pro); subpicture_off_test(pro); video_test(pro); }
+    for (unsigned pro = 0; pro < 2; pro++) { reset_test(pro); picture_test(pro); persistent_matrices(pro); slices(pro); failures(pro); fill_test(pro); copy_test(pro); palette_test(pro); subpicture_off_test(pro); video_test(pro); }
     puts("OpenChrome MPEG packets: normal/Pro reset, references, matrices, slices, boundaries and failure retention PASS");
     return 0;
 }

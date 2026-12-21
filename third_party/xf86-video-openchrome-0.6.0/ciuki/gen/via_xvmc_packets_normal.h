@@ -131,18 +131,13 @@
 
 enum { NXN_native_subpicture_control = NXN_SUBP_CONTROL_STRIDE, NXN_native_subpicture_address = NXN_SUBP_STARTADDR, NXN_native_subpicture_enable = NXN_SUBP_HQV_ENABLE };
 
-typedef struct {
-    unsigned yStride;
-    unsigned char intra_quantiser_matrix[64], non_intra_quantiser_matrix[64];
-    unsigned char chroma_intra_quantiser_matrix[64], chroma_non_intra_quantiser_matrix[64];
-    int intraLoaded, nonIntraLoaded, chromaIntraLoaded, chromaNonIntraLoaded;
-} NXN_ViaXvMCContext;
+typedef struct chrome_xvmc_matrices NXN_ViaXvMCContext;
 typedef struct {
     CARD32 palette[16]; unsigned offset, stride; int ia44;
 } NXN_ViaXvMCSubPicture;
 /* A packet entry already owns this encoder exclusively; no callback runs
  * during quantizer copying. Borrow that exclusion for the original mutex. */
-typedef struct chrome_xvmc_packets NXN_Display;
+typedef void NXN_Display;
 typedef struct { NXN_ViaXvMCContext *privData; } NXN_XvMCContext;
 #define NXN_error_base BadValue
 #define NXN_ppthread_mutex_lock(arg) ((void)display)

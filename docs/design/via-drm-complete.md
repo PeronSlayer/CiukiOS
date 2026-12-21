@@ -752,3 +752,24 @@ with per-request owned names and complete allocation-failure cleanup;
 normal/Pro matrix loading uses the same encoder's private context and
 original loaded flags. These change no master, file, map or module policy.
 See OpenChrome PATCHES 42 for the exact functions and literal/OOM oracles.
+
+## Part 5: retained native decoder matrices
+
+Actual native XvMC contexts now retain the original four quantizer tables
+between synchronous frames. Whole pinned 0.6.0 defaults/load functions and
+the unchanged normal/Pro BeginPicture encoders supply their contents and
+packet behavior. An explicit typed-context load changes CPU state only;
+the next frame rehydrates its temporary encoder and invalidates the original
+luma loaded flags after decoder ownership was relinquished. Inline updates
+and target metadata publish after the shared final client/VT/owner check.
+Late authority refusal retains old context state even when the real module
+has already completed the new batch. Failed waits/submissions retain the
+existing quarantine and backing. No module/master/file/map policy changes.
+
+Source contracts and hashes are OpenChrome PATCHES 43 / UPSTREAM and
+openchrome-ddx-port.md Part 5. Canonical K8M800/PM800 16/32-bpp fixtures
+check selective loads, actual module words, context alternation, child-held
+parent state, name reuse, VT persistence and allocation/authority/transport
+refusal. The full application/Xlib/DRI/drawable bridge and decoded pixels
+are still incomplete. Rotation, complete hung-device recovery, positive H6
+and live-context DOS handback remain independent implementation gaps.

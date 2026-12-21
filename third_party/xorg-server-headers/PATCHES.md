@@ -1654,3 +1654,14 @@ defined deferred-attribute reply 1 without concealing a missing callback or
 fault. Shared fixtures cover unchanged sentinels, success, actual refusals
 and a late callback fault. The native VIA fixture covers two contending
 contexts and restoration of the deferred attributes on the next display.
+
+Native XvMC CPU updates (fx-chromefin Part 5, no generated patch ID) extend
+the existing typed context/surface access with a distinct stage and commit.
+The trusted stage can fail; client, fault, active VT and generation are
+rechecked before the commit. The commit only copies CPU metadata and cannot
+allocate, invoke device/owner services, reenter the server or retain borrowed
+records. The resource/reentry guard remains held through that final copy.
+Original screen/protocol/destructor functions and source pins are unchanged.
+Generic fixtures reject staging errors, late faults/generation/VT loss and
+reentry; canonical VIA fixtures retain matrices on late authority refusal,
+including after the actual module has completed the submitted frame.

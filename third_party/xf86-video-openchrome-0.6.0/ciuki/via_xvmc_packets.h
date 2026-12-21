@@ -6,6 +6,26 @@
 #include <stdbool.h>
 #include "gen/via_xvmc_vld_types.h"
 struct chrome_xvmc_packets;
+/* Private projection of the original ViaXvMCContext matrix/stride fields.
+ * It belongs to one native context; no device pointer or packet storage is
+ * retained here. The original functions initialize and selectively load it. */
+struct chrome_xvmc_matrices {
+    unsigned yStride;
+    unsigned char intra_quantiser_matrix[64];
+    unsigned char non_intra_quantiser_matrix[64];
+    unsigned char chroma_intra_quantiser_matrix[64];
+    unsigned char chroma_non_intra_quantiser_matrix[64];
+    int intraLoaded;
+    int nonIntraLoaded;
+    int chromaIntraLoaded;
+    int chromaNonIntraLoaded;
+};
+void chrome_xvmc_matrices_init(struct chrome_xvmc_matrices *);
+int chrome_xvmc_matrices_load(struct chrome_xvmc_matrices *, const XvMCQMatrix *);
+/* Restore only while this encoder owns no pending commands. The native caller
+ * has relinquished the decoder, so its original luma loaded flags reset. */
+int chrome_xvmc_packets_restore_matrices(struct chrome_xvmc_packets *, const struct chrome_xvmc_matrices *);
+int chrome_xvmc_packets_save_matrices(struct chrome_xvmc_packets *, struct chrome_xvmc_matrices *);
 struct chrome_xvmc_packet_io {
     void *ctx;
     void *(*alloc)(void *, size_t);

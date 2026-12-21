@@ -28,6 +28,45 @@ struct chrome_xvmc_packets {
 };
 static bool packet_ready(struct chrome_xvmc_packets *p)
 { return p && !p->error && !p->submitting; }
+void chrome_xvmc_matrices_init(struct chrome_xvmc_matrices *state)
+{
+    if (!state) return;
+    /* Original defaults initialize luma only. Zero unused chroma storage
+     * rather than retaining uninitialized allocator bytes in a context. */
+    memset(state, 0, sizeof(*state));
+    NXN_defaultQMatrices(state);
+    state->chromaIntraLoaded = state->chromaNonIntraLoaded = 1;
+}
+int chrome_xvmc_matrices_load(struct chrome_xvmc_matrices *state, const XvMCQMatrix *matrix)
+{
+    if (!state || !matrix) return -22;
+    NXN_XvMCContext context = {state};
+    /* The complete original helper only checks Display for NULL; its CPU
+     * locks borrow the caller's enclosing exclusion and do no device work. */
+    return NXN_XvMCLoadQMatrix(state, &context, matrix) ? -22 : 0;
+}
+static struct chrome_xvmc_matrices *packet_matrices(struct chrome_xvmc_packets *p)
+{ return p->pro ? &p->state.pro.context : &p->state.normal.context; }
+int chrome_xvmc_packets_restore_matrices(struct chrome_xvmc_packets *p, const struct chrome_xvmc_matrices *state)
+{
+    if (!packet_ready(p)) return p ? (p->error ? p->error : -16) : -22;
+    if (!state) return -22;
+    if (p->pro ? p->state.pro.xl.agpBuf.pos != 0 :
+        p->state.normal.xl.agp_pos != 0 || p->state.normal.xl.pci_pos != 0) return -16;
+    struct chrome_xvmc_matrices *context = packet_matrices(p);
+    unsigned stride = context->yStride;
+    *context = *state;
+    context->yStride = stride;
+    context->intraLoaded = context->nonIntraLoaded = 0;
+    return 0;
+}
+int chrome_xvmc_packets_save_matrices(struct chrome_xvmc_packets *p, struct chrome_xvmc_matrices *state)
+{
+    if (!packet_ready(p)) return p ? (p->error ? p->error : -16) : -22;
+    if (!state) return -22;
+    *state = *packet_matrices(p);
+    return 0;
+}
 static int packet_result(struct chrome_xvmc_packets *p)
 {
     if (!p) return -22;

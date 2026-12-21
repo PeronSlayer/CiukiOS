@@ -1780,3 +1780,29 @@ exclusion; no device work occurs during copying. Independent normal/Pro
 oracles check every individual selector, literal words and unchanged/reused
 matrix uploads. A persistent application context/matrix transport remains
 part of the missing full frontend.
+
+## Part 5: persistent native quantizer state
+
+The pinned [VLD contract](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/vldXvMC.h#L124-L155)
+requires selective matrix loads to survive until later BeginSurface calls and
+decoder context switches. Compare it with the complete original
+[`defaultQMatrices` and `XvMCLoadQMatrix`](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaXvMC.c#L1127-L1172).
+The current native frame allocates a fresh encoder, losing an earlier frame's
+loaded matrices. Keep the four matrices with the actual owned DDX context,
+initialize them through the whole original default function, and apply each
+selective update through the whole original load function. Rehydrate each
+temporary encoder from that context before its original reset/begin sequence;
+its luma loaded flags must be invalid after relinquishing the decoder.
+Chroma matrices remain retained data, as the original VLD contract specifies;
+this hardware uses only the luma intra/non-intra tables.
+
+Native explicit matrix loads stage CPU state under typed context exclusion.
+The shared resource service must recheck client, active VT and generation
+before a separate infallible CPU-only commit, retaining resource exclusion
+through that commit. No device callback or borrowed pointer may escape it.
+Inline frame updates commit only after the complete synchronous frame succeeds.
+Allocation, transport or wait refusal must preserve the prior context matrices.
+The existing original normal/Pro packet functions remain the device algorithm.
+This closes a persistent-state prerequisite; process/application transport,
+creation/destruction, drawable lifetime, MPEG pixels and the independent
+rotation/recovery/H6/live-context DOS obligations remain implementation work.

@@ -518,6 +518,7 @@ ViaXvMCCreateContext(ScrnInfoPtr pScrn, XvMCContextPtr pContext,
                            (pVia->Chipset == VIA_PM800) ||
                            (pVia->Chipset == VIA_P4M900)));
     cPriv->native_use_agp = contextRec->useAGP;
+    chrome_xvmc_matrices_init(&cPriv->native_matrices);
     cPriv->native_attributes = contextRec->initAttrs;
     cPriv->native_attributes_changed = TRUE;
     contextRec->chipId = pVia->ChipId;

@@ -27,6 +27,11 @@ int xddx_xvmc_access(ScreenPtr, ClientPtr, XID child, bool subpicture, xddx_xvmc
 typedef int (*xddx_xvmc_surfaces_visit)(ScreenPtr, void *const *children, unsigned count, void *ctx);
 int xddx_xvmc_access_surfaces(ScreenPtr, ClientPtr, const XID *children, unsigned count,
                             xddx_xvmc_surfaces_visit, void *ctx);
+/* As update_context below: stage work, then publish only infallible CPU
+ * metadata after the final authority check, still under resource exclusion. */
+typedef void (*xddx_xvmc_surfaces_commit)(void *const *children, unsigned count, void *ctx);
+int xddx_xvmc_update_surfaces(ScreenPtr, ClientPtr, const XID *children, unsigned count,
+                            xddx_xvmc_surfaces_visit, xddx_xvmc_surfaces_commit, void *ctx);
 /* Mixed surface/subpicture operations (for example XvMC blend) must resolve
  * all typed children under the same guard and original context. */
 int xddx_xvmc_access_children(ScreenPtr, ClientPtr, const XID *children,
@@ -35,6 +40,12 @@ int xddx_xvmc_access_children(ScreenPtr, ClientPtr, const XID *children,
 /* Context operations borrow the same typed-resource and presenter guard. */
 typedef int (*xddx_xvmc_context_visit)(ScreenPtr, void *context, void *ctx);
 int xddx_xvmc_access_context(ScreenPtr, ClientPtr, XID context, xddx_xvmc_context_visit, void *ctx);
+/* A CPU state update stages under the same guard, then commits only after
+ * the client/VT/owner postcheck. commit is trusted, infallible CPU copying:
+ * no allocation, device/owner callback, server reentry or escaping pointer. */
+typedef void (*xddx_xvmc_context_commit)(void *context, void *ctx);
+int xddx_xvmc_update_context(ScreenPtr, ClientPtr, XID context, xddx_xvmc_context_visit,
+                            xddx_xvmc_context_commit, void *ctx);
 /* Reset only after all screens unbind and the resource database resets. */
 void xddx_xvmc_reset(void);
 #endif

@@ -165,18 +165,13 @@ static CARD32 VIDIN(XvMCLowLevel *, unsigned);
                             'pciCommand', 'pciFlush', 'syncDMA', 'syncVideo', 'VIDIN', 'HQVRegister',
                             'native_subpicture_control', 'native_subpicture_address', 'native_subpicture_enable'])
         names.update(re.findall(r'(?m)^#define\s+(\w+)', '\n'.join(constants) + '\n' + macros))
-        context = '''typedef struct {
-    unsigned yStride;
-    unsigned char intra_quantiser_matrix[64], non_intra_quantiser_matrix[64];
-    unsigned char chroma_intra_quantiser_matrix[64], chroma_non_intra_quantiser_matrix[64];
-    int intraLoaded, nonIntraLoaded, chromaIntraLoaded, chromaNonIntraLoaded;
-} ViaXvMCContext;
+        context = '''typedef struct chrome_xvmc_matrices ViaXvMCContext;
 typedef struct {
     CARD32 palette[16]; unsigned offset, stride; int ia44;
 } ViaXvMCSubPicture;
 /* A packet entry already owns this encoder exclusively; no callback runs
  * during quantizer copying. Borrow that exclusion for the original mutex. */
-typedef struct chrome_xvmc_packets Display;
+typedef void Display;
 typedef struct { ViaXvMCContext *privData; } XvMCContext;
 #define error_base BadValue
 #define ppthread_mutex_lock(arg) ((void)display)

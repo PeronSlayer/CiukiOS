@@ -80,5 +80,8 @@ struct via_native_xvmc_slice {
 int viaNativeXvMCDecode(ScrnInfoPtr, ClientPtr, XID target, XID past, XID future,
                        const XvMCMpegControl *, const XvMCQMatrix *,
                        const struct via_native_xvmc_slice *, size_t count);
+/* Staged kernel-owned matrix input, applied to this client's typed context.
+ * CPU-only update; subsequent frames use it until another selective load. */
+int viaNativeXvMCLoadQMatrix(ScrnInfoPtr, ClientPtr, XID context, const XvMCQMatrix *);
 #endif
 #endif
