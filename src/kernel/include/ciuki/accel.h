@@ -124,6 +124,8 @@ struct accel_ops {
      * restores that same lifetime against a verified matching framebuffer's
      * new active lease. Reserve backing before hardware changes. Failure
      * retains backing and closes admission; EOPNOTSUPP must precede changes.
+     * EINPROGRESS means LeaveVT began: withdraw the front and retain this
+     * owner for retry/rollback, even though its park failed.
      * Ordinary mode changes/unbind still use stop. Kernel interface only. */
     int (*session)(void *, const struct fb_device *next);
     /* Return the positive authorized byte count, up to the requested extent,

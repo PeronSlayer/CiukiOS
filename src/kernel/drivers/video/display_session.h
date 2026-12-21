@@ -9,6 +9,9 @@ bool fbdev_session_capable(void);
 bool fbdev_session_retained(void);
 bool fbdev_session_committed(void);
 int fbdev_session_resume(void);
+/* Ordinary owner stop of a retained lifetime, followed by CPU publication.
+ * Unsafe or transient stop failures retain the transaction for retry. */
+int fbdev_session_abandon(void);
 int fbdev_session_aperture(uint32_t start, uint32_t bytes);
 /* Optional common presentation lease: begin returns 0 (none), 1 (the
  * application's desktop grant is already suspended), or 2 (composition

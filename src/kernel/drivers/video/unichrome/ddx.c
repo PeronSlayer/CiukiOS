@@ -28,14 +28,33 @@ struct bo_lease { int handle; gen_t generation; uint32_t offset,bytes; bool used
 static struct bo_lease bos[64]; /* same bound as the resource registry */
 static bool stopped,transport_failed,drm_bound;
 static bool session_reopening;
+/* Failed client retirement owns CPU metadata and checked teardown I/O
+ * without taking the ordinary drawing admission. Serialize it with every
+ * owner lifetime transition; a try gate preserves presenter/DRM order. */
+static bool owner_transition;
+static bool transition_begin(void)
+{
+    bool expected=false;
+    return __atomic_compare_exchange_n(&owner_transition,&expected,true,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
+}
+static void transition_end(void) { __atomic_store_n(&owner_transition,false,__ATOMIC_RELEASE); }
 static bool lease(void *ctx,uint64_t epoch)
 {
     (void)ctx;
+    if (owner && owner->retiring && owner->quarantined && owner->cpu_safe)
+        /* Permit CPU retirement bookkeeping before parked aliases return.
+         * Every original I/O callback still validates its concrete lease. */
+        return !transport_failed && epoch==platform.generation;
     return !transport_failed && owner && owner->fb && (!owner->session_away || session_reopening) && epoch==owner->generation &&
         epoch==owner->fb->generation && owner->io.valid(owner->io.ctx);
 }
 static int quiesce(void *ctx)
-{ (void)ctx;return lease(NULL,platform.generation)?uc_engine_quiesce(owner):-ESTALE; }
+{
+    (void)ctx;
+    if (!lease(NULL,platform.generation)) return -ESTALE;
+    if (owner->quarantined && owner->cpu_safe) return 0;
+    return uc_engine_quiesce(owner);
+}
 static bool idle_proof(int h,gen_t g)
 {
     (void)h;(void)g;
@@ -135,7 +154,7 @@ static void unmap(void *ctx,enum xddx_map_kind kind,void *ptr,uint32_t bytes)
 static int physical_read(void *ctx,uint64_t at,unsigned width,uint32_t *value)
 {
     (void)ctx;*value=0;
-    if(!lease(NULL,platform.generation))return -ESTALE;
+    if(!lease(NULL,platform.generation) || (owner->retiring && !owner->io.valid(owner->io.ctx)))return -ESTALE;
     if((width!=8 && width!=16 && width!=32) || (at&(width/8-1)))return -EINVAL;
     uint64_t base=gpu->bar[1]&~15u;
     volatile uint8_t *ptr=NULL;
@@ -156,7 +175,7 @@ static int physical_write(void *ctx,uint64_t at,unsigned width,uint32_t value)
 {
     /* Check without reading a register (reads can have device side effects). */
     (void)ctx;
-    if(!lease(NULL,platform.generation))return -ESTALE;
+    if(!lease(NULL,platform.generation) || (owner->retiring && !owner->io.valid(owner->io.ctx)))return -ESTALE;
     if((width!=8 && width!=16 && width!=32) || (at&(width/8-1)))return -EINVAL;
     uint64_t base=gpu->bar[1]&~15u;
     volatile uint8_t *ptr=NULL;
@@ -277,6 +296,7 @@ static int result(struct uc_engine *s,int error)
 static int sync(void *ctx)
 {
     struct uc_engine *s=ctx;
+    if (s->quarantined) return s->cpu_safe ? 0 : -EIO;
     if(s->session_away)return -EAGAIN;
     /* Checked again inside fbdev's presenter, after any wait to acquire it.
      * A parked VT is retryable; it is not a failed GPU idle observation. */
@@ -429,10 +449,12 @@ int uc_ddx_probe(void *ctx)
     if(e)uc_engine_quarantine(s,"openchrome_pixel_probe_failed");
     return e;
 }
-int uc_ddx_stop(struct uc_engine *s)
+static int stopped_lifetime(struct uc_engine *s);
+static int stop_owned(struct uc_engine *s)
 {
     if(s!=owner)return -EINVAL;
-    if(s->session_away)return -EBUSY;
+    if(stopped)return 0;
+    if(s->session_away || s->quarantined) return stopped_lifetime(s);
     if(chrome_port_application_busy(port))return -EBUSY;
     if(port && platform.services.dri1_retire) {
         int e=platform.services.dri1_retire(platform.services.drm_ctx);
@@ -459,9 +481,68 @@ int uc_ddx_stop(struct uc_engine *s)
     if(!e){s->touched=false;stopped=true;}
     return e?result(s,e):0;
 }
+int uc_ddx_stop(struct uc_engine *s)
+{
+    if (!transition_begin()) return -EBUSY;
+    int e=stop_owned(s);transition_end();return e;
+}
 static int stop(void *ctx) { return uc_ddx_stop(ctx); }
 static int recover_owned(struct uc_engine *,bool);
 #include "ddx_session.inc"
+
+/* Ordinary stop also owns a parked or permanently failed lifetime. It may
+ * destroy CPU records only after idle and every client close; no successful
+ * acceleration certificate or generic fault clearing is implied. */
+static int stopped_lifetime(struct uc_engine *s)
+{
+    extern bool uc_via_cpu_idle(struct uc_via_device *) __attribute__((weak));
+    extern int uc_via_session_lost(struct uc_via_device *) __attribute__((weak));
+    if (!s->cpu_safe && port) {
+        s->recovering=true;
+        s->cpu_safe=(!s->drm || (uc_via_cpu_idle && uc_via_cpu_idle(s->drm))) && chrome_port_cpu_idle(port);
+        s->recovering=false;
+    }
+    if (!s->cpu_safe) return -EIO;
+    bool away=s->session_away;
+    if (away && s->drm && !s->quarantined) {
+        if (!uc_via_session_lost || uc_via_session_lost(s->drm)) return -EBUSY;
+        /* Original LeaveVT already stopped/hid this lifetime. There is no
+         * register authority to run the ordinary cursor-hide callback. */
+        s->quarantined=true;s->active=false;s->verified_write=false;
+        s->reason="openchrome_session_abandoned";
+    }
+    s->recovering=s->retiring=true;session_reopening=true;
+    int e=away ? session_teardown_storage(s) : 0;
+    if (e) {
+        /* Do not let the outer owner destroy a heap whose current
+         * authority has not yet been adopted. Retry this CPU-only step. */
+        s->recovering=s->retiring=false;session_reopening=false;return -EAGAIN;
+    }
+    if (!e && drm_bound && platform.services.dri1_retire) e=platform.services.dri1_retire(platform.services.drm_ctx);
+    if (e) {
+        s->recovering=s->retiring=false;session_reopening=false;
+        /* Idle containment can be detached from CPU presentation while
+         * dying clients finish CPU-only close. Keep the actual lifetime. */
+        return s->quarantined || away ? -EIO : e;
+    }
+    if (away) e=session_teardown_access(s);
+    if (!e && port) e=chrome_port_destroy(port);
+    if (!e) port=NULL;
+    if (!e && drm_bound && uc_via_kernel_ddx_unbind) {
+        e=uc_via_kernel_ddx_unbind(s);
+        if (!e) drm_bound=false;
+    }
+    if (!e) {
+        for(unsigned i=0;i<ARRAY_SIZE(bos);i++) if(bos[i].used) {e=-EBUSY;break;}
+    }
+    if (!e) e=release_access();
+    if (!e) {
+        s->session_away=false;s->active=false;s->touched=false;stopped=true;
+        session_discard();
+    }
+    s->recovering=s->retiring=false;session_reopening=false;
+    return e;
+}
 
 static int recover_owned(struct uc_engine *s,bool returning)
 {
@@ -474,7 +555,11 @@ static int recover_owned(struct uc_engine *s,bool returning)
     if (!e && s->render_recover) e=s->render_recover(s,3);
     if (e) {
         if (s->render_recover) (void)s->render_recover(s,2);
-        s->cpu_safe=false;uc_engine_quarantine(s,"openchrome_recovery_failed");
+        /* Closed admission and original ring STOP are necessary but not a
+         * 2D idle proof. Observe both before permitting CPU presentation. */
+        extern bool uc_via_cpu_idle(struct uc_via_device *) __attribute__((weak));
+        s->cpu_safe=uc_via_cpu_idle && uc_via_cpu_idle(s->drm) && chrome_port_cpu_idle(port);
+        uc_engine_quarantine(s,"openchrome_recovery_failed");
     } else {
         s->quarantined=false;s->active=true;s->cpu_safe=true;s->verified_write=true;
         s->reason="openchrome_recovered";
@@ -486,7 +571,11 @@ static int recover_owned(struct uc_engine *s,bool returning)
         e ? "retained" : "certified",s->generation,e,chrome_port_fault(port) ? chrome_port_fault(port) : "verified");
     return e;
 }
-int uc_ddx_recover(struct uc_engine *s) { return recover_owned(s,false); }
+int uc_ddx_recover(struct uc_engine *s)
+{
+    if (!transition_begin()) return -EBUSY;
+    int e=recover_owned(s,false);transition_end();return e;
+}
 static int recover_live(void *ctx) { return uc_ddx_recover(ctx); }
 static int recover_publish(void *ctx)
 {
@@ -506,11 +595,26 @@ int uc_ddx_xvmc(struct uc_engine *s, struct chrome_application **session, uint32
     if (s!=owner || !port || !s->active || s->quarantined || !lease(s,s->generation)) return -EACCES;
     return chrome_port_application(port,session,pid,r,data,bytes,clip);
 }
+static int xvmc_close_owned(struct uc_engine *s, struct chrome_application *session, uint32_t pid)
+{
+    if (!session) return 0;
+    if (s==owner && port && s->quarantined && s->cpu_safe && !s->recovering) {
+        extern bool uc_via_cpu_idle(struct uc_via_device *) __attribute__((weak));
+        if (!uc_via_cpu_idle || !uc_via_cpu_idle(s->drm)) return -EBUSY;
+        s->recovering=s->retiring=true;session_reopening=true;
+        int e=s->session_away ? session_teardown_access(s) : 0;
+        if (!e) e=chrome_port_application_retire(port,session,pid);
+        s->recovering=s->retiring=false;session_reopening=false;
+        return e;
+    }
+    if (s!=owner || !port || !s->active || s->quarantined || !lease(s,s->generation)) return -EACCES;
+    return chrome_port_application_close(port,session,pid);
+}
 int uc_ddx_xvmc_close(struct uc_engine *s, struct chrome_application *session, uint32_t pid)
 {
     if (!session) return 0;
-    if (s!=owner || !port || !s->active || s->quarantined || !lease(s,s->generation)) return -EACCES;
-    return chrome_port_application_close(port,session,pid);
+    if (!transition_begin()) return -EBUSY;
+    int e=xvmc_close_owned(s,session,pid);transition_end();return e;
 }
 int uc_ddx_start(struct uc_engine *s,const struct pci_func *p,const struct fb_device *fb,
                  const struct uc_io *io,volatile uint8_t *mmio,uint32_t bytes)

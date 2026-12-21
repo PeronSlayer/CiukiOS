@@ -23,6 +23,37 @@ static bool refuse_allocator_free;
 static unsigned allocator_frees;
 static int decoder_error;
 static bool palette_after_submit_error;
+static bool probe_recovery_lock;
+static unsigned recovery_lock_checks;
+static unsigned park_obstruction;
+static int checked_vt(void *ctx,unsigned event)
+{
+    unsigned obstruction=event==XDDX_DRI1_LEAVE_COMMIT ? park_obstruction : 0;
+    if (obstruction) {park_obstruction=0;uc_replay_park_obstruction(obstruction);}
+    int error=uc_via_master_ddx_vt(ctx,event);
+    if (obstruction) {
+        if(error!=-EBUSY)fprintf(stderr,"park obstruction=%u result=%d\n",obstruction,error);
+        assert(error==-EBUSY);uc_replay_park_obstruction(0);
+    }
+    if (!error && probe_recovery_lock &&
+        (event==XDDX_DRI1_RECOVER_PREPARE || event==XDDX_DRI1_RECOVER_START)) {
+        XF86DRISAREAPtr shared=uc_via_sarea(bound_engine->drm);
+        volatile unsigned *word=&shared->lock.lock;
+        unsigned value=__atomic_load_n(word,__ATOMIC_ACQUIRE);
+        assert(value&_DRM_LOCK_HELD);
+        unsigned expected=value&~(_DRM_LOCK_HELD|_DRM_LOCK_CONT);
+        /* Mesa's LOCK_HARDWARE fast CAS cannot acquire during either gap. */
+        assert(!__atomic_compare_exchange_n(word,&expected,expected|_DRM_LOCK_HELD,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE));
+        if (event==XDDX_DRI1_RECOVER_PREPARE) {
+            shared->drawableTable[0].stamp=0x5a123456;
+            ((unsigned char *)shared)[8191]=0x71;
+        } else {
+            assert(shared->drawableTable[0].stamp==0x5a123456 && ((unsigned char *)shared)[8191]==0x71);
+        }
+        recovery_lock_checks++;
+    }
+    return error;
+}
 static unsigned decoder_commands;
 static unsigned decoder_pci_commands,decoder_agp_commands;
 static int checked_ioctl(void *ctx,void *file,uint32_t command,void *argument,uint32_t bytes)
@@ -49,7 +80,11 @@ static bool generation_valid(void *ctx,uint64_t epoch)
 { return ctx==bound_engine && !stale && epoch==bound_engine->generation && epoch==bound_engine->fb->generation; }
 static int authorize(void *ctx) { return generation_valid(ctx,bound_engine->generation)?0:-ESTALE; }
 static int module_quiesce(struct uc_engine *e)
-{ int error=uc_via_engine_claim(e->drm);if(!error)uc_via_engine_release(e->drm);return error; }
+{
+    /* Match the production DDX's retirement proof after containment. */
+    if (e->quarantined && e->cpu_safe) return 0;
+    int error=uc_via_engine_claim(e->drm);if(!error)uc_via_engine_release(e->drm);return error;
+}
 static int module_start(struct uc_engine *e,uint32_t first,uint32_t bytes)
 { (void)first;(void)bytes;return e==bound_engine && e->drm?0:-ENODEV; }
 static int module_stop(struct uc_engine *e)
@@ -106,12 +141,17 @@ static void recovery_live(struct uc_engine *e,bool during_handback)
     } else assert(e->ops.sync(e)<0 && e->quarantined);
     /* A corrupt read-back and a missing actual command-DMA marker each
      * retain the same files/BOs/snapshots. No generic fault clear repairs it. */
+    probe_recovery_lock=true;unsigned checks=recovery_lock_checks;
     for (unsigned failure=0;failure<2;failure++) {
         recovery_skip_copy=!failure;
         uc_replay_recovery_drop_marker(failure!=0);
         assert(uc_ddx_recover(e)<0 && e->quarantined && !e->active);
         uc_via_stats_get(e->drm,&after);
         assert(after.lost && after.clients_paused && !after.recovering && after.open_files==before.open_files);
+        assert(e->cpu_safe && !e->ops.sync(e));
+#ifdef CHROME_DOS_BROKER
+        chrome_display_cpu_present();
+#endif
         assert(server->recovery_failed && active_claims()==claims_before && front==via->drmmode.front_bo);
         xddx_fault_clear(server);assert(server->fault && server->recovery_failed);
     }
@@ -124,6 +164,7 @@ static void recovery_live(struct uc_engine *e,bool during_handback)
     assert(DRIGetSAREAPrivate(scrn->pScreen) &&
         ((drm_via_sarea_t *)DRIGetSAREAPrivate(scrn->pScreen))->ctxOwner==~0u);
     assert(server==xddx_current && front==via->drmmode.front_bo && active_claims()==claims_before);
+    assert(recovery_lock_checks==checks+6);probe_recovery_lock=false;
     xvmc_storage_model=false;
     puts("Canonical live Mesa recovery: original STOP/init, PIO blit read-back, actual DMA marker, decoder reset/idle, failed-test quarantine, unchanged mode/client/BO IDs PASS");
 }
@@ -146,7 +187,7 @@ int uc_via_kernel_ddx_bind(struct uc_engine *e,struct xddx_services *services)
     services->drm=&checked;services->drm_ctx=binding;
     services->dri1_authorize=authorize;services->dri1_attach=uc_via_master_ddx_attach;
     services->dri1_retire=uc_via_master_ddx_retire;
-    services->dri1_vt=uc_via_master_ddx_vt;
+    services->dri1_vt=checked_vt;
     services->log=message;
     return 0;
 }
@@ -312,6 +353,7 @@ static void xvmc_storage(ScrnInfoPtr scrn,ClientPtr client,ClientPtr foreign,
             assert(uc_ddx_recover(bound_engine)<0 && bound_engine->quarantined);
             struct uc_via_stats stats;uc_via_stats_get(bound_engine->drm,&stats);
             assert(stats.lost && stats.clients_paused && private->memory_ref==bo && active_claims()==claims_before);
+            assert(bound_engine->cpu_safe && !bound_engine->ops.sync(bound_engine));
         }
         xvmc_read_fault=false;xvmc_mpeg_status=0x204;xvmc_hqv_status=0;
         assert(!uc_ddx_recover(bound_engine) && !bound_engine->quarantined && !via->native_vt_failed);

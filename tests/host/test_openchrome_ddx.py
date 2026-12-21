@@ -310,6 +310,7 @@ class OpenChromeDdxTests(unittest.TestCase):
                 for name,args in {
                     'registry_count':'', 'registry_get':'i', 'registry_valid':'h,g',
                     'registry_claim_reserved':'h,g,o', 'registry_activate':'h,g',
+                    'registry_quiesce_cancel':'h,g',
                     'registry_quarantine':'h,g', 'registry_quiesce':'h,g,proof',
                     'registry_release':'h,g', 'registry_claim':'type,start,end,owner_name,share'
                 }.items():
@@ -448,10 +449,17 @@ class OpenChromeDdxTests(unittest.TestCase):
                 names={p[-1] for row in subprocess.check_output(['nm','-g','--defined-only',str(main_object)],text=True).splitlines()
                     if len(p:=row.split())==3 and p[1] in 'TDBRSC' and p[-1]!='___asan_globals_registered'}
                 self.assertFalse(seen&names,sorted(seen&names))
-            run(['clang',*SANITIZE,main_object,*objects,*libraries,'-Wl,--gc-sections','-lm','-pthread','-o',binary])
+            run(['clang',*SANITIZE,main_object,*objects,*libraries,
+                 *(['-Wl,--wrap=uc_ddx_xvmc_close','-Wl,--wrap=chrome_port_application_retire'] if wgl else []),
+                 '-Wl,--gc-sections','-lm','-pthread','-o',binary])
             run([binary], timeout=30)
             if dri:
                 run([binary, 'desktop16'], timeout=30)
+                if wgl:
+                    run([binary], timeout=30,
+                        env={**os.environ, 'CHROME_PARKED_TEARDOWN': '1'})
+                    run([binary, 'desktop16'], timeout=30,
+                        env={**os.environ, 'CHROME_PARKED_TEARDOWN': '1'})
                 if not wgl:
                     run([binary, 'desktop32', 'pm800'], timeout=30)
                     run([binary, 'desktop16', 'pm800'], timeout=30)

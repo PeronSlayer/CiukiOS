@@ -28,6 +28,7 @@ int chrome_port_open(const struct xddx_pci *, const struct chrome_platform *,
 int chrome_port_enter(struct chrome_port *, const struct xddx_layout *, const struct xddx_mode *);
 int chrome_port_leave(struct chrome_port *);
 int chrome_port_recover(struct chrome_port *, bool verified_vt_return);
+bool chrome_port_cpu_idle(struct chrome_port *);
 int chrome_port_rebind(struct chrome_port *, uint64_t old_generation, uint64_t new_generation);
 int chrome_port_close(struct chrome_port *);
 int chrome_port_destroy(struct chrome_port *);
@@ -55,5 +56,7 @@ int chrome_port_application(struct chrome_port *, struct chrome_application **,
                             uint32_t pid, struct ciuki_drm_xvmc *, void *, unsigned,
                             const struct chrome_application_clip *);
 int chrome_port_application_close(struct chrome_port *, struct chrome_application *, uint32_t pid);
+/* Independent idle proof and permanent owner loss are required by caller. */
+int chrome_port_application_retire(struct chrome_port *, struct chrome_application *, uint32_t pid);
 bool chrome_port_application_busy(const struct chrome_port *);
 #endif

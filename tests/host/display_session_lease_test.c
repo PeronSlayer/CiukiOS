@@ -9,6 +9,13 @@ extern bool display_present_drm_live(uint32_t,uint32_t,uint32_t);
 
 static unsigned leaves,returns;
 static int leave_error,return_error;
+static bool stale_session_end;
+int __real_display_present_session_end(bool);
+int __wrap_display_present_session_end(bool restored)
+{
+    if (restored && stale_session_end) {stale_session_end=false;return -ESTALE;}
+    return __real_display_present_session_end(restored);
+}
 static int retained_lease_accel(void *ctx,const struct fb_device *next)
 {
     assert(ctx==&accel_ports_owned && changing && presenter.owner);
@@ -96,6 +103,27 @@ int main(void)
     assert(!display_present_drm_kept(other.pid,a.token));
     assert(!display_fullscreen_end() && !fullscreen_display && !display_present_active() && !suspended);
     other.state=PROC_LIVE;
+    a=grant_session();assert(!display_fullscreen_begin(0x13));stale_session_end=true;
+    (void)display_fullscreen_end();
+    for(unsigned i=0;i<5 && display_present_active();i++) {g_ticks+=5000;display_watchdog_poll();}
+    assert(!fullscreen_display && !changing && !fbdev_session_retained() && !display_present_active() && !suspended);
+    puts("r1 finding 1: a stale lease completion exits fullscreen and reaches the ordinary lease revoke instead of repeating firmware return PASS");
+    a=grant_session();
+    struct ciuki_w32_display_args stale=a;
+    uint32_t before=a.generation;
+    fail_selected_mode=0x111;
+    a.action=W32_DISPLAY_GRANT;a.mode=0x111;
+    a.surface=(struct ciuki_present_surface){640,480,1280,640*480*2,CIUKI_PRESENT_RGB565};
+    struct proc_thread desktop_thread={.process=&desktop};
+    assert(!w32_display_call(&desktop_thread,&a) && a.error && display_present_active());
+    assert(fbdev_get()->generation!=before);
+    fail_selected_mode=0;
+    stale.action=W32_DISPLAY_COMPOSE;stale.first=0;stale.error=stale.result=0;
+    assert(!w32_display_call(&desktop_thread,&stale) && stale.error==EACCES);
+    a.action=W32_DISPLAY_COMPOSE;a.first=0;a.generation=fbdev_get()->generation;a.error=a.result=0;
+    assert(!w32_display_call(&desktop_thread,&a) && !a.error);
+    revoke_session(&a);
+    puts("r1 finding 8: blacked mode replacement retains only its post-transaction origin; the ordinary pre-transaction tuple is stale PASS");
     free(aperture);free(window);free(firmware_window);
     puts("Common Win32 fullscreen lease/DOS: live token retained, existing grant suspension preserved, watchdog parked, failed return retained, repeated generations, authenticated origin tuple, foreign refusal and holder-exit revoke PASS");
     return 0;

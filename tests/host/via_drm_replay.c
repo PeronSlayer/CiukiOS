@@ -155,6 +155,21 @@ void uc_replay_native_fail_allocation(unsigned countdown) { H.fail_allocation=co
 void uc_replay_recovery_hang(bool recover_on_start)
 { H.dead=true;H.running=true;H.stalled=false;H.recover_on_start=recover_on_start; }
 void uc_replay_recovery_drop_marker(bool drop) { H.drop_marker=drop; }
+static bool park_pin_obstruction;
+void uc_replay_park_obstruction(unsigned kind)
+{
+    assert(kind<=2);
+    if (kind==1) {assert(!park_pin_obstruction);replay.d->stats.pinned_pages++;park_pin_obstruction=true;}
+    else if (!kind && park_pin_obstruction) {
+        assert(replay.d->stats.pinned_pages);replay.d->stats.pinned_pages--;park_pin_obstruction=false;
+    }
+    detach_refusal=kind==2 ? -EBUSY : 0;
+}
+void uc_replay_ensure_irq(void)
+{
+    if (!replay.d->dev.irq_enabled) assert(!uc_via_irq_install(replay.d->master_file,11));
+    assert(replay.d->dev.irq_enabled && replay.d->irq_line && H.line_attached);
+}
 void *uc_replay_native_alloc(size_t bytes) { return p_alloc(&H,bytes); }
 void uc_replay_native_free(void *p) { p_free(&H,p); }
 void *uc_replay_native_vram(void) { return H.vram; }

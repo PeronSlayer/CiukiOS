@@ -211,8 +211,8 @@ int uc_via_master_stop(struct uc_via_master *m)
     if (!m) return 0;
     struct uc_via_stats s; uc_via_stats_get(m->device, &s);
     /* Unknown hardware completion keeps every page, binding and callback. */
-    if (m->borrowers || s.open_files > 1 || s.lost || s.pinned_pages || s.staging_buffers) return -16;
-    int e = uc_via_engine_claim(m->device);
+    if (m->borrowers || s.open_files > 1 || s.pinned_pages || s.staging_buffers) return -16;
+    int e = s.lost ? uc_via_abandon(m->file) : uc_via_engine_claim(m->device);
     if (e) return e;
     uc_via_engine_release(m->device);
     current = m;
@@ -316,6 +316,15 @@ int uc_via_master_ddx_retire(void *transport)
 {
     struct uc_via_master_transport *t=transport;
     int e=transport_live(t);
+    if (e==-5 && t && t->master && t->valid(t->ctx,t->generation)) {
+        e=uc_via_abandon(t->master->file);
+        if (e) return e;
+        if (t->vt_sarea) t->master->c.platform.free(t->master->c.platform.ctx,t->vt_sarea);
+        if (t->recovery_sarea) t->master->c.platform.free(t->master->c.platform.ctx,t->recovery_sarea);
+        t->vt_sarea=t->recovery_sarea=NULL;t->vt_state=0;
+        if (t->driver_private && t->driver_private->pDRIInfo && t->driver_private->pDRIInfo->devPrivate)
+            ((VIADRIPtr)t->driver_private->pDRIInfo->devPrivate)->ringBufActive=0;
+    }
     if (e) return e;
     if (t->vt_state) return -16;
     /* BLIT_SYNC observes hardware completion; the upstream work item may
@@ -367,7 +376,14 @@ int uc_via_master_ddx_vt(void *transport, unsigned event)
         case XDDX_DRI1_RECOVER_START:
             error=uc_via_recovery(m->file,UC_VIA_RECOVERY_START);
             if (!error) {
-                memcpy(uc_via_sarea(m->device),t->recovery_sarea,SAREA_MAX);
+                /* Only the server's video publication is kernel owned.
+                 * Never overwrite the user lock, drawable table, texture
+                 * LRU, decoder locks or client page-flip state. */
+                drm_via_sarea_t *live=(void *)((char *)uc_via_sarea(m->device)+uc_via_master_sarea_offset());
+                drm_via_sarea_t *saved=(void *)((char *)t->recovery_sarea+uc_via_master_sarea_offset());
+                memcpy(live->XvMCDisplaying,saved->XvMCDisplaying,sizeof(live->XvMCDisplaying));
+                memcpy(live->XvMCSubPicOn,saved->XvMCSubPicOn,sizeof(live->XvMCSubPicOn));
+                live->ctxOwner=~0u;
                 __sync_synchronize();
                 struct uc_via_stats stats;uc_via_stats_get(m->device,&stats);
                 if (t->driver_private && t->driver_private->pDRIInfo && t->driver_private->pDRIInfo->devPrivate)
@@ -387,15 +403,6 @@ int uc_via_master_ddx_vt(void *transport, unsigned event)
             break;
         case XDDX_DRI1_RECOVER_ABORT:
             error=uc_via_recovery(m->file,UC_VIA_RECOVERY_ABORT);
-            if (!error && t->recovery_sarea) {
-                /* Original DRILock/DRIUnlock may have consumed the server's
-                 * retained nesting before a later device test failed. Keep
-                 * that lock consistent with its live refcount on retry;
-                 * clients remain excluded and all other saved state stays. */
-                XF86DRISAREAPtr saved=t->recovery_sarea;
-                XF86DRISAREAPtr live=uc_via_sarea(m->device);
-                memcpy(&saved->lock,&live->lock,sizeof(saved->lock));
-            }
             break;
         }
         return error;
@@ -468,6 +475,7 @@ int uc_via_master_ddx_vt(void *transport, unsigned event)
 int uc_via_master_transport_unbind(struct uc_via_master_transport *t)
 {
     int e = transport_live(t);
+    if (e==-5) e=uc_via_master_ddx_retire(t);
     if (e) return e;
     if (t->files || t->maps || t->vt_state || t->vt_sarea || t->recovery_sarea) return -16;
     struct uc_via_master *m = t->master;
@@ -503,9 +511,11 @@ static int transport_close(void *ctx, void *file)
     struct uc_via_master_transport *t = ctx;
     struct master_fd *f = file;
     int e = transport_file(t, f);
+    if (e==-5 && f && f->transport==t && t->valid(t->ctx,t->generation) && uc_via_cpu_idle(t->master->device)) e=0;
     if (e) return e;
     if (f->maps || t->context_owner == f) return -16;
     t->files--;
+    if (!t->files) t->driver_private=NULL; /* the original DDX frees VIARec after CloseScreen */
     t->master->c.platform.free(t->master->c.platform.ctx, f);
     return 0;
 }
@@ -530,6 +540,16 @@ static int transport_ioctl(void *ctx, void *file, uint32_t command, void *argume
 {
     struct uc_via_master_transport *t = ctx;
     int e = transport_file(t, file);
+    if (e==-5 && (command==DRM_IOCTL_LOCK || command==DRM_IOCTL_UNLOCK || command==DRM_IOCTL_RM_CTX)) {
+        struct master_fd *native=file;
+        if (native && native->transport==t && t->valid(t->ctx,t->generation)) e=0;
+    }
+    if (e==-5 && (command==DRM_IOCTL_VIA_FREEMEM || command==DRM_IOCTL_RM_MAP || command==DRM_IOCTL_RES_CTX ||
+        (command==DRM_IOCTL_CONTROL && argument && bytes==sizeof(drm_control_t) &&
+         ((drm_control_t *)argument)->func==DRM_UNINST_HANDLER))) {
+        struct master_fd *native=file;
+        if (native && native->transport==t && t->valid(t->ctx,t->generation) && uc_via_cpu_idle(t->master->device)) e=0;
+    }
     if (e) return e;
     if (bytes != ((command >> 16) & 0x3fffu) || (bytes && !argument)) return -22;
     struct uc_via_master *m = t->master;
@@ -579,7 +599,8 @@ static int transport_ioctl(void *ctx, void *file, uint32_t command, void *argume
             f->context_flags=c->flags;
         } else if (command==DRM_IOCTL_GET_CTX) c->flags=f->context_flags;
         else {
-            e=uc_via_engine_claim(m->device);
+            struct uc_via_stats stats;uc_via_stats_get(m->device,&stats);
+            e=stats.lost && uc_via_cpu_idle(m->device) ? 0 : uc_via_engine_claim(m->device);
             if (e) return e;
             uc_via_engine_release(m->device);
             t->context_owner=NULL; /* underlying master context remains live */
@@ -687,6 +708,7 @@ static int transport_unmap(void *ctx, void *lease)
     struct master_view *v = lease;
     if (!v) return -22;
     int e = transport_file(t, v->file);
+    if (e==-5 && t->valid(t->ctx,t->generation) && uc_via_cpu_idle(t->master->device)) e=0;
     if (e) return e;
     v->file->maps--; t->maps--;
     t->master->c.platform.free(t->master->c.platform.ctx, v);

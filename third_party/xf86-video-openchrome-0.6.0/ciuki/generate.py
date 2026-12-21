@@ -129,7 +129,7 @@ PATCHES = {
          '            viaNativeDRIFail(pVia,"openchrome_dri_irq_stop");'),
         ('            VIADRIIrqExit(pScrn, pVIADRI);\n            free(pVIADRI);',
          '            VIADRIIrqExit(pScrn, pVIADRI);\n'
-         '            if (pVia->native_vt_failed || (xddx_current && xddx_current->fault)) return;\n'
+         '            if ((pVia->native_vt_failed && (!xddx_current || !xddx_current->retiring_failed)) || (xddx_current && xddx_current->fault)) return;\n'
          '            free(pVIADRI);'),
         ('    pDRIInfo = pVia->pDRIInfo;',
          '    pDRIInfo = pVia->pDRIInfo;\n    pDRIInfo->driverSwapMethod = DRI_KERNEL_SWAP; /* native synchronous ioctl context preservation */'),
@@ -145,7 +145,7 @@ PATCHES = {
          '    if (!pVia->native_dri_borrowed) pVIADRI->ringBufActive = 0;\n    VIADRIRingBufferInit(pScrn);'),
         ('    if (pVia->agpSize) {', '    if (pVia->agpSize && !pVia->native_dri_borrowed) {'),
         ('    DRICloseScreen(pScreen);\n    drm_bo_free(pScrn, pVia->driOffScreenMem);',
-         '    if (pVia->native_vt_failed || (xddx_current && xddx_current->fault)) return;\n'
+         '    if ((pVia->native_vt_failed && (!xddx_current || !xddx_current->retiring_failed)) || (xddx_current && xddx_current->fault)) return;\n'
          '    if (pVia->driOffScreenSave) {\n        if (!viaNativeDRISnapshotFree(pVia)) return;\n        pVia->driOffScreenSave=NULL;\n        pVia->native_dri_snapshot_bo=NULL;\n        pVia->native_dri_snapshot_bytes=0;\n        pVia->native_dri_snapshot_offset=0;\n    }\n'
          '    drm_bo_free(pScrn, pVia->driOffScreenMem);\n    pVia->driOffScreenMem=NULL;'),
         ('        DRIDestroyInfoRec(pVia->pDRIInfo);\n        pVia->pDRIInfo = NULL;\n    }\n\n    if (pVia->pVisualConfigs)',
@@ -199,8 +199,12 @@ PATCHES = {
                        strerror(-err));
             /* A failed asynchronous operation may still own dst. Never
              * CPU-copy, free or overwrite it without a device stop proof. */
-            viaNativeDRIFail(pVia, "openchrome_dri_offscreen_dma");
-            return;'''),
+            if (!xddx_current || !xddx_current->retiring_failed) {
+                viaNativeDRIFail(pVia, "openchrome_dri_offscreen_dma");
+                return;
+            }
+            /* The lost transport refused before submission. The owner
+             * proved idle and all clients closed: original CPU fallback. */'''),
         ('    } else {\n        xf86DrvMsg(pScrn->scrnIndex, X_ERROR,\n                   "Out of memory trying to backup DRI offscreen memory.\\n");',
          '''    } else {
         viaNativeDRIFail(pVia, "openchrome_dri_offscreen_alloc");
@@ -900,7 +904,7 @@ def main():
                                 '            if (viaXvMCSetDisplayLock(pScrn, vx)) return BadAccess;')
             old = '            drm_bo_free(pScrn, vXvMC->sPrivs[i]->memory_ref);'
             assert text.count(old) == 2
-            text = text.replace(old, old + '\n            if (pVia->native_vt_failed || (xddx_current && xddx_current->fault)) return;')
+            text = text.replace(old, old + '\n            if ((pVia->native_vt_failed && (!xddx_current || !xddx_current->retiring_failed)) || (xddx_current && xddx_current->fault)) return;')
             old = '            free(vXvMC->sPrivs[i]);'
             assert text.count(old) == 3
             split = text.index('static void\nViaXvMCDestroySurface')

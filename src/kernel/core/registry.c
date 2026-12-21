@@ -374,6 +374,22 @@ int registry_quiesce(int h, gen_t generation, registry_idle_proof_fn proof)
     return 0;
 }
 
+/* Cancel a successful, non-destructive quiesce reservation. The owner has
+ * retained its mappings and hardware lifetime; no release/takeover occurred. */
+int registry_quiesce_cancel(int h, gen_t generation)
+{
+    uint32_t f=irq_save();
+    int e=-EINVAL;
+    if (matches(h,generation) && res[h].state==RS_QUIESCING && idle_proven[h] && !mmio_view_pins[h]) {
+        res[h].state=RS_ACTIVE;
+        idle_proven[h]=false;
+        inventory_generation++;
+        e=0;
+    }
+    irq_restore(f);
+    return e;
+}
+
 /* Snapshot under exclusion; formatting/logging must not hold the IRQ lock. */
 static void release_failure(const struct resource *r, int h, gen_t generation,
                             const char *operation, int error)

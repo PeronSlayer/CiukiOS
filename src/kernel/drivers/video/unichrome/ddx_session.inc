@@ -18,10 +18,12 @@ static struct {
     void *alias;
     const volatile void *aliases[RESOURCES];
     bool copied, preparing, platform_rebound, rebound, entered;
+    bool park_started, left, park_complete, render_parked, access_parked, native_parked;
+    bool teardown_storage, teardown_access;
     bool access_held[RESOURCES];
     int cpu_claim;
     gen_t cpu_generation;
-    bool cpu_owned;
+    bool cpu_owned, cpu_reserved;
 } retained;
 static uint32_t session_epoch;
 extern int uc_via_kernel_session_rebind(struct uc_engine *,gen_t) __attribute__((weak));
@@ -65,7 +67,7 @@ static int session_reserve(struct uc_engine *s)
         bool front=(int)i==s->fb->handle && r->generation==s->generation;
         bool owned=r->owner && !strncmp(r->owner,"unichrome",9) && (!r->owner[9] || r->owner[9]=='-');
         if (!front && !owned) {session_discard();return -EBUSY;}
-        if (r->state!=RS_ACTIVE || r->start<s->fb->phys || r->end>(uint64_t)s->fb->phys+vram ||
+        if ((r->state!=RS_ACTIVE && !(front && r->state==RS_QUIESCING)) || r->start<s->fb->phys || r->end>(uint64_t)s->fb->phys+vram ||
             r->end<=r->start || retained.bytes>UINT32_MAX-(r->end-r->start)) { session_discard(); return -EACCES; }
         struct session_span *span=&retained.span[retained.count++];
         if (!r->owner || strlen(r->owner)>=sizeof(span->owner)) {session_discard();return -EOVERFLOW;}
@@ -127,7 +129,8 @@ static int session_snapshot(void *ctx)
         bool found=false;
         for (unsigned j=0;j<retained.count;j++) {
             const struct session_span *span=&retained.span[j];
-            if (span->handle==(int)i && span->generation==r->generation && r->state==RS_ACTIVE &&
+            if (span->handle==(int)i && span->generation==r->generation &&
+                (r->state==RS_ACTIVE || (front && r->state==RS_QUIESCING)) &&
                 r->start==s->fb->phys+span->offset && r->end-r->start==span->bytes) {found=true;break;}
         }
         if (!found) return -EAGAIN;
@@ -146,9 +149,22 @@ static int session_access(bool resume)
 {
     for (unsigned i=BLT;i<RESOURCES;i++) {
         if (!resume) {
-            retained.access_held[i]=access[i].handle>=0;
-            int e=xddx_release(&access[i],idle_proof);
+            if (access[i].handle>=0) retained.access_held[i]=true;
+            /* A retained park is retryable. The ordinary xddx_release
+             * quarantines a failed retirement, so perform the same native
+             * alias/registry handoff without converting contention into a
+             * permanent fault. A completed quiesce can retry its release. */
+            struct xddx_resource *a=&access[i];
+            if (a->mapped) {vmm_revoke_mmio((void *)a->mapped,a->bytes);a->mapped=NULL;}
+            if (a->handle<0) continue;
+            const struct resource *r=registry_get(a->handle);
+            if (!r || r->generation!=a->generation) return -ESTALE;
+            if (r->state==RS_RELEASED) {a->handle=-1;continue;}
+            int e=r->state==RS_ACTIVE ? registry_quiesce(a->handle,a->generation,idle_proof) :
+                r->state==RS_QUIESCING ? 0 : -EACCES;
+            if (!e) e=registry_release(a->handle,a->generation);
             if (e) return e;
+            a->handle=-1;
         } else if (retained.access_held[i]) {
             if (!xddx_resource_valid(&access[i])) {
                 int e=acquire(i,(i==BLT || i==VGA)?RES_MMIO:RES_PORT,access[i].physical,access[i].bytes);
@@ -165,7 +181,7 @@ static int session_access(bool resume)
 }
 static bool session_storage_idle(int handle,gen_t generation)
 {
-    if (!owner || !owner->session_away || !owner->cpu_safe || owner->quarantined) return false;
+    if (!owner || !owner->session_away || !owner->cpu_safe || (owner->quarantined && !owner->recovering)) return false;
     if (retained.cpu_owned && handle==retained.cpu_claim && generation==retained.cpu_generation) return true;
     for (unsigned i=0;i<retained.count;i++) {
         const struct session_span *span=&retained.span[i];
@@ -179,16 +195,24 @@ static int session_storage_park(void)
      * aliases are withdrawn. Only physical storage authority changes here. */
     for (unsigned i=0;i<retained.count;i++) {
         struct session_span *span=&retained.span[i];
-        if (span->front) continue;
-        int e=registry_quiesce(span->handle,span->generation,session_storage_idle);
+        if (span->front || span->retired) continue;
+        const struct resource *r=registry_get(span->handle);
+        if (!r || r->generation!=span->generation) return -ESTALE;
+        if (r->state==RS_RELEASED) {span->retired=true;continue;}
+        int e=r->state==RS_ACTIVE ? registry_quiesce(span->handle,span->generation,session_storage_idle) :
+            r->state==RS_QUIESCING ? 0 : -EACCES;
         if (!e) e=registry_release(span->handle,span->generation);
         if (e) return e;
         span->retired=true;
     }
     uint32_t first=retained.frame.phys+retained.frame.size;
     if (retained.frame.size>=vram) return 0;
-    retained.cpu_claim=registry_claim(RES_MMIO,first,retained.frame.phys+vram,"unichrome-dos-session",false);
-    if (retained.cpu_claim<0) return retained.cpu_claim;
+    if (retained.cpu_owned) return 0;
+    if (!retained.cpu_reserved) {
+        retained.cpu_claim=registry_claim(RES_MMIO,first,retained.frame.phys+vram,"unichrome-dos-session",false);
+        if (retained.cpu_claim<0) return retained.cpu_claim;
+        retained.cpu_reserved=true;
+    }
     const struct resource *r=registry_get(retained.cpu_claim);
     if (!r) return -EIO;
     retained.cpu_generation=r->generation;
@@ -221,11 +245,14 @@ int uc_ddx_session_lookup(struct uc_engine *s,const char *name,uint32_t offset,u
 }
 static int session_storage_resume(void)
 {
-    if (retained.cpu_owned) {
-        int e=registry_quiesce(retained.cpu_claim,retained.cpu_generation,session_storage_idle);
+    if (retained.cpu_reserved) {
+        const struct resource *r=registry_get(retained.cpu_claim);
+        if (!r || r->generation!=retained.cpu_generation) return -ESTALE;
+        int e=r->state==RS_ACTIVE ? registry_quiesce(retained.cpu_claim,retained.cpu_generation,session_storage_idle) :
+            r->state==RS_CLAIMED || r->state==RS_QUIESCING ? 0 : -EACCES;
         if (!e) e=registry_release(retained.cpu_claim,retained.cpu_generation);
         if (e) return e;
-        retained.cpu_owned=false;
+        retained.cpu_owned=retained.cpu_reserved=false;
     }
     for (unsigned i=0;i<retained.count;i++) {
         struct session_span *span=&retained.span[i];
@@ -269,43 +296,97 @@ static int session_adopt_storage(void)
     }
     return 0;
 }
-static int display_session(void *ctx,const struct fb_device *next)
+static int session_teardown_storage(struct uc_engine *s)
+{
+    if (!retained.data || retained.teardown_storage) return 0;
+    if (!s->retiring || !s->quarantined || !s->cpu_safe || !s->session_away) return -EACCES;
+    int e=session_storage_resume();
+    /* Return the original heap authority too before its owner retires it.
+     * The retirement callback adopts metadata only, without mapping or
+     * changing qualification. VGA/register authority stays parked. */
+    if (!e && s->render_session) e=s->render_session(s,true);
+    if (!e) retained.teardown_storage=true;
+    return e;
+}
+static int session_teardown_access(struct uc_engine *s)
+{
+    if (!retained.data || retained.teardown_access) return 0;
+    if (!s->retiring || !s->quarantined || !s->cpu_safe || !s->session_away) return -EACCES;
+    /* Permanent loss never re-enters VT or admits clients. Reacquire only
+     * the original storage/aliases so its resource destructors can run.
+     * Once a destructor returns a BO, do not attempt to adopt it again. */
+    int e=session_teardown_storage(s);
+    if (!e && s->access_session) e=s->access_session(s,true);
+    if (!e) e=session_access(true);
+    if (!e && !access[BLT].mapped) e=xddx_map(&access[BLT],false);
+    if (!e && !fb_alias) {
+        fb_alias=vmm_replace_framebuffer(fb_window,fb_capacity,retained.frame.phys,vram);
+        if (!fb_alias) e=-ENOMEM;
+    }
+    if (!e) retained.teardown_access=true;
+    return e;
+}
+static int session_owned(void *ctx,const struct fb_device *next)
 {
     struct uc_engine *s=ctx;
     if (s!=owner || !port || !s->drm || !uc_via_kernel_session_rebind || !uc_via_stats_get) return -EOPNOTSUPP;
     if (!next) {
-        if (s->session_away || s->quarantined || !lease(s,s->generation)) return -EBUSY;
+        if ((!retained.park_started && s->session_away) || s->quarantined ||
+            (!s->session_away && !lease(s,s->generation))) return -EBUSY;
         struct uc3d_device *d=s->render;
-        if (d && (d->lost || d->locked || d->probing || d->mesa_transaction ||
+        if (!retained.park_started && d && (d->lost || d->locked || d->probing || d->mesa_transaction ||
             (d->consumer && (d->consumer->busy || d->consumer->queued || d->consumer->quarantined ||
                             d->consumer->drm_users || d->consumer->drm_exclusive)))) return -EBUSY;
-        int e=session_reserve(s);
+        int e=retained.data ? 0 : session_reserve(s);
         if (e) return e;
-        e=chrome_port_leave(port);
+        e=retained.left ? 0 : chrome_port_leave(port);
         retained.preparing=false;
         if (e) {
             struct chrome_info info;
-            if (!chrome_port_fault(port) && !chrome_port_info(port,&info) && info.state==XDDX_ACTIVE)
-                session_discard();
+            bool away=!chrome_port_info(port,&info) && info.state==XDDX_AWAY;
+            if (retained.park_started || away || retained.copied) {
+                retained.park_started=true;
+                s->session_generation=s->generation;s->fb=&retained.frame;
+                __atomic_store_n(&s->session_away,true,__ATOMIC_RELEASE);
+                return -EINPROGRESS;
+            }
+            if (!chrome_port_fault(port)) session_discard();
             return e;
         }
+        retained.left=true;
+        retained.park_started=true;
         struct uc_via_stats stats;uc_via_stats_get(s->drm,&stats);
         if (!retained.copied || !stats.parked || !stats.clients_paused || stats.lost || stats.ring_up ||
-            stats.irq_installed || stats.pinned_pages || stats.staging_buffers) return result(s,-EIO);
+            stats.irq_installed || stats.pinned_pages || stats.staging_buffers) return -EINPROGRESS;
         s->cpu_safe=true;s->session_generation=s->generation;
         __atomic_store_n(&s->session_away,true,__ATOMIC_RELEASE);
         /* fbdev withdraws its mutable record next; retain our own old tuple. */
         s->fb=&retained.frame;
-        if (s->render_session && (e=s->render_session(s,false))) return result(s,e);
-        e=session_access(false);
-        if (e) return result(s,e);
+        if (!retained.render_parked) {
+            if (s->render_session && (e=s->render_session(s,false))) return -EINPROGRESS;
+            retained.render_parked=true;
+        }
+        if (!retained.access_parked) {
+            if ((e=session_access(false))) return -EINPROGRESS;
+            retained.access_parked=true;
+        }
         if (fb_alias) {vmm_revoke_mmio(fb_alias,fb_capacity);fb_alias=NULL;}
         if (access[BLT].mapped) {
             vmm_revoke_mmio((void *)access[BLT].mapped,access[BLT].bytes);access[BLT].mapped=NULL;
         }
-        if (s->access_session && (e=s->access_session(s,false))) return result(s,e);
-        if ((e=session_storage_park())) return result(s,e);
+        if (!retained.native_parked) {
+            if (s->access_session && (e=s->access_session(s,false))) return -EINPROGRESS;
+            retained.native_parked=true;
+        }
+        if ((e=session_storage_park())) return -EINPROGRESS;
+        retained.park_complete=true;
         return 0;
+    }
+    if (retained.park_started && !retained.park_complete) {
+        session_reopening=true;
+        int parked=session_owned(ctx,NULL);
+        session_reopening=false;
+        if (parked) return parked;
     }
     if (!s->session_away || !retained.data || !retained.copied ||
         (s->quarantined && !(retained.platform_rebound && retained.rebound && chrome_port_fault(port))) ||
@@ -359,4 +440,9 @@ static int display_session(void *ctx,const struct fb_device *next)
     }
     session_reopening=false;
     return e;
+}
+static int display_session(void *ctx,const struct fb_device *next)
+{
+    if (!transition_begin()) return -EBUSY;
+    int e=session_owned(ctx,next);transition_end();return e;
 }

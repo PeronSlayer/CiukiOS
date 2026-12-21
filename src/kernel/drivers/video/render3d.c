@@ -968,6 +968,7 @@ int render3d_recovery_begin(struct render3d_service *s)
     }
     if (!s->recovery_pending) s->recovery_admission=s->admission;
     s->recovery_pending=true;
+    s->recovery_attempting=true;
     s->admission=false;
     render3d_device_lost(s);
     /* Cancel queued requests with failed receipts. Their references remain
@@ -1001,7 +1002,7 @@ int render3d_recovery_begin(struct render3d_service *s)
         while (r && r->first!=c->recovery_failed_first) r=r->next;
         if (!r) {
             r=allocate(s,sizeof(*r));
-            if (!r) { render3d_drm_unexclude(s); return -ENOMEM; }
+            if (!r) { s->recovery_attempting=false;render3d_drm_unexclude(s); return -ENOMEM; }
             *r=(struct render3d_failed_receipt){.next=c->recovery_receipts,
                 .first=c->recovery_failed_first,.result=c->recovery_failed_error};
             c->recovery_receipts=r;
@@ -1028,6 +1029,7 @@ int render3d_recovery_end(struct render3d_service *s,bool certified)
         s->admission=s->recovery_admission;
         s->recovery_pending=false;
     }
+    s->recovery_attempting=false;
     render3d_drm_unexclude(s);
     return 0;
 }
@@ -1070,7 +1072,7 @@ int render3d_close_requalified(struct render3d_service *s)
  * and the device's last close (drm_lastclose) runs under it. */
 int render3d_close(struct render3d_service *s)
 {
-    if (s->recovery_pending) return -EBUSY;
+    if (s->recovery_attempting) return -EBUSY;
     if (!render3d_drm_exclude(s)) return -EBUSY;
     int e=close_excluded(s);
     render3d_drm_unexclude(s);

@@ -97,6 +97,7 @@ size_t dosvm_vga_snapshot_bytes(void);
 int dosvm_fullscreen_vga_snapshot(struct dosvm_vga_snapshot *, unsigned *width, unsigned *height);
 int dosvm_vga_snapshot_row(struct dosvm_vga_snapshot *, unsigned y, uint32_t *xrgb);
 void dosvm_fullscreen_poll(void);
+bool dosvm_fullscreen_owner_active(void);
 void dosvm_sound_played(struct dosvm_key) __attribute__((weak));
 void dosvm_fullscreen_checkpoint(struct dosvm *);
 void dosvm_fullscreen_stopping(struct dosvm *);

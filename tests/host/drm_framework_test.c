@@ -738,7 +738,12 @@ int main(void) {
     /* (4) The reap's close of a dead lease, and drm_close_service. */
     a.context=0; assert(!drm_dispatch(u,10,&a,&info,sizeof(info),&fb,true) && u->drm);
     during_close=observe; seen_live=99;
+    u->recovery_pending=true;
+    u->recovery_attempting=true;
+    drm_reap(u,gone);assert(u->drm); /* an executing attempt owns exclusion */
+    u->recovery_attempting=false;
     drm_reap(u,gone); assert(!u->drm && seen_live==1 && !drm_transactions(NULL));
+    u->recovery_pending=false;
     a.context=0; assert(!drm_dispatch(u,10,&a,&info,sizeof(info),&fb,true) && u->drm);
     during_close=observe; seen_live=99;
     assert(!drm_close_service(u) && !u->drm && seen_live==1 && !drm_transactions(NULL));

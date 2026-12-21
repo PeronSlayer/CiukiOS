@@ -1298,6 +1298,59 @@ static void test_lock_contention(void)
     tear_down(&r);
     puts("VIA DRM module: device lock: a contender waits for a sleeping holder within its budget, a stuck holder gives a bounded -EBUSY with no ring write, refused claims hold nothing PASS");
 }
+static void test_failed_recovery_close(void)
+{
+    model_reset();struct rig r;bring_up(&r,0x3118,true);install_irq(&r,true);
+    assert(!ring_init(&r,1u<<20,0x418));
+    H.dead=true;H.running=true;H.stalled=false;H.recover_on_start=true;
+    assert(wire(&r,DRM_VIA_FLUSH,NULL,0)<0 && r.d->lost);
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_BEGIN));
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_STOP));
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_START));
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_ABORT));
+    assert(r.d->lost && r.d->clients_paused && !r.d->recovering && !priv(r.d)->ring.virtual_start);
+    unsigned context=r.client->ctx.handle;
+    r.d->master.lock.hw_lock->lock=_DRM_LOCK_HELD|context; /* dying userspace CAS owner */
+    assert(!uc_via_close(r.client));r.client=NULL;
+    assert(!(r.d->master.lock.hw_lock->lock&_DRM_LOCK_HELD) && r.d->open_files==1);
+    assert(!uc_via_abandon(r.master) && r.d->lost && !r.d->clients_paused);
+    tear_down(&r);
+    puts("r1 finding 6: failed certificate keeps loss; stopped dying client closes and releases its CAS lock, then ordinary master/module teardown frees all backing PASS");
+}
+static void test_parked_master_retirement(void)
+{
+    model_reset();struct rig r;bring_up(&r,0x3118,true);
+    drm_via_mem_t mem={.type=VIA_MEM_VIDEO,.size=4096};
+    assert(!uc_via_native_ioctl(r.master,DRM_IOCTL_VIA_ALLOCMEM,&mem,sizeof(mem)));
+    assert(!uc_via_session_begin(r.master) && !uc_via_session_park(r.master));
+    assert(!uc_via_session_lost(r.d) && r.d->lost && r.d->parked);
+    assert(!uc_via_native_ioctl(r.master,DRM_IOCTL_VIA_FREEMEM,&mem,sizeof(mem)));
+    mem=(drm_via_mem_t){.type=VIA_MEM_VIDEO,.size=4096};
+    assert(uc_via_native_ioctl(r.master,DRM_IOCTL_VIA_ALLOCMEM,&mem,sizeof(mem))==-EAGAIN);
+    assert(uc_via_ioctl(r.client,DRM_VIA_FLUSH,NULL)==-EAGAIN);
+    assert(!uc_via_close(r.client));r.client=NULL;
+    assert(!uc_via_abandon(r.master) && r.d->lost);
+    tear_down(&r);
+    puts("r1 finding 6: permanent parked master's original CPU FREEMEM runs, allocation/commands remain paused, ordinary close/unbind completes PASS");
+}
+static void test_native_lock_policy(void)
+{
+    model_reset();struct rig r;bring_up(&r,0x3118,true);
+    assert(!ring_init(&r,1u<<20,0x418));
+    H.dead=H.running=H.recover_on_start=true;H.stalled=false;
+    uint32_t context=uc_via_native_context(r.master);
+    assert(!uc_via_native_lock(r.master,context,0) && !r.d->lost);
+    assert(!uc_via_native_unlock(r.master,context));
+    assert(uc_via_native_lock(r.master,context,0x02)==-EBUSY && r.d->lost);
+    assert(!(r.d->master.lock.hw_lock->lock&_DRM_LOCK_HELD));
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_BEGIN));
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_STOP));
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_START));
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_VERIFY));
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_COMMIT));
+    tear_down(&r);
+    puts("r1 finding 5: ordinary DRILock acquires before engine recovery; explicit DRM_LOCK_QUIESCENT still performs the original bounded quiescent wait PASS");
+}
 int main(void)
 {
     setbuf(stdout, NULL);
@@ -1326,6 +1379,9 @@ int main(void)
     test_retained_session(2);
     test_lock_contention();
     test_recovery();
+    test_failed_recovery_close();
+    test_parked_master_retirement();
+    test_native_lock_policy();
     free(expected); free(H.exec);
     puts("VIA DRM module: all host tests PASS");
     return 0;

@@ -408,6 +408,10 @@ int registry_quiesce(int h, gen_t g, registry_idle_proof_fn proof) {
     assert(registry_valid(h, g) && resources[h].state == RS_ACTIVE); event(1);
     resources[h].state = RS_QUIESCING; return proof(h, g) ? 0 : -EIO;
 }
+int registry_quiesce_cancel(int h, gen_t g) {
+    assert(registry_valid(h,g) && resources[h].state==RS_QUIESCING);
+    resources[h].state=RS_ACTIVE; return 0;
+}
 int registry_release(int h, uint32_t g) { assert(registry_valid(h, g) && resources[h].state == RS_QUIESCING); event(5); resources[h].state = RS_RELEASED; return 0; }
 /* Native aperture transfer is covered with the real registry by
  * fbdev_aperture_test.c; this firmware-only boundary refuses that service.

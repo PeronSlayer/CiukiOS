@@ -16,6 +16,8 @@
 #include "../arch/vga_io.h"
 #include <ciuki/audio.h>
 static struct dosvm *fullscreen_owner;
+bool dosvm_fullscreen_owner_active(void)
+{ return __atomic_load_n(&fullscreen_owner,__ATOMIC_ACQUIRE)!=NULL; }
 /* fx-t30-dosvga (T23 img30 18cc885e, Duke Nukem 3D: 125096 vga_io exits
  * and 971 ms per 5 s window in a VGA full screen, 3C4h 117176 of them):
  * the owner of a VGA full screen behind the firmware provider holds the

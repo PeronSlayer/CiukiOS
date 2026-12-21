@@ -161,3 +161,25 @@ functional device proof. A failed stage retains admission closure and
 quarantine for retry. Source hashes and research of newer VIA/KMS paths are
 in UPSTREAM.json `fx_chromerec_part3_2026_12_21`. No new via_dri1.c hunk,
 device algorithm, PCI ID, ioctl or UAPI.
+
+## 2026-12-21 — fx-chromerec Part 4: failed recovery teardown and lock ownership
+
+No new pristine via_dri1.c hunk. The native master takes the shared DRI lock
+without waiting for a hung engine before recovery admission. A failed
+attempt runs original ring STOP/cleanup and keeps AGP backing; the existing
+native ioremapfree boundary can release its CPU alias in that explicit
+scope, independently of the retained device binding. A stopped, lost,
+non-recovering client's original preclose/context/postclose is allowed
+after pins/staging drain, and releases only that file's userspace CAS lock.
+The parked/lost master's original CPU-only FREEMEM destructor is also
+admitted after the same stopped-ring/pin proof. Its original allocator body
+is unchanged; allocation, commands and ordinary client admission remain
+paused. This permits original media/cache close after permanent VT loss.
+
+Only kernel-owned XvMC display publication is restored from the recovery
+snapshot; lock words, drawable records and client-written private fields
+are preserved. Permanent-failure retirement frees the private recovery/VT
+snapshots only after all client files close and an independent idle proof,
+then permits ordinary master stop/unbind with loss still latched. New
+native entry points are private and introduce no ioctl, UAPI or PCI ID.
+See UPSTREAM.json `fx_chromerec_part4_2026_12_21` and Part 4 evidence.

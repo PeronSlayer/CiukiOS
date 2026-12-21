@@ -374,5 +374,17 @@
     ],
     "adaptations": "Whole original DRI lock/unlock/block/wakeup functions unchanged. Common native recovery closes provider admission, retains the screen, records the old fault separately during checked source callbacks, requires functional test and provider completion certificates, and commits admission last. Generic fault clear cannot release a failed recovery. Original DRI lock/unlock normalizes retained server nesting and forces the next Mesa client through ctxOwner loss; timeout evidence remains cumulative with a certified completion watermark. Verified DOS return can lend only its reacquired original aliases for recovery. No new upstream code import or public SDK ABI.",
     "evidence": "docs/validation/fx-chromerec.md"
+  },
+  "fx_chromerec_part4_2026_12_21": {
+    "version": "X.Org server 1.7.7",
+    "review": "build/codex/evidence/chromerec-review-r1.md",
+    "adaptations": "Native recovery holds whole original DRILock/DRIUnlock across provider PREPARE, STOP/init/START, tests and commit; bounded acquisition refusal restores the original fault and leaves hardware untouched. Original block handler consumes the retained native request reference. No pristine or generated-original changes. Private retiring_failed marks only idle-proven destruction, with ordinary client hardware admission still closed; failed recovery close uses the owner proof instead of resynchronizing the failed EXA stream.",
+    "native_files": [
+      "src/kernel/drivers/video/xddx/server.c",
+      "src/kernel/drivers/video/xddx/dri.c",
+      "src/kernel/drivers/video/xddx/include/xddx_dri.h",
+      "src/kernel/drivers/video/xddx/include/xddx.h"
+    ],
+    "evidence": "docs/validation/fx-chromerec.md"
   }
 }

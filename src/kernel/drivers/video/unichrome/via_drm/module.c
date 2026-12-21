@@ -199,7 +199,9 @@ int uc_via_native_lock(struct uc_via_file *f, uint32_t context, unsigned flags)
     if (!f || !f->f.is_master || context != (uint32_t)f->ctx.handle ||
         (flags & ~0x3fu) || !maps_ready(f->d)) return -EINVAL;
     struct uc_via_device *d=f->d;
-    int e=uc_via_engine_claim(d);
+    /* drmGetLock owns the shared lock, not the command engine. In
+     * particular the server must acquire it before recovering a hung ring. */
+    int e=(flags&0x02u) ? uc_via_engine_claim(d) : acquire(d,UC_VIA_RING_BUDGET_US); /* _DRM_LOCK_QUIESCENT */
     if (e) return e;
     volatile unsigned *word=&d->master.lock.hw_lock->lock;
     unsigned old=__atomic_load_n(word,__ATOMIC_ACQUIRE);
@@ -218,16 +220,33 @@ int uc_via_native_unlock(struct uc_via_file *f, uint32_t context)
     if ((old & ~_DRM_LOCK_CONT)!=(_DRM_LOCK_HELD|context)) return -EINVAL;
     return __atomic_compare_exchange_n(word,&old,context,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE) ? 0 : -EAGAIN;
 }
+static bool stopped_for_close(struct uc_via_device *d)
+{
+    return d->lost && !d->recovering && priv(d) &&
+        !priv(d)->ring.virtual_start && !priv(d)->ring.map.handle &&
+        !d->stats.pinned_pages && !d->staging;
+}
+static bool failed_close(struct uc_via_file *f)
+{ return !f->f.is_master && stopped_for_close(f->d); }
 int uc_via_close(struct uc_via_file *f)
 {
     if (!f) return 0;
-    if (f->d->clients_paused) return -EBUSY;
+    if (f->d->clients_paused && !failed_close(f)) return -EBUSY;
     if (__atomic_load_n(&f->waiters,__ATOMIC_ACQUIRE)) return -EBUSY;
     struct uc_via_device *d = f->d;
     if (d->client_entries) return -EBUSY;
     if(f->f.is_master && d->lost && priv(d) && priv(d)->ring.map.handle) return -EBUSY;
     if (acquire(d, UC_VIA_WAIT_BUDGET_US)) return -EBUSY;
-    if (d->clients_paused || d->client_entries) { release(d); return -EBUSY; }
+    if ((d->clients_paused && !failed_close(f)) || d->client_entries) { release(d); return -EBUSY; }
+    /* drm_legacy_lock_release: release only this dying file's own context,
+     * including a lock obtained by the userspace CAS fast path. */
+    if (d->master.lock.hw_lock) {
+        volatile unsigned *word=&d->master.lock.hw_lock->lock;
+        unsigned old=__atomic_load_n(word,__ATOMIC_ACQUIRE);
+        if ((old&~(_DRM_LOCK_HELD|_DRM_LOCK_CONT))==(unsigned)f->ctx.handle)
+            (void)__atomic_compare_exchange_n(word,&old,(unsigned)f->ctx.handle,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
+        if (d->master.lock.file_priv==&f->f) d->master.lock.file_priv=NULL;
+    }
     ciuki_via_enter(d);
     ciuki_via_request_begin(d, f, UC_VIA_WAIT_BUDGET_US);
     driver.preclose(&d->dev, &f->f);                 /* via_reclaim_buffers_locked */
@@ -343,8 +362,12 @@ static int call_locked(struct uc_via_file *f, unsigned nr, void *data)
 static int call(struct uc_via_file *f, unsigned nr, void *data)
 {
     if (acquire(f->d, budget_of(nr))) return -EBUSY;
+    /* A permanently lost parked screen still owns allocator records.
+     * Only the master's original CPU-only FREEMEM destructor may cross
+     * this pause; commands and ordinary client admission remain closed. */
+    bool retiring=f->f.is_master && nr==DRM_VIA_FREEMEM && stopped_for_close(f->d);
     int e = f->d->clients_paused && !f->f.is_master ? -EAGAIN :
-        f->d->parked ? -EAGAIN : call_locked(f, nr, data);
+        f->d->parked && !retiring ? -EAGAIN : call_locked(f, nr, data);
     release(f->d);
     return e;
 }
@@ -486,6 +509,8 @@ int uc_via_recovery(struct uc_via_file *f, enum uc_via_recovery_event event)
                 ciuki_via_irq_restore(flags); ciuki_via_leave(d); return -EBUSY;
             }
         }
+        /* VIALeaveVT's lost-context protocol, under the server lock. */
+        v->sarea_priv->ctxOwner=~0u;
         d->clients_paused=true;
         if (!d->recovery_pending) {
             d->recovery_ring=d->ring_configured || v->ring.virtual_start!=NULL;
@@ -503,6 +528,12 @@ int uc_via_recovery(struct uc_via_file *f, enum uc_via_recovery_event event)
     }
     if (!d->recovering || !d->clients_paused) return -EINVAL;
     if (event==UC_VIA_RECOVERY_ABORT) {
+        /* Keep AGP backing, but run the original STOP/CPU-alias cleanup
+         * before allowing lost clients' CPU-only preclose to reclaim BOs. */
+        ciuki_via_enter(d);
+        ciuki_via_request_begin(d,f,UC_VIA_RING_BUDGET_US);
+        (void)via_dma_cleanup(&d->dev);
+        ciuki_via_request_end(d);ciuki_via_leave(d);
         d->lost=true; d->recovering=false; d->recovery_stage=0;
         return 0;
     }
@@ -565,6 +596,34 @@ int uc_via_recovery(struct uc_via_file *f, enum uc_via_recovery_event event)
     release(d);
     ciuki_via_request_end(d); ciuki_via_leave(d);
     return e;
+}
+bool uc_via_cpu_idle(struct uc_via_device *d)
+{
+    if (!d || d->recovering || d->lock_depth || d->client_entries || !maps_ready(d)) return false;
+    ciuki_via_enter(d);
+    ciuki_via_request_begin(d,NULL,UC_VIA_RING_BUDGET_US);
+    bool idle=!priv(d)->ring.virtual_start || via_wait_idle(priv(d));
+    idle=idle && !d->req.expired && !d->stats.pinned_pages && !d->staging;
+    ciuki_via_request_end(d);ciuki_via_leave(d);
+    return idle;
+}
+int uc_via_abandon(struct uc_via_file *f)
+{
+    if (!f || !f->f.is_master) return -EACCES;
+    struct uc_via_device *d=f->d;
+    if (d->open_files!=1 || !uc_via_cpu_idle(d)) return -EBUSY;
+    if (priv(d)->ring.virtual_start || priv(d)->ring.map.handle) return -EBUSY;
+    d->clients_paused=d->parked=d->recovering=d->recovery_pending=false;
+    d->session_captured=d->session_returning=false;
+    return 0; /* lost remains latched; only CPU teardown is admitted */
+}
+int uc_via_session_lost(struct uc_via_device *d)
+{
+    if (!d || d->recovering || d->lock_depth || !d->clients_paused ||
+        !priv(d) || priv(d)->ring.virtual_start || priv(d)->ring.map.handle ||
+        d->stats.pinned_pages || d->staging) return -EBUSY;
+    d->lost=true;
+    return 0;
 }
 /* Retained DRI1 VT transaction. The original OpenChrome callbacks own the
  * register/ring/offscreen sequences; this layer owns client admission and

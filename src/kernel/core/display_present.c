@@ -1320,8 +1320,9 @@ static int grant(struct process *d, struct ciuki_w32_display_args *a)
          * black and fenced: the desktop resumes it (COMPOSE first=0) and the
          * application keeps its mode, as a failed ChangeDisplaySettings or
          * SetDisplayMode keeps the current one; or the hold expires. */
-        active=true; blacked=true;lease_origin_generation=fb_generation;
+        active=true; blacked=true;
         fb_generation=f->generation;
+        lease_origin_generation=fb_generation;
         a->token=token; a->generation=fb_generation; a->mode=f->mode_id;
         a->surface=layout; a->scale=scale;
         whole_frame=true; flip_stale=false;

@@ -8,13 +8,22 @@
 
 static unsigned session_leaves,session_returns;
 static int session_leave_error,session_return_error;
+static bool dos_owner;
+bool dosvm_fullscreen_owner_active(void) { return dos_owner; }
+static int retained_stop(void *ctx)
+{
+    assert(ctx==&accel_ports_owned && changing && presenter.owner);
+    accel_stops++;accel_ports_owned=false;return 0;
+}
 static int retained_accel(void *ctx,const struct fb_device *next)
 {
     assert(ctx==&accel_ports_owned && changing && presenter.owner && !drawing);
+    assert(!fbdev_console_begin() && !drawing); /* no new writer during a yielding park */
     if (!next) {
         session_leaves++;
-        if (session_leave_error) return session_leave_error;
+        if (session_leave_error && session_leave_error!=-EINPROGRESS) return session_leave_error;
         assert(accel_ports_owned);accel_ports_owned=false;
+        if (session_leave_error) return session_leave_error;
     } else {
         session_returns++;
         assert(next==fbdev_get() && next->present && next->mapped &&
@@ -25,18 +34,91 @@ static int retained_accel(void *ctx,const struct fb_device *next)
     }
     return 0;
 }
-static const struct accel_ops session_ops={.ctx=&accel_ports_owned,.stop=stop_accel,
+static const struct accel_ops session_ops={.ctx=&accel_ports_owned,.stop=retained_stop,
     .capabilities=test_accel_caps,.sync=test_accel_sync,.cpu_ready=test_accel_ready,.session=retained_accel};
 static void session_fixture(void)
 {
     assert(!fbdev_session_retained());
     fixture();dos_physical_fixture();
+    contained_acceleration=NULL;accel_blocked=quarantine_block=false;dos_owner=false;
     acceleration=&session_ops;accel_ports_owned=true;
     session_leaves=session_returns=0;session_leave_error=session_return_error=0;
 }
-int main(void)
+static void watchdog_return(void)
+{
+    session_fixture();assert(!display_fullscreen_begin(0x13));
+    session_return_error=-ENOMEM;
+    assert(display_fullscreen_end()==-ENOMEM);
+    dos_owner=true;
+    unsigned before=session_returns;
+    for(unsigned i=0;i<5;i++) { g_ticks+=5000;display_watchdog_poll(); }
+    assert(fullscreen_display && session_returns==before); /* still the VM's display */
+    dos_owner=false;session_return_error=0;
+    g_ticks+=5000;display_watchdog_poll();
+    assert(!fullscreen_display && !changing && !suspended && acceleration==&session_ops);
+    assert(!fbdev_session_retained() && fbdev_get()->present);
+
+    for(unsigned firmware=0;firmware<2;firmware++) {
+        session_fixture();assert(!display_fullscreen_begin(0x13));
+        session_return_error=-EIO;fs_end_failure=firmware!=0;
+        assert(display_fullscreen_end()==-EIO);
+        for(unsigned i=0;i<6 && fullscreen_display;i++) {g_ticks+=5000;display_watchdog_poll();}
+        assert(!fullscreen_display && !changing && !suspended && !fbdev_session_retained());
+        assert(fbdev_get()->present && !acceleration && accel_stops==1);
+        assert(fbdev_console_begin());fbdev_console_end();
+    }
+    puts("r1 finding 1: production watchdog respects DOS ownership, retries retained return and abandons permanent native/firmware failures to a drawable desktop PASS");
+}
+static void partial_park(void)
+{
+    session_fixture();gen_t old=device.generation;
+    session_leave_error=-EINPROGRESS;
+    assert(display_fullscreen_begin(0x13)!=0);
+    assert(!changing && !fullscreen_display && !suspended && !fbdev_session_retained());
+    assert(acceleration==&session_ops && accel_ports_owned && session_returns==1 && device.generation==old && !switches);
+    puts("r1 finding 2: partial LeaveVT is recorded, front withdrawn, EnterVT rolls back the unchanged generation without firmware PASS");
+}
+static void quiesce_before_park(void)
+{
+    session_fixture();drawing=CONSOLE_BUSY;
+    assert(display_fullscreen_begin(0x13)==-EBUSY);
+    assert(!session_leaves && !session_returns && !fbdev_session_retained() && acceleration==&session_ops);
+    assert(device.present && device.mapped && !changing && !suspended && !fullscreen_display);
+    drawing=0;
+    assert(!display_fullscreen_begin(0x13) && !display_fullscreen_end());
+    puts("r1 finding 4: busy console refuses before park; the front and presentation remain live and retry succeeds PASS");
+}
+static int failed_live(void *ctx) { assert(ctx==&accel_ports_owned);return -EIO; }
+static void failed_recovery_cpu(void)
+{
+    session_fixture();struct accel_ops failed=session_ops;failed.recover_live=failed_live;acceleration=&failed;
+    assert(!recover_mode(device.mode_id,false));
+    assert(!acceleration && contained_acceleration==&failed && !changing && !switching && device.present);
+    assert(fbdev_console_begin());fbdev_console_end();
+    uint32_t rgb=0x00123456;struct fb_surface frame={&rgb,1,1,4,4};struct fb_rect rect={0,0,1,1};
+    assert(!fbdev_present(&frame,&rect));
+    assert(device.mapped[0]==0x56 && device.mapped[2]==0x12);
+    assert(!display_fullscreen_begin(0x13) && !fbdev_session_retained());
+    assert(!session_leaves && accel_stops==1 && !contained_acceleration);
+    assert(!display_fullscreen_end() && device.present && !changing && !suspended);
+    session_fixture();failed.stop=stop_accel;acceleration=&failed;
+    adapter=&reset_driver;accel_safe=false;accel_stop_error=-EIO;suspended=true;
+    assert(!recover_mode(device.mode_id,false));
+    assert(hardware_reset_calls==1 && device.present && fbdev_cpu_ready() && !changing && !switching);
+    suspended=false;
+    puts("r1 finding 3: failed live certificate withdraws acceleration, keeps the contained lifetime, console and CPU desktop present succeed PASS");
+}
+int main(int argc,char **argv)
 {
     assert(!fbdev_buffers_reserve());
+    if(argc==2) {
+        if(!strcmp(argv[1],"retry"))watchdog_return();
+        else if(!strcmp(argv[1],"partial"))partial_park();
+        else if(!strcmp(argv[1],"quiesce"))quiesce_before_park();
+        else if(!strcmp(argv[1],"cpu"))failed_recovery_cpu();
+        else assert(0);
+        free(aperture);free(window);free(firmware_window);return 0;
+    }
     session_fixture();session_leave_error=-ENOMEM;
     assert(display_fullscreen_begin(0x13)!=0 && !changing && !fullscreen_display && !suspended);
     assert(session_leaves==1 && !session_returns && !accel_stops && accel_ports_owned && !switches);
@@ -69,6 +151,7 @@ int main(void)
         assert(fbdev_get()->generation==next && session_returns==2 && !accel_stops && !switches);
         display_frame_complete(next,true);
     }
+    watchdog_return();partial_park();quiesce_before_park();failed_recovery_cpu();
     free(aperture);free(window);free(firmware_window);
     puts("Common retained DOS session: reserve/park refusal, VGA handback, firmware failure without fallback, new lease, failed remap retention, retry without new firmware/generation and repeated restore PASS");
     return 0;

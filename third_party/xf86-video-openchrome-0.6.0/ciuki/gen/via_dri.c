@@ -669,7 +669,7 @@ VIADRICloseScreen(ScreenPtr pScreen)
         drmAgpRelease(pVia->drmmode.fd);
     }
 
-    if (pVia->native_vt_failed || (xddx_current && xddx_current->fault)) return;
+    if ((pVia->native_vt_failed && (!xddx_current || !xddx_current->retiring_failed)) || (xddx_current && xddx_current->fault)) return;
     if (pVia->driOffScreenSave) {
         if (!viaNativeDRISnapshotFree(pVia)) return;
         pVia->driOffScreenSave=NULL;
@@ -683,7 +683,7 @@ VIADRICloseScreen(ScreenPtr pScreen)
     if (pVia->pDRIInfo) {
         if ((pVIADRI = (VIADRIPtr) pVia->pDRIInfo->devPrivate)) {
             VIADRIIrqExit(pScrn, pVIADRI);
-            if (pVia->native_vt_failed || (xddx_current && xddx_current->fault)) return;
+            if ((pVia->native_vt_failed && (!xddx_current || !xddx_current->retiring_failed)) || (xddx_current && xddx_current->fault)) return;
             free(pVIADRI);
             pVia->pDRIInfo->devPrivate = NULL;
         }
@@ -982,8 +982,12 @@ viaDRIOffscreenSave(ScrnInfoPtr pScrn)
                        strerror(-err));
             /* A failed asynchronous operation may still own dst. Never
              * CPU-copy, free or overwrite it without a device stop proof. */
-            viaNativeDRIFail(pVia, "openchrome_dri_offscreen_dma");
-            return;
+            if (!xddx_current || !xddx_current->retiring_failed) {
+                viaNativeDRIFail(pVia, "openchrome_dri_offscreen_dma");
+                return;
+            }
+            /* The lost transport refused before submission. The owner
+             * proved idle and all clients closed: original CPU fallback. */
         }
         memcpy(dst, src, srcSize);
         drm_bo_unmap(pScrn, pVia->driOffScreenMem);

@@ -196,7 +196,8 @@ static bool io_valid(void *ctx)
     (void)ctx;
     return registers && registry_valid(register_claim,register_gen) &&
         (!scratch_mapping || registry_valid(scratch_claim,scratch_gen)) && engine.fb &&
-        registry_valid(engine.fb->handle,engine.generation);
+        ((engine.retiring && engine.session_away && engine.quarantined && engine.cpu_safe) ||
+         registry_valid(engine.fb->handle,engine.generation));
 }
 static uint8_t input_status(void *ctx)
 {
@@ -226,7 +227,8 @@ static int release_claim(int *handle, gen_t generation)
     if (!err && r->state==RS_ACTIVE) err=registry_quiesce(*handle,generation,release_idle);
     if (!err) err=registry_release(*handle,generation);
     if (!err) *handle=-1;
-    else registry_quarantine(*handle,generation);
+    else if (!engine.session_away || (err!=-EBUSY && err!=-EAGAIN && err!=-EINTR))
+        registry_quarantine(*handle,generation);
     return err;
 }
 /* Called only before hardware was touched or by the authoritative successful
@@ -300,9 +302,15 @@ static int access_session(struct uc_engine *e,bool resume)
 }
 static int stop_adapter(void *ctx)
 {
-    if (!registers && engine.cpu_safe) return 0;
-    int idle=engine.ops.sync(ctx);
+    if (!registers && engine.cpu_safe && !engine.session_away) return 0;
+    int idle=engine.session_away && engine.cpu_safe ? 0 : engine.ops.sync(ctx);
     if (idle) return idle; /* sync's fault path hides independently */
+    if (engine.session_away) {
+        /* The ordinary engine stop marks permanent loss before the 3D
+         * close, so its paused files can take the CPU-only device-loss path. */
+        int parked=engine_stop(ctx);
+        if (parked && (parked!=-EIO || !engine.cpu_safe)) return parked;
+    }
     int render_stop=uc3d_owner_stop(&engine);
     if (render_stop) return render_stop;
     /* The DDX returns its borrowed DRM descriptors before the one master
@@ -358,7 +366,7 @@ static const struct accel_ops *fallback(void)
 {
     if (!registers || !engine.ops.sync) return 0;
     (void)engine.ops.sync(&engine);
-    return &engine.ops;
+    return engine.quarantined && engine.cpu_safe ? NULL : &engine.ops;
 }
 static void quarantine(const char *why)
 {

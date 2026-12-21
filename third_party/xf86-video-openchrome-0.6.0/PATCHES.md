@@ -1145,3 +1145,39 @@ publish storage authority and clear quarantine; failed DOS return retries
 retain the same screen, BOs, clients and verified display generation.
 Source versions, immutable links and hashes are recorded in UPSTREAM.json
 `fx_chromerec_part3_2026_12_21`; no pristine bytes, PCI IDs or UAPI change.
+
+Part 4 provenance correction: the engine step is `umsAccelInit`'s
+ScreenInit sequence (`via_ums.c:653–657`), without its BO allocations;
+`viaInit3DState` comes from `viaInitExa`. EnterVT contributes
+`viaRestoreVideo`, `viaDRIOffscreenRestore` and `DRIUnlock`. Its
+`kickVblank` is omitted in live recovery because that transaction never
+uninstalls the IRQ. The Part 3 directive incorrectly attributed these
+engine initializers to EnterVT; this correction is reported to the lead.
+
+## 2026-12-21 — fx-chromerec Part 4: failed lifetime containment
+
+No pristine or generated original algorithm changes. Native port glue
+observes the original bounded 2D idle predicate after a failed certificate,
+keeps the original server DRI lock across the entire recovery transaction,
+and permits original CloseScreen/resource destruction of a permanently
+failed lifetime only after independent idle and client-close proofs.
+Quarantine is never cleared by that destruction. Kernel DDX glue makes
+post-LeaveVT park steps idempotent and reports partial ownership explicitly;
+its ordinary stop also owns the retained failed/away lifetime. All original
+engine, video, VT, offscreen and resource callbacks remain whole.
+Permanent parked application retirement restores only native lease/alias
+authority for the original destructors, with a separate idle-proven private
+scope; it never enters VT or resumes clients. Released aliases cannot skip
+ordinary stop, and already destroyed BOs are not adopted on its retry.
+The native 3D owner adopts the parked heap's new authority before its
+ordinary retirement, without remapping or qualification; the VGA/register
+leases remain parked while clients still prevent owner destruction.
+A native try gate serializes failed application retirement with owner
+stop/recovery/VT transitions; it never waits in the reverse presenter/DRM
+order. Canonical coverage attempts owner stop inside original application
+retirement and requires a non-destructive EBUSY.
+Completed stop is idempotent; a retry after transport unbind skips the
+detached provider context, including a partial final access retirement.
+Source provenance and native adaptation inventory are in UPSTREAM.json
+`fx_chromerec_part4_2026_12_21`; evidence is in
+`docs/validation/fx-chromerec.md` and the Part 4 implementer report.

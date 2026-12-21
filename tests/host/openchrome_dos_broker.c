@@ -8,6 +8,8 @@
 #include "openchrome_dos_broker.h"
 static struct resource boot_resources[64];
 static unsigned boot_resource_count;
+static bool refuse_session_claim;
+void chrome_bios_refuse_session_claim(void) { refuse_session_claim=true; }
 
 void chrome_bios_init(unsigned bpp)
 {
@@ -73,10 +75,16 @@ void chrome_bios_finish(void)
 struct resource *chrome_bios_registry_entries(void) { return res; }
 unsigned chrome_bios_registry_count(void) { return registry_count(); }
 int chrome_bios_registry_claim(enum res_type t,uint32_t a,uint32_t b,const char *name,bool share)
-{ return registry_claim(t,a,b,name,share); }
+{
+    if (refuse_session_claim && !strcmp(name,"unichrome-dos-session")) {
+        refuse_session_claim=false;return -ENOMEM;
+    }
+    return registry_claim(t,a,b,name,share);
+}
 int chrome_bios_registry_claim_reserved(int h,gen_t g,const char *name)
 { return registry_claim_reserved(h,g,name); }
 int chrome_bios_registry_activate(int h,gen_t g) { return registry_activate(h,g); }
+int chrome_bios_registry_quiesce_cancel(int h,gen_t g) { return registry_quiesce_cancel(h,g); }
 int chrome_bios_registry_quiesce(int h,gen_t g,registry_idle_proof_fn proof)
 { return registry_quiesce(h,g,proof); }
 int chrome_bios_registry_release(int h,gen_t g) { return registry_release(h,g); }

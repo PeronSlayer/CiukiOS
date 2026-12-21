@@ -120,15 +120,19 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
 static int close_device(void *ctx) {
     if(!ctx) return 0;
     struct uc_client *m=ctx;if(m->service->busy || m->service->queued) return -EBUSY;
-    if(session_paused(m->device))return -EBUSY;
     struct uc_engine *engine=m->device->engine;
+    struct uc_via_stats stats={0};
+    if (engine->drm) uc_via_stats_get(engine->drm,&stats);
+    bool failed=stats.lost && !stats.recovering && !stats.ring_up &&
+        !stats.pinned_pages && !stats.staging_buffers && engine->cpu_safe;
+    if(session_paused(m->device) && !failed)return -EBUSY;
     int e=0;
     if(m->application) {
         if(!uc_ddx_xvmc_close)return -EOPNOTSUPP;
-        e=media_enter(m);
+        e=failed ? 0 : media_enter(m);
         if(e)return e;
         e=uc_ddx_xvmc_close(engine,m->application,m->application_pid);
-        media_leave(m);
+        if (!failed) media_leave(m);
         if(e)return e;
         m->application=NULL;
     }
@@ -136,9 +140,11 @@ static int close_device(void *ctx) {
     e=m->sarea_map && engine->drm_map_close ? engine->drm_map_close(m->sarea_map) : 0;
     if(e) return e;
     m->sarea_map=NULL;
-    e=uc3d_mesa_retire(m->device,&m->config);if(e) return e;
+    /* A stopped lost device has no live command stream to retire. Its
+     * file preclose reclaims CPU allocator records; never submit guards. */
+    e=failed ? 0 : uc3d_mesa_retire(m->device,&m->config);if(e) return e;
     if(m->file) { e=uc_via_close(m->file);if(e) return e;m->file=NULL; }
-    if(engine->drm_stop) { e=engine->drm_stop(engine);if(e) return e; }
+    if(!failed && engine->drm_stop) { e=engine->drm_stop(engine);if(e) return e; }
     struct render3d_service *s=m->service;uc_mesa_destroy(m->drm);s->host.free(s->host.ctx,m);return 0;
 }
 struct via_call {

@@ -8,6 +8,7 @@
  * nothing specific to one driver: that comes through struct xddx_driver. */
 #include "xddx.h"
 #include "xddx_drm.h"
+#include "xddx_dri.h"
 #include "dri2.h"
 #include "xddx_xvmc.h"
 extern bool xddx_xvmc_busy(ScreenPtr) __attribute__((weak));
@@ -320,7 +321,7 @@ static int close_screen(struct xddx *p, struct xddx_screen *s)
     } else {
         /* fx-ddxintel: a port that needs its owner's stop proof after an
          * engine timeout never synchronizes the timed-out engine again. */
-        if (p->state == XDDX_ACTIVE && !engine_lost(p)) quiesce(p, s);
+        if (p->state == XDDX_ACTIVE && !engine_lost(p) && !p->recovery_failed && !p->retiring_failed) quiesce(p, s);
         /* Checked owners must retain the old screen and its mapping ledger
          * until the engine drained. Legacy drivers may reset in CloseScreen. */
         if ((p->sv->physical_read || p->sv->drm) && p->fault) return result(p);
@@ -716,8 +717,16 @@ int xddx_recover(struct xddx *p,bool verified_vt_return)
     /* A provider's prepare closes every client entry, including calls that
      * can sleep before publishing a file. No hardware work before it succeeds.
      * An interrupted LeaveVT may already own the same retained exclusion. */
-    int e=p->sv->dri1_vt ? p->sv->dri1_vt(p->sv->drm_ctx,XDDX_DRI1_RECOVER_PREPARE) : 0;
+    int e=xddx_dri1_recover_lock(p);
     if (e) return e;
+    e=p->sv->dri1_vt ? p->sv->dri1_vt(p->sv->drm_ctx,XDDX_DRI1_RECOVER_PREPARE) : 0;
+    if (e) {
+        if (!s->dri1_vt_retained) {
+            const char *fault=p->fault;p->fault=NULL;
+            (void)xddx_dri1_recover_unlock(p);p->fault=fault;
+        }
+        return e;
+    }
     enum xddx_state previous_state=p->state;
     Bool previous_vt=s->scrn->vtSema;
     if (!p->recovery_fault) p->recovery_fault=p->fault;
@@ -748,6 +757,7 @@ int xddx_recover(struct xddx *p,bool verified_vt_return)
     /* Positive certificate: device tests and the provider's final DMA/IRQ
      * obligations all passed. Native publication below never yields. */
     if (p->sv->dri1_vt) e=p->sv->dri1_vt(p->sv->drm_ctx,XDDX_DRI1_RECOVER_COMMIT);
+    if (!e) e=xddx_dri1_recover_unlock(p);
     if (e) {
         p->fault="xddx_recovery_commit_failed";
         p->recovering=false;

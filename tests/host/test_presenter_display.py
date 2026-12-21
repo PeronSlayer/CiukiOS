@@ -323,7 +323,7 @@ class PresenterTests(unittest.TestCase):
         print(result.stdout,end='')
     def test_retained_dos_fullscreen_lease(self):
         program,env=self.build('tests/host/display_session_lease_test.c',[
-            '-fsanitize=address,undefined',str(ROOT/'src/kernel/core/display_present.c')])
+            '-fsanitize=address,undefined','-Wl,--wrap=display_present_session_end',str(ROOT/'src/kernel/core/display_present.c')])
         result=subprocess.run([program],capture_output=True,text=True,env=env)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         print(result.stdout,end='')

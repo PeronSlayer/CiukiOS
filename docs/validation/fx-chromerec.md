@@ -1,5 +1,86 @@
 # VIA recovery and retained-client handback
 
+## Part 4 research contract (review r1)
+
+Clock read before this entry: `2026-12-21T17:40:55+01:00`.
+Part 4 supersedes the Part 3 assertions about failure presentation and
+whole-SAREA restoration. The review's failure cases require explicit retry,
+rollback, containment and destruction, as well as successful recovery.
+
+Rechecked online against the pinned source:
+[OpenChrome 0.6.0 LeaveVT/EnterVT](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_driver.c#L303-L400)
+holds the original server DRI lock, invalidates ctxOwner before stopping,
+and unlocks after restoration. Recovery must keep that lock throughout its
+transaction; it must never memcpy the userspace lock or drawable records.
+[Mesa 7.11.2 viaGetLock](https://github.com/notaz/mesa/blob/mesa-7.11.2/src/mesa/drivers/dri/unichrome/via_context.c#L895-L922)
+only re-emits state when its slow lock path observes changed ctxOwner.
+[Linux 6.1.100 DRM lock ownership](https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/drm_lock.c)
+also requires releasing a dying file's own lock at close.
+
+The engine initialization comes from
+[`umsAccelInit` (ScreenInit)](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_ums.c#L634-L661),
+without reallocating its retained BOs, plus `viaInit3DState` from EXA
+initialization. It is not an EnterVT engine reset. EnterVT contributes
+video/offscreen restoration and DRIUnlock; its `kickVblank` is omitted in
+live recovery because that transaction never uninstalls the IRQ. This
+corrects the Part 3 directive's provenance discrepancy.
+
+The read-only Resource Kit `wrkc24_3.htm:202–212` and
+`wrkc26_5.htm:12–30` confirms CPU DIB presentation after acceleration
+failure. Idle must be proved before permitting CPU drawing. A failed
+certificate keeps device quarantine and must restore the common fallback.
+The common DOS transaction must preflight framebuffer quiescence before
+parking, cancel that reservation on a pre-LeaveVT refusal, and retain an
+explicit partial park after LeaveVT. Its production watchdog retries only
+after the DOS owner leaves, then uses ordinary owner stop and fallback
+when return cannot finish. No new device register sequence is introduced.
+
+Failed-lifetime CloseScreen also traverses LeaveVT's offscreen save. The
+pinned [original `viaDRIOffscreenSave`](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_dri.c#L908-L949)
+already has a complete CPU memcpy fallback after DMA refusal. Normal native
+operation retains its snapshot on DMA failure because completion may be
+unknown. After permanent failure, all clients closed and independent idle
+proofs, teardown may use that original CPU fallback, with ordinary CPU
+snapshot backing, while the lost transport refuses DMA before submission.
+It does not re-admit hardware or clear fault/quarantine flags. This avoids
+requiring a failed DMA certificate merely to destroy an idle screen.
+
+Ordinary lock acquisition uses the original DRM software/hardware lock
+without an implicit engine-idle wait. Only the original
+`_DRM_LOCK_QUIESCENT` flag requests that wait; otherwise a hung ring would
+prevent acquiring the very lock required to recover it. The module test
+checks both policies against a hung ring.
+
+Permanent parked-lifetime destruction also reacquires its exclusive native
+aliases and storage for the original destructors, without EnterVT or client
+admission. A private retirement scope validates the register lease after
+the old front has been withdrawn; it requires quarantine and independent
+CPU-idle proof. It never grants general rendering or CPU ownership of an
+unknown writer. Released register mappings cannot make ordinary stop skip
+the retained owner. Once a client destructor releases a BO, subsequent
+owner-stop retries do not try to reacquire that destroyed BO.
+Heap authority is adopted before ordinary 3D-owner retirement, without a
+new heap mapping or qualification. VGA/register authority remains parked
+while live clients prevent destruction. CPU metadata admission is distinct
+from checked register I/O, which still requires its concrete owner lease.
+The original [Linux VIA FREEMEM](https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/via/via_dri1.c#L2714-L2737)
+only removes CPU allocator/owner-list records. A permanently lost, stopped
+parked master's destructor can call it while clients remain paused;
+allocations and command submission still refuse. The canonical parked
+media test exposed the earlier unconditional parked refusal as a libdrm
+retry timeout. The module test now checks the exact narrow admission and
+the continued allocation/client-command refusals.
+Failed media close holds the existing DRM exclusion but bypasses ordinary
+drawing admission. A native non-blocking transition gate therefore
+serializes its original resource destructors with owner stop, recovery and
+VT transitions. It never waits in the reverse presenter/DRM order. The
+canonical test attempts owner stop from inside original application
+retirement and requires EBUSY before any lifetime can change.
+Completed owner stop is idempotent. A retry after transport unbind never
+calls its freed provider context; partial final access retirement also
+skips the detached transport. The canonical failed-lifetime test stops the
+owner again after complete unbind.
+
 ## Part 3 research contract
 
 Clock read before this entry: `2026-12-21T14:20:37+01:00`.
@@ -443,3 +524,37 @@ Exact commands, results, logs, primary-source comparison and lead reruns
 are in `build/codex/chromerec-report.md`, Part 3. No physical or image
 qualification is claimed; hardware/admission tiers are unchanged.
 Source/test/import diff SHA-256: `5a2f0c76177c2a44776a62f0fb96082dacc013e902107ffcb40dbb7d1d82f055`.
+
+
+## Part 4 verification results
+
+Clock read with `date --iso-8601=seconds` before this entry: `2026-12-21T20:25:36+01:00`.
+All eight round-1 findings are implemented. The final host matrix has 43 distinct
+successful commands, with the six intentional reverted-fix assertion
+failures recorded separately. The complete VIA/OpenChrome family and
+shared DRM/xddx/render3d suites, all five presenter groups, the selected
+DirectDraw runtime cases, common retained DOS/lease/mode transactions,
+kmod integration, ABI layout, generated API/views/schema and hardware-ledger
+checks pass. Final canonical coverage includes live failed recovery and
+permanent parked WGL/media teardown in both pixel formats, owner-stop
+exclusion during media retirement, and repeated stop after complete unbind.
+
+The full verification table, source/test/import diff hash, per-finding
+negative controls, primary sources, resolved development failures and exact
+outside-sandbox lead commands are in
+`build/codex/chromerec-report.md`, Part 4. Every host command ran sequentially
+under `nice -n 19 timeout 900`. The sandbox used the owner's explicit
+`ASAN_OPTIONS=detect_leaks=0`, `CIUKI_SKIP_H1=1` and
+`CIUKI_SKIP_I386=1`; default LeakSanitizer and native i386/H1 execution remain
+lead environment gates. A read-only shared Nouveau generated-source cache
+was replaced temporarily by a worktree-local cache for module checks; the
+original symlink was restored and no shared cache was written.
+
+No public ABI/SDK header changed, no new panic call was added, and pristine
+upstream checks and cross-library `nm` duplicate-definition audits pass.
+No code obligation or owner decision remains in this lane. Lead cross-review,
+integration with the frontend/rotation/H6 lanes, image acceptance and
+physical functional qualification remain. Host register/packet models do
+not establish physical decoded pixels or hardware hang recovery; no hardware
+admission/evidence was promoted. No image, QEMU, systemd scope, Git mutation
+or development-diary edit was performed.

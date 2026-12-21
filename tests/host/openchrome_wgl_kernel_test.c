@@ -5,8 +5,31 @@
 #include "src/kernel/drivers/video/unichrome/unichrome3d.h"
 #include "src/kernel/drivers/video/drm/drm.h"
 #include "drm_transport_model.h"
+#include "xddx_legacy.h"
 
 bool uc3d_precision_gate=true; /* Precision-policy input for already qualified-device calls. */
+int __real_uc_ddx_xvmc_close(struct uc_engine *,struct chrome_application *,uint32_t);
+static struct uc_engine *closing_media_engine;
+static unsigned retirement_exclusions;
+int __wrap_uc_ddx_xvmc_close(struct uc_engine *e,struct chrome_application *a,uint32_t pid)
+{
+    assert(!closing_media_engine);closing_media_engine=e;
+    int error=__real_uc_ddx_xvmc_close(e,a,pid);
+    closing_media_engine=NULL;
+    if(error)fprintf(stderr,"media close error=%d away=%u safe=%u quarantined=%u fault=%s\n",error,
+        e->session_away,e->cpu_safe,e->quarantined,xddx_current && xddx_current->fault ? xddx_current->fault : "none");
+    return error;
+}
+int __real_chrome_port_application_retire(struct chrome_port *,struct chrome_application *,uint32_t);
+int __wrap_chrome_port_application_retire(struct chrome_port *p,struct chrome_application *a,uint32_t pid)
+{
+    assert(closing_media_engine && uc_ddx_stop(closing_media_engine)==-EBUSY);
+    retirement_exclusions++;
+    int error=__real_chrome_port_application_retire(p,a,pid);
+    if(error)fprintf(stderr,"original application retirement error=%d fault=%s\n",error,
+        xddx_current && xddx_current->fault ? xddx_current->fault : "none");
+    return error;
+}
 
 void chrome_wgl_begin(unsigned,unsigned,int);
 void chrome_wgl_draw(void);
@@ -38,6 +61,13 @@ static int heap_session(struct uc_engine *e,bool resume)
 }
 static bool retired_idle(int h,gen_t generation)
 { (void)h;(void)generation;return !wgl_service && !wgl_entered && !wgl_mapped; }
+static bool exited_client(uint32_t pid,uint32_t token,uint32_t generation)
+{ (void)token;(void)generation;assert(pid==10);return false; }
+static bool closed_heap_idle(int handle,gen_t generation)
+{
+    return handle==retained_heap && generation==retained_heap_generation &&
+        wgl_service && !wgl_service->drm && !wgl_entered && !wgl_mapped && bound_engine->cpu_safe;
+}
 static uint32_t mem_read(void *ctx,uint32_t at,unsigned bytes)
 { (void)ctx;assert(bytes<=4 && at+bytes<=8u<<20);uint32_t v=0;memcpy(&v,pixels+at,bytes);return v; }
 static void mem_write(void *ctx,uint32_t at,uint32_t value,unsigned bytes)
@@ -356,6 +386,20 @@ int main(int argc,char **argv)
                 assert(page_live_bytes==live_bytes && page_nodes==nodes);
             }
             page_fail_at=0;page_run_limit=1u<<20;
+            if (!cycle && !window) for (unsigned failure=1;failure<=4;failure++) {
+                if (failure<=2) {uc_replay_ensure_irq();park_obstruction=failure;}
+                else if (failure==3) session_release_refusal=true;
+                else chrome_bios_refuse_session_claim();
+                size_t backing=page_live_bytes;
+                uint32_t generation_before=e.generation;
+                assert(chrome_display_begin()!=0);
+                assert(!e.session_away && !e.quarantined && e.active && !xddx_current->fault);
+                assert(!park_obstruction && !session_release_refusal && wgl_service->drm==original_file);
+                assert(e.generation==generation_before && chrome_bios_calls()==calls);
+                assert(page_live_bytes==backing && active_claims()==held && live_aliases==aliases);
+                chrome_display_repaint();
+                chrome_wgl_draw();
+            }
             uint8_t *saved=malloc(d.heap.bytes);assert(saved);
             memcpy(saved,pixels+d.heap.first,d.heap.bytes);
             assert(!(window?chrome_display_begin_vbe():chrome_display_begin()) &&
@@ -433,15 +477,64 @@ int main(int argc,char **argv)
         }
         assert(wgl_commands && full_presents==
 #ifdef CHROME_DOS_BROKER
-            3*(cycle+1) && window_presents==3*(cycle+1));
+            3*(cycle+1)+4 && window_presents==3*(cycle+1));
 #else
             2*(cycle+1) && window_presents==2*(cycle+1));
 #endif
+        if (cycle==2) {
+            if (bpp==16) {
+                assert(!module_quiesce(&e));
+                assert(!registry_quiesce(retained_heap,retained_heap_generation,closed_heap_idle));
+                assert(!registry_release(retained_heap,retained_heap_generation));
+                retained_heap=-1;e.render_session=NULL;
+            }
+            /* A process dies after a failed certificate. Its original
+             * kernel Mesa file has no userspace mapping in this case. */
+            struct ciuki_w32_render3d_args dead={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,
+                .token=11,.generation=e.generation,.width=640,.height=480,.format=bpp,.levels=bpp==16?16:24,
+                .resource=bpp==16?CIUKI_DRM_IOCTL_XVMC:0};
+            struct ciuki_drm_info info={0};dead.bytes=sizeof(info);
+            assert(!drm_dispatch_lease(wgl_service,10,&dead,&info,sizeof(info),&fb));
+            if (bpp==16) {
+                struct media_exchange dying={.args=dead};
+                xvmc_storage_model=true;xvmc_mpeg_status=0x204;xvmc_hqv_status=0;
+                application_exercise(media_call,&dying);
+            }
+            if (getenv("CHROME_PARKED_TEARDOWN")) {
+                assert(!e.ops.session(&e,NULL) && e.session_away);
+                assert(uc_ddx_stop(&e)==-EIO && e.session_away && e.cpu_safe && e.quarantined);
+                assert(!render3d_recovery_begin(wgl_service));
+            } else {
+                assert(!render3d_recovery_begin(wgl_service));
+                uc_replay_recovery_hang(true);recovery_skip_copy=true;
+                assert(uc_ddx_recover(&e)<0 && e.cpu_safe && e.quarantined);
+            }
+            assert(!render3d_recovery_end(wgl_service,false) && wgl_service->recovery_pending);
+            drm_reap(wgl_service,exited_client);
+            assert(!wgl_service->drm);
+            int stopped_error=uc_ddx_stop(&e);
+            if(stopped_error)fprintf(stderr,"failed-lifetime stop=%d fault=%s binding=%u module=%u\n",
+                stopped_error,xddx_current && xddx_current->fault ? xddx_current->fault : "none",binding!=NULL,e.drm!=NULL);
+            assert(!stopped_error && !binding && !e.drm && !xddx_current);
+            assert(!uc_ddx_stop(&e)); /* completed stop never revisits the freed transport */
+            if (bpp==16) {
+                assert(retirement_exclusions);
+                puts("r1 finding 6: owner-transition exclusion during media retirement PASS");
+            }
+            wgl_service->hardware_retired=true;
+            assert(!render3d_close(wgl_service));
+            recovery_skip_copy=false;
+            xvmc_storage_model=false;
+            puts("r1 finding 6: canonical failed recovery, process exit, actual Mesa/media file reap, ordinary DDX stop and complete master/module unbind PASS");
+        }
         free(wgl_service);wgl_service=NULL;d.consumer=NULL;
-        assert(!registry_quiesce(retained_heap,retained_heap_generation,retired_idle));
-        assert(!registry_release(retained_heap,retained_heap_generation));
+        if (retained_heap>=0) {
+            assert(!registry_quiesce(retained_heap,retained_heap_generation,retired_idle));
+            assert(!registry_release(retained_heap,retained_heap_generation));
+        }
         e.render_session=NULL;retained_heap=-1;
 #ifdef CHROME_DOS_BROKER
+        if (cycle!=2) {
         assert(!chrome_display_begin() && chrome_bios_leases());
         unsigned firmware_claims=active_claims(),calls=chrome_bios_calls();
         assert(uc_ddx_start(&e,&functions[3],&fb,&io,(uint8_t *)registers,8u<<20)<0);
@@ -456,6 +549,10 @@ int main(int argc,char **argv)
                 fprintf(stderr,"claim %u %s state=%u range=%x-%x\n",i,claims[i].owner,claims[i].state,claims[i].start,claims[i].end);
         }
         assert(!restored && active_claims()==baseline+1);
+        } else {
+            uc_ddx_module_release();
+            assert(!page_nodes && !page_live_bytes && active_claims()==baseline+1);
+        }
 #else
         assert(!uc_ddx_stop(&e));uc_ddx_module_release();
         assert(active_claims()==baseline+1 && !live_aliases && !reserved_windows);

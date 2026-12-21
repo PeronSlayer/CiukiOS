@@ -17,4 +17,5 @@ int xddx_dri1_busy(void);
 int xddx_dri1_resume(struct xddx *);
 int xddx_dri1_pause(struct xddx *);
 int xddx_dri1_recover_lock(struct xddx *);
+int xddx_dri1_recover_unlock(struct xddx *);
 #endif

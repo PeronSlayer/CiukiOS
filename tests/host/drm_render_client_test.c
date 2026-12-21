@@ -304,7 +304,11 @@ static void beside_the_lease(void)
     CHECK(m.polls == polls + 1 && !s->quarantined);
     /* Process exit (drm_release of its files): only that process's client. */
     dead_pid = 30;
+    s->recovery_pending=true;s->recovery_attempting=true;
+    drm_reap(s,reap_live);CHECK(drm_render_count(s)==2);
+    s->recovery_attempting=false;
     drm_reap(s, reap_live);
+    s->recovery_pending=false;
     dead_pid = 0;
     CHECK(drm_render_count(s) == 1 && render_ioctl_as(s, 20, r1) == 1001 && render_ioctl_as(s, 30, r2) == -EACCES);
     CHECK(m.unreserves == 0);

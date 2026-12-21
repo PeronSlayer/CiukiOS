@@ -1730,3 +1730,17 @@ Original X.Org 1.7.7 DRILock/DRIUnlock normalize the retained server lock so
 the next Mesa lock takes the ctxOwner lost-context path. No pristine source
 or generated original view changes. Source identity and protocol research
 are in UPSTREAM.json `fx_chromerec_part3_2026_12_21`.
+
+## 2026-12-21 — fx-chromerec Part 4: original DRI lock across recovery
+
+Whole original X.Org 1.7.7 DRI lock/unlock/block/wakeup functions and their
+generated views remain unchanged. The native server acquires DRILock
+before provider PREPARE closes admission, verifies its actual shared lock
+ownership, and keeps it through STOP/init/START/device tests/publication.
+Original DRIUnlock and, for a retained native VT request, its original block
+handler release the corresponding references only after the certificate.
+A bounded lock refusal restores the earlier fault and performs no hardware
+step. Provider-preparation failure releases a newly acquired ordinary
+server lock; a retained VT keeps its existing lock. No whole userspace
+SAREA restore is part of recovery. Source identity, native adaptation and
+regression evidence are in UPSTREAM.json `fx_chromerec_part4_2026_12_21`.

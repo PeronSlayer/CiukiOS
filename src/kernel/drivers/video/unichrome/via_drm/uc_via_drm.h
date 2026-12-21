@@ -151,6 +151,14 @@ void uc_via_poll(struct uc_via_device *);
  * budget, or the ring did not reach idle (device lost); nothing is held and
  * release must not be called. */
 int uc_via_engine_claim(struct uc_via_device *);
+/* Bounded idle observation, never clears loss/admission or retires backing. */
+bool uc_via_cpu_idle(struct uc_via_device *);
+/* End a permanently failed, stopped lifetime after all client files close.
+ * Does not clear lost or certify acceleration. */
+int uc_via_abandon(struct uc_via_file *);
+/* Mark an idle parked lifetime permanently lost, retaining client backing
+ * until CPU-only close and ordinary master teardown can collect it. */
+int uc_via_session_lost(struct uc_via_device *);
 /* Kernel master only. begin closes client admission without changing their
  * files/BOs. park follows the original DDX ring/offscreen save and detaches
  * hardware progress; return restores IRQ service before EnterVT. commit is

@@ -105,8 +105,14 @@ bool registry_valid(int h,gen_t g)
 #ifdef CHROME_DOS_BROKER
 { return chrome_bios_registry_valid(h,g); }
 int registry_activate(int h,gen_t g) { return chrome_bios_registry_activate(h,g); }
+static bool session_release_refusal;
 int registry_quiesce(int h,gen_t g,registry_idle_proof_fn proof)
-{ return chrome_bios_registry_quiesce(h,g,proof); }
+{
+    if (session_release_refusal && claims[h].owner && !strcmp(claims[h].owner,"unichrome-ddx")) {
+        session_release_refusal=false;return -EBUSY;
+    }
+    return chrome_bios_registry_quiesce(h,g,proof);
+}
 int registry_release(int h,gen_t g) { return chrome_bios_registry_release(h,g); }
 int registry_quarantine(int h,gen_t g) { return chrome_bios_registry_quarantine(h,g); }
 #else

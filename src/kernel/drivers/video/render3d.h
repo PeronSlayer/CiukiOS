@@ -422,7 +422,7 @@ struct render3d_service {
     /* Owner proved reset/idle and retired every GPU obligation. The failed
      * service remains quarantined; transport replaces it with a fresh one. */
     bool hardware_retired;
-    bool recovery_pending, recovery_admission;
+    bool recovery_pending, recovery_admission, recovery_attempting;
     unsigned head, queued;
     /* fx-glperf2 trial evidence: COPY jobs completed without device access,
      * deferred copies executed on demand, and scanout read-backs. */

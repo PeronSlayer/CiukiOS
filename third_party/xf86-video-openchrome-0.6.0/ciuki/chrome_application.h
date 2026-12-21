@@ -18,7 +18,9 @@ static bool release_ready(ScrnInfoPtr);
 static bool application_authorize(void *ctx, uint64_t generation, bool retirement)
 {
     struct chrome_port *p = ctx;
-    if (live(p) || p->generation != generation || !p->server->current ||
+    bool retirement_scope=retirement && p && p->retiring && p->server && p->server->recovering &&
+        p->platform->lease_valid(p->platform->services.ctx,p->generation);
+    if ((!retirement_scope && live(p)) || p->generation != generation || !p->server->current ||
         p->server->state == XDDX_BORROWED_3D || p->server->fault) return false;
     ScrnInfoPtr s = p->server->current->scrn;
     /* CloseScreen has already restored the firmware and cleared vtSema
@@ -296,12 +298,13 @@ int chrome_port_application(struct chrome_port *p, struct chrome_application **s
     else if (!e) e=-116;
     return e;
 }
-int chrome_port_application_close(struct chrome_port *p, struct chrome_application *a, uint32_t pid)
+static int application_close_core(struct chrome_port *p, struct chrome_application *a, uint32_t pid)
 {
     if (!a) return 0;
-    int e=live(p); if (e) return e;
+    int e=p && p->retiring && p->platform->lease_valid(p->platform->services.ctx,p->generation) ? 0 : live(p);
+    if (e) return e;
     if (a->port!=p || a->pid!=pid || a->generation!=p->generation || a->busy) return -13;
-    e=work_begin(p); if (e) return e;
+    e=p->retiring ? 0 : work_begin(p); if (e) return e;
     FreeClientResources(&a->client);
     bool retained=xddx_client_active(&a->client) || xddx_client_closing(&a->client);
     if(!retained && p->applications==1 && p->application_video) {
@@ -320,12 +323,37 @@ int chrome_port_application_close(struct chrome_port *p, struct chrome_applicati
             else retained=true;
         }
     }
-    e=work_end(p,retained?-16:0);
+    e=p->retiring ? (retained ? -16 : 0) : work_end(p,retained?-16:0);
     if (!e) {
         struct chrome_application **at=&p->clients;
         while (*at && *at!=a) at=&(*at)->next_session;
         if (*at) *at=a->next_session;
         p->applications--; xfree(a);
     }
+    return e;
+}
+int chrome_port_application_close(struct chrome_port *p, struct chrome_application *a, uint32_t pid)
+{
+    if (!a) return 0;
+    if (!p || !p->server || !p->server->recovery_failed) return application_close_core(p,a,pid);
+    return chrome_port_application_retire(p,a,pid);
+}
+int chrome_port_application_retire(struct chrome_port *p, struct chrome_application *a, uint32_t pid)
+{
+    if (!a) return 0;
+    if (!p || !p->server) return -22;
+    struct xddx *server=p->server;
+    if (server->recovering || p->retiring || !server->current ||
+        !p->platform->services.gpu_quiesce || p->platform->services.gpu_quiesce(p->platform->services.ctx)) return -16;
+    int e=xddx_dri1_recover_lock(server);
+    if (e) return e;
+    const char *fault=server->fault;
+    enum xddx_state state=server->state;
+    server->fault=NULL;server->recovering=server->retiring_failed=true;
+    server->state=XDDX_ACTIVE;p->retiring=true;
+    e=application_close_core(p,a,pid);
+    p->retiring=false;server->recovering=server->retiring_failed=false;
+    server->state=state;
+    if (!server->fault) server->fault=fault;
     return e;
 }

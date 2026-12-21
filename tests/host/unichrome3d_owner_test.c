@@ -87,6 +87,13 @@ int registry_claim(enum res_type type,uint32_t start,uint32_t end,const char *ow
     held=true; claims++; return 5;
 }
 const struct resource *registry_get(unsigned h) { assert(h==5); return &resource; }
+int uc_ddx_session_lookup(struct uc_engine *e,const char *name,uint32_t offset,uint32_t bytes,int *h,gen_t *g)
+{
+    assert(e==&uc_engine && e->session_away && e->retiring && e->quarantined && e->cpu_safe);
+    assert(!strcmp(name,"unichrome-3d") && resource.state==RS_ACTIVE && held &&
+        resource.start==e->fb->phys+offset && resource.end-resource.start==bytes);
+    *h=5;*g=resource.generation;return 0;
+}
 bool registry_valid(int h,gen_t generation)
 { return h==5 && held && generation==resource.generation && resource.state==RS_ACTIVE; }
 int registry_activate(int h,gen_t generation)
@@ -458,6 +465,23 @@ static void amendment_regressions(void)
     uc_finish();
     puts("PASS amendment: guard corruption during download retains quarantine/marker/claims; 1024x768->640x480->1024x768 admission; desktop presents during paced slow transfers; phase/recheck deadlines; seven busy probe entries retried");
 }
+static void test_parked_heap_retire(void)
+{
+    reset();device->engine=&uc_engine;uc_engine.render=device;
+    device->heap=(struct render3d_extent){uc_framebuffer.size+4096,4096};
+    device->lost=true;heap_claim=5;claim_generation=23;held=true;
+    resource=(struct resource){.type=RES_MMIO,.start=uc_framebuffer.phys+device->heap.first,
+        .end=uc_framebuffer.phys+device->heap.first+device->heap.bytes,.generation=123,.state=RS_ACTIVE};
+    uc_engine.session_away=uc_engine.quarantined=uc_engine.cpu_safe=true;
+    unsigned mapped=maps;
+    assert(render_session(&uc_engine,true)==-EBUSY);
+    uc_engine.retiring=true;
+    assert(!render_session(&uc_engine,true) && claim_generation==123 && !mapping && maps==mapped && device->lost);
+    uc_engine.retiring=false;
+    assert(!uc3d_owner_stop(&uc_engine) && heap_claim<0 && !held);
+    uc_finish();
+    puts("r1 finding 6: permanent parked heap adopts its fresh lease without a CPU alias or qualification, then ordinary lost-owner stop releases it PASS");
+}
 int main(void)
 {
     uc3d_precision_gate=true; /* fx-trust-hw: the cases test the oracle */
@@ -528,6 +552,7 @@ int main(void)
     uc_finish();
     puts("PASS UNICHROM.CKM exit: heap window and device record kept while held, given back once after the stop");
     puts("PASS VIA production owner: token and measured reservation gates, durable/retained markers, claim/map failures, clean budget restoration, quarantine retention, shared attachment, generation revocation and orderly stop");
+    test_parked_heap_retire();
     assert(takeovers==offers);   /* fx-q3exit round 2: every takeover offer consumed by the owner's exact claim */
     return 0;
 }

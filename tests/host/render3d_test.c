@@ -409,6 +409,15 @@ static void recovery(void)
     assert(!render3d_wait(&service,1,c,resumed,0));
     assert(!render3d_close(&service) && !outstanding && !service.ram_bytes);
     puts("common recovery: same contexts/BOs, busy and user exclusion, OOM/failed-certificate retention, repeated hangs and exact failed/successful fence history PASS");
+    init(&fake_family);qualify=true;
+    c=create(1,R3D_HARDWARE_REQUIRED);(void)image(1,c,R3D_COLOR,16,16,NULL);
+    assert(!render3d_recovery_begin(&service) && service.recovery_attempting);
+    assert(render3d_close(&service)==-EBUSY);
+    assert(!render3d_recovery_end(&service,false) && service.recovery_pending && !service.recovery_attempting);
+    assert(render3d_close(&service)==-EIO); /* logical close runs while backing remains contained */
+    service.hardware_retired=true; /* independent fake owner's final physical stop proof */
+    assert(!render3d_close(&service) && !outstanding && !service.ram_bytes);
+    puts("r1 finding 6: common service excludes close only during an attempt; failed pending recovery permits logical close and certified retirement collects all resources PASS");
 }
 static void limits(void)
 {

@@ -30,6 +30,7 @@ struct chrome_port {
     uint8_t recovery_pixels[8*8*4];
     bool recovery_pixels_valid;
     bool command_dma;
+    bool retiring;
 };
 #ifdef HAVE_DRI
 #include "chrome_application.h"
@@ -42,6 +43,8 @@ int chrome_port_application(struct chrome_port *p, struct chrome_application **a
                             const struct chrome_application_clip *clip)
 { (void)p;(void)a;(void)pid;(void)r;(void)data;(void)bytes;(void)clip;return -95; }
 int chrome_port_application_close(struct chrome_port *p, struct chrome_application *a, uint32_t pid)
+{ (void)p;(void)pid;return a ? -95 : 0; }
+int chrome_port_application_retire(struct chrome_port *p, struct chrome_application *a, uint32_t pid)
 { (void)p;(void)pid;return a ? -95 : 0; }
 #endif
 static int live(struct chrome_port *port)
@@ -88,7 +91,7 @@ static bool release_ready(ScrnInfoPtr scrn)
 {
     VIAPtr via = scrn ? VIAPTR(scrn) : NULL;
     if (!via || !xddx_current || xddx_current->fault || via->resize_retained_bo ||
-        via->accel_quarantined || via->xv_surface_quarantined || via->native_vt_failed) return false;
+        (!xddx_current->recovering && (via->accel_quarantined || via->xv_surface_quarantined || via->native_vt_failed))) return false;
     /* A status bit alone cannot retire resources used by DMA/another
      * engine. The existing generation-checked owner supplies the stop. */
     return xddx_current->sv->gpu_quiesce &&
@@ -292,6 +295,18 @@ int chrome_port_recover(struct chrome_port *p,bool verified_vt_return)
     p->server->recovery_private=NULL;
     return e;
 }
+bool chrome_port_cpu_idle(struct chrome_port *p)
+{
+    if (!p || p->server!=xddx_current || !p->server->current || p->server->recovering) return false;
+    struct xddx *server=p->server;
+    const char *fault=server->fault;
+    server->fault=NULL;server->recovering=true;
+    xddx_wait_begin();
+    bool idle=viaNativeAccelIdle(server->current->scrn,TRUE) && !server->fault;
+    server->recovering=false;
+    if (fault) server->fault=fault;
+    return idle;
+}
 int chrome_port_rebind(struct chrome_port *p,uint64_t old,uint64_t next)
 {
     if (!p || p->generation!=old || !next || !p->platform->lease_valid(p->platform->services.ctx,next) ||
@@ -372,9 +387,26 @@ int chrome_port_destroy(struct chrome_port *p)
         e=p->platform->services.dri1_retire(p->platform->services.drm_ctx);
         if(e)return e;
     }
-    e=xddx_dri1_resume(p->server);
-    if(e)return e;
-    e=xddx_destroy(p->server);
+    struct xddx *server=p->server;
+    bool failed=server->fault || server->recovery_failed || (server->current && server->current->dri1_vt_retained);
+    const char *fault=server->fault;
+    enum xddx_state state=server->state;
+    if (failed) {
+        if (!p->platform->services.gpu_quiesce || p->platform->services.gpu_quiesce(p->platform->services.ctx)) return -16;
+        server->recovering=true;server->fault=NULL;
+        server->retiring_failed=true;
+        p->retiring=true;
+        if (server->current) server->current->dri1_vt_retained=false;
+        server->state=XDDX_ACTIVE;
+    }
+    e=xddx_dri1_resume(server);
+    if(!e)e=xddx_destroy(server);
+    if(e && failed) {
+        p->retiring=false;
+        server->retiring_failed=false;
+        server->recovering=false;server->state=state;
+        if(fault && !server->fault)server->fault=fault;
+    }
     if (!e) p->platform->services.free(p->platform->services.ctx,p,sizeof(*p));
     return e;
 }

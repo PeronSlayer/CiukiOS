@@ -296,7 +296,7 @@ bool xddx_3d_supported(void);
 int xddx_resume_2d(ScrnInfoPtr);
 int xddx_idle_2d(ScrnInfoPtr);
 struct xddx {
-    bool recovering, recovery_failed;
+    bool recovering, recovery_failed, retiring_failed;
     const char *recovery_fault;
     void *recovery_private; /* borrowed only during the owner's recovery */
     uint64_t recovered_timeouts; /* evidence counter at the last certificate */

@@ -96,5 +96,17 @@
     ],
     "adaptations": "No new via_dri1.c hunk. Existing-master-only retained recovery phases call the complete original dma_quiescent, via_dma_cleanup/STOP, via_initialize, via_dmablit_sync and original deferred abort/handler/workqueue functions. Keep AGP backing, map tokens, allocator IDs, files and context identities. Private full-SAREA capture, retry-safe ring parameters, paused client/OPEN/waiter admission, original DRI lock normalization and ctxOwner invalidation. The native owner may clear lost only after outer functional certificates plus drained pending DMA; abort retains lost, pins, backing and client exclusion. Kernel platform grants recovery I/O only under the existing verified owner generation.",
     "evidence": "docs/validation/fx-chromerec.md"
+  },
+  "fx_chromerec_part4_2026_12_21": {
+    "version": "Linux stable v6.1.100 VIA DRM",
+    "review": "build/codex/evidence/chromerec-review-r1.md",
+    "adaptations": "Native master-only lock acquisition before engine recovery, ordered abort STOP and independent CPU alias retirement with AGP backing retained; stopped lost-client preclose and own-CAS-lock release; only server XvMC publication restored from snapshot; idle-proven permanent retirement frees private snapshots and permits ordinary unbind without clearing loss. No pristine via_dri1.c hunk or UAPI change. The permanently lost, stopped parked master may run original CPU-only FREEMEM; allocation, commands and ordinary client admission remain paused. Original Linux via_dri1.c:2714-2737 contains only allocator/owner-list removal, unchanged.",
+    "native_files": [
+      "src/kernel/drivers/video/unichrome/via_drm/module.c",
+      "src/kernel/drivers/video/unichrome/via_drm/ddx.c",
+      "src/kernel/drivers/video/unichrome/via_drm/services.c",
+      "src/kernel/drivers/video/unichrome/via_drm/uc_via_drm.h"
+    ],
+    "evidence": "docs/validation/fx-chromerec.md"
   }
 }

@@ -65,6 +65,19 @@ int chrome_display_recover(void)
     if (!e) assert(device.generation==generation && device.present);
     return e;
 }
+void chrome_display_repaint(void)
+{
+    assert(!changing && !fullscreen_display && device.present);
+    display_frame_complete(device.generation,true);
+}
+void chrome_display_cpu_present(void)
+{
+    assert(!changing && device.present && fbdev_cpu_ready());
+    assert(fbdev_console_begin());fbdev_console_end();
+    uint32_t rgb=0x00123456;
+    struct fb_surface surface={&rgb,1,1,4,4};struct fb_rect rect={32,32,1,1};
+    assert(!fbdev_present(&surface,&rect));
+}
 int chrome_display_end(struct fb_device *fb)
 {
     gen_t old=fb->generation;
