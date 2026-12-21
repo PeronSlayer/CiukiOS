@@ -226,6 +226,53 @@ static HRESULT create_texture_n(Device *device,unsigned w,unsigned h,Texture **t
     return IDirect3DDevice9_CreateTexture(device,w,h,1,0,D3DFMT_A8R8G8B8,D3DPOOL_MANAGED,texture,NULL);
 #endif
 }
+/* fx-gtamenu2. Exhaust the actual budget with a default VB. Another
+ * default resource still fails, but managed resources must survive both
+ * creation and release with zero space left. */
+static void managed_budget(TYPE(IDirect3D) *d3d) {
+    D3DPRESENT_PARAMETERS pp;
+    Device *device=device_n(d3d,&pp);
+    TYPE(IDirect3DVertexBuffer) *reserve,*vb;
+    TYPE(IDirect3DIndexBuffer) *ib;
+    TYPE(IDirect3DCubeTexture) *cube;
+    TYPE(IDirect3DVolumeTexture) *volume;
+    Texture *texture=NULL;
+    TYPE(D3DCAPS) caps;
+    CHECK(DX(Device,GetDeviceCaps)(device,&caps));
+    UINT available=DX(Device,GetAvailableTextureMem)(device);
+    assert(available);
+#if D3D_VERSION == 8
+#define CREATE(method,...) DX(Device,method)(device,__VA_ARGS__)
+#else
+#define CREATE(method,...) DX(Device,method)(device,__VA_ARGS__,NULL)
+#endif
+    CHECK(CREATE(CreateVertexBuffer,available,0,0,D3DPOOL_DEFAULT,&reserve));
+    assert(!DX(Device,GetAvailableTextureMem)(device));
+    HRESULT hr=CREATE(CreateTexture,8,8,1,0,D3DFMT_A8R8G8B8,D3DPOOL_DEFAULT,&texture);
+    assert(hr==D3DERR_OUTOFVIDEOMEMORY && !texture);
+    CHECK(create_texture_n(device,128,128,&texture));
+    CHECK(CREATE(CreateVertexBuffer,4096,0,0,D3DPOOL_MANAGED,&vb));
+    CHECK(CREATE(CreateIndexBuffer,4096,0,D3DFMT_INDEX16,D3DPOOL_MANAGED,&ib));
+    if(caps.TextureCaps&D3DPTEXTURECAPS_CUBEMAP) {
+        CHECK(CREATE(CreateCubeTexture,16,1,0,D3DFMT_A8R8G8B8,D3DPOOL_MANAGED,&cube));
+        assert(!DX(CubeTexture,Release)(cube));
+    }
+    if(caps.TextureCaps&D3DPTEXTURECAPS_VOLUMEMAP) {
+        CHECK(CREATE(CreateVolumeTexture,16,16,4,1,0,D3DFMT_A8R8G8B8,D3DPOOL_MANAGED,&volume));
+        assert(!DX(VolumeTexture,Release)(volume));
+    }
+#undef CREATE
+    assert(!DX(VertexBuffer,Release)(vb));
+    assert(!DX(IndexBuffer,Release)(ib));
+    assert(!DX(Texture,Release)(texture));
+    assert(!DX(Device,GetAvailableTextureMem)(device));
+    assert(!DX(VertexBuffer,Release)(reserve));
+    assert(DX(Device,GetAvailableTextureMem)(device)==available);
+    assert(!DX(Device,Release)(device));
+    printf("PASS fx-gtamenu2 D3D%d managed at zero budget cube=%u volume=%u default=%08x restored=%u\n",
+           D3D_VERSION,!!(caps.TextureCaps&D3DPTEXTURECAPS_CUBEMAP),
+           !!(caps.TextureCaps&D3DPTEXTURECAPS_VOLUMEMAP),(unsigned)hr,available);
+}
 static void fill_n(Texture *texture,DWORD colour,DWORD flags) {
     D3DLOCKED_RECT lock;CHECK(DX(Texture,LockRect)(texture,0,&lock,NULL,flags));
     for(unsigned y=0;y<8;y++)for(unsigned x=0;x<8;x++)((DWORD *)((BYTE *)lock.pBits+y*lock.Pitch))[x]=colour;
@@ -934,6 +981,7 @@ void backport(void) {
     b2_reset_in_scene(d3d);
     b2_managed_levels(d3d);
     b2_managed_initial(d3d);
+    managed_budget(d3d);
     b5_ffp_matrices(d3d);
     r8_reset_surfaces(d3d);
     assert(!IDirect3D8_Release(d3d));
@@ -950,6 +998,7 @@ void backport(void) {
     b2_reset_in_scene(d3d);
     b2_managed_levels(d3d);
     b2_managed_initial(d3d);
+    managed_budget(d3d);
     b5_ffp_matrices(d3d);
     b6_format_conversion(d3d);
     b6_noninstanced_draws(d3d);

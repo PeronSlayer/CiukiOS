@@ -109,6 +109,7 @@ static struct mesa_drm_config current; /* fx-d3dhl: the open client layout */
 #define D3D_TEXTURE_BYTES SAVAGE_TRIAL_HEAP_BYTES
 static unsigned char *agp_heap;
 static unsigned agp_uploads;
+extern int d3d_rwstream;
 static bool qualified(void *ctx,uint32_t generation) { (void)ctx;return model.qualified && generation==model.generation; }
 /* fx-d3dhl: the client layout the production Savage owner computes
  * (src/kernel/drivers/video/s3savage/savage3d_owner.c mesa_open): 128-byte
@@ -141,9 +142,11 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
         .texture=c.texture,.texture_bytes=c.texture_bytes,.aperture_pitch=8192,
         .flags=CIUKI_DRM_INFO_PRESENT_PLANE}; /* fx-d3d89 round 3: the owner serves PRESENT_PLANE (abi.h CIUKI_DRM_INFO_PRESENT_PLANE) */
     if(a->kind==CIUKI_DRM_QUERY) { *p=NULL;return 0; }
-    c.agp_texture=SAVAGE_TRIAL_AGP_TEXTURE;c.agp_texture_bytes=SAVAGE_TRIAL_AGP_BYTES;
+    if(d3d_rwstream!=2) {
+        c.agp_texture=SAVAGE_TRIAL_AGP_TEXTURE;c.agp_texture_bytes=SAVAGE_TRIAL_AGP_BYTES;
+    }
     i->agp_texture=c.agp_texture;i->agp_texture_bytes=c.agp_texture_bytes;
-    if(!agp_heap) { agp_heap=calloc(1,SAVAGE_TRIAL_AGP_BYTES);assert(agp_heap); }
+    if(c.agp_texture_bytes && !agp_heap) { agp_heap=calloc(1,SAVAGE_TRIAL_AGP_BYTES);assert(agp_heap); }
     attachment_depth_bits=a->levels;
     current=c;
     struct mesa_drm_host h={&model.gpu,allocate,deallocate,submit,NULL,NULL,NULL,NULL,NULL};
@@ -202,6 +205,6 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
 /* fx-d3d89 round 2: the board the kernel reports (mesa_common.inc gl_host_display_query): the trial ThinkPad T23's SuperSavage IX/C (chipset 7). */
 #define D3D_PCI_VENDOR 0x5333u
 #define D3D_PCI_DEVICE 0x8c2eu
-#define D3D_VRAM_BYTES (16u<<20)
+#define D3D_VRAM_BYTES (d3d_rwstream?15532032u:(16u<<20))
 #define D3D_ADAPTER_NAME "S3 Graphics SuperSavage IX/C SDR"
 #include "mesa_common.inc"

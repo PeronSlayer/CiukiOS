@@ -73,4 +73,6 @@ int gl_mesa_board(struct gl_context *);
  * probe, so a Direct3D 7 Flip is presented by Wine's blit to the back buffer
  * and the ordinary swap. */
 int gl_mesa_present_planes(struct gl_context *);
+/* Texture grant of the live primary device, in bytes. */
+uint32_t gl_mesa_agp_bytes(void);
 #endif

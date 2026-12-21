@@ -32,6 +32,7 @@ int gl_mesa_board(struct gl_context *c) { (void)c; return 0; }
 void **gl_mesa_fast_entries(struct gl_context *c) { (void)c; return 0; }
 int gl_mesa_window_16bit_family(struct gl_context *c) { (void)c; return 0; }
 int gl_mesa_present_planes(struct gl_context *c) { (void)c; return 1; }
+uint32_t gl_mesa_agp_bytes(void) { return 0; }
 BOOL W32API w32_gl_board_query(DWORD *out) { (void)out; return 0; }
 BOOL W32API w32_gl_caps_format_board(HDC dc,int format) { (void)dc;(void)format;return 0; }
 #else
@@ -42,7 +43,7 @@ BOOL W32API w32_gl_caps_format_board(HDC dc,int format) { (void)dc;(void)format;
 /* fx-d3d89 round 3: present_plane, the device's family presents a selected
  * plane (gl_mesa_present_planes). */
 struct shared_device { struct cm_device *device; unsigned refs; int lost_logged; unsigned rebinds_logged; uint32_t refused_logged;
-    unsigned present_plane; };
+    unsigned present_plane, agp_bytes; };
 struct mesa_state {
     struct shared_device *shared;
     struct cm_context *context;
@@ -65,6 +66,12 @@ struct mesa_state {
     struct cm_display display;
 };
 static struct shared_device *shared;
+/* The probe has no heap. Only a successful OPEN of the shared display
+ * device grants nonlocal storage. Its last close retires the grant. */
+uint32_t gl_mesa_agp_bytes(void) {
+    GL_GUARD;
+    return shared ? shared->agp_bytes : 0;
+}
 /* fx-voodoo12 round 3 (module.h): the boundary calls that follow go to the
  * module of this context's adapter (the board's slot for a board context,
  * the primary adapter's otherwise). */
@@ -118,7 +125,7 @@ static uint32_t reply_generation;
 static int probe_error;
 /* fx-d3d89 round 3: the flags of the last answered DRM OPEN (abi.h
  * ciuki_drm_info.flags; none from a record of an earlier SDK's size). */
-static uint32_t open_flags;
+static uint32_t open_flags,open_agp_bytes;
 /* fx-r300 c23 (drm_backoff.h): EAGAIN repeated by libdrm pauses here. */
 static struct gl_drm_backoff drm_backoff;
 static void gate_pause(unsigned ms);
@@ -139,8 +146,11 @@ static int exchange(void *unused,struct ciuki_w32_render3d_args *a,void *payload
     if(a->kind==CIUKI_DRM_OPEN) open_error=e;
     if(a->kind==CIUKI_DRM_QUERY) query_error=e;
     if(e) probe_error=e; /* fx-d3dbeta */
-    if(!e && a->kind==CIUKI_DRM_OPEN)
-        open_flags=payload && a->bytes==sizeof(struct ciuki_drm_info) ? ((const struct ciuki_drm_info *)payload)->flags : 0;
+    if(!e && a->kind==CIUKI_DRM_OPEN) {
+        const struct ciuki_drm_info *info=a->bytes==sizeof(*info)?payload:NULL;
+        open_flags=info?info->flags:0;
+        open_agp_bytes=info?info->agp_texture_bytes:0;
+    }
     if(!e && payload && (a->kind==CIUKI_DRM_OPEN || a->kind==CIUKI_DRM_QUERY) &&
        a->bytes==sizeof(struct ciuki_drm_info)) {
         reply_family=((const struct ciuki_drm_info *)payload)->driver;
@@ -279,7 +289,7 @@ static struct cm_device *open_device(struct gl_context *c,struct ciuki_w32_rende
     struct cm_device *device=0;
     preselect(a);
     for(;;) {
-        open_error=0; attempts++; reply_family=0; open_flags=0;
+        open_error=0; attempts++; reply_family=0; open_flags=open_agp_bytes=0;
         device=cm_device_open(exchange,0,a);
         if(!device && reselect()) device=cm_device_open(exchange,0,a);
         /* fx-gpuhist round 21 (lead decision 2): a process whose first context is a window drawable. The classic
@@ -874,7 +884,7 @@ int gl_mesa_bind(struct gl_context *c) {
         unsigned planes=plane_capability();
         shared=gl_alloc(sizeof(*shared));
         if(!shared) { cm_device_close(device); return 0; }
-        shared->device=device; shared->present_plane=planes;
+        shared->device=device; shared->present_plane=planes; shared->agp_bytes=open_agp_bytes;
     }
     m=gl_alloc(sizeof(*m));
     if(m) {

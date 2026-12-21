@@ -15,6 +15,7 @@
 #define DSERR_UNINITIALIZED ((int32_t)0x887800aa)
 #define DSERR_ALREADYINITIALIZED ((int32_t)0x88780082)
 #define DSERR_PRIOLEVELNEEDED ((int32_t)0x88780046)
+#define DSERR_UNSUPPORTED ((int32_t)0x80004001)
 #define E_OUTOFMEMORY ((int32_t)0x8007000e)
 /* fx-wormsupd12u: DirectX SDK dsound.h, DSBSIZE_MIN/DSBSIZE_MAX. */
 #define DSBSIZE_MIN 4u
@@ -49,6 +50,8 @@ struct listener {
 struct device {
   struct com com, listener;
   uint32_t refs, coop, speakers, version8;
+  uint32_t serial, startup_seen;
+  struct buffer *primary; /* Weak. The last buffer Release clears it. */
   uintptr_t hwnd;
   struct wa_engine *engine;
   struct listener live, deferred;
@@ -168,11 +171,8 @@ static char *put_number(char *at, char *end, uint32_t value, unsigned base) {
 }
 /* PREFIX, then NAMES[i] and VALUES[i]; a name starting with '#' is followed
  * by a hexadecimal value. */
-static void record(const char *prefix, const char *const *names, const uint32_t *values,
-                   unsigned count) {
-  if (stat_records >= 24)
-    return;
-  stat_records++;
+static void write_record(const char *prefix, const char *const *names, const uint32_t *values,
+                         unsigned count) {
   char line[200], *at = line, *end = line + sizeof(line) - 1;
   at = put_text(at, end, prefix);
   for (unsigned i = 0; i < count; i++) {
@@ -182,6 +182,45 @@ static void record(const char *prefix, const char *const *names, const uint32_t 
   }
   *at = 0;
   record_line(line, (uint32_t)(at - line));
+}
+static void record(const char *prefix, const char *const *names, const uint32_t *values,
+                   unsigned count) {
+  if (stat_records < 24) {
+    stat_records++;
+    write_record(prefix, names, values, count);
+  }
+}
+/* fx-gtamenu2. A probe that opens only a primary can precede a second
+ * device for mixing. Keep the first success and first failure of each
+ * step per device, with a separate process limit for startup records. */
+enum startup_step {
+  DS_OPEN, DS_CAPS, DS_LEVEL1, DS_LEVEL2, DS_LEVEL3, DS_LEVEL4, DS_PRIMARY, DS_SECONDARY,
+  DS_BUFFER_CAPS, DS_GET_FORMAT, DS_SET_FORMAT, DS_PLAY_PRIMARY, DS_PLAY_SECONDARY,
+  DS_QUERY
+};
+static uint32_t next_serial, startup_records;
+static int32_t startup(struct device *d, enum startup_step step, int32_t hr,
+                       uint32_t flags, uint32_t bytes, const struct wa_format *f) {
+  static const char *const labels[] = {
+      "[dsound] Initialize", "[dsound] GetCaps", "[dsound] SetCooperativeLevel",
+      "[dsound] SetCooperativeLevel", "[dsound] SetCooperativeLevel",
+      "[dsound] SetCooperativeLevel", "[dsound] CreatePrimary", "[dsound] CreateSecondary",
+      "[dsound] BufferCaps", "[dsound] GetFormat", "[dsound] SetFormat",
+      "[dsound] PlayPrimary", "[dsound] PlaySecondary", "[dsound] QueryInterface"};
+  uint32_t bit = 1u << (step + (hr < 0 ? 16 : 0));
+  if (__atomic_load_n(&d->startup_seen, __ATOMIC_RELAXED) & bit)
+    return hr;
+  CiukiAudioLock();
+  if (!(__atomic_fetch_or(&d->startup_seen, bit, __ATOMIC_RELAXED) & bit) && startup_records < 32) {
+    startup_records++;
+    const char *const names[] = {" device=", "# hr=", " level=", "# flags=", " bytes=",
+                                 " rate=", " channels=", " bits="};
+    const uint32_t values[] = {d->serial, (uint32_t)hr, d->coop, flags, bytes,
+                               f ? f->rate : 0, f ? f->channels : 0, f ? f->bits : 0};
+    write_record(labels[step], names, values, f ? 8 : 5);
+  }
+  CiukiAudioUnlockQuiet();
+  return hr;
 }
 static void ds_refuse(const char *op, uint32_t flags, uint32_t bytes, int32_t error) {
   if (++stat_refused > 8)
@@ -308,6 +347,8 @@ static uint32_t API release(struct com *c) {
     r = --b->refs;
     if (!r) {
       voice_drop(b);
+      if (b == b->device->primary)
+        b->device->primary = 0;
       if (b->prev)
         b->prev->next = b->next;
       else
@@ -346,14 +387,17 @@ static int32_t API query(struct com *c, const struct guid *id, void **out) {
     else if (equal(id, &iid_spatial) && (b->source.flags & 0x10) &&
              !(b->source.flags & 1))
       *out = &b->spatial;
-    else if (equal(id, &iid_listener) && (b->source.flags & 1) &&
-             (b->source.flags & 0x10))
+    /* Wine 9 dlls/dsound/primary.c:1110-1114 grants the listener on any
+     * primary: the shared primary keeps its first creation's flags
+     * (review r1 finding 1). */
+    else if (equal(id, &iid_listener) && (b->source.flags & 1))
       *out = &b->listener;
     else if (equal(id, &iid_ks))
       *out = &b->ks;
   }
   if (!*out)
-    return E_NOINTERFACE;
+    return startup(c->kind <= 2 ? dev(c) : buf(c)->device, DS_QUERY, E_NOINTERFACE,
+                   id->a, 0, 0);
   add(*out);
   return 0;
 }
@@ -472,6 +516,11 @@ static void spatial_gain(struct buffer *b) {
     s->frequency = (uint32_t)clamp(frequency, 100, 200000);
   }
 }
+/* PCM callers may supply PCMWAVEFORMAT, without WAVEFORMATEX.cbSize. */
+static void copy_pcm(struct wa_format *to, const struct wa_format *from) {
+  w32_copy(to, from, sizeof(*to) - sizeof(to->extra));
+  to->extra = 0;
+}
 static int32_t allocate_buffer(struct com *c, const struct desc *a,
                                struct com **out, void *outer,
                                struct wa_samples *shared) {
@@ -486,10 +535,14 @@ static int32_t allocate_buffer(struct com *c, const struct desc *a,
   struct wa_format f = {1, 2, 44100, 176400, 4, 16, 0};
   uint32_t bytes = a->bytes;
   if (a->flags & 1) {
-    if (bytes || a->format)
+    if (bytes || a->format || (a->flags & 0x200)) /* DSBCAPS_CTRLFX */
       return DSERR_INVALIDPARAM;
     bytes = 8192;
   } else {
+    /* No hardware mixing slots (GetCaps). A forced hardware request
+     * must fail so the provider can choose software mixing. */
+    if (a->flags & 0x4) /* DSBCAPS_LOCHARDWARE */
+      return DSERR_UNSUPPORTED;
     /* fx-wormsupd12u: DSBSIZE_MIN..DSBSIZE_MAX bytes (DirectX SDK
      * DSBUFFERDESC.dwBufferBytes; Wine 10.0 dlls/dsound/buffer.c
      * secondarybuffer_create); the former 30-second bound has
@@ -497,7 +550,7 @@ static int32_t allocate_buffer(struct com *c, const struct desc *a,
     if (!wa_valid_format(a->format) || bytes < DSBSIZE_MIN || bytes > DSBSIZE_MAX ||
         bytes % a->format->align)
       return DSERR_INVALIDPARAM;
-    f = *a->format;
+    copy_pcm(&f, a->format);
   }
   if ((a->flags & 0x10) && f.channels != 1)
     if (!(a->flags & 1))
@@ -516,6 +569,12 @@ static int32_t allocate_buffer(struct com *c, const struct desc *a,
       return DSERR_CONTROLUNAVAIL;
   }
   CiukiAudioLock();
+  if ((a->flags & 1) && d->primary) {
+    *out = &d->primary->com;
+    add(*out);
+    CiukiAudioUnlock();
+    return 0;
+  }
   struct buffer *b = title_alloc(sizeof(*b));
   struct wa_samples *m = shared ? shared : title_alloc(sizeof(*m) + bytes);
   if (!b || !m) {
@@ -541,7 +600,9 @@ static int32_t allocate_buffer(struct com *c, const struct desc *a,
   wa_source_init(&b->source, &f);
   b->frequency = f.rate;
   b->source.samples = m;
-  b->source.flags = a->flags | 0x8;
+  b->source.flags = (a->flags & ~0x4u) | 0x8; /* DSBCAPS_LOCSOFTWARE */
+  if (a->flags & 1)
+    d->primary = b;
   b->source.handle = (uintptr_t)b;
   b->live.size = sizeof(b->live);
   b->live.minimum = 1;
@@ -567,7 +628,12 @@ static int32_t allocate_buffer(struct com *c, const struct desc *a,
 }
 static int32_t API create_buffer(struct com *c, const struct desc *a,
                                  struct com **out, void *outer) {
-  return allocate_buffer(c, a, out, outer, 0);
+  int32_t hr = allocate_buffer(c, a, out, outer, 0);
+  int described = out && dev(c)->engine && a && a->size >= 20;
+  uint32_t flags = described ? a->flags : 0;
+  return startup(dev(c), flags & 1 ? DS_PRIMARY : DS_SECONDARY, hr, flags,
+                 !hr ? buf(*out)->source.samples->bytes : described ? a->bytes : 0,
+                 !hr ? &buf(*out)->source.format : 0);
 }
 static int32_t API duplicate(struct com *c, struct com *original,
                              struct com **out) {
@@ -599,20 +665,24 @@ static int32_t API duplicate(struct com *c, struct com *original,
   return 0;
 }
 static int32_t API cooperative(struct com *c, void *hwnd, uint32_t level) {
-  if (!dev(c)->engine)
-    return DSERR_UNINITIALIZED;
-  if (level < 1 || level > 4)
-    return DSERR_INVALIDPARAM;
-  dev(c)->coop = level;
-  dev(c)->hwnd = (uintptr_t)hwnd;
-  return 0;
+  struct device *d = dev(c);
+  int32_t hr = !d->engine ? DSERR_UNINITIALIZED :
+               level < 1 || level > 4 ? DSERR_INVALIDPARAM : 0;
+  if (!hr) {
+    d->coop = level;
+    d->hwnd = (uintptr_t)hwnd;
+  }
+  /* One record per valid level (review r1 finding 4): PRIORITY then
+   * WRITEPRIMARY on one device must both appear. */
+  enum startup_step step = level >= 1 && level <= 4 ?
+                           (enum startup_step)(DS_LEVEL1 + level - 1) : DS_LEVEL1;
+  return startup(d, step, hr, level, 0, 0);
 }
 static int32_t API ds_caps(struct com *c, uint32_t *p) {
   if (!dev(c)->engine)
-    return DSERR_UNINITIALIZED;
-  (void)c;
+    return startup(dev(c), DS_CAPS, DSERR_UNINITIALIZED, 0, 0, 0);
   if (!p || p[0] < 96)
-    return DSERR_INVALIDPARAM;
+    return startup(dev(c), DS_CAPS, DSERR_INVALIDPARAM, 0, p ? p[0] : 0, 0);
   uint32_t size = p[0];
   w32_fill(p, 0, 96);
   p[0] = size;
@@ -620,7 +690,7 @@ static int32_t API ds_caps(struct com *c, uint32_t *p) {
   p[2] = 4000;
   p[3] = 48000;
   p[4] = 1;
-  return 0;
+  return startup(dev(c), DS_CAPS, 0, p[1], size, 0);
 }
 static int32_t API compact(struct com *c) {
   if (!dev(c)->engine)
@@ -642,7 +712,7 @@ static int32_t API set_speaker(struct com *c, uint32_t n) {
   dev(c)->speakers = n;
   return 0;
 }
-static int32_t API ds_initialize(struct com *c, const struct guid *g) {
+static int32_t initialize_device(struct com *c, const struct guid *g) {
   static const struct guid zero = {0};
   static const struct guid playback = {
       0xdef00000, 0x9c6d, 0x47ed, {0xaa, 0xf1, 0x4d, 0xda, 0x8f, 0x2b, 0x5c, 3}};
@@ -668,6 +738,10 @@ static int32_t API ds_initialize(struct com *c, const struct guid *g) {
   CiukiAudioUnlock();
   return r;
 }
+static int32_t API ds_initialize(struct com *c, const struct guid *g) {
+  int32_t hr = initialize_device(c, g);
+  return startup(dev(c), DS_OPEN, hr, dev(c)->version8, 0, 0);
+}
 static int32_t API certify(struct com *c, uint32_t *p) {
   if (!dev(c)->engine)
     return DSERR_UNINITIALIZED;
@@ -680,11 +754,12 @@ static int32_t API certify(struct com *c, uint32_t *p) {
 static int32_t API buffer_caps(struct com *c, uint32_t *p) {
   struct buffer *b = buf(c);
   if (!p || p[0] < 20)
-    return DSERR_INVALIDPARAM;
+    return startup(b->device, DS_BUFFER_CAPS, DSERR_INVALIDPARAM, b->source.flags,
+                   p ? p[0] : 0, 0);
   p[1] = b->source.flags;
   p[2] = b->source.samples->bytes;
   p[3] = p[4] = 0;
-  return 0;
+  return startup(b->device, DS_BUFFER_CAPS, 0, p[1], p[2], 0);
 }
 static int32_t API position(struct com *c, uint32_t *play, uint32_t *write) {
   CiukiAudioLock();
@@ -702,14 +777,17 @@ static int32_t API position(struct com *c, uint32_t *play, uint32_t *write) {
 }
 static int32_t API get_format(struct com *c, void *out, uint32_t n,
                               uint32_t *written) {
+  struct buffer *b = buf(c);
+  uint32_t bytes = sizeof(b->source.format);
+  if (out) {
+    if (n < bytes)
+      bytes = n;
+    w32_copy(out, &b->source.format, bytes);
+  }
   if (written)
-    *written = 18;
-  if (!out)
-    return written ? 0 : DSERR_INVALIDPARAM;
-  if (n < 18)
-    return DSERR_INVALIDPARAM;
-  w32_copy(out, &buf(c)->source.format, 18);
-  return 0;
+    *written = bytes;
+  return startup(b->device, DS_GET_FORMAT, out || written ? 0 : DSERR_INVALIDPARAM,
+                 b->source.flags, bytes, &b->source.format);
 }
 static int32_t API get_volume(struct com *c, int32_t *p) {
   if (!p)
@@ -810,16 +888,16 @@ static int32_t API unlock_buffer(struct com *c, void *p1, uint32_t n1, void *p2,
 static int32_t API play(struct com *c, uint32_t reserved, uint32_t priority,
                         uint32_t flags) {
   (void)priority;
-  if (reserved || flags & ~0x1fu)
-    return DSERR_INVALIDPARAM;
   struct buffer *b = buf(c);
   int primary = b->source.flags & 1;
-  if (primary && !(flags & 1))
-    return DSERR_INVALIDPARAM;
+  enum startup_step step = primary ? DS_PLAY_PRIMARY : DS_PLAY_SECONDARY;
+  if (reserved || flags & ~0x1fu || (primary && !(flags & 1)))
+    return startup(b->device, step, DSERR_INVALIDPARAM, flags, b->source.samples->bytes, 0);
   CiukiAudioLock();
   if (voice_take(b)) {
     /* Every mixing voice sounds or is still being heard. */
     ds_refuse("play", b->source.flags, b->source.samples->bytes, DSERR_ALLOCATED);
+    startup(b->device, step, DSERR_ALLOCATED, flags, b->source.samples->bytes, 0);
     CiukiAudioUnlock();
     return DSERR_ALLOCATED;
   }
@@ -827,10 +905,12 @@ static int32_t API play(struct com *c, uint32_t reserved, uint32_t priority,
   b->source.looping = !!(flags & 1);
   if (primary)
     stat_primary_plays++;
-  uintptr_t hwnd=b->device->hwnd;
+  uintptr_t hwnd = b->device->hwnd;
+  int notify = !primary || b->device->coop == 4;
+  startup(b->device, step, 0, flags, b->source.samples->bytes, &b->source.format);
   CiukiAudioUnlock();
-  if (!primary || b->device->coop == 4)
-    CiukiAudioNotify(CIUKI_SOUND_DSOUND,hwnd);
+  if (notify)
+    CiukiAudioNotify(CIUKI_SOUND_DSOUND, hwnd);
   return 0;
 }
 static int32_t API set_position(struct com *c, uint32_t n) {
@@ -848,21 +928,21 @@ static int32_t API set_position(struct com *c, uint32_t n) {
 static int32_t API set_format(struct com *c, const struct wa_format *f) {
   struct buffer *b = buf(c);
   if (!(b->source.flags & 1))
-    return DSERR_INVALIDCALL;
+    return startup(b->device, DS_SET_FORMAT, DSERR_INVALIDCALL, b->source.flags, 0, 0);
   /* DSSCL_PRIORITY or higher sets the primary format (DirectX SDK
    * IDirectSoundBuffer::SetFormat, DSERR_PRIOLEVELNEEDED; Wine 10.0
    * dlls/dsound/primary.c primarybuffer_SetFormat). */
   if (b->device->coop < 2)
-    return DSERR_PRIOLEVELNEEDED;
+    return startup(b->device, DS_SET_FORMAT, DSERR_PRIOLEVELNEEDED, b->source.flags, 0, 0);
   if (!wa_valid_format(f))
-    return DSERR_INVALIDPARAM;
+    return startup(b->device, DS_SET_FORMAT, DSERR_INVALIDPARAM, b->source.flags, 0, 0);
   CiukiAudioLock();
-  b->source.format = *f;
+  copy_pcm(&b->source.format, f);
   b->frequency = f->rate;
   spatial_gain(b);
   wa_position(&b->source, 0);
   CiukiAudioUnlock();
-  return 0;
+  return startup(b->device, DS_SET_FORMAT, 0, b->source.flags, 0, f);
 }
 static int32_t API set_volume(struct com *c, int32_t v) {
   struct buffer *b = buf(c);
@@ -1309,6 +1389,7 @@ static int32_t device_object(uint32_t version8, struct com **out) {
   d->listener = (struct com){listener_vt, d, 2};
   d->refs = 1;
   d->version8 = version8;
+  d->serial = ++next_serial;
   d->coop = 1;
   d->speakers = 4;
   d->live.size = sizeof(d->live);

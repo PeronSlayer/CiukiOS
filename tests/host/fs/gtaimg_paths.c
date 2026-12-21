@@ -184,6 +184,15 @@ static void replay(bool writer) {
     CHECK(pattern_count == 1 && pattern_field("last") == (uint64_t)s * SECTOR);
     CHECK(pattern_field("last_bytes") == 117u * SECTOR && pattern_field("last_reads") == 400);
     CHECK(!pattern_field("prev") && !pattern_field("prev_bytes") && !pattern_field("prev_reads"));
+    /* fx-gtamenu2: the trial's 33-sector dictionary crosses the relay
+     * boundary. Check every byte on repeats and after advancing. */
+    pattern_count = 0;
+    for (unsigned i = 0; i < 32; i++) cd_read(h, 6848, 33, "dictionary");
+    cd_read(h, 6848 + 33, 1, "after dictionary");
+    clock_ms += 4000; (void)position_of(h);
+    CHECK(pattern_count == 1 && pattern_field("prev") == 14024704u);
+    CHECK(pattern_field("prev_bytes") == 67584u && pattern_field("prev_reads") == 32);
+    CHECK(pattern_field("last") == 14024704u + 67584u && pattern_field("last_reads") == 1);
     /* Two requests in turn (a dictionary of 117 sectors and a model of 9
      * after it): two pairs, each read half the time. */
     pattern_count = 0;

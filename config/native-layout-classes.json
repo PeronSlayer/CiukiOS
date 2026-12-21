@@ -44804,6 +44804,30 @@
          ["ce1a0f9a7a39f41f5d7a332d964e2108fdc01214d1d87c0f43e4975a28585201", [107]],
          ["cb38df95a0576c1711e3160738cf788af4f754f4fbde4b3183e612de91f0ff88", [200]]
        ]}
+    ],
+    "sdk/win32/audio/dsound.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text naming a component (desktop, system, command), not a CiukiOS location; preserve semantics.", "hits": [
+         ["db211fd6a3fd584a706233d83d1c44a158ee15a2c7e6e1d4245290e01300848a", [945]],
+         ["46132d7a5f1d7307e203d0e8697ed7934d102c43d182ecf01afbb090168f2031", [938]],
+         ["c8e575ff5f2cc642ccb54e4f895148bfa0af0230e30e753065190ad0ff3b697f", [936]],
+         ["05325030dcb6ebf373ae94639d9e12e3ff18534079436ae300f55eec252446a2", [931]],
+         ["e236e87c037e16a02a6d0f8af3dc59c8aeae9c45a285797de6f8022e7647f59d", [910]],
+         ["fadd1f25c7b331a7b946c8d3afdbd21e3f2e0330679fc4b32bad0e720a25077c", [900]],
+         ["b859203480ff1d083c9f5fed21b51fcb54e35f513dde5dc199d26d28bdb9f3bb", [895]],
+         ["d992e1b1d4e4482d4774a26898d3c5024e68194f57754fd9c3ba701ef55c0c7b", [789]],
+         ["2744a2f71cefe519f8d39f57d7952e9b4464a480c05a382b27517ad23d8433b5", [762]],
+         ["899f9fcccf5347b55b814213e3478cffc57e2f07e140e5fee1a0f3a4bd40f30a", [757]],
+         ["98c91d7c360ed97ddd7cd26e4bd4694fc29386f166249eb6da86cf64bfadd455", [743]],
+         ["3d10d60c19901a3b5c3ccbbb64da0fe2a930c9bb18e2b94a7e31afb431e22a36", [693]],
+         ["5c8496f5e6ff69b9a33cdd1083d53b1b42e1e8b9d405f4a8a19a3dec92ff8281", [685]],
+         ["803e11f6ed07060e5a85436724a60b6d703aee7be716d77a43c82ee19ea606d8", [683]],
+         ["a256fb2f342e230ad81626ee6b0e78b32a7db8eb5e31c76970dadffe3956fb2a", [679]],
+         ["f48bca39305dea6921792de68a8cec01de106bc0aa74861644ab4e34ddb925f9", [634]],
+         ["df21b2111b644e58a445ebc46ea42fb63b1bb7aff3d36f3c54da72df99262377", [399]],
+         ["aa64eadf01b0962dbf7c0ad9b085756b5ad20e814fab42b0a12f53da01dfc2f1", [202]],
+         ["13377a582dba4c7ceab8debf0e928fc028439d639e68d8ea0a4766d9ecfde993", [195]]
+       ]}
     ]
   }
 }

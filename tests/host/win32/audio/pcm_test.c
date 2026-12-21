@@ -500,6 +500,96 @@ static int recorded(const char *text) {
       return 1;
   return 0;
 }
+/* fx-gtamenu2. A normal-level primary probe can give exactly the old
+ * close record. Follow it with a Miles-style PCM stream and an effect. */
+static void digital_driver(void) {
+  reset_engine(44100);
+  ds_record_count = startup_records = 0;
+  struct com *d, *primary, *again, *stream, *effect;
+  struct desc pd = {20, 1, 0, 0, 0, {0}};
+  uint32_t caps[24] = {96}, bc[5] = {20}, bytes = 0;
+  assert(!DirectSoundCreate(0, &d, 0));
+  assert(!ds_caps(d, caps) && caps[1] == 0xf1f && caps[4] == 1 && !caps[5]);
+  assert(!create_buffer(d, &pd, &primary, 0));
+  assert(!buffer_caps(primary, bc) && bc[1] == 9 && bc[2] == 8192);
+  uint8_t short_format[17];
+  short_format[16] = 0x55;
+  assert(!get_format(primary, NULL, 0, &bytes) && bytes == 18);
+  assert(!get_format(primary, short_format, 16, &bytes) && bytes == 16 && short_format[16] == 0x55);
+  struct wa_format fmt = format(16, 2, 44100);
+  assert(!memcmp(short_format, &fmt, 16));
+  assert(set_format(primary, &fmt) == DSERR_PRIOLEVELNEEDED);
+  assert(recorded("hr=88780046 level=1"));
+  assert(!release(primary) && !release(d));
+  /* The 64 header pointers in wa_source cost twice as much on the host.
+   * The close record counts object storage as well as the 8192 PCM bytes. */
+  unsigned kib = (sizeof(struct buffer) + sizeof(struct wa_samples) + 8192) / 1024;
+  char expected[160];
+  snprintf(expected, sizeof(expected), "[dsound] close level=1 primary_plays=0 created=1 "
+           "peak_live=1 peak_voices=0 peak_kib=%u refused=0", kib);
+  assert(recorded(expected));
+  printf("TRACE fx-gtamenu2 %s\n", expected);
+
+  assert(!DirectSoundCreate(0, &d, 0));
+  assert(!ds_caps(d, caps) && !cooperative(d, (void *)7, 2));
+  assert(!create_buffer(d, &pd, &primary, 0));
+  fmt = format(16, 2, 32000); /* re3 sampman.h DIGITALRATE/BITS/CHANNELS */
+  /* A legacy PCMWAVEFORMAT has no cbSize. ASan checks both input paths. */
+  void *pcm = malloc(16);
+  assert(pcm);
+  memcpy(pcm, &fmt, 16);
+  assert(!set_format(primary, pcm));
+  assert(!create_buffer(d, &pd, &again, 0) && again == primary);
+  struct wa_format actual;
+  assert(!get_format(again, &actual, sizeof(actual), &bytes) && bytes == 18);
+  assert(!memcmp(&actual, &fmt, 18) && release(again) == 1);
+  /* Review r1 finding 1: a PRIMARY|CTRL3D|CTRLVOLUME re-creation returns the
+   * same primary (first creation's flags kept, as on Windows and Wine 9)
+   * and still grants the 3D listener (Wine 9 dlls/dsound/primary.c:1110). */
+  struct desc pd3 = {20, 1 | 0x10 | 0x80, 0, 0, 0, {0}};
+  void *view = 0;
+  assert(!create_buffer(d, &pd3, &again, 0) && again == primary);
+  assert(!query(again, &iid_listener, &view) && view == &buf(primary)->listener);
+  release(view);
+  assert(release(again) == 1);
+  /* Review r1 finding 4: PRIORITY then WRITEPRIMARY give two records. */
+  assert(!cooperative(d, (void *)7, 3));
+  assert(recorded("hr=0 level=3 flags=3"));
+  assert(!cooperative(d, (void *)7, 2));
+  /* MSS 6.1a DIG_DS_SECONDARY_SIZE and the 96 x 8 ms streaming ring. */
+  struct desc forced = {20, 0x10004, 32768, 0, pcm, {0}};
+  assert(create_buffer(d, &forced, &stream, 0) == DSERR_UNSUPPORTED && !stream);
+  stream = loaded(d, 0x10008, pcm, 32768, 4000);
+  assert(!release(stream));
+  stream = loaded(d, 0x10000, pcm, 96 * 8 * fmt.average / 1000, 4000);
+  free(pcm);
+  assert(!buffer_caps(stream, bc) && (bc[1] & 12) == 8);
+  assert(!play(stream, 0, 0, 1));
+  render_peak = 0;
+  advance(512);
+  assert(render_peak == 4000);
+  uint32_t play_at, write_at;
+  assert(!position(stream, &play_at, &write_at) && play_at && write_at > play_at);
+  struct wa_format mono = format(16, 1, 22050);
+  effect = loaded(d, 0xe0, &mono, 4096, 3000);
+  assert(!play(effect, 0, 0, 0));
+  advance(512);
+  assert(render_peak == 7000);
+  unsigned seen = ds_record_count;
+  for (unsigned i = 0; i < 100; i++)
+    assert(!ds_caps(d, caps) && !play(stream, 0, 0, 1));
+  assert(ds_record_count == seen);
+  assert(!release(effect) && !release(stream) && !release(primary) && !release(d));
+  assert(!engine.source_count && !title_allocated && !allocated);
+  assert(recorded("[dsound] Initialize") && recorded("[dsound] GetCaps"));
+  assert(recorded("[dsound] SetCooperativeLevel") && recorded("[dsound] CreatePrimary"));
+  assert(recorded("[dsound] GetFormat") && recorded("[dsound] SetFormat"));
+  assert(recorded("hr=80004001 level=2 flags=10004 bytes=32768"));
+  assert(recorded("hr=0 level=2 flags=10008 bytes=32768 rate=32000 channels=2 bits=16"));
+  assert(recorded("hr=0 level=2 flags=1 bytes=98304 rate=32000 channels=2 bits=16"));
+  assert(recorded("[dsound] PlaySecondary") && recorded("peak_voices=2"));
+  puts("PASS fx-gtamenu2 DirectSound probe, primary identity, PCM stream and mixed effect");
+}
 static void wormsupd12u(void) {
   reset_engine(44100);
   private_cap = 1;
@@ -829,6 +919,7 @@ int main(void) {
   com_buffers();
   spatial_numerics();
   wormsupd12u();
+  digital_driver();
   dsnotify();
   puts("PASS PCM exact: "
        "formats/rates/split/gain/pan/frequency/cursors/notifications/wave/"

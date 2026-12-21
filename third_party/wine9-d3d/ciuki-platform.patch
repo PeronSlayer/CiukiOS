@@ -953,7 +953,8 @@
 @@ -5076,6 +5414,8 @@
      ddraw->ref7 = 1;
 
-     flags |= DDRAW_WINED3D_FLAGS;
+-    flags |= DDRAW_WINED3D_FLAGS;
++    flags |= DDRAW_WINED3D_FLAGS | WINED3D_CIUKI_LOCAL_VIDMEM;
 +    if (ddraw->ciuki_borrowed_display)
 +        flags &= ~(WINED3D_RESTORE_MODE_ON_ACTIVATE | WINED3D_FOCUS_MESSAGES);
      if (!(ddraw->wined3d = wined3d_create(flags)))
@@ -2994,7 +2995,7 @@
  }
 
  static BOOL wined3d_check_pixel_format_color(const struct wined3d_pixel_format *cfg,
-@@ -4574,6 +4757,14 @@
+@@ -4574,11 +4757,34 @@
  {
      TRACE("device %p.\n", device);
 
@@ -3009,10 +3010,31 @@
      wined3d_cs_init_object(device->cs, wined3d_device_gl_create_primary_opengl_context_cs, wined3d_device_gl(device));
      wined3d_cs_finish(device->cs, WINED3D_CS_QUEUE_DEFAULT);
      if (!device->context_count)
-@@ -4586,20 +4777,45 @@
+         return E_FAIL;
+
++    /* CiukiOS (fx-gtamenu2): the capability probe has no AGP heap.
++     * Query after creation of the real context, also after a Reset.
++     * Keep the physical adapter's VRAM and explicit overrides intact. */
++    if (!(device->wined3d->flags & WINED3D_CIUKI_LOCAL_VIDMEM) && !device->adapter->ciuki_board && !wined3d_settings.emulated_textureram)
++    {
++        HMODULE opengl = GetModuleHandleA("opengl32.dll");
++        BOOL (WINAPI *query)(DWORD *, char *, DWORD);
++        char name[WINED3D_MAX_DEVICE_IDENTIFIER_LENGTH];
++        DWORD info[4] = {0};
++
++        if (opengl && (query = (void *)GetProcAddress(opengl, "gl_adapter_query"))
++                && query(info, name, sizeof(name)))
++            device->ciuki_agp_bytes = info[3];
++    }
++
+     return WINED3D_OK;
+ }
+
+@@ -4586,20 +4792,46 @@
  {
      TRACE("device %p.\n", device);
 
++    device->ciuki_agp_bytes = 0;
 +    if (device->ciuki_cpu_swapchain)
 +    {
 +        wined3d_cs_finish(device->cs, WINED3D_CS_QUEUE_DEFAULT);
@@ -3055,7 +3077,7 @@
      wined3d_context_gl_unmap_bo_address(wined3d_context_gl(context), data, range_count, ranges);
  }
 
-@@ -4607,12 +4823,27 @@
+@@ -4607,12 +4839,27 @@
          const struct wined3d_bo_address *dst, const struct wined3d_bo_address *src,
          unsigned int range_count, const struct wined3d_range *ranges, uint32_t map_flags)
  {
@@ -3083,7 +3105,7 @@
      wined3d_context_gl_flush_bo_address(wined3d_context_gl(context), data, size);
  }
 
-@@ -4627,6 +4858,11 @@
+@@ -4627,6 +4874,11 @@
      GLbitfield flags;
      GLsizeiptr size;
 
@@ -3095,7 +3117,7 @@
      wined3d_not_from_cs(device->cs);
      assert(device->context_count);
 
-@@ -4704,7 +4940,26 @@
+@@ -4704,7 +4956,26 @@
      if (!(swapchain_gl = heap_alloc_zero(sizeof(*swapchain_gl))))
          return E_OUTOFMEMORY;
 
@@ -3123,7 +3145,7 @@
      {
          WARN("Failed to initialise swapchain, hr %#lx.\n", hr);
          heap_free(swapchain_gl);
-@@ -5267,8 +5522,146 @@
+@@ -5267,8 +5538,146 @@
      return -1.0f / 64.0f;
  }
 
@@ -3271,7 +3293,7 @@
  {
      static const unsigned int supported_gl_versions[] =
      {
-@@ -5290,6 +5683,9 @@
+@@ -5290,6 +5699,9 @@
 
      if (!wined3d_adapter_init(&adapter_gl->a, ordinal, luid, &wined3d_adapter_gl_ops))
          return FALSE;
@@ -3281,7 +3303,7 @@
 
      /* Dynamically load all GL core functions */
      {
-@@ -5340,6 +5736,15 @@
+@@ -5340,6 +5752,15 @@
          return FALSE;
      }
 
@@ -3297,7 +3319,7 @@
      gl_info->filling_convention_offset = wined3d_adapter_find_fill_offset(&caps_gl_ctx);
 
      wined3d_adapter_gl_init_d3d_info(adapter_gl, wined3d_creation_flags);
-@@ -5352,6 +5757,32 @@
+@@ -5352,6 +5773,32 @@
          gl_info->supported[ARB_TEXTURE_STORAGE] = FALSE;
      }
 
@@ -3330,7 +3352,7 @@
      if (!wined3d_driver_info_init(driver_info, caps_gl_ctx.gpu_description, adapter_gl->a.d3d_info.feature_level,
              caps_gl_ctx.vram_bytes, 0))
      {
-@@ -5384,6 +5815,50 @@
+@@ -5384,6 +5831,50 @@
          return FALSE;
      }
 
@@ -3381,7 +3403,7 @@
      wined3d_caps_gl_ctx_destroy(&caps_gl_ctx);
 
      wined3d_adapter_init_ffp_attrib_ops(adapter_gl);
-@@ -5391,19 +5866,160 @@
+@@ -5391,19 +5882,160 @@
      return TRUE;
  }
 
@@ -4270,7 +4292,32 @@
 
      device->adapter->adapter_ops->adapter_uninit_3d(device);
      device->d3d_initialized = FALSE;
-@@ -3730,6 +3735,74 @@
+@@ -1516,18 +1521,14 @@
+
+ UINT CDECL wined3d_device_get_available_texture_mem(const struct wined3d_device *device)
+ {
+-    const struct wined3d_driver_info *driver_info;
+-
+-    TRACE("device %p.\n", device);
+-
+-    driver_info = &device->adapter->driver_info;
++    UINT64 budget = device->adapter->driver_info.vram_bytes + device->ciuki_agp_bytes;
++    UINT64 used = device->adapter->vram_bytes_used;
+
+-    TRACE("Emulating 0x%s bytes. 0x%s used, returning 0x%s left.\n",
+-            wine_dbgstr_longlong(driver_info->vram_bytes),
+-            wine_dbgstr_longlong(device->adapter->vram_bytes_used),
+-            wine_dbgstr_longlong(driver_info->vram_bytes - device->adapter->vram_bytes_used));
++    TRACE("device %p, texture budget 0x%s bytes, 0x%s used.\n", device,
++            wine_dbgstr_longlong(budget), wine_dbgstr_longlong(used));
+
+-    return min(UINT_MAX, driver_info->vram_bytes) - device->adapter->vram_bytes_used;
++    /* A reset can lose the nonlocal heap with default resources still charged. */
++    return used < budget ? min(UINT_MAX, budget - used) : 0;
+ }
+
+ struct wined3d_buffer * CDECL wined3d_device_context_get_stream_output(struct wined3d_device_context *context,
+@@ -3730,6 +3731,74 @@
 
      TRACE("device %p, num_passes %p.\n", device, num_passes);
 
@@ -4345,7 +4392,7 @@
      for (i = 0; i < WINED3D_MAX_COMBINED_SAMPLERS; ++i)
      {
          if (state->sampler_states[i][WINED3D_SAMP_MIN_FILTER] == WINED3D_TEXF_NONE)
-@@ -4980,6 +5053,8 @@
+@@ -4980,6 +5049,8 @@
      if (reset_state)
      {
          TRACE("Resetting state.\n");
@@ -4354,7 +4401,7 @@
          wined3d_device_context_emit_reset_state(&device->cs->c, false);
          state_cleanup(state);
 
-@@ -5132,14 +5207,14 @@
+@@ -5132,14 +5203,14 @@
          case WINED3D_RTYPE_BUFFER:
              for (i = 0; i < WINED3D_MAX_STREAMS; ++i)
              {
@@ -4963,7 +5010,19 @@
          break;
      }
 
-@@ -211,12 +235,21 @@
+@@ -194,6 +218,11 @@
+         resource->format_caps = format->caps[gl_type];
+     resource->multisample_type = multisample_type;
+     resource->multisample_quality = multisample_quality;
++    /* CiukiOS (fx-gtamenu2): managed draw copies are evictable, even
++     * those with GPU-only access. Keep admission, resize and cleanup in
++     * agreement by dropping the accounting bit before storing usage. */
++    if (usage & WINED3DUSAGE_MANAGED)
++        usage &= ~WINED3DUSAGE_VIDMEM_ACCOUNTING;
+     resource->usage = usage;
+     resource->bind_flags = bind_flags;
+     if (resource->format_attrs & WINED3D_FORMAT_ATTR_MAPPABLE)
+@@ -211,12 +240,21 @@
      resource->heap_pointer = NULL;
      resource->heap_memory = NULL;
 
@@ -4985,7 +5044,7 @@
              return WINED3DERR_OUTOFVIDEOMEMORY;
          }
          adapter_adjust_memory(device->adapter, size);
-@@ -235,6 +268,11 @@
+@@ -235,6 +273,11 @@
      TRACE("resource %p.\n", resource);
 
      wined3d_resource_free_sysmem(resource);
@@ -4997,7 +5056,7 @@
      context_resource_released(resource->device, resource);
  }
 
-@@ -339,8 +377,10 @@
+@@ -339,8 +382,10 @@
      static const SIZE_T align = RESOURCE_ALIGNMENT;
      void *mem;
 
@@ -5008,7 +5067,7 @@
          ERR("Failed to allocate system memory.\n");
          return FALSE;
      }
-@@ -367,6 +407,7 @@
+@@ -367,6 +412,7 @@
 
      heap_free(resource->heap_pointer);
      resource->heap_pointer = NULL;
@@ -6663,16 +6722,17 @@
 
  BOOL wined3d_filter_messages(HWND window, BOOL filter);
  HRESULT wined3d_init(struct wined3d *wined3d, uint32_t flags);
-@@ -2946,6 +2968,8 @@
+@@ -2946,6 +2968,9 @@
 
      /* WineD3D Information  */
      struct wined3d_device_parent *device_parent;
 +    int32_t (WINAPI *ciuki_account)(void *, uint32_t, uint64_t, uint32_t);
 +    void *ciuki_account_context;
++    UINT ciuki_agp_bytes; /* Nonlocal texture storage of the open GL device. */
      struct wined3d *wined3d;
      struct wined3d_adapter *adapter;
 
-@@ -3012,7 +3036,34 @@
+@@ -3012,7 +3037,34 @@
      UINT context_count;
 
      CRITICAL_SECTION bo_map_lock;
@@ -6708,7 +6768,7 @@
 
  void wined3d_device_cleanup(struct wined3d_device *device);
  BOOL device_context_add(struct wined3d_device *device, struct wined3d_context *context);
-@@ -3201,6 +3252,7 @@
+@@ -3201,6 +3253,7 @@
      unsigned int priority;
      void *heap_pointer;
      void *heap_memory;
@@ -6716,7 +6776,7 @@
 
      uint32_t pin_sysmem : 1;
 
-@@ -3319,6 +3371,8 @@
+@@ -3319,6 +3372,8 @@
      struct wined3d_resource resource;
      const struct wined3d_texture_ops *texture_ops;
      struct wined3d_swapchain *swapchain;
@@ -6725,7 +6785,7 @@
      unsigned int pow2_width;
      unsigned int pow2_height;
      UINT layer_count;
-@@ -3443,6 +3497,30 @@
+@@ -3443,6 +3498,30 @@
      return max(1, texture->pow2_height >> level);
  }
 
@@ -6756,7 +6816,7 @@
  static inline void wined3d_texture_get_level_box(const struct wined3d_texture *texture,
          unsigned int level, struct wined3d_box *box)
  {
-@@ -4020,6 +4098,9 @@
+@@ -4020,6 +4099,9 @@
      const struct wined3d_swapchain_ops *swapchain_ops;
      struct wined3d_device *device;
 
@@ -6766,7 +6826,7 @@
      struct wined3d_texture **back_buffers;
      struct wined3d_texture *front_buffer;
      struct wined3d_gamma_ramp orig_gamma;
-@@ -4036,8 +4117,33 @@
+@@ -4036,8 +4118,33 @@
 
      struct wined3d_swapchain_state state;
      HWND win_handle;
@@ -6800,7 +6860,7 @@
  void wined3d_swapchain_activate(struct wined3d_swapchain *swapchain, BOOL activate);
  void wined3d_swapchain_cleanup(struct wined3d_swapchain *swapchain);
  struct wined3d_output * wined3d_swapchain_get_output(const struct wined3d_swapchain *swapchain);
-@@ -4049,6 +4155,10 @@
+@@ -4049,6 +4156,10 @@
          struct wined3d_device *device, const struct wined3d_swapchain_desc *desc,
          struct wined3d_swapchain_state_parent *state_parent, void *parent,
          const struct wined3d_parent_ops *parent_ops);
@@ -6842,17 +6902,19 @@
 
  #define WINED3DDP_MAXTEXCOORD                                   8
 
-@@ -1333,6 +1338,9 @@
+@@ -1333,6 +1338,11 @@
  #define WINED3D_LEGACY_CUBEMAP_FILTERING                        0x00001000
  #define WINED3D_NORMALIZED_DEPTH_BIAS                           0x00002000
  #define WINED3D_NO_DRAW_INDIRECT                                0x00004000
 +/* CiukiOS (fx-voodoo12 round 3): the primary adapter alone, without the 3D
 + * add-in board's second adapter (dlls/ddraw/main.c ddraw_ciuki_authored). */
 +#define WINED3D_CIUKI_NO_BOARD                                  0x00008000
++/* CiukiOS (fx-gtamenu2): DirectDraw compares free memory with the physical local total. */
++#define WINED3D_CIUKI_LOCAL_VIDMEM                              0x00010000
 
  #define WINED3D_RESZ_CODE                                       0x7fa05000
 
-@@ -2430,6 +2438,9 @@
+@@ -2430,6 +2440,9 @@
          struct wined3d_texture *dst_texture, unsigned int dst_sub_resource_idx, const RECT *dst_rect,
          struct wined3d_texture *src_texture, unsigned int src_sub_resource_idx, const RECT *src_rect,
          unsigned int flags, const struct wined3d_blt_fx *fx, enum wined3d_texture_filter_type filter);

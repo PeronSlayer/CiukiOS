@@ -9,8 +9,11 @@ frame between dictionaries) on the complete upstream COM -> WineD3D ->
 production WGL/Mesa Savage path at the T23's 16-bit 640x480 mode, with and
 without every converted texture drawn, and checks the d3d8 device-failure
 records (third_party/wine9-d3d, fx-gtatexconv).
+fx-gtamenu2 also keeps the menu live during a dictionary load and checks
+the bound GL images and transfers to the local and AGP texture heaps.
 SPDX-License-Identifier: MIT
 """
+import re
 import subprocess
 import unittest
 
@@ -47,6 +50,15 @@ class RenderWareConversionTests(unittest.TestCase):
         self.assertIn('presents=321 gl_errors=0', out)
         self.assertIn('draw=1', out)
         self.assertIn('PASS fx-gtatexconv RenderWare conversion sequence on D3D8', out)
+
+    def test_dictionary_after_live_menu(self):
+        for mode, grant in (('--rwstream', 16 << 20), ('--rwstream-local', 0)):
+            with self.subTest(mode=mode):
+                out = self.run_case(mode)
+                self.assertIn(f'RWSTREAM initial={15532032 + grant} menu=36 small=16 chunk=67584 reads=1 hr=00000000', out)
+                self.assertGreater(int(re.search(r'transfer=(\d+)', out)[1]), 15532032 + grant)
+                self.assertEqual(int(re.search(r'agp_heap uploads=(\d+)', out)[1]) > 0, bool(grant))
+                self.assertIn('PASS fx-gtamenu2 D3D8 dictionary', out)
 
 
 if __name__ == '__main__':
