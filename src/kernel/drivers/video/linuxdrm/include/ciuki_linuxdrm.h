@@ -1505,7 +1505,10 @@ struct device { const char *init_name; void *driver_data; struct device *parent;
                  * dev_pm_info.is_suspended, which i915's display power code
                  * reads (no system suspend: always false) */
                 struct { bool is_suspended; } power;
-                void *platform_data; };
+                void *platform_data;
+                /* fx-chromeh6 part 3: include/linux/device.h's bus type
+                 * (dev_is_pci); NULL unless a glue sets &pci_bus_type */
+                const struct bus_type *bus; };
 /* drivers/base/core.c reference counting: device_initialize takes the
  * first reference; the last put_device calls release. */
 void ldrm_device_initialize(struct device *);
@@ -1645,7 +1648,23 @@ static inline void dev_set_drvdata(struct device *d, void *p) { d->driver_data =
 static inline const char *dev_name(const struct device *d) { return d && d->init_name ? d->init_name : "linuxdrm"; }
 #define get_device(d) ldrm_get_device(d)
 #define put_device(d) ldrm_put_device(d)
-#define dev_is_pci(d) false
+/* include/linux/pci.h (v6.1.100): dev_is_pci(d) ((d)->bus == &pci_bus_type).
+ * fx-chromeh6 part 3 (listed layer change): a module glue that presents its
+ * owner's function as the PCI core does (drivers/pci/probe.c
+ * pci_setup_device: dev->dev.bus = &pci_bus_type) makes drm_set_busid
+ * answer with drm_pci_set_busid (drm_pci.c), "pci:DDDD:BB:SS.F", as Linux;
+ * any other device keeps dev->unique. Defined once by the layer (device.c). */
+struct bus_type { const char *name; };
+extern const struct bus_type pci_bus_type;
+#define dev_is_pci(d) ((d)->bus == &pci_bus_type)
+#ifdef CIUKI_LDRM_PCI_UNIT
+/* include/uapi/linux/pci.h and arch/x86/include/asm/pci.h
+ * (CONFIG_PCI_DOMAINS: the root bus's segment, 0 on every CiukiOS target),
+ * for drm_pci.c only: each module port defines its own copies. */
+#define PCI_SLOT(devfn) (((devfn) >> 3) & 0x1f)
+#define PCI_FUNC(devfn) ((devfn) & 0x07)
+static inline int pci_domain_nr(struct pci_bus *bus) { (void)bus; return 0; }
+#endif
 #define compat_ptr(x) ((void __user *)(uintptr_t)(x))
 #define in_compat_syscall() false
 

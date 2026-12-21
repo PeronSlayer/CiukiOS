@@ -204,6 +204,10 @@ static int chrome9_module_probe(struct linuxdrm_device *ldev, const struct linux
     pdev->devfn = PCI_DEVFN(port->cfg.slot, port->cfg.function);
     pdev->dev.init_name = "chrome9";
     pdev->dev.parent = linuxdrm_parent_device(ldev);
+    /* pci_setup_device: dev->dev.bus = &pci_bus_type (the layer's
+     * drm_set_busid then answers drm_pci_set_busid's "pci:0000:00:01.0",
+     * which the modesetting DDX's PCI probe compares; fx-chromeh6 part 3). */
+    pdev->dev.bus = &pci_bus_type;
     device_initialize(&pdev->dev);
     pdev->vendor = owner->vendor;
     pdev->device = owner->device;
@@ -236,17 +240,25 @@ static void chrome9_module_remove(struct linuxdrm_device *ldev)
     if (port) unbind_function(port);
 }
 
-/* The struct drm_driver of chrome9_drv.c is static there; the layer needs it
- * only to refuse a DRI1 driver before the probe, and names the module's
- * through the device the probe registers (linuxdrm_bind reads dev->drm). */
-static const struct drm_driver chrome9_placeholder_driver = { .name = "chrome9" };
-
+/* The struct drm_driver records of chrome9_drv.c are static there and the
+ * probe registers one of them (chrome9_driver, render only, or with kms=1
+ * chrome9_kms_driver, DRIVER_MODESET): as for nouveau's driver_pci
+ * (nv2d/nouveau61/device.c), the record names no driver, the layer reads it
+ * through the device the probe registers (linuxdrm_bind: dev->drm), and its
+ * features are known only after the probe.
+ *
+ * fx-chromeh6 part 3 (D2): upstream X drives this module's KMS through the
+ * X.Org modesetting DDX, so the module is the family's mode provider
+ * (LINUXDRM_KMS_PROVIDER with LINUXDRM_SVC_KMS: the DDX's display file is
+ * the DRM master, gpu-platform-complete.md 13.2). ldrm_kms_bind drops the
+ * policy to NONE for the render-only driver (kms=0). */
 static const struct linuxdrm_module chrome9_module = {
     .name = "chrome9",
     .family = 0u,
-    .driver = (const struct drm_driver_linux *)&chrome9_placeholder_driver,
+    .driver = NULL,
     .firmware = NULL,
-    .services = LINUXDRM_SVC_GEM | LINUXDRM_SVC_FENCE | LINUXDRM_SVC_IRQ,
+    .services = LINUXDRM_SVC_GEM | LINUXDRM_SVC_FENCE | LINUXDRM_SVC_IRQ | LINUXDRM_SVC_KMS,
+    .kms = LINUXDRM_KMS_PROVIDER,
     .probe = chrome9_module_probe,
     .remove = chrome9_module_remove,
 };
@@ -259,8 +271,7 @@ int chrome9_port_create(const struct chrome9_port_io *io, const struct chrome9_p
     *out = NULL;
     if (!io || !cfg || !io->mmio_read || !io->mmio_write || !io->pci_read || !io->port_read || !io->port_write)
         return -EINVAL;
-    if (cfg->pci_device != CHROME9_PORT_DEVICE_VX900 || !cfg->bar_bytes[1] || !cfg->bar_bytes[2] || !cfg->fb_map)
-        return -ENODEV;
+    if (cfg->pci_device != CHROME9_PORT_DEVICE_VX900 || !cfg->bar_bytes[1] || !cfg->bar_bytes[2]) return -ENODEV;
     if (cfg->bar_bytes[0] > CIUKI_CHROME9_REG_BYTES || cfg->bar_bytes[1] > CIUKI_CHROME9_REG_BYTES) return -ENODEV;
     struct chrome9_port *port = &the_port;
     if (port->in_use) return port->retained ? -EIO : -EBUSY;
@@ -287,7 +298,12 @@ int chrome9_port_create(const struct chrome9_port_io *io, const struct chrome9_p
         owner.bar[b] = cfg->bar_bus[b];
         owner.bar_bytes[b] = cfg->bar_bytes[b];
     }
-    owner.bar_map[2] = cfg->fb_map;      /* BAR0/BAR1 are accessor windows, never mapped */
+    /* BAR0/BAR1 are accessor windows, never mapped. BAR2: the owner's
+     * mapping of the whole BAR, or (fb_map NULL, part 3: the kernel owner)
+     * none, and the layer maps each range the module ioremaps on demand
+     * through the platform's freeable ioremap (mem.c ldrm_ioremap,
+     * LDRM_IOMAP_PLATFORM), as Linux ioremap does. */
+    owner.bar_map[2] = cfg->fb_map;
     owner.client_bars = 1u << 2;         /* clients map local objects of BAR2 only */
     owner.irq = cfg->irq;
     owner.vram_first = cfg->vram_first;

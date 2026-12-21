@@ -1053,6 +1053,26 @@ Bool xf86CheckPciMemBase(struct pci_device *dev, memType base)
     return FALSE;
 }
 void xf86UnclaimPciSlot(struct pci_device *dev) {}
+/* common/xf86fbBus.c 51-75 (1.7.7): no frame buffer slot once a PCI slot is
+ * claimed (pciSlotClaimed). The native profile's one entity is the PCI
+ * function the platform bound (xddx_open), claimed before any probe, so a
+ * driver's legacy BUS_NONE probe finds no slot (fx-chromeh6 part 3:
+ * xf86-video-modesetting 0.9.0 Probe, reached only when its PciProbe found
+ * no screen, as xf86CallDriverProbe orders them). */
+int xf86ClaimFbSlot(DriverPtr drvp, int chipset, GDevPtr dev, Bool active)
+{
+    (void)drvp; (void)chipset; (void)dev; (void)active;
+    return -1;
+}
+/* common/xf86Helper.c 2422-2440 (1.7.7): only a BUS_NONE entity is
+ * configured. xf86GetEntityInfo(-1) is NULL and the native profile's one
+ * entity (0) is BUS_PCI, so every call returns pScrn unchanged. */
+ScrnInfoPtr xf86ConfigFbEntity(ScrnInfoPtr pScrn, int scrnFlag, int entityIndex, EntityProc init,
+                               EntityProc enter, EntityProc leave, pointer private)
+{
+    (void)scrnFlag; (void)entityIndex; (void)init; (void)enter; (void)leave; (void)private;
+    return pScrn;
+}
 pointer xf86LoadDrvSubModule(DriverPtr driver, const char *name)
 { return xf86LoadSubModule(NULL, name); }
 Bool xf86IsPrimaryPci(struct pci_device *pPci) { return P && P->pci.primary; }
@@ -1230,6 +1250,18 @@ void xf86CollectOptions(ScrnInfoPtr pScrn, pointer extraOpts)
     pScrn->options=P;
 }
 pointer xf86FindOption(pointer options, const char *name) { return NULL; }
+/* common/xf86Option.c 395-399 (xorg-server 1.7.7): xf86findOptionValue of
+ * the list, "" for an option without a value (parser/Flags.c). The
+ * configuration's options are the port's (xddx_open) and a screen's
+ * xf86CollectOptions extras, as xf86ProcessOptions reads them
+ * (fx-chromeh6 part 3: xf86-video-modesetting 0.9.0 reads "kmsdev" with it
+ * from the Device section). */
+static const char *option_value(const char *name);
+char *xf86FindOptionValue(pointer options, const char *name)
+{
+    (void)options;
+    return name ? (char *)option_value(name) : NULL;
+}
 void xf86MarkOptionUsedByName(pointer options, const char *name) {}
 /* ValueUnion's Bool member is named `bool`; all members share offset 0. */
 static Bool *option_bool(OptionInfoPtr o) { return (Bool *)&o->value; }

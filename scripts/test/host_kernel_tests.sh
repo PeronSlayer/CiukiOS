@@ -486,6 +486,13 @@ host_h1 python3 -B "$root/tests/host/test_vmwgfx_port.py" --m32
 # layer against the VX900 model: sources, parameters, patches, i686 objects, ring/marker/IRQ scenarios.
 python3 -B "$root/tests/host/test_chrome9_port.py"
 host_h1 python3 -B "$root/tests/host/test_chrome9_port.py" --m32
+# fx-chromeh6 part 3: the kernel owner of 1106:7122 (unichrome/chrome9_owner.c, UNICHROM.CKM provider 1)
+# binding that module: claims, windows, accessors, lease, render3d/adapter, stop and hand-back, i686 imports;
+# xf86-video-modesetting 0.9.0 on xddx driving the module's fixed_iga1 KMS (DVI, clone, cursor), i686 exports.
+python3 -B "$root/tests/host/test_chrome9_ddx.py"
+host_h1 python3 -B "$root/tests/host/test_chrome9_ddx.py" --m32
+python3 -B "$root/tests/host/test_chrome9_owner.py"
+host_h1 python3 -B "$root/tests/host/test_chrome9_owner.py" --m32
 # fx-svga round 2: xf86-video-vmware 13.4.0 legacy path on xddx against the SVGA II 2D model;
 # round 3: the 2D owner glue (vmwaresvga/ddx.c) on it and the owner measurement (test_owner_glue).
 nice -n 19 python3 -B "$root/tests/host/test_vmware_ddx.py"

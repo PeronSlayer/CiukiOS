@@ -62,7 +62,11 @@ FPU_ALLOWED_MNEMONICS = {"fxsave", "fxrstor", "fnsave", "frstor", "fninit", "ldm
 # bci_wc.h bci_wc_fence always_inline) drains each WC line with SFENCE only
 # where CPUID.1:EDX[26] (SSE2) is set, as Linux v6.1 wmb() on 32-bit x86;
 # every other CPU takes the locked add.
-FPU_ALLOWED_PER_FUNCTION = {"intel2d_clflush_range": {"clflush"}, "hw_write_bci_wc": {"sfence"}}
+# fx-chromeh6 part 3: the Chrome9 owner's clflush_cache_range for the module's
+# non-snooped GART pages (unichrome/chrome9_owner.c, after its CPUID.1:EDX[19]
+# check; WBINVD otherwise), one noinline function as intel2d's.
+FPU_ALLOWED_PER_FUNCTION = {"intel2d_clflush_range": {"clflush"}, "hw_write_bci_wc": {"sfence"},
+                            "chrome9_clflush_range": {"clflush"}}
 # The isolated x87 store evaluator is the only additional x87 boundary.
 # Each assembly label is restricted to its own opcode; no driver code runs
 # here, and SSE/MMX remain forbidden. FISTTP is reached only after SSE3 CPUID.
@@ -725,11 +729,13 @@ def stage_i915(obj_dir: Path, library, kernel_objects=None, pool_map=map) -> dic
 # docs/validation/fx-chromeh6.md "Part 2"). stage_chrome9 always compiles its
 # units with the kernel CFLAGS, combines them against the shared layer
 # library and dry-runs the link (exports, imports, large statics, no
-# FPU/SIMD). CHROME9_LINK says whether UNICHROM.CKM carries the object: it
-# stays False while no kernel owner binds the module (chrome9_port_create
-# with the owner's accessors, lease and DMA platform), so the object would
-# have no caller in the image.
-CHROME9_LINK = False
+# FPU/SIMD). CHROME9_LINK says whether UNICHROM.CKM carries the object.
+# Part 3 (lead decision D4, directive Part 3 item 1): on, with its kernel
+# owner unichrome/chrome9_owner.c (UNICHROM.CKM's second provider, PCI
+# 1106:7122) calling chrome9_port_create with the kernel's accessors, lease
+# and the layer's kernel platform; the module's imports are then resolved
+# against the export table at the module stage (kmod_build.py).
+CHROME9_LINK = True
 # Upstream data the module keeps in .data/.bss at or above the boot-statics
 # limit (tests/host/test_kernel_boot_statics.py): none so far.
 CHROME9_LARGE_STATICS = set()
@@ -789,7 +795,7 @@ def stage_chrome9(obj_dir: Path, library) -> dict:
     print(f"[build-kernel] staged {module.relative_to(ROOT) if module.is_relative_to(ROOT) else module}: "
           f"chrome9 {len(objects)} units against the shared layer library, exports {len(exported)} chrome9_port_*, "
           f"text/data/bss {'/'.join(sizes)}, no FPU/SIMD, "
-          f"{'linked into UNICHROM.CKM' if CHROME9_LINK else 'not linked (CHROME9_LINK: no kernel owner yet)'} "
+          f"{'linked into UNICHROM.CKM with its owner chrome9_owner.c' if CHROME9_LINK else 'not linked (CHROME9_LINK)'} "
           f"(fx-kmod K2: never into VMM.ELF)")
     return {"objects": objects, "module": module, "undefined": undefined, "exported": exported,
             "sizes": [int(x) for x in sizes], "large": large}
@@ -874,8 +880,11 @@ MODULES = [
      "sources": ["drivers/video/sis/engine.c", "drivers/video/sis/cursor.c", "drivers/video/sis/ddx.c", "drivers/video/sis/register.c", "drivers/video/sis/mesa_drm.c", "drivers/video/sis/mesa_owner.c", "drivers/video/sis/sis3d.c", "drivers/video/sis/sis3d_owner.c", "drivers/video/sis/sis315_3d_verify.c", "drivers/video/sis/sis315_3d_exec.c", "drivers/video/sis/sis315_3d_owner.c", "drivers/video/sis/sis315_3d_gl.c", "drivers/video/sis/module.c"],
      "recipes": ["drivers/video/sis/build.py"]},
     {"name": "UNICHROM.CKM", "class": "display",
-     "sources": ["drivers/video/unichrome/engine.c", "drivers/video/unichrome/driver.c", "drivers/video/unichrome/ddx.c", "drivers/video/unichrome/unichrome3d.c", "drivers/video/unichrome/unichrome3d_state.c", "drivers/video/unichrome/unichrome3d_backend.c", "drivers/video/unichrome/unichrome3d_probe.c", "drivers/video/unichrome/unichrome3d_owner.c", "drivers/video/unichrome/mesa_drm.c", "drivers/video/unichrome/mesa_owner.c", "drivers/video/unichrome/via_platform.c", "drivers/video/unichrome/module.c"],
-     "recipes": ["drivers/video/unichrome/build.py"],
+     "sources": ["drivers/video/unichrome/engine.c", "drivers/video/unichrome/driver.c", "drivers/video/unichrome/ddx.c", "drivers/video/unichrome/unichrome3d.c", "drivers/video/unichrome/unichrome3d_state.c", "drivers/video/unichrome/unichrome3d_backend.c", "drivers/video/unichrome/unichrome3d_probe.c", "drivers/video/unichrome/unichrome3d_owner.c", "drivers/video/unichrome/mesa_drm.c", "drivers/video/unichrome/mesa_owner.c", "drivers/video/unichrome/via_platform.c", *(["drivers/video/unichrome/chrome9_owner.c"] if CHROME9_LINK else []), "drivers/video/unichrome/module.c"],
+     # fx-chromeh6 part 3 (decision D2): the Chrome9 owner's presentation is
+     # the X.Org modesetting DDX 0.9.0 on the module's KMS (msddx/build.py).
+     "recipes": ["drivers/video/unichrome/build.py",
+                 *(["drivers/video/unichrome/msddx/build.py"] if CHROME9_LINK else [])],
      # fx-chromeh6 part 2: the Chrome9 module only with CHROME9_LINK.
      "prebuilt": ["via_drm", "via_ddx", *(["chrome9"] if CHROME9_LINK else [])]},
     {"name": "TDFX.CKM", "class": "display",

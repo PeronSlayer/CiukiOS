@@ -49,7 +49,11 @@ def kernel_objects():
     # production K2 recipe supplies these objects to UNICHROM.CKM only.
     build=runpy.run_path(str(ROOT/'scripts/build_kernel.py'))
     module=next(m for m in build['MODULES'] if m['name']=='UNICHROM.CKM')
-    assert module['prebuilt']==['via_drm','via_ddx']
+    # fx-chromeh6 part 3: with CHROME9_LINK the Chrome9 module staged against the shared layer
+    # library (stage_chrome9) is the third prebuilt object; tests/host/test_chrome9_owner.py
+    # --module-stage links the whole UNICHROM.CKM with it. Its owner (module sources) and the
+    # modesetting DDX port (msddx/build.py, a module recipe) are compiled and audited below.
+    assert module['prebuilt']==['via_drm','via_ddx',*(['chrome9'] if build['CHROME9_LINK'] else [])]
     all_objects=[combined,ddx_obj]
     # Exercise the canonical module importer, not a second private X server.
     # The master includes the whole upstream via_dri.c; audit its external
@@ -63,7 +67,10 @@ def kernel_objects():
         all_objects.append(obj)
     subprocess.run(['ld.lld','-m','elf_i386','-r','-o',str(out/'unichrome-family.o'),*map(str,all_objects)],check=True)
     disassembly=subprocess.check_output(['llvm-objdump','-d','--no-show-raw-insn',str(out/'unichrome-family.o')],text=True)
-    assert build['audit_disassembly'](disassembly,{})==[], 'unexpected FPU/SIMD in full VIA family'
+    # Only the kernel's reviewed per-function allowances (fx-chromeh6 part 3: the Chrome9
+    # owner's chrome9_clflush_range, CLFLUSH for the module's clflush_cache_range).
+    assert build['audit_disassembly'](disassembly,build['FPU_ALLOWED_PER_FUNCTION'])==[], \
+        'unexpected FPU/SIMD in full VIA family'
     exports=set()
     for obj in all_objects:
         syms={p[-1] for row in subprocess.check_output(['nm','-g','--defined-only',str(obj)],text=True).splitlines()

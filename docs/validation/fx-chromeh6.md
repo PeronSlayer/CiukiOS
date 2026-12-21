@@ -330,3 +330,228 @@ CIUKI_DISPLAY_ASAN=1`); logs in `build/codex/` (not tracked).
 | Shared-layer regressions: via_drm, openchrome_ddx, mesa_unichrome(_wgl), unichrome(3d), linuxdrm_kernel, linuxdrm (+ `--personality-only`), drm_render, xddx(_i2c/_ddc/_render), gpuhist window, render3d, abi, hwledger, hwreport | PASS |
 | Other layer modules: vmwgfx_port (+ `--m32`), i915_port `--mesa`, i915_owner, nv30_port, radeon_kms, gallium_svga_e2e, gallium_i915_e2e, vmwaresvga, nv2d | PASS |
 | Build graph: display_driver_model, kmod_build, gpu_admission, source_closure; via_drm and openchrome_ddx again after the stage | PASS |
+
+## Part 3 — kernel owner, CHROME9_LINK and the fixed_iga1 display (2026-12-21)
+
+Lead decisions D2–D4 (directive Part 3): presentation follows upstream
+(X.Org modesetting DDX on the module's KMS, hosted by xddx); the four
+shared-layer changes and the always-on staged dry run are accepted;
+`CHROME9_LINK` turns on with the kernel owner.
+
+### Kernel owner for 1106:7122 (obligation 4a)
+
+`src/kernel/drivers/video/unichrome/chrome9_owner.c` is the family's second
+display provider in UNICHROM.CKM (`providers[1]`, PCI record
+`1106:7122` class 3): eligibility (safe mode, a previous boot's attempt
+marker, PCI identity of 00:01.0 and D0F3 `1106:3410`, BAR validity against
+E820 RAM and the kernel image, BAR sizes, overlaps, the firmware scanout
+inside BAR2, 32 bpp), the registry claims of BAR0/BAR1 (16 MiB register
+windows), BAR2 and the VGA ranges with their generations (every accessor
+checks the lease; a changed generation quarantines and refuses before any
+register write), the accessors over the kernel's MMIO windows and port I/O,
+the layer platform (DMA runs below the module's `dma_bits`, `CLFLUSH` in one
+reviewed function, the PCI interrupt line), `linuxdrm_ciuki_owner`
+registration and the render3d service, and the stop order: render3d close →
+unregister → `chrome9_port_destroy` (busy → `-EBUSY`, kept; `-EIO` → retained
+and quarantined) → window revocation → claim release with the registry's
+idle proof → the firmware's display (the family's generic handback). The
+`wt/chromerec` lane's handback entry points are the UniChrome DRI1 session's
+(`uc_via_session_*`), which do not apply to 7122; no change is needed there.
+
+Module parameters follow upstream's defaults except `enable=1` and
+`engine=1`: `fe33_fence` stays off (upstream: "Not silicon-tested"), so jobs
+retire on polled `DST_POS` cookies and no interrupt is requested;
+`fence_irq` 1 is still honoured when `fe33_fence=1` is set.
+
+Defects fixed: the module's `devm_ioremap` glue now registers a devres
+release (`chrome9/glue.c`): with the kernel owner's on-demand BAR2 mapping
+the 72 KiB engine tail leaked on every unbind. Two module-stage defects of
+fx-chromefin part 7 that refused UNICHROM.CKM were fixed so the module's
+imports resolve: `miBrokenData` (xserver library, never written, compared by
+`REGION_NAR`) is on `LIBRARY_REVIEWED_DATA`, and `drm_client_desktop`
+(called by `unichrome/mesa_owner.c`) carries `CKM_EXPORT` in `drm/drm.h`.
+
+`CHROME9_LINK = True`: UNICHROM.CKM carries the module object and, since
+the presentation below, the modesetting DDX object; its 634 imports resolve
+against the generated export table (840 kernel exports: 300 xserver, 190
+layer).
+
+Host evidence: `tests/host/test_chrome9_owner.py` (13 scenarios: bind,
+fe33, pool, dos, lease, fbgen, wbinvd, polled, hang, refusals, module,
+noedid, refused; ASan+UBSan+LSan, `--ubsan`, `--m32`, and
+`--module-stage`, which runs `scripts/build_kernel.py`'s library,
+`stage_chrome9` and `build_modules` recipes for UNICHROM.CKM). The i686
+owner object imports only `CKM_EXPORT` names, the five `chrome9_port_*`
+entry points and nine `chrome9_ddx_*` entry points of the DDX object.
+
+### Display host model (obligation 4c, first half)
+
+`tests/host/chrome9_vx900_model.h` gained the display side, written from the
+seven upstream display notes now imported at the pinned commit
+(`docs/research/chrome9-kms-bringup.md`, `display-flip-vblank.md`,
+`iga1-sf-register-sequence.md`, `direct-sf-scanout-review.md`,
+`vx900-dvp1-dvi-kms.md`, `chrome9-hdmi-cursor.md`,
+`chrome9-local-fb-placement.md`; git blobs equal to the GitHub contents API
+at `f27a5925`), standard VGA (IBM VGA Technical Reference / FreeVGA: CR11
+protection, attribute flip-flop and IS1, DAC indices) and the T2 SDE
+openchrome `vx900-hdmi.patch` (rxrbln/t2sde blob `92fc941b`, the VT3410
+VBIOS I2C engine at ROM 0xBA55) for the HDMI DDC master:
+
+- IGA1 CRTC decode (standard fields plus CR33/CR35/CR36/CR45), CR11 bit 7
+  and CR47 bit 4 protection, CR17 bit 7 reset, the PLL latched at the SR40
+  bit 1 release (14.31818 MHz × SR44 / (SR46 << SR45[4:2])), the raster at
+  that clock (0x200 bit 1 vertical blank, IS1 retrace), the start address
+  in two-byte units with CR48[7:6] SL/SF, 0x214 as its MMIO alias with the
+  0x204 bit 1 pending update, pitch, fetch count, depth;
+- the scanout fetch through the GART and the cache model, the IGA1 LUT
+  (IGA2's selected by SR1A bit 0), the DAC mask, CR79 bit 0 dropping the last
+  line on DVP1;
+- DVP1 signal predicate (pads, CR91, CR9B skew/source/polarity, CR36 DAC,
+  palette access), the SR31 bit-banged bus with a 256-byte EDID EEPROM at
+  0x50 (a bit-level I2C slave);
+- the hardware icon (0x2E4–0x2FC, 0x120C), ARGB image from VRAM only (an SF
+  base is a violation);
+- the HDMI PHY (C280, C618, C640, C740 range/PLL/lock, C744 calibration,
+  C748, C74C) with the "range changed while the PLL runs" rule, and the
+  hardware DDC master clocked only by the PHY PLL.
+
+A scenario without `c9m_display_boot` keeps the generator in reset and the
+display registers inert, so the 19 earlier scenarios are unchanged.
+
+New port scenarios (`iga1`, `cursor`, `hdmi`) drive upstream's
+`fixed_iga1=1` KMS through the layer's mode ioctls the way the modesetting
+DDX does, starting from the firmware's 1024x768 DVI picture:
+
+- `iga1`: DVI-I + HDMI-A on one CRTC; EDID over SR31 (preferred 1280x1024
+  from the sink, 1024x768 established); HDMI disconnected without a sink
+  (the DDC master's PLL brought up and given back); 1280x1024@60 and
+  1024x768@60 from SF dumb buffers: timing, PLL within 0.5 %, pitch, fetch,
+  identity LUT, DVP1 path decoded equal, 38 480 picture samples equal through
+  the GART; DIRTYFB damage shown; CRTC off holds the generator in reset;
+  unload restores every SR/CR/AR/GR/LUT/Misc/icon register and the firmware
+  picture.
+- `cursor` (`cursor_sf=1`): images in two SL nodes above 16 MiB; CURSOR2
+  upload texel-equal, MOVE, top-left clipping (origin), image switch to the
+  other node with the icon off, hide; registers restored.
+- `hdmi`: HDMI-A detected through the DDC master; 1280x720@60 (TMDS range 1)
+  then 1024x768@60 (range 2): the PLL is stopped around each range change
+  and calibrated, IGA1 TMDS source and polarity, picture equal; CRTC off
+  turns the transmitter off.
+
+Upstream behaviours the model shows (recorded, no patch): the connector
+probe leaves SR31 bit 0 (the DDC bus enable) set before upstream's snapshot
+at the first modeset, so the restore keeps it set; the HDMI route's SR65
+(DVP1 drive strength 0x0f) is not in upstream's saved list and stays set
+after unload.
+
+### Presentation: xf86-video-modesetting 0.9.0 on the module's KMS (obligation 4c, second half)
+
+Per D2 the whole xf86-video-modesetting 0.9.0 release is imported at
+`third_party/xf86-video-modesetting-0.9.0/` (release tarball SHA-256
+`90cf0855…d75c`, equal to the signed xorg-announce message; 14 files,
+`SHA256SUMS`, `UPSTREAM.json`, `PATCHES.md`; no upstream byte changed) and
+built by `src/kernel/drivers/video/unichrome/msddx/build.py` with libdrm
+2.4.110's KMS wrappers on the kernel's one X server (xddx, xorg-server 1.7.7
+ABI). The glue (`msddx/`):
+
+- `drm_chrome9.c`: the DRM provider of the server's libdrm personality on
+  the Chrome9 module's display file (`linuxdrm_open_display`). An open by bus
+  ID follows libdrm 2.4.110 `drmOpenByBusid`: `SET_VERSION` 1.4 (1.1 on
+  refusal, then without a domain), `GET_UNIQUE`, `drmMatchBusID`
+  (xf86drm.c 677-718); a mismatch closes the file and fails with `-ENODEV`.
+- `ms_port.c`: the port descriptor (`chrome9_ddx_*`: open, start, enter,
+  leave, surface, sync, cursor, dispatch, fault, destroy). Start runs
+  `PreInit`/`ScreenInit` of the release, then the initial root cursor load
+  of 1.7.7's start (`InitRootWindow`, then `InitCoreDevices` →
+  `EnableDevice` → `InitializeSprite` → `DisplayCursor` →
+  `xf86CursorSetCursor`), so the hardware/software cursor decision
+  (`drmmode_load_cursor_argb` falls back to `sw_cursor` when `MODE_CURSOR2`
+  is refused) is taken at start as in X.
+- `libc.c`: the platform names `driver.c` uses (the DRM node open/close and
+  `asprintf`), local to the module.
+
+The module's `drm_set_busid` answers `pci:0000:00:01.0` because the Chrome9
+glue presents its function as the PCI core does (`pdev->dev.bus =
+&pci_bus_type`) and the layer now compiles `drm_pci.c` (shared change below);
+modesetting's `probe_hw_pci` compares that answer with the bound function.
+
+Host qualification: `tests/host/test_chrome9_ddx.py` composes the release,
+libdrm, xddx, the shared layer and the Chrome9 module against the VX900
+display model; ASan+UBSan+LSan, `--ubsan` and `--m32` (32-bit host build with
+64-bit `off_t`, as libdrm's `libdrm_macros.h` asserts), plus the DDX
+object's i686 kernel compile, whose exports are exactly the 14
+`chrome9_ddx_*` entry points:
+
+- `dvi`: DVI-I with an EDID sink: PreInit by bus ID, `ScreenInit` lights
+  the sink's preferred 1280x1024@60 (timing, PLL, pitch, fetch, LUT, DVP1
+  decoded equal), the root is the DDX's dumb front (38 480 samples equal
+  through the GART), one server turn; without a cursor plane (`cursor_sf=0`,
+  the kernel owner's case) the release falls back to the software cursor at
+  start; LeaveVT/EnterVT set the mode again on the same front; CloseScreen
+  turns the CRTC off and closes the DRM file; the unload restores the
+  firmware picture.
+- `clone`: DVI-I and HDMI-A sinks on IGA1's one CRTC: X clones both
+  encoders at the largest common mode, 1024x768@60; DVI and HDMI (TMDS
+  range, PLL, polarity) signals valid, 23 712 front samples equal;
+  CloseScreen turns both off.
+- `cursor` (`cursor_sf=1`): the presenter's 32x32 two-colour cursor through
+  xddx's core-cursor path to the release's ARGB cursor
+  (`drmmode_load_cursor_argb`, `MODE_CURSOR2` into the SL icon node): 1024
+  texels equal, moved, hidden; teardown restores the icon registers.
+
+### Owner presentation
+
+`chrome9_owner.c` binds the module with `kms=1 fixed_iga1=1` and presents
+through the DDX: it opens it by the function's bus ID, sets the firmware's
+mode on IGA1/DVI, copies the firmware picture into the DDX's dumb front and
+lends that front to fbdev (`fbdev_accel_scanout`, physical address 0: the
+front has no linear alias). The DDX's services refuse register, port and
+mapping access (counted; a refusal loses the owner), delays and time come
+from the kernel. The cursor is the software cursor: the module's local
+pool, which its cursor plane needs, does not fit the kernel's 64 MiB vmap
+region, so the module runs without it (upstream's "no local frame buffer
+pool" path) and `op_capabilities` reports no hardware cursor. Stop order: render3d close → front copied back to the
+firmware scanout and the view withdrawn → DDX destroyed → unregister →
+module destroy → windows → claims → firmware display. A DDX that cannot
+close is retained (`ddx_retained`, claims quarantined); a refused lend
+closes the DDX and unbinds in the same order (`refused`). The owner refuses
+modes other than 32 bpp 8:8:8 between 320x200 and 4096x4096
+(`mode_unsupported`).
+
+### Shared changes in this part
+
+- Linux DRM layer (fifth change, for D3): `drivers/gpu/drm/drm_pci.c` added
+  byte-identical (`drm-$(CONFIG_PCI)`, Makefile line 30); `dev_is_pci` is
+  Linux's bus test instead of the constant `false`; `pci_bus_type` defined.
+  Other modules leave `dev.bus` NULL and keep their previous `GET_UNIQUE`
+  answer (`third_party/linux-drm-6.1.100/PATCHES.md`, `UPSTREAM.json`
+  `chromeh6_pci_busid`).
+- xddx: 1.7.7's probe order, `xf86ClaimFbSlot`, `xf86ConfigFbEntity`,
+  `xf86FindOptionValue`, `drmGetBusid`/`drmFreeBusid` (bounded), `O_RDWR`,
+  and the offered cursor record in `xf86_config->cursor`
+  (`docs/design/xddx.md`, last section). The shared cursor fixture
+  `tests/host/xddx_cursors_test.c` asserted the field stayed NULL; it now
+  checks the copy, that a refused offer keeps it, and that fini and a
+  head's detach clear it.
+- Module build: UNICHROM.CKM's recipes are the family's and, with
+  `CHROME9_LINK`, `msddx/build.py` (`tests/host/test_kmod_build.py`).
+
+### Verification (Part 3; host only, no QEMU, no image build)
+
+Every command ran alone under `nice -n 19 chrt --idle 0 ionice -c3 timeout
+900`, with the default LeakSanitizer and the native-i386/H1 paths
+(`env -u ASAN_OPTIONS -u CIUKI_SKIP_H1 -u CIUKI_SKIP_I386
+CIUKI_DISPLAY_ASAN=1`); logs in `build/codex/chromeh6-p3-*.log` (not
+tracked). Exact commands, exit codes and times are in the lane report.
+
+| Gate | Result |
+| --- | --- |
+| `tests/host/test_chrome9_owner.py` (ASan+UBSan+LSan; `--ubsan`; `--m32`; `--module-stage`) | PASS, 13 scenarios each; module stage links UNICHROM.CKM (634 imports, all exported) |
+| `tests/host/test_chrome9_ddx.py` (ASan+UBSan+LSan with the i686 DDX object; `--ubsan`; `--m32`) | PASS, 3 scenarios each; exports exactly the 14 `chrome9_ddx_*` |
+| `tests/host/test_chrome9_port.py` (ASan+UBSan+LSan; `--ubsan`; `--m32`) | PASS, 22 scenarios each |
+| `tests/host/test_chrome9.py` | PASS after the inventory counts the 13 research notes |
+| `scripts/test/host_kmod_tests.sh` with the Part 1 group list | PASS, 18 groups, 0 failed |
+| Layer (fifth change): linuxdrm_kernel, linuxdrm (+ `--personality-only`), drm_render, vmwgfx_port (+ `--m32`), i915_owner, i915_port `--mesa`, nv30_port, radeon_kms, nv2d, nouveau_port, gallium_svga, gallium_svga_e2e, gallium_i915_e2e, mesa_i915_wgl_kernel, vmwaresvga, mesa_lock, display_driver_names | PASS |
+| xddx (shared server changes): xddx, xddx_i2c, xddx_ddc, xddx_render, xddx_pixman, edid, and every DDX suite (openchrome, nouveau, intel, riva, sis, mga, trident, r128, cirrus, s3virge, savage, vmware, i740, tdfx, mach64, radeon), savage_owner, sis315, tdfx, tdfx_mesa_platform, gpuhist_s3v_retained | PASS (radeon after the shared cursor fixture learned the offered cursor) |
+| UniChrome family and build graph: unichrome, via_drm, mesa_unichrome(_wgl), unichrome3d, gpu_admission, gpuhist window, render3d (Part 1 list), display_driver_model, kmod_build, kmod_exports, kmod_unbind_links, source_closure, hwledger, hwreport, ABI section | PASS (via_drm and render3d after the fixes in the report) |
+| Pre-existing failures, inputs unchanged from HEAD | vesa_ddx (`xddx/gen` headers), gpuhist historical DRI server link, glmodules_image (radeon family regex), image_payloads (firmware count): reported to the lead, not touched |

@@ -273,6 +273,30 @@ static void t_unmap(void *ctx, const void *mapping, linuxdrm_u64 offset, linuxdr
     revocations++;
 }
 static linuxdrm_u64 t_ram(void *ctx) { (void)ctx; return 512ull << 20; }
+/* fx-chromeh6 part 3: the platform's freeable ioremap of device memory (the
+ * kernel's vmm_ioremap in its 64 MiB vmap region), used for BAR2 when the
+ * owner gives no whole mapping (cfg.fb_map NULL: the kernel owner). A
+ * budget of 0 is unlimited; ioremap_refused counts refusals. */
+static uint64_t ioremap_budget, ioremap_live, ioremap_peak;
+static unsigned ioremaps, ioremap_refused;
+static void *t_ioremap(void *ctx, linuxdrm_u64 bus, uint32_t bytes, int caching, int *applied)
+{
+    (void)ctx;
+    if (bus < BAR2_BUS || bus + bytes > BAR2_BUS + (uint64_t)VRAM_BYTES || !M.vram) return NULL;
+    if (ioremap_budget && ioremap_live + bytes > ioremap_budget) { ioremap_refused++; return NULL; }
+    ioremap_live += bytes;
+    if (ioremap_live > ioremap_peak) ioremap_peak = ioremap_live;
+    ioremaps++;
+    *applied = caching;
+    return M.vram + (bus - BAR2_BUS);
+}
+static void t_iounmap(void *ctx, void *mapping, uint32_t bytes)
+{
+    (void)ctx;
+    CHECK((uint8_t *)mapping >= M.vram && (uint8_t *)mapping + bytes <= M.vram + VRAM_BYTES);
+    CHECK(ioremap_live >= bytes);
+    ioremap_live -= bytes;
+}
 
 static void layer_init(void)
 {
@@ -281,7 +305,7 @@ static void layer_init(void)
         .log = t_log, .dma_alloc = t_dma_alloc, .dma_free = t_dma_free, .unmap = t_unmap,
         .dma_alloc_run = t_dma_alloc_run, .dma_free_run = t_dma_free_run,
         .irq_attach = t_irq_attach, .irq_detach = t_irq_detach, .ram_bytes = t_ram,
-        .vmap = t_vmap, .vunmap = t_vunmap,
+        .vmap = t_vmap, .vunmap = t_vunmap, .ioremap = t_ioremap, .iounmap = t_iounmap,
     };
     CHECK_EQ(linuxdrm_init(&platform), 0);
     baseline_blocks = module_blocks();
@@ -957,6 +981,473 @@ static void scenario_kms(void)
            "clean unload PASS\n", r.count_encoders);
 }
 
+/* ---- fx-chromeh6 part 3: fixed_iga1 KMS on the display model -------------------- *
+ * The firmware's 1024x768 DVI picture is up when the module loads
+ * (c9m_display_boot). Clients drive upstream's KMS through the layer's mode
+ * ioctls as the X.Org modesetting DDX does (GETRESOURCES/GETCONNECTOR,
+ * CREATE_DUMB/ADDFB2, SETCRTC, DIRTYFB, CURSOR); the model decodes what the
+ * monitor would receive and samples the picture through its own fetch. */
+#define FOURCC_XR24 0x34325258u
+#define FOURCC_AR24 0x34325241u
+static const struct c9m_dtd DVI_SINK = { 108000, 1280, 1328, 1440, 1688, 1024, 1025, 1028, 1066, true, true };
+static const struct c9m_dtd HDMI_SINK = { 74250, 1280, 1390, 1430, 1650, 720, 725, 730, 750, true, true };
+
+struct kms_conn { uint32_t id, type, connection, count; struct drm_mode_modeinfo modes[64]; };
+struct kms_res { uint32_t conn[4], crtc[4], enc[4], nconn, ncrtc, nenc; };
+
+static void display_params(bool cursor)
+{
+    param("enable", "1");
+    param("engine", "1");
+    param("kms", "1");
+    param("fixed_iga1", "1");
+    if (cursor) param("cursor_sf", "1");
+}
+static void kms_resources(struct linuxdrm_file *f, struct kms_res *r)
+{
+    uint32_t fbs[4];
+    struct drm_mode_card_res q = {
+        .connector_id_ptr = (uintptr_t)r->conn, .crtc_id_ptr = (uintptr_t)r->crtc,
+        .encoder_id_ptr = (uintptr_t)r->enc, .fb_id_ptr = (uintptr_t)fbs,
+        .count_connectors = 4, .count_crtcs = 4, .count_encoders = 4, .count_fbs = 4,
+    };
+    CHECK_EQ(ioc(f, DRM_IOCTL_MODE_GETRESOURCES, &q), 0);
+    r->nconn = q.count_connectors;
+    r->ncrtc = q.count_crtcs;
+    r->nenc = q.count_encoders;
+}
+/* drm_mode_getconnector: the probing call (count_modes 0), then the modes. */
+static void kms_connector(struct linuxdrm_file *f, uint32_t id, struct kms_conn *c)
+{
+    struct drm_mode_get_connector q = { .connector_id = id };
+    CHECK_EQ(ioc(f, DRM_IOCTL_MODE_GETCONNECTOR, &q), 0);
+    CHECK(q.count_modes <= 64);
+    c->id = id;
+    c->type = q.connector_type;
+    c->connection = q.connection;
+    c->count = q.count_modes;
+    struct drm_mode_get_connector m = { .connector_id = id, .count_modes = q.count_modes,
+                                        .modes_ptr = (uintptr_t)c->modes };
+    CHECK_EQ(ioc(f, DRM_IOCTL_MODE_GETCONNECTOR, &m), 0);
+    CHECK_EQ(m.count_modes, c->count);
+}
+static const struct drm_mode_modeinfo *kms_mode(const struct kms_conn *c, unsigned w, unsigned h, unsigned hz)
+{
+    for (unsigned i = 0; i < c->count; i++)
+        if (c->modes[i].hdisplay == w && c->modes[i].vdisplay == h && (!hz || c->modes[i].vrefresh == hz))
+            return &c->modes[i];
+    return NULL;
+}
+static const struct drm_mode_modeinfo *kms_preferred(const struct kms_conn *c)
+{
+    for (unsigned i = 0; i < c->count; i++) if (c->modes[i].type & DRM_MODE_TYPE_PREFERRED) return &c->modes[i];
+    return NULL;
+}
+struct kms_fb { uint32_t handle, fb, pitch, width, height; uint64_t size; struct linuxdrm_bo_view view; };
+static void kms_fb_create(struct linuxdrm_file *f, struct kms_fb *b, unsigned w, unsigned h, uint32_t fourcc)
+{
+    struct drm_mode_create_dumb d = { .width = w, .height = h, .bpp = 32 };
+    CHECK_EQ(ioc(f, DRM_IOCTL_MODE_CREATE_DUMB, &d), 0);
+    b->handle = d.handle;
+    b->pitch = d.pitch;
+    b->size = d.size;
+    b->width = w;
+    b->height = h;
+    struct drm_mode_fb_cmd2 a = { .width = w, .height = h, .pixel_format = fourcc };
+    a.handles[0] = d.handle;
+    a.pitches[0] = d.pitch;
+    CHECK_EQ(ioc(f, DRM_IOCTL_MODE_ADDFB2, &a), 0);
+    b->fb = a.fb_id;
+    CHECK_EQ(linuxdrm_bo_vmap(f, b->handle, &b->view), 0);
+    CHECK(b->view.pixels && b->view.bytes >= (uint64_t)b->pitch * h);
+}
+static void kms_fb_destroy(struct linuxdrm_file *f, struct kms_fb *b)
+{
+    CHECK_EQ(linuxdrm_bo_vunmap(f, &b->view), 0);
+    uint32_t id = b->fb;
+    CHECK_EQ(ioc(f, DRM_IOCTL_MODE_RMFB, &id), 0);
+    struct drm_mode_destroy_dumb d = { .handle = b->handle };
+    CHECK_EQ(ioc(f, DRM_IOCTL_MODE_DESTROY_DUMB, &d), 0);
+}
+static uint32_t *kms_px(struct kms_fb *b, unsigned x, unsigned y)
+{
+    return (uint32_t *)((uint8_t *)(uintptr_t)b->view.pixels + (size_t)y * b->pitch) + x;
+}
+static uint32_t pattern(unsigned x, unsigned y, unsigned seed)
+{
+    return (uint32_t)((x * 7u + seed) & 0xff) << 16 | (uint32_t)((y * 3u + seed * 5u) & 0xff) << 8 |
+           (uint32_t)((x ^ y ^ seed) & 0xff) | 0xff000000u;
+}
+static void kms_fill(struct kms_fb *b, unsigned x0, unsigned y0, unsigned w, unsigned h, unsigned seed)
+{
+    for (unsigned y = y0; y < y0 + h; y++)
+        for (unsigned x = x0; x < x0 + w; x++) *kms_px(b, x, y) = pattern(x, y, seed);
+}
+static int kms_setcrtc(struct linuxdrm_file *f, uint32_t crtc, uint32_t fb, uint32_t conn,
+                       const struct drm_mode_modeinfo *mode)
+{
+    struct drm_mode_crtc c = { .crtc_id = crtc, .fb_id = fb };
+    if (mode) {
+        c.set_connectors_ptr = (uintptr_t)&conn;
+        c.count_connectors = 1;
+        c.mode = *mode;
+        c.mode_valid = 1;
+    }
+    return ioc(f, DRM_IOCTL_MODE_SETCRTC, &c);
+}
+/* The model's decode of what reaches the monitor equals the mode. */
+static void check_timing(const struct drm_mode_modeinfo *mode, uint32_t pitch)
+{
+    struct c9m_timing t;
+    c9m_timing(&M, &t);
+    CHECK_EQ(t.hdisplay, mode->hdisplay);
+    CHECK_EQ(t.hsync_start, mode->hsync_start & ~7u);
+    CHECK_EQ(t.hsync_end, mode->hsync_end & ~7u);
+    CHECK_EQ(t.htotal, mode->htotal & ~7u);
+    CHECK_EQ(t.hblank_start, mode->hdisplay);
+    CHECK_EQ(t.hblank_end, mode->htotal & ~7u);
+    CHECK_EQ(t.vdisplay, mode->vdisplay);
+    CHECK_EQ(t.vsync_start, mode->vsync_start);
+    CHECK_EQ(t.vsync_end, mode->vsync_end);
+    CHECK_EQ(t.vtotal, mode->vtotal);
+    CHECK_EQ(t.vblank_start, mode->vdisplay);
+    CHECK_EQ(t.vblank_end, mode->vtotal);
+    CHECK_EQ(t.nhsync, !!(mode->flags & DRM_MODE_FLAG_NHSYNC));
+    CHECK_EQ(t.nvsync, !!(mode->flags & DRM_MODE_FLAG_NVSYNC));
+    long long err = (long long)t.clock_hz - (long long)mode->clock * 1000;
+    CHECK(llabs(err) <= (long long)mode->clock * 5);         /* 0.5 %, the mode builder's own bound */
+    CHECK_EQ(t.pitch, pitch);
+    CHECK_EQ(t.bpp, 32);
+    CHECK_EQ(t.fetch, mode->hdisplay / 4u + 4u);
+    CHECK_EQ(M.disp.pll_unreset_writes, 0);
+    CHECK_EQ(M.disp.cr_protected_writes, 0);
+    CHECK(!(M.cr[0x79] & 1));                                 /* the VBIOS's LCD scaling bit cleared */
+    CHECK(!(M.cr[0x32] & 1));                                 /* 0214 base updates by frame */
+    for (unsigned i = 0; i < 256; i++)                        /* IGA1's identity ramp; IGA2's LUT untouched */
+        for (unsigned c = 0; c < 3; c++) {
+            CHECK_EQ(M.disp.lut[0][i][c], i);
+            CHECK_EQ(M.disp.lut[1][i][c], M.disp.lut_boot[1][i][c]);
+        }
+    CHECK_EQ(M.disp.lut_writes[1], 0);
+}
+/* The picture: a grid of samples, every corner and the last line, through
+ * the model's display fetch (GART, cache model, LUT). */
+static unsigned check_frame(struct kms_fb *b, const struct drm_mode_modeinfo *mode)
+{
+    unsigned samples = 0;
+    for (unsigned y = 0; y < mode->vdisplay; y += (y + 1 < mode->vdisplay && y + 7 >= mode->vdisplay) ? 1 : 7)
+        for (unsigned x = 0; x < mode->hdisplay; x += (x + 1 < mode->hdisplay && x + 5 >= mode->hdisplay) ? 1 : 5) {
+            uint32_t rgb = 0;
+            if (!c9m_scanout(&M, x, y, &rgb)) { fprintf(stderr, "no pixel at %u,%u: %s\n", x, y, M.fault); CHECK(0); }
+            if (rgb != (*kms_px(b, x, y) & 0xffffffu)) {
+                fprintf(stderr, "pixel %u,%u displayed %06x, framebuffer %08x\n", x, y, rgb, *kms_px(b, x, y));
+                CHECK(0);
+            }
+            samples++;
+        }
+    CHECK_EQ(M.violations, 0);
+    CHECK_EQ(M.shadow_stale_reads, 0);
+    return samples;
+}
+/* Every register the firmware's picture depends on is back: the whole SEQ
+ * and CRTC files (but the engine's GART/SR7B, which check_restored covers,
+ * and the HDMI route's drive strength SR65, see scenario_hdmi), the
+ * attribute and graphics controllers, both LUTs, the DAC mask, Misc, the
+ * hardware icon; the generator runs the firmware mode again. */
+static void check_display_restored(bool hdmi_touched)
+{
+    for (unsigned i = 0; i < 256; i++) {
+        if ((i >= 0x6a && i <= 0x6f) || i == 0x7b || (hdmi_touched && i == 0x65)) continue;
+        /* SR31 bit 0 (the DDC bus enable) is set by the connector probe
+         * (chrome9_ddc_setscl/setsda) before upstream's snapshot at the
+         * first modeset, so its restore keeps it set: upstream behaviour,
+         * reported, the bus lines themselves are released (bits 5:4) */
+        uint8_t mask = i == 0x31 ? 0xfe : 0xff;
+        if ((M.sr[i] ^ M.sr_boot[i]) & mask) { fprintf(stderr, "SR%02x %02x, boot %02x\n", i, M.sr[i], M.sr_boot[i]); CHECK(0); }
+        if (M.cr[i] != M.disp.cr_boot[i]) { fprintf(stderr, "CR%02x %02x, boot %02x\n", i, M.cr[i], M.disp.cr_boot[i]); CHECK(0); }
+    }
+    CHECK_EQ(M.misc, M.disp.misc_boot);
+    CHECK(!memcmp(M.disp.attr, M.disp.attr_boot, 0x14));
+    CHECK(M.disp.attr_pas);
+    CHECK(!memcmp(M.disp.gfx, M.disp.gfx_boot, 9));
+    CHECK(!memcmp(M.disp.lut, M.disp.lut_boot, sizeof(M.disp.lut)));
+    CHECK_EQ(M.disp.dac_mask, M.disp.dac_mask_boot);
+    CHECK(!memcmp(M.disp.cursor, M.disp.cursor_boot, sizeof(M.disp.cursor)));
+    struct c9m_timing t;
+    c9m_timing(&M, &t);
+    CHECK(M.disp.running);
+    CHECK(t.hdisplay == 1024 && t.vdisplay == 768 && t.htotal == 1344 && t.vtotal == 806);
+    CHECK(t.location == 0 && t.base == 0 && t.pitch == 4096);
+    CHECK_EQ(c9m_dvi_signal(&M), NULL);
+    CHECK_EQ(M.disp.cr_protected_writes, 0);
+}
+/* Wait (model time) until the generator has run a few frames: a picture
+ * that only exists between two register writes is not a picture. */
+static void display_settle(void)
+{
+    for (unsigned i = 0; i < 4000; i++) t_delay(NULL, 10);
+}
+
+/* fixed_iga1=1 on DVI: upstream's KMS with a DVI sink answering EDID on
+ * SR31. The DVI-I connector reports the sink's modes (1280x1024 preferred,
+ * 1024x768 established), HDMI without a sink is disconnected; a client
+ * sets 1280x1024, then 1024x768 (a full modeset each), updates a damage
+ * rectangle with DIRTYFB, turns the CRTC off; the unload gives the
+ * firmware's picture back. */
+static void scenario_iga1(void)
+{
+    c9m_display_boot(&M);
+    c9m_edid(M.disp.dvi_edid, &DVI_SINK, "CIUKI DVI");
+    M.disp.dvi_sink = true;
+    display_params(false);
+    create_ok();
+    CHECK(log_find("native IGA1 modesetting armed with direct SF scanout"));
+    CHECK_EQ(c9m_dvi_signal(&M), NULL);                       /* the firmware's picture, untouched by the probe */
+    CHECK(M.disp.running && M.disp.timing_starts == 0);
+    struct linuxdrm_file *f = open_client(100);
+    CHECK_EQ(linuxdrm_file_is_master(f), 1);
+    struct kms_res r;
+    kms_resources(f, &r);
+    CHECK_EQ(r.ncrtc, 1);
+    CHECK_EQ(r.nconn, 2);
+    CHECK_EQ(r.nenc, 2);
+    struct kms_conn dvi = {0}, hdmi = {0};
+    for (unsigned i = 0; i < r.nconn; i++) {
+        struct kms_conn c;
+        kms_connector(f, r.conn[i], &c);
+        if (c.type == DRM_MODE_CONNECTOR_DVII) dvi = c;
+        if (c.type == DRM_MODE_CONNECTOR_HDMIA) hdmi = c;
+    }
+    CHECK_EQ(dvi.connection, 1u);                             /* connected */
+    CHECK_EQ(hdmi.connection, 2u);                            /* no HDMI sink: the DDC master read fails */
+    CHECK(M.disp.i2c.acks >= 2 && M.disp.i2c.bytes_out >= 128 && M.disp.i2c.starts >= 2);
+    CHECK(M.disp.ddc.starts >= 1 && M.disp.ddc.bytes_out == 0);
+    CHECK_EQ(C9M_HDMI(&M, C9M_HDMI_CLOCK), M.disp.hdmi_boot[(C9M_HDMI_CLOCK - C9M_HDMI_FIRST) / 4]);
+    CHECK_EQ(C9M_HDMI(&M, C9M_HDMI_BIAS), M.disp.hdmi_boot[(C9M_HDMI_BIAS - C9M_HDMI_FIRST) / 4]);
+    CHECK_EQ(C9M_HDMI(&M, C9M_HDMI_DDC_ENABLE) & 1, 0);
+    const struct drm_mode_modeinfo *big = kms_preferred(&dvi), *xga = kms_mode(&dvi, 1024, 768, 60);
+    CHECK(big && big->hdisplay == 1280 && big->vdisplay == 1024 && big->clock == 108000);
+    CHECK(xga && xga->clock == 65000);
+    CHECK_EQ(c9m_dvi_signal(&M), NULL);                       /* probing changed nothing visible */
+
+    struct kms_fb a, b;
+    kms_fb_create(f, &a, 1280, 1024, FOURCC_XR24);
+    kms_fill(&a, 0, 0, 1280, 1024, 1);
+    CHECK_EQ(kms_setcrtc(f, r.crtc[0], a.fb, dvi.id, big), 0);
+    CHECK(log_find("IGA1 1280x1024@108000 kHz output enabled at SF"));
+    display_settle();
+    check_timing(big, a.pitch);
+    struct c9m_timing t;
+    c9m_timing(&M, &t);
+    CHECK_EQ(t.location, 1);                                  /* translated SF */
+    const char *why = c9m_dvi_signal(&M);
+    if (why) { fprintf(stderr, "DVI: %s\n", why); CHECK(0); }
+    unsigned samples = check_frame(&a, big);
+    CHECK(c9m_raster(&M, &(uint32_t){0}, NULL, M.clock_ns));
+    /* front-buffer damage, as the modesetting DDX publishes it */
+    kms_fill(&a, 100, 200, 300, 40, 9);
+    struct drm_clip_rect clip = { 100, 200, 400, 240 };
+    struct drm_mode_fb_dirty_cmd dirty = { .fb_id = a.fb, .num_clips = 1, .clips_ptr = (uintptr_t)&clip };
+    CHECK_EQ(ioc(f, DRM_IOCTL_MODE_DIRTYFB, &dirty), 0);
+    check_frame(&a, big);
+    /* a second mode on a second framebuffer: a full modeset */
+    kms_fb_create(f, &b, 1024, 768, FOURCC_XR24);
+    kms_fill(&b, 0, 0, 1024, 768, 2);
+    unsigned resets = M.disp.timing_resets;
+    CHECK_EQ(kms_setcrtc(f, r.crtc[0], b.fb, dvi.id, xga), 0);
+    CHECK(M.disp.timing_resets > resets);
+    display_settle();
+    check_timing(xga, b.pitch);
+    CHECK_EQ(c9m_dvi_signal(&M), NULL);
+    check_frame(&b, xga);
+    /* off: the generator in reset, the screen blanked, the pads off */
+    CHECK_EQ(kms_setcrtc(f, r.crtc[0], 0, 0, NULL), 0);
+    CHECK(!M.disp.running && (M.sr[0x01] & 0x20) && !(M.sr[0x1e] & 0x30));
+    CHECK(c9m_dvi_signal(&M) != NULL);
+    kms_fb_destroy(f, &a);
+    kms_fb_destroy(f, &b);
+    CHECK_EQ(linuxdrm_close(f), 0);
+    destroy_ok();
+    check_restored();
+    check_display_restored(false);
+    display_settle();
+    CHECK_EQ(c9m_dvi_signal(&M), NULL);
+    printf("iga1: fixed_iga1=1 DVI-I + HDMI-A on 1 CRTC; EDID over the SR31 bus (%u bytes, preferred 1280x1024), HDMI "
+           "disconnected without a sink (DDC master PLL brought up and given back); 1280x1024@60 and 1024x768@60 from "
+           "SF framebuffers: timing/PLL/pitch/fetch/LUT/DVP1 decoded equal, %u samples of the picture equal through "
+           "the GART, DIRTYFB damage shown; CRTC off holds the generator in reset; unload restores every SR/CR/AR/GR/"
+           "LUT/Misc/icon register and the firmware picture PASS\n", M.disp.i2c.bytes_out, samples);
+}
+
+/* cursor_sf=1: the IGA1 hardware icon with its images in two SL nodes;
+ * the legacy cursor ioctls (as the modesetting DDX's drmModeSetCursor and
+ * drmModeMoveCursor) upload, move, clip at the top-left edge and hide it. */
+static void scenario_cursor(void)
+{
+    c9m_display_boot(&M);
+    display_params(true);
+    create_ok();
+    CHECK(log_find("IGA1 hardware cursor enabled at SL"));
+    struct linuxdrm_file *f = open_client(100);
+    struct kms_res r;
+    kms_resources(f, &r);
+    struct kms_conn dvi = {0};
+    for (unsigned i = 0; i < r.nconn; i++) {
+        struct kms_conn c;
+        kms_connector(f, r.conn[i], &c);
+        if (c.type == DRM_MODE_CONNECTOR_DVII) dvi = c;
+    }
+    const struct drm_mode_modeinfo *xga = kms_preferred(&dvi);       /* no sink: drm_add_modes_noedid's 1024x768@60 */
+    CHECK(xga && xga->hdisplay == 1024 && xga->vdisplay == 768 && xga->vrefresh == 60);
+    CHECK_EQ(M.disp.i2c.acks, 0);
+    struct kms_fb a, c;
+    kms_fb_create(f, &a, 1024, 768, FOURCC_XR24);
+    kms_fill(&a, 0, 0, 1024, 768, 3);
+    CHECK_EQ(kms_setcrtc(f, r.crtc[0], a.fb, dvi.id, xga), 0);
+    display_settle();
+    check_timing(xga, a.pitch);
+    CHECK_EQ(c9m_dvi_signal(&M), NULL);
+    CHECK_EQ(M.disp.cursor[C9M_CUR_MODE], 0x0d000d0fu);
+    CHECK_EQ(M.disp.cursor[C9M_CUR_MASK], 0x00ffffffu);
+    /* a 48x40 ARGB image */
+    struct drm_mode_create_dumb d = { .width = 64, .height = 64, .bpp = 32 };
+    CHECK_EQ(ioc(f, DRM_IOCTL_MODE_CREATE_DUMB, &d), 0);
+    c.handle = d.handle;
+    c.pitch = d.pitch;
+    CHECK_EQ(linuxdrm_bo_vmap(f, c.handle, &c.view), 0);
+    for (unsigned y = 0; y < 64; y++)
+        for (unsigned x = 0; x < 64; x++) *kms_px(&c, x, y) = (x < 48 && y < 40) ? (0x80000000u | pattern(x, y, 4)) : 0;
+    struct drm_mode_cursor2 k = { .flags = DRM_MODE_CURSOR_BO | DRM_MODE_CURSOR_MOVE, .crtc_id = r.crtc[0],
+                                  .x = 300, .y = 200, .width = 64, .height = 64, .handle = c.handle };
+    CHECK_EQ(ioc(f, DRM_IOCTL_MODE_CURSOR2, &k), 0);
+    CHECK_EQ(M.disp.cursor[C9M_CUR_CONTROL], 0x36000005u);
+    CHECK(!(M.disp.cursor[C9M_CUR_BASE] & (1u << 29)));      /* a plain VRAM offset */
+    CHECK(M.disp.cursor[C9M_CUR_BASE] >= (16u << 20));        /* in the SL pool above 16 MiB */
+    CHECK_EQ(M.disp.cursor[C9M_CUR_POSITION], 300u << 16 | 200u);
+    CHECK_EQ(M.disp.cursor_base_while_on, 0);
+    uint32_t base0 = M.disp.cursor[C9M_CUR_BASE];
+    for (unsigned y = 0; y < 64; y++)
+        for (unsigned x = 0; x < 64; x++) {
+            uint32_t texel = 0;
+            CHECK(c9m_cursor_texel(&M, 300 + x, 200 + y, &texel));
+            CHECK_EQ(texel, *kms_px(&c, x, y));
+        }
+    /* move: no new image */
+    struct drm_mode_cursor2 mv = { .flags = DRM_MODE_CURSOR_MOVE, .crtc_id = r.crtc[0], .x = 900, .y = 700 };
+    CHECK_EQ(ioc(f, DRM_IOCTL_MODE_CURSOR2, &mv), 0);
+    CHECK_EQ(M.disp.cursor[C9M_CUR_BASE], base0);
+    CHECK_EQ(M.disp.cursor[C9M_CUR_POSITION], 900u << 16 | 700u);
+    /* clipped at the top-left: position 0, origin inside the image */
+    mv.x = -10;
+    mv.y = -20;
+    CHECK_EQ(ioc(f, DRM_IOCTL_MODE_CURSOR2, &mv), 0);
+    CHECK_EQ(M.disp.cursor[C9M_CUR_POSITION], 0);
+    CHECK_EQ(M.disp.cursor[C9M_CUR_ORIGIN], 10u << 16 | 20u);
+    uint32_t texel = 0;
+    CHECK(c9m_cursor_texel(&M, 0, 0, &texel));
+    CHECK_EQ(texel, *kms_px(&c, 10, 20));
+    /* a new image goes to the other node while the icon is off */
+    for (unsigned y = 0; y < 40; y++)
+        for (unsigned x = 0; x < 48; x++) *kms_px(&c, x, y) = 0xff000000u | pattern(x, y, 5);
+    struct drm_mode_cursor2 img = k;
+    img.x = 64;
+    img.y = 64;
+    CHECK_EQ(ioc(f, DRM_IOCTL_MODE_CURSOR2, &img), 0);
+    uint32_t base1 = M.disp.cursor[C9M_CUR_BASE];
+    CHECK(base1 != base0 && base1 >= (16u << 20) && !(base1 & (1u << 29)));
+    CHECK_EQ(M.disp.cursor_base_while_on, 0);
+    CHECK(c9m_cursor_texel(&M, 64 + 47, 64 + 39, &texel));
+    CHECK_EQ(texel, *kms_px(&c, 47, 39));
+    /* hide */
+    struct drm_mode_cursor2 off = { .flags = DRM_MODE_CURSOR_BO, .crtc_id = r.crtc[0] };
+    CHECK_EQ(ioc(f, DRM_IOCTL_MODE_CURSOR2, &off), 0);
+    CHECK_EQ(M.disp.cursor[C9M_CUR_CONTROL] & 5u, 0);
+    CHECK(!c9m_cursor_texel(&M, 64, 64, &texel));
+    check_frame(&a, xga);
+    CHECK_EQ(linuxdrm_bo_vunmap(f, &c.view), 0);
+    struct drm_mode_destroy_dumb dd = { .handle = c.handle };
+    CHECK_EQ(ioc(f, DRM_IOCTL_MODE_DESTROY_DUMB, &dd), 0);
+    kms_fb_destroy(f, &a);
+    CHECK_EQ(linuxdrm_close(f), 0);
+    destroy_ok();
+    check_restored();
+    check_display_restored(false);
+    CHECK_EQ(M.disp.cursor_sf_fetches, 0);
+    printf("cursor: cursor_sf=1 icon in two SL nodes (bases %#x/%#x, plain VRAM offsets): CURSOR2 upload shows the "
+           "64x64 ARGB image texel-equal at its position, MOVE keeps the image, top-left clip sets the origin, a new "
+           "image switches nodes with the icon off, hide clears both enable bits; the icon registers come back at "
+           "unload PASS\n", base0, base1);
+}
+
+/* fixed_iga1=1 with an HDMI sink (and none on DVI): the HDMI connector is
+ * detected through the hardware DDC master (its PLL brought up for the
+ * read and given back), 1280x720@60 (TMDS range 1) and then 1024x768@60
+ * (range 2) are set on it: the PLL is stopped around each range change and
+ * calibrated, IGA1 is the TMDS source with the mode's polarity; the
+ * transmitter is off after the CRTC is turned off. */
+static void scenario_hdmi(void)
+{
+    c9m_display_boot(&M);
+    c9m_edid(M.disp.hdmi_edid, &HDMI_SINK, "CIUKI HDMI");
+    M.disp.hdmi_sink = true;
+    display_params(false);
+    create_ok();
+    struct linuxdrm_file *f = open_client(100);
+    struct kms_res r;
+    kms_resources(f, &r);
+    struct kms_conn dvi = {0}, hdmi = {0};
+    for (unsigned i = 0; i < r.nconn; i++) {
+        struct kms_conn c;
+        kms_connector(f, r.conn[i], &c);
+        if (c.type == DRM_MODE_CONNECTOR_DVII) dvi = c;
+        if (c.type == DRM_MODE_CONNECTOR_HDMIA) hdmi = c;
+    }
+    CHECK_EQ(dvi.connection, 1u);                             /* fixed: connected, noedid modes */
+    CHECK_EQ(hdmi.connection, 1u);
+    CHECK(M.disp.ddc.bytes_out >= 128 && M.disp.ddc.stalled_commands == 0);
+    CHECK_EQ(C9M_HDMI(&M, C9M_HDMI_CLOCK), M.disp.hdmi_boot[(C9M_HDMI_CLOCK - C9M_HDMI_FIRST) / 4]);
+    CHECK_EQ(C9M_HDMI(&M, C9M_HDMI_BIAS), M.disp.hdmi_boot[(C9M_HDMI_BIAS - C9M_HDMI_FIRST) / 4]);
+    const struct drm_mode_modeinfo *hd = kms_preferred(&hdmi), *xga = kms_mode(&hdmi, 1024, 768, 60);
+    CHECK(hd && hd->hdisplay == 1280 && hd->vdisplay == 720 && hd->clock == 74250);
+    CHECK(xga);
+    struct kms_fb a;
+    kms_fb_create(f, &a, 1280, 768, FOURCC_XR24);
+    kms_fill(&a, 0, 0, 1280, 768, 6);
+    CHECK_EQ(kms_setcrtc(f, r.crtc[0], a.fb, hdmi.id, hd), 0);
+    CHECK(log_find("HDMI 1280x720@74250 kHz on"));
+    display_settle();
+    check_timing(hd, a.pitch);
+    const char *why = c9m_hdmi_signal(&M);
+    if (why) { fprintf(stderr, "HDMI: %s\n", why); CHECK(0); }
+    CHECK_EQ(C9M_HDMI(&M, C9M_HDMI_CLOCK) >> 30, 1);
+    CHECK(M.disp.hdmi_calibrations >= 1 && M.disp.hdmi_pll_restarts >= 1);
+    CHECK_EQ(M.disp.hdmi_range_while_running, 0);
+    check_frame(&a, hd);
+    unsigned calibrations = M.disp.hdmi_calibrations;
+    CHECK_EQ(kms_setcrtc(f, r.crtc[0], a.fb, hdmi.id, xga), 0);
+    display_settle();
+    check_timing(xga, a.pitch);
+    why = c9m_hdmi_signal(&M);
+    if (why) { fprintf(stderr, "HDMI: %s\n", why); CHECK(0); }
+    CHECK_EQ(C9M_HDMI(&M, C9M_HDMI_CLOCK) >> 30, 2);
+    CHECK(M.disp.hdmi_calibrations > calibrations);
+    CHECK_EQ(M.disp.hdmi_range_while_running, 0);
+    check_frame(&a, xga);
+    CHECK_EQ(kms_setcrtc(f, r.crtc[0], 0, 0, NULL), 0);
+    CHECK(!(C9M_HDMI(&M, C9M_HDMI_OUTPUT) & 0x40u) && !(C9M_HDMI(&M, C9M_HDMI_CONTROL) & 0x42u));
+    CHECK(c9m_hdmi_signal(&M) != NULL);
+    kms_fb_destroy(f, &a);
+    CHECK_EQ(linuxdrm_close(f), 0);
+    destroy_ok();
+    check_restored();
+    check_display_restored(true);
+    printf("hdmi: HDMI-A connected through the DDC master (%u EDID bytes, PLL given back), 1280x720@60 then 1024x768@60 "
+           "on TMDS ranges 1 and 2: PLL stopped around each range change (%u restarts, %u calibrations), IGA1 TMDS "
+           "source and polarity, picture equal through the GART; CRTC off turns the transmitter off; unload restores "
+           "the firmware picture; SR65 stays at the route's 0x%02x (upstream does not save it) PASS\n",
+           M.disp.ddc.bytes_out, M.disp.hdmi_pll_restarts, M.disp.hdmi_calibrations, M.sr[0x65]);
+}
+
 /* Negative control of the cache model: with the owner's CLFLUSH dropped
  * after the first job, the reader fetches what memory still holds of the
  * plain-PTE ring (the 0xcc fill), never meets the job's FE33 or cookie, and
@@ -1035,9 +1526,16 @@ int main(int argc, char **argv)
     else if (!strcmp(s, "snoop")) scenario_snoop();
     else if (!strcmp(s, "noflush")) scenario_noflush();
     else if (!strcmp(s, "kms")) scenario_kms();
+    else if (!strcmp(s, "iga1")) scenario_iga1();
+    else if (!strcmp(s, "cursor")) scenario_cursor();
+    else if (!strcmp(s, "hdmi")) scenario_hdmi();
     else if (!strcmp(s, "params")) scenario_params();
     else { fprintf(stderr, "unknown scenario %s\n", s); return 2; }
     CHECK_EQ(M.shadow_live, 0);                 /* every modelled page went back with its run */
+    /* cfg.fb_map (the whole BAR2 mapping) serves every BAR2 range: the
+     * platform's ioremap is the kernel owner's path (chrome9_owner_test.c) */
+    CHECK_EQ(ioremaps + ioremap_refused, 0);
+    CHECK_EQ(ioremap_live, 0);
     free(M.shadow);
     free(M.vram);
     return 0;

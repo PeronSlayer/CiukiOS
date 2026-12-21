@@ -40,7 +40,8 @@ UPSTREAM = ROOT / 'third_party/via-chrome9-f27a5925'
 CHROME9 = UPSTREAM / 'linux/drivers/gpu/drm/chrome9'
 JOBS = min(2, int(os.environ.get('CHROME9_JOBS', '2')))
 SCENARIOS = ('params', 'disabled', 'scaffold', 'engine', 'wrap', 'async', 'polled', 'foreign', 'dp', 'hang',
-             'prime-hang', 'lease', 'flush-retry', 'flush-traffic', 'flush-stuck', 'quiesce', 'snoop', 'noflush', 'kms')
+             'prime-hang', 'lease', 'flush-retry', 'flush-traffic', 'flush-stuck', 'quiesce', 'snoop', 'noflush', 'kms',
+             'iga1', 'cursor', 'hdmi')
 KERNEL_LIBC = {'memcpy', 'memset', 'memmove', 'memcmp', 'strlen', 'strcmp', 'strncmp', '__stack_chk_fail',
                '__stack_chk_guard', '__udivdi3', '__umoddi3', '__divdi3', '__moddi3'}
 

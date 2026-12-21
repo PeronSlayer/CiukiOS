@@ -912,7 +912,11 @@ LIBRARY_REVIEWED_DATA = {
     # NVFlushCallback on the server's FlushCallback list. DRI2 uses the
     # serverClient identity. Both are the one server's upstream globals;
     # checked DDX destruction removes callbacks before the retained root ends.
-    "xserver": {"ConfiguredMonitor", "FlushCallback", "serverClient", "inputInfo", "miEmptyBox", "miEmptyData", "noPanoramiXExtension", "screenInfo",
+    # fx-chromeh6 part 3: mi/miregion.c miBrokenData, the "not a region"
+    # sentinel REGION_NAR compares a region's data pointer with (regionstr.h);
+    # never written, as miEmptyData. UNICHROM.CKM's OpenChrome XvMC present
+    # path (fx-chromefin part 7, ciuki/via_xvmc_present.h) uses the macros.
+    "xserver": {"ConfiguredMonitor", "FlushCallback", "serverClient", "inputInfo", "miBrokenData", "miEmptyBox", "miEmptyData", "noPanoramiXExtension", "screenInfo",
                 "serverGeneration", "xddx_current", "xf86CrtcConfigPrivateIndex", "xf86ScreenKey", "xf86Screens"},
     # Linux v6.1.100 EXPORT_SYMBOL data the whole modules use: the system
     # workqueues (kernel/workqueue.c), __drm_debug (drm_print.c),

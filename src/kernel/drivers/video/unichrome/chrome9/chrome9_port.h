@@ -10,9 +10,8 @@
  * library; only chrome9_port_* stays global.
  *
  * Ownership. The display owner hands this port the GPU function as Linux's
- * driver core hands it to chrome9_pci_probe (the kernel owner is not wired
- * yet: docs/validation/fx-chromeh6.md "Still open"; the host test is the
- * owner today):
+ * driver core hands it to chrome9_pci_probe (the kernel owner
+ * is unichrome/chrome9_owner.c since part 3; the host tests drive both):
  * its three BARs (BAR0/BAR1 the 16 MiB register apertures, BAR2 the frame
  * buffer aperture, docs/research/chrome9-hd-hardware.md "Identity and
  * address spaces"), its legacy VGA ports (vgaarb's legacy resources), its
@@ -23,7 +22,8 @@
  * gate sees each access and a lost lease answers all-ones), the VGA ports
  * are io.port_read/port_write, configuration space io.pci_read/pci_write
  * (writes only to the registers the module programs, see glue.c). BAR2 is
- * the owner's CPU mapping (cfg.fb_map, the layer's ioremap). Pages come
+ * the owner's CPU mapping (cfg.fb_map) or, without one, the platform's
+ * freeable ioremap of each range the module maps. Pages come
  * from the layer's page service within cfg.ram_pages.
  *
  * Lifecycle. chrome9_port_param sets a module parameter as the command line
@@ -81,7 +81,10 @@ struct chrome9_port_config {
     uint16_t pci_device, subsystem_vendor, subsystem_device;
     uint8_t revision, slot, function;
     /* Bus addresses and sizes of BAR0, BAR1 (registers) and BAR2 (frame
-     * buffer aperture); fb_map the owner's CPU mapping of the whole BAR2. */
+     * buffer aperture); fb_map the owner's CPU mapping of the whole BAR2, or
+     * NULL (fx-chromeh6 part 3): the layer maps each BAR2 range the module
+     * ioremaps through the platform's freeable ioremap (the kernel's
+     * vmm_ioremap), as Linux ioremap does. */
     uint32_t bar_bus[3], bar_bytes[3];
     void *fb_map;
     uint32_t irq;                       /* INTx line, 0: polled */

@@ -17,10 +17,11 @@ from chrome9_build import (KERNEL, MESA, OUT, ROOT, integrity, kernel_flags,
 class Chrome9Tests(unittest.TestCase):
     def test_inventory(self):
         manifest = integrity()
-        # 89 source files (Part 1) and the six docs/research notes the host
-        # VX900 model cites (fx-chromeh6 part 2).
+        # 89 source files (Part 1), the six docs/research notes the host
+        # VX900 model cites (fx-chromeh6 part 2) and the seven display notes
+        # its CRTC/PLL/HDMI/cursor model cites (fx-chromeh6 part 3).
         notes = [f for f in manifest["files"] if f["path"].startswith("docs/research/")]
-        self.assertEqual(len(notes), 6)
+        self.assertEqual(len(notes), 13)
         self.assertEqual(len(manifest["files"]) - len(notes), 89)
         selected = set(re.findall(r"(chrome9_\w+)\.o", (KERNEL / "Makefile").read_text()))
         self.assertEqual(selected, {p.stem for p in KERNEL.glob("*.c")})

@@ -530,6 +530,14 @@ class RenderTests(unittest.TestCase):
                 self.assertIn('.render3d=&family,',source)
                 self.assertIn('intel2d_gen2_driver={ADAPTER(gen2_matches,0,render_family)}',source)
                 self.assertIn('intel2d_gen3_driver={ADAPTER(gen3_matches,2,gen3_family)}',source)
+            elif folder=='unichrome':
+                # fx-chromeh6 part 3: the Chrome9 HD owner (chrome9_owner.c, 1106:7122, UNICHROM.CKM
+                # provider 1) registers the family's second descriptor, unqualified; its backend admits
+                # no client layout until the Chrome9 Gallium port (obligation 3) exists.
+                self.assertRegex(source,r'render3d *= *&render_family')
+                c9=(VIDEO/'unichrome/chrome9_owner.c').read_text()
+                self.assertRegex(c9,r'chrome9_family\s*=\s*\{\s*\.status\s*=\s*R3D_UNQUALIFIED,[^}]*\.backend\s*=\s*backend\s*\}')
+                self.assertIn('.render3d = &chrome9_family,',c9)
             elif folder=='sis':
                 self.assertIn('"sis300.cfg",&render_family',source)   # fx-folderids: a leaf of the SETTINGS folder
                 self.assertIn('"sis315.cfg",&sis315_family',source)
@@ -604,6 +612,12 @@ class RenderTests(unittest.TestCase):
             # fx-r300: the staged Linux radeon KMS module (radeon_kms/) includes the pinned Linux units
             # through its recipe's paths; test_radeon_kms.py's kernel tier compiles it so.
             if rel.startswith('src/kernel/drivers/video/radeon_kms/'): continue
+            # fx-chromeh6: the staged Linux Chrome9 module (unichrome/chrome9/, scripts/build_kernel.py
+            # stage_chrome9 with chrome9/build.py) and the modesetting DDX glue (unichrome/msddx/,
+            # msddx/build.py) build only with their recipes' include paths; test_chrome9_port.py and
+            # test_chrome9_ddx.py compile them so. The owner (unichrome/chrome9_owner.c) stays here.
+            if rel.startswith(('src/kernel/drivers/video/unichrome/chrome9/',
+                               'src/kernel/drivers/video/unichrome/msddx/')): continue
             obj=OUT/(rel.removeprefix('src/kernel/').replace('/','_')+'.o')
             extra=[]
             if rel.startswith('src/kernel/drivers/video/xddx/'):

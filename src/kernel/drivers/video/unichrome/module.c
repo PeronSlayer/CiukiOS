@@ -6,7 +6,8 @@
  * verify at step 15.1; the family's host test compares them with the
  * driver through tests/host/kmod_family_fixture.h kfam_declarations); the
  * PCI ids are its matches[] in the same order.
- * Linux v6.12 counterpart: drivers/video/fbdev/via/viafbdev.c pci_device_id table and MODULE_DEVICE_TABLE.
+ * Linux v6.12 counterpart: drivers/video/fbdev/via/viafbdev.c pci_device_id table and MODULE_DEVICE_TABLE;
+ * for 1106:7122, rxrbln/via-chrome9 f27a5925 chrome9_drv.c chrome9_pci_table.
  * exit (KM3, KM10.5, section 11): returns what the load reserved once and kept across stop;
  * see the exit function beside the driver state and docs/validation/fx-kmod-k2-families.md.
  * SPDX-License-Identifier: GPL-2.0-only */
@@ -25,22 +26,38 @@
 
 extern const struct display_driver unichrome_driver;
 extern void unichrome_module_exit(void);
+/* fx-chromeh6 part 3: the VX900 Chrome9 HD owner (chrome9_owner.c), the
+ * module's second provider, with the whole Chrome9 DRM module (CHROME9_LINK). */
+extern const struct display_driver chrome9_driver;
+extern void chrome9_owner_module_release(void);
 
 static const struct ckm_provider providers[] = {
     {.class = CKM_DISPLAY, .meta = 0, .ops = &unichrome_driver},
+    {.class = CKM_DISPLAY, .meta = 1, .ops = &chrome9_driver},
 };
+/* KM3: what each provider reserved once per load (the Chrome9 owner's
+ * register windows, then the UniChrome family's). */
+static void module_exit(void)
+{
+    chrome9_owner_module_release();
+    unichrome_module_exit();
+}
 
 CKM_PROVIDER(unichrome_driver, .index = 0, .class_id = CKM_DISPLAY, .framebuffer_bar = 0,
     .id = "unichrome", .name = "VIA UniChrome / UniChrome Pro", .attempt_files = {"accel.cfg", "via2d.cfg", "accel-3d-unichrome-1106-%04x.cfg"}, .attempt_3d_mask = 1u<<2);
+CKM_PROVIDER(chrome9_driver, .index = 1, .class_id = CKM_DISPLAY, .framebuffer_bar = 2,
+    .id = "chrome9", .name = "VIA Chrome9 HD (VX900)", .attempt_3d_mask = 0);
 CKM_PCI_IDS(unichrome_driver,
     CKM_PCI_ID(0, 0x1106, 0x3122, 3, 255),
     CKM_PCI_ID(0, 0x1106, 0x7205, 3, 255),
     CKM_PCI_ID(0, 0x1106, 0x3108, 3, 255),
     CKM_PCI_ID(0, 0x1106, 0x3118, 3, 255));
+CKM_PCI_IDS(chrome9_driver,
+    CKM_PCI_ID(1, 0x1106, 0x7122, 3, 255));
 
 CKM_MODULE = {
     .magic = CKM_MAGIC, .size = sizeof(struct ckm_module_info), .contract = CKM_CONTRACT,
     .exports_version = KMOD_EXPORTS_VERSION, .layout_version = KMOD_LAYOUT_VERSION,
-    .name = "UNICHROM.CKM", .init = 0, .exit = unichrome_module_exit,
+    .name = "UNICHROM.CKM", .init = 0, .exit = module_exit,
     .provider_count = sizeof(providers) / sizeof(providers[0]), .providers = providers,
 };

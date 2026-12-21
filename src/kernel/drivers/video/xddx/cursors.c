@@ -15,6 +15,15 @@ struct xddx_native_cursor {
     unsigned hot_x, hot_y;
     CARD8 mono[1024];
     CARD32 *argb; /* allocated only when registering ARGB uploads */
+    /* xf86_config->cursor (fx-chromeh6 part 3): 1.7.7's xf86_use_hw_cursor
+     * and xf86_use_hw_cursor_argb store the cursor X last offered there,
+     * which a CRTC show_cursor may read (xf86-video-modesetting 0.9.0
+     * drmmode_show_cursor: its hotspot for drmModeSetCursor2). The native
+     * server has no X cursor resource to reference, so the offered size and
+     * hotspot are copied into this record, owned by the registration and
+     * unlinked from the configuration before it is freed. */
+    CursorRec offered;
+    CursorBits offered_bits;
 };
 static struct xddx_native_cursor *find_cursor(ScrnInfoPtr scrn)
 {
@@ -66,7 +75,9 @@ static unsigned long xddx_cursor_scratch_bytes(ScrnInfoPtr scrn, int width, int 
     return needs_argb ? (unsigned long)width * height * 4 : (unsigned long)width * height / 4;
 }
 /* Native preflight borrows the cursor only for this call; no X resource
- * reference or devPrivates are installed. */
+ * reference or devPrivates are installed. An accepted offer leaves a copy
+ * of its size and hotspot, owned by the registration, in
+ * xf86_config->cursor (fx-chromeh6 part 3, struct xddx_native_cursor). */
 static Bool xddx_crtc_use_cursor(ScreenPtr screen, CursorPtr cursor)
 {
     if (!screen || screen->myNum < 0 || screen->myNum >= MAXSCREENS ||
@@ -79,6 +90,10 @@ static Bool xddx_crtc_use_cursor(ScreenPtr screen, CursorPtr cursor)
         cursor->bits->width > info->MaxWidth || cursor->bits->height > info->MaxHeight ||
         cursor->bits->xhot >= cursor->bits->width || cursor->bits->yhot >= cursor->bits->height) return FALSE;
     s->hot_x = cursor->bits->xhot; s->hot_y = cursor->bits->yhot;
+    s->offered_bits = (CursorBits){.width = cursor->bits->width, .height = cursor->bits->height,
+                                   .xhot = cursor->bits->xhot, .yhot = cursor->bits->yhot, .refcnt = 1};
+    s->offered = (CursorRec){.bits = &s->offered_bits, .refcnt = 1};
+    XF86_CRTC_CONFIG_PTR(scrn)->cursor = &s->offered;
     return TRUE;
 }
 #ifdef ARGB_CURSOR

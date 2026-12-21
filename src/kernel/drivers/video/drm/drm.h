@@ -319,7 +319,10 @@ unsigned drm_client_references(const struct render3d_service *,uint32_t lo,uint3
 /* fx-anim3d: the client is the desktop's animation client; close it so
  * another client or a hardware context can have the device (0: none left;
  * fx-q3exit round 3: -EBUSY while another holder has the exclusion). */
-bool drm_client_desktop(struct render3d_service *);
+/* fx-chromeh6 part 3: exported for UNICHROM.CKM (unichrome/mesa_owner.c
+ * asks it before a direct present, fx-chromefin part 7), as
+ * drm_client_pid; without the marker the module stage refused the module. */
+CKM_EXPORT bool drm_client_desktop(struct render3d_service *);
 int drm_yield_desktop(struct render3d_service *,const char *why);
 /* The yields so far and the last one (the transport writes the record). */
 struct drm_desktop_yields { uint32_t count, pid; int error; const char *why; };

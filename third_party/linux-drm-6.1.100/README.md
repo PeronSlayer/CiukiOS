@@ -29,6 +29,9 @@ suites its host tier runs (`tests/host/test_linuxdrm.py`).
   `drivers/i2c/algos/i2c-algo-bit.c`. Round 5: `drivers/gpu/drm/drm_gem_ttm_helper.c`
   (`drm_ttm_helper-y`, compiled once for every TTM module; with
   `include/drm/drm_gem_ttm_helper.h`) and `mm/dmapool.c` (`CONFIG_DMA_POOL`).
+  fx-chromeh6 part 3: `drivers/gpu/drm/drm_pci.c` (`drm-$(CONFIG_PCI)`,
+  `drivers/gpu/drm/Makefile` line 30; the PCI bus ID of
+  `DRM_IOCTL_GET_UNIQUE`, `PATCHES.md`).
   `drivers/gpu/drm/ttm/ttm_agp_backend.c` is compiled from a build copy with
   the listed patch `src/kernel/drivers/video/linuxdrm/patches/0001-ttm-agp-rebind-after-unbind.patch`
   applied (`PATCHES.md`, round 5); the vendored file stays the archive's.

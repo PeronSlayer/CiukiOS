@@ -201,6 +201,26 @@ int drmSetInterfaceVersion(int fd, drmSetVersion *version)
     version->drm_dd_major = sv.drm_dd_major; version->drm_dd_minor = sv.drm_dd_minor;
     return r;
 }
+/* xf86drm.c 1435-1451 (fx-chromeh6 part 3: xf86-video-modesetting 0.9.0
+ * driver.c probe_hw_pci compares it with the bound function's bus id).
+ * Two GET_UNIQUE calls: the length, then the string; drmFreeBusid's
+ * drmFree or the caller's free (both the server heap) releases it.
+ * Bounded where upstream is not: at most 4095 bytes, and a length that
+ * changed between the calls (Linux drm_getunique then copies nothing and
+ * reports the new length, upstream's terminator would land outside the
+ * buffer) answers NULL. */
+char *drmGetBusid(int fd)
+{
+    drm_unique_t u = {0};
+    if (drmIoctl(fd, DRM_IOCTL_GET_UNIQUE, &u) || u.unique_len > 4095) return NULL;
+    size_t len = u.unique_len;
+    u.unique = drmMalloc((int)len + 1);
+    if (!u.unique) return NULL;
+    if (drmIoctl(fd, DRM_IOCTL_GET_UNIQUE, &u) || u.unique_len != len) { drmFree(u.unique); return NULL; }
+    u.unique[len] = '\0';
+    return u.unique;
+}
+void drmFreeBusid(const char *busid) { drmFree((void *)busid); }
 /* xf86drm.c drmMsg: the server's log instead of stderr. */
 void drmMsg(const char *format, ...)
 {

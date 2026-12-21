@@ -38,11 +38,46 @@
       "sha256": "3266722bf52d4ee4c73cf495ae859ae30fcdaccdcce63df65711f216c8cd6d78"
     },
     {
+      "path": "docs/research/chrome9-hdmi-cursor.md",
+      "git_blob": "93ed6f8c46bf7e8f71d2535fa87f67aa20f11fdd",
+      "bytes": 3824,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/docs/research/chrome9-hdmi-cursor.md",
+      "sha256": "607673bf953fd0cc0e2173e8af7dd97200ff76ba8d0c0f558d667899f7b364ae"
+    },
+    {
+      "path": "docs/research/chrome9-kms-bringup.md",
+      "git_blob": "d6bfd22b1d2221b710004eabc39ad6e01d73917d",
+      "bytes": 10260,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/docs/research/chrome9-kms-bringup.md",
+      "sha256": "6cb9db63f26ec4a0d6fa67f3d73f814e57ccaf0c07e6b87f34399d00ec6f82aa"
+    },
+    {
+      "path": "docs/research/chrome9-local-fb-placement.md",
+      "git_blob": "c052fb97337b45c691b4a9d7e17cf76825f3ce07",
+      "bytes": 18357,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/docs/research/chrome9-local-fb-placement.md",
+      "sha256": "fca3e8747f22cb52dc24b0fe62339fd4d32b541229a01273d7385d7e5902cc73"
+    },
+    {
       "path": "docs/research/cr-pause-stop-lifecycle.md",
       "git_blob": "3b07120cabc2843d62f78a1acbe764d5a97cfd98",
       "bytes": 13850,
       "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/docs/research/cr-pause-stop-lifecycle.md",
       "sha256": "546a4d9a8440eb3a45bcf3fae3f9c2b66cc77030abbce77b517cab93cf055b44"
+    },
+    {
+      "path": "docs/research/direct-sf-scanout-review.md",
+      "git_blob": "66ef011f80dbd36e249edb3a141fcd3f058bba62",
+      "bytes": 15407,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/docs/research/direct-sf-scanout-review.md",
+      "sha256": "e2dd8d1ed6e33e77298e03e082cfef9073474429e98484e8050ef4845a3a34b8"
+    },
+    {
+      "path": "docs/research/display-flip-vblank.md",
+      "git_blob": "1028669a36d37bb7721b45e16c54728d233e9d35",
+      "bytes": 10935,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/docs/research/display-flip-vblank.md",
+      "sha256": "00435fb4a5b316956dcf1b6098c830cdfe616cb90989304821dbc7b2068b242d"
     },
     {
       "path": "docs/research/fe33-persistent-ring-production.md",
@@ -52,11 +87,25 @@
       "sha256": "d18afd15d3e60063f74068652881b524893a7c0d5e42ee9a6090bccf6049a227"
     },
     {
+      "path": "docs/research/iga1-sf-register-sequence.md",
+      "git_blob": "b551c47d4d126a6001b515546a72170eee2131f7",
+      "bytes": 17093,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/docs/research/iga1-sf-register-sequence.md",
+      "sha256": "f8bb85f76b2778295fbbbce417ac8480e94b5256dd269fbae2a84b8f30ac8dd3"
+    },
+    {
       "path": "docs/research/monotonic-command-ring.md",
       "git_blob": "6a8f64335f7aece3b7e163948ce56dd1bcfef5db",
       "bytes": 23936,
       "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/docs/research/monotonic-command-ring.md",
       "sha256": "278669ef648a1db120251d295ff15fc390ea30957d4a3dc9f9927214a50f68d8"
+    },
+    {
+      "path": "docs/research/vx900-dvp1-dvi-kms.md",
+      "git_blob": "64ae7dc681801e88495d23c1fd50d27aa3288692",
+      "bytes": 3792,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/docs/research/vx900-dvp1-dvi-kms.md",
+      "sha256": "e1b5b924efdd248a1c117a4c56fc13ebd3c3e15dfff0edd1988463e37822e05b"
     },
     {
       "path": "linux/drivers/gpu/drm/chrome9/.gitignore",
@@ -715,5 +764,19 @@
     "support_sources": "third_party/linux-chrome9-support (UPSTREAM.json there)",
     "host_test": "tests/host/test_chrome9_port.py",
     "validation": "docs/validation/fx-chromeh6.md"
+  },
+  "chromeh6_part3_2026_12_21": {
+    "status": "Kernel owner for 1106:7122 (UNICHROM.CKM, CHROME9_LINK on); display host model (IGA1 CRTC/PLL, SR31 DDC, IGA1 cursor, integrated HDMI) for the fixed_iga1 KMS path; presentation through xf86-video-modesetting in progress",
+    "research_notes": [
+      "docs/research/chrome9-hdmi-cursor.md",
+      "docs/research/chrome9-kms-bringup.md",
+      "docs/research/chrome9-local-fb-placement.md",
+      "docs/research/direct-sf-scanout-review.md",
+      "docs/research/display-flip-vblank.md",
+      "docs/research/iga1-sf-register-sequence.md",
+      "docs/research/vx900-dvp1-dvi-kms.md"
+    ],
+    "note_blobs_verified": "git blob of each note equal to the GitHub contents API sha at the pinned commit (gh api repos/rxrbln/via-chrome9/contents/docs/research/<name>?ref=f27a5925a27d3420b7ffac73e6ec3d6c28ba1543)",
+    "validation": "docs/validation/fx-chromeh6.md (Part 3)"
   }
 }

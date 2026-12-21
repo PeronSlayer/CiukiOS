@@ -340,11 +340,18 @@ void __iomem *const *ciuki_chrome9_pcim_iomap_table(struct pci_dev *pdev)
 }
 
 /* lib/devres.c devm_ioremap: an uncached mapping of a range of BAR2 (the
- * engine's tail pages when BAR2 is mapped only in part). */
+ * engine's tail pages when BAR2 is mapped only in part), released with the
+ * device's devres (devm_ioremap_release: iounmap) when the owner unbinds
+ * the module. fx-chromeh6 part 3: the mapping was never released before,
+ * hidden while the owner supplied a whole BAR2 mapping (the layer's ioremap
+ * then returned a slice of it); with the kernel owner's on-demand platform
+ * ioremap the 72 KiB tail stayed mapped after each unbind. */
+static void devm_ioremap_release(void *addr) { iounmap((void __iomem *)addr); }
 void __iomem *ciuki_chrome9_devm_ioremap(struct device *dev, resource_size_t offset, resource_size_t size)
 {
-    (void)dev;
-    return ioremap(offset, size);
+    void __iomem *addr = ioremap(offset, size);
+    if (addr && devm_add_action_or_reset(dev, devm_ioremap_release, (void *)addr)) return NULL;
+    return addr;
 }
 
 static bool reg_window(const volatile void __iomem *a, unsigned bytes, unsigned *bar, u32 *offset)

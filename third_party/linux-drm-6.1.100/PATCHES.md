@@ -317,3 +317,29 @@ slave fields before the client is freed. The upstream path otherwise leaves
 `bus_priv` dangling. CH7006's matching error guards are listed by the
 nouveau donor. The complete original CH7006/SiI164 modules are linked there;
 all source hashes in this archive remain unchanged.
+
+## fx-chromeh6 part 3: PCI bus ID (2026-12-21)
+
+`drivers/gpu/drm/drm_pci.c` is added byte-identical (`UPSTREAM.json`
+`chromeh6_pci_busid`; streamed from the archive, whose SHA-256 equals
+`archive_sha256`) and compiled as Linux's `drm-$(CONFIG_PCI) += drm_pci.o`
+(Makefile line 30); the configuration already set `CONFIG_PCI`.
+`CONFIG_DRM_LEGACY` stays off, so only `drm_get_pci_domain` and
+`drm_pci_set_busid` are built. Glue only, no upstream byte changed:
+
+1. `ciuki_linuxdrm.h`: `dev_is_pci(d)` was the constant `false`; it is now
+   Linux's `((d)->bus == &pci_bus_type)` (`include/linux/pci.h`), with a
+   one-member `struct bus_type` and a trailing `bus` member in the glue's
+   `struct device`. For `drm_pci.c` alone (`-DCIUKI_LDRM_PCI_UNIT`) it adds
+   `PCI_SLOT`, `PCI_FUNC` and `pci_domain_nr` (x86 `CONFIG_PCI_DOMAINS`
+   answers the root bus's segment, 0 on every CiukiOS target).
+2. `device.c` defines `pci_bus_type` (`drivers/pci/pci-driver.c`).
+3. A module glue that presents its owner's function the way the PCI core
+   does (`drivers/pci/probe.c` `pci_setup_device`:
+   `dev->dev.bus = &pci_bus_type`) gets `drm_set_busid`'s
+   `drm_pci_set_busid` answer `pci:DDDD:BB:SS.F` for `DRM_IOCTL_GET_UNIQUE`
+   after `DRM_IOCTL_SET_VERSION` 1.1 or later (domain 0 below interface
+   1.4), as on Linux. The Chrome9 glue does this (libdrm `drmOpenByBusid`
+   and xf86-video-modesetting's `probe_hw_pci` read that answer). Every
+   other module leaves `dev.bus` NULL and keeps its `dev->unique` answer,
+   which is its previous behavior.
