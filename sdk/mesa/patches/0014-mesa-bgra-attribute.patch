@@ -1,0 +1,20 @@
+CiukiOS fx-gtaperf, Mesa 7.11.2. See third_party/mesa-7.11.2/CORE-PATCHES.md.
+
+--- a/src/mesa/main/varray.c
++++ b/src/mesa/main/varray.c
+@@ -151,6 +151,6 @@
+        sizeMax == BGRA_OR_4 &&
+        size == GL_BGRA) {
+-      if (type != GL_UNSIGNED_BYTE) {
+-         _mesa_error(ctx, GL_INVALID_VALUE, "%s(GL_BGRA/GLubyte)", func);
++      if (type != GL_UNSIGNED_BYTE || !normalized) {
++         _mesa_error(ctx, GL_INVALID_VALUE, "%s(GL_BGRA/normalized GLubyte)", func);
+          return;
+       }
+@@ -525,5 +525,5 @@
+       return array->Enabled;
+    case GL_VERTEX_ATTRIB_ARRAY_SIZE_ARB:
+-      return array->Size;
++      return array->Format == GL_BGRA ? GL_BGRA : array->Size;
+    case GL_VERTEX_ATTRIB_ARRAY_STRIDE_ARB:
+       return array->Stride;

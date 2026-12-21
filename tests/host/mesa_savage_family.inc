@@ -52,6 +52,10 @@ static void family_frames(void)
             .framebuffer_bytes=0x1000000,.aperture_bytes=0x5000000,.aperture_pitch=chipset<=2 || !profile ? 8192 : 4096,
             .opaque=&m,.ioctl=control};
         struct cm_context *ctx=cm_create(&d,NULL); assert(ctx);
+        const char *extensions=(const char *)glGetString(GL_EXTENSIONS);
+        assert(extensions && strstr(extensions,"GL_S3_s3tc"));
+        assert(!!strstr(extensions,"GL_EXT_texture_compression_s3tc")==(chipset>=3));
+        assert(strstr(extensions,"GL_EXT_vertex_array_bgra"));
         GLint units=0; glGetIntegerv(GL_MAX_TEXTURE_UNITS_ARB,&units);
         assert(units==(chipset<=2 ? 1 : 2)); /* savage_xmesa.c 417-420 */
         glViewport(0,0,640,480); glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL);

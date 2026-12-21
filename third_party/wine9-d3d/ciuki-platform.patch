@@ -2623,7 +2623,17 @@
  SOURCES = \
 --- a/dlls/wined3d/stateblock.c
 +++ b/dlls/wined3d/stateblock.c
-@@ -428,6 +428,8 @@
+@@ -71,6 +71,9 @@
+     struct wined3d_device *device;
+
+     struct wined3d_saved_states changed;
++    /* Non-owning identities of the last successfully bound ordinary
++     * samplers. The device sampler tree retains the objects. */
++    struct wined3d_sampler *ordinary_sampler[WINED3D_MAX_COMBINED_SAMPLERS];
+
+     struct wined3d_stateblock_state stateblock_state;
+     struct wined3d_light_state light_state;
+@@ -428,6 +431,8 @@
      struct wined3d_unordered_access_view *uav;
      struct wined3d_shader_resource_view *srv;
      struct wined3d_vertex_declaration *decl;
@@ -2632,7 +2642,7 @@
      struct wined3d_blend_state *blend_state;
      struct wined3d_rendertarget_view *rtv;
      struct wined3d_sampler *sampler;
-@@ -520,6 +522,24 @@
+@@ -520,6 +525,24 @@
          wined3d_blend_state_decref(blend_state);
      }
 
@@ -2657,7 +2667,7 @@
      for (i = 0; i < ARRAY_SIZE(state->fb.render_targets); ++i)
      {
          if ((rtv = state->fb.render_targets[i]))
-@@ -2640,7 +2660,7 @@
+@@ -2640,7 +2663,7 @@
          desc->mip_base_level = min(max(sampler_states[WINED3D_SAMP_MAX_MIP_LEVEL], texture->lod), texture->level_count - 1);
 
      desc->max_anisotropy = sampler_states[WINED3D_SAMP_MAX_ANISOTROPY];
@@ -2666,6 +2676,64 @@
                  && sampler_states[WINED3D_SAMP_MIN_FILTER] != WINED3D_TEXF_ANISOTROPIC
                  && sampler_states[WINED3D_SAMP_MIP_FILTER] != WINED3D_TEXF_ANISOTROPIC)
              || (texture->flags & WINED3D_TEXTURE_COND_NP2))
+@@ -3230,15 +3253,16 @@
+         struct wined3d_sampler *sampler;
+         unsigned int bind_index = i;
+         struct wine_rb_entry *entry;
++        bool ordinary;
+
+         if (!changed->samplerState[i] && !(changed->textures & (1u << i)))
+             continue;
+
+         if (!(texture = state->textures[i]))
++        {
++            stateblock->ordinary_sampler[i] = NULL;
+             continue;
+-
+-        memset(&desc, 0, sizeof(desc));
+-        sampler_desc_from_sampler_states(&desc, state->sampler_states[i], texture);
++        }
+
+         if (i >= WINED3D_VERTEX_SAMPLER_OFFSET)
+         {
+@@ -3246,6 +3270,22 @@
+             bind_index -= WINED3D_VERTEX_SAMPLER_OFFSET;
+         }
+
++        /* With unchanged sampler states these textures all produce the
++         * same desc. Exclude every texture-dependent override above,
++         * including SetLOD (which can change the bound texture in place). */
++        ordinary = !(texture->resource.usage & WINED3DUSAGE_LEGACY_CUBEMAP)
++                && !(texture->flags & WINED3D_TEXTURE_COND_NP2)
++                && (texture->resource.format_caps & (WINED3D_FORMAT_CAP_FILTERING | WINED3D_FORMAT_CAP_SHADOW))
++                == WINED3D_FORMAT_CAP_FILTERING
++                && !texture->lod && !state->sampler_states[i][WINED3D_SAMP_MAX_MIP_LEVEL];
++        if (ordinary && !changed->samplerState[i] && stateblock->ordinary_sampler[i]
++                && stateblock->ordinary_sampler[i] == context->state->sampler[shader_type][bind_index])
++            continue;
++
++        stateblock->ordinary_sampler[i] = NULL;
++        memset(&desc, 0, sizeof(desc));
++        sampler_desc_from_sampler_states(&desc, state->sampler_states[i], texture);
++
+         if ((entry = wine_rb_get(&device->samplers, &desc)))
+         {
+             sampler = WINE_RB_ENTRY_VALUE(entry, struct wined3d_sampler, entry);
+@@ -3260,8 +3300,14 @@
+             {
+                 ERR("Failed to insert sampler.\n");
+                 wined3d_sampler_decref(sampler);
++                continue;
+             }
+         }
++        else
++            continue;
++
++        if (ordinary)
++            stateblock->ordinary_sampler[i] = sampler;
+     }
+
+     if (changed->transforms)
 --- a/dlls/wined3d/adapter_gl.c
 +++ b/dlls/wined3d/adapter_gl.c
 @@ -134,6 +134,8 @@
@@ -3732,7 +3800,16 @@
              stream_info->elements[idx].stride = stream->stride;
              stream_info->elements[idx].stream_idx = element->input_slot;
              if (stream->flags & WINED3DSTREAMSOURCE_INSTANCEDATA)
-@@ -296,7 +300,7 @@
+@@ -267,7 +271,7 @@
+     const struct wined3d_d3d_info *d3d_info = context->d3d_info;
+     DWORD prev_all_vbo = stream_info->all_vbo;
+     unsigned int i;
+-    uint32_t map;
++    uint32_t map, loaded = 0;
+
+     wined3d_stream_info_from_declaration(stream_info, state, d3d_info);
+
+@@ -296,16 +300,22 @@
              WARN_(d3d_perf)("load_base_vertex_index is < 0 (%d), not using VBOs.\n",
                      state->load_base_vertex_index);
              element->data.buffer_object = 0;
@@ -3741,8 +3818,16 @@
              if ((UINT_PTR)element->data.addr < -state->load_base_vertex_index * element->stride)
                  FIXME("System memory vertex data load offset is negative!\n");
          }
-@@ -305,7 +309,7 @@
-             wined3d_buffer_load(buffer, context, state);
+         else
+         {
+-            wined3d_buffer_load(buffer, context, state);
++            /* buffer_find_decl considers every element of this stream.
++             * Load it once, retaining the individual attribute offsets. */
++            if (!(loaded & (1u << element->stream_idx)))
++            {
++                wined3d_buffer_load(buffer, context, state);
++                loaded |= 1u << element->stream_idx;
++            }
              wined3d_buffer_get_memory(buffer, context, &data);
              element->data.buffer_object = data.buffer_object;
 -            element->data.addr += (ULONG_PTR)data.addr;
@@ -3878,7 +3963,66 @@
 
          return;
      }
-@@ -4520,10 +4570,48 @@
+@@ -4291,7 +4341,8 @@
+     const struct wined3d_gl_info *gl_info = context_gl->gl_info;
+     const struct wined3d_fb_state *fb = &state->fb;
+     unsigned int i, base;
+-    uint32_t map;
++    uint32_t map, loaded = 0;
++    BOOL streams_updated = FALSE;
+
+     context->uses_fbo_attached_resources = 0;
+
+@@ -4322,8 +4373,11 @@
+             || isStateDirty(context, STATE_SHADER(WINED3D_SHADER_TYPE_VERTEX)))
+     {
+         context_update_stream_info(context, state);
++        streams_updated = TRUE;
+     }
+
++    /* A refreshed declaration already loaded every non-negative stream.
++     * Preserve BO invalidation, including for other contexts. */
+     map = context->stream_info.use_map;
+     while (map)
+     {
+@@ -4331,15 +4385,18 @@
+         struct wined3d_buffer *buffer;
+
+         e = &context->stream_info.elements[wined3d_bit_scan(&map)];
++        if (loaded & (1u << e->stream_idx))
++            continue;
++        loaded |= 1u << e->stream_idx;
+         buffer = state->streams[e->stream_idx].buffer;
+
+         if (!buffer->bo_user.valid)
+             device_invalidate_state(device, STATE_STREAMSRC);
+-        else
++        else if (!streams_updated || state->load_base_vertex_index < 0)
+             wined3d_buffer_load(buffer, context, state);
+     }
+-    /* Loading the buffers above may have invalidated the stream info. */
+-    if (wined3d_context_is_graphics_state_dirty(context, STATE_STREAMSRC))
++    if ((!streams_updated || state->load_base_vertex_index < 0)
++            && wined3d_context_is_graphics_state_dirty(context, STATE_STREAMSRC))
+         context_update_stream_info(context, state);
+
+     map = context->stream_info.use_map;
+@@ -4371,6 +4428,14 @@
+         }
+     }
+
++    /* The legacy RGB-only draw path depends on the consumers of alpha.
++     * COLORKEYENABLE shares ALPHATESTENABLE's representative. */
++    if (wined3d_ffp_legacy_texenv(context_gl->gl_info)
++            && (isStateDirty(context, STATE_RENDER(WINED3D_RS_ALPHATESTENABLE))
++            || isStateDirty(context, STATE_BLEND) || isStateDirty(context, STATE_FRAMEBUFFER)
++            || isStateDirty(context, STATE_TEXTURESTAGE(1, WINED3D_TSS_COLOR_OP))))
++        context_invalidate_state(context, STATE_TEXTURESTAGE(0, WINED3D_TSS_COLOR_OP));
++
+     for (i = 0, base = 0; i < ARRAY_SIZE(context->dirty_graphics_states); ++i)
+     {
+         uint32_t dirty_mask = context->dirty_graphics_states[i];
+@@ -4520,10 +4585,48 @@
          wined3d_context_gl_end_transform_feedback(context_gl);
  }
 
@@ -3927,7 +4071,7 @@
 
      render_offscreen = wined3d_resource_is_offscreen(&texture->resource);
      if (context_gl->c.current_rt.texture == texture
-@@ -4531,6 +4619,13 @@
+@@ -4531,6 +4634,13 @@
              && render_offscreen == old_render_offscreen)
          return;
 
@@ -3941,7 +4085,7 @@
      /* To compensate the lack of format switching with some offscreen rendering methods and on onscreen buffers
       * the alpha blend state changes with different render target formats. */
      if (!context_gl->c.current_rt.texture)
-@@ -4564,11 +4659,26 @@
+@@ -4564,11 +4674,26 @@
              struct wined3d_texture_gl *prev_texture = wined3d_texture_gl(context_gl->c.current_rt.texture);
              unsigned int prev_sub_resource_idx = context_gl->c.current_rt.sub_resource_idx;
 
@@ -3968,7 +4112,7 @@
          }
      }
 
-@@ -5153,7 +5263,7 @@
+@@ -5153,7 +5278,7 @@
          {
              struct wined3d_buffer *vb = state->streams[e->stream_idx].buffer;
              e->data.buffer_object = 0;
@@ -3977,7 +4121,23 @@
          }
      }
  }
-@@ -6046,7 +6156,8 @@
+@@ -5449,11 +5574,13 @@
+ static const void *get_vertex_attrib_pointer(const struct wined3d_stream_info_element *element,
+         const struct wined3d_state *state)
+ {
+-    const uint8_t *offset = element->data.addr + state->load_base_vertex_index * element->stride;
++    /* A VBO attribute may start at byte zero. Do the address arithmetic
++     * as offsets, including the signed base vertex of a client array. */
++    uintptr_t offset = (uintptr_t)element->data.addr + (uintptr_t)state->load_base_vertex_index * element->stride;
+
+     if (element->data.buffer_object)
+         offset += element->data.buffer_object->buffer_offset;
+-    return offset;
++    return (const void *)offset;
+ }
+
+ void wined3d_context_gl_load_tex_coords(const struct wined3d_context_gl *context_gl,
+@@ -6046,7 +6173,8 @@
      level = sub_resource_idx % texture_gl->t.level_count;
      wined3d_context_gl_bind_texture(context_gl, info.bind_target, texture_gl->texture_rgb.name);
      apply_texture_blit_state(gl_info, &texture_gl->texture_rgb, info.bind_target, level, filter);
@@ -3987,7 +4147,7 @@
 
      wined3d_context_gl_pause_transform_feedback(context_gl, FALSE);
 
-@@ -6108,7 +6219,8 @@
+@@ -6108,7 +6236,8 @@
      }
      checkGLcall("draw");
 
@@ -3997,7 +4157,7 @@
      wined3d_context_gl_bind_texture(context_gl, info.bind_target, 0);
  }
 
-@@ -6119,7 +6231,7 @@
+@@ -6119,7 +6248,7 @@
  {
      const struct wined3d_gl_info *gl_info = context_gl->gl_info;
      struct wined3d_blt_info info;
@@ -4006,7 +4166,7 @@
 
      texture2d_get_blt_info(texture_gl, sub_resource_idx, src_rect, &info);
 
-@@ -6129,7 +6241,8 @@
+@@ -6129,7 +6258,8 @@
      level = sub_resource_idx % texture_gl->t.level_count;
      wined3d_context_gl_bind_texture(context_gl, info.bind_target, texture_gl->texture_rgb.name);
      apply_texture_blit_state(gl_info, &texture_gl->texture_rgb, info.bind_target, level, filter);
@@ -4016,7 +4176,7 @@
      gl_info->gl_ops.gl.p_glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
      checkGLcall("glTexEnvi");
 
-@@ -6137,19 +6250,25 @@
+@@ -6137,19 +6267,25 @@
 
      /* Draw a quad. */
      gl_info->gl_ops.gl.p_glBegin(GL_TRIANGLE_STRIP);
@@ -5542,7 +5702,7 @@
  /* A GL context is provided by the caller */
  static void swapchain_blit(const struct wined3d_swapchain *swapchain,
          struct wined3d_context *context, const RECT *src_rect, const RECT *dst_rect)
-@@ -562,19 +559,28 @@
+@@ -562,50 +559,78 @@
  static bool swapchain_present_is_partial_copy(struct wined3d_swapchain *swapchain, const RECT *dst_rect)
  {
      enum wined3d_swap_effect swap_effect = swapchain->state.desc.swap_effect;
@@ -5578,7 +5738,29 @@
          return true;
 
      return false;
-@@ -589,11 +595,13 @@
+ }
+
++/* ChoosePixelFormat returns a one-based WGL ID. The adapter stores a
++ * compact list which can also omit formats. Full presents do not need
++ * the swap method at all. */
++static bool swapchain_gl_can_copy(const struct wined3d_adapter_gl *adapter, int format)
++{
++    unsigned int i;
++
++    for (i = 0; i < adapter->pixel_format_count; ++i)
++    {
++        if (adapter->pixel_formats[i].iPixelFormat == format)
++            return adapter->pixel_formats[i].swap_method == WGL_SWAP_COPY_ARB;
++    }
++    return false;
++}
++
+ static void swapchain_gl_present(struct wined3d_swapchain *swapchain,
+         const RECT *src_rect, const RECT *dst_rect, unsigned int swap_interval, uint32_t flags)
+ {
+     struct wined3d_texture *back_buffer = swapchain->back_buffers[0];
+-    const struct wined3d_pixel_format *pixel_format;
+     const struct wined3d_gl_info *gl_info;
      struct wined3d_context_gl *context_gl;
      struct wined3d_context *context;
 
@@ -5593,9 +5775,15 @@
          WARN("Invalid context, skipping present.\n");
          return;
      }
-@@ -605,7 +613,11 @@
-             || (pixel_format->swap_method != WGL_SWAP_COPY_ARB
-             && swapchain_present_is_partial_copy(swapchain, dst_rect)))
+
+     TRACE("Presenting DC %p.\n", context_gl->dc);
+
+-    pixel_format = &wined3d_adapter_gl(swapchain->device->adapter)->pixel_formats[context_gl->pixel_format];
+     if (context_gl->dc == wined3d_device_gl(swapchain->device)->backup_dc
+-            || (pixel_format->swap_method != WGL_SWAP_COPY_ARB
+-            && swapchain_present_is_partial_copy(swapchain, dst_rect)))
++            || (swapchain_present_is_partial_copy(swapchain, dst_rect)
++            && !swapchain_gl_can_copy(wined3d_adapter_gl(swapchain->device->adapter), context_gl->pixel_format)))
      {
 -        swapchain_blit_gdi(swapchain, context, src_rect, dst_rect);
 +        /* CiukiOS GL presentation requires the authenticated GPU presenter.
@@ -5606,7 +5794,7 @@
      }
      else
      {
-@@ -613,10 +625,28 @@
+@@ -613,10 +638,28 @@
 
          swapchain_gl_set_swap_interval(swapchain, context_gl, swap_interval);
 
@@ -5639,7 +5827,7 @@
 
          if (swapchain->device->context_count > 1)
          {
-@@ -625,12 +655,31 @@
+@@ -625,12 +668,31 @@
          }
 
          /* call wglSwapBuffers through the gl table to avoid confusing the Steam overlay */
@@ -5672,7 +5860,7 @@
      wined3d_swapchain_gl_rotate(swapchain, context);
 
      TRACE("SwapBuffers called, Starting new frame\n");
-@@ -658,6 +707,227 @@
+@@ -658,6 +720,227 @@
      swapchain_frontbuffer_updated,
  };
 
@@ -5900,7 +6088,7 @@
  static bool wined3d_swapchain_vk_present_mode_supported(struct wined3d_swapchain_vk *swapchain_vk,
          VkPresentModeKHR vk_present_mode)
  {
-@@ -1454,6 +1724,16 @@
+@@ -1454,6 +1737,16 @@
      return hr;
  }
 
@@ -5917,7 +6105,7 @@
  static HRESULT swapchain_create_texture(struct wined3d_swapchain *swapchain,
          bool front, bool depth, struct wined3d_texture **texture)
  {
-@@ -1468,9 +1748,9 @@
+@@ -1468,9 +1761,9 @@
      texture_desc.multisample_type = swapchain_desc->multisample_type;
      texture_desc.multisample_quality = swapchain_desc->multisample_quality;
      texture_desc.usage = 0;
@@ -5929,7 +6117,7 @@
          texture_desc.access = WINED3D_RESOURCE_ACCESS_CPU;
      else
          texture_desc.access = WINED3D_RESOURCE_ACCESS_GPU;
-@@ -1570,7 +1850,7 @@
+@@ -1570,7 +1863,7 @@
          goto err;
      }
 
@@ -5938,7 +6126,7 @@
      {
          wined3d_texture_validate_location(swapchain->front_buffer, 0, WINED3D_LOCATION_DRAWABLE);
          wined3d_texture_invalidate_location(swapchain->front_buffer, 0, ~WINED3D_LOCATION_DRAWABLE);
-@@ -1694,6 +1974,20 @@
+@@ -1694,6 +1987,20 @@
              &swapchain_no3d_ops);
  }
 
@@ -5959,7 +6147,7 @@
  HRESULT wined3d_swapchain_gl_init(struct wined3d_swapchain_gl *swapchain_gl, struct wined3d_device *device,
          const struct wined3d_swapchain_desc *desc, struct wined3d_swapchain_state_parent *state_parent,
          void *parent, const struct wined3d_parent_ops *parent_ops)
-@@ -1701,6 +1995,16 @@
+@@ -1701,6 +2008,16 @@
      TRACE("swapchain_gl %p, device %p, desc %p, state_parent %p, parent %p, parent_ops %p.\n",
              swapchain_gl, device, desc, state_parent, parent, parent_ops);
 
@@ -5976,7 +6164,7 @@
      return wined3d_swapchain_init(&swapchain_gl->s, device, desc, state_parent, parent,
              parent_ops, &swapchain_gl_ops);
  }
-@@ -2004,7 +2308,7 @@
+@@ -2004,7 +2321,7 @@
              ERR("Something's still holding the front buffer (%p).\n", swapchain->front_buffer);
          swapchain->front_buffer = new_texture;
 
@@ -5985,7 +6173,7 @@
          {
              wined3d_texture_validate_location(swapchain->front_buffer, 0, WINED3D_LOCATION_DRAWABLE);
              wined3d_texture_invalidate_location(swapchain->front_buffer, 0, ~WINED3D_LOCATION_DRAWABLE);
-@@ -2214,7 +2518,7 @@
+@@ -2214,7 +2531,7 @@
      }
      else if ((thread = CreateThread(NULL, 0, set_window_state_thread, s, 0, NULL)))
      {
@@ -6507,12 +6695,12 @@
 -    D3DKMT_CLOSEADAPTER close_adapter_param;
 -
 -    if (!wined3d_get_primary_display(open_adapter_param.DeviceName))
+-        return FALSE;
+-
+-    if (D3DKMTOpenAdapterFromGdiDisplayName(&open_adapter_param))
 +    WCHAR name[CCHDEVICENAME];
 +    if (!wined3d_get_primary_display(name))
          return FALSE;
--
--    if (D3DKMTOpenAdapterFromGdiDisplayName(&open_adapter_param))
--        return FALSE;
 -
 -    *luid = open_adapter_param.AdapterLuid;
 -    close_adapter_param.hAdapter = open_adapter_param.hAdapter;
@@ -6554,37 +6742,20 @@
 
              float_colors[0].r = color_to_float(key->color_space_low_value, format->red_size, format->red_offset)
                      - slop.r;
-@@ -6808,10 +6813,30 @@
+@@ -6808,10 +6813,14 @@
          return;
      if (sampler >= context->lowest_disabled_stage)
          return;
 -    if (isStateDirty(context, STATE_TEXTURESTAGE(sampler, WINED3D_TSS_COLOR_OP)))
--        return;
--
--    wined3d_context_gl_active_texture(context_gl, context_gl->gl_info, sampler);
 +    /* tex_colorop defers dimension activation to dirty samplers. Do not
 +     * mutually defer when both are dirty on a newly created legacy context. */
 +    wined3d_context_gl_active_texture(context_gl, context_gl->gl_info, mapped_stage);
-+    /* CiukiOS (fx-d3dsav round 3): a legacy environment samples the stage's
-+     * texture only when its mode does (wined3d_ffp_legacy_texenv_mode, as
-+     * set_tex_op applies it). When a blit has dirtied this sampler and the
-+     * stage's colour operation in the same draw, this handler runs after
-+     * tex_colorop disabled the unit; enabling GL_TEXTURE_2D here would apply
-+     * the previous environment to an operation that ignores the texture. */
 +    if (wined3d_ffp_legacy_texenv(context_gl->gl_info))
 +    {
-+        const struct wined3d_gl_info *gl_info = context_gl->gl_info;
-+        GLenum mode;
-+
-+        if (FAILED(wined3d_ffp_legacy_texenv_mode(gl_info, state->texture_states[sampler],
-+                wined3d_state_get_ffp_texture(state, sampler), sampler,
-+                state->render_states[WINED3D_RS_COLORKEYENABLE],
-+                state->blend_state && state->blend_state->desc.rt[0].enable, &mode)) || !mode)
-+        {
-+            gl_info->gl_ops.gl.p_glDisable(GL_TEXTURE_2D);
-+            checkGLcall("disable legacy texture environment");
-+            return;
-+        }
++        wined3d_apply_legacy_texenv(context_gl->gl_info, state, sampler);
+         return;
+-
+-    wined3d_context_gl_active_texture(context_gl, context_gl->gl_info, sampler);
 +    }
      texture_activate_dimensions(wined3d_state_get_ffp_texture(state, sampler), context_gl->gl_info);
  }
@@ -7097,7 +7268,7 @@
          const struct hlsl_type *dst_type, const struct hlsl_ir_constant *src)
 --- a/dlls/wined3d/state.c
 +++ b/dlls/wined3d/state.c
-@@ -2005,6 +2005,171 @@
+@@ -2005,6 +2005,211 @@
      }
  }
 
@@ -7141,9 +7312,9 @@
 +    }
 +}
 +
-+HRESULT wined3d_ffp_legacy_texenv_mode(const struct wined3d_gl_info *gl_info,
++static HRESULT legacy_texenv_mode(const struct wined3d_gl_info *gl_info,
 +        const uint32_t *tss, const struct wined3d_texture *texture, unsigned int stage,
-+        BOOL color_key, BOOL alpha_blend, GLenum *mode)
++        BOOL color_key, BOOL alpha_blend, BOOL unused_alpha, GLenum *mode)
 +{
 +    DWORD color = tss[WINED3D_TSS_COLOR_OP], alpha = tss[WINED3D_TSS_ALPHA_OP];
 +    DWORD c1 = tss[WINED3D_TSS_COLOR_ARG1], c2 = tss[WINED3D_TSS_COLOR_ARG2];
@@ -7258,7 +7429,8 @@
 +     * same equation as preserving it, for every legacy environment. */
 +    if (!has_alpha && alpha_result == 2)
 +        alpha_result = 0;
-+    if ((*mode == GL_REPLACE && alpha_result == (has_alpha ? 1 : 0))
++    if ((unused_alpha && *mode == GL_MODULATE)
++            || (*mode == GL_REPLACE && alpha_result == (has_alpha ? 1 : 0))
 +            || ((*mode == GL_MODULATE || *mode == GL_ADD)
 +                    && (alpha_result == 2 || (!has_alpha && alpha_result == 0)))
 +            || ((*mode == GL_DECAL || !*mode) && alpha_result == 0))
@@ -7266,36 +7438,62 @@
 +    return WINED3DERR_UNSUPPORTEDALPHAOPERATION;
 +}
 +
++HRESULT wined3d_ffp_legacy_texenv_mode(const struct wined3d_gl_info *gl_info,
++        const uint32_t *tss, const struct wined3d_texture *texture, unsigned int stage,
++        BOOL color_key, BOOL alpha_blend, GLenum *mode)
++{
++    return legacy_texenv_mode(gl_info, tss, texture, stage, color_key, alpha_blend, FALSE, mode);
++}
++
++/* CiukiOS (fx-gtaperf): the legacy unit has one enable and one mode for
++ * both equations. A change to either equation or the sampler alone can
++ * recover from a rejected pair. Always restore both on that transition. */
++void wined3d_apply_legacy_texenv(const struct wined3d_gl_info *gl_info,
++        const struct wined3d_state *state, unsigned int stage)
++{
++    struct wined3d_texture *texture = wined3d_state_get_ffp_texture(state, stage);
++    BOOL blend = state->blend_state && state->blend_state->desc.rt[0].enable;
++    BOOL key = state->render_states[WINED3D_RS_COLORKEYENABLE];
++    const struct wined3d_rendertarget_view *rt = state->fb.render_targets[0];
++    GLenum mode;
++
++    /* RGB modulation is exact even with SELECTARG1 alpha when nothing
++     * consumes fragment alpha. Keep ValidateDevice strict. The draw path
++     * invalidates stage zero on changes to these additional dependencies. */
++    BOOL unused_alpha = !stage && !key && !blend && !state->render_states[WINED3D_RS_ALPHATESTENABLE]
++            && (!state->blend_state || !state->blend_state->desc.alpha_to_coverage)
++            && state->texture_states[1][WINED3D_TSS_COLOR_OP] == WINED3D_TOP_DISABLE
++            && rt && !rt->format->alpha_size;
++
++    if (FAILED(legacy_texenv_mode(gl_info, state->texture_states[stage], texture, stage,
++            key, blend, unused_alpha, &mode)) || !mode)
++    {
++        gl_info->gl_ops.gl.p_glDisable(GL_TEXTURE_2D);
++        checkGLcall("disable legacy texture environment");
++        return;
++    }
++    texture_activate_dimensions(texture, gl_info);
++    gl_info->gl_ops.gl.p_glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, mode);
++    checkGLcall("legacy texture environment");
++}
++
  /* Setup the texture operations texture stage states */
  static void set_tex_op(const struct wined3d_gl_info *gl_info, const struct wined3d_state *state,
          BOOL isAlpha, int Stage, enum wined3d_texture_op op, uint32_t arg1, uint32_t arg2, uint32_t arg3)
-@@ -2018,6 +2183,25 @@
+@@ -2018,6 +2223,12 @@
      GLenum opr=0, invopr, src3_target, opr3_target;
      BOOL Handled = FALSE;
 
 +    if (wined3d_ffp_legacy_texenv(gl_info))
 +    {
-+        GLenum mode;
-+        HRESULT hr = wined3d_ffp_legacy_texenv_mode(gl_info, state->texture_states[Stage],
-+                wined3d_state_get_ffp_texture(state, Stage), Stage,
-+                state->render_states[WINED3D_RS_COLORKEYENABLE],
-+                state->blend_state && state->blend_state->desc.rt[0].enable, &mode);
-+        if (FAILED(hr) || !mode)
-+        {
-+            /* An unsupported setup must not retain a previous texture op. */
-+            gl_info->gl_ops.gl.p_glDisable(GL_TEXTURE_2D);
-+            checkGLcall("disable legacy texture environment");
-+            return;
-+        }
-+        gl_info->gl_ops.gl.p_glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, mode);
-+        checkGLcall("legacy texture environment");
++        wined3d_apply_legacy_texenv(gl_info, state, Stage);
 +        return;
 +    }
 +
      TRACE("Alpha?(%d), Stage:%d Op(%s), a1(%d), a2(%d), a3(%d)\n", isAlpha, Stage, debug_d3dtop(op), arg1, arg2, arg3);
 
      /* Operations usually involve two args, src0 and src1 and are operations
-@@ -3072,6 +3256,8 @@
+@@ -3072,6 +3283,8 @@
 
      if (stage != mapped_stage) WARN("Using non 1:1 mapping: %d -> %d!\n", stage, mapped_stage);
 
@@ -7304,7 +7502,16 @@
      if (mapped_stage != WINED3D_UNMAPPED_STAGE)
      {
          if (tex_used && mapped_stage >= gl_info->limits.ffp_textures)
-@@ -3130,6 +3316,9 @@
+@@ -3109,7 +3322,7 @@
+
+     /* The sampler will also activate the correct texture dimensions, so no
+      * need to do it here if the sampler for this stage is dirty. */
+-    if (!isStateDirty(context, STATE_SAMPLER(stage)) && tex_used)
++    if (!wined3d_ffp_legacy_texenv(gl_info) && !isStateDirty(context, STATE_SAMPLER(stage)) && tex_used)
+         texture_activate_dimensions(wined3d_state_get_ffp_texture(state, stage), gl_info);
+
+     set_tex_op(gl_info, state, FALSE, stage,
+@@ -3130,6 +3343,9 @@
      DWORD op, arg1, arg2, arg0;
 
      TRACE("Setting alpha op for stage %d\n", stage);
@@ -7314,7 +7521,7 @@
      /* Do not care for enabled / disabled stages, just assign the settings. colorop disables / enables required stuff */
      if (mapped_stage != WINED3D_UNMAPPED_STAGE)
      {
-@@ -3639,6 +3828,8 @@
+@@ -3639,6 +3855,8 @@
      const struct wined3d_gl_info *gl_info = wined3d_context_gl(context)->gl_info;
      struct wined3d_matrix projection;
 
@@ -7323,7 +7530,7 @@
      gl_info->gl_ops.gl.p_glMatrixMode(GL_PROJECTION);
      checkGLcall("glMatrixMode(GL_PROJECTION)");
 
-@@ -3669,6 +3860,8 @@
+@@ -3669,6 +3887,8 @@
      BOOL wasrhw = context->last_was_rhw;
      unsigned int i;
 
@@ -7332,7 +7539,7 @@
      transformed = context->stream_info.position_transformed;
      if (transformed != context->last_was_rhw && !useVertexShaderFunction)
          updateFog = TRUE;
-@@ -3685,25 +3878,12 @@
+@@ -3685,25 +3905,12 @@
       * make sure they're properly set. */
      if (!useVertexShaderFunction)
      {
@@ -7361,7 +7568,7 @@
              transform_world(context, state, STATE_TRANSFORM(WINED3D_TS_WORLD_MATRIX(0)));
          if (!isStateDirty(context, STATE_RENDER(WINED3D_RS_COLORVERTEX)))
              context_apply_state(context, state, STATE_RENDER(WINED3D_RS_COLORVERTEX));
-@@ -3941,8 +4121,9 @@
+@@ -3941,8 +4148,9 @@
 
  static void viewport_vertexpart(struct wined3d_context *context, const struct wined3d_state *state, DWORD state_id)
  {
@@ -7373,7 +7580,7 @@
      if (!isStateDirty(context, STATE_RENDER(WINED3D_RS_POINTSCALEENABLE))
              && state->render_states[WINED3D_RS_POINTSCALEENABLE])
          state_pscale(context, state, STATE_RENDER(WINED3D_RS_POINTSCALEENABLE));
-@@ -5004,6 +5185,17 @@
+@@ -5004,6 +5212,17 @@
 
      memset(caps, 0, sizeof(*caps));
      caps->PrimitiveMiscCaps = 0;
@@ -7422,11 +7629,13 @@
      unsigned int selected_gl_version;
      unsigned int glsl_version;
      struct wined3d_gl_limits limits;
-@@ -366,6 +374,11 @@
+@@ -366,6 +374,13 @@
 
  void install_gl_compat_wrapper(struct wined3d_gl_info *gl_info, enum wined3d_gl_extension ext);
  void print_glsl_info_log(const struct wined3d_gl_info *gl_info, GLuint id, BOOL program);
 +BOOL wined3d_ffp_legacy_texenv(const struct wined3d_gl_info *gl_info);
++void wined3d_apply_legacy_texenv(const struct wined3d_gl_info *gl_info,
++        const struct wined3d_state *state, unsigned int stage);
 +HRESULT wined3d_ffp_legacy_texenv_mode(const struct wined3d_gl_info *gl_info,
 +        const uint32_t *tss, const struct wined3d_texture *texture, unsigned int stage,
 +        BOOL color_key, BOOL alpha_blend, GLenum *mode);
@@ -7434,7 +7643,7 @@
  void set_tex_op_nvrc(const struct wined3d_gl_info *gl_info, const struct wined3d_state *state,
          BOOL is_alpha, int stage, enum wined3d_texture_op op, uint32_t arg1, uint32_t arg2, uint32_t arg3,
          int texture_idx, DWORD dst);
-@@ -832,6 +845,7 @@
+@@ -832,6 +847,7 @@
  }
 
  BOOL wined3d_adapter_gl_init_format_info(struct wined3d_adapter *adapter, struct wined3d_caps_gl_ctx *ctx);
@@ -7442,7 +7651,7 @@
 
  struct wined3d_allocator_chunk_gl
  {
-@@ -883,6 +897,9 @@
+@@ -883,6 +899,9 @@
 
      HWND backup_wnd;
      HDC backup_dc;

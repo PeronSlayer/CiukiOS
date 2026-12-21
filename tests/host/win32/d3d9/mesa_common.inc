@@ -954,6 +954,10 @@ static BOOL W32API adapter_query_then_mode_change(DWORD *out,char *name,DWORD by
     return w32_gl_adapter_query(out,name,bytes);
 }
 void *d3d_mesa_proc(const char *name) {
+#ifdef D3D_RW_PROCS
+    if(d3d_rwframe && !strcmp(name,"glBegin")) return (void *)rw_gl_begin;
+    if(d3d_rwframe && !strcmp(name,"glDrawElements")) return (void *)rw_gl_elements;
+#endif
     extern BOOL W32API w32_gl_present_source(HDC,unsigned);
     extern BOOL W32API w32_gl_caps_gamma(HDC);
     extern BOOL W32API w32_gl_caps_window(HDC);

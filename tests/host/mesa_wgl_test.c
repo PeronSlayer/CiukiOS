@@ -621,6 +621,28 @@ int main(int argc,char **argv) {
         assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));
         return 0;
     }
+    /* GL_EXT_vertex_array_bgra applies to ArrayElement and queries too.
+     * The D3D8 indexed path checks the separate TNL array decoder. */
+    {
+        static const GLubyte bgra[]={0x40,0x80,0xcb,0xff};
+        const GLenum format=0x80e1 /* GL_BGRA */;
+        GLint size=0;
+        GLfloat color[4];
+        assert(strstr((const char *)w32_glGetString(GL_EXTENSIONS),"GL_EXT_vertex_array_bgra"));
+        w32_glColorPointer(format,GL_FLOAT,0,bgra);
+        assert(w32_glGetError()==GL_INVALID_VALUE);
+        w32_glColorPointer(format,GL_UNSIGNED_BYTE,0,bgra);
+        w32_glGetIntegerv(0x8081 /* GL_COLOR_ARRAY_SIZE */,&size);
+        assert(size==(GLint)format);
+        w32_glEnableClientState(GL_COLOR_ARRAY);
+        w32_glArrayElement(0);
+        w32_glGetFloatv(0x0b00 /* GL_CURRENT_COLOR */,color);
+        for(unsigned i=0;i<4;i++) assert((unsigned)(color[i]*255+0.5f)==bgra[i==3?3:2-i]);
+        w32_glDisableClientState(GL_COLOR_ARRAY);
+        w32_glColorPointer(4,GL_FLOAT,0,NULL);
+        w32_glColor4f(1,1,1,1);
+        assert(!w32_glGetError());
+    }
     w32_glEnable(GL_DEPTH_TEST);w32_glDepthFunc(GL_LEQUAL);w32_glEnable(GL_BLEND);
     w32_glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
     GLuint textures[2];w32_glGenTextures(2,textures);

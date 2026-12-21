@@ -18,6 +18,7 @@
 #include "savagecontext.h"
 #include "savageioctl.h"
 #include "main/context.h"
+#include "main/varray.h"
 #undef NDEBUG
 #include <assert.h>
 static int fail_command=-1,fail_malloc;
@@ -923,6 +924,34 @@ int main(int argc,char **argv) {
     glViewport(0,0,640,480); glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL);
     glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
     glClearColor(0,0,0,1); glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+    /* Check Mesa's generic array validation directly. Savage exposes the
+     * conventional colour arrays, without a vertex program extension. */
+    {
+        static const GLubyte bgra[]={0x40,0x80,0xcb,0xff};
+        GLint size=0;
+        _mesa_VertexAttribPointerARB(1,GL_BGRA,GL_UNSIGNED_BYTE,GL_FALSE,0,bgra);
+        assert(glGetError()==GL_INVALID_VALUE);
+        _mesa_VertexAttribPointerARB(1,GL_BGRA,GL_UNSIGNED_BYTE,GL_TRUE,0,bgra);
+        _mesa_GetVertexAttribivARB(1,GL_VERTEX_ATTRIB_ARRAY_SIZE_ARB,&size);
+        assert(size==GL_BGRA && glGetError()==GL_NO_ERROR);
+        _mesa_SecondaryColorPointerEXT(GL_BGRA,GL_UNSIGNED_BYTE,0,bgra);
+        glGetIntegerv(GL_SECONDARY_COLOR_ARRAY_SIZE_EXT,&size);
+        assert(size==GL_BGRA && glGetError()==GL_NO_ERROR);
+        GLfloat secondary[4];
+        glEnableClientState(GL_SECONDARY_COLOR_ARRAY_EXT);
+        glArrayElement(0);
+        glGetFloatv(GL_CURRENT_SECONDARY_COLOR_EXT,secondary);
+        for(unsigned i=0;i<3;i++) assert((unsigned)(secondary[i]*255+0.5f)==bgra[2-i]);
+        glDisableClientState(GL_SECONDARY_COLOR_ARRAY_EXT);
+        assert(glGetError()==GL_NO_ERROR);
+        _mesa_EnableVertexAttribArrayARB(1);
+        glArrayElement(0);
+        GLfloat attrib[4];
+        _mesa_GetVertexAttribfvARB(1,GL_CURRENT_VERTEX_ATTRIB_ARB,attrib);
+        for(unsigned i=0;i<4;i++) assert((unsigned)(attrib[i]*255+0.5f)==bgra[i==3?3:2-i]);
+        _mesa_DisableVertexAttribArrayARB(1);
+        assert(glGetError()==GL_NO_ERROR);
+    }
     GLuint textures[2]; glGenTextures(2,textures);
     for(unsigned unit=0;unit<2;unit++) {
         unsigned side=unit?8:512; uint32_t *pixels=malloc(side*side*4); assert(pixels);
@@ -944,6 +973,25 @@ int main(int argc,char **argv) {
     assert((m.state[SAVAGE_TEXADDR0_S4]&7u)==2u && SAVAGE_CONTEXT(_mesa_get_current_context())->lastTexHeap==1);
     assert(!cm_swap(ctx)); assert(m.swaps);
     lost_context_state(&m,ctx,0,2,triangle);   /* fx-hlstep */
+    /* A large base is legal state on a temporarily incomplete texture.
+     * The driver sees it before Mesa's completeness check. */
+    glActiveTextureARB(GL_TEXTURE0_ARB);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_BASE_LEVEL,1000);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_BASE_LEVEL,0);
+    triangle(); glFinish(); assert(glGetError()==GL_NO_ERROR && !m.rejected);
+    {
+        /* ArrayElement issues generic attribute zero as the last vertex. */
+        static const GLubyte bgra[][4]={{0,0,0,255},{0,0,255,255},{0,255,0,255}};
+        unsigned before=m.triangles;
+        _mesa_VertexAttribPointerARB(0,GL_BGRA,GL_UNSIGNED_BYTE,GL_TRUE,0,bgra);
+        _mesa_EnableVertexAttribArrayARB(0);
+        glBegin(GL_TRIANGLES);
+        for(unsigned i=0;i<3;i++) glArrayElement(i);
+        glEnd();
+        _mesa_DisableVertexAttribArrayARB(0);
+        glFinish();
+        assert(glGetError()==GL_NO_ERROR && m.triangles==before+1 && !m.rejected);
+    }
     puts("fx-hlstep lost-context state: a command buffer that fills while Mesa emits register changes saves the texture addresses the engine holds, the next buffer is accepted (SuperSavage, 2 units, real GL) PASS");
     verifier_rejections(&m);
     unsigned q3words=m.words;

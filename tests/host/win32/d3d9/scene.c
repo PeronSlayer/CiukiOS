@@ -1734,7 +1734,7 @@ void scene(void) {
     }
     d3d_native_lease(1);
     TYPE(IDirect3DDevice) *device; TYPE(IDirect3DTexture) *texture;
-    D3DPRESENT_PARAMETERS pp={.BackBufferWidth=320,.BackBufferHeight=240,.BackBufferFormat=d3d_native_color_bits()==16?D3DFMT_R5G6B5:D3DFMT_X8R8G8B8,
+    D3DPRESENT_PARAMETERS pp={.BackBufferWidth=d3d_mode_w,.BackBufferHeight=d3d_mode_h,.BackBufferFormat=d3d_native_color_bits()==16?D3DFMT_R5G6B5:D3DFMT_X8R8G8B8,
         .BackBufferCount=1,.SwapEffect=D3DSWAPEFFECT_DISCARD,.hDeviceWindow=(HWND)7,
         .EnableAutoDepthStencil=TRUE,.AutoDepthStencilFormat=d3d_depth_format};
     /* fx-d3dsav round 2: windowed, the back buffer is the client area in the

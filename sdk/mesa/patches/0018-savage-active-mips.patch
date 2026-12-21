@@ -1,0 +1,121 @@
+CiukiOS fx-gtaperf, Mesa 7.11.2. See third_party/mesa-7.11.2/CORE-PATCHES.md.
+
+--- a/src/mesa/drivers/dri/savage/savagetex.c
++++ b/src/mesa/drivers/dri/savage/savagetex.c
+@@ -88,4 +88,12 @@
+ };
+
++/* The freestanding PE compiler would otherwise import msvcrt memcpy
++ * for each 2-32 byte row, even though w is a compile-time constant. */
++#ifdef CIUKI_MESA_PE
++#define SAVAGE_COPY_ROW __builtin_memcpy_inline
++#else
++#define SAVAGE_COPY_ROW memcpy
++#endif
++
+ /** \brief Template for subtile uploads.
+  * \param h   height in pixels
+@@ -100,1 +108,1 @@
+-	memcpy (dest, src, w);					\
++	SAVAGE_COPY_ROW (dest, src, w);					\
+@@ -936,4 +944,5 @@
+    for ( i = firstLevel ; i <= lastLevel && tObj->Image[0][i] ; i++ ) {
+       GLuint nTiles;
++      image = tObj->Image[0][i];
+       nTiles = savageTexImageTiles (image->Width2, image->Height2, t->tileInfo);
+       if (t->image[i].nTiles != nTiles) {
+@@ -950,3 +959,2 @@
+
+-      image = tObj->Image[0][i];
+       if (t->texelBytes >= 8)
+@@ -993,4 +1001,27 @@
+ }
+
++/* A single local heap can cycle through the entire working set on
++ * every pass. Follow Direct3D's managed-resource policy: if the LRU
++ * texture has been used this frame, evict from the MRU end instead.
++ * The age is private to Savage, independent of GPU fence timestamps. */
++extern unsigned cm_savage_texture_frame(int fd);
++extern int driAllocateTextureOrdered(driTexHeap * const *, unsigned,
++                                     driTextureObject *, GLboolean);
++
++static GLboolean savageHeapThrashing(savageContextPtr imesa)
++{
++   driTexHeap *heap = imesa->textureHeaps[0];
++   driTextureObject *tail;
++   GLuint frame;
++
++   if (imesa->lastTexHeap != 1 || !heap)
++      return GL_FALSE;
++   tail = heap->texture_objects.prev;
++   if (tail == &heap->texture_objects || !tail->tObj)
++      return GL_FALSE;
++   frame = cm_savage_texture_frame(imesa->driFd);
++   return frame && ((savageTexObjPtr)tail)->age == frame;
++}
++
+ /* Upload a texture's images to one of the texture heaps. May have to
+  * eject our own and/or other client's texture objects to make room
+@@ -1013,4 +1044,4 @@
+
+-      heap = driAllocateTexture(imesa->textureHeaps, imesa->lastTexHeap,
+-				(driTextureObject *)t);
++      heap = driAllocateTextureOrdered(imesa->textureHeaps, imesa->lastTexHeap,
++                                       &t->base, savageHeapThrashing(imesa));
+       if (heap == -1) {
+@@ -1192,0 +1224,1 @@
++   t->age = cm_savage_texture_frame(imesa->driFd);
+@@ -1379,5 +1411,5 @@
+     }
+
+-    image = tObj->Image[0][tObj->BaseLevel];
++    image = tObj->Image[0][t->base.firstLevel];
+     imesa->regs.s4.texDescr.ni.tex0En = GL_TRUE;
+     imesa->regs.s4.texDescr.ni.tex0Width  = image->WidthLog2;
+@@ -1445,0 +1478,1 @@
++   t->age = cm_savage_texture_frame(imesa->driFd);
+@@ -1566,5 +1599,5 @@
+     }
+
+-    image = tObj->Image[0][tObj->BaseLevel];
++    image = tObj->Image[0][t->base.firstLevel];
+     imesa->regs.s4.texDescr.ni.tex1En = GL_TRUE;
+     imesa->regs.s4.texDescr.ni.tex1Width  = image->WidthLog2;
+@@ -1619,2 +1652,3 @@
+
++    t->age = cm_savage_texture_frame(imesa->driFd);
+     driUpdateTextureLRU( &t->base );
+@@ -1718,5 +1752,5 @@
+     }
+
+-    image = tObj->Image[0][tObj->BaseLevel];
++    image = tObj->Image[0][t->base.firstLevel];
+     imesa->regs.s3d.texCtrl.ni.texEn = GL_TRUE;
+     imesa->regs.s3d.texDescr.ni.texWidth  = image->WidthLog2;
+@@ -2033,5 +2067,25 @@
+    switch (pname) {
+-   case GL_TEXTURE_MIN_FILTER:
+    case GL_TEXTURE_MAG_FILTER:
+       savageSetTexFilter(t,tObj->Sampler.MinFilter,tObj->Sampler.MagFilter);
++      break;
++
++   case GL_TEXTURE_MIN_FILTER:
++      savageSetTexFilter(t,tObj->Sampler.MinFilter,tObj->Sampler.MagFilter);
++      /* fall through */
++   case GL_TEXTURE_BASE_LEVEL:
++   case GL_TEXTURE_MAX_LEVEL:
++   case GL_TEXTURE_MIN_LOD:
++   case GL_TEXTURE_MAX_LOD:
++      /* The heap stores only the active mip range. Keep a resident
++       * allocation across filter changes that preserve that range. */
++      if (t->base.memBlock) {
++         GLint first = t->base.firstLevel, last = t->base.lastLevel;
++         if ((GLuint)tObj->BaseLevel < MAX_TEXTURE_LEVELS && tObj->Image[0][tObj->BaseLevel]) {
++            driCalculateTextureFirstLastLevel(&t->base);
++            if (first == t->base.firstLevel && last == t->base.lastLevel)
++               break;
++         }
++         savageTexImageChanged(t);
++         driSwapOutTextureObject(&t->base);
++      }
+       break;

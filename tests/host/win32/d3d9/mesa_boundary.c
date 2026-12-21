@@ -170,7 +170,13 @@ static int transfer(void *p,uint32_t region,uint32_t at,void *data,uint32_t byte
     memcpy(model.texture+at,data,bytes); model.uploads++;model.uploaded+=bytes;return 0;
 }
 static int present(void *p,const struct fb_device *fb) { (void)p;assert(fb->generation==model.generation);model.presents++;return 0; }
+#include "rwframe.h"
 int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
+    if(d3d_rwframe) {
+        rw.exchanges++;
+        if(a->kind!=CIUKI_DRM_CONTROL && a->kind!=CIUKI_DRM_CONTROL_REF &&
+           a->kind!=CIUKI_DRM_AGES && a->kind!=CIUKI_DRM_WAIT_VBLANK) rw.queued++;
+    }
     struct fb_device fb={.width=d3d_mode_w,.height=d3d_mode_h,.bpp=d3d_native_color_bits(),.generation=model.generation};
     int lease=a->token==model.token && a->generation==model.generation;
     /* fx-d3dsav round 2: the drawable authorises the client. Round 11: an
@@ -207,4 +213,58 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
 #define D3D_PCI_DEVICE 0x8c2eu
 #define D3D_VRAM_BYTES (d3d_rwstream?15532032u:(16u<<20))
 #define D3D_ADAPTER_NAME "S3 Graphics SuperSavage IX/C SDR"
+
+/* Observe the draw itself. A bound GL image and a successful LockRect do
+ * not imply the texture unit was enabled when this packet went to Savage. */
+static uint32_t rw_address;
+const unsigned char *rw_local_texture(unsigned bytes) {
+    uint32_t offset=(rw_address&~7u)-current.texture;
+    assert((rw_address&7)==2 && bytes<=current.texture_bytes && offset<=current.texture_bytes-bytes);
+    return model.texture+offset;
+}
+static void rw_draw(struct mock *m,uint32_t header,const uint32_t *v,unsigned count,unsigned stride) {
+    (void)header;
+    rw.packets++;
+    rw.desc=m->state[0x27];
+    rw_address=m->state[0x22];
+    rw.control=m->state[0x20];
+    rw.blend=m->state[0x24];
+    if(rw.desc&0x02000000u) rw.textured++;
+    if(count && stride>=5) rw.diffuse=v[4];
+    if(rw.draws_per_texture) {
+        /* Verify residency at execution time, including the first draw
+         * after each eviction. The first ARGB8888 texel begins tile zero. */
+        unsigned index=((rw.packets-rw.pressure_start-1)/rw.draws_per_texture)%16;
+        const unsigned char *first=rw_local_texture(4);
+        for(unsigned b=0;b<4;b++)
+            assert(first[b]==(unsigned char)(index*31+b*3));
+    }
+}
+static void W32API rw_gl_begin(GLenum mode) {
+    rw.begin++;
+    w32_glBegin(mode);
+}
+static void W32API rw_gl_elements(GLenum mode,GLsizei count,GLenum type,const void *indices) {
+    rw.elements++;
+    w32_glDrawElements(mode,count,type,indices);
+}
+#define D3D_RW_PROCS
 #include "mesa_common.inc"
+
+unsigned rw_base_level(void) {
+    GLint saved=unit0_select(),level=-1;
+    w32_glGetTexParameteriv(GL_TEXTURE_2D,0x813c /* GL_TEXTURE_BASE_LEVEL */,&level);
+    unit_restore(saved);
+    assert(!w32_glGetError() && level>=0);
+    return (unsigned)level;
+}
+
+void rw_measure(struct rw_metrics *out) {
+    w32_glFinish();
+    assert(!w32_glGetError() && !current.agp_texture_bytes && current.texture_bytes==13037568);
+    model.gpu.on_draw=rw_draw;
+    rw.triangles=model.gpu.triangles;
+    rw.uploaded=model.uploaded;
+    rw.display_queries=d3d_native_display_queries();
+    *out=rw;
+}
