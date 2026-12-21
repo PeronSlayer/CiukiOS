@@ -1,16 +1,16 @@
 --- a/src/mesa/drivers/dri/savage/savagetex.c
 +++ b/src/mesa/drivers/dri/savage/savagetex.c
-@@ -396,7 +396,7 @@
+@@ -404,7 +404,7 @@
  				   const savageTileInfo *tileInfo)
  {
     return (width + tileInfo->width - 1) / tileInfo->width *
 -      (height + tileInfo->height - 1) / tileInfo->height;
 +      ((height + tileInfo->height - 1) / tileInfo->height);
  }
- 
+
  /** \brief Mark dirty tiles
-@@ -428,7 +428,7 @@
- 
+@@ -436,7 +436,7 @@
+
     for (y = y0; y <= y1; ++y) {
        GLuint *ptr = t->image[level].dirtyTiles + (y * wInTiles + x0) / 32;
 -      GLuint mask = 1 << (y * wInTiles + x0) % 32;
@@ -18,26 +18,10 @@
        for (x = x0; x <= x1; ++x) {
  	 *ptr |= mask;
  	 if (mask == (1u<<31)) {
-@@ -935,6 +935,7 @@
-    size = 1;
-    for ( i = firstLevel ; i <= lastLevel && tObj->Image[0][i] ; i++ ) {
-       GLuint nTiles;
-+      image = tObj->Image[0][i];
-       nTiles = savageTexImageTiles (image->Width2, image->Height2, t->tileInfo);
-       if (t->image[i].nTiles != nTiles) {
- 	 GLuint words = (nTiles + 31) / 32;
-@@ -948,7 +949,6 @@
- 
-       t->image[i].offset = offset;
- 
--      image = tObj->Image[0][i];
-       if (t->texelBytes >= 8)
- 	 size = savageCompressedTexImageSize (image->Width2, image->Height2,
- 					      t->texelBytes);
-@@ -992,6 +992,40 @@
-     }
+@@ -1023,6 +1023,40 @@
+    return frame && ((savageTexObjPtr)tail)->age == frame;
  }
- 
+
 +/* fx-hlslow: dirty bits describe complete 2 KiB tiles, not subtiles.
 + * Only this layout has direct byte runs. Tiny tails, compressed blocks and
 + * incomplete tiles retain the conventional whole-object transport. */
@@ -75,21 +59,35 @@
  /* Upload a texture's images to one of the texture heaps. May have to
   * eject our own and/or other client's texture objects to make room
   * for the upload.
-@@ -1000,8 +1034,10 @@
+@@ -1031,6 +1065,7 @@
  {
     const GLint numLevels = t->base.lastLevel - t->base.firstLevel + 1;
     GLuint i;
-+   GLboolean fresh, full;
- 
++   GLboolean fresh = GL_FALSE, full;
+
     assert(t);
-+   fresh = full = !t->base.memBlock;
- 
-    LOCK_HARDWARE(imesa);
-    
-@@ -1034,23 +1070,28 @@
+
+@@ -1042,6 +1077,7 @@
+       GLint heap;
+       GLuint ofs;
+
++      fresh = GL_TRUE; /* savageGetLock above may have aged out this block. */
+       heap = driAllocateTextureOrdered(imesa->textureHeaps, imesa->lastTexHeap,
+                                        &t->base, savageHeapThrashing(imesa));
+       if (heap == -1) {
+@@ -1056,6 +1092,8 @@
+       imesa->dirty |= SAVAGE_UPLOAD_GLOBAL; /* FIXME: really needed? */
+    }
+
++   full = fresh;
++
+    /* Let the world know we've used this memory recently.
+     */
+    driUpdateTextureLRU( &t->base );
+@@ -1065,23 +1103,32 @@
        if (SAVAGE_DEBUG & DEBUG_VERBOSE_TEX)
  	 fprintf(stderr, "Texture upload: |");
- 
+
 -      /* Heap timestamps are only reliable with Savage DRM 2.3.x or
 -       * later. Earlier versions had only 16 bit time stamps which
 -       * would wrap too frequently. */
@@ -110,6 +108,10 @@
 +      { extern int cm_savage_pending_texture(savageContextPtr, uint32_t);
 +        savageFlushVertices(imesa);
 +        LOCK_HARDWARE(imesa);
++        if (!t->base.memBlock) {
++           UNLOCK_HARDWARE(imesa);
++           return; /* Swap-out kept dirty_images set for the next validation. */
++        }
 +        if (fresh || cm_savage_pending_texture(imesa, t->setup.physAddr))
 +           savageFlushCmdBufLocked(imesa, GL_FALSE);
 +      }
@@ -119,7 +121,7 @@
 +             !savagePartialLevel(t, j))
 +            full = GL_TRUE;
        }
- 
+
        for (i = 0 ; i < numLevels ; i++) {
           const GLint j = t->base.firstLevel + i;  /* the texObj's level */
 -	 if (t->base.dirty_images[0] & (1 << j)) {
@@ -128,7 +130,7 @@
  	    savageMarkAllTiles(t, j);
  	    if (SAVAGE_DEBUG & DEBUG_VERBOSE_TEX)
  		fprintf (stderr, "*");
-@@ -1060,12 +1101,19 @@
+@@ -1091,12 +1138,19 @@
  	    else
  	       fprintf (stderr, " ");
  	 }
@@ -143,7 +145,7 @@
 +                      ((t->image[j].nTiles + 31) / 32) * sizeof(GLuint));
 +         }
        }
- 
+
        { extern void cm_texture_update(int,uint32_t,uint32_t);
 -        cm_texture_update(imesa->driFd,t->setup.physAddr,t->base.totalSize); }
 +        if (full) cm_texture_update(imesa->driFd,t->setup.physAddr,t->base.totalSize); }

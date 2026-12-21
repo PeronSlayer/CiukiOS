@@ -3,11 +3,18 @@
  * independent packet decoder. The sink separates submission from retirement
  * like mesa_mock.h. CPU samples exclude real PCI, scheduling and GPU time. */
 #include <time.h>
+#include <pthread.h>
+#include "savagetex.h"
 struct light_frame {
     struct mock m;
     unsigned uploads,bytes,idles,waits,controls,upload_waits,tail_waits;
     uint64_t control_ns,upload_ns;
     unsigned char *card;
+    /* The upload callback observes actual control order and reader proof. */
+    unsigned watch_upload,upload_draws,upload_controls,upload_tail;
+    unsigned context,a_draws,upload_a_draws;
+    uint32_t upload_offset;
+    uint64_t upload_ticket;
 };
 static uint64_t light_ns(void) {
     struct timespec t;
@@ -20,7 +27,9 @@ static int light_control(void *ctx,unsigned cmd,void *arg,size_t bytes) {
     if(cmd==DRM_SAVAGE_BCI_EVENT_EMIT && ((drm_savage_event_emit_t *)arg)->flags) f->idles++;
     if(cmd==DRM_SAVAGE_BCI_EVENT_WAIT) f->waits++;
     uint64_t start=light_ns();
+    unsigned before=f->m.draws;
     int e=control(ctx,cmd,arg,bytes);
+    if(f->context==1) f->a_draws+=f->m.draws-before;
     f->control_ns+=light_ns()-start;
     return e;
 }
@@ -30,6 +39,10 @@ static int light_upload(void *ctx,uint32_t offset,const void *data,uint32_t byte
     assert(offset>=0x600000 && bytes && offset<=0x1000000-bytes);
     uint64_t ticket=0;
     assert(!mesa_drm_texture_ticket(f->m.drm,false,offset-0x600000,bytes,&ticket));
+    if(f->watch_upload) {
+        f->upload_a_draws=f->a_draws; f->upload_draws=f->m.draws; f->upload_controls=f->controls;
+        f->upload_offset=offset; f->upload_ticket=ticket; f->upload_tail=f->m.submits;
+    }
     if(ticket>f->m.completed_ticket && ticket==async_tail(ctx)) f->tail_waits++;
     unsigned waits=f->m.completion_waits;
     assert(!async_wait(ctx,ticket));
@@ -197,4 +210,91 @@ static void light_frames(unsigned chip) {
     light_sparse(&f,chip,names[0]);
     glDeleteTextures(PAGES+2,names); cm_destroy(ctx);
     mesa_drm_destroy(f.m.drm); free(f.card); free(aperture); free(fb);
+}
+
+/* B runs on a second GL thread, joined before A resumes. Same-thread
+ * MakeCurrent flushes A by specification and would hide the aging case. */
+struct light_other_context { struct cm_context *context;const uint32_t *pixels; };
+static void *light_other_allocate(void *arg)
+{
+    const struct light_other_context *other=arg;
+    assert(cm_make_current(other->context));
+    glViewport(0,0,1024,768);glEnable(GL_TEXTURE_2D);
+    GLuint name;glGenTextures(1,&name);glBindTexture(GL_TEXTURE_2D,name);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,64,64,0,GL_RGBA,GL_UNSIGNED_BYTE,other->pixels);
+    light_surface();glFinish();assert(!glGetError());glDeleteTextures(1,&name);
+    assert(cm_make_current(NULL));return NULL;
+}
+/* Real contexts and tiny heap; no forced eviction or command-buffer edits.
+ * Other residents put A at the LRU end while the reads are local to Mesa.
+ * 64-square RGBA8 textures are legal under both chips' conservative
+ * two-unit/full-chain limit for a 96 KiB heap (128-square is not on S4). */
+static void light_eviction(unsigned chip,int shared)
+{
+    struct light_frame f={.m.s3d=chip<=2};
+    struct mesa_drm_config c={.chipset=chip,.width=1024,.height=768,.color_bits=16,.depth_bits=16,
+        .heap_first=0x100000,.heap_bytes=0xf00000,.front=0x100000,.back=0x280000,.depth=0x400000,
+        .color_pitch=2048,.depth_pitch=2048,.texture=0x600000,.texture_bytes=3*32768};
+    struct mesa_drm_host host={&f,allocate,deallocate,submit,async_tail,async_wait,submit_more,NULL,NULL};
+    f.m.drm=mesa_drm_create(&host,&c); assert(f.m.drm && !mesa_drm_start(f.m.drm));
+    unsigned char *fb=calloc(1,0x1000000),*aperture=calloc(1,0x5000000);
+    f.card=calloc(1,0x1000000); assert(f.card && fb && aperture);
+    struct cm_display d={.driver=1,.chipset=chip,.width=c.width,.height=c.height,.color_bits=16,.depth_bits=16,
+        .double_buffer=1,.front=c.front,.back=c.back,.depth=c.depth,.color_pitch=c.color_pitch,.depth_pitch=c.depth_pitch,
+        .texture=c.texture,.texture_bytes=c.texture_bytes,.framebuffer=fb,.aperture=aperture,
+        .framebuffer_bytes=0x1000000,.aperture_bytes=0x5000000,.aperture_pitch=chip<=2?8192:4096,
+        .opaque=&f,.ioctl=light_control,.upload=light_upload};
+    struct cm_context *a=cm_create(&d,NULL),*b=shared ? cm_create(&d,NULL) : NULL;
+    assert(a && (!shared || b) && cm_make_current(a));
+    savageContextPtr sa=SAVAGE_CONTEXT(_mesa_get_current_context());
+    glViewport(0,0,1024,768); glEnable(GL_TEXTURE_2D);
+    enum { RESIDENTS=6 };
+    GLuint names[RESIDENTS+1]; glGenTextures(RESIDENTS+1,names);
+    f.context=1;
+    static uint32_t pixels[64*64]; memset(pixels,0x77,sizeof(pixels));
+    if(shared) {
+        /* Prime Mesa's global-to-TLS dispatch transition before A has any
+         * pending work; the first second-thread MakeCurrent may flush it. */
+        struct light_other_context other={b,pixels};pthread_t thread;f.context=2;
+        assert(!pthread_create(&thread,NULL,light_other_allocate,&other));
+        assert(!pthread_join(thread,NULL));f.context=1;assert(cm_make_current(a));
+    }
+    savageTexObjPtr resident[RESIDENTS];
+    for(unsigned i=0;i<RESIDENTS;i++) {
+        glBindTexture(GL_TEXTURE_2D,names[i]); glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,64,64,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+        light_surface(); glFinish();
+        resident[i]=(savageTexObjPtr)sa->CurrentTexObj[0]; assert(resident[i] && resident[i]->base.memBlock);
+    }
+    uint32_t base=resident[0]->setup.physAddr;
+    unsigned draws=f.a_draws,controls=f.controls;
+    for(unsigned i=shared ? RESIDENTS-2 : 0;i<RESIDENTS;i++) { glBindTexture(GL_TEXTURE_2D,names[i]);light_surface();FLUSH_VERTICES(_mesa_get_current_context(),0); }
+    savageFlushVertices(sa); assert(f.a_draws==draws && sa->cmdBuf.write>sa->cmdBuf.start);
+    if(shared) {
+        /* B allocates over A's heap. A's residency is not updated until
+         * its next LOCK_HARDWARE takes savageGetLock and ages the SAREA. */
+        f.context=2;
+        struct light_other_context other={b,pixels};pthread_t thread;
+        assert(!pthread_create(&thread,NULL,light_other_allocate,&other));
+        assert(!pthread_join(thread,NULL));f.context=1;
+        assert(SAVAGE_CONTEXT(_mesa_get_current_context())==sa);
+        assert(f.a_draws==draws && sa->cmdBuf.write>sa->cmdBuf.start);
+        assert(resident[0]->base.memBlock); /* the stale resident snapshot */
+        glBindTexture(GL_TEXTURE_2D,names[0]);
+        glTexSubImage2D(GL_TEXTURE_2D,0,0,0,16,16,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+    } else {
+        glBindTexture(GL_TEXTURE_2D,names[RESIDENTS]);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,64,64,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+    }
+    unsigned before=f.a_draws; f.watch_upload=1; f.upload_draws=f.upload_controls=0;
+    light_surface(); FLUSH_VERTICES(_mesa_get_current_context(),0); savageFlushVertices(sa);
+    assert(f.upload_controls>controls && f.upload_a_draws==draws+(shared ? 2u : RESIDENTS));
+    if(!shared) assert(f.upload_offset==base && f.upload_ticket==f.upload_tail);
+    if(!shared) { assert(!resident[0]->base.memBlock && f.upload_a_draws==before+RESIDENTS); }
+    assert(!glGetError() && !f.m.rejected);
+    printf("fx-hlslow chip=%u %s: buffered A CMDBUF precedes reused-range upload, reader ticket=%llu PASS\n",
+        chip,shared ? "two-context heap aging" : "3 x 32 KiB eviction",(unsigned long long)f.upload_ticket);
+    f.watch_upload=0; glFinish();glDeleteTextures(RESIDENTS+1,names);cm_destroy(a);if(b)cm_destroy(b);
+    mesa_drm_destroy(f.m.drm);free(f.card);free(aperture);free(fb);
 }

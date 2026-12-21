@@ -430,7 +430,28 @@ static void retired_background_service(void)
     puts("PASS recovered service: idle worker publishes fresh cached caps without an OPEN; allocation retry preserves generation, handles and fences");
     preparation=-ENODEV;service->backend=NULL;service->heap_first=service->heap_end=0;
 }
+static void drm_accounting_tests(void)
+{
+    memset(drm_step_pids,0,sizeof(drm_step_pids));
+    for(unsigned kind=CIUKI_DRM_QUERY;kind<=CIUKI_DRM_BUFFERS;kind++) drm_steps_call(7,kind);
+    drm_steps_call(7,UINT32_MAX);
+    struct drm_steps *stats=drm_steps_find(7,false);assert(stats);
+    for(unsigned kind=CIUKI_DRM_QUERY;kind<=CIUKI_DRM_BUFFERS;kind++) assert(stats->calls[kind]==1);
+    struct wire_job j={.process=7,.t_taken=100,.args={.action=CIUKI_R3D_DRM}};
+    for(unsigned kind=CIUKI_DRM_QUERY;kind<=CIUKI_DRM_BUFFERS;kind++) {
+        j.args.kind=kind; drm_steps_worker(&j,110);
+    }
+    assert(stats->upload_cycles==10 && stats->present_cycles==40 && !irq_depth);
+    j.process=8;drm_steps_worker(&j,120);
+    assert(stats->upload_cycles==10 && stats->present_cycles==40);
+    drm_steps_call(8,CIUKI_DRM_READ);
+    assert(drm_steps_find(8,false)->calls[CIUKI_DRM_READ]==1);
+    assert(stats->upload_cycles==10 && stats->present_cycles==40);
+    memset(drm_step_pids,0,sizeof(drm_step_pids));
+    puts("PASS per-kind DRM syscall counts and worker upload/present time, caller controls excluded, PID windows isolated");
+}
 int main(int argc,char **argv) {
+    drm_accounting_tests();
     reservation_try_tests();
     struct ciuki_w32_render3d_args a=query();
     assert(!w32_render3d_call(&thread,&a) && !a.error && a.result && dispatches==1);

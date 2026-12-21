@@ -521,9 +521,9 @@ static void memory_write(void *ctx,bool alias,uint32_t offset,uint32_t value,uns
  * savageUploadTexLevel stores the tiled texels through that map. Here the
  * client never maps video memory: the kernel's transfer of the client's
  * texture bytes (savage3d_mesa_transfer) is one CPU copy through this alias
- * after the engine is idle, drained before the next command can read it
- * (round 4's off-screen rows, owner.c offscreen_map, and EXA's
- * exaMemcpyBox after exaWaitSync, are the same sequence). The alias exists
+ * after mesa_drm_texture_ticket's last verified reader retires; unrelated
+ * work may keep running. Drain the alias before the next reader. Reads,
+ * planes and teardown retain the full barrier. The alias exists
  * only while the heap claim is held and the framebuffer's MTRR range covers
  * every byte of the heap (mtrr_framebuffer_extend); it is revoked before the
  * claim is quiesced. Weak like owner.c's: fixtures without them keep the
@@ -2382,6 +2382,9 @@ struct savage_mesa_client {
     uint64_t submit_us,transfer_us,present_us,submit_jobs;
     struct drm_frame_perf perf;
     uint64_t control_us,read_bytes,upload_bytes;
+    /* Per-second ordered texture uploads, both card and AGP heaps. */
+    uint64_t upload_waits,upload_tail_waits,upload_wait_us;
+    uint64_t texture_upload_bytes,texture_uploads;
     uint64_t submit_base,transfer_base,present_base,poll_base,fifo_base,stall_base;
     /* fx-savage16: control_us split (event waits inside controls, number of
      * controls) and the engine's GPU busy bases for the [3d] gpu record. */
@@ -2445,6 +2448,8 @@ static struct {
     uint32_t agp_handle;
     struct mesa_drm_config config;
 } terminal_cleanup;
+/* Transport counters share this driver window; weak for owner-only fixtures. */
+extern void w32_render3d_drm_report(uint32_t) __attribute__((weak));
 static uint64_t mesa_clock(const struct savage_mesa_client *m)
 { return m->device->engine->io.now_us(m->device->engine->io.ctx); }
 /* fx-q3submit (docs/validation/fx-q3submit.md): an application client with
@@ -2564,11 +2569,17 @@ static void mesa_perf_emit(struct savage_mesa_client *m)
      * contains their PIO submission (control_submit_us, of which the FIFO
      * credit wait is GPU backpressure) and the Linux EVENT_WAITs Mesa makes
      * (event_wait_us: savageSwapBuffers limits the lag to one frame,
-     * texture uploads wait for idle); verify_us is the remainder, the
+     * ordered texture writes instead wait in mesa_transfer for the last
+     * verified card/AGP reader while unrelated work runs; reads, planes and
+     * teardown keep full barriers); verify_us is the remainder, the
      * pinned Linux verifier and its re-emission of the command stream. */
     klog_periodic("[3d] driver pid=%u control_us=%llu submit_us=%llu transfer_us=%llu present_us=%llu fence_poll_us=%llu fifo_wait_us=%llu",
         pid,m->control_us,m->submit_us-m->submit_base,m->transfer_us-m->transfer_base,
         m->present_us-m->present_base,s->poll_us-m->poll_base,s->fifo_wait_us-m->fifo_base);
+    /* A separate bounded continuation of [3d] driver (254-byte records). */
+    klog_periodic("[3d] driver-upload pid=%u upload_waits=%llu upload_tail_waits=%llu upload_wait_us=%llu texture_upload_bytes=%llu texture_uploads=%llu",
+        pid,m->upload_waits,m->upload_tail_waits,m->upload_wait_us,m->texture_upload_bytes,m->texture_uploads);
+    if(w32_render3d_drm_report) w32_render3d_drm_report(pid);
     uint64_t own=m->control_submit_us+m->event_wait_us;
     klog_periodic("[3d] control pid=%u controls=%llu control_us=%llu submit_us=%llu event_wait_us=%llu verify_us=%llu",
         pid,m->controls,m->control_us,m->control_submit_us,m->event_wait_us,m->control_us>own ? m->control_us-own : 0);
@@ -2580,9 +2591,9 @@ static void mesa_perf_emit(struct savage_mesa_client *m)
      * (xf86-video-savage savage_driver.c 1598-1602, commit 4629f97: "both
      * command and vertex DMA on SuperSavages lock up the engine"; Mesa
      * savage_xmesa.c 506-507), so dma=0. */
-    /* fx-gtamenu: agp_upload_bytes, appended: the window's writes into the
-     * client's AGP texture heap (mesa_transfer), which upload_bytes (card
-     * planes and heap) never counted. */
+    /* fx-gtamenu: agp_upload_bytes separates the window's writes into the
+     * client's AGP heap. upload_bytes counts all successful writes, including
+     * planes; driver-upload counts card+AGP texture bytes alone. */
     klog_periodic("[3d] queue pid=%u transport=fake-dma ring=%u ring_max=%u fifo_last=%u fifo_avg=%llu fifo_max=%u fifo_samples=%llu stalls=%llu dma=0 upload_bytes=%llu read_bytes=%llu cob_entries=%u agp_upload_bytes=%llu",
         pid,s->drm_count,s->drm_high_water,s->fifo_used_last,
         s->fifo_samples ? s->fifo_used_sum/s->fifo_samples : 0,s->fifo_used_max,
@@ -2737,6 +2748,8 @@ static void mesa_perf_emit(struct savage_mesa_client *m)
     m->busy_base=s->gpu_busy_us; m->pending_base=s->gpu_pending_us;
     drm_frame_perf_reset(&m->perf,now);
     m->control_us=m->upload_bytes=m->read_bytes=0;
+    m->upload_waits=m->upload_tail_waits=m->upload_wait_us=0;
+    m->texture_upload_bytes=m->texture_uploads=0;
     m->agp_upload_base=m->agp_upload_bytes;
     m->controls=m->control_submit_us=m->event_wait_us=0;
     m->submit_base=m->submit_us; m->transfer_base=m->transfer_us; m->present_base=m->present_us;
@@ -4023,6 +4036,21 @@ static int mesa_control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,u
 { return mesa_control_run(ctx,a,data,bytes,NULL); }
 static int mesa_control_ref(void *ctx,struct ciuki_w32_render3d_args *a,const struct drm_control_ref *ref)
 { return mesa_control_run(ctx,a,NULL,a->bytes,ref); }
+/* Snapshot dependency before the wait can advance done/tail. No status read
+ * or extra barrier for accounting. Duration is wall time nested in transfer_us. */
+static int mesa_upload_wait(struct savage_mesa_client *m,uint64_t ticket)
+{
+    struct savage2d *s=m->device->engine;
+    bool pending=ticket>s->drm_done;
+    if(pending) {
+        m->upload_waits++;
+        if(ticket==s->drm_tail) m->upload_tail_waits++;
+    }
+    uint64_t start=mesa_clock(m);
+    int e=savage3d_mesa_wait(m->device,ticket);
+    if(pending) m->upload_wait_us+=mesa_clock(m)-start;
+    return e;
+}
 static int mesa_transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_t bytes,bool write)
 {
     struct savage_mesa_client *m=ctx;
@@ -4035,7 +4063,7 @@ static int mesa_transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_
         else {
             uint64_t ticket=0;
             e=write ? mesa_drm_texture_ticket(m->drm,true,at,bytes,&ticket) : 0;
-            if(!e) e=write ? savage3d_mesa_wait(m->device,ticket) : savage3d_mesa_sync(m->device);
+            if(!e) e=write ? mesa_upload_wait(m,ticket) : savage3d_mesa_sync(m->device);
             if(!e) e=write ? ciuki_agp_write(m->agp_handle,at,data,bytes) : ciuki_agp_read(m->agp_handle,at,data,bytes);
         }
         if(!e && write) m->agp_upload_bytes+=bytes;
@@ -4049,7 +4077,7 @@ static int mesa_transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_
             texture && write ? mesa_drm_texture_ticket(m->drm,false,at,bytes,&ticket) : 0;
         /* Retire the whole touched page before lazy_use can zero its
          * unwritten bytes, including retry after a failed partial upload. */
-        if(!e && texture && write) e=savage3d_mesa_wait(m->device,ticket);
+        if(!e && texture && write) e=mesa_upload_wait(m,ticket);
         if(!e && texture) e=lazy_use(m,m->config.texture+at,bytes,write);
         /* fx-anim3d round 3: a plane's transfer (linear pixel rows through
          * the tiled aperture, savage3d_mesa_transfer) uses the whole rows it
@@ -4073,7 +4101,14 @@ static int mesa_transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_
             if(e && texture && write) lazy_stale(m,m->config.texture+at,bytes);
         }
     }
-    if (!e) { if (write) m->upload_bytes+=bytes; else m->read_bytes+=bytes; }
+    if (!e) {
+        if (write) {
+            m->upload_bytes+=bytes;
+            if(plane==CIUKI_DRM_TEXTURE || plane==CIUKI_DRM_AGP_TEXTURE) {
+                m->texture_upload_bytes+=bytes; m->texture_uploads++;
+            }
+        } else m->read_bytes+=bytes;
+    }
     m->transfer_us+=mesa_clock(m)-start;return e;
 }
 struct convert_sink_context { const struct fb_device *fb; unsigned mode; };

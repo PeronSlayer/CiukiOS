@@ -3167,8 +3167,11 @@ static int mesa_transfer(struct savage3d_device *d,const struct mesa_drm_config 
     if (barrier) return barrier;
     bool retained=ordered && d->mesa_active;
     int e=retained ? mesa_resume(d) : enter(d); if(e) return e;
-    uint32_t saved=texture ? 0 : mmio_read(d,0x48c40);
-    if(saved==UINT32_MAX) { leave(d); return -EIO; }
+    uint32_t saved=mmio_read(d,0x48c40);
+    if(saved==UINT32_MAX) {
+        if(retained) mesa_park(d); else leave(d);
+        return -EIO;
+    }
     /* fx-savagefam: the tiled surface register and aperture pitch the X.Org
      * DDX programs on this chip (savage_family.h: SAVAGEDRISetupTiledSurfaceRegs,
      * GetTileAperturePitch); the SuperSavage value is the one used before. */

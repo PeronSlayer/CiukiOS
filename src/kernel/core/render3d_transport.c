@@ -68,6 +68,73 @@ static void submit_steps_direct(uint32_t pid,uint64_t entry,uint64_t request,uin
     if (held-request>submit_steps.max_lock) submit_steps.max_lock=held-request;
     irq_restore(flags);
 }
+/* fx-hlslow round 2: syscall kinds at entry, and wall time in the display
+ * worker's dispatch, excluding queue/wake/resume and caller-thread controls.
+ * Keep 16 recently active PIDs so a desktop/capability query does not erase
+ * the game's window. No per-call allocation; IRQ exclusion protects counters
+ * on i386, including snapshot/reset by the owner. */
+struct drm_steps {
+    uint32_t pid, calls[CIUKI_DRM_BUFFERS+1u];
+    uint64_t upload_cycles,present_cycles,used;
+};
+static struct drm_steps drm_step_pids[16];
+static uint64_t drm_step_serial;
+/* Caller holds IRQ exclusion. Only syscall entry may create/replace a slot. */
+static struct drm_steps *drm_steps_find(uint32_t pid,bool create)
+{
+    struct drm_steps *oldest=&drm_step_pids[0];
+    for(unsigned i=0;i<16;i++) {
+        struct drm_steps *s=&drm_step_pids[i];
+        if(s->pid==pid) return s;
+        if(s->used<oldest->used) oldest=s;
+    }
+    if(!create) return 0;
+    *oldest=(struct drm_steps){.pid=pid};
+    return oldest;
+}
+static void drm_steps_call(uint32_t pid,uint32_t kind)
+{
+    if(kind>CIUKI_DRM_BUFFERS) return;
+    uint32_t flags=irq_save();
+    struct drm_steps *s=drm_steps_find(pid,true);
+    s->used=++drm_step_serial; s->calls[kind]++;
+    irq_restore(flags);
+}
+static void drm_steps_worker(const struct wire_job *j,uint64_t done)
+{
+    if(j->args.action!=CIUKI_R3D_DRM || done<j->t_taken) return;
+    uint32_t kind=j->args.kind, flags=irq_save();
+    struct drm_steps *s=drm_steps_find(j->process,false);
+    if(s) {
+        if(kind==CIUKI_DRM_UPLOAD) s->upload_cycles+=done-j->t_taken;
+        if(kind==CIUKI_DRM_PRESENT || kind==CIUKI_DRM_PRESENT_PLANE ||
+           kind==CIUKI_DRM_PRESENT_WINDOW || kind==CIUKI_DRM_PRESENT_BOXES)
+            s->present_cycles+=done-j->t_taken;
+    }
+    irq_restore(flags);
+}
+/* Called by Savage's per-second driver record, under the service reservation.
+ * Split fixed numeric fields to stay below the logger's 254-byte line limit. */
+void w32_render3d_drm_report(uint32_t pid)
+{
+    uint32_t flags=irq_save();
+    struct drm_steps *slot=drm_steps_find(pid,false),s={0};
+    if(slot) {
+        s=*slot;
+        *slot=(struct drm_steps){.pid=pid,.used=s.used};
+    }
+    irq_restore(flags);
+    if(!s.pid) return;
+    klog_periodic("[3d] calls pid=%u calls_query=%u calls_open=%u calls_close=%u calls_control=%u calls_upload=%u calls_read=%u calls_present=%u",
+        pid,s.calls[CIUKI_DRM_QUERY],s.calls[CIUKI_DRM_OPEN],s.calls[CIUKI_DRM_CLOSE],
+        s.calls[CIUKI_DRM_CONTROL],s.calls[CIUKI_DRM_UPLOAD],s.calls[CIUKI_DRM_READ],s.calls[CIUKI_DRM_PRESENT]);
+    klog_periodic("[3d] calls-more pid=%u calls_present_plane=%u calls_present_window=%u calls_control_ref=%u calls_present_boxes=%u calls_wait_vblank=%u calls_ages=%u calls_buffers=%u",
+        pid,s.calls[CIUKI_DRM_PRESENT_PLANE],s.calls[CIUKI_DRM_PRESENT_WINDOW],s.calls[CIUKI_DRM_CONTROL_REF],
+        s.calls[CIUKI_DRM_PRESENT_BOXES],s.calls[CIUKI_DRM_WAIT_VBLANK],s.calls[CIUKI_DRM_AGES],s.calls[CIUKI_DRM_BUFFERS]);
+    uint64_t per_ms=&g_tsc_per_ms && g_tsc_per_ms ? g_tsc_per_ms : 0;
+    if(per_ms) klog_periodic("[3d] worker pid=%u worker_upload_us=%llu worker_present_us=%llu",
+        pid,(unsigned long long)(s.upload_cycles*1000/per_ms),(unsigned long long)(s.present_cycles*1000/per_ms));
+}
 /* fx-q3submit: the submit worker's state (w32_render3d_drain below).
  * drain_ticks: ticks it asked the driver; drain_busy: of those, the service
  * was reserved by a request at work (which hands its own words over). */
@@ -805,6 +872,7 @@ void w32_render3d_poll(void)
                     j->args.action==CIUKI_R3D_PRESENT ? 0 : j->data,j->args.bytes,present_scratch,j);
             }
         }
+        drm_steps_worker(j,submit_tsc());
         yield_record();   /* fx-anim3d */
         p=proc_find(j->process);
         if (service && (j->cancelled || !p || p->state!=PROC_LIVE)) render3d_process_exit(service,j->process);
@@ -1045,6 +1113,7 @@ uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args 
     uint64_t t_entry=submit_tsc();
     if (!render3d_wire_valid(a) || (a->action!=CIUKI_R3D_PRESENT && a->bytes &&
         (!a->address || (uint64_t)a->address+a->bytes>UINT32_MAX))) { a->error=EINVAL; return 0; }
+    if(a->action==CIUKI_R3D_DRM) drm_steps_call(t->process->pid,a->kind);
     if(a->action==CIUKI_R3D_DRM && a->kind!=CIUKI_DRM_QUERY && !drm_live(t->process->pid,a->token,a->generation) &&
        !kept_caller(t->process->pid,a)) {   /* c23: the kept client's lease returns with its device */
         a->error=EACCES;return 0;

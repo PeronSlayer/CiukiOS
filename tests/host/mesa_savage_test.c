@@ -900,7 +900,8 @@ int main(int argc,char **argv) {
     if(argc==1) refusal_records();   /* fx-hlstep */
     if(argc==1) s3d_rejections();
     if(argc==1) family_frames();
-    if(argc==1) { texture_tickets(); light_frames(2); light_frames(7); }
+    if(argc==1) { texture_tickets(); light_frames(2); light_frames(7);
+        light_eviction(2,0); light_eviction(7,0); light_eviction(2,1); light_eviction(7,1); }
     option_defaults();
     struct mock m={0}; struct mesa_drm_config c=layout();
     struct mesa_drm_host host={&m,allocate,deallocate,submit,NULL,NULL,NULL,NULL,NULL};

@@ -452,6 +452,9 @@ void render3d_process_exit(struct render3d_service *, uint32_t);
 CKM_EXPORT int w32_render3d_locked(int (*fn)(void *), void *arg);
 /* Same reservation, but no wait while a display stop holds its presenter. */
 CKM_EXPORT int w32_render3d_try_locked(int (*fn)(void *), void *arg);
+/* Driver-window syscall/worker telemetry (core/render3d_transport.c),
+ * exported for the loadable Savage owner; caller holds the service. */
+CKM_EXPORT void w32_render3d_drm_report(uint32_t pid);
 /* fx-kmod K2 (core/render3d_transport.c; docs/design/kernel-modules.md
  * KM10.4, KM10.7.1): the display module's unbind of the production service.
  * unbind_busy: step 1, no side effect, an application uses the module's 3D

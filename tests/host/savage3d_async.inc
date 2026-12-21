@@ -721,6 +721,23 @@ static void mesa_async3d(void)
         finish();
     }
     puts("fx-hlslow ordered texture uploads: unread storage needs no event read; only the last reader retires, later work and retained state survive; invalid ticket/range no-write, full barrier restores PASS");
+    /* The liveness read applies to textures too, with either claim lifetime.
+     * A dead device changes no texel and releases/parks the lock correctly. */
+    for(unsigned access=0;access<3;access++) {
+        async_prepare3d();async_hold3d=false;
+        if(!access) CHECK(!savage3d_mesa_queue(&gpu3d,&c,words,ARRAY_SIZE(words)));
+        uint32_t saved=m.reg[0x48c40/4],value=0x456789ab;
+        unsigned before=memory3d;
+        m.reg[0x48c40/4]=UINT32_MAX;
+        int e=access==2 ? savage3d_mesa_transfer(&gpu3d,&c,CIUKI_DRM_TEXTURE,0,&value,4,false) :
+            savage3d_mesa_upload(&gpu3d,&c,0,&value,4,0);
+        CHECK(e==-EIO && memory3d==before && !locks && !gpu3d.locked);
+        if(!access) CHECK(gpu3d.mesa_active && gpu3d.mesa_parked);
+        else CHECK(!gpu3d.mesa_active);
+        m.reg[0x48c40/4]=saved;
+        CHECK(!savage3d_mesa_sync(&gpu3d));finish();
+    }
+    puts("fx-hlslow texture MMIO liveness: retained claim parked, ordinary upload/read leave, -EIO without copy PASS");
     for (unsigned access=0;access<4;access++) {
         async_prepare3d();
         unsigned reads=m.event_reads;

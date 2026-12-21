@@ -77,6 +77,7 @@ CORE_PATCHES = {'src/mesa/program/prog_cache.c': ('0001-mesa-dont-memcmp-off-the
 # Keep the logical worktree path: _build names objects relative to ROOT,
 # even when the shared cache is a symlink into another checkout.
 CORE_PATCHED = Path(os.environ.get('CIUKI_MESA_PATCHED_ROOT') or ROOT / 'build/external/mesa-7.11.2-core-ciuki').absolute()
+assert CORE_PATCHED.is_relative_to(ROOT)
 
 
 def core_patched(rel):
