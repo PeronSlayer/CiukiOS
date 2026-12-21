@@ -44,6 +44,9 @@ void w32_deliver(struct proc_thread *t, struct trap_frame *tf, const struct ciuk
         bool retry;
         if (w32_guard_fault(t, t->stack_guard, &retry) || !retry) break;
     }
+    /* A failed next-guard commit can leave this page writable. */
+    if (!writable)
+        writable = ua_range(p->memory, sp, sizeof(struct w32_frame), PROT_READ | PROT_WRITE);
     bool emergency = exc->code == W32_EXCEPTION_STACK || !writable;
     if (emergency) {
         for (struct w32_delivery *d = t->w32_delivery; d; d = d->next)

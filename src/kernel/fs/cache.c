@@ -1561,8 +1561,12 @@ int cache_read_run(struct block_cache *c, struct blkdev *d, uint64_t lba, uint32
     return read_run(c,d,lba,count,buf,0,0);
 }
 int cache_read_ahead(struct block_cache *c, struct blkdev *d, uint64_t lba, uint32_t count, void *sector) {
+    return cache_read_around(c,d,lba,count,0,sector);
+}
+int cache_read_around(struct block_cache *c, struct blkdev *d, uint64_t lba, uint32_t count,
+                      uint32_t before, void *sector) {
     if (!c || !d || !sector || (d->sector_size!=512 && d->sector_size!=2048) || !count ||
-        count>BLKDEV_READ_BYTES/d->sector_size) return -FS_EINVAL;
+        count>BLKDEV_READ_BYTES/d->sector_size || before>lba) return -FS_EINVAL;
     const uint32_t ss=d->sector_size;
     int admission=fs_lock_take_request(&c->lock,VFS_WAIT_CACHE); if (admission) return admission;
     if (c->refresh) c->refresh(c->refresh_ctx,d);
@@ -1571,18 +1575,24 @@ int cache_read_ahead(struct block_cache *c, struct blkdev *d, uint64_t lba, uint
     /* fx-hlis5: 2048-byte slots are an eighth of the cache (layout_for); a
      * run larger than half of them would not stay cached for the demand
      * reads that follow. FAT's 512-byte runs keep their f1-39 bound. */
-    unsigned pool=ss==2048 ? c->slots[1]/2 : count;
+    unsigned pool=ss==2048 ? c->slots[1]/2 : BLKDEV_READ_BYTES/ss;
     fs_lock_drop(&c->lock);
     if (e) return e;
-    if (count > pool) count = pool ? pool : 1;
     unsigned limit = cache_read_limit() / ss;
-    if (!limit) count = 1; else if (count > limit) count = limit;
+    if (limit>pool) limit=pool;
+    if (limit>BLKDEV_READ_BYTES/ss) limit=BLKDEV_READ_BYTES/ss;
+    if (!limit) limit=1;
+    /* Center only after applying policy and slot limits. Always test hits
+     * and retry errors at the demand LBA, even if the prefix is cold. */
+    if (before>limit/2) before=limit/2;
+    if (count>limit-before) count=limit-before;
+    count+=before;
     if (hit || count==1) return cache_read(c,d,lba,sector);
     /* Bounded to the already qualified transport workspace size. Failure
      * preserves the demand-read path and never changes the write gate. */
     void *run=fs_contig_alloc((size_t)count*ss);
     if (!run) return cache_read(c,d,lba,sector);
-    /* fx-ataerr round 2: the sectors after the demanded one are read-ahead
+    /* fx-ataerr round 2: the sectors around the demanded one are read-ahead
      * (Linux fs/buffer.c __breadahead and mm/readahead.c submit REQ_RAHEAD,
      * which is never retried): the run is failfast. When it fails, the
      * demanded sector is read on its own with the full retry budget, as
@@ -1590,8 +1600,8 @@ int cache_read_ahead(struct block_cache *c, struct blkdev *d, uint64_t lba, uint
      * read-ahead left not up to date; a sector the run completed before its
      * error is a cache hit. */
     bool device_error;
-    e=read_run(c,d,lba,count,run,BLKDEV_FAILFAST,&device_error);
-    if (!e) memcpy(sector,run,ss);
+    e=read_run(c,d,lba-before,count,run,BLKDEV_FAILFAST,&device_error);
+    if (!e) memcpy(sector,(uint8_t *)run+before*ss,ss);
     fs_contig_free(run,(size_t)count*ss);
     /* Only after a device error on the same medium and cache epoch: a
      * medium change or an invalidation fails the request as before. */

@@ -952,29 +952,69 @@ static void test_optical_headers(void)
            f.packets-issued,tur_checked,f.directory_reads,f.data_reads,f.data_blocks,warm);
     CHECK(!tur_checked && !warm && f.data_reads==70 && f.data_blocks==70 && f.directory_reads==2);
     CHECK(optical_store.optical[1].view_builds==1);
-    /* A due poll never enters the packet path ahead of a prepared read.
-     * The queued request retains its turn, then the poll can run. */
+    /* A busy peer gets one interval of priority, then the poll takes a
+     * normal channel turn even when requests are queued continuously. */
     issued=f.packets;
     struct blk_queue *q=&d->channel->requests;
     q->requests++;
     optical_service(&optical_store,1000);
     CHECK(f.packets==issued && !d->channel->mutex.owner && d->channel->poll_deferred==1);
+    optical_service(&optical_store,1900);
+    CHECK(f.packets==issued && d->channel->poll_deferred==2 && !d->channel->poll_forced);
+    optical_service(&optical_store,2000);
+    CHECK(f.packets==issued+1 && tur_checked==1 && f.cdb[0]==0 && d->channel->poll_forced==1);
+    optical_service(&optical_store,2900);
+    CHECK(f.packets==issued+1 && d->channel->poll_deferred==2);
+    optical_service(&optical_store,3000);
+    CHECK(f.packets==issued+1 && d->channel->poll_deferred==3);
     q->requests--;
-    optical_service(&optical_store,1100);
-    CHECK(f.packets==issued+1 && tur_checked==1 && f.cdb[0]==0);
+    optical_service(&optical_store,3100);
+    CHECK(f.packets==issued+2 && tur_checked==2 && f.cdb[0]==0 && d->channel->poll_forced==1);
     int h=vfs_open(&optical_handles,"D:/F00.WAV",VFS_READ,VFS_DENY_NONE,0);
-    uint8_t sector[2048]; size_t done; uint64_t pos;
+    int peer=vfs_open(&optical_handles,"D:/F01.WAV",VFS_READ,VFS_DENY_NONE,0);
+    uint8_t sector[PAGE_SIZE]; size_t done; uint64_t pos;
     CHECK(h>=0 && !vfs_seek(&optical_handles,h,2048,VFS_SEEK_SET,&pos));
+    CHECK(peer>=0 && !vfs_seek(&optical_handles,peer,2048,VFS_SEEK_SET,&pos));
     const unsigned growth[]={2,0,8};
-    for(unsigned i=0;i<3;i++) {
+    for(unsigned i=0;i<3;i++) for(unsigned j=0;j<2;j++) {
         unsigned before=f.data_blocks;
-        CHECK(!vfs_read(&optical_handles,h,sector,sizeof(sector),&done) && done==sizeof(sector));
-        CHECK(packet_be32(sector)==33+i && f.data_blocks==before+growth[i]);
+        CHECK(!vfs_read(&optical_handles,j ? peer : h,sector,2048,&done) && done==2048);
+        CHECK(packet_be32(sector)==33+48*j+i && f.data_blocks==before+growth[i]);
     }
+    CHECK(!vfs_close(&optical_handles,peer));
     unsigned before=f.data_blocks;
     CHECK(!vfs_seek(&optical_handles,h,24*2048,VFS_SEEK_SET,&pos));
     CHECK(!vfs_read(&optical_handles,h,sector,4,&done) && done==4 && packet_be32(sector)==56);
     CHECK(f.data_blocks==before+1 && !vfs_close(&optical_handles,h));
+    /* Page fault at the middle of a 32-sector file. Its first sector
+     * is already cached. The remaining 31 should arrive in one packet. */
+    h=vfs_open(&optical_handles,"D:/F02.WAV",VFS_READ,VFS_DENY_NONE,0);
+    CHECK(h>=0);
+    issued=f.packets; before=f.data_blocks;
+    for (unsigned i=0;i<2;i++) {
+        CHECK(!vfs_seek(&optical_handles,h,8*PAGE_SIZE,VFS_SEEK_SET,&pos));
+        CHECK(!vfs_read(&optical_handles,h,sector,PAGE_SIZE,&done) && done==PAGE_SIZE);
+        CHECK(packet_be32(sector)==144 && packet_be32(sector+2048)==145);
+        CHECK(f.packets==issued+1 && f.data_blocks==before+31);
+    }
+    CHECK(!cache_peek(optical_store.optical[1].cache,&d->block,129,sector) && packet_be32(sector)==129);
+    CHECK(!cache_peek(optical_store.optical[1].cache,&d->block,159,sector) && packet_be32(sector)==159);
+    CHECK(!vfs_close(&optical_handles,h));
+    /* Refresh reader 0 on a cache hit, then introduce reader 4. Reader
+     * 1 alone loses its prediction and must grow again from two blocks. */
+    int streams[5];
+    for (unsigned i=0;i<5;i++) {
+        char name[20]; snprintf(name,sizeof(name),"D:/F%02u.WAV",3+i);
+        streams[i]=vfs_open(&optical_handles,name,VFS_READ,VFS_DENY_NONE,0);
+        CHECK(streams[i]>=0 && !vfs_seek(&optical_handles,streams[i],2048,VFS_SEEK_SET,&pos));
+    }
+    const unsigned order[]={0,1,2,3,0,4,0,1,1}, blocks[]={2,2,2,2,0,2,8,0,4};
+    for (unsigned i=0;i<ARRAY_SIZE(order);i++) {
+        before=f.data_blocks;
+        CHECK(!vfs_read(&optical_handles,streams[order[i]],sector,2048,&done) && done==2048);
+        CHECK(f.data_blocks==before+blocks[i]);
+    }
+    for (unsigned i=0;i<5;i++) CHECK(!vfs_close(&optical_handles,streams[i]));
     vfs_table_destroy(&optical_handles); storage_destroy(&optical_store);
 }
 static void check_eject_unmounted(void)

@@ -1244,12 +1244,13 @@ static int packet_eh(struct ata_device *d,const uint8_t *p,unsigned length,void 
     int e=packet_eh_run(d,p,length,buf,cap,done,deadline,allowed,good,pass,&observation);
     uint64_t elapsed=now(d->channel)-start;
     if(length>=10 && (p[0]==0x28 || p[0]==0xbe || p[0]==0xb9 || p[0]==0xa8) && elapsed+channel_ms>=250)
-        read_trace_emit((uint32_t)(start+elapsed),"[optical] read-result channel=%u unit=%u opcode=%02x address=%u bytes=%u done=%u ms=%llu commands=%llu deadline_ms=%u result=%d key=%02x asc=%02x ascq=%02x sense_valid=%u start_tick=%llu end_tick=%llu channel_ms=%u poll_busy=%u polls=%u deferred=%u dma=%u irqs=%u irq_ms=%u",
+        read_trace_emit((uint32_t)(start+elapsed),"[optical] read-result channel=%u unit=%u opcode=%02x address=%u bytes=%u done=%u ms=%llu commands=%llu deadline_ms=%u result=%d key=%02x asc=%02x ascq=%02x sense_valid=%u start_tick=%llu end_tick=%llu channel_ms=%u poll_busy=%u polls=%u deferred=%u forced=%u dma=%u irqs=%u irq_ms=%u",
             d->channel->index,d->unit,p[0],(uint32_t)p[2]<<24|(uint32_t)p[3]<<16|(uint32_t)p[4]<<8|p[5],
             cap,*done,(unsigned long long)elapsed,(unsigned long long)(d->packet_commands-commands),deadline,e,
             observation.key,observation.asc,observation.ascq,observation.sense_valid,
             (unsigned long long)start,(unsigned long long)(start+elapsed),channel_ms,poll_busy,
-            c->media_polls,c->poll_deferred,(unsigned)(d->packet_dma_commands-dma),c->irq_sequence-irq,c->packet_wait_ms-wait);
+            c->media_polls,c->poll_deferred,c->poll_forced,(unsigned)(d->packet_dma_commands-dma),
+            c->irq_sequence-irq,c->packet_wait_ms-wait);
     return e;
 }
 /* fx-safedisc round 3: the pass-through commands a drive executes without

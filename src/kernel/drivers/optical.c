@@ -75,8 +75,16 @@ void optical_service(struct storage *s, uint64_t now)
          * every reader checks (fs_ro_check). The reservation is taken below
          * only to expire or publish a mount. Before, the 1 s poll held the
          * whole letter across the packet (T23 run d040c98b: 661 ms). */
-        int e = atapi_poll_ready(d);
-        if (e == -FS_EBUSY) continue; /* still due on the next service turn */
+        /* A busy master must not starve a slave's media checks. Once a
+         * full interval overdue, join the channel's normal FIFO turn. */
+        int e;
+        if (now - b->next_poll >= OPTICAL_POLL_MS) {
+            d->channel->poll_forced++;
+            e = atapi_ready(d);
+        } else {
+            e = atapi_poll_ready(d);
+            if (e == -FS_EBUSY) continue; /* still due on the next service turn */
+        }
         b->next_poll = now + OPTICAL_POLL_MS;
         if(!e&&media_cd_speed_media_changed)media_cd_speed_media_changed(slot,d);
         vfs_lock(&s->vfs,0);

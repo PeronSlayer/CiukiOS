@@ -2,8 +2,9 @@
 
 ## Optical reads
 
-The Windows 98 Resource Kit, chapter 10 (wrkc10_7.htm) separates CDFS's
-supplemental cache from VFAT's VCACHE. Chapter 26 (wrkc26_4.htm) describes
+The Windows 98 Resource Kit, chapter 10 (wrkc10_6.htm and wrkc10_7.htm)
+separates CDFS's supplemental cache from VFAT's VCACHE. Chapter 26
+(wrkc26_4.htm) describes
 CD access patterns including disabling read-ahead. Linux
 [isofs directory iteration at 2687c848e578](https://github.com/torvalds/linux/blob/2687c848e578/fs/isofs/dir.c)
 uses buffered directory blocks. Ciuki's fs_ro lookup already indexes a
@@ -16,9 +17,14 @@ and fs_ro_read call generation checks three times per VFS read. ATAPI
 turned each into a synchronous TEST UNIT READY (TUR). Use published
 readiness, generation and quarantine for cache checks. Retain the periodic
 TUR, explicit requests, unit attention, error handling and eject paths.
-Give queued I/O priority at poll admission. A packet already on the wire
-must finish. Cached bytes can reflect the last observed medium until a
-change is detected. There is no periodic GET EVENT STATUS NOTIFICATION.
+Give queued I/O priority for one poll interval. A permanently busy peer
+on the same channel could otherwise suppress change detection indefinitely.
+Like Linux's [disk event worker at 2687c848e578](https://github.com/torvalds/linux/blob/2687c848e578/block/disk-events.c),
+allow the check to take its turn. Once it is 1,000 ms overdue, use the
+normal blocking readiness path outside the drive reservation. Completion
+still depends on the channel and device. Cached bytes can reflect the last
+observed medium until a change is detected. There is no periodic GET EVENT
+STATUS NOTIFICATION.
 The [CD-ROM speed ioctl](https://github.com/torvalds/linux/blob/v6.12/drivers/cdrom/cdrom.c)
 is explicit. No speed or spindle policy change is needed. Ciuki admits
 caller-supplied SET CD SPEED and restores requested streaming settings
@@ -29,6 +35,23 @@ CDB before bus-master start and IRQ completion. PIO still polls BSY.
 Follow [on-demand read-ahead](https://github.com/torvalds/linux/blob/v6.12/mm/readahead.c)
 with a small initial request and growth only across sequential accesses.
 Bound the window by media, section, interleave, policy and cache space.
+Linux keeps file-specific history. The ISO provider receives a record ID
+and offset, so retain four recent file predictions per mount in LRU order.
+Two handles on the same record still share a prediction. A full, aligned
+page is also the image pager's request shape. On a miss use the maximum
+window around that page, following Linux v6.12
+[filemap_fault and do_sync_mmap_readahead](https://github.com/torvalds/linux/blob/v6.12/mm/filemap.c#L2952-L3010).
+Include up to half a window before the demand within the same section.
+Hits require no speculative transfer. The provider cannot distinguish an
+ordinary aligned page read from a fault. Short headers keep demand sizing.
+
+The host packet fixture opens 70 files with two directory sectors, 70
+data sectors and zero packets on warm repeats. Two alternating readers
+each fetch 2, 0 and 8 new sectors on consecutive 2 KiB reads. A fifth
+reader evicts the least recently used prediction. An aligned middle page
+in a 32-sector file with its first sector resident fills the 31 remaining
+sectors in one packet. With the channel queue continuously occupied, the
+polls at 1,000 and 1,900 ms defer and the turn at 2,000 ms issues one TUR.
 
 The file-backed ISO replacement test exposed another lookup. reparse_step
 attempted an NTFS link walk even on providers without a reparse operation.
@@ -44,6 +67,16 @@ reusing the current buffer. Retain the existing eight generation-qualified
 runs. Learn verified consecutive links from the same 512-byte sector before
 discarding the temporary copy. Bound learning by file and sector, and stop
 at any discontinuity. Never keep raw FAT bytes across calls.
+Keep f1-39 read-ahead through readsec for the sector itself. Limiting
+each miss to one sector splits a contiguous table into separate device
+commands. Measure commands at the block driver separately from fat_reads,
+which counts logical sector lookups.
+
+On the 10 MiB chain with a namespace probe before each 4 KiB demand,
+the 8 MiB host cache issues 2 FAT commands at the integration base, 20
+with single-sector reads and 1 with f1-39 restored. The corresponding
+counts with a 2 MiB cache are 5, 20 and 1. Data commands fall from 2,560
+to 563 in both sizes and stay at 563 through the metadata change.
 
 Resource Kit chapters 10 and 26 describe dynamic caching, read-ahead and
 name/path caching. The 16 to 64 KiB window is Ciuki's C4 policy. As in
@@ -75,6 +108,15 @@ cpustat, and distinguish inclusive work from its subcategories. Preserve
 and [region queries](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualquery).
 Test removing duplicate stack validation, repeated same-page instruction
 fetches and first-level delivery allocation.
+Microsoft's [guard page semantics](https://learn.microsoft.com/en-us/windows/win32/memory/creating-guard-pages)
+allow the guard to clear even on failure. In Ciuki, committing the next
+guard can fail after the frame becomes writable. Recheck a failed stack
+probe on loop exit before selecting the emergency stack.
+
+Keep counting all completed events. Filter periodic reports after the
+snapshot to avoid idle boot-log writes. Emit at 50 ms summed across fixed
+classes and calls (inclusive counters), or 1,000 completions of any one
+DB, BP, UD, GP, PF or SEH class. Always drain active windows on exit.
 
 ## Profiler and texture diagnostics
 

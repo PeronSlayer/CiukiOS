@@ -23,7 +23,7 @@ struct disk {
     uint64_t commands, sectors, writes, speculative;
     uint64_t last_lba, data_commands; uint32_t last_count;
     uint8_t *fat;
-    unsigned fat_fetches[32];
+    unsigned fat_commands, fat_fetches[32];
     _Atomic(bool) hold, entered;
     bool fail_write, replace_media;
     /* fx-ataerr round 2: a bad sector (the prefix before it is reported as
@@ -44,6 +44,7 @@ static int disk_read(struct blkdev *d,uint64_t lba,uint32_t n,void *buf) {
     }
     atomic_store(&m->entered,true);
     while (atomic_load(&m->hold)) { struct timespec t={0,100000}; nanosleep(&t,0); }
+    if (m->fat && lba>=1 && lba<33) m->fat_commands++;
     if (m->fat && lba>=33) m->data_commands++;
     if (blk_request_failfast && blk_request_failfast()) m->failfast_reads++;
     if (m->bad_set && m->bad>=lba && m->bad-lba<n) {
@@ -249,10 +250,11 @@ static void long_chain(void) {
         while (cache_prefetch_tick(&c)) { }
     }
     fs_request_leave(&scope);
-    printf("FAT32 10 MiB links=%u fat_reads=%u data_commands=%llu speculative=%llu cached=%u window=%u useful=%llu\n",
-        ev.chain_steps,ev.fat_reads,(unsigned long long)m.data_commands,(unsigned long long)m.speculative,
+    printf("FAT32 10 MiB links=%u fat_reads=%u fat_commands=%u data_commands=%llu speculative=%llu cached=%u window=%u useful=%llu\n",
+        ev.chain_steps,ev.fat_reads,m.fat_commands,(unsigned long long)m.data_commands,(unsigned long long)m.speculative,
         cached,s.window_bytes,(unsigned long long)s.useful);
     for (unsigned i=first/128;i<(first+clusters)/128;i++) CHECK(m.fat_fetches[i]==1);
+    CHECK(m.fat_commands<=2);
     CHECK(ev.fat_reads==clusters/128 && s.window_bytes==65536 && s.useful && m.speculative && m.data_commands<clusters/4);
     uint64_t before=m.speculative;
     for (unsigned i=0;i<128;i++) {
@@ -686,6 +688,9 @@ static void performance_settings(void)
         CHECK(!cache_init(&c,2*MIB));
         uint8_t data[512]; CHECK(!cache_read_ahead(&c,&m.dev,4000,128,data));
         CHECK(m.last_count==(ahead ? (16u<<ahead) : 1));
+        CHECK(!cache_read_around(&c,&m.dev,5000,128,64,data));
+        CHECK(m.last_count==(ahead ? (16u<<ahead) : 1));
+        CHECK(m.last_lba==5000-m.last_count/2 && data[0]==pattern(5000));
         stream_read(&c,&m,&stream,0,4096); stream_read(&c,&m,&stream,4096,4096);
         CHECK(ahead ? stream.window_bytes && stream.window_bytes<=(8192u<<ahead) : !stream.window_bytes && !stream.pending);
         cache_stream_close(&stream); cache_destroy(&c); end_disk(&m);

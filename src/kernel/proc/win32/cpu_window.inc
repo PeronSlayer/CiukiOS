@@ -75,6 +75,24 @@ void w32_cpu_call(struct proc_thread *t, uint32_t op, uint32_t action)
     irq_restore(f);
 }
 
+static uint64_t w32_cpu_per_ms(void)
+{
+    return &g_tsc_per_ms && g_tsc_per_ms ? g_tsc_per_ms : 1;
+}
+
+/* Filter only the private snapshot. The reporting threshold includes
+ * overlapping categories such as SEH inside a trap. */
+static bool w32_cpu_reportable(const struct w32_cpu_window *w)
+{
+    uint64_t cycles = 0;
+    for (unsigned i = 0; i < W32_CPU_CLASSES; i++) {
+        if (i <= W32_CPU_SEH && w->fixed[i].count >= 1000) return true;
+        cycles += w->fixed[i].cycles;
+    }
+    for (unsigned i = 0; i < w->used; i++) cycles += w->calls[i].cycles;
+    return cycles >= 50 * w32_cpu_per_ms();
+}
+
 /* Sparse batches keep the serial load small. An omitted class has zero
  * completions. A snapshot is private before the first potentially sleeping
  * log call. No pointer into a process survives that call. */
@@ -84,7 +102,7 @@ static void w32_cpu_print(uint32_t pid, uint32_t end, const struct w32_cpu_windo
         "DB","BP","UD","GP","PF","SEH","ReadDR","WriteDR","GetDR","SetDR",
         "GetThreadContext","SetThreadContext","VirtualProtect","VirtualQuery","Other"
     };
-    uint64_t scale = &g_tsc_per_ms && g_tsc_per_ms ? g_tsc_per_ms : 1;
+    uint64_t scale = w32_cpu_per_ms();
     extern void w32_log_nowait(const char *,...) __attribute__((weak));
     void (*emit)(const char *,...) = w32_log_nowait ? w32_log_nowait : klog;
     struct entry {
@@ -125,6 +143,7 @@ static void w32_cpu_print(uint32_t pid, uint32_t end, const struct w32_cpu_windo
 }
 static bool w32_cpu_drain(struct w32_process *s, uint32_t cut)
 {
+    bool exiting = s != NULL;
     uint32_t f = irq_save();
     if (!s) {
         s = w32_processes;
@@ -136,7 +155,7 @@ static bool w32_cpu_drain(struct w32_process *s, uint32_t cut)
     memset(&s->cpu,0,sizeof(s->cpu));
     s->cpu.start = end;
     irq_restore(f);
-    if (w.active) w32_cpu_print(pid,end,&w);
+    if (w.active && (exiting || w32_cpu_reportable(&w))) w32_cpu_print(pid,end,&w);
     return true;
 }
 void w32_cpu_poll(void)

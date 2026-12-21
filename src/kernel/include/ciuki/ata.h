@@ -183,7 +183,7 @@ struct ata_channel {
     gen_t request_generation;
     volatile gen_t irq_generation;
     volatile uint32_t irq_sequence;
-    uint32_t media_polls, poll_deferred, packet_wait_ms;
+    uint32_t media_polls, poll_deferred, poll_forced, packet_wait_ms;
     bool polling;
     volatile uint8_t irq_status;
     uint64_t commands;

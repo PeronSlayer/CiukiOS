@@ -2181,7 +2181,34 @@ static void test_cpu_window(struct proc_thread *t, struct trap_frame tf)
           strstr(cpu_text,"Other.0.0 count=2 us=4000"));
     unsigned first=window_lines;
     w32_cpu_poll(); CHECK(window_lines==first && !w->active);
-    w32_cpu_trap(t,1,16);g_ticks+=1000;w32_cpu_poll();
+    w32_cpu_call(t,W32_DIAGNOSTIC,5);
+    g_ticks+=1000; w32_cpu_poll();
+    CHECK(window_lines==first && !w->active && !w->used);
+    /* One tick per ms here. Neither a fixed class nor the call reaches
+     * 50 ms alone. The quiet window must also reset the counters. */
+    fixture_cpu=50;
+    for (unsigned ms=49;ms<=50;ms++) {
+        w32_cpu_event(t,W32_CPU_QUERY,30);
+        t->task->syscall_cpu=70-ms;
+        w32_cpu_call(t,W32_DIAGNOSTIC,5);
+        g_ticks+=1000; w32_cpu_poll();
+        CHECK(window_lines==first+(ms==50));
+    }
+    CHECK(strstr(cpu_text,"VirtualQuery.0.0 count=1 us=20000") &&
+          strstr(cpu_text,"Diagnostic.11.5 count=1 us=30000"));
+    for (unsigned key=W32_CPU_DB; key<=W32_CPU_SEH; key++) {
+        first=window_lines;
+        for (unsigned n=999;n<=1000;n++) {
+            for (unsigned i=0;i<n;i++) w32_cpu_event(t,key,fixture_cpu);
+            g_ticks+=1000; w32_cpu_poll();
+            CHECK(window_lines==first+(n==1000));
+        }
+    }
+    first=window_lines;
+    for (unsigned i=0;i<1000;i++) w32_cpu_event(t,W32_CPU_DR_READ,fixture_cpu);
+    g_ticks+=1000; w32_cpu_poll(); CHECK(window_lines==first);
+    w32_cpu_trap(t,1,49);
+    w32_cpu_drain(t->process->w32,0); /* exit retains even a cheap event */
     CHECK(window_lines==first+1 && strstr(cpu_text,"DB.0.0 count=1 us=1000"));
     on_klog_line=saved;
     t->task->w32_call_words[3]=saved_flags;t->task->syscall_cpu=saved_start;
@@ -2292,6 +2319,29 @@ static void test_spawn_exceptions(void)
     CHECK(t->w32_delivery&&!t->w32_delivery->emergency&&tf.user_esp>=guard&&tf.user_esp<guard+4096);
     CHECK(t->stack_guard==guard-4096&&t->stack_limit==guard);
     CHECK(w32_continue(t,&tf,&ctx)&&!t->w32_delivery);
+    /* Clearing this guard succeeds, but committing its successor cannot.
+     * The new frame fits on the now writable page. Keep emergency space
+     * available for a nested stack exception. */
+    {
+        guard=t->stack_guard;
+        tf.user_esp=guard+PAGE_SIZE+64;
+        uint32_t sp=(tf.user_esp-sizeof(struct w32_frame))&~15u;
+        unsigned waits=commit_waits;
+        CHECK(commit_limit<0 && !commit_swap && !commit_growable);
+        ua_spare_trim(); /* Spare pages already carry their own commit credit. */
+        CHECK(!p->memory->spares);
+        commit_limit=commit_total();
+        dispatch_checks=0;
+        w32_deliver(t,&tf,&exc,&ctx);
+        commit_limit=-1;
+        CHECK(commit_waits>waits && t->stack_guard==guard);
+        CHECK(ua_find(p->memory,guard-PAGE_SIZE)->w32_state==W32_MEM_RESERVE);
+        CHECK(t->w32_delivery && !t->w32_delivery->emergency && tf.user_esp==sp);
+        CHECK(dispatch_checks==3);
+        CHECK(w32_continue(t,&tf,&ctx) && !t->w32_delivery);
+        CHECK(!ua_w32_change(p->memory,guard,PAGE_SIZE,W32_VM_PROTECT,
+                             W32_PAGE_READWRITE|W32_PAGE_GUARD,0,true));
+    }
     /* fx-safedisc round 7: w32_fault on int 2Dh/2Eh, delivered through the
      * dispatcher frame; an NT-version process only. */
     {

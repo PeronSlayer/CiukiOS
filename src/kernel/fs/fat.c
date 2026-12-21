@@ -377,8 +377,8 @@ static unsigned readahead_count(const struct fat_volume *v, uint64_t s) {
     if (end>v->sectors) end=v->sectors;
     return (unsigned)(end-s>BLKDEV_READ_SECTORS ? BLKDEV_READ_SECTORS : end-s);
 }
-static int readsec_device(struct fat_volume *, uint64_t, void *, bool);
-static int readsec_mode(struct fat_volume *v, uint64_t s, void *b, bool single) {
+static int readsec_device(struct fat_volume *, uint64_t, void *);
+static int readsec(struct fat_volume *v, uint64_t s, void *b) {
     int interrupted=fs_request_check(); if (interrupted) return interrupted;
     for(unsigned i=0;i<v->defrag_redo_count;i++)if(v->defrag_redo_sector[i]==s) {
         memcpy(b,defrag_redo_image(v,i),512);return 0;
@@ -387,7 +387,7 @@ static int readsec_mode(struct fat_volume *v, uint64_t s, void *b, bool single) 
     if (t && t->read_only) {
         for (unsigned i=0;i<t->read_count;i++)
             if (t->read_sectors[i]==s) { memcpy(b,read_copy(t,i),512); return 0; }
-        int e=readsec_device(v,s,b,single);
+        int e=readsec_device(v,s,b);
         if (!e) {
             unsigned page=t->read_count/FAT_TX_PAGE_SECTORS;
             if (t->read_count<FAT_TX_READ_PAGES*FAT_TX_PAGE_SECTORS && !t->read_pages[page])
@@ -407,16 +407,13 @@ static int readsec_mode(struct fat_volume *v, uint64_t s, void *b, bool single) 
         /* The read made without the turn only warms the cache: another
          * writer may publish this sector before we resume, so the bytes we
          * use are read again under the turn (normally a cache hit). */
-        int e=readsec_device(v,s,b,single);
+        int e=readsec_device(v,s,b);
         transaction_resume(t);
         if (!e) e=t->error;
-        if (!e) e=readsec_device(v,s,b,single);
+        if (!e) e=readsec_device(v,s,b);
         return e;
     }
-    return readsec_device(v,s,b,single);
-}
-static int readsec(struct fat_volume *v, uint64_t s, void *b) {
-    return readsec_mode(v,s,b,false);
+    return readsec_device(v,s,b);
 }
 /* fx-dosvm-beta1: a logical provider has no block cache in front of FAT,
  * so a chain walk made one provider call per entry: Shadow Warrior's 4-byte
@@ -460,7 +457,7 @@ static int logical_fat_read(struct fat_volume *v, uint64_t s, void *b) {
     if (!e) lwin_put(w,v->start+s,seq,generation,b);
     return e;
 }
-static int readsec_device(struct fat_volume *v, uint64_t s, void *b, bool single) {
+static int readsec_device(struct fat_volume *v, uint64_t s, void *b) {
     if (v->cache_only) {
         if (s>=v->sectors) return corrupt(v,"sector_bounds",0);
         if (!cache_peek(v->cache,v->dev,v->start+s,b)) return 0;
@@ -481,7 +478,7 @@ static int readsec_device(struct fat_volume *v, uint64_t s, void *b, bool single
     } else if (v->preparing) e=blkdev_read(v->dev,v->start+s,1,b);
     else if (v->dev->logical) e=logical_fat_read(v,s,b);
     else if (v->mount_pending || v->bounded_io) e=cache_read(v->cache,v->dev,v->start+s,b);
-    else e=cache_read_ahead(v->cache,v->dev,v->start+s,single ? 1 : readahead_count(v,s),b);
+    else e=cache_read_ahead(v->cache,v->dev,v->start+s,readahead_count(v,s),b);
     if (e && (e==-FS_EQUARANTINED || v->dev->quarantined)) {
         v->ro_reasons|=FAT_RO_WRITE_ERROR;
         fat_revoke_write(v,"device_quarantined",0);
@@ -943,10 +940,9 @@ static int link_next(struct fat_volume *v, struct fat_link_reader *r, uint32_t c
     if (s!=r->loaded) {
         FS_WORK(FS_WORK_FAT_READ,v->dev->logical,1);
         r->loaded=UINT64_MAX;
-        /* 128 FAT32 entries already describe 512 KiB at 4 KiB/cluster.
-         * Fetching 128 FAT sectors would displace data and reread the
-         * distant metadata after eviction. Keep cancellation and overlays. */
-        int e=readsec_mode(v,s,r->b,r->stream);
+        /* Keep f1-39 read-ahead to the FAT copy boundary (up to 64 KiB)
+         * even though the cursor decodes one sector at a time. */
+        int e=readsec(v,s,r->b);
         if (e) return e;
         r->loaded=s; fs_read_fat_sector();
     }
