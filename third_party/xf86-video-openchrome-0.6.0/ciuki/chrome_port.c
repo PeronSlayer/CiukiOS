@@ -16,6 +16,7 @@
 #include "xddx_xv.h"
 #include "xddx_protocol.h"
 #include "resource.h"
+#include "via_xvmc_client.h"
 #include <X11/extensions/XvMCproto.h>
 
 extern DriverRec VIA;

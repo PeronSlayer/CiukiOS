@@ -26,10 +26,17 @@ static int put_image(PixmapPtr dst, const struct xddx_xv_image *q, RegionPtr reg
         a->nImages > 256 || (a->nImages && !a->pImages)) return -95;
     if (!q->data || q->width <= 0 || q->height <= 0 || q->width > 32767 || q->height > 32767 ||
         q->src_w <= 0 || q->src_h <= 0 || q->dst_w <= 0 || q->dst_h <= 0 ||
-        q->src_x < 0 || q->src_y < 0 || q->dst_x < 0 || q->dst_y < 0 ||
+        q->src_x < 0 || q->src_y < 0 ||
         q->src_x > q->width - q->src_w || q->src_y > q->height - q->src_h ||
-        q->dst_x > (int)dst->drawable.width - q->dst_w || q->dst_y > (int)dst->drawable.height - q->dst_h)
+        q->dst_x < -32768 || q->dst_y < -32768 || q->dst_w > 32767 || q->dst_h > 32767 ||
+        (int64_t)q->dst_x + q->dst_w > 32767 || (int64_t)q->dst_y + q->dst_h > 32767)
         return -22;
+    /* PutImage has signed-short destinations. The original DDX clip helper
+     * handles partially offscreen rectangles against the held screen clip;
+     * only protocol arithmetic and clip ownership are platform preconditions. */
+    BoxPtr bounds=REGION_EXTENTS(dst->drawable.pScreen,region);
+    if(REGION_NOTEMPTY(dst->drawable.pScreen,region) && (bounds->x1<0 || bounds->y1<0 ||
+        bounds->x2>dst->drawable.width || bounds->y2>dst->drawable.height))return -22;
     int format;
     for (format = 0; format < a->nImages && a->pImages[format].id != q->format; format++) {}
     if (format == a->nImages) return -95;

@@ -683,5 +683,70 @@
       ],
       "finding": "Separate VX900 7122 kernel/Gallium/UAPI source (Linux 7.2/Mesa 26.2.2 per README), not a legacy DRI1 provider. KMS refuses nonidentity rotation; opt-in init SR4E 2D reset and wedged-engine reboot retention do not provide full no-mode-change recovery. Requires source qualification/whole port/actual-ID evidence; not positive qualification here."
     }
+  },
+  "chromefin_part8_original_client": {
+    "version": "xf86-video-openchrome 0.6.0",
+    "commit": "5e158c76eb3a0fb0db207229697139f8da2faaae",
+    "sources": [
+      {
+        "file": "src/xvmc/viaXvMC.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaXvMC.c",
+        "sha256": "f82e5da01084d2781b1464dae89dd6060c6ca2a13b356054e97500b379a8c8c3"
+      },
+      {
+        "file": "src/xvmc/viaXvMCPriv.h",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaXvMCPriv.h",
+        "sha256": "0096a35ed17911044d9dc45b77d01d271119a1ca0d8ab75af73507b8b2328690"
+      },
+      {
+        "file": "src/xvmc/viaLowLevel.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevel.c",
+        "sha256": "c10859c7d25e02aeff42d957e834c57b0b0936c7f35eda3b900bd5790e1ea3d0"
+      },
+      {
+        "file": "src/xvmc/viaLowLevelPro.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevelPro.c",
+        "sha256": "c7b1760014dea1b78667147d630976e5c8c16ac436a7316f9c44940fa493a937"
+      },
+      {
+        "file": "src/xvmc/viaLowLevel.h",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevel.h",
+        "sha256": "d0c87529b1c71e20c5ea252a1f9a57f2c4259bf3901c3d79d0eafd3774e4ddf9"
+      },
+      {
+        "file": "src/xvmc/driDrawable.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/driDrawable.c",
+        "sha256": "c03af1c63806ef24bc3b821092420219252c3130c7fc2953b01758125e0433a0"
+      },
+      {
+        "file": "src/xvmc/driDrawable.h",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/driDrawable.h",
+        "sha256": "5f12dbb460b61af70b979244fd06ea0609c79d5c599c06a2ba39a6ec3bf27b71"
+      },
+      {
+        "file": "src/xvmc/xf86dri.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/xf86dri.c",
+        "sha256": "6803007a94504a6e9b0736adb969e0731a31478a3ec6121451e43cc90ec8b535"
+      },
+      {
+        "file": "src/xvmc/xf86dri.h",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/xf86dri.h",
+        "sha256": "5454cbc7ff505d9250098835a4add2df249d05c7df77c1db442e88b723bed6d8"
+      },
+      {
+        "file": "src/xvmc/xf86dristr.h",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/xf86dristr.h",
+        "sha256": "a5b6006f7b009dd0e7073a3265bec2c825f72486d5352d6e70fc4a8327df752a"
+      },
+      {
+        "file": "src/xvmc/vldXvMC.h",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/vldXvMC.h",
+        "sha256": "7ff15af3e8766b7920c14b0411a8cfae64b2d30edc24aa035913636321f8039f"
+      }
+    ],
+    "build": "Complete original viaXvMC.c, driDrawable.c, xf86dri.c and normal/Pro low-level definitions in two private source compositions; original protocol/record headers; all original public entry points retained. Original release-disabled sections keep their original conditions.",
+    "adaptations": "PATCHES 46: original connection/context/surface/subpicture constructors and retirement, private Xlib/DRI request bytes over the actual existing owner, generation/file identity and guarded typed DIX lifetime; kernel-only exact MMIO/framebuffer/SAREA borrows, original DDX BO allocation/leases, whole libdrm 2.4.110 drawable hash; checked access/deadlines, bounds/UB and failure cleanup. Original data operations keep their complete qualified native function views. No client device map or second master. HashFirst next-bucket cursor starts after its already-loaded bucket zero; HashNext drains queued last-bucket entries before terminating. Deterministic first/last bucket, last-bucket collision and first-use allocation-cut fixtures check complete, unique clip retirement.",
+    "rotation": "Part 8 closes this lane by source finding, not runtime support: 0.6.0 via_display.c 3918-3932 and 4324-4338 are empty; upstream b2479a3833e87beb2c4bb6f98dbe09c3ddda2294 deletes those hooks (parent lines 3403-3418, 3584-3599). Legacy 0.2.904 CPU refresh is not the later CRTC BO/scanout path; ordinary packed ShadowFB resize is distinct. No qualified whole integrated implementation found.",
+    "evidence_boundary": "Canonical K8M800/PM800 register models, exact source/target symbol audits and host native/file operations. No MPEG decoded pixels, physical overlay raster, board qualification or implementation claim for parallel H6/recovery/DOS lanes."
   }
 }

@@ -817,3 +817,24 @@ and the [DDX lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIG
 The complete original Xlib/DRI client-library lifecycle, remaining whole
 low-level services, MPEG decoded pixels, rotation, hang recovery, positive
 H6 and live-context DOS remain incomplete; admission tiers are unchanged.
+
+## Part 8: original client lifetime on the existing master
+
+The whole original OpenChrome 0.6.0 normal/Pro client compositions now include
+viaXvMC.c, xf86dri.c, driDrawable.c and both complete low-level libraries.
+Their actual constructors/destructors serve copied application contexts and
+children. Private Xlib/DRI request bytes borrow this same authenticated
+master/context and exact live kernel aliases; they create no second device,
+master or application hardware mapping. Original low-level timestamp/Pro
+scale storage uses the complete DDX BO allocator with real registry claims.
+Original parent references retain library state after name deletion, and
+the existing pre-unlink guard retains failed retirement stages and backing.
+Native operation/CPU-publication guards remain unchanged.
+
+Exact sources, hashes, platform adaptations, rotation source evidence and
+host qualification boundaries are in openchrome-ddx-port.md Part 8 and
+OpenChrome UPSTREAM/PATCHES 46. The full client/lifetime source work is
+distinct from physical MPEG/overlay qualification. Rotation is closed for
+this lane by the directive's source-finding rule, without a local device
+implementation or a runtime-support claim. Parallel lanes own H6, hang
+recovery and live-context DOS; no module/master ioctl policy changes here.

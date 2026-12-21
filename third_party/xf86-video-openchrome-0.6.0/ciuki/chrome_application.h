@@ -45,6 +45,32 @@ static int application_protocol(struct chrome_application *a, void *request, uns
     header[0] = extension->base;
     return application_error(xddx_extension_dispatch(&a->client, request, bytes, reply, capacity, written));
 }
+static int application_client_protocol(void *ctx,void *request,unsigned bytes,void *reply,unsigned capacity,unsigned *written)
+{ return application_protocol(ctx,request,bytes,reply,capacity,written); }
+static bool application_client_ready(void *ctx)
+{
+    struct chrome_application *a=ctx;
+    return a && !live(a->port) && a->generation==a->port->generation &&
+        (xddx_client_active(&a->client) || xddx_client_closing(&a->client)) &&
+        application_authorize(a->port,a->generation,false);
+}
+static int application_client_child(struct chrome_application *a,ScrnInfoPtr scrn,
+                                    XID id,XID parent,const struct ciuki_drm_xvmc *r)
+{
+    VIAPtr via=VIAPTR(scrn);ViaXvMCContextPriv *p=NULL;
+    for(unsigned i=0;i<VIA_XVMC_MAX_CONTEXTS;i++)if(via->xvmc.contexts[i]==parent)p=via->xvmc.cPrivs[i];
+    if(!p || !p->native_connection || !application_client_ready(a))return -13;
+    void *child=NULL;bool sub=r->operation==CIUKI_XVMC_CREATE_SUBPICTURE;
+    int e=(p->native_client_pro?chrome_xvmc_pro_child:chrome_xvmc_normal_child)
+        (p->native_connection,id,sub,r->width,r->height,r->format,&child);
+    if(e)return e;
+    for(unsigned i=0;i<VIA_XVMC_MAX_SURFACES;i++)if(via->xvmc.surfaces[i]==id && via->xvmc.sPrivs[i]){
+        via->xvmc.sPrivs[i]->native_client_child=child;
+        via->xvmc.sPrivs[i]->native_child_pro=p->native_client_pro;
+        return 0;
+    }
+    return -13;
+}
 static int application_open(struct chrome_port *p, uint32_t pid, struct chrome_application **out)
 {
     ScrnInfoPtr scrn = p->server->current->scrn;
@@ -87,17 +113,26 @@ static int application_create(struct chrome_application *a, ScrnInfoPtr scrn,
             .context_id=id, .port=xddx_xvmc_port(scrn->pScreen, r->src_x, r->src_y), .surface_type_id=r->format,
             .width=(r->width+15)&~15u, .height=(r->height+15)&~15u, .flags=r->flags};
         if (!q.port) return -95;
-        e = application_protocol(a, &q, sizeof(q), reply, sizeof(reply), &written);
+        struct chrome_xvmc_client_transport t={scrn,&a->client,a,application_client_protocol,application_client_ready};
+        struct chrome_xvmc_connection *connection=NULL;
+        VIAPtr via=VIAPTR(scrn);
+        bool pro=via->ChipId==PCI_CHIP_VT3259 || via->ChipId==PCI_CHIP_VT3364;
+        e=pro ? chrome_xvmc_pro_create(&t,id,q.port,r->format,r->width,r->height,r->flags,&connection) :
+                chrome_xvmc_normal_create(&t,id,q.port,r->format,r->width,r->height,r->flags,&connection);
+        for(unsigned i=0;i<VIA_XVMC_MAX_CONTEXTS;i++)if(via->xvmc.contexts[i]==id && via->xvmc.cPrivs[i]){
+            via->xvmc.cPrivs[i]->native_connection=connection;
+            via->xvmc.cPrivs[i]->native_client_pro=pro;
+        }
     } else if (r->operation == CIUKI_XVMC_CREATE_SURFACE) {
         if (!parent) return -22;
         xvmcCreateSurfaceReq q = {.length=sizeof(q)/4, .xvmcReqType=xvmc_CreateSurface,
             .surface_id=id, .context_id=parent};
-        e = application_protocol(a, &q, sizeof(q), reply, sizeof(reply), &written);
+        e = application_client_child(a,scrn,id,parent,r);
     } else {
         if (!parent || !r->width || !r->height || r->width > 65535 || r->height > 65535) return -22;
         xvmcCreateSubpictureReq q = {.length=sizeof(q)/4, .xvmcReqType=xvmc_CreateSubpicture,
             .subpicture_id=id, .context_id=parent, .xvimage_id=r->format, .width=r->width, .height=r->height};
-        e = application_protocol(a, &q, sizeof(q), reply, sizeof(reply), &written);
+        e = application_client_child(a,scrn,id,parent,r);
     }
     /* The complete original protocol handlers own rollback and checked
      * retirement. Private replies (addresses/BO offsets) stay in the kernel. */
@@ -173,11 +208,9 @@ static int application_present(struct chrome_application *a, ScrnInfoPtr scrn,
     if (!clip || (clip->count && !clip->boxes) || !application_coordinates(r)) return -13;
     ScreenPtr screen = scrn->pScreen;
     PixmapPtr root = screen->GetScreenPixmap ? screen->GetScreenPixmap(screen) : NULL;
-    if (!root || clip->width > 32767 || clip->height > 32767 ||
-        r->dst_x < 0 || r->dst_y < 0 || r->dst_width > clip->width || r->dst_height > clip->height ||
-        (unsigned)r->dst_x > clip->width-r->dst_width || (unsigned)r->dst_y > clip->height-r->dst_height) return -22;
+    if (!root || clip->width > 32767 || clip->height > 32767) return -22;
     int64_t x=(int64_t)clip->x+r->dst_x, y=(int64_t)clip->y+r->dst_y;
-    if (x<0 || y<0 || x>32767 || y>32767) return -22;
+    if (x<-32768 || y<-32768 || x+(int64_t)r->dst_width>32767 || y+(int64_t)r->dst_height>32767) return -22;
     RegionRec region; REGION_NULL(screen, &region);
     int error = -22;
     for (unsigned i=0; i<clip->count; i++) {

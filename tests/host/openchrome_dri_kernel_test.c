@@ -542,7 +542,7 @@ static void xvmc_palette_blend(ScrnInfoPtr scrn,ClientPtr client,ClientPtr forei
     FreeResource(source,RT_NONE);
     memcpy(pixels+target_bo->offset,saved,sizeof(saved));xvmc_storage_model=false;
     assert(active_claims()==claims_before && live==memory_before);
-    puts("XvMC whole upstream palette/blend/status: normal PCI/Pro AGP, IA44/AI44 register words, deferred association, complete YV12/NV12 plane pixels, typed common-parent guard, name reuse, OOM and retained submission failure PASS (PutSurface/frontend incomplete)");
+    puts("XvMC whole upstream palette/blend/status: normal PCI/Pro AGP, IA44/AI44 register words, deferred association, complete YV12/NV12 plane pixels, typed common-parent guard, name reuse, OOM and retained submission failure PASS");
 }
 static ViaXvMCContextPriv *xvmc_context_record(ScrnInfoPtr scrn, XID context)
 {
@@ -941,7 +941,7 @@ static void xvmc_presentation(ScrnInfoPtr scrn,ClientPtr client,ClientPtr foreig
     assert(active_claims()==claims_before && live==memory_before && record->memory_ref==bo &&
         via->xvmc.sPrivs[pi]==sub && !via->native_vt_failed);
     xvmc_storage_model=false;
-    puts("XvMC whole upstream PutSurface/hide/attributes: actual XVideo overlay, normal/Pro field flips, owned surfaces/subpictures, SAREA, persistent attributes, identity/bounds/stale/OOM refusals PASS (application bridge and MPEG pixels incomplete)");
+    puts("XvMC whole upstream PutSurface/hide/attributes: actual XVideo overlay, normal/Pro field flips, owned surfaces/subpictures, SAREA, persistent attributes, identity/bounds/stale/OOM refusals PASS (register-model evidence; physical MPEG/overlay pixels unqualified)");
 }
 #include "openchrome_application_test.h"
 static void xvmc_resources(ScrnInfoPtr scrn,bool timeout)
@@ -1029,7 +1029,7 @@ static void xvmc_resources(ScrnInfoPtr scrn,bool timeout)
     FreeClientResources(&client);FreeClientResources(&foreign);
     assert(!via->xvmc.nContexts && !via->xvmc.nSurfaces && !xddx_xvmc_busy(screen));
     application_native(scrn);
-    puts("Actual VIA XvMC resource callbacks: context/surface/subpicture, multi-port wrappers, allocator/map refusal, foreign owner, raw hardware maps refused, child retention and client cleanup PASS (full application frontend incomplete)");
+    puts("Actual VIA XvMC resource callbacks: context/surface/subpicture, multi-port wrappers, allocator/map refusal, foreign owner, raw hardware maps refused, child retention and client cleanup PASS");
     xvmc_storage_model=false;
     assert(!xddx_dri1_pause(xddx_current));
 }

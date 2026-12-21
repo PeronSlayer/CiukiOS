@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT */
 #include "xddx_xv.h"
 #include "xddx_objects.h"
+#include "via_xvmc_drawable.h"
 typedef PixmapPtr NXC_Drawable;
 typedef XF86AttributeRec NXC_XvAttribute;
 typedef unsigned NXC_XvPortID;
@@ -81,16 +82,20 @@ static int NXC_XvPutImage(NXC_Display *display, unsigned port, PixmapPtr draw, R
     }
     return Success;
 }
+static bool viaDrawableReady(void *ctx)
+{ return viaFrameReady(ctx); }
 static int NXC_drawable(NXC_Display *display, PixmapPtr draw, NXC_drawableInfo **out)
 {
-    /* A native call borrows a freshly validated clip for its entire lifetime;
-     * there is no Xlib hash/stamp cache to trust across requests. */
     if (!viaPresentDrawable(display, draw)) return BadAccess;
     if (++display->drawable_visits > 50000) {
         display->error = viaFrameFail(display->context->xl, -16);
         return BadAccess;
     }
-    display->drawable.touched = TRUE;
+    NXC_ViaXvMCContext *c=display->context;
+    int error=c->connection ? (c->client_pro ? chrome_xvmc_pro_drawable : chrome_xvmc_normal_drawable)
+        (c->connection,draw,display->clip,viaDrawableReady,c->xl,&display->drawable.touched) :
+        chrome_xvmc_drawable(c->drawables,draw,display->clip,viaDrawableReady,c->xl,&display->drawable.touched);
+    if (error) { display->error=error; return BadAccess; }
     *out = &display->drawable;
     return Success;
 }
@@ -176,6 +181,9 @@ static ViaXvMCContextPriv *viaPresentContext(ScrnInfoPtr scrn, XvMCContextPtr pa
     }
     if (!found) return NULL;
     context->attrib = private->native_attributes;
+    context->drawables = &private->native_drawables;
+    context->connection = private->native_connection;
+    context->client_pro = private->native_client_pro;
     context->attribChanged = private->native_attributes_changed;
     context->haveXv = private->native_have_xv;
     context->port = display->port;
@@ -293,10 +301,9 @@ int viaNativeXvMCPresent(ScrnInfoPtr scrn, ClientPtr client, XID surface, XID su
                         PixmapPtr destination, RegionPtr clip, const struct via_native_xvmc_present *r)
 {
     if (!scrn || !destination || !clip || REGION_NAR(clip) || !r || r->src_x < 0 || r->src_y < 0 ||
-        r->dst_x < 0 || r->dst_y < 0 || !r->src_width || !r->src_height || !r->dst_width || !r->dst_height ||
+        !r->src_width || !r->src_height || !r->dst_width || !r->dst_height ||
         r->src_width > 32767 || r->src_height > 32767 || r->dst_width > 32767 || r->dst_height > 32767 ||
-        r->dst_x > (int)destination->drawable.width - r->dst_width ||
-        r->dst_y > (int)destination->drawable.height - r->dst_height ||
+        (int)r->dst_x + r->dst_width > 32767 || (int)r->dst_y + r->dst_height > 32767 ||
         (r->flags != XVMC_TOP_FIELD && r->flags != XVMC_BOTTOM_FIELD && r->flags != XVMC_FRAME_PICTURE) ||
         !xddx_pixmap_tracked(destination) || destination->drawable.pScreen != scrn->pScreen ||
         !scrn->pScreen->GetScreenPixmap || scrn->pScreen->GetScreenPixmap(scrn->pScreen) != destination) return -22;

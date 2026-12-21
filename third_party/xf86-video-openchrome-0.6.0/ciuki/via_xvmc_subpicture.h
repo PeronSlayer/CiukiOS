@@ -20,6 +20,9 @@ typedef struct NXC_ViaXvMCContext {
     PixmapPtr draw;
     RegionPtr gc;
     NXC_PresentImage *xvImage;
+    struct chrome_xvmc_drawables **drawables;
+    struct chrome_xvmc_connection *connection;
+    Bool client_pro;
 } NXC_ViaXvMCContext;
 typedef struct {
     NXC_ViaXvMCContext *privContext;

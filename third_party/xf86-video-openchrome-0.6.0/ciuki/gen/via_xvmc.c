@@ -61,6 +61,8 @@
 #include "via_xv.h"
 #include "via_screen.h"
 #include "xddx_xvmc.h"
+#include "via_xvmc_drawable.h"
+#include "via_xvmc_client.h"
 
 #define MAKE_ATOM(a) MakeAtom(a, strlen(a), TRUE)
 
@@ -149,6 +151,12 @@ cleanupViaXvMC(ViaXvMCPtr vXvMC, XF86VideoAdaptorPtr * XvAdaptors,
     for (i = 0; i < VIA_XVMC_MAX_CONTEXTS; ++i) {
         vXvMC->contexts[i] = 0;
         if (vXvMC->cPrivs[i]) {
+            if (vXvMC->cPrivs[i]->native_connection) {
+                int e = vXvMC->cPrivs[i]->native_client_pro ? chrome_xvmc_pro_destroy(vXvMC->cPrivs[i]->native_connection) : chrome_xvmc_normal_destroy(vXvMC->cPrivs[i]->native_connection);
+                if (e) return;
+                vXvMC->cPrivs[i]->native_connection=NULL;
+            }
+            chrome_xvmc_drawables_destroy(vXvMC->cPrivs[i]->native_drawables);
             free(vXvMC->cPrivs[i]);
             vXvMC->cPrivs[i] = 0;
         }
@@ -517,6 +525,8 @@ ViaXvMCCreateContext(ScrnInfoPtr pScrn, XvMCContextPtr pContext,
                            (pVia->Chipset == VIA_KM400) ||
                            (pVia->Chipset == VIA_PM800) ||
                            (pVia->Chipset == VIA_P4M900)));
+    cPriv->native_drawables = chrome_xvmc_drawables_create();
+    if (!cPriv->native_drawables) { free(cPriv); free(*priv); *priv=NULL; *num_priv=0; return BadAlloc; }
     cPriv->native_use_agp = contextRec->useAGP;
     chrome_xvmc_matrices_init(&cPriv->native_matrices);
     cPriv->native_attributes = contextRec->initAttrs;
@@ -736,6 +746,12 @@ ViaXvMCDestroyContext(ScrnInfoPtr pScrn, XvMCContextPtr pContext)
                 vx->ctxDisplaying = 0;
             }
 
+            if (vXvMC->cPrivs[i]->native_connection) {
+                int e = vXvMC->cPrivs[i]->native_client_pro ? chrome_xvmc_pro_destroy(vXvMC->cPrivs[i]->native_connection) : chrome_xvmc_normal_destroy(vXvMC->cPrivs[i]->native_connection);
+                if (e) return;
+                vXvMC->cPrivs[i]->native_connection=NULL;
+            }
+            chrome_xvmc_drawables_destroy(vXvMC->cPrivs[i]->native_drawables);
             free(vXvMC->cPrivs[i]);
             vXvMC->cPrivs[i] = 0;
             vXvMC->nContexts--;
@@ -768,6 +784,11 @@ ViaXvMCDestroySurface(ScrnInfoPtr pScrn, XvMCSurfacePtr pSurf)
                         i | VIA_XVMC_VALID, 0, __ret);
                 if (!__ret)
                     ViaOverlayHide(pScrn);
+            }
+            if (vXvMC->sPrivs[i]->native_client_child) {
+                int e = vXvMC->sPrivs[i]->native_child_pro ? chrome_xvmc_pro_child_destroy(vXvMC->sPrivs[i]->native_client_child) : chrome_xvmc_normal_child_destroy(vXvMC->sPrivs[i]->native_client_child);
+                if (e) { viaNativeVideoFail(pVia,"openchrome_xvmc_client_retained"); return; }
+                vXvMC->sPrivs[i]->native_client_child=NULL;
             }
             drm_bo_free(pScrn, vXvMC->sPrivs[i]->memory_ref);
             if (pVia->native_vt_failed || (xddx_current && xddx_current->fault)) return;
@@ -828,6 +849,11 @@ ViaXvMCDestroySubpicture(ScrnInfoPtr pScrn, XvMCSubpicturePtr pSubp)
                 }
             }
 
+            if (vXvMC->sPrivs[i]->native_client_child) {
+                int e = vXvMC->sPrivs[i]->native_child_pro ? chrome_xvmc_pro_child_destroy(vXvMC->sPrivs[i]->native_client_child) : chrome_xvmc_normal_child_destroy(vXvMC->sPrivs[i]->native_client_child);
+                if (e) { viaNativeVideoFail(pVia,"openchrome_xvmc_client_retained"); return; }
+                vXvMC->sPrivs[i]->native_client_child=NULL;
+            }
             drm_bo_free(pScrn, vXvMC->sPrivs[i]->memory_ref);
             if (pVia->native_vt_failed || (xddx_current && xddx_current->fault)) return;
             /* Association is an owned DIX name, never an escaping pointer.

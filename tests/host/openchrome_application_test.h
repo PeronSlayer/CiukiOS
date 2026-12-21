@@ -74,6 +74,8 @@ static void application_exercise(application_exchange call, void *ctx)
     r=(struct ciuki_drm_xvmc){.version=1,.operation=CIUKI_XVMC_PRESENT,.object=surface,.past=sub,
         .src_width=64,.src_height=64,.dst_width=64,.dst_height=64,.flags=XVMC_FRAME_PICTURE};
     xvmc_hqv_status=9;assert(!call(ctx,&r,NULL,0));
+    r.dst_x=-8;r.dst_y=-6;assert(!call(ctx,&r,NULL,0));
+    r.dst_x=0;r.dst_y=0;assert(!call(ctx,&r,NULL,0));
     r.operation=CIUKI_XVMC_STATUS;r.format=0;r.result=-1;
     assert(!call(ctx,&r,NULL,0) && (r.result&XVMC_DISPLAYING));
     r.operation=CIUKI_XVMC_HIDE;assert(!call(ctx,&r,NULL,0));
@@ -94,12 +96,50 @@ static int application_direct(void *ctx,struct ciuki_drm_xvmc *r,void *data,unsi
     struct direct_application *a=ctx;
     return uc_ddx_xvmc(bound_engine,&a->session,77,r,data,bytes,&a->clip);
 }
+static void application_connection_cuts(struct direct_application *a,ScrnInfoPtr scrn)
+{
+    const struct xddx_services *services=xddx_current->sv;
+    struct xddx_services failing=*services;failing.alloc=xvmc_allocate;
+    xvmc_services=services;xvmc_cut=0;xvmc_allocations=0;xddx_current->sv=&failing;
+    struct ciuki_drm_xvmc r={.version=1,.operation=CIUKI_XVMC_CREATE_CONTEXT,.format=FOURCC_YV12,.width=64,.height=64};
+    assert(!application_direct(a,&r,NULL,0));unsigned allocations=xvmc_allocations;
+    xddx_current->sv=services;
+    r.operation=CIUKI_XVMC_DESTROY_CONTEXT;assert(!application_direct(a,&r,NULL,0));
+    assert(allocations>10);
+    unsigned client_claims_before=active_claims(),client_memory_before=live;
+    for(unsigned cut=1;cut<=allocations;cut++){
+        r=(struct ciuki_drm_xvmc){.version=1,.operation=CIUKI_XVMC_CREATE_CONTEXT,.format=FOURCC_YV12,.width=64,.height=64};
+        xvmc_cut=cut;xvmc_allocations=0;xddx_current->sv=&failing;
+        int error=application_direct(a,&r,NULL,0);
+        xddx_current->sv=services;xvmc_cut=0;
+        if(!error){r.operation=CIUKI_XVMC_DESTROY_CONTEXT;assert(!application_direct(a,&r,NULL,0));}
+        assert(!VIAPTR(scrn)->xvmc.nContexts && !VIAPTR(scrn)->xvmc.nSurfaces &&
+            !VIAPTR(scrn)->native_vt_failed && !xddx_current->fault && active_claims()==client_claims_before && live==client_memory_before);
+    }
+    puts("Original XvMC connection constructors: every observed allocation cut, original DRI transport/maps/low-level/hash reverse cleanup and actual BO leases balanced PASS");
+}
 static void application_native(ScrnInfoPtr scrn)
 {
     int32_t boxes[1][4]={{0,0,640,480}};
     struct direct_application a={.clip={0,0,640,480,1,boxes}};
     xvmc_storage_model=true;xvmc_mpeg_status=0x204;xvmc_hqv_status=0;
     application_exercise(application_direct,&a);
+    application_connection_cuts(&a,scrn);
+    if(VIAPTR(scrn)->ChipId==0x3118){
+        unsigned client_claims_before=active_claims(),client_memory_before=live;
+        struct ciuki_drm_xvmc q={.version=1,.operation=CIUKI_XVMC_CREATE_CONTEXT,.format=FOURCC_YV12,.width=64,.height=64};
+        assert(!application_direct(&a,&q,NULL,0));
+        unsigned held=active_claims();assert(held>client_claims_before);
+        q.operation=CIUKI_XVMC_DESTROY_CONTEXT;refuse_allocator_free=true;
+        assert(application_direct(&a,&q,NULL,0)<0 && VIAPTR(scrn)->xvmc.nContexts==1 && active_claims()==held);
+        xddx_fault_clear(xddx_current);assert(application_direct(&a,&q,NULL,0)<0 && active_claims()==held);
+        /* Fixture-only independent stop, not production hang recovery. */
+        refuse_allocator_free=false;assert(!module_quiesce(bound_engine));
+        xddx_fault_clear(xddx_current);VIAPTR(scrn)->native_vt_failed=FALSE;
+        VIAPTR(scrn)->xv_surface_quarantined=FALSE;xddx_current->engine_timeouts=0;
+        assert(!application_direct(&a,&q,NULL,0) && !VIAPTR(scrn)->xvmc.nContexts && active_claims()==client_claims_before && live==client_memory_before);
+        puts("Original Pro low-level BO close: failed allocator retains context/maps/leases, generic fault clear refuses, proven-stop fixture disposal retries unfinished stages PASS");
+    }
     unsigned held=active_claims(),aliases=live_aliases;
     assert(uc_ddx_stop(bound_engine)==-EBUSY && held==active_claims() && aliases==live_aliases);
     assert(uc_ddx_xvmc_close(bound_engine,a.session,78)==-13);

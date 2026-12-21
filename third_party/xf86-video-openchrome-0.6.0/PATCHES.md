@@ -1083,3 +1083,68 @@ still-missing whole original Xlib/DRI libchromeXvMC/libchromeXvMCPro lifecycle
 and remaining low-level services. MPEG pixels, rotation, whole hang recovery,
 actual-ID H6 and live-context DOS remain required. No full-lane completion
 or hardware admission is asserted by this platform work.
+
+## 46. Whole original application connection (fx-chromefin Part 8)
+
+Pin unchanged: OpenChrome 0.6.0, commit
+`5e158c76eb3a0fb0db207229697139f8da2faaae`. UPSTREAM
+`chromefin_part8_original_client` records every file, URL and SHA-256.
+`xvmc_client_view.py` retains the complete original viaXvMC.c, xf86dri.c,
+driDrawable.c, viaLowLevel.c/viaLowLevelPro.c and their records/protocol.
+Both private libraries compile all original public definitions, including
+the release's original unsupported entry points and disabled source sections.
+No additional source feature is disabled. Normal/Pro symbols have distinct
+prefixes; nm checks the uncollected library and composed stacks.
+
+The original constructors now create native application contexts/surfaces/
+subpictures through the existing complete X.Org handlers. Original Xlib DRI
+request/reply wrappers run on a private copied byte transport, preserving
+actual reply geometry and child metadata. Its platform
+endpoint lends the actual existing DRI master/context and exact live kernel
+MMIO/framebuffer/SAREA aliases. Authentication borrows the already checked
+file/generation; it grants no new master or user mapping. Original map/fd/
+connection stages have paired private references. Original low-level timestamp
+and Pro scale BOs use the complete DDX allocator and actual registry leases.
+Context process-global caches become private to the authenticated endpoint.
+The native typed operations continue using their existing complete original
+data functions and guarded CPU publication.
+
+Original surface/subpicture CPU destruction runs inside the existing DIX
+pre-unlink guard before BO release, remembering each completed stage. The
+context library survives deletion of its public name until the original
+last-child reference retires. Failed low-level BO release retains context,
+aliases and claims; only the existing actual owner quiescence proof permits
+retirement retry. Operational poison is not cleared for reuse.
+
+The original drawable cache now owns its original hash and front/back clip
+arrays until original context destruction. Actual locked native snapshots
+invalidate its private stamp table; no pointer from a request survives.
+Whole libdrm 2.4.110 Hash/Random definitions supply the original hash; names
+are private. HashFirst no longer visits bucket zero twice, and HashNext
+drains the final bucket before terminating; first-use
+allocation refusal propagates without an unstable hash. Cache
+allocation/hash-insert failures unwind; failed refresh frees old owned arrays;
+index and independent iteration/deadline guards bound retries. Empty clips
+remain valid empty arrays, and the original no-update sentinel is never freed.
+All three client lock macros borrow the enclosing native guard.
+
+Views zero private records; mark actual acquired/completed resource stages before fallible
+replies; retain failed BO stages; free attribute/image/GC state on rollback;
+propagate descriptor/reply OOM; initialize normal low-level geometry; use
+checked MMIO/monotonic waits with original predicates and deadlines plus an
+independent bound; stop packet writes after failed flush; read exact slice
+tails without unaligned overread; widen signed shifts. The Pro exit(-1)
+becomes retained native failure, with no panic or process termination.
+Timestamp initialization completes its WC store with the existing integer
+barrier before any later device command.
+The shared XVideo dispatch accepts representable signed-short destinations
+against the owned screen clip, so the complete original DDX clips partially
+offscreen windows. Hardware/register algorithms stay original.
+
+Rotation is closed for this lane by the Part 8 source-finding instruction:
+0.6.0's IGA shadow callbacks return NULL/are empty; upstream b2479a deletes
+them. Older software refresh and packed ShadowFB resize are distinct from a
+complete later CRTC rotation/scanout/resize transaction. No replacement is
+written or runtime rotation claimed. Exact versions/files/lines are in the
+design and report for the lead's owner discussion. H6, hang recovery and
+live-context DOS belong to the separate Part 8 lanes.

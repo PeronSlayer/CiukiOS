@@ -1896,3 +1896,95 @@ low-level services still require their whole-source port. MPEG decoded
 pixels remain unqualified. Those requirements, rotation/shadow resize,
 whole hung-device recovery, actual-ID H6 qualification and live-context
 DOS handback remain mandatory. No hardware tier is promoted.
+
+## Part 8: original client connection and rotation source finding
+
+Part 8 starts at 0de80b746 and assigns this lane only the original
+application frontend and rotation source review. H6, no-mode-change recovery
+and live-context DOS are owned by the other two lanes. The following
+supersedes the Part 7 missing-client statement, within host evidence.
+
+The two private normal/Pro compositions retain the complete original
+0.6.0 viaXvMC.c, driDrawable.c, xf86dri.c and viaLowLevel.c/viaLowLevelPro.c,
+with original viaXvMCPriv.h, viaLowLevel.h, driDrawable.h, xf86dri.h,
+xf86dristr.h and vldXvMC.h records/protocol headers. Every source URL/hash is recorded
+in UPSTREAM chromefin_part8_original_client; PATCHES 46 records all views.
+Whole original XvMCCreateContext/releaseContextResources and surface/
+subpicture constructors/destructors now serve the copied application
+channel. Original Xlib DRI wrappers serialize real private request/reply
+bytes, including actual context/subpicture reply geometry and child metadata.
+Their native endpoint borrows the actual existing authenticated
+DDX/master/context, exact live kernel aliases and complete DDX BO allocator.
+It grants neither a second master nor application MMIO/VRAM mapping.
+The original low-level timestamp and Pro scale buffers have actual registry
+claims and checked release. Private map/fd/connection reference stages are
+paired. The native operation adapters keep their previously qualified whole
+original functions and final guarded CPU publication.
+
+Original DIX parent/child reference lifetime owns the private client objects.
+Deleting a context name keeps its library alive until the original last child
+retires. Device destruction runs inside the existing pre-unlink guard;
+completed CPU stages are remembered before a fallible BO release. Failed
+low-level BO cleanup retains context, aliases, claims and private poison.
+Retirement retry requires the actual existing owner quiescence proof; it
+does not re-admit operations or establish device-hang recovery.
+
+The original drawable hash owns front/back clip arrays. Its source is the
+actual held native screen/window snapshot; private stamp invalidation forces
+the original refresh loop to obtain new clips. All client lock operations
+borrow the enclosing presenter/resource exclusion, including LIGHT_LOCK.
+Empty clips, stale indices, OOM, hash insertion, snapshot refresh and retained
+parent teardown preserve ownership. Complete libdrm 2.4.110 xf86drmHash.c,
+xf86drmHash.h, xf86drmRandom.c and xf86drmRandom.h sources come from the
+already pinned archive, with private symbols,
+allocation-failure propagation and iterator boundary corrections: bucket zero
+is visited once, and the final bucket is fully drained before termination. Both library
+objects and all included sources are audited with nm before
+collection/localization.
+
+The XVideo PutImage destination is signed-short in the pinned server and
+DDX. Accept representable partially offscreen destinations under the actual
+screen clip, and let the complete original DDX clip helper calculate its
+source/overlay rectangle. The native service still rejects foreign clips,
+overflow and invalid source extents. It does not invent a clipping or device
+algorithm. K8M800/PM800 application fixtures cover negative destinations,
+actual original context/child creation, decode/video operations, all observed
+constructor allocation cuts, parent-name deletion, retained close failures
+and independent-stop fixture disposal at both desktop depths.
+
+Research checked the pinned
+[client lifecycle](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaXvMC.c#L195-L255),
+[DRI drawable replies](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/xf86dri.c#L429-L558),
+[original Pro allocation/retirement](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevelPro.c#L1450-L1600),
+[DRM primary ownership](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication)
+and [DDX lifecycle/XVideo contract](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt).
+The GitHub connector supplied pinned source bytes where web raw endpoints
+failed. The release archive and retained hashes control exact code; the
+online DDX publication describes 1.9.3, while the port uses 1.7.7 signatures.
+The [Mesa archive](https://archive.mesa3d.org/older-versions/7.x/7.11.2/)
+and [Linux VIA source](https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/via/via_dri1.c#L3464-L3472)
+remain unchanged. The Resource Kit display overview/compatibility sections
+at the supplied read-only path were rechecked; they supply no VIA rotation
+or hardware-reset algorithm.
+
+### Rotation: closed source-review obligation for this lane
+
+No qualified complete upstream CRTC rotation/scanout/shadow-resize path was
+found. Per the Part 8 instruction, record that finding and write no local
+device implementation. This closes the lane's rotation work; it does not
+claim runtime rotation or decide the owner's beta policy.
+
+| Version/revision | File and original lines | Finding |
+| --- | --- | --- |
+| Pinned 0.6.0 / 5e158c76 | src/via_display.c:3918–3932,4324–4338; registrations 4032–4034,4443–4445 | Both IGA shadow allocate/create callbacks return NULL; destroy callbacks are empty. |
+| 0.6.0 / 5e158c76 | src/via_driver.c:771–912 | Ordinary packed ShadowFB resize exists, but is distinct from the absent rotated CRTC BO/scanout transaction; its old-shadow release-before-success is already documented above. Do not claim that all shadow resize is absent upstream. |
+| b2479a3833e87beb2c4bb6f98dbe09c3ddda2294 (0.6.403 history) | src/via_display.c, parent 02e83db:3403–3418,3584–3599; registration removals 3567/3609 hunks | [Upstream deletes all six empty hooks](https://github.com/X11Libre/xf86-video-openchrome/commit/b2479a3833e87beb2c4bb6f98dbe09c3ddda2294), rather than implementing them. |
+| 0.6.403 / 9721ba4664902dc3a5f3cc0f142195dbab57b925 | src/via_display.c, SHA-256 65950d9c5b420703af1e04bca9b4f31b7ef6cec3c2c42529034e4c705215b059 | Recorded immutable source has no shadow hooks. |
+| 0.2.904 / 57d0cb04a6042b4b1710fbb37fc22935ade2fa47 | src/via_shadow.c:39–135 and subsequent software refresh functions; SHA-256 fce56decc5f9d718f8395c0951dd684d063712520dcb6e580f8ec776c4361fdd | [Legacy CPU refresh](https://github.com/X11Libre/xf86-video-openchrome/blob/57d0cb04a6042b4b1710fbb37fc22935ade2fa47/src/via_shadow.c#L30-L135) is a different screen model, not the later CRTC path. |
+| 750496298599ea4156e5c64520f35f69244ac260 | src/openchrome.man:158–176 and src/via_driver.c:1102 onward in the commit diff | [Original change](https://github.com/X11Libre/xf86-video-openchrome/commit/750496298599ea4156e5c64520f35f69244ac260) explicitly marks accelerated HWRandR unimplemented and selects software rotation. |
+
+These are precise checked candidates, not an assertion about every possible
+repository. The original source-only rotation limitation remains visible.
+MPEG decoded pixels, physical overlay raster and board qualification are
+outside the register model. Other Part 8 lanes retain their H6/recovery/DOS
+obligations; no admission tier is promoted by this client-source closure.

@@ -156,6 +156,8 @@ enum dri_type {
 typedef struct {
     struct buffer_object *memory_ref;
     unsigned long offsets[VIA_XVMC_MAX_BUFFERS];
+    void *native_client_child;
+    Bool native_child_pro;
     CARD32 native_palette[16];
     XID native_subpicture;
     Bool native_progressive;
@@ -168,6 +170,9 @@ typedef struct {
     ViaXvMCAttrHolder native_attributes;
     Bool native_attributes_changed;
     Bool native_have_xv;
+    struct chrome_xvmc_drawables *native_drawables;
+    struct chrome_xvmc_connection *native_connection;
+    Bool native_client_pro;
     unsigned native_last_displayed;
     int native_source[4], native_destination[4];
 } ViaXvMCContextPriv;

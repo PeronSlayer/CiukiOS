@@ -3994,6 +3994,18 @@ The integration uses one native server service for each upstream layer:
   live-context DOS obligations remain open. OpenChrome PATCHES 45 records
   source pins, alignment/overlay-cache lifetime corrections and evidence.
 
+  Part 8 of fx-chromefin additionally compiles the complete original
+  normal/Pro application, DRI protocol/drawable and low-level libraries.
+  Their constructors/destructors borrow the same actual master and serve
+  the copied application channel; private original drawable hashes consume
+  held native clips. No client device map or second owner is created.
+  Original DIX references retain context/child libraries through refused
+  retirement. Signed-short XVideo destinations use original DDX clipping
+  for partially offscreen windows under the actual screen clip. Exact
+  sources/limitations are OpenChrome PATCHES 46 and its Part 8 design.
+  Rotation closes by the directive's upstream-source finding, without
+  claiming runtime support; H6/recovery/live-DOS stay with parallel lanes.
+
 - `xddx/gc_copy.c` serves every port's `GetScratchGC`/`ValidateGC`/`CopyArea`.
   The pixmap subset follows X.Org 1.7.7 `mi/micopy.c` (`miDoCopy`,
   `miCopyRegion`) and `exa/exa_accel.c` (`exaCopyNtoN`, including the two

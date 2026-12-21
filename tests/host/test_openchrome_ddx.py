@@ -29,6 +29,18 @@ def run(args, **kwargs):
 
 
 class OpenChromeDdxTests(unittest.TestCase):
+    def test_original_drawable_cache(self):
+        folder = ROOT / 'build/host'
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='chrome-drawable-', dir=folder) as tmp:
+            binary=Path(tmp)/'cache'
+            run(['clang','-std=gnu99','-O1','-g','-ffunction-sections','-fdata-sections',
+                 '-Wno-everything','-Werror=implicit-function-declaration',*SANITIZE,
+                 *RECIPE['includes'](False),ROOT/'tests/host/openchrome_xvmc_drawable_test.c',
+                 '-Wl,--gc-sections','-o',binary])
+            for cut in range(9):
+                run([binary,str(cut)],timeout=30)
+
     def test_native_application_sdk(self):
         folder = ROOT / 'build/host'
         folder.mkdir(parents=True, exist_ok=True)

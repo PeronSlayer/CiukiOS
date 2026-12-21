@@ -31,6 +31,9 @@ def sources(dri=True):
     return XDDX['sources']([*[DDX / 'ciuki/gen' / n for n in (*UPSTREAM, *(DRI if dri else ()))], *common,
                             DDX / 'ciuki/via_cursor.c', DDX / 'ciuki/via_screen.c',
                             DDX / 'ciuki/via_xvmc_packets.c',
+                            DDX / 'ciuki/via_xvmc_drawable.c',
+                            DDX / 'ciuki/via_xvmc_client_normal.c',
+                            DDX / 'ciuki/via_xvmc_client_pro.c',
                             DDX / 'ciuki/chrome_port.c'], XDDX['server_sources']())
 def includes(freestanding=True):
     return XDDX['includes']([ROOT / 'third_party/libdrm-2.4.110',
