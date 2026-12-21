@@ -24,9 +24,10 @@
 #define PAGER_GROW_STEP (1u << 20)                     /* bytes per volume reservation (cache-accepted) */
 #define PAGER_SHRINK_STEP (1u << 20)                   /* trailing bytes released per reservation */
 #define PAGER_MAP_STEP 256u                            /* clusters mapped per reservation */
-/* Wake the manager with a quarter of an extent left during page-out.
+/* Wake the manager a quarter of an extent above the clean-copy floor.
  * No disk allocation for a charge alone. */
 #define PAGER_SLOT_LOW (PAGER_EXTENT_SLOTS / 4u)
+#define GROW_RETRY_MS 30000u /* disk backoff and hard limit on a committed frame wait */
 /* fx-hlperf3: reserve at most this many extents per barrier.
  * Why 7: one extent's FAT update with 4 KiB clusters is
  * 32-33 sectors in each of two FATs, and each sector is held in eight
@@ -162,6 +163,8 @@ bool pager_slot_commit(uint32_t slot) __attribute__((weak)); /* reserved -> used
 void pager_slot_free(uint32_t slot) __attribute__((weak));   /* failed slots stay failed */
 bool pager_can_reserve(void) __attribute__((weak));
 bool pager_online(void) __attribute__((weak));
+/* The extent manager is growing the store or ready to do so. No waits. */
+bool pager_growth_pending(void) __attribute__((weak));
 /* A paged-in frame keeps its slot as a clean copy only while free slots
  * stay above max(capacity/8, 2 batches): resident pages never hoard swap. */
 bool pager_keep_copy(void) __attribute__((weak));

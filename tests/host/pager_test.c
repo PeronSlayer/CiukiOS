@@ -65,6 +65,7 @@ static struct {
      * tasks do while the manager waits for the disk); a refused growth then
      * also takes grow_ms. */
     void (*grow_hook)(void);
+    void (*shrink_hook)(void);
     void (*during)(struct pager_io *);
     struct pager_io *pending[4];
     bool cancelled[4];
@@ -128,6 +129,7 @@ static int d_shrink(void *ctx, uint32_t extents)
 {
     (void)ctx;
     disk.shrink_calls++;
+    if (disk.shrink_hook) disk.shrink_hook();
     if (disk.shrink_error) return disk.shrink_error;
     /* fx-hlperf3 review r1: the release after a failed growth asks for the
      * published extents; a file that holds no more is left as it is. */
@@ -323,7 +325,8 @@ static void profile(unsigned mib)
     start(mib, 4096, 2048, false);
     struct mm_ledger v = snapshot();
     CHECK(pager.state == PAGER_ACTIVE && pager.extents == 1 && v.swap_capacity == PAGER_EXTENT_SLOTS && !v.swap_used);
-    CHECK(v.pin_tokens == 1 && resident(MM_PAGER) == PAGER_BATCH + 1); /* pinned bounce + extent map */
+    CHECK(v.pin_tokens == 1 && pager.spares == PAGER_GROW_MAX_EXTENTS);
+    CHECK(resident(MM_PAGER) == PAGER_BATCH + 1 + pager.spares); /* bounce, live map and spares */
     /* fx-uiperf: the file can still grow to its 1 GiB maximum (2032 MiB
      * free, 205 MiB reserve): 63 extents, counted in the headroom call 76
      * reports (devices.c), as Windows 98's dynamic swap file. */
@@ -346,6 +349,9 @@ static void profile(unsigned mib)
     struct pager_stats s; pager_snapshot(&s);
     uint32_t grown = pager.extents; CHECK(grown >= 2 && !s.commit_waits);
     CHECK(s.pageouts >= ws - keep && s.pageins && !s.write_errors && !s.read_errors && !s.order_violations);
+    /* fx-hlperf4 review r1, base 08f83402e, identical M4 workloads. */
+    uint32_t base_out = mib == 128 ? 12253 : mib == 256 ? 13886 : 17035;
+    CHECK(100 * s.pageouts <= 102 * base_out);
     CHECK(ledger_reconcile());
     v = snapshot();
     printf("TRACE M4 profile=%u NORMAL_low=%u high=%u available=%u working_set=%u extents=%u->%u commit_waits=%llu commit_pagefile=%u swap_capacity=%u swap_used=%u\n",
@@ -369,14 +375,16 @@ static void profile(unsigned mib)
 
 /* Drive the real slot allocator to the page-out watermark without
  * allocating gigabytes of host pages for the manager fault injections. */
-static void fill_slots(void)
+static void fill_to(uint32_t left)
 {
-    while (pager.counts[ST_FREE] > PAGER_SLOT_LOW) {
-        uint32_t n = 0, h = slot_reserve(PAGER_BATCH, &n);
+    while (pager.counts[ST_FREE] > left) {
+        uint32_t want = pager.counts[ST_FREE] - left;
+        uint32_t n = 0, h = slot_reserve(want < PAGER_BATCH ? want : PAGER_BATCH, &n);
         CHECK(h && n);
         for (uint32_t j = 0; j < n; j++) CHECK(pager_slot_commit(h + j));
     }
 }
+static void fill_slots(void) { fill_to(keep_floor() + PAGER_SLOT_LOW); }
 static void empty_slots(void)
 {
     for (unsigned x = 0; x < pager.extents; x++)
@@ -1296,12 +1304,22 @@ static int map_quiesce(void *ctx, uint32_t extent, struct pager_map *map)
 static const struct pager_backend quiescing = { .open = d_open, .grow = map_quiesce, .reserve = d_reserve,
     .shrink = d_shrink, .space = d_space, .submit = d_submit, .wait = d_wait, .cancel = d_cancel, .idle = d_idle,
     .writable = d_writable, .detach = d_detach, .reattach = d_reattach };
+/* The multi-map probes inject faults into the second step. The first
+ * barrier must already have delivered slots to the page-out worker. */
+static void first_extent(void)
+{
+    uint32_t before = pager.extents;
+    unsigned reserves = reserve_calls;
+    fill_slots(); manager();
+    CHECK(pager.extents == before + 1 && disk.extents == pager.extents && reserve_calls == reserves);
+    CHECK(!slots_low() && pager_manager_ready(g_ticks));
+}
 static void multi_extent_rules(void)
 {
     start_backend = &quiescing; start(512, 61440, 59187, false); start_backend = &fake;
     int64_t headroom = ledger_commit_headroom();
     uint32_t charged = (uint32_t)(headroom + 4 * PAGER_EXTENT_SLOTS - 100);
-    CHECK(ledger_commit(MM_USER_SHARED, charged)); fill_slots();
+    CHECK(ledger_commit(MM_USER_SHARED, charged)); first_extent();
     uint32_t extents = pager.extents, disk_extents = disk.extents;
     unsigned reserves = reserve_calls;
     /* Quiesced while the second extent is mapped: only the first is
@@ -1324,7 +1342,7 @@ static void multi_extent_rules(void)
     /* A refused reservation publishes nothing and blocks a needed growth. */
     start(512, 61440, 59187, false);
     charged = (uint32_t)(ledger_commit_headroom() + 4 * PAGER_EXTENT_SLOTS - 100);
-    CHECK(ledger_commit(MM_USER_SHARED, charged)); fill_slots();
+    CHECK(ledger_commit(MM_USER_SHARED, charged)); first_extent();
     extents = pager.extents; disk_extents = disk.extents;
     disk.grow_error = -PAGER_EIO;
     g_ticks += 1000; manager();
@@ -1334,9 +1352,9 @@ static void multi_extent_rules(void)
     CHECK(ledger_reconcile());
     /* The disk reserve bounds the count: room for two extents above it. */
     start(512, 61440, 59187, false);
-    disk.free_bytes = (uint64_t)disk_reserve(disk.capacity) + 2 * PAGER_EXTENT_BYTES + 4096;
     charged = (uint32_t)(ledger_commit_headroom() + 4 * PAGER_EXTENT_SLOTS - 100);
-    CHECK(ledger_commit(MM_USER_SHARED, charged)); fill_slots();
+    CHECK(ledger_commit(MM_USER_SHARED, charged)); first_extent();
+    disk.free_bytes = disk_reserve(disk.capacity) + 2 * PAGER_EXTENT_BYTES + 4096;
     extents = pager.extents;
     g_ticks += PAGER_SPACE_SAMPLE_MS + 1; manager();
     CHECK(pager.extents == extents + 2 && disk.free_bytes >= disk_reserve(disk.capacity));
@@ -1361,9 +1379,9 @@ static void partial_reservation(void)
 {
     for (unsigned k = 0; k < 2; k++) {
         start(512, 61440, 59187, false);
+        uint32_t charged = (uint32_t)(ledger_commit_headroom() + 5 * PAGER_EXTENT_SLOTS - 100);
+        CHECK(ledger_commit(MM_USER_SHARED, charged)); first_extent();
         disk.free_bytes = disk_reserve(disk.capacity) + 4ull * PAGER_EXTENT_BYTES + 4096;
-        uint32_t charged = (uint32_t)(ledger_commit_headroom() + 4 * PAGER_EXTENT_SLOTS - 100);
-        CHECK(ledger_commit(MM_USER_SHARED, charged)); fill_slots();
         uint32_t extents = pager.extents;
         uint64_t failures = pager.stats.grow_failures, free_before = disk.free_bytes;
         unsigned reserves = reserve_calls, releases = disk.releases;
@@ -1398,8 +1416,8 @@ static void partial_reservation(void)
      * rest is released at once, and the growth counts as one that ended
      * early (result=, not a refusal). */
     start(512, 61440, 59187, false);
-    uint32_t charged = (uint32_t)(ledger_commit_headroom() + 4 * PAGER_EXTENT_SLOTS - 100);
-    CHECK(ledger_commit(MM_USER_SHARED, charged)); fill_slots();
+    uint32_t charged = (uint32_t)(ledger_commit_headroom() + 5 * PAGER_EXTENT_SLOTS - 100);
+    CHECK(ledger_commit(MM_USER_SHARED, charged)); first_extent();
     uint32_t extents = pager.extents;
     uint64_t grows = pager.stats.grows, failures = pager.stats.grow_failures, free_before = disk.free_bytes;
     unsigned reserves = reserve_calls, releases = disk.releases;
@@ -1418,7 +1436,7 @@ static void partial_reservation(void)
      * asks the backend for no change: the file already holds no more. */
     start(512, 61440, 59187, false);
     charged = (uint32_t)(ledger_commit_headroom() + 4 * PAGER_EXTENT_SLOTS - 100);
-    CHECK(ledger_commit(MM_USER_SHARED, charged)); fill_slots();
+    CHECK(ledger_commit(MM_USER_SHARED, charged)); first_extent();
     extents = pager.extents; releases = disk.releases;
     unsigned shrinks = disk.shrink_calls;
     disk.grow_error = -PAGER_EIO;
@@ -1438,20 +1456,21 @@ static void partial_reservation(void)
 static void bound_sample_one_extent(void)
 {
     start_backend = &counting; start(512, 61440, 59187, false); start_backend = &fake;
+    uint32_t charged = (uint32_t)(ledger_commit_headroom() + 6 * PAGER_EXTENT_SLOTS - 100);
+    CHECK(ledger_commit(MM_USER_SHARED, charged)); first_extent();
     disk.counting = true;
-    uint32_t charged = (uint32_t)(ledger_commit_headroom() + 4 * PAGER_EXTENT_SLOTS - 100);
-    CHECK(ledger_commit(MM_USER_SHARED, charged)); fill_slots();
     uint32_t extents = pager.extents;
     unsigned reserves = reserve_calls;
     g_ticks += 1000; manager();
     CHECK(!pager.space_known && pager.extents == extents + 1 && disk.extents == pager.extents && reserve_calls == reserves);
     g_ticks += 1000; manager(); /* above one extent of headroom, nothing ahead while the count is a bound */
     CHECK(pager.extents == extents + 1 && reserve_calls == reserves);
-    fill_slots(); disk.counting = false;
+    disk.counting = false;
+    first_extent();
     g_ticks += PAGER_SPACE_RETRY_MS; manager();
     printf("TRACE fx-hlperf3 review r1 bound sample: 1 extent while FAT counts, then %u in one growth (%u reservation)\n",
-           pager.extents - extents - 1, reserve_calls - reserves);
-    CHECK(pager.space_known && pager.extents > extents + 2 && reserve_calls == reserves + 1);
+           pager.extents - extents - 2, reserve_calls - reserves);
+    CHECK(pager.space_known && pager.extents > extents + 3 && reserve_calls == reserves + 1);
     ledger_promise(MM_USER_SHARED, 0, -(int32_t)charged);
     CHECK(ledger_reconcile());
     puts("PASS fx-hlperf3 review r1: one extent per growth while the free count is an upper bound, several once it "
@@ -1463,12 +1482,161 @@ static void large_deficit(void)
     uint32_t pages = (uint32_t)ledger_commit_headroom() + 20u * PAGER_EXTENT_SLOTS;
     CHECK(ledger_admit(MM_USER_SHARED, pages, true));
     manager(); CHECK(pager.extents == 1);
-    fill_slots(); manager();
-    CHECK(pager.extents == 1 + PAGER_GROW_MAX_EXTENTS && disk.max_reserve == PAGER_GROW_MAX_EXTENTS);
+    first_extent(); manager();
+    CHECK(pager.extents == 2 + PAGER_GROW_MAX_EXTENTS && disk.max_reserve == PAGER_GROW_MAX_EXTENTS);
     CHECK(!pager_manager_ready(g_ticks));
     ledger_promise(MM_USER_SHARED, 0, -(int32_t)pages);
     empty_slots(); CHECK(ledger_reconcile());
-    puts("PASS fx-hlperf4 20-extent deficit: one bounded reservation at slot pressure");
+    puts("PASS fx-hlperf4 20-extent deficit: one urgent extent then one bounded reservation");
+}
+
+/* fx-hlperf4 review r1: neither zone can supply the manager with a frame.
+ * The first two steps consume exactly the maps it brought to the fault. */
+static void exhausted_zones(void)
+{
+    start(512, 61440, 59187, false);
+    hold_until(0);
+    uint32_t pages = (uint32_t)ledger_commit_headroom() + 20 * PAGER_EXTENT_SLOTS;
+    CHECK(ledger_admit(MM_USER_SHARED, pages, true));
+    fill_to(keep_floor() + PAGER_SLOT_LOW + 1);
+    CHECK(!pager_growth_pending() && pager_keep_copy());
+    fill_slots();
+    CHECK(!pmm_zone_free(ZONE_DMA) && !pmm_zone_free(ZONE_NORMAL) && pager_manager_ready(g_ticks));
+    first_extent();
+    CHECK(pager.spares == PAGER_GROW_MAX_EXTENTS - 1);
+    manager();
+    CHECK(!pager.spares && disk.max_reserve == PAGER_GROW_MAX_EXTENTS - 1 && !disk.shrink_calls);
+    CHECK(pager.extents == 1 + PAGER_GROW_MAX_EXTENTS && disk.extents == pager.extents);
+    /* No frames left at all. Retry the very next step without a disk call. */
+    fill_slots();
+    uint32_t before = pager_growable_pages();
+    CHECK(before && !pager_manager_step(g_ticks) && pager.stats.grow_failures == 1);
+    CHECK(!pager.grow_blocked && pager_growable_pages() == before && pager_manager_ready(g_ticks));
+    CHECK(!disk.shrink_calls && disk.extents == pager.extents);
+    release_held(1); manager();
+    CHECK(pager.extents == 2 + PAGER_GROW_MAX_EXTENTS && pager_growable_pages() == before - PAGER_EXTENT_SLOTS);
+    empty_slots(); ledger_promise(MM_USER_SHARED, 0, -(int32_t)pages);
+    release_held(PAGER_GROW_MAX_EXTENTS); manager();
+    CHECK(pager.spares == PAGER_GROW_MAX_EXTENTS && !pmm_free_count() && ledger_reconcile());
+    release_held(UINT32_MAX);
+    puts("PASS fx-hlperf4 empty zones: 1 + 6 maps, no trim, empty pool retries next step, spares refilled");
+}
+
+static void take_last_frame(void)
+{
+    CHECK(pager.growing && pager_growth_pending() && pmm_free_count() == 1);
+    hold_until(0);
+    disk.grow_hook = 0;
+}
+static void reservation_race(void)
+{
+    start(512, 61440, 59187, false);
+    uint32_t pages = (uint32_t)ledger_commit_headroom() + 20 * PAGER_EXTENT_SLOTS;
+    CHECK(ledger_admit(MM_USER_SHARED, pages, true));
+    first_extent();
+    hold_until(1);
+    uint32_t before = pager_growable_pages(), capacity = pager.capacity;
+    unsigned reserves = reserve_calls;
+    /* A competing allocation during reserve, plus an allocation refusal
+     * in the backend. Neither is evidence that the disk is full. */
+    disk.grow_hook = take_last_frame; disk.grow_error = -PAGER_ENOMEM;
+    manager();
+    CHECK(reserve_calls == reserves + 1 && !disk.grow_hook && !pmm_free_count());
+    CHECK(!pager.grow_blocked && pager_growable_pages() == before && pager_manager_ready(g_ticks));
+    CHECK(pager.capacity == capacity && disk.extents == pager.extents && !disk.releases);
+    /* Repeat the race with a successful backend. Every reserved extent
+     * must publish even though the last free PMM frame was stolen. */
+    release_held(1); disk.grow_hook = take_last_frame; disk.grow_error = 0;
+    manager();
+    CHECK(reserve_calls == reserves + 2 && !disk.grow_hook && !pmm_free_count());
+    CHECK(!pager.grow_blocked && pager.capacity == capacity + PAGER_GROW_MAX_EXTENTS * PAGER_EXTENT_SLOTS);
+    CHECK(pager_growable_pages() + pager.capacity == before + capacity && !disk.releases);
+    empty_slots(); ledger_promise(MM_USER_SHARED, 0, -(int32_t)pages);
+    release_held(UINT32_MAX); CHECK(ledger_reconcile());
+    puts("PASS fx-hlperf4 last frame stolen during reserve: ENOMEM keeps ceiling, retry publishes all maps");
+}
+
+static void fault_service(void)
+{
+    CHECK(pager_growth_pending() && !pager_can_reserve() && !pmm_free_count());
+    manager();
+    CHECK(pager.extents == 2 && pager_can_reserve() && !disk.max_reserve);
+    CHECK(pageout() && pager.stats.pageouts && pmm_free_count());
+}
+static void committed_fault_wait(void)
+{
+    start(512, 61440, 59187, false);
+    struct uaddr u; CHECK(!ua_init(&u, &u));
+    CHECK(!ua_map_at(&u, CIUKI_MMAP_BASE, 9 * PAGE_SIZE, 3, 3, UA_ANON, 0));
+    uint32_t va = CIUKI_MMAP_BASE + 8 * PAGE_SIZE;
+    queue_eight(&u); hold_until(0);
+    uint32_t pages = (uint32_t)ledger_commit_headroom() + 20 * PAGER_EXTENT_SLOTS;
+    CHECK(ledger_admit(MM_USER_SHARED, pages, true) && ledger_commit_headroom() == -20 * (int64_t)PAGER_EXTENT_SLOTS);
+    memory_sleep = stalled_manager;
+    uint64_t start_ms = g_ticks;
+    CHECK(!pager_growth_pending() && ua_fault(&u, va, 6) == -ENOMEM);
+    CHECK(g_ticks - start_ms == FRAME_WAIT_TRIES * 10);
+    /* Test both halves of the wait predicate with individual 10 ms wakes. */
+    pager.growing = true;
+    start_ms = g_ticks;
+    CHECK(!pager_manager_ready(g_ticks) && ua_fault(&u, va, 6) == -ENOMEM);
+    CHECK(g_ticks - start_ms == GROW_RETRY_MS);
+    pager.growing = false;
+    fill_to(0);
+    start_ms = g_ticks;
+    CHECK(pager_manager_ready(g_ticks) && ua_fault(&u, va, 6) == -ENOMEM);
+    CHECK(g_ticks - start_ms == GROW_RETRY_MS);
+    /* The actual first growth runs in manager context. Its new slots let
+     * the queued dirty pages release frames for the ninth page's fault. */
+    disk.grow_ms = 8000; memory_sleep = fault_service;
+    start_ms = g_ticks;
+    CHECK(!ua_fault(&u, va, 6) && g_ticks - start_ms == disk.grow_ms && g_ticks - start_ms < GROW_RETRY_MS);
+    CHECK(pager.stats.last_grow_extents == 1 && pager_manager_ready(g_ticks) && !pager.stats.commit_waits);
+    memory_sleep = drive;
+    ledger_promise(MM_USER_SHARED, 0, -(int32_t)pages);
+    release_held(UINT32_MAX); end_process(&u); empty_slots();
+    CHECK(ledger_reconcile());
+    puts("PASS fx-hlperf4 committed fault, 20-extent deficit: first slot and frame in 8000 ms, limits 5000/30000 ms");
+}
+
+static void check_trim_ceiling(void)
+{
+    CHECK(pager.shrinking && pager.space_known && pager_growable_pages() == 20005 / 4 - PAGER_EXTENT_SLOTS);
+    disk.shrink_hook = 0;
+}
+static void idle_shrink_admission(void)
+{
+    start_backend = &counting; start(512, 61440, 59187, false); start_backend = &fake;
+    fill_slots(); manager();
+    /* A trim would leave 1,536 free slots, above the old 1,024 mark
+     * but too few to protect clean copies and the growth margin. */
+    g_ticks += PAGER_SHRINK_IDLE_MS + 1; manager();
+    CHECK(pager.extents == 2 && !disk.shrink_calls && !pager_manager_ready(g_ticks));
+    for (unsigned i = 0; i < 4; i++) { fill_slots(); manager(); }
+    empty_slots(); CHECK(pager.extents == 6);
+    g_ticks += PAGER_SHRINK_IDLE_MS + 1;
+    for (unsigned i = 5; i >= 3; i--) {
+        manager();
+        CHECK(pager.extents == i && disk.extents == i && pager.space_known && pager.space_at == g_ticks);
+        uint32_t pages = (uint32_t)ledger_commit_headroom() + PAGER_EXTENT_SLOTS;
+        CHECK(ledger_admit(MM_USER_SHARED, pages, true));
+        ledger_promise(MM_USER_SHARED, 0, -(int32_t)pages);
+    }
+    disk.counting = true; manager();
+    CHECK(pager.extents == 2 && !pager.space_known && !pager_growable_pages());
+    disk.counting = false; manager();
+    CHECK(pager.extents == 1 && pager_growable_pages() && !pager.stats.commit_waits && ledger_reconcile());
+    /* An exact resample at a partial maximum must not expose the unused
+     * part of that last map during a subsequent sleeping trim. */
+    g30_performance.vm = 1; g30_performance.min_kib = 16384; g30_performance.max_kib = 20005;
+    start(128, 4096, 2048, false);
+    fill_slots(); manager(); empty_slots();
+    CHECK(pager.capacity == 20005 / 4);
+    disk.shrink_hook = check_trim_ceiling;
+    g_ticks += PAGER_SHRINK_IDLE_MS + 1; manager();
+    CHECK(!disk.shrink_hook && pager.extents == 1 && pager_growable_pages() == 20005 / 4 - PAGER_EXTENT_SLOTS);
+    g30_performance = system_perf_default();
+    puts("PASS fx-hlperf4 idle shrink: headroom + 4096 admitted immediately, inexact count and partial maximum bounded");
 }
 
 int main(void)
@@ -1480,7 +1648,8 @@ int main(void)
     exhaustion(); io_failures(); prewrite_demand(); races(); order_control(); reboot(); bounds();
     keep_maxima(); commit_batch(); boot187_shape(); commit_ceiling(); commit_growable(); commit_growable_counting();
     hl_load_growth(); multi_extent_rules(); partial_reservation(); bound_sample_one_extent();
-    large_deficit(); shutdown_during_growth();
+    large_deficit(); exhausted_zones(); reservation_race(); committed_fault_wait(); idle_shrink_admission();
+    shutdown_during_growth();
     CHECK(worst_out_us < 1000 && worst_in_us < 1000 && worst_slice_us < 1000);
     printf("PASS M4 pager checks=%u max_out_step_us=%u max_in_us=%u max_prewrite_slice_us=%u (host ASan CPU, I/O wait excluded)\n",
            checks, worst_out_us, worst_in_us, worst_slice_us);

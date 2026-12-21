@@ -53,13 +53,60 @@ fallback move one dword at a time through the owner's existing device
 accessors, with a fixed-width RAM copy. See the [Linux device I/O rules](https://docs.kernel.org/driver-api/device-io.html)
 and the pinned Savage first-open mapping in `savage_bci.c`.
 
+## Round 2 pager policy
+
+The Windows 98 Resource Kit (`wrkc26_3.htm`, `wrkc26_9.htm`) ties resizing
+to demand and disk space and tracks current size separately from use.
+[Microsoft KB 223294](https://www.betaarchive.com/wiki/index.php/Microsoft_KB_Archive/223294)
+describes the VFAT asynchronous page-out path.
+[VirtualAlloc](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualalloc)
+distinguishes the commit charge from allocating a frame on first access.
+The following thresholds and retry bounds are CiukiOS policy.
+
+* The first implementation required free RAM after a disk reservation
+  and stopped trying when both zones ran dry. Reserve seven metadata
+  frames (28 KiB) in the pager, limit each reservation to maps in hand
+  and publish one urgent extent before batching the remaining deficit.
+  A metadata shortage retries without the disk backoff. While growth is
+  ready or running, pause the committed fault's five-second reclaim
+  budget, with a 30-second limit on the frame wait.
+* The former 1,024-slot threshold could be below the floor for keeping
+  clean swap copies. Wake that many slots **above** the floor, and protect
+  the same margin during shrink. A commitment alone still cannot grow
+  the store.
+* An idle trim used to invalidate the whole growable allowance. Keep
+  the last ceiling through the trim, then resample the volume immediately.
+  An inexact free count still contributes zero until a fresh exact sample.
+
 ## Host results against `08f83402e`
+
+The M4 base and Round 1 page-out counts come from the review of
+`e251197f8`. The last four columns are Round 2 measurements. All three
+profiles passed the +2% page-out limit and had zero commit waits.
+
+| RAM | Page-outs, base | Round 1 | Round 2 | Change vs base | Clean discards | Page-ins | Peak extents | Commit waits |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 128 MiB | 12,253 | 14,451 | 12,250 | −0.02% | 8,189 | 12,118 | 4 | 0 |
+| 256 MiB | 13,886 | 17,200 | 13,873 | −0.09% | 7,774 | 13,392 | 5 | 0 |
+| 512 MiB | 17,035 | 17,834 | 17,042 | +0.04% | 6,987 | 15,702 | 6 | 0 |
+
+The base peaked at five extents on every profile. At 512 MiB preserving
+clean copies took an extra 16 MiB of backing at peak. All three runs
+returned to one extent after idle shrink.
 
 * The simulated 192 MiB commit burst without paging previously had two
   growths, 626 ms waiting and 13 late admissions. All three counts fell to
-  zero. In the 512 MiB pressure run the peak fell from five to four extents
-  and page-outs rose from 17,035 to 17,834. The full-disk case verified all
-  5,119 pages. The pager passed 37,670,087 checks across three RAM sizes.
+  zero. The full-disk case verified all 5,119 pages. The Round 2 pager
+  run passed 38,756,950 checks.
+* With both zones empty, the pool supplied one urgent map and six more
+  on the next step. An empty pool retried when one frame returned.
+  Losing the last free frame during reservation preserved the disk
+  allowance on ENOMEM and allowed every map to publish on retry.
+* A committed fault facing a 20-extent deficit got a frame after 8,000 ms
+  of modeled growth. Separate stalled runs reached the ordinary 5,000 ms
+  and growth-pending 30,000 ms limits. Admission for physical headroom
+  plus 4,096 pages succeeded immediately after successive trims. The
+  partial-maximum and inexact free-count checks passed.
 * On FAT32 the 8,192 cached seek and 1 KiB read pairs averaged 2.57 µs
   before and 1.99 µs after. Exact first hits fell from 5.52 to 2.57 µs.
   The adaptive reader took three locks per read and still trained read-ahead.

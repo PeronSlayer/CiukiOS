@@ -1327,6 +1327,7 @@ static int resolve_page(struct uaddr *u,uint32_t va,bool write,bool supervisor)
     struct ua_slot *s=area_slot(e,va);
     if (!(s->flags&SLOT_COMMIT) || (e->kind==UA_W32 && e->w32_state!=W32_MEM_COMMIT)) return -EFAULT;
     uint64_t generation=e->generation, object_generation=o->generation;
+    uint64_t frame_deadline=0;
     struct ua_frame *fresh=0, *retired=0;
     int err=0;
     /* Frames are obtained before the object is marked busy: a wait for
@@ -1365,15 +1366,23 @@ static int resolve_page(struct uaddr *u,uint32_t va,bool write,bool supervisor)
         kpreempt_point();
         if (fault_cancelled(u)) return u->closing?-EFAULT:-EINTR;
         if (e->generation!=generation || o->generation!=object_generation) return -EFAULT;
-        /* Committed memory may wait for reclaim/page-out while the pager is
-         * online (bounded); without it the M2 ENOMEM containment applies. */
-        for (unsigned tries=0;;tries++) {
+        /* A durable swap reservation may outlast the normal reclaim budget.
+         * Pause that budget while the manager can make slots available,
+         * but bound even a stuck manager by the disk retry interval. */
+        for (unsigned tries=0;;) {
             fresh=frame_new(zero,u->as.pd_phys);
-            if (fresh || tries>=FRAME_WAIT_TRIES || !(pager_online && pager_online()) ||
+            if (fresh || !(pager_online && pager_online()) ||
                 (g_current && g_current->preempt_holds)) break;
+            uint64_t now=ktime_ticks();
+            if (!frame_deadline) frame_deadline=now+GROW_RETRY_MS;
+            if (now>=frame_deadline) break;
+            if (!(pager_growth_pending && pager_growth_pending())) {
+                if (tries>=FRAME_WAIT_TRIES) break;
+                tries++;
+            }
             if (reclaim_hurry) reclaim_hurry(); else if (reclaim_wake) reclaim_wake();
             if (pager_wake) pager_wake();
-            task_sleep_ms(10);
+            task_sleep_ms(frame_deadline-now<10 ? (uint32_t)(frame_deadline-now) : 10);
             if (fault_cancelled(u)) return u->closing?-EFAULT:-EINTR;
             if (e->generation!=generation || o->generation!=object_generation) return -EFAULT;
         }
