@@ -550,7 +550,7 @@ extern void backport7(void),backport8(void),backport9(void);
 int d3d_backport_mode;
 /* fx-gtatexconv: GTA III's first-run texture conversion on D3D8 (rwconv.c). */
 extern void rwconv8(void);
-int d3d_rwconv_mode,d3d_rwconv_draw;
+int d3d_rwconv_mode,d3d_rwconv_draw,d3d_rwstream;
 /* One calloc of d3d_calloc_fail_size bytes fails (the link wraps calloc). */
 extern void *__real_calloc(size_t,size_t);
 size_t d3d_calloc_fail_size;
@@ -598,6 +598,8 @@ int main(int argc,char **argv) {
         else if(!strcmp(argv[i],"--backport"))d3d_backport_mode=1; /* fx-d3dsav round 14 */
         else if(!strcmp(argv[i],"--rwconv"))d3d_rwconv_mode=1; /* fx-gtatexconv */
         else if(!strcmp(argv[i],"--rwconv-draw"))d3d_rwconv_mode=d3d_rwconv_draw=1;
+        else if(!strcmp(argv[i],"--rwstream"))d3d_rwconv_mode=d3d_rwstream=1;
+        else if(!strcmp(argv[i],"--rwstream-local")) { d3d_rwconv_mode=1;d3d_rwstream=2; }
         else if(!strncmp(argv[i],"--texture=",10))d3d_texture_format=strtoul(argv[i]+10,NULL,0);
         else if(!strncmp(argv[i],"--depth=",8))d3d_depth_format=strtoul(argv[i]+8,NULL,0);
         else if(!strncmp(argv[i],"--mode=",7)) {

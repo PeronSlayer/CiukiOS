@@ -753,7 +753,7 @@ static void device_facade(void) {
  * count is never looked at. */
 extern BOOL W32API GetOverlappedResult(HANDLE, OVERLAPPED *, DWORD *, BOOL);
 enum { CD_STREAM_DONE, CD_STREAM_ERROR };
-static uint8_t cd_buffer[4 * 2048];
+static uint8_t cd_buffer[33 * 2048];
 static int cd_stream_read(OVERLAPPED *ov, uint32_t sector, uint32_t sectors) {
   ov->offset = sector * 2048u;
   DWORD n = 0;
@@ -770,6 +770,15 @@ static void overlapped_eof(void) {
   CHECK(io_flags == 0x10000 && io_low == 4097u * 2048u && !io_high && io_bytes == 4096);
   CHECK(!cd.internal && cd.internal_high == 4096 && signals == before);
   CHECK(GetOverlappedResult((HANDLE)4, &cd, &n, 1) && n == 4096);
+  /* fx-gtamenu2: reusing the OVERLAPPED for the same 33 sectors and
+   * then the next request must publish a fresh completion each time. */
+  for (unsigned i = 0; i < 3; i++) {
+    DWORD sectors = i == 2 ? 1 : 33, start = i == 2 ? 6848 + 33 : 6848;
+    CHECK(cd_stream_read(&cd, start, sectors) == CD_STREAM_DONE);
+    CHECK(io_low == start * 2048u && !io_high && io_bytes == sectors * 2048u);
+    CHECK(!cd.internal && cd.internal_high == io_bytes && signals == before);
+    CHECK(GetOverlappedResult((HANDLE)4, &cd, &n, 1) && n == io_bytes);
+  }
   /* At the end: FALSE with ERROR_HANDLE_EOF (38), Internal
    * STATUS_END_OF_FILE, InternalHigh 0, no event to set (hEvent NULL);
    * GetOverlappedResult FALSE, 38, 0 bytes. CdStream: STREAM_ERROR. */

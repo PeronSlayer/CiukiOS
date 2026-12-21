@@ -39,6 +39,8 @@ static int query(DWORD out[4], char *description, DWORD size) {
   return w32_gl_adapter_query(out, description, size);
 }
 
+static uint32_t agp_bytes;
+uint32_t gl_mesa_agp_bytes(void) { return agp_bytes; }
 int main(void) {
   DWORD out[4];
   char text[512];
@@ -47,6 +49,9 @@ int main(void) {
   board(0x5333, 0x8c2e, 3, 16u << 20, "Savage/IXC");
   assert(query(out, text, sizeof(text)));
   assert(out[0] == 0x5333 && out[1] == 0x8c2e && out[2] == 16u << 20 && out[3] == 0);
+  agp_bytes = 16u << 20;
+  assert(query(out, text, sizeof(text)) && out[2] == 16u << 20 && out[3] == agp_bytes);
+  agp_bytes = 0;
   assert(!strcmp(text, "S3 Graphics SuperSavage IX/C SDR"));
   printf("ADAPTER %04x:%04x \"%s\" vram=%u\n", (unsigned)out[0], (unsigned)out[1], text, (unsigned)out[2]);
   /* Every listed device by its table name. */

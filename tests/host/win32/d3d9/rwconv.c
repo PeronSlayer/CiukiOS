@@ -36,6 +36,7 @@
 #include <windows.h>
 #include <assert.h>
 #include <malloc.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,9 +44,12 @@
 extern IDirect3D8 *WINAPI d3d8_native_Direct3DCreate8(UINT);
 #define CHECK(x) do { HRESULT result=(x); if(FAILED(result)) { fprintf(stderr,"RWCONV %s failed: %08x at %d\n",#x,(unsigned)result,__LINE__); assert(SUCCEEDED(result)); } } while(0)
 extern unsigned d3d_native_color_bits(void),d3d_native_gl_errors(void),d3d_native_presents(void);
+extern unsigned d3d_native_unit0_texture(unsigned char *,unsigned,unsigned *,unsigned *);
+extern void d3d_scene_cost(void);
+extern uint32_t gl_mesa_agp_bytes(void);
 extern void d3d_native_lease(int),d3d_native_caps_only(void),d3d_native_start_scene(void);
 extern unsigned d3d_mode_w,d3d_mode_h;
-extern int d3d_rwconv_draw;
+extern int d3d_rwconv_draw,d3d_rwstream;
 extern const char *d3d_native_query_records(void); /* platform.c: d3d8/d3d9's d3d-query records */
 struct rw_vertex { float x,y,z,rhw; DWORD color; float u,v; };
 #define RW_FVF (D3DFVF_XYZRHW|D3DFVF_DIFFUSE|D3DFVF_TEX1)
@@ -91,6 +95,22 @@ static unsigned read_back(IDirect3DTexture8 *texture,unsigned t,D3DFORMAT f) {
     return wrong;
 }
 static unsigned full_chain(unsigned w,unsigned h) { unsigned n=1; while(w>1 || h>1) { w=w>1?w/2:1; h=h>1?h/2:1; n++; } return n; }
+/* Check the GL copy bound by the draw, separately from the CPU lock. */
+static void check_stream_texture(unsigned frame) {
+    unsigned side=frame==1?128:512,w,h;
+    BYTE *rgba=malloc(side*side*4);
+    assert(rgba);
+    d3d_native_unit0_texture(rgba,side*side,&w,&h);
+    assert(w==side && h==side);
+    for(unsigned y=0;y<side;y++) for(unsigned x=0;x<side;x++) {
+        const BYTE *p=rgba+4*(y*side+x);
+        for(unsigned i=0;i<3;i++) {
+            BYTE expected=frame==1?texel(71,0,y,4*x+2-i):0x59;
+            assert((p[i]>>3)==(expected>>3));
+        }
+    }
+    free(rgba);
+}
 static void progress_frame(IDirect3DDevice8 *device,IDirect3DTexture8 *splash,unsigned done,unsigned count,
                            IDirect3DTexture8 **drawn,unsigned ndrawn) {
     float w=(float)d3d_mode_w,h=(float)d3d_mode_h;
@@ -98,6 +118,7 @@ static void progress_frame(IDirect3DDevice8 *device,IDirect3DTexture8 *splash,un
     CHECK(IDirect3DDevice8_BeginScene(device));
     CHECK(IDirect3DDevice8_SetTexture(device,0,(IDirect3DBaseTexture8 *)splash));
     quad(device,0,0,w,h,0xffffffffu);
+    if(d3d_rwstream) check_stream_texture(done);
     for(unsigned i=0;i<ndrawn;i++) {
         CHECK(IDirect3DDevice8_SetTexture(device,0,(IDirect3DBaseTexture8 *)drawn[i]));
         float x=(float)(i%16)*w/16,y=(float)(i/16%8)*h/16;
@@ -108,6 +129,65 @@ static void progress_frame(IDirect3DDevice8 *device,IDirect3DTexture8 *splash,un
     quad(device,w*200/640,h*240/448,w*200/640+(w-w*400/640)*done/count,h*248/448,0xffffd96au);
     CHECK(IDirect3DDevice8_EndScene(device));
     CHECK(IDirect3DDevice8_Present(device,NULL,NULL,NULL,NULL));
+}
+/* fx-gtamenu2. Keep the menu working set alive. Model a successful read of
+ * 33 sectors followed by conversion of one 128x128 X8R8G8B8 raster. The
+ * final sector represents dictionary overhead/padding. Retry the same
+ * chunk on conversion failure, bounded so the old behaviour is observable. */
+static void stream_dictionary(IDirect3DDevice8 *device) {
+    enum { MENU=36, MAX_SMALL=16, SIDE=128, CHUNK=33*2048 };
+    IDirect3DTexture8 *menu[MENU],*icons[MAX_SMALL],*entry=NULL;
+    unsigned n=0,s=0,reads=0;
+    UINT initial=IDirect3DDevice8_GetAvailableTextureMem(device);
+    HRESULT hr=D3D_OK;
+    for(;n<MENU;n++) {
+        hr=IDirect3DDevice8_CreateTexture(device,512,512,1,0,D3DFMT_X8R8G8B8,D3DPOOL_MANAGED,&menu[n]);
+        if(FAILED(hr)) break;
+        D3DLOCKED_RECT lock;
+        CHECK(IDirect3DTexture8_LockRect(menu[n],0,&lock,NULL,0));
+        for(unsigned y=0;y<512;y++) memset((BYTE *)lock.pBits+y*lock.Pitch,0x59+n,512*4);
+        CHECK(IDirect3DTexture8_UnlockRect(menu[n],0));
+    }
+    /* A failed 512 square can leave less than 1 MiB for smaller rasters. */
+    for(;s<MAX_SMALL;s++) {
+        hr=IDirect3DDevice8_CreateTexture(device,SIDE,SIDE,1,0,D3DFMT_X8R8G8B8,D3DPOOL_MANAGED,&icons[s]);
+        if(FAILED(hr)) break;
+    }
+    BYTE chunk[CHUNK]={0};
+    FILE *dictionary=tmpfile();
+    assert(dictionary);
+    for(unsigned y=0;y<SIDE;y++) for(unsigned b=0;b<SIDE*4;b++) chunk[y*SIDE*4+b]=texel(71,0,y,b);
+    assert(fwrite(chunk,1,CHUNK,dictionary)==CHUNK && fputc(42,dictionary)==42);
+    do {
+        rewind(dictionary);
+        assert(fread(chunk,1,CHUNK,dictionary)==CHUNK);
+        reads++;
+        hr=IDirect3DDevice8_CreateTexture(device,SIDE,SIDE,1,0,D3DFMT_X8R8G8B8,D3DPOOL_MANAGED,&entry);
+    } while(hr==D3DERR_OUTOFVIDEOMEMORY && reads<3);
+    printf("RWSTREAM initial=%u menu=%u small=%u chunk=%u reads=%u hr=%08x\n",
+           initial,n,s,CHUNK,reads,(unsigned)hr);
+    if(FAILED(hr)) {
+        fprintf(stderr,"RWSTREAM menu=%u small=%u reads=%u hr=%08x records=%s\n",
+                n,s,reads,(unsigned)hr,d3d_native_query_records());
+    }
+    assert(n==MENU && s==MAX_SMALL && reads==1 && hr==D3D_OK);
+    assert(fgetc(dictionary)==42 && !fclose(dictionary));
+    assert(initial==15532032u+(d3d_rwstream==1?16u<<20:0));
+    assert(IDirect3DDevice8_GetAvailableTextureMem(device)==initial);
+    D3DLOCKED_RECT lock;
+    CHECK(IDirect3DTexture8_LockRect(entry,0,&lock,NULL,0));
+    for(unsigned y=0;y<SIDE;y++) memcpy((BYTE *)lock.pBits+y*lock.Pitch,chunk+y*SIDE*4,SIDE*4);
+    CHECK(IDirect3DTexture8_UnlockRect(entry,0));
+    progress_frame(device,entry,1,2,menu,n);
+    progress_frame(device,menu[0],2,2,&entry,1);
+    d3d_scene_cost();
+    assert(!read_back(entry,71,D3DFMT_X8R8G8B8));
+    assert(!d3d_native_gl_errors() && !strstr(d3d_native_query_records(),"CreateTexture:"));
+    assert(!IDirect3DTexture8_Release(entry));
+    for(unsigned i=0;i<s;i++) assert(!IDirect3DTexture8_Release(icons[i]));
+    for(unsigned i=0;i<n;i++) assert(!IDirect3DTexture8_Release(menu[i]));
+    assert(IDirect3DDevice8_GetAvailableTextureMem(device)==initial);
+    puts("PASS fx-gtamenu2 D3D8 dictionary loaded on first read and redrawn past the texture budget");
 }
 void rwconv8(void) {
     assert(d3d_native_color_bits()==16 && d3d_mode_w==640 && d3d_mode_h==480);
@@ -136,6 +216,16 @@ void rwconv8(void) {
     CHECK(IDirect3DDevice8_SetRenderState(device,D3DRS_ZENABLE,D3DZB_FALSE));
     CHECK(IDirect3DDevice8_SetTextureStageState(device,0,D3DTSS_ADDRESSU,D3DTADDRESS_CLAMP));
     CHECK(IDirect3DDevice8_SetTextureStageState(device,0,D3DTSS_ADDRESSV,D3DTADDRESS_CLAMP));
+    if(d3d_rwstream) {
+        /* librw d3ddevice.cpp initializes stage-zero alpha modulation.
+         * Savage can represent this colour and alpha pair in GL_MODULATE. */
+        CHECK(IDirect3DDevice8_SetTextureStageState(device,0,D3DTSS_ALPHAOP,D3DTOP_MODULATE));
+        stream_dictionary(device);
+        assert(!IDirect3DDevice8_Release(device));
+        IDirect3D8_Release(d3d);
+        assert(!gl_mesa_agp_bytes());
+        return;
+    }
     IDirect3DTexture8 *splash=raster(device,999,512,512,1,D3DFMT_X8R8G8B8);
     /* The dictionaries: the RenderWare raster formats the T23 accepts, square
      * and oblong power-of-two sizes from 8 to 512, single level and full mip

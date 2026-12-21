@@ -1783,8 +1783,10 @@ void scene(void) {
         assert(!strcmp(id.Driver,d3d_native_wined3d_driver()));
         assert(d3d_native_display_queries()>0); /* the kernel's record, not the GL strings */
         UINT texture_mem=CALL(GetAvailableTextureMem);
-        printf("D3D%d texture memory=%u of %u\n",D3D_VERSION,texture_mem,d3d_native_vram_bytes());
-        assert(texture_mem>0 && texture_mem<=d3d_native_vram_bytes());
+        extern uint32_t gl_mesa_agp_bytes(void);
+        unsigned budget=d3d_native_vram_bytes()+gl_mesa_agp_bytes();
+        printf("D3D%d texture memory=%u of %u\n",D3D_VERSION,texture_mem,budget);
+        assert(texture_mem>0 && texture_mem<=budget);
     }
     check_texture_caps(caps.TextureOpCaps,caps.MaxTextureBlendStages,caps.MaxSimultaneousTextures,
         caps.SrcBlendCaps,caps.DestBlendCaps,caps.AlphaCmpCaps,caps.RasterCaps,caps.TextureFilterCaps);

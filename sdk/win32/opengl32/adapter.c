@@ -14,10 +14,12 @@
  * CiukiOS gives the device in Control Panel and About (adapter_names.inc,
  * scripts/win32/adapter_names.py), else the firmware's product string.
  * out[0] PCI vendor, out[1] PCI device, out[2] video memory in bytes,
- * out[3] 0. FALSE without a display record, a PCI display function or a
+ * out[3] this process's AGP texture grant in bytes, zero before OPEN.
+ * FALSE without a display record, a PCI display function or a
  * description; DESCRIPTION is always terminated when SIZE is nonzero. */
 #include <ciuki/abi.h>
 #include "internal.h"
+#include "mesa.h"
 #include "adapter_names.inc"
 #ifdef W32_HOST_MODEL
 /* Host fixtures model the kernel's answer (tests/host/win32/d3d9). */
@@ -63,6 +65,6 @@ BOOL W32API w32_gl_adapter_query(DWORD *out, char *description, DWORD size) {
   out[0] = info.pci_vendor;
   out[1] = info.pci_device;
   out[2] = info.vram_bytes;
-  out[3] = 0;
+  out[3] = gl_mesa_agp_bytes();
   return 1;
 }

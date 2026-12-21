@@ -2037,3 +2037,42 @@ A fresh build gave `d3d8.dll` `ea953693858a2ee186f135e61fa68e78e1294508e786a67e5
 `2baf084f07e27cbc3e6c7534dbcf2d1827650768e6275fb5fb1098a0784a747d` (as fx-d3dbeta
 round 2 recorded); `d3d9.dll` and `ddraw.dll` unchanged. `runtime_qualified`
 stays false.
+
+## fx-gtamenu2 managed resources and AGP texture memory
+
+Wine 9's d3d8 and d3d9 texture initializers attach WINED3DUSAGE_MANAGED
+to both copies of a managed texture. The draw copy has GPU-only access.
+Charging it for its entire life caused D3DERR_OUTOFVIDEOMEMORY on the
+SuperSavage after about 15 MB, before the driver could page textures.
+
+* `dlls/wined3d/resource.c` clears WINED3DUSAGE_VIDMEM_ACCOUNTING on
+  managed resources before storing usage. This covers 2D, cube and volume
+  textures and both buffer kinds. The existing CPU-access check already
+  exempted the managed buffers. Resize and cleanup see the same flags as
+  creation. Default resources keep their checks and adjustments, and
+  system allocation failures still propagate. Mesa's DRI texture heaps
+  perform residency management (`driAllocateTexture`, `driSwapOutTextureObject`).
+* `adapter_gl.c` reads the live client's nonlocal texture capacity from
+  the fourth DWORD of opengl32's private `gl_adapter_query` after the
+  primary GL context opens. `wined3d_private.h` stores it per device.
+  The read-only capability probe has no such grant. Uninitializing 3D
+  clears it. The add-in board, CPU path and explicit texture RAM override
+  keep their own budgets.
+* `ddraw/ddraw.c` selects the private WINED3D_CIUKI_LOCAL_VIDMEM flag
+  in `include/wine/wined3d.h`. DirectDraw uses this same balance with a
+  local-only physical total. Including AGP gave it more free than total.
+  Its separate borrowed-display accounting is unchanged.
+* `device.c` uses local VRAM plus that grant less current charges for
+  admission and GetAvailableTextureMem, saturating at zero and UINT_MAX.
+  The reported physical VRAM stays local. See the [DX8 SDK and Microsoft
+  AGP references](../../docs/validation/fx-gtamenu2.md).
+
+Host checks in `tests/host/win32/d3d9` exercise live managed rasters and
+dictionary loading with and without AGP (`test_rwconv.py`), then default
+pool exhaustion, managed creation and release (`backport.c`, D3D8/9).
+Two clean builds from the zero-fuzz patch produced identical PE hashes.
+Patch `2b3d63ec03bf68918a383d157012363b36dfb4dabfdea48ab8852c5bd1cda11b`,
+recipe `6ea35e09de545a8926949ae4bbeb965c6055a98c1fcd96e55a5eaaa5a5e1b9f6`,
+`wined3d.dll` `3d32b0a00ee6840857885740a186ce632da3db5a49a956d90513674097b17e71`,
+`ddraw.dll` `68a33eaaa789112f8b15dbd45177128b308ad433611dd6757d6ce5ab2f4a0f39`.
+The D3D8 and D3D9 PEs are unchanged. Runtime qualification remains open.
