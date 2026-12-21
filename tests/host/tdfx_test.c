@@ -63,7 +63,7 @@ static uint8_t *regwin_window(void)
 static uint8_t slave_windows[3][TDFX_MMIO_BYTES + 4096u];
 static uint8_t slave_fb_windows[3][16];
 static unsigned slave_fb_reserves;
-static unsigned slave_reserves, config_writes, fail_config_write;
+static unsigned slave_reserves, config_writes, fail_config_write, fail_config_offset;
 static bool fail_slave_claim, fail_slave_map, fail_config_persistent;
 static struct tdfx_engine *mesa_engine;
 static bool mesa_held, hang_mesa;
@@ -225,7 +225,11 @@ int tdfx_host_config_write(const struct pci_func *p, unsigned off, uint32_t valu
     unsigned mmio_claims = 0;
     for (unsigned i = 1; i < NRES; i++) if (resources[i].owner && resources[i].state == RS_ACTIVE &&
         resources[i].type == RES_MMIO) mmio_claims++;
-    CHECK(mmio_claims >= 5); /* master regs/top/VGA + shared FB + slave regs */
+    /* master regs/top/VGA + shared FB + slave regs; a single die (Part 11
+     * adoption) has the master's three */
+    CHECK(mmio_claims >= (chip.die_mask ? 5u : 3u));
+    /* fx-tdfxfin Part 11: one failed write to a given register, not applied */
+    if (fail_config_offset && off == fail_config_offset) { fail_config_offset = 0; config_writes++; return -EIO; }
     uint32_t *config = p->fn ? chip.die_config[p->fn] : chip.config;
     uint32_t mask = off == 4 ? 0xffffu : off == 0x40 ? 0x7fffff00u :
         (off == 0x10 || off == 0x14) ? ~15u : off == 0x18 ? ~3u : UINT32_MAX;
@@ -322,10 +326,11 @@ static void test_identity(void)
         chip.config[16] = 0; /* no snooping, no SLI */
         CHECK(tdfx_driver.probe(&p));
     }
-    /* VSA-100 in an SLI configuration is not treated as one chip */
+    /* fx-tdfxfin Part 11: a VSA-100 left snooping is adopted at start
+     * (test_inherited), not refused at probe */
     pci[0].device = 9;
     chip.config[16] = 0x00001000u; /* initEnable snoop */
-    CHECK(!tdfx_driver.probe(&pci[0]));
+    CHECK(tdfx_driver.probe(&pci[0]));
     chip.config[16] = 0;
     /* fx-tdfxall: a separate VSA-100 adapter (another device) is not a die
      * of this board; it is not driven and must not snoop. */
@@ -771,19 +776,28 @@ static void refused(const char *reason, const char *at)
     CHECK(!tdfx_driver.probe(&pci[0]) && board_klogs == before + 1);
     CHECK(!chip.bad_access && live_claims() == 0 && !mapped_windows);
 }
+/* fx-tdfxfin Part 11: inherited state on the board's own dies is adopted at
+ * start (test_inherited). Probing stays read-only and logs no refusal. */
+static void adoptable(void)
+{
+    unsigned before = board_klogs;
+    CHECK(tdfx_driver.probe(&pci[0]) && tdfx_driver.eligible(&fb));
+    CHECK(board_klogs == before && !config_writes);
+    CHECK(!chip.bad_access && live_claims() == 0 && !mapped_windows);
+}
 static void test_topology(void)
 {
     scenario = "topology";
     /* tdfxdefs.h CFG_* registers on a slave die: snooping the master,
      * enhanced (SLI/AA) video, SLI LFB, AA LFB */
-    board_setup(9, 2, true); chip.die_config[1][16] = 0x00007800u; refused("reason=die_snoop", "at=00:01.1 value=00007800");
-    board_setup(9, 2, true); chip.die_config[1][32] = 0x00000002u; refused("reason=die_video", "at=00:01.1 value=00000002");
-    board_setup(9, 2, true); chip.die_config[1][35] = 1u << 26; refused("reason=die_sli", "at=00:01.1 value=04000000");
-    board_setup(9, 2, true); chip.die_config[1][37] = 1u << 28; refused("reason=die_aa", "at=00:01.1 value=10000000");
-    board_setup(9, 4, true); chip.die_config[3][35] = 1u << 24; refused("reason=die_sli", "at=00:01.3 value=01000000");
+    board_setup(9, 2, true); chip.die_config[1][16] = 0x00007800u; adoptable();
+    board_setup(9, 2, true); chip.die_config[1][32] = 0x00000002u; adoptable();
+    board_setup(9, 2, true); chip.die_config[1][35] = 1u << 26; adoptable();
+    board_setup(9, 2, true); chip.die_config[1][37] = 1u << 28; adoptable();
+    board_setup(9, 4, true); chip.die_config[3][35] = 1u << 24; adoptable();
     /* the master of a two-die board */
-    board_setup(9, 2, false); chip.config[32] = 0x00000001u; refused("reason=die_video", "at=00:01.0 value=00000001");
-    board_setup(9, 2, false); chip.config[37] = 1u << 27; refused("reason=die_aa", "at=00:01.0 value=08000000");
+    board_setup(9, 2, false); chip.config[32] = 0x00000001u; adoptable();
+    board_setup(9, 2, false); chip.config[37] = 1u << 27; adoptable();
     /* topologies neither minihwc.c nor TDFXSetupSLI knows: 3 dies, function 2 alone */
     board_setup(9, 2, false); chip_add_die(&chip, 2); refused("reason=die_topology", "at=00:01.0 value=00000006");
     board_setup(9, 1, false); chip_add_die(&chip, 2); refused("reason=die_topology", "at=00:01.0 value=00000004");
@@ -798,8 +812,8 @@ static void test_topology(void)
     /* multi-function master without any die: bit 28, or the header bit */
     board_setup(9, 1, false); chip.config[16] |= 0x10000000u; refused("reason=multifunction", "at=00:01.0 value=10000400");
     board_setup(9, 1, false); pci[0].header_type = 0x80; refused("reason=multifunction", "at=00:01.0 value=00000080");
-    /* master snooping (pre-fx-tdfxall rule kept) */
-    board_setup(9, 1, false); chip.config[16] |= 0x00001000u; refused("reason=die_snoop", "at=00:01.0 value=00001400");
+    /* a single-die master left snooping: adopted as well (Part 11) */
+    board_setup(9, 1, false); chip.config[16] |= 0x00001000u; adoptable();
     /* accepted: a single-function device answering every function number
      * with function 0 has no slave; two dies found by direct reads only */
     board_setup(9, 1, false); chip.alias_functions = true;
@@ -811,6 +825,116 @@ static void test_topology(void)
     board_setup(7, 1, false);
     CHECK(tdfx_driver.probe(&pci[0]) && tdfx_driver.eligible(&fb));
     CHECK(!chip.bad_access && live_claims() == 0);
+}
+/* fx-tdfxfin Part 11: the board as a Glide SLI/AA program leaves it (the
+ * enable branches of hwcSetSLIAAMode, lin_mode.c): slaves snooping the
+ * master, the master's swap control, enhanced video, SLI and AA LFB routing,
+ * the AA depth aperture and miscellaneous control, slave DACs and video
+ * processors running. start adopts it: the original disable branch runs on
+ * every die before the DDX, the desktop owns a normalized board, and handback
+ * restores the firmware decodes with the controls that branch gives the
+ * captured configuration. A failed adoption or DDX start restores the
+ * inherited board exactly. */
+#define INHERIT_SNOOP_MASK 0x4ffff800u /* the disable branch's cfgInitEnable bits (h3defs.h), << 8 */
+#define SLAVE_DACMODE 0x4cu
+#define SLAVE_VIDPROCCFG 0x5cu
+static uint32_t slave_reg(unsigned fn, unsigned offset) { uint32_t v; memcpy(&v, slave_windows[fn-1] + offset, 4); return v; }
+static void slave_set(unsigned fn, unsigned offset, uint32_t v) { memcpy(slave_windows[fn-1] + offset, &v, 4); }
+static void inherit_board(unsigned dies)
+{
+    chip.config[16] |= 0x06000000u; /* SST_SWAP_MASTER | SST_SWAPBUFFER_ALGORITHM */
+    chip.config[32] = 0x00000001u; chip.config[33] = 0x00100010u; chip.config[34] = 0x000000ffu;
+    chip.config[35] = dies > 1 ? 0x1d000040u : 0; chip.config[36] = 0x00ff0080u;
+    chip.config[37] = 0x1c000123u; chip.config[43] = 0x00000005u;
+    for (unsigned fn = 1; fn < dies; fn++) {
+        uint32_t *c = chip.die_config[fn];
+        c[16] |= 0x00007800u; c[32] = 0x00000003u; c[33] = 0x00100000u; c[35] = 0x1d000040u;
+        c[36] = 0x00ff0080u; c[37] = 0x1c000123u; c[43] = 0x00000005u;
+        slave_set(fn, SLAVE_DACMODE, 0);             /* DPMS on */
+        slave_set(fn, SLAVE_VIDPROCCFG, 0x00000081u); /* video processor enabled */
+    }
+}
+/* lin_mode.c 1514-1549 on one die's configuration */
+static void normalized(uint32_t *c, unsigned fn)
+{
+    c[16] &= ~INHERIT_SNOOP_MASK;
+    c[32] = fn ? 0x03000000u : 0; /* SST_CFG_DAC_HSYNC_TRISTATE | SST_CFG_DAC_VSYNC_TRISTATE on slaves */
+    c[33] = c[34] = c[35] = c[36] = c[37] = c[43] = 0;
+}
+static void test_inherited(const char *name)
+{
+    scenario = name;
+    bool one = !strcmp(name, "inherited_1"), four = !strcmp(name, "inherited_4");
+    bool write = !strcmp(name, "inherited_write"), ddx_fail = !strcmp(name, "inherited_ddx");
+    unsigned dies = four ? 4 : one ? 1 : 2;
+    board_setup(9, dies, !one);
+    inherit_board(dies);
+    if (ddx_fail) chip.io[R_VIDPROCCFG / 4] |= 1u << 3; /* the DDX refuses the kept frame */
+    uint32_t master[64], slaves[4][64], dac[4] = {0}, proc[4] = {0};
+    memcpy(master, chip.config, sizeof(master));
+    memcpy(slaves, chip.die_config, sizeof(slaves));
+    for (unsigned fn = 1; fn < dies; fn++) { dac[fn] = slave_reg(fn, SLAVE_DACMODE); proc[fn] = slave_reg(fn, SLAVE_VIDPROCCFG); }
+    struct chip_display firmware, now;
+    chip_display(&chip, &firmware);
+    memcpy(reference, chip.vram, fb.size);
+    CHECK(tdfx_driver.probe(&pci[0]) && !board_klogs && !config_writes);
+    if (write) fail_config_offset = 0x8c; /* cfgSliLfbCtrl: first written by the disable branch */
+    const struct accel_ops *ops = activate();
+    CHECK(board_klogs == 1 && strstr(board_klog, "[tdfx] board adopted result="));
+    char want[64];
+    /* the first die found is the master, with its enhanced video on */
+    CHECK(strstr(board_klog, "reason=die_video at=00:01.0 value=00000001"));
+    snprintf(want, sizeof(want), "dies=%u inherited=%x", dies, (1u << dies) - 1u);
+    CHECK(strstr(board_klog, want));
+    if (write || ddx_fail) {
+        CHECK(!ops && strstr(board_klog, write ? "result=-5 " : "result=0 "));
+        CHECK(live_claims() == 0 && !mapped_windows);
+        CHECK(!memcmp(master, chip.config, sizeof(master)) && !memcmp(slaves, chip.die_config, sizeof(slaves)));
+        for (unsigned fn = 1; fn < dies; fn++)
+            CHECK(slave_reg(fn, SLAVE_DACMODE) == dac[fn] && slave_reg(fn, SLAVE_VIDPROCCFG) == proc[fn]);
+        chip_display(&chip, &now);
+        CHECK(!memcmp(&firmware, &now, sizeof(now)));
+        bool ready = true, used; const char *why = 0;
+        tdfx_driver.summary(&ready, &used, &why);
+        CHECK(!ready && why && !strcmp(why, write ? "board_adoption_refused" : "overlay_bits"));
+        CHECK(!chip.bad_access && !chip.out_of_bounds);
+        return;
+    }
+    CHECK(ops && strstr(board_klog, "result=0 ") && strstr(start_klog, "result=0 reason="));
+    struct tdfx_engine *e = (struct tdfx_engine *)ops->ctx;
+    CHECK(e->dies == dies && live_claims() == 6 + (dies > 1 ? 2*(dies-1) : 0));
+    board_claims(dies);
+    /* the original disable branch ran on every die */
+    for (unsigned fn = 0; fn < dies; fn++) {
+        const uint32_t *c = fn ? chip.die_config[fn] : chip.config;
+        CHECK(!(c[16] & INHERIT_SNOOP_MASK) && c[32] == (fn ? 0x03000000u : 0));
+        CHECK(!c[33] && !c[34] && !c[35] && !c[36] && !c[37] && !c[43]);
+        if (fn) CHECK(slave_reg(fn, SLAVE_DACMODE) == 0xau && slave_reg(fn, SLAVE_VIDPROCCFG) == 0x80u);
+    }
+    CHECK(tdfx_driver.probe(&pci[0]) && board_klogs == 1); /* nothing left to adopt */
+    /* 2D on the master die against swdib */
+    struct fb_device ref = fb; ref.mapped = reference;
+    struct fb_rect r = {64, 32, 200, 120};
+    uint32_t colour = swdib_pack(&fb, 0x2050a0);
+    CHECK(!ops->fill_rect(ops->ctx, &r, colour)); swdib_fill(&ref, &r, colour);
+    CHECK(!ops->sync(ops->ctx));
+    CHECK(frame_is_reference());
+    CHECK(!tdfx_driver.attempt_end(&vfs));
+    CHECK(!ops->stop(ops->ctx));
+    CHECK(live_claims() == 0 && mapped_windows == 0);
+    chip_display(&chip, &now);
+    CHECK(!memcmp(&firmware, &now, sizeof(now)));
+    /* handback: the firmware decodes, the controls as the disable branch
+     * leaves them, slave outputs off */
+    normalized(master, 0);
+    CHECK(!memcmp(master, chip.config, sizeof(master)));
+    for (unsigned fn = 1; fn < dies; fn++) {
+        normalized(slaves[fn], fn);
+        CHECK(!memcmp(slaves[fn], chip.die_config[fn], sizeof(slaves[fn])));
+        CHECK(slave_reg(fn, SLAVE_DACMODE) == 0xau && slave_reg(fn, SLAVE_VIDPROCCFG) == 0x80u);
+    }
+    CHECK(!chip.bad_access && !chip.out_of_bounds);
+    tdfx_module_exit();
 }
 /* fx-kmod K2: TDFX.CKM. Nomination from the manifest alone (the Voodoo3 stub), the real provider
  * bound, started, refused while a full screen is up, stopped, exit gives the three windows back,
@@ -884,6 +1008,7 @@ int main(int argc, char **argv)
     else if (!strcmp(only, "voodoo5_2_plain")) test_board(9, 2, false);
     else if (!strcmp(only, "voodoo5_4")) test_board(9, 4, true);
     else if (!strcmp(only, "topology")) test_topology();
+    else if (!strncmp(only, "inherited_", 10)) test_inherited(only);
     else if (!strncmp(only, "reset", 5)) test_reset(only);
     else if (!strncmp(only, "board_", 6)) test_board_failure(only);
     else if (!strcmp(only, "mesa_reset")) test_mesa_reset();

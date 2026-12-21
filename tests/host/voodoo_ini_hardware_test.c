@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "voodoo_model.h"
+#include "voodoo_native_window.h"
 #include "src/kernel/drivers/video/voodoo/voodoo_owner.h"
 #include "sdk/voodoo/glide/glue_internal.h"
 #include "sdk/mesa/ciuki_mesa.h"
@@ -280,7 +281,7 @@ static void custom_selection(const char *path)
     struct vm m; vm_init(&m, chip, DAC_ATT, 4, 2, 4, 4);
     m.dac_mir_override = 0x56; /* DAC requires the custom manufacturer's ID. */
     m.fbi[VR_FBIINIT7] = 0; /* 50 MHz, provided by the original sample file. */
-    struct voodoo_io io = {&m, vm_cfg_read, vm_cfg_write, vm_read, vm_write, vm_write16, vm_now, vm_delay};
+    struct voodoo_io io = {&m, vm_cfg_read, vm_cfg_write, vm_read, vm_write, vm_write16, vm_now, vm_delay, vm_lfb};
     const struct voodoo_display display_owner = {NULL, acquire, relinquish};
     assert(!voodoo_owner_claim(&owner, &io, device, 3, &display_owner));
     unsigned writes = m.init_enable_writes;
@@ -313,7 +314,7 @@ static void production(const char *text, size_t bytes, const char *path)
 {
     struct vm m; vm_init(&m, 1, DAC_TI, 4, 2, 4, 4);
     m.fbi[VR_FBIINIT7] = 0; /* documented 50 MHz strap, matching shipped INI */
-    const struct voodoo_io io = {&m, vm_cfg_read, vm_cfg_write, vm_read, vm_write, vm_write16, vm_now, vm_delay};
+    const struct voodoo_io io = {&m, vm_cfg_read, vm_cfg_write, vm_read, vm_write, vm_write16, vm_now, vm_delay, vm_lfb};
     const struct voodoo_display display = {NULL, acquire, relinquish};
     assert(!voodoo_owner_claim(&owner, &io, 2, 2, &display));
     size_t size = sizeof(struct cm_voodoo_ini) + bytes;
@@ -346,7 +347,7 @@ static void production(const char *text, size_t bytes, const char *path)
     /* Actual native client bind/discovery/request selection; no i386 draw
      * instruction or returned-pointer access is executed by this fixture. */
     assert(!setenv("VOODOO2_FILE", path, 1));
-    unsigned char *window = calloc(1, CM_VOODOO_GLIDE_WINDOW_BYTES);
+    unsigned char *window = voodoo_native_window(CM_VOODOO_GLIDE_WINDOW_BYTES);
     struct cm_voodoo_glide_io client = {exchange, window, CM_VOODOO_OPEN_FULLSCREEN, NULL};
     cm_voodoo_glide_bind(&client);
     assert(!cm_voodoo_glide_board());
@@ -354,7 +355,7 @@ static void production(const char *text, size_t bytes, const char *path)
     assert(!cm_voodoo_glide_video(7, 0, 2, 1, NULL));
     assert(owner.ini && owner.video && owner.fullscreen);
     assert(!cm_voodoo_glide_close());
-    cm_voodoo_glide_bind(NULL); free(window); assert(!unsetenv("VOODOO2_FILE"));
+    cm_voodoo_glide_bind(NULL); munmap(window, CM_VOODOO_GLIDE_WINDOW_BYTES); assert(!unsetenv("VOODOO2_FILE"));
     assert(!owner.ini && !live_allocations && !vm_enable(&m));
     request->text_bytes--;
     unsigned writes = m.init_enable_writes;

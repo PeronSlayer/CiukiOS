@@ -1,5 +1,15 @@
 # Kernel compilation views of pinned Glide h5
 
+## fx-tdfxfin Part 11: returned-pointer LFB trap (2026-12-21)
+
+Pin, generated views and the 106-function original inventory are unchanged.
+The kernel READ_BUFFER boundary keeps the Part 9 third-color correction for
+its own copied reads. Client patches 0010 and 0011 (listed in
+sdk/voodoo/glide/PATCHES.md) are removed: application pointers returned by
+grLfbLock now fault into the kernel instruction executor, so the original
+CVG Glide3 glfb.c raw-read refusal and grLfbReadRegion swap correction run
+unchanged, and no copied value is corrected twice.
+
 ## fx-tdfxfin Part 9: monitor roles and third-color storage (2026-12-21)
 
 Pin and original function inventory remain unchanged: 106 complete original

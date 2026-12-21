@@ -794,3 +794,28 @@ floating-point gamma entry points/arithmetic, exact returned-pointer LFB
 events, explicit multisample GL/WGL semantics and inherited live SLI/AA
 adoption. The existing one-board Voodoo1/2 resource authority is unchanged.
 Support tiers are retained; this section makes no lane-completeness claim.
+
+## fx-tdfxfin Part 11: inherited SLI/AA adoption and multisample contract
+
+Host evidence only (chip model, no image or board). `tests/host/test_tdfx.py`
+adds five scenarios: `inherited_1`, `inherited_2` and `inherited_4` adopt a
+single, two- and four-die board left with snooping slaves, master swap
+control, enhanced video, SLI/AA LFB routing, AA depth aperture and misc
+control, and running slave DACs/video processors; every die is normalized
+by the original disable branch before the DDX, 2D runs on the master, and
+stop restores the firmware display and decodes with the normalized
+controls. `inherited_write` (one failed `cfgSliLfbCtrl` write inside the
+original branch) and `inherited_ddx` (the DDX refuses the kept frame)
+restore the complete inherited configuration and slave registers and keep
+the firmware path. `topology`/`identity` now prove that probing an
+inherited board is read-only and logs no refusal; foreign SLI/AA adapters
+are still refused.
+
+`tests/host/test_mesa_tdfx_wgl.py` (and `--sli`, which includes the 32
+forced-FSAA sessions) checks the upstream multisample contract in every WGL
+session: zero sample buffers and samples, retained `GL_MULTISAMPLE` state,
+no 3dfx or WGL multisample extension, and the original `aaCtrl` on every die
+while `GL_MULTISAMPLE` alternates between frames. Design records:
+[family contract](../design/f7-family-3dfx-voodoo.md#fx-tdfxfin-part-11) and
+[port record](../design/tdfx-ddx-port.md#fx-tdfxfin-part-11-inherited-sliaa-adoption-and-multisample-contract).
+Exact commands and exit codes are in `build/codex/tdfxfin-report.md`.

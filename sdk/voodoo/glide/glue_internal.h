@@ -6,7 +6,6 @@
 #include <stdint.h>
 #include "glue.h"
 extern int cm_voodoo_glide_opened;
-extern uint32_t cm_voodoo_glide_epoch;
 /* 0 once the board is identified and its memory known (QUERY: the kernel
  * runs Glide's detection path at the first QUERY, fx-voodoo12 round 3),
  * else -errno. */

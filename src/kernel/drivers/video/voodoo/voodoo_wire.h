@@ -39,12 +39,14 @@ enum {
     CM_VOODOO_PAIR_READY,      /* completed original SLI setup, all-die idle proof */
     CM_VOODOO_QUERY_VIDEO,     /* copied initialization settings during original discovery */
     CM_VOODOO_LFB_ACCESS,      /* one copied, ordered CPU LFB transaction */
+    CM_VOODOO_LFB_TRAP,        /* copied cm_voodoo_lfb_trap: the session's returned-pointer aperture */
 };
 /* Private bus-access boundary. offset is relative to the 4 MiB LFB
  * aperture, never a physical or process pointer. Reads preserve the
  * current hardware selector/origin/swizzle and return value only on
- * success. Store widths have exactly the existing RECORDS admission.
- * This record does not intercept accesses to an application's RAM window. */
+ * success. fx-tdfxfin Part 11: bytes 1, 2 or 4 at any byte offset, one
+ * exact operand (voodoo_owner_lfb_operand); a store is admitted when the
+ * RECORDS covering its dwords would be. */
 #define CM_VOODOO_LFB_LOAD 0u
 #define CM_VOODOO_LFB_STORE 1u
 struct cm_voodoo_lfb_access {
@@ -52,6 +54,20 @@ struct cm_voodoo_lfb_access {
     uint32_t bytes;
     uint32_t operation;
     uint32_t value;
+};
+/* fx-tdfxfin Part 11: the process's own 4 MiB range that Glide's lfb_ptr
+ * addresses (the board window's LFB part), reserved without access. enable 1
+ * registers it for the open session (page aligned, exactly
+ * CM_VOODOO_LFB_TRAP_BYTES, inside user space); 0 removes it. A page fault
+ * there executes the instruction in the kernel with each operand inside the
+ * range one exact LFB operand (ciuki/user_trap.h), in program order; no
+ * device page is mapped into the process. CLOSE and the session's end
+ * remove it. */
+#define CM_VOODOO_LFB_TRAP_BYTES 0x400000u
+struct cm_voodoo_lfb_trap {
+    uint32_t address;
+    uint32_t bytes;
+    uint32_t enable;
 };
 struct cm_voodoo_info {
     uint32_t device, revision, dac, fbi_mb, tmus, tmu_mb[2];

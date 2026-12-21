@@ -36,6 +36,7 @@
 #include "glue.h"
 #include "voodoo_model.h"
 #include "../../src/kernel/drivers/video/voodoo/voodoo_owner.h"
+#include "user_trap_host.h"
 
 #if CIUKI_VOODOO_CHIP_DEVICE == 2
 #define CHIP_CVG 1
@@ -136,11 +137,12 @@ static void setup(void)
 {
     if (CHIP_CVG) vm_init(&m, 1, DAC_ICS, 4, 2, 4, 4);       /* Voodoo2 12 MiB */
     else vm_init(&m, 0, DAC_ATT, 2, 1, 2, 0);                 /* Voodoo Graphics 4 MiB */
-    struct voodoo_io io = {&m, vm_cfg_read, vm_cfg_write, vm_read, vm_write, vm_write16, vm_now, vm_delay};
+    struct voodoo_io io = {&m, vm_cfg_read, vm_cfg_write, vm_read, vm_write, vm_write16, vm_now, vm_delay, vm_lfb};
     struct voodoo_display d = {&desk, desk_acquire, desk_release};
     memset(commands, 0, sizeof(commands));
     last_error = 0;
     CHECK(voodoo_owner_claim(&owner, &io, CHIP_CVG ? 0x0002 : 0x0001, 2, &d) == 0);
+    user_trap_host_voodoo(&owner, PID);
 }
 
 static uint32_t pixel(int buffer, uint32_t x, uint32_t y)
@@ -688,7 +690,9 @@ static void scenario(int fullscreen, int refuse)
         /* the window is top-down like the screen: GL y 440 (cyan texels) is
          * window row 39, GL y 350 (yellow texels) row 129 */
         CHECK(ram[39 * W + 130] == 0xff00fcf8u && ram[129 * W + 130] == 0xfff8fc00u);
-        CHECK(cm_voodoo_glide_stats.reads >= 1 || commands[CM_VOODOO_READ_BUFFER - 0x50] >= 1);
+        /* FXgetImage's grLfbReadRegion read the board (fx-tdfxfin Part 11:
+         * Glide's own loads, through the store seam or the kernel's trap) */
+        CHECK(owner.stats.lfb_loads >= 1);
     }
     safety("swap");
     cm_destroy(c);

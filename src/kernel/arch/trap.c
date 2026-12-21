@@ -130,6 +130,7 @@ static bool try_expected(struct trap_frame *tf)
     return true;
 }
 
+bool display_addin_user_fault(struct proc_thread *, struct trap_frame *, uint32_t) __attribute__((weak)); /* ciuki/display_addin.h */
 void trap_dispatch(struct trap_frame *tf)
 {
     /* Recover before the pinned-context assertion/fatal exception path.
@@ -262,6 +263,9 @@ native:
             bool saved_syscall=thread->in_syscall;
             thread->in_syscall=true; /* a sleeping pager must unwind on exit */
             int page=tf->vector==14?ua_fault(thread->process->memory,cr2,tf->err):-EFAULT;
+            /* fx-tdfxfin Part 11: a 3D add-in board's trapped window
+             * (ciuki/user_trap.h) executes the instruction instead. */
+            if (page && tf->vector==14 && display_addin_user_fault && display_addin_user_fault(thread,tf,cr2)) page=0;
             thread->in_syscall=saved_syscall;
             if (thread->process->state==PROC_STOPPING) task_exit(thread->process->raw_exit);
             if (page && (!w32_fault || !w32_fault(tf, cr2))) proc_signal_fault(tf, cr2);

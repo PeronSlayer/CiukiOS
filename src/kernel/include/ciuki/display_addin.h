@@ -21,6 +21,7 @@ struct process;
 struct proc_thread;
 struct pci_func;
 struct ciuki_w32_render3d_args;
+struct trap_frame;
 struct CKM_SCHEMA(CKM_ADDIN) display_addin {
     const char *id;                 /* short ASCII id, the binding's log tag */
     const char *name;
@@ -51,6 +52,14 @@ struct CKM_SCHEMA(CKM_ADDIN) display_addin {
     /* The terminal power sequences (forced off, orderly shutdown); not
      * standby. Bounded; never a refusal. */
     void (*power_down)(void);
+    /* fx-tdfxfin Part 11: a ring-3 page fault the address space did not
+     * resolve, in the faulting thread with interrupts enabled. true: the
+     * board's trapped window (ciuki/user_trap.h) executed the instruction
+     * and the thread resumes from the frame; false: the exception tf names is
+     * delivered: the page fault as before (not the board's, or nothing
+     * retired), or the exception the instruction raised instead (tf->vector
+     * changed: #DE, #DB, #BR, #UD, #GP, #MF, #XM). */
+    bool (*user_fault)(struct proc_thread *, struct trap_frame *, uint32_t address);
 };
 /* Dispatchers (drivers/video/addin.c). The callers name them weakly so the
  * host fixtures that link a caller without the table still link. */
@@ -61,4 +70,5 @@ bool display_addin_route(struct proc_thread *, struct ciuki_w32_render3d_args *,
 void display_addin_process_exit(struct process *);
 void display_addin_display_event(uint32_t pid, const char *reason);
 void display_addin_power_down(void);
+bool display_addin_user_fault(struct proc_thread *, struct trap_frame *, uint32_t address);
 #endif

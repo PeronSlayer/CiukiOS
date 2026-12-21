@@ -471,6 +471,31 @@ explicit GL/WGL multisampling and inherited active VSA storage adoption
 remain code obligations. Native results do not establish original i386
 execution, H1, normal LeakSanitizer, an image or physical qualification.
 
+## fx-tdfxfin Part 11: trapped returned-pointer LFB accesses
+
+Native and i386 host evidence only. The differential test
+`tests/host/test_user_trap.py` runs 92 instruction cases on the host CPU
+and through `user_trap_execute` (via a SIGSEGV harness that converts the
+signal frame into a trap frame) and compares registers, defined flags,
+the FXSAVE image, memory and operand widths; it also compiles the kernel
+objects with the canonical flags and runs the module audit. The Glide2x
+and Glide3x sst1/cvg sessions and the Mesa 6.2.1 triangle/registry suites
+now reach the LFB only through trapped pointer instructions (fullscreen,
+windowed, triple, locks, region reads); the binding fixture covers trap
+registration, fault dispatch, foreign processes and refusals. The
+suites below ran without CIUKI_SKIP_I386, CIUKI_SKIP_H1 or disabled leak
+detection:
+
+```bash
+nice -n 19 timeout 900 python3 tests/host/test_user_trap.py
+nice -n 19 timeout 900 python3 tests/host/test_voodoo.py
+nice -n 19 timeout 900 python3 tests/host/test_voodoo_glide.py
+nice -n 19 timeout 900 python3 tests/host/test_voodoo_mesa.py
+```
+
+The complete verification table is in `build/codex/tdfxfin-report.md`.
+These results do not establish an image, QEMU or physical qualification.
+
 ## Round 5 (2026-11-26)
 
 Directive section "Round 5". Design record: `docs/design/f7-family-3dfx-voodoo.md` "fx-voodoo12 round 5". Host evidence

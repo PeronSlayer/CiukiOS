@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include <ciuki/abi.h>
+#include <ciuki/arch.h>
 #include <ciuki/display_addin.h>
 #include <ciuki/kmod.h>
 
@@ -161,6 +162,19 @@ void display_addin_display_event(uint32_t pid, const char *reason)
         if (entries[i].ops->display_event) entries[i].ops->display_event(pid,reason);
         kmod_leave(b);
     }
+}
+bool display_addin_user_fault(struct proc_thread *t, struct trap_frame *tf, uint32_t address)
+{
+    bool done=false;
+    /* An add-in that claimed the fault may instead name the exception the
+     * instruction raised (tf->vector, ciuki/user_trap.h); none is asked after. */
+    for (unsigned i=0;i<ARRAY_SIZE(entries) && !done && tf->vector==14;i++) {
+        struct kmod_binding b=entries[i].binding;
+        if (!entries[i].ops || !entries[i].ops->user_fault || !kmod_enter(b)) continue;
+        done=entries[i].ops->user_fault(t,tf,address);
+        kmod_leave(b);
+    }
+    return done;
 }
 void display_addin_power_down(void)
 {

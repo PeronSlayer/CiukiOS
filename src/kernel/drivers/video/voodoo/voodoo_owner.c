@@ -23,6 +23,7 @@
 #define EACCES_ 13
 #define ETIMEDOUT_ 110
 #define ENOSPC_ 28
+#define EOPNOTSUPP_ 95
 #define RING_END_ADJUST 16u          /* cvg fxglide.h FIFO_END_ADJUST: nop + jmp + pad */
 
 static uint32_t rd(struct voodoo_owner *o, uint32_t at) { return o->io.read(o->io.ctx, at); }
@@ -469,6 +470,7 @@ int voodoo_owner_open(struct voodoo_owner *o, uint32_t session, const struct cm_
     l.peer_yorigin = peer_origin;
     voodoo_verify_init(&o->verifier, &l);
     o->state = VOODOO_SESSION; o->session = session; o->ring_at = 0; o->fifo_free = 0; o->lost_reason = 0;
+    o->trap_on = false; o->trap_base = 0;
     o->stats.opens++;
     /* Round 2 point 9: a refused relay (the desktop keeps the monitor: mode
      * change, DOS full screen, another owner) opens the session windowed,
@@ -537,50 +539,144 @@ int voodoo_owner_idle(struct voodoo_owner *o, uint32_t session)
     return engine_idle(o) ? lost(o, "idle_timeout") : 0;
 }
 
-/* Individual copied bus transactions. The caller holds the same owner
- * reservation as RECORDS/PACKETS. In particular a load never borrows the
- * region-copy routine, which temporarily substitutes a read selector. */
-static int lfb_access(struct voodoo_owner *o, uint32_t session, struct cm_voodoo_lfb_access *a)
+/* fx-tdfxfin Part 11: one exact CPU operand on the LFB aperture. Both the
+ * copied CM_VOODOO_LFB_ACCESS record (Glide's own GET/GET16/SET seam) and
+ * the kernel's interception of instructions using the application's
+ * returned grLfbLock pointer (driver.c voodoo_user_fault, vm/user_trap.c)
+ * arrive here, one operand at a
+ * time, in the processor's order. offset is relative to the 4 MiB LFB
+ * aperture; bytes is 1, 2 or 4 at any byte offset. voodoo_io.lfb repeats the
+ * operand with its own width at its own address, so the processor issues
+ * the application's bus cycles and byte enables (an operand crossing a
+ * dword boundary is split by the processor, Intel SDM Vol. 3A 9.1.1). The
+ * hardware alone decides what a byte or partial store does to a pixel.
+ *
+ * Stores: an aligned 2- or 4-byte operand is admitted exactly as the
+ * RECORDS of the same width; any other operand is admitted when every
+ * aligned dword it touches would be (a byte-enable subset of a pixel pair
+ * or wide pixel cannot reach outside the pixels of its dword). Then the
+ * RECORDS replay bracket: ring idle and the original sst1InitLfbLock/Unlock
+ * on Voodoo2, PCI FIFO room on Voodoo Graphics.
+ * Loads: the engine is fenced, the hardware read selector, origin and
+ * swizzle stay as the client left them, and the die owning each physical
+ * scanline answers (an operand crossing into a row of the other SLI die is
+ * repeated on each die for its part). */
+static int lfb_store(struct voodoo_owner *o, uint32_t offset, uint32_t bytes, uint32_t value)
 {
-    int e = live(o, session);
-    if (e) return e;
-    if ((a->bytes != 2u && a->bytes != 4u) || a->operation > CM_VOODOO_LFB_STORE ||
-        (a->offset & (a->bytes-1u)) || a->offset > 0x400000u-a->bytes) return -EINVAL_;
-    if (a->operation == CM_VOODOO_LFB_STORE) {
-        uint32_t words[2] = {VD_LFB_ADDR + a->offset, a->value};
-        if (a->bytes == 2u) words[0] |= VOODOO_REC_16BIT;
-        return voodoo_owner_submit(o, session, false, words, 2);
+    uint32_t words[4], n = 0;
+    if ((bytes == 2u || bytes == 4u) && !(offset & (bytes - 1u))) {
+        words[n++] = (VD_LFB_ADDR + offset) | (bytes == 2u ? VOODOO_REC_16BIT : 0u);
+        words[n++] = value;
+    } else {
+        for (uint32_t d = offset & ~3u; d < offset + bytes; d += 4u) {
+            words[n++] = VD_LFB_ADDR + d;
+            words[n++] = 0;
+        }
     }
-    /* LFB reads always address 16-bit pixel pairs, independently of the
-     * write format. The existing session owns only its visible buffers;
-     * reject padding, missing auxiliary and reserved selectors before I/O. */
+    int e = voodoo_verify_records(&o->verifier, words, n);
+    if (e) { o->stats.refused++; o->verifier.stats.refused++; return e; }
+    if (!o->io.lfb) return -EOPNOTSUPP_;
+    if (o->board.cmdfifo) {
+        e = ring_idle(o);
+        if (!e) e = voodoo_lfb_lock(&o->board);
+    }
+    if (!e) e = room(o);
+    if (!e) (void)o->io.lfb(o->io.ctx, VD_LFB_ADDR + offset, bytes, 1u, value);
+    if (!e && o->board.cmdfifo) e = voodoo_lfb_unlock(&o->board);
+    if (e) return lost(o, "replay_timeout");
+    voodoo_verify_commit(&o->verifier);
+    o->stats.lfb_stores++;
+    return 0;
+}
+/* The read layout: 16-bit pixel pairs, 2048-byte rows, whatever the write
+ * format. 0 with the physical row of byte `at`, or -EINVAL_. */
+static int lfb_row(const struct voodoo_owner *o, uint32_t at, uint32_t *physical_y)
+{
+    const struct voodoo_layout *l = &o->verifier.l;
+    uint32_t mode = o->verifier.cur[0][VR_LFBMODE], buffer = (mode >> VD_LFB_READBUF_SHIFT) & 3u;
+    uint32_t x = (at >> 1) & 1023u, y = at >> 11;
+    uint32_t py = mode & VD_LFB_YORIGIN ? (l->yorigin-y) & 1023u : y;
+    if (buffer > CM_VOODOO_READ_AUX || (buffer == CM_VOODOO_READ_AUX && !l->naux) || at >= 0x200000u ||
+        py >= l->height || x >= l->width) return -EINVAL_;
+    *physical_y = py;
+    return 0;
+}
+static int lfb_load_part(struct voodoo_owner *o, uint32_t offset, uint32_t bytes, uint32_t physical_y, uint32_t *value)
+{
     const struct voodoo_layout *l = &o->verifier.l;
     uint32_t mode = o->verifier.cur[0][VR_LFBMODE];
-    uint32_t buffer = (mode >> VD_LFB_READBUF_SHIFT) & 3u;
-    uint32_t x = (a->offset >> 1) & 1023u, y = a->offset >> 11;
-    uint32_t physical_y = mode & VD_LFB_YORIGIN ? (l->yorigin-y) & 1023u : y;
-    if (buffer > CM_VOODOO_READ_AUX || (buffer == CM_VOODOO_READ_AUX && !l->naux) ||
-        a->offset >= 0x200000u || physical_y >= l->height || x >= l->width || a->bytes/2u > l->width-x) return -EINVAL_;
-    if (engine_idle(o)) return lost(o, "lfb_access_idle");
+    bool slave = o->board.sli_enabled && (physical_y & 1u);
+    const struct voodoo_io *io = slave && o->board.chip == VOODOO_CVG ? &o->peer_io : &o->io;
+    if (!io->lfb) return -EOPNOTSUPP_;
     /* SST-1 has a shared BAR and an original PCI-owner switch. CVG has
      * independent resources; address the die owning the physical scanline.
      * Translate a slave's address when its protected origin differs; the
      * hardware's read mode and both protected origins stay unchanged. */
-    bool slave = o->board.sli_enabled && (physical_y & 1u);
     if (slave && o->board.chip == VOODOO_SST1 && voodoo_sli_pci_owner(&o->board, true))
         return lost(o, "lfb_access_owner");
-    uint32_t offset = a->offset;
     if (slave && (mode & VD_LFB_YORIGIN)) {
         uint32_t peer_y = (l->peer_yorigin-physical_y) & 1023u;
-        offset = peer_y*VD_LFB_STRIDE + (a->offset & (VD_LFB_STRIDE-1u));
+        offset = peer_y*VD_LFB_STRIDE + (offset & (VD_LFB_STRIDE-1u));
     }
-    uint32_t at = VD_LFB_ADDR + (offset & ~3u);
-    uint32_t value = slave && o->board.chip == VOODOO_CVG ? o->peer_io.read(o->peer_io.ctx, at) : rd(o, at);
+    uint32_t v = io->lfb(io->ctx, VD_LFB_ADDR + offset, bytes, 0u, 0u);
     if (slave && o->board.chip == VOODOO_SST1 && voodoo_sli_pci_owner(&o->board, false))
         return lost(o, "lfb_access_restore");
-    if (a->bytes == 2u) value = (value >> ((a->offset & 2u)*8u)) & 0xffffu;
-    a->value = value;
+    *value = bytes >= 4u ? v : v & ((1u << (8u * bytes)) - 1u);
     return 0;
+}
+static int lfb_load(struct voodoo_owner *o, uint32_t offset, uint32_t bytes, uint32_t *value)
+{
+    uint32_t first, last;
+    if (lfb_row(o, offset, &first) || lfb_row(o, offset + bytes - 1u, &last)) return -EINVAL_;
+    if (!o->io.lfb || (o->board.chip == VOODOO_CVG && o->board.sli_enabled && !o->peer_io.lfb)) return -EOPNOTSUPP_;
+    if (engine_idle(o)) return lost(o, "lfb_access_idle");
+    bool split = o->board.sli_enabled && ((first ^ last) & 1u);
+    if (!split) {
+        int e = lfb_load_part(o, offset, bytes, first, value);
+        if (!e) o->stats.lfb_loads++;
+        return e;
+    }
+    /* Only an operand crossing a 2048-byte row boundary reaches two dies.
+     * Each die serves its own bytes; a three-byte remainder is the
+     * processor's halfword plus byte (no single access has that width). */
+    uint32_t result = 0, done = 0;
+    while (done < bytes) {
+        uint32_t at = offset + done, row_end = (at | (VD_LFB_STRIDE - 1u)) + 1u;
+        uint32_t n = row_end - at < bytes - done ? row_end - at : bytes - done, py, v;
+        if (n == 3u) n = (at & 1u) ? 1u : 2u;
+        if (lfb_row(o, at, &py)) return -EINVAL_;
+        int e = lfb_load_part(o, at, n, py, &v);
+        if (e) return e;
+        result |= v << (8u * done);
+        done += n;
+    }
+    *value = result;
+    o->stats.lfb_loads++;
+    return 0;
+}
+int voodoo_owner_lfb_operand(struct voodoo_owner *o, uint32_t session, uint32_t offset, uint32_t bytes, bool store,
+                             uint32_t *value)
+{
+    int e = live(o, session);
+    if (e) return e;
+    if (!value || (bytes != 1u && bytes != 2u && bytes != 4u) || offset >= 0x400000u || offset > 0x400000u - bytes)
+        return -EINVAL_;
+    return store ? lfb_store(o, offset, bytes, *value) : lfb_load(o, offset, bytes, value);
+}
+bool voodoo_owner_trap_window(const struct voodoo_owner *o, uint32_t session, uint32_t address, uint32_t *base)
+{
+    if (!o || o->state != VOODOO_SESSION || o->session != session || !session || !o->trap_on ||
+        address - o->trap_base >= CM_VOODOO_LFB_TRAP_BYTES) return false;
+    *base = o->trap_base;
+    return true;
+}
+static int lfb_access(struct voodoo_owner *o, uint32_t session, struct cm_voodoo_lfb_access *a)
+{
+    if (a->operation > CM_VOODOO_LFB_STORE) return -EINVAL_;
+    uint32_t value = a->value;
+    int e = voodoo_owner_lfb_operand(o, session, a->offset, a->bytes, a->operation == CM_VOODOO_LFB_STORE, &value);
+    if (!e && a->operation == CM_VOODOO_LFB_LOAD) a->value = value;
+    return e;
 }
 
 /* The window copy of xm_glide.c FXgetImage (grLfbReadRegion of the front
@@ -655,6 +751,7 @@ int voodoo_owner_close(struct voodoo_owner *o, uint32_t session)
     if (o->video) o->video_memory.free(o->video_memory.ctx, o->video);
     o->video = NULL; o->board.video = NULL; o->peer_board.video = NULL;
     o->state = VOODOO_IDLE; o->session = 0; o->ring_at = 0; o->fifo_free = 0;
+    o->trap_on = false; o->trap_base = 0;
     o->stats.closes++;
     return 0;
 }
@@ -734,6 +831,19 @@ int voodoo_owner_control(struct voodoo_owner *o, uint32_t session, unsigned comm
     case CM_VOODOO_LFB_ACCESS:
         if (!data || bytes != sizeof(struct cm_voodoo_lfb_access)) return -EINVAL_;
         return lfb_access(o, session, data);
+    case CM_VOODOO_LFB_TRAP: {
+        const struct cm_voodoo_lfb_trap *t = data;
+        if (!data || bytes != sizeof(*t) || t->enable > 1u) return -EINVAL_;
+        int e = live(o, session);
+        if (e) return e;
+        if (!t->enable) { o->trap_on = false; o->trap_base = 0; return 0; }
+        /* The platform binding checks that the range is the caller's user
+         * space; here only its shape. */
+        if (t->bytes != CM_VOODOO_LFB_TRAP_BYTES || (t->address & 0xfffu) || !t->address ||
+            t->address > 0xffffffffu - CM_VOODOO_LFB_TRAP_BYTES) return -EINVAL_;
+        o->trap_base = t->address; o->trap_on = true;
+        return 0;
+    }
     case CM_VOODOO_RELAY:
         if (!data || bytes != sizeof(struct cm_voodoo_relay)) return -EINVAL_;
         return voodoo_owner_relay(o, session, ((const struct cm_voodoo_relay *)data)->fullscreen != 0);

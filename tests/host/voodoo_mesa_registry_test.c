@@ -44,6 +44,7 @@
 #include "glue.h"
 #include "voodoo_model.h"
 #include "../../src/kernel/drivers/video/voodoo/voodoo_owner.h"
+#include "user_trap_host.h"
 
 #if CIUKI_VOODOO_CHIP_DEVICE == 2
 #define CHIP_CVG 1
@@ -185,9 +186,10 @@ int main(int argc, char **argv)
     setenv("FX_GLIDE_NO_SPLASH", "1", 1);
     if (CHIP_CVG) vm_init(&m, 1, DAC_ICS, 4, 2, 4, 4);       /* Voodoo2 12 MiB */
     else vm_init(&m, 0, DAC_ATT, 2, 1, 2, 0);                 /* Voodoo Graphics 4 MiB */
-    struct voodoo_io io = {&m, vm_cfg_read, vm_cfg_write, vm_read, vm_write, vm_write16, vm_now, vm_delay};
+    struct voodoo_io io = {&m, vm_cfg_read, vm_cfg_write, vm_read, vm_write, vm_write16, vm_now, vm_delay, vm_lfb};
     struct voodoo_display disp = {&desk, desk_acquire, desk_release};
     CHECK(voodoo_owner_claim(&owner, &io, CHIP_CVG ? 0x0002 : 0x0001, 2, &disp) == 0);
+    user_trap_host_voodoo(&owner, PID);
     int with_reader = 1;
     uint32_t want_hz = 60u, want_swap = 1u;          /* interval 1: vSync, (1 - 1) << 1 */
     double gr = scaled(1.3), gg = gr, gb = gr;

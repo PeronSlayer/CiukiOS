@@ -74,6 +74,20 @@ for _x87_index, _x87_opcode in enumerate(("fsts", "fstps", "fstl", "fstpl", "fst
                                          "fistl", "fistpl", "fistpll", "fbstp", "fnstcw", "fnstsw", "fnstenv",
                                          "fnsave", "fnstenv", "fnsave", "fisttps", "fisttpl", "fisttpll")):
     FPU_ALLOWED_PER_FUNCTION[f"fpu_x87_store_eval.op{_x87_index}"] = {_x87_opcode}
+# fx-tdfxfin Part 11: the memory-source twin (arch/x87_load.asm) for the
+# trapped user windows of vm/user_trap.c, admitted label by label in the
+# same way; SSE/MMX stay forbidden there too.
+FPU_ALLOWED_PER_FUNCTION.update({
+    "fpu_x87_load_eval": {"fnsave", "frstor"},
+    "fpu_x87_load_eval.done": {"fnsave", "frstor"},
+})
+for _x87_index, _x87_opcode in enumerate(("fadds", "fmuls", "fcoms", "fcomps", "fsubs", "fsubrs", "fdivs", "fdivrs",
+                                         "faddl", "fmull", "fcoml", "fcompl", "fsubl", "fsubrl", "fdivl", "fdivrl",
+                                         "fiaddl", "fimull", "ficoml", "ficompl", "fisubl", "fisubrl", "fidivl",
+                                         "fidivrl", "fiadds", "fimuls", "ficoms", "ficomps", "fisubs", "fisubrs",
+                                         "fidivs", "fidivrs", "flds", "fldl", "fldt", "fildl", "filds", "fildll",
+                                         "fbld", "fldcw", "fldenv", "fldenv", "frstor", "frstor")):
+    FPU_ALLOWED_PER_FUNCTION[f"fpu_x87_load_eval.op{_x87_index}"] = {_x87_opcode}
 
 
 def frame_flags(source: Path) -> list[str]:

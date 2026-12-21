@@ -365,15 +365,17 @@ static const struct tdfx_io io = {.read = hw_read, .write = hw_write, .now = hw_
  * xf86-video-tdfx 1.5.0 and Glide3x h5 in its DRI build drive one VSA-100:
  * TDFXFindChips counts the board's functions, then "Disable the secondary
  * chips for now" (tdfx_driver.c:593-616); linhwc.c hwcInitRegisters sets
- * numChips=1 (linhwc.c:317-318). A Voodoo5 board is therefore driven on its
- * master die (function 0) only, after a read-only proof that no die takes
- * part in SLI/AA: the bits TDFXDisableSLI (tdfx_sli.c:17-75) clears that make
- * a die snoop the master or join the SLI/AA video and LFB paths. Dies are
- * found as Glide's minihwc.c (configuration of functions 1 and 3 of the
- * master's device, minihwc.c:1779-1811) and TDFXFindChips (functions on the
- * same bus/device) find them. Never a configuration write, never a slave
- * mapping. Offsets and bits: tdfxdefs.h:234-381 (Glide h3defs.h:1861-1922,
- * cfgInitEnable shifted by 8). docs/design/f7-family-3dfx-voodoo.md fx-tdfxall. */
+ * numChips=1 (linhwc.c:317-318). Dies are found as Glide's minihwc.c
+ * (configuration of functions 1 and 3 of the master's device,
+ * minihwc.c:1779-1811) and TDFXFindChips (functions on the same bus/device)
+ * find them. Probing is read-only. Offsets and bits: tdfxdefs.h:234-381
+ * (Glide h3defs.h:1861-1922, cfgInitEnable shifted by 8).
+ * fx-tdfxfin Part 11: a die of this board that still snoops or takes part in
+ * SLI/AA video or LFB paths (the bits TDFXDisableSLI, tdfx_sli.c:17-75, and
+ * the disable branch of Glide's hwcSetSLIAAMode clear) is adopted, not
+ * refused: start normalizes it with that original disable branch before the
+ * DDX runs (board_adopt). Another VSA-100 adapter is still never touched.
+ * docs/design/f7-family-3dfx-voodoo.md fx-tdfxall and fx-tdfxfin Part 11. */
 #define TOPO_ID 0x00u
 #define TOPO_CLASS 0x08u
 #define TOPO_BAR0 0x10u
@@ -389,20 +391,30 @@ static const struct tdfx_io io = {.read = hw_read, .write = hw_write, .now = hw_
 #define TOPO_ENHANCED_VIDEO 0x00000003u /* CFG_ENHANCED_VIDEO_EN, CFG_ENHANCED_VIDEO_SLV */
 #define TOPO_SLI_LFB 0x1f000000u      /* NUMCHIPS_LOG2, CPU_WR_EN, DPTCH_WR_EN, CFG_SLI_RD_EN */
 #define TOPO_AA_LFB 0x1c000000u       /* CFG_AA_LFB_CPU_WR_EN, DPTCH_WR_EN, RD_EN */
-struct topology { unsigned dies; uint8_t bus, dev, fn; uint32_t decode, value; const char *reason; };
+struct topology {
+    unsigned dies; uint8_t bus, dev, fn; uint32_t decode, value; const char *reason;
+    /* Inherited active state on this board's own dies: function mask and the
+     * first die/value found, for the adoption log. */
+    unsigned inherited; uint8_t inherited_fn; uint32_t inherited_value; const char *inherited_reason;
+};
 static struct topology board = {.dies = 1}, board_logged;
 /* Glide3x h5 IS_NAPALM (minihwc.h:520-524, fxhal.h:51-55): device ids 6..15. */
 static bool napalm(uint32_t device) { return device >= 6 && device <= 15; }
-static const char *die_state(const struct pci_func *f, bool master, bool multichip, uint32_t *value)
+static const char *die_state(const struct pci_func *f, uint32_t *value)
 {
     uint32_t init = pci_config(f, TOPO_INIT_ENABLE), video = pci_config(f, TOPO_VIDEO_CTRL0);
     uint32_t sli = pci_config(f, TOPO_SLI_LFB_CTRL), aa = pci_config(f, TOPO_AA_LFB_CTRL);
     if (init & TOPO_SNOOP) { *value = init; return "die_snoop"; }
-    if (master && !multichip && (init & TOPO_MULTI_FUNCTION)) { *value = init; return "multifunction"; }
     if (video & TOPO_ENHANCED_VIDEO) { *value = video; return "die_video"; }
     if (sli & TOPO_SLI_LFB) { *value = sli; return "die_sli"; }
     if (aa & TOPO_AA_LFB) { *value = aa; return "die_aa"; }
     return 0;
+}
+static void inherit(struct topology *t, const char *why, unsigned fn, uint32_t value)
+{
+    if (!why) return;
+    if (!t->inherited) { t->inherited_reason = why; t->inherited_fn = (uint8_t)fn; t->inherited_value = value; }
+    t->inherited |= 1u << fn;
 }
 static bool refuse_topology(struct topology *t, const char *reason, const struct pci_func *at, unsigned fn,
                             uint32_t value)
@@ -441,20 +453,20 @@ static bool topology(const struct pci_func *p, struct topology *t)
         /* Another VSA-100 adapter is not driven, but none may snoop or
          * join an SLI/AA chain either. */
         uint32_t value = 0;
-        const char *why = die_state(o, false, true, &value);
+        const char *why = die_state(o, &value);
         if (why) return refuse_topology(t, why, o, o->fn, value);
     }
     t->dies = !found ? 1u : found == 2u ? 2u : found == 0xeu ? 4u : 0u;
     if (!t->dies) return refuse_topology(t, "die_topology", p, 0, found);
     /* Banshee and Voodoo3 have no SLI/AA configuration registers. */
     if (!napalm(p->device)) return true;
-    uint32_t value = 0;
-    const char *why = die_state(p, true, t->dies > 1, &value);
-    if (why) return refuse_topology(t, why, p, 0, value);
+    uint32_t value = pci_config(p, TOPO_INIT_ENABLE);
+    if (t->dies == 1 && (value & TOPO_MULTI_FUNCTION)) return refuse_topology(t, "multifunction", p, 0, value);
+    inherit(t, die_state(p, &value), 0, value);
     for (unsigned fn = 1; fn < 4; fn++) if (found & (1u << fn)) {
         struct pci_func f = *p;
         f.fn = (uint8_t)fn;
-        if ((why = die_state(&f, false, true, &value))) return refuse_topology(t, why, p, fn, value);
+        inherit(t, die_state(&f, &value), fn, value);
     }
     t->decode = pci_config(p, TOPO_PCI_DECODE);
     return true;
@@ -633,6 +645,95 @@ static int board_sli_end(struct tdfx_engine *e)
     if (e != &engine || !board_binding.state.valid) return -EACCES;
     bool restored;
     return tdfx_port_napalm_end(&board_io, &board_binding.state, &restored);
+}
+/* fx-tdfxfin Part 11: inherited SLI/AA adoption. Glide normalizes a
+ * multichip board at every non-SLI window open and at every release with
+ * the disable branch of hwcSetSLIAAMode (minihwc.c hwcInitVideo 5283-5297,
+ * hwcRestoreVideo 5628-5643; lin_mode.c 1514-1549); its single-chip release
+ * clears the same AA/SLI controls and notes that the ROM should leave them
+ * cleared after any mode change (minihwc.c 5645-5680). X's TDFXDisableSLI
+ * (tdfx_sli.c:17-75) clears the same snoop/SLI/AA/video controls for every
+ * chip. Adoption runs that original branch through the checked board path
+ * before the DDX reads the master, inside the original capture/rollback
+ * transaction (tdfx_port_napalm_begin/end). Until start commits, every
+ * rollback restores the inherited configuration exactly. Once the desktop
+ * owns the board, handback restores the decodes plus the original branch's
+ * result on the captured firmware configuration (baseline): the board is
+ * left as Glide's release leaves it, without stale SLI/AA routing that
+ * would scan the desktop's frame as another die's bands. */
+static struct tdfx_napalm_state adoption;
+static uint32_t inherited[4][ARRAY_SIZE(board_config)], baseline[4][ARRAY_SIZE(board_config)];
+static bool adopting;
+static int config_index(unsigned chip, unsigned offset)
+{
+    if (chip >= board_binding.chips) return -1;
+    for (unsigned i = 0; i < ARRAY_SIZE(board_config); i++) if (board_config[i] == offset) return (int)i;
+    return -1;
+}
+/* The baseline run reads and writes the captured configuration only.
+ * Device registers are not part of the restored configuration: reads give
+ * zero and writes are dropped, so the branch performs no device access. */
+static int baseline_config_read(void *ctx, unsigned chip, unsigned offset, uint32_t *out)
+{
+    (void)ctx;
+    int i = config_index(chip, offset);
+    if (i < 0) return -EACCES;
+    *out = baseline[chip][i];
+    return 0;
+}
+static int baseline_config_write(void *ctx, unsigned chip, unsigned offset, uint32_t value)
+{
+    (void)ctx;
+    int i = config_index(chip, offset);
+    if (i < 0) return -EACCES;
+    baseline[chip][i] = value;
+    return 0;
+}
+static int baseline_read(void *ctx, unsigned chip, unsigned offset, uint32_t *out)
+{ (void)ctx; (void)chip; (void)offset; *out = 0; return 0; }
+static int baseline_write(void *ctx, unsigned chip, unsigned offset, uint32_t value)
+{ (void)ctx; (void)chip; (void)offset; (void)value; return 0; }
+static int baseline_port_read(void *ctx, unsigned chip, unsigned offset, unsigned width, uint32_t *out)
+{ (void)ctx; (void)chip; (void)offset; (void)width; *out = 0; return 0; }
+static int baseline_port_write(void *ctx, unsigned chip, unsigned offset, unsigned width, uint32_t value)
+{ (void)ctx; (void)chip; (void)offset; (void)width; (void)value; return 0; }
+static const struct tdfx_napalm_io baseline_io = {0, baseline_config_read, baseline_config_write, baseline_read,
+    baseline_write, baseline_port_read, baseline_port_write, 0, board_now};
+static int board_adopt(void)
+{
+    /* sliEnable = aaEnable = 0 selects the disable branch; the band height,
+     * depth and memory size only satisfy the routine's checked contract. */
+    const struct tdfx_napalm_mode m = {.chips = board_binding.chips, .band_height = 32, .bpp = 16,
+        .memory_bytes = vram};
+    memcpy(inherited, board_binding.saved, sizeof(inherited));
+    memcpy(baseline, board_binding.saved, sizeof(baseline));
+    int e = tdfx_port_napalm_mode(&baseline_io, &m);
+    if (e) return e;
+    bool restored = true;
+    adopting = true;
+    e = tdfx_port_napalm_begin(&board_io, &m, &adoption, &restored);
+    if (e && !restored) engine.cpu_safe = false;
+    return e;
+}
+/* Before commit: the inherited configuration and device state, exactly. */
+static int board_unadopt(void)
+{
+    if (!adopting) return 0;
+    memcpy(board_binding.saved, inherited, sizeof(inherited));
+    if (adoption.valid) {
+        bool restored;
+        int e = tdfx_port_napalm_end(&board_io, &adoption, &restored);
+        if (e) { engine.cpu_safe = false; return e; }
+    }
+    adopting = false;
+    return 0;
+}
+static void board_commit(void)
+{
+    if (!adopting) return;
+    adoption.valid = false; /* the desktop owns the normalized board */
+    memcpy(board_binding.saved, baseline, sizeof(baseline));
+    adopting = false;
 }
 static int board_release(void)
 {
@@ -1041,6 +1142,22 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *unus
          .set_pause = op_set_pause, .cursor_off = op_cursor_off, .dpms = op_dpms,
         .offscreen=resident_rows,.offscreen_cpu=resident_cpu,.resident_release=resident_release,
         .flip=flip,.wait_vblank=wait_vblank,.panic_home=scanout_home, .recover_engine = op_recover_engine};
+    if (board.inherited) {
+        /* fx-tdfxfin Part 11: normalize inherited SLI/AA before the DDX
+         * reads the master (board_adopt). */
+        int a = board_acquire();
+        if (!a) a = board_adopt();
+        klog("[tdfx] board adopted result=%d reason=%s at=%02x:%02x.%u value=%08x dies=%u inherited=%x",
+             a, board.inherited_reason, p->bus, p->dev, board.inherited_fn, board.inherited_value, board.dies,
+             board.inherited);
+        if (a) {
+            if (board_unadopt() || board_release() || release()) {
+                blocked = true; engine.cpu_safe = false; (void)fault("board_rollback_failed");
+            } else engine.reason = "board_adoption_refused";
+            tdfx_arena_trim(&arena);
+            return 0;
+        }
+    }
     int e = tdfx_ddx_start(&ddx, &xpci, f, vram);
     start_log(e, f);
     if (e) {
@@ -1050,6 +1167,7 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *unus
          * an unproved state. */
         if (e == -ETIMEDOUT) { engine.touched = true; engine.cpu_safe = false; (void)fault("engine_timeout"); blocked = true; return 0; }
         engine.reason = ddx.reason ? ddx.reason : "mode_refused";
+        if (board_unadopt()) { blocked = true; (void)fault("board_rollback_failed"); return 0; }
         (void)release();
         tdfx_arena_trim(&arena); /* lowmem2: no live port block, no backing */
         return 0;
@@ -1058,10 +1176,10 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *unus
     if (!(tdfx_ddx_capabilities(&ddx) & 1) || fbdev_accel_probe(f, activation_probe, (void *)f)) {
         blocked = true;
         if (!engine.quarantined) (void)fault("no_primitive");
-        if (engine.cpu_safe && !tdfx_ddx_stop(&ddx)) (void)release();
+        if (engine.cpu_safe && !tdfx_ddx_stop(&ddx) && !board_unadopt()) (void)release();
         return 0;
     }
-    e = board_acquire();
+    e = board_binding.active ? 0 : board_acquire(); /* an adopted board is already bound */
     if (e) {
         /* A partial PCI transaction is rolled back by release only while
          * every lease is still ours. Failed rollback keeps the mappings. */
@@ -1073,6 +1191,7 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *unus
         return 0;
     }
     resident_heap_init(&resident,f,layout.fifo,4096,"tdfx-resident");
+    board_commit();
     engine.reason = "active";
     return &engine.ops;
 }

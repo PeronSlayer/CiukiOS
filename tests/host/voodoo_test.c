@@ -20,7 +20,7 @@ static int failures;
 
 static struct voodoo_io io_of(struct vm *m)
 {
-    return (struct voodoo_io){m, vm_cfg_read, vm_cfg_write, vm_read, vm_write, vm_write16, vm_now, vm_delay};
+    return (struct voodoo_io){m, vm_cfg_read, vm_cfg_write, vm_read, vm_write, vm_write16, vm_now, vm_delay, vm_lfb};
 }
 struct desk { int acquires, releases, refuse; };
 static int desk_acquire(void *c) { struct desk *d = c; if (d->refuse) return -16; d->acquires++; return 0; }
@@ -853,9 +853,28 @@ static void test_lfb_access(void)
         a.operation = CM_VOODOO_LFB_LOAD;
         CHECK(voodoo_owner_control(&owner, 91, CM_VOODOO_LFB_ACCESS, &a, sizeof(a)) == 0 && a.value == 0x1000);
         lfb_reg(VR_LFBMODE, mode);
+        /* fx-tdfxfin Part 11: an operand of 1, 2 or 4 bytes at any byte
+         * offset is one CPU access (the trapped instructions' operands):
+         * loads assemble the bytes the board answers, a byte or misaligned
+         * store reaches the board with exactly its byte lanes. */
+        lfb_reg(VR_LFBMODE, mode);
+        a = (struct cm_voodoo_lfb_access){0, 4, CM_VOODOO_LFB_STORE, 0x12345678};
+        CHECK(voodoo_owner_control(&owner, 91, CM_VOODOO_LFB_ACCESS, &a, sizeof(a)) == 0);
+        a = (struct cm_voodoo_lfb_access){1, 2, CM_VOODOO_LFB_LOAD, 0};
+        CHECK(voodoo_owner_control(&owner, 91, CM_VOODOO_LFB_ACCESS, &a, sizeof(a)) == 0 && a.value == 0x3456);
+        a = (struct cm_voodoo_lfb_access){3, 1, CM_VOODOO_LFB_LOAD, 0};
+        CHECK(voodoo_owner_control(&owner, 91, CM_VOODOO_LFB_ACCESS, &a, sizeof(a)) == 0 && a.value == 0x12);
+        uint64_t cycles = m.lfb_cycles;
+        a = (struct cm_voodoo_lfb_access){2, 4, CM_VOODOO_LFB_LOAD, 0};           /* two pixel pairs */
+        CHECK(voodoo_owner_control(&owner, 91, CM_VOODOO_LFB_ACCESS, &a, sizeof(a)) == 0);
+        CHECK((a.value & 0xffffu) == 0x1234u && m.lfb_cycles == cycles + 2u && m.last_lfb_bytes == 4u);
+        a = (struct cm_voodoo_lfb_access){1, 1, CM_VOODOO_LFB_STORE, 0xab};       /* the low pixel's high byte */
+        writes = m.lfb_writes;
+        CHECK(voodoo_owner_control(&owner, 91, CM_VOODOO_LFB_ACCESS, &a, sizeof(a)) == 0 && m.lfb_writes == writes + 1);
+        CHECK(m.last_lfb_at == VD_LFB_ADDR + 1u && m.last_lfb_bytes == 1u);
         /* Every refusal precedes register, memory or selector I/O. */
         static const uint32_t bad[][3] = {
-            {0, 0, 0}, {0, 1, 0}, {0, 8, 0}, {1, 2, 0}, {2, 4, 0},
+            {0, 0, 0}, {0, 3, 0}, {0, 8, 0}, {0x3fffff, 2, 0}, {0x3ffffe, 4, 1},
             {0x400000, 4, 0}, {0xfffffffc, 4, 1}, {0, 4, 2},
             {640u*2u, 2, 0}, {480u*VD_LFB_STRIDE, 4, 0},
             {640u*2u, 2, 1}, {480u*VD_LFB_STRIDE, 4, 1}

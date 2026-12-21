@@ -26,6 +26,10 @@
    layout, LOD dither and LFB pixel pipeline, exact on both chips
    (tests/host/voodoo_model_test.c, test_7_model) and through Glide (the
    "pipeline" scenario of the Glide3x sessions).
+7. fx-tdfxfin Part 11: the sessions link the kernel's trapped-LFB path
+   (tests/host/user_trap_build.py): the LFB aperture of the board window is
+   PROT_NONE and every access through grLfbLock's pointer is executed by
+   src/kernel/vm/user_trap.c through the owner, as the kernel does.
 Outputs go to build/host/voodoo-glide and are deleted after a passing run.
 """
 from pathlib import Path
@@ -56,6 +60,8 @@ def _load(name, path):
 
 
 recipe = _load('voodoo_glide_recipe', ROOT / 'sdk/voodoo/glide/recipe.py')
+# fx-tdfxfin Part 11: the kernel's trapped-LFB path for the i386 sessions
+trap = _load('user_trap_build', ROOT / 'tests/host/user_trap_build.py')
 VOODOO = ROOT / 'src/kernel/drivers/video/voodoo'
 SAN = ['-fsanitize=address,undefined', '-fno-sanitize-recover=undefined', '-fno-omit-frame-pointer']
 # The vendored Glide units keep two upstream idioms the UBSan tier would
@@ -63,9 +69,12 @@ SAN = ['-fsanitize=address,undefined', '-fno-sanitize-recover=undefined', '-fno-
 # and sst1 gglide.c:2101 (_grRebuildDataList) reading dataList[curTriSize - 1]
 # with curTriSize 0, an intra-object read of the member before the array
 # (its result only decides whether a packer-workaround entry is added).
+# fx-tdfxfin Part 11: and sst1 glfb.c:953 (grLfbReadRegion, an odd source x)
+# copies 32-bit words to a destination advanced by one halfword, an access
+# x86 performs (Intel SDM Vol. 1 4.1.1) and C calls misaligned.
 # The bytes stay unchanged; ASan still covers every real out-of-object
 # access, and the glue, the test and the kernel units keep the full checks.
-GLIDE_SAN = ['-fno-sanitize=shift,bounds']
+GLIDE_SAN = ['-fno-sanitize=shift,bounds,alignment']
 
 
 def _run(cmd, **kw):
@@ -89,7 +98,7 @@ class VoodooGlide(unittest.TestCase):
         patched = recipe.patched(ROOT)
         for rel in recipe.PATCHES:
             text = (patched / rel).read_text(encoding='latin-1')
-            self.assertRegex(text.split('\n', 1)[0], r'^/\* CiukiOS listed change, (?:2026-11-2[56]|2026-12-21) ', rel)
+            self.assertRegex(text.split('\n', 1)[0], r'^/\* CiukiOS listed change, (?:2026-11-2[56]|2026-12-21)(?:, revised 2026-12-21)? ', rel)
             self.assertIn('section 3.2(d)', text.split('*/', 1)[0])
             self.assertIn('CIUKI_GLIDE_SEAM', text)
         for chip in recipe.GLIDE_SRC:
@@ -122,10 +131,12 @@ class VoodooGlide(unittest.TestCase):
             obj = out / ('k_' + Path(name).stem + '.o')
             _run(['clang', '-m32', '-O1', '-g', *SAN, *kernel, '-c', str(VOODOO / name), '-o', str(obj)])
             objs.append(obj)
+        objs += trap.objects(out, SAN)
         test_obj = out / (Path(test).stem + '.o')
         _run(base + ['-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-unused-function',
                      '-Wno-missing-field-initializers', '-include', str(ROOT / 'sdk/voodoo/glide/platform.h'),
                      *recipe.includes(ROOT, chip), *recipe.defines(chip), '-I', str(ROOT / 'tests/host'),
+                     '-I', str(ROOT / 'src/kernel/include'),
                      '-c', str(ROOT / 'tests/host' / test), '-o', str(test_obj)])
         binary = out / Path(test).stem
         _run(['clang', '-m32', *SAN, *map(str, objs), str(test_obj), '-lm', '-o', str(binary)])

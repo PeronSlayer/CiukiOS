@@ -113,10 +113,10 @@ static void prepare(int cvg)
         struct endpoint *p=endpoints+i;
         p->index=i;
         vm_init(&p->model,cvg,DAC_ICS,4,2,4,4);
-        const struct voodoo_io direct={&p->model,vm_cfg_read,vm_cfg_write,vm_read,vm_write,vm_write16,vm_now,vm_delay};
+        const struct voodoo_io direct={&p->model,vm_cfg_read,vm_cfg_write,vm_read,vm_write,vm_write16, vm_now, vm_delay, vm_lfb};
         assert(!voodoo_board_init(&p->board,&direct,cvg ? 2 : 1,2));
         assert(!voodoo_video_open(&p->board,640,480,60,2,1));
-        p->board.io=(struct voodoo_io){p,config_read,config_write,read_model,write_model,write16_model,clock_read,delay_model};
+        p->board.io=(struct voodoo_io){p,config_read,config_write,read_model,write_model,write16_model,clock_read,delay_model,NULL};
         p->board.phys_addr=0xd0000000u+i*VD_BAR_BYTES;
         p->model.cfg[4]=p->board.phys_addr;
         p->board.sli_detected=1;

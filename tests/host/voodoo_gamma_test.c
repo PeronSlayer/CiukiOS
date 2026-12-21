@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "voodoo_model.h"
+#include "voodoo_native_window.h"
 #include "../../src/kernel/drivers/video/voodoo/voodoo_owner.h"
 #include "../../sdk/voodoo/glide/glue_internal.h"
 
@@ -117,10 +118,10 @@ int main(void)
     setenv("VOODOO_FILE", "/nonexistent/ciuki-gamma.ini", 1);
     setenv("VOODOO2_FILE", "/nonexistent/ciuki-gamma.ini", 1);
     vm_init(&model, CVG, DAC_ICS, 4, 2, 2, 2);
-    struct voodoo_io io = {&model, vm_cfg_read, vm_cfg_write, vm_read, vm_write, vm_write16, vm_now, vm_delay};
+    struct voodoo_io io = {&model, vm_cfg_read, vm_cfg_write, vm_read, vm_write, vm_write16, vm_now, vm_delay, vm_lfb};
     struct voodoo_display display = {NULL, acquire, release};
     assert(!voodoo_owner_claim(&owner, &io, CVG ? 2 : 1, 2, &display));
-    unsigned char *window = calloc(1, CM_VOODOO_GLIDE_WINDOW_BYTES);
+    unsigned char *window = voodoo_native_window(CM_VOODOO_GLIDE_WINDOW_BYTES);
     assert(window);
     struct cm_voodoo_glide_io client = {exchange, window, 0, registry};
     cm_voodoo_glide_bind(&client);
@@ -177,7 +178,7 @@ int main(void)
     assert(model.clut[32] == 0xffffffu);
     assert(!cm_voodoo_glide_close());
     cm_voodoo_glide_bind(NULL);
-    free(window);
+    munmap(window, CM_VOODOO_GLIDE_WINDOW_BYTES);
     vm_free(&model);
     puts("original gamma client: copied scalar/RGB, settings precedence/cache, partial table, malformed requests before I/O PASS");
     return 0;

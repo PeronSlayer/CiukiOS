@@ -53,10 +53,12 @@ UBSAN = '--ubsan' in sys.argv
 if UBSAN:
     sys.argv.remove('--ubsan')
 recipe = runpy.run_path(str(ROOT / 'sdk/voodoo/mesa/build.py'))
+# fx-tdfxfin Part 11: the kernel's trapped-LFB path for the i386 sessions
+trap = runpy.run_path(str(ROOT / 'tests/host/user_trap_build.py'))
 ARCHIVE_SHA256 = 'ba7b9cdbde5856c265d7b74bcbda49a24462b7917c49c520c127b1282e9b8fbb'
 SAN = ['-fsanitize=address,undefined', '-fno-sanitize-recover=undefined', '-fno-omit-frame-pointer']
-# The upstream Glide units' two UBSan exclusions (tests/host/test_voodoo_glide.py GLIDE_SAN).
-GLIDE_SAN = ['-fno-sanitize=shift,bounds']
+# The upstream Glide units' UBSan exclusions (tests/host/test_voodoo_glide.py GLIDE_SAN).
+GLIDE_SAN = ['-fno-sanitize=shift,bounds,alignment']
 # Mesa 6.2.1's own per-context leaks, upstream code unchanged: fxDDTexDel
 # (drivers/glide/fxddtex.c:457-474) returns before _mesa_delete_texture_object
 # for objects without driver data, which the core's default and proxy texture
@@ -170,6 +172,7 @@ class VoodooMesa(unittest.TestCase):
             run(['clang', '-m32', '-O1', '-g', *SAN, '-std=c17', '-D_DEFAULT_SOURCE', '-Wall', '-Wextra', '-Werror',
                  '-Wno-unused-parameter', '-I', ROOT, '-I', ROOT / 'src/kernel/include', '-c', VOODOO / name, '-o', obj])
             objs.append(obj)
+        objs += trap['objects'](folder, SAN, f'trap_{chip}_')       # fx-tdfxfin Part 11: the trapped LFB
         test = folder / f'voodoo_mesa_test_{chip}.o'
         run(['clang', '-m32', '-O1', '-g', *SAN, '-std=gnu17', '-D_GNU_SOURCE', '-Wall', '-Wextra', '-Werror',
              '-Wno-unused-function', '-Wno-missing-field-initializers', '-isystem', MESA / 'include',
@@ -247,6 +250,13 @@ class VoodooMesa(unittest.TestCase):
                             VOODOO / 'voodoo_verify.c', VOODOO / 'voodoo_hw.c', ROOT / 'sdk/gallium/platform/pe_math.c'):
                     obj = stage / (src.stem + '.obj')
                     extra = ['-Wno-#warnings'] if src.parent.name == 'platform' else []
+                    # voodoo_hw.c compiles the original INI interpreter in its
+                    # kernel view (third_party/glide3x/ciuki/ini.c includes
+                    # ciuki/kernel.h, Linux errno numbers) inside this Win32
+                    # test program, whose CRT headers (Wine msvcrt errno.h)
+                    # number ENOSYS differently; the kernel unit keeps its own.
+                    if src.name == 'voodoo_hw.c':
+                        extra = ['-Wno-macro-redefined']
                     run(flags + extra + [f'-DCIUKI_VOODOO_CHIP_DEVICE={device}', '-c', src, '-o', obj])
                     objs.append(obj)
                 crt = sorted(n for n in profiles._undefined_imports(objs) if '@' not in n and n in allowed)
@@ -306,6 +316,7 @@ class VoodooMesa(unittest.TestCase):
             run(['clang', '-m32', '-O1', '-g', *SAN, '-std=c17', '-D_DEFAULT_SOURCE', '-Wall', '-Wextra', '-Werror',
                  '-Wno-unused-parameter', '-I', ROOT, '-I', ROOT / 'src/kernel/include', '-c', VOODOO / name, '-o', obj])
             objs.append(obj)
+        objs += trap['objects'](folder, SAN, f'trap_reg_{chip}_')   # fx-tdfxfin Part 11: the trapped LFB
         test = folder / f'voodoo_mesa_registry_test_{chip}.o'
         run(['clang', '-m32', '-O1', '-g', *SAN, '-std=gnu17', '-D_GNU_SOURCE', '-Wall', '-Wextra', '-Werror',
              '-Wno-unused-function', '-Wno-missing-field-initializers', '-isystem', MESA / 'include',

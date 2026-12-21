@@ -7,6 +7,7 @@
 #include <ciuki/task.h>
 #include <ciuki/signal.h>
 #include <ciuki/win32.h>
+#include <ciuki/user_trap.h>
 extern uint32_t w32_task_cw(const struct task *) __attribute__((weak));
 
 void fpu_fxsave(void *p);
@@ -294,6 +295,58 @@ void fpu_signal_import(struct task *t, const uint8_t *image)
 }
 
 uint32_t fpu_mxcsr_mask(void) { return mxcsr_mask; }
+
+/* fx-tdfxfin Part 11: FPU services of the trapped user windows
+ * (vm/user_trap.c, ciuki/user_trap.h) for the current task. The state is
+ * detached from the hardware as fpu_signal_export detaches it, edited as an
+ * image and installed again; #NM restores it at the thread's next FPU
+ * instruction. The x87 evaluators run between enter and leave, as the NDIS
+ * host's mediated x87 store runs (ndis/userhost_kernel.c flag_x87). */
+bool arch_user_fpu_export(uint8_t *image)
+{
+    struct task *t = g_current;
+    uint32_t flags = irq_save();
+    if (owner) {
+        clts();
+        save_to(owner->fpu_area);
+        owner->fpu_valid = true;
+        note_unmasked(owner);
+        owner = 0;
+    }
+    write_cr0(read_cr0() | CR0_TS);
+    if (t->fpu_valid) repair_area(t, 2);
+    memcpy(image, t->fpu_valid ? t->fpu_area : initial(t), g_cpu_fxsr ? 512u : 108u);
+    irq_restore(flags);
+    return g_cpu_fxsr;
+}
+void arch_user_fpu_import(const uint8_t *image)
+{
+    struct task *t = g_current;
+    uint32_t flags = irq_save();
+    fpu_task_release(t);
+    memcpy(t->fpu_area, image, g_cpu_fxsr ? 512u : 108u);
+    t->fpu_valid = true;
+    irq_restore(flags);
+}
+void arch_user_x87_export(uint8_t *state) { fpu_signal_export(g_current, state); }
+void arch_user_x87_import(const uint8_t *state) { fpu_x87_import(g_current, state); }
+uint32_t arch_user_fpu_enter(void)
+{
+    uint32_t flags = irq_save(), cr0 = read_cr0();
+    clts();
+    return (flags & 0x200u) | (cr0 & CR0_TS);
+}
+void arch_user_fpu_leave(uint32_t token)
+{
+    if (token & CR0_TS) write_cr0(read_cr0() | CR0_TS);
+    irq_restore(token & 0x200u);
+}
+unsigned arch_user_simd(void)
+{
+    uint32_t cr4 = read_cr4();
+    return ((cr4 & CR4_OSFXSR) ? 1u : 0u) | ((cr4 & CR4_OSXMMEXCPT) ? 2u : 0u);
+}
+uint32_t arch_user_mxcsr_mask(void) { return mxcsr_mask; }
 void fpu_x87_import(struct task *t,const uint8_t *image)
 {
     uint32_t flags=irq_save();

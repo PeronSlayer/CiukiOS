@@ -1,5 +1,35 @@
 # Glide3x and Glide2x sst1/cvg — changes to upstream (fx-voodoo12 rounds 2-4)
 
+## fx-tdfxfin Part 11: trapped returned-pointer LFB (2026-12-21)
+
+The original pin remains 2f226f0f9225ce8ee83e6a4a7042981e719d19ee and the
+vendored files/hashes are unchanged. `grLfbLock` hands the application
+Glide's own `lfb_ptr`; on CiukiOS that pointer now addresses the board
+window's LFB range, which the module leaves reserved without access and the
+session registers with the kernel (`CM_VOODOO_LFB_TRAP`). Every load and
+store the application makes there faults, and the kernel executes the
+faulting instruction on the board one exact operand at a time in the
+processor's order (`src/kernel/include/ciuki/user_trap.h`,
+`src/kernel/vm/user_trap.c`, `voodoo_owner_lfb_operand`). The glue's RAM
+window, its baselines, sentinels and final-value comparison are removed.
+
+| Patch | Change in this part |
+| --- | --- |
+| 0003, 0004, 0007, 0008 | Regenerated: the refusal hook `ciuki_glide_lfb_allowed` is gone (upstream decides every lock); the lock/unlock hooks only tell the glue that a lock begins and ends, so it sends everything Glide produced before the pointer is used and, while a lock is held, sends each Glide store at once. The notices carry "revised 2026-12-21". |
+| 0010, 0011 | Removed. The upstream CVG behaviour returns: Glide3 refuses an application's raw read lock of the third colour buffer, Glide2 grants it, and `grLfbReadRegion` applies its own tile correction (`swapP`) to what the hardware returns. The kernel's own `CM_VOODOO_READ_BUFFER` keeps its separate correction for the window copies. |
+
+Glide's own LFB accesses through the store seam are exact too: a store is
+an LFB RECORD of its width (an odd width or alignment is one
+`CM_VOODOO_LFB_ACCESS`), a load is one `CM_VOODOO_LFB_ACCESS` after the
+stream before it reached the board. Upstream reads the region path through
+plain dereferences in places (sst1 `glfb.c:953`); those fault and execute
+as the application's do. A pointer used after `grLfbUnlock` (outside
+Glide's contract, Glide 3.0 Reference Manual, `grLfbUnlock`) still reaches
+the board in instruction order but is not ordered against Glide stores
+buffered after the unlock. Sources, the executor's coverage and the
+instructions it does not execute are recorded in
+`docs/design/f7-family-3dfx-voodoo.md`, Part 11.
+
 ## fx-tdfxfin Part 10: private copied access boundary
 
 No additional vendor-byte or generated-view change. The kernel's private
@@ -20,8 +50,8 @@ has the dated notice required by the GLIDE license, section 3.2(d).
 | Patch | Original file | Adaptation |
 | --- | --- | --- |
 | 0009 | glide2x/sst1/glide/src/gsst.c | Under CIUKI_GLIDE_SEAM, allow the original triple-buffer caller to reach the original selector/video/storage and corrected copied reads, then cache the actual owned counts (including overrides). Other platform builds retain the original branch. |
-| 0010 | glide3x/cvg/glide3/src/glfb.c (after 0004) | The checked CPU copy already corrects third-color tiling for both raw locks and region reads. Retain the original lock/error path without its obsolete physical-aperture refusal; skip its second tile correction/temporary selector in the copied region path. |
-| 0011 | glide2x/cvg/glide/src/glfb.c (after 0008) | Skip the same duplicate region correction and temporary selector in the checked-copy path. |
+| 0010 | glide3x/cvg/glide3/src/glfb.c (after 0004) | Removed in Part 11 (the upstream refusal and region correction return). |
+| 0011 | glide2x/cvg/glide/src/glfb.c (after 0008) | Removed in Part 11. |
 | 0012 | glide3x/sst1/glide3/src/gsst.c | Cache the actual owned counts after the complete original video entry. |
 | 0013 | glide3x/cvg/glide3/src/gsst.c | Cache actual owned counts and initialize the original physical-buffer bookkeeping from the completed display selector rather than assuming color 0 is displayed. |
 | 0014 | glide2x/cvg/glide/src/gsst.c | Apply the same actual-count and completed-selector adaptation for Glide 2. |
@@ -173,8 +203,8 @@ calls Glide; they are not modified Glide files.
 | --- | --- | --- | --- |
 | `0001-sst1-store-seam.patch` | `glide3x/sst1/incsrc/sst.h:1042-1047` | Under `CIUKI_GLIDE_SEAM`, `GET`, `GET16`, `SET`, `SET16`, `SETF` become `CIUKI_GLIDE_GET/SET/SETF` (`ciuki_glide_seam.h`): calls into the glue with the lvalue's address and size. Without the define the upstream macros are unchanged. | Glide sst1 writes registers, LFB and texture space of the board directly through these macros (`fxglide.h` `GR_SET`/`GR_GET`, `gtexdl.c`, `glfb.c`); on CiukiOS the board belongs to the kernel, which verifies every store (`voodoo_verify.h`). |
 | `0002-cvg-store-seam.patch` | `glide3x/cvg/incsrc/fxhal.h:110-116` | The same for `GET8`, `GET16`, `GET`, `SET8`, `SET16`, `SET`, `SETF`. | Glide cvg writes its command-FIFO packets (`fxglide.h` `REG_GROUP_*`, `STORE_FIFO*`, `TRI_*`, `FIFO_LINEAR_WRITE_*`, `fifo.c` wrap jump) and reads the read pointer and status through these macros. |
-| `0003-sst1-lfb-window.patch` | `glide3x/sst1/glide3/src/glfb.c` `grLfbLock`, `grLfbUnlock` | `grLfbLock` calls `ciuki_glide_lfb_allowed` before any register write (a refusal returns `FXFALSE`) and `ciuki_glide_lfb_locked` with its result; `grLfbUnlock` calls `ciuki_glide_lfb_unlock`. | `grLfbLock` hands the application `gc->lfb_ptr`, which it reads and writes with plain loads and stores, not through the macros (Mesa's `drivers/glide/fxddspan.c` spans, `fxdd.c`). The glue keeps that pointer's memory equal to the locked buffer (read back through the kernel) and sends the stores made through it as verified LFB records. |
-| `0004-cvg-lfb-window.patch` | `glide3x/cvg/glide3/src/glfb.c` `grLfbLock`, `grLfbUnlock` | The same; the hooks also receive `fifoLfbP` (the command-FIFO path of `grLfbWriteRegion`/`grLfbReadRegion`): its write locks store packets and are ignored, its read lock reads the window. | As 0003. |
+| `0003-sst1-lfb-window.patch` | `glide3x/sst1/glide3/src/glfb.c` `grLfbLock`, `grLfbUnlock` | `grLfbLock` calls `ciuki_glide_lfb_locked` with its result; `grLfbUnlock` calls `ciuki_glide_lfb_unlock` (Part 11: no refusal hook). | `grLfbLock` hands the application `gc->lfb_ptr`, which it reads and writes with plain loads and stores, not through the macros (Mesa's `drivers/glide/fxddspan.c` spans, `fxdd.c`). Part 11: those accesses fault in the reserved LFB range and the kernel executes them on the board; the hooks only order Glide's own stores around the lock. |
+| `0004-cvg-lfb-window.patch` | `glide3x/cvg/glide3/src/glfb.c` `grLfbLock`, `grLfbUnlock` | The same; the hooks also receive `fifoLfbP` (the command-FIFO path of `grLfbWriteRegion`/`grLfbReadRegion`), whose locks Glide uses internally and the glue does not count. | As 0003. |
 | `0005-g2-sst1-store-seam.patch` (2026-11-26, round 3) | `glide2x/sst1/incsrc/sst.h:1043-1047` | As 0001 on the Glide2x sst1 tree. | Glide 2 API for Glide games (`glide2x.dll`): the same board access. |
 | `0006-g2-cvg-store-seam.patch` (round 3) | `glide2x/cvg/incsrc/fxhal.h:110-116` | As 0002 on the Glide2x cvg tree. | As 0005. |
 | `0007-g2-sst1-lfb-window.patch` (round 3) | `glide2x/sst1/glide/src/glfb.c` `grLfbLock`, `grLfbUnlock` | As 0003. | As 0003. |
@@ -209,8 +239,8 @@ for detection still needs that selection path connected.
 | Swap-pending bookkeeping (cvg `gglide.c:1019-1031`) | — | a "naked" `SET(hw->swapbufferCMD)` beside the FIFO packet, so that status counts the pending swap | absorbed by the glue (it answers status with no swap pending); the swap is the packet |
 | Command-FIFO wrap (cvg `fifo.c` `_FifoMakeRoom`) | — | `SET` of the jump header at the ring end | consumed by the kernel verifier (Glide's final local jump); the next read of `cmdFifoReadPtr` answers the jump's position, then the ring start (`fifo.c:574-620` counts a lap only when the pointer moves backwards) |
 | `grLfbWriteRegion` (`glfb.c`) | `GR_SET`/`GR_SET16` through the lock pointer | packet 5 (3D LFB) with `fifoLfbP` | sst1: exact LFB records from the seam; cvg: PACKETS |
-| `grLfbLock` pointer, application stores (`fxddspan.c`, `fxdd.c`) | plain stores | plain stores | LFB window comparison → LFB RECORDS (0003/0004) |
-| `grLfbLock` pointer, loads, and `grLfbReadRegion` (`glfb.c`, raw loads; cvg's read lock under `fifoLfbP` too) | plain loads | plain loads | window filled by `CM_VOODOO_READ_BUFFER` |
+| `grLfbLock` pointer, application stores (`fxddspan.c`, `fxdd.c`) | plain stores | plain stores | Part 11: page fault in the reserved LFB range, executed by the kernel (`user_trap.c`), one exact operand each |
+| `grLfbLock` pointer, loads, and `grLfbReadRegion` (`glfb.c`, raw loads; cvg's read lock under `fifoLfbP` too) | plain loads | plain loads | Part 11: the same trapped execution (seam `GET`s: `CM_VOODOO_LFB_ACCESS`) |
 | Register loads `GR_GET`/`GET` (status, `vRetrace`, `hvRetrace`, `cmdFifoReadPtr`, `cmdFifoDepth`, `cmdFifoHoles`, statistics counters) | `GET` | `GET` | answered by the glue (`glue.c` `register_load`) |
 | Splash and shameless plug (`gsplash.c`, `gbanner.c`) | the paths above | the paths above | as above (`FX_GLIDE_NO_SPLASH` set in the host tests) |
 | Init library stores (`sst1/init`, `cvg/init`: `ISET`/`IGET`, PCI configuration) | not compiled | not compiled | the kernel owner's sequences, reached by `QUERY`/`OPEN`/`RELAY`/`GAMMA`/`IDLE`/`CLOSE` (`init_sst1.c`, `init_cvg.c`) |

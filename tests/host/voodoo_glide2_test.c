@@ -19,6 +19,7 @@
 #include "glue.h"
 #include "voodoo_model.h"
 #include "../../src/kernel/drivers/video/voodoo/voodoo_owner.h"
+#include "user_trap_host.h"
 
 #if defined(CIUKI_GLIDE_CVG)
 #define CHIP_CVG 1
@@ -92,9 +93,10 @@ static void vertex(GrVertex *v, float x, float y)
 static void scenario_session(void)
 {
     vm_init(&m, CHIP_CVG, DAC_ICS, CHIP_CVG ? 4 : 2, CHIP_CVG ? 2 : 1, 2, CHIP_CVG ? 2 : 0);
-    struct voodoo_io io = {&m, vm_cfg_read, vm_cfg_write, vm_read, vm_write, vm_write16, vm_now, vm_delay};
+    struct voodoo_io io = {&m, vm_cfg_read, vm_cfg_write, vm_read, vm_write, vm_write16, vm_now, vm_delay, vm_lfb};
     struct voodoo_display d = {0, desk_acquire, desk_release};
     CHECK(voodoo_owner_claim(&owner, &io, CHIP_CVG ? 0x0002 : 0x0001, 2, &d) == 0);
+    user_trap_host_voodoo(&owner, PID);
     unsigned char *w = window_map();
     CHECK(w != NULL);
     if (!w) return;

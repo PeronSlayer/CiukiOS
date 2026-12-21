@@ -6,9 +6,13 @@
  * CIUKI_GLIDE_CVG, talks to the kernel owner (src/kernel/drivers/video/
  * voodoo/voodoo_{owner,verify,hw}.c) through voodoo_owner_control with a
  * copied record, as the kernel binding copies it, and the owner drives the
- * chip model of tests/host/voodoo_model.h. The board window is 16 MiB of
- * address space with only [2 MiB, 6 MiB) accessible, so a Glide access that
- * bypassed the seam faults.
+ * chip model of tests/host/voodoo_model.h. The board window is 32 MiB of
+ * address space with only [2 MiB, 4 MiB) accessible (glue.h): the register
+ * and texture apertures fault if Glide bypassed its store seam, and the
+ * LFB aperture [4 MiB, 8 MiB) is the kernel's trapped range (fx-tdfxfin
+ * Part 11): every access through grLfbLock's returned pointer faults and
+ * the kernel executor (tests/host/user_trap_host.c, the kernel's trap path)
+ * replays it on the board through the owner, one operand at a time.
  * Scenarios: fullscreen (relay, clear, flat triangles, swap, region read,
  * direct LFB write/read locks with deferred stores, aux lock, refused locks,
  * texture download and a textured triangle, gamma, ring wraps on Voodoo2,
@@ -27,6 +31,7 @@
 #include "glue.h"
 #include "voodoo_model.h"
 #include "../../src/kernel/drivers/video/voodoo/voodoo_owner.h"
+#include "user_trap_host.h"
 
 #if defined(CIUKI_GLIDE_CVG)
 #define CHIP_CVG 1
@@ -132,12 +137,13 @@ typedef struct { float x, y, oow, sow, tow; } xyst_t;
 static void setup(int fb, int tmus, int t0, int t1)
 {
     vm_init(&m, CHIP_CVG, DAC_ICS, fb, tmus, t0, t1);
-    struct voodoo_io io = {&m, vm_cfg_read, vm_cfg_write, vm_read, vm_write, vm_write16, vm_now, vm_delay};
+    struct voodoo_io io = {&m, vm_cfg_read, vm_cfg_write, vm_read, vm_write, vm_write16, vm_now, vm_delay, vm_lfb};
     struct voodoo_display d = {&desk, desk_acquire, desk_release};
     memset(&desk, 0, sizeof(desk));
     memset(commands, 0, sizeof(commands));
     last_error = 0;
     CHECK(voodoo_owner_claim(&owner, &io, CHIP_CVG ? 0x0002 : 0x0001, 2, &d) == 0);
+    user_trap_host_voodoo(&owner, PID);
 }
 
 static void safety(const char *when)
@@ -321,29 +327,33 @@ static void scenario_fullscreen(void)
     }
     safety("gouraud");
 
-    /* grLfbReadRegion of the back buffer: a read lock, the window filled
-     * through CM_VOODOO_READ_BUFFER */
+    /* grLfbReadRegion of the back buffer: Glide's own read lock and its
+     * loads from the board (through the store seam's GET, a copied
+     * CM_VOODOO_LFB_ACCESS, or a plain dereference the kernel traps) */
     uint16_t row[64];
+    uint64_t loads = owner.stats.lfb_loads;
     CHECK(grLfbReadRegion(GR_BUFFER_BACKBUFFER, 280, 150, 40, 1, sizeof(row), row));
     for (unsigned i = 0; i < 40; i++) CHECK(row[i] == pixel(1, 280 + i, 150));
-    CHECK(cm_voodoo_glide_stats.lfb_fills >= 1);
-    CHECK(commands[CM_VOODOO_READ_BUFFER - 0x50] >= 1);
+    CHECK(owner.stats.lfb_loads >= loads + 20);
 
-    /* direct LFB write locks (span style): stores reach the board as
-     * records, deferred across same-buffer locks */
-    uint64_t flushes = cm_voodoo_glide_stats.lfb_flushes;
+    /* direct LFB write locks (span style): each store through the returned
+     * pointer faults, and the kernel executes it on the board at once, in
+     * the program's order (fx-tdfxfin Part 11); the pixels are there before
+     * any idle */
+    uint64_t trapped = user_trap_host_stats.operands, stores = owner.stats.lfb_stores;
     for (unsigned span = 0; span < 4; span++) {
         GrLfbInfo_t info;
         info.size = sizeof(info);
         CHECK(grLfbLock(GR_LFB_WRITE_ONLY, GR_BUFFER_BACKBUFFER, GR_LFBWRITEMODE_565, GR_ORIGIN_UPPER_LEFT, FXFALSE,
                         &info));
         uint16_t *p = (uint16_t *)((char *)info.lfbPtr + (20 + span) * info.strideInBytes);
-        for (unsigned x = 10; x < 21; x++) p[x] = (uint16_t)(0xf81fu + span);   /* odd count: a 16-bit record */
+        for (unsigned x = 10; x < 21; x++) p[x] = (uint16_t)(0xf81fu + span);
         CHECK(grLfbUnlock(GR_LFB_WRITE_ONLY, GR_BUFFER_BACKBUFFER));
     }
-    CHECK(cm_voodoo_glide_stats.lfb_flushes == flushes);    /* still deferred */
-    grFinish();                                             /* an idle: the stores go out */
-    CHECK(cm_voodoo_glide_stats.lfb_flushes == flushes + 1);
+    CHECK(user_trap_host_stats.operands > trapped);
+    CHECK(owner.stats.lfb_stores - stores == user_trap_host_stats.operands - trapped);
+    CHECK(pixel(1, 10, 20) == 0xf81fu && pixel(1, 20, 23) == 0xf81fu + 3u);
+    grFinish();
     for (unsigned span = 0; span < 4; span++)
         for (unsigned x = 9; x < 22; x++)
             CHECK(pixel(1, x, 20 + span) == ((x >= 10 && x < 21) ? 0xf81fu + span : 0x001fu));
@@ -457,16 +467,17 @@ static void scenario_fullscreen(void)
     }
     safety("frames");
     fprintf(stderr, "  %s fullscreen: draws=%llu pixels=%llu swaps=%llu records=%llu/%llu packets=%llu/%llu wraps=%llu "
-            "lfb locks=%llu fills=%llu cached=%llu flushes=%llu lfb_records=%llu refused=%llu probe_opens=%llu\n",
+            "lfb locks=%llu seam_loads=%llu seam_stores=%llu sync_flushes=%llu traps=%llu trapped_operands=%llu "
+            "refused=%llu probe_opens=%llu\n",
             CHIP_NAME, (unsigned long long)m.draws, (unsigned long long)m.pixels, (unsigned long long)m.swaps,
             (unsigned long long)cm_voodoo_glide_stats.record_submissions,
             (unsigned long long)cm_voodoo_glide_stats.record_words,
             (unsigned long long)cm_voodoo_glide_stats.packet_submissions,
             (unsigned long long)cm_voodoo_glide_stats.packet_words, (unsigned long long)cm_voodoo_glide_stats.wraps,
-            (unsigned long long)cm_voodoo_glide_stats.lfb_locks, (unsigned long long)cm_voodoo_glide_stats.lfb_fills,
-            (unsigned long long)cm_voodoo_glide_stats.lfb_fill_cached,
-            (unsigned long long)cm_voodoo_glide_stats.lfb_flushes,
-            (unsigned long long)cm_voodoo_glide_stats.lfb_records,
+            (unsigned long long)cm_voodoo_glide_stats.lfb_locks, (unsigned long long)cm_voodoo_glide_stats.lfb_seam_loads,
+            (unsigned long long)cm_voodoo_glide_stats.lfb_seam_stores,
+            (unsigned long long)cm_voodoo_glide_stats.lfb_sync_flushes,
+            (unsigned long long)user_trap_host_stats.faults, (unsigned long long)user_trap_host_stats.operands,
             (unsigned long long)cm_voodoo_glide_stats.lfb_refused,
             (unsigned long long)cm_voodoo_glide_stats.probe_opens);
 
@@ -560,8 +571,9 @@ static void scenario_splash(void)
 
 
 /* fx-voodoo12 round 3: every LFB lock type Glide and fxMesa use, through
- * the window copy path (glue.c baselines), against the model's LFB write
- * path (voodoo_model.h vm_lfb_store): after each lock every pixel of the
+ * the returned pointer (fx-tdfxfin Part 11: each store trapped and executed
+ * on the board), against the model's LFB write path (voodoo_model.h
+ * vm_lfb_store_lanes): after each lock every pixel of the
  * back and aux buffers is compared with the expected image (untouched
  * pixels unchanged, written ones converted as the board converts them). */
 #define LW 640u
@@ -698,8 +710,8 @@ static void scenario_locks(void)
     verify("565 swap16");
 
     /* 7. pixel pipeline, additive blending: the pixels written are blended,
-     * the others (sentinels) never reach the board */
-    uint64_t sentinel_locks = cm_voodoo_glide_stats.lfb_sentinel_locks, pipeline = m.lfb_pipeline;
+     * the others never reach the board */
+    uint64_t pipeline = m.lfb_pipeline;
     grAlphaBlendFunction(GR_BLEND_ONE, GR_BLEND_ONE, GR_BLEND_ZERO, GR_BLEND_ZERO);
     CHECK(lock(GR_BUFFER_BACKBUFFER, GR_LFBWRITEMODE_565, GR_ORIGIN_LOWER_LEFT, FXTRUE, &info));
     for (uint32_t x = 0; x < 64; x += 3) {
@@ -712,12 +724,10 @@ static void scenario_locks(void)
     grAlphaBlendFunction(GR_BLEND_ONE, GR_BLEND_ZERO, GR_BLEND_ONE, GR_BLEND_ZERO);
     grFinish();
     verify("pipeline additive");
-    CHECK(cm_voodoo_glide_stats.lfb_sentinel_locks == sentinel_locks + 1);
     CHECK(m.lfb_pipeline == pipeline + 22u);              /* exactly the stores made */
 
     /* 8. pixel pipeline with chroma keying (gbanner.c's shameless plug):
-     * the key is the sentinel, its stores fail the chroma test */
-    uint64_t keyed = cm_voodoo_glide_stats.lfb_keyed_locks;
+     * the stores of the key colour fail the board's chroma test */
     grChromakeyMode(GR_CHROMAKEY_ENABLE);
     grChromakeyValue(0x00ff00ffu);
     /* round 5: the model's pipeline honours Voodoo2's chromaRange, which the
@@ -740,7 +750,6 @@ static void scenario_locks(void)
     grChromakeyMode(GR_CHROMAKEY_DISABLE);
     grFinish();
     verify("pipeline chroma key");
-    CHECK(cm_voodoo_glide_stats.lfb_keyed_locks == keyed + 1);
 
     /* 9. pixel pipeline 8888, lower-left (fxMesa fxDDDrawPixels8888) */
     CHECK(lock(GR_BUFFER_BACKBUFFER, GR_LFBWRITEMODE_8888, GR_ORIGIN_LOWER_LEFT, FXTRUE, &info));
@@ -753,25 +762,34 @@ static void scenario_locks(void)
     verify("pipeline 8888");
 
     /* 10. a lock without stores sends nothing */
-    uint64_t records = cm_voodoo_glide_stats.lfb_records;
+    uint64_t lfb_stores = owner.stats.lfb_stores, faults = user_trap_host_stats.faults;
     CHECK(lock(GR_BUFFER_BACKBUFFER, GR_LFBWRITEMODE_565, GR_ORIGIN_UPPER_LEFT, FXTRUE, &info));
     grLfbUnlock(GR_LFB_WRITE_ONLY, GR_BUFFER_BACKBUFFER);
     CHECK(lock(GR_BUFFER_BACKBUFFER, GR_LFBWRITEMODE_555, GR_ORIGIN_UPPER_LEFT, FXFALSE, &info));
     grLfbUnlock(GR_LFB_WRITE_ONLY, GR_BUFFER_BACKBUFFER);
     grFinish();
-    CHECK(cm_voodoo_glide_stats.lfb_records == records);
+    CHECK(owner.stats.lfb_stores == lfb_stores && user_trap_host_stats.faults == faults);
     verify("empty locks");
 
-    /* 11. the one refusal: a write lock of another buffer while a read lock
-     * holds the shared pointer */
+    /* 11. a read lock of the front buffer and a write lock of the back
+     * buffer at once (upstream grants both: lfbMode selects the read and
+     * write buffers independently, SST-1 specification 5.20): the same
+     * returned address reads the front and writes the back */
     {
         GrLfbInfo_t r;
         r.size = sizeof(r);
-        uint64_t refused = cm_voodoo_glide_stats.lfb_refused;
         CHECK(grLfbLock(GR_LFB_READ_ONLY, GR_BUFFER_FRONTBUFFER, GR_LFBWRITEMODE_ANY, GR_ORIGIN_UPPER_LEFT, FXFALSE, &r));
-        CHECK(!lock(GR_BUFFER_BACKBUFFER, GR_LFBWRITEMODE_565, GR_ORIGIN_UPPER_LEFT, FXFALSE, &info));
-        CHECK(cm_voodoo_glide_stats.lfb_refused == refused + 1);
+        CHECK(lock(GR_BUFFER_BACKBUFFER, GR_LFBWRITEMODE_565, GR_ORIGIN_UPPER_LEFT, FXFALSE, &info));
+        CHECK(r.lfbPtr == info.lfbPtr);
+        const uint16_t *front = (const uint16_t *)((const char *)r.lfbPtr + 61 * r.strideInBytes);
+        uint16_t *back = (uint16_t *)((char *)info.lfbPtr + 61 * info.strideInBytes);
+        CHECK(front[12] == pixel(0, 12, 61));
+        back[12] = 0x4321u;
+        expect_px[1][61][12] = 0x4321u;
+        CHECK(front[12] == pixel(0, 12, 61) && pixel(1, 12, 61) == 0x4321u);
+        grLfbUnlock(GR_LFB_WRITE_ONLY, GR_BUFFER_BACKBUFFER);
         grLfbUnlock(GR_LFB_READ_ONLY, GR_BUFFER_FRONTBUFFER);
+        verify("front read + back write locks");
         /* a write lock of the same buffer and origin as a held read lock works */
         CHECK(grLfbLock(GR_LFB_READ_ONLY, GR_BUFFER_BACKBUFFER, GR_LFBWRITEMODE_ANY, GR_ORIGIN_UPPER_LEFT, FXFALSE, &r));
         CHECK(lock(GR_BUFFER_BACKBUFFER, GR_LFBWRITEMODE_565, GR_ORIGIN_UPPER_LEFT, FXFALSE, &info));
@@ -785,13 +803,11 @@ static void scenario_locks(void)
         verify("read+write lock");
     }
     safety("locks");
-    fprintf(stderr, "  %s locks: converted=%llu sentinel=%llu keyed=%llu near=%llu records=%llu pipeline_stores=%llu "
-            "refused=%llu\n", CHIP_NAME, (unsigned long long)cm_voodoo_glide_stats.lfb_converted_locks,
-            (unsigned long long)cm_voodoo_glide_stats.lfb_sentinel_locks,
-            (unsigned long long)cm_voodoo_glide_stats.lfb_keyed_locks,
-            (unsigned long long)cm_voodoo_glide_stats.lfb_near_baselines,
-            (unsigned long long)cm_voodoo_glide_stats.lfb_records, (unsigned long long)m.lfb_pipeline,
-            (unsigned long long)cm_voodoo_glide_stats.lfb_refused);
+    fprintf(stderr, "  %s locks: locks=%llu traps=%llu trapped_operands=%llu owner_stores=%llu owner_loads=%llu "
+            "pipeline_stores=%llu refused=%llu\n", CHIP_NAME, (unsigned long long)cm_voodoo_glide_stats.lfb_locks,
+            (unsigned long long)user_trap_host_stats.faults, (unsigned long long)user_trap_host_stats.operands,
+            (unsigned long long)owner.stats.lfb_stores, (unsigned long long)owner.stats.lfb_loads,
+            (unsigned long long)m.lfb_pipeline, (unsigned long long)cm_voodoo_glide_stats.lfb_refused);
     grSstWinClose(ctx);
     if (CHIP_CVG) {
         /* 12. a 32-bit lock of an 800x600 screen: 600 rows of 4096 bytes,
@@ -871,16 +887,20 @@ static void scenario_env(void)
     reg_table = table;
     struct cm_voodoo_glide_io gio = {transport, w, CM_VOODOO_OPEN_FULLSCREEN, fake_registry};
     cm_voodoo_glide_bind(&gio);
-    /* the order */
+    /* the order (cvg parse.c); initvg reads the environment and its own
+     * file only (glue.c cm_voodoo_glide_getenv, since fx-tdfxops), so the
+     * registry keys are invisible there */
+    unsigned queries = reg_queries;
     const char *v = cm_voodoo_glide_getenv("SSTV2_REFRESH_640x480");
-    CHECK(v && !strcmp(v, "75"));
+    CHECK(CHIP_CVG ? v && !strcmp(v, "75") : v == NULL);
     v = cm_voodoo_glide_getenv("SSTV2_REFRESH_800x600");
-    CHECK(v && !strcmp(v, "85"));
+    CHECK(CHIP_CVG ? v && !strcmp(v, "85") : v == NULL);
     setenv("SSTV2_REFRESH_800x600", "60", 1);
     v = cm_voodoo_glide_getenv("SSTV2_REFRESH_800x600");
     CHECK(v && !strcmp(v, "60"));                           /* the environment first */
     unsetenv("SSTV2_REFRESH_800x600");
     CHECK(cm_voodoo_glide_getenv("SSTV2_REFRESH_1024x768") == NULL);
+    if (!CHIP_CVG) CHECK(reg_queries == queries);
     grGlideInit();
     grSstSelect(0);
     if (CHIP_CVG) {

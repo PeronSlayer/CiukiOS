@@ -70,6 +70,10 @@ struct vm {
     uint32_t swap_delay, swap_reads, swap_front;
     bool swap_stuck, freeze_clock;
     uint64_t clock;
+    /* fx-tdfxfin Part 11: CPU operands through voodoo_io.lfb (one per
+     * operand) and the bus cycles they became (one per covering dword). */
+    uint64_t lfb_operands, lfb_cycles;
+    uint32_t last_lfb_at, last_lfb_bytes;
     /* setup unit (round 4: every parameter, voodoo_2.cpp setup_vertex) */
     struct vm_svert svert[3]; int sverts;
     /* round 4: S/T/W widened to 32.32 per TMU (S, T, W x start, d/dx,
@@ -1187,12 +1191,14 @@ static void vm_lfb_pixel(struct vm *m, uint32_t x, uint32_t y, uint32_t rgb, uin
         vm_pixel(m, buffer, x, sy, vm_565(((uint32_t)c.r << 16) | ((uint32_t)c.g << 8) | (uint32_t)c.b, vm_dmode(fbz), x, sy));
     if (fbz & VD_ZAWRMASK) vm_pixel(m, 2, x, sy, planes ? (uint32_t)c.a : depth);
 }
-static void vm_lfb_store(struct vm *m, uint32_t rel, uint32_t v, int bytes)
+/* One LFB store bus cycle: the dword at rel with byte-lane mask. A pixel
+ * half is written when any byte of its halfword is enabled (MAME voodoo
+ * lfb_w ACCESSING_BITS_0_15/16_31); the disabled lanes carry zero. */
+static void vm_lfb_store_lanes(struct vm *m, uint32_t rel, uint32_t data, uint32_t mask)
 {
     uint32_t mode = m->fbi[VR_LFBMODE], format = mode & 15u, lanes = (mode >> 9) & 3u;
-    uint32_t data = v, mask = 0xffffffffu;
     m->lfb_writes++;                          /* one per store (the round-2 count) */
-    if (bytes == 2) { mask = (rel & 2u) ? 0xffff0000u : 0xffffu; data = (rel & 2u) ? v << 16 : v & 0xffffu; }
+    data &= mask;
     rel &= ~3u;
     if (mode & (1u << 12)) { data = vm_bswap(data); mask = vm_bswap(mask); }          /* WRITE_BYTESWAP */
     if (mode & (1u << 11)) { data = (data << 16) | (data >> 16); mask = (mask << 16) | (mask >> 16); }   /* SWAP16 */
@@ -1224,6 +1230,11 @@ static void vm_lfb_store(struct vm *m, uint32_t rel, uint32_t v, int bytes)
         return;
     }
     m->unknown_packets++;                     /* reserved formats */
+}
+static void vm_lfb_store(struct vm *m, uint32_t rel, uint32_t v, int bytes)
+{
+    if (bytes == 2) vm_lfb_store_lanes(m, rel, (rel & 2u) ? v << 16 : v & 0xffffu, (rel & 2u) ? 0xffff0000u : 0xffffu);
+    else vm_lfb_store_lanes(m, rel, v, 0xffffffffu);
 }
 static uint32_t vm_lfb_load(struct vm *m, uint32_t rel)
 {
@@ -1429,6 +1440,35 @@ static void vm_write16(void *c, uint32_t at, uint32_t v)
     vm_cpu_store_check(m);
     if (at >= VD_LFB_ADDR && at < VD_TEX_ADDR) vm_lfb_store(m, at - VD_LFB_ADDR, v, 2);
 }
+/* fx-tdfxfin Part 11, struct voodoo_io.lfb: one CPU operand of 1, 2 or 4
+ * bytes at any BAR offset in the LFB aperture. The processor issues one
+ * bus cycle per dword the operand touches, with the operand's byte enables
+ * (Intel SDM Vol. 3A 9.1.1; PCI 2.1 3.2.2): a store reaches the pixel
+ * pipeline once per cycle with its lanes, a load returns the lanes of each
+ * dword the hardware answers (read swizzle, origin and third-color erratum
+ * included, vm_lfb_load). */
+static inline uint32_t vm_lfb(void *c, uint32_t at, uint32_t bytes, uint32_t store, uint32_t value)
+{
+    struct vm *m = c;
+    uint32_t result = 0;
+    m->lfb_operands++; m->last_lfb_at = at; m->last_lfb_bytes = bytes;
+    if (store) vm_cpu_store_check(m);
+    for (uint32_t d = at & ~3u; d < at + bytes; d += 4u) {
+        uint32_t lanes = 0, data = 0;
+        for (uint32_t b = 0; b < 4u; b++) if (d + b >= at && d + b < at + bytes) {
+            lanes |= 0xffu << (8u * b);
+            data |= ((value >> (8u * (d + b - at))) & 0xffu) << (8u * b);
+        }
+        bool inside = d >= VD_LFB_ADDR && d < VD_TEX_ADDR;
+        m->lfb_cycles++;
+        if (store) { if (inside) vm_lfb_store_lanes(m, d - VD_LFB_ADDR, data, lanes); continue; }
+        m->reads++;
+        uint32_t v = inside ? vm_lfb_load(m, d - VD_LFB_ADDR) : 0xffffffffu;   /* master abort */
+        for (uint32_t b = 0; b < 4u; b++) if (lanes & (0xffu << (8u * b)))
+            result |= ((v >> (8u * b)) & 0xffu) << (8u * (d + b - at));
+    }
+    return store ? 0 : result;
+}
 static uint64_t vm_now(void *c) { struct vm *m = c; return m->freeze_clock ? m->clock : (m->clock += 2); }
 static void vm_delay(void *c, uint32_t us) { struct vm *m = c; m->clock += us; }
 
@@ -1470,10 +1510,10 @@ static inline uint32_t vm_pair_read(void *ctx,uint32_t at)
     if (!p->master->cvg && p->slave->cfg[4]==p->master->cfg[4]) index=(vm_enable(p->master)>>10)&1u;
     return vm_read(index ? p->slave : p->master,at);
 }
-static inline void vm_pair_store(void *ctx,uint32_t at,uint32_t value,int half)
+/* The dies a store at `at` reaches (bit 0 master, bit 1 slave). */
+static inline unsigned vm_pair_targets(const struct vm_pair_endpoint *p,uint32_t at)
 {
-    struct vm_pair_endpoint *p=ctx;
-    unsigned mask=1u<<p->index;
+    unsigned mask=1u<<p->index, out=0;
     bool shared=!p->master->cvg && p->slave->cfg[4]==p->master->cfg[4];
     if (shared) mask=3u;
     struct vm *source=p->index ? p->slave : p->master;
@@ -1487,8 +1527,32 @@ static inline void vm_pair_store(void *ctx,uint32_t at,uint32_t value,int half)
             uint32_t bit=vm_direct_reg((at>>2)&255u) ? VD_INITWR_EN : VD_PCI_FIFOWR_EN;
             if (!(vm_enable(m)&bit)) continue;
         }
+        out|=1u<<i;
+    }
+    return out;
+}
+static inline void vm_pair_store(void *ctx,uint32_t at,uint32_t value,int half)
+{
+    struct vm_pair_endpoint *p=ctx;
+    unsigned targets=vm_pair_targets(p,at);
+    for (unsigned i=0;i<2;i++) if (targets & (1u<<i)) {
+        struct vm *m=i ? p->slave : p->master;
         if (half) vm_write16(m,at,value); else vm_write(m,at,value);
     }
+}
+/* voodoo_io.lfb of one endpoint: loads from the die vm_pair_read selects,
+ * stores to every die vm_pair_store reaches. */
+static inline uint32_t vm_pair_lfb(void *ctx,uint32_t at,uint32_t bytes,uint32_t store,uint32_t value)
+{
+    struct vm_pair_endpoint *p=ctx;
+    if (!store) {
+        unsigned index=p->index;
+        if (!p->master->cvg && p->slave->cfg[4]==p->master->cfg[4]) index=(vm_enable(p->master)>>10)&1u;
+        return vm_lfb(index ? p->slave : p->master,at,bytes,0u,0u);
+    }
+    unsigned targets=vm_pair_targets(p,at);
+    for (unsigned i=0;i<2;i++) if (targets & (1u<<i)) vm_lfb(i ? p->slave : p->master,at,bytes,1u,value);
+    return 0;
 }
 static inline void vm_pair_write(void *ctx,uint32_t at,uint32_t value) { vm_pair_store(ctx,at,value,0); }
 static inline void vm_pair_write16(void *ctx,uint32_t at,uint32_t value) { vm_pair_store(ctx,at,value,1); }

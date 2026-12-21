@@ -5,9 +5,10 @@ static void scenario_triple(void)
 {
 #ifdef CIUKI_GLIDE2
     vm_init(&m,CHIP_CVG,DAC_ICS,4,2,4,4);
-    struct voodoo_io io={&m,vm_cfg_read,vm_cfg_write,vm_read,vm_write,vm_write16,vm_now,vm_delay};
+    struct voodoo_io io={&m,vm_cfg_read,vm_cfg_write,vm_read,vm_write,vm_write16, vm_now, vm_delay, vm_lfb};
     const struct voodoo_display display={0,desk_acquire,desk_release};
     CHECK(!voodoo_owner_claim(&owner,&io,CHIP_CVG ? 2 : 1,2,&display));
+    user_trap_host_voodoo(&owner,PID);
 #else
     setup(4,2,4,4);
 #endif
@@ -36,10 +37,19 @@ static void scenario_triple(void)
             uint16_t row[66]={0};
             CHECK(grLfbReadRegion(GR_BUFFER_FRONTBUFFER,31,10,66,1,sizeof(row),row));
             for (unsigned x=0;x<66;x++) CHECK(row[x]==expected);
+            /* Glide3 cvg glfb.c:262-288 fails an application's raw read
+             * lock of the third colour buffer (the tile-swap erratum that
+             * grLfbReadRegion corrects); Glide2 cvg and SST-1 grant it, and
+             * the reads below go to the board through the kernel's trap. */
+#ifdef CIUKI_GLIDE2
+            const bool raw=true;
+#else
+            const bool raw=!(CHIP_CVG && m.displayed==2u);
+#endif
             GrLfbInfo_t info={0}; info.size=sizeof(info);
             CHECK(grLfbLock(GR_LFB_READ_ONLY,GR_BUFFER_FRONTBUFFER,GR_LFBWRITEMODE_565,
-                            GR_ORIGIN_UPPER_LEFT,FXFALSE,&info));
-            if (info.lfbPtr) {
+                            GR_ORIGIN_UPPER_LEFT,FXFALSE,&info)==(raw ? FXTRUE : FXFALSE));
+            if (raw && info.lfbPtr) {
                 const uint16_t *pixels=(const void *)((const char *)info.lfbPtr+10u*info.strideInBytes);
                 for (unsigned x=31;x<97;x++) CHECK(pixels[x]==expected);
                 CHECK(grLfbUnlock(GR_LFB_READ_ONLY,GR_BUFFER_FRONTBUFFER));

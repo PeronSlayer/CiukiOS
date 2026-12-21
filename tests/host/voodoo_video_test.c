@@ -7,6 +7,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "voodoo_model.h"
+#include "voodoo_native_window.h"
 #include "src/kernel/drivers/video/voodoo/voodoo_owner.h"
 #include "sdk/voodoo/glide/glue_internal.h"
 #include "sdk/voodoo/glide/platform.h"
@@ -103,7 +104,7 @@ static void paired(unsigned char *window, unsigned monitors)
     }
     struct vm_pair_endpoint p[2]={{&model,&peer,0},{&model,&peer,1}};
     struct voodoo_io io={p,vm_pair_cfg_read,vm_pair_cfg_write,vm_pair_read,vm_pair_write,
-        vm_pair_write16,vm_pair_now,vm_pair_delay},slave=io;
+        vm_pair_write16,vm_pair_now,vm_pair_delay,vm_pair_lfb},slave=io;
     slave.ctx=p+1;
     const struct voodoo_display display={NULL,acquire,release};
     assert(!voodoo_owner_claim(&owner,&io,CVG ? 2 : 1,2,&display));
@@ -427,10 +428,10 @@ int main(void)
     assert(fputs(SECTION PREFIX "_HSYNC=0x02000060\n" PREFIX "_SCREENREFRESH=75\n",f)>=0);
     assert(!fclose(f)); assert(!setenv(FILE_ENV,file,1));
     vm_init(&model,CVG,DAC_ICS,4,2,2,2);
-    struct voodoo_io io={&model,vm_cfg_read,vm_cfg_write,vm_read,vm_write,vm_write16,vm_now,vm_delay};
+    struct voodoo_io io={&model,vm_cfg_read,vm_cfg_write,vm_read,vm_write,vm_write16, vm_now, vm_delay, vm_lfb};
     struct voodoo_display display={NULL,acquire,release};
     assert(!voodoo_owner_claim(&owner,&io,CVG ? 2 : 1,2,&display));
-    unsigned char *window=calloc(1,CM_VOODOO_GLIDE_WINDOW_BYTES); assert(window);
+    unsigned char *window=voodoo_native_window(CM_VOODOO_GLIDE_WINDOW_BYTES); assert(window);
     struct cm_voodoo_glide_io client={exchange,window,0,registry};
     cm_voodoo_glide_bind(&client);
     uint64_t reads=model.reads,writes=model.writes;
@@ -566,7 +567,7 @@ int main(void)
 #endif
     cm_voodoo_glide_bind(NULL); vm_free(&model);
     for (unsigned monitors=CVG ? 0u : 3u;monitors<(CVG ? 6u : 4u);monitors++) paired(window,monitors);
-    free(window); assert(!unlink(file));
+    munmap(window,CM_VOODOO_GLIDE_WINDOW_BYTES); assert(!unlink(file));
     printf("original video client %s: CFG-only DAC fallback, environment/registry/file precedence, raw ordinals, complete alternate record, mutation isolation, malformed payloads, allocation failure, storage refusal/retry and owned cleanup PASS (%u opens)\n",CVG ? "cvg" : "sst1",video_calls);
     return 0;
 }

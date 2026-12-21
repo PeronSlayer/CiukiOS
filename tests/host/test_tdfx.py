@@ -25,6 +25,8 @@ SCENARIOS = ('identity', 'activation16', 'activation32', 'previous_attempt', 'mo
              'refused_frame', 'overlay_bits', 'vram_mismatch', 'hang', 'reset', 'reset_loan', 'reset_dead', 'mesa_reset',
              # fx-tdfxall: Voodoo4 0007, Voodoo5 boards with two and four dies, topology refusals
              'voodoo4_0007', 'voodoo5_2', 'voodoo5_2_plain', 'voodoo5_4', 'topology',
+             # fx-tdfxfin Part 11: inherited SLI/AA adopted through the original disable branch
+             'inherited_1', 'inherited_2', 'inherited_4', 'inherited_write', 'inherited_ddx',
              'board_claim', 'board_map', 'board_write1', 'board_write4', 'board_write7', 'board_rollback', 'board_busy',
              'board_fifo1', 'board_depth1', 'board_lend_busy', 'board_reclaim_busy',
              'board_stop_write1', 'board_stop_write4', 'board_stop_write9', 'board_stop_write12',

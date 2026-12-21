@@ -67,6 +67,13 @@ typedef int (*cvx_validate_fn)(void *, uint16_t selector, uint32_t offset, unsig
 typedef int (*cvx_string_fn)(void *, uint32_t source, uint32_t dest, unsigned size,
                             uint32_t count, int backwards, int move, uint32_t value);
 typedef int (*cvx_port_fn)(void *, uint16_t port, unsigned size, int write, uint32_t *value);
+/* Optional (fx-tdfxfin Part 11): one whole memory operand of size 1, 2 or 4
+ * at linear address `linear`, called after validate and before any byte
+ * callback of that operand, in the same processor order. Zero declines (the
+ * byte callbacks then carry the operand); positive performs it (a load
+ * stores the little-endian operand in *value); negative aborts with
+ * CVX_BUS_FAULT. Never called for an operand that wraps a 16-bit offset. */
+typedef int (*cvx_operand_fn)(void *, uint32_t linear, unsigned size, int write, uint32_t *value);
 typedef struct cvx_bus {
     cvx_read_fn read;
     cvx_write_fn write;
@@ -79,6 +86,7 @@ typedef struct cvx_bus {
     cvx_validate_fn validate;
     cvx_string_fn string;
     cvx_port_fn port;
+    cvx_operand_fn operand;
 } cvx_bus;
 
 typedef struct cvx_result {

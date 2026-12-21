@@ -1106,3 +1106,48 @@ The existing returned-pointer window still compares final values. Explicit
 GL/WGL multisampling and inherited active VSA storage adoption also remain
 unfinished; the Part 10 report distinguishes these code gaps from the
 external i386/H1/LeakSanitizer execution gates.
+
+## fx-tdfxfin Part 11: returned-pointer LFB interception
+
+The application pointer returned by `grLfbLock` addresses the board
+window's reserved, never-mapped LFB range. Glide's session open registers
+that range with the private `CM_VOODOO_LFB_TRAP` command (address, bytes,
+enable; 32-bit addresses only). A user page fault inside a registered range
+reaches the binding's `user_fault` add-in hook, which runs the shared core
+executor `user_trap_execute` (`src/kernel/vm/user_trap.c`). Each window
+operand of the faulting instruction becomes one owner LFB access through
+the Part 10 verifier, row routing and origin checks, with the actual byte
+lanes and width of the instruction. Ordinary instructions use the existing
+x86 decoder; the executor adds the read-modify-write, string, x87, MMX and
+SSE memory forms listed in the [primary-source account](f7-family-3dfx-voodoo.md#fx-tdfxfin-part-11).
+
+Glide flushes its command stream when a lock is taken and on every store
+while a lock is held, so trapped pixel accesses follow earlier commands in
+program order. Client patches 0010/0011 are removed: the original CVG Glide3
+raw-read refusal and read-region swap correction run unchanged. The kernel
+READ_BUFFER copy keeps its own correction. Instructions the executor does
+not implement leave the fault to the ordinary exception path; that list is
+recorded in the family contract and the Part 11 report.
+
+## fx-tdfxfin Part 11: inherited SLI/AA adoption and multisample contract
+
+`driver.c` no longer refuses a Voodoo4/5 whose own dies still snoop or
+route SLI/AA video or LFB accesses. Probe stays read-only and records the
+inherited dies; `start` binds the board before `tdfx_ddx_start`
+(`board_acquire`: captured configuration, original `mapSlavePhysical`
+relocation) and runs the original disable branch of `hwcSetSLIAAMode`
+inside `tdfx_port_napalm_begin`'s capture/rollback (`board_adopt`). The log
+line is `[tdfx] board adopted result=… reason=die_… at=… value=… dies=…
+inherited=…`. Every failure before `board_commit` (adoption, DDX start,
+missing primitive) restores the inherited board exactly and leaves the
+firmware path. After commit, handback restores the firmware decodes with
+the disable branch's controls computed on the captured configuration
+(`baseline_io`, no device access), as Glide's `hwcRestoreVideo` leaves the
+board. Another VSA-100 adapter in an SLI/AA chain, an unknown topology and a
+multifunction master without dies are still refused. Sources and the
+rejected alternatives are in the
+[family contract](f7-family-3dfx-voodoo.md#3-inherited-active-vsa-sliaa-adoption).
+
+The Mesa 7.11.2 tdfx GL/WGL multisample contract is upstream's: zero-sample
+visuals, core `GL_ARB_multisample` state, forced FSAA below GL; see
+[the family contract](f7-family-3dfx-voodoo.md#2-glwgl-multisample-semantics-voodoo45).

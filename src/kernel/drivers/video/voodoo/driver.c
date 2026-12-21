@@ -57,6 +57,7 @@
 #include <ciuki/sync.h>
 #include <ciuki/timing.h>
 #include <ciuki/uaddr.h>
+#include <ciuki/user_trap.h>
 #include "voodoo_owner.h"
 #include "voodoo_regs.h"
 #include "voodoo_binding.h"
@@ -118,6 +119,7 @@ static void relay_unlock(void)
 uint32_t voodoo_host_cfg_read(unsigned endpoint, uint32_t offset);
 void voodoo_host_cfg_write(unsigned endpoint, uint32_t offset, uint32_t value);
 uint32_t voodoo_host_read(unsigned endpoint, uint32_t offset);
+uint32_t voodoo_host_lfb(unsigned endpoint, uint32_t offset, uint32_t bytes, uint32_t store, uint32_t value);
 void voodoo_host_write(unsigned endpoint, uint32_t offset, uint32_t value);
 void voodoo_host_write16(unsigned endpoint, uint32_t offset, uint32_t value);
 void voodoo_host_drain(void);
@@ -194,6 +196,36 @@ static uint32_t io_read(void *ctx, uint32_t offset)
     return voodoo_host_read((unsigned)(p-endpoints), offset & ~3u);
 #endif
     return *word(p, offset & ~3u);
+}
+/* fx-tdfxfin Part 11 (voodoo_io.lfb): the application's operand repeated
+ * with its own width and byte address on the same WC/UC alias. x86 permits
+ * the unaligned forms; the processor splits them into the same bus cycles
+ * (Intel SDM Vol. 3A 9.1.1, 12.3.1). The packed types make the access well
+ * defined for the compiler without changing its width. */
+typedef uint16_t __attribute__((aligned(1), may_alias)) voodoo_u16_bus;
+typedef uint32_t __attribute__((aligned(1), may_alias)) voodoo_u32_bus;
+static uint32_t io_lfb(void *ctx, uint32_t offset, uint32_t bytes, uint32_t store, uint32_t value)
+{
+    struct voodoo_endpoint *p = ctx;
+    p = decode_endpoint(p);
+    uint32_t none = bytes >= 4u ? 0xffffffffu : (1u << (8u * bytes)) - 1u;
+    if ((bytes != 1u && bytes != 2u && bytes != 4u) || offset < VD_LFB_ADDR || offset > VD_TEX_ADDR - bytes)
+        return store ? 0u : none;
+    if (!store) wc_drain();                       /* earlier WC stores land before the load */
+#ifdef VOODOO_BINDING_HOST
+    return voodoo_host_lfb((unsigned)(p-endpoints), offset, bytes, store, value);
+#else
+    volatile uint8_t *at = p->mapped_wc + (offset - UC_BYTES);
+    if (store) {
+        if (bytes == 1u) *at = (uint8_t)value;
+        else if (bytes == 2u) *(volatile voodoo_u16_bus *)(volatile void *)at = (uint16_t)value;
+        else *(volatile voodoo_u32_bus *)(volatile void *)at = value;
+        return 0;
+    }
+    if (bytes == 1u) return *at;
+    if (bytes == 2u) return *(volatile voodoo_u16_bus *)(volatile void *)at;
+    return *(volatile voodoo_u32_bus *)(volatile void *)at;
+#endif
 }
 static void io_write(void *ctx, uint32_t offset, uint32_t value)
 {
@@ -318,7 +350,8 @@ static int voodoo_bind(const struct pci_func *candidate)
         if (e) return e; /* module exit releases every already reserved domain */
     }
     kmutex_init_named(&lock, "voodoo");
-    const struct voodoo_io io = {&endpoints[0], io_cfg_read, io_cfg_write, io_read, io_write, io_write16, io_now, io_delay};
+    const struct voodoo_io io = {&endpoints[0], io_cfg_read, io_cfg_write, io_read, io_write, io_write16, io_now, io_delay,
+        io_lfb};
     const struct voodoo_display display = {0, display_acquire, display_release};
     int e=voodoo_owner_claim(owner_storage, &io, endpoints[0].pci.device, endpoints[0].pci.revision, &display);
     if (!e && endpoint_count == 2u) {
@@ -356,6 +389,7 @@ static uint32_t max_bytes(unsigned command)
     case CM_VOODOO_READ_BUFFER: return sizeof(struct cm_voodoo_read_buffer) + 1024u * 768u * 2u;
     case CM_VOODOO_GAMMA: return sizeof(struct cm_voodoo_gamma);
     case CM_VOODOO_LFB_ACCESS: return sizeof(struct cm_voodoo_lfb_access);
+    case CM_VOODOO_LFB_TRAP: return sizeof(struct cm_voodoo_lfb_trap);
     case CM_VOODOO_GAMMA_VALUE: return sizeof(struct cm_voodoo_gamma_value) + CM_VOODOO_INI_MAX_TEXT;
     case CM_VOODOO_PAIR_VIDEO:
     case CM_VOODOO_QUERY_VIDEO:
@@ -451,6 +485,48 @@ static int read_banded(uint32_t pid, struct process *p, unsigned command, uint32
     kpages_free(band, READ_BAND_BYTES + 32u);
     return e;
 }
+/* fx-tdfxfin Part 11: a registered trapped range lies in the caller's user
+ * space (ua transfer bounds), so only the process's own faults reach it. */
+static bool trap_range_user(const struct process *p, const void *record, uint32_t bytes)
+{
+    const struct cm_voodoo_lfb_trap *t = record;
+    if (bytes != sizeof(*t) || !t->enable) return true;
+    uint32_t low = p->memory && p->memory->win32 ? CIUKI_W32_LOW : CIUKI_IMAGE_BASE;
+    return t->address >= low && t->address < CIUKI_MAIN_STACK_LIMIT &&
+        t->bytes <= CIUKI_MAIN_STACK_LIMIT - t->address;
+}
+/* The faulting thread's instruction on its session's trapped range: one
+ * exact LFB operand per window operand (voodoo_owner_lfb_operand), under the
+ * board mutex, in the emulator's processor order. */
+struct trap_target { struct voodoo_owner *o; uint32_t session; };
+static int trap_operand(void *ctx, uint32_t offset, unsigned bytes, bool store, uint32_t *value)
+{
+    struct trap_target *t = ctx;
+    return voodoo_owner_lfb_operand(t->o, t->session, offset, bytes, store, value);
+}
+static bool trap_logged;
+static bool voodoo_user_fault(struct proc_thread *t, struct trap_frame *tf, uint32_t address)
+{
+    if (!present || !t || !t->process || !owner_storage || tf->vector != 14) return false;
+    uint32_t pid = t->process->pid, base = 0;
+    if (__atomic_load_n(&owner_storage->session, __ATOMIC_RELAXED) != pid) return false;
+    kmutex_lock(&lock);
+    bool done = false;
+    if (voodoo_owner_trap_window(owner_storage, pid, address, &base)) {
+        struct trap_target target = {owner_storage, pid};
+        const struct user_trap_window w = {base, CM_VOODOO_LFB_TRAP_BYTES, &target, trap_operand};
+        struct user_trap_result r;
+        done = user_trap_execute(t->process->memory, tf, address, &w, &r);
+        owner_storage->stats.lfb_traps++;
+        if (!done && tf->vector == 14 && !trap_logged) {
+            klog("[voodoo] lfb trap pid=%u eip=%08x address=%08x status=%d error=%d", pid, tf->eip, address,
+                 r.status, r.error);
+            trap_logged = true;
+        }
+    }
+    relay_unlock();
+    return done;
+}
 uint32_t voodoo_render3d_call(struct proc_thread *t, struct ciuki_w32_render3d_args *a)
 {
     struct process *p = t->process;
@@ -479,6 +555,7 @@ uint32_t voodoo_render3d_call(struct proc_thread *t, struct ciuki_w32_render3d_a
                 e = command == CM_VOODOO_OPEN_VIDEO ? voodoo_owner_control_video(owner_storage, pid, k, bytes, &memory) :
                     voodoo_owner_query_video(owner_storage, pid, k, bytes, &memory);
             } else if (command == CM_VOODOO_PAIR_VIDEO) e = voodoo_owner_pair_video(owner_storage, pid, k, bytes);
+            else if (command == CM_VOODOO_LFB_TRAP && !trap_range_user(p, k, bytes)) e = -EINVAL;
             else e = voodoo_owner_control(owner_storage, pid, command, k, bytes);
             if (command == CM_VOODOO_OPEN || command == CM_VOODOO_OPEN_INI || command == CM_VOODOO_OPEN_VIDEO)
                 log_open(e, pid, k);
@@ -620,4 +697,5 @@ const struct display_addin voodoo_addin = {
     .process_exit = voodoo_process_exit,
     .display_event = voodoo_display_event,
     .power_down = voodoo_power_down,
+    .user_fault = voodoo_user_fault,
 };

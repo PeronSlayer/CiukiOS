@@ -54,6 +54,15 @@ uint32_t voodoo_host_read(unsigned endpoint, uint32_t offset)
     }
     return vm_read(endpoint ? &peer_model : &model, offset);
 }
+uint32_t voodoo_host_lfb(unsigned endpoint, uint32_t offset, uint32_t bytes, uint32_t store, uint32_t value)
+{
+    if (pair_mode) {
+        struct vm_pair_endpoint p={&model,&peer_model,endpoint};
+        if (!store && !model.cvg && peer_model.cfg[4] == model.cfg[4]) CHECK(!endpoint);
+        return vm_pair_lfb(&p,offset,bytes,store,value);
+    }
+    return vm_lfb(endpoint ? &peer_model : &model, offset, bytes, store, value);
+}
 static void bus_write(unsigned endpoint, uint32_t offset, uint32_t value, bool half)
 {
     if (pair_mode) {
@@ -191,6 +200,28 @@ bool display_present_active(void) { return lease_active; }
 bool display_present_holder(uint32_t pid) { return lease_active && pid && pid == lease_holder; }
 
 #include "kmod_addin_fixture.h"
+
+/* fx-tdfxfin Part 11: the executor behind the module's user_fault hook
+ * (vm/user_trap.c, tested against the processor by tests/host/
+ * user_trap_test.c). Here a recording double: it receives the window the
+ * module resolved and, as the executor does for one 16-bit store, sends one
+ * operand through the window's callback. */
+#include <ciuki/user_trap.h>
+static struct { unsigned calls; uint32_t base, bytes, address; int operand_result; bool resume; } executor;
+bool user_trap_execute(const struct uaddr *u, struct trap_frame *tf, uint32_t address, const struct user_trap_window *w,
+                       struct user_trap_result *r)
+{
+    (void)u;
+    executor.calls++;
+    executor.base = w->base; executor.bytes = w->bytes; executor.address = address;
+    *r = (struct user_trap_result){0};
+    uint32_t value = 0x07e0u;
+    executor.operand_result = w->operand(w->ctx, address - w->base, 2u, true, &value);
+    if (!executor.resume || executor.operand_result) { r->error = executor.operand_result; return false; }
+    tf->eip += 3u;
+    r->instructions = 1; r->operands = 1;
+    return true;
+}
 
 /* ---- client side ---- */
 static struct process proc_a, proc_b;
@@ -605,6 +636,51 @@ int main(int argc, char **argv)
     ra.result = 0; ra.bytes = sizeof(r) + 100u;                       /* pixels do not fit: refused */
     voodoo_render3d_call(&thread_a, &ra);
     CHECK(!ra.result && ra.error == 22);
+
+    /* fx-tdfxfin Part 11: the returned-pointer LFB range. Registration
+     * takes a page-aligned user range of exactly the LFB aperture; a page
+     * fault of the session's process inside it reaches the executor with
+     * that window, and each operand reaches the board through the owner. */
+    {
+        struct cm_voodoo_lfb_trap trap = {0x10000000u, CM_VOODOO_LFB_TRAP_BYTES, 1u};
+        struct cm_voodoo_lfb_trap low = {0x1000u, CM_VOODOO_LFB_TRAP_BYTES, 1u};
+        struct cm_voodoo_lfb_trap high = {0xbfe00000u, CM_VOODOO_LFB_TRAP_BYTES, 1u};
+        struct cm_voodoo_lfb_trap odd = {0x10000800u, CM_VOODOO_LFB_TRAP_BYTES, 1u};
+        CHECK(call(&thread_a, CM_VOODOO_LFB_TRAP, &low, sizeof(low), NULL) == -22);     /* below the image base */
+        CHECK(call(&thread_a, CM_VOODOO_LFB_TRAP, &high, sizeof(high), NULL) == -22);   /* into kernel space */
+        CHECK(call(&thread_a, CM_VOODOO_LFB_TRAP, &odd, sizeof(odd), NULL) == -22);     /* not page aligned */
+        CHECK(call(&thread_b, CM_VOODOO_LFB_TRAP, &trap, sizeof(trap), NULL) == -13);   /* not the session */
+        struct trap_frame tf = {.vector = 14, .err = 7, .eip = 0x00401000u, .cs = 0x1b};
+        memset(&executor, 0, sizeof(executor));
+        CHECK(!display_addin_user_fault(&thread_a, &tf, 0x10000040u) && executor.calls == 0);   /* nothing registered */
+        CHECK(call(&thread_a, CM_VOODOO_LFB_TRAP, &trap, sizeof(trap), NULL) == 0);
+        uint32_t mode = (1u << VD_LFB_WRITEBUF_SHIFT);                     /* raw 565 into the back buffer */
+        uint32_t lw[4] = {2, 0, PKT1(VR_LFBMODE, 1, 0), mode};
+        CHECK(call(&thread_a, CM_VOODOO_PACKETS, lw, sizeof(lw), NULL) == 0);
+        uint64_t operands = model.lfb_operands;
+        executor.resume = true;
+        uint32_t at = 0x10000000u + 30u * 2048u + 2u * 40u;                 /* pixel (40, 30) */
+        CHECK(display_addin_user_fault(&thread_a, &tf, at));
+        CHECK(executor.calls == 1 && executor.base == 0x10000000u && executor.bytes == CM_VOODOO_LFB_TRAP_BYTES &&
+              executor.address == at && executor.operand_result == 0 && tf.eip == 0x00401003u);
+        CHECK(model.lfb_operands == operands + 1 && model.last_lfb_at == VD_LFB_ADDR + 30u * 2048u + 80u &&
+              model.last_lfb_bytes == 2u);
+        uint32_t phys;
+        CHECK(vm_phys(&model, 1, 40, 30, &phys) && vm_fb_load16(&model, phys) == 0x07e0u);
+        CHECK(!display_addin_user_fault(&thread_b, &tf, at) && executor.calls == 1);           /* another process */
+        CHECK(!display_addin_user_fault(&thread_a, &tf, 0x10400000u) && executor.calls == 1);  /* past the range */
+        tf.vector = 13;
+        CHECK(!display_addin_user_fault(&thread_a, &tf, at) && executor.calls == 1);           /* not a page fault */
+        tf.vector = 14;
+        executor.resume = false;                                            /* not executed: the fault stands */
+        CHECK(!display_addin_user_fault(&thread_a, &tf, at) && executor.calls == 2 && tf.vector == 14);
+        CHECK(logged("[voodoo] lfb trap pid=41 eip=00401003 address=1000f050 status=0 error=0"));
+        trap.enable = 0;
+        CHECK(call(&thread_a, CM_VOODOO_LFB_TRAP, &trap, sizeof(trap), NULL) == 0);
+        CHECK(!display_addin_user_fault(&thread_a, &tf, at) && executor.calls == 2);
+        uint32_t back[4] = {2, 0, PKT1(VR_LFBMODE, 1, 0), 0};
+        CHECK(call(&thread_a, CM_VOODOO_PACKETS, back, sizeof(back), NULL) == 0);
+    }
 
     /* presenter: a lease granted to another program revokes the relay;
      * one granted to the board's own program does not */

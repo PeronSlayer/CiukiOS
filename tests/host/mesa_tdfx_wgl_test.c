@@ -171,6 +171,47 @@ static void triangle(unsigned units)
 #include "mesa_hlgl.inc" /* the H1 GL harness: Half-Life hw.dll states */
 #endif
 
+/* fx-tdfxfin Part 11: the GL/WGL multisample contract of the upstream
+ * drivers. Mesa 7.11.2 tdfx offers zero-sample visuals only
+ * (tdfx_screen.c:378); Mesa core keeps GL_ARB_multisample state
+ * (extensions.c default_extensions, enable.c, get.c), whose derived enable
+ * needs a sample buffer (state.c update_multisample). Glide's forced FSAA
+ * (FX_GLIDE_AA_SAMPLE, gpci.c; Mesa 6.2.1 fxapi.c SSTH3_SLI_AA_CONFIGURATION)
+ * is a driver override below GL: no sample buffer is reported and the GL
+ * enable is retained state that does not change the hardware AA (the frame
+ * loop alternates it under the FSAA sessions' aaCtrl checks). WGL offers no
+ * sample attribute: no WGL_ARB_pixel_format, WGL_ARB_multisample or
+ * WGL_3DFX_multisample. */
+#ifndef GL_MULTISAMPLE_ARB
+#define GL_MULTISAMPLE_ARB 0x809D
+#endif
+#ifndef GL_SAMPLE_BUFFERS_ARB
+#define GL_SAMPLE_BUFFERS_ARB 0x80A8
+#endif
+#ifndef GL_SAMPLES_ARB
+#define GL_SAMPLES_ARB 0x80A9
+#endif
+static void multisample_contract(HDC dc)
+{
+    GLint sample_buffers = -1, samples = -1;
+    w32_glGetIntegerv(GL_SAMPLE_BUFFERS_ARB, &sample_buffers);
+    w32_glGetIntegerv(GL_SAMPLES_ARB, &samples);
+    assert(!sample_buffers && !samples && w32_glGetError() == GL_NO_ERROR);
+    assert(w32_glIsEnabled(GL_MULTISAMPLE_ARB)); /* ARB_multisample: initially TRUE */
+    w32_glDisable(GL_MULTISAMPLE_ARB);
+    assert(!w32_glIsEnabled(GL_MULTISAMPLE_ARB));
+    w32_glEnable(GL_MULTISAMPLE_ARB);
+    assert(w32_glIsEnabled(GL_MULTISAMPLE_ARB) && w32_glGetError() == GL_NO_ERROR);
+    const char *gl = (const char *)w32_glGetString(GL_EXTENSIONS);
+    assert(gl && !strstr(gl, "GL_3DFX_multisample"));
+    const char *(W32API *ext)(void) = (const char *(W32API *)(void))gl_wgl_extension("wglGetExtensionsStringEXT");
+    const char *(W32API *arb)(HDC) = (const char *(W32API *)(HDC))gl_wgl_extension("wglGetExtensionsStringARB");
+    assert(ext && arb);
+    const char *wgl[2] = {ext(), arb(dc)};
+    for (unsigned i = 0; i < 2; i++)
+        assert(wgl[i] && !strstr(wgl[i], "multisample") && !strstr(wgl[i], "WGL_ARB_pixel_format"));
+}
+
 static void chip_session(uint16_t device, unsigned bits, const char *name)
 {
     unsigned units = device == 3 ? 1 : 2, depth = bits == 32 ? 24 : 16;
@@ -264,6 +305,7 @@ static void chip_session(uint16_t device, unsigned bits, const char *name)
     GLint alpha = -1;
     w32_glGetIntegerv(GL_ALPHA_BITS, &alpha);
     assert(alpha == (bits == 32 ? 8 : 0));
+    multisample_contract(model.dc);
     w32_glViewport(0, 0, 640, 480);
     w32_glEnable(GL_DEPTH_TEST); w32_glDepthFunc(GL_LEQUAL); w32_glEnable(GL_BLEND);
     w32_glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -286,6 +328,8 @@ static void chip_session(uint16_t device, unsigned bits, const char *name)
     }
     uint64_t texture_words = 0;
     for (unsigned frame = 0; frame < 10; frame++) {
+        /* Part 11: forced FSAA ignores the GL enable (see multisample_contract) */
+        if (frame & 1) w32_glDisable(GL_MULTISAMPLE_ARB); else w32_glEnable(GL_MULTISAMPLE_ARB);
         w32_glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         triangle(units);
         assert(w32_glGetError() == GL_NO_ERROR && w32_gl_swap(model.dc));

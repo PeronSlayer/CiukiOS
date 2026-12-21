@@ -2521,3 +2521,217 @@ Neither the active-state admission gate nor zero-sample visual enumeration
 can be removed as an implementation substitute. The owner's read-only
 Resource Kit wrkc24_3.htm, Display Driver Overview, confirms the display
 minidriver/DIB split; it supplies none of these missing mechanisms.
+
+## fx-tdfxfin Part 11
+
+Part 11 closes the three obligations Part 10 left, in this order.
+
+### 1. Returned-pointer LFB access interception
+
+Sources: Intel 64 and IA-32 Architectures Software Developer's Manual
+(<https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html>):
+Vol. 2 instruction entries for every form executed; Vol. 1 4.1.1
+(alignment), 8.1.8 (x87 FIP/FCS/FOP/FDP/FDS), 8.5/8.6 (x87 exceptions,
+masked responses and deferred #MF), 10.5.1 (FXSAVE layout), 9.6 (MMX
+transition: TOP 0, tags valid); Vol. 3A 6.15 (#PF priority, the faulting
+instruction restarts), 9.1.1 (a misaligned or crossing operand is split
+into the processor's own bus cycles) and 18.3.1.4 (single step: #DB after
+the instruction). 3dfx SST-1 specification (Voodoo Graphics), sections 5.20
+and 7.2 (<https://vgamuseum.info/images/doc/3dfx/voodoo_graphics.pdf>):
+the LFB read path is independent of the write format; the board decides
+what a byte-lane subset does. Glide 3.0 Reference Manual, `grLfbLock` and
+`grLfbUnlock`: the pointer is valid between lock and unlock. Original Glide
+at the pin: CVG `glfb.c`
+[raw third-buffer read refusal](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/cvg/glide3/src/glfb.c#L262-L288)
+and [grLfbReadRegion `swapP` correction](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/cvg/glide3/src/glfb.c#L1010-L1070).
+CiukiOS maps no device page into the process.
+
+Decision. The application's `grLfbLock` pointer is Glide's own `lfb_ptr`,
+the board window's LFB range `[board + 4 MiB, board + 8 MiB)`. The module
+reserves it without access (`CM_VOODOO_GLIDE_RAM_END` is now 4 MiB) and the
+session registers it with the kernel (`CM_VOODOO_LFB_TRAP`, a copied
+`struct cm_voodoo_lfb_trap`, page aligned, exactly 4 MiB, inside the
+caller's user space; CLOSE and the session's end remove it). Every access
+there page-faults; `arch/trap.c` asks the display add-ins
+(`display_addin.user_fault`) before delivering it; the Voodoo module
+resolves the window for the session's process and calls the core executor
+`user_trap_execute` (`src/kernel/vm/user_trap.c`, `ciuki/user_trap.h`) with
+`voodoo_owner_lfb_operand` as the operand callback. Each operand inside the
+window reaches the owner as one access of the instruction's own width (1,
+2 or 4 bytes at any byte offset) or, for a wider operand, as the
+processor's ascending dword pieces; the owner admits it through the same
+verifier as the RECORDS of its dwords and issues it with `voodoo_io.lfb`,
+one volatile access of that width at that address, so the processor
+repeats the application's own bus cycles and byte enables. Loads fence
+the engine first and keep the client's read selector, origin and swizzle;
+an operand crossing into a row of the other SLI die is repeated on each
+die for its bytes. Memory outside the window is the process's own, with
+its user permissions (`ua_user_read`/`ua_user_write`), accessed before the
+window part. The executor runs a bounded burst (64 instructions, ending
+after 8 without a window operand, at single step or at the first
+instruction no executor implements; REP strings retire at most 1024
+elements per call and otherwise resume as an interrupted REP).
+
+Executors. The integer instructions the memory-operand emulator
+(`vm/vga_x86.c`, now with an exact `operand` bus hook) implements run
+there. `user_trap.c` implements the rest from the SDM entries: LOCK-prefixed
+read-modify-writes (lockable forms only, else #UD), CMOVcc, BT/BTS/BTR/BTC
+(register offsets address beyond the operand), SHLD/SHRD, CMPXCHG (always
+writes), CMPXCHG8B, XADD, BSF/BSR, POPCNT/LZCNT/TZCNT (by CPUID), MOVNTI,
+PUSH/POP/CALL/JMP through memory, BOUND, LDS/LES/LFS/LGS/LSS and MOV Sreg
+(descriptor checks), SGDT/SIDT/SLDT/STR/SMSW (UMIP honoured), every x87
+memory form and the MMX/SSE/SSE2/SSE3 data transfers, MASKMOVQ/MASKMOVDQU,
+FXSAVE/FXRSTOR, LDMXCSR/STMXCSR and CLFLUSH. No code is generated at run
+time (the kernel's FPU audit): x87 forms run in the isolated evaluators
+`arch/x87_store.asm` (existing) and `arch/x87_load.asm` (new, 44 labelled
+operations admitted one mnemonic each in `scripts/build_kernel.py`) on the
+thread's FNSAVE image, with FIP/FCS/FOP/FDP/FDS as the processor sets them;
+a pending unmasked exception raises #MF, an unmasked IE/OE/UE suppresses
+the store. MMX/SSE moves act on the thread's FXSAVE image (MMX transition,
+alignment #GP, CR4.OSFXSR #UD). An exception the instruction raises is
+returned in `tf->vector` (0, 1, 5, 6, 13, 16, 19) and delivered as the
+processor would.
+
+Not executed (the original page fault is delivered; the program sees the
+same access violation it would see without the executor): MMX/SSE/3DNow!
+arithmetic with its memory operand in the window (for example `paddb m64`,
+`addps m128`), the 0F 0F (3DNow!), 0F 38 and 0F 3A (SSSE3 and later) maps,
+far CALL/JMP through memory (FF /3, /5), VERR/VERW/LAR/LSL and XSAVE. Data
+breakpoints (DR0-DR3) and alignment checking (#AC) inside the window are not
+emulated. These are the remaining instruction-coverage gaps of the
+mechanism, recorded in the report.
+
+Ordering. A lock sends everything Glide produced; while an application lock
+is held every Glide store goes out at once, so Glide's stores and the
+application's trapped accesses reach the board in program order. Glide's
+own seam accesses are exact (a store is an LFB RECORD of its width or one
+`CM_VOODOO_LFB_ACCESS`; a load is one `CM_VOODOO_LFB_ACCESS` after the
+stream). A pointer used after `grLfbUnlock` is outside Glide's contract; it
+still executes in instruction order but is not ordered against Glide stores
+buffered after the unlock.
+
+Upstream behaviour restored: the client patches 0010/0011 are removed, so
+Glide3 CVG refuses an application's raw read lock of the third colour
+buffer and its region reader corrects the tile swap itself; Glide2 grants
+the lock. The host model emulates the hardware erratum on CPU reads of
+physical buffer 2 (`vm_lfb_load`).
+
+Evidence (host): `tests/host/user_trap_test.c` runs 92 instruction forms
+natively and through the executor on a PROT_NONE window and compares
+registers, defined flags, the FXSAVE image, both memory areas, the raised
+vector and the operand widths (90 executed identically, 2 documented
+not-executed forms deliver the fault). The Glide3/Glide2 sst1/cvg sessions,
+the Glide game-DLL window sessions and the Mesa 6.2.1 fxMesa sessions run
+in i386 processes whose LFB range is PROT_NONE; the SIGSEGV harness
+`tests/host/user_trap_host.c` builds the kernel's trap frame and runs the
+same executor and owner path (`tests/host/user_trap_build.py`). The model's
+`vm_lfb` takes one operand and issues one bus cycle per covering dword with
+its byte lanes (MAME `voodoo` `lfb_w` byte-lane semantics for a partial
+store).
+
+### 2. GL/WGL multisample semantics (Voodoo4/5)
+
+Sources (pinned, local): Mesa 7.11.2
+([archive](https://archive.mesa3d.org/older-versions/7.x/7.11.2/))
+`src/mesa/drivers/dri/tdfx/tdfx_screen.c:361-388` (the driver's visual list:
+`msaa_samples_array[0] = 0`, one zero-sample entry), `tdfx_context.c:472`
+(Glide is opened with `grSstWinOpen`, no explicit AA pixel format),
+`src/mesa/main/extensions.c:346-350` (`GL_ARB_multisample` is a default
+extension), `enable.c:679-706` and `get.c:472` (core multisample state and
+`GL_SAMPLE_BUFFERS` from the visual), `state.c:398-408` (the derived enable
+needs `Visual.sampleBuffers`). Mesa 6.2.1 and 6.5.3 Glide driver
+`fxapi.c:385-520`: FSAA is selected from the Glide environment
+`SSTH3_SLI_AA_CONFIGURATION` and turns into a `GR_PIXFMT_AA_n_*` window
+format; `fxdd.c`/`fxwgl.c` contain no multisample visual or enable. Glide3
+h5 `gpci.c` (`FX_GLIDE_AA_SAMPLE`, jitter tables) and `distate.c`
+(`GR_AA_MULTI_SAMPLE`) are Glide API, below GL. The
+[ARB_multisample specification](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_multisample.txt):
+with `SAMPLE_BUFFERS` zero, multisample rasterization is not performed and
+`MULTISAMPLE` is retained state. The only explicit multisample API for
+VSA-100 was 3dfx's own ICD extension `GL_3DFX_multisample`/
+`WGL_3DFX_multisample` (OpenGL registry extension 207; tokens in the
+vendored `include/GL/glext.h:3289-3293` and `wglext.h:274-276`), which Mesa
+7.11.2 lists only in its enum tables (`gl_API.xml:10926`) and never
+implements; its driver was closed and is not a source this port can take.
+
+Decision. The upstream contract is the GL/WGL contract: zero-sample
+visuals, core `GL_ARB_multisample` state with `SAMPLE_BUFFERS` = `SAMPLES` = 0,
+and Glide's forced FSAA as a driver override below GL (the CiukiOS port
+carries `FX_GLIDE_AA_SAMPLE`, `FX_GLIDE_FORCE_OLD_AA` and the jitter
+variables through `CM_TDFX_CONFIGURE_AA`, Continuations 8-10). The CiukiOS
+WGL layer offers no `WGL_ARB_pixel_format`, `WGL_ARB_multisample` or
+`WGL_3DFX_multisample` for any family, and a `PIXELFORMATDESCRIPTOR` has no
+sample field, so no explicit sample format can be requested. Advertising
+sample buffers would need a GL driver feature that no upstream source for
+this hardware implements; under the directive's rules (whole upstream
+ports, CiukiOS code only as platform glue) it is not a port obligation. If
+the owner wants explicit multisample visuals, that is a new feature that
+needs its own directive (WGL attribute formats for every family plus a
+3DFX_multisample-style bridge to `GR_AA_MULTI_SAMPLE`); the report lists it
+under decisions.
+
+Evidence (host): `tests/host/mesa_tdfx_wgl_test.c` `multisample_contract`
+checks, in every WGL session (Banshee, Voodoo3, Velocity, VSA-100,
+Voodoo5 SLI with two and four dies, and all 32 forced-FSAA sessions with
+1/2/4 dies and 2/4/8 samples), `GL_SAMPLE_BUFFERS` = `GL_SAMPLES` = 0,
+`GL_MULTISAMPLE` initially enabled and retained across disable/enable,
+no `GL_3DFX_multisample`, and WGL extension strings without multisample or
+pixel-format extensions. The frame loop alternates `GL_MULTISAMPLE` while
+the FSAA sessions check that every die keeps the original `aaCtrl` value
+(the forced AA is independent of the GL enable, as upstream).
+
+### 3. Inherited active VSA SLI/AA adoption
+
+Sources (pinned, local): Glide3x h5
+([sezero/glide 2f226f0f](https://github.com/sezero/glide/tree/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/h5))
+`minihwc/minihwc.c` `hwcInitVideo` 5283-5297 (a multichip window open
+calls `hwcSetSLIAAMode` with the session's SLI/AA; with neither it runs the
+disable branch), `hwcRestoreVideo` 5628-5643 (every multichip release calls
+it with SLI and AA off) and 5645-5680 (the single-chip release clears
+`cfgSliLfbCtrl`, `cfgAALfbCtrl`, `cfgAADepthBufferAperture` and
+`cfgVideoCtrl0-2`, with 3dfx's note that the ROM should clear the AA/SLI
+configuration after any mode change or exclusive-mode release);
+`minihwc/lin_mode.c:1514-1549` (the disable branch: snoop, swap and quick
+sampling bits off in `cfgInitEnable`; SLI/AA LFB, misc, video controls and
+AA depth aperture zero; slave sync outputs tristated, slave DACs to DPMS
+off and slave video processors disabled) and `mapSlavePhysical`
+`lin_mode.c:265-358`. xf86-video-tdfx 1.5.0 `tdfx_sli.c:17-75`
+(`TDFXDisableSLI`: the same controls for every chip; its callers are
+compiled out in 1.5.0, `tdfx_dri.c:405-431`, `tdfx_driver.c:2258-2264`).
+Register offsets: `h3regs.h:486-509`, bits `h3defs.h:1905-1922, 2010-2011`.
+
+Decision. Inherited SLI/AA is state an exclusive SLI/AA client left behind;
+upstream never preserves it: Glide clears it when it opens a non-AA window
+and again when it releases the board. Probing stays read-only; a die of
+this board that snoops or takes part in SLI/AA video or LFB routing
+(`cfgInitEnable` snoop bits, enhanced video, SLI or AA LFB enables) is
+now adopted instead of refused (another VSA-100 adapter in an SLI/AA chain
+is still refused, and so are unknown topologies and a multifunction master
+without dies). `start` (driver.c `board_adopt`) binds the board before the
+DDX reads the master: it captures every die's configuration, relocates the
+slaves through the original `mapSlavePhysical`, then runs the original
+disable branch inside the original capture/rollback transaction
+(`tdfx_port_napalm_begin`: configuration, 25 registers and VGA state of every
+die, restored and verified on failure). A failed adoption, a refused DDX
+start or a missing primitive restores the inherited board exactly
+(`tdfx_port_napalm_end`, then the decode rollback) and the firmware path
+keeps the display. Once the desktop owns the board (`board_commit`), the
+handback baseline is the original disable branch applied to the captured
+configuration, computed without device access (`baseline_io`): stop
+restores the firmware decodes and leaves the controls as Glide's release
+leaves them. Restoring the leftover routing would scan the desktop's
+single-die frame as interleaved die bands. The inherited picture is not
+carried over: the master's memory holds only its own SLI bands, so until
+the desktop draws, the kept firmware scanout shows those rows. Upstream
+programs a new mode in the same situation and keeps no picture either.
+
+Evidence (host): `tests/host/tdfx_test.c` `test_inherited` on the chip
+model (`inherited_1`, `_2`, `_4`, `_write`, `_ddx`): adoption log, every die
+normalized before the DDX (slave DAC/video off), 2D on the master, firmware
+display restored at stop, firmware decodes plus normalized controls after
+handback; a failed `cfgSliLfbCtrl` write inside the original branch and a
+refused DDX start each restore the complete inherited configuration and
+slave registers. `test_topology` and `test_identity` cover the read-only
+probe of every inherited case. The chip model gained the VSA-100 3D
+registers the original state transaction reads (`sliCtrl`, `aaCtrl`,
+`chipMask`).

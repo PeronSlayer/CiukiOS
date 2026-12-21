@@ -49,6 +49,12 @@ struct voodoo_io {
     void (*write16)(void *, uint32_t offset, uint32_t value);  /* LFB 16-bit store */
     uint64_t (*now)(void *);                                   /* microseconds, monotonic */
     void (*delay)(void *, uint32_t us);
+    /* fx-tdfxfin Part 11: one CPU bus operand on the LFB aperture (BAR0
+     * byte offset in [4 MiB, 8 MiB)): 1, 2 or 4 bytes at any byte offset,
+     * issued as one volatile access of that width at that address, so the
+     * processor repeats the application's own bus cycles and byte enables.
+     * store: writes value and returns 0; otherwise returns the load. */
+    uint32_t (*lfb)(void *, uint32_t offset, uint32_t bytes, uint32_t store, uint32_t value);
 };
 
 enum voodoo_chip { VOODOO_NONE, VOODOO_SST1, VOODOO_CVG };

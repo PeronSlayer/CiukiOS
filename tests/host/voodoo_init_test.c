@@ -103,13 +103,13 @@ static void prepare_dac(int cvg, int dac)
 {
     memset(&f, 0, sizeof(f));
     vm_init(&f.model, cvg, dac, 4, 2, 4, 4);
-    struct voodoo_io io = {&f.model, vm_cfg_read, vm_cfg_write, vm_read, vm_write, vm_write16, vm_now, vm_delay};
+    struct voodoo_io io = {&f.model, vm_cfg_read, vm_cfg_write, vm_read, vm_write, vm_write16, vm_now, vm_delay, vm_lfb};
     assert(!voodoo_board_init(&f.board, &io, cvg ? 2 : 1, 2));
     int video = voodoo_video_open(&f.board, 640, 480, 60, 2, 1);
     if (video) fprintf(stderr, "video prepare chip=%d error=%d reason=%s\n", cvg, video, f.board.reason);
     assert(!video);
     f.board.io = (struct voodoo_io){&f, config_read_model, config_write_model,
-        read_model, write_model, write16_model, clock_model, delay_model};
+        read_model, write_model, write16_model, clock_model, delay_model, NULL};
 }
 static void prepare(int cvg) { prepare_dac(cvg, DAC_ICS); }
 static void execute(unsigned op)
@@ -487,7 +487,7 @@ static void optional_shutdown_clock(void)
         /* The normal raw model callbacks also permit the separate relay-safe
          * fault exit, which intentionally runs after a latched failure. */
         f.board.io = (struct voodoo_io){&f.model, vm_cfg_read, vm_cfg_write, vm_read, vm_write,
-                                      vm_write16, vm_now, vm_delay};
+                                      vm_write16, vm_now, vm_delay, vm_lfb};
         const char *text = present_but_failed ?
             "[DAC]\nmanufacturer=test\ndevice=test\ndetect=dacWr(0x0,0x0)\nsetMemClk=30;dacRd(0x2,0xfe)\n" :
             "[DAC]\nmanufacturer=test\ndevice=test\ndetect=dacWr(0x0,0x0)\n";
@@ -521,7 +521,7 @@ static void unsupported_peer(const char *original_ini)
     memset(&f, 0, sizeof(f));
     vm_init(&f.model, 1, DAC_TI, 4, 2, 4, 4);
     struct voodoo_io io = {&f.model, vm_cfg_read, vm_cfg_write, vm_read, vm_write,
-                          vm_write16, vm_now, vm_delay};
+                          vm_write16, vm_now, vm_delay, vm_lfb};
     assert(voodoo_board_init_ini(&f.board, &io, 2, 2, ini) == -95);
     assert(f.board.sli_detected && !f.board.mapped && !strcmp(f.board.reason, "topology"));
     assert(!(f.model.fbi[VR_FBIINIT0] & VD_EN_VGA_PASSTHRU));
@@ -628,7 +628,7 @@ static void fresh_storage(const char *original_ini)
     memset(&f, 0, sizeof(f));
     vm_init(&f.model, 1, DAC_TI, 4, 2, 4, 4);
     struct voodoo_io io = {&f.model, vm_cfg_read, vm_cfg_write, vm_read, vm_write,
-                          vm_write16, vm_now, vm_delay};
+                          vm_write16, vm_now, vm_delay, vm_lfb};
     assert(!voodoo_board_init_ini(&f.board, &io, 2, 2, ini));
     struct voodoo_init u = vinit_begin(&f.board);
     assert(vinit_getenv(&u, "SSTV2_VIDEO_NOCLEAR"));
