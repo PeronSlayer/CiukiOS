@@ -496,6 +496,33 @@ nice -n 19 timeout 900 python3 tests/host/test_voodoo_mesa.py
 The complete verification table is in `build/codex/tdfxfin-report.md`.
 These results do not establish an image, QEMU or physical qualification.
 
+## fx-tdfxfin Part 12: every trapped instruction form
+
+Native and i386 host evidence only, image SHA-256 not applicable (no image
+was built). `tests/host/test_user_trap.py` now runs 267 differential cases:
+139 forms go through the single-step executor (MMX/SSE to SSE4.2, SSE4a,
+AES, PCLMULQDQ, SHA, GFNI, MOVBE, CRC32, ADX, VEX BMI1/BMI2, far CALL/JMP
+m16:16 and m16:32, VERR/VERW/LAR/LSL, ARPL) with registers, flags, the
+FXSAVE image, memory, vector and operand log equal to the processor's; data
+breakpoints (perf_event hardware breakpoint natively), TF, #AC, a non-flat
+LDT DS, the copy's own #GP/#XM and the return-path hide/show are compared
+too; the XSAVE family raises #UD with CR4.OSXSAVE reported clear; the
+copies of 3DNow! and MOVDIRI (absent on the host, AMD Zen 4) are unit
+checked; `arch_user_step` (cut from `proc/thread.c`) runs against an
+address-space double. The binding fixture covers the `user_step` dispatch.
+The Glide, Mesa, tdfx and kmod suites listed in the report pass with H1
+executed, including `test_mesa_tdfx_wgl.py --sli`, whose shared SLI
+fixture now checks each session's texture against its own layout.
+
+```bash
+nice -n 19 timeout 900 python3 tests/host/test_user_trap.py
+nice -n 19 timeout 900 python3 tests/host/test_voodoo.py
+nice -n 19 timeout 900 python3 tests/host/test_mesa_tdfx_wgl.py --sli
+```
+
+The complete verification table is in `build/codex/tdfxfin-report.md`.
+These results do not establish an image, QEMU or physical qualification.
+
 ## Round 5 (2026-11-26)
 
 Directive section "Round 5". Design record: `docs/design/f7-family-3dfx-voodoo.md` "fx-voodoo12 round 5". Host evidence

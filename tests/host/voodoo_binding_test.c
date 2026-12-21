@@ -222,6 +222,23 @@ bool user_trap_execute(const struct uaddr *u, struct trap_frame *tf, uint32_t ad
     r->instructions = 1; r->operands = 1;
     return true;
 }
+/* Part 12: the single-step executor's completion behind the module's
+ * user_step hook; a recording double that stores one word through the
+ * window it receives (the copy's store). */
+static struct { unsigned calls; uint32_t window, base, bytes; int operand_result; bool resume; } stepper;
+uint32_t user_trap_step_window(void) { return stepper.window; }
+bool user_trap_step_finish(const struct uaddr *u, struct trap_frame *tf, const struct user_trap_window *w,
+                           struct user_trap_result *r, uint32_t *cr2)
+{
+    (void)u; (void)r; (void)cr2;
+    stepper.calls++;
+    stepper.base = w ? w->base : 0; stepper.bytes = w ? w->bytes : 0;
+    uint32_t value = 0x001fu;
+    stepper.operand_result = w ? w->operand(w->ctx, stepper.window - w->base, 2u, true, &value) : -1;
+    if (!stepper.resume || stepper.operand_result) { tf->vector = 14; return false; }
+    tf->eip = 0x00401010u;
+    return true;
+}
 
 /* ---- client side ---- */
 static struct process proc_a, proc_b;
@@ -675,6 +692,30 @@ int main(int argc, char **argv)
         executor.resume = false;                                            /* not executed: the fault stands */
         CHECK(!display_addin_user_fault(&thread_a, &tf, at) && executor.calls == 2 && tf.vector == 14);
         CHECK(logged("[voodoo] lfb trap pid=41 eip=00401003 address=1000f050 status=0 error=0"));
+        /* Part 12: the single-step #DB of a copy armed on this window */
+        {
+            struct trap_frame db = {.vector = 1, .eip = 0x00a00007u, .cs = 0x1b};
+            uint32_t cr2 = 0;
+            memset(&stepper, 0, sizeof(stepper));
+            CHECK(display_addin_user_step(&thread_a, &db, &cr2) == 0 && stepper.calls == 0);   /* nothing armed */
+            stepper.window = at;
+            stepper.resume = true;
+            operands = model.lfb_operands;
+            CHECK(display_addin_user_step(&thread_a, &db, &cr2) == 1 && stepper.calls == 1 &&
+                  stepper.base == 0x10000000u && stepper.bytes == CM_VOODOO_LFB_TRAP_BYTES && db.eip == 0x00401010u);
+            CHECK(model.lfb_operands == operands + 1 && vm_phys(&model, 1, 40, 30, &phys) &&
+                  vm_fb_load16(&model, phys) == 0x001fu);
+            CHECK(display_addin_user_step(&thread_b, &db, &cr2) == 0 && stepper.calls == 1);    /* another process */
+            db.vector = 14;
+            CHECK(display_addin_user_step(&thread_a, &db, &cr2) == 0 && stepper.calls == 1);    /* not a #DB */
+            db.vector = 1;
+            stepper.window = 0x10400000u;
+            CHECK(display_addin_user_step(&thread_a, &db, &cr2) == 0 && stepper.calls == 1);    /* not the window */
+            stepper.window = at;
+            stepper.resume = false;                                         /* not completed: delivered */
+            CHECK(display_addin_user_step(&thread_a, &db, &cr2) == 2 && stepper.calls == 2 && db.vector == 14);
+            stepper.window = 0;
+        }
         trap.enable = 0;
         CHECK(call(&thread_a, CM_VOODOO_LFB_TRAP, &trap, sizeof(trap), NULL) == 0);
         CHECK(!display_addin_user_fault(&thread_a, &tf, at) && executor.calls == 2);

@@ -259,6 +259,10 @@ struct task {
      * fs_request_enter/leave; read by fs_request_current without an IF-clear
      * section). Scopes live on the task's own stack. */
     struct fs_request_scope *fs_scope;
+    /* fx-tdfxfin Part 12: this thread's single-step executor record
+     * (ciuki/user_trap.h; proc/thread.c arch_user_step), freed with the
+     * task; its scratch pages are user memory owned by the thread. */
+    struct user_trap_step *trap_step;
 };
 
 extern struct task *g_current;

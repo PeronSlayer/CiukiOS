@@ -13,7 +13,17 @@
  * width at its own offset, a wider one in ascending dword pieces.
  * Area B is ordinary memory in both runs (the other side of MOVS, the
  * FXSAVE source of FXRSTOR, ...). Instructions no executor implements are
- * listed as such: the trapped run reports vector 14 (fault delivered). */
+ * listed as such: the trapped run reports vector 14 (fault delivered).
+ * Part 12: the forms the single-step executor runs (a copy of the
+ * instruction on the processor, operand in the scratch page, TF) are
+ * compared the same way, and expected to go through it (STEP); EFLAGS.AC
+ * cases compare #AC (vector 17) with the processor's; data breakpoints
+ * compare a perf_event hardware breakpoint (native) with the executor's
+ * DR0-DR3 emulation (trapped): the #DB's count, EIP and registers, then
+ * the final state; the program's own single step (TF) likewise. The
+ * return-path hide/show, the copy's encoding for forms this processor
+ * lacks (3DNow!, MOVDIRI) and the CR4.OSXSAVE-clear #UD of the XSAVE
+ * family are unit checks. */
 #define _GNU_SOURCE
 #include <setjmp.h>
 #include <signal.h>
@@ -22,6 +32,11 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <cpuid.h>
+#include <unistd.h>
+#include <sys/syscall.h>
+#include <linux/perf_event.h>
+#include <linux/hw_breakpoint.h>
+#include <asm/ldt.h>
 #include "user_trap_host.h"
 
 void user_trap_host_fpu(uint8_t *fsave, uint8_t *fx, uint8_t *xsave_header);
@@ -47,15 +62,22 @@ __asm__(".text\n.globl user_trap_run\nuser_trap_run:\n"
         "call *user_trap_target\n"
         "pushfl\npushl %eax\nmovl 8(%esp), %eax\npopl 0(%eax)\npopl 28(%eax)\n"
         "movl %ebx, 4(%eax)\nmovl %ecx, 8(%eax)\nmovl %edx, 12(%eax)\nmovl %esi, 16(%eax)\n"
-        "movl %edi, 20(%eax)\nmovl %ebp, 24(%eax)\nfxsave 32(%eax)\n"
+        "movl %edi, 20(%eax)\nmovl %ebp, 24(%eax)\n"
+        "pushfl\nandl $0xfffbffff, (%esp)\npopfl\n"        /* EFLAGS.AC off for the C code */
+        "fxsave 32(%eax)\n"
         "addl $4, %esp\npopl %edi\npopl %esi\npopl %ebx\npopl %ebp\nret\n");
 
-/* area use: ESI/EDI point into A or B */
-enum { SA = 1, SB = 2, DA = 4, DB = 8 };
+/* area use: ESI/EDI point into A or B; Part 12: AC sets EFLAGS.AC, REC
+ * compares the frame of a fault outside the window (EIP, ESP, the dword at
+ * ESP), MXZ unmasks #XM divide-by-zero, EDI1 misaligns EDI by one, NOXS
+ * reports CR4.OSXSAVE clear to the trapped run, STEP expects the
+ * single-step executor */
+enum { SA = 1, SB = 2, DA = 4, DB = 8, AC = 16, REC = 32, MXZ = 64, EDI1 = 128, NOXS = 256, STEP = 512 };
 #define F_ALL 0x8d5u                       /* OF SF ZF AF PF CF */
 struct tcase { const char *name; void (*snippet)(void); unsigned areas; uint32_t flags; uint32_t eax, ebx, ecx, edx;
                unsigned feature; int window_vector; };
-enum { NONE, MMX, SSE, SSE2, SSE3, POPCNT, BMI1, ABM };
+enum { NONE, MMX, SSE, SSE2, SSE3, POPCNT, BMI1, ABM, SSSE3, SSE41, SSE42, SSE4A, AES, PCLMUL, SHA, GFNI, MOVBE,
+       ADX, BMI2, CLWB, CLFLUSHOPT, XSAVE, XSAVEOPT, XSAVEC, XSAVES, LDT };
 
 #define SNIP(n, text) void snip_##n(void); __asm__(".text\nsnip_" #n ":\n" text "\nret\n");
 SNIP(ld32, "movl 0x10(%esi), %eax")
@@ -151,6 +173,169 @@ SNIP(clflush, "clflush 0x40(%esi)")
 SNIP(paddb_mem, "paddb 0x10(%esi), %mm0")
 SNIP(addps_mem, "addps 0x40(%esi), %xmm1")
 
+/* Part 12: the single-step executor's forms */
+void far_jmp_target(void);
+void far_call_target(void);
+__asm__(".text\nfar_jmp_target:\nret\nfar_call_target:\nlret\n");
+SNIP(pmaddwd_mm, "pmaddwd 0x18(%esi), %mm1")
+SNIP(punpcklbw_mm, "punpcklbw 0x14(%esi), %mm2")
+SNIP(psllw_mm, "psllw 0x40(%esi), %mm1")
+SNIP(pcmpgtd_mm, "pcmpgtd 0x1c(%esi), %mm2")
+SNIP(packsswb_mm, "packsswb 0x10(%esi), %mm1")
+SNIP(paddd_es, "paddd %es:0x10(%esi), %mm0")
+SNIP(paddd_gs, "paddd %gs:(%ecx), %mm0\nxorl %ecx, %ecx")
+SNIP(paddd_sib, "paddd 0x10(%esi,%ecx,4), %mm0")
+/* DS an LDT data segment that is not flat (modify_ldt): the copy needs
+ * the flat ES through a 26h override */
+SNIP(paddd_ldt_ds, "pushl %ds\nmovw %dx, %ds\npaddd %es:0x10(%esi), %mm0\npopl %ds")
+SNIP(mulss, "mulss 0x10(%esi), %xmm1")
+SNIP(sqrtps, "sqrtps 0xd0(%esi), %xmm2")
+SNIP(cmpltps, "cmpltps 0x40(%esi), %xmm1")
+SNIP(shufps, "shufps $0x1b, 0xe0(%esi), %xmm1")
+SNIP(unpcklps, "unpcklps 0x40(%esi), %xmm1")
+SNIP(unpckhpd, "unpckhpd 0xd0(%esi), %xmm2")
+SNIP(comiss, "comiss 0x10(%esi), %xmm1")
+SNIP(ucomisd, "ucomisd 0x18(%esi), %xmm2")
+SNIP(cvtpi2ps, "cvtpi2ps 0x18(%esi), %xmm1")
+SNIP(cvttss2si, "cvttss2si 0x10(%esi), %ecx")
+SNIP(cvtsi2ss, "cvtsi2ssl 0x14(%esi), %xmm1")
+SNIP(andnps, "andnps 0x60(%esi), %xmm1")
+SNIP(rsqrtps, "rsqrtps 0xd0(%esi), %xmm3")
+SNIP(maxss, "maxss 0x14(%esi), %xmm2")
+SNIP(pshufw, "pshufw $0x1b, 0x10(%esi), %mm1")
+SNIP(pavgb_mm, "pavgb 0x18(%esi), %mm1")
+SNIP(psadbw_mm, "psadbw 0x10(%esi), %mm2")
+SNIP(divps_xm, "divps 0x40(%esi), %xmm1")
+SNIP(addpd, "addpd 0x40(%esi), %xmm1")
+SNIP(cvtdq2pd, "cvtdq2pd 0x14(%esi), %xmm1")
+SNIP(pmuludq_x, "pmuludq 0xd0(%esi), %xmm2")
+SNIP(paddq_mm, "paddq 0x18(%esi), %mm1")
+SNIP(pshufd, "pshufd $0x4e, 0xe0(%esi), %xmm1")
+SNIP(comisd, "comisd 0x18(%esi), %xmm1")
+SNIP(cvttsd2si, "cvttsd2si 0x18(%esi), %ecx")
+SNIP(cvtsd2ss, "cvtsd2ss 0x18(%esi), %xmm1")
+SNIP(cvtps2pd, "cvtps2pd 0x10(%esi), %xmm1")
+SNIP(cvttps2dq, "cvttps2dq 0xd0(%esi), %xmm1")
+SNIP(cvtpd2pi, "cvtpd2pi 0x40(%esi), %mm1")
+SNIP(cmplesd, "cmplesd 0x18(%esi), %xmm1")
+SNIP(punpcklqdq, "punpcklqdq 0x40(%esi), %xmm1")
+SNIP(psadbw_x, "psadbw 0xd0(%esi), %xmm1")
+SNIP(psllq_x, "psllq 0x40(%esi), %xmm1")
+SNIP(pcmpeqd_x, "pcmpeqd 0x60(%esi), %xmm1")
+SNIP(packsswb_x, "packsswb 0xe0(%esi), %xmm2")
+SNIP(haddps, "haddps 0x40(%esi), %xmm1")
+SNIP(addsubpd, "addsubpd 0x60(%esi), %xmm1")
+SNIP(hsubpd, "hsubpd 0xd0(%esi), %xmm2")
+SNIP(pshufb_x, "pshufb 0x40(%esi), %xmm1")
+SNIP(pshufb_mm, "pshufb 0x10(%esi), %mm1")
+SNIP(phaddw, "phaddw 0xe0(%esi), %xmm1")
+SNIP(pabsb_mm, "pabsb 0x18(%esi), %mm2")
+SNIP(palignr, "palignr $3, 0xd0(%esi), %xmm1")
+SNIP(pmulhrsw_mm, "pmulhrsw 0x10(%esi), %mm1")
+SNIP(psignd, "psignd 0x60(%esi), %xmm2")
+SNIP(pmovzxbw, "pmovzxbw 0x11(%esi), %xmm1")
+SNIP(pmovsxbd, "pmovsxbd 0x13(%esi), %xmm1")
+SNIP(pmovsxbq, "pmovsxbq 0x15(%esi), %xmm1")
+SNIP(pmovzxwd, "pmovzxwd 0x12(%esi), %xmm1")
+SNIP(pmovsxwq, "pmovsxwq 0x16(%esi), %xmm1")
+SNIP(pmovzxdq, "pmovzxdq 0x18(%esi), %xmm1")
+SNIP(ptest, "ptest 0x40(%esi), %xmm1")
+SNIP(pmulld, "pmulld 0xd0(%esi), %xmm1")
+SNIP(pminsd, "pminsd 0x60(%esi), %xmm2")
+SNIP(blendps, "blendps $5, 0x40(%esi), %xmm1")
+SNIP(blendvps, "blendvps %xmm0, 0x60(%esi), %xmm1")
+SNIP(pblendvb, "pblendvb %xmm0, 0xd0(%esi), %xmm2")
+SNIP(roundss, "roundss $1, 0x10(%esi), %xmm1")
+SNIP(roundpd, "roundpd $0, 0x40(%esi), %xmm1")
+SNIP(dpps, "dpps $0xf1, 0xe0(%esi), %xmm1")
+SNIP(pinsrb, "pinsrb $3, 0x13(%esi), %xmm1")
+SNIP(pinsrd, "pinsrd $1, 0x14(%esi), %xmm1")
+SNIP(insertps, "insertps $0x10, 0x14(%esi), %xmm1")
+SNIP(pextrb_st, "pextrb $5, %xmm1, 0x27(%esi)")
+SNIP(pextrw_st, "pextrw $2, %xmm1, 0x23(%esi)")
+SNIP(pextrd_st, "pextrd $1, %xmm1, 0x22(%esi)")
+SNIP(extractps_st, "extractps $2, %xmm1, 0x26(%esi)")
+SNIP(movntdqa, "movntdqa 0x40(%esi), %xmm1")
+SNIP(mpsadbw, "mpsadbw $1, 0xd0(%esi), %xmm1")
+SNIP(phminposuw, "phminposuw 0x60(%esi), %xmm1")
+SNIP(packusdw, "packusdw 0x40(%esi), %xmm2")
+SNIP(pcmpeqq, "pcmpeqq 0xe0(%esi), %xmm1")
+SNIP(pmuldq, "pmuldq 0xd0(%esi), %xmm1")
+SNIP(pcmpgtq, "pcmpgtq 0xd0(%esi), %xmm1")
+SNIP(pcmpistri, "pcmpistri $0x0c, 0x40(%esi), %xmm1")
+SNIP(pcmpestrm, "pcmpestrm $0x40, 0xe0(%esi), %xmm1")
+SNIP(crc32b, "crc32b 0x13(%esi), %ecx")
+SNIP(crc32w, "crc32w 0x12(%esi), %ecx")
+SNIP(crc32l, "crc32l 0x10(%esi), %ecx")
+SNIP(cvtt_base, "cvttss2si 0x10(%esi), %esi")
+SNIP(movntss, "movntss %xmm1, 0x26(%esi)")
+SNIP(movntsd, "movntsd %xmm1, 0x28(%esi)")
+SNIP(aesenc, "aesenc 0x40(%esi), %xmm1")
+SNIP(aesdeclast, "aesdeclast 0xd0(%esi), %xmm1")
+SNIP(aesimc, "aesimc 0x60(%esi), %xmm2")
+SNIP(aeskeygen, "aeskeygenassist $1, 0xe0(%esi), %xmm1")
+SNIP(pclmul, "pclmulqdq $0x11, 0x40(%esi), %xmm1")
+SNIP(sha1rnds4, "sha1rnds4 $1, 0x40(%esi), %xmm1")
+SNIP(sha256rnds2, "sha256rnds2 %xmm0, 0xd0(%esi), %xmm1")
+SNIP(sha1msg1, "sha1msg1 0x60(%esi), %xmm2")
+SNIP(sha256msg2, "sha256msg2 0xe0(%esi), %xmm1")
+SNIP(gf2p8mulb, "gf2p8mulb 0x40(%esi), %xmm1")
+SNIP(gf2p8affine, "gf2p8affineqb $5, 0xd0(%esi), %xmm1")
+SNIP(movbe_ld, "movbel 0x11(%esi), %ecx")
+SNIP(movbe_ld16, "movbew 0x12(%esi), %cx")
+SNIP(movbe_st, "movbel %ebx, 0x23(%esi)")
+SNIP(movbe_st16, "movbew %bx, 0x25(%esi)")
+SNIP(adcx, "adcxl 0x10(%esi), %ecx")
+SNIP(adox, "adoxl 0x14(%esi), %ecx")
+SNIP(andn, "andnl 0x10(%esi), %ebx, %ecx")
+SNIP(andn_base, "andnl 0x10(%esi), %ebx, %esi")
+SNIP(bextr, "bextrl %edx, 0x10(%esi), %ecx")
+SNIP(blsi, "blsil 0x14(%esi), %ecx")
+SNIP(blsr, "blsrl 0x10(%esi), %ecx")
+SNIP(blsmsk, "blsmskl 0x18(%esi), %ecx")
+SNIP(bzhi, "bzhil %edx, 0x10(%esi), %ecx")
+SNIP(mulx, "mulxl 0x10(%esi), %ecx, %ebx")
+SNIP(pdep, "pdepl 0x10(%esi), %ebx, %ecx")
+SNIP(pext, "pextl 0x14(%esi), %ebx, %ecx")
+SNIP(rorx, "rorxl $5, 0x10(%esi), %ecx")
+SNIP(sarx, "sarxl %edx, 0x10(%esi), %ecx")
+SNIP(shlx, "shlxl %edx, 0x14(%esi), %ecx")
+SNIP(shrx, "shrxl %edx, 0x18(%esi), %ecx")
+SNIP(ljmp, "ljmp *0xa0(%esi)")
+SNIP(ljmp_null, "ljmp *0xb4(%esi)")
+SNIP(lcall, "lcall *0xa8(%esi)")
+SNIP(ljmp16, ".byte 0x66, 0xff, 0xae, 0xb0, 0, 0, 0")     /* ljmpw *0xb0(%esi): m16:16 */
+SNIP(lcall16, ".byte 0x66, 0xff, 0x9e, 0xb0, 0, 0, 0")    /* lcallw *0xb0(%esi): m16:16 */
+SNIP(verr, "verr 0xc0(%esi)")
+SNIP(verw, "verw 0xc2(%esi)")
+SNIP(lar, "larl 0xc0(%esi), %ecx")
+SNIP(lar_null, "larl 0xc6(%esi), %ecx")
+SNIP(lsl, "lsll 0xc2(%esi), %ecx")
+SNIP(lsl_gs, "lsll 0xc4(%esi), %ecx")
+SNIP(arpl_adjust, "arpl %cx, 0xc8(%esi)")
+SNIP(arpl_keep, "arpl %cx, 0xc0(%esi)")
+SNIP(lldt, "lldt 0xc0(%esi)")
+SNIP(ltr, "ltr 0xc0(%esi)")
+SNIP(lgdt, "lgdtl 0xa0(%esi)")
+SNIP(lidt, "lidtl 0xa0(%esi)")
+SNIP(lmsw, "lmsw 0xc0(%esi)")
+SNIP(clwb, "clwb 0x40(%esi)")
+SNIP(clflushopt, "clflushopt 0x40(%esi)")
+SNIP(xsave, "xsave 0x200(%esi)")
+SNIP(xrstor, "xrstor 0x200(%esi)")
+SNIP(xsaveopt, "xsaveopt 0x200(%esi)")
+SNIP(xsavec, "xsavec 0x200(%esi)")
+SNIP(xsaves, "xsaves 0x200(%esi)")
+SNIP(xrstors, "xrstors 0x200(%esi)")
+SNIP(movs_ac, "movsl")
+SNIP(push_ac, "subl $2, %esp\npushl 0x10(%esi)\naddl $6, %esp")
+SNIP(lcall_ac, "subl $2, %esp\nlcall *0xa8(%esi)\naddl $2, %esp")
+SNIP(lar_ac, "larl 0xc1(%esi), %ecx")
+SNIP(paddd_ac, "paddd 0x10(%esi), %mm0")
+SNIP(paddq_ac_mis, "paddq 0x11(%esi), %mm0")
+SNIP(ld32_ac, "movl 0x10(%esi), %eax")
+SNIP(rep_movs_ac, "rep movsl")
+
 static const struct tcase table[] = {
     {"mov load 32", snip_ld32, SA, 0, 0, 0, 0, 0, NONE, -1},
     {"mov load 16", snip_ld16, SA, 0, 0x11111111, 0, 0, 0, NONE, -1},
@@ -242,9 +427,170 @@ static const struct tcase table[] = {
     {"maskmovq", snip_maskmovq, DA, 0, 0, 0, 0, 0, SSE, -1},
     {"maskmovdqu", snip_maskmovdqu, DA, 0, 0, 0, 0, 0, SSE2, -1},
     {"clflush", snip_clflush, SA, 0, 0, 0, 0, 0, SSE2, -1},
+    /* Part 12: the single-step executor (a copy on the processor) */
+    {"paddb mm, m64", snip_paddb_mem, SA | STEP, 0, 0, 0, 0, 0, MMX, -1},
+    {"addps xmm, m128", snip_addps_mem, SA | STEP, 0, 0, 0, 0, 0, SSE, -1},
+    {"pmaddwd mm", snip_pmaddwd_mm, SA | STEP, 0, 0, 0, 0, 0, MMX, -1},
+    {"punpcklbw mm, m32", snip_punpcklbw_mm, SA | STEP, 0, 0, 0, 0, 0, MMX, -1},
+    {"psllw mm, m64", snip_psllw_mm, SA | STEP, 0, 0, 0, 0, 0, MMX, -1},
+    {"pcmpgtd mm", snip_pcmpgtd_mm, SA | STEP, 0, 0, 0, 0, 0, MMX, -1},
+    {"packsswb mm", snip_packsswb_mm, SA | STEP, 0, 0, 0, 0, 0, MMX, -1},
+    {"paddd es override", snip_paddd_es, SA | STEP, 0, 0, 0, 0, 0, MMX, -1},
+    {"paddd gs-based", snip_paddd_gs, SA | STEP, 0, 0, 0, 0, 0, MMX, -1},
+    {"paddd base+index*4", snip_paddd_sib, SA | STEP, 0, 0, 0, 2, 0, MMX, -1},
+    {"paddd es, DS not flat (LDT)", snip_paddd_ldt_ds, SA | STEP, 0, 0, 0, 0, 7, LDT, -1},
+    {"mulss m32", snip_mulss, SA | STEP, 0, 0, 0, 0, 0, SSE, -1},
+    {"sqrtps", snip_sqrtps, SA | STEP, 0, 0, 0, 0, 0, SSE, -1},
+    {"cmpltps", snip_cmpltps, SA | STEP, 0, 0, 0, 0, 0, SSE, -1},
+    {"shufps imm", snip_shufps, SA | STEP, 0, 0, 0, 0, 0, SSE, -1},
+    {"unpcklps", snip_unpcklps, SA | STEP, 0, 0, 0, 0, 0, SSE, -1},
+    {"unpckhpd", snip_unpckhpd, SA | STEP, 0, 0, 0, 0, 0, SSE2, -1},
+    {"comiss", snip_comiss, SA | STEP, F_ALL, 0, 0, 0, 0, SSE, -1},
+    {"ucomisd", snip_ucomisd, SA | STEP, F_ALL, 0, 0, 0, 0, SSE2, -1},
+    {"cvtpi2ps", snip_cvtpi2ps, SA | STEP, 0, 0, 0, 0, 0, SSE, -1},
+    {"cvttss2si", snip_cvttss2si, SA | STEP, 0, 0, 0, 0, 0, SSE, -1},
+    {"cvtsi2ss", snip_cvtsi2ss, SA | STEP, 0, 0, 0, 0, 0, SSE, -1},
+    {"andnps", snip_andnps, SA | STEP, 0, 0, 0, 0, 0, SSE, -1},
+    {"rsqrtps", snip_rsqrtps, SA | STEP, 0, 0, 0, 0, 0, SSE, -1},
+    {"maxss", snip_maxss, SA | STEP, 0, 0, 0, 0, 0, SSE, -1},
+    {"pshufw", snip_pshufw, SA | STEP, 0, 0, 0, 0, 0, SSE, -1},
+    {"pavgb mm", snip_pavgb_mm, SA | STEP, 0, 0, 0, 0, 0, SSE, -1},
+    {"psadbw mm", snip_psadbw_mm, SA | STEP, 0, 0, 0, 0, 0, SSE, -1},
+    {"divps #XM from the copy", snip_divps_xm, SA | MXZ | STEP, 0, 0, 0, 0, 0, SSE, -1},
+    {"addpd", snip_addpd, SA | STEP, 0, 0, 0, 0, 0, SSE2, -1},
+    {"cvtdq2pd m64", snip_cvtdq2pd, SA | STEP, 0, 0, 0, 0, 0, SSE2, -1},
+    {"pmuludq xmm", snip_pmuludq_x, SA | STEP, 0, 0, 0, 0, 0, SSE2, -1},
+    {"paddq mm", snip_paddq_mm, SA | STEP, 0, 0, 0, 0, 0, SSE2, -1},
+    {"pshufd imm", snip_pshufd, SA | STEP, 0, 0, 0, 0, 0, SSE2, -1},
+    {"comisd", snip_comisd, SA | STEP, F_ALL, 0, 0, 0, 0, SSE2, -1},
+    {"cvttsd2si", snip_cvttsd2si, SA | STEP, 0, 0, 0, 0, 0, SSE2, -1},
+    {"cvtsd2ss", snip_cvtsd2ss, SA | STEP, 0, 0, 0, 0, 0, SSE2, -1},
+    {"cvtps2pd m64", snip_cvtps2pd, SA | STEP, 0, 0, 0, 0, 0, SSE2, -1},
+    {"cvttps2dq", snip_cvttps2dq, SA | STEP, 0, 0, 0, 0, 0, SSE2, -1},
+    {"cvtpd2pi", snip_cvtpd2pi, SA | STEP, 0, 0, 0, 0, 0, SSE2, -1},
+    {"cmplesd", snip_cmplesd, SA | STEP, 0, 0, 0, 0, 0, SSE2, -1},
+    {"punpcklqdq", snip_punpcklqdq, SA | STEP, 0, 0, 0, 0, 0, SSE2, -1},
+    {"psadbw xmm", snip_psadbw_x, SA | STEP, 0, 0, 0, 0, 0, SSE2, -1},
+    {"psllq xmm, m128", snip_psllq_x, SA | STEP, 0, 0, 0, 0, 0, SSE2, -1},
+    {"pcmpeqd xmm", snip_pcmpeqd_x, SA | STEP, 0, 0, 0, 0, 0, SSE2, -1},
+    {"packsswb xmm", snip_packsswb_x, SA | STEP, 0, 0, 0, 0, 0, SSE2, -1},
+    {"haddps", snip_haddps, SA | STEP, 0, 0, 0, 0, 0, SSE3, -1},
+    {"addsubpd", snip_addsubpd, SA | STEP, 0, 0, 0, 0, 0, SSE3, -1},
+    {"hsubpd", snip_hsubpd, SA | STEP, 0, 0, 0, 0, 0, SSE3, -1},
+    {"pshufb xmm (0F 38)", snip_pshufb_x, SA | STEP, 0, 0, 0, 0, 0, SSSE3, -1},
+    {"pshufb mm (0F 38)", snip_pshufb_mm, SA | STEP, 0, 0, 0, 0, 0, SSSE3, -1},
+    {"phaddw", snip_phaddw, SA | STEP, 0, 0, 0, 0, 0, SSSE3, -1},
+    {"pabsb mm", snip_pabsb_mm, SA | STEP, 0, 0, 0, 0, 0, SSSE3, -1},
+    {"palignr (0F 3A)", snip_palignr, SA | STEP, 0, 0, 0, 0, 0, SSSE3, -1},
+    {"pmulhrsw mm", snip_pmulhrsw_mm, SA | STEP, 0, 0, 0, 0, 0, SSSE3, -1},
+    {"psignd", snip_psignd, SA | STEP, 0, 0, 0, 0, 0, SSSE3, -1},
+    {"pmovzxbw m64", snip_pmovzxbw, SA | STEP, 0, 0, 0, 0, 0, SSE41, -1},
+    {"pmovsxbd m32", snip_pmovsxbd, SA | STEP, 0, 0, 0, 0, 0, SSE41, -1},
+    {"pmovsxbq m16", snip_pmovsxbq, SA | STEP, 0, 0, 0, 0, 0, SSE41, -1},
+    {"pmovzxwd m64", snip_pmovzxwd, SA | STEP, 0, 0, 0, 0, 0, SSE41, -1},
+    {"pmovsxwq m32", snip_pmovsxwq, SA | STEP, 0, 0, 0, 0, 0, SSE41, -1},
+    {"pmovzxdq m64", snip_pmovzxdq, SA | STEP, 0, 0, 0, 0, 0, SSE41, -1},
+    {"ptest", snip_ptest, SA | STEP, F_ALL, 0, 0, 0, 0, SSE41, -1},
+    {"pmulld", snip_pmulld, SA | STEP, 0, 0, 0, 0, 0, SSE41, -1},
+    {"pminsd", snip_pminsd, SA | STEP, 0, 0, 0, 0, 0, SSE41, -1},
+    {"blendps imm", snip_blendps, SA | STEP, 0, 0, 0, 0, 0, SSE41, -1},
+    {"blendvps (xmm0)", snip_blendvps, SA | STEP, 0, 0, 0, 0, 0, SSE41, -1},
+    {"pblendvb (xmm0)", snip_pblendvb, SA | STEP, 0, 0, 0, 0, 0, SSE41, -1},
+    {"roundss", snip_roundss, SA | STEP, 0, 0, 0, 0, 0, SSE41, -1},
+    {"roundpd", snip_roundpd, SA | STEP, 0, 0, 0, 0, 0, SSE41, -1},
+    {"dpps", snip_dpps, SA | STEP, 0, 0, 0, 0, 0, SSE41, -1},
+    {"pinsrb m8", snip_pinsrb, SA | STEP, 0, 0, 0, 0, 0, SSE41, -1},
+    {"pinsrd m32", snip_pinsrd, SA | STEP, 0, 0, 0, 0, 0, SSE41, -1},
+    {"insertps m32", snip_insertps, SA | STEP, 0, 0, 0, 0, 0, SSE41, -1},
+    {"pextrb m8 store", snip_pextrb_st, SA | STEP, 0, 0, 0, 0, 0, SSE41, -1},
+    {"pextrw m16 store", snip_pextrw_st, SA | STEP, 0, 0, 0, 0, 0, SSE41, -1},
+    {"pextrd m32 store misaligned", snip_pextrd_st, SA | STEP, 0, 0, 0, 0, 0, SSE41, -1},
+    {"extractps m32 store", snip_extractps_st, SA | STEP, 0, 0, 0, 0, 0, SSE41, -1},
+    {"movntdqa", snip_movntdqa, SA | STEP, 0, 0, 0, 0, 0, SSE41, -1},
+    {"mpsadbw", snip_mpsadbw, SA | STEP, 0, 0, 0, 0, 0, SSE41, -1},
+    {"phminposuw", snip_phminposuw, SA | STEP, 0, 0, 0, 0, 0, SSE41, -1},
+    {"packusdw", snip_packusdw, SA | STEP, 0, 0, 0, 0, 0, SSE41, -1},
+    {"pcmpeqq", snip_pcmpeqq, SA | STEP, 0, 0, 0, 0, 0, SSE41, -1},
+    {"pmuldq", snip_pmuldq, SA | STEP, 0, 0, 0, 0, 0, SSE41, -1},
+    {"pcmpgtq", snip_pcmpgtq, SA | STEP, 0, 0, 0, 0, 0, SSE42, -1},
+    {"pcmpistri", snip_pcmpistri, SA | STEP, F_ALL, 0, 0, 0, 0, SSE42, -1},
+    {"pcmpestrm", snip_pcmpestrm, SA | STEP, F_ALL, 5, 0, 0, 9, SSE42, -1},
+    {"crc32 m8", snip_crc32b, SA | STEP, 0, 0, 0, 0x12345678, 0, SSE42, -1},
+    {"crc32 m16", snip_crc32w, SA | STEP, 0, 0, 0, 0x12345678, 0, SSE42, -1},
+    {"crc32 m32", snip_crc32l, SA | STEP, 0, 0, 0, 0x12345678, 0, SSE42, -1},
+    {"cvttss2si base register is the destination", snip_cvtt_base, SA | STEP, 0, 0, 0, 0, 0, SSE, -1},
+    {"movntss (SSE4a)", snip_movntss, SA | STEP, 0, 0, 0, 0, 0, SSE4A, -1},
+    {"movntsd (SSE4a)", snip_movntsd, SA | STEP, 0, 0, 0, 0, 0, SSE4A, -1},
+    {"aesenc", snip_aesenc, SA | STEP, 0, 0, 0, 0, 0, AES, -1},
+    {"aesdeclast", snip_aesdeclast, SA | STEP, 0, 0, 0, 0, 0, AES, -1},
+    {"aesimc", snip_aesimc, SA | STEP, 0, 0, 0, 0, 0, AES, -1},
+    {"aeskeygenassist", snip_aeskeygen, SA | STEP, 0, 0, 0, 0, 0, AES, -1},
+    {"pclmulqdq", snip_pclmul, SA | STEP, 0, 0, 0, 0, 0, PCLMUL, -1},
+    {"sha1rnds4", snip_sha1rnds4, SA | STEP, 0, 0, 0, 0, 0, SHA, -1},
+    {"sha256rnds2 (xmm0)", snip_sha256rnds2, SA | STEP, 0, 0, 0, 0, 0, SHA, -1},
+    {"sha1msg1", snip_sha1msg1, SA | STEP, 0, 0, 0, 0, 0, SHA, -1},
+    {"sha256msg2", snip_sha256msg2, SA | STEP, 0, 0, 0, 0, 0, SHA, -1},
+    {"gf2p8mulb", snip_gf2p8mulb, SA | STEP, 0, 0, 0, 0, 0, GFNI, -1},
+    {"gf2p8affineqb", snip_gf2p8affine, SA | STEP, 0, 0, 0, 0, 0, GFNI, -1},
+    {"movbe load 32 misaligned", snip_movbe_ld, SA | STEP, 0, 0, 0, 0, 0, MOVBE, -1},
+    {"movbe load 16", snip_movbe_ld16, SA | STEP, 0, 0, 0, 0x11112222, 0, MOVBE, -1},
+    {"movbe store 32", snip_movbe_st, SA | STEP, 0, 0, 0xa1b2c3d4, 0, 0, MOVBE, -1},
+    {"movbe store 16", snip_movbe_st16, SA | STEP, 0, 0, 0xa1b2c3d4, 0, 0, MOVBE, -1},
+    {"adcx", snip_adcx, SA | STEP, F_ALL, 0, 0, 0x89abcdef, 0, ADX, -1},
+    {"adox", snip_adox, SA | STEP, F_ALL, 0, 0, 0x89abcdef, 0, ADX, -1},
+    {"andn (VEX)", snip_andn, SA | STEP, 0x8c1u, 0, 0x0f0f0f0f, 0, 0, BMI1, -1},
+    {"andn destination is the base", snip_andn_base, SA | STEP, 0x8c1u, 0, 0x0f0f0f0f, 0, 0, BMI1, -1},
+    {"bextr", snip_bextr, SA | STEP, 0x841u, 0, 0, 0, 0x0804, BMI1, -1},
+    {"blsi", snip_blsi, SA | STEP, 0x8c1u, 0, 0, 0, 0, BMI1, -1},
+    {"blsr", snip_blsr, SA | STEP, 0x8c1u, 0, 0, 0, 0, BMI1, -1},
+    {"blsmsk", snip_blsmsk, SA | STEP, 0x8c1u, 0, 0, 0, 0, BMI1, -1},
+    {"bzhi", snip_bzhi, SA | STEP, 0x8c1u, 0, 0, 0, 13, BMI2, -1},
+    {"mulx", snip_mulx, SA | STEP, F_ALL, 0, 0, 0, 0x12345678, BMI2, -1},
+    {"pdep", snip_pdep, SA | STEP, F_ALL, 0, 0x00ff00f0, 0, 0, BMI2, -1},
+    {"pext", snip_pext, SA | STEP, F_ALL, 0, 0x0ff00ff0, 0, 0, BMI2, -1},
+    {"rorx (0F 3A)", snip_rorx, SA | STEP, F_ALL, 0, 0, 0, 0, BMI2, -1},
+    {"sarx", snip_sarx, SA | STEP, F_ALL, 0, 0, 0, 3, BMI2, -1},
+    {"shlx", snip_shlx, SA | STEP, F_ALL, 0, 0, 0, 7, BMI2, -1},
+    {"shrx", snip_shrx, SA | STEP, F_ALL, 0, 0, 0, 33, BMI2, -1},
+    {"far jmp m16:32", snip_ljmp, SA | STEP, 0, 0, 0, 0, 0, NONE, -1},
+    {"far call m16:32", snip_lcall, SA | STEP, 0, 0, 0, 0, 0, NONE, -1},
+    {"far jmp null selector: #GP from the copy", snip_ljmp_null, SA | REC | STEP, 0, 0, 0, 0, 0, NONE, -1},
+    {"far jmp m16:16 (o16)", snip_ljmp16, SA | REC | STEP, 0, 0, 0, 0, 0, NONE, -1},
+    {"far call m16:16 (o16)", snip_lcall16, SA | REC | STEP, 0, 0, 0, 0, 0, NONE, -1},
+    {"verr", snip_verr, SA | STEP, 0x40u, 0, 0, 0, 0, NONE, -1},
+    {"verw (code segment)", snip_verw, SA | STEP, 0x40u, 0, 0, 0, 0, NONE, -1},
+    {"lar", snip_lar, SA | STEP, 0x40u, 0, 0, 0x5a5a5a5a, 0, NONE, -1},
+    {"lar null selector", snip_lar_null, SA | STEP, 0x40u, 0, 0, 0x5a5a5a5a, 0, NONE, -1},
+    {"lsl", snip_lsl, SA | STEP, 0x40u, 0, 0, 0x5a5a5a5a, 0, NONE, -1},
+    {"lsl gs", snip_lsl_gs, SA | STEP, 0x40u, 0, 0, 0x5a5a5a5a, 0, NONE, -1},
+    {"arpl adjusts", snip_arpl_adjust, SA | STEP, 0x40u, 0, 0, 3, 0, NONE, -1},
+    {"arpl keeps", snip_arpl_keep, SA | STEP, 0x40u, 0, 0, 0, 0, NONE, -1},
+    {"lldt at CPL 3", snip_lldt, SA, 0, 0, 0, 0, 0, NONE, -1},
+    {"ltr at CPL 3", snip_ltr, SA, 0, 0, 0, 0, 0, NONE, -1},
+    {"lgdt at CPL 3", snip_lgdt, SA, 0, 0, 0, 0, 0, NONE, -1},
+    {"lidt at CPL 3", snip_lidt, SA, 0, 0, 0, 0, 0, NONE, -1},
+    {"lmsw at CPL 3", snip_lmsw, SA, 0, 0, 0, 0, 0, NONE, -1},
+    {"clwb", snip_clwb, SA, 0, 0, 0, 0, 0, CLWB, -1},
+    {"clflushopt", snip_clflushopt, SA, 0, 0, 0, 0, 0, CLFLUSHOPT, -1},
+    /* EFLAGS.AC (CR0.AM set, CPL 3): #AC as the processor raises it */
+    {"movsd AC misaligned destination", snip_movs_ac, SA | DB | EDI1 | AC, 0, 0, 0, 0, 0, NONE, -1},
+    {"rep movsd AC misaligned destination", snip_rep_movs_ac, SA | DB | EDI1 | AC, 0, 0, 0, 4, 0, NONE, -1},
+    {"push m32 AC misaligned stack", snip_push_ac, SA | AC, 0, 0, 0, 0, 0, NONE, -1},
+    {"far call AC misaligned stack", snip_lcall_ac, SA | AC, 0, 0, 0, 0, 0, NONE, -1},
+    {"lar AC misaligned operand", snip_lar_ac, SA | AC, 0, 0, 0, 0, 0, NONE, -1},
+    {"paddq AC misaligned operand", snip_paddq_ac_mis, SA | AC, 0, 0, 0, 0, 0, MMX, -1},
+    {"paddd AC aligned", snip_paddd_ac, SA | AC | STEP, 0, 0, 0, 0, 0, MMX, -1},
+    {"mov load AC aligned", snip_ld32_ac, SA | AC, 0, 0, 0, 0, 0, NONE, -1},
+    /* the XSAVE family with CR4.OSXSAVE clear (CiukiOS): #UD */
+    {"xsave, OSXSAVE clear", snip_xsave, SA | NOXS, 0, 3, 0, 0, 0, XSAVE, 6},
+    {"xrstor, OSXSAVE clear", snip_xrstor, SA | NOXS, 0, 3, 0, 0, 0, XSAVE, 6},
+    {"xsaveopt, OSXSAVE clear", snip_xsaveopt, SA | NOXS, 0, 3, 0, 0, 0, XSAVEOPT, 6},
+    {"xsavec, OSXSAVE clear", snip_xsavec, SA | NOXS, 0, 3, 0, 0, 0, XSAVEC, 6},
+    /* CPL 0 only: the processor raises #GP(0) at CPL 3 before the access */
+    {"xsaves at CPL 3", snip_xsaves, SA | NOXS, 0, 3, 0, 0, 0, XSAVES, 13},
+    {"xrstors at CPL 3", snip_xrstors, SA | NOXS, 0, 3, 0, 0, 0, XSAVES, 13},
     /* no executor: the original fault is delivered */
-    {"paddb mm, m64 (not executed)", snip_paddb_mem, SA, 0, 0, 0, 0, 0, MMX, 14},
-    {"addps xmm, m128 (not executed)", snip_addps_mem, SA, 0, 0, 0, 0, 0, SSE, 14},
+    {"xsave with OSXSAVE set (not executed)", snip_xsave, SA, 0, 3, 0, 0, 0, XSAVE, 14},
 };
 
 #define AREA 4096u
@@ -273,11 +619,17 @@ static bool resolve(void *ctx, uint32_t address, struct user_trap_window *w)
 static sigjmp_buf recover;
 static volatile int raised;
 static void fallback(int vector) { raised = vector; siglongjmp(recover, 1); }
-static void other_signal(int sig, siginfo_t *si, void *ctx)
+/* SIGFPE, SIGILL, SIGBUS: an armed copy's exception belongs to the
+ * original instruction (cancel first); entered with EFLAGS.AC cleared. */
+void other_signal_c(int sig, siginfo_t *si, void *ctx);
+void other_signal_c(int sig, siginfo_t *si, void *ctx)
 {
     (void)sig; (void)si;
+    user_trap_host_cancel(ctx);
     fallback((int)((ucontext_t *)ctx)->uc_mcontext.gregs[REG_TRAPNO]);
 }
+void other_signal(int sig, siginfo_t *si, void *ctx);
+__asm__(".text\nother_signal:\npushfl\nandl $0xfffbffff, (%esp)\npopfl\njmp other_signal_c\n");
 
 static int run(struct state *s, void (*snippet)(void))
 {
@@ -288,6 +640,13 @@ static int run(struct state *s, void (*snippet)(void))
 }
 
 static unsigned features;
+/* LDT entry 0 (selector 7): a 32-bit writable data segment at base 0
+ * limited to 64 KiB (not flat) */
+static void ldt_install(void)
+{
+    struct user_desc d = {.entry_number = 0, .base_addr = 0, .limit = 0xffff, .seg_32bit = 1, .useable = 1};
+    if (syscall(SYS_modify_ldt, 1, &d, sizeof(d)) == 0) features |= 1u << LDT;
+}
 static void detect(void)
 {
     unsigned a, b, c, d;
@@ -297,8 +656,31 @@ static void detect(void)
     if (d & (1u << 26)) features |= 1u << SSE2;
     if (c & 1u) features |= 1u << SSE3;
     if (c & (1u << 23)) features |= 1u << POPCNT;
-    if (__get_cpuid_count(7, 0, &a, &b, &c, &d) && (b & (1u << 3))) features |= 1u << BMI1;
-    if (__get_cpuid(0x80000001u, &a, &b, &c, &d) && (c & (1u << 5))) features |= 1u << ABM;
+    if (c & (1u << 9)) features |= 1u << SSSE3;
+    if (c & (1u << 19)) features |= 1u << SSE41;
+    if (c & (1u << 20)) features |= 1u << SSE42;
+    if (c & (1u << 22)) features |= 1u << MOVBE;
+    if (c & (1u << 25)) features |= 1u << AES;
+    if (c & (1u << 1)) features |= 1u << PCLMUL;
+    if (c & (1u << 26)) features |= 1u << XSAVE;
+    if (__get_cpuid_count(7, 0, &a, &b, &c, &d)) {
+        if (b & (1u << 3)) features |= 1u << BMI1;
+        if (b & (1u << 8)) features |= 1u << BMI2;
+        if (b & (1u << 19)) features |= 1u << ADX;
+        if (b & (1u << 23)) features |= 1u << CLFLUSHOPT;
+        if (b & (1u << 24)) features |= 1u << CLWB;
+        if (b & (1u << 29)) features |= 1u << SHA;
+        if (c & (1u << 8)) features |= 1u << GFNI;
+    }
+    if ((features & (1u << XSAVE)) && __get_cpuid_count(13, 1, &a, &b, &c, &d)) {
+        if (a & 1u) features |= 1u << XSAVEOPT;
+        if (a & 2u) features |= 1u << XSAVEC;
+        if (a & 8u) features |= 1u << XSAVES;
+    }
+    if (__get_cpuid(0x80000001u, &a, &b, &c, &d)) {
+        if (c & (1u << 5)) features |= 1u << ABM;
+        if (c & (1u << 6)) features |= 1u << SSE4A;
+    }
 }
 
 static void fill(uint8_t *area)
@@ -319,6 +701,18 @@ static void fill(uint8_t *area)
     const uint32_t mx = 0x3f80; memcpy(p + 0x74, &mx, 4);       /* round down, masked */
     memset(p + 0x40, 0, 4);                                      /* the zero divisor at 0x40 */
     const int32_t bounds[2] = {0x100, 0x200}; memcpy(p + 0x30, bounds, 8);
+    /* Part 12: far pointers (m16:32 to the two targets, m16:16 to an
+     * unmapped low offset) and selectors for VERR/VERW/LAR/LSL/ARPL */
+    uint16_t cs, ds, gs;
+    __asm__ volatile("movw %%cs, %0\n\tmovw %%ds, %1\n\tmovw %%gs, %2" : "=r"(cs), "=r"(ds), "=r"(gs));
+    const uint32_t jt = (uint32_t)(uintptr_t)far_jmp_target, ct = (uint32_t)(uintptr_t)far_call_target;
+    const uint16_t low = 0x1234, null = 0, rpl0 = 0xfff4;
+    memcpy(p + 0xa0, &jt, 4); memcpy(p + 0xa4, &cs, 2);
+    memcpy(p + 0xa8, &ct, 4); memcpy(p + 0xac, &cs, 2);
+    memcpy(p + 0xb0, &low, 2); memcpy(p + 0xb2, &cs, 2);
+    memcpy(p + 0xb4, &jt, 4); memcpy(p + 0xb8, &null, 2);      /* null selector: #GP(0) */
+    memcpy(p + 0xc0, &ds, 2); memcpy(p + 0xc2, &cs, 2); memcpy(p + 0xc4, &gs, 2);
+    memcpy(p + 0xc6, &null, 2); memcpy(p + 0xc8, &rpl0, 2);
 }
 
 static void initial(struct state *s, const struct tcase *c, uint32_t a, uint32_t b)
@@ -330,11 +724,22 @@ static void initial(struct state *s, const struct tcase *c, uint32_t a, uint32_t
     if (c->snippet == snip_fldenv || c->snippet == snip_fxrstor) s->esi = (c->areas & SA) ? a : b;
     if (c->snippet == snip_fldenv) s->esi = a + 0x300u;
     s->eflags = 0x202u | 0x1u | 0x40u;      /* IF, CF, ZF set */
+    if (c->areas & AC) s->eflags |= 0x40000u;
+    if (c->areas & EDI1) s->edi += 1u;
+    if (c->snippet == snip_paddd_gs) {
+        uint32_t gsbase;
+        __asm__ volatile("movl %%gs:0, %0" : "=r"(gsbase));
+        s->ecx = a + 0x110u - gsbase;
+    }
     /* x87: 1.0, pi, two values; MMX/XMM patterns; MXCSR default */
     uint8_t fx[512] __attribute__((aligned(16))) = {0};
     __asm__ volatile("fninit\n\tfld1\n\tfldpi\n\tfxsave %0" : "=m"(*(uint8_t(*)[512])fx));
     for (unsigned r = 0; r < 8; r++)
         for (unsigned i = 0; i < 16; i++) fx[160 + 16 * r + i] = (uint8_t)(0x31 * (r + 1) + i * 3);
+    /* ST2-ST7 (empty, the MMX registers mm0-mm5 here): defined contents,
+     * not what the previous run left in the physical registers */
+    for (unsigned r = 2; r < 8; r++)
+        for (unsigned i = 0; i < 10; i++) fx[32 + 16 * r + i] = (uint8_t)(0x17 * (r + 1) + i * 5);
     memcpy(s->fx, fx, 512);
     if (c->snippet == snip_maskmovq || c->snippet == snip_movd_mm || c->snippet == snip_pinsrw) {
         /* MMX registers live in the x87 stack bytes: give mm1/mm2 contents */
@@ -345,6 +750,7 @@ static void initial(struct state *s, const struct tcase *c, uint32_t a, uint32_t
         __asm__ volatile("emms");
     }
     if (c->snippet == snip_maskmovdqu) for (unsigned i = 0; i < 16; i++) s->fx[160 + 32 + i] = (uint8_t)(i & 1 ? 0x80 : 0);
+    if (c->areas & MXZ) { uint32_t mx = 0x1d80u; memcpy(s->fx + 24, &mx, 4); }   /* ZM clear */
 }
 
 static bool equal_state(const struct tcase *c, const struct state *n, const struct state *t, uint32_t a)
@@ -378,10 +784,252 @@ static bool equal_state(const struct tcase *c, const struct state *n, const stru
     return ok;
 }
 
+
+/* ---- Part 12: data breakpoints and the program's single step ---------- */
+static unsigned stepped_cases;
+static struct { unsigned count; uint32_t eip, ecx, esi, edi, dr6, tf; int code; } event;
+/* native: the perf breakpoint's or the single step's SIGTRAP (chained by
+ * the harness), as a debugger's handler: record, clear TF, resume */
+static void native_trap(int sig, siginfo_t *si, void *ctx)
+{
+    (void)sig;
+    greg_t *g = ((ucontext_t *)ctx)->uc_mcontext.gregs;
+    event.count++;
+    event.eip = (uint32_t)g[REG_EIP]; event.ecx = (uint32_t)g[REG_ECX];
+    event.esi = (uint32_t)g[REG_ESI]; event.edi = (uint32_t)g[REG_EDI];
+    event.code = si->si_code;
+    event.tf = (uint32_t)g[REG_EFL] & 0x100u;
+    g[REG_EFL] &= ~0x100;
+}
+/* trapped: the #DB the executor raised */
+static void trapped_debug(struct trap_frame *tf, uint32_t dr6)
+{
+    event.count++;
+    event.eip = tf->eip; event.ecx = tf->ecx; event.esi = tf->esi; event.edi = tf->edi; event.dr6 = dr6;
+    event.tf = tf->eflags & 0x100u;
+    tf->eflags &= ~0x100u;
+}
+static int hw_breakpoint(uint32_t address, unsigned len, unsigned type)
+{
+    struct perf_event_attr a;
+    memset(&a, 0, sizeof(a));
+    a.type = PERF_TYPE_BREAKPOINT;
+    a.size = sizeof(a);
+    a.bp_type = type;
+    a.bp_addr = address;
+    a.bp_len = len;
+    a.sample_period = 1;
+    a.exclude_kernel = 1;
+    a.exclude_hv = 1;
+    a.sigtrap = 1;
+    a.remove_on_exec = 1;
+    a.sig_data = 1;
+    return (int)syscall(SYS_perf_event_open, &a, 0, -1, -1, 0);
+}
+SNIP(tf_ld, "pushfl\norl $0x100, (%esp)\npopfl\nmovl 0x10(%esi), %eax\nnop")
+SNIP(tf_paddd, "pushfl\norl $0x100, (%esp)\npopfl\npaddd 0x10(%esi), %mm0\nnop")
+SNIP(tf_pextrd, "pushfl\norl $0x100, (%esp)\npopfl\npextrd $1, %xmm1, 0x22(%esi)\nnop")
+SNIP(tf_lcall, "pushfl\norl $0x100, (%esp)\npopfl\nlcall *0xa8(%esi)\nnop")
+SNIP(dr_paddd, "paddd 0x10(%esi), %mm0")
+struct dcase { const char *name; void (*snippet)(void); unsigned areas; uint32_t ecx; unsigned feature;
+               unsigned bp_area; uint32_t bp_offset; unsigned len; unsigned rw; };
+static const struct dcase dtable[] = {
+    /* data breakpoints: R/W 11 (read or write) or 01 (write), LEN 1/2/4 */
+    {"bp: mov load hits", snip_ld32, SA, 0, NONE, SA, 0x110, 4, 3},
+    {"bp: mov store misaligned hits", snip_st32_mis, SA, 0, NONE, SA, 0x120, 4, 1},
+    {"bp: write-only, load misses", snip_ld32, SA, 0, NONE, SA, 0x110, 1, 1},
+    {"bp: elsewhere, misses", snip_ld32, SA, 0, NONE, SA, 0x200, 4, 3},
+    {"bp: rep movsd source element", snip_movs_from, SA | DB, 9, NONE, SA, 0x10c, 4, 3},
+    {"bp: rep movsd destination in RAM", snip_movs_from, SA | DB, 9, NONE, SB, 0x108, 4, 1},
+    {"bp: stepped load hits", snip_dr_paddd, SA, 0, MMX, SA, 0x114, 4, 3},
+    {"bp: stepped store hits", snip_pextrd_st, SA, 0, SSE41, SA, 0x124, 2, 1},
+    {"bp: far call pointer", snip_lcall, SA, 0, NONE, SA, 0x1a8, 4, 3},
+    /* the program's single step (TF) */
+    {"tf: mov load", snip_tf_ld, SA, 0, NONE, 0, 0, 0, 0},
+    {"tf: stepped load", snip_tf_paddd, SA, 0, MMX, 0, 0, 0, 0},
+    {"tf: stepped store", snip_tf_pextrd, SA, 0, SSE41, 0, 0, 0, 0},
+    {"tf: stepped far call", snip_tf_lcall, SA, 0, NONE, 0, 0, 0, 0},
+};
+static void debug_tests(void)
+{
+    static uint8_t image[AREA], native_a[AREA], native_b[AREA];
+    int probe = hw_breakpoint((uint32_t)(uintptr_t)ram_a, 4, HW_BREAKPOINT_W);
+    if (probe < 0) { fprintf(stderr, "user-trap: perf hardware breakpoints unavailable: data breakpoint cases skipped\n"); }
+    else close(probe);
+    user_trap_host_debug = trapped_debug;
+    for (unsigned k = 0; k < sizeof(dtable) / sizeof(*dtable); k++) {
+        const struct dcase *d = &dtable[k];
+        if (d->feature != NONE && !(features & (1u << d->feature))) continue;
+        if (d->bp_area && probe < 0) continue;
+        cases++;
+        const struct tcase c = {d->name, d->snippet, d->areas, 0, 0, 0, d->ecx, 0, d->feature, -1};
+        struct state n, t;
+        fill(image);
+        memcpy(ram_a, image, AREA); fill(ram_b);
+        initial(&n, &c, (uint32_t)(uintptr_t)ram_a, (uint32_t)(uintptr_t)ram_b);
+        memset(&event, 0, sizeof(event));
+        int fd = -1;
+        if (d->bp_area) {
+            uint32_t at = (uint32_t)(uintptr_t)(d->bp_area == SA ? ram_a : ram_b) + d->bp_offset;
+            fd = hw_breakpoint(at, d->len, d->rw == 1 ? HW_BREAKPOINT_W : HW_BREAKPOINT_RW);
+            CHECK(fd >= 0);
+        }
+        int vn = run(&n, d->snippet);
+        if (fd >= 0) close(fd);
+        const __typeof__(event) ne = event;
+        memcpy(native_a, ram_a, AREA); memcpy(native_b, ram_b, AREA);
+        memcpy(device, image, AREA); fill(ram_b);
+        initial(&t, &c, (uint32_t)(uintptr_t)window, (uint32_t)(uintptr_t)ram_b);
+        memset(&event, 0, sizeof(event));
+        if (d->bp_area) {
+            static const uint32_t lens[5] = {0, 0, 1, 0, 3};
+            user_trap_host_dr[0] = (uint32_t)(uintptr_t)(d->bp_area == SA ? window : ram_b) + d->bp_offset;
+            user_trap_host_dr7 = 1u | d->rw << 16 | lens[d->len] << 18;
+        }
+        int vt = run(&t, d->snippet);
+        user_trap_host_dr7 = 0;
+        const __typeof__(event) te = event;
+        uint32_t base = (uint32_t)(uintptr_t)window, a = (uint32_t)(uintptr_t)ram_a;
+#define REB(x, y) ((x) - a < AREA && (y) - base < AREA ? (x) - a == (y) - base : (x) == (y))
+        bool ok = vn == -1 && vt == -1 && ne.count == te.count;
+        if (ok && ne.count) ok = ne.eip == te.eip && ne.tf == te.tf && REB(ne.ecx, te.ecx) && REB(ne.esi, te.esi) && REB(ne.edi, te.edi) &&
+                                ((d->bp_area && (te.dr6 & 1u) && !(te.dr6 & 0x4000u)) ||
+                                 (!d->bp_area && te.dr6 == 0x4000u));
+#undef REB
+        if (!ok) fprintf(stderr, "  %s: vector %d/%d events %u/%u eip %08x/%08x ecx %08x/%08x dr6 %08x code %d\n", d->name,
+                         vn, vt, ne.count, te.count, ne.eip, te.eip, ne.ecx, te.ecx, te.dr6, ne.code);
+        if (ok) ok = equal_state(&c, &n, &t, a);
+        if (memcmp(native_a, device, AREA) || memcmp(native_b, ram_b, AREA)) { fprintf(stderr, "  %s: areas differ\n", d->name); ok = false; }
+        if (!ok) failures++;
+        fprintf(stderr, "  %-34s %s events=%u dr6=%08x\n", d->name, ok ? "ok" : "MISMATCH", te.count, te.dr6);
+    }
+    user_trap_host_debug = NULL;
+}
+
+/* ---- Part 12: the return path (proc/signal.c hide/show) ---------------- */
+static unsigned return_calls;
+static bool return_modify;
+static void return_hook(struct trap_frame *tf)
+{
+    if (return_calls++ == 0 && return_modify) tf->ecx = 0x55aa55aau;    /* a handler changed the context */
+}
+static void hide_show_tests(void)
+{
+    if (!(features & (1u << SSE42))) return;
+    static uint8_t image[AREA];
+    for (int modify = 0; modify < 2; modify++) {
+        cases++;
+        const struct tcase c = {"hide/show", snip_crc32l, SA, 0, 0, 0, 0x12345678, 0, SSE42, -1};
+        const struct tcase cn = {"hide/show", snip_crc32l, SA, 0, 0, 0, modify ? 0x55aa55aau : 0x12345678, 0, SSE42, -1};
+        struct state n, t;
+        fill(image);
+        memcpy(ram_a, image, AREA); fill(ram_b);
+        initial(&n, &cn, (uint32_t)(uintptr_t)ram_a, (uint32_t)(uintptr_t)ram_b);
+        int vn = run(&n, snip_crc32l);
+        memcpy(device, image, AREA);
+        initial(&t, &c, (uint32_t)(uintptr_t)window, (uint32_t)(uintptr_t)ram_b);
+        return_calls = 0;
+        return_modify = modify;
+        uint64_t stepped = user_trap_host_stats.stepped, completed = user_trap_host_stats.completed;
+        user_trap_host_return = return_hook;
+        int vt = run(&t, snip_crc32l);
+        user_trap_host_return = NULL;
+        bool ok = vn == -1 && vt == -1 && equal_state(&c, &n, &t, (uint32_t)(uintptr_t)ram_a) &&
+                  return_calls == (modify ? 2u : 1u) && user_trap_host_stats.stepped - stepped == (modify ? 2u : 1u) &&
+                  user_trap_host_stats.completed - completed == 1u && !user_trap_step_window();
+        if (!ok) failures++;
+        fprintf(stderr, "  %-34s %s returns=%u\n", modify ? "hide/show: frame changed, re-armed" : "hide/show: unchanged",
+                ok ? "ok" : "MISMATCH", return_calls);
+    }
+}
+
+/* ---- Part 12: the copy of forms this processor lacks -------------------- */
+static uint8_t unit_code[16];
+static const char unit_memory;
+static bool unit_arm(const uint8_t *code, unsigned n, struct trap_frame *tf, struct user_trap_result *r)
+{
+    memset(unit_code, 0x90, sizeof(unit_code));
+    memcpy(unit_code, code, n);
+    uint16_t cs, ds, es, fs, gs, ss;
+    __asm__ volatile("movw %%cs, %0\n\tmovw %%ds, %1\n\tmovw %%es, %2\n\tmovw %%fs, %3\n\tmovw %%gs, %4\n\tmovw %%ss, %5"
+                     : "=r"(cs), "=r"(ds), "=r"(es), "=r"(fs), "=r"(gs), "=r"(ss));
+    *tf = (struct trap_frame){.gs = gs, .fs = fs, .es = es, .ds = ds, .esi = (uint32_t)(uintptr_t)window + 0x100u,
+                              .ecx = 0x01020304u, .vector = 14, .err = 4, .eip = (uint32_t)(uintptr_t)unit_code, .cs = cs,
+                              .eflags = 0x202u, .user_esp = (uint32_t)(uintptr_t)&unit_memory, .user_ss = ss};
+    struct user_trap_window w;
+    uint8_t fsave[108], fx[512] __attribute__((aligned(16)));
+    __asm__ volatile("fxsave %0\n\tfnsave %1\n\tfrstor %1" : "=m"(*(uint8_t(*)[512])fx), "=m"(*(uint8_t(*)[108])fsave));
+    user_trap_host_fpu(fsave, fx, NULL);
+    resolve(NULL, (uint32_t)(uintptr_t)window + 0x110u, &w);
+    nops = 0;
+    bool ok = user_trap_execute((const struct uaddr *)(const void *)&unit_memory, tf, (uint32_t)(uintptr_t)window + 0x110u,
+                                &w, r);
+    user_trap_host_fpu(NULL, NULL, NULL);
+    return ok;
+}
+static void unit_checks(void)
+{
+    struct trap_frame tf;
+    struct user_trap_result r;
+    uint8_t copy[16], data[8];
+    const uint32_t scratch = user_trap_host_scratch(), at = scratch + 4096u + 0x110u;
+    const uint8_t at_le[4] = {(uint8_t)at, (uint8_t)(at >> 8), (uint8_t)(at >> 16), (uint8_t)(at >> 24)};
+    fill(device);
+    /* 3DNow! PFADD mm0, [esi+10h] (AMD 21928: 0F 0F /r, suffix 9E): the
+     * copy is 0F 0F, ModRM 05 (disp32), the scratch address, the suffix;
+     * the 8 operand bytes are in the scratch at the same page offset */
+    cases++;
+    static const uint8_t pfadd[5] = {0x0f, 0x0f, 0x46, 0x10, 0x9e};
+    bool ok = scratch && unit_arm(pfadd, sizeof(pfadd), &tf, &r) && r.stepped == 1 && tf.eip == scratch &&
+              (tf.eflags & 0x100u) && user_trap_step_window() == (uint32_t)(uintptr_t)window + 0x110u;
+    if (ok) {
+        memcpy(copy, (const void *)(uintptr_t)scratch, 8);
+        memcpy(data, (const void *)(uintptr_t)at, 8);
+        ok = copy[0] == 0x0f && copy[1] == 0x0f && copy[2] == 0x05 && !memcmp(copy + 3, at_le, 4) && copy[7] == 0x9e &&
+             !memcmp(data, device + 0x110, 8) && nops == 2 && ops[0].offset == 0x110 && ops[1].offset == 0x114;
+    }
+    /* a #DB that is not the copy's single step (DR6.BS clear) does not
+     * complete it: the original fault, unchanged */
+    if (ok) {
+        struct trap_frame done = tf;
+        done.eip = scratch + 8u;
+        uint32_t cr2 = 0;
+        ok = !user_trap_step_finish((const struct uaddr *)(const void *)&unit_memory, &done, NULL, &r, &cr2) &&
+             done.vector == 14 && done.err == 4 && done.eip == (uint32_t)(uintptr_t)unit_code && !(done.eflags & 0x100u) &&
+             cr2 == (uint32_t)(uintptr_t)window + 0x110u && !user_trap_step_window();
+    }
+    if (!ok) failures++;
+    fprintf(stderr, "  %-34s %s\n", "3DNow! pfadd copy (unit)", ok ? "ok" : "MISMATCH");
+    /* MOVDIRI [esi+10h], ecx (0F 38 F9 /r): a store, nothing loaded; a
+     * fault of the copy cancels it at the original instruction */
+    cases++;
+    static const uint8_t movdiri[5] = {0x0f, 0x38, 0xf9, 0x4e, 0x10};
+    ok = unit_arm(movdiri, sizeof(movdiri), &tf, &r) && r.stepped == 1 && tf.eip == scratch && nops == 0;
+    if (ok) {
+        memcpy(copy, (const void *)(uintptr_t)scratch, 7);
+        struct trap_frame fault = tf;
+        fault.vector = 6;
+        fault.eflags |= 0x10000u;
+        ok = copy[0] == 0x0f && copy[1] == 0x38 && copy[2] == 0xf9 && copy[3] == 0x0d && !memcmp(copy + 4, at_le, 3) &&
+             user_trap_step_cancel(&fault, NULL) && fault.eip == (uint32_t)(uintptr_t)unit_code &&
+             (fault.eflags & ~0x10000u) == 0x202u && !user_trap_step_window();
+    }
+    if (!ok) failures++;
+    fprintf(stderr, "  %-34s %s\n", "movdiri copy, cancel (unit)", ok ? "ok" : "MISMATCH");
+    /* refused: LOCK (#UD while decoding), a register operand, an operand
+     * outside the window */
+    cases++;
+    static const uint8_t lock_paddb[5] = {0xf0, 0x0f, 0xfc, 0x46, 0x10};
+    ok = !unit_arm(lock_paddb, sizeof(lock_paddb), &tf, &r) && !r.stepped && !user_trap_step_window();
+    if (!ok) failures++;
+    fprintf(stderr, "  %-34s %s\n", "lock prefix refused (unit)", ok ? "ok" : "MISMATCH");
+}
+
 int main(int argc, char **argv)
 {
     const char *only = argc > 1 ? argv[1] : NULL;
     detect();
+    ldt_install();
     window = mmap(NULL, AREA, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     ram_a = mmap(NULL, AREA, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     ram_b = mmap(NULL, AREA, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -392,10 +1040,12 @@ int main(int argc, char **argv)
     memset(&sa, 0, sizeof(sa));
     sa.sa_sigaction = other_signal;
     sa.sa_flags = SA_SIGINFO;
+    user_trap_host_chain_trap(native_trap);
     sigaction(SIGFPE, &sa, NULL);
     sigaction(SIGILL, &sa, NULL);
     sigaction(SIGBUS, &sa, NULL);
     unsigned skipped = 0, executed = 0;
+    stepped_cases = 0;
     static uint8_t image[AREA], native_a[AREA], native_b[AREA];
     for (unsigned k = 0; k < sizeof(table) / sizeof(*table); k++) {
         const struct tcase *c = &table[k];
@@ -415,18 +1065,42 @@ int main(int argc, char **argv)
         memcpy(native_a, ram_a, AREA); memcpy(native_b, ram_b, AREA);
         memcpy(device, image, AREA); fill(ram_b);
         initial(&t, c, (uint32_t)(uintptr_t)window, (uint32_t)(uintptr_t)ram_b);
+        const struct user_trap_host_stats native_stats = user_trap_host_stats;
         nops = 0;
-        uint64_t resumed = user_trap_host_stats.resumed;
+        uint64_t resumed = user_trap_host_stats.resumed, stepped = user_trap_host_stats.stepped;
+        if (c->areas & NOXS) user_trap_host_osxsave = 0;
         int vt = run(&t, c->snippet);
+        user_trap_host_osxsave = -1;
+        CHECK(!user_trap_step_window());   /* nothing left armed */
+        bool via_step = user_trap_host_stats.stepped > stepped;
         if (c->window_vector >= 0) {
-            /* the documented gap: the instruction is not executed */
-            CHECK(vt == c->window_vector && vn == -1);
-            fprintf(stderr, "  %-34s %s vector=%d (fault delivered, not executed)\n", c->name,
-                    vt == c->window_vector ? "ok" : "MISMATCH", vt);
+            /* 14: the documented gap, the instruction is not executed;
+             * otherwise the exception the rule raises (NOXS: #UD) */
+            bool ok = vt == c->window_vector && (c->window_vector != 14 || vn == -1);
+            CHECK(ok);
+            fprintf(stderr, "  %-34s %s vector=%d native=%d (%s)\n", c->name, ok ? "ok" : "MISMATCH", vt, vn,
+                    c->window_vector == 14 ? "fault delivered, not executed" : "raised");
             continue;
         }
         executed += user_trap_host_stats.resumed > resumed;
-        if (vt == 14) fprintf(stderr, "  %s: not executed (status %d error %d)\n", c->name,
+        stepped_cases += via_step;
+        if ((c->areas & STEP) && !via_step) {
+            fprintf(stderr, "  %s: expected the single-step executor\n", c->name);
+            failures++;
+        }
+        if (c->areas & REC) {
+            /* a fault outside the window after the instruction: the same
+             * frame (EIP, ESP, the far call's pushed words) */
+            const struct user_trap_host_stats *ns = &native_stats, *ts = &user_trap_host_stats;
+            if (ns->fault_eip != ts->fault_eip || ns->fault_esp != ts->fault_esp || ns->fault_stack != ts->fault_stack ||
+                ns->fault_address != ts->fault_address) {
+                fprintf(stderr, "  %s: fault frame native eip %08x esp %08x [esp] %08x cr2 %08x trapped %08x %08x %08x %08x\n",
+                        c->name, ns->fault_eip, ns->fault_esp, ns->fault_stack, ns->fault_address, ts->fault_eip,
+                        ts->fault_esp, ts->fault_stack, ts->fault_address);
+                failures++;
+            }
+        }
+        if (vt == 14 && !(c->areas & REC)) fprintf(stderr, "  %s: not executed (status %d error %d)\n", c->name,
                               user_trap_host_stats.last_status, user_trap_host_stats.last_error);
         bool ok = vn == vt;
         if (!ok) fprintf(stderr, "  %s: vector native %d trapped %d\n", c->name, vn, vt);
@@ -441,8 +1115,14 @@ int main(int argc, char **argv)
         if (memcmp(native_b, ram_b, AREA)) { fprintf(stderr, "  %s: area B differs\n", c->name); ok = false; }
         /* operand widths: 1, 2 or 4 bytes, inside the window */
         for (unsigned i = 0; i < nops; i++) CHECK(ops[i].bytes == 1 || ops[i].bytes == 2 || ops[i].bytes == 4);
+        /* ARPL writes its destination only with ZF set (a device sees no
+         * write cycle otherwise) */
+        if (c->snippet == snip_arpl_keep) CHECK(nops == 1 && !ops[0].store);
+        if (c->snippet == snip_arpl_adjust)
+            CHECK(nops == 2 && !ops[0].store && ops[1].store && ops[1].offset == 0x1c8 && ops[1].bytes == 2);
         if (!ok) failures++;
-        fprintf(stderr, "  %-34s %s vector=%d operands=%u\n", c->name, ok ? "ok" : "MISMATCH", vt, nops);
+        fprintf(stderr, "  %-34s %s vector=%d operands=%u%s\n", c->name, ok ? "ok" : "MISMATCH", vt, nops,
+                via_step ? " stepped" : "");
     }
     /* the width rule on a few exact logs */
     {
@@ -464,11 +1144,19 @@ int main(int argc, char **argv)
         CHECK(run(&s, snip_fldl) == -1);
         CHECK(nops == 2 && ops[0].offset == 0x118 && ops[0].bytes == 4 && ops[1].offset == 0x11c);
     }
+    if (!only) {
+        debug_tests();
+        hide_show_tests();
+        unit_checks();
+    }
     user_trap_host_remove();
-    fprintf(stderr, "user-trap: %d cases (%u resumed through the executor, %u skipped for CPU features), "
-            "faults=%llu instructions=%llu operands=%llu extended=%llu\n", cases, executed, skipped,
+    fprintf(stderr, "user-trap: %d cases (%u resumed through the executor, %u through the single-step executor, "
+            "%u skipped for CPU features), faults=%llu instructions=%llu operands=%llu extended=%llu stepped=%llu "
+            "completed=%llu cancelled=%llu debugs=%llu\n", cases, executed, stepped_cases, skipped,
             (unsigned long long)user_trap_host_stats.faults, (unsigned long long)user_trap_host_stats.instructions,
-            (unsigned long long)user_trap_host_stats.operands, (unsigned long long)user_trap_host_stats.extended);
+            (unsigned long long)user_trap_host_stats.operands, (unsigned long long)user_trap_host_stats.extended,
+            (unsigned long long)user_trap_host_stats.stepped, (unsigned long long)user_trap_host_stats.completed,
+            (unsigned long long)user_trap_host_stats.cancelled, (unsigned long long)user_trap_host_stats.debugs);
     if (failures) { fprintf(stderr, "user-trap: FAIL (%d)\n", failures); return 1; }
     fprintf(stderr, "user-trap: PASS\n");
     return 0;

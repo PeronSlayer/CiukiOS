@@ -363,6 +363,11 @@ static void chip_session(uint16_t device, unsigned bits, const char *name)
     w32_glDeleteTextures(2, textures);
     assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc));
     assert(model.closes == 1 && !model.service->drm);
+#ifdef TDFX_MESA_SLI
+    /* fx-tdfxfin Part 12: this session's replicated textures, before the
+     * H1 sessions submit their own layouts (tdfx_sli_fixture.h). */
+    sli_check_textures(&layout);
+#endif
     /* H1: Half-Life's GL renderer in the chip's modes (Voodoo3 and Banshee
      * render 16 bpp only; the VSA-100 both). */
 #ifndef CIUKI_SKIP_H1

@@ -13,6 +13,11 @@ struct user_trap_host_stats {
     uint64_t faults;            /* SIGSEGV the resolver claimed */
     uint64_t resumed;           /* user_trap_execute returned true */
     uint64_t instructions, operands, extended;
+    uint64_t stepped, completed, cancelled, debugs;   /* Part 12: copies armed, completed, cancelled; #DB delivered */
+    uint32_t dr6;               /* the last raised #DB's DR6 */
+    /* the frame of the last fault given up (fallback or default action):
+     * EIP, ESP, the dword at ESP and the fault address */
+    uint32_t fault_eip, fault_esp, fault_stack, fault_address;
     int last_vector, last_status, last_error;
 };
 extern struct user_trap_host_stats user_trap_host_stats;
@@ -27,6 +32,24 @@ typedef bool (*user_trap_host_resolve)(void *ctx, uint32_t address, struct user_
 void user_trap_host_install(user_trap_host_resolve resolve, void *ctx);
 void user_trap_host_remove(void);
 extern void (*user_trap_host_fallback)(int vector);
+/* Part 12. A signal handler of the test cancels an armed copy before it
+ * looks at the frame (true: it was armed; the frame is the original
+ * instruction's). user_trap_host_debug receives a raised #DB (the frame
+ * after the instruction, DR6), may change it as a SIGTRAP handler changes
+ * its context, and the program resumes there. A test's
+ * user_trap_host_return runs between user_trap_step_hide and _show on the
+ * return to the copy (a signal handler or a context change there).
+ * user_trap_host_dr7/dr: the data breakpoints arch_user_breakpoints
+ * reports; user_trap_host_osxsave: CR4.OSXSAVE as reported (-1: the
+ * host's). Native SIGTRAPs (perf breakpoints) go to the chained handler. */
+#include <signal.h>
+bool user_trap_host_cancel(void *ucontext);
+extern void (*user_trap_host_debug)(struct trap_frame *tf, uint32_t dr6);
+extern void (*user_trap_host_return)(struct trap_frame *tf);
+extern uint32_t user_trap_host_dr7, user_trap_host_dr[4];
+extern int user_trap_host_osxsave;
+uint32_t user_trap_host_scratch(void);
+void user_trap_host_chain_trap(void (*fn)(int, siginfo_t *, void *));
 
 #ifdef CIUKI_VOODOO_OWNER_H
 /* drivers/video/voodoo/driver.c voodoo_user_fault and trap_operand. */

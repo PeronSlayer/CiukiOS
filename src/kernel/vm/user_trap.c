@@ -45,6 +45,8 @@ void fpu_x87_load_eval(const uint8_t *state, uint8_t *after, const uint8_t *src,
 #define F_SF 0x80u
 #define F_TF 0x100u
 #define F_OF 0x800u
+#define F_RF 0x10000u
+#define F_AC 0x40000u
 #define EFLAGS_ARITH 0x8d5u                /* CF PF AF ZF SF OF */
 /* No user address at or above (CIUKI_MAIN_STACK_LIMIT). The host tests run
  * the executor in i386 Linux processes, whose user space ends at 4 GiB. */
@@ -64,6 +66,11 @@ struct run {
      * code[] (the module's lock serializes every access to the window). */
     const uint8_t *code;
     uint32_t code_at, code_len;
+    /* fx-tdfxfin Part 12: alignment checks (CR0.AM, EFLAGS.AC, CPL3) and
+     * the thread's enabled data breakpoints (DR7, DR0-DR3) with the B bits
+     * the accesses of the current instruction hit. */
+    bool ac, misaligned;
+    uint32_t dr7, dr[4], hits;
 };
 
 static void copy(void *d, const void *s, unsigned n)
@@ -87,8 +94,27 @@ static bool inside(const struct run *x, uint32_t linear)
 {
     return linear - x->w->base < x->w->bytes;
 }
+/* Intel SDM Vol. 3B 18.2.4/18.2.5: an enabled breakpoint whose R/W field is
+ * 01 (data writes) or 11 (data reads or writes) matches an access touching
+ * any byte of its LEN-aligned range (LEN 00: 1 byte, 01: 2, 11: 4, 10: 8). */
+static uint32_t breakpoints(uint32_t dr7, const uint32_t dr[4], uint32_t linear, unsigned n, bool store)
+{
+    uint32_t hits = 0;
+    for (unsigned i = 0; i < 4u && n; i++) {
+        unsigned rw = (dr7 >> (16u + 4u * i)) & 3u, len = (dr7 >> (18u + 4u * i)) & 3u;
+        if (!(dr7 & (3u << (2u * i))) || (rw != 3u && (rw != 1u || !store))) continue;
+        uint32_t bytes = len == 0u ? 1u : len == 1u ? 2u : len == 2u ? 8u : 4u, low = dr[i] & ~(bytes - 1u);
+        if (linear - low < bytes || low - linear < n) hits |= 1u << i;
+    }
+    return hits;
+}
+static void note(struct run *x, uint32_t linear, unsigned n, bool store)
+{
+    if (x->dr7) x->hits |= breakpoints(x->dr7, x->dr, linear, n, store);
+}
 static int window(struct run *x, uint32_t linear, unsigned bytes, int store, uint32_t *value)
 {
+    note(x, linear, bytes, store != 0);
     int e = x->w->operand(x->w->ctx, linear - x->w->base, bytes, store != 0, value);
     if (e) { if (!x->error) x->error = e; return -1; }
     x->window_ops++;
@@ -103,6 +129,7 @@ static int CVGA_CALL bus_read(void *c, uint32_t linear, uint8_t *value)
         *value = (uint8_t)v;
         return 0;
     }
+    note(x, linear, 1, false);
     return ua_user_read(x->u, value, linear, 1) ? -1 : 0;
 }
 static int CVGA_CALL bus_write(void *c, uint32_t linear, uint8_t value)
@@ -112,6 +139,7 @@ static int CVGA_CALL bus_write(void *c, uint32_t linear, uint8_t value)
         uint32_t v = value;
         return window(x, linear, 1, 1, &v);
     }
+    note(x, linear, 1, true);
     return ua_user_write(x->u, linear, &value, 1) ? -1 : 0;
 }
 static int CVGA_CALL bus_fetch(void *c, uint32_t linear, uint8_t *value)
@@ -151,14 +179,19 @@ static int operand_bytes(struct run *x, uint32_t linear, uint8_t *b, unsigned n,
     if (linear > USER_TOP - n) return -1;
     uint32_t lo = x->w->base, hi = x->w->base + x->w->bytes;
     uint32_t a = linear < lo ? lo : linear, e = linear + n > hi ? hi : linear + n;
-    if (a >= e) return store ? (ua_user_write(x->u, linear, b, n) ? -1 : 0) : (ua_user_read(x->u, b, linear, n) ? -1 : 0);
+    if (a >= e) {
+        note(x, linear, n, store != 0);
+        return store ? (ua_user_write(x->u, linear, b, n) ? -1 : 0) : (ua_user_read(x->u, b, linear, n) ? -1 : 0);
+    }
     if (a > linear) {
         unsigned k = a - linear;
+        note(x, linear, k, store != 0);
         if (store ? ua_user_write(x->u, linear, b, k) : ua_user_read(x->u, b, linear, k)) return -1;
     }
     if (e < linear + n) {
         unsigned k = linear + n - e;
         uint8_t *t = b + (e - linear);
+        note(x, e, k, store != 0);
         if (store ? ua_user_write(x->u, e, t, k) : ua_user_read(x->u, t, e, k)) return -1;
     }
     return window_bytes(x, a, b + (a - linear), e - a, store, whole && a == linear && e == linear + n);
@@ -166,6 +199,11 @@ static int operand_bytes(struct run *x, uint32_t linear, uint8_t *b, unsigned n,
 static int bus_operand(void *c, uint32_t linear, unsigned size, int write, uint32_t *value)
 {
     struct run *x = c;
+    /* Part 12: a word or doubleword operand on an unaligned address raises
+     * #AC with alignment checks on (Intel SDM Vol. 3A 6.15, Table 6-7). The
+     * faulting access itself passed (the processor checks it before the
+     * page walk); the other operand of MOVS/CMPS may not. */
+    if (x->ac && size > 1u && (linear & (size - 1u))) { x->misaligned = true; return -1; }
     uint32_t last = linear + size - 1u;
     if (last < linear) return 0;
     if (!inside(x, linear) && !inside(x, last) && !(linear < x->w->base && last >= x->w->base)) return 0;
@@ -332,7 +370,7 @@ static bool condition(uint32_t f, unsigned cc)
 enum {
     CPU_CX8 = 1u << 0, CPU_CMOV = 1u << 1, CPU_CLFSH = 1u << 2, CPU_MMX = 1u << 3, CPU_FXSR = 1u << 4,
     CPU_SSE = 1u << 5, CPU_SSE2 = 1u << 6, CPU_SSE3 = 1u << 7, CPU_POPCNT = 1u << 8, CPU_MMXEXT = 1u << 9,
-    CPU_ABM = 1u << 10, CPU_BMI1 = 1u << 11,
+    CPU_ABM = 1u << 10, CPU_BMI1 = 1u << 11, CPU_CLFLUSHOPT = 1u << 12, CPU_CLWB = 1u << 13,
 };
 static void xcpuid(uint32_t leaf, uint32_t sub, uint32_t r[4])
 {
@@ -360,6 +398,8 @@ static uint32_t cpu_features(void)
     if (max >= 7u) {
         xcpuid(7, 0, r);
         if (r[1] & (1u << 3)) f |= CPU_BMI1;
+        if (r[1] & (1u << 23)) f |= CPU_CLFLUSHOPT;
+        if (r[1] & (1u << 24)) f |= CPU_CLWB;
     }
     xcpuid(0x80000000u, 0, r);
     if (r[0] >= 0x80000001u) {
@@ -456,8 +496,11 @@ static bool linear_of(const struct trap_frame *tf, unsigned s, uint32_t offset, 
     uint32_t base, limit;
     if (segment(sel_of(tf, s), &base, &limit)) return false;
     if (!n || offset > limit || n - 1u > limit - offset || (a16 && offset + n > 0x10000u)) return false;
+    /* Part 12: base + offset is 32-bit arithmetic, its carry discarded (the
+     * processor wraps the linear address: glibc's %gs-relative TLS at
+     * negative offsets relies on it) */
     *linear = base + offset;
-    return *linear >= base && *linear <= USER_TOP - n;
+    return *linear <= USER_TOP - n;
 }
 static int raise(struct trap_frame *tf, unsigned vector, uint32_t err)
 {
@@ -739,17 +782,25 @@ __attribute__((noinline)) static int maskmov(struct run *x, struct trap_frame *t
     if (!sse) arch_user_fpu_import(f.b);
     return X_DONE;
 }
-/* FXSAVE/FXRSTOR/LDMXCSR/STMXCSR/CLFLUSH (0F AE memory forms). */
+/* FXSAVE/FXRSTOR/LDMXCSR/STMXCSR/CLFLUSH (0F AE memory forms), CLWB and
+ * CLFLUSHOPT (66 0F AE /6, /7), and the XSAVE family's #UD. */
 __attribute__((noinline)) static int group_ae(struct run *x, struct trap_frame *tf, const struct xop *d)
 {
     uint32_t features = cpu_features(), off = ea(d, tf, 0), linear;
     unsigned os = arch_user_simd();
+    if (d->o16 && !d->rep && d->reg >= 6u) {        /* CLWB, CLFLUSHOPT: no data access */
+        if (!(features & (d->reg == 6u ? CPU_CLWB : CPU_CLFLUSHOPT))) return raise(tf, 6, 0);
+        return linear_of(tf, d->eseg, off, 1, d->a16, &linear) ? X_DONE : X_FAULT;
+    }
     if (d->rep || d->o16) return X_REFUSE;
     if (d->reg == 7u) {                     /* CLFLUSH: no data access */
         if (!(features & CPU_CLFSH)) return raise(tf, 6, 0);
         return linear_of(tf, d->eseg, off, 1, d->a16, &linear) ? X_DONE : X_FAULT;
     }
-    if (d->reg > 3u) return X_REFUSE;
+    /* Part 12: XSAVE, XRSTOR, XSAVEOPT raise #UD while CR4.OSXSAVE is clear
+     * (Intel SDM Vol. 2 XSAVE/XRSTOR/XSAVEOPT "Protected Mode Exceptions"),
+     * before any memory access; CiukiOS never sets it (core/fpu.c). */
+    if (d->reg > 3u) return (os & 4u) ? X_REFUSE : raise(tf, 6, 0);
     if (d->reg <= 1u ? !(features & CPU_FXSR) : (!(features & CPU_SSE) || !(os & 1u))) return raise(tf, 6, 0);
     struct fpimg f;
     f.fx = arch_user_fpu_export(f.b);
@@ -904,6 +955,8 @@ __attribute__((noinline)) static int integer(struct run *x, struct trap_frame *t
         return X_DONE;
     }
     case 0x1c7: {                                                  /* CMPXCHG8B */
+        /* Part 12: XRSTORS, XSAVEC, XSAVES: #UD while CR4.OSXSAVE is clear */
+        if (d->reg >= 3u && d->reg <= 5u && !(arch_user_simd() & 4u)) return raise(tf, 6, 0);
         if (d->rep || d->reg != 1u) return X_REFUSE;
         if (!(features & CPU_CX8)) return raise(tf, 6, 0);
         if (mem(x, tf, d, off, b, 8, 0)) return X_FAULT;
@@ -994,6 +1047,8 @@ __attribute__((noinline)) static int integer(struct run *x, struct trap_frame *t
         bool ok;
         if (d->reg) return X_REFUSE;
         uint32_t sp = stack_linear(tf, tf->user_esp, n, &ok);
+        if (ok && x->ac && (sp & (n - 1u))) return raise(tf, 17, 0);        /* Part 12: the stack word */
+        note(x, sp, n, false);
         if (!ok || ua_user_read(x->u, b, sp, n)) return X_FAULT;
         if (mem(x, tf, d, ea(d, tf, n), b, n, 1)) return X_FAULT;
         tf->user_esp += n;
@@ -1012,6 +1067,8 @@ __attribute__((noinline)) static int integer(struct run *x, struct trap_frame *t
             put(b, next, n);
         }
         uint32_t sp = stack_linear(tf, tf->user_esp - n, n, &ok);
+        if (ok && x->ac && (sp & (n - 1u))) return raise(tf, 17, 0);        /* Part 12: the stack word */
+        note(x, sp, n, true);
         if (!ok || ua_user_write(x->u, sp, b, n)) return X_FAULT;
         tf->user_esp -= n;
         if (d->reg == 2u) tf->eip = v;
@@ -1133,6 +1190,361 @@ static int extended(struct run *x, struct trap_frame *tf, bool first)
     return e;
 }
 
+/* ---- Part 12: the single-step executor ----------------------------------- */
+/* An instruction with a ModRM memory operand in the window that the
+ * executors above do not implement runs on the processor itself: its
+ * operand is copied to the thread's scratch at the same page offset (so
+ * alignment, #AC and the operand's own page split are the original's), a
+ * copy of the instruction whose operand is that scratch address (ModRM
+ * mod 00 r/m 101, a disp32 in a flat data segment: no base or index
+ * register, so every register keeps its value and its role as data) runs
+ * once with EFLAGS.TF set, and user_trap_step_finish completes it at the
+ * single-step #DB (Intel SDM Vol. 3B 18.3.1.4: the trap follows the
+ * instruction, EIP after it; a far transfer traps at its target). The copy
+ * keeps every prefix except segment overrides and 67h, every opcode byte
+ * (VEX included) and the original bytes after the displacement (immediate,
+ * 3DNow! suffix): the processor takes the tail it needs, and its EIP at the
+ * #DB gives the original instruction's length. */
+enum { S_LOAD = 1, S_STORE = 2, S_RMW = 3 };
+enum { M_ONE, M_0F, M_0F38, M_0F3A, M_3DNOW };
+struct sform { unsigned access, bytes, far; bool arpl; };
+
+/* Operand sizes by opcode map, opcode and mandatory prefix p (0 none, 1 66,
+ * 2 F3, 3 F2; a VEX prefix's pp field), from the Intel SDM Vol. 2 entries
+ * of each instruction (Appendix A opcode maps) and the AMD64 APM Vol. 4
+ * (SSE4a MOVNTSS/MOVNTSD). A prefix combination the processor refuses
+ * raises #UD while decoding, before any memory access, and never reaches
+ * a window; only a valid form's size matters. */
+static unsigned map_0f(unsigned op, unsigned p, unsigned reg, unsigned *a)
+{
+    static const uint8_t ps[4] = {16, 16, 4, 8};    /* PS, PD, SS, SD */
+    switch (op) {
+    case 0x00: return reg >= 2u && reg <= 5u ? 2u : 0u;             /* LLDT, LTR, VERR, VERW m16 */
+    case 0x01: return reg == 2u || reg == 3u ? 6u : reg == 6u ? 2u : 0u;   /* LGDT, LIDT m16&32, LMSW m16 */
+    case 0x02: case 0x03: return 2;                                  /* LAR, LSL r, m16 */
+    case 0x14: case 0x15: return p <= 1u ? 16u : 0u;                 /* UNPCKLPS/PD, UNPCKHPS/PD */
+    case 0x2a: return p <= 1u ? 8u : 4u;                             /* CVTPI2PS/PD m64, CVTSI2SS/SD m32 */
+    case 0x2b: *a = S_STORE; return p == 2u ? 4u : p == 3u ? 8u : 0u; /* MOVNTSS m32, MOVNTSD m64 */
+    case 0x2c: case 0x2d: return p == 0u ? 8u : p == 1u ? 16u : p == 2u ? 4u : 8u; /* CVT(T)PS2PI.. */
+    case 0x2e: case 0x2f: return p == 0u ? 4u : p == 1u ? 8u : 0u;  /* (U)COMISS m32, (U)COMISD m64 */
+    case 0x5a: return p == 0u ? 8u : p == 1u ? 16u : p == 2u ? 4u : 8u;   /* CVTPS2PD m64 .. */
+    case 0x5b: return p <= 2u ? 16u : 0u;                            /* CVTDQ2PS, CVT(T)PS2DQ */
+    case 0x70: return p ? 16u : 8u;                                  /* PSHUFD/HW/LW, PSHUFW */
+    case 0x7c: case 0x7d: case 0xd0: return p == 1u || p == 3u ? 16u : 0u;  /* HADD, HSUB, ADDSUB */
+    case 0xc2: return ps[p];                                         /* CMPPS/PD/SS/SD */
+    case 0xc6: return p <= 1u ? 16u : 0u;                            /* SHUFPS/PD */
+    case 0xe6: return p == 2u ? 8u : p ? 16u : 0u;                   /* CVTDQ2PD m64, CVT(T)PD2DQ */
+    default: break;
+    }
+    if (op >= 0x51u && op <= 0x5fu) return ps[p];                    /* SQRT .. MAX */
+    if (op >= 0x60u && op <= 0x6du) return p == 1u ? 16u : p ? 0u : op <= 0x62u ? 4u : op <= 0x6bu ? 8u : 0u;
+    if (op >= 0x74u && op <= 0x76u) return p == 1u ? 16u : p ? 0u : 8u;
+    if (op >= 0xd1u && op <= 0xfeu && op != 0xd6u && op != 0xd7u && op != 0xe7u && op != 0xf0u && op != 0xf7u)
+        return p == 1u ? 16u : p ? 0u : 8u;                          /* MMX/SSE2 integer */
+    return 0;
+}
+static unsigned map_0f38(unsigned op, unsigned p, bool o16, unsigned *a)
+{
+    static const uint8_t extend[6] = {8, 4, 2, 8, 4, 8};             /* PMOVSX/ZX BW BD BQ WD WQ DQ */
+    if (op <= 0x0bu || (op >= 0x1cu && op <= 0x1eu)) return p == 1u ? 16u : p ? 0u : 8u;   /* SSSE3 */
+    if (p == 1u && (op & 0xefu) >= 0x20u && (op & 0xefu) <= 0x25u) return extend[op & 0xfu];
+    if (p == 1u && (op == 0x10u || op == 0x14u || op == 0x15u || op == 0x17u || (op >= 0x28u && op <= 0x2bu) ||
+                    (op >= 0x37u && op <= 0x41u) || op == 0xcfu || (op >= 0xdbu && op <= 0xdfu))) return 16;
+    if (p == 0u && op >= 0xc8u && op <= 0xcdu) return 16;                                   /* SHA */
+    if ((op == 0xf0u || op == 0xf1u) && p <= 1u) { if (op == 0xf1u) *a = S_STORE; return o16 ? 2u : 4u; } /* MOVBE */
+    if ((op == 0xf0u || op == 0xf1u) && p == 3u) return op == 0xf0u ? 1u : o16 ? 2u : 4u;  /* CRC32 */
+    if (op == 0xf6u && (p == 1u || p == 2u)) return 4;                                      /* ADCX, ADOX */
+    if (op == 0xf9u && p == 0u) { *a = S_STORE; return 4; }                                 /* MOVDIRI */
+    return 0;
+}
+static unsigned map_0f3a(unsigned op, unsigned p, unsigned *a)
+{
+    if (op == 0x0fu) return p == 1u ? 16u : p ? 0u : 8u;                                    /* PALIGNR */
+    if (op == 0xccu) return p ? 0u : 16u;                                                   /* SHA1RNDS4 */
+    if (p != 1u) return 0;
+    switch (op) {
+    case 0x08: case 0x09: case 0x0c: case 0x0d: case 0x0e: return 16;    /* ROUND, BLEND */
+    case 0x0a: return 4;                                                 /* ROUNDSS */
+    case 0x0b: return 8;                                                 /* ROUNDSD */
+    case 0x14: *a = S_STORE; return 1;                                   /* PEXTRB */
+    case 0x15: *a = S_STORE; return 2;                                   /* PEXTRW */
+    case 0x16: case 0x17: *a = S_STORE; return 4;                        /* PEXTRD, EXTRACTPS */
+    case 0x20: return 1;                                                 /* PINSRB */
+    case 0x21: case 0x22: return 4;                                      /* INSERTPS, PINSRD */
+    case 0x40: case 0x41: case 0x42: case 0x44: case 0x60: case 0x61: case 0x62: case 0x63:
+    case 0xce: case 0xcf: case 0xdf: return 16;   /* DPPS/PD, MPSADBW, PCLMULQDQ, PCMP?STR?, GF2P8AFFINE, AESKEYGENASSIST */
+    default: return 0;
+    }
+}
+static bool step_form(unsigned map, unsigned op, unsigned p, unsigned reg, bool vex, bool o16, struct sform *f)
+{
+    unsigned a = S_LOAD, n = 0;
+    *f = (struct sform){0, 0, 0, false};
+    if (vex) {
+        /* VEX-encoded general-register forms (BMI1, BMI2), all m32 sources:
+         * ANDN, BLSR/BLSMSK/BLSI, BZHI/PEXT/PDEP, MULX, BEXTR/SHLX/SARX/
+         * SHRX, RORX. Their class (SDM Vol. 2A 2.5.1, Table 2-29 Type 13)
+         * has no CR4.OSXSAVE condition; every VEX vector form has one. */
+        if (map == M_0F38 && ((op == 0xf2u && !p) || (op == 0xf3u && !p && reg >= 1u && reg <= 3u) ||
+                              (op == 0xf5u && p != 1u) || (op == 0xf6u && p == 3u) || op == 0xf7u)) n = 4;
+        else if (map == M_0F3A && op == 0xf0u && p == 3u) n = 4;
+    } else switch (map) {
+    case M_ONE:
+        if (op == 0x63u) { n = 2; a = S_RMW; f->arpl = true; }               /* ARPL r/m16, r16 */
+        else if (op == 0xffu && (reg == 3u || reg == 5u)) {                 /* far CALL/JMP m16:16/32 */
+            n = o16 ? 4u : 6u;
+            f->far = (reg == 3u ? 2u : 1u) | (o16 ? 4u : 0u);
+        }
+        break;
+    case M_0F: n = map_0f(op, p, reg, &a); break;
+    case M_0F38: n = map_0f38(op, p, o16, &a); break;
+    case M_0F3A: n = map_0f3a(op, p, &a); break;
+    default: n = 8; break;                                     /* 3DNow!: mm, mm/m64 (AMD 21928) */
+    }
+    if (!n) return false;
+    f->access = a;
+    f->bytes = n;
+    return true;
+}
+/* A flat data segment for the copy's operand (base 0, 4 GiB, writable):
+ * DS, else ES or SS through an override prefix (0 none needed). */
+static int flat_segment(const struct trap_frame *tf, uint8_t *prefix)
+{
+    static const struct { unsigned s; uint8_t prefix; } order[3] = {{CVX_DS, 0}, {CVX_ES, 0x26}, {CVX_SS, 0x36}};
+    for (unsigned i = 0; i < 3u; i++) {
+        uint32_t base, limit;
+        uint8_t type = 0;
+        if (arch_user_segment(sel_of(tf, order[i].s), &base, &limit, &type)) continue;
+        if (!base && limit == 0xffffffffu && !(type & 8u) && (type & 2u)) { *prefix = order[i].prefix; return 0; }
+    }
+    return -1;
+}
+enum { X_STEP = 16 };
+__attribute__((noinline)) static int step_arm(struct run *x, struct trap_frame *tf, uint32_t address)
+{
+    struct xop d = {.seg = -1};
+    uint8_t b, v1 = 0, v2 = 0;
+    for (;;) {
+        if (!fetch(x, tf, &d, &b)) return X_REFUSE;
+        switch (b) {
+        case 0x26: d.seg = CVX_ES; continue;
+        case 0x2e: d.seg = CVX_CS; continue;
+        case 0x36: d.seg = CVX_SS; continue;
+        case 0x3e: d.seg = CVX_DS; continue;
+        case 0x64: d.seg = CVX_FS; continue;
+        case 0x65: d.seg = CVX_GS; continue;
+        case 0x66: d.o16 = true; continue;
+        case 0x67: d.a16 = true; continue;
+        case 0xf0: d.lock = true; continue;
+        case 0xf2: case 0xf3: d.rep = b; continue;
+        default: break;
+        }
+        break;
+    }
+    unsigned prefixes = d.len - 1u, map = M_ONE, op = b, p = d.rep == 0xf3 ? 2u : d.rep == 0xf2 ? 3u : d.o16 ? 1u : 0u;
+    bool vex = false;
+    if (d.lock) return X_REFUSE;                  /* LOCK on these forms: #UD while decoding */
+    if (b == 0x0f) {
+        if (!fetch(x, tf, &d, &b)) return X_REFUSE;
+        if (b == 0x38 || b == 0x3a) {
+            map = b == 0x38 ? M_0F38 : M_0F3A;
+            if (!fetch(x, tf, &d, &b)) return X_REFUSE;
+        } else map = b == 0x0f ? M_3DNOW : M_0F;
+        op = b;
+    } else if (b == 0xc4 || b == 0xc5) {
+        /* VEX in 32-bit mode: the next byte's bits 7:6 are 11 (LES/LDS
+         * otherwise, the integer executor's); legacy 66/F2/F3 before VEX
+         * raise #UD while decoding. */
+        if (!fetch(x, tf, &d, &v1) || (v1 & 0xc0u) != 0xc0u || d.o16 || d.rep) return X_REFUSE;
+        vex = true;
+        if (b == 0xc5) { map = M_0F; v2 = v1; }
+        else {
+            unsigned mm = v1 & 0x1fu;
+            if (mm < 1u || mm > 3u || !fetch(x, tf, &d, &v2)) return X_REFUSE;
+            map = mm == 1u ? M_0F : mm == 2u ? M_0F38 : M_0F3A;
+        }
+        if (v2 & 4u) return X_REFUSE;            /* VEX.L 1: #UD for the general-register forms */
+        p = v2 & 3u;
+        if (!fetch(x, tf, &d, &b)) return X_REFUSE;
+        op = b;
+    }
+    unsigned opcode_end = d.len;
+    if (!decode_modrm(x, tf, &d) || d.mod == 3u) return X_REFUSE;
+    struct sform f;
+    if (!step_form(map, op, p, d.reg, vex, d.o16, &f)) return X_REFUSE;
+    uint32_t linear;
+    if (!linear_of(tf, d.eseg, ea(&d, tf, 0), f.bytes, d.a16, &linear)) return X_REFUSE;
+    if (!(inside(x, linear) || (linear < x->w->base && linear + f.bytes > x->w->base))) return X_REFUSE;
+    uint8_t segment_prefix = 0;
+    if (flat_segment(tf, &segment_prefix)) return X_REFUSE;
+    struct user_trap_step *s = arch_user_step(true);
+    if (!s || !s->scratch) return X_REFUSE;
+    /* the copy: prefixes without segment overrides and 67h, the flat
+     * segment's override, the opcode bytes, ModRM 00 reg 101, disp32, then
+     * the original bytes after the displacement */
+    uint8_t code[15];
+    unsigned n = 0;
+    for (unsigned i = 0; i < prefixes; i++) {
+        uint8_t c = d.c[i];
+        if (c == 0x26 || c == 0x2e || c == 0x36 || c == 0x3e || c == 0x64 || c == 0x65 || c == 0x67) continue;
+        code[n++] = c;
+    }
+    if (segment_prefix) code[n++] = segment_prefix;
+    for (unsigned i = prefixes; i < opcode_end; i++) code[n++] = d.c[i];
+    if (n + 5u >= sizeof(code)) return X_REFUSE;  /* every form's tail is at most one byte */
+    uint32_t data = s->scratch + 4096u + (linear & 4095u);
+    code[n++] = (uint8_t)(d.reg << 3 | 5u);
+    put(code + n, data, 4);
+    n += 4;
+    unsigned copy_head = n, head = d.imm;
+    for (unsigned i = head; n < sizeof(code); i++) {
+        uint8_t t;
+        if (i < d.len) t = d.c[i];
+        else {
+            uint32_t at = tf->eip + i;
+            if (i >= 15u || at >= USER_TOP || inside(x, at) || ua_user_read(x->u, &t, at, 1)) break;
+        }
+        code[n++] = t;
+    }
+    if (ua_user_write(x->u, s->scratch, code, n)) return X_REFUSE;
+    uint8_t m[16] = {0};
+    x->hits = 0;
+    if ((f.access & S_LOAD) && operand_bytes(x, linear, m, f.bytes, 0, f.bytes <= 4u)) return X_FAULT;
+    if ((f.access & S_LOAD) && ua_user_write(x->u, data, m, f.bytes)) return X_REFUSE;
+    s->access = (uint8_t)f.access;
+    s->far = (uint8_t)f.far;
+    s->arpl = f.arpl;
+    s->address = address;
+    s->err = tf->err;
+    s->window = x->w->base;
+    s->linear = linear;
+    s->bytes = f.bytes;
+    s->data = data;
+    s->head = head;
+    s->copy_head = copy_head;
+    s->copy_eip = s->scratch;
+    s->hits = x->hits;
+    s->frame = *tf;
+    s->hidden = 0;
+    s->armed = 1;
+    (void)arch_user_dr6_take();        /* DR6 is sticky: the #DB's bits are the copy's */
+    tf->eip = s->scratch;
+    tf->eflags = (tf->eflags | F_TF) & ~F_RF;
+    return X_STEP;
+}
+static bool same_frame(const struct trap_frame *a, const struct trap_frame *b)
+{
+    return a->gs == b->gs && a->fs == b->fs && a->es == b->es && a->ds == b->ds && a->edi == b->edi &&
+           a->esi == b->esi && a->ebp == b->ebp && a->ebx == b->ebx && a->edx == b->edx && a->ecx == b->ecx &&
+           a->eax == b->eax && a->eip == b->eip && a->cs == b->cs && a->eflags == b->eflags &&
+           a->user_esp == b->user_esp && a->user_ss == b->user_ss;
+}
+/* The original instruction's frame and its page fault: the copy is not
+ * completed (its window is gone, or a store to it failed). */
+static bool step_unwind(const struct user_trap_step *s, struct trap_frame *tf, uint32_t *cr2)
+{
+    *tf = s->frame;
+    tf->vector = 14;
+    tf->err = s->err;
+    if (cr2) *cr2 = s->address;
+    return false;
+}
+bool user_trap_step_finish(const struct uaddr *u, struct trap_frame *tf, const struct user_trap_window *w,
+                           struct user_trap_result *r, uint32_t *cr2)
+{
+    struct user_trap_result none;
+    if (!r) r = &none;
+    *r = (struct user_trap_result){0};
+    struct user_trap_step *s = arch_user_step(false);
+    if (!s || !s->armed || !u || !tf) return false;
+    s->armed = 0;
+    s->hidden = 0;
+    uint32_t dr6 = arch_user_dr6_take(), done = tf->eip - s->copy_eip;
+    unsigned far = s->far & 3u;
+    /* Not the copy's single step (BS clear: the copy did not run) */
+    if (!(dr6 & 0x4000u) || (!far && (done < s->copy_head || done > 15u))) return step_unwind(s, tf, cr2);
+    struct run x = {.u = u, .w = w, .r = r};
+    uint32_t hits = s->hits, length = s->head + (far ? 0u : done - s->copy_head);
+    x.dr7 = arch_user_breakpoints(x.dr);
+    if ((s->access & S_STORE) && !(s->arpl && !(tf->eflags & F_ZF))) {
+        /* ARPL writes its destination only with ZF set (SDM Vol. 2A ARPL) */
+        uint8_t m[16];
+        if (!w || w->base != s->window || !w->operand || ua_user_read(u, m, s->data, s->bytes) ||
+            operand_bytes(&x, s->linear, m, s->bytes, 1, s->bytes <= 4u)) {
+            r->error = x.error;
+            return step_unwind(s, tf, cr2);
+        }
+        hits |= x.hits;
+    }
+    if (far == 2u) {
+        /* far CALL pushed the copy's return offset: the original's */
+        bool ok;
+        unsigned k = (s->far & 4u) ? 2u : 4u;
+        uint8_t ret[4];
+        put(ret, s->frame.eip + length, k);
+        uint32_t sp = stack_linear(tf, tf->user_esp, k, &ok);
+        if (!ok || ua_user_write(u, sp, ret, k)) return step_unwind(s, tf, cr2);
+    } else if (!far) tf->eip = s->frame.eip + length;
+    tf->eflags = (tf->eflags & ~(F_TF | F_RF)) | (s->frame.eflags & F_TF);
+    r->stepped = 2;
+    r->instructions = 1;
+    r->extended = 1;
+    r->operands = x.window_ops;
+    /* the program's own single step and data breakpoints: #DB after the
+     * instruction (the copy's other accesses, a far CALL's stack, hit the
+     * hardware breakpoints themselves: DR6 B0-B3 of the enabled ones) */
+    for (unsigned i = 0; i < 4u; i++)
+        if (x.dr7 & (3u << (2u * i))) hits |= dr6 & (1u << i);
+    if (hits || (s->frame.eflags & F_TF)) {
+        r->dr6 = hits | ((s->frame.eflags & F_TF) ? 0x4000u : 0u);
+        arch_user_dr6_report(r->dr6);
+        tf->vector = 1;
+        tf->err = 0;
+        return false;
+    }
+    return true;
+}
+uint32_t user_trap_step_window(void)
+{
+    struct user_trap_step *s = arch_user_step(false);
+    return s && s->armed ? s->address : 0u;
+}
+bool user_trap_step_cancel(struct trap_frame *tf, uint32_t *cr2)
+{
+    struct user_trap_step *s = arch_user_step(false);
+    if (!s || !s->armed || !tf) return false;
+    s->armed = 0;
+    s->hidden = 0;
+    /* A fault leaves no state (SDM Vol. 3A 6.5): the copy's registers are
+     * the original's; the fault's RF stays (SDM Vol. 3B 18.3.1.1). */
+    tf->eip = s->frame.eip;
+    tf->eflags = (s->frame.eflags & ~F_RF) | (tf->eflags & F_RF);
+    if (tf->vector == 14 && cr2 && *cr2 - s->scratch < USER_TRAP_SCRATCH) {
+        *cr2 = s->address;
+        tf->err = s->err;
+    }
+    return true;
+}
+bool user_trap_step_hide(struct trap_frame *tf)
+{
+    struct user_trap_step *s = arch_user_step(false);
+    if (!s || !s->armed || !tf || (tf->cs & 3u) != 3u || tf->eip != s->copy_eip) return false;
+    s->hidden = 1;
+    tf->eip = s->frame.eip;
+    tf->eflags = s->frame.eflags;
+    return true;
+}
+void user_trap_step_show(struct trap_frame *tf)
+{
+    struct user_trap_step *s = arch_user_step(false);
+    if (!s || !s->hidden || !tf) return;
+    s->hidden = 0;
+    if (s->armed && same_frame(tf, &s->frame)) {
+        tf->eip = s->copy_eip;
+        tf->eflags = (tf->eflags | F_TF) & ~F_RF;
+    } else s->armed = 0;               /* the frame changed: the instruction runs again from its own fault */
+}
+
 bool user_trap_execute(const struct uaddr *u, struct trap_frame *tf, uint32_t address,
                        const struct user_trap_window *w, struct user_trap_result *r)
 {
@@ -1143,7 +1555,14 @@ bool user_trap_execute(const struct uaddr *u, struct trap_frame *tf, uint32_t ad
         (tf->cs & 3u) != 3u || (tf->eflags & 0x20000u)) return false;
     uint32_t base, limit;
     if (segment((uint16_t)tf->cs, &base, &limit) || base) return false;      /* flat 32-bit code only */
-    struct run x = {u, w, r, 0, 0, NULL, 0, 0};
+    struct run x = {.u = u, .w = w, .r = r};
+    /* Part 12: alignment checks and data breakpoints are the processor's
+     * for the instruction it faulted on; while either is active the burst
+     * is that instruction alone, and a string retires one element per
+     * call, so each further access is checked here as it happens. */
+    x.ac = (tf->eflags & F_AC) && arch_user_alignment();
+    x.dr7 = arch_user_breakpoints(x.dr);
+    bool single = x.ac || x.dr7;
     const cvx_bus bus = {.read = bus_read, .write = bus_write, .fetch = bus_fetch, .context = &x,
                          .segment_base = bus_base, .validate = bus_validate, .operand = bus_operand};
     unsigned idle = 0;
@@ -1152,7 +1571,9 @@ bool user_trap_execute(const struct uaddr *u, struct trap_frame *tf, uint32_t ad
         cvx_result res = {0};
         load(&c, tf);
         x.window_ops = 0;
-        int status = cvx_execute(&c, &bus, USER_TRAP_ELEMENTS, &res);
+        x.hits = 0;
+        x.misaligned = false;
+        int status = cvx_execute(&c, &bus, x.dr7 ? 1u : USER_TRAP_ELEMENTS, &res);
         r->status = status;
         if (status == CVX_DONE) {
             store(tf, &c, true);
@@ -1162,11 +1583,23 @@ bool user_trap_execute(const struct uaddr *u, struct trap_frame *tf, uint32_t ad
             store(tf, &c, false);              /* EIP stays: the REP resumes natively */
             r->elements += res.elements;
             r->operands += x.window_ops;
+            if (x.hits) break;                 /* the element's data breakpoint: #DB below */
             return true;
         } else if (status == CVX_UNSUPPORTED) {
             struct trap_frame t = *tf;
             int e = extended(&x, &t, n == 0);
+            if (e == X_REFUSE && n == 0) {
+                /* Part 12: the processor executes a copy of the instruction */
+                x.hits = 0;
+                e = step_arm(&x, &t, address);
+            }
             if (x.error && !r->error) r->error = x.error;
+            if (e == X_STEP) {
+                *tf = t;
+                r->stepped = 1;
+                r->operands += x.window_ops;
+                return true;
+            }
             if (e == X_DONE) {
                 *tf = t;
                 r->instructions++;
@@ -1193,18 +1626,35 @@ bool user_trap_execute(const struct uaddr *u, struct trap_frame *tf, uint32_t ad
                 r->operands += x.window_ops;
             }
             if (x.error && !r->error) r->error = x.error;
+            if (status == CVX_BUS_FAULT && x.misaligned && n == 0) {
+                /* Part 12: #AC on the instruction's other operand (SDM Vol. 3A 6.15) */
+                tf->vector = 17;
+                tf->err = 0;
+                return false;
+            }
             return r->instructions != 0;
         }
         if (x.error && !r->error) r->error = x.error;
-        if (tf->eflags & F_TF) {
-            /* The single step the processor would have taken: #DB after the
-             * instruction (SDM Vol. 3A 18.3.1.4). */
+        if ((tf->eflags & F_TF) || x.hits) {
+            /* The single step the processor would have taken, or a data
+             * breakpoint the instruction hit: #DB after the instruction
+             * (SDM Vol. 3B 18.3.1.2, 18.3.1.4). */
+            r->dr6 = x.hits | ((tf->eflags & F_TF) && status != CVX_PARTIAL ? 0x4000u : 0u);
+            arch_user_dr6_report(r->dr6);
             tf->vector = 1;
             tf->err = 0;
             return false;
         }
+        if (single) break;
         if (x.window_ops) idle = 0;
         else if (++idle >= USER_TRAP_IDLE) break;
+    }
+    if (x.hits) {
+        r->dr6 = x.hits;
+        arch_user_dr6_report(r->dr6);
+        tf->vector = 1;
+        tf->err = 0;
+        return false;
     }
     return r->instructions != 0;
 }

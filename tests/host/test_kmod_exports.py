@@ -411,7 +411,8 @@ class RealTree(unittest.TestCase):
         root = self.res["schemas"][self.res["classes"][K.CLASS_VALUES["CKM_ADDIN"]]]
         self.assertEqual(root["name"], "display_addin")
         fields = {f["name"]: f for f in root["fields"]}
-        for name in ("bind", "query", "stop", "call", "process_exit", "display_event", "power_down", "user_fault"):
+        for name in ("bind", "query", "stop", "call", "process_exit", "display_event", "power_down", "user_fault",
+                     "user_step"):
             self.assertEqual(fields[name]["kind"], K.FIELD_CODE, name)
         self.assertEqual(fields["matches"]["kind"], K.FIELD_ARRAY)
         self.assertEqual(fields["matches"]["elem"], 6)

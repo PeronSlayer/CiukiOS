@@ -1771,6 +1771,7 @@ void task_reap(struct task *t)
         as_destroy(&t->as);
     kstack_free(t->kstack);
     kfree(t->fpu_alloc);
+    kfree(t->trap_step);               /* fx-tdfxfin Part 12 */
     kfree(t);
 }
 

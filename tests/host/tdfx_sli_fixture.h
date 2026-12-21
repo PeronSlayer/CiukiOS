@@ -4,7 +4,13 @@
 #include "third_party/glide3x/ciuki/napalm_pack.h"
 static struct chip *sli_dies[4];
 static unsigned sli_test_chips = 2;
-static uint32_t sli_texture_bytes;
+/* fx-tdfxfin Part 12: the texture extent of the last group submission (its
+ * base and carved size), and whether the session under test compared it.
+ * Every submission is checked against its own mode's layout, because later
+ * sessions on the same board (the H1 Half-Life states in another colour
+ * depth) submit a different layout. */
+static uint32_t sli_texture_at, sli_texture_bytes;
+static bool sli_textures_checked;
 static void sli_jitter_environment(void)
 {
     /* A negative fractional input distinguishes truncation toward zero,
@@ -37,6 +43,14 @@ static int sli_group_fixture(void *ctx, const struct tdfx_mesa_config *k,
                             const uint32_t *const w[4], const uint32_t count[4])
 {
     (void)ctx; assert(sli_inside);
+    /* CONFIGURE_AA carves the secondary attachments from the end of the
+     * mode's texture extent (mesa_owner.c): the base stays, the size only
+     * shrinks. */
+    struct tdfx_mesa_config mode;
+    assert(!tdfx_mesa_layout((uint16_t)k->device, k->width, k->height, k->color_bits, k->depth_bits,
+                             heap_first, heap_end, &mode));
+    assert(k->texture == mode.texture && k->texture_bytes && k->texture_bytes <= mode.texture_bytes);
+    sli_texture_at = k->texture;
     sli_texture_bytes = k->texture_bytes;
     struct tdfx_mesa_config physical = *k;
     unsigned groups = k->sli_count ? k->sli_count : owner.chips;
@@ -102,7 +116,8 @@ static int sli_resolve_fixture(void *ctx, const struct tdfx_mesa_config *k, uint
 }
 static void sli_start_fixture(void)
 {
-    sli_texture_bytes = 0;
+    sli_texture_at = sli_texture_bytes = 0;
+    sli_textures_checked = false;
     sli_stall_die = 4;
     sli_dies[0] = chip;
     for (unsigned i = 1; i < sli_test_chips; i++) sli_dies[i] = chip_new();
@@ -113,15 +128,24 @@ static void sli_start_fixture(void)
     owner.sli_submit = sli_group_fixture; owner.chip_memory = sli_memory_fixture;
     owner.resolve = sli_resolve_fixture; owner.aa_plan = tdfx_port_napalm_aa_plan;
 }
+/* The session under test (layout k) replicated its textures on every die.
+ * Called when that session's last submission is the last one: at its end,
+ * before any later session on the board. */
+static void sli_check_textures(const struct tdfx_mesa_config *k)
+{
+    /* CONFIGURE_AA carves secondary attachments out of the texture
+     * extent. Those row-packed images deliberately differ by chip. */
+    assert(sli_texture_bytes && sli_texture_at == k->texture && sli_texture_bytes <= k->texture_bytes);
+    for (unsigned i = 1; i < owner.chips; i++)
+        assert(!memcmp(sli_dies[i]->vram+sli_texture_at, chip->vram+sli_texture_at, sli_texture_bytes));
+    sli_textures_checked = true;
+}
 static void sli_check_fixture(const struct tdfx_mesa_config *k)
 {
+    if (!sli_textures_checked) sli_check_textures(k);
     for (unsigned i = 1; i < owner.chips; i++) {
         assert(sli_dies[i]->triangles == chip->triangles && sli_dies[i]->triangles >= 10);
         assert(sli_dies[i]->texture_words == chip->texture_words);
-        /* CONFIGURE_AA carves secondary attachments out of the texture
-         * extent. Those row-packed images deliberately differ by chip. */
-        assert(sli_texture_bytes && sli_texture_bytes <= k->texture_bytes);
-        assert(!memcmp(sli_dies[i]->vram+k->texture, chip->vram+k->texture, sli_texture_bytes));
         assert(sli_dies[i]->register_writes[0][0x83]);
         if (!getenv("FX_GLIDE_AA_SAMPLE")) assert(sli_dies[i]->fbi[0x83] != chip->fbi[0x83]);
         else assert(sli_dies[i]->register_writes[0][0x84]);

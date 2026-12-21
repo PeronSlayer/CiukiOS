@@ -180,6 +180,35 @@ uint32_t arch_debug_take(void)
     __asm__ volatile("mov %0, %%dr6" :: "r"(0xFFFF0FF0u));
     return dr6;
 }
+/* fx-tdfxfin Part 12 (ciuki/user_trap.h): the data breakpoints in force for
+ * the current ring-3 code (Intel SDM Vol. 3B 18.2.4: an L or G enable with
+ * R/W 01, write, or 11, read or write; LEN 00/01/11/10 = 1/2/4/8 bytes):
+ * only a VM's watchpoints loaded by arch_debug_load; a native or Win32
+ * thread has none (proc/win32/context.c: no debug-register authority). */
+uint32_t arch_user_breakpoints(uint32_t address[4])
+{
+    if (!debug_active)
+        return 0;
+    uint32_t dr7, keep = 0;
+    __asm__ volatile("mov %%dr7, %0" : "=r"(dr7));
+    __asm__ volatile("mov %%dr0, %0" : "=r"(address[0]));
+    __asm__ volatile("mov %%dr1, %0" : "=r"(address[1]));
+    __asm__ volatile("mov %%dr2, %0" : "=r"(address[2]));
+    __asm__ volatile("mov %%dr3, %0" : "=r"(address[3]));
+    for (unsigned i = 0; i < 4; i++) {
+        uint32_t rw = dr7 >> (16 + 4 * i) & 3u;
+        if ((dr7 >> (2 * i) & 3u) && (rw == 1u || rw == 3u))
+            keep |= dr7 & (3u << (2 * i) | 15u << (16 + 4 * i));
+    }
+    return keep;
+}
+/* DR6 of the single step just taken, reset for the next one (sticky bits,
+ * Vol. 3B 18.2.3); and the DR6 a #DB the executor raised reports. */
+uint32_t arch_user_dr6_take(void) { return arch_debug_take(); }
+void arch_user_dr6_report(uint32_t dr6)
+{
+    __asm__ volatile("mov %0, %%dr6" :: "r"(0xFFFF0FF0u | dr6));
+}
 uint8_t arch_cpu_family(void)
 {
     uint32_t a, b, c, d;

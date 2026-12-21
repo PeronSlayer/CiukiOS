@@ -11,6 +11,7 @@
 #include <ciuki/biosvm.h>
 #include <ciuki/cpustat.h>
 #include <ciuki/registry.h>
+#include <ciuki/user_trap.h>
 extern bool dosvm_trap(struct trap_frame *) __attribute__((weak));
 extern bool dosvm_trap_fast(struct trap_frame *) __attribute__((weak));
 extern void dosvm_vme_enter(struct trap_frame *) __attribute__((weak));
@@ -131,6 +132,7 @@ static bool try_expected(struct trap_frame *tf)
 }
 
 bool display_addin_user_fault(struct proc_thread *, struct trap_frame *, uint32_t) __attribute__((weak)); /* ciuki/display_addin.h */
+int display_addin_user_step(struct proc_thread *, struct trap_frame *, uint32_t *) __attribute__((weak));
 void trap_dispatch(struct trap_frame *tf)
 {
     /* Recover before the pinned-context assertion/fatal exception path.
@@ -262,10 +264,28 @@ native:
             struct proc_thread *thread=proc_thread_for(g_current);
             bool saved_syscall=thread->in_syscall;
             thread->in_syscall=true; /* a sleeping pager must unwind on exit */
-            int page=tf->vector==14?ua_fault(thread->process->memory,cr2,tf->err):-EFAULT;
+            int page=-EFAULT;
+            bool addin=true;
+            if (user_trap_step_window()) {
+                /* fx-tdfxfin Part 12: the thread runs the copy of a trapped
+                 * window's instruction (vm/user_trap.c). Its single step
+                 * completes it (the add-in's window takes the stores); a
+                 * page fault the address space resolves (the stack a far
+                 * CALL pushes, a scratch page) resumes the copy; any other
+                 * exception is the original instruction's, at its own EIP. */
+                addin=false;
+                if (tf->vector==1) {
+                    int done=display_addin_user_step?display_addin_user_step(thread,tf,&cr2):0;
+                    if (!done) done=user_trap_step_finish(thread->process->memory,tf,0,0,&cr2)?1:2;
+                    if (done==1) page=0;
+                } else {
+                    if (tf->vector==14) page=ua_fault(thread->process->memory,cr2,tf->err);
+                    if (page) user_trap_step_cancel(tf,&cr2);
+                }
+            } else if (tf->vector==14) page=ua_fault(thread->process->memory,cr2,tf->err);
             /* fx-tdfxfin Part 11: a 3D add-in board's trapped window
              * (ciuki/user_trap.h) executes the instruction instead. */
-            if (page && tf->vector==14 && display_addin_user_fault && display_addin_user_fault(thread,tf,cr2)) page=0;
+            if (addin && page && tf->vector==14 && display_addin_user_fault && display_addin_user_fault(thread,tf,cr2)) page=0;
             thread->in_syscall=saved_syscall;
             if (thread->process->state==PROC_STOPPING) task_exit(thread->process->raw_exit);
             if (page && (!w32_fault || !w32_fault(tf, cr2))) proc_signal_fault(tf, cr2);

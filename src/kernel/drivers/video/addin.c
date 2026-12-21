@@ -176,6 +176,18 @@ bool display_addin_user_fault(struct proc_thread *t, struct trap_frame *tf, uint
     }
     return done;
 }
+int display_addin_user_step(struct proc_thread *t, struct trap_frame *tf, uint32_t *cr2)
+{
+    int done=0;
+    /* fx-tdfxfin Part 12: the board whose window armed the copy completes it */
+    for (unsigned i=0;i<ARRAY_SIZE(entries) && !done && tf->vector==1;i++) {
+        struct kmod_binding b=entries[i].binding;
+        if (!entries[i].ops || !entries[i].ops->user_step || !kmod_enter(b)) continue;
+        done=entries[i].ops->user_step(t,tf,cr2);
+        kmod_leave(b);
+    }
+    return done;
+}
 void display_addin_power_down(void)
 {
     for (unsigned i=0;i<ARRAY_SIZE(entries);i++) {

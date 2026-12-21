@@ -2735,3 +2735,110 @@ slave registers. `test_topology` and `test_identity` cover the read-only
 probe of every inherited case. The chip model gained the VSA-100 3D
 registers the original state transaction reads (`sliCtrl`, `aaCtrl`,
 `chipMask`).
+
+## fx-tdfxfin Part 12: the remaining trapped-window instruction forms
+
+Part 11 left the instruction forms no executor implemented: their original
+page fault was delivered. Part 12 executes every one of them exactly.
+
+Sources: Intel 64 and IA-32 Architectures Software Developer's Manual
+(<https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html>):
+Vol. 2 instruction entries (the operand sizes of every 0F, 0F 38, 0F 3A and
+VEX GPR form; CALL far: "Push(CS) (padded with 16 high-order bits); Push(EIP)"
+for a 32-bit operand size; ARPL writes its destination only with ZF set;
+LAR/LSL/VERR/VERW access 16 bits and raise #AC(0) unaligned at CPL 3; XSAVE,
+XRSTOR, XSAVEOPT, XSAVEC, XSAVES, XRSTORS: "#UD if CR4.OSXSAVE[bit 18] = 0"),
+read through <https://www.felixcloutier.com/x86/> (CALL, ARPL, LAR, LSL,
+VERR/VERW, XSAVE, XSAVEC, XSAVES, XRSTORS, ANDN, MULX, MOVUPS); Vol. 3A 6.5
+(a fault leaves no state, the faulting instruction restarts), 6.9 (priority:
+#DB traps before the next instruction), 6.15 (#AC: CR0.AM, EFLAGS.AC, CPL 3;
+#DB), 4.3 (32-bit paging has no execute-disable bit); Vol. 3B, debug
+chapter: DR6 (sticky B0-B3, BS), DR7 (L/G enables, R/W 01 write and 11
+read/write, LEN 00/01/10/11 = 1/2/8/4 bytes), the data-breakpoint trap after the instruction or
+string iteration, the single-step trap after the instruction (at the target
+of a far transfer), RF. AMD 3DNow! Technology Manual (publication 21928:
+`0F 0F /r ib`, the opcode suffix after the operand); AMD64 APM Vol. 4
+(MOVNTSS/MOVNTSD). Measured on the host (AMD Zen 4): a misaligned operand on a
+PROT_NONE page with EFLAGS.AC raises #AC, not #PF (MOV, MOVUPS, PADDB, MOVQ,
+LDDQU, PMOVZXBW, LSL), so the alignment check precedes the page walk; LLDT,
+LTR, LGDT, LIDT, LMSW and XSAVES/XRSTORS raise #GP at CPL 3 before their
+memory access; a segment base plus offset wraps at 4 GiB.
+
+Decision: the processor executes a copy. On the window fault of a form no
+other executor implements (`vm/user_trap.c` `step_arm`), the operand bytes
+(read through the window callback, or the ordinary memory around it) go to
+the thread's scratch at the operand's own page offset; a copy of the
+instruction runs once in ring 3 with EFLAGS.TF set. The copy keeps every
+prefix but the segment overrides and 67h, every opcode byte (VEX included)
+and the original bytes after the displacement (immediate, 3DNow! suffix);
+its ModRM is mod 00 r/m 101 with the scratch address as disp32, in a flat
+data segment (DS, else ES or SS by override). This is the lead's proposal
+with one change: instead of rebasing the base and index registers, the copy
+addresses the operand without them, so a register that is both the address
+base and a data operand (`cvttss2si 0x10(%esi), %esi`, `andn 0x10(%esi),
+%ebx, %esi`), ESP-based or segment-relative operands (`%gs:`, wrapping at
+4 GiB) stay exact. The single-step #DB (`arch/trap.c`) calls
+`user_trap_step_finish` through the board's `user_step` add-in hook: a
+store goes back through the window callback (ARPL only with ZF set), EIP
+becomes the original instruction's end (head + the processor's own tail
+length), a far CALL's pushed return offset becomes the original's (the far
+transfer traps at its target), TF is the program's again. DR6 is reset when
+the copy is armed. A page fault the address space resolves (the stack a far
+CALL pushes, a scratch page) resumes the copy; any other exception of the
+copy is delivered at the original instruction with its registers. The
+return path to ring 3 (`proc/signal.c`) shows the original EIP and EFLAGS
+to signals, APCs, suspensions and context reads, and drops the copy when
+they change the frame (the instruction then faults again and is re-armed).
+
+Scratch: three pages (code, the operand's page, the page an operand may
+continue into), private memory of the process owned by the thread
+(`proc/thread.c` `arch_user_step`): an anonymous mapping, or in a Win32
+space (which takes no POSIX mapping) a locked allocation like the TEB
+(64 KiB reservation, the program cannot free it). It is revalidated before
+each use (the same address space, base, size, owner and extent
+generation), so a range the program unmapped or replaced, or an exec, is
+never written; a layout that is not one extent is released at once.
+Without PAE the read/write pages are executable.
+
+Forms: MMX, SSE, SSE2, SSE3, SSSE3, SSE4.1, SSE4.2, SSE4a, AES, PCLMULQDQ,
+SHA and GFNI arithmetic, comparisons and conversions (including UNPCK*,
+PINSR*/PEXTR*/EXTRACTPS stores, PMOVSX/ZX widths, MOVNTDQA, the PCMP?STR?
+forms), MOVBE, CRC32, ADCX/ADOX, MOVDIRI, the VEX BMI1/BMI2 forms (ANDN,
+BEXTR, BLSI/BLSR/BLSMSK, BZHI, MULX, PDEP/PEXT, RORX, SARX/SHLX/SHRX: their
+exception class has no CR4.OSXSAVE condition), 3DNow! (`0F 0F`), far
+CALL/JMP m16:16 and m16:32, VERR/VERW/LAR/LSL, ARPL and the privileged
+system loads (which raise #GP at CPL 3). The XSAVE family raises #UD while
+CR4.OSXSAVE is clear; CiukiOS never sets it (`arch/entry.asm`, `core/fpu.c`
+and `arch/vme_install.inc` write CR4 without bit 18; `arch_user_simd` bit
+2), and AVX/EVEX vector forms raise #UD at decode for the same reason, so
+neither reaches a window on CiukiOS. CLWB and CLFLUSHOPT are executed as
+CLFLUSH is.
+
+#AC and data breakpoints as on the bare page: the faulting access passed
+the processor's alignment check; the executors check every further access
+of the same instruction (the other operand of MOVS/CMPS, the stack of
+PUSH/POP/CALL m), the copy repeats the original's alignment, and a burst is
+one instruction while EFLAGS.AC or a data breakpoint is active. Each
+window access (and each executor access of ordinary memory) is compared
+with the thread's enabled DR0-DR3 (`arch_user_breakpoints`: the watchpoints
+of a VM worker; native and Win32 threads have none); a hit raises #DB after
+the instruction or the string element with DR6's B bits, the program's own
+TF adds BS.
+
+Refused (the original page fault is delivered): a copy that cannot be
+formed (ten or more bytes of kept prefixes and opcode before the operand,
+only with redundant prefixes; no flat DS/ES/SS; no scratch); LOCK on these forms
+(#UD while decoding anyway); the XSAVE family while CR4.OSXSAVE is set (never
+on CiukiOS); MOVDIR64B and ENQCMD(S) (two memory operands); an instruction
+whose implicit stack is itself inside the window.
+
+Evidence (host): `tests/host/test_user_trap.py`: 267 i386 differential
+cases (139 through the copy) against the processor, with data breakpoints
+(a perf_event hardware breakpoint natively, the emulation trapped: count,
+EIP, registers, TF, state), the program's TF, #AC, the return-path
+hide/show, a non-flat LDT DS, the copy's own #GP and #XM; unit checks of the
+3DNow! and MOVDIRI copies (the host has neither); the production
+`arch_user_step` against an address-space double. Eleven executor mutants
+and five allocator mutants are each detected. Not established on this
+host: a differential run of 3DNow! (needs an AMD K6-2/Athlon class
+processor) and of MOVDIRI.

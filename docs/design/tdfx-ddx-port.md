@@ -1151,3 +1151,18 @@ rejected alternatives are in the
 The Mesa 7.11.2 tdfx GL/WGL multisample contract is upstream's: zero-sample
 visuals, core `GL_ARB_multisample` state, forced FSAA below GL; see
 [the family contract](f7-family-3dfx-voodoo.md#2-glwgl-multisample-semantics-voodoo45).
+
+## fx-tdfxfin Part 12: every trapped instruction form
+
+A window fault of an instruction no Part 11 executor implements now runs a
+copy of it on the processor: the operand is copied between the window and
+a per-thread scratch at the same page offset, the copy addresses it by an
+absolute displacement in a flat data segment and runs once with EFLAGS.TF,
+and the single-step #DB completes it through the binding's new `user_step`
+add-in hook (`voodoo_user_step`: the session's window takes the stores
+through the same owner LFB access as Part 11). Exceptions of the copy are
+the original instruction's; signals and suspensions see the original
+frame. #AC and DR0-DR3 data breakpoints behave as on the bare page. The
+XSAVE family raises #UD (CR4.OSXSAVE clear). Sources, decisions and the
+remaining refusals are in the
+[family contract](f7-family-3dfx-voodoo.md#fx-tdfxfin-part-12-the-remaining-trapped-window-instruction-forms).

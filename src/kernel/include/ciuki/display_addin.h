@@ -60,6 +60,13 @@ struct CKM_SCHEMA(CKM_ADDIN) display_addin {
      * retired), or the exception the instruction raised instead (tf->vector
      * changed: #DE, #DB, #BR, #UD, #GP, #MF, #XM). */
     bool (*user_fault)(struct proc_thread *, struct trap_frame *, uint32_t address);
+    /* fx-tdfxfin Part 12: the single-step #DB of an armed copy
+     * (user_trap_step_window() names the window fault), in the faulting
+     * thread with interrupts enabled: the board completes it with its
+     * window (user_trap_step_finish). 0: not this board's window; 1: the
+     * thread resumes from the frame; 2: the exception tf names is delivered
+     * (#DB after the instruction, or the original page fault at *cr2). */
+    int (*user_step)(struct proc_thread *, struct trap_frame *, uint32_t *cr2);
 };
 /* Dispatchers (drivers/video/addin.c). The callers name them weakly so the
  * host fixtures that link a caller without the table still link. */
@@ -71,4 +78,5 @@ void display_addin_process_exit(struct process *);
 void display_addin_display_event(uint32_t pid, const char *reason);
 void display_addin_power_down(void);
 bool display_addin_user_fault(struct proc_thread *, struct trap_frame *, uint32_t address);
+int display_addin_user_step(struct proc_thread *, struct trap_frame *, uint32_t *cr2);
 #endif

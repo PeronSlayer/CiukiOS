@@ -527,6 +527,25 @@ static bool voodoo_user_fault(struct proc_thread *t, struct trap_frame *tf, uint
     relay_unlock();
     return done;
 }
+/* fx-tdfxfin Part 12: the single-step #DB of a copy this session's window
+ * armed (vm/user_trap.c): its stores reach the board through the same
+ * operand callback. */
+static int voodoo_user_step(struct proc_thread *t, struct trap_frame *tf, uint32_t *cr2)
+{
+    uint32_t window = user_trap_step_window();
+    if (!present || !t || !t->process || !owner_storage || !window || tf->vector != 1) return 0;
+    uint32_t pid = t->process->pid, base = 0;
+    if (__atomic_load_n(&owner_storage->session, __ATOMIC_RELAXED) != pid) return 0;
+    kmutex_lock(&lock);
+    int result = 0;
+    if (voodoo_owner_trap_window(owner_storage, pid, window, &base)) {
+        struct trap_target target = {owner_storage, pid};
+        const struct user_trap_window w = {base, CM_VOODOO_LFB_TRAP_BYTES, &target, trap_operand};
+        result = user_trap_step_finish(t->process->memory, tf, &w, NULL, cr2) ? 1 : 2;
+    }
+    relay_unlock();
+    return result;
+}
 uint32_t voodoo_render3d_call(struct proc_thread *t, struct ciuki_w32_render3d_args *a)
 {
     struct process *p = t->process;
@@ -698,4 +717,5 @@ const struct display_addin voodoo_addin = {
     .display_event = voodoo_display_event,
     .power_down = voodoo_power_down,
     .user_fault = voodoo_user_fault,
+    .user_step = voodoo_user_step,
 };

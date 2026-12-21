@@ -344,8 +344,15 @@ void arch_user_fpu_leave(uint32_t token)
 unsigned arch_user_simd(void)
 {
     uint32_t cr4 = read_cr4();
-    return ((cr4 & CR4_OSFXSR) ? 1u : 0u) | ((cr4 & CR4_OSXMMEXCPT) ? 2u : 0u);
+    /* fx-tdfxfin Part 12: bit 2 CR4.OSXSAVE (bit 18), never set by
+     * CiukiOS (fpu_init enables FXSR and XMM exceptions only): the XSAVE
+     * family and VEX vector forms raise #UD (Intel SDM Vol. 2 XSAVE,
+     * Vol. 3A 2.5) */
+    return ((cr4 & CR4_OSFXSR) ? 1u : 0u) | ((cr4 & CR4_OSXMMEXCPT) ? 2u : 0u) | ((cr4 & (1u << 18)) ? 4u : 0u);
 }
+/* fx-tdfxfin Part 12: alignment checking at CPL 3 needs CR0.AM (bit 18),
+ * which fpu_init sets, and the thread's EFLAGS.AC (Vol. 3A 6.15 #AC). */
+bool arch_user_alignment(void) { return (read_cr0() & (1u << 18)) != 0; }
 uint32_t arch_user_mxcsr_mask(void) { return mxcsr_mask; }
 void fpu_x87_import(struct task *t,const uint8_t *image)
 {
