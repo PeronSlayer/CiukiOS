@@ -380,6 +380,7 @@ struct vfs {
      * mount manager database names (vfs_link_locked). */
     uint8_t volume_id[26][24], volume_id_length[26];
     uint32_t volume_id_generation[26];
+    unsigned transaction_pins, range_lock_limit; /* namespace protected, limit is a high-water mark */
     struct vfs_node nodes[VFS_NODES];
     struct vfs_description descriptions[VFS_DESCRIPTIONS];
     struct vfs_table *tables[VFS_TABLES];
@@ -442,6 +443,8 @@ struct vfs_table {
      * find). NULL only for kernel tables from vfs_table_init (SYSTEM work:
      * drivers, logs, OWNER backend); never for a user-reachable frontend. */
     struct security_subject *subject;
+    /* Only the pager manager's private SYSTEM table supplies this. */
+    struct fat_tx_reserve *pagefile_reserve;
 };
 struct vfs_find {
     unsigned drive; uint32_t generation, directory, cursor;

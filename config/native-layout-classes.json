@@ -31390,9 +31390,6 @@
     "src/kernel/core/pager.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["a91748e4efbafcb8d16f1aa4ed4215d08478a507d401c6bfbc22d7b244cc0a86", [835]],
-         ["aa7ce9d331b9f09e469536acaf3c7697c6e286416e2b257c764ae55e76192817", [553]],
-         ["0f77c038d90dcf95ba488fe18de80134944826c1ed3c5ce219d8e3f9b5386292", [625]],
          ["30e6924774b18b7dd66761954a745616e37c8776fada4d8a71e91f86cb52ae15", [826]]
        ]}
     ],
@@ -34311,6 +34308,7 @@
     "src/kernel/fs/fat.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["5bfb73e968934a68825211c341e4917a5f1a5ce29be0012201b2808cdc8a09c7", [1045]],
          ["448e6006da3b601d078a8c7d7a64441e6d6beab62ee85795aa7b6c9c20b2a319", [927]],
          ["50c0973688b0a80bf5df039143deca8f5d4694fc9667ea83acebf5106c0bcf78", [2802]],
          ["5f7681914f1bd900b8597437e5f6afacca8f0e34b8839fad97de54999b3b8626", [567]],

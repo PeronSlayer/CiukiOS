@@ -210,7 +210,7 @@ static void lifecycle(void)
     /* Shutdown dependency: detach closes the handle; the volume can then
      * detach; live slots stay readable through their runs; reattach maps
      * the same runs. */
-    CHECK(!pagefile_detach(&pf) && !pf.open);
+    CHECK(!pagefile_detach(&pf) && !pf.open && pf.reserve.count == FAT_TX_RESERVE_PAGES);
     vfs_table_destroy(&other);
     unmount();
     CHECK(!page_io(false, &m0, 7, back, PAGER_DEMAND)); fill(7, 0xa5); CHECK(!memcmp(back, page, PAGER_PAGE));
@@ -218,7 +218,7 @@ static void lifecycle(void)
     clean_scan(false); CHECK(!fsck_status());
     oracle(probe, 7, &m0, 0xa5);
     mount(); pf.vfs = &space; pf.volume = &vol;
-    CHECK(!pagefile_reattach(&pf) && pf.open && !pf.detached);
+    CHECK(!pagefile_reattach(&pf) && pf.open && !pf.detached && pf.table.pagefile_reserve == &pf.reserve);
     CHECK(!pagefile_backend.grow(&pf, 0, &again) && !memcmp(&again, &m0, sizeof(m0)));
     printf("TRACE M4-FS exclusive open=%d delete=refused detach=EBUSY\n", denied);
     printf("TRACE M4-FS slot_map runs=%u slots=%u oracle=mtools(7 pages) grow=in-place extent0_unchanged shrink=in-place free_restored detach/reattach=same runs\n",
@@ -252,6 +252,7 @@ static void abandon(void)
     unsigned flushes = f.flush_calls, events = f.events;
     if (pf.in.live) CHECK(!blk_request_unreserve(&pf.in));
     if (pf.out.live) CHECK(!blk_request_unreserve(&pf.out));
+    while (pf.reserve.count) fs_page_free(pf.reserve.page[--pf.reserve.count]);
     /* Destroy the host objects before memset loses their allocated caches.
      * Do not close the file or detach the volume: those paths may finish an
      * interrupted shrink or flush metadata, which a power cut cannot do. */
@@ -558,6 +559,84 @@ static void partial_reserve_release(void)
          "release gives them back, fsck clean");
 }
 
+/* fx-hlperf4 Q1/Q2. Run on the production adapter with one live extent.
+ * The ordinary filesystem and the pagefile share no emergency frames. */
+static void transaction_reserve(void)
+{
+    CHECK(!fake_open(&f, image)); mount();
+    unsigned live = fs_host_memory_live();
+    uint32_t existing;
+    CHECK(!pagefile_init(&pf, &space, 2, "C:/PAGEFILE.SWP", &f.dev));
+    fs_host_page_fail = FAT_TX_RESERVE_PAGES;
+    CHECK(pagefile_backend.open(&pf, &existing) == -FS_ENOMEM && !pf.open && !pf.table_live);
+    CHECK(!pf.reserve.count && fs_host_memory_live() == live);
+    CHECK(!pagefile_backend.open(&pf, &existing) && existing == 1);
+    CHECK(pf.reserve.count == FAT_TX_RESERVE_PAGES && fs_host_memory_live() == live + FAT_TX_RESERVE_PAGES);
+    uint64_t before, free_bytes, capacity;
+    struct pager_map m;
+    struct fat_entry entry;
+    fs_host_page_fail_all = true; /* includes NORMAL-only and contiguous read-ahead */
+    CHECK(!pagefile_backend.space(&pf, &before, &capacity));
+    CHECK(!pagefile_backend.grow(&pf, 1, &m) && mapped(&m) == PAGER_EXTENT_SLOTS);
+    CHECK(!pagefile_backend.reserve(&pf, 3) && !pf.uncommitted);
+    /* Walk from a cold FAT, including a failed contiguous read-ahead.
+     * The demand read uses the cache's preallocated resources. */
+    CHECK(!cache.dirty_bytes);
+    cache_invalidate(&cache, &f.dev, false);
+    pf.cursor = (struct vfs_pagefile_cursor){0};
+    uint64_t reads = f.reads;
+    CHECK(!pagefile_backend.grow(&pf, 2, &m) && mapped(&m) == PAGER_EXTENT_SLOTS);
+    CHECK(f.reads > reads);
+    CHECK(!pagefile_backend.shrink(&pf, 1));
+    CHECK(!pagefile_backend.space(&pf, &free_bytes, &capacity) && free_bytes == before);
+    CHECK(!vfs_handle_stat(&pf.table, pf.handle, &entry, 0) && entry.size == PAGER_EXTENT_BYTES);
+    /* A read transaction needs a head and lazy sector copies. Check that
+     * only an explicit caller can borrow from this manager's reserve. */
+    struct fat_transaction_args lookup = { .op = FAT_TX_LOOKUP, .directory = vol.root,
+                                           .name = "PAGEFILE.SWP", .entry = &entry };
+    vfs_lock(&space, vfs_drive_mask(2));
+    CHECK(vfs_fat_transaction_locked(&space, &vol, lookup) == -FS_ENOMEM);
+    lookup.reserve = &pf.reserve;
+    CHECK(!vfs_fat_transaction_locked(&space, &vol, lookup) && entry.size == PAGER_EXTENT_BYTES);
+    vfs_unlock(&space);
+    fs_host_page_fail_all = false;
+    CHECK(pf.reserve.count == FAT_TX_RESERVE_PAGES && fs_host_memory_live() == live + FAT_TX_RESERVE_PAGES);
+    pagefile_close(&pf);
+    CHECK(!pf.reserve.count && fs_host_memory_live() == live);
+    unmount(); clean_scan(false); CHECK(!fsck_status());
+    puts("PASS fx-hlperf4 Q1 all PMM allocations refused, grow/reserve/map/shrink and lookup, fsck clean");
+
+    mount(); open_pagefile(&existing); CHECK(existing == 1);
+    /* The 118th allocation starts trim 14. A single failure with an
+     * intact reserve mixes ordinary and borrowed transaction frames. */
+    CHECK(!pagefile_backend.grow(&pf, 1, &m));
+    struct fat_tx_reserve original = pf.reserve;
+    fs_host_page_fail = 118;
+    CHECK(!pagefile_backend.shrink(&pf, 1) && !fs_host_page_fail && pf.reserve.count == FAT_TX_RESERVE_PAGES);
+    for (unsigned i = 0; i < original.count; i++) {
+        unsigned matches = 0;
+        for (unsigned j = 0; j < pf.reserve.count; j++) matches += original.page[i] == pf.reserve.page[j];
+        CHECK(matches == 1); /* preserve the identity of every charged frame */
+    }
+    CHECK(!pagefile_backend.grow(&pf, 1, &m));
+    CHECK(!pagefile_backend.space(&pf, &before, &capacity));
+    /* Reproduce the original Q2 error by withholding the fallback too.
+     * Thirteen steps are durable, the failed step shortened the live
+     * entry, and the pager must discard the entire old extent map. */
+    pf.table.pagefile_reserve = 0;
+    fs_host_page_fail = 118;
+    CHECK(pagefile_backend.shrink(&pf, 1) == -FS_ENOMEM && !fs_host_page_fail);
+    pf.table.pagefile_reserve = &pf.reserve;
+    CHECK(!vfs_handle_stat(&pf.table, pf.handle, &entry, 0) && entry.size == 18 * MIB);
+    CHECK(!pagefile_backend.space(&pf, &free_bytes, &capacity) && free_bytes == before + 13 * MIB);
+    CHECK(!pf.cursor.cluster);
+    CHECK(!pagefile_backend.grow(&pf, 1, &m) && mapped(&m) == PAGER_EXTENT_SLOTS);
+    CHECK(!pagefile_backend.space(&pf, &free_bytes, &capacity) && free_bytes == before);
+    CHECK(!pagefile_backend.shrink(&pf, 1));
+    pagefile_close(&pf); unmount(); clean_scan(false); CHECK(!fsck_status()); fake_close(&f);
+    puts("PASS fx-hlperf4 Q2 allocation 118, 32 -> 18 MiB visible, 13 MiB released, fresh grow/map, fsck clean");
+}
+
 /* ---- 3: small clusters and a full volume ---- */
 static void small_and_full(const char *small, const char *full)
 {
@@ -601,6 +680,7 @@ int main(int argc, char **argv)
     power_cuts();
     trim_regrow_reuse();
     partial_reserve_release(); /* fx-hlperf3 review r1 */
+    transaction_reserve();
     small_and_full(argv[2], argv[3]);
     CHECK(!blk_request_pool_host_cleanup());
     printf("PASS M4-FS pagefile adapter checks=%u\n", checks);

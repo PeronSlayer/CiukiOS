@@ -653,12 +653,15 @@ bool file_read_cached_locked(struct file_description *d,void *buffer,size_t byte
     if (w32_file_mapped && w32_file_mapped(n)) return false;
     vfs_tag_locked(v,"read"); vfs_site_locked(v,"native");
     struct cost_probe *cost=fs_cost();
-    struct fat_points *lent=share_import(n,&d->fat_cursor,position);
+    /* The cache-only view cannot decode a new FAT link. Keep a known
+     * single-cluster hit local to this open description. */
+    bool local=fat_cursor_covers(n->volume,&n->entry,&d->fat_cursor,position,bytes);
+    struct fat_points *lent=local ? 0 : share_import(n,&d->fat_cursor,position);
     uint8_t phase=cost_switch(cost,COST_DATA);
     int e=vfs_read_identity_cached_locked(v,d->identity,n->volume,&n->entry,&d->fat_cursor,lent,
         &d->lock_description.stream,&d->lock_description.io_active,position,buffer,bytes,done);
     cost_switch(cost,phase);
-    share_merge(n,&d->fat_cursor,lent,!e);
+    if (!local) share_merge(n,&d->fat_cursor,lent,!e);
     if (e) return false;
     proc_launch_volume_read((uint32_t)bytes,*done);
     vfs_startup_observe_locked(&d->lock_description,n->volume,&n->entry,position,*done);

@@ -24,21 +24,12 @@
 #define PAGER_GROW_STEP (1u << 20)                     /* bytes per volume reservation (cache-accepted) */
 #define PAGER_SHRINK_STEP (1u << 20)                   /* trailing bytes released per reservation */
 #define PAGER_MAP_STEP 256u                            /* clusters mapped per reservation */
-#define PAGER_COMMIT_WAIT_MS 10000u                    /* growth wait for a commit */
-/* fx-pagergrow: grow ahead of demand while the commit headroom is below
- * max(PAGER_AHEAD_EXTENTS extents, limit / PAGER_AHEAD_FRACTION): NT grows a
- * system-managed page file once the commit charge reaches 90 percent of the
- * commit limit. Shrink keeps one more extent than that (hysteresis). */
-#define PAGER_AHEAD_EXTENTS 2u                         /* 32 MiB floor of the low-water mark */
-#define PAGER_AHEAD_FRACTION 10u                       /* a tenth of the commit limit */
-/* fx-hlperf3: one growth adds as many extents as the waiting commit, the
- * low-water mark and the commit made during the last PAGER_RATE_WINDOW_MS
- * need (the step follows the commit rate: the next window is assumed to
- * commit as much again), behind one durability barrier (backend reserve).
- * Beyond a waiter's own extents a growth adds at most PAGER_GROW_MAX_EXTENTS,
- * and every growth reserves at most that many at once (review r1: a
- * waiter's larger growth takes one barrier per chunk, and a quiesce is seen
- * between chunks). Why 7: one extent's FAT update with 4 KiB clusters is
+/* Wake the manager a quarter of an extent above the clean-copy floor.
+ * No disk allocation for a charge alone. */
+#define PAGER_SLOT_LOW (PAGER_EXTENT_SLOTS / 4u)
+#define GROW_RETRY_MS 30000u /* disk backoff and hard limit on a committed frame wait */
+/* fx-hlperf3: reserve at most this many extents per barrier.
+ * Why 7: one extent's FAT update with 4 KiB clusters is
  * 32-33 sectors in each of two FATs, and each sector is held in eight
  * ordered phases (CACHE_HINT), 256-264 KiB of the cache's ordered write
  * limit, which is twice its dirty budget (an eighth of the cache, at most
@@ -56,11 +47,7 @@
  * stays a constant rather than following the live budget. Windows 98's swap
  * file "can shrink or grow based on the operations performed on the system"
  * with no documented step (Resource Kit ch. 26). */
-#define PAGER_GROW_MAX_EXTENTS 7u                      /* 112 MiB beyond a waiter's own need; per reservation */
-#define PAGER_RATE_WINDOW_MS 4000u                     /* commit rise measured over this window */
-#define PAGER_RATE_SAMPLE_MS 250u                      /* commit charge samples, manager context */
-#define PAGER_RATE_SAMPLES 20u                         /* > window / interval (16): late samples still cover it */
-#define PAGER_WAIT_RECORD_MS 20u                       /* commit waits at least this long are logged */
+#define PAGER_GROW_MAX_EXTENTS 7u
 #define PAGER_SPACE_SAMPLE_MS 10000u                   /* disk free sample for growable commit */
 #define PAGER_SPACE_RETRY_MS 1000u                     /* same, while the free count is not final */
 #define PAGER_PREWRITE_GAP_MS 50u                      /* between idle prewrite slices */
@@ -113,9 +100,10 @@ struct pager_io {
  * each of them. A failed reserve or grow may leave part of the reservation
  * in the file (never mapped before it is durable: a later grow takes the
  * barrier first); review r1: an active store then calls shrink with its
- * published extents, which must release that tail and leave published
- * extents alone (a no-op when the file holds no more). NULL: one extent per
- * growth, each with its own barrier. */
+ * published extents. Shrink leaves published extents alone. Even on
+ * failure it may have released part of the tail, so discard retired maps
+ * and call grow again before reusing those slots. With reserve NULL each
+ * growth takes one extent behind its own barrier. */
 struct pager_backend {
     int (*open)(void *ctx, uint32_t *existing_extents);
     int (*grow)(void *ctx, uint32_t extent, struct pager_map *out);
@@ -145,11 +133,9 @@ struct pager_stats {
     uint64_t write_errors, read_errors, grows, grow_failures, shrinks, shrink_failures;
     uint64_t out_us, in_us, commit_waits, commit_growths;
     uint64_t anticipations; /* fx-commitwait: manager wakes by pager_anticipate */
-    /* fx-pagergrow: growths ahead of demand (headroom below the low-water
-     * mark, no waiter), the slowest growth and the last one (ms, whole
-     * backend grow: reservation, durability barrier, map), the longest
-     * commit wait (ms) and the commit waits that found their pages without
-     * a growth of their own. */
+    /* Retain the old commit wait and grow-ahead counters for log readers.
+     * With page-out driven growth these stay zero. Growth times include
+     * the reservation, durability barrier and maps on the manager. */
     uint64_t ahead_grows;
     uint32_t max_grow_ms, last_grow_ms, max_wait_ms;
     uint64_t waits_unneeded;
@@ -178,21 +164,18 @@ bool pager_slot_commit(uint32_t slot) __attribute__((weak)); /* reserved -> used
 void pager_slot_free(uint32_t slot) __attribute__((weak));   /* failed slots stay failed */
 bool pager_can_reserve(void) __attribute__((weak));
 bool pager_online(void) __attribute__((weak));
+/* Growth is running, ready, or delayed by backend ENOMEM with low slots.
+ * The query never waits. */
+bool pager_growth_pending(void) __attribute__((weak));
 /* A paged-in frame keeps its slot as a clean copy only while free slots
  * stay above max(capacity/8, 2 batches): resident pages never hoard swap. */
 bool pager_keep_copy(void) __attribute__((weak));
 /* Demand page-in into an unpublished frame. Caller holds PAGER_ORDER_OBJECT.
  * Never fabricates data: any failure is -PAGER_EIO for containment. */
 int pager_page_in(uint32_t slot, void *buffer) __attribute__((weak));
-/* Commit admission helpers. pager_commit_wait sleeps (task context, no
- * object/pager levels held) until growth covers pages or fails.
- * fx-pagergrow: it returns as soon as the commit headroom covers pages
- * (its own extents, headroom released by another task or grown ahead), and
- * must not run under an address-space pin other tasks wait out. */
+/* Nonblocking capacity recheck after releasing a caller's locks. */
 bool pager_commit_wait(uint32_t pages) __attribute__((weak));
-/* fx-commitwait: nonblocking, any context. Wakes the extent manager when
- * commit headroom is below one extent and the store can grow, so growth
- * starts at the admission that consumed it, not at the next 1 s step. */
+/* Wake the extent manager only under real slot pressure. */
 void pager_anticipate(void) __attribute__((weak));
 /* fx-commitwait: swap pages the store can still add (whole extents up to
  * the maximum that fit the last sampled disk free space above the reserve);

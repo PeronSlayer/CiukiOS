@@ -191,6 +191,7 @@ static inline void fs_event_wait_ms(struct fs_event *q, fs_lock *l, uint32_t ms)
 static inline void *fs_alloc(size_t n) { return n <= KHEAP_MAX_REQUEST ? malloc(n) : NULL; }
 static inline void fs_free(void *p) { free(p); }
 extern unsigned fs_host_page_fail;
+extern bool fs_host_page_fail_all; /* simulate both PMM zones empty */
 void *fs_page_alloc(void);
 void *fs_normal_page_alloc(void);
 void fs_page_free(void *);

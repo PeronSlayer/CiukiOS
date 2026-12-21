@@ -1185,19 +1185,22 @@ void cache_adaptive_tick(struct block_cache *c, uint32_t now, uint32_t free_page
     if (c->dirty_budget>1024u*1024u) c->dirty_budget=1024u*1024u;
     fs_lock_drop(&c->lock);
 }
-void cache_stream_begin(struct block_cache *c, struct cache_stream *s, struct blkdev *d, uint64_t offset) {
-    fs_lock_take(&c->lock);
+static void stream_begin_locked(struct block_cache *c, struct cache_stream *s, struct blkdev *d, uint64_t offset) {
     if (!s->cache) { s->cache=c; s->next=c->streams; c->streams=s; s->generation=1; }
     c->demand_active++;
     for (struct cache_stream *other=c->streams;other;other=other->next)
         if (other!=s && (other->pending || other->outstanding || other->resident || other->planned_end)) stream_decay(other);
     if (s->dev!=d || s->media_generation!=d->media_generation || offset!=s->last_offset || c->pressure) stream_decay(s);
     s->dev=d; s->media_generation=d->media_generation;
+}
+void cache_stream_begin(struct block_cache *c, struct cache_stream *s, struct blkdev *d, uint64_t offset) {
+    fs_lock_take(&c->lock);
+    stream_begin_locked(c,s,d,offset);
     fs_lock_drop(&c->lock);
 }
-uint32_t cache_stream_end(struct cache_stream *s, uint64_t offset, size_t done, bool success) {
+static uint32_t stream_end_locked(struct cache_stream *s, uint64_t offset, size_t done, bool success) {
     struct block_cache *c=s->cache; if (!c) return 0;
-    fs_lock_take(&c->lock); c->demand_active--;
+    c->demand_active--;
     if (!success || !done || c->pressure || s->dev->media_generation!=s->media_generation) stream_decay(s);
     else {
         s->last_offset=offset+done;
@@ -1217,6 +1220,12 @@ uint32_t cache_stream_end(struct cache_stream *s, uint64_t offset, size_t done, 
      * This never bypasses a demand lookup, even if those bytes were evicted. */
     bool refill=s->planned_end<=s->last_offset || s->planned_end-s->last_offset<=s->window_bytes/2;
     uint32_t window=refill && !s->pending && !s->outstanding && s->resident<s->window_bytes/2 ? s->window_bytes : 0;
+    return window;
+}
+uint32_t cache_stream_end(struct cache_stream *s, uint64_t offset, size_t done, bool success) {
+    struct block_cache *c=s->cache; if (!c) return 0;
+    fs_lock_take(&c->lock);
+    uint32_t window=stream_end_locked(s,offset,done,success);
     fs_lock_drop(&c->lock); return window;
 }
 /* fx-dosdisk: the read-ahead a stream queued and no writer pass has issued
@@ -1914,6 +1923,29 @@ int cache_peek(struct block_cache *c, struct blkdev *d, uint64_t lba, void *out)
     struct cache_block *b=find(c,d,lba);
     int e=b && (!b->busy || b->dirty) && !b->invalid ? 0 : -FS_EAGAIN;
     if (!e) memcpy(out,b->data,d->sector_size);
+    fs_lock_drop(&c->lock); return e;
+}
+/* One cache hold for a small piece of one cluster. Use the same settled
+ * block rule as cache_peek, including dirty writeback and invalidation. */
+int cache_peek_fat(struct block_cache *c, struct blkdev *d, uint64_t lba, uint64_t pos,
+                   void *relay, unsigned bytes, unsigned *miss, struct cache_stream *stream, uint32_t *window) {
+    if (!c || !d || d->sector_size!=512 || bytes>CACHE_PEEK_BYTES || !relay || !miss ||
+        (stream && (!window || (stream->cache && stream->cache!=c)))) return -FS_EINVAL;
+    uint8_t *dst=relay;
+    unsigned offset=(unsigned)pos%512, left=bytes;
+    int e=0;
+    fs_lock_take(&c->lock);
+    if (stream) stream_begin_locked(c,stream,d,pos);
+    for (unsigned i=0;left;i++) {
+        struct cache_block *b=find(c,d,lba+i);
+        if (!b || (b->busy && !b->dirty) || b->invalid) {
+            *miss=i; e=-FS_EAGAIN; break;
+        }
+        unsigned n=512-offset; if (n>left) n=left;
+        memcpy(dst,b->data+offset,n);
+        dst+=n; left-=n; offset=0;
+    }
+    if (stream) *window=stream_end_locked(stream,pos,bytes-left,!e);
     fs_lock_drop(&c->lock); return e;
 }
 int cache_reservation_wait(struct cache_reservation *r) {

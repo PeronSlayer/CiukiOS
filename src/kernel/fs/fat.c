@@ -9,7 +9,6 @@
 #pragma weak blackbox_checkpoint
 #include "../include/ciuki/fat_native.h"
 bool fat_native_ready(void) { return true; }
-#define FAT_TX_SECTORS CACHE_RESERVE_MAX
 #define FAT_TX_CLUSTERS FAT_TRANSACTION_CLUSTERS
 #define FAT_JOURNAL_CLUSTERS (4096u/sizeof(uint32_t))
 /* f1-89 Amendment 1 item 3: a transaction is built from ordinary 4 KiB
@@ -19,10 +18,9 @@ bool fat_native_ready(void) { return true; }
  * pages in all); a lookup adds read-copy pages only as it reads. */
 struct fat_tx_meta { struct fat_entry original, visible, replacement, unlink_entry; struct fat_cursor cursor;
     uint32_t *capacity_claim; uint32_t claim_pending, claim_credit; };
-#define FAT_TX_READ_PAGES 4u
-#define FAT_TX_PAGE_SECTORS 8u
 struct fat_transaction {
     struct fat_transaction *next;
+    struct fat_tx_reserve *reserve;
     struct fat_volume *source, view;
     struct fat_transaction_guard guard;
     struct fat_entry entry;
@@ -98,21 +96,49 @@ static uint8_t *tx_snap(struct fat_transaction *t, unsigned i) {
 static uint8_t *read_copy(struct fat_transaction *t, unsigned i) {
     return t->read_pages[i/FAT_TX_PAGE_SECTORS]+(size_t)(i%FAT_TX_PAGE_SECTORS)*512;
 }
+/* The pagefile manager cannot reclaim RAM by paging out until its FAT
+ * transaction succeeds. Keep the borrowed pages in the suffix so mixed
+ * allocations return precisely the frames the caller already owns. */
+static void *transaction_page(struct fat_tx_reserve *r) {
+    void *p=fs_page_alloc();
+    if (!p && r && r->count) {
+        p=r->page[--r->count];
+        memset(p,0,4096);
+    }
+    return p;
+}
+static void transaction_page_free(struct fat_tx_reserve *r, void *p) {
+    if (!p) return;
+    if (r) for (unsigned i=r->count;i<FAT_TX_RESERVE_PAGES;i++) {
+        if (r->page[i]!=p) continue;
+        r->page[i]=r->page[r->count];
+        r->page[r->count++]=p;
+        return;
+    }
+    fs_page_free(p);
+}
 static void transaction_free(struct fat_transaction *t) {
     if (!t) return;
-    fs_page_free(t->meta); fs_page_free(t->clusters);
+    struct fat_tx_reserve *r=t->reserve;
+    transaction_page_free(r,t->meta); transaction_page_free(r,t->clusters);
     for (unsigned i=0;i<FAT_TX_SECTORS/FAT_TX_PAGE_SECTORS;i++) {
-        fs_page_free(t->image_pages[i]); fs_page_free(t->base_pages[i]); fs_page_free(t->snap_pages[i]);
+        transaction_page_free(r,t->image_pages[i]);
+        transaction_page_free(r,t->base_pages[i]);
+        transaction_page_free(r,t->snap_pages[i]);
     }
-    for (unsigned i=0;i<FAT_TX_READ_PAGES;i++) fs_page_free(t->read_pages[i]);
-    fs_page_free(t);
+    for (unsigned i=0;i<FAT_TX_READ_PAGES;i++) transaction_page_free(r,t->read_pages[i]);
+    transaction_page_free(r,t);
 }
-static struct fat_transaction *transaction_alloc(bool mutation) {
-    struct fat_transaction *t=fs_page_alloc();
-    if (!t || !mutation) return t;
-    t->meta=fs_page_alloc(); t->clusters=fs_page_alloc();
+static struct fat_transaction *transaction_alloc(bool mutation, struct fat_tx_reserve *r) {
+    struct fat_transaction *t=transaction_page(r);
+    if (!t) return 0;
+    t->reserve=r;
+    if (!mutation) return t;
+    t->meta=transaction_page(r); t->clusters=transaction_page(r);
     for (unsigned i=0;i<FAT_TX_SECTORS/FAT_TX_PAGE_SECTORS;i++) {
-        t->image_pages[i]=fs_page_alloc(); t->base_pages[i]=fs_page_alloc(); t->snap_pages[i]=fs_page_alloc();
+        t->image_pages[i]=transaction_page(r);
+        t->base_pages[i]=transaction_page(r);
+        t->snap_pages[i]=transaction_page(r);
     }
     bool complete=t->meta && t->clusters;
     for (unsigned i=0;i<FAT_TX_SECTORS/FAT_TX_PAGE_SECTORS;i++)
@@ -364,7 +390,8 @@ static int readsec(struct fat_volume *v, uint64_t s, void *b) {
         int e=readsec_device(v,s,b);
         if (!e) {
             unsigned page=t->read_count/FAT_TX_PAGE_SECTORS;
-            if (t->read_count<FAT_TX_READ_PAGES*FAT_TX_PAGE_SECTORS && !t->read_pages[page]) t->read_pages[page]=fs_page_alloc();
+            if (t->read_count<FAT_TX_READ_PAGES*FAT_TX_PAGE_SECTORS && !t->read_pages[page])
+                t->read_pages[page]=transaction_page(t->reserve);
             if (t->read_count<FAT_TX_READ_PAGES*FAT_TX_PAGE_SECTORS && t->read_pages[page]) {
                 t->read_sectors[t->read_count]=s; memcpy(read_copy(t,t->read_count++),b,512);
             } else t->read_overflow=true; /* validated by the sequence only */
@@ -1015,6 +1042,16 @@ static bool cursor_run_valid(struct fat_volume *v,const struct fat_cursor_run *r
     int64_t last=(int64_t)r->cluster+(int64_t)(r->count-1)*r->stride;
     return (r->count==1 || r->stride) && last>=2 && last<(int64_t)v->clusters+2;
 }
+/* A cached read in the current cluster or the most recent verified run
+ * needs no exchange with the identity's shared runs/checkpoints. */
+bool fat_cursor_covers(struct fat_volume *v,const struct fat_entry *file,const struct fat_cursor *cursor,
+                       uint64_t pos,size_t bytes) {
+    unsigned cb=(unsigned)v->spc*512u;
+    if (!cb || pos>=file->size || !cursor_valid(v,file,cursor) || bytes>cb-(uint32_t)pos%cb) return false;
+    uint32_t index=(uint32_t)pos/cb;
+    const struct fat_cursor_run *r=&cursor->runs[0];
+    return index==cursor->index || (index>=r->index && index-r->index<r->count && cursor_run_valid(v,r));
+}
 /* The nearest known position at or before index: the cursor position, the
  * entry's write position or the end of any cached run, else the first
  * cluster. Returns its index; *from is its cluster. */
@@ -1022,7 +1059,8 @@ static uint32_t cursor_near(struct fat_volume *v, const struct fat_entry *file,
                             const struct fat_cursor *cursor, uint32_t index, uint32_t *from) {
     uint32_t at=0; *from=file->first;
     bool known=cursor_valid(v,file,cursor);
-    if (known && cursor->index<=index) { *from=cursor->cluster; at=cursor->index; }
+    if (known && cursor->index==index) { *from=cursor->cluster; return index; }
+    if (known && cursor->index<index) { *from=cursor->cluster; at=cursor->index; }
     if (write_cursor_valid(v,file) && file->write_cursor.index<=index && file->write_cursor.index>=at) {
         *from=file->write_cursor.cluster; at=file->write_cursor.index;
     }
@@ -1030,7 +1068,10 @@ static uint32_t cursor_near(struct fat_volume *v, const struct fat_entry *file,
         const struct fat_cursor_run *r=&cursor->runs[j];
         if (!cursor_run_valid(v,r) || r->index>index) continue;
         uint32_t delta=index-r->index; if (delta>=r->count) delta=r->count-1;
-        if (r->index+delta>=at) { at=r->index+delta; *from=run_cluster(r,delta); }
+        if (r->index+delta>=at) {
+            at=r->index+delta; *from=run_cluster(r,delta);
+            if (at==index) break;
+        }
     }
     return at;
 }
@@ -2012,7 +2053,8 @@ int fat_create(struct fat_volume *v,uint32_t dir,const char *name,uint8_t attr,s
     return fat_create_hint(v,dir,name,attr,0,out);
 }
 static int read_span(struct fat_volume *v, const struct fat_entry *file, struct fat_cursor *cursor,
-                     uint64_t pos, void *buf, size_t size, size_t *done) {
+                     uint64_t pos, void *buf, size_t size, size_t *done,
+                     struct cache_stream *stream, uint32_t *window) {
     context(v,file->name);
     *done=0; if (!buf && size) return -FS_EINVAL;
     if (file->attr&FAT_ATTR_DIR) return -FS_EISDIR;
@@ -2023,10 +2065,22 @@ static int read_span(struct fat_volume *v, const struct fat_entry *file, struct 
     int e=read_cluster(v,file,cursor,index,&c); if (e) return e;
     unsigned off=(uint32_t)pos%cluster_bytes; uint32_t walked=0;
     while (size) {
-        /* fx-q3load: a cache-only view (vfs_read_identity_cached_locked) takes
-         * every data sector through readsec, which only copies a resident,
-         * settled sector and answers -FS_EAGAIN for any other (cache_peek). */
-        if (off%512 || size<512 || v->cache_only) {
+        /* The private cached reader discards the relay on any miss. Bound
+         * each cache hold and never infer adjacency across a cluster edge.
+         * Redo/transaction overlays must still be checked by readsec. */
+        if (v->cache_only && !v->transaction && !v->defrag_redo_count && size<=CACHE_PEEK_BYTES) {
+            uint64_t sector=cluster_sector(v,c)+off/512;
+            unsigned n=cluster_bytes-off, miss=0; if (n>size) n=(unsigned)size;
+            if ((e=fs_request_check())) return e;
+            if (sector>=v->sectors || (off%512+n+511)/512>v->sectors-sector)
+                return corrupt(v,"read_bounds",c);
+            e=cache_peek_fat(v->cache,v->dev,v->start+sector,pos+*done,(uint8_t *)buf+*done,n,&miss,stream,window);
+            if (e) {
+                if (v->cache_miss==UINT64_MAX) v->cache_miss=sector+miss;
+                return e;
+            }
+            *done+=n; size-=n; off+=n;
+        } else if (off%512 || size<512 || v->cache_only) {
             uint8_t b[512]; if ((e=readsec(v,cluster_sector(v,c)+off/512,b))) return e;
             size_t n=512-off%512; if (n>size) n=size;
             memcpy((uint8_t *)buf+*done,b+off%512,n); *done+=n; size-=n; off+=(unsigned)n;
@@ -2072,7 +2126,7 @@ static int read_span(struct fat_volume *v, const struct fat_entry *file, struct 
 }
 int fat_read_cursor(struct fat_volume *v, const struct fat_entry *file, struct fat_cursor *cursor,
                     uint64_t pos, void *buf, size_t size, size_t *done) {
-    int e=read_span(v,file,cursor,pos,buf,size,done);
+    int e=read_span(v,file,cursor,pos,buf,size,done,0,0);
     if (e && cursor) *cursor=(struct fat_cursor){0}; /* cancellation, I/O or corruption */
     return e;
 }
@@ -2090,9 +2144,20 @@ int fat_read_stream(struct fat_volume *v, const struct fat_entry *file, uint64_t
     const struct vfs_request *request=fs_request_current();
     if (!v->cache->adaptive || v->dev->logical || (request && request->background))
         return fat_read_cursor(v,file,cursor,pos,buf,size,done);
-    cache_stream_begin(v->cache,stream,v->dev,pos);
-    int e=fat_read_cursor(v,file,cursor,pos,buf,size,done);
-    uint32_t window=cache_stream_end(stream,pos,*done,!e);
+    /* One settled cluster can account the entire demand and train the
+     * stream inside the same cache hold as its data. Cross-cluster and
+     * blocking transfers keep the full begin/end interval. */
+    uint32_t window=0, cluster_bytes=(uint32_t)v->spc*512u;
+    int e;
+    if (v->cache_only && !v->transaction && !v->defrag_redo_count && size && size<=CACHE_PEEK_BYTES &&
+        pos<file->size && cluster_bytes && size<=cluster_bytes-(uint32_t)pos%cluster_bytes) {
+        e=read_span(v,file,cursor,pos,buf,size,done,stream,&window);
+        if (e && cursor) *cursor=(struct fat_cursor){0};
+    } else {
+        cache_stream_begin(v->cache,stream,v->dev,pos);
+        e=fat_read_cursor(v,file,cursor,pos,buf,size,done);
+        window=cache_stream_end(stream,pos,*done,!e);
+    }
     uint64_t end=pos+*done;
     if (e || !window || end>=file->size || fs_request_check()) return e;
     /* A partially read sector was already demanded. Prefetch only complete
@@ -4386,7 +4451,7 @@ static int transaction_run(struct fat_volume *source, const struct fat_transacti
                            const struct fat_transaction_guard *guard) {
     if (!source || !a || !guard || !guard->enter || !guard->leave || !guard->retire || source->dev->logical) return -FS_EOPNOTSUPP;
     bool mutation=a->op!=FAT_TX_LOOKUP && a->op!=FAT_TX_NEXT && a->op!=FAT_TX_COMMIT;
-    struct fat_transaction *t=transaction_alloc(mutation);
+    struct fat_transaction *t=transaction_alloc(mutation,a->reserve);
     if (!t) return -FS_ENOMEM;
     t->source=source; t->guard=*guard;
     t->op=a->op;

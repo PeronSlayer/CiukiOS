@@ -338,6 +338,11 @@ static void set_pte(struct uaddr *u, uint32_t va, uint32_t *p, uint32_t value)
         }
     }
     if ((*p&~4095u)==(value&~4095u)) value|=*p&0x60u;
+    /* fx-hlperf4: ua_pin and DRM copy-in resolve already resident pages.
+     * Harvest A/D above even on a hit. Identical bits change neither the
+     * translation nor the ledger. Revocation, COW and protection changes
+     * still publish and invalidate, as does the separate A/D clear path. */
+    if (*p == value) return;
     bool was = !!(*p & PTE_P), now = !!(value & PTE_P);
     if (was != now) {
         if (now) { u->as.pages++; g_user_mappings++; }
@@ -709,27 +714,18 @@ static uint32_t uncommitted_pages(struct uaddr *u, uint32_t base, uint32_t end)
     }
     return want;
 }
-/* Beyond RAM: the pager grows its prevalidated extents (sleepable, no
- * object/pager level held) and the admission retries after each growth;
- * a wait that grows nothing ends it. fx-commitwait: the rule is shared by
- * every commit admission (ciuki/commit.h).
- * fx-pagergrow: a caller holding a pin other threads wait for (the
- * whole-space mutation pin of ua_w32_change and ua_mprotect, ua_alias's
- * source range pin and busy object) passes deficit. Its admission never
- * sleeps; a refusal reports the pages it needed, and the caller releases
- * the pin, waits for the swap file with nothing held (ledger_admit_wait)
- * and starts again. Boot 187: Half-Life's VirtualAlloc slept 0.6-1.5 s per
- * growth under the whole-space pin, and every VirtualFree, VirtualAlloc
- * and syscall record pin of its three other threads slept with it
- * (wait_metadata). NULL keeps the wait in place (map_area's own range). */
+/* fx-hlperf4: admission includes growable swap (ciuki/commit.h). Preserve
+ * the fx-pagergrow retry boundary. ua_w32_change and ua_mprotect drop the
+ * mutation pin, and ua_alias its source pin and busy object, before a
+ * capacity recheck. Boot 187 held up three other Half-Life threads on
+ * wait_metadata while a VirtualAlloc grew the file with the pin held. */
 static bool commit_admit(uint32_t pages, uint32_t *deficit)
 {
     if (ledger_admit(MM_USER_PRIVATE,pages,!deficit)) return true;
     if (deficit) *deficit=pages;
     return false;
 }
-/* With no pin held: true when the swap file grew (or the headroom came
- * back) for a refused admission, so the operation may start again. */
+/* With no pin held, retry only if there is now enough headroom. */
 static bool commit_retry(uint32_t deficit, unsigned *round)
 {
     return deficit && (*round)++<LEDGER_ADMIT_ROUNDS && ledger_admit_wait(deficit);
@@ -1208,7 +1204,7 @@ static int mprotect_once(struct uaddr *u, uint32_t base, uint32_t bytes, uint32_
     ua_unpin(u, &transaction);
     return 0;
 }
-/* fx-pagergrow: the commit wait runs after the whole-space pin went. */
+/* Recheck capacity after dropping the whole-space pin. */
 int ua_mprotect(struct uaddr *u, uint32_t base, uint32_t bytes, uint32_t prot)
 {
     for (unsigned round = 0;;) {
@@ -1331,6 +1327,7 @@ static int resolve_page(struct uaddr *u,uint32_t va,bool write,bool supervisor)
     struct ua_slot *s=area_slot(e,va);
     if (!(s->flags&SLOT_COMMIT) || (e->kind==UA_W32 && e->w32_state!=W32_MEM_COMMIT)) return -EFAULT;
     uint64_t generation=e->generation, object_generation=o->generation;
+    uint64_t frame_deadline=0;
     struct ua_frame *fresh=0, *retired=0;
     int err=0;
     /* Frames are obtained before the object is marked busy: a wait for
@@ -1369,15 +1366,23 @@ static int resolve_page(struct uaddr *u,uint32_t va,bool write,bool supervisor)
         kpreempt_point();
         if (fault_cancelled(u)) return u->closing?-EFAULT:-EINTR;
         if (e->generation!=generation || o->generation!=object_generation) return -EFAULT;
-        /* Committed memory may wait for reclaim/page-out while the pager is
-         * online (bounded); without it the M2 ENOMEM containment applies. */
-        for (unsigned tries=0;;tries++) {
+        /* A durable swap reservation may outlast the normal reclaim budget.
+         * Pause that budget while the manager can make slots available,
+         * but bound even a stuck manager by the disk retry interval. */
+        for (unsigned tries=0;;) {
             fresh=frame_new(zero,u->as.pd_phys);
-            if (fresh || tries>=FRAME_WAIT_TRIES || !(pager_online && pager_online()) ||
+            if (fresh || !(pager_online && pager_online()) ||
                 (g_current && g_current->preempt_holds)) break;
+            uint64_t now=ktime_ticks();
+            if (!frame_deadline) frame_deadline=now+GROW_RETRY_MS;
+            if (now>=frame_deadline) break;
+            if (!(pager_growth_pending && pager_growth_pending())) {
+                if (tries>=FRAME_WAIT_TRIES) break;
+                tries++;
+            }
             if (reclaim_hurry) reclaim_hurry(); else if (reclaim_wake) reclaim_wake();
             if (pager_wake) pager_wake();
-            task_sleep_ms(10);
+            task_sleep_ms(frame_deadline-now<10 ? (uint32_t)(frame_deadline-now) : 10);
             if (fault_cancelled(u)) return u->closing?-EFAULT:-EINTR;
             if (e->generation!=generation || o->generation!=object_generation) return -EFAULT;
         }
@@ -1597,7 +1602,7 @@ static int32_t alias_once(struct uaddr *dst,struct uaddr *src,uint32_t base,uint
     old->busy=false; ua_unpin(src,&pin);
     return err?err:(int32_t)address;
 }
-/* fx-pagergrow: no commit wait under the source pin or its busy object. */
+/* Retry outside the source pin and its busy object. */
 int32_t ua_alias(struct uaddr *dst,struct uaddr *src,uint32_t base,uint32_t bytes,uint32_t prot,bool private_copy)
 {
     for (unsigned round=0;;) {
@@ -2324,10 +2329,8 @@ static int w32_change_once(struct uaddr *u, uint32_t base, uint32_t bytes, uint3
     ua_unpin(u, &transaction);
     return 0;
 }
-/* fx-pagergrow: VirtualAlloc(MEM_COMMIT) beyond the commit headroom waits
- * for the swap file after its whole-space pin went, then starts again; the
- * other threads' VirtualFree, VirtualAlloc within the headroom and syscall
- * record pins never wait for a growth they did not need. */
+/* VirtualAlloc(MEM_COMMIT) retries from scratch after a capacity recheck
+ * outside the whole-space pin. */
 int ua_w32_change(struct uaddr *u, uint32_t base, uint32_t bytes,
                   uint32_t operation, uint32_t protect, uint32_t native, bool internal)
 {

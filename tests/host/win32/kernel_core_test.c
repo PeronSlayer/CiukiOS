@@ -2044,6 +2044,7 @@ static void test_safedisc_r9_unmap_races(struct proc_thread *t)
     struct ciuki_w32_section_args fsec={.kind=W32_SEC_FILE,.file=file.result,.bytes=2*PAGE_SIZE,
                                         .protect=W32_PAGE_EXECUTE_READWRITE};
     CHECK(!w32_section_call(t,&fsec)&&!fsec.error);
+    CHECK(model_node.file_sections==1 && w32_file_mapped(&model_node) && w32_file_needs_sync(&model_node));
     const uint32_t fview=r9_map(t,fsec.result,2*PAGE_SIZE,W32_FILE_MAP_WRITE,0);
     const uint8_t marker[4]={0x5a,0x17,0xc3,0x99};
     CHECK(!ua_user_write(p->memory,fview+0x10,marker,4));
@@ -2061,6 +2062,7 @@ static void test_safedisc_r9_unmap_races(struct proc_thread *t)
     CHECK(r9_done && !r9_unmap_error && !view_at(p->memory,fview) && !p->memory->pins);
     CHECK(!memcmp(model_data+0x10,marker,4));
     r9_close(t,fsec.result);
+    CHECK(!model_node.file_sections && !w32_file_mapped(&model_node) && !w32_file_needs_sync(&model_node));
     r9_close(t,file.result);
     CHECK(model_file_refs==1);
     p->fds[10].object=saved_fd;
