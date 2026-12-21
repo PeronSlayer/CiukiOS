@@ -122,7 +122,16 @@ static bool uxa_linked(void)
 }
 /* The server is the master and its front is this owner's to publish. */
 static bool uxa_master(void) { return uxa.server && uxa.front.handle && !uxa.away && !uxa.quarantined; }
+static struct linuxdrm_file *uxa_file(void)
+{
+    return uxa.server ? linuxdrm_native_layer_file(&platform.ddx, intel_uxa_drm_file(uxa.server)) : NULL;
+}
 static bool uxa_usable(void) { return uxa_master() && uxa.view && !platform.lost && !platform.firmware; }
+static bool uxa_fault_result(int error)
+{
+    return error == -EIO || error == -EFAULT || platform.lost ||
+        (uxa.server && intel_uxa_fault(uxa.server));
+}
 
 static void uxa_view_drop(void)
 {
@@ -136,7 +145,7 @@ static void uxa_quarantine(const char *why)
     uxa.quarantined = true;
     uxa.cpu_safe = false;
     uxa.reason = why;
-    platform.view.engine->delegate = NULL;
+    __atomic_store_n(&platform.view.engine->delegate, NULL, __ATOMIC_RELEASE);
 }
 
 /* kms_console_leave while the server is the master: its front, as the
@@ -178,7 +187,7 @@ static int uxa_publish(const struct i915_port_console *c, bool *drawable)
     platform.generation = platform.qualified_generation = platform.view.fb.generation;
     platform.refresh = c->refresh;
     if (before != platform.generation && display_kms_changed) display_kms_changed();
-    platform.view.engine->delegate = &uxa.ops;
+    __atomic_store_n(&platform.view.engine->delegate, &uxa.ops, __ATOMIC_RELEASE);
     *drawable = true;
     return i915_port_console_retire(platform.port);
 }
@@ -208,6 +217,12 @@ static int uxa_op_locked(void *arg)
     uxa.cpu_safe = false;
     int e = intel_i915_ddx_call(uxa_op_run, arg);
     uxa.op = outer;
+    if (uxa_fault_result(e)) {
+        uxa_quarantine("operation_failed");
+        if (!platform.lost) (void)kms_contain("uxa_fault");
+        return -EIO;
+    }
+    uxa.cpu_safe = !uxa.quarantined;
     return e;
 }
 static int uxa_op(struct uxa_op *o)
@@ -227,8 +242,9 @@ static int uxa_op(struct uxa_op *o)
         if (e) uxa.fallbacks++;
         return uxa.cpu_safe ? (e ? -EOPNOTSUPP : 0) : -EIO;
     }
-    uxa_quarantine("operation_failed");
-    return -EIO;
+    /* Resource/authority/back-pressure errors do not poison the server.
+     * The next request can retry. Synchronization ran even on fallback. */
+    return e;
 }
 static int uxa_fill_op(void *ctx, const struct fb_rect *r, uint32_t pixel)
 {
@@ -304,7 +320,7 @@ static int uxa_call(int (*fn)(void))
 static int uxa_destroy_locked(void)
 {
     if (!uxa.server) return 0;
-    platform.view.engine->delegate = NULL;
+    __atomic_store_n(&platform.view.engine->delegate, NULL, __ATOMIC_RELEASE);
     uxa.front.handle = 0;           /* nothing of the server's is published from here */
     i915_port_server_clear(platform.port);   /* no scan-line wait of the server's after this */
     int e = uxa_call(uxa_run_destroy);
@@ -313,7 +329,13 @@ static int uxa_destroy_locked(void)
         klog("[display] i915 uxa stop error=%d", e);
         return e;
     }
-    /* lastclose restored the console; kms_console_leave published it. */
+    /* A render file can keep lastclose from running (failed VT entry or
+     * leave). Check the committed planes, then ask upstream's fbdev client
+     * to restore its console before releasing the X front's CPU alias. */
+    struct i915_port_console c;
+    e = kms_result(i915_port_console(platform.port, &c));
+    if (!e && c.master) e = kms_result(i915_port_console_restore(platform.port));
+    if (e) return e;
     uxa_view_drop();
     uxa.away = uxa.quarantined = false;
     uxa.stops++;
@@ -375,12 +397,13 @@ static int uxa_start_locked(void *arg)
 static int uxa_away_locked(void)
 {
     if (!uxa.server || uxa.away) return 0;
-    platform.view.engine->delegate = NULL;
+    __atomic_store_n(&platform.view.engine->delegate, NULL, __ATOMIC_RELEASE);
     /* The console's operation may switch pipes off: the server's batches
      * wait for no scan line until its front is published again. */
     i915_port_server_clear(platform.port);
     int e = uxa_call(uxa_run_leave);
     if (e) {
+        if (!uxa_fault_result(e)) return e;
         /* The server keeps the master: CloseScreen ends it, and the
          * primary file's lastclose gives the console back. */
         uxa_quarantine("leave_failed");
@@ -402,6 +425,7 @@ static int uxa_back_locked(void)
     uxa.away = false;              /* the EnterVT's operation publishes the front */
     e = uxa_call(uxa_run_enter);
     if (e) {
+        if (!uxa_fault_result(e)) { uxa.away = true; return e; }
         uxa_quarantine("enter_failed");
         return uxa_destroy_locked() ? e : 0;   /* the console stays the desktop's view */
     }
@@ -430,8 +454,14 @@ static int uxa_run_dpms(void) { return xddx_dpms(uxa.server, uxa_dpms_mode); }
 static int uxa_blank_locked(bool blank)
 {
     uxa_dpms_mode = blank ? 3 : 0;
+    bool outer = uxa.op;
+    uxa.op = true;
     int e = uxa_call(uxa_run_dpms);
-    if (e && e != -EOPNOTSUPP) uxa_quarantine("dpms_failed");
+    uxa.op = outer;
+    if (uxa_fault_result(e)) {
+        uxa_quarantine("dpms_failed");
+        if (!platform.lost) (void)kms_contain("uxa_fault");
+    }
     return e;
 }
 static bool uxa_in_op(void) { return uxa.op; }
@@ -442,7 +472,7 @@ static bool uxa_in_op(void) { return uxa.op; }
  * operation. */
 static void uxa_op_leave(int error)
 {
-    if (!error && !platform.lost) return;
+    if (!uxa_fault_result(error)) return;
     uxa_quarantine("operation_unwound");
     platform.console_error = error ? error : -EIO;
     if (!platform.lost) (void)kms_contain("uxa_operation");
@@ -489,19 +519,22 @@ static int uxa_present_frame(struct linuxdrm_file *file, uint32_t handle, struct
                 (int16_t)(rect[i][2] + rect[i][4]), (int16_t)(rect[i][3] + rect[i][5])};
         }
     }
+    bool outer = uxa.op;
+    uxa.op = true;          /* flink, copy and put change no plane */
     uint32_t name = 0, kept = 0;
     int e = i915_port_flink(file, handle, held, &name, &kept);
-    if (e) return e;
+    if (e) { uxa.op = outer; return e; }
     uxa_frame.name = name; uxa_frame.pitch = r->pitch; uxa_frame.width = r->width; uxa_frame.height = r->height;
     uxa_frame.x = x; uxa_frame.y = y; uxa_frame.count = n;
-    bool outer = uxa.op;
-    uxa.op = true;          /* the copy changes no plane (the reservation is held) */
     e = uxa_call(uxa_run_present);
-    uxa.op = outer;
     /* The server's GEM_OPEN handle went with its copy (intel_uxa_present
      * unreferences the BO): the port's handle is the name's last one. */
     int put = i915_port_flink_put(kept);
+    uxa.op = outer;
     if (!e) e = put;
-    if (e && e != -EINVAL && e != -ENOENT && e != -EBUSY) uxa_quarantine("present_failed");
+    if (uxa_fault_result(e)) {
+        uxa_quarantine("present_failed");
+        if (!platform.lost) (void)kms_contain("uxa_fault");
+    }
     return e;
 }

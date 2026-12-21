@@ -12,8 +12,13 @@ struct ci810_device *ciuki_i810_current;
 #define CUR ciuki_i810_current
 #define P (&CUR->p)
 
-void ciuki_i810_enter(struct ci810_device *d) { CUR = d; }
-void ciuki_i810_leave(struct ci810_device *d) { (void)d; CUR = NULL; }
+struct ci810_device *ciuki_i810_enter(struct ci810_device *d)
+{
+    struct ci810_device *previous = CUR;
+    CUR = d;
+    return previous;
+}
+void ciuki_i810_leave(struct ci810_device *previous) { CUR = previous; }
 
 /* ---- memory ------------------------------------------------------------- */
 void *ciuki_i810_alloc(size_t n)

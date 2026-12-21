@@ -64,6 +64,7 @@ void *i810_drm_owner_alloc(struct i810_drm_owner *, size_t bytes);
 void i810_drm_owner_free(struct i810_drm_owner *, void *);
 /* The X DRI1 master's screen record, after its I810_INIT (DRIFinishScreenInit). */
 int i810_drm_owner_publish(struct i810_drm_owner *, const struct i810_drm_screen *);
+void i810_drm_owner_withdraw(struct i810_drm_owner *);
 bool i810_drm_owner_screen(struct i810_drm_owner *, struct i810_drm_screen *);
 /* The aperture CPU view of [offset, offset + bytes) (the owner's own
  * mapping), NULL outside the aperture. */

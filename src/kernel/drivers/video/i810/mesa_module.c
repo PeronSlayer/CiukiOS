@@ -33,8 +33,10 @@ struct i810_mesa_module {
 static int alive(struct i810_mesa_module *c)
 {
     if (!c || !c->file) return -EINVAL;
-    if (i810_drm_owner_live() != c->owner || !i810_drm_owner_screen(c->owner, NULL)) return -ENODEV;
-    return i810_drm_owner_access(c->owner);
+    if (i810_drm_owner_live() != c->owner) return -ENODEV;
+    int e = i810_drm_owner_access(c->owner);
+    if (e) return e;
+    return i810_drm_owner_screen(c->owner, NULL) ? 0 : -ENODEV;
 }
 int i810_mesa_module_open(struct i810_mesa_module **out, struct i810_mesa_module_screen *info)
 {

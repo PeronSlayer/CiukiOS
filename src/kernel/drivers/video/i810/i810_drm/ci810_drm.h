@@ -57,7 +57,7 @@ struct ci810_platform {
      * (ci810_agp_bind); NULL when the owner keeps its GTT pages itself. */
     void (*agp_free)(void *, uint32_t offset, uint32_t bytes);
     uint64_t (*now_us)(void *);
-    /* udelay: busy wait of about us microseconds (no yield). */
+    /* udelay: wait about us microseconds; the native delay may yield. */
     void (*delay_us)(void *, uint32_t us);
     /* Sleep about us microseconds, yielding (contended DRM lock waits). */
     void (*sleep_us)(void *, uint32_t us);
@@ -69,6 +69,11 @@ struct ci810_platform {
      * and the device's PCI address (drm_pci_set_busid, domain 0). */
     const struct ci810_agp_ops *agp;
     uint8_t pci_bus, pci_slot, pci_function;
+    /* Optional authority gate, required by the production owner. No DMA
+     * entry or cleanup may touch the ring after its lease was revoked. */
+    int (*access)(void *);
+    /* Successful master/DMA lifecycle changes invalidate published screen metadata. */
+    void (*screen_changed)(void *);
 };
 
 struct ci810_stats {
@@ -93,6 +98,11 @@ struct ci810_file *ci810_open(struct ci810_device *);
 int ci810_close(struct ci810_file *);
 /* The file's DRM context handle (drm_legacy_addctx; never 0). */
 unsigned ci810_context(const struct ci810_file *);
+bool ci810_file_master(const struct ci810_file *);
+bool ci810_has_master(const struct ci810_device *);
+/* Stop preflight, before entering the X server or emitting work. */
+int ci810_stop_ready(const struct ci810_device *);
+bool ci810_sarea_valid(const struct ci810_device *, uint64_t token, uint32_t offset);
 
 /* Master services of the legacy core (drm_bufs.c, drm_agpsupport.c), the
  * kernel half of I810DRIScreenInit. Maps return the user token (drm_map's

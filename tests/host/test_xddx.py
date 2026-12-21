@@ -382,7 +382,8 @@ const unsigned crtc_layout[] __attribute__((section(".xddx_crtc_layout"))) = {
                 objects.append(obj)
             binary = out / 'test'
             quiet(['clang', *flags, '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
-                   ROOT / 'tests/host/xddx_unbind_test.c', *objects, '-o', binary])
+                   ROOT / 'tests/host/xddx_unbind_test.c', *objects,
+                   '-Wl,--wrap=xddx_glx_references', '-o', binary])
             print(quiet([binary], timeout=60).stdout.strip())
 
     def test_ramdac_force_hw_cursor(self):

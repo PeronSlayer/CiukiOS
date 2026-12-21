@@ -237,3 +237,13 @@ superseded for DRI1:
 | R6-4 | `ciuki/intel_port.c` `front_descriptor`: with DRI the front lives in the DRM system memory `I810DRIScreenInit` allocates and binds at aperture offset 0 (`sysmemHandle`, `SavedSysMem`, i810_dri.c 476-481, 567-575), not in `I810AllocateGARTMemory`'s binding (`GttBound` stays 0); the descriptor checks that binding and keeps the GttBound/VramKey proof without DRI. |
 | R6-5 | `ciuki/intel_port.c` `intel_ddx_dri_screen` (`ciuki/intel_port.h`): `DRIQueryDirectRenderingCapable`, `DRIOpenConnection` and `DRIGetDeviceInfo`, the calls of 1.7.7's GLX DRI provider (`glx/glxdri.c` `__glXDRIscreenProbe`); the record must be `sizeof(I810DRIRec)` with offsets inside the aperture. `intelddx/owner.c` publishes it to the i810 DRM owner (`i810_drm_owner_publish`). |
 | R6-6 | `ciuki/intel_port.c` `intel_ddx_display_width`: the screen's `displayWidth` for the host tests (with the DRI1 pitch list a 640-wide mode has pitch 1024, xf86Mode.c 1366-1372). |
+
+Round 7 changes only native integration, not the pinned DDX algorithms or
+generated views. INTEL.CKM stages the whole legacy recipe and replaces
+the display descriptor with `intelddx/driver.c`; `owner.c` uses the common
+fbdev native activation/handback services, checks clients and idle borrows
+before CloseScreen, and wires read-only firmware DDC plus monitor policy.
+See `docs/design/intel-ddx-port.md` Round 7 for scope and remaining WGL
+module-present integration. i915 stop checks precede X destruction;
+transient UXA errors preserve the server, fault errors invoke containment,
+and the delegate uses acquire/release publication.

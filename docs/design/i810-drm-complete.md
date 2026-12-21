@@ -436,3 +436,43 @@ owner binary through a partial link that keeps only
 `intel_owner_mesa_frame` global, so Mesa's libdrm personality never meets
 the server's. Hardware qualification on an i810/i815 board (section 6
 item 5) stays open.
+
+## Round 7: yielding entries and retirement before cleanup (2026-12-20)
+
+Services save the caller's current-device pointer on the entry stack and
+restore it on exit. DMA/quiescent/close entries hold `busy` across yielding
+delays. A busy entry excludes a second device's yielding entry too; a
+second synchronous entry cannot clear the outer pointer. Idle borrowing
+reserves exclusion before waiting for a client lock. Unlock clears
+`lock.file_priv`; client close therefore cannot release a later server
+light lock. Master close resolves its light-lock context before removing
+the context records. Published SAREA private storage must be aligned,
+after the lock and wholly within its live map; master close/DMA cleanup
+withdraws the screen record.
+
+Linux 6.1.100 i810_dma.c 205-240 does **not** restore HWS_PGA or drain
+before freeing its status page. Native cleanup and close now require a
+bounded original `dma_quiescent` first. A timeout/lost or revoked owner
+retains the file, status page, maps and backing and emits no new work on
+later close. After the DDX's LeaveVT disabled the LP ring, cleanup uses
+the existing independent INSTDONE/GTT and retired-buffer proof instead
+of submitting a flush to that disabled ring. The partial-init branch
+without ring/status storage needs no GPU retirement. No timeout grants
+permission to free DMA-visible memory.
+
+Sources: [Linux 6.1.100 i810_dma.c](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/gpu/drm/i810/i810_dma.c?h=v6.1.100),
+[DRM master/file ownership](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication).
+The upstream translation units remain unchanged; these checks are in
+the native entry/lifetime glue.
+
+### Sleeping file references
+
+Both native lock entry points retain their file while a contended wait
+can yield. Close returns EBUSY for that waiting file until the call
+returns; another file can still unlock. This supplies the platform
+lifetime that Linux gets from the ioctl's VFS file reference, rather
+than changing the upstream lock algorithm. The regression releases the
+holder inside the sleeper, attempts to close the waiting file, then
+requires both direct and core lock calls to complete and unlock.
+[Linux 6.1 VFS](https://docs.kernel.org/6.1/filesystems/vfs.html#the-file-object)
+defines release at the last open-file reference.

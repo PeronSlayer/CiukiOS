@@ -319,6 +319,9 @@ static void capability_guard(void) {
     for(int n=1;n<=DescribePixelFormat(dc,1,0,NULL);n++) {
         PIXELFORMATDESCRIPTOR p;assert(DescribePixelFormat(dc,n,sizeof(p),&p));
         BOOL family=w32_gl_caps_format(dc,n),selected=w32_gl_screen_format(dc,n);
+        /* R7 finding 5: Wine's i915 path uses D24S8 for D24X8. The
+         * stencil-less QUERY must never advertise a D24S0 drawable. */
+        if(p.cDepthBits==24 && !p.cStencilBits) assert(!family);
         assert(selected==(family && p.cColorBits==D3D_COLOR_BITS));
         admitted+=family;screen+=selected;
     }

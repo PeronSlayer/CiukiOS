@@ -9,24 +9,29 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 
 class IntelTests(unittest.TestCase):
-    def host(self, source, extra=()):
+    def host(self, source, extra=(), arguments=()):
         folder = ROOT / 'build/host'
         folder.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='intel2d-', dir=folder) as tmp:
             binary = Path(tmp) / 'test'
             sanitizer = 'address,undefined' if os.environ.get('CIUKI_DISPLAY_ASAN') else 'undefined'
+            if os.environ.get('CIUKI_INTEL2D_TSAN') == '1': sanitizer = 'thread'
             subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                 '-fsanitize='+sanitizer, '-fno-sanitize-recover=undefined',
-                '-I', str(ROOT/'src/kernel/include'),
+                '-pthread', '-I', str(ROOT/'src/kernel/include'),
                 str(ROOT/source),
                 str(ROOT/'src/kernel/drivers/video/intel2d/engine.c'),
                 str(ROOT/'src/kernel/drivers/video/render3d.c'),
                 str(ROOT/'src/kernel/drivers/video/render3d_scalar.c'),
                 str(ROOT/'src/kernel/drivers/video/swdib.c'), *extra, str(ROOT/'tests/host/display_driver_stubs.c'), '-o', str(binary)], check=True)
-            subprocess.run([str(binary)], check=True)  # ASan mode retains default leak detection
+            subprocess.run([str(binary), *arguments], check=True)  # ASan mode retains default leak detection
 
     def test_registers_and_pixels(self):
         self.host('tests/host/intel2d_test.c')
+    def test_delegate_publication(self):
+        # Preserve the old source's repeated loads in the negative control;
+        # CSE can otherwise hide the unsynchronised race on some compilers.
+        self.host('tests/host/intel2d_test.c', extra=('-O0',), arguments=('delegate',))
 
     def test_adapter_lifecycle(self):
         self.host('tests/host/intel2d_adapter_test.c')

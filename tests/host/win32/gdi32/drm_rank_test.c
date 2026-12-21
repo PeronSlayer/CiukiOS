@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <string.h>
 void drm_rank(void);
+void drm_rank_extent(unsigned width, unsigned height) __attribute__((weak));
 /* fx-intelops round 6 (lead decision R5-2): a family whose render3d
  * capability query ranks no format is ranked through its DRM QUERY
  * (pixelformat.c accelerated_formats, render3d.c gdi_render3d_drm_rank), as
@@ -24,7 +25,7 @@ void drm_rank(void);
  * side: off by default (-ENOSYS, as with no host exchange linked); when on,
  * render3d's query answers r3d_query_error and the DRM QUERY admits the
  * depths of drm_admit_16/drm_admit_32 (bit 0 Z16, bit 1 Z24). */
-static int r3d_drm_on, r3d_query_error;
+static int r3d_drm_on, r3d_query_error, drm_query_error;
 static unsigned drm_queries, drm_admit_16, drm_admit_32;
 int w32_render3d_host_exchange(struct ciuki_w32_render3d_args *a, void *payload) {
   if (!r3d_drm_on)
@@ -35,6 +36,8 @@ int w32_render3d_host_exchange(struct ciuki_w32_render3d_args *a, void *payload)
     return -ENOSYS;
   drm_queries++;
   assert(payload && a->bytes == sizeof(struct ciuki_drm_info) && a->width == 320 && a->height == 240);
+  if (drm_query_error && a->format == 32 && a->levels == 24)
+    return drm_query_error;
   unsigned admit = a->format == 16 ? drm_admit_16 : a->format == 32 ? drm_admit_32 : 0;
   if (!(a->levels == 16 ? admit & 1u : a->levels == 24 ? admit & 2u : 0u))
     return -EOPNOTSUPP;
@@ -96,6 +99,27 @@ void drm_rank(void) {
    * generic (nothing accelerated now, the next call asks again). */
   drm_admit_16 = drm_admit_32 = 3;
   const int transient[] = {-ETIMEDOUT, -EBUSY, -EAGAIN};
+  r3d_query_error = -EOPNOTSUPP;
+  drm_admit_16 = drm_admit_32 = 2;
+  for (unsigned i = 0; i < 3; i++) {
+    drm_query_error = transient[i];
+    assert(drm_ranked(dc) == 0xffffu);
+    assert(drm_choose(dc, 1, 32, 24, 8) == 9);
+  }
+  drm_query_error = 0;
+  assert(drm_ranked(dc) == 0xc300u);
+  /* The capability DC can outlive a shrink of the physical mode. Query
+   * at that mode's extent, just as opengl32 caps_extent_mode does. */
+  static uint32_t larger[640 * 480];
+  struct w32_dib big = test_dib(larger, 640, 480, 32, 0, 1);
+  HDC bigdc = w32_gdi_surface_dc(&big, (POINT){0}, 0, 0);
+  assert(bigdc);
+  assert(drm_rank_extent);
+  drm_rank_extent(320, 240);
+  assert(drm_ranked(bigdc) == 0xc300u);
+  assert(drm_choose(bigdc, 1, 32, 24, 8) == 9);
+  drm_rank_extent(0, 0);
+  assert(DeleteDC(bigdc));
   for (unsigned i = 0; i < 3; i++) {
     r3d_query_error = transient[i];
     drm_queries = 0;

@@ -6,6 +6,7 @@
 #include "resource.h"
 #include "xddx_legacy.h"
 #include "xddx_events.h"   /* serverClient */
+extern int xddx_glx_client_close(ClientPtr) __attribute__((weak));
 
 #define NATIVE_TYPES 64u
 #define NATIVE_RESOURCES 4096u
@@ -275,6 +276,7 @@ void FreeClientResources(ClientPtr client)
         (!xddx_client_active(client) && !xddx_client_closing(client))) return;
     /* Refuse new resources for this client before invoking any destructor. */
     db->clients[client->index].closing = TRUE;
+    if (xddx_glx_client_close && xddx_glx_client_close(client)) return;
     if (xddx_current->historical_dri_client_drain) {
         /* File cleanup must precede even the FIRST destructor, and must
          * still run when the client's last context was deleted earlier.

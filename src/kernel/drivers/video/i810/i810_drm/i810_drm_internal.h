@@ -27,6 +27,7 @@ struct ci810_file {
     struct drm_file f;
     struct file filp;
     unsigned context;
+    unsigned waiters;          /* native equivalent of the ioctl's retained file reference */
     struct ci810_file *next;    /* the device's open files */
     uint32_t magic;             /* drm_file.magic (drm_getmagic) */
     bool magic_used;            /* drm_authmagic consumed the magic (idr_replace NULL) */
@@ -70,10 +71,15 @@ struct ci810_device {
     struct ci810_file *files;
 };
 
-/* The device the running entry works on (non-preemptible UP kernel: one
- * entry runs at a time; services reach the platform through it). */
+/* Services use the current entry's device. Delays may yield on this UP
+ * kernel: each entry saves/restores its caller's pointer on its own stack.
+ * Same-device DMA work is excluded with busy, including quiescent locks. */
 extern struct ci810_device *ciuki_i810_current;
-void ciuki_i810_enter(struct ci810_device *);
+static inline bool ciuki_i810_busy(const struct ci810_device *d)
+{
+    return d->busy || (ciuki_i810_current && ciuki_i810_current != d && ciuki_i810_current->busy);
+}
+struct ci810_device *ciuki_i810_enter(struct ci810_device *);
 void ciuki_i810_leave(struct ci810_device *);
 /* drm_lock.c (Linux v6.1.100) restated in services.c. */
 int ciuki_i810_lock_take(struct drm_lock_data *, unsigned int context);

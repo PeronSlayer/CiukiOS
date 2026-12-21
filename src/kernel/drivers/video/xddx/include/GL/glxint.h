@@ -60,6 +60,9 @@ typedef struct {
     void **pVisualPriv;
     int pending;
     unsigned long generation;
+    struct xddx_glx_context *contexts;
+    struct xddx_glx_drawable *drawables;
+    int busy;
 } xddx_glx_screen;
 /* The native window frontend supplies one actual visual ID per staged
  * config, after it has installed those visuals on this same ScreenRec.

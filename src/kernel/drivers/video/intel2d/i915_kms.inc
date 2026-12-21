@@ -45,6 +45,7 @@ static bool kms_inventory;
 static struct display_kms_provider kms_ops;
 /* fx-intelops round 4: the provider's X server (i915_uxa.inc). */
 static bool uxa_master(void);
+static struct linuxdrm_file *uxa_file(void);
 static bool uxa_in_op(void);
 static void uxa_op_leave(int error);
 static int uxa_publish(const struct i915_port_console *, bool *drawable);
@@ -54,6 +55,7 @@ static int uxa_away_locked(void);
 static int uxa_back_locked(void);
 static int uxa_blank_locked(bool blank);
 static int uxa_destroy_locked(void);
+static bool uxa_fault_result(int);
 static int uxa_start_locked(void *arg);
 
 /* Use the exact X server default modes the Intel DDX adds to panels,
@@ -122,7 +124,7 @@ static void kms_console_leave(void *ctx,int error)
     bool drawable=false;
     if (uxa_in_op()) { uxa_op_leave(error); return; }
     if (platform.stopping) { fbdev_kms_end(false,false); return; }
-    if (error || platform.lost || !platform.port) {
+    if (uxa_fault_result(error) || !platform.port) {
         /* Probe can finish an operation before create publishes its port.
          * There is no console view to publish until that output exists. */
         platform.console_error=error ? error : platform.lost ? -EIO : 0;
@@ -130,6 +132,9 @@ static void kms_console_leave(void *ctx,int error)
         fbdev_kms_end(false,false);
         return;
     }
+    /* A resource refusal leaves the committed front valid. Republish that
+     * view and preserve the error for the caller's retry. */
+    platform.console_error=error;
     struct i915_port_console c;
     struct i915_port_mode_result result;
     i915_port_console_mode_result(platform.port,&result);
@@ -443,7 +448,13 @@ static int kms_shutdown_locked(void *arg)
     (void)arg;
     if (!platform.persistent || !platform.port) return 0;
     if (platform.lost || platform.firmware) return -EBUSY;
-    /* CloseScreen and FreeScreen first: the server's primary file. */
+    /* A stop holding the presenter cannot wait for clients. Refuse with
+     * the server and its scanned-out front intact, before CloseScreen.
+     * No opener can interleave under the display reservation. */
+    struct linuxdrm_file *server = uxa_file();
+    if (platform.ddx.executions || (platform.ddx.files && !server)) return -EBUSY;
+    int ready = i915_port_stop_ready(platform.port, server);
+    if (ready) return ready;
     int x=uxa_destroy_locked();
     if (x) return x;
     if (platform.ddx.files || platform.ddx.executions) return -EBUSY;

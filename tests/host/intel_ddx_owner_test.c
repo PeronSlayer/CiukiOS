@@ -70,6 +70,9 @@ int intel_owner_config(const struct pci_func *p, unsigned at, uint32_t *v)
     return *v == UINT32_MAX ? -19 : 0;
 }
 uint64_t intel_owner_now(void) { return ++chip.now * 100; }
+/* Deliberately a different epoch from the model's TSC. Broker deadlines
+ * must come from the canonical scheduler clock, never raw TSC time. */
+uint64_t deadline_after_ms(uint32_t ms) { return 9000000u + ms; }
 uint32_t intel_owner_read(volatile uint8_t *p, unsigned width)
 { CHECK(changing || attached); return reg_read(&chip, (uint32_t)(p - chip.regs), width); }
 void intel_owner_write(volatile uint8_t *p, unsigned width, uint32_t v)
@@ -203,6 +206,22 @@ int fbdev_native_attach(const struct fbdev_aperture_lease *lease, gen_t token, u
     return 0;
 }
 bool fbdev_native_attached(void) { return attached; }
+int fbdev_native_handback(gen_t token, int (*fn)(void *))
+{ CHECK(changing && token && fn); return 0; }
+static int host_ddc_unavailable(void *ctx, struct xddx_regs *r)
+{ const struct xddx_bios_lease *lease = ctx; CHECK(r && lease->deadline_ms == deadline_after_ms(2000)); return -95; }
+static void *host_ddc_alloc(void *ctx, unsigned n, uint32_t *linear)
+{ (void)ctx; (void)n; (void)linear; return NULL; }
+static void host_ddc_free(void *ctx, void *p, unsigned n)
+{ (void)ctx; (void)p; (void)n; CHECK(false); }
+static const void *host_ddc_view(void *ctx, uint32_t linear)
+{ (void)ctx; (void)linear; return NULL; }
+void biosvm_xddx_ddc_services(const struct xddx_bios_lease *lease, struct xddx_services *out)
+{
+    CHECK(lease && lease->handles[0] >= 0 && lease->handles[3] >= 0);
+    *out = (struct xddx_services){.ctx = (void *)lease, .int10 = host_ddc_unavailable,
+        .real_alloc = host_ddc_alloc, .real_free = host_ddc_free, .real_view = host_ddc_view};
+}
 int fbdev_native_withdraw(const struct fbdev_aperture_lease *lease, gen_t token)
 {
     CHECK(changing && !attached && lease->generation == 5 && !front_maps);
@@ -318,6 +337,8 @@ int main(int argc, char **argv)
     CHECK(!intel_ddx_owner_begin(&owner, &gpu, &layout, &mode));
     struct xddx *ddx = intel_ddx_owner_port(&owner);
     CHECK(ddx && changing && taken && !current.present);
+    struct xddx_regs ddc_query = {.num = 0x10, .ax = 0x4f15};
+    CHECK(owner.services.int10(&owner, &ddc_query) == -95);
     CHECK(owner.drm && i810_drm_owner_live() == owner.drm && owner.services.drm == &i810_drm_provider_ops &&
           owner.services.drm_ctx == owner.drm);
     void *invalid = NULL;
@@ -584,7 +605,7 @@ int main(int argc, char **argv)
     CHECK(dops->ioctl(owner.services.drm_ctx, file, DRM_IOC(3, 0, sizeof(v)), &v, sizeof(v)) < 0);
     lose_config = false;
     /* an open DRM file keeps the module, so the aperture stays lent */
-    CHECK(intel_ddx_owner_end(&owner) == -16 && !owner.ddx && owner.drm && owner.lent && changing && taken);
+    CHECK(intel_ddx_owner_end(&owner) == -16 && owner.ddx && owner.drm && owner.lent && changing && taken);
     CHECK(!dops->close(owner.services.drm_ctx, file));
     /* an i8103d borrow in progress keeps it too */
     CHECK(!i810_drm_exclusive_begin(1000));
@@ -619,7 +640,7 @@ int main(int argc, char **argv)
     /* a native request waits for the client's lock, bounded, and is refused */
     CHECK(intel_ddx_sync(owner.ddx) == -16);
     CHECK(!dops->ioctl(owner.services.drm_ctx, client, DRM_IOC(1, 0x2b, sizeof(lock)), &lock, sizeof(lock)));
-    CHECK(intel_ddx_owner_end(&owner) == -16 && !owner.ddx && owner.drm && owner.lent);
+    CHECK(intel_ddx_owner_end(&owner) == -16 && owner.ddx && owner.drm && owner.lent);
     CHECK(!dops->close(owner.services.drm_ctx, client));
     CHECK(!intel_ddx_owner_end(&owner)); empty();
     CHECK(!memcmp(saved, &I810_PTE(0), sizeof(saved)));

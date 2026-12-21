@@ -757,6 +757,31 @@ once; CRTC, regions, DDC, EXA and pixmap implementations are not duplicated.
 | L5 | dri.c | fx-intelops round 5: `drmSIGIOHandler`'s `DRM_IOCTL_NEW_CTX` goes through libdrm's `drmIoctl` on the same descriptor (ioctl(2) with libdrm's EINTR/EAGAIN restart). |
 | L6 | drimodule.c | fx-intelops round 5: `drmServerInfo DRIDRMServerInfo;` becomes `extern`. `dri.c` carries the same tentative definition; upstream links both into one `libdri.so` with the `-fcommon` of its compilers, while the kernel build uses `-fno-common`. The object is `dri.c`'s. |
 | L7 | dri.c | fx-intelops round 5: `DRIAdjustFrame` calls the shared ScreenRec's `SetCursorPosition(pScreen, x, y, generateEvent)` (`xddx_dix.h`, the type the historical 2003 DRI server calls), without 1.7.7's leading pointer device. The call is in the fullscreen branch, which 1.7.7 never enters: nothing sets `pDRIPriv->fullscreen` since `XF86DRIOpenFullScreen` was removed. |
+| L8 | dri.c | Round 7: `drmInstallSIGIOHandler` returns failure when `drmGetEntry` cannot allocate its entry; no handler is installed and no NULL pointer is dereferenced. |
+| L9 | dri.c | Round 7: the same NULL-entry check for `drmRemoveSIGIOHandler`, before clearing the callback. |
+| L10 | dri.c | Round 7: failed DIX registration of a newly created DRI context runs its normal DDX/DRM destructor and refuses creation, instead of returning an untracked context. |
+| L11 | dri.c | Round 7: failure to allocate a context-private record returns its newly owned, non-reserved DRM context; reserved handles remain kernel-owned. |
+| L12 | dri.c | Round 7: failed DIX registration of a drawable releases the new DRI window reference through its normal destructor and refuses creation. |
+
+Round 7 clarifies R6-1: this follows 1.7.7's **line-pitch selection**,
+not the complete `xf86ValidateModes`. The native caller supplies a virtual
+width without a fixed height (upstream refuses that shape); raises final
+virtualY to minHeight instead of refusing; tests MODE_BAD_WIDTH before
+maxHeight/clock checks; omits xf86CheckModeSize/MODE_MEM_VIRT; and installs
+proposed final geometry only with a pitch list. The no-list pitch refusal
+is retained and documented in `docs/design/xddx.md`.
+
+Native Round 7 GLX lifetime glue (`xddx/glx_dri.c`) represents 1.7.7
+glx/glxdri.c context/drawable create, rollback, destroy, bind/unbind and
+swap hooks over the whole DRI module. Core operations are mandatory
+provider callbacks, not a GL implementation. Native clients have explicit
+identity/generation and may refuse busy destruction, retaining records;
+the common module-unload scan counts retained provider callbacks, context
+and objects until destruction succeeds, without dereferencing those objects;
+the socket dispatcher, in-kernel Mesa, texture-from-pixmap and indirect GL
+dispatch are not claimed by this interface. The full platform contract and
+the remaining integration limits are in `docs/design/xddx.md` and the
+Round 7 implementer report. No original glxdri.c view is compiled here.
 
 The shared CRTC multiplexer now uses the checked pinned cursor selection
 once, replacing its former mono-only callbacks (H1-H7). Cursor and CursorBits

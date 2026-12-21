@@ -22,6 +22,10 @@ static int by_key(const void *a, const void *b) { return ((const struct pair *)a
 
 int main(void)
 {
+    CHECK(!xddx_current);
+    CHECK(!xf86LoaderCheckSymbol("DRIQueryVersion"));
+    CHECK(!xf86LoaderCheckSymbol("DRICreatePCIBusID"));
+    CHECK(!xf86LoaderCheckSymbol("drmAvailable"));
     /* xf86Option.c 1.7.7 GetBoolValue (exported as xf86getBoolValue). */
     Bool v = 7;
     CHECK(xf86getBoolValue(&v, "") && v == TRUE);

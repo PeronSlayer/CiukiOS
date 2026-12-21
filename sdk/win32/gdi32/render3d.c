@@ -58,7 +58,9 @@ int gdi_render3d_drm_rank(const struct gl_hw_driver *d,const struct gl_hw_format
   unsigned color=f->rgb565 ? 16u : 32u;
   struct ciuki_w32_render3d_args a={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_QUERY,.width=f->width,
     .height=f->height,.format=color,.levels=f->depth_bits,.bytes=sizeof(info)};
-  return !exchange(&a,&info) && info.version==CIUKI_DRM_VERSION && info.color_bits==color &&
+  int e=exchange(&a,&info);
+  if(e==-EBUSY || e==-EAGAIN || e==-ETIMEDOUT) return e;
+  return !e && info.version==CIUKI_DRM_VERSION && info.color_bits==color &&
     info.depth_bits==f->depth_bits;
 }
 #ifdef W32_HOST_MODEL

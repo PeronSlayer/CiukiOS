@@ -265,8 +265,10 @@ class IntelUxaComposition(unittest.TestCase):
             list(pool.map(one, jobs))
         binary = FBMI_OUT / 'xddx_fbmi_test'
         run(['clang', '-m32', *SAN, *map(str, objects), '-Wl,--gc-sections', '-lm', '-o', binary])
+        if os.environ.get('CIUKI_SKIP_I386') == '1':
+            self.skipTest('i386 fb/mi execution requires lead outside sandbox; compilation/link passed')
         log = FBMI_OUT / 'xddx_fbmi_test.log'
-        env = dict(os.environ, ASAN_OPTIONS='detect_leaks=1:abort_on_error=0',
+        env = dict(os.environ, ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS', 'detect_leaks=1') + ':abort_on_error=0',
                    UBSAN_OPTIONS='print_stacktrace=1:halt_on_error=1')
         with open(log, 'wb') as handle:
             code = subprocess.run([str(binary)], stdout=handle, stderr=subprocess.STDOUT, env=env,
@@ -292,10 +294,15 @@ class IntelUxaComposition(unittest.TestCase):
         binary = out / 'i915_uxa_owner_test'
         run(['clang', *link, *objects, module, library, '-pthread', '-lm',
              '-Wl,--gc-sections,--wrap=i915_port_console_retire,--wrap=i915_port_create,--wrap=linuxdrm_ciuki_register',
+             '-Wl,--wrap=intel_uxa_fill,--wrap=intel_uxa_present',
              '-o', binary])
-        env = dict(os.environ, ASAN_OPTIONS='detect_leaks=1:handle_segv=0:allow_user_segv_handler=1',
+        if os.environ.get('CIUKI_SKIP_I386') == '1':
+            self.skipTest('i386 UXA execution requires lead outside sandbox; compilation/link passed')
+        env = dict(os.environ, ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS', 'detect_leaks=1') + ':handle_segv=0:allow_user_segv_handler=1',
                    UBSAN_OPTIONS='print_stacktrace=1:halt_on_error=1')
-        for scenario in ('uxa-gen3', 'uxa-gen2'):
+        for scenario in ('uxa-gen3', 'uxa-gen2',
+                         'uxa-fault-eio-gen3', 'uxa-fault-efault-gen3',
+                         'uxa-fault-eio-gen2', 'uxa-fault-efault-gen2'):
             log = out / f'{scenario}.log'
             with open(log, 'wb') as handle:
                 code = subprocess.run([str(binary), scenario], stdout=handle, stderr=subprocess.STDOUT, env=env,
@@ -405,7 +412,10 @@ def wgl_on_uxa(scenario, gallium_module=None):
     run(['clang', *link, *owner_objects, local, *client_objects, module, library, lib, small, '-pthread', '-lm',
          '-ldl', '-Wl,-z,notext',
          '-Wl,--gc-sections,--wrap=i915_port_console_retire,--wrap=i915_port_create,--wrap=linuxdrm_ciuki_register',
+         '-Wl,--wrap=intel_uxa_fill,--wrap=intel_uxa_present',
          '-o', binary])
+    if os.environ.get('CIUKI_SKIP_I386') == '1':
+        raise unittest.SkipTest('i386 WGL/UXA execution requires lead outside sandbox; compilation/link passed')
     env = dict(os.environ, ASAN_OPTIONS='detect_leaks=0:handle_segv=0:allow_user_segv_handler=1',
                UBSAN_OPTIONS='print_stacktrace=1:halt_on_error=1')
     for key in ('GALLIUM_DRIVER', 'I915_NO_HW', 'I915_NO_TILING', 'I915_DUMP_CMD', 'I915_LOSE_CONTEXT',

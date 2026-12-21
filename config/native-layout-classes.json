@@ -27338,6 +27338,10 @@
     ],
     "sdk/win32/gdi32/pixelformat.c": [
       {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-intelops round 7: physical desktop capability extent in a comment; no filesystem location or relocation authority.", "hits": [
+         ["ec62c1ce0a9bdc9710fb498c599982196ff265a08ff71134332edbc53b5ace50", [126]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["6c7eaed27172ad8f1ab53518813e9ec2a06b54106acb618c1a3d31776d6bfda9", [235]]
        ]},
@@ -44158,6 +44162,13 @@
       {"action": "reference", "folders": ["UPDATE"],
        "reason": "fx-updatedist: comment or documentation text that names a location; not a path the code opens.", "hits": [
          ["5986f35e587609a564503671a0568ba0356e608d9e054b4f704cfb08f23a40f0", [155]]
+       ]}
+    ],
+    "src/kernel/drivers/video/intelddx/driver.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "fx-intelops round 7: PCI command-register validation and the DDX firmware desktop depth policy; lexical command/desktop vocabulary, no installed path operation.", "hits": [
+         ["44ed3a96d7ba75fa5509ecf1e8a36e688706b7e99ac2a46d8752e74bb8f24b05", [37]],
+         ["e0b6ff3781dec440be0d87696c2140d5cc346d0df981a53b0b5d866cf76bab02", [101]]
        ]}
     ],
     "src/kernel/drivers/video/intelddx/owner.c": [

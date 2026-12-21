@@ -77,11 +77,15 @@ static int p_close(void *ctx, void *file)
 {
     struct i810_drm_owner *o = ctx;
     if (!file) return -EBADF;
+    int access = i810_drm_owner_access(o);
+    if (access) return access;
+    bool master = ci810_file_master(file);
     int e = -EBUSY;
     for (unsigned n = 0; n < CLOSE_RETRIES && e == -EBUSY; n++) {
         e = ci810_close(file);
         if (e == -EBUSY) i810_drm_owner_sleep(o, 1000);
     }
+    if (!e && master) i810_drm_owner_withdraw(o);
     return e;
 }
 static int p_ioctl(void *ctx, void *file, uint32_t request, void *argument, uint32_t bytes)
@@ -97,7 +101,9 @@ static int p_ioctl(void *ctx, void *file, uint32_t request, void *argument, uint
         unsigned driver_nr = nr - DRM_COMMAND_BASE;
         /* The record must be the module's (DRM_IOCTL_I810_* _IOC_SIZE). */
         if (bytes != ci810_record_bytes(driver_nr)) return -EINVAL;
-        return ci810_ioctl(file, driver_nr, argument);
+        e = ci810_ioctl(file, driver_nr, argument);
+        if (!e && !ci810_dma_ready(i810_drm_owner_device(o))) i810_drm_owner_withdraw(o);
+        return e;
     }
     return ci810_core_ioctl(file, nr, argument, bytes);
 }

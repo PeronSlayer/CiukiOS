@@ -3392,18 +3392,18 @@
     "driver": "i810",
     "source": {
      "kind": "table",
-     "path": "src/kernel/drivers/video/i810/driver.c",
+     "path": "src/kernel/drivers/video/intelddx/driver.c",
      "symbol": "matches"
     }
    },
    "functions": {
     "2d": {
      "tier": "partial",
-     "basis": "native 2D owner; complete xf86-video-intel 2.21.15 non-DRI legacy/i810 candidate host-tested on the unified xddx server; typed kernel AGP and whole-aperture GTT handover with the original DDX host-tested on shared physical pages; fbdev aperture and retained native-front publication/attachment with original 2D/cursor/DPMS, indexed/RGB555/RGB565/packed24 layouts and palette restoration host-tested on all four chips at 32/64 MiB, including attached loss/hang retention and firmware handback; with i810_dri.c the DDX is a live xorg-server 1.7.7 DRI1 master of the Linux v6.1.100 i810 DRM module, host-tested; not installed as operational DDX: the DDX and its owner are not INTEL.CKM inputs, firmware DDC/monitor wiring and module/registry installation incomplete (docs/design/intel-ddx-port.md, docs/design/i810-drm-complete.md)"
+     "basis": "complete xf86-video-intel 2.21.15 legacy/i810 candidate host-tested on the unified xddx server; typed kernel AGP and whole-aperture GTT handover with the original DDX host-tested on shared physical pages; fbdev aperture and retained native-front publication/attachment with original 2D/cursor/DPMS, indexed/RGB555/RGB565/packed24 layouts and palette restoration host-tested on all four chips at 32/64 MiB, including attached loss/hang retention and firmware handback; with i810_dri.c the DDX is a live xorg-server 1.7.7 DRI1 master of the Linux v6.1.100 i810 DRM module, host-tested; INTEL.CKM now stages the DDX owner in place of the native descriptor, with read-only firmware DDC/monitor wiring and common activation/automatic handback; canonical link/load and operational admission remain unverified, module WGL presentation and the real native GLX frontend binding remain incomplete (docs/design/intel-ddx-port.md, docs/design/i810-drm-complete.md)"
     },
     "opengl": {
      "tier": "partial",
-     "basis": "complete Mesa 7.11.2 i810 + Linux verifier/emitters; hardware DMA, AGP/mmap lifecycle, overlay/pageflip excluded (docs/validation/fx-mesai810.md); Mesa 7.11.2 i810 clear/swap through the Linux v6.1.100 i810 DMA module under a live X DRI1 master host-tested end to end, not yet in INTEL.CKM (docs/design/i810-drm-complete.md section 11)"
+     "basis": "complete Mesa 7.11.2 i810 + Linux verifier/emitters; hardware DMA, AGP/mmap lifecycle, overlay/pageflip excluded (docs/validation/fx-mesai810.md); Mesa 7.11.2 i810 clear/swap through the Linux v6.1.100 i810 DMA module under a live X DRI1 master host-tested end to end; staged in INTEL.CKM, but its live-module fullscreen/selected-plane/window presentation and native GLX frontend binding remain incomplete (docs/design/i810-drm-complete.md section 11)"
     },
     "direct3d": {
      "tier": "partial",

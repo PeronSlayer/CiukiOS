@@ -42,10 +42,33 @@ static bool platform_valid(const struct ci810_platform *p)
            p->ioremap && p->iounmap && p->now_us && p->delay_us && p->set_master;
 }
 static drm_i810_private_t *priv(struct ci810_device *d) { return d->dev.dev_private; }
+static const struct ci810_file *context_file(const struct ci810_device *, unsigned);
+/* Called inside a busy entry. Cleanup frees DMA-visible memory: upstream
+ * i810_dma_cleanup does not drain or restore HWS_PGA. A timeout retains
+ * the file, status page, maps and AGP backing instead of freeing them. */
+static int drain_locked(struct ci810_device *d)
+{
+    if (d->lost) return -EIO;
+    if (d->p.access) { int e = d->p.access(d->p.ctx); if (e) return e; }
+    if (!priv(d) || !priv(d)->ring.virtual_start || !priv(d)->hw_status_page) return 0;
+    drm_i810_private_t *dev_priv = priv(d);
+    /* LeaveVT disables the ring before I810DRICloseScreen's CLEANUP.
+     * Do not submit a flush to a disabled ring. The owner's independent
+     * INSTDONE/GTT proof, and retired module buffers, must both agree. */
+    if (!(I810_READ(LP_RING + RING_LEN) & 1u)) {
+        uint32_t done = I810_READ16(0x2090);
+        if (done == 0xffffu || (done & 0x7bu) != 0x7bu || I810_READ(0x2024)) return -EBUSY;
+        return ci810_engine_idle(d);
+    }
+    d->lockup = false;
+    int e = driver.dma_quiescent(&d->dev);
+    if (d->lockup) { d->lost = true; d->stats.lockups++; d->lockup = false; return -EIO; }
+    return e ? e : d->p.access ? d->p.access(d->p.ctx) : 0;
+}
 
 struct ci810_device *ci810_create(const struct ci810_platform *p, uint16_t pci_device)
 {
-    if (!platform_valid(p)) return NULL;
+    if (!platform_valid(p) || (ciuki_i810_current && ciuki_i810_current->busy)) return NULL;
     struct ci810_device *d = p->alloc(p->ctx, sizeof(*d));
     if (!d) return NULL;
     memset(d, 0, sizeof(*d));
@@ -54,11 +77,11 @@ struct ci810_device *ci810_create(const struct ci810_platform *p, uint16_t pci_d
     d->dev.dev = &d->pdev.dev; d->dev.driver = &driver; d->dev.ciuki = d; d->dev.master = &d->master;
     d->minor.dev = &d->dev;
     INIT_LIST_HEAD(&d->dev.maplist);
-    ciuki_i810_enter(d);
+    struct ci810_device *previous = ciuki_i810_enter(d);
     if (!module_loaded) module_loaded = ciuki_i810_module_init() == 0;   /* i810_init */
     int e = module_loaded && in_table(pci_device) ? driver.load(&d->dev, 0) : -ENODEV;  /* i810_driver_load */
     if (e && d->dev.agp) { kfree(d->dev.agp); d->dev.agp = NULL; }
-    ciuki_i810_leave(d);
+    ciuki_i810_leave(previous);
     if (e) { p->free(p->ctx, d); return NULL; }
     d->loaded = true;
     return d;
@@ -66,14 +89,14 @@ struct ci810_device *ci810_create(const struct ci810_platform *p, uint16_t pci_d
 int ci810_destroy(struct ci810_device *d)
 {
     if (!d) return 0;
-    if (d->open_count) return -EBUSY;
-    ciuki_i810_enter(d);
+    if (d->open_count || ciuki_i810_busy(d) || d->idle_locked) return -EBUSY;
+    struct ci810_device *previous = ciuki_i810_enter(d);
     if (d->dev.agp) {                                   /* drm_pci.c drm_legacy_pci_agp_destroy (123-131) */
         ciuki_i810_agp_clear(&d->dev);
         kfree(d->dev.agp);
         d->dev.agp = NULL;
     }
-    ciuki_i810_leave(d);
+    ciuki_i810_leave(previous);
     d->p.free(d->p.ctx, d);
     return 0;
 }
@@ -98,7 +121,8 @@ static unsigned context_alloc(const struct ci810_device *d)
 }
 static struct ci810_file *file_open(struct ci810_device *d, bool master)
 {
-    if (!d || !d->loaded || (master && d->master_file)) return NULL;
+    if (!d || !d->loaded || ciuki_i810_busy(d) || d->idle_locked || d->lost || (master && d->master_file)) return NULL;
+    if (d->p.access && d->p.access(d->p.ctx)) return NULL;
     struct ci810_file *f = d->p.alloc(d->p.ctx, sizeof(*f));
     if (!f) return NULL;
     memset(f, 0, sizeof(*f));
@@ -108,15 +132,15 @@ static struct ci810_file *file_open(struct ci810_device *d, bool master)
     f->f = (struct drm_file){ .authenticated = true, .is_master = master, .master = &d->master, .minor = &d->minor,
                               .filp = &f->filp, .ciuki = f };
     if (d->open_count == 0) {                           /* drm_legacy_setup (drm_legacy_misc.c:57-73) */
-        ciuki_i810_enter(d);
+        struct ci810_device *previous = ciuki_i810_enter(d);
         int e = ciuki_i810_dma_setup(&d->dev);
-        ciuki_i810_leave(d);
+        ciuki_i810_leave(previous);
         if (e) { d->p.free(d->p.ctx, f); return NULL; }
     }
     /* drm_legacy_ctxbitmap_next: handles above DRM_KERNEL_CONTEXT (0). */
     f->context = context_alloc(d);
     if (!f->context) {
-        if (d->open_count == 0) { ciuki_i810_enter(d); ciuki_i810_dma_takedown(&d->dev); ciuki_i810_leave(d); }
+        if (d->open_count == 0) { struct ci810_device *previous = ciuki_i810_enter(d); ciuki_i810_dma_takedown(&d->dev); ciuki_i810_leave(previous); }
         d->p.free(d->p.ctx, f);
         return NULL;
     }
@@ -129,10 +153,24 @@ static struct ci810_file *file_open(struct ci810_device *d, bool master)
 struct ci810_file *ci810_open_master(struct ci810_device *d) { return file_open(d, true); }
 struct ci810_file *ci810_open(struct ci810_device *d) { return file_open(d, false); }
 unsigned ci810_context(const struct ci810_file *f) { return f ? f->context : 0; }
+bool ci810_file_master(const struct ci810_file *f) { return f && f->d->master_file == f; }
+bool ci810_has_master(const struct ci810_device *d) { return d && d->master_file; }
+int ci810_stop_ready(const struct ci810_device *d)
+{ return !d ? 0 : ciuki_i810_busy(d) || d->idle_locked ? -EBUSY : d->lost ? -EIO : 0; }
+bool ci810_sarea_valid(const struct ci810_device *d, uint64_t token, uint32_t offset)
+{
+    if (!d || !d->master_file || !d->sarea || offset < sizeof(struct drm_hw_lock) || (offset & 3u) || offset > d->sarea_bytes ||
+        sizeof(drm_i810_sarea_t) > d->sarea_bytes - offset) return false;
+    for (int i = 0; i < CI810_MAPS; i++)
+        if (d->maps[i].map == &d->map[i] && d->map[i].handle == d->sarea && d->maps[i].user_token == token)
+            return true;
+    return false;
+}
 
 static void lastclose(struct ci810_device *d)
 {
     driver.lastclose(&d->dev);                          /* i810_driver_lastclose: i810_dma_cleanup */
+    if (d->p.screen_changed) d->p.screen_changed(d->p.ctx);
     /* drm_legacy_dev_reinit (drm_legacy_misc.c:77-99) */
     if (d->dev.irq_enabled) (void)drm_legacy_irq_uninstall(&d->dev);
     ciuki_i810_agp_clear(&d->dev);
@@ -144,12 +182,28 @@ static void lastclose(struct ci810_device *d)
 int ci810_close(struct ci810_file *f)
 {
     if (!f) return 0;
+    if (f->waiters) return -EBUSY;
     struct ci810_device *d = f->d;
     /* preclose/reclaim emit on the ring: not during a borrow (retry). */
-    if (d->busy || d->idle_locked) return -EBUSY;
-    ciuki_i810_enter(d);
+    if (ciuki_i810_busy(d) || d->idle_locked) return -EBUSY;
+    if (d->lost) return -EIO;
+    if (d->p.access) { int e = d->p.access(d->p.ctx); if (e) return e; }
+    struct ci810_device *previous = ciuki_i810_enter(d);
     d->busy = true;
     driver.preclose(&d->dev, &f->f);                    /* i810_driver_preclose: pageflip cleanup, reclaim */
+    int e = d->lockup ? -EIO : drain_locked(d);
+    if (e) {
+        if (d->lockup) { d->lost = true; d->stats.lockups++; d->lockup = false; }
+        d->busy = false;
+        ciuki_i810_leave(previous);
+        return e;
+    }
+    /* drm_legacy_lock_master_cleanup: light locks have no file_priv.
+     * Resolve their context before flushing this master's context list. */
+    struct drm_lock_data *lock = &f->f.master->lock;
+    if (f == d->master_file && lock->hw_lock && _DRM_LOCK_IS_HELD(lock->hw_lock->lock) &&
+        context_file(d, _DRM_LOCKING_CONTEXT(lock->hw_lock->lock)) == f)
+        (void)ciuki_i810_lock_free(lock, _DRM_LOCKING_CONTEXT(lock->hw_lock->lock));
     if (ciuki_i810_i_have_hw_lock(&f->f))               /* drm_legacy_lock_release (drm_lock.c:339-353) */
         (void)ciuki_i810_lock_free(&f->f.master->lock, _DRM_LOCKING_CONTEXT(f->f.master->lock.hw_lock->lock));
     ciuki_i810_reclaim_buffers(&d->dev, &f->f);         /* DRIVER_HAVE_DMA */
@@ -159,12 +213,15 @@ int ci810_close(struct ci810_file *f)
     for (struct ci810_file **link = &d->files; *link; link = &(*link)->next)
         if (*link == f) { *link = f->next; break; }
     if (f->f.master->lock.file_priv == &f->f) f->f.master->lock.file_priv = NULL;
-    if (d->master_file == f) d->master_file = NULL;
+    if (d->master_file == f) {
+        d->master_file = NULL;
+        if (d->p.screen_changed) d->p.screen_changed(d->p.ctx);
+    }
     if (--d->open_count == 0) lastclose(d);
     if (d->lockup) { d->lost = d->open_count != 0; d->stats.lockups++; d->lockup = false; }
     d->stats.open_files = (uint32_t)d->open_count;
     d->busy = false;
-    ciuki_i810_leave(d);
+    ciuki_i810_leave(previous);
     d->p.free(d->p.ctx, f);
     return 0;
 }
@@ -184,10 +241,10 @@ int ci810_add_map(struct ci810_file *f, enum ci810_map kind, uint32_t offset, ui
 {
     if (!is_master(f)) return -EACCES;
     if (kind != CI810_MAP_REGISTERS && kind != CI810_MAP_AGP) return -EINVAL;
-    ciuki_i810_enter(f->d);
+    struct ci810_device *previous = ciuki_i810_enter(f->d);
     int e = ciuki_i810_addmap(f->d, &f->d->master, kind == CI810_MAP_REGISTERS ? _DRM_REGISTERS : _DRM_AGP, offset,
                               bytes, (enum drm_map_flags)0, NULL, token);
-    ciuki_i810_leave(f->d);
+    ciuki_i810_leave(previous);
     return e;
 }
 int ci810_add_sarea(struct ci810_file *f, uint32_t bytes, uint32_t *token)
@@ -200,9 +257,9 @@ int ci810_add_sarea(struct ci810_file *f, uint32_t bytes, uint32_t *token)
     uint32_t size = (uint32_t)PAGE_ALIGN((unsigned long)bytes);
     void *sarea = d->p.alloc(d->p.ctx, size);         /* vmalloc_user: zeroed */
     if (!sarea) return -ENOMEM;
-    ciuki_i810_enter(d);
+    struct ci810_device *previous = ciuki_i810_enter(d);
     int e = ciuki_i810_addmap(d, &d->master, _DRM_SHM, 0, size, (enum drm_map_flags)_DRM_CONTAINS_LOCK, sarea, token);
-    ciuki_i810_leave(d);
+    ciuki_i810_leave(previous);
     if (e) { d->p.free(d->p.ctx, sarea); return e; }
     d->sarea = sarea; d->sarea_bytes = size;
     return 0;
@@ -236,9 +293,9 @@ int ci810_add_bufs(struct ci810_file *f, int *count, int *size, uint32_t agp_sta
         (uint64_t)agp_start + (uint64_t)*count * (uint64_t)(1u << order_base_2((unsigned)*size)) > d->p.aperture_bytes)
         return -EINVAL;
     struct drm_buf_desc r = { .count = *count, .size = *size, .flags = _DRM_AGP_BUFFER, .agp_start = agp_start };
-    ciuki_i810_enter(d);
+    struct ci810_device *previous = ciuki_i810_enter(d);
     int e = ciuki_i810_addbufs_agp(&d->dev, &r);
-    ciuki_i810_leave(d);
+    ciuki_i810_leave(previous);
     if (!e) { *count = r.count; *size = r.size; d->stats.buffers = (uint32_t)d->dev.dma->buf_count; }
     return e;
 }
@@ -248,8 +305,11 @@ int ci810_lock(struct ci810_file *f, unsigned flags, uint32_t budget_us)
 {
     if (!f) return -EINVAL;
     struct ci810_device *d = f->d;
+    if (ciuki_i810_busy(d) || d->idle_locked) return -EBUSY;
+    if (d->lost) return -EIO;
     struct drm_master *master = f->f.master;
-    ciuki_i810_enter(d);
+    f->waiters++;
+    struct ci810_device *previous = ciuki_i810_enter(d);
     ++f->f.lock_count;
     master->lock.user_waiters++;
     uint64_t start = d->p.now_us(d->p.ctx);
@@ -264,17 +324,20 @@ int ci810_lock(struct ci810_file *f, unsigned flags, uint32_t budget_us)
         /* Contention: Linux sleeps until the holder unlocks or a signal
          * arrives; the caller's budget stands for the signal. */
         if (d->p.now_us(d->p.ctx) - start >= budget_us || steps > budget_us / 1000u + 16u) { ret = -EBUSY; break; }
-        ciuki_i810_leave(d);
+        ciuki_i810_leave(previous);
         if (d->p.sleep_us) d->p.sleep_us(d->p.ctx, 1000); else d->p.delay_us(d->p.ctx, 1000);
-        ciuki_i810_enter(d);
+        previous = ciuki_i810_enter(d);
     }
     master->lock.user_waiters--;
     if (!ret && (flags & _DRM_LOCK_QUIESCENT) && driver.dma_quiescent && priv(d) && !d->lost) {
+        d->busy = true;
         d->lockup = false;
         if (driver.dma_quiescent(&d->dev) || d->lockup) ret = -EBUSY;
         if (d->lockup) { d->lost = true; d->stats.lockups++; d->lockup = false; }
+        d->busy = false;
     }
-    ciuki_i810_leave(d);
+    ciuki_i810_leave(previous);
+    f->waiters--;
     return ret;
 }
 int ci810_unlock(struct ci810_file *f)
@@ -286,9 +349,10 @@ int ci810_unlock(struct ci810_file *f)
     if (!master->lock.hw_lock || !_DRM_LOCK_IS_HELD(master->lock.hw_lock->lock) || master->lock.file_priv != &f->f ||
         _DRM_LOCKING_CONTEXT(master->lock.hw_lock->lock) != f->context)
         return -EINVAL;
-    ciuki_i810_enter(f->d);
+    struct ci810_device *previous = ciuki_i810_enter(f->d);
     (void)ciuki_i810_lock_free(&master->lock, f->context);
-    ciuki_i810_leave(f->d);
+    master->lock.file_priv = NULL;
+    ciuki_i810_leave(previous);
     return 0;
 }
 
@@ -400,18 +464,24 @@ int ci810_ioctl(struct ci810_file *f, unsigned nr, void *data)
     if (_IOC_SIZE(i810_ioctls[nr].cmd) && !data) return -EFAULT;
     /* An i8103d low-ring borrow (ci810_idle_lock) owns the ring: no
      * ioctl, including the master's INIT/CLEANUP (design section 8). */
-    if (d->busy || d->idle_locked) return -EBUSY;
+    if (ciuki_i810_busy(d) || d->idle_locked) return -EBUSY;
     int e = permit(i810_ioctls[nr].flags, f);
     if (e) { d->stats.refused++; return e; }
-    ciuki_i810_enter(d);
+    if (d->p.access && (e = d->p.access(d->p.ctx))) return e;
+    struct ci810_device *previous = ciuki_i810_enter(d);
     d->busy = true;
     d->stats.ioctls++;
     e = admit(f, nr, data);
+    if (!e && nr == DRM_I810_INIT && ((drm_i810_init_t *)data)->func == I810_CLEANUP_DMA)
+        e = drain_locked(d);
     if (e) d->stats.refused++;
     else {
         d->lockup = false;
         e = i810_ioctls[nr].func(&d->dev, data, &f->f);
-        if (nr == DRM_I810_INIT && !priv(d)) forget_buffer_maps(d);
+        if (nr == DRM_I810_INIT) {
+            if (!priv(d)) forget_buffer_maps(d);
+            if ((!e || !priv(d)) && d->p.screen_changed) d->p.screen_changed(d->p.ctx);
+        }
         if (d->lockup) {                    /* i810_wait_ring: the ring stopped draining */
             d->lost = true;
             d->stats.lockups++;
@@ -420,7 +490,7 @@ int ci810_ioctl(struct ci810_file *f, unsigned nr, void *data)
         }
     }
     d->busy = false;
-    ciuki_i810_leave(d);
+    ciuki_i810_leave(previous);
     return e;
 }
 /* The record size of ioctl nr (_IOC_SIZE of i810_drm.h DRM_IOCTL_I810_*):
@@ -444,15 +514,15 @@ int ci810_quiescent(struct ci810_device *d)
 {
     if (!d || !priv(d)) return 0;
     if (d->lost) return -EIO;
-    if (d->busy) return -EBUSY;
-    ciuki_i810_enter(d);
+    if (ciuki_i810_busy(d)) return -EBUSY;
+    struct ci810_device *previous = ciuki_i810_enter(d);
     d->busy = true;
     d->lockup = false;
     (void)driver.dma_quiescent(&d->dev);                /* i810_driver_dma_quiescent */
     int e = 0;
     if (d->lockup) { d->lost = true; d->stats.lockups++; d->lockup = false; e = -EIO; }
     d->busy = false;
-    ciuki_i810_leave(d);
+    ciuki_i810_leave(previous);
     return e;
 }
 bool ci810_dma_ready(const struct ci810_device *d)

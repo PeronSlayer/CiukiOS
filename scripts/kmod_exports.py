@@ -917,7 +917,7 @@ LIBRARY_REVIEWED_DATA = {
     # globals: WindowTable (dix/globals.c 86, read by fbgetsp.c/fbimage.c),
     # clientErrorValue (dix/dispatch.c 184, written by the GC layer, gc.c
     # 175-221), miZeroLineScreenKey (mi/miscrinit.c 306, read by mizerline.c,
-    # fbseg.c, fbbits.c) and xf86configptr (common/xf86Config.c, read by
+    # fbseg.c, fbbits.c) and xf86configptr (common/xf86Globals.c:153, read by
     # intel_module.c 421 get_accel_method). Scalars and server-owned tables:
     # the module keeps no pointer into them past a call.
     "xserver": {"ConfiguredMonitor", "FlushCallback", "serverClient", "inputInfo", "miEmptyBox", "miEmptyData", "noPanoramiXExtension", "screenInfo",

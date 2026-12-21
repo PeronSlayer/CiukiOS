@@ -217,9 +217,9 @@ static int c_addmap(struct ci810_file *f, void *data)
             if (!shm) return -ENOMEM;
         }
     }
-    ciuki_i810_enter(d);
+    struct ci810_device *previous = ciuki_i810_enter(d);
     int e = ciuki_i810_addmap(d, &d->master, map->type, (uint32_t)map->offset, size, map->flags, shm, &token);
-    ciuki_i810_leave(d);
+    ciuki_i810_leave(previous);
     if (e) { if (shm) d->p.free(d->p.ctx, shm); return e; }
     if (shm && (map->flags & _DRM_CONTAINS_LOCK) && !d->sarea) { d->sarea = shm; d->sarea_bytes = size; }
     map->handle = (void *)(unsigned long)token;
@@ -240,9 +240,9 @@ static int c_rmmap(struct ci810_file *f, void *data)
     struct drm_map_list *e = map_by_token(d, (unsigned long)request->handle);
     if (!e || !(e->map->flags & _DRM_REMOVABLE)) return -EINVAL;
     if (e->map->type == _DRM_REGISTERS || e->map->type == _DRM_FRAME_BUFFER) return 0;   /* permanent */
-    ciuki_i810_enter(d);
+    struct ci810_device *previous = ciuki_i810_enter(d);
     int r = ciuki_i810_rmmap(d, e->map);
-    ciuki_i810_leave(d);
+    ciuki_i810_leave(previous);
     return r;
 }
 void *ci810_map_address(struct ci810_file *f, uint64_t token, uint32_t bytes)
@@ -266,9 +266,9 @@ static int c_addbufs(struct ci810_file *f, void *data)
             (uint64_t)request->agp_start + (uint64_t)request->count *
                 (uint64_t)(1u << order_base_2((unsigned)request->size)) > d->p.aperture_bytes)
             return -EINVAL;
-        ciuki_i810_enter(d);
+        struct ci810_device *previous = ciuki_i810_enter(d);
         int e = ciuki_i810_addbufs_agp(&d->dev, request);
-        ciuki_i810_leave(d);
+        ciuki_i810_leave(previous);
         if (!e) d->stats.buffers = (uint32_t)d->dev.dma->buf_count;
         return e;
     }
@@ -425,7 +425,8 @@ static int lock_context(struct ci810_file *f, unsigned context, unsigned flags, 
 {
     struct ci810_device *d = f->d;
     struct drm_master *master = f->f.master;
-    ciuki_i810_enter(d);
+    f->waiters++;
+    struct ci810_device *previous = ciuki_i810_enter(d);
     ++f->f.lock_count;
     master->lock.user_waiters++;
     uint64_t start = d->p.now_us(d->p.ctx);
@@ -438,17 +439,20 @@ static int lock_context(struct ci810_file *f, unsigned context, unsigned flags, 
             break;
         }
         if (d->p.now_us(d->p.ctx) - start >= budget_us || steps > budget_us / 1000u + 16u) { ret = -EBUSY; break; }
-        ciuki_i810_leave(d);
+        ciuki_i810_leave(previous);
         if (d->p.sleep_us) d->p.sleep_us(d->p.ctx, 1000); else d->p.delay_us(d->p.ctx, 1000);
-        ciuki_i810_enter(d);
+        previous = ciuki_i810_enter(d);
     }
     master->lock.user_waiters--;
     if (!ret && (flags & _DRM_LOCK_QUIESCENT) && driver.dma_quiescent && priv(d) && !d->lost) {
+        d->busy = true;
         d->lockup = false;
         if (driver.dma_quiescent(&d->dev) || d->lockup) ret = -EBUSY;
         if (d->lockup) { d->lost = true; d->stats.lockups++; d->lockup = false; }
+        d->busy = false;
     }
-    ciuki_i810_leave(d);
+    ciuki_i810_leave(previous);
+    f->waiters--;
     return ret;
 }
 static int c_lock(struct ci810_file *f, void *data)
@@ -475,9 +479,10 @@ static int c_unlock(struct ci810_file *f, void *data)
         _DRM_LOCKING_CONTEXT(master->lock.hw_lock->lock) != (unsigned)lock->context ||
         (owner && owner != f))
         return -EINVAL;
-    ciuki_i810_enter(f->d);
+    struct ci810_device *previous = ciuki_i810_enter(f->d);
     (void)ciuki_i810_lock_free(&master->lock, (unsigned)lock->context);
-    ciuki_i810_leave(f->d);
+    master->lock.file_priv = NULL;
+    ciuki_i810_leave(previous);
     return 0;
 }
 
@@ -691,7 +696,7 @@ int ci810_core_ioctl(struct ci810_file *f, unsigned nr, void *data, uint32_t byt
     const struct core_desc *c = &core_ioctls[nr];
     /* drm_ioctl copies the record in (the table's size), then permits. */
     if (c->func != c_unsupported && (bytes != c->bytes || (c->bytes && !data))) return -EINVAL;
-    if (d->busy) return -EBUSY;
+    if (ciuki_i810_busy(d) || (d->idle_locked && c->func != c_unlock)) return -EBUSY;
     int e = permit((enum drm_ioctl_flags)c->flags, f);
     if (e) { d->stats.refused++; return e; }
     d->stats.ioctls++;
@@ -702,10 +707,14 @@ int ci810_core_ioctl(struct ci810_file *f, unsigned nr, void *data, uint32_t byt
 int ci810_idle_lock(struct ci810_device *d, uint32_t budget_us)
 {
     if (!d) return -EINVAL;
-    if (d->idle_locked || d->busy) return -EBUSY;
+    if (d->idle_locked || ciuki_i810_busy(d)) return -EBUSY;
+    if (d->lost) return -EIO;
+    /* Reserve before the contended wait yields; close/destroy must retain
+     * the SAREA while a kernel waiter still references its lock. */
+    d->idle_locked = true;
     struct drm_lock_data *lock = &d->master.lock;
     if (!lock->hw_lock) { d->idle_locked = true; return 0; }   /* no SAREA: no client can hold the ring */
-    ciuki_i810_enter(d);
+    struct ci810_device *previous = ciuki_i810_enter(d);
     drm_legacy_idlelock_take(lock);
     uint64_t start = d->p.now_us(d->p.ctx);
     for (uint32_t steps = 0; !lock->idle_has_lock; steps++) {
@@ -713,12 +722,13 @@ int ci810_idle_lock(struct ci810_device *d, uint32_t budget_us)
          * (drm_legacy_lock_free with kernel_waiters). */
         if (!lock->hw_lock || d->p.now_us(d->p.ctx) - start >= budget_us || steps > budget_us / 1000u + 16u) {
             drm_legacy_idlelock_release(lock);
-            ciuki_i810_leave(d);
+            ciuki_i810_leave(previous);
+            d->idle_locked = false;
             return -EBUSY;
         }
-        ciuki_i810_leave(d);
+        ciuki_i810_leave(previous);
         if (d->p.sleep_us) d->p.sleep_us(d->p.ctx, 1000); else d->p.delay_us(d->p.ctx, 1000);
-        ciuki_i810_enter(d);
+        previous = ciuki_i810_enter(d);
         if (!lock->idle_has_lock && ciuki_i810_lock_take(lock, DRM_KERNEL_CONTEXT)) lock->idle_has_lock = 1;
     }
     d->idle_locked = true;
@@ -733,14 +743,14 @@ int ci810_idle_lock(struct ci810_device *d, uint32_t budget_us)
         e = -EIO;
     }
     if (e) { drm_legacy_idlelock_release(lock); d->idle_locked = false; }
-    ciuki_i810_leave(d);
+    ciuki_i810_leave(previous);
     return e;
 }
 void ci810_idle_unlock(struct ci810_device *d)
 {
     if (!d || !d->idle_locked) return;
     struct drm_lock_data *lock = &d->master.lock;
-    ciuki_i810_enter(d);
+    struct ci810_device *previous = ciuki_i810_enter(d);
     /* The borrow programmed the engine's 3D state on its own ring: the
      * next client must upload its whole context. Mesa 7.11.2 i810context.c
      * i810GetLock 526-533 re-emits CTX/BUFFERS/TEX when ctxOwner is not its
@@ -749,5 +759,5 @@ void ci810_idle_unlock(struct ci810_device *d)
     if (lock->hw_lock) drm_legacy_idlelock_release(lock);
     else { lock->kernel_waiters = 0; lock->idle_has_lock = 0; }   /* the SAREA went at lastclose */
     d->idle_locked = false;
-    ciuki_i810_leave(d);
+    ciuki_i810_leave(previous);
 }

@@ -474,7 +474,25 @@ PATCHES += [('O7',
  # call is in the fullscreen branch, which 1.7.7 never enters (nothing
  # sets pDRIPriv->fullscreen since XF86DRIOpenFullScreen was removed).
  ('L7', 'dri.c', '\tpScreen->SetCursorPosition(inputInfo.pointer, pScreen, px, py, TRUE);',
-  '\tpScreen->SetCursorPosition(pScreen, px, py, TRUE); /* CiukiOS L7 */')]
+  '\tpScreen->SetCursorPosition(pScreen, px, py, TRUE); /* CiukiOS L7 */'),
+ ('L8', 'dri.c', '    entry     = drmGetEntry(fd);\n    entry->f  = f;',
+  '    entry     = drmGetEntry(fd);\n    if (!entry) return 0; /* CiukiOS L8: allocation failure */\n    entry->f  = f;'),
+ ('L9', 'dri.c', '    drmHashEntry     *entry = drmGetEntry(fd);\n\n    entry->f = NULL;',
+  '    drmHashEntry     *entry = drmGetEntry(fd);\n    if (!entry) return 0; /* CiukiOS L9: allocation failure */\n\n    entry->f = NULL;'),
+ ('L10', 'dri.c', '    AddResource(context, DRIContextPrivResType, (pointer)pDRIContextPriv);',
+  '    if (!AddResource(context, DRIContextPrivResType, (pointer)pDRIContextPriv)) {\n'
+  '        DRIContextPrivDelete(pDRIContextPriv, context); /* CiukiOS L10 */\n'
+  '        return FALSE;\n    }'),
+ ('L11', 'dri.c', '    if (!(pDRIContextPriv = xcalloc(1, contextPrivSize))) {\n\treturn NULL;\n    }',
+  '    if (!(pDRIContextPriv = xcalloc(1, contextPrivSize))) {\n'
+  '        if (!(flags & DRI_CONTEXT_RESERVED))\n'
+  '            drmDestroyContext(pDRIPriv->drmFD, hHWContext); /* CiukiOS L11 */\n'
+  '\treturn NULL;\n    }'),
+ ('L12', 'dri.c', '\tAddResource(FakeClientID(client->index), DRIDrawablePrivResType,\n\t\t    (pointer)pDrawable->id);',
+  '\tif (!AddResource(FakeClientID(client->index), DRIDrawablePrivResType,\n'
+  '\t\t    (pointer)pDrawable->id)) {\n'
+  '            DRIDrawablePrivDelete((pointer)pDrawable->id, 0); /* CiukiOS L12 */\n'
+  '            return FALSE;\n        }')]
 
 SOURCES['xf86Cursors.c'] = (HEADERS / 'src' / 'xf86Cursors.c', 'xorg-server-1.7.7/hw/xfree86/modes/xf86Cursors.c')
 # fx-r300 continuation 20 (f7-family-radeon-r300.md 21.31): the Render

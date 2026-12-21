@@ -44,6 +44,7 @@ struct i810_drm_owner {
     uint32_t generation;
 };
 static struct i810_drm_owner *live;
+static void p_screen_changed(void *ctx) { i810_drm_owner_withdraw(ctx); }
 static uint32_t generations;
 
 /* ---- memory --------------------------------------------------------------------- */
@@ -112,8 +113,9 @@ static void p_page_free(void *ctx, void *page, uint32_t bus)
     i810_drm_host_page_free(page, bus);
 #else
     if (!page || !o->status_pin.pages || bus != o->status_pin.first_pfn * PAGE_SIZE) return;
-    /* The module wrote HWS_PGA back before dma_cleanup frees the page
-     * (i810_dma.c i810_dma_cleanup 210-235). A refused unpin retains it. */
+    /* The glue drains the ring before cleanup/lastclose; upstream's
+     * i810_dma_cleanup neither drains nor restores HWS_PGA. An unproved
+     * drain never reaches this callback. Refused unpin retains the page. */
     if (mm_unpin(&o->status_pin, o->status_pin.generation)) { klog("[i810-drm] status page unpin refused, retained"); return; }
     memset(&o->status_pin, 0, sizeof(o->status_pin));
     kpages_free_owner(page, PAGE_SIZE, MM_DMA);
@@ -195,6 +197,11 @@ static int a_unbind(void *ctx, uint32_t key) { struct i810_drm_owner *o = ctx; F
 static int a_free(void *ctx, uint32_t key) { struct i810_drm_owner *o = ctx; FORWARD(o); return a->free(o->desc.ctx, key); }
 #undef FORWARD
 static const struct ci810_agp_ops agp_ops = { a_acquire, a_release, a_enable, a_info, a_alloc, a_bind, a_unbind, a_free };
+static int p_access(void *ctx)
+{
+    struct i810_drm_owner *o = ctx;
+    return o->desc.access(o->desc.ctx);
+}
 
 /* ---- owner ------------------------------------------------------------------------ */
 int i810_drm_owner_create(const struct i810_drm_owner_desc *d, struct i810_drm_owner **out)
@@ -216,7 +223,8 @@ int i810_drm_owner_create(const struct i810_drm_owner_desc *d, struct i810_drm_o
         .alloc = p_alloc, .free = p_free, .page_alloc = p_page, .page_free = p_page_free,
         .ioremap = p_ioremap, .iounmap = p_iounmap, .agp_free = NULL, .now_us = p_now,
         .delay_us = p_delay, .sleep_us = p_sleep, .set_master = p_master, .vformat = p_vformat, .log = p_log,
-        .agp = &agp_ops, .pci_bus = d->pci_bus, .pci_slot = d->pci_slot, .pci_function = d->pci_function};
+        .agp = &agp_ops, .pci_bus = d->pci_bus, .pci_slot = d->pci_slot, .pci_function = d->pci_function,
+        .access = p_access, .screen_changed = p_screen_changed};
     o->device = ci810_create(&o->platform, d->pci_device);
     if (!o->device) { p_free(NULL, o); return -ENODEV; }
     live = o;
@@ -254,6 +262,7 @@ int i810_drm_owner_publish(struct i810_drm_owner *o, const struct i810_drm_scree
 {
     if (!o || o != live || !s) return -EINVAL;
     if (!ci810_dma_ready(o->device)) return -ENODEV;     /* after I810_INIT only */
+    if (!ci810_sarea_valid(o->device, s->sarea_token, s->sarea_priv_offset)) return -EINVAL;
     if (!s->width || !s->height || s->cpp != 2 || !s->pitch || (uint64_t)s->texture_offset + s->texture_bytes > o->desc.aperture_bytes)
         return -EINVAL;
     o->screen = *s;
@@ -262,9 +271,13 @@ int i810_drm_owner_publish(struct i810_drm_owner *o, const struct i810_drm_scree
 }
 bool i810_drm_owner_screen(struct i810_drm_owner *o, struct i810_drm_screen *s)
 {
-    if (!o || o != live || !o->published || !ci810_dma_ready(o->device)) return false;
+    if (!o || o != live || !o->published || !ci810_dma_ready(o->device) || o->desc.access(o->desc.ctx)) return false;
     if (s) *s = o->screen;
     return true;
+}
+void i810_drm_owner_withdraw(struct i810_drm_owner *o)
+{
+    if (o && o == live) { o->published = false; memset(&o->screen, 0, sizeof(o->screen)); }
 }
 volatile uint8_t *i810_drm_owner_aperture(struct i810_drm_owner *o, uint32_t offset, uint32_t bytes)
 {
@@ -279,9 +292,9 @@ int i810_drm_exclusive_begin(uint32_t budget_us)
     struct i810_drm_owner *o = live;
     if (!o) return 0;
     if (o->exclusive) return -EBUSY;
+    o->exclusive = true;          /* the idle-lock wait can yield */
     int e = ci810_idle_lock(o->device, budget_us);
-    if (e) return e;
-    o->exclusive = true;
+    if (e) { o->exclusive = false; return e; }
     return 0;
 }
 bool i810_drm_exclusive_ring(void)

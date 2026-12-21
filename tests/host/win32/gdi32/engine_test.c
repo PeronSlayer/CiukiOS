@@ -1350,6 +1350,11 @@ static void benchmark(void) {
 #include <w32/pixelformat.h>
 static DWORD q3_display[3], q3_mode[3], q3_masks[3];
 static int q3_display_on, q3_mode_on;
+void drm_rank_extent(unsigned width, unsigned height);
+void drm_rank_extent(unsigned width, unsigned height) {
+  q3_display_on = width && height;
+  q3_display[0] = width; q3_display[1] = height; q3_display[2] = 32;
+}
 BOOL W32API w32_user_display_caps(DWORD *out) {
   if (!q3_display_on)
     return 0;

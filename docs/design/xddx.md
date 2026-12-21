@@ -1566,7 +1566,7 @@ layout, not record members); `DRIScreenInit` is configuration-dependent
 ## Round 6: line pitches, SIGIO, DRI request boundary (fx-intelops, 2026-12-20)
 
 Pitch lists (lead decision R5-3). `xf86ValidateModes` with a driver list
-follows xorg-server 1.7.7 (xf86Mode.c 1216-1219, 1319-1343, 1366-1378,
+follows xorg-server 1.7.7's line-pitch selection (xf86Mode.c 1216-1219, 1319-1343, 1366-1378,
 1592-1654): `xInc` defaults to 8, the virtual width rounds up to it, and
 the pitch is the first list member at least the virtual width that
 `miScanLineWidth` (mi/mibank.c, selected whole into `gen/mibank.c.inc`)
@@ -1623,3 +1623,66 @@ shadow and ends with `xf86_crtc_notify(pScrn->pScreen)` (xf86Crtc.c
 2817-2846), so a DRI1 screen on a RandR 1.2 DDX sees the change through
 its wrapped `dri_crtc_notify`. Byte records: `third_party/
 xorg-server-headers/PATCHES.md` R6-1 to R6-5.
+
+## Round 7: DRI/GLX platform lifetimes and recorded deviations (2026-12-20)
+
+Review findings 6 and 9 correct the scope of the Round 6 record. The
+native `xf86ValidateModes` is a platform adaptation, not the whole 1.7.7
+function. Its pitch-list selection follows xf86Mode.c; these differences
+remain explicit:
+
+- The native call passes `virtualX = layout pitch` with `virtualY = 0`;
+  upstream 1224-1227 refuses that call shape.
+- Native final virtual height rises to `minHeight`; upstream 1716-1721
+  refuses an insufficient height.
+- Native `MODE_BAD_WIDTH` precedes maxHeight and clock checks; upstream
+  1595-1606 orders those checks differently.
+- Native does not run `xf86CheckModeSize`/`MODE_MEM_VIRT`.
+- Proposed final geometry is installed for `MODECHECK_FINAL` only with a
+  pitch list. The no-list pitch behavior is recorded above.
+
+The original 1.7.7 DRI module runs whole. Its platform answers are:
+`xf86VGAarbiterAllowDRI = TRUE`, the non-libpciaccess-arbiter branch of
+xf86VGAarbiter.c 1105-1113, under the kernel's single VGA owner;
+`xf86ConfigDRI = {-1, 0, 0, NULL}`, xf86Config.c 2238-2248 with no DRI
+configuration section; `noXFree86DRIExtension = FALSE`, os/utils.c 173
+without the disabling switch; and the native loader refuses the DRI
+module without a DRM provider. `DRIQueryVersion`, `DRICreatePCIBusID`
+and `drmAvailable` are all visible only after that module loaded.
+`xf86configptr` is defined in xf86Globals.c 153; xf86Config.c assigns it.
+
+L8/L9 check `drmGetEntry` allocation failure in SIGIO install/remove.
+The native handler table now replaces an existing fd before looking for
+an empty slot (upstream sigio.c). Its 16 entries are a native platform
+limit; upstream uses MAXDEVICES+1. Delivery remains the event dispatch
+described above. The legacy libdrm generator's extracted functions start
+after their license blocks; the generated file retains the source notice.
+
+`glx_dri.c` supplies native per-client context/drawable records. Its
+mandatory core callbacks correspond to glx/glxdri.c 219-327 and 613-740:
+DRI context creation, provider creation, provider rollback before DRI
+destruction; drawable creation/destruction; bind/unbind and swap. This is
+a private native frontend interface, not the X socket GLX dispatcher or
+an in-kernel Mesa renderer. Calls require an authenticated DIX client,
+the bound screen visual and a real provider. Missing provider methods
+refuse creation. Sharing and binding require the same client generation,
+screen and provider identity. Busy destruction retains every record for
+retry. Disconnect destroys contexts before drawables and precedes DIX
+resource deletion; a live record refuses screen close. Window resolution
+uses the retained XID and pointer identity, including after DestroyWindow,
+without dereferencing freed window storage.
+
+Source: [xorg-server 1.7.7 archive](https://www.x.org/releases/individual/xserver/xorg-server-1.7.7.tar.bz2),
+checked against the pinned archive, including glx/glxdri.c. The native
+representation and refusal-on-busy extension are platform deviations;
+none of these callbacks claim to execute GL commands without a provider.
+
+These records retain the native provider's callback table, context and
+objects until destruction succeeds. The existing module-unload reference
+scan must therefore count those roots too, including a busy/refused close;
+it compares addresses without dereferencing provider objects. This follows
+the retained-root rule of the shared server's unload contract and Xorg
+1.7.7 `hw/xfree86/loader/loadmod.c` `UnloadModule`: a provider cannot leave
+while the server still holds its entry points. The pinned source archive
+and [X.Org DDX design](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+supply the lifecycle context; the native scanner is platform glue.

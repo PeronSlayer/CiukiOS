@@ -268,7 +268,8 @@ int main(int argc,char **argv)
      * model's counters start: these scenarios check the teardown's balance. */
     if (!strncmp(scenario,"native-ddx",10) || !strcmp(scenario,"owner-stop-client") || !strncmp(scenario,"uxa",3))
         model_platform_init();
-    bool gpu_gen2=!strcmp(scenario,"gpu-error-gen2") || !strcmp(scenario,"uxa-gen2") || !strcmp(scenario,"uxa-wgl-gen2");
+    bool gpu_gen2=!strcmp(scenario,"gpu-error-gen2") ||
+        (!strncmp(scenario,"uxa",3) && strstr(scenario,"-gen2"));
     bool gpu_failure=!strcmp(scenario,"gpu-error-failure");
     model_reset(gpu_gen2 ? 0x3582 : 0x27a2,gpu_gen2 ? 0x3580 : 0x27a0,!gpu_gen2);
     if (!gpu_gen2) M.ifpaddr=IFP_BUS|1u;

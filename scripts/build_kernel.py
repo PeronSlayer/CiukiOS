@@ -805,10 +805,10 @@ MODULES = [
      "recipes": ["drivers/video/tdfx/build.py"],
      "prebuilt": ["tdfx_linux"]},
     {"name": "INTEL.CKM", "class": "display",
-     "sources": ["drivers/video/intel2d/engine.c", "drivers/video/intel2d/driver.c", "drivers/video/intel2d/module.c", "drivers/video/i810/driver.c", "drivers/video/i810/memory.c", "drivers/video/i810/i8103d.c", "drivers/video/i810/i8103d_runtime.c", "drivers/video/i810/i8103d_probe.c", "drivers/video/i810/i8103d_owner.c", "drivers/video/i810/mesa_drm.c", "drivers/video/i810/drm_owner.c", "drivers/video/i810/drm_provider.c", "drivers/video/i810/mesa_module.c", "drivers/video/i740/ddx.c", "drivers/video/i740/owner.c", "drivers/video/i740/platform.c",
+     "sources": ["drivers/video/intel2d/engine.c", "drivers/video/intel2d/driver.c", "drivers/video/intel2d/module.c", "drivers/video/intelddx/driver.c", "drivers/video/intelddx/owner.c", "drivers/video/i810/i8103d.c", "drivers/video/i810/i8103d_runtime.c", "drivers/video/i810/i8103d_probe.c", "drivers/video/i810/i8103d_owner.c", "drivers/video/i810/mesa_drm.c", "drivers/video/i810/memory.c", "drivers/video/i810/drm_owner.c", "drivers/video/i810/drm_provider.c", "drivers/video/i810/mesa_module.c", "drivers/video/i740/ddx.c", "drivers/video/i740/owner.c", "drivers/video/i740/platform.c",
                  "drivers/video/i740/i740_3d_verify.c", "drivers/video/i740/i740_3d_exec.c", "drivers/video/i740/i740_3d_owner.c",
                  "drivers/video/i740/i740_3d_drm.c"],
-     "recipes": ["drivers/video/i740/build.py"],
+     "recipes": ["drivers/video/i740/build.py", "drivers/video/intelddx/build.py"],
      "prebuilt": ["i915", "intel_uxa", "i810_drm"]},
     {"name": "VOODOO.CKM", "class": "addin",
      "sources": ["drivers/video/voodoo/voodoo_hw.c", "drivers/video/voodoo/voodoo_verify.c", "drivers/video/voodoo/voodoo_owner.c", "drivers/video/voodoo/driver.c", "drivers/video/voodoo/module.c"]},
@@ -1549,7 +1549,7 @@ def main(argv: list[str] | None = None) -> int:
                         "tdfx/tdfx3d_experiment.c", "tdfx/tdfx3d_backend.c", "tdfx/tdfx3d_owner.c", "tdfx/tdfx3d_probe.c",
                         "tdfx/mesa_drm.c", "tdfx/mesa_owner.c", "tdfx/mesa_transport.c", "tdfx/mesa_platform.c", "s3legacy/engine.c",
                         "s3legacy/driver.c", "s3legacy/platform.c", "s3trio64/engine.c", "s3virge/driver.c", "s3virge/ddx.c",
-                        "i810/driver.c", "i810/memory.c", "i810/i8103d.c", "i810/i8103d_runtime.c", "i810/i8103d_probe.c", "i810/i8103d_owner.c", "i810/mesa_drm.c")] +
+                        "i810/memory.c")] +
                     # fx-voodoo12 round 2: the Voodoo Graphics/Voodoo2 owner and its binding
                     [SRC / "drivers/video/voodoo" / name for name in ("voodoo_hw.c", "voodoo_verify.c", "voodoo_owner.c", "driver.c")] +
                     [SRC / "drivers/video/drm" / name for name in ("drm.c", "dri1_irq.c", "dri1_irq_kernel.c", "shared_map.c")] +

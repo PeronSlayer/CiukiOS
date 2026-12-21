@@ -176,7 +176,12 @@ static void p_iounmap(void *c, void *p, uint32_t bytes)
 }
 static void p_agp_free(void *c, uint32_t off, uint32_t bytes) { (void)c; (void)off; (void)bytes; m.agp_frees++; }
 static uint64_t p_now(void *c) { (void)c; return m.now; }
-static void p_delay(void *c, uint32_t us) { (void)c; m.now += (uint64_t)us * m.delay_scale; execute(); }
+static void (*delay_callback)(void);
+static void p_delay(void *c, uint32_t us) {
+    (void)c; m.now += (uint64_t)us * m.delay_scale;
+    if (delay_callback) { void (*fn)(void) = delay_callback; delay_callback = NULL; fn(); }
+    execute();
+}
 static void (*sleep_hook)(void);
 static void p_sleep(void *c, uint32_t us) { (void)c; m.now += us; if (sleep_hook) sleep_hook(); }
 static int p_master(void *c) { (void)c; m.set_master++; return 0; }
@@ -248,6 +253,10 @@ static const struct ci810_platform platform = {
 static void reset_model(void)
 {
     memset(m.mmio, 0, sizeof(m.mmio));
+    /* I810_INIT borrows the ring the X DDX already enabled. The model's
+     * executor always consumed it; model its control register as well. */
+    *(uint32_t *)(m.mmio + LP_RING + RING_LEN) = (LP_SIZE - 4096u) | 1u;
+    *(uint16_t *)(m.mmio + 0x2090) = 0x7b;
     memset(m.ap, 0, sizeof(m.ap));
     m.now = 1000000; m.delay_scale = 1; m.hung = false;
     m.fail_alloc_at = -1; m.allocs = 0; m.fail_ioremap_at = -1; m.ioremaps = 0; m.fail_page = false;
@@ -605,6 +614,76 @@ static void test_lock_and_reclaim(void)
            "lock and reclaims buffers PASS\n");
 }
 
+static void test_nested_entry(void)
+{
+    reset_model();
+    struct ci810_device *a = ci810_create(&platform, 0x1132);
+    struct ci810_device *b = ci810_create(&platform, 0x7121);
+    assert(a && b);
+    /* A delay may yield to another device's entry. Services of A must
+     * still see A after that opener returns (not NULL, nor B). */
+    struct ci810_device *previous = ciuki_i810_enter(a);
+    struct ci810_file *f = ci810_open(b);
+    assert(f && ciuki_i810_current == a);
+    assert(ci810_close(f) == 0 && ciuki_i810_current == a);
+    ciuki_i810_leave(previous);
+    assert(ci810_destroy(b) == 0 && ci810_destroy(a) == 0 && !m.live);
+    puts("R7 nested i810 entries restore the outer current device PASS");
+}
+static struct rig *yield_rig;
+static struct ci810_device *yield_other;
+static unsigned yield_calls;
+static void interleaved_entry(void)
+{
+    struct ci810_device *d = yield_rig->d;
+    assert(ciuki_i810_current == d && d->busy);
+    assert(ci810_lock(yield_rig->b, 0, 1000) == -EBUSY);
+    assert(ci810_close(yield_rig->b) == -EBUSY);
+    assert(ci810_quiescent(d) == -EBUSY);
+    assert(!ci810_open(yield_other)); /* a yielding second device must not replace current */
+    assert(ciuki_i810_current == d && ciuki_i810_jiffies());
+    yield_calls++;
+}
+static void test_yield_and_light_lock(void)
+{
+    struct rig r; rig_up(&r);
+    yield_rig = &r;
+    yield_other = ci810_create(&platform, 0x7121); assert(yield_other);
+    delay_callback = interleaved_entry;
+    assert(!ci810_lock(r.a, _DRM_LOCK_QUIESCENT, 1000) && yield_calls == 1 && !delay_callback);
+    assert(!ci810_unlock(r.a) && !r.d->master.lock.file_priv);
+    hw_lock(r.d)->lock = _DRM_LOCK_HELD | ci810_context(r.mf); /* server's direct light lock */
+    assert(!ci810_close(r.a)); r.a = NULL;
+    assert(_DRM_LOCK_IS_HELD(hw_lock(r.d)->lock) &&
+        _DRM_LOCKING_CONTEXT(hw_lock(r.d)->lock) == ci810_context(r.mf));
+    assert(!ci810_close(r.mf)); r.mf = NULL;
+    assert(!_DRM_LOCK_IS_HELD(hw_lock(r.d)->lock)); /* master light lock cleanup */
+    assert(!ci810_destroy(yield_other)); yield_other = NULL; yield_rig = NULL;
+    rig_down(&r);
+    puts("R7 yielding quiescence excludes entries on both devices; client close preserves the server light lock; master close releases it PASS");
+}
+static void close_waiter_on_sleep(void)
+{
+    sleep_hook = NULL;
+    assert(!ci810_unlock(yield_rig->b));
+    /* A real ioctl retains its file throughout the sleeping lock call.
+     * The native adapter must keep that lifetime too. */
+    assert(ci810_close(yield_rig->a) == -EBUSY);
+}
+static void test_waiting_file_lifetime(void)
+{
+    struct rig r; rig_up(&r); yield_rig = &r;
+    for (unsigned core_path = 0; core_path < 2; core_path++) {
+        assert(!ci810_lock(r.b, 0, 1000));
+        sleep_hook = close_waiter_on_sleep;
+        struct drm_lock lock = {.context = (int)ci810_context(r.a)};
+        int e = core_path ? ci810_core_ioctl(r.a, 0x2a, &lock, sizeof(lock)) : ci810_lock(r.a, 0, 3000);
+        assert(!e && !sleep_hook && !ci810_unlock(r.a));
+    }
+    yield_rig = NULL; rig_down(&r);
+    puts("R7 sleeping direct/core lock calls retain their waiting file across a yielding close PASS");
+}
+
 static void test_lockup(void)
 {
     struct rig r;
@@ -621,7 +700,15 @@ static void test_lockup(void)
     assert(ci810_ioctl(r.a, DRM_I810_GETAGE, NULL) == 0);          /* no ring */
     assert(ci810_quiescent(r.d) == -EIO);
     assert(ci810_unlock(r.a) == 0);
-    rig_down(&r);                                                  /* close paths stay bounded */
+    /* A lost device cannot emit reclaim/flush commands or free the HWS. */
+    uint32_t tail = rd(LP_RING + RING_TAIL);
+    assert(ci810_close(r.a) == -EIO && m.status_taken && rd(LP_RING + RING_TAIL) == tail);
+    /* Fixture cleanup only: independently retire the model's commands.
+     * The production lost device is retained for the rest of that boot. */
+    m.hung = false;
+    execute();
+    r.d->lost = false;
+    rig_down(&r);
     printf("lockup: bounded ring wait, device lost, ring ioctls -EIO, bounded close PASS\n");
 }
 
@@ -839,6 +926,8 @@ static void test_core(void)
     assert(ci810_idle_lock(d, 3000) == -EBUSY);                     /* one borrow at a time */
     assert(ci810_lock(cl, 0, 2000) == -EBUSY);                       /* clients wait for the borrow */
     assert(ci810_ioctl(mf, DRM_I810_GETAGE, NULL) == -EBUSY && ci810_close(cl) == -EBUSY);
+    struct drm_agp_binding held_binding = { cursor.handle, 0 };
+    assert(CORE(mf, 0x37, &held_binding) == -EBUSY && agp.key[cursor.handle - 1].bound);
     drm_i810_sarea_t *spriv = (drm_i810_sarea_t *)((uint8_t *)sa + DRI_SAREA_BYTES);
     spriv->ctxOwner = (int)ci810_context(cl);
     ci810_idle_unlock(d);
@@ -1012,6 +1101,11 @@ static void test_owner_provider(void)
         .texture_offset = 0x00240000u, .texture_bytes = 0x40000, .log_texture_granularity = 16,
         .sarea_priv_offset = DRI_SAREA_BYTES, .sarea_token = (uintptr_t)sarea.handle }, got;
     struct i810_drm_screen wrong = screen;
+    wrong.sarea_priv_offset = SAREA_MAX;
+    assert(i810_drm_owner_publish(o, &wrong) == -EINVAL);
+    wrong = screen; wrong.sarea_priv_offset = 1;
+    assert(i810_drm_owner_publish(o, &wrong) == -EINVAL);
+    wrong = screen;
     wrong.texture_offset = AP_BYTES;
     assert(!i810_drm_owner_screen(o, &got) && i810_drm_owner_publish(o, &wrong) == -EINVAL);
     assert(i810_drm_owner_publish(o, &screen) == 0 && i810_drm_owner_screen(o, &got) && got.sarea_token == screen.sarea_token);
@@ -1026,7 +1120,17 @@ static void test_owner_provider(void)
     assert(pio(mf, 0x00, &v, sizeof(v)) == -EIO && ops->open(o, NULL, NULL, &nf) == -EIO && !nf);
     assert(ops->map(o, mf, (uintptr_t)sarea.handle, 4096, &a2, &l2) == -EIO && !l2);
     assert(!i810_drm_owner_aperture(o, 0, 16) && i810_drm_owner_access(o) == -EIO);
+    uint32_t tail_before_close = rd(LP_RING + RING_TAIL);
+    assert(ops->close(o, mf) == -EIO && d->master_file == mf && m.status_taken &&
+           rd(LP_RING + RING_TAIL) == tail_before_close);
     owner_access_error = 0;
+    /* A direct module lifecycle change must invalidate metadata too;
+     * bypassing the libdrm provider cannot resurrect a cached screen. */
+    assert(!ci810_lock(mf, 0, 1000));
+    drm_i810_init_t cleanup = {.func = I810_CLEANUP_DMA};
+    assert(!ci810_ioctl(mf, DRM_I810_INIT, &cleanup) && !i810_drm_owner_screen(o, NULL));
+    assert(!ci810_ioctl(mf, DRM_I810_INIT, &init) && !i810_drm_owner_screen(o, NULL));
+    assert(!i810_drm_owner_publish(o, &screen) && !ci810_unlock(mf));
     assert(i810_drm_owner_destroy(o) == -EBUSY);                    /* the master file is open */
     assert(ops->close(o, mf) == 0 && ops->close(o, NULL) == -EBADF);
     assert(!i810_drm_owner_screen(o, NULL));                         /* lastclose took DMA down */
@@ -1148,6 +1252,9 @@ static void test_mesa_module(void)
 int main(void)
 {
     test_probe();
+    test_nested_entry();
+    test_yield_and_light_lock();
+    test_waiting_file_lifetime();
     test_lifecycle();
     test_vertex();
     test_mc_and_master_buffers();

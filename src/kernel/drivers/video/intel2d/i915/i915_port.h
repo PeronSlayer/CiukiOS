@@ -434,6 +434,12 @@ struct i915_port_console {
     uint32_t suspended;
 };
 int i915_port_console(struct i915_port *, struct i915_port_console *);
+/* Stop preflight, under the display reservation. Only the server file
+ * and the port's own present file may remain. No state is destroyed. */
+int i915_port_stop_ready(struct i915_port *, struct linuxdrm_file *server);
+/* Restore the upstream fbdev client after the X master closed even when
+ * other render files keep drm_lastclose from running. */
+int i915_port_console_restore(struct i915_port *);
 /* fx-intelops round 4: the DRM master's scanout, for the owner that runs
  * the master (xf86-video-intel 2.21.15 UXA on this module) and publishes
  * its front as the desktop's framebuffer, as the console's view is

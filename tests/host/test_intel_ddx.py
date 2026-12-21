@@ -79,14 +79,22 @@ class IntelDdx(unittest.TestCase):
             run(['ld', '-r', client, library, '-o', bridge])
             run(['objcopy', '--keep-global-symbol=intel_owner_mesa_frame', bridge])
             module.append(bridge)
-            for aperture in (32, 64):
+            # Keep each allocation sweep within the host command bound on
+            # a busy workstation. Two sequential 32/64 shards cover the
+            # same default cases; this selects no image/build variant.
+            apertures = tuple(int(a) for a in os.environ.get('CIUKI_INTEL_GTT_APERTURES', '32,64').split(','))
+            self.assertTrue(apertures and set(apertures) <= {32, 64} and len(set(apertures)) == len(apertures))
+            chips = tuple(os.environ.get('CIUKI_INTEL_GTT_CHIPS', '7121,7123,7125,1132').split(','))
+            self.assertTrue(chips and set(chips) <= {'7121', '7123', '7125', '1132'} and len(set(chips)) == len(chips))
+            for aperture in apertures:
                 owner_binary = out / f'intel-owner-{aperture}'
                 run(['clang', '-std=c17', '-O1', '-g', '-fsanitize=address,undefined',
                      '-fno-sanitize-recover=all', '-DINTEL_DDX_OWNER_HOST', f'-DAPERTURE=({aperture}u<<20)',
                      *R['includes'](False), '-I', ROOT / 'src/kernel/include',
                      ROOT / 'tests/host/intel_ddx_owner_test.c', VIDEO / 'intelddx/owner.c',
                      VIDEO / 'xddx/agp_kernel.c', *objects, combined, *module, '-lm', '-pthread', '-o', owner_binary])
-                for chip in ('7121', '7123', '7125', '1132'):
+                for chip in chips:
+                    print(f'Intel DDX allocation sweep: {aperture} MiB, chip {chip}', flush=True)
                     run([owner_binary, chip])
 
     def test_object_layout(self):
@@ -255,11 +263,15 @@ class IntelDdx(unittest.TestCase):
             owner_names = {l.split()[-1] for l in run(['nm', '-g', '--defined-only', owner],
                            capture_output=True, text=True).stdout.splitlines() if len(l.split()) == 3}
             self.assertEqual(owner_names, {'intel_ddx_owner_begin', 'intel_ddx_owner_end', 'intel_ddx_owner_port',
-                                           'intel_ddx_owner_publish'})
+                                           'intel_ddx_owner_publish', 'intel_ddx_owner_end_in_change'})
             self.assertFalse(owner_names & names)
             run(['ld.lld', '-m', 'elf_i386', '-r', '-o', out / 'owned.o', port, owner])
             dis = run(['llvm-objdump', '-d', '--no-show-raw-insn', owner], capture_output=True, text=True).stdout
             self.assertEqual(k['audit_disassembly'](dis, {}), [])
+            registration = out / 'registration.o'
+            run(['clang', *k['CFLAGS'], '-I', ROOT / 'src/kernel/include', '-c',
+                 VIDEO / 'intelddx/driver.c', '-o', registration])
+            run(['ld.lld', '-m', 'elf_i386', '-r', '-o', out / 'registered.o', port, owner, registration])
     def test_unified_target(self):
         """The production link machinery, with Intel beside another port;
         no Intel copy of the server and no canonical image admission."""

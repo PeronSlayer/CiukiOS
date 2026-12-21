@@ -246,8 +246,8 @@ int wgl_uxa_client(struct wgl_uxa_env *e)
      * pixel-format enumeration asks it through w32_gl_caps_format): the
      * classic gen2 client renders Z16 and Z24, Mesa 21.3.9's Gallium i915
      * Z24 only (i915_screen.c depth_supported), so every D16 format is
-     * refused on gen3 and every D24 format admitted on both (a D16 format
-     * with stencil is opengl32's refusal on every family, mesa.c
+     * refused on gen3 and D24S8 admitted on both (D24S0 and D16S8
+     * are opengl32's refusals on every family, mesa.c
      * w32_gl_caps_format). */
     PIXELFORMATDESCRIPTOR got;
     unsigned d16 = 0, d24 = 0;
@@ -255,7 +255,9 @@ int wgl_uxa_client(struct wgl_uxa_env *e)
         assert(DescribePixelFormat(client_dc, n, 40, &got));
         if (got.cColorBits != 32) continue;
         int admitted = w32_gl_caps_format(client_dc, n);
-        if (admitted != (got.cDepthBits == 24 || (!env->gallium_module && !got.cStencilBits)))
+        if (got.cDepthBits == 24 && !got.cStencilBits) assert(!admitted);
+        if (admitted != ((got.cDepthBits == 24 && got.cStencilBits == 8) ||
+            (!env->gallium_module && got.cDepthBits == 16 && !got.cStencilBits)))
             FAIL("%s: format %d (%u/%u/%u) admitted %d\n", env->family, n, got.cColorBits, got.cDepthBits,
                  got.cStencilBits, admitted);
         if (got.cDepthBits == 16) d16++; else d24++;

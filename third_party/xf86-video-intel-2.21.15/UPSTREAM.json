@@ -1,6 +1,7 @@
 {
   "project": "xf86-video-intel",
   "version": "2.21.15",
+  "intelops_round7": "Pristine sources and generated views unchanged. INTEL.CKM stages the whole legacy DDX recipe and native intelddx driver/owner glue instead of i810/driver.c. Native fbdev activation and automatic handback retain one aperture/GTT provider; the owner wires read-only BIOSVM VBE/DDC and monitor policy. i810 module lifecycle fixes are in its native Linux-service glue. i915 stop refusal precedes UXA destruction, transient operations retain publication and delegate, and faults use existing containment. Remaining module-present and GLX frontend integration limits are explicit in docs/design/intel-ddx-port.md and the implementer report.",
   "url": "https://www.x.org/releases/individual/driver/xf86-video-intel-2.21.15.tar.bz2",
   "archive": "xf86-video-intel-2.21.15.tar.bz2",
   "sha256": "7d5a140f82a72fd1cbc8a664d66c3d4eca47ee240ca4927b8a98d7af6f65d6fc",

@@ -265,6 +265,10 @@ View adaptations (`xddx/drm_legacy_generate.py`):
   are checked by the callers that dereference them: `drmGetEntry` itself
   returns NULL, `drmAddContextTag` -ENOMEM, `drmDelContextTag` 1 (not
   found), `drmGetContextTag` NULL.
+  The whole X server DRI module's `drmInstallSIGIOHandler` and
+  `drmRemoveSIGIOHandler` also check the result, through generated-view
+  patches L8/L9 in `third_party/xorg-server-headers/PATCHES.md` (fx-intelops
+  Round 7); neither installs/removes a handler on allocation failure.
 
 `xddx/drm.c` also defines `drmAvailable` (the server has a DRM provider)
 and `drmClose` releases the descriptor's hash entry and its tag table as

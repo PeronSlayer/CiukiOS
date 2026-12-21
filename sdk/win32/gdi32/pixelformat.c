@@ -14,6 +14,7 @@ extern void *W32API GetProcAddress(void *, const char *);
 #else
 extern BOOL W32API w32_gl_swap(HDC) __attribute__((weak));
 extern BOOL W32API w32_user_display_mode(DWORD *) __attribute__((weak));
+extern BOOL W32API w32_user_display_caps(DWORD *) __attribute__((weak));
 #endif
 /* Keep the original four indices stable. XRGB uses 32 storage bits and
  * RGB 8/8/8; its unused high byte is not a destination-alpha attachment.
@@ -37,14 +38,19 @@ static const struct {
 #define FORMAT_COUNT ((int)(sizeof(formats) / sizeof(formats[0])))
 /* Read-only qualification, current extent and generation. No context or GPU
  * allocation, and no dependency on loading opengl32 before a game enumerates. */
-static unsigned accelerated_formats(HDC h,struct dc *d) {
+static unsigned accelerated_formats(HDC h,struct dc *d,const DWORD *mode) {
   struct w32_dib *b=d ? gdi_target_raw(d) : 0;
   const struct gl_hw_driver *driver=w32_gdi_render3d(GL_HW_VERSION);
   if (!b || !driver || driver->version!=GL_HW_VERSION || driver->bytes!=sizeof(*driver) || !driver->query) return 0;
+  unsigned width=(unsigned)b->width,height=(unsigned)b->height;
+  if(mode[0] && mode[1]) {
+    if(width>mode[0]) width=mode[0];
+    if(height>mode[1]) height=mode[1];
+  }
   unsigned mask=0;
   int transient=0;
   for (int n=0;n<FORMAT_COUNT;n++) {
-    struct gl_hw_format f={(unsigned)b->width,(unsigned)b->height,formats[n].depth,
+    struct gl_hw_format f={width,height,formats[n].depth,
       formats[n].stencil,formats[n].color==16};
     struct gl_hw_caps caps={0};
     if (gdi_render3d_rank(driver,h,&f,&caps)) mask|=1u<<n;
@@ -57,11 +63,16 @@ static unsigned accelerated_formats(HDC h,struct dc *d) {
    * formats (DescribePixelFormat). A family with a ranking keeps it; an
    * owner that did not answer (timeout, busy) is not ranked otherwise:
    * nothing is accelerated now, as before, and the next call asks again. */
-  if (mask || transient) return mask;
+  if (transient) return 0;
+  if (mask) return mask;
   for (int n=0;n<FORMAT_COUNT;n++) {
-    struct gl_hw_format f={(unsigned)b->width,(unsigned)b->height,formats[n].depth,
+    struct gl_hw_format f={width,height,formats[n].depth,
       formats[n].stencil,formats[n].color==16};
-    if (gdi_render3d_drm_rank(driver,&f)) mask|=1u<<n;
+    int rank=gdi_render3d_drm_rank(driver,&f);
+    /* A partial set loses formats permanently in WineD3D's enumeration.
+     * Defer the whole answer on contention; the next call asks again. */
+    if(rank<0) return 0;
+    if(rank) mask|=1u<<n;
   }
   return mask;
 }
@@ -95,18 +106,27 @@ static PIXELFORMATDESCRIPTOR describe(int n,unsigned accelerated) {
  * started). Windows 98 runs most USER and GDI calls under one lock (Win16Mutex),
  * so no order exists between them there; with two locks the order is fixed
  * and GDI takes nothing of USER's while it holds its own. */
-static unsigned screen_depth(void) {
+static unsigned screen_depth(DWORD *extent) {
   DWORD mode[3] = {0, 0, 0};
   BOOL(W32API * full)(DWORD *) = 0;
+  BOOL(W32API * caps)(DWORD *) = 0;
 #ifdef W32_HOST_MODEL
   full = w32_user_display_mode;
+  caps = w32_user_display_caps;
 #else
   void *m = GetModuleHandleA("user32.dll");
   full = m ? GetProcAddress(m, "w32_user_display_mode") : 0;
+  caps = m ? GetProcAddress(m, "w32_user_display_caps") : 0;
 #endif
-  if (!full || !full(mode))
-    return 0;
-  return mode[2] == 16 || mode[2] == 15 ? 16 : mode[2] >= 24 ? 32 : 0;
+  unsigned depth=0;
+  if(full && full(mode)) {
+    depth=mode[2] == 16 || mode[2] == 15 ? 16 : mode[2] >= 24 ? 32 : 0;
+    extent[0]=mode[0];extent[1]=mode[1];
+  }
+  /* Like opengl32 caps_extent_mode: physical desktop first, this
+   * process's full-screen mode as fallback. Both calls precede GDI's lock. */
+  if(caps && caps(mode) && mode[0] && mode[1]) { extent[0]=mode[0];extent[1]=mode[1]; }
+  return depth;
 }
 /* fx-hlplay-gl round 2 (lead decision 4): the formats the driver offers as
  * accelerated are those of the current display depth, as a Windows 98 ICD
@@ -133,8 +153,8 @@ static unsigned screen_depth(void) {
  * desktop colour depth); Khronos forum "PixelFormat enumeration" (the
  * accelerated formats enumerated have the colour depth of the current
  * display mode). */
-static unsigned offered_formats(HDC h, struct dc *d, unsigned depth, unsigned *depth_out) {
-  unsigned mask = accelerated_formats(h, d), same = 0;
+static unsigned offered_formats(HDC h, struct dc *d, unsigned depth, const DWORD *mode, unsigned *depth_out) {
+  unsigned mask = accelerated_formats(h, d, mode), same = 0;
   for (int n = 0; depth && n < FORMAT_COUNT; n++)
     if (formats[n].color == depth && (mask & (1u << n)))
       same |= 1u << n;
@@ -144,7 +164,8 @@ static unsigned offered_formats(HDC h, struct dc *d, unsigned depth, unsigned *d
 }
 int W32API DescribePixelFormat(HDC h, int n, unsigned size,
                                PIXELFORMATDESCRIPTOR *out) {
-  unsigned screen = out ? screen_depth() : 0;
+  DWORD mode[2]={0};
+  unsigned screen = out ? screen_depth(mode) : 0;
   GDI_GUARD;
   if (!gdi_dc(h))
     return 0;
@@ -156,7 +177,7 @@ int W32API DescribePixelFormat(HDC h, int n, unsigned size,
   if (out) {
     if (size < 40)
       return 0;
-    *out = describe(n,offered_formats(h,gdi_dc(h),screen,0));
+    *out = describe(n,offered_formats(h,gdi_dc(h),screen,mode,0));
   }
   return FORMAT_COUNT;
 }
@@ -166,7 +187,8 @@ static unsigned precision_cost(unsigned have, unsigned want) {
   return have >= want ? have - want : 256 + want - have;
 }
 int W32API ChoosePixelFormat(HDC h, const PIXELFORMATDESCRIPTOR *p) {
-  unsigned screen = screen_depth();
+  DWORD mode[2]={0};
+  unsigned screen = screen_depth(mode);
   GDI_GUARD;
   if (!gdi_dc(h) || !p || p->nSize != 40 || p->nVersion != 1 ||
       p->iPixelType != PFD_TYPE_RGBA ||
@@ -175,7 +197,7 @@ int W32API ChoosePixelFormat(HDC h, const PIXELFORMATDESCRIPTOR *p) {
     return 0;
   unsigned required = p->dwFlags & (PFD_DRAW_TO_WINDOW | PFD_DRAW_TO_BITMAP |
                                      PFD_SUPPORT_OPENGL | PFD_SUPPORT_GDI);
-  unsigned depth_now=0, accelerated=offered_formats(h,gdi_dc(h),screen,&depth_now);
+  unsigned depth_now=0, accelerated=offered_formats(h,gdi_dc(h),screen,mode,&depth_now);
   unsigned best_class=~0u;
   unsigned best_cost = ~0u;
   int best = 0;

@@ -247,7 +247,8 @@ static int submit(struct intel_engine *s, const uint32_t *words, unsigned n,
 static int sync_engine(void *ctx)
 {
     struct intel_engine *s=ctx;
-    if (s->handed && s->delegate) return s->delegate->sync(s->delegate->ctx);
+    const struct accel_ops *delegate = __atomic_load_n(&s->delegate, __ATOMIC_ACQUIRE);
+    if (s->handed && delegate) return delegate->sync(delegate->ctx);
     if (!s->active || s->quarantined) return s->cpu_safe ? 0 : -EIO;
     struct intel_wait b=budget(s);
     return submit(s,0,0,&b);
@@ -353,7 +354,8 @@ static uint32_t control(struct intel_engine *s, unsigned rop, unsigned pitch)
 static int fill(void *ctx, const struct fb_rect *r, uint32_t color)
 {
     struct intel_engine *s=ctx;
-    if (s->handed && s->delegate) return s->delegate->fill_rect(s->delegate->ctx,r,color);
+    const struct accel_ops *delegate = __atomic_load_n(&s->delegate, __ATOMIC_ACQUIRE);
+    if (s->handed && delegate) return delegate->fill_rect(delegate->ctx,r,color);
     if (!s->active || s->quarantined) return -EIO;
     if (!rect_valid(s,r)) { s->fallbacks++; return -EOPNOTSUPP; }
     uint32_t p[]={command(s,XY_FILL),control(s,0xf0,s->fb.pitch),
@@ -375,7 +377,8 @@ static void copy_packet(struct intel_engine *s, uint32_t p[8], uint32_t dest,
 static int copy(void *ctx, const struct fb_rect *r, int32_t dx, int32_t dy)
 {
     struct intel_engine *s=ctx;
-    if (s->handed && s->delegate) return s->delegate->copy_rect(s->delegate->ctx,r,dx,dy);
+    const struct accel_ops *delegate = __atomic_load_n(&s->delegate, __ATOMIC_ACQUIRE);
+    if (s->handed && delegate) return delegate->copy_rect(delegate->ctx,r,dx,dy);
     if (!s->active || s->quarantined) return -EIO;
     struct fb_rect dst={dx,dy,r ? r->width : 0,r ? r->height : 0};
     if (!rect_valid(s,r) || !rect_valid(s,&dst)) { s->fallbacks++; return -EOPNOTSUPP; }
@@ -457,7 +460,8 @@ static int flip(void *ctx,uint32_t row,bool wait)
 static bool cpu_ready(void *ctx)
 {
     struct intel_engine *s=ctx;
-    return s->handed && s->delegate ? s->delegate->cpu_ready(s->delegate->ctx) : s->cpu_safe;
+    const struct accel_ops *delegate = __atomic_load_n(&s->delegate, __ATOMIC_ACQUIRE);
+    return s->handed && delegate ? delegate->cpu_ready(delegate->ctx) : s->cpu_safe;
 }
 
 int intel_engine_selfcheck(struct intel_engine *s,uint64_t deadline)
@@ -509,7 +513,8 @@ int intel_engine_selfcheck(struct intel_engine *s,uint64_t deadline)
 static unsigned caps(void *ctx)
 {
     struct intel_engine *s=ctx;
-    if (s->handed && s->delegate) return s->delegate->capabilities(s->delegate->ctx)&1u;
+    const struct accel_ops *delegate = __atomic_load_n(&s->delegate, __ATOMIC_ACQUIRE);
+    if (s->handed && delegate) return delegate->capabilities(delegate->ctx)&1u;
     return s->active && !s->quarantined ? 1u : 0;
 }
 static void set_pause(void *ctx, int (*pause)(void *), void *arg)

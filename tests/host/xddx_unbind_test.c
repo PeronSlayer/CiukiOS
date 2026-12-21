@@ -14,6 +14,13 @@
 #include "xddx.h"
 
 static unsigned live;
+static const void *glx_provider_root;
+unsigned __real_xddx_glx_references(uint32_t, uint32_t);
+unsigned __wrap_xddx_glx_references(uint32_t lo, uint32_t hi)
+{
+    uint32_t at = (uint32_t)(uintptr_t)glx_provider_root;
+    return __real_xddx_glx_references(lo, hi) + (glx_provider_root && at >= lo && at < hi);
+}
 static void *allocate(void *ctx, unsigned long size) { (void)ctx; void *p = calloc(1, size); if (p) live++; return p; }
 static void release(void *ctx, void *p, unsigned long size) { (void)ctx; assert(p && size && live); live--; free(p); }
 static void delay(void *ctx, unsigned us) { (void)ctx; (void)us; }
@@ -66,6 +73,12 @@ int main(void)
     struct xddx *p = NULL;
     assert(xddx_open(&module.port, &pci, &module.sv, NULL, 0, &p) == 0 && p && xddx_current == p);
     unsigned open_refs = xddx_references(lo, hi);
+    /* The common scanner must dispatch the GLX retained-provider scan,
+     * even if the run's ordinary port/services roots did not change. */
+    glx_provider_root = module.data;
+    assert(xddx_references(lo, hi) == open_refs + 1);
+    glx_provider_root = NULL;
+    assert(xddx_references(lo, hi) == open_refs);
     assert(open_refs == 2);                              /* p->driver, p->sv (p itself is the allocator's) */
     assert(!xddx_references(hi, hi + 4096));             /* only the module's range counts */
     /* Exported mutable data a driver may store into is scanned too. */

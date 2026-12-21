@@ -97,10 +97,10 @@ unsigned long ciuki_i810_jiffies(void);
 void udelay(unsigned long);
 
 /* ---- wait queues, scheduling, locks ---------------------------------------- */
-/* Uniprocessor, non-preemptible kernel: the module's paths never sleep (its
- * waits are udelay loops); the contended DRM lock wait of ../services.c
- * sleeps through the owner. struct_mutex and the lock spinlock are the
- * nesting record only. */
+/* UP kernel, but the platform delay can yield. Module entry scopes save
+ * and restore the current device; busy excludes same-device DMA entry
+ * while quiescence waits. Contended DRM locks sleep through the owner.
+ * struct_mutex and the lock spinlock record upstream nesting only. */
 typedef struct { int waiters; unsigned int wakeups; } wait_queue_head_t;
 #define init_waitqueue_head(q) ((void)((q)->waiters = 0, (q)->wakeups = 0))
 #define wake_up_interruptible(q) ((void)((q)->wakeups++))

@@ -19,7 +19,8 @@ void GlxSetVisualConfigs(int count, __GLXvisualConfig *configs, void **privates)
     if (!copy || !private_copy) { xfree(copy); xfree(private_copy); return; }
     memcpy(copy, configs, (unsigned)count * sizeof(*copy));
     memcpy(private_copy, privates, (unsigned)count * sizeof(*private_copy));
-    *g = (xddx_glx_screen){0, copy, private_copy, count, serverGeneration};
+    *g = (xddx_glx_screen){.pGlxVisual = copy, .pVisualPriv = private_copy,
+        .pending = count, .generation = serverGeneration};
 }
 
 Bool xddx_glx_bind(ScreenPtr screen, const VisualID *ids, unsigned count)
@@ -65,6 +66,7 @@ void xddx_glx_release(unsigned long owner)
     /* Only after the display owner's drain proof and resource destructors;
      * private values are borrowed from the DDX, never freed here. */
     for (unsigned i = 0; i < XDDX_MAX_SCREENS; i++) if (owner == ~0ul || owner == i + 1) {
+        if (p->glx[i].contexts || p->glx[i].drawables || p->glx[i].busy) continue;
         xfree(p->glx[i].pGlxVisual);
         xfree(p->glx[i].pVisualPriv);
         memset(&p->glx[i], 0, sizeof(p->glx[i]));

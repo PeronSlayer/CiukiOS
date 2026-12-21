@@ -96,7 +96,7 @@ class VesaDdxTests(unittest.TestCase):
                           'R5', 'X8',
                           # fx-intelops round 5: dri.c compiled whole (L1 retired), its SIGIO/NEW_CTX
                           # reads (L3-L5), drimodule.c's extern (L6), the ScreenRec cursor type (L7)
-                          'L3', 'L4', 'L5', 'L6', 'L7'})
+                          'L3', 'L4', 'L5', 'L6', 'L7', 'L8', 'L9', 'L10', 'L11', 'L12'})
 
     def test_driver_model(self):
         with self.folder() as temp:

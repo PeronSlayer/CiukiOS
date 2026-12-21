@@ -46,6 +46,7 @@ extern Bool xddx_legacy_busy(void) __attribute__((weak));
 extern Bool xddx_client_active(ClientPtr) __attribute__((weak));
 extern WindowPtr xddx_legacy_lookup(XID, ClientPtr) __attribute__((weak));
 extern void xddx_glx_release(unsigned long) __attribute__((weak));
+extern unsigned xddx_glx_references(uint32_t, uint32_t) __attribute__((weak));
 /* The protocol/extension/cursor-record vocabulary of fx-svga round 2
  * (xf86-video-vmware); reached by ports through the extnsionst.h,
  * cursorstr.h, randrstr.h, damage.h and panoramiXproto.h wrappers. */
@@ -1096,7 +1097,8 @@ char *xf86FindOptionValue(pointer options, const char *name)
         if (xf86nameCompare(list->opt_name, name) == 0) return list->opt_val ? list->opt_val : (char *)"";
     return NULL;
 }
-/* common/xf86Config.c: the parsed configuration. The native server reads
+/* common/xf86Globals.c:153 defines xf86configptr (xf86Config.c assigns
+ * the parsed configuration). The native server reads
  * no xorg.conf; like Xorg without one (xf86AutoConfig) it has a
  * configuration with no Device section list, so a driver that looks its
  * own section up (xf86-video-intel 2.21.15 intel_module.c
@@ -1351,6 +1353,7 @@ unsigned xddx_references(uint32_t lo, uint32_t hi)
      * pointer handle. */
     n += xddx_in(ConfiguredMonitor, lo, hi) + xddx_in(inputInfo.pointer, lo, hi);
     if (xddx_events_references) n += xddx_events_references(lo, hi);
+    if (xddx_glx_references) n += xddx_glx_references(lo, hi);
     return n;
 }
 /* fx-kmod K2 (KM10.4 step 4, KM10.5 step 6): the display binding's end,
@@ -1939,14 +1942,15 @@ Bool xf86LoaderCheckSymbol(const char *name)
      * start with a DRM provider (server.c xddx_open, ModuleDefaults). The
      * GLX module's GlxSetVisualConfigs stays unresolvable: the server has
      * no GLX extension module (decision R5-4 keeps Radeon UMS DRI1 gated). */
-    if (name && !xf86NameCmp(name, "drmAvailable") && xddx_current && xddx_current->dri_module_loaded &&
-        xddx_drm_available()) return TRUE;
+    if (name && xddx_current && xddx_current->dri_module_loaded &&
+        ((!xf86NameCmp(name, "drmAvailable") && xddx_drm_available()) ||
+         !xf86NameCmp(name, "DRIQueryVersion") || !xf86NameCmp(name, "DRICreatePCIBusID"))) return TRUE;
     /* fx-intelops round 4: DRI2Version, the entry of the dri2 module that
      * 1.7.7 loads by default (xf86Config.c 116-118 ModuleDefaults) and that
      * this server has built in (dri2.c); xf86-video-intel 2.21.15
      * I830DRI2ScreenInit (intel_dri.c 1563-1570) asks for it. */
     static const char *const built_in[] = {"vgaHWFreeHWRec", "vgaHWGetHWRec", "vgaHWSetStdFuncs",
-        "DRIQueryVersion", "DRICreatePCIBusID", "DRI2Version"}; /* record utilities; drmAvailable above, never GLX */
+        "DRI2Version"}; /* dri symbols above, never GLX */
     for (unsigned i = 0; name && i < sizeof(built_in) / sizeof(*built_in); i++) {
         const char *a = name, *b = built_in[i];
         while (*a && *a == *b) { a++; b++; }

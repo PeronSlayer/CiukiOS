@@ -15,6 +15,44 @@ def run(command, **kw):
 
 
 class LegacyDrm(unittest.TestCase):
+    def test_dri_context_allocation(self):
+        folder = ROOT / 'build/host'
+        folder.mkdir(exist_ok=True, parents=True)
+        with tempfile.TemporaryDirectory(prefix='xddx-dri-oom-', dir=folder) as temp:
+            binary = Path(temp) / 'dri-oom'
+            run(['clang', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                 '-Wno-unused-parameter', '-Wno-unused-function', '-Wno-sign-compare',
+                 '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                 '-ffunction-sections', '-fdata-sections', *RECIPE['SERVER_DEFINES'],
+                 *RECIPE['server_includes'](False), ROOT / 'tests/host/xddx_dri_allocation_test.c',
+                 '-Wl,--gc-sections', '-o', binary])
+            run([binary])
+
+    def test_glx_client_records(self):
+        folder = ROOT / 'build/host'
+        folder.mkdir(exist_ok=True, parents=True)
+        with tempfile.TemporaryDirectory(prefix='xddx-glx-', dir=folder) as temp:
+            binary = Path(temp) / 'glx'
+            run(['clang', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                 '-Wno-unused-parameter', '-Wno-unused-function', '-Wno-sign-compare',
+                 '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                 *RECIPE['SERVER_DEFINES'], *RECIPE['server_includes'](False),
+                 ROOT / 'tests/host/xddx_glx_dri_test.c', SERVER / 'glx_dri.c', '-o', binary])
+            run([binary])
+
+    def test_sigio_allocation_and_replacement(self):
+        folder = ROOT / 'build/host'
+        folder.mkdir(exist_ok=True, parents=True)
+        with tempfile.TemporaryDirectory(prefix='xddx-sigio-', dir=folder) as temp:
+            binary = Path(temp) / 'sigio'
+            run(['clang', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                 '-Wno-unused-parameter', '-Wno-unused-function', '-Wno-sign-compare',
+                 '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                 '-ffunction-sections', '-fdata-sections', *RECIPE['SERVER_DEFINES'],
+                 *RECIPE['server_includes'](False), ROOT / 'tests/host/xddx_sigio_test.c',
+                 SERVER / 'dri.c', SERVER / 'events.c', '-Wl,--gc-sections', '-o', binary])
+            run([binary])
+
     def test_view_and_transport(self):
         run(['python3', '-B', SERVER / 'drm_legacy_generate.py', '--check'])
         folder = ROOT / 'build/host'

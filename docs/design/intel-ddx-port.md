@@ -1467,3 +1467,70 @@ Mesa/WGL composition and admission.
   `ci810_platform` (`i810/drm_owner.c`) and `i810/mesa_module.c` are linked
   but nothing in the module creates the owner
   (`docs/design/i810-drm-complete.md` section 11).
+
+## Round 7: operational legacy owner and refusal ordering (2026-12-20)
+
+Lead decision R6-D3 installs `intelddx/driver.c`, `owner.c` and the
+existing whole legacy-DDX recipe in INTEL.CKM instead of i810/driver.c.
+The module keeps one shared X server, one agpgart provider and one Linux
+i810 DRM device. The native i8103d objects remain the Mesa transport's
+compatibility closure; the display descriptor is the DDX's. A live
+published DRI1 master selects the module transport. This does not add
+window presentation to that transport: its existing module-present
+refusal remains an outstanding operational admission item.
+
+The display core lends its activation task an internal synchronous
+native-start transaction. Foreign tasks remain excluded. Automatic
+handback runs outside the presenter, after scanout withdrawal, under
+the same display change; it closes rendering clients before destroying
+the X master and restores the original aperture translations before
+firmware presentation. Refused idle/close retains the transaction.
+Failed admission returns through the existing software/firmware policy
+only after successful rollback; an unproved DMA writer remains contained.
+
+The owner wires read-only VBE/DDC through the existing BIOSVM broker
+with its four exact VGA/font/register resource generations. The adapter
+marshals 4F00 info (normalized/scrubbed) and 4F15 capability/base-EDID
+queries into its allocated low-memory page. It grants no mode-setting
+or guest endpoint. Real-memory views are limited to currently allocated
+pages; freed pages and unrelated firmware addresses are refused. EDID is
+copied into the owner's monitor catalogue;
+the shared decoder and timing limits veto unsupported modes. The
+original server still parses EDID and chooses modes. Firmware 32-bpp
+startup uses I810PreInit's 16-bit default because this DDX has no 32-bit
+scanout; explicit 8/15/16/24-bit requests retain their depth.
+
+For i915, stop refuses unrelated open files/executions before destroying
+the UXA server. Closing X explicitly checks/restores the upstream fbdev
+console when another file postponed lastclose. ENOMEM/EACCES/EAGAIN/
+EBUSY are retryable and retain the delegate/front; EIO/EFAULT or a latched
+provider fault quarantines and invokes the existing KMS containment.
+Containment never treats a firmware mode set as a DMA retirement proof.
+Flink, copy and flink_put share the UXA operation scope. Engine readers
+acquire-load one delegate snapshot; publishers release-store it.
+
+The owner regression also compiles four terminal fault cases: EIO and
+EFAULT on both 855GM and 945GM. They require delegate withdrawal, retained
+DMA-visible storage, blocked CPU/firmware access and no subsequent GPU
+work or storage release from draw/poll/blank/stop. Their execution remains
+an outside-sandbox gate. These are containment tests, not evidence of
+successful console/firmware fallback: `kms_contain` revokes the lease and
+abandons the module, and there is no later retirement/restore service for
+that retained binding. The directive's fault-to-firmware recovery remains
+open; neither a successful VBE call nor an idle model is such a service.
+
+GDI ranks the current drawable at the physical-mode-clamped extent,
+queried before taking GDI's lock. The 64-bit USER lock-order fixture's
+engine pthread therefore now makes a real display syscall; its records
+must be below 4 GiB, just like the main fixture's ucontext stack. It uses
+a page-aligned MAP_32BIT stack with explicit guard pages and frees it
+after joining. This is a host boundary correction, not a bypass of the
+display query. [pthread_attr_setstack](https://man7.org/linux/man-pages/man3/pthread_attr_setstack.3.html)
+specifies the caller-owned mapping and guard responsibility.
+
+Sources: [Intel 2.21.15](https://www.x.org/releases/individual/driver/xf86-video-intel-2.21.15.tar.bz2),
+[DRM KMS helpers](https://docs.kernel.org/6.1/gpu/drm-kms-helpers.html),
+[xorg-server 1.7.7](https://www.x.org/releases/individual/xserver/xorg-server-1.7.7.tar.bz2),
+and the pinned source lines in the Round 7 implementer report. Resource
+Kit display fallback supports the shared DIB/firmware policy; it is not
+an Intel register specification.

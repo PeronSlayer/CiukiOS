@@ -177,6 +177,13 @@ int xf86InstallSIGIOHandler(int fd, void (*f)(int, void *), void *closure)
 {
     struct xddx *p = xddx_current;
     if (!p || !f || !xddx_drm_fd_valid(fd)) return 0;
+    /* sigio.c 1.7.7 201-206: installing again replaces this descriptor's
+     * callback and closure, including when an earlier slot is free. */
+    for (unsigned i = 0; i < sizeof(p->sigio) / sizeof(*p->sigio); i++)
+        if (p->sigio[i].f && p->sigio[i].fd == fd) {
+            p->sigio[i] = (struct xddx_sigio){fd, f, closure, p->alloc_owner};
+            return 1;
+        }
     for (unsigned i = 0; i < sizeof(p->sigio) / sizeof(*p->sigio); i++) {
         if (p->sigio[i].f) continue;
         p->sigio[i] = (struct xddx_sigio){fd, f, closure, p->alloc_owner};

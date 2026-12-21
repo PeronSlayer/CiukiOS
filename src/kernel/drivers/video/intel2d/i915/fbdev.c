@@ -227,6 +227,22 @@ int i915_port_console(struct i915_port *p, struct i915_port_console *out)
     if (!out) return -EINVAL;
     return console_run(p, console_fn, out);
 }
+static void flush_commit_cleanup(void);
+static int console_restore_fn(void *arg)
+{
+    struct i915_port *p = arg;
+    struct drm_device *dev = &p->i915->drm;
+    if (!dev->fb_helper || p->display_suspended) return -ENODEV;
+    if (!drm_master_internal_acquire(dev)) return -EBUSY;
+    drm_master_internal_release(dev);
+    int e = drm_fb_helper_restore_fbdev_mode_unlocked(dev->fb_helper);
+    flush_commit_cleanup();
+    return e;
+}
+int i915_port_console_restore(struct i915_port *p)
+{
+    return console_run(p, console_restore_fn, p);
+}
 /* fx-intelops round 4 (i915_port.h i915_port_scanout): the master's front
  * as the planes scan it out, read under the mode-setting locks as
  * console_fn reads the console's (one layer operation: no commit runs in

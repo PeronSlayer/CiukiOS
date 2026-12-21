@@ -12,9 +12,12 @@
 #include <ciuki/kpages.h>
 #include <ciuki/hw_delay.h>
 #include <ciuki/timing.h>
+#include <ciuki/sync.h>
 #include <ciuki/vga_ports.h>
 #include <ciuki/fbdev_native.h>
 #include <ciuki/indexed_palette.h>
+#include <ciuki/edid.h>
+#include <ciuki/vbe_timing.h>
 #include "../../../../../third_party/xf86-video-intel-2.21.15/ciuki/intel_port.h"
 
 #define REGISTER_BYTES 0x80000u
@@ -187,6 +190,58 @@ static void sv_delay(void *ctx, unsigned us) { (void)ctx; intel_owner_delay(us);
 static uint64_t sv_now(void *ctx) { (void)ctx; return intel_owner_now(); }
 static void *sv_alloc(void *ctx, size_t bytes) { (void)ctx; return intel_owner_alloc(bytes); }
 static void sv_free(void *ctx, void *p, size_t bytes) { (void)ctx; intel_owner_free(p, bytes); }
+static int sv_ddc(void *ctx, struct xddx_regs *r)
+{
+    struct intel_ddx_owner *o = ctx;
+    int e = access(o);
+    if (e) return e;
+    o->bios.deadline_ms = deadline_after_ms(2000);
+    return o->firmware_ddc.int10(o->firmware_ddc.ctx, r);
+}
+static void *sv_real_alloc(void *ctx, unsigned n, uint32_t *linear)
+{
+    struct intel_ddx_owner *o = ctx;
+    return access(o) ? NULL : o->firmware_ddc.real_alloc(o->firmware_ddc.ctx, n, linear);
+}
+static void sv_real_free(void *ctx, void *p, unsigned n)
+{ struct intel_ddx_owner *o = ctx; o->firmware_ddc.real_free(o->firmware_ddc.ctx, p, n); }
+static const void *sv_real_view(void *ctx, uint32_t linear)
+{
+    struct intel_ddx_owner *o = ctx;
+    return access(o) ? NULL : o->firmware_ddc.real_view(o->firmware_ddc.ctx, linear);
+}
+static int sv_monitor(void *ctx, const uint8_t base[128])
+{
+    struct intel_ddx_owner *o = ctx;
+    if (access(o)) return -EIO;
+    if (!ciuki_edid_valid(base)) return -EINVAL;
+    memcpy(o->monitor_edid, base, 128); o->monitor_valid = true;
+    return 0;
+}
+static bool sv_mode(void *ctx, unsigned w, unsigned h)
+{
+    struct intel_ddx_owner *o = ctx;
+    if (access(o)) return false;
+    struct ciuki_monitor_info monitor;
+    if (!o->monitor_valid || !ciuki_edid_decode(o->monitor_edid, &monitor)) return true;
+    return ciuki_monitor_mode_allows(&monitor, w, h, w == o->firmware.width && h == o->firmware.height);
+}
+static bool sv_timing(void *ctx, uint32_t clock, unsigned ht, unsigned vt)
+{
+    struct intel_ddx_owner *o = ctx;
+    return !access(o) && (!o->monitor_valid || vbe_timing_limits(o->monitor_edid, clock, ht, vt));
+}
+static void sv_log(void *ctx, const char *format, va_list args)
+{
+    (void)ctx;
+#ifndef INTEL_DDX_OWNER_HOST
+    char line[512];
+    kvsnprintf(line, sizeof(line), format, args);
+    klog("[i810-ddx] %s", line);
+#else
+    (void)format; (void)args;
+#endif
+}
 static int sv_config(void *ctx, unsigned at, uint32_t *v)
 { struct intel_ddx_owner *o = ctx; return access(o) ? -EIO : intel_owner_config(o->function, at, v); }
 static int sv_host(void *ctx, unsigned at, uint32_t *v)
@@ -346,6 +401,16 @@ static int front_access(void *ctx, fbdev_native_map_fn fn, void *map_ctx)
 }
 static bool draw_ready(struct intel_ddx_owner *o)
 { return o && active == o && o->ddx && o->lent && !o->closing && !o->faulted && !o->callback_busy; }
+static int clients_stopped(struct intel_ddx_owner *o)
+{
+    if (!o->drm) return 0;
+    struct ci810_device *d = i810_drm_owner_device(o->drm);
+    int e = ci810_stop_ready(d);
+    if (e) return e;
+    struct ci810_stats s;
+    ci810_stats_get(d, &s);
+    return s.open_files > (ci810_has_master(d) ? 1u : 0u) ? -EBUSY : 0;
+}
 static int draw_begin(struct intel_ddx_owner *o)
 {
     if (!draw_ready(o)) return -EIO;
@@ -422,6 +487,9 @@ static int native_stop(void *ctx)
 {
     struct intel_ddx_owner *o = ctx;
     if (!o || active != o || o->callback_busy) return -EBUSY;
+    int preflight = o->before_stop ? o->before_stop(o->stop_ctx) : 0;
+    if (!preflight) preflight = clients_stopped(o);
+    if (preflight) return preflight;
     o->closing = true; o->cpu_safe = false;
     int e = access(o);
     if (e) return e;
@@ -433,6 +501,7 @@ static int native_stop(void *ctx)
     if (!sync && (intel_ddx_capabilities(o->ddx) & 2)) e = intel_ddx_cursor_show(o->ddx, false);
     return e;
 }
+static int owner_handback(void *ctx) { return intel_ddx_owner_end_in_change(ctx); }
 int intel_ddx_owner_publish(struct intel_ddx_owner *o)
 {
     if (!draw_ready(o) || !o->changing) return -EIO;
@@ -475,11 +544,16 @@ int intel_ddx_owner_publish(struct intel_ddx_owner *o)
     e = fbdev_native_publish(&o->aperture, &o->front, front_access, o, &o->publication);
     if (e) return e; /* end handles a retained failed-publication view too */
 attach:
+    if (o->automatic_handback) {
+        e = fbdev_native_handback(o->publication, owner_handback);
+        if (e) return e;
+        o->automatic_handback = false; /* already installed, including attach retries */
+    }
     e = fbdev_native_attach(&o->aperture, o->publication, 0, &o->ops);
     if (!e) { o->attached = true; o->cpu_safe = true; }
     return e;
 }
-int intel_ddx_owner_end(struct intel_ddx_owner *o)
+static int owner_end(struct intel_ddx_owner *o, bool keep_change)
 {
     if (!o || active != o) return -EINVAL;
     if (o->callback_busy) return -EBUSY;
@@ -489,12 +563,16 @@ int intel_ddx_owner_end(struct intel_ddx_owner *o)
         if (fbdev_native_attached()) {
             e = fbdev_change_begin();
             if (e) return e;
+            /* An automatic handback already completed our teardown in
+             * this call's change. Only its caller ends that change. */
+            if (active != o) { if (!keep_change) fbdev_change_end(); return 0; }
         }
         o->attached = false;
     }
     /* Upstream may dereference its ring mapping before its next MMIO read.
      * Refuse before entering it when authority was lost, retaining all RAM. */
     if ((o->ddx || o->lent) && (e = access(o))) return e;
+    if ((e = clients_stopped(o))) return e;
     if (o->native_pending) {
         e = fbdev_native_withdraw(&o->aperture, o->publication);
         /* Token zero and EINVAL with valid immutable aperture authority:
@@ -562,11 +640,13 @@ int intel_ddx_owner_end(struct intel_ddx_owner *o)
         e = fbdev_change_commit(&o->firmware);
         if (e) return e;
     }
-    if (o->changing) fbdev_change_end();
+    if (o->changing && !keep_change) fbdev_change_end();
     memset(o, 0, sizeof(*o));
     active = NULL;
     return 0;
 }
+int intel_ddx_owner_end(struct intel_ddx_owner *o) { return owner_end(o, false); }
+int intel_ddx_owner_end_in_change(struct intel_ddx_owner *o) { return owner_end(o, true); }
 int intel_ddx_owner_begin(struct intel_ddx_owner *o, const struct pci_func *p,
                          const struct xddx_layout *layout, const struct xddx_mode *mode)
 {
@@ -622,7 +702,18 @@ int intel_ddx_owner_begin(struct intel_ddx_owner *o, const struct pci_func *p,
         .reg_read = sv_read, .reg_write = sv_write, .port_in = sv_in, .port_out = sv_out,
         .read = sv_checked_read, .write = sv_checked_write, .port_read = sv_port_read, .port_write = sv_port_write,
         .delay_us = sv_delay, .now_us = sv_now, .alloc = sv_alloc, .free = sv_free,
-        .config_read = sv_config, .host_config_read = sv_host, .gpu_quiesce = ddx_quiesce};
+        .config_read = sv_config, .host_config_read = sv_host, .gpu_quiesce = ddx_quiesce,
+        .log = sv_log, .monitor_edid = sv_monitor, .mode_allowed = sv_mode, .timing_allowed = sv_timing};
+    const struct xddx_resource *leases[] = {&o->mono, &o->color, &o->font, &o->registers};
+    for (unsigned i = 0; i < XDDX_BIOS_LEASES; i++) {
+        o->bios.handles[i] = leases[i]->handle;
+        o->bios.generations[i] = leases[i]->generation;
+    }
+    biosvm_xddx_ddc_services(&o->bios, &o->firmware_ddc);
+    if (o->firmware_ddc.int10 && o->firmware_ddc.real_alloc && o->firmware_ddc.real_free && o->firmware_ddc.real_view) {
+        o->services.int10 = sv_ddc; o->services.real_alloc = sv_real_alloc;
+        o->services.real_free = sv_real_free; o->services.real_view = sv_real_view;
+    }
     e = xddx_kernel_agp_services(&o->services);
     if (!e) {
         o->agp = o->services;

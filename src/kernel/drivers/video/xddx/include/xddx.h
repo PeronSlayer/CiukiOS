@@ -319,7 +319,8 @@ struct xddx {
      * resolve (xf86LoaderCheckSymbol "drmAvailable", loader.c LoaderSymbol). */
     bool dri_module_loaded;
     /* fx-intelops round 6: hw/xfree86/os-support/shared/sigio.c's handler
-     * table (xf86SigIOFuncs, MAX_FUNCS 16), per server: the DRM descriptors
+     * table (xf86SigIOFuncs; upstream MAX_FUNCS = MAXDEVICES + 1; this
+     * native server has 16 slots), per server: the DRM descriptors
      * a DRI screen asked to be told about (dri.c drmInstallSIGIOHandler),
      * run from the dispatch turn when readable (events.c). */
     struct xddx_sigio { int fd; void (*f)(int, void *); void *closure; unsigned long owner; } sigio[16];

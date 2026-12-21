@@ -39,6 +39,21 @@
 #define I915_OWNER_UXA 1
 #include "i915_owner_test.c"
 #include "../../src/kernel/drivers/video/intelddx/uxa_port.h"
+static int fill_error, present_error;
+int __real_intel_uxa_fill(struct xddx *, int, int, int, int, uint32_t);
+int __wrap_intel_uxa_fill(struct xddx *p, int x, int y, int w, int h, uint32_t pixel)
+{
+    int e = fill_error; fill_error = 0;
+    return e ? e : __real_intel_uxa_fill(p, x, y, w, h, pixel);
+}
+int __real_intel_uxa_present(struct xddx *, uint32_t, uint32_t, uint32_t, uint32_t, int, int,
+                            const struct intel_uxa_box *, unsigned);
+int __wrap_intel_uxa_present(struct xddx *p, uint32_t name, uint32_t pitch, uint32_t w, uint32_t h, int x, int y,
+                            const struct intel_uxa_box *boxes, unsigned count)
+{
+    int e = present_error; present_error = 0;
+    return e ? e : __real_intel_uxa_present(p, name, pitch, w, h, x, y, boxes, count);
+}
 
 /* ---- the CPU PTE transport (i915_native_vm_test.c's, host mmap) ---------- */
 struct host_alias { struct host_alias *next; struct vmm_alias *view; };
@@ -303,6 +318,46 @@ static int uxa_scenario(const char *scenario, struct linuxdrm_device *dev, const
     service_busy = false;
     CHECK(ops->sync(ops->ctx) == 0 && ops->cpu_ready(ops->ctx));
     compare(want, &s, width, height, bpp, "fallback");
+    const int transient[] = {-ENOMEM, -EAGAIN, -EACCES};
+    for (unsigned i = 0; i < ARRAY_SIZE(transient); i++) {
+        const struct accel_ops *delegate = owner_engine.delegate;
+        fill_error = transient[i];
+        CHECK(ops->fill_rect(ops->ctx, &busy, 0) == transient[i] && !fill_error);
+        CHECK(owner_engine.delegate == delegate && ops->cpu_ready(ops->ctx) && can_draw);
+        compare(want, &s, width, height, bpp, "transient fill leaves the X front intact");
+        fill(want, width, bpp, 8, 8, 8, 8, colour(bpp, i));
+    }
+
+    /* A fault is not a resource refusal. The native execution boundary
+     * cannot grant CPU/firmware access until the DMA writer is retired.
+     * Exercise both errno fault classes on the real server/module owner;
+     * failed retirement intentionally keeps the whole binding reachable.
+     * This tests containment, not successful firmware fallback. */
+    if (!strncmp(scenario, "uxa-fault-", 10)) {
+        fill_error = strstr(scenario, "efault") ? -EFAULT : -EIO;
+        CHECK(ops->fill_rect(ops->ctx, &busy, 0) == -EIO && !fill_error);
+        CHECK(!owner_engine.delegate && !ops->cpu_ready(ops->ctx));
+        CHECK(M.lost && revocations && !can_draw && !guard && !firmware_ready && !ports_free);
+        CHECK(provider && lent && bound_port && host_aliases && kheap_live);
+        struct i915_port_stats stats;
+        i915_port_stats(bound_port, &stats);
+        CHECK(stats.quarantined && stats.files && stats.pages_used);
+        const unsigned tails = M.tail_writes, ptes = M.pte_writes, runs = M.runs_live, frees = M.frees;
+        const unsigned retained_heap = kheap_live;
+        CHECK(ops->fill_rect(ops->ctx, &busy, 0) == -EIO);
+        CHECK(ops->copy_rect(ops->ctx, &busy, 4, 4) == -EIO);
+        CHECK(ops->sync(ops->ctx) == -EIO && !ops->cpu_ready(ops->ctx));
+        provider->poll();
+        CHECK(provider->blank(true) != 0 && provider->firmware_begin() == -EBUSY);
+        CHECK(intel_i915_shutdown() == -EBUSY);
+        CHECK(M.tail_writes == tails && M.pte_writes == ptes && M.runs_live == runs && M.frees == frees);
+        CHECK(kheap_live == retained_heap && !can_draw && !guard && !ports_free && !firmware_ready);
+        compare(want, &s, width, height, bpp, "fault does not write the retained X front");
+        free(want);
+        printf("PASS %s: UXA fault revokes and quarantines, withdraws delegate, blocks CPU/firmware, "
+               "retains DMA-visible storage; later draw/poll/blank/stop emit no work or free\n", scenario);
+        return 0;
+    }
 
     /* A render client (the module's DRM file of a GL process) presents
      * through the owner it registered with. */
@@ -313,11 +368,25 @@ static int uxa_scenario(const char *scenario, struct linuxdrm_device *dev, const
     CHECK(registered && registered->present_bo && registered->present_window_bo);
     struct linuxdrm_file *client = NULL;
     CHECK(!file_open(bound_port, 41, &client) && client);
+    /* R7 finding 1: a refusal must leave the live X front and server
+     * intact. An unrelated render file is not ours to tear down. */
+    CHECK(intel_i915_shutdown() == -EBUSY);
+    struct scan retained = published(&width, &height, &bpp, "refused stop with client");
+    CHECK(retained.base == s.base && retained.stride == s.stride);
+    fill(want, width, bpp, 8, 8, 8, 8, colour(bpp, 3));
+    compare(want, &retained, width, height, bpp, "drawing after refused stop");
     unsigned cpp = bpp / 8, cw = 200, ch = 120;
     uint32_t pitch = 0, frame_handle = client_frame(client, cw, ch, bpp, 1, &pitch);
     struct ciuki_drm_info lease = {.width = cw, .height = ch};
     struct ciuki_drm_present record = {.handle = frame_handle, .offset = 0, .pitch = pitch, .width = cw, .height = ch,
                                        .cpp = cpp};
+    for (unsigned i = 0; i < ARRAY_SIZE(transient); i++) {
+        const struct accel_ops *delegate = owner_engine.delegate;
+        present_error = transient[i];
+        CHECK(registered->present_bo(registered->ctx, client, &record, &lease) == transient[i] && !present_error);
+        CHECK(owner_engine.delegate == delegate && can_draw);
+        compare(want, &s, width, height, bpp, "transient present leaves the X front intact");
+    }
     int e = registered->present_bo(registered->ctx, client, &record, &lease);
     if (e) fprintf(stderr, "uxa owner present: %d %s\n", e, klog_last_uxa);
     CHECK(!e && !klog_x_errors);

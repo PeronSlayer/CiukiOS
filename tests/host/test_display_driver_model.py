@@ -130,7 +130,7 @@ class DisplayDriverTests(unittest.TestCase):
         # fx-kmod integration admits the complete i740 owner and packages the
         # narrow ViRGE verifier. The i740 donor is historical/test-only; never
         # link both definitions of i740_driver into INTEL.CKM.
-        retired = {'drivers/video/i740/driver.c'}
+        retired = {'drivers/video/i740/driver.c', 'drivers/video/i810/driver.c'}
         self.assertFalse(retired & (set(sources) | module_sources))
         by_name = {module['name']: set(module['sources']) for module in modules}
         self.assertTrue({'drivers/video/i740/ddx.c', 'drivers/video/i740/owner.c',
@@ -150,12 +150,9 @@ class DisplayDriverTests(unittest.TestCase):
         # This alternative translation unit is intentionally absent when
         # the production nouveau61/DDX operation table is linked.
         optional = {'drivers/video/nv2d/nv61_absent.c'} if build['NOUVEAU61_LINK'] else set()
-        # fx-intelops: this host-tested display transaction is not installed
-        # until full DRI1/native-front composition and admission are complete.
-        # Account for the exact candidate, and assert it is NOT packaged.
-        candidates = {'drivers/video/intelddx/owner.c'}
-        self.assertTrue(candidates <= expected)
-        self.assertFalse(candidates & (set(sources) | module_sources))
+        # Round 7 decision R6-D3: the DDX transaction replaces the donor.
+        self.assertTrue({'drivers/video/intelddx/driver.c', 'drivers/video/intelddx/owner.c'} <= by_name['INTEL.CKM'])
+        candidates = set()
         # fx-intelops round 6: units built inside another recipe unit's
         # translation unit (the Linux i810 DRM core, part of i810_drm/module.c,
         # whose recipe i810_drm/build.py lists module.c and services.c only).

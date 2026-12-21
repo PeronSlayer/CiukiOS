@@ -129,7 +129,8 @@ def legacy_drm_view():
         parts.append('#line %d "libdrm-2.4.110/xf86drm.c"\n%s\n' %
                      (text.count('\n', 0, match.start()) + 1, body))
     # xf86drmRandom.c whole (HashHash scatters keys with drmRandom), then
-    # xf86drmHash.c whole, each after its license, their includes replaced
+    # xf86drmHash.c whole, each starting after its license block (the view
+    # carries the retained license notice), their includes replaced
     # by the view's (libdrm_macros.h, xf86drm.h, xf86drmRandom.h,
     # xf86drmHash.h: xddx_drm_legacy.h and the headers appended here).
     header = re.sub(r'(?m)^#include [<"][^>"]+[>"]\n', '', (path.parent / 'xf86drmRandom.h').read_text())

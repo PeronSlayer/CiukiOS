@@ -17,6 +17,11 @@ typedef int (*fbdev_native_provider_fn)(void *provider_ctx, fbdev_native_map_fn 
  * or enter another display/DRM service. A descriptor copy cannot be used to
  * bypass the next access's view, owner, BO and fence checks. */
 typedef int (*fbdev_native_pixels_fn)(void *ctx, const struct fb_device *frame);
+/* A native DDX start replaces its firmware frame through the existing
+ * aperture transaction. Only the current accelerator activation worker
+ * may lend its initialization guard to this synchronous callback. Other
+ * callers continue to see initialization in progress. Nothing retained. */
+CKM_EXPORT int fbdev_native_start(int (*activate)(void *), void *ctx);
 
 /* Requires an admitted native aperture, ACTIVE parent, a retained actual
  * front BO/file and module/binding, and the display/DRM lifecycle exclusion.
@@ -27,6 +32,13 @@ typedef int (*fbdev_native_pixels_fn)(void *ctx, const struct fb_device *frame);
 CKM_EXPORT_RETAINS(fbdev_native, fbdev_native_withdraw)
 int fbdev_native_publish(const struct fbdev_aperture_lease *, const struct fb_device *frame,
                          fbdev_native_provider_fn provider, void *provider_ctx, gen_t *publication);
+/* Optional handback of this publication's provider_ctx. After an attached
+ * scanout's stop and CPU revocation, change_begin calls it OUTSIDE the
+ * presenter, inside that same change. It must withdraw the publication and
+ * restore/release its aperture, without ending the caller's change.
+ * A failure retains the closed transaction and all dependent backing. */
+CKM_EXPORT_RETAINS(fbdev_native, fbdev_native_withdraw)
+int fbdev_native_handback(gen_t publication, int (*handback)(void *));
 /* Snapshot contains no CPU pointer; failure leaves output unchanged. */
 CKM_EXPORT int fbdev_native_snapshot(gen_t publication, struct fb_device *out);
 /* Synchronous pixels under presenter + provider BO reservation. No callback

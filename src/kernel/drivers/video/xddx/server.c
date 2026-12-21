@@ -310,6 +310,8 @@ static void generation_end(struct xddx *p, struct xddx_screen *s, bool failed_st
 }
 static int close_screen(struct xddx *p, struct xddx_screen *s)
 {
+    extern bool xddx_glx_screen_busy(ScreenPtr) __attribute__((weak));
+    if (xddx_glx_screen_busy && xddx_glx_screen_busy(&s->screen)) return -16;
     if (p->event_dispatch) return -EBUSY_;
     if (xddx_exa_access_active(&s->screen)) return -EBUSY_;
     if (!s->open && !s->failed_start) return 0;
