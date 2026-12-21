@@ -57,6 +57,8 @@ static int uxa_blank_locked(bool blank);
 static int uxa_destroy_locked(void);
 static bool uxa_fault_result(int);
 static int uxa_start_locked(void *arg);
+static bool uxa_retain_fault(void);
+static int uxa_retire_pending(void);
 
 /* Use the exact X server default modes the Intel DDX adds to panels,
  * including the server's half-size doublescan entries. */
@@ -90,7 +92,7 @@ static void kms_add_size(unsigned width,unsigned height,uint32_t rate)
     (void)kms_mode_add(width,height,16,rate);
     (void)kms_mode_add(width,height,32,rate);
 }
-static int kms_contain(const char *why)
+static int kms_abandon(const char *why)
 {
     /* Revoke first: abandon refuses a still-valid hardware lease. An idle
      * proof was not obtained, so neither BIOS nor CPU drawing is permitted.
@@ -100,6 +102,13 @@ static int kms_contain(const char *why)
     lose(why);
     klog("[display] i915 contained reason=%s abandon=%d firmware=%u",why,e,platform.firmware);
     return -EIO;
+}
+static int kms_contain(const char *why)
+{
+    /* Keep authority while the failed UXA generation awaits its module's
+     * retirement proof. No CPU/firmware grant precedes that proof. */
+    if (uxa_retain_fault()) return -EIO;
+    return kms_abandon(why);
 }
 /* operation_end cannot change the upstream return value. A successful
  * commit is acknowledged only after its view was published and retired. */
@@ -336,7 +345,13 @@ static int kms_firmware_end_locked(void *arg)
     return uxa_back_locked();
 }
 static int kms_poll_locked(void *arg)
-{ (void)arg; return !platform.firmware && !platform.lost && platform.port ? i915_port_poll(platform.port) : 0; }
+{
+    (void)arg;
+    if (platform.firmware || platform.lost || !platform.port) return 0;
+    int e = i915_port_poll(platform.port);
+    int retirement = uxa_retire_pending();
+    return retirement ? retirement : e;
+}
 /* The persistent owner already has the device; do not load or unload it
  * for admission. Share the DRM reservation with DOS, DDX and mode changes. */
 static int kms_probe_locked(void *arg)

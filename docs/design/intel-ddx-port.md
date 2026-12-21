@@ -1534,3 +1534,59 @@ Sources: [Intel 2.21.15](https://www.x.org/releases/individual/driver/xf86-video
 and the pinned source lines in the Round 7 implementer report. Resource
 Kit display fallback supports the shared DIB/firmware policy; it is not
 an Intel register specification.
+
+## Round 8: private Mesa frontend and retained-fault retirement
+
+The complete original Mesa i810 provider remains in the Win32 process. Its
+native GLX connection uses the already authenticated DRM file personality;
+only fixed-width copied configuration values, opaque IDs and generation
+numbers cross it. There are no process callbacks or process addresses in the
+kernel. The private resource command and records live under the i810 driver's
+internal headers, not abi.h or an installed public SDK header.
+
+HELLO negotiates the original native DRI screen and returns its server epoch
+and connection serial. CONFIG supplies every original Mesa InitScreen config
+when the DDX staged none. Context/drawable PREPARE creates real original DRI
+resources and returns their hardware indices; COMMIT acknowledges successful
+original Mesa creation. Failed creation destroys the pending records. Native
+BIND, UNBIND and SWAP acknowledge the original Mesa methods; pending objects
+cannot bind. Context/drawable destroy and client EXIT retire through the
+original DRI destructors. Empty connections pin the screen too. Rebound detects
+a replaced connection and reinstalls the DRI records for surviving Mesa objects.
+The common GLX record scanner and native DIX window identities retain their
+existing ownership/generation checks. This is a private direct-rendering
+transport, not the socket GLX byte stream or an in-kernel renderer.
+
+A genuine UXA EIO/EFAULT now first quarantines/withdraws its delegate and blocks
+CPU/firmware access while keeping the leases needed to retire it. A serialized
+poll excludes native render clients, refuses an operation/file still at work,
+and obtains i915_port_stop_ready's original-module idle/IRQ/file proof before
+closing X. Native intel_uxa_retire closes an AWAY generation without submitting
+an unpublished CPU batch; original I830CloseScreen/LeaveVT/batch teardown still
+perform cleanup. The original fbdev console is checked/restored and published
+through the existing KMS path. The retired generation rejects new 3D/UXA work;
+its delegate permits CPU fallback on that console. If retirement cannot be
+proved, the existing revoke/abandon containment keeps all unproved storage.
+No Linux device quarantine is cleared, no new GPU reset sequence is invented,
+and a firmware mode set is never treated as retirement.
+
+Primary references consulted before changes: [GLX 1.4](https://registry.khronos.org/OpenGL/specs/gl/glx1.4.pdf)
+(separate direct-rendering address spaces and object lifetimes),
+[Linux 6.1 KMS helpers](https://docs.kernel.org/6.1/gpu/drm-kms-helpers.html)
+(fbdev restoration), and the pinned xf86-video-intel 2.21.15 intel_driver.c
+1104-1120,1150-1212 and intel_batchbuffer.c (LeaveVT, CloseScreen, teardown).
+The [release archive](https://www.x.org/releases/individual/driver/xf86-video-intel-2.21.15.tar.bz2)
+and [X server source browser](https://cgit.freedesktop.org/xorg/xserver/tree/glx/glxdri.c?h=xorg-server-1.7.7)
+were not accessible through the browser; the retained pinned source was used
+for exact implementation comparisons. The read-only Windows 98 Resource Kit
+wrkc24_3.htm 202-212 was consulted for the common drawing/fallback policy;
+its private text is not copied into tracked documentation.
+
+The private CONFIG request preserves accumulation sizes, slow-visual rating
+and transparency as returned by the real Mesa InitScreen. Before publishing
+a server-global table it validates all eight unique configurations of the
+pinned i810 provider (RGB565, depth16, stencil0/8, single/double, RGB
+accumulation0/16); accumulation alpha stays zero. HELLO connections retain
+the screen even before CONFIG, so teardown cannot partly close that server.
+Connection serials and server generations allow surviving Mesa objects to
+recreate their DRI records after a native client reconnects.

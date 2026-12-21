@@ -15,7 +15,11 @@
 #include "ciuki_mesa.h"
 #include "src/kernel/drivers/video/i810/mesa_module.h"
 #include "intel_ddx_owner_mesa.h"
+#include "glx_wire.h"
+#include "driver.h"
+extern const struct cm_driver cm_i810_driver;
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 
 struct client {
@@ -24,12 +28,24 @@ struct client {
     unsigned char *planes;
     void (*run)(void);
     struct intel_owner_mesa_stats *stats;
+    unsigned fail_op;
+    int exited;
 };
 static int control(void *ctx, unsigned cmd, void *data, size_t bytes)
 {
     struct client *c = ctx;
     c->stats->ioctls++;
+    if(cmd==CM_I810_GLX_COMMAND) {
+        struct cm_i810_glx_wire *w=data;
+        if(c->exited)return 0; /* host cleanup of the simulated dead process */
+        if(w->op==c->fail_op)return -12;
+    } else if(c->exited) { fprintf(stderr,"dead frontend attempted GPU work\n");abort(); }
     int e = i810_mesa_module_control(c->module, cmd, data, (uint32_t)bytes);
+    if(cmd==CM_I810_GLX_COMMAND) {
+        struct cm_i810_glx_wire *w=data;
+        if(w->op<13 && !e)c->stats->glx_ops[w->op]++;
+        if(e){c->stats->glx_error=e;fprintf(stderr,"native GLX op %u returned %d\n",w->op,e);}
+    }
     c->run();
     return e;
 }
@@ -60,7 +76,7 @@ int intel_owner_mesa_frame(struct i810_mesa_module *module, const struct i810_me
                            struct intel_owner_mesa_stats *stats)
 {
     memset(stats, 0, sizeof(*stats));
-    struct client c = {module, *s, NULL, run, stats};
+    struct client c = {.module=module, .screen=*s, .run=run, .stats=stats};
     const uint32_t plane = s->pitch * s->height, heap = s->texture + s->texture_bytes;
     unsigned char *framebuffer = calloc(1, heap);
     c.planes = calloc(3, plane);
@@ -91,10 +107,48 @@ int intel_owner_mesa_frame(struct i810_mesa_module *module, const struct i810_me
     stats->cost_error = cost.error;
     cm_make_current(NULL);
     cm_destroy(ctx);
+    /* Fail each commit after the real driver allocated its object: the
+     * loader must destroy it and roll the kernel DRI record back. */
+    const unsigned failures[2]={CM_GLX_CONTEXT_COMMIT,CM_GLX_DRAWABLE_COMMIT};
+    for(unsigned i=0;i<2;i++) {
+        c.fail_op=failures[i];ctx=cm_create(&d,NULL);
+        if(ctx){cm_destroy(ctx);goto out;}
+        stats->rollbacks++;
+    }
+    c.fail_op=0;ctx=cm_create(&d,NULL);if(!ctx)goto out;
+    cm_make_current(NULL);
+    struct cm_i810_glx_wire exit={.version=CM_I810_GLX_VERSION,.op=CM_GLX_EXIT};
+    if(i810_mesa_module_control(module,CM_I810_GLX_COMMAND,&exit,sizeof(exit))) {cm_destroy(ctx);goto out;}
+    stats->exits++;
+    cm_i810_driver.rebound(&c);
+    cm_get_cost(ctx,&cost);if(cost.error || !cm_make_current(ctx) || cm_swap(ctx)){cm_destroy(ctx);goto out;}
+    cm_make_current(NULL);
+    if(i810_mesa_module_control(module,CM_I810_GLX_COMMAND,&exit,sizeof(exit))){cm_destroy(ctx);goto out;}
+    stats->exits++;c.exited=1;cm_destroy(ctx);c.exited=0;
     cm_platform_shutdown();
     result = 0;
 out:
     free(c.planes);
     free(framebuffer);
     return result;
+}
+
+#include "device.h"
+int intel_owner_mesa_device_frame(cm_exchange exchange,void *opaque)
+{
+    struct ciuki_w32_render3d_args request={.width=64,.height=64,.format=16,.levels=16,.generation=1,.token=7};
+    struct cm_device *probe=cm_device_probe(exchange,opaque,&request);if(!probe)return -3;
+    struct cm_context *caps=cm_device_context(probe,NULL,1,0,0);
+    if(!caps){cm_device_close(probe);return -4;}
+    cm_make_current(NULL);cm_destroy(caps);cm_device_close(probe);
+    struct cm_device *d=cm_device_open(exchange,opaque,&request);if(!d)return -1;
+    struct cm_context *ctx=cm_device_context(d,NULL,1,0,0);
+    if(!ctx){cm_device_close(d);return -2;}
+    glClearColor(0,0,1,1);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);glFinish();
+    int e=cm_swap(ctx);
+    if(!e)e=cm_device_present_window(d,CIUKI_DRM_FRONT,NULL);
+    if(!e){glClearColor(0,1,0,1);glClear(GL_COLOR_BUFFER_BIT);glFinish();e=cm_device_present_plane(d,CIUKI_DRM_BACK);}
+    if(!e)e=cm_device_present(d);
+    cm_make_current(NULL);cm_destroy(ctx);cm_device_close(d);cm_platform_shutdown();
+    return e;
 }

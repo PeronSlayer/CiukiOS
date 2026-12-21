@@ -506,6 +506,7 @@ static int c_agp_acquire(struct ci810_file *f, void *data)
 }
 static int c_agp_release(struct ci810_file *f, void *data)
 {
+    for (int i = 0; i < CI810_AGP_ZONES; i++) if (f->d->zone[i].native_file) return -EBUSY;
     (void)data;
     struct ci810_device *d = f->d;
     if (!d->dev.agp || !d->dev.agp->acquired) return -EINVAL;
@@ -571,6 +572,7 @@ static int c_agp_unbind(struct ci810_file *f, void *data)
     if (!d->dev.agp || !d->dev.agp->acquired) return -EINVAL;
     struct drm_agp_mem *entry = agp_entry(d, request->handle);
     if (!entry || !entry->bound || !entry->owned) return -EINVAL;
+    if (entry->native_file) return -EBUSY;
     int e = d->p.agp->unbind(d->p.ctx, entry->key);
     if (!e) entry->bound = 0;
     return e;
@@ -596,6 +598,7 @@ static int c_agp_free(struct ci810_file *f, void *data)
     if (!d->dev.agp || !d->dev.agp->acquired) return -EINVAL;
     struct drm_agp_mem *entry = agp_entry(d, request->handle);
     if (!entry || !entry->owned) return -EINVAL;
+    if (entry->native_file) return -EBUSY;
     if (entry->bound) (void)d->p.agp->unbind(d->p.ctx, entry->key);
     list_del(&entry->head);
     (void)d->p.agp->free(d->p.ctx, entry->key);

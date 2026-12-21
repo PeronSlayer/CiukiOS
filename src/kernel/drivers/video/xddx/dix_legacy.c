@@ -126,7 +126,7 @@ void xddx_legacy_window_fini(WindowPtr window)
 WindowPtr xddx_legacy_lookup(XID id, ClientPtr client)
 {
     struct xddx_legacy *d = state(FALSE);
-    if (!d || !xddx_client_active(client) || !id || (id & ~(XID)0x5fffffff) ||
+    if (!d || (!xddx_client_active(client) && !xddx_client_closing(client)) || !id || (id & ~(XID)0x5fffffff) ||
         CLIENT_ID(id) != (unsigned)client->index) return NULL;
     WindowPtr found = NULL;
     for (struct legacy_window *n = d->head; n; n = n->next) if (n->window->drawable.id == id) {

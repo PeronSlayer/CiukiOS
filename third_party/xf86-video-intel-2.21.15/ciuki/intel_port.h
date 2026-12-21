@@ -39,6 +39,8 @@ struct intel_ddx_dri_screen {
     uint64_t sarea_token;
 };
 int intel_ddx_dri_screen(struct xddx *, struct intel_ddx_dri_screen *);
+struct cm_i810_glx_wire;
+int intel_ddx_glx_request(struct xddx *, const void *, struct cm_i810_glx_wire *, uint32_t bytes);
 /* Original AGP front, visible rows only. A successful retain pins the
  * current screen/VT/storage until release, including through GPU faults.
  * Identity is kernel-owned, unique and retained; callbacks borrow no token. */

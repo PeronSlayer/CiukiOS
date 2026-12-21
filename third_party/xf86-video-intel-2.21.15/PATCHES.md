@@ -247,3 +247,22 @@ See `docs/design/intel-ddx-port.md` Round 7 for scope and remaining WGL
 module-present integration. i915 stop checks precede X destruction;
 transient UXA errors preserve the server, fault errors invoke containment,
 and the delegate uses acquire/release publication.
+
+## fx-intelops Round 8: frontend requests and retirement
+
+No upstream/generated GPU unit changed. `ciuki/intel_port.c` and `.h` add a
+private request entry on the existing serialized X owner, dispatching native
+GLX records to the common server. `intelddx/owner.c` supplies it to the bound
+i810 DRM personality. This is native process/ownership glue.
+
+`intelddx/uxa_port.c` adds checked retirement of a failed X generation, callable
+only after the i915 owner's original module stop/idle proof. It closes an AWAY
+server generation, so native server pre-close quiesce does not submit its
+unpublished CPU batch. Original `I830CloseScreen` still runs, including
+`I830LeaveVT`, front/BO release, `intel_batch_teardown` and `I830FreeScreen`.
+The original `vtSema` is retained for DropMaster. Refusal retains the server.
+`intel2d/i915_uxa.inc` retries from a serialized poll, then publishes the
+retired original fbdev console through KMS; unproved DMA still uses the
+existing lease revocation/abandon containment. No register/reset sequence,
+Linux fault clearing or new panic path was added. The failed UXA/3D generation
+stays refused while CPU drawing and KMS console services remain available.

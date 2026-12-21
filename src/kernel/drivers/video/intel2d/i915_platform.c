@@ -613,10 +613,12 @@ static void detach(struct render3d_service *s, void *dev)
     platform.service = NULL;
 }
 /* drm.c: before the first client's open, and after its close. */
+static bool uxa_render_refused(void);
 static int reserve(void *dev)
 {
     (void)dev;
     if (!platform.qualified || platform.lost) return -ENODEV;
+    if (uxa_render_refused()) return -EIO;
     if (platform.port) {
         if (!platform.persistent) return -EBUSY;
         platform.owner.device=i915_port_device(platform.port);

@@ -321,3 +321,21 @@ void *intel_uxa_drm_file(struct xddx *p)
     return intel && intel->drmSubFD >= 0 ? xddx_drm_file_of(intel->drmSubFD) : NULL;
 }
 int intel_uxa_destroy(struct xddx *p) { return xddx_destroy(p); }
+
+int intel_uxa_retire(struct xddx *p)
+{
+    if (!p || p != xddx_current || !p->current || xddx_dri2_busy(&p->current->screen) || p->event_dispatch) return -16;
+    /* The owner has retired the last accepted tail with the original DRM
+     * module. CloseScreen's intel_batch_teardown drops the unpublished CPU
+     * batch; an AWAY generation skips server.c's pre-close quiesce/submit.
+     * vtSema remains set so original I830CloseScreen drops DRM master. */
+    const char *fault = p->fault;
+    unsigned timeouts = p->engine_timeouts;
+    p->fault = NULL; p->engine_timeouts = 0; p->state = XDDX_AWAY;
+    int e = xddx_destroy(p);
+    if (e) {
+        if (!p->fault) p->fault = fault;
+        p->engine_timeouts += timeouts;
+    }
+    return e;
+}

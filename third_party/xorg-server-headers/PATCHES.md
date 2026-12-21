@@ -1561,3 +1561,24 @@ Native server changes (no pinned byte changes):
 | R6-3 | `xddx/dri.c` `xddx_request_begin`/`xddx_request_end`, called by the native dispatch, `xddx_extension_dispatch` and every `intel_port.c` entry: the outermost native request runs between `DRIWakeupHandler` (the DRI lock, X context in) and `DRIBlockHandler` (X context out, unlock), when a wrapped DRI screen exists. The first block also releases the lock `DRIScreenInit` took (`grabbedDRILock`). A lock a client keeps past the module's bounded wait refuses the request (`-EBUSY`; an extension request `BadAccess`). | Xorg's dispatch loop runs every request between WaitForSomething's wakeup and block handlers (os/WaitFor.c, dri.c 1619-1691), so the X server holds the DRM lock only while it dispatches. The native server has no select loop: each native call is one dispatch. |
 | R6-4 | `xddx/xserver.c` `xf86LoaderCheckSymbol("drmAvailable")` is TRUE while this server has loaded the dri module and has a DRM provider; `xddx/server.c` `xddx_open` loads the built-in dri module at start. | 1.7.7 loads `dri` by default (xf86Config.c ModuleDefaults); libdrm's symbols then resolve through the loader (loader.c LoaderSymbol). `I810DRIScreenInit` checks it (i810_dri.c 179). `GlxSetVisualConfigs` stays unresolvable (decision R5-4). |
 | R6-5 | `xddx/crtc.c` `xf86DisableUnusedFunctions` destroys the rotation shadow of a disabled CRTC and ends with `xf86_crtc_notify(pScrn->pScreen)`. | xf86Crtc.c 2817-2846. |
+
+## fx-intelops Round 8: native direct-GLX frontend transport
+
+Pristine xorg-server 1.7.7 and the whole generated DRI module are unchanged.
+`xddx/glx_remote.c` is a CiukiOS process-boundary adapter, not upstream code.
+Its private copied records contain configuration values, generation/connection
+numbers and opaque object IDs; they contain no process callback or pointer.
+The real Mesa provider runs in the Win32 process. PREPARE allocates original
+DRI contexts/drawables through `glx_dri.c`; COMMIT acknowledges successful
+Mesa creation. Bind/unbind/swap requests acknowledge the real provider method;
+EXIT retires the disconnected process's native records. Failure rolls back
+through the original DRI destructors. Pending objects cannot bind. The actual
+Mesa configuration list supplies the screen's native GLX visuals, restored
+at screen close. Empty live connections also refuse screen teardown.
+
+`glx_dri.c` resolves historical DRI1 windows through the existing native DIX
+window table as well as DRI2's table. `dix_legacy.c` permits the registered,
+closing identity for cleanup. Neither lookup accepts another client identity.
+`include/xddx.h` and `include/GL/glxint.h` add only private server ownership
+and visual-table bookkeeping. All provider roots remain in the unload scan.
+See `docs/design/intel-ddx-port.md`, Round 8, for the request contract.

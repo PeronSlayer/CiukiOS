@@ -67,6 +67,11 @@ void xddx_glx_release(unsigned long owner)
      * private values are borrowed from the DDX, never freed here. */
     for (unsigned i = 0; i < XDDX_MAX_SCREENS; i++) if (owner == ~0ul || owner == i + 1) {
         if (p->glx[i].contexts || p->glx[i].drawables || p->glx[i].busy) continue;
+        if (p->glx[i].native_visuals) {
+            p->screens[i].screen.visuals = p->glx[i].previous_visuals;
+            p->screens[i].screen.numVisuals = p->glx[i].previous_visual_count;
+            xfree(p->glx[i].native_visuals);
+        }
         xfree(p->glx[i].pGlxVisual);
         xfree(p->glx[i].pVisualPriv);
         memset(&p->glx[i], 0, sizeof(p->glx[i]));

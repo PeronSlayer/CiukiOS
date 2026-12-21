@@ -66,7 +66,7 @@ class IntelDdx(unittest.TestCase):
                      '-DI810_DRM_OWNER_HOST', '-c', VIDEO / 'i810' / name, '-o', obj]); module.append(obj)
             # fx-intelops round 6 item D: Mesa 7.11.2 i810 (the host library
             # test_mesa_i810.py builds) as the module's client. A partial link
-            # keeps only intel_owner_mesa_frame global, so Mesa's libdrm
+            # keeps only the two intel_owner_mesa_* test entries global, so Mesa's libdrm
             # personality (sdk/mesa/dri_platform.c) never meets the server's.
             mesa = runpy.run_path(str(ROOT / 'sdk/mesa/build.py'))
             library = mesa['build'](ROOT / 'build/host/mesa-i810-sanitize', sanitize='address,undefined')
@@ -77,8 +77,16 @@ class IntelDdx(unittest.TestCase):
                  '-c', ROOT / 'tests/host/intel_ddx_owner_mesa.c', '-o', client])
             bridge = out / 'owner-mesa-bridge.o'
             run(['ld', '-r', client, library, '-o', bridge])
-            run(['objcopy', '--keep-global-symbol=intel_owner_mesa_frame', bridge])
+            run(['objcopy', '--keep-global-symbol=intel_owner_mesa_frame', '--keep-global-symbol=intel_owner_mesa_device_frame', bridge])
             module.append(bridge)
+            for i, src in enumerate((ROOT / 'tests/host/i810_module_backend_test.c',
+                                     VIDEO / 'i810/mesa_drm.c', VIDEO / 'drm/drm.c')):
+                obj = out / f'module-backend-{i}.o'
+                run(['clang', '-std=gnu17', '-O1', '-g', '-Wno-everything',
+                     '-ffunction-sections', '-fdata-sections', '-fsanitize=address,undefined',
+                     '-fno-sanitize-recover=all', '-I', ROOT / 'src/kernel/include', '-c', src, '-o', obj])
+                module.append(obj)
+
             # Keep each allocation sweep within the host command bound on
             # a busy workstation. Two sequential 32/64 shards cover the
             # same default cases; this selects no image/build variant.
@@ -92,7 +100,7 @@ class IntelDdx(unittest.TestCase):
                      '-fno-sanitize-recover=all', '-DINTEL_DDX_OWNER_HOST', f'-DAPERTURE=({aperture}u<<20)',
                      *R['includes'](False), '-I', ROOT / 'src/kernel/include',
                      ROOT / 'tests/host/intel_ddx_owner_test.c', VIDEO / 'intelddx/owner.c',
-                     VIDEO / 'xddx/agp_kernel.c', *objects, combined, *module, '-lm', '-pthread', '-o', owner_binary])
+                     VIDEO / 'xddx/agp_kernel.c', *objects, combined, *module, '-Wl,--gc-sections', '-lm', '-pthread', '-o', owner_binary])
                 for chip in chips:
                     print(f'Intel DDX allocation sweep: {aperture} MiB, chip {chip}', flush=True)
                     run([owner_binary, chip])

@@ -41,7 +41,7 @@ SHARED = (HERE / "xserver.c", HERE / "server.c", HERE / "softfloat.c", HERE / "c
           HERE / "exa.c", HERE / "exa_pixmaps.c", HERE / "fbman.c", HERE / "agp.c", HERE / "native_ddc.c", HERE / "objects.c",
           HERE / "dix_resources.c",
           HERE / "dix_legacy.c",
-          HERE / "glx.c", HERE / "glx_dri.c",
+          HERE / "glx.c", HERE / "glx_dri.c", HERE / "glx_remote.c",
           XSERVER / "ciuki/native_xvclip.c", XSERVER / "ciuki/native_regions.c", XSERVER / "ciuki/native_region16.c",
           XSERVER / "ciuki/native_privates.c", XSERVER / "ciuki/native_callbacks.c",
           XSERVER / "ciuki/native_pixmap.c", XSERVER / "ciuki/native_fbpixmap.c", XSERVER / "ciuki/native_mipixmap.c",

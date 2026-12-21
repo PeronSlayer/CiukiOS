@@ -404,6 +404,8 @@ struct xddx {
     void *extension_dispatch; /* current bounded native request; no reentry */
     bool extensions_closing;
     xddx_glx_screen glx[XDDX_MAX_SCREENS];
+    void *glx_remotes; /* native Mesa connections, owned until client EXIT */
+    uint32_t glx_remote_serial;
     const void *historical_dri_extension; /* deferred original ExtensionModule */
     const void *historical_dri_loader; /* display-owner provider, borrowed */
     void *historical_dri_backend; /* DRI1 device adapter, owner-pinned */

@@ -174,4 +174,14 @@ bool ci810_dma_ready(const struct ci810_device *);
  * not retired; -EIO when the device is lost; 0 otherwise. */
 int ci810_engine_idle(const struct ci810_device *);
 void ci810_stats_get(const struct ci810_device *, struct ci810_stats *);
+/* Private offscreen storage of the bound X master's allocator. Calls require
+ * this file's hardware lock. Tokens survive failed unbind/free for retry. */
+int ci810_storage_alloc(struct ci810_file *, uint32_t bytes, uint32_t *token, uint32_t *offset);
+int ci810_storage_free(struct ci810_file *, uint32_t token);
+struct ci810_target {
+    uint32_t front, back, depth, width, height, pitch, pitch_bits, page;
+};
+/* Exchange only the native drawable addresses; the unchanged upstream DMA
+ * dispatch/verification emits the actual commands. Requires the DRM lock. */
+int ci810_target_exchange(struct ci810_file *, struct ci810_target *);
 #endif

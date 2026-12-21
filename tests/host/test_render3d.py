@@ -616,6 +616,11 @@ class RenderTests(unittest.TestCase):
                 # with the same stack bound as the production recipe.
                 recipe=runpy.run_path(str(VIDEO/'xddx/build.py'))
                 extra=[*recipe['server_flags'](env['KERNEL_FRAME_LIMIT']),*recipe['server_includes']()]
+            if rel == 'src/kernel/drivers/video/intelddx/uxa_port.c':
+                # The native UXA adapter shares the original DDX's private
+                # header view, just as the canonical INTEL.CKM recipe does.
+                recipe=runpy.run_path(str(VIDEO/'intelddx/uxa_build.py'))
+                extra=recipe['unit_arguments'](ROOT/rel,env['KERNEL_FRAME_LIMIT'],OUT/'uxa-pixman')
             subprocess.run(['clang',*env['CFLAGS'],'-I',str(ROOT/'src/kernel/include'),
                             *extra,'-c',str(ROOT/rel),'-o',str(obj)],check=True)
             objects.append(obj)

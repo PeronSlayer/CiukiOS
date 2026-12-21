@@ -7,6 +7,7 @@
  * SPDX-License-Identifier: MIT */
 #include "xddx_glx_dri.h"
 #include "xddx_dri.h"
+#include "xddx_legacy.h"
 struct xddx_glx_context {
     struct xddx_glx_context *next;
     ScreenPtr screen;
@@ -33,6 +34,15 @@ static xddx_glx_screen *state(ScreenPtr screen)
     return p && screen && screen->myNum >= 0 && screen->myNum < (int)XDDX_MAX_SCREENS &&
         screen == &p->screens[screen->myNum].screen && p->glx[screen->myNum].generation == serverGeneration
         ? &p->glx[screen->myNum] : NULL;
+}
+/* DRI2's lookup owns DRI2 windows. Historical DRI1 windows are registered
+ * in the native DIX window table and retain their authenticated client. */
+static int resolve(DrawablePtr *out, XID id, ClientPtr client)
+{
+    if (dixLookupDrawable(out, id, client, 0, DixReadAccess) == Success) return Success;
+    WindowPtr window = xddx_legacy_lookup(id, client);
+    *out = window ? &window->drawable : NULL;
+    return window ? Success : 9; /* X.h BadDrawable */
 }
 static Bool client_live(ClientPtr c)
 { return xddx_client_active(c) || xddx_client_closing(c); }
@@ -63,7 +73,7 @@ static unsigned core_references(const struct xddx_glx_core *c, uint32_t lo, uint
 unsigned xddx_glx_references(uint32_t lo, uint32_t hi)
 {
     if (!xddx_current) return 0;
-    unsigned n = 0;
+    unsigned n = xddx_glx_remote_references(lo, hi);
     for (unsigned i = 0; i < XDDX_MAX_SCREENS; i++) {
         const xddx_glx_screen *g = &xddx_current->glx[i];
         for (const struct xddx_glx_context *c = g->contexts; c; c = c->next) {
@@ -167,7 +177,7 @@ int xddx_glx_drawable_create(ScreenPtr s, ClientPtr client, DrawablePtr draw, co
     DrawablePtr resolved = NULL;
     Bool capable = FALSE;
     if (!DRIQueryDirectRenderingCapable(s, &capable) || !capable) return -EOPNOTSUPP;
-    if (dixLookupDrawable(&resolved, draw->id, client, 0, DixReadAccess) != Success || resolved != draw) return -EACCES;
+    if (resolve(&resolved, draw->id, client) != Success || resolved != draw) return -EACCES;
     struct xddx_glx_drawable *d = xcalloc(1, sizeof(*d));
     if (!d) return -ENOMEM;
     drm_drawable_t hw = 0;
@@ -194,7 +204,7 @@ int xddx_glx_drawable_destroy(ClientPtr client, struct xddx_glx_drawable *token)
         /* DestroyWindow may already have removed the DRI private. Resolve
          * the XID before dereferencing borrowed window storage. */
         DrawablePtr live = NULL;
-        if (dixLookupDrawable(&live, d->id, serverClient, 0, DixReadAccess) == Success && live == d->drawable)
+        if (resolve(&live, d->id, d->client) == Success && live == d->drawable)
             DRIDestroyDrawable(d->screen, serverClient, live);
         struct xddx_glx_drawable **link = &g->drawables;
         while (*link != d) link = &(*link)->next;
@@ -210,8 +220,8 @@ int xddx_glx_make_current(ClientPtr client, struct xddx_glx_context *token, stru
     if (!c || !d || !r || c->screen != d->screen || c->screen != r->screen ||
         !same_core(&c->core, &d->core) || !same_core(&c->core, &r->core)) return -EACCES;
     DrawablePtr live = NULL;
-    if (dixLookupDrawable(&live, d->id, client, 0, DixReadAccess) != Success || live != d->drawable ||
-        dixLookupDrawable(&live, r->id, client, 0, DixReadAccess) != Success || live != r->drawable) return -ENODEV;
+    if (resolve(&live, d->id, client) != Success || live != d->drawable ||
+        resolve(&live, r->id, client) != Success || live != r->drawable) return -ENODEV;
     xddx_glx_screen *g = state(c->screen);
     if (!g || g->busy) return -EBUSY;
     g->busy = 1;
@@ -224,7 +234,7 @@ int xddx_glx_swap(ClientPtr client, struct xddx_glx_drawable *token)
     struct xddx_glx_drawable *d = drawable(client, token);
     if (!d) return -EACCES;
     DrawablePtr live = NULL;
-    if (dixLookupDrawable(&live, d->id, client, 0, DixReadAccess) != Success || live != d->drawable) return -ENODEV;
+    if (resolve(&live, d->id, client) != Success || live != d->drawable) return -ENODEV;
     xddx_glx_screen *g = state(d->screen);
     if (!g || g->busy) return -EBUSY;
     g->busy = 1;
@@ -251,4 +261,8 @@ int xddx_glx_client_close(ClientPtr client)
     return 0;
 }
 bool xddx_glx_screen_busy(ScreenPtr screen)
-{ xddx_glx_screen *g = state(screen); return g && (g->busy || g->contexts || g->drawables); }
+{
+    xddx_glx_screen *g = state(screen);
+    return xddx_glx_remote_screen_busy(screen) ||
+           (g && (g->busy || g->contexts || g->drawables));
+}

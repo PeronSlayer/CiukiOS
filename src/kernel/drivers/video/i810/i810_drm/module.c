@@ -184,6 +184,8 @@ int ci810_close(struct ci810_file *f)
     if (!f) return 0;
     if (f->waiters) return -EBUSY;
     struct ci810_device *d = f->d;
+    for (int i = 0; i < CI810_AGP_ZONES; i++)
+        if (d->zone[i].native_file && (d->zone[i].native_file == f || d->master_file == f)) return -EBUSY;
     /* preclose/reclaim emit on the ring: not during a borrow (retry). */
     if (ciuki_i810_busy(d) || d->idle_locked) return -EBUSY;
     if (d->lost) return -EIO;
@@ -394,6 +396,7 @@ static int admit(struct ci810_file *f, unsigned nr, void *data)
     if (d->lost && ring_path(nr)) return -EIO;
     switch (nr) {
     case DRM_I810_INIT: {
+        for (int i = 0; i < CI810_AGP_ZONES; i++) if (d->zone[i].native_file) return -EBUSY;
         const drm_i810_init_t *init = data;
         if (init->func != I810_INIT_DMA_1_4) return 0;            /* CLEANUP, and upstream's -EINVAL for others */
         if (dp) return -EBUSY;                                    /* upstream would leak the first initialization */
@@ -591,3 +594,110 @@ int ci810_engine_idle(const struct ci810_device *d)
 /* fx-intelops round 4 item 3: the legacy DRM core ioctls and the i8103d
  * exclusion (core.c, part of this translation unit). */
 #include "core.c"
+
+/* Native drawable backing over the existing master's AGP allocator. No GTT
+ * publication or DMA algorithm lives here. The master's zone list contains
+ * its system/ring/buffer/dcache allocations and every native client extent. */
+static int storage_access(struct ci810_file *f)
+{
+    if (!f || !f->d->master_file) return -ENODEV;
+    struct ci810_device *d = f->d;
+    if (!d->dev.agp || !d->dev.agp->acquired || !d->p.agp) return -ENODEV;
+    if (ciuki_i810_busy(d) || d->idle_locked) return -EBUSY;
+    if (!d->master.lock.hw_lock || d->master.lock.file_priv != &f->f ||
+        !_DRM_LOCK_IS_HELD(d->master.lock.hw_lock->lock)) return -EACCES;
+    if (d->p.access) return d->p.access(d->p.ctx);
+    return 0;
+}
+static int storage_free_locked(struct ci810_file *, uint32_t);
+static int storage_alloc_locked(struct ci810_file *f, uint32_t bytes, uint32_t *token, uint32_t *offset)
+{
+    int e;
+    struct ci810_device *d = f->d;
+    if (d->lost) return -EIO;
+    if (!token || !offset || !bytes || (bytes & (PAGE_SIZE - 1)) || bytes > d->p.aperture_bytes) return -EINVAL;
+    *token = *offset = 0;
+    uint32_t start = 0;
+    for (;;) {
+        uint32_t next = start;
+        struct drm_agp_mem *z;
+        list_for_each_entry(z, &d->dev.agp->memory, head) {
+            if (!z->bound) continue;
+            uint64_t lo = z->bound - d->dev.agp->base, hi = lo + (uint64_t)z->pages * PAGE_SIZE;
+            if ((uint64_t)start < hi && (uint64_t)start + bytes > lo && hi > next) next = (uint32_t)hi;
+        }
+        if (next == start) break;
+        /* i810 PRM 11.2.7/11.2.9 require 4*pitch alignment. A full
+         * 16-scanline tile row at the largest original pitch (4096) also
+         * prevents neighboring private surfaces sharing tiled pages. */
+        start = (next + 65535u) & ~65535u;
+        if (start > d->p.aperture_bytes - bytes) return -ENOSPC;
+    }
+    struct drm_agp_buffer a = { .size = bytes };
+    e = c_agp_alloc(d->master_file, &a);
+    if (e) return e;
+    /* Publish the token even on rollback refusal; its caller retains it. */
+    *token = (uint32_t)a.handle; *offset = start;
+    struct drm_agp_binding b = { .handle = a.handle, .offset = start };
+    e = c_agp_bind(d->master_file, &b);
+    if (!e) agp_entry(d, a.handle)->native_file = f;
+    if (e) {
+        int cleanup = storage_free_locked(f, *token);
+        if (!cleanup) *token = *offset = 0;
+    }
+    return e;
+}
+static int storage_free_locked(struct ci810_file *f, uint32_t token)
+{
+    int e;
+    struct ci810_device *d = f->d;
+    struct drm_agp_mem *z = agp_entry(d, token);
+    if (!z || !z->owned || (z->native_file && z->native_file != f)) return -EINVAL;
+    if (z->bound) {
+        e = d->p.agp->unbind(d->p.ctx, z->key);
+        if (e) return e;
+        z->bound = 0;
+    }
+    e = d->p.agp->free(d->p.ctx, z->key);
+    if (e) return e;
+    list_del(&z->head); *z = (struct drm_agp_mem){0}; d->nzones--;
+    return 0;
+}
+/* AGP allocation/free may yield. Keep the same native entry exclusion and
+ * current-device stack as ioctl/close, including allocation rollback. */
+int ci810_storage_alloc(struct ci810_file *f, uint32_t bytes, uint32_t *token, uint32_t *offset)
+{
+    int e = storage_access(f); if (e) return e;
+    struct ci810_device *d = f->d, *previous = ciuki_i810_enter(d);
+    d->busy = true;
+    e = storage_alloc_locked(f, bytes, token, offset);
+    d->busy = false; ciuki_i810_leave(previous); return e;
+}
+int ci810_storage_free(struct ci810_file *f, uint32_t token)
+{
+    int e = storage_access(f); if (e) return e;
+    struct ci810_device *d = f->d, *previous = ciuki_i810_enter(d);
+    d->busy = true;
+    e = storage_free_locked(f, token);
+    d->busy = false; ciuki_i810_leave(previous); return e;
+}
+int ci810_target_exchange(struct ci810_file *f, struct ci810_target *t)
+{
+    int e = storage_access(f);
+    if (e) return e;
+    drm_i810_private_t *p = priv(f->d);
+    if (!p || !t || !t->width || !t->height || t->width > 2048 || t->height > 2048 ||
+        t->page > 1 || t->pitch_bits > 3 || t->pitch != (512u << t->pitch_bits) || t->width * 2 > t->pitch ||
+        ((t->front | t->back | t->depth) & 4095u)) return -EINVAL;
+    uint64_t bytes = (uint64_t)t->pitch * t->height;
+    if (t->front + bytes > f->d->p.aperture_bytes || t->back + bytes > f->d->p.aperture_bytes ||
+        t->depth + bytes > f->d->p.aperture_bytes) return -EINVAL;
+    struct ci810_target saved = {p->front_offset, p->back_offset, p->depth_offset,
+        p->w, p->h, p->pitch, p->front_di1 & 3u, p->current_page};
+    p->front_offset = t->front; p->back_offset = t->back; p->depth_offset = t->depth;
+    p->w = t->width; p->h = t->height; p->pitch = t->pitch;
+    p->front_di1 = t->front | t->pitch_bits; p->back_di1 = t->back | t->pitch_bits;
+    p->zi1 = t->depth | t->pitch_bits; p->current_page = t->page;
+    *t = saved;
+    return 0;
+}

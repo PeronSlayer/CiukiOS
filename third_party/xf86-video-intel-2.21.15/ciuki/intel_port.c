@@ -306,3 +306,10 @@ int intel_ddx_front_release(struct xddx *p, const void *identity)
     if (!e) memset(&retained_front, 0, sizeof(retained_front));
     return e;
 }
+
+#include "xddx_glx_dri.h"
+int intel_ddx_glx_request(struct xddx *p, const void *identity, struct cm_i810_glx_wire *wire, uint32_t bytes)
+{
+    if (!p || p != xddx_current || !p->current || !p->current->open) return -19;
+    NATIVE_REQUEST(p, xddx_glx_remote_request(&p->current->screen, identity, wire, bytes));
+}

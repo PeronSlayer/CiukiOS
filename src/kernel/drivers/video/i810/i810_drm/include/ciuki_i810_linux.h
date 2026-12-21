@@ -406,7 +406,7 @@ int drm_legacy_irq_uninstall(struct drm_device *);
 /* key/owned (fx-intelops round 4): the owner bridge's agp_memory key of an
  * entry DRM_IOCTL_AGP_ALLOC made (struct agp_memory *memory in Linux);
  * owned 0 marks a zone the owner bound itself (ci810_agp_bind). */
-struct drm_agp_mem { unsigned long handle; unsigned long bound; int pages; struct list_head head; uint32_t key; int owned; };
+struct drm_agp_mem { unsigned long handle; unsigned long bound; int pages; struct list_head head; uint32_t key; int owned; const void *native_file; };
 struct ciuki_agp_kern_info { unsigned long aper_base; unsigned long aper_size; int cant_use_aperture; };
 struct drm_agp_head {
     struct ciuki_agp_kern_info agp_info;

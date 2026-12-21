@@ -32,4 +32,10 @@ int xddx_glx_client_close(ClientPtr);
 bool xddx_glx_screen_busy(ScreenPtr);
 /* Retained provider roots for the common module-unload scan. */
 unsigned xddx_glx_references(uint32_t lo, uint32_t hi);
+/* The identity is a kernel-owned DRM file personality, never a user VA.
+ * Frontend calls the real Mesa method before its COMMIT/BIND/SWAP ack. */
+struct cm_i810_glx_wire;
+int xddx_glx_remote_request(ScreenPtr, const void *identity, struct cm_i810_glx_wire *, uint32_t bytes);
+bool xddx_glx_remote_screen_busy(ScreenPtr);
+unsigned xddx_glx_remote_references(uint32_t lo, uint32_t hi);
 #endif

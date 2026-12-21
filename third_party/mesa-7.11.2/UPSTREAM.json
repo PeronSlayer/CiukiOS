@@ -1488,5 +1488,6 @@
   },
   "generated": {
     "src/glsl/builtin_function.cpp": "sdk/mesa/generate_builtins.py; original Mesa compiler and Python generators, all builtin profiles"
-  }
+  },
+  "intelops_round8": "Native i810 frontend wires the original real Mesa methods/configurations to private direct-GLX records, rollback and rebound epochs. Pre-group creation failure destroys its unpublished texture heap before its embedded list head expires. Pristine Mesa unchanged; see CORE-PATCHES.md Round 8."
 }

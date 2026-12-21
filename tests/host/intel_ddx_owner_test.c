@@ -20,6 +20,11 @@ extern unsigned xddx_references(uint32_t, uint32_t);
 #include "../../third_party/linux-dri1-drm/i810/i810_drm.h"
 #include "../../sdk/mesa/drivers/i810/wire.h"
 #include "intel_ddx_owner_mesa.h"
+#include "../../sdk/mesa/drivers/i810/glx_wire.h"
+void i810_drm_host_aperture_changed(void) { aperture_refresh(); }
+void intel_module_backend_begin(void *,uint32_t,uint32_t,uint32_t,void (*)(void));
+int intel_module_backend_exchange(void *,struct ciuki_w32_render3d_args *,void *);
+void intel_module_backend_end(void);
 static unsigned drm_pages, drm_logs;
 void *i810_drm_host_alloc(size_t n);
 void i810_drm_host_free(void *p, size_t n);
@@ -38,6 +43,7 @@ static struct resource resources[32];
 static unsigned resource_count, change_begins, change_ends, commits, windows, host_allocs;
 static unsigned fail_claim, fail_mapping, claim_calls, mapping_calls;
 static unsigned fail_owner_alloc, owner_alloc_calls;
+unsigned intel_owner_allocation_count(void) { return owner_alloc_calls; }
 static bool changing, taken, stopped, fail_stop, fail_restore, lose_config;
 static struct fb_device firmware, current;
 static struct pci_func gpu, bridge;
@@ -367,7 +373,7 @@ int main(int argc, char **argv)
     struct i810_mesa_module *gl = NULL;
     struct i810_mesa_module_screen gl_screen;
     CHECK(!i810_mesa_module_open(&gl, &gl_screen) && gl && gl_screen.pitch == S * 2 &&
-          gl_screen.back == published.back_offset && gl_screen.front == 0 && gl_screen.width == 640);
+          gl_screen.back != published.back_offset && gl_screen.front != 0 && gl_screen.width == 640);
     uint16_t row[8];
     for (unsigned k = 0; k < 8; k++) row[k] = (uint16_t)(0x0f00 + k);
     for (unsigned y = 40; y < 44; y++)
@@ -378,24 +384,45 @@ int main(int argc, char **argv)
     swap.state.boxes[0] = (struct drm_clip_rect){50, 40, 58, 44};
     CHECK(!i810_mesa_module_control(gl, DRM_I810_SWAP, &swap, sizeof(swap)));
     run_ring(&chip);
+    struct i810_mesa_surface desktop = {chip.fb, 640, 480, S * 2, S * 2 * 480, 16};
+    const uint32_t first_box[1][6] = {{50,40,50,40,8,4}};
+    CHECK(!i810_mesa_module_present(gl, false, &desktop, first_box, 1));
     for (unsigned y = 40; y < 44; y++) for (unsigned x = 50; x < 58; x++)
         CHECK(rd(chip.fb + (y * S + x) * 2, 2) == 0x0f00 + (x - 50));
     CHECK(!intel_ddx_fill(ddx, 13, 17, 29, 11, 0x1234));
     /* Mesa 7.11.2 i810 itself on the published screen (intel_ddx_owner_mesa.c):
      * glClear of colour and depth is the module's I810_CLEAR into the back and
-     * depth buffers, SwapBuffers its I810_SWAP into the X front, both on the
+     * depth buffers, SwapBuffers its I810_SWAP into the private front, both on the
      * X server's LP ring; then the server draws again. */
+    struct cm_i810_glx_wire hello = {.version=CM_I810_GLX_VERSION,.op=CM_GLX_HELLO};
+    CHECK(!i810_mesa_module_control(gl,CM_I810_GLX_COMMAND,&hello,sizeof(hello)) && hello.hardware);
+    CHECK(intel_ddx_destroy(ddx)==-EBUSY); /* an empty authenticated connection pins its screen */
+    struct {struct cm_i810_glx_wire header;struct cm_i810_glx_config configs[8];} bad_configs = {
+        .header={.version=CM_I810_GLX_VERSION,.op=CM_GLX_CONFIG,.config_count=8}};
+    CHECK(i810_mesa_module_control(gl,CM_I810_GLX_COMMAND,&bad_configs,sizeof(bad_configs))==-EINVAL);
+    CHECK(!i810_mesa_module_control(gl,CM_I810_GLX_COMMAND,&hello,sizeof(hello)) && hello.hardware);
     struct intel_owner_mesa_stats mesa;
     CHECK(!intel_owner_mesa_frame(gl, &gl_screen, owner_run_ring, &mesa));
     CHECK(mesa.depth_bits == 16 && !mesa.gl_error && !mesa.swap && !mesa.cost_error && mesa.ioctls >= 2 &&
           mesa.submissions >= 2);
+    CHECK(!mesa.glx_error && mesa.rollbacks == 2 && mesa.exits == 2 && mesa.glx_ops[CM_GLX_HELLO] && mesa.glx_ops[CM_GLX_CONFIG] &&
+        mesa.glx_ops[CM_GLX_CONTEXT] && mesa.glx_ops[CM_GLX_CONTEXT_COMMIT] &&
+        mesa.glx_ops[CM_GLX_DRAWABLE] && mesa.glx_ops[CM_GLX_DRAWABLE_COMMIT] &&
+        mesa.glx_ops[CM_GLX_BIND] && mesa.glx_ops[CM_GLX_SWAP] &&
+        mesa.glx_ops[CM_GLX_CONTEXT_DESTROY] && mesa.glx_ops[CM_GLX_DRAWABLE_DESTROY]);
     run_ring(&chip);
+    const uint32_t whole[1][6] = {{0,0,0,0,640,480}};
+    CHECK(!i810_mesa_module_present(gl, false, &desktop, whole, 1));
     for (unsigned y = 0; y < 480; y += 479) for (unsigned x = 0; x < 640; x += 213)
         CHECK(rd(chip.fb + (y * S + x) * 2, 2) == 0xf800);
     CHECK(rd(chip.fb + (239 * S + 639) * 2, 2) == 0xf800);
     CHECK(!intel_ddx_fill(ddx, 13, 17, 29, 11, 0x1234));
     for (unsigned y = 17; y < 28; y++) CHECK(rd(chip.fb + (y * S + 13) * 2, 2) == 0x1234);
     CHECK(!i810_mesa_module_close(gl));
+    intel_module_backend_begin(chip.fb,640,480,S*2,owner_run_ring);
+    CHECK(!intel_owner_mesa_device_frame(intel_module_backend_exchange,NULL));
+    intel_module_backend_end();
+    CHECK(rd(chip.fb,2)==0x001f && rd(chip.fb+(63*S+63)*2,2)==0x001f);
     CHECK(!intel_ddx_copy(ddx, 13, 17, 16, 19, 20, 7));
     CHECK(!intel_ddx_dpms(ddx, 3) && !intel_ddx_dpms(ddx, 0));
     CHECK(!intel_ddx_handoff_3d(ddx));

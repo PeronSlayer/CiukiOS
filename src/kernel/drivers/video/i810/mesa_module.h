@@ -16,6 +16,8 @@ struct i810_mesa_module;
 struct i810_mesa_module_screen {
     uint32_t chipset, width, height, pitch, front, back, depth, texture, texture_bytes;
 };
+/* Published metadata only: no DRM file, allocation, GTT or engine work. */
+int i810_mesa_module_query(struct i810_mesa_module_screen *);
 /* -ENODEV without a live module with a published screen; -ENOMEM. */
 int i810_mesa_module_open(struct i810_mesa_module **, struct i810_mesa_module_screen *);
 /* -EBUSY while an i8103d borrow holds the module (retry). */
@@ -26,4 +28,10 @@ int i810_mesa_module_control(struct i810_mesa_module *, unsigned command, void *
 /* CPU access to [offset, offset + bytes) of the client's planes/texture
  * region through the owner's aperture mapping, under the DRM lock. */
 int i810_mesa_module_access(struct i810_mesa_module *, uint32_t offset, void *data, uint32_t bytes, bool write);
+/* CPU publication of a retired offscreen plane. Rectangle words are
+ * source x/y, destination x/y, width/height; all are checked before writes.
+ * Target is a kernel-owned RGB565 or XRGB8888 display view, never user VA. */
+struct i810_mesa_surface { void *pixels; uint32_t width, height, pitch, bytes, bpp; };
+int i810_mesa_module_present(struct i810_mesa_module *, bool back,
+    const struct i810_mesa_surface *, const uint32_t (*rects)[6], unsigned count);
 #endif

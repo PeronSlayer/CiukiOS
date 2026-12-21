@@ -26,3 +26,25 @@ its test. The backport removes the read; the suppression is gone.
 Test: `tests/host/test_mesa_prog_cache.py` (`tests/host/mesa_prog_cache_test.c`,
 ASan/UBSan): the patched copy passes; the unpatched release file stops with
 `heap-buffer-overflow` in `_mesa_search_program_cache` on both paths.
+
+## fx-intelops Round 8: i810 native frontend (platform glue only)
+
+No pristine Mesa source changed. `sdk/mesa/drivers/i810/i810.c` and
+`i810_wire.c` connect the real original InitScreen/CreateContext/CreateBuffer/
+MakeCurrent/UnbindContext/SwapBuffers/Destroy methods to the kernel's native
+DRI records through private `glx_wire.h` requests. The complete configuration
+list comes from original InitScreen; this is not a substituted renderer or
+in-kernel Mesa. Failed creation rolls native PREPARE back. Rebound compares
+server/connection generations and reinstalls the records for surviving real
+Mesa objects after a file/lease transition. The old copied verifier explicitly
+refuses this transport, preserving its existing personality.
+
+A newly tested failure before the texture group was installed exposed a heap
+whose swapped-list head lived inside the soon-freed i810 context. The native
+loader now destroys that unpublished heap through original driDestroyTextureHeap
+while its head is live; normal shared-group lifetime is unchanged. This fixes
+the entire pre-group failure path, including context-commit/OOM failures.
+Read-only QUERY capability contexts have no opened DRM file: they skip the
+native GLX handshake while retaining the actual Mesa visual/context API and
+the existing prohibition on hardware operations. The WGL capability/window
+regression exercises this alongside ordinary rendering contexts.

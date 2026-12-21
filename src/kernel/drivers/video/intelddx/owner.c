@@ -315,13 +315,20 @@ static const struct ci810_agp_ops drm_agp = {drm_agp_acquire, drm_agp_release, d
 /* pci_set_master (i810_driver_load): the transaction holds the function
  * with memory, I/O and bus mastering enabled (access_current). */
 static int drm_master(void *ctx) { return access(ctx); }
+#include "../../../../../sdk/mesa/drivers/i810/glx_wire.h"
+static int drm_glx(void *ctx, const void *identity, void *wire, uint32_t bytes)
+{
+    struct intel_ddx_owner *o = ctx;
+    if (bytes < sizeof(struct cm_i810_glx_wire)) return -EINVAL;
+    return intel_ddx_glx_request(o->ddx, identity, wire, bytes);
+}
 static int drm_begin(struct intel_ddx_owner *o)
 {
     const struct i810_drm_owner_desc desc = {.ctx = o, .pci_device = o->pci.device, .pci_bus = o->pci.bus,
         .pci_slot = o->pci.dev, .pci_function = o->pci.func, .mmio = o->registers.mapped,
         .mmio_bus = (uint32_t)o->pci.bar[1], .mmio_bytes = REGISTER_BYTES, .aperture = o->frame,
         .aperture_bus = (uint32_t)o->pci.bar[0], .aperture_bytes = o->aperture_bytes, .access = access,
-        .set_master = drm_master, .agp = &drm_agp};
+        .set_master = drm_master, .agp = &drm_agp, .glx_request = drm_glx};
     int e = i810_drm_owner_create(&desc, &o->drm);
     if (e) return e;
     o->services.drm = &i810_drm_provider_ops;

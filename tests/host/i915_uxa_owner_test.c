@@ -328,34 +328,36 @@ static int uxa_scenario(const char *scenario, struct linuxdrm_device *dev, const
         fill(want, width, bpp, 8, 8, 8, 8, colour(bpp, i));
     }
 
-    /* A fault is not a resource refusal. The native execution boundary
-     * cannot grant CPU/firmware access until the DMA writer is retired.
-     * Exercise both errno fault classes on the real server/module owner;
-     * failed retirement intentionally keeps the whole binding reachable.
-     * This tests containment, not successful firmware fallback. */
+    /* Genuine errno faults quarantine this X generation. A foreign file
+     * first refuses retirement; after it closes the module's idle proof
+     * precedes original CloseScreen and fbdev console publication. */
     if (!strncmp(scenario, "uxa-fault-", 10)) {
+        struct linuxdrm_file *blocker = NULL;
+        CHECK(!linuxdrm_open(i915_port_device(bound_port), 991, 0, &blocker));
         fill_error = strstr(scenario, "efault") ? -EFAULT : -EIO;
         CHECK(ops->fill_rect(ops->ctx, &busy, 0) == -EIO && !fill_error);
         CHECK(!owner_engine.delegate && !ops->cpu_ready(ops->ctx));
-        CHECK(M.lost && revocations && !can_draw && !guard && !firmware_ready && !ports_free);
-        CHECK(provider && lent && bound_port && host_aliases && kheap_live);
-        struct i915_port_stats stats;
-        i915_port_stats(bound_port, &stats);
-        CHECK(stats.quarantined && stats.files && stats.pages_used);
-        const unsigned tails = M.tail_writes, ptes = M.pte_writes, runs = M.runs_live, frees = M.frees;
+        CHECK(!M.lost && !revocations && !can_draw && !guard && !firmware_ready && !ports_free);
         const unsigned retained_heap = kheap_live;
-        CHECK(ops->fill_rect(ops->ctx, &busy, 0) == -EIO);
-        CHECK(ops->copy_rect(ops->ctx, &busy, 4, 4) == -EIO);
-        CHECK(ops->sync(ops->ctx) == -EIO && !ops->cpu_ready(ops->ctx));
         provider->poll();
-        CHECK(provider->blank(true) != 0 && provider->firmware_begin() == -EBUSY);
-        CHECK(intel_i915_shutdown() == -EBUSY);
-        CHECK(M.tail_writes == tails && M.pte_writes == ptes && M.runs_live == runs && M.frees == frees);
-        CHECK(kheap_live == retained_heap && !can_draw && !guard && !ports_free && !firmware_ready);
-        compare(want, &s, width, height, bpp, "fault does not write the retained X front");
+        CHECK(!M.lost && !revocations && !can_draw && !guard && kheap_live == retained_heap);
+        CHECK(!linuxdrm_close(blocker));
+        provider->poll();
+        CHECK(!M.lost && !revocations && can_draw && !guard && !firmware_ready && !ports_free);
+        CHECK(owner_engine.delegate && ops->cpu_ready(ops->ctx) && !ops->capabilities(ops->ctx));
+        struct i915_port_console console;
+        CHECK(!i915_port_console(bound_port, &console) && !console.master && console.pixels == owner_fb.mapped);
+        const unsigned tails = M.tail_writes;
+        CHECK(ops->fill_rect(ops->ctx, &busy, 0) == -EOPNOTSUPP);
+        CHECK(ops->copy_rect(ops->ctx, &busy, 4, 4) == -EOPNOTSUPP);
+        CHECK(!ops->sync(ops->ctx) && M.tail_writes == tails);
+        memset(owner_fb.mapped, 0x5a, owner_fb.pitch);
+        CHECK(((uint8_t *)owner_fb.mapped)[0] == 0x5a && can_draw);
         free(want);
-        printf("PASS %s: UXA fault revokes and quarantines, withdraws delegate, blocks CPU/firmware, "
-               "retains DMA-visible storage; later draw/poll/blank/stop emit no work or free\n", scenario);
+        CHECK(!intel_i915_shutdown() && !owner_engine.delegate);
+        CHECK(!bound_port && !host_aliases && !kheap_live);
+        printf("PASS %s: fault quarantines X, foreign client defers retirement, original idle/CloseScreen/fbdev "
+               "retires storage and publishes a drawable CPU console; no later UXA GPU work, clean shutdown\n", scenario);
         return 0;
     }
 

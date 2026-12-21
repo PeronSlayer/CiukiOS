@@ -63,6 +63,8 @@ typedef struct {
     struct xddx_glx_context *contexts;
     struct xddx_glx_drawable *drawables;
     int busy;
+    void *native_visuals, *previous_visuals;
+    int previous_visual_count;
 } xddx_glx_screen;
 /* The native window frontend supplies one actual visual ID per staged
  * config, after it has installed those visuals on this same ScreenRec.

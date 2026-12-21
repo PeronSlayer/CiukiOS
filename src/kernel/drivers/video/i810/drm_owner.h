@@ -30,6 +30,7 @@ struct i810_drm_owner_desc {
     int (*set_master)(void *ctx);
     /* The transaction's agpgart services (called with ctx). */
     const struct ci810_agp_ops *agp;
+    int (*glx_request)(void *ctx, const void *identity, void *wire, uint32_t bytes);
 };
 
 /* What the X DRI1 master published for its direct-rendering clients
@@ -70,6 +71,7 @@ bool i810_drm_owner_screen(struct i810_drm_owner *, struct i810_drm_screen *);
  * mapping), NULL outside the aperture. */
 volatile uint8_t *i810_drm_owner_aperture(struct i810_drm_owner *, uint32_t offset, uint32_t bytes);
 
+int i810_drm_owner_glx(struct i810_drm_owner *, const void *identity, void *, uint32_t bytes);
 /* The module part of the display owner's stop proof (ci810_engine_idle). */
 int i810_drm_owner_engine_idle(struct i810_drm_owner *);
 /* The i8103d low-ring borrow (i8103d_owner.c begin/finish): with a live

@@ -45,6 +45,10 @@ int intel_uxa_sync(struct xddx *);
 int intel_uxa_leave(struct xddx *);
 int intel_uxa_enter(struct xddx *, const struct xddx_layout *, const struct xddx_mode *);
 int intel_uxa_destroy(struct xddx *);
+/* After the owner's module stop/idle proof only: discard this failed X
+ * generation through original CloseScreen, without submitting its pending
+ * CPU-side batch. Failure retains the server for containment. */
+int intel_uxa_retire(struct xddx *);
 /* A GL client's frame (its object by flink `name`, `pitch` bytes per row,
  * width x height, no offset: a DRI2 buffer has none) onto a window at
  * (x, y) of the screen whose visible boxes (screen coordinates) are `boxes`: the driver's DRI2 copy

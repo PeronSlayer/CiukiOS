@@ -189,11 +189,32 @@ static int a_info(void *ctx, int *major, int *minor, uint32_t *mode, uint32_t *m
 { struct i810_drm_owner *o = ctx; FORWARD(o); return a->info(o->desc.ctx, major, minor, mode, max_pages, used_pages); }
 static int a_alloc(void *ctx, uint32_t pages, uint32_t type, uint32_t *key, uint32_t *physical)
 { struct i810_drm_owner *o = ctx; FORWARD(o); return a->alloc(o->desc.ctx, pages, type, key, physical); }
-static int a_bind(void *ctx, uint32_t key, uint32_t page) { struct i810_drm_owner *o = ctx; FORWARD(o); return a->bind(o->desc.ctx, key, page); }
+#ifdef I810_DRM_OWNER_HOST
+/* CPU aperture translations follow GTT writes in hardware. The mmap-based
+ * model refreshes its aliases after a completed translation change. */
+extern void i810_drm_host_aperture_changed(void) __attribute__((weak));
+#endif
+static int a_bind(void *ctx, uint32_t key, uint32_t page)
+{
+    struct i810_drm_owner *o = ctx; FORWARD(o);
+    e = a->bind(o->desc.ctx, key, page);
+#ifdef I810_DRM_OWNER_HOST
+    if (!e && i810_drm_host_aperture_changed) i810_drm_host_aperture_changed();
+#endif
+    return e;
+}
 /* Unbind and free also run at lastclose (drm_legacy_agp_clear): the
  * bridge keeps its own checks; a lost transaction refuses them and the
  * handover end reclaims the whole aperture. */
-static int a_unbind(void *ctx, uint32_t key) { struct i810_drm_owner *o = ctx; FORWARD(o); return a->unbind(o->desc.ctx, key); }
+static int a_unbind(void *ctx, uint32_t key)
+{
+    struct i810_drm_owner *o = ctx; FORWARD(o);
+    e = a->unbind(o->desc.ctx, key);
+#ifdef I810_DRM_OWNER_HOST
+    if (!e && i810_drm_host_aperture_changed) i810_drm_host_aperture_changed();
+#endif
+    return e;
+}
 static int a_free(void *ctx, uint32_t key) { struct i810_drm_owner *o = ctx; FORWARD(o); return a->free(o->desc.ctx, key); }
 #undef FORWARD
 static const struct ci810_agp_ops agp_ops = { a_acquire, a_release, a_enable, a_info, a_alloc, a_bind, a_unbind, a_free };
@@ -307,4 +328,11 @@ void i810_drm_exclusive_end(void)
     if (!o || !o->exclusive) return;
     ci810_idle_unlock(o->device);
     o->exclusive = false;
+}
+
+int i810_drm_owner_glx(struct i810_drm_owner *o, const void *identity, void *wire, uint32_t bytes)
+{
+    int e = i810_drm_owner_access(o);
+    if (e) return e;
+    return o->desc.glx_request ? o->desc.glx_request(o->desc.ctx, identity, wire, bytes) : -EOPNOTSUPP;
 }

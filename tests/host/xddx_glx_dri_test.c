@@ -4,6 +4,8 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+bool xddx_glx_remote_screen_busy(ScreenPtr s) { (void)s; return false; }
+unsigned xddx_glx_remote_references(uint32_t lo, uint32_t hi) { (void)lo; (void)hi; return 0; }
 struct xddx *xddx_current;
 unsigned long serverGeneration = 1;
 static ClientRec clients[2];
@@ -32,6 +34,7 @@ Bool DRIDestroyDrawable(ScreenPtr s, ClientPtr c, DrawablePtr d)
 { assert(s && c == serverClient && d == &window.drawable && draws); draws--; return TRUE; }
 int dixLookupDrawable(DrawablePtr *out, XID id, ClientPtr c, Mask type, Mask access)
 { (void)c; (void)type; (void)access; *out = window_live && id == window.drawable.id ? &window.drawable : NULL; return *out ? Success : 9 /* BadDrawable */; }
+WindowPtr xddx_legacy_lookup(XID id, ClientPtr c) { (void)c; return window_live && id == window.drawable.id ? &window : NULL; }
 static void *create_context(void *ctx, unsigned hw, void *share)
 { (void)ctx; (void)share; assert(hw); creates++; if (fail_core) return NULL; objects++; return last_created = malloc(1); }
 static int destroy_context(void *ctx, void *p) { (void)ctx; if (refuse) return -EBUSY; assert(p && objects); free(p); objects--; return 0; }

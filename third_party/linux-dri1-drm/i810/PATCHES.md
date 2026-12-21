@@ -51,3 +51,43 @@ No upstream file changed. The legacy DRM core ioctls, the owner glue and the
 libdrm provider are CiukiOS sources (`src/kernel/drivers/video/i810/i810_drm/core.c`,
 `i810/drm_owner.c`, `i810/drm_provider.c`); see
 `docs/design/i810-drm-complete.md` section 8.
+
+## fx-intelops Round 8: private drawable storage and publication
+
+No pristine Linux file or generated upstream emitter changed. Native glue:
+
+- `i810_drm/module.c`, `ci810_drm.h` and the restated legacy core allocate
+  offscreen planes through the existing master's AGP allocator/zone list.
+  The private `native_file` tag retains the master and refuses INIT/CLEANUP,
+  AGP release, unbind/free and close while a native client owns an extent.
+  Failed unbind/free keeps its token and pages for retry. The full upstream
+  clear/swap/vertex emitters use a scoped exchange of the drawable's target
+  words under its DRM lock; the original master targets and SAREA are restored
+  and ctxOwner invalidated before unlock. No GTT or GPU command algorithm is
+  duplicated. The unchanged master still implements the original FLIP path;
+  the native offscreen WGL personality advertises no display-base flip.
+  Allocation callbacks retain ioctl-style busy/current-device exclusion;
+  target exchange preserves the master's current page as well. Plane sizes
+  round to 16 scanlines as I810DRIScreenInit does, and extent starts align
+  to a complete tile row at the original maximum pitch (Intel 810 PRM
+  11.2.7/11.2.9 target-address alignment).
+- `drm_owner.c` and `mesa_module.c` retain each client's private front/back/
+  depth extent, and a complete RAM texture image published into the original
+  AGP texture heap only after its previous reader retires. One-MiB backing
+  chunks preserve the original texture capacity and the owner's existing
+  per-allocation limit. No texture-memory or hardware limit is changed.
+- `mesa_drm.c` publishes only retired, validated rectangles of the selected
+  private plane. CPU RGB565 copy/XRGB8888 conversion is platform presentation
+  glue. SWAP cannot write the desktop before that clipped publication.
+  QUERY reads the published metadata without opening a file or allocating,
+  binding, clearing or freeing private storage; capability contexts perform
+  no native GLX or engine work.
+- `mesa_module.c` carries the private address-free Mesa/GLX record requests
+  to the X owner and drains before native record retirement/client EXIT.
+  Module close drains, disconnects GLX, unbinds/frees client storage, then
+  closes its original DRM file. The mmap-based host model refreshes CPU aliases
+  after AGP bind/unbind, where real hardware changes their translations.
+
+Sources: retained Linux v6.1.100 `i810_dma.c` 595-714 (clear/swap), 938-997
+(ioctls), and the unchanged legacy DRM AGP allocation and lock lifetimes.
+See `docs/design/i810-drm-complete.md`, Round 8, for the native deviations.

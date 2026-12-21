@@ -25241,8 +25241,9 @@
     "sdk/mesa/drivers/i810/i810_wire.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
-         ["3790a96efc64889dd34f061649ee829a78ec70d23d9ef89a34ec84e70154aeb7", [8]],
-         ["b294cb599c4e5a4da07868f7a71984cec1e249fa06b7bb64ef17f0db67cede34", [5]]
+         ["b294cb599c4e5a4da07868f7a71984cec1e249fa06b7bb64ef17f0db67cede34", [6]],
+         ["6edac928d29a25f7c3338c52a39f110a90f70429b00847009f52b7c40e434c85", [8]],
+         ["3790a96efc64889dd34f061649ee829a78ec70d23d9ef89a34ec84e70154aeb7", [11]]
        ]}
     ],
     "sdk/mesa/drivers/i915/i915.c": [
@@ -32118,30 +32119,30 @@
     "src/kernel/drivers/video/i810/mesa_drm.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
-         ["0d3f6fe95a52d79626678eb71403bd1b1526bce0658efa9f96bcd583a3d0b772", [144]],
-         ["309d7f47b9227c3f91646597d34f37f7be030b0f461c98202767a033dfa3a642", [174]],
-         ["587c1e0c473210937a23a4dcde78604f8570072aa69e9d7ee883450784ae3710", [185]],
-         ["adf46171bb67e41c760d0230880975350bbb1f7e6dc6e0a49cbe39d3b4040a65", [176]],
-         ["b8386584c7576b500287f87fd101177b84ac9eb8e21a7fc863f07f627ac784a0", [151]],
-         ["c88f9131adc86d71b1c4dc88e46c6b9ed33be5824ddb17c16373c58c4b47cbe1", [171]]
-       ]},
-      {"action": "reference", "folders": ["SYSTEM"],
-       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["f813428f7ce6f662b4061814063e4118e9c8ba6fe05fc3735c8cd8e3a0db23e8", [191]],
-         ["426751910ded9528c63359981b27314768d9a68e543a74008f8e4ee419b99309", [192]],
-         ["cd09fa459935d596b648dc405409d430d56c3b6bca6df78a4ed65ab53e4dab79", [210]],
-         ["7bee5ff1157a34233b674c5a52c6d956b334563d3817abe05ce6e7b6ee179632", [296]]
+         ["0d3f6fe95a52d79626678eb71403bd1b1526bce0658efa9f96bcd583a3d0b772", [145]],
+         ["5ac95a0b5b8f9054ac55f8dac8317a660e1948f080831b357b4f8b93e4c719aa", [146]],
+         ["b8386584c7576b500287f87fd101177b84ac9eb8e21a7fc863f07f627ac784a0", [153]],
+         ["c88f9131adc86d71b1c4dc88e46c6b9ed33be5824ddb17c16373c58c4b47cbe1", [173]],
+         ["309d7f47b9227c3f91646597d34f37f7be030b0f461c98202767a033dfa3a642", [176]],
+         ["adf46171bb67e41c760d0230880975350bbb1f7e6dc6e0a49cbe39d3b4040a65", [178]],
+         ["587c1e0c473210937a23a4dcde78604f8570072aa69e9d7ee883450784ae3710", [187]],
+         ["f813428f7ce6f662b4061814063e4118e9c8ba6fe05fc3735c8cd8e3a0db23e8", [193]],
+         ["59667f757b09001392d39c18ea1b435c69cd2b009f4b26a546d05c15f68601b3", [194]],
+         ["cd09fa459935d596b648dc405409d430d56c3b6bca6df78a4ed65ab53e4dab79", [213]]
        ]}
     ],
     "src/kernel/drivers/video/i810/mesa_module.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["09eaa220f2fa484b6547f1593d22069979e6c648dedcf46515fcfa419a8fbbd7", [98]],
-         ["ca4bbbe2374caea089e8e828ab3bb1ba0bb312994e5cd80652653dc3bb202c1d", [105, 118]],
-         ["351d3929d7bd053d825f6b292dc24c037ae447eae735cffaf8be9851a30a68b3", [109]],
-         ["fe4d9e451f34268fa5608f27ccf5384960caab506ae20b034681c1dfeeaa79f4", [110]],
-         ["1586fc461933079845e0026c4d309dc273b2bd6b28cf7e8a97c0666a2babd7b7", [132]],
-         ["1ddb2819f2e4c8fa1cfa3808bc724cf8083f9827a53027ef0bdd17f4d51fc086", [136]]
+         ["09eaa220f2fa484b6547f1593d22069979e6c648dedcf46515fcfa419a8fbbd7", [172]],
+         ["1134a7f495902af8a9e10db679884a622ea8f2232b63c7b5dad4f75c4cb035fc", [176]],
+         ["ca4bbbe2374caea089e8e828ab3bb1ba0bb312994e5cd80652653dc3bb202c1d", [190]],
+         ["351d3929d7bd053d825f6b292dc24c037ae447eae735cffaf8be9851a30a68b3", [194]],
+         ["fe4d9e451f34268fa5608f27ccf5384960caab506ae20b034681c1dfeeaa79f4", [195]],
+         ["095259eae9206b8ae14b5bdcd5d4d5360d2ce40dd2e97b85da3d8448a2d96275", [222]],
+         ["82c48298b27b67bfd088690787ba579a4619cc4f698363aa7035c96008c54dc1", [223]],
+         ["46e5f974d1f72462e17b4d2d97d476005a0aa9f7177b4468ffd34da31a51bd55", [237]],
+         ["1ddb2819f2e4c8fa1cfa3808bc724cf8083f9827a53027ef0bdd17f4d51fc086", [241]]
        ]}
     ],
     "src/kernel/drivers/video/i810/mesa_module.h": [

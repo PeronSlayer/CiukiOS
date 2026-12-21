@@ -53,6 +53,7 @@
 #pragma weak intel_uxa_leave
 #pragma weak intel_uxa_enter
 #pragma weak intel_uxa_surface
+#pragma weak intel_uxa_retire
 #pragma weak intel_uxa_destroy
 #pragma weak intel_uxa_drm_file
 #pragma weak intel_uxa_fault
@@ -69,7 +70,7 @@ static struct {
     struct accel_ops ops;
     const void *view;                 /* the owner's aperture view of the published front */
     uint32_t view_offset, view_bytes;
-    bool away, op, cpu_safe, quarantined;
+    bool away, op, cpu_safe, quarantined, retirement_pending;
     const char *reason;
     uint32_t starts, stops, fills, copies, busy, fallbacks, aways;
 } uxa;
@@ -319,7 +320,10 @@ static int uxa_call(int (*fn)(void))
 }
 static int uxa_destroy_locked(void)
 {
-    if (!uxa.server) return 0;
+    if (!uxa.server) {
+        __atomic_store_n(&platform.view.engine->delegate, NULL, __ATOMIC_RELEASE);
+        return 0;
+    }
     __atomic_store_n(&platform.view.engine->delegate, NULL, __ATOMIC_RELEASE);
     uxa.front.handle = 0;           /* nothing of the server's is published from here */
     i915_port_server_clear(platform.port);   /* no scan-line wait of the server's after this */
@@ -346,6 +350,7 @@ static int uxa_start_locked(void *arg)
 {
     (void)arg;
     if (!uxa_linked()) return -ENOSYS;
+    if (uxa.quarantined) return -EIO;
     if (uxa.server || !platform.port || platform.lost || platform.firmware || !platform.pci) return -EBUSY;
     struct i915_port_console c;
     int e = kms_result(i915_port_console(platform.port, &c));
@@ -537,4 +542,59 @@ static int uxa_present_frame(struct linuxdrm_file *file, uint32_t handle, struct
         if (!platform.lost) (void)kms_contain("uxa_fault");
     }
     return e;
+}
+
+/* Fault quarantine retains the generation until a later serialized poll.
+ * Retrying after the active native call unwinds avoids proving retirement
+ * from inside the very execution/file reference being retired. */
+static bool uxa_render_refused(void) { return uxa.quarantined; }
+static bool uxa_retain_fault(void)
+{
+    if (!uxa.server || !uxa.quarantined || !platform.port || platform.lost) return false;
+    if (!uxa.retirement_pending) klog("[display] i915 uxa retirement pending");
+    uxa.retirement_pending = true;
+    return true;
+}
+static int uxa_run_retire(void)
+{
+    int e = intel_uxa_retire ? intel_uxa_retire(uxa.server) : -ENOSYS;
+    if (!e) uxa.server = NULL;
+    return e;
+}
+static int uxa_retire_pending(void)
+{
+    if (!uxa.retirement_pending) return 0;
+    struct render3d_service *s = platform.service;
+    if (platform.ddx.executions || (s && !render3d_drm_exclude(s))) return -EBUSY;
+    int e = s && __atomic_load_n(&s->drm_users, __ATOMIC_SEQ_CST) ? -EBUSY : 0;
+    platform.console_error = 0;
+    platform.stopping = true;
+    if (!e && s) e = drm_close_excluded(s);
+    if (!e) e = i915_port_stop_ready(platform.port, uxa_file());
+    if (!e) e = uxa_call(uxa_run_retire);
+    if (!e) {
+        /* Original CloseScreen releases master and restores the fbdev
+         * client; explicitly verify/restore it if lastclose was postponed. */
+        struct i915_port_console c;
+        e = i915_port_console(platform.port, &c);
+        if (!e && c.master) e = i915_port_console_restore(platform.port);
+        if (!e) e = i915_port_stop_ready(platform.port, NULL);
+    }
+    platform.stopping = false;
+    if (s) render3d_drm_unexclude(s);
+    if (e == -EBUSY || e == -EAGAIN) return e;
+    if (e) { uxa.retirement_pending = false; return kms_abandon("uxa_retirement_failed"); }
+    if (s) s->admission = false;
+    i915_port_server_clear(platform.port);
+    uxa.front.handle = 0; uxa_view_drop();
+    uxa.retirement_pending = false; uxa.away = true;
+    /* Publish the module's separately owned, retired console through the
+     * existing KMS path. The failed UXA/3D generation remains refused. */
+    if (fbdev_kms_begin()) return kms_abandon("uxa_console_guard");
+    kms_console_leave(NULL, 0);
+    if (platform.lost) return -EIO;
+    uxa.cpu_safe = true;
+    __atomic_store_n(&platform.view.engine->delegate, &uxa.ops, __ATOMIC_RELEASE);
+    klog("[display] i915 uxa retired: console drawable");
+    return 0;
 }

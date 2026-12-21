@@ -476,3 +476,49 @@ holder inside the sleeper, attempts to close the waiting file, then
 requires both direct and core lock calls to complete and unlock.
 [Linux 6.1 VFS](https://docs.kernel.org/6.1/filesystems/vfs.html#the-file-object)
 defines release at the last open-file reference.
+
+## Round 8: isolated native planes and Mesa presentation
+
+Linux v6.1.100 i810_dma.c 595-714 selects device-wide clear/swap targets.
+Native module clients now allocate disjoint front/back/depth extents through
+that same master's original AGP allocator. Scoped target exchange under the
+DRM lock leaves the upstream verification/dispatch unchanged and restores
+the master's words/SAREA before releasing the lock. A native allocation tag
+refuses master close, DMA reinitialization and AGP removal until its client
+has drained and freed it. Errors retain bound storage rather than freeing
+an unretired writer. The kernel's existing per-request allocation limit is
+unchanged: full texture images use one-MiB RAM chunks. Their bytes become
+visible in the original shared AGP texture heap only under a quiescent lock.
+This staging is an explicit native transport deviation, with memory and copy
+cost; it does not reduce the original advertised heap capacity.
+
+Module WGL PRESENT, PRESENT_PLANE and PRESENT_WINDOW publish the selected
+private plane only after QUIESCENT retirement. All rectangles are validated
+before any write; RGB565/XRGB8888 publication is CPU platform glue. A client
+SWAP never writes the desktop front. The full upstream module's display flip
+remains with its master; native offscreen drawables use managed publication.
+The host oracle now executes original clear/swap blits against distinct
+physical page aliases and checks two clients, the desktop, clipping, selected
+planes, conversion, failed shape/bounds and teardown. Real Mesa/GLX startup,
+rollback, swap, disconnect and reconnect run through the live DDX master.
+Read-only QUERY reads the published metadata without a DRM file, private
+storage allocation, GTT mutation or engine work. The actual Mesa capability
+context skips native GLX, because a probe has no authenticated client file.
+
+Plane storage follows original I810DRIScreenInit's 16-scanline rounding;
+the allocator aligns its start to a whole tile row at the largest original
+pitch. Intel's 810 PRM 11.2.7/11.2.9 specifies linear target addresses,
+translated through the memory fence table, with 4-KiB and four-times-pitch
+alignment. This is the i810 addressing model, independent of later Intel
+generations' explicit tiled-surface state. The master's page index is also
+saved/restored around private clear/swap commands. AGP callbacks that yield
+retain the original ioctl current-device stack and native entry exclusion.
+
+Primary references: [Linux v6.1.100 i810 source](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/gpu/drm/i810/i810_dma.c?h=v6.1.100),
+[DRM master ownership](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication),
+and retained xorg-server 1.7.7 dri.c and Mesa 7.11.2 i810 sources. The browser
+could read DRM documentation but refused the versioned source/archive endpoint;
+exact behavior was compared against the repository's pinned bytes.
+The original [Intel 810 PRM, order 298026-001](https://downloads.bl4ckb0x.de/download.intel.com/design/chipsets/manuals/29802601.pdf)
+is retained online by a mirror of Intel's download tree; sections 11.2.7
+and 11.2.9 were available through indexed excerpts.
