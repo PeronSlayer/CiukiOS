@@ -1388,6 +1388,8 @@ static void mesa_planes76(struct render3d_service *client,const struct ciuki_w32
  * pages it reads, a written page is never zeroed again. Card texture
  * uploads go through the write-combined alias when the MTRR range covers
  * the heap (texture_wc_bytes), word by word otherwise (texture_uc_bytes). */
+static int control92(struct render3d_service *,const struct ciuki_w32_render3d_args *,const struct fb_device *,
+                     const void *,unsigned,const void *,unsigned,unsigned);
 static void anim3d83(struct render3d_service *client)
 {
     if (fb3.bpp!=32) return;
@@ -1458,10 +1460,25 @@ static void anim3d83(struct render3d_service *client)
     assert(!drm_dispatch(client,7,&up,page,sizeof(page),&fb3,true));
     for (unsigned i=8192;i<16384;i++) assert(tex[i]==0x33);
     for (unsigned i=4096;i<8192;i++) assert(tex[i]==0x5a);
+    /* fx-hlslow: the real verifier queues an unrelated back clear. An
+     * upload into unread storage keeps its ticket, state and pending work;
+     * lazy zeroing still clears every unwritten byte of the new page. */
+    const uint32_t clear[]={5 /* SAVAGE_CMD_CLEAR */,2 /* SAVAGE_BACK */,UINT32_MAX,0x12345678};
+    assert(!control92(client,&a,&fb3,clear,sizeof(clear),0,0,0));
+    uint64_t tail=engine3.drm_tail,done=engine3.drm_done;
+    unsigned queued=engine3.drm_count;
+    assert(queued && observed3->mesa_active && observed3->mesa_parked);
+    up.resource=16384+100;up.bytes=4;
+    assert(!drm_dispatch(client,7,&up,four,4,&fb3,true));
+    assert(engine3.drm_tail==tail && engine3.drm_done==done && engine3.drm_count==queued);
+    assert(observed3->mesa_active && observed3->mesa_parked && !locked3);
+    for(unsigned i=16384;i<20480;i++) assert(tex[i]==(i>=16484 && i<16488 ? four[i-16484] : 0));
     /* A read of a stale page sees zeros, never the earlier owner's bytes. */
     uint8_t back[64]; memset(back,0xee,sizeof(back));
     struct ciuki_w32_render3d_args rd=up; rd.kind=CIUKI_DRM_READ; rd.resource=4096+128; rd.bytes=sizeof(back);
     assert(!drm_dispatch(client,7,&rd,back,sizeof(back),&fb3,true));
+    assert(engine3.drm_done==engine3.drm_tail && !observed3->mesa_active);
+    printf("fx-hlslow owner %s: unread texture upload and lazy zero preserve queued clear; CPU read drains and restores PASS\n",wc ? "WC" : "UC");
     for (unsigned i=0;i<sizeof(back);i++) assert(!back[i]);
     for (unsigned i=4096;i<8192;i++) assert(!tex[i]);
     /* A range outside the heap is refused before anything is zeroed. */

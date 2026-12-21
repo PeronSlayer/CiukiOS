@@ -395,6 +395,8 @@ static void continued_flushes(void) {
     f.fail_at=0;
     assert(mesa_drm_wire_control_ref(b,DRM_SAVAGE_BCI_CMDBUF,0,&r,ref_read,&u,&event)==-5);
     assert(mesa_drm_wire_control_ref(b,DRM_SAVAGE_BCI_EVENT_EMIT,0,NULL,ref_read,&u,&event)==-5);
+    uint64_t ticket=0;
+    assert(mesa_drm_texture_ticket(b,false,0,4,&ticket)==-5);
     mesa_drm_destroy(a); mesa_drm_destroy(b); free(plain.words); free(f.c.words);
     printf("Faked DMA as upstream: %u words in %u flushes, %u continued without a fence and 1 fenced, the same words as a fence per flush; refusal after continued flushes fenced, transport failure ends the client PASS\n",
         (unsigned)sb.words,(unsigned)sb.flushes,(unsigned)(sb.flushes-sb.fences));
@@ -552,6 +554,8 @@ static void lost_context_state(struct mock *m,struct cm_context *ctx,unsigned s3
 }
 #include "mesa_savage_frames.inc"
 #include "mesa_savage_family.inc"
+#include "mesa_hlslow.inc"
+#include "mesa_texture_age.inc"
 #include "mesa_q3cin.inc"
 /* fx-savage16: the complete Mesa 7.11.2 Savage driver on a 16 bpp screen
  * (savage_xmesa.c savageInitDriver cpp=2 -> frontFormat DV_PF_565,
@@ -891,6 +895,7 @@ int main(int argc,char **argv) {
     if(argc==1) refusal_records();   /* fx-hlstep */
     if(argc==1) s3d_rejections();
     if(argc==1) family_frames();
+    if(argc==1) { texture_tickets(); light_frames(2); light_frames(7); }
     option_defaults();
     struct mock m={0}; struct mesa_drm_config c=layout();
     struct mesa_drm_host host={&m,allocate,deallocate,submit,NULL,NULL,NULL,NULL,NULL};

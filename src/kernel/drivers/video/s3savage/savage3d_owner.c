@@ -4029,14 +4029,13 @@ static int mesa_transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_
     uint64_t start=mesa_clock(m);
     int e;
     if(plane==CIUKI_DRM_AGP_TEXTURE) {
-        /* fx-agpport: the AGP heap is RAM the chip reads through the GART.
-         * As for the card heap, the engine is first proven idle (Mesa
-         * itself waits for idle before an upload, savagetex.c); then the
-         * kernel copies into the bound pages and writes the CPU caches
-         * back (ciuki_agp_write). No MMIO and no drawing claim. */
+        /* fx-hlslow: the same verified reader ages as the card heap.
+         * ciuki_agp_write still writes the bound pages' CPU caches back. */
         if(!m->agp_handle || !bytes || bytes>262144u) e=-EINVAL;
         else {
-            e=savage3d_mesa_sync(m->device);
+            uint64_t ticket=0;
+            e=write ? mesa_drm_texture_ticket(m->drm,true,at,bytes,&ticket) : 0;
+            if(!e) e=write ? savage3d_mesa_wait(m->device,ticket) : savage3d_mesa_sync(m->device);
             if(!e) e=write ? ciuki_agp_write(m->agp_handle,at,data,bytes) : ciuki_agp_read(m->agp_handle,at,data,bytes);
         }
         if(!e && write) m->agp_upload_bytes+=bytes;
@@ -4045,8 +4044,13 @@ static int mesa_transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_
          * the rest of the stale pages it writes into, a read the stale pages
          * it reads, before the transfer (lazy_use). */
         bool texture=plane==CIUKI_DRM_TEXTURE;
+        uint64_t ticket=0;
         e=texture && (at>m->config.texture_bytes || bytes>m->config.texture_bytes-at || ((at|bytes)&3u)) ? -EINVAL :
-            texture ? lazy_use(m,m->config.texture+at,bytes,write) : 0;
+            texture && write ? mesa_drm_texture_ticket(m->drm,false,at,bytes,&ticket) : 0;
+        /* Retire the whole touched page before lazy_use can zero its
+         * unwritten bytes, including retry after a failed partial upload. */
+        if(!e && texture && write) e=savage3d_mesa_wait(m->device,ticket);
+        if(!e && texture) e=lazy_use(m,m->config.texture+at,bytes,write);
         /* fx-anim3d round 3: a plane's transfer (linear pixel rows through
          * the tiled aperture, savage3d_mesa_transfer) uses the whole rows it
          * touches; savage3d_mesa_transfer refuses a range outside the plane. */
@@ -4063,7 +4067,9 @@ static int mesa_transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_
                 e=mesa_plane_use(m,plane,0,(int32_t)(at/row),(int32_t)c->width,(int32_t)((at+bytes-1u)/row+1u),0);
         }
         if(!e) {
-            e=savage3d_mesa_transfer(m->device,&m->config,plane,at,data,bytes,write);
+            if(texture && write) {
+                e=savage3d_mesa_upload(m->device,&m->config,at,data,bytes,ticket);
+            } else e=savage3d_mesa_transfer(m->device,&m->config,plane,at,data,bytes,write);
             if(e && texture && write) lazy_stale(m,m->config.texture+at,bytes);
         }
     }

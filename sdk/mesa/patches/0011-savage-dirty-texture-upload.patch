@@ -1,0 +1,152 @@
+--- a/src/mesa/drivers/dri/savage/savagetex.c
++++ b/src/mesa/drivers/dri/savage/savagetex.c
+@@ -396,7 +396,7 @@
+ 				   const savageTileInfo *tileInfo)
+ {
+    return (width + tileInfo->width - 1) / tileInfo->width *
+-      (height + tileInfo->height - 1) / tileInfo->height;
++      ((height + tileInfo->height - 1) / tileInfo->height);
+ }
+ 
+ /** \brief Mark dirty tiles
+@@ -428,7 +428,7 @@
+ 
+    for (y = y0; y <= y1; ++y) {
+       GLuint *ptr = t->image[level].dirtyTiles + (y * wInTiles + x0) / 32;
+-      GLuint mask = 1 << (y * wInTiles + x0) % 32;
++      GLuint mask = 1u << (y * wInTiles + x0) % 32;
+       for (x = x0; x <= x1; ++x) {
+ 	 *ptr |= mask;
+ 	 if (mask == (1u<<31)) {
+@@ -935,6 +935,7 @@
+    size = 1;
+    for ( i = firstLevel ; i <= lastLevel && tObj->Image[0][i] ; i++ ) {
+       GLuint nTiles;
++      image = tObj->Image[0][i];
+       nTiles = savageTexImageTiles (image->Width2, image->Height2, t->tileInfo);
+       if (t->image[i].nTiles != nTiles) {
+ 	 GLuint words = (nTiles + 31) / 32;
+@@ -948,7 +949,6 @@
+ 
+       t->image[i].offset = offset;
+ 
+-      image = tObj->Image[0][i];
+       if (t->texelBytes >= 8)
+ 	 size = savageCompressedTexImageSize (image->Width2, image->Height2,
+ 					      t->texelBytes);
+@@ -992,6 +992,40 @@
+     }
+ }
+ 
++/* fx-hlslow: dirty bits describe complete 2 KiB tiles, not subtiles.
++ * Only this layout has direct byte runs. Tiny tails, compressed blocks and
++ * incomplete tiles retain the conventional whole-object transport. */
++static GLboolean savagePartialLevel(savageTexObjPtr t, GLuint level)
++{
++   const struct gl_texture_image *image = t->base.tObj->Image[0][level];
++   const savageTileInfo *tile = t->tileInfo;
++   GLuint n;
++   if (t->texelBytes >= 8 || image->Width2 < tile->width ||
++       image->Height2 < tile->height)
++      return GL_FALSE;
++   n = image->Width2 / tile->width * (image->Height2 / tile->height);
++   return n == t->image[level].nTiles &&
++      t->image[level].offset <= t->base.totalSize &&
++      n <= (t->base.totalSize - t->image[level].offset) / 2048;
++}
++
++static void savageUploadDirtyRuns(savageContextPtr imesa, savageTexObjPtr t,
++                                  GLuint level)
++{
++   extern void cm_texture_update(int, uint32_t, uint32_t);
++   GLuint n = t->image[level].nTiles, i = 0;
++   const GLuint *bits = t->image[level].dirtyTiles;
++   while (i < n) {
++      GLuint first;
++      if (!(bits[i / 32] & (1u << (i % 32)))) { ++i; continue; }
++      first = i++;
++      while (i < n && (bits[i / 32] & (1u << (i % 32)))) ++i;
++      cm_texture_update(imesa->driFd,
++         t->setup.physAddr + t->image[level].offset + first * 2048,
++         (i - first) * 2048);
++   }
++}
++
+ /* Upload a texture's images to one of the texture heaps. May have to
+  * eject our own and/or other client's texture objects to make room
+  * for the upload.
+@@ -1000,8 +1034,10 @@
+ {
+    const GLint numLevels = t->base.lastLevel - t->base.firstLevel + 1;
+    GLuint i;
++   GLboolean fresh, full;
+ 
+    assert(t);
++   fresh = full = !t->base.memBlock;
+ 
+    LOCK_HARDWARE(imesa);
+    
+@@ -1034,23 +1070,28 @@
+       if (SAVAGE_DEBUG & DEBUG_VERBOSE_TEX)
+ 	 fprintf(stderr, "Texture upload: |");
+ 
+-      /* Heap timestamps are only reliable with Savage DRM 2.3.x or
+-       * later. Earlier versions had only 16 bit time stamps which
+-       * would wrap too frequently. */
+-      if (imesa->savageScreen->driScrnPriv->drm_version.minor >= 3) {
+-	  unsigned int heap = t->base.heap->heapId;
+-	  LOCK_HARDWARE(imesa);
+-	  savageWaitEvent (imesa, imesa->textureHeaps[heap]->timestamp);
+-      } else {
+-	  savageFlushVertices (imesa);
+-	  LOCK_HARDWARE(imesa);
+-	  savageFlushCmdBufLocked (imesa, GL_FALSE);
+-	  WAIT_IDLE_EMPTY_LOCKED(imesa);
++      /* Flush buffered readers before CPU staging overwrites their texture.
++       * The kernel ages verified footprints by its existing physical tickets;
++       * transfer waits only for overlapping reads, as the upstream heap-age
++       * path does. No extra event or full-engine drain per upload. A new
++       * allocation may overlap any evicted object, so flush it unconditionally. */
++      { extern int cm_savage_pending_texture(savageContextPtr, uint32_t);
++        savageFlushVertices(imesa);
++        LOCK_HARDWARE(imesa);
++        if (fresh || cm_savage_pending_texture(imesa, t->setup.physAddr))
++           savageFlushCmdBufLocked(imesa, GL_FALSE);
++      }
++      for (i = 0; i < numLevels; i++) {
++         GLuint j = t->base.firstLevel + i;
++         if (((t->base.dirty_images[0] | t->dirtySubImages) & (1u << j)) &&
++             !savagePartialLevel(t, j))
++            full = GL_TRUE;
+       }
+ 
+       for (i = 0 ; i < numLevels ; i++) {
+          const GLint j = t->base.firstLevel + i;  /* the texObj's level */
+-	 if (t->base.dirty_images[0] & (1 << j)) {
++	 if ((t->base.dirty_images[0] & (1 << j)) ||
++             !savagePartialLevel(t, j)) {
+ 	    savageMarkAllTiles(t, j);
+ 	    if (SAVAGE_DEBUG & DEBUG_VERBOSE_TEX)
+ 		fprintf (stderr, "*");
+@@ -1060,12 +1101,19 @@
+ 	    else
+ 	       fprintf (stderr, " ");
+ 	 }
+-	 if ((t->base.dirty_images[0] | t->dirtySubImages) & (1 << j))
++	 if ((t->base.dirty_images[0] | t->dirtySubImages) & (1 << j)) {
+ 	    savageUploadTexLevel( t, j );
++            if (!full) savageUploadDirtyRuns(imesa, t, j);
++            /* Consume the vector only where its units/layout are exact.
++             * Other layouts are always marked whole before the next upload. */
++            if (savagePartialLevel(t, j))
++               memset(t->image[j].dirtyTiles, 0,
++                      ((t->image[j].nTiles + 31) / 32) * sizeof(GLuint));
++         }
+       }
+ 
+       { extern void cm_texture_update(int,uint32_t,uint32_t);
+-        cm_texture_update(imesa->driFd,t->setup.physAddr,t->base.totalSize); }
++        if (full) cm_texture_update(imesa->driFd,t->setup.physAddr,t->base.totalSize); }
+       UNLOCK_HARDWARE(imesa);
+       t->base.dirty_images[0] = 0;
+       t->dirtySubImages = 0;

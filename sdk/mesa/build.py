@@ -63,8 +63,13 @@ CORE_PATCHES = {'src/mesa/program/prog_cache.c': ('0001-mesa-dont-memcmp-off-the
                 'src/glsl/opt_copy_propagation.cpp': ('0008-glsl-copy-propagation-killed-all-initialized.patch',),
                 'src/glsl/opt_copy_propagation_elements.cpp':
                     ('0009-glsl-copy-propagation-elements-killed-all-initialized.patch',),
-                'src/glsl/opt_constant_propagation.cpp': ('0010-glsl-constant-propagation-killed-all-initialized.patch',)}
-CORE_PATCHED = ROOT / 'build/external/mesa-7.11.2-core-ciuki'
+                'src/glsl/opt_constant_propagation.cpp': ('0010-glsl-constant-propagation-killed-all-initialized.patch',),
+                'src/mesa/drivers/dri/savage/savagetex.c': ('0011-savage-dirty-texture-upload.patch',)}
+# A worktree may share a read-only build/external cache. Host checks can
+# generate new content-addressed views in their own writable cache instead.
+# Keep the logical worktree path: _build names objects relative to ROOT,
+# even when the shared cache is a symlink into another checkout.
+CORE_PATCHED = Path(os.environ.get('CIUKI_MESA_PATCHED_ROOT') or ROOT / 'build/external/mesa-7.11.2-core-ciuki').absolute()
 
 
 def core_patched(rel):
@@ -105,7 +110,8 @@ def sources():
     result += [MESA / 'src/mapi/glapi' / p for p in api('GLAPI_SOURCES') if p != 'glapi_gentable.c']  # dlopen-only API table
     util = variables(MESA / 'src/mapi/mapi/sources.mak')
     result += [MESA / 'src/mapi/mapi' / p for p in util('MAPI_UTIL_SOURCES')]
-    result += sorted((MESA / 'src/mesa/drivers/dri/savage').glob('*.c'))
+    result += [core_patched(str(p.relative_to(MESA))) if str(p.relative_to(MESA)) in CORE_PATCHES else p
+               for p in sorted((MESA / 'src/mesa/drivers/dri/savage').glob('*.c'))]
     result += [MESA / 'src/mesa/drivers/dri/mga' / p for p in variables(MESA / 'src/mesa/drivers/dri/mga/Makefile')('DRIVER_SOURCES')]
     result += [HERE / 'drivers/mga/mga.c', HERE / 'drivers/mga/mga_wire.c']
     result += sorted((MESA / 'src/mesa/drivers/dri/sis').glob('*.c'))

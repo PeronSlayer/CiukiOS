@@ -46,6 +46,9 @@ int savage3d_mesa_pixel(struct savage3d_device *,const struct mesa_drm_config *,
 int savage3d_mesa_retire(struct savage3d_device *,const struct mesa_drm_config *);
 int savage3d_mesa_submit(struct savage3d_device *,const struct mesa_drm_config *,const uint32_t *,unsigned);
 int savage3d_mesa_transfer(struct savage3d_device *,const struct mesa_drm_config *,unsigned,uint32_t,void *,uint32_t,bool);
+/* Texture write after the verifier's last overlapping reader ticket only;
+ * preserves the retained claim and its unrelated in-flight commands. */
+int savage3d_mesa_upload(struct savage3d_device *,const struct mesa_drm_config *,uint32_t,void *,uint32_t,uint64_t);
 int savage3d_mesa_present(struct savage3d_device *,const struct mesa_drm_config *,const struct fb_device *);
 /* CIUKI_DRM_PRESENT_PLANE: the same copy from the named drawable plane
  * (CIUKI_DRM_FRONT or CIUKI_DRM_BACK); neither plane is written. */

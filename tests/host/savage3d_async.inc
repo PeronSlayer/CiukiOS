@@ -700,6 +700,27 @@ static void mesa_async3d(void)
 {
     struct mesa_drm_config c=async_config3d();
     const uint32_t words[]={0x4bcc8c00,c.front,0x11200040,0xffabcdef,0,0x00020002};
+    /* fx-hlslow: CPU uploads after a verifier-provided reader ticket keep
+     * later unrelated work and the saved 3D state. Full transfer/read paths
+     * below still drain. The GPU clock advances only on status reads. */
+    for(unsigned reader=0;reader<2;reader++) {
+        async_prepare3d();async_hold3d=false;async_gpu_us3d=1000;
+        CHECK(!savage3d_mesa_queue(&gpu3d,&c,words,ARRAY_SIZE(words)));
+        CHECK(!savage3d_mesa_queue(&gpu3d,&c,words,ARRAY_SIZE(words)));
+        CHECK(test_engine.drm_tail==2 && !test_engine.drm_done);
+        unsigned emitted=writes3d,reads=m.event_reads;
+        uint32_t value=0x456789ab;
+        CHECK(savage3d_mesa_upload(&gpu3d,&c,0,&value,4,3)==-EINVAL);
+        CHECK(savage3d_mesa_upload(&gpu3d,&c,4096,&value,4,reader)==-EINVAL);
+        CHECK(!savage3d_mesa_upload(&gpu3d,&c,0,&value,4,reader));
+        CHECK(load3d(c.texture,4)==value && load3d(c.texture+4,4)==0x71717171);
+        CHECK(writes3d==emitted && test_engine.drm_done==reader && test_engine.drm_count==2-reader);
+        CHECK(gpu3d.mesa_active && gpu3d.mesa_parked && gpu3d.dirty && accel_inflight && !locks);
+        if(!reader) CHECK(m.event_reads==reads);
+        CHECK(!savage3d_mesa_sync(&gpu3d) && !gpu3d.dirty && !gpu3d.mesa_active && !accel_inflight);
+        finish();
+    }
+    puts("fx-hlslow ordered texture uploads: unread storage needs no event read; only the last reader retires, later work and retained state survive; invalid ticket/range no-write, full barrier restores PASS");
     for (unsigned access=0;access<4;access++) {
         async_prepare3d();
         unsigned reads=m.event_reads;

@@ -123,6 +123,10 @@ struct mesa_drm_front_hooks {
 };
 struct mesa_drm *mesa_drm_create(const struct mesa_drm_host *,const struct mesa_drm_config *);
 void mesa_drm_destroy(struct mesa_drm *);
+/* Last physical reader ticket for a checked byte range of either texture
+ * heap (4 KiB conservative granularity). Zero means no outstanding proof
+ * is needed. A failed transport or an unfinished verifier refuses it. */
+int mesa_drm_texture_ticket(struct mesa_drm *,bool,uint32_t,uint32_t,uint64_t *);
 /* fx-q3scanout: the front plane SAVAGE_CMD_SWAP and SAVAGE_CMD_CLEAR write
  * (drm_savage_private_t front_offset/front_bd, which upstream takes from the
  * DDX: savage_bci.c savage_do_init_bci). bd != 0: the scanout at `offset`
