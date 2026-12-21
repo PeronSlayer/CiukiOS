@@ -121,6 +121,7 @@ static void present_switch_off3d(void)
     CHECK(!gpu3d.mesa_active && !test_engine.drm_count && test_engine.drm_done==test_engine.drm_tail);
     CHECK(!gpu3d.present_ticket && !test_engine.drm_visible && !locks && !gpu3d.dirty);
     CHECK(m.reg[0x8128/4]==0x12345678);
+    finish();
     /* Switch on: the second batch gets its own bound. */
     async_prepare3d();async_hold3d=false;
     CHECK(!savage3d_mesa_queue(&gpu3d,&c,words,ARRAY_SIZE(words)));
@@ -129,6 +130,7 @@ static void present_switch_off3d(void)
     CHECK(!savage3d_mesa_queue(&gpu3d,&c,words,ARRAY_SIZE(words)));
     CHECK(test_engine.drm_ring[(test_engine.drm_head+1)%SAVAGE_DRM_RING].deadline==first+1000);
     CHECK(!savage3d_mesa_sync(&gpu3d));
+    finish();
     puts("fx-agpport present_overlap=0 (default): drained synchronous presentation, front guards after the copy, no retained ticket, chained ring deadlines as before PASS");
 }
 /* fx-savageplane (D3D-2): CIUKI_DRM_PRESENT_PLANE shows the named drawable
