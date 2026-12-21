@@ -7,6 +7,7 @@
 #include <ciuki/ledger.h>
 #include <ciuki/task.h>
 #include <ciuki/reclaim.h>
+#include <ciuki/pager.h>
 
 #define PIN_SLOTS 64u
 struct pin_slot {
@@ -179,10 +180,13 @@ bool ledger_commit(enum mm_owner owner, uint32_t pages)
 {
     uint32_t f=irq_save();
     uint64_t ram, promised; commit_capacity(&ram,&promised);
-    /* Pagefile slots count only once published by the pager: extents are
-     * allocated and flushed before admission may rely on them. */
+    /* fx-hlperf4: use the same disk-bounded ceiling as resource status.
+     * The pager reads its last exact sample only. Actual slot allocation
+     * still requires a durable extent. Keep the RAM-only case cheap. */
+    uint64_t backed=ram+ledger.value.swap_capacity;
     bool ok=(unsigned)owner<MM_OWNERS && pages<=INT32_MAX &&
-            promised+pages<=ram+ledger.value.swap_capacity;
+            (promised+pages<=backed ||
+             (pager_growable_pages && promised+pages<=backed+pager_growable_pages()));
     if (ok) { ledger.value.commit_ram[owner]+=pages; ledger.sequence++; }
     irq_restore(f); return ok;
 }

@@ -1253,6 +1253,29 @@ static void mesa_transfers3d(void)
         struct mesa_drm_config c={.width=64,.height=32,.color_bits=color,.depth_bits=depth,
             .front=0x801000,.back=0x811000,.depth=0x821000,.texture=0x831000,.texture_bytes=4096};
         c.color_pitch=64*(color/8);c.depth_pitch=64*(depth==16?2:4);
+        /* fx-hlperf4. Linear texture fallback with deliberately unaligned
+         * CPU buffers. Only the device offset and size must be dwords.
+         * The mock RAM measures host dispatch and callbacks, never PCI. */
+        if(color==16 && depth==16) {
+            uint8_t input[4097], output[4097];
+            for(unsigned i=0;i<sizeof(input);i++) input[i]=(uint8_t)(i*17u);
+            memset(output,0x55,sizeof(output));
+            memset(ram3d,0x7a,sizeof(ram3d));
+            const unsigned loops=512;
+            uint64_t before=gpu3d.texture_uc_bytes;
+            clock_t start=clock();
+            for(unsigned i=0;i<loops;i++)
+                CHECK(!savage3d_mesa_transfer(&gpu3d,&c,CIUKI_DRM_TEXTURE,0,input+1,4096,true));
+            double us=1e6*(clock()-start)/CLOCKS_PER_SEC/loops;
+            CHECK(gpu3d.texture_uc_bytes==before+loops*4096u);
+            CHECK(!savage3d_mesa_transfer(&gpu3d,&c,CIUKI_DRM_TEXTURE,0,output+1,4096,false));
+            CHECK(output[0]==0x55 && !memcmp(input+1,output+1,4096));
+            CHECK(load3d(c.texture-4,4)==0x7a7a7a7au && load3d(c.texture+4096,4)==0x7a7a7a7au);
+            CHECK(savage3d_mesa_transfer(&gpu3d,&c,CIUKI_DRM_TEXTURE,1,input,4,true)==-EINVAL);
+            CHECK(savage3d_mesa_transfer(&gpu3d,&c,CIUKI_DRM_TEXTURE,4,input,4096,true)==-EINVAL);
+            CHECK(!locks && !gpu3d.dirty && !m.reg[0x48c40/4]);
+            printf("HL texture-UC mock upload bytes=4096 calls=%u cpu_us=%.3f readback and guards PASS\n",loops,us);
+        }
         for(unsigned region=CIUKI_DRM_FRONT;region<=CIUKI_DRM_DEPTH;region++) {
             unsigned bpp=region==CIUKI_DRM_DEPTH ? (depth==16?2:4) : color/8;
             uint32_t base=region==CIUKI_DRM_FRONT ? c.front : region==CIUKI_DRM_BACK ? c.back : c.depth;

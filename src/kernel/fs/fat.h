@@ -484,6 +484,7 @@ void fat_points_init(struct fat_volume *, const struct fat_entry *, struct fat_p
  * a read at pos into the reader's idle cursor. true: the read would still walk
  * a checkpoint stride or more, so a table lent through the reader's view
  * would learn checkpoints. */
+bool fat_cursor_covers(struct fat_volume *, const struct fat_entry *, const struct fat_cursor *, uint64_t pos, size_t bytes);
 bool fat_share_import(struct fat_volume *, const struct fat_entry *, struct fat_cursor *, const struct fat_share *, uint64_t pos);
 /* Merge a reader's runs and lent table (*lent, may be null) into the share.
  * The share may adopt *lent (then null). The caller frees *lent and the

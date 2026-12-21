@@ -334,6 +334,10 @@ bool cache_reclaim_held(struct block_cache *, struct blkdev *, uint64_t, unsigne
 uint32_t cache_pending_frees(struct block_cache *, struct blkdev *, uint64_t, uint32_t, unsigned);
 int cache_reservation_wait(struct cache_reservation *);
 int cache_peek(struct block_cache *, struct blkdev *, uint64_t lba, void *sector);
+/* A private FAT relay only. On miss discard the relay, including any prefix. */
+#define CACHE_PEEK_BYTES 2048u
+int cache_peek_fat(struct block_cache *, struct blkdev *, uint64_t lba, uint64_t pos,
+                   void *relay, unsigned bytes, unsigned *miss, struct cache_stream *, uint32_t *window);
 void cache_release(struct cache_reservation *);
 /* A barrier freezes this device's write admission while draining a captured
  * version. Reads and other devices continue. Later writers cannot extend it.

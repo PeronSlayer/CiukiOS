@@ -81,6 +81,7 @@ int main(void) {
     renew(); expired(vfs_close(&table,0)); assert(table.handles[0]==d && d->refs==1);
     renew(); expired(vfs_admit(&space,1u<<2,&request));
     space.readers[2]=0; d->io_active=false;
+    space.range_lock_limit=1;
     space.range_locks[0]=(struct vfs_range_lock){.description=&space.descriptions[1],
         .node=node,.owner=49,.start=0,.end=1,.length=1};
     renew(); assert(vfs_read(&table,0,&byte,1,&done)==-VFS_ELOCK && !done && byte==0xa5);

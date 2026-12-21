@@ -106,6 +106,7 @@ struct w32_process {
      * the file until ntdll binds it (W32_LDR_HEADERS of the image path). */
     void *ldr_source;
     bool start_reported;
+    struct vfs_table *find_table; /* one idle Win32 directory search table */
     struct w32_file_totals file_totals;
     /* fx-gtatexconv round 2: the "[win32] file-create" records (files.c) of
      * the files the program created or truncated in its own folder: the

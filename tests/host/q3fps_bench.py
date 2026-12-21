@@ -17,12 +17,12 @@ ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / 'build/host/q3fps'
 
 
-def synthetic(path, swap=False):
+def synthetic(path, swap=False, triangles=3000):
     # Independent indexed triangles, no commercial vertices or textures.
     # Same private tiled layout as mesa_savage_test.c, 640x480 ARGB/D24.
     config = [7, 640, 480, 32, 24, 0x300000, 0x800000,
               0x301000, 0x443000, 0x585000, 2560, 2560, 0x6c7000, 0x100000, 0, 0]
-    # SAVAGE_CMD_STATE start=0x33 count=4; then 3000 indexed triangles
+    # SAVAGE_CMD_STATE start=0x33 count=4; then indexed triangles
     # referencing 40 finite vertices, to exercise upstream and Ciuki checks.
     # Header bit positions follow the original savage_drm.h, not native pointers.
     state = struct.pack('<BBHHH4I', 0, 0, 4, 0x33, 0,
@@ -30,7 +30,7 @@ def synthetic(path, swap=False):
                         ((config[8] >> 11) << 8) | 20 | 0x80000000, 0, 0)
     draws = b''.join(struct.pack('<BBHHH', 4, 0, 0, 3, 0) +
                      struct.pack('<4H', (i * 3) % 40, (i * 3 + 1) % 40, (i * 3 + 2) % 40, 0)
-                     for i in range(3000))
+                     for i in range(triangles))
     vertices = b'\0' * (40 * 10 * 4)
     commands = state + draws + (struct.pack('<2I', 6, 0) if swap else b'')
     wire = struct.pack('<4I', len(commands), len(vertices), 10, 1) + commands + vertices + struct.pack('<4H', 0, 0, 640, 480)
@@ -40,6 +40,7 @@ def synthetic(path, swap=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--trace', type=Path)
+    parser.add_argument('--triangles', type=int, default=3000, help='indexed draws per synthetic control (1..3000)')
     parser.add_argument('--loops', type=int, default=30)
     parser.add_argument('--sanitize', action='store_true')
     args = parser.parse_args()
@@ -49,7 +50,9 @@ def main():
     trace = args.trace
     if trace is None:
         trace = OUT / 'synthetic.cq3f'
-        synthetic(trace)
+        if not 1 <= args.triangles <= 3000:
+            parser.error('--triangles must be in 1..3000')
+        synthetic(trace, triangles=args.triangles)
     flags = ['-std=c17', '-D_POSIX_C_SOURCE=200809L', '-D__user=', '-O2', '-g',
              '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
              '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',

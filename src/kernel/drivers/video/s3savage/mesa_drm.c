@@ -87,6 +87,8 @@ struct mesa_drm {
      * (generation << 8 | skip) of the last check that proved vertex i valid
      * under that layout; a new generation per command buffer forgets them. */
     uint32_t *vertex_stamp,vertex_generation;
+    unsigned vertex_count, float_skip, float_count;
+    uint8_t float_at[8];
     struct { uint32_t count; uint64_t ticket; } events[64];
     unsigned event_head,event_count;
     /* fx-anim3d round 3: the clip rectangle upstream's walk emitted last
@@ -208,6 +210,22 @@ static inline void ciuki_savage_command(drm_savage_private_t *dev_priv,const drm
  * full buffer (savage_bci.c) calls dev_priv->dma_flush, which continues it. */
 #undef DMA_FLUSH
 #define DMA_FLUSH() ciuki_fake_dma_flush_last(dev_priv)
+/* DMA_COPY is upstream's memcpy followed by a dword advance. On i686 the
+ * variable-sized memcpy is an out-of-line call per indexed vertex. Keep
+ * the copies to ordinary fake DMA RAM inline for all 2..10 dword layouts,
+ * and use the original block copy for STATE or longer contiguous spans. */
+static inline __attribute__((always_inline)) void dma_copy_words(uint32_t *dst,const uint32_t *src,unsigned n)
+{
+    switch(n) {
+#define COPY_WORDS(k) case k: __builtin_memcpy(dst,src,4u*(k)); break
+    COPY_WORDS(2); COPY_WORDS(3); COPY_WORDS(4); COPY_WORDS(5); COPY_WORDS(6);
+    COPY_WORDS(7); COPY_WORDS(8); COPY_WORDS(9); COPY_WORDS(10);
+#undef COPY_WORDS
+    default: memcpy(dst,src,n*4u); break;
+    }
+}
+#undef DMA_COPY
+#define DMA_COPY(src,n) do { unsigned words_=(n); dma_copy_words(dma_ptr,(src),words_); dma_ptr+=words_; } while(0)
 #include "../../../../../third_party/linux-savage-drm/savage_state.c"
 #pragma clang diagnostic pop
 
@@ -465,7 +483,7 @@ static int targets_valid(struct mesa_drm *m) {
  * the eight optional dwords after X and Y (Z, W, the two colours, U0, V0,
  * U1, V1; a set skip bit leaves one out) all but the colours.
  * fx-q3cpu2 round 2: the layout is the same for every vertex of a draw, so
- * the dwords to test are listed once per draw (vertex_floats) instead of
+ * the dwords to test are listed per layout (vertex_floats) instead of
  * walking the eight skip bits for every vertex. */
 static unsigned vertex_floats(unsigned skip,uint8_t at[8]) {
     unsigned n=0,dword=2;
@@ -521,6 +539,10 @@ static int buffer_checks(struct mesa_drm *m,const drm_savage_cmdbuf_t *b) {
             return refuse(m,"buffer_clip_rect","box %u of %u: %u,%u-%u,%u outside drawable %ux%u",i,b->nbox,
                 r->x1,r->y1,r->x2,r->y2,m->config.width,m->config.height);
     }
+    /* One immutable staged vertex buffer and stride for the entire walk.
+     * The skip mask can still change per draw. */
+    m->vertex_count=b->vb_stride ? b->vb_size/(b->vb_stride*4u) : 0;
+    m->float_skip=256;
     if(++m->vertex_generation>=(1u<<24)) {
         /* Stamps carry 24 generation bits: forget every old one at the wrap. */
         memset(m->vertex_stamp,0,CM_VERTICES*sizeof(*m->vertex_stamp)); m->vertex_generation=1;
@@ -656,7 +678,7 @@ static int draw_planes(struct mesa_drm *m,const uint32_t *vtxbuf,unsigned vb_str
 static int ciuki_savage_draw(drm_savage_private_t *dev_priv,unsigned skip,const uint32_t *vtxbuf,unsigned vb_size,
     unsigned vb_stride,unsigned start,unsigned n,const uint16_t *idx) {
     struct mesa_drm *m=dev_priv->port;
-    unsigned nv=vb_stride ? vb_size/(vb_stride*4) : 0;
+    const unsigned nv=m->vertex_count;
     /* fx-savagefam: the Savage3D vertex has no second texture coordinate
      * pair (8 dwords, SAVAGE_SKIP_ALL_S3D): its absent U1/V1 are "skipped"
      * for the layout the vertex check walks. */
@@ -673,8 +695,12 @@ static int ciuki_savage_draw(drm_savage_private_t *dev_priv,unsigned skip,const 
     uint32_t *const stamps=m->vertex_stamp;
     const uint32_t stamp=(m->vertex_generation<<8)|skip;
     unsigned checked=0;
-    uint8_t floats[8];
-    const unsigned nfloats=vertex_floats(skip,floats);
+    if(m->float_skip!=skip) {
+        m->float_count=vertex_floats(skip,m->float_at);
+        m->float_skip=skip;
+    }
+    const uint8_t *floats=m->float_at;
+    const unsigned nfloats=m->float_count;
     for(unsigned i=0;i<n;i++) {
         unsigned v=idx ? idx[i] : start+i;
         if(v>=nv) {

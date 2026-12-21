@@ -2333,6 +2333,7 @@ int px_share_locked(struct px_node *n, uint32_t access, uint32_t deny)
 int px_description_range_locked(struct file_description *d,uint64_t start,uint64_t length,bool write)
 {
     struct px_node *n=d->node;
+    if (!n->space->vfs->range_lock_limit && length<=UINT64_MAX-start) return 0;
     struct vfs_node key={.volume=n->volume,.entry=n->entry,.ro=n->ro,.ro_id=n->ro_id,
         .generation=n->generation,.drive=n->drive,.identity=d->identity};
     struct vfs_lock_owner owner=d->lock_owner;

@@ -93,6 +93,109 @@ static void line(const char *name, const struct cost *c) {
            (double)c->scopes / n, c->max_scopes, (unsigned long long)c->runs);
 }
 static struct file_description *description_of(uint32_t h) { return handles[h / 4]->u.file.description; }
+static void level_pairs(uint32_t user, uint32_t pak, struct cost *seek, struct cost *read) {
+    for (unsigned i = 0; i < 8192; i++) {
+        uint32_t at = PAK_BYTES - DIRECTORY_BYTES + (i * 37u % 319u) * 1024;
+        struct ciuki_w32_file_args a = timed(seek, (struct ciuki_w32_file_args){.action=W32_F_SEEK,.handle=pak,.low=at});
+        CHECK(!a.error && a.low == at && !a.high);
+        a = timed(read, (struct ciuki_w32_file_args){.action=W32_F_READ,.handle=pak,.buffer=user,.bytes=1024});
+        CHECK(!a.error && a.result == 1024 && !ua_read(client->memory, chunk, user, 1024));
+        for (unsigned j = 0; j < 1024; j++) CHECK(chunk[j] == pak_byte(at + j));
+    }
+}
+
+/* fx-hlperf4. Reuse the warmed end of the FAT32 fixture. Include both the
+ * Win32 close hook and the description's last release in the close cost. */
+static void level_load(uint32_t user, uint32_t pak, bool baseline) {
+    struct cost seek = {0}, read = {0}, open = {0}, first = {0}, miss = {0}, write = {0}, del = {0};
+    uint64_t close_ns = 0;
+    unsigned device = disk[0].read_calls, flushes = disk[0].flush_calls;
+    unsigned old_cr3 = host_cr3, before = invlpgs;
+    host_cr3 = client->memory->as.pd_phys; /* count invalidations of a hot destination */
+    level_pairs(user, pak, &seek, &read);
+    CHECK(invlpgs == before);
+    printf("HL resident 8192 pairs plus validation reads invlpg=%u\n", invlpgs - before);
+    CHECK(!ua_mprotect(client->memory, user, PAGE_SIZE, PROT_READ) && invlpgs > before);
+    before = invlpgs;
+    CHECK(!ua_mprotect(client->memory, user, PAGE_SIZE, PROT_READ | PROT_WRITE) && invlpgs > before);
+    host_cr3 = old_cr3;
+    line("HL-Seek", &seek); line("HL-Read1024", &read);
+    CHECK(device == disk[0].read_calls && flushes == disk[0].flush_calls && !read.runs && !seek.runs);
+    if (!baseline) {
+        CHECK(read.max_namespace == 1 && seek.max_namespace == 1);
+        CHECK(read.max_locks <= 3 && read.cache_locks == read.calls && seek.max_locks <= 2);
+    }
+    /* The trial also trains read-ahead on the description. Keep this
+     * independent of the fixed-cache legacy replay and its lock bounds. */
+    CHECK(!cache_adaptive_enable(&cache, 131072));
+    seek = (struct cost){0}; read = (struct cost){0};
+    level_pairs(user, pak, &seek, &read);
+    line("HL-AdaptiveSeek", &seek); line("HL-AdaptiveRead1024", &read);
+    CHECK(device == disk[0].read_calls && flushes == disk[0].flush_calls && !cache.demand_active);
+    CHECK(!read.runs && !seek.runs);
+    if (!baseline) CHECK(read.max_locks <= 3 && read.cache_locks == read.calls && seek.max_locks <= 3);
+    struct cache_stream *stream = &description_of(pak)->lock_description.stream;
+    CHECK(stream->cache == &cache && stream->sequential == 1 && !stream->pending);
+    /* Two consecutive cached pieces still train the adaptive window. */
+    struct ciuki_w32_file_args next = {.action=W32_F_READ,.handle=pak,.buffer=user,.bytes=1024};
+    CHECK(!w32_file_call(client_thread, &next) && !next.error && next.result == 1024);
+    CHECK(stream->sequential == 2 && stream->window_bytes && !cache.demand_active);
+    cache_stream_close(stream);
+    cache.adaptive = false;
+    put_path(USER, "C:\\BASEQ3\\PAK0.PK3");
+    put_path(USER + 512, "C:\\BASEQ3\\MISSING.WAD");
+    for (unsigned i = 0; i < 256; i++) {
+        struct ciuki_w32_file_args a = timed(&open, (struct ciuki_w32_file_args){.action=W32_F_OPEN,
+            .path=USER,.access=0x80000000u,.share=3,.disposition=3});
+        CHECK(!a.error && a.result);
+        uint64_t start = now_ns();
+        w32_file_handle_close(client, handles[a.result / 4]);
+        close_handle(a.result); close_ns += now_ns() - start;
+        a = timed(&first, (struct ciuki_w32_file_args){.action=W32_F_FIRST,.path=USER,
+            .buffer=user,.bytes=sizeof(struct ciuki_w32_file_info)});
+        CHECK(!a.error && a.result);
+        close_handle(a.result);
+        a = timed(&miss, (struct ciuki_w32_file_args){.action=W32_F_FIRST,.path=USER+512,
+            .buffer=user,.bytes=sizeof(struct ciuki_w32_file_info)});
+        CHECK(a.error == 2 && !a.result);
+    }
+    line("HL-Open", &open); line("HL-First", &first); line("HL-FirstMiss", &miss);
+    CHECK(!open.runs && first.runs == 1 && !miss.runs);
+    CHECK(first.locks < first.calls * 5 && miss.locks < miss.calls * 5);
+    printf("Q3LOAD call=HL-Close calls=256 cpu_us=%.3f\n", (double)close_ns / 256000);
+    put_path(USER, "C:\\BASEQ3\\SAVE.TMP");
+    for (unsigned i = 0; i < 16; i++) {
+        struct ciuki_w32_file_args a = {.action=W32_F_OPEN,.path=USER,.access=0x40000000u,.share=3,.disposition=1};
+        CHECK(!w32_file_call(client_thread, &a) && !a.error && a.result);
+        uint32_t h = a.result;
+        a = timed(&write, (struct ciuki_w32_file_args){.action=W32_F_WRITE,.handle=h,.buffer=user,.bytes=1024});
+        CHECK(!a.error && a.result == 1024);
+        w32_file_handle_close(client, handles[h / 4]); close_handle(h);
+        a = timed(&del, (struct ciuki_w32_file_args){.action=W32_F_DELETE,.path=USER});
+        CHECK(!a.error);
+    }
+    /* Probe both directions of invalidation outside the timed sequence. */
+    for (unsigned i = 0; i < 2; i++) {
+        struct ciuki_w32_file_args probe = {.action=W32_F_FIRST,.path=USER,
+            .buffer=user,.bytes=sizeof(struct ciuki_w32_file_info)}, find = probe;
+        CHECK(!w32_file_call(client_thread, &find) && find.error == 2);
+        struct ciuki_w32_file_args a = {.action=W32_F_OPEN,.path=USER,.access=0x40000000u,.share=3,.disposition=1};
+        CHECK(!w32_file_call(client_thread, &a) && !a.error && a.result);
+        close_handle(a.result);
+        find = probe;
+        CHECK(!w32_file_call(client_thread, &find) && !find.error && find.result);
+        uint32_t search = find.result;
+        find = (struct ciuki_w32_file_args){.action=W32_F_NEXT,.handle=search,
+            .buffer=user,.bytes=sizeof(struct ciuki_w32_file_info)};
+        CHECK(!w32_file_call(client_thread, &find) && find.error == 18);
+        close_handle(search);
+        a = (struct ciuki_w32_file_args){.action=W32_F_DELETE,.path=USER};
+        CHECK(!w32_file_call(client_thread, &a) && !a.error);
+    }
+    CHECK(!del.runs && !write.runs);
+    line("HL-Write1024", &write); line("HL-Delete", &del);
+    put_path(USER, "C:\\BASEQ3\\PAK0.PK3");
+}
 static void *relay_turn_ends(void *arg) {
     struct file_description *d = arg;
     struct timespec delay = {0, 30000000}; nanosleep(&delay, 0);
@@ -199,7 +302,7 @@ int main(int argc, char **argv) {
     CHECK(!fat_mount(&volumes[0], &cache, &disk[0].dev, 0, disk[0].dev.capacity, true) && volumes[0].spc == 8);
     CHECK(!vfs_attach(&vfs, 2, &volumes[0]) && !files_attach(&vfs, &space));
     client_thread = make_process(proc_supervisor(), &client); g_current = client_thread->task; g_current->state = T_RUNNING;
-    static struct w32_process state; client->w32 = &state;
+    static struct w32_process state; client->w32 = &state; state.owner = client;
     client->cwd = space->root; px_retain(client->cwd); client->cwd_retain = px_retain; client->cwd_release = px_release;
     struct ciuki_mmap_args map = {.size = sizeof(map), .length = 131072, .prot = PROT_READ | PROT_WRITE, .flags = MAP_PRIVATE | MAP_ANONYMOUS, .fd = -1};
     uint32_t user = (uint32_t)ua_mmap(client->memory, &map); CHECK((int32_t)user > 0);
@@ -221,10 +324,11 @@ int main(int argc, char **argv) {
         CHECK(seeks.max_locks <= 2 && reads.max_locks <= 4);
         CHECK(seeks.max_scopes <= 6 && reads.max_scopes <= 13);
     }
+    level_load(user, pak, baseline);
     edges(user, pak, baseline);
     close_handle(pak);
     CHECK(!ua_munmap(client->memory, user, 131072));
-    client->w32 = 0; CHECK(!core_allocations); all_closed(); stop_collect(client);
+    w32_file_load_exit(client); client->w32 = 0; CHECK(!core_allocations); all_closed(); stop_collect(client);
     CHECK(!vfs_detach(&vfs, 2)); vfs_destroy(&vfs); cache_destroy(&cache); fake_close(&disk[0]);
     CHECK(!pages_used); free(ram);
     puts(baseline ? "DONE fx-q3load baseline (complete relay only, no bounds)" :

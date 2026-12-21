@@ -33,6 +33,7 @@ struct px_node {
     uint64_t ino;
     struct policy_label policy;
     uint32_t refs, generation, drive;
+    unsigned file_sections; /* distinct local Win32 section backings */
     enum px_kind kind;
     bool linked, mountpoint, delete_pending, writing, namespace_busy;
     /* fx-chainwalk round 3: the chain may have changed outside the px and

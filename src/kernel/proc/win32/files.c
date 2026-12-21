@@ -140,11 +140,19 @@ static uint32_t remote_volume(struct vfs *v, struct np_identity id, const char *
 static int copy_path(uint32_t va, char out[FS_PATH_BYTES]) {
   if (!va)
     return -EINVAL;
-  for (unsigned i = 0; i < FS_PATH_BYTES; i++) {
-    if (va > UINT32_MAX - i || copy_from_user(out + i, va + i, 1))
-      return -EFAULT;
-    if (!out[i])
-      return i ? 0 : -ENOENT;
+  /* Pin once per short piece. Never probe the page after the terminator.
+   * A short readable tail (e.g. at the user limit) still gets byte semantics. */
+  for (unsigned i = 0; i < FS_PATH_BYTES;) {
+    if (va > UINT32_MAX - i) return -EFAULT;
+    unsigned n = PAGE_SIZE - ((va + i) & (PAGE_SIZE - 1));
+    if (n > 64) n = 64;
+    if (n > FS_PATH_BYTES - i) n = FS_PATH_BYTES - i;
+    if (copy_from_user(out + i, va + i, n)) {
+      if (n == 1 || copy_from_user(out + i, va + i, 1)) return -EFAULT;
+      n = 1;
+    }
+    for (unsigned end = i + n; i < end; i++)
+      if (!out[i]) return i ? 0 : -ENOENT;
   }
   return -ENAMETOOLONG;
 }
@@ -577,7 +585,12 @@ void w32_find_destroy(struct w32_object *o) {
 /* sec-k03: the find table is attributed to the calling process's retained
  * subject, borrowed for this one synchronous call (the process outlives it). */
 static struct vfs_table *temporary_table(struct vfs *v, struct process *p) {
-  struct vfs_table *table = w32_alloc(sizeof(*table));
+  /* Only Find uses this table. It has no handles, relative cwd or retained
+   * subject. Lend it exclusively, including across provider sleeps. */
+  struct vfs_table *table = 0;
+  if (p->w32 && p->w32->owner == p)
+    table = __atomic_exchange_n(&p->w32->find_table, 0, __ATOMIC_ACQUIRE);
+  if (!table) table = w32_alloc(sizeof(*table));
   if (table) {
     table->vfs = v;
     const struct security_subject *subject = px_process_subject(p);
@@ -607,7 +620,7 @@ void w32_file_handle_close(struct process *p,struct w32_object *o) {
   struct load_record record={0};
   vfs_lock(v,0);
   load_take_locked(o,&record);
-  for (unsigned i=0;i<VFS_RANGE_LOCKS;i++) {
+  for (unsigned i=0;i<v->range_lock_limit;i++) {
     struct vfs_range_lock *l=&v->range_locks[i];
     if (l->description==&d->lock_description && l->owner_type==VFS_OWNER_WIN32 && l->owner==p->pid)
       memset(l,0,sizeof(*l));
@@ -1010,7 +1023,7 @@ static void w32_create_publish(struct proc_thread *t, const struct ciuki_w32_fil
  * handles stay serialized: that hold spans the whole operation, and a relay
  * turn in flight (win32_relay_active) sends the call to the complete path.
  * So does everything file_read_cached_locked refuses; nothing is consumed
- * then. The limit is one relay piece from the kernel heap: a larger read
+ * then. The limit is one bounded stack relay: a larger read
  * would need several pieces, each with its own identity check, stream
  * training and sector copies, and costs no less than the complete path.
  * Returns true when the call is complete. */
@@ -1018,7 +1031,7 @@ static void w32_create_publish(struct proc_thread *t, const struct ciuki_w32_fil
 #ifdef FS_HOST
 bool w32_cached_handle_off; /* host replays: the complete path only (tests/host/fs/q3load_paths.c) */
 #endif
-static bool cached_handle_call(struct proc_thread *t, struct ciuki_w32_file_args *a, struct w32_object *o,
+static __attribute__((noinline)) bool cached_handle_call(struct proc_thread *t, struct ciuki_w32_file_args *a, struct w32_object *o,
                                struct cost_probe *cost, uint32_t *error, uint64_t *seek_distance) {
   struct process *p = t->process;
   struct file_description *d = o->u.file.description;
@@ -1029,17 +1042,16 @@ static bool cached_handle_call(struct proc_thread *t, struct ciuki_w32_file_args
   if (g_current) { load_kernel = (uint32_t)g_current->kernel_ticks; load_blocked = (uint32_t)g_current->blocked_ticks; }
 #endif
   struct ua_pin pin;
-  uint8_t *buffer = 0;
+  uint8_t buffer[W32_CACHED_READ];
   if (read) {
     cost_switch(cost, COST_PIN);
     int pinned = ua_pin(p->memory, &pin, a->buffer, a->bytes, true);
-    cost_switch(cost, COST_RELAY);
-    if (!pinned) buffer = w32_alloc(a->bytes);
     cost_switch(cost, COST_OTHER);
     if (pinned) return false; /* the complete path reports it */
-    if (!buffer) { ua_unpin(p->memory, &pin); return false; }
   }
-  struct load_record previous = {0}, record = {0};
+  struct load_record previous, record;
+  /* load_take_locked supplies the whole record when it has a sample. */
+  previous.value.reads = previous.value.seeks = record.value.reads = record.value.seeks = 0;
   bool served = false;
   cost_switch(cost, COST_ADMIT);
   vfs_lock(v, 0);
@@ -1070,8 +1082,6 @@ static bool cached_handle_call(struct proc_thread *t, struct ciuki_w32_file_args
   }
   vfs_unlock(v);
   if (read) {
-    cost_switch(cost, COST_RELAY);
-    w32_free(buffer, a->bytes);
     cost_switch(cost, COST_PIN);
     ua_unpin(p->memory, &pin);
     cost_switch(cost, COST_OTHER);
@@ -1197,15 +1207,22 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
                    a->action == W32_F_NEXT || a->action == W32_F_WATCH_NEXT || a->action == W32_F_FSCTL ||
                    ((a->action == W32_F_STAT || a->action == W32_F_TIMES) && !a->path);
   char none[5] = {0};
-  char *names = by_handle ? 0 : w32_alloc(FS_PATH_BYTES * 3 + CIUKI_PATH_MAX * 2);
-  if (!by_handle && !names) {
+  /* Keep each piece in kheap. GetLong/ShortPathName also builds the
+   * reverse path in full2, even though its request has only one name. */
+  const unsigned pair = FS_PATH_BYTES + CIUKI_PATH_MAX;
+  bool second = !by_handle && (a->path2 || a->action == W32_F_FULLPATH);
+  char *input = by_handle ? 0 : w32_alloc(FS_PATH_BYTES);
+  char *names = by_handle ? 0 : w32_alloc(pair);
+  char *names2 = second ? w32_alloc(pair) : 0;
+  if (!by_handle && (!input || !names || (second && !names2))) {
+    w32_free(input, FS_PATH_BYTES);
+    w32_free(names, pair);
+    w32_free(names2, pair);
     a->error = 8;
     return 0;
   }
-  char *input = names ? names : none, *full = names ? input + FS_PATH_BYTES : none + 1,
-       *full2 = names ? full + FS_PATH_BYTES : none + 2;
-  char *path = names ? full2 + FS_PATH_BYTES : none + 3,
-       *path2 = names ? path + CIUKI_PATH_MAX : none + 4;
+  char *full = names ? names : none + 1, *path = names ? names + FS_PATH_BYTES : none + 3;
+  char *full2 = names2 ? names2 : none + 2, *path2 = names2 ? names2 + FS_PATH_BYTES : none + 4;
   full[0] = full2[0] = 0;   /* fx-scinst: the file-fail record of a path that was never copied */
   uint32_t error = 0;
   /* fx-cfgloss round 2: every path call classifies DOS device names
@@ -1463,6 +1480,11 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a, 
         else if (a->action == W32_F_FIRST)
           error = w32_handle_install(p, o, 0, false, &a->result);
       }
+    }
+    if (table && p->w32 && p->w32->owner == p) {
+      table->vfs = 0;
+      table->subject = 0;
+      table = __atomic_exchange_n(&p->w32->find_table, table, __ATOMIC_ACQ_REL);
     }
     w32_free(table, sizeof(*table));
     w32_free(entry, sizeof(*entry));
@@ -2321,7 +2343,11 @@ done:
   if (!a->error || a->error == 183)
     w32_create_publish(t, a, full, path, &created);   /* fx-gtatexconv round 2 */
   cost_switch(cost, COST_SETUP);
-  w32_free(names, FS_PATH_BYTES * 3 + CIUKI_PATH_MAX * 2);
+  if (!by_handle) {
+    w32_free(input, FS_PATH_BYTES);
+    w32_free(names, pair);
+    w32_free(names2, pair);
+  }
   cost_switch(cost, COST_OTHER);
   return 0;
 }
@@ -2522,6 +2548,10 @@ void w32_file_load_poll(void) {
   }
 }
 void w32_file_load_exit(struct process *p) {
+  if (p->w32) {
+    w32_free(p->w32->find_table, sizeof(struct vfs_table));
+    p->w32->find_table = 0;
+  }
   struct w32_file_totals snapshot;
   uint32_t flags=irq_save();
   bool have=p->w32 && process_load_take(&p->w32->file_totals,&snapshot,fs_now_ms(),true);

@@ -3201,7 +3201,23 @@ int savage3d_mesa_transfer(struct savage3d_device *d,const struct mesa_drm_confi
         }
         e=0;
     }
-    if(texture && write) d->texture_uc_bytes+=bytes;
+    if(texture) {
+        /* Linear, dword-aligned heap. RAM may be unaligned. Keep the
+         * device accesses in order and the original service cadence. */
+        if(write) d->texture_uc_bytes+=bytes;
+        for(unsigned i=0;i<bytes;i+=4) {
+            uint32_t word;
+            if(write) {
+                __builtin_memcpy(&word,ram+i,4);
+                memory_write(d,false,offset+first+i,word,4);
+            } else {
+                word=memory_read(d,false,offset+first+i,4);
+                __builtin_memcpy(ram+i,&word,4);
+            }
+            if(i && !(i&4095u) && d->job_yield) d->job_yield(d->memory.ctx);
+        }
+        leave(d); return 0;
+    }
     for(unsigned i=0;!e && i<bytes;i+=step) {
         uint32_t pos=first+i;
         uint32_t address=texture ? offset+pos : (pos/(c->width*bpp))*aperture_pitch+pos%(c->width*bpp);

@@ -380,6 +380,7 @@ struct vfs {
      * mount manager database names (vfs_link_locked). */
     uint8_t volume_id[26][24], volume_id_length[26];
     uint32_t volume_id_generation[26];
+    unsigned transaction_pins, range_lock_limit; /* namespace protected, limit is a high-water mark */
     struct vfs_node nodes[VFS_NODES];
     struct vfs_description descriptions[VFS_DESCRIPTIONS];
     struct vfs_table *tables[VFS_TABLES];
