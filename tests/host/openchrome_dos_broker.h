@@ -28,5 +28,6 @@ int chrome_display_begin(void);
 int chrome_display_begin_vbe(void);
 int chrome_display_end(struct fb_device *);
 int chrome_display_try_render(void);
+int chrome_display_recover(void);
 void chrome_display_finish(void);
 #endif

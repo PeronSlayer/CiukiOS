@@ -77,5 +77,24 @@
     "adaptations": "Native existing-master transport rebind is permitted only with parked clients, saved SAREA, no ring/IRQ/DMA pins/staging and the same valid owner at the returned generation. The kernel platform explicitly rebinds its display generation while retaining original physical mm_pin identities. Root the new native entry in the existing relocatable master build. No new via_dri1.c hunk, PCI ID, ioctl or device algorithm. Common authenticated fullscreen presentation leases join the existing DRM carry lifecycle; a retained lifetime grants neither current-generation device admission nor presentation while away. Logical DRM BO/file/SAREA identities survive physical VRAM eviction and reacquisition by the native display owner.",
     "evidence": "docs/validation/fx-chromerec.md",
     "recovery_boundary": "No lost/quarantine flag is cleared. Complete no-mode-change hung-device recovery and safe quarantine release remain unimplemented."
+  },
+  "fx_chromerec_part3_2026_12_21": {
+    "version": "Linux stable v6.1.100",
+    "alternative_source_research": [
+      "https://lkml.iu.edu/0805.3/2636.html",
+      "https://github.com/freedesktop-unofficial-mirror/openchrome__drm-openchrome/blob/d4911867a1f9374d49619d0910b21c28969d0d96/drivers/gpu/drm/via/via_h1_cmdbuf.c",
+      "https://github.com/rtd1250/drm-openchrome/blob/ac5e7e1ca4d4e000d8ab468816a26fc2f7480ae0/drivers/gpu/drm/via/Makefile",
+      "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_engine.c"
+    ],
+    "sources": [
+      {
+        "path": "via/via_dri1.c",
+        "url": "https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/via/via_dri1.c",
+        "sha256_original": "a771a2993492494c09bf611a286711efd4df5111d9b1d1096202f4f7f78271c1",
+        "sha256_ported": "5f56fd2965943cd05d07dfe6b294a4099e18ab7ca32a5f8ee6736a8e5fb5fefa"
+      }
+    ],
+    "adaptations": "No new via_dri1.c hunk. Existing-master-only retained recovery phases call the complete original dma_quiescent, via_dma_cleanup/STOP, via_initialize, via_dmablit_sync and original deferred abort/handler/workqueue functions. Keep AGP backing, map tokens, allocator IDs, files and context identities. Private full-SAREA capture, retry-safe ring parameters, paused client/OPEN/waiter admission, original DRI lock normalization and ctxOwner invalidation. The native owner may clear lost only after outer functional certificates plus drained pending DMA; abort retains lost, pins, backing and client exclusion. Kernel platform grants recovery I/O only under the existing verified owner generation.",
+    "evidence": "docs/validation/fx-chromerec.md"
   }
 }

@@ -3382,11 +3382,44 @@ static void recover_record(const char *trigger, const char *why, int e)
 /* Outside any display lock: a quarantined, idle-proven accelerator is
  * stopped and the production marker/start/self-test runs again. EBUSY:
  * a mode change, activation, 3D pin or batch owns the display; retry. */
+static int recover_live_locked(void)
+{
+    if (!acceleration || !acceleration->recover_live) return -EOPNOTSUPP;
+    if (!live() || accel_initializing || accel_inflight || render3d_preparing || batch_owner || accel_queued ||
+        unbind_blocked || (accel_blocked && !quarantine_block)) return -EBUSY;
+    if (acceleration->capabilities(acceleration->ctx)) return -EALREADY;
+    changing=true;
+    int e=acceleration->recover_live(acceleration->ctx);
+    changing=false;
+    if (!e) {
+        accel_blocked=quarantine_block=false;
+        accel_recovered_2d=adapter;
+    }
+    return e;
+}
+int fbdev_accel_recover_live(const char *trigger)
+{
+    if (!initialized) return -ENODEV;
+    kmutex_lock(&presenter);
+    int e=recover_live_locked();
+    presenter_unlock();
+    if (e!=-EOPNOTSUPP && e!=-EALREADY) recover_record(trigger,"live_context",e);
+    return e;
+}
 int fbdev_accel_recover(const char *trigger)
 {
     if (!initialized) return -ENODEV;
     kmutex_lock(&presenter);
     const char *why = 0;
+    /* Source-qualified owners can recover live clients without retiring
+     * their screen or changing the mode. The same presenter/exclusion and
+     * quarantine latch apply; no stop/start is inferred on failure. */
+    if (acceleration && acceleration->recover_live) {
+        int recovered=recover_live_locked();
+        presenter_unlock();
+        recover_record(trigger,"live_context",recovered);
+        return recovered;
+    }
     int e = !live() || accel_initializing || accel_inflight || render3d_preparing || batch_owner || accel_queued ? -EBUSY :
         !acceleration ? -ENODEV : acceleration->capabilities(acceleration->ctx) ? -EALREADY : recover_check(trigger, &why);
     if (!e) {

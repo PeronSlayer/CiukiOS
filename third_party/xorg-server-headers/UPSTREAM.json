@@ -362,5 +362,17 @@
     "adaptations": "Shared optional native vt_snapshot storage hook after DRI/client exclusion and the original engine/decoder waits, before original LeaveVT. Snapshot refusal aborts native preparation before hardware changes. Explicit XvMC generation rebind requires the original away/retained screen, no fault, no VT and no active resource callback. Original whole X.Org 1.7.7 DRI/XvMC definitions and generated views unchanged. The storage callback checks the complete active owned inventory and refuses foreign overlapping owners before LeaveVT. Common CPU/DOS aperture authority and native private VRAM authority never coexist; original DIX IDs and client records survive the physical storage transfer.",
     "evidence": "docs/validation/fx-chromerec.md",
     "recovery_boundary": "No lost/quarantine flag is cleared. Complete no-mode-change hung-device recovery and safe quarantine release remain unimplemented."
+  },
+  "fx_chromerec_part3_2026_12_21": {
+    "version": "X.Org server 1.7.7",
+    "sources": [
+      {
+        "path": "src/dri.c",
+        "url": "https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/hw/xfree86/dri/dri.c",
+        "sha256": "056cd4b3afa28638c7887588f58476ec1630b4d567c6559ffab7da514e3b66c7"
+      }
+    ],
+    "adaptations": "Whole original DRI lock/unlock/block/wakeup functions unchanged. Common native recovery closes provider admission, retains the screen, records the old fault separately during checked source callbacks, requires functional test and provider completion certificates, and commits admission last. Generic fault clear cannot release a failed recovery. Original DRI lock/unlock normalizes retained server nesting and forces the next Mesa client through ctxOwner loss; timeout evidence remains cumulative with a certified completion watermark. Verified DOS return can lend only its reacquired original aliases for recovery. No new upstream code import or public SDK ABI.",
+    "evidence": "docs/validation/fx-chromerec.md"
   }
 }

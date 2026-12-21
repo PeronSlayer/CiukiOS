@@ -8,6 +8,13 @@
 #include "../../src/kernel/drivers/video/unichrome/ddx.h"
 #include "../../src/kernel/drivers/video/unichrome/regs.h"
 #include "../../src/kernel/drivers/video/resident_heap.h"
+void klog(const char *format,...)
+{
+    if (strstr(format,"recovery=")) {
+        va_list ap;va_start(ap,format);vfprintf(stderr,format,ap);va_end(ap);fputc('\n',stderr);
+    }
+}
+static bool recovery_skip_copy;
 
 static unsigned page_calls,page_fail_at,page_nodes;
 static size_t page_live_bytes,page_run_limit;
@@ -150,7 +157,7 @@ int uc_test_physical_read(uint64_t a,unsigned w,uint32_t *v){
 int uc_test_physical_write(uint64_t a,unsigned w,uint32_t v)
 {
     int error=physical_write(NULL,a,w,v);
-    if(!error && a==0xd0000000 && w==32 && (v&0xff000001u)==0xcc000001u) {
+    if(!error && !recovery_skip_copy && a==0xd0000000 && w==32 && (v&0xff000001u)==0xcc000001u) {
         /* Literal H2 register grammar, independent of the DDX's macros. */
         unsigned cpp=(registers[1]&0x300)==0x300?4:2;
         unsigned sp=(registers[0x38/4]&0x7fff)*8,dp=((registers[0x38/4]>>16)&0x7fff)*8;

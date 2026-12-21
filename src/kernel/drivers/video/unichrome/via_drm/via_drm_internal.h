@@ -50,6 +50,9 @@ struct uc_via_device {
     uint32_t saved_hw_lock;
     bool lost, irq_line, loaded;
     bool clients_paused, parked, session_irq, session_line, session_returning, session_captured;
+    bool recovering, recovery_pending, recovery_ring, ring_configured;
+    unsigned recovery_stage;
+    uint32_t recovery_offset, recovery_bytes, recovery_pause;
     int session_irq_number;
     struct timer_list *timers;
     struct work_struct *works;

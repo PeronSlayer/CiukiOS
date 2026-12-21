@@ -11,6 +11,9 @@ struct chrome_platform {
     struct xddx_services services;
     uint64_t generation;
     bool (*lease_valid)(void *ctx, uint64_t generation);
+    /* After all functional tests, before the module reopens client entry.
+     * Reacquire retained private storage claims under the common owner. */
+    int (*recover_publish)(void *ctx);
 };
 struct chrome_port;
 struct chrome_info {
@@ -24,6 +27,7 @@ int chrome_port_open(const struct xddx_pci *, const struct chrome_platform *,
                      const struct xddx_option *, unsigned, struct chrome_port **);
 int chrome_port_enter(struct chrome_port *, const struct xddx_layout *, const struct xddx_mode *);
 int chrome_port_leave(struct chrome_port *);
+int chrome_port_recover(struct chrome_port *, bool verified_vt_return);
 int chrome_port_rebind(struct chrome_port *, uint64_t old_generation, uint64_t new_generation);
 int chrome_port_close(struct chrome_port *);
 int chrome_port_destroy(struct chrome_port *);

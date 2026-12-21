@@ -165,4 +165,7 @@ int xddx_damage_end(struct xddx *, int x, int y, int w, int h);
 /* Last latched fault (NULL: none) and clear. */
 const char *xddx_fault(const struct xddx *);
 void xddx_fault_clear(struct xddx *);
+/* Presenter/exclusive owner only. Retains the screen and its client/BO IDs.
+ * Failure keeps admission closed; generic fault clearing cannot release it. */
+int xddx_recover(struct xddx *, bool verified_vt_return);
 #endif

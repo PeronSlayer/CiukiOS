@@ -61,6 +61,7 @@ static void quarantine(void *owner)
 {
     struct uc3d_device *d=owner;
     if (!d || d->lost || d->refused) return;
+    d->recovery_qualified=(d->qualified?1u:0u)|(d->fullsize_qualified?2u:0u)|(d->perspective_qualified?4u:0u);
     d->qualified=d->fullsize_qualified=d->perspective_qualified=false;
     const struct uc_engine *e=d->engine;
     d->contained=render3d_contained(d->dirty,d->guard_offset!=0,e->active && !e->quarantined && e->cpu_safe);

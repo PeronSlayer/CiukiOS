@@ -16,4 +16,5 @@ int xddx_dri1_busy(void);
  * callbacks to lend/reacquire the server hardware lock between requests. */
 int xddx_dri1_resume(struct xddx *);
 int xddx_dri1_pause(struct xddx *);
+int xddx_dri1_recover_lock(struct xddx *);
 #endif

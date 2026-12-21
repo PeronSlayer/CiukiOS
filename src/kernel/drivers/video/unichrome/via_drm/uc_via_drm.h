@@ -73,6 +73,7 @@ struct uc_via_stats {
     uint32_t pinned_pages, staging_buffers, open_files;
     bool lost, ring_up, irq_installed, irq_line, maps_ready;
     bool clients_paused, parked;
+    bool recovering;
 };
 struct uc_via_version {
     int major, minor, patchlevel;
@@ -161,6 +162,15 @@ int uc_via_session_return(struct uc_via_file *);
 int uc_via_session_commit(struct uc_via_file *);
 int uc_via_session_abort(struct uc_via_file *);
 void uc_via_engine_release(struct uc_via_device *);
+/* Kernel master only, caller owns display/DRI exclusion. The original ring
+ * functions retain AGP backing and the original DMA work owns all pins.
+ * COMMIT is allowed only after VERIFY and the outer pixel/marker/decoder
+ * certificate; failure leaves the device lost and its clients paused. */
+enum uc_via_recovery_event {
+    UC_VIA_RECOVERY_BEGIN, UC_VIA_RECOVERY_STOP, UC_VIA_RECOVERY_START,
+    UC_VIA_RECOVERY_VERIFY, UC_VIA_RECOVERY_COMMIT, UC_VIA_RECOVERY_ABORT
+};
+int uc_via_recovery(struct uc_via_file *, enum uc_via_recovery_event);
 /* True while the AGP ring is initialized and the device is not lost. */
 bool uc_via_ring_ready(const struct uc_via_device *);
 void uc_via_stats_get(const struct uc_via_device *, struct uc_via_stats *);

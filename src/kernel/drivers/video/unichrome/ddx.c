@@ -350,7 +350,7 @@ static bool cpu_ready(void *ctx){return ((struct uc_engine *)ctx)->cpu_safe;}
 static unsigned capabilities(void *ctx)
 {
     struct uc_engine *s=ctx;struct chrome_info info;
-    return s->active && !s->quarantined && !chrome_port_info(port,&info)?
+    return s->active && !s->quarantined && !chrome_port_fault(port) && !chrome_port_info(port,&info)?
         (info.accel?1u:0u)|(info.cursor?2u:0u):0;
 }
 static int cursor_set(void *ctx,const struct accel_cursor *c)
@@ -460,7 +460,46 @@ int uc_ddx_stop(struct uc_engine *s)
     return e?result(s,e):0;
 }
 static int stop(void *ctx) { return uc_ddx_stop(ctx); }
+static int recover_owned(struct uc_engine *,bool);
 #include "ddx_session.inc"
+
+static int recover_owned(struct uc_engine *s,bool returning)
+{
+    if (s!=owner || !port || !lease(s,s->generation)) return -ESTALE;
+    if ((s->session_away && !(returning && session_reopening)) || s->recovering) return -EBUSY;
+    int e=s->render_recover ? s->render_recover(s,0) : 0;
+    if (e) return e;
+    s->recovering=true;
+    e=chrome_port_recover(port,returning);
+    if (!e && s->render_recover) e=s->render_recover(s,3);
+    if (e) {
+        if (s->render_recover) (void)s->render_recover(s,2);
+        s->cpu_safe=false;uc_engine_quarantine(s,"openchrome_recovery_failed");
+    } else {
+        s->quarantined=false;s->active=true;s->cpu_safe=true;s->verified_write=true;
+        s->reason="openchrome_recovered";
+        s->resident_first=s->recovery_resident_first;s->resident_end=s->recovery_resident_end;
+        if (retained.data && !s->session_away) session_discard();
+    }
+    s->recovering=false;
+    klog("[display] driver=unichrome recovery=%s generation=%u error=%d reason=%s",
+        e ? "retained" : "certified",s->generation,e,chrome_port_fault(port) ? chrome_port_fault(port) : "verified");
+    return e;
+}
+int uc_ddx_recover(struct uc_engine *s) { return recover_owned(s,false); }
+static int recover_live(void *ctx) { return uc_ddx_recover(ctx); }
+static int recover_publish(void *ctx)
+{
+    struct uc_engine *s=ctx;
+    if (!s->recovering) return -EACCES;
+    s->cpu_safe=true;
+    int e=s->render_recover ? s->render_recover(s,1) : 0;
+    if (!e && s->session_away) e=session_adopt_storage();
+    if (!e && retained.data && retained.copied && !s->session_away) {
+        session_copy(true);s->io.drain(s->io.ctx);
+    }
+    return e;
+}
 int uc_ddx_xvmc(struct uc_engine *s, struct chrome_application **session, uint32_t pid,
                 struct ciuki_drm_xvmc *r, void *data, unsigned bytes, const struct chrome_application_clip *clip)
 {
@@ -497,10 +536,10 @@ int uc_ddx_start(struct uc_engine *s,const struct pci_func *p,const struct fb_de
         .cursor_set=cursor_set,.cursor_move=cursor_move,.cursor_show=cursor_show,
         .dpms=dpms,.cpu_ready=cpu_ready,.capabilities=capabilities,.set_pause=set_pause,.stop=stop,
         .flip=flip,.wait_vblank=wait_vblank,.panic_home=home,.session=display_session,
-        .session_aperture=session_aperture};
+        .session_aperture=session_aperture,.recover_live=recover_live};
     s->lease_epoch=++session_epoch;
     s->early_cle266=p->device==0x3122 && p->revision<0x10;
-    platform=(struct chrome_platform){.generation=s->generation,.lease_valid=lease,
+    platform=(struct chrome_platform){.generation=s->generation,.lease_valid=lease,.recover_publish=recover_publish,
         .services={.ctx=s,.map=map,.unmap=unmap,.physical_read=physical_read,.physical_write=physical_write,
             .reg_read=read_reg,.reg_write=write_reg,.port_in=in_port,.port_out=out_port,
             .port_read=port_read,.port_write=port_write,.alloc=allocate,.free=deallocate,

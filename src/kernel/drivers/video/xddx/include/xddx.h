@@ -224,6 +224,12 @@ struct xddx_hooks {
     bool (*virtual_from_mode)(void);
     /* Whole pinned output probe/validation policy, qualified per port. */
     bool (*driver_probe_modes)(void);
+    /* Whole original device sequences, inside common recovery containment.
+     * test must check actual pixels, command completion and every decoder.
+     * commit runs only after positive verification; failure retains admission. */
+    int (*recover_init)(ScrnInfoPtr);
+    int (*recover_test)(ScrnInfoPtr);
+    int (*recover_commit)(ScrnInfoPtr);
 };
 /* The running port's hook `member`, or NULL (no server run, no hooks, or
  * the default). */
@@ -290,6 +296,10 @@ bool xddx_3d_supported(void);
 int xddx_resume_2d(ScrnInfoPtr);
 int xddx_idle_2d(ScrnInfoPtr);
 struct xddx {
+    bool recovering, recovery_failed;
+    const char *recovery_fault;
+    void *recovery_private; /* borrowed only during the owner's recovery */
+    uint64_t recovered_timeouts; /* evidence counter at the last certificate */
     struct xddx_xvmc_server *xvmc;
     struct xddx_resource_db *resource_db;
     struct xddx_legacy *legacy_dix;

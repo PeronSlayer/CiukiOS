@@ -325,10 +325,25 @@ int main(int argc,char **argv)
         retained_heap=heap;retained_heap_generation=claims[heap].generation;e.render_session=heap_session;
         for(unsigned window=0;window<2;window++) {
             chrome_wgl_begin(bpp,e.generation,window);chrome_wgl_draw();
+            void *original_file=wgl_service->drm;
+            recovery_live(&e,false);
+            assert(wgl_service->drm==original_file && !d.lost && !wgl_service->quarantined);
             unsigned held=active_claims(),aliases=live_aliases;
             assert(uc_ddx_stop(&e)==-EBUSY && active_claims()==held && live_aliases==aliases && !e.quarantined);
 #ifdef CHROME_DOS_BROKER
             unsigned calls=chrome_bios_calls();
+            if (!cycle && !window) {
+                size_t backing=page_live_bytes;
+                uint32_t generation_before=e.generation;
+                xvmc_storage_model=true;xvmc_mpeg_status=0x204;xvmc_hqv_status=0;
+                uc_replay_recovery_drop_marker(true);uc_replay_recovery_hang(true);
+                assert(chrome_display_begin()!=0 && !e.session_away && chrome_bios_calls()==calls);
+                assert(xddx_current->recovery_failed && wgl_service->drm==original_file);
+                uc_replay_recovery_drop_marker(false);
+                assert(!chrome_display_recover() && e.generation==generation_before && e.active && !e.quarantined);
+                assert(page_live_bytes==backing && active_claims()==held && live_aliases==aliases && chrome_bios_calls()==calls);
+                xvmc_storage_model=false;
+            }
             uint32_t epoch=backend.lease_epoch(&d),old=fb.generation;
             gen_t old_heap_generation=retained_heap_generation;
             assert(epoch && drm_client_kept(wgl_service));
@@ -376,7 +391,15 @@ int main(int argc,char **argv)
             unsigned returned_calls=chrome_bios_calls();
             paused_client_checks(window!=0);
             fail_mapping=0;
+            if (!cycle && !window) {
+                xvmc_storage_model=true;xvmc_mpeg_status=0x204;xvmc_hqv_status=0;
+                uc_replay_recovery_hang(false);
+                assert(chrome_display_end(&fb)<0 && e.session_away && e.quarantined);
+                assert(chrome_bios_calls()==returned_calls && wgl_service->drm==original_file);
+                uc_replay_recovery_hang(true);
+            }
             assert(!chrome_display_end(&fb));
+            xvmc_storage_model=false;
             assert(chrome_bios_calls()==returned_calls);
             page_run_limit=0;
             assert(fb.generation!=old && e.generation==fb.generation && d.generation==fb.generation);

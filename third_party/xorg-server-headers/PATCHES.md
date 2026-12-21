@@ -1716,3 +1716,17 @@ and remaining obligations are in `docs/validation/fx-chromerec.md` and
 `build/codex/chromerec-report.md`.
 
 The storage callback checks the complete active owned inventory and refuses foreign overlapping owners before LeaveVT. Common CPU/DOS aperture authority and native private VRAM authority never coexist; original DIX IDs and client records survive the physical storage transfer.
+
+## 2026-12-21 — fx-chromerec Part 3: common retained recovery scope
+
+Optional native recovery hooks and shared DRI provider phases exclude new
+clients while retaining original X.Org records. The native scope composes
+whole device callbacks, verifies device work, publishes retained storage,
+and only then restores admission. A failed attempt preserves its fault and
+quarantine. The same scope handles a verified return from DOS without a
+second mode change or generation change.
+
+Original X.Org 1.7.7 DRILock/DRIUnlock normalize the retained server lock so
+the next Mesa lock takes the ctxOwner lost-context path. No pristine source
+or generated original view changes. Source identity and protocol research
+are in UPSTREAM.json `fx_chromerec_part3_2026_12_21`.

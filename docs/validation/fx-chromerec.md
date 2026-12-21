@@ -1,5 +1,105 @@
 # VIA recovery and retained-client handback
 
+## Part 3 research contract
+
+Clock read before this entry: `2026-12-21T14:20:37+01:00`.
+The lead's Part 3 supersedes the earlier requirement for a new in-place
+reset algorithm: compose the existing upstream lifecycle sequences and
+require functional hardware evidence before releasing containment.
+
+The pinned Linux v6.1.100 release combines `via_dma.c` into
+[`via_dri1.c`](https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/via/via_dri1.c#L2930-L3065).
+Use the complete quiescent, STOP/cleanup and ring initialization functions;
+retain AGP backing and all client/allocator identities. The cleanup's
+ignored idle result cannot certify completion. Drain PCI DMA using the
+original timeout/abort/handler/workqueue functions before releasing pins.
+
+OpenChrome 0.6.0 has no `via_accel.c`: the complete
+[`viaInitialize2DEngine`, VQ/AGP/PCIe and `viaInitialize3DEngine` functions
+are in `via_ums.c`](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_ums.c#L405-L635).
+Reuse their bodies without another allocation or a mode change. Preserve
+scanout, BOs, cursor, application IDs and the private SAREA snapshot.
+Invalidate SAREA `ctxOwner` as
+[`viaGetLock` in Mesa 7.11.2](https://github.com/notaz/mesa/blob/mesa-7.11.2/src/mesa/drivers/dri/unichrome/via_context.c#L895-L918)
+requires, so existing clients re-emit their complete hardware state.
+
+The inspected newer
+[`chrome9_engine_fini` at f27a5925](https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_engine.c#L14540-L14595)
+retains wedged mappings for reboot, so supplies no preferable legacy
+recovery sequence. Research of the VIA-released source and openchrome KMS
+tree is recorded with the implementation evidence below. The read-only
+Resource Kit `wrkc24_3.htm:202–212` and `wrkc26_5.htm:12–30` was checked
+again: its DIB/display fallback contract supplies no VIA reset sequence.
+
+Recovery must hold the common display/DRI exclusion while allowing only
+its own checked device calls. A 2D copy/read-back, original command-DMA
+marker round trip and original MPEG/HQV idle predicates form the positive
+certificate. Failure retains client admission, quarantine and backing;
+neither a generic fault clear nor a later idle answer releases them.
+
+### Part 3 source comparison and implementation
+
+Clock read before this addition: `2026-12-21T15:04:11+01:00`.
+Baseline for this part: `cd5056034`, branch `wt/chromerec`.
+The earlier sections below retain their historical Part 1/2 conclusions;
+Part 3 supersedes their open code obligation 3.
+
+The [VIA-released Chrome9 patch submitted for upstream review in May 2008](https://lkml.iu.edu/0805.3/2636.html)
+contains VIA/S3-copyrighted DMA, initialization and hardware sources. Its
+command stop/start and reader waits do not restore retained legacy clients
+or decoder/display state; several waits are unbounded. Its listed H6 IDs
+are not a replacement for the existing H2 pipeline. The newer Chrome9
+engine finalization cited above also retains a wedged device for reboot.
+Neither supplies a preferable complete recovery transaction for this lane.
+
+The older [openchrome-drm KMS H1 command-buffer implementation at d4911867](https://github.com/freedesktop-unofficial-mirror/openchrome__drm-openchrome/blob/d4911867a1f9374d49619d0910b21c28969d0d96/drivers/gpu/drm/via/via_h1_cmdbuf.c)
+uses STOP plus an ignored idle result before TTM unpin/unref; the adjacent
+H1 DMA abort helper is disabled. It adds no complete retained recovery.
+The newer [KMS module list at ac5e7e1c](https://github.com/rtd1250/drm-openchrome/blob/ac5e7e1ca4d4e000d8ab468816a26fc2f7480ae0/drivers/gpu/drm/via/Makefile)
+and [GEM ioctls](https://github.com/rtd1250/drm-openchrome/blob/ac5e7e1ca4d4e000d8ab468816a26fc2f7480ae0/drivers/gpu/drm/via/via_ioctl.c)
+provide allocation/mapping and display support, without a command-DMA hang
+recovery module. These trees were inspected as primary source code through
+mirrors; no new source or device register algorithm was imported.
+
+The transaction composes existing upstream functions in this order:
+
+1. Common presenter and render/DRI lifetime exclusion closes admission,
+   refuses active waiters, callbacks or locks and snapshots the whole SAREA.
+   Failed queued fences remain failed across every successful retry; their
+   references and BO storage remain retained until a certificate.
+2. The existing Linux VIA master calls whole quiescent and STOP/cleanup
+   functions. It retains AGP backing and original ring parameters. The DDX
+   calls whole OpenChrome 2D/VQ/3D initializers and `viaInit3DState`, then the
+   Linux master runs whole `via_initialize`. None changes the mode.
+3. Original EXA PCI copy performs an actual overlapping blit followed by CPU
+   read-back. Original EXA MarkSync/WaitMarker then requires an exact new
+   command-DMA sync-BO word; both the cached word and memory are poisoned
+   first. Probe pixels survive failed attempts and are restored on success.
+4. On decoder-enabled chips, whole original normal/Pro MPEG reset encoders
+   and original MPEG/HQV waits verify decoder idle. Original offscreen,
+   video and cursor callbacks restore retained display state. Original
+   per-engine PCI DMA synchronization/abort/deferred cleanup must retire
+   every pinned/staged page and pass full quiescence.
+5. Only then may the native owner take over a quarantined heap claim with
+   fresh registry authority, retain/remap the same BOs and restore common
+   client admission. Whole X.Org DRILock/DRIUnlock normalize the retained
+   server lock, and SAREA ctxOwner is invalidated. This is necessary because
+   Mesa's fast lock CAS otherwise skips `viaGetLock` and state re-emission.
+
+Every refusal keeps containment and client/BO identities, logs its reason
+and leaves CPU console presentation available. The same transaction handles
+a hang during either side of DOS handback after the common broker verifies
+the returned mode/lease; recovery itself does not call BIOS or advance the
+display generation. No generic fault-clear path releases this quarantine.
+The common renderer's failed-fence history grows only for actual failure
+intervals, uses its existing memory accounting and is freed with its context.
+
+No ABI or public SDK header changes, no panic path, no new PCI identity,
+no admission-tier change and no pristine upstream source changes. Native
+adaptations and immutable file hashes are recorded in the separate dated
+Part 3 PATCHES/UPSTREAM sections. Final host verification and exact outside
+sandbox commands are recorded in `build/codex/chromerec-report.md`, Part 3.
+
 Clock read before writing: `2026-12-21T09:02:55+01:00`.
 Directive: `docs/directives/fx-chromerec.md`, including the inherited
 fx-chromefin amendments. Baseline: `0de80b746`.
@@ -326,3 +426,20 @@ Source manifest (changed code/tests/provenance/schema, no image):
 `eb4fceb0c3fbbf893f6cb40ef517217116cea64fd25dce9f533bfda9d475ea49`.
 No owner decision is pending. The recovery obligation remains mandatory;
 the lane remains incomplete and the support/admission descriptor is unchanged.
+
+### Part 3 final verification
+
+Clock read before this entry: `2026-12-21T16:45:06+01:00`.
+All 40 final sequential host commands pass with the explicitly
+requested sandbox LSan/i386/H1 exclusions. Focused shared renderer recovery/worker/owner/restoration checks
+and all five bounded presenter groups pass. Family, DRM/Mesa/WGL, shared
+DDX, module/relocatable-link/nm/frame, ABI, API, generated views/schema
+and hardware-ledger checks pass. The stale server-lock retry failure
+and changed timeout-receipt result found during verification are fixed.
+Repeated decoder recovery with real clients in both pixel formats and
+exact timeout results before/after recovery are covered.
+
+Exact commands, results, logs, primary-source comparison and lead reruns
+are in `build/codex/chromerec-report.md`, Part 3. No physical or image
+qualification is claimed; hardware/admission tiers are unchanged.
+Source/test/import diff SHA-256: `5a2f0c76177c2a44776a62f0fb96082dacc013e902107ffcb40dbb7d1d82f055`.

@@ -159,6 +159,11 @@ static void collect(struct render3d_service *s, struct render3d_context *c)
     if (c->dying && !c->queued) {
         if (s->quarantined && !s->hardware_retired && c->hardware) return;
         bool hardware=c->hardware;
+        while (c->recovery_receipts) {
+            struct render3d_failed_receipt *receipt=c->recovery_receipts;
+            c->recovery_receipts=receipt->next;
+            release(s,receipt,sizeof(*receipt));
+        }
         release(s,c->resources,R3D_RESOURCES*sizeof(*c->resources)); memset(c,0,sizeof(*c));
         bool last=true;
         for (unsigned i=0;i<R3D_CONTEXTS;i++)
@@ -648,10 +653,10 @@ static int sync_owned(struct render3d_service *s,struct render3d_context *c,stru
 }
 void render3d_device_lost(struct render3d_service *s)
 {
-    /* Permanent for this service. Only an owner-proven physical retirement
-     * may collect its storage; a new service must qualify independently. */
+    /* Retain every reference until physical retirement or the explicit
+     * owner recovery certificate. Ordinary idle/fault clearing does neither. */
     if (!s->quarantined && s->backend && s->backend->quarantine) s->backend->quarantine(s->device);
-    s->quarantined=true; s->faulted=true;   /* fx-q3exit round 2: a fault, never re-qualified */
+    s->quarantined=true; s->faulted=true;   /* A generic close requalification cannot clear a device fault. */
     for (unsigned i=0;i<R3D_CONTEXTS;i++) if (s->contexts[i].live && s->contexts[i].hardware) s->contexts[i].failure=-EIO;
 }
 static void rotate(struct render3d_service *s)
@@ -667,6 +672,7 @@ static void rotate(struct render3d_service *s)
 }
 int render3d_step(struct render3d_service *s)
 {
+    if (s->recovery_pending) return -EAGAIN;
     if (s->busy) return -EBUSY;
     /* fx-glperf2: retire a retained submission claim (backend-owned). */
     if (s->backend && s->backend->maintain && !s->quarantined) {
@@ -744,6 +750,13 @@ int render3d_step(struct render3d_service *s)
     if (!e && j->software && c->hardware) for (unsigned i=0;i<R3D_REFS;i++)
         if (r[i] && r[i]->kind!=R3D_TEXTURE) { r[i]->resident=false; r[i]->transferred=0; }
     if (e && !c->failure) c->failure=e;
+    if (e && c->hardware) {
+        if (!c->recovery_failed_first) {
+            c->recovery_failed_first=j->fence.ordinal;
+            c->recovery_failed_error=c->failure;
+        }
+        c->recovery_failed_last=j->fence.ordinal;
+    }
     c->completed=j->fence.sequence; c->ordinal_completed=j->fence.ordinal; c->queued--;
     if (!(s->quarantined && c->hardware)) for (unsigned i=0;i<R3D_REFS;i++) if (r[i]) r[i]->references--;
     j->result=e; j->occupied=false; j->complete=true;
@@ -765,6 +778,10 @@ int render3d_wait(struct render3d_service *s, uint32_t p, uint32_t id, struct re
     struct render3d_context *c=context(s,p,id);
     if (!c || c->dying || f.context!=id || f.generation!=s->generation || f.generation!=c->generation ||
         !f.ordinal || f.ordinal>c->ordinal_submitted) return -EINVAL;
+    if (c->recovery_failed_first && f.ordinal>=c->recovery_failed_first &&
+        f.ordinal<=c->recovery_failed_last) return c->recovery_failed_error;
+    for (const struct render3d_failed_receipt *r=c->recovery_receipts;r;r=r->next)
+        if (f.ordinal>=r->first && f.ordinal<=r->last) return r->result;
     /* Every ordinal <= ordinal_submitted identifies an actual context job.
      * Completed receipts are ordinal-only: sequence is informational once
      * complete. Pending pairs must match the immutable submission snapshot. */
@@ -942,6 +959,78 @@ bool render3d_close_retained(const struct render3d_service *s,int error)
     return s && error==-EIO && s->quarantined && !s->busy && !s->queued &&
         !__atomic_load_n(&s->drm_exclusive,__ATOMIC_SEQ_CST) && !__atomic_load_n(&s->drm_users,__ATOMIC_SEQ_CST);
 }
+
+int render3d_recovery_begin(struct render3d_service *s)
+{
+    if (!s || s->busy || s->hardware_retired || !render3d_drm_exclude(s)) return -EBUSY;
+    if (__atomic_load_n(&s->drm_users,__ATOMIC_ACQUIRE)) {
+        render3d_drm_unexclude(s); return -EBUSY;
+    }
+    if (!s->recovery_pending) s->recovery_admission=s->admission;
+    s->recovery_pending=true;
+    s->admission=false;
+    render3d_device_lost(s);
+    /* Cancel queued requests with failed receipts. Their references remain
+     * retained until the physical completion certificate, exactly like the
+     * references of the request that detected the original hang. */
+    for (unsigned i=0;i<R3D_JOBS;i++) if (s->jobs[i].occupied) {
+        struct render3d_job *j=&s->jobs[i];
+        for (unsigned k=0;k<R3D_CONTEXTS;k++) {
+            struct render3d_context *c=&s->contexts[k];
+            if (!c->live || c->handle!=j->context) continue;
+            if (!c->recovery_failed_first) c->recovery_failed_error=c->failure ? c->failure : -EIO;
+            if (!c->recovery_failed_first || j->fence.ordinal<c->recovery_failed_first)
+                c->recovery_failed_first=j->fence.ordinal;
+            if (j->fence.ordinal>c->recovery_failed_last) c->recovery_failed_last=j->fence.ordinal;
+            if (j->fence.ordinal>c->ordinal_completed) {
+                c->ordinal_completed=j->fence.ordinal; c->completed=j->fence.sequence;
+            }
+            if (c->queued) c->queued--;
+        }
+        j->result=-EIO; j->occupied=false; j->complete=true;
+        memset(s->ring[i],0,sizeof(s->ring[i]));
+    }
+    s->queued=0;
+    /* Reserve the receipt history before device reinitialization. It grows
+     * with actual failures and is released with the original context; no
+     * fixed retry count can turn a failed receipt into success. */
+    for (unsigned i=0;i<R3D_CONTEXTS;i++) {
+        struct render3d_context *c=&s->contexts[i];
+        if (!c->live || !c->recovery_failed_first) continue;
+        struct render3d_failed_receipt *r=c->recovery_receipts;
+        while (r && r->first!=c->recovery_failed_first) r=r->next;
+        if (!r) {
+            r=allocate(s,sizeof(*r));
+            if (!r) { render3d_drm_unexclude(s); return -ENOMEM; }
+            *r=(struct render3d_failed_receipt){.next=c->recovery_receipts,
+                .first=c->recovery_failed_first,.result=c->recovery_failed_error};
+            c->recovery_receipts=r;
+        }
+        r->last=c->recovery_failed_last;
+    }
+    return 0;
+}
+int render3d_recovery_end(struct render3d_service *s,bool certified)
+{
+    if (!s || !s->recovery_pending || !s->drm_exclusive || s->drm_users || s->busy || s->queued)
+        return -EBUSY;
+    if (certified) {
+        for (unsigned i=0;i<R3D_CONTEXTS;i++) {
+            struct render3d_context *c=&s->contexts[i];
+            if (!c->live) continue;
+            if (c->failure==-EIO || c->failure==-ETIMEDOUT) c->failure=0;
+            c->recovery_failed_first=c->recovery_failed_last=0;
+            c->recovery_failed_error=0;
+            if (c->resources) for (unsigned k=0;k<R3D_RESOURCES;k++)
+                c->resources[k].references=0;
+        }
+        s->quarantined=s->faulted=s->close_refused=false;
+        s->admission=s->recovery_admission;
+        s->recovery_pending=false;
+    }
+    render3d_drm_unexclude(s);
+    return 0;
+}
 /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 3): the stop's
  * close ended the DRM client (s->drm is gone) and only the quarantine of a
  * close the driver had refused earlier (the reap's, its idle proof failed
@@ -981,6 +1070,7 @@ int render3d_close_requalified(struct render3d_service *s)
  * and the device's last close (drm_lastclose) runs under it. */
 int render3d_close(struct render3d_service *s)
 {
+    if (s->recovery_pending) return -EBUSY;
     if (!render3d_drm_exclude(s)) return -EBUSY;
     int e=close_excluded(s);
     render3d_drm_unexclude(s);

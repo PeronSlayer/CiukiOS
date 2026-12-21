@@ -1127,3 +1127,21 @@ Private storage leases are evicted only after original healthy parking and alias
 Keep suspended-generation authentication stable while renderer metadata is pending; publish the completed native session with release/acquire ordering. No original device function changes.
 
 Return sparse BLT MMIO as well as VGA leases, retaining their virtual reservations. Require an ACTIVE returned prefix and use the measured CPU aperture extent when the firmware estimate is larger.
+
+## 2026-12-21 — fx-chromerec Part 3: certified retained recovery
+
+Native wrappers call the complete original via_ums.c 2D/VQ/3D initializers,
+via_3d.c state initializer, via_xv.c video reset/restore and normal/Pro XvMC
+packet reset and MPEG/HQV waits. The generated view exposes those static
+functions without changing their algorithms. Scoped recovery admits the
+retained owner past old quarantine flags; every new access or wait failure
+still stops the transaction. Existing original offscreen restoration and
+DRI lock/unlock restore retained storage and force Mesa's lost-context path.
+
+The native certificate uses original EXA PCI copy with CPU read-back and
+original command-DMA MarkSync/WaitMarker with a poisoned sync BO. Saved probe
+pixels survive failed attempts. Only successful hardware and DMA proofs
+publish storage authority and clear quarantine; failed DOS return retries
+retain the same screen, BOs, clients and verified display generation.
+Source versions, immutable links and hashes are recorded in UPSTREAM.json
+`fx_chromerec_part3_2026_12_21`; no pristine bytes, PCI IDs or UAPI change.

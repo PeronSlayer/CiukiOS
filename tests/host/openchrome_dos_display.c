@@ -57,6 +57,14 @@ int chrome_display_try_render(void)
     assert(!accel_inflight && !drawing);
     return e;
 }
+int chrome_display_recover(void)
+{
+    gen_t generation=device.generation;
+    int e=recover_mode(device.mode_id,false);
+    assert(!switching && !changing);
+    if (!e) assert(device.generation==generation && device.present);
+    return e;
+}
 int chrome_display_end(struct fb_device *fb)
 {
     gen_t old=fb->generation;

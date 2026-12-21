@@ -116,10 +116,10 @@ static void deallocate(void *ctx, void *ptr)
 void *uc_via_kernel_dma_alloc(struct uc_engine *e, gen_t generation, size_t bytes)
 {
     if (e != kp.engine || generation != kp.generation || !valid() ||
-        !kp.master || !e->drm || e->quarantined) return NULL;
+        !kp.master || !e->drm || (e->quarantined && !e->recovering)) return NULL;
     struct uc_via_stats stats;
     uc_via_stats_get(e->drm, &stats);
-    if (stats.lost) return NULL;
+    if (stats.lost && !stats.recovering) return NULL;
     void *p = allocate(NULL, bytes);
     if (p) kp.blocks->ddx = true;
     return p;
@@ -133,7 +133,7 @@ int uc_via_kernel_dma_free(struct uc_engine *e, gen_t generation, void *ptr, siz
     if (!kp.master || !e->drm) return -ENODEV;
     struct uc_via_stats stats;
     uc_via_stats_get(e->drm, &stats);
-    if (stats.lost || e->quarantined) return -EIO;
+    if ((stats.lost && !stats.recovering) || (e->quarantined && !e->recovering)) return -EIO;
     if (stats.pinned_pages || stats.staging_buffers) return -EBUSY;
     return release_block(ptr, true);
 }
@@ -360,7 +360,8 @@ void uc_via_kernel_bind(struct uc_engine *e, const struct pci_func *pci, volatil
     e->drm_map_create = shared_create; e->drm_map_control = shared_control; e->drm_map_close = shared_close;
 }
 static bool ddx_generation(void *ctx,uint64_t generation)
-{ return ctx==kp.engine && generation==kp.generation && valid() && !kp.engine->quarantined; }
+{ return ctx==kp.engine && generation==kp.generation && valid() &&
+    (!kp.engine->quarantined || kp.engine->recovering); }
 static int ddx_authorize(void *ctx)
 { return ddx_generation(ctx,kp.generation) ? 0 : -ESTALE; }
 int uc_via_kernel_ddx_bind(struct uc_engine *e,struct xddx_services *services)

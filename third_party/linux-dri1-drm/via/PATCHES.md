@@ -145,3 +145,19 @@ and remaining obligations are in `docs/validation/fx-chromerec.md` and
 `build/codex/chromerec-report.md`.
 
 Common authenticated fullscreen presentation leases join the existing DRM carry lifecycle; a retained lifetime grants neither current-generation device admission nor presentation while away. Logical DRM BO/file/SAREA identities survive physical VRAM eviction and reacquisition by the native display owner.
+
+## 2026-12-21 — fx-chromerec Part 3: retained command-DMA recovery
+
+Native master-only recovery composes the complete original Linux v6.1.100
+via_driver_dma_quiescent, via_dma_cleanup and via_initialize sequences.
+The ring mapping is rebuilt while AGP backing, DRM files, BOs and SAREA
+remain retained. Original per-engine synchronization, abort/deferred cleanup
+and bounded quiescence must prove that DMA pins and staging are retired.
+Original cleanup alone is not a certificate: it ignores its idle result.
+
+Shared DRI recovery phases close admission, save/restore the original SAREA,
+normalize the server lock, invalidate ctxOwner and publish only after the
+functional device proof. A failed stage retains admission closure and
+quarantine for retry. Source hashes and research of newer VIA/KMS paths are
+in UPSTREAM.json `fx_chromerec_part3_2026_12_21`. No new via_dri1.c hunk,
+device algorithm, PCI ID, ioctl or UAPI.

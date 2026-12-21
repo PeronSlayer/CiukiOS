@@ -169,11 +169,19 @@ struct render3d_resource {
     uint8_t front;
 };
 enum { R3D_FRONT_NONE, R3D_FRONT_DEFERRED, R3D_FRONT_SCANOUT };
+struct render3d_failed_receipt {
+    struct render3d_failed_receipt *next;
+    uint64_t first, last;
+    int result;
+};
 struct render3d_context {
     uint32_t handle, process, generation, queued;
     enum render3d_policy policy;
     uint64_t submitted, completed;
     uint64_t ordinal_submitted, ordinal_completed;
+    uint64_t recovery_failed_first, recovery_failed_last;
+    struct render3d_failed_receipt *recovery_receipts;
+    int recovery_failed_error;
     int failure;
     bool live, hardware, dying;
     struct render3d_resource *resources;
@@ -414,6 +422,7 @@ struct render3d_service {
     /* Owner proved reset/idle and retired every GPU obligation. The failed
      * service remains quarantined; transport replaces it with a fresh one. */
     bool hardware_retired;
+    bool recovery_pending, recovery_admission;
     unsigned head, queued;
     /* fx-glperf2 trial evidence: COPY jobs completed without device access,
      * deferred copies executed on demand, and scanout read-backs. */
@@ -485,6 +494,11 @@ static inline void render3d_drm_unexclude(struct render3d_service *s)
 /* fx-q3exit: the close failed only because the service is quarantined for
  * the boot and nothing of it is in flight (render3d.c). */
 CKM_EXPORT bool render3d_close_retained(const struct render3d_service *,int error);
+/* Kernel owner only: retain common clients/resources under lifetime exclusion.
+ * end(true) requires a source-qualified device reinitialization plus actual
+ * pixel, DMA marker and decoder certificates for this same generation. */
+CKM_EXPORT int render3d_recovery_begin(struct render3d_service *);
+CKM_EXPORT int render3d_recovery_end(struct render3d_service *, bool certified);
 /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 3): as
  * render3d_close_retained, and the quarantine came only from a refused DRM
  * close (no device fault, no failed poll) whose client the close has since

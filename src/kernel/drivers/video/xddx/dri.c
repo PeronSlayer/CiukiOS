@@ -63,7 +63,7 @@ int xddx_dri1_resume(struct xddx *server)
     /* A client request must wait before attempting the server lock. Retrying
      * that lock against a parked device would turn suspension into a timeout
      * and poison the retained screen. The owner returns through xddx_enter. */
-    if (server->current->dri1_vt_retained) return -11;
+    if (server->current->dri1_vt_retained && !server->recovering) return -11;
     ScreenPtr screen=&server->current->screen;
     DRIScreenPrivPtr dri=DRI_SCREEN_PRIV(screen);
     if (!dri) return 0;
@@ -83,6 +83,26 @@ int xddx_dri1_pause(struct xddx *server)
      * the screen. A native request return must not undo that exclusion. */
     if (server->current->scrn->vtSema && *dri->pLockRefCount)
         DRIDoBlockHandler(screen->myNum,NULL,NULL,NULL);
+    return server->fault ? -5 : 0;
+}
+int xddx_dri1_recover_lock(struct xddx *server)
+{
+    if (!server || server!=xddx_current || !server->recovering || !server->current) return -22;
+    ScreenPtr screen=&server->current->screen;
+    DRIScreenPrivPtr dri=DRI_SCREEN_PRIV(screen);
+    if (!dri) return 0;
+    if (!dri_native_authorized(screen) || server->fault || !dri->pLockRefCount) return -5;
+    if (!*dri->pLockRefCount) DRILock(screen,0);
+    if (server->fault || !*dri->pLockRefCount ||
+        (drm_context_t)*dri->pLockingContext!=dri->myContext) return -5;
+    /* Whole original lock/unlock callbacks consume the server's retained
+     * VT nesting. The unlocked kernel context forces the next client's
+     * fast CAS to take viaGetLock and observe ctxOwner invalidation. */
+    while (*dri->pLockRefCount && !server->fault) {
+        int before=*dri->pLockRefCount;
+        DRIUnlock(screen);
+        if (*dri->pLockRefCount>=before) return -5;
+    }
     return server->fault ? -5 : 0;
 }
 

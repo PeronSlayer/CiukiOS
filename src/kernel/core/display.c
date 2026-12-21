@@ -1769,6 +1769,14 @@ static int recover_mode(uint16_t mode,bool orphan)
 {
     if (switching || fullscreen_display || check_display || grants_display_busy()) return -EBUSY;
     switching=true;
+    if (!orphan && !present_provider && fbdev_get()->present && fbdev_get()->mode_id==mode) {
+        int retained=fbdev_accel_recover_live("device_hang");
+        if (retained!=-EOPNOTSUPP && retained!=-ENODEV && retained!=-EALREADY) {
+            switching=false;
+            recovery_record(retained ? CIUKI_DISPLAY_RECOVERY_BLOCKED : CIUKI_DISPLAY_RECOVERY_NORMAL,mode,retained);
+            return retained;
+        }
+    }
     /* Admission waits for initialization, then stops and proves the writer
      * idle. A nontransient writer failure earns a qualified reset admission;
      * busy/preparing owners never lose their resources to recovery. */

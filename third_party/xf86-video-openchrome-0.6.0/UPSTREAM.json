@@ -744,5 +744,49 @@
     "adaptations": "Native chrome_port/application retained-lifetime rebinding and explicit application list; original whole 0.6.0 VT/offscreen/video callbacks unchanged. Kernel DDX captures exact active owned VRAM spans at the shared post-idle/pre-LeaveVT storage hook; returns VGA/aliases and rebinds the existing platform, master and application authority to a verified same-layout active framebuffer. Common DOS display/fbdev lifecycle selects this transaction. No local register/reset sequence or new upstream source import. Private storage leases are evicted only after original healthy parking and alias withdrawal, then covered by one active CPU/DOS tail lease. Verified return reacquires every exact BO/resident/3D extent with fresh authority before rebinding native handles. Common Win32 fullscreen lease suspension retains its token/holder, blocks transfer/watchdogs, and resumes only after the common framebuffer transaction. No public SDK ABI change. Stable suspended-generation authentication and release/acquire publication keep pending renderer metadata from admitting a client before the outer session commits. Return every DDX access lease including sparse BLT MMIO; native return requires an explicitly ACTIVE prefix, never merely a registry_valid quiescing tuple. The common DOS aperture query uses the measured physical extent when firmware estimates are larger.",
     "evidence": "docs/validation/fx-chromerec.md",
     "recovery_boundary": "No lost/quarantine flag is cleared. Complete no-mode-change hung-device recovery and safe quarantine release remain unimplemented."
+  },
+  "fx_chromerec_part3_2026_12_21": {
+    "version": "xf86-video-openchrome 0.6.0",
+    "commit": "5e158c76eb3a0fb0db207229697139f8da2faaae",
+    "sources": [
+      {
+        "path": "src/via_ums.c",
+        "sha256": "ff812b3ee8add1d48663d1b9530b8489623aa7b963e42ada82afdf77a913b05a",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_ums.c"
+      },
+      {
+        "path": "src/via_3d.c",
+        "sha256": "391ba3e986c031447580d7d4f70e15c02a9ecdef461f451274a04274ae59ed46",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_3d.c"
+      },
+      {
+        "path": "src/via_xv.c",
+        "sha256": "1e90f84b5897df4320e3be9bd9f3e7754d777c196909006cdbc76b936f9f586e",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_xv.c"
+      },
+      {
+        "path": "src/via_exa_h2.c",
+        "sha256": "f745704dd00c74c4336e2ac8cea80a280a45dcb41b57247bd3590cb42002e321",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_exa_h2.c"
+      },
+      {
+        "path": "src/via_dri.c",
+        "sha256": "3f3ddd0d6b698800049eea4739c99f3eeea1df567fb16be758ac6228f08eb70f",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_dri.c"
+      },
+      {
+        "path": "src/xvmc/viaLowLevel.c",
+        "sha256": "c10859c7d25e02aeff42d957e834c57b0b0936c7f35eda3b900bd5790e1ea3d0",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevel.c"
+      },
+      {
+        "path": "src/xvmc/viaLowLevelPro.c",
+        "sha256": "c7b1760014dea1b78667147d630976e5c8c16ac436a7316f9c44940fa493a937",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevelPro.c"
+      }
+    ],
+    "adaptations": "Native wrappers call complete original 2D/VQ/command-regulator and 3D initialization bodies without allocation or a mode change; original video reset/restore and normal/Pro MPEG reset encoders and HQV/MPEG waits. Readiness bypass is confined to the common retained recovery scope; new faults still abort. Keep command-DMA selection, all clients/BOs, saved probe pixels, original EXA MarkSync/WaitMarker round trip, private SAREA and failed VT snapshots. Common owner publishes restored storage only after pixel, marker, decoder and pending-DMA proofs; failure retains containment. No pristine bytes or device ID changes.",
+    "evidence": "docs/validation/fx-chromerec.md",
+    "source_names": "0.6.0 places engine initialization in via_ums.c, not via_accel.c. via_3d.c supplies original CPU command-state initialization."
   }
 }

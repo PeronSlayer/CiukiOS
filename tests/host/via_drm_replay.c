@@ -152,6 +152,9 @@ int uc_replay_native_command(unsigned command,void *data)
 { return uc_via_ioctl(replay.d->master_file,command,data); }
 struct uc_via_master *uc_replay_native_master(void) { return owner; }
 void uc_replay_native_fail_allocation(unsigned countdown) { H.fail_allocation=countdown; }
+void uc_replay_recovery_hang(bool recover_on_start)
+{ H.dead=true;H.running=true;H.stalled=false;H.recover_on_start=recover_on_start; }
+void uc_replay_recovery_drop_marker(bool drop) { H.drop_marker=drop; }
 void *uc_replay_native_alloc(size_t bytes) { return p_alloc(&H,bytes); }
 void uc_replay_native_free(void *p) { p_free(&H,p); }
 void *uc_replay_native_vram(void) { return H.vram; }

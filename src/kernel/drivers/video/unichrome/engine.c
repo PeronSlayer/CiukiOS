@@ -62,6 +62,9 @@ static int cursor_off(void *ctx)
 }
 void uc_engine_quarantine(struct uc_engine *e, const char *reason)
 {
+    if (!e->quarantined) {
+        e->recovery_resident_first=e->resident_first;e->recovery_resident_end=e->resident_end;
+    }
     e->quarantined=true; e->active=false; e->verified_write=false;
     e->resident_first=e->resident_end=0;
     e->reason=reason ? reason : "engine_fault";

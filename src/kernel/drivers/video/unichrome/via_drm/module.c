@@ -322,6 +322,11 @@ static int call_locked(struct uc_via_file *f, unsigned nr, void *data)
     ciuki_via_request_begin(d, f, budget_of(nr));
     lock_hw(d, f);
     e = via_ioctls[nr].func(&d->dev, data, &f->f);
+    if (!e && nr==DRM_VIA_DMA_INIT && ((drm_via_dma_init_t *)data)->func==VIA_INIT_DMA) {
+        const drm_via_dma_init_t *init=data;
+        d->ring_configured=true;
+        d->recovery_offset=init->offset; d->recovery_bytes=init->size; d->recovery_pause=init->reg_pause_addr;
+    }
     unlock_hw(d);
     /* A ring wait that spent its budget, or a flush that cannot reach idle,
      * leaves the regulator in an unknown state: the device is lost (ring
@@ -443,14 +448,14 @@ int uc_via_engine_claim(struct uc_via_device *d)
     if (acquire(d, UC_VIA_RING_BUDGET_US)) return -EBUSY;
     int e = 0;
     drm_via_private_t *v = priv(d);
-    if (v && v->ring.virtual_start && !d->lost) {
+    if (v && v->ring.virtual_start && (!d->lost || d->recovering)) {
         ciuki_via_enter(d);
         ciuki_via_request_begin(d, NULL, UC_VIA_RING_BUDGET_US);
         e = driver.dma_quiescent(&d->dev);               /* via_driver_dma_quiescent */
         if (e || d->req.expired) { d->lost = true; e = -EBUSY; }
         ciuki_via_request_end(d);
         ciuki_via_leave(d);
-    } else if (d->lost) e = -EBUSY;
+    } else if (d->lost && !d->recovering) e = -EBUSY;
     if (e) release(d);       /* a refused claim holds nothing */
     return e;
 }
@@ -458,7 +463,108 @@ void uc_via_engine_release(struct uc_via_device *d) { if (d && d->lock_depth) re
 bool uc_via_ring_ready(const struct uc_via_device *d)
 {
     const drm_via_private_t *v = d ? d->dev.dev_private : NULL;
-    return v && v->ring.virtual_start && !d->lost && !d->parked;
+    return v && v->ring.virtual_start && (!d->lost || d->recovering) && !d->parked;
+}
+
+int uc_via_recovery(struct uc_via_file *f, enum uc_via_recovery_event event)
+{
+    if (!f || !f->f.is_master) return -EACCES;
+    struct uc_via_device *d=f->d;
+    drm_via_private_t *v=priv(d);
+    if (!maps_ready(d) || d->parked) return -EAGAIN;
+    if (d->lock_depth || d->client_entries) return -EBUSY;
+    if (event==UC_VIA_RECOVERY_BEGIN) {
+        if (d->recovering) return -EBUSY;
+        unsigned lock=__atomic_load_n(&d->master.lock.hw_lock->lock,__ATOMIC_ACQUIRE);
+        if ((lock&_DRM_LOCK_HELD) && (lock&~(_DRM_LOCK_HELD|_DRM_LOCK_CONT))!=(unsigned)f->ctx.handle)
+            return -EBUSY;
+        ciuki_via_enter(d);
+        unsigned long flags=ciuki_via_irq_save();
+        struct uc_via_ctx *ctx;
+        list_for_each_entry(ctx,&d->dev.ctxlist,head) {
+            if (__atomic_load_n(&ctx->file->waiters,__ATOMIC_ACQUIRE)) {
+                ciuki_via_irq_restore(flags); ciuki_via_leave(d); return -EBUSY;
+            }
+        }
+        d->clients_paused=true;
+        if (!d->recovery_pending) {
+            d->recovery_ring=d->ring_configured || v->ring.virtual_start!=NULL;
+            if (v->ring.virtual_start) {
+                d->recovery_offset=v->dma_offset;
+                d->recovery_bytes=v->ring.map.size;
+                d->recovery_pause=(uint32_t)((volatile char *)v->hw_addr_ptr-(volatile char *)d->p.mmio);
+            }
+        }
+        d->recovery_pending=true;
+        d->recovering=true;
+        d->recovery_stage=1;
+        ciuki_via_irq_restore(flags); ciuki_via_leave(d);
+        return 0;
+    }
+    if (!d->recovering || !d->clients_paused) return -EINVAL;
+    if (event==UC_VIA_RECOVERY_ABORT) {
+        d->lost=true; d->recovering=false; d->recovery_stage=0;
+        return 0;
+    }
+    if (event==UC_VIA_RECOVERY_COMMIT) {
+        if (d->recovery_stage!=4) return -EINVAL;
+        /* Lost-context protocol, not file destruction or allocator reset. */
+        v->sarea_priv->ctxOwner=~0u;
+        d->lost=false;
+        d->recovering=d->recovery_pending=false;
+        d->session_returning=d->session_captured=false;
+        d->clients_paused=false;
+        d->recovery_stage=0;
+        return 0;
+    }
+    int e=0;
+    ciuki_via_enter(d);
+    ciuki_via_request_begin(d,f,UC_VIA_WAIT_BUDGET_US);
+    d->lock_depth=1;
+    switch (event) {
+    case UC_VIA_RECOVERY_STOP:
+        if (d->recovery_stage!=1) { e=-EINVAL; break; }
+        /* Linux's original STOP cleanup ignores a failed quiescent wait.
+         * Unmapping its CPU alias does not free/unbind the AGP allocation.
+         * Neither return is the positive hardware certificate. */
+        if (v->ring.virtual_start) {
+            (void)driver.dma_quiescent(&d->dev);
+            ciuki_via_request_end(d);
+            ciuki_via_request_begin(d,f,UC_VIA_RING_BUDGET_US);
+            e=via_dma_cleanup(&d->dev);
+        }
+        if (!e) d->recovery_stage=2;
+        break;
+    case UC_VIA_RECOVERY_START: {
+        if (d->recovery_stage!=2) { e=-EINVAL; break; }
+        if (d->recovery_ring) {
+            drm_via_dma_init_t init={.func=VIA_INIT_DMA,.offset=d->recovery_offset,
+                .size=d->recovery_bytes,.reg_pause_addr=d->recovery_pause};
+            e=via_initialize(&d->dev,v,&init);
+        }
+        if (d->req.expired) e=-ETIMEDOUT;
+        if (!e) d->recovery_stage=3;
+        break;
+    }
+    case UC_VIA_RECOVERY_VERIFY:
+        if (d->recovery_stage!=3) { e=-EINVAL; break; }
+        /* Complete original per-engine timeout/abort and workqueue paths;
+         * never free a descriptor or staged page based on a flag reset. */
+        for (unsigned i=0;i<VIA_NUM_BLIT_ENGINES && !e;i++) {
+            drm_via_blitq_t *q=&v->blit_queues[i];
+            e=via_dmablit_sync(&d->dev,q->cur_blit_handle,i);
+        }
+        ciuki_via_run_deferred(d,true);
+        if (!e && (d->stats.pinned_pages || d->staging)) e=-EBUSY;
+        if (!e) e=driver.dma_quiescent(&d->dev);
+        if (d->req.expired) e=-ETIMEDOUT;
+        if (!e) d->recovery_stage=4;
+        break;
+    default: e=-EINVAL; break;
+    }
+    release(d);
+    ciuki_via_request_end(d); ciuki_via_leave(d);
+    return e;
 }
 /* Retained DRI1 VT transaction. The original OpenChrome callbacks own the
  * register/ring/offscreen sequences; this layer owns client admission and
@@ -560,6 +666,7 @@ void uc_via_stats_get(const struct uc_via_device *d, struct uc_via_stats *s)
     const drm_via_private_t *v = d->dev.dev_private;
     s->maps_ready = v && v->mmio && v->sarea_priv;
     s->clients_paused=d->clients_paused; s->parked=d->parked;
+    s->recovering=d->recovering;
 }
 
 /* ---- client commands over the CiukiOS transport (i686 UAPI records) ----------------- */

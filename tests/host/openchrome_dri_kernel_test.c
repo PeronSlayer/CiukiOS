@@ -90,6 +90,43 @@ static void retained_vt_enter(void)
     assert(!stats.clients_paused && !stats.parked && !stats.lost);
     assert(((uint8_t *)uc_via_sarea(bound_engine->drm))[8191]==0x6a);
 }
+static void recovery_live(struct uc_engine *e,bool during_handback)
+{
+    struct xddx *server=xddx_current;
+    ScrnInfoPtr scrn=server->current->scrn;
+    VIAPtr via=VIAPTR(scrn);
+    struct buffer_object *front=via->drmmode.front_bo;
+    unsigned claims_before=active_claims();
+    struct uc_via_stats before,after;uc_via_stats_get(e->drm,&before);
+    xvmc_storage_model=true;xvmc_mpeg_status=0x204;xvmc_hqv_status=0;
+    uc_replay_recovery_hang(true);
+    if (during_handback) {
+        assert(xddx_leave(server)<0 && scrn->vtSema && server->state==XDDX_ACTIVE);
+        assert(server->current->dri1_vt_retained);
+    } else assert(e->ops.sync(e)<0 && e->quarantined);
+    /* A corrupt read-back and a missing actual command-DMA marker each
+     * retain the same files/BOs/snapshots. No generic fault clear repairs it. */
+    for (unsigned failure=0;failure<2;failure++) {
+        recovery_skip_copy=!failure;
+        uc_replay_recovery_drop_marker(failure!=0);
+        assert(uc_ddx_recover(e)<0 && e->quarantined && !e->active);
+        uc_via_stats_get(e->drm,&after);
+        assert(after.lost && after.clients_paused && !after.recovering && after.open_files==before.open_files);
+        assert(server->recovery_failed && active_claims()==claims_before && front==via->drmmode.front_bo);
+        xddx_fault_clear(server);assert(server->fault && server->recovery_failed);
+    }
+    recovery_skip_copy=false;uc_replay_recovery_drop_marker(false);
+    int error=uc_ddx_recover(e);
+    if (error) fprintf(stderr,"recovery error=%d fault=%s\n",error,server->fault?server->fault:"none");
+    assert(!error && e->active && !e->quarantined && e->cpu_safe);
+    uc_via_stats_get(e->drm,&after);
+    assert(!after.lost && !after.clients_paused && after.ring_up && after.open_files==before.open_files);
+    assert(DRIGetSAREAPrivate(scrn->pScreen) &&
+        ((drm_via_sarea_t *)DRIGetSAREAPrivate(scrn->pScreen))->ctxOwner==~0u);
+    assert(server==xddx_current && front==via->drmmode.front_bo && active_claims()==claims_before);
+    xvmc_storage_model=false;
+    puts("Canonical live Mesa recovery: original STOP/init, PIO blit read-back, actual DMA marker, decoder reset/idle, failed-test quarantine, unchanged mode/client/BO IDs PASS");
+}
 void uc_via_kernel_bind(struct uc_engine *e,const struct pci_func *p,volatile uint8_t *mmio,uint32_t bytes)
 {
     (void)mmio;assert(p==&functions[3] && bytes==(8u<<20) && !binding);
@@ -268,13 +305,17 @@ static void xvmc_storage(ScrnInfoPtr scrn,ClientPtr client,ClientPtr foreign,
         xddx_current->sv=original;
         xddx_fault_clear(xddx_current);
         assert(viaNativeXvMCCopy(scrn,client,surface,FALSE,0,bytes,1,FALSE)<0 && via->native_vt_failed);
-        /* Explicit fixture disposal requires independent module quiescence
-         * and the model restoring decoder/overlay idle. No production reset
-         * or quarantine recovery is claimed. */
+        /* An unresponsive decoder retains real clients and BOs even after
+         * engine/ring reinitialization. The original waits must pass before
+         * the production recovery transaction can certify resumption. */
+        if (!failure) {
+            assert(uc_ddx_recover(bound_engine)<0 && bound_engine->quarantined);
+            struct uc_via_stats stats;uc_via_stats_get(bound_engine->drm,&stats);
+            assert(stats.lost && stats.clients_paused && private->memory_ref==bo && active_claims()==claims_before);
+        }
         xvmc_read_fault=false;xvmc_mpeg_status=0x204;xvmc_hqv_status=0;
-        assert(!module_quiesce(bound_engine));
-        xddx_fault_clear(xddx_current);via->native_vt_failed=FALSE;
-        xddx_current->engine_timeouts=0;
+        assert(!uc_ddx_recover(bound_engine) && !bound_engine->quarantined && !via->native_vt_failed);
+        assert(private->memory_ref==bo && via->xvmc.sPrivs[surface_index]==private);
     }
     assert(active_claims()==claims_before && live==allocations_before && !bo->ptr);
     xvmc_storage_model=false;
@@ -1145,6 +1186,8 @@ int main(int argc,char **argv)
         int heap=registry_claim(RES_MMIO,fb.phys+end,fb.phys+(8u<<20),"unichrome-3d",false);
         assert(heap>=0 && !registry_activate(heap,claims[heap].generation));
         chrome_mesa_begin(e.drm,&client);chrome_mesa_draw();
+        recovery_live(&e,cycle==1);
+        chrome_mesa_draw();
         unsigned retained=active_claims(),aliases=live_aliases;
         DRIInfoPtr info=via->pDRIInfo;
         assert(uc_via_master_ddx_retire(binding)==-EBUSY);

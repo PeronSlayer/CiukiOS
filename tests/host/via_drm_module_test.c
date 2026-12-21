@@ -59,6 +59,7 @@ static struct model {
     /* command regulator */
     uint32_t selector, start, end, bp, bp_id, pc, reader_bias, reader_reg, starts_cmd;
     bool running, stalled, stopped, dead, resume_skip;
+    bool recover_on_start, drop_marker;
     unsigned speed;                     /* QWs per trigger, 0 = until stalled */
     bool precr;                         /* ring decoder inside a PreCR block */
     bool pend_pad;
@@ -168,7 +169,10 @@ static void precr_word(uint32_t w)
     case HC_SubA_HAGPCMNT:
         H.start = (H.start & 0xffffffu) | (w & 0xffu) << 24;
         H.end = (H.end & 0xffffffu) | ((w >> 8) & 0xffu) << 24;
-        if (w & HC_HAGPCMNT_MASK) { H.pc = H.start; H.running = true; H.stalled = H.stopped = false; H.starts_cmd++; H.precr = false; }
+        if (w & HC_HAGPCMNT_MASK) {
+            if (H.recover_on_start) H.dead=false;
+            H.pc = H.start; H.running = true; H.stalled = H.stopped = false; H.starts_cmd++; H.precr = false;
+        }
         break;
     case HC_SubA_HAGPBpH: H.bp = (H.bp & 0xffffffu) | (w & 0xffu) << 24; break;
     case HC_SubA_HAGPBpL: H.bp = (H.bp & 0xff000000u) | (w & HC_HAGPBpL_MASK); H.bp_id = w & HC_HAGPBpID_MASK; break;
@@ -183,6 +187,7 @@ static void execute_2d_write(unsigned offset, uint32_t b)
     if(offset>=0xc00 && offset<=0xcfc)memcpy(H.mmio+offset,&b,4);
     if(offset<sizeof(H.twod))H.twod[offset/4]=b;
     if(!offset && ((b&0xff000001u)==0xf0000001u || (b&0xff000001u)==0xcc000001u)) {
+        if (H.drop_marker && b>>24==0xf0 && !H.twod[0x10/4]) return;
         unsigned cpp=(H.twod[1]&0x300)==0x300?4:(H.twod[1]&0x300)==0x100?2:1;
         unsigned pitch=(H.twod[0x38/4]>>16&0x7fff)*8;
         unsigned x=H.twod[0x0c/4]&0xffff,y=H.twod[0x0c/4]>>16;
@@ -1231,6 +1236,44 @@ static void test_retained_session(unsigned irq_mode)
     tear_down(&r);
     puts("VIA retained session: live files/BOs, whole-entry and waiter exclusion, original ring cleanup/restart, IRQ detach proof/retry, no away hardware access, repeated return and admission commit PASS");
 }
+static void test_recovery(void)
+{
+    model_reset();struct rig r;bring_up(&r,0x3118,true);install_irq(&r,true);
+    assert(!ring_init(&r,1u<<20,0x418));
+    drm_via_private_t *v=priv(r.d);
+    r.client->waiters=1;
+    assert(uc_via_recovery(r.master,UC_VIA_RECOVERY_BEGIN)==-EBUSY);
+    r.client->waiters=0;
+    assert(uc_via_recovery(r.client,UC_VIA_RECOVERY_BEGIN)==-EACCES);
+    for (unsigned cycle=0;cycle<3;cycle++) {
+        H.dead=true;H.running=true;H.stalled=false;H.recover_on_start=true;
+        assert(wire(&r,DRM_VIA_FLUSH,NULL,0)==-EBUSY && r.d->lost);
+        assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_BEGIN));
+        assert(uc_via_recovery(r.master,UC_VIA_RECOVERY_COMMIT)==-EINVAL);
+        assert(wire(&r,DRM_VIA_FLUSH,NULL,0)==-EAGAIN && uc_via_close(r.client)==-EBUSY);
+        assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_STOP) && !v->ring.virtual_start);
+        assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_START) && v->ring.virtual_start && r.d->lost);
+        assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_VERIFY));
+        assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_COMMIT) && !r.d->lost && !r.d->clients_paused);
+        assert(v->sarea_priv->ctxOwner==-1 && r.d->open_files==2);
+    }
+    H.dma_mode=DMA_DEAD;fill_user(USER_BASE,4096,9);
+    assert(client_dma(&r,1,4096,layout().texture,4096,USER_BASE,4096,true)<0);
+    unsigned pins=H.pins;assert(pins && r.d->staging && r.d->lost);
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_BEGIN));
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_STOP));
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_START));
+    assert(uc_via_recovery(r.master,UC_VIA_RECOVERY_VERIFY)<0 && H.pins==pins && r.d->staging);
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_ABORT) && r.d->lost && r.d->clients_paused);
+    H.dma_mode=DMA_STUCK; /* original abort now receives a real DE-clear response */
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_BEGIN));
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_STOP));
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_START));
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_VERIFY) && !H.pins && !r.d->staging);
+    assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_COMMIT));
+    tear_down(&r);
+    puts("VIA recovery lifecycle: original quiescent/STOP/restart, live files, strict phase order, repeated hangs, DMA-dead pin retention and original abort/workqueue completion PASS");
+}
 static void test_lock_contention(void)
 {
     model_reset();
@@ -1282,6 +1325,7 @@ int main(void)
     test_retained_session(1);
     test_retained_session(2);
     test_lock_contention();
+    test_recovery();
     free(expected); free(H.exec);
     puts("VIA DRM module: all host tests PASS");
     return 0;

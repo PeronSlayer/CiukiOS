@@ -130,6 +130,10 @@ struct accel_ops {
      * of the retained session's measured exclusive CPU aperture, or errno.
      * The common DOS mapper withdraws its alias before session resumes. */
     int (*session_aperture)(void *, uint32_t start, uint32_t bytes);
+    /* Private common containment transaction, presenter held. Keeps mode,
+     * generation, clients and BOs; success requires the driver's complete
+     * reinitialization and functional certificate. Failure retains them. */
+    int (*recover_live)(void *);
 };
 struct vfs;
 /* -EOPNOTSUPP guarantees no submission and no modified pixels. Legacy

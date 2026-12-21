@@ -249,6 +249,26 @@ static int session_storage_resume(void)
     }
     return 0;
 }
+static int session_adopt_storage(void)
+{
+    struct registry_inventory_copy inventory;
+    registry_inventory(&inventory);
+    if (inventory.truncated) return -EACCES;
+    for (unsigned i=0;i<retained.count;i++) {
+        struct session_span *span=&retained.span[i];
+        if (span->front) continue;
+        unsigned matches=0;
+        for (unsigned j=0;j<inventory.resource_count;j++) {
+            const struct resource *r=&inventory.resources[j];
+            if (r->state!=RS_ACTIVE || r->type!=RES_MMIO || !r->owner ||
+                strncmp(r->owner,span->owner,sizeof(span->owner)) || r->start!=retained.frame.phys+span->offset ||
+                r->end-r->start!=span->bytes) continue;
+            span->handle=(int)j;span->generation=r->generation;span->retired=false;matches++;
+        }
+        if (matches!=1) return -ESTALE;
+    }
+    return 0;
+}
 static int display_session(void *ctx,const struct fb_device *next)
 {
     struct uc_engine *s=ctx;
@@ -287,7 +307,8 @@ static int display_session(void *ctx,const struct fb_device *next)
         if ((e=session_storage_park())) return result(s,e);
         return 0;
     }
-    if (!s->session_away || !retained.data || !retained.copied || s->quarantined ||
+    if (!s->session_away || !retained.data || !retained.copied ||
+        (s->quarantined && !(retained.platform_rebound && retained.rebound && chrome_port_fault(port))) ||
         !session_layout(next,&retained.frame) || !next->present || !registry_valid(next->handle,next->generation)) return -ESTALE;
     const struct resource *front=registry_get(next->handle);
     if (!front || front->state!=RS_ACTIVE || front->type!=RES_MMIO || front->start!=next->phys || front->end-front->start!=next->size ||
@@ -295,7 +316,9 @@ static int display_session(void *ctx,const struct fb_device *next)
     gen_t old=retained.frame.generation;
     s->fb=next;s->generation=next->generation;
     session_reopening=true;
-    int e=session_storage_resume();
+    bool retry_recovery=retained.platform_rebound && retained.rebound && chrome_port_fault(port);
+    int e=retry_recovery ? recover_owned(s,true) : session_storage_resume();
+    if (retry_recovery && !e) retained.entered=true;
     if (!e && s->access_session) e=s->access_session(s,true);
     if (!e) e=session_access(true);
     if (!e && !access[BLT].mapped) e=xddx_map(&access[BLT],false);
@@ -322,6 +345,7 @@ static int display_session(void *ctx,const struct fb_device *next)
         struct xddx_layout layout={next->bpp,next->bpp==32?24:next->green_size==5?15:16,next->pitch/(next->bpp/8)};
         struct xddx_mode mode={next->width,next->height,0};
         e=chrome_port_enter(port,&layout,&mode);
+        if (e && chrome_port_fault(port)) e=recover_owned(s,true);
         if (!e) retained.entered=true;
     }
     if (!e && s->resident_end) e=chrome_port_resident_rows(port,s->resident_end);

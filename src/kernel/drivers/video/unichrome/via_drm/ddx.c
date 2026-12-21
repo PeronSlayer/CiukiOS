@@ -247,6 +247,8 @@ struct uc_via_master_transport {
     unsigned vt_state;
     bool vt_ring;
     void *vt_sarea;
+    void *recovery_sarea;
+    VIAPtr driver_private;
     char busid[64];
 };
 struct master_fd {
@@ -262,7 +264,7 @@ static int transport_live(struct uc_via_master_transport *t)
     if (!t || !t->master || !t->valid(t->ctx, t->generation)) return -116;
     struct uc_via_stats s;
     uc_via_stats_get(t->master->device, &s);
-    return s.lost ? -5 : 0;
+    return s.lost && !s.recovering ? -5 : 0;
 }
 int uc_via_master_ddx_attach(void *transport, void *record, size_t bytes)
 {
@@ -285,6 +287,7 @@ int uc_via_master_ddx_attach(void *transport, void *record, size_t bytes)
     via->drmVerMajor=m->via.drmVerMajor; via->drmVerMinor=m->via.drmVerMinor;
     *(VIADRIPtr)via->pDRIInfo->devPrivate=m->client;
     via->native_dri_borrowed=TRUE;
+    t->driver_private=via;
     return 0;
 }
 int uc_via_master_transport_bind(struct uc_via_master *m, void *ctx, uint64_t generation,
@@ -337,6 +340,66 @@ int uc_via_master_transport_rebind(struct uc_via_master_transport *t,uint64_t ol
 int uc_via_master_ddx_vt(void *transport, unsigned event)
 {
     struct uc_via_master_transport *t=transport;
+    if (event>=XDDX_DRI1_RECOVER_PREPARE && event<=XDDX_DRI1_RECOVER_ABORT) {
+        if (!t || !t->master || !t->valid(t->ctx,t->generation)) return -116;
+        struct uc_via_master *m=t->master;
+        int error=0;
+        switch (event) {
+        case XDDX_DRI1_RECOVER_PREPARE: {
+            bool fresh=!t->recovery_sarea;
+            if (fresh) {
+                t->recovery_sarea=m->c.platform.alloc(m->c.platform.ctx,SAREA_MAX);
+                if (!t->recovery_sarea) return -12;
+            }
+            error=uc_via_recovery(m->file,UC_VIA_RECOVERY_BEGIN);
+            if (!error && fresh) {
+                memcpy(t->recovery_sarea,t->vt_sarea && t->vt_state!=VT_PREPARED ?
+                    t->vt_sarea : uc_via_sarea(m->device),SAREA_MAX);
+            }
+            if (error && fresh) {
+                m->c.platform.free(m->c.platform.ctx,t->recovery_sarea);t->recovery_sarea=NULL;
+            }
+            break;
+        }
+        case XDDX_DRI1_RECOVER_STOP:
+            error=uc_via_recovery(m->file,UC_VIA_RECOVERY_STOP);
+            break;
+        case XDDX_DRI1_RECOVER_START:
+            error=uc_via_recovery(m->file,UC_VIA_RECOVERY_START);
+            if (!error) {
+                memcpy(uc_via_sarea(m->device),t->recovery_sarea,SAREA_MAX);
+                __sync_synchronize();
+                struct uc_via_stats stats;uc_via_stats_get(m->device,&stats);
+                if (t->driver_private && t->driver_private->pDRIInfo && t->driver_private->pDRIInfo->devPrivate)
+                    ((VIADRIPtr)t->driver_private->pDRIInfo->devPrivate)->ringBufActive=stats.ring_up;
+            }
+            break;
+        case XDDX_DRI1_RECOVER_VERIFY:
+            error=uc_via_recovery(m->file,UC_VIA_RECOVERY_VERIFY);
+            break;
+        case XDDX_DRI1_RECOVER_COMMIT:
+            error=uc_via_recovery(m->file,UC_VIA_RECOVERY_COMMIT);
+            if (!error) {
+                m->c.platform.free(m->c.platform.ctx,t->recovery_sarea);t->recovery_sarea=NULL;
+                if (t->vt_sarea) m->c.platform.free(m->c.platform.ctx,t->vt_sarea);
+                t->vt_sarea=NULL;t->vt_state=VT_RUNNING;
+            }
+            break;
+        case XDDX_DRI1_RECOVER_ABORT:
+            error=uc_via_recovery(m->file,UC_VIA_RECOVERY_ABORT);
+            if (!error && t->recovery_sarea) {
+                /* Original DRILock/DRIUnlock may have consumed the server's
+                 * retained nesting before a later device test failed. Keep
+                 * that lock consistent with its live refcount on retry;
+                 * clients remain excluded and all other saved state stays. */
+                XF86DRISAREAPtr saved=t->recovery_sarea;
+                XF86DRISAREAPtr live=uc_via_sarea(m->device);
+                memcpy(&saved->lock,&live->lock,sizeof(saved->lock));
+            }
+            break;
+        }
+        return error;
+    }
     int e=transport_live(t);
     if (e) return e;
     struct uc_via_master *m=t->master;
@@ -406,7 +469,7 @@ int uc_via_master_transport_unbind(struct uc_via_master_transport *t)
 {
     int e = transport_live(t);
     if (e) return e;
-    if (t->files || t->maps || t->vt_state || t->vt_sarea) return -16;
+    if (t->files || t->maps || t->vt_state || t->vt_sarea || t->recovery_sarea) return -16;
     struct uc_via_master *m = t->master;
     m->borrowers--;
     m->c.platform.free(m->c.platform.ctx, t);

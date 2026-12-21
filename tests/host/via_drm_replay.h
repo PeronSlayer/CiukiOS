@@ -30,4 +30,6 @@ void uc_replay_client_close(void);
 uint32_t uc_replay_register_read(uint32_t);
 void uc_replay_register_write(uint32_t,uint32_t);
 void uc_replay_progress(unsigned microseconds);
+void uc_replay_recovery_hang(bool recover_on_start);
+void uc_replay_recovery_drop_marker(bool);
 #endif

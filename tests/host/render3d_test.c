@@ -14,6 +14,7 @@ static struct render3d_service service;
 static uint64_t now;
 static unsigned allocations,outstanding,fail_allocation,hardware_writes,entered,left,quarantines;
 static bool qualify,invalid_layout,invalid_command,unsupported_command,stuck;
+static int execute_error;
 struct ciuki_boot_info g_boot;
 static struct pci_func probe_pci={.vendor=0x5333,.device=0x8c2e,.revision=1};
 const struct pci_func *display_driver_owner(void) { return &probe_pci; }
@@ -66,7 +67,7 @@ static int execute(void *ctx,const struct render3d_request *q,struct render3d_re
     (void)ctx; hardware_writes++;
     struct render3d_job j={0};
     while (!render3d_scalar_slice(q,r,&j,NULL)) {}
-    return 0;
+    return execute_error;
 }
 static int idle(void *ctx) { (void)ctx; return stuck ? -EIO : 0; }
 static void quarantine(void *ctx) { (void)ctx; quarantines++; }
@@ -80,6 +81,7 @@ static void init(const struct render3d_backend *b)
     assert(!outstanding);
     allocations=fail_allocation=hardware_writes=entered=left=quarantines=0; now=0;
     qualify=invalid_layout=invalid_command=unsupported_command=stuck=false;
+    execute_error=0;
     if (b==&fake_family) render3d_init_family(&service,&host,17,&fake_descriptor,NULL,(struct render3d_extent){0x300000,0xc00000});
     else render3d_init(&service,&host,17,b,NULL,(struct render3d_extent){0x300000,0xc00000});
 }
@@ -361,6 +363,53 @@ static void per_job_download(void)
     assert(!render3d_close(&service) && latch_releases==1 && !outstanding);
     puts("per-job fallback PASS: a refused job of a GPU-resident context downloads only its own attachment after presenter retries, runs on the CPU, the context and 255 other resident attachments stay on hardware, the next job runs on the backend");
 }
+static void recovery(void)
+{
+    init(&fake_family);qualify=true;
+    uint32_t c=create(1,R3D_HARDWARE_REQUIRED),t=image(1,c,R3D_COLOR,16,16,NULL);
+    struct render3d_context *context=&service.contexts[0];
+    struct render3d_resource *r=&context->resources[0];
+    uint32_t offset=r->offset;
+    struct render3d_request q=clear(t,0xff123456);
+    struct render3d_fence successful[3],failed[3];
+    for (unsigned cycle=0;cycle<3;cycle++) {
+        successful[cycle]=submit(1,c,&q);drain();
+        failed[cycle]=submit(1,c,&q);stuck=true;
+        assert(render3d_step(&service)==-EIO && service.quarantined && r->references);
+        unsigned writes=hardware_writes;
+        service.busy=true;assert(render3d_recovery_begin(&service)==-EBUSY);service.busy=false;
+        service.drm_users=1;assert(render3d_recovery_begin(&service)==-EBUSY);service.drm_users=0;
+        fail_allocation=allocations+1;
+        assert(render3d_recovery_begin(&service)==-ENOMEM && service.recovery_pending && !service.drm_exclusive);
+        fail_allocation=0;
+        assert(!render3d_recovery_begin(&service) && service.drm_exclusive);
+        assert(render3d_step(&service)==-EAGAIN && render3d_close(&service)==-EBUSY && hardware_writes==writes);
+        assert(!render3d_recovery_end(&service,false) && service.quarantined && !service.admission && r->references);
+        stuck=false;
+        assert(!render3d_recovery_begin(&service));
+        assert(!render3d_recovery_end(&service,true)); /* fake device's positive owner certificate */
+        assert(!service.quarantined && service.admission && !service.recovery_pending &&
+            !context->failure && !r->references && r->offset==offset && context->handle==c);
+        for (unsigned j=0;j<=cycle;j++) {
+            assert(render3d_wait(&service,1,c,failed[j],0)==-EIO);
+            assert(!render3d_wait(&service,1,c,successful[j],0));
+        }
+    }
+    /* A completed, idle CPU-transfer timeout keeps its exact API result
+     * when a later recovery invalidates and restores the same context. */
+    execute_error=-ETIMEDOUT;
+    struct render3d_fence timeout=submit(1,c,&q);
+    assert(render3d_step(&service)==-ETIMEDOUT && !service.queued);
+    assert(!service.quarantined && render3d_wait(&service,1,c,timeout,0)==-ETIMEDOUT);
+    assert(!render3d_recovery_begin(&service));
+    assert(!render3d_recovery_end(&service,true));
+    assert(render3d_wait(&service,1,c,timeout,0)==-ETIMEDOUT);
+    execute_error=0;
+    struct render3d_fence resumed=submit(1,c,&q);drain();
+    assert(!render3d_wait(&service,1,c,resumed,0));
+    assert(!render3d_close(&service) && !outstanding && !service.ram_bytes);
+    puts("common recovery: same contexts/BOs, busy and user exclusion, OOM/failed-certificate retention, repeated hangs and exact failed/successful fence history PASS");
+}
 static void limits(void)
 {
     init(NULL); uint32_t c=create(1,R3D_SOFTWARE), id;
@@ -542,7 +591,7 @@ int main(int argc,char **argv)
     canonical_rgb565();
     if (argc==2 && !strcmp(argv[1],"queued-close")) queued_close();
     else if (argc==2 && !strcmp(argv[1],"completed-receipts")) completed_receipts();
-    else { security(); software(); queues(); hardware(); per_job_download(); limits(); layouts(); diagnostic(); queued_close(); completed_receipts(); scalar_numeric_bounds(); }
+    else { security(); software(); queues(); hardware(); recovery(); per_job_download(); limits(); layouts(); diagnostic(); queued_close(); completed_receipts(); scalar_numeric_bounds(); }
     assert(!outstanding);
     puts("universal 3D host model PASS"); fflush(stdout); return 0;
 }

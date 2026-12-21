@@ -454,6 +454,7 @@ static int render_dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_
 }
 static int dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render3d_args *a,
                     void *data,uint32_t bytes,const struct fb_device *fb,bool lease_verified,bool lease) {
+    if (s && s->recovery_pending) return -EAGAIN;
     /* QUERY is metadata only. The nominated owner's QUERY branch plans a
      * layout without opening a client or reserving/clearing its heap. It is
      * valid while another process owns the display and grants no authority. */
@@ -612,6 +613,7 @@ static int client_request(struct render3d_service *s,struct drm_client *c,struct
 int drm_wait_vblank(struct render3d_service *s,uint32_t pid,const struct ciuki_w32_render3d_args *a,
                     struct ciuki_drm_wait_vblank *w,void (*unlocked)(void *),void *ctx)
 {
+    if (s && s->recovery_pending) return -EAGAIN;
     int e=0;
     bool used=false;
     const struct drm_driver *d=0;
@@ -637,6 +639,7 @@ int drm_wait_vblank(struct render3d_service *s,uint32_t pid,const struct ciuki_w
  * writeback read, never a wait. */
 int drm_ages(struct render3d_service *s,uint32_t pid,const struct ciuki_w32_render3d_args *a,struct ciuki_drm_ages *g)
 {
+    if (s && s->recovery_pending) return -EAGAIN;
     if(!g) return -EINVAL;
     *g=(struct ciuki_drm_ages){0};
     if(!s || !a || !pid || !a->token || a->token==CIUKI_DRM_DESKTOP_TOKEN || !s->backend || !s->backend->drm ||
@@ -824,6 +827,7 @@ int drm_window_clip(struct render3d_service *s,uint32_t pid,const struct ciuki_w
  * quarantines the service. */
 static void render_reap(struct render3d_service *s,bool (*lease_live)(uint32_t,uint32_t,uint32_t))
 {
+    if (s->recovery_pending) return;
     for(unsigned i=0;i<CIUKI_DRM_RENDER_CLIENTS;i++) {
         if(!drm_use(s)) return;
         const struct drm_client *c=render_slot(s,i);
@@ -841,6 +845,7 @@ static void render_reap(struct render3d_service *s,bool (*lease_live)(uint32_t,u
 }
 void drm_reap(struct render3d_service *s,bool (*lease_live)(uint32_t,uint32_t,uint32_t))
 {
+    if (s->recovery_pending) return;
     render_reap(s,lease_live);   /* fx-drmrender */
     if(!drm_use(s)) return;   /* a close, an OPEN or a teardown at work */
     struct drm_client *c=s->drm;

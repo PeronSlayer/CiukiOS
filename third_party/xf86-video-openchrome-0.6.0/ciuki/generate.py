@@ -237,6 +237,18 @@ PATCHES = {
     ],
     'via_xv.c': [
         ('#include "via_driver.h"', '#include "via_driver.h"\n#include "via_screen.h"\n#include <stddef.h>'),
+        ('    viaVidEng->snd_color_key = 0x821;\n}\n\nvoid\nviaSaveVideo(ScrnInfoPtr pScrn)', '''    viaVidEng->snd_color_key = 0x821;
+}
+
+void
+viaNativeRecoverVideo(ScrnInfoPtr pScrn)
+{
+    viaResetVideo(pScrn);
+    viaRestoreVideo(pScrn);
+}
+
+void
+viaSaveVideo(ScrnInfoPtr pScrn)'''),
         ('static XF86VideoAdaptorPtr viaAdaptPtr[XV_ADAPT_NUM];\nstatic XF86VideoAdaptorPtr *allAdaptors;',
          'typedef char via_adaptor_count_is_one[(XV_ADAPT_NUM == 1) ? 1 : -1];'),
         ('    int i, j, usedPorts, numPorts;\n', '    VIAPtr pVia = VIAPTR(pScrn);\n    int i, j, usedPorts, numPorts;\n'),
@@ -708,6 +720,22 @@ viaExitAccel(ScreenPtr pScreen)'''),
     ],
     'via_ums.c': [
         ('#include "via_driver.h"', '#include "via_driver.h"\n#include "via_accel.h"'),
+        ('Bool\numsAccelInit(ScreenPtr pScreen)', '''/* Native recovery composes the complete original initialization bodies.
+ * It keeps the existing VQ/sync BOs and every mode/scanout allocation. */
+void
+viaNativeRecoverEngines(ScrnInfoPtr pScrn)
+{
+    VIAPtr pVia=VIAPTR(pScrn);
+    viaInitialize2DEngine(pScrn);
+    viaInitialize3DEngine(pScrn);
+    viaInit3DState(&pVia->v3d);
+    /* A failed request has already reported loss; never replay its prefix. */
+    pVia->cb.pos=pVia->cb.mode=pVia->cb.header_start=pVia->cb.rindex=0;
+    pVia->cb.has3dState=FALSE;
+}
+
+Bool
+umsAccelInit(ScreenPtr pScreen)'''),
         ('    Bool ret = FALSE;\n',
          '''    Bool ret = FALSE;
     if (!viaNativeAccelReady(pVia) || pVia->vq_bo || pVia->exa_sync_bo) return FALSE;

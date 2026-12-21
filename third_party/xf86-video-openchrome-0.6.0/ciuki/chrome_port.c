@@ -9,6 +9,7 @@
 #include "xddx.h"
 #include "via_driver.h"
 #include "via_screen.h"
+#include "via_accel.h"
 #include "chrome_port.h"
 #include "xddx_dri.h"
 #include <limits.h>
@@ -26,6 +27,9 @@ struct chrome_port {
     unsigned applications;
     bool application_video;
     struct chrome_application *clients;
+    uint8_t recovery_pixels[8*8*4];
+    bool recovery_pixels_valid;
+    bool command_dma;
 };
 #ifdef HAVE_DRI
 #include "chrome_application.h"
@@ -43,6 +47,7 @@ int chrome_port_application_close(struct chrome_port *p, struct chrome_applicati
 static int live(struct chrome_port *port)
 {
     if (!port || !port->server || !port->platform) return -22;
+    if (port->server->recovering) return -11;
     if (!port->platform->lease_valid(port->platform->services.ctx, port->generation)) return -116;
     return 0;
 }
@@ -89,6 +94,104 @@ static bool release_ready(ScrnInfoPtr scrn)
     return xddx_current->sv->gpu_quiesce &&
         !xddx_current->sv->gpu_quiesce(xddx_current->sv->ctx);
 }
+
+static int recover_init(ScrnInfoPtr scrn)
+{
+    VIAPtr via=VIAPTR(scrn);
+    if (!via || via->KMS || via->NoAccel || via->resize_retained_bo || !via->cb.buf ||
+        !via->exaDriverPtr || !via->exa_sync_bo || !via->markerBuf || !via->vq_bo) return -5;
+    if (!via->video_regs_valid) viaSaveVideo(scrn);
+    if (xddx_current->fault) return -5;
+    struct chrome_port *p=xddx_current->recovery_private;
+    if (!p) return -22;
+    via->agpDMA=p->command_dma;
+    viaNativeRecoverEngines(scrn);
+    return xddx_current->fault ? -5 : 0;
+}
+
+static int recovery_fail(const char *reason)
+{ if (!xddx_current->fault) xddx_current->fault=reason;return -5; }
+static int recover_test(ScrnInfoPtr scrn)
+{
+    VIAPtr via=VIAPTR(scrn);
+    ExaDriverPtr exa=via->exaDriverPtr;
+    PixmapPtr pixmap=scrn->pScreen->GetScreenPixmap(scrn->pScreen);
+    struct chrome_port *p=xddx_current->recovery_private;
+    if (!p || !pixmap || !pixmap->devPrivate.ptr || pixmap->devKind<=0 ||
+        scrn->virtualX<8 || scrn->virtualY<8 ||
+        (scrn->bitsPerPixel!=16 && scrn->bitsPerPixel!=32)) return -22;
+    unsigned cpp=scrn->bitsPerPixel/8;
+    uint8_t *pixels=pixmap->devPrivate.ptr;
+    if (!viaNativeAccelIdle(scrn,TRUE)) return -5;
+#ifdef HAVE_DRI
+    if (via->directRenderingType==DRI_1 && xddx_dri1_recover_lock(xddx_current))
+        return recovery_fail("openchrome_recovery_lock");
+#endif
+    /* A failed pixel/marker test keeps its saved pixels in the retained
+     * port. A later successful recovery restores the original picture. */
+    if (!p->recovery_pixels_valid) {
+        for (unsigned y=0;y<8;y++) memcpy(p->recovery_pixels+y*8*cpp,pixels+y*pixmap->devKind,8*cpp);
+        p->recovery_pixels_valid=true;
+    }
+    uint8_t expected[8*8*4];
+    for (unsigned y=0;y<8;y++) for (unsigned x=0;x<8*cpp;x++) {
+        expected[y*8*cpp+x]=(uint8_t)(19+y*37+x*13);
+        pixels[y*pixmap->devKind+x]=expected[y*8*cpp+x];
+    }
+    mem_barrier();
+    for (unsigned y=0;y<4;y++) memcpy(expected+(y+4)*8*cpp+4*cpp,expected+y*8*cpp,4*cpp);
+    Bool agp=via->agpDMA;
+    via->agpDMA=FALSE; /* Original PCI blitter path, independent of the ring. */
+    Bool prepared=exa->PrepareCopy(pixmap,pixmap,1,1,GXcopy,~0u);
+    if (prepared) { exa->Copy(pixmap,0,0,4,4,4,4); exa->DoneCopy(pixmap); }
+    via->agpDMA=agp;
+    if (!prepared || !viaNativeAccelIdle(scrn,TRUE)) return -5;
+    for (unsigned y=0;y<8;y++) for (unsigned x=0;x<8*cpp;x++)
+        if (pixels[y*pixmap->devKind+x]!=expected[y*8*cpp+x]) return recovery_fail("openchrome_recovery_pixels");
+    if (via->agpDMA) {
+        /* Original EXA MarkSync emits a blit through command DMA to its
+         * owned sync BO. Poison both the CPU word and cached read so an old
+         * completion can never pass the new marker round trip. */
+        CARD32 next=(via->curMarker+1)&0x7fffffffu;
+        via->lastMarkerRead=next^(1u<<30);
+        *(volatile CARD32 *)via->markerBuf=via->lastMarkerRead;
+        mem_barrier();
+        CARD32 marker=exa->MarkSync(scrn->pScreen);
+        if (marker!=next || xddx_current->fault) return recovery_fail("openchrome_recovery_marker");
+        if (via->cb.pos) via->cb.flushFunc(&via->cb);
+        exa->WaitMarker(scrn->pScreen,(int)marker);
+        if (xddx_current->fault || *(volatile CARD32 *)via->markerBuf!=marker)
+            return recovery_fail("openchrome_recovery_marker");
+    }
+#ifdef HAVE_DRI
+    if (via->directRenderingType==DRI_1) {
+        if (via->XvMCEnabled && !viaNativeXvMCRecover(scrn)) return recovery_fail("openchrome_recovery_decoder");
+        /* Original interrupted LeaveVT snapshot, if any, belongs to these
+         * same BOs. Restore through the original checked DMA path. */
+        if (via->driOffScreenSave) viaDRIOffscreenRestore(scrn);
+        if (xddx_current->fault || via->driOffScreenSave) return recovery_fail("openchrome_recovery_offscreen");
+    }
+#endif
+    viaNativeRecoverVideo(scrn);
+    if (xddx_current->fault || !viaNativeAccelIdle(scrn,TRUE)) return -5;
+    if (xddx_current->current->cursor && xddx_current->cursor_shown &&
+        xddx_cursor_show(xddx_current,true)) return -5;
+    for (unsigned y=0;y<8;y++) memcpy(pixels+y*pixmap->devKind,p->recovery_pixels+y*8*cpp,8*cpp);
+    mem_barrier();
+    return 0;
+}
+
+static int recover_commit(ScrnInfoPtr scrn)
+{
+    VIAPtr via=VIAPTR(scrn);
+    struct chrome_port *p=xddx_current->recovery_private;
+    int e=p && p->platform->recover_publish ? p->platform->recover_publish(p->platform->services.ctx) : 0;
+    if (e) return e;
+    via->accel_quarantined=via->xv_surface_quarantined=via->native_vt_failed=FALSE;
+    if (p) p->recovery_pixels_valid=false;
+    if (xddx_current->current->exa) xddx_current->current->exa->needsSync=FALSE;
+    return 0;
+}
 #ifdef HAVE_DRI
 static bool vt_ready(ScrnInfoPtr scrn) { return viaNativeXvMCQuiesce(scrn)!=FALSE; }
 #endif
@@ -131,6 +234,7 @@ static const struct xddx_hooks hooks = {
     .vt_ready=vt_ready,
 #endif
     .driver_probe_modes=yes,
+    .recover_init=recover_init,.recover_test=recover_test,.recover_commit=recover_commit,
     .driver_abort_start=viaNativeAbortStart,
     .screen_dispose=dispose
 };
@@ -167,7 +271,9 @@ int chrome_port_enter(struct chrome_port *p, const struct xddx_layout *l, const 
             m->height!=(unsigned)s->scrn->virtualY)return -16;
     }
     if(!e)e=xddx_enter(p->server,l,m);
-    return e?e:work_end(p,0);
+    if (!e) e=work_end(p,0);
+    if (!e && p->server->current) p->command_dma=VIAPTR(p->server->current->scrn)->agpDMA;
+    return e;
 }
 int chrome_port_leave(struct chrome_port *p)
 {
@@ -176,6 +282,15 @@ int chrome_port_leave(struct chrome_port *p)
      * client hardware lock on a device whose original LeaveVT completed. */
     if (p->server->state==XDDX_AWAY) return xddx_leave(p->server);
     e=work_begin(p);return e?e:work_end(p,xddx_leave(p->server));
+}
+int chrome_port_recover(struct chrome_port *p,bool verified_vt_return)
+{
+    int e=live(p);
+    if (e) return e;
+    p->server->recovery_private=p;
+    e=xddx_recover(p->server,verified_vt_return);
+    p->server->recovery_private=NULL;
+    return e;
 }
 int chrome_port_rebind(struct chrome_port *p,uint64_t old,uint64_t next)
 {

@@ -44,17 +44,20 @@ static uint64_t runtime_triangles,runtime_downloads,runtime_download_pixels;
 static uint64_t runtime_uploads,runtime_upload_pixels,runtime_upload_skips;
 /* Raster evidence survives scanout generations, never a different device or
  * UMA layout. Q3 precision is mode independent; Q2 is per target size. */
-static struct {
+static struct uc_layout_key {
     bool valid;
     uint16_t vendor,id;
     uint8_t revision;
     uint32_t lfb,measured,vram,generation;
 } layout_key;
+static struct uc_layout_key recovery_layout;
 static bool raster_precision;
 static struct target_result {
     uint32_t width,height,fill_ns,transfer_ns;
     bool full;
 } targets[UC3D_TARGETS];
+static struct target_result recovery_targets[UC3D_TARGETS];
+static bool recovery_saved, recovery_raster, recovery_excluded;
 static struct uc_engine *pending_engine;
 static struct fb_device pending_fb;
 static uint32_t pending_measured;
@@ -225,6 +228,10 @@ static void probe_record(void *ctx,unsigned stage,unsigned phase,unsigned width,
 static void lost(void *ctx)
 {
     (void)ctx;
+    if (!recovery_saved) {
+        recovery_layout=layout_key; recovery_raster=raster_precision;
+        memcpy(recovery_targets,targets,sizeof(targets)); recovery_saved=true;
+    }
     layout_key.valid=false; raster_precision=false;
     memset(targets,0,sizeof(targets));
     if (heap_claim>=0) registry_quarantine(heap_claim,claim_generation);
@@ -320,6 +327,76 @@ static int claim_heap(const struct fb_device *fb,struct render3d_extent heap)
     }
     return err;
 }
+static bool recovery_heap_proof(int handle,gen_t epoch)
+{
+    if (!device || !device->engine || !device->engine->recovering || !device->engine->cpu_safe ||
+        device->locked || device->mesa_transaction || handle!=heap_claim || epoch!=claim_generation) return false;
+    if (mapping) vmm_revoke_mmio((void *)mapping,device->heap.bytes);
+    mapping=NULL;
+    return true;
+}
+static int render_recover(struct uc_engine *engine,unsigned phase)
+{
+    if (!device || device->engine!=engine || engine->render!=device || probe_active ||
+        device->locked || device->mesa_transaction || device->guard_offset) return -EBUSY;
+    struct render3d_service *s=device->consumer;
+    if (!phase) {
+        if (recovery_excluded) return -EBUSY;
+        int e=s ? render3d_recovery_begin(s) : 0;
+        if (e) return e;
+        recovery_excluded=true;
+        if (!device->lost) uc3d_backend()->quarantine(device);
+        return 0;
+    }
+    if (!recovery_excluded) return -EINVAL;
+    if (phase==1) {
+        if (!engine->recovering || !engine->cpu_safe) return -EACCES;
+        if (heap_claim>=0) {
+            const struct resource *r=registry_get(heap_claim);
+            if (!r || r->generation!=claim_generation) return -ESTALE;
+            if (r->state==RS_QUARANTINED) {
+                uint32_t first=r->start,end=r->end;
+                int e=registry_offer_takeover(heap_claim,claim_generation,"unichrome-3d",recovery_heap_proof);
+                if (e) return e;
+                int fresh=registry_claim(RES_MMIO,first,end,"unichrome-3d",false);
+                if (fresh<0) return fresh;
+                heap_claim=fresh;
+                r=registry_get(fresh);
+                if (!r) return -EIO;
+                claim_generation=r->generation;
+                e=registry_activate(heap_claim,claim_generation);
+                if (e) return e;
+            }
+            if (!mapping) mapping=window ? vmm_replace_mmio(window,capacity,
+                engine->fb->phys+device->heap.first,device->heap.bytes) : NULL;
+            if (!mapping) return -ENOMEM;
+        }
+        /* Engine initialization does not erase VRAM. Keep every BO and
+         * context; the baseline encoder emits complete state on its next
+         * job, while the upstream Mesa clients observe ctxOwner loss. */
+        device->dirty=0; device->restore_until=device->execution_until=0;
+        return 0;
+    }
+    if (phase==2) {
+        if (heap_claim>=0) registry_quarantine(heap_claim,claim_generation);
+        if (s) (void)render3d_recovery_end(s,false);
+        recovery_excluded=false;
+        return 0;
+    }
+    if (phase!=3) return -EINVAL;
+    device->lost=device->refused=false;
+    device->qualified=!!(device->recovery_qualified&1);
+    device->fullsize_qualified=!!(device->recovery_qualified&2);
+    device->perspective_qualified=!!(device->recovery_qualified&4);
+    if (recovery_saved) {
+        layout_key=recovery_layout;raster_precision=recovery_raster;
+        memcpy(targets,recovery_targets,sizeof(targets));
+    }
+    int e=s ? render3d_recovery_end(s,true) : 0;
+    if (e) { device->lost=true;return e; }
+    recovery_saved=recovery_excluded=false;
+    return 0;
+}
 static int render_session(struct uc_engine *engine,bool resume)
 {
     if (!device || device->engine!=engine || engine->render!=device || probe_active ||
@@ -410,13 +487,14 @@ static void qualification(void)
     struct render3d_extent heap={0};
     if (!e) { e=plan(engine,fb,pending_measured,&heap); reason="mode_heap"; }
     if (!e) {
+        recovery_saved=recovery_excluded=false;
         *device=(struct uc3d_device){.engine=engine,.heap=heap,.generation=fb->generation,
             .mesa_chipset=pci->device,
             .mode_width=fb->width,.mode_height=fb->height,.texture_bytes=UC3D_PROBE_POOL,
             .memory={0,memory_read,memory_write,enter,leave,memory_valid},.lost_notify=lost,
             .probe_record=probe_record,.job_yield=job_yield,.probe_checkpoint=probe_checkpoint,.probe_check=probe_check,
             .reserve=reserve_heap,.unreserve=return_heap};
-        engine->render=device;engine->render_session=render_session;
+        engine->render=device;engine->render_session=render_session;engine->render_recover=render_recover;
         e=claim_heap(fb,heap); reason="heap_claim";
     }
     if (!e) e=probe_checkpoint(0);
@@ -711,7 +789,7 @@ int uc3d_owner_prepare(uint32_t generation)
         e=plan(pending_engine,&pending_fb,pending_measured,&heap);
         if (!e) {
             device->engine=pending_engine; device->generation=generation; device->heap=heap;
-            pending_engine->render=device;pending_engine->render_session=render_session;
+            pending_engine->render=device;pending_engine->render_session=render_session;pending_engine->render_recover=render_recover;
             device->perspective_qualified=raster_precision;
             select_target(&pending_fb);
             device->qualified=true;
