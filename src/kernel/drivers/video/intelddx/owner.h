@@ -14,6 +14,7 @@
  * PTE have been restored. CPU presentation opens only on an explicitly
  * attached retained native front. driver.c registers this transaction;
  * successful DRI1 publication is additionally required for its DRM backend. */
+struct task;
 struct intel_ddx_owner {
     struct fb_device firmware;
     struct fb_device front;
@@ -40,6 +41,11 @@ struct intel_ddx_owner {
     bool lent, restored, stopped, checked, closing, faulted;
     bool front_reference, native_pending, attached, callback_busy, cpu_safe;
     bool automatic_handback;
+    /* fx-intelops round 10 (review r3 finding 3): the task inside
+     * intel_ddx_owner_end (one teardown at a time) and whether it is in
+     * fbdev_change_begin, whose automatic handback re-enters on that task. */
+    struct task *ending;
+    bool ending_change;
     int (*before_stop)(void *);
     void *stop_ctx;
     const struct pci_func *function;

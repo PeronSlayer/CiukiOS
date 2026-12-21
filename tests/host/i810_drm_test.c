@@ -1337,6 +1337,42 @@ static void test_mesa_module(void)
     assert(i810_mesa_module_control(c2, DRM_I810_VERTEX, &call, sizeof(call.w) + 76) == 0);
     execute();
     assert(m.batches == batches + 2 && m.logs == logs);
+    /* fx-intelops round 10 (review r3 finding 2): Mesa's own emission, one
+     * cliprect (no scissor: nbox 0, i810ioctl.c:401-402) and DR3 one past
+     * the last pixel (i810state.c:660-667), is accepted; the hardware
+     * maximum is inclusive, so the depth plane's row DR3.y (the last plane's
+     * row `height`) must lie in this client's storage: the guard scanline. */
+    {
+        struct { struct mesa_wire w; uint32_t v[19]; } mesa;
+        memcpy(&mesa, &call, sizeof(mesa));
+        mesa.w.state = valid_state;
+        mesa.w.state.BufferState[I810_DESTREG_DI1] = info.back | PITCH_BITS;
+        mesa.w.state.nbox = 0;
+        const uint32_t dr3 = mesa.w.state.BufferState[I810_DESTREG_DR3];
+        assert(dr3 == ((uint32_t)H << 16 | W));
+        unsigned mesa_batches = m.batches;
+        assert(!i810_mesa_module_control(c, DRM_I810_VERTEX, &mesa, sizeof(mesa.w) + 76));
+        execute();
+        assert(m.batches == mesa_batches + 1 && !m.unknown);
+        /* The depth plane's row DR3.y (its corner included: (W+1)*2 bytes
+         * fit one pitch) lies in c's own AGP zone and in no other bound
+         * zone. The zones come from the module's own ledger, not from the
+         * open's size formula: without the guard scanline the row starts
+         * exactly where the next 64-KiB aligned allocation begins (review
+         * r3's probe). */
+        const uint64_t row = info.depth + (uint64_t)(dr3 >> 16) * PITCH, row_end = row + PITCH;
+        assert(((dr3 & 0xffffu) + 1) * 2u <= PITCH);
+        unsigned own = 0, zones = 0;
+        struct drm_agp_mem *z;
+        list_for_each_entry(z, &d->dev.agp->memory, head) {
+            if (!z->bound) continue;
+            const uint64_t lo = z->bound - d->dev.agp->base, hi = lo + (uint64_t)z->pages * 4096u;
+            zones++;
+            if (lo == info.front) { own++; assert(row_end <= hi); }
+            else assert(row_end <= lo || row >= hi);
+        }
+        assert(own == 1 && zones > 2);
+    }
     /* CLEAR, SWAP, GETAGE, FLUSH through the module; the age comes back */
     struct mesa_wire plain = call.w;
     plain.state.BufferState[I810_DESTREG_DI1] = info.back | PITCH_BITS;
@@ -1383,7 +1419,9 @@ static void test_mesa_module(void)
     assert(i810_mesa_module_access(c2, other.texture, back, 64, false) == -ESTALE && back[0] == 0xff);
     assert(!m.ap[info.texture + 1]);
     assert(i810_mesa_module_access(c2, other.texture, back, 64, false) == 0 && !back[1]);
-    memset(m.ap + info.texture, 0x5c, 32);             /* c2's texels */
+    uint8_t c2_texels[32]; memset(c2_texels, 0x5c, sizeof(c2_texels));
+    assert(!i810_mesa_module_access(c2, other.texture, c2_texels, 32, true));   /* c2's texels */
+    assert(m.ap[info.texture] == 0x5c);
     /* c's textured VERTEX while c2 owns the heap: claimed under the
      * QUIESCENT lock, no batch, targets restored; after c's replay it runs. */
     struct { struct mesa_wire w; uint32_t v[19]; } textured;
@@ -1404,6 +1442,27 @@ static void test_mesa_module(void)
     assert(!i810_mesa_module_control(c2, DRM_I810_VERTEX, &call, sizeof(call.w) + 76));   /* untextured */
     execute();
     assert(m.batches == textured_batches + 2 && !memcmp(m.ap + info.texture, tex, 64));
+    /* fx-intelops round 10 (review r3 finding 5): a claim clears the 64-KiB
+     * granules written since the previous claim, not the whole heap. c
+     * writes granules 0 and 2; c2's claim empties exactly those. The
+     * sentinel in granule 3, written past the module (a heap granule is
+     * otherwise zero unless written through it), shows that an unwritten
+     * granule is not scrubbed again. */
+    {
+        const uint32_t granule = 65536u;
+        assert(info.texture_bytes == 4 * granule);
+        assert(!i810_mesa_module_access(c, info.texture + 2 * granule + 100, tex, 64, true));
+        m.ap[info.texture + 3 * granule + 7] = 0x77;
+        memset(back, 0xff, sizeof(back));
+        assert(i810_mesa_module_access(c2, other.texture, back, 64, false) == -ESTALE);
+        for (uint32_t i = 0; i < 3 * granule; i++) assert(!m.ap[info.texture + i]);
+        assert(m.ap[info.texture + 3 * granule + 7] == 0x77);
+        m.ap[info.texture + 3 * granule + 7] = 0;
+        /* c2 wrote nothing: c's claim clears nothing and the heap is zero. */
+        assert(i810_mesa_module_access(c, info.texture, back, 64, false) == -ESTALE);
+        for (uint32_t i = 0; i < info.texture_bytes; i++) assert(!m.ap[info.texture + i]);
+        assert(!i810_mesa_module_access(c, info.texture, tex, 64, true));
+    }
     assert(i810_mesa_module_access(c, info.back, back, 64, false) == 0);
     assert(i810_mesa_module_access(c, 0x00100000u, back, 64, false) == -EINVAL);   /* DMA buffers: not a plane */
     assert(i810_mesa_module_access(c, info.texture + info.texture_bytes - 32, tex, 64, true) == -EINVAL);
@@ -1452,14 +1511,20 @@ static void test_mesa_module(void)
     /* A mode ending partway through a tile still owns the whole tile row. */
     screen.height = H - 1;
     assert(i810_drm_owner_publish(o, &screen) == 0);
+    /* Round 10 (finding 5): with no module client left, the next claim
+     * clears the whole heap (a new owner's first claim does the same). */
+    m.ap[screen.texture_offset + screen.texture_bytes - 1] = 0x66;
     assert(i810_mesa_module_open(&c, &info) == 0);
     assert(info.back - info.front == H * PITCH && info.depth - info.back == H * PITCH);
+    assert(i810_mesa_module_access(c, info.texture, tex, 64, true) == -ESTALE);
+    assert(!m.ap[info.texture + info.texture_bytes - 1] && !m.ap[info.texture]);
     assert(i810_mesa_module_close(c) == 0);
     assert(ops->close(o, mf) == 0 && i810_drm_owner_destroy(o) == 0);
     assert(m.live == 0 && !m.status_taken);
     printf("mesa module: open only with a live published module, VERTEX via GETBUF/copy/VERTEX, SAREA image in/out "
            "with kernel fields kept, context takeover re-upload, CLEAR/SWAP/GETAGE/FLUSH/FLIP, engine-idle stop proof (dispatched buffer, client-held lock), wire refusals, "
            "aperture access bounds, shared texture heap claim (emptied, -ESTALE, no kernel texel copy, textured VERTEX after replay), "
+           "round 10: Mesa's DR3 with nbox 0 inside the client's guard scanline, written-granule-only claims, whole-heap clear with no client, "
            "lost authority, borrow-deferred close PASS\n");
 }
 

@@ -44,11 +44,40 @@ struct i810_mesa_module {
  * process's RAM image) and retry, as a DRI1 client re-uploads the textures
  * another context kicked out of the shared heap (driAgeTextures). */
 static struct i810_mesa_module *texture_owner;
+/* fx-intelops round 10 (review r3 finding 5): the heap's 64-KiB granules
+ * (sdk/mesa/device.c's replay unit) written since the last claim. Every
+ * granule outside the bitmap is zero: the first claim on a module owner's
+ * heap (no module client open before it: a new owner) clears the whole
+ * heap, every later claim only the written granules, so a claim's cost is
+ * the previous owners' uploads, not the heap. The scrub itself is a CiukiOS
+ * isolation addition (DRI1 clients share the heap unscrubbed and may sample
+ * each other's texels; MI3 is bounded only by the heap here). */
+#define TEXTURE_GRANULE 65536u
+#define TEXTURE_GRANULES 1024u                     /* 64 MiB: the largest i81x aperture */
+static struct i810_drm_owner *texture_heap;        /* NULL: the next claim clears it all */
+static unsigned texture_clients;
+static uint32_t texture_written[TEXTURE_GRANULES / 32];
+static void texture_mark(uint32_t offset, uint32_t bytes)
+{
+    for (uint32_t g = offset / TEXTURE_GRANULE; g <= (offset + bytes - 1) / TEXTURE_GRANULE && g < TEXTURE_GRANULES; g++)
+        texture_written[g / 32] |= 1u << (g % 32);
+}
 static int texture_claim(struct i810_mesa_module *c)
 {
-    volatile void *view = i810_drm_owner_aperture(c->owner, c->screen.texture_offset, c->screen.texture_bytes);
+    uint32_t bytes = c->screen.texture_bytes;
+    volatile uint8_t *view = i810_drm_owner_aperture(c->owner, c->screen.texture_offset, bytes);
     if (!view) return -EIO;
-    memset((void *)view, 0, c->screen.texture_bytes);
+    if (texture_heap != c->owner || bytes > TEXTURE_GRANULES * TEXTURE_GRANULE) {
+        memset((void *)view, 0, bytes);
+        texture_heap = bytes <= TEXTURE_GRANULES * TEXTURE_GRANULE ? c->owner : NULL;
+    } else {
+        for (uint32_t g = 0; g < TEXTURE_GRANULES && g * TEXTURE_GRANULE < bytes; g++) {
+            if (!(texture_written[g / 32] & (1u << (g % 32)))) continue;
+            uint32_t at = g * TEXTURE_GRANULE, n = bytes - at < TEXTURE_GRANULE ? bytes - at : TEXTURE_GRANULE;
+            memset((void *)(view + at), 0, n);
+        }
+    }
+    memset(texture_written, 0, sizeof(texture_written));
     texture_owner = c;
     return -ESTALE;
 }
@@ -112,9 +141,17 @@ int i810_mesa_module_open(struct i810_mesa_module **out, struct i810_mesa_module
     if (!c->file) { i810_drm_owner_free(o, c); return -ENOMEM; }
     c->owner = o; c->screen = s;
     /* I810DRIScreenInit rounds tiled surfaces to 16 scanlines. Keep each
-     * private plane on that boundary too, including non-tile-height modes. */
+     * private plane on that boundary too, including non-tile-height modes.
+     * fx-intelops round 10 (review r3 finding 2): Mesa emits the drawing
+     * rectangle's maximum one past the last pixel (i810state.c:660-667,
+     * x1 + 1 after clamping x1 to width - 1) and the hardware maximum is
+     * inclusive (every pinned emitter of the same command programs width - 1
+     * and height - 1: uxa/i830_render.c:604-607, uxa/i915_render.c:907); with
+     * one cliprect Mesa sends no scissor (i810ioctl.c:401-402). Row `height`
+     * of the depth plane, the last plane, then lies past the planes: one
+     * guard scanline (rounded to 4 KiB) keeps it in this client's storage. */
     uint64_t plane = ((uint64_t)s.pitch * ((s.height + 15u) & ~15u) + 4095u) & ~4095ull;
-    uint64_t bytes = plane * 3;
+    uint64_t bytes = (plane * 3 + s.pitch + 4095u) & ~4095ull;
     int e = bytes > UINT32_MAX - 4095u ? -ENOSPC : ci810_lock(c->file, 0x02, LOCK_BUDGET_US);
     uint32_t base = 0;
     if (!e) {
@@ -135,6 +172,7 @@ int i810_mesa_module_open(struct i810_mesa_module **out, struct i810_mesa_module
     c->screen.front_offset = base;
     c->screen.back_offset = base + (uint32_t)plane;
     c->screen.depth_offset = base + (uint32_t)plane * 2;
+    texture_clients++;
     *info = (struct i810_mesa_module_screen){ .chipset = s.device_id, .width = s.width, .height = s.height,
         .pitch = s.pitch, .front = c->screen.front_offset, .back = c->screen.back_offset, .depth = c->screen.depth_offset,
         .texture = c->screen.texture_offset, .texture_bytes = s.texture_bytes };
@@ -166,6 +204,9 @@ int i810_mesa_module_close(struct i810_mesa_module *c)
     e = i810_drm_owner_close_file(c->owner, c->file);
     if (e) return e;
     if (texture_owner == c) texture_owner = NULL;
+    /* Round 10 (finding 5): no module client is left on this owner; the
+     * next claim (on this owner or a new one) clears the whole heap. */
+    if (texture_clients && !--texture_clients) texture_heap = NULL;
     i810_drm_owner_free(c->owner, c);
     return 0;
 }
@@ -305,7 +346,7 @@ int i810_mesa_module_access(struct i810_mesa_module *c, uint32_t offset, void *d
         } else if (!e) {
             volatile uint8_t *t = i810_drm_owner_aperture(c->owner, offset, bytes);
             if (!t) e = -EIO;
-            else if (write) memcpy((void *)t, data, bytes);
+            else if (write) { memcpy((void *)t, data, bytes); texture_mark(offset - s->texture_offset, bytes); }
             else memcpy(data, (const void *)t, bytes);
         }
         int u = ci810_unlock(c->file);

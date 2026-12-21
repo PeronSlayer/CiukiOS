@@ -95,6 +95,10 @@ static struct {
     bool probing;
     bool loaded, lost, probed, qualified, registered;
     bool persistent, stopping, retiring, firmware, bind_attempted;
+    /* fx-intelops round 10 (review r3 finding 1): kms_abandon's layer call
+     * runs the quarantine even when fbdev's change refuses the console
+     * guard; abandon_unguarded records that no guard was taken. */
+    bool abandoning, abandon_unguarded;
     int console_error;
     const struct pci_func *pci;
     uint16_t firmware_mode, mode_id;
@@ -780,9 +784,14 @@ static void probe_worker(void *arg)
     (void)intel_i915_probe(generation);
     __atomic_store_n(&probe_finished, true, __ATOMIC_RELEASE);
 }
+static int view_release_locked(void *arg) { (void)arg; uxa_view_release(); return 0; }
 /* Called after a frame, outside the presenter. Never programs hardware here. */
 void intel_i915_desktop_presented(uint32_t generation)
 {
+    /* fx-intelops round 10 (review r3 finding 7): a frame of a new fbdev
+     * view; the stopped X server's front view, kept mapped while fbdev
+     * still showed it, is released when fbdev no longer maps it. */
+    if (uxa.view && !uxa.server) (void)w32_render3d_try_locked(view_release_locked, NULL);
     if (probe_task && __atomic_load_n(&probe_finished, __ATOMIC_ACQUIRE) && probe_task->state == T_ZOMBIE) {
         task_reap(probe_task);
         probe_task = NULL;

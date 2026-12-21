@@ -546,3 +546,18 @@ refused then run after the replay, no allocation) and
 original Linux translation units remain whole. Production DRI/DIX tests use
 real resource registration, server window lookup, private storage and GLX
 request paths, including failure, destroy, EXIT and wrong-screen EXIT.
+
+## Round 10: guard scanline and written-granule scrub
+
+Mesa i810's DR3 is width/height, one past the last pixel, while the hardware
+maximum is inclusive (G45 PRM Vol. 2 7.3.5.1, the later generation of the
+same command; the pinned UXA emitters program width - 1, height - 1). Each
+native module client's storage therefore ends with one guard scanline after
+its depth plane (mesa_module.c i810_mesa_module_open). The copied
+personality's planes keep their 8-KiB gaps. A texture heap claim clears only
+the 64-KiB granules written through the module since the previous claim
+(kernel bitmap), and the whole heap on the first claim with no client open;
+the scrub is a CiukiOS isolation addition (DRI1 clients share the heap
+unscrubbed). The Round 9 cost note becomes: one owner switch costs the
+previous owner's written granules and the new owner's replay. Details:
+third_party/linux-dri1-drm/i810/PATCHES.md, Round 10.

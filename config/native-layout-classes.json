@@ -32134,6 +32134,7 @@
     "src/kernel/drivers/video/i810/mesa_module.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["fabe1f21761ce9df3481ea851b94d7100b06ab57b11a1486d1a9a9f0b16a5085", [148]],
          ["09eaa220f2fa484b6547f1593d22069979e6c648dedcf46515fcfa419a8fbbd7", [172]],
          ["1134a7f495902af8a9e10db679884a622ea8f2232b63c7b5dad4f75c4cb035fc", [176]],
          ["ca4bbbe2374caea089e8e828ab3bb1ba0bb312994e5cd80652653dc3bb202c1d", [190]],
@@ -32170,7 +32171,8 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["c1f8c217ab13d5d183215827280198e5c1c8590d3863e0f0a211f3779c15431a", [5]],
-         ["933abc5051f814989656c666d0d6b1a7fe558fdce45df491acefdce663341e5d", [19]]
+         ["933abc5051f814989656c666d0d6b1a7fe558fdce45df491acefdce663341e5d", [19]],
+         ["9bc0e4d4b6f1aa2ef1fa098264ac3711e0bfe3636ee9bf56881805546570a009", [153]]
        ]}
     ],
     "src/kernel/drivers/video/intel2d/driver.c": [
@@ -44174,17 +44176,19 @@
     ],
     "src/kernel/drivers/video/intelddx/driver.c": [
       {"action": "reference", "folders": ["SYSTEM"],
-       "reason": "fx-intelops round 7: PCI command-register validation and the DDX firmware desktop depth policy; lexical command/desktop vocabulary, no installed path operation.", "hits": [
-         ["44ed3a96d7ba75fa5509ecf1e8a36e688706b7e99ac2a46d8752e74bb8f24b05", [37]],
-         ["e0b6ff3781dec440be0d87696c2140d5cc346d0df981a53b0b5d866cf76bab02", [101]],
-         ["fde319be9366a957e3e87f48bc48b618d2e26fa318800e687a29b466ab54fb6e", [147]]
+       "reason": "fx-intelops round 7: PCI command-register validation and the DDX firmware desktop depth policy; round 10: the handback worker's firmware-desktop comment and record; lexical command/desktop vocabulary, no installed path operation.", "hits": [
+         ["44ed3a96d7ba75fa5509ecf1e8a36e688706b7e99ac2a46d8752e74bb8f24b05", [38]],
+         ["e0b6ff3781dec440be0d87696c2140d5cc346d0df981a53b0b5d866cf76bab02", [102]],
+         ["ddd23d5b13eaad3ed4a75414fda7eda7e27eb818b0d7fa2473bb1c47db9c9819", [149]],
+         ["005b331d3ddc97cd5bb4214305968d21af293d68674225bb5ca2dcf13fd502b1", [164]]
        ]}
     ],
     "src/kernel/drivers/video/intelddx/owner.c": [
       {"action": "reference", "folders": ["DRIVERS"],
-       "reason": "Reviewed PCI command-register bits and the shared desktop RGB332 palette comment; no installed-path operation.", "hits": [
+       "reason": "Reviewed PCI command-register bits and the shared desktop RGB332 palette comment; fx-intelops round 10: the handback preflight comment (a held change freezes the desktop); no installed-path operation.", "hits": [
          ["40a8b4f34ab982a31805ffb6ac1db84c72790c92cc3f131d18b50a5970f2e595", [62]],
-         ["6004840c0035f95e8b71e9222146b21e9f7cf19722f7c8cf8ca43aa5c5c5cafa", [398]]
+         ["6004840c0035f95e8b71e9222146b21e9f7cf19722f7c8cf8ca43aa5c5c5cafa", [398]],
+         ["0a34d6144b9823501fcf261dcd271472358f3b73387237792a6d44336edb36f9", [592]]
        ]}
     ],
     "src/kernel/drivers/video/linuxdrm/native_ddx.c": [

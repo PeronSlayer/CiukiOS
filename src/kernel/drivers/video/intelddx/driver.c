@@ -11,6 +11,7 @@
 #include <ciuki/kpages.h>
 #include <ciuki/timing.h>
 #include <ciuki/mtrr.h>
+#include <ciuki/task.h>
 
 struct intel_display {
     struct video_native status;
@@ -141,14 +142,68 @@ static const struct accel_ops *fallback(void)
 static int attempt_begin(struct vfs *v) { struct intel_display *d = bind(); return d ? video_marker_begin(&d->status, v) : -ENOMEM; }
 static int attempt_end(struct vfs *v) { return display ? video_marker_end(&display->status, v) : -ENODEV; }
 static int attempt_failed(struct vfs *v) { return display ? video_marker_failed(&display->status, v) : 0; }
+/* fx-intelops round 10 (review r3 finding 3): record() runs on every
+ * drawing thread (after each fbdev present, fill, cursor and batch), so it
+ * only asks for the handback; one worker task runs intel_ddx_owner_end,
+ * serialized, outside the presenter (the native handback then restores the
+ * firmware desktop after its idle proof). A refused handback is asked again
+ * by a later record, at most once per HANDBACK_RETRY_MS. */
+enum { HANDBACK_IDLE, HANDBACK_RUNNING, HANDBACK_DONE, HANDBACK_REAPING };
+#define HANDBACK_RETRY_MS 100u
+static unsigned handback_state;
+static bool handback_wanted;
+static struct task *handback_task;
+static uint64_t handback_last;
+static void handback_worker(void *arg)
+{
+    struct intel_display *d = arg;
+    while (__atomic_exchange_n(&handback_wanted, false, __ATOMIC_ACQ_REL)) {
+        if (!d->status.quarantined || !d->owner.changing) continue;
+        int e = intel_ddx_owner_end(&d->owner);
+        if (e) { klog("[i810] DDX handback refused error=%d", e); break; }
+        klog("[i810] DDX handback: firmware desktop restored");
+    }
+    handback_last = ktime_ticks();
+    __atomic_store_n(&handback_state, HANDBACK_DONE, __ATOMIC_RELEASE);
+}
+/* A finished worker is reaped by the next request (once a zombie). */
+static bool handback_reap(void)
+{
+    unsigned state = HANDBACK_DONE;
+    if (!__atomic_compare_exchange_n(&handback_state, &state, HANDBACK_REAPING, false,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return state == HANDBACK_IDLE;
+    if (handback_task && handback_task->state != T_ZOMBIE) {
+        __atomic_store_n(&handback_state, HANDBACK_DONE, __ATOMIC_RELEASE);
+        return false;
+    }
+    if (handback_task) task_reap(handback_task);
+    handback_task = NULL;
+    __atomic_store_n(&handback_state, HANDBACK_IDLE, __ATOMIC_RELEASE);
+    return true;
+}
+static void handback_request(struct intel_display *d)
+{
+    __atomic_store_n(&handback_wanted, true, __ATOMIC_RELEASE);
+    if (!handback_reap()) return;            /* a worker runs: it sees the request */
+    if (handback_last && ktime_ticks() - handback_last < HANDBACK_RETRY_MS) return;
+    unsigned state = HANDBACK_IDLE;
+    if (!__atomic_compare_exchange_n(&handback_state, &state, HANDBACK_RUNNING, false,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
+    handback_task = task_create_kernel("i810-handback", handback_worker, d, P_NORMAL);
+    if (!handback_task) {
+        __atomic_store_n(&handback_state, HANDBACK_IDLE, __ATOMIC_RELEASE);
+        klog("[i810] DDX handback deferred reason=worker_memory");
+        return;
+    }
+    task_start(handback_task);
+}
+static bool handback_busy(void) { return !handback_reap(); }
 static void record(void)
 {
-    /* Deferred, outside the presenter: stop clients and let the existing
-     * native handback restore the firmware desktop after an idle proof. */
-    if (display && display->status.quarantined && display->owner.changing)
-        (void)intel_ddx_owner_end(&display->owner);
+    struct intel_display *d = display;
+    if (d && d->status.quarantined && d->owner.changing) handback_request(d);
     refresh();
-    if (display) video_record(&display->status);
+    if (d) video_record(&d->status);
 }
 static void quarantine(const char *why)
 {
@@ -168,14 +223,14 @@ static void snapshot(struct ciuki_accel_info *out)
 static int unbind_ready(void)
 {
     if (!display) return 0;
-    if (display->service) return -EBUSY;
+    if (display->service || handback_busy()) return -EBUSY;   /* round 10: the handback worker runs module code */
     int e = display->owner.changing ? intel_ddx_owner_end(&display->owner) : 0;
     if (!e) refresh();
     return e;
 }
 void i810_module_release(void)
 {
-    if (!display || display->owner.changing || display->service) return;
+    if (!display || display->owner.changing || display->service || handback_busy()) return;
     kpages_free(display, sizeof(*display)); display = NULL;
 }
 

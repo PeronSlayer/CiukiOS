@@ -59,6 +59,12 @@ static bool uxa_fault_result(int);
 static int uxa_start_locked(void *arg);
 static bool uxa_retain_fault(void);
 static int uxa_retire_pending(void);
+static int uxa_closed_publish(void);
+static void uxa_closed_defer(const char *why,int error);
+static void uxa_view_release(void);
+static bool uxa_closed_waiting(void);
+static int uxa_server_state(void);
+static void uxa_cpu_refuse(void);
 
 /* Use the exact X server default modes the Intel DDX adds to panels,
  * including the server's half-size doublescan entries. */
@@ -98,7 +104,19 @@ static int kms_abandon(const char *why)
      * proof was not obtained, so neither BIOS nor CPU drawing is permitted.
      * In particular, a VBE mode set is never treated as a GPU idle proof. */
     intel2d_i915_revoke();
+    /* Round 10 (review r3 finding 6): the X server's delegate answers for
+     * the engine while it is handed; it must refuse CPU drawing too, so
+     * fbdev never continues past an abandon with cpu_ready still true. */
+    uxa_cpu_refuse();
+    /* fx-intelops round 10 (review r3 finding 1): the abandon's layer call
+     * (abandon_fn's BUG, the layer quarantine) must run in every context.
+     * Inside fbdev's change (a stop) the console hook cannot take fbdev's
+     * guard; `abandoning` lets the call proceed without it, so no Linux code
+     * of the module runs again (i915/device.c abandon_fn). */
+    bool outer=platform.abandoning;
+    platform.abandoning=true;
     int e=platform.port ? i915_port_abandon(platform.port) : -ENODEV;
+    platform.abandoning=outer;
     lose(why);
     klog("[display] i915 contained reason=%s abandon=%d firmware=%u",why,e,platform.firmware);
     return -EIO;
@@ -126,7 +144,12 @@ static int kms_console_enter(void *ctx)
      * changes no plane; fbdev's view stays as published. */
     if (uxa_in_op()) return 0;
     platform.console_error=0;
-    return platform.stopping || platform.retiring ? 0 : fbdev_kms_begin();
+    if (platform.stopping || platform.retiring) return 0;
+    int e=fbdev_kms_begin();
+    /* An abandon refused the guard (the caller holds fbdev's change, or
+     * another publication runs): its quarantine still runs, unguarded. */
+    if (e && platform.abandoning) { platform.abandon_unguarded=true; return 0; }
+    return e;
 }
 /* The publication after an operation, with fbdev's guard held by the
  * caller; it always ends that guard. uxa_retire_pending calls it directly,
@@ -195,6 +218,7 @@ static void kms_console_leave(void *ctx,int error)
     (void)ctx;
     if (uxa_in_op()) { uxa_op_leave(error); return; }
     if (platform.retiring) return; /* caller owns the console guard/change */
+    if (platform.abandon_unguarded) { platform.abandon_unguarded=false; return; } /* no guard to end */
     if (platform.stopping) { fbdev_kms_end(false,false); return; }
     kms_console_publish(error);
 }
@@ -364,11 +388,16 @@ static int kms_poll_locked(void *arg)
 {
     (void)arg;
     if (platform.firmware || platform.lost || !platform.port) return 0;
+    /* fx-intelops round 10 (review r3 finding 4): a stop refused for a
+     * transient reason after CloseScreen left the module's console to
+     * publish; it is published here, under its own guard, before any other
+     * module operation. No X server is restarted: the module stays without
+     * one until the next stop finishes its destroy. */
+    int closed = uxa_closed_publish();
+    uxa_view_release();
     int e = i915_port_poll(platform.port);
     int retirement = uxa_retire_pending();
-    /* No restart here: a refusal after CloseScreen abandons the device
-     * (kms_shutdown_locked), so no live port is left without its server. */
-    return retirement ? retirement : e;
+    return retirement ? retirement : closed ? closed : e;
 }
 /* The persistent owner already has the device; do not load or unload it
  * for admission. Share the DRM reservation with DOS, DDX and mode changes. */
@@ -476,13 +505,43 @@ int intel_i915_bind(struct vfs *vfs,const struct pci_func *pci)
     if (e) klog("[display] i915 uxa not started error=%d",e);
     return 0;
 }
+/* The module's busy answers (an idle wait, a held device, a deferred file
+ * close): the stop is refused and retried. */
+static bool kms_transient(int e) { return e==-EBUSY || e==-EAGAIN || e==-ETIMEDOUT; }
+/* fx-intelops round 10 (review r3 finding 4): a refusal after CloseScreen,
+ * with the X server gone and the module still bound, inside fbdev's change.
+ * A transient one keeps a refusing delegate and the X front's view mapped
+ * (fbdev still shows it), answers -EBUSY, and the next poll publishes the
+ * module's console (uxa_closed_publish); the next stop finishes the
+ * destroy. Any other refusal abandons the device (kms_abandon runs the
+ * layer quarantine inside the change, finding 1). */
+static int kms_closed_refusal(int e,const char *why)
+{
+    if (kms_transient(e)) {
+        uxa_closed_defer(why,e);
+        platform.retiring=false;
+        return -EBUSY;
+    }
+    int r=kms_abandon(why);
+    platform.retiring=false;
+    return r;
+}
 static int kms_shutdown_locked(void *arg)
 {
     (void)arg;
     if (!platform.persistent || !platform.port) return 0;
     if (platform.lost || platform.firmware) return -EBUSY;
+    /* Round 10 (review r3 finding 6, its class): a lease lost or an engine
+     * quarantined before the stop is contained here as well. Refused as
+     * busy (the server's file is no longer visible, below), fbdev would
+     * keep a CPU-drawable accelerator on a revoked device. */
+    if (!valid(NULL)) return kms_abandon("shutdown_lease");
     int pending = uxa_retire_pending();
     if (pending) return pending == -EAGAIN ? -EBUSY : pending;
+    /* Round 10 (finding 4): the console of an earlier refused stop is
+     * published by the poll first; the stop is retried after it. */
+    if (uxa_closed_waiting()) return -EBUSY;
+    uxa_view_release();
     /* A stop holding the presenter cannot wait for clients. Refuse with
      * the server and its scanned-out front intact, before CloseScreen.
      * No opener can interleave under the display reservation. */
@@ -490,17 +549,30 @@ static int kms_shutdown_locked(void *arg)
     if (platform.ddx.executions || (platform.ddx.files && !server)) return -EBUSY;
     platform.retiring=true; /* fbdev's stop already holds changing */
     int ready = i915_port_stop_ready(platform.port, server);
-    if (ready) { platform.retiring=false; return ready; }
-    int x=uxa_destroy_locked();
-    if (x) { platform.retiring=false; return uxa_file() ? x : kms_abandon("shutdown_console"); }
-    if (platform.ddx.files || platform.ddx.executions) {
-        platform.retiring=false; return kms_abandon("shutdown_files");
+    if (ready) {
+        /* Round 10 (review r3 finding 6): only a busy module refuses with
+         * everything kept. A lost lease, an unwound preflight or a
+         * quarantined device (-ENODEV, -EIO) is contained here, inside
+         * fbdev's change, before the accelerator is reported stopped. */
+        if (!kms_transient(ready)) ready=kms_abandon("shutdown_preflight");
+        platform.retiring=false;
+        return ready;
     }
+    int x=uxa_destroy_locked();
+    if (x) {
+        /* The server is still there: refused before CloseScreen (its front
+         * intact), or a failed CloseScreen retained for retirement. */
+        int server=uxa_server_state();
+        if (server>0) { platform.retiring=false; return x; }
+        if (server<0) { x=kms_abandon("shutdown_console"); platform.retiring=false; return x; }
+        return kms_closed_refusal(x,"shutdown_console");
+    }
+    if (platform.ddx.files || platform.ddx.executions) return kms_closed_refusal(-EBUSY,"shutdown_files");
     platform.stopping=true;
     int e=i915_port_destroy(platform.port);
     platform.stopping=false;
+    if (e) return kms_closed_refusal(e,"shutdown_destroy");
     platform.retiring=false;
-    if (e) return kms_abandon("shutdown_destroy");
     /* A refusal (including an unrelated render file) keeps the native
      * service usable for VT re-entry. No file can appear under this lock. */
     (void)linuxdrm_native_fini(&platform.ddx);
@@ -510,6 +582,10 @@ static int kms_shutdown_locked(void *arg)
     e=intel2d_i915_display_lease(false);
     if (e) return e;
     platform.view.engine->handed=false; /* module remove proved idle, ring and GTT restored */
+    /* Round 10 (finding 7): the refusing delegate of the stop goes with the
+     * hand-back; the X front's view stays mapped until fbdev's change has
+     * replaced it (uxa_view_release). */
+    __atomic_store_n(&platform.view.engine->delegate, NULL, __ATOMIC_RELEASE);
     platform.persistent=platform.loaded=false;
     platform.qualified=false;
     return 0;

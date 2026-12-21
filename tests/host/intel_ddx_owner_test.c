@@ -237,12 +237,18 @@ int fbdev_native_withdraw(const struct fbdev_aperture_lease *lease, gen_t token)
     provider = NULL; provider_ctx = NULL;
     return 0;
 }
+static unsigned stop_abandons;
 int fbdev_change_begin(void)
 {
     CHECK(!changing);
     if (attached) {
         int e = native_ops->stop(native_ops->ctx);
-        if (e) return e;
+        /* fbdev.c change_admit (2719-2742): a transient (-EBUSY, -EAGAIN,
+         * -EINTR) or unsafe (CPU not ready) stop refuses the change; any
+         * other refused stop abandons the accelerator and the change goes on,
+         * held until it ends. */
+        if (e && (e == -16 || e == -11 || e == -4 || !native_ops->cpu_ready(native_ops->ctx))) return e;
+        if (e) stop_abandons++;
         native_ops = NULL; attached = false;
         /* Native attach consumed the first change without ending aperture
          * ownership. This change only withdraws its display mapping. */
@@ -262,8 +268,12 @@ int fbdev_change_take_aperture(uint32_t base, uint32_t bytes, const char *name, 
     *out = (struct fbdev_aperture_lease){0, 5, base, base + bytes}; taken = true;
     return 0;
 }
+/* fx-intelops round 10: runs once inside an owner's teardown (its stop
+ * proof), where the teardown yields in the kernel. */
+static void (*mid_teardown)(void);
 int fbdev_aperture_quiesce(const struct fbdev_aperture_lease *l, registry_idle_proof_fn proof)
 {
+    if (mid_teardown) { void (*hook)(void) = mid_teardown; mid_teardown = NULL; hook(); }
     CHECK(changing && taken && !stopped && !windows && !host_allocs && !live_pages);
     if (fail_stop) return -16;
     CHECK(proof(l->handle, l->generation)); stopped = true;
@@ -332,6 +342,120 @@ static void empty(void)
     for (unsigned i = 0; i < resource_count; i++) CHECK(resources[i].state == RS_RELEASED);
     resource_count = claim_calls = mapping_calls = 0;
     CHECK(current.present && current.phys == firmware.phys && current.pitch == firmware.pitch);
+}
+/* fx-intelops round 10 (review r3 finding 3): driver.c's record() hook,
+ * tests/host/intel_ddx_record_host.c. */
+struct task;
+struct intel_ddx_owner *record_host_owner(void);
+void record_host_quarantine(void);
+void record_host_record(void);
+bool record_host_run_worker(void);
+void record_host_worker_refused(bool refused);
+void record_host_advance_ms(unsigned ms);
+void record_host_counts(unsigned *created, unsigned *reaped, unsigned *logs);
+const char *record_host_last_log(void);
+int record_host_unbind_ready(void);
+bool record_host_release(void);
+int record_host_end_on(bool worker);
+static unsigned nested_records, nested_refusals;
+static void record_during_teardown(void)
+{
+    /* Another drawing thread records while the worker's teardown yields:
+     * the request goes to the running worker; a second owner_end, on
+     * another task or on the worker's outside fbdev's change, is refused. */
+    record_host_record(); nested_records++;
+    if (record_host_end_on(false) == -16) nested_refusals++;
+    if (record_host_end_on(true) == -16) nested_refusals++;
+}
+static void record_scenarios(const struct xddx_layout *layout, const struct xddx_mode *mode)
+{
+    unsigned created, reaped, logs, ends = change_ends;
+    record_host_advance_ms(1000);
+    struct intel_ddx_owner *rec = record_host_owner();
+    /* 1. Quarantine, then records on drawing threads: one worker, nothing
+     * torn down on the drawing thread; the worker restores the firmware. */
+    CHECK(!intel_ddx_owner_begin(rec, &gpu, layout, mode));
+    CHECK(!intel_ddx_owner_publish(rec) && attached && !changing && rec->changing);
+    record_host_quarantine();
+    record_host_record(); record_host_record();
+    record_host_counts(&created, &reaped, &logs);
+    CHECK(created == 1 && !reaped && !logs && attached && rec->changing && rec->ddx && change_ends == ends);
+    CHECK(record_host_unbind_ready() == -16 && !record_host_release());   /* the worker runs module code */
+    CHECK(record_host_run_worker());
+    empty();
+    record_host_counts(&created, &reaped, &logs);
+    CHECK(!rec->changing && logs == 1 && strstr(record_host_last_log(), "firmware desktop restored"));
+    CHECK(change_ends == ends + 1);
+    CHECK(!record_host_unbind_ready());
+    record_host_counts(&created, &reaped, &logs); CHECK(created == 1 && reaped == 1);
+    /* 2. Two interleaved records: one during the worker's teardown (it
+     * yields at the stop proof). Exactly one teardown; the nested owner_end
+     * calls are refused. */
+    ends = change_ends;
+    CHECK(!intel_ddx_owner_begin(rec, &gpu, layout, mode));
+    CHECK(!intel_ddx_owner_publish(rec) && attached);
+    record_host_quarantine();
+    record_host_advance_ms(200);
+    record_host_record();
+    mid_teardown = record_during_teardown;
+    CHECK(record_host_run_worker());
+    CHECK(!mid_teardown && nested_records == 1 && nested_refusals == 2);
+    empty();
+    record_host_counts(&created, &reaped, &logs);
+    CHECK(created == 2 && logs == 2 && change_ends == ends + 1 && !rec->changing);
+    CHECK(!record_host_unbind_ready());
+    /* 3. A refused handback (an open DRM file keeps the module) does not
+     * hold fbdev's change: the preflight refuses before change_begin. A
+     * later record retries after HANDBACK_RETRY_MS. */
+    CHECK(!intel_ddx_owner_begin(rec, &gpu, layout, mode));
+    CHECK(!intel_ddx_owner_publish(rec) && attached);
+    const struct xddx_drm_ops *dops = rec->services.drm;
+    void *file = NULL;
+    CHECK(!dops->open(rec->services.drm_ctx, "i810", NULL, &file) && file);
+    record_host_quarantine();
+    record_host_advance_ms(200);
+    record_host_record();
+    CHECK(record_host_run_worker());
+    record_host_counts(&created, &reaped, &logs);
+    CHECK(created == 3 && logs == 3 && strstr(record_host_last_log(), "handback refused error=-16"));
+    CHECK(attached && !changing && native_ops && rec->changing && rec->ddx && !rec->ending);
+    CHECK(!dops->close(rec->services.drm_ctx, file));
+    record_host_record();                                   /* within the retry interval: reaped, not restarted */
+    record_host_counts(&created, &reaped, &logs); CHECK(created == 3 && reaped == 3);
+    /* 4. No worker memory: deferred, asked again by the next record. */
+    record_host_advance_ms(100);
+    record_host_worker_refused(true);
+    record_host_record();
+    record_host_counts(&created, &reaped, &logs);
+    CHECK(created == 3 && strstr(record_host_last_log(), "deferred reason=worker_memory") && attached);
+    record_host_worker_refused(false);
+    record_host_record();
+    CHECK(record_host_run_worker());
+    empty();
+    record_host_counts(&created, &reaped, &logs);
+    CHECK(created == 4 && strstr(record_host_last_log(), "firmware desktop restored"));
+    /* 5. The order (finding 3): a lost module whose retirement proof
+     * answers -EIO (PGTBL_ER set) while the CPU may still draw. unbind's
+     * owner_end refuses without fbdev's change held. The preflight refuses
+     * before fbdev_change_begin; without it the native stop refuses inside
+     * the admission, as unsafe (owner_end set `closing`, so cpu_ready is
+     * false), which fbdev does not abandon either (the model above). */
+    CHECK(!intel_ddx_owner_begin(rec, &gpu, layout, mode));
+    CHECK(!intel_ddx_owner_publish(rec) && attached);
+    chip.hang = true;
+    CHECK(ci810_quiescent(i810_drm_owner_device(rec->drm)) == -5);
+    chip.hang = false; run_ring(&chip);
+    wr(chip.regs + 0x2024, 4, 1);
+    CHECK(native_ops->cpu_ready(native_ops->ctx));
+    unsigned abandons = stop_abandons;
+    CHECK(record_host_unbind_ready() == -5 && attached && !changing && native_ops && stop_abandons == abandons);
+    wr(chip.regs + 0x2024, 4, 0);
+    CHECK(!record_host_unbind_ready()); empty();
+    CHECK(!record_host_unbind_ready() && record_host_release());
+    printf("PASS i810 record(): a quarantine's handback runs once on its worker, never on the drawing thread; "
+           "interleaved records give one teardown and a nested owner_end is refused; a refused handback holds no "
+           "fbdev change and is retried after %u ms; a worker allocation failure is retried; a refused retirement proof "
+           "holds no fbdev change\n", 100u);
 }
 int main(int argc, char **argv)
 {
@@ -417,7 +541,7 @@ int main(int argc, char **argv)
     hello.op=CM_GLX_HELLO;
     CHECK(!i810_mesa_module_control(gl,CM_I810_GLX_COMMAND,&hello,sizeof(hello)));
     struct cm_i810_glx_wire object={.version=CM_I810_GLX_VERSION,.op=CM_GLX_CONTEXT,.format=1};
-    for (unsigned i=0;i<32;i++) CHECK(!i810_mesa_module_control(gl,CM_I810_GLX_COMMAND,&object,sizeof(object)));
+    for (unsigned i=0;i<16;i++) CHECK(!i810_mesa_module_control(gl,CM_I810_GLX_COMMAND,&object,sizeof(object)));   /* round 10: 16 */
     CHECK(i810_mesa_module_control(gl,CM_I810_GLX_COMMAND,&object,sizeof(object))==-ENOSPC);
     object.op=CM_GLX_DRAWABLE; object.width=64; object.height=64;
     for (unsigned i=0;i<64;i++) CHECK(!i810_mesa_module_control(gl,CM_I810_GLX_COMMAND,&object,sizeof(object)));
@@ -690,6 +814,30 @@ int main(int argc, char **argv)
     CHECK(!intel_ddx_owner_publish(&owner));
     gl=NULL;
     CHECK(!i810_mesa_module_open(&gl,&gl_screen));
+    /* fx-intelops round 10 (review r3 finding 10): the client holds a live
+     * GLX context (HELLO, CONTEXT, COMMIT: a DRM context of the module) when
+     * the device is lost; its close (EXIT: DRIDestroyContextPriv and
+     * drmDestroyContext on the lost, retired device) must complete. */
+    struct cm_i810_glx_wire lost_glx={.version=CM_I810_GLX_VERSION,.op=CM_GLX_HELLO};
+    CHECK(!i810_mesa_module_control(gl,CM_I810_GLX_COMMAND,&lost_glx,sizeof(lost_glx)));
+    CHECK(lost_glx.hardware);                       /* a new server generation: CONFIG needed */
+    /* The pinned provider's set (i810screen.c i810FillInModes, intel_port.c
+     * glx_configs_valid): RGB565, depth 16, stencil 0/8, single/double,
+     * accumulation 0/16. */
+    struct {struct cm_i810_glx_wire header;struct cm_i810_glx_config configs[8];} lost_configs = {
+        .header={.version=CM_I810_GLX_VERSION,.op=CM_GLX_CONFIG,.config_count=8}};
+    for (unsigned i=0;i<8;i++) {
+        struct cm_i810_glx_config *k=&lost_configs.configs[i];
+        unsigned accum=i&4u ? 16u : 0u, stencil=i&2u ? 8u : 0u;
+        k->red=5; k->green=6; k->blue=5; k->depth=16; k->stencil=stencil; k->double_buffer=i&1u;
+        k->accum_red=k->accum_green=k->accum_blue=accum; k->transparent=0x8000u;
+        k->rating=(accum || stencil) ? 0x8001u : 0x8000u;
+    }
+    CHECK(!i810_mesa_module_control(gl,CM_I810_GLX_COMMAND,&lost_configs,sizeof(lost_configs)));
+    lost_glx=(struct cm_i810_glx_wire){.version=CM_I810_GLX_VERSION,.op=CM_GLX_CONTEXT,.format=1};
+    CHECK(!i810_mesa_module_control(gl,CM_I810_GLX_COMMAND,&lost_glx,sizeof(lost_glx)) && lost_glx.context);
+    lost_glx.op=CM_GLX_CONTEXT_COMMIT;
+    CHECK(!i810_mesa_module_control(gl,CM_I810_GLX_COMMAND,&lost_glx,sizeof(lost_glx)));
     memset(&swap,0,sizeof(swap));
     swap.state.nbox=1; swap.state.boxes[0]=(struct drm_clip_rect){0,0,8,8};
     swap.clear=(drm_i810_clear_t){0x1234,0,I810_BACK};
@@ -700,9 +848,13 @@ int main(int argc, char **argv)
     owner.faulted=true; owner.cpu_safe=false;
     CHECK(i810_mesa_module_close(gl)<0 && !owner.cpu_safe);
     chip.hang=false; run_ring(&chip);
-    CHECK(!i810_mesa_module_close(gl));
+    struct ci810_stats lost_stats; ci810_stats_get(i810_drm_owner_device(owner.drm), &lost_stats);
+    CHECK(lost_stats.lost);
+    CHECK(!i810_mesa_module_close(gl));              /* EXIT on the lost device released the context */
     CHECK(!intel_ddx_owner_end(&owner)); empty();
     CHECK(!memcmp(saved,&I810_PTE(0),sizeof(saved)));
+    record_scenarios(&layout, &mode);
+    CHECK(!memcmp(saved, &I810_PTE(0), sizeof(saved)));
     /* another live module device: the transaction refuses and rolls back */
     static uint8_t other_mmio[0x80000], other_aperture[1u << 20];
     const struct i810_drm_owner_desc other_desc = {.ctx = NULL, .pci_device = 0x7121, .mmio = other_mmio,

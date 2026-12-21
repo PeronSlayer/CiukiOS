@@ -290,11 +290,19 @@ class IntelUxaComposition(unittest.TestCase):
         only, as test_xddx_render.py), at most two compiles at a time."""
         out, port, x_objects, owner_objects, module, library, common, link = owner_composition(
             ('tests/host/i915_uxa_owner_test.c',))
-        objects = [*x_objects, *owner_objects]
+        # fx-intelops round 10: the X-side fault latch (review r3 findings 8
+        # and 9b), compiled with the server's flags as its units.
+        hook = out / 'server' / 'i915_uxa_xddx_hook.o'
+        run(['clang', '-m32', '-O1', '-g', '-ffp-contract=off', '-ffunction-sections', '-fdata-sections', *SAN,
+             '-ffreestanding', *X['server_flags'](32768), *X['server_includes'](), '-c',
+             ROOT / 'tests/host/i915_uxa_xddx_hook.c', '-o', hook])
+        objects = [*x_objects, hook, *owner_objects]
         binary = out / 'i915_uxa_owner_test'
         run(['clang', *link, *objects, module, library, '-pthread', '-lm',
              '-Wl,--gc-sections,--wrap=i915_port_console_retire,--wrap=i915_port_create,--wrap=linuxdrm_ciuki_register',
              '-Wl,--wrap=intel_uxa_fill,--wrap=intel_uxa_present',
+             '-Wl,--wrap=i915_port_destroy,--wrap=xddx_drm_fini,--wrap=intel_uxa_enter,--wrap=intel_uxa_destroy',
+             '-Wl,--wrap=intel_uxa_start,--wrap=i915_port_stats,--wrap=i915_port_stop_ready,--wrap=i915_port_scanout',
              '-o', binary])
         if os.environ.get('CIUKI_SKIP_I386') == '1':
             self.skipTest('i386 UXA execution requires lead outside sandbox; compilation/link passed')
@@ -303,7 +311,11 @@ class IntelUxaComposition(unittest.TestCase):
         for scenario in ('uxa-gen3', 'uxa-gen2',
                          'uxa-fault-eio-gen3', 'uxa-fault-efault-gen3',
                          'uxa-fault-eio-gen2', 'uxa-fault-efault-gen2',
-                         'uxa-fault-contain-gen3', 'uxa-fault-contain-gen2'):
+                         'uxa-fault-contain-gen3', 'uxa-fault-contain-gen2',
+                         # Round 10 (review r3 findings 1, 4, 6-10).
+                         *(f'uxa-stop-{case}-gen{gen}' for gen in (3, 2)
+                           for case in ('destroy-eio', 'retire-authority', 'preflight', 'lease', 'destroy-busy',
+                                        'retire-retry', 'latched', 'close-busy', 'away'))):
             log = out / f'{scenario}.log'
             with open(log, 'wb') as handle:
                 code = subprocess.run([str(binary), scenario], stdout=handle, stderr=subprocess.STDOUT, env=env,

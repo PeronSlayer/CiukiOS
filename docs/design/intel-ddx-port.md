@@ -1622,7 +1622,8 @@ Both i810 submission personalities share destination, DR rectangle, clip and
 enabled-texture admission in mesa_state.h. Scoped targets must name allocations
 owned by the file, and saved target fields restore unconditionally after a
 yield, even when access has been revoked. Mesa 7.11.2 i810state.c:641-667 emits
-exclusive DR3 maxima (width/height); those original values remain accepted.
+DR3 maxima of width/height, one past the last pixel on an inclusive hardware
+maximum (Round 10 correction); those values remain accepted.
 The other plane bounds and origin are checked before any dispatch. A full
 extra private AGP heap cannot coexist with the master's reserved heap on
 32-MiB apertures, so module clients share the master's original texture heap
@@ -1680,3 +1681,84 @@ and firmware fallback policy; no private text is reproduced here.
 Tests and results are in build/codex/gpuintel-report.md Round 9; they ran
 outside the Codex sandbox with leak detection on and the i386/H1 fixtures
 executed. Host composition is not hardware qualification.
+
+## Round 10: review-r3 containment, handback and isolation corrections
+
+This section supersedes, where they differ, Round 9's statements that every
+refusal after CloseScreen abandons the device and that GLX connections keep at
+most 32 contexts. Scope: the ten findings of review r3
+(build/codex/evidence/gpuintel-review-r3.md).
+
+i915 KMS owner (intel2d/i915_kms.inc, i915_uxa.inc, intelddx/uxa_port.c):
+
+- An abandon always runs the layer quarantine (abandon_fn's BUG in a layer
+  call). Inside fbdev's change the console hook cannot take fbdev's guard;
+  `platform.abandoning` lets that call proceed without it, and its leave then
+  ends nothing (finding 1). The abandon also makes the UXA delegate refuse CPU
+  drawing, so fbdev never continues with `cpu_ready` true (finding 6).
+- The stop contains a non-transient preflight refusal (an unwound idle proof
+  or a quarantined device: -EIO, -ENODEV) and a lease lost before the stop,
+  instead of answering busy (finding 6 and its class).
+- After CloseScreen, a transient refusal (-EBUSY, -EAGAIN, -ETIMEDOUT) of the
+  module's destroy, or a DDX file that appeared, keeps a refusing delegate and
+  the X front's aperture view and answers -EBUSY. The next poll publishes the
+  module's console (CPU drawable, no GPU work); the next stop, fbdev's retry
+  of its change, destroys the module. A poll cannot destroy it: fbdev's
+  published view would then point into a released module. Any other error
+  abandons (finding 4).
+- Under a stop, the destroy installs the refusing delegate rather than none
+  and restores the previous one on a refusal; the X front's view is unmapped
+  only once fbdev maps another view (poll, stop, start and the next desktop
+  frame release it), never while fbdev still references it (finding 7).
+- The retirement's retry of the server's cleanup clears and restores a
+  latched fault exactly as the first attempt does (finding 8).
+- A refused CloseScreen does not re-register an away server's front (LeaveVT
+  cleared its scan-out permissions; the failed re-registration abandoned a
+  healthy device). The delegate is restored as it was: while away it is UXA's
+  own, installed by the console republish of the leave, and refuses GPU work
+  (uxa_usable); a NULL delegate on the handed engine would answer -EIO
+  (engine.c, the engine stopped at handover) (finding 9a).
+- A fault latched outside an operation, which makes destroy_ready refuse,
+  quarantines the server and schedules its retirement (finding 9b).
+
+i810/i815 owner (intelddx/driver.c, owner.c):
+
+- record() runs on every drawing thread; it only asks for the handback. One
+  kernel worker task ("i810-handback") runs intel_ddx_owner_end, serialized;
+  a refused handback is asked again by a later record, at most every 100 ms;
+  unbind and module release wait for the worker (finding 3).
+- intel_ddx_owner_end refuses re-entry (-EBUSY) except the automatic
+  handback that fbdev_change_begin runs on the same task, which completes the
+  teardown for the outer call. The attached teardown runs the module's
+  retirement proof and the clients' stop before fbdev_change_begin, so a
+  refused handback never holds fbdev's change.
+
+i810 module clients (i810/mesa_module.c; PATCHES.md Round 10):
+
+- Mesa's DR3 (width/height, one past the last pixel) stays accepted; each
+  client's storage has one guard scanline after its depth plane, which holds
+  the depth row the inclusive hardware maximum reaches (finding 2).
+- The texture heap's scrub on a claim is a CiukiOS isolation addition; a
+  kernel bitmap of written 64-KiB granules limits it to the previous owners'
+  uploads, with one whole-heap clear when no client is open. A request still
+  -ESTALE after four replays is dropped by Mesa's ignored VERTEX result
+  (sdk/mesa/device.c) (finding 5).
+- A GLX connection keeps at most 16 DRM contexts, a quarter of the module's
+  64, so one process cannot take them from the others (finding 10).
+
+Primary sources checked: the pinned Mesa 7.11.2 i810 driver (i810state.c
+655-667: DR3 = (y1 + 1) << 16 | (x1 + 1) after clamping to width - 1 and
+height - 1; i810ioctl.c 400-409 and 450-456: nbox 0 for one cliprect and the
+unchecked VERTEX result), the pinned xf86-video-intel 2.21.15 UXA emitters of
+the same command (uxa/i830_render.c 607-608, uxa/i915_render.c 906-907:
+width - 1, height - 1), and Intel's G45 PRM Volume 2, section 7.3.5.1
+3DSTATE_DRAWING_RECTANGLE, page 212 ("Specifies Xmax value of (inclusive)
+intersection ... Pixels with coordinates greater than Xmax will be clipped
+out"; the same for Ymax), a later generation of the drawing-rectangle command:
+[G45 PRM Vol. 2](https://cdrdv2-public.intel.com/691012/g45_vol_2_3dmedia.pdf),
+[Mesa 7.11.2](https://archive.mesa3d.org/older-versions/7.x/7.11.2/),
+[xf86-video-intel 2.21.15](https://www.x.org/releases/individual/driver/xf86-video-intel-2.21.15.tar.bz2).
+The BYT command reference on xorg.freedesktop.org answered 403.
+
+Tests and results are in build/codex/gpuintel-report.md Round 10. Host
+composition is not hardware qualification.

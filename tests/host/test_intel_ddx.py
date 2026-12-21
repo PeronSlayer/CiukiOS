@@ -100,6 +100,7 @@ class IntelDdx(unittest.TestCase):
                      '-fno-sanitize-recover=all', '-DINTEL_DDX_OWNER_HOST', f'-DAPERTURE=({aperture}u<<20)',
                      *R['includes'](False), '-I', ROOT / 'src/kernel/include',
                      ROOT / 'tests/host/intel_ddx_owner_test.c', VIDEO / 'intelddx/owner.c',
+                     ROOT / 'tests/host/intel_ddx_record_host.c',     # fx-intelops round 10: driver.c's record()
                      VIDEO / 'xddx/agp_kernel.c', *objects, combined, *module, '-Wl,--gc-sections', '-lm', '-pthread', '-o', owner_binary])
                 for chip in chips:
                     print(f'Intel DDX allocation sweep: {aperture} MiB, chip {chip}', flush=True)

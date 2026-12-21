@@ -55,6 +55,60 @@ int __wrap_intel_uxa_present(struct xddx *p, uint32_t name, uint32_t pitch, uint
     return e ? e : __real_intel_uxa_present(p, name, pitch, w, h, x, y, boxes, count);
 }
 
+/* fx-intelops round 10 (review r3 findings 1, 4, 6-9): one-shot refusals of
+ * the module's destroy, the server's cleanup, EnterVT and CloseScreen, a
+ * port fault reported by the module's statistics, and a fault latched in the
+ * X server outside an operation (i915_uxa_xddx_hook.c, compiled with the
+ * server's flags, writes the field the native execution scope writes).
+ * Not in the WGL composition: its X side is one localized relocatable,
+ * where the server's internal calls cannot be wrapped. */
+#ifndef I915_OWNER_WGL
+static int destroy_error, drm_fini_error, enter_error, close_error, stop_ready_error;
+static bool port_fault, latch_on_fini;
+static struct xddx *started;
+void uxa_test_latch_fault(struct xddx *, const char *);
+int __real_i915_port_destroy(struct i915_port *);
+int __wrap_i915_port_destroy(struct i915_port *p)
+{ int e = destroy_error; destroy_error = 0; return e ? e : __real_i915_port_destroy(p); }
+int __real_i915_port_stop_ready(struct i915_port *, struct linuxdrm_file *);
+int __wrap_i915_port_stop_ready(struct i915_port *p, struct linuxdrm_file *server)
+{ int e = stop_ready_error; stop_ready_error = 0; return e ? e : __real_i915_port_stop_ready(p, server); }
+int __real_xddx_drm_fini(struct xddx *);
+int __wrap_xddx_drm_fini(struct xddx *p)
+{
+    int e = drm_fini_error; drm_fini_error = 0;
+    if (e && latch_on_fini) { latch_on_fini = false; uxa_test_latch_fault(p, "test_latched_fault"); }
+    return e ? e : __real_xddx_drm_fini(p);
+}
+int __real_intel_uxa_enter(struct xddx *, const struct xddx_layout *, const struct xddx_mode *);
+int __wrap_intel_uxa_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mode *m)
+{ int e = enter_error; enter_error = 0; return e ? e : __real_intel_uxa_enter(p, l, m); }
+int __real_intel_uxa_destroy(struct xddx *);
+int __wrap_intel_uxa_destroy(struct xddx *p)
+{ int e = close_error; close_error = 0; return e ? e : __real_intel_uxa_destroy(p); }
+int __real_intel_uxa_start(const struct xddx_pci *, const struct xddx_services *, const struct xddx_layout *,
+                           const struct xddx_mode *, struct xddx **, struct intel_uxa_surface *);
+int __wrap_intel_uxa_start(const struct xddx_pci *pci, const struct xddx_services *sv, const struct xddx_layout *l,
+                           const struct xddx_mode *m, struct xddx **out, struct intel_uxa_surface *front)
+{
+    int e = __real_intel_uxa_start(pci, sv, l, m, out, front);
+    started = *out;
+    return e;
+}
+/* The front's scan-out registrations that succeeded (uxa_publish and the
+ * destroy refusal's republish, both in i915_platform.c). */
+static unsigned scanouts;
+int __real_i915_port_scanout(struct i915_port *, struct linuxdrm_file *, uint32_t, struct i915_port_scanout *);
+int __wrap_i915_port_scanout(struct i915_port *p, struct linuxdrm_file *f, uint32_t handle, struct i915_port_scanout *out)
+{ int e = __real_i915_port_scanout(p, f, handle, out); if (!e) scanouts++; return e; }
+void __real_i915_port_stats(const struct i915_port *, struct i915_port_stats *);
+void __wrap_i915_port_stats(const struct i915_port *p, struct i915_port_stats *out)
+{
+    __real_i915_port_stats(p, out);
+    if (port_fault && out) out->fault = "test_port_fault";
+}
+#endif
+
 /* ---- the CPU PTE transport (i915_native_vm_test.c's, host mmap) ---------- */
 struct host_alias { struct host_alias *next; struct vmm_alias *view; };
 static struct host_alias *host_aliases;
@@ -272,6 +326,221 @@ static void expect_present(uint8_t *want, unsigned width, unsigned bpp, unsigned
 /* tests/host/mesa_i915_uxa_wgl_owner.c: a Win32 GL client of the server. */
 static int wgl_scenario(const char *scenario, struct linuxdrm_device *dev);
 #endif
+/* fbdev's change, after a stop it admitted, replaced its view
+ * (change_idle); the next desktop frame is the new view's. */
+static void fbdev_replaced_view(void)
+{
+    owner_fb.mapped = NULL; owner_fb.present = false;
+    intel_i915_desktop_presented(owner_fb.generation + 1);
+}
+#ifndef I915_OWNER_WGL
+/* The module's checked shutdown, balanced: every provider, lease, alias,
+ * kernel heap block, owner aperture view and model allocation given back. */
+static void stopped_balanced(const char *what)
+{
+    CHECK(!provider && !lent && !linuxdrm_bound() && !owner_engine.delegate);
+    CHECK(!host_aliases && !kheap_live && !klog_x_errors);
+    if (aperture_maps != aperture_unmaps) fprintf(stderr, "%s: %u aperture views mapped, %u unmapped\n", what,
+                                                  aperture_maps, aperture_unmaps);
+    CHECK(aperture_maps == aperture_unmaps);
+    const unsigned dvo_leak = M.gen3 ? 0u : 1u;   /* PATCHES.md "Upstream defects met" 1 */
+    CHECK(!M.error && !M.runs_live && M.allocs == M.frees + dvo_leak);
+    model_memory_free();
+}
+/* fx-intelops round 10: the stop's refusals inside fbdev's change. */
+static int stop_scenario(const char *scenario)
+{
+    const struct accel_ops *ops = &owner_engine.ops;
+    struct linuxdrm_device *dev = i915_port_device(bound_port);
+    struct fb_rect busy = {1, 1, 2, 2};
+    if (strstr(scenario, "destroy-eio")) {
+        /* Finding 1/4: a non-transient refusal of the module's destroy after
+         * CloseScreen abandons the device, and the layer quarantine runs
+         * although fbdev's change refuses the console guard. */
+        changing = true;
+        destroy_error = -EIO;
+        int e = intel_i915_shutdown();
+        changing = false;
+        CHECK(e == -EIO && !destroy_error && linuxdrm_quarantined(dev));
+        CHECK(revocations && !ops->cpu_ready(ops->ctx) && !firmware_ready);
+        printf("PASS %s: a refused module destroy after CloseScreen inside fbdev's change abandons the device, "
+               "the layer quarantine ran, CPU drawing refused\n", scenario);
+        return 0;
+    }
+    if (strstr(scenario, "retire-authority")) {
+        /* Finding 1: a retirement pending when the module reports its own
+         * fault; the stop inside fbdev's change abandons from
+         * uxa_retire_pending (retiring clear), and the quarantine runs. */
+        fill_error = -EIO;
+        CHECK(ops->fill_rect(ops->ctx, &busy, 0) == -EIO && !fill_error);
+        port_fault = true;
+        changing = true;
+        int e = intel_i915_shutdown();
+        changing = false;
+        port_fault = false;
+        CHECK(e == -EIO && linuxdrm_quarantined(dev) && revocations && !ops->cpu_ready(ops->ctx));
+        printf("PASS %s: an abandon from the retirement inside fbdev's change runs the layer quarantine\n", scenario);
+        return 0;
+    }
+    if (strstr(scenario, "preflight") || strstr(scenario, "lease")) {
+        /* Finding 6: a fatal stop preflight (an unwound idle proof or a
+         * quarantined device: -EIO, i915/device.c i915_port_retire_ready)
+         * is contained before fbdev may continue with the accelerator; so is
+         * a lease lost before the stop (its class). */
+        changing = true;
+        if (strstr(scenario, "lease")) M.lost = true;
+        else stop_ready_error = -EIO;
+        int e = intel_i915_shutdown();
+        changing = false;
+        if (e != -EIO || !linuxdrm_quarantined(dev) || ops->cpu_ready(ops->ctx))
+            fprintf(stderr, "%s: stop %d quarantined %d cpu %d: %s\n", scenario, e, linuxdrm_quarantined(dev),
+                    ops->cpu_ready(ops->ctx), klog_last_uxa);
+        CHECK(e == -EIO && !stop_ready_error && linuxdrm_quarantined(dev) && revocations && !ops->cpu_ready(ops->ctx));
+        printf("PASS %s: a fatal stop %s inside fbdev's change is contained (quarantined, CPU refused)\n", scenario,
+               strstr(scenario, "lease") ? "with the lease lost" : "preflight");
+        return 0;
+    }
+    if (strstr(scenario, "destroy-busy")) {
+        /* Finding 4 and 7: a transient refusal after CloseScreen keeps a
+         * refusing delegate and the X front's view mapped, answers -EBUSY;
+         * the poll publishes the module's console; the next stop finishes. */
+        const void *xview = owner_fb.mapped;
+        const unsigned unmaps = aperture_unmaps;
+        changing = true;
+        destroy_error = -EBUSY;
+        int e = intel_i915_shutdown();
+        CHECK(e == -EBUSY && !destroy_error && !M.lost && !revocations && !linuxdrm_quarantined(dev));
+        CHECK(owner_engine.delegate && !ops->cpu_ready(ops->ctx) && !ops->capabilities(ops->ctx));
+        CHECK(owner_fb.mapped == xview && aperture_unmaps == unmaps);
+        CHECK(((volatile const uint8_t *)xview)[0] == ((volatile const uint8_t *)xview)[0]);   /* still mapped */
+        CHECK(intel_i915_shutdown() == -EBUSY);     /* the console is the poll's first */
+        changing = false;
+        CHECK(provider->blank(true) == -EBUSY && provider->firmware_begin() == -EBUSY);
+        struct ciuki_display_info info = {0};
+        CHECK(provider->query(&info) == -EBUSY);
+        provider->poll();
+        if (!can_draw) fprintf(stderr, "%s: poll did not publish: %s\n", scenario, klog_last_uxa);
+        CHECK(can_draw && !guard && !M.lost && owner_fb.mapped != xview && aperture_unmaps == unmaps + 1);
+        struct i915_port_console console;
+        CHECK(!i915_port_console(bound_port, &console) && !console.master && console.pixels == owner_fb.mapped);
+        CHECK(owner_engine.delegate && ops->cpu_ready(ops->ctx) && !ops->capabilities(ops->ctx));
+        memset(owner_fb.mapped, 0x5a, owner_fb.pitch);
+        changing = true;
+        e = intel_i915_shutdown();
+        changing = false;
+        CHECK(!e);
+        stopped_balanced(scenario);
+        printf("PASS %s: a busy module destroy after CloseScreen keeps the X view behind a refusing delegate "
+               "(stop -EBUSY, blank/firmware/query refused), the poll publishes the module's drawable console, the "
+               "next stop inside fbdev's change completes, balanced\n", scenario);
+        return 0;
+    }
+    if (strstr(scenario, "retire-retry")) {
+        /* Finding 8: the retirement's CloseScreen completes but the
+         * server's cleanup refuses once, with a fault latched meanwhile;
+         * the retry clears it like the first attempt and completes. */
+        fill_error = -EIO;
+        CHECK(ops->fill_rect(ops->ctx, &busy, 0) == -EIO && !fill_error);
+        drm_fini_error = -EBUSY; latch_on_fini = true;
+        provider->poll();
+        CHECK(!drm_fini_error && !latch_on_fini && !M.lost && !revocations && !can_draw);
+        provider->poll();
+        if (M.lost || !can_draw) fprintf(stderr, "%s: retry: %s\n", scenario, klog_last_uxa);
+        CHECK(!M.lost && !revocations && can_draw && ops->cpu_ready(ops->ctx) && !linuxdrm_quarantined(dev));
+        changing = true;
+        CHECK(!intel_i915_shutdown());
+        changing = false;
+        stopped_balanced(scenario);
+        printf("PASS %s: a retirement whose cleanup refused once with a latched fault completes on the retry; "
+               "drawable console, clean stop, balanced\n", scenario);
+        return 0;
+    }
+    if (strstr(scenario, "latched")) {
+        /* Finding 9b: a fault latched outside an operation refuses the
+         * stop; it is quarantined and retired, then the stop completes. */
+        CHECK(started);
+        uxa_test_latch_fault(started, "test_latched_fault");
+        changing = true;
+        int e = intel_i915_shutdown();
+        changing = false;
+        CHECK(e == -EBUSY && !M.lost && owner_engine.delegate && !ops->cpu_ready(ops->ctx));
+        CHECK(strstr(klog_last_uxa, "retirement pending") || strstr(klog_last_uxa, "uxa fault"));
+        provider->poll();
+        if (!can_draw) fprintf(stderr, "%s: retirement: %s\n", scenario, klog_last_uxa);
+        CHECK(!M.lost && can_draw && ops->cpu_ready(ops->ctx));
+        changing = true;
+        CHECK(!intel_i915_shutdown());
+        changing = false;
+        stopped_balanced(scenario);
+        printf("PASS %s: a fault latched outside an operation is quarantined at the stop and retired by the poll; "
+               "the next stop completes, balanced\n", scenario);
+        return 0;
+    }
+    if (strstr(scenario, "close-busy")) {
+        /* Finding 10 (R9.1 rows 7 and 10): CloseScreen refused (-EBUSY, no
+         * fault) while the server is present, inside fbdev's change: the
+         * front's scan-out is registered again (the non-fault republish
+         * branch), the delegate, CPU and GPU drawing are restored, nothing is
+         * abandoned; the next stop completes. */
+        const struct accel_ops *before = owner_engine.delegate;
+        CHECK(before && (ops->capabilities(ops->ctx) & 1u));
+        const unsigned registered = scanouts;
+        changing = true;
+        close_error = -EBUSY;
+        int e = intel_i915_shutdown();
+        changing = false;
+        if (e != -EBUSY || M.lost) fprintf(stderr, "%s: stop %d lost %d: %s\n", scenario, e, M.lost, klog_last_uxa);
+        CHECK(e == -EBUSY && !close_error && !M.lost && !revocations && !linuxdrm_quarantined(dev));
+        CHECK(scanouts == registered + 1);
+        CHECK(owner_engine.delegate == before && ops->cpu_ready(ops->ctx) && (ops->capabilities(ops->ctx) & 1u));
+        CHECK(!ops->fill_rect(ops->ctx, &busy, 0));
+        changing = true;
+        CHECK(!intel_i915_shutdown());
+        changing = false;
+        fbdev_replaced_view();
+        stopped_balanced(scenario);
+        printf("PASS %s: CloseScreen refused without a fault while the server is present: the front's scan-out is "
+               "registered again, delegate, CPU and GPU drawing restored, no abandon; the next stop completes, "
+               "balanced\n", scenario);
+        return 0;
+    }
+    if (strstr(scenario, "away")) {
+        /* Finding 9a: a server away from its VT (EnterVT refused, not a
+         * fault) whose CloseScreen refuses: its front, whose scan-out
+         * permissions LeaveVT cleared, is not re-registered (which would
+         * fail and abandon the device); the delegate and CPU drawing are
+         * restored as they were (the delegate refuses GPU work while the
+         * server is away, uxa_usable). */
+        struct ciuki_display_info info = {0};
+        CHECK(!provider->query(&info) && info.mode_count);
+        uint16_t smaller = 0;
+        for (unsigned i = 0; i < info.mode_count; i++)
+            if (info.modes[i].bpp == owner_fb.bpp && info.modes[i].width == 800 && info.modes[i].height == 600)
+                smaller = info.modes[i].id;
+        CHECK(smaller);
+        enter_error = -ENOMEM;
+        int set = provider->set(smaller, 0);
+        CHECK(set == -ENOMEM && !enter_error && strstr(klog_last_uxa, "[display] i915 uxa away"));
+        const struct accel_ops *away = owner_engine.delegate;
+        CHECK(ops->cpu_ready(ops->ctx) && !(ops->capabilities(ops->ctx) & 1u));
+        changing = true;
+        close_error = -EBUSY;
+        int e = intel_i915_shutdown();
+        if (e != -EBUSY || M.lost) fprintf(stderr, "%s: stop %d lost %d: %s\n", scenario, e, M.lost, klog_last_uxa);
+        CHECK(e == -EBUSY && !close_error && !M.lost && !revocations && !linuxdrm_quarantined(dev));
+        CHECK(owner_engine.delegate == away && ops->cpu_ready(ops->ctx));
+        CHECK(!intel_i915_shutdown());
+        changing = false;
+        fbdev_replaced_view();
+        stopped_balanced(scenario);
+        printf("PASS %s: CloseScreen refused while the server is away: no republish of the away front, delegate "
+               "and CPU drawing restored, no abandon; the next stop completes, balanced\n", scenario);
+        return 0;
+    }
+    CHECK(false);
+    return 1;
+}
+#endif
 static int uxa_scenario(const char *scenario, struct linuxdrm_device *dev, const struct pci_func *pci)
 {
     (void)pci;
@@ -388,6 +657,10 @@ static int uxa_scenario(const char *scenario, struct linuxdrm_device *dev, const
                "clean shutdown inside fbdev's change\n", scenario);
         return 0;
     }
+
+#ifndef I915_OWNER_WGL
+    if (!strncmp(scenario, "uxa-stop-", 9)) { free(want); return stop_scenario(scenario); }
+#endif
 
     /* A render client (the module's DRM file of a GL process) presents
      * through the owner it registered with. */
@@ -534,6 +807,17 @@ static int uxa_scenario(const char *scenario, struct linuxdrm_device *dev, const
     CHECK(!intel_i915_shutdown() && !provider && !lent && !linuxdrm_bound());
     changing = false;
     CHECK(strstr(klog_last_uxa, "[display] i915 uxa stop") && !owner_engine.delegate);
+    /* Round 10 (review r3 finding 7): fbdev still maps the X front's view
+     * until its change replaces it; only then is the view unmapped. (The
+     * WGL harnesses take the aperture hooks from i915_aperture_host.h and
+     * run only their uxa-wgl scenarios.) */
+#ifndef I915_OWNER_CLIENT_MAPS
+    CHECK(aperture_maps == aperture_unmaps + 1);
+#endif
+    fbdev_replaced_view();
+#ifndef I915_OWNER_CLIENT_MAPS
+    CHECK(aperture_maps == aperture_unmaps);
+#endif
     CHECK(!host_aliases && !kheap_live && !klog_x_errors);
     /* Pinned upstream leak, accounted by count as tests/host/i915_port_test.c
      * does (third_party/linux-i915-6.1.100/PATCHES.md "Upstream defects

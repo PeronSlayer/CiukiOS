@@ -46,7 +46,9 @@ static int i810_mesa_state_valid(const struct i810_mesa_config *c,const drm_i810
     if((b[1]!=(c->front|bits) && b[1]!=(c->back|bits)) ||
        b[3]!=DV_PF_565 || b[5]!=DR1_RECT_CLIP_ENABLE ||
        (b[6]&65535u)>(b[7]&65535u) || (b[6]>>16)>(b[7]>>16) ||
-       /* Mesa i810EmitDrawingRectangle supplies exclusive xmax/ymax. */
+       /* Mesa i810EmitDrawingRectangle emits one past the last pixel; the
+        * drawing-rectangle maximum is inclusive; the guard row after the
+        * depth plane (mesa_module.c i810_mesa_module_open) contains it. */
        (b[7]&65535u)>c->width || (b[7]>>16)>c->height ||
        (b[8]&65535u)>=c->width || (b[8]>>16)>=c->height)return 0;
     unsigned enabled=s->ContextState[I810_CTXREG_MT];

@@ -72,6 +72,10 @@ static struct {
     const void *view;                 /* the owner's aperture view of the published front */
     uint32_t view_offset, view_bytes;
     bool away, op, cpu_safe, quarantined, retirement_pending;
+    /* fx-intelops round 10 (review r3 finding 4): CloseScreen completed, the
+     * module's stop refused for a transient reason; the module's console
+     * waits for the next poll (uxa_closed_publish). */
+    bool closed_pending;
     const char *reason;
     uint32_t starts, stops, fills, copies, busy, fallbacks, aways;
 } uxa;
@@ -124,7 +128,8 @@ static bool uxa_linked(void)
 }
 /* The server is the master and its front is this owner's to publish. */
 static bool uxa_master(void) { return uxa.server && uxa.front.handle && !uxa.away && !uxa.quarantined; }
-static bool uxa_waiting(void) { return uxa.server && uxa.quarantined; }
+static bool uxa_waiting(void) { return (uxa.server && uxa.quarantined) || uxa.closed_pending; }
+static bool uxa_closed_waiting(void) { return uxa.closed_pending; }
 static struct linuxdrm_file *uxa_file(void)
 {
     return uxa.server ? linuxdrm_native_layer_file(&platform.ddx, intel_uxa_drm_file(uxa.server)) : NULL;
@@ -141,6 +146,28 @@ static void uxa_view_drop(void)
     if (uxa.view) intel2d_i915_aperture_unmap(uxa.view, uxa.view_bytes);
     uxa.view = NULL; uxa.view_offset = uxa.view_bytes = 0;
 }
+/* fx-intelops round 10 (review r3 finding 7): once the server is gone, the
+ * X front's view is unmapped only after fbdev no longer maps it (a stop
+ * runs inside fbdev's change, which replaces or revokes the view after the
+ * stop returns: change_idle). Called from the poll, the stop, the start and
+ * after a desktop frame. */
+static void uxa_view_release(void)
+{
+    if (!uxa.view || uxa.server) return;
+    const struct fb_device *fb = fbdev_get();
+    if (fb && fb->mapped && (const void *)fb->mapped == uxa.view) return;
+    uxa_view_drop();
+}
+/* kms_shutdown_locked after a refused uxa_destroy_locked: 1, the server is
+ * kept (its front and file intact, or a failed CloseScreen retained for
+ * retirement); -1, the server without its file and no retirement; 0, the
+ * server is gone (CloseScreen completed). */
+static int uxa_server_state(void)
+{
+    if (!uxa.server) return 0;
+    return uxa_file() || uxa.retirement_pending ? 1 : -1;
+}
+static void uxa_cpu_refuse(void) { uxa.cpu_safe = false; }
 static void uxa_quarantine(const char *why)
 {
     if (!uxa.quarantined) klog("[display] i915 uxa fault reason=%s server=%s", why,
@@ -326,13 +353,34 @@ static int uxa_destroy_locked(void)
 {
     if (uxa.retirement_pending) return -EBUSY;
     if (!uxa.server) {
-        __atomic_store_n(&platform.view.engine->delegate, NULL, __ATOMIC_RELEASE);
+        /* Under a stop (retiring) the delegate stays as it is until the
+         * module's destroy (kms_shutdown_locked). */
+        if (!platform.retiring) __atomic_store_n(&platform.view.engine->delegate, NULL, __ATOMIC_RELEASE);
         return 0;
     }
     int ready = intel_uxa_destroy_ready ? intel_uxa_destroy_ready(uxa.server) : -ENOSYS;
-    if (ready) return ready;
+    if (ready) {
+        /* Round 10 (review r3 finding 9b): a fault latched outside an
+         * operation (no quarantine yet) makes release_ready refuse forever.
+         * Quarantine it and schedule the retirement, as an operation's
+         * fault does; the stop is refused meanwhile. */
+        if (intel_uxa_fault(uxa.server) && !uxa.quarantined) {
+            uxa_quarantine("destroy_fault");
+            int r = kms_retain_uxa();
+            if (platform.lost) return r;
+        }
+        return ready;
+    }
     struct intel_uxa_surface saved = uxa.front;
-    __atomic_store_n(&platform.view.engine->delegate, NULL, __ATOMIC_RELEASE);
+    const struct accel_ops *delegate = __atomic_load_n(&platform.view.engine->delegate, __ATOMIC_ACQUIRE);
+    bool cpu_safe = uxa.cpu_safe;
+    /* Round 10 (review r3 finding 7): inside a stop, fbdev keeps the X
+     * front's view until its change replaces it: a refusing delegate, not
+     * none, so no CPU write reaches the view while it is torn down. */
+    if (platform.retiring) {
+        uxa.cpu_safe = false;
+        __atomic_store_n(&platform.view.engine->delegate, &uxa.ops, __ATOMIC_RELEASE);
+    } else __atomic_store_n(&platform.view.engine->delegate, NULL, __ATOMIC_RELEASE);
     uxa.front.handle = 0;           /* nothing of the server's is published from here */
     i915_port_server_clear(platform.port);   /* no scan-line wait of the server's after this */
     int e = uxa_call(uxa_run_destroy);
@@ -341,14 +389,18 @@ static int uxa_destroy_locked(void)
         if (uxa_fault_result(e)) { uxa_quarantine("destroy_refused"); (void)kms_retain_uxa(); }
         else {
             /* The view never moved. Re-register its scan-line permissions
-             * without entering fbdev under the caller's changing flag. */
-            if (saved.handle) {
+             * without entering fbdev under the caller's changing flag.
+             * Round 10 (finding 9a): an away server's front is not
+             * published (LeaveVT cleared its permissions); re-registering
+             * it would fail and abandon a healthy device. */
+            if (saved.handle && !uxa.away) {
                 struct i915_port_scanout sc;
                 struct linuxdrm_file *file = uxa_file();
                 if (!file || i915_port_scanout(platform.port,file,saved.handle,&sc))
                     return kms_abandon("uxa_republish");
-                __atomic_store_n(&platform.view.engine->delegate, &uxa.ops, __ATOMIC_RELEASE);
             }
+            uxa.cpu_safe = cpu_safe;
+            __atomic_store_n(&platform.view.engine->delegate, delegate, __ATOMIC_RELEASE);
         }
         klog("[display] i915 uxa stop error=%d", e);
         return e;
@@ -360,7 +412,10 @@ static int uxa_destroy_locked(void)
     e = kms_result(i915_port_console(platform.port, &c));
     if (!e && c.master) e = kms_result(i915_port_console_restore(platform.port));
     if (e) return e;
-    uxa_view_drop();
+    /* Round 10 (finding 7): unmapped now only if fbdev already replaced it
+     * (the publication of the restore above, outside a stop); else after
+     * fbdev's change (uxa_view_release). */
+    uxa_view_release();
     uxa.away = uxa.quarantined = false;
     uxa.retirement_pending = false;
     uxa.stops++;
@@ -371,7 +426,8 @@ static int uxa_start_locked(void *arg)
 {
     (void)arg;
     if (!uxa_linked()) return -ENOSYS;
-    if (uxa.quarantined) return -EIO;
+    if (uxa.quarantined || uxa.closed_pending) return -EIO;
+    uxa_view_release();
     if (uxa.server || !platform.port || platform.lost || platform.firmware || !platform.pci) return -EBUSY;
     struct i915_port_console c;
     int e = kms_result(i915_port_console(platform.port, &c));
@@ -463,7 +519,7 @@ static int uxa_back_locked(void)
 /* A console operation with the server away for its duration. */
 static int uxa_console_op(int (*fn)(void *), void *arg)
 {
-    if (uxa.retirement_pending) return -EBUSY;
+    if (uxa.retirement_pending || uxa.closed_pending) return -EBUSY;
     bool server = uxa.server && !uxa.away;
     if (server) {
         int e = uxa_away_locked();
@@ -571,7 +627,7 @@ static int uxa_present_frame(struct linuxdrm_file *file, uint32_t handle, struct
 /* Fault quarantine retains the generation until a later serialized poll.
  * Retrying after the active native call unwinds avoids proving retirement
  * from inside the very execution/file reference being retired. */
-static bool uxa_render_refused(void) { return uxa.quarantined; }
+static bool uxa_render_refused(void) { return uxa.quarantined || uxa.closed_pending; }
 static bool uxa_retain_fault(void)
 {
     if (!uxa.server || !uxa.quarantined || !platform.port || platform.lost) return false;
@@ -643,5 +699,47 @@ static int uxa_retire_pending(void)
     uxa.cpu_safe = true;
     __atomic_store_n(&platform.view.engine->delegate, &uxa.ops, __ATOMIC_RELEASE);
     klog("[display] i915 uxa retired: console drawable");
+    return 0;
+}
+
+/* ---- a stop refused after CloseScreen (review r3 finding 4) -------------- *
+ * The X server is gone and the module still bound (an idle wait, a held
+ * device or a deferred file close refused its destroy). Until the module's
+ * console is published, the X front's view stays mapped (fbdev shows it)
+ * behind a refusing delegate. */
+static void uxa_closed_defer(const char *why, int error)
+{
+    if (!uxa.closed_pending) klog("[display] i915 uxa stop deferred reason=%s error=%d", why, error);
+    uxa.closed_pending = true;
+    uxa.cpu_safe = false;
+    __atomic_store_n(&platform.view.engine->delegate, &uxa.ops, __ATOMIC_RELEASE);
+}
+/* From the poll: the module's console through the existing KMS publication
+ * under its own guard, as retirement publishes it (uxa_retire_pending). The
+ * next stop finishes the module's destroy. */
+static int uxa_closed_publish(void)
+{
+    if (!uxa.closed_pending) return 0;
+    if (uxa.server || !platform.port || platform.lost) { uxa.closed_pending = false; return platform.lost ? -EIO : 0; }
+    int e = fbdev_kms_begin();
+    if (e) return e;            /* fbdev's change or a publication: the next poll */
+    platform.retiring = true;   /* the nested layer calls leave fbdev to this guard */
+    struct i915_port_console c;
+    e = i915_port_console(platform.port, &c);
+    if (!e && c.master) e = i915_port_console_restore(platform.port);
+    if (e) {
+        platform.retiring = false;
+        fbdev_kms_end(false, false);
+        if (kms_transient(e)) return e;
+        uxa.closed_pending = false;
+        return kms_abandon("uxa_closed_console");
+    }
+    uxa.closed_pending = false;
+    kms_console_publish(0);     /* publishes the module's console, drops the X view, ends the guard */
+    platform.retiring = false;
+    if (platform.lost) return -EIO;
+    uxa.cpu_safe = true;
+    __atomic_store_n(&platform.view.engine->delegate, &uxa.ops, __ATOMIC_RELEASE);
+    klog("[display] i915 uxa stop deferred: console drawable");
     return 0;
 }

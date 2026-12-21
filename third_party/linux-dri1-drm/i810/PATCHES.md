@@ -97,8 +97,10 @@ Original i810_dma.c/i810_drv.c bytes/views are unchanged in this round.
 Native mesa_state.h shares destination, clipping and enabled-texture admission
 between mesa_drm.c and mesa_module.c. Texture addresses stay within the master's
 original AGP texture heap shared by the clients. Mesa i810state.c:641-667
-emits exclusive DR3 upper bounds, so width/height are accepted there; clip
-boxes are also bounded and DR4's origin must be inside the plane.
+emits DR3 maxima of width/height, one past the last pixel (corrected in Round
+10: the hardware maximum is inclusive, not exclusive); those values are
+accepted, and Round 10 gives each client a guard scanline after its depth
+plane. Clip boxes are also bounded and DR4's origin must be inside the plane.
 
 module.c validates target extents against native_file zones and restores
 saved target fields unconditionally through a private, non-fallible rollback.
@@ -129,3 +131,27 @@ the native transport, standing in for Mesa's driAgeTextures kick-out of the
 shared SAREA LRU, which a copied SAREA cannot share between processes; no
 original Linux or Mesa unit changes. Each owner switch costs one heap clear
 and the new owner's replay (performance qualification item).
+
+## fx-intelops Round 10 native service corrections (review r3 findings 2 and 5)
+
+Original i810_dma.c/i810_drv.c bytes/views are unchanged in this round.
+
+Drawing rectangle. Mesa i810EmitDrawingRectangle (i810state.c:660-667)
+programs DR3 as x1 + 1 and y1 + 1 after clamping x1/y1 to width - 1 and
+height - 1, so it is width/height, one past the last pixel. Every pinned
+emitter of the same GFX_OP_DRAWRECT_INFO command programs an inclusive
+maximum (xf86-video-intel 2.21.15 uxa/i830_render.c:604-607 and
+uxa/i915_render.c:907: width - 1, height - 1). With one cliprect Mesa sends
+no scissor (i810ioctl.c:401-402, nbox 0). Mesa's values stay accepted; the
+depth plane is a module client's last plane, so its row `height` is kept in
+the client's storage by one guard scanline after it (mesa_module.c
+i810_mesa_module_open: (3 planes + pitch) rounded to 4 KiB). The copied
+personality (mesa_drm.c) keeps 8-KiB gaps between its planes and is
+unchanged.
+
+Texture heap scrub. The claim that empties the shared heap for a new owner
+(Round 9) is a CiukiOS isolation addition: DRI1 clients share the heap
+unscrubbed and may sample each other's texels. A kernel bitmap records the
+64-KiB granules written through the module since the previous claim; a claim
+clears only those, the whole heap on the first claim with no module client
+open. Each owner switch costs the previous owner's uploads, not the heap.

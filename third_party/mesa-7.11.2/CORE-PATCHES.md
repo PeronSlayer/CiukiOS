@@ -55,10 +55,24 @@ No original Mesa unit changed. drivers/i810/glx_wire.h (private, uninstalled)
 documents HELLO's output-only epoch/connection and CONFIG-needed flag. Native
 module no-DRI returns ENODEV, so frontend fallback on EOPNOTSUPP continues to
 mean transport absent. Kernel admission is shared with the copied verifier;
-Mesa i810EmitDrawingRectangle's exclusive DR3 edge is preserved. The kernel
+Mesa i810EmitDrawingRectangle's DR3 (width/height, one past the last pixel
+on an inclusive hardware maximum; "exclusive" corrected in Round 10) stays
+accepted. The kernel
 keeps no texel copy: module clients share the original AGP texture heap, one
 owner at a time; a claim empties it and answers -ESTALE, and sdk/mesa/device.c
 (CiukiOS glue, not a Mesa unit) replays every uploaded granule from the
 process's RAM image and retries the request (bounded), as a DRI1 client
 re-uploads textures another context kicked out (driAgeTextures). The
 original heap capacity is retained.
+
+## fx-intelops Round 10 (review r3 findings 2 and 5)
+
+No original Mesa unit changed. i810state.c:660-667's DR3 stays accepted; the
+kernel module gives each client one guard scanline after its depth plane
+(third_party/linux-dri1-drm/i810/PATCHES.md, Round 10). sdk/mesa/device.c
+(CiukiOS glue) documents its replay bound: a request still -ESTALE after four
+replays (four claims by other processes, each between a replay and its
+retry) returns -ESTALE to the driver, and i810FlushPrimsLocked ignores
+DRM_I810_VERTEX's result (i810ioctl.c:407-409, 454-456), so that batch is
+dropped from the frame. The heap scrub on a claim is a CiukiOS isolation
+addition, now limited to the granules written since the previous claim.

@@ -161,8 +161,12 @@ void intel2d_i915_port_write(uint16_t port,uint8_t value) { CHECK(lent && !ports
 /* fx-intelops round 4: a harness whose render client maps GTT pages
  * (I915_OWNER_CLIENT_MAPS, tests/host/mesa_i915_uxa_wgl_owner.c) takes
  * these and the owner's client-map hooks from i915_aperture_host.h. */
-const void *intel2d_i915_aperture_map(uint32_t off,uint32_t bytes) { return model_aperture_map(NULL,off,bytes); }
-void intel2d_i915_aperture_unmap(const void *p,uint32_t bytes) { model_aperture_unmap(NULL,p,bytes); }
+/* fx-intelops round 10: the owner's aperture views, mapped and unmapped
+ * (read by i915_uxa_owner_test.c, which includes this file). */
+static unsigned aperture_maps __attribute__((unused)), aperture_unmaps __attribute__((unused));
+const void *intel2d_i915_aperture_map(uint32_t off,uint32_t bytes)
+{ const void *v=model_aperture_map(NULL,off,bytes); if (v) aperture_maps++; return v; }
+void intel2d_i915_aperture_unmap(const void *p,uint32_t bytes) { aperture_unmaps++; model_aperture_unmap(NULL,p,bytes); }
 #endif
 int linuxdrm_kernel_init(void)
 {

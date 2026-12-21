@@ -8,7 +8,10 @@
 #include "xddx_legacy.h"
 #include "xddx_dri.h"
 #include "../../../../../sdk/mesa/drivers/i810/glx_wire.h"
-#define REMOTE_CONTEXTS 32u /* leave DRM contexts for other connections */
+/* fx-intelops round 10 (review r3 finding 10): a quarter of the module's
+ * 64 DRM contexts (CI810_CONTEXTS) per connection, so one process cannot
+ * take them from the others (32 let two connections use them all). */
+#define REMOTE_CONTEXTS 16u
 #define REMOTE_DRAWABLES 64u /* never exhaust the shared DIX/window tables */
 struct remote;
 struct proxy {

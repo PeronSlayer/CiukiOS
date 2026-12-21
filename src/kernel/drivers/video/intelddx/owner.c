@@ -13,6 +13,7 @@
 #include <ciuki/hw_delay.h>
 #include <ciuki/timing.h>
 #include <ciuki/sync.h>
+#include <ciuki/task.h>
 #include <ciuki/vga_ports.h>
 #include <ciuki/fbdev_native.h>
 #include <ciuki/indexed_palette.h>
@@ -564,15 +565,43 @@ attach:
     if (!e) { o->attached = true; o->cpu_safe = true; }
     return e;
 }
+static int owner_teardown(struct intel_ddx_owner *o, bool keep_change);
+/* fx-intelops round 10 (review r3 finding 3): the teardown yields (bounded
+ * client closes, engine polls) with the owner half torn down, so it runs
+ * once at a time. The only nested entry is the automatic handback that
+ * fbdev_change_begin runs on the same task (owner_handback), which then
+ * completes the teardown for the outer call. */
 static int owner_end(struct intel_ddx_owner *o, bool keep_change)
 {
     if (!o || active != o) return -EINVAL;
     if (o->callback_busy) return -EBUSY;
-    o->closing = true;
+    struct task *self = task_current();
+    if (o->ending && (o->ending != self || !o->ending_change)) return -EBUSY;
+    bool outer = !o->ending;
+    if (outer) o->ending = self;
+    int e = owner_teardown(o, keep_change);
+    /* A completed teardown cleared the record (memset); else end the scope. */
+    if (outer && active == o) { o->ending = NULL; o->ending_change = false; }
+    return e;
+}
+static int owner_teardown(struct intel_ddx_owner *o, bool keep_change)
+{
     int e;
+    /* Round 10 (finding 3): the retirement proof and the clients' stop
+     * first, so a refused handback never holds fbdev's change (a held
+     * change freezes the desktop until a retry succeeds). Neither needs the
+     * change (clients_stopped only reaps orphaned files after the module's
+     * own checks); both run again below, after it, where they decide. */
+    if (o->attached && fbdev_native_attached() && o->drm) {
+        if ((e = ci810_retire_ready(i810_drm_owner_device(o->drm)))) return e;
+        if ((e = clients_stopped(o))) return e;
+    }
+    o->closing = true;
     if (o->attached) {
         if (fbdev_native_attached()) {
+            o->ending_change = true;
             e = fbdev_change_begin();
+            o->ending_change = false;
             if (e) return e;
             /* An automatic handback already completed our teardown in
              * this call's change. Only its caller ends that change. */

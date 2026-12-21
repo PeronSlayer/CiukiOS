@@ -340,16 +340,20 @@ int intel_uxa_destroy_ready(struct xddx *p)
 int intel_uxa_retire(struct xddx *p)
 {
     if (!p || p != xddx_current || p->event_dispatch) return -16;
-    if (!p->current) return xddx_destroy(p); /* retry the post-CloseScreen cleanup */
-    if (xddx_dri2_busy(&p->current->screen)) return -16;
+    if (p->current && xddx_dri2_busy(&p->current->screen)) return -16;
     /* The owner has retired the last accepted tail with the original DRM
      * module. CloseScreen's intel_batch_teardown drops the unpublished CPU
      * batch; an AWAY generation skips server.c's pre-close quiesce/submit.
-     * vtSema remains set so original I830CloseScreen drops DRM master. */
+     * vtSema remains set so original I830CloseScreen drops DRM master.
+     * fx-intelops round 10 (review r3 finding 8): a retry of the
+     * post-CloseScreen cleanup (no current screen) runs under the same
+     * retirement proof, so the latched fault is cleared around it too (else
+     * xddx_close's result() answers -EIO and the retry abandons). */
     const char *fault = p->fault;
     unsigned timeouts = p->engine_timeouts;
     enum xddx_state previous = p->state;
-    p->fault = NULL; p->engine_timeouts = 0; p->state = XDDX_AWAY;
+    p->fault = NULL; p->engine_timeouts = 0;
+    if (p->current) p->state = XDDX_AWAY;
     int e = xddx_destroy(p);
     if (e) {
         p->state = previous;
