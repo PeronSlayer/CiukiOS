@@ -470,7 +470,10 @@ FAMILIES = [
           "private owned initializer APIs and two-domain register/fault fixtures; actual CVG AllocBuffers callers now reach "
           "the original selector with copied ownership, retained verifier state and the original OPEN storage/FIFO boundary; "
           "Part 8 connects production two-board claims/mappings, original paired discovery/video/setup/shutdown, packed storage/readback and client peer-result transport; native fixtures cover clean handback, unconnected cards, second-domain reservation failures and retained slave hangs; complete i386 Glide/fxMesa sessions, alternate monitor-master selection and SST-1 triple-buffer storage remain incomplete; "
-          "whole remaining initialization and exact arbitrary LFB store events remain incomplete",
+          "Part 9 connects actual paired monitor/master routing and SST-1 three-color/no-aux storage through the original selector and live init callers, "
+          "including three-slot clearing, FIFO separation, original third-color read correction, actual client buffer bookkeeping and bounded display-swap completion; "
+          "native original-client/register/binding fixtures cover selected-peer lifecycle, all three colors, pending swaps and retained failure; "
+          "complete i386 sessions and exact arbitrary LFB store events remain incomplete",
           "partial", "fx-voodoo12 round 3: WineD3D over the board's Mesa 6.2.1 fxMesa as Direct3D's second adapter (DirectDraw "
           "non-display device, D3D8/9 adapter 1), feature level 6 (Voodoo2) / 5 (Voodoo Graphics) from the measured GL strings, "
           "legacy texture environment, backbuffer offscreen, full screen only; round 4: the 3dfx kits' DirectDraw driver GUIDs and "

@@ -1196,6 +1196,9 @@ int cm_voodoo_glide_flush(void)
 }
 int cm_voodoo_glide_error(void) { return failed; }
 const struct cm_voodoo_info *cm_voodoo_glide_info(void) { return &info; }
+unsigned int ciuki_glide_color_buffers(void) { return cm_voodoo_glide_opened ? info.ncol : 0; }
+unsigned int ciuki_glide_aux_buffers(void) { return cm_voodoo_glide_opened ? info.naux : 0; }
+unsigned int ciuki_glide_front_buffer(void) { return cm_voodoo_glide_opened ? info.front_buffer : 0; }
 int cm_voodoo_glide_relay(int fullscreen)
 {
     if (!cm_voodoo_glide_opened) return -E_NODEV;

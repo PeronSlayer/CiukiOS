@@ -67,6 +67,8 @@ struct vm {
     uint8_t *fb; uint8_t *tex[2];
     /* status */
     int busy; uint32_t vretrace, displayed;
+    uint32_t swap_delay, swap_reads, swap_front;
+    bool swap_stuck, freeze_clock;
     uint64_t clock;
     /* setup unit (round 4: every parameter, voodoo_2.cpp setup_vertex) */
     struct vm_svert svert[3]; int sverts;
@@ -201,7 +203,7 @@ static uint32_t vm_tiles(const struct vm *m)
 static uint32_t vm_pages(const struct vm *m) { return (m->fbi[VR_FBIINIT2] >> 11) & 0x1ffu; }
 static uint32_t vm_ncol(const struct vm *m)
 {
-    if (!m->cvg) return 2;
+    if (!m->cvg) return m->fbi[VR_FBIINIT2] & VD_EN_TRIPLE_BUFFERING ? 3u : 2u;
     uint32_t a = (m->fbi[VR_FBIINIT5] >> 9) & 3u;
     return a == 1u || a == 2u ? 3u : 2u;
 }
@@ -209,7 +211,9 @@ static uint32_t vm_width(const struct vm *m) { return (m->fbi[VR_VIDEODIMENSIONS
 static uint32_t vm_height(const struct vm *m) { return (m->fbi[VR_VIDEODIMENSIONS] >> 16) & 0x3ffu; }
 static int vm_phys(const struct vm *m, int buffer /* 0 front 1 back 2 aux */, uint32_t x, uint32_t y, uint32_t *out)
 {
-    uint32_t idx = buffer == 2 ? vm_ncol(m) : buffer == 0 ? m->displayed : m->displayed ^ 1u;
+    uint32_t idx = buffer == 2 ? (m->cvg ? vm_ncol(m) : 2u) :
+        buffer == 0 ? m->displayed : (m->displayed + 1u) % vm_ncol(m);
+    if (buffer == 2 && !m->cvg && vm_ncol(m) == 3u) return 0;
     if (m->fbi[VR_FBIINIT1] & (1u << 23)) y >>= 1;
     *out = idx * vm_pages(m) * 4096u + y * vm_tiles(m) * 64u + x * 2u;
     return *out + 1u < (uint32_t)m->fb_mb << 20;
@@ -234,6 +238,7 @@ static uint32_t vm_fb_load16(struct vm *m, uint32_t at)
 }
 static void vm_pixel(struct vm *m, int buffer, uint32_t x, uint32_t y, uint32_t v)
 {
+    if (buffer == 2 && !m->cvg && vm_ncol(m) == 3u) return; /* no auxiliary in triple mode */
     if (!vm_owns_row(m, y)) return;
     uint32_t at;
     if (m->check && (x >= vm_width(m) || y >= vm_height(m))) m->outside++;
@@ -1053,6 +1058,12 @@ static void vm_reg(struct vm *m, uint32_t chip, uint32_t i, uint32_t v, int from
     if (i == VR_FBIINIT7) v = (v & ~0xfcu) | (m->fbi[VR_FBIINIT7] & 0xfcu);   /* bits 2-7: reset straps, read only */
     m->fbi[i] = v;
     switch (i) {
+    case VR_FBIINIT2:
+    case VR_FBIINIT5:
+        /* Disabling color 2 returns an out-of-range scanout selector to
+         * color 0 (MAME recompute_video_memory_common). */
+        if (m->displayed >= vm_ncol(m)) m->displayed=0;
+        break;
     case VR_DACDATA:
         if (v & VD_DAC_READ_CMD) m->dac_latch = vm_dac_access(m, (v >> 8) & 7u, 0, 0) & 0xffu;
         else vm_dac_access(m, (v >> 8) & 7u, v & 0xffu, 1);
@@ -1060,7 +1071,10 @@ static void vm_reg(struct vm *m, uint32_t chip, uint32_t i, uint32_t v, int from
     case VR_TRIANGLECMD:
     case VR_FTRIANGLECMD: vm_triangle(m); break;
     case VR_FASTFILLCMD: vm_fastfill(m); break;
-    case VR_SWAPBUFFERCMD: m->displayed ^= 1u; m->swaps++; break;
+    case VR_SWAPBUFFERCMD:
+        if (m->swap_delay) { m->swap_front=(m->displayed+1u)%vm_ncol(m); m->swap_reads=m->swap_delay; }
+        else m->displayed=(m->displayed+1u)%vm_ncol(m);
+        m->swaps++; break;
     case VR_NOPCMD: m->busy = 2; if (v & 1u) m->chroma_fail = 0; break;
     case VR_CLUTDATA: if ((v >> 24) <= 32u) m->clut[v >> 24] = v & 0xffffffu; break;
     case VR_BLTCOMMAND: vm_blit(m, v); break;
@@ -1215,6 +1229,10 @@ static uint32_t vm_lfb_load(struct vm *m, uint32_t rel)
 {
     uint32_t mode = m->fbi[VR_LFBMODE], x = (rel >> 1) & 0x3ffu, y = (rel >> 11) & 0x3ffu, a0, a1;
     int buffer = (int)((mode >> VD_LFB_READBUF_SHIFT) & 3u);
+    /* Physical third-color read erratum, original Glide cvg glfb.c. It
+     * changes CPU reads only, never drawing, LFB stores or scanout. */
+    if (vm_ncol(m)==3u && buffer<2 &&
+        (buffer==0 ? m->displayed : (m->displayed+1u)%3u)==2u) x^=32u;
     uint32_t lo = vm_phys(m, buffer, x, y, &a0) ? vm_fb_load16(m, a0) : 0xffffu;
     uint32_t hi = vm_phys(m, buffer, x + 1u, y, &a1) ? vm_fb_load16(m, a1) : 0xffffu;
     return lo | (hi << 16);
@@ -1346,9 +1364,11 @@ static uint32_t vm_read(void *c, uint32_t at)
     if (at >= 0x200000u) return 0;
     uint32_t i = (at >> 2) & 0xffu, chip = (at >> 10) & 0xfu;
     if (i == VR_STATUS) {
-        m->clock += 1;
+        if (!m->freeze_clock) m->clock += 1;
+        if (m->swap_reads && !m->swap_stuck && !--m->swap_reads) m->displayed=m->swap_front;
         m->vretrace = (m->vretrace + 7u) % 700u;
         uint32_t s = VD_FIFOLEVEL | (m->vretrace < 200u ? VD_VRETRACE : 0u) | (m->displayed << 10);
+        if (m->swap_reads) s|=1u<<28;
         if (m->hang || m->busy > 0) s |= VD_FBI_BUSY | VD_TMU_BUSY | VD_BUSY;
         if (!m->hang && m->busy > 0) m->busy--;
         return s;
@@ -1403,7 +1423,7 @@ static void vm_write16(void *c, uint32_t at, uint32_t v)
     vm_cpu_store_check(m);
     if (at >= VD_LFB_ADDR && at < VD_TEX_ADDR) vm_lfb_store(m, at - VD_LFB_ADDR, v, 2);
 }
-static uint64_t vm_now(void *c) { struct vm *m = c; return m->clock += 2; }
+static uint64_t vm_now(void *c) { struct vm *m = c; return m->freeze_clock ? m->clock : (m->clock += 2); }
 static void vm_delay(void *c, uint32_t us) { struct vm *m = c; m->clock += us; }
 
 static void vm_init(struct vm *m, int cvg, int dac, int fb_mb, int tmus, int tmu0_mb, int tmu1_mb)
@@ -1447,13 +1467,15 @@ static inline uint32_t vm_pair_read(void *ctx,uint32_t at)
 static inline void vm_pair_store(void *ctx,uint32_t at,uint32_t value,int half)
 {
     struct vm_pair_endpoint *p=ctx;
-    unsigned first=p->index,last=p->index;
+    unsigned mask=1u<<p->index;
     bool shared=!p->master->cvg && p->slave->cfg[4]==p->master->cfg[4];
-    if (shared) { first=0; last=1; }
+    if (shared) mask=3u;
+    struct vm *source=p->index ? p->slave : p->master;
+    struct vm *other=p->index ? p->master : p->slave;
     bool snooped=p->master->cvg &&
-        (vm_enable(p->slave)&0xff800000u)==(p->master->cfg[4] | (1u<<23));
-    if (!first && snooped && (at>=VD_CMDFIFO_ADDR || !vm_direct_reg((at>>2)&255u))) last=1;
-    for (unsigned i=first;i<=last;i++) {
+        (vm_enable(other)&0xff800000u)==(source->cfg[4] | (1u<<23));
+    if (snooped && (at>=VD_CMDFIFO_ADDR || !vm_direct_reg((at>>2)&255u))) mask=3u;
+    for (unsigned i=0;i<2;i++) if (mask & (1u<<i)) {
         struct vm *m=i ? p->slave : p->master;
         if (shared && at<VD_CMDFIFO_ADDR) {
             uint32_t bit=vm_direct_reg((at>>2)&255u) ? VD_INITWR_EN : VD_PCI_FIFOWR_EN;

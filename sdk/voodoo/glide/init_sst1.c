@@ -124,7 +124,8 @@ FxBool initSetVideo(FxU32 hWnd, GrScreenResolution_t res, GrScreenRefresh_t refr
                     InitOriginLocation_t origin, int ncol, int naux, int *xres, int *yres, int *stride,
                     sst1VideoTimingStruct *timing)
 {
-    (void)hWnd; (void)format; (void)origin; (void)ncol; (void)naux;
+    (void)hWnd; (void)format; (void)origin;
+    if (ncol < 2 || ncol > 3 || naux < 0 || naux > 1 || ncol + naux > 3) return FXFALSE;
     struct cm_voodoo_timing copy = {0};
     if (timing) {
         copy = (struct cm_voodoo_timing){
@@ -140,7 +141,8 @@ FxBool initSetVideo(FxU32 hWnd, GrScreenResolution_t res, GrScreenRefresh_t refr
         memcpy(&copy.clock24_bits, &timing->clkFreq24bpp, sizeof(copy.clock24_bits));
     }
     if (cm_voodoo_glide_opened) cm_voodoo_glide_close();
-    if (cm_voodoo_glide_video((uint32_t)res, (uint32_t)refresh, 2, 1, timing ? &copy : NULL)) return FXFALSE;
+    if (cm_voodoo_glide_video((uint32_t)res, (uint32_t)refresh, (uint32_t)ncol, (uint32_t)naux,
+                              timing ? &copy : NULL)) return FXFALSE;
     const struct cm_voodoo_info *info = cm_voodoo_glide_info();
     if (xres) *xres = (int)info->width;
     if (yres) *yres = (int)info->height;

@@ -242,12 +242,13 @@ static void scenario_session(void)
     vm_free(&m);
 }
 
+#include "voodoo_triple_session.inc"
 int main(int argc, char **argv)
 {
     const char *which = argc > 1 ? argv[1] : "session";
     if (!strcmp(which, "splash")) unsetenv("FX_GLIDE_NO_SPLASH");
     else setenv("FX_GLIDE_NO_SPLASH", "1", 1);
-    scenario_session();
+    if (!strcmp(which,"triple")) scenario_triple(); else scenario_session();
     fprintf(stderr, "voodoo-glide2 %s %s: %s\n", CHIP_NAME, which, failures ? "FAIL" : "PASS");
     return failures ? 1 : 0;
 }

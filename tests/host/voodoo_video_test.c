@@ -9,6 +9,7 @@
 #include "voodoo_model.h"
 #include "src/kernel/drivers/video/voodoo/voodoo_owner.h"
 #include "sdk/voodoo/glide/glue_internal.h"
+#include "sdk/voodoo/glide/platform.h"
 #ifdef CIUKI_GLIDE_SST1
 #define CVG 0
 #define PREFIX "SST"
@@ -26,6 +27,7 @@ extern int test_video_counts(unsigned, unsigned, const struct cm_voodoo_timing *
 extern int test_buffers(unsigned,unsigned);
 extern int test_buffers_invalid_base(void);
 extern int test_pair_identity(void),test_pair_video(void),test_pair_ready(void);
+extern void test_monitors(unsigned,unsigned);
 #endif
 static struct vm model;
 static struct voodoo_owner owner;
@@ -81,11 +83,17 @@ static unsigned registry(const char *path,const char *name,char *out,unsigned si
 }
 static uint32_t bits(float n) { uint32_t r; memcpy(&r,&n,4); return r; }
 static void closed(void);
-static void paired(unsigned char *window)
+static int registers_submit(const uint32_t *,unsigned);
+static void paired(unsigned char *window, unsigned monitors)
 {
     struct vm peer;
     vm_init(&model,CVG,DAC_ICS,4,2,4,4);
     vm_init(&peer,CVG,DAC_ICS,4,2,4,4);
+    bool disabled=CVG && monitors==4u, force_absent=CVG && monitors==5u;
+    unsigned senses=monitors<4u ? monitors : 2u;
+    if (CVG) { model.monitor=senses&1u; peer.monitor=(senses>>1)&1u; }
+    if (disabled) assert(!setenv("SSTV2_SLIDETECT","0",1));
+    if (force_absent) assert(!setenv("SSTV2_MDETECT","0",1));
     model.sli_cable=peer.sli_cable=1;
     const uint32_t phys[2]={0xd0000000u,0xd1000000u};
     model.cfg[4]=phys[0]; peer.cfg[4]=phys[1];
@@ -103,19 +111,54 @@ static void paired(unsigned char *window)
     struct cm_voodoo_glide_io client={exchange,window,0,registry};
     cm_voodoo_glide_bind(&client);
     assert(!cm_voodoo_glide_board());
-    assert(cm_voodoo_glide_info()->sli && cm_voodoo_glide_info()->boards==2);
+    assert(cm_voodoo_glide_info()->sli==!disabled && cm_voodoo_glide_info()->boards==2);
 #if CVG
-    assert(test_pair_identity());
+    if (!disabled) assert(test_pair_identity());
 #endif
     assert(test_video(7,0,NULL));
-    assert(owner.board.sli_enabled && owner.board.mode->mem_offset==vm_pages(&model));
+    unsigned master = CVG && senses==2u && !force_absent;
+    assert(owner.master_index==master && cm_voodoo_glide_info()->master_index==master);
+    assert(owner.board.io.ctx==p+master && owner.board.mode==&owner.board.active_mode);
+    assert(owner.board.init_timing==&owner.board.init_video);
+#if CVG
+    test_monitors(force_absent ? 0u : master ? 1u : senses&1u,
+                   force_absent ? 0u : master ? 0u : (senses>>1)&1u);
+#endif
+    assert(owner.board.sli_enabled==!disabled && owner.board.mode->mem_offset==vm_pages(&model));
     assert(owner.peer_ini && owner.ini && owner.peer_ini!=owner.ini);
 #if CVG
-    assert(test_pair_video() && test_pair_ready());
+    if (!disabled) assert(test_pair_video() && test_pair_ready());
 #endif
     closed();
+    assert(!owner.master_index && owner.io.ctx==p && owner.peer_io.ctx==p+1);
+#if !CVG
+    assert(test_video_counts(7,0,NULL,3,0));
+    assert(owner.board.sli_enabled && owner.board.ncol==3 && !owner.board.naux);
+    for (unsigned chip=0;chip<2;chip++) {
+        struct vm *m=chip ? &peer : &model;
+        assert(vm_ncol(m)==3 && owner.board.mode->mem_offset==vm_pages(m));
+        assert(((m->fbi[VR_FBIINIT4]&VD_MEM_FIFO_ROW_BASE)>>VD_MEM_FIFO_ROW_BASE_SHIFT)>=3u*vm_pages(m));
+        for (unsigned slot=0;slot<3;slot++) for (unsigned y=0;y<240;y++) for (unsigned x=0;x<640;x++)
+            assert(vm_fb_load16(m,slot*vm_pages(m)*4096u+y*vm_tiles(m)*64u+x*2u)==0);
+    }
+    for (unsigned frame=0;frame<4;frame++) {
+        uint32_t state[]={VR_FBZMODE<<2,VD_ENRECTCLIP|VD_RGBWRMASK|(1u<<VD_DRAWBUFFER_SHIFT),
+            VR_LFBMODE<<2,1u<<VD_LFB_WRITEBUF_SHIFT};
+        assert(!registers_submit(state,4));
+        uint32_t pixels[]={VOODOO_REC_16BIT|VD_LFB_ADDR+8u,0x5100u+frame,
+            VOODOO_REC_16BIT|VD_LFB_ADDR+VD_LFB_STRIDE+8u,0x6100u+frame};
+        assert(!voodoo_owner_submit(&owner,7,false,pixels,4));
+        uint32_t swap[]={VR_SWAPBUFFERCMD<<2,1}; assert(!registers_submit(swap,2));
+        uint16_t result[2]={0}; struct cm_voodoo_read r={4,0,1,2};
+        assert(!voodoo_owner_read(&owner,7,&r,result,2));
+        assert(result[0]==0x5100u+frame && result[1]==0x6100u+frame);
+    }
+    closed();
+#endif
     assert(!owner.peer_ini && !owner.peer_board.video && !vm_enable(&peer) && peer.cfg[4]==phys[1]);
     assert(!allocations && !owner.pair_retained);
+    if (disabled) assert(!unsetenv("SSTV2_SLIDETECT"));
+    if (force_absent) assert(!unsetenv("SSTV2_MDETECT"));
     cm_voodoo_glide_bind(NULL);
     vm_free(&model); vm_free(&peer);
     printf("original paired video client %s: discovery, separate INI state, original setup, peer result, full cleanup PASS\n",CVG ? "cvg" : "sst1");
@@ -125,6 +168,105 @@ static void closed(void)
     assert(!cm_voodoo_glide_close());
     assert(!allocations && !owner.video && !owner.ini && !owner.board.video);
     assert(owner.state==VOODOO_IDLE && owner.board.vga && !vm_enable(&model));
+}
+static int registers_submit(const uint32_t *words, unsigned count)
+{
+    uint32_t packets[32]; assert(count<=32u && !(count&1u));
+    for (unsigned i=0;i<count;i+=2) {
+        packets[i]=1u|(1u<<16)|((words[i]>>2)<<3);
+        packets[i+1]=words[i+1];
+    }
+    return voodoo_owner_submit(&owner,7,CVG,CVG ? packets : words,count);
+}
+static void triple(unsigned auxiliary)
+{
+    memset(model.fb,0xa5,(size_t)model.fb_mb<<20);
+    assert(test_video_counts(7,0,NULL,3,auxiliary));
+    assert(owner.board.ncol==3 && owner.board.naux==auxiliary);
+    assert(owner.verifier.l.ncol==3 && owner.verifier.l.naux==auxiliary);
+    assert(vm_ncol(&model)==3);
+    assert(ciuki_glide_color_buffers()==3 && ciuki_glide_aux_buffers()==auxiliary);
+    assert(ciuki_glide_front_buffer()==model.displayed);
+    if (!CVG) assert(owner.board.triple_buffer && model.fbi[VR_FBIINIT2]&VD_EN_TRIPLE_BUFFERING);
+    unsigned spacing=vm_pages(&model)*4096u;
+    unsigned first=(model.fbi[VR_FBIINIT4]&VD_MEM_FIFO_ROW_BASE)>>VD_MEM_FIFO_ROW_BASE_SHIFT;
+    assert(first>=(3u+auxiliary)*vm_pages(&model) && first<owner.board.mem_pages);
+    for (unsigned slot=0;slot<3;slot++) for (unsigned y=0;y<480;y++) for (unsigned x=0;x<640;x++)
+        assert(vm_fb_load16(&model,slot*spacing+y*vm_tiles(&model)*64u+x*2u)==0);
+    model.check=1;
+    unsigned initial=model.displayed;
+    model.swap_delay=200; /* engine idle precedes this display completion */
+    for (unsigned frame=0;frame<6;frame++) {
+        uint32_t words[]={VR_FBZMODE<<2,VD_ENRECTCLIP|VD_RGBWRMASK|(1u<<VD_DRAWBUFFER_SHIFT),
+            VR_CLIPLEFTRIGHT<<2,640,VR_CLIPBOTTOMTOP<<2,480,
+            VR_LFBMODE<<2,1u<<VD_LFB_WRITEBUF_SHIFT,
+            VOODOO_REC_16BIT|VD_LFB_ADDR+8u,0x3100u+frame,VR_SWAPBUFFERCMD<<2,1};
+        assert(!registers_submit(words,8));
+        assert(!voodoo_owner_submit(&owner,7,false,words+8,2));
+        const uint32_t edges[4]={31,32,63,64};
+        uint32_t edge_stores[8];
+        for (unsigned k=0;k<4;k++) {
+            edge_stores[2*k]=VOODOO_REC_16BIT|VD_LFB_ADDR+edges[k]*2u;
+            edge_stores[2*k+1]=0x4100u+frame*16u+k;
+        }
+        assert(!voodoo_owner_submit(&owner,7,false,edge_stores,8));
+        assert(!registers_submit(words+10,2));
+        struct cm_voodoo_read r={4,0,1,1}; uint16_t pixel=0;
+        assert(!voodoo_owner_read(&owner,7,&r,&pixel,1) && pixel==0x3100u+frame);
+        uint16_t row[66]; struct cm_voodoo_read region={31,0,66,1};
+        assert(!voodoo_owner_read(&owner,7,&region,row,66));
+        for (unsigned x=0;x<66;x++) {
+            uint16_t expected=0;
+            for (unsigned k=0;k<4;k++) if (31u+x==edges[k]) expected=(uint16_t)(0x4100u+frame*16u+k);
+            assert(row[x]==expected);
+        }
+        assert(model.displayed==(initial+frame+1u)%3u);
+        assert(!model.swap_reads && owner.front_buffer==model.displayed);
+    }
+    model.swap_delay=0;
+    assert(owner.board.naux==auxiliary && owner.verifier.l.naux==auxiliary);
+    if (!auxiliary) {
+      uint32_t bad[]={VR_FBZMODE<<2,VD_ENRECTCLIP|VD_RGBWRMASK|VD_ZAWRMASK,
+        VR_CLIPLEFTRIGHT<<2,640,VR_CLIPBOTTOMTOP<<2,480,VR_FASTFILLCMD<<2,0};
+      uint64_t writes=model.writes;
+      assert(registers_submit(bad,sizeof(bad)/4u)==-22 && model.writes==writes);
+      struct cm_voodoo_read r={0,0,1,1}; uint16_t pixel;
+      assert(voodoo_owner_read_buffer(&owner,7,&r,CM_VOODOO_READ_AUX,&pixel,1)==-22);
+    }
+    assert(!model.beyond && !model.outside && !model.fifo_hits);
+    model.check=0; closed();
+#if !CVG
+    assert(!test_video_counts(7,0,NULL,3,1) && !allocations);
+    assert(!setenv("SST_TRIPLE_BUFFER","0",1)); /* original tests presence, not numeric truth */
+    assert(test_video_counts(7,0,NULL,2,0) && cm_voodoo_glide_info()->ncol==3);
+    closed(); assert(!test_video(7,0,NULL) && !allocations);
+    assert(!unsetenv("SST_TRIPLE_BUFFER"));
+    assert(test_video_counts(7,0,NULL,2,0) && !owner.board.triple_buffer && owner.board.ncol==2);
+    closed();
+#endif
+    printf("%s triple: actual init caller counts, three cleared independent colors, rotating swaps/untwisted readback, FIFO separation, auxiliary=%u and clean reopen PASS\n",CVG ? "CVG" : "SST-1",auxiliary);
+}
+static void stuck_swap(void)
+{
+    for (unsigned frozen=0;frozen<2;frozen++) {
+        assert(test_video_counts(7,0,NULL,3,0));
+        model.swap_reads=1; model.swap_stuck=true; model.freeze_clock=frozen!=0;
+        struct cm_voodoo_read r={0,0,1,1}; uint16_t pixel=0xa55au;
+        uint64_t before=model.reads;
+        assert(voodoo_owner_read(&owner,7,&r,&pixel,1)==-32 && pixel==0xa55au);
+        assert(owner.state==VOODOO_LOST && owner.board.vga);
+        assert(model.reads-before<=VOODOO_READ_CAP+128u);
+        uint32_t retained=vm_enable(&model);
+        model.swap_stuck=false; model.swap_reads=0; model.freeze_clock=false;
+        /* A lost engine receives the existing relay-safe exit, not a
+         * successful original shutdown/PCI-disable proof. CLOSE retires
+         * client storage; the next OPEN runs a fresh original bring-up. */
+        assert(!cm_voodoo_glide_close());
+        assert(!allocations && !owner.video && !owner.ini && !owner.board.video);
+        assert(owner.state==VOODOO_IDLE && owner.board.vga && owner.board.fault && !owner.board.mapped);
+        assert(vm_enable(&model)==retained);
+    }
+    puts("pending swap: deadline/frozen-clock read cap, no premature readback/publication, lost relay and clean fresh reopen PASS");
 }
 static void malformed(void)
 {
@@ -354,6 +496,11 @@ int main(void)
     assert(!allocations && owner.state==VOODOO_IDLE && owner.board.vga);
     assert(!unsetenv(PREFIX "_MEMOFFSET"));
     assert(test_video(7,0,NULL)); closed();
+    triple(0);
+#if CVG
+    triple(1);
+#endif
+    stuck_swap();
     cm_voodoo_glide_bind(NULL); vm_free(&model);
     /* A small owned mode must not be refused using the diagnostic seed's
      * 640x480 memory requirement on the 1 MiB FBI configuration. */
@@ -363,9 +510,16 @@ int main(void)
     assert(test_video(0xb,0,NULL));
     assert(owner.board.fbi_mem_mb==1 && owner.board.mode->width==512 && owner.board.mode->height==256);
     assert((owner.board.ncol+owner.board.naux)*owner.board.mode->mem_offset<=256);
+    assert(((model.fbi[VR_FBIINIT4]&VD_MEM_FIFO_ROW_BASE)>>VD_MEM_FIFO_ROW_BASE_SHIFT)>=
+        (owner.board.ncol+owner.board.naux)*owner.board.mode->mem_offset);
     closed();
+#if !CVG
+    assert(test_video_counts(0xb,0,NULL,3,0));
+    assert(((model.fbi[VR_FBIINIT4]&VD_MEM_FIFO_ROW_BASE)>>VD_MEM_FIFO_ROW_BASE_SHIFT)==3u*64u);
+    closed();
+#endif
     cm_voodoo_glide_bind(NULL); vm_free(&model);
-    paired(window);
+    for (unsigned monitors=CVG ? 0u : 3u;monitors<(CVG ? 6u : 4u);monitors++) paired(window,monitors);
     free(window); assert(!unlink(file));
     printf("original video client %s: CFG-only DAC fallback, environment/registry/file precedence, raw ordinals, complete alternate record, mutation isolation, malformed payloads, allocation failure, storage refusal/retry and owned cleanup PASS (%u opens)\n",CVG ? "cvg" : "sst1",video_calls);
     return 0;

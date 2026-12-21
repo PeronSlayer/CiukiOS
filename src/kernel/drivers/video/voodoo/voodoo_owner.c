@@ -80,7 +80,31 @@ void voodoo_owner_info(const struct voodoo_owner *o, struct cm_voodoo_info *i)
         .boards = o->peer_bound ? 2u : 1u, .sli = o->paired, .tiles_x = b->mode ? b->mode->tiles_in_x : 0u,
         .peer_revision = o->peer_revision, .peer_dac = (uint32_t)o->peer_board.dac,
         .peer_fbi_mb = o->peer_board.fbi_mem_mb, .peer_tmus = o->peer_board.tmus,
-        .peer_tmu_mb = {o->peer_board.tmu_mem_mb[0], o->peer_board.tmu_mem_mb[1]}};
+        .peer_tmu_mb = {o->peer_board.tmu_mem_mb[0], o->peer_board.tmu_mem_mb[1]},
+        .monitor = b->mapped ? b->monitor : -1,
+        .peer_monitor = o->peer_board.mapped ? o->peer_board.monitor : -1,
+        .master_index = o->master_index, .front_buffer = o->front_buffer};
+}
+
+/* Normalize the original caller's master/slave address swap into the
+ * private logical screen. The two complete original hardware objects and
+ * their independent resource/parser authority move together. No large
+ * temporary goes on the kernel stack, and no decode is changed here.
+ * Called only before SLI setup or after complete original shutdown. */
+static void swap_roles(struct voodoo_owner *o)
+{
+    unsigned char *m = (unsigned char *)&o->board, *s = (unsigned char *)&o->peer_board;
+    for (unsigned i = 0; i < sizeof(o->board); i++) { unsigned char v = m[i]; m[i] = s[i]; s[i] = v; }
+    o->board.peer = &o->peer_board; o->peer_board.peer = &o->board;
+    if (o->board.mode) o->board.mode = &o->board.active_mode;
+    if (o->peer_board.mode) o->peer_board.mode = &o->peer_board.active_mode;
+    if (o->board.init_timing) o->board.init_timing = &o->board.init_video;
+    if (o->peer_board.init_timing) o->peer_board.init_timing = &o->peer_board.init_video;
+    struct voodoo_io io = o->io; o->io = o->peer_io; o->peer_io = io;
+    struct cg_ini *ini = o->ini; o->ini = o->peer_ini; o->peer_ini = ini;
+    uint32_t phys = o->phys[0]; o->phys[0] = o->phys[1]; o->phys[1] = phys;
+    uint8_t revision = o->revision; o->revision = o->peer_revision; o->peer_revision = revision;
+    o->master_index ^= 1u;
 }
 
 static void give_monitor_back(struct voodoo_owner *o)
@@ -88,6 +112,10 @@ static void give_monitor_back(struct voodoo_owner *o)
     if (o->board.mapped) {
         if (o->board.fault) voodoo_exit(&o->board, o->board.reason);
         else voodoo_relay(&o->board, true);
+    }
+    if (o->peer_bound && o->peer_board.mapped && !o->peer_board.vga) {
+        if (o->peer_board.fault) voodoo_exit(&o->peer_board, o->peer_board.reason);
+        else voodoo_relay(&o->peer_board, true);
     }
     if (o->fullscreen) o->stats.relay_vga++;
     o->fullscreen = false;
@@ -211,6 +239,31 @@ static int engine_idle(struct voodoo_owner *o)
     if (o->board.cmdfifo) return ring_idle(o);
     return voodoo_idle(&o->board) ? -ETIMEDOUT_ : 0;
 }
+/* In triple mode engine idle does not complete a pending vertical-retrace
+ * swap (SST-1 specification, swapbufferCMD). Never read or publish an
+ * attachment selector until both participating display counters settle. */
+static int swaps_idle(struct voodoo_owner *o)
+{
+    uint64_t start=now(o);
+    for (uint32_t n=0;;n++) {
+        uint32_t master=rd(o,0), slave=master;
+        if (o->board.sli_enabled) {
+            if (o->board.chip==VOODOO_SST1) {
+                if (voodoo_sli_pci_owner(&o->board,true)) return -EPIPE_;
+                slave=rd(o,0);
+                if (voodoo_sli_pci_owner(&o->board,false)) return -EPIPE_;
+            } else slave=o->peer_io.read(o->peer_io.ctx,0);
+        }
+        if (master==UINT32_MAX || slave==UINT32_MAX) return -EPIPE_;
+        if (!((master|slave)&(7u<<28))) {
+            uint32_t front=(master>>10)&3u;
+            if (front>=o->board.ncol || front!=((slave>>10)&3u)) return -EPIPE_;
+            o->front_buffer=front;
+            return 0;
+        }
+        if (n>=VOODOO_READ_CAP || now(o)-start>VOODOO_WAIT_US) return -ETIMEDOUT_;
+    }
+}
 /* One register store by the kernel inside the session (lfbMode for the
  * window copy): through the ring on Voodoo2, direct on Voodoo Graphics. */
 static int kernel_store(struct voodoo_owner *o, uint32_t reg, uint32_t v)
@@ -267,7 +320,7 @@ static int shut_down(struct voodoo_owner *o)
         o->pair_retained = true;
         voodoo_exit(&o->board, "paired_fault");
         voodoo_exit(&o->peer_board, "paired_fault");
-        return o->board.fault;
+        return o->board.fault ? o->board.fault : o->peer_board.fault;
     }
     if (o->board.sli_enabled) {
         int e = o->board.cmdfifo ? ring_idle(o) : voodoo_idle(&o->board);
@@ -300,6 +353,10 @@ static int shut_down(struct voodoo_owner *o)
     int e = voodoo_board_shutdown(&o->board);          /* mapped = false: the next OPEN brings it up */
     if (e && o->peer_bound) o->pair_retained = true;
     o->board.mapped = false;
+    if (!e && o->master_index) {
+        swap_roles(o);             /* grSstWinClose restores enumeration order */
+        keep_found(o);
+    }
     return e;
 }
 int voodoo_owner_detect(struct voodoo_owner *o)
@@ -335,7 +392,9 @@ int voodoo_owner_open(struct voodoo_owner *o, uint32_t session, const struct cm_
     bool fresh = !initialised(o);
     int e = fresh ? bring_up(o) : 0;
     if (!e) o->board.monitor = -1;
-    if (!e && o->paired) {
+    bool monitor_pair = !e && o->peer_bound && o->board.chip == VOODOO_CVG &&
+        (o->paired || o->board.sli_paired);
+    if (!e && (o->paired || monitor_pair)) {
         e = o->video ? voodoo_video_open_request(&o->peer_board, o->video) :
             voodoo_video_open(&o->peer_board, a->width, a->height, a->refresh, a->ncol, a->naux);
         if (!e) e = voodoo_clear_texture_memory(&o->peer_board);
@@ -344,6 +403,15 @@ int voodoo_owner_open(struct voodoo_owner *o, uint32_t session, const struct cm_
         voodoo_video_open(&o->board, a->width, a->height, a->refresh, a->ncol, a->naux);
     /* Round 2 point 7: no texel of an earlier session survives an OPEN. */
     if (!e) e = voodoo_clear_texture_memory(&o->board);
+    if (!e && monitor_pair) {
+        /* Execute both complete original detectors before selecting the
+         * logical master, as gsst.c:820-1005 does. Keep the relay on the
+         * desktop during these offscreen measurements; only its presenter
+         * grant below may expose either initialized output. */
+        e = voodoo_monitor_detect(&o->board);
+        if (!e) e = voodoo_monitor_detect(&o->peer_board);
+        if (!e && !o->board.monitor && o->peer_board.monitor) swap_roles(o);
+    }
     if (!e && o->paired) {
         const unsigned char *m = (const unsigned char *)&o->board.init_video;
         const unsigned char *s = (const unsigned char *)&o->peer_board.init_video;
@@ -358,6 +426,14 @@ int voodoo_owner_open(struct voodoo_owner *o, uint32_t session, const struct cm_
         /* The complete original CmdFifo initializes both rings. */
         o->peer_board.fifo_start = o->board.fifo_start;
         o->peer_board.fifo_size = o->board.fifo_size;
+    }
+    if (!e) {
+        e=voodoo_idle(&o->board);
+        if (!e) e=swaps_idle(o);
+        if (e) {
+            voodoo_exit(&o->board,"open_swap_timeout");
+            if (o->peer_bound) { o->pair_retained=true; voodoo_exit(&o->peer_board,"open_swap_timeout"); }
+        }
     }
     /* A bring-up by this OPEN (sst1InitRegisters) detected the board again. */
     if (fresh && initialised(o) && o->board.fbi_mem_mb) keep_found(o);
@@ -466,12 +542,25 @@ int voodoo_owner_read_buffer(struct voodoo_owner *o, uint32_t session, const str
     uint32_t saved = o->verifier.cur[0][VR_LFBMODE];
     if (kernel_store(o, VR_LFBMODE, VD_LFB_565 | (buffer << VD_LFB_READBUF_SHIFT)) || engine_idle(o))
         return lost(o, "read_timeout");
+    /* Original cvg/glfb.c grLfbReadRegion's third-color erratum: adjacent
+     * 32-pixel tiles read as 1010 instead of 0101. SST-1 g2/gsst.c records
+     * the same issue. The private CPU-copy boundary returns logical pixels
+     * for region and raw locks alike. Preserve the original CVG selector
+     * bracket when an independent auxiliary slot is present. */
+    if (swaps_idle(o)) return lost(o, "read_buffer_state");
+    uint32_t shown=o->front_buffer;
+    bool third = l->ncol == 3u && buffer < CM_VOODOO_READ_AUX &&
+        (buffer == CM_VOODOO_READ_FRONT ? shown : (shown + 1u) % 3u) == 2u;
+    uint32_t auxiliary = o->board.naux;
+    bool selector = third && o->board.chip == VOODOO_CVG && auxiliary;
+    if (selector && voodoo_alloc_buffers(&o->board, 3, 0)) return lost(o, "read_buffer_select");
     for (uint32_t y = 0; y < r->height; y++) {
         if (o->board.sli_enabled && o->board.chip == VOODOO_SST1 &&
             voodoo_sli_pci_owner(&o->board, ((r->y + y) & 1u) != 0)) return lost(o, "read_owner");
         uint32_t word = 0;
         for (uint32_t x = 0; x < r->width; x++) {
             uint32_t at = VD_LFB_ADDR + (r->y + y) * VD_LFB_STRIDE + (r->x + x) * 2u;
+            if (third) at ^= 64u;
             if (!x || !(at & 2u)) {
                 if (o->board.sli_enabled && o->board.chip == VOODOO_CVG && ((r->y + y) & 1u))
                     word = o->peer_io.read(o->peer_io.ctx, at & ~3u);
@@ -482,6 +571,7 @@ int voodoo_owner_read_buffer(struct voodoo_owner *o, uint32_t session, const str
     }
     if (o->board.sli_enabled && o->board.chip == VOODOO_SST1 && voodoo_sli_pci_owner(&o->board, false))
         return lost(o, "read_owner");
+    if (selector && voodoo_alloc_buffers(&o->board, 3, auxiliary)) return lost(o, "read_buffer_restore");
     if (kernel_store(o, VR_LFBMODE, saved)) return lost(o, "read_timeout");
     return 0;
 }
@@ -685,7 +775,7 @@ static int control_video(struct voodoo_owner *o, uint32_t session, void *data, u
     if (rest > CM_VOODOO_INI_MAX_TEXT ||
         request->ncol < 2u || request->ncol > 3u || request->naux > 1u ||
         (request->flags & ~CM_VOODOO_OPEN_FULLSCREEN) || request->timing_present > 1u ||
-        (o->device == 1 && (request->ncol != 2u || request->naux != 1u))) return -EINVAL_;
+        (o->device == 1 && request->ncol + request->naux > 3u)) return -EINVAL_;
     for (unsigned i = 0; i < CM_VOODOO_VIDEO_SETTINGS; i++) {
         uint32_t n = request->setting_bytes[i];
         if (n > rest || (n && request->data[settings+n-1])) return -EINVAL_;

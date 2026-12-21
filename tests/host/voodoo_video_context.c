@@ -64,6 +64,12 @@ int test_pair_video(void)
     return sst1InitVideoBuffers(sst1InitMapBoard(1),7,0,2,1,NULL,0);
 }
 int test_pair_ready(void) { return sst1InitSli(sst1InitMapBoard(0),sst1InitMapBoard(1)); }
+void test_monitors(unsigned master, unsigned slave)
+{
+    sst1DeviceInfoStruct info={0};
+    assert(sst1InitGetDeviceInfo(sst1InitMapBoard(0),&info) && info.monitorDetected==master);
+    if (sst1InitMapBoard(1)) assert(sst1InitGetDeviceInfo(sst1InitMapBoard(1),&info) && info.monitorDetected==slave);
+}
 int test_buffers(unsigned ncol,unsigned naux)
 {
     return sst1InitAllocBuffers((void *)cm_voodoo_glide_window(),ncol,naux);

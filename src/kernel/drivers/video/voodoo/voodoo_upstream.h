@@ -71,7 +71,7 @@ static int vinit_video_extent(struct voodoo_init *u, const struct voodoo_init_ti
     if (!t->xDimension || t->xDimension > 1024u || !t->yDimension || t->yDimension > 1024u ||
         (u->b->chip != VOODOO_CVG && t->tilesInX_Over2 > 16u) ||
         !tiles || tiles > 32u || tiles < (t->xDimension + 31u) / 32u ||
-        colors < 2u || colors > 3u || auxiliary > 1u || !t->memOffset ||
+        colors < 2u || colors > 3u || auxiliary > 1u || !t->memOffset || t->memOffset > 0x1ffu ||
         t->memOffset > pages / (colors + auxiliary) ||
         (uint64_t)tiles * 32u * t->yDimension * 2u > (uint64_t)t->memOffset * 4096u) {
         fail(u->b, -EINVAL_, "original_init_extent"); return 0;

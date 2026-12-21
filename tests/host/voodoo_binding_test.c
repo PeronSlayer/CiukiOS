@@ -56,20 +56,10 @@ uint32_t voodoo_host_read(unsigned endpoint, uint32_t offset)
 }
 static void bus_write(unsigned endpoint, uint32_t offset, uint32_t value, bool half)
 {
-    unsigned last = endpoint;
-    if (pair_mode && !endpoint) {
-        bool shared = !model.cvg && peer_model.cfg[4] == model.cfg[4];
-        bool snooped = model.cvg && (vm_enable(&peer_model) & 0xff800000u) == (model.cfg[4] | (1u << 23));
-        if (shared || (snooped && (offset >= VD_CMDFIFO_ADDR || !vm_direct_reg((offset >> 2) & 255u)))) last = 1;
-    }
-    for (unsigned i = endpoint; i <= last; i++) {
-        struct vm *m = i ? &peer_model : &model;
-        if (pair_mode && !model.cvg && peer_model.cfg[4] == model.cfg[4] && offset < VD_CMDFIFO_ADDR) {
-            uint32_t required = vm_direct_reg((offset >> 2) & 255u) ? VD_INITWR_EN : VD_PCI_FIFOWR_EN;
-            if (!(vm_enable(m) & required)) continue;
-        }
-        if (half) vm_write16(m,offset,value); else vm_write(m,offset,value);
-    }
+    if (pair_mode) {
+        struct vm_pair_endpoint p={&model,&peer_model,endpoint};
+        vm_pair_store(&p,offset,value,half);
+    } else if (half) vm_write16(&model,offset,value); else vm_write(&model,offset,value);
 }
 void voodoo_host_write(unsigned endpoint, uint32_t offset, uint32_t value) { bus_write(endpoint,offset,value,false); }
 void voodoo_host_write16(unsigned endpoint, uint32_t offset, uint32_t value) { bus_write(endpoint,offset,value,true); }
@@ -290,6 +280,9 @@ static int paired_binding(bool cvg,unsigned failure,const char *name)
     add_function(0x121a,cvg ? 2 : 1,10,0xd9000000u);
     vm_init(&model,cvg,DAC_ICS,4,2,4,4);
     vm_init(&peer_model,cvg,DAC_ICS,4,2,4,4);
+    bool swapped = failure==7 || failure==8;
+    if (swapped) { CHECK(cvg); model.monitor=0; peer_model.monitor=1; }
+    struct vm *master=swapped ? &peer_model : &model,*slave=swapped ? &model : &peer_model;
     bool connected = failure!=4 && failure!=6;
     model.sli_cable = peer_model.sli_cable = connected;
     model.cfg[4] = 0xd8000000u; peer_model.cfg[4] = 0xd9000000u;
@@ -317,10 +310,13 @@ static int paired_binding(bool cvg,unsigned failure,const char *name)
     v->resolution=7; v->ncol=2; v->naux=1;
     e=call(&thread_a,CM_VOODOO_OPEN_VIDEO,v,sizeof(*v),v);
     CHECK(!e && v->info.sli==connected && v->info.width==640 && v->info.height==480);
+    CHECK(v->info.master_index==(swapped ? 1u : 0u));
+    if (cvg && connected) CHECK(v->info.monitor==1 && v->info.peer_monitor==(swapped ? 0 : 1));
+    if (cvg && !connected) CHECK(v->info.monitor==-1 && v->info.peer_monitor==-1);
     if (e) { free(v); goto done; }
-    if (failure==3 || failure==6) {
-        if (failure==3) {
-            peer_model.hang=1;
+    if (failure==3 || failure==6 || failure==8) {
+        if (failure==3 || failure==8) {
+            slave->hang=1;
             CHECK(call(&thread_a,CM_VOODOO_IDLE,NULL,0,NULL)==-32);
         } else model.hang=1; /* unconnected peer, master stalls during CLOSE */
         CHECK(!call(&thread_a,CM_VOODOO_CLOSE,NULL,0,NULL));
@@ -366,8 +362,8 @@ static int paired_binding(bool cvg,unsigned failure,const char *name)
     CHECK(!call(&thread_a,CM_VOODOO_IDLE,NULL,0,NULL));
     CHECK(model.fills==mf+1 && peer_model.fills==sf+1);
     uint32_t filled;
-    CHECK(vm_phys(&model,1,4,0,&filled) && vm_fb_load16(&model,filled)==0xf800);
-    CHECK(vm_phys(&peer_model,1,4,1,&filled) && vm_fb_load16(&peer_model,filled)==0xf800);
+    CHECK(vm_phys(master,1,4,0,&filled) && vm_fb_load16(master,filled)==0xf800);
+    CHECK(vm_phys(slave,1,4,1,&filled) && vm_fb_load16(slave,filled)==0xf800);
     stream.words=2;
     stream.data[0]=cvg ? PKT1(VR_LFBMODE,1,0) : (uint32_t)VR_LFBMODE<<2;
     stream.data[1]=1u<<VD_LFB_WRITEBUF_SHIFT;
@@ -382,10 +378,10 @@ static int paired_binding(bool cvg,unsigned failure,const char *name)
     CHECK(!call(&thread_a,CM_VOODOO_READ_BUFFER,&read,sizeof(read),&read));
     for (unsigned y=0;y<32;y++) CHECK(read.pixels[y]==0x1000u+y);
     uint32_t at;
-    CHECK(vm_phys(&model,1,4,0,&at) && vm_fb_load16(&model,at)==0x1000);
-    CHECK(vm_phys(&peer_model,1,4,1,&at) && vm_fb_load16(&peer_model,at)==0x1001);
-    CHECK(vm_phys(&model,1,4,2,&at) && vm_fb_load16(&model,at)==0x1002);
-    CHECK(vm_phys(&peer_model,1,4,3,&at) && vm_fb_load16(&peer_model,at)==0x1003);
+    CHECK(vm_phys(master,1,4,0,&at) && vm_fb_load16(master,at)==0x1000);
+    CHECK(vm_phys(slave,1,4,1,&at) && vm_fb_load16(slave,at)==0x1001);
+    CHECK(vm_phys(master,1,4,2,&at) && vm_fb_load16(master,at)==0x1002);
+    CHECK(vm_phys(slave,1,4,3,&at) && vm_fb_load16(slave,at)==0x1003);
     stream.words=2; stream.data[0]=VD_TEX_ADDR; stream.data[1]=0x12345678u;
     CHECK(!call(&thread_a,CM_VOODOO_RECORDS,&stream,16,NULL));
     CHECK(model.tex[0][0]==0x78 && peer_model.tex[0][0]==0x78);
@@ -397,9 +393,10 @@ static int paired_binding(bool cvg,unsigned failure,const char *name)
     CHECK(!model.fifo_hits && !peer_model.fifo_hits && !model.outside && !peer_model.outside);
     CHECK(!call(&thread_a,CM_VOODOO_OPEN_VIDEO,v,sizeof(*v),v));
     struct cm_voodoo_relay relay={1};
-    CHECK(!call(&thread_a,CM_VOODOO_RELAY,&relay,sizeof(relay),NULL) && monitor_3d());
+    CHECK(!call(&thread_a,CM_VOODOO_RELAY,&relay,sizeof(relay),NULL) &&
+        (master->fbi[VR_FBIINIT0]&VD_EN_VGA_PASSTHRU));
     display_addin_display_event(0,"dos");
-    CHECK(!monitor_3d() && !call(&thread_a,CM_VOODOO_IDLE,NULL,0,NULL));
+    CHECK(!(master->fbi[VR_FBIINIT0]&VD_EN_VGA_PASSTHRU) && !call(&thread_a,CM_VOODOO_IDLE,NULL,0,NULL));
     display_addin_process_exit(&proc_a);
     CHECK(!vm_enable(&model) && !vm_enable(&peer_model) && peer_model.cfg[4]==0xd9000000u);
     free(v);
@@ -445,7 +442,9 @@ int main(int argc, char **argv)
     if (argc>1 && !strncmp(argv[1],"pair-",5)) {
         bool cvg=strstr(argv[1],"sst1")==NULL;
         unsigned failure=strstr(argv[1],"claim") ? 1 : strstr(argv[1],"map") ? 2 :
-            strstr(argv[1],"close-hang") ? 6 : strstr(argv[1],"hang") ? 3 : strstr(argv[1],"unconnected") ? 4 : 0;
+            strstr(argv[1],"monitor-peer-hang") ? 8 : strstr(argv[1],"close-hang") ? 6 :
+            strstr(argv[1],"hang") ? 3 : strstr(argv[1],"unconnected") ? 4 :
+            strstr(argv[1],"monitor-peer") ? 7 : 0;
         return paired_binding(cvg,failure,argv[1]);
     }
     if (argc > 1 && !strcmp(argv[1], "nopat")) return no_pat(false);

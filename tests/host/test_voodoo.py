@@ -407,7 +407,7 @@ class VoodooOwner(unittest.TestCase):
         # mapping the board (accepted and refused).
         for mode in ('nopat', 'nopat-refused', 'pair-cvg', 'pair-sst1', 'pair-claim', 'pair-map',
                      'pair-cvg-hang', 'pair-sst1-hang', 'pair-cvg-unconnected', 'pair-sst1-unconnected',
-                     'pair-cvg-unconnected-close-hang'):
+                     'pair-cvg-unconnected-close-hang', 'pair-cvg-monitor-peer', 'pair-cvg-monitor-peer-hang'):
             done = subprocess.run([str(binary), mode], capture_output=True, text=True, timeout=600)
             self.assertEqual(done.returncode, 0, done.stderr[-3000:])
             self.assertIn(f'voodoo binding {mode}: PASS', done.stderr)

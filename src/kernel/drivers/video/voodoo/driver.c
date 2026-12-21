@@ -407,11 +407,11 @@ static void log_open(int e, uint32_t pid, const struct cm_voodoo_info *i)
     const struct voodoo_board *b = &owner_storage->board;
     if (e) { klog("[voodoo] open pid=%u result=%d reason=%s", pid, e, b->reason ? b->reason : "-"); return; }
     klog("[voodoo] start pci=121a:%04x dac=%u fbi=%uMB tmus=%u tmu=%u/%uMB grx=%uMHz mode=%ux%u@%u video=%ubpp "
-         "vclk=m%u/n%u/p%u/l%u/ib%u nand=%u nor=%u ft=%u tf=%u/%u fullscreen=%u monitor=%d texclear=%u pid=%u",
+         "vclk=m%u/n%u/p%u/l%u/ib%u nand=%u nor=%u ft=%u tf=%u/%u fullscreen=%u monitor=%d texclear=%u pid=%u master=%u peer_monitor=%d",
          owner_storage->device, i->dac, i->fbi_mb, i->tmus, i->tmu_mb[0], i->tmu_mb[1], b->grx_mhz, i->width, i->height,
          i->refresh, b->video16 ? 16u : 24u, b->vid_pll.m, b->vid_pll.n, b->vid_pll.p, b->vid_pll.l, b->vid_pll.ib,
          b->nand_tree, b->nor_tree, b->ft_clkdel, b->tf_clkdel[0], b->tf_clkdel[1], i->fullscreen, b->monitor,
-         b->texture_cleared, pid);
+         b->texture_cleared, pid, i->master_index, i->peer_monitor);
 }
 /* Round 3: Glide's detection at the first QUERY (voodoo_owner_detect). */
 static void log_detect(int e, uint32_t pid)

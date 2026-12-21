@@ -107,9 +107,12 @@ FxBool sst1InitGetDeviceInfo(FxU32 *base, sst1DeviceInfoStruct *d)
      * to infer the original logical tile count. */
     if (i->height) d->fbiVideoTilesInX = i->tiles_x;
     d->fbiVideo16BPP = 1;
-    d->fbiVideoDacType = i->dac;
+    d->fbiVideoDacType = peer ? i->peer_dac : i->dac;
     d->fbiCmdFifoEn = cm_voodoo_glide_opened;
-    d->monitorDetected = 1;          /* the kernel's sst1InitMonitorDetect; only SLI pairing reads it */
+    /* OPEN normalizes the physical monitor-bearing master to logical
+     * zero, before any client command. Report actual original sensing;
+     * an unknown/pre-video measurement is never invented as present. */
+    d->monitorDetected = (peer ? i->peer_monitor : i->monitor) > 0;
     return FXTRUE;
 }
 

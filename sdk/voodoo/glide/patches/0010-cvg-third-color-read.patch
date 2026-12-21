@@ -1,0 +1,40 @@
+--- a/glide3x/cvg/glide3/src/glfb.c
++++ b/glide3x/cvg/glide3/src/glfb.c
+@@ -1,3 +1,8 @@
++/* CiukiOS listed change, 2026-12-21 (sdk/voodoo/glide/PATCHES.md, patch 0010):
++ * The copied LFB path owns third-color storage and normalizes its read erratum.
++ * Notice required by the 3DFX GLIDE Source Code General Public License,
++ * section 3.2(d): this file was changed by the CiukiOS project on the date
++ * above; the change is listed in sdk/voodoo/glide/PATCHES.md. */
+ /* CiukiOS listed change, 2026-11-25 (sdk/voodoo/glide/PATCHES.md, patch 0004):
+  * grLfbLock/grLfbUnlock call the CiukiOS LFB window hooks under CIUKI_GLIDE_SEAM.
+  * Notice required by the 3DFX GLIDE Source Code General Public License,
+@@ -289,10 +294,14 @@
+      * lock and woe to the application that does not look at the
+      * return value.
+      */
++#ifdef CIUKI_GLIDE_SEAM
++    rv = FXTRUE; /* The checked copy handles physical color 2 for raw locks too. */
++#else
+     rv = !((gc->grColBuf >= 3) &&
+            !gc->cmdTransportInfo.fifoLfbP &&
+            (((buffer == GR_BUFFER_BACKBUFFER) && (gc->hwDep.cvgDep.backBuf == 2)) ||
+             ((buffer == GR_BUFFER_FRONTBUFFER) && (gc->hwDep.cvgDep.frontBuf == 2))));
++#endif
+     if (!rv) {
+       GDBG_INFO(83, "Read lock failure due to raw triple buffer bug");
+     } else if (gc->lockPtrs[type] != (FxU32)-1) {
+@@ -1035,9 +1044,13 @@
+ #define kPageMask ((kTileSize << 1) - 1)
+ 
+   {
++#ifdef CIUKI_GLIDE_SEAM
++    const FxBool swapP = FXFALSE; /* The kernel copy already untwists physical color 2. */
++#else
+     const FxBool swapP = ((gc->grColBuf >= 3) &&
+                           (((src_buffer == GR_BUFFER_BACKBUFFER) && (gc->hwDep.cvgDep.backBuf == 2)) ||
+                            ((src_buffer == GR_BUFFER_FRONTBUFFER) && (gc->hwDep.cvgDep.frontBuf == 2))));
++#endif
+ 
+     if (swapP && (gc->grAuxBuf > 0)) sst1InitAllocBuffers(gc->base_ptr, 
+                                                           gc->grColBuf, 

@@ -1,5 +1,47 @@
 # Glide3x and Glide2x sst1/cvg — changes to upstream (fx-voodoo12 rounds 2-4)
 
+## fx-tdfxfin Part 9: real monitor reports and triple-color copies (2026-12-21)
+
+The original pin remains 2f226f0f9225ce8ee83e6a4a7042981e719d19ee.
+The original vendored files/hashes are unchanged. Each new generated view
+has the dated notice required by the GLIDE license, section 3.2(d).
+
+| Patch | Original file | Adaptation |
+| --- | --- | --- |
+| 0009 | glide2x/sst1/glide/src/gsst.c | Under CIUKI_GLIDE_SEAM, allow the original triple-buffer caller to reach the original selector/video/storage and corrected copied reads, then cache the actual owned counts (including overrides). Other platform builds retain the original branch. |
+| 0010 | glide3x/cvg/glide3/src/glfb.c (after 0004) | The checked CPU copy already corrects third-color tiling for both raw locks and region reads. Retain the original lock/error path without its obsolete physical-aperture refusal; skip its second tile correction/temporary selector in the copied region path. |
+| 0011 | glide2x/cvg/glide/src/glfb.c (after 0008) | Skip the same duplicate region correction and temporary selector in the checked-copy path. |
+| 0012 | glide3x/sst1/glide3/src/gsst.c | Cache the actual owned counts after the complete original video entry. |
+| 0013 | glide3x/cvg/glide3/src/gsst.c | Cache actual owned counts and initialize the original physical-buffer bookkeeping from the completed display selector rather than assuming color 0 is displayed. |
+| 0014 | glide2x/cvg/glide/src/gsst.c | Apply the same actual-count and completed-selector adaptation for Glide 2. |
+
+Platform `init_sst1.c` forwards actual color/auxiliary counts instead of
+discarding them. `init_cvg.c` reports each logical board's actual original
+monitor result and DAC. OPEN normalizes the selected physical endpoint to
+logical zero before any client command, so the complete original Glide
+caller uses the connected master while its ring/LFB virtual window and
+single owner session remain coherent. Only the original monitor result
+(or its original user override) can select a peer. No extra peer RAM is
+committed; both PCI domains remain independently reserved.
+
+The private count/selector accessors report the completed OPEN result. Triple
+swaps can remain pending after engine idle (SST-1 specification, sections
+5.1, 5.24 and 6.22). OPEN and copied reads therefore poll the actual pending
+counter with the existing deadline/read cap, checking both participating
+display selectors. A failed completion loses the session and returns the
+relay; an unresolved pair retains both claims. No ring command is inserted
+before the new session's ring cursor is published.
+
+Native fixtures link all four actual init adapters to the owner, test
+monitor combinations, overrides and disabled SLI, triple storage and the
+physical third-color read inversion, and audit raw kernel/client symbols.
+All four complete original Glide session fixtures also compile/link a triple
+open, six clear/swap/read cycles, raw read lock and close; their i386
+execution remains an external gate, distinct from the native adapter tests.
+Complete original Glide/fxMesa i386 sessions still require the lead rerun.
+Arbitrary returned-pointer events remain incomplete; no exactness or
+lane-completion claim follows from corrected region/read-lock contents.
+
 ## fx-tdfxfin Part 8: paired discovery and video results (2026-12-21)
 
 The pinned original files and existing patch hunks are unchanged. Platform

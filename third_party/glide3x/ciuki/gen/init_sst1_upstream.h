@@ -3717,7 +3717,7 @@ static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitVideo(struct 
        (u->b->fbi_mem_mb == 2 && sst1MonitorRez == 800) ||
        (u->b->fbi_mem_mb == 2 && sst1MonitorRez == 856))
         vinit_write(u, sstbase, VINIT_OFFSET(fbiInit4), vinit_read(u, sstbase, VINIT_OFFSET(fbiInit4)) |
-            ((2*sstVideoRez->memOffset) << SST_MEM_FIFO_ROW_BASE_SHIFT));
+            (((u->b->ncol + u->b->naux)*sstVideoRez->memOffset) << SST_MEM_FIFO_ROW_BASE_SHIFT));
     else if(u->b->fbi_mem_mb < 4 && sst1MonitorRez == 960 &&
         u->b->sli_detected == 0)
         return(FXFALSE);
@@ -3999,6 +3999,17 @@ static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitVideo(struct 
         vinit_write(u, sstbase, VINIT_OFFSET(fbzMode), SST_RGBWRMASK | SST_DRAWBUFFER_BACK);/* Backbuffer */
         vinit_write(u, sstbase, VINIT_OFFSET(fastfillCMD), 0x0);
         /* Clear fbistat registers after clearing screen */
+        if (u->b->ncol == 3u) {
+            vinit_sst1_sst1InitIdle(u, sstbase);
+            vinit_write(u, sstbase, VINIT_OFFSET(swapbufferCMD), 0x1);
+            vinit_sst1_sst1InitIdle(u, sstbase);
+            vinit_write(u, sstbase, VINIT_OFFSET(fastfillCMD), 0x0);
+            vinit_sst1_sst1InitIdle(u, sstbase);
+            vinit_write(u, sstbase, VINIT_OFFSET(swapbufferCMD), 0x1);
+            vinit_sst1_sst1InitIdle(u, sstbase);
+            vinit_write(u, sstbase, VINIT_OFFSET(swapbufferCMD), 0x1);
+            vinit_sst1_sst1InitIdle(u, sstbase);
+        }
         vinit_write(u, sstbase, VINIT_OFFSET(nopCMD), 0x1);
         vinit_sst1_sst1InitIdleFBINoNOP(u, sstbase);
     } else
@@ -4812,6 +4823,17 @@ static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitSli(struct vo
         vinit_write(u, sstMaster, VINIT_OFFSET(fastfillCMD), 0x0);    /* Frontbuffer & Z/A */
         vinit_write(u, sstMaster, VINIT_OFFSET(fbzMode), SST_RGBWRMASK | SST_DRAWBUFFER_BACK);
         vinit_write(u, sstMaster, VINIT_OFFSET(fastfillCMD), 0x0);
+        if (u->b->ncol == 3u) {
+            vinit_sst1_sst1InitIdle(u, sstbase0);
+            vinit_write(u, sstMaster, VINIT_OFFSET(swapbufferCMD), 0x1);
+            vinit_sst1_sst1InitIdle(u, sstbase0);
+            vinit_write(u, sstMaster, VINIT_OFFSET(fastfillCMD), 0x0);
+            vinit_sst1_sst1InitIdle(u, sstbase0);
+            vinit_write(u, sstMaster, VINIT_OFFSET(swapbufferCMD), 0x1);
+            vinit_sst1_sst1InitIdle(u, sstbase0);
+            vinit_write(u, sstMaster, VINIT_OFFSET(swapbufferCMD), 0x1);
+            vinit_sst1_sst1InitIdle(u, sstbase0);
+        }
         vinit_write(u, sstMaster, VINIT_OFFSET(nopCMD), 0x1);
     }
     u->sli = 1;

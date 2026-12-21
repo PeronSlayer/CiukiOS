@@ -1,0 +1,36 @@
+--- a/glide2x/cvg/glide/src/gsst.c
++++ b/glide2x/cvg/glide/src/gsst.c
+@@ -1,3 +1,8 @@
++/* CiukiOS listed change, 2026-12-21 (sdk/voodoo/glide/PATCHES.md, patch 0014):
++ * Use actual owned buffer counts and completed display selection in the copied platform.
++ * Notice required by the 3DFX GLIDE Source Code General Public License,
++ * section 3.2(d): this file was changed by the CiukiOS project on the date
++ * above; the change is listed in sdk/voodoo/glide/PATCHES.md. */
+ /*
+ ** THIS SOFTWARE IS SUBJECT TO COPYRIGHT PROTECTION AND IS OFFERED ONLY
+ ** PURSUANT TO THE 3DFX GLIDE GENERAL PUBLIC LICENSE. THERE IS NO RIGHT
+@@ -1130,6 +1135,10 @@
+   }
+ 
+   /* Stash these, mostly for error checking type things */
++#ifdef CIUKI_GLIDE_SEAM
++  nColBuffers = ciuki_glide_color_buffers();
++  nAuxBuffers = ciuki_glide_aux_buffers();
++#endif
+   gc->grColBuf = nColBuffers;
+   gc->grAuxBuf = nAuxBuffers;
+ 
+@@ -1193,8 +1202,13 @@
+         gc->hwDep.cvgDep.numBufferPages = devInfo.fbiVideoMemOffset;
+ 
+         /* Set logical buffer -> physical buffer translations */
++#ifdef CIUKI_GLIDE_SEAM
++        gc->hwDep.cvgDep.frontBuf = ciuki_glide_front_buffer();
++        gc->hwDep.cvgDep.backBuf = (gc->hwDep.cvgDep.frontBuf + 1) % gc->grColBuf;
++#else
+         gc->hwDep.cvgDep.frontBuf = 0;
+         gc->hwDep.cvgDep.backBuf  = (gc->scanline_interleaved ? gc->grColBuf - 1 : 1);
++#endif
+ 
+         /* Initially current buffer == back buffer. */
+         gc->hwDep.cvgDep.renderBuf = gc->hwDep.cvgDep.backBuf;

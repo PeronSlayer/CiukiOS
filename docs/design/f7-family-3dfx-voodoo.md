@@ -2438,3 +2438,34 @@ VSA SLI/AA adoption remain incomplete. Full i386 Glide/fxMesa execution and
 the repository's forced LeakSanitizer gates require the lead's normal host
 environment. Current exact results and rerun commands are in the Part 8
 report. No OS image, physical timing or hardware qualification is claimed.
+
+## fx-tdfxfin Part 9: physical monitor selection and SST-1 triple storage
+
+The original CVG detectors now select the connected physical master before
+the private logical screen is published. Both complete hardware objects and
+their reserved/parser authority move together, including the explicitly
+SLI-disabled physical-pair case. Successful original shutdown restores the
+enumeration order; a selected-peer fault retains both domains. Original
+monitor overrides remain authoritative. No monitor result is invented.
+
+Actual SST-1 buffer counts reach its complete original pre-video triple
+selector. Three colors occupy its three physical slots and have no separate
+depth/alpha attachment. The listed generated view reserves all live slots
+before the FIFO, checks actual mapper spacing and clears color 2 using the
+original synchronized swaps/back clear. Copied region/raw reads handle the
+original third-color tile defect. All four original client views retain the
+actual counts; CVG also starts its physical-buffer bookkeeping at the actual
+completed display selector. A separate bounded pending-swap proof prevents
+engine idle from publishing an unfinished triple display swap. The primary
+sources and detailed adaptation are in
+[tdfx-ddx-port.md, Part 9](tdfx-ddx-port.md#fx-tdfxfin-part-9-monitor-routing-and-sst-1-storage).
+
+Native fixtures cover both bindings, monitor combinations, disabled SLI and
+overrides, selected-peer retention, all three physical colors, paired line
+owners, third-color readback, FIFO separation, pending swaps and clean
+reopen. The complete original Glide 2/3 triple fixtures compile/link for all
+four clients; execution is an external i386 gate. Original vendor bytes,
+the 106-function inventory, public SDK/ABI and admission tiers are unchanged.
+Exact returned-pointer access events, explicit GL/WGL multisample semantics
+and inherited active VSA SLI/AA adoption remain incomplete. The Part 9 report
+records exact evidence, sanitizer limitations and lead reruns.

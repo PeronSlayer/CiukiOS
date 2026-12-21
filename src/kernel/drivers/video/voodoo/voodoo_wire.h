@@ -46,6 +46,9 @@ struct cm_voodoo_info {
     uint32_t fullscreen, lost;
     uint32_t boards, sli, tiles_x;
     uint32_t peer_revision, peer_dac, peer_fbi_mb, peer_tmus, peer_tmu_mb[2];
+    int32_t monitor, peer_monitor;  /* original detector; -1 before video/sense */
+    uint32_t master_index;         /* normalized logical zero's physical endpoint */
+    uint32_t front_buffer;         /* actual selector after completed swaps, never guessed */
 };
 struct cm_voodoo_open { uint32_t width, height, refresh, ncol, naux, flags; };
 struct cm_voodoo_buffers { uint32_t ncol, naux; };

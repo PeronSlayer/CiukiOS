@@ -47,6 +47,8 @@ struct voodoo_owner {
     uint32_t phys[2];
     uint8_t peer_revision;
     bool peer_bound, paired, pair_retained;
+    uint32_t master_index;         /* physical endpoint serving logical board zero */
+    uint32_t front_buffer;         /* last completed physical display selector */
     struct cg_ini *ini;             /* exclusive live session's parsed copy */
     struct cg_ini *peer_ini;        /* independent original DAC/stack state */
     struct cm_voodoo_video *video;  /* exclusively owned copy, never a user pointer */

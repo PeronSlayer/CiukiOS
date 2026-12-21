@@ -504,7 +504,9 @@ static int video_open(struct voodoo_board *b, uint32_t width, uint32_t height, u
     if (b->fault) return b->fault;
     const struct voodoo_mode *m = voodoo_find_mode(b->chip, width, height, refresh);
     if (!m || ncol < 2 || ncol > 3 || naux > 1) return -EINVAL_;
-    if (b->chip == VOODOO_SST1 && (ncol != 2 || naux != 1)) return -EINVAL_;
+    /* SST-1 has three physical slots: its third color replaces auxiliary
+     * storage (SST-1 specification, fbiInit2 bit 4). */
+    if (b->chip == VOODOO_SST1 && ncol + naux > 3u) return -EINVAL_;
     uint32_t pages = b->fbi_mem_mb == 1 ? 256u : b->fbi_mem_mb == 2 ? 512u : 1024u;
     uint32_t logical_pages = pages * (b->peer && b->sli_detected ? 2u : 1u);
     if (!request && logical_pages < (ncol + naux) * m->mem_offset) return -ENOMEM_;
@@ -523,6 +525,15 @@ static int video_open(struct voodoo_board *b, uint32_t width, uint32_t height, u
     struct voodoo_init u = vinit_begin(b);
     u.switch_pass = false;
     u.fresh_storage = true;
+    if (b->chip == VOODOO_SST1) {
+        /* The complete original selector must precede Video. Preserve the
+         * original presence-based override, but never publish a depth
+         * attachment aliased with the third color slot. */
+        bool triple = ncol == 3u || vinit_getenv(&u, "SST_TRIPLE_BUFFER") != NULL;
+        if (triple && naux) return -EINVAL_;
+        if (!vinit_sst1_sst1InitSetTripleBuffering(&u, &u, triple) || !vinit_poll(&u)) return b->fault;
+        if (triple) b->ncol = 3u;
+    }
     struct voodoo_init_timing *alternate = NULL;
     if (request && request->timing_present) {
         const struct cm_voodoo_timing *t = &request->timing;
@@ -563,6 +574,13 @@ static int video_open(struct voodoo_board *b, uint32_t width, uint32_t height, u
         voodoo_idle(b);
     }
     if (!b->fault) voodoo_gamma(b, NULL, NULL, NULL);
+    if (!b->fault && b->chip == VOODOO_SST1) {
+        uint32_t first = (rreg(b, VR_FBIINIT4) & VD_MEM_FIFO_ROW_BASE) >> VD_MEM_FIFO_ROW_BASE_SHIFT;
+        uint32_t spacing = (rreg(b, VR_FBIINIT2) & VD_VIDEO_BUFFER_OFFSET) >> VD_VIDEO_BUFFER_OFFSET_SHIFT;
+        uint32_t slots = b->ncol + b->naux;
+        if (!b->fault && (!spacing || spacing != b->mode->mem_offset || first < slots * spacing ||
+            (b->memory_fifo && first >= b->mem_pages))) fail(b, -EINVAL_, "video_storage");
+    }
     if (b->fault) { voodoo_exit(b, b->reason); return b->fault; }
     b->buffer_capacity = b->ncol + b->naux;
     b->video_on = true;

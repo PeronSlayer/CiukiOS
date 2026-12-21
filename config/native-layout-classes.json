@@ -20795,6 +20795,7 @@
        ]}
     ],
     "config/hardware-support.json": [
+      {"action": "reference", "folders": ["SYSTEM"], "reason": "Reviewed Part 9 implementation-basis prose; the Windows SYSTEM payload path is historical compatibility evidence, not a native folder consumer. No path, capability or evidence tier changes.", "hits": [["5592b63c99625a0310a2e320e8fccc999496b123b2cdb88631ae0b27f8c284ff", [3468]]]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["a57b35e078679b1d3028f16f079c5c3ac54c7e94f7ef5d065024eb6a882cd722", [4160]],
@@ -20816,7 +20817,6 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Hardware-support evidence prose; its retained Windows path documents the historical Win32 payload, not a native installed-path operation.", "hits": [
-         ["500069be205eae9ebe4fbf499f776fe30c3dfd5e075cc46e2872d2dc1b958263", [3468]]
        ]}
     ],
     "config/l10n.json": [
@@ -41877,6 +41877,7 @@
        ]}
     ],
     "src/kernel/drivers/video/voodoo/voodoo_owner.c": [
+      {"action": "reference", "folders": ["SYSTEM"], "reason": "Reviewed original monitor-routing comment: desktop describes presenter ownership, not an installed path or folder lookup.", "hits": [["0954cfbc3e71a57f34b57f967efa43fb2241eeff180e7ef5a1fcf6dd6fe0d60e", [409]]]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["9ade071c044507769cc7d907ddb05f872301d96799aedb33c6379b100ac549f8", [8]],
@@ -41956,6 +41957,8 @@
        ]}
     ],
     "sdk/voodoo/glide/PATCHES.md": [
+      {"action": "reference", "folders": ["SYSTEM"], "reason": "Reviewed private GPU command/relay documentation vocabulary; no installed pathname or native folder consumer.", "hits": [["3b9545e3a395c80e34109aee5ef856c39c410cee8a1798ee8f3c984dec44d993", [32]]]},
+      {"action": "reference", "folders": ["SYSTEM"], "reason": "Reviewed private GPU command/relay documentation vocabulary; no installed pathname or native folder consumer.", "hits": [["5642c86948445bacecee9e604f8750176459b700af6af01bb62162a3d860571a", [21]]]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Documentation, upstream vocabulary/import exports, translations or test infrastructure; preserve semantics and audit consumers in its lane.", "hits": [
          ["a546c143cd9105456b94dc322c19674735f131db828b6bc99e072d5e3bbf7cce", [31]],
@@ -42029,6 +42032,7 @@
        ]}
     ],
     "sdk/voodoo/glide/init_cvg.c": [
+      {"action": "reference", "folders": ["SYSTEM"], "reason": "Reviewed private monitor-result adapter comment: command denotes a GPU request, not an installed pathname or native folder lookup.", "hits": [["20bafe92b90815e5f3e47d3ca87ed78c4cde216845ad2016d1d1dc3c9342edd1", [113]]]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["9b2325e0b28c3a364c49ba3771e66731f941433316dba49cfdc729497c0ccd22", [45]],

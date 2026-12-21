@@ -1003,3 +1003,71 @@ promotion follows from these host models. Optional monitor/master routing,
 SST-1 triple-buffer storage, exact pointer events, explicit multisample API
 semantics and inherited active VSA adoption remain open; the Part 8 report
 also records the external default-LSan and i386 execution gates.
+
+## fx-tdfxfin Part 9: monitor routing and SST-1 storage
+
+Research before implementation, 2026-12-21: the pinned original
+[CVG gsst.c:820–1005](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/cvg/glide3/src/gsst.c#L820-L1005)
+selects the monitor-bearing card after video initialization. Its
+[monitor detector](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/cvg/init/video.c#L1256-L1337)
+and the complete per-card video/SLI routines remain the programming authority.
+The platform must route FIFO, reads, relay, gamma, textures and shutdown to
+the selected physical master, retain both reservations, and restore enumeration
+order before another discovery/open. Logical board identities can be normalized
+before publishing OPEN; this must not fabricate monitor detection or assume
+that the first PCI function drives the monitor. An unconnected pair keeps
+the original first-card default. Monitor probes respect presenter ownership.
+
+The original [SST-1 triple-buffer selector](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/sst1/init/initvg/video.c#L1113-L1128)
+must execute before its complete video entry, as its own contract requires.
+The [SST-1 specification, sections 5.1, 5.44 and 6.10](https://www.bitsavers.org/components/3dfx/Voodoo1_SST-1_Spec_r1.61_199912.pdf)
+describes the third displayable slot as the auxiliary buffer: SST-1 triple
+buffering has three color slots and no independent depth/alpha attachment.
+Three color plus one auxiliary is a hardware-inexpressible request, not
+four independent physical buffers. Preserve original clearing and mapper
+programming, check the actual framebuffer/FIFO extents and honor the real
+caller counts, including the original SST_TRIPLE_BUFFER override. All three
+color slots must be owned and cleared before client access. No success can
+stand in for a missing store or unsupported physical attachment.
+
+The connected primary-source repository supplied the original Glide ranges
+and Linux v6.2 legacy tdfx registration. The official Mesa 7.11.2 archive,
+X.Org driver index and ARB_multisample specification were rechecked; they
+supply no missing exact-pointer, explicit multisample or inherited-state
+algorithm. Read-only Resource Kit wrkc24_3.htm:203–214,459–467 gives platform
+fallback/secondary-display context only. No private text is redistributed.
+
+Implemented result: both original CVG monitor results select the physical
+master before the single logical screen is admitted. The complete board
+objects, independent parser/I/O authority, reserved bases and timing pointers
+move together; clean shutdown restores enumeration order. The original
+override and a physically paired but SLI-disabled configuration use the same
+route. The selected peer's hang retains both domains and refuses reopen.
+
+SST-1 requests now reach the complete original pre-video triple selector.
+The listed generated video/sli view reserves every actual slot before the
+low-memory FIFO and clears the third color with original synchronized swaps
+and back clear, returning to the initial front. The copied read boundary
+corrects the original adjacent-32-pixel third-color defect, including the
+original CVG AllocBuffers/restore bracket for an independent auxiliary.
+Client patches 0009–0014 retain actual counts/completed buffer bookkeeping
+and prevent a second correction. Original vendored bytes and the complete
+106-function inventory are unchanged; both PATCHES records list the changes.
+
+The [SST-1 specification, sections 5.1, 5.24 and 6.22](https://www.bitsavers.org/components/3dfx/Voodoo1_SST-1_Spec_r1.61_199912.pdf)
+also requires a separate pending-swap proof in triple mode: engine idle can
+precede display completion. OPEN and readback use the existing deadline and
+read cap, sample both participating selectors, and refuse publication on an
+unresolved counter or inconsistent selector. The native fixture independently
+delays display completion after engine idle and exercises both a progressing
+deadline and frozen-clock timeout. The host model's physical three-slot
+rotation and absent SST-1 auxiliary are cross-checked against
+[MAME mame0270 voodoo.cpp](https://github.com/mamedev/mame/blob/mame0270/src/devices/video/voodoo.cpp);
+no emulator code is copied into the runtime.
+
+Native register models and the four actual client init adapters provide host
+evidence. Complete original i386 Glide triple sessions are compiled/linked
+here and require execution outside the sandbox. No physical timing or image
+qualification follows. Exact arbitrary pointer access events, explicit
+GL/WGL multisample semantics and inherited active VSA adoption remain code
+obligations, separately from those execution gates.

@@ -357,6 +357,31 @@ def render(chip):
                 # frame/qualification transaction, as for CVG switchPassThru.
                 b = b.replace('    sst1InitVgaPassCtrl(sstbase, 0);',
                               '    if (u->switch_pass) sst1InitVgaPassCtrl(sstbase, 0);')
+                # The original low-memory branch reserves two slots. A
+                # caller requesting triple buffering owns three instead.
+                b = replace(b, '(2*sstVideoRez->memOffset)',
+                            '((u->b->ncol + u->b->naux)*sstVideoRez->memOffset)')
+            if name in ('sst1InitVideo', 'sst1InitSli') and chip == 'sst1':
+                # Keep the complete original clear, but clear the third
+                # color too: triple mode has no auxiliary attachment.
+                # Rotate through the original back-buffer clear and
+                # return to the initial front without changing its mode.
+                token = 'sstMaster' if name == 'sst1InitSli' else 'sst'
+                base = 'sstbase0' if name == 'sst1InitSli' else 'sstbase'
+                target = token if name == 'sst1InitSli' else base
+                marker = '        vinit_write(u, ' + target + ', VINIT_OFFSET(nopCMD), 0x1);'
+                extra = ('        if (u->b->ncol == 3u) {\n'
+                         '            sst1InitIdle(' + base + ');\n'
+                         '            vinit_write(u, ' + target + ', VINIT_OFFSET(swapbufferCMD), 0x1);\n'
+                         '            sst1InitIdle(' + base + ');\n'
+                         '            vinit_write(u, ' + target + ', VINIT_OFFSET(fastfillCMD), 0x0);\n'
+                         '            sst1InitIdle(' + base + ');\n'
+                         '            vinit_write(u, ' + target + ', VINIT_OFFSET(swapbufferCMD), 0x1);\n'
+                         '            sst1InitIdle(' + base + ');\n'
+                         '            vinit_write(u, ' + target + ', VINIT_OFFSET(swapbufferCMD), 0x1);\n'
+                         '            sst1InitIdle(' + base + ');\n'
+                         '        }\n')
+                b = replace(b, marker, extra + marker)
             if name == 'sst1InitComputeClkParamsATT_Int':
                 b = b.replace('lBestErr, lBestFreq;', 'lBestErr, lBestFreq __attribute__((unused));')
             # The prior owner supplies a 100 us platform delay for these

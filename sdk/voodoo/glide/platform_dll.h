@@ -23,4 +23,8 @@
 #endif
 #define __IBMC__ 1
 #define CIUKI_GLIDE_DLL 1
+/* Private original-source adapters, same cdecl boundary as platform.h. */
+unsigned int ciuki_glide_color_buffers(void);
+unsigned int ciuki_glide_aux_buffers(void);
+unsigned int ciuki_glide_front_buffer(void);
 #endif

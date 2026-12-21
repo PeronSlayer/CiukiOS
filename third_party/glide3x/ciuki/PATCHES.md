@@ -1,5 +1,54 @@
 # Kernel compilation views of pinned Glide h5
 
+## fx-tdfxfin Part 9: monitor roles and third-color storage (2026-12-21)
+
+Pin and original function inventory remain unchanged: 106 complete original
+functions from sezero/glide 2f226f0f9225ce8ee83e6a4a7042981e719d19ee.
+`generate_init.py` still hash-checks every original input and retains its notice.
+
+- Production OPEN executes both original CVG monitor detectors after both
+  original video entries and before paired setup. Its private logical screen
+  normalizes the monitor-bearing physical master using gsst.c:820–1005's
+  selection rule; no monitor means the original first-card default. Complete
+  hardware/parser objects and their callbacks/reserved bases move together.
+  The relay remains with the desktop until the presenter grants it. Both
+  outputs are returned on failure; complete shutdown restores enumeration
+  order. The same selection handles an explicitly SLI-disabled physical pair.
+- Original SST-1 `sst1InitSetTripleBuffering` now has its live pre-video caller.
+  The actual requested counts cross the copied boundary. Three colors use
+  the auxiliary slot; three colors plus auxiliary is unrepresentable on
+  SST-1. The original presence-based SST_TRIPLE_BUFFER override is preserved,
+  and cannot fabricate an independent depth/alpha attachment.
+- Listed generated-view storage corrections to complete original SST-1
+  video.c/sli.c: the low-memory FIFO base includes every owned color/auxiliary
+  slot, including triple color; original front/back clearing is extended by
+  a back clear between original synchronized swaps, returning to the same
+  front after three rotations. This clears color 2, which cannot be cleared
+  as auxiliary while triple mode is enabled. Checked access/failure latching
+  applies to every added use of these original commands. The actual FIFO
+  base and mapper spacing are checked before client admission. The nine-bit
+  spacing field is bounded before the original register write.
+- The copied read boundary executes the original CVG third-color tile
+  workaround for front/back reads. It retains original AllocBuffers(3,0)
+  and restore when a CVG auxiliary is allocated; tile inversion is applied
+  per requested pixel, including subrectangles. Original g2 SST-1 gsst.c
+  explicitly identifies the same read defect. All participating readers
+  are fenced, and selector restoration must succeed before publishing output.
+  Client patches 0009–0014, listed in sdk/voodoo/glide/PATCHES.md, connect
+  the formerly refused triple open, retain actual owned counts/display
+  selection, and avoid applying the workaround twice.
+- Original SST-1 status sections 5.1, 5.24 and 6.22 distinguish engine idle
+  from pending triple-buffer display swaps. The owner waits for both actual
+  pending counters and consistent completed selectors before publishing
+  OPEN or reading. The deadline and frozen-clock read cap remain bounded;
+  failed completion returns the relay and retains an unresolved pair.
+
+No new original `.c` inclusion, public SDK/ABI record or generic library
+symbol is introduced. Existing raw-object nm checks still cover the included
+INI source in both namespaces. Exact arbitrary pointer accesses, explicit
+GL/WGL multisample semantics and inherited active VSA adoption remain open;
+these changes do not make the baseline/sentinel LFB mechanism exact.
+
 ## fx-tdfxfin Part 8: production paired authority (2026-12-21)
 
 Pin remains sezero/glide `2f226f0f9225ce8ee83e6a4a7042981e719d19ee`.

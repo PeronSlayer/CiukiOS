@@ -89,7 +89,7 @@ class VoodooGlide(unittest.TestCase):
         patched = recipe.patched(ROOT)
         for rel in recipe.PATCHES:
             text = (patched / rel).read_text(encoding='latin-1')
-            self.assertRegex(text.split('\n', 1)[0], r'^/\* CiukiOS listed change, 2026-11-2[56] ', rel)
+            self.assertRegex(text.split('\n', 1)[0], r'^/\* CiukiOS listed change, (?:2026-11-2[56]|2026-12-21) ', rel)
             self.assertIn('section 3.2(d)', text.split('*/', 1)[0])
             self.assertIn('CIUKI_GLIDE_SEAM', text)
         for chip in recipe.GLIDE_SRC:
@@ -137,7 +137,7 @@ class VoodooGlide(unittest.TestCase):
         glide2 = chip.startswith('g2-')
         binary = self._build(chip, 'voodoo_glide2_test.c' if glide2 else 'voodoo_glide_test.c')
         env = dict(os.environ, ASAN_OPTIONS='detect_leaks=1:abort_on_error=0', UBSAN_OPTIONS='print_stacktrace=1')
-        scenarios = ('session', 'splash') if glide2 else ('fullscreen', 'windowed', 'splash', 'locks', 'env', 'pipeline')
+        scenarios = ('session', 'splash', 'triple') if glide2 else ('fullscreen', 'windowed', 'splash', 'locks', 'env', 'pipeline', 'triple')
         for scenario in scenarios:
             p = _run([str(binary), scenario], env=env, timeout=600)
             sys.stderr.write(p.stderr)
@@ -155,6 +155,14 @@ class VoodooGlide(unittest.TestCase):
 
     def test_3b_glide2_cvg_sessions(self):
         self._sessions('g2-cvg')
+
+    def test_triple_fixture_compile(self):
+        """Compile/link actual original triple callers even without i386 execution."""
+        if os.environ.get('CIUKI_SKIP_I386') != '1':
+            return  # The complete session gates above already build and execute them.
+        for chip in ('sst1', 'cvg', 'g2-sst1', 'g2-cvg'):
+            binary = self._build(chip, 'voodoo_glide2_test.c' if chip.startswith('g2-') else 'voodoo_glide_test.c')
+            shutil.rmtree(binary.parent, ignore_errors=True)
 
     def _window(self, chip):
         if os.environ.get('CIUKI_SKIP_I386') == '1':

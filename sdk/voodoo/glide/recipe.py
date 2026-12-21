@@ -80,11 +80,15 @@ PATCHES = {
     'glide3x/sst1/incsrc/sst.h': ('0001-sst1-store-seam.patch',),
     'glide3x/cvg/incsrc/fxhal.h': ('0002-cvg-store-seam.patch',),
     'glide3x/sst1/glide3/src/glfb.c': ('0003-sst1-lfb-window.patch',),
-    'glide3x/cvg/glide3/src/glfb.c': ('0004-cvg-lfb-window.patch',),
+    'glide3x/cvg/glide3/src/glfb.c': ('0004-cvg-lfb-window.patch', '0010-cvg-third-color-read.patch'),
     'glide2x/sst1/incsrc/sst.h': ('0005-g2-sst1-store-seam.patch',),
     'glide2x/cvg/incsrc/fxhal.h': ('0006-g2-cvg-store-seam.patch',),
     'glide2x/sst1/glide/src/glfb.c': ('0007-g2-sst1-lfb-window.patch',),
-    'glide2x/cvg/glide/src/glfb.c': ('0008-g2-cvg-lfb-window.patch',),
+    'glide2x/cvg/glide/src/glfb.c': ('0008-g2-cvg-lfb-window.patch', '0011-g2-cvg-third-color-read.patch'),
+    'glide2x/sst1/glide/src/gsst.c': ('0009-g2-sst1-triple.patch',),
+    'glide3x/sst1/glide3/src/gsst.c': ('0012-sst1-buffer-state.patch',),
+    'glide3x/cvg/glide3/src/gsst.c': ('0013-cvg-buffer-state.patch',),
+    'glide2x/cvg/glide/src/gsst.c': ('0014-g2-cvg-buffer-state.patch',),
 }
 
 # Makefile.linux GLIDE_OBJECTS (USE_X86, USE_MMX, USE_3DNOW and TEXUS2

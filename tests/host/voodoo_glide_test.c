@@ -1106,6 +1106,7 @@ static void scenario_pipeline(void)
     vm_free(&m);
 }
 
+#include "voodoo_triple_session.inc"
 int main(int argc, char **argv)
 {
     const char *which = argc > 1 ? argv[1] : "all";
@@ -1116,6 +1117,11 @@ int main(int argc, char **argv)
         return failures ? 1 : 0;
     }
     setenv("FX_GLIDE_NO_SPLASH", "1", 1);
+    if (!strcmp(which,"triple")) {
+        scenario_triple();
+        fprintf(stderr,"voodoo-glide %s triple: %s\n",CHIP_NAME,failures ? "FAIL" : "PASS");
+        return failures ? 1 : 0;
+    }
     if (!strcmp(which, "all") || !strcmp(which, "fullscreen")) {
         scenario_fullscreen();
         fprintf(stderr, "voodoo-glide %s fullscreen: %s\n", CHIP_NAME, failures ? "FAIL" : "PASS");
