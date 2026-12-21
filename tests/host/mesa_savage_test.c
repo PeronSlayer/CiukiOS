@@ -22,6 +22,10 @@
 #undef NDEBUG
 #include <assert.h>
 static int fail_command=-1,fail_malloc;
+/* The fatal-mode runs end in upstream exit(1) while main still owns the
+ * context; a file-scope reference keeps it reachable for LeakSanitizer
+ * whatever register allocation main gets. */
+static struct cm_context *volatile live_context;
 void *__real_malloc(size_t);
 void *__wrap_malloc(size_t bytes) {
     if(fail_malloc) { fail_malloc=0; return NULL; }
@@ -903,7 +907,7 @@ int main(int argc,char **argv) {
         .front=c.front,.back=c.back,.depth=c.depth,.color_pitch=c.color_pitch,.depth_pitch=c.depth_pitch,
         .texture=c.texture,.texture_bytes=c.texture_bytes,.framebuffer=fb,.aperture=aperture,
         .framebuffer_bytes=0x1000000,.aperture_bytes=0x5000000,.aperture_pitch=8192,.opaque=&m,.ioctl=fault_control};
-    struct cm_context *ctx=cm_create(&d,NULL); assert(ctx);
+    struct cm_context *ctx=cm_create(&d,NULL); assert(ctx); live_context=ctx;
     if(argc==2) {
         savageContextPtr s=SAVAGE_CONTEXT(_mesa_get_current_context());
         if(!strcmp(argv[1],"event")) {
