@@ -1003,7 +1003,9 @@ static int packet_dma(struct ata_device *d, const uint8_t *packet, unsigned leng
         uint32_t f = irq_save();
         ata_dma_start(c);
         irq_restore(f);
+        uint64_t waiting=now(c);
         e = packet_dma_wait(d, &sequence, start, deadline);
+        c->packet_wait_ms+=(uint32_t)(now(c)-waiting);
     }
     bool check = false;
     uint8_t s = alternate(c), bm = c->dma.irq_status;
@@ -1232,18 +1234,22 @@ static int packet_eh_run(struct ata_device *d, const uint8_t *p, unsigned length
 #define READ_TRACE_SUMMARY(...) klog("[optical] trace-summary family=read-result dropped=%u total_dropped=%u window_tick=%u",__VA_ARGS__)
 #include "../core/optical_read_trace.h"
 static int packet_eh(struct ata_device *d,const uint8_t *p,unsigned length,void *buf,uint32_t cap,
-                     uint32_t *done,uint32_t deadline,unsigned allowed,uint32_t *good,struct atapi_passthrough *pass)
+                     uint32_t *done,uint32_t deadline,unsigned allowed,uint32_t *good,struct atapi_passthrough *pass,
+                     uint32_t channel_ms,bool poll_busy)
 {
-    uint64_t start=now(d->channel),commands=d->packet_commands;
+    struct ata_channel *c=d->channel;
+    uint64_t start=now(c),commands=d->packet_commands,dma=d->packet_dma_commands;
+    uint32_t irq=c->irq_sequence,wait=c->packet_wait_ms;
     struct packet_observation observation;
     int e=packet_eh_run(d,p,length,buf,cap,done,deadline,allowed,good,pass,&observation);
     uint64_t elapsed=now(d->channel)-start;
-    if(length>=10 && (p[0]==0x28 || p[0]==0xbe || p[0]==0xb9 || p[0]==0xa8) && elapsed>=250)
-        read_trace_emit((uint32_t)(start+elapsed),"[optical] read-result channel=%u unit=%u opcode=%02x address=%u bytes=%u done=%u ms=%llu commands=%llu deadline_ms=%u result=%d key=%02x asc=%02x ascq=%02x sense_valid=%u start_tick=%llu end_tick=%llu",
+    if(length>=10 && (p[0]==0x28 || p[0]==0xbe || p[0]==0xb9 || p[0]==0xa8) && elapsed+channel_ms>=250)
+        read_trace_emit((uint32_t)(start+elapsed),"[optical] read-result channel=%u unit=%u opcode=%02x address=%u bytes=%u done=%u ms=%llu commands=%llu deadline_ms=%u result=%d key=%02x asc=%02x ascq=%02x sense_valid=%u start_tick=%llu end_tick=%llu channel_ms=%u poll_busy=%u polls=%u deferred=%u dma=%u irqs=%u irq_ms=%u",
             d->channel->index,d->unit,p[0],(uint32_t)p[2]<<24|(uint32_t)p[3]<<16|(uint32_t)p[4]<<8|p[5],
             cap,*done,(unsigned long long)elapsed,(unsigned long long)(d->packet_commands-commands),deadline,e,
             observation.key,observation.asc,observation.ascq,observation.sense_valid,
-            (unsigned long long)start,(unsigned long long)(start+elapsed));
+            (unsigned long long)start,(unsigned long long)(start+elapsed),channel_ms,poll_busy,
+            c->media_polls,c->poll_deferred,(unsigned)(d->packet_dma_commands-dma),c->irq_sequence-irq,c->packet_wait_ms-wait);
     return e;
 }
 /* fx-safedisc round 3: the pass-through commands a drive executes without
@@ -1268,7 +1274,7 @@ static void passthrough_play_refresh(struct ata_device *d)
 {
     uint8_t sub[12] = { 0x42, 0, 0x40, 1, 0, 0, 0, 0, 16 }, data[16] = {0};
     uint32_t n = 0;
-    if (packet_eh(d, sub, sizeof(sub), data, sizeof(data), &n, atapi_packet_deadline_ms(sub, sizeof(sub)), 0, 0, 0)) return;
+    if (packet_eh(d, sub, sizeof(sub), data, sizeof(data), &n, atapi_packet_deadline_ms(sub, sizeof(sub)), 0, 0, 0, 0, false)) return;
     d->cd_playing = n >= 2 && (data[1] == 0x11 || data[1] == 0x12);
 }
 static int packet_admit(struct ata_device *d, const uint8_t *p, unsigned length,
@@ -1304,6 +1310,8 @@ static int packet_admit(struct ata_device *d, const uint8_t *p, unsigned length,
      * a slow drive's answer into a channel reset. */
     if (pass && pass->admin && pass->timeout_ms > deadline) deadline = pass->timeout_ms;
     struct ata_channel *c = d->channel;
+    uint64_t queued=now(c);
+    bool poll_busy=c->polling;
     kmutex_lock(&c->mutex);
     d->last_sense_bytes = 0;
     int e;
@@ -1316,7 +1324,7 @@ static int packet_admit(struct ata_device *d, const uint8_t *p, unsigned length,
         *done = 0;
         e = -FS_EAGAIN;
     } else {
-        e = packet_eh(d, p, length, buf, cap, done, deadline, allowed, good, pass);
+        e = packet_eh(d, p, length, buf, cap, done, deadline, allowed, good, pass, (uint32_t)(now(c)-queued), poll_busy);
         /* fx-safedisc: CHECK CONDITION with the unit still up (not stopped or
          * quarantined by a transport failure) hands its sense to the caller. */
         if (e == -FS_EIO && pass && d->last_sense_bytes && !c->stopped && !d->block.quarantined) {
@@ -1588,7 +1596,7 @@ static int atapi_read(struct blkdev *b, uint64_t lba, uint32_t count, void *buf)
     }
     return e;
 }
-int atapi_ready(struct ata_device *d)
+static int packet_ready(struct ata_device *d, bool poll)
 {
     uint8_t p[12] = { 0 }; uint32_t n;
     if (!d || !d->identified || !d->atapi) return -FS_EINVAL;
@@ -1596,15 +1604,32 @@ int atapi_ready(struct ata_device *d)
      * command. Consume up to three queued attentions in one bounded TUR
      * transaction. READ(10) is never retried. */
     int e = -FS_EIO;
-    kmutex_lock(&d->channel->mutex);
+    struct ata_channel *c=d->channel;
+    if (poll) {
+        /* Never queue TUR ahead of a prepared block request or behind a
+         * channel owner. Recheck the queue under the channel turn without
+         * sleeping or holding its lock across transport. */
+        struct blk_queue *q=&c->requests;
+        if (c->mutex.owner || !kmutex_lock_until(&c->mutex,deadline_after_ms(0))) {
+            c->poll_deferred++; return -FS_EBUSY;
+        }
+        bool busy=true;
+        if (fs_lock_try_take(&q->lock)) {
+            busy=q->requests || q->head || q->active;
+            fs_lock_drop(&q->lock);
+        }
+        if (busy) { c->poll_deferred++; kmutex_unlock(&c->mutex); return -FS_EBUSY; }
+        c->polling=true; c->media_polls++;
+    } else kmutex_lock(&c->mutex);
     uint64_t start = now(d->channel);
     for (unsigned attempt = 0; attempt < 3; attempt++) {
         uint64_t elapsed = now(d->channel) - start;
         if (elapsed >= ATAPI_COMMAND_MS) break;
-        e = packet_eh(d, p, sizeof(p), 0, 0, &n, (uint32_t)(ATAPI_COMMAND_MS - elapsed), 0, 0, 0);
+        e = packet_eh(d, p, sizeof(p), 0, 0, &n, (uint32_t)(ATAPI_COMMAND_MS - elapsed), 0, 0, 0, 0, false);
         if (!e || d->block.quarantined || d->sense_key != 6) break;
     }
     if (!e) d->sense_key = d->asc = d->ascq = d->error = 0;
+    c->polling=false;
     kmutex_unlock(&d->channel->mutex);
     if (e) {
         ready_result(d, "tur", e, 0);
@@ -1673,6 +1698,8 @@ int atapi_ready(struct ata_device *d)
     ready_result(d, "ready", 0, n);
     return 0;
 }
+int atapi_ready(struct ata_device *d) { return packet_ready(d,false); }
+int atapi_poll_ready(struct ata_device *d) { return packet_ready(d,true); }
 int atapi_eject(struct ata_device *d)
 {
     uint8_t p[12] = { 0x1e }; uint32_t n;
@@ -1686,7 +1713,14 @@ int atapi_start(struct ata_device *d)
     uint8_t p[12] = { 0x1b, 0, 0, 0, 3 }; uint32_t n;
     return atapi_packet(d, p, sizeof(p), 0, 0, &n);
 }
-static int atapi_check_block(struct blkdev *b) { return atapi_ready(b->ctx); }
+/* The optical service and command sense publish changes. Checking an
+ * existing mount (including both sides of a cache hit) must never issue
+ * TUR or wait for the channel. Explicit readiness still probes the unit. */
+static int atapi_check_block(struct blkdev *b)
+{
+    struct ata_device *d=b->ctx;
+    return !b->quarantined && b->capacity && d->media==ATAPI_READY ? 0 : -FS_EIO;
+}
 /* IDENTIFY PACKET DEVICE (A1h) data in, nIEN polled (discovery and the
  * fx-dosvideo mode verification). */
 static int packet_identify_until(struct ata_device *d, uint8_t data[512], uint32_t limit)

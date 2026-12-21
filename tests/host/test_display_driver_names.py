@@ -149,6 +149,11 @@ NON_DISPLAY_FILES=(
 # These exact lines are allowed, not all occurrences of a chip substring or an
 # entire generic file: declarative registration and non-display identity.
 EXACT={
+    'src/kernel/drivers/video/xddx/glx_remote.c': {
+        # fx-intelops shares only the wire declarations through this
+        # include. Keep checking every line of server implementation.
+        '#include "../../../../../sdk/mesa/drivers/i810/glx_wire.h"',
+    },
     'sdk/netsurf/port/js_fetch.c': {  # Fetch forbidden request headers (the HTTP 'Via' header, not the chip vendor)
         '"origin", "referer", "set-cookie", "te", "trailer", "transfer-encoding", "upgrade", "via",',
     },
@@ -197,11 +202,11 @@ EXACT={
         '"[savage-ddx]","[mach64]","[s3virge]","[tdfx]",',
     },
     'apps/hwreport/scrub.c': {
-        # Privacy filter: the display drivers' 3D probe task names in its
+        # Privacy filter: the display drivers' task names in its
         # table of the kernel's own tasks (log identity). fx-testerlogs
         # round 4: the record tags moved to the generated schema
         # (log_schema.inc, hashes only, scripts/gen_log_schema.py).
-        '"savage-3d-probe","unichrome-3d-probe",',
+        '"savage-3d-probe","unichrome-3d-probe","i810-handback",',
     },
     'apps/control/setting_search.h': {
         # Font-search translation: Italian "and so on", not the VIA chipset.
@@ -232,6 +237,7 @@ class NamesTests(unittest.TestCase):
         self.assertEqual(bad,[],'\n'.join(f'{p}:{n}: {s}' for p,n,s in bad))
 
     def test_policy_examples(self):
+        self.assertTrue(violations('src/kernel/drivers/video/xddx/glx_remote.c','i810_match(fb);'))
         self.assertTrue(violations('example.c','savage2d_init(fb,0);'))
         self.assertTrue(violations('example.c','if (!strcmp(id,"radeon")) activate();'))
         self.assertFalse(violations('example.c','static int private_data; /* via a private map */'))

@@ -101,11 +101,13 @@ class Hlmenu6Round12Tests(unittest.TestCase):
         source = (ROOT / 'src/kernel/proc/win32/diagnostics.c').read_text()
         begin = source.index('void __attribute__((weak)) w32_paint_blocked(')
         end = source.index('void w32_diagnostic_record(', begin)
+        # The intervening texture parser has separate state and no paint callers.
+        paint = source[begin:end].partition('static void texture_record(')[0]
         map_begin = source.index('struct w32_profile_modules {')
         map_end = source.index('struct w32_diagnostic_state {', map_begin)
         resolve_begin = source.index('static void profile_refresh(')
         resolve_end = source.index('static void demand_lost(', resolve_begin)
-        (OUT / 'paint_page_production.inc').write_text(source[map_begin:map_end] + source[resolve_begin:resolve_end] + source[begin:end])
+        (OUT / 'paint_page_production.inc').write_text(source[map_begin:map_end] + source[resolve_begin:resolve_end] + paint)
         binary = OUT / 'page-summary'
         subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                         '-fsanitize=address,undefined', '-fno-sanitize-recover=all',

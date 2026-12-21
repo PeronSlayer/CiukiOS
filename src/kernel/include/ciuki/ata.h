@@ -183,6 +183,8 @@ struct ata_channel {
     gen_t request_generation;
     volatile gen_t irq_generation;
     volatile uint32_t irq_sequence;
+    uint32_t media_polls, poll_deferred, packet_wait_ms;
+    bool polling;
     volatile uint8_t irq_status;
     uint64_t commands;
     int claims[3];
@@ -271,6 +273,7 @@ uint64_t ata_command_count(void);   /* real devices only */
 int atapi_packet(struct ata_device *, const uint8_t *packet, unsigned packet_length,
                  void *buffer, uint32_t capacity, uint32_t *done);
 int atapi_ready(struct ata_device *); /* new transaction, never retry a read */
+int atapi_poll_ready(struct ata_device *); /* -FS_EBUSY defers a background poll */
 int atapi_eject(struct ata_device *);
 int atapi_start(struct ata_device *);
 /* f5-12B2 CD-audio packet paths (src/kernel/drivers/optical_cd.c), MMC-3

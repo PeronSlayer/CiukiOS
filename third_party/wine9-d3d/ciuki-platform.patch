@@ -6663,7 +6663,7 @@
 +
 +/* Same translation as Wine 9.0 d3d9/device.c d3dformat_from_wined3dformat.
 + * The enum in the resource descriptor is NOT the application's D3DFORMAT. */
-+static uint32_t ciuki_d3dformat(enum wined3d_format_id id)
++uint32_t ciuki_d3dformat(enum wined3d_format_id id)
 +{
 +    static const uint32_t formats[WINED3DFMT_BC7_UNORM_SRGB + 1] =
 +    {
@@ -7035,11 +7035,12 @@
 
  BOOL wined3d_filter_messages(HWND window, BOOL filter);
  HRESULT wined3d_init(struct wined3d *wined3d, uint32_t flags);
-@@ -2940,12 +2962,24 @@
+@@ -2940,12 +2962,25 @@
      struct wined3d_stream_output_element elements[1];
  };
 
 +void ciuki_texture_diag(const char *event, const uint32_t *values, unsigned int count);
++uint32_t ciuki_d3dformat(enum wined3d_format_id id);
 +void ciuki_texture_report(struct wined3d_device *device);
 +
  struct wined3d_device
@@ -7060,7 +7061,7 @@
      struct wined3d *wined3d;
      struct wined3d_adapter *adapter;
 
-@@ -3012,7 +3046,34 @@
+@@ -3012,7 +3047,34 @@
      UINT context_count;
 
      CRITICAL_SECTION bo_map_lock;
@@ -7096,7 +7097,7 @@
 
  void wined3d_device_cleanup(struct wined3d_device *device);
  BOOL device_context_add(struct wined3d_device *device, struct wined3d_context *context);
-@@ -3201,6 +3262,7 @@
+@@ -3201,6 +3263,7 @@
      unsigned int priority;
      void *heap_pointer;
      void *heap_memory;
@@ -7104,7 +7105,7 @@
 
      uint32_t pin_sysmem : 1;
 
-@@ -3319,6 +3381,8 @@
+@@ -3319,6 +3382,8 @@
      struct wined3d_resource resource;
      const struct wined3d_texture_ops *texture_ops;
      struct wined3d_swapchain *swapchain;
@@ -7113,7 +7114,7 @@
      unsigned int pow2_width;
      unsigned int pow2_height;
      UINT layer_count;
-@@ -3443,6 +3507,30 @@
+@@ -3443,6 +3508,30 @@
      return max(1, texture->pow2_height >> level);
  }
 
@@ -7144,7 +7145,7 @@
  static inline void wined3d_texture_get_level_box(const struct wined3d_texture *texture,
          unsigned int level, struct wined3d_box *box)
  {
-@@ -4020,6 +4108,9 @@
+@@ -4020,6 +4109,9 @@
      const struct wined3d_swapchain_ops *swapchain_ops;
      struct wined3d_device *device;
 
@@ -7154,7 +7155,7 @@
      struct wined3d_texture **back_buffers;
      struct wined3d_texture *front_buffer;
      struct wined3d_gamma_ramp orig_gamma;
-@@ -4036,8 +4127,33 @@
+@@ -4036,8 +4128,33 @@
 
      struct wined3d_swapchain_state state;
      HWND win_handle;
@@ -7188,7 +7189,7 @@
  void wined3d_swapchain_activate(struct wined3d_swapchain *swapchain, BOOL activate);
  void wined3d_swapchain_cleanup(struct wined3d_swapchain *swapchain);
  struct wined3d_output * wined3d_swapchain_get_output(const struct wined3d_swapchain *swapchain);
-@@ -4049,6 +4165,10 @@
+@@ -4049,6 +4166,10 @@
          struct wined3d_device *device, const struct wined3d_swapchain_desc *desc,
          struct wined3d_swapchain_state_parent *state_parent, void *parent,
          const struct wined3d_parent_ops *parent_ops);
@@ -7425,7 +7426,7 @@
          const struct hlsl_type *dst_type, const struct hlsl_ir_constant *src)
 --- a/dlls/wined3d/state.c
 +++ b/dlls/wined3d/state.c
-@@ -2005,6 +2005,252 @@
+@@ -2005,6 +2005,249 @@
      }
  }
 
@@ -7610,30 +7611,27 @@
 +    const struct wined3d_format *f = texture ? texture->resource.format : NULL;
 +    const uint32_t v[] = {stage, tss[WINED3D_TSS_COLOR_OP], tss[WINED3D_TSS_COLOR_ARG1],
 +            tss[WINED3D_TSS_COLOR_ARG2], tss[WINED3D_TSS_ALPHA_OP], tss[WINED3D_TSS_ALPHA_ARG1],
-+            tss[WINED3D_TSS_ALPHA_ARG2], f ? f->id : WINED3DFMT_UNKNOWN,
++            tss[WINED3D_TSS_ALPHA_ARG2], f ? ciuki_d3dformat(f->id) : 0,
 +            f && (f->alpha_size || legacy_s3tc(f)), !!key, !!blend, !!test, !!rt_alpha, hr};
 +    static uint32_t seen[32][ARRAY_SIZE(v)];
-+    static LONG used;
-+    unsigned int i, j;
++    static LONG reserved, ready[ARRAY_SIZE(seen)];
++    unsigned int i, j, n;
 +
-+    /* The synchronous GL command stream normally has a single producer.
-+     * Publish complete rows only. Never hold a slot across a log call. */
-+    for (;;)
++    /* Skip in-progress rows. Two devices may report a duplicate if one
++     * producer was preempted, but neither waits for the other. */
++    n = InterlockedCompareExchange(&reserved, 0, 0);
++    if (n >= ARRAY_SIZE(seen)) return;
++    for (i = 0; i < n; ++i)
 +    {
-+        LONG n = InterlockedCompareExchange(&used, 0, 0);
-+        if (n < 0) continue;
-+        if (n >= ARRAY_SIZE(seen)) return;
-+        for (i = 0; i < n; ++i)
-+        {
-+            for (j = 0; j < ARRAY_SIZE(v) && seen[i][j] == v[j]; ++j) {}
-+            if (j == ARRAY_SIZE(v)) return;
-+        }
-+        if (InterlockedCompareExchange(&used, -1, n) != n) continue;
-+        memcpy(seen[n], v, sizeof(v));
-+        InterlockedExchange(&used, n + 1);
-+        break;
++        if (!InterlockedCompareExchange(&ready[i], 0, 0)) continue;
++        for (j = 0; j < ARRAY_SIZE(v) && seen[i][j] == v[j]; ++j) {}
++        if (j == ARRAY_SIZE(v)) return;
 +    }
-+    WARN("Legacy texenv stage=%u color=%x:%x:%x alpha=%x:%x:%x format=%x has_alpha=%u "
++    n = InterlockedIncrement(&reserved) - 1;
++    if (n >= ARRAY_SIZE(seen)) return;
++    memcpy(seen[n], v, sizeof(v));
++    InterlockedExchange(&ready[n], 1);
++    WARN("Legacy texenv stage=%u color=%x:%x:%x alpha=%x:%x:%x d3dformat=%x has_alpha=%u "
 +            "key=%u blend=%u test=%u rt_alpha=%u hr=%08x.\n",
 +            v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13]);
 +    ciuki_texture_diag("d3d-texenv", v, ARRAY_SIZE(v));
@@ -7678,7 +7676,7 @@
  /* Setup the texture operations texture stage states */
  static void set_tex_op(const struct wined3d_gl_info *gl_info, const struct wined3d_state *state,
          BOOL isAlpha, int Stage, enum wined3d_texture_op op, uint32_t arg1, uint32_t arg2, uint32_t arg3)
-@@ -2018,6 +2264,12 @@
+@@ -2018,6 +2261,12 @@
      GLenum opr=0, invopr, src3_target, opr3_target;
      BOOL Handled = FALSE;
 
@@ -7691,7 +7689,7 @@
      TRACE("Alpha?(%d), Stage:%d Op(%s), a1(%d), a2(%d), a3(%d)\n", isAlpha, Stage, debug_d3dtop(op), arg1, arg2, arg3);
 
      /* Operations usually involve two args, src0 and src1 and are operations
-@@ -3072,6 +3324,8 @@
+@@ -3072,6 +3321,8 @@
 
      if (stage != mapped_stage) WARN("Using non 1:1 mapping: %d -> %d!\n", stage, mapped_stage);
 
@@ -7700,7 +7698,7 @@
      if (mapped_stage != WINED3D_UNMAPPED_STAGE)
      {
          if (tex_used && mapped_stage >= gl_info->limits.ffp_textures)
-@@ -3109,7 +3363,7 @@
+@@ -3109,7 +3360,7 @@
 
      /* The sampler will also activate the correct texture dimensions, so no
       * need to do it here if the sampler for this stage is dirty. */
@@ -7709,7 +7707,7 @@
          texture_activate_dimensions(wined3d_state_get_ffp_texture(state, stage), gl_info);
 
      set_tex_op(gl_info, state, FALSE, stage,
-@@ -3130,6 +3384,9 @@
+@@ -3130,6 +3381,9 @@
      DWORD op, arg1, arg2, arg0;
 
      TRACE("Setting alpha op for stage %d\n", stage);
@@ -7719,7 +7717,7 @@
      /* Do not care for enabled / disabled stages, just assign the settings. colorop disables / enables required stuff */
      if (mapped_stage != WINED3D_UNMAPPED_STAGE)
      {
-@@ -3639,6 +3896,8 @@
+@@ -3639,6 +3893,8 @@
      const struct wined3d_gl_info *gl_info = wined3d_context_gl(context)->gl_info;
      struct wined3d_matrix projection;
 
@@ -7728,7 +7726,7 @@
      gl_info->gl_ops.gl.p_glMatrixMode(GL_PROJECTION);
      checkGLcall("glMatrixMode(GL_PROJECTION)");
 
-@@ -3669,6 +3928,8 @@
+@@ -3669,6 +3925,8 @@
      BOOL wasrhw = context->last_was_rhw;
      unsigned int i;
 
@@ -7737,7 +7735,7 @@
      transformed = context->stream_info.position_transformed;
      if (transformed != context->last_was_rhw && !useVertexShaderFunction)
          updateFog = TRUE;
-@@ -3685,25 +3946,12 @@
+@@ -3685,25 +3943,12 @@
       * make sure they're properly set. */
      if (!useVertexShaderFunction)
      {
@@ -7766,7 +7764,7 @@
              transform_world(context, state, STATE_TRANSFORM(WINED3D_TS_WORLD_MATRIX(0)));
          if (!isStateDirty(context, STATE_RENDER(WINED3D_RS_COLORVERTEX)))
              context_apply_state(context, state, STATE_RENDER(WINED3D_RS_COLORVERTEX));
-@@ -3941,8 +4189,9 @@
+@@ -3941,8 +4186,9 @@
 
  static void viewport_vertexpart(struct wined3d_context *context, const struct wined3d_state *state, DWORD state_id)
  {
@@ -7778,7 +7776,7 @@
      if (!isStateDirty(context, STATE_RENDER(WINED3D_RS_POINTSCALEENABLE))
              && state->render_states[WINED3D_RS_POINTSCALEENABLE])
          state_pscale(context, state, STATE_RENDER(WINED3D_RS_POINTSCALEENABLE));
-@@ -5004,6 +5253,17 @@
+@@ -5004,6 +5250,17 @@
 
      memset(caps, 0, sizeof(*caps));
      caps->PrimitiveMiscCaps = 0;

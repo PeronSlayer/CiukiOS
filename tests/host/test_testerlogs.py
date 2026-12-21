@@ -391,8 +391,12 @@ class TesterLogs(unittest.TestCase):
             "[prof-hot] pid=62 tid=109 rank=4 samples=200 module=hl.exe rva=00012340 function=-",
             "[prof-hot] pid=62 tid=109 rank=5 samples=9 module=unmapped rva=00420000 function=-",
             "[prof-hot] pid=62 crt=748f0000 window_ms=1000 hits=79 missed=4",
+            "[prof-hot] pid=62 crt=00000000 window_ms=1000 hits=0 missed=0",
+            "[win32] cpu-window pid=62 start_ms=1000 end_ms=2000 call=DB.0.0 count=3 us=6 "
+            "call=Diagnostic.11.5 count=36 us=410",
+            "[win32] cpu-window pid=62 start_ms=1000 end_ms=2000 call=DeviceControl.2147483648.69 count=1 us=25",
             "[prof-hot] pid=62 rank=1 caller=00412345 samples=24 memmove=20 memcpy=2 memcmp=2 module=hl.exe rva=00012345",
-            "[win32] texenv pid=62 class=warn stage=0 color=4:2:1 alpha=2:2:1 format=31545844 "
+            "[win32] texenv pid=62 class=warn stage=0 color=4:2:1 alpha=2:2:1 d3dformat=31545844 "
             "has_alpha=1 key=0 blend=0 test=1 rt_alpha=0 hr=8876081e",
             "[win32] texture-created pid=62 ms=1000 d3dformat=00000015 count=16 bytes=22369600",
             "[3d] textures ms=1000 textured=384 untextured=0 lru=9 mru=99 nonalloc=6 parameters=6",
@@ -596,6 +600,7 @@ class TesterLogs(unittest.TestCase):
             '[win32] trace pid=28 tid=70 seq=36658 event=module-handle api=GetModuleHandleA module=provider.dll name_ptr=00001234 handle=70000000 status=00000000 error=0 name_flags=0 header_state=5 lfanew=00000080 image_base=70000000 image_size=00004000 headers=00000200 sections=2 export_rva=00002200 export_size=00000100 section_align=00001000 entry_rva=00001000 directories=16 tick_ms=133333',
             '[win32] trace pid=28 tid=70 seq=36657 event=module-handle api=LdrGetDllHandle module=missing.dll name_ptr=00005678 handle=00000000 status=c0000135 error=123 name_flags=0 header_state=0 lfanew=00000000 image_base=00000000 image_size=00000000 headers=00000000 sections=0 export_rva=00000000 export_size=00000000 section_align=00000000 entry_rva=00000000 directories=0 tick_ms=133333',
             '[optical] file-read session=0 file_id=37021 offset=4294964736 requested=1024 bytes=1024 first_lba=4697150 last_lba=4800000 steps=2 result=0 start_tick=1500 end_tick=1800 elapsed_ticks=300',
+            '[optical] file-read session=0 file_id=31 offset=0 requested=4 bytes=4 first_lba=41 last_lba=41 steps=1 result=0 start_tick=1500 end_tick=1800 elapsed_ticks=300 window=1 block_ticks=300 copy_ticks=0 lookups=12 lookup_ticks=5 view_builds=1',
             '[optical] file-read session=0 file_id=37022 offset=0 requested=1 bytes=0 first_lba=18446744073709551615 last_lba=18446744073709551615 steps=0 result=-2 start_tick=1800 end_tick=1800 elapsed_ticks=0',
             '[optical] trace-summary family=file-read dropped=92 total_dropped=193 window_tick=1000',
             '[optical] trace-summary family=read-result dropped=92 total_dropped=193 window_tick=1000',
@@ -609,6 +614,7 @@ class TesterLogs(unittest.TestCase):
             '[win32] trace pid=28 event=optical-file tid=73 api=SetFilePointer handle=50000008 drive=26 file_id=0 offset=4294967296 requested=0 bytes=0 result=0 ms=0 tick_ms=2003',
             '[win32] file-load-position pid=28 file=0 seq=0 seek_bytes=0 high=66614 drive=3 file_id=77',
             '[optical] read-result channel=1 unit=0 opcode=28 address=12345 bytes=65536 done=65536 ms=2787 commands=1 deadline_ms=30000 result=0 key=00 asc=00 ascq=00 sense_valid=0',
+            '[optical] read-result channel=1 unit=0 opcode=28 address=41 bytes=2048 done=2048 ms=300 commands=1 deadline_ms=30000 result=0 key=00 asc=00 ascq=00 sense_valid=0 start_tick=1500 end_tick=1800 channel_ms=0 poll_busy=0 polls=10 deferred=1 dma=1 irqs=1 irq_ms=300',
             '[optical] read-result channel=1 unit=0 opcode=a8 address=7 bytes=2048 done=0 ms=30000 commands=1 deadline_ms=30000 result=-5 key=00 asc=00 ascq=00 sense_valid=0',
             '[win32] trace pid=28 event=operation device=cdrom code=0002403e command=ffffffff in=16 out=4704 result=0 tick_ms=2000 tid=73 handle=50000008 bytes=4704 ms=7 offset=34816 sectors=2 requested=0 transferred=0 scsi_status=ffffffff sense_bytes=0 key=00 asc=00 ascq=00',
             '[win32] trace pid=28 event=operation device=cdrom code=0004d004 command=00000028 in=4780 out=4780 result=0 tick_ms=2000 tid=73 handle=50000008 bytes=62 ms=0 offset=18446744073709551615 sectors=0 requested=2048 transferred=0 scsi_status=00000002 sense_bytes=18 key=03 asc=11 ascq=05',

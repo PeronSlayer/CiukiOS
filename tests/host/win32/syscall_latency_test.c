@@ -8,6 +8,8 @@
 #include <stdarg.h>
 #include <string.h>
 #include "../../../src/kernel/proc/win32/latency.h"
+void w32_cpu_call(struct proc_thread *t,uint32_t op,uint32_t a) { (void)t;(void)op;(void)a; }
+void w32_cpu_poll(void) {}
 static unsigned slow,activity,suppressed;
 static char last[512];
 static bool irq_off;

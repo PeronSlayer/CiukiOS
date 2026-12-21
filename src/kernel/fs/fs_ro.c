@@ -544,7 +544,7 @@ static int view(struct fs_ro_volume *vol, uint64_t dir, struct fs_ro_view **out)
     if (!e) e = generated_aliases(v);
     if (!e) e = fs_ro_check(vol);
     if (e) { view_free(v); return e; }
-    v->next = vol->views; vol->views = v; vol->view_count++;
+    v->next = vol->views; vol->views = v; vol->view_count++; vol->view_builds++;
     views_trim(vol, FS_RO_VIEW_CACHE);
     *out = v; return 0;
 }
@@ -575,10 +575,17 @@ static int lookup_view(struct fs_ro_volume *v, uint64_t dir, const char *name, s
     if (v->changed) parent_note(v, hit->id, dir); /* fx-gap61 w32r4 */
     rec_node(hit, out); return 0;
 }
+static int timed_lookup(struct fs_ro_volume *v, uint64_t dir, const char *name, struct fs_ro_node *out, bool entry)
+{
+    uint32_t start=fs_now_ms();
+    int e=lookup_view(v, dir, name, out, entry);
+    if (v) { v->lookups++; v->lookup_ticks+=fs_now_ms()-start; }
+    return e;
+}
 int fs_ro_lookup(struct fs_ro_volume *v, uint64_t dir, const char *name, struct fs_ro_node *out)
-{ return lookup_view(v, dir, name, out, false); }
+{ return timed_lookup(v, dir, name, out, false); }
 int fs_ro_lookup_entry(struct fs_ro_volume *v, uint64_t dir, const char *name, struct fs_ro_node *out)
-{ return lookup_view(v, dir, name, out, true); }
+{ return timed_lookup(v, dir, name, out, true); }
 int fs_ro_next(struct fs_ro_volume *v, uint64_t dir, uint32_t *cursor, struct fs_ro_node *out)
 {
     struct fs_ro_view *names; int e = view(v, dir, &names); if (e) return e;

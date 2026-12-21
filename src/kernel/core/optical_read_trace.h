@@ -94,11 +94,19 @@ static void read_trace_drain(void *unused) {
     again=read_trace.count || (have&&!__atomic_load_n(&read_trace.summary,__ATOMIC_RELAXED)&&__atomic_load_n(&read_trace.dropped,__ATOMIC_RELAXED));
     window=read_trace.window;
     read_trace_drop(flags);
-    /* Only the deferred worker reaches the sink. Its klog publications are
-     * droppable (serial_evidence_begin checks kwork_current), never waits.
+    /* Only the deferred worker reaches the sink. The ordinary klog buffer
+     * truncates at 254 bytes. Use output.c's long, non-waiting sink for
+     * complete packet and filesystem records. Host fixtures supply a sink.
      * Eight records per 1000 producer ticks. Loss summaries have a separate
      * 1000-kernel-tick cooldown; the timer reports the final quiet delta. */
-    if(have)READ_TRACE_LOG("%s",line);
+    if(have) {
+#ifndef FS_HOST
+        extern void w32_log_nowait(const char *,...) __attribute__((weak));
+        if(w32_log_nowait) w32_log_nowait("%s",line);
+        else
+#endif
+            READ_TRACE_LOG("%s",line);
+    }
     if(dropped)READ_TRACE_SUMMARY(dropped,total,window);
     if(again)read_trace_raise();
 }

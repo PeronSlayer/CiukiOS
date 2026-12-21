@@ -36,6 +36,10 @@ struct iso_dirmap { struct iso_dirmap *next; unsigned count; struct { uint32_t j
 struct iso_state {
     uint64_t blocks, root, failures, mismatches, rounding;
     uint8_t joliet;
+    /* A hint for the last stream on this mount. Switching files or
+     * seeking drops the prediction. Never cache media bytes here. */
+    uint64_t stream_id, next_byte;
+    uint32_t window;
     /* fx-joliet83: PVD counterpart of the Joliet tree, for 8.3 aliases. */
     bool pairing;
     struct iso_dirmap *maps; /* Joliet directory extent -> PVD directory, filled root-down */
@@ -454,11 +458,22 @@ static int lookup(struct fs_ro_volume *v, uint64_t dir, const char *name, struct
     while (!(e = readdir_raw(v, dir, &c, out))) if (path_equal(name, out->name)) return 0;
     return e;
 }
-static __attribute__((noinline)) int copy_data(struct fs_ro_volume *v, uint64_t lba, uint32_t run, unsigned off, void *out, size_t n)
+struct iso_read_span {
+    uint64_t first, last;
+    uint32_t steps, window, block_ticks, copy_ticks;
+};
+static __attribute__((noinline)) int copy_data(struct fs_ro_volume *v, uint64_t lba, uint32_t run, unsigned off,
+                                              void *out, size_t n, struct iso_read_span *span)
 {
-    uint8_t data[ISO_BLOCK]; int e=block_run(v,lba,run,data); if (!e) memcpy(out,data+off,n); return e;
+    uint8_t data[ISO_BLOCK];
+    uint32_t start=fs_now_ms();
+    int e=block_run(v,lba,run,data);
+    uint32_t ready=fs_now_ms();
+    span->block_ticks+=ready-start;
+    if (!e) memcpy(out,data+off,n);
+    span->copy_ticks+=fs_now_ms()-ready;
+    return e;
 }
-struct iso_read_span { uint64_t first, last; uint32_t steps; };
 static int read_file_span(struct fs_ro_volume *v, uint64_t id, uint64_t position, void *buf, size_t bytes, size_t *done,
                           struct iso_read_span *span)
 {
@@ -466,9 +481,25 @@ static int read_file_span(struct fs_ro_volume *v, uint64_t id, uint64_t position
     if (first.flags & 2) return -FS_EISDIR;
     r = first;
     /* Validate the whole section chain BEFORE exposing any bytes. */
-    struct fs_ro_node info; e = metadata(v, id, &info); if (e) return e;
+    struct fs_ro_node info=first.node;
+    if (r.flags & 0x80) { e = metadata(v, id, &info); if (e) return e; }
     if (position >= info.size) return 0;
     if (bytes > info.size - position) bytes = (size_t)(info.size - position);
+    /* Linux v6.12 mm/readahead.c, adapted to a synchronous CDFS cache.
+     * Demand only for headers. Start a whole-block reader at two blocks
+     * and grow across consecutive reads, never across a random seek. */
+    struct iso_state *s=v->state;
+    uint32_t max=BLKDEV_READ_BYTES/ISO_BLOCK;
+    uint64_t demand=(position%ISO_BLOCK+bytes+ISO_BLOCK-1)/ISO_BLOCK;
+    uint32_t window=demand>max ? max : (uint32_t)demand;
+    if (bytes>=ISO_BLOCK && window<2) window=2;
+    if (s->window && s->stream_id==id && s->next_byte==position) {
+        uint32_t grow=s->window;
+        if (position/ISO_BLOCK!=(position+bytes)/ISO_BLOCK)
+            grow=grow<max/2 ? grow*2 : max;
+        if (grow>window) window=grow;
+    }
+    span->window=window;
     unsigned section = 0;
     while (bytes) {
         if (position >= r.bytes) {
@@ -487,9 +518,10 @@ static int read_file_span(struct fs_ro_volume *v, uint64_t id, uint64_t position
         /* Contiguous blocks left in this section; interleaved ones one by one. */
         uint64_t left = ((uint64_t)off + (r.bytes - position) + ISO_BLOCK - 1) / ISO_BLOCK;
         uint32_t run = r.unit ? 1 : left > UINT32_MAX ? UINT32_MAX : (uint32_t)left;
+        if (run>window) run=window;
         if (!span->steps) span->first=lba;
         span->last=lba;span->steps++;
-        e=copy_data(v,lba,run,off,(uint8_t *)buf+*done,n); if (e) return e;
+        e=copy_data(v,lba,run,off,(uint8_t *)buf+*done,n,span); if (e) return e;
         *done += n; position += n; bytes -= n;
         fs_service();
     }
@@ -500,16 +532,19 @@ static int read_file(struct fs_ro_volume *v, uint64_t id, uint64_t position, voi
     uint32_t start=fs_now_ms();
     struct iso_read_span span={.first=UINT64_MAX,.last=UINT64_MAX};
     int e=read_file_span(v,id,position,buf,bytes,done,&span);
+    struct iso_state *s=v->state;
+    s->stream_id=id; s->next_byte=position+*done; s->window=e ? 0 : span.window;
     uint32_t end=fs_now_ms(),elapsed=end-start;
     /* Join the provider ID used by file-load-position to actual attempted
      * sectors. These are cache traversal endpoints, not packet/retry counts
      * or a contiguous extent claim. No extra reads, names or payload bytes.
      * Native fs_now_ms uses low PIT ticks; label that domain explicitly. */
     if (e || elapsed>=250)
-        read_trace_emit(end,"[optical] file-read session=%llu file_id=%llu offset=%llu requested=%llu bytes=%llu first_lba=%llu last_lba=%llu steps=%u result=%d start_tick=%u end_tick=%u elapsed_ticks=%u",
+        read_trace_emit(end,"[optical] file-read session=%llu file_id=%llu offset=%llu requested=%llu bytes=%llu first_lba=%llu last_lba=%llu steps=%u result=%d start_tick=%u end_tick=%u elapsed_ticks=%u window=%u block_ticks=%u copy_ticks=%u lookups=%u lookup_ticks=%u view_builds=%u",
             (unsigned long long)v->start,(unsigned long long)(id+1),(unsigned long long)position,
             (unsigned long long)bytes,(unsigned long long)*done,(unsigned long long)span.first,
-            (unsigned long long)span.last,span.steps,e,start,end,elapsed);
+            (unsigned long long)span.last,span.steps,e,start,end,elapsed,span.window,span.block_ticks,span.copy_ticks,
+            v->lookups,v->lookup_ticks,v->view_builds);
     return e;
 }
 static uint32_t generation(struct fs_ro_volume *v)

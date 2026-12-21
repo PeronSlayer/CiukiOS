@@ -377,8 +377,8 @@ static unsigned readahead_count(const struct fat_volume *v, uint64_t s) {
     if (end>v->sectors) end=v->sectors;
     return (unsigned)(end-s>BLKDEV_READ_SECTORS ? BLKDEV_READ_SECTORS : end-s);
 }
-static int readsec_device(struct fat_volume *, uint64_t, void *);
-static int readsec(struct fat_volume *v, uint64_t s, void *b) {
+static int readsec_device(struct fat_volume *, uint64_t, void *, bool);
+static int readsec_mode(struct fat_volume *v, uint64_t s, void *b, bool single) {
     int interrupted=fs_request_check(); if (interrupted) return interrupted;
     for(unsigned i=0;i<v->defrag_redo_count;i++)if(v->defrag_redo_sector[i]==s) {
         memcpy(b,defrag_redo_image(v,i),512);return 0;
@@ -387,7 +387,7 @@ static int readsec(struct fat_volume *v, uint64_t s, void *b) {
     if (t && t->read_only) {
         for (unsigned i=0;i<t->read_count;i++)
             if (t->read_sectors[i]==s) { memcpy(b,read_copy(t,i),512); return 0; }
-        int e=readsec_device(v,s,b);
+        int e=readsec_device(v,s,b,single);
         if (!e) {
             unsigned page=t->read_count/FAT_TX_PAGE_SECTORS;
             if (t->read_count<FAT_TX_READ_PAGES*FAT_TX_PAGE_SECTORS && !t->read_pages[page])
@@ -407,13 +407,16 @@ static int readsec(struct fat_volume *v, uint64_t s, void *b) {
         /* The read made without the turn only warms the cache: another
          * writer may publish this sector before we resume, so the bytes we
          * use are read again under the turn (normally a cache hit). */
-        int e=readsec_device(v,s,b);
+        int e=readsec_device(v,s,b,single);
         transaction_resume(t);
         if (!e) e=t->error;
-        if (!e) e=readsec_device(v,s,b);
+        if (!e) e=readsec_device(v,s,b,single);
         return e;
     }
-    return readsec_device(v,s,b);
+    return readsec_device(v,s,b,single);
+}
+static int readsec(struct fat_volume *v, uint64_t s, void *b) {
+    return readsec_mode(v,s,b,false);
 }
 /* fx-dosvm-beta1: a logical provider has no block cache in front of FAT,
  * so a chain walk made one provider call per entry: Shadow Warrior's 4-byte
@@ -457,7 +460,7 @@ static int logical_fat_read(struct fat_volume *v, uint64_t s, void *b) {
     if (!e) lwin_put(w,v->start+s,seq,generation,b);
     return e;
 }
-static int readsec_device(struct fat_volume *v, uint64_t s, void *b) {
+static int readsec_device(struct fat_volume *v, uint64_t s, void *b, bool single) {
     if (v->cache_only) {
         if (s>=v->sectors) return corrupt(v,"sector_bounds",0);
         if (!cache_peek(v->cache,v->dev,v->start+s,b)) return 0;
@@ -478,7 +481,7 @@ static int readsec_device(struct fat_volume *v, uint64_t s, void *b) {
     } else if (v->preparing) e=blkdev_read(v->dev,v->start+s,1,b);
     else if (v->dev->logical) e=logical_fat_read(v,s,b);
     else if (v->mount_pending || v->bounded_io) e=cache_read(v->cache,v->dev,v->start+s,b);
-    else e=cache_read_ahead(v->cache,v->dev,v->start+s,readahead_count(v,s),b);
+    else e=cache_read_ahead(v->cache,v->dev,v->start+s,single ? 1 : readahead_count(v,s),b);
     if (e && (e==-FS_EQUARANTINED || v->dev->quarantined)) {
         v->ro_reasons|=FAT_RO_WRITE_ERROR;
         fat_revoke_write(v,"device_quarantined",0);
@@ -764,6 +767,10 @@ static int get_copy(struct fat_volume *v, unsigned copy, uint32_t c, uint32_t *o
     *out=x&mask(v); return 0;
 }
 int fat_get_cluster(struct fat_volume *v, uint32_t c, uint32_t *out) {
+    /* A namespace probe with its budget already spent cannot even
+     * attempt this link. Do not report a FAT fetch for that refusal. */
+    if (v->cache_only && v->cache_progress && v->cache_work>=FAT_CACHED_BUDGET)
+        return cache_charge(v,2);
     fs_read_chain_step(); fs_read_fat_sector(); /* one FAT sector fetch per link */
     if (c>=v->clusters+2) return corrupt(v,"fat_bounds",c);
     return get_copy(v,v->active_fat,c,out);
@@ -924,7 +931,7 @@ static uint32_t cluster_sector(struct fat_volume *v, uint32_t c) { return v->dat
  * 512 decodes of a walk), so a walk observes the FAT exactly as per-link
  * reads in the same non-preemptible stretch would. FAT12 entries
  * that straddle two sectors and cache-only sections keep fat_get_cluster. */
-struct fat_link_reader { uint64_t loaded; uint32_t decodes; uint8_t b[512]; };
+struct fat_link_reader { uint64_t loaded; uint32_t decodes; bool stream; uint8_t b[512]; };
 static int link_next(struct fat_volume *v, struct fat_link_reader *r, uint32_t c, uint32_t *out) {
     uint32_t off=offset(v,c);
     if (v->cache_only || !v->type || (v->type==12 && off%512==511)) return fat_get_cluster(v,c,out);
@@ -936,7 +943,11 @@ static int link_next(struct fat_volume *v, struct fat_link_reader *r, uint32_t c
     if (s!=r->loaded) {
         FS_WORK(FS_WORK_FAT_READ,v->dev->logical,1);
         r->loaded=UINT64_MAX;
-        int e=readsec(v,s,r->b); if (e) return e;
+        /* 128 FAT32 entries already describe 512 KiB at 4 KiB/cluster.
+         * Fetching 128 FAT sectors would displace data and reread the
+         * distant metadata after eviction. Keep cancellation and overlays. */
+        int e=readsec_mode(v,s,r->b,r->stream);
+        if (e) return e;
         r->loaded=s; fs_read_fat_sector();
     }
     uint32_t x=v->type==32 ? fs_rd32(r->b+off%512) : fs_rd16(r->b+off%512);
@@ -1037,6 +1048,23 @@ static void cursor_record(struct fat_cursor *cursor,uint32_t index,uint32_t clus
     for (unsigned i=slot;i;i--) cursor->runs[i]=cursor->runs[i-1];
     cursor->runs[0]=run;
 }
+/* Linux v6.12 fs/fat/cache.c: retain only verified mappings. Read the
+ * remaining consecutive links from this same FAT sector before discarding
+ * the snapshot. Never cross EOF or diagnose an undemanded bad link. */
+static void cursor_extend(struct fat_volume *v,const struct fat_entry *file,struct fat_cursor *cursor,
+                          struct fat_link_reader *reader,uint32_t index,uint32_t c) {
+    if (!reader->stream || reader->loaded==UINT64_MAX || !file->size || !v->spc) return;
+    uint32_t last=(file->size-1)/((uint32_t)v->spc*512), first=c;
+    uint64_t base=v->reserved+(uint64_t)v->active_fat*v->fat_sectors;
+    while (index<last && index+1<v->clusters && base+c/128==reader->loaded) {
+        fs_read_chain_step();
+        FS_WORK(FS_WORK_FAT_ENTRY,false,1);
+        uint32_t next=fs_rd32(reader->b+(c%128)*4)&mask(v);
+        if (next!=c+1 || !valid(v,next)) break;
+        c=next; index++;
+    }
+    if (c!=first) cursor_record(cursor,index-(c-first),first,c-first+1,1);
+}
 static bool cursor_run_valid(struct fat_volume *v,const struct fat_cursor_run *r) {
     if (!r->count || r->index>=v->clusters || r->count>v->clusters-r->index || !valid(v,r->cluster)) return false;
     int64_t last=(int64_t)r->cluster+(int64_t)(r->count-1)*r->stride;
@@ -1110,7 +1138,8 @@ static int read_cluster(struct fat_volume *v, const struct fat_entry *file,
     /* fx-q3io: links come from the held FAT sector (link_next). Each run of
      * equal strides is recorded once, as the per-link records would merge
      * it: the same verified mapping, one cursor_record per stretch. */
-    struct fat_link_reader reader={.loaded=UINT64_MAX};
+    struct fat_link_reader reader={.loaded=UINT64_MAX,
+        .stream=index-at==1 && v->type==32 && !v->cache_only && !v->dev->logical && v->cache && v->cache->adaptive};
     uint32_t run_index=at, run_first=from, run_count=1; int32_t run_stride=0;
     int e=0;
     for (uint32_t i=at;i<index;i++) {
@@ -1130,6 +1159,7 @@ static int read_cluster(struct fat_volume *v, const struct fat_entry *file,
     }
     if (run_count>1) cursor_record(cursor,run_index,run_first,run_count,run_stride);
     if (e) return e;
+    cursor_extend(v,file,cursor,&reader,index,c);
     if (lent && !(index&mask) && (index>>lent->shift)<lent->count) lent->cluster[index>>lent->shift]=c;
     *out=c; return 0;
 }
@@ -1144,9 +1174,12 @@ static int read_next_cluster(struct fat_volume *v,const struct fat_entry *file,
                 c==run_cluster(r,index-r->index)) { *next=run_cluster(r,index-r->index+1); return 0; }
         }
     }
-    int e=fat_get_cluster(v,c,next);
+    struct fat_link_reader reader={.loaded=UINT64_MAX,
+        .stream=cursor && v->type==32 && !v->cache_only && !v->dev->logical && v->cache && v->cache->adaptive};
+    int e=reader.stream ? link_next(v,&reader,c,next) : fat_get_cluster(v,c,next);
     if (!e && valid(v,*next)) {
         cursor_record(cursor,index,c,2,(int32_t)*next-(int32_t)c);
+        cursor_extend(v,file,cursor,&reader,index+1,*next);
     }
     return e;
 }
@@ -2153,6 +2186,14 @@ int fat_read_stream(struct fat_volume *v, const struct fat_entry *file, uint64_t
         pos<file->size && cluster_bytes && size<=cluster_bytes-(uint32_t)pos%cluster_bytes) {
         e=read_span(v,file,cursor,pos,buf,size,done,stream,&window);
         if (e && cursor) *cursor=(struct fat_cursor){0};
+    } else if (v->cache_only) {
+        /* A speculative namespace probe is not a failed demand. Train
+         * only a completed read. A miss goes through the full path once. */
+        e=fat_read_cursor(v,file,cursor,pos,buf,size,done);
+        if (!e) {
+            cache_stream_begin(v->cache,stream,v->dev,pos);
+            window=cache_stream_end(stream,pos,*done,true);
+        }
     } else {
         cache_stream_begin(v->cache,stream,v->dev,pos);
         e=fat_read_cursor(v,file,cursor,pos,buf,size,done);

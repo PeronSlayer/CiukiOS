@@ -140,6 +140,8 @@ static const struct { const char *start, *end, *fixup; } copy_fixups[] = {
 };
 
 #include "../core/lease_perf.h"
+#include <ciuki/cpustat.h>
+extern void w32_cpu_trap(struct proc_thread *,uint32_t,uint64_t) __attribute__((weak));
 void proc_trap_dispatch(struct trap_frame *tf)
 {
     /* fx-hangdiag: an NMI (vector 2) is never a fault of the interrupted
@@ -164,7 +166,14 @@ void proc_trap_dispatch(struct trap_frame *tf)
     struct proc_thread *thread = tf->vector == 0x80 && (tf->cs & 3) == 3 ? proc_thread_for(g_current) : 0;
     if (thread)
         thread->in_syscall = true;
+    /* Include resolved page faults and emulated instructions, even before
+     * the first syscall. Kernel copy fixups and V86 are outside this set. */
+    uint32_t vector = tf->vector;
+    bool profile = vector < 32 && (tf->cs & 3) == 3 && !(tf->eflags & (1u << 17)) &&
+                   g_current && g_current->win32 && w32_cpu_trap;
+    uint64_t start = profile && cpu_path_clock ? cpu_path_clock() : 0;
     trap_dispatch(tf);
+    if (profile) w32_cpu_trap(proc_thread_for(g_current), vector, start);
     if (thread) {
         thread->in_syscall = false;
         if (thread->process->state == PROC_STOPPING)

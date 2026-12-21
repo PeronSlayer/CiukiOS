@@ -62,7 +62,6 @@ void optical_service(struct storage *s, uint64_t now)
         struct ata_device *d = b->device;
         if (!d || now < b->next_poll) continue;
         if(media_cd_mcn_disabled && media_cd_mcn_disabled(slot))continue;
-        b->next_poll = now + OPTICAL_POLL_MS;
         /* fx-syswait: the readiness poll (TEST UNIT READY, bounded by
          * ATAPI_COMMAND_MS) runs outside the drive reservation. Windows 98
          * detects media change in the block-device layers below the file
@@ -76,7 +75,9 @@ void optical_service(struct storage *s, uint64_t now)
          * every reader checks (fs_ro_check). The reservation is taken below
          * only to expire or publish a mount. Before, the 1 s poll held the
          * whole letter across the packet (T23 run d040c98b: 661 ms). */
-        int e = atapi_ready(d);
+        int e = atapi_poll_ready(d);
+        if (e == -FS_EBUSY) continue; /* still due on the next service turn */
+        b->next_poll = now + OPTICAL_POLL_MS;
         if(!e&&media_cd_speed_media_changed)media_cd_speed_media_changed(slot,d);
         vfs_lock(&s->vfs,0);
         if (s->stopped) { vfs_unlock(&s->vfs); return; }
