@@ -802,13 +802,23 @@
   "chromefin_part10_review": {
     "review": "build/codex/evidence/chromefin-review-r2.md; directive Part 10 lead decisions",
     "pin": "OpenChrome 0.6.0 unchanged; X.Org 1.7.7 and Linux v6.1.100 unchanged",
-    "changes": "PATCHES 46a: remove DRI select-loop block/wakeup handlers after successful lazy extension init. PATCHES 47: advance every releaseContextResources stage through context_driConnection; retain stage on DRI/file-close refusal; reserve chrome_dri_release at context creation and only link at retirement. fbdev_stop_task authorizes presenter-owned recovery/power/batch stops; kept windowed CONTROL/CONTROL_REF needing a clip return EAGAIN. Records distinguish local drawable requests, modeled transport and outside-sandbox gates.",
+    "changes": "PATCHES 46a: remove DRI select-loop block/wakeup handlers after successful lazy extension init. PATCHES 47: advance every releaseContextResources stage through context_driConnection; retain stage on DRI/file-close refusal; reserve chrome_dri_release at context creation and only link at retirement. fbdev_stop_task authorizes presenter-owned recovery/power stops; the intended batch coverage required Part 11's missing changing guard. Kept windowed CONTROL/CONTROL_REF needing a clip return EAGAIN. Records distinguish local drawable requests, modeled transport and outside-sandbox gates.",
     "tests": [
       "tests/host/openchrome_xvmc_release_test.h",
       "tests/host/openchrome_application_test.h",
       "tests/host/openchrome_wgl_kernel_test.c",
       "tests/host/render3d_lease_epoch_test.c",
       "tests/host/fbdev_test.c"
+    ]
+  },
+  "chromefin_part11_review": {
+    "review": "build/codex/evidence/chromefin-review-r3.md; directive Part 11",
+    "pin": "OpenChrome 0.6.0 unchanged; X.Org 1.7.7 and Linux v6.1.100 unchanged",
+    "changes": "CiukiOS fbdev platform glue only: batch recovery and shutdown settle set changing around accelerator stop so media/Mesa retirement refuses render3d entry before re-locking the held presenter. Shutdown settle restores the previous changing state. Quarantine recovery also marks its stop task. All three clear stop-task authority after success/refusal; mode_stop keeps its ordinary-admission meaning. No upstream source or device recovery algorithm changes.",
+    "tests": [
+      "tests/host/display_driver_test.c: fake_stop checks changing, production fbdev_render3d_enter=-EBUSY and one presenter hold under batch recovery/shutdown settle; settle success/refusal and state restoration",
+      "tests/host/fbdev_test.c: quarantine recovery stop authority/exclusion and clear-on-success/refusal",
+      "tests/host/openchrome_wgl_kernel_test.c: media_change_stop keeps batch case and adds quarantine recovery/shutdown settle"
     ]
   }
 }

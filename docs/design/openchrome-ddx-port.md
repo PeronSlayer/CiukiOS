@@ -2124,3 +2124,38 @@ their fallback policy supplies no missing VIA device algorithm. The
 [DDX lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
 was checked online; exact interfaces remain pinned to 1.7.7. Part 10's
 report lists sandbox tests and the lead's LSan/i386/H1 reruns separately.
+
+## Part 11: presenter-owned batch, shutdown and quarantine stops
+
+Review r3 supersedes Part 10's batch-stop coverage claim: stop-task identity
+alone did not prevent the batch stop from re-locking its own presenter.
+Batch recovery now sets `changing` around `accel_stop`, so production
+`fbdev_render3d_enter` returns `-EBUSY` before acquiring the presenter.
+The already-marked stop task can retire XvMC through `close_device`, just
+as Mesa retirement handles that refusal. The shutdown-settle stop uses
+the same guard and restores the previous `changing` value afterwards.
+Quarantine recovery already stopped submissions; it now also sets and
+clears `mode_stop_task` around its stop. All three leave `mode_stop` false
+and clear task authority on stop success and refusal.
+
+This is platform exclusion/retirement glue, consistent with the
+[X.Org DDX lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+(VT/CloseScreen ownership and teardown) and
+[Linux 6.1 primary-file ownership](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication).
+The online lifecycle describes 1.9.3; exact source interfaces remain pinned
+to 1.7.7. The read-only Windows 98 Resource Kit `wrkc24_3.htm:202-212`
+and `wrkc26_5.htm:12-30` cover fallback policy, not presenter locking or
+VIA device algorithms. Upstream pins, device recovery, and DOS handback
+are unchanged.
+
+The production fbdev fixture's `fake_stop` checks `changing`, a real
+`fbdev_render3d_enter` refusal and exactly one presenter hold during batch
+recovery and shutdown settle. Its mutex fixture detects a second acquire.
+Settle tests cover both prior `changing` values, stop success/refusal,
+marker retention and authority clearing. A separate production fbdev
+quarantine-recovery case checks the marked stop, refusal-before-lock and
+clear-on-success/refusal. The WGL media-close composition retains its batch
+case and adds quarantine recovery and shutdown settle, checking another
+task's refusal followed by stop-task retirement and the resource baseline.
+Part 11's report records the reverted-fix regression check and sandbox
+verification separately from the lead's LSan/i386/H1 reruns.

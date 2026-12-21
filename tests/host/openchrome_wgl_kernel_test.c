@@ -340,10 +340,10 @@ static void media_file(bool window)
     } else {
         media_change_stop("display mode change",&b,true);
         /* Recovery admission also covers an orphaned revoke and kmod
-         * hand-back. Power/batch stops hold the same presenter authority
+         * hand-back. Quarantine recovery, power/batch and shutdown-settle stops hold the same presenter authority
          * while mode_stop (fb_stopping) stays false. Each keeps another
          * task's close refused, then retires on the actual stop task. */
-        const char *stops[]={"recovery/orphaned revoke/kmod hand-back","power stop","batch-recovery stop"};
+        const char *stops[]={"recovery/orphaned revoke/kmod hand-back","quarantine recovery","power stop","batch-recovery stop","shutdown settle"};
         for(unsigned i=0;i<sizeof(stops)/sizeof(stops[0]);i++) {
             media_open(&m,true);media_context(&m,&surface);
             media_change_stop(stops[i],&b,false);

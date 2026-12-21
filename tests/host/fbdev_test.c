@@ -626,6 +626,47 @@ static void power_stop_tests(void)
     g_current=saved_task;
 }
 
+static unsigned recovery_stops, recovery_calls;
+static int recovery_stop_result;
+static unsigned recovery_caps(void *ctx) { (void)ctx; return 0; }
+static bool recovery_allowed(const char *trigger, const char **why)
+{ CHECK(!strcmp(trigger,"chromefin_test")); *why=NULL; return true; }
+static int recovery_stop_op(void *ctx)
+{
+    (void)ctx;
+    CHECK(locks==1 && changing && !mode_stop && fbdev_stop_task());
+    CHECK(fbdev_render3d_enter(device.generation)==-EBUSY && locks==1);
+    recovery_stops++; return recovery_stop_result;
+}
+static int recovery_reinitialize(const char **why)
+{
+    CHECK(locks==1 && !changing && !mode_stop_task && !fbdev_stop_task());
+    recovery_calls++; *why="fixture_reinitialize_refused"; return -EIO;
+}
+static void quarantine_recovery_tests(void)
+{
+    struct task stop_task={0}; struct task *saved_task=g_current;
+    const struct display_driver *saved_adapter=adapter;
+    struct vfs *saved_vfs=accel_vfs;
+    struct display_driver driver={.id="recovery-fixture",.recoverable=recovery_allowed,.recover=recovery_reinitialize};
+    struct accel_ops ops={.stop=recovery_stop_op,.capabilities=recovery_caps};
+    device=(struct fb_device){.present=true,.handle=0,.generation=7};
+    reservation=(struct resource){.state=RS_ACTIVE,.generation=7};
+    /* No storage operation runs: recovery refuses before scheduling activation. */
+    initialized=true; changing=false; adapter=&driver; accel_vfs=(struct vfs *)&reservation; g_current=&stop_task;
+    for (unsigned fail=0;fail<2;fail++) {
+        acceleration=&ops; recovery_stop_result=fail ? -EBUSY : 0;
+        unsigned previous=recovery_calls;
+        CHECK(fbdev_accel_recover("chromefin_test")== (fail ? -EBUSY : -EIO));
+        CHECK(recovery_stops==fail+1 && recovery_calls==previous+!fail);
+        CHECK(acceleration==(fail ? &ops : NULL));
+        CHECK(!changing && !locks && !mode_stop_task && !fbdev_stop_task() && !fbdev_change_stopping());
+    }
+    acceleration=NULL; adapter=saved_adapter; accel_vfs=saved_vfs; g_current=saved_task; initialized=false;
+    memset(&device,0,sizeof(device)); memset(&reservation,0,sizeof(reservation));
+    puts("quarantine recovery: stop-task authority without re-locking the presenter; cleared after stop success/refusal PASS");
+}
+
 static void boot_fixture(bool vbe3)
 {
     memset(&g_boot, 0, sizeof(g_boot));
@@ -1048,6 +1089,7 @@ int main(void)
                         fast_row_tests(format, pads[p], pads[sp], offset, format == 1 ? 2 : 0, zero_x != 0);
     copy_fallback_tests();
     power_stop_tests();
+    quarantine_recovery_tests();
 #ifndef FBDEV_FIXTURE_SLEEP
     render3d_drain_tests();
     parked_present_tests();

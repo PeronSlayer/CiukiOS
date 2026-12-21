@@ -41,6 +41,7 @@ static bool refuse_probe, unsafe, quarantined, start_fail, marker_fail, clear_fa
 static int refuse;
 static unsigned syncs, submissions, stops, hides, yields, cursor_checks;
 static bool native_cursor;
+static bool settle_stop_active;
 static int (*pause_fn)(void *);
 static void *pause_ctx;
 unsigned pci_count(void) { return gpu_count; }
@@ -90,7 +91,10 @@ static int fake_write(void *ctx,const struct fb_rect *r,const struct fb_rect *c,
 static int fake_stop(void *ctx)
 {
     (void)ctx; CHECK(locks==1);
-    if(batch_recovery_active) CHECK(!mode_stop && mode_stop_task==g_current && fbdev_stop_task()==(g_current!=NULL));
+    if(batch_recovery_active || settle_stop_active) {
+        CHECK(!mode_stop && mode_stop_task==g_current && fbdev_stop_task()==(g_current!=NULL));
+        CHECK(changing && fbdev_render3d_enter(device.generation)==-EBUSY && locks==1);
+    }
     stops++; hides++; return stop_fail ? -EIO : 0;
 }
 static uint32_t fake_rows(void *ctx,uint32_t *first) { (void)ctx; *first=32; return quarantined ? 0 : 48; }
@@ -351,6 +355,30 @@ static void lifecycle(void)
     quarantined=true; CHECK(!fbdev_accel_request(&q) && accel_blocked);
     q.operation=CIUKI_ACCEL_COPY; q.rect=(struct ciuki_rect){0,32,0,0,4,4}; CHECK(fbdev_accel_request(&q)<0);
 }
+static void shutdown_settle_tests(void)
+{
+    struct task stop_task={0}; struct task *saved_task=g_current;
+    g_current=&stop_task;
+    for (unsigned fail=0;fail<2;fail++) for (unsigned pending=0;pending<2;pending++) {
+        setup(); activate();
+        /* The storage hook is absent in this fixture; only a volume token is needed. */
+        accel_vfs=(struct vfs *)&reservation; runtime_marker.owned=true;
+        runtime_marker.failed=runtime_marker.stopped=runtime_restart=false;
+        stop_fail=fail; changing=pending; settle_stop_active=true;
+        unsigned previous=stops;
+        fbdev_attempts_settle(true,100);
+        settle_stop_active=false;
+        CHECK(stops==previous+1 && changing==(pending!=0) && !locks);
+        CHECK(!mode_stop_task && !fbdev_stop_task() && !fbdev_change_stopping());
+        CHECK(runtime_marker.failed==(fail!=0) && runtime_marker.stopped==!fail);
+        CHECK(runtime_restart==!fail && acceleration==(fail ? &fake_ops : NULL));
+        CHECK(runtime_marker.owned==(fail!=0));
+        accel_vfs=NULL; runtime_restart=false; changing=false;
+        runtime_marker.owned=runtime_marker.failed=runtime_marker.stopped=false;
+    }
+    g_current=saved_task;
+    puts("shutdown settle: render3d refuses before taking the held presenter; stop authority/state restored on success and refusal PASS");
+}
 static void registry_status(void)
 {
     /* A retained attempt is the registry's status: the driver's own marker
@@ -480,6 +508,7 @@ int main(void)
 {
     selection(); lifecycle(); registry_status(); punting(); native_comparison(); graphics_restrictions();
     offscreen_cpu_writes();
+    shutdown_settle_tests();
 #ifdef DISPLAY_DRIVER_FAKE_LOADER
     /* every activation above loaded the stub through the worker: one keyed BEGIN per load, commit per bind */
     CHECK(module_binds>0 && module_binds==module_commits && keyed_begins==module_binds && keyed_clears<=keyed_begins);

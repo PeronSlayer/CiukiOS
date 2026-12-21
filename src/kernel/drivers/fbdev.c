@@ -3334,7 +3334,9 @@ int fbdev_accel_recover(const char *trigger)
          * in fbdev_change_begin, nothing may enter render3d or submit while
          * it runs (a 3D consumer close must not wait for this presenter). */
         changing = true;
+        mode_stop_task = g_current;
         e = accel_stop(acceleration);
+        mode_stop_task = 0;
         changing = false;
         if (e) why = "stop_refused";
         else {
@@ -3783,7 +3785,13 @@ void fbdev_attempts_settle(bool shutdown, uint32_t bound_ms)
             /* End ownership before the last storage flush, not merely an
              * idle instant followed by new commands without a marker. A
              * refused shutdown reactivates through the normal BEGIN worker. */
-            int e=acceleration ? accel_stop(acceleration) : 0;
+            int e=0;
+            if (acceleration) {
+                bool was_changing=changing;
+                changing=true; mode_stop_task=g_current;
+                e=accel_stop(acceleration);
+                mode_stop_task=0; changing=was_changing;
+            }
             if (!e) {
                 if (acceleration) runtime_restart=true;
                 acceleration=0; batch_cursor_shape=false;
@@ -4063,9 +4071,9 @@ static bool batch_recovery(void *arg)
         /* stop is also the authoritative cursor disable. Quarantine by itself
          * never authorizes CPU pixels or the desktop software cursor. */
         if (acceleration) {
-            mode_stop_task=g_current;
+            changing=true; mode_stop_task=g_current;
             e=accel_stop(acceleration);
-            mode_stop_task=0;
+            mode_stop_task=0; changing=false;
             if (!e && acceleration->cpu_ready(acceleration->ctx)) acceleration=0;
             else if (!e) e=-EIO;
         }
