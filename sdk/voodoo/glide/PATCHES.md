@@ -1,5 +1,22 @@
 # Glide3x and Glide2x sst1/cvg — changes to upstream (fx-voodoo12 rounds 2-4)
 
+## fx-tdfxfin Part 5: original scalar/RGB gamma callers (2026-12-21)
+
+`init_sst1.c` and `init_cvg.c` now forward application gamma entry points
+through the private copied `CM_VOODOO_GAMMA_VALUE` request. Complete original
+Gamma/GammaRGB bodies already retained in the kernel perform their original
+arithmetic and override policy (same pinned gamma.c files as below).
+`glue.c` resolves and copies the original process/registry/file strings,
+keeps their original first-use lifetime across session reopen, and imports
+the actual loaded control points for partial table updates. SST-1 RGB does
+not consume scalar's settings cache. No client gamma approximation or
+handwritten override policy remains. Record bounds/nonfinite inputs are
+checked independently in the kernel. The private wire header is never
+installed; the installed SDK and mandatory module exports are unchanged.
+Native four-client fixtures cover the actual adapters/transport/owner;
+existing target compiler/DLL and kernel no-FPU audits remain in force.
+No additional upstream patch, vendored byte or source license changes.
+
 ## fx-tdfxfin Part 2: select the configured client before DAC detection
 
 Front attach now uses the private `CM_VOODOO_IDENTITY` request, which reads

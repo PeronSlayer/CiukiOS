@@ -4,6 +4,17 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ciuki/abi.h>
+#include "../../src/kernel/drivers/video/voodoo/voodoo_wire.h"
+_Static_assert(CM_VOODOO_GAMMA_VALUE == 0x5du, "private original gamma command");
+_Static_assert(CM_VOODOO_GAMMA_SCALAR == 0u, "private original scalar gamma");
+_Static_assert(CM_VOODOO_GAMMA_RGB == 1u, "private original RGB gamma");
+_Static_assert(sizeof(struct cm_voodoo_gamma_value) == 140u, "private gamma record size");
+_Static_assert(__builtin_offsetof(struct cm_voodoo_gamma_value, kind) == 0u, "gamma entry kind");
+_Static_assert(__builtin_offsetof(struct cm_voodoo_gamma_value, value_bits) == 4u, "gamma binary64 values");
+_Static_assert(sizeof(((struct cm_voodoo_gamma_value *)0)->value_bits) == 24u, "three binary64 gamma values");
+_Static_assert(__builtin_offsetof(struct cm_voodoo_gamma_value, setting_bytes) == 28u, "gamma setting lengths");
+_Static_assert(__builtin_offsetof(struct cm_voodoo_gamma_value, table) == 44u, "gamma loaded table reply");
+_Static_assert(__builtin_offsetof(struct cm_voodoo_gamma_value, settings) == 140u, "gamma copied settings");
 _Static_assert(CIUKI_SYS_BLOCK_JOB == 108u, "block job syscall");
 _Static_assert(CIUKI_BLOCK_JOB_VERSION == 1u, "block job VERSION");
 _Static_assert(CIUKI_BLOCK_JOB_START == 0u, "block job START");

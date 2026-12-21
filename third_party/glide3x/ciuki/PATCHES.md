@@ -622,3 +622,113 @@ generated view with the original license and dated change notice.
 
 Explicit multisample GL/WGL visual selection and sample-state semantics
 remain incomplete; this correction and custom jitter do not implement them.
+## fx-tdfxfin Part 5: original video, gamma and runtime clock searches (2026-12-20)
+
+Same Glide pin `2f226f0f9225ce8ee83e6a4a7042981e719d19ee`. Original
+files, notices and SHA256SUMS are unchanged. `generate_init.py` now retains
+17 additional complete original functions, bringing its inventory to 100
+(36 SST-1, 64 CVG):
+
+| Original source | Additional complete functions |
+| --- | --- |
+| `video.c` (both init trees) | `sst1InitVideo`, `sst1InitFindVideoTimingStruct` |
+| `video.c` (CVG) | `sst1InitVideoBuffers`, `sst1InitVideoBorder`, `sst1InitConvertRefreshRate` |
+| `gamma.c` (both) | `sst1InitGamma`, `sst1InitGammaRGB` |
+| `dac.c` (both) | `sst1InitComputeClkParams` |
+| `dac.c` (CVG) | `sst1InitComputeClkParamsATT`, `sst1InitComputeClkParamsTI` |
+| `canopus.c` (CVG) | `sst1InitComputeClkParamsATT_Int`, `sst1SetGrxClk_Canopus` |
+
+The original complete video wrappers replace the handwritten register
+sequence in `voodoo_hw.c`. The original runtime searches replace its clock
+lookup boundary, including fractional video frequencies. The old clock
+table stays as an independent host-verified reference. Original clock
+records and searches now retain the upstream floating-point types. Their
+arithmetic runs on the existing integer-only `xddx/softfloat.c` and the
+single existing newlib 4.5.0.20241231 import (`e_pow.c`, `e_sqrt.c`,
+`s_scalbn.c`, the existing IEEE pow entry). `voodoo/build.py` links them
+privately with the hardware owner using the existing relocatable-library
+helper, exporting only `voodoo_*`. No X server objects or generic math/
+soft-float exports, FPU instruction, new vendored source or public ABI.
+`VOODOO.CKM` names this recipe instead of compiling the hardware source twice.
+Its internal module `private_recipes` list reuses the checked link helper
+without changing membership or assumptions of the DDX/shared-server registry.
+The private newlib consumer uses hash-checked complete generated pow/sqrt
+views with unsigned exponent-field shifts (original negative signed-shift
+UB). Newlib's own PATCHES.md/UPSTREAM.json records both exact expressions;
+the shared X server source selection is unchanged.
+
+Additional platform adaptations:
+
+- Timing initializers retain their original fields/literals. Each selection
+  copies the selected constant into transaction storage before any override.
+  The disabled old CVG 512x384_60 table stays disabled; its original active
+  PC-monitor replacement is selected. Logical outputs are translated to the
+  owner's private mode record. Geometry/allocation extent checks precede
+  the affected device writes; failed checks latch the existing error path.
+- Original per-process gamma statics become per-board fields. Copied INI
+  strings feed bounded decimal/scientific conversion; malformed/overflowing
+  values fail without unsafe floating-to-integer conversions. The original
+  FTOL conversion is checked for nonfinite/out-of-range output. Original
+  control-point generation, per-chip override precedence and reset brackets
+  remain. Pure CPU arithmetic consumes no device-busy wait budget.
+- CVG GammaRGB has two listed original endpoint defects: its zero predicate
+  is inverted, and green/blue use the red shift. The generated view corrects
+  the predicate and channel shifts to the neighboring routine's endpoint
+  convention and the original explanatory comment. Unit/nonlinear channel
+  fixtures assert the white endpoint and the original control points.
+- CVG's clock-dispatch wrapper drops the init7 bit that original
+  `info.c:532–534` uses in board identity, making CANOPUS_ID unreachable.
+  The generated wrapper retains that bit using the same owned read. Direct
+  Canopus integer-search/programming fixtures cover that original branch.
+- The mandatory video settling loop keeps all 200000 original reads, under
+  a separate 500 ms interval like the existing DAC service. A completed
+  interval starts the next ordinary bounded wait; faults are never renewed.
+- SST-1's final relay call receives the same deferred-switch policy as
+  CVG's `switchPassThru=false`; the add-in owner switches after qualification.
+  The original call remains available to direct initialization callers.
+  Existing post-diagnostic render-cache restoration is preserved.
+- Newly assigned storage still requires initialization and clearing before
+  a process receives it. The private owner context enforces that requirement
+  through the original initialization/clear bodies; optional original
+  no-clear/skip-video settings remain honored by direct initialization
+  callers and cannot grant access to an earlier process's pixels.
+- Original register constants use push/pop macro scopes. Canopus's unused
+  diagnostic local is marked unused; clock temporaries are zero-initialized
+  before their original field writers. Signed environment values are cast
+  to unsigned before register-mask shifts, preserving bits without C UB.
+
+Host evidence includes the canonical no-FPU/frame/symbol audit, both the
+system-libm and privately namespaced production-fdlibm register fixtures,
+nonlinear gamma/precedence, fractional PLL input, timing isolation, malformed
+numeric/extent input and fault injection into complete video entries.
+Native sanitizer objects retain their instrumentation metadata; only math
+definitions/references are namespaced for comparison with the host libm.
+
+This does not supply paired Voodoo1/2 board authority, exact arbitrary LFB
+access capture, explicit GL/WGL multisample semantics or inherited live
+SLI/AA adoption. The original one-board resource boundary remains. Complete
+application scalar/RGB caller integration is supplied by the continuation
+below. Complete
+source compilation alone is not a host or physical admission claim for
+every optional original branch. See the Part 5 report for exact results.
+
+Part 5 continuation (2026-12-21): the actual Glide3x/Glide2x SST-1/CVG
+init adapters now forward Gamma/GammaRGB through `CM_VOODOO_GAMMA_VALUE`.
+The private copied record carries fixed-width binary64 encodings and four
+resolved environment/registry/file strings, never process pointers. The
+kernel validates the complete record and nonfinite/negative arguments
+before I/O, drains the existing FIFO and calls these already-generated
+complete original bodies. Zero gamma remains accepted by the original
+arithmetic. The adapter supplies the string lookup service only; the
+original functions retain scaling, channel/global precedence and caching.
+The caller cache begins with the first application gamma entry after the
+kernel's OPEN safety ramp. Copied client settings survive session reopen
+and retire with their binding; SST-1 RGB does not initialize scalar's
+environment cache. Original hardware failures still lose the session.
+The reply contains actual loaded control points, keeping subsequent partial
+GammaTable updates coherent. Client gamma arithmetic and handwritten
+override policy are removed. Original source bytes and generated bodies
+are unchanged. Native fixtures link the real four client adapters to the
+kernel owner/model and exercise the copied request; target DLL/SDK and
+no-FPU/module checks remain required. This closes that caller gap without
+asserting the other obligations listed above.

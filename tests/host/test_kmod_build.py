@@ -19,6 +19,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch as mock_patch
@@ -1165,7 +1166,23 @@ class LoaderAgreement(unittest.TestCase):
 
 
 class RealModuleStage(unittest.TestCase):
-    """When lane display's drivers/video/cirrus/module.c exists, the whole module stage runs on it."""
+    """The real display and add-in descriptors through the complete module stage."""
+
+    def test_voodoo_private_initialization(self):
+        # Exercise the actual module stage, not only the private library
+        # helper: missing recipe integration would leave hardware/math
+        # imports unresolved here. Reuse this class's server object cache.
+        OUT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='voodoo-stage-', dir=OUT) as folder:
+            out = Path(folder)
+            spec = [m for m in BK['MODULES'] if m['name'] == 'VOODOO.CKM']
+            BK['build_modules'](out, OUT / 'real_stage/obj',
+                {'id':'t', 'hex':'00000000', 'version':'0.0.0', 'full':'0.0.0',
+                 'epoch':0, 'number':0, 'dirty':1}, modules=spec)
+            manifest = B.parse_manifest((out / 'modules/manifest.bin').read_bytes())
+            self.assertEqual([(m['name'], m['class_id']) for m in manifest['modules']], [('VOODOO.CKM', 4)])
+            names = subprocess.check_output(['llvm-nm', '-g', '--defined-only', out / 'modules/VOODOO.CKM'], text=True)
+            self.assertEqual([line.split()[-1] for line in names.splitlines()], ['ckm_module'])
 
     @unittest.skipUnless((SRC / "drivers/video/cirrus/module.c").is_file(), "drivers/video/cirrus/module.c not written yet")
     def test_real_descriptor(self):

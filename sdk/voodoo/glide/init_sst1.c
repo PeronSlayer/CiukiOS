@@ -186,25 +186,10 @@ FxBool initWrapFIFO(InitFIFOData *f) { (void)f; return FXTRUE; }
 void initSliPciOwner(FxU32 *regbase, FxU32 owner) { (void)regbase; (void)owner; }
 FxBool sst1InitSliPciOwner(FxU32 *regbase, FxU32 owner) { (void)regbase; (void)owner; return FXTRUE; }
 
-/* initvg/gamma.c sst1InitGamma: SST_RGAMMA/GGAMMA/BGAMMA/GAMMA override the
- * request per channel (read once); sst1InitGammaRGB takes its values as
- * they are. */
+/* Original Gamma/GammaRGB execute in the kernel. */
 void initGamma(double gamma)
 {
-    static int called, over_r, over_g, over_b;
-    static double gr, gg, gb;
-    if (!over_r) gr = gamma;
-    if (!over_g) gg = gamma;
-    if (!over_b) gb = gamma;
-    if (!called) {
-        const char *e;
-        called = 1;
-        if ((e = cm_voodoo_glide_getenv("SST_RGAMMA"))) { over_r = 1; gr = atof(e); }
-        if ((e = cm_voodoo_glide_getenv("SST_GGAMMA"))) { over_g = 1; gg = atof(e); }
-        if ((e = cm_voodoo_glide_getenv("SST_BGAMMA"))) { over_b = 1; gb = atof(e); }
-        if ((e = cm_voodoo_glide_getenv("SST_GAMMA"))) { over_r = over_g = over_b = 1; gr = gg = gb = atof(e); }
-    }
-    (void)cm_voodoo_glide_gamma_rgb(gr, gg, gb);
+    (void)cm_voodoo_glide_gamma(gamma);
 }
 FxBool initGammaRGB(double r, double g, double b) { return cm_voodoo_glide_gamma_rgb(r, g, b) ? FXFALSE : FXTRUE; }
 FxBool initGammaTable(FxU32 n, FxU32 *r, FxU32 *g, FxU32 *b)

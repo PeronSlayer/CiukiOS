@@ -20816,7 +20816,7 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Hardware-support evidence prose; its retained Windows path documents the historical Win32 payload, not a native installed-path operation.", "hits": [
-         ["c3093e3f6b421b7f0011de8b21bedff4eb80a8bd00ec3d2ff39784212988d818", [3468]]
+         ["942fe0d685524fa75fb6c29df8138a31df1a2b58c156683b7fe4734e231c6a2a", [3468]]
        ]}
     ],
     "config/l10n.json": [

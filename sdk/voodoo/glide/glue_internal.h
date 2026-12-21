@@ -21,10 +21,9 @@ int cm_voodoo_glide_idle(void);
 int cm_voodoo_glide_close(void);
 int cm_voodoo_glide_sync(void);
 uint32_t cm_voodoo_glide_ring_bytes(void);
-/* The init library's gamma tables (cvg/init/gamma.c, sst1/init/initvg/
- * gamma.c sst1InitGammaRGB): entry i of 256 is (FxU32)(pow(i / 255.0F,
- * 1.0F / gamma) * 255.0F + 0.5F); every eighth entry is loaded, 32 per
- * channel. */
+/* Copied original Gamma/GammaRGB calls, with environment/registry/file
+ * strings resolved here and all arithmetic/override policy in the kernel. */
+int cm_voodoo_glide_gamma(double gamma);
 int cm_voodoo_glide_gamma_rgb(double red, double green, double blue);
 /* sst1InitGammaTable: the first n (<= 32) entries change, the others keep
  * the last loaded table. */

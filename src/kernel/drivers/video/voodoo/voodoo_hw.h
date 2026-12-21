@@ -6,8 +6,9 @@
  * Glide3x cvg/init and sst1/init/initvg (register sequences, detection,
  * video buffers, relay, command FIFO, shutdown) and Linux v6.1
  * drivers/video/fbdev/sstfb.c (DAC detection and PLL programming in integer
- * arithmetic, PCI initEnable/VCLK writes). No floating point: the upstream
- * float clock tables are the integer kHz values of the same entries.
+ * arithmetic, PCI initEnable/VCLK writes). Original PLL/gamma arithmetic
+ * uses the existing integer-only soft-float/newlib implementation, privately
+ * linked into VOODOO.CKM; no kernel FPU/SIMD instructions.
  *
  * Differences from upstream, all of them bounds: every busy-wait has a
  * clock deadline and a read cap (upstream loops forever); a failed wait
@@ -18,8 +19,9 @@
  * FIFO/LFB/relay and Voodoo2 silicon/delay/monitor routines now execute
  * complete original source through checked kernel callbacks. Register
  * bring-up, information/memory sizing, clock wrappers and shutdown also
- * execute complete original functions. Full video setup/timing selection
- * and floating-point gamma entry points remain incomplete.
+ * execute complete original functions, including full video setup/timing
+ * selection, original runtime PLL searches and gamma entry points. The
+ * private generator records the complete inventory and adaptations.
  * Pure with respect to the kernel: all hardware access goes through
  * struct voodoo_io, so the host tests drive the same code on a chip model. */
 #ifndef CIUKI_VOODOO_HW_H
@@ -95,6 +97,12 @@ struct voodoo_board {
     bool grx_done;
     /* session video (sst1InitVideoBuffers) */
     const struct voodoo_mode *mode;
+    struct voodoo_mode active_mode;
+    uint32_t video_width, video_height, video_refresh, video_memoffset, video_tiles;
+    uint32_t memory_fifo, triple_buffer, init_gamma_done;
+    double gamma_values[3], user_gamma[3];
+    bool gamma_called[2], gamma_override[3];
+    bool gamma_client_called;
     uint32_t ncol, naux, mem_pages;
     bool video16, video_on;
     uint32_t memfifo_status_lwm;
@@ -144,12 +152,13 @@ int voodoo_monitor_detect(struct voodoo_board *);
 int voodoo_clear_texture_memory(struct voodoo_board *);
 /* sst1InitVgaPassCtrl: vga true gives the monitor to the primary adapter. */
 int voodoo_relay(struct voodoo_board *, bool vga);
-/* sst1InitGammaTable with a caller-computed 32-entry table per channel
- * (gamma.c sst1InitGammaRGB builds it with pow(); the kernel only loads the
- * bytes, then the fixed 33rd entry 0xffffff exactly as upstream). NULL
- * tables load the linear 1.0 control points (entry i = i * 8, the
- * original gamma 1.0 table sampled every eighth entry). */
+/* Caller-computed control points use the original GammaTable entry.
+ * Three NULL tables call original GammaRGB(1,1,1), including its per-chip
+ * initialization/INI behavior. */
 int voodoo_gamma(struct voodoo_board *, const uint8_t *red, const uint8_t *green, const uint8_t *blue);
+/* Original scalar/RGB entry with resolved copied gamma settings (R/G/B/all).
+ * A NULL settings array selects the board's original INI fallback. */
+int voodoo_gamma_value(struct voodoo_board *, bool rgb, const double values[3], const char *const settings[4]);
 /* sst1InitCmdFifo / sst1InitCmdFifoDirect (V2): memory command FIFO after
  * the session's buffers, executed offscreen, holes enabled. */
 int voodoo_cmdfifo_enable(struct voodoo_board *);

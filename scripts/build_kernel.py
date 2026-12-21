@@ -810,7 +810,8 @@ MODULES = [
      "recipes": ["drivers/video/i740/build.py"],
      "prebuilt": ["i915"]},
     {"name": "VOODOO.CKM", "class": "addin",
-     "sources": ["drivers/video/voodoo/voodoo_hw.c", "drivers/video/voodoo/voodoo_verify.c", "drivers/video/voodoo/voodoo_owner.c", "drivers/video/voodoo/driver.c", "drivers/video/voodoo/module.c"]},
+     "sources": ["drivers/video/voodoo/voodoo_verify.c", "drivers/video/voodoo/voodoo_owner.c", "drivers/video/voodoo/driver.c", "drivers/video/voodoo/module.c"],
+     "private_recipes": ["drivers/video/voodoo/build.py"]},
     {"name": "VMSVGA.CKM", "class": "display",
      "sources": ["drivers/video/vmwaresvga/engine.c", "drivers/video/vmwaresvga/driver.c", "drivers/video/vmwaresvga/io.c", "drivers/video/vmwaresvga/ddx.c", "drivers/video/vmwaresvga/vmwaresvga3d.c", "drivers/video/vmwaresvga/vmwaresvga3d_owner.c", "drivers/video/vmwaresvga/vmwgfx_owner.c", "drivers/video/vmwaresvga/module.c"],
      "recipes": ["drivers/video/vmwaresvga/ddx/build.py"],
@@ -1133,6 +1134,10 @@ def build_modules(out: Path, obj: Path, ident: dict, kernel_objects=None, work: 
         for recipe_path in spec.get("recipes", ()):      # fx-xddxinteg round 4: the family's DDX port
             objects.append(module_port_object(recipe_path, mobj, server_dir=obj,
                 nv61_link="nouveau61" in (prebuilt or {})))
+        # A private add-in library uses the same checked compile/localize
+        # primitive, without joining the DDX/shared-server recipe registry.
+        for recipe_path in spec.get("private_recipes", ()):
+            objects.append(module_port_object(recipe_path, mobj, server_dir=obj))
         for key in spec.get("prebuilt", ()):            # fx-kmod K2: combined DRI1/Linux objects, staged modules
             if prebuilt is None or key not in (prebuilt or {}):
                 if key in ("nouveau61", "i915"):         # behind NOUVEAU61_LINK / I915_LINK

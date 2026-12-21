@@ -31,6 +31,7 @@ enum {
     CM_VOODOO_QUERY_INI,       /* copied cm_voodoo_ini: original custom DAC detection */
     CM_VOODOO_OPEN_INI,        /* copied cm_voodoo_ini: detection + video, owned until CLOSE */
     CM_VOODOO_IDENTITY,        /* out: cm_voodoo_info; bound PCI identity only, no hardware access */
+    CM_VOODOO_GAMMA_VALUE,     /* copied cm_voodoo_gamma_value; original Gamma/GammaRGB */
 };
 struct cm_voodoo_info {
     uint32_t device, revision, dac, fbi_mb, tmus, tmu_mb[2];
@@ -50,6 +51,20 @@ struct cm_voodoo_read_buffer { uint32_t x, y, width, height, buffer; };
 #define CM_VOODOO_READ_BACK 1u
 #define CM_VOODOO_READ_AUX 2u
 struct cm_voodoo_gamma { uint8_t red[32], green[32], blue[32]; };
+/* Fixed-width binary64 encodings avoid native/target double alignment.
+ * Settings, in R/G/B/global order, are the resolved process/registry/file
+ * strings. A zero length means absent; other lengths include one final NUL.
+ * The complete payload is validated before I/O, never retained by pointer.
+ * On success table contains the actual loaded control points. */
+#define CM_VOODOO_GAMMA_SCALAR 0u
+#define CM_VOODOO_GAMMA_RGB 1u
+struct cm_voodoo_gamma_value {
+    uint32_t kind;
+    uint32_t value_bits[3][2];
+    uint32_t setting_bytes[4];
+    struct cm_voodoo_gamma table;
+    char settings[];
+};
 /* These private requests do not change the existing QUERY/OPEN records.
  * Text is copied and parsed before hardware access; it contains DAC/CFG
  * records, never process pointers or arbitrary MMIO/config addresses. */

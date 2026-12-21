@@ -794,3 +794,98 @@ implemented. Exact returned-pointer LFB events, explicit multisample
 GL/WGL state/per-sample semantics and inherited live SLI/AA adoption remain
 open. The Part 4 report separates those implementation gaps from sandbox
 verification exclusions; no support tier or hardware claim is promoted.
+## fx-tdfxfin Part 5: remaining original initialization
+
+Source comparison for this continuation uses Glide commit
+[`2f226f0`](https://github.com/sezero/glide/tree/2f226f0f9225ce8ee83e6a4a7042981e719d19ee),
+particularly `cvg/init/video.c`, `sst1/init/initvg/video.c`, both
+`gamma.c` files, and `cvg/init/canopus.c`. The original video callers
+mutate selected timings, honor environment overrides, initialize memory
+and clocks, and call floating-point gamma entry points. The existing
+integer clock table and handwritten video wrapper do not execute that
+whole dependency closure.
+
+The implementation retains these original bodies and uses the existing
+integer-only display soft-float runtime and single pinned newlib math
+import privately in the add-in module. Its combined object must expose
+only the owner's `voodoo_*` interface; no generic math or runtime symbol
+may escape. Canonical compiler flags and the no-FPU/frame audits apply.
+Original timing tables become per-board copies so overrides cannot mutate
+another board or session. Existing owned-access and bounded-wait services
+continue to supervise all original hardware accesses. A successful original
+return does not override a latched platform failure.
+
+Part 5 adds 17 complete original functions (100 total in these two views),
+including the whole video callers/selectors, gamma entries, runtime PLL
+searches and Canopus callees. The fixed clock table remains a host oracle.
+Each original timing initializer is copied before mutation, and the private
+owner mode is translated from the final timing. Geometry and allocation
+extents remain checked. The original source inventory, private math recipe,
+numeric adapters, fresh-storage clearing policy and every adaptation are
+listed in Glide's `ciuki/PATCHES.md` (Part 5).
+
+Two original CVG gamma-endpoint defects are corrected in the generated
+view: inverted zero predicate and green/blue values shifted into red. The
+original clock-dispatch wrapper also dropped the init7 board-identity bit
+that `info.c:532–534` adds, making the `CANOPUS_ID` branch unreachable. The
+generated view retains that bit; direct integer-clock and programming
+fixtures cover its caller. Original vendored bytes and hashes remain
+unchanged. This is not a physical Canopus qualification.
+
+`VOODOO.CKM` obtains its hardware closure from `voodoo/build.py`; the
+existing relocatable link helper keeps only `voodoo_*` global. It imports
+neither an X server nor generic math symbols. The canonical i686 object
+audit checks FPU/SIMD absence, the normal frame bound and external-symbol
+namespace. A separate sanitized native fixture runs the production fdlibm
+under private names and compares the register results with the host libm.
+The original gamma arithmetic remains intact; conversion and elapsed-time
+supervision are platform services.
+The module specification's internal `private_recipes` list keeps this
+initializer outside the DDX/shared-server recipe registry. The real module
+stage fixture covers compilation, imports/type versions, descriptor,
+manifest and the single exported `ckm_module` symbol.
+The new production-fdlibm sanitizer fixture exposed negative signed shifts
+in original pow/sqrt exponent encoding. C11 6.5.7 requires defined unsigned
+arithmetic for those bit operations; private hash-checked whole-source
+views add only the two uint32_t casts. Shared X server source selection
+and original newlib bytes/hashes are unchanged.
+
+Default kernel gamma executes original GammaRGB, and supplied control
+points execute original GammaTable. The continuation below connects
+application scalar/RGB entries to those complete original bodies too.
+Paired Voodoo1/2 authority remains unfinished.
+
+[`ARB_multisample`](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_multisample.txt)
+requires coverage/alpha controls and per-sample framebuffer semantics;
+forced physical FSAA alone is insufficient. Exact arbitrary returned-pointer
+LFB events and inherited live SLI/AA adoption remain separate obligations.
+The read-only Resource Kit `wrkc24_3.htm` display-driver/secondary-display
+sections supply platform context, not these chip algorithms. No private
+text is redistributed. Results and any unimplemented closure are recorded
+in `build/codex/tdfxfin-report.md`.
+
+Part 5 continuation source check (2026-12-21): the pinned original
+[`cvg/init/gamma.c:53–204`](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/cvg/init/gamma.c#L53-L204)
+and [`sst1/init/initvg/gamma.c:45–177`](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/sst1/init/initvg/gamma.c#L45-L177)
+were retrieved from the connected primary-source repository. CVG scales
+both scalar and RGB calls by the first resolved user settings. SST-1
+overrides scalar channels once, but its RGB entry uses the supplied values
+directly. Forward the entry kind, binary64 values and four resolved setting
+strings over a private copied request; invoke those complete original
+kernel bodies. Resolve environment/registry/file precedence in the client,
+where those platform sources live, and retain the original arithmetic and
+override policy in the kernel. Return the actual loaded control points to
+keep partial GammaTable updates consistent. No user pointer or hardware
+mapping crosses this request. Invalid layout/nonfinite arguments are
+rejected before device access. This replaces the remaining client gamma
+arithmetic and handwritten override policy; it does not close paired-board
+authority, exact LFB events, multisample semantics or inherited SLI/AA.
+
+The remaining whole-initialization caller surface also includes application
+video overrides/alternate timings. Client `init_cvg.c:find_timing` and the
+SST-1 adapter still normalize timing requests themselves; only files with
+DAC definitions cross QUERY_INI/OPEN_INI. Kernel `vinit_getenv` consequently
+does not receive every process/registry or CFG-only video setting. The new
+gamma request transports its four gamma settings only. Complete generated
+kernel video bodies and direct INI fixtures do not establish that missing
+caller transport or its optional branches.

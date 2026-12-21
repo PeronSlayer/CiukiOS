@@ -602,161 +602,1078 @@ typedef struct vinit_sst1_registers {        // THE CHIP
 } vinit_sst1_registers;
 #define VINIT_OFFSET(field) ((uint32_t)offsetof(vinit_sst1_registers, field))
 #define VINIT_TMU(n, field) ((0x800u << (n)) + VINIT_OFFSET(field))
+#pragma push_macro("GR_REFRESH_100Hz")
+#undef GR_REFRESH_100Hz
+#define GR_REFRESH_100Hz  0x6
+#pragma push_macro("GR_REFRESH_120Hz")
+#undef GR_REFRESH_120Hz
+#define GR_REFRESH_120Hz  0x8
+#pragma push_macro("GR_REFRESH_60Hz")
+#undef GR_REFRESH_60Hz
+#define GR_REFRESH_60Hz   0x0
+#pragma push_macro("GR_REFRESH_70Hz")
+#undef GR_REFRESH_70Hz
+#define GR_REFRESH_70Hz   0x1
+#pragma push_macro("GR_REFRESH_72Hz")
+#undef GR_REFRESH_72Hz
+#define GR_REFRESH_72Hz   0x2
+#pragma push_macro("GR_REFRESH_75Hz")
+#undef GR_REFRESH_75Hz
+#define GR_REFRESH_75Hz   0x3
+#pragma push_macro("GR_REFRESH_80Hz")
+#undef GR_REFRESH_80Hz
+#define GR_REFRESH_80Hz   0x4
+#pragma push_macro("GR_REFRESH_85Hz")
+#undef GR_REFRESH_85Hz
+#define GR_REFRESH_85Hz   0x7
+#pragma push_macro("GR_REFRESH_90Hz")
+#undef GR_REFRESH_90Hz
+#define GR_REFRESH_90Hz   0x5
+#pragma push_macro("GR_RESOLUTION_512x256")
+#undef GR_RESOLUTION_512x256
+#define GR_RESOLUTION_512x256   0xb
+#pragma push_macro("GR_RESOLUTION_512x384")
+#undef GR_RESOLUTION_512x384
+#define GR_RESOLUTION_512x384   0x3
+#pragma push_macro("GR_RESOLUTION_640x400")
+#undef GR_RESOLUTION_640x400
+#define GR_RESOLUTION_640x400   0x6
+#pragma push_macro("GR_RESOLUTION_640x480")
+#undef GR_RESOLUTION_640x480
+#define GR_RESOLUTION_640x480   0x7
+#pragma push_macro("GR_RESOLUTION_800x600")
+#undef GR_RESOLUTION_800x600
+#define GR_RESOLUTION_800x600   0x8
+#pragma push_macro("GR_RESOLUTION_856x480")
+#undef GR_RESOLUTION_856x480
+#define GR_RESOLUTION_856x480   0xa
+#pragma push_macro("GR_RESOLUTION_960x720")
+#undef GR_RESOLUTION_960x720
+#define GR_RESOLUTION_960x720   0x9
+#pragma push_macro("SENSE0")
+#undef SENSE0
 #define SENSE0 0xBADBEEF1
+#pragma push_macro("SENSE1")
+#undef SENSE1
 #define SENSE1 0xF2A916B5
+#pragma push_macro("SENSE2")
+#undef SENSE2
 #define SENSE2 0x92F56EB0
+#pragma push_macro("SST1_PCI_BUS_SNOOP0")
+#undef SST1_PCI_BUS_SNOOP0
 #define SST1_PCI_BUS_SNOOP0 0x44u
+#pragma push_macro("SST1_PCI_BUS_SNOOP1")
+#undef SST1_PCI_BUS_SNOOP1
 #define SST1_PCI_BUS_SNOOP1 0x48u
+#pragma push_macro("SST1_PCI_BUS_SNOOP_0")
+#undef SST1_PCI_BUS_SNOOP_0
 #define SST1_PCI_BUS_SNOOP_0 0x44u
+#pragma push_macro("SST1_PCI_BUS_SNOOP_1")
+#undef SST1_PCI_BUS_SNOOP_1
 #define SST1_PCI_BUS_SNOOP_1 0x48u
+#pragma push_macro("SST1_PCI_INIT_ENABLE")
+#undef SST1_PCI_INIT_ENABLE
 #define SST1_PCI_INIT_ENABLE 0x40u
+#pragma push_macro("SST1_PCI_VCLK_DISABLE")
+#undef SST1_PCI_VCLK_DISABLE
 #define SST1_PCI_VCLK_DISABLE 0xe0u
+#pragma push_macro("SST1_PCI_VCLK_ENABLE")
+#undef SST1_PCI_VCLK_ENABLE
 #define SST1_PCI_VCLK_ENABLE 0xc0u
+#pragma push_macro("SST_AI88")
+#undef SST_AI88
 #define SST_AI88                 (13u<<SST_TFORMAT_SHIFT)
+#pragma push_macro("SST_TFORMAT_SHIFT")
+#undef SST_TFORMAT_SHIFT
 #define SST_TFORMAT_SHIFT       8
+#pragma push_macro("SST_ALT_REGMAPPING")
+#undef SST_ALT_REGMAPPING
 #define SST_ALT_REGMAPPING              BIT(0)
+#pragma push_macro("SST_BUSY")
+#undef SST_BUSY
 #define SST_BUSY                BIT(9)
+#pragma push_macro("SST_CC_MONE")
+#undef SST_CC_MONE
 #define SST_CC_MONE              (0u<<SST_CC_MSELECT_SHIFT)
+#pragma push_macro("SST_CC_MSELECT_SHIFT")
+#undef SST_CC_MSELECT_SHIFT
 #define SST_CC_MSELECT_SHIFT    10
+#pragma push_macro("SST_CC_PASS")
+#undef SST_CC_PASS
 #define SST_CC_PASS       (SST_CC_MONE)
+#pragma push_macro("SST_CLUTDATA_BLUE_SHIFT")
+#undef SST_CLUTDATA_BLUE_SHIFT
 #define SST_CLUTDATA_BLUE_SHIFT            0
+#pragma push_macro("SST_CLUTDATA_GREEN_SHIFT")
+#undef SST_CLUTDATA_GREEN_SHIFT
 #define SST_CLUTDATA_GREEN_SHIFT           8
+#pragma push_macro("SST_CLUTDATA_INDEX_SHIFT")
+#undef SST_CLUTDATA_INDEX_SHIFT
 #define SST_CLUTDATA_INDEX_SHIFT           24
+#pragma push_macro("SST_CLUTDATA_RED_SHIFT")
+#undef SST_CLUTDATA_RED_SHIFT
 #define SST_CLUTDATA_RED_SHIFT             16
+#pragma push_macro("SST_DISEN_RD_AHEAD_WR_RD")
+#undef SST_DISEN_RD_AHEAD_WR_RD
 #define SST_DISEN_RD_AHEAD_WR_RD        BIT(31)
+#pragma push_macro("SST_DISPLAYED_BUFFER")
+#undef SST_DISPLAYED_BUFFER
 #define SST_DISPLAYED_BUFFER    (0x3u<<SST_DISPLAYED_BUFFER_SHIFT)
+#pragma push_macro("SST_DISPLAYED_BUFFER_SHIFT")
+#undef SST_DISPLAYED_BUFFER_SHIFT
 #define SST_DISPLAYED_BUFFER_SHIFT 10
+#pragma push_macro("SST_DRAM_BANKING_CONFIG")
+#undef SST_DRAM_BANKING_CONFIG
 #define SST_DRAM_BANKING_CONFIG         BIT(1)
+#pragma push_macro("SST_DRAM_REFRESH_16MS")
+#undef SST_DRAM_REFRESH_16MS
 #define SST_DRAM_REFRESH_16MS              (0x30u << SST_DRAM_REFRESH_CNTR_SHIFT)
+#pragma push_macro("SST_DRAM_REFRESH_CNTR_SHIFT")
+#undef SST_DRAM_REFRESH_CNTR_SHIFT
 #define SST_DRAM_REFRESH_CNTR_SHIFT     23
+#pragma push_macro("SST_DRAM_REFRESH_CNTR")
+#undef SST_DRAM_REFRESH_CNTR
 #define SST_DRAM_REFRESH_CNTR            (0x1FFu<<SST_DRAM_REFRESH_CNTR_SHIFT)
-#define SST_DRAWBUFFER_FRONT            (0u<<SST_DRAWBUFFER_SHIFT)
+#pragma push_macro("SST_DRAWBUFFER_BACK")
+#undef SST_DRAWBUFFER_BACK
+#define SST_DRAWBUFFER_BACK             (1u<<SST_DRAWBUFFER_SHIFT)
+#pragma push_macro("SST_DRAWBUFFER_SHIFT")
+#undef SST_DRAWBUFFER_SHIFT
 #define SST_DRAWBUFFER_SHIFT    14
+#pragma push_macro("SST_DRAWBUFFER_FRONT")
+#undef SST_DRAWBUFFER_FRONT
+#define SST_DRAWBUFFER_FRONT            (0u<<SST_DRAWBUFFER_SHIFT)
+#pragma push_macro("SST_ENDITHER")
+#undef SST_ENDITHER
 #define SST_ENDITHER            BIT(8)
+#pragma push_macro("SST_ENTEXTUREMAP")
+#undef SST_ENTEXTUREMAP
 #define SST_ENTEXTUREMAP        BIT(27)
+#pragma push_macro("SST_EN_DRAM_BANKED")
+#undef SST_EN_DRAM_BANKED
 #define SST_EN_DRAM_BANKED              BIT(20)
+#pragma push_macro("SST_EN_DRAM_RD_AHEAD_FIFO")
+#undef SST_EN_DRAM_RD_AHEAD_FIFO
 #define SST_EN_DRAM_RD_AHEAD_FIFO       BIT(21)
+#pragma push_macro("SST_EN_DRAM_REFRESH")
+#undef SST_EN_DRAM_REFRESH
 #define SST_EN_DRAM_REFRESH             BIT(22)
+#pragma push_macro("SST_EN_ENDIAN_SWAPPING")
+#undef SST_EN_ENDIAN_SWAPPING
 #define SST_EN_ENDIAN_SWAPPING             BIT(3)
+#pragma push_macro("SST_EN_FAST_RAS_READ")
+#undef SST_EN_FAST_RAS_READ
 #define SST_EN_FAST_RAS_READ            BIT(5)
+#pragma push_macro("SST_EN_FAST_RD_AHEAD_WR")
+#undef SST_EN_FAST_RD_AHEAD_WR
 #define SST_EN_FAST_RD_AHEAD_WR         BIT(7)
+#pragma push_macro("SST_EN_LFB_MEMFIFO")
+#undef SST_EN_LFB_MEMFIFO
 #define SST_EN_LFB_MEMFIFO      BIT(11)
+#pragma push_macro("SST_EN_LFB_RDAHEAD")
+#undef SST_EN_LFB_RDAHEAD
 #define SST_EN_LFB_RDAHEAD                 BIT(1)
+#pragma push_macro("SST_EN_TEX_MEMFIFO")
+#undef SST_EN_TEX_MEMFIFO
 #define SST_EN_TEX_MEMFIFO      BIT(12)
+#pragma push_macro("SST_EN_TRIPLE_BUFFERING")
+#undef SST_EN_TRIPLE_BUFFERING
+#define SST_EN_TRIPLE_BUFFERING         BIT(4)
+#pragma push_macro("SST_EN_VGA_PASSTHRU")
+#undef SST_EN_VGA_PASSTHRU
 #define SST_EN_VGA_PASSTHRU     BIT(0)
+#pragma push_macro("SST_FBIINIT0_DEFAULT")
+#undef SST_FBIINIT0_DEFAULT
 #define SST_FBIINIT0_DEFAULT               0x00000410
+#pragma push_macro("SST_FBIINIT1_DEFAULT")
+#undef SST_FBIINIT1_DEFAULT
 #define SST_FBIINIT1_DEFAULT               0x00201102
+#pragma push_macro("SST_FBIINIT2_DEFAULT")
+#undef SST_FBIINIT2_DEFAULT
 #define SST_FBIINIT2_DEFAULT               0x80000040
+#pragma push_macro("SST_FBIINIT3_DEFAULT")
+#undef SST_FBIINIT3_DEFAULT
 #define SST_FBIINIT3_DEFAULT               0x001E4000
+#pragma push_macro("SST_FBIINIT4_DEFAULT")
+#undef SST_FBIINIT4_DEFAULT
 #define SST_FBIINIT4_DEFAULT               0x00000001
+#pragma push_macro("SST_FBI_BUSY")
+#undef SST_FBI_BUSY
 #define SST_FBI_BUSY            BIT(7)
+#pragma push_macro("SST_FBI_DACTYPE_ATT")
+#undef SST_FBI_DACTYPE_ATT
 #define SST_FBI_DACTYPE_ATT                0
+#pragma push_macro("SST_FBI_DACTYPE_ICS")
+#undef SST_FBI_DACTYPE_ICS
 #define SST_FBI_DACTYPE_ICS                1
+#pragma push_macro("SST_FBI_DACTYPE_TI")
+#undef SST_FBI_DACTYPE_TI
 #define SST_FBI_DACTYPE_TI                 2
+#pragma push_macro("SST_FBI_MEM_TYPE")
+#undef SST_FBI_MEM_TYPE
 #define SST_FBI_MEM_TYPE                   (0x7u<<SST_FBI_MEM_TYPE_SHIFT)
+#pragma push_macro("SST_FBI_MEM_TYPE_SHIFT")
+#undef SST_FBI_MEM_TYPE_SHIFT
 #define SST_FBI_MEM_TYPE_SHIFT             8
+#pragma push_macro("SST_FT_CLK_DEL_ADJ")
+#undef SST_FT_CLK_DEL_ADJ
 #define SST_FT_CLK_DEL_ADJ                 (0xFu<<SST_FT_CLK_DEL_ADJ_SHIFT)
+#pragma push_macro("SST_FT_CLK_DEL_ADJ_SHIFT")
+#undef SST_FT_CLK_DEL_ADJ_SHIFT
 #define SST_FT_CLK_DEL_ADJ_SHIFT           13
+#pragma push_macro("SST_FT_CLK_DEL_ADJ_DEFAULT_R10")
+#undef SST_FT_CLK_DEL_ADJ_DEFAULT_R10
+#define SST_FT_CLK_DEL_ADJ_DEFAULT_R10  0xa
+#pragma push_macro("SST_FT_CLK_DEL_ADJ_DEFAULT_R11")
+#undef SST_FT_CLK_DEL_ADJ_DEFAULT_R11
+#define SST_FT_CLK_DEL_ADJ_DEFAULT_R11  0xa
+#pragma push_macro("SST_FT_CLK_DEL_ADJ_DEFAULT_R20")
+#undef SST_FT_CLK_DEL_ADJ_DEFAULT_R20
+#define SST_FT_CLK_DEL_ADJ_DEFAULT_R20  0x5
+#pragma push_macro("SST_FT_CLK_DEL_ADJ_DEFAULT_R21")
+#undef SST_FT_CLK_DEL_ADJ_DEFAULT_R21
+#define SST_FT_CLK_DEL_ADJ_DEFAULT_R21  0x5
+#pragma push_macro("SST_GRX_RESET")
+#undef SST_GRX_RESET
 #define SST_GRX_RESET                      BIT(1)
+#pragma push_macro("SST_INITWR_EN")
+#undef SST_INITWR_EN
 #define SST_INITWR_EN                   BIT(0)
+#pragma push_macro("SST_LFB_565")
+#undef SST_LFB_565
 #define SST_LFB_565              (0u<<SST_LFB_FORMAT_SHIFT)
+#pragma push_macro("SST_LFB_FORMAT_SHIFT")
+#undef SST_LFB_FORMAT_SHIFT
 #define SST_LFB_FORMAT_SHIFT    0
+#pragma push_macro("SST_LFB_ADDR")
+#undef SST_LFB_ADDR
 #define SST_LFB_ADDR            BIT(22)
+#pragma push_macro("SST_LFB_READBACKBUFFER")
+#undef SST_LFB_READBACKBUFFER
 #define SST_LFB_READBACKBUFFER   (1u<<SST_LFB_READBUFSELECT_SHIFT)
+#pragma push_macro("SST_LFB_READBUFSELECT_SHIFT")
+#undef SST_LFB_READBUFSELECT_SHIFT
 #define SST_LFB_READBUFSELECT_SHIFT     6
+#pragma push_macro("SST_LFB_READDEPTHABUFFER")
+#undef SST_LFB_READDEPTHABUFFER
 #define SST_LFB_READDEPTHABUFFER (2u<<SST_LFB_READBUFSELECT_SHIFT)
+#pragma push_macro("SST_LFB_READFRONTBUFFER")
+#undef SST_LFB_READFRONTBUFFER
 #define SST_LFB_READFRONTBUFFER  (0u<<SST_LFB_READBUFSELECT_SHIFT)
+#pragma push_macro("SST_LFB_READ_EN")
+#undef SST_LFB_READ_EN
 #define SST_LFB_READ_EN                 BIT(3)
+#pragma push_macro("SST_LFB_RGBALANES_ARGB")
+#undef SST_LFB_RGBALANES_ARGB
 #define SST_LFB_RGBALANES_ARGB (0u<<SST_LFB_RGBALANES_SHIFT)
+#pragma push_macro("SST_LFB_RGBALANES_SHIFT")
+#undef SST_LFB_RGBALANES_SHIFT
 #define SST_LFB_RGBALANES_SHIFT         9
+#pragma push_macro("SST_LFB_WRITEBACKBUFFER")
+#undef SST_LFB_WRITEBACKBUFFER
 #define SST_LFB_WRITEBACKBUFFER  (1u<<SST_LFB_WRITEBUFSELECT_SHIFT)
+#pragma push_macro("SST_LFB_WRITEBUFSELECT_SHIFT")
+#undef SST_LFB_WRITEBUFSELECT_SHIFT
 #define SST_LFB_WRITEBUFSELECT_SHIFT    4
+#pragma push_macro("SST_LFB_WRITEFRONTBUFFER")
+#undef SST_LFB_WRITEFRONTBUFFER
 #define SST_LFB_WRITEFRONTBUFFER (0u<<SST_LFB_WRITEBUFSELECT_SHIFT)
+#pragma push_macro("SST_LFB_ZZ")
+#undef SST_LFB_ZZ
 #define SST_LFB_ZZ               (15u<<SST_LFB_FORMAT_SHIFT)
+#pragma push_macro("SST_MEM_FIFO_BURST_HWM")
+#undef SST_MEM_FIFO_BURST_HWM
+#define SST_MEM_FIFO_BURST_HWM  (0x3Fu<<SST_MEM_FIFO_BURST_HWM_SHIFT)
+#pragma push_macro("SST_MEM_FIFO_BURST_HWM_SHIFT")
+#undef SST_MEM_FIFO_BURST_HWM_SHIFT
+#define SST_MEM_FIFO_BURST_HWM_SHIFT    25
+#pragma push_macro("SST_MEM_FIFO_EN")
+#undef SST_MEM_FIFO_EN
 #define SST_MEM_FIFO_EN         BIT(13)
+#pragma push_macro("SST_MEM_FIFO_HWM")
+#undef SST_MEM_FIFO_HWM
+#define SST_MEM_FIFO_HWM        (0x7FFu<<SST_MEM_FIFO_HWM_SHIFT)
+#pragma push_macro("SST_MEM_FIFO_HWM_SHIFT")
+#undef SST_MEM_FIFO_HWM_SHIFT
+#define SST_MEM_FIFO_HWM_SHIFT  14
+#pragma push_macro("SST_MEM_FIFO_LWM")
+#undef SST_MEM_FIFO_LWM
+#define SST_MEM_FIFO_LWM                   (0x3Fu<<SST_MEM_FIFO_LWM_SHIFT)
+#pragma push_macro("SST_MEM_FIFO_LWM_SHIFT")
+#undef SST_MEM_FIFO_LWM_SHIFT
+#define SST_MEM_FIFO_LWM_SHIFT             2
+#pragma push_macro("SST_MEM_FIFO_ROW_BASE")
+#undef SST_MEM_FIFO_ROW_BASE
+#define SST_MEM_FIFO_ROW_BASE              (0x3FFu<<SST_MEM_FIFO_ROW_BASE_SHIFT)
+#pragma push_macro("SST_MEM_FIFO_ROW_BASE_SHIFT")
+#undef SST_MEM_FIFO_ROW_BASE_SHIFT
+#define SST_MEM_FIFO_ROW_BASE_SHIFT        8
+#pragma push_macro("SST_MEM_FIFO_ROW_ROLL")
+#undef SST_MEM_FIFO_ROW_ROLL
+#define SST_MEM_FIFO_ROW_ROLL              (0x3FFu<<SST_MEM_FIFO_ROW_ROLL_SHIFT)
+#pragma push_macro("SST_MEM_FIFO_ROW_ROLL_SHIFT")
+#undef SST_MEM_FIFO_ROW_ROLL_SHIFT
+#define SST_MEM_FIFO_ROW_ROLL_SHIFT        18
+#pragma push_macro("SST_PCI_BUS_SNOOP_DEFAULT")
+#undef SST_PCI_BUS_SNOOP_DEFAULT
 #define SST_PCI_BUS_SNOOP_DEFAULT          0x0
+#pragma push_macro("SST_PCI_FIFOWR_EN")
+#undef SST_PCI_FIFOWR_EN
 #define SST_PCI_FIFOWR_EN               BIT(1)
+#pragma push_macro("SST_PCI_FIFO_LWM")
+#undef SST_PCI_FIFO_LWM
+#define SST_PCI_FIFO_LWM        (0x1Fu<<SST_PCI_FIFO_LWM_SHIFT)
+#pragma push_macro("SST_PCI_FIFO_LWM_SHIFT")
+#undef SST_PCI_FIFO_LWM_SHIFT
+#define SST_PCI_FIFO_LWM_SHIFT  6
+#pragma push_macro("SST_PCI_FIFO_RESET")
+#undef SST_PCI_FIFO_RESET
 #define SST_PCI_FIFO_RESET                 BIT(2)
+#pragma push_macro("SST_PCI_RDWS_2")
+#undef SST_PCI_RDWS_2
 #define SST_PCI_RDWS_2                     BIT(0)
+#pragma push_macro("SST_PCI_WRWS_1")
+#undef SST_PCI_WRWS_1
 #define SST_PCI_WRWS_1                  BIT(1)
+#pragma push_macro("SST_RGB565")
+#undef SST_RGB565
 #define SST_RGB565               (10u<<SST_TFORMAT_SHIFT)
+#pragma push_macro("SST_RGBSEL_C1")
+#undef SST_RGBSEL_C1
 #define SST_RGBSEL_C1            (2u<<SST_RGBSELECT_SHIFT)
+#pragma push_macro("SST_RGBSELECT_SHIFT")
+#undef SST_RGBSELECT_SHIFT
 #define SST_RGBSELECT_SHIFT     0
+#pragma push_macro("SST_RGBSEL_TREXOUT")
+#undef SST_RGBSEL_TREXOUT
 #define SST_RGBSEL_TREXOUT       SST_RGBSEL_TMUOUT
+#pragma push_macro("SST_RGBSEL_TMUOUT")
+#undef SST_RGBSEL_TMUOUT
 #define SST_RGBSEL_TMUOUT        (1u<<SST_RGBSELECT_SHIFT)
+#pragma push_macro("SST_RGBWRMASK")
+#undef SST_RGBWRMASK
 #define SST_RGBWRMASK           BIT(9)
+#pragma push_macro("SST_SCANLINE_SLV_OWNPCI")
+#undef SST_SCANLINE_SLV_OWNPCI
 #define SST_SCANLINE_SLV_OWNPCI         BIT(10)
+#pragma push_macro("SST_SLI_DETECT")
+#undef SST_SLI_DETECT
 #define SST_SLI_DETECT                     BIT(2)
+#pragma push_macro("SST_ST_FRACBITS")
+#undef SST_ST_FRACBITS
 #define SST_ST_FRACBITS 18
+#pragma push_macro("SST_SWAPBUFPENDING")
+#undef SST_SWAPBUFPENDING
+#define SST_SWAPBUFPENDING      (0x7u<<SST_SWAPBUFPENDING_SHIFT)
+#pragma push_macro("SST_SWAPBUFPENDING_SHIFT")
+#undef SST_SWAPBUFPENDING_SHIFT
+#define SST_SWAPBUFPENDING_SHIFT 28
+#pragma push_macro("SST_SWAP_ALGORITHM")
+#undef SST_SWAP_ALGORITHM
 #define SST_SWAP_ALGORITHM              (0x3u<<SST_SWAP_ALGORITHM_SHIFT)
+#pragma push_macro("SST_SWAP_ALGORITHM_SHIFT")
+#undef SST_SWAP_ALGORITHM_SHIFT
 #define SST_SWAP_ALGORITHM_SHIFT        9
+#pragma push_macro("SST_SWAP_VSYNC")
+#undef SST_SWAP_VSYNC
 #define SST_SWAP_VSYNC                   (0u<<SST_SWAP_ALGORITHM_SHIFT)
+#pragma push_macro("SST_TCA_PASS")
+#undef SST_TCA_PASS
 #define SST_TCA_PASS      (SST_TCA_MONE)
+#pragma push_macro("SST_TCA_MONE")
+#undef SST_TCA_MONE
 #define SST_TCA_MONE             (0u<<SST_TCA_MSELECT_SHIFT)
+#pragma push_macro("SST_TCA_MSELECT_SHIFT")
+#undef SST_TCA_MSELECT_SHIFT
 #define SST_TCA_MSELECT_SHIFT   23
+#pragma push_macro("SST_TCA_REPLACE")
+#undef SST_TCA_REPLACE
 #define SST_TCA_REPLACE   (SST_TCA_ZERO_OTHER | SST_TCA_ADD_CLOCAL)
+#pragma push_macro("SST_TCA_ZERO_OTHER")
+#undef SST_TCA_ZERO_OTHER
 #define SST_TCA_ZERO_OTHER      BIT(21)
+#pragma push_macro("SST_TCA_ADD_CLOCAL")
+#undef SST_TCA_ADD_CLOCAL
 #define SST_TCA_ADD_CLOCAL      BIT(27)
+#pragma push_macro("SST_TC_PASS")
+#undef SST_TC_PASS
 #define SST_TC_PASS       (SST_TC_MONE)
+#pragma push_macro("SST_TC_MONE")
+#undef SST_TC_MONE
 #define SST_TC_MONE              (0u<<SST_TC_MSELECT_SHIFT)
+#pragma push_macro("SST_TC_MSELECT_SHIFT")
+#undef SST_TC_MSELECT_SHIFT
 #define SST_TC_MSELECT_SHIFT    14
+#pragma push_macro("SST_TC_REPLACE")
+#undef SST_TC_REPLACE
 #define SST_TC_REPLACE    (SST_TC_ZERO_OTHER | SST_TC_ADD_CLOCAL)
+#pragma push_macro("SST_TC_ZERO_OTHER")
+#undef SST_TC_ZERO_OTHER
 #define SST_TC_ZERO_OTHER       BIT(12)
+#pragma push_macro("SST_TC_ADD_CLOCAL")
+#undef SST_TC_ADD_CLOCAL
 #define SST_TC_ADD_CLOCAL       BIT(18)
+#pragma push_macro("SST_TEXMAP_DISABLE")
+#undef SST_TEXMAP_DISABLE
 #define SST_TEXMAP_DISABLE                 BIT(6)
+#pragma push_macro("SST_TEX_RG_TTCII_INH")
+#undef SST_TEX_RG_TTCII_INH
 #define SST_TEX_RG_TTCII_INH               BIT(16)
+#pragma push_macro("SST_TEX_TF_CLK_DEL_ADJ")
+#undef SST_TEX_TF_CLK_DEL_ADJ
 #define SST_TEX_TF_CLK_DEL_ADJ             (0xFu<<SST_TEX_TF_CLK_DEL_ADJ_SHIFT)
+#pragma push_macro("SST_TEX_TF_CLK_DEL_ADJ_SHIFT")
+#undef SST_TEX_TF_CLK_DEL_ADJ_SHIFT
 #define SST_TEX_TF_CLK_DEL_ADJ_SHIFT       12
+#pragma push_macro("SST_TEX_TF_CLK_DEL_ADJ_DEFAULT_R10")
+#undef SST_TEX_TF_CLK_DEL_ADJ_DEFAULT_R10
+#define SST_TEX_TF_CLK_DEL_ADJ_DEFAULT_R10  0xf
+#pragma push_macro("SST_TEX_TF_CLK_DEL_ADJ_DEFAULT_R11")
+#undef SST_TEX_TF_CLK_DEL_ADJ_DEFAULT_R11
+#define SST_TEX_TF_CLK_DEL_ADJ_DEFAULT_R11  0x6
+#pragma push_macro("SST_TEX_TF_CLK_DEL_ADJ_DEFAULT_R20")
+#undef SST_TEX_TF_CLK_DEL_ADJ_DEFAULT_R20
+#define SST_TEX_TF_CLK_DEL_ADJ_DEFAULT_R20  0xf
+#pragma push_macro("SST_TEX_TF_CLK_DEL_ADJ_DEFAULT_R21")
+#undef SST_TEX_TF_CLK_DEL_ADJ_DEFAULT_R21
+#define SST_TEX_TF_CLK_DEL_ADJ_DEFAULT_R21  0x5
+#pragma push_macro("SST_TEX_TT_FIFO_SIL")
+#undef SST_TEX_TT_FIFO_SIL
 #define SST_TEX_TT_FIFO_SIL                (0xFu<<SST_TEX_TT_FIFO_SIL_SHIFT)
+#pragma push_macro("SST_TEX_TT_FIFO_SIL_SHIFT")
+#undef SST_TEX_TT_FIFO_SIL_SHIFT
 #define SST_TEX_TT_FIFO_SIL_SHIFT          7
+#pragma push_macro("SST_TEX_USE_RG_TTCII_INH")
+#undef SST_TEX_USE_RG_TTCII_INH
 #define SST_TEX_USE_RG_TTCII_INH           BIT(17)
+#pragma push_macro("SST_TF_FIFO_THRESH")
+#undef SST_TF_FIFO_THRESH
 #define SST_TF_FIFO_THRESH                 (0x1Fu<<SST_TF_FIFO_THRESH_SHIFT)
+#pragma push_macro("SST_TF_FIFO_THRESH_SHIFT")
+#undef SST_TF_FIFO_THRESH_SHIFT
 #define SST_TF_FIFO_THRESH_SHIFT           17
+#pragma push_macro("SST_TREX0INIT0_DEFAULT")
+#undef SST_TREX0INIT0_DEFAULT
 #define SST_TREX0INIT0_DEFAULT             SST_TREXINIT0_DEFAULT
+#pragma push_macro("SST_TREXINIT0_DEFAULT")
+#undef SST_TREXINIT0_DEFAULT
 #define SST_TREXINIT0_DEFAULT    ( (SST_EN_TEX_MEM_REFRESH)     | (0x020u << SST_TEX_MEM_REFRESH_SHIFT)    | (SST_TEX_MEM_PAGE_SIZE_9BITS)    | (SST_TEX_MEM_SECOND_RAS_BIT_BIT18)    | (SST_EN_TEX_MEM_SECOND_RAS)    | (SST_TEX_MEM_TYPE_EDO)    | (SST_TEX_MEM_DATA_SIZE_16BIT)    | (0 & SST_TEX_MEM_DO_EXTRA_CAS)    | (0 & SST_TEX_MEM2)  )
+#pragma push_macro("SST_EN_TEX_MEM_REFRESH")
+#undef SST_EN_TEX_MEM_REFRESH
 #define SST_EN_TEX_MEM_REFRESH             BIT(0)
+#pragma push_macro("SST_TEX_MEM_REFRESH_SHIFT")
+#undef SST_TEX_MEM_REFRESH_SHIFT
 #define SST_TEX_MEM_REFRESH_SHIFT          1
+#pragma push_macro("SST_TEX_MEM_PAGE_SIZE_9BITS")
+#undef SST_TEX_MEM_PAGE_SIZE_9BITS
 #define SST_TEX_MEM_PAGE_SIZE_9BITS        (0x1u<<SST_TEX_MEM_PAGE_SIZE_SHIFT)
+#pragma push_macro("SST_TEX_MEM_PAGE_SIZE_SHIFT")
+#undef SST_TEX_MEM_PAGE_SIZE_SHIFT
 #define SST_TEX_MEM_PAGE_SIZE_SHIFT        10
+#pragma push_macro("SST_TEX_MEM_SECOND_RAS_BIT_BIT18")
+#undef SST_TEX_MEM_SECOND_RAS_BIT_BIT18
 #define SST_TEX_MEM_SECOND_RAS_BIT_BIT18   (0x1u<<SST_TEX_MEM_SECOND_RAS_BIT_SHIFT)
+#pragma push_macro("SST_TEX_MEM_SECOND_RAS_BIT_SHIFT")
+#undef SST_TEX_MEM_SECOND_RAS_BIT_SHIFT
 #define SST_TEX_MEM_SECOND_RAS_BIT_SHIFT   12
+#pragma push_macro("SST_EN_TEX_MEM_SECOND_RAS")
+#undef SST_EN_TEX_MEM_SECOND_RAS
 #define SST_EN_TEX_MEM_SECOND_RAS          BIT(14)
+#pragma push_macro("SST_TEX_MEM_TYPE_EDO")
+#undef SST_TEX_MEM_TYPE_EDO
 #define SST_TEX_MEM_TYPE_EDO               (0x0u<<SST_TEX_MEM_TYPE_SHIFT)
+#pragma push_macro("SST_TEX_MEM_TYPE_SHIFT")
+#undef SST_TEX_MEM_TYPE_SHIFT
 #define SST_TEX_MEM_TYPE_SHIFT             15
+#pragma push_macro("SST_TEX_MEM_DATA_SIZE_16BIT")
+#undef SST_TEX_MEM_DATA_SIZE_16BIT
 #define SST_TEX_MEM_DATA_SIZE_16BIT        0x0
+#pragma push_macro("SST_TEX_MEM_DO_EXTRA_CAS")
+#undef SST_TEX_MEM_DO_EXTRA_CAS
 #define SST_TEX_MEM_DO_EXTRA_CAS           BIT(19)
+#pragma push_macro("SST_TEX_MEM2")
+#undef SST_TEX_MEM2
 #define SST_TEX_MEM2                       BIT(20)
+#pragma push_macro("SST_TREX0INIT1_DEFAULT")
+#undef SST_TREX0INIT1_DEFAULT
 #define SST_TREX0INIT1_DEFAULT              SST_TREXINIT1_DEFAULT
+#pragma push_macro("SST_TREXINIT1_DEFAULT")
+#undef SST_TREXINIT1_DEFAULT
 #define SST_TREXINIT1_DEFAULT    ( (SST_TEX_SCANLINE_INTERLEAVE_MASTER)    | (0 & SST_EN_TEX_SCANLINE_INTERLEAVE)    | (0x8u << SST_TEX_FT_FIFO_SIL_SHIFT)    | (0x8u << SST_TEX_TT_FIFO_SIL_SHIFT)    | (0xfu << SST_TEX_TF_CLK_DEL_ADJ_SHIFT)    | (0 & SST_TEX_RG_TTCII_INH)    | (0 & SST_TEX_USE_RG_TTCII_INH)    | (0 & SST_TEX_SEND_CONFIG)    | (0 & SST_TEX_RESET_FIFO)    | (0 & SST_TEX_RESET_GRX)    | (0u << SST_TEX_PALETTE_DEL_SHIFT)    | (0u << SST_TEX_SEND_CONFIG_SEL_SHIFT) )
+#pragma push_macro("SST_TEX_SCANLINE_INTERLEAVE_MASTER")
+#undef SST_TEX_SCANLINE_INTERLEAVE_MASTER
 #define SST_TEX_SCANLINE_INTERLEAVE_MASTER 0x0
+#pragma push_macro("SST_EN_TEX_SCANLINE_INTERLEAVE")
+#undef SST_EN_TEX_SCANLINE_INTERLEAVE
 #define SST_EN_TEX_SCANLINE_INTERLEAVE     BIT(1)
+#pragma push_macro("SST_TEX_FT_FIFO_SIL_SHIFT")
+#undef SST_TEX_FT_FIFO_SIL_SHIFT
 #define SST_TEX_FT_FIFO_SIL_SHIFT          2
+#pragma push_macro("SST_TEX_SEND_CONFIG")
+#undef SST_TEX_SEND_CONFIG
 #define SST_TEX_SEND_CONFIG                BIT(18)
+#pragma push_macro("SST_TEX_RESET_FIFO")
+#undef SST_TEX_RESET_FIFO
 #define SST_TEX_RESET_FIFO                 BIT(19)
+#pragma push_macro("SST_TEX_RESET_GRX")
+#undef SST_TEX_RESET_GRX
 #define SST_TEX_RESET_GRX                  BIT(20)
+#pragma push_macro("SST_TEX_PALETTE_DEL_SHIFT")
+#undef SST_TEX_PALETTE_DEL_SHIFT
 #define SST_TEX_PALETTE_DEL_SHIFT          21
+#pragma push_macro("SST_TEX_SEND_CONFIG_SEL_SHIFT")
+#undef SST_TEX_SEND_CONFIG_SEL_SHIFT
 #define SST_TEX_SEND_CONFIG_SEL_SHIFT      23
+#pragma push_macro("SST_TREX1INIT0_DEFAULT")
+#undef SST_TREX1INIT0_DEFAULT
 #define SST_TREX1INIT0_DEFAULT             SST_TREXINIT0_DEFAULT
+#pragma push_macro("SST_TREX1INIT1_DEFAULT")
+#undef SST_TREX1INIT1_DEFAULT
 #define SST_TREX1INIT1_DEFAULT              SST_TREXINIT1_DEFAULT
+#pragma push_macro("SST_TREX2INIT0_DEFAULT")
+#undef SST_TREX2INIT0_DEFAULT
 #define SST_TREX2INIT0_DEFAULT             SST_TREXINIT0_DEFAULT
+#pragma push_macro("SST_TREX2INIT1_DEFAULT")
+#undef SST_TREX2INIT1_DEFAULT
 #define SST_TREX2INIT1_DEFAULT              SST_TREXINIT1_DEFAULT
+#pragma push_macro("SST_TREX_BUSY")
+#undef SST_TREX_BUSY
 #define SST_TREX_BUSY           SST_TMU_BUSY
+#pragma push_macro("SST_TMU_BUSY")
+#undef SST_TMU_BUSY
 #define SST_TMU_BUSY            BIT(8)
+#pragma push_macro("SST_VIDEO_24BPP_EN")
+#undef SST_VIDEO_24BPP_EN
+#define SST_VIDEO_24BPP_EN              BIT(22)
+#pragma push_macro("SST_VIDEO_BLANK_EN")
+#undef SST_VIDEO_BLANK_EN
 #define SST_VIDEO_BLANK_EN              BIT(12)
+#pragma push_macro("SST_VIDEO_BLANK_OE_EN")
+#undef SST_VIDEO_BLANK_OE_EN
+#define SST_VIDEO_BLANK_OE_EN           BIT(14)
+#pragma push_macro("SST_VIDEO_BUFFER_OFFSET")
+#undef SST_VIDEO_BUFFER_OFFSET
 #define SST_VIDEO_BUFFER_OFFSET         (0x1FFu<<SST_VIDEO_BUFFER_OFFSET_SHIFT)
+#pragma push_macro("SST_VIDEO_BUFFER_OFFSET_SHIFT")
+#undef SST_VIDEO_BUFFER_OFFSET_SHIFT
 #define SST_VIDEO_BUFFER_OFFSET_SHIFT   11
+#pragma push_macro("SST_VIDEO_DATA_OE_EN")
+#undef SST_VIDEO_DATA_OE_EN
+#define SST_VIDEO_DATA_OE_EN            BIT(13)
+#pragma push_macro("SST_VIDEO_DCLK_OE_EN")
+#undef SST_VIDEO_DCLK_OE_EN
+#define SST_VIDEO_DCLK_OE_EN            BIT(16)
+#pragma push_macro("SST_VIDEO_FIFO_THRESH")
+#undef SST_VIDEO_FIFO_THRESH
+#define SST_VIDEO_FIFO_THRESH            (0x1Fu<<SST_VIDEO_FIFO_THRESH_SHIFT)
+#pragma push_macro("SST_VIDEO_FIFO_THRESH_SHIFT")
+#undef SST_VIDEO_FIFO_THRESH_SHIFT
+#define SST_VIDEO_FIFO_THRESH_SHIFT     1
+#pragma push_macro("SST_VIDEO_FILTER_EN")
+#undef SST_VIDEO_FILTER_EN
+#define SST_VIDEO_FILTER_EN             BIT(25)
+#pragma push_macro("SST_VIDEO_HBACKPORCH_SHIFT")
+#undef SST_VIDEO_HBACKPORCH_SHIFT
+#define SST_VIDEO_HBACKPORCH_SHIFT         0
+#pragma push_macro("SST_VIDEO_HSYNC_OFF_SHIFT")
+#undef SST_VIDEO_HSYNC_OFF_SHIFT
+#define SST_VIDEO_HSYNC_OFF_SHIFT          16
+#pragma push_macro("SST_VIDEO_HSYNC_ON_SHIFT")
+#undef SST_VIDEO_HSYNC_ON_SHIFT
+#define SST_VIDEO_HSYNC_ON_SHIFT           0
+#pragma push_macro("SST_VIDEO_HVSYNC_OE_EN")
+#undef SST_VIDEO_HVSYNC_OE_EN
+#define SST_VIDEO_HVSYNC_OE_EN          BIT(15)
+#pragma push_macro("SST_VIDEO_MASK")
+#undef SST_VIDEO_MASK
+#define SST_VIDEO_MASK                  0x7e7ffe00
+#pragma push_macro("SST_VIDEO_RESET")
+#undef SST_VIDEO_RESET
 #define SST_VIDEO_RESET                 BIT(8)
+#pragma push_macro("SST_VIDEO_TILES_IN_X")
+#undef SST_VIDEO_TILES_IN_X
 #define SST_VIDEO_TILES_IN_X            (0xFu<<SST_VIDEO_TILES_IN_X_SHIFT)
+#pragma push_macro("SST_VIDEO_TILES_IN_X_SHIFT")
+#undef SST_VIDEO_TILES_IN_X_SHIFT
 #define SST_VIDEO_TILES_IN_X_SHIFT      4
+#pragma push_macro("SST_VIDEO_VBACKPORCH_SHIFT")
+#undef SST_VIDEO_VBACKPORCH_SHIFT
+#define SST_VIDEO_VBACKPORCH_SHIFT         16
+#pragma push_macro("SST_VIDEO_VCLK_2X_OUTPUT_DEL_SHIFT")
+#undef SST_VIDEO_VCLK_2X_OUTPUT_DEL_SHIFT
+#define SST_VIDEO_VCLK_2X_OUTPUT_DEL_SHIFT 27
+#pragma push_macro("SST_VIDEO_VCLK_DEL_SHIFT")
+#undef SST_VIDEO_VCLK_DEL_SHIFT
+#define SST_VIDEO_VCLK_DEL_SHIFT        29
+#pragma push_macro("SST_VIDEO_VCLK_DIV2")
+#undef SST_VIDEO_VCLK_DIV2
+#define SST_VIDEO_VCLK_DIV2              (0x1u<<SST_VIDEO_VCLK_SEL_SHIFT)
+#pragma push_macro("SST_VIDEO_VCLK_SEL_SHIFT")
+#undef SST_VIDEO_VCLK_SEL_SHIFT
+#define SST_VIDEO_VCLK_SEL_SHIFT        20
+#pragma push_macro("SST_VIDEO_VCLK_SEL")
+#undef SST_VIDEO_VCLK_SEL
+#define SST_VIDEO_VCLK_SEL               (0x3u<<SST_VIDEO_VCLK_SEL_SHIFT)
+#pragma push_macro("SST_VIDEO_VID_CLK_2X")
+#undef SST_VIDEO_VID_CLK_2X
+#define SST_VIDEO_VID_CLK_2X            0x0
+#pragma push_macro("SST_VIDEO_VSYNC_OFF_SHIFT")
+#undef SST_VIDEO_VSYNC_OFF_SHIFT
+#define SST_VIDEO_VSYNC_OFF_SHIFT          16
+#pragma push_macro("SST_VIDEO_VSYNC_ON_SHIFT")
+#undef SST_VIDEO_VSYNC_ON_SHIFT
+#define SST_VIDEO_VSYNC_ON_SHIFT           0
+#pragma push_macro("SST_VIDEO_XDIM_SHIFT")
+#undef SST_VIDEO_XDIM_SHIFT
+#define SST_VIDEO_XDIM_SHIFT               0
+#pragma push_macro("SST_VIDEO_YDIM_SHIFT")
+#undef SST_VIDEO_YDIM_SHIFT
+#define SST_VIDEO_YDIM_SHIFT               16
+#pragma push_macro("SST_VRETRACE")
+#undef SST_VRETRACE
 #define SST_VRETRACE            BIT(6)
+#pragma push_macro("SST_XY_FRACBITS")
+#undef SST_XY_FRACBITS
 #define SST_XY_FRACBITS  4
+#pragma push_macro("SST_YORIGIN_TOP")
+#undef SST_YORIGIN_TOP
+#define SST_YORIGIN_TOP                  (0x3FFu<<SST_YORIGIN_TOP_SHIFT)
+#pragma push_macro("SST_YORIGIN_TOP_SHIFT")
+#undef SST_YORIGIN_TOP_SHIFT
+#define SST_YORIGIN_TOP_SHIFT           22
+#pragma push_macro("SST_ZAWRMASK")
+#undef SST_ZAWRMASK
 #define SST_ZAWRMASK            BIT(10)
+#pragma push_macro("XY_ONE")
+#undef XY_ONE
 #define XY_ONE (1u<<SST_XY_FRACBITS)
+static const struct voodoo_init_timing vinit_sst1_timing_512X256_60 = {
+    .hSyncOn = 41,
+    .hSyncOff = 626,
+    .vSyncOn = 4,
+    .vSyncOff = 286,
+    .hBackPorch = 65,
+    .vBackPorch = 24,
+    .xDimension = 512,
+    .yDimension = 256,
+    .memOffset = 64,
+    .memFifoEntries_1MB = 0x410,
+    .memFifoEntries_2MB = 0x100,
+    .memFifoEntries_4MB = 0x100,
+    .tilesInX_Over2 = 8,
+    .vFifoThreshold = 23,
+    .video16BPPIsOK = FXFALSE,
+    .video24BPPIsOK = FXTRUE,
+    .clkFreq16bpp = 23.334F,
+    .clkFreq24bpp = 23.334F,
+};
+static const struct voodoo_init_timing vinit_sst1_timing_512X384_120 = {
+    .hSyncOn = 25,
+    .hSyncOff = 650,
+    .vSyncOn = 3,
+    .vSyncOff = 409,
+    .hBackPorch = 110,
+    .vBackPorch = 25,
+    .xDimension = 512,
+    .yDimension = 384,
+    .memOffset = 96,
+    .memFifoEntries_1MB = 0x410,
+    .memFifoEntries_2MB = 0x100,
+    .memFifoEntries_4MB = 0x100,
+    .tilesInX_Over2 = 8,
+    .vFifoThreshold = 20,
+    .video16BPPIsOK = FXTRUE,
+    .video24BPPIsOK = FXTRUE,
+    .clkFreq16bpp = 33.5F,
+    .clkFreq24bpp = 67.0F,
+};
+static const struct voodoo_init_timing vinit_sst1_timing_512X384_60 = {
+    .hSyncOn = 23,
+    .hSyncOff = 640,
+    .vSyncOn = 3,
+    .vSyncOff = 411,
+    .hBackPorch = 90,
+    .vBackPorch = 24,
+    .xDimension = 512,
+    .yDimension = 384,
+    .memOffset = 96,
+    .memFifoEntries_1MB = 0x410,
+    .memFifoEntries_2MB = 0x100,
+    .memFifoEntries_4MB = 0x100,
+    .tilesInX_Over2 = 8,
+    .vFifoThreshold = 23,
+    .video16BPPIsOK = FXFALSE,
+    .video24BPPIsOK = FXTRUE,
+    .clkFreq16bpp = 33.0F,
+    .clkFreq24bpp = 33.0F,
+};
+static const struct voodoo_init_timing vinit_sst1_timing_512X384_72 = {
+    .hSyncOn = 51,
+    .hSyncOff = 591,
+    .vSyncOn = 3,
+    .vSyncOff = 430,
+    .hBackPorch = 55,
+    .vBackPorch = 25,
+    .xDimension = 512,
+    .yDimension = 384,
+    .memOffset = 96,
+    .memFifoEntries_1MB = 0x410,
+    .memFifoEntries_2MB = 0x100,
+    .memFifoEntries_4MB = 0x100,
+    .tilesInX_Over2 = 8,
+    .vFifoThreshold = 23,
+    .video16BPPIsOK = FXTRUE,
+    .video24BPPIsOK = FXTRUE,
+    .clkFreq16bpp = 20.093F,
+    .clkFreq24bpp = 40.186F,
+};
+static const struct voodoo_init_timing vinit_sst1_timing_512X384_75 = {
+    .hSyncOn = 44,
+    .hSyncOff = 616,
+    .vSyncOn = 3,
+    .vSyncOff = 415,
+    .hBackPorch = 55,
+    .vBackPorch = 25,
+    .xDimension = 512,
+    .yDimension = 384,
+    .memOffset = 96,
+    .memFifoEntries_1MB = 0x410,
+    .memFifoEntries_2MB = 0x100,
+    .memFifoEntries_4MB = 0x100,
+    .tilesInX_Over2 = 8,
+    .vFifoThreshold = 23,
+    .video16BPPIsOK = FXTRUE,
+    .video24BPPIsOK = FXTRUE,
+    .clkFreq16bpp = 20.8F,
+    .clkFreq24bpp = 41.6F,
+};
+static const struct voodoo_init_timing vinit_sst1_timing_512X384_85 = {
+    .hSyncOn = 55,
+    .hSyncOff = 599,
+    .vSyncOn = 3,
+    .vSyncOff = 401,
+    .hBackPorch = 70,
+    .vBackPorch = 16,
+    .xDimension = 512,
+    .yDimension = 384,
+    .memOffset = 96,
+    .memFifoEntries_1MB = 0x410,
+    .memFifoEntries_2MB = 0x100,
+    .memFifoEntries_4MB = 0x100,
+    .tilesInX_Over2 = 8,
+    .vFifoThreshold = 23,
+    .video16BPPIsOK = FXTRUE,
+    .video24BPPIsOK = FXTRUE,
+    .clkFreq16bpp = 22.527F,
+    .clkFreq24bpp = 45.054F,
+};
+static const struct voodoo_init_timing vinit_sst1_timing_640X400_120 = {
+    .hSyncOn = 67,
+    .hSyncOff = 798,
+    .vSyncOn = 3,
+    .vSyncOff = 424,
+    .hBackPorch = 94,
+    .vBackPorch = 16,
+    .xDimension = 640,
+    .yDimension = 400,
+    .memOffset = 150,
+    .memFifoEntries_1MB = 0x0,
+    .memFifoEntries_2MB = 0x430,
+    .memFifoEntries_4MB = 0x100,
+    .tilesInX_Over2 = 10,
+    .vFifoThreshold = 18,
+    .video16BPPIsOK = FXTRUE,
+    .video24BPPIsOK = FXTRUE,
+    .clkFreq16bpp = 44.47F,
+    .clkFreq24bpp = 88.94F,
+};
+static const struct voodoo_init_timing vinit_sst1_timing_640X400_70 = {
+    .hSyncOn = 96,
+    .hSyncOff = 704,
+    .vSyncOn = 2,
+    .vSyncOff = 447,
+    .hBackPorch = 48,
+    .vBackPorch = 35,
+    .xDimension = 640,
+    .yDimension = 400,
+    .memOffset = 150,
+    .memFifoEntries_1MB = 0x0,
+    .memFifoEntries_2MB = 0x430,
+    .memFifoEntries_4MB = 0x100,
+    .tilesInX_Over2 = 10,
+    .vFifoThreshold = 21,
+    .video16BPPIsOK = FXTRUE,
+    .video24BPPIsOK = FXTRUE,
+    .clkFreq16bpp = 25.175F,
+    .clkFreq24bpp = 50.350F,
+};
+static const struct voodoo_init_timing vinit_sst1_timing_640X400_75 = {
+    .hSyncOn = 99,
+    .hSyncOff = 733,
+    .vSyncOn = 3,
+    .vSyncOff = 429,
+    .hBackPorch = 52,
+    .vBackPorch = 25,
+    .xDimension = 640,
+    .yDimension = 400,
+    .memOffset = 150,
+    .memFifoEntries_1MB = 0x0,
+    .memFifoEntries_2MB = 0x430,
+    .memFifoEntries_4MB = 0x100,
+    .tilesInX_Over2 = 10,
+    .vFifoThreshold = 19,
+    .video16BPPIsOK = FXTRUE,
+    .video24BPPIsOK = FXTRUE,
+    .clkFreq16bpp = 27.0F,
+    .clkFreq24bpp = 54.0F,
+};
+static const struct voodoo_init_timing vinit_sst1_timing_640X400_85 = {
+    .hSyncOn = 63,
+    .hSyncOff = 767,
+    .vSyncOn = 3,
+    .vSyncOff = 442,
+    .hBackPorch = 94,
+    .vBackPorch = 41,
+    .xDimension = 640,
+    .yDimension = 400,
+    .memOffset = 150,
+    .memFifoEntries_1MB = 0x0,
+    .memFifoEntries_2MB = 0x430,
+    .memFifoEntries_4MB = 0x100,
+    .tilesInX_Over2 = 10,
+    .vFifoThreshold = 18,
+    .video16BPPIsOK = FXTRUE,
+    .video24BPPIsOK = FXTRUE,
+    .clkFreq16bpp = 31.5F,
+    .clkFreq24bpp = 63.0F,
+};
+static const struct voodoo_init_timing vinit_sst1_timing_640X480_120 = {
+    .hSyncOn = 45,
+    .hSyncOff = 785,
+    .vSyncOn = 3,
+    .vSyncOff = 506,
+    .hBackPorch = 100,
+    .vBackPorch = 18,
+    .xDimension = 640,
+    .yDimension = 480,
+    .memOffset = 150,
+    .memFifoEntries_1MB = 0x0,
+    .memFifoEntries_2MB = 0x430,
+    .memFifoEntries_4MB = 0x100,
+    .tilesInX_Over2 = 10,
+    .vFifoThreshold = 17,
+    .video16BPPIsOK = FXTRUE,
+    .video24BPPIsOK = FXTRUE,
+    .clkFreq16bpp = 50.82F,
+    .clkFreq24bpp = 101.64F,
+};
+static const struct voodoo_init_timing vinit_sst1_timing_640X480_60 = {
+    .hSyncOn = 96,
+    .hSyncOff = 704,
+    .vSyncOn = 2,
+    .vSyncOff = 523,
+    .hBackPorch = 38,
+    .vBackPorch = 25,
+    .xDimension = 640,
+    .yDimension = 480,
+    .memOffset = 150,
+    .memFifoEntries_1MB = 0x0,
+    .memFifoEntries_2MB = 0x430,
+    .memFifoEntries_4MB = 0x100,
+    .tilesInX_Over2 = 10,
+    .vFifoThreshold = 23,
+    .video16BPPIsOK = FXTRUE,
+    .video24BPPIsOK = FXTRUE,
+    .clkFreq16bpp = 25.175F,
+    .clkFreq24bpp = 50.350F,
+};
+static const struct voodoo_init_timing vinit_sst1_timing_640X480_75 = {
+    .hSyncOn = 63,
+    .hSyncOff = 775,
+    .vSyncOn = 3,
+    .vSyncOff = 497,
+    .hBackPorch = 118,
+    .vBackPorch = 16,
+    .xDimension = 640,
+    .yDimension = 480,
+    .memOffset = 150,
+    .memFifoEntries_1MB = 0x0,
+    .memFifoEntries_2MB = 0x430,
+    .memFifoEntries_4MB = 0x100,
+    .tilesInX_Over2 = 10,
+    .vFifoThreshold = 21,
+    .video16BPPIsOK = FXTRUE,
+    .video24BPPIsOK = FXTRUE,
+    .clkFreq16bpp = 31.5F,
+    .clkFreq24bpp = 63.0F,
+};
+static const struct voodoo_init_timing vinit_sst1_timing_640X480_85 = {
+    .hSyncOn = 55,
+    .hSyncOff = 776,
+    .vSyncOn = 3,
+    .vSyncOff = 506,
+    .hBackPorch = 78,
+    .vBackPorch = 25,
+    .xDimension = 640,
+    .yDimension = 480,
+    .memOffset = 150,
+    .memFifoEntries_1MB = 0x0,
+    .memFifoEntries_2MB = 0x430,
+    .memFifoEntries_4MB = 0x100,
+    .tilesInX_Over2 = 10,
+    .vFifoThreshold = 21,
+    .video16BPPIsOK = FXTRUE,
+    .video24BPPIsOK = FXTRUE,
+    .clkFreq16bpp = 36.0F,
+    .clkFreq24bpp = 72.0F,
+};
+static const struct voodoo_init_timing vinit_sst1_timing_640X502_60 = {
+    .hSyncOn = 96,
+    .hSyncOff = 704,
+    .vSyncOn = 2,
+    .vSyncOff = 523,
+    .hBackPorch = 38,
+    .vBackPorch = 15,
+    .xDimension = 640,
+    .yDimension = 502,
+    .memOffset = 160,
+    .memFifoEntries_1MB = 0x0,
+    .memFifoEntries_2MB = 0x610,
+    .memFifoEntries_4MB = 0x100,
+    .tilesInX_Over2 = 10,
+    .vFifoThreshold = 23,
+    .video16BPPIsOK = FXTRUE,
+    .video24BPPIsOK = FXTRUE,
+    .clkFreq16bpp = 25.175F,
+    .clkFreq24bpp = 50.350F,
+};
+static const struct voodoo_init_timing vinit_sst1_timing_800X600_60 = {
+    .hSyncOn = 127,
+    .hSyncOff = 927,
+    .vSyncOn = 4,
+    .vSyncOff = 624,
+    .hBackPorch = 86,
+    .vBackPorch = 23,
+    .xDimension = 800,
+    .yDimension = 600,
+    .memOffset = 247,
+    .memFifoEntries_1MB = 0x0,
+    .memFifoEntries_2MB = 0x6e2,
+    .memFifoEntries_4MB = 0x100,
+    .tilesInX_Over2 = 13,
+    .vFifoThreshold = 14,
+    .video16BPPIsOK = FXTRUE,
+    .video24BPPIsOK = FXTRUE,
+    .clkFreq16bpp = 40.0F,
+    .clkFreq24bpp = 80.0F,
+};
+static const struct voodoo_init_timing vinit_sst1_timing_800X600_75 = {
+    .hSyncOn = 79,
+    .hSyncOff = 975,
+    .vSyncOn = 3,
+    .vSyncOff = 622,
+    .hBackPorch = 158,
+    .vBackPorch = 21,
+    .xDimension = 800,
+    .yDimension = 600,
+    .memOffset = 247,
+    .memFifoEntries_1MB = 0x0,
+    .memFifoEntries_2MB = 0x6e2,
+    .memFifoEntries_4MB = 0x100,
+    .tilesInX_Over2 = 13,
+    .vFifoThreshold = 14,
+    .video16BPPIsOK = FXTRUE,
+    .video24BPPIsOK = FXTRUE,
+    .clkFreq16bpp = 49.5F,
+    .clkFreq24bpp = 99.0F,
+};
+static const struct voodoo_init_timing vinit_sst1_timing_800X600_85 = {
+    .hSyncOn = 63,
+    .hSyncOff = 983,
+    .vSyncOn = 3,
+    .vSyncOff = 628,
+    .hBackPorch = 150,
+    .vBackPorch = 27,
+    .xDimension = 800,
+    .yDimension = 600,
+    .memOffset = 247,
+    .memFifoEntries_1MB = 0x0,
+    .memFifoEntries_2MB = 0x6e2,
+    .memFifoEntries_4MB = 0x100,
+    .tilesInX_Over2 = 13,
+    .vFifoThreshold = 14,
+    .video16BPPIsOK = FXTRUE,
+    .video24BPPIsOK = FXTRUE,
+    .clkFreq16bpp = 56.25F,
+    .clkFreq24bpp = 112.5F,
+};
+static const struct voodoo_init_timing vinit_sst1_timing_800X620_60 = {
+    .hSyncOn = 127,
+    .hSyncOff = 927,
+    .vSyncOn = 4,
+    .vSyncOff = 624,
+    .hBackPorch = 86,
+    .vBackPorch = 13,
+    .xDimension = 800,
+    .yDimension = 620,
+    .memOffset = 254,
+    .memFifoEntries_1MB = 0x0,
+    .memFifoEntries_2MB = 0x0,
+    .memFifoEntries_4MB = 0x100,
+    .tilesInX_Over2 = 13,
+    .vFifoThreshold = 14,
+    .video16BPPIsOK = FXTRUE,
+    .video24BPPIsOK = FXTRUE,
+    .clkFreq16bpp = 40.0F,
+    .clkFreq24bpp = 80.0F,
+};
+static const struct voodoo_init_timing vinit_sst1_timing_856X480_60 = {
+    .hSyncOn = 136,
+    .hSyncOff = 1008,
+    .vSyncOn = 2,
+    .vSyncOff = 523,
+    .hBackPorch = 100,
+    .vBackPorch = 23,
+    .xDimension = 856,
+    .yDimension = 480,
+    .memOffset = 210,
+    .memFifoEntries_1MB = 0x0,
+    .memFifoEntries_2MB = 0x430,
+    .memFifoEntries_4MB = 0x100,
+    .tilesInX_Over2 = 14,
+    .vFifoThreshold = 14,
+    .video16BPPIsOK = FXTRUE,
+    .video24BPPIsOK = FXTRUE,
+    .clkFreq16bpp = 36.0F,
+    .clkFreq24bpp = 72.0F,
+};
+static const struct voodoo_init_timing vinit_sst1_timing_960X720_60 = {
+    .hSyncOn = 200,
+    .hSyncOff = 1013,
+    .vSyncOn = 4,
+    .vSyncOff = 750,
+    .hBackPorch = 30,
+    .vBackPorch = 23,
+    .xDimension = 960,
+    .yDimension = 720,
+    .memOffset = 338,
+    .memFifoEntries_1MB = 0x0,
+    .memFifoEntries_2MB = 0x0,
+    .memFifoEntries_4MB = 0x765,
+    .tilesInX_Over2 = 15,
+    .vFifoThreshold = 14,
+    .video16BPPIsOK = FXTRUE,
+    .video24BPPIsOK = FXTRUE,
+    .clkFreq16bpp = 56.0F,
+    .clkFreq24bpp = 112.0F,
+};
 static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitRegisters(struct voodoo_init *u, void *sstbase);
 static __attribute__((unused, noinline)) void vinit_sst1_sst1InitRenderingRegisters(struct voodoo_init *u, void *sstbase);
 static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitShutdown(struct voodoo_init *u, void *sstbase);
 static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitCalcGrxClk(struct voodoo_init *u, void *sstbase);
 static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitGrxClk(struct voodoo_init *u, void *sstbase);
+static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitComputeClkParams(struct voodoo_init *u, float freq, struct voodoo_init_clock
+    *clkTiming);
 static __attribute__((unused, noinline)) FxBool
 vinit_sst1_readAndSum4x4(struct voodoo_init *u, void *sstbase, FxU32 x, FxU32 y,
 		FxU32 *r_sum, FxU32 *g_sum, FxU32 *b_sum);
@@ -788,18 +1705,26 @@ static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitResetTmus(str
 static __attribute__((unused, noinline)) void vinit_sst1_sst1InitSetResolution(struct voodoo_init *u, void *sstbase,
     struct voodoo_init_timing *sstVideoRez, FxU32 Banked);
 static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitSetVidMode(struct voodoo_init *u, void *sstbase, FxU32 video16BPP);
-static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitSetVidClk(struct voodoo_init *u, void *sstbase, uint32_t vidClkFreq);
+static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitSetVidClk(struct voodoo_init *u, void *sstbase, float vidClkFreq);
 static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitSetGrxClk(struct voodoo_init *u, void *sstbase,
   struct voodoo_init_clock *sstGrxClk);
+static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitVideo(struct voodoo_init *u, void *sstbase,
+  int32_t screenResolution, int32_t screenRefresh,
+  struct voodoo_init_timing *altVideoTiming);
+static __attribute__((unused, noinline)) struct voodoo_init_timing * vinit_sst1_sst1InitFindVideoTimingStruct(struct voodoo_init *u, int32_t screenResolution,
+                                                                          int32_t screenRefresh);
 static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitGammaTable(struct voodoo_init *u, void *sstbase, FxU32 nentries,
 FxU32 *r, FxU32 *g, FxU32 *b);
+static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitGamma(struct voodoo_init *u, void *sstbase, double gamma);
+static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitGammaRGB(struct voodoo_init *u, void *sstbase, double gammaR,
+  double gammaG, double gammaB);
 static __attribute__((unused, noinline)) FxU32 vinit_sst1_sst1InitSliDetect(struct voodoo_init *u, void *sstbase);
 static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitRegisters(struct voodoo_init *u, void *sstbase)
 {
     (void)sstbase;
     FxU32 n, tf_fifo_thresh;
     FxU32 ft_clk_del, tf0_clk_del, tf1_clk_del, tf2_clk_del;
-    struct voodoo_init_clock sstGrxClk;
+    struct voodoo_init_clock sstGrxClk = {0};
 
     const char *envp;
     int i;
@@ -992,7 +1917,7 @@ static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitRegisters(str
     vinit_sst1_sst1InitIdleFBINoNOP(u, sstbase);
 
     /* Set clock at 16 MHz to sense TREX configuration... */
-    if(vinit_clock(u, 16000u, &sstGrxClk) == FXFALSE)
+    if(vinit_sst1_sst1InitComputeClkParams(u, (float) 16.0, &sstGrxClk) == FXFALSE)
         return(FXFALSE);
     if(vinit_sst1_sst1InitSetGrxClk(u, sstbase, &sstGrxClk) == FXFALSE)
         return(FXFALSE);
@@ -1051,7 +1976,7 @@ static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitRegisters(str
 
     /* Return all other registers to their power-on state */
     vinit_sst1_sst1InitIdleFBINoNOP(u, sstbase);
-    vinit_sst1_sst1InitSetResolution(u, sstbase, &u->timing640, 0);
+    vinit_sst1_sst1InitSetResolution(u, sstbase, vinit_timing(u, &vinit_sst1_timing_640X480_60), 0);
     vinit_sst1_sst1InitIdleFBINoNOP(u, sstbase);
 
     /* Get DRAMs up and running (refresh is already enabled)... */
@@ -1186,7 +2111,7 @@ static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitShutdown(stru
     void *sstPtr;
     FxU32 n;
     FxU32 SliEnable = u->sli;
-    struct voodoo_init_clock sstGrxClk;
+    struct voodoo_init_clock sstGrxClk = {0};
 
     if(!sstbase)
         return(FXFALSE);
@@ -1251,7 +2176,7 @@ static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitShutdown(stru
         vinit_sst1_sst1InitIdleFBINoNOP(u, sstPtr);
 
         /* Set clock at 30 MHz to reduce power consumption... */
-        vinit_clock(u, 30000u, &sstGrxClk);
+        vinit_sst1_sst1InitComputeClkParams(u, (float) 30.0, &sstGrxClk);
         if(vinit_sst1_sst1InitSetGrxClk(u, sstPtr, &sstGrxClk) == FXFALSE)
             return(FXFALSE);
         u->b->grx_done = 0;
@@ -1308,7 +2233,7 @@ static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitCalcGrxClk(st
 static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitGrxClk(struct voodoo_init *u, void *sstbase)
 {
     (void)sstbase;
-    struct voodoo_init_clock sstGrxClk;
+    struct voodoo_init_clock sstGrxClk = {0};
 
     if(vinit_check(u, sstbase) == FXFALSE)
         return(FXFALSE);
@@ -1318,11 +2243,102 @@ static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitGrxClk(struct
 
     INIT_PRINTF(("sst1InitGrxClk(): Setting up %d MHz Graphics Clock...\n",
         u->b->grx_mhz));
-    if(vinit_clock(u, vinit_mhz(u, u->b->grx_mhz),
+    if(vinit_sst1_sst1InitComputeClkParams(u, (float) u->b->grx_mhz,
       &sstGrxClk) == FXFALSE)
         return(FXFALSE);
 
     return(vinit_sst1_sst1InitSetGrxClk(u, sstbase, &sstGrxClk));
+}
+
+static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitComputeClkParams(struct voodoo_init *u, float freq, struct voodoo_init_clock
+    *clkTiming)
+{
+    float vcoFreqDivide = 0.0f, freqMultRatio, clkError;
+    float clkErrorMin;
+    FxU32 p, n, m, nPlusTwo;
+    int mPlusTwo;
+
+    /* Calculate P parameter */
+    p = 4;
+    if(((freq * (float) 1.) >= (float) 120.) &&
+       ((freq * (float) 1.) <= (float) 240.)) {
+           vcoFreqDivide = (float) 1.;
+           p = 0;
+    }
+    if(((freq * (float) 2.) >= (float) 120.) &&
+       ((freq * (float) 2.) <= (float) 240.)) {
+           vcoFreqDivide = (float) 2.;
+           p = 1;
+    }
+    if(((freq * (float) 4.) >= (float) 120.) &&
+       ((freq * (float) 4.) <= (float) 240.)) {
+           vcoFreqDivide = (float) 4.;
+           p = 2;
+    }
+    if(((freq * (float) 8.) >= (float) 120.) &&
+       ((freq * (float) 8.) <= (float) 240.)) {
+           vcoFreqDivide = (float) 8.;
+           p = 3;
+    }
+    if(p > 3)
+        return(FXFALSE);
+
+    /* Divide by 14.318 */
+    freqMultRatio = (freq * vcoFreqDivide) * (float) 0.06984216;
+
+    /* Calculate proper N and M parameters which yield the lowest error */
+    clkErrorMin = (float) 9999.; n = 0; m = 0;
+    for(nPlusTwo = 3;!u->b->fault && ( nPlusTwo < 32); nPlusTwo++) {
+#ifdef DIRECTX
+        mPlusTwo = FTOL( (((float) nPlusTwo * freqMultRatio) + (float) 0.5) );
+        clkError = ((float) mPlusTwo * ITOF_INV( nPlusTwo ) ) - freqMultRatio;
+#else
+        mPlusTwo = (int) (((float) nPlusTwo * freqMultRatio) + (float) 0.5);
+        clkError = ((float) mPlusTwo / (float) nPlusTwo) - freqMultRatio;
+#endif
+        if(clkError < (float) 0.0)
+            clkError = -clkError;
+        if((clkError < clkErrorMin) && ((mPlusTwo - 2) < 127)) {
+            clkErrorMin = clkError;
+            n = nPlusTwo - 2;
+            m = mPlusTwo - 2;
+        }
+    }
+    if(n == 0)
+        return(FXFALSE);
+
+    clkTiming->freq = freq;
+    clkTiming->clkTiming_M = m;
+    clkTiming->clkTiming_P = p;
+    clkTiming->clkTiming_N = n;
+    if(freq < (float) 37.) {
+        clkTiming->clkTiming_L = 0xa;
+        clkTiming->clkTiming_IB = 0x6;
+    } else if(freq < (float) 45.) {
+        clkTiming->clkTiming_L = 0xc;
+        clkTiming->clkTiming_IB = 0x4;
+    } else if(freq < (float) 58.) {
+        clkTiming->clkTiming_L = 0x8;
+        clkTiming->clkTiming_IB = 0x4;
+    } else if(freq < (float) 66.) {
+        clkTiming->clkTiming_L = 0xa;
+        clkTiming->clkTiming_IB = 0x6;
+    } else {
+        clkTiming->clkTiming_L = 0xa;
+        clkTiming->clkTiming_IB = 0x8;
+    }
+#if 0
+    {
+        float calc;
+
+        calc = ((float) 14.318 * (float) (m + 2)) /
+            ((float) (n + 2) * vcoFreqDivide);
+        printf("freq:%.3f  calc:%.3f\n", freq, calc);
+        printf("m:%d p:%d n:%d\n", m, p, n);
+        fflush(stdout);
+    }
+#endif
+    return(FXTRUE);
 }
 
 static __attribute__((unused, noinline)) FxBool
@@ -1643,7 +2659,7 @@ static __attribute__((unused, noinline)) int vinit_sst1_fbiMemSize(struct voodoo
 	if(vinit_sst1_sst1InitSliDetect(u, sstbase))
 		/* SLI cannot support 4 MBytes... */
 		goto check2MByte;
-	vinit_sst1_sst1InitSetResolution(u, sstbase, &u->timing800, 1);
+	vinit_sst1_sst1InitSetResolution(u, sstbase, vinit_timing(u, &vinit_sst1_timing_800X600_60), 1);
 	vinit_sst1_sst1InitIdleFBI(u, sstbase);
 
 	vinit_write(u, sstbase, VINIT_OFFSET(lfbMode), SST_LFB_ZZ | SST_LFB_WRITEFRONTBUFFER |
@@ -1670,7 +2686,7 @@ static __attribute__((unused, noinline)) int vinit_sst1_fbiMemSize(struct voodoo
 check2MByte:
 	/* Check for 2 MBytes... */
 	/* Write to color buffer in 640x480 resolution */
-	vinit_sst1_sst1InitSetResolution(u, sstbase, &u->timing640, 0);
+	vinit_sst1_sst1InitSetResolution(u, sstbase, vinit_timing(u, &vinit_sst1_timing_640X480_60), 0);
 	vinit_write(u, sstbase, VINIT_OFFSET(lfbMode), SST_LFB_565 | SST_LFB_WRITEFRONTBUFFER |
 		SST_LFB_READFRONTBUFFER);
 	vinit_sst1_sst1InitIdleFBI(u, sstbase);
@@ -2148,7 +3164,7 @@ static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitSetVidMode(st
     }
 }
 
-static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitSetVidClk(struct voodoo_init *u, void *sstbase, uint32_t vidClkFreq)
+static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitSetVidClk(struct voodoo_init *u, void *sstbase, float vidClkFreq)
 {
     (void)sstbase;
     struct voodoo_init_clock vidClkTiming;
@@ -2161,7 +3177,7 @@ static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitSetVidClk(str
     if(vinit_check(u, sstbase) == FXFALSE)
         return(FXFALSE);
 
-    if(vinit_clock(u, vidClkFreq, &vidClkTiming) == FXFALSE)
+    if(vinit_sst1_sst1InitComputeClkParams(u, vidClkFreq, &vidClkTiming) == FXFALSE)
         return(FXFALSE);
 
     INIT_PRINTF(("sst1InitSetVidClk(): Setting up %.2f MHz Video Clock...\n",
@@ -2210,6 +3226,946 @@ static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitSetGrxClk(str
         return(vinit_sst1_sst1InitResetTmus(u, sstbase));
     }
     return(FXTRUE);
+}
+
+static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitVideo(struct voodoo_init *u, void *sstbase,
+  int32_t screenResolution, int32_t screenRefresh,
+  struct voodoo_init_timing *altVideoTiming)
+{
+    (void)sstbase;
+    FxU32 n, vtmp;
+
+    struct voodoo_init_timing *sstVideoRez;
+    FxU32 sst1MonitorRefresh;
+    FxU32 sst1MonitorRez;
+    FxU32 video16BPP;
+    FxU32 memFifoEntries;
+    FxU32 memFifoLwm, memFifoHwm, pciFifoLwm;
+    FxU32 vInClkDel, vOutClkDel;
+    FxU32 tf0_clk_del, tf1_clk_del, tf2_clk_del;
+    FxU32 ft_clk_del;
+#ifndef DIRECTX
+    float vidClkFreq;
+#endif
+    const char *envp;
+    int envval;
+
+    if(!vinit_check(u, sstbase))
+        return(FXFALSE);
+
+    if(vinit_check(u, sstbase) == FXFALSE)
+        return(FXFALSE);
+
+    if(vinit_getenv(u, ("SST_IGNORE_INIT_VIDEO"))) {
+        INIT_PRINTF(("WARNING: Ignoring sst1InitVideo()...\n"));
+        vinit_sst1_sst1InitIdleFBINoNOP(u, sstbase);
+        return(FXTRUE);
+    }
+
+    switch(screenResolution) {
+        case(GR_RESOLUTION_512x256):
+            sst1MonitorRez = 512256;
+            u->b->video_width = 512;
+            u->b->video_height = 256;
+            break;
+        case(GR_RESOLUTION_512x384):
+            sst1MonitorRez = 512;
+            u->b->video_width = 512;
+            u->b->video_height = 384;
+            break;
+        case(GR_RESOLUTION_640x400):
+            sst1MonitorRez = 640400;
+            u->b->video_width = 640;
+            u->b->video_height = 400;
+            break;
+        case(GR_RESOLUTION_640x480):
+            sst1MonitorRez = 640;
+            u->b->video_width = 640;
+            u->b->video_height = 480;
+            break;
+#ifdef H3D
+        case(GR_RESOLUTION_640x240_AUTOFLIPPED):
+            sst1MonitorRez = 640502;
+            u->b->video_width = 640;
+            u->b->video_height = 502;
+            break;
+        case(GR_RESOLUTION_800x300_AUTOFLIPPED):
+            sst1MonitorRez = 800620;
+            u->b->video_width = 800;
+            u->b->video_height = 620;
+            break;
+#endif
+        case(GR_RESOLUTION_800x600):
+            sst1MonitorRez = 800;
+            u->b->video_width = 800;
+            u->b->video_height = 600;
+            break;
+        case(GR_RESOLUTION_856x480):
+            sst1MonitorRez = 856;
+            u->b->video_width = 856;
+            u->b->video_height = 480;
+            break;
+        case(GR_RESOLUTION_960x720):
+            sst1MonitorRez = 960;
+            u->b->video_width = 960;
+            u->b->video_height = 720;
+            break;
+        default:
+            INIT_PRINTF(("sst1InitVideo(): Unsupported Resolution...\n"));
+            return(FXFALSE);
+            break;
+    }
+
+    switch(screenRefresh) {
+        case(GR_REFRESH_60Hz):
+            sst1MonitorRefresh = 60;
+            break;
+        case(GR_REFRESH_70Hz):
+            sst1MonitorRefresh = 70;
+            break;
+        case(GR_REFRESH_72Hz):
+            sst1MonitorRefresh = 72;
+            break;
+        case(GR_REFRESH_75Hz):
+            sst1MonitorRefresh = 75;
+            break;
+        case(GR_REFRESH_80Hz):
+            sst1MonitorRefresh = 80;
+            break;
+        case(GR_REFRESH_85Hz):
+            sst1MonitorRefresh = 85;
+            break;
+        case(GR_REFRESH_90Hz):
+            sst1MonitorRefresh = 90;
+            break;
+        case(GR_REFRESH_100Hz):
+            sst1MonitorRefresh = 100;
+            break;
+        case(GR_REFRESH_120Hz):
+            sst1MonitorRefresh = 120;
+            break;
+        default:
+            INIT_PRINTF(("sst1InitVideo(): Unsupported Refresh Rate...\n"));
+            return(FXFALSE);
+            break;
+    }
+
+    /* Override settings with environment variables */
+    envp = vinit_getenv(u, ("SST_SCREENREZ"));
+    if(envp) {
+        envval = vinit_atoi(u, envp);
+        if(envval == 640) {
+            sst1MonitorRez = 640;
+            u->b->video_width = 640;
+            u->b->video_height = 480;
+        } else if(envval == 640400) {
+            sst1MonitorRez = 640400;
+            u->b->video_width = 640;
+            u->b->video_height = 400;
+        } else if(envval == 800) {
+            sst1MonitorRez = 800;
+            u->b->video_width = 800;
+            u->b->video_height = 600;
+        } else if(envval == 512256) {
+            sst1MonitorRez = 512256;
+            u->b->video_width = 512;
+            u->b->video_height = 256;
+        } else if(envval == 512) {
+            sst1MonitorRez = 512;
+            u->b->video_width = 512;
+            u->b->video_height = 384;
+        } else if(envval == 856) {
+            sst1MonitorRez = 856;
+            u->b->video_width = 856;
+            u->b->video_height = 480;
+        } else if(envval == 960) {
+            sst1MonitorRez = 960;
+            u->b->video_width = 960;
+            u->b->video_height = 720;
+        } else {
+            sst1MonitorRez = 640;
+            u->b->video_width = 640;
+            u->b->video_height = 480;
+        }
+    }
+    envp = vinit_getenv(u, ("SST_SCREENREFRESH"));
+    if(envp) {
+        envval = vinit_atoi(u, envp);
+        if(envval == 60)
+            sst1MonitorRefresh = 60;
+        else if(envval == 72)
+            sst1MonitorRefresh = 72;
+        else if(envval == 75)
+            sst1MonitorRefresh = 75;
+        else if(envval == 85)
+            sst1MonitorRefresh = 85;
+        else if(envval == 120)
+            sst1MonitorRefresh = 120;
+        else
+            sst1MonitorRefresh = 60;
+    }
+
+    /* SLI only supports up to 60 Hz refresh at high resolutions */
+    if(u->b->sli_detected && u->b->board_id == 0x1)
+        sst1MonitorRefresh = 60;
+
+    if(altVideoTiming && !vinit_getenv(u, ("SST_SCREENREZ")) &&
+       !vinit_getenv(u, ("SST_SCREENREFRESH"))) {
+        sstVideoRez = altVideoTiming;
+        u->b->video_refresh = 60;
+        u->b->video_width = sstVideoRez->xDimension;
+        u->b->video_height = sstVideoRez->yDimension;
+    } else {
+        switch(sst1MonitorRez) {
+            case(512256):
+                sstVideoRez = vinit_timing(u, &vinit_sst1_timing_512X256_60);
+                break;
+            case(512):
+                if(sst1MonitorRefresh == 120)
+                    sstVideoRez = vinit_timing(u, &vinit_sst1_timing_512X384_120);
+                else if(sst1MonitorRefresh == 85)
+                    sstVideoRez = vinit_timing(u, &vinit_sst1_timing_512X384_85);
+                else if(sst1MonitorRefresh == 75)
+                    sstVideoRez = vinit_timing(u, &vinit_sst1_timing_512X384_75);
+                else if(sst1MonitorRefresh == 60 && vinit_getenv(u, ("SST_ARCADE")))
+                    sstVideoRez = vinit_timing(u, &vinit_sst1_timing_512X384_60);
+                else {
+                    sst1MonitorRefresh = 72;
+                    sstVideoRez = vinit_timing(u, &vinit_sst1_timing_512X384_72);
+                }
+                break;
+            case(640400):
+                if(sst1MonitorRefresh == 120)
+                    sstVideoRez = vinit_timing(u, &vinit_sst1_timing_640X400_120);
+                else if(sst1MonitorRefresh == 85)
+                    sstVideoRez = vinit_timing(u, &vinit_sst1_timing_640X400_85);
+                else if(sst1MonitorRefresh == 75)
+                    sstVideoRez = vinit_timing(u, &vinit_sst1_timing_640X400_75);
+                else {
+                    sst1MonitorRefresh = 70;
+                    sstVideoRez = vinit_timing(u, &vinit_sst1_timing_640X400_70);
+                }
+                break;
+            case(640):
+                if(sst1MonitorRefresh == 120)
+                    sstVideoRez = vinit_timing(u, &vinit_sst1_timing_640X480_120);
+                else if(sst1MonitorRefresh == 85)
+                    sstVideoRez = vinit_timing(u, &vinit_sst1_timing_640X480_85);
+                else if(sst1MonitorRefresh == 75)
+                    sstVideoRez = vinit_timing(u, &vinit_sst1_timing_640X480_75);
+                else {
+                    sst1MonitorRefresh = 60;
+                    sstVideoRez = vinit_timing(u, &vinit_sst1_timing_640X480_60);
+                }
+                break;
+#ifdef H3D
+            case(640502):
+              sst1MonitorRefresh = 60;
+              sstVideoRez = vinit_timing(u, &vinit_sst1_timing_640X502_60);
+              break;
+            case(800620):
+              sst1MonitorRefresh = 60;
+              sstVideoRez = vinit_timing(u, &vinit_sst1_timing_800X620_60);
+              break;
+#endif
+            case(800):
+                if(sst1MonitorRefresh == 85)
+                    sstVideoRez = vinit_timing(u, &vinit_sst1_timing_800X600_85);
+                else if(sst1MonitorRefresh == 75)
+                    sstVideoRez = vinit_timing(u, &vinit_sst1_timing_800X600_75);
+                else {
+                    sst1MonitorRefresh = 60;
+                    sstVideoRez = vinit_timing(u, &vinit_sst1_timing_800X600_60);
+                }
+                break;
+            case(856):
+                sst1MonitorRefresh = 60;
+                sstVideoRez = vinit_timing(u, &vinit_sst1_timing_856X480_60);
+                break;
+            case(960):
+                sst1MonitorRefresh = 60;
+                sstVideoRez = vinit_timing(u, &vinit_sst1_timing_960X720_60);
+                break;
+            default:
+                INIT_PRINTF(("sst1InitVideo(): Unsupported Resolution %d...\n",
+                    screenResolution));
+                return(FXFALSE);
+                break;
+        }
+        u->b->video_refresh = sst1MonitorRefresh;
+    }
+
+    envp = vinit_getenv(u, ("SST_VIDEO_24BPP"));
+    if(envp)
+        u->b->video16 = (vinit_atoi(u, envp)) ^ 0x1;
+    else {
+        u->b->video16 = 0;
+
+        if(u->b->video16 && (sstVideoRez->video16BPPIsOK ==
+           FXFALSE))
+               u->b->video16 = 0;
+        if(!u->b->video16 && (sstVideoRez->video24BPPIsOK ==
+           FXFALSE))
+               u->b->video16 = 1;
+
+        if(altVideoTiming == (struct voodoo_init_timing *) NULL) {
+            if(u->b->sli_detected &&
+              (u->b->board_id == 0x1) &&
+              (sstVideoRez->clkFreq24bpp > 52.0F)) {
+                 u->b->video16 = 1;
+            } else if(u->b->board_id == 0x1) {
+                 // Obsidian Pro Board...
+                 if(sstVideoRez->clkFreq24bpp > 81.0F)
+                    u->b->video16 = 1;
+            } else {
+                if((sst1MonitorRefresh >= 85) || (sst1MonitorRez == 800) ||
+                   (sst1MonitorRez == 960))
+                    u->b->video16 = 1;
+            }
+        }
+#if 0
+#if 0
+        if(u->b->revision == 2 &&
+           (altVideoTiming == (struct voodoo_init_timing *) NULL) &&
+           (((sst1MonitorRez > 640) && (sst1MonitorRez != 512256) &&
+            (sst1MonitorRez != 640400)) || (sst1MonitorRefresh > 85)))
+            u->b->video16 = 1;
+#else
+        if((sst1MonitorRefresh >= 85) || (sst1MonitorRez == 800) ||
+           (sst1MonitorRez == 960))
+            u->b->video16 = 1;
+#endif
+#endif
+    }
+    video16BPP = u->b->video16;
+
+    /* Reset Video Refresh Unit */
+    vinit_write(u, sstbase, VINIT_OFFSET(fbiInit1), vinit_read(u, sstbase, VINIT_OFFSET(fbiInit1)) | SST_VIDEO_RESET);
+
+    /* Enable video clock */
+    if((!u->sli)) {
+        INIT_PRINTF(("sst1InitVideo(): Enabling Video Clock...\n"));
+        vinit_config_write(u, SST1_PCI_VCLK_ENABLE, 0x0);
+    }
+
+    /* Setup SST video timing registers */
+    envp = vinit_getenv(u, ("SST_HSYNC"));
+    if(envp && (ini_scan(envp, "%i", &vtmp) == 1) ) {
+        INIT_PRINTF(("sst1InitVideo(): Using SST_HSYNC=0x%x\n", vtmp));
+        vinit_write(u, sstbase, VINIT_OFFSET(hSync), vtmp);
+    } else
+        vinit_write(u, sstbase, VINIT_OFFSET(hSync), ((sstVideoRez->hSyncOff << SST_VIDEO_HSYNC_OFF_SHIFT) |
+                      (sstVideoRez->hSyncOn << SST_VIDEO_HSYNC_ON_SHIFT)));
+    envp = vinit_getenv(u, ("SST_VSYNC"));
+    if(envp && (ini_scan(envp, "%i", &vtmp) == 1) ) {
+        INIT_PRINTF(("sst1InitVideo(): Using SST_VSYNC=0x%x\n", vtmp));
+        vinit_write(u, sstbase, VINIT_OFFSET(vSync), vtmp);
+    } else
+        vinit_write(u, sstbase, VINIT_OFFSET(vSync), ((sstVideoRez->vSyncOff << SST_VIDEO_VSYNC_OFF_SHIFT) |
+                      (sstVideoRez->vSyncOn << SST_VIDEO_VSYNC_ON_SHIFT)));
+    envp = vinit_getenv(u, ("SST_BACKPORCH"));
+    if(envp && (ini_scan(envp, "%i", &vtmp) == 1) ) {
+        INIT_PRINTF(("sst1InitVideo(): Using SST_BACKPORCH=0x%x\n", vtmp));
+        vinit_write(u, sstbase, VINIT_OFFSET(backPorch), vtmp);
+    } else
+        vinit_write(u, sstbase, VINIT_OFFSET(backPorch),
+                     ((sstVideoRez->vBackPorch << SST_VIDEO_VBACKPORCH_SHIFT) |
+                      (sstVideoRez->hBackPorch << SST_VIDEO_HBACKPORCH_SHIFT)));
+    envp = vinit_getenv(u, ("SST_DIMENSIONS"));
+    if(envp && (ini_scan(envp, "%i", &vtmp) == 1) ) {
+        INIT_PRINTF(("sst1InitVideo(): Using SST_DIMENSIONS=0x%x\n", vtmp));
+        sstVideoRez->yDimension = (vtmp >>  SST_VIDEO_YDIM_SHIFT) & 0x3ff;
+        sstVideoRez->xDimension = vtmp & 0x3ff;
+    }
+    if (!vinit_video_extent(u, sstVideoRez, u->b->ncol, u->b->naux)) return FXFALSE;
+    vinit_write(u, sstbase, VINIT_OFFSET(videoDimensions),
+                     ((sstVideoRez->yDimension << SST_VIDEO_YDIM_SHIFT) |
+                      ((sstVideoRez->xDimension-1) << SST_VIDEO_XDIM_SHIFT)));
+    envp = vinit_getenv(u, ("SST_MEMOFFSET"));
+    if(envp && (ini_scan(envp, "%i", &vtmp) == 1) ) {
+        INIT_PRINTF(("sst1InitVideo(): Using video memOffset=0x%x\n", vtmp));
+        sstVideoRez->memOffset = vtmp;
+    }
+    envp = vinit_getenv(u, ("SST_TILESINX"));
+    if(envp && (ini_scan(envp, "%i", &vtmp) == 1) ) {
+        INIT_PRINTF(("sst1InitVideo(): Using video tilesInX=0x%x\n", vtmp));
+        sstVideoRez->tilesInX_Over2 = vtmp;
+    }
+
+    if (!vinit_video_extent(u, sstVideoRez, u->b->ncol, u->b->naux)) return FXFALSE;
+    /* Setup SST memory mapper for desired resolution */
+    if(u->b->fbi_mem_mb == 4)
+        vinit_sst1_sst1InitSetResolution(u, sstbase, sstVideoRez, 1);
+    else
+        vinit_sst1_sst1InitSetResolution(u, sstbase, sstVideoRez, 0);
+
+    if((vinit_getenv(u, ("SST_TRIPLE_BUFFER"))) ||
+       (u->b->triple_buffer == FXTRUE)) {
+        INIT_PRINTF(("sst1InitVideo(): Enabling Triple Buffering\n"));
+        vinit_write(u, sstbase, VINIT_OFFSET(fbiInit2), vinit_read(u, sstbase, VINIT_OFFSET(fbiInit2)) | SST_EN_TRIPLE_BUFFERING);
+    }
+
+    /* Calculate graphics clock frequency */
+    if(vinit_sst1_sst1InitCalcGrxClk(u, sstbase) == FXFALSE)
+        return(FXFALSE);
+
+    /* Setup video fifo */
+    /* NOTE: Lower values for the video fifo threshold improve video fifo */
+    /* underflow problems */
+    envp = vinit_getenv(u, ("SST_VFIFO_THRESH"));
+    if(envp) {
+        envval = vinit_atoi(u, envp);
+        INIT_PRINTF(("sst1InitVideo(): Overriding Default Video Fifo Threshold %d and Storing %d\n",
+            sstVideoRez->vFifoThreshold, envval));
+        vinit_write(u, sstbase, VINIT_OFFSET(fbiInit3), (vinit_read(u, sstbase, VINIT_OFFSET(fbiInit3)) & ~SST_VIDEO_FIFO_THRESH) |
+            ((uint32_t)envval << SST_VIDEO_FIFO_THRESH_SHIFT));
+    } else {
+        FxU32 vFifoThresholdVal = sstVideoRez->vFifoThreshold;
+
+        if(u->b->grx_mhz < 45)
+            /* Lower threshold value for slower graphics clocks */
+            vFifoThresholdVal = sstVideoRez->vFifoThreshold - 4;
+        vinit_write(u, sstbase, VINIT_OFFSET(fbiInit3), (vinit_read(u, sstbase, VINIT_OFFSET(fbiInit3)) & ~SST_VIDEO_FIFO_THRESH) |
+            (vFifoThresholdVal << SST_VIDEO_FIFO_THRESH_SHIFT));
+    }
+
+    INIT_PRINTF(("sst1InitVideo() Setting up video for resolution (%d, %d), Refresh:%d Hz...\n",
+        sstVideoRez->xDimension, sstVideoRez->yDimension, sst1MonitorRefresh));
+    INIT_PRINTF(("sst1InitVideo(): Video Fifo Threshold = %d\n",
+        (vinit_read(u, sstbase, VINIT_OFFSET(fbiInit3)) & SST_VIDEO_FIFO_THRESH) >>
+         SST_VIDEO_FIFO_THRESH_SHIFT));
+
+    /* Initialize Y-Origin */
+    vinit_sst1_sst1InitIdleFBINoNOP(u, sstbase);
+    vinit_write(u, sstbase, VINIT_OFFSET(fbiInit3), (vinit_read(u, sstbase, VINIT_OFFSET(fbiInit3)) & ~SST_YORIGIN_TOP) |
+        ((sstVideoRez->yDimension - 1) << SST_YORIGIN_TOP_SHIFT));
+
+    vinit_sst1_sst1InitIdleFBINoNOP(u, sstbase);
+
+    memFifoLwm = 23;
+    envp = vinit_getenv(u, ("SST_MEMFIFO_LWM"));
+    if(envp && (ini_scan(envp, "%i", &vtmp) == 1))
+      memFifoLwm = vtmp;
+    memFifoHwm = 54;
+    envp = vinit_getenv(u, ("SST_MEMFIFO_HWM"));
+    if(envp && (ini_scan(envp, "%i", &vtmp) == 1))
+      memFifoHwm = vtmp;
+    pciFifoLwm = 13;
+    envp = vinit_getenv(u, ("SST_PCIFIFO_LWM"));
+    if(envp && (ini_scan(envp, "%i", &vtmp) == 1))
+      pciFifoLwm = vtmp;
+    INIT_PRINTF(("sst1InitVideo(): pciFifoLwm:%d  memFifoLwm:%d  memFifoHwm:%d\n",
+        pciFifoLwm, memFifoLwm, memFifoHwm));
+
+    /* Setup Memory FIFO */
+    vinit_sst1_sst1InitIdleFBINoNOP(u, sstbase);
+    vinit_write(u, sstbase, VINIT_OFFSET(fbiInit4), vinit_read(u, sstbase, VINIT_OFFSET(fbiInit4)) &
+      ~(SST_MEM_FIFO_ROW_BASE | SST_MEM_FIFO_ROW_ROLL | SST_MEM_FIFO_LWM));
+    vinit_sst1_sst1InitIdleFBINoNOP(u, sstbase);
+    if(u->b->fbi_mem_mb == 1)
+        vinit_write(u, sstbase, VINIT_OFFSET(fbiInit4), vinit_read(u, sstbase, VINIT_OFFSET(fbiInit4)) |
+          (0xff << SST_MEM_FIFO_ROW_ROLL_SHIFT));
+    else if (u->b->fbi_mem_mb == 2)
+        vinit_write(u, sstbase, VINIT_OFFSET(fbiInit4), vinit_read(u, sstbase, VINIT_OFFSET(fbiInit4)) |
+          (0x1ff << SST_MEM_FIFO_ROW_ROLL_SHIFT));
+    else
+        /* 4 MBytes frame buffer memory... */
+        vinit_write(u, sstbase, VINIT_OFFSET(fbiInit4), vinit_read(u, sstbase, VINIT_OFFSET(fbiInit4)) |
+          (0x3ff << SST_MEM_FIFO_ROW_ROLL_SHIFT));
+    vinit_sst1_sst1InitIdleFBINoNOP(u, sstbase);
+
+    if((u->b->fbi_mem_mb == 1 && sst1MonitorRez == 512) ||
+       (u->b->fbi_mem_mb == 1 && sst1MonitorRez == 512256) ||
+       (u->b->fbi_mem_mb == 2 && sst1MonitorRez == 800) ||
+       (u->b->fbi_mem_mb == 2 && sst1MonitorRez == 856))
+        vinit_write(u, sstbase, VINIT_OFFSET(fbiInit4), vinit_read(u, sstbase, VINIT_OFFSET(fbiInit4)) |
+            ((2*sstVideoRez->memOffset) << SST_MEM_FIFO_ROW_BASE_SHIFT));
+    else if(u->b->fbi_mem_mb < 4 && sst1MonitorRez == 960 &&
+        u->b->sli_detected == 0)
+        return(FXFALSE);
+    else
+        vinit_write(u, sstbase, VINIT_OFFSET(fbiInit4), vinit_read(u, sstbase, VINIT_OFFSET(fbiInit4)) |
+            ((3*sstVideoRez->memOffset) << SST_MEM_FIFO_ROW_BASE_SHIFT));
+    vinit_sst1_sst1InitIdleFBINoNOP(u, sstbase);
+    vinit_write(u, sstbase, VINIT_OFFSET(fbiInit4), vinit_read(u, sstbase, VINIT_OFFSET(fbiInit4)) |
+      (memFifoLwm << SST_MEM_FIFO_LWM_SHIFT));
+    vinit_sst1_sst1InitIdleFBINoNOP(u, sstbase);
+
+    /* Set PCI FIFO LWM */
+    vinit_write(u, sstbase, VINIT_OFFSET(fbiInit0), (vinit_read(u, sstbase, VINIT_OFFSET(fbiInit0)) & ~SST_PCI_FIFO_LWM) |
+            (pciFifoLwm << SST_PCI_FIFO_LWM_SHIFT));
+    vinit_sst1_sst1InitIdleFBINoNOP(u, sstbase);
+
+    /* Enable Memory Fifo... */
+    envp = vinit_getenv(u, ("SST_MEMFIFO"));
+    if(envp)
+        n = vinit_atoi(u, envp);
+    else
+        n = 1;
+
+    /* Prohibit illegal memory fifo settings... */
+    if(u->b->fbi_mem_mb == 1 && sstVideoRez->xDimension > 512)
+        n = 0;
+
+    if(n) {
+        u->b->memory_fifo = 1;
+        if(u->b->fbi_mem_mb == 1)
+            memFifoEntries = sstVideoRez->memFifoEntries_1MB;
+        else if(u->b->fbi_mem_mb == 2)
+            memFifoEntries = sstVideoRez->memFifoEntries_2MB;
+        else
+            memFifoEntries = sstVideoRez->memFifoEntries_4MB;
+        envp = vinit_getenv(u, ("SST_MEMFIFO_ENTRIES"));
+        if(envp && (ini_scan(envp, "%i", &vtmp) == 1))
+          memFifoEntries = vtmp;
+        INIT_PRINTF(("sst1InitVideo(): Enabling Memory FIFO (Entries=%d)...\n",
+            0xffff - ((uint32_t)memFifoEntries << 5)));
+
+        u->b->memfifo_status_lwm = ((uint32_t)memFifoEntries << 5) | 0x1f;
+        vinit_write(u, sstbase, VINIT_OFFSET(fbiInit0), (vinit_read(u, sstbase, VINIT_OFFSET(fbiInit0)) & ~(SST_MEM_FIFO_EN |
+            SST_MEM_FIFO_HWM | SST_PCI_FIFO_LWM | SST_MEM_FIFO_BURST_HWM)) |
+            ((uint32_t)memFifoEntries << SST_MEM_FIFO_HWM_SHIFT) |
+            (pciFifoLwm << SST_PCI_FIFO_LWM_SHIFT) |
+            (memFifoHwm << SST_MEM_FIFO_BURST_HWM_SHIFT) |
+            SST_MEM_FIFO_EN);
+    }
+    INIT_PRINTF(("sst1InitVideo(): Setting memory FIFO LWM to 0x%x (%d)\n",
+                 u->b->memfifo_status_lwm,
+                 u->b->memfifo_status_lwm));
+
+    vInClkDel = 0;
+    if((sst1MonitorRez == 960 && !video16BPP) ||
+       (sst1MonitorRez == 640 && !video16BPP && sst1MonitorRefresh == 120) ||
+       (sst1MonitorRez == 800 && !video16BPP && sst1MonitorRefresh == 75) ||
+       (sst1MonitorRez == 800 && !video16BPP && sst1MonitorRefresh == 85))
+        vInClkDel = 2;
+    if(u->b->revision == 2)
+        vInClkDel = 0;
+    envp = vinit_getenv(u, ("SST_VIN_CLKDEL"));
+    if(envp && (ini_scan(envp, "%i", &vtmp) == 1))
+      vInClkDel = vtmp;
+
+    if(u->b->revision == 2)
+        vOutClkDel = 2;
+    else
+        vOutClkDel = 0;
+    envp = vinit_getenv(u, ("SST_VOUT_CLKDEL"));
+    if(envp && (ini_scan(envp, "%i", &vtmp) == 1))
+      vOutClkDel = vtmp;
+
+    INIT_PRINTF(("sst1InitVideo(): vInClkDel=0x%x  vOutClkDel=0x%x\n",
+        vInClkDel, vOutClkDel));
+
+    /* Drive dac output signals and select input video clock */
+    if(video16BPP) {
+        INIT_PRINTF(("sst1InitVideo(): Setting 16BPP video mode...\n"));
+        vinit_write(u, sstbase, VINIT_OFFSET(fbiInit1), (vinit_read(u, sstbase, VINIT_OFFSET(fbiInit1)) & ~SST_VIDEO_MASK) |
+            (SST_VIDEO_DATA_OE_EN |
+             SST_VIDEO_BLANK_OE_EN |
+             SST_VIDEO_HVSYNC_OE_EN |
+             SST_VIDEO_DCLK_OE_EN |
+             SST_VIDEO_VID_CLK_2X |
+             (vInClkDel << SST_VIDEO_VCLK_DEL_SHIFT) |
+             (vOutClkDel << SST_VIDEO_VCLK_2X_OUTPUT_DEL_SHIFT) |
+             SST_VIDEO_VCLK_SEL));
+        vinit_sst1_sst1InitIdleFBINoNOP(u, sstbase);
+    } else {
+        INIT_PRINTF(("sst1InitVideo(): Setting 24BPP video mode...\n"));
+        vinit_write(u, sstbase, VINIT_OFFSET(fbiInit1), (vinit_read(u, sstbase, VINIT_OFFSET(fbiInit1)) & ~SST_VIDEO_MASK) |
+            (SST_VIDEO_DATA_OE_EN |
+             SST_VIDEO_BLANK_OE_EN |
+             SST_VIDEO_HVSYNC_OE_EN |
+             SST_VIDEO_DCLK_OE_EN |
+             SST_VIDEO_VID_CLK_2X |
+             SST_VIDEO_VCLK_DIV2 |
+             (vInClkDel << SST_VIDEO_VCLK_DEL_SHIFT) |
+             (vOutClkDel << SST_VIDEO_VCLK_2X_OUTPUT_DEL_SHIFT) |
+             SST_VIDEO_24BPP_EN));
+        vinit_sst1_sst1InitIdleFBINoNOP(u, sstbase);
+        if(!vinit_getenv(u, ("SST_VIDEO_FILTER_DISABLE"))) {
+            vinit_write(u, sstbase, VINIT_OFFSET(fbiInit1), vinit_read(u, sstbase, VINIT_OFFSET(fbiInit1)) | SST_VIDEO_FILTER_EN);
+            envp = vinit_getenv(u, ("SST_VIDEO_FILTER_THRESHOLD"));
+            if(envp && (ini_scan(envp, "%i", &n) == 1)) {
+                INIT_PRINTF(("sst1InitVideo(): Setting Video Filtering Treshold to 0x%x...\n", n));
+                vinit_write(u, sstbase, VINIT_OFFSET(videoFilterRgbThreshold), n);
+            } else
+                /* sst->videoFilterRgbThreshold = 0x180c18; */
+                vinit_write(u, sstbase, VINIT_OFFSET(videoFilterRgbThreshold), 0x080408);
+        } else
+            INIT_PRINTF(("sst1InitVideo(): Disabling Video Filtering...\n"));
+    }
+
+    /* Adjust FT-clock delay */
+    if(u->b->revision == 2) {
+        /* .5 micron */
+        if(u->b->tmu_revision == 1)
+            ft_clk_del = SST_FT_CLK_DEL_ADJ_DEFAULT_R21;
+        else
+            ft_clk_del = SST_FT_CLK_DEL_ADJ_DEFAULT_R20;
+    } else {
+        /* .6 micron */
+        if(u->b->tmu_revision == 1)
+            ft_clk_del = SST_FT_CLK_DEL_ADJ_DEFAULT_R11;
+        else
+            ft_clk_del = SST_FT_CLK_DEL_ADJ_DEFAULT_R10;
+    }
+
+    /* Adjust TF-clock delay */
+    if(u->b->tmu_revision == 1) {
+        if(u->b->revision == 2) {
+            tf0_clk_del = SST_TEX_TF_CLK_DEL_ADJ_DEFAULT_R21;
+            tf1_clk_del = SST_TEX_TF_CLK_DEL_ADJ_DEFAULT_R21;
+            tf2_clk_del = SST_TEX_TF_CLK_DEL_ADJ_DEFAULT_R21;
+        } else {
+            tf0_clk_del = SST_TEX_TF_CLK_DEL_ADJ_DEFAULT_R11;
+            tf1_clk_del = SST_TEX_TF_CLK_DEL_ADJ_DEFAULT_R11;
+            tf2_clk_del = SST_TEX_TF_CLK_DEL_ADJ_DEFAULT_R11;
+        }
+    } else {
+        if(u->b->revision == 2) {
+            tf0_clk_del = SST_TEX_TF_CLK_DEL_ADJ_DEFAULT_R20;
+            tf1_clk_del = SST_TEX_TF_CLK_DEL_ADJ_DEFAULT_R20;
+            tf2_clk_del = SST_TEX_TF_CLK_DEL_ADJ_DEFAULT_R20;
+        } else {
+            tf0_clk_del = SST_TEX_TF_CLK_DEL_ADJ_DEFAULT_R10;
+            tf1_clk_del = SST_TEX_TF_CLK_DEL_ADJ_DEFAULT_R10;
+            tf2_clk_del = SST_TEX_TF_CLK_DEL_ADJ_DEFAULT_R10;
+        }
+    }
+    /* Adjust clock delays for .5 micron to account for frequency
+       dependencies */
+    if(u->b->revision == 2 && u->b->tmu_revision == 1)
+    {
+        if(u->b->grx_mhz >= 55) {
+            ft_clk_del = tf0_clk_del = tf1_clk_del = tf2_clk_del = 0x4;
+        } else if(u->b->grx_mhz >= 50) {
+            ft_clk_del = tf0_clk_del = tf1_clk_del = tf2_clk_del = 0x5;
+        } else if(u->b->grx_mhz >= 48) {
+            ft_clk_del = tf0_clk_del = tf1_clk_del = tf2_clk_del = 0x6;
+        } else if(u->b->grx_mhz >= 45) {
+            ft_clk_del = tf0_clk_del = tf1_clk_del = tf2_clk_del = 0x7;
+        } else if(u->b->grx_mhz >= 43) {
+            ft_clk_del = tf0_clk_del = tf1_clk_del = tf2_clk_del = 0x8;
+        } else {
+            ft_clk_del = tf0_clk_del = tf1_clk_del = tf2_clk_del = 0x9;
+        }
+    }
+
+    /* Override with environment variables */
+    envp = vinit_getenv(u, ("SST_FT_CLK_DEL"));
+    if(envp && (ini_scan(envp, "%i", &vtmp) == 1) )
+      ft_clk_del = vtmp;
+    envp = vinit_getenv(u, ("SST_TF0_CLK_DEL"));
+    if(envp && (ini_scan(envp, "%i", &vtmp) == 1) )
+      tf0_clk_del = vtmp;
+    envp = vinit_getenv(u, ("SST_TF1_CLK_DEL"));
+    if(envp && (ini_scan(envp, "%i", &vtmp) == 1) )
+      tf1_clk_del = vtmp;
+    envp = vinit_getenv(u, ("SST_TF2_CLK_DEL"));
+    if(envp && (ini_scan(envp, "%i", &vtmp) == 1) )
+      tf2_clk_del = vtmp;
+
+    INIT_PRINTF(("sst1InitVideo(): Setting FBI-to-TREX clock delay to 0x%x...\n", ft_clk_del));
+    INIT_PRINTF(("sst1InitVideo(): Setting TREX#0 TREX-to-FBI clock delay to 0x%x\n",
+        tf0_clk_del));
+    INIT_PRINTF(("sst1InitVideo(): Setting TREX#1 TREX-to-FBI clock delay to 0x%x\n",
+        tf1_clk_del));
+    INIT_PRINTF(("sst1InitVideo(): Setting TREX#2 TREX-to-FBI clock delay to 0x%x\n",
+        tf2_clk_del));
+
+    vinit_write(u, sstbase, VINIT_OFFSET(fbiInit3), (vinit_read(u, sstbase, VINIT_OFFSET(fbiInit3)) & ~SST_FT_CLK_DEL_ADJ) |
+        (ft_clk_del << SST_FT_CLK_DEL_ADJ_SHIFT));
+    vinit_sst1_sst1InitIdleFBINoNOP(u, sstbase);
+
+    u->b->tmu_init1[0] = (u->b->tmu_init1[0] &
+        ~SST_TEX_TF_CLK_DEL_ADJ) | (tf0_clk_del<<SST_TEX_TF_CLK_DEL_ADJ_SHIFT);
+    u->b->tmu_init1[1] = (u->b->tmu_init1[1] &
+        ~SST_TEX_TF_CLK_DEL_ADJ) | (tf1_clk_del<<SST_TEX_TF_CLK_DEL_ADJ_SHIFT);
+    u->b->tmu_init1[2] = (u->b->tmu_init1[2] &
+        ~SST_TEX_TF_CLK_DEL_ADJ) | (tf2_clk_del<<SST_TEX_TF_CLK_DEL_ADJ_SHIFT);
+
+    vinit_write(u, sstbase, VINIT_TMU(0, trexInit1), u->b->tmu_init1[0]);
+    /* sst1InitIdleFBINoNOP(sstbase); */
+    /* Can't use sst1InitIdleFbi because changing the tf clock delay may */
+    /* incorrectly put data into the TREX-to-FBI fifo */
+    for(n=0;!u->b->fault && ( n<100); n++) vinit_sst1_sst1InitReturnStatus(u, sstbase);
+    vinit_write(u, sstbase, VINIT_TMU(1, trexInit1), u->b->tmu_init1[1]);
+    for(n=0;!u->b->fault && ( n<100); n++) vinit_sst1_sst1InitReturnStatus(u, sstbase);
+    vinit_write(u, sstbase, VINIT_TMU(2, trexInit1), u->b->tmu_init1[2]);
+    for(n=0;!u->b->fault && ( n<100); n++) vinit_sst1_sst1InitReturnStatus(u, sstbase);
+
+    /* Setup graphics clock */
+    if(vinit_sst1_sst1InitGrxClk(u, sstbase) == FXFALSE)
+        return(FXFALSE);
+
+    /* Setup video mode */
+    if(vinit_sst1_sst1InitSetVidMode(u, sstbase, video16BPP) == FXFALSE)
+        return(FXFALSE);
+
+    /* Adjust Video Clock */
+#ifndef DIRECTX
+    envp = vinit_getenv(u, ("SST_VIDCLK2X"));
+    if(envp && (vinit_scan_float(u, envp, &vidClkFreq) == 1) ) {
+        if(vinit_sst1_sst1InitSetVidClk(u, sstbase, vidClkFreq) == FXFALSE)
+            return(FXFALSE);
+    } else {
+#endif
+        if((u->b->ini != NULL) == FXTRUE) {
+            if(vinit_video_ini(u, sstbase, u->b->video_width,
+              u->b->video_height,
+              u->b->video_refresh, video16BPP) == FXFALSE)
+                return(FXFALSE);
+        } else {
+            if(video16BPP) {
+                if(vinit_sst1_sst1InitSetVidClk(u, sstbase, sstVideoRez->clkFreq16bpp) ==
+                  FXFALSE)
+                    return(FXFALSE);
+            } else {
+                if(vinit_sst1_sst1InitSetVidClk(u, sstbase, sstVideoRez->clkFreq24bpp) ==
+                  FXFALSE)
+                    return(FXFALSE);
+            }
+        }
+#ifndef DIRECTX
+    }
+#endif
+
+    /* Wait for video clock to stabilize */
+    vinit_settle_begin(u);
+    for(n=0;!u->b->fault && ( n<200000); n++)
+        vinit_sst1_sst1InitReturnStatus(u, sstbase);
+    vinit_after_service(u, !u->b->fault);
+
+    /* Run Video Reset Module */
+    vinit_write(u, sstbase, VINIT_OFFSET(fbiInit1), vinit_read(u, sstbase, VINIT_OFFSET(fbiInit1)) & ~SST_VIDEO_RESET);
+    vinit_sst1_sst1InitIdleFBINoNOP(u, sstbase);
+
+    vinit_write(u, sstbase, VINIT_OFFSET(fbiInit2), vinit_read(u, sstbase, VINIT_OFFSET(fbiInit2)) | SST_EN_DRAM_REFRESH);
+
+    vinit_sst1_sst1InitIdleFBINoNOP(u, sstbase);
+
+    if(!vinit_getenv(u, ("SST_VIDEO_NOCLEAR"))) {
+        /* Clear Screen */
+        FxU32 clearColor = 0x0;
+
+        envp = vinit_getenv(u, ("SST_VIDEO_CLEARCOLOR"));
+        if(envp && (ini_scan(envp, "%i", &vtmp) == 1) )
+          clearColor = vtmp;
+        vinit_write(u, sstbase, VINIT_OFFSET(c1), clearColor);
+        vinit_write(u, sstbase, VINIT_OFFSET(c0), clearColor);
+        vinit_write(u, sstbase, VINIT_OFFSET(zaColor), 0x0);
+        vinit_write(u, sstbase, VINIT_OFFSET(clipLeftRight), sstVideoRez->xDimension);
+        vinit_write(u, sstbase, VINIT_OFFSET(clipBottomTop), sstVideoRez->yDimension);
+        vinit_write(u, sstbase, VINIT_OFFSET(fbzMode), SST_RGBWRMASK | SST_ZAWRMASK);
+        vinit_write(u, sstbase, VINIT_OFFSET(fastfillCMD), 0x0);   /* Frontbuffer & Z/A */
+        vinit_write(u, sstbase, VINIT_OFFSET(fbzMode), SST_RGBWRMASK | SST_DRAWBUFFER_BACK);/* Backbuffer */
+        vinit_write(u, sstbase, VINIT_OFFSET(fastfillCMD), 0x0);
+        /* Clear fbistat registers after clearing screen */
+        vinit_write(u, sstbase, VINIT_OFFSET(nopCMD), 0x1);
+        vinit_sst1_sst1InitIdleFBINoNOP(u, sstbase);
+    } else
+        INIT_PRINTF(("sst1InitVideo(): Not Clearing Frame Buffer(s)...\n"));
+
+    if (u->switch_pass) vinit_sst1_sst1InitVgaPassCtrl(u, sstbase, 0);
+
+    if(vinit_getenv(u, ("SST_VIDEO_DISABLE"))) {
+        INIT_PRINTF(("sst1InitVideo(): Disabling video timing...\n"));
+        vinit_write(u, sstbase, VINIT_OFFSET(fbiInit1), vinit_read(u, sstbase, VINIT_OFFSET(fbiInit1)) | SST_VIDEO_RESET);
+        vinit_sst1_sst1InitIdleFBINoNOP(u, sstbase);
+    }
+    vinit_sst1_sst1InitIdle(u, sstbase);
+
+    if(((vinit_read(u, sstbase, VINIT_OFFSET(status)) & SST_SWAPBUFPENDING) >>
+      SST_SWAPBUFPENDING_SHIFT) > 0)
+        vinit_sst1_sst1InitClearSwapPending(u, sstbase);
+
+    INIT_PRINTF(("sst1InitVideo() exiting with status %d...\n", FXTRUE));
+    return(FXTRUE);
+}
+
+static __attribute__((unused, noinline)) struct voodoo_init_timing * vinit_sst1_sst1InitFindVideoTimingStruct(struct voodoo_init *u, int32_t screenResolution,
+                                                                          int32_t screenRefresh)
+{
+    struct voodoo_init_timing *sstVideoRez = NULL;
+    FxU32 sst1MonitorRefresh;
+    FxU32 sst1MonitorRez;
+    const char *envp;
+    int envval;
+
+    switch(screenResolution) {
+        case(GR_RESOLUTION_512x256):
+            sst1MonitorRez = 512256;
+            break;
+        case(GR_RESOLUTION_512x384):
+            sst1MonitorRez = 512;
+            break;
+        case(GR_RESOLUTION_640x400):
+            sst1MonitorRez = 640400;
+            break;
+        case(GR_RESOLUTION_640x480):
+            sst1MonitorRez = 640;
+            break;
+#ifdef H3D
+        case(GR_RESOLUTION_640x240_AUTOFLIPPED):
+            sst1MonitorRez = 640502;
+            break;
+        case(GR_RESOLUTION_800x300_AUTOFLIPPED):
+            sst1MonitorRez = 800620;
+            break;
+#endif
+        case(GR_RESOLUTION_800x600):
+            sst1MonitorRez = 800;
+            break;
+        case(GR_RESOLUTION_856x480):
+            sst1MonitorRez = 856;
+            break;
+        case(GR_RESOLUTION_960x720):
+            sst1MonitorRez = 960;
+            break;
+        default:
+            return(NULL);
+            break;
+    }
+
+    switch(screenRefresh) {
+        case(GR_REFRESH_60Hz):
+            sst1MonitorRefresh = 60;
+            break;
+        case(GR_REFRESH_70Hz):
+            sst1MonitorRefresh = 70;
+            break;
+        case(GR_REFRESH_72Hz):
+            sst1MonitorRefresh = 72;
+            break;
+        case(GR_REFRESH_75Hz):
+            sst1MonitorRefresh = 75;
+            break;
+        case(GR_REFRESH_80Hz):
+            sst1MonitorRefresh = 80;
+            break;
+        case(GR_REFRESH_85Hz):
+            sst1MonitorRefresh = 85;
+            break;
+        case(GR_REFRESH_90Hz):
+            sst1MonitorRefresh = 90;
+            break;
+        case(GR_REFRESH_100Hz):
+            sst1MonitorRefresh = 100;
+            break;
+        case(GR_REFRESH_120Hz):
+            sst1MonitorRefresh = 120;
+            break;
+        default:
+            return(NULL);
+            break;
+    }
+
+    /* Override settings with environment variables */
+    envp = vinit_getenv(u, ("SST_SCREENREZ"));
+    if(envp) {
+        envval = vinit_atoi(u, vinit_getenv(u, ("SST_SCREENREZ")));
+        if(envval == 640) {
+            sst1MonitorRez = 640;
+        } else if(envval == 640400) {
+            sst1MonitorRez = 640400;
+        } else if(envval == 800) {
+            sst1MonitorRez = 800;
+        } else if(envval == 512256) {
+            sst1MonitorRez = 512256;
+        } else if(envval == 512) {
+            sst1MonitorRez = 512;
+        } else if(envval == 856) {
+            sst1MonitorRez = 856;
+        } else if(envval == 960) {
+            sst1MonitorRez = 960;
+        } else {
+            sst1MonitorRez = 640;
+        }
+    }
+    envp = vinit_getenv(u, ("SST_SCREENREFRESH"));
+    if(envp) {
+        envval = vinit_atoi(u, vinit_getenv(u, ("SST_SCREENREFRESH")));
+        if(envval == 60)
+            sst1MonitorRefresh = 60;
+        else if(envval == 72)
+            sst1MonitorRefresh = 72;
+        else if(envval == 75)
+            sst1MonitorRefresh = 75;
+        else if(envval == 85)
+            sst1MonitorRefresh = 85;
+        else if(envval == 120)
+            sst1MonitorRefresh = 120;
+        else
+            sst1MonitorRefresh = 60;
+    }
+
+    switch(sst1MonitorRez) {
+    case(512256):
+      sstVideoRez = vinit_timing(u, &vinit_sst1_timing_512X256_60);
+      break;
+    case(512):
+      if(sst1MonitorRefresh == 120)
+        sstVideoRez = vinit_timing(u, &vinit_sst1_timing_512X384_120);
+      else if(sst1MonitorRefresh == 85)
+        sstVideoRez = vinit_timing(u, &vinit_sst1_timing_512X384_85);
+      else if(sst1MonitorRefresh == 75)
+        sstVideoRez = vinit_timing(u, &vinit_sst1_timing_512X384_75);
+      else if(sst1MonitorRefresh == 60 && vinit_getenv(u, ("SST_ARCADE")))
+        sstVideoRez = vinit_timing(u, &vinit_sst1_timing_512X384_60);
+      else {
+        sstVideoRez = vinit_timing(u, &vinit_sst1_timing_512X384_72);
+      }
+      break;
+    case(640400):
+      if(sst1MonitorRefresh == 120)
+        sstVideoRez = vinit_timing(u, &vinit_sst1_timing_640X400_120);
+      else if(sst1MonitorRefresh == 85)
+        sstVideoRez = vinit_timing(u, &vinit_sst1_timing_640X400_85);
+      else if(sst1MonitorRefresh == 75)
+        sstVideoRez = vinit_timing(u, &vinit_sst1_timing_640X400_75);
+      else {
+        sstVideoRez = vinit_timing(u, &vinit_sst1_timing_640X400_70);
+      }
+      break;
+    case(640):
+      if(sst1MonitorRefresh == 120)
+        sstVideoRez = vinit_timing(u, &vinit_sst1_timing_640X480_120);
+      else if(sst1MonitorRefresh == 85)
+        sstVideoRez = vinit_timing(u, &vinit_sst1_timing_640X480_85);
+      else if(sst1MonitorRefresh == 75)
+        sstVideoRez = vinit_timing(u, &vinit_sst1_timing_640X480_75);
+      else {
+        sstVideoRez = vinit_timing(u, &vinit_sst1_timing_640X480_60);
+      }
+      break;
+#ifdef H3D
+    case(640502):
+      sstVideoRez = vinit_timing(u, &vinit_sst1_timing_640X502_60);
+      break;
+    case(800620):
+      sstVideoRez = vinit_timing(u, &vinit_sst1_timing_800X620_60);
+      break;
+#endif
+    case(800):
+      if(sst1MonitorRefresh == 85)
+        sstVideoRez = vinit_timing(u, &vinit_sst1_timing_800X600_85);
+      else if(sst1MonitorRefresh == 75)
+        sstVideoRez = vinit_timing(u, &vinit_sst1_timing_800X600_75);
+      else {
+        sstVideoRez = vinit_timing(u, &vinit_sst1_timing_800X600_60);
+      }
+      break;
+    case(856):
+      sstVideoRez = vinit_timing(u, &vinit_sst1_timing_856X480_60);
+      break;
+    case(960):
+      sstVideoRez = vinit_timing(u, &vinit_sst1_timing_960X720_60);
+      break;
+    default:
+      return(NULL);
+      break;
+    }
+    return(sstVideoRez);
 }
 
 static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitGammaTable(struct voodoo_init *u, void *sstbase, FxU32 nentries,
@@ -2294,6 +4250,144 @@ FxU32 *r, FxU32 *g, FxU32 *b)
     return(FXTRUE);
 }
 
+static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitGamma(struct voodoo_init *u, void *sstbase, double gamma)
+{
+    (void)sstbase;
+
+
+
+
+
+
+    if(!sstbase)
+        return(FXFALSE);
+
+    if(vinit_check(u, sstbase) == FXFALSE)
+        return(FXFALSE);
+
+    if(u->b->gamma_override[0] == FXFALSE)
+        u->b->gamma_values[0] = gamma;
+    if(u->b->gamma_override[1] == FXFALSE)
+        u->b->gamma_values[1] = gamma;
+    if(u->b->gamma_override[2] == FXFALSE)
+        u->b->gamma_values[2] = gamma;
+
+    if(u->b->gamma_called[0] == FXFALSE) {
+        const char *envp;
+        u->b->gamma_called[0] = FXTRUE;
+        envp = vinit_getenv(u, ("SST_RGAMMA"));
+        if(envp) {
+            u->b->gamma_override[0] = FXTRUE;
+            u->b->gamma_values[0] = (double) vinit_atof(u, envp);
+        }
+        envp = vinit_getenv(u, ("SST_GGAMMA"));
+        if(envp) {
+            u->b->gamma_override[1] = FXTRUE;
+            u->b->gamma_values[1] = (double) vinit_atof(u, envp);
+        }
+        envp = vinit_getenv(u, ("SST_BGAMMA"));
+        if(envp) {
+            u->b->gamma_override[2] = FXTRUE;
+            u->b->gamma_values[2] = (double) vinit_atof(u, envp);
+        }
+        envp = vinit_getenv(u, ("SST_GAMMA"));
+        if(envp) {
+            u->b->gamma_override[0] = FXTRUE;
+            u->b->gamma_override[1] = FXTRUE;
+            u->b->gamma_override[2] = FXTRUE;
+            u->b->gamma_values[0] = (double) vinit_atof(u, envp);
+            u->b->gamma_values[1] = u->b->gamma_values[0];
+            u->b->gamma_values[2] = u->b->gamma_values[0];
+        }
+    }
+    return(vinit_sst1_sst1InitGammaRGB(u, sstbase, u->b->gamma_values[0], u->b->gamma_values[1], u->b->gamma_values[2]));
+}
+
+static __attribute__((unused, noinline)) FxBool vinit_sst1_sst1InitGammaRGB(struct voodoo_init *u, void *sstbase, double gammaR,
+  double gammaG, double gammaB)
+{
+    (void)sstbase;
+    FxU32 x;
+    FxU32 gammaTableR[256];
+    FxU32 gammaTableG[256];
+    FxU32 gammaTableB[256];
+    FxBool sstVideoIsReset = FXFALSE;
+
+
+
+    if(!sstbase)
+        return(FXFALSE);
+
+    if(vinit_check(u, sstbase) == FXFALSE)
+        return(FXFALSE);
+
+    /* Enable video clock */
+    if(u->b->gamma_called[1] == FXFALSE && !u->sli) {
+        if((!u->sli)) {
+            INIT_PRINTF(("sst1InitGammaRGB(): Enabling Video Clock...\n"));
+            vinit_config_write(u, SST1_PCI_VCLK_ENABLE, 0x0);
+        }
+        INIT_PRINTF(("sst1InitGammaRGB(): Setting GammaRGB = (%.2f,%.2f,%.2f)\n",
+          gammaR, gammaG, gammaB));
+    }
+
+    /* Initialize the gamma table */
+    for(x=0;!u->b->fault && ( x<256); x++) {
+        gammaTableR[x] = vinit_ftol(u, pow(x/255.0F, 1.0F/gammaR) * 255.0F + 0.5F);
+        gammaTableG[x] = vinit_ftol(u, pow(x/255.0F, 1.0F/gammaG) * 255.0F + 0.5F);
+        gammaTableB[x] = vinit_ftol(u, pow(x/255.0F, 1.0F/gammaB) * 255.0F + 0.5F);
+    }
+
+    vinit_after_service(u, !u->b->fault);
+    /* SST-1 video reset must be inactive to load gamma tables */
+    vinit_sst1_sst1InitIdleFBINoNOP(u, sstbase);
+    if(!u->sli) {
+        if(vinit_read(u, sstbase, VINIT_OFFSET(fbiInit1)) & SST_VIDEO_RESET)
+            sstVideoIsReset = FXTRUE;
+        else
+            sstVideoIsReset = FXFALSE;
+
+        vinit_write(u, sstbase, VINIT_OFFSET(fbiInit1), vinit_read(u, sstbase, VINIT_OFFSET(fbiInit1)) & ~SST_VIDEO_RESET);
+        /* wait for video reset to be deasserted */
+        vinit_sst1_sst1InitIdleFBINoNOP(u, sstbase);
+    }
+
+    /* SST-1 requires every eighth entry of the gamma table to be loaded, */
+    /* so only 32 basic writes are required.  A 33rd write is used to load  */
+    /* the top entry of the gamma table.  The 33rd entry is necessary because */
+    /* SST-1 performs linear interpolation between each gamma table entry to */
+    /* generate 256 unique gamma-corrected values. */
+    for(x=0;!u->b->fault && ( x<32); x++) {
+        FxU32 gcR = gammaTableR[(x<<3)];
+        FxU32 gcG = gammaTableG[(x<<3)];
+        FxU32 gcB = gammaTableB[(x<<3)];
+        vinit_write(u, sstbase, VINIT_OFFSET(clutData), ((x<<SST_CLUTDATA_INDEX_SHIFT) |
+                         (gcR<<SST_CLUTDATA_RED_SHIFT) |
+                         (gcG<<SST_CLUTDATA_GREEN_SHIFT) |
+                         (gcB<<SST_CLUTDATA_BLUE_SHIFT)));
+    }
+    /* Last entry in the gamma table is stored as 0x0 to perform proper
+       linear interpolation of the last 8 entries */
+    /* BUG Fix: Last entry in table needs to be 0xffffff for proper linear
+       interpolation */
+    vinit_write(u, sstbase, VINIT_OFFSET(clutData), (32<<SST_CLUTDATA_INDEX_SHIFT) | 0xffffff);
+
+    vinit_sst1_sst1InitIdleFBINoNOP(u, sstbase); /* wait for gamma table writes to complete */
+
+    if(!u->sli) {
+        /* Return state of video reset to original value */
+        if(sstVideoIsReset == FXTRUE)
+            vinit_write(u, sstbase, VINIT_OFFSET(fbiInit1), vinit_read(u, sstbase, VINIT_OFFSET(fbiInit1)) | SST_VIDEO_RESET);
+    }
+
+    if(u->b->gamma_called[1] == FXFALSE) {
+        u->b->gamma_called[1] = FXTRUE;
+        INIT_PRINTF(("sst1InitGammaRGB() exiting with status %d...\n", FXTRUE));
+    }
+    if (!u->b->fault) vinit_gamma_record(u, gammaTableR, gammaTableG, gammaTableB);
+    return(FXTRUE);
+}
+
 static __attribute__((unused, noinline)) FxU32 vinit_sst1_sst1InitSliDetect(struct voodoo_init *u, void *sstbase)
 {
     (void)sstbase;
@@ -2321,156 +4415,436 @@ static __attribute__((unused, noinline)) FxU32 vinit_sst1_sst1InitSliDetect(stru
     return(u->b->sli_detected);
 }
 
+#undef GR_REFRESH_100Hz
+#pragma pop_macro("GR_REFRESH_100Hz")
+#undef GR_REFRESH_120Hz
+#pragma pop_macro("GR_REFRESH_120Hz")
+#undef GR_REFRESH_60Hz
+#pragma pop_macro("GR_REFRESH_60Hz")
+#undef GR_REFRESH_70Hz
+#pragma pop_macro("GR_REFRESH_70Hz")
+#undef GR_REFRESH_72Hz
+#pragma pop_macro("GR_REFRESH_72Hz")
+#undef GR_REFRESH_75Hz
+#pragma pop_macro("GR_REFRESH_75Hz")
+#undef GR_REFRESH_80Hz
+#pragma pop_macro("GR_REFRESH_80Hz")
+#undef GR_REFRESH_85Hz
+#pragma pop_macro("GR_REFRESH_85Hz")
+#undef GR_REFRESH_90Hz
+#pragma pop_macro("GR_REFRESH_90Hz")
+#undef GR_RESOLUTION_512x256
+#pragma pop_macro("GR_RESOLUTION_512x256")
+#undef GR_RESOLUTION_512x384
+#pragma pop_macro("GR_RESOLUTION_512x384")
+#undef GR_RESOLUTION_640x400
+#pragma pop_macro("GR_RESOLUTION_640x400")
+#undef GR_RESOLUTION_640x480
+#pragma pop_macro("GR_RESOLUTION_640x480")
+#undef GR_RESOLUTION_800x600
+#pragma pop_macro("GR_RESOLUTION_800x600")
+#undef GR_RESOLUTION_856x480
+#pragma pop_macro("GR_RESOLUTION_856x480")
+#undef GR_RESOLUTION_960x720
+#pragma pop_macro("GR_RESOLUTION_960x720")
 #undef SENSE0
+#pragma pop_macro("SENSE0")
 #undef SENSE1
+#pragma pop_macro("SENSE1")
 #undef SENSE2
+#pragma pop_macro("SENSE2")
 #undef SST1_PCI_BUS_SNOOP0
+#pragma pop_macro("SST1_PCI_BUS_SNOOP0")
 #undef SST1_PCI_BUS_SNOOP1
+#pragma pop_macro("SST1_PCI_BUS_SNOOP1")
 #undef SST1_PCI_BUS_SNOOP_0
+#pragma pop_macro("SST1_PCI_BUS_SNOOP_0")
 #undef SST1_PCI_BUS_SNOOP_1
+#pragma pop_macro("SST1_PCI_BUS_SNOOP_1")
 #undef SST1_PCI_INIT_ENABLE
+#pragma pop_macro("SST1_PCI_INIT_ENABLE")
 #undef SST1_PCI_VCLK_DISABLE
+#pragma pop_macro("SST1_PCI_VCLK_DISABLE")
 #undef SST1_PCI_VCLK_ENABLE
+#pragma pop_macro("SST1_PCI_VCLK_ENABLE")
 #undef SST_AI88
+#pragma pop_macro("SST_AI88")
 #undef SST_TFORMAT_SHIFT
+#pragma pop_macro("SST_TFORMAT_SHIFT")
 #undef SST_ALT_REGMAPPING
+#pragma pop_macro("SST_ALT_REGMAPPING")
 #undef SST_BUSY
+#pragma pop_macro("SST_BUSY")
 #undef SST_CC_MONE
+#pragma pop_macro("SST_CC_MONE")
 #undef SST_CC_MSELECT_SHIFT
+#pragma pop_macro("SST_CC_MSELECT_SHIFT")
 #undef SST_CC_PASS
+#pragma pop_macro("SST_CC_PASS")
 #undef SST_CLUTDATA_BLUE_SHIFT
+#pragma pop_macro("SST_CLUTDATA_BLUE_SHIFT")
 #undef SST_CLUTDATA_GREEN_SHIFT
+#pragma pop_macro("SST_CLUTDATA_GREEN_SHIFT")
 #undef SST_CLUTDATA_INDEX_SHIFT
+#pragma pop_macro("SST_CLUTDATA_INDEX_SHIFT")
 #undef SST_CLUTDATA_RED_SHIFT
+#pragma pop_macro("SST_CLUTDATA_RED_SHIFT")
 #undef SST_DISEN_RD_AHEAD_WR_RD
+#pragma pop_macro("SST_DISEN_RD_AHEAD_WR_RD")
 #undef SST_DISPLAYED_BUFFER
+#pragma pop_macro("SST_DISPLAYED_BUFFER")
 #undef SST_DISPLAYED_BUFFER_SHIFT
+#pragma pop_macro("SST_DISPLAYED_BUFFER_SHIFT")
 #undef SST_DRAM_BANKING_CONFIG
+#pragma pop_macro("SST_DRAM_BANKING_CONFIG")
 #undef SST_DRAM_REFRESH_16MS
+#pragma pop_macro("SST_DRAM_REFRESH_16MS")
 #undef SST_DRAM_REFRESH_CNTR_SHIFT
+#pragma pop_macro("SST_DRAM_REFRESH_CNTR_SHIFT")
 #undef SST_DRAM_REFRESH_CNTR
-#undef SST_DRAWBUFFER_FRONT
+#pragma pop_macro("SST_DRAM_REFRESH_CNTR")
+#undef SST_DRAWBUFFER_BACK
+#pragma pop_macro("SST_DRAWBUFFER_BACK")
 #undef SST_DRAWBUFFER_SHIFT
+#pragma pop_macro("SST_DRAWBUFFER_SHIFT")
+#undef SST_DRAWBUFFER_FRONT
+#pragma pop_macro("SST_DRAWBUFFER_FRONT")
 #undef SST_ENDITHER
+#pragma pop_macro("SST_ENDITHER")
 #undef SST_ENTEXTUREMAP
+#pragma pop_macro("SST_ENTEXTUREMAP")
 #undef SST_EN_DRAM_BANKED
+#pragma pop_macro("SST_EN_DRAM_BANKED")
 #undef SST_EN_DRAM_RD_AHEAD_FIFO
+#pragma pop_macro("SST_EN_DRAM_RD_AHEAD_FIFO")
 #undef SST_EN_DRAM_REFRESH
+#pragma pop_macro("SST_EN_DRAM_REFRESH")
 #undef SST_EN_ENDIAN_SWAPPING
+#pragma pop_macro("SST_EN_ENDIAN_SWAPPING")
 #undef SST_EN_FAST_RAS_READ
+#pragma pop_macro("SST_EN_FAST_RAS_READ")
 #undef SST_EN_FAST_RD_AHEAD_WR
+#pragma pop_macro("SST_EN_FAST_RD_AHEAD_WR")
 #undef SST_EN_LFB_MEMFIFO
+#pragma pop_macro("SST_EN_LFB_MEMFIFO")
 #undef SST_EN_LFB_RDAHEAD
+#pragma pop_macro("SST_EN_LFB_RDAHEAD")
 #undef SST_EN_TEX_MEMFIFO
+#pragma pop_macro("SST_EN_TEX_MEMFIFO")
+#undef SST_EN_TRIPLE_BUFFERING
+#pragma pop_macro("SST_EN_TRIPLE_BUFFERING")
 #undef SST_EN_VGA_PASSTHRU
+#pragma pop_macro("SST_EN_VGA_PASSTHRU")
 #undef SST_FBIINIT0_DEFAULT
+#pragma pop_macro("SST_FBIINIT0_DEFAULT")
 #undef SST_FBIINIT1_DEFAULT
+#pragma pop_macro("SST_FBIINIT1_DEFAULT")
 #undef SST_FBIINIT2_DEFAULT
+#pragma pop_macro("SST_FBIINIT2_DEFAULT")
 #undef SST_FBIINIT3_DEFAULT
+#pragma pop_macro("SST_FBIINIT3_DEFAULT")
 #undef SST_FBIINIT4_DEFAULT
+#pragma pop_macro("SST_FBIINIT4_DEFAULT")
 #undef SST_FBI_BUSY
+#pragma pop_macro("SST_FBI_BUSY")
 #undef SST_FBI_DACTYPE_ATT
+#pragma pop_macro("SST_FBI_DACTYPE_ATT")
 #undef SST_FBI_DACTYPE_ICS
+#pragma pop_macro("SST_FBI_DACTYPE_ICS")
 #undef SST_FBI_DACTYPE_TI
+#pragma pop_macro("SST_FBI_DACTYPE_TI")
 #undef SST_FBI_MEM_TYPE
+#pragma pop_macro("SST_FBI_MEM_TYPE")
 #undef SST_FBI_MEM_TYPE_SHIFT
+#pragma pop_macro("SST_FBI_MEM_TYPE_SHIFT")
 #undef SST_FT_CLK_DEL_ADJ
+#pragma pop_macro("SST_FT_CLK_DEL_ADJ")
 #undef SST_FT_CLK_DEL_ADJ_SHIFT
+#pragma pop_macro("SST_FT_CLK_DEL_ADJ_SHIFT")
+#undef SST_FT_CLK_DEL_ADJ_DEFAULT_R10
+#pragma pop_macro("SST_FT_CLK_DEL_ADJ_DEFAULT_R10")
+#undef SST_FT_CLK_DEL_ADJ_DEFAULT_R11
+#pragma pop_macro("SST_FT_CLK_DEL_ADJ_DEFAULT_R11")
+#undef SST_FT_CLK_DEL_ADJ_DEFAULT_R20
+#pragma pop_macro("SST_FT_CLK_DEL_ADJ_DEFAULT_R20")
+#undef SST_FT_CLK_DEL_ADJ_DEFAULT_R21
+#pragma pop_macro("SST_FT_CLK_DEL_ADJ_DEFAULT_R21")
 #undef SST_GRX_RESET
+#pragma pop_macro("SST_GRX_RESET")
 #undef SST_INITWR_EN
+#pragma pop_macro("SST_INITWR_EN")
 #undef SST_LFB_565
+#pragma pop_macro("SST_LFB_565")
 #undef SST_LFB_FORMAT_SHIFT
+#pragma pop_macro("SST_LFB_FORMAT_SHIFT")
 #undef SST_LFB_ADDR
+#pragma pop_macro("SST_LFB_ADDR")
 #undef SST_LFB_READBACKBUFFER
+#pragma pop_macro("SST_LFB_READBACKBUFFER")
 #undef SST_LFB_READBUFSELECT_SHIFT
+#pragma pop_macro("SST_LFB_READBUFSELECT_SHIFT")
 #undef SST_LFB_READDEPTHABUFFER
+#pragma pop_macro("SST_LFB_READDEPTHABUFFER")
 #undef SST_LFB_READFRONTBUFFER
+#pragma pop_macro("SST_LFB_READFRONTBUFFER")
 #undef SST_LFB_READ_EN
+#pragma pop_macro("SST_LFB_READ_EN")
 #undef SST_LFB_RGBALANES_ARGB
+#pragma pop_macro("SST_LFB_RGBALANES_ARGB")
 #undef SST_LFB_RGBALANES_SHIFT
+#pragma pop_macro("SST_LFB_RGBALANES_SHIFT")
 #undef SST_LFB_WRITEBACKBUFFER
+#pragma pop_macro("SST_LFB_WRITEBACKBUFFER")
 #undef SST_LFB_WRITEBUFSELECT_SHIFT
+#pragma pop_macro("SST_LFB_WRITEBUFSELECT_SHIFT")
 #undef SST_LFB_WRITEFRONTBUFFER
+#pragma pop_macro("SST_LFB_WRITEFRONTBUFFER")
 #undef SST_LFB_ZZ
+#pragma pop_macro("SST_LFB_ZZ")
+#undef SST_MEM_FIFO_BURST_HWM
+#pragma pop_macro("SST_MEM_FIFO_BURST_HWM")
+#undef SST_MEM_FIFO_BURST_HWM_SHIFT
+#pragma pop_macro("SST_MEM_FIFO_BURST_HWM_SHIFT")
 #undef SST_MEM_FIFO_EN
+#pragma pop_macro("SST_MEM_FIFO_EN")
+#undef SST_MEM_FIFO_HWM
+#pragma pop_macro("SST_MEM_FIFO_HWM")
+#undef SST_MEM_FIFO_HWM_SHIFT
+#pragma pop_macro("SST_MEM_FIFO_HWM_SHIFT")
+#undef SST_MEM_FIFO_LWM
+#pragma pop_macro("SST_MEM_FIFO_LWM")
+#undef SST_MEM_FIFO_LWM_SHIFT
+#pragma pop_macro("SST_MEM_FIFO_LWM_SHIFT")
+#undef SST_MEM_FIFO_ROW_BASE
+#pragma pop_macro("SST_MEM_FIFO_ROW_BASE")
+#undef SST_MEM_FIFO_ROW_BASE_SHIFT
+#pragma pop_macro("SST_MEM_FIFO_ROW_BASE_SHIFT")
+#undef SST_MEM_FIFO_ROW_ROLL
+#pragma pop_macro("SST_MEM_FIFO_ROW_ROLL")
+#undef SST_MEM_FIFO_ROW_ROLL_SHIFT
+#pragma pop_macro("SST_MEM_FIFO_ROW_ROLL_SHIFT")
 #undef SST_PCI_BUS_SNOOP_DEFAULT
+#pragma pop_macro("SST_PCI_BUS_SNOOP_DEFAULT")
 #undef SST_PCI_FIFOWR_EN
+#pragma pop_macro("SST_PCI_FIFOWR_EN")
+#undef SST_PCI_FIFO_LWM
+#pragma pop_macro("SST_PCI_FIFO_LWM")
+#undef SST_PCI_FIFO_LWM_SHIFT
+#pragma pop_macro("SST_PCI_FIFO_LWM_SHIFT")
 #undef SST_PCI_FIFO_RESET
+#pragma pop_macro("SST_PCI_FIFO_RESET")
 #undef SST_PCI_RDWS_2
+#pragma pop_macro("SST_PCI_RDWS_2")
 #undef SST_PCI_WRWS_1
+#pragma pop_macro("SST_PCI_WRWS_1")
 #undef SST_RGB565
+#pragma pop_macro("SST_RGB565")
 #undef SST_RGBSEL_C1
+#pragma pop_macro("SST_RGBSEL_C1")
 #undef SST_RGBSELECT_SHIFT
+#pragma pop_macro("SST_RGBSELECT_SHIFT")
 #undef SST_RGBSEL_TREXOUT
+#pragma pop_macro("SST_RGBSEL_TREXOUT")
 #undef SST_RGBSEL_TMUOUT
+#pragma pop_macro("SST_RGBSEL_TMUOUT")
 #undef SST_RGBWRMASK
+#pragma pop_macro("SST_RGBWRMASK")
 #undef SST_SCANLINE_SLV_OWNPCI
+#pragma pop_macro("SST_SCANLINE_SLV_OWNPCI")
 #undef SST_SLI_DETECT
+#pragma pop_macro("SST_SLI_DETECT")
 #undef SST_ST_FRACBITS
+#pragma pop_macro("SST_ST_FRACBITS")
+#undef SST_SWAPBUFPENDING
+#pragma pop_macro("SST_SWAPBUFPENDING")
+#undef SST_SWAPBUFPENDING_SHIFT
+#pragma pop_macro("SST_SWAPBUFPENDING_SHIFT")
 #undef SST_SWAP_ALGORITHM
+#pragma pop_macro("SST_SWAP_ALGORITHM")
 #undef SST_SWAP_ALGORITHM_SHIFT
+#pragma pop_macro("SST_SWAP_ALGORITHM_SHIFT")
 #undef SST_SWAP_VSYNC
+#pragma pop_macro("SST_SWAP_VSYNC")
 #undef SST_TCA_PASS
+#pragma pop_macro("SST_TCA_PASS")
 #undef SST_TCA_MONE
+#pragma pop_macro("SST_TCA_MONE")
 #undef SST_TCA_MSELECT_SHIFT
+#pragma pop_macro("SST_TCA_MSELECT_SHIFT")
 #undef SST_TCA_REPLACE
+#pragma pop_macro("SST_TCA_REPLACE")
 #undef SST_TCA_ZERO_OTHER
+#pragma pop_macro("SST_TCA_ZERO_OTHER")
 #undef SST_TCA_ADD_CLOCAL
+#pragma pop_macro("SST_TCA_ADD_CLOCAL")
 #undef SST_TC_PASS
+#pragma pop_macro("SST_TC_PASS")
 #undef SST_TC_MONE
+#pragma pop_macro("SST_TC_MONE")
 #undef SST_TC_MSELECT_SHIFT
+#pragma pop_macro("SST_TC_MSELECT_SHIFT")
 #undef SST_TC_REPLACE
+#pragma pop_macro("SST_TC_REPLACE")
 #undef SST_TC_ZERO_OTHER
+#pragma pop_macro("SST_TC_ZERO_OTHER")
 #undef SST_TC_ADD_CLOCAL
+#pragma pop_macro("SST_TC_ADD_CLOCAL")
 #undef SST_TEXMAP_DISABLE
+#pragma pop_macro("SST_TEXMAP_DISABLE")
 #undef SST_TEX_RG_TTCII_INH
+#pragma pop_macro("SST_TEX_RG_TTCII_INH")
 #undef SST_TEX_TF_CLK_DEL_ADJ
+#pragma pop_macro("SST_TEX_TF_CLK_DEL_ADJ")
 #undef SST_TEX_TF_CLK_DEL_ADJ_SHIFT
+#pragma pop_macro("SST_TEX_TF_CLK_DEL_ADJ_SHIFT")
+#undef SST_TEX_TF_CLK_DEL_ADJ_DEFAULT_R10
+#pragma pop_macro("SST_TEX_TF_CLK_DEL_ADJ_DEFAULT_R10")
+#undef SST_TEX_TF_CLK_DEL_ADJ_DEFAULT_R11
+#pragma pop_macro("SST_TEX_TF_CLK_DEL_ADJ_DEFAULT_R11")
+#undef SST_TEX_TF_CLK_DEL_ADJ_DEFAULT_R20
+#pragma pop_macro("SST_TEX_TF_CLK_DEL_ADJ_DEFAULT_R20")
+#undef SST_TEX_TF_CLK_DEL_ADJ_DEFAULT_R21
+#pragma pop_macro("SST_TEX_TF_CLK_DEL_ADJ_DEFAULT_R21")
 #undef SST_TEX_TT_FIFO_SIL
+#pragma pop_macro("SST_TEX_TT_FIFO_SIL")
 #undef SST_TEX_TT_FIFO_SIL_SHIFT
+#pragma pop_macro("SST_TEX_TT_FIFO_SIL_SHIFT")
 #undef SST_TEX_USE_RG_TTCII_INH
+#pragma pop_macro("SST_TEX_USE_RG_TTCII_INH")
 #undef SST_TF_FIFO_THRESH
+#pragma pop_macro("SST_TF_FIFO_THRESH")
 #undef SST_TF_FIFO_THRESH_SHIFT
+#pragma pop_macro("SST_TF_FIFO_THRESH_SHIFT")
 #undef SST_TREX0INIT0_DEFAULT
+#pragma pop_macro("SST_TREX0INIT0_DEFAULT")
 #undef SST_TREXINIT0_DEFAULT
+#pragma pop_macro("SST_TREXINIT0_DEFAULT")
 #undef SST_EN_TEX_MEM_REFRESH
+#pragma pop_macro("SST_EN_TEX_MEM_REFRESH")
 #undef SST_TEX_MEM_REFRESH_SHIFT
+#pragma pop_macro("SST_TEX_MEM_REFRESH_SHIFT")
 #undef SST_TEX_MEM_PAGE_SIZE_9BITS
+#pragma pop_macro("SST_TEX_MEM_PAGE_SIZE_9BITS")
 #undef SST_TEX_MEM_PAGE_SIZE_SHIFT
+#pragma pop_macro("SST_TEX_MEM_PAGE_SIZE_SHIFT")
 #undef SST_TEX_MEM_SECOND_RAS_BIT_BIT18
+#pragma pop_macro("SST_TEX_MEM_SECOND_RAS_BIT_BIT18")
 #undef SST_TEX_MEM_SECOND_RAS_BIT_SHIFT
+#pragma pop_macro("SST_TEX_MEM_SECOND_RAS_BIT_SHIFT")
 #undef SST_EN_TEX_MEM_SECOND_RAS
+#pragma pop_macro("SST_EN_TEX_MEM_SECOND_RAS")
 #undef SST_TEX_MEM_TYPE_EDO
+#pragma pop_macro("SST_TEX_MEM_TYPE_EDO")
 #undef SST_TEX_MEM_TYPE_SHIFT
+#pragma pop_macro("SST_TEX_MEM_TYPE_SHIFT")
 #undef SST_TEX_MEM_DATA_SIZE_16BIT
+#pragma pop_macro("SST_TEX_MEM_DATA_SIZE_16BIT")
 #undef SST_TEX_MEM_DO_EXTRA_CAS
+#pragma pop_macro("SST_TEX_MEM_DO_EXTRA_CAS")
 #undef SST_TEX_MEM2
+#pragma pop_macro("SST_TEX_MEM2")
 #undef SST_TREX0INIT1_DEFAULT
+#pragma pop_macro("SST_TREX0INIT1_DEFAULT")
 #undef SST_TREXINIT1_DEFAULT
+#pragma pop_macro("SST_TREXINIT1_DEFAULT")
 #undef SST_TEX_SCANLINE_INTERLEAVE_MASTER
+#pragma pop_macro("SST_TEX_SCANLINE_INTERLEAVE_MASTER")
 #undef SST_EN_TEX_SCANLINE_INTERLEAVE
+#pragma pop_macro("SST_EN_TEX_SCANLINE_INTERLEAVE")
 #undef SST_TEX_FT_FIFO_SIL_SHIFT
+#pragma pop_macro("SST_TEX_FT_FIFO_SIL_SHIFT")
 #undef SST_TEX_SEND_CONFIG
+#pragma pop_macro("SST_TEX_SEND_CONFIG")
 #undef SST_TEX_RESET_FIFO
+#pragma pop_macro("SST_TEX_RESET_FIFO")
 #undef SST_TEX_RESET_GRX
+#pragma pop_macro("SST_TEX_RESET_GRX")
 #undef SST_TEX_PALETTE_DEL_SHIFT
+#pragma pop_macro("SST_TEX_PALETTE_DEL_SHIFT")
 #undef SST_TEX_SEND_CONFIG_SEL_SHIFT
+#pragma pop_macro("SST_TEX_SEND_CONFIG_SEL_SHIFT")
 #undef SST_TREX1INIT0_DEFAULT
+#pragma pop_macro("SST_TREX1INIT0_DEFAULT")
 #undef SST_TREX1INIT1_DEFAULT
+#pragma pop_macro("SST_TREX1INIT1_DEFAULT")
 #undef SST_TREX2INIT0_DEFAULT
+#pragma pop_macro("SST_TREX2INIT0_DEFAULT")
 #undef SST_TREX2INIT1_DEFAULT
+#pragma pop_macro("SST_TREX2INIT1_DEFAULT")
 #undef SST_TREX_BUSY
+#pragma pop_macro("SST_TREX_BUSY")
 #undef SST_TMU_BUSY
+#pragma pop_macro("SST_TMU_BUSY")
+#undef SST_VIDEO_24BPP_EN
+#pragma pop_macro("SST_VIDEO_24BPP_EN")
 #undef SST_VIDEO_BLANK_EN
+#pragma pop_macro("SST_VIDEO_BLANK_EN")
+#undef SST_VIDEO_BLANK_OE_EN
+#pragma pop_macro("SST_VIDEO_BLANK_OE_EN")
 #undef SST_VIDEO_BUFFER_OFFSET
+#pragma pop_macro("SST_VIDEO_BUFFER_OFFSET")
 #undef SST_VIDEO_BUFFER_OFFSET_SHIFT
+#pragma pop_macro("SST_VIDEO_BUFFER_OFFSET_SHIFT")
+#undef SST_VIDEO_DATA_OE_EN
+#pragma pop_macro("SST_VIDEO_DATA_OE_EN")
+#undef SST_VIDEO_DCLK_OE_EN
+#pragma pop_macro("SST_VIDEO_DCLK_OE_EN")
+#undef SST_VIDEO_FIFO_THRESH
+#pragma pop_macro("SST_VIDEO_FIFO_THRESH")
+#undef SST_VIDEO_FIFO_THRESH_SHIFT
+#pragma pop_macro("SST_VIDEO_FIFO_THRESH_SHIFT")
+#undef SST_VIDEO_FILTER_EN
+#pragma pop_macro("SST_VIDEO_FILTER_EN")
+#undef SST_VIDEO_HBACKPORCH_SHIFT
+#pragma pop_macro("SST_VIDEO_HBACKPORCH_SHIFT")
+#undef SST_VIDEO_HSYNC_OFF_SHIFT
+#pragma pop_macro("SST_VIDEO_HSYNC_OFF_SHIFT")
+#undef SST_VIDEO_HSYNC_ON_SHIFT
+#pragma pop_macro("SST_VIDEO_HSYNC_ON_SHIFT")
+#undef SST_VIDEO_HVSYNC_OE_EN
+#pragma pop_macro("SST_VIDEO_HVSYNC_OE_EN")
+#undef SST_VIDEO_MASK
+#pragma pop_macro("SST_VIDEO_MASK")
 #undef SST_VIDEO_RESET
+#pragma pop_macro("SST_VIDEO_RESET")
 #undef SST_VIDEO_TILES_IN_X
+#pragma pop_macro("SST_VIDEO_TILES_IN_X")
 #undef SST_VIDEO_TILES_IN_X_SHIFT
+#pragma pop_macro("SST_VIDEO_TILES_IN_X_SHIFT")
+#undef SST_VIDEO_VBACKPORCH_SHIFT
+#pragma pop_macro("SST_VIDEO_VBACKPORCH_SHIFT")
+#undef SST_VIDEO_VCLK_2X_OUTPUT_DEL_SHIFT
+#pragma pop_macro("SST_VIDEO_VCLK_2X_OUTPUT_DEL_SHIFT")
+#undef SST_VIDEO_VCLK_DEL_SHIFT
+#pragma pop_macro("SST_VIDEO_VCLK_DEL_SHIFT")
+#undef SST_VIDEO_VCLK_DIV2
+#pragma pop_macro("SST_VIDEO_VCLK_DIV2")
+#undef SST_VIDEO_VCLK_SEL_SHIFT
+#pragma pop_macro("SST_VIDEO_VCLK_SEL_SHIFT")
+#undef SST_VIDEO_VCLK_SEL
+#pragma pop_macro("SST_VIDEO_VCLK_SEL")
+#undef SST_VIDEO_VID_CLK_2X
+#pragma pop_macro("SST_VIDEO_VID_CLK_2X")
+#undef SST_VIDEO_VSYNC_OFF_SHIFT
+#pragma pop_macro("SST_VIDEO_VSYNC_OFF_SHIFT")
+#undef SST_VIDEO_VSYNC_ON_SHIFT
+#pragma pop_macro("SST_VIDEO_VSYNC_ON_SHIFT")
+#undef SST_VIDEO_XDIM_SHIFT
+#pragma pop_macro("SST_VIDEO_XDIM_SHIFT")
+#undef SST_VIDEO_YDIM_SHIFT
+#pragma pop_macro("SST_VIDEO_YDIM_SHIFT")
 #undef SST_VRETRACE
+#pragma pop_macro("SST_VRETRACE")
 #undef SST_XY_FRACBITS
+#pragma pop_macro("SST_XY_FRACBITS")
+#undef SST_YORIGIN_TOP
+#pragma pop_macro("SST_YORIGIN_TOP")
+#undef SST_YORIGIN_TOP_SHIFT
+#pragma pop_macro("SST_YORIGIN_TOP_SHIFT")
 #undef SST_ZAWRMASK
+#pragma pop_macro("SST_ZAWRMASK")
 #undef XY_ONE
+#pragma pop_macro("XY_ONE")
 #undef BIT
 #undef FXBIT
 #undef VINIT_OFFSET

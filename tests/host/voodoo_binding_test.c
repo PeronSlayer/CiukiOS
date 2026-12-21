@@ -324,6 +324,24 @@ int main(int argc, char **argv)
     memcpy(&second, &open, sizeof(open));
     CHECK(call(&thread_b, CM_VOODOO_OPEN, &second, sizeof(second), &second) == -16);   /* one session per board */
 
+    /* Scalar/RGB arguments and setting text are copied by the real binding;
+     * the returned table is the result of original kernel GammaRGB. */
+    union { max_align_t alignment; uint8_t bytes[sizeof(struct cm_voodoo_gamma_value)+4]; } gamma_store = {0};
+    struct cm_voodoo_gamma_value *gamma = (void *)gamma_store.bytes;
+    const double gamma_values[3] = {1.7, 2.1, 0.8};
+    gamma->kind = CM_VOODOO_GAMMA_RGB;
+    memcpy(gamma->value_bits, gamma_values, sizeof(gamma_values));
+    gamma->setting_bytes[1] = 4;
+    memcpy(gamma->settings, "2.6", 4);
+    CHECK(call(&thread_b, CM_VOODOO_GAMMA_VALUE, gamma, sizeof(*gamma)+4, gamma) == -13);
+    CHECK(call(&thread_a, CM_VOODOO_GAMMA_VALUE, gamma, sizeof(*gamma)+3, gamma) == -22);
+    CHECK(call(&thread_a, CM_VOODOO_GAMMA_VALUE, gamma, sizeof(*gamma)+4, gamma) == 0);
+    CHECK(gamma->table.red[16] == (uint8_t)(model.clut[16] >> 16));
+    CHECK(gamma->table.green[16] == (uint8_t)(model.clut[16] >> 8));
+    CHECK(gamma->table.blue[16] == (uint8_t)model.clut[16]);
+    CHECK(gamma->table.green[16] == (unsigned)(pow(128.0f/255.0f, 1.0/4.2)*255.0+0.5));
+    CHECK(model.clut[32] == 0xffffffu);
+
     /* PACKETS: a red triangle into the back buffer, then a swap */
     model.check = 1;
     uint32_t w[64], n = 0;

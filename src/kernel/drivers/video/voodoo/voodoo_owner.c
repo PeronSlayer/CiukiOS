@@ -469,6 +469,43 @@ int voodoo_owner_control(struct voodoo_owner *o, uint32_t session, unsigned comm
         return voodoo_owner_read_buffer(o, session, &q, r->buffer, (uint16_t *)((unsigned char *)data + sizeof(*r)),
                                         (bytes - (uint32_t)sizeof(*r)) / 2u);
     }
+    case CM_VOODOO_GAMMA_VALUE: {
+        struct cm_voodoo_gamma_value *g = data;
+        int e = live(o, session);
+        if (e) return e;
+        if (!data || bytes < sizeof(*g) || bytes - sizeof(*g) > CM_VOODOO_INI_MAX_TEXT ||
+            g->kind > CM_VOODOO_GAMMA_RGB) return -EINVAL_;
+        const char *settings[4] = {0};
+        uint32_t offset = 0, available = bytes - (uint32_t)sizeof(*g);
+        for (unsigned i = 0; i < 4; i++) {
+            uint32_t count = g->setting_bytes[i];
+            if (count > available - offset) return -EINVAL_;
+            if (count) {
+                settings[i] = g->settings + offset;
+                if (settings[i][count-1]) return -EINVAL_;
+                for (uint32_t j = 0; j + 1u < count; j++) if (!settings[i][j]) return -EINVAL_;
+            }
+            offset += count;
+        }
+        if (offset != available) return -EINVAL_;
+        double values[3];
+        for (unsigned i = 0; i < 3; i++) {
+            uint32_t high = g->value_bits[i][1], low = g->value_bits[i][0];
+            if ((g->kind == CM_VOODOO_GAMMA_RGB || !i) &&
+                ((high & 0x7ff00000u) == 0x7ff00000u ||
+                 ((high & 0x80000000u) && ((high & 0x7fffffffu) || low)))) return -EINVAL_;
+            __builtin_memcpy(values + i, g->value_bits[i], sizeof(double));
+        }
+        if (o->board.cmdfifo && ring_idle(o)) return lost(o, "gamma_timeout");
+        if (voodoo_gamma_value(&o->board, g->kind == CM_VOODOO_GAMMA_RGB, values, settings))
+            return lost(o, "gamma_value");
+        for (unsigned i = 0; i < 32; i++) {
+            g->table.red[i] = o->board.gamma[0][i];
+            g->table.green[i] = o->board.gamma[1][i];
+            g->table.blue[i] = o->board.gamma[2][i];
+        }
+        return 0;
+    }
     case CM_VOODOO_GAMMA: {
         const struct cm_voodoo_gamma *g = data;
         int e = live(o, session);

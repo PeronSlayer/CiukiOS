@@ -418,14 +418,16 @@ static void scenario_fullscreen(void)
     }
     safety("texture");
 
-    /* gamma: the client computes the table, the kernel loads it */
+    /* GammaTable carries points; scalar/RGB execute original kernel bodies. */
     {
         FxU32 r[32], g[32], b[32];
         for (unsigned i = 0; i < 32; i++) r[i] = g[i] = b[i] = i * 8u;
         unsigned before = commands[CM_VOODOO_GAMMA - 0x50];
+        unsigned value_before = commands[CM_VOODOO_GAMMA_VALUE - 0x50];
         grLoadGammaTable(32, r, g, b);
         guGammaCorrectionRGB(1.0f, 1.0f, 1.0f);
-        CHECK(commands[CM_VOODOO_GAMMA - 0x50] == before + 2);
+        CHECK(commands[CM_VOODOO_GAMMA - 0x50] == before + 1);
+        CHECK(commands[CM_VOODOO_GAMMA_VALUE - 0x50] == value_before + 1);
     }
 
     /* many frames: swaps, and on Voodoo2 the ring wraps */

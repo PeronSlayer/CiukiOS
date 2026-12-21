@@ -217,26 +217,13 @@ FxBool sst1InitShutdown(FxU32 *base)
 }
 
 /* ---- gamma (gamma.c) --------------------------------------------------------- */
-/* sst1InitGammaRGB (gamma.c:66-150): the request is scaled by the user's
- * SSTV2_RGAMMA/GGAMMA/BGAMMA/GAMMA over the default 1.3 (kDefaultVoodoo2Gamma,
- * gamma.c:46), read once. */
+/* Original Gamma/GammaRGB execute in the kernel, with copied resolved
+ * settings. These adapters perform no gamma arithmetic or override policy. */
 FxBool sst1InitGammaRGB(FxU32 *base, double r, double g, double b)
 {
-    static int called;
-    static double ur = 1.3, ug = 1.3, ub = 1.3;
-    (void)base;
-    if (!cm_voodoo_glide_opened) return FXFALSE;
-    if (!called) {
-        const char *e;
-        called = 1;
-        if ((e = sst1InitGetenv("SSTV2_RGAMMA"))) ur = atof(e);
-        if ((e = sst1InitGetenv("SSTV2_GGAMMA"))) ug = atof(e);
-        if ((e = sst1InitGetenv("SSTV2_BGAMMA"))) ub = atof(e);
-        if ((e = sst1InitGetenv("SSTV2_GAMMA"))) ur = ug = ub = atof(e);
-    }
-    return cm_voodoo_glide_gamma_rgb(r * (ur / 1.3), g * (ug / 1.3), b * (ub / 1.3)) ? FXFALSE : FXTRUE;
+    return base && !cm_voodoo_glide_gamma_rgb(r, g, b) ? FXTRUE : FXFALSE;
 }
-FxBool sst1InitGamma(FxU32 *base, double gamma) { return sst1InitGammaRGB(base, gamma, gamma, gamma); }
+FxBool sst1InitGamma(FxU32 *base, double gamma) { return base && !cm_voodoo_glide_gamma(gamma) ? FXTRUE : FXFALSE; }
 FxBool sst1InitGammaTable(FxU32 *base, FxU32 n, FxU32 *r, FxU32 *g, FxU32 *b)
 {
     (void)base;

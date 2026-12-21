@@ -6,8 +6,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include "voodoo_model.h"
+#ifdef VOODOO_PRIVATE_LIBM
+/* Production fdlibm is linked under a separate test name; expected values
+ * below continue to use the independent host libm. */
+#define pow voodoo_private_pow
+#endif
 #include "../../src/kernel/drivers/video/voodoo/voodoo_hw.c"
+#ifdef VOODOO_PRIVATE_LIBM
+#undef pow
+#endif
 
 struct event { unsigned kind, at, first, last; };
 struct fixture {
@@ -90,16 +99,19 @@ static void delay_model(void *ctx, uint32_t us)
     struct fixture *f = ctx;
     if (access_event(f, 4, us)) vm_delay(&f->model, us);
 }
-static void prepare(int cvg)
+static void prepare_dac(int cvg, int dac)
 {
     memset(&f, 0, sizeof(f));
-    vm_init(&f.model, cvg, DAC_ICS, 4, 2, 4, 4);
+    vm_init(&f.model, cvg, dac, 4, 2, 4, 4);
     struct voodoo_io io = {&f.model, vm_cfg_read, vm_cfg_write, vm_read, vm_write, vm_write16, vm_now, vm_delay};
     assert(!voodoo_board_init(&f.board, &io, cvg ? 2 : 1, 2));
-    assert(!voodoo_video_open(&f.board, 640, 480, 60, 2, 1));
+    int video = voodoo_video_open(&f.board, 640, 480, 60, 2, 1);
+    if (video) fprintf(stderr, "video prepare chip=%d error=%d reason=%s\n", cvg, video, f.board.reason);
+    assert(!video);
     f.board.io = (struct voodoo_io){&f, config_read_model, config_write_model,
         read_model, write_model, write16_model, clock_model, delay_model};
 }
+static void prepare(int cvg) { prepare_dac(cvg, DAC_ICS); }
 static void execute(unsigned op)
 {
     struct voodoo_board *b = &f.board;
@@ -152,6 +164,29 @@ static void execute(unsigned op)
     case 31: case 32: case 33: case 34:
         vinit_cvg_sst1InitAllocBuffers(&u, &u, op >= 33 ? 3u : 2u, op & 1u ? 0u : 1u);
         break;
+    case 35: VINIT_CALL(&u, sst1InitGammaRGB, 1.7, 2.1, 0.8); break;
+    case 36: VINIT_CALL(&u, sst1InitGamma, 1.7); break;
+    case 37:
+        /* Direct original entry, without the platform's separate safe exit:
+         * the fault sweep verifies no callback after the first failed access. */
+        if (b->chip == VOODOO_CVG)
+            vinit_cvg_sst1InitVideoBuffers(&u, &u, 7, 0, 2, 1, NULL, false);
+        else vinit_sst1_sst1InitVideo(&u, &u, 7, 0, NULL);
+        break;
+    case 38: vinit_cvg_sst1InitVideoBorder(&u, &u, 15u << 16, 0x123456); break;
+    case 39: vinit_cvg_sst1InitVideo(&u, &u, 7, 0, NULL); break;
+    case 40: {
+        struct voodoo_init_timing alternate = *vinit_cvg_sst1InitFindVideoTimingStruct(&u, 7, 0);
+        vinit_cvg_sst1InitVideoBuffers(&u, &u, 7, 0, 3, 0, &alternate, false);
+        break;
+    }
+    case 42: VINIT_CALL(&u, sst1InitGammaRGB, 2.0, 2.0, 2.0); break;
+    case 43: case 44: {
+        const char *settings[4] = {NULL, NULL, NULL, "2.6"};
+        const double values[3] = {op == 43 ? 1.3 : 1.7, 1.3, 1.3};
+        voodoo_gamma_value(b, op == 43, values, settings);
+        break;
+    }
     default: abort();
     }
 }
@@ -174,7 +209,7 @@ static void successful_output(int cvg, unsigned op)
             assert(m->clut[i] == want);
         }
         assert(m->clut[32] == 0xffffffu);
-        if (!cvg) assert(b->init_gamma_called);
+        if (!cvg) assert(op == 8 ? b->gamma_called[1] : b->init_gamma_called);
         if (op == 22) assert(m->fbi[VR_FBIINIT1] & VD_VIDEO_RESET);
     }
     if (op == 9) assert(!b->vga && (m->fbi[VR_FBIINIT0] & VD_EN_VGA_PASSTHRU));
@@ -213,6 +248,31 @@ static void successful_output(int cvg, unsigned op)
         const unsigned expected[] = {0, 0, 1, 2};
         assert((m->fbi[VR_FBIINIT5] & VD_BUFFER_ALLOC) == expected[op-31] << 9);
     }
+    if (op == 35 || op == 36 || op == 42 || op == 43 || op == 44) {
+        double gamma[3] = {op == 42 ? 2.0 : 1.7, op == 42 ? 2.0 : op == 36 ? 1.7 : 2.1,
+                          op == 42 ? 2.0 : op == 36 ? 1.7 : 0.8};
+        if (op >= 43) for (unsigned c = 0; c < 3; c++)
+            gamma[c] = op == 43 ? (cvg ? 2.6 : 1.3) : (cvg ? 3.4 : 2.6);
+        for (unsigned i = 0; i < 32; i++) {
+            uint32_t expected = 0;
+            for (unsigned channel = 0; channel < 3; channel++) {
+                double input = (float)(i*8u) / 255.0f;
+                unsigned value = (unsigned)(pow(input, 1.0 / gamma[channel]) * 255.0 + 0.5);
+                expected |= value << (16u - 8u*channel);
+            }
+            assert(m->clut[i] == expected);
+        }
+        assert(m->clut[32] == 0xffffffu && b->gamma_set);
+    }
+    if (op == 37) {
+        assert(m->fbi[VR_HSYNC] == ((704u << 16) | 96u));
+        assert(m->fbi[VR_VIDEODIMENSIONS] == ((480u << 16) | 639u));
+        assert(!(m->fbi[VR_FBIINIT1] & VD_VIDEO_RESET));
+    }
+    if (op == 38) assert(m->fbi[VR_BORDERCOLOR] == 0x123456 &&
+                         (m->fbi[VR_FBIINIT5] & (15u << 16)) == (15u << 16));
+    if (op == 39) assert(b->monitor == 1 && (m->fbi[VR_FBIINIT0] & VD_EN_VGA_PASSTHRU));
+    if (op == 40) assert(b->ncol == 3 && !b->naux);
     assert(!m->init_violations && !m->lock_violations && !m->unknown_packets);
 }
 static void fault_sweep(int cvg, unsigned op)
@@ -469,6 +529,125 @@ static void unsupported_peer(const char *original_ini)
     assert(!allocations);
     puts("original configured SLI: one-board owner refuses missing peer authority, safe relay, complete INI retirement PASS");
 }
+static void video_and_gamma_settings(void)
+{
+    const struct cg_ini_memory memory = {NULL, ini_memory_alloc, ini_memory_free};
+    for (int cvg = 0; cvg < 2; cvg++) {
+        prepare(cvg);
+        struct voodoo_init u = vinit_begin(&f.board);
+        const struct voodoo_mode *modes = cvg ? cvg_modes : sst1_modes;
+        unsigned count = cvg ? sizeof(cvg_modes)/sizeof(*cvg_modes) : sizeof(sst1_modes)/sizeof(*sst1_modes);
+        for (unsigned i = 0; i < count; i++) {
+            const struct voodoo_mode *m = modes+i, *expected = m;
+            int resolution = m->width == 512 ? (m->height == 256 ? 0xb : 3) :
+                m->width == 640 ? (m->height == 400 ? 6 : 7) : m->width == 800 ? 8 :
+                m->width == 856 ? 0xa : m->width == 960 ? 9 : 0xc;
+            int refresh = m->refresh == 70 ? 1 : m->refresh == 72 ? 2 : m->refresh == 75 ? 3 :
+                m->refresh == 85 ? 7 : m->refresh == 120 ? 8 : 0;
+            if (!cvg && m->width == 512 && m->height == 384 && m->refresh == 60)
+                expected = voodoo_find_mode(VOODOO_SST1, 512, 384, 72);
+            struct voodoo_init_timing *t = cvg ? vinit_cvg_sst1InitFindVideoTimingStruct(&u, resolution, refresh) :
+                vinit_sst1_sst1InitFindVideoTimingStruct(&u, resolution, refresh);
+            assert(t && t->xDimension == expected->width && t->yDimension == expected->height);
+            assert(t->hSyncOn == expected->hsync_on && t->hSyncOff == expected->hsync_off &&
+                   t->vSyncOn == expected->vsync_on && t->vSyncOff == expected->vsync_off &&
+                   t->memOffset == expected->mem_offset);
+        }
+        struct voodoo_init_timing *t = cvg ? vinit_cvg_sst1InitFindVideoTimingStruct(&u, 3, 0) :
+            vinit_sst1_sst1InitFindVideoTimingStruct(&u, 3, 0);
+        assert(t && t->xDimension == 512 && t->yDimension == 384);
+        assert(t->vSyncOff == (cvg ? 792u : 430u));
+        uint32_t original = t->memOffset;
+        t->memOffset = 1;
+        t = cvg ? vinit_cvg_sst1InitFindVideoTimingStruct(&u, 3, 0) :
+            vinit_sst1_sst1InitFindVideoTimingStruct(&u, 3, 0);
+        assert(t->memOffset == original); /* original tables stay immutable */
+        float fractional = 42.125f;
+        assert(!voodoo_clock_params(f.board.chip, f.board.dac, 42125));
+        assert(VINIT_CALL(&u, sst1InitSetVidClk, fractional) && !f.board.fault);
+        assert(f.board.vid_pll.khz == 42125 && f.board.vid_pll.m && f.board.vid_pll.n);
+        if (cvg) {
+            vm_free(&f.model);
+            prepare_dac(1, DAC_ATT);
+            u = vinit_begin(&f.board);
+            /* GetFbiInfo's full original board identity includes init7 bit
+             * zero. The clock wrapper must not discard the Canopus bit. */
+            f.model.fbi[VR_FBIINIT5] &= ~(15u << 5);
+            f.model.fbi[VR_FBIINIT7] |= 1u;
+            struct voodoo_init_clock clock = {0};
+            assert(vinit_cvg_sst1InitComputeClkParams(&u, fractional, &clock));
+            assert(f.board.board_id == 0x10 && clock.freq == fractional);
+            assert(vinit_cvg_sst1SetGrxClk_Canopus(&u, &u, 90));
+            assert(f.board.grx_pll.khz == 90000 && !f.board.grx_done && !f.board.fault);
+            assert(f.model.grx.m == f.board.grx_pll.m && f.model.grx.n == f.board.grx_pll.n &&
+                   f.model.grx.p == f.board.grx_pll.p);
+        }
+        char settings[256];
+        snprintf(settings, sizeof(settings), "%s\n%s_RGAMMA=1.7\n%s_GAMMA=2.1\n%s_SCREENREZ=800\n%s_SCREENREFRESH=75\n",
+                 cvg ? "[Voodoo2]" : "[CFG]", cvg ? "SSTV2" : "SST", cvg ? "SSTV2" : "SST",
+                 cvg ? "SSTV2" : "SST", cvg ? "SSTV2" : "SST");
+        assert(!voodoo_ini_parse(&memory, !cvg, settings, strlen(settings), &f.board.ini));
+        f.board.gamma_called[0] = f.board.gamma_called[1] = false;
+        u = vinit_begin(&f.board);
+        assert(VINIT_CALL(&u, sst1InitGamma, 1.0) && !f.board.fault);
+        double effective = cvg ? 2.1 / 1.3 : 2.1;
+        unsigned value = (unsigned)(pow(128.0f / 255.0f, 1.0 / effective) * 255.0 + 0.5);
+        assert(f.model.clut[16] == value * 0x010101u);
+        t = cvg ? vinit_cvg_sst1InitFindVideoTimingStruct(&u, 7, 0) :
+            vinit_sst1_sst1InitFindVideoTimingStruct(&u, 7, 0);
+        assert(t && t->xDimension == 800 && t->yDimension == 600);
+        if (cvg) assert(t->refreshRate == 75);
+        assert(!vinit_video_extent(&u, &(struct voodoo_init_timing){.xDimension=0}, 2, 1));
+        assert(f.board.fault == -22 && !strcmp(f.board.reason, "original_init_extent"));
+        voodoo_ini_destroy(f.board.ini); vm_free(&f.model);
+        prepare(cvg);
+        u = vinit_begin(&f.board);
+        unsigned calls = f.calls;
+        assert(!vinit_scan_float(&u, "1e999", &fractional) && f.calls == calls);
+        vm_free(&f.model);
+        prepare(cvg);
+        u = vinit_begin(&f.board);
+        calls = f.calls;
+        (void)VINIT_CALL(&u, sst1InitGammaRGB, NAN, 1.0, 1.0);
+        assert(f.board.fault == -22 && f.calls == calls);
+        vm_free(&f.model);
+    }
+    assert(!allocations);
+    puts("original video/gamma: immutable timing copies, per-chip selection and overrides, fractional runtime PLL, gamma precedence, invalid geometry/exponents PASS");
+}
+static void fresh_storage(const char *original_ini)
+{
+    const struct cg_ini_memory memory = {NULL, ini_memory_alloc, ini_memory_free};
+    char text[32768] = "[Voodoo2]\nSSTV2_GRXCLK=50\nSSTV2_VIDEO_NOCLEAR=1\nSSTV2_IGNORE_INIT_VIDEO=1\n";
+    size_t prefix = strlen(text);
+    FILE *input = fopen(original_ini, "rb"); assert(input);
+    size_t bytes = fread(text+prefix, 1, sizeof(text)-prefix, input);
+    assert(bytes && bytes < sizeof(text)-prefix && !ferror(input)); fclose(input);
+    struct cg_ini *ini = NULL;
+    assert(!voodoo_ini_parse(&memory, 0, text, prefix+bytes, &ini));
+    memset(&f, 0, sizeof(f));
+    vm_init(&f.model, 1, DAC_TI, 4, 2, 4, 4);
+    struct voodoo_io io = {&f.model, vm_cfg_read, vm_cfg_write, vm_read, vm_write,
+                          vm_write16, vm_now, vm_delay};
+    assert(!voodoo_board_init_ini(&f.board, &io, 2, 2, ini));
+    struct voodoo_init u = vinit_begin(&f.board);
+    assert(vinit_getenv(&u, "SSTV2_VIDEO_NOCLEAR"));
+    assert(vinit_getenv(&u, "SSTV2_IGNORE_INIT_VIDEO"));
+    /* A direct original caller can skip its optional initialization. */
+    unsigned long writes = f.model.writes;
+    assert(vinit_cvg_sst1InitVideoBuffers(&u, &u, 7, 0, 2, 1, NULL, false));
+    assert(f.model.writes == writes);
+    memset(f.model.fb, 0x5a, 4u*1024u*1024u);
+    int video = voodoo_video_open(&f.board, 640, 480, 60, 2, 1);
+    if (video) fprintf(stderr, "fresh storage video error=%d reason=%s\n", video, f.board.reason);
+    assert(!video);
+    for (unsigned i = 0; i < 4u*1024u*1024u; i++) assert(!f.model.fb[i]);
+    assert(f.board.video_on && f.board.vga);
+    assert(f.board.vid_pll.khz == 50350);
+    voodoo_ini_destroy(ini); vm_free(&f.model);
+    assert(!allocations);
+    puts("original optional clear/skip preserved for direct caller; fresh owner allocation executes original initialization/clear and exposes no prior pixels PASS");
+}
 int main(int argc, char **argv)
 {
     assert(argc == 2);
@@ -478,11 +657,23 @@ int main(int argc, char **argv)
     for (int cvg = 0; cvg < 2; cvg++)
         for (unsigned op = 23; op <= 30; op++) fault_sweep(cvg, op);
     for (unsigned op = 31; op <= 34; op++) fault_sweep(1, op);
+    for (int cvg = 0; cvg < 2; cvg++)
+        for (unsigned op = 35; op <= 37; op++) fault_sweep(cvg, op);
+    fault_sweep(1, 38);
+    fault_sweep(1, 39);
+    fault_sweep(1, 40);
+    for (int cvg = 0; cvg < 2; cvg++) fault_sweep(cvg, 42);
+    for (int cvg = 0; cvg < 2; cvg++) {
+        fault_sweep(cvg, 43);
+        fault_sweep(cvg, 44);
+    }
     waits();
     settings();
     information_settings();
     optional_shutdown_clock();
     unsupported_peer(argv[1]);
-    printf("original init: both chips, 56 operations, %u injected access failures PASS\n", faults);
+    video_and_gamma_settings();
+    fresh_storage(argv[1]);
+    printf("original init: both chips, 71 operations, %u injected access failures PASS\n", faults);
     return 0;
 }

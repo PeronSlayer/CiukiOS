@@ -103,6 +103,8 @@ static struct cm_voodoo_glide_io io;
 static struct cm_voodoo_info info;
 static int failed;
 static uint8_t gamma_shadow[3][32];
+static struct cm_voodoo_gamma_value *gamma_request;
+static uint32_t gamma_request_bytes;
 static uint32_t retrace;
 int cm_voodoo_glide_opened;                  /* init_*.c: a session is open */
 uint32_t cm_voodoo_glide_epoch;              /* frame-buffer content generation */
@@ -992,21 +994,67 @@ static int gamma_send(void)
     if (!failed) fail(call(CM_VOODOO_GAMMA, &g, sizeof(g)));
     return failed;
 }
-static uint8_t gamma_entry(uint32_t x, double gamma)
+static int gamma_value(uint32_t kind, const double values[3])
 {
-    /* gamma.c: gammaTableR[x] = FTOL(POW(x/255.0F, 1.0F/gammaR) * 255.0F + 0.5F), entry x << 3 loaded */
-    uint32_t v = (uint32_t)(pow((x << 3) / 255.0F, 1.0F / gamma) * 255.0F + 0.5F);
-    return (uint8_t)(v > 255u ? 255u : v);
+    if (!cm_voodoo_glide_opened) return -E_NODEV;
+    for (unsigned i = 0; i < (kind == CM_VOODOO_GAMMA_RGB ? 3u : 1u); i++)
+        if (!(values[i] >= 0 && values[i] <= 1.7976931348623157e308)) return -E_INVAL;
+    static const char *const names[4] = {
+#ifdef CIUKI_GLIDE_SST1
+        "SST_RGAMMA", "SST_GGAMMA", "SST_BGAMMA", "SST_GAMMA",
+#else
+        "SSTV2_RGAMMA", "SSTV2_GGAMMA", "SSTV2_BGAMMA", "SSTV2_GAMMA",
+#endif
+    };
+    /* Registry lookup uses a scratch buffer. Copy each string before the
+     * next lookup; never retain its pointer or pass process pointers. */
+    struct cm_voodoo_gamma_value *g = gamma_request;
+    uint32_t used = gamma_request_bytes;
+    if (!g) {
+        g = calloc(1, sizeof(*g));
+        if (!g) return -12;
+        for (unsigned i = 0; i < 4; i++) {
+#ifdef CIUKI_GLIDE_SST1
+            if (kind == CM_VOODOO_GAMMA_RGB) break; /* original RGB has no overrides */
+#endif
+            const char *s = cm_voodoo_glide_getenv(names[i]);
+            if (!s) continue;
+            size_t count = strlen(s) + 1u;
+            if (count > CM_VOODOO_INI_MAX_TEXT - used) { free(g); return -E_INVAL; }
+            struct cm_voodoo_gamma_value *grown = realloc(g, sizeof(*g) + used + count);
+            if (!grown) { free(g); return -12; }
+            g = grown;
+            memcpy(g->settings + used, s, count);
+            g->setting_bytes[i] = (uint32_t)count;
+            used += (uint32_t)count;
+        }
+        /* SST-1 RGB does not initialize scalar's environment cache. */
+#ifdef CIUKI_GLIDE_SST1
+        if (kind == CM_VOODOO_GAMMA_SCALAR)
+#endif
+        { gamma_request = g; gamma_request_bytes = used; }
+    }
+    g->kind = kind;
+    memcpy(g->value_bits, values, sizeof(g->value_bits));
+    cm_voodoo_glide_sync();
+    if (!failed) fail(call(CM_VOODOO_GAMMA_VALUE, g, (uint32_t)sizeof(*g) + used));
+    if (!failed) {
+        memcpy(gamma_shadow[0], g->table.red, 32);
+        memcpy(gamma_shadow[1], g->table.green, 32);
+        memcpy(gamma_shadow[2], g->table.blue, 32);
+    }
+    if (g != gamma_request) free(g);
+    return failed;
 }
 int cm_voodoo_glide_gamma_rgb(double red, double green, double blue)
 {
-    if (red <= 0.0 || green <= 0.0 || blue <= 0.0) return -E_INVAL;
-    for (uint32_t x = 0; x < 32; x++) {
-        gamma_shadow[0][x] = gamma_entry(x, red);
-        gamma_shadow[1][x] = gamma_entry(x, green);
-        gamma_shadow[2][x] = gamma_entry(x, blue);
-    }
-    return gamma_send();
+    const double values[3] = {red, green, blue};
+    return gamma_value(CM_VOODOO_GAMMA_RGB, values);
+}
+int cm_voodoo_glide_gamma(double gamma)
+{
+    const double values[3] = {gamma, gamma, gamma};
+    return gamma_value(CM_VOODOO_GAMMA_SCALAR, values);
 }
 int cm_voodoo_glide_gamma_entries(uint32_t n, const uint32_t *red, const uint32_t *green, const uint32_t *blue)
 {
@@ -1046,6 +1094,9 @@ const char *cm_voodoo_glide_getenv(const char *name)
 /* ---- glue.h ---------------------------------------------------------------- */
 void cm_voodoo_glide_bind(const struct cm_voodoo_glide_io *p)
 {
+    free(gamma_request);
+    gamma_request = NULL;
+    gamma_request_bytes = 0;
     cm_voodoo_ini_reset();
     if (p) io = *p;
     else memset(&io, 0, sizeof(io));

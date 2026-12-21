@@ -235,6 +235,36 @@ class VoodooOwner(unittest.TestCase):
                 self.assertEqual(done.returncode, 0, done.stderr[-3000:])
                 self.assertIn(f'voodoo {name}: PASS', done.stderr)
 
+    def test_original_gamma_client_native(self):
+        """Real init adapters and copied transport on both chips/Glide APIs.
+
+        The fixture calls no pointer-sized x86 upstream rendering adapter;
+        native sanitizers exercise the client and original kernel bodies.
+        """
+        recipe = runpy.run_path(str(ROOT / 'sdk/voodoo/glide/recipe.py'))
+        for chip in ('sst1', 'cvg', 'g2-sst1', 'g2-cvg'):
+            with self.subTest(chip=chip):
+                base = ['clang', '-std=gnu17', '-D_DEFAULT_SOURCE', '-O1', '-g',
+                        '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-fno-omit-frame-pointer', '-ffunction-sections', '-fdata-sections']
+                objects = []
+                for name in ('glue.c', 'ini.c', 'init_sst1.c' if 'sst1' in chip else 'init_cvg.c'):
+                    source = ROOT / 'sdk/voodoo/glide' / name
+                    obj = Path(self.temp.name) / (chip + '-' + name + '.o')
+                    run([*base, *recipe['flags'](ROOT, chip, source), '-Wno-pointer-to-int-cast',
+                         '-Wno-int-to-pointer-cast', '-c', source, '-o', obj])
+                    objects.append(obj)
+                context = ROOT / 'tests/host/voodoo_gamma_context.c'
+                obj = Path(self.temp.name) / (chip + '-context.o')
+                run([*base, *recipe['flags'](ROOT, chip, context), '-c', context, '-o', obj])
+                objects.append(obj)
+                binary = Path(self.temp.name) / ('gamma-' + chip)
+                run([*base, '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-unused-function',
+                     *recipe['defines'](chip), '-I', ROOT, '-I', ROOT / 'src/kernel/include', '-I', VOODOO,
+                     ROOT / 'tests/host/voodoo_gamma_test.c',
+                     *[VOODOO / (s + '.c') for s in SOURCES], *objects, '-Wl,--gc-sections', '-lm', '-o', binary])
+                run([binary])
+
     def test_kernel_objects(self):
         spec = importlib.util.spec_from_file_location('kernel_flags', ROOT / 'scripts/build_kernel.py')
         module = importlib.util.module_from_spec(spec)
@@ -244,7 +274,16 @@ class VoodooOwner(unittest.TestCase):
         for source in SOURCES + ('driver',):
             obj = out / ('kernel_' + source + '.o')
             run(['clang', *module.CFLAGS, '-I', ROOT / 'src/kernel/include', '-c', VOODOO / (source + '.c'), '-o', obj])
-            objects.append(obj)
+            if source != 'voodoo_hw':
+                objects.append(obj)
+        # The hardware closure includes private soft-float/newlib objects,
+        # localized before it joins the add-in module. No X server import.
+        library = module.module_port_object('drivers/video/voodoo/build.py', out / 'init', run)
+        objects.append(library)
+        external = subprocess.check_output(['nm', '-g', '--defined-only', library], text=True)
+        self.assertTrue(all(line.split()[-1].startswith('voodoo_') for line in external.splitlines()))
+        undefined = subprocess.check_output(['nm', '-u', library], text=True)
+        self.assertNotRegex(undefined, r'\b(?:__\w*(?:sf|df)\w*|pow|scalbn|sqrt)\b')
         run(['ld.lld', '-m', 'elf_i386', '-r', *objects, '-o', out / 'voodoo.o'])
         listing = subprocess.run(['llvm-objdump', '-d', '--no-show-raw-insn', str(out / 'voodoo.o')],
                                  capture_output=True, text=True, check=True).stdout
@@ -256,10 +295,13 @@ class VoodooOwner(unittest.TestCase):
         spec = next(m for m in modules if m['name'] == 'VOODOO.CKM')
         self.assertEqual(spec['class'], 'addin')
         self.assertEqual(set(spec['sources']), {f'drivers/video/voodoo/{s}.c'
-                         for s in ('driver', 'module') + SOURCES})
+                         for s in ('driver', 'module', 'voodoo_verify', 'voodoo_owner')})
+        self.assertEqual(spec['private_recipes'], ['drivers/video/voodoo/build.py'])
+        self.assertNotIn('drivers/video/voodoo/build.py', module.MODULE_RECIPES)
 
     def test_original_initialization(self):
         run([sys.executable, '-B', GLIDE / 'ciuki/generate_init.py', '--check'])
+        run([sys.executable, '-B', ROOT / 'third_party/newlib-xddx-math/ciuki/generate.py', '--check'])
         binary = Path(self.temp.name) / 'original-init'
         run(['clang', '-std=gnu17', '-D_DEFAULT_SOURCE', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
              '-Wno-unused-parameter', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
@@ -269,6 +311,35 @@ class VoodooOwner(unittest.TestCase):
         names = subprocess.check_output(['nm', '-g', '--defined-only', binary], text=True)
         self.assertNotRegex(names, r'\b(?:vinit_|sst1Init)')
         print('original init: nm original functions have internal linkage PASS', flush=True)
+
+    def test_private_initialization_math(self):
+        run([sys.executable, '-B', ROOT / 'third_party/newlib-xddx-math/ciuki/generate.py', '--check'])
+        recipe = runpy.run_path(str(VOODOO / 'build.py'))
+        objects = []
+        for i, source in enumerate(recipe['sources']()[1:]):
+            obj = Path(self.temp.name) / f'math-{i}.o'
+            run(['clang', '-std=gnu17', '-O1', '-g', '-fsanitize=address,undefined',
+                 '-fno-sanitize-recover=all', *(['-Dpow=voodoo_private_pow'] if source.name == 'pow.c' else []), '-Wno-everything',
+                 *recipe['includes'](False), '-c', source, '-o', obj])
+            objects.append(obj)
+        # Rename library definitions/references, leaving ASan's ELF/COMDAT
+        # metadata untouched. Production localization is audited separately
+        # in test_kernel_objects on the real non-instrumented i686 bundle.
+        names = set()
+        for obj in objects:
+            listing = subprocess.check_output(['nm', '-g', '--defined-only', obj], text=True)
+            names.update(line.split()[-1] for line in listing.splitlines()
+                         if 'asan' not in line.split()[-1] and line.split()[-1] != 'voodoo_private_pow')
+        mapping = Path(self.temp.name) / 'private-math-names.txt'
+        mapping.write_text(''.join(f'{name} voodoo_math_{name}\n' for name in sorted(names)))
+        for obj in objects:
+            run(['llvm-objcopy', '--redefine-syms='+str(mapping), obj])
+        binary = Path(self.temp.name) / 'private-init'
+        run(['clang', '-std=gnu17', '-D_DEFAULT_SOURCE', '-DVOODOO_PRIVATE_LIBM', '-O1', '-g',
+             '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-fsanitize=address,undefined',
+             '-fno-sanitize-recover=all', '-I', ROOT, '-I', ROOT / 'src/kernel/include',
+             ROOT / 'tests/host/voodoo_init_test.c', *objects, '-lm', '-o', binary])
+        run([binary, GLIDE / 'glide3x/cvg/init/voodoo2.ini'])
 
     @unittest.skipIf(os.environ.get("CIUKI_SKIP_I386") == "1", "i386 runtime: lead reruns outside sandbox")
     def test_binding(self):
