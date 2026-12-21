@@ -175,6 +175,8 @@ int cm_swap_control(struct cm_context *c) { (void)c; return 0; }
 int cm_set_swap_interval(struct cm_context *c, int i) { (void)c; (void)i; return -95; }
 int cm_wait_swap(struct cm_context *c) { (void)c; return -95; }
 int cm_flipped(struct cm_context *c) { (void)c; abort(); }
+int cm_resize(struct cm_context *c, unsigned w, unsigned h) { (void)c; (void)w; (void)h; return -95; }
+int cm_get_texture_stats(struct cm_context *c, struct cm_texture_stats *o) { (void)c; memset(o, 0, sizeof(*o)); return 0; }
 void *cm_get_proc(const char *n) { (void)n; return 0; }
 int cm_share(struct cm_context *a, struct cm_context *b) { (void)a; (void)b; return 0; }
 void cm_error(unsigned e) { (void)e; }

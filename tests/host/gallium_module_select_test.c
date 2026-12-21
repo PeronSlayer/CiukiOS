@@ -86,6 +86,7 @@ int cm_device_follow(struct cm_device *d, const struct ciuki_w32_render3d_args *
 void cm_device_state(const struct cm_device *d, struct cm_device_status *s) { (void)d; (void)s; classic_calls++; }
 int cm_device_can_follow(const struct cm_device *d) { (void)d; classic_calls++; return 7; }
 int cm_flipped(struct cm_context *c) { (void)c; classic_calls++; return 7; }
+int cm_get_texture_stats(struct cm_context *c, struct cm_texture_stats *o) { (void)c; (void)o; classic_calls++; return 0; }
 
 /* ---- a fake Gallium DLL: every boundary function, typed as the boundary
  * declares it (module.c calls them through its table), answers 11 ------- */
