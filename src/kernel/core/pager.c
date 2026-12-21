@@ -581,6 +581,9 @@ static int space_sample(uint64_t *free, uint64_t *capacity, uint32_t *unit)
  * (pager.growing); one that ends after the quiesce publishes nothing (the
  * file keeps the clusters, and a resumed store maps them as its next
  * extent: pf_grow only maps an extent the file already holds). */
+/* Internal: no map frame in hand and no disk work done (review r3 finding 1).
+ * Positive, so no backend error code (-PAGER_* or -FS_*) can collide. */
+#define GROW_NO_MAP 1
 static int grow_for(const char *reason, uint32_t count)
 {
     if (pager.extents >= pager_max_extents()) return -PAGER_ENOSPC;
@@ -588,7 +591,7 @@ static int grow_for(const char *reason, uint32_t count)
     /* A map shortage retries in 10 ms. Avoid repeated volume queries and
      * disk failure logs until we have at least one frame to publish. */
     if (!pager.spares) refill_spares(1);
-    if (!pager.spares) return -PAGER_EAGAIN;
+    if (!pager.spares) return GROW_NO_MAP;
     uint64_t begin = now_ms();
     uint64_t free = 0, capacity = 0;
     uint32_t unit, first = pager.extents;
@@ -669,7 +672,11 @@ static int grow_for(const char *reason, uint32_t count)
          reason, (long long)commit_headroom(), pager.counts[ST_FREE], added, e, release);
     return 0;
 }
-static int grow_one(void) { return grow_for("minimum", 1); }
+static int grow_one(void)
+{
+    int e = grow_for("minimum", 1);
+    return e == GROW_NO_MAP ? -PAGER_ENOMEM : e;
+}
 static bool open_store(void)
 {
     uint32_t existing = 0;
@@ -778,17 +785,19 @@ bool pager_manager_step(uint64_t now)
         int e = grow_for("pageout", count);
         if (!e) {
             pager.grow_more = urgent && pager.backend->reserve && pager.space_known && commit_headroom() < 0;
-        } else if (e == -PAGER_ENOMEM) {
-            /* The backend may already have done disk work. Keep the
-             * commit allowance, but delay the next attempt from completion. */
+        } else if (e == -PAGER_ENOMEM || e == -PAGER_EAGAIN) {
+            /* The backend may already have done disk work (a transaction
+             * can also return -FS_EAGAIN when the volume moved under it).
+             * Keep the commit allowance, but delay the next attempt from
+             * completion. */
             pager.grow_after = now_ms() + PAGER_SPACE_RETRY_MS;
-        } else if (e != -PAGER_ECANCELED && e != -PAGER_EAGAIN) {
+        } else if (e != -PAGER_ECANCELED && e != GROW_NO_MAP) {
             pager.grow_blocked = true;
             pager.grow_retry = now + (now_ms() - began);
         }
-        /* No map yet: let the worker sleep a tick and retry without
-         * withdrawing growable commit or entering the disk backoff. */
-        progress = e != -PAGER_EAGAIN;
+        /* No map yet (GROW_NO_MAP): let the worker sleep a tick and retry
+         * without withdrawing growable commit or entering the disk backoff. */
+        progress = e != GROW_NO_MAP;
         pager.idle_since = now;
     } else if (now - pager.idle_since >= PAGER_SHRINK_IDLE_MS && !pager.inflight &&
                !reclaim_writeback_waiting()) progress = shrink_one(now);

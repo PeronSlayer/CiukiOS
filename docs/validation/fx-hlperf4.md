@@ -100,7 +100,11 @@ margin and a full batch for mandatory writes when scheduling idle copies.
 * A missing map frame needs only a worker sleep. A backend allocation
   failure can follow real I/O. Delay the next attempt by one second while
   preserving growable commit and the bounded wait for faults under slot
-  pressure. Disk failures retain the 30-second backoff.
+  pressure. A backend ENOMEM or EAGAIN (a FAT transaction can return
+  -FS_EAGAIN when the volume moved under it) takes the same one-second
+  delay; the missing-map case uses a private code that no backend can
+  return (review r3 finding 1). Other disk failures retain the 30-second
+  backoff.
 
 ## Host results against `08f83402e`
 

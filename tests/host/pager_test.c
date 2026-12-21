@@ -1640,11 +1640,25 @@ static void backend_retry(void)
     CHECK(g_ticks - began == GROW_RETRY_MS && fault && fault <= 31);
     CHECK(pager.stats.grow_failures == second + fault && disk.shrink_calls == second + fault);
     CHECK(!pager.grow_blocked && pager_growable_pages() == before);
-    disk.tx_reserve = true; memory_sleep = drive;
+    disk.tx_reserve = true;
+    /* Review r3 finding 1: a backend -FS_EAGAIN (== -PAGER_EAGAIN) after real
+     * work takes the same 1 s delay as ENOMEM, not the 10 ms no-map retry. */
+    g_ticks += PAGER_SPACE_RETRY_MS;
+    disk.grow_error = -PAGER_EAGAIN;
+    unsigned eagain_failures = pager.stats.grow_failures;
+    calls = disk.grow_calls;
+    for (unsigned i = 0; i < 100; i++) retry_tick();
+    unsigned again = disk.grow_calls - calls;
+    CHECK(again && again <= 2 && pager.stats.grow_failures == eagain_failures + again);
+    CHECK(!pager_manager_ready(g_ticks) && pager_growth_pending() && !pager.grow_blocked);
+    CHECK(pager_growable_pages() == before);
+    CHECK(disk.reserve_uses); /* the EAGAIN attempts did real backend work */
+    disk.grow_error = 0; memory_sleep = drive;
+    unsigned uses = disk.reserve_uses;
     g_ticks += PAGER_SPACE_RETRY_MS; manager();
-    CHECK(pager.extents == 2 && disk.reserve_uses == 1);
+    CHECK(pager.extents == 2 && disk.reserve_uses == uses + 1);
     release_held(UINT32_MAX); empty_slots(); finish_process(&u); CHECK(ledger_reconcile());
-    printf("PASS fx-hlperf4 P1 backend ENOMEM, grows per second=%u during 30000 ms fault=%u, recovered\n", second, fault);
+    printf("PASS fx-hlperf4 P1 backend ENOMEM, grows per second=%u during 30000 ms fault=%u; backend EAGAIN per second=%u; recovered\n", second, fault, again);
 }
 
 static void fault_service(void)
