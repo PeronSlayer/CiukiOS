@@ -41,6 +41,8 @@ static struct pci_func pci={.bus=1,.vendor=0x1106,.device=0x3108,.irq_line=11,.i
 static struct uc_engine engine;
 static struct dri1_device *bound;
 static bool lease_valid=true;
+static bool stop_task;
+bool fbdev_stop_task(void) { return stop_task; }
 
 /* Kernel services around via_platform.c. */
 unsigned system_agp_setting(void) { return 2; }
@@ -165,7 +167,33 @@ int main(void)
         assert(!control(ops,t,server,DRM_IOCTL_RM_CTX,&context,sizeof(context)));
         assert(!ops->close(t,server));
         lease_valid=false;assert(uc_via_kernel_ddx_unbind(&engine)==-ESTALE && engine.drm);lease_valid=true;
+        /* r5/p1: every production authority/transport release sees the
+         * same quarantine exception, including the VT DMA snapshot. */
+        assert(!ops->open(t,"via","pci:0000:01:00.0",&server));
+        snapshot=uc_via_kernel_dma_alloc(&engine,engine.generation,9000);assert(snapshot);
+        engine.quarantined=true;
+        for(unsigned state=0;state<2;state++) {
+            stop_task=state!=0;engine.cpu_safe=state==0;
+            assert(services.dri1_authorize(&engine)==-ESTALE);
+            assert(services.dri1_retire(t)==-116);
+            assert(control(ops,t,server,DRM_IOCTL_GET_MAGIC,&magic,sizeof(magic))==-116);
+            assert(ops->close(t,server)==-116);
+            assert(!uc_via_kernel_dma_alloc(&engine,engine.generation,4096));
+            assert(uc_via_kernel_ddx_unbind(&engine)==-116);
+            assert(uc_via_kernel_dma_free(&engine,engine.generation,snapshot,9000)==-EIO);
+        }
+        stop_task=true;engine.cpu_safe=true;
+        assert(!services.dri1_authorize(&engine) && !services.dri1_retire(t));
+        assert(!control(ops,t,server,DRM_IOCTL_GET_MAGIC,&magic,sizeof(magic)));
+        void *stop_snapshot=uc_via_kernel_dma_alloc(&engine,engine.generation,4096);
+        assert(stop_snapshot && !uc_via_kernel_dma_free(&engine,engine.generation,stop_snapshot,4096));
+        lease_valid=false;
+        assert(services.dri1_authorize(&engine)==-ESTALE && ops->close(t,server)==-116);
+        lease_valid=true;
+        assert(!uc_via_kernel_dma_free(&engine,engine.generation,snapshot,9000));
+        assert(!ops->close(t,server));
         assert(!uc_via_kernel_ddx_unbind(&engine) && !engine.drm);
+        stop_task=false;
         if(pins || pages_live || irq_claimed || attached || agp_state || windows)
             fprintf(stderr,"after unbind pins=%u pages=%u irq=%u attached=%u agp=%u windows=%u\n",
                 pins,pages_live,irq_claimed,attached,agp_state,windows);

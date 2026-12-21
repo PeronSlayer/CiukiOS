@@ -59,7 +59,7 @@ static void revoke_fixture(struct accel_ops *ops)
     device = d; device.handle = 0; device.generation = 7; device.present = true; initialized = true;
     device.windowed = true; windowed_fixture = true;   /* the fixture's registry quiesce; no device window */
     reservation = (struct resource){.state = RS_ACTIVE, .generation = 7};
-    acceleration = ops; changing = false; drawing = 0;
+    acceleration = ops; changing = power_stopped = false; drawing = 0;   /* new boot: no terminal latch */
     rb_sleeps = rb_job_end_at = rb_close_end_at = rb_stops = rb_stop_pending = rb_job_pending = 0;
     rb_close_refused = rb_close_pin_refused = rb_close_pending = rb_close_samples = rb_lock_errors = 0;
     inflight_log[0] = close_log[0] = revoke_log[0] = 0; revoke_logs = 0;

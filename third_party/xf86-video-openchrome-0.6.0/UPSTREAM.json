@@ -831,10 +831,30 @@
     ],
     "changes": "CiukiOS platform glue: XvMC close and Mesa retirement (including read-only drain/guard gates) accept the presenter-owned stop on a quarantined engine only after its sync proves cpu_safe; lease, generation, I/O and memory validity remain required. No command admission or quarantine reset. fbdev batch recovery restores changing as was_changing || power_stopped, preserving terminal power stop across its own pause yield.",
     "tests": [
-      "tests/host/openchrome_wgl_kernel_test.c: quarantined batch/quarantine recovery for XvMC and Mesa; another task and unsafe stop refused, stop retirement, baseline restored, production fence leaves RECOVERING; linked nm duplicate-symbol checks",
+      "tests/host/openchrome_wgl_kernel_test.c: quarantined batch/quarantine recovery for XvMC and Mesa; another task and unsafe stop refused, client retirement, baseline restored, fixture fence leaves RECOVERING; linked nm duplicate-symbol checks",
       "tests/host/display_commands_test.c: production fbdev retained-fence power stop (p1 A) and power stop during the recovery stop pause yield (p1 B)",
       "tests/host/display_driver_test.c and tests/host/fbdev_test.c: reset terminal latch alongside changing in new-boot fixtures; existing exclusion/retention tests",
       "Part 12 report: reverted-fix checks for quarantine retirement and terminal power latch"
+    ],
+    "qualification": "Review r5: the WGL fixture's DRI authority lacked production via_platform.c's quarantine clause and its recovery callback omitted the DDX stop, so its production-retirement claim needs chromefin_part13_review below."
+  },
+  "chromefin_part13_review": {
+    "review": "build/codex/evidence/chromefin-review-r5.md; directive Part 13",
+    "pin": "OpenChrome 0.6.0, X.Org 1.7.7 and Linux v6.1.100 unchanged; no vendored source changes",
+    "sources": [
+      "https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/via/via_dri1.c#L2739-L2771 (SHA-256 a771a2993492494c09bf611a286711efd4df5111d9b1d1096202f4f7f78271c1)",
+      "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaXvMC.c#L199-L247 (SHA-256 f82e5da01084d2781b1464dae89dd6060c6ca2a13b356054e97500b379a8c8c3)",
+      "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_driver.c#L350-L380 (SHA-256 41c883fce4bce61d13323686bc853ef35e066d0d579f7272a27c9b766e8618a3)",
+      "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_dri.c#L907-L937 (SHA-256 3f3ddd0d6b698800049eea4739c99f3eeea1df567fb16be758ac6228f08eb70f)"
+    ],
+    "changes": "CiukiOS platform glue only. via_platform.c ddx_generation (DRI1 authority, every master-transport request, file close, ddx retire and unbind) and the DMA snapshot allocation/free used by the original LeaveVT viaDRIOffscreenSave admit a quarantined engine only for fbdev_stop_task() with that engine's cpu_safe; generation, lease validity, module loss, pins and staging checks remain. ddx.c sync takes the stop's idle proof through the existing lease-checked engine quiesce (uc_engine_quiesce) before chrome_port_sync enters DRI, only for the stop task on a quarantined engine. fbdev releases changing to the terminal power_stopped latch at every clear site, fbdev_change_end returns after that release when the latch is set, and change_admit refuses after its lock when a power stop ran while it waited. No upstream teardown stage, command admission or quarantine reset changes.",
+    "tests": [
+      "tests/host/openchrome_recovery_test.h with openchrome_recovery_fbdev.c, openchrome_recovery_owner.c and openchrome_recovery_platform.h (test_openchrome_ddx.py test_production_quarantine_teardown): production via_platform.c, dri1_irq.c, VIA master/transport, unichrome3d_owner.c, mesa_owner.c, real fbdev batch recovery, quarantine recovery and quarantined mode change, uc_ddx_stop with the original CloseScreen/LeaveVT DMA snapshot; live Mesa client and open XvMC session, foreign and no-idle-proof closes refused, fence STOPPED/CPU_SAFE, software present resumes, lifetime baselines at 16 and 32 bpp",
+      "tests/host/openchrome_platform_test.c: production authority, retire, transport ioctl, file close, snapshot allocation/free and unbind refused on a quarantined engine for another task and for the stop task without cpu_safe, admitted for the stop task with cpu_safe",
+      "tests/host/openchrome_dri_kernel_test.c: fixture DRI generation predicate given production parity (quarantine clause with the stop-task/cpu_safe exception)",
+      "tests/host/display_commands_test.c: p3 (power stop inside a mode change, then commit/end) and p3b (a change that waited behind the power stop) leave the display stopped and schedule no activation",
+      "tests/host/fbdev_revokebusy_test.c revoke_fixture and savage2d_test.c prepare()/N1: fixtures that start a new boot after a power stop reset the terminal latch with changing",
+      "Part 13 report: one reverted-gate check per gate (build/codex/chromefin-p13-mutations.jsonl)"
     ]
   }
 }

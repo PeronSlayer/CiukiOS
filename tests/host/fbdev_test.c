@@ -99,7 +99,16 @@ void klog(const char *fmt, ...)
 /* Scheduler and hardware ownership boundaries; all pixels run production
  * code. Transfer deliberately accepts exactly the states in registry.c. */
 void kmutex_init(struct kmutex *m) { memset(m, 0, sizeof(*m)); }
-void kmutex_lock(struct kmutex *m) { (void)m; CHECK(locks == 0); locks++; }
+/* fx-chromefin part 13 (review r5 finding 2): another task that holds the
+ * presenter while this caller waits for it. Asked before each lock; when it
+ * returns true it has run, complete, and is disarmed. NULL changes nothing. */
+static bool (*presenter_holder)(void);
+void kmutex_lock(struct kmutex *m)
+{
+    (void)m;
+    if (presenter_holder && presenter_holder()) presenter_holder = NULL;
+    CHECK(locks == 0); locks++;
+}
 void kmutex_unlock(struct kmutex *m) { (void)m; CHECK(locks == 1); locks--; }
 static struct task marker_worker;
 /* fx-vesaddx: fbdev_windowed_test.c drives a windowed adapter on this fixture. */

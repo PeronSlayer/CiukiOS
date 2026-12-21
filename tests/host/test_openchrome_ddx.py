@@ -305,13 +305,34 @@ class OpenChromeDdxTests(unittest.TestCase):
                  '-Wl,--gc-sections', '-lm', '-o', binary])
             run([binary], timeout=30)
 
-    def build_owner_model(self, kernel=False, dri=False, wgl=False, dos=False):
+    def build_owner_model(self, kernel=False, dri=False, wgl=False, dos=False, platform=False):
         folder = ROOT / 'build/host'
         folder.mkdir(parents=True, exist_ok=True)
         shared = RECIPE['XDDX']
         with tempfile.TemporaryDirectory(prefix='chrome-owner-', dir=folder) as tmp:
             objects = []
             libraries = []
+            if platform:
+                # Both units include production .c files. Localize the
+                # surrounding harness services, after checking their raw
+                # global symbols, so there is exactly one of each export.
+                source=(ROOT/'tests/host/display_commands_test.c').read_text()
+                signature='int main(void)'
+                self.assertEqual(source.count(signature),1)
+                command_fixture=Path(tmp)/'command-fixture.c'
+                command_fixture.write_text(source.replace(signature,'int chrome_command_regression_main(void)'))
+                for name,kept in (
+                    ('fbdev',['chrome_recovery_*']),
+                    ('owner',['chrome_owner_*','uc3d_owner_stop','uc3d_media_enter','uc3d_media_leave'])):
+                    obj=Path(tmp)/f'recovery-{name}.o';private=Path(tmp)/f'recovery-{name}-private.o'
+                    run(['clang','-std=c17','-O1','-g','-ffunction-sections','-fdata-sections',*SANITIZE,
+                         '-mllvm','-asan-globals-live-support=0',
+                         '-DCHROME_COMMAND_SOURCE="'+str(command_fixture)+'"',
+                         '-I',ROOT,'-I',ROOT/'tests/host','-I',ROOT/'src/kernel/include',
+                         '-c',ROOT/f'tests/host/openchrome_recovery_{name}.c','-o',obj])
+                    run(['llvm-objcopy','--wildcard',*[f'--keep-global-symbol={s}' for s in kept],
+                         '--keep-global-symbol=___asan_globals_registered',obj,private])
+                    libraries.append(private)
             if dos:
                 # The existing BIOS harness contains the production broker,
                 # V86 monitor and registry. Export only the composition seam;
@@ -476,7 +497,8 @@ class OpenChromeDdxTests(unittest.TestCase):
                     for source in [VIDEO/'unichrome'/f'{n}.c' for n in ('mesa_owner','unichrome3d','unichrome3d_state')]+[
                             ROOT/'tests/host/openchrome_wgl_backend.c',VIDEO/'drm/drm.c',
                             VIDEO/'render3d.c',VIDEO/'render3d_scalar.c',VIDEO/'swdib.c',VIDEO/'batch.c',
-                            media_slice,ROOT/'src/kernel/core/display_drawable.c',
+                            *([] if platform else [media_slice]),ROOT/'src/kernel/core/display_drawable.c',
+                            *([VIDEO/'unichrome/via_platform.c',VIDEO/'drm/dri1_irq.c'] if platform else []),
                             ROOT/'tests/host/openchrome_wgl_display.c']:
                         obj=Path(tmp)/f'kernel-wgl-{len(objects)}.o'
                         run(['clang','-std=c17','-O1','-g','-ffunction-sections','-fdata-sections',*SANITIZE,
@@ -500,6 +522,7 @@ class OpenChromeDdxTests(unittest.TestCase):
                  *(['-DHAVE_DRI','-DCHROME_DRI_KERNEL','-I',ROOT,'-I',ROOT/'sdk/mesa'] if dri else []),
                  *(['-ffunction-sections','-fdata-sections','-I',ROOT/'tests/host',
                     '-DCHROME_DRI_MODEL_SOURCE="'+str(fixture)+'"'] if wgl else []),
+                 *(['-DCHROME_REAL_PLATFORM'] if platform else []),
                  *(['-DCHROME_DOS_BROKER'] if dos else []),
                  '-I', ROOT / 'src/kernel/include',
                  '-c',
@@ -528,6 +551,9 @@ class OpenChromeDdxTests(unittest.TestCase):
 
     def test_canonical_wgl_binding(self):
         self.build_owner_model(kernel=True,dri=True,wgl=True,dos=True)
+
+    def test_production_quarantine_teardown(self):
+        self.build_owner_model(kernel=True,dri=True,wgl=True,platform=True)
 
     def test_upstream_i2c_registers(self):
         folder = ROOT / 'build/host'

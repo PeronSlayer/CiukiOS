@@ -270,7 +270,7 @@ static void setup(void)
     syncs=submissions=stops=hides=yields=cursor_checks=0; native_cursor=false; refuse=0; pause_fn=NULL; pause_ctx=NULL;
     acceleration=NULL; adapter=NULL; bound=NULL; owner=NULL;
     initialized=true; changing=power_stopped=render3d_shutdown=accel_queued=accel_initializing=accel_inflight=accel_blocked=false;
-    power_stop_on_recovery_yield=false;
+    power_stop_on_recovery_yield=false; presenter_holder=NULL;
     drawing=console_rows=0; locks=0; accel_marker_task=NULL; accel_marker_request=ACCEL_MARKER_IDLE;
     memset(native_count,0,sizeof(native_count)); memset(software_count,0,sizeof(software_count));
     memset(command_native_count,0,sizeof(command_native_count)); memset(command_software_count,0,sizeof(command_software_count));

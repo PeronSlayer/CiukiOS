@@ -67,6 +67,20 @@ static void port_out(void *ctx,uint16_t p,uint8_t v)
     else if(p==0x3d4)crtc_index=v;
     else if(p==0x3d5)crtc[crtc_index]=v;
 }
+#ifdef CHROME_DRI_KERNEL
+static bool chrome_model_register(uint64_t at)
+{
+    return (at>=0xd0000400 && at<0xd0000800) ||
+        (at>=0xd00003c0 && at<=0xd00003cc) || (at>=0xd00013c0 && at<=0xd00013cc)
+#ifdef CHROME_REAL_PLATFORM
+        /* Production via_platform.c reaches the PCI DMA engines through this
+         * engine I/O (Linux via_dri1.c VIA_PCI_DMA_MAR0..PTR, 0xe40-0xea0):
+         * the original LeaveVT DMA_BLIT runs on the modeled engines. */
+        || (at>=0xd0000e40 && at<0xd0000ea4)
+#endif
+        ;
+}
+#endif
 static int physical_read(void *ctx,uint64_t at,unsigned width,uint32_t *v)
 {
     (void)ctx;assert((width==8 || width==16 || width==32) && at>=0xd0000000 && at+width/8<=0xd000d000);
@@ -75,8 +89,7 @@ static int physical_read(void *ctx,uint64_t at,unsigned width,uint32_t *v)
     }
     *v=0;memcpy(v,(uint8_t *)registers+(at-0xd0000000),width/8);
 #ifdef CHROME_DRI_KERNEL
-    if(width==32 && ((at>=0xd0000400 && at<0xd0000800) ||
-        (at>=0xd00003c0 && at<=0xd00003cc) || (at>=0xd00013c0 && at<=0xd00013cc))) {
+    if(width==32 && chrome_model_register(at)) {
         extern uint32_t uc_replay_register_read(uint32_t);
         *v=uc_replay_register_read(at-0xd0000000);return 0;
     }
@@ -93,8 +106,7 @@ static int physical_write(void *ctx,uint64_t at,unsigned width,uint32_t v)
     }
     memcpy((uint8_t *)registers+(at-0xd0000000),&v,width/8);
 #ifdef CHROME_DRI_KERNEL
-    if(width==32 && ((at>=0xd0000400 && at<0xd0000800) ||
-        (at>=0xd00003c0 && at<=0xd00003cc) || (at>=0xd00013c0 && at<=0xd00013cc))) {
+    if(width==32 && chrome_model_register(at)) {
         extern void uc_replay_register_write(uint32_t,uint32_t);
         uc_replay_register_write(at-0xd0000000,v);
     }

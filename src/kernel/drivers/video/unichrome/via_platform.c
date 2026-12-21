@@ -35,6 +35,11 @@ static struct {
     bool agp_up;
     gen_t generation;
 } kp;
+extern bool fbdev_stop_task(void) __attribute__((weak));
+/* Only the presenter's stop, after its own sync, may retire a quarantined
+ * engine, including the original LeaveVT's temporary DMA snapshot. */
+static bool stop_idle(void)
+{ return fbdev_stop_task && fbdev_stop_task() && kp.engine && kp.engine->cpu_safe; }
 #if __STDC_HOSTED__
 extern void *uc_via_test_p2v(uint32_t);
 #define VIA_P2V(p) uc_via_test_p2v(p)
@@ -116,7 +121,7 @@ static void deallocate(void *ctx, void *ptr)
 void *uc_via_kernel_dma_alloc(struct uc_engine *e, gen_t generation, size_t bytes)
 {
     if (e != kp.engine || generation != kp.generation || !valid() ||
-        !kp.master || !e->drm || e->quarantined) return NULL;
+        !kp.master || !e->drm || (e->quarantined && !stop_idle())) return NULL;
     struct uc_via_stats stats;
     uc_via_stats_get(e->drm, &stats);
     if (stats.lost) return NULL;
@@ -133,7 +138,7 @@ int uc_via_kernel_dma_free(struct uc_engine *e, gen_t generation, void *ptr, siz
     if (!kp.master || !e->drm) return -ENODEV;
     struct uc_via_stats stats;
     uc_via_stats_get(e->drm, &stats);
-    if (stats.lost || e->quarantined) return -EIO;
+    if (stats.lost || (e->quarantined && !stop_idle())) return -EIO;
     if (stats.pinned_pages || stats.staging_buffers) return -EBUSY;
     return release_block(ptr, true);
 }
@@ -341,7 +346,10 @@ void uc_via_kernel_bind(struct uc_engine *e, const struct pci_func *pci, volatil
     e->drm_map_create = shared_create; e->drm_map_control = shared_control; e->drm_map_close = shared_close;
 }
 static bool ddx_generation(void *ctx,uint64_t generation)
-{ return ctx==kp.engine && generation==kp.generation && valid() && !kp.engine->quarantined; }
+{
+    if (ctx!=kp.engine || generation!=kp.generation || !valid()) return false;
+    return !kp.engine->quarantined || stop_idle();
+}
 static int ddx_authorize(void *ctx)
 { return ddx_generation(ctx,kp.generation) ? 0 : -ESTALE; }
 int uc_via_kernel_ddx_bind(struct uc_engine *e,struct xddx_services *services)

@@ -276,7 +276,11 @@ static int result(struct uc_engine *s,int error)
 static int sync(void *ctx)
 {
     struct uc_engine *s=ctx;
-    int e=s->drm_quiesce?s->drm_quiesce(s):0;
+    /* DRI resume itself needs the quarantined stop's cpu_safe proof. Obtain
+     * it through our existing lease-checked GPU quiesce before entering DRI;
+     * then run the original DDX sync too. No foreign task gains authority. */
+    int e=s==owner && s->quarantined && fbdev_stop_task && fbdev_stop_task() ?
+        quiesce(NULL) : s->drm_quiesce?s->drm_quiesce(s):0;
     if(!e)e=chrome_port_sync(port);
     return result(s,e);
 }

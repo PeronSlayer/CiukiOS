@@ -2191,3 +2191,82 @@ Terminal power stop also needs a persistent `power_stopped` latch: batch
 recovery restores `changing` to its entry value OR that latch, including
 when power stop runs at a yield inside the recovery stop. The Part 12
 host tests and reverted-fix results are recorded in its report.
+
+Review r5 qualifies the Part 12 retirement claim: its WGL fixture's DRI
+authority had no quarantine clause and its recovery callback never ran the
+DDX stop, while production `via_platform.c` refused the DRI1 authority and
+transport on the quarantined engine. Part 13 closes it.
+
+## Part 13: the whole stop chain on a quarantined engine
+
+Research checked 2026-12-21. Primary sources, each fetched and hashed
+(SHA-256 in UPSTREAM `chromefin_part13_review`):
+[Linux v6.1.100 via_reclaim_buffers_locked, 2739-2771](https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/via/via_dri1.c#L2739-L2771)
+waits for DMA quiescence before releasing a file's buffers and has no
+fault-state gate;
+[OpenChrome 0.6.0 releaseContextResources, 199-247](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaXvMC.c#L199-L247)
+keeps its staged destruction;
+[VIALeaveVT, 350-380](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_driver.c#L350-L380)
+syncs the engine, cleans the ring and calls
+[viaDRIOffscreenSave, 907-937](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_dri.c#L907-L937),
+which allocates a snapshot and copies the DRI offscreen area into it by
+DMA_BLIT before the screen closes. The
+[DRM primary ownership rules](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication)
+and the [DDX lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+keep one master and callback teardown. Resource Kit wrkc24_3.htm:202-212 and
+wrkc26_5.htm:12-30 (read-only) give fallback policy only.
+
+Audit. From the batch-recovery and quarantine-recovery stop to the end of
+the XvMC close, the Mesa retire, the DRI1 authority/retire/transport and
+`uc_ddx_stop`, the checks that refuse a quarantined engine are (lines as
+of Part 13):
+
+| Check | Rule after Part 13 |
+| --- | --- |
+| `ddx.c` `uc_ddx_xvmc_close` (`!s->active \|\| s->quarantined`) | Part 12: stop task with `cpu_safe` admitted |
+| `unichrome3d_backend.c` retire entry, retire drain, retire guards (`valid(d)` requires `!quarantined`) | Part 12: `stop_retire_valid` (stop task, `cpu_safe`, no loss, generations, I/O, memory) |
+| `mesa_owner.c` XvMC presenter entry (`-EBUSY`) | Part 11: stop task only |
+| `via_platform.c` `ddx_generation` (authority, every transport request, file close, ddx retire, transport unbind) | Part 13: `stop_idle()` = stop task and `kp.engine->cpu_safe` |
+| `via_platform.c` `uc_via_kernel_dma_alloc` / `uc_via_kernel_dma_free` (LeaveVT snapshot) | Part 13: `stop_idle()`; loss, pins and staging still refuse |
+| `ddx.c` `sync` -> `chrome_port_sync` -> `work_begin` -> `xddx_dri1_resume` (needs the authority, hence `cpu_safe`, before `result()` can set it) | Part 13: the stop task's sync takes its idle proof first through the lease-checked `quiesce` (`uc_engine_quiesce`) |
+
+Checks kept as they are: the command paths in `ddx.c` (fill/copy/flip,
+resident rows, XvMC admission) and `engine.c` refuse a quarantined engine;
+`unichrome3d_owner.c`'s refused-close requalification requires an
+unquarantined engine (a fault policy, not teardown); the private X faults
+(`accel_quarantined`, `xv_surface_quarantined`, `native_vt_failed`,
+`dri1_quarantined`) refuse release as actual faults; `chrome_port.c`
+`live` and `ddx.c` `lease` check the lease and generation only. The AGP
+ring cleanup and the IRQ-line paths go through the same transport gate;
+`via_platform.c` has no other quarantine predicate.
+
+Every exception requires `fbdev_stop_task()` (`mode_stop_task == g_current`,
+set only around `accel_stop`) and that engine's fresh `cpu_safe`; another
+task, or the stop task without the idle proof, is still refused. Nothing
+clears the quarantine or re-admits drawing.
+
+Terminal power stop (review r5 finding 2): fbdev releases `changing` as
+`changing = power_stopped` at every clear site, `fbdev_change_end` returns
+after that release when the latch is set (no recovery, no activation
+scheduled), and `change_admit` refuses after its lock when a power stop
+ran while it waited.
+
+Tests: `test_openchrome_ddx.py` `test_production_quarantine_teardown`
+composes the real fbdev batch recovery, quarantine recovery and mode
+change with production `via_platform.c`, `dri1_irq.c`, the VIA master and
+transport, `unichrome3d_owner.c`, `mesa_owner.c` and `uc_ddx_stop` (the
+original CloseScreen and LeaveVT with its DMA snapshot); the test's stop
+callback runs the `stop_adapter` order (sync, 3D owner stop, DDX stop). For
+a live Mesa client and an open XvMC session, at 16 and 32 bpp, another
+task's close and a stop without idle proof are refused, the stop
+completes, the fence leaves RECOVERING for STOPPED/CPU_SAFE, a software
+fill succeeds and every lifetime baseline returns. The Mesa client is the
+kernel client of the WGL loader's DRM OPEN: upstream UniChrome Mesa has no
+lost-device path, so an application whose client the stop retired ends
+at its next flush (`fire_buffer` aborts). The host composition uses the
+PCI/polled transport; `openchrome_platform_test.c` covers the authority,
+transport, snapshot and unbind refusals and admissions with AGP up.
+`display_commands_test.c` p3 and p3b cover the terminal latch; fixtures
+that model a new boot after a power stop (`fbdev_revokebusy_test.c`,
+`savage2d_test.c`) reset the latch with `changing`. Each gate above has
+a reverted check recorded in the Part 13 report.

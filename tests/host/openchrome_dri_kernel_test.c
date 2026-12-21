@@ -53,10 +53,17 @@ static int checked_ioctl(void *ctx,void *file,uint32_t command,void *argument,ui
     return error;
 }
 static bool generation_valid(void *ctx,uint64_t epoch)
-{ return ctx==bound_engine && !stale && epoch==bound_engine->generation && epoch==bound_engine->fb->generation; }
+{
+    extern bool fbdev_stop_task(void) __attribute__((weak));
+    return ctx==bound_engine && !stale && epoch==bound_engine->generation && epoch==bound_engine->fb->generation &&
+        (!bound_engine->quarantined || (fbdev_stop_task && fbdev_stop_task() && bound_engine->cpu_safe));
+}
+#ifndef CHROME_REAL_PLATFORM
 static int authorize(void *ctx) { return generation_valid(ctx,bound_engine->generation)?0:-ESTALE; }
+#endif
 static int module_quiesce(struct uc_engine *e)
 { int error=uc_via_engine_claim(e->drm);if(!error)uc_via_engine_release(e->drm);return error; }
+#ifndef CHROME_REAL_PLATFORM
 static int module_start(struct uc_engine *e,uint32_t first,uint32_t bytes)
 { (void)first;(void)bytes;return e==bound_engine && e->drm?0:-ENODEV; }
 static int module_stop(struct uc_engine *e)
@@ -97,6 +104,7 @@ void *uc_via_kernel_dma_alloc(struct uc_engine *e,gen_t epoch,size_t bytes)
 { return generation_valid(e,epoch)?uc_replay_native_alloc(bytes):NULL; }
 int uc_via_kernel_dma_free(struct uc_engine *e,gen_t epoch,void *p,size_t bytes)
 { (void)bytes;if(!generation_valid(e,epoch))return -ESTALE;uc_replay_native_drain();uc_replay_native_free(p);return 0; }
+#endif
 void chrome_mesa_begin(struct uc_via_device *,const struct uc_mesa_config *);
 void chrome_mesa_draw(void);
 void chrome_mesa_end(void);

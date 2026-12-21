@@ -1299,5 +1299,44 @@ Linux v6.1.100 `via_reclaim_buffers_locked`'s idle wait before buffer
 release; it changes no upstream teardown stage or GPU recovery algorithm.
 UPSTREAM `chromefin_part12_review` records sources and host tests, including
 quarantined XvMC/Mesa sessions, refused foreign/unsafe closes, restored
-resource baselines and the fence leaving RECOVERING. Production fbdev's
+resource baselines and a fixture fence leaving RECOVERING. Production fbdev's
 terminal power latch is separately covered by the p1 A/B regression tests.
+
+Review r5 qualifies that record: the WGL fixture's DRI authority lacked the
+production quarantine clause and its recovery callback omitted the DDX
+stop. On the production path `via_platform.c` still refused the DRI1
+authority and transport on a quarantined engine, so the batch-recovery and
+quarantine-recovery stops failed at `work_begin` and `dri1_retire`.
+Part 13 below closes that.
+
+## Part 13 platform authority on the quarantined stop (review r5)
+
+No upstream compilation view changes. CiukiOS platform glue only:
+
+- `via_platform.c` `ddx_generation` (the DRI1 authority, every master
+  transport request, file close, `uc_via_master_ddx_retire` and
+  `uc_via_master_transport_unbind`) admits a quarantined engine only for
+  `fbdev_stop_task()` with that engine's `cpu_safe` (`stop_idle`), after the
+  context, generation and lease checks. `uc_via_kernel_dma_alloc` and
+  `uc_via_kernel_dma_free` apply the same rule to the temporary pinned
+  snapshot that the original `VIALeaveVT` -> `viaDRIOffscreenSave` takes
+  and releases inside `CloseScreen`
+  ([via_driver.c 350-380](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_driver.c#L350-L380),
+  [via_dri.c 907-937](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_dri.c#L907-L937));
+  module loss, pins and staging checks remain.
+- `ddx.c` `sync`: for the stop task on a quarantined engine the idle proof
+  comes from the existing lease-checked `quiesce` (`uc_engine_quiesce`:
+  DRM quiesce and the engine status wait) before `chrome_port_sync`
+  enters DRI, because DRI resume itself needs that proof. Other callers
+  keep `drm_quiesce`; a failed quiesce leaves `cpu_safe` false.
+- `fbdev.c`: `changing_release()` (`changing = power_stopped`) at every
+  site that cleared `changing`; `fbdev_change_end` returns after it when
+  the terminal latch is set; `change_admit` refuses after its lock when a
+  power stop ran while it waited.
+
+Linux v6.1.100 `via_reclaim_buffers_locked` waits for DMA quiescence and
+has no fault-state gate on release; the change adds no device algorithm.
+UPSTREAM `chromefin_part13_review` lists the production-composition test
+(real fbdev recovery and mode change, production `via_platform.c`, VIA
+master/transport, 3D/Mesa/XvMC owners and `uc_ddx_stop`), the platform seam
+cases and the reverted-gate checks.

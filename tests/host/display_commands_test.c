@@ -391,6 +391,48 @@ static void terminal_recovery_tests(void)
     setup(); /* the terminal latch is reset only by this new-boot fixture */
     puts("terminal power stop: retained fence (A) and recovery stop pause yield (B) never re-arm the display PASS");
 }
+static bool terminal_power_holder(void)
+{
+    /* Only the wait after change_admit has set changing; earlier presenter
+     * sections of change_begin run before the power task. */
+    if (!changing) return false;
+    presenter_holder=NULL; /* the power stop's own lock is not a wait */
+    CHECK(!power_stopped && !locks && acceleration);
+    CHECK(!fbdev_power_stop(0) && changing && power_stopped && !acceleration && !locks);
+    return true;
+}
+static void terminal_mode_change_tests(void)
+{
+    setup(); activate();
+    device.windowed=true; /* registry fixture with no MMIO replacement */
+    struct fb_device next=device;
+    windowed_fixture=true;window_phys=device.phys;window_bytes=device.size;window_base=(void *)device.mapped;
+    CHECK(!fbdev_change_begin() && changing && !power_stopped);
+    CHECK(!fbdev_power_stop(0) && changing && power_stopped);
+    CHECK(!fbdev_change_commit(&next));
+    /* A bound volume: fbdev_change_end's recovery and activation scheduling
+     * (fbdev_accel_schedule, which does not test changing) are reachable. */
+    accel_vfs=(struct vfs *)&reservation;
+    unsigned creates=marker_worker_creates,starts=marker_worker_starts;
+    fbdev_change_end();
+    struct ciuki_command_info info;
+    CHECK(changing && power_stopped && !live() && fbdev_command_info(42,&info)==-ENODEV);
+    CHECK(accel_marker_request==ACCEL_MARKER_IDLE && !accel_queued && !locks);
+    CHECK(marker_worker_creates==creates && marker_worker_starts==starts && !acceleration);
+    CHECK(fbdev_change_begin()==-EBUSY);
+    accel_vfs=NULL;
+    windowed_fixture=false;window_phys=window_bytes=0;window_base=NULL;
+    /* p3b: a change that set changing and then waited for the presenter
+     * while the terminal power stop held it refuses after the lock and
+     * leaves the latch (change_admit's post-lock power_stopped check). */
+    setup(); activate();
+    presenter_holder=terminal_power_holder;
+    CHECK(fbdev_change_begin()==-EBUSY && !presenter_holder);
+    CHECK(changing && power_stopped && !acceleration && !live() && !locks && !mode_stop_task);
+    CHECK(fbdev_command_info(42,&info)==-ENODEV && accel_marker_request==ACCEL_MARKER_IDLE && !accel_queued);
+    setup();
+    puts("terminal power stop: in-flight mode commit/end, and a change that waited behind the stop, cannot re-arm or schedule acceleration PASS");
+}
 static void edge_sampling(unsigned bpp)
 {
     const unsigned width=640,height=452;
@@ -454,7 +496,7 @@ int main(void)
     struct task stop_task={0};g_current=&stop_task;
     borrowed_scanout();
     edge_sampling(16); edge_sampling(24); edge_sampling(32);
-    goldens(16); goldens(24); goldens(32); batch_tests(); terminal_recovery_tests();
+    goldens(16); goldens(24); goldens(32); batch_tests(); terminal_recovery_tests(); terminal_mode_change_tests();
     CHECK(!fbdev_stop_task() && !fbdev_change_stopping());g_current=NULL;
     printf("display commands: %u literal pixel checks, %u failures\n",vectors,failures);
     return failures ? 1 : 0;

@@ -55,7 +55,18 @@ static int sarea_control(void *p,uint32_t pid,uint32_t op,void *data,uint32_t by
     }
     return 0;
 }
-static int sarea_close(void *p) { assert(p==uc_via_sarea(bound_engine->drm) && !wgl_mapped);return 0; }
+static int sarea_close(void *p)
+{
+    assert(p==uc_via_sarea(bound_engine->drm));
+#ifdef CHROME_REAL_PLATFORM
+    /* shared_map.c drm_shared_map_close revokes an exited/stopped client's
+     * still-live VMA; normal WGL deletion unmaps it before close instead. */
+    wgl_mapped=false;
+#else
+    assert(!wgl_mapped);
+#endif
+    return 0;
+}
 static bool model_qualified(void *ctx,uint32_t generation)
 {
     struct uc3d_device *d=ctx;
@@ -71,14 +82,34 @@ static bool model_qualified(void *ctx,uint32_t generation)
  * for recovery, power and batch stops with mode_stop false (review r2). */
 static bool fb_changing,fb_stopping,fb_held,fb_stop_owner;
 static unsigned fb_enters,fb_leaves,fb_refusals;
+#ifdef CHROME_REAL_PLATFORM
+#include "openchrome_recovery.h"
+#endif
 int fbdev_render3d_enter(uint32_t generation)
 {
+#ifdef CHROME_REAL_PLATFORM
+    int e=chrome_recovery_enter(generation);
+    if(e){fb_refusals++;return e;}
+    fb_held=true;fb_enters++;return 0;
+#else
     if(fb_changing || fb_held || generation!=wgl_frame->generation){fb_refusals++;return -EBUSY;}
     fb_held=true;fb_enters++;return 0;
+#endif
 }
-void fbdev_render3d_leave(void) { assert(fb_held);fb_held=false;fb_leaves++; }
+void fbdev_render3d_leave(void) {
+    assert(fb_held);fb_held=false;fb_leaves++;
+#ifdef CHROME_REAL_PLATFORM
+    chrome_recovery_leave();
+#endif
+}
 bool fbdev_change_stopping(void) { return fb_stopping; }
-bool fbdev_stop_task(void) { return fb_stop_owner; }
+bool fbdev_stop_task(void) {
+#ifdef CHROME_REAL_PLATFORM
+    return chrome_recovery_stop_task();
+#else
+    return fb_stop_owner;
+#endif
+}
 /* The fake compositor and the transport's windowed routing
  * (openchrome_wgl_display.c around the production display_drawable.c). */
 void chrome_window_frame(const struct fb_device *);
@@ -293,7 +324,9 @@ static void media_change_stop(const char *what,const struct media_baseline *b,bo
     if(quarantined) {
         uc_engine_quarantine(bound_engine,"batch completion failure");
         /* Production stop_adapter sync succeeds before client retirement. */
+        fb_stop_owner=true;
         assert(!bound_engine->ops.sync(bound_engine) && bound_engine->cpu_safe);
+        fb_stop_owner=false;
         assert(bound_engine->quarantined && !bound_engine->active);
     }
     fb_changing=true;
@@ -379,7 +412,10 @@ static void media_file(bool window)
          * while mode_stop (fb_stopping) stays false. Each keeps another
          * task's close refused, then retires on the actual stop task. Batch
          * and quarantine recovery first quarantine the real DDX engine;
-         * only the stop's fresh cpu_safe proof admits their teardown (r4). */
+         * only the stop's fresh cpu_safe proof admits the client teardown
+         * through the DRI authority (r4; production-parity predicate, r5).
+         * This fixture's callback runs no DDX stop: the whole production
+         * stop on a quarantined engine is openchrome_recovery_test.h. */
         const char *stops[]={"recovery/orphaned revoke/kmod hand-back","quarantine recovery","power stop","batch-recovery stop","shutdown settle"};
         for(unsigned i=0;i<sizeof(stops)/sizeof(stops[0]);i++) {
             media_open(&m,true);media_context(&m,&surface);
@@ -410,7 +446,9 @@ static void mesa_quarantine_stop(const char *what)
     assert(!drm_model_dispatch(wgl_service,10,&a,&info,wgl_frame,true) && wgl_service->drm);
     struct uc_engine saved=*bound_engine;
     uc_engine_quarantine(bound_engine,"batch completion failure");
+    fb_stop_owner=true;
     assert(!bound_engine->ops.sync(bound_engine) && bound_engine->cpu_safe);
+    fb_stop_owner=false;
     fb_changing=true;
     assert(render3d_close(wgl_service)==-EIO && wgl_service->drm && !d->lost);
     fb_stop_owner=true;bound_engine->cpu_safe=false;
@@ -472,6 +510,10 @@ int chrome_wgl_exchange(struct ciuki_w32_render3d_args *a,void *data)
     if(!e && presenting){check_pixels(false);full_presents++;}
     return e;
 }
+#ifdef CHROME_REAL_PLATFORM
+#include "openchrome_recovery_platform.h"
+#include "openchrome_recovery_test.h"
+#else
 int main(int argc,char **argv)
 {
     unsigned bpp=argc==2 && !strcmp(argv[1],"desktop16")?16:32,cpp=bpp/8;
@@ -570,3 +612,4 @@ int main(int argc,char **argv)
     assert(!munmap(user_arena,USER_ARENA));user_arena=NULL;
     printf("Canonical OpenChrome WGL %u bpp: real frontend/Mesa/copied DRM/module/presenter, full/window pixels, HC/2D restore, native Copy, live-client VT, busy close and three generations PASS\n",bpp);
 }
+#endif

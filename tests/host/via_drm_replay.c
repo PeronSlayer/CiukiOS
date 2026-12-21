@@ -194,3 +194,11 @@ void uc_replay_client_close(void)
 uint32_t uc_replay_register_read(uint32_t reg) { return model_read(reg); }
 void uc_replay_register_write(uint32_t reg,uint32_t value) { model_write(reg,value); }
 void uc_replay_progress(unsigned microseconds) { tick(microseconds); }
+/* Hardware only: the production via_platform.c creates its own master. */
+void uc_replay_platform_init(void) { model_reset(); }
+void uc_replay_platform_memory(void *ptr,size_t bytes,uint32_t bus)
+{
+    assert(H.nregions<ARRAY_SIZE(H.regions));
+    H.regions[H.nregions++]=(struct region){ptr,bytes,bus};
+}
+void uc_replay_platform_finish(void) { free(H.exec);H.exec=NULL;H.exec_n=H.exec_cap=0; }

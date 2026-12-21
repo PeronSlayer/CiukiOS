@@ -760,7 +760,7 @@ static __attribute__((unused)) void prepare(unsigned bpp)
     m.cr[0x66]=1;
     m.cr[0x50]=bpp==8?0:bpp==16?0x10:0x30;
     m.misc=1;m.vga_enable=1;m.attr[16]=0x41;
-    initialized=true; changing=false; accel_initializing=false; drawing=0; console_rows=8;
+    initialized=true; changing=power_stopped=false; accel_initializing=false; drawing=0; console_rows=8; /* new boot */
     g_boot.flags=0; g_boot.display.vram_bytes=8u*1024*1024; memset(g_boot.options,0,sizeof(g_boot.options)); acceleration=NULL;
     device=(struct fb_device){.width=96,.height=64,.pitch=128*(bpp/8),.size=64*128*(bpp/8),
         .phys=0xe0000000,.bpp=bpp,.red_size=bpp==8 ? 3 : bpp==16 ? 5 : 8,.red_pos=bpp==8 ? 5 : bpp==16 ? 11 : 16,
@@ -1122,7 +1122,7 @@ static void modeset_round3(unsigned bpp)
         if (how==1) CHECK(e==-ENOMEM && !acceleration && !changing);    /* the fixture has no change window */
         printf("fx-modeset round 3 N1 at %u bpp: %s during an open return result=%d leave_vt=own model_us=%llu\n",bpp,
                how==0 ? "fbdev_power_stop" : how==1 ? "fbdev_change_recover_begin" : "a bare stop",e,(unsigned long long)waited);
-        render3d_shutdown=false; changing=false; acceleration=&s->ops;
+        render3d_shutdown=false; changing=power_stopped=false; acceleration=&s->ops; /* the next case is a new boot */
         finish();
     }
     /* N4: the return's own admission (the real fbdev_change_begin) hands
