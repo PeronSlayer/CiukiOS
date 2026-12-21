@@ -543,6 +543,19 @@ static void digital_driver(void) {
   struct wa_format actual;
   assert(!get_format(again, &actual, sizeof(actual), &bytes) && bytes == 18);
   assert(!memcmp(&actual, &fmt, 18) && release(again) == 1);
+  /* Review r1 finding 1: a PRIMARY|CTRL3D|CTRLVOLUME re-creation returns the
+   * same primary (first creation's flags kept, as on Windows and Wine 9)
+   * and still grants the 3D listener (Wine 9 dlls/dsound/primary.c:1110). */
+  struct desc pd3 = {20, 1 | 0x10 | 0x80, 0, 0, 0, {0}};
+  void *view = 0;
+  assert(!create_buffer(d, &pd3, &again, 0) && again == primary);
+  assert(!query(again, &iid_listener, &view) && view == &buf(primary)->listener);
+  release(view);
+  assert(release(again) == 1);
+  /* Review r1 finding 4: PRIORITY then WRITEPRIMARY give two records. */
+  assert(!cooperative(d, (void *)7, 3));
+  assert(recorded("hr=0 level=3 flags=3"));
+  assert(!cooperative(d, (void *)7, 2));
   /* MSS 6.1a DIG_DS_SECONDARY_SIZE and the 96 x 8 ms streaming ring. */
   struct desc forced = {20, 0x10004, 32768, 0, pcm, {0}};
   assert(create_buffer(d, &forced, &stream, 0) == DSERR_UNSUPPORTED && !stream);

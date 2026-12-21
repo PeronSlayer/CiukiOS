@@ -194,7 +194,7 @@ static void record(const char *prefix, const char *const *names, const uint32_t 
  * device for mixing. Keep the first success and first failure of each
  * step per device, with a separate process limit for startup records. */
 enum startup_step {
-  DS_OPEN, DS_CAPS, DS_NORMAL, DS_PRIORITY, DS_PRIMARY, DS_SECONDARY,
+  DS_OPEN, DS_CAPS, DS_LEVEL1, DS_LEVEL2, DS_LEVEL3, DS_LEVEL4, DS_PRIMARY, DS_SECONDARY,
   DS_BUFFER_CAPS, DS_GET_FORMAT, DS_SET_FORMAT, DS_PLAY_PRIMARY, DS_PLAY_SECONDARY,
   DS_QUERY
 };
@@ -203,6 +203,7 @@ static int32_t startup(struct device *d, enum startup_step step, int32_t hr,
                        uint32_t flags, uint32_t bytes, const struct wa_format *f) {
   static const char *const labels[] = {
       "[dsound] Initialize", "[dsound] GetCaps", "[dsound] SetCooperativeLevel",
+      "[dsound] SetCooperativeLevel", "[dsound] SetCooperativeLevel",
       "[dsound] SetCooperativeLevel", "[dsound] CreatePrimary", "[dsound] CreateSecondary",
       "[dsound] BufferCaps", "[dsound] GetFormat", "[dsound] SetFormat",
       "[dsound] PlayPrimary", "[dsound] PlaySecondary", "[dsound] QueryInterface"};
@@ -386,8 +387,10 @@ static int32_t API query(struct com *c, const struct guid *id, void **out) {
     else if (equal(id, &iid_spatial) && (b->source.flags & 0x10) &&
              !(b->source.flags & 1))
       *out = &b->spatial;
-    else if (equal(id, &iid_listener) && (b->source.flags & 1) &&
-             (b->source.flags & 0x10))
+    /* Wine 9 dlls/dsound/primary.c:1110-1114 grants the listener on any
+     * primary: the shared primary keeps its first creation's flags
+     * (review r1 finding 1). */
+    else if (equal(id, &iid_listener) && (b->source.flags & 1))
       *out = &b->listener;
     else if (equal(id, &iid_ks))
       *out = &b->ks;
@@ -669,7 +672,11 @@ static int32_t API cooperative(struct com *c, void *hwnd, uint32_t level) {
     d->coop = level;
     d->hwnd = (uintptr_t)hwnd;
   }
-  return startup(d, level == 1 ? DS_NORMAL : DS_PRIORITY, hr, level, 0, 0);
+  /* One record per valid level (review r1 finding 4): PRIORITY then
+   * WRITEPRIMARY on one device must both appear. */
+  enum startup_step step = level >= 1 && level <= 4 ?
+                           (enum startup_step)(DS_LEVEL1 + level - 1) : DS_LEVEL1;
+  return startup(d, step, hr, level, 0, 0);
 }
 static int32_t API ds_caps(struct com *c, uint32_t *p) {
   if (!dev(c)->engine)

@@ -2064,7 +2064,10 @@ SuperSavage after about 15 MB, before the driver could page textures.
   Its separate borrowed-display accounting is unchanged.
 * `device.c` uses local VRAM plus that grant less current charges for
   admission and GetAvailableTextureMem, saturating at zero and UINT_MAX.
-  The reported physical VRAM stays local. See the [DX8 SDK and Microsoft
+  The S3 Savage and the Intel740 report their AGP texture heap on DRM
+  OPEN, so their D3D8/9 budget is local VRAM plus that heap (the i740
+  textures only from AGP); R200 and Intel report none and keep a
+  local-only budget. The reported physical VRAM stays local. See the [DX8 SDK and Microsoft
   AGP references](../../docs/validation/fx-gtamenu2.md).
 
 Host checks in `tests/host/win32/d3d9` exercise live managed rasters and

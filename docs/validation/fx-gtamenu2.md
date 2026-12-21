@@ -18,8 +18,9 @@ The [DirectX 8.1 estimate](https://alpyne.me/archive/dx8/directx_cpp/graphics/re
 is approximate. Microsoft explicitly counts local and nonlocal storage
 for [texture-capable video memory on AGP](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdraw7-getavailablevidmem).
 Use the kernel's display VRAM plus the client's actual AGP texture grant,
-less Wine's charges. Savage supplies the latter on DRM OPEN. QUERY cannot
-establish it. Keep the physical adapter identity, the add-in board and
+less Wine's charges. The Savage and the Intel740 supply the latter on DRM
+OPEN (the i740 textures only from AGP); R200 and Intel report none. QUERY
+cannot establish it. Keep the physical adapter identity, the add-in board and
 explicit texture memory overrides separate. Do not count an aperture,
 uncommitted general RAM or an assumed per-board size.
 
