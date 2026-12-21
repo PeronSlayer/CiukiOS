@@ -306,6 +306,7 @@ static uint32_t max_bytes(unsigned command)
     case CM_VOODOO_IDENTITY:
     case CM_VOODOO_QUERY:
     case CM_VOODOO_OPEN: return sizeof(struct cm_voodoo_info);
+    case CM_VOODOO_ALLOC_BUFFERS: return sizeof(struct cm_voodoo_buffers);
     case CM_VOODOO_RECORDS:
     case CM_VOODOO_PACKETS: return 8u + VOODOO_MAX_WORDS * 4u;
     case CM_VOODOO_RELAY: return sizeof(struct cm_voodoo_relay);

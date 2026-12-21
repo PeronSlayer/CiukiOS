@@ -466,6 +466,10 @@ FAMILIES = [
           "its continuation connects actual Glide2x/Glide3x scalar/RGB gamma callers to those original kernel bodies through copied values/settings; "
           "Part 6 connects raw original video callers, complete alternate timings and all 75 copied video settings, including CFG-only files, "
           "with native four-client and binding/lifetime fixtures; "
+          "Part 7 retains six further original paired setup/shutdown, SST-1 PCI-owner/triple-flag functions (106 total), "
+          "private owned initializer APIs and two-domain register/fault fixtures; actual CVG AllocBuffers callers now reach "
+          "the original selector with copied ownership, retained verifier state and the original OPEN storage/FIFO boundary; "
+          "live paired resource binding/rendering and SST-1 triple-buffer storage remain incomplete; "
           "whole remaining initialization and exact arbitrary LFB store events remain incomplete",
           "partial", "fx-voodoo12 round 3: WineD3D over the board's Mesa 6.2.1 fxMesa as Direct3D's second adapter (DirectDraw "
           "non-display device, D3D8/9 adapter 1), feature level 6 (Voodoo2) / 5 (Voodoo Graphics) from the measured GL strings, "

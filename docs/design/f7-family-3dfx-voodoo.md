@@ -2363,3 +2363,34 @@ multisample semantics, other original init units, exact arbitrary LFB
 pointer access events and inherited active SLI/AA adoption remain open.
 Current commands/results and external default-policy/i386/H1 reruns are in
 `build/codex/tdfxfin-report.md`; no lane-completeness or hardware claim.
+
+## fx-tdfxfin Part 7: paired initialization dependencies and live buffer selector
+
+The generated original init views now retain 106 complete functions. Six
+were added from the same pinned Glide source: both chip variants' SLI
+setup/shutdown, SST-1 PCI-owner selection and its triple-buffer flag.
+Private initializer APIs execute the complete paired routines on two
+caller-owned domains. Register target resolution preserves the separate
+original current-board/configuration selection; checked callbacks bound
+BAR relocation and snooping to the pair's reserved bases. Either board's
+fault closes both access domains. The source and adaptation account is
+[tdfx-ddx-port.md, Part 7](tdfx-ddx-port.md#fx-tdfxfin-part-7-original-paired-initialization)
+and Glide ciuki/PATCHES.md; original bytes/hashes/notices are retained.
+
+CVG Glide2x/Glide3x AllocBuffers now reaches its complete original kernel
+selector through a private copied request. It selects among the original
+four layouts within InitVideoBuffers' already allocated storage, with no
+FIFO relocation or register-shadow reset. Foreign, malformed or unowned
+storage requests refuse before hardware access; client attachment caches
+are invalidated after successful selection. A lost session retains its
+resources and returns the monitor through the existing fault exit.
+
+The add-in binding still owns one PCI function: live paired discovery,
+claims/mappings, shared SST-1 decode, render/read/storage layout and full
+handback remain unfinished. The new two-domain initializer fixtures are
+not a paired rasterizer or a claim that the second card serves production
+sessions. SST-1 triple-buffer storage and the complete optional caller
+account also remain unfinished. Exact returned-pointer LFB access events,
+explicit GL/WGL multisampling and inherited active VSA SLI/AA remain open.
+Current verification and the lead's default-policy/i386/H1 commands are in
+the Part 7 report; implementation tiers and physical evidence are retained.

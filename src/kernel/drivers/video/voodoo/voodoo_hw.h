@@ -77,6 +77,16 @@ const struct voodoo_clk *voodoo_clock_params(enum voodoo_chip, enum voodoo_dac, 
 #define VOODOO_WAIT_US 200000u      /* one idle wait (upstream: unbounded) */
 #define VOODOO_READ_CAP 4000000u    /* status reads per wait if the clock stops */
 
+/* Private representation of both original timing types. Copied before
+ * override processing; paired setup compares the original timing identity. */
+struct voodoo_init_timing {
+    uint32_t memOffset, tilesInX, tilesInX_Over2;
+    uint32_t hSyncOn, hSyncOff, vSyncOn, vSyncOff, hBackPorch, vBackPorch;
+    uint32_t xDimension, yDimension, refreshRate, miscCtrl, vFifoThreshold;
+    uint32_t memFifoEntries_1MB, memFifoEntries_2MB, memFifoEntries_4MB;
+    int video16BPPIsOK, video24BPPIsOK;
+    float clkFreq16bpp, clkFreq24bpp;
+};
 struct voodoo_board {
     struct voodoo_io io;
     struct cg_ini *ini;             /* owned by the detection/session caller */
@@ -91,6 +101,13 @@ struct voodoo_board {
     uint32_t fbi_mem_speed, sli_detected, sli_paired;
     uint32_t original_dac, tmu_clock_fixed, tmu_mem_speed;
     bool sli_checked;
+    /* A peer is supplied only by an owner holding both complete BAR/PCI
+     * domains, including the SST-1 shared decode after BAR relocation. */
+    struct voodoo_board *peer;
+    uint32_t phys_addr;
+    bool sli_enabled, master_pci_owner;
+    struct voodoo_init_timing init_video;
+    const struct voodoo_init_timing *init_timing;
     uint32_t pass_enable, pass_disable;      /* vgaPassthruEnable / vgaPassthruDisable */
     uint32_t fbi_init6;                      /* write-only shadow (sst1CurrentBoard->fbiInit6) */
     uint32_t grx_mhz;
@@ -105,6 +122,7 @@ struct voodoo_board {
     bool gamma_called[2], gamma_override[3];
     bool gamma_client_called;
     uint32_t ncol, naux, mem_pages;
+    uint32_t buffer_capacity;       /* allocated slots before the memory/command FIFO */
     bool video16, video_on;
     uint32_t memfifo_status_lwm;
     /* command FIFO (V2, sst1InitCmdFifo) */
@@ -149,6 +167,18 @@ struct cm_voodoo_video;
 /* Validated, exclusively owned OPEN_VIDEO copy. The complete original
  * caller receives its raw mode ordinals and optional mutable timing. */
 int voodoo_video_open_request(struct voodoo_board *, const struct cm_voodoo_video *);
+/* CVG's original selector does not allocate storage or move the FIFO.
+ * It may select any layout fitting the buffers already owned by OPEN. */
+int voodoo_alloc_buffers(struct voodoo_board *, uint32_t ncol, uint32_t naux);
+/* Paired initialization on two separately owned PCI/BAR domains. The
+ * binding must supply reciprocal peer records and their reserved physical
+ * bases (SST-1 callbacks must honor the shared decode after relocation).
+ * Both selected original timing identities must be retained for setup.
+ * A failure latches both participants; the caller retains their resources
+ * and performs the separate relay-safe exit. These methods grant no lease. */
+int voodoo_sli_setup(struct voodoo_board *master, struct voodoo_board *slave);
+int voodoo_sli_shutdown(struct voodoo_board *master);
+int voodoo_sli_pci_owner(struct voodoo_board *master, bool slave_owns_pci);
 /* sst1InitMonitorDetect (Voodoo2, after the relay went to the board):
  * sets board->monitor 0/1; Voodoo Graphics has no such routine (0). */
 int voodoo_monitor_detect(struct voodoo_board *);

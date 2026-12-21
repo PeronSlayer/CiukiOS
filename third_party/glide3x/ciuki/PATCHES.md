@@ -1,5 +1,67 @@
 # Kernel compilation views of pinned Glide h5
 
+## fx-tdfxfin Part 7: original paired initialization (2026-12-21)
+
+Pin: sezero/glide `2f226f0f9225ce8ee83e6a4a7042981e719d19ee`.
+No original file, notice or SHA256SUMS entry changes. The same hash-checked
+generate_init.py retains six further complete functions (106 total):
+
+| Original source | Additional complete functions |
+| --- | --- |
+| glide3x/cvg/init/sli.c | sst1InitSli, sst1InitShutdownSli |
+| glide3x/sst1/init/initvg/sli.c | sst1InitSli, sst1InitShutdownSli, sst1InitSliPciOwner |
+| glide3x/sst1/init/initvg/video.c | sst1InitSetTripleBuffering |
+
+Platform adaptations:
+
+- Original master/slave pointers become distinct owned instance tokens.
+  Explicit CheckBoard selects the original current-board/configuration
+  record; register addressing alone does not. Retain all original field
+  accesses, clock/minimum-memory logic, mux/delay branches and retries.
+  Information-record field conversion covers the original local aliases
+  too, without renaming identically spelled register members.
+  Original proxy-DAC board-array indexing resolves to owned root/peer
+  records, retaining recursive clock selection and current-board changes.
+- Store selected mutable timing values in the board record; the pairing
+  caller must retain the original shared timing identity. SST-1's static
+  masterIsOwner and global SLI state are private transaction/board state.
+  PCI BAR writes are limited to the owned SST-1 slave's two reserved bases.
+  CVG snooping names only the owned master's 16 MiB decode. No user
+  pointer, unowned BAR or broad configuration write is accepted.
+  DAC save/remap/restore callbacks preserve existing pair topology bits
+  but cannot introduce or change them. This permits the original CVG
+  mismatched-clock reconciliation to reprogram both boards' clocks.
+- Every original retrace wait has the same checked poll boundary as the
+  idle waits. A callback failure on either board suppresses both domains;
+  one monotonic clock supervises a pair. The separate relay-safe exit
+  remains the caller's fault action, with resources retained.
+- Private voodoo_sli_setup/shutdown/pci_owner wrappers call these complete
+  bodies and cannot publish success over either board's error latch.
+  They require the caller's reciprocal owned peer records and bases;
+  they grant no resource claim. The production add-in binding still
+  reserves one board, so these APIs do not establish live paired admission.
+- CVG's actual Glide2x/Glide3x AllocBuffers caller now crosses a private
+  copied request to the existing complete original AllocBuffers body.
+  InitVideoBuffers already allocated storage: the selector can use any
+  of the four layouts fitting that reservation, cannot move its FIFO or
+  acquire storage beyond OPEN, and retains the complete verifier shadow.
+  All outstanding client traffic is drained first. A live LFB lock refuses
+  changing its layout; a successful selection invalidates the client's
+  cached attachment image. Missing peer authority is still a failure.
+
+Native fixtures cover both chip variants, separate register/configuration
+selection, original setup/shutdown, whole two-board low-power shutdown,
+SST-1 PCI-owner changes, the triple-buffer flag, invalid address authority,
+original compatibility/INI/video branches, CVG clock/memory reconciliation
+and proxy-DAC selection, frozen/reversed/expired clocks and access-failure
+sweeps. Actual CVG
+client/owner fixtures cover all four buffer selectors, aux-base changes,
+unchanged FIFO/shadows, malformed/foreign/unowned-storage refusals and a
+bounded lost session. Canonical no-FPU/frame and nm namespace checks remain
+required. Paired PCI/BAR/lease binding, live rendering/storage/handback,
+SST-1 triple-buffer storage, exact LFB events, explicit multisample and
+inherited live VSA state remain incomplete. No tier promotion.
+
 ## fx-tdfxfin Part 6: original video caller transport (2026-12-21)
 
 Pin unchanged: sezero/glide `2f226f0f9225ce8ee83e6a4a7042981e719d19ee`.

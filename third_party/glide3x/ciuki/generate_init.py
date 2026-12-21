@@ -22,7 +22,7 @@ COMMON = {
                 'sst1InitSetVidClk', 'sst1InitSetGrxClk', 'sst1InitVideo',
                 'sst1InitFindVideoTimingStruct'),
     'gamma.c': ('sst1InitGammaTable', 'sst1InitGamma', 'sst1InitGammaRGB'),
-    'sli.c': ('sst1InitSliDetect',),
+    'sli.c': ('sst1InitSliDetect', 'sst1InitSli', 'sst1InitShutdownSli'),
 }
 CVG = {
     'dac.c': ('sst1InitComputeClkParamsATT', 'sst1InitComputeClkParamsTI'),
@@ -106,6 +106,9 @@ def render(chip):
     units = {file: names + (CVG.get(file, ()) if chip == 'cvg' else ()) for file, names in COMMON.items()}
     if chip == 'cvg':
         units['canopus.c'] = CVG['canopus.c']
+    else:
+        units['sli.c'] += ('sst1InitSliPciOwner',)
+        units['video.c'] += ('sst1InitSetTripleBuffering',)
     names = tuple(name for group in units.values() for name in group)
     bodies = []
     notices = []
@@ -124,9 +127,9 @@ def render(chip):
                 # The original info.c identity also includes strap bit 0
                 # of init7. Dropping it here makes CANOPUS_ID unreachable.
                 line = '  sst1CurrentBoard->fbiBoardID = ((IGET(sst1CurrentBoard->virtAddr[0]->fbiInit5) >> 0x05UL) & 0x0FUL);'
-                b = replace(b, line, line + '\n  if (vinit_read(u, u, VINIT_OFFSET(fbiInit7)) & 1u)\n    sst1CurrentBoard->fbiBoardID |= 0x10u;')
+                b = replace(b, line, line + '\n  if (vinit_read(u, vinit_current_token(u), VINIT_OFFSET(fbiInit7)) & 1u)\n    sst1CurrentBoard->fbiBoardID |= 0x10u;')
             b = b.replace('IGET(sst1CurrentBoard->virtAddr[0]->fbiInit5)',
-                          'vinit_read(u, u, VINIT_OFFSET(fbiInit5))')
+                          'vinit_read(u, vinit_current_token(u), VINIT_OFFSET(fbiInit5))')
             if re.search(r'\bFxU32 u;', b):
                 # The local u collides with the explicit context. Rename
                 # code tokens only: %u scanf formats are part of the API.
@@ -134,20 +137,33 @@ def render(chip):
                            lambda m: m[0] if m['keep'] else 'config_value', b, flags=re.S)
             b = re.sub(r'^(?:(?:static|FX_ENTRY|FX_EXPORT)\s+)*', 'static __attribute__((unused, noinline)) ', b)
             b = re.sub(r'\b(?:FX_CSTYLE|FX_CALL)\s+', '', b)
-            if name == 'sst1InitShutdown':
-                b = re.sub(r'(?:volatile )?Sst[Rr]egs \*sstMaster = \(Sst[Rr]egs \*\) sstbase;',
-                           'void *sstMaster = sstbase;', b)
+            if name in ('sst1InitSli', 'sst1InitShutdownSli', 'sst1InitShutdown'):
+                b = re.sub(r'(?:volatile )?Sst[Rr]egs \*sstMaster = \(Sst[Rr]egs \*\) (sstbase[0]?);',
+                           r'void *sstMaster = \1;', b)
+                b = re.sub(r'(?:volatile )?Sst[Rr]egs \*sstSlave = \(Sst[Rr]egs \*\) sstbase1;',
+                           'void *sstSlave = sstbase1;', b)
                 b = re.sub(r'(?:volatile )?Sst[Rr]egs \*sstSlave(?: = [^;]*)?;',
                            'void *sstSlave = u->slave;', b)
                 b = re.sub(r'(?:volatile )?Sst[Rr]egs \*sstPtr;', 'void *sstPtr;', b)
                 b = b.replace('sstSlave = (SstRegs *) sst1CurrentBoard->sliSlaveVirtAddr;',
                               'sstSlave = u->slave;')
                 b = b.replace('(FxU32 *) sstPtr', 'sstPtr')
-                b = b.replace('sst1InitShutdownSli(', 'vinit_shutdown_sli(u, ')
                 b = b.replace('pciClose();', '/* PCI authority is released by the owner after shutdown. */')
                 b = re.sub(r'pciUnmapPhysical\([^;]+;',
                            '/* BAR authority is released by the owner after shutdown. */', b)
                 b = b.replace('clearBoardInfo = FXTRUE;', 'u->b->sli_checked = false;')
+            if name == 'sst1InitSliPciOwner':
+                b = b.replace('static FxU32 masterIsOwner = 1;', '')
+                b = re.sub(r'\bmasterIsOwner\b', 'u->master_pci_owner', b)
+                b = b.replace('FxU32 j, n;', 'FxU32 j;')
+            if name in ('sst1InitSli', 'sst1InitShutdownSli'):
+                b = b.replace('FxU32 n, j, cntr;', 'FxU32 j, cntr;')
+                b = b.replace('FxU32 j, n, MasterPhysAddr, cntr;', 'FxU32 j, MasterPhysAddr, cntr;')
+                if chip == 'cvg':
+                    b = b.replace('FxU32 memOffsetOrig, tilesInXOrig;',
+                                  'FxU32 memOffsetOrig __attribute__((unused)), tilesInXOrig;')
+                b = b.replace('sst1CurrentBoard->physAddr[0]', 'u->b->phys_addr')
+                b = b.replace('sst1CurrentBoard->physAddr', 'u->b->phys_addr')
             if name in ('sst1InitSliPaired', 'sst1InitSliDetect'):
                 b = b.replace('SstRegs* sst = (SstRegs *) sstbase;', '')
                 b = b.replace('volatile Sstregs *sst;', '')
@@ -171,9 +187,12 @@ def render(chip):
             b = b.replace('sst1InitSliSlaveVirtAddr', 'u->slave').replace('sst1InitSliEnabled', 'u->sli')
             b = b.replace('sst1CurrentBoard->sliSlaveVirtAddr', 'u->slave')
             b = b.replace('sst1CurrentBoard->set32', 'u->set32')
-            for old, new in FIELDS.items():
-                b = b.replace('sst1CurrentBoard->' + old, 'u->b->' + new)
-                b = b.replace('info->' + old, 'info->' + new)
+            for old, new in sorted(FIELDS.items(), key=lambda entry: -len(entry[0])):
+                b = re.sub(r'\b(sst1CurrentBoard|info|sst1M|sst1S|infoMaster|infoSlave)->' + old + r'\b',
+                           r'\1->' + new, b)
+            b = b.replace('PCI_BASE_ADDRESS_0', 'VINIT_PCI_BAR0')
+            if name == 'sst1InitSli':
+                b = b.replace('->fbiVideoStruct', '->init_timing')
             b = b.replace('sst1DeviceInfoStruct', 'struct voodoo_board')
             b = b.replace('sst1InitUseVoodooFile', '(voodoo_ini_has_dac(u->b->ini))')
             b = re.sub(r'\biniDac\b', '(u->b->ini ? u->b->ini->iniDac : NULL)', b)
@@ -192,7 +211,8 @@ def render(chip):
                               'vinit_mode(u, video16BPP)')
             b = b.replace('boardsInSystem', 'u->board_count')
             b = b.replace('(FxU32 *)sst1BoardInfo[i-1].virtAddr[0]', 'vinit_board_token(u, i-1)')
-            b = b.replace('sst1BoardInfo', 'u->b')
+            b = b.replace('&sst1BoardInfo[i-1]', 'vinit_board_info(u, i-1)')
+            b = b.replace('&sst1BoardInfo[i]', 'vinit_board_info(u, i)')
             b = b.replace('pciOpen();', '/* PCI authority is already held by the owner. */')
             b = re.sub(r'&SST_VREZ_(\w+)', r'vinit_timing(u, &vinit_' + chip + r'_timing_\1)', b)
             b = re.sub(r'(?m)^\s*volatile unsigned short \*lfbptr = \(unsigned short \*\) sstbase;', '', b)
@@ -216,16 +236,23 @@ def render(chip):
                        r'(0x800000u + (\1u << 21))', b)
             b = b.replace('ISET(texAddr[0],', 'vinit_write(u, sstbase, texAddr,')
             # MMIO operands become offsets within the already owned BAR.
-            b = re.sub(r'SST_TREX\(sst,([^)]*)\)->(\w+)',
-                       lambda m: 'VINIT_TMU(' + m[1] + ', ' + m[2] + ')', b)
-            operand = r'(?:sst|slaveSst|sstMaster|sstPtr)->([\w.]+)(\[[^]]+\])?'
+            b = re.sub(r'SST_TREX\((sst|sstMaster|sstSlave),([^)]*)\)->(\w+)',
+                       lambda m: 'VINIT_TMU_' + m[1] + '(' + m[2] + ', ' + m[3] + ')', b)
+            operand = r'(?:sst|slaveSst|sstMaster|sstSlave|sstPtr)->([\w.]+)(\[[^]]+\])?'
+            def token(operand):
+                if operand.startswith('slaveSst'): return 'u->slave'
+                if operand.startswith('sstSlave'): return 'sstSlave'
+                if operand.startswith('sstMaster'): return 'sstMaster'
+                if operand.startswith('sstPtr'): return 'sstPtr'
+                return 'sstbase'
             b = re.sub(r'IGET\((' + operand + r')\)',
-                       lambda m: 'vinit_read(u, ' + ('u->slave' if m[1].startswith('slaveSst') else 'sstPtr' if m[1].startswith('sstPtr') else 'sstbase') +
+                       lambda m: 'vinit_read(u, ' + token(m[1]) +
                        ', VINIT_OFFSET(' + m[2] + ')'+ (' + sizeof(FxU32)*(' + m[3][1:-1] + ')' if m[3] else '') + ')', b)
             b = re.sub(r'ISET\((' + operand + r'),',
-                       lambda m: 'vinit_write(u, ' + ('u->slave' if m[1].startswith('slaveSst') else 'sstPtr' if m[1].startswith('sstPtr') else 'sstbase') +
+                       lambda m: 'vinit_write(u, ' + token(m[1]) +
                        ', VINIT_OFFSET(' + m[2] + ')' + (' + sizeof(FxU32)*(' + m[3][1:-1] + ')' if m[3] else '') + ',', b)
-            b = re.sub(r'ISET\(VINIT_TMU\(([^,]+), ([^)]+)\),', r'vinit_write(u, sstbase, VINIT_TMU(\1, \2),', b)
+            b = re.sub(r'ISET\(VINIT_TMU_(sst|sstMaster|sstSlave)\(([^,]+), ([^)]+)\),',
+                       lambda m: 'vinit_write(u, ' + token(m[1]) + ', VINIT_TMU(' + m[2] + ', ' + m[3] + '),', b)
             b = b.replace('ISET(*(FxI32 *) (0xf00000 + (long) sstbase),', 'vinit_write(u, sstbase, 0xf00000u,')
             b = b.replace('ISET(*(long *) (0xf00000 + (long) sstbase),', 'vinit_write(u, sstbase, 0xf00000u,')
             b = b.replace('PCICFG_WR(', 'vinit_config_write(u, ')
@@ -334,6 +361,7 @@ def render(chip):
             b = b.replace('while(++loop < timeout)', 'while(vinit_poll(u) && ++loop < timeout)')
             b = b.replace('}while( delay == 50000 );', '}while(vinit_reset_retry(u, delay == 50000));')
             b = b.replace('while( sst1InitReturnStatus', 'while(vinit_poll(u) && sst1InitReturnStatus')
+            b = b.replace('while(!(sst1InitReturnStatus', 'while(vinit_poll(u) && !(sst1InitReturnStatus')
             b = b.replace('while(!(vinit_read', 'while(vinit_poll(u) && (!(vinit_read')
             # The vsync loop above needs its entire disjunction guarded.
             if name == 'sst1InitClearSwapPending':
@@ -352,7 +380,8 @@ def render(chip):
                 b = b.replace('{', '{\n    (void)sstbase;', 1)
             # Ensure no original MMIO expression silently bypassed the seam.
             code = re.sub(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"', '', b, flags=re.S)
-            if re.search(r'\b(?:ISET|IGET|PCICFG_\w+|sst1CurrentBoard|sst|slaveSst)\b', code):
+            if re.search(r'\b(?:ISET|IGET|PCICFG_\w+|sst1CurrentBoard|sst1BoardInfo|SST_TREX|sst|slaveSst)\b|'
+                         r'\b(?:sstMaster|sstSlave|sstPtr)\s*->', code):
                 raise ValueError('unadapted access in ' + name)
             bodies.append(b)
     code = re.sub(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"', '', '\n'.join(bodies), flags=re.S)

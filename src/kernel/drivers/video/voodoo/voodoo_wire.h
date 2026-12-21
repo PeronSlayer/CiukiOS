@@ -34,6 +34,7 @@ enum {
     CM_VOODOO_IDENTITY,        /* out: cm_voodoo_info; bound PCI identity only, no hardware access */
     CM_VOODOO_GAMMA_VALUE,     /* copied cm_voodoo_gamma_value; original Gamma/GammaRGB */
     CM_VOODOO_OPEN_VIDEO,      /* copied original resolution/refresh/timing/settings */
+    CM_VOODOO_ALLOC_BUFFERS,   /* original CVG buffer selector within OPEN's storage */
 };
 struct cm_voodoo_info {
     uint32_t device, revision, dac, fbi_mb, tmus, tmu_mb[2];
@@ -42,6 +43,7 @@ struct cm_voodoo_info {
     uint32_t fullscreen, lost;
 };
 struct cm_voodoo_open { uint32_t width, height, refresh, ncol, naux, flags; };
+struct cm_voodoo_buffers { uint32_t ncol, naux; };
 #define CM_VOODOO_OPEN_FULLSCREEN 1u
 struct cm_voodoo_submit { uint32_t words, flags; uint32_t data[]; };
 struct cm_voodoo_relay { uint32_t fullscreen; };

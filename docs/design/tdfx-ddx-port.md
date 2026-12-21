@@ -920,3 +920,46 @@ and [Mesa 7.11.2 archive](https://archive.mesa3d.org/older-versions/7.x/7.11.2/)
 still distinguish explicit multisample semantics from forced FSAA. The
 read-only Resource Kit display-driver and secondary-display sections provide
 platform context only. No private text is redistributed.
+
+## fx-tdfxfin Part 7: original paired initialization
+
+Research before implementation (2026-12-21) compares the pinned complete
+[CVG sli.c](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/cvg/init/sli.c)
+and [SST-1 sli.c](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/sst1/init/initvg/sli.c).
+The connected primary-source repository supplied both setup entries and
+the CVG shutdown entry. CVG uses an independently addressed slave with
+PCI snooping; SST-1 changes the slave BAR to the master's address and
+switches PCI ownership for access. Consequently a peer token must identify
+a separately owned board, and register addressing must not change the
+original current-board/configuration selection. Retain the complete
+original setup, shutdown and SST-1 PCI-owner routines with checked
+accesses, bounded waits and transaction-local state. An absent peer grants
+no additional access. Their resource binding, live rendering/storage and
+complete handback need separate caller evidence; compiling the routines
+alone does not close paired admission.
+
+The same source comparison finds the live CVG AllocBuffers caller still
+returns false and SST-1's original triple-buffer flag is not reflected in
+the owner's storage accounting. Preserve original allocation logic and
+prove the actual buffer/FIFO boundary before admitting those callers.
+The pinned h5 lin_mode.c relocation source was also retrieved; it does
+not capture arbitrary inherited live framebuffer/sample contents.
+[ARB_multisample](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_multisample.txt)
+and the [Mesa archive](https://archive.mesa3d.org/older-versions/7.x/7.11.2/)
+remain the explicit multisampling references. The X.Org archive endpoint
+was unavailable; its hash-checked vendored release is retained. The
+read-only Resource Kit wrkc24_3.htm:203-214,459-467 supplies fallback and
+secondary-display context, not a paired-board or sample algorithm.
+
+The paired clock fixture also reaches CVG `sli.c:488-543`: recalculate
+both strap clocks, select their minimum, reprogram both DACs and reconcile
+memory sizes. Original `dac.c:983-1045` saves initEnable, sets only DAC
+remapping and restores that saved value. The private DAC service must
+therefore preserve an already-owned pair's existing topology bits; it
+must reject changing any of those bits or introducing them without a
+reciprocal peer. This is preservation authority, not new decode authority.
+CVG `dac.c:562-577` and `video.c:923-954` also index the original global
+board array for a proxy DAC. Its checked view must resolve that index to
+the owned root/peer records instead of performing array arithmetic on the
+current record; recursive clock selection retains the original current-
+board save/restore behavior. The two-domain fixture covers that branch.

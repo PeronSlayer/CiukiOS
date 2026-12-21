@@ -8,14 +8,6 @@ typedef void (*FxSet32Proc)(volatile uint32_t *const, const uint32_t);
 typedef uint16_t FxU16;
 typedef uint32_t FFLOAT;
 double pow(double, double);
-struct voodoo_init_timing {
-    uint32_t memOffset, tilesInX, tilesInX_Over2;
-    uint32_t hSyncOn, hSyncOff, vSyncOn, vSyncOff, hBackPorch, vBackPorch;
-    uint32_t xDimension, yDimension, refreshRate, miscCtrl, vFifoThreshold;
-    uint32_t memFifoEntries_1MB, memFifoEntries_2MB, memFifoEntries_4MB;
-    int video16BPPIsOK, video24BPPIsOK;
-    float clkFreq16bpp, clkFreq24bpp;
-};
 struct voodoo_init_clock {
     float freq;
     uint32_t clkTiming_M, clkTiming_P, clkTiming_N, clkTiming_L, clkTiming_IB;
@@ -28,6 +20,7 @@ static void clk_record(struct voodoo_pll *, const struct voodoo_clk *);
 static struct cg_ini_hardware ini_hardware(struct voodoo_board *);
 struct voodoo_init {
     struct voodoo_board *b;
+    struct voodoo_board *root, *peer;
     uint64_t since, last;
     unsigned reads, limit, reset_tries;
     int idle_enabled, sli;
@@ -37,6 +30,7 @@ struct voodoo_init {
     bool switch_pass;
     bool fresh_storage;
     unsigned board_count;
+    unsigned master_pci_owner;
     const char *const *gamma_settings;
     struct voodoo_init_timing timing;
     struct voodoo_init_timing *selected;
@@ -44,8 +38,9 @@ struct voodoo_init {
 static struct voodoo_init vinit_begin(struct voodoo_board *b)
 {
     uint64_t t = b->fault ? 0 : now(b);
-    struct voodoo_init u = {.b=b, .since=t, .last=t, .limit=VOODOO_WAIT_US, .idle_enabled=1,
-        .board_count=1, .switch_pass=true};
+    struct voodoo_init u = {.b=b, .root=b, .peer=b->peer, .since=t, .last=t, .limit=VOODOO_WAIT_US, .idle_enabled=1,
+        .board_count=b->peer ? 2u : 1u, .switch_pass=true, .sli=b->sli_enabled,
+        .master_pci_owner=!b->sli_enabled || b->master_pci_owner, .slave=b->sli_enabled ? b->peer : NULL};
     if (b->mode) {
         const struct voodoo_mode *m = b->mode;
         u.timing = (struct voodoo_init_timing){.memOffset=m->mem_offset, .tilesInX=m->tiles_in_x,
@@ -88,13 +83,21 @@ static void vinit_gamma_record(struct voodoo_init *u, const uint32_t *r, const u
 }
 static int vinit_poll(struct voodoo_init *u)
 {
-    if (u->b->fault) return 0;
+    /* A callback may latch an error on either participant. No subsequent
+     * access to the other board can turn that into a successful pair. */
+    struct voodoo_board *bad = u->root->fault ? u->root :
+        u->peer && u->peer->fault ? u->peer : NULL;
+    if (bad) {
+        fail(u->root, bad->fault, bad->reason);
+        if (u->peer) fail(u->peer, bad->fault, bad->reason);
+        return 0;
+    }
     if (++u->reads >= VOODOO_READ_CAP) {
         fail(u->b, -ETIMEDOUT_, "original_init_reads");
         return 0;
     }
     if ((u->reads & 1023u) == 1u) {
-        uint64_t t = now(u->b);
+        uint64_t t = now(u->root);
         if (t < u->last || t - u->since > u->limit) {
             fail(u->b, -ETIMEDOUT_, "original_init_time");
             return 0;
@@ -103,13 +106,26 @@ static int vinit_poll(struct voodoo_init *u)
     }
     return 1;
 }
+static struct voodoo_board *vinit_target(struct voodoo_init *u, void *base)
+{
+    /* Address resolution does not change sst1CurrentBoard. Original IGET/
+     * ISET and original CheckBoard have deliberately different effects. */
+    if (base == u) return u->root;
+    if (base && base == u->peer) return u->peer;
+    fail(u->root, -EINVAL_, "original_init_board");
+    return NULL;
+}
 static int vinit_check(struct voodoo_init *u, void *base)
 {
-    if (u->b->fault) return 0;
-    /* A private instance token replaces the original physical pointer.
-     * The owner has exactly one board; an absent peer grants no authority. */
-    if (base != u) { fail(u->b, -EINVAL_, "original_init_board"); return 0; }
+    if (!vinit_poll(u)) return 0;
+    struct voodoo_board *target = vinit_target(u, base);
+    if (!target) return 0;
+    u->b = target;
     return 1;
+}
+static void *vinit_current_token(struct voodoo_init *u)
+{
+    return u->b == u->root ? (void *)u : (void *)u->peer;
 }
 static int vinit_reset_retry(struct voodoo_init *u, int again)
 {
@@ -124,21 +140,25 @@ static int vinit_reset_retry(struct voodoo_init *u, int again)
 }
 static uint32_t vinit_read(struct voodoo_init *u, void *base, uint32_t at)
 {
-    if (!vinit_check(u, base) || !vinit_poll(u)) return 0;
+    if (!vinit_poll(u)) return 0;
+    struct voodoo_board *target = vinit_target(u, base);
+    if (!target) return 0;
     if ((at & 3u) || at >= 0x800000u || (at >= 0x200000u && at < VD_LFB_ADDR)) {
         fail(u->b, -EINVAL_, "original_init_read"); return 0;
     }
-    uint32_t value = at ? rd(u->b, at) : status(u->b);
-    if (!at && value == UINT32_MAX) fail(u->b, -EIO_, "original_init_dead");
+    uint32_t value = at ? rd(target, at) : status(target);
+    if (!at && value == UINT32_MAX) fail(target, -EIO_, "original_init_dead");
     return value;
 }
 static void vinit_write(struct voodoo_init *u, void *base, uint32_t at, uint32_t value)
 {
-    if (!vinit_check(u, base) || !vinit_poll(u)) return;
+    if (!vinit_poll(u)) return;
+    struct voodoo_board *target = vinit_target(u, base);
+    if (!target) return;
     if ((at & 3u) || (at >= 0x200000u && (at < 0x800000u || at >= 0x1000000u))) {
         fail(u->b, -EINVAL_, "original_init_write"); return;
     }
-    wr(u->b, at, value);
+    wr(target, at, value);
 }
 static uint32_t vinit_config_read(struct voodoo_init *u, uint32_t at)
 {
@@ -152,9 +172,20 @@ static uint32_t vinit_config_read(struct voodoo_init *u, uint32_t at)
 static void vinit_config_write(struct voodoo_init *u, uint32_t at, uint32_t value)
 {
     if (!vinit_poll(u)) return;
+    if (at == 0x10u && u->peer && u->b == u->peer && u->b->chip == VOODOO_SST1 &&
+        (value == u->root->phys_addr || value == u->peer->phys_addr) && value && !(value & 0xffffffu)) {
+        cfg(u->b, at, value); return;
+    }
+    uint32_t allowed = VD_INIT_ENABLE_OWNED;
+    if (u->peer) {
+        allowed |= (1u << 10) | VD_SCANLINE_SLI_SLV;
+        if (u->b == u->peer && u->b->chip == VOODOO_CVG) allowed |= 0xff800000u;
+    }
     if ((at != VD_PCI_INIT_ENABLE && at != VD_PCI_VCLK_ENABLE && at != VD_PCI_SIPROCESS &&
          at != VD_PCI_VCLK_DISABLE && at != VD_PCI_BUS_SNOOP0 && at != VD_PCI_BUS_SNOOP1) ||
-        (at == VD_PCI_INIT_ENABLE && (value & ~VD_INIT_ENABLE_OWNED)) ||
+        (at == VD_PCI_INIT_ENABLE && (value & ~allowed)) ||
+        (at == VD_PCI_INIT_ENABLE && u->peer && u->b == u->peer && u->b->chip == VOODOO_CVG &&
+         (value & 0xff000000u) && (value & 0xff000000u) != (u->root->phys_addr & 0xff000000u)) ||
         ((at == VD_PCI_VCLK_ENABLE || at == VD_PCI_VCLK_DISABLE ||
           at == VD_PCI_BUS_SNOOP0 || at == VD_PCI_BUS_SNOOP1) && value)) {
         fail(u->b, -EINVAL_, "original_init_cfg"); return;
@@ -205,7 +236,7 @@ static int vinit_after_service(struct voodoo_init *u, int ok)
     /* The DAC service independently supervises its mandatory 200000-read
      * settling interval (500 ms). Start the next ordinary 200 ms wait
      * after that completed interval, retaining monotonicity checks. */
-    uint64_t t = now(u->b);
+    uint64_t t = now(u->root);
     if (t < u->last) { fail(u->b, -ETIMEDOUT_, "original_init_time"); return 0; }
     u->since = u->last = t;
     u->reads = 0;
@@ -266,15 +297,14 @@ static int vinit_mode(struct voodoo_init *u, unsigned video16)
 }
 static void *vinit_board_token(struct voodoo_init *u, unsigned index)
 {
+    if (index == 1u && u->peer) return u->peer;
     if (index) { fail(u->b, -EINVAL_, "original_init_peer"); return NULL; }
     return u;
 }
-static int vinit_shutdown_sli(struct voodoo_init *u, void *base)
+static struct voodoo_board *vinit_board_info(struct voodoo_init *u, unsigned index)
 {
-    (void)base;
-    /* No second board resource token exists in this add-in owner. */
-    fail(u->b, -EOPNOTSUPP_, "original_init_peer");
-    return 0;
+    void *base = vinit_board_token(u, index);
+    return base ? vinit_target(u, base) : NULL;
 }
 static void vinit_lfb_put(struct voodoo_init *u, uint32_t x, uint32_t y, uint32_t value)
 {
@@ -285,7 +315,7 @@ static uint32_t vinit_lfb_get(struct voodoo_init *u, uint32_t x, uint32_t y)
 {
     if (x >= 1024u || y >= 1024u) { fail(u->b, -EINVAL_, "original_init_lfb"); return 0; }
     uint32_t at = VD_LFB_ADDR + (x << 1) + (y << 11);
-    uint32_t value = vinit_read(u, u, at & ~3u);
+    uint32_t value = vinit_read(u, vinit_current_token(u), at & ~3u);
     return at & 2u ? value >> 16 : value & 0xffffu;
 }
 /* Decimal settings are private copied INI strings. Bound both accumulation
@@ -374,9 +404,11 @@ static int vinit_video_ini(struct voodoo_init *u, void *base, unsigned width,
 }
 #define INIT_INFO(x) ((void)0)
 #define VINIT_PCI_REVISION 8u
+#define VINIT_PCI_BAR0 0x10u
 #include "../../../../../third_party/glide3x/ciuki/gen/init_sst1_upstream.h"
 #include "../../../../../third_party/glide3x/ciuki/gen/init_cvg_upstream.h"
 #undef VINIT_PCI_REVISION
+#undef VINIT_PCI_BAR0
 #undef INIT_INFO
 #define VINIT_CALL(u, name, ...) ((u)->b->chip == VOODOO_CVG ? \
     vinit_cvg_##name((u), (u), ##__VA_ARGS__) : vinit_sst1_##name((u), (u), ##__VA_ARGS__))

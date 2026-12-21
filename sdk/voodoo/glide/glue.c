@@ -1008,6 +1008,21 @@ uint32_t cm_voodoo_glide_ring_bytes(void)
     return 0;
 #endif
 }
+int cm_voodoo_glide_alloc_buffers(uint32_t ncol, uint32_t naux)
+{
+    if (!cm_voodoo_glide_opened) return -E_NODEV;
+    if (ncol < 2u || ncol > 3u || naux > 1u) return -E_INVAL;
+    if (win.locks) return -16;
+    if (cm_voodoo_glide_idle()) return failed;
+    struct cm_voodoo_buffers request = {ncol, naux};
+    int e = call(CM_VOODOO_ALLOC_BUFFERS, &request, sizeof(request));
+    if (!e) {
+        info.ncol = ncol; info.naux = naux;
+        win.have = 0; win.kind = K_NONE;
+        cm_voodoo_glide_epoch++;
+    }
+    return e;
+}
 int cm_voodoo_glide_idle(void)
 {
     if (!cm_voodoo_glide_opened) return 0;

@@ -147,7 +147,13 @@ static int ini_config_write(void *ctx, unsigned offset, uint32_t value)
 {
     struct voodoo_board *b = ctx;
     if (b->fault) return b->fault;
-    if (offset != VD_PCI_INIT_ENABLE || (value & ~VD_INIT_ENABLE_OWNED)) return -EINVAL_;
+    /* Original DAC routines save/remap/restore initEnable while a pair
+     * may already be configured. They may preserve its existing decode
+     * bits, but cannot create or change topology through this service. */
+    uint32_t topology = (1u << 10) | VD_SCANLINE_SLI_SLV;
+    if (b->chip == VOODOO_CVG) topology |= 0xff800000u;
+    uint32_t kept = b->peer && b->peer->peer == b ? b->init_enable & topology : 0;
+    if (offset != VD_PCI_INIT_ENABLE || (value & ~VD_INIT_ENABLE_OWNED) != kept) return -EINVAL_;
     cfg(b, offset, value);
     return b->fault;
 }
@@ -496,6 +502,8 @@ static int video_open(struct voodoo_board *b, uint32_t width, uint32_t height, u
     if (!ok && !b->fault) fail(b, -EINVAL_, "original_init_video");
     if (!b->fault && u.selected) {
         const struct voodoo_init_timing *t = u.selected;
+        b->init_video = *t;
+        b->init_timing = &b->init_video;
         b->active_mode = (struct voodoo_mode){
             .hsync_on=t->hSyncOn, .hsync_off=t->hSyncOff, .vsync_on=t->vSyncOn, .vsync_off=t->vSyncOff,
             .hback=t->hBackPorch, .vback=t->vBackPorch, .width=t->xDimension, .height=t->yDimension,
@@ -515,6 +523,7 @@ static int video_open(struct voodoo_board *b, uint32_t width, uint32_t height, u
     }
     if (!b->fault) voodoo_gamma(b, NULL, NULL, NULL);
     if (b->fault) { voodoo_exit(b, b->reason); return b->fault; }
+    b->buffer_capacity = b->ncol + b->naux;
     b->video_on = true;
     return 0;
 }
@@ -529,6 +538,72 @@ int voodoo_video_open_request(struct voodoo_board *b, const struct cm_voodoo_vid
     /* A private seed mode supplies only pre-entry diagnostics. The original
      * entry receives untouched ordinals and chooses the actual timing. */
     return video_open(b, 640, 480, 60, request->ncol, request->naux, request);
+}
+int voodoo_alloc_buffers(struct voodoo_board *b, uint32_t ncol, uint32_t naux)
+{
+    if (!b || !b->mapped || !b->video_on) return -ENODEV_;
+    if (b->fault) return b->fault;
+    if (b->chip != VOODOO_CVG) return -EOPNOTSUPP_;
+    /* Original AllocBuffers only changes the mapper's buffer selector;
+     * storage was allocated by InitVideoBuffers. No request can overlap
+     * its memory/command FIFO or acquire another process's allocation. */
+    if (ncol < 2u || ncol > 3u || naux > 1u || ncol + naux > b->buffer_capacity) return -EINVAL_;
+    struct voodoo_init u = vinit_begin(b);
+    int ok = vinit_cvg_sst1InitAllocBuffers(&u, &u, ncol, naux);
+    if (!ok || b->fault) return b->fault ? b->fault : fail(b, -EIO_, "buffer_allocation");
+    b->ncol = ncol; b->naux = naux;
+    return 0;
+}
+static int sli_result(struct voodoo_init *u, int ok, const char *reason)
+{
+    /* A successful original return cannot override either callback latch. */
+    if (ok && vinit_poll(u)) return 0;
+    int error = u->root->fault ? u->root->fault : u->peer->fault ? u->peer->fault : -EIO_;
+    fail(u->root, error, reason); fail(u->peer, error, reason);
+    return error;
+}
+static bool sli_pair_valid(const struct voodoo_board *master, const struct voodoo_board *slave)
+{
+    return master && slave && master != slave && master->mapped && slave->mapped &&
+        master->peer == slave && slave->peer == master && master->chip == slave->chip &&
+        (master->chip == VOODOO_SST1 || master->chip == VOODOO_CVG) &&
+        master->phys_addr && slave->phys_addr && master->phys_addr != slave->phys_addr &&
+        !((master->phys_addr | slave->phys_addr) & (VD_BAR_BYTES-1u));
+}
+int voodoo_sli_setup(struct voodoo_board *master, struct voodoo_board *slave)
+{
+    if (!sli_pair_valid(master, slave) || !master->video_on || !slave->video_on ||
+        !master->init_timing || !slave->init_timing || master->sli_enabled || slave->sli_enabled) return -EINVAL_;
+    if (master->fault || slave->fault) return master->fault ? master->fault : slave->fault;
+    struct voodoo_init u = vinit_begin(master);
+    int ok = master->chip == VOODOO_CVG ? vinit_cvg_sst1InitSli(&u, &u, slave) :
+                                        vinit_sst1_sst1InitSli(&u, &u, slave);
+    int e = sli_result(&u, ok, "sli_setup");
+    if (!e) {
+        master->sli_enabled = true;
+        master->master_pci_owner = u.master_pci_owner != 0;
+    }
+    return e;
+}
+int voodoo_sli_shutdown(struct voodoo_board *master)
+{
+    if (!master || !sli_pair_valid(master, master->peer) || !master->sli_enabled) return -EINVAL_;
+    struct voodoo_init u = vinit_begin(master);
+    int ok = master->chip == VOODOO_CVG ? vinit_cvg_sst1InitShutdownSli(&u, &u) :
+                                        vinit_sst1_sst1InitShutdownSli(&u, &u);
+    int e = sli_result(&u, ok, "sli_shutdown");
+    if (!e) master->sli_enabled = false;
+    return e;
+}
+int voodoo_sli_pci_owner(struct voodoo_board *master, bool slave_owns_pci)
+{
+    if (!master || !sli_pair_valid(master, master->peer) || master->chip != VOODOO_SST1 ||
+        !master->sli_enabled) return -EINVAL_;
+    struct voodoo_init u = vinit_begin(master);
+    int ok = vinit_sst1_sst1InitSliPciOwner(&u, &u, slave_owns_pci ? 1u << 10 : 0u);
+    int e = sli_result(&u, ok, "sli_pci_owner");
+    if (!e) master->master_pci_owner = u.master_pci_owner != 0;
+    return e;
 }
 
 /* sst1InitVgaPassCtrl (cvg util.c:338-364, initvg util.c:219-239). */

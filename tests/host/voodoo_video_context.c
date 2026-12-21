@@ -10,7 +10,8 @@
 #include <string.h>
 struct _GlideRoot_s _GlideRoot;
 
-int test_video(unsigned resolution, unsigned rate, const struct cm_voodoo_timing *input)
+int test_video_counts(unsigned resolution, unsigned rate, const struct cm_voodoo_timing *input,
+                       unsigned ncol, unsigned naux)
 {
     sst1VideoTimingStruct t = {0};
     if (input) {
@@ -32,14 +33,28 @@ int test_video(unsigned resolution, unsigned rate, const struct cm_voodoo_timing
     }
 #ifdef CIUKI_GLIDE_SST1
     int width=0, height=0, stride=0;
-    int ok = initSetVideo(0, resolution, rate, 0, 0, 2, 1, &width, &height, &stride, input ? &t : NULL);
+    int ok = initSetVideo(0, resolution, rate, 0, 0, ncol, naux, &width, &height, &stride, input ? &t : NULL);
     if (ok) {
         const struct cm_voodoo_info *i=cm_voodoo_glide_info();
         assert(width==(int)i->width && height==(int)i->height && stride==1024);
     }
     return ok;
 #else
-    return sst1InitVideoBuffers((void *)cm_voodoo_glide_window(), resolution, rate, 2, 1,
+    return sst1InitVideoBuffers((void *)cm_voodoo_glide_window(), resolution, rate, ncol, naux,
                                 input ? &t : NULL, 0);
 #endif
 }
+int test_video(unsigned resolution, unsigned rate, const struct cm_voodoo_timing *input)
+{
+    return test_video_counts(resolution,rate,input,2,1);
+}
+#ifndef CIUKI_GLIDE_SST1
+int test_buffers(unsigned ncol,unsigned naux)
+{
+    return sst1InitAllocBuffers((void *)cm_voodoo_glide_window(),ncol,naux);
+}
+int test_buffers_invalid_base(void)
+{
+    return sst1InitAllocBuffers((void *)(uintptr_t)0x1234,2,1);
+}
+#endif

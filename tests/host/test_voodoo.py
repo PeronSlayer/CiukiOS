@@ -249,6 +249,19 @@ class VoodooOwner(unittest.TestCase):
 
     def _original_client_native(self, kind):
         recipe = runpy.run_path(str(ROOT / 'sdk/voodoo/glide/recipe.py'))
+        # Audit the raw definitions before executable linking/GC can hide
+        # an accidental duplicate from the kernel's included original .c.
+        namespace_object = Path(self.temp.name) / 'kernel-original-namespace.o'
+        if not namespace_object.exists():
+            run(['clang', '-std=gnu17', '-D_DEFAULT_SOURCE', '-O1', '-g',
+                 '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                 '-I', ROOT, '-I', ROOT / 'src/kernel/include', '-c', VOODOO / 'voodoo_hw.c',
+                 '-o', namespace_object])
+        def strong_definitions(obj):
+            lines = subprocess.check_output(['nm', '-g', '--defined-only', obj], text=True).splitlines()
+            return {line.split()[-1] for line in lines if len(line.split()) >= 3 and line.split()[-2] in 'TDBRS'}
+        kernel_definitions = strong_definitions(namespace_object)
+        self.assertTrue(kernel_definitions)
         for chip in ('sst1', 'cvg', 'g2-sst1', 'g2-cvg'):
             with self.subTest(chip=chip):
                 base = ['clang', '-std=gnu17', '-D_DEFAULT_SOURCE', '-O1', '-g',
@@ -265,6 +278,9 @@ class VoodooOwner(unittest.TestCase):
                 obj = Path(self.temp.name) / (chip + '-context.o')
                 run([*base, *recipe['flags'](ROOT, chip, context), '-c', context, '-o', obj])
                 objects.append(obj)
+                client_definitions = set().union(*(strong_definitions(obj) for obj in objects))
+                self.assertFalse(kernel_definitions & client_definitions,
+                                 'original-source kernel/client libraries must not duplicate external definitions')
                 binary = Path(self.temp.name) / (kind + '-' + chip)
                 run([*base, '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-unused-function',
                      *recipe['defines'](chip), '-I', ROOT, '-I', ROOT / 'src/kernel/include', '-I', VOODOO,
@@ -276,6 +292,7 @@ class VoodooOwner(unittest.TestCase):
                 private = [n for n in names if n.startswith(('cg_ini_', 'voodoo_ini_'))]
                 self.assertEqual(len(private), len(set(private)))
                 print(chip + ': nm kernel/client INI namespaces have no duplicate external definition PASS', flush=True)
+                print(chip + ': nm raw kernel/client library strong definitions are disjoint PASS', flush=True)
 
     def test_kernel_objects(self):
         spec = importlib.util.spec_from_file_location('kernel_flags', ROOT / 'scripts/build_kernel.py')
@@ -323,6 +340,17 @@ class VoodooOwner(unittest.TestCase):
         names = subprocess.check_output(['nm', '-g', '--defined-only', binary], text=True)
         self.assertNotRegex(names, r'\b(?:vinit_|sst1Init)')
         print('original init: nm original functions have internal linkage PASS', flush=True)
+
+    def test_original_paired_initialization(self):
+        run([sys.executable, '-B', GLIDE / 'ciuki/generate_init.py', '--check'])
+        binary = Path(self.temp.name) / 'original-sli-init'
+        run(['clang', '-std=gnu17', '-D_DEFAULT_SOURCE', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+             '-Wno-unused-parameter', '-Wno-unused-function', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+             '-I', ROOT, '-I', ROOT / 'src/kernel/include',
+             ROOT / 'tests/host/voodoo_sli_init_test.c', '-lm', '-o', binary])
+        run([binary])
+        names = subprocess.check_output(['nm', '-g', '--defined-only', binary], text=True)
+        self.assertNotRegex(names, r'\b(?:vinit_|sst1Init)')
 
     def test_private_initialization_math(self):
         run([sys.executable, '-B', ROOT / 'third_party/newlib-xddx-math/ciuki/generate.py', '--check'])

@@ -21,6 +21,11 @@
 #define SECTION "[Voodoo2]\n"
 #endif
 extern int test_video(unsigned, unsigned, const struct cm_voodoo_timing *);
+extern int test_video_counts(unsigned, unsigned, const struct cm_voodoo_timing *, unsigned, unsigned);
+#if CVG
+extern int test_buffers(unsigned,unsigned);
+extern int test_buffers_invalid_base(void);
+#endif
 static struct vm model;
 static struct voodoo_owner owner;
 static unsigned allocations, calls, fail_at, video_calls, query_calls, registry_on, capture_only;
@@ -126,6 +131,63 @@ static void configuration_allocation_failures(void)
     }
     free(v);
 }
+#if CVG
+static void buffers(void)
+{
+    assert(test_video_counts(3,0,NULL,3,1)); /* 512x384: four allocated slots */
+    assert(owner.board.buffer_capacity==4);
+    uint32_t fifo=owner.board.fifo_start;
+    model.check=1;
+    for (unsigned colors=2;colors<=3;colors++) for (unsigned aux=0;aux<=1;aux++) {
+        uint32_t shadow[3][256]; memcpy(shadow,owner.verifier.cur,sizeof(shadow));
+        assert(test_buffers(colors,aux));
+        unsigned value=colors==2 ? 0u : aux ? 2u : 1u;
+        assert(((model.fbi[VR_FBIINIT5]>>9)&3u)==value);
+        assert(owner.board.ncol==colors && owner.board.naux==aux);
+        assert(owner.verifier.l.ncol==colors && owner.verifier.l.naux==aux);
+        assert(cm_voodoo_glide_info()->ncol==colors && cm_voodoo_glide_info()->naux==aux);
+        assert(owner.board.fifo_start==fifo && owner.board.buffer_capacity==4);
+        assert(!memcmp(shadow,owner.verifier.cur,sizeof(shadow)));
+        /* Read the actual newly selected aux base; no FIFO page is exposed. */
+        if (aux) {
+            uint32_t at=colors*owner.board.mode->mem_offset*4096u;
+            model.fb[at]=0x34; model.fb[at+1]=0x12;
+            const struct cm_voodoo_read r={0,0,1,1}; uint16_t pixel=0;
+            assert(!voodoo_owner_read_buffer(&owner,7,&r,CM_VOODOO_READ_AUX,&pixel,1));
+            assert(pixel==0x1234);
+        }
+    }
+    struct cm_voodoo_buffers a={2,0};
+    uint64_t reads=model.reads,writes=model.writes;
+    assert(voodoo_owner_control(&owner,8,CM_VOODOO_ALLOC_BUFFERS,&a,sizeof(a))==-13);
+    assert(voodoo_owner_control(&owner,7,CM_VOODOO_ALLOC_BUFFERS,&a,sizeof(a)-1)==-22);
+    a.ncol=UINT32_MAX;
+    assert(voodoo_owner_control(&owner,7,CM_VOODOO_ALLOC_BUFFERS,&a,sizeof(a))==-22);
+    a.ncol=2; a.naux=2;
+    assert(voodoo_owner_control(&owner,7,CM_VOODOO_ALLOC_BUFFERS,&a,sizeof(a))==-22);
+    assert(!test_buffers_invalid_base() && !test_buffers(1,0) && !test_buffers(2,2));
+    assert(reads==model.reads && writes==model.writes && !model.fifo_hits && !model.beyond);
+    closed(); model.check=0;
+    assert(test_video_counts(3,0,NULL,2,1));
+    reads=model.reads; writes=model.writes; a=(struct cm_voodoo_buffers){3,1};
+    assert(voodoo_owner_control(&owner,7,CM_VOODOO_ALLOC_BUFFERS,&a,sizeof(a))==-22);
+    assert(reads==model.reads && writes==model.writes && owner.board.buffer_capacity==3);
+    closed();
+    assert(test_video_counts(3,0,NULL,2,1));
+    model.hang=1;
+    a=(struct cm_voodoo_buffers){2,1};
+    assert(voodoo_owner_control(&owner,7,CM_VOODOO_ALLOC_BUFFERS,&a,sizeof(a))==-32);
+    assert(owner.state==VOODOO_LOST && owner.board.vga);
+    model.hang=0;
+    /* A lost writer retains its configuration authority. CLOSE only makes
+     * the relay safe; it cannot claim a completed hardware shutdown. */
+    assert(!cm_voodoo_glide_close());
+    assert(!allocations && owner.state==VOODOO_IDLE && owner.board.vga && !owner.board.mapped);
+    assert(test_video_counts(3,0,NULL,2,1));
+    closed();
+    printf("original CVG live buffer caller: all four selectors, copied ownership, retained shadow/FIFO, aux mapping, malformed/foreign/capacity refusal and bounded lost relay PASS\n");
+}
+#endif
 int main(void)
 {
     char file[]="/tmp/ciuki-video-XXXXXX";
@@ -153,6 +215,9 @@ int main(void)
     malformed();
     configuration_allocation_failures();
     assert(!cm_voodoo_glide_board() && query_calls==1 && !allocations);
+#if CVG
+    buffers();
+#endif
     assert(test_video(7,0,NULL));
     assert(owner.board.dac==VOODOO_DAC_ICS && owner.board.mode->refresh==75);
     assert(model.fbi[VR_HSYNC]==0x02000060);

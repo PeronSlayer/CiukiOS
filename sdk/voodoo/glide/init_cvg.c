@@ -17,7 +17,8 @@
  *   sst1InitCmdFifo                                             the glue's ring (fifo_start, fifo_bytes of OPEN)
  *   sst1InitLfbLock/Unlock, sst1InitCaching                     nothing (the kernel brackets LFB records and
  *                                                               owns the MTRRs)
- *   sst1InitSli, sst1InitAllocBuffers                           fail (one board, no SLI; buffers fixed at OPEN)
+ *   sst1InitAllocBuffers                                       ALLOC_BUFFERS
+ *   sst1InitSli                                                fails without a paired binding
  * Line references are to the vendored cvg/init sources. */
 /* Glide's own units define FX_DLL_DEFINITION before fxdll.h (FX_CSTYLE,
  * the convention of the functions they define); on the Linux build the
@@ -131,9 +132,13 @@ FxBool sst1InitVideoBuffers(FxU32 *base, GrScreenResolution_t res, GrScreenRefre
     return cm_voodoo_glide_video((uint32_t)res, (uint32_t)refresh, ncol, naux, timing ? &copy : NULL) ?
         FXFALSE : FXTRUE;
 }
-/* Glide changes the buffer allocation only for the triple-buffer read
- * workaround (glfb.c grLfbReadRegion); the kernel fixes the layout at OPEN. */
-FxBool sst1InitAllocBuffers(FxU32 *base, FxU32 ncol, FxU32 naux) { (void)base; (void)ncol; (void)naux; return FXFALSE; }
+/* Glide changes the buffer selector for the triple-buffer read workaround
+ * (glfb.c grLfbReadRegion), within the storage reserved at OPEN. */
+FxBool sst1InitAllocBuffers(FxU32 *base, FxU32 ncol, FxU32 naux)
+{
+    if ((void *)base != cm_voodoo_glide_window()) return FXFALSE;
+    return cm_voodoo_glide_alloc_buffers(ncol, naux) ? FXFALSE : FXTRUE;
+}
 FxBool sst1InitSli(FxU32 *master, FxU32 *slave) { (void)master; (void)slave; return FXFALSE; }
 
 FxBool sst1InitVgaPassCtrl(FxU32 *base, FxU32 enable)

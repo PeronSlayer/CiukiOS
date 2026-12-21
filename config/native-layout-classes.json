@@ -20816,7 +20816,7 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Hardware-support evidence prose; its retained Windows path documents the historical Win32 payload, not a native installed-path operation.", "hits": [
-         ["113199e52ff06e9eed2877b60e5c2342d4651a859b3cf24d7c66990666a8eedb", [3468]]
+         ["f69a2a3373a789a37682df2d6ac15f4c097dbf9dd065a24c98ddd8998076db2c", [3468]]
        ]}
     ],
     "config/l10n.json": [
@@ -41851,11 +41851,19 @@
     ],
     "src/kernel/drivers/video/voodoo/voodoo_hw.c": [
       {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Command FIFO storage boundary in private GPU buffer selection; no installed-folder or filesystem operation.", "hits": [
+         ["f2f8c56874794acc74ef7d1ef1313c4bb33ff3b8faf4cd4c9bfd3f8b3e4dfc9e", [543]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["129cc838c33a91dfbad91df8dfd52da9fe55b45b2eb33b1ca22dbdde77e82ea3", [998]]
        ]}
     ],
     "src/kernel/drivers/video/voodoo/voodoo_hw.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Private GPU slot capacity before the command FIFO; no installed-folder or filesystem operation.", "hits": [
+         ["933d3c40016ca0cf538c4f3bff4479be369ba65424b10d6f88bcaba546bb2a98", [125]]
+       ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
          ["d9fb8b00b9bac53f5118b2d70e129e273a3a205baef5313666f13dd3bd87d36f", [7]],

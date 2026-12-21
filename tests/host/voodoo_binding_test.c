@@ -223,6 +223,14 @@ static void video_binding(void)
     CHECK(!call(&thread_a, CM_VOODOO_OPEN_VIDEO, v, sizeof(*v) + 3u, v));
     CHECK(v->info.width == 640 && v->info.height == 480 && v->info.refresh == 85);
     CHECK(logged("mode=640x480@85"));
+    struct cm_voodoo_buffers buffers={2,0};
+    CHECK(!call(&thread_a, CM_VOODOO_ALLOC_BUFFERS, &buffers, sizeof(buffers), NULL));
+    uint64_t before=model.writes;
+    CHECK(call(&thread_b, CM_VOODOO_ALLOC_BUFFERS, &buffers, sizeof(buffers), NULL)==-13);
+    CHECK(call(&thread_a, CM_VOODOO_ALLOC_BUFFERS, &buffers, sizeof(buffers)-1, NULL)==-22);
+    CHECK(model.writes==before);
+    buffers.naux=1;
+    CHECK(!call(&thread_a, CM_VOODOO_ALLOC_BUFFERS, &buffers, sizeof(buffers), NULL));
     CHECK(call(&thread_b, CM_VOODOO_OPEN_VIDEO, v, sizeof(*v) + 3u, NULL) == -16);
     display_addin_process_exit(&proc_a); /* frees the retained copy and arena */
     CHECK(!monitor_3d() && !vm_enable(&model));

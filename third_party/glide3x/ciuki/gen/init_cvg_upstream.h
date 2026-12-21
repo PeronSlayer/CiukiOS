@@ -769,12 +769,18 @@ typedef volatile struct vinit_cvg_registers {       // THE 3D CHIP
 #pragma push_macro("SST_EN_LFB_RDAHEAD")
 #undef SST_EN_LFB_RDAHEAD
 #define SST_EN_LFB_RDAHEAD                 BIT(1)
+#pragma push_macro("SST_EN_SCANLINE_INTERLEAVE")
+#undef SST_EN_SCANLINE_INTERLEAVE
+#define SST_EN_SCANLINE_INTERLEAVE      BIT(23)
 #pragma push_macro("SST_EN_TEX_MEMFIFO")
 #undef SST_EN_TEX_MEMFIFO
 #define SST_EN_TEX_MEMFIFO      BIT(12)
 #pragma push_macro("SST_EN_TEX_MEM_SECOND_RAS")
 #undef SST_EN_TEX_MEM_SECOND_RAS
 #define SST_EN_TEX_MEM_SECOND_RAS          BIT(14)
+#pragma push_macro("SST_EN_TEX_SCANLINE_INTERLEAVE")
+#undef SST_EN_TEX_SCANLINE_INTERLEAVE
+#define SST_EN_TEX_SCANLINE_INTERLEAVE     BIT(1)
 #pragma push_macro("SST_EN_VGA_PASSTHRU")
 #undef SST_EN_VGA_PASSTHRU
 #define SST_EN_VGA_PASSTHRU     BIT(0)
@@ -985,6 +991,12 @@ typedef volatile struct vinit_cvg_registers {       // THE 3D CHIP
 #pragma push_macro("SST_RGBWRMASK")
 #undef SST_RGBWRMASK
 #define SST_RGBWRMASK           BIT(9)
+#pragma push_macro("SST_SCANLINE_SLI_SLV")
+#undef SST_SCANLINE_SLI_SLV
+#define SST_SCANLINE_SLI_SLV            BIT(11)
+#pragma push_macro("SST_SCANLINE_SLV_OWNPCI")
+#undef SST_SCANLINE_SLV_OWNPCI
+#define SST_SCANLINE_SLV_OWNPCI         BIT(10)
 #pragma push_macro("SST_SCAN_DOUBLE_HORIZ")
 #undef SST_SCAN_DOUBLE_HORIZ
 #define SST_SCAN_DOUBLE_HORIZ              BIT(20)
@@ -1015,6 +1027,30 @@ typedef volatile struct vinit_cvg_registers {       // THE 3D CHIP
 #pragma push_macro("SST_SLI_DETECT")
 #undef SST_SLI_DETECT
 #define SST_SLI_DETECT                     BIT(14)
+#pragma push_macro("SST_SLI_SNOOP_EN")
+#undef SST_SLI_SNOOP_EN
+#define SST_SLI_SNOOP_EN                   BIT(23)
+#pragma push_macro("SST_SLI_SNOOP_MEMBASE")
+#undef SST_SLI_SNOOP_MEMBASE
+#define SST_SLI_SNOOP_MEMBASE              (0xFFu<<SST_SLI_SNOOP_MEMBASE_SHIFT)
+#pragma push_macro("SST_SLI_SNOOP_MEMBASE_SHIFT")
+#undef SST_SLI_SNOOP_MEMBASE_SHIFT
+#define SST_SLI_SNOOP_MEMBASE_SHIFT        24
+#pragma push_macro("SST_SLI_SWAP_VACTIVE")
+#undef SST_SLI_SWAP_VACTIVE
+#define SST_SLI_SWAP_VACTIVE               (0x7u<<SST_SLI_SWAP_VACTIVE_SHIFT)
+#pragma push_macro("SST_SLI_SWAP_VACTIVE_SHIFT")
+#undef SST_SLI_SWAP_VACTIVE_SHIFT
+#define SST_SLI_SWAP_VACTIVE_SHIFT         0
+#pragma push_macro("SST_SLI_SWAP_VACTIVE_DRAG")
+#undef SST_SLI_SWAP_VACTIVE_DRAG
+#define SST_SLI_SWAP_VACTIVE_DRAG        (0x1Fu<<SST_SLI_SWAP_VACTIVE_DRAG_SHIFT)
+#pragma push_macro("SST_SLI_SWAP_VACTIVE_DRAG_SHIFT")
+#undef SST_SLI_SWAP_VACTIVE_DRAG_SHIFT
+#define SST_SLI_SWAP_VACTIVE_DRAG_SHIFT    3
+#pragma push_macro("SST_SLI_SYNC_MASTER")
+#undef SST_SLI_SYNC_MASTER
+#define SST_SLI_SYNC_MASTER                BIT(8)
 #pragma push_macro("SST_ST_FRACBITS")
 #undef SST_ST_FRACBITS
 #define SST_ST_FRACBITS 18
@@ -1030,6 +1066,12 @@ typedef volatile struct vinit_cvg_registers {       // THE 3D CHIP
 #pragma push_macro("SST_SWAP_ALGORITHM_SHIFT")
 #undef SST_SWAP_ALGORITHM_SHIFT
 #define SST_SWAP_ALGORITHM_SHIFT           9
+#pragma push_macro("SST_SWAP_DACDATA0")
+#undef SST_SWAP_DACDATA0
+#define SST_SWAP_DACDATA0           (1u<<SST_SWAP_ALGORITHM_SHIFT)
+#pragma push_macro("SST_SWAP_SLISYNC")
+#undef SST_SWAP_SLISYNC
+#define SST_SWAP_SLISYNC            (3u<<SST_SWAP_ALGORITHM_SHIFT)
 #pragma push_macro("SST_SWAP_VSYNC")
 #undef SST_SWAP_VSYNC
 #define SST_SWAP_VSYNC              (0u<<SST_SWAP_ALGORITHM_SHIFT)
@@ -1084,6 +1126,9 @@ typedef volatile struct vinit_cvg_registers {       // THE 3D CHIP
 #pragma push_macro("SST_TEX_RESET_GRX")
 #undef SST_TEX_RESET_GRX
 #define SST_TEX_RESET_GRX                  BIT(20)
+#pragma push_macro("SST_TEX_SCANLINE_INTERLEAVE_SLAVE")
+#undef SST_TEX_SCANLINE_INTERLEAVE_SLAVE
+#define SST_TEX_SCANLINE_INTERLEAVE_SLAVE  BIT(0)
 #pragma push_macro("SST_TEX_SEND_CONFIG_SEL_SHIFT")
 #undef SST_TEX_SEND_CONFIG_SEL_SHIFT
 #define SST_TEX_SEND_CONFIG_SEL_SHIFT      23
@@ -1150,9 +1195,6 @@ typedef volatile struct vinit_cvg_registers {       // THE 3D CHIP
 #pragma push_macro("SST_TEX_SCANLINE_INTERLEAVE_MASTER")
 #undef SST_TEX_SCANLINE_INTERLEAVE_MASTER
 #define SST_TEX_SCANLINE_INTERLEAVE_MASTER 0x0
-#pragma push_macro("SST_EN_TEX_SCANLINE_INTERLEAVE")
-#undef SST_EN_TEX_SCANLINE_INTERLEAVE
-#define SST_EN_TEX_SCANLINE_INTERLEAVE     BIT(1)
 #pragma push_macro("SST_TEX_FT_FIFO_SIL_SHIFT")
 #undef SST_TEX_FT_FIFO_SIL_SHIFT
 #define SST_TEX_FT_FIFO_SIL_SHIFT          2
@@ -1234,27 +1276,45 @@ typedef volatile struct vinit_cvg_registers {       // THE 3D CHIP
 #pragma push_macro("SST_VIDEO_RESET")
 #undef SST_VIDEO_RESET
 #define SST_VIDEO_RESET                 BIT(8)
+#pragma push_macro("SST_VIDEO_TILES_IN_X")
+#undef SST_VIDEO_TILES_IN_X
+#define SST_VIDEO_TILES_IN_X            (0xFu<<SST_VIDEO_TILES_IN_X_SHIFT)
+#pragma push_macro("SST_VIDEO_TILES_IN_X_SHIFT")
+#undef SST_VIDEO_TILES_IN_X_SHIFT
+#define SST_VIDEO_TILES_IN_X_SHIFT      4
 #pragma push_macro("SST_VIDEO_TILES_IN_X_LSB")
 #undef SST_VIDEO_TILES_IN_X_LSB
 #define SST_VIDEO_TILES_IN_X_LSB           (1u<<SST_VIDEO_TILES_IN_X_LSB_SHIFT)
 #pragma push_macro("SST_VIDEO_TILES_IN_X_LSB_SHIFT")
 #undef SST_VIDEO_TILES_IN_X_LSB_SHIFT
 #define SST_VIDEO_TILES_IN_X_LSB_SHIFT     30
+#pragma push_macro("SST_VIDEO_TILES_IN_X_MSB")
+#undef SST_VIDEO_TILES_IN_X_MSB
+#define SST_VIDEO_TILES_IN_X_MSB           (1u<<SST_VIDEO_TILES_IN_X_MSB_SHIFT)
 #pragma push_macro("SST_VIDEO_TILES_IN_X_MSB_SHIFT")
 #undef SST_VIDEO_TILES_IN_X_MSB_SHIFT
 #define SST_VIDEO_TILES_IN_X_MSB_SHIFT     24
-#pragma push_macro("SST_VIDEO_TILES_IN_X_SHIFT")
-#undef SST_VIDEO_TILES_IN_X_SHIFT
-#define SST_VIDEO_TILES_IN_X_SHIFT      4
 #pragma push_macro("SST_VIDEO_TILES_MASK")
 #undef SST_VIDEO_TILES_MASK
 #define SST_VIDEO_TILES_MASK               0x010000F0
 #pragma push_macro("SST_VIDEO_VBACKPORCH_SHIFT")
 #undef SST_VIDEO_VBACKPORCH_SHIFT
 #define SST_VIDEO_VBACKPORCH_SHIFT         16
+#pragma push_macro("SST_VIDEO_VCLK_2X_INPUT_DEL")
+#undef SST_VIDEO_VCLK_2X_INPUT_DEL
+#define SST_VIDEO_VCLK_2X_INPUT_DEL     (0x3u<<SST_VIDEO_VCLK_2X_INPUT_DEL_SHIFT)
+#pragma push_macro("SST_VIDEO_VCLK_2X_INPUT_DEL_SHIFT")
+#undef SST_VIDEO_VCLK_2X_INPUT_DEL_SHIFT
+#define SST_VIDEO_VCLK_2X_INPUT_DEL_SHIFT 18
+#pragma push_macro("SST_VIDEO_VCLK_2X_OUTPUT_DEL")
+#undef SST_VIDEO_VCLK_2X_OUTPUT_DEL
+#define SST_VIDEO_VCLK_2X_OUTPUT_DEL     (0x3u<<SST_VIDEO_VCLK_2X_OUTPUT_DEL_SHIFT)
 #pragma push_macro("SST_VIDEO_VCLK_2X_OUTPUT_DEL_SHIFT")
 #undef SST_VIDEO_VCLK_2X_OUTPUT_DEL_SHIFT
 #define SST_VIDEO_VCLK_2X_OUTPUT_DEL_SHIFT 27
+#pragma push_macro("SST_VIDEO_VCLK_DEL")
+#undef SST_VIDEO_VCLK_DEL
+#define SST_VIDEO_VCLK_DEL               (0x3u<<SST_VIDEO_VCLK_DEL_SHIFT)
 #pragma push_macro("SST_VIDEO_VCLK_DEL_SHIFT")
 #undef SST_VIDEO_VCLK_DEL_SHIFT
 #define SST_VIDEO_VCLK_DEL_SHIFT        29
@@ -1270,6 +1330,9 @@ typedef volatile struct vinit_cvg_registers {       // THE 3D CHIP
 #pragma push_macro("SST_VIDEO_VID_CLK_2X")
 #undef SST_VIDEO_VID_CLK_2X
 #define SST_VIDEO_VID_CLK_2X            0x0
+#pragma push_macro("SST_VIDEO_VID_CLK_SLAVE")
+#undef SST_VIDEO_VID_CLK_SLAVE
+#define SST_VIDEO_VID_CLK_SLAVE         BIT(17)
 #pragma push_macro("SST_VIDEO_VSYNC_OFF_SHIFT")
 #undef SST_VIDEO_VSYNC_OFF_SHIFT
 #define SST_VIDEO_VSYNC_OFF_SHIFT          16
@@ -2014,6 +2077,8 @@ static __attribute__((unused, noinline)) FxBool vinit_cvg_sst1InitGammaRGB(struc
                                             double gammaG,
                                             double gammaB);
 static __attribute__((unused, noinline)) FxU32 vinit_cvg_sst1InitSliDetect(struct voodoo_init *u, void *sstbase);
+static __attribute__((unused, noinline)) FxBool vinit_cvg_sst1InitSli(struct voodoo_init *u, void *sstbase0, void *sstbase1);
+static __attribute__((unused, noinline)) FxBool vinit_cvg_sst1InitShutdownSli(struct voodoo_init *u, void *sstbase);
 static __attribute__((unused, noinline)) FxU32 vinit_cvg_sst1InitSliPaired(struct voodoo_init *u, void *sstbase);
 static __attribute__((unused, noinline)) FxBool
 vinit_cvg_sst1InitComputeClkParamsATT_Int(struct voodoo_init *u, FFLOAT dwFreq, struct voodoo_init_clock *clkTiming);
@@ -2479,14 +2544,14 @@ static __attribute__((unused, noinline)) FxBool vinit_cvg_sst1InitShutdown(struc
 
     // Disable the command fifo if enabled...
     if(u->b->cmdfifo ||
-       (vinit_read(u, sstbase, VINIT_OFFSET(fbiInit7)) & SST_EN_CMDFIFO))
+       (vinit_read(u, sstMaster, VINIT_OFFSET(fbiInit7)) & SST_EN_CMDFIFO))
        vinit_cvg_sst1InitCmdFifo(u, sstbase, FXFALSE, (void *) NULL, (void *) NULL,
         (void *) NULL, NULL);
 
     vinit_cvg_sst1InitIdle(u, sstbase);
 
     if(sliEnabled && !vinit_getenv(u, ("SSTV2_NOSHUTDOWN"))) {
-        if(vinit_shutdown_sli(u, sstbase) == FXFALSE)
+        if(vinit_cvg_sst1InitShutdownSli(u, sstbase) == FXFALSE)
             return(FXFALSE);
     }
 
@@ -2645,8 +2710,8 @@ static __attribute__((unused, noinline)) FxBool vinit_cvg_sst1InitComputeClkPara
    * really horrible state when this is called to set the initial
    * clock to 16mhz before doing the rest of the reset.
    */
-  u->b->board_id = ((vinit_read(u, u, VINIT_OFFSET(fbiInit5)) >> 0x05UL) & 0x0FUL);
-  if (vinit_read(u, u, VINIT_OFFSET(fbiInit7)) & 1u)
+  u->b->board_id = ((vinit_read(u, vinit_current_token(u), VINIT_OFFSET(fbiInit5)) >> 0x05UL) & 0x0FUL);
+  if (vinit_read(u, vinit_current_token(u), VINIT_OFFSET(fbiInit7)) & 1u)
     u->b->board_id |= 0x10u;
   if (u->b->board_id == CANOPUS_ID) {
     return vinit_cvg_sst1InitComputeClkParamsATT_Int(u, (FFLOAT)(freq * CLOCK_MULTIPLIER), clkTiming);
@@ -2661,9 +2726,9 @@ static __attribute__((unused, noinline)) FxBool vinit_cvg_sst1InitComputeClkPara
      * to the master's dac, since it's also ours...
      */
     for (i=0;i<u->board_count;i++) {
-      if ((i > 0) && (&u->b[i] == u->b)) {
+      if ((i > 0) && (vinit_board_info(u, i) == u->b)) {
         saveBoard = u->b;
-        u->b = &u->b[i-1];
+        u->b = vinit_board_info(u, i-1);
         retval = vinit_cvg_sst1InitComputeClkParams(u, freq, clkTiming);
         u->b = saveBoard;
       }
@@ -4474,7 +4539,7 @@ static __attribute__((unused, noinline)) FxBool vinit_cvg_sst1InitSetGrxClk(stru
 
 
            for (i=0;i<u->board_count;i++) {
-               if ((i > 0) && (&u->b[i] == u->b)) {
+               if ((i > 0) && (vinit_board_info(u, i) == u->b)) {
                   retVal = vinit_cvg_sst1InitSetGrxClk(u, vinit_board_token(u, i-1),
                        sstGrxClk);
                   break;
@@ -5938,6 +6003,657 @@ static __attribute__((unused, noinline)) FxU32 vinit_cvg_sst1InitSliDetect(struc
     return sliDetected;
 }
 
+static __attribute__((unused, noinline)) FxBool vinit_cvg_sst1InitSli(struct voodoo_init *u, void *sstbase0, void *sstbase1)
+{
+    FxU32 j, MasterPhysAddr, cntr;
+    void *sstMaster = sstbase0;
+    void *sstSlave = sstbase1;
+    FxU32 masterVInClkDel, masterVOutClkDel;
+    FxU32 slaveVInClkDel, slaveVOutClkDel;
+    FxU32 masterPVOutClkDel, slavePVOutClkDel;
+    FxU32 pciFifoLwm, memFifoLwm;
+    FxU32 memOffsetOrig __attribute__((unused)), tilesInXOrig;
+    FxU32 memOffsetNew;
+    int memFifoEntriesNew;
+    FxU32 memSizeInPages;
+    FxU32 memFifoRowBaseNew;
+    FxU32 swapAlgorithm = SST_SWAP_SLISYNC;
+    FxU32 videoWindowActive = 0x1;
+    FxU32 videoWindowActiveDrag = 0xf;
+    struct voodoo_board *sst1M, *sst1S;
+    const char *envp;
+    int i;
+
+    if(vinit_check(u, sstbase1) == FXFALSE)
+        return(FXFALSE);
+    if(!u->b->sli_detected)
+        return(FXFALSE);
+    sst1S = u->b;
+
+    if(vinit_check(u, sstbase0) == FXFALSE)
+        return(FXFALSE);
+    if(!u->b->sli_detected)
+        return(FXFALSE);
+    sst1M = u->b;
+
+    // Verify that the board configurations are identical
+    //
+    // NB: Some of the tests are no longer necessary because
+    // the init code clients are doing the magic to make the
+    // board appear as the minimum value for things like memory.
+    if(/* (sst1M->fbi_mem_mb != sst1S->fbi_mem_mb) || */
+       /*(sst1M->tmu_mem_mb[0] != sst1S->tmu_mem_mb[0]) || */
+       (sst1M->tmus != sst1S->tmus) ||
+        /* [koolsmoky] mismatched SLI support */
+       (!vinit_getenv(u, ("SSTV2_MISMATCHED_SLI")) && (sst1M->board_id != sst1S->board_id)) ||
+       /* (sst1M->revision != sst1S->revision) || */
+       /* (sst1M->tmu_revision != sst1S->tmu_revision) || */
+       (sst1M->init_timing != sst1S->init_timing)) {
+         INIT_PRINTF(("sst1InitSli() ERROR: Boards types must be identical...\n"));
+         return(FXFALSE);
+    }
+
+    // Verify that no video scanline doubling is being used...
+    if(sst1M->init_timing->miscCtrl & BIT(1)) {
+       INIT_PRINTF(("sst1InitSli() ERROR: Scanline doubling not supported with SLI...\n"));
+       return(FXFALSE);
+    }
+
+    INIT_PRINTF(("sst1InitSli(): Enabling Scanline Interleaving...\n"));
+
+    // sst1Initidle() routines must be properly executed...
+    u->idle_enabled = 1;
+
+    // User override of swap algorithm...
+    envp = vinit_getenv(u, ("SSTV2_SLISWAP"));
+    if(envp) {
+       FxU32 swapAlg = vinit_atoi(u, envp);
+
+       if(swapAlg == 1) {
+          INIT_PRINTF(("sst1InitSli(): Using dac_data[0] for swapping(%d, %d)...\n", videoWindowActive, videoWindowActiveDrag));
+          swapAlgorithm = SST_SWAP_DACDATA0;
+       }
+    }
+
+    // Get values setup by sst1InitVideo()...
+    memOffsetOrig = (vinit_read(u, sstMaster, VINIT_OFFSET(fbiInit2)) & SST_VIDEO_BUFFER_OFFSET) >>
+       SST_VIDEO_BUFFER_OFFSET_SHIFT;
+    tilesInXOrig = (vinit_read(u, sstMaster, VINIT_OFFSET(fbiInit1)) & SST_VIDEO_TILES_IN_X) >>
+       SST_VIDEO_TILES_IN_X_SHIFT;
+    if(vinit_read(u, sstMaster, VINIT_OFFSET(fbiInit1)) & SST_VIDEO_TILES_IN_X_MSB)
+       tilesInXOrig += 16;
+
+    if(tilesInXOrig & 0x1) {
+       // (e.g. 800x600 resolution)
+       /*
+         Integer formula for:
+            memOffset =
+               (TRUNC((xDimension/64)+.99) *
+                TRUNC((((yDimension/2)+1)/32)+.99))
+       */
+       memOffsetNew = (tilesInXOrig *
+         ((((u->b->video_height>>1)+1) + 31) >> 5));
+    } else {
+       // (e.g. 640x480 resolution)
+       // Calculate number of tiles in the vertical dimension
+       // Must add entire row of tiles at the bottom for fixes for
+       // Y-Origin at lower left
+       memOffsetNew = tilesInXOrig *
+         (((u->b->video_height >> 1) + 32) >> 5);
+    }
+
+    if(u->b->fbi_mem_mb == 1)
+      memSizeInPages = 256;
+    else if(u->b->fbi_mem_mb == 2)
+      memSizeInPages = 512;
+    else
+      memSizeInPages = 1024;
+
+    memFifoRowBaseNew = (u->b->ncol +
+      u->b->naux) * memOffsetNew;
+
+    memFifoEntriesNew = (65536 - (int)
+      (((int) (memSizeInPages - 1) -
+        (int) memFifoRowBaseNew) * 512)) >> 5;
+    if(memFifoEntriesNew <= 256)
+      memFifoEntriesNew = 0x100; // max. memory fifo size...
+    else if(memFifoEntriesNew >= 2048) {
+      INIT_PRINTF(("sst1InitSli(): Invalid memFifoEntriesNew 0x%x\n",
+        memFifoEntriesNew));
+      return(FXFALSE);
+    }
+
+    INIT_PRINTF(("sst1InitSli(): Allocating %d Color Buffers and %d Aux Buffer(s)...\n", u->b->ncol, u->b->naux));
+    INIT_PRINTF(("sst1InitSli(): Allocating Memory/Command Fifo starting at page %d...\n", memFifoRowBaseNew));
+    INIT_PRINTF(("sst1InitSli(): Memory FIFO Entries: %d...\n",
+      65536 - (memFifoEntriesNew << 5)));
+#if 0
+    INIT_PRINTF(("sst1InitSli(): memOffsetOrig:%d, tilesInXOrig:%d\n",
+      memOffsetOrig, tilesInXOrig));
+    INIT_PRINTF(("sst1InitSli(): memOffsetNew:%d, memFifoEntriesNew:0x%x\n",
+      memOffsetNew, memFifoEntriesNew));
+#endif
+
+    // Setup SLI Slave...
+    cntr = 0;
+    while(vinit_poll(u)) {
+        if(vinit_check(u, sstbase1) == FXFALSE)
+            return(FXFALSE);
+        j = vinit_config_read(u, SST1_PCI_INIT_ENABLE);
+        vinit_config_write(u, SST1_PCI_INIT_ENABLE,
+            ((j & ~SST_SCANLINE_SLV_OWNPCI) | SST_SCANLINE_SLI_SLV));
+        vinit_write(u, sstSlave, VINIT_OFFSET(fbiInit1), vinit_read(u, sstSlave, VINIT_OFFSET(fbiInit1)) |
+          (SST_VIDEO_RESET | SST_EN_SCANLINE_INTERLEAVE));
+        vinit_cvg_sst1InitIdleFBINoNOP(u, sstbase1);
+        vinit_write(u, sstSlave, VINIT_TMU(0, trexInit1), u->b->tmu_init1[0] |
+            SST_EN_TEX_SCANLINE_INTERLEAVE | SST_TEX_SCANLINE_INTERLEAVE_SLAVE);
+        vinit_cvg_sst1InitIdle(u, sstbase1);
+        vinit_write(u, sstSlave, VINIT_TMU(1, trexInit1), u->b->tmu_init1[1] |
+            SST_EN_TEX_SCANLINE_INTERLEAVE | SST_TEX_SCANLINE_INTERLEAVE_SLAVE);
+        vinit_cvg_sst1InitIdle(u, sstbase1);
+        vinit_write(u, sstSlave, VINIT_TMU(2, trexInit1), u->b->tmu_init1[2] |
+            SST_EN_TEX_SCANLINE_INTERLEAVE | SST_TEX_SCANLINE_INTERLEAVE_SLAVE);
+        vinit_cvg_sst1InitIdle(u, sstbase1);
+        vinit_cvg_sst1InitIdleFBINoNOP(u, sstbase1);
+        vinit_write(u, sstSlave, VINIT_OFFSET(fbiInit2), (vinit_read(u, sstSlave, VINIT_OFFSET(fbiInit2)) &
+          ~SST_SWAP_ALGORITHM) | swapAlgorithm);
+        vinit_cvg_sst1InitIdleFBINoNOP(u, sstbase1);
+        // Initialize Y-Origin
+        vinit_write(u, sstSlave, VINIT_OFFSET(fbiInit3), (vinit_read(u, sstSlave, VINIT_OFFSET(fbiInit3)) & ~SST_YORIGIN_TOP) |
+            (u->b->video_height << SST_YORIGIN_TOP_SHIFT));
+        vinit_cvg_sst1InitIdleFBINoNOP(u, sstbase1);
+        vinit_write(u, sstSlave, VINIT_OFFSET(fbiInit2), (vinit_read(u, sstSlave, VINIT_OFFSET(fbiInit2)) &
+          ~SST_VIDEO_BUFFER_OFFSET) |
+          (memOffsetNew << SST_VIDEO_BUFFER_OFFSET_SHIFT));
+        u->b->video_memoffset = memOffsetNew;
+        vinit_cvg_sst1InitIdleFBINoNOP(u, sstbase1);
+        // Initialize memory fifo
+        vinit_write(u, sstSlave, VINIT_OFFSET(fbiInit0), (vinit_read(u, sstSlave, VINIT_OFFSET(fbiInit0)) &
+          ~SST_MEM_FIFO_HWM) | (memFifoEntriesNew << SST_MEM_FIFO_HWM_SHIFT));
+        vinit_cvg_sst1InitIdleFBINoNOP(u, sstbase1);
+        vinit_write(u, sstSlave, VINIT_OFFSET(fbiInit4), (vinit_read(u, sstSlave, VINIT_OFFSET(fbiInit4)) &
+          ~SST_MEM_FIFO_ROW_BASE) |
+          (memFifoRowBaseNew << SST_MEM_FIFO_ROW_BASE_SHIFT));
+        vinit_cvg_sst1InitIdleFBINoNOP(u, sstbase1);
+        // Fix video dimensions
+        vinit_write(u, sstSlave, VINIT_OFFSET(videoDimensions),
+          (((u->b->video_height+2) << SST_VIDEO_YDIM_SHIFT) |
+           ((u->b->video_width-1) << SST_VIDEO_XDIM_SHIFT)));
+        vinit_cvg_sst1InitIdleFBINoNOP(u, sstbase1);
+        // Setup video clocks
+        vinit_write(u, sstSlave, VINIT_OFFSET(fbiInit5), (vinit_read(u, sstSlave, VINIT_OFFSET(fbiInit5)) &
+          ~(SST_VIDEO_CLK_SLAVE_OE_EN | SST_VID_CLK_2X_OUT_OE_EN)) |
+          SST_VID_CLK_DAC_DATA16_SEL);
+        vinit_write(u, sstSlave, VINIT_OFFSET(fbiInit1), vinit_read(u, sstSlave, VINIT_OFFSET(fbiInit1)) &
+          ~SST_VIDEO_VID_CLK_SLAVE);
+        u->b->fbi_init6 &= ~SST_SLI_SYNC_MASTER;
+        u->b->fbi_init6 = ((u->b->fbi_init6 &
+          ~(SST_SLI_SWAP_VACTIVE | SST_SLI_SWAP_VACTIVE_DRAG)) |
+          (videoWindowActive<<SST_SLI_SWAP_VACTIVE_SHIFT) |
+          (videoWindowActiveDrag<<SST_SLI_SWAP_VACTIVE_DRAG_SHIFT));
+        vinit_write(u, sstSlave, VINIT_OFFSET(fbiInit6), u->b->fbi_init6);
+
+        slaveVInClkDel = 0;
+        slaveVOutClkDel = 0;
+        slavePVOutClkDel = 0;
+
+        envp = vinit_getenv(u, ("SSTV2_SLIS_VOUT_CLKDEL"));
+        if(envp && (ini_scan(envp, "%i", &i) == 1))
+            slaveVOutClkDel = i;
+        envp = vinit_getenv(u, ("SSTV2_SLIS_PVOUT_CLKDEL"));
+        if(envp && (ini_scan(envp, "%i", &i) == 1))
+            slavePVOutClkDel = i;
+        envp = vinit_getenv(u, ("SSTV2_SLIS_VIN_CLKDEL"));
+        if(envp && (ini_scan(envp, "%i", &i) == 1))
+            slaveVInClkDel = i;
+        INIT_PRINTF(("sst1InitSli(): slaveVinClkdel=0x%x, slaveVOutClkDel=0x%x, slavePVOutClkDel=0x%x\n",
+            slaveVInClkDel, slaveVOutClkDel, slavePVOutClkDel));
+        if(u->b->video16)
+            // 16-bit Video Output
+            vinit_write(u, sstSlave, VINIT_OFFSET(fbiInit1), (vinit_read(u, sstSlave, VINIT_OFFSET(fbiInit1)) &
+                    ~(SST_VIDEO_VCLK_2X_OUTPUT_DEL | SST_VIDEO_VCLK_DEL |
+                      SST_VIDEO_VCLK_SEL | SST_VIDEO_VCLK_2X_INPUT_DEL)) |
+                SST_EN_SCANLINE_INTERLEAVE |
+                // SST_VIDEO_VID_CLK_SLAVE |
+                // SST_VIDEO_VID_CLK_2X |
+                // SST_VIDEO_INVERT_VID_CLK_2X |
+                SST_VIDEO_VCLK_SEL |
+                SST_PCI_WRWS_1 |
+                (slaveVInClkDel << SST_VIDEO_VCLK_DEL_SHIFT) |
+                (slaveVOutClkDel << SST_VIDEO_VCLK_2X_OUTPUT_DEL_SHIFT) |
+                (slavePVOutClkDel << SST_VIDEO_VCLK_2X_INPUT_DEL_SHIFT));
+        else
+            // 24-bit Video Output
+            vinit_write(u, sstSlave, VINIT_OFFSET(fbiInit1), (vinit_read(u, sstSlave, VINIT_OFFSET(fbiInit1)) &
+                    ~(SST_VIDEO_VCLK_2X_OUTPUT_DEL | SST_VIDEO_VCLK_DEL |
+                      SST_VIDEO_VCLK_SEL | SST_VIDEO_VCLK_2X_INPUT_DEL)) |
+                SST_EN_SCANLINE_INTERLEAVE |
+                // SST_VIDEO_VID_CLK_SLAVE |
+                // SST_VIDEO_VID_CLK_2X |
+                // SST_VIDEO_INVERT_VID_CLK_2X |
+                (0x0 << SST_VIDEO_VCLK_SEL_SHIFT) |
+                SST_PCI_WRWS_1 |
+                (slaveVInClkDel << SST_VIDEO_VCLK_DEL_SHIFT) |
+                (slaveVOutClkDel << SST_VIDEO_VCLK_2X_OUTPUT_DEL_SHIFT) |
+                (slavePVOutClkDel << SST_VIDEO_VCLK_2X_INPUT_DEL_SHIFT));
+        vinit_cvg_sst1InitIdleFBINoNOP(u, sstbase1);
+        vinit_write(u, sstSlave, VINIT_OFFSET(fbiInit1), vinit_read(u, sstSlave, VINIT_OFFSET(fbiInit1)) &
+                                  ~(SST_VIDEO_DATA_OE_EN |
+                                    SST_VIDEO_BLANK_OE_EN |
+                                    SST_VIDEO_BLANK_EN |
+                                    SST_VIDEO_DCLK_OE_EN |
+                                    SST_VIDEO_HVSYNC_OE_EN));
+        vinit_cvg_sst1InitIdleFBINoNOP(u, sstbase1);
+        // Initialize pci and memory fifos...
+        pciFifoLwm = 16;
+        memFifoLwm = 26;
+        if(!vinit_getenv(u, ("SSTV2_PCIFIFO_LWM")))
+            vinit_write(u, sstSlave, VINIT_OFFSET(fbiInit0), (vinit_read(u, sstSlave, VINIT_OFFSET(fbiInit0)) &
+              ~SST_PCI_FIFO_LWM) | (pciFifoLwm << SST_PCI_FIFO_LWM_SHIFT));
+        vinit_cvg_sst1InitIdleFBINoNOP(u, sstbase1);
+        if(!vinit_getenv(u, ("SSTV2_MEMFIFO_LWM")))
+            vinit_write(u, sstSlave, VINIT_OFFSET(fbiInit4), (vinit_read(u, sstSlave, VINIT_OFFSET(fbiInit4)) &
+              ~SST_MEM_FIFO_LWM) | (memFifoLwm << SST_MEM_FIFO_LWM_SHIFT));
+        vinit_cvg_sst1InitIdleFBINoNOP(u, sstbase1);
+        INIT_PRINTF(("sst1InitSli(): Slave pciFifoLwm:%d, memFifoLwm:%d\n",
+          ((vinit_read(u, sstSlave, VINIT_OFFSET(fbiInit0)) & SST_PCI_FIFO_LWM) >>
+            SST_PCI_FIFO_LWM_SHIFT),
+          ((vinit_read(u, sstSlave, VINIT_OFFSET(fbiInit4)) & SST_MEM_FIFO_LWM) >>
+            SST_MEM_FIFO_LWM_SHIFT)));
+        vinit_cvg_sst1InitIdleFBINoNOP(u, sstbase1);
+        vinit_cvg_sst1InitIdleFBINoNOP(u, sstbase1);
+        vinit_write(u, sstSlave, VINIT_OFFSET(fbiInit1), vinit_read(u, sstSlave, VINIT_OFFSET(fbiInit1)) |
+          (SST_EN_SCANLINE_INTERLEAVE | SST_VIDEO_RESET));
+        vinit_cvg_sst1InitIdleFBINoNOP(u, sstbase1);
+        vinit_cvg_sst1InitIdleFBINoNOP(u, sstbase1);
+        vinit_cvg_sst1InitIdleFBINoNOP(u, sstbase1);
+        vinit_write(u, sstSlave, VINIT_OFFSET(fbiInit1), vinit_read(u, sstSlave, VINIT_OFFSET(fbiInit1)) & ~SST_VIDEO_RESET);
+        vinit_cvg_sst1InitIdleFBINoNOP(u, sstbase1);
+        vinit_cvg_sst1InitIdleFBINoNOP(u, sstbase1);
+        if(vinit_read(u, sstSlave, VINIT_OFFSET(fbiInit1)) & SST_VIDEO_RESET) {
+            INIT_PRINTF(("sst1InitSli(): Could not unReset Slave Video...\n"));
+            if(++cntr < 10)
+                continue;
+            else
+                return(FXFALSE);
+        }
+        if(!(vinit_read(u, sstSlave, VINIT_OFFSET(fbiInit1)) & SST_EN_SCANLINE_INTERLEAVE)) {
+            INIT_PRINTF(("sst1InitSli(): Could not setup SLI Slave...\n"));
+            if(++cntr < 10)
+                continue;
+            else
+                return(FXFALSE);
+        }
+        break;
+    }
+
+    // Setup SLI Master...
+    if(vinit_check(u, sstbase0) == FXFALSE)
+        return(FXFALSE);
+    vinit_write(u, sstMaster, VINIT_OFFSET(fbiInit1), vinit_read(u, sstMaster, VINIT_OFFSET(fbiInit1)) | SST_VIDEO_RESET);
+    vinit_write(u, sstMaster, VINIT_TMU(0, trexInit1), u->b->tmu_init1[0] |
+        SST_EN_TEX_SCANLINE_INTERLEAVE);
+    vinit_cvg_sst1InitIdle(u, sstbase0);
+    vinit_write(u, sstMaster, VINIT_TMU(1, trexInit1), u->b->tmu_init1[1] |
+        SST_EN_TEX_SCANLINE_INTERLEAVE);
+    vinit_cvg_sst1InitIdle(u, sstbase0);
+    vinit_write(u, sstMaster, VINIT_TMU(2, trexInit1), u->b->tmu_init1[2] |
+        SST_EN_TEX_SCANLINE_INTERLEAVE);
+    vinit_cvg_sst1InitIdle(u, sstbase0);
+    vinit_cvg_sst1InitIdleFBINoNOP(u, sstbase0);
+    vinit_write(u, sstMaster, VINIT_OFFSET(fbiInit2), (vinit_read(u, sstMaster, VINIT_OFFSET(fbiInit2)) &
+      ~SST_SWAP_ALGORITHM) | swapAlgorithm);
+    vinit_cvg_sst1InitIdleFBINoNOP(u, sstbase0);
+    // Initialize Y-Origin
+    vinit_write(u, sstMaster, VINIT_OFFSET(fbiInit3), (vinit_read(u, sstMaster, VINIT_OFFSET(fbiInit3)) & ~SST_YORIGIN_TOP) |
+        ((u->b->video_height) << SST_YORIGIN_TOP_SHIFT));
+    vinit_cvg_sst1InitIdleFBINoNOP(u, sstbase0);
+    if(u->b->video_width == 960)
+        vinit_write(u, sstMaster, VINIT_OFFSET(fbiInit0), vinit_read(u, sstMaster, VINIT_OFFSET(fbiInit0)) & ~SST_MEM_FIFO_EN);
+    vinit_write(u, sstMaster, VINIT_OFFSET(fbiInit2), (vinit_read(u, sstMaster, VINIT_OFFSET(fbiInit2)) &
+        ~SST_VIDEO_BUFFER_OFFSET) |
+      (memOffsetNew << SST_VIDEO_BUFFER_OFFSET_SHIFT));
+    u->b->video_memoffset = memOffsetNew;
+    vinit_cvg_sst1InitIdleFBINoNOP(u, sstbase0);
+    // // Initialize memory fifo
+    vinit_write(u, sstMaster, VINIT_OFFSET(fbiInit0), (vinit_read(u, sstMaster, VINIT_OFFSET(fbiInit0)) & ~SST_MEM_FIFO_HWM) |
+        (memFifoEntriesNew << SST_MEM_FIFO_HWM_SHIFT));
+    vinit_cvg_sst1InitIdleFBINoNOP(u, sstbase0);
+    vinit_write(u, sstMaster, VINIT_OFFSET(fbiInit4), (vinit_read(u, sstMaster, VINIT_OFFSET(fbiInit4)) &
+        ~SST_MEM_FIFO_ROW_BASE) |
+      (memFifoRowBaseNew << SST_MEM_FIFO_ROW_BASE_SHIFT));
+    vinit_cvg_sst1InitIdleFBINoNOP(u, sstbase0);
+    // Fix video dimensions
+    vinit_write(u, sstMaster, VINIT_OFFSET(videoDimensions),
+      (((u->b->video_height+2) << SST_VIDEO_YDIM_SHIFT) |
+       ((u->b->video_width-1) << SST_VIDEO_XDIM_SHIFT)));
+    vinit_cvg_sst1InitIdleFBINoNOP(u, sstbase0);
+    // Setup video clocks
+    vinit_write(u, sstMaster, VINIT_OFFSET(fbiInit5), vinit_read(u, sstMaster, VINIT_OFFSET(fbiInit5)) |
+      SST_VIDEO_CLK_SLAVE_OE_EN | SST_VID_CLK_2X_OUT_OE_EN |
+      SST_VID_CLK_DAC_DATA16_SEL);
+    vinit_write(u, sstMaster, VINIT_OFFSET(fbiInit1), vinit_read(u, sstMaster, VINIT_OFFSET(fbiInit1)) &
+      ~SST_VIDEO_VID_CLK_SLAVE);
+    u->b->fbi_init6 |= SST_SLI_SYNC_MASTER;
+    u->b->fbi_init6 = ((u->b->fbi_init6 &
+      ~(SST_SLI_SWAP_VACTIVE | SST_SLI_SWAP_VACTIVE_DRAG)) |
+      (videoWindowActive<<SST_SLI_SWAP_VACTIVE_SHIFT) |
+      (videoWindowActiveDrag<<SST_SLI_SWAP_VACTIVE_DRAG_SHIFT));
+    vinit_write(u, sstMaster, VINIT_OFFSET(fbiInit6), u->b->fbi_init6);
+
+    // Following work well up to around 100 MHz...
+    // masterVInClkDel = 2;
+    // masterVOutClkDel = 0;
+    // masterPVOutClkDel = 0;
+    // Following seem to work up to 800x600@85 Hz (112 MHz)
+    masterVInClkDel = 3;
+    masterVOutClkDel = 2;
+    masterPVOutClkDel = 0;
+    envp = vinit_getenv(u, ("SSTV2_SLIM_VOUT_CLKDEL"));
+    if(envp && (ini_scan(envp, "%i", &i) == 1))
+        masterVOutClkDel = i;
+    envp = vinit_getenv(u, ("SSTV2_SLIM_PVOUT_CLKDEL"));
+    if(envp && (ini_scan(envp, "%i", &i) == 1))
+        masterPVOutClkDel = i;
+    envp = vinit_getenv(u, ("SSTV2_SLIM_VIN_CLKDEL"));
+    if(envp && (ini_scan(envp, "%i", &i) == 1))
+        masterVInClkDel = i;
+    INIT_PRINTF(("sst1InitSli(): masterVinClkdel=0x%x, masterVOutClkDel=0x%x, masterPVOutClkDel=0x%x\n",
+        masterVInClkDel, masterVOutClkDel, masterPVOutClkDel));
+    if(u->b->video16)
+        // 16-bit Video Output
+        vinit_write(u, sstMaster, VINIT_OFFSET(fbiInit1), (vinit_read(u, sstMaster, VINIT_OFFSET(fbiInit1)) &
+                ~(SST_VIDEO_VCLK_2X_OUTPUT_DEL | SST_VIDEO_VCLK_DEL |
+                  SST_VIDEO_VCLK_SEL | SST_VIDEO_VCLK_2X_INPUT_DEL |
+                  SST_VIDEO_BLANK_EN)) |
+            SST_EN_SCANLINE_INTERLEAVE |
+            // SST_VIDEO_VID_CLK_2X |
+            // SST_VIDEO_INVERT_VID_CLK_2X |
+            SST_VIDEO_VCLK_SEL |
+            SST_PCI_WRWS_1 |
+            SST_VIDEO_DATA_OE_EN |
+            SST_VIDEO_DCLK_OE_EN |
+            SST_VIDEO_HVSYNC_OE_EN |
+            (masterVInClkDel << SST_VIDEO_VCLK_DEL_SHIFT) |
+            (masterVOutClkDel << SST_VIDEO_VCLK_2X_OUTPUT_DEL_SHIFT) |
+            (masterPVOutClkDel << SST_VIDEO_VCLK_2X_INPUT_DEL_SHIFT));
+    else {
+        // 24-bit Video Output
+        vinit_write(u, sstMaster, VINIT_OFFSET(fbiInit1), (vinit_read(u, sstMaster, VINIT_OFFSET(fbiInit1)) &
+                ~(SST_VIDEO_VCLK_2X_OUTPUT_DEL | SST_VIDEO_VCLK_DEL |
+                  SST_VIDEO_VCLK_SEL | SST_VIDEO_VCLK_2X_INPUT_DEL |
+                  SST_VIDEO_BLANK_EN)) |
+            SST_EN_SCANLINE_INTERLEAVE |
+            // SST_VIDEO_VID_CLK_2X |
+            // SST_VIDEO_INVERT_VID_CLK_2X |
+            (0x0 << SST_VIDEO_VCLK_SEL_SHIFT) |
+            SST_PCI_WRWS_1 |
+            SST_VIDEO_DATA_OE_EN |
+            SST_VIDEO_DCLK_OE_EN |
+            SST_VIDEO_HVSYNC_OE_EN |
+            (masterVInClkDel << SST_VIDEO_VCLK_DEL_SHIFT) |
+            (masterVOutClkDel << SST_VIDEO_VCLK_2X_OUTPUT_DEL_SHIFT) |
+            (masterPVOutClkDel << SST_VIDEO_VCLK_2X_INPUT_DEL_SHIFT));
+            vinit_cvg_sst1InitReturnStatus(u, sstbase0);
+            vinit_write(u, sstMaster, VINIT_OFFSET(fbiInit5), vinit_read(u, sstMaster, VINIT_OFFSET(fbiInit5)) |
+              SST_VIDEO_CLK_SLAVE_OE_EN | SST_VID_CLK_2X_OUT_OE_EN);
+    }
+    vinit_cvg_sst1InitIdleFBINoNOP(u, sstbase0);
+    // Initialize pci and memory fifos...
+    pciFifoLwm = 16;
+    memFifoLwm = 26;
+    if(!vinit_getenv(u, ("SSTV2_PCIFIFO_LWM")))
+        vinit_write(u, sstMaster, VINIT_OFFSET(fbiInit0), (vinit_read(u, sstMaster, VINIT_OFFSET(fbiInit0)) &
+          ~SST_PCI_FIFO_LWM) | (pciFifoLwm << SST_PCI_FIFO_LWM_SHIFT));
+    vinit_cvg_sst1InitIdleFBINoNOP(u, sstbase0);
+    if(!vinit_getenv(u, ("SSTV2_MEMFIFO_LWM")))
+        vinit_write(u, sstMaster, VINIT_OFFSET(fbiInit4), (vinit_read(u, sstMaster, VINIT_OFFSET(fbiInit4)) &
+          ~SST_MEM_FIFO_LWM) | (memFifoLwm << SST_MEM_FIFO_LWM_SHIFT));
+    vinit_cvg_sst1InitIdleFBINoNOP(u, sstbase0);
+    INIT_PRINTF(("sst1InitSli(): Master pciFifoLwm:%d, memFifoLwm:%d\n",
+      ((vinit_read(u, sstMaster, VINIT_OFFSET(fbiInit0)) & SST_PCI_FIFO_LWM) >>
+        SST_PCI_FIFO_LWM_SHIFT),
+      ((vinit_read(u, sstMaster, VINIT_OFFSET(fbiInit4)) & SST_MEM_FIFO_LWM) >>
+        SST_MEM_FIFO_LWM_SHIFT)));
+    vinit_write(u, sstMaster, VINIT_OFFSET(fbiInit1), vinit_read(u, sstMaster, VINIT_OFFSET(fbiInit1)) & ~SST_VIDEO_RESET);
+    vinit_cvg_sst1InitIdleFBINoNOP(u, sstbase0);
+
+    // Master
+    if(vinit_check(u, sstbase0) == FXFALSE)
+        return(FXFALSE);
+    j = vinit_config_read(u, SST1_PCI_INIT_ENABLE);
+    vinit_config_write(u, SST1_PCI_INIT_ENABLE,
+        (j & ~(SST_SCANLINE_SLV_OWNPCI | SST_SCANLINE_SLI_SLV)));
+    MasterPhysAddr = u->b->phys_addr;
+    vinit_cvg_sst1InitReturnStatus(u, sstbase0); // flush pci packer with reads
+    vinit_cvg_sst1InitReturnStatus(u, sstbase0);
+    vinit_cvg_sst1InitReturnStatus(u, sstbase0);
+
+    // Slave
+    if(vinit_check(u, sstbase1) == FXFALSE)
+        return(FXFALSE);
+    j = vinit_config_read(u, SST1_PCI_INIT_ENABLE);
+    vinit_config_write(u, SST1_PCI_INIT_ENABLE,
+        ((j & ~(SST_SCANLINE_SLV_OWNPCI)) | SST_SCANLINE_SLI_SLV));
+
+    /* dpc - 19 may 1998 - FixMe
+     * Min the clock values for the two boards so that they are
+     * happy running together.
+     */
+#define MIN(__a, __b) (((__a) < (__b)) ? (__a) : (__b))
+    {
+      struct voodoo_board* infoMaster;
+      struct voodoo_board* infoSlave;
+
+      if (!vinit_check(u, sstbase0)) return FXFALSE;
+      infoMaster = u->b;
+
+      if (!vinit_check(u, sstbase1)) return FXFALSE;
+      infoSlave = u->b;
+
+      /* fbi and tmu clock freqs should be equal since they are
+       * both set from sst1InitCalcGrxClk.
+       */
+      if (infoMaster->grx_mhz != infoSlave->grx_mhz) {
+        /* Recompute the actual clock rates before any clocking down
+         * due to sli for some board revisions.
+         */
+        if (!vinit_cvg_sst1InitCalcGrxClk(u, sstbase0)) return FXFALSE;
+        if (!vinit_cvg_sst1InitCalcGrxClk(u, sstbase1)) return FXFALSE;
+
+        /* Save the min clock of the two boards */
+        infoMaster->grx_mhz =
+        infoMaster->tmu_grx_mhz =
+        infoSlave->grx_mhz  =
+        infoSlave->tmu_grx_mhz  = MIN(infoMaster->grx_mhz, infoSlave->grx_mhz);
+
+        /* Clear the clock setting bits */
+        infoMaster->grx_done =
+        infoSlave->grx_done  = FXFALSE;
+
+        /* Reset the clocks for each board */
+        if (!vinit_cvg_sst1InitGrxClk(u, sstbase0)) return FXFALSE;
+        if (!vinit_cvg_sst1InitGrxClk(u, sstbase1)) return FXFALSE;
+
+        /* Now check for the memory configurations of the devices.
+         * They no longer need to match, but any future calls to
+         * sst1InitGetDeviceInfo should now reflect the current
+         * minimized state of the world.
+         */
+        {
+          FxU32 memSize, i;
+
+          if (infoMaster->fbi_mem_mb != infoSlave->fbi_mem_mb) {
+            memSize = MIN(infoMaster->fbi_mem_mb, infoSlave->fbi_mem_mb);
+            infoMaster->fbi_mem_mb =
+            infoSlave->fbi_mem_mb  = memSize;
+          }
+
+          for(i = 0;!u->b->fault && ( i < infoMaster->tmus); i++) {
+            if (infoMaster->tmu_mem_mb[i] != infoSlave->tmu_mem_mb[i]) {
+              memSize = MIN(infoMaster->tmu_mem_mb[i], infoSlave->tmu_mem_mb[i]);
+              infoMaster->tmu_mem_mb[i] =
+              infoSlave->tmu_mem_mb[i]  = memSize;
+            }
+          }
+        }
+      }
+    }
+#undef MIN
+
+    // Enable SLI Bus Snooping for the Slave
+    j = vinit_config_read(u, SST1_PCI_INIT_ENABLE);
+    vinit_config_write(u, SST1_PCI_INIT_ENABLE, (j & ~SST_SLI_SNOOP_MEMBASE) |
+        ((MasterPhysAddr>>24 & 0xff) << SST_SLI_SNOOP_MEMBASE_SHIFT));
+    j = vinit_config_read(u, SST1_PCI_INIT_ENABLE);
+    vinit_config_write(u, SST1_PCI_INIT_ENABLE, j | SST_SLI_SNOOP_EN);
+    vinit_cvg_sst1InitReturnStatus(u, sstbase1); // flush pci packer with reads
+    vinit_cvg_sst1InitReturnStatus(u, sstbase1);
+    vinit_cvg_sst1InitReturnStatus(u, sstbase1);
+
+    // Reset video unit in both Master and Slave
+    // Then, reset graphics unit in both Master and Slave
+    // Finally, deassert both resets to guarantee that Master and Slave
+    // see the same vsyncs (and maintain the same swap buffer counter)
+
+    // Probit writes to PCI fifo while resetting graphics core
+    if(vinit_check(u, sstbase0) == FXFALSE)
+        return(FXFALSE);
+    j = vinit_config_read(u, SST1_PCI_INIT_ENABLE);
+    vinit_config_write(u, SST1_PCI_INIT_ENABLE, j & ~SST_PCI_FIFOWR_EN);
+    if(vinit_check(u, sstbase1) == FXFALSE)
+        return(FXFALSE);
+    j = vinit_config_read(u, SST1_PCI_INIT_ENABLE);
+    vinit_config_write(u, SST1_PCI_INIT_ENABLE, j & ~SST_PCI_FIFOWR_EN);
+
+    // Reset Video core...
+    if(vinit_check(u, sstbase0) == FXFALSE)
+        return(FXFALSE);
+    vinit_write(u, sstMaster, VINIT_OFFSET(fbiInit1), vinit_read(u, sstMaster, VINIT_OFFSET(fbiInit1)) | SST_VIDEO_RESET);
+    vinit_cvg_sst1InitReturnStatus(u, sstbase0);
+    vinit_write(u, sstSlave, VINIT_OFFSET(fbiInit1), vinit_read(u, sstSlave, VINIT_OFFSET(fbiInit1)) | SST_VIDEO_RESET);
+    vinit_cvg_sst1InitReturnStatus(u, sstbase1);
+
+    // Reset Graphics core...
+    vinit_write(u, sstMaster, VINIT_OFFSET(fbiInit0), vinit_read(u, sstMaster, VINIT_OFFSET(fbiInit0)) | SST_GRX_RESET);
+    vinit_cvg_sst1InitReturnStatus(u, sstbase0);
+    vinit_write(u, sstSlave, VINIT_OFFSET(fbiInit0), vinit_read(u, sstSlave, VINIT_OFFSET(fbiInit0)) | SST_GRX_RESET);
+    vinit_cvg_sst1InitReturnStatus(u, sstbase1);
+
+    // Allow resets to propogate...
+    vinit_cvg_sst1InitReturnStatus(u, sstbase0);
+    vinit_cvg_sst1InitReturnStatus(u, sstbase1);
+    vinit_cvg_sst1InitReturnStatus(u, sstbase0);
+    vinit_cvg_sst1InitReturnStatus(u, sstbase1);
+
+    // De-assert reset to Graphics core...
+    vinit_write(u, sstMaster, VINIT_OFFSET(fbiInit0), vinit_read(u, sstMaster, VINIT_OFFSET(fbiInit0)) & ~SST_GRX_RESET);
+    vinit_cvg_sst1InitReturnStatus(u, sstbase0);
+    vinit_write(u, sstSlave, VINIT_OFFSET(fbiInit0), vinit_read(u, sstSlave, VINIT_OFFSET(fbiInit0)) & ~SST_GRX_RESET);
+    vinit_cvg_sst1InitReturnStatus(u, sstbase1);
+
+    // De-assert reset to Video core...
+    vinit_write(u, sstMaster, VINIT_OFFSET(fbiInit1), vinit_read(u, sstMaster, VINIT_OFFSET(fbiInit1)) & ~SST_VIDEO_RESET);
+    vinit_cvg_sst1InitReturnStatus(u, sstbase0);
+    vinit_write(u, sstSlave, VINIT_OFFSET(fbiInit1), vinit_read(u, sstSlave, VINIT_OFFSET(fbiInit1)) & ~SST_VIDEO_RESET);
+    vinit_cvg_sst1InitReturnStatus(u, sstbase1);
+
+    // Allow writes to PCI fifo...
+    if(vinit_check(u, sstbase0) == FXFALSE)
+        return(FXFALSE);
+    j = vinit_config_read(u, SST1_PCI_INIT_ENABLE);
+    vinit_config_write(u, SST1_PCI_INIT_ENABLE, j | SST_PCI_FIFOWR_EN);
+    // Update info structure for initEnable
+    u->b->init_enable = j | SST_PCI_FIFOWR_EN;
+
+    if(vinit_check(u, sstbase1) == FXFALSE)
+        return(FXFALSE);
+    j = vinit_config_read(u, SST1_PCI_INIT_ENABLE);
+    vinit_config_write(u, SST1_PCI_INIT_ENABLE, j | SST_PCI_FIFOWR_EN);
+    // Update info structure for initEnable
+    u->b->init_enable = j | SST_PCI_FIFOWR_EN;
+
+    if(vinit_check(u, sstbase0) == FXFALSE)
+        return(FXFALSE);
+
+    // Clear fbistat registers after clearing screen
+    vinit_write(u, sstMaster, VINIT_OFFSET(nopCMD), 0x1);
+
+    u->slave = sstbase1;
+
+    vinit_cvg_sst1InitIdle(u, sstbase0);
+
+    // Synchronize Boards
+    for(j=0;!u->b->fault && ( j<3); j++) {
+        while(vinit_poll(u) && !(vinit_cvg_sst1InitReturnStatus(u, sstbase0) & SST_VRETRACE))
+            ;
+        vinit_read(u, sstMaster, VINIT_OFFSET(status));
+        vinit_write(u, sstMaster, VINIT_OFFSET(swapbufferCMD), 0x0); // Do not wait for vRetrace...
+        vinit_read(u, sstMaster, VINIT_OFFSET(status));
+        vinit_cvg_sst1InitIdle(u, sstbase0);
+    }
+    while(vinit_poll(u) && !(vinit_cvg_sst1InitReturnStatus(u, sstbase0) & SST_VRETRACE))
+        ;
+    vinit_read(u, sstMaster, VINIT_OFFSET(status));
+    vinit_write(u, sstMaster, VINIT_OFFSET(swapbufferCMD), 0x1);     // Sync to vRetrace...
+    vinit_read(u, sstMaster, VINIT_OFFSET(status));
+    vinit_cvg_sst1InitIdle(u, sstbase0);
+
+    if(vinit_getenv(u, ("SSTV2_IGNORE_IDLE")))
+       u->idle_enabled = 0;
+
+    INIT_PRINTF(("sst1InitSli() exiting with status %d...\n", FXTRUE));
+    return(FXTRUE);
+}
+
+static __attribute__((unused, noinline)) FxBool vinit_cvg_sst1InitShutdownSli(struct voodoo_init *u, void *sstbase)
+{
+    (void)sstbase;
+    void *sstMaster = sstbase;
+    void *sstSlave = u->slave;
+    FxU32 j, cntr;
+
+    if(vinit_check(u, sstbase) == FXFALSE)
+        return(FXFALSE);
+
+    sstSlave = u->slave;
+
+    if(u->slave != (FxU32 *) NULL) {
+        INIT_PRINTF(("sst1InitShutdownSli(): Disabling Scanline Interleaving...\n"));
+        u->slave = (FxU32 *) NULL;
+
+        cntr = 0;
+        while(vinit_poll(u)) {
+            if(vinit_check(u, (FxU32 *) sstSlave) == FXFALSE)
+                return(FXFALSE);
+            // Turn off scanline interleaving and snooping in slave...
+            j = vinit_config_read(u, SST1_PCI_INIT_ENABLE);
+            vinit_config_write(u, SST1_PCI_INIT_ENABLE, j & ~(SST_SCANLINE_SLV_OWNPCI |
+              SST_SCANLINE_SLI_SLV | SST_SLI_SNOOP_EN |
+              SST_SLI_SNOOP_MEMBASE));
+            vinit_write(u, sstSlave, VINIT_OFFSET(fbiInit1), vinit_read(u, sstSlave, VINIT_OFFSET(fbiInit1)) &
+              ~SST_EN_SCANLINE_INTERLEAVE);
+            vinit_cvg_sst1InitIdle(u, (FxU32 *) sstSlave);
+
+            if(vinit_read(u, sstSlave, VINIT_OFFSET(fbiInit1)) & SST_EN_SCANLINE_INTERLEAVE) {
+                if(++cntr < 10)
+                    continue;
+                else {
+                    INIT_PRINTF(("sst1InitShutdown(): Could not disable Slave SLI...\n"));
+                    return(FXFALSE);
+                }
+            }
+            break;
+        }
+        if(vinit_check(u, (FxU32 *) sstMaster) == FXFALSE)
+            return(FXFALSE);
+        vinit_write(u, sstMaster, VINIT_OFFSET(fbiInit1), vinit_read(u, sstMaster, VINIT_OFFSET(fbiInit1)) &
+          ~SST_EN_SCANLINE_INTERLEAVE);
+        vinit_cvg_sst1InitIdle(u, (FxU32 *) sstMaster);
+    }
+    return(FXTRUE);
+}
+
 static __attribute__((unused, noinline)) FxU32 vinit_cvg_sst1InitSliPaired(struct voodoo_init *u, void *sstbase)
 {
     (void)sstbase;
@@ -6236,10 +6952,14 @@ vinit_cvg_sst1SetGrxClk_Canopus(struct voodoo_init *u, void *sstbase, FFLOAT grx
 #pragma pop_macro("SST_EN_LFB_MEMFIFO")
 #undef SST_EN_LFB_RDAHEAD
 #pragma pop_macro("SST_EN_LFB_RDAHEAD")
+#undef SST_EN_SCANLINE_INTERLEAVE
+#pragma pop_macro("SST_EN_SCANLINE_INTERLEAVE")
 #undef SST_EN_TEX_MEMFIFO
 #pragma pop_macro("SST_EN_TEX_MEMFIFO")
 #undef SST_EN_TEX_MEM_SECOND_RAS
 #pragma pop_macro("SST_EN_TEX_MEM_SECOND_RAS")
+#undef SST_EN_TEX_SCANLINE_INTERLEAVE
+#pragma pop_macro("SST_EN_TEX_SCANLINE_INTERLEAVE")
 #undef SST_EN_VGA_PASSTHRU
 #pragma pop_macro("SST_EN_VGA_PASSTHRU")
 #undef SST_FBIINIT0_DEFAULT
@@ -6380,6 +7100,10 @@ vinit_cvg_sst1SetGrxClk_Canopus(struct voodoo_init *u, void *sstbase, FFLOAT grx
 #pragma pop_macro("SST_RGBSEL_TMUOUT")
 #undef SST_RGBWRMASK
 #pragma pop_macro("SST_RGBWRMASK")
+#undef SST_SCANLINE_SLI_SLV
+#pragma pop_macro("SST_SCANLINE_SLI_SLV")
+#undef SST_SCANLINE_SLV_OWNPCI
+#pragma pop_macro("SST_SCANLINE_SLV_OWNPCI")
 #undef SST_SCAN_DOUBLE_HORIZ
 #pragma pop_macro("SST_SCAN_DOUBLE_HORIZ")
 #undef SST_SCAN_DOUBLE_VERT
@@ -6400,6 +7124,22 @@ vinit_cvg_sst1SetGrxClk_Canopus(struct voodoo_init *u, void *sstbase, FFLOAT grx
 #pragma pop_macro("SST_SIPROCESS_PCI_CNTR_SHIFT")
 #undef SST_SLI_DETECT
 #pragma pop_macro("SST_SLI_DETECT")
+#undef SST_SLI_SNOOP_EN
+#pragma pop_macro("SST_SLI_SNOOP_EN")
+#undef SST_SLI_SNOOP_MEMBASE
+#pragma pop_macro("SST_SLI_SNOOP_MEMBASE")
+#undef SST_SLI_SNOOP_MEMBASE_SHIFT
+#pragma pop_macro("SST_SLI_SNOOP_MEMBASE_SHIFT")
+#undef SST_SLI_SWAP_VACTIVE
+#pragma pop_macro("SST_SLI_SWAP_VACTIVE")
+#undef SST_SLI_SWAP_VACTIVE_SHIFT
+#pragma pop_macro("SST_SLI_SWAP_VACTIVE_SHIFT")
+#undef SST_SLI_SWAP_VACTIVE_DRAG
+#pragma pop_macro("SST_SLI_SWAP_VACTIVE_DRAG")
+#undef SST_SLI_SWAP_VACTIVE_DRAG_SHIFT
+#pragma pop_macro("SST_SLI_SWAP_VACTIVE_DRAG_SHIFT")
+#undef SST_SLI_SYNC_MASTER
+#pragma pop_macro("SST_SLI_SYNC_MASTER")
 #undef SST_ST_FRACBITS
 #pragma pop_macro("SST_ST_FRACBITS")
 #undef SST_SWAPBUFPENDING
@@ -6410,6 +7150,10 @@ vinit_cvg_sst1SetGrxClk_Canopus(struct voodoo_init *u, void *sstbase, FFLOAT grx
 #pragma pop_macro("SST_SWAP_ALGORITHM")
 #undef SST_SWAP_ALGORITHM_SHIFT
 #pragma pop_macro("SST_SWAP_ALGORITHM_SHIFT")
+#undef SST_SWAP_DACDATA0
+#pragma pop_macro("SST_SWAP_DACDATA0")
+#undef SST_SWAP_SLISYNC
+#pragma pop_macro("SST_SWAP_SLISYNC")
 #undef SST_SWAP_VSYNC
 #pragma pop_macro("SST_SWAP_VSYNC")
 #undef SST_TCA_PASS
@@ -6446,6 +7190,8 @@ vinit_cvg_sst1SetGrxClk_Canopus(struct voodoo_init *u, void *sstbase, FFLOAT grx
 #pragma pop_macro("SST_TEX_RESET_FIFO")
 #undef SST_TEX_RESET_GRX
 #pragma pop_macro("SST_TEX_RESET_GRX")
+#undef SST_TEX_SCANLINE_INTERLEAVE_SLAVE
+#pragma pop_macro("SST_TEX_SCANLINE_INTERLEAVE_SLAVE")
 #undef SST_TEX_SEND_CONFIG_SEL_SHIFT
 #pragma pop_macro("SST_TEX_SEND_CONFIG_SEL_SHIFT")
 #undef SST_TEX_TF_CLK_DEL_ADJ
@@ -6490,8 +7236,6 @@ vinit_cvg_sst1SetGrxClk_Canopus(struct voodoo_init *u, void *sstbase, FFLOAT grx
 #pragma pop_macro("SST_TREXINIT1_DEFAULT")
 #undef SST_TEX_SCANLINE_INTERLEAVE_MASTER
 #pragma pop_macro("SST_TEX_SCANLINE_INTERLEAVE_MASTER")
-#undef SST_EN_TEX_SCANLINE_INTERLEAVE
-#pragma pop_macro("SST_EN_TEX_SCANLINE_INTERLEAVE")
 #undef SST_TEX_FT_FIFO_SIL_SHIFT
 #pragma pop_macro("SST_TEX_FT_FIFO_SIL_SHIFT")
 #undef SST_TEX_TT_FIFO_SIL_SHIFT
@@ -6546,20 +7290,32 @@ vinit_cvg_sst1SetGrxClk_Canopus(struct voodoo_init *u, void *sstbase, FFLOAT grx
 #pragma pop_macro("SST_VIDEO_MASK")
 #undef SST_VIDEO_RESET
 #pragma pop_macro("SST_VIDEO_RESET")
+#undef SST_VIDEO_TILES_IN_X
+#pragma pop_macro("SST_VIDEO_TILES_IN_X")
+#undef SST_VIDEO_TILES_IN_X_SHIFT
+#pragma pop_macro("SST_VIDEO_TILES_IN_X_SHIFT")
 #undef SST_VIDEO_TILES_IN_X_LSB
 #pragma pop_macro("SST_VIDEO_TILES_IN_X_LSB")
 #undef SST_VIDEO_TILES_IN_X_LSB_SHIFT
 #pragma pop_macro("SST_VIDEO_TILES_IN_X_LSB_SHIFT")
+#undef SST_VIDEO_TILES_IN_X_MSB
+#pragma pop_macro("SST_VIDEO_TILES_IN_X_MSB")
 #undef SST_VIDEO_TILES_IN_X_MSB_SHIFT
 #pragma pop_macro("SST_VIDEO_TILES_IN_X_MSB_SHIFT")
-#undef SST_VIDEO_TILES_IN_X_SHIFT
-#pragma pop_macro("SST_VIDEO_TILES_IN_X_SHIFT")
 #undef SST_VIDEO_TILES_MASK
 #pragma pop_macro("SST_VIDEO_TILES_MASK")
 #undef SST_VIDEO_VBACKPORCH_SHIFT
 #pragma pop_macro("SST_VIDEO_VBACKPORCH_SHIFT")
+#undef SST_VIDEO_VCLK_2X_INPUT_DEL
+#pragma pop_macro("SST_VIDEO_VCLK_2X_INPUT_DEL")
+#undef SST_VIDEO_VCLK_2X_INPUT_DEL_SHIFT
+#pragma pop_macro("SST_VIDEO_VCLK_2X_INPUT_DEL_SHIFT")
+#undef SST_VIDEO_VCLK_2X_OUTPUT_DEL
+#pragma pop_macro("SST_VIDEO_VCLK_2X_OUTPUT_DEL")
 #undef SST_VIDEO_VCLK_2X_OUTPUT_DEL_SHIFT
 #pragma pop_macro("SST_VIDEO_VCLK_2X_OUTPUT_DEL_SHIFT")
+#undef SST_VIDEO_VCLK_DEL
+#pragma pop_macro("SST_VIDEO_VCLK_DEL")
 #undef SST_VIDEO_VCLK_DEL_SHIFT
 #pragma pop_macro("SST_VIDEO_VCLK_DEL_SHIFT")
 #undef SST_VIDEO_VCLK_DIV2
@@ -6570,6 +7326,8 @@ vinit_cvg_sst1SetGrxClk_Canopus(struct voodoo_init *u, void *sstbase, FFLOAT grx
 #pragma pop_macro("SST_VIDEO_VCLK_SEL")
 #undef SST_VIDEO_VID_CLK_2X
 #pragma pop_macro("SST_VIDEO_VID_CLK_2X")
+#undef SST_VIDEO_VID_CLK_SLAVE
+#pragma pop_macro("SST_VIDEO_VID_CLK_SLAVE")
 #undef SST_VIDEO_VSYNC_OFF_SHIFT
 #pragma pop_macro("SST_VIDEO_VSYNC_OFF_SHIFT")
 #undef SST_VIDEO_VSYNC_ON_SHIFT

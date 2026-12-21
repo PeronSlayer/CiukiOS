@@ -448,6 +448,21 @@ int voodoo_owner_control(struct voodoo_owner *o, uint32_t session, unsigned comm
         struct cm_voodoo_open a = *(const struct cm_voodoo_open *)data;
         return voodoo_owner_open(o, session, &a, data);
     }
+    case CM_VOODOO_ALLOC_BUFFERS: {
+        int e = live(o, session);
+        if (e) return e;
+        if (!data || bytes != sizeof(struct cm_voodoo_buffers)) return -EINVAL_;
+        const struct cm_voodoo_buffers *a = data;
+        /* Validate completely before draining or programming hardware. */
+        if (o->board.chip != VOODOO_CVG || a->ncol < 2u || a->ncol > 3u || a->naux > 1u ||
+            a->ncol + a->naux > o->board.buffer_capacity) return -EINVAL_;
+        if (engine_idle(o)) return lost(o, "buffers_timeout");
+        if (voodoo_alloc_buffers(&o->board, a->ncol, a->naux)) return lost(o, "buffers");
+        /* Preserve the client's complete register shadow. Retire only the
+         * old logical attachment selection, never reset geometry state. */
+        voodoo_layout_of(&o->board, &o->verifier.l);
+        return 0;
+    }
     case CM_VOODOO_RECORDS:
     case CM_VOODOO_PACKETS: {
         const struct cm_voodoo_submit *s = data;
