@@ -1,5 +1,19 @@
 # Glide3x and Glide2x sst1/cvg — changes to upstream (fx-voodoo12 rounds 2-4)
 
+## fx-tdfxfin Part 6: original video callers (2026-12-21)
+
+`init_sst1.c`/`init_cvg.c` now serialize raw resolution/refresh ordinals
+and every field of the original alternate-timing types. `glue.c` copies
+all 75 original video setting names (generated from the same pinned
+Glide3x video units), resolved through the existing environment/registry/
+file precedence, plus the original INI text. The private OPEN_VIDEO
+request reaches the complete original kernel entries. Client timing
+normalizers are removed. CFG-only files are forwarded without selecting a
+custom DAC. Native four-client, kernel binding and complete module/DLL
+build fixtures cover this platform bridge; no additional upstream patch
+or vendored-byte change. See `third_party/glide3x/ciuki/PATCHES.md` Part 6
+for lifetime, validation and the remaining code obligations.
+
 ## fx-tdfxfin Part 5: original scalar/RGB gamma callers (2026-12-21)
 
 `init_sst1.c` and `init_cvg.c` now forward application gamma entry points

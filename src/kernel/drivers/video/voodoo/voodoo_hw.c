@@ -13,6 +13,7 @@
  * only the final VCLK/initEnable writes of its shutdown. */
 #include "voodoo_hw.h"
 #include "voodoo_regs.h"
+#include "voodoo_wire.h"
 /* One original-source parser/transaction instance in the kernel namespace.
  * The host suite checks this against the separate Glide client archives. */
 #define CIUKI_INI_KERNEL
@@ -181,7 +182,7 @@ uint32_t voodoo_fifo_free(struct voodoo_board *b) { return status(b) & VD_FIFOLE
  * writes there (INITWR | REMAP, then INITWR | PCI_FIFOWR). */
 static int dac_detect(struct voodoo_board *b)
 {
-    if (b->ini) {
+    if (voodoo_ini_has_dac(b->ini)) {
         struct cg_ini_hardware hardware = ini_hardware(b);
         int e = voodoo_ini_hardware_detect(b->ini, &hardware);
         if (e) return fail(b, e, "ini_dac_detect");
@@ -438,7 +439,7 @@ static __attribute__((unused)) void clear_swap_pending(struct voodoo_board *b)
  * sst1InitSetVidClkICS. */
 static __attribute__((unused)) int set_video_clock(struct voodoo_board *b, uint32_t khz)
 {
-    if (b->ini) {
+    if (voodoo_ini_has_dac(b->ini)) {
         int e = ini_program(b, CG_INI_VIDEO, b->mode->width, b->mode->height, b->mode->refresh, b->video16);
         if (!e) b->vid_pll = (struct voodoo_pll){.khz = khz};
         return e;
@@ -450,8 +451,8 @@ static __attribute__((unused)) int set_video_clock(struct voodoo_board *b, uint3
 
 /* Original complete video entry points on owned accesses. The public add-in
  * contract defers the relay switch until the owner has qualified a frame. */
-int voodoo_video_open(struct voodoo_board *b, uint32_t width, uint32_t height, uint32_t refresh, uint32_t ncol,
-                      uint32_t naux)
+static int video_open(struct voodoo_board *b, uint32_t width, uint32_t height, uint32_t refresh, uint32_t ncol,
+                       uint32_t naux, const struct cm_voodoo_video *request)
 {
     if (!b || !b->mapped) return -ENODEV_;
     if (b->fault) return b->fault;
@@ -459,23 +460,39 @@ int voodoo_video_open(struct voodoo_board *b, uint32_t width, uint32_t height, u
     if (!m || ncol < 2 || ncol > 3 || naux > 1) return -EINVAL_;
     if (b->chip == VOODOO_SST1 && (ncol != 2 || naux != 1)) return -EINVAL_;
     uint32_t pages = b->fbi_mem_mb == 1 ? 256u : b->fbi_mem_mb == 2 ? 512u : 1024u;
-    if (pages < (ncol + naux) * m->mem_offset) return -ENOMEM_;
-    if (b->chip == VOODOO_SST1 && !m->memfifo[b->fbi_mem_mb == 1 ? 0 : b->fbi_mem_mb == 2 ? 1 : 2])
+    if (!request && pages < (ncol + naux) * m->mem_offset) return -ENOMEM_;
+    if (!request && b->chip == VOODOO_SST1 && !m->memfifo[b->fbi_mem_mb == 1 ? 0 : b->fbi_mem_mb == 2 ? 1 : 2])
         return -ENOMEM_;
     int resolution = width == 512 ? (height == 256 ? 0xb : 3) :
         width == 640 ? (height == 400 ? 6 : 7) : width == 800 ? 8 :
         width == 856 ? 0xa : width == 960 ? 9 : 0xc;
     int rate = refresh == 70 ? 1 : refresh == 72 ? 2 : refresh == 75 ? 3 :
         refresh == 80 ? 4 : refresh == 90 ? 5 : refresh == 100 ? 6 : refresh == 85 ? 7 : refresh == 120 ? 8 : 0;
+    if (request) { resolution = (int)request->resolution; rate = (int)request->refresh; }
+    b->video = request;
     b->active_mode = *m; b->mode = &b->active_mode;
     b->video_width = m->width; b->video_height = m->height; b->video_refresh = m->refresh;
     b->ncol = ncol; b->naux = naux; b->mem_pages = pages;
     struct voodoo_init u = vinit_begin(b);
     u.switch_pass = false;
     u.fresh_storage = true;
+    struct voodoo_init_timing *alternate = NULL;
+    if (request && request->timing_present) {
+        const struct cm_voodoo_timing *t = &request->timing;
+        union { uint32_t bits; float number; } c16 = {t->clock16_bits}, c24 = {t->clock24_bits};
+        u.timing = (struct voodoo_init_timing){
+            .memOffset=t->mem_offset, .tilesInX=t->tiles_x, .tilesInX_Over2=t->tiles_x_over2,
+            .hSyncOn=t->hsync_on, .hSyncOff=t->hsync_off, .vSyncOn=t->vsync_on, .vSyncOff=t->vsync_off,
+            .hBackPorch=t->hback, .vBackPorch=t->vback, .xDimension=t->width, .yDimension=t->height,
+            .refreshRate=t->refresh, .miscCtrl=t->misc, .vFifoThreshold=t->vfifo,
+            .memFifoEntries_1MB=t->memfifo[0], .memFifoEntries_2MB=t->memfifo[1], .memFifoEntries_4MB=t->memfifo[2],
+            .video16BPPIsOK=(int)t->ok16, .video24BPPIsOK=(int)t->ok24,
+            .clkFreq16bpp=c16.number, .clkFreq24bpp=c24.number};
+        alternate = u.selected = &u.timing;
+    }
     int ok = b->chip == VOODOO_CVG ?
-        vinit_cvg_sst1InitVideoBuffers(&u, &u, resolution, rate, ncol, naux, NULL, false) :
-        vinit_sst1_sst1InitVideo(&u, &u, resolution, rate, NULL);
+        vinit_cvg_sst1InitVideoBuffers(&u, &u, resolution, rate, ncol, naux, alternate, false) :
+        vinit_sst1_sst1InitVideo(&u, &u, resolution, rate, alternate);
     if (!ok && !b->fault) fail(b, -EINVAL_, "original_init_video");
     if (!b->fault && u.selected) {
         const struct voodoo_init_timing *t = u.selected;
@@ -500,6 +517,18 @@ int voodoo_video_open(struct voodoo_board *b, uint32_t width, uint32_t height, u
     if (b->fault) { voodoo_exit(b, b->reason); return b->fault; }
     b->video_on = true;
     return 0;
+}
+int voodoo_video_open(struct voodoo_board *b, uint32_t width, uint32_t height, uint32_t refresh, uint32_t ncol,
+                      uint32_t naux)
+{
+    return video_open(b, width, height, refresh, ncol, naux, NULL);
+}
+int voodoo_video_open_request(struct voodoo_board *b, const struct cm_voodoo_video *request)
+{
+    if (!request) return -EINVAL_;
+    /* A private seed mode supplies only pre-entry diagnostics. The original
+     * entry receives untouched ordinals and chooses the actual timing. */
+    return video_open(b, 640, 480, 60, request->ncol, request->naux, request);
 }
 
 /* sst1InitVgaPassCtrl (cvg util.c:338-364, initvg util.c:219-239). */

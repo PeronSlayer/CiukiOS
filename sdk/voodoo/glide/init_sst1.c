@@ -118,46 +118,33 @@ FxBool initDeviceSelect(FxU32 device) { return device == 0 && !cm_voodoo_glide_b
 FxU32 initNumBoardsInSystem(void) { return cm_voodoo_glide_board() ? 0 : 1; }
 void initClose(void) { cm_voodoo_glide_close(); }
 
-/* fx-voodoo12 round 3: the client's part of initvg/video.c:801-975
- * sst1InitFindVideoTimingStruct, which reads the environment: the
- * SST_SCREENREZ (:884-899, an unknown value is 640x480) and
- * SST_SCREENREFRESH (:900-915, an unknown value is 60 Hz) overrides and the
- * 512x384 rule (:922-931: 60 Hz only with SST_ARCADE, otherwise 72 Hz). The
- * kernel picks the timing with Glide's per-resolution fallbacks
- * (voodoo_hw.c voodoo_find_mode). */
-static void sst1_timing_overrides(uint32_t *w, uint32_t *h, uint32_t *hz)
-{
-    static const struct { int code; uint16_t w, h; } rez[] = {
-        {640, 640, 480}, {640400, 640, 400}, {800, 800, 600}, {512256, 512, 256}, {512, 512, 384}, {856, 856, 480},
-        {960, 960, 720}};
-    const char *e = cm_voodoo_glide_getenv("SST_SCREENREZ");
-    if (e) {
-        int v = atoi(e);
-        *w = 640u; *h = 480u;
-        for (unsigned i = 0; i < sizeof(rez) / sizeof(rez[0]); i++)
-            if (rez[i].code == v) { *w = rez[i].w; *h = rez[i].h; }
-    }
-    if ((e = cm_voodoo_glide_getenv("SST_SCREENREFRESH"))) {
-        int v = atoi(e);
-        *hz = v == 72 || v == 75 || v == 85 || v == 120 ? (uint32_t)v : 60u;
-    }
-    if (*w == 512u && *h == 384u && *hz == 60u && !cm_voodoo_glide_getenv("SST_ARCADE")) *hz = 72u;
-}
+/* Keep original timing selection and override precedence in the original
+ * kernel entry. The adapter only serializes its per-chip record. */
 FxBool initSetVideo(FxU32 hWnd, GrScreenResolution_t res, GrScreenRefresh_t refresh, InitColorFormat_t format,
                     InitOriginLocation_t origin, int ncol, int naux, int *xres, int *yres, int *stride,
                     sst1VideoTimingStruct *timing)
 {
-    uint32_t w, h, hz;
     (void)hWnd; (void)format; (void)origin; (void)ncol; (void)naux;
-    if (cm_voodoo_glide_mode((uint32_t)res, (uint32_t)refresh, timing ? timing->xDimension : 0u,
-                             timing ? timing->yDimension : 0u, 0u /* no refreshRate in SST-1's struct */, &w, &h, &hz))
-        return FXFALSE;
-    if (!timing) sst1_timing_overrides(&w, &h, &hz);
+    struct cm_voodoo_timing copy = {0};
+    if (timing) {
+        copy = (struct cm_voodoo_timing){
+            .mem_offset=timing->memOffset, .tiles_x_over2=timing->tilesInX_Over2,
+            .hsync_on=timing->hSyncOn, .hsync_off=timing->hSyncOff,
+            .vsync_on=timing->vSyncOn, .vsync_off=timing->vSyncOff,
+            .hback=timing->hBackPorch, .vback=timing->vBackPorch,
+            .width=timing->xDimension, .height=timing->yDimension,
+            .vfifo=timing->vFifoThreshold,
+            .memfifo={timing->memFifoEntries_1MB, timing->memFifoEntries_2MB, timing->memFifoEntries_4MB},
+            .ok16=timing->video16BPPIsOK, .ok24=timing->video24BPPIsOK};
+        memcpy(&copy.clock16_bits, &timing->clkFreq16bpp, sizeof(copy.clock16_bits));
+        memcpy(&copy.clock24_bits, &timing->clkFreq24bpp, sizeof(copy.clock24_bits));
+    }
     if (cm_voodoo_glide_opened) cm_voodoo_glide_close();
-    if (cm_voodoo_glide_open(w, h, hz, 2, 1)) return FXFALSE;
-    if (xres) *xres = (int)w;
-    if (yres) *yres = (int)h;
-    if (stride) *stride = 1024;      /* vgdrvr.c setVideo: "1024 always" */
+    if (cm_voodoo_glide_video((uint32_t)res, (uint32_t)refresh, 2, 1, timing ? &copy : NULL)) return FXFALSE;
+    const struct cm_voodoo_info *info = cm_voodoo_glide_info();
+    if (xres) *xres = (int)info->width;
+    if (yres) *yres = (int)info->height;
+    if (stride) *stride = 1024; /* original vgdrvr.c: "1024 always" */
     return FXTRUE;
 }
 void initRestoreVideo(void) { cm_voodoo_glide_close(); }

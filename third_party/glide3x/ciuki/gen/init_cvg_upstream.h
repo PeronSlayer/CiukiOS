@@ -315,7 +315,7 @@
 #pragma optimize ("",off)
 #endif
 
-/* MODIFIED by CiukiOS on 2026-12-20, GLIDE license 3.2(d):
+/* MODIFIED by CiukiOS on 2026-12-21, GLIDE license 3.2(d):
  * complete original initialization bodies and register declarations;
  * checked owned accesses, explicit board state and bounded waits.
  * See ciuki/PATCHES.md; original vendored bytes are unchanged. */
@@ -3413,7 +3413,7 @@ static __attribute__((unused, noinline)) FxBool vinit_cvg_sst1InitFillDeviceInfo
     if (info->tmus > 2)
         INIT_PRINTF((", TMU[2] Memory:%d", info->tmu_mem_mb[2]));
     INIT_PRINTF(("\n"));
-    if ((u->b->ini != NULL) == FXTRUE) {
+    if ((voodoo_ini_has_dac(u->b->ini)) == FXTRUE) {
         if((u->b->ini ? u->b->ini->iniDac : NULL) == NULL)
 	  INIT_PRINTF(("sst1DeviceInfo: Dac Type: Unknown"));
 	else
@@ -4396,7 +4396,7 @@ static __attribute__((unused, noinline)) FxBool vinit_cvg_sst1InitSetVidMode(str
     if(vinit_check(u, sstbase) == FXFALSE)
         return(FXFALSE);
 
-    if((u->b->ini != NULL) == FXTRUE) {
+    if((voodoo_ini_has_dac(u->b->ini)) == FXTRUE) {
         return(vinit_mode(u, video16BPP));
     } else {
         if((u->b->original_dac == SST_FBI_DACTYPE_ATT) ||
@@ -4455,7 +4455,7 @@ static __attribute__((unused, noinline)) FxBool vinit_cvg_sst1InitSetGrxClk(stru
     if(vinit_check(u, sstbase) == FXFALSE)
         return(FXFALSE);
 
-    if((u->b->ini != NULL) == FXTRUE) {
+    if((voodoo_ini_has_dac(u->b->ini)) == FXTRUE) {
         retVal = vinit_program(u, CG_INI_MEMCLOCK, sstGrxClk);
     } else {
         if((u->b->original_dac == SST_FBI_DACTYPE_ATT) ||
@@ -5547,7 +5547,7 @@ static __attribute__((unused, noinline)) FxBool vinit_cvg_sst1InitVideoBuffers(s
             return(FXFALSE);
     } else {
 #endif
-        if((u->b->ini != NULL) == FXTRUE) {
+        if((voodoo_ini_has_dac(u->b->ini)) == FXTRUE) {
             if(vinit_video_ini(u, sstbase, u->b->video_width,
               u->b->video_height,
               u->b->video_refresh, video16BPP) == FXFALSE)

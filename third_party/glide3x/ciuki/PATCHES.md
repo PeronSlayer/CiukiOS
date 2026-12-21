@@ -1,5 +1,48 @@
 # Kernel compilation views of pinned Glide h5
 
+## fx-tdfxfin Part 6: original video caller transport (2026-12-21)
+
+Pin unchanged: sezero/glide `2f226f0f9225ce8ee83e6a4a7042981e719d19ee`.
+No additional upstream function is transcribed or imported. The existing
+100 complete original functions remain the programming implementation.
+
+- `generate_init.py` now also extracts the 75 literal GETENV names from
+  hash-checked `glide3x/cvg/init/video.c` and
+  `glide3x/sst1/init/initvg/video.c` into `gen/video_settings.h`.
+  Both kernel and client use this single private string inventory. Original
+  string spelling is retained, including mixed-case resolution suffixes.
+- The generated `sst1InitUseVoodooFile` predicate tests actual DAC presence,
+  rather than equating a parsed CFG-only file with a custom DAC. Original
+  timing/clock/clear function bodies are otherwise unchanged. The owner
+  uses the same predicate at built-in/custom DAC service boundaries.
+- The platform owner receives raw original ordinals, all alternate timing
+  fields and binary32 clock bits, resolved strings and original INI text.
+  It validates the complete record before access and retains its own copy
+  through the session for later monitor/shutdown calls. Failed OPEN, CLOSE
+  and process exit retire the copy and parser. No client pointer survives.
+- The original video entry receives a mutable per-call timing copy; all
+  existing final mapper/storage checks, mandatory fresh-storage clearing,
+  bounded access supervision and deferred relay ownership remain. A copied
+  alternate does not grant a broader MMIO/PCI mapping or skip those checks.
+- Actual Glide2/3 SST-1/CVG init adapters now serialize their original types
+  instead of normalizing video selection independently. SST-1's timing has
+  `vFifoThreshold` but no `miscCtrl`/`refreshRate`/`tilesInX`; CVG has no
+  `tilesInX_Over2`/per-memory FIFO-entry fields. All present fields cross
+  the boundary. The original routines retain override precedence.
+- OPEN_VIDEO returns the original default gamma's actual control points,
+  keeping partial client GammaTable updates coherent even before an
+  explicit scalar/RGB call. The native fixture checks unchanged entries.
+- CFG-only client files now reach QUERY_INI/OPEN_INI as well. Their parser
+  supplies settings while original built-in DAC routines remain selected.
+  Payload cache inputs include the generated inventory.
+
+Native four-client fixtures exercise the real adapters, original bodies,
+copied owner lifetime, all 75 string slots, optional FIFO/buffer/clock/
+monitor paths, malformed records and allocation cleanup. The canonical
+i686/no-FPU and nm namespace checks remain required. This closes the
+missing video caller transport, not paired Voodoo1/2 authority, exact LFB
+events, explicit multisample semantics or inherited live VSA state.
+
 ## fx-tdfxfin Part 4: original register, information and clock lifecycle (2026-12-20)
 
 Pin: sezero/glide `2f226f0f9225ce8ee83e6a4a7042981e719d19ee`. The same

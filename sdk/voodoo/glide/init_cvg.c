@@ -107,73 +107,29 @@ FxBool sst1InitGetDeviceInfo(FxU32 *base, sst1DeviceInfoStruct *d)
 }
 
 /* ---- video ---------------------------------------------------------------- */
-/* sst1InitFindVideoTimingStruct (video.c:1021-1230) and
- * sst1InitConvertRefreshRate (:1232-1245): the timing the init library would
- * program for (res, refresh), after the SSTV2_SCREENREZ/SSTV2_SCREENREFRESH
- * overrides and the per-resolution SSTV2_REFRESH_<res> settings the Voodoo2
- * control panel writes; as width, height and refresh for the kernel's OPEN
- * (the kernel keeps the same SST_VREZ_* tables, voodoo_modes.inc). No SLI:
- * the *_NOSCANDOUBLE/72 Hz SLI variants of 512x384 are not reachable.
- * 0, or -1 for a resolution upstream does not support. */
-static uint32_t convert_refresh(int hz)
-{
-    switch (hz) {
-    case 75: return GR_REFRESH_75Hz;
-    case 85: return GR_REFRESH_85Hz;
-    case 120: return GR_REFRESH_120Hz;
-    default: return GR_REFRESH_60Hz;
-    }
-}
-static int find_timing(uint32_t rez, uint32_t refresh, uint32_t *w, uint32_t *h, uint32_t *hz)
-{
-    const char *e;
-    if ((e = sst1InitGetenv("SSTV2_SCREENREZ"))) {
-        switch (atoi(e)) {
-        case 512256: rez = GR_RESOLUTION_512x256; break;
-        case 512: rez = GR_RESOLUTION_512x384; break;
-        case 640400: rez = GR_RESOLUTION_640x400; break;
-        case 800: rez = GR_RESOLUTION_800x600; break;
-        case 856: rez = GR_RESOLUTION_856x480; break;
-        case 960: rez = GR_RESOLUTION_960x720; break;
-        case 1024: rez = GR_RESOLUTION_1024x768; break;
-        default: rez = GR_RESOLUTION_640x480; break;
-        }
-    }
-    if ((e = sst1InitGetenv("SSTV2_SCREENREFRESH"))) refresh = convert_refresh(atoi(e));
-    static const struct { uint32_t rez, w, h; const char *env; uint8_t r120, r85, r75, base; } table[] = {
-        {GR_RESOLUTION_512x256, 512, 256, NULL, 60, 60, 60, 60},
-        {GR_RESOLUTION_512x384, 512, 384, "SSTV2_REFRESH_512x384", 120, 85, 75, 60},
-        {GR_RESOLUTION_640x400, 640, 400, "SSTV2_REFRESH_640x400", 120, 85, 75, 70},
-        {GR_RESOLUTION_640x480, 640, 480, "SSTV2_REFRESH_640x480", 120, 85, 75, 60},
-        {GR_RESOLUTION_800x600, 800, 600, "SSTV2_REFRESH_800x600", 120, 85, 75, 60},
-        {GR_RESOLUTION_856x480, 856, 480, NULL, 60, 60, 60, 60},
-        {GR_RESOLUTION_960x720, 960, 720, "SSTV2_REFRESH_960x720", 60, 85, 75, 60},
-        {GR_RESOLUTION_1024x768, 1024, 768, "SSTV2_REFRESH_1024x768", 60, 85, 75, 60},
-    };
-    for (unsigned i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
-        if (table[i].rez != rez) continue;
-        if (table[i].env && (e = sst1InitGetenv((char *)table[i].env))) refresh = convert_refresh(atoi(e));
-        *w = table[i].w; *h = table[i].h;
-        *hz = refresh == GR_REFRESH_120Hz ? table[i].r120 : refresh == GR_REFRESH_85Hz ? table[i].r85 :
-              refresh == GR_REFRESH_75Hz ? table[i].r75 : table[i].base;
-        return 0;
-    }
-    return -1;
-}
+/* The complete original kernel caller selects and mutates timings. Pass
+ * untouched Glide ordinals and every field of a supplied alternate. */
 FxBool sst1InitVideoBuffers(FxU32 *base, GrScreenResolution_t res, GrScreenRefresh_t refresh, FxU32 ncol,
                             FxU32 naux, sst1VideoTimingStruct *timing, FxBool switch_pass_thru)
 {
-    uint32_t w, h, hz;
-    (void)switch_pass_thru;          /* the module's open flags decide (glue.h) */
+    (void)switch_pass_thru; /* the presenter's lease decides the relay */
     if (!base) return FXFALSE;
-    /* video.c:145-153: the caller's timing unless SSTV2_SCREENREZ or
-     * SSTV2_SCREENREFRESH is set, else the table selection. */
-    if (timing && !sst1InitGetenv("SSTV2_SCREENREZ") && !sst1InitGetenv("SSTV2_SCREENREFRESH")) {
-        if (cm_voodoo_glide_mode((uint32_t)res, (uint32_t)refresh, timing->xDimension, timing->yDimension,
-                                 timing->refreshRate, &w, &h, &hz)) return FXFALSE;
-    } else if (find_timing((uint32_t)res, (uint32_t)refresh, &w, &h, &hz)) return FXFALSE;
+    struct cm_voodoo_timing copy = {0};
+    if (timing) {
+        copy = (struct cm_voodoo_timing){
+            .mem_offset=timing->memOffset, .tiles_x=timing->tilesInX,
+            .hsync_on=timing->hSyncOn, .hsync_off=timing->hSyncOff,
+            .vsync_on=timing->vSyncOn, .vsync_off=timing->vSyncOff,
+            .hback=timing->hBackPorch, .vback=timing->vBackPorch,
+            .width=timing->xDimension, .height=timing->yDimension, .refresh=timing->refreshRate,
+            .misc=timing->miscCtrl, .vfifo=timing->vFifoThreshold,
+            .ok16=timing->video16BPPIsOK, .ok24=timing->video24BPPIsOK};
+        memcpy(&copy.clock16_bits, &timing->clkFreq16bpp, sizeof(copy.clock16_bits));
+        memcpy(&copy.clock24_bits, &timing->clkFreq24bpp, sizeof(copy.clock24_bits));
+    }
     if (cm_voodoo_glide_opened) cm_voodoo_glide_close();
-    return cm_voodoo_glide_open(w, h, hz, ncol, naux) ? FXFALSE : FXTRUE;
+    return cm_voodoo_glide_video((uint32_t)res, (uint32_t)refresh, ncol, naux, timing ? &copy : NULL) ?
+        FXFALSE : FXTRUE;
 }
 /* Glide changes the buffer allocation only for the triple-buffer read
  * workaround (glfb.c grLfbReadRegion); the kernel fixes the layout at OPEN. */

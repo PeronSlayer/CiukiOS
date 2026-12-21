@@ -13,8 +13,8 @@
  * Differences from upstream, all of them bounds: every busy-wait has a
  * clock deadline and a read cap (upstream loops forever); a failed wait
  * marks the board faulted and later calls only perform the relay-safe
- * exit; settings come from the copied original INI, with no process
- * environment access. SLI is absent (one board). Built-in DAC detection and custom INI clock/mode
+ * exit; settings come from copied original INI/video arguments, with no
+ * process environment access. SLI is absent (one board). Built-in DAC detection and custom INI clock/mode
  * transactions, rendering defaults, idle/reset, resolution, gamma tables,
  * FIFO/LFB/relay and Voodoo2 silicon/delay/monitor routines now execute
  * complete original source through checked kernel callbacks. Register
@@ -80,6 +80,7 @@ const struct voodoo_clk *voodoo_clock_params(enum voodoo_chip, enum voodoo_dac, 
 struct voodoo_board {
     struct voodoo_io io;
     struct cg_ini *ini;             /* owned by the detection/session caller */
+    const struct cm_voodoo_video *video; /* owner's retained copied settings */
     uint16_t device;
     uint8_t revision;
     enum voodoo_chip chip;
@@ -144,6 +145,10 @@ int voodoo_board_init_ini(struct voodoo_board *, const struct voodoo_io *, uint1
  * stays where it is; voodoo_relay() moves it. ncol 2..3, naux 0..1. */
 int voodoo_video_open(struct voodoo_board *, uint32_t width, uint32_t height, uint32_t refresh, uint32_t ncol,
                       uint32_t naux);
+struct cm_voodoo_video;
+/* Validated, exclusively owned OPEN_VIDEO copy. The complete original
+ * caller receives its raw mode ordinals and optional mutable timing. */
+int voodoo_video_open_request(struct voodoo_board *, const struct cm_voodoo_video *);
 /* sst1InitMonitorDetect (Voodoo2, after the relay went to the board):
  * sets board->monitor 0/1; Voodoo Graphics has no such routine (0). */
 int voodoo_monitor_detect(struct voodoo_board *);

@@ -212,6 +212,27 @@ static void ini_binding(const char *path)
     fprintf(stderr, "copied custom INI binding: detection, owned allocator, live session, foreign refusal, exit and bad size PASS\n");
 }
 
+static void video_binding(void)
+{
+    struct cm_voodoo_video *v = calloc(1, sizeof(*v) + 3u);
+    CHECK(v != NULL); if (!v) return;
+    v->resolution = 7; v->ncol = 2; v->naux = 1;
+    for (unsigned i = 0; i < CM_VOODOO_VIDEO_SETTINGS; i++)
+        if (!strcmp(cm_voodoo_video_settings[i], "SSTV2_SCREENREFRESH")) v->setting_bytes[i] = 3;
+    memcpy(v->data, "85", 3);
+    CHECK(!call(&thread_a, CM_VOODOO_OPEN_VIDEO, v, sizeof(*v) + 3u, v));
+    CHECK(v->info.width == 640 && v->info.height == 480 && v->info.refresh == 85);
+    CHECK(logged("mode=640x480@85"));
+    CHECK(call(&thread_b, CM_VOODOO_OPEN_VIDEO, v, sizeof(*v) + 3u, NULL) == -16);
+    display_addin_process_exit(&proc_a); /* frees the retained copy and arena */
+    CHECK(!monitor_3d() && !vm_enable(&model));
+    uint64_t writes = model.writes;
+    CHECK(call(&thread_a, CM_VOODOO_OPEN_VIDEO, v, sizeof(*v) + 2u, NULL) == -22);
+    CHECK(model.writes == writes);
+    free(v);
+    fprintf(stderr, "copied original video binding: raw ordinals, settings, log output, foreign refusal, process-exit retirement and malformed size PASS\n");
+}
+
 static void add_function(uint16_t vendor, uint16_t device, uint8_t dev, uint32_t bar0)
 {
     functions[function_count++] = (struct pci_func){.bus = 1, .dev = dev, .fn = 0, .vendor = vendor, .device = device,
@@ -287,6 +308,7 @@ int main(int argc, char **argv)
     CHECK(call(&thread_b, CM_VOODOO_QUERY, &info, sizeof(info), &info) == 0);    /* kept: no board access */
     CHECK(info.fbi_mb == 4 && info.tmus == 2 && model.reads == reads && model.writes == writes);
     if (argc > 1) ini_binding(argv[1]);
+    video_binding();
 
     /* record bounds: wrong kind, oversized, bad size */
     struct ciuki_w32_render3d_args bad = {.action = CIUKI_R3D_DRM, .kind = CIUKI_DRM_OPEN, .token = CIUKI_DRM_VOODOO_TOKEN,

@@ -43,6 +43,8 @@ struct voodoo_found { uint32_t dac, fbi_mb, tmus, tmu_mb[2]; };
 struct voodoo_owner {
     struct voodoo_board board;
     struct cg_ini *ini;             /* exclusive live session's parsed copy */
+    struct cm_voodoo_video *video;  /* exclusively owned copy, never a user pointer */
+    struct cg_ini_memory video_memory;
     struct voodoo_verifier verifier;
     struct voodoo_display display;
     struct voodoo_io io;
@@ -116,6 +118,8 @@ void voodoo_owner_info(const struct voodoo_owner *, struct cm_voodoo_info *);
 int voodoo_owner_control(struct voodoo_owner *, uint32_t session, unsigned command, void *data, uint32_t bytes);
 int voodoo_owner_control_ini(struct voodoo_owner *, uint32_t session, unsigned command, void *data, uint32_t bytes,
                              const struct cg_ini_memory *);
+int voodoo_owner_control_video(struct voodoo_owner *, uint32_t session, void *, uint32_t bytes,
+                               const struct cg_ini_memory *);
 
 /* Decision 5: of the 3D-only boards found, the first in bus order is used;
  * the others are reported and left alone. Returns the index or -1. */

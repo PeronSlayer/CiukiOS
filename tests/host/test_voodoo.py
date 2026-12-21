@@ -241,6 +241,13 @@ class VoodooOwner(unittest.TestCase):
         The fixture calls no pointer-sized x86 upstream rendering adapter;
         native sanitizers exercise the client and original kernel bodies.
         """
+        self._original_client_native('gamma')
+
+    def test_original_video_client_native(self):
+        """Complete original timing/settings callers, including CFG-only INI."""
+        self._original_client_native('video')
+
+    def _original_client_native(self, kind):
         recipe = runpy.run_path(str(ROOT / 'sdk/voodoo/glide/recipe.py'))
         for chip in ('sst1', 'cvg', 'g2-sst1', 'g2-cvg'):
             with self.subTest(chip=chip):
@@ -254,16 +261,21 @@ class VoodooOwner(unittest.TestCase):
                     run([*base, *recipe['flags'](ROOT, chip, source), '-Wno-pointer-to-int-cast',
                          '-Wno-int-to-pointer-cast', '-c', source, '-o', obj])
                     objects.append(obj)
-                context = ROOT / 'tests/host/voodoo_gamma_context.c'
+                context = ROOT / ('tests/host/voodoo_' + kind + '_context.c')
                 obj = Path(self.temp.name) / (chip + '-context.o')
                 run([*base, *recipe['flags'](ROOT, chip, context), '-c', context, '-o', obj])
                 objects.append(obj)
-                binary = Path(self.temp.name) / ('gamma-' + chip)
+                binary = Path(self.temp.name) / (kind + '-' + chip)
                 run([*base, '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-unused-function',
                      *recipe['defines'](chip), '-I', ROOT, '-I', ROOT / 'src/kernel/include', '-I', VOODOO,
-                     ROOT / 'tests/host/voodoo_gamma_test.c',
+                     ROOT / ('tests/host/voodoo_' + kind + '_test.c'),
                      *[VOODOO / (s + '.c') for s in SOURCES], *objects, '-Wl,--gc-sections', '-lm', '-o', binary])
                 run([binary])
+                names = [line.split()[-1] for line in subprocess.check_output(
+                    ['nm', '-g', '--defined-only', binary], text=True).splitlines() if line.split()]
+                private = [n for n in names if n.startswith(('cg_ini_', 'voodoo_ini_'))]
+                self.assertEqual(len(private), len(set(private)))
+                print(chip + ': nm kernel/client INI namespaces have no duplicate external definition PASS', flush=True)
 
     def test_kernel_objects(self):
         spec = importlib.util.spec_from_file_location('kernel_flags', ROOT / 'scripts/build_kernel.py')

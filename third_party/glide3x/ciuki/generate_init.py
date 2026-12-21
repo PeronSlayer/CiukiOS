@@ -175,7 +175,7 @@ def render(chip):
                 b = b.replace('sst1CurrentBoard->' + old, 'u->b->' + new)
                 b = b.replace('info->' + old, 'info->' + new)
             b = b.replace('sst1DeviceInfoStruct', 'struct voodoo_board')
-            b = b.replace('sst1InitUseVoodooFile', '(u->b->ini != NULL)')
+            b = b.replace('sst1InitUseVoodooFile', '(voodoo_ini_has_dac(u->b->ini))')
             b = re.sub(r'\biniDac\b', '(u->b->ini ? u->b->ini->iniDac : NULL)', b)
             b = re.sub(r'\b(rb_tbl|g_tbl)\b', r'u->b->\1', b)
             b = b.replace('sst1ClkTimingStruct', 'struct voodoo_init_clock')
@@ -393,7 +393,7 @@ def render(chip):
         tables.append('static const struct voodoo_init_timing ' + prefix + '_timing_' + name + ' = {\n' +
                       '\n'.join('    .' + field + ' = ' + value.strip() + ',' for field, value in zip(fields, values)) + '\n};')
     parts = [*notices,
-             '/* MODIFIED by CiukiOS on 2026-12-20, GLIDE license 3.2(d):\n'
+             '/* MODIFIED by CiukiOS on 2026-12-21, GLIDE license 3.2(d):\n'
              ' * complete original initialization bodies and register declarations;\n'
              ' * checked owned accesses, explicit board state and bounded waits.\n'
              ' * See ciuki/PATCHES.md; original vendored bytes are unchanged. */',
@@ -407,6 +407,21 @@ def render(chip):
     return '\n'.join(line.rstrip() for line in '\n'.join(parts).splitlines()) + '\n'
 
 
+def video_settings():
+    # GETENV operands in both complete video units are string literals.
+    # Use their original spelling (including CVG's mixed-case resolutions).
+    names = set()
+    for path in ('glide3x/cvg/init/video.c', 'glide3x/sst1/init/initvg/video.c'):
+        source = read(path)
+        names.update(re.findall(r'GETENV\(\s*\(*\s*"([^"]+)"', source))
+    return ('/* Generated from hash-checked original Glide video.c units. */\n'
+            '#ifndef CIUKI_VOODOO_VIDEO_SETTINGS_H\n#define CIUKI_VOODOO_VIDEO_SETTINGS_H\n'
+            '#define CM_VOODOO_VIDEO_SETTINGS ' + str(len(names)) + 'u\n'
+            'static const char *const cm_voodoo_video_settings[CM_VOODOO_VIDEO_SETTINGS] '
+            '__attribute__((unused)) = {\n' +
+            ''.join('    "' + name + '",\n' for name in sorted(names)) + '};\n#endif\n')
+
+
 if __name__ == '__main__':
     for chip in ('sst1', 'cvg'):
         path = ROOT / ('ciuki/gen/init_' + chip + '_upstream.h')
@@ -416,3 +431,10 @@ if __name__ == '__main__':
                 raise SystemExit('stale ' + str(path))
         else:
             path.write_text(result)
+    path = ROOT / 'ciuki/gen/video_settings.h'
+    result = video_settings()
+    if '--check' in sys.argv:
+        if not path.exists() or path.read_text() != result:
+            raise SystemExit('stale ' + str(path))
+    else:
+        path.write_text(result)

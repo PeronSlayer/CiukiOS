@@ -313,6 +313,7 @@ static uint32_t max_bytes(unsigned command)
     case CM_VOODOO_READ_BUFFER: return sizeof(struct cm_voodoo_read_buffer) + 1024u * 768u * 2u;
     case CM_VOODOO_GAMMA: return sizeof(struct cm_voodoo_gamma);
     case CM_VOODOO_GAMMA_VALUE: return sizeof(struct cm_voodoo_gamma_value) + CM_VOODOO_INI_MAX_TEXT;
+    case CM_VOODOO_OPEN_VIDEO: return sizeof(struct cm_voodoo_video) + CM_VOODOO_INI_MAX_TEXT;
     case CM_VOODOO_QUERY_INI:
     case CM_VOODOO_OPEN_INI: return sizeof(struct cm_voodoo_ini) + CM_VOODOO_INI_MAX_TEXT;
     default: return 0;
@@ -427,8 +428,12 @@ uint32_t voodoo_render3d_call(struct proc_thread *t, struct ciuki_w32_render3d_a
             if (command == CM_VOODOO_QUERY_INI || command == CM_VOODOO_OPEN_INI) {
                 const struct cg_ini_memory memory = {&ini_memory, ini_allocate, ini_release};
                 e = voodoo_owner_control_ini(owner_storage, pid, command, k, bytes, &memory);
+            } else if (command == CM_VOODOO_OPEN_VIDEO) {
+                const struct cg_ini_memory memory = {&ini_memory, ini_allocate, ini_release};
+                e = voodoo_owner_control_video(owner_storage, pid, k, bytes, &memory);
             } else e = voodoo_owner_control(owner_storage, pid, command, k, bytes);
-            if (command == CM_VOODOO_OPEN || command == CM_VOODOO_OPEN_INI) log_open(e, pid, k);
+            if (command == CM_VOODOO_OPEN || command == CM_VOODOO_OPEN_INI || command == CM_VOODOO_OPEN_VIDEO)
+                log_open(e, pid, k);
             if (owner_storage->stats.detects != detects) log_detect(e, pid);
             if (owner_storage->state == VOODOO_LOST && owner_storage->session == pid && !lost_logged) {
                 klog("[voodoo] lost pid=%u reason=%s", pid, owner_storage->lost_reason ? owner_storage->lost_reason : "-");

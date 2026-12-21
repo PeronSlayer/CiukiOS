@@ -464,6 +464,8 @@ FAMILIES = [
           "Part 5 retains 17 further complete original video/timing/gamma/runtime-PLL/Canopus functions (100 total), "
           "with private integer-only math, mutable timing isolation, nonlinear gamma and original-video access-failure fixtures; "
           "its continuation connects actual Glide2x/Glide3x scalar/RGB gamma callers to those original kernel bodies through copied values/settings; "
+          "Part 6 connects raw original video callers, complete alternate timings and all 75 copied video settings, including CFG-only files, "
+          "with native four-client and binding/lifetime fixtures; "
           "whole remaining initialization and exact arbitrary LFB store events remain incomplete",
           "partial", "fx-voodoo12 round 3: WineD3D over the board's Mesa 6.2.1 fxMesa as Direct3D's second adapter (DirectDraw "
           "non-display device, D3D8/9 adapter 1), feature level 6 (Voodoo2) / 5 (Voodoo Graphics) from the measured GL strings, "

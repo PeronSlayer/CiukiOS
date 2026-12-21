@@ -16,6 +16,7 @@
  * Round 4: the chip model computes the pixel pipeline (voodoo_model.h), so
  * the Gouraud, lower-left-origin and textured triangles are checked pixel
  * by pixel against colours worked out from the vertices (xcheck). */
+#include "voodoo_transport.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -63,9 +64,9 @@ static int transport(unsigned command, void *record, uint32_t bytes)
     }
     /* The kernel's own bring-up at OPEN renders anywhere (memory sizing);
      * the safety counters cover what follows it, Glide's streams. */
-    if (command == CM_VOODOO_OPEN) m.check = 0;
-    int e = voodoo_owner_control(&owner, PID, command, k, bytes);
-    if (command == CM_VOODOO_OPEN && !e) {
+    if ((command == CM_VOODOO_OPEN || command == CM_VOODOO_OPEN_VIDEO || command == CM_VOODOO_OPEN_INI)) m.check = 0;
+    int e = voodoo_host_control(&owner, PID, command, k, bytes);
+    if ((command == CM_VOODOO_OPEN || command == CM_VOODOO_OPEN_VIDEO || command == CM_VOODOO_OPEN_INI) && !e) {
         m.check = 1;
         open_fifo_violations = m.fifo_violations;
     }
@@ -262,7 +263,7 @@ static void scenario_fullscreen(void)
     CHECK(owner.state == VOODOO_SESSION && owner.fullscreen && monitor_3d());
     CHECK(desk.acquires == 1);
     /* round 3: QUERY reports the memory from the kernel's detection, no probe OPEN */
-    CHECK(commands[CM_VOODOO_OPEN - 0x50] == 1 && cm_voodoo_glide_stats.probe_opens == 0);
+    CHECK(commands[CM_VOODOO_OPEN_VIDEO - 0x50] == 1 && cm_voodoo_glide_stats.probe_opens == 0);
     CHECK(owner.stats.detects == 1 && commands[CM_VOODOO_QUERY - 0x50] >= 1);
 
     /* flat triangles (Glide 3 vertex layout, constant colour) */

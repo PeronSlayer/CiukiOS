@@ -889,3 +889,34 @@ does not receive every process/registry or CFG-only video setting. The new
 gamma request transports its four gamma settings only. Complete generated
 kernel video bodies and direct INI fixtures do not establish that missing
 caller transport or its optional branches.
+
+## fx-tdfxfin Part 6: copied original video callers
+
+Research before implementation (2026-12-21) rechecks pinned Glide
+[CVG video.c:115–180](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/cvg/init/video.c#L115-L180)
+and [SST-1 video.c:160–235](https://github.com/sezero/glide/blob/2f226f0f9225ce8ee83e6a4a7042981e719d19ee/glide3x/sst1/init/initvg/video.c#L160-L235).
+The original entries select and mutate the complete alternate timing, with
+process/registry/file overrides taking precedence where the original caller
+specifies. Sending just normalized width/height/refresh discards that behavior.
+Carry raw resolution/refresh ordinals, every timing field (float clocks as
+binary32 bits), and resolved setting strings over a private copied request.
+Generate the setting inventory from the hash-checked original video units;
+retain it for the session, including later monitor/shutdown callees. Validate
+the complete request before access, and check final allocation geometry before
+the memory mapper can expose it. CFG-only files use built-in DAC programming;
+the presence of settings does not imply a custom DAC. Initialization of newly
+assigned storage remains mandatory under the existing isolation policy.
+Return the actual original default gamma control points too; the client
+must preserve untouched entries in a partial GammaTable update rather
+than assuming a different default ramp.
+
+The connected primary-source repository also supplied original CVG
+`sli.c:35–100`, h5 `lin_mode.c:265–345` and Linux v6.2 `tdfx_drv.c:35–90`.
+Paired initialization needs real peer PCI/BAR ownership and whole original
+setup/shutdown, while live VSA adoption needs inherited decode/sample storage.
+Those transactions cannot be supplied by removing the existing refusal.
+The [ARB multisample specification](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_multisample.txt)
+and [Mesa 7.11.2 archive](https://archive.mesa3d.org/older-versions/7.x/7.11.2/)
+still distinguish explicit multisample semantics from forced FSAA. The
+read-only Resource Kit display-driver and secondary-display sections provide
+platform context only. No private text is redistributed.

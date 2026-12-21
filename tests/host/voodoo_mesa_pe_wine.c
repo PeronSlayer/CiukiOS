@@ -14,6 +14,7 @@
  * fxMesa's GR_ORIGIN_LOWER_LEFT selects, so GL window row y is screen row
  * 479 - y; tests/host/voodoo_mesa_test.c checks every pixel exactly).
  * Output: one line per check, exit code 0 when all pass. */
+#include "voodoo_transport.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -57,9 +58,9 @@ static int transport(void *opaque, unsigned command, void *record, size_t bytes)
         k = malloc(bytes);
         memcpy(k, record, bytes);
     }
-    if (command == CM_VOODOO_OPEN) m.check = 0;
-    int e = voodoo_owner_control(&owner, 93u, command, k, (uint32_t)bytes);
-    if (command == CM_VOODOO_OPEN && !e) m.check = 1;
+    if ((command == CM_VOODOO_OPEN || command == CM_VOODOO_OPEN_VIDEO || command == CM_VOODOO_OPEN_INI)) m.check = 0;
+    int e = voodoo_host_control(&owner, 93u, command, k, (uint32_t)bytes);
+    if ((command == CM_VOODOO_OPEN || command == CM_VOODOO_OPEN_VIDEO || command == CM_VOODOO_OPEN_INI) && !e) m.check = 1;
     if (bytes) {
         memcpy(record, k, bytes);
         free(k);

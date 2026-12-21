@@ -26,6 +26,7 @@
  *               frames reach the window, an activation does not take the
  *               board back until the program asks (GR_CONTROL_ACTIVATE /
  *               grEnable(GR_PASSTHRU)); a NULL hWnd is the active window. */
+#include "voodoo_transport.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -78,9 +79,9 @@ static int transport(unsigned command, void *record, uint32_t bytes)
 {
     void *k = NULL;
     if (bytes) { k = malloc(bytes); memcpy(k, record, bytes); }
-    if (command == CM_VOODOO_OPEN) m.check = 0;
-    int e = voodoo_owner_control(&owner, PID, command, k, bytes);
-    if (command == CM_VOODOO_OPEN && !e) { m.check = 1; open_fifo_violations = m.fifo_violations; }
+    if ((command == CM_VOODOO_OPEN || command == CM_VOODOO_OPEN_VIDEO || command == CM_VOODOO_OPEN_INI)) m.check = 0;
+    int e = voodoo_host_control(&owner, PID, command, k, bytes);
+    if ((command == CM_VOODOO_OPEN || command == CM_VOODOO_OPEN_VIDEO || command == CM_VOODOO_OPEN_INI) && !e) { m.check = 1; open_fifo_violations = m.fifo_violations; }
     if (bytes) { memcpy(record, k, bytes); free(k); }
     if (e && !last_error && command != CM_VOODOO_RELAY) {
         last_error = e;

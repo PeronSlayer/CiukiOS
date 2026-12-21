@@ -929,14 +929,9 @@ int cm_voodoo_glide_mode(uint32_t resolution, uint32_t refresh, uint32_t tw, uin
     *width = w[resolution]; *height = h[resolution]; *hz = r[refresh];
     return 0;
 }
-int cm_voodoo_glide_open(uint32_t width, uint32_t height, uint32_t refresh, uint32_t ncol, uint32_t naux)
+static int session_open(const struct cm_voodoo_info *result)
 {
-    union { struct cm_voodoo_open o; struct cm_voodoo_info i; } u;
-    memset(&u, 0, sizeof(u));
-    u.o = (struct cm_voodoo_open){width, height, refresh, ncol, naux, io.open_flags};
-    int e = configured_call(CM_VOODOO_OPEN, &u, sizeof(u.i));
-    if (e) return e;
-    info = u.i;
+    info = *result;
     board_known = 1;
     failed = 0;
     batch.words = 0;
@@ -946,8 +941,8 @@ int cm_voodoo_glide_open(uint32_t width, uint32_t height, uint32_t refresh, uint
     win.kind = K_NONE; win.wide = win.strict = 0;
     win.locks = win.write_open = win.deferred = win.in_lock = 0;
     cm_voodoo_glide_epoch++;
-    /* The kernel loads the gamma 1.0 ramp at OPEN (voodoo_gamma with NULL
-     * tables); sst1InitGammaTable changes entries of this shadow. */
+    /* Legacy OPEN carries no table. OPEN_VIDEO replaces this legacy seed
+     * with the actual loaded control points before a partial table update. */
     for (unsigned i = 0; i < 32; i++) gamma_shadow[0][i] = gamma_shadow[1][i] = gamma_shadow[2][i] = (uint8_t)(i * 255u / 31u);
 #if defined(CIUKI_GLIDE_CVG)
     ring_words = (info.fifo_bytes < RING_MAX_BYTES ? info.fifo_bytes : RING_MAX_BYTES) / 4u;
@@ -955,6 +950,55 @@ int cm_voodoo_glide_open(uint32_t width, uint32_t height, uint32_t refresh, uint
 #endif
     cm_voodoo_glide_opened = 1;
     return 0;
+}
+int cm_voodoo_glide_open(uint32_t width, uint32_t height, uint32_t refresh, uint32_t ncol, uint32_t naux)
+{
+    union { struct cm_voodoo_open o; struct cm_voodoo_info i; } u;
+    memset(&u, 0, sizeof(u));
+    u.o = (struct cm_voodoo_open){width, height, refresh, ncol, naux, io.open_flags};
+    int e = configured_call(CM_VOODOO_OPEN, &u, sizeof(u.i));
+    return e ? e : session_open(&u.i);
+}
+int cm_voodoo_glide_video(uint32_t resolution, uint32_t refresh, uint32_t ncol, uint32_t naux,
+                          const struct cm_voodoo_timing *timing)
+{
+    struct cm_voodoo_video *request = calloc(1, sizeof(*request));
+    if (!request) return -12;
+    request->resolution = resolution; request->refresh = refresh;
+    request->ncol = ncol; request->naux = naux; request->flags = io.open_flags;
+    if (timing) { request->timing = *timing; request->timing_present = 1; }
+    uint32_t used = 0;
+    int e = 0;
+    for (unsigned i = 0; i < CM_VOODOO_VIDEO_SETTINGS && !e; i++) {
+        const char *value = cm_voodoo_glide_getenv(cm_voodoo_video_settings[i]);
+        if (!value) continue;
+        size_t count = strlen(value) + 1u;
+        if (count > CM_VOODOO_INI_MAX_TEXT - used) { e = -E_INVAL; break; }
+        struct cm_voodoo_video *grown = realloc(request, sizeof(*request) + used + count);
+        if (!grown) { e = -12; break; }
+        request = grown; request->setting_bytes[i] = (uint32_t)count;
+        memcpy(request->data + used, value, count); used += (uint32_t)count;
+    }
+    uint32_t text_bytes = 0;
+    const char *text = cm_voodoo_ini_configuration(&text_bytes);
+    if (!e && text_bytes > CM_VOODOO_INI_MAX_TEXT - used) e = -E_INVAL;
+    if (!e && text_bytes) {
+        struct cm_voodoo_video *grown = realloc(request, sizeof(*request) + used + text_bytes);
+        if (!grown) e = -12;
+        else {
+            request = grown; request->text_bytes = text_bytes;
+            memcpy(request->data + used, text, text_bytes); used += text_bytes;
+        }
+    }
+    if (!e) e = call(CM_VOODOO_OPEN_VIDEO, request, (uint32_t)sizeof(*request) + used);
+    if (!e) {
+        e = session_open(&request->info);
+        memcpy(gamma_shadow[0], request->table.red, 32);
+        memcpy(gamma_shadow[1], request->table.green, 32);
+        memcpy(gamma_shadow[2], request->table.blue, 32);
+    }
+    free(request);
+    return e;
 }
 uint32_t cm_voodoo_glide_ring_bytes(void)
 {

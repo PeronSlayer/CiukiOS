@@ -34,6 +34,7 @@
  *               path has no registry reader (only cvg/init/parse.c calls
  *               RegQueryValueEx), so the reader is never called; 60 Hz and
  *               the equal-channel gamma of grSstWinOpen (sst1 gsst.c:953) */
+#include "voodoo_transport.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -75,9 +76,9 @@ static int transport(void *opaque, unsigned command, void *record, size_t bytes)
         k = malloc(bytes);
         memcpy(k, record, bytes);
     }
-    if (command == CM_VOODOO_OPEN) m.check = 0;      /* the kernel's own bring-up renders anywhere */
-    int e = voodoo_owner_control(&owner, PID, command, k, (uint32_t)bytes);
-    if (command == CM_VOODOO_OPEN && !e) m.check = 1;
+    if ((command == CM_VOODOO_OPEN || command == CM_VOODOO_OPEN_VIDEO || command == CM_VOODOO_OPEN_INI)) m.check = 0;      /* the kernel's own bring-up renders anywhere */
+    int e = voodoo_host_control(&owner, PID, command, k, (uint32_t)bytes);
+    if ((command == CM_VOODOO_OPEN || command == CM_VOODOO_OPEN_VIDEO || command == CM_VOODOO_OPEN_INI) && !e) m.check = 1;
     if (bytes) {
         memcpy(record, k, bytes);
         free(k);

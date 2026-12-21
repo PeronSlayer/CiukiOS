@@ -12,6 +12,7 @@
 #ifndef CIUKI_VOODOO_WIRE_H
 #define CIUKI_VOODOO_WIRE_H
 #include <stdint.h>
+#include "../../../../../third_party/glide3x/ciuki/gen/video_settings.h"
 /* Family number in ciuki_drm_info.driver: fx-gpuhist round 25, 22, the next
  * free id after 21 (15 is the classic i915's CM_I915_DRIVER_ID, older). */
 #define CM_VOODOO_FAMILY 22u
@@ -32,6 +33,7 @@ enum {
     CM_VOODOO_OPEN_INI,        /* copied cm_voodoo_ini: detection + video, owned until CLOSE */
     CM_VOODOO_IDENTITY,        /* out: cm_voodoo_info; bound PCI identity only, no hardware access */
     CM_VOODOO_GAMMA_VALUE,     /* copied cm_voodoo_gamma_value; original Gamma/GammaRGB */
+    CM_VOODOO_OPEN_VIDEO,      /* copied original resolution/refresh/timing/settings */
 };
 struct cm_voodoo_info {
     uint32_t device, revision, dac, fbi_mb, tmus, tmu_mb[2];
@@ -74,5 +76,46 @@ struct cm_voodoo_ini {
     struct cm_voodoo_open open;       /* input for OPEN_INI only */
     uint32_t text_bytes;
     char text[];
+};
+/* Every field of the original per-chip timing, without native float or
+ * pointer alignment. SST-1 lacks tilesInX/refreshRate/miscCtrl;
+ * CVG lacks tilesInX_Over2 and the three memory-FIFO entry fields. */
+struct cm_voodoo_timing {
+    uint32_t mem_offset;
+    uint32_t tiles_x;
+    uint32_t tiles_x_over2;
+    uint32_t hsync_on;
+    uint32_t hsync_off;
+    uint32_t vsync_on;
+    uint32_t vsync_off;
+    uint32_t hback;
+    uint32_t vback;
+    uint32_t width;
+    uint32_t height;
+    uint32_t refresh;
+    uint32_t misc;
+    uint32_t vfifo;
+    uint32_t memfifo[3];
+    uint32_t ok16;
+    uint32_t ok24;
+    uint32_t clock16_bits;
+    uint32_t clock24_bits;
+};
+/* info is first for the existing OPEN output/logging convention. data holds
+ * each resolved setting (length includes its sole final NUL; zero absent),
+ * then original INI text. The validated owned copy lives through CLOSE. */
+struct cm_voodoo_video {
+    struct cm_voodoo_info info;
+    struct cm_voodoo_gamma table; /* output: actual original default gamma */
+    uint32_t resolution;
+    uint32_t refresh;
+    uint32_t ncol;
+    uint32_t naux;
+    uint32_t flags;
+    uint32_t timing_present;
+    struct cm_voodoo_timing timing;
+    uint32_t setting_bytes[CM_VOODOO_VIDEO_SETTINGS];
+    uint32_t text_bytes;
+    char data[];
 };
 #endif

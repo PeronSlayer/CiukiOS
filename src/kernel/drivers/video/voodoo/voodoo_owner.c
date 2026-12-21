@@ -272,7 +272,8 @@ int voodoo_owner_open(struct voodoo_owner *o, uint32_t session, const struct cm_
     bool fresh = !initialised(o);
     int e = fresh ? bring_up(o) : 0;
     if (!e) o->board.monitor = -1;
-    if (!e) e = voodoo_video_open(&o->board, a->width, a->height, a->refresh, a->ncol, a->naux);
+    if (!e) e = o->video ? voodoo_video_open_request(&o->board, o->video) :
+        voodoo_video_open(&o->board, a->width, a->height, a->refresh, a->ncol, a->naux);
     /* Round 2 point 7: no texel of an earlier session survives an OPEN. */
     if (!e) e = voodoo_clear_texture_memory(&o->board);
     if (!e && o->board.chip == VOODOO_CVG) e = voodoo_cmdfifo_enable(&o->board);
@@ -405,6 +406,8 @@ int voodoo_owner_close(struct voodoo_owner *o, uint32_t session)
     (void)shut_down(o);
     if (o->ini) { o->detected = false; o->detect_error = 0; }
     voodoo_ini_destroy(o->ini); o->ini = NULL; o->board.ini = NULL;
+    if (o->video) o->video_memory.free(o->video_memory.ctx, o->video);
+    o->video = NULL; o->board.video = NULL;
     o->state = VOODOO_IDLE; o->session = 0; o->ring_at = 0; o->fifo_free = 0;
     o->stats.closes++;
     return 0;
@@ -534,7 +537,6 @@ int voodoo_owner_control_ini(struct voodoo_owner *o, uint32_t session, unsigned 
     struct cg_ini *candidate = NULL;
     int e = voodoo_ini_parse(memory, o->device == 1, request->text, request->text_bytes, &candidate);
     if (e) return e;
-    if (!voodoo_ini_has_dac(candidate)) { voodoo_ini_destroy(candidate); return -EINVAL_; }
     /* No global pending configuration: detection consumes its own copy;
      * only an established session retains one, under the board mutex. */
     o->ini = candidate; o->detected = false; o->detect_error = 0;
@@ -545,6 +547,64 @@ int voodoo_owner_control_ini(struct voodoo_owner *o, uint32_t session, unsigned 
     if (e || command == CM_VOODOO_QUERY_INI) {
         voodoo_ini_destroy(o->ini); o->ini = NULL; o->board.ini = NULL;
         /* Default QUERY must not reuse memory/detection from a custom DAC. */
+        o->detected = false; o->detect_error = 0;
+    }
+    return e;
+}
+
+int voodoo_owner_control_video(struct voodoo_owner *o, uint32_t session, void *data, uint32_t bytes,
+                               const struct cg_ini_memory *memory)
+{
+    if (!o || !session || !data || !memory || !memory->alloc || !memory->free ||
+        bytes < sizeof(struct cm_voodoo_video)) return -EINVAL_;
+    struct cm_voodoo_video *request = data;
+    uint32_t rest = bytes - sizeof(*request), settings = 0;
+    if (rest > CM_VOODOO_INI_MAX_TEXT ||
+        request->ncol < 2u || request->ncol > 3u || request->naux > 1u ||
+        (request->flags & ~CM_VOODOO_OPEN_FULLSCREEN) || request->timing_present > 1u ||
+        (o->device == 1 && (request->ncol != 2u || request->naux != 1u))) return -EINVAL_;
+    for (unsigned i = 0; i < CM_VOODOO_VIDEO_SETTINGS; i++) {
+        uint32_t n = request->setting_bytes[i];
+        if (n > rest || (n && request->data[settings+n-1])) return -EINVAL_;
+        for (uint32_t j = 0; j + 1u < n; j++) if (!request->data[settings+j]) return -EINVAL_;
+        rest -= n; settings += n;
+    }
+    if (rest != request->text_bytes) return -EINVAL_;
+    if (request->timing_present) {
+        const struct cm_voodoo_timing *t = &request->timing;
+        /* Bound every later integer conversion before any board access.
+         * Final mapper/storage checks still follow original overrides. */
+        if (!t->width || t->width > 1024u || !t->height || t->height > 1024u ||
+            !t->mem_offset || t->mem_offset > 1024u || t->ok16 > 1u || t->ok24 > 1u ||
+            t->hsync_on > UINT16_MAX || t->hsync_off > UINT16_MAX ||
+            t->vsync_on > UINT16_MAX || t->vsync_off > UINT16_MAX ||
+            t->hback > UINT16_MAX || t->vback > UINT16_MAX || t->refresh > UINT16_MAX ||
+            t->misc > UINT16_MAX || t->vfifo > UINT16_MAX ||
+            t->memfifo[0] > UINT16_MAX || t->memfifo[1] > UINT16_MAX || t->memfifo[2] > UINT16_MAX ||
+            t->tiles_x > 32u || t->tiles_x_over2 > 16u ||
+            (!t->clock16_bits && t->ok16) || t->clock16_bits >= 0x4a800000u ||
+            (!t->clock24_bits && t->ok24) || t->clock24_bits >= 0x4a800000u) return -EINVAL_;
+    }
+    if (o->off || o->state == VOODOO_ABSENT) return -ENODEV_;
+    if (o->state != VOODOO_IDLE || o->ini || o->video) return -EBUSY_;
+    struct cg_ini *candidate = NULL;
+    int e = request->text_bytes ? voodoo_ini_parse(memory, o->device == 1, request->data + settings,
+                                                 request->text_bytes, &candidate) : 0;
+    if (e) return e;
+    struct cm_voodoo_video *owned = memory->alloc(memory->ctx, bytes);
+    if (!owned) { voodoo_ini_destroy(candidate); return -12; }
+    for (uint32_t i = 0; i < bytes; i++) ((unsigned char *)owned)[i] = ((const unsigned char *)request)[i];
+    o->ini = candidate; o->video = owned; o->video_memory = *memory;
+    const struct cm_voodoo_open open = {0, 0, 0, owned->ncol, owned->naux, owned->flags};
+    e = voodoo_owner_open(o, session, &open, &request->info);
+    if (!e) for (unsigned i = 0; i < 32; i++) {
+        request->table.red[i] = o->board.gamma[0][i];
+        request->table.green[i] = o->board.gamma[1][i];
+        request->table.blue[i] = o->board.gamma[2][i];
+    }
+    if (e) {
+        voodoo_ini_destroy(o->ini); o->ini = NULL; o->board.ini = NULL;
+        memory->free(memory->ctx, o->video); o->video = NULL; o->board.video = NULL;
         o->detected = false; o->detect_error = 0;
     }
     return e;

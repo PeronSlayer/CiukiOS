@@ -112,7 +112,7 @@ const char *cm_voodoo_ini_configuration(uint32_t *bytes)
     (void)cm_voodoo_ini_get("");
     struct ini_cache *current = __atomic_load_n(&cache, __ATOMIC_ACQUIRE);
     size_t count = 0;
-    const char *text = current && cg_ini_has_dac(current->settings) ? cg_ini_source(current->settings, &count) : NULL;
+    const char *text = current ? cg_ini_source(current->settings, &count) : NULL;
     *bytes = (uint32_t)count;
     return text;
 }

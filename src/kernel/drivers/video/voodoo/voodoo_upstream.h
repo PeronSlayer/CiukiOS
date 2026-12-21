@@ -182,6 +182,15 @@ static const char *vinit_getenv(struct voodoo_init *u, const char *name)
     if (u->fresh_storage && (!ini_strcmp(name, "SST_VIDEO_NOCLEAR") ||
         !ini_strcmp(name, "SSTV2_VIDEO_NOCLEAR") || !ini_strcmp(name, "SST_IGNORE_INIT_VIDEO") ||
         !ini_strcmp(name, "SSTV2_IGNORE_INIT_VIDEO"))) return NULL;
+    const struct cm_voodoo_video *video = u->b->video;
+    if (video) {
+        uint32_t at = 0;
+        for (unsigned i = 0; i < CM_VOODOO_VIDEO_SETTINGS; i++) {
+            if (!ini_strcmp(name, cm_voodoo_video_settings[i]))
+                return video->setting_bytes[i] ? video->data + at : NULL;
+            at += video->setting_bytes[i];
+        }
+    }
     return u->b->ini ? voodoo_ini_get(u->b->ini, name) : NULL;
 }
 static int vinit_atoi(struct voodoo_init *u, const char *text)
@@ -215,7 +224,7 @@ static int vinit_program(struct voodoo_init *u, enum cg_ini_program kind, const 
         fail(u->b, -EINVAL_, "original_init_clock"); return 0;
     }
     uint32_t khz = (uint32_t)scaled;
-    if (u->b->ini) {
+    if (voodoo_ini_has_dac(u->b->ini)) {
         if (kind == CG_INI_VIDEO && !u->b->mode) { fail(u->b, -EINVAL_, "original_init_video"); return 0; }
         struct cg_ini_hardware hardware = ini_hardware(u->b);
         bool missing = false;
@@ -252,7 +261,7 @@ static int vinit_program(struct voodoo_init *u, enum cg_ini_program kind, const 
 }
 static int vinit_mode(struct voodoo_init *u, unsigned video16)
 {
-    return !u->b->fault && !(u->b->ini ? ini_program(u->b, CG_INI_VIDEOMODE, video16, 0, 0, 0) :
+    return !u->b->fault && !(voodoo_ini_has_dac(u->b->ini) ? ini_program(u->b, CG_INI_VIDEOMODE, video16, 0, 0, 0) :
                            builtin_program(u->b, CG_INI_VIDEOMODE, NULL, video16 != 0));
 }
 static void *vinit_board_token(struct voodoo_init *u, unsigned index)

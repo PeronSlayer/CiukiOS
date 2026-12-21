@@ -25,6 +25,7 @@
  * 4x4 dither), so every pixel of the three triangles is checked against
  * the colour worked out from the vertices, in screen orientation (GL window
  * row y is screen row 479 - y). */
+#include "voodoo_transport.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -113,9 +114,9 @@ static int transport(void *opaque, unsigned command, void *record, size_t bytes)
         k = malloc(bytes);
         memcpy(k, record, bytes);
     }
-    if (command == CM_VOODOO_OPEN) m.check = 0;      /* the kernel's own bring-up renders anywhere */
-    int e = voodoo_owner_control(&owner, PID, command, k, (uint32_t)bytes);
-    if (command == CM_VOODOO_OPEN && !e) {
+    if ((command == CM_VOODOO_OPEN || command == CM_VOODOO_OPEN_VIDEO || command == CM_VOODOO_OPEN_INI)) m.check = 0;      /* the kernel's own bring-up renders anywhere */
+    int e = voodoo_host_control(&owner, PID, command, k, (uint32_t)bytes);
+    if ((command == CM_VOODOO_OPEN || command == CM_VOODOO_OPEN_VIDEO || command == CM_VOODOO_OPEN_INI) && !e) {
         m.check = 1;
         open_fifo_violations = m.fifo_violations;
     }
@@ -659,7 +660,7 @@ static void scenario(int fullscreen, int refuse)
     int board_shows = fullscreen && !refuse;
     CHECK(owner.state == VOODOO_SESSION && owner.fullscreen == board_shows && monitor_3d() == board_shows);
     CHECK(desk.acquires == board_shows);
-    CHECK(commands[CM_VOODOO_OPEN - 0x50] >= 1);
+    CHECK(commands[CM_VOODOO_OPEN_VIDEO - 0x50] >= 1);
     if (fullscreen && !refuse) report_strings();
     frame();
     check_frame(1, "back");

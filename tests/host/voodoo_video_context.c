@@ -1,0 +1,45 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * Invoke the actual per-chip init adapter with its original types. */
+#define FX_DLL_DEFINITION 1
+#include <3dfx.h>
+#include <fxdll.h>
+#include <glide.h>
+#include "fxglide.h"
+#include "../../sdk/voodoo/glide/glue_internal.h"
+#include <assert.h>
+#include <string.h>
+struct _GlideRoot_s _GlideRoot;
+
+int test_video(unsigned resolution, unsigned rate, const struct cm_voodoo_timing *input)
+{
+    sst1VideoTimingStruct t = {0};
+    if (input) {
+        t.hSyncOn=input->hsync_on; t.hSyncOff=input->hsync_off;
+        t.vSyncOn=input->vsync_on; t.vSyncOff=input->vsync_off;
+        t.hBackPorch=input->hback; t.vBackPorch=input->vback;
+        t.xDimension=input->width; t.yDimension=input->height;
+        t.memOffset=input->mem_offset; t.vFifoThreshold=input->vfifo;
+        t.video16BPPIsOK=input->ok16; t.video24BPPIsOK=input->ok24;
+        memcpy(&t.clkFreq16bpp, &input->clock16_bits, 4);
+        memcpy(&t.clkFreq24bpp, &input->clock24_bits, 4);
+#ifdef CIUKI_GLIDE_SST1
+        t.tilesInX_Over2=input->tiles_x_over2;
+        t.memFifoEntries_1MB=input->memfifo[0]; t.memFifoEntries_2MB=input->memfifo[1];
+        t.memFifoEntries_4MB=input->memfifo[2];
+#else
+        t.tilesInX=input->tiles_x; t.refreshRate=input->refresh; t.miscCtrl=input->misc;
+#endif
+    }
+#ifdef CIUKI_GLIDE_SST1
+    int width=0, height=0, stride=0;
+    int ok = initSetVideo(0, resolution, rate, 0, 0, 2, 1, &width, &height, &stride, input ? &t : NULL);
+    if (ok) {
+        const struct cm_voodoo_info *i=cm_voodoo_glide_info();
+        assert(width==(int)i->width && height==(int)i->height && stride==1024);
+    }
+    return ok;
+#else
+    return sst1InitVideoBuffers((void *)cm_voodoo_glide_window(), resolution, rate, 2, 1,
+                                input ? &t : NULL, 0);
+#endif
+}

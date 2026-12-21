@@ -10,6 +10,7 @@
  * the Glide 2 entry points: grSstQueryHardware, grSstWinOpen (FxBool),
  * GrVertex triangles, grSstIdle, the Glide 2 GrTexInfo, LFB locks (raw and
  * through the pixel pipeline), grLfbReadRegion, grBufferSwap. */
+#include "voodoo_transport.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,9 +44,9 @@ static int transport(unsigned command, void *record, uint32_t bytes)
     void *k = NULL;
     if (command >= 0x50u && command < 0x60u) commands[command - 0x50u]++;
     if (bytes) { k = malloc(bytes); memcpy(k, record, bytes); }
-    if (command == CM_VOODOO_OPEN) m.check = 0;
-    int e = voodoo_owner_control(&owner, PID, command, k, bytes);
-    if (command == CM_VOODOO_OPEN && !e) { m.check = 1; open_fifo_violations = m.fifo_violations; }
+    if ((command == CM_VOODOO_OPEN || command == CM_VOODOO_OPEN_VIDEO || command == CM_VOODOO_OPEN_INI)) m.check = 0;
+    int e = voodoo_host_control(&owner, PID, command, k, bytes);
+    if ((command == CM_VOODOO_OPEN || command == CM_VOODOO_OPEN_VIDEO || command == CM_VOODOO_OPEN_INI) && !e) { m.check = 1; open_fifo_violations = m.fifo_violations; }
     if (bytes) { memcpy(record, k, bytes); free(k); }
     if (e && !last_error) {
         last_error = e;
@@ -122,7 +123,7 @@ static void scenario_session(void)
         fprintf(stderr, "  %s: type=%d fbRam=%d nTexelfx=%d tmuRam=%d\n", CHIP_NAME, (int)hw.SSTs[0].type,
                 hw.SSTs[0].sstBoard.VoodooConfig.fbRam, hw.SSTs[0].sstBoard.VoodooConfig.nTexelfx,
                 hw.SSTs[0].sstBoard.VoodooConfig.tmuConfig[0].tmuRam);
-    CHECK(owner.stats.detects == 1 && commands[CM_VOODOO_OPEN - 0x50] == 0);   /* QUERY, no probe */
+    CHECK(owner.stats.detects == 1 && commands[CM_VOODOO_OPEN_VIDEO - 0x50] == 0);   /* QUERY, no probe */
     grSstSelect(0);
     CHECK(grSstWinOpen(0, GR_RESOLUTION_640x480, GR_REFRESH_60Hz, GR_COLORFORMAT_ARGB, GR_ORIGIN_UPPER_LEFT, 2, 1));
     if (owner.state != VOODOO_SESSION) { fprintf(stderr, "  %s: no session (error %d)\n", CHIP_NAME, last_error); return; }

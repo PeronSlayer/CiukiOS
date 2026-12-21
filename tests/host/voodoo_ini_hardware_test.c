@@ -256,6 +256,8 @@ static void relinquish(void *ctx) { (void)ctx; }
 static struct voodoo_owner owner;
 static int exchange(unsigned command, void *data, uint32_t bytes)
 {
+    if (command == CM_VOODOO_OPEN_VIDEO)
+        return voodoo_owner_control_video(&owner, 7, data, bytes, &memory);
     if (command == CM_VOODOO_QUERY_INI || command == CM_VOODOO_OPEN_INI)
         return voodoo_owner_control_ini(&owner, 7, command, data, bytes, &memory);
     return voodoo_owner_control(&owner, 7, command, data, bytes);
@@ -347,8 +349,8 @@ static void production(const char *text, size_t bytes, const char *path)
     cm_voodoo_glide_bind(&client);
     assert(!cm_voodoo_glide_board());
     assert(cm_voodoo_glide_info()->dac == VOODOO_DAC_INI);
-    assert(!cm_voodoo_glide_open(640, 480, 60, 2, 1));
-    assert(owner.ini && owner.fullscreen);
+    assert(!cm_voodoo_glide_video(7, 0, 2, 1, NULL));
+    assert(owner.ini && owner.video && owner.fullscreen);
     assert(!cm_voodoo_glide_close());
     cm_voodoo_glide_bind(NULL); free(window); assert(!unsetenv("VOODOO2_FILE"));
     assert(!owner.ini && !live_allocations && !vm_enable(&m));
