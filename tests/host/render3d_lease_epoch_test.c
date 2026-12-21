@@ -88,6 +88,9 @@ static struct render3d_backend kbackend;
 /* ---- the desktop's window region (core/display_drawable.c contract) ----- */
 struct window_region { bool live; uint32_t handle, owner, generation, width, height; };
 static struct window_region win;
+static bool fullscreen_file_live;
+bool display_present_drm_kept(uint32_t pid,uint32_t key)
+{ return fullscreen_file_live && pid==7 && key==77; }
 bool display_drawable_live(uint32_t pid, uint32_t handle, uint32_t generation)
 {
     return win.live && win.handle == handle && win.owner == pid && win.generation == generation &&
@@ -165,6 +168,7 @@ static int client_open(void)
 /* ---- one scenario ---------------------------------------------------------- */
 static void setup(bool hook)
 {
+    fullscreen_file_live=false;
     memset(&kdev, 0, sizeof(kdev));
     backoff = (struct gl_drm_backoff){0};
     calls = slept_ms = 0;
@@ -405,6 +409,21 @@ int main(void)
     puts("PASS c24 BUFFERS: the kept client's layout asked again through the transport (OPEN's record sizes, copied "
          "back, the drawable's new size, no flag the OPEN lacked); beyond the screen EINVAL, EAGAIN while away, "
          "EOPNOTSUPP without the family's hook");
+
+    /* A fullscreen file has the same retained device lifetime, with its
+     * identity supplied by the actual presentation lease boundary instead
+     * of a window region. It receives no screen authority while away. */
+    setup(true);
+    win.live=false;fullscreen_file_live=true;
+    struct drm_client *full_client=service->drm;
+    away();w32_render3d_poll();
+    CHECK(service && service->drm==full_client && !kdev.closes);
+    calls=slept_ms=0;returns_at_call=back;return_call=3;
+    CHECK(!client_ioctl() && calls==4 && service->generation==44 && service->drm==full_client && kdev.opens==1);
+    fullscreen_file_live=false;w32_render3d_poll();
+    CHECK(!service->drm && kdev.closes==1);
+    teardown();
+    puts("PASS retained fullscreen file: original token/context/epoch through actual shared worker/DRM and opengl32 backoff; no window needed; lease retirement ends the file");
 
     CHECK(allocations == base_allocations);
     printf("c23 lease epoch: %u failures\n", failures);

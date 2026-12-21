@@ -11,7 +11,7 @@ static const struct fb_device *native_frame;
 static void *native_map(void *p,uint32_t cap,uint32_t phys,uint32_t bytes)
 {
     (void)p;(void)cap;
-    assert(native_frame && phys==native_frame->phys && bytes==native_frame->size);
+    assert(native_frame && phys==native_frame->phys && bytes<=8u<<20);
     return (void *)native_frame->mapped;
 }
 void chrome_display_bind(const struct fb_device *fb,const struct accel_ops *ops)
@@ -25,15 +25,29 @@ void chrome_display_bind(const struct fb_device *fb,const struct accel_ops *ops)
     g_boot=(struct ciuki_boot_info){.version=3,.flags=CBI_F_VBE_CTRL_VALID,.vbe_mode=fb->mode_id,
         .fb_phys=fb->phys,.fb_width=fb->width,.fb_height=fb->height,.fb_pitch=fb->pitch,.fb_bpp=fb->bpp};
     g_boot.display=(struct ciuki_boot_display){.tag=CBI_DISPLAY_TAG,.size=sizeof(g_boot.display),
-        .vbe_version=0x300,.vram_bytes=8u<<20,.mode_count=1,
-        .modes={{fb->mode_id,fb->width,fb->height,fb->bpp,fb->pitch,1,0}}};
+        .vbe_version=0x300,.vram_bytes=8u<<20,.mode_count=2,
+        .modes={{fb->mode_id,fb->width,fb->height,fb->bpp,fb->pitch,1,0},
+                {0x118,1024,768,32,4096,1,0}}};
 }
 int chrome_display_begin(void)
 {
     int error=display_fullscreen_begin(0x13);
+    if (error) fprintf(stderr,"DOS display entry error=%d failure=%s\n",error,mode_failure_record);
     assert(!switching);
     if(!error)assert(changing && fullscreen_display && !fullscreen_native && suspended && !fbdev_get()->present);
     else assert(!changing);
+    return error;
+}
+int chrome_display_begin_vbe(void)
+{
+    /* Detected 1024x768x32 tuple, backed by the BIOS's actual 0x118 mode. */
+    g_boot.display.vram_bytes=16u<<20; /* firmware estimate exceeds measured native storage */
+    int error=display_fullscreen_begin(DOS_VBE_DETECTED_FIRST+7);
+    g_boot.display.vram_bytes=8u<<20;
+    assert(!switching);
+    if (!error) assert(changing && fullscreen_display && !fullscreen_native && suspended &&
+        !fbdev_get()->present && fullscreen_lfb.mapped && fullscreen_lfb.bytes==8u<<20 &&
+        fullscreen_lfb.width==1024 && fullscreen_lfb.height==768 && fullscreen_lfb.bpp==32);
     return error;
 }
 int chrome_display_try_render(void)
@@ -49,7 +63,8 @@ int chrome_display_end(struct fb_device *fb)
     int error=display_fullscreen_end();
     if(error)fprintf(stderr,"DOS display return error=%d present=%u mode=%x old=%u new=%u failure=%s\n",
         error,(unsigned)fbdev_get()->present,fbdev_get()->mode_id,old,fbdev_get()->generation,mode_failure_record);
-    assert(!switching && !changing);
+    assert(!switching);
+    if(error)assert(changing && fullscreen_display && suspended);
     if(!error) {
         assert(!fullscreen_display && !suspended && fbdev_get()->present &&
                fbdev_get()->generation!=old);

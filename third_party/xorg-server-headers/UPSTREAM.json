@@ -349,5 +349,18 @@
     ],
     "adaptations": "PATCHES 2026-12-21 fx-chromerec: optional native dri1_vt transaction surrounds original LeaveVT/EnterVT in the common server. Original DRI block/wakeup/lock and screen functions unchanged; client admission commits last. Failed hardware transitions retain backing and closed admission. No new source import.",
     "evidence": "docs/validation/fx-chromerec.md"
+  },
+  "fx_chromerec_part2_2026_12_21": {
+    "sources": [
+      {
+        "version": "1.7.7",
+        "path": "src/dri.c",
+        "url": "https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/hw/xfree86/dri/dri.c",
+        "sha256": "056cd4b3afa28638c7887588f58476ec1630b4d567c6559ffab7da514e3b66c7"
+      }
+    ],
+    "adaptations": "Shared optional native vt_snapshot storage hook after DRI/client exclusion and the original engine/decoder waits, before original LeaveVT. Snapshot refusal aborts native preparation before hardware changes. Explicit XvMC generation rebind requires the original away/retained screen, no fault, no VT and no active resource callback. Original whole X.Org 1.7.7 DRI/XvMC definitions and generated views unchanged. The storage callback checks the complete active owned inventory and refuses foreign overlapping owners before LeaveVT. Common CPU/DOS aperture authority and native private VRAM authority never coexist; original DIX IDs and client records survive the physical storage transfer.",
+    "evidence": "docs/validation/fx-chromerec.md",
+    "recovery_boundary": "No lost/quarantine flag is cleared. Complete no-mode-change hung-device recovery and safe quarantine release remain unimplemented."
   }
 }

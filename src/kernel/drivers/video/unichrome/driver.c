@@ -278,6 +278,26 @@ static int resident_release(void *ctx)
     e->resident_first=e->resident_end=0;
     return resident_heap_release(&resident,e->cpu_safe);
 }
+static int access_session(struct uc_engine *e,bool resume)
+{
+    if (e!=&engine || !e->session_away || !e->cpu_safe) return -EBUSY;
+    if (!resume) {
+        if (resident.mapping) {vmm_revoke_mmio(resident.mapping,resident.bytes);resident.mapping=NULL;}
+        return release_resources();
+    }
+    if (resident.initialized && resident.claim>=0) {
+        int error=uc_ddx_session_lookup(e,resident.owner,resident.first*resident.pitch,resident.bytes,
+            &resident.claim,&resident.generation);
+        if (error) return error;
+    }
+    const struct pci_func *pci=owner_of(e->fb);
+    if (!pci) return -ENODEV;
+    uint32_t base=pci->bar[1]&~15u;
+    if (register_claim<0) register_claim=claim(base,UC_MMIO_BYTES,"unichrome",&register_gen);
+    if (register_claim<0) return register_claim;
+    if (!registers) registers=vmm_replace_mmio(register_window,UC_MMIO_BYTES,base,UC_MMIO_BYTES);
+    return registers==(volatile uint8_t *)register_window ? 0 : -ENOMEM;
+}
 static int stop_adapter(void *ctx)
 {
     if (!registers && engine.cpu_safe) return 0;
@@ -310,6 +330,7 @@ static const struct accel_ops *start(const struct fb_device *fb, struct vfs *vfs
     uint32_t size=uma_size(p);
     measured_vram=size;
     int err=uc_ddx_start(&engine,p,fb,&native_io,registers,size);
+    engine.access_session=access_session;
     engine_stop=engine.ops.stop;
     if (engine_stop) engine.ops.stop=stop_adapter;
     if (!err) err=fbdev_accel_probe(fb,uc_ddx_probe,&engine);

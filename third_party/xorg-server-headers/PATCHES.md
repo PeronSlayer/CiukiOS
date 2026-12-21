@@ -1703,3 +1703,16 @@ and hashes are unchanged. Generic fixtures cover wrong types, foreign clients,
 distinct parents, staged failure, late fault/generation/VT loss and attempted
 retirement/nested access during commit. VIA's whole original frontend
 functions use this existing shared service for native metadata publication.
+
+## 2026-12-21 — fx-chromerec Part 2: retained DOS display lifetime
+
+Shared optional native vt_snapshot storage hook after DRI/client exclusion and the original engine/decoder waits, before original LeaveVT. Snapshot refusal aborts native preparation before hardware changes. Explicit XvMC generation rebind requires the original away/retained screen, no fault, no VT and no active resource callback. Original whole X.Org 1.7.7 DRI/XvMC definitions and generated views unchanged.
+
+Source/version/immutable URLs are in UPSTREAM.json, section
+`fx_chromerec_part2_2026_12_21`. No pristine source bytes change.
+No failed restore, later idle answer or retained-session success certifies
+recovery of a hung GPU or release of its quarantine. Exact host evidence
+and remaining obligations are in `docs/validation/fx-chromerec.md` and
+`build/codex/chromerec-report.md`.
+
+The storage callback checks the complete active owned inventory and refuses foreign overlapping owners before LeaveVT. Common CPU/DOS aperture authority and native private VRAM authority never coexist; original DIX IDs and client records survive the physical storage transfer.

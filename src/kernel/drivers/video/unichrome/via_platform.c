@@ -324,8 +324,8 @@ static int start_mode(struct uc_engine *e, uint32_t first, uint32_t bytes, bool 
          s.irq_line ? "line" : "polled", s.maps_ready, s.lost);
     if (s.lost) { e->cpu_safe=false;uc_engine_quarantine(e, "via_drm_fault"); return -EIO; }
     /* via_driver_irq_postinstall supplied the upstream CRTC vblank kick.
-     * A mode/DOS change destroys this master before restoring VGA; the
-     * next client runs the full install sequence again. */
+     * Ordinary mode changes retire the master. Retained DOS sessions park
+     * this same master and reinstall through the original VT transaction. */
     return 0;
 }
 static int start(struct uc_engine *e,uint32_t first,uint32_t bytes)
@@ -390,4 +390,16 @@ int uc_via_kernel_ddx_unbind(struct uc_engine *e)
     if (error) return error;
     kp.transport=NULL;
     return stop(e);
+}
+int uc_via_kernel_session_rebind(struct uc_engine *e,gen_t old)
+{
+    if (e!=kp.engine || !kp.transport || old!=kp.generation || !e->session_away ||
+        !e->fb || !e->fb->present || !registry_valid(e->fb->handle,e->generation) ||
+        e->generation!=e->fb->generation || !e->io.valid(e->io.ctx)) return -ESTALE;
+    kp.generation=e->generation;
+    int error=uc_via_master_transport_rebind(kp.transport,old,kp.generation);
+    if (error) kp.generation=old;
+    /* Pinned RAM retains its original mm_pin identity until mm_unpin. Its
+     * allocation does not become a new physical pin on a display change. */
+    return error;
 }

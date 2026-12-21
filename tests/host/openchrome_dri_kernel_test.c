@@ -123,6 +123,11 @@ int uc_via_kernel_ddx_unbind(struct uc_engine *e)
     if(!error)e->drm=NULL;
     return error;
 }
+int uc_via_kernel_session_rebind(struct uc_engine *e,gen_t old)
+{
+    assert(e==bound_engine && e->session_away && binding);
+    return uc_via_master_transport_rebind(binding,old,e->generation);
+}
 void *uc_via_kernel_dma_alloc(struct uc_engine *e,gen_t epoch,size_t bytes)
 { return generation_valid(e,epoch)?uc_replay_native_alloc(bytes):NULL; }
 int uc_via_kernel_dma_free(struct uc_engine *e,gen_t epoch,void *p,size_t bytes)

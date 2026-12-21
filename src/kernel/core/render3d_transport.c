@@ -375,11 +375,15 @@ static bool drm_live(uint32_t pid,uint32_t token,uint32_t generation)
  * the region's new generation comes from the desktop) and a lease
  * presentation stays refused. display_drawable.c; weak for the fixtures. */
 extern bool display_drawable_kept(uint32_t,uint32_t) __attribute__((weak));
+extern bool display_present_drm_kept(uint32_t,uint32_t) __attribute__((weak));
 static bool region_kept(uint32_t pid,uint32_t token)
 {
-    return token!=CIUKI_DRM_DESKTOP_TOKEN && display_drawable_kept && display_drawable_kept(pid,token);
+    return token!=CIUKI_DRM_DESKTOP_TOKEN &&
+        ((display_drawable_kept && display_drawable_kept(pid,token)) ||
+         (display_present_drm_kept && display_present_drm_kept(pid,token)));
 }
-/* The reap's liveness: a kept client whose window still exists stays open. */
+/* A kept file stays open while its window or presentation lease identity
+ * survives. This check grants no screen presentation authority. */
 static bool reap_live(uint32_t pid,uint32_t token,uint32_t generation)
 {
     return drm_live(pid,token,generation) || (service && region_kept(pid,token) && drm_client_kept(service));

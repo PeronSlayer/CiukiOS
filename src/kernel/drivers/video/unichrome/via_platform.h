@@ -8,4 +8,5 @@ int uc_via_kernel_dma_free(struct uc_engine *, gen_t generation, void *, size_t 
 struct xddx_services;
 int uc_via_kernel_ddx_bind(struct uc_engine *, struct xddx_services *);
 int uc_via_kernel_ddx_unbind(struct uc_engine *);
+int uc_via_kernel_session_rebind(struct uc_engine *,gen_t old_generation);
 #endif

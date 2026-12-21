@@ -119,6 +119,17 @@ struct accel_ops {
      * after idle proof; success returns scanout home and revokes aliases.
      * Failure retains ownership and prevents the 3D preparation. */
     int (*resident_release)(void *);
+    /* Optional retained DOS session, presenter held. NULL next parks the
+     * existing screen/clients and returns exclusive VGA authority; non-NULL
+     * restores that same lifetime against a verified matching framebuffer's
+     * new active lease. Reserve backing before hardware changes. Failure
+     * retains backing and closes admission; EOPNOTSUPP must precede changes.
+     * Ordinary mode changes/unbind still use stop. Kernel interface only. */
+    int (*session)(void *, const struct fb_device *next);
+    /* Return the positive authorized byte count, up to the requested extent,
+     * of the retained session's measured exclusive CPU aperture, or errno.
+     * The common DOS mapper withdraws its alias before session resumes. */
+    int (*session_aperture)(void *, uint32_t start, uint32_t bytes);
 };
 struct vfs;
 /* -EOPNOTSUPP guarantees no submission and no modified pixels. Legacy

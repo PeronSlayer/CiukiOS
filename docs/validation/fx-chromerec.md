@@ -163,3 +163,166 @@ The generated hardware-report log schema includes the two new retained-VT
 restore/commit fault literals (17,675 lexicon entries, previously 17,673).
 Its tag, template, key and enum counts do not change; the large wrapped-row
 diff is the sorted generated lexicon after those insertions.
+
+## Part 2: common retained display session
+
+Clock read with `date --iso-8601=seconds`: `2026-12-21T11:00:35+01:00`.
+Baseline `0c2dd4404`. Rechecked the exact pinned Linux v6.1.100
+`via_cmdbuf_reset` and OpenChrome 0.6.0 `VIAEnterVT_internal`/`VIALeaveVT`
+online through the GitHub connector. Versions and immutable URLs are above.
+The former still discards its idle result; it cannot certify a reset.
+The latter provide the complete device VT sequences, including desired-mode,
+video, ring and offscreen restoration. The Resource Kit ranges above were
+read again. [DirectDraw Restore](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdrawsurface7-restore)
+was checked online: surface objects and their storage have different lifetimes.
+
+Implementation decision: add an optional retained-session operation at the
+common accelerator/display boundary. Only the DOS transaction selects it;
+ordinary mode changes and lease retirement keep their existing stop path.
+Preparation reserves private backing before device changes. Capture owned
+VRAM after shared DRI/client exclusion and original decoder/engine waits,
+before LeaveVT can restore firmware. Keep the existing master, files, DIX
+IDs and independently owned BO leases; return the VGA leases exclusively.
+Return requires a verified matching framebuffer, its new active registry
+lease, the original virtual aliases and explicit platform/transport/client
+generation rebinding before original EnterVT. No failed return may fall
+through to an unverified framebuffer commit or restart a second owner.
+The shared DRM carry contract uses a retained backend lifetime token;
+surface/context identity alone grants no current screen authority.
+
+These are platform lifetime/storage operations. They introduce no device
+reset algorithm, no successful missing service and no quarantine-release
+certificate. Full hang recovery remains subject to a whole qualified
+upstream device sequence, independently of successful session restoration.
+
+Clock rechecked: `2026-12-21T11:28:33+01:00`. The production fullscreen
+presentation lease is revoked before DOS admission; therefore native WGL
+fixtures alone cannot close the runtime obligation. Extend that common
+lease lifecycle with a retained suspension: exclude lease transfers/frames,
+keep its holder/token and original generation, preserve an already suspended
+desktop grant, and block presentation/watchdog retirement while DOS owns VGA.
+Only the verified returned framebuffer and completed accelerator restoration
+can move its tuple. Device-file requests keep their existing backend epoch
+authentication; presentation authority resumes with the new lease tuple.
+Native resident surface IDs are invalidated for ordinary DirectDraw Restore,
+while retained WGL/Mesa client BOs keep their storage. A holder that exits
+while away receives no restored authority and follows ordinary revoke after
+return. All device sequences remain the complete upstream callbacks above.
+
+Clock rechecked: `2026-12-21T11:49:45+01:00`. A larger DOS VBE LFB overlaps
+the retained offscreen BO/3D allocations. Keeping those physical leases
+active would either reject the DOS mode or lend storage without exclusive
+authority. Following the same DRM master exclusion and Windows storage/object
+lifetime distinction, snapshot the complete owned extents, revoke native
+aliases, return their physical leases, and acquire one exclusive CPU tail
+lease. The common DOS mapper can borrow only an extent validated by that
+retained provider. After the broker withdraws the guest mapping and verifies
+the desktop, return the CPU lease and reacquire each original private extent
+with fresh registry authority. Rebind the native BO/resident/3D lease records;
+retain logical DRM handles, files and context identities. Refuse unknown
+overlapping owners before changing hardware. This is a healthy suspension,
+not a release of hung-device quarantine.
+
+## Part 2 — focused positive evidence
+
+Clock read: `2026-12-21T12:04:22+01:00`. Focused native composition passed:
+
+```bash
+env ASAN_OPTIONS=detect_leaks=0 CIUKI_SKIP_H1=1 CIUKI_SKIP_I386=1 CIUKI_DISPLAY_ASAN=1 nice -n 19 timeout 900 python3 -B -m unittest tests.host.test_openchrome_ddx.OpenChromeDdxTests.test_canonical_wgl_binding
+```
+
+Exit 0, 92.350 s (`build/codex/chromerec-p2-live-dos-10.log`): actual
+display/fbdev, BIOS broker, VESA DDX, one actual registry, whole native
+OpenChrome/master/Linux module/Mesa/WGL paths, at 16/32 desktop bpp. Live
+decoder parent/surface/subpicture records and WGL clients survive VRAM and
+SAREA overwrite, mode 13h and larger 1024x768x32 VBE, repeated generations,
+preflight allocation cuts and a return-alias failure/retry without another
+BIOS call. CPU/BIOS/scheduler/device responses remain modeled; this is host
+evidence, not a physical GPU recovery or hardware qualification.
+
+Development failures found and corrected: missing retained-master link root,
+admission returning EBUSY rather than EAGAIN for a parked existing client,
+test transport calls bypassing production generation normalization, use of
+the ordinary `live()` predicate while the common framebuffer change is
+reserved, GNU99 allocator-model alignment, and registry owner-name pointers
+surviving slot reuse. The final matrix additionally tests foreign aperture
+ownership refusal and exact CPU-tail bounds. Results of that matrix and
+default-LSan/i386/H1 lead reruns are recorded separately below/in the report.
+
+Clock read: `2026-12-21T12:23:35+01:00`. Publication review found that writing
+the renderer's new generation just before clearing the away flag could
+transiently revoke the old client's qualification or qualify the pending
+generation. Keep a separate stable suspended generation until release/acquire
+publication of the completed outer transaction. The canonical WGL fixture
+models that intermediate write and verifies old-generation qualification
+and refusal of the pending generation while away. This changes native
+metadata publication only; original hardware callbacks are unchanged.
+
+
+Clock read: `2026-12-21T12:30:05+01:00`. The retained provider now answers
+with the actually authorized positive byte count, bounded by its measured
+CPU lease. The common linear/banked DOS path uses that bound before checking
+RAM overlap or mapping, so an inflated firmware VRAM estimate does not deny
+a supported smaller mode or authorize memory past measured storage. The
+canonical VBE fixture advertises 16 MiB while the native owner measures 8
+MiB and requires an exactly 8 MiB mapping. It also checks prefix refusal,
+end truncation and refusal beyond the physical lease. No memory ceiling or
+device mode programming sequence changes.
+
+
+Final resource-class audit: `registry_valid` also accepts quiescing records,
+so native return explicitly requires `RS_ACTIVE` in both the common gate and
+the DDX's exact-prefix proof. The canonical fixture tries the genuine old,
+quiescing framebuffer while DOS still owns VGA and requires refusal before
+any mapping or ownership change. All DDX access leases, including the sparse
+BLT register aperture, are returned after complete healthy parking; their
+reserved virtual windows survive for exact-alias reacquisition. The fixture
+requires that the CPU/DOS tail is the only active native MMIO claim while
+away. No quarantined claim is reactivated by this path.
+
+
+Schema regeneration adds only three native code literals (`ddx_session.inc`,
+`unichrome-dos-session`, `video/display_session.h`): 17,675 to 17,678. Its
+sorted hash rows rewrap; tags, record patterns, parts, keys and enums are
+unchanged. API regeneration changes no public reference.
+
+
+## Part 2 — final host results and current obligations
+
+Clock read before this record: `2026-12-21T13:15:38+01:00`. HEAD
+`0c2dd4404`, branch `wt/chromerec`; no Git mutation, diary edit, QEMU,
+systemd scope or image build. All 37 recorded checks end with exit 0 under
+the owner's `ASAN_OPTIONS=detect_leaks=0`, `CIUKI_SKIP_H1=1`,
+`CIUKI_SKIP_I386=1` exclusions, sequentially at nice 19 with 900 s limits.
+Exact commands, timings and logs are in `build/codex/chromerec-report.md`
+(Part 2) and `build/codex/chromerec-part2-results.json`.
+
+The broad matrix passes the complete family/shared suites, all 17 selected
+kmod groups, the ABI/API/schema/ledger checks, presenter-core and all four
+fullscreen-lifecycle groups, plus selected DirectDraw/Direct3D/USER tests.
+Final revalidation after the last native publication/aperture/access changes
+passes the actual retained DOS composition, rebuilt full VIA module and
+both nm collision audits, Mesa/WGL/owner suites, three kmod family/lease
+groups, common retained-session/mode tests and ABI/API/schema/ledger checks.
+Native composition covers the active-prefix proof, all MMIO returned, the
+16 MiB firmware estimate bounded to measured 8 MiB, repeated 16/32-bpp
+contexts, VRAM/SAREA overwrite and failure/retry containment. No physical
+GPU reset or 3D raster qualification is inferred.
+
+| Obligation | Current result |
+| --- | --- |
+| 3: complete no-mode-change GPU-hang reset/restoration and quarantine release | OPEN; no complete qualified whole-device sequence or release certificate was implemented. STOP/idle or later-idle observations do not suffice. |
+| 5: common retained application/WGL DOS handback | IMPLEMENTED; host-composed positive evidence through production common display/Win32 presentation/DRM and original native callbacks. Physical qualification is pending. |
+| Lead gates | Default LeakSanitizer and native i386/H1 remain unverified; exact outside-sandbox commands are in the report. Integration and image/hardware qualification remain with the lead. |
+
+The ABI oracle passes 6,074 target/native fixed-width checks; its -m32
+runtime probe is unavailable (status -31). No public ABI/SDK header changed.
+No new panic call, diary/root edit or source-pin mismatch was found. All
+17 kmod groups pass in this part; the historical read-only cache failure
+from Part 1 did not recur, and no cache/sandbox workaround was used.
+
+Source manifest (changed code/tests/provenance/schema, no image):
+`build/codex/chromerec-part2-source-sha256.txt`, 47 files; manifest SHA-256
+`eb4fceb0c3fbbf893f6cb40ef517217116cea64fd25dce9f533bfda9d475ea49`.
+No owner decision is pending. The recovery obligation remains mandatory;
+the lane remains incomplete and the support/admission descriptor is unchanged.

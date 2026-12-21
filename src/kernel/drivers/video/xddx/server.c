@@ -654,6 +654,13 @@ int xddx_leave(struct xddx *p)
         if (!p->fault) (void)dri1_vt(p,XDDX_DRI1_LEAVE_ABORT);
         return -EBUSY_;
     }
+    if (p->sv->vt_snapshot) {
+        int e=p->sv->vt_snapshot(p->sv->ctx);
+        if (e) {
+            if (!p->fault) (void)dri1_vt(p,XDDX_DRI1_LEAVE_ABORT);
+            return e;
+        }
+    }
     /* xf86VTSwitch, leaving. As in the X server the mappings stay: the driver
      * touches none of them until the next EnterVT. fx-r300 c22 (design
      * f7-family-radeon-r300.md 21.35): so do the DRI2 drawables and their

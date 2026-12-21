@@ -214,5 +214,8 @@ struct xddx_services {
      * retains a usable screen for retry, rather than a transport fault. */
     int (*dri1_retire)(void *drm_ctx);
     int (*dri1_vt)(void *drm_ctx, unsigned event);
+    /* Optional platform storage snapshot after admission/decoder/engine
+     * exclusion, before original LeaveVT can modify firmware VRAM. */
+    int (*vt_snapshot)(void *ctx);
 };
 #endif

@@ -713,5 +713,36 @@
     ],
     "adaptations": "PATCHES 2026-12-21 fx-chromerec: original whole VT/offscreen callbacks remain unchanged. Native VT-ready additionally runs the existing whole normal/Pro MPEG/HQV wait functions for live decoder contexts. No new device reset or register algorithm. Shared native DRI1 transaction gates files, retains SAREA and detaches/restores progress around the original callbacks.",
     "evidence": "docs/validation/fx-chromerec.md"
+  },
+  "fx_chromerec_part2_2026_12_21": {
+    "sources": [
+      {
+        "version": "0.6.0",
+        "path": "upstream/src/via_driver.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_driver.c",
+        "sha256": "41c883fce4bce61d13323686bc853ef35e066d0d579f7272a27c9b766e8618a3"
+      },
+      {
+        "version": "0.6.0",
+        "path": "upstream/src/via_dri.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_dri.c",
+        "sha256": "3f3ddd0d6b698800049eea4739c99f3eeea1df567fb16be758ac6228f08eb70f"
+      },
+      {
+        "version": "0.6.0",
+        "path": "upstream/src/xvmc/viaLowLevel.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevel.c",
+        "sha256": "c10859c7d25e02aeff42d957e834c57b0b0936c7f35eda3b900bd5790e1ea3d0"
+      },
+      {
+        "version": "0.6.0",
+        "path": "upstream/src/xvmc/viaLowLevelPro.c",
+        "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevelPro.c",
+        "sha256": "c7b1760014dea1b78667147d630976e5c8c16ac436a7316f9c44940fa493a937"
+      }
+    ],
+    "adaptations": "Native chrome_port/application retained-lifetime rebinding and explicit application list; original whole 0.6.0 VT/offscreen/video callbacks unchanged. Kernel DDX captures exact active owned VRAM spans at the shared post-idle/pre-LeaveVT storage hook; returns VGA/aliases and rebinds the existing platform, master and application authority to a verified same-layout active framebuffer. Common DOS display/fbdev lifecycle selects this transaction. No local register/reset sequence or new upstream source import. Private storage leases are evicted only after original healthy parking and alias withdrawal, then covered by one active CPU/DOS tail lease. Verified return reacquires every exact BO/resident/3D extent with fresh authority before rebinding native handles. Common Win32 fullscreen lease suspension retains its token/holder, blocks transfer/watchdogs, and resumes only after the common framebuffer transaction. No public SDK ABI change. Stable suspended-generation authentication and release/acquire publication keep pending renderer metadata from admitting a client before the outer session commits. Return every DDX access lease including sparse BLT MMIO; native return requires an explicitly ACTIVE prefix, never merely a registry_valid quiescing tuple. The common DOS aperture query uses the measured physical extent when firmware estimates are larger.",
+    "evidence": "docs/validation/fx-chromerec.md",
+    "recovery_boundary": "No lost/quarantine flag is cleared. Complete no-mode-change hung-device recovery and safe quarantine release remain unimplemented."
   }
 }

@@ -9,6 +9,24 @@
 #include "../../src/kernel/drivers/video/unichrome/regs.h"
 #include "../../src/kernel/drivers/video/resident_heap.h"
 
+static unsigned page_calls,page_fail_at,page_nodes;
+static size_t page_live_bytes,page_run_limit;
+union chrome_page_header { size_t bytes; uint8_t alignment[32]; };
+void *chrome_kpages_alloc(size_t bytes)
+{
+    if (++page_calls==page_fail_at || (page_run_limit && bytes>page_run_limit)) return NULL;
+    union chrome_page_header *p=calloc(1,sizeof(*p)+bytes);
+    if (!p) return NULL;
+    p->bytes=bytes;page_nodes++;page_live_bytes+=bytes;return p+1;
+}
+void chrome_kpages_free(void *ptr,size_t bytes)
+{
+    if (!ptr) return;
+    union chrome_page_header *p=(union chrome_page_header *)ptr-1;
+    assert(page_nodes && p->bytes==bytes && page_live_bytes>=bytes);
+    page_nodes--;page_live_bytes-=bytes;free(p);
+}
+
 struct ciuki_boot_info g_boot;
 #ifdef CHROME_DOS_BROKER
 #include "openchrome_dos_broker.h"

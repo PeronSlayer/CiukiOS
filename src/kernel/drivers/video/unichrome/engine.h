@@ -42,6 +42,12 @@ struct uc_engine {
     void *(*drm_map_create)(void *);
     int (*drm_map_control)(void *, uint32_t, uint32_t, void *, uint32_t);
     int (*drm_map_close)(void *);
+    struct uc3d_device *render;
+    uint32_t lease_epoch;
+    uint32_t session_generation;
+    bool session_away;
+    int (*access_session)(struct uc_engine *, bool resume);
+    int (*render_session)(struct uc_engine *, bool resume);
 };
 int uc_engine_init(struct uc_engine *, const struct fb_device *, const struct uc_io *,
                    uint8_t *, uint32_t);

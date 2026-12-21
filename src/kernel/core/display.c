@@ -38,6 +38,9 @@ static uint32_t current_refresh_request;
 #include <ciuki/dos_video_modes.h>
 #include <ciuki/selftest.h>
 #include <ciuki/session_events.h>
+#include "../drivers/video/display_session.h"
+#pragma weak display_present_session_begin
+#pragma weak display_present_session_end
 #include <ciuki/display_addin.h>
 #pragma weak display_addin_display_event   /* fx-integfix6 (DM12): 3D add-in boards */
 static const struct display_mode_provider *fullscreen_provider;
@@ -86,6 +89,7 @@ static bool monitor_native; /* asleep through the driver's DPMS, not the firmwar
 static int monitor_power_run(int state);
 static bool awaiting_restored_frame;
 static bool fullscreen_display;
+static bool fullscreen_present_session,fullscreen_present_reserved;
 static bool fullscreen_native;
 static bool awaiting_native_frame;
 static bool awaiting_present_frame;
@@ -2673,6 +2677,13 @@ static int fullscreen_map(uint16_t mode,const uint8_t info[256])
     unsigned bytes=g_boot.display.vram_bytes;
     if (bytes>DOS_VBE_BYTES) bytes=DOS_VBE_BYTES;
     bytes&=~(PAGE_SIZE-1u);
+    bool retained=fbdev_session_retained();
+    if (!kms_fullscreen && retained && bytes>previous.size) {
+        int admitted=fbdev_session_aperture(previous.phys+previous.size,bytes-previous.size);
+        if (admitted<0) return admitted;
+        if (!admitted || (unsigned)admitted>bytes-previous.size) return -EIO;
+        bytes=previous.size+(unsigned)admitted;
+    }
     if (banked) {
         if (bytes<fullscreen_bytes(m)) return -EOPNOTSUPP;
         int e=biosvm_video_fullscreen_write(0,NULL,fullscreen_bytes(m));
@@ -2694,7 +2705,7 @@ static int fullscreen_map(uint16_t mode,const uint8_t info[256])
         if (fullscreen_tail<0) return fullscreen_tail;
         fullscreen_tail_generation=registry_get(fullscreen_tail)->generation;
         if (registry_activate(fullscreen_tail,fullscreen_tail_generation)) return -EIO;
-    } else if (!kms_fullscreen && bytes>previous.size && fullscreen_tail<0) {
+    } else if (!kms_fullscreen && !retained && bytes>previous.size && fullscreen_tail<0) {
         fullscreen_tail=registry_claim(RES_MMIO,physical+previous.size,physical+bytes,"dos-vbe-offscreen",false);
         if (fullscreen_tail>=0) {
             fullscreen_tail_generation=registry_get(fullscreen_tail)->generation;
@@ -2724,6 +2735,10 @@ static int fullscreen_map(uint16_t mode,const uint8_t info[256])
 }
 static int fullscreen_windowed(int error)
 {
+    if (!switching && !fullscreen_display && !fbdev_session_retained() && fullscreen_present_session) {
+        if (display_present_session_end) (void)display_present_session_end(false);
+        fullscreen_present_session=fullscreen_present_reserved=false;
+    }
     /* Admission can race the last desktop repaint. The VM retries while
      * parked; a transient refusal is not a windowed continuation. */
     if (error==-EBUSY) return error;
@@ -2742,7 +2757,14 @@ int display_fullscreen_begin(uint16_t mode)
     if (!dos_video_firmware_mode(mode) && mode>=DOS_VBE_DETECTED_FIRST && mode<DOS_VBE_DETECTED_FIRST+DOS_VBE_DETECTED_COUNT &&
         !dos_video_hardware_available(mode)) return fullscreen_windowed(-EOPNOTSUPP);
     bool reclaimed=false;
-    if (display_present_revoke_kernel) {
+    if (!switching && !fullscreen_display && !present_provider && fbdev_session_capable() && display_present_session_begin) {
+        int e=display_present_session_begin();
+        if (e<0) return fullscreen_windowed(e);
+        fullscreen_present_session=e>0;
+        fullscreen_present_reserved=e==1;
+        reclaimed=e>0;
+    }
+    if (!fullscreen_present_session && display_present_revoke_kernel) {
         int e=display_present_revoke_kernel();
         if (e<0) return fullscreen_windowed(e);
         reclaimed=e>0;
@@ -2799,17 +2821,18 @@ int display_fullscreen_begin(uint16_t mode)
     if (e) { switching=false; return fullscreen_windowed(-EIO); }
     e=display_fullscreen_checkpoint("grant-suspend",0);
     if (e) { switching=false; return fullscreen_windowed(e); }
-    e=grants_display_suspend(true);
+    e=fullscreen_present_reserved ? 0 : grants_display_suspend(true);
     if (e) { switching=false; return fullscreen_windowed(e); }
     e=display_fullscreen_checkpoint("desktop-revoke",0);
-    if (e) { grants_display_suspend(false); switching=false; return fullscreen_windowed(e); }
-    e=kms_inventory() ? kms_firmware_guarded(true,false) : change_begin_firmware(fbdev_change_begin,true);
+    if (e) { if (!fullscreen_present_reserved) grants_display_suspend(false); switching=false; return fullscreen_windowed(e); }
+    e=kms_inventory() ? kms_firmware_guarded(true,false) : change_begin_firmware(fbdev_session_begin,true);
     if (e) {
         /* fx-war2fs: the pre-operation watermark alone looked like a
          * successful revoke. Commit the driver's precise refusal as well. */
         klog("[display] fullscreen_refused reason=desktop-revoke mode=%u error=%d",mode,e);
         (void)display_fullscreen_checkpoint("desktop-revoke",e);
-        grants_display_suspend(false); switching=false;
+        if (!fullscreen_present_reserved) grants_display_suspend(false);
+        switching=false;
         /* fx-accellost: the window resumes; a refused stop must not leave
          * the session unaccelerated (T23 74f361b1). The driver decides. */
         (void)fbdev_accel_recover("refused_stop");
@@ -2983,7 +3006,11 @@ int display_fullscreen_end(void)
     /* fx-m64true: a native desktop returns through the BIOS's own mode
      * (the one its LeaveVT restored before the session) and its native set. */
     const struct display_native_desktop *native_desktop=fullscreen_native ? 0 : native_find(previous.mode_id);
-    if (fullscreen_native) {
+    if (fbdev_session_committed()) {
+        /* Firmware already returned and the new lease was committed. A
+         * refused native remap retries that retained transaction only. */
+        next=previous; e=0;
+    } else if (fullscreen_native) {
         e=native_result=fullscreen_provider->end();
         next=previous; /* only remap the saved layout after native proof */
     } else if (native_desktop) {
@@ -3001,7 +3028,7 @@ int display_fullscreen_end(void)
         /* Combined round (review VID-1): a broker timeout on the return
          * skips the reapply (it needs the same broker) and goes straight to
          * the restore() fallback, as fx-q3lease intended. */
-        else if (!former && !kms_returned && e!=-V86_ETIMEDOUT && biosvm_video_fullscreen_reapply &&
+        else if (!former && !kms_returned && !fbdev_session_retained() && e!=-V86_ETIMEDOUT && biosvm_video_fullscreen_reapply &&
                  !biosvm_video_fullscreen_reapply()) {
             /* fx-e500vid (Armada E500 boot 138): the entry's BIOS faulted
              * before any mode set or port write (INT 10h 4F00h refused
@@ -3021,7 +3048,14 @@ int display_fullscreen_end(void)
     const struct fb_device *expected=kms_returned ? &kms_firmware_frame : &previous;
     if (!e && (next.width!=expected->width || next.height!=expected->height ||
                next.pitch!=expected->pitch || next.bpp!=expected->bpp || next.phys!=expected->phys)) e=-EIO;
-    if (!e) e=frame_commit(&next);
+    if (!e && !fbdev_session_committed()) e=frame_commit(&next);
+    if (!e) e=fbdev_session_resume();
+    if (e && fbdev_session_retained()) {
+        /* Keep clients, grants and the change excluded. Generic firmware
+         * fallback/unverified publication cannot restore their authority. */
+        switching=false;
+        return e;
+    }
     /* Native end revokes its aliases/releases CPU access leases even after
      * readback failure. Never bypass a quarantined firmware/registry owner:
      * the mediated switch must acquire its own leases and validate the mode. */
@@ -3050,12 +3084,19 @@ int display_fullscreen_end(void)
     }
     if (fullscreen_native) fullscreen_provider->complete(!e && !unverified);
     fbdev_change_end();
+    bool leased=fullscreen_present_session;
+    int retire=0;
+    if (!e && leased && display_present_session_end) {
+        retire=display_present_session_end(true);
+        if (retire<0) {switching=false;return retire;}
+    }
     bool native=fullscreen_native;
     fullscreen_display=false;
     screen_inhibition_changed();   /* fx-idlework2 */
     fullscreen_native=false;
     fullscreen_provider=0;
-    grants_display_suspend(false);
+    if (!fullscreen_present_reserved) grants_display_suspend(false);
+    fullscreen_present_session=fullscreen_present_reserved=false;
     if (native) {
         klog("[display] native_driver native_result=%d fallback_attempted=%u fallback_result=%d result=%d",
             native_result,(unsigned)fallback,fallback_result,e);
@@ -3063,7 +3104,7 @@ int display_fullscreen_end(void)
             g_ticks-fullscreen_return_tick,fullscreen_return_budget,
             (unsigned)(g_ticks-fullscreen_return_tick>fullscreen_return_budget),e);
     }
-    if (!e) {
+    if (!e && !leased) {
         /* This path is reached only after fbdev_change_begin revoked the
          * desktop. Preflight refusals never arm a repaint wait. Scanout is
          * verified; the first successful new-generation upload proves that
@@ -3073,6 +3114,10 @@ int display_fullscreen_end(void)
         frame_deadline=deadline_after_ms(10000);
     }
     switching=false;
+    if (!e && retire>0 && display_present_revoke_kernel) {
+        int revoked=display_present_revoke_kernel();
+        if (revoked<0) e=revoked;
+    }
     log_mode(previous.mode_id,e);
     display_fullscreen_checkpoint("desktop-restored",e);
     fullscreen_recovering=false;

@@ -324,6 +324,16 @@ int uc_via_master_ddx_retire(void *transport)
     return s.open_files==1 && !s.pinned_pages && !s.staging_buffers ? 0 : -16;
 }
 enum { VT_RUNNING, VT_PREPARED, VT_AWAY, VT_RETURNING, VT_FAILED };
+int uc_via_master_transport_rebind(struct uc_via_master_transport *t,uint64_t old,uint64_t next)
+{
+    if (!t || !next || t->generation!=old || t->vt_state!=VT_AWAY || !t->vt_sarea ||
+        !t->valid(t->ctx,next)) return -116;
+    struct uc_via_stats s;uc_via_stats_get(t->master->device,&s);
+    if (s.lost || !s.parked || !s.clients_paused || s.ring_up || s.irq_installed ||
+        s.pinned_pages || s.staging_buffers) return -16;
+    t->generation=next;
+    return 0;
+}
 int uc_via_master_ddx_vt(void *transport, unsigned event)
 {
     struct uc_via_master_transport *t=transport;

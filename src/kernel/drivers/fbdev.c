@@ -18,6 +18,7 @@ static inline uint64_t fb_read_tsc(void)
 #include <ciuki/mm.h>
 #include <ciuki/registry.h>
 #include <ciuki/fbdev.h>
+#include "video/display_session.h"
 #include <ciuki/fbdev_native.h>
 #include <ciuki/accel.h>
 #include <ciuki/display_driver.h>
@@ -746,6 +747,10 @@ static bool accel_borrowed;
  * engine idle, its 3D client suspended), so firmware video may run as after
  * a stop, until its power(true). */
 static bool powering, power_parked;
+/* A DOS session keeps the original module/client lifetime while the common
+ * framebuffer transaction returns and reacquires its scanout lease. */
+static bool session_requested, session_parked, session_committed;
+static const struct accel_ops *session_acceleration;
 /* fx-nvops round A6: an accelerator whose own front is the scanout (a KMS
  * DDX: nv2d's NV30/NV40 port) withdraws it in its power(false) and
  * publishes it again in its power(true); both run inside the power
@@ -2669,6 +2674,13 @@ static int change_admit(bool recovery, bool reset)
         accel_blocked=quarantine_block=false;
         accel_recovered_2d=adapter;
     }
+    /* A retained screen cannot be destroyed to unwind a later allocation
+     * failure. Reserve the common window before asking it to park. */
+    if (session_requested && acceleration && acceleration->session && !change_window && !device.windowed) {
+        change_capacity=change_inventory_capacity(device.size);
+        change_window=vmm_reserve_mmio(change_capacity);
+        if (!change_window) { changing=false; presenter_unlock(); return -ENOMEM; }
+    }
     if (acceleration) {
         /* fx-kmod KM10.4 step 3/4: the stop is module code that may settle, so
          * a hand-back's unbind record and checkpoint (disk I/O) come just
@@ -2680,8 +2692,16 @@ static int change_admit(bool recovery, bool reset)
             kmutex_lock(&presenter);
         }
         mode_stop=!recovery; mode_stop_task=g_current; /* fx-modeset round 3 (N1) */
-        int e=accel_stop(acceleration);
+        bool retain=session_requested && acceleration->session;
+        int e=retain ? acceleration->session(acceleration->ctx,NULL) : accel_stop(acceleration);
+        if (retain && e==-EOPNOTSUPP) { retain=false; e=accel_stop(acceleration); }
+        if (retain && !e) {
+            session_acceleration=acceleration;
+            session_parked=true;
+            session_committed=false;
+        }
         mode_stop=false; mode_stop_task=0;
+        if (retain && e) { changing=false; presenter_unlock(); return e; }
         /* fx-accellost (T23 74f361b1: one refused stop failed every later
          * mode set for three hours). A busy owner (EBUSY/EAGAIN/EINTR) still
          * refuses this change, and so does a writer the driver could not
@@ -2713,7 +2733,7 @@ static int change_admit(bool recovery, bool reset)
             if (adapter && adapter->quarantine) adapter->quarantine("stop_failed");
             accel_block();
         }
-        if (!e) runtime_marker.stopped=true;
+        if (!e && !retain) runtime_marker.stopped=true;
     }
     acceleration=0; /* successful stop may have revoked register mappings */
     batch_cursor_shape=false;
@@ -2729,7 +2749,7 @@ static int change_admit(bool recovery, bool reset)
         int e = scanout_revoke();
         if (e) changing = false;
         presenter_unlock();
-        if (!e) runtime_retire_schedule();
+        if (!e && !session_acceleration) runtime_retire_schedule();
         return e;
     }
     /* A yielding stop/allocation may have changed a registry record. */
@@ -2738,12 +2758,56 @@ static int change_admit(bool recovery, bool reset)
     if (e) klog("[display] revoke_failed step=framebuffer-quiesce error=%d handle=%d generation=%u drawing=%u",
         e,device.handle,device.generation,drawing);
     presenter_unlock();
-    if (!e) runtime_retire_schedule();
+    if (!e && !session_acceleration) runtime_retire_schedule();
     if (e) { changing = false; device.present = false; }
     return e;
 }
 
 int fbdev_change_begin(void) { return change_begin(false,false); }
+bool fbdev_session_capable(void)
+{
+    kmutex_lock(&presenter);
+    bool capable=initialized && !changing && acceleration && acceleration->session;
+    presenter_unlock();return capable;
+}
+int fbdev_session_begin(void)
+{
+    if (session_requested || session_acceleration) return -EBUSY;
+    session_requested=true;
+    int e=change_begin(false,false);
+    session_requested=false;
+    return e;
+}
+bool fbdev_session_retained(void) { return session_acceleration!=NULL; }
+bool fbdev_session_committed(void) { return session_acceleration && session_committed; }
+int fbdev_session_aperture(uint32_t start,uint32_t bytes)
+{
+    if (!session_acceleration) return -EOPNOTSUPP;
+    if (!changing || !session_parked || session_committed || device.present ||
+        !session_acceleration->session_aperture) return -EACCES;
+    return session_acceleration->session_aperture(session_acceleration->ctx,start,bytes);
+}
+int fbdev_session_resume(void)
+{
+    if (!session_acceleration) return 0;
+    kmutex_lock(&presenter);
+    int e=-EBUSY;
+    const struct resource *r=registry_get(device.handle);
+    if (changing && session_committed && initialized && device.present &&
+        registry_valid(device.handle,device.generation) && r && r->state==RS_ACTIVE && !drawing && !accel_inflight) {
+        session_parked=false;
+        e=session_acceleration->session(session_acceleration->ctx,&device);
+        if (!e) {
+            acceleration=session_acceleration;
+            session_acceleration=NULL;
+            session_committed=false;
+            if (video_cache_epoch<INT32_MAX) video_cache_epoch++;
+            console_framebuffer_changed(&device);
+        }
+    }
+    presenter_unlock();
+    return e;
+}
 int fbdev_change_recover_begin(void) { return change_begin(true,false); }
 const char *fbdev_display_reset_access(void)
 { return adapter && adapter->display_reset ? adapter->reset_access : 0; }
@@ -2910,7 +2974,8 @@ int fbdev_change_commit(const struct fb_device *next)
     d.present = true;
     device = d;
     kms_view=kms_blocked=kms_firmware=false;
-    console_framebuffer_changed(&device);
+    if (session_acceleration) session_committed=true;
+    else console_framebuffer_changed(&device);
     return 0;
 }
 
@@ -3388,6 +3453,7 @@ bool fbdev_flip_firmware_ready(void)
  * (fbdev_accel_scanout). */
 bool fbdev_firmware_ready(void)
 {
+    if (session_acceleration) return changing && session_parked && !session_committed && !device.present;
     if (aperture_phase != APERTURE_NONE) {
         const struct resource *r = registry_get((unsigned)aperture_lease.handle);
         return aperture_phase == APERTURE_STOPPED && changing && r &&
@@ -3662,6 +3728,7 @@ void fbdev_change_end(void)
 {
     if (native_front.busy) return;
     kmutex_lock(&presenter);
+    if (session_acceleration) { presenter_unlock(); return; }
     if (aperture_phase != APERTURE_NONE) { presenter_unlock(); return; }
     changing = false;
     /* KM10.6 step 9: a module's hand-back leaves 2D blocked (module_unloaded)
@@ -3856,6 +3923,7 @@ int fbdev_render3d_cache(uint32_t generation,int (*transfer)(void *,bool),void *
 static uint32_t render3d_pin_generation;
 int fbdev_render3d_enter(uint32_t generation)
 {
+    if (session_acceleration) return -EAGAIN;
     if (!initialized || !live()) return -EBUSY;
     kmutex_lock(&presenter);
     unsigned empty=0;

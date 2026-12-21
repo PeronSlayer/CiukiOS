@@ -316,6 +316,17 @@ class PresenterTests(unittest.TestCase):
         result=subprocess.run([program],capture_output=True,text=True,env=env)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         print(result.stdout,end='')
+    def test_retained_dos_session(self):
+        program,env=self.build('tests/host/display_session_test.c',['-fsanitize=address,undefined'])
+        result=subprocess.run([program],capture_output=True,text=True,env=env)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        print(result.stdout,end='')
+    def test_retained_dos_fullscreen_lease(self):
+        program,env=self.build('tests/host/display_session_lease_test.c',[
+            '-fsanitize=address,undefined',str(ROOT/'src/kernel/core/display_present.c')])
+        result=subprocess.run([program],capture_output=True,text=True,env=env)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        print(result.stdout,end='')
     def test_fullscreen_lifecycle_families(self):
         import resource
         from tests.host.fullscreen_models import MODELS,build_model

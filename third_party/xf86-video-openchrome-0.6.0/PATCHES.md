@@ -1110,3 +1110,20 @@ firmware-exclusive live-context DOS/generation transaction. Full recovery
 and safe quarantine release remain mandatory. UPSTREAM's dated section
 records exact versions, source hashes and URLs. Host evidence belongs in
 docs/validation/fx-chromerec.md and build/codex/chromerec-report.md.
+
+## 2026-12-21 — fx-chromerec Part 2: retained DOS display lifetime
+
+Native chrome_port/application retained-lifetime rebinding and explicit application list; original whole 0.6.0 VT/offscreen/video callbacks unchanged. Kernel DDX captures exact active owned VRAM spans at the shared post-idle/pre-LeaveVT storage hook; returns VGA/aliases and rebinds the existing platform, master and application authority to a verified same-layout active framebuffer. Common DOS display/fbdev lifecycle selects this transaction. No local register/reset sequence or new upstream source import.
+
+Source/version/immutable URLs are in UPSTREAM.json, section
+`fx_chromerec_part2_2026_12_21`. No pristine source bytes change.
+No failed restore, later idle answer or retained-session success certifies
+recovery of a hung GPU or release of its quarantine. Exact host evidence
+and remaining obligations are in `docs/validation/fx-chromerec.md` and
+`build/codex/chromerec-report.md`.
+
+Private storage leases are evicted only after original healthy parking and alias withdrawal, then covered by one active CPU/DOS tail lease. Verified return reacquires every exact BO/resident/3D extent with fresh authority before rebinding native handles. Common Win32 fullscreen lease suspension retains its token/holder, blocks transfer/watchdogs, and resumes only after the common framebuffer transaction. No public SDK ABI change.
+
+Keep suspended-generation authentication stable while renderer metadata is pending; publish the completed native session with release/acquire ordering. No original device function changes.
+
+Return sparse BLT MMIO as well as VGA leases, retaining their virtual reservations. Require an ACTIVE returned prefix and use the measured CPU aperture extent when the firmware estimate is larger.

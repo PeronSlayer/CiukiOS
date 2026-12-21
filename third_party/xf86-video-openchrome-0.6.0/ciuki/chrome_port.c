@@ -25,6 +25,7 @@ struct chrome_port {
     uint64_t generation;
     unsigned applications;
     bool application_video;
+    struct chrome_application *clients;
 };
 #ifdef HAVE_DRI
 #include "chrome_application.h"
@@ -175,6 +176,21 @@ int chrome_port_leave(struct chrome_port *p)
      * client hardware lock on a device whose original LeaveVT completed. */
     if (p->server->state==XDDX_AWAY) return xddx_leave(p->server);
     e=work_begin(p);return e?e:work_end(p,xddx_leave(p->server));
+}
+int chrome_port_rebind(struct chrome_port *p,uint64_t old,uint64_t next)
+{
+    if (!p || p->generation!=old || !next || !p->platform->lease_valid(p->platform->services.ctx,next) ||
+        p->server!=xddx_current || p->server->state!=XDDX_AWAY || !p->server->current ||
+        !p->server->current->dri1_vt_retained || p->server->fault) return -116;
+#ifdef HAVE_DRI
+    for (struct chrome_application *a=p->clients;a;a=a->next_session)
+        if (a->busy || a->generation!=old) return -16;
+    int e=xddx_xvmc_rebind(&p->server->current->screen,old,next);
+    if (e) return e;
+    for (struct chrome_application *a=p->clients;a;a=a->next_session) a->generation=next;
+#endif
+    p->generation=next;
+    return 0;
 }
 int chrome_port_close(struct chrome_port *p)
 {

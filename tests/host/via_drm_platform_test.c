@@ -42,12 +42,22 @@ int ksnprintf(char *s,size_t n,const char *fmt,...) { va_list ap;va_start(ap,fmt
 static unsigned borrowed;
 static bool (*borrow_valid)(void *,uint64_t);
 static void *borrow_ctx;
+static uint64_t borrow_epoch;
+static int rebind_error;
+bool registry_valid(int h,gen_t generation)
+{ return h==fb.handle && fb.present && generation==fb.generation && lease_valid; }
 const struct xddx_drm_ops uc_via_master_drm_ops={0};
 int uc_via_master_transport_bind(struct uc_via_master *m,void *ctx,uint64_t epoch,
     bool (*valid)(void *,uint64_t),const char *bus,struct uc_via_master_transport **out)
-{ assert(m==(void *)1 && epoch==42 && !borrowed && valid(ctx,epoch) && !strcmp(bus,"pci:0000:01:00.0"));borrow_valid=valid;borrow_ctx=ctx;borrowed=1;*out=(void *)4;return 0; }
+{ assert(m==(void *)1 && epoch==42 && !borrowed && valid(ctx,epoch) && !strcmp(bus,"pci:0000:01:00.0"));borrow_epoch=epoch;borrow_valid=valid;borrow_ctx=ctx;borrowed=1;*out=(void *)4;return 0; }
 int uc_via_master_transport_unbind(struct uc_via_master_transport *t)
-{ assert(t==(void *)4 && borrowed);if(!borrow_valid(borrow_ctx,42))return -ESTALE;borrowed=0;return 0; }
+{ assert(t==(void *)4 && borrowed);if(!borrow_valid(borrow_ctx,borrow_epoch))return -ESTALE;borrowed=0;return 0; }
+int uc_via_master_transport_rebind(struct uc_via_master_transport *t,uint64_t old,uint64_t next)
+{
+    assert(t==(void *)4 && borrowed && old==borrow_epoch && borrow_valid(borrow_ctx,next));
+    if (rebind_error) return rebind_error;
+    borrow_epoch=next;return 0;
+}
 int uc_via_master_ddx_attach(void *t,void *r,size_t n) { (void)t;(void)r;(void)n;return -ENODEV; }
 int uc_via_master_ddx_retire(void *t) { assert(t==(void *)4);return device_stats.open_files>1?-EBUSY:0; }
 int uc_via_master_ddx_vt(void *t,unsigned event) { assert(t==(void *)4);(void)event;return -ENODEV; }
@@ -175,6 +185,21 @@ int main(void)
     assert(config.heap_first==fb.size && config.heap_bytes==(16u<<20)-fb.size);
     stops=master_stops;
     assert(!engine.drm_stop(&engine) && engine.drm && master_stops==stops);
+    allocation=uc_via_kernel_dma_alloc(&engine,42,9000);assert(allocation && pins);
+    assert(uc_via_kernel_session_rebind(&engine,42)==-ESTALE);
+    engine.session_away=true;engine.generation=fb.generation=43;
+    assert(uc_via_kernel_session_rebind(&engine,42)==-ESTALE); /* no new active frame */
+    fb.present=true;
+    rebind_error=-EBUSY;
+    assert(uc_via_kernel_session_rebind(&engine,42)==-EBUSY && borrow_epoch==42);
+    assert(services.dri1_authorize(&engine)==-ESTALE);
+    rebind_error=0;
+    assert(!uc_via_kernel_session_rebind(&engine,42) && borrow_epoch==43 && !services.dri1_authorize(&engine));
+    assert(uc_via_kernel_dma_free(&engine,42,allocation,9000)==-ESTALE);
+    /* The display generation moved; the real physical pin is still ticket
+     * 42 and is released through mm_unpin with that original identity. */
+    assert(!uc_via_kernel_dma_free(&engine,43,allocation,9000) && !pins && !pages_live);
+    engine.session_away=false;
     lease_valid=false;
     assert(services.dri1_authorize(&engine)==-ESTALE && engine.drm_stop(&engine)==-ESTALE &&
         uc_via_kernel_ddx_unbind(&engine)==-ESTALE && borrowed);

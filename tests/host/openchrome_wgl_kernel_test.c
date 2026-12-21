@@ -13,12 +13,29 @@ void chrome_wgl_draw(void);
 void chrome_wgl_end(void);
 int chrome_wgl_baseline(struct uc3d_device *);
 static struct render3d_service *wgl_service;
-static const struct fb_device *wgl_frame;
+static struct fb_device *wgl_frame;
 static struct ciuki_drm_info wgl_layout;
 static struct ciuki_w32_render3d_args wgl_active_file;
 static bool wgl_entered,wgl_mapped;
 static bool park_on_enter;
 static unsigned full_presents,window_presents,wgl_commands;
+static int retained_heap=-1;
+static gen_t retained_heap_generation;
+#ifdef CHROME_DOS_BROKER
+static int foreign_span=-1;
+static bool unused_span_idle(int handle,gen_t generation)
+{
+    return handle==foreign_span && claims[handle].generation==generation &&
+        !strcmp(claims[handle].owner,"foreign-dos-test"); /* never mapped or submitted */
+}
+#endif
+static int heap_session(struct uc_engine *e,bool resume)
+{
+    assert(e->session_away && e->render && retained_heap>=0);
+    if (!resume) return 0;
+    return uc_ddx_session_lookup(e,"unichrome-3d",e->render->heap.first,e->render->heap.bytes,
+        &retained_heap,&retained_heap_generation);
+}
 static bool retired_idle(int h,gen_t generation)
 { (void)h;(void)generation;return !wgl_service && !wgl_entered && !wgl_mapped; }
 static uint32_t mem_read(void *ctx,uint32_t at,unsigned bytes)
@@ -67,13 +84,14 @@ static bool model_qualified(void *ctx,uint32_t generation)
 {
     struct uc3d_device *d=ctx;
     return d->qualified && d->fullsize_qualified && d->perspective_qualified && !d->lost &&
+        !d->engine->session_away &&
         generation_valid(d->engine,generation);
 }
 struct media_exchange {
     struct ciuki_w32_render3d_args args;
     void *payload;
-    unsigned bytes, reads, writes;
-    bool window, read_fault, write_fault;
+    unsigned bytes, reads, writes, subpicture;
+    bool window, read_fault, write_fault, dos_cycle;
 };
 static int media_read(void *ctx,void *out,uint32_t address,uint32_t bytes)
 {
@@ -97,6 +115,8 @@ static int media_call(void *ctx,struct ciuki_drm_xvmc *r,void *data,unsigned byt
         .ioctl={.argument_address=2,.argument_bytes=sizeof(staged),.data_address=bytes?1:0,.data_bytes=bytes}};
     m->args.kind=CIUKI_DRM_CONTROL_REF;m->args.resource=CIUKI_DRM_IOCTL_XVMC;
     m->args.bytes=sizeof(ref.ioctl);m->args.format=0;
+    uint32_t carried=drm_kept_generation(wgl_service,10,&m->args);
+    if(carried)m->args.generation=carried;
     if(m->window) {
         /* Production display_drawable holds its lock and supplies this
          * snapshot immediately before dispatching the copied request. */
@@ -105,6 +125,31 @@ static int media_call(void *ctx,struct ciuki_drm_xvmc *r,void *data,unsigned byt
     }
     int error=drm_dispatch_lease(wgl_service,10,&m->args,&ref,sizeof(ref.ioctl),wgl_frame);
     if(!error)*r=staged;
+    if(!error && r->operation==CIUKI_XVMC_CREATE_SUBPICTURE)m->subpicture=r->object;
+#ifdef CHROME_DOS_BROKER
+    if(!error && !m->dos_cycle && r->operation==CIUKI_XVMC_MATRIX) {
+        m->dos_cycle=true;
+        VIAPtr via=VIAPTR(xddx_current->current->scrn);
+        unsigned contexts=via->xvmc.nContexts,surfaces=via->xvmc.nSurfaces;
+        assert(contexts && surfaces && drm_client_kept(wgl_service));
+        uint32_t epoch=wgl_service->backend->lease_epoch(wgl_service->device),old=wgl_frame->generation;
+        int begun=chrome_display_begin();
+        if (begun) for (unsigned i=0;i<claim_count;i++) if (claims[i].state!=RS_RELEASED)
+            fprintf(stderr,"claim %u %s state=%u range=%x-%x\n",i,claims[i].owner,claims[i].state,claims[i].start,claims[i].end);
+        assert(!begun && chrome_bios_leases());
+        memset(pixels,0xd3,8u<<20);
+        memset(uc_via_sarea(bound_engine->drm),0xa5,8192);
+        assert(!chrome_display_end(wgl_frame) && wgl_frame->generation!=old);
+        assert(epoch==wgl_service->backend->lease_epoch(wgl_service->device));
+        assert(contexts==via->xvmc.nContexts && surfaces==via->xvmc.nSurfaces);
+        assert(drm_carry(wgl_service,wgl_frame->generation)==DRM_CARRY_MOVED);
+        uint8_t restored[64]={0};
+        struct ciuki_drm_xvmc copy={.version=1,.operation=CIUKI_XVMC_COPY,
+            .object=m->subpicture,.count=1,.bytes=sizeof(restored)};
+        assert(!media_call(m,&copy,restored,sizeof(restored)));
+        for(unsigned i=0;i<sizeof(restored);i++)assert(restored[i]==0x39);
+    }
+#endif
     return error;
 }
 static void media_file(bool window)
@@ -182,6 +227,8 @@ static void check_pixels(bool window)
 }
 int chrome_wgl_exchange(struct ciuki_w32_render3d_args *a,void *data)
 {
+    uint32_t carried=drm_kept_generation(wgl_service,10,a);
+    if(carried)a->generation=carried;
     bool window=a->token==21 && a->generation==wgl_frame->generation;
     bool lease=(a->token==11 && a->generation==wgl_frame->generation) || window;
     if(a->kind==CIUKI_DRM_PRESENT_WINDOW && window) {
@@ -207,6 +254,8 @@ static void paused_client_checks(bool window)
     assert(chrome_display_try_render()==-EAGAIN);
 #endif
     struct ciuki_w32_render3d_args a=wgl_active_file;
+    uint32_t carried=drm_kept_generation(wgl_service,10,&a);
+    if(carried)a.generation=carried;
     a.kind=CIUKI_DRM_CONTROL;a.resource=DRM_VIA_FLUSH;a.bytes=0;a.format=0;
     assert(drm_dispatch_lease(wgl_service,10,&a,NULL,0,wgl_frame)==-EAGAIN);
     if(window) {
@@ -260,22 +309,90 @@ int main(int argc,char **argv)
         wgl_service->generation=e.generation;wgl_service->heap_first=end;wgl_service->heap_end=8u<<20;
         wgl_service->host=(struct render3d_host){.alloc=host_allocate,.free=host_free};
         d.consumer=wgl_service;
+        e.render=&d;
         media_file(false);media_file(true);
+#ifdef CHROME_DOS_BROKER
+        foreign_span=registry_claim(RES_MMIO,fb.phys+end,fb.phys+(8u<<20),"foreign-dos-test",false);
+        assert(foreign_span>=0 && !registry_activate(foreign_span,claims[foreign_span].generation));
+        unsigned foreign_claims=active_claims(),foreign_aliases=live_aliases,foreign_calls=chrome_bios_calls();
+        assert(chrome_display_begin()==-EBUSY && !e.session_away && !e.quarantined);
+        assert(active_claims()==foreign_claims && live_aliases==foreign_aliases && chrome_bios_calls()==foreign_calls);
+        assert(!registry_quiesce(foreign_span,claims[foreign_span].generation,unused_span_idle));
+        assert(!registry_release(foreign_span,claims[foreign_span].generation));foreign_span=-1;
+#endif
         int heap=registry_claim(RES_MMIO,fb.phys+end,fb.phys+(8u<<20),"unichrome-3d",false);
         assert(heap>=0 && !registry_activate(heap,claims[heap].generation));
+        retained_heap=heap;retained_heap_generation=claims[heap].generation;e.render_session=heap_session;
         for(unsigned window=0;window<2;window++) {
             chrome_wgl_begin(bpp,e.generation,window);chrome_wgl_draw();
             unsigned held=active_claims(),aliases=live_aliases;
             assert(uc_ddx_stop(&e)==-EBUSY && active_claims()==held && live_aliases==aliases && !e.quarantined);
 #ifdef CHROME_DOS_BROKER
             unsigned calls=chrome_bios_calls();
-            assert(chrome_display_begin()==-EBUSY && chrome_bios_calls()==calls && !chrome_bios_leases());
-            assert(active_claims()==held && live_aliases==aliases && !e.quarantined);
+            uint32_t epoch=backend.lease_epoch(&d),old=fb.generation;
+            gen_t old_heap_generation=retained_heap_generation;
+            assert(epoch && drm_client_kept(wgl_service));
+            size_t live_bytes=page_live_bytes;
+            unsigned nodes=page_nodes;
+            for(unsigned cut=1;cut<=3;cut++) {
+                page_fail_at=page_calls+cut;
+                assert(chrome_display_begin()!=0 && !e.session_away && !e.quarantined);
+                assert(active_claims()==held && live_aliases==aliases && chrome_bios_calls()==calls);
+                assert(page_live_bytes==live_bytes && page_nodes==nodes);
+            }
+            page_fail_at=0;page_run_limit=1u<<20;
+            uint8_t *saved=malloc(d.heap.bytes);assert(saved);
+            memcpy(saved,pixels+d.heap.first,d.heap.bytes);
+            assert(!(window?chrome_display_begin_vbe():chrome_display_begin()) &&
+                chrome_bios_calls()>calls && chrome_bios_leases());
+            assert(e.session_away && !e.quarantined && backend.lease_epoch(&d)==epoch);
+            /* registry_valid also recognizes a quiescing record. The old
+             * real framebuffer is quiescing while DOS owns VGA, so its
+             * unchanged tuple is not a certificate for native return. */
+            unsigned before_maps=map_calls,before_claims=active_claims();
+            assert(claims[fb.handle].state==RS_QUIESCING && registry_valid(fb.handle,fb.generation));
+            assert(e.ops.session(&e,&fb)==-EACCES);
+            assert(map_calls==before_maps && active_claims()==before_claims && e.session_away && !e.quarantined);
+            for (unsigned i=0;i<claim_count;i++) if (claims[i].state==RS_ACTIVE && claims[i].type==RES_MMIO &&
+                claims[i].owner && !strncmp(claims[i].owner,"unichrome",9))
+                assert(!strcmp(claims[i].owner,"unichrome-dos-session"));
+            /* The renderer's pending new generation is written just before
+             * outer publication. It cannot revoke the suspended old client
+             * or qualify the new generation while the away flag is held. */
+            gen_t pending_generation=d.generation;
+            d.generation=old+1;
+            assert(backend.drm_qualified(&d,old) && !backend.drm_qualified(&d,old+1));
+            d.generation=pending_generation;
+            assert(!registry_valid(retained_heap,old_heap_generation));
+            assert(e.ops.session_aperture(&e,fb.phys+fb.size,(8u<<20)-fb.size)==(int)((8u<<20)-fb.size));
+            assert(e.ops.session_aperture(&e,fb.phys,fb.size)==-EACCES);
+            assert(e.ops.session_aperture(&e,fb.phys+(8u<<20)-4096,8192)==4096);
+            assert(e.ops.session_aperture(&e,fb.phys+(8u<<20),4096)==-EACCES);
+            paused_client_checks(window!=0);
+            memset(pixels,0xd3,8u<<20); /* guest may overwrite all video RAM */
+            memset(uc_via_sarea(e.drm),0xa5,8192);
+            fail_mapping=map_calls+1;
+            assert(chrome_display_end(&fb)==-ENOMEM && e.session_away && !e.quarantined);
+            unsigned returned_calls=chrome_bios_calls();
+            paused_client_checks(window!=0);
+            fail_mapping=0;
+            assert(!chrome_display_end(&fb));
+            assert(chrome_bios_calls()==returned_calls);
+            page_run_limit=0;
+            assert(fb.generation!=old && e.generation==fb.generation && d.generation==fb.generation);
+            assert(!e.session_away && !e.quarantined && backend.lease_epoch(&d)==epoch);
+            assert(retained_heap_generation!=old_heap_generation && registry_valid(retained_heap,retained_heap_generation));
+            assert(!memcmp(saved,pixels+d.heap.first,d.heap.bytes));free(saved);
+            assert(drm_carry(wgl_service,fb.generation)==DRM_CARRY_MOVED);
+            assert(active_claims()==held && live_aliases==aliases);
+            chrome_wgl_draw();
 #endif
             /* The request passed its first admission check, then its owner
              * acquisition waited behind a complete VT suspension. It must
              * return EAGAIN before saving or writing device state. */
             struct ciuki_w32_render3d_args raced=wgl_active_file;
+            uint32_t current_generation=drm_kept_generation(wgl_service,10,&raced);
+            if(current_generation)raced.generation=current_generation;
             raced.kind=CIUKI_DRM_CONTROL;raced.resource=DRM_VIA_FLUSH;raced.bytes=0;raced.format=0;
             park_on_enter=true;
             assert(drm_dispatch_lease(wgl_service,10,&raced,NULL,0,wgl_frame)==-EAGAIN);
@@ -291,19 +408,25 @@ int main(int argc,char **argv)
             chrome_wgl_draw();chrome_wgl_end();
             assert(!wgl_service->drm && !wgl_mapped && !wgl_entered && !d.lost && !e.quarantined);
         }
-        assert(wgl_commands && full_presents==2*(cycle+1) && window_presents==2*(cycle+1));
-        free(wgl_service);wgl_service=NULL;
-        assert(!registry_quiesce(heap,claims[heap].generation,retired_idle));
-        assert(!registry_release(heap,claims[heap].generation));
+        assert(wgl_commands && full_presents==
+#ifdef CHROME_DOS_BROKER
+            3*(cycle+1) && window_presents==3*(cycle+1));
+#else
+            2*(cycle+1) && window_presents==2*(cycle+1));
+#endif
+        free(wgl_service);wgl_service=NULL;d.consumer=NULL;
+        assert(!registry_quiesce(retained_heap,retained_heap_generation,retired_idle));
+        assert(!registry_release(retained_heap,retained_heap_generation));
+        e.render_session=NULL;retained_heap=-1;
 #ifdef CHROME_DOS_BROKER
         assert(!chrome_display_begin() && chrome_bios_leases());
-        uc_ddx_module_release();
         unsigned firmware_claims=active_claims(),calls=chrome_bios_calls();
         assert(uc_ddx_start(&e,&functions[3],&fb,&io,(uint8_t *)registers,8u<<20)<0);
-        assert(active_claims()==firmware_claims && !live_aliases && !reserved_windows && !e.quarantined);
+        assert(active_claims()==firmware_claims && e.session_away && !e.quarantined);
         assert(chrome_bios_calls()==calls); /* conflicting native start never invokes firmware */
-        uc_ddx_module_release();
         int restored=chrome_display_end(&fb);
+        assert(!restored && !uc_ddx_stop(&e));uc_ddx_module_release();
+        assert(!page_nodes && !page_live_bytes);
         if(restored || active_claims()!=baseline+1) {
             fprintf(stderr,"DOS return result=%d claims=%u\n",restored,active_claims());
             for(unsigned i=0;i<claim_count;i++)if(claims[i].state!=RS_RELEASED)
@@ -321,7 +444,7 @@ int main(int argc,char **argv)
 #ifdef CHROME_DOS_BROKER
     chrome_bios_finish();
     chrome_display_finish();
-    puts("Canonical OpenChrome WGL/DOS: actual display/fbdev/BIOS broker/VESA/one registry, live-client refusal, exclusive VGA handback, mode readback and fresh-generation WGL return PASS");
+    puts("Canonical OpenChrome WGL/DOS: actual display/fbdev/BIOS broker/VESA/one registry, retained decoder/WGL files, VRAM/SAREA overwrite, allocation cuts, mapping retry, exclusive VGA and fresh-generation return PASS");
 #endif
     printf("Canonical OpenChrome WGL %u bpp: real frontend/Mesa/copied DRM/module/presenter, full/window pixels, HC/2D restore, native Copy, live-client VT, busy close and three generations PASS\n",bpp);
 }

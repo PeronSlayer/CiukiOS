@@ -25,6 +25,7 @@ int chrome_bios_end_info(uint16_t, uint8_t [256]);
 int chrome_bios_switch(uint16_t, uint8_t [256]);
 void chrome_display_bind(const struct fb_device *, const struct accel_ops *);
 int chrome_display_begin(void);
+int chrome_display_begin_vbe(void);
 int chrome_display_end(struct fb_device *);
 int chrome_display_try_render(void);
 void chrome_display_finish(void);

@@ -17,6 +17,9 @@ bool xddx_xvmc_busy(ScreenPtr);
 /* A native visit/commit/retirement callback is in flight. Unlike busy(),
  * idle live contexts/children do not themselves refuse a retained VT. */
 bool xddx_xvmc_transition_busy(ScreenPtr);
+/* Explicit retained-owner rebinding, while the original screen is away.
+ * Does not grant VT or authorize any hardware operation. */
+int xddx_xvmc_rebind(ScreenPtr, uint64_t old_generation, uint64_t new_generation);
 /* Kernel-only copied-storage boundary. The caller holds presenter exclusion;
  * visit is trusted server code, never a client-supplied function. Resolve the
  * actual typed, owned child and prove owner idle before invoking it. Same-screen

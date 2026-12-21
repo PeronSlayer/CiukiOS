@@ -3,12 +3,19 @@
  * Actual operational DDX ownership is in openchrome_kernel_test.c.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <stdio.h>
+#include <assert.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ciuki/kernel.h>
 #include <ciuki/swdib.h>
 #define UC_HOST_TEST
 #include "../../src/kernel/drivers/video/unichrome/driver.c"
+int uc_ddx_session_lookup(struct uc_engine *e,const char *name,uint32_t offset,uint32_t bytes,int *handle,gen_t *generation)
+{
+    (void)e;(void)name;(void)offset;(void)bytes;(void)handle;(void)generation;
+    assert(!"isolated UMS register fixture must not run a retained DDX session");
+    return -EOPNOTSUPP;
+}
 #include "../../src/kernel/drivers/video/registry.c"
 #include "../../src/kernel/drivers/video/unichrome/module.c"
 #include "kmod_family_fixture.h"

@@ -8,6 +8,7 @@
 #include "ddx.h"
 #include "unichrome3d.h"
 #include "via_platform.h"
+#include "via_drm/uc_via_drm.h"
 #include "../xddx/include/resources.h"
 #include "../../../../../third_party/xf86-video-openchrome-0.6.0/ciuki/chrome_port.h"
 
@@ -26,10 +27,11 @@ static uint32_t fb_capacity;
 struct bo_lease { int handle; gen_t generation; uint32_t offset,bytes; bool used,borrowed; };
 static struct bo_lease bos[64]; /* same bound as the resource registry */
 static bool stopped,transport_failed,drm_bound;
+static bool session_reopening;
 static bool lease(void *ctx,uint64_t epoch)
 {
     (void)ctx;
-    return !transport_failed && owner && owner->fb && epoch==owner->generation &&
+    return !transport_failed && owner && owner->fb && (!owner->session_away || session_reopening) && epoch==owner->generation &&
         epoch==owner->fb->generation && owner->io.valid(owner->io.ctx);
 }
 static int quiesce(void *ctx)
@@ -275,6 +277,7 @@ static int result(struct uc_engine *s,int error)
 static int sync(void *ctx)
 {
     struct uc_engine *s=ctx;
+    if(s->session_away)return -EAGAIN;
     /* Checked again inside fbdev's presenter, after any wait to acquire it.
      * A parked VT is retryable; it is not a failed GPU idle observation. */
     if(port && s->active && !s->quarantined && !chrome_port_fault(port)) {
@@ -429,6 +432,7 @@ int uc_ddx_probe(void *ctx)
 int uc_ddx_stop(struct uc_engine *s)
 {
     if(s!=owner)return -EINVAL;
+    if(s->session_away)return -EBUSY;
     if(chrome_port_application_busy(port))return -EBUSY;
     if(port && platform.services.dri1_retire) {
         int e=platform.services.dri1_retire(platform.services.drm_ctx);
@@ -456,6 +460,7 @@ int uc_ddx_stop(struct uc_engine *s)
     return e?result(s,e):0;
 }
 static int stop(void *ctx) { return uc_ddx_stop(ctx); }
+#include "ddx_session.inc"
 int uc_ddx_xvmc(struct uc_engine *s, struct chrome_application **session, uint32_t pid,
                 struct ciuki_drm_xvmc *r, void *data, unsigned bytes, const struct chrome_application_clip *clip)
 {
@@ -485,12 +490,15 @@ int uc_ddx_start(struct uc_engine *s,const struct pci_func *p,const struct fb_de
        (uint64_t)fb->pitch*fb->height!=fb->size || !bytes ||
        bytes<fb->size || bytes>bootinfo_get()->display.vram_bytes ||
        bytes>pci_bar_bytes(p,0) || !xddx_extent(fb->phys,bytes))return -EINVAL;
+    if (session_epoch==UINT32_MAX) return -EOVERFLOW;
     owner=s;gpu=p;regs=mmio;vram=bytes;stopped=false;transport_failed=false;
     *s=(struct uc_engine){.fb=fb,.io=*io,.generation=fb->generation,.cpu_safe=true,.reason="openchrome_start"};
     s->ops=(struct accel_ops){.ctx=s,.sync=sync,.fill_rect=fill,.copy_rect=copy,
         .cursor_set=cursor_set,.cursor_move=cursor_move,.cursor_show=cursor_show,
         .dpms=dpms,.cpu_ready=cpu_ready,.capabilities=capabilities,.set_pause=set_pause,.stop=stop,
-        .flip=flip,.wait_vblank=wait_vblank,.panic_home=home};
+        .flip=flip,.wait_vblank=wait_vblank,.panic_home=home,.session=display_session,
+        .session_aperture=session_aperture};
+    s->lease_epoch=++session_epoch;
     s->early_cle266=p->device==0x3122 && p->revision<0x10;
     platform=(struct chrome_platform){.generation=s->generation,.lease_valid=lease,
         .services={.ctx=s,.map=map,.unmap=unmap,.physical_read=physical_read,.physical_write=physical_write,
@@ -498,7 +506,7 @@ int uc_ddx_start(struct uc_engine *s,const struct pci_func *p,const struct fb_de
             .port_read=port_read,.port_write=port_write,.alloc=allocate,.free=deallocate,
             .now_us=now,.delay_us=delay_us,.checked_delay_us=delay,.pci_at=pci_at,.pci_read=pci_read,
             .gpu_quiesce=quiesce,.vram_claim=bo_claim,.vram_release=bo_release,
-            .dma_alloc=dma_allocate,.dma_free=dma_deallocate}};
+            .dma_alloc=dma_allocate,.dma_free=dma_deallocate,.vt_snapshot=session_snapshot}};
     int e=acquire(MONO,RES_PORT,CIUKI_VGA_MONO_FIRST,CIUKI_VGA_MONO_END-CIUKI_VGA_MONO_FIRST);
     if(!e)e=acquire(COLOUR,RES_PORT,CIUKI_VGA_COLOR_FIRST,CIUKI_VGA_COLOR_END-CIUKI_VGA_COLOR_FIRST);
     if(!e && uc_via_kernel_bind && uc_via_kernel_ddx_bind) {

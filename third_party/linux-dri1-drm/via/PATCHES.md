@@ -132,3 +132,16 @@ admission last. Shared-server retained state prevents teardown/layout
 replacement after partial failure. Exact source/version hashes are in the
 parent UPSTREAM's dated section. This does not implement a missing hardware
 reset, safe release of a hung-device quarantine or complete DOS handback.
+
+## 2026-12-21 — fx-chromerec Part 2: retained DOS display lifetime
+
+Native existing-master transport rebind is permitted only with parked clients, saved SAREA, no ring/IRQ/DMA pins/staging and the same valid owner at the returned generation. The kernel platform explicitly rebinds its display generation while retaining original physical mm_pin identities. Root the new native entry in the existing relocatable master build. No new via_dri1.c hunk, PCI ID, ioctl or device algorithm.
+
+Source/version/immutable URLs are in UPSTREAM.json, section
+`fx_chromerec_part2_2026_12_21`. No pristine source bytes change.
+No failed restore, later idle answer or retained-session success certifies
+recovery of a hung GPU or release of its quarantine. Exact host evidence
+and remaining obligations are in `docs/validation/fx-chromerec.md` and
+`build/codex/chromerec-report.md`.
+
+Common authenticated fullscreen presentation leases join the existing DRM carry lifecycle; a retained lifetime grants neither current-generation device admission nor presentation while away. Logical DRM BO/file/SAREA identities survive physical VRAM eviction and reacquisition by the native display owner.

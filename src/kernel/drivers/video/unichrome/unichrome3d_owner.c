@@ -12,6 +12,8 @@
 #include <ciuki/task.h>
 #include "../../../fs/fs_port.h"
 #include "unichrome3d.h"
+#include "ddx.h"
+extern int uc_ddx_session_lookup(struct uc_engine *,const char *,uint32_t,uint32_t,int *,gen_t *) __attribute__((weak));
 #include "../render3d_scanout.h"
 #include "../render3d_lease.h"
 #include <ciuki/kpages.h>
@@ -318,6 +320,29 @@ static int claim_heap(const struct fb_device *fb,struct render3d_extent heap)
     }
     return err;
 }
+static int render_session(struct uc_engine *engine,bool resume)
+{
+    if (!device || device->engine!=engine || engine->render!=device || probe_active ||
+        device->lost || device->locked || device->mesa_transaction) return -EBUSY;
+    if (!resume) {
+        if (mapping) {vmm_revoke_mmio((void *)mapping,device->heap.bytes);mapping=NULL;}
+        return 0;
+    }
+    if (heap_claim>=0) {
+        if (!uc_ddx_session_lookup) return -EOPNOTSUPP;
+        int e=uc_ddx_session_lookup(engine,"unichrome-3d",device->heap.first,device->heap.bytes,
+            &heap_claim,&claim_generation);
+        if (e) return e;
+        const struct resource *r=registry_get(heap_claim);
+        if (!r || r->generation!=claim_generation || r->state!=RS_ACTIVE ||
+            r->start!=engine->fb->phys+device->heap.first || r->end-r->start!=device->heap.bytes) return -ESTALE;
+        if (!mapping) mapping=vmm_replace_mmio(window,capacity,r->start,device->heap.bytes);
+        if (mapping!=(volatile uint8_t *)window) return -ENOMEM;
+    }
+    pending_fb=*engine->fb;
+    layout_key.generation=desktop_generation=engine->generation;
+    return 0;
+}
 /* Q4 for one mode: its own cached Q2 result, the texture pool sized to the
  * whole free run left after this mode's attachments (finding 3, as the
  * Savage owner does) and Q2-derived job work and deadline (finding 6). */
@@ -391,6 +416,7 @@ static void qualification(void)
             .memory={0,memory_read,memory_write,enter,leave,memory_valid},.lost_notify=lost,
             .probe_record=probe_record,.job_yield=job_yield,.probe_checkpoint=probe_checkpoint,.probe_check=probe_check,
             .reserve=reserve_heap,.unreserve=return_heap};
+        engine->render=device;engine->render_session=render_session;
         e=claim_heap(fb,heap); reason="heap_claim";
     }
     if (!e) e=probe_checkpoint(0);
@@ -685,6 +711,7 @@ int uc3d_owner_prepare(uint32_t generation)
         e=plan(pending_engine,&pending_fb,pending_measured,&heap);
         if (!e) {
             device->engine=pending_engine; device->generation=generation; device->heap=heap;
+            pending_engine->render=device;pending_engine->render_session=render_session;
             device->perspective_qualified=raster_precision;
             select_target(&pending_fb);
             device->qualified=true;

@@ -401,6 +401,7 @@ class OpenChromeDdxTests(unittest.TestCase):
                     obj = Path(tmp) / ('kernel-' + source + '.o')
                     run(['clang', '-std=gnu99', '-O1', '-g', '-ffunction-sections', '-fdata-sections',
                          '-Wall', '-Wextra', '-Werror', '-DUC_HOST_TEST', *SANITIZE,
+                         *(['-include',ROOT/'tests/host/openchrome_kpages_model.h'] if source=='ddx.c' else []),
                          '-I', ROOT / 'src/kernel/include', '-c', VIDEO / 'unichrome' / source, '-o', obj])
                     objects.append(obj)
                 obj = Path(tmp) / 'resources.o'

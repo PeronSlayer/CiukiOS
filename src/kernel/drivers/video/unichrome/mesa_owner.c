@@ -27,6 +27,7 @@ extern void uc3d_media_leave(void) __attribute__((weak));
 static bool session_paused(struct uc3d_device *d)
 {
     if (!d || !d->engine || !d->engine->drm) return false;
+    if (__atomic_load_n(&d->engine->session_away,__ATOMIC_ACQUIRE)) return true;
     struct uc_via_stats stats;uc_via_stats_get(d->engine->drm,&stats);
     return stats.clients_paused;
 }

@@ -8,6 +8,7 @@ struct chrome_application {
     uint64_t generation;
     uint32_t pid, next;
     bool busy;
+    struct chrome_application *next_session;
 };
 bool chrome_port_application_busy(const struct chrome_port *p) { return p && p->applications; }
 static int live(struct chrome_port *);
@@ -64,6 +65,7 @@ static int application_open(struct chrome_port *p, uint32_t pid, struct chrome_a
         if (InitClientResources(&a->client)) {
             a->port = p; a->generation = p->generation; a->pid = pid; a->next = 1;
             *out = a;
+            a->next_session=p->clients;p->clients=a;
             p->applications++;
             return 0;
         }
@@ -319,6 +321,11 @@ int chrome_port_application_close(struct chrome_port *p, struct chrome_applicati
         }
     }
     e=work_end(p,retained?-16:0);
-    if (!e) { p->applications--; xfree(a); }
+    if (!e) {
+        struct chrome_application **at=&p->clients;
+        while (*at && *at!=a) at=&(*at)->next_session;
+        if (*at) *at=a->next_session;
+        p->applications--; xfree(a);
+    }
     return e;
 }
