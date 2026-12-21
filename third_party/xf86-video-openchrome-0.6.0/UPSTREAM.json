@@ -5,6 +5,15 @@
   "archive_sha256": "da2975c6379358de52c1257710c67eb59139a7f0a1cd28d00cc64cc3e1c02f75",
   "license": "MIT/X11; see upstream/COPYING and per-file notices",
   "import": "Complete archive and unmodified extraction; no upstream file is modified",
+  "chromefin_part6_publication": {
+    "version": "xf86-video-openchrome 0.6.0",
+    "commit": "5e158c76eb3a0fb0db207229697139f8da2faaae",
+    "source": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaXvMC.c",
+    "sha256": "f82e5da01084d2781b1464dae89dd6060c6ca2a13b356054e97500b379a8c8c3",
+    "functions": ["XvMCSetSubpicturePalette", "XvMCBlendSubpicture", "XvMCBlendSubpicture2", "XvMCPutSurface", "XvMCHideSurface", "XvMCSetAttribute", "XvMCGetAttribute", "XvMCQueryAttributes"],
+    "adaptations": "PATCHES 44: existing complete original client functions unchanged. Native palette/association/presentation/attribute metadata is staged until final typed mixed-child/context authority, client, fault and active-VT checks pass, then copied under resource exclusion. No device algorithm, source pin, raw map or public ABI changes.",
+    "scope": "Native frontend CPU publication only. Complete application/Xlib/DRI/drawable transport, remaining low-level services, MPEG decoded pixels, rotation, hang recovery, positive H6 and live-context DOS remain required."
+  },
   "chromefin_part5_matrices": {
     "version": "xf86-video-openchrome 0.6.0",
     "commit": "5e158c76eb3a0fb0db207229697139f8da2faaae",

@@ -189,14 +189,31 @@ static ViaXvMCContextPriv *viaPresentContext(ScrnInfoPtr scrn, XvMCContextPtr pa
     }
     return private;
 }
-static void viaPresentCommit(ViaXvMCContextPriv *private, const NXC_ViaXvMCContext *context)
+/* Only inline CPU metadata survives staging. The private pointer is borrowed
+ * inside one guarded update through its final postcheck/commit, never stored
+ * in a resource or used after that transaction. */
+struct via_present_state {
+    ViaXvMCContextPriv *private;
+    ViaXvMCAttrHolder attributes;
+    Bool attributes_changed, have_xv;
+    unsigned last_displayed;
+    NXC_XvMCRegion source, destination;
+};
+static void viaPresentStage(struct via_present_state *state, ViaXvMCContextPriv *private,
+                            const NXC_ViaXvMCContext *context)
 {
-    private->native_attributes = context->attrib;
-    private->native_attributes_changed = context->attribChanged;
-    private->native_have_xv = context->haveXv;
-    private->native_last_displayed = context->lastSrfDisplaying;
-    memcpy(private->native_source, &context->sRegion, sizeof(context->sRegion));
-    memcpy(private->native_destination, &context->dRegion, sizeof(context->dRegion));
+    *state = (struct via_present_state){private, context->attrib, context->attribChanged,
+        context->haveXv, context->lastSrfDisplaying, context->sRegion, context->dRegion};
+}
+static void viaPresentCommit(const struct via_present_state *state)
+{
+    ViaXvMCContextPriv *private = state->private;
+    private->native_attributes = state->attributes;
+    private->native_attributes_changed = state->attributes_changed;
+    private->native_have_xv = state->have_xv;
+    private->native_last_displayed = state->last_displayed;
+    memcpy(private->native_source, &state->source, sizeof(state->source));
+    memcpy(private->native_destination, &state->destination, sizeof(state->destination));
 }
 struct via_present_operation {
     ScrnInfoPtr scrn;
@@ -204,6 +221,7 @@ struct via_present_operation {
     PixmapPtr destination;
     RegionPtr clip;
     const struct via_native_xvmc_present *region;
+    struct via_present_state staged;
 };
 static int viaPresentVisit(ScreenPtr screen, void *const *children, unsigned count, void *opaque)
 {
@@ -261,9 +279,15 @@ static int viaPresentVisit(ScreenPtr screen, void *const *children, unsigned cou
         r->dst_x, r->dst_y, r->dst_width, r->dst_height, r->flags) : NXC_XvMCHideSurface(&display, &public);
     error = viaSubpictureFinish(&frame, status);
     if (hide) REGION_UNINIT(screen, &hide_clip);
-    if (!error && !display.error) viaPresentCommit(private, &context);
+    if (!error && !display.error) viaPresentStage(&operation->staged, private, &context);
     NXC_releaseAttribDesc(context.attrib.numAttr, context.attribDesc);
     return display.error ? -13 : error;
+}
+static void viaPresentPublish(void *const *children, unsigned count, void *opaque)
+{
+    (void)children; (void)count;
+    const struct via_present_operation *operation = opaque;
+    viaPresentCommit(&operation->staged);
 }
 int viaNativeXvMCPresent(ScrnInfoPtr scrn, ClientPtr client, XID surface, XID subpicture,
                         PixmapPtr destination, RegionPtr clip, const struct via_native_xvmc_present *r)
@@ -280,15 +304,18 @@ int viaNativeXvMCPresent(ScrnInfoPtr scrn, ClientPtr client, XID surface, XID su
     if (bounds->x1 < 0 || bounds->y1 < 0 || bounds->x2 > (int)destination->drawable.width ||
         bounds->y2 > (int)destination->drawable.height) return -22;
     XID ids[2] = {surface, subpicture}; const bool types[2] = {false, true};
-    struct via_present_operation operation = {scrn, subpicture, destination, clip, r};
-    return xddx_xvmc_access_children(scrn->pScreen, client, ids, types, subpicture ? 2 : 1, viaPresentVisit, &operation);
+    struct via_present_operation operation = {.scrn=scrn, .subpicture=subpicture,
+        .destination=destination, .clip=clip, .region=r};
+    return xddx_xvmc_update_children(scrn->pScreen, client, ids, types, subpicture ? 2 : 1,
+                                    viaPresentVisit, viaPresentPublish, &operation);
 }
 int viaNativeXvMCHide(ScrnInfoPtr scrn, ClientPtr client, XID surface, XID subpicture)
 {
     if (!scrn || !scrn->pScreen->GetScreenPixmap) return -22;
     XID ids[2] = {surface, subpicture}; const bool types[2] = {false, true};
     struct via_present_operation operation = {.scrn=scrn, .subpicture=subpicture};
-    return xddx_xvmc_access_children(scrn->pScreen, client, ids, types, subpicture ? 2 : 1, viaPresentVisit, &operation);
+    return xddx_xvmc_update_children(scrn->pScreen, client, ids, types, subpicture ? 2 : 1,
+                                    viaPresentVisit, viaPresentPublish, &operation);
 }
 
 struct via_attribute_operation {
@@ -298,6 +325,7 @@ struct via_attribute_operation {
     Atom atom;
     int value;
     bool set;
+    struct via_present_state staged;
 };
 static int viaAttributeVisit(ScreenPtr screen, void *value, void *opaque)
 {
@@ -345,11 +373,18 @@ static int viaAttributeVisit(ScreenPtr screen, void *value, void *opaque)
     int status = operation->set ? NXC_XvMCSetAttribute(&display, &public, operation->atom, operation->value) :
         NXC_XvMCGetAttribute(&display, &public, operation->atom, &operation->value);
     REGION_UNINIT(screen, &clip);
-    if (!status && !display.error && viaFrameReady(&frame)) viaPresentCommit(private, &context);
-    error = display.error ? display.error : status ? -22 : 0;
+    error = display.error ? display.error : status ? -22 :
+        viaFrameReady(&frame) ? 0 : frame.error ? frame.error : -13;
+    if (!error && operation->set) viaPresentStage(&operation->staged, private, &context);
 finish:
     NXC_releaseAttribDesc(context.attrib.numAttr, context.attribDesc);
     return error;
+}
+static void viaAttributePublish(void *parent, void *opaque)
+{
+    (void)parent;
+    const struct via_attribute_operation *operation = opaque;
+    viaPresentCommit(&operation->staged);
 }
 int viaNativeXvMCAttributes(ScrnInfoPtr scrn, ClientPtr client, XID context,
                            struct via_native_xvmc_attribute *descriptors, unsigned capacity, unsigned *count)
@@ -368,7 +403,8 @@ int viaNativeXvMCSetAttribute(ScrnInfoPtr scrn, ClientPtr client, XID context, A
 {
     if (!scrn) return -22;
     struct via_attribute_operation operation = {.scrn=scrn, .atom=atom, .value=value, .set=true};
-    return xddx_xvmc_access_context(scrn->pScreen, client, context, viaAttributeVisit, &operation);
+    return xddx_xvmc_update_context(scrn->pScreen, client, context, viaAttributeVisit,
+                                    viaAttributePublish, &operation);
 }
 int viaNativeXvMCGetAttribute(ScrnInfoPtr scrn, ClientPtr client, XID context, Atom atom, int *value)
 {

@@ -1665,3 +1665,14 @@ Original screen/protocol/destructor functions and source pins are unchanged.
 Generic fixtures reject staging errors, late faults/generation/VT loss and
 reentry; canonical VIA fixtures retain matrices on late authority refusal,
 including after the actual module has completed the submitted frame.
+
+Native XvMC mixed-child CPU updates (fx-chromefin Part 6, no generated patch
+ID) extend that same transaction to typed surface/subpicture sets under one
+original parent. Trusted commits copy only inline CPU metadata, keeping the
+resource/reentry guard held. The single-child access postcheck now also
+requires active state/vtSema after the final owner callback, matching the
+context and multi-child transactions. Original 1.7.7 extension/bridge bodies
+and hashes are unchanged. Generic fixtures cover wrong types, foreign clients,
+distinct parents, staged failure, late fault/generation/VT loss and attempted
+retirement/nested access during commit. VIA's whole original frontend
+functions use this existing shared service for native metadata publication.

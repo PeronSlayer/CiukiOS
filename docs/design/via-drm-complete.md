@@ -773,3 +773,18 @@ parent state, name reuse, VT persistence and allocation/authority/transport
 refusal. The full application/Xlib/DRI/drawable bridge and decoded pixels
 are still incomplete. Rotation, complete hung-device recovery, positive H6
 and live-context DOS handback remain independent implementation gaps.
+
+## Part 6: frontend CPU publication after owner checks
+
+The actual native palette, blend association, attributes and presentation
+adapters now stage inline CPU metadata until the shared final client/VT/
+owner/fault check passes. Mixed typed children borrow one original context
+under the same resource exclusion through commit. The whole original 0.6.0
+frontend functions, normal/Pro packet encoders, actual master and module
+remain unchanged. Host fixtures inject final authority refusal after real
+module/overlay completion and check retained metadata, backing and retry;
+they do not roll back completed hardware/SAREA effects or supply recovery.
+Source URL/hash and the platform adaptation are OpenChrome PATCHES 44 and
+openchrome-ddx-port.md Part 6. No module/master/file/map or public ABI change.
+The full application frontend and rotation/hang/H6/live-context DOS paths
+remain incomplete.

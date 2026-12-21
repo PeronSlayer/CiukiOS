@@ -1018,3 +1018,34 @@ retained child, name reuse, VT persistence, OOM, submit/wait failure and final
 authority refusal. These are native state/packet/lifetime results, not the
 complete application/Xlib/DRI/drawable bridge or MPEG decoded pixels. Rotation,
 whole hang recovery, positive H6 and live-context DOS remain incomplete.
+
+## 44. Guarded publication of frontend state (fx-chromefin Part 6)
+
+The original palette, Blend/Blend2, PutSurface/hide and context attribute
+functions remain whole definitions from 0.6.0 `src/xvmc/viaXvMC.c`, commit
+`5e158c76eb3a0fb0db207229697139f8da2faaae`, SHA-256
+`f82e5da01084d2781b1464dae89dd6060c6ca2a13b356054e97500b379a8c8c3`.
+No generated body, packet algorithm or original register ordering changes.
+
+The native adapters previously committed their CPU state before shared
+typed-resource access performed its final authority check. Apply Part 5's
+existing stage/commit contract to palette words, deferred child association,
+attributes, saved source/destination regions and last-display scalar state.
+Extend the same shared transaction to mixed surface/subpicture children;
+its original common-parent/type/identity/retirement guard spans staging,
+the final client/VT/owner/fault check and the infallible CPU-only commit.
+Only inline metadata and a private record borrowed within that invocation
+are staged. Pixmaps, clips, descriptor names and encoder pointers are never
+retained. Query/get outputs remain staged until the outer check succeeds.
+The single-child read path now also checks active VT/state after its final
+authorization callback. Attribute readiness failure returns its checked
+error before an uninitialized staged record could be committed.
+
+Generic fixtures reject staging errors, wrong/foreign/mixed-parent children,
+late faults/generation/VT loss and mutation/reentry through commit. Actual
+canonical K8M800/PM800 fixtures retain CPU metadata after completed original
+module/overlay work is refused by the final owner check; a successful retry
+publishes it. Hardware/SAREA effects already completed are not rolled back
+or disguised as missing device recovery. This closes a native frontend
+publication defect, not the complete application transport, rotation,
+whole hung-device recovery, positive H6 or live-context DOS obligations.

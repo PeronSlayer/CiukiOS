@@ -37,12 +37,19 @@ int xddx_xvmc_update_surfaces(ScreenPtr, ClientPtr, const XID *children, unsigne
 int xddx_xvmc_access_children(ScreenPtr, ClientPtr, const XID *children,
                             const bool *subpictures, unsigned count,
                             xddx_xvmc_surfaces_visit, void *ctx);
+/* Mixed-child CPU publication follows the same final authority check and
+ * infallible, non-reentrant commit contract as update_surfaces. */
+int xddx_xvmc_update_children(ScreenPtr, ClientPtr, const XID *children,
+                            const bool *subpictures, unsigned count,
+                            xddx_xvmc_surfaces_visit, xddx_xvmc_surfaces_commit, void *ctx);
 /* Context operations borrow the same typed-resource and presenter guard. */
 typedef int (*xddx_xvmc_context_visit)(ScreenPtr, void *context, void *ctx);
 int xddx_xvmc_access_context(ScreenPtr, ClientPtr, XID context, xddx_xvmc_context_visit, void *ctx);
 /* A CPU state update stages under the same guard, then commits only after
  * the client/VT/owner postcheck. commit is trusted, infallible CPU copying:
- * no allocation, device/owner callback, server reentry or escaping pointer. */
+ * no allocation, device/owner callback or server reentry. A resource borrowed
+ * during staging stays valid through commit; no borrowed pointer may survive
+ * this complete update invocation. */
 typedef void (*xddx_xvmc_context_commit)(void *context, void *ctx);
 int xddx_xvmc_update_context(ScreenPtr, ClientPtr, XID context, xddx_xvmc_context_visit,
                             xddx_xvmc_context_commit, void *ctx);

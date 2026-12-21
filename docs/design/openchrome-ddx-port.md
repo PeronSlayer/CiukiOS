@@ -1806,3 +1806,30 @@ The existing original normal/Pro packet functions remain the device algorithm.
 This closes a persistent-state prerequisite; process/application transport,
 creation/destruction, drawable lifetime, MPEG pixels and the independent
 rotation/recovery/H6/live-context DOS obligations remain implementation work.
+
+## Part 6: frontend metadata publication contract
+
+Compare the complete pinned [0.6.0 client palette/blend/presentation and
+attribute functions](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaXvMC.c)
+with the actual shared native resource postcheck. Their native adapters still
+publish palette, deferred child association, attribute and last-display CPU
+state inside the device callback, before the final client/VT/owner check.
+Part 5's matrix transaction does not protect those other frontend paths.
+Apply the same two-stage publication contract to every retained CPU field:
+stage the original functions' results, finish their real waits, recheck the
+outer resource authority, then copy only scalar/inline metadata while the
+resource guard remains held. No temporary pixmap, clip, encoder or descriptor
+pointer may survive. Mixed surface/subpicture updates use their original
+common parent and the same typed exclusion as decoding. CPU publication must
+also refuse an active VT lost during the final authorization callback.
+
+The [X.Org DDX lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+and [Linux primary-file ownership](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication)
+were checked online before this change. Browser fetches of individual GitHub
+source endpoints failed; the connector then rechecked the pinned original
+palette, Blend/Blend2 and attribute/hide excerpts against the hash-qualified
+retained release, without a new source pin. Read-only Resource Kit
+`wrkc24_3.htm:202–212` and `wrkc26_5.htm:12–30` supply drawing/fallback policy,
+not the missing VIA device algorithms. This corrects a frontend lifetime
+prerequisite; application transport and the other admission obligations
+remain required.

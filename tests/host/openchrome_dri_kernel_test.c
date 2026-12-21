@@ -96,9 +96,12 @@ void chrome_mesa_end(void);
 /* Resource callbacks use the real screen/master. This deliberately does not
  * model a successful decoder transport or grant any client hardware map. */
 static unsigned xvmc_authority_checks, xvmc_authority_refuse_at;
+static unsigned xvmc_authority_away_at;
 static bool xvmc_authority(void *ctx,uint64_t epoch,bool retiring)
 {
     if (!retiring && ++xvmc_authority_checks == xvmc_authority_refuse_at) return false;
+    if (!retiring && xvmc_authority_checks == xvmc_authority_away_at)
+        xddx_current->screens[0].scrn->vtSema = FALSE;
     return generation_valid(ctx,epoch) && (!retiring || !module_quiesce(ctx));
 }
 static unsigned attribute_reads;
@@ -386,6 +389,23 @@ static void xvmc_palette_blend(ScrnInfoPtr scrn,ClientPtr client,ClientPtr forei
     int status=0x1234;
     assert(!viaNativeXvMCStatus(scrn,client,subpicture,TRUE,&status) && status==XVMC_DISPLAYING);
     sarea->XvMCSubPicOn[port]=0;
+    /* A completed original palette transaction must not publish CPU state
+     * when the outer typed-resource postcheck subsequently refuses. */
+    uint32_t retained_palette[16];memcpy(retained_palette,sub->native_palette,sizeof(retained_palette));
+    uint8_t rejected_palette[48];memset(rejected_palette,0x37,sizeof(rejected_palette));
+    sarea->XvMCSubPicOn[port]=pi|VIA_XVMC_VALID;
+    unsigned palette_commands=decoder_commands;
+    xvmc_authority_checks=0;xvmc_authority_refuse_at=2;
+    assert(viaNativeXvMCPalette(scrn,client,subpicture,rejected_palette,sizeof(rejected_palette))<0);
+    xvmc_authority_refuse_at=0;
+    assert(xvmc_authority_checks==2 && decoder_commands>palette_commands &&
+        uc_replay_register_read(base+0x3c8)==0x373737f7u &&
+        !memcmp(retained_palette,sub->native_palette,sizeof(retained_palette)) &&
+        !via->native_vt_failed && sub->memory_ref==sub_bo);
+    assert(!viaNativeXvMCPalette(scrn,client,subpicture,rejected_palette,sizeof(rejected_palette)));
+    assert(sub->native_palette[0]==0x37373707u);
+    assert(!viaNativeXvMCPalette(scrn,client,subpicture,palette,48));
+    sarea->XvMCSubPicOn[port]=0;
     assert(!viaNativeXvMCStatus(scrn,client,subpicture,TRUE,&status) && !status);
     sarea->XvMCDisplaying[port]=si|VIA_XVMC_VALID;
     assert(!viaNativeXvMCStatus(scrn,client,surface,FALSE,&status) && status==XVMC_DISPLAYING);
@@ -407,6 +427,16 @@ static void xvmc_palette_blend(ScrnInfoPtr scrn,ClientPtr client,ClientPtr forei
     struct via_native_xvmc_blend region={.sub_width=64,.sub_height=64,.surface_width=64,.surface_height=64};
     assert(!viaNativeXvMCBlend(scrn,client,0,surface,subpicture,&region));
     assert(target->native_subpicture==subpicture);
+    xvmc_authority_checks=0;xvmc_authority_refuse_at=2;
+    assert(viaNativeXvMCBlend(scrn,client,0,surface,0,&region)<0);
+    xvmc_authority_refuse_at=0;
+    assert(xvmc_authority_checks==2 && target->native_subpicture==subpicture);
+    assert(!viaNativeXvMCBlend(scrn,client,0,surface,0,&region));
+    xvmc_authority_checks=0;xvmc_authority_refuse_at=3;
+    assert(viaNativeXvMCBlend(scrn,client,0,surface,subpicture,&region)<0);
+    xvmc_authority_refuse_at=0;
+    assert(xvmc_authority_checks==3 && !target->native_subpicture);
+    assert(!viaNativeXvMCBlend(scrn,client,0,surface,subpicture,&region));
     assert(!viaNativeXvMCBlend(scrn,client,0,surface,0,&region) && !target->native_subpicture);
     assert(viaNativeXvMCBlend(scrn,foreign,0,surface,subpicture,&region)<0);
     assert(viaNativeXvMCBlend(scrn,client,0,subpicture,surface,&region)<0);
@@ -423,6 +453,10 @@ static void xvmc_palette_blend(ScrnInfoPtr scrn,ClientPtr client,ClientPtr forei
     commands=decoder_commands;
     assert(!viaNativeXvMCBlend(scrn,client,source,surface,subpicture,&region));
     assert(decoder_commands>commands && target->native_subpicture==subpicture);
+    xvmc_authority_checks=0;xvmc_authority_refuse_at=3;commands=decoder_commands;
+    assert(viaNativeXvMCBlend(scrn,client,source,surface,0,&region)<0);
+    xvmc_authority_refuse_at=0;
+    assert(xvmc_authority_checks==3 && decoder_commands>commands && target->native_subpicture==subpicture);
     /* Check every Y/U/V or Y/UV byte after real original eight-bit blits. */
     for(unsigned i=0;i<6144;i++)assert(pixels[target_bo->offset+i]==(uint8_t)(i*31+17));
     assert(pixels[target_bo->offset-1]==before && pixels[target_bo->offset+6144]==after);
@@ -773,6 +807,18 @@ static void xvmc_presentation(ScrnInfoPtr scrn,ClientPtr client,ClientPtr foreig
     assert(!viaNativeXvMCGetAttribute(scrn,client,parent,attributes[0].atom,&original));
     assert(!viaNativeXvMCSetAttribute(scrn,client,parent,attributes[0].atom,0x123456));
     assert(!viaNativeXvMCGetAttribute(scrn,client,parent,attributes[0].atom,&value) && value==0x123456);
+    ViaXvMCContextPriv *persistent=xvmc_context_record(scrn,parent);
+    ViaXvMCContextPriv saved_context=*persistent;
+    for(unsigned failure=0;failure<2;failure++) {
+        xvmc_authority_checks=0;
+        xvmc_authority_refuse_at=failure?0:2;xvmc_authority_away_at=failure?2:0;
+        assert(viaNativeXvMCSetAttribute(scrn,client,parent,attributes[0].atom,0x234567)<0);
+        xvmc_authority_refuse_at=xvmc_authority_away_at=0;scrn->vtSema=TRUE;
+        assert(xvmc_authority_checks==2 && !memcmp(persistent,&saved_context,sizeof(saved_context)));
+    }
+    value=0x1234;xvmc_authority_checks=0;xvmc_authority_refuse_at=2;
+    assert(viaNativeXvMCGetAttribute(scrn,client,parent,attributes[0].atom,&value)<0 && value==0x1234);
+    xvmc_authority_refuse_at=0;
     assert(viaNativeXvMCSetAttribute(scrn,client,parent,attributes[0].atom,-1)==-22);
     assert(viaNativeXvMCSetAttribute(scrn,client,parent,attributes[0].atom,0x1000000)==-22);
     assert(viaNativeXvMCSetAttribute(scrn,foreign,parent,attributes[0].atom,0)<0);
@@ -812,6 +858,15 @@ static void xvmc_presentation(ScrnInfoPtr scrn,ClientPtr client,ClientPtr foreig
     assert(viaNativeXvMCPresent(scrn,client,surface,0,root,&invalid,&r)==-22);REGION_UNINIT(scrn->pScreen,&invalid);
     stale=true;assert(viaNativeXvMCPresent(scrn,client,surface,0,root,&clip,&r)<0);stale=false;
     assert(decoder_commands==commands);
+    /* Actual overlay packets may finish before the final authority answer.
+     * Keep all last-display/region/attribute CPU state on refusal; retrying
+     * the original complete path must then publish the new metadata. */
+    saved_context=*persistent;
+    xvmc_authority_checks=0;xvmc_authority_refuse_at=2;
+    assert(viaNativeXvMCPresent(scrn,client,surface,0,root,&clip,&r)<0);
+    xvmc_authority_refuse_at=0;
+    assert(xvmc_authority_checks==2 && decoder_commands>commands &&
+        !memcmp(persistent,&saved_context,sizeof(saved_context)) && !via->native_vt_failed);
     for(unsigned flags=1;flags<=3;flags++) {
         r.flags=flags;
         assert(!viaNativeXvMCPresent(scrn,client,surface,0,root,&clip,&r));
@@ -855,6 +910,14 @@ static void xvmc_presentation(ScrnInfoPtr scrn,ClientPtr client,ClientPtr foreig
     assert(!viaNativeXvMCBlend(scrn,client,0,surface,subpicture,&blend));
     assert(!viaNativeXvMCPresent(scrn,client,surface,subpicture,root,&clip,&r));
     assert(sarea->XvMCSubPicOn[port]==(pi|0x80000000u));
+    saved_context=*persistent;
+    struct via_native_xvmc_present moved=r;moved.dst_x++;
+    commands=decoder_commands;xvmc_authority_checks=0;xvmc_authority_refuse_at=3;
+    assert(viaNativeXvMCPresent(scrn,client,surface,subpicture,root,&clip,&moved)<0);
+    xvmc_authority_refuse_at=0;
+    assert(xvmc_authority_checks==3 && decoder_commands>commands &&
+        !memcmp(persistent,&saved_context,sizeof(saved_context)) && !via->native_vt_failed);
+    assert(!viaNativeXvMCPresent(scrn,client,surface,subpicture,root,&clip,&r));
     assert(viaNativeXvMCHide(scrn,foreign,surface,subpicture)<0);
     assert(!viaNativeXvMCHide(scrn,client,surface,subpicture) && !sarea->XvMCDisplaying[port] &&
         !(sarea->XvMCSubPicOn[port]&0x80000000u));

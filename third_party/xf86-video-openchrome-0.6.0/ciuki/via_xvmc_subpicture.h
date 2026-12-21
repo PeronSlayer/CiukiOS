@@ -324,6 +324,8 @@ struct via_subpicture_operation {
     ScrnInfoPtr scrn;
     const void *palette;
     int status;
+    ViaXvMCSurfacePriv *record;
+    CARD32 staged_palette[16];
 };
 static int viaSubpictureVisit(ScreenPtr screen, void *child, bool subpicture, void *opaque)
 {
@@ -360,7 +362,10 @@ static int viaSubpictureVisit(ScreenPtr screen, void *child, bool subpicture, vo
             status = NXC_XvMCSyncSubpicture(&display, &public);
         }
         error = viaSubpictureFinish(&frame, status);
-        if (!error && !display.error) memcpy(record->native_palette, private.palette, sizeof(private.palette));
+        if (!error && !display.error) {
+            operation->record = record;
+            memcpy(operation->staged_palette, private.palette, sizeof(private.palette));
+        }
     } else if (subpicture) {
         status = NXC_XvMCGetSubpictureStatus(&display, &public, &operation->status);
         error = viaSubpictureFinish(&frame, status);
@@ -372,11 +377,24 @@ static int viaSubpictureVisit(ScreenPtr screen, void *child, bool subpicture, vo
     }
     return display.error ? -13 : error;
 }
+static int viaPaletteVisit(ScreenPtr screen, void *const *children, unsigned count, void *opaque)
+{
+    (void)count;
+    return viaSubpictureVisit(screen, children[0], true, opaque);
+}
+static void viaPalettePublish(void *const *children, unsigned count, void *opaque)
+{
+    (void)children; (void)count;
+    const struct via_subpicture_operation *operation = opaque;
+    memcpy(operation->record->native_palette, operation->staged_palette, sizeof(operation->staged_palette));
+}
 int viaNativeXvMCPalette(ScrnInfoPtr scrn, ClientPtr client, XID id, const void *palette, size_t bytes)
 {
     if (!scrn || !palette || bytes != 48) return -22;
     struct via_subpicture_operation operation = {.scrn=scrn, .palette=palette};
-    return xddx_xvmc_access(scrn->pScreen, client, id, true, viaSubpictureVisit, &operation);
+    const bool type = true;
+    return xddx_xvmc_update_children(scrn->pScreen, client, &id, &type, 1,
+                                    viaPaletteVisit, viaPalettePublish, &operation);
 }
 int viaNativeXvMCStatus(ScrnInfoPtr scrn, ClientPtr client, XID id, Bool subpicture, int *status)
 {
@@ -391,6 +409,8 @@ struct via_blend_operation {
     ScrnInfoPtr scrn;
     XID source, subpicture;
     const struct via_native_xvmc_blend *region;
+    ViaXvMCSurfacePriv *target_record;
+    XID staged_subpicture;
 };
 static int viaBlendVisit(ScreenPtr screen, void *const *children, unsigned count, void *opaque)
 {
@@ -448,9 +468,17 @@ static int viaBlendVisit(ScreenPtr screen, void *const *children, unsigned count
             r->sub_x, r->sub_y, r->sub_width, r->sub_height,
             r->surface_x, r->surface_y, r->surface_width, r->surface_height);
     error = viaSubpictureFinish(&frame, status);
-    if (!error && !display.error)
-        target_record->native_subpicture = surfaces[0].privSubPic ? operation->subpicture : 0;
+    if (!error && !display.error) {
+        operation->target_record = target_record;
+        operation->staged_subpicture = surfaces[0].privSubPic ? operation->subpicture : 0;
+    }
     return display.error ? -13 : error;
+}
+static void viaBlendPublish(void *const *children, unsigned count, void *opaque)
+{
+    (void)children; (void)count;
+    const struct via_blend_operation *operation = opaque;
+    operation->target_record->native_subpicture = operation->staged_subpicture;
 }
 int viaNativeXvMCBlend(ScrnInfoPtr scrn, ClientPtr client, XID source, XID target, XID subpicture,
                       const struct via_native_xvmc_blend *region)
@@ -461,6 +489,7 @@ int viaNativeXvMCBlend(ScrnInfoPtr scrn, ClientPtr client, XID source, XID targe
     unsigned count = 1;
     if (source) ids[count++] = source;
     if (subpicture) { types[count] = true; ids[count++] = subpicture; }
-    struct via_blend_operation operation = {scrn, source, subpicture, region};
-    return xddx_xvmc_access_children(scrn->pScreen, client, ids, types, count, viaBlendVisit, &operation);
+    struct via_blend_operation operation = {.scrn=scrn, .source=source, .subpicture=subpicture, .region=region};
+    return xddx_xvmc_update_children(scrn->pScreen, client, ids, types, count,
+                                    viaBlendVisit, viaBlendPublish, &operation);
 }

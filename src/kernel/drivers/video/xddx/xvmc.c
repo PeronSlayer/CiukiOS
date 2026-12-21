@@ -397,7 +397,8 @@ int xddx_xvmc_access(ScreenPtr expected, ClientPtr client, XID id, bool subpictu
     m->checking = false;
     /* A callback's return cannot conceal generation loss or a transport
      * fault. The enclosing presenter transaction keeps its backing live. */
-    if (!xddx_client_active(client) || !native_ready(screen, FALSE)) return -13;
+    if (!native_ready(screen, FALSE) || !xddx_client_active(client) ||
+        xddx_current->state != XDDX_ACTIVE || !s->scrn->vtSema) return -13;
     return error;
 }
 int xddx_xvmc_access_surfaces(ScreenPtr expected, ClientPtr client, const XID *ids, unsigned count,
@@ -469,6 +470,13 @@ static int native_children_access(ScreenPtr expected, ClientPtr client, const XI
 int xddx_xvmc_access_children(ScreenPtr expected, ClientPtr client, const XID *ids,
                             const bool *subpictures, unsigned count, xddx_xvmc_surfaces_visit visit, void *ctx)
 { return native_children_access(expected, client, ids, subpictures, count, visit, NULL, ctx); }
+int xddx_xvmc_update_children(ScreenPtr expected, ClientPtr client, const XID *ids,
+                            const bool *subpictures, unsigned count, xddx_xvmc_surfaces_visit visit,
+                            xddx_xvmc_surfaces_commit commit, void *ctx)
+{
+    if (!commit) return -22;
+    return native_children_access(expected, client, ids, subpictures, count, visit, commit, ctx);
+}
 int xddx_xvmc_update_surfaces(ScreenPtr expected, ClientPtr client, const XID *ids, unsigned count,
                             xddx_xvmc_surfaces_visit visit, xddx_xvmc_surfaces_commit commit, void *ctx)
 {

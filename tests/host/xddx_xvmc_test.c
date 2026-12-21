@@ -25,6 +25,8 @@ static unsigned destroy_attempts[3];
 static bool change_generation_on_destroy;
 static uint64_t generation = 9;
 static unsigned retirement_checks, refuse_retirement_at;
+static unsigned access_checks, away_at;
+static bool away_state;
 static ScreenPtr screen;
 static XvMCContextPtr last_context;
 static unsigned last_adaptor;
@@ -43,6 +45,10 @@ static bool authorize(void *ctx, uint64_t captured, bool retiring)
 {
     assert(ctx == &scrn);
     if (retiring && ++retirement_checks == refuse_retirement_at) return false;
+    if (!retiring && ++access_checks == away_at) {
+        if (away_state) server.state = XDDX_AWAY;
+        else scrn.vtSema = FALSE;
+    }
     return lease && captured == generation && (!retiring || retirement);
 }
 static Bool close_lower(int index, ScreenPtr p)
@@ -492,12 +498,18 @@ static void storage_access(void)
     server.fault=NULL; visit_fault=false; visit_stale=true;
     assert(xddx_xvmc_access(screen, &client,visit_id,false,visit_storage,&visits)==-13);
     assert(visits==6); visit_stale=false; generation=9;
+    for(unsigned mode=0;mode<2;mode++) {
+        access_checks=0;away_at=2;away_state=mode;
+        assert(xddx_xvmc_access(screen,&client,visit_id,false,visit_storage,&visits)==-13);
+        assert(access_checks==2 && visits==7+mode);
+        away_at=0;scrn.vtSema=TRUE;server.state=XDDX_ACTIVE;
+    }
     /* A failed original destructor freezes the child, even if the generic
      * fault is cleared. Copied storage cannot bypass staged retirement. */
     destroy_error=1;
     FreeResource(visit_id,RT_NONE); assert(server.fault);
     server.fault=NULL;
-    assert(xddx_xvmc_access(screen, &client,visit_id,false,visit_storage,&visits)==-13 && visits==6);
+    assert(xddx_xvmc_access(screen, &client,visit_id,false,visit_storage,&visits)==-13 && visits==8);
     destroy_error=-1; finish(TRUE);
 }
 static XID reference_ids[3];
@@ -595,6 +607,17 @@ static int visit_mixed(ScreenPtr p, void *const *children, unsigned count, void 
     if(visit_stale)generation++;
     return visit_error;
 }
+static unsigned mixed_commits;
+static void commit_mixed(void *const *children, unsigned count, void *ctx)
+{
+    assert(count==2 && ctx==&visits && ((XvMCSurfacePtr)children[0])->surface_id==xid(2) &&
+        ((XvMCSubpicturePtr)children[1])->subpicture_id==xid(3));
+    const XID ids[2]={xid(2),xid(3)};const bool types[2]={false,true};
+    assert(xddx_xvmc_update_children(screen,&client,ids,types,2,visit_mixed,commit_mixed,ctx)==-13);
+    unsigned attempts=destroy_attempts[2];FreeResource(xid(3),RT_NONE);
+    assert(destroy_attempts[2]==attempts && !screen->CloseScreen(0,screen));
+    mixed_commits++;
+}
 static void mixed_references(void)
 {
     setup();initialize();assert(!make_context(xid(1),0,64,64,sizeof(reply)));
@@ -619,7 +642,30 @@ static void mixed_references(void)
     server.fault=NULL;visit_fault=false;visit_stale=true;
     assert(xddx_xvmc_access_children(screen,&client,ids,types,2,visit_mixed,&visits)==-13);
     generation=9;visit_stale=false;assert(visits==4);
+    mixed_commits=0;
+    assert(xddx_xvmc_update_children(screen,&client,ids,types,2,visit_mixed,NULL,&visits)==-22);
+    assert(xddx_xvmc_update_children(screen,&client,ids,wrong,2,visit_mixed,commit_mixed,&visits)==-13);
+    assert(xddx_xvmc_update_children(screen,&client,different,types,2,visit_mixed,commit_mixed,&visits)==-13);
+    assert(xddx_xvmc_update_children(screen,&foreign,ids,types,2,visit_mixed,commit_mixed,&visits)==-13);
+    assert(!xddx_xvmc_update_children(screen,&client,ids,types,2,visit_mixed,commit_mixed,&visits));
+    assert(mixed_commits==1);
+    visit_error=-5;
+    assert(xddx_xvmc_update_children(screen,&client,ids,types,2,visit_mixed,commit_mixed,&visits)==-5);
+    visit_error=0;visit_stale=true;
+    assert(xddx_xvmc_update_children(screen,&client,ids,types,2,visit_mixed,commit_mixed,&visits)==-13);
+    generation=9;visit_stale=false;visit_fault=true;
+    assert(xddx_xvmc_update_children(screen,&client,ids,types,2,visit_mixed,commit_mixed,&visits)==-13);
+    visit_fault=false;server.fault=NULL;
+    for(unsigned mode=0;mode<2;mode++) {
+        access_checks=0;away_at=3;away_state=mode;
+        assert(xddx_xvmc_update_children(screen,&client,ids,types,2,visit_mixed,commit_mixed,&visits)==-13);
+        assert(access_checks==3 && mixed_commits==1);
+        away_at=0;scrn.vtSema=TRUE;server.state=XDDX_ACTIVE;
+    }
+    assert(!xddx_xvmc_update_children(screen,&client,ids,types,2,visit_mixed,commit_mixed,&visits));
+    assert(mixed_commits==2);
     destroy_error=-1;finish(TRUE);
+    puts("XvMC mixed-child CPU commit: typed common parent, staged error, final fault/generation/VT refusal and exclusion through commit PASS");
 }
 static int visit_context(ScreenPtr p, void *parent, void *opaque)
 {

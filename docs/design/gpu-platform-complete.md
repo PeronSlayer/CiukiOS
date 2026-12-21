@@ -3971,6 +3971,17 @@ The integration uses one native server service for each upstream layer:
   frontend, MPEG decoded pixels or the rotation/recovery/H6/live-context DOS
   implementations. No shared DRM ABI or device algorithm changes.
 
+  Part 6 applies the same final guarded CPU commit to native palette,
+  blend association, attribute and last-display/region metadata. Mixed
+  typed children retain their original common parent and resource exclusion
+  through the final client/VT/owner/fault check and infallible copy. The
+  single-child access path also rechecks active VT after owner authorization.
+  Whole original frontend/packet bodies and source pins are unchanged;
+  actual K8M800/PM800 host fixtures retain CPU state after completed
+  module/overlay work is refused by the final authority check, then retry.
+  This does not roll back hardware/SAREA effects or close application
+  transport, MPEG pixels, rotation, recovery, H6 or live-context DOS gaps.
+
 - `xddx/gc_copy.c` serves every port's `GetScratchGC`/`ValidateGC`/`CopyArea`.
   The pixmap subset follows X.Org 1.7.7 `mi/micopy.c` (`miDoCopy`,
   `miCopyRegion`) and `exa/exa_accel.c` (`exaCopyNtoN`, including the two
