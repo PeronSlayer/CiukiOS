@@ -210,6 +210,23 @@ int i810_mesa_module_close(struct i810_mesa_module *c)
     i810_drm_owner_free(c->owner, c);
     return 0;
 }
+/* fx-intelops round 11 (review r4 finding 6): the caller's rollback of an
+ * opened client (mesa_drm.c module_open: a format/size the screen cannot
+ * serve, or no memory for the render3d record). A close that fails (the
+ * QUIESCENT lock's bound, the GLX EXIT, the bounded file close) parks the
+ * client on the owner's orphan list instead of losing it: the owner's reap
+ * (its end, its destroy) retries the whole close, which frees the client and
+ * drops texture_clients when it succeeds, as an open's own refused rollback
+ * is retried (retain_rollback). A retried GLX EXIT of a connection already
+ * gone answers 0 (xddx/glx_remote.c). */
+static int discard_retry(struct i810_drm_orphan *orphan)
+{ return i810_mesa_module_close((struct i810_mesa_module *)(void *)orphan); }
+void i810_mesa_module_discard(struct i810_mesa_module *c)
+{
+    if (!c || !i810_mesa_module_close(c)) return;
+    c->orphan.close = discard_retry;
+    i810_drm_owner_orphan(c->owner, &c->orphan);
+}
 static drm_i810_sarea_t *shared(struct i810_mesa_module *c)
 {
     uint8_t *sarea = ci810_sarea(i810_drm_owner_device(c->owner));

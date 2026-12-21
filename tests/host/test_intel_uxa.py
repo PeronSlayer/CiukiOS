@@ -303,6 +303,7 @@ class IntelUxaComposition(unittest.TestCase):
              '-Wl,--wrap=intel_uxa_fill,--wrap=intel_uxa_present',
              '-Wl,--wrap=i915_port_destroy,--wrap=xddx_drm_fini,--wrap=intel_uxa_enter,--wrap=intel_uxa_destroy',
              '-Wl,--wrap=intel_uxa_start,--wrap=i915_port_stats,--wrap=i915_port_stop_ready,--wrap=i915_port_scanout',
+             '-Wl,--wrap=intel_uxa_retire,--wrap=i915_port_retire_ready',     # round 11 (review r4 finding 5)
              '-o', binary])
         if os.environ.get('CIUKI_SKIP_I386') == '1':
             self.skipTest('i386 UXA execution requires lead outside sandbox; compilation/link passed')
@@ -315,7 +316,9 @@ class IntelUxaComposition(unittest.TestCase):
                          # Round 10 (review r3 findings 1, 4, 6-10).
                          *(f'uxa-stop-{case}-gen{gen}' for gen in (3, 2)
                            for case in ('destroy-eio', 'retire-authority', 'preflight', 'lease', 'destroy-busy',
-                                        'retire-retry', 'latched', 'close-busy', 'away'))):
+                                        'retire-retry', 'latched', 'close-busy', 'away',
+                                        # Round 11 (review r4 findings 3 and 5).
+                                        'unbind', 'retire-busy'))):
             log = out / f'{scenario}.log'
             with open(log, 'wb') as handle:
                 code = subprocess.run([str(binary), scenario], stdout=handle, stderr=subprocess.STDOUT, env=env,

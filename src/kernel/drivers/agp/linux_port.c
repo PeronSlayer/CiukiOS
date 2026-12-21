@@ -675,6 +675,20 @@ int ciuki_agp_i81x_handover_end(void)
     i81x_handover_free();
     return 0;
 }
+/* fx-intelops round 11: the KM10.7 scanner of the RETAINS export
+ * ciuki_agp_i81x_handover_begin (i81x_owner.h). */
+static unsigned i81x_in(uintptr_t p, uint32_t lo, uint32_t hi)
+{
+    uint32_t a = (uint32_t)p;     /* kernel (i686) addresses, as the other KM10.7 scanners */
+    return p && a >= lo && a < hi;
+}
+unsigned ciuki_agp_i81x_references(uint32_t lo, uint32_t hi)
+{
+    if (!i81x_handover.pte || lo >= hi) return 0;
+    return i81x_in((uintptr_t)i81x_handover.owner.ctx, lo, hi) +
+        i81x_in((uintptr_t)i81x_handover.owner.access, lo, hi) +
+        i81x_in((uintptr_t)i81x_handover.owner.quiesce, lo, hi);
+}
 bool ciuki_agp_i81x_table(u32 pgetbl_ctl)
 {
     /* I810_PGETBL_ENABLED (bit 0) and a page-aligned table: the firmware's

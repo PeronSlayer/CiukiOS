@@ -3417,6 +3417,16 @@ the soft-float runtime visible to modules.
   | `linuxdrm_ciuki_register` (`linuxdrm/adapter.h`) | `linuxdrm` | `linuxdrm_ciuki_unregister` | `linuxdrm_references` (`linuxdrm/adapter.c`), plus the route records' `linuxdrm_kernel_references` and `linuxdrm_kernel_irq_references` |
   | `xddx_open` (library `xserver`, `xddx_port.h`; `kmod_exports.py LIBRARY_RETAINS`) | `xddx` | `xddx_destroy` | `xddx_references` (`xddx/xserver.c`) |
   | `hangdiag_display_reporter` (K1) | `hangdiag` | the same call with NULL | `hangdiag_references` (K1) |
+  | `ciuki_agp_i81x_handover_begin` (`agp/i81x_owner.h`, fx-intelops round 11) | `ciuki_agp_i81x` | `ciuki_agp_i81x_handover_end` | `ciuki_agp_i81x_references` (`agp/linux_port.c`: the owner's context and its `access`/`quiesce` callbacks while the handover is held) |
+
+  fx-intelops round 11 also exports, as plain code exports, the calls the
+  i810/i815 DDX owner in `INTEL.CKM` (`intelddx/owner.c`,
+  `i810/i8103d_owner.c`) makes and that retain nothing: fbdev's change
+  transaction, `fbdev_change_begin`, `fbdev_change_commit` and
+  `fbdev_change_end` (`ciuki/fbdev.h`, the interface the in-kernel display
+  families already use), and `i810_gtt_region` (`i810/driver.h`). The export
+  scanner reads every marked header under `src/kernel`, `agp/` and
+  `video/i810/` included.
 
   The X server's ScrnInfo private slots that a module allocated are dropped
   at release (`xddx_forget`, beside `ksync_order_forget`), and Savage's

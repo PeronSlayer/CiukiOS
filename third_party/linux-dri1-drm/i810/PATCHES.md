@@ -155,3 +155,29 @@ unscrubbed and may sample each other's texels. A kernel bitmap records the
 64-KiB granules written through the module since the previous claim; a claim
 clears only those, the whole heap on the first claim with no module client
 open. Each owner switch costs the previous owner's uploads, not the heap.
+
+## fx-intelops Round 11 native glue corrections (review r4 findings 1 and 6)
+
+Original i810_dma.c/i810_drv.c bytes/views are unchanged in this round.
+
+Single-entry orphan reap. i810_drm_owner_reap (drm_owner.c, CiukiOS glue)
+closes the module files of refused open rollbacks and refused closes. An
+orphan's close can yield (the QUIESCENT lock, the bounded file close), and
+another task's stop could reap the same list meanwhile. The reap now answers
+-EBUSY while another reap runs (a `reaping` flag cleared on every return),
+takes the list whole and parks again each orphan whose close fails, so no
+orphan is closed or freed twice and none parked during a yield is lost.
+Upstream serializes a legacy driver's opens and releases under
+drm_global_mutex (Linux 6.1.100 drivers/gpu/drm/drm_file.c 52-61
+drm_dev_needs_global_mutex, true for DRIVER_LEGACY; drm_open 405-445 and
+drm_release 479-496 take it; i810_drv.c 60 sets DRIVER_LEGACY): the same
+one-release-at-a-time rule.
+
+Parked discards. i810_mesa_module_discard (mesa_module.c) closes a module
+client that its caller refuses after the open (mesa_drm.c module_open: a
+format or size the render3d request cannot use, -EOPNOTSUPP, or no memory
+for its client record, -ENOMEM). When that close is refused (an i8103d
+borrow, a busy engine), the client is parked on the owner's orphan list and
+the next reap retries the close; the orphan keeps the owner alive, so the
+owner's destroy refuses until then. Before, the result was discarded and the
+client, its file and its AGP storage were referenced by nothing.

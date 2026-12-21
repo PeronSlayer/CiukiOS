@@ -101,6 +101,23 @@ static unsigned scanouts;
 int __real_i915_port_scanout(struct i915_port *, struct linuxdrm_file *, uint32_t, struct i915_port_scanout *);
 int __wrap_i915_port_scanout(struct i915_port *p, struct linuxdrm_file *f, uint32_t handle, struct i915_port_scanout *out)
 { int e = __real_i915_port_scanout(p, f, handle, out); if (!e) scanouts++; return e; }
+/* fx-intelops round 11 (review r4 finding 5): a transient refusal of the
+ * module's retirement proof (a held device, the idle wait) after the
+ * retirement's CloseScreen completed. Armed by a successful retire. */
+static bool retire_busy_after_close;
+static int retire_ready_error;
+static unsigned servers_retired;
+int __real_intel_uxa_retire(struct xddx *);
+int __wrap_intel_uxa_retire(struct xddx *p)
+{
+    int e = __real_intel_uxa_retire(p);
+    if (!e) servers_retired++;
+    if (!e && retire_busy_after_close) { retire_busy_after_close = false; retire_ready_error = -EBUSY; }
+    return e;
+}
+int __real_i915_port_retire_ready(struct i915_port *);
+int __wrap_i915_port_retire_ready(struct i915_port *p)
+{ int e = retire_ready_error; retire_ready_error = 0; return e ? e : __real_i915_port_retire_ready(p); }
 void __real_i915_port_stats(const struct i915_port *, struct i915_port_stats *);
 void __wrap_i915_port_stats(const struct i915_port *p, struct i915_port_stats *out)
 {
@@ -535,6 +552,63 @@ static int stop_scenario(const char *scenario)
         stopped_balanced(scenario);
         printf("PASS %s: CloseScreen refused while the server is away: no republish of the away front, delegate "
                "and CPU drawing restored, no abandon; the next stop completes, balanced\n", scenario);
+        return 0;
+    }
+    if (strstr(scenario, "retire-busy")) {
+        /* Round 11 (review r4 finding 5): the retirement's CloseScreen
+         * completes, then the module's retirement proof refuses for a
+         * transient reason. Nothing is abandoned: the X front's view stays
+         * mapped behind a refusing delegate, the stop is refused while the
+         * console waits, the next poll publishes the module's drawable
+         * console, and the stop completes. */
+        const void *xview = owner_fb.mapped;
+        const unsigned unmaps = aperture_unmaps;
+        fill_error = -EIO;
+        CHECK(ops->fill_rect(ops->ctx, &busy, 0) == -EIO && !fill_error);
+        retire_busy_after_close = true;
+        provider->poll();
+        if (M.lost || retire_ready_error || retire_busy_after_close)
+            fprintf(stderr, "%s: retirement: %s\n", scenario, klog_last_uxa);
+        CHECK(!retire_busy_after_close && !retire_ready_error && servers_retired == 1);
+        CHECK(!M.lost && !revocations && !linuxdrm_quarantined(dev) && !can_draw && !guard);
+        CHECK(owner_engine.delegate && !ops->cpu_ready(ops->ctx) && !ops->capabilities(ops->ctx));
+        CHECK(owner_fb.mapped == xview && aperture_unmaps == unmaps);
+        CHECK(strstr(klog_last_uxa, "stop deferred reason=retire_console error=-16"));
+        changing = true;
+        CHECK(intel_i915_shutdown() == -EBUSY);     /* the console is the poll's first */
+        changing = false;
+        provider->poll();
+        if (!can_draw) fprintf(stderr, "%s: poll did not publish: %s\n", scenario, klog_last_uxa);
+        CHECK(can_draw && !guard && !M.lost && !linuxdrm_quarantined(dev) && owner_fb.mapped != xview &&
+              aperture_unmaps == unmaps + 1);
+        CHECK(owner_engine.delegate && ops->cpu_ready(ops->ctx) && !ops->capabilities(ops->ctx));
+        changing = true;
+        CHECK(!intel_i915_shutdown());
+        changing = false;
+        stopped_balanced(scenario);
+        printf("PASS %s: a transient refusal after the retirement's CloseScreen is deferred, not abandoned "
+               "(refusing delegate, X view kept, stop refused); the poll publishes the drawable console, the next "
+               "stop completes, balanced\n", scenario);
+        return 0;
+    }
+    if (strstr(scenario, "unbind")) {
+        /* Round 11 (review r4 finding 3): a normal stop inside fbdev's
+         * change; then the kmod unbind's ladder replaces fbdev's view and
+         * clears the binding, so no desktop frame follows. unbind_ready
+         * releases the stopped X server's front view (refused while fbdev
+         * still maps it). */
+        const void *xview = owner_fb.mapped;
+        changing = true;
+        CHECK(!intel_i915_shutdown());
+        changing = false;
+        CHECK(owner_fb.mapped == xview && aperture_maps == aperture_unmaps + 1);
+        CHECK(intel_i915_unbind_ready() == -EBUSY && aperture_maps == aperture_unmaps + 1);
+        owner_fb.mapped = NULL; owner_fb.present = false;   /* the ladder's view replacement, no frame */
+        CHECK(!intel_i915_unbind_ready());
+        CHECK(!intel_i915_unbind_ready());
+        stopped_balanced(scenario);
+        printf("PASS %s: after a normal stop and no desktop frame, unbind_ready refuses while fbdev maps the X "
+               "view and unmaps it once fbdev's view is replaced, balanced\n", scenario);
         return 0;
     }
     CHECK(false);

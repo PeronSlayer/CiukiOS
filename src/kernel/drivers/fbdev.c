@@ -82,6 +82,7 @@ int w32_render3d_unbind(void) __attribute__((weak));
 unsigned render3d_references(uint32_t lo, uint32_t hi) __attribute__((weak));
 unsigned xddx_references(uint32_t lo, uint32_t hi) __attribute__((weak));
 unsigned gpuhist_dri_owner_references(uint32_t lo, uint32_t hi) __attribute__((weak));
+unsigned ciuki_agp_i81x_references(uint32_t lo, uint32_t hi) __attribute__((weak));   /* fx-intelops round 11 */
 int xddx_unbind(uint32_t lo, uint32_t hi) __attribute__((weak));
 unsigned linuxdrm_references(uint32_t lo, uint32_t hi) __attribute__((weak));
 unsigned linuxdrm_kernel_references(uint32_t lo, uint32_t hi) __attribute__((weak));
@@ -5909,6 +5910,9 @@ static unsigned display_ops_slots(uint32_t lo, uint32_t hi)
     if (render3d_references) n += render3d_references(lo, hi);
     if (xddx_references) n += xddx_references(lo, hi);
     if (gpuhist_dri_owner_references) n += gpuhist_dri_owner_references(lo, hi);
+    /* fx-intelops round 11: the i810/i815 GTT handover's retained owner
+     * (agp/i81x_owner.h, a RETAINS export to INTEL.CKM). */
+    if (ciuki_agp_i81x_references) n += ciuki_agp_i81x_references(lo, hi);
     if (linuxdrm_references) n += linuxdrm_references(lo, hi);
     if (linuxdrm_kernel_references) n += linuxdrm_kernel_references(lo, hi);
     if (linuxdrm_kernel_irq_references) n += linuxdrm_kernel_irq_references(lo, hi);

@@ -32234,7 +32234,8 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Graphics command, display desktop, render template or compiler profile vocabulary; no installed folder lookup, allocation or namespace operation.", "hits": [
-         ["858c72589a8e36a7ba4c6837d9678dc49fbd9a65783c46e0ab630ab6f4af435d", [441]]
+         ["858c72589a8e36a7ba4c6837d9678dc49fbd9a65783c46e0ab630ab6f4af435d", [441]],
+         ["4fe19725be7035b8b8c6f2d3860d98a1ca1c598eebb0a6327304838eca0104d6", [813]]
        ]}
     ],
     "src/kernel/drivers/video/intel2d/i915_platform.h": [
@@ -44176,19 +44177,19 @@
     ],
     "src/kernel/drivers/video/intelddx/driver.c": [
       {"action": "reference", "folders": ["SYSTEM"],
-       "reason": "fx-intelops round 7: PCI command-register validation and the DDX firmware desktop depth policy; round 10: the handback worker's firmware-desktop comment and record; lexical command/desktop vocabulary, no installed path operation.", "hits": [
+       "reason": "fx-intelops round 7: PCI command-register validation and the DDX firmware desktop depth policy; round 10: the handback worker's firmware-desktop comment and record (round 11: rate-limited, the restore record carries the refusal count); lexical command/desktop vocabulary, no installed path operation.", "hits": [
          ["44ed3a96d7ba75fa5509ecf1e8a36e688706b7e99ac2a46d8752e74bb8f24b05", [38]],
          ["e0b6ff3781dec440be0d87696c2140d5cc346d0df981a53b0b5d866cf76bab02", [102]],
-         ["ddd23d5b13eaad3ed4a75414fda7eda7e27eb818b0d7fa2473bb1c47db9c9819", [149]],
-         ["005b331d3ddc97cd5bb4214305968d21af293d68674225bb5ca2dcf13fd502b1", [164]]
+         ["7a9b078b09b188e5f2c01dde90b060dd814e7ef7a04a17dbcbaa1d8368424478", [149]],
+         ["6e216509d004077ec055481624de311f033809af35fa895be9e604aa8eb5d7fd", [181]]
        ]}
     ],
     "src/kernel/drivers/video/intelddx/owner.c": [
       {"action": "reference", "folders": ["DRIVERS"],
-       "reason": "Reviewed PCI command-register bits and the shared desktop RGB332 palette comment; fx-intelops round 10: the handback preflight comment (a held change freezes the desktop); no installed-path operation.", "hits": [
+       "reason": "Reviewed PCI command-register bits and the shared desktop RGB332 palette comment; fx-intelops round 10: the handback preflight comment (a held change freezes the desktop; reworded in round 11); no installed-path operation.", "hits": [
          ["40a8b4f34ab982a31805ffb6ac1db84c72790c92cc3f131d18b50a5970f2e595", [62]],
          ["6004840c0035f95e8b71e9222146b21e9f7cf19722f7c8cf8ca43aa5c5c5cafa", [398]],
-         ["0a34d6144b9823501fcf261dcd271472358f3b73387237792a6d44336edb36f9", [592]]
+         ["7f23f5d70182b1ca9be46e82acc0290ad0c2d088e68c26631c7e662ada9d5fe4", [599]]
        ]}
     ],
     "src/kernel/drivers/video/linuxdrm/native_ddx.c": [

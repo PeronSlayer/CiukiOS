@@ -53,6 +53,7 @@ int i8103d_mesa_submit(struct i8103d_device *d,const uint32_t *p,unsigned n) {as
 int i810_mesa_module_query(struct i810_mesa_module_screen *s) {(void)s;return -ENODEV;}
 int i810_mesa_module_open(struct i810_mesa_module **c,struct i810_mesa_module_screen *s) {(void)s;*c=NULL;return -ENODEV;}
 int i810_mesa_module_close(struct i810_mesa_module *c) {(void)c;assert(!"no module client");return -EINVAL;}
+void i810_mesa_module_discard(struct i810_mesa_module *c) {if(c)assert(!"no module client");}   /* round 11 */
 int i810_mesa_module_control(struct i810_mesa_module *c,unsigned command,void *data,uint32_t bytes)
 {(void)c;(void)command;(void)data;(void)bytes;assert(!"no module client");return -EINVAL;}
 int i810_mesa_module_access(struct i810_mesa_module *c,uint32_t offset,void *data,uint32_t bytes,bool write)

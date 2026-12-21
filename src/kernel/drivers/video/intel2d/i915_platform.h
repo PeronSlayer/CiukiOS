@@ -89,6 +89,9 @@ int intel_i915_ddx_call(int (*fn)(void *), void *);
  * display_driver.qualify_3d). QUERY never starts a probe. */
 int intel_i915_probe(uint32_t generation) __attribute__((weak));
 void intel_i915_desktop_presented(uint32_t generation) __attribute__((weak));
+/* Round 11: the gen2/gen3 providers' unbind_ready (display_driver.h): 0, or
+ * -EBUSY while the probe worker runs or the X front's view is still mapped. */
+int intel_i915_unbind_ready(void) __attribute__((weak));
 /* Round 4: the bound module's counters (the probe record, host fixtures):
  * -ENODEV while no module is bound. */
 struct i915_port_stats;

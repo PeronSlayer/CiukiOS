@@ -497,6 +497,13 @@ static int native_stop(void *ctx)
 {
     struct intel_ddx_owner *o = ctx;
     if (!o || active != o || o->callback_busy) return -EBUSY;
+    /* fx-intelops round 11 (review r4 finding 1): another task is ending
+     * the owner. Its preflight and teardown yield (orphan closes, engine
+     * polls) with the owner half torn down, so a stop from fbdev's fallback
+     * guard or a batch recovery on another task refuses, transiently (fbdev
+     * ends its own change). The nested stop inside that task's own
+     * fbdev_change_begin runs on the same task and stays admitted. */
+    if (o->ending && o->ending != task_current()) return -EBUSY;
     int retired = o->drm ? ci810_retire_ready(i810_drm_owner_device(o->drm)) : 0;
     if (retired) return retired;
     int preflight = o->before_stop ? o->before_stop(o->stop_ctx) : 0;
@@ -589,11 +596,18 @@ static int owner_teardown(struct intel_ddx_owner *o, bool keep_change)
     int e;
     /* Round 10 (finding 3): the retirement proof and the clients' stop
      * first, so a refused handback never holds fbdev's change (a held
-     * change freezes the desktop until a retry succeeds). Neither needs the
+     * change freezes the desktop until a retry succeeds). None needs the
      * change (clients_stopped only reaps orphaned files after the module's
-     * own checks); both run again below, after it, where they decide. */
+     * own checks); the checks run again below, after it, where they decide.
+     * Round 11 (review r4 finding 2): in native_stop's order, with its
+     * before_stop: the render3d service's idle DRM client is closed here
+     * (render_stop takes only the render3d try-lock), as native_stop would
+     * close it inside the change; a client in use refuses (-EBUSY) and the
+     * handback is retried. Without it an idle GL program kept the
+     * quarantine's handback refused until it exited. */
     if (o->attached && fbdev_native_attached() && o->drm) {
         if ((e = ci810_retire_ready(i810_drm_owner_device(o->drm)))) return e;
+        if (o->before_stop && (e = o->before_stop(o->stop_ctx))) return e;
         if ((e = clients_stopped(o))) return e;
     }
     o->closing = true;

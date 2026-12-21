@@ -561,3 +561,20 @@ the scrub is a CiukiOS isolation addition (DRI1 clients share the heap
 unscrubbed). The Round 9 cost note becomes: one owner switch costs the
 previous owner's written granules and the new owner's replay. Details:
 third_party/linux-dri1-drm/i810/PATCHES.md, Round 10.
+
+## Round 11: single-entry orphan reap and parked discards
+
+i810_drm_owner_reap (drm_owner.c) closes the orphaned files of failed opens
+and refused closes. It is single-entry: a reap entered while another runs
+(an orphan's close yields, and the worker preflight or another task's stop
+reaps meanwhile) answers -EBUSY, so no orphan is closed or freed twice. It
+takes the list whole and parks again each orphan whose close fails, so an
+orphan parked during a yield is kept. Linux serializes a legacy driver's
+opens and releases under drm_global_mutex (Linux 6.1.100 drm_file.c 52-61,
+405-445, 479-496; i810_drv.c 60 declares DRIVER_LEGACY): one release path at
+a time is the same rule. i810_mesa_module_discard (mesa_module.c) closes a
+module client that an open refuses after creating it and parks it on the
+owner's orphan list when that close is refused (an i8103d borrow, a busy
+engine); mesa_drm.c's module_open uses it for a refused format and a failed
+client allocation. Details: third_party/linux-dri1-drm/i810/PATCHES.md,
+Round 11.

@@ -357,7 +357,37 @@ const char *record_host_last_log(void);
 int record_host_unbind_ready(void);
 bool record_host_release(void);
 int record_host_end_on(bool worker);
+int record_host_native_stop_other(void);
+void record_host_arm(void);
+bool record_host_service_open(void);
+bool record_host_service_live(void);
+void record_host_service_users(uint32_t users);
+void record_host_service_counts(unsigned *closes, unsigned *live_allocations);
 static unsigned nested_records, nested_refusals;
+/* Round 11 (review r4 finding 1): an orphaned module client whose close
+ * yields, as the production rollback does (ci810_lock's bounded QUIESCENT
+ * wait, i810_drm_owner_close_file's 1 ms sleeps). During that yield fbdev's
+ * stop runs on another task (the fallback guard or a batch recovery,
+ * native_ops->stop) and a second reaper runs over the same owner (the
+ * review's probe). The close itself is the module's own client close. */
+static struct {
+    struct i810_drm_orphan orphan;           /* first: the reap's record */
+    struct i810_mesa_module *client;
+    unsigned closes, frees, before_stops;
+    int stop, reap;
+} yielding;
+static int yielding_close(struct i810_drm_orphan *p)
+{
+    CHECK(p == &yielding.orphan);
+    if (++yielding.closes == 1) {
+        yielding.stop = record_host_native_stop_other();
+        yielding.reap = i810_drm_owner_reap(record_host_owner()->drm);
+    }
+    int e = i810_mesa_module_close(yielding.client);
+    if (!e) { yielding.client = NULL; yielding.frees++; }
+    return e;
+}
+static int counted_before_stop(void *ctx) { (void)ctx; yielding.before_stops++; return 0; }
 static void record_during_teardown(void)
 {
     /* Another drawing thread records while the worker's teardown yields:
@@ -419,21 +449,92 @@ static void record_scenarios(const struct xddx_layout *layout, const struct xddx
     record_host_counts(&created, &reaped, &logs);
     CHECK(created == 3 && logs == 3 && strstr(record_host_last_log(), "handback refused error=-16"));
     CHECK(attached && !changing && native_ops && rec->changing && rec->ddx && !rec->ending);
+    /* Round 11 (review r4 finding 4): the same refusal after the interval
+     * is retried and counted, not logged again. */
+    record_host_advance_ms(100);
+    record_host_record();
+    CHECK(record_host_run_worker());
+    record_host_counts(&created, &reaped, &logs);
+    CHECK(created == 4 && reaped == 3 && logs == 3 && attached && !changing && rec->changing);
     CHECK(!dops->close(rec->services.drm_ctx, file));
     record_host_record();                                   /* within the retry interval: reaped, not restarted */
-    record_host_counts(&created, &reaped, &logs); CHECK(created == 3 && reaped == 3);
-    /* 4. No worker memory: deferred, asked again by the next record. */
+    record_host_counts(&created, &reaped, &logs); CHECK(created == 4 && reaped == 4);
+    /* 4. No worker memory: deferred (another error: logged), and retried
+     * after HANDBACK_RETRY_MS like a refusal (round 11, finding 4). */
     record_host_advance_ms(100);
     record_host_worker_refused(true);
     record_host_record();
     record_host_counts(&created, &reaped, &logs);
-    CHECK(created == 3 && strstr(record_host_last_log(), "deferred reason=worker_memory") && attached);
+    CHECK(created == 4 && logs == 4 && strstr(record_host_last_log(), "deferred reason=worker_memory") && attached);
     record_host_worker_refused(false);
+    record_host_record();                                   /* within the interval: no new attempt */
+    record_host_counts(&created, &reaped, &logs);
+    CHECK(created == 4 && logs == 4 && !record_host_run_worker() && attached);
+    record_host_advance_ms(100);
     record_host_record();
     CHECK(record_host_run_worker());
     empty();
     record_host_counts(&created, &reaped, &logs);
-    CHECK(created == 4 && strstr(record_host_last_log(), "firmware desktop restored"));
+    CHECK(created == 5 && logs == 5 && strstr(record_host_last_log(), "firmware desktop restored refused=3"));
+    /* 6. Round 11 (review r4 finding 2): a GL program's client on the
+     * render3d service (driver.c attach, drm.c OPEN of the i810 Mesa
+     * driver). In use (drm_users): the handback refuses before fbdev's
+     * change, holds nothing and keeps the client; once idle, the retried
+     * worker's preflight closes it exactly once (render_stop, as
+     * native_stop would) and restores the firmware desktop. */
+    CHECK(record_host_release());               /* a fresh display record (the quarantine is the boot's) */
+    rec = record_host_owner();
+    CHECK(!intel_ddx_owner_begin(rec, &gpu, layout, mode));
+    CHECK(!intel_ddx_owner_publish(rec) && attached);
+    record_host_arm();
+    CHECK(record_host_service_open() && record_host_service_live());
+    unsigned closes, live;
+    record_host_quarantine();
+    record_host_service_users(1);
+    record_host_advance_ms(100);
+    record_host_record();
+    CHECK(record_host_service_live());          /* the drawing thread closes nothing */
+    CHECK(record_host_run_worker());
+    record_host_counts(&created, &reaped, &logs);
+    record_host_service_counts(&closes, &live);
+    CHECK(created == 6 && logs == 6 && strstr(record_host_last_log(), "handback refused error=-16"));
+    CHECK(attached && !changing && native_ops && rec->changing && !rec->ending && !closes && live);
+    CHECK(record_host_service_live());
+    record_host_service_users(0);
+    record_host_advance_ms(100);
+    record_host_record();
+    CHECK(record_host_run_worker());
+    record_host_service_counts(&closes, &live);
+    if (closes != 1 || live) fprintf(stderr, "render3d: closes %u live allocations %u\n", closes, live);
+    CHECK(closes == 1 && !live && !record_host_service_live());
+    empty();
+    record_host_counts(&created, &reaped, &logs);
+    CHECK(created == 7 && logs == 7 && strstr(record_host_last_log(), "firmware desktop restored refused=1"));
+    /* 7. Round 11 (review r4 finding 1): the worker's preflight reaps an
+     * orphan whose close yields; meanwhile fbdev's stop on another task and
+     * a second reaper both refuse (-EBUSY) without touching the owner (the
+     * other task's stop never reaches before_stop): the orphan is closed and
+     * freed exactly once, and the handback completes. */
+    CHECK(!intel_ddx_owner_begin(rec, &gpu, layout, mode));
+    CHECK(!intel_ddx_owner_publish(rec) && attached);
+    rec->before_stop = counted_before_stop; rec->stop_ctx = NULL;
+    struct i810_mesa_module_screen orphan_screen;
+    CHECK(!i810_mesa_module_open(&yielding.client, &orphan_screen) && yielding.client);
+    yielding.orphan.close = yielding_close;
+    i810_drm_owner_orphan(rec->drm, &yielding.orphan);
+    record_host_quarantine();
+    record_host_advance_ms(100);
+    record_host_record();
+    CHECK(record_host_run_worker());
+    if (yielding.closes != 1 || yielding.frees != 1 || yielding.stop != -16 || yielding.reap != -16)
+        fprintf(stderr, "orphan: closes %u frees %u stop %d reap %d before_stops %u\n", yielding.closes,
+                yielding.frees, yielding.stop, yielding.reap, yielding.before_stops);
+    CHECK(yielding.closes == 1 && yielding.frees == 1 && !yielding.client);
+    CHECK(yielding.stop == -16 && yielding.reap == -16);
+    CHECK(yielding.before_stops == 2);          /* the worker's preflight and its own nested stop only */
+    empty();
+    record_host_counts(&created, &reaped, &logs);
+    CHECK(created == 8 && logs == 8 && strstr(record_host_last_log(), "firmware desktop restored refused=0"));
     /* 5. The order (finding 3): a lost module whose retirement proof
      * answers -EIO (PGTBL_ER set) while the CPU may still draw. unbind's
      * owner_end refuses without fbdev's change held. The preflight refuses
@@ -454,8 +555,10 @@ static void record_scenarios(const struct xddx_layout *layout, const struct xddx
     CHECK(!record_host_unbind_ready() && record_host_release());
     printf("PASS i810 record(): a quarantine's handback runs once on its worker, never on the drawing thread; "
            "interleaved records give one teardown and a nested owner_end is refused; a refused handback holds no "
-           "fbdev change and is retried after %u ms; a worker allocation failure is retried; a refused retirement proof "
-           "holds no fbdev change\n", 100u);
+           "fbdev change and is retried after %u ms, logged once per error and counted; a worker allocation failure "
+           "is retried after the same interval; an orphan whose close yields is closed once while another task's "
+           "stop and a second reap refuse; an idle render3d GL client is closed once by the preflight, one in use "
+           "refuses with nothing held; a refused retirement proof holds no fbdev change\n", 100u);
 }
 int main(int argc, char **argv)
 {
@@ -470,6 +573,12 @@ int main(int argc, char **argv)
     unsigned allocations = owner_alloc_calls;
     struct xddx *ddx = intel_ddx_owner_port(&owner);
     CHECK(ddx && changing && taken && !current.present);
+    /* fx-intelops round 11: the handover's retained owner record (context
+     * and callbacks), the KM10.7 scanner of the RETAINS export. */
+    uint32_t owner_lo = (uint32_t)(uintptr_t)&owner;   /* the kernel's 32-bit address vocabulary */
+    CHECK(owner_lo <= UINT32_MAX - sizeof(owner));
+    CHECK(ciuki_agp_i81x_references(owner_lo, owner_lo + (uint32_t)sizeof(owner)) == 1);
+    CHECK(ciuki_agp_i81x_references(0, UINT32_MAX) >= 1 && !ciuki_agp_i81x_references(0, 0));
     struct xddx_regs ddc_query = {.num = 0x10, .ax = 0x4f15};
     CHECK(owner.services.int10(&owner, &ddc_query) == -95);
     CHECK(owner.drm && i810_drm_owner_live() == owner.drm && owner.services.drm == &i810_drm_provider_ops &&
@@ -581,6 +690,7 @@ int main(int argc, char **argv)
     CHECK(intel_ddx_owner_end(&owner) < 0 && changing && taken && owner.ddx);
     lose_config = false;
     CHECK(!intel_ddx_owner_end(&owner)); empty();
+    CHECK(!ciuki_agp_i81x_references(0, UINT32_MAX));      /* round 11: released by the handover's end */
     CHECK(!memcmp(saved, &I810_PTE(0), sizeof(saved)));
     for (unsigned fail = 1; fail <= 6; fail++) {
         fail_claim = fail;

@@ -171,7 +171,7 @@ static int module_open(struct render3d_service *s,const struct ciuki_w32_render3
     struct i810_mesa_module *module=NULL;struct i810_mesa_module_screen m;
     int e=a->kind==CIUKI_DRM_QUERY?i810_mesa_module_query(&m):i810_mesa_module_open(&module,&m);if(e)return e;
     if(a->format!=16 || a->levels!=16 || a->width>m.width || a->height>m.height) {
-        (void)i810_mesa_module_close(module);return -EOPNOTSUPP;
+        i810_mesa_module_discard(module);return -EOPNOTSUPP;   /* round 11: a refused close is parked */
     }
     uint32_t alias_pitch=4096;while(alias_pitch<a->width*4u || alias_pitch<m.pitch)alias_pitch*=2;
     *info=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=4,.chipset=m.chipset,.generation=s->generation,
@@ -181,7 +181,7 @@ static int module_open(struct render3d_service *s,const struct ciuki_w32_render3
     *out=NULL;
     if(a->kind==CIUKI_DRM_QUERY)return 0;
     struct client *c=s->host.alloc(s->host.ctx,sizeof(*c));
-    if(!c){(void)i810_mesa_module_close(module);return -ENOMEM;}
+    if(!c){i810_mesa_module_discard(module);return -ENOMEM;}
     memset(c,0,sizeof(*c));c->service=s;c->module=module;
     c->config=(struct i810_mesa_config){.chipset=m.chipset,.width=a->width,.height=a->height,.pitch=m.pitch,
         .front=m.front,.back=m.back,.depth=m.depth,.texture=m.texture,.texture_bytes=m.texture_bytes};

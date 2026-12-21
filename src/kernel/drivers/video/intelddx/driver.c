@@ -146,22 +146,40 @@ static int attempt_failed(struct vfs *v) { return display ? video_marker_failed(
  * drawing thread (after each fbdev present, fill, cursor and batch), so it
  * only asks for the handback; one worker task runs intel_ddx_owner_end,
  * serialized, outside the presenter (the native handback then restores the
- * firmware desktop after its idle proof). A refused handback is asked again
- * by a later record, at most once per HANDBACK_RETRY_MS. */
+ * firmware desktop after its idle proof). A refused handback, or a worker
+ * allocation failure, is asked again by a later record, at most once per
+ * HANDBACK_RETRY_MS. */
 enum { HANDBACK_IDLE, HANDBACK_RUNNING, HANDBACK_DONE, HANDBACK_REAPING };
 #define HANDBACK_RETRY_MS 100u
 static unsigned handback_state;
 static bool handback_wanted;
 static struct task *handback_task;
 static uint64_t handback_last;
+/* Round 11 (review r4 finding 4): a persistent refusal is retried every
+ * HANDBACK_RETRY_MS while records arrive; it is logged only when its error
+ * differs from the last one logged (-ENOMEM: the worker's allocation), and
+ * the attempts refused or deferred are counted and reported with the
+ * restore. The kernel is uniprocessor and non-preemptive (core/task.c), so
+ * the worker and record() share these plain fields without a lost update. */
+static int handback_logged;
+static unsigned handback_refusals;
+static void handback_refused(int e)
+{
+    handback_refusals++;
+    if (e == handback_logged) return;
+    handback_logged = e;
+    if (e == -ENOMEM) klog("[i810] DDX handback deferred reason=worker_memory");
+    else klog("[i810] DDX handback refused error=%d", e);
+}
 static void handback_worker(void *arg)
 {
     struct intel_display *d = arg;
     while (__atomic_exchange_n(&handback_wanted, false, __ATOMIC_ACQ_REL)) {
         if (!d->status.quarantined || !d->owner.changing) continue;
         int e = intel_ddx_owner_end(&d->owner);
-        if (e) { klog("[i810] DDX handback refused error=%d", e); break; }
-        klog("[i810] DDX handback: firmware desktop restored");
+        if (e) { handback_refused(e); break; }
+        klog("[i810] DDX handback: firmware desktop restored refused=%u", handback_refusals);
+        handback_refusals = 0; handback_logged = 0;
     }
     handback_last = ktime_ticks();
     __atomic_store_n(&handback_state, HANDBACK_DONE, __ATOMIC_RELEASE);
@@ -191,8 +209,10 @@ static void handback_request(struct intel_display *d)
                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
     handback_task = task_create_kernel("i810-handback", handback_worker, d, P_NORMAL);
     if (!handback_task) {
+        /* Round 11 (finding 4): rate-limited as a refusal is. */
+        handback_last = ktime_ticks();
         __atomic_store_n(&handback_state, HANDBACK_IDLE, __ATOMIC_RELEASE);
-        klog("[i810] DDX handback deferred reason=worker_memory");
+        handback_refused(-ENOMEM);
         return;
     }
     task_start(handback_task);

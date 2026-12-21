@@ -807,3 +807,22 @@ void intel_i915_desktop_presented(uint32_t generation)
     klog("[3d] i915 probe queued generation=%u after=desktop_frame", queued_generation);
     task_start(probe_task);
 }
+/* fx-intelops round 11 (review r4 finding 3): the unbind's last check
+ * (display_driver.unbind_ready, fbdev.c display_ops_stop), after the ladder
+ * ran the stop and replaced fbdev's view and the module's tasks were joined.
+ * No desktop frame follows an unbind, so what intel_i915_desktop_presented
+ * would release is released here, or the unbind refuses (-EBUSY: the binding
+ * stays quarantined and the module loaded): the stopped X server's front
+ * view (its vmm_ioremap range would be lost with the module's data), and the
+ * functional probe worker, which runs module code until it finishes and is
+ * a zombie for its reaper afterwards. */
+int intel_i915_unbind_ready(void)
+{
+    if (probe_task) {
+        if (!__atomic_load_n(&probe_finished, __ATOMIC_ACQUIRE) || probe_task->state != T_ZOMBIE) return -EBUSY;
+        task_reap(probe_task);
+        probe_task = NULL;
+    }
+    if (uxa.view) (void)w32_render3d_try_locked(view_release_locked, NULL);
+    return uxa.view ? -EBUSY : 0;
+}

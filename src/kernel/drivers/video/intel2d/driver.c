@@ -1094,6 +1094,6 @@ static const struct display_match gen3_matches[]={
     .match_count=ARRAY_SIZE(table),.framebuffer_bar=bar,.probe=probe,.eligible=eligible, \
     .start=start,.fallback=fallback,.attempt_begin=attempt_begin,.attempt_end=attempt_end, \
     .attempt_failed=attempt_failed,.record=record,.quarantine=quarantine,.summary=summary,.snapshot=snapshot, \
-    .qualify_3d=qualify_3d,.desktop_presented=intel_i915_desktop_presented
+    .qualify_3d=qualify_3d,.desktop_presented=intel_i915_desktop_presented,.unbind_ready=intel_i915_unbind_ready
 const struct display_driver intel2d_gen2_driver={ADAPTER(gen2_matches,0,render_family)};
 const struct display_driver intel2d_gen3_driver={ADAPTER(gen3_matches,2,gen3_family)};

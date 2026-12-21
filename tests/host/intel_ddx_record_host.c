@@ -46,10 +46,33 @@ STUB int fbdev_accel_exclusive(const struct fb_device *fb, int (*step)(void *), 
 { (void)fb; (void)step; (void)ctx; RCHECK(false); return -1; }
 STUB int w32_render3d_try_locked(int (*fn)(void *), void *arg) { return fn(arg); }
 STUB int drm_close_excluded(struct render3d_service *s) { (void)s; RCHECK(false); return -1; }
-STUB int render3d_close(struct render3d_service *s) { (void)s; RCHECK(false); return -1; }
+/* fx-intelops round 11 (review r4 finding 2): render3d.c's service init and
+ * close, modelled on their production steps (render3d.c render3d_init,
+ * render3d_close/close_excluded): the close holds the DRM lifetime exclusion,
+ * closes a remaining client through drm.c, ends the admission and detaches
+ * the backend (driver.c detach clears display->service). The DRM client
+ * itself is the production one: drm.c's OPEN and drm_close_excluded, the
+ * i810 Mesa driver (mesa_drm.c) on the live module (mesa_module.c). */
+static unsigned r3d_closes;
+STUB int render3d_close(struct render3d_service *s)
+{
+    if (!render3d_drm_exclude(s)) return -EBUSY;
+    int e = s->drm ? drm_close_excluded(s) : 0;
+    if (!e) {
+        s->admission = false;
+        if (s->backend && s->backend->detach) s->backend->detach(s, s->device);
+        r3d_closes++;
+    }
+    render3d_drm_unexclude(s);
+    return e;
+}
 STUB void render3d_init(struct render3d_service *s, const struct render3d_host *h, uint32_t g,
                    const struct render3d_backend *b, void *device, struct render3d_extent heap)
-{ (void)s; (void)h; (void)g; (void)b; (void)device; (void)heap; RCHECK(false); }
+{
+    (void)heap;
+    memset(s, 0, sizeof(*s)); s->host = *h; s->generation = g;
+    s->backend = b; s->device = device; s->admission = g && h->alloc && h->free && h->now_us;
+}
 
 /* The task API: one recorded worker, run by the scenario on its own task. */
 static struct task worker_task;
@@ -87,6 +110,63 @@ int record_host_unbind_ready(void);
 bool record_host_release(void);
 int record_host_end_on(bool worker);
 
+int record_host_native_stop_other(void);
+void record_host_arm(void);
+bool record_host_service_open(void);
+bool record_host_service_live(void);
+void record_host_service_users(uint32_t users);
+void record_host_service_counts(unsigned *closes, unsigned *live_allocations);
+
+/* The production activation's hooks (driver.c activate/start): the render3d
+ * service's stop before the owner's (render_stop), and the ready state that
+ * admits a render3d attach (qualified). */
+void record_host_arm(void)
+{
+    struct intel_display *d = bind();
+    RCHECK(d);
+    d->owner.before_stop = render_stop; d->owner.stop_ctx = d;
+    d->status.ready = true;
+}
+/* A GL program's DRM client on the owner's render3d service: driver.c's
+ * attach, then drm.c's OPEN (drm_dispatch) of the i810 Mesa driver, a module
+ * client of the live i810 DRM module. */
+static struct render3d_service service;
+static unsigned service_allocations;
+static void *service_alloc(void *ctx, size_t n)
+{ (void)ctx; void *p = calloc(1, n); if (p) service_allocations++; return p; }
+static void service_free(void *ctx, void *p)
+{ (void)ctx; if (!p) return; RCHECK(service_allocations); service_allocations--; free(p); }
+static uint64_t service_now(void *ctx) { (void)ctx; return ktime_ticks() * 1000u; }
+bool record_host_service_open(void)
+{
+    struct intel_display *d = display;
+    RCHECK(d && !d->service);
+    const struct render3d_host host = {.alloc = service_alloc, .free = service_free, .now_us = service_now};
+    if (attach(&service, &host, fbdev_get()->generation)) return false;
+    RCHECK(d->service == &service && service.admission);
+    struct ciuki_drm_info info;
+    struct ciuki_w32_render3d_args a = {.kind = CIUKI_DRM_OPEN, .generation = service.generation, .token = 0x7ea5,
+        .width = 64, .height = 64, .format = 16, .levels = 16, .bytes = sizeof(info)};
+    int e = drm_dispatch(&service, 77, &a, &info, sizeof(info), fbdev_get(), true);
+    return !e && service.drm && a.context;
+}
+bool record_host_service_live(void) { return display && display->service == &service && service.drm; }
+/* A request, poll or reader of the client at work (drm.c drm_use). */
+void record_host_service_users(uint32_t users) { __atomic_store_n(&service.drm_users, users, __ATOMIC_SEQ_CST); }
+void record_host_service_counts(unsigned *closes, unsigned *live_allocations)
+{ *closes = r3d_closes; *live_allocations = service_allocations; }
+/* fbdev's accelerator stop on another task (the fallback guard after a
+ * failed comparison, a batch recovery or a mode change): the owner's ops. */
+static struct task other_task;
+int record_host_native_stop_other(void)
+{
+    struct task *outer = g_current;
+    g_current = &other_task;
+    int e = display->owner.ops.stop(display->owner.ops.ctx);
+    g_current = outer;
+    return e;
+}
+
 struct intel_ddx_owner *record_host_owner(void)
 {
     struct intel_display *d = bind();
@@ -118,9 +198,8 @@ bool record_host_release(void) { i810_module_release(); return display == NULL; 
  * another task, while the worker's teardown is in progress. */
 int record_host_end_on(bool worker)
 {
-    static struct task other;
     struct task *outer = g_current;
-    g_current = worker ? &worker_task : &other;
+    g_current = worker ? &worker_task : &other_task;
     int e = intel_ddx_owner_end(&display->owner);
     g_current = outer;
     return e;

@@ -1762,3 +1762,83 @@ The BYT command reference on xorg.freedesktop.org answered 403.
 
 Tests and results are in build/codex/gpuintel-report.md Round 10. Host
 composition is not hardware qualification.
+
+## Round 11: review-r4 handback, preflight and export corrections
+
+This section supersedes, where they differ, Round 10's statement that the
+attached teardown runs "the module's retirement proof and the clients' stop"
+before fbdev_change_begin (it now runs native_stop's whole preflight), and
+Round 10's report claim (R10.8) that the export scanner reads only
+src/kernel/include. Scope: the six findings of review r4
+(build/codex/evidence/gpuintel-review-r4.md) and the lead's export decision.
+
+i810/i815 owner (intelddx/owner.c, driver.c; i810/drm_owner.c, mesa_module.c,
+mesa_drm.c):
+
+- native_stop refuses with -EBUSY while another task is ending the owner
+  (`o->ending` set and not the current task). The worker's own teardown
+  yields (orphan closes, engine polls) with the owner half torn down; a stop
+  from fbdev's fallback guard or a batch recovery on another task waits for
+  it. The nested stop that fbdev_change_begin runs inside that teardown is on
+  the same task and stays admitted (finding 1).
+- i810_drm_owner_reap is single-entry: -EBUSY while another reap runs, the
+  flag cleared on every return. It takes the orphan list whole, so an orphan
+  parked during a yielding close is not lost behind a stale link, and an
+  orphan whose close fails is parked again. Linux serializes a legacy
+  driver's opens and releases under drm_global_mutex (Linux 6.1.100
+  drivers/gpu/drm/drm_file.c 52-61 drm_dev_needs_global_mutex, true for
+  DRIVER_LEGACY; drm_open 405-445 and drm_release 479-496 take it; the i810
+  driver is DRIVER_LEGACY, i810_drv.c 60); the reap releases the orphaned
+  files, so one reap at a time is the same rule (finding 1).
+- The attached teardown's preflight runs in native_stop's order:
+  ci810_retire_ready, before_stop (the render3d service's render_stop: an
+  idle DRM client is closed, one in use refuses with -EBUSY and nothing
+  held), clients_stopped. An idle GL program no longer keeps a quarantine's
+  handback refused until it exits (finding 2).
+- Handback retries: a worker allocation failure sets the retry time as a
+  refusal does (at most one attempt per 100 ms); a refusal or deferral is
+  logged only when its error differs from the last one logged; the restore
+  record reports the attempts refused meanwhile:
+  `[i810] DDX handback: firmware desktop restored refused=N` (finding 4).
+- i810_mesa_module_discard closes a module client and, when that close is
+  refused (an i8103d borrow, a busy engine), parks it on the owner's orphan
+  list; the next reap closes it, and the orphan keeps the owner alive.
+  mesa_drm.c's module_open uses it where it refuses a format (-EOPNOTSUPP)
+  or cannot allocate its client (-ENOMEM) (finding 6).
+
+i915 owner (intel2d/i915_platform.c, i915_uxa.inc, driver.c):
+
+- intel_i915_unbind_ready is the `unbind_ready` of both intel2d providers
+  (gen2 and gen3), the last gate of fbdev's unbind ladder. It refuses while
+  the probe worker runs (and reaps it once finished, since it runs module
+  code), and releases the stopped X server's front view through
+  uxa_view_release once fbdev no longer maps it (-EBUSY while it does).
+  Without it, an unbind after a stop with no later desktop frame left that
+  aperture mapping (finding 3).
+- In the retirement, a transient refusal (-EBUSY, -EAGAIN, -ETIMEDOUT) after
+  CloseScreen completed defers through uxa_closed_defer, Round 10's
+  mechanism for the stop: the X server is gone, its front view stays mapped
+  behind a refusing delegate, the stop is refused, and the next poll
+  publishes the module's console. The server is cleared while the
+  retirement's guard and `retiring` are still held, because outside them the
+  nested layer call's operation hooks would publish the console inside the
+  refusal. Before CloseScreen, -ETIMEDOUT now also counts as transient (the
+  poll retries). Other errors still abandon (finding 5).
+
+Exports (lead decision 1 of report R10.8):
+
+- `fbdev_change_begin`, `fbdev_change_commit`, `fbdev_change_end`
+  (`ciuki/fbdev.h`) and `i810_gtt_region` (`i810/driver.h`) are plain
+  CKM_EXPORTs; `ciuki_agp_i81x_handover_end` as well.
+- `ciuki_agp_i81x_handover_begin` (`agp/i81x_owner.h`) stores the owner's
+  context and its access/quiesce callbacks, so KM10.7 requires a RETAINS
+  export: `CKM_EXPORT_RETAINS(ciuki_agp_i81x, ciuki_agp_i81x_handover_end)`
+  with the scanner `ciuki_agp_i81x_references` (`agp/linux_port.c`), which
+  fbdev's display slot scan sums (kernel-modules.md 13.2 table).
+- No header moved: scripts/kmod_exports.py discover_headers reads every
+  marked header under src/kernel. The export table version is computed from
+  the table (no constant to change).
+- scripts/build_kernel.py I915_EXPORTS gains `intel_i915_unbind_ready`.
+
+Tests and results are in build/codex/gpuintel-report.md Round 11. Host
+composition is not hardware qualification.

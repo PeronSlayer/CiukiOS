@@ -629,7 +629,10 @@ I915_MODULE_IMPORTS = {"intel_uxa_start", "intel_uxa_fill", "intel_uxa_copy", "i
 # Names the stage defines for the family module, besides i915_port_*.
 I915_EXPORTS = {"render3d_intel_i915_backend", "intel_i915_probe", "intel_i915_stats",
                 "intel_i915_bind", "intel_i915_shutdown", "intel_i915_desktop_presented", "intel_i915_ddx_services",
-                "intel_i915_ddx_call", "intel_i915_owner_stop"}
+                "intel_i915_ddx_call", "intel_i915_owner_stop",
+                # fx-intelops round 11 (review r4 finding 3): the provider's
+                # unbind_ready (fbdev display_ops_stop's last gate).
+                "intel_i915_unbind_ready"}
 
 
 def stage_i915(obj_dir: Path, library, kernel_objects=None, pool_map=map) -> dict:

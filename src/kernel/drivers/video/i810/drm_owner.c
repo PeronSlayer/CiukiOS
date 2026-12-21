@@ -39,6 +39,7 @@ struct i810_drm_owner {
     struct i810_drm_screen screen;
     bool published, exclusive;
     struct i810_drm_orphan *orphans;
+    bool reaping;                       /* round 11: i810_drm_owner_reap is single-entry */
 #ifndef I810_DRM_OWNER_HOST
     struct mm_pin status_pin;
 #endif
@@ -283,16 +284,28 @@ int i810_drm_owner_close_file(struct i810_drm_owner *o, struct ci810_file *f)
 }
 void i810_drm_owner_orphan(struct i810_drm_owner *o, struct i810_drm_orphan *p)
 { p->next = o->orphans; o->orphans = p; }
+/* fx-intelops round 11 (review r4 finding 1): an orphan's close yields (the
+ * QUIESCENT lock's bounded wait, the bounded file close), so the reap is
+ * single-entry: a second reaper on another task (or a nested one) answers
+ * -EBUSY instead of closing and freeing the same orphan again. The list is
+ * taken whole before the first close: an orphan parked meanwhile (an open's
+ * refused rollback, a discarded client on another task) goes on the empty
+ * list and is reaped by the next call, never unlinked by a stale link. A
+ * close that fails keeps its orphan for the next reap. */
 int i810_drm_owner_reap(struct i810_drm_owner *o)
 {
+    if (o->reaping) return -EBUSY;
+    o->reaping = true;
     int result = 0;
-    struct i810_drm_orphan **link = &o->orphans;
-    while (*link) {
-        struct i810_drm_orphan *p = *link, *next = p->next;
-        int e = p->close(p);
-        if (e) { result = e; link = &p->next; }
-        else *link = next;
+    struct i810_drm_orphan *pending = o->orphans;
+    o->orphans = NULL;
+    while (pending) {
+        struct i810_drm_orphan *p = pending;
+        pending = p->next;
+        int e = p->close(p);                  /* success consumes p */
+        if (e) { result = e; i810_drm_owner_orphan(o, p); }
     }
+    o->reaping = false;
     return result;
 }
 int i810_drm_owner_engine_idle(struct i810_drm_owner *o) { return o && o == live ? ci810_engine_idle(o->device) : 0; }

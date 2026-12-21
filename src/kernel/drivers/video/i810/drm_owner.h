@@ -50,6 +50,9 @@ struct i810_drm_orphan {
     int (*close)(struct i810_drm_orphan *); /* success consumes this record */
 };
 void i810_drm_owner_orphan(struct i810_drm_owner *, struct i810_drm_orphan *);
+/* Closes the parked orphans: 0 when none is left, else the last close's
+ * error (the orphan stays parked); -EBUSY while another reap runs
+ * (round 11: single-entry, an orphan's close yields). */
 int i810_drm_owner_reap(struct i810_drm_owner *);
 int i810_drm_owner_close_file(struct i810_drm_owner *, struct ci810_file *);
 /* One owner at a time (-EBUSY); -ENODEV when the module does not drive the

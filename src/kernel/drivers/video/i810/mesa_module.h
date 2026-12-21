@@ -22,6 +22,9 @@ int i810_mesa_module_query(struct i810_mesa_module_screen *);
 int i810_mesa_module_open(struct i810_mesa_module **, struct i810_mesa_module_screen *);
 /* -EBUSY while an i8103d borrow holds the module (retry). */
 int i810_mesa_module_close(struct i810_mesa_module *);
+/* Round 11: close an opened client the caller will not use; a refused
+ * close parks it on the owner's orphan list (retried by its reap). */
+void i810_mesa_module_discard(struct i810_mesa_module *);
 /* One wire call: command DRM_I810_*, data a struct cm_i810_wire followed by
  * vertex_bytes of vertices; the wire's state is the SAREA copy returned. */
 int i810_mesa_module_control(struct i810_mesa_module *, unsigned command, void *data, uint32_t bytes);

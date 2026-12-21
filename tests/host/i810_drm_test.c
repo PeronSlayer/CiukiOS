@@ -1519,13 +1519,28 @@ static void test_mesa_module(void)
     assert(i810_mesa_module_access(c, info.texture, tex, 64, true) == -ESTALE);
     assert(!m.ap[info.texture + info.texture_bytes - 1] && !m.ap[info.texture]);
     assert(i810_mesa_module_close(c) == 0);
+    /* Round 11 (review r4 finding 6): a client discarded while its close is
+     * refused (an i8103d borrow) is parked on the owner's orphan list, keeps
+     * the owner alive, and the next reap after the borrow frees it. */
+    unsigned discard_live = m.live;
+    assert(i810_mesa_module_open(&c, &info) == 0 && m.live > discard_live);
+    assert(i810_drm_exclusive_begin(3000) == 0);
+    i810_mesa_module_discard(c); c = NULL;
+    assert(m.live > discard_live && i810_drm_owner_reap(o) == -EBUSY);   /* still borrowed: parked again */
+    assert(i810_drm_owner_destroy(o) < 0);                            /* the orphan retains its owner */
+    i810_drm_exclusive_end();
+    assert(!i810_drm_owner_reap(o) && m.live == discard_live && !i810_drm_owner_reap(o));
+    i810_mesa_module_discard(NULL);
+    assert(i810_mesa_module_open(&c, &info) == 0);
+    i810_mesa_module_discard(c); c = NULL;                            /* close succeeds: nothing parked */
+    assert(m.live == discard_live && !i810_drm_owner_reap(o));
     assert(ops->close(o, mf) == 0 && i810_drm_owner_destroy(o) == 0);
     assert(m.live == 0 && !m.status_taken);
     printf("mesa module: open only with a live published module, VERTEX via GETBUF/copy/VERTEX, SAREA image in/out "
            "with kernel fields kept, context takeover re-upload, CLEAR/SWAP/GETAGE/FLUSH/FLIP, engine-idle stop proof (dispatched buffer, client-held lock), wire refusals, "
            "aperture access bounds, shared texture heap claim (emptied, -ESTALE, no kernel texel copy, textured VERTEX after replay), "
            "round 10: Mesa's DR3 with nbox 0 inside the client's guard scanline, written-granule-only claims, whole-heap clear with no client, "
-           "lost authority, borrow-deferred close PASS\n");
+           "lost authority, borrow-deferred close, round 11: discarded client parked on a refused close and reaped after the borrow PASS\n");
 }
 
 static void test_open_orphans(void)

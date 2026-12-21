@@ -679,10 +679,30 @@ static int uxa_retire_pending(void)
         if (!e) e = i915_port_retire_ready(platform.port);
     }
     if (s) render3d_drm_unexclude(s);
+    if (e && closed && kms_transient(e)) {
+        /* fx-intelops round 11 (review r4 finding 5, the class of r3
+         * finding 4): CloseScreen completed (the X server is gone) and the
+         * module refused for a transient reason afterwards (a held device or
+         * the idle wait in i915_port_retire_ready, the console query). Not a
+         * fault: the retirement is done; the module's console is left to the
+         * next poll (uxa_closed_publish, as the r3 stop deferral), behind a
+         * refusing delegate with the X front's view still mapped (fbdev
+         * shows it). The server is cleared while this guard and `retiring`
+         * are still held: outside them the nested layer call's operation
+         * hooks would publish the module's console inside this refusal. */
+        if (s) s->admission = false;
+        i915_port_server_clear(platform.port);
+        uxa.front.handle = 0;
+        uxa.retirement_pending = false; uxa.away = true;
+        platform.retiring = false;
+        fbdev_kms_end(false, false);
+        uxa_closed_defer("retire_console", e);
+        return -EBUSY;
+    }
     if (e) {
         platform.retiring = false;
         if (guarded) fbdev_kms_end(false, false);
-        if (!closed && (e == -EBUSY || e == -EAGAIN)) return e;
+        if (!closed && kms_transient(e)) return e;     /* retried by the next poll */
         uxa.retirement_pending = false; return kms_abandon("uxa_retirement_failed");
     }
     if (s) s->admission = false;
