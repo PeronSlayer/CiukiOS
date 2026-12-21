@@ -35,6 +35,19 @@ int __wrap_drmGetLock(int fd,drm_context_t context,drmLockFlags flags) {
     }
     return e;
 }
+/* fx-hllows: driAllocateTextureOrdered (patch 0019) as savagetex.c calls it.
+ * alloc_hook observes each allocation; fail_allocations returns upstream's
+ * heap == -1 for that many next allocations. (Only driver structures are
+ * read here: Mesa core structures such as gl_texture_object are laid out
+ * with the library's -DPTHREADS mutexes, not this unit's.) */
+static void (*alloc_hook)(driTextureObject *);
+static unsigned fail_allocations;
+int __real_driAllocateTextureOrdered(driTexHeap *const *,unsigned,driTextureObject *,GLboolean);
+int __wrap_driAllocateTextureOrdered(driTexHeap *const *heaps,unsigned count,driTextureObject *t,GLboolean mru) {
+    if(alloc_hook) alloc_hook(t);
+    if(fail_allocations) { fail_allocations--;return -1; }
+    return __real_driAllocateTextureOrdered(heaps,count,t,mru);
+}
 /* The fatal-mode runs end in upstream exit(1) while main still owns the
  * context; a file-scope reference keeps it reachable for LeakSanitizer
  * whatever register allocation main gets. */
@@ -905,9 +918,15 @@ static void refusal_records(void) {
 }
 int main(int argc,char **argv) {
     setbuf(stdout,NULL);
-    if(argc==3 && !strcmp(argv[1],"second-lock")) {
+    if((argc==3 || argc==4) && !strcmp(argv[1],"hllows")) {
+        /* fx-hllows rows alone: hllows <2|7> [interleave|double|unresident0|unresident1] */
         unsigned chip=(unsigned)strtoul(argv[2],NULL,10);assert(chip==2 || chip==7);
-        light_eviction(chip,2);return 0;
+        const char *row=argc==4 ? argv[3] : "";
+        if(!*row || !strcmp(row,"interleave")) light_eviction(chip,2);
+        if(!*row || !strcmp(row,"double")) light_eviction(chip,3);
+        if(!*row || !strcmp(row,"unresident0")) light_unresident(chip,0);
+        if(chip==7 && (!*row || !strcmp(row,"unresident1"))) light_unresident(chip,1);
+        return 0;
     }
     if(argc==2 && !strcmp(argv[1],"scissor")) { initial_scissor(); return 0; }
     if(argc==1) initial_scissor();
@@ -924,7 +943,8 @@ int main(int argc,char **argv) {
     if(argc==1) family_frames();
     if(argc==1) { texture_tickets(); light_frames(2); light_frames(7);
         light_eviction(2,0); light_eviction(7,0); light_eviction(2,1); light_eviction(7,1);
-        light_eviction(2,2); light_eviction(7,2); }
+        light_eviction(2,2); light_eviction(7,2); light_eviction(2,3); light_eviction(7,3);
+        light_unresident(2,0); light_unresident(7,0); light_unresident(7,1); }
     option_defaults();
     struct mock m={0}; struct mesa_drm_config c=layout();
     struct mesa_drm_host host={&m,allocate,deallocate,submit,NULL,NULL,NULL,NULL,NULL};

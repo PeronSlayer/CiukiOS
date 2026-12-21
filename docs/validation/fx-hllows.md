@@ -10,45 +10,88 @@ command buffers and the pager's storage model is not hardware evidence.
 
 * Mesa 7.11.2 ([release tarball](https://archive.mesa3d.org/older-versions/7.x/7.11.2/MesaLib-7.11.2.tar.bz2),
   vendored in `third_party/mesa-7.11.2` and pinned by `tests/host/test_mesa_core_d3dbeta.py`;
-  [tag on GitLab](https://gitlab.freedesktop.org/mesa/mesa/-/tree/mesa-7.11.2/src/mesa/drivers/dri/savage)):
+  [tag on GitLab](https://gitlab.freedesktop.org/mesa/mesa/-/tree/mesa-7.11.2/src/mesa/drivers/dri)).
+  Line numbers are those of the vendored release files:
+  * `savage/savagetex.c:999-1076` `savageUploadTexImages` takes the lock (1006), allocates, updates
+    the LRU and unlocks (1031), then locks again for the upload (1042 or 1046) and unlocks (1069).
+    The DRM 2.3 branch reads `t->base.heap->heapId` (1041) between the two sections.
   * `savage/savage_xmesa.c:824` `savageGetLock` calls `drmGetLock` and then ages every texture heap
     whose global age moved. A heap change by another context is seen only at a contended lock.
   * `common/texmem.c:275-299` `driSwapOutTextureObject` frees `memBlock`, sets `t->heap = NULL` and
     marks every image dirty.
-  * `savage/savagetex.c` callers of `savageUploadTexImages` (vendored lines 1190, 1443, 1617) then
-    program `texAddr` from `t->setup.physAddr` and read `t->base.heap->heapId` (1392, 1577, 1728).
+  * `savage/savagetex.c` callers of `savageUploadTexImages` (1190, 1443, 1617) program `texAddr` from
+    `t->setup.physAddr` and read `t->base.heap->heapId` (1392, 1577, 1728), also after the
+    `heap == -1` return (1016-1018).
   * `savage/savageioctl.h:152-166` `savageAllocCmdBuf` may call `savageFlushCmdBuf`, which takes
     `LOCK_HARDWARE` (`savageioctl.c:634-641`). The DRM lock is not recursive, so
-    `savageFlushVertices` runs between the two locks of the upload. That is the window in which
-    another context can take the block.
-  * `savage/savagestate.c:1232-1243` `savageDDUpdateHwState` flushes vertices, validates the
-    texture state and clears `new_state`, so the object is not revalidated before the current draw.
+    `savageFlushVertices` cannot run inside a critical section. `savageFlushCmdBufLocked`
+    (`savageioctl.c:542-631`) submits under the caller's lock; its `savageEmitOldState`
+    (`savagestate.c:1414`, `savageEmitOldRegs` 1276) allocates into the just-emptied buffer.
+  * `savage/savagestate.c:1232-1243` `savageDDUpdateHwState` flushes vertices, validates the texture
+    state and clears `new_state`; `savagetris.c:786-796` `savageRunPipeline` validates before it
+    tests `Fallback`; `savagetex.c:1794-1797` `savageUpdateTextureState` clears
+    `SAVAGE_FALLBACK_TEXTURE` first.
+  * Non-resident objects in the other DRI1 drivers of the release: `r128/r128_texstate.c:512-521`
+    returns `GL_FALSE` when `memBlock` is NULL after the upload and `:641-644` sets
+    `R128_FALLBACK_TEXTURE`; `mga/mga_texstate.c:761-766` and `:897` likewise; `i810/i810texstate.c:552`
+    returns `GL_FALSE` and its caller sets `I810_FALLBACK_TEXTURE` (642, 649).
+* libdrm 2.4.110 (`third_party/libdrm-2.4.110/xf86drm.c:1925-1942`): `drmGetLock` repeats
+  `DRM_IOCTL_LOCK` until the kernel grants the lock, so another context that asks for it while a
+  context holds it waits; `third_party/libdrm-headers/xf86drm.h:522-550` (`DRM_LIGHT_LOCK`,
+  `DRM_UNLOCK`) take the ioctl path only on contention.
+* This port (`sdk/mesa/dri_platform.c:29-38`, `sdk/mesa/drivers/savage/savage.c:149-160`): the
+  lock word is the context's SAREA; every submission clears it, so the next `LOCK_HARDWARE` takes
+  the contended path (the 2D owner used the engine in between).
 
-### Implementation
+### Implementation (round 2, lead decision 2)
 
-As the directive states: `again:` before the first `LOCK_HARDWARE` resets `fresh`. The guard after
-the second lock unlocks and, if `!retried++`, goes back to `again`, so the block is reallocated,
-the command buffer is flushed and the upload is whole before the draw. Patch 0021 was regenerated
-the way the earlier patches were made (`diff -u` of the 0018 view against the 0018+0021 view,
-`a/`/`b/` labels, blank context lines without the leading space). It applies with `--fuzz=0` and
-gives a byte-identical generated `savagetex.c`. The `CORE-PATCHES.md` row and the 0021 section
-were updated to match.
+* `savageUploadTexImages` calls `savageFlushVertices` before its only `LOCK_HARDWARE`. The
+  residency check, the allocation (`fresh`), `driUpdateTextureLRU`, the fresh or pending
+  `savageFlushCmdBufLocked`, the uploads and `cm_texture_update` run under that lock, and the
+  function unlocks once at its end (or after a failed allocation). No lock is taken inside, so no
+  other context can age the block out between the allocation and the upload. Round 1's retry, its
+  `again:` label and the second-lock guard are gone.
+* The three callers (`savageUpdateTex0State_s4`, `savageUpdateTex1State_s4`,
+  `savageUpdateTexState_s3d`) test `t->base.memBlock` and `t->base.heap` after the upload. If either
+  is NULL (a failed allocation, upstream's `heap == -1`), they set `SAVAGE_FALLBACK_TEXTURE` and
+  return before the `heapId` read and the unit's register programming, as r128/mga/i810 do. The
+  draw is textured by swrast from Mesa's images; the next texture validation clears the fallback
+  and retries the allocation.
+* Patch 0021 was regenerated as before (`diff -u` of the 0018 view against the 0018+0021 view,
+  `a/`/`b/` labels, blank context lines without the leading space). It applies with `--fuzz=0` and
+  gives a byte-identical generated `savagetex.c`. The `CORE-PATCHES.md` row and the 0021 section
+  describe the change.
 
-### Results
+### Results (x86_64 ASan/UBSan/LSan and i386 ASan/UBSan/LSan, chips 2 and 7)
 
-* Fixture `light_eviction(chip, 2)` (`tests/host/mesa_hlslow.inc`; chips 2 and 7; x86_64 and
-  i386; ASan/UBSan/LSan): a `--wrap=drmGetLock` hook runs context B's real allocations on a second
-  GL thread at A's second lock. A loses its block, retries at another address, submits its buffered
-  draws before the whole 16 KiB upload, and the next draw's decoded `texAddr` samples A's texels:
-  the updated 16×16 corner and the untouched rest, never B's.
-* Negative control (HEAD's 0021, no retry): the run fails on both chips. The finding was worse than the
-  review's "stale address" reading. The callers read `t->base.heap->heapId` with `heap == NULL`: UBSan
-  reports a NULL member access in `savageUpdateTexState_s3d`/`savageUpdateTex0State_s4`, and with
-  the driver built without sanitizers it is a SEGV at address 0, so the process crashes.
-* Probe (scratch, not committed): B takes the block again at the retry's second lock. The patch,
-  as prescribed, returns after one retry and reaches the same NULL read (UBSan, both chips). Two
-  consecutive losses need B to allocate inside A's unlocked window twice in a row. This is still
-  open: see decisions.
+Fixtures in `tests/host/mesa_hlslow.inc`; `tests/host/mesa_savage_test.c` wraps `drmGetLock`
+(B runs at A's lock points) and `driAllocateTextureOrdered` (observes A's allocation, injects
+`heap == -1`).
+
+| Row | What it proves | Fixed tree |
+| --- | --- | --- |
+| `light_eviction(chip, 2)` "B cannot interleave" | B's real allocations (6 objects, second GL thread) run at every lock point of A's upload; every acquisition by A reaches `drmGetLock` while armed. B overwrites A's old block (0x33 asserted). A's upload has exactly one lock point, before its allocation; the allocation and the transfer share it; the transfer writes A's own block whole (16 KiB) after A's buffered CMDBUF; the next draw's decoded `texAddr` samples A's updated corner and untouched texels | PASS |
+| `light_eviction(chip, 3)` "double steal" | Round 1's double-steal probe as a regression row: two B passes per lock point. `heap` and `memBlock` stay set, same oracle | PASS |
+| `light_unresident(2, 0)`, `(7, 0)`, `(7, 1)` | Injected `heap == -1` at the S3D caller and both S4 callers: no `heapId` read, `SAVAGE_FALLBACK_TEXTURE` set, the draw is rendered by swrast (`software_spans` +1, no hardware draw); after the next validation the fallback is clear, the object is resident and the hardware draw samples it | PASS |
+
+Negative controls (each row run alone; the variant's generated `savagetex.c` linked before the
+library):
+
+| 0021 variant | interleave | double | unresident (S3D, S4 u0, S4 u1) |
+| --- | --- | --- | --- |
+| fx-hlslow (pre-round 1) | UBSan NULL `driTexHeap` member access in the caller | same | same, all three callers |
+| round 1 (retry once) | same: the retry's second lock loses the block again | same | same |
+| round 2 without the caller guards | PASS | PASS | UBSan NULL read in all three callers |
+| round 2 with the two-section upload restored | assertion: a second lock point follows A's allocation, B takes the block there, no transfer (the guarded callers fall back) | same | PASS |
+
+With the round 1 driver compiled without sanitizers, as in production, the interleave and double rows
+end in a SEGV at address 0 in the callers. The finding was therefore a crash, not the "stale
+sample" of the review's reading (lead decision 3); the hlslow r2 review text is unchanged evidence.
+
+Not covered: a draw already buffered by A that names a block which B evicts later, before A
+submits it, still samples B's texels. That is DRI1's shared-heap protocol (the global LRU and the
+aging at the next contended lock), unchanged by this patch and unrelated to the upload window. In
+CiukiOS, WGL serializes GL entry, so B can run only between A's GL calls.
 
 ## 2. Swap-file tail after a failed trim (`src/kernel/core/pager.c`)
 
@@ -75,8 +118,8 @@ As the directive states:
   with `shrinking` set, then samples space and reports progress;
 * a published growth clears the flag, and so does a successful release.
 
-Two additions of the same class, separable and each covered by its own test and mutant (see
-decisions):
+Two additions of the same class, separable and each covered by its own test and mutant; the lead
+kept both in round 2 (decision 1):
 
 1. **Failed release.** A release trim that fails after a failed growth (`grow_for`) also arms the
    retry. A growth that published extents no longer clears a flag that its own failed release has
