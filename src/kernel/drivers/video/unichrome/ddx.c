@@ -12,6 +12,7 @@
 #include "../../../../../third_party/xf86-video-openchrome-0.6.0/ciuki/chrome_port.h"
 
 static struct chrome_port *port;
+extern bool fbdev_stop_task(void) __attribute__((weak));
 static struct uc_engine *owner;
 static const struct pci_func *gpu;
 static volatile uint8_t *regs;
@@ -459,7 +460,10 @@ int uc_ddx_xvmc(struct uc_engine *s, struct chrome_application **session, uint32
 int uc_ddx_xvmc_close(struct uc_engine *s, struct chrome_application *session, uint32_t pid)
 {
     if (!session) return 0;
-    if (s!=owner || !port || !s->active || s->quarantined || !lease(s,s->generation)) return -EACCES;
+    /* The presenter's stop sync proved this engine idle before retiring
+     * clients. Quarantine still refuses every other task and new work. */
+    bool stop=fbdev_stop_task && fbdev_stop_task() && s && s->cpu_safe;
+    if (s!=owner || !port || (!stop && (!s->active || s->quarantined)) || !lease(s,s->generation)) return -EACCES;
     return chrome_port_application_close(port,session,pid);
 }
 int uc_ddx_start(struct uc_engine *s,const struct pci_func *p,const struct fb_device *fb,

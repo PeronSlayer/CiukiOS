@@ -362,6 +362,35 @@ static void batch_tests(void)
     wire.r[0].clip_count=0; wire.r[0].opcode=65535; CHECK(display_batch_validate(&job)==-EOPNOTSUPP);
     printf("batch: all native opcodes, clean punt, complete preflight, no replay, quarantine/recovery ownership, sliced mode race, limits and noops PASS\n");
 }
+static int terminal_recovery_stop(void *ctx)
+{
+    CHECK(batch_recovery_active && changing && !power_stopped && locks==1 && pause_fn);
+    /* The driver's idle wait yields through the batch's installed pause
+     * hook, exactly where UniChrome's sliced idle can run the power task. */
+    power_stop_on_recovery_yield=true;
+    CHECK(!pause_fn(pause_ctx) && !power_stop_on_recovery_yield && power_stopped);
+    return fake_stop(ctx);
+}
+static void terminal_recovery_tests(void)
+{
+    for (unsigned during_stop=0;during_stop<2;during_stop++) {
+        setup(); activate(); make_job(3); cmd_error=-EIO; error_at=2; stop_fail=true;
+        CHECK(!display_batch_validate(&job) && fbdev_batch_execute(&job)==-EIO);
+        CHECK(job.reply.state==CIUKI_FENCE_RECOVERING && (job.reply.flags&CIUKI_FENCE_PARTIAL_DIRTY));
+        CHECK(!changing && !power_stopped && batch_owner==&job);
+        if (during_stop) command_ops.stop=terminal_recovery_stop; /* p1 B */
+        else CHECK(fbdev_power_stop(0)==-EBUSY && changing && power_stopped); /* p1 A */
+        unsafe=false; stop_fail=false;
+        CHECK(fbdev_batch_recover(&job) && job.reply.state==CIUKI_FENCE_STOPPED &&
+              (job.reply.flags&CIUKI_FENCE_CPU_SAFE));
+        struct ciuki_command_info info;
+        CHECK(changing && power_stopped && !live() && fbdev_command_info(42,&info)==-ENODEV);
+        CHECK(!batch_owner && !drawing && !accel_inflight && !locks && !mode_stop_task);
+        CHECK(!fbdev_stop_task() && !fbdev_change_stopping());
+    }
+    setup(); /* the terminal latch is reset only by this new-boot fixture */
+    puts("terminal power stop: retained fence (A) and recovery stop pause yield (B) never re-arm the display PASS");
+}
 static void edge_sampling(unsigned bpp)
 {
     const unsigned width=640,height=452;
@@ -425,7 +454,7 @@ int main(void)
     struct task stop_task={0};g_current=&stop_task;
     borrowed_scanout();
     edge_sampling(16); edge_sampling(24); edge_sampling(32);
-    goldens(16); goldens(24); goldens(32); batch_tests();
+    goldens(16); goldens(24); goldens(32); batch_tests(); terminal_recovery_tests();
     CHECK(!fbdev_stop_task() && !fbdev_change_stopping());g_current=NULL;
     printf("display commands: %u literal pixel checks, %u failures\n",vectors,failures);
     return failures ? 1 : 0;

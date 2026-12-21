@@ -196,6 +196,8 @@ static struct task *inflight_owner;
  * that hold the presenter and may retire media clients. */
 static bool mode_stop;
 static struct task *mode_stop_task;
+/* Terminal power stop must survive a recovery stop's scheduler yield. */
+static bool power_stopped;
 /* fx-gtad3d round 3 (item 3): every accelerator stop runs at the transaction
  * level. A stop busy-waits its hardware delays in steps with a kernel safe
  * point after each (hw_delay.h, f0-42 R1), so a stop on a task below a busy
@@ -3834,7 +3836,7 @@ int fbdev_power_stop(uint32_t bound_ms)
     uint32_t left=spent<bound_ms ? (uint32_t)(bound_ms-spent) : 0;
     if (kmutex_lock_until) { if (!kmutex_lock_until(&presenter,deadline_after_ms(left))) return -ETIMEDOUT; }
     else kmutex_lock(&presenter);
-    changing=true;
+    changing=true; power_stopped=true;
     int e=0;
     if (render3d_preparing || accel_initializing || accel_inflight || batch_owner) e=-EBUSY;
     else if (acceleration) {
@@ -4071,9 +4073,10 @@ static bool batch_recovery(void *arg)
         /* stop is also the authoritative cursor disable. Quarantine by itself
          * never authorizes CPU pixels or the desktop software cursor. */
         if (acceleration) {
+            bool was_changing=changing;
             changing=true; mode_stop_task=g_current;
             e=accel_stop(acceleration);
-            mode_stop_task=0; changing=false;
+            mode_stop_task=0; changing=was_changing || power_stopped;
             if (!e && acceleration->cpu_ready(acceleration->ctx)) acceleration=0;
             else if (!e) e=-EIO;
         }

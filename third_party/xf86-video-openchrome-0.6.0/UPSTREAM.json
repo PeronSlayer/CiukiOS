@@ -819,6 +819,22 @@
       "tests/host/display_driver_test.c: fake_stop checks changing, production fbdev_render3d_enter=-EBUSY and one presenter hold under batch recovery/shutdown settle; settle success/refusal and state restoration",
       "tests/host/fbdev_test.c: quarantine recovery stop authority/exclusion and clear-on-success/refusal",
       "tests/host/openchrome_wgl_kernel_test.c: media_change_stop keeps batch case and adds quarantine recovery/shutdown settle"
+    ],
+    "qualification": "Review r4 found that the Part 11 WGL batch/quarantine cases used active engines: their retirement claim needs the Part 12 gates and quarantined-engine cases below."
+  },
+  "chromefin_part12_review": {
+    "review": "build/codex/evidence/chromefin-review-r4.md; directive Part 12",
+    "pin": "OpenChrome 0.6.0, X.Org 1.7.7 and Linux v6.1.100 unchanged; no vendored source changes",
+    "sources": [
+      "https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/via/via_dri1.c#L2739-L2773",
+      "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaXvMC.c#L199-L247"
+    ],
+    "changes": "CiukiOS platform glue: XvMC close and Mesa retirement (including read-only drain/guard gates) accept the presenter-owned stop on a quarantined engine only after its sync proves cpu_safe; lease, generation, I/O and memory validity remain required. No command admission or quarantine reset. fbdev batch recovery restores changing as was_changing || power_stopped, preserving terminal power stop across its own pause yield.",
+    "tests": [
+      "tests/host/openchrome_wgl_kernel_test.c: quarantined batch/quarantine recovery for XvMC and Mesa; another task and unsafe stop refused, stop retirement, baseline restored, production fence leaves RECOVERING; linked nm duplicate-symbol checks",
+      "tests/host/display_commands_test.c: production fbdev retained-fence power stop (p1 A) and power stop during the recovery stop pause yield (p1 B)",
+      "tests/host/display_driver_test.c and tests/host/fbdev_test.c: reset terminal latch alongside changing in new-boot fixtures; existing exclusion/retention tests",
+      "Part 12 report: reverted-fix checks for quarantine retirement and terminal power latch"
     ]
   }
 }

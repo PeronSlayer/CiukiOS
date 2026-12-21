@@ -585,23 +585,23 @@ static void power_stop_tests(void)
     reservation = (struct resource){.state = RS_ACTIVE, .generation = 7};
     struct accel_ops ops = {.stop = power_stop_op, .cpu_ready = copy_cpu_ready};
     /* The bound accelerator is stopped under the presenter; nothing re-arms it. */
-    acceleration = &ops; changing = false;
+    acceleration = &ops; changing = power_stopped = false;
     CHECK(!fbdev_power_stop(2000) && power_stops == 1 && !acceleration && changing && render3d_shutdown && !locks);
     CHECK(!fbdev_stop_task() && !fbdev_change_stopping() && !mode_stop_task);
     /* A 3D preparation pin is cancelled first and its end awaited. */
-    changing = render3d_shutdown = false; acceleration = &ops; render3d_preparing = true;
+    changing = power_stopped = render3d_shutdown = false; acceleration = &ops; render3d_preparing = true;
     render3d_cancel_prepare = power_cancel; power_cancel_ends = true;
     CHECK(!fbdev_power_stop(2000) && power_cancels == 1 && power_stops == 2 && !acceleration);
     /* A pin that never ends is bounded: the stop is refused, not waited for. */
-    changing = false; acceleration = &ops; render3d_preparing = true; render3d_cancel_prepare = 0; g_ticks = 0;
+    changing = power_stopped = false; acceleration = &ops; render3d_preparing = true; render3d_cancel_prepare = 0; g_ticks = 0;
     CHECK(fbdev_power_stop(50) == -EBUSY && g_ticks == 50 && power_stops == 2 && acceleration == &ops && !locks);
     /* A failed stop is returned and the accelerator kept (the caller records it). */
-    render3d_preparing = false; changing = false; power_stop_result = -EIO;
+    render3d_preparing = false; changing = power_stopped = false; power_stop_result = -EIO;
     CHECK(fbdev_power_stop(10) == -EIO && acceleration == &ops && power_stops == 3);
     CHECK(!fbdev_stop_task() && !fbdev_change_stopping() && !mode_stop_task);
     power_stop_result = 0;
     /* The settle: no new pin, the pin in progress cancelled; a refusal reopens. */
-    changing = render3d_shutdown = false; render3d_preparing = true; render3d_cancel_prepare = power_cancel;
+    changing = power_stopped = render3d_shutdown = false; render3d_preparing = true; render3d_cancel_prepare = power_cancel;
     power_cancel_ends = false; power_cancels = 0;
     fbdev_attempts_shutdown(true);
     CHECK(power_cancels == 1 && fbdev_render3d_interrupted() && fbdev_attempts_busy() && !locks);
@@ -621,7 +621,7 @@ static void power_stop_tests(void)
     accel_initializing = true; CHECK(!fbdev_render3d_mode_refused(7)); accel_initializing = false;
     acceleration = &ops; CHECK(!fbdev_render3d_mode_refused(7)); acceleration = 0;
     accel_blocked = false; CHECK(!fbdev_render3d_mode_refused(7) && !locks);
-    acceleration = 0; initialized = changing = render3d_shutdown = false;
+    acceleration = 0; initialized = changing = power_stopped = render3d_shutdown = false;
     memset(&device, 0, sizeof(device)); memset(&reservation, 0, sizeof(reservation));
     g_current=saved_task;
 }

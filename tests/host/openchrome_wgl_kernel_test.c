@@ -5,6 +5,7 @@
 #include "src/kernel/drivers/video/unichrome/unichrome3d.h"
 #include "src/kernel/drivers/video/drm/drm.h"
 #include "drm_transport_model.h"
+#include <ciuki/display_batch.h>
 #include <sys/mman.h>
 
 bool uc3d_precision_gate=true; /* Precision-policy input for already qualified-device calls. */
@@ -272,21 +273,57 @@ static void media_window_clips(struct media_exchange *m,uint32_t surface)
  * render3d_close(consumer) -> drm_close_excluded -> close_device. Only that
  * stop (fbdev_stop_task) retires the session without the presenter
  * section; any other refusal keeps it for a retry. */
-static void media_change_stop(const char *what,const struct media_baseline *b,bool ordinary)
+static bool stop_retire_service(void *ctx) { return !render3d_close(ctx); }
+static void stop_retired_service(void *ctx)
+{ assert(!((struct render3d_service *)ctx)->drm); }
+static void restore_engine(const struct uc_engine *saved)
+{
+    struct uc_engine *e=bound_engine;
+    e->quarantined=saved->quarantined;e->active=saved->active;e->verified_write=saved->verified_write;
+    e->resident_first=saved->resident_first;e->resident_end=saved->resident_end;e->reason=saved->reason;
+    e->cpu_safe=saved->cpu_safe;
+}
+static void media_change_stop(const char *what,const struct media_baseline *b,bool ordinary,bool quarantined)
 {
     VIAPtr via=VIAPTR(xddx_current->current->scrn);
     struct uc3d_device *d=wgl_service->device;
     unsigned contexts=via->xvmc.nContexts,surfaces=via->xvmc.nSurfaces,refusals=fb_refusals,held=active_claims();
     assert(wgl_service->drm && d->consumer==wgl_service);
+    struct uc_engine saved=*bound_engine;
+    if(quarantined) {
+        uc_engine_quarantine(bound_engine,"batch completion failure");
+        /* Production stop_adapter sync succeeds before client retirement. */
+        assert(!bound_engine->ops.sync(bound_engine) && bound_engine->cpu_safe);
+        assert(bound_engine->quarantined && !bound_engine->active);
+    }
     fb_changing=true;
     assert(render3d_close(wgl_service)==-EBUSY && fb_refusals==refusals+1);
     assert(wgl_service->drm && wgl_service->admission && d->consumer==wgl_service);
     assert(via->xvmc.nContexts==contexts && via->xvmc.nSurfaces==surfaces && active_claims()==held);
     fb_stop_owner=true;fb_stopping=ordinary;
-    assert(!render3d_close(wgl_service));
+    if(quarantined) {
+        bound_engine->cpu_safe=false;
+        assert(render3d_close(wgl_service)==-EACCES && wgl_service->drm);
+        assert(!bound_engine->ops.sync(bound_engine) && bound_engine->cpu_safe);
+        /* The production fence state machine must leave RECOVERING when
+         * the real DDX/Mesa close succeeds; the recovery callback models
+         * fbdev's stop bracket. Real fbdev owns the separate batch tests. */
+        struct display_batch fence={.reply={.state=CIUKI_FENCE_RECOVERING,.error=-EIO,
+            .flags=CIUKI_FENCE_PARTIAL_DIRTY}};
+        struct display_batch_ops ops={.ctx=wgl_service,.recover=stop_retire_service,.end=stop_retired_service};
+        fb_stop_owner=false;
+        assert(!display_batch_recover(&fence,&ops) && fence.reply.state==CIUKI_FENCE_RECOVERING);
+        fb_stop_owner=true;
+        assert(display_batch_recover(&fence,&ops) && fence.reply.state==CIUKI_FENCE_STOPPED &&
+               (fence.reply.flags&CIUKI_FENCE_CPU_SAFE));
+    } else assert(!render3d_close(wgl_service));
     fb_changing=fb_stopping=fb_stop_owner=false;
-    assert(!wgl_service->admission && !d->consumer && fb_refusals==refusals+2);
+    assert(!wgl_service->admission && !d->consumer && fb_refusals==refusals+(quarantined?4:2));
     media_settled(b);
+    if(quarantined) {
+        assert(bound_engine->quarantined && !bound_engine->active);
+        restore_engine(&saved); /* fixture-only next activation */
+    }
     /* The next mode's service: the fixture re-admits the same one. */
     wgl_service->admission=true;d->consumer=wgl_service;
     printf("XvMC media file under a %s: refused while another change holds the presenter, retired by the change's own accelerator stop, baseline restored PASS\n",what);
@@ -322,31 +359,31 @@ static void media_file(bool window)
         refuse_allocator_free=false;assert(!module_quiesce(bound_engine));
         xddx_fault_clear(xddx_current);via->native_vt_failed=FALSE;via->xv_surface_quarantined=FALSE;
         xddx_current->engine_timeouts=0;
-        /* An engine quarantined meanwhile (ddx.c uc_ddx_xvmc_close: inactive
-         * or quarantined) refuses the close with -EACCES, which drm.c does
+        /* An ordinary task's close on an engine quarantined meanwhile
+         * (no stop-task exception) refuses with -EACCES, which drm.c does
          * not treat as transient: the exited client's reap quarantines the
          * service (close_refused) and keeps the client. */
-        struct uc_engine *e=bound_engine,saved=*bound_engine;
-        uc_engine_quarantine(e,"chromefin_fixture");
+        struct uc_engine saved=*bound_engine;
+        uc_engine_quarantine(bound_engine,"chromefin_fixture");
         assert(media_close(&m)==-EACCES && wgl_service->drm && fb_enters==fb_leaves);
         drm_reap(wgl_service,chrome_window_client_gone);
         assert(wgl_service->quarantined && !wgl_service->admission && wgl_service->close_refused && wgl_service->drm);
         /* Fixture-only restoration: production has no path back from either quarantine. */
-        e->quarantined=saved.quarantined;e->active=saved.active;e->verified_write=saved.verified_write;
-        e->resident_first=saved.resident_first;e->resident_end=saved.resident_end;e->reason=saved.reason;
-        e->cpu_safe=saved.cpu_safe;
+        restore_engine(&saved);
         wgl_service->quarantined=false;wgl_service->close_refused=false;wgl_service->admission=true;
-        media_change_stop("lease revoke",&b,true);
+        media_change_stop("lease revoke",&b,true,false);
     } else {
-        media_change_stop("display mode change",&b,true);
+        media_change_stop("display mode change",&b,true,false);
         /* Recovery admission also covers an orphaned revoke and kmod
          * hand-back. Quarantine recovery, power/batch and shutdown-settle stops hold the same presenter authority
          * while mode_stop (fb_stopping) stays false. Each keeps another
-         * task's close refused, then retires on the actual stop task. */
+         * task's close refused, then retires on the actual stop task. Batch
+         * and quarantine recovery first quarantine the real DDX engine;
+         * only the stop's fresh cpu_safe proof admits their teardown (r4). */
         const char *stops[]={"recovery/orphaned revoke/kmod hand-back","quarantine recovery","power stop","batch-recovery stop","shutdown settle"};
         for(unsigned i=0;i<sizeof(stops)/sizeof(stops[0]);i++) {
             media_open(&m,true);media_context(&m,&surface);
-            media_change_stop(stops[i],&b,false);
+            media_change_stop(stops[i],&b,false,i==1 || i==3);
         }
         /* The windowed client's exit: drm_reap closes the file with its
          * session (render3d_transport.c reap_live false). */
@@ -361,6 +398,38 @@ static void media_file(bool window)
     xvmc_storage_model=false;
     printf("Authenticated XvMC %s media file: copied transport, %s, refusal table, file-owned retirement to the pre-OPEN baseline PASS\n",
         window?"windowed":"lease",window?"drawable-module clip (boxes, hidden, withdrawn)":"full-screen clip");
+}
+static void mesa_quarantine_stop(const char *what)
+{
+    struct uc3d_device *d=wgl_service->device;
+    struct media_baseline b=media_baseline();
+    struct ciuki_w32_render3d_args a={.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,
+        .token=11,.generation=wgl_frame->generation,.width=128,.height=128,
+        .format=wgl_frame->bpp,.levels=wgl_frame->bpp==16?16:24,.bytes=sizeof(struct ciuki_drm_info)};
+    struct ciuki_drm_info info;
+    assert(!drm_model_dispatch(wgl_service,10,&a,&info,wgl_frame,true) && wgl_service->drm);
+    struct uc_engine saved=*bound_engine;
+    uc_engine_quarantine(bound_engine,"batch completion failure");
+    assert(!bound_engine->ops.sync(bound_engine) && bound_engine->cpu_safe);
+    fb_changing=true;
+    assert(render3d_close(wgl_service)==-EIO && wgl_service->drm && !d->lost);
+    fb_stop_owner=true;bound_engine->cpu_safe=false;
+    assert(render3d_close(wgl_service)==-EIO && wgl_service->drm && !d->lost);
+    assert(!bound_engine->ops.sync(bound_engine) && bound_engine->cpu_safe);
+    struct display_batch fence={.reply={.state=CIUKI_FENCE_RECOVERING,.error=-EIO,
+        .flags=CIUKI_FENCE_PARTIAL_DIRTY}};
+    struct display_batch_ops ops={.ctx=wgl_service,.recover=stop_retire_service,.end=stop_retired_service};
+    fb_stop_owner=false;
+    assert(!display_batch_recover(&fence,&ops) && fence.reply.state==CIUKI_FENCE_RECOVERING);
+    fb_stop_owner=true;
+    assert(display_batch_recover(&fence,&ops) && fence.reply.state==CIUKI_FENCE_STOPPED &&
+           (fence.reply.flags&CIUKI_FENCE_CPU_SAFE));
+    fb_changing=fb_stop_owner=false;
+    assert(!d->consumer && !wgl_service->admission && !d->lost && bound_engine->quarantined && !bound_engine->active);
+    assert(!wgl_mapped && !wgl_entered && !fb_held && fb_enters==fb_leaves);
+    media_settled(&b);
+    restore_engine(&saved);wgl_service->admission=true;d->consumer=wgl_service;
+    printf("Mesa %s: another task/unsafe stop refused, idle-proven stop retired, fence STOPPED, baseline restored PASS\n",what);
 }
 /* Known plane pixels exercise the real presenter separately from command
  * acceptance. The regulator does not model triangle rasterization. */
@@ -446,6 +515,8 @@ int main(int argc,char **argv)
         assert(!drm_model.route);
         int heap=registry_claim(RES_MMIO,fb.phys+end,fb.phys+(8u<<20),"unichrome-3d",false);
         assert(heap>=0 && !registry_activate(heap,claims[heap].generation));
+        mesa_quarantine_stop("batch-recovery stop");
+        mesa_quarantine_stop("quarantine recovery");
         for(unsigned window=0;window<2;window++) {
             chrome_wgl_begin(bpp,e.generation,window);chrome_wgl_draw();
             unsigned held=active_claims(),aliases=live_aliases;

@@ -2131,8 +2131,10 @@ Review r3 supersedes Part 10's batch-stop coverage claim: stop-task identity
 alone did not prevent the batch stop from re-locking its own presenter.
 Batch recovery now sets `changing` around `accel_stop`, so production
 `fbdev_render3d_enter` returns `-EBUSY` before acquiring the presenter.
-The already-marked stop task can retire XvMC through `close_device`, just
-as Mesa retirement handles that refusal. The shutdown-settle stop uses
+The already-marked stop task reaches XvMC through `close_device`, just
+as Mesa retirement handles that refusal. Review r4 found that both still
+refused a quarantined engine; Part 12 below supplies the stop-scoped idle
+gate and tests the actual quarantined state. The shutdown-settle stop uses
 the same guard and restores the previous `changing` value afterwards.
 Quarantine recovery already stopped submissions; it now also sets and
 clears `mode_stop_task` around its stop. All three leave `mode_stop` false
@@ -2156,6 +2158,36 @@ marker retention and authority clearing. A separate production fbdev
 quarantine-recovery case checks the marked stop, refusal-before-lock and
 clear-on-success/refusal. The WGL media-close composition retains its batch
 case and adds quarantine recovery and shutdown settle, checking another
-task's refusal followed by stop-task retirement and the resource baseline.
+task's refusal followed by stop-task retirement and the resource baseline
+on an active engine. Part 12 adds the missing quarantined-engine cases.
 Part 11's report records the reverted-fix regression check and sandbox
 verification separately from the lead's LSan/i386/H1 reruns.
+
+## Part 12: idle-proven retirement on a quarantined engine
+
+Review r4 corrects Part 11's retirement claim: production batch recovery
+quarantines the engine before stopping it, and quarantine recovery starts
+with the same inactive engine. Presenter exclusion alone did not admit
+either XvMC close or Mesa retirement. The Part 12 lead decision admits
+only the presenter's own stop task after its sync proves `cpu_safe`, while
+preserving framebuffer, generation, I/O and memory validity checks.
+Another task's close remains refused. This authority permits teardown;
+it does not restore drawing admission or clear quarantine.
+
+Research before implementation compared the pinned original
+[Linux v6.1.100 via_reclaim_buffers_locked](https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/via/via_dri1.c#L2739-L2773),
+which waits through `via_driver_dma_quiescent` before releasing buffers,
+and [OpenChrome 0.6.0 releaseContextResources](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaXvMC.c#L199-L247),
+which releases the original low-level, DRI and connection resources.
+Both exact source files were fetched for this check. The accepted change
+is CiukiOS platform admission glue around that original teardown.
+The [DRM primary ownership rules](https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication)
+and [DDX teardown lifecycle](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+retain one display owner; no upstream driver algorithm changes.
+The read-only Resource Kit display overview/compatibility sections cited
+in Part 11 were rechecked; they specify fallback policy, not these gates.
+
+Terminal power stop also needs a persistent `power_stopped` latch: batch
+recovery restores `changing` to its entry value OR that latch, including
+when power stop runs at a yield inside the recovery stop. The Part 12
+host tests and reverted-fix results are recorded in its report.

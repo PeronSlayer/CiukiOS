@@ -114,8 +114,9 @@ static int close_device(void *ctx) {
          * is granted. Only a presenter-owned accelerator stop (mode or
          * recovery admission, power or batch recovery, fbdev_stop_task), which
          * already holds the presenter with submissions stopped, retires the
-         * session without it; any other refusal keeps the session (review
-         * r2 finding 1). */
+         * session without it. On a quarantined engine the DDX also requires
+         * the stop's cpu_safe proof (review r4); any other refusal keeps the
+         * session. */
         int entered=media_enter(m);
         bool held=!entered;
         if(!held && !(entered==-EBUSY && fbdev_stop_task && fbdev_stop_task()))return entered;

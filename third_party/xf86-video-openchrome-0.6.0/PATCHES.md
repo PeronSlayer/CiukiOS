@@ -1286,3 +1286,18 @@ headers named; no upstream algorithm or register sequence changes.
 Rotation: the owner decided on 2026-12-21 that VIA keeps no rotation, as
 upstream 0.6.0 and Windows 98. The IGA shadow hooks stay as released and
 `rotation_admitted` refuses rotation.
+
+## Part 12 platform retirement admission (review r4)
+
+No upstream compilation view changes. CiukiOS `ddx.c` admits XvMC close
+on a quarantined engine only for `fbdev_stop_task()` with `cpu_safe`,
+preserving the exact owner and lease checks. `unichrome3d_backend.c`
+applies the same stop-scoped rule to Mesa retirement and its read-only
+drain/guard checks, retaining framebuffer, generation, I/O, memory and
+lost/dirty/locked checks. Drawing admission remains revoked. This follows
+Linux v6.1.100 `via_reclaim_buffers_locked`'s idle wait before buffer
+release; it changes no upstream teardown stage or GPU recovery algorithm.
+UPSTREAM `chromefin_part12_review` records sources and host tests, including
+quarantined XvMC/Mesa sessions, refused foreign/unsafe closes, restored
+resource baselines and the fence leaving RECOVERING. Production fbdev's
+terminal power latch is separately covered by the p1 A/B regression tests.

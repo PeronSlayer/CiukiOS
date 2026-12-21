@@ -20,6 +20,17 @@ static bool live(const struct uc3d_device *d)
 /* Execution additionally requires the claimed, mapped owner heap. */
 static bool valid(const struct uc3d_device *d)
 { return live(d) && (!d->memory.valid || d->memory.valid(d->memory.ctx)); }
+extern bool fbdev_stop_task(void) __attribute__((weak));
+/* A presenter-owned stop may retire after its own idle proof even though
+ * batch/quarantine recovery already revoked engine admission. Never used
+ * to admit commands or re-enable the engine. */
+static bool stop_retire_valid(const struct uc3d_device *d)
+{
+    const struct uc_engine *e=d ? d->engine : NULL;
+    return fbdev_stop_task && fbdev_stop_task() && e && !d->lost && e->cpu_safe && e->fb &&
+        d->generation==e->generation && e->fb->generation==d->generation && e->io.valid(e->io.ctx) &&
+        (!d->memory.valid || d->memory.valid(d->memory.ctx));
+}
 static uint64_t now(struct uc3d_device *d) { return d->engine->io.now(d->engine->io.ctx); }
 /* Q4 derives the whole-job bound from Q2. Qualification keeps the existing
  * 20 ms job window; each hardware wait is independently <=20 ms as well. */
@@ -36,12 +47,12 @@ static void restoration(struct uc3d_device *d)
     if (!d->restore_until) d->restore_until=now(d)+UC_WAIT_US;
     d->execution_until=d->restore_until;
 }
-static int drain(struct uc3d_device *d)
+static int drain_checked(struct uc3d_device *d,bool retiring)
 {
     struct uc_engine *e=d->engine;
     uint64_t start=now(d);
     for (unsigned n=0;n<UC_POLL_LIMIT;n++) {
-        if (!valid(d)) { e->cpu_safe=false; return -EIO; }
+        if (!(valid(d) || (retiring && stop_retire_valid(d)))) { e->cpu_safe=false; return -EIO; }
         e->status=e->io.read(e->io.ctx,UC_STATUS);
         if (e->status==UINT32_MAX) { e->cpu_safe=false; return -EIO; }
         if ((e->status&UC_QUEUE_EMPTY) && !(e->status&UC_BUSY)) {
@@ -52,6 +63,7 @@ static int drain(struct uc3d_device *d)
     }
     e->timeouts++; return -ETIMEDOUT;
 }
+static int drain(struct uc3d_device *d) { return drain_checked(d,false); }
 /* fx-3dquar: the fx-savage3d2 rule (render3d_contained). Every internal
  * caller (guard overrun, unverified 2D-bank restore, failed self-check, no
  * idle proof, failed HC restore) is uncontained; a loss reported by the
@@ -718,7 +730,7 @@ const struct render3d_backend *uc3d_backend(void)
  * register/value pairs. Admission, the drawing lock and restoration remain
  * with this already qualified owner. */
 #include "mesa_drm.h"
-static int mesa_guards(struct uc3d_device *d,const struct uc_mesa_config *c,bool initialize,bool yield)
+static int mesa_guards(struct uc3d_device *d,const struct uc_mesa_config *c,bool initialize,bool yield,bool retiring)
 {
     uint32_t at[]={c->front-8192,c->front,c->back,c->depth,c->texture};
     uint32_t bytes[]={256,c->color_pitch*c->height,c->color_pitch*c->height,c->depth_pitch*c->height,c->texture_bytes};
@@ -732,7 +744,7 @@ static int mesa_guards(struct uc3d_device *d,const struct uc_mesa_config *c,bool
             }
         }
         if(yield && d->job_yield) d->job_yield(d->memory.ctx);
-        if(!valid(d)) return -EIO;
+        if(!(valid(d) || (retiring && stop_retire_valid(d)))) return -EIO;
     }
     return 0;
 }
@@ -744,11 +756,13 @@ int uc3d_mesa_retire(struct uc3d_device *d,const struct uc_mesa_config *c)
      * cpu_safe and a failed guard quarantines (cursor hide), so retirement
      * runs inside a presenter 3D section whenever the presenter grants one;
      * only a refused section (mode change, revoked admission) retires
-     * without it, as before. */
-    if(!d || !c || d->locked || d->dirty || d->lost || !valid(d)) return -EIO;
+     * without it. A quarantined engine additionally needs the presenter's
+     * stop-task authority and its fresh cpu_safe proof, including during
+     * the read-only drain/guard checks below (review r4). */
+    if(!d || !c || d->locked || d->dirty || d->lost || !(valid(d) || stop_retire_valid(d))) return -EIO;
     bool held=!enter(d);
     d->execution_until=d->restore_until=0;
-    int e=drain(d);if(!e) e=mesa_guards(d,c,false,false);
+    int e=drain_checked(d,true);if(!e) e=mesa_guards(d,c,false,false,true);
     if(held) leave(d);
     return e;
 }
@@ -762,7 +776,7 @@ int uc3d_mesa_initialize(struct uc3d_device *d,const struct uc_mesa_config *c)
     for(uint32_t at=c->heap_first;!e && at<c->heap_first+c->heap_bytes;at+=4) {
         e=transfer_window(d,&count);if(!e) d->memory.write(d->memory.ctx,at,0,4);
     }
-    if(!e) e=mesa_guards(d,c,true,true);
+    if(!e) e=mesa_guards(d,c,true,true,false);
     d->transfer_until=0;leave(d);return e;
 }
 static int mesa_emit(struct uc3d_device *d,const uint32_t *p,unsigned n)
@@ -816,7 +830,7 @@ int uc3d_mesa_call(struct uc3d_device *d,const struct uc_mesa_config *c,int (*ca
     }
     if(!restored) restored=uc3d_selfcheck(d);
     if(!restored) restored=drain(d);
-    if(!restored) restored=mesa_guards(d,c,false,true);
+    if(!restored) restored=mesa_guards(d,c,false,true,false);
     if(restored) { quarantine(d);e=restored; }
     else d->dirty=0;
     d->execution_until=d->restore_until=0;leave(d);return e;
@@ -889,7 +903,7 @@ static int present_rects(struct uc3d_device *d,const struct uc_mesa_config *c,co
     struct uc3d_surface to={0,fb->size,fb->width,fb->height,fb->pitch};
     int e=enter(d);if(e) return e;
     d->execution_until=d->restore_until=0;
-    e=mesa_guards(d,c,false,true);
+    e=mesa_guards(d,c,false,true,false);
     d->execution_until=now(d)+wait_bound(d);
     if(!e && count) e=copy_rects(d,&to,&from,rect,count,c->color_bits==16);
     if(!e) e=drain(d);

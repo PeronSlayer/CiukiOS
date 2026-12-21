@@ -42,6 +42,7 @@ static int refuse;
 static unsigned syncs, submissions, stops, hides, yields, cursor_checks;
 static bool native_cursor;
 static bool settle_stop_active;
+static bool power_stop_on_recovery_yield;
 static int (*pause_fn)(void *);
 static void *pause_ctx;
 unsigned pci_count(void) { return gpu_count; }
@@ -227,6 +228,11 @@ int display_attempt_marker(struct vfs *vfs,const char *id,uint16_t vendor,uint16
 void grants_display_yield(void)
 {
     CHECK(!locks && drawing==PRESENT_BUSY && accel_inflight); yields++;
+    if (power_stop_on_recovery_yield) {
+        power_stop_on_recovery_yield=false;
+        CHECK(batch_recovery_active && changing && mode_stop_task==g_current);
+        CHECK(fbdev_power_stop(0)==-EBUSY && changing && power_stopped);
+    }
     CHECK(!fbdev_console_begin());
     if (sliced) CHECK(fbdev_change_begin()==-EBUSY);
     if (batch_owner) {
@@ -263,7 +269,8 @@ static void setup(void)
     unsafe=quarantined=start_fail=marker_fail=clear_fail=stop_fail=sliced=corrupt=refuse_probe=false;
     syncs=submissions=stops=hides=yields=cursor_checks=0; native_cursor=false; refuse=0; pause_fn=NULL; pause_ctx=NULL;
     acceleration=NULL; adapter=NULL; bound=NULL; owner=NULL;
-    initialized=true; changing=accel_queued=accel_initializing=accel_inflight=accel_blocked=false;
+    initialized=true; changing=power_stopped=render3d_shutdown=accel_queued=accel_initializing=accel_inflight=accel_blocked=false;
+    power_stop_on_recovery_yield=false;
     drawing=console_rows=0; locks=0; accel_marker_task=NULL; accel_marker_request=ACCEL_MARKER_IDLE;
     memset(native_count,0,sizeof(native_count)); memset(software_count,0,sizeof(software_count));
     memset(command_native_count,0,sizeof(command_native_count)); memset(command_software_count,0,sizeof(command_software_count));

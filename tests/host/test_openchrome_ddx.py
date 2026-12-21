@@ -475,7 +475,7 @@ class OpenChromeDdxTests(unittest.TestCase):
                                            'void fbdev_render3d_leave(void);\n'+'\n'.join(media)+'\n')
                     for source in [VIDEO/'unichrome'/f'{n}.c' for n in ('mesa_owner','unichrome3d','unichrome3d_state')]+[
                             ROOT/'tests/host/openchrome_wgl_backend.c',VIDEO/'drm/drm.c',
-                            VIDEO/'render3d.c',VIDEO/'render3d_scalar.c',VIDEO/'swdib.c',
+                            VIDEO/'render3d.c',VIDEO/'render3d_scalar.c',VIDEO/'swdib.c',VIDEO/'batch.c',
                             media_slice,ROOT/'src/kernel/core/display_drawable.c',
                             ROOT/'tests/host/openchrome_wgl_display.c']:
                         obj=Path(tmp)/f'kernel-wgl-{len(objects)}.o'
