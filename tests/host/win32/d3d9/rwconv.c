@@ -62,11 +62,32 @@ static unsigned bytes_per_block(D3DFORMAT f,unsigned *block) {
     switch(f) {
     case D3DFMT_A8R8G8B8: case D3DFMT_X8R8G8B8: return 4;
     case D3DFMT_DXT1: *block=4; return 8;
-    case D3DFMT_DXT3: *block=4; return 16;
+    case D3DFMT_DXT3: case D3DFMT_DXT5: *block=4; return 16;
     default: return 2;
     }
 }
-static BYTE texel(unsigned t,unsigned level,unsigned row,unsigned b) { return (BYTE)(t*31u+level*7u+row*13u+b*3u+(b>>5)); }
+/* Reserved test tag. DXT1 endpoints black < red, index 3 transparent,
+ * index 1 red. The last 1x1 mip is opaque so zero fill cannot pass. */
+#define RW_DXT1_ALPHA (~0u)
+#define RW_DXT3_ALPHA (~1u)
+#define RW_DXT5_ALPHA (~2u)
+static BYTE texel(unsigned t,unsigned level,unsigned row,unsigned b) {
+    static const BYTE alpha_block[8]={0,0,0,0xf8,0x57,0x55,0x55,0x55};
+    /* Explicit nibbles (DXT3) and interpolated alpha (DXT5). */
+    if(t==RW_DXT3_ALPHA || t==RW_DXT5_ALPHA) {
+        static const BYTE explicit_alpha[8]={0xf0,0xff,0xff,0xff,0xff,0xff,0xff,0xff};
+        static const BYTE interpolated[8]={255,0,1,0,0,0,0,0};
+        static const BYTE red[8]={0,0xf8,0,0,0,0,0,0};
+        if(b%16>=8) return b%16==14?(BYTE)level:red[b%8];
+        if(level==6 && b==(t==RW_DXT3_ALPHA?0:2)) return t==RW_DXT3_ALPHA?0xff:0;
+        return t==RW_DXT3_ALPHA?explicit_alpha[b%8]:interpolated[b%8];
+    }
+    if(t==RW_DXT1_ALPHA) {
+        if(level==6 && b==4) return 0x55;
+        return b%8==6?(BYTE)level:alpha_block[b%8];
+    }
+    return (BYTE)(t*31u+level*7u+row*13u+b*3u+(b>>5));
+}
 /* One RenderWare raster: the levels written as readNativeTexture writes them. */
 static IDirect3DTexture8 *raster(IDirect3DDevice8 *device,unsigned t,unsigned w,unsigned h,unsigned levels,D3DFORMAT f) {
     IDirect3DTexture8 *texture=NULL;
@@ -189,6 +210,7 @@ static void stream_dictionary(IDirect3DDevice8 *device) {
     assert(IDirect3DDevice8_GetAvailableTextureMem(device)==initial);
     puts("PASS fx-gtamenu2 D3D8 dictionary loaded on first read and redrawn past the texture budget");
 }
+#include "rwframe.inc"
 void rwconv8(void) {
     assert(d3d_native_color_bits()==16 && d3d_mode_w==640 && d3d_mode_h==480);
     d3d_native_lease(0);
@@ -220,7 +242,17 @@ void rwconv8(void) {
         /* librw d3ddevice.cpp initializes stage-zero alpha modulation.
          * Savage can represent this colour and alpha pair in GL_MODULATE. */
         CHECK(IDirect3DDevice8_SetTextureStageState(device,0,D3DTSS_ALPHAOP,D3DTOP_MODULATE));
-        stream_dictionary(device);
+        if(d3d_rwframe) {
+            assert(rw_measure);
+            frame_textures(device);
+            indexed_frame(device,0);
+            indexed_frame(device,1);
+            CHECK(IDirect3DDevice8_SetRenderState(device,D3DRS_LIGHTING,TRUE));
+            CHECK(IDirect3DDevice8_SetRenderState(device,D3DRS_AMBIENT,0xffffffff));
+            CHECK(IDirect3DDevice8_SetRenderState(device,D3DRS_AMBIENTMATERIALSOURCE,D3DMCS_COLOR1));
+            indexed_frame(device,2);
+            indexed_frame(device,3);
+        } else stream_dictionary(device);
         assert(!IDirect3DDevice8_Release(device));
         IDirect3D8_Release(d3d);
         assert(!gl_mesa_agp_bytes());

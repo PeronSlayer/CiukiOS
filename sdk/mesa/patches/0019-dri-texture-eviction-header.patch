@@ -1,0 +1,16 @@
+CiukiOS fx-gtaperf, Mesa 7.11.2. See third_party/mesa-7.11.2/CORE-PATCHES.md.
+
+--- a/src/mesa/drivers/dri/common/texmem.h
++++ b/src/mesa/drivers/dri/common/texmem.h
+@@ -241,2 +241,4 @@
+-	int duty;
++	int duty;
++        /* Resident objects only. Destruction is not a swap-out. */
++        unsigned evicted_lru, evicted_mru, swapped, displaced;
+ };
+@@ -276,2 +278,5 @@
+ void driDestroyTextureObject( driTextureObject * t );
++int driAllocateTextureOrdered( driTexHeap * const * heap_array, unsigned nr_heaps,
++    driTextureObject * t, GLboolean mru );
++unsigned cm_savage_texture_frame(int fd);
+ int driAllocateTexture( driTexHeap * const * heap_array, unsigned nr_heaps,

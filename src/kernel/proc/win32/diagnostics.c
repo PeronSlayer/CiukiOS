@@ -9,6 +9,7 @@
 #include <ciuki/supervisor.h>
 #include <ciuki/sha256.h>
 #include "../../probes/play_observer.h"
+#include "../../core/lease_perf.h"
 #include "paint_profile.h"
 #pragma weak play_runtime_diagnostic
 #pragma weak play_runtime_exit
@@ -103,6 +104,8 @@ struct w32_diagnostic_state {
     uint32_t winsock;  /* fx-dplaylan round 4: [win32] winsock failure records */
     uint32_t wine;     /* fx-oopcom: [win32] wine records (Wine ERR/FIXME sites) */
     uint32_t wine_text; /* fx-gtad3d: [win32] wine-text records (WineD3D adapter creation) */
+    uint32_t texenv,texture_bins;
+    uint64_t texture_start;
     uint32_t d3d_query; /* fx-gtad3d round 2: [win32] d3d-query records (IDirect3D8/9 answers) */
     uint32_t d3d_query_reserved; /* fx-gtad3d round 3: deciding answers after the 128 */
     uint32_t dinput; /* fx-gtamenu: [win32] dinput records (DirectInput device calls) */
@@ -525,6 +528,37 @@ bool w32_profile_symbol(uint32_t pid,uint32_t address,char module[64],uint32_t *
     if (ua_read(p->memory,&h,sym,sizeof(h)) || !csym_header_valid(&h,sym_bytes)) return true;
     if (!csym_find(profile_read,p,sym,sym_bytes,&h,address-*base,function,offset)) function[0]=0;
     return true;
+}
+/* fx-gtaperf: recognize the recorded Wine 10 i386 CRT even after relocation.
+ * The sample decoder depends on these prologues and epilogues. Refuse an
+ * unknown layout. Only a system call of the process may check its PE. */
+uint32_t w32_profile_crt(uint32_t pid) {
+    struct proc_thread *t=proc_thread_for(g_current);
+    const struct process *p=t ? t->process : NULL;
+    if(!p || p->pid!=pid || p->state!=PROC_LIVE || !p->w32 || !p->w32->diagnostics) return 0;
+    uint32_t base=0,f=irq_save();
+    const struct w32_profile_modules *m=p->w32->diagnostics->profile_modules;
+    if(m && !m->building) for(unsigned i=0;i<m->count;i++) {
+        const char *name=m->entries[i].name;
+        unsigned j=0;
+        while(j<10 && (name[j]|32)=="msvcrt.dll"[j]) j++;
+        if(j==10 && !name[j] && m->entries[i].bytes>=0x4d2b4) {base=m->entries[i].base;break;}
+    }
+    irq_restore(f);
+    if(!base || base>CIUKI_MAIN_STACK_LIMIT-0x4d2b4u) return 0;
+    static const struct {uint32_t rva,n;uint8_t code[11];} checks[]={
+        {0x4c180,11,{0x66,0x90,0x55,0x89,0xe5,0x5d,0xe9,0xc5,0x0e,0,0}},
+        {0x4ced0,11,{0x66,0x90,0x55,0x89,0xe5,0x53,0x57,0x56,0x83,0xec,0x20}},
+        {0x4d03c,8,{0x83,0xc4,0x20,0x5e,0x5f,0x5b,0x5d,0xc3}},
+        {0x4d05d,9,{0x55,0x89,0xe5,0x53,0x57,0x56,0x83,0xec,0x1c}},
+        {0x4d2ac,8,{0x83,0xc4,0x1c,0x5e,0x5f,0x5b,0x5d,0xc3}},
+    };
+    for(unsigned i=0;i<sizeof(checks)/sizeof(checks[0]);i++) {
+        uint8_t bytes[11];
+        if(ua_read(p->memory,bytes,base+checks[i].rva,checks[i].n) ||
+           memcmp(bytes,checks[i].code,checks[i].n)) return 0;
+    }
+    return base;
 }
 /* R12: the kernel owns the window and total record budget. Binary records
  * never pass through the text observer bridge. No allocation, memory read
@@ -1712,6 +1746,37 @@ static void paint_drain(struct proc_thread *t,struct w32_diagnostic_state *s) {
         paint_emit(t->process->pid,&r);
     }
 }
+/* Wine's generic message collector deliberately folds numbers. These two
+ * bounded records need the exact tuple. Never forward a user string. */
+static void texture_record(struct proc_thread *t,struct w32_diagnostic_state *s,const char *p,bool reject) {
+    uint32_t v[14];
+    unsigned n=reject ? 14 : 5;
+    for(unsigned i=0;i<n;i++) {
+        if(i && *p++!=':') return;
+        uint32_t word=0;
+        for(unsigned j=0;j<8;j++) {
+            unsigned c=(uint8_t)*p++;
+            if(!((c>='0' && c<='9') || (c>='a' && c<='f'))) return;
+            word=word<<4 | (c<='9' ? c-'0' : c-'a'+10);
+        }
+        v[i]=word;
+    }
+    if(*p) return;
+    if(reject) {
+        if(v[0]>=8 || v[8]>1 || v[9]>1 || v[10]>1 || v[11]>1 || v[12]>1 ||
+           !(v[13]&0x80000000u) || s->texenv>=32) return;
+        s->texenv++;
+        klog("[win32] texenv pid=%u class=warn stage=%u color=%x:%x:%x alpha=%x:%x:%x format=%x has_alpha=%u key=%u blend=%u test=%u rt_alpha=%u hr=%08x",
+             t->process->pid,v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7],v[8],v[9],v[10],v[11],v[12],v[13]);
+    } else {
+        if(v[0]<1000) return;
+        if(g_ticks-s->texture_start>=1000) {s->texture_start=g_ticks;s->texture_bins=0;}
+        if(s->texture_bins>=80) return;
+        s->texture_bins++;
+        klog("[win32] texture-created pid=%u ms=%u d3dformat=%08x count=%u bytes=%llu",
+             t->process->pid,v[0],v[1],v[2],((uint64_t)v[4]<<32)|v[3]);
+    }
+}
 void w32_diagnostic_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a){
     /* Lookup completions may arrive inside a recursive user loader lock.
      * Parse the fixed private grammar before any state allocation, observer
@@ -1787,6 +1852,7 @@ void w32_diagnostic_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a)
     /* fx-gtad3d: the sanitized text of a WineD3D adapter-creation WARN or
      * ERR (ntdll wine_debug.c wine_text_record): "CLASS:FUNCTION:TEXT". */
     bool wine_text=!diag_cmp(event,"wine-text");
+    bool texenv=!diag_cmp(event,"d3d-texenv"),created=!diag_cmp(event,"d3d-created");
     /* fx-gtad3d round 2 (review r1 finding 3): an answer of IDirect3D8 or
      * IDirect3D9 to a program (Wine 9 d3d8/d3d9 directx.c, platform patch
      * d3d8_ciuki_query): "API:ADAPTER:A0:A1:A2:RESULT:V0:V1:V2:V3". */
@@ -1802,10 +1868,14 @@ void w32_diagnostic_record(struct proc_thread *t,struct ciuki_w32_diagnostic *a)
         a->status=w32_protect_traced(t->process)?CIUKI_W32_DIAG_PROTECT_TRACED:s->configured?CIUKI_W32_DIAG_PROTECT_UNTRACED:0;
         if(a->status!=CIUKI_W32_DIAG_PROTECT_TRACED)return;
     }
-    if(!demand&&!startup&&!is5&&!w16_stop&&!relocated&&!winsock&&!wine&&!wine_text&&!d3d_query&&!dinput&&!gdi&&!frames&&!protect&&!cd_request&&!cd_file&&!module_lookup&&diag_cmp(event,"load")&&diag_cmp(event,"warning"))return;
+    if(!demand&&!startup&&!is5&&!w16_stop&&!relocated&&!winsock&&!wine&&!wine_text&&!texenv&&!created&&!d3d_query&&!dinput&&!gdi&&!frames&&!protect&&!cd_request&&!cd_file&&!module_lookup&&diag_cmp(event,"load")&&diag_cmp(event,"warning"))return;
     if(strncmp(p+i," check=",7))return;p+=i+7;i=0;
     while(p[i]&&p[i]!=' '&&i+1<sizeof(reason)){reason[i]=p[i];i++;}reason[i]=0;
     if(strncmp(p+i," module=",8)||!diag_token(reason))return;
+    if(texenv || created) {
+        if(!diag_cmp(p+i+8,"wined3d.dll")) texture_record(t,s,reason,texenv);
+        return;
+    }
     if(module_lookup){module_lookup_record(t,reason,p+i+8);return;}
     if(demand){
         const char *dll=p+i+8;

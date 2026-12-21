@@ -11,6 +11,8 @@ struct lease_cpu_window {
     uint64_t start,game,desktop_cpu,display;
     uint64_t calls,wall_ms,faults,barriers,barrier_us;
     uint32_t user_ms,kernel_ms;
+    uint32_t crt_base;
+    bool crt_checked;
     uint32_t reads,writes,seeks,flushes,action,flags;
     char leaf[48];
 };
@@ -59,6 +61,8 @@ extern void w32_render3d_submit_report(uint32_t) __attribute__((weak));
 #define LEASE_USER_PROFILE 1
 #define LEASE_USER_SLOTS 128u
 #define LEASE_USER_PRINT 8u
+#define LEASE_CRT_SLOTS 128u
+struct lease_crt_entry { uint32_t address,count,move,copy,compare; };
 extern bool w32_profile_resolve(uint32_t,uint32_t,char [64],uint32_t *) __attribute__((weak));
 /* fx-q3cpu3: the same samples by 1 MiB region of the address space, exact:
  * one 16-bit counter per region (4096 of them, 8 KiB, no replacement), one
@@ -81,6 +85,8 @@ struct lease_prof_window {
     uint32_t lines_replaced;
     struct { uint32_t tid,address,count; } users[LEASE_USER_SLOTS];
     uint32_t user_dropped;
+    struct lease_crt_entry callers[LEASE_CRT_SLOTS];
+    uint32_t crt_hits,crt_missed;
     struct { uint32_t id,user,kernel; char name[9]; char group; } tasks[LEASE_TASK_SLOTS];
     struct { uint32_t key,count,ms; } ops[LEASE_OP_SLOTS];
     uint32_t samples,user,kernel,replaced,tasks_other,ops_other;
@@ -163,7 +169,7 @@ static void lease_prof_line(uint32_t eip)
     lease_prof.lines[low].line=line;
     lease_prof.lines[low].count++;
 }
-/* IRQ0 captures only a stable identity and EIP, never reads a loader list,
+/* IRQ0 captures a stable identity and EIP, never reads a loader list,
  * faults user memory, allocates, waits or logs. Counts are exact for retained
  * entries; overflow is counted explicitly instead of inheriting old hits. */
 static void lease_prof_user(const struct task *t,uint32_t eip) {
@@ -218,6 +224,52 @@ static void lease_perf_sample(const struct task *t,bool user,uint32_t eip)
         lease_prof_task(t,'g',user);
     } else if (pid && pid==lease_cpu.desktop) lease_prof_task(t,'d',user);
     else if (!t->process && !strncmp(t->name,"display-",8)) lease_prof_task(t,'k',user);
+}
+/* fx-gtaperf: the pinned i386 Wine 10 memcpy thunk jumps to memmove.
+ * The return address is [entry ESP]. Correct the interrupt's ESP for
+ * the pushes, local frame and pops of the recognized CRT (w32_profile_crt).
+ * In the body check EBP as well. At memmove+0x230 [ESP] itself is a local. */
+static __attribute__((unused)) void lease_crt_sample(const struct task *t,uint32_t pc,uint32_t esp,uint32_t ebp)
+{
+    if (!lease_cpu.active || !lease_cpu.crt_base || !t->process || t->process->pid!=lease_cpu.pid) return;
+    uint32_t rva=pc-lease_cpu.crt_base,delta=0;
+    bool copy=rva>=0x4c180 && rva<0x4c18b;
+    bool move=rva>=0x4d050 && rva<=0x4d2b3;
+    if (copy) {
+        if (rva>=0x4c183 && rva<0x4c186) delta=4;
+    } else {
+        if (!move && (rva<0x4ced0 || rva>0x4d043)) return;
+        uint32_t push=move ? 0x4d05d : 0x4ced2,ret=move ? 0x4d2b3 : 0x4d043;
+        if (rva>push && rva<push+3) delta=4;
+        else if (rva>=push+3) {
+            if (rva<=push+6) delta=4*(rva-push-2);
+            else if (rva>=ret-4) delta=4*(ret-rva);
+            else delta=move ? 44 : 48;
+            if (delta && esp+delta!=ebp+4) {lease_prof.crt_missed++;return;}
+        }
+    }
+    uint32_t address;
+    if (esp>CIUKI_MAIN_STACK_LIMIT-4u-delta || !ua_profile_word ||
+        !ua_profile_word(t->process->memory,esp+delta,&address) || address<0x10000 || address>=CIUKI_MAIN_STACK_LIMIT) {
+        lease_prof.crt_missed++;return;
+    }
+    /* No symbol lookup or user-string access in IRQ0. Only exact return
+     * PCs are merged. Keep separate counts for all three routines. */
+    unsigned low=0;
+    for (unsigned i=0;i<LEASE_CRT_SLOTS;i++) {
+        struct lease_crt_entry *e=&lease_prof.callers[i];
+        if (!e->count || e->address==address) {low=i;break;}
+        if (e->count<lease_prof.callers[low].count) low=i;
+    }
+    struct lease_crt_entry *e=&lease_prof.callers[low];
+    if (e->address!=address) {
+        lease_prof.crt_missed+=e->count;
+        lease_prof.crt_hits-=e->count;
+        *e=(struct lease_crt_entry){.address=address};
+    }
+    e->count++;
+    if (move) e->move++; else if (copy) e->copy++; else e->compare++;
+    lease_prof.crt_hits++;
 }
 static void lease_perf_charge(const struct task *t,uint64_t cycles)
 {
@@ -278,8 +330,13 @@ void lease_perf_syscall(uint32_t pid,uint64_t elapsed,uint32_t operation,uint32_
     /* fx-hlperf2: called by the calling thread at the call's end, so this is
      * the call's CPU from its int 0x80 entry (cpustat.c cpu_trap_enter). */
     uint64_t cycles=cpu_call_end ? cpu_call_end() : 0;
+    uint32_t probe=0;
     uint32_t f=irq_save();
     if (lease_cpu.active && lease_cpu.pid==pid) {
+        if (w32_profile_crt && !lease_cpu.crt_checked) {
+            lease_cpu.crt_checked=true;
+            probe=lease_cpu.token;
+        }
         lease_cpu.calls++; lease_cpu.wall_ms+=elapsed;
         /* Native calls (W32_NATIVE_DIAGNOSTIC, action = call number) print as 65535.nr;
          * records refused before dispatch (W32_REFUSED_RECORD) as 65534.<operation>;
@@ -303,6 +360,12 @@ void lease_perf_syscall(uint32_t pid,uint64_t elapsed,uint32_t operation,uint32_
         lease_prof_cpu(key,cycles);
     }
     irq_restore(f);
+    if (probe) {
+        uint32_t base=w32_profile_crt(pid);
+        f=irq_save();
+        if (lease_cpu.active && lease_cpu.pid==pid && lease_cpu.token==probe) lease_cpu.crt_base=base;
+        irq_restore(f);
+    }
     /* fx-hlfps: the hot list's names, in this process's own context. */
     if (w32_profile_symbol && lease_hot.state==LEASE_HOT_PENDING && lease_hot.asked_pid==pid) {
         f=irq_save();
@@ -318,9 +381,11 @@ void lease_perf_syscall(uint32_t pid,uint64_t elapsed,uint32_t operation,uint32_
              * fx-hlperf2's tail ("[3d] ops-cpu" tail_us, cpustat.c
              * cpu_user_return) restarts after them. */
             if (cpu_call_end) (void)cpu_call_end();
+            probe=0; /* This also covers any CRT layout check above. */
             f=irq_save();lease_hot.state=LEASE_HOT_READY;irq_restore(f);
         }
     }
+    if (probe && cpu_call_end) (void)cpu_call_end();
 }
 void lease_perf_vm(uint32_t pid,uint32_t operation,uint32_t flags,uint32_t address,uint32_t bytes,int32_t status)
 {
@@ -605,6 +670,24 @@ static void lease_prof_report(uint32_t pid,struct lease_prof_window *p)
         if (m[1]) klog_periodic("[3d] ops-cpu pid=%u more=%s",pid,cpu[1]);
     }
 }
+static void lease_crt_report(const struct lease_cpu_window *w,struct lease_prof_window *p,uint64_t end)
+{
+    if (!w->crt_base && !p->crt_hits && !p->crt_missed) return;
+    klog_periodic("[prof-hot] pid=%u crt=%08x window_ms=%llu hits=%u missed=%u",
+        w->pid,w->crt_base,end-w->start,p->crt_hits,p->crt_missed);
+    for (unsigned rank=1;rank<=8;rank++) {
+        struct lease_crt_entry *best=p->callers;
+        for (unsigned i=1;i<LEASE_CRT_SLOTS;i++)
+            if (p->callers[i].count>best->count) best=&p->callers[i];
+        if (!best->count) break;
+        char module[64];uint32_t base;
+        bool mapped=w32_profile_resolve && w32_profile_resolve(w->pid,best->address,module,&base);
+        klog_periodic("[prof-hot] pid=%u rank=%u caller=%08x samples=%u memmove=%u memcpy=%u memcmp=%u module=%s rva=%08x",
+            w->pid,rank,best->address,best->count,best->move,best->copy,best->compare,
+            mapped ? module : "unmapped",mapped ? best->address-base : 0);
+        best->count=0;
+    }
+}
 static void lease_perf_poll(void)
 {
     uint32_t f=irq_save();
@@ -614,7 +697,7 @@ static void lease_perf_poll(void)
     cpu_account();
     struct lease_cpu_window w=lease_cpu;
     lease_cpu=(struct lease_cpu_window){.pid=w.pid,.desktop=w.desktop,.token=w.token,
-        .generation=w.generation,.active=w.active,.start=end};
+        .generation=w.generation,.active=w.active,.start=end,.crt_base=w.crt_base};
     static struct lease_prof_window prof;
     prof=lease_prof;
     memset(&lease_prof,0,sizeof(lease_prof));   /* in place: the window holds the 8 KiB region table */
@@ -625,6 +708,7 @@ static void lease_perf_poll(void)
     klog_periodic("[3d] calls pid=%u syscalls=%llu wall_ms=%llu user_ms=%u kernel_ms=%u faults=%llu barriers=%llu barrier_us=%llu reads=%u writes=%u seeks=%u flushes=%u",
         w.pid,w.calls,w.wall_ms,w.user_ms,w.kernel_ms,w.faults,w.barriers,w.barrier_us,w.reads,w.writes,w.seeks,w.flushes);
     if (w.leaf[0]) klog_periodic("[3d] io pid=%u action=%u flags=%08x last_leaf=%s",w.pid,w.action,w.flags,w.leaf);
+    lease_crt_report(&w,&prof,end);
     lease_hot_merge(w.pid,&prof,w.start);   /* fx-hlfps: before the report takes the buckets */
     lease_hot_poll(end,w.ended);
     lease_hot_select(end);

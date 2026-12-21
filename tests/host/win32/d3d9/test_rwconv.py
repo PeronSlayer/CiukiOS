@@ -51,6 +51,30 @@ class RenderWareConversionTests(unittest.TestCase):
         self.assertIn('draw=1', out)
         self.assertIn('PASS fx-gtatexconv RenderWare conversion sequence on D3D8', out)
 
+    def test_legacy_texture_transitions_and_indexed_frames(self):
+        out = self.run_case('--rwframe')
+        self.assertIn('PASS legacy sampler transitions, seven formats and DXT1/3/5 alpha mips', out)
+        warnings = re.findall(r'^d3d-texenv (.*)$', out, re.M)
+        self.assertEqual(len(warnings), 14)  # seven formats, test and blend
+        self.assertEqual(len(set(warnings)), len(warnings))
+        for warning in warnings:
+            fields = [int(x, 16) for x in warning.split(':')]
+            self.assertEqual(len(fields), 14)
+            self.assertEqual(fields[:7], [0, 4, 2, 1, 2, 2, 1])
+            self.assertIn(fields[9:13], ([0, 1, 0, 0], [0, 0, 1, 0]))
+            self.assertEqual(fields[13], 0x8876081b)
+        # A8R8G8B8 and DXT1 include the small mip levels and row padding.
+        self.assertIn('d3d-created 000003e8:00000015:00000008:000aab00:00000000', out)
+        self.assertIn('d3d-created 000003e8:31545844:00000008:00015600:00000000', out)
+        self.assertIn('d3d-created 000003e8:00000000:00000000:00000000:00000000', out)
+        self.assertIn('untextured=21 lru=0 mru=0 nonalloc=6 parameters=6', out)
+        self.assertRegex(out, r'textured=384 untextured=0 lru=[1-9]\d* mru=[1-9]\d*')
+        self.assertIn('[3d] texture-heap heap=0 size=12582912 used=11190272 largest=1392640', out)
+        for variant in range(4):
+            self.assertIn(f'RWFRAME variant={variant} frame=3 draws=384 begin=0 elements=384', out)
+        self.assertIn('D3D_MESA GL_errors=0', out)
+        self.assertIn('fallback=0 software_spans=0', out)
+
     def test_dictionary_after_live_menu(self):
         for mode, grant in (('--rwstream', 16 << 20), ('--rwstream-local', 0)):
             with self.subTest(mode=mode):

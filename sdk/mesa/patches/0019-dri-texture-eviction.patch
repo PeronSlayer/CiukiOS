@@ -1,0 +1,52 @@
+CiukiOS fx-gtaperf, Mesa 7.11.2. See third_party/mesa-7.11.2/CORE-PATCHES.md.
+
+--- a/src/mesa/drivers/dri/common/texmem.c
++++ b/src/mesa/drivers/dri/common/texmem.c
+@@ -288,2 +288,3 @@
++      t->heap->swapped++;
+       t->heap->texture_swaps[0]++;
+       move_to_tail( t->heap->swapped_objects, t );
+@@ -389,2 +390,3 @@
+-	 if ( t->tObj != NULL ) {
++	 if ( t->tObj != NULL ) {
++	    heap->displaced++;
+-	    driSwapOutTextureObject( t );
++	    driSwapOutTextureObject( t );
+@@ -493,6 +495,6 @@
+
+ int
+-driAllocateTexture( driTexHeap * const * heap_array, unsigned nr_heaps,
+-		    driTextureObject * t )
++driAllocateTextureOrdered( driTexHeap * const * heap_array, unsigned nr_heaps,
++                           driTextureObject * t, GLboolean mru )
+ {
+    driTexHeap       * heap;
+@@ -564,1 +566,1 @@
+-	 for ( cursor = heap->texture_objects.prev, temp = cursor->prev;
++	 for ( cursor = mru ? heap->texture_objects.next : heap->texture_objects.prev;
+@@ -566,1 +568,2 @@
+-	       cursor = temp, temp = cursor->prev ) {
++	       cursor = temp ) {
++	    temp = mru ? cursor->next : cursor->prev;
+@@ -579,4 +582,7 @@
+-	    if (cursor->tObj)
++	    if (cursor->tObj) {
++	       if (mru) heap->evicted_mru++;
++	       else heap->evicted_lru++;
+-	       driSwapOutTextureObject( cursor );
++	       driSwapOutTextureObject( cursor );
+-	    else
++	    }
++	    else
+-	       driDestroyTextureObject( cursor );
++	       driDestroyTextureObject( cursor );
+@@ -633,2 +639,9 @@
+    }
++}
++
++int
++driAllocateTexture( driTexHeap * const * heap_array, unsigned nr_heaps,
++                    driTextureObject * t )
++{
++   return driAllocateTextureOrdered(heap_array, nr_heaps, t, GL_FALSE);
+ }

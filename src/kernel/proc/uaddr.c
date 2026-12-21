@@ -11,6 +11,7 @@
 #include <ciuki/pager.h>
 #include <ciuki/commit.h>
 #include <ciuki/kpages.h>
+#include "../core/lease_perf.h"
 
 /* Recognise only the built-in, nonblocking zero-fault adapter. Keep the
  * ua_shared layout used by existing device/module adapters unchanged. */
@@ -319,6 +320,18 @@ static uint32_t *pte(struct uaddr *u, uint32_t va, bool create)
     }
     uint32_t *pt = P2V(*de & ~(PAGE_SIZE - 1));
     return &pt[(va >> 12) & 1023];
+}
+
+/* IRQ0, interrupts off on the single CPU. Only an already resident,
+ * private user word. Never fault, pin, allocate or touch device pages. */
+bool ua_profile_word(struct uaddr *u,uint32_t va,uint32_t *word)
+{
+    if (!u || !u->as.pd_phys || va>=CIUKI_MAIN_STACK_LIMIT || (va&3)) return false;
+    const uint32_t *entry=pte(u,va,false);
+    if (!entry || (*entry & (PTE_P|PTE_U|PTE_OWN|PTE_SHARED|PTE_PCD|PTE_PWT))!=(PTE_P|PTE_U|PTE_OWN))
+        return false;
+    memcpy(word,P2V((*entry & ~(PAGE_SIZE-1))+(va & (PAGE_SIZE-1))),sizeof(*word));
+    return true;
 }
 
 static void flush(struct uaddr *u, uint32_t va)

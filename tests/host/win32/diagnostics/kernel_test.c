@@ -318,7 +318,62 @@ static void wine_text_case(struct proc_thread *t,struct ciuki_w32_diagnostic *a,
 }
 static void wine_text_records(void){
     struct process *p;struct proc_thread *t=new_win32(&p);diagnostic_log[0]=0;
+    /* A synthetic relocated module with only the stack-moving instructions
+     * of the three routines. No CRT image is needed by this fixture. */
+    struct w32_diagnostic_state *diag=diag_state(p);
+    CHECK(diag && !diag->profile_modules);
+    struct w32_profile_modules *modules=w32_alloc(sizeof(*modules));
+    CHECK(modules);
+    diag->profile_modules=modules;
+    modules->count=1;
+    strcpy(modules->entries[0].name,"MSVCRT.DLL");
+    modules->entries[0].base=0x10000000;
+    modules->entries[0].bytes=0x50000;
+    struct ciuki_w32_vm region=request(0x10040000,65536,W32_MEM_RESERVE|W32_MEM_COMMIT,W32_PAGE_READWRITE);
+    CHECK(!w32_vm_alloc(p->memory,&region));
+    CHECK(!w32_profile_crt(p->pid));
+    CHECK(!ua_write(p->memory,0x1004c180,"\x66\x90\x55\x89\xe5\x5d\xe9\xc5\x0e\0\0",11));
+    CHECK(!ua_write(p->memory,0x1004ced0,"\x66\x90\x55\x89\xe5\x53\x57\x56\x83\xec\x20",11));
+    CHECK(!ua_write(p->memory,0x1004d03c,"\x83\xc4\x20\x5e\x5f\x5b\x5d\xc3",8));
+    CHECK(!ua_write(p->memory,0x1004d05d,"\x55\x89\xe5\x53\x57\x56\x83\xec\x1c",9));
+    CHECK(!ua_write(p->memory,0x1004d2ac,"\x83\xc4\x1c\x5e\x5f\x5b\x5d\xc3",8));
+    CHECK(w32_profile_crt(p->pid)==0x10000000 && !w32_profile_crt(p->pid+1));
+    uint32_t word=0,caller=0x00400123;
+    CHECK(!ua_write(p->memory,0x400ffc,&caller,4));
+    CHECK(ua_profile_word(p->memory,0x400ffc,&word) && word==caller);
+    CHECK(!ua_profile_word(p->memory,0x400ffe,&word) && !ua_profile_word(p->memory,0x401000,&word));
+    CHECK(!ua_profile_word(p->memory,0xc0000000,&word));
+    uint32_t *leaf=pte(p->memory,0x400ffc,false),saved=*leaf;
+    *leaf=saved|PTE_SHARED;CHECK(!ua_profile_word(p->memory,0x400ffc,&word));
+    *leaf=saved&~PTE_U;CHECK(!ua_profile_word(p->memory,0x400ffc,&word));
+    *leaf=saved&~PTE_P;CHECK(!ua_profile_word(p->memory,0x400ffc,&word));
+    *leaf=saved;
+    puts("PASS relocated CRT identification and no-fault private return word");
     struct ciuki_w32_diagnostic a={.kind=1};
+    /* This path is independent of the adapter text budget. A format or
+     * operation change must survive numeric folding in the generic sink. */
+    const char *rejected="d3d-texenv check=00000000:00000004:00000002:00000001:00000002:00000002:00000001:"
+                         "31545844:00000001:00000000:00000000:00000001:00000000:8876081e module=wined3d.dll";
+    strcpy((char *)a.payload,rejected);
+    for(unsigned i=0;i<34;i++) w32_diagnostic_record(t,&a);
+    CHECK(log_count("class=warn stage=0 color=4:2:1 alpha=2:2:1 format=31545844 has_alpha=1 key=0 blend=0 test=1 rt_alpha=0 hr=8876081e")==32);
+    diagnostic_log[0]=0;
+    const char *created="d3d-created check=000003e8:00000015:00000010:00000004:00000001 module=wined3d.dll";
+    strcpy((char *)a.payload,created);
+    for(unsigned i=0;i<81;i++) w32_diagnostic_record(t,&a);
+    CHECK(log_count("ms=1000 d3dformat=00000015 count=16 bytes=4294967300")==80);
+    uint64_t ticks=g_ticks;
+    g_ticks+=1000;
+    w32_diagnostic_record(t,&a);
+    CHECK(log_count("texture-created")==81);
+    g_ticks=ticks;
+    diagnostic_log[0]=0;
+    strcpy((char *)a.payload,"d3d-created check=000003e8:00000015:00000010:00000004:00000001 module=other.dll");
+    w32_diagnostic_record(t,&a);
+    strcpy((char *)a.payload,"d3d-created check=000003e8:00000015:00000010:00000004:private module=wined3d.dll");
+    w32_diagnostic_record(t,&a);
+    CHECK(!diagnostic_log[0]);
+    puts("PASS WineD3D numeric texture diagnostics, budgets and 64-bit totals");
     static const char *const cases[][2]={
         /* The T23 trial's lines (boot 187). */
         {"wine-text check=warn:wined3d_adapter_gl_init:No_suitable_pixel_formats_found. module=d3d",

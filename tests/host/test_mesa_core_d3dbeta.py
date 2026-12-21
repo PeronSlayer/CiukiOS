@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""fx-d3dbeta round 2: the Mesa 7.11.2 core patches 0005-0010
+"""fx-d3dbeta round 2 and fx-gtaperf, Mesa 7.11.2 core patches 0005-0020
 (third_party/mesa-7.11.2/CORE-PATCHES.md, sdk/mesa/build.py CORE_PATCHES).
 
 1. Each vendored file is the release file (its UPSTREAM.json pin), its listed
@@ -13,13 +13,16 @@
    the core is bounded by MaxTextureCoordUnits, a parser limit, a MIN2 clamp
    or get.c's EXTRA_VALID_TEXTURE_UNIT (audited 2026-12-20; a new unbounded
    index fails here).
-3. The GLSL host units are compiled from the patched copies too.
+3. Check input pins and source selection for the additional TNL, texture,
+   array and Savage changes. The Savage port already carries two local changes.
+   The WGL, Savage and D3D8 tests cover behaviour.
 
 The behaviour itself runs in every Direct3D family boundary
 (tests/host/win32/d3d9/mesa_common.inc texture_matrix_units, at the highest
 unit glActiveTexture accepts) and under UBSan on Intel gen2 and the E7221
 (tests/host/win32/d3d9 build_runner(sanitize='undefined'))."""
 from pathlib import Path
+import ast
 import hashlib
 import json
 import re
@@ -50,8 +53,15 @@ EXPECTED = {
                           'glMultMatrix', 'glRotate', 'glScale', 'glTranslate')
            for x in ('if (invalid_texture_matrix(ctx, "%s"))' % name, 'return;')]),
     'src/mesa/main/get.c': (
-        [],
-        ['if (unlikely((pname == GL_CURRENT_MATRIX_ARB ||', 'pname == GL_TRANSPOSE_CURRENT_MATRIX_ARB ||',
+        ['{ GL_COLOR_ARRAY_SIZE, ARRAY_INT(Color.Size), NO_EXTRA },',
+         '{ GL_SECONDARY_COLOR_ARRAY_SIZE_EXT, ARRAY_INT(SecondaryColor.Size),'],
+        ['{ GL_COLOR_ARRAY_SIZE, LOC_CUSTOM, TYPE_INT, NO_OFFSET, NO_EXTRA },',
+         '{ GL_SECONDARY_COLOR_ARRAY_SIZE_EXT, LOC_CUSTOM, TYPE_INT, NO_OFFSET,',
+         'case GL_COLOR_ARRAY_SIZE:', 'case GL_SECONDARY_COLOR_ARRAY_SIZE_EXT:',
+         'array = d->pname == GL_COLOR_ARRAY_SIZE ? &ctx->Array.ArrayObj->Color',
+         ': &ctx->Array.ArrayObj->SecondaryColor;',
+         'v->value_int = array->Format == GL_BGRA ? GL_BGRA : array->Size;', 'break;',
+         'if (unlikely((pname == GL_CURRENT_MATRIX_ARB ||', 'pname == GL_TRANSPOSE_CURRENT_MATRIX_ARB ||',
          'pname == GL_CURRENT_MATRIX_STACK_DEPTH_ARB) &&', 'ctx->Transform.MatrixMode == GL_TEXTURE &&',
          'ctx->Texture.CurrentUnit >= ctx->Const.MaxTextureCoordUnits)) {',
          '_mesa_error(ctx, GL_INVALID_OPERATION, "%s(pname=%s, texture unit %u)",',
@@ -80,18 +90,40 @@ BOUNDED = {
 
 def main():
     sys.dont_write_bytecode = True
-    mesa = runpy.run_path(str(ROOT / 'sdk/mesa/build.py'))
+    recipe = ROOT / 'sdk/mesa/build.py'
+    # A duplicate key would silently discard the preceding patch series.
+    literal, = (node.value for node in ast.parse(recipe.read_text()).body
+                if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'CORE_PATCHES'
+                                                        for t in node.targets))
+    keys = [ast.literal_eval(k) for k in literal.keys]
+    assert len(set(keys)) == len(keys), 'duplicate CORE_PATCHES key'
+    mesa = runpy.run_path(str(recipe))
     pins = json.loads((VENDOR / 'UPSTREAM.json').read_text())['files']
+    # 0018 applies to the port at a2bba879b. Keep the upstream manifest
+    # intact and pin the input including cm_texture_update and fx-gtamenu2.
+    port_pins = {'src/mesa/drivers/dri/savage/savagetex.c':
+                 '1434c0cbeb4d31d66deb61629602606de57e6c0b45d9c4bb91d3e415ea5051d0'}
     listing = (VENDOR / 'CORE-PATCHES.md').read_text()
     sources = mesa['sources']()
-    for rel, (removed_expected, added_expected) in EXPECTED.items():
+    header = 'src/mesa/drivers/dri/common/texmem.h'
+    assert hashlib.sha256((VENDOR / header).read_bytes()).hexdigest() == pins[header]
+    assert all(n in listing for n in mesa['CORE_PATCHES'][header])
+    assert next(Path(d) / 'texmem.h' for d in mesa['includes']()
+                if (Path(d) / 'texmem.h').exists()) == mesa['core_patched'](header)
+    extra = ('tnl/t_vb_light.c', 'tnl/t_draw.c', 'tnl/t_context.c', 'main/api_arrayelt.c', 'vbo/vbo_split_copy.c',
+             'main/varray.c', 'main/texstore.c', 'drivers/dri/savage/savagetex.c', 'drivers/dri/common/texmem.c')
+    for rel in [*EXPECTED, *('src/mesa/' + unit for unit in extra)]:
         vendored = VENDOR / rel
-        assert hashlib.sha256(vendored.read_bytes()).hexdigest() == pins[rel], rel + ': vendored file changed'
+        assert hashlib.sha256(vendored.read_bytes()).hexdigest() == port_pins.get(rel, pins[rel]), rel + ': input changed'
         names = mesa['CORE_PATCHES'][rel]
-        assert all(n in listing for n in names), (rel, names)
+        assert names and all(n in listing for n in names), (rel, names)
         copy = mesa['core_patched'](rel)
         assert copy.is_file() and copy.read_bytes() != vendored.read_bytes(), copy
-        assert copy in sources and vendored not in sources, rel + ': the SDK compiles the patched copy'
+        assert sources.count(copy) == 1 and vendored not in sources, rel + ': the SDK compiles the patched copy'
+        if rel not in EXPECTED:
+            print(f'{rel} input pin, patch records and compiled copy PASS', flush=True)
+            continue
+        removed_expected, added_expected = EXPECTED[rel]
         diff = subprocess.run(['diff', '-u', str(vendored), str(copy)], capture_output=True, text=True).stdout
         added = [l[1:].strip() for l in diff.splitlines() if l.startswith('+') and not l.startswith('+++')]
         removed = [l[1:].strip() for l in diff.splitlines() if l.startswith('-') and not l.startswith('---')]

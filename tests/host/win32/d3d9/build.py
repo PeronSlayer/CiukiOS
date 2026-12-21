@@ -218,6 +218,9 @@ def build_runner(sanitize=False, mga=False, driver=None, color=None):
         'unichrome':('unichrome',['-I'+str(ROOT/'third_party/linux-dri1-drm/via')]),'r128':('rage128',[])}
     module=[]
     link=[]
+    if driver=='savage':
+        link += ['-Wl,--wrap=wined3d_buffer_load','-Wl,--wrap=wined3d_device_context_set_samplers',
+                 '-Wl,--wrap=_mesa_validate_all_lighting_tables','-Wl,--wrap=GetTickCount']
     if driver in module_family.FAMILIES:
         # fx-i740 round 7: a family whose GL is a module DLL (module_family.py):
         # its host module object, its boundary and its production kernel units;
@@ -350,6 +353,7 @@ if __name__=='__main__':
     parser.add_argument('--backport',action='store_true',help='fx-d3dsav round 14: focused regressions of the Wine upstream backports (backport.c)')
     parser.add_argument('--rwconv',action='store_true',help='fx-gtatexconv, D3D8: GTA III\'s first-run texture conversion (rwconv.c): its device, format questions and managed texture create/lock/read-back/release cycles between progress frames')
     parser.add_argument('--rwconv-draw',action='store_true',help='fx-gtatexconv: --rwconv with every converted texture also drawn once')
+    parser.add_argument('--rwframe',action='store_true',help='fx-gtaperf D3D8 Savage texture transitions, indexed draws and local texture pressure at 640x480x16')
     parser.add_argument('--probe-cost',action='store_true',help='fx-d3dbeta (lead decision 2): one GL capability probe per process and display generation across Direct3DCreate8/9, DirectDrawCreateEx and the authored GetCaps')
     parser.add_argument('--ddraw-first',action='store_true',help='fx-d3dsav round 14, D3D7: a DirectDraw-first program\'s GetCaps CANRENDERWINDOWED (authored DirectDraw, then Wine\'s) per family and depth')
     parser.add_argument('--caps-mode-change',choices=('context','formats','none'),help='fx-gtad3d, Savage only (at --mode=1024x768): another program sets 640x480 while WineD3D creates its adapter (after the capability context is created, or before its pixel-format enumeration, the T23 trial\'s order); the Direct3D object must keep its HAL. Round 3, none: the same 1018x741 capability window with no mode change (GTA III alone, boot 187 pid 50); the adapter keeps its HAL and its one winediag ERR is the ORM_BACKBUFFER notice')
@@ -359,6 +363,14 @@ if __name__=='__main__':
         parser.error(f'{args.driver}: no render minor, the probe screen is refused; run it with --gl-refused')
     if args.readback and (not args.draw_only or args.version!=[7]):
         parser.error('--readback requires --draw-only --version 7')
+    if args.rwframe:
+        if (args.driver not in (None,'savage') or args.mga or args.version not in (None,[8])
+                or args.mode not in (None,'640x480') or args.color not in (None,16)
+                or args.windowed or args.rwconv or args.rwconv_draw or args.gl_refused or args.formats
+                or args.draw_only or args.texture is not None or args.depth is not None or args.backport
+                or args.ddraw_first or args.probe_cost or args.caps_mode_change or args.no_window_present):
+            parser.error('--rwframe requires the full-screen Savage D3D8 fixture at 640x480x16')
+        args.version,args.mode,args.color=[8],'640x480',16
     binary=build_runner('undefined' if args.ubsan else args.sanitize,args.mga,args.driver,args.color)
     failed=False
     options=[]
@@ -371,6 +383,7 @@ if __name__=='__main__':
     if args.gl_refused:options.append('--gl-refused')
     if args.windowed:options.append('--windowed')
     if args.backport:options.append('--backport')
+    if args.rwframe:options.append('--rwframe')
     if args.rwconv or args.rwconv_draw:
         if args.version!=[8]:parser.error('--rwconv requires --version 8')
         options.append('--rwconv-draw' if args.rwconv_draw else '--rwconv')
@@ -387,6 +400,7 @@ if __name__=='__main__':
     for version in args.version or (7,8,9):
         result=subprocess.run([str(binary),str(version),*options],timeout=120)
         label='probe cost' if args.probe_cost else 'formats' if args.formats else f'caps mode change ({args.caps_mode_change})' if args.caps_mode_change else 'upstream backport regressions' if args.backport else 'RenderWare texture conversion' if args.rwconv or args.rwconv_draw else 'DirectDraw-first caps' if args.ddraw_first else 'GL-refused fallback' if args.gl_refused else 'draw-only diagnostic' if args.draw_only and version==7 else 'acceptance'
+        if args.rwframe:label='RenderWare indexed frame'
         print(f'D3D{version} {label}: '+('PASS' if result.returncode==0 else f'FAIL ({result.returncode})'),flush=True)
         failed |= result.returncode!=0
     raise SystemExit(1 if failed else 0)

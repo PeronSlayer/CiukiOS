@@ -2079,3 +2079,49 @@ recipe `6ea35e09de545a8926949ae4bbeb965c6055a98c1fcd96e55a5eaaa5a5e1b9f6`,
 `wined3d.dll` `3d32b0a00ee6840857885740a186ce632da3db5a49a956d90513674097b17e71`,
 `ddraw.dll` `68a33eaaa789112f8b15dbd45177128b308ad433611dd6757d6ce5ab2f4a0f39`.
 The D3D8 and D3D9 PEs are unchanged. Runtime qualification remains open.
+
+### fx-gtaperf — legacy texturing and indexed geometry
+
+Local changes against Wine 9.0 in `ciuki-platform.patch`. The archive and
+the vendored Wine source hashes are unchanged.
+
+* In wined3d/state.c, utils.c and wined3d_gl.h, apply the legacy enable
+  and equation together on sampler, colour or alpha changes. An RGB-only
+  target with a single stage and no key, alpha test, blending or alpha to
+  coverage can use exact RGB modulation even when its unused output alpha
+  would differ. context_gl.c invalidates that decision on changes to those
+  consumers. ValidateDevice and format discovery keep their strict rules.
+* In context.c and context_gl.c, load each referenced stream once when
+  resolving a declaration. Retain the attribute offsets, BO invalidation,
+  index references and negative-base system-memory handling. Accumulate
+  the initial offset, signed base vertex and BO offset in uintptr_t.
+  A VBO's first attribute can have byte offset zero.
+* In stateblock.c, reuse a successfully bound sampler on texture-only
+  changes when the sampler inputs are invariant. Fall back to the full
+  descriptor and tree for changed sampler state, nonzero LOD or max mip,
+  conditional NPOT, cubemaps, shadow and unfilterable formats. The tree
+  owns the sampler. A different live binding or unbind forces a lookup.
+* In swapchain.c use the WGL format ID to look up the swap method in
+  the compacted table only on a partial copy. Full presents never need
+  it. The Savage 16-bit D3D9Ex PresentEx test exercises the last format.
+
+The D3D8 `--rwframe` fixture checks the SuperSavage packets through the
+native Wine and Mesa path. See `docs/validation/fx-gtaperf.md`.
+Two Wine 9 graphics builds reproduce the four PE hashes in
+`config/wine9-d3d.json`. The updated wined3d.dll SHA-256 is
+`13cd9d446f82496e2b6c073542ebf7a38e76a8c27e1927eafd62d291604da1b3`.
+Runtime qualification remains open.
+
+### fx-gtaperf round 2
+
+The local changes in `ciuki-platform.patch` report the first 32 distinct
+legacy texture-stage failures in `state.c`. Each WARN also sends the numeric
+tuple to the fixed diagnostic parser because the Wine site collector folds
+numbers. The successful legacy equations and fallback decisions are unchanged.
+`texture.c`, `swapchain.c` and `wined3d_private.h` aggregate successful
+shader-resource texture allocations by D3DFORMAT per device. A creation or
+present checks the one-second clock. The byte count uses Wine's resource
+size, including mip levels and alignment. The conversion follows Wine 9's
+`dlls/d3d9/device.c` format mapping, including FourCCs. These counters do
+not measure transfers or residency. The new wined3d.dll SHA-256 is
+`f124675c27c11be5bd50ceb01ed78b5088421c013eed0d108aab0eac9adc46b8`.

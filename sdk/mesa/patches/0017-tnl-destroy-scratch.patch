@@ -1,0 +1,12 @@
+CiukiOS fx-gtaperf, Mesa 7.11.2. See third_party/mesa-7.11.2/CORE-PATCHES.md.
+
+--- a/src/mesa/tnl/t_context.c
++++ b/src/mesa/tnl/t_context.c
+@@ -98,4 +98,7 @@
+    _tnl_destroy_pipeline( ctx );
+
++   /* t_draw.c keeps the first two temporary blocks across draws. */
++   free(tnl->block[0]);
++   free(tnl->block[1]);
+    FREE(tnl);
+    ctx->swtnl_context = NULL;

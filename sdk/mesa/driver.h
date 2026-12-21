@@ -78,8 +78,11 @@ struct cm_driver {
     int (*retire)(void *device);
     /* Private DRI loader: replace drawable storage, keep the GL context. */
     int (*resize)(void *context, unsigned width, unsigned height);
+    void (*texture_stats)(void *context, struct cm_texture_stats *);
 };
 extern const struct cm_driver *const cm_drivers[];
 int cm_option_set(void *,const char *,int);
+/* Private eviction hint. Zero denotes a display without a device counter. */
+unsigned cm_device_texture_frame(const struct cm_display *);
 void *cm_device_staging(void *,size_t); /* the wire_control opaque; retained, not freed by the caller */
 #endif

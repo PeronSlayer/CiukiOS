@@ -418,6 +418,9 @@ void *gl_module_get_proc(const char *n) { return M->get_proc(n); }
 int gl_module_share(struct cm_context *a, struct cm_context *b) { return M->share(a, b); }
 void gl_module_error(unsigned e) { M->error(e); }
 void gl_module_get_cost(struct cm_context *c, struct cm_cost *out) { M->get_cost(c, out); }
+int gl_module_get_texture_stats(struct cm_context *c, struct cm_texture_stats *out) {
+    return M == &classic && cm_get_texture_stats(c, out);
+}
 struct cm_device *gl_module_device_open(cm_exchange x, void *o, const struct ciuki_w32_render3d_args *a) {
     return M->device_open(x, o, a);
 }

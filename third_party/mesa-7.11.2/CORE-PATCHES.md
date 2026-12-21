@@ -21,6 +21,33 @@ driver (`I915-PATCHES.md`).
 | `src/glsl/opt_copy_propagation_elements.cpp` | `sdk/mesa/patches/0009-glsl-copy-propagation-elements-killed-all-initialized.patch` | The visitor's constructor sets `this->killed_all = false` | As 0008 |
 | `src/glsl/opt_constant_propagation.cpp` | `sdk/mesa/patches/0010-glsl-constant-propagation-killed-all-initialized.patch` | The visitor's constructor sets `killed_all = false` | As 0008 |
 
+## Fixed-function drawing and compressed uploads (fx-gtaperf)
+
+These are local changes against 7.11.2. The Savage loader in
+`sdk/mesa/drivers/savage/savage.c` enables Mesa's existing
+`GL_EXT_vertex_array_bgra` support. Its software TNL path already reads
+normalised BGRA bytes in `t_draw.c`. No texture extension gate changes.
+Patch 0018 applies to the existing Savage port at `a2bba879b`, including
+the copied-device upload hook and the fx-gtamenu2 dirty-tile cleanup.
+The host patch check pins that input separately from the release digest.
+
+| File in src/mesa | Patch in sdk/mesa/patches | Change and basis | Upstream |
+| --- | --- | --- | --- |
+| `tnl/t_vb_light.c` | `0011-tnl-validate-changing-shininess.patch` | Follow the comment in update_materials. prepare_materials validates before the loop. Only the two shininess bits invalidate the tables in main/light.c. | Mesa 10.0.5 still carries the XXX at t_vb_light.c:210–213. This implements that suggestion. |
+| `main/api_arrayelt.c` | `0012-mesa-bgra-array-element.patch` | Keep glArrayElement colour order consistent with the TNL array decoder for normalised BGRA bytes. Use typed dispatch for both conventional colours and generic attributes. Emit attribute zero last via Vertex4f, avoiding the unsigned-byte end sentinel. | Local. Mesa 10.0.5 api_arrayelt.c has no BGRA handling. |
+| `main/get.c` | `0013-mesa-bgra-array-size.patch` | Report the BGRA size token for conventional colour arrays, after patch 0007. | Local. The EXT state table includes BGRA. Mesa 10.0.5 still returns the component count for attribute size. |
+| `main/varray.c` | `0014-mesa-bgra-attribute.patch` | Apply the [EXT_vertex_array_bgra](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_vertex_array_bgra.txt) normalisation rule and size query for generic attributes. | Local. [ARB v2](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_vertex_array_bgra.txt) and EXT rev. 5 specify INVALID_VALUE. Mesa 10.0.5 varray.c:282–289 uses GL 3.3 core INVALID_OPERATION and :740–741 returns array->Size. |
+| `main/texstore.c` | `0015-mesa-compressed-mip-rows.patch` | Copy the final block row even for 2- and 1-texel mips. Check the destination before copying. See [EXT_texture_compression_s3tc](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_compression_s3tc.txt) and compressed_subtexture_error_check in main/teximage.c. | The rounded row count matches Mesa 8.0.5 main/texstore.c:4816. The destination check is local. |
+| `tnl/t_draw.c` | `0016-tnl-draw-scratch.patch` | Reuse the first two small conversion blocks in get_space, typically colour and index data. Larger conversions and other blocks still expire after one pipeline run. | Local, no upstream counterpart. |
+| `tnl/t_context.c` | `0017-tnl-destroy-scratch.patch` | Release the two lazy blocks from 0016 on context destruction. The zeroed TNLcontext owns at most 2 KiB of retained data plus two pointers. | Local, paired with 0016. |
+| `drivers/dri/savage/savagetex.c` | `0018-savage-active-mips.patch` | Compute tile counts from each image. Reconsider the resident range when the base, maximum, LOD or minification changes. Retire changed layouts through the original timestamp and swap-out code. Program both S4 units and the S3D descriptor from the uploaded first level. Use Clang's inline copies for constant-sized PE subtile rows. Record the last frame in the existing age field to select the eviction direction in 0019. | Local. Mesa removed Savage in 8.0. |
+| `drivers/dri/common/texmem.c` | `0019-dri-texture-eviction.patch` | The default entry point retains LRU. A single Savage heap whose LRU texture was used this frame walks the same list from the MRU end on allocation failure, following [Microsoft's managed texture policy](https://learn.microsoft.com/en-us/windows/win32/dxtecharts/resource-management-best-practices). Keep the bound and reserved protections. The private device counts successful presents for the loader, including selected-plane presents. Count each resident swap separately from destruction, including DRI invalidations. | Local. No upstream counterpart for directional eviction or these counters. |
+| `drivers/dri/common/texmem.h` | `0019-dri-texture-eviction-header.patch` | Keep swap counters per heap and declare the ordered allocator and frame query for the classic driver units. | Local, paired with 0019. |
+| `vbo/vbo_split_copy.c` | `0020-vbo-split-copy-keep-bgra.patch` | Preserve src->Format on replay of raw attributes. Use client pointers directly when there is no buffer object. | Local. Mesa 7.11.2 vbo_split_copy.c:515 and 10.0.5 :523 both hard-code GL_RGBA. |
+
+Coverage is in `tests/host/mesa_savage_test.c`, `tests/host/mesa_wgl_test.c` and the D3D8 `--rwframe`
+test in `tests/host/win32/d3d9`. See `docs/validation/fx-gtaperf.md`.
+
 ## Why (fx-i915 round 7, lead directive)
 
 Mesa 7.11.2's `_mesa_search_program_cache` (173-190) compared a cached key

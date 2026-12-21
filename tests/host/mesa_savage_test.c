@@ -18,9 +18,19 @@
 #include "savagecontext.h"
 #include "savageioctl.h"
 #include "main/context.h"
+#include "main/varray.h"
 #undef NDEBUG
 #include <assert.h>
 static int fail_command=-1,fail_malloc;
+/* The fatal-mode runs end in upstream exit(1) while main still owns the
+ * context; a file-scope reference keeps it reachable for LeakSanitizer
+ * whatever register allocation main gets. */
+static struct cm_context *volatile live_context;
+static void check_split_color(struct mock *m,uint32_t header,const uint32_t *v,unsigned count,unsigned stride) {
+    (void)m; (void)header;
+    assert(count==3 && stride>=5);
+    for(unsigned i=0;i<count;i++) assert(v[i*stride+4]==0xffcb8040u);
+}
 void *__real_malloc(size_t);
 void *__wrap_malloc(size_t bytes) {
     if(fail_malloc) { fail_malloc=0; return NULL; }
@@ -902,7 +912,7 @@ int main(int argc,char **argv) {
         .front=c.front,.back=c.back,.depth=c.depth,.color_pitch=c.color_pitch,.depth_pitch=c.depth_pitch,
         .texture=c.texture,.texture_bytes=c.texture_bytes,.framebuffer=fb,.aperture=aperture,
         .framebuffer_bytes=0x1000000,.aperture_bytes=0x5000000,.aperture_pitch=8192,.opaque=&m,.ioctl=fault_control};
-    struct cm_context *ctx=cm_create(&d,NULL); assert(ctx);
+    struct cm_context *ctx=cm_create(&d,NULL); assert(ctx); live_context=ctx;
     if(argc==2) {
         savageContextPtr s=SAVAGE_CONTEXT(_mesa_get_current_context());
         if(!strcmp(argv[1],"event")) {
@@ -923,6 +933,34 @@ int main(int argc,char **argv) {
     glViewport(0,0,640,480); glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL);
     glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
     glClearColor(0,0,0,1); glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+    /* Check Mesa's generic array validation directly. Savage exposes the
+     * conventional colour arrays, without a vertex program extension. */
+    {
+        static const GLubyte bgra[]={0x40,0x80,0xcb,0xff};
+        GLint size=0;
+        _mesa_VertexAttribPointerARB(1,GL_BGRA,GL_UNSIGNED_BYTE,GL_FALSE,0,bgra);
+        assert(glGetError()==GL_INVALID_VALUE);
+        _mesa_VertexAttribPointerARB(1,GL_BGRA,GL_UNSIGNED_BYTE,GL_TRUE,0,bgra);
+        _mesa_GetVertexAttribivARB(1,GL_VERTEX_ATTRIB_ARRAY_SIZE_ARB,&size);
+        assert(size==GL_BGRA && glGetError()==GL_NO_ERROR);
+        _mesa_SecondaryColorPointerEXT(GL_BGRA,GL_UNSIGNED_BYTE,0,bgra);
+        glGetIntegerv(GL_SECONDARY_COLOR_ARRAY_SIZE_EXT,&size);
+        assert(size==GL_BGRA && glGetError()==GL_NO_ERROR);
+        GLfloat secondary[4];
+        glEnableClientState(GL_SECONDARY_COLOR_ARRAY_EXT);
+        glArrayElement(0);
+        glGetFloatv(GL_CURRENT_SECONDARY_COLOR_EXT,secondary);
+        for(unsigned i=0;i<3;i++) assert((unsigned)(secondary[i]*255+0.5f)==bgra[2-i]);
+        glDisableClientState(GL_SECONDARY_COLOR_ARRAY_EXT);
+        assert(glGetError()==GL_NO_ERROR);
+        _mesa_EnableVertexAttribArrayARB(1);
+        glArrayElement(0);
+        GLfloat attrib[4];
+        _mesa_GetVertexAttribfvARB(1,GL_CURRENT_VERTEX_ATTRIB_ARB,attrib);
+        for(unsigned i=0;i<4;i++) assert((unsigned)(attrib[i]*255+0.5f)==bgra[i==3?3:2-i]);
+        _mesa_DisableVertexAttribArrayARB(1);
+        assert(glGetError()==GL_NO_ERROR);
+    }
     GLuint textures[2]; glGenTextures(2,textures);
     for(unsigned unit=0;unit<2;unit++) {
         unsigned side=unit?8:512; uint32_t *pixels=malloc(side*side*4); assert(pixels);
@@ -940,10 +978,60 @@ int main(int argc,char **argv) {
     struct cm_cost cost; cm_get_cost(ctx,&cost);
     assert(!cost.error && !cost.fallback_mask && !cost.software_spans && cost.draws);
     assert(m.triangles==1 && m.states && !m.rejected);
+    struct cm_texture_stats textures_before,textures_after;
+    assert(cm_get_texture_stats(ctx,&textures_before));
+    assert(textures_before.textured==1 && !textures_before.untextured);
+    assert(textures_before.heap[0].used && textures_before.heap[0].largest &&
+           textures_before.heap[0].largest<=textures_before.heap[0].size-textures_before.heap[0].used);
     /* fx-agpport: without an AGP heap every texture stays in card memory. */
     assert((m.state[SAVAGE_TEXADDR0_S4]&7u)==2u && SAVAGE_CONTEXT(_mesa_get_current_context())->lastTexHeap==1);
     assert(!cm_swap(ctx)); assert(m.swaps);
     lost_context_state(&m,ctx,0,2,triangle);   /* fx-hlstep */
+    {
+        /* More than MaxArrayLockSize between the index bounds forces
+         * vbo_split_copy even though the draw has only one triangle. */
+        static const GLfloat pos[3200][2]={{-.5f,-.5f},{.5f,-.5f},[3199]={0,.5f}};
+        static const GLushort idx[]={0,1,3199};
+        static GLubyte colors[3200][4];
+        for(unsigned i=0;i<3200;i++) memcpy(colors[i],(GLubyte[]){0x40,0x80,0xcb,0xff},4);
+        unsigned before=m.draws;
+        glVertexPointer(2,GL_FLOAT,0,pos);
+        glColorPointer(GL_BGRA,GL_UNSIGNED_BYTE,0,colors);
+        glEnableClientState(GL_VERTEX_ARRAY);
+        glEnableClientState(GL_COLOR_ARRAY);
+        m.on_draw=check_split_color;
+        glDrawElements(GL_TRIANGLES,3,GL_UNSIGNED_SHORT,idx);
+        glFinish();
+        m.on_draw=NULL;
+        glDisableClientState(GL_COLOR_ARRAY);
+        glDisableClientState(GL_VERTEX_ARRAY);
+        assert(m.draws==before+1 && glGetError()==GL_NO_ERROR);
+        puts("Savage split indexed BGRA 0..3199 PASS");
+    }
+    /* A large base is legal state on a temporarily incomplete texture.
+     * The driver sees it before Mesa's completeness check. */
+    glActiveTextureARB(GL_TEXTURE0_ARB);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_BASE_LEVEL,1000);
+    assert(cm_get_texture_stats(ctx,&textures_after));
+    assert(textures_after.parameters==textures_before.parameters+1 &&
+           textures_after.nonalloc==textures_before.nonalloc+1 &&
+           textures_after.heap[0].used<textures_before.heap[0].used &&
+           !textures_after.lru && !textures_after.mru);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_BASE_LEVEL,0);
+    triangle(); glFinish(); assert(glGetError()==GL_NO_ERROR && !m.rejected);
+    {
+        /* ArrayElement issues generic attribute zero as the last vertex. */
+        static const GLubyte bgra[][4]={{0,0,0,255},{0,0,255,255},{0,255,0,255}};
+        unsigned before=m.triangles;
+        _mesa_VertexAttribPointerARB(0,GL_BGRA,GL_UNSIGNED_BYTE,GL_TRUE,0,bgra);
+        _mesa_EnableVertexAttribArrayARB(0);
+        glBegin(GL_TRIANGLES);
+        for(unsigned i=0;i<3;i++) glArrayElement(i);
+        glEnd();
+        _mesa_DisableVertexAttribArrayARB(0);
+        glFinish();
+        assert(glGetError()==GL_NO_ERROR && m.triangles==before+1 && !m.rejected);
+    }
     puts("fx-hlstep lost-context state: a command buffer that fills while Mesa emits register changes saves the texture addresses the engine holds, the next buffer is accepted (SuperSavage, 2 units, real GL) PASS");
     verifier_rejections(&m);
     unsigned q3words=m.words;

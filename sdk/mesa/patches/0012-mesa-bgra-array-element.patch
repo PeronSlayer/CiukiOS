@@ -1,0 +1,46 @@
+CiukiOS fx-gtaperf, Mesa 7.11.2. See third_party/mesa-7.11.2/CORE-PATCHES.md.
+
+--- a/src/mesa/main/api_arrayelt.c
++++ b/src/mesa/main/api_arrayelt.c
+@@ -1570,5 +1570,7 @@
+       aa->array = &arrayObj->VertexAttrib[0];
+       assert(aa->array->Size >= 2); /* XXX fix someday? */
+-      aa->offset = VertexFuncs[aa->array->Size-2][TYPE_IDX(aa->array->Type)];
++      /* The unsigned-byte entry is the end marker. Emit BGRA as floats. */
++      aa->offset = aa->array->Format == GL_BGRA ? _gloffset_Vertex4f
++         : VertexFuncs[aa->array->Size-2][TYPE_IDX(aa->array->Type)];
+       check_vbo(actx, aa->array->BufferObj);
+       aa++;
+@@ -1662,5 +1664,13 @@
+          = ADD_POINTERS(at->array->BufferObj->Pointer, at->array->Ptr)
+          + elt * at->array->StrideB;
+-      at->func( at->index, src );
++      if (at->array->Format == GL_BGRA) {
++         const GLubyte rgba[4] = {src[2], src[1], src[0], src[3]};
++         if (at->func == (attrib_func) VertexAttrib4NubvNV)
++            VertexAttrib4NubvNV(at->index, rgba);
++         else
++            VertexAttrib4NubvARB(at->index, rgba);
++      }
++      else
++         at->func( at->index, src );
+    }
+
+@@ -1667,4 +1677,17 @@
+    /* emit conventional arrays elements */
+    for (aa = actx->arrays; aa->offset != -1 ; aa++) {
++      if (aa->array->Format == GL_BGRA) {
++         const GLubyte *bgra = ADD_POINTERS(aa->array->BufferObj->Pointer, aa->array->Ptr)
++            + elt * aa->array->StrideB;
++         const GLubyte rgba[4] = {bgra[2], bgra[1], bgra[0], bgra[3]};
++         if (aa->array == &ctx->Array.ArrayObj->Color)
++            CALL_Color4ubv(GET_DISPATCH(), (rgba));
++         else if (aa->array == &ctx->Array.ArrayObj->SecondaryColor)
++            CALL_SecondaryColor3ubvEXT(GET_DISPATCH(), (rgba));
++         else
++            CALL_Vertex4f(GET_DISPATCH(), (UBYTE_TO_FLOAT(rgba[0]), UBYTE_TO_FLOAT(rgba[1]),
++                                           UBYTE_TO_FLOAT(rgba[2]), UBYTE_TO_FLOAT(rgba[3])));
++         continue;
++      }
+       const GLubyte *src
+          = ADD_POINTERS(aa->array->BufferObj->Pointer, aa->array->Ptr)

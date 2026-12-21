@@ -456,6 +456,8 @@ uint64_t cpu_irq_enter(const struct trap_frame *tf)
     if (g_current) charge(g_current, now);
     if (g_current && tf->vector == 0x20) {
         lease_perf_sample(g_current,(tf->cs&3)==3 || (tf->eflags&(1u<<17)),tf->eip);
+        if ((tf->cs&3)==3 && !(tf->eflags&(1u<<17)))
+            lease_crt_sample(g_current,tf->eip,tf->user_esp,tf->ebp);
         if ((tf->cs & 3) == 3 || (tf->eflags & (1u << 17))) {
             g_current->user_ticks++;
             if (g_current->w32_paint_mask && w32_paint_clock_tick) w32_paint_clock_tick(g_current);
