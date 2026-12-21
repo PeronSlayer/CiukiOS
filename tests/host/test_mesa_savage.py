@@ -40,7 +40,7 @@ subprocess.run(['clang','-std=c17','-D_GNU_SOURCE','-D__user=','-O1','-g','-Wall
     '-fsanitize='+sanitizer,'-fno-sanitize-recover=undefined',
     *[a for p in [str(ROOT),str(ROOT/'sdk/mesa'),str(ROOT/'src/kernel/include'),*mesa.includes()] for a in ('-I',p)],
     str(ROOT/'tests/host/mesa_savage_test.c'),str(ROOT/'src/kernel/drivers/video/s3savage/mesa_drm.c'),
-    str(lib),'-lm','-pthread','-Wl,--wrap=malloc','-o',str(binary)],check=True)
+    str(lib),'-lm','-pthread','-Wl,--wrap=malloc','-Wl,--wrap=drmGetLock','-o',str(binary)],check=True)
 for mode,diagnostic in [('command','cmdbuf ioctl returned -13'),('allocation','Out of memory.'),
                         ('event','emit event returned -13'),('wait','wait event returned -13')]:
     result=subprocess.run([str(binary),mode],capture_output=True,text=True)

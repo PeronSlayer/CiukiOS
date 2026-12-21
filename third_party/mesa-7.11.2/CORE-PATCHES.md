@@ -44,7 +44,7 @@ The host patch check pins that input separately from the release digest.
 | `drivers/dri/common/texmem.c` | `0019-dri-texture-eviction.patch` | The default entry point retains LRU. A single Savage heap whose LRU texture was used this frame walks the same list from the MRU end on allocation failure, following [Microsoft's managed texture policy](https://learn.microsoft.com/en-us/windows/win32/dxtecharts/resource-management-best-practices). Keep the bound and reserved protections. The private device counts successful presents for the loader, including selected-plane presents. Count each resident swap separately from destruction, including DRI invalidations. | Local. No upstream counterpart for directional eviction or these counters. |
 | `drivers/dri/common/texmem.h` | `0019-dri-texture-eviction-header.patch` | Keep swap counters per heap and declare the ordered allocator and frame query for the classic driver units. | Local, paired with 0019. |
 | `vbo/vbo_split_copy.c` | `0020-vbo-split-copy-keep-bgra.patch` | Preserve src->Format on replay of raw attributes. Use client pointers directly when there is no buffer object. | Matches upstream. Mesa 19.0.0 `tnl/t_split_copy.c:531` copies the source vertex format, including BGRA (`main/mtypes.h:462-471`); 18.3.0 `:540` still sets GL_RGBA. The client-pointer selection matches 21.3.9 `:455-461` and `:476-481`. 7.11.2 `vbo_split_copy.c:515` and 10.0.5 `:523` hard-code GL_RGBA. |
-| `drivers/dri/savage/savagetex.c` | `0021-savage-dirty-texture-upload.patch` | Applied after 0018. Dirty 2 KiB tile runs and reader-ticket ordering, submit before reuse of a fresh block, refuse a block lost at the second lock. See the 0021 section. | Local. Mesa removed Savage in 8.0; ordering follows upstream DRM 2.3's per-heap wait instead of a full drain. |
+| `drivers/dri/savage/savagetex.c` | `0021-savage-dirty-texture-upload.patch` | Applied after 0018. Dirty 2 KiB tile runs and reader-ticket ordering, submit before reuse of a fresh block, retry allocation once after second-lock loss with a fresh whole upload. See the 0021 section. | Local. Mesa removed Savage in 8.0; ordering follows upstream DRM 2.3's per-heap wait instead of a full drain. |
 
 Coverage is in `tests/host/mesa_savage_test.c`, `tests/host/mesa_wgl_test.c` and the D3D8 `--rwframe`
 test in `tests/host/win32/d3d9`. See `docs/validation/fx-gtaperf.md`.
@@ -203,8 +203,14 @@ Changes in that patch (fx-hlslow):
 - Submit Mesa's buffered readers before overwriting a resident allocation
   that its command buffer names. Always submit before newly allocated
   storage is reused, including partial overlap with an evicted allocation.
-  Sample residency after the first hardware lock ages the heaps; refuse a
-  block lost at the second lock, keeping the swap-out dirty bits for retry.
+  Sample residency after the first hardware lock ages the heaps. If the
+  second lock loses the block, retry allocation once from the first lock,
+  resetting `fresh` there. The replacement is flushed and uploaded whole
+  before the current draw (fx-hllows). Without the retry the callers read
+  `t->base.heap->heapId` with the heap that `driSwapOutTextureObject`
+  cleared. A second consecutive loss keeps the bounded early return, which
+  still reaches that read, as upstream's `heap == -1` return does; see
+  `docs/validation/fx-hllows.md`.
   Replace the DRM-minor upload wait branch with the port's verified
   per-page reader tickets. The loader still reports DRM 2.2, preserving
   batching without an extra event on every texture bind.

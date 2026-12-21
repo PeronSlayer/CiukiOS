@@ -22,6 +22,19 @@
 #undef NDEBUG
 #include <assert.h>
 static int fail_command=-1,fail_malloc;
+static void (*lock_hook)(int,drm_context_t);
+static drm_hw_lock_t *contended_lock;
+int __real_drmGetLock(int,drm_context_t,drmLockFlags);
+int __wrap_drmGetLock(int fd,drm_context_t context,drmLockFlags flags) {
+    if(lock_hook) lock_hook(fd,context);
+    int e=__real_drmGetLock(fd,context,flags);
+    if(contended_lock) {
+        /* Model B waiting for this lock: unlock takes the contended path,
+         * making A's next acquisition reach drmGetLock again. */
+        contended_lock->lock|=DRM_LOCK_CONT;contended_lock=NULL;
+    }
+    return e;
+}
 /* The fatal-mode runs end in upstream exit(1) while main still owns the
  * context; a file-scope reference keeps it reachable for LeakSanitizer
  * whatever register allocation main gets. */
@@ -892,6 +905,10 @@ static void refusal_records(void) {
 }
 int main(int argc,char **argv) {
     setbuf(stdout,NULL);
+    if(argc==3 && !strcmp(argv[1],"second-lock")) {
+        unsigned chip=(unsigned)strtoul(argv[2],NULL,10);assert(chip==2 || chip==7);
+        light_eviction(chip,2);return 0;
+    }
     if(argc==2 && !strcmp(argv[1],"scissor")) { initial_scissor(); return 0; }
     if(argc==1) initial_scissor();
     if(argc==1) preflight_memo();
@@ -906,7 +923,8 @@ int main(int argc,char **argv) {
     if(argc==1) s3d_rejections();
     if(argc==1) family_frames();
     if(argc==1) { texture_tickets(); light_frames(2); light_frames(7);
-        light_eviction(2,0); light_eviction(7,0); light_eviction(2,1); light_eviction(7,1); }
+        light_eviction(2,0); light_eviction(7,0); light_eviction(2,1); light_eviction(7,1);
+        light_eviction(2,2); light_eviction(7,2); }
     option_defaults();
     struct mock m={0}; struct mesa_drm_config c=layout();
     struct mesa_drm_host host={&m,allocate,deallocate,submit,NULL,NULL,NULL,NULL,NULL};

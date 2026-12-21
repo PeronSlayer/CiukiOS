@@ -15,6 +15,7 @@ struct light_frame {
     unsigned context,a_draws,upload_a_draws;
     uint32_t upload_offset;
     uint64_t upload_ticket;
+    unsigned sample_chip,sample_draws;
 };
 static uint64_t light_ns(void) {
     struct timespec t;
@@ -214,17 +215,74 @@ static void light_frames(unsigned chip) {
 
 /* B runs on a second GL thread, joined before A resumes. Same-thread
  * MakeCurrent flushes A by specification and would hide the aging case. */
-struct light_other_context { struct cm_context *context;const uint32_t *pixels; };
+struct light_other_context {
+    struct cm_context *context;
+    const uint32_t *pixels;
+    GLuint names[6];
+    unsigned count;
+    int keep;
+};
 static void *light_other_allocate(void *arg)
 {
-    const struct light_other_context *other=arg;
+    struct light_other_context *other=arg;
     assert(cm_make_current(other->context));
     glViewport(0,0,1024,768);glEnable(GL_TEXTURE_2D);
-    GLuint name;glGenTextures(1,&name);glBindTexture(GL_TEXTURE_2D,name);
-    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
-    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,64,64,0,GL_RGBA,GL_UNSIGNED_BYTE,other->pixels);
-    light_surface();glFinish();assert(!glGetError());glDeleteTextures(1,&name);
+    unsigned count=other->count ? other->count : 1;assert(count<=6);
+    glGenTextures(count,other->names);
+    for(unsigned i=0;i<count;i++) {
+        glBindTexture(GL_TEXTURE_2D,other->names[i]);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,64,64,0,GL_RGBA,GL_UNSIGNED_BYTE,other->pixels);
+        light_surface();glFinish();assert(!glGetError());
+    }
+    if(!other->keep) glDeleteTextures(count,other->names);
     assert(cm_make_current(NULL));return NULL;
+}
+static struct {
+    struct light_frame *frame;
+    savageContextPtr a;
+    savageTexObjPtr texture;
+    struct light_other_context other;
+    unsigned locks,uploads,bytes;
+    uint32_t stolen;
+} light_lock;
+static void light_second_lock(int fd,drm_context_t context)
+{
+    if(fd!=(int)light_lock.a->driFd || context!=(drm_context_t)light_lock.a->hHWContext) return;
+    if(++light_lock.locks==1) {
+        assert(light_lock.texture->base.memBlock);
+        contended_lock=light_lock.a->driHwLock;
+    } else if(light_lock.locks==2) {
+        struct light_frame *f=light_lock.frame;
+        assert(light_lock.texture->base.memBlock);
+        light_lock.stolen=light_lock.texture->setup.physAddr;
+        assert(f->a_draws==f->upload_a_draws && light_lock.a->cmdBuf.write>light_lock.a->cmdBuf.start);
+        f->context=2;pthread_t thread;
+        assert(!pthread_create(&thread,NULL,light_other_allocate,&light_lock.other));
+        assert(!pthread_join(thread,NULL));f->context=1;
+        assert(SAVAGE_CONTEXT(_mesa_get_current_context())==light_lock.a);
+        uint32_t texel;memcpy(&texel,f->card+light_lock.stolen,4);assert(texel==0x33333333);
+        light_lock.uploads=f->uploads; /* excludes B's upload */
+        light_lock.bytes=f->bytes;
+        lock_hook=NULL; /* A ages B's shared heap changes after this hook returns. */
+    }
+}
+static void light_sample_own(struct mock *m,uint32_t header,const uint32_t *v,unsigned count,unsigned stride)
+{
+    (void)header;(void)v;(void)count;(void)stride;
+    struct light_frame *f=(struct light_frame *)m;
+    unsigned sub=f->sample_chip<=3 ? 4 : 8;
+    uint32_t base=m->state[f->sample_chip<=2 ? 0x1a : 0x22]&~7u;
+    assert(base>=0x600000 && base<=0x1000000-16384);
+    /* Decode the actual draw's address and every RGBA8 texel. The updated
+     * 16-square corner is 0x99, the rest is A's 0x77, never B's 0x33. */
+    for(unsigned y=0;y<64;y++) for(unsigned x=0;x<64;x++) {
+        unsigned tile=y/16*2+x/32,st=y%16/8*(32/sub)+x%32/sub;
+        unsigned at=base+tile*2048+st*sub*32+y%8*sub*4+x%sub*4;
+        uint32_t value;memcpy(&value,f->card+at,4);
+        assert(value==(x<16 && y<16 ? 0x99999999u : 0x77777777u));
+    }
+    f->sample_draws++;
 }
 /* Real contexts and tiny heap; no forced eviction or command-buffer edits.
  * Other residents put A at the LRU end while the reads are local to Mesa.
@@ -256,7 +314,7 @@ static void light_eviction(unsigned chip,int shared)
     if(shared) {
         /* Prime Mesa's global-to-TLS dispatch transition before A has any
          * pending work; the first second-thread MakeCurrent may flush it. */
-        struct light_other_context other={b,pixels};pthread_t thread;f.context=2;
+        struct light_other_context other={.context=b,.pixels=pixels};pthread_t thread;f.context=2;
         assert(!pthread_create(&thread,NULL,light_other_allocate,&other));
         assert(!pthread_join(thread,NULL));f.context=1;assert(cm_make_current(a));
     }
@@ -271,11 +329,11 @@ static void light_eviction(unsigned chip,int shared)
     unsigned draws=f.a_draws,controls=f.controls;
     for(unsigned i=shared ? RESIDENTS-2 : 0;i<RESIDENTS;i++) { glBindTexture(GL_TEXTURE_2D,names[i]);light_surface();FLUSH_VERTICES(_mesa_get_current_context(),0); }
     savageFlushVertices(sa); assert(f.a_draws==draws && sa->cmdBuf.write>sa->cmdBuf.start);
-    if(shared) {
+    if(shared==1) {
         /* B allocates over A's heap. A's residency is not updated until
          * its next LOCK_HARDWARE takes savageGetLock and ages the SAREA. */
         f.context=2;
-        struct light_other_context other={b,pixels};pthread_t thread;
+        struct light_other_context other={.context=b,.pixels=pixels};pthread_t thread;
         assert(!pthread_create(&thread,NULL,light_other_allocate,&other));
         assert(!pthread_join(thread,NULL));f.context=1;
         assert(SAVAGE_CONTEXT(_mesa_get_current_context())==sa);
@@ -283,18 +341,49 @@ static void light_eviction(unsigned chip,int shared)
         assert(resident[0]->base.memBlock); /* the stale resident snapshot */
         glBindTexture(GL_TEXTURE_2D,names[0]);
         glTexSubImage2D(GL_TEXTURE_2D,0,0,0,16,16,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
-    } else {
+    } else if(!shared) {
         glBindTexture(GL_TEXTURE_2D,names[RESIDENTS]);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
         glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,64,64,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+    } else {
+        static uint32_t foreign[64*64],updated[16*16];
+        memset(foreign,0x33,sizeof(foreign));memset(updated,0x99,sizeof(updated));
+        glBindTexture(GL_TEXTURE_2D,names[0]);
+        glTexSubImage2D(GL_TEXTURE_2D,0,0,0,16,16,GL_RGBA,GL_UNSIGNED_BYTE,updated);
+        light_lock.frame=&f;light_lock.a=sa;light_lock.texture=resident[0];
+        /* A just marked its region most recent. Fill B's heap so that its
+         * real allocations also reclaim that region, without forced eviction. */
+        light_lock.other=(struct light_other_context){.context=b,.pixels=foreign,.count=6,.keep=1};
+        light_lock.locks=light_lock.uploads=0;
+        f.upload_a_draws=f.a_draws;
+        sa->driHwLock->lock=0; /* A's first acquisition must age the heap. */
+        lock_hook=light_second_lock;
     }
     unsigned before=f.a_draws; f.watch_upload=1; f.upload_draws=f.upload_controls=0;
     light_surface(); FLUSH_VERTICES(_mesa_get_current_context(),0); savageFlushVertices(sa);
-    assert(f.upload_controls>controls && f.upload_a_draws==draws+(shared ? 2u : RESIDENTS));
+    if(shared!=2) assert(f.upload_controls>controls && f.upload_a_draws==draws+(shared ? 2u : RESIDENTS));
     if(!shared) assert(f.upload_offset==base && f.upload_ticket==f.upload_tail);
     if(!shared) { assert(!resident[0]->base.memBlock && f.upload_a_draws==before+RESIDENTS); }
+    if(shared==2) {
+        assert(light_lock.locks==2 && !lock_hook && !contended_lock);
+        f.sample_chip=chip;f.m.on_draw=light_sample_own;
+        glFinish(); /* the current draw must sample A before another state change */
+        f.m.on_draw=NULL;
+        assert(f.upload_controls>controls && f.upload_a_draws==draws+2);
+        assert(f.sample_draws==1 && resident[0]->base.memBlock);
+        assert(f.uploads==light_lock.uploads+1 && f.upload_offset==resident[0]->setup.physAddr);
+        assert(f.bytes-light_lock.bytes==resident[0]->base.totalSize && resident[0]->base.totalSize==16384);
+        assert(f.upload_offset!=light_lock.stolen && !resident[0]->base.dirty_images[0]);
+        printf("fx-hllows chip=%u second-lock loss: B stole %x, A retried at %x, CMDBUF before full upload, own updated and untouched texels sampled PASS\n",
+            chip,light_lock.stolen,f.upload_offset);
+        /* Delete B's retained object in its context, after the oracle. */
+        assert(cm_make_current(b));glDeleteTextures(light_lock.other.count,light_lock.other.names);
+        assert(cm_make_current(a));
+    }
     assert(!glGetError() && !f.m.rejected);
     printf("fx-hlslow chip=%u %s: buffered A CMDBUF precedes reused-range upload, reader ticket=%llu PASS\n",
-        chip,shared ? "two-context heap aging" : "3 x 32 KiB eviction",(unsigned long long)f.upload_ticket);
+        chip,shared==2 ? "second-lock retry" : shared ? "two-context heap aging" : "3 x 32 KiB eviction",
+        (unsigned long long)f.upload_ticket);
     f.watch_upload=0; glFinish();glDeleteTextures(RESIDENTS+1,names);cm_destroy(a);if(b)cm_destroy(b);
     mesa_drm_destroy(f.m.drm);free(f.card);free(aperture);free(fb);
+    if(shared==2) memset(&light_lock,0,sizeof(light_lock));
 }

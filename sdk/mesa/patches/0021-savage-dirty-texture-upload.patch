@@ -59,15 +59,22 @@
  /* Upload a texture's images to one of the texture heaps. May have to
   * eject our own and/or other client's texture objects to make room
   * for the upload.
-@@ -1031,6 +1065,7 @@
+@@ -1030,10 +1064,13 @@
+ static void savageUploadTexImages( savageContextPtr imesa, savageTexObjPtr t )
  {
     const GLint numLevels = t->base.lastLevel - t->base.firstLevel + 1;
-    GLuint i;
-+   GLboolean fresh = GL_FALSE, full;
+-   GLuint i;
++   GLuint i, retried = 0;
++   GLboolean fresh, full;
 
     assert(t);
 
-@@ -1042,6 +1077,7 @@
++again:
++   fresh = GL_FALSE;
+    LOCK_HARDWARE(imesa);
+    
+    /* Do we need to eject LRU texture objects?
+@@ -1042,6 +1079,7 @@
        GLint heap;
        GLuint ofs;
 
@@ -75,7 +82,7 @@
        heap = driAllocateTextureOrdered(imesa->textureHeaps, imesa->lastTexHeap,
                                         &t->base, savageHeapThrashing(imesa));
        if (heap == -1) {
-@@ -1056,6 +1092,8 @@
+@@ -1056,6 +1094,8 @@
        imesa->dirty |= SAVAGE_UPLOAD_GLOBAL; /* FIXME: really needed? */
     }
 
@@ -84,7 +91,7 @@
     /* Let the world know we've used this memory recently.
      */
     driUpdateTextureLRU( &t->base );
-@@ -1065,23 +1103,32 @@
+@@ -1065,23 +1105,33 @@
        if (SAVAGE_DEBUG & DEBUG_VERBOSE_TEX)
  	 fprintf(stderr, "Texture upload: |");
 
@@ -110,7 +117,8 @@
 +        LOCK_HARDWARE(imesa);
 +        if (!t->base.memBlock) {
 +           UNLOCK_HARDWARE(imesa);
-+           return; /* Swap-out kept dirty_images set for the next validation. */
++           if (!retried++) goto again;
++           return; /* Bound repeated contention; swap-out kept every image dirty. */
 +        }
 +        if (fresh || cm_savage_pending_texture(imesa, t->setup.physAddr))
 +           savageFlushCmdBufLocked(imesa, GL_FALSE);
@@ -130,7 +138,7 @@
  	    savageMarkAllTiles(t, j);
  	    if (SAVAGE_DEBUG & DEBUG_VERBOSE_TEX)
  		fprintf (stderr, "*");
-@@ -1091,12 +1138,19 @@
+@@ -1091,12 +1141,19 @@
  	    else
  	       fprintf (stderr, " ");
  	 }

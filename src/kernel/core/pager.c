@@ -90,6 +90,8 @@ static struct {
     /* fx-pagergrow round 2: a backend grow or shrink is under way (manager);
      * pager_shutdown waits for it before the backing file is closed. */
     bool growing, shrinking;
+    bool trim_pending;
+    uint64_t trim_after;
     bool grow_more; /* one follow-up to a successful urgent growth */
     struct pager_stats stats;
     uint8_t host_order;
@@ -584,6 +586,16 @@ static int space_sample(uint64_t *free, uint64_t *capacity, uint32_t *unit)
 /* Internal: no map frame in hand and no disk work done (review r3 finding 1).
  * Positive, so no backend error code (-PAGER_* or -FS_*) can collide. */
 #define GROW_NO_MAP 1
+/* fx-hllows (hlperf4 review r3 finding 2): a failed trim or release may
+ * leave a tail beyond the published extents. Trim again at the published
+ * count (pagefile.c pf_shrink changes nothing when the file holds no
+ * more); a failure re-arms the backoff from completion. */
+static void retry_trim(void)
+{
+    if (!pager.backend->shrink) { pager.trim_pending = false; return; }
+    if (!pager.backend->shrink(pager.ctx, pager.extents)) pager.trim_pending = false;
+    else pager.trim_after = now_ms() + GROW_RETRY_MS;
+}
 static int grow_for(const char *reason, uint32_t count)
 {
     if (pager.extents >= pager_max_extents()) return -PAGER_ENOSPC;
@@ -596,6 +608,11 @@ static int grow_for(const char *reason, uint32_t count)
     uint64_t free = 0, capacity = 0;
     uint32_t unit, first = pager.extents;
     pager.growing = true;
+    /* The admission below charges every extent as new clusters, but grow
+     * adopts a kept tail without allocating it: on a nearly full volume a
+     * growth that came before the idle retry would be refused while the
+     * file holds the space. Release the tail first, under the same backoff. */
+    if (pager.trim_pending && begin >= pager.trim_after) retry_trim();
     int e = space_sample(&free, &capacity, &unit);
     if (!unit || unit > PAGER_EXTENT_BYTES) { pager.growing = false; return -PAGER_EIO; }
     /* fx-hlperf3 review r1: several extents only on an exact free count.
@@ -642,9 +659,16 @@ static int grow_for(const char *reason, uint32_t count)
      * admission (which counts every extent it adds as new clusters) sees the
      * disk as it is. A quiesced store keeps the tail for the resumed store to
      * map (above); the next open adopts its whole extents and trims a part. */
+    /* fx-hllows: a published growth adopted any tail a failed trim kept. A
+     * release that fails keeps a tail of its own: arm retry_trim (idle step
+     * or next growth) from completion, as shrink_one does. */
+    if (added) pager.trim_pending = false;
     int release = 0;
-    if (e && allocated && pager.state == PAGER_ACTIVE && pager.backend->shrink)
+    if (e && allocated && pager.state == PAGER_ACTIVE && pager.backend->shrink) {
         release = pager.backend->shrink(pager.ctx, pager.extents);
+        pager.trim_pending = release != 0;
+        if (release) pager.trim_after = now_ms() + GROW_RETRY_MS;
+    }
     pager.growing = false;
     uint32_t ms = (uint32_t)(now_ms() - begin);
     if (!added) {
@@ -666,7 +690,7 @@ static int grow_for(const char *reason, uint32_t count)
      * fx-hlperf3: added= the extents this growth published (one barrier
      * per PAGER_GROW_MAX_EXTENTS), result= an error that ended it early;
      * review r1: release= the trim of what it did not publish (0: none
-     * needed or done; an error: the tail stays until the next open). */
+     * needed or done; an error: fx-hllows retry_trim releases it later). */
     klog("[pager] grow extents=%u capacity=%u runs=%u free_mib=%u ms=%u reason=%s headroom=%lld slots_free=%u added=%u result=%d release=%d",
          pager.extents, pager.capacity, runs, (unsigned)((free > used ? free - used : 0) >> 20), ms,
          reason, (long long)commit_headroom(), pager.counts[ST_FREE], added, e, release);
@@ -742,8 +766,14 @@ static bool shrink_one(uint64_t now)
     int e = pager.backend->shrink ? pager.backend->shrink(pager.ctx, pager.extents) : 0;
     /* Even a failed trim may have released clusters. Only a fresh grow
      * can establish ownership and publish a new map for this index. */
-    if (e) pager.stats.shrink_failures++;
-    else pager.stats.shrinks++;
+    if (e) {
+        pager.stats.shrink_failures++;
+        pager.trim_pending = true;
+        pager.trim_after = now_ms() + GROW_RETRY_MS;
+    } else {
+        pager.stats.shrinks++;
+        pager.trim_pending = false;
+    }
     if (pager.spares < PAGER_GROW_MAX_EXTENTS) pager.spare[pager.spares++] = x;
     else mm_free(x->phys, MM_PAGER);
     /* Keep the last ceiling through the trim, then sample the actual disk. */
@@ -800,7 +830,18 @@ bool pager_manager_step(uint64_t now)
         progress = e != GROW_NO_MAP;
         pager.idle_since = now;
     } else if (now - pager.idle_since >= PAGER_SHRINK_IDLE_MS && !pager.inflight &&
-               !reclaim_writeback_waiting()) progress = shrink_one(now);
+               !reclaim_writeback_waiting()) {
+        if (pager.trim_pending && now >= pager.trim_after) {
+            /* A failed trim retired its map but may still hold clusters.
+             * Retry even at the minimum, without publishing any slots. */
+            pager.shrinking = true;
+            retry_trim();
+            uint64_t free, capacity; uint32_t unit;
+            (void)space_sample(&free, &capacity, &unit);
+            pager.shrinking = false;
+            progress = true;
+        } else progress = shrink_one(now);
+    }
 out:
     if (pager.state == PAGER_ACTIVE) refill_spares(PAGER_GROW_MAX_EXTENTS);
     pager_order_exit(PAGER_ORDER_MANAGER);
