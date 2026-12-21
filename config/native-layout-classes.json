@@ -25817,13 +25817,12 @@
     "sdk/mesa/drivers/savage/savage.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
+         ["e7038d1f421c79f9e9998f10fb3e0a4b3df2ba218c7ad5a1ae3e54bcb95b047b", [204]],
          ["1da0aaee6cdfb3904fd680c251adafd382756ec56eb9511b70c07f41c4529c8a", [94]],
-         ["25959f9981d07f3620e0272e57c3cdaeb05af94c9bd214802f36fb2a94af4ad1", [142]],
          ["297957664304c80cd9a8bb84f7be55c5fbe76485d25b98dcb9db31ae020f72e7", [149]],
          ["49e473339c26d0330d5a812eb178c38e6f704bf834a6163ac4e953ed17369b6c", [45]],
          ["50662d8d896c4e9b197d813c1e12f57c6d4c1e943c07ec4de416ea64a37417b6", [56]],
          ["5bb23820f6aacfd85dd826bea69a4efb78050673e0bd22844cdff3da187637c1", [49]],
-         ["71f24ae1c2d62d54c40856b0f35459be87370673e84da90ede5daf4186e830e7", [147]],
          ["858411a02e3a2953dd5b9d987f09b8923faae87084e398d810663012ebf3a070", [72]],
          ["b33bee63d9a3d9ab1f166d734e6e3bd8012726763acc47b791d1d5705f918ddd", [70]],
          ["c02c89b641091f1509bda0fe80593149f91197e884de93c39c850fc7df7ea1b9", [40]],
@@ -31459,6 +31458,7 @@
     "src/kernel/core/render3d_transport.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["93564aaf4fe7c9c05af2ce6fa587a89ab3a549d2d7293362ecf2327e891fe6a7", [73]],
          ["5e949f906fb3da45e622b9623074afc8d9a7028b04189b5077c4419cc6516159", [551]],
          ["5243973a8261e650444545bdfabb34e7702b0e11166f07a5830247013f515fbb", [4]],
          ["e02ff15386ea063dcce4fa4ef01740ae6de8ad3e97d82db47f83169f9139c7c6", [1042]],
@@ -33587,6 +33587,7 @@
     "src/kernel/drivers/video/s3savage/savage3d.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["2e28343103f4c5b2161f562bbc29fdf48f1ae5dbdea7ddd7b5b2d20998fd6a2a", [3192]],
          ["201f8e54d1e71fbba8fc742b3ca40e14536c7cbfc0d0af1961129ca34698b55e", [386]],
          ["4f42c83daeb6b2162f8ae6303e3ba91db06f59f984839990ca1db33d7293baa6", [424]],
          ["52232b2b3f3d97a6d674625612481ff2b49fd0f681c94d1e7c62c2eefd8aee97", [3183]],
@@ -33605,7 +33606,6 @@
          ["e5a168be6fe0ab3bd632c068a6e598510753758d8d192816cf2f06792b6abc03", [486]],
          ["f15966d3c1b5414aa6a92d153496085d8e03722664ef5b0eaf6948c39b276ce1", [1731]],
          ["f628eca9756867d340b664624f04c5e85e784e0c7abef6e4ffafe2d0190ff866", [1204]],
-         ["979fdf244c2afd23245d8d6ee65ba83c80b82efd22ed1223100d3eb17b5ee3a8", [3130]],
          ["0531440d3ff08dbba68d7c939ebff724c9785680534aa1f9716541696c55021c", [3292]],
          ["cc929f41cb27ada25296ac1b1d333580feff1c06af2a2b207499e6d07420cac2", [3373]],
          ["804b618c611c6ba6fa27e552f160d1eae0de0596356a77a691a6c5ffa85a3232", [3375]],
@@ -33661,7 +33661,6 @@
          ["edc0ab85e1c9df9e42bf2b96c5e8762570324be02f832052a5d28480da4b6691", [1366]],
          ["f2db7a258aeb542ad55a0bd7e67073575c3a3f241944dcd4c7bbed91ef1ca53c", [1596]],
          ["ff52a58c180d233ec9026c486189f6deb8c86d970806b05cf85443f49558285e", [3402]],
-         ["76d583219255510b3f7adc055dcac6879ae5dfd851183909420531177db7f4d2", [506]],
          ["041bcbd13e1047a446f17656d5e52ad27fd55c4d3651b34e330c618514620efe", [577]],
          ["ae427bba32ebcaaa61b934a20c47f572d1dcb8984816124d41c1e5a7531ebab1", [2383]],
          ["b0adc9fc1b110ade750a30a95d3b4cdbbba2651f8a7da6d9d940549b6a1207e7", [2464]],

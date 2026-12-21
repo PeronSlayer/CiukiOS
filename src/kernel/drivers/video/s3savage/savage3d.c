@@ -3152,10 +3152,10 @@ int savage3d_mesa_submit(struct savage3d_device *d,const struct mesa_drm_config 
     if(e && (!d->engine->cpu_safe || d->dirty)) quarantine(d);
     leave(d); return e;
 }
-int savage3d_mesa_transfer(struct savage3d_device *d,const struct mesa_drm_config *c,unsigned region,
-    uint32_t first,void *data,uint32_t bytes,bool write)
+static int mesa_transfer(struct savage3d_device *d,const struct mesa_drm_config *c,unsigned region,
+    uint32_t first,void *data,uint32_t bytes,bool write,bool ordered,uint64_t ticket)
 {
-    if(!d || !mesa_qualified(d,d->generation) || !data || !bytes || bytes>262144u) return -EINVAL;
+    if(!d || !c || !mesa_qualified(d,d->generation) || !data || !bytes || bytes>262144u) return -EINVAL;
     bool texture=region==CIUKI_DRM_TEXTURE;
     unsigned bpp=region==CIUKI_DRM_DEPTH ? (c->depth_bits==16?2:4) : c->color_bits/8;
     unsigned step=texture?4:bpp;
@@ -3163,10 +3163,15 @@ int savage3d_mesa_transfer(struct savage3d_device *d,const struct mesa_drm_confi
     uint32_t count=texture ? c->texture_bytes : c->width*c->height*bpp;
     uint32_t offset=texture ? c->texture : region==CIUKI_DRM_FRONT ? c->front : region==CIUKI_DRM_BACK ? c->back : c->depth;
     if(region<CIUKI_DRM_TEXTURE || region>CIUKI_DRM_DEPTH || first>count || bytes>count-first) return -EINVAL;
-    int barrier=savage3d_mesa_sync(d); if (barrier) return barrier;
-    int e=enter(d); if(e) return e;
+    int barrier=ordered ? savage3d_mesa_wait(d,ticket) : savage3d_mesa_sync(d);
+    if (barrier) return barrier;
+    bool retained=ordered && d->mesa_active;
+    int e=retained ? mesa_resume(d) : enter(d); if(e) return e;
     uint32_t saved=mmio_read(d,0x48c40);
-    if(saved==UINT32_MAX) { leave(d); return -EIO; }
+    if(saved==UINT32_MAX) {
+        if(retained) mesa_park(d); else leave(d);
+        return -EIO;
+    }
     /* fx-savagefam: the tiled surface register and aperture pitch the X.Org
      * DDX programs on this chip (savage_family.h: SAVAGEDRISetupTiledSurfaceRegs,
      * GetTileAperturePitch); the SuperSavage value is the one used before. */
@@ -3182,8 +3187,9 @@ int savage3d_mesa_transfer(struct savage3d_device *d,const struct mesa_drm_confi
      * is one CPU copy through the owner's write-combined alias of the heap,
      * as Linux v6.1 savage_driver_firstopen maps the frame buffer
      * (_DRM_WRITE_COMBINING) and Mesa's savageUploadTexLevel then stores
-     * through that map; the engine is idle (savage3d_mesa_sync above) and
-     * the alias is drained before the next command can read it. 64 KiB
+     * through that map. An ordered texture write has retired every verified
+     * overlapping reader, while unrelated work may still run. The alias
+     * is drained before the next command can read it. 64 KiB
      * windows with the same yields as the word stores below; without an
      * alias (no MTRR range over the heap) the uncached word stores. */
     if(texture && write && d->write_block) {
@@ -3197,7 +3203,8 @@ int savage3d_mesa_transfer(struct savage3d_device *d,const struct mesa_drm_confi
         }
         if(e!=-EOPNOTSUPP || done) {
             if(!e) d->texture_wc_bytes+=bytes;
-            leave(d); return e;
+            if(retained) mesa_park(d); else leave(d);
+            return e;
         }
         e=0;
     }
@@ -3216,7 +3223,8 @@ int savage3d_mesa_transfer(struct savage3d_device *d,const struct mesa_drm_confi
             }
             if(i && !(i&4095u) && d->job_yield) d->job_yield(d->memory.ctx);
         }
-        leave(d); return 0;
+        if(retained) mesa_park(d); else leave(d);
+        return 0;
     }
     for(unsigned i=0;!e && i<bytes;i+=step) {
         uint32_t pos=first+i;
@@ -3229,6 +3237,15 @@ int savage3d_mesa_transfer(struct savage3d_device *d,const struct mesa_drm_confi
     if(!texture) { int restored=tile_restore(d,saved); if(restored) { quarantine(d); e=restored; } }
     leave(d); return e;
 }
+int savage3d_mesa_transfer(struct savage3d_device *d,const struct mesa_drm_config *c,unsigned region,
+    uint32_t first,void *data,uint32_t bytes,bool write)
+{ return mesa_transfer(d,c,region,first,data,bytes,write,false,0); }
+/* Private owner entry: ticket is mesa_drm_texture_ticket's checked last
+ * reader. No client can supply it. Reads and framebuffer access still use
+ * the full barrier above. */
+int savage3d_mesa_upload(struct savage3d_device *d,const struct mesa_drm_config *c,
+    uint32_t first,void *data,uint32_t bytes,uint64_t ticket)
+{ return mesa_transfer(d,c,CIUKI_DRM_TEXTURE,first,data,bytes,true,true,ticket); }
 static int mesa_guards(struct savage3d_device *,const struct mesa_drm_config *,bool,bool,unsigned);
 /* fx-agpport Part B: the per-frame guard sample at the moment the previous
  * presentation is proven complete, with later work possibly still in the

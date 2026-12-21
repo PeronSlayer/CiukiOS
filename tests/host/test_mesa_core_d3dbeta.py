@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""fx-d3dbeta round 2 and fx-gtaperf, Mesa 7.11.2 core patches 0005-0020
+"""fx-d3dbeta round 2, fx-gtaperf and fx-hlslow, Mesa 7.11.2 core patches 0005-0021
 (third_party/mesa-7.11.2/CORE-PATCHES.md, sdk/mesa/build.py CORE_PATCHES).
 
 1. Each vendored file is the release file (its UPSTREAM.json pin), its listed
@@ -90,14 +90,15 @@ BOUNDED = {
 
 def main():
     sys.dont_write_bytecode = True
-    recipe = ROOT / 'sdk/mesa/build.py'
-    # A duplicate key would silently discard the preceding patch series.
-    literal, = (node.value for node in ast.parse(recipe.read_text()).body
-                if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'CORE_PATCHES'
-                                                        for t in node.targets))
-    keys = [ast.literal_eval(k) for k in literal.keys]
-    assert len(set(keys)) == len(keys), 'duplicate CORE_PATCHES key'
-    mesa = runpy.run_path(str(recipe))
+    build = ROOT / 'sdk/mesa/build.py'
+    tree = ast.parse(build.read_text())
+    literals = [n.value for n in tree.body if isinstance(n, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == 'CORE_PATCHES' for t in n.targets)]
+    assert len(literals) == 1 and isinstance(literals[0], ast.Dict)
+    keys = [ast.literal_eval(k) for k in literals[0].keys]
+    assert len(keys) == len(set(keys)), 'CORE_PATCHES has duplicate keys'
+    print('CORE_PATCHES literal: unique keys PASS', flush=True)
+    mesa = runpy.run_path(str(build))
     pins = json.loads((VENDOR / 'UPSTREAM.json').read_text())['files']
     # 0018 applies to the port at a2bba879b. Keep the upstream manifest
     # intact and pin the input including cm_texture_update and fx-gtamenu2.

@@ -40,10 +40,11 @@ The host patch check pins that input separately from the release digest.
 | `main/texstore.c` | `0015-mesa-compressed-mip-rows.patch` | Copy the final block row even for 2- and 1-texel mips. Check the destination before copying. See [EXT_texture_compression_s3tc](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_compression_s3tc.txt) and compressed_subtexture_error_check in main/teximage.c. | The rounded row count matches Mesa 8.0.5 main/texstore.c:4816. The destination check is local. |
 | `tnl/t_draw.c` | `0016-tnl-draw-scratch.patch` | Reuse the first two small conversion blocks in get_space, typically colour and index data. Larger conversions and other blocks still expire after one pipeline run. | Local, no upstream counterpart. |
 | `tnl/t_context.c` | `0017-tnl-destroy-scratch.patch` | Release the two lazy blocks from 0016 on context destruction. The zeroed TNLcontext owns at most 2 KiB of retained data plus two pointers. | Local, paired with 0016. |
-| `drivers/dri/savage/savagetex.c` | `0018-savage-active-mips.patch` | Compute tile counts from each image. Reconsider the resident range when the base, maximum, LOD or minification changes. Retire changed layouts through the original timestamp and swap-out code. Program both S4 units and the S3D descriptor from the uploaded first level. Use Clang's inline copies for constant-sized PE subtile rows. Record the last frame in the existing age field to select the eviction direction in 0019. | Local. Mesa removed Savage in 8.0. |
+| `drivers/dri/savage/savagetex.c` | `0018-savage-active-mips.patch` | Compute tile counts from each image. Reconsider the resident range when the base, maximum, LOD or minification changes. Retire changed layouts through the original timestamp and swap-out code. Program both S4 units and the S3D descriptor from the uploaded first level. Use Clang's inline copies for constant-sized PE subtile rows. Record the last frame in the existing age field to select the eviction direction in 0019. Followed by 0021. | Local. Mesa removed Savage in 8.0. |
 | `drivers/dri/common/texmem.c` | `0019-dri-texture-eviction.patch` | The default entry point retains LRU. A single Savage heap whose LRU texture was used this frame walks the same list from the MRU end on allocation failure, following [Microsoft's managed texture policy](https://learn.microsoft.com/en-us/windows/win32/dxtecharts/resource-management-best-practices). Keep the bound and reserved protections. The private device counts successful presents for the loader, including selected-plane presents. Count each resident swap separately from destruction, including DRI invalidations. | Local. No upstream counterpart for directional eviction or these counters. |
 | `drivers/dri/common/texmem.h` | `0019-dri-texture-eviction-header.patch` | Keep swap counters per heap and declare the ordered allocator and frame query for the classic driver units. | Local, paired with 0019. |
-| `vbo/vbo_split_copy.c` | `0020-vbo-split-copy-keep-bgra.patch` | Preserve src->Format on replay of raw attributes. Use client pointers directly when there is no buffer object. | Local. Mesa 7.11.2 vbo_split_copy.c:515 and 10.0.5 :523 both hard-code GL_RGBA. |
+| `vbo/vbo_split_copy.c` | `0020-vbo-split-copy-keep-bgra.patch` | Preserve src->Format on replay of raw attributes. Use client pointers directly when there is no buffer object. | Matches upstream. Mesa 19.0.0 `tnl/t_split_copy.c:531` copies the source vertex format, including BGRA (`main/mtypes.h:462-471`); 18.3.0 `:540` still sets GL_RGBA. The client-pointer selection matches 21.3.9 `:455-461` and `:476-481`. 7.11.2 `vbo_split_copy.c:515` and 10.0.5 `:523` hard-code GL_RGBA. |
+| `drivers/dri/savage/savagetex.c` | `0021-savage-dirty-texture-upload.patch` | Applied after 0018. Dirty 2 KiB tile runs and reader-ticket ordering, submit before reuse of a fresh block, refuse a block lost at the second lock. See the 0021 section. | Local. Mesa removed Savage in 8.0; ordering follows upstream DRM 2.3's per-heap wait instead of a full drain. |
 
 Coverage is in `tests/host/mesa_savage_test.c`, `tests/host/mesa_wgl_test.c` and the D3D8 `--rwframe`
 test in `tests/host/win32/d3d9`. See `docs/validation/fx-gtaperf.md`.
@@ -180,3 +181,45 @@ Direct3D family (falling back to `GL_MAX_TEXTURE_UNITS` when
 `GL_MAX_TEXTURE_COORDS` is unavailable), and the
 UBSan runners of Intel gen2 and the E7221 run the Direct3D 7, 8 and 9
 scenes clean.
+
+## 0021: Savage dirty texture upload (fx-hlslow)
+
+Upstream: [Mesa 7.11.2](https://archive.mesa3d.org/older-versions/7.x/7.11.2/MesaLib-7.11.2.tar.bz2),
+archive SHA-256 `57746aa8c60bc6f5596ec6c6c7274de40fa12edce5ec33fe899e704fa00b5357`.
+The existing vendored port is preserved. Its original source pin in
+`UPSTREAM.json` is unchanged. `sdk/mesa/build.py` applies
+`0021-savage-dirty-texture-upload.patch` with `--fuzz=0` to a content-addressed
+copy, after `0018-savage-active-mips.patch`, of the complete `src/mesa/drivers/dri/savage/savagetex.c` in every
+host/native/PE profile. No replacement texture renderer or new source import.
+
+Changes in that patch (fx-hlslow):
+
+- Compute the number of tiles as the product of two rounded dimensions.
+  The original left-associated multiply/divide overcounted, e.g. 17 instead
+  of 16 for 128x128 at 16 bits. This prevented `savageMarkDirtyTiles` from
+  accepting the vector. Patch 0018 already computes each mip's count
+  from that mip's image; 0021 does not duplicate that change.
+- Use an unsigned mask when marking tile 31.
+- Submit Mesa's buffered readers before overwriting a resident allocation
+  that its command buffer names. Always submit before newly allocated
+  storage is reused, including partial overlap with an evicted allocation.
+  Sample residency after the first hardware lock ages the heaps; refuse a
+  block lost at the second lock, keeping the swap-out dirty bits for retry.
+  Replace the DRM-minor upload wait branch with the port's verified
+  per-page reader tickets. The loader still reports DRM 2.2, preserving
+  batching without an extra event on every texture bind.
+- Keep the original `savageUploadTexLevel` and subtile copier. For complete,
+  uncompressed 2 KiB tiles, transport contiguous dirty runs through the
+  existing `cm_texture_update`, then consume the dirty vector. New storage
+  is transported whole. Compressed, tiny and incomplete layouts are marked
+  whole and retain the whole-object transport, so consuming other vectors
+  cannot lose a later update. No cache invalidation register sequence changes.
+
+The kernel tracks both validated texture units, complete mip footprints,
+card and AGP heaps, inherited state and rejected command prefixes by the
+existing physical command-buffer tickets. It conservatively rounds to
+4 KiB pages. Reads, framebuffer access and teardown keep their full barriers;
+WC write drains, uncached fallback and AGP cache writeback are retained.
+See [validation](../../docs/validation/fx-hlslow.md) for sources, evidence and
+hardware limits. Tests: `tests/host/test_mesa_savage.py` and the Mesa transfer,
+async and owner cases in `tests/host/test_render3d.py`.

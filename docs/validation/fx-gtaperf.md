@@ -141,3 +141,10 @@ the last frame transferred 151,068,672 bytes in 648 upload records.
 Every pressure draw checks the first texel at the card address.
 The mock cannot establish commercial asset identity, scanout pixels
 or the 33–50 ms frame budget on the T23.
+
+## CRT caller sampler coverage (lead, at integration)
+
+The `[prof-hot] crt` caller sampler decodes the non-SSE2 `memmove`/`memcpy`/`memcmp` routines of the pinned msvcrt
+only. On the trial machine (Pentium III, no SSE2) that is the path the CRT takes. On an SSE2 processor `memmove`
+branches to a separate xmm routine outside the decoder's ranges, so its time is not attributed; add that range before
+profiling an SSE2 target. A lease with no `crt` line means either an unrecognised CRT or no sampled hit.

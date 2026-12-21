@@ -199,14 +199,9 @@ static struct savage_loader_context *savage_loader_create(const struct cm_displa
     c->screen.DriverAPI=driDriverAPI;
     c->screen.ddx_version=(__DRIversion){2,0,0};
     c->screen.dri_version=(__DRIversion){4,0,0};
-    /* fx-q3mesa2: the PIO DRM completes every accepted submission before
-     * it returns, so Mesa's 32-bit event texture-heap aging (Savage DRM
-     * 2.3+: savageTimestampTextures emits an event and flushes the command
-     * buffer on every texture change, two kernel round trips per Quake III
-     * surface) has nothing to wait for. Report Savage DRM 2.2: ELTS and the
-     * fast path stay (savage_xmesa.c:498 needs minor >= 2), texture uploads
-     * take Mesa's own flush + wait-idle path (savagetex.c:1045), and draws
-     * batch until the command buffer fills, a scissor change or the swap. */
+    /* Keep ELTS and batching (2.3+ timestamps and flushes on every bind).
+     * The asynchronous owner ages verified texture reads with the existing
+     * command-buffer tickets. Mesa orders its unsubmitted draws below. */
     c->screen.drm_version=(__DRIversion){2,2,0};
     c->platform=(struct cm_dri_device){.display=&c->display,.private=c,.command=savage_command,
         .lock=&c->area->common.lock.lock,.major=2,.minor=2,.patch=0};
@@ -289,6 +284,42 @@ static int savage_loader_swap(struct savage_loader_context *c) {
 }
 static void savage_loader_get_cost(struct savage_loader_context *c,struct cm_cost *cost) {
     *cost=c->cost; cost->fallback_mask=((savageContextPtr)c->context.driverPrivate)->Fallback;
+}
+
+/* fx-hlslow: a resident object keeps its allocation. Before overwriting
+ * it, submit any buffered use of that address. savageEmitOldState saves
+ * all texture addresses at base, including those inherited from the last
+ * buffer. Count even disabled addresses conservatively. A fresh allocation
+ * may overlap part of an evicted object whose base differs, so the caller
+ * always submits before reuse. This is only Mesa's local ordering check.
+ * The DRM validates the actual stream and tracks the full footprints. */
+int cm_savage_pending_texture(savageContextPtr s,uint32_t address)
+{
+    const drm_savage_cmd_header_t *cmd=s->cmdBuf.base;
+    unsigned size=s->cmdBuf.write-s->cmdBuf.base;
+    unsigned first=s->savageScreen->chipset<S3_SAVAGE4 ? 0x1a : 0x22;
+    unsigned last=first==0x1a ? first : 0x23;
+    if(s->cmdBuf.write==s->cmdBuf.start) return 0;
+    for(unsigned at=0;at<size;) {
+        const drm_savage_cmd_header_t *h=cmd+at++;
+        switch(h->cmd.cmd) {
+        case SAVAGE_CMD_STATE: {
+            unsigned start=h->state.start,n=h->state.count;
+            if((n+1)/2>size-at) return 1;
+            const uint32_t *regs=(const uint32_t *)(h+1);
+            for(unsigned r=first;r<=last;r++)
+                if(r>=start && r-start<n && (regs[r-start]&~7u)==address) return 1;
+            at+=(n+1)/2;
+            break;
+        }
+        case SAVAGE_CMD_CLEAR: at++; break;
+        case SAVAGE_CMD_SWAP: case SAVAGE_CMD_VB_PRIM: break;
+        case SAVAGE_CMD_VB_IDX: at+=(h->idx.count+3u)/4u; break;
+        default: return 1;
+        }
+        if(at>size) return 1;
+    }
+    return 0;
 }
 
 void cm_texture_update(int fd,uint32_t offset,uint32_t bytes)

@@ -1636,7 +1636,7 @@ void scene(void) {
         CHECK(IDirectDraw7_SetCooperativeLevel(dd,(HWND)7,DDSCL_NORMAL));
     } else {
         CHECK(IDirectDraw7_SetCooperativeLevel(dd,(HWND)7,DDSCL_EXCLUSIVE|DDSCL_FULLSCREEN));
-        CHECK(IDirectDraw7_SetDisplayMode(dd,320,240,d3d_native_color_bits(),0,0));
+        CHECK(IDirectDraw7_SetDisplayMode(dd,d3d_mode_w,d3d_mode_h,d3d_native_color_bits(),0,0));
     }
     CHECK(IDirectDraw7_QueryInterface(dd,&IID_IDirect3D7,(void **)&d3d));
     {
@@ -1684,8 +1684,11 @@ void scene(void) {
         DDSCAPS2 caps={.dwCaps=DDSCAPS_BACKBUFFER};
         CHECK(IDirectDrawSurface7_GetAttachedSurface(primary,&caps,&target));
     }
+    /* --mode selects the color target; its depth/viewport must match it. */
+    DDSURFACEDESC2 target_desc={.dwSize=sizeof(target_desc)};
+    CHECK(IDirectDrawSurface7_GetSurfaceDesc(target,&target_desc));
     desc=(DDSURFACEDESC2){.dwSize=sizeof(desc),.dwFlags=DDSD_CAPS|DDSD_WIDTH|DDSD_HEIGHT|DDSD_PIXELFORMAT,
-        .dwWidth=d3d_windowed?(DWORD)client.right:320,.dwHeight=d3d_windowed?(DWORD)client.bottom:240,
+        .dwWidth=target_desc.dwWidth,.dwHeight=target_desc.dwHeight,
         .ddsCaps={.dwCaps=DDSCAPS_ZBUFFER}, /* round 4: windowed, the client size (DX7 framework) */
         .ddpfPixelFormat={.dwSize=sizeof(DDPIXELFORMAT),.dwFlags=DDPF_ZBUFFER,.dwZBufferBitDepth=16,.dwZBitMask=0xffff}};
     CHECK(IDirectDraw7_CreateSurface(dd,&desc,&depth,NULL));
@@ -1813,8 +1816,7 @@ void scene(void) {
     fill_texture(bits,pitch);
 #if D3D_VERSION == 7
     CHECK(IDirectDrawSurface7_Unlock(texture,NULL));
-    D3DVIEWPORT7 vp={0,0,320,240,0,1};
-    if(d3d_windowed) { vp.dwWidth=(DWORD)client.right;vp.dwHeight=(DWORD)client.bottom; } /* round 4: the whole window */
+    D3DVIEWPORT7 vp={0,0,target_desc.dwWidth,target_desc.dwHeight,0,1};
     CHECK(CALL(SetViewport,&vp));
     if(!d3d_windowed)d3d_native_swap_guard(); /* the selected-plane guard of the exclusive chain */
 #else

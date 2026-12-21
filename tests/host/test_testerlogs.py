@@ -407,6 +407,22 @@ class TesterLogs(unittest.TestCase):
                                     text=True, env={**os.environ, "TMPDIR": temp}, check=True)
         self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
 
+    def test_hlslow_upload_records_survive_the_filter(self):
+        lines = [
+            "[3d] driver-upload pid=77 upload_waits=19 upload_tail_waits=4 upload_wait_us=3000 texture_upload_bytes=38912 texture_uploads=19",
+            "[3d] calls pid=77 calls_query=1 calls_open=1 calls_close=0 calls_control=0 calls_upload=19 calls_read=0 calls_present=1",
+            "[3d] calls-more pid=77 calls_present_plane=0 calls_present_window=0 calls_control_ref=38 calls_present_boxes=0 calls_wait_vblank=0 calls_ages=1 calls_buffers=0",
+            "[3d] worker pid=77 worker_upload_us=4200 worker_present_us=1000",
+        ]
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-hlslow-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines) + "\n", capture_output=True,
+                                    text=True, env={**os.environ, "TMPDIR": temp}, check=True)
+        self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
+
     def test_setupshow_first_frame_records_survive_the_filter(self):
         lines = [
             "[setup] first-frame elapsed_ms=1234 result=0",

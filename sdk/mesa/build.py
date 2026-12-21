@@ -61,7 +61,7 @@ CORE_PATCHES = {'src/mesa/program/prog_cache.c': ('0001-mesa-dont-memcmp-off-the
                 'src/mesa/main/matrix.c': ('0006-mesa-texture-matrix-stack-matrix.patch',),
                 'src/mesa/main/get.c': ('0007-mesa-texture-matrix-stack-get.patch', '0013-mesa-bgra-array-size.patch'),
                 'src/mesa/main/api_arrayelt.c': ('0012-mesa-bgra-array-element.patch',),
-                'src/mesa/drivers/dri/savage/savagetex.c': ('0018-savage-active-mips.patch',),
+                'src/mesa/drivers/dri/savage/savagetex.c': ('0018-savage-active-mips.patch','0021-savage-dirty-texture-upload.patch'),
                 'src/mesa/drivers/dri/common/texmem.c': ('0019-dri-texture-eviction.patch',),
                 'src/mesa/drivers/dri/common/texmem.h': ('0019-dri-texture-eviction-header.patch',),
                 'src/mesa/main/texstore.c': ('0015-mesa-compressed-mip-rows.patch',),
@@ -74,7 +74,13 @@ CORE_PATCHES = {'src/mesa/program/prog_cache.c': ('0001-mesa-dont-memcmp-off-the
                 'src/glsl/opt_copy_propagation_elements.cpp':
                     ('0009-glsl-copy-propagation-elements-killed-all-initialized.patch',),
                 'src/glsl/opt_constant_propagation.cpp': ('0010-glsl-constant-propagation-killed-all-initialized.patch',)}
-CORE_PATCHED = ROOT / 'build/external/mesa-7.11.2-core-ciuki'
+# A worktree may share a read-only build/external cache. Host checks can
+# generate new content-addressed views in their own writable cache instead.
+# Keep the logical worktree path: _build names objects relative to ROOT,
+# even when the shared cache is a symlink into another checkout.
+CORE_PATCHED = Path(os.environ.get('CIUKI_MESA_PATCHED_ROOT') or ROOT / 'build/external/mesa-7.11.2-core-ciuki').absolute()
+# normpath: a lexical check would accept $PWD/build/../../x; the symlink-preserving path stays.
+assert Path(os.path.normpath(CORE_PATCHED)).is_relative_to(ROOT)
 
 
 def core_patched(rel):

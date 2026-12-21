@@ -91,6 +91,12 @@ struct mesa_drm {
     uint8_t float_at[8];
     struct { uint32_t count; uint64_t ticket; } events[64];
     unsigned event_head,event_count;
+    /* fx-hlslow: last reader of each 4 KiB heap page. Pending pages are
+     * collected once per ioctl, then aged by its final physical ticket,
+     * including a rejected buffer's emitted prefix and continued DMA. */
+    uint64_t *texture_age;
+    uint32_t *texture_pending;
+    unsigned texture_pages,card_pages,texture_pending_count;
     /* fx-anim3d round 3: the clip rectangle upstream's walk emitted last
      * (savage_dispatch_draw emits one per box before that box's draws),
      * which bounds the pixels a draw can touch (the scissor). */
@@ -373,10 +379,35 @@ static int texture_in_heap(struct mesa_drm *m,uint32_t address,unsigned bytes) {
         return refuse(m,"texture_footprint","texAddr %08x footprint %u bytes outside heap %08x+%u",named,bytes,base,size),0;
     /* fx-anim3d round 2: a lazily zeroed card heap zeroes what this
      * footprint has not written yet (mesa_drm.h host.use). */
-    if(agp || !m->host.use) return 1;
-    int e=m->host.use(m->host.ctx,address,bytes);
+    int e=agp || !m->host.use ? 0 : m->host.use(m->host.ctx,address,bytes);
     if(e) return refuse(m,"texture_host_use","texAddr %08x footprint %u bytes host error=%d",named,bytes,e),0;
+    if(m->texture_age && bytes) {
+        unsigned first=(address-base)/4096u,last=(address-base+bytes-1u)/4096u;
+        unsigned bias=agp ? m->card_pages : 0;
+        for(unsigned p=first+bias;p<=last+bias;p++) {
+            if(m->texture_age[p]==UINT64_MAX) continue;
+            m->texture_age[p]=UINT64_MAX;
+            m->texture_pending[m->texture_pending_count++]=p;
+        }
+    }
     return 1;
+}
+/* A byte range, not a client-provided texture description. The ages came
+ * only from the same footprint checks used by actual verified draws. */
+int mesa_drm_texture_ticket(struct mesa_drm *m,bool agp,uint32_t at,uint32_t bytes,uint64_t *ticket) {
+    if(!m || !ticket || !bytes) return -EINVAL;
+    uint32_t size=agp ? m->config.agp_texture_bytes : m->config.texture_bytes;
+    if(at>size || bytes>size-at) return -EINVAL;
+    if(m->failed) return -EIO;
+    *ticket=0;
+    if(!m->texture_age) return 0; /* explicitly synchronous host */
+    unsigned bias=agp ? m->card_pages : 0;
+    for(unsigned p=bias+at/4096u;p<=bias+(at+bytes-1u)/4096u;p++) {
+        uint64_t age=m->texture_age[p];
+        if(age==UINT64_MAX) return -EBUSY; /* an ioctl is still being verified */
+        if(age>*ticket) *ticket=age;
+    }
+    return 0;
 }
 /* fx-savagefam: the Savage3D/MX/IX texture unit (Mesa 7.11.2 savage_3d_reg.h
  * savageRegTexDescr_s3d / savageRegTexCtrl_s3d, savagetex.c
@@ -795,6 +826,14 @@ struct mesa_drm *mesa_drm_create(const struct mesa_drm_host *h,const struct mesa
     if(!h || !h->alloc || !h->free || !h->submit || (!!h->tail!=!!h->wait) || !c || !config_valid(c)) return NULL;
     struct mesa_drm *m=h->alloc(h->ctx,sizeof(*m)); if(!m) return NULL;
     memset(m,0,sizeof(*m)); m->host=*h; m->config=*c;
+    if(h->tail) {
+        m->card_pages=(c->texture_bytes+4095u)/4096u;
+        m->texture_pages=m->card_pages+(uint32_t)(((uint64_t)c->agp_texture_bytes+4095u)/4096u);
+        m->texture_age=h->alloc(h->ctx,(size_t)m->texture_pages*12u);
+        if(!m->texture_age) { mesa_drm_destroy(m); return NULL; }
+        memset(m->texture_age,0,(size_t)m->texture_pages*12u);
+        m->texture_pending=(uint32_t *)(m->texture_age+m->texture_pages);
+    }
     m->temp=h->alloc(h->ctx,CM_TEMP_BYTES);
     m->vertex_stamp=h->alloc(h->ctx,CM_VERTICES*sizeof(*m->vertex_stamp));
     m->vertex_keep=h->alloc(h->ctx,CM_VERTEX_BYTES);   /* fx-q3cpu2 round 2 */
@@ -847,6 +886,7 @@ void mesa_drm_destroy(struct mesa_drm *m) {
     if(m->temp) h.free(h.ctx,m->temp);
     if(m->vertex_stamp) h.free(h.ctx,m->vertex_stamp);
     if(m->vertex_keep) h.free(h.ctx,m->vertex_keep);
+    if(m->texture_age) h.free(h.ctx,m->texture_age);
     h.free(h.ctx,m);
 }
 static int wait_logical(struct mesa_drm *m,uint32_t count)
@@ -1015,6 +1055,12 @@ int mesa_drm_ioctl(struct mesa_drm *m,unsigned command,void *data,size_t bytes) 
      * fenced now, so every ioctl ends with its words on the engine behind
      * one fence. */
     fake_flush(&m->upstream,1);
+    if(m->texture_pending_count) {
+        uint64_t ticket=m->host.tail(m->host.ctx);
+        for(unsigned i=0;i<m->texture_pending_count;i++)
+            m->texture_age[m->texture_pending[i]]=ticket;
+        m->texture_pending_count=0;
+    }
     if(!e && m->error) e=-(int)m->error;
     /* Every emitted word went through the fake DMA; a direct BCI word
      * (other than the event's, dropped above) has no place to go. */
