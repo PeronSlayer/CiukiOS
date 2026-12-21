@@ -11,6 +11,14 @@ static unsigned sli_test_chips = 2;
  * depth) submit a different layout. */
 static uint32_t sli_texture_at, sli_texture_bytes;
 static bool sli_textures_checked;
+/* fx-tdfxfin Part 13 (review r1 finding 17): a later session on the same
+ * board (the H1 sessions) starts its own comparison; sli_check_textures at
+ * its end then covers that session's submissions. */
+static void sli_session_start(void)
+{
+    sli_texture_at = sli_texture_bytes = 0;
+    sli_textures_checked = false;
+}
 static void sli_jitter_environment(void)
 {
     /* A negative fractional input distinguishes truncation toward zero,
@@ -116,8 +124,7 @@ static int sli_resolve_fixture(void *ctx, const struct tdfx_mesa_config *k, uint
 }
 static void sli_start_fixture(void)
 {
-    sli_texture_at = sli_texture_bytes = 0;
-    sli_textures_checked = false;
+    sli_session_start();
     sli_stall_die = 4;
     sli_dies[0] = chip;
     for (unsigned i = 1; i < sli_test_chips; i++) sli_dies[i] = chip_new();

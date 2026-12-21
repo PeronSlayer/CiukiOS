@@ -569,6 +569,93 @@ static void test_peer_walk_copy(void)
     puts("files peer walk: read/stat copy through the caller's own output pin under the filesystem lock, uncovered copies still refused PASS");
 }
 
+/* fx-tdfxfin Part 13 (review r1 finding 5): read(2)/write(2) of a raw 565
+ * image into and out of a display add-in's trapped window: a reservation
+ * without access whose bytes a board serves (the add-in's user_access hook,
+ * here a device buffer that can go away after a number of bytes). */
+static uint8_t trap_device[4 * PAGE_SIZE];
+static uint32_t trap_window, trap_moved;
+static int64_t trap_gone_after = -1;
+static unsigned trap_calls;
+int display_addin_user_access(struct uaddr *u, uint32_t va, void *buffer, uint32_t bytes, bool write, uint32_t *done)
+{
+    trap_calls++;
+    *done = 0;
+    if (u != client->memory || va < trap_window || bytes > sizeof(trap_device) - (va - trap_window)) return -EFAULT;
+    uint8_t *b = buffer, *dev = trap_device + (va - trap_window);
+    for (uint32_t i = 0; i < bytes; i++, trap_moved++) {
+        if (trap_gone_after >= 0 && trap_moved >= (uint64_t)trap_gone_after) return -ENODEV;
+        if (write) dev[i] = b[i]; else b[i] = dev[i];
+        (*done)++;
+    }
+    return 0;
+}
+static void test_trapped_window(void)
+{
+    struct uaddr *u = client->memory;
+    struct ciuki_mmap_args a = map_args(5 * PAGE_SIZE, PROT_READ | PROT_WRITE);
+    int32_t mapped = ua_mmap(u, &a); CHECK(mapped > 0);
+    uint32_t region = (uint32_t)mapped, image = 64u * 64u * 2u;            /* 64x64 RGB565 */
+    trap_window = region + PAGE_SIZE;
+    CHECK(!ua_mprotect(u, trap_window, 4 * PAGE_SIZE, PROT_NONE));
+    uint8_t *expected = malloc(sizeof(trap_device)), *actual = malloc(sizeof(trap_device)); CHECK(expected && actual);
+    for (uint32_t i = 0; i < image / 2u; i++) {
+        uint16_t pixel = (uint16_t)(((i & 63u) >> 1) << 11 | (i >> 6) << 5 | ((i * 7u) & 31u));
+        expected[2 * i] = (uint8_t)pixel; expected[2 * i + 1] = (uint8_t)(pixel >> 8);
+    }
+    int fd = file_open(client, "/Fixture dir/Shot565.bin", O_CREAT | O_TRUNC | O_RDWR, 0666); CHECK(fd >= 0);
+    /* Without a record the window is not memory: EFAULT, nothing asked */
+    CHECK(call(CIUKI_SYS_WRITE, fd, trap_window, image, 0, 0) == -EFAULT && trap_calls == 0);
+    CHECK(!ua_trap_set(u, trap_window, 4 * PAGE_SIZE));
+    CHECK(ua_trap_set(u, trap_window + 1, PAGE_SIZE) == -EINVAL && u->trap_base == trap_window);
+    /* write(2) of a screenshot out of the window */
+    memcpy(trap_device, expected, image);
+    uint32_t written = 0;
+    while (written < image) {
+        int32_t n = call(CIUKI_SYS_WRITE, fd, trap_window + written, image - written, 0, 0);
+        CHECK(n > 0); if (n <= 0) break;
+        written += (uint32_t)n;
+    }
+    CHECK(written == image && io(fd, actual, image, false, true, 0) == (int)image && !memcmp(actual, expected, image));
+    /* read(2) of the raw image into the window */
+    memset(trap_device, 0, sizeof(trap_device));
+    CHECK(call(CIUKI_SYS_LSEEK64, fd, 0, 0, SEEK_SET, region) == 0);
+    uint32_t got = 0;
+    while (got < image) {
+        int32_t n = call(CIUKI_SYS_READ, fd, trap_window + got, image - got, 0, 0);
+        CHECK(n > 0); if (n <= 0) break;
+        got += (uint32_t)n;
+    }
+    CHECK(got == image && !memcmp(trap_device, expected, image));
+    /* a buffer straddling ordinary memory and the window: both parts */
+    memset(trap_device, 0, sizeof(trap_device));
+    CHECK(call(CIUKI_SYS_LSEEK64, fd, 0, 0, SEEK_SET, region) == 0);
+    CHECK(call(CIUKI_SYS_READ, fd, trap_window - 100u, 600, 0, 0) == 600);
+    CHECK(!ua_read(u, actual, trap_window - 100u, 100) && !memcmp(actual, expected, 100) &&
+          !memcmp(trap_device, expected + 100, 500));
+    /* the window goes away mid-copy: a short count of the bytes that
+     * arrived, the file position after them; at once: EFAULT */
+    CHECK(call(CIUKI_SYS_LSEEK64, fd, 0, 0, SEEK_SET, region) == 0);
+    trap_moved = 0; trap_gone_after = 1000;
+    CHECK(call(CIUKI_SYS_READ, fd, trap_window, 4000, 0, 0) == 1000 && file_fd(client, fd)->position == 1000);
+    trap_moved = 0; trap_gone_after = 0;
+    CHECK(call(CIUKI_SYS_READ, fd, trap_window, 4000, 0, 0) == -EFAULT && file_fd(client, fd)->position == 1000);
+    trap_moved = 0; trap_gone_after = 700;
+    CHECK(call(CIUKI_SYS_WRITE, fd, trap_window, 4000, 0, 0) == 700 && file_fd(client, fd)->position == 1700);
+    trap_gone_after = -1;
+    /* a page of the window the process can access is its memory again */
+    unsigned calls = trap_calls;
+    CHECK(!ua_mprotect(u, trap_window, PAGE_SIZE, PROT_READ | PROT_WRITE));
+    CHECK(call(CIUKI_SYS_LSEEK64, fd, 0, 0, SEEK_SET, region) == 0);
+    CHECK(call(CIUKI_SYS_READ, fd, trap_window, 64, 0, 0) == 64 && trap_calls == calls);
+    CHECK(!ua_read(u, actual, trap_window, 64) && !memcmp(actual, expected, 64));
+    CHECK(!ua_trap_set(u, 0, 0) && !u->trap_bytes);
+    CHECK(!file_close(client, fd));
+    CHECK(!ua_munmap(u, region, 5 * PAGE_SIZE));
+    free(expected); free(actual);
+    printf("files trapped window (fx-tdfxfin Part 13): 565 image written from and read into the add-in's window, "
+           "straddling buffer, short counts after the window goes, accessible page, no record EFAULT PASS\n");
+}
 static void test_lifetime_and_legacy(void)
 {
     struct vfs_table table; CHECK(!vfs_table_init(&vfs, &table, 2));
@@ -2380,7 +2467,7 @@ int main(int argc, char **argv)
     client_thread=make_process(proc_supervisor(),&client); g_current=client_thread->task; g_current->state=T_RUNNING;
     client->cwd=space->root; px_retain(client->cwd); client->cwd_retain=px_retain; client->cwd_release=px_release;
     test_security_cwd();
-    test_paths(); test_fds(); test_io(); test_namespace(); test_syscalls(); test_read_interruption(); test_peer_walk_copy(); test_lifetime_and_legacy(); test_overwrite_ctime(); test_concurrent_append(); test_clocks(); test_net_node(); test_session_node(); test_dir_watch(); test_media_node();
+    test_paths(); test_fds(); test_io(); test_namespace(); test_syscalls(); test_read_interruption(); test_peer_walk_copy(); test_trapped_window(); test_lifetime_and_legacy(); test_overwrite_ctime(); test_concurrent_append(); test_clocks(); test_net_node(); test_session_node(); test_dir_watch(); test_media_node();
     test_com_nodes(); test_lpt_nodes(); test_drm_node(); test_uname(); test_optical_native();
     test_launch_reads(); test_launch_throughput(); test_launch_sparse(); test_launch_pe_view(); test_paged_image();
     test_registry_commit(); test_setup_metadata(); test_file_info(); test_cleanup_remove_match();

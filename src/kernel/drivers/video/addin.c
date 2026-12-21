@@ -163,15 +163,17 @@ void display_addin_display_event(uint32_t pid, const char *reason)
         kmod_leave(b);
     }
 }
-bool display_addin_user_fault(struct proc_thread *t, struct trap_frame *tf, uint32_t address)
+bool display_addin_user_fault(struct proc_thread *t, struct trap_frame *tf, uint32_t *address)
 {
     bool done=false;
     /* An add-in that claimed the fault may instead name the exception the
-     * instruction raised (tf->vector, ciuki/user_trap.h); none is asked after. */
+     * instruction raised (tf->vector, ciuki/user_trap.h); none is asked after.
+     * Part 13 (review r1 finding 13): the method is read only inside the
+     * binding (kmod_enter), never from an entry being unloaded. */
     for (unsigned i=0;i<ARRAY_SIZE(entries) && !done && tf->vector==14;i++) {
         struct kmod_binding b=entries[i].binding;
-        if (!entries[i].ops || !entries[i].ops->user_fault || !kmod_enter(b)) continue;
-        done=entries[i].ops->user_fault(t,tf,address);
+        if (!entries[i].ops || !kmod_enter(b)) continue;
+        if (entries[i].ops->user_fault) done=entries[i].ops->user_fault(t,tf,address);
         kmod_leave(b);
     }
     return done;
@@ -182,11 +184,24 @@ int display_addin_user_step(struct proc_thread *t, struct trap_frame *tf, uint32
     /* fx-tdfxfin Part 12: the board whose window armed the copy completes it */
     for (unsigned i=0;i<ARRAY_SIZE(entries) && !done && tf->vector==1;i++) {
         struct kmod_binding b=entries[i].binding;
-        if (!entries[i].ops || !entries[i].ops->user_step || !kmod_enter(b)) continue;
-        done=entries[i].ops->user_step(t,tf,cr2);
+        if (!entries[i].ops || !kmod_enter(b)) continue;
+        if (entries[i].ops->user_step) done=entries[i].ops->user_step(t,tf,cr2);
         kmod_leave(b);
     }
     return done;
+}
+int display_addin_user_access(struct uaddr *u, uint32_t va, void *buffer, uint32_t bytes, bool write, uint32_t *done)
+{
+    int result=-EFAULT;
+    /* fx-tdfxfin Part 13 (review r1 finding 5): the board whose trapped
+     * window holds [va, va + bytes) moves a syscall buffer's bytes */
+    for (unsigned i=0;i<ARRAY_SIZE(entries) && result==-EFAULT;i++) {
+        struct kmod_binding b=entries[i].binding;
+        if (!entries[i].ops || !kmod_enter(b)) continue;
+        if (entries[i].ops->user_access) result=entries[i].ops->user_access(u,va,buffer,bytes,write,done);
+        kmod_leave(b);
+    }
+    return result;
 }
 void display_addin_power_down(void)
 {

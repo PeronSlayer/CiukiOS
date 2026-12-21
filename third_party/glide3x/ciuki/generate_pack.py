@@ -25,7 +25,8 @@ def render():
         body = body.replace('endline += stride_dest;\n      dst += stride_diff;',
                             'dst += stride_diff;\n      if (dst < end) endline += stride_dest;')
         if name == 'hwcCopyBuffer1555Dithered':
-            assert 'rshift = 8 - aaShift;' in body
+            if 'rshift = 8 - aaShift;' not in body:
+                raise ValueError('hwcCopyBuffer1555Dithered: original red shift not found')
             body = body.replace('rshift = 8 - aaShift;','rshift = 7 - aaShift;')
         parts.append(body)
     body = function(text,'hwcAAReadRegion')
@@ -43,11 +44,13 @@ def render():
 
 def main():
     sums = dict(row.split('  ',1)[::-1] for row in (ROOT/'SHA256SUMS').read_text().splitlines())
-    assert hashlib.sha256((ROOT/SOURCE).read_bytes()).hexdigest()==sums[SOURCE]
+    if hashlib.sha256((ROOT/SOURCE).read_bytes()).hexdigest()!=sums[SOURCE]:
+        raise SystemExit(f'{SOURCE}: SHA-256 does not match SHA256SUMS')
     target=ROOT/'ciuki/gen/napalm_pack_upstream.c'
     code='\n'.join(line.rstrip() for line in render().splitlines())+'\n'
     if '--check' in sys.argv:
-        assert target.read_text()==code, 'stale original packer view'
+        if target.read_text()!=code:
+            raise SystemExit('stale original packer view')
     else:
         target.write_text(code)
     print('Glide final SLI/AA original packers and dispatcher PASS')

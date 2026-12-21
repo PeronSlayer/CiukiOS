@@ -8,7 +8,7 @@
  * sst1/init/initvg = Voodoo Graphics), including the DAC access, detection
  * and clock programming: Glide's original sst1InitComputeClkParams and
  * gamma arithmetic execute on the private integer-only math closure.
- * voodoo_clocks.inc remains a host-verified reference for their outputs.
+ * tests/host/voodoo_clocks.inc is the host reference for their outputs.
  * sstfb.c supplies
  * only the final VCLK/initEnable writes of its shutdown. */
 #include "voodoo_hw.h"
@@ -206,28 +206,20 @@ static int dac_detect(struct voodoo_board *b)
     b->original_dac = type;
     return 0;
 }
-/* PLL parameters (round 2 point 2): sst1InitComputeClkParams (cvg
- * dac.c:537-582) picks the TI search for a TI DAC and the AT&T search for
- * AT&T and ICS boards; Voodoo Graphics has only the AT&T search. The
- * floating-point searches run on the build host (voodoo_clocks.inc, checked
- * by tests/host/test_voodoo.py); the Canopus branch is unreachable
- * (fbiInit5[8:5] is 4 bits, CANOPUS_ID is 0x10, canopus.h:30). */
-#include "voodoo_clocks.inc"
-const struct voodoo_clk *voodoo_clock_params(enum voodoo_chip chip, enum voodoo_dac dac, uint32_t khz)
-{
-    bool ti = chip == VOODOO_CVG && dac == VOODOO_DAC_TI;
-    const struct voodoo_clk *t = ti ? voodoo_clk_ti : voodoo_clk_att;
-    size_t n = ti ? sizeof(voodoo_clk_ti) / sizeof(*t) : sizeof(voodoo_clk_att) / sizeof(*t);
-    for (size_t i = 0; i < n; i++)
-        if (t[i].khz == khz) return &t[i];
-    return 0;
-}
+/* PLL parameters: the original sst1InitComputeClkParams (cvg
+ * dac.c:537-582; TI search for a TI DAC, AT&T search for AT&T and ICS
+ * boards, Voodoo Graphics AT&T only) runs at run time on the private
+ * integer-only math closure (voodoo_upstream.h), including the Canopus
+ * integer branch that the generated wrapper reaches through the original
+ * fbiInit7 identity bit (ciuki/PATCHES.md). fx-tdfxfin Part 13 (review r1
+ * finding 15): the host-computed table of the same searches is a test
+ * fixture (tests/host/voodoo_clocks.inc), not kernel data. */
 static void clk_record(struct voodoo_pll *p, const struct voodoo_clk *c)
 {
     *p = (struct voodoo_pll){.m = c->m, .n = c->n, .p = c->p, .l = c->l, .ib = c->ib, .khz = c->khz};
 }
 /* Original complete per-chip indexed DAC, PLL and video-mode routines.
- * Clocks are the original search's host-verified integer outputs above. */
+ * Clocks are the original search's integer outputs computed at run time. */
 static int builtin_program(struct voodoo_board *b, enum cg_ini_program kind,
                            const struct voodoo_clk *clock, bool video16)
 {
@@ -768,10 +760,17 @@ int voodoo_video_close(struct voodoo_board *b)
         vinit_cvg_sst1InitVideoShutdown(&u, &u, true);
         if (!b->fault) b->vga = true;
     } else {
-        wreg(b, VR_FBIINIT1, (rreg(b, VR_FBIINIT1) & ~(VD_VIDEO_DATA_OE_EN | VD_VIDEO_DCLK_OE_EN | VD_VIDEO_HVSYNC_OE_EN)) |
-             VD_VIDEO_BLANK_EN);
-        (void)status(b);
-        voodoo_relay(b, true);
+        /* fx-tdfxfin Part 13 (review r1 finding 15): Voodoo Graphics has
+         * no video-only shutdown (initvg has no sst1InitVideoShutdown);
+         * upstream closes through the original sst1InitShutdown
+         * (sst1/init/initvg/sst1init.c:674-760): video reset and blank,
+         * graphics reset, VGA pass-through, the 30 MHz low-power clock. A
+         * missing optional 30 MHz INI entry fails only that last step, as
+         * in voodoo_board_shutdown. */
+        struct voodoo_init u = vinit_begin(b);
+        const int ok = vinit_sst1_sst1InitShutdown(&u, &u);
+        if (!ok && !b->fault && !u.shutdown_clock_missing) fail(b, -EIO_, "video_close");
+        if (!b->fault) b->vga = true;
     }
     b->video_on = false;
     b->mode = 0;

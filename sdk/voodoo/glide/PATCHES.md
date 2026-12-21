@@ -1,5 +1,21 @@
 # Glide3x and Glide2x sst1/cvg — changes to upstream (fx-voodoo12 rounds 2-4)
 
+## fx-tdfxfin Part 13: sst1 write-region lock and retired operands (2026-12-21)
+
+The pin and the vendored files/hashes are unchanged.
+
+| Patch | Change in this part |
+| --- | --- |
+| 0003, 0007 | Regenerated. sst1 `grLfbWriteRegion` brackets its own `grLfbLock`/`grLfbUnlock` with `ciuki_glide_lfb_region(1)`/`(0)`, and the lock hooks receive `ciuki_glide_lfb_in_region()` where they received 0: the region's lock is marked as cvg's `fifoLfbP` marks the region paths of patches 0004/0008. Its pointer never reaches the application, so the glue does not count the lock and keeps its stores buffered as records in program order instead of one RECORDS call per store (about 150k for a full-screen region before, review r1 finding 18). While an application lock is held, the stores go out once at the region's end, before the application's next trapped access. The notices carry "revised 2026-12-21" and name Part 13. |
+
+The glue's `grLfbUnlock` hook also asks the kernel for the first trapped
+operand it retired during the lock (`CM_VOODOO_LFB_CHECK`, voodoo_wire.h):
+under the Windows 98 rule of `ciuki/user_trap.h` an operand the owner
+refuses is dropped (a load reads 0) and the program keeps running, and the
+session reports the failure at the unlock (review r1 finding 4).
+`tests/host/voodoo_glide_test.c` `scenario_locks` items 13 and 14 cover
+both changes.
+
 ## fx-tdfxfin Part 11: trapped returned-pointer LFB (2026-12-21)
 
 The original pin remains 2f226f0f9225ce8ee83e6a4a7042981e719d19ee and the
@@ -203,11 +219,11 @@ calls Glide; they are not modified Glide files.
 | --- | --- | --- | --- |
 | `0001-sst1-store-seam.patch` | `glide3x/sst1/incsrc/sst.h:1042-1047` | Under `CIUKI_GLIDE_SEAM`, `GET`, `GET16`, `SET`, `SET16`, `SETF` become `CIUKI_GLIDE_GET/SET/SETF` (`ciuki_glide_seam.h`): calls into the glue with the lvalue's address and size. Without the define the upstream macros are unchanged. | Glide sst1 writes registers, LFB and texture space of the board directly through these macros (`fxglide.h` `GR_SET`/`GR_GET`, `gtexdl.c`, `glfb.c`); on CiukiOS the board belongs to the kernel, which verifies every store (`voodoo_verify.h`). |
 | `0002-cvg-store-seam.patch` | `glide3x/cvg/incsrc/fxhal.h:110-116` | The same for `GET8`, `GET16`, `GET`, `SET8`, `SET16`, `SET`, `SETF`. | Glide cvg writes its command-FIFO packets (`fxglide.h` `REG_GROUP_*`, `STORE_FIFO*`, `TRI_*`, `FIFO_LINEAR_WRITE_*`, `fifo.c` wrap jump) and reads the read pointer and status through these macros. |
-| `0003-sst1-lfb-window.patch` | `glide3x/sst1/glide3/src/glfb.c` `grLfbLock`, `grLfbUnlock` | `grLfbLock` calls `ciuki_glide_lfb_locked` with its result; `grLfbUnlock` calls `ciuki_glide_lfb_unlock` (Part 11: no refusal hook). | `grLfbLock` hands the application `gc->lfb_ptr`, which it reads and writes with plain loads and stores, not through the macros (Mesa's `drivers/glide/fxddspan.c` spans, `fxdd.c`). Part 11: those accesses fault in the reserved LFB range and the kernel executes them on the board; the hooks only order Glide's own stores around the lock. |
+| `0003-sst1-lfb-window.patch` | `glide3x/sst1/glide3/src/glfb.c` `grLfbLock`, `grLfbUnlock`, `grLfbWriteRegion` | `grLfbLock` calls `ciuki_glide_lfb_locked` with its result; `grLfbUnlock` calls `ciuki_glide_lfb_unlock` (Part 11: no refusal hook). Part 13: `grLfbWriteRegion` marks its own lock (`ciuki_glide_lfb_region`), which the hooks pass as their `fifo_path`, as 0004 passes `fifoLfbP`. | `grLfbLock` hands the application `gc->lfb_ptr`, which it reads and writes with plain loads and stores, not through the macros (Mesa's `drivers/glide/fxddspan.c` spans, `fxdd.c`). Part 11: those accesses fault in the reserved LFB range and the kernel executes them on the board; the hooks only order Glide's own stores around the lock. |
 | `0004-cvg-lfb-window.patch` | `glide3x/cvg/glide3/src/glfb.c` `grLfbLock`, `grLfbUnlock` | The same; the hooks also receive `fifoLfbP` (the command-FIFO path of `grLfbWriteRegion`/`grLfbReadRegion`), whose locks Glide uses internally and the glue does not count. | As 0003. |
 | `0005-g2-sst1-store-seam.patch` (2026-11-26, round 3) | `glide2x/sst1/incsrc/sst.h:1043-1047` | As 0001 on the Glide2x sst1 tree. | Glide 2 API for Glide games (`glide2x.dll`): the same board access. |
 | `0006-g2-cvg-store-seam.patch` (round 3) | `glide2x/cvg/incsrc/fxhal.h:110-116` | As 0002 on the Glide2x cvg tree. | As 0005. |
-| `0007-g2-sst1-lfb-window.patch` (round 3) | `glide2x/sst1/glide/src/glfb.c` `grLfbLock`, `grLfbUnlock` | As 0003. | As 0003. |
+| `0007-g2-sst1-lfb-window.patch` (round 3) | `glide2x/sst1/glide/src/glfb.c` `grLfbLock`, `grLfbUnlock`, `grLfbWriteRegion` | As 0003. | As 0003. |
 | `0008-g2-cvg-lfb-window.patch` (round 3) | `glide2x/cvg/glide/src/glfb.c` `grLfbLock`, `grLfbUnlock` | As 0004 (with `fifoLfbP`). | As 0003. |
 
 Patches 0005-0008 carry the dated notice of 2026-11-26 (round 3) in the changed copies; the Glide2x files are vendored from

@@ -51,7 +51,7 @@ def run(argv, **kw):
 # x87 arithmetic (as the 1998 x86 builds) and once with SSE single precision;
 # both must agree, and the result must equal voodoo_clocks.inc.
 GLIDE = ROOT / 'third_party/glide3x'
-CLOCKS_INC = VOODOO / 'voodoo_clocks.inc'
+CLOCKS_INC = ROOT / 'tests/host/voodoo_clocks.inc'  # test fixture (fx-tdfxfin Part 13)
 
 
 def glide_sums():
@@ -192,7 +192,9 @@ def clocks_inc_text(table):
            ' * PLL parameters of the 3dfx Glide3x init library for every clock the',
            ' * owner programs (fx-voodoo12 round 2): the integers that Glide\'s',
            ' * floating-point searches compute, as facts with their citation (f7-28',
-           ' * rule); no Glide code is in the kernel. Generated and re-checked by',
+           ' * rule). A host test fixture (fx-tdfxfin Part 13): the kernel runs the',
+           ' * original searches at run time; the host tests compare its results with',
+           ' * this table (tests/host/voodoo_clocks.h). Generated and re-checked by',
            ' * tests/host/test_voodoo.py (--write-clocks), which compiles the routines',
            ' * verbatim from the vendored, hash-checked files with x87 arithmetic, as',
            ' * every shipped x86 Glide build (an SSE single-precision run differs only',
@@ -426,7 +428,8 @@ class VoodooOwner(unittest.TestCase):
         for field in ('.token = CIUKI_DRM_VOODOO_TOKEN', '.bind = voodoo_bind', '.query = voodoo_query',
                       '.stop = voodoo_stop', '.call = voodoo_render3d_call',
                       '.process_exit = voodoo_process_exit', '.display_event = voodoo_display_event',
-                      '.power_down = voodoo_power_down'):
+                      '.power_down = voodoo_power_down', '.user_fault = voodoo_user_fault',
+                      '.user_step = voodoo_user_step', '.user_access = voodoo_user_access'):
             self.assertIn(field, descriptor)
         table = (kernel / 'drivers/video/addin.c').read_text()
         self.assertIn('{.stub_id="voodoo", .token=CIUKI_DRM_VOODOO_TOKEN, .binding=KMOD_BINDING_NONE},', table)

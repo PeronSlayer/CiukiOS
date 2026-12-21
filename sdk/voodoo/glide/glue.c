@@ -51,7 +51,8 @@
  *    Glide's contract: grLfbUnlock ends the pointer's validity) still reaches
  *    the board in instruction order, but not ordered against Glide stores
  *    still buffered after the unlock. The locks of Glide's own region paths
- *    (cvg fifoLfbP) never hand out the pointer and are not counted.
+ *    (cvg fifoLfbP; sst1 grLfbWriteRegion, marked the same way since
+ *    fx-tdfxfin Part 13) never hand out the pointer and are not counted.
  * 4. Environment (round 3): Glide3x/Glide2x cvg's sst1InitGetenv order,
  *    environment then the Voodoo2 control panel's registry keys
  *    (cm_voodoo_glide_getenv, io.registry). Continuation 11 adds the
@@ -178,6 +179,7 @@ static uint32_t packet_words(const uint32_t *p, uint32_t avail)
 /* ---- LFB (fx-tdfxfin Part 11) ------------------------------------------ */
 static struct {
     uint32_t locks;                          /* application locks held (not the fifoLfbP region paths) */
+    uint32_t region;                         /* inside sst1 grLfbWriteRegion's own lock (Part 13) */
     uint16_t *scratch;                       /* READ_BUFFER replies of cm_voodoo_glide_read */
 } lfb;
 
@@ -414,18 +416,37 @@ static void store(volatile void *address, uint32_t value, uint32_t bytes)
     }
 }
 /* While an application lock is held its pointer's accesses run on the board
- * at once (trapped): each of Glide's stores goes out at once too. */
+ * at once (trapped): each of Glide's stores goes out at once too, except
+ * inside sst1 grLfbWriteRegion, where no application access can run
+ * between them (ciuki_glide_lfb_region sends them at the end). */
 void ciuki_glide_set(volatile void *address, unsigned int value, unsigned int size)
 {
     store(address, value, size & 0xffu);
-    if (lfb.locks) { stream_flush(); STAT(lfb_sync_flushes); }
+    if (lfb.locks && !lfb.region) { stream_flush(); STAT(lfb_sync_flushes); }
 }
 void ciuki_glide_set_float(volatile void *address, float value)
 {
     uint32_t bits;
     memcpy(&bits, &value, 4);
     store(address, bits, 4u);
+    if (lfb.locks && !lfb.region) { stream_flush(); STAT(lfb_sync_flushes); }
+}
+/* fx-tdfxfin Part 13 (review r1 finding 18): sst1 grLfbWriteRegion's own
+ * lock (patches 0003/0007), marked as cvg's fifoLfbP marks its region
+ * paths. Its pointer never reaches the application, so its stores stay
+ * buffered as records in program order (one RECORDS call per stream
+ * buffer instead of one per store: about 150k calls for a full-screen
+ * region before). While an application lock is held they go out once at
+ * the end, before the application's next trapped access. */
+void ciuki_glide_lfb_region(int begin)
+{
+    if (begin) { lfb.region = 1; return; }
+    lfb.region = 0;
     if (lfb.locks) { stream_flush(); STAT(lfb_sync_flushes); }
+}
+int ciuki_glide_lfb_in_region(void)
+{
+    return lfb.region != 0;
 }
 
 /* Rows [y, y + n) of a colour buffer (CM_VOODOO_READ_BUFFER), width pixels per row. */
@@ -464,6 +485,11 @@ void ciuki_glide_lfb_unlock(int type, int buffer, int fifo_path)
     (void)type; (void)buffer;
     if (fifo_path || !cm_voodoo_glide_opened || !lfb.locks) return;
     lfb.locks--;
+    /* fx-tdfxfin Part 13: a trapped operand the kernel retired (refused,
+     * unsupported, session lost: voodoo_wire.h) did not reach the board;
+     * the session latches it here, as the RAM window's refused stores
+     * latched at this unlock before Part 11. */
+    if (!failed) fail(call(CM_VOODOO_LFB_CHECK, NULL, 0));
 }
 
 /* ---- session helpers for init_*.c ---------------------------------------- */
@@ -531,6 +557,7 @@ static int session_open(const struct cm_voodoo_info *result)
     cm_voodoo_glide_sessions++;
     relay_wanted = (io.open_flags & CM_VOODOO_OPEN_FULLSCREEN) != 0;
     lfb.locks = 0;
+    lfb.region = 0;
     /* Legacy OPEN carries no table. OPEN_VIDEO replaces this legacy seed
      * with the actual loaded control points before a partial table update. */
     for (unsigned i = 0; i < 32; i++) gamma_shadow[0][i] = gamma_shadow[1][i] = gamma_shadow[2][i] = (uint8_t)(i * 255u / 31u);
@@ -650,6 +677,7 @@ int cm_voodoo_glide_close(void)
     int e = call(CM_VOODOO_CLOSE, NULL, 0);
     cm_voodoo_glide_opened = 0;
     lfb.locks = 0;
+    lfb.region = 0;
     free(lfb.scratch);
     lfb.scratch = NULL;
 #if defined(CIUKI_GLIDE_CVG)

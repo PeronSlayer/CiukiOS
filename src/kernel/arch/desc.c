@@ -249,18 +249,23 @@ void arch_tls_switch(uint32_t base, bool native)
 int arch_user_segment(uint16_t selector, uint32_t *base, uint32_t *limit, uint8_t *type)
 {
     unsigned index = selector >> 3;
-    if ((selector & 4u) || (selector & 3u) != 3u || !index || index >= sizeof(gdt) / sizeof(gdt[0])) return -1;
+    /* fx-tdfxfin Part 13: the checks in the order of Intel SDM Vol. 2 MOV
+     * and Vol. 3A 5.7. A data load at CPL3 needs DPL >= max(CPL, RPL), so
+     * DPL 3 whatever the RPL; RPL is the caller's check (SS needs RPL ==
+     * CPL). Presence is tested last: not present is #NP (#SS for SS), not
+     * #GP, and answers -2 with the descriptor's fields filled. */
+    if ((selector & 4u) || !index || index >= sizeof(gdt) / sizeof(gdt[0])) return -1;
     const struct gdt_entry *g = &gdt[index];
     uint8_t access = g->access;
-    /* present, DPL 3, code/data descriptor; refuse expand-down data */
-    if (!(access & 0x80u) || ((access >> 5) & 3u) != 3u || !(access & 0x10u) ||
+    /* DPL 3, code/data descriptor; refuse expand-down data */
+    if (((access >> 5) & 3u) != 3u || !(access & 0x10u) ||
         (!(access & 0x08u) && (access & 0x04u))) return -1;
     uint32_t l = (uint32_t)g->lim0 | ((uint32_t)(g->gran & 0x0fu) << 16);
     if (g->gran & 0x80u) l = (l << 12) | 0xfffu;
     *base = (uint32_t)g->base0 | ((uint32_t)g->base1 << 16) | ((uint32_t)g->base2 << 24);
     *limit = l;
     if (type) *type = access & 0x0fu;
-    return 0;
+    return (access & 0x80u) ? 0 : -2;
 }
 
 /* fx-tdfxfin Part 11 (vm/user_trap.c): what SLDT, STR, SGDT, SIDT and SMSW

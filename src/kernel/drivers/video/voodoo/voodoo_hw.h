@@ -72,14 +72,11 @@ struct voodoo_mode {
 };
 const struct voodoo_mode *voodoo_find_mode(enum voodoo_chip, uint32_t width, uint32_t height, uint32_t refresh);
 
-/* One PLL setting as Glide's sst1InitComputeClkParams computes it
- * (voodoo_clocks.inc): M, N, P and the AT&T/TI loop-filter fields L, IB. */
+/* One PLL setting as Glide's sst1InitComputeClkParams computes it at run
+ * time: M, N, P and the AT&T/TI loop-filter fields L, IB. The host
+ * reference table of the same searches is tests/host/voodoo_clocks.inc. */
 struct voodoo_clk { uint32_t khz; uint8_t m, n, p, l, ib; };
 struct voodoo_pll { uint32_t m, n, p, l, ib, khz; };
-/* Glide's parameters for `khz` on this chip and DAC (the TI search on a
- * Voodoo2 with a TI DAC, the AT&T search otherwise); NULL for a clock the
- * init library never requests. */
-const struct voodoo_clk *voodoo_clock_params(enum voodoo_chip, enum voodoo_dac, uint32_t khz);
 
 #define VOODOO_WAIT_US 200000u      /* one idle wait (upstream: unbounded) */
 #define VOODOO_READ_CAP 4000000u    /* status reads per wait if the clock stops */
@@ -217,7 +214,9 @@ int voodoo_cmdfifo_disable(struct voodoo_board *);
  * inside it. The caller has drained the ring before the lock. */
 int voodoo_lfb_lock(struct voodoo_board *);
 int voodoo_lfb_unlock(struct voodoo_board *);
-/* sst1InitVideoShutdown(switchPassThruToVGA = FXTRUE). */
+/* Voodoo2: sst1InitVideoShutdown(switchPassThruToVGA = FXTRUE). Voodoo
+ * Graphics, which has no video-only shutdown: the original sst1InitShutdown
+ * (fx-tdfxfin Part 13). */
 int voodoo_video_close(struct voodoo_board *);
 /* sst1InitShutdown + sstfb sst_shutdown's final VCLK/initEnable writes.
  * Round 5 (point 1): run at the end of every program's use of the board

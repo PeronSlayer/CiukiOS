@@ -39,6 +39,10 @@ struct voodoo_owner_stats {
     /* fx-tdfxfin Part 11: exact LFB operands (copied seam accesses and
      * intercepted application instructions) and intercepted instructions. */
     uint64_t lfb_stores, lfb_loads, lfb_traps;
+    /* Part 13 (review r1 finding 4): trapped operands retired without
+     * reaching the board (refused, unsupported or lost session). */
+    uint64_t lfb_retired;
+    uint64_t lfb_copies;          /* Part 13: lock holds of kernel copies through the trapped window */
 };
 /* fx-voodoo12 round 3: what Glide's detection found (sst1DeviceInfoStruct
  * fields cm_voodoo_info reports), kept across sessions. */
@@ -78,6 +82,11 @@ struct voodoo_owner {
      * (CM_VOODOO_LFB_TRAP), cleared at every OPEN and session end. */
     uint32_t trap_base;
     bool trap_on;
+    /* Part 13: the first retired trapped operand's error since the last
+     * CM_VOODOO_LFB_CHECK; the binding's once-per-session log flags (review
+     * r1 finding 18). All cleared at every OPEN and CLOSE. */
+    int trap_retired;
+    bool trap_logged, retire_logged;
 };
 /* Identity only (sstfb_id_tbl: 121a:0001, 121a:0002); no hardware access. */
 int voodoo_owner_claim(struct voodoo_owner *, const struct voodoo_io *, uint16_t device, uint8_t revision,
@@ -108,13 +117,27 @@ int voodoo_owner_submit(struct voodoo_owner *, uint32_t session, bool packets, c
 /* fx-tdfxfin Part 11: one exact CPU operand on the LFB aperture (offset
  * relative to it; 1, 2 or 4 bytes at any byte offset), in program order.
  * Stores are admitted as the covering RECORDS; loads fence the engine and
- * keep the client's read controls. 0, -EINVAL, -EACCES, -ENODEV or -EPIPE
- * (session lost). *value is the store's data or the load's result. */
+ * keep the client's read controls. 0, -EINVAL (refused: the verifier's
+ * policy or the read layout), -EOPNOTSUPP (no CPU path to the LFB of the
+ * die that owns the operand), -EACCES (another session), -ENODEV (no
+ * session) or -EPIPE (session lost). *value is the store's data or the
+ * load's result. */
 int voodoo_owner_lfb_operand(struct voodoo_owner *, uint32_t session, uint32_t offset, uint32_t bytes, bool store,
                              uint32_t *value);
+/* fx-tdfxfin Part 13 (review r1 finding 4): the operand of an access to the
+ * session's trapped range (an intercepted instruction or a kernel copy of a
+ * syscall buffer, ciuki/user_trap.h). The Windows 98 model: that pointer
+ * is plain board memory and the program keeps running, so -EINVAL,
+ * -EOPNOTSUPP and -EPIPE retire the operand (a store is dropped, a load
+ * reads 0; stats.lfb_retired, trap_retired keeps the first error for
+ * CM_VOODOO_LFB_CHECK) and return 0. -ENODEV and -EACCES are returned: the
+ * fault is delivered. */
+int voodoo_owner_trap_operand(struct voodoo_owner *, uint32_t session, uint32_t offset, uint32_t bytes, bool store,
+                              uint32_t *value);
 /* The session's trapped range covering `address`, as a user_trap_window
- * operand target: true with *base when `session` owns a live session with a
- * registered range containing it. */
+ * operand target: true with *base when `session` owns a live session (or
+ * its own lost one, whose operands retire) with a registered range
+ * containing it. */
 bool voodoo_owner_trap_window(const struct voodoo_owner *, uint32_t session, uint32_t address, uint32_t *base);
 int voodoo_owner_read(struct voodoo_owner *, uint32_t session, const struct cm_voodoo_read *, uint16_t *out,
                       uint32_t out_pixels);

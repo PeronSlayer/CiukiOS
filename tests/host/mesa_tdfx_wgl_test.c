@@ -212,6 +212,29 @@ static void multisample_contract(HDC dc)
         assert(wgl[i] && !strstr(wgl[i], "multisample") && !strstr(wgl[i], "WGL_ARB_pixel_format"));
 }
 
+#ifndef CIUKI_SKIP_H1
+/* An H1 session (Half-Life's GL renderer in one of the chip's modes).
+ * fx-tdfxfin Part 13 (review r1 finding 17): with SLI, each H1 session
+ * compares its own replicated textures on every die at its end, against
+ * the layout of its own mode (HL's request answers D24 at 32 bpp, Z16 at
+ * 16 bpp: mesa_hlgl.inc). */
+static void hl_gl_session(uint16_t device, unsigned bpp)
+{
+#ifdef TDFX_MESA_SLI
+    sli_session_start();
+#endif
+    hl_gl(bpp);
+#ifdef TDFX_MESA_SLI
+    struct tdfx_mesa_config hl;
+    assert(!tdfx_mesa_layout(device, 640, 480, bpp, bpp == 32 ? 24 : 16, heap_first,
+                             model.service->heap_end, &hl));
+    sli_check_textures(&hl);
+    printf("SLI H1 %u bpp session: replicated textures on %u dies PASS\n", bpp, model.owner.chips);
+#else
+    (void)device;
+#endif
+}
+#endif
 static void chip_session(uint16_t device, unsigned bits, const char *name)
 {
     unsigned units = device == 3 ? 1 : 2, depth = bits == 32 ? 24 : 16;
@@ -371,8 +394,8 @@ static void chip_session(uint16_t device, unsigned bits, const char *name)
     /* H1: Half-Life's GL renderer in the chip's modes (Voodoo3 and Banshee
      * render 16 bpp only; the VSA-100 both). */
 #ifndef CIUKI_SKIP_H1
-    if (bits == 32) hl_gl(32);
-    hl_gl(16);
+    if (bits == 32) hl_gl_session(device, 32);
+    hl_gl_session(device, 16);
 #endif
     /* An unqualified owner keeps the software provider. */
     display_bpp = bits;

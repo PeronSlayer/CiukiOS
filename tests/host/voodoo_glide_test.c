@@ -825,6 +825,71 @@ static void scenario_locks(void)
             grSstWinClose(ctx);
         }
     }
+    /* 13. fx-tdfxfin Part 13 (review r1 finding 4): a store past the
+     * screen's width through the returned pointer (what a full-stride
+     * memset of the lock does) is dropped as on Windows 98: the program
+     * keeps running, its other pixels arrive, the owner retires the operand
+     * and grLfbUnlock reports the session failed (CM_VOODOO_LFB_CHECK) */
+    ctx = grSstWinOpen(0, GR_RESOLUTION_640x480, GR_REFRESH_60Hz, GR_COLORFORMAT_ARGB, GR_ORIGIN_UPPER_LEFT, 2, 1);
+    CHECK(ctx != 0);
+    if (ctx) {
+        grRenderBuffer(GR_BUFFER_BACKBUFFER);
+        uint64_t retired = owner.stats.lfb_retired, faults = user_trap_host_stats.faults;
+        CHECK(lock(GR_BUFFER_BACKBUFFER, GR_LFBWRITEMODE_565, GR_ORIGIN_UPPER_LEFT, FXFALSE, &info));
+        uint16_t *p = (uint16_t *)((char *)info.lfbPtr + 62 * info.strideInBytes);
+        p[20] = 0x2222u;
+        p[700] = 0x3333u;                                   /* x 700 >= 640: refused, retired */
+        p[21] = 0x4444u;
+        CHECK(owner.stats.lfb_retired == retired + 1u && user_trap_host_stats.faults > faults);
+        CHECK(!cm_voodoo_glide_error());                    /* reported at the unlock */
+        grLfbUnlock(GR_LFB_WRITE_ONLY, GR_BUFFER_BACKBUFFER);
+        CHECK(cm_voodoo_glide_error() == -22);
+        CHECK(pixel(1, 20, 62) == 0x2222u && pixel(1, 21, 62) == 0x4444u);
+        grSstWinClose(ctx);
+    }
+    /* 14. fx-tdfxfin Part 13 (review r1 finding 18): grLfbWriteRegion's own
+     * lock. sst1 marks it as cvg's fifoLfbP region path (patches 0003/0007):
+     * the lock is not counted and its stores stay buffered instead of one
+     * flush each; with an application read lock held they go out once at
+     * the region's end, so the application's next trapped load reads them. */
+    ctx = grSstWinOpen(0, GR_RESOLUTION_640x480, GR_REFRESH_60Hz, GR_COLORFORMAT_ARGB, GR_ORIGIN_UPPER_LEFT, 2, 1);
+    CHECK(ctx != 0);
+    if (ctx) {
+        grRenderBuffer(GR_BUFFER_BACKBUFFER);
+        static uint16_t region[4][64];
+        for (uint32_t y = 0; y < 4; y++)
+            for (uint32_t x = 0; x < 64; x++) region[y][x] = (uint16_t)((0x0841u * (x + 3u * y)) ^ 0x1234u);
+        uint64_t flushes = cm_voodoo_glide_stats.lfb_sync_flushes, locks = cm_voodoo_glide_stats.lfb_locks;
+        CHECK(grLfbWriteRegion(GR_BUFFER_BACKBUFFER, 8, 70, GR_LFB_SRC_FMT_565, 64, 4, FXFALSE, 128, region));
+        CHECK(cm_voodoo_glide_stats.lfb_sync_flushes == flushes && cm_voodoo_glide_stats.lfb_locks == locks);
+        grFinish();
+        unsigned wrong = 0;
+        for (uint32_t y = 0; y < 4; y++)
+            for (uint32_t x = 0; x < 64; x++) wrong += pixel(1, 8 + x, 70 + y) != region[y][x];
+        CHECK(!wrong);
+        if (!CHIP_CVG) {
+            GrLfbInfo_t r;
+            r.size = sizeof(r);
+            CHECK(grLfbLock(GR_LFB_READ_ONLY, GR_BUFFER_BACKBUFFER, GR_LFBWRITEMODE_ANY, GR_ORIGIN_UPPER_LEFT, FXFALSE, &r));
+            locks = cm_voodoo_glide_stats.lfb_locks;
+            for (uint32_t y = 0; y < 4; y++)
+                for (uint32_t x = 0; x < 64; x++) region[y][x] ^= 0xffffu;
+            flushes = cm_voodoo_glide_stats.lfb_sync_flushes;
+            CHECK(grLfbWriteRegion(GR_BUFFER_BACKBUFFER, 8, 80, GR_LFB_SRC_FMT_565, 64, 4, FXFALSE, 128, region));
+            CHECK(cm_voodoo_glide_stats.lfb_sync_flushes == flushes + 1u && cm_voodoo_glide_stats.lfb_locks == locks);
+            const uint16_t *row = (const uint16_t *)((const char *)r.lfbPtr + 81 * r.strideInBytes);
+            CHECK(row[8 + 5] == region[1][5] && row[8 + 63] == region[1][63]);
+            grLfbUnlock(GR_LFB_READ_ONLY, GR_BUFFER_BACKBUFFER);
+            grFinish();
+            wrong = 0;
+            for (uint32_t y = 0; y < 4; y++)
+                for (uint32_t x = 0; x < 64; x++) wrong += pixel(1, 8 + x, 80 + y) != region[y][x];
+            CHECK(!wrong);
+        }
+        fprintf(stderr, "  %s write region: one flush per region with an application lock, none without PASS\n",
+                CHIP_NAME);
+        grSstWinClose(ctx);
+    }
     grGlideShutdown();
     cm_voodoo_glide_bind(NULL);
     munmap(w, CM_VOODOO_GLIDE_WINDOW_BYTES);

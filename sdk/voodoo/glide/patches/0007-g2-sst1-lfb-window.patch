@@ -1,19 +1,20 @@
 CiukiOS listed change to Glide2x (sezero/glide 2f226f0f9225ce8ee83e6a4a7042981e719d19ee),
-2026-11-26, fx-voodoo12 round 3, revised 2026-12-21, fx-tdfxfin Part 11; see sdk/voodoo/glide/PATCHES.md.
+2026-11-26, fx-voodoo12 round 3, revised 2026-12-21, fx-tdfxfin Parts 11 and 13; see sdk/voodoo/glide/PATCHES.md.
 Glide2x sst1: as patch 0003 for Glide3x sst1.
 
 --- a/glide2x/sst1/glide/src/glfb.c
 +++ b/glide2x/sst1/glide/src/glfb.c
-@@ -1,3 +1,8 @@
+@@ -1,3 +1,9 @@
 +/* CiukiOS listed change, 2026-11-26, revised 2026-12-21 (sdk/voodoo/glide/PATCHES.md, patch 0007):
 + * grLfbLock/grLfbUnlock tell the CiukiOS glue under CIUKI_GLIDE_SEAM that a lock begins and ends.
++ * fx-tdfxfin Part 13: grLfbWriteRegion marks its own lock, as cvg fifoLfbP marks the region paths.
 + * Notice required by the 3DFX GLIDE Source Code General Public License,
 + * section 3.2(d): this file was changed by the CiukiOS project on the date
 + * above; the change is listed in sdk/voodoo/glide/PATCHES.md. */
  /*
  ** THIS SOFTWARE IS SUBJECT TO COPYRIGHT PROTECTION AND IS OFFERED ONLY
  ** PURSUANT TO THE 3DFX GLIDE GENERAL PUBLIC LICENSE. THERE IS NO RIGHT
-@@ -430,6 +435,14 @@
+@@ -430,6 +436,14 @@
    /* We HAVE to idle on Jr., as out-of-order LFBs are unacceptable */
    if (lockIdle || (_GlideRoot.hwConfig.SSTs[_GlideRoot.current_sst].type == GR_SSTTYPE_SST96))
      grSstIdle();
@@ -23,19 +24,43 @@ Glide2x sst1: as patch 0003 for Glide3x sst1.
 +   * reserved range whose accesses the kernel executes one by one on the
 +   * board (ciuki/user_trap.h): the glue first sends everything Glide
 +   * produced, then keeps its own stores in step until the unlock. */
-+  ciuki_glide_lfb_locked(rv, type, buffer, gc->state.fbi_config.lfbMode, info, 0);
++  ciuki_glide_lfb_locked(rv, type, buffer, gc->state.fbi_config.lfbMode, info, ciuki_glide_lfb_in_region());
 +#endif /* CIUKI_GLIDE_SEAM */
    GR_RETURN( rv );
  } /* grLfbLock */
      
-@@ -471,6 +484,10 @@
+@@ -471,6 +485,10 @@
  #if ( GLIDE_PLATFORM & GLIDE_HW_SST1 )  
    if ( gc->lockPtrs[type] == (FxU32)buffer ) {
      rval = FXTRUE;
 +#ifdef CIUKI_GLIDE_SEAM
 +    /* CiukiOS (notice at the top of this file): the lock ends. */
-+    ciuki_glide_lfb_unlock(type, buffer, 0);
++    ciuki_glide_lfb_unlock(type, buffer, ciuki_glide_lfb_in_region());
 +#endif /* CIUKI_GLIDE_SEAM */
  
      if ( gc->scanline_interleaved == FXTRUE ) {
        GR_SET_EXPECTED_SIZE( 12 );
+@@ -620,6 +638,12 @@
+   
+   info.size = sizeof( info );
+   
++#ifdef CIUKI_GLIDE_SEAM
++  /* CiukiOS (notice at the top of this file): this lock is Glide's own,
++   * as cvg's fifoLfbP region path: its pointer never reaches the
++   * application, so the glue need not send each store at once. */
++  ciuki_glide_lfb_region(1);
++#endif /* CIUKI_GLIDE_SEAM */
+   if ( grLfbLock( GR_LFB_WRITE_ONLY | GR_LFB_NOIDLE, 
+                  dst_buffer, 
+                  writeMode,
+@@ -734,6 +758,10 @@
+   } else {
+     rv = FXFALSE;
+   }
++#ifdef CIUKI_GLIDE_SEAM
++  /* CiukiOS (notice at the top of this file): the region lock ended. */
++  ciuki_glide_lfb_region(0);
++#endif /* CIUKI_GLIDE_SEAM */
+ #elif ( GLIDE_PLATFORM & GLIDE_HW_SST96 )
+   if ( src_format == GR_LFB_SRC_FMT_RLE16 ) {
+     rv = FXFALSE;

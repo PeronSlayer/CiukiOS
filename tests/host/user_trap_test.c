@@ -72,7 +72,11 @@ __asm__(".text\n.globl user_trap_run\nuser_trap_run:\n"
  * ESP), MXZ unmasks #XM divide-by-zero, EDI1 misaligns EDI by one, NOXS
  * reports CR4.OSXSAVE clear to the trapped run, STEP expects the
  * single-step executor */
-enum { SA = 1, SB = 2, DA = 4, DB = 8, AC = 16, REC = 32, MXZ = 64, EDI1 = 128, NOXS = 256, STEP = 512 };
+enum { SA = 1, SB = 2, DA = 4, DB = 8, AC = 16, REC = 32, MXZ = 64, EDI1 = 128, NOXS = 256, STEP = 512, WIDE = 1024,
+       EDI7 = 2048 };
+/* Part 13: WIDE, one indivisible instruction above the call's operand
+ * budget (FXSAVE/FXRSTOR); EDI7 moves EDI 0x700 bytes up (window to
+ * window copies) */
 #define F_ALL 0x8d5u                       /* OF SF ZF AF PF CF */
 struct tcase { const char *name; void (*snippet)(void); unsigned areas; uint32_t flags; uint32_t eax, ebx, ecx, edx;
                unsigned feature; int window_vector; };
@@ -172,6 +176,16 @@ SNIP(maskmovdqu, "maskmovdqu %xmm1, %xmm2")
 SNIP(clflush, "clflush 0x40(%esi)")
 SNIP(paddb_mem, "paddb 0x10(%esi), %mm0")
 SNIP(addps_mem, "addps 0x40(%esi), %xmm1")
+
+/* Part 13 (review r1 findings 3, 6, 8): long window loops, a burst
+ * store into read-only memory, a segment load with RPL 0 */
+SNIP(budget_stos, "rep stosl")
+SNIP(budget_movs, "rep movsl")
+SNIP(budget_loop, "1:\nmovl %eax, (%edi)\naddl $4, %edi\ndecl %ecx\njnz 1b")
+SNIP(budget_copy, "1:\nmovl (%esi), %eax\nmovl %eax, (%edi)\naddl $4, %esi\naddl $4, %edi\ndecl %ecx\njnz 1b")
+SNIP(budget_movq, "1:\nmovq %mm1, (%edi)\naddl $8, %edi\ndecl %ecx\njnz 1b")
+SNIP(store_split, "movl %eax, 0x10(%esi)\nmovl %ebx, (%edi)")
+SNIP(seg_rpl0, "movw 0xca(%esi), %es\nmovw %es, %cx\npushl %ds\npopl %es")
 
 /* Part 12: the single-step executor's forms */
 void far_jmp_target(void);
@@ -364,6 +378,15 @@ static const struct tcase table[] = {
     {"rep movsd from window", snip_movs_from, SA | DB, 0, 0, 0, 9, 0, NONE, -1},
     {"rep movsd to window", snip_movs_to, SB | DA, 0, 0, 0, 9, 0, NONE, -1},
     {"rep stosd", snip_stos, DA, 0, 0x01020304, 0, 7, 0, NONE, -1},
+    /* Part 13 (review r1 finding 3): every call within USER_TRAP_ELEMENTS
+     * window operands; the loops resume natively and fault again */
+    {"budget: rep stosd 900", snip_budget_stos, DA, 0, 0x01020304, 0, 900, 0, NONE, -1},
+    {"budget: rep movsd window to window", snip_budget_movs, SA | DA | EDI7, 0, 0, 0, 400, 0, NONE, -1},
+    {"budget: store loop", snip_budget_loop, DA, F_ALL, 0x0a0b0c0d, 0, 600, 0, NONE, -1},
+    {"budget: copy loop window to window", snip_budget_copy, SA | DA | EDI7, F_ALL, 0, 0, 400, 0, NONE, -1},
+    {"budget: movq loop", snip_budget_movq, DA, F_ALL, 0, 0, 300, 0, MMX, -1},
+    /* Part 13 (review r1 finding 8a): a DPL 3 data selector with RPL 0 */
+    {"mov es, RPL 0 selector", snip_seg_rpl0, SA, 0, 0, 0, 0, 0, NONE, -1},
     {"lodsw", snip_lodsw, SA, 0, 0, 0, 0, 0, NONE, -1},
     {"repe cmpsb", snip_cmpsb, SA | DB, F_ALL, 0, 0, 12, 0, NONE, -1},
     {"scasd", snip_scasl, DA, F_ALL, 0x03020100, 0, 0, 0, NONE, -1},
@@ -422,8 +445,8 @@ static const struct tcase table[] = {
     {"pinsrw mm", snip_pinsrw, SA, 0, 0, 0, 0, 0, SSE, -1},
     {"ldmxcsr", snip_ldmxcsr, SA, 0, 0, 0, 0, 0, SSE, -1},
     {"stmxcsr", snip_stmxcsr, SA, 0, 0, 0, 0, 0, SSE, -1},
-    {"fxsave", snip_fxsave, SA, 0, 0, 0, 0, 0, SSE, -1},
-    {"fxrstor", snip_fxrstor, SA, 0, 0, 0, 0, 0, SSE, -1},
+    {"fxsave", snip_fxsave, SA | WIDE, 0, 0, 0, 0, 0, SSE, -1},
+    {"fxrstor", snip_fxrstor, SA | WIDE, 0, 0, 0, 0, 0, SSE, -1},
     {"maskmovq", snip_maskmovq, DA, 0, 0, 0, 0, 0, SSE, -1},
     {"maskmovdqu", snip_maskmovdqu, DA, 0, 0, 0, 0, 0, SSE2, -1},
     {"clflush", snip_clflush, SA, 0, 0, 0, 0, 0, SSE2, -1},
@@ -598,9 +621,11 @@ static uint8_t *window, *ram_a, *ram_b, device[AREA];
 struct op { uint32_t offset; unsigned bytes; bool store; };
 static struct op ops[512];
 static unsigned nops;
+static int operand_fail;                   /* Part 13: the callback's error (a window gone) */
 static int operand(void *ctx, uint32_t offset, unsigned bytes, bool store, uint32_t *value)
 {
     (void)ctx;
+    if (operand_fail) return operand_fail;
     if (offset >= AREA || bytes > AREA - offset) return -22;
     if (nops < sizeof(ops) / sizeof(*ops)) ops[nops++] = (struct op){offset, bytes, store};
     if (store) for (unsigned i = 0; i < bytes; i++) device[offset + i] = (uint8_t)(*value >> (8u * i));
@@ -713,6 +738,7 @@ static void fill(uint8_t *area)
     memcpy(p + 0xb4, &jt, 4); memcpy(p + 0xb8, &null, 2);      /* null selector: #GP(0) */
     memcpy(p + 0xc0, &ds, 2); memcpy(p + 0xc2, &cs, 2); memcpy(p + 0xc4, &gs, 2);
     memcpy(p + 0xc6, &null, 2); memcpy(p + 0xc8, &rpl0, 2);
+    const uint16_t ds0 = ds & 0xfffcu; memcpy(p + 0xca, &ds0, 2);   /* Part 13: DS with RPL 0 */
 }
 
 static void initial(struct state *s, const struct tcase *c, uint32_t a, uint32_t b)
@@ -726,6 +752,7 @@ static void initial(struct state *s, const struct tcase *c, uint32_t a, uint32_t
     s->eflags = 0x202u | 0x1u | 0x40u;      /* IF, CF, ZF set */
     if (c->areas & AC) s->eflags |= 0x40000u;
     if (c->areas & EDI1) s->edi += 1u;
+    if (c->areas & EDI7) s->edi += 0x700u;
     if (c->snippet == snip_paddd_gs) {
         uint32_t gsbase;
         __asm__ volatile("movl %%gs:0, %0" : "=r"(gsbase));
@@ -1025,6 +1052,168 @@ static void unit_checks(void)
     fprintf(stderr, "  %-34s %s\n", "lock prefix refused (unit)", ok ? "ok" : "MISMATCH");
 }
 
+/* ---- Part 13: review r1 findings 6, 7, 8 -------------------------------- */
+static uint8_t *ram_ro;                    /* two pages: read/write, then read-only */
+static bool same_fault(const char *name, const struct user_trap_host_stats *n, const struct user_trap_host_stats *t,
+                       uint32_t a)
+{
+    uint32_t base = (uint32_t)(uintptr_t)window;
+    bool ok = n->fault_address == t->fault_address && n->fault_err == t->fault_err && n->fault_eip == t->fault_eip &&
+              n->fault_ecx == t->fault_ecx && n->fault_edi == t->fault_edi &&
+              (n->fault_esi == t->fault_esi || n->fault_esi - a == t->fault_esi - base);
+    if (!ok)
+        fprintf(stderr, "  %s: fault native cr2 %08x err %x eip %08x ecx %08x esi %08x edi %08x, trapped %08x %x %08x "
+                "%08x %08x %08x\n", name, n->fault_address, n->fault_err, n->fault_eip, n->fault_ecx, n->fault_esi,
+                n->fault_edi, t->fault_address, t->fault_err, t->fault_eip, t->fault_ecx, t->fault_esi, t->fault_edi);
+    return ok;
+}
+/* One instruction at `code` with ESI at `esi`, executed directly on the
+ * window w (no signal): the kernel hook's call. */
+static bool direct(const uint8_t *code, unsigned n, uint32_t esi, uint32_t address, const struct user_trap_window *w,
+                   struct trap_frame *tf, struct user_trap_result *r)
+{
+    memset(unit_code, 0x90, sizeof(unit_code));
+    memcpy(unit_code, code, n);
+    uint16_t cs, ds, es, fs, gs, ss;
+    __asm__ volatile("movw %%cs, %0\n\tmovw %%ds, %1\n\tmovw %%es, %2\n\tmovw %%fs, %3\n\tmovw %%gs, %4\n\tmovw %%ss, %5"
+                     : "=r"(cs), "=r"(ds), "=r"(es), "=r"(fs), "=r"(gs), "=r"(ss));
+    *tf = (struct trap_frame){.gs = gs, .fs = fs, .es = es, .ds = ds, .esi = esi, .eax = 0xaabbccddu,
+                              .ecx = 0x01020304u, .vector = 14, .err = 6, .eip = (uint32_t)(uintptr_t)unit_code, .cs = cs,
+                              .eflags = 0x202u, .user_esp = (uint32_t)(uintptr_t)&unit_memory, .user_ss = ss};
+    nops = 0;
+    return user_trap_execute((const struct uaddr *)(const void *)&unit_memory, tf, address, w, r);
+}
+static void part13_tests(void)
+{
+    struct state n, t;
+    /* finding 8c: rep movsd from the window into memory that turns
+     * read-only at the fifth element: the page fault names that element
+     * (its page not yet paged in, then resident: P clear, then set) */
+    for (unsigned resident = 0; resident < 2u; resident++) {
+        cases++;
+        const struct tcase c = {resident ? "rep movsd into a resident read-only page" : "rep movsd into a read-only page",
+                                snip_movs_from, SA, 0, 0, 0, 9, 0, NONE, -1};
+        uint8_t native_ro[16];
+        if (resident) { volatile uint8_t touch = ram_ro[AREA]; (void)touch; }
+        fill(ram_a); memset(ram_ro, 0x11, 4096);
+        initial(&n, &c, (uint32_t)(uintptr_t)ram_a, 0);
+        n.edi = (uint32_t)(uintptr_t)ram_ro + 4096u - 16u;
+        int vn = run(&n, snip_movs_from);
+        const struct user_trap_host_stats ns = user_trap_host_stats;
+        memcpy(native_ro, ram_ro + 4096 - 16, 16);
+        fill(device); memset(ram_ro, 0x11, 4096);
+        initial(&t, &c, (uint32_t)(uintptr_t)window, 0);
+        t.edi = n.edi;
+        int vt = run(&t, snip_movs_from);
+        bool ok = vn == 14 && vt == 14 && same_fault(c.name, &ns, &user_trap_host_stats, (uint32_t)(uintptr_t)ram_a) &&
+                  ns.fault_address == (uint32_t)(uintptr_t)ram_ro + 4096u && ns.fault_ecx == 5u &&
+                  ns.fault_err == (resident ? 7u : 6u) && !memcmp(native_ro, ram_ro + 4096 - 16, 16);
+        if (!ok) failures++;
+        fprintf(stderr, "  %-34s %s vector=%d cr2=+%x err=%x ecx=%u\n", c.name, ok ? "ok" : "MISMATCH", vt,
+                user_trap_host_stats.fault_address - (uint32_t)(uintptr_t)ram_ro, user_trap_host_stats.fault_err,
+                user_trap_host_stats.fault_ecx);
+    }
+    /* finding 6 (the reviewer's probe): a window store, then a store
+     * straddling into a read-only page in the same burst: nothing of the
+     * second store is written before its page fault */
+    {
+        cases++;
+        const struct tcase c = {"burst store into a read-only page", snip_store_split, SA, 0, 0x11223344, 0x55667788, 0,
+                                0, NONE, -1};
+        uint8_t native_ro[4];
+        fill(ram_a); memset(ram_ro, 0x11, 4096);
+        initial(&n, &c, (uint32_t)(uintptr_t)ram_a, 0);
+        n.edi = (uint32_t)(uintptr_t)ram_ro + 4096u - 2u;
+        int vn = run(&n, snip_store_split);
+        const struct user_trap_host_stats ns = user_trap_host_stats;
+        memcpy(native_ro, ram_ro + 4096 - 4, 4);
+        uint8_t native_a4[4];
+        memcpy(native_a4, ram_a + 0x110, 4);
+        fill(device); memset(ram_ro, 0x11, 4096);
+        initial(&t, &c, (uint32_t)(uintptr_t)window, 0);
+        t.edi = n.edi;
+        uint64_t resumed = user_trap_host_stats.resumed;
+        int vt = run(&t, snip_store_split);
+        bool ok = vn == 14 && vt == 14 && user_trap_host_stats.resumed > resumed &&
+                  same_fault(c.name, &ns, &user_trap_host_stats, (uint32_t)(uintptr_t)ram_a) &&
+                  !memcmp(native_ro, ram_ro + 4096 - 4, 4) && native_ro[2] == 0x11 && native_ro[3] == 0x11 &&
+                  !memcmp(native_a4, device + 0x110, 4);
+        if (!ok) failures++;
+        fprintf(stderr, "  %-34s %s vector=%d bytes %02x %02x | %02x %02x\n", c.name, ok ? "ok" : "MISMATCH", vt,
+                ram_ro[4092], ram_ro[4093], ram_ro[4094], ram_ro[4095]);
+    }
+    /* finding 6, the fault's own instruction: a store straddling the
+     * window's start writes its ordinary part only after the window part;
+     * a read-only ordinary part faults first, naming its own address */
+    {
+        cases++;
+        uint8_t *edge = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        bool ok = edge != MAP_FAILED && !mprotect(edge + 4096, 4096, PROT_NONE);
+        if (ok) {
+            const uint32_t at = (uint32_t)(uintptr_t)edge + 4096u;
+            const struct user_trap_window w = {at, 4096u, NULL, operand};
+            static const uint8_t store[3] = {0x89, 0x46, 0xfe};          /* mov [esi-2], eax */
+            struct trap_frame tf;
+            struct user_trap_result r;
+            memset(edge, 0x11, 4096);
+            fill(device);
+            operand_fail = -19;                                            /* -ENODEV: the window is gone */
+            ok = !direct(store, 3, at, at, &w, &tf, &r) && tf.vector == 14 && r.error == -19 && r.cr2 == at &&
+                 edge[4094] == 0x11 && edge[4095] == 0x11;
+            operand_fail = 0;
+            ok = ok && direct(store, 3, at, at, &w, &tf, &r) && edge[4094] == 0xdd && edge[4095] == 0xcc &&
+                 device[0] == 0xbb && device[1] == 0xaa && nops == 1 && ops[0].bytes == 2 && ops[0].store;
+            memset(edge, 0x11, 4096);
+            fill(device);
+            ok = ok && !mprotect(edge, 4096, PROT_READ);
+            ok = ok && !direct(store, 3, at, at, &w, &tf, &r) && tf.vector == 14 && nops == 0 && !r.error &&
+                 r.cr2 == at - 2u && tf.err == 7u && device[0] == (uint8_t)0x10;
+        }
+        if (edge != MAP_FAILED) munmap(edge, 8192);
+        if (!ok) failures++;
+        fprintf(stderr, "  %-34s %s\n", "straddling store order (unit)", ok ? "ok" : "MISMATCH");
+    }
+    /* finding 8a/8b: segment loads from the window */
+    {
+        cases++;
+        uint16_t ds;
+        __asm__ volatile("movw %%ds, %0" : "=r"(ds));
+        const uint16_t absent = 0x0053u;                                    /* GDT entry 10, RPL 3 */
+        user_trap_host_absent = absent;
+        struct trap_frame tf;
+        struct user_trap_result r;
+        static const uint8_t mov_es[3] = {0x8e, 0x46, 0x10}, lss[4] = {0x0f, 0xb2, 0x4e, 0x10};
+        fill(device);
+        device[0x110] = (uint8_t)(ds & 0xfffcu); device[0x111] = (uint8_t)(ds >> 8);
+        bool ok = unit_arm(mov_es, 3, &tf, &r) && tf.es == (ds & 0xfffcu);                 /* RPL 0: loaded */
+        device[0x110] = (uint8_t)absent; device[0x111] = 0;
+        ok = ok && !unit_arm(mov_es, 3, &tf, &r) && tf.vector == 11 && tf.err == (absent & 0xfffcu);   /* #NP */
+        device[0x114] = (uint8_t)absent; device[0x115] = 0;
+        ok = ok && !unit_arm(lss, 4, &tf, &r) && tf.vector == 12 && tf.err == (absent & 0xfffcu);      /* #SS */
+        device[0x114] = (uint8_t)(ds & 0xfffcu); device[0x115] = (uint8_t)(ds >> 8);
+        ok = ok && !unit_arm(lss, 4, &tf, &r) && tf.vector == 13 && tf.err == (ds & 0xfffcu);          /* SS RPL 0 */
+        user_trap_host_absent = 0;
+        if (!ok) failures++;
+        fprintf(stderr, "  %-34s %s\n", "segment load RPL, #NP, #SS (unit)", ok ? "ok" : "MISMATCH");
+    }
+    /* finding 7: a system call from the armed copy drops the step and
+     * restores the program's TF */
+    {
+        cases++;
+        static const uint8_t pfadd[5] = {0x0f, 0x0f, 0x46, 0x10, 0x9e};
+        struct trap_frame tf;
+        struct user_trap_result r;
+        fill(device);
+        bool ok = user_trap_host_scratch() && unit_arm(pfadd, sizeof(pfadd), &tf, &r) && r.stepped == 1 &&
+                  (tf.eflags & 0x100u) && user_trap_step_window();
+        tf.eip += 2u;                                                       /* int 0x80 in the rewritten copy */
+        user_trap_step_drop(&tf);
+        ok = ok && !user_trap_step_window() && !(tf.eflags & 0x100u);
+        if (!ok) failures++;
+        fprintf(stderr, "  %-34s %s\n", "step dropped at a syscall (unit)", ok ? "ok" : "MISMATCH");
+    }
+}
+
 int main(int argc, char **argv)
 {
     const char *only = argc > 1 ? argv[1] : NULL;
@@ -1033,7 +1222,9 @@ int main(int argc, char **argv)
     window = mmap(NULL, AREA, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     ram_a = mmap(NULL, AREA, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     ram_b = mmap(NULL, AREA, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (window == MAP_FAILED || ram_a == MAP_FAILED || ram_b == MAP_FAILED) { perror("mmap"); return 1; }
+    ram_ro = mmap(NULL, 2 * AREA, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (window == MAP_FAILED || ram_a == MAP_FAILED || ram_b == MAP_FAILED || ram_ro == MAP_FAILED ||
+        mprotect(ram_ro + AREA, AREA, PROT_READ)) { perror("mmap"); return 1; }
     user_trap_host_install(resolve, NULL);
     user_trap_host_fallback = fallback;
     struct sigaction sa;
@@ -1068,9 +1259,22 @@ int main(int argc, char **argv)
         const struct user_trap_host_stats native_stats = user_trap_host_stats;
         nops = 0;
         uint64_t resumed = user_trap_host_stats.resumed, stepped = user_trap_host_stats.stepped;
+        uint64_t faults = user_trap_host_stats.faults;
+        user_trap_host_stats.max_operands = 0;
         if (c->areas & NOXS) user_trap_host_osxsave = 0;
         int vt = run(&t, c->snippet);
         user_trap_host_osxsave = -1;
+        /* Part 13 (review r1 finding 3): the worst case per executor call */
+        if (user_trap_host_stats.max_operands > USER_TRAP_ELEMENTS && !(c->areas & WIDE)) {
+            fprintf(stderr, "  %s: %u window operands in one call (budget %u)\n", c->name,
+                    user_trap_host_stats.max_operands, USER_TRAP_ELEMENTS);
+            failures++;
+        }
+        if (!strncmp(c->name, "budget:", 7) && user_trap_host_stats.faults - faults < c->ecx / USER_TRAP_ELEMENTS) {
+            fprintf(stderr, "  %s: %llu faults for %u iterations\n", c->name,
+                    (unsigned long long)(user_trap_host_stats.faults - faults), c->ecx);
+            failures++;
+        }
         CHECK(!user_trap_step_window());   /* nothing left armed */
         bool via_step = user_trap_host_stats.stepped > stepped;
         if (c->window_vector >= 0) {
@@ -1121,8 +1325,8 @@ int main(int argc, char **argv)
         if (c->snippet == snip_arpl_adjust)
             CHECK(nops == 2 && !ops[0].store && ops[1].store && ops[1].offset == 0x1c8 && ops[1].bytes == 2);
         if (!ok) failures++;
-        fprintf(stderr, "  %-34s %s vector=%d operands=%u%s\n", c->name, ok ? "ok" : "MISMATCH", vt, nops,
-                via_step ? " stepped" : "");
+        fprintf(stderr, "  %-34s %s vector=%d operands=%u max/call=%u%s\n", c->name, ok ? "ok" : "MISMATCH", vt, nops,
+                user_trap_host_stats.max_operands, via_step ? " stepped" : "");
     }
     /* the width rule on a few exact logs */
     {
@@ -1148,6 +1352,7 @@ int main(int argc, char **argv)
         debug_tests();
         hide_show_tests();
         unit_checks();
+        part13_tests();
     }
     user_trap_host_remove();
     fprintf(stderr, "user-trap: %d cases (%u resumed through the executor, %u through the single-step executor, "

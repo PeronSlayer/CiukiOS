@@ -215,7 +215,18 @@ static int byte_io(struct file_operation *op, const struct trap_frame *tf)
         op->buffer=fs_contig_alloc(bytes);
     } else op->buffer=fs_page_alloc();
     if (!op->buffer) return -ENOMEM;
-    if (write && (err = copy_from_user(op->buffer, tf->ecx, bytes))) return err;
+    /* fx-tdfxfin Part 13 (review r1 finding 5): a buffer in a display
+     * add-in's trapped window (ciuki/uaddr.h ua_trap_set) is copied through
+     * the board; a window that goes away mid-copy makes a short count of
+     * the bytes that arrived, as any partially accessible buffer would. */
+    uint32_t arrived = 0;
+    bool short_copy = false;
+    if (write && (err = copy_from_user_part(op->buffer, tf->ecx, bytes, &arrived))) {
+        if (!arrived) return err;
+        bytes = arrived;
+        short_copy = true;
+        err = 0;
+    }
     struct vfs *v = d->node->space->vfs;
     vfs_lock(v,(write || d->node->ro) && (d->node->volume || d->node->ro) ? vfs_drive_mask(d->node->drive) : 0);
     vfs_tag_locked(v,write ? "write" : "read"); vfs_site_locked(v,"native");
@@ -239,10 +250,17 @@ static int byte_io(struct file_operation *op, const struct trap_frame *tf)
         done = 0;
     }
     if (!write && done) {
-        int copy = copy_to_user(tf->ecx, op->buffer, (uint32_t)done);
-        if (copy) { d->position = saved_position; done = 0; err = copy; }
+        uint32_t copied = 0;
+        int copy = copy_to_user_part(tf->ecx, op->buffer, (uint32_t)done, &copied);
+        if (copy) {
+            /* Part 13: the bytes that reached a trapped window before it
+             * went away are a short read; nothing else counts */
+            d->position = saved_position + (positioned ? 0u : copied);
+            done = copied;
+            err = copy;
+        }
     }
-    if (write && d->node->kind == PX_NULL && !err) done = tf->edx;
+    if (write && d->node->kind == PX_NULL && !err) done = short_copy ? arrived : tf->edx;
     vfs_unlock(v);
     return done ? (int)done : err;
 }

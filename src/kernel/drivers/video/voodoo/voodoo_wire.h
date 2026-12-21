@@ -40,6 +40,7 @@ enum {
     CM_VOODOO_QUERY_VIDEO,     /* copied initialization settings during original discovery */
     CM_VOODOO_LFB_ACCESS,      /* one copied, ordered CPU LFB transaction */
     CM_VOODOO_LFB_TRAP,        /* copied cm_voodoo_lfb_trap: the session's returned-pointer aperture */
+    CM_VOODOO_LFB_CHECK,       /* fx-tdfxfin Part 13: no record; the first retired trapped operand's error, cleared */
 };
 /* Private bus-access boundary. offset is relative to the 4 MiB LFB
  * aperture, never a physical or process pointer. Reads preserve the
@@ -62,7 +63,19 @@ struct cm_voodoo_lfb_access {
  * there executes the instruction in the kernel with each operand inside the
  * range one exact LFB operand (ciuki/user_trap.h), in program order; no
  * device page is mapped into the process. CLOSE and the session's end
- * remove it. */
+ * remove it.
+ * Part 13: the kernel's own copies of the process's buffers (read(2),
+ * write(2), ReadFile/WriteFile and every other syscall buffer) reach the
+ * range the same way, one aligned dword operand at a time (byte and word
+ * operands at the edges), as the processor's own accesses would.
+ * As on Windows 98, where this pointer is plain board memory, a trapped
+ * operand the owner refuses by policy (an LFB store the verifier refuses,
+ * -EINVAL), cannot carry out (-EOPNOTSUPP) or whose session was lost
+ * (-EPIPE) does not stop the program: the store is dropped, the load reads
+ * 0, and the first such error of the session is kept until
+ * CM_VOODOO_LFB_CHECK returns it (Glide's grLfbUnlock: the glue latches it
+ * as the session's failure). Only no session (-ENODEV) or another process's
+ * session (-EACCES) delivers the fault. */
 #define CM_VOODOO_LFB_TRAP_BYTES 0x400000u
 struct cm_voodoo_lfb_trap {
     uint32_t address;

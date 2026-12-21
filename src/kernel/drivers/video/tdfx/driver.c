@@ -384,23 +384,45 @@ static const struct tdfx_io io = {.read = hw_read, .write = hw_write, .now = hw_
 #define TOPO_INIT_ENABLE 0x40u
 #define TOPO_PCI_DECODE 0x48u
 #define TOPO_VIDEO_CTRL0 0x80u
+#define TOPO_VIDEO_CTRL1 0x84u
+#define TOPO_VIDEO_CTRL2 0x88u
 #define TOPO_SLI_LFB_CTRL 0x8cu
+#define TOPO_AA_DEPTH 0x90u
 #define TOPO_AA_LFB_CTRL 0x94u
+#define TOPO_SLI_AA_MISC 0xacu
 #define TOPO_SNOOP 0x00007800u        /* CFG_SNOOP_EN, SNOOP_MEMBASE0_EN, SNOOP_MEMBASE1_EN, SNOOP_SLAVE */
 #define TOPO_MULTI_FUNCTION 0x10000000u /* CFG_MULTI_FUNCTION_DEV: exposes the slaves */
 #define TOPO_ENHANCED_VIDEO 0x00000003u /* CFG_ENHANCED_VIDEO_EN, CFG_ENHANCED_VIDEO_SLV */
 #define TOPO_SLI_LFB 0x1f000000u      /* NUMCHIPS_LOG2, CPU_WR_EN, DPTCH_WR_EN, CFG_SLI_RD_EN */
 #define TOPO_AA_LFB 0x1c000000u       /* CFG_AA_LFB_CPU_WR_EN, DPTCH_WR_EN, RD_EN */
+/* fx-tdfxfin Part 13 (review r1 finding 10): every cfgInitEnable bit the
+ * original disable branch clears (lin_mode.c 1514-1549: SST_ADDRESS_SNOOP_
+ * ENABLE ... SST_INIT_REGISTER_SNOOP_ENABLE, h3defs.h 1911-1922, shifted
+ * by 8), a superset of TDFXDisableSLI's (tdfx_sli.c:24-28, tdfxdefs.h
+ * CFG_SNOOP_* / CFG_SWAP_ALGORITHM / CFG_SWAP_QUICK / CFG_SNOOP_FBIINIT_WR_EN). */
+#define TOPO_INIT_DISABLE 0x4ffff800u
+/* SST_CFG_DAC_HSYNC_TRISTATE | SST_CFG_DAC_VSYNC_TRISTATE (h3defs.h
+ * 2010-2011): what the branch leaves in a slave's cfgVideoCtrl0.
+ * TDFXDisableSLI writes 0 there instead, so both are a normalized slave. */
+#define TOPO_VIDEO_TRISTATE 0x03000000u
 struct topology {
     unsigned dies; uint8_t bus, dev, fn; uint32_t decode, value; const char *reason;
     /* Inherited active state on this board's own dies: function mask and the
      * first die/value found, for the adoption log. */
     unsigned inherited; uint8_t inherited_fn; uint32_t inherited_value; const char *inherited_reason;
 };
+/* The adopted board's topology: start's and enter's snapshot of probe's
+ * reading (adopt), never rewritten by a later eligibility probe (review r1
+ * finding 11: start reads it after board_acquire/board_adopt may yield). */
 static struct topology board = {.dies = 1}, board_logged;
 /* Glide3x h5 IS_NAPALM (minihwc.h:520-524, fxhal.h:51-55): device ids 6..15. */
 static bool napalm(uint32_t device) { return device >= 6 && device <= 15; }
-static const char *die_state(const struct pci_func *f, uint32_t *value)
+/* Active SLI/AA state of a die. Another adapter (own false) is refused only
+ * when it snoops or joins an SLI/AA chain. The board's own dies (own true)
+ * are inherited when the original disable branch would change any field it
+ * writes (Part 13, finding 10): the board is normalized exactly when it is
+ * that branch's fixed point, which a committed adoption leaves behind. */
+static const char *die_state(const struct pci_func *f, bool own, bool slave, uint32_t *value)
 {
     uint32_t init = pci_config(f, TOPO_INIT_ENABLE), video = pci_config(f, TOPO_VIDEO_CTRL0);
     uint32_t sli = pci_config(f, TOPO_SLI_LFB_CTRL), aa = pci_config(f, TOPO_AA_LFB_CTRL);
@@ -408,6 +430,16 @@ static const char *die_state(const struct pci_func *f, uint32_t *value)
     if (video & TOPO_ENHANCED_VIDEO) { *value = video; return "die_video"; }
     if (sli & TOPO_SLI_LFB) { *value = sli; return "die_sli"; }
     if (aa & TOPO_AA_LFB) { *value = aa; return "die_aa"; }
+    if (!own) return 0;
+    if (init & TOPO_INIT_DISABLE) { *value = init; return "die_init"; }
+    if (video & ~(slave ? TOPO_VIDEO_TRISTATE : 0u)) { *value = video; return "die_video"; }
+    if (sli) { *value = sli; return "die_sli"; }
+    if (aa) { *value = aa; return "die_aa"; }
+    static const struct { uint16_t offset; const char *why; } other[] = {
+        {TOPO_VIDEO_CTRL1, "die_video1"}, {TOPO_VIDEO_CTRL2, "die_video2"}, {TOPO_AA_DEPTH, "die_aa_depth"},
+        {TOPO_SLI_AA_MISC, "die_sli_aa_misc"}};
+    for (unsigned i = 0; i < ARRAY_SIZE(other); i++)
+        if ((*value = pci_config(f, other[i].offset))) return other[i].why;
     return 0;
 }
 static void inherit(struct topology *t, const char *why, unsigned fn, uint32_t value)
@@ -453,7 +485,7 @@ static bool topology(const struct pci_func *p, struct topology *t)
         /* Another VSA-100 adapter is not driven, but none may snoop or
          * join an SLI/AA chain either. */
         uint32_t value = 0;
-        const char *why = die_state(o, &value);
+        const char *why = die_state(o, false, false, &value);
         if (why) return refuse_topology(t, why, o, o->fn, value);
     }
     t->dies = !found ? 1u : found == 2u ? 2u : found == 0xeu ? 4u : 0u;
@@ -462,11 +494,11 @@ static bool topology(const struct pci_func *p, struct topology *t)
     if (!napalm(p->device)) return true;
     uint32_t value = pci_config(p, TOPO_INIT_ENABLE);
     if (t->dies == 1 && (value & TOPO_MULTI_FUNCTION)) return refuse_topology(t, "multifunction", p, 0, value);
-    inherit(t, die_state(p, &value), 0, value);
+    inherit(t, die_state(p, true, false, &value), 0, value);
     for (unsigned fn = 1; fn < 4; fn++) if (found & (1u << fn)) {
         struct pci_func f = *p;
         f.fn = (uint8_t)fn;
-        inherit(t, die_state(&f, &value), fn, value);
+        inherit(t, die_state(&f, true, true, &value), fn, value);
     }
     t->decode = pci_config(p, TOPO_PCI_DECODE);
     return true;
@@ -592,6 +624,52 @@ static int board_idle(struct tdfx_engine *e)
     if (!board_binding.active || !board_binding.reserved || board_binding.chips != e->dies) return -EACCES;
     return tdfx_port_napalm_idle(&board_io, board_binding.chips);
 }
+/* fx-tdfxfin Part 13 (review r1 finding 9): the slave's two command FIFO
+ * controls (h3regs cmdBaseSize0/1, BAR0 + 0x80024/0x80054, SST_EN_CMDFIFO
+ * bit 8) read through its firmware BAR0 before mapSlavePhysical moves any
+ * decode. An enabled ring belongs to a writer the kernel does not know
+ * (state_idle refuses it, but only after the relocation, which
+ * board_release then cannot roll back): the board is refused with nothing
+ * written. A slave without memory decode, or whose firmware BAR0 is not a
+ * device range the kernel can lease, cannot be read without a write; the
+ * post-relocation proof (state_idle) stays its only check. */
+static bool slot_idle(int handle, gen_t generation)
+{
+    for (unsigned i = 0; i < NCLAIMS; i++)
+        if (claims[i] == handle && generations[i] == generation) return !mapped[i];
+    return false;
+}
+static int unclaim(unsigned which)
+{
+    if (mapped[which]) vmm_revoke_mmio((void *)mapped[which], window_bytes[which]);
+    mapped[which] = 0;
+    if (claims[which] < 0) return 0;
+    int x = registry_quiesce(claims[which], generations[which], slot_idle);
+    if (!x) x = registry_release(claims[which], generations[which]);
+    if (x) { (void)registry_quarantine(claims[which], generations[which]); x = -EIO; }
+    claims[which] = -1;
+    return x;
+}
+static int slave_rings(unsigned chip)
+{
+    struct pci_func f = board_function(chip);
+    uint32_t command = pci_config(&f, 4), bar0 = pci_config(&f, TOPO_BAR0) & ~15u;
+    unsigned slot = C_SLAVE1 + chip-1;
+    if (command == UINT32_MAX || !(command & 2u) || !bar0 || !extent(bar0, TDFXIOMAPSIZE) || claims[slot] >= 0)
+        return 0;
+    if (claim(slot, RES_MMIO, bar0, TDFXIOMAPSIZE)) { (void)unclaim(slot); return 0; }
+    int e = window(slot, bar0);
+    if (!e) {
+        volatile uint8_t *r = mapped[slot];
+        uint32_t size0 = *(volatile uint32_t *)(r + 0x80024u), size1 = *(volatile uint32_t *)(r + 0x80054u);
+        /* all ones: the die does not answer at this address; no proof */
+        e = size0 != UINT32_MAX && size1 != UINT32_MAX && ((size0 | size1) & 0x100u) ? -EBUSY : 0;
+        if (e) klog("[tdfx] board refused reason=slave_ring at=%02x:%02x.%u value=%08x/%08x fallback=firmware",
+                    f.bus, f.dev, chip, size0, size1);
+    } else e = 0;
+    int x = unclaim(slot);
+    return e ? e : x;
+}
 static int board_acquire(void)
 {
     if (board.dies < 2 && !napalm(adopted->device)) return 0;
@@ -603,6 +681,10 @@ static int board_acquire(void)
             if (v == UINT32_MAX) return -EIO;
             board_binding.saved[chip][i] = v;
         }
+    }
+    for (unsigned chip = 1; chip < board.dies; chip++) {
+        int e = slave_rings(chip);
+        if (e) return e;
     }
     board_binding.active = true;
     int e = 0;
@@ -781,33 +863,51 @@ static bool companion(const struct pci_func *master, const struct pci_func *f)
 }
 
 /* ---- identity ---- */
-static bool probe(const struct pci_func *p)
+/* The board's identity and topology into the caller's *t (read-only). */
+static bool probe_board(const struct pci_func *p, struct topology *t)
 {
     if (!p || p->vendor != 0x121a || !tdfx_ddx_device(p->vendor, p->device) || p->class_code != 3 ||
         (p->header_type & 0x7fu) || p->fn || !(p->command & 2) || (p->bar[0] & 7u) || (p->bar[1] & 7u) ||
         (p->bar[2] & 3u) != 1 || !(p->bar[2] & ~3u))
         return false;
-    struct topology t;
-    bool ok = topology(p, &t);
+    bool ok = topology(p, t);
     /* A multi-function header is the board exposing its slave dies. */
-    if (ok && (p->header_type & 0x80u) && t.dies < 2) ok = refuse_topology(&t, "multifunction", p, 0, p->header_type);
+    if (ok && (p->header_type & 0x80u) && t->dies < 2) ok = refuse_topology(t, "multifunction", p, 0, p->header_type);
     if (!ok) {
         /* One line per distinct refusal: probe runs on every eligibility check. */
-        if (board_logged.reason != t.reason || board_logged.bus != t.bus || board_logged.dev != t.dev ||
-            board_logged.fn != t.fn || board_logged.value != t.value) {
-            board_logged = t;
+        if (board_logged.reason != t->reason || board_logged.bus != t->bus || board_logged.dev != t->dev ||
+            board_logged.fn != t->fn || board_logged.value != t->value) {
+            board_logged = *t;
             klog("[tdfx] board refused reason=%s pci=121a:%04x at=%02x:%02x.%u value=%08x fallback=firmware",
-                 t.reason, p->device, t.bus, t.dev, t.fn, t.value);
+                 t->reason, p->device, t->bus, t->dev, t->fn, t->value);
         }
         return false;
     }
-    board = t;
     return true;
+}
+static bool probe(const struct pci_func *p)
+{
+    struct topology t;
+    return probe_board(p, &t);
+}
+/* fx-tdfxfin Part 13 (review r1 finding 1): the DOS native-mode provider
+ * drives the master with the DDX lease alone, outside the adoption
+ * transaction (enter). It is offered only for a normalized board; an
+ * inherited SLI/AA board the desktop has not adopted keeps the firmware VBE
+ * path, as before Part 11. A committed adoption leaves the board as the
+ * original disable branch leaves it, which reads back normalized. */
+static bool probe_normalized(const struct pci_func *p)
+{
+    struct topology t;
+    return probe_board(p, &t) && !t.inherited;
 }
 static bool adopt(const struct pci_func *p, const struct fb_device *f)
 {
     uint32_t v = bootinfo_get()->display.vram_bytes;
-    if (!probe(p) || (f && (p->bar[1] & ~15u) != f->phys) || !v || v > 0x4000000u || (v & (PAGE_SIZE - 1))) return false;
+    struct topology t;
+    if (!probe_board(p, &t) || (f && (p->bar[1] & ~15u) != f->phys) || !v || v > 0x4000000u || (v & (PAGE_SIZE - 1)))
+        return false;
+    board = t; /* the one snapshot start and enter use */
     /* The subsystem ids select the board's maximum pixel clock in upstream
      * tdfx_device_match (Voodoo3 2000 300 MHz, 3000 350 MHz). */
     xpci = (struct xddx_pci){.vendor = p->vendor, .device = p->device, .revision = p->revision,
@@ -1151,8 +1251,10 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *unus
              a, board.inherited_reason, p->bus, p->dev, board.inherited_fn, board.inherited_value, board.dies,
              board.inherited);
         if (a) {
+            /* A failed rollback leaves decodes unproven: the guard
+             * (fallback) keeps CPU access off until the next boot. */
             if (board_unadopt() || board_release() || release()) {
-                blocked = true; engine.cpu_safe = false; (void)fault("board_rollback_failed");
+                blocked = true; engine.touched = true; engine.cpu_safe = false; (void)fault("board_rollback_failed");
             } else engine.reason = "board_adoption_refused";
             tdfx_arena_trim(&arena);
             return 0;
@@ -1167,8 +1269,13 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *unus
          * an unproved state. */
         if (e == -ETIMEDOUT) { engine.touched = true; engine.cpu_safe = false; (void)fault("engine_timeout"); blocked = true; return 0; }
         engine.reason = ddx.reason ? ddx.reason : "mode_refused";
-        if (board_unadopt()) { blocked = true; (void)fault("board_rollback_failed"); return 0; }
-        (void)release();
+        /* Part 13 (review r1 finding 2): release() begins with the board's
+         * decode rollback (board_release), which can fail; a failure keeps
+         * the claims and mappings, blocks the driver and is recorded. */
+        if (board_unadopt() || release()) {
+            blocked = true; engine.touched = true; engine.cpu_safe = false; (void)fault("board_rollback_failed");
+            return 0;
+        }
         tdfx_arena_trim(&arena); /* lowmem2: no live port block, no backing */
         return 0;
     }
@@ -1176,7 +1283,9 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *unus
     if (!(tdfx_ddx_capabilities(&ddx) & 1) || fbdev_accel_probe(f, activation_probe, (void *)f)) {
         blocked = true;
         if (!engine.quarantined) (void)fault("no_primitive");
-        if (engine.cpu_safe && !tdfx_ddx_stop(&ddx) && !board_unadopt()) (void)release();
+        if (engine.cpu_safe && !tdfx_ddx_stop(&ddx)) {
+            if (board_unadopt() || release()) { engine.cpu_safe = false; (void)fault("board_rollback_failed"); }
+        }
         return 0;
     }
     e = board_binding.active ? 0 : board_acquire(); /* an adopted board is already bound */
@@ -1370,9 +1479,9 @@ static const struct pci_func *single_adapter(void)
         const struct pci_func *p = pci_get(i);
         if (p && p->class_code == 3 && !slave_die(p)) { displays++; found = p; }
     }
-    return displays == 1 && probe(found) ? found : 0;
+    return displays == 1 && probe_normalized(found) ? found : 0;
 }
-static bool mode_adapter(const struct pci_func *p) { return probe(p); }
+static bool mode_adapter(const struct pci_func *p) { return probe_normalized(p); }
 static bool supported(const struct fb_device *f, uint16_t mode)
 {
     const struct dos_video_mode *m = dos_video_mode(mode);
@@ -1405,7 +1514,7 @@ static bool frame_leased(void)
 static int enter(uint16_t mode)
 {
     const struct dos_video_mode *m = dos_video_mode(mode);
-    if (!m || !mode_pci || !adopt(mode_pci, 0)) return -EOPNOTSUPP;
+    if (!m || !mode_pci || !adopt(mode_pci, 0) || board.inherited) return -EOPNOTSUPP;
     if (tdfx_arena_reserve(&arena)) {
         klog("[display] native_tdfx phase=enter mode=%x result=%d reason=arena_no_memory", mode, -ENOMEM);
         return -ENOMEM;

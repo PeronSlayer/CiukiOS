@@ -17,6 +17,7 @@
 #ifdef VOODOO_PRIVATE_LIBM
 #undef pow
 #endif
+#include "voodoo_clocks.h" /* fx-tdfxfin Part 13: host clock reference */
 
 struct event { unsigned kind, at, first, last; };
 struct fixture {

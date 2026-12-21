@@ -80,6 +80,14 @@ int voodoo_buffers_reserve(void)
     return owner_storage ? 0 : -ENOMEM;
 }
 static struct kmutex lock;
+/* Part 13: the task executing a trapped instruction under `lock` (the
+ * fault and step hooks); the kernel-copy path refuses it (the mutex is
+ * not recursive). */
+static struct task *trap_thread;
+/* Part 13 (review r1 finding 5): the session process's space and pid of the
+ * registered trapped window (ua_trap_set), under `lock`; compared only. */
+static const struct uaddr *trap_space;
+static uint32_t trap_pid;
 struct voodoo_endpoint {
     struct pci_func pci;
     int handle;
@@ -499,16 +507,34 @@ static bool trap_range_user(const struct process *p, const void *record, uint32_
  * exact LFB operand per window operand (voodoo_owner_lfb_operand), under the
  * board mutex, in the emulator's processor order. */
 struct trap_target { struct voodoo_owner *o; uint32_t session; };
+/* Part 13 (review r1 finding 4): policy refusals, unsupported operands and a
+ * lost session retire the operand (voodoo_owner_trap_operand). */
 static int trap_operand(void *ctx, uint32_t offset, unsigned bytes, bool store, uint32_t *value)
 {
     struct trap_target *t = ctx;
-    return voodoo_owner_lfb_operand(t->o, t->session, offset, bytes, store, value);
+    return voodoo_owner_trap_operand(t->o, t->session, offset, bytes, store, value);
 }
-static bool trap_logged;
-static bool voodoo_user_fault(struct proc_thread *t, struct trap_frame *tf, uint32_t address)
+/* Once per session each (review r1 finding 18): the first instruction the
+ * executor gave back to the fault path, the first retired operand. */
+static void trap_log(uint32_t pid, const struct trap_frame *tf, uint32_t address, const struct user_trap_result *r,
+                     bool delivered)
 {
-    if (!present || !t || !t->process || !owner_storage || tf->vector != 14) return false;
-    uint32_t pid = t->process->pid, base = 0;
+    struct voodoo_owner *o = owner_storage;
+    if (delivered && !o->trap_logged) {
+        klog("[voodoo] lfb trap pid=%u eip=%08x address=%08x status=%d error=%d", pid, tf->eip, address,
+             r ? r->status : 0, r ? r->error : 0);
+        o->trap_logged = true;
+    }
+    if (o->trap_retired && !o->retire_logged) {
+        klog("[voodoo] lfb retired pid=%u error=%d retired=%llu", pid, o->trap_retired,
+             (unsigned long long)o->stats.lfb_retired);
+        o->retire_logged = true;
+    }
+}
+static bool voodoo_user_fault(struct proc_thread *t, struct trap_frame *tf, uint32_t *cr2)
+{
+    if (!present || !t || !t->process || !owner_storage || !cr2 || tf->vector != 14) return false;
+    uint32_t pid = t->process->pid, base = 0, address = *cr2;
     if (__atomic_load_n(&owner_storage->session, __ATOMIC_RELAXED) != pid) return false;
     kmutex_lock(&lock);
     bool done = false;
@@ -516,13 +542,12 @@ static bool voodoo_user_fault(struct proc_thread *t, struct trap_frame *tf, uint
         struct trap_target target = {owner_storage, pid};
         const struct user_trap_window w = {base, CM_VOODOO_LFB_TRAP_BYTES, &target, trap_operand};
         struct user_trap_result r;
+        trap_thread = task_current();
         done = user_trap_execute(t->process->memory, tf, address, &w, &r);
+        trap_thread = 0;
         owner_storage->stats.lfb_traps++;
-        if (!done && tf->vector == 14 && !trap_logged) {
-            klog("[voodoo] lfb trap pid=%u eip=%08x address=%08x status=%d error=%d", pid, tf->eip, address,
-                 r.status, r.error);
-            trap_logged = true;
-        }
+        trap_log(pid, tf, address, &r, !done && tf->vector == 14);
+        if (!done && tf->vector == 14) *cr2 = r.cr2;       /* Part 13: the access that faulted */
     }
     relay_unlock();
     return done;
@@ -541,23 +566,75 @@ static int voodoo_user_step(struct proc_thread *t, struct trap_frame *tf, uint32
     if (voodoo_owner_trap_window(owner_storage, pid, window, &base)) {
         struct trap_target target = {owner_storage, pid};
         const struct user_trap_window w = {base, CM_VOODOO_LFB_TRAP_BYTES, &target, trap_operand};
+        trap_thread = task_current();
         result = user_trap_step_finish(t->process->memory, tf, &w, NULL, cr2) ? 1 : 2;
+        trap_thread = 0;
+        trap_log(pid, tf, window, NULL, false);
     }
     relay_unlock();
     return result;
+}
+/* Part 13 (review r1 finding 5): a kernel copy of a syscall buffer (read,
+ * write, ReadFile, WriteFile on the grLfbLock pointer) that reaches the
+ * session's trapped window: aligned doubleword operands, a byte or a word
+ * at an unaligned edge, each through trap_operand (the Windows 98 rule of
+ * finding 4: a refused operand is retired), at most USER_TRAP_ELEMENTS
+ * operands per hold of `lock` (ciuki/user_trap.h: about 1 ms of PCI
+ * cycles) with a preemption point between holds, never inside one. The
+ * trap path's own thread is refused: it already holds the lock. */
+static int voodoo_user_access(struct uaddr *u, uint32_t va, void *buffer, uint32_t bytes, bool write, uint32_t *done)
+{
+    if (done) *done = 0;
+    if (!present || !owner_storage || !u || !buffer) return -EFAULT;
+    if (trap_thread && trap_thread == task_current()) return -EDEADLK;
+    uint8_t *b = buffer;
+    uint32_t moved = 0;
+    int e = 0;
+    while (!e && moved < bytes) {
+        kmutex_lock(&lock);
+        uint32_t base = 0, pid = trap_pid, at = va + moved;
+        if (u != trap_space || !pid || !voodoo_owner_trap_window(owner_storage, pid, at, &base) ||
+            bytes - moved > CM_VOODOO_LFB_TRAP_BYTES - (at - base)) {
+            relay_unlock();
+            e = moved ? -ENODEV : -EFAULT;           /* gone mid-copy, or not this board's window */
+            break;
+        }
+        struct trap_target target = {owner_storage, pid};
+        for (uint32_t n = 0; !e && moved < bytes && n < USER_TRAP_ELEMENTS; n++) {
+            uint32_t offset = va + moved - base, k = 4u - (offset & 3u), left = bytes - moved, v = 0;
+            if (k > left) k = left;
+            if (k == 3u) k = (offset & 1u) ? 1u : 2u;
+            if (write) for (uint32_t i = 0; i < k; i++) v |= (uint32_t)b[moved + i] << (8u * i);
+            e = trap_operand(&target, offset, k, write, &v);
+            if (e) break;
+            if (!write) for (uint32_t i = 0; i < k; i++) b[moved + i] = (uint8_t)(v >> (8u * i));
+            moved += k;
+        }
+        owner_storage->stats.lfb_copies++;
+        trap_log(pid, NULL, va, NULL, false);
+        relay_unlock();
+        if (!e && moved < bytes) kpreempt_point();
+    }
+    if (done) *done = moved;
+    return e;
 }
 uint32_t voodoo_render3d_call(struct proc_thread *t, struct ciuki_w32_render3d_args *a)
 {
     struct process *p = t->process;
     uint32_t pid = p->pid, command = a->resource, bytes = a->bytes;
     int e = 0;
-    bool bare = command == CM_VOODOO_IDLE || command == CM_VOODOO_CLOSE;     /* no record */
+    bool bare = command == CM_VOODOO_IDLE || command == CM_VOODOO_CLOSE || command == CM_VOODOO_LFB_CHECK; /* no record */
     if (!present) e = -ENODEV;
     else if (a->kind != CIUKI_DRM_CONTROL || (bare ? bytes != 0 : !bytes || bytes > max_bytes(command))) e = -EINVAL;
     else if (command == CM_VOODOO_READ || command == CM_VOODOO_READ_BUFFER) e = read_banded(pid, p, command, a->address, bytes);
     else if (bare) {
         kmutex_lock(&lock);
         e = voodoo_owner_control(owner_storage, pid, command, 0, 0);
+        if (command == CM_VOODOO_CLOSE && !e && trap_pid == pid) {
+            (void)ua_trap_set(p->memory, 0, 0);        /* Part 13: the window is gone */
+            trap_space = 0;
+            trap_pid = 0;
+        }
         relay_unlock();
     } else {
         void *k = kpages_alloc(bytes);
@@ -576,6 +653,14 @@ uint32_t voodoo_render3d_call(struct proc_thread *t, struct ciuki_w32_render3d_a
             } else if (command == CM_VOODOO_PAIR_VIDEO) e = voodoo_owner_pair_video(owner_storage, pid, k, bytes);
             else if (command == CM_VOODOO_LFB_TRAP && !trap_range_user(p, k, bytes)) e = -EINVAL;
             else e = voodoo_owner_control(owner_storage, pid, command, k, bytes);
+            if (command == CM_VOODOO_LFB_TRAP && !e) {
+                /* Part 13 (review r1 finding 5): kernel copies of syscall
+                 * buffers reach the window through voodoo_user_access */
+                const struct cm_voodoo_lfb_trap *trap = k;
+                trap_space = trap->enable ? p->memory : 0;
+                trap_pid = trap->enable ? pid : 0;
+                (void)ua_trap_set(p->memory, trap->enable ? trap->address : 0, trap->enable ? trap->bytes : 0);
+            }
             if (command == CM_VOODOO_OPEN || command == CM_VOODOO_OPEN_INI || command == CM_VOODOO_OPEN_VIDEO)
                 log_open(e, pid, k);
             if (owner_storage->stats.detects != detects) log_detect(e, pid);
@@ -608,6 +693,7 @@ void voodoo_process_exit(struct process *p)
         int e = voodoo_owner_close(owner_storage, p->pid);
         klog("[voodoo] close pid=%u reason=exit result=%d", p->pid, e);
     }
+    if (trap_pid == p->pid) { trap_space = 0; trap_pid = 0; }       /* Part 13: the space goes with it */
     relay_unlock();
 }
 void voodoo_display_event(uint32_t pid, const char *reason)
@@ -718,4 +804,5 @@ const struct display_addin voodoo_addin = {
     .power_down = voodoo_power_down,
     .user_fault = voodoo_user_fault,
     .user_step = voodoo_user_step,
+    .user_access = voodoo_user_access,
 };

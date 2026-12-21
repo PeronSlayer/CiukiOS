@@ -71,6 +71,22 @@ struct run {
      * the accesses of the current instruction hit. */
     bool ac, misaligned;
     uint32_t dr7, dr[4], hits;
+    /* fx-tdfxfin Part 13 (review r1 findings 3, 6, 8c). `left`: the window
+     * operands the call may still make (USER_TRAP_ELEMENTS at the fault).
+     * `budget`: an operand beyond `left` stops the instruction unretired
+     * (`spent`, no error), and the processor executes it natively later;
+     * set for the emulator's instructions (one string element makes at
+     * most four operands, so the fault's own instruction always retires an
+     * element) and for every instruction after the first. `burst`: an
+     * instruction after the first, which never stores to ordinary memory
+     * (it is executed natively instead, so a store the processor would
+     * fault on writes nothing). `fault`/`fault_at`/`fault_err`: the first
+     * ordinary access of the instruction that failed (1 load, 2 store),
+     * the page fault the processor reports for it. */
+    uint32_t left;
+    bool budget, burst, spent;
+    uint8_t fault;
+    uint32_t fault_at, fault_err;
 };
 
 static void copy(void *d, const void *s, unsigned n)
@@ -114,11 +130,38 @@ static void note(struct run *x, uint32_t linear, unsigned n, bool store)
 }
 static int window(struct run *x, uint32_t linear, unsigned bytes, int store, uint32_t *value)
 {
+    if (x->budget && x->window_ops >= x->left) { x->spent = true; return -1; }
     note(x, linear, bytes, store != 0);
     int e = x->w->operand(x->w->ctx, linear - x->w->base, bytes, store != 0, value);
     if (e) { if (!x->error) x->error = e; return -1; }
     x->window_ops++;
     return 0;
+}
+/* Part 13 (review r1 findings 6, 8c): ordinary memory [linear, linear + n),
+ * one permission-checked transfer (all or nothing: transfer() checks the
+ * whole range before it copies). A failure records the page fault the
+ * processor would report: the first byte of the inaccessible page (the
+ * operand's first byte when its own page is), error code user, write, and
+ * present for a store to a resident page (ua_user_read_resident: a write
+ * to read-only memory already paged in is a protection violation; a page
+ * not yet paged in, unmapped, PROT_NONE or a guard page is not present,
+ * Intel SDM Vol. 3A 4.7). A store of a burst instruction is refused
+ * without an access. */
+static int ordinary(struct run *x, uint32_t linear, void *b, unsigned n, bool store)
+{
+    if (!n) return 0;
+    if (store && x->burst) { x->spent = true; return -1; }
+    note(x, linear, n, store);
+    if (!(store ? ua_user_write(x->u, linear, b, n) : ua_user_read(x->u, b, linear, n))) return 0;
+    if (!x->fault) {
+        uint32_t prot = PROT_READ | (store ? PROT_WRITE : 0u), at = linear, last = linear + n - 1u;
+        if ((at >> 12) != (last >> 12) && ua_range(x->u, at, 1u, prot)) at = (at | 0xfffu) + 1u;
+        x->fault = store ? 2u : 1u;
+        x->fault_at = at;
+        uint8_t probe;
+        x->fault_err = 4u | (store ? 2u : 0u) | (store && !ua_user_read_resident(x->u, &probe, at, 1u) ? 1u : 0u);
+    }
+    return -1;
 }
 static int CVGA_CALL bus_read(void *c, uint32_t linear, uint8_t *value)
 {
@@ -129,8 +172,7 @@ static int CVGA_CALL bus_read(void *c, uint32_t linear, uint8_t *value)
         *value = (uint8_t)v;
         return 0;
     }
-    note(x, linear, 1, false);
-    return ua_user_read(x->u, value, linear, 1) ? -1 : 0;
+    return ordinary(x, linear, value, 1, false);
 }
 static int CVGA_CALL bus_write(void *c, uint32_t linear, uint8_t value)
 {
@@ -139,8 +181,7 @@ static int CVGA_CALL bus_write(void *c, uint32_t linear, uint8_t value)
         uint32_t v = value;
         return window(x, linear, 1, 1, &v);
     }
-    note(x, linear, 1, true);
-    return ua_user_write(x->u, linear, &value, 1) ? -1 : 0;
+    return ordinary(x, linear, &value, 1, true);
 }
 static int CVGA_CALL bus_fetch(void *c, uint32_t linear, uint8_t *value)
 {
@@ -148,6 +189,20 @@ static int CVGA_CALL bus_fetch(void *c, uint32_t linear, uint8_t *value)
     if (x->code && linear - x->code_at < x->code_len) { *value = x->code[linear - x->code_at]; return 0; }
     if (inside(x, linear)) return -1;
     return ua_user_read(x->u, value, linear, 1) ? -1 : 0;
+}
+/* The accesses window_bytes makes for [linear, linear + n). */
+static unsigned pieces(uint32_t linear, unsigned n, bool whole)
+{
+    if (whole && (n == 1u || n == 2u || n == 4u)) return 1u;
+    unsigned count = 0;
+    while (n) {
+        unsigned k = 4u - (linear & 3u);
+        if (k > n) k = n;
+        if (k == 3u) k = (linear & 1u) ? 1u : 2u;
+        count++;
+        linear += k; n -= k;
+    }
+    return count;
 }
 /* Window bytes [linear, linear + n), wholly inside: the widest accesses the
  * bus carries for them. `whole`: an operand of 1, 2 or 4 bytes is one
@@ -171,30 +226,32 @@ static int window_bytes(struct run *x, uint32_t linear, uint8_t *b, unsigned n, 
     }
     return 0;
 }
-/* Any operand [linear, linear + n): the bytes outside the window first
- * (user memory, permission checked), then the window part. */
+/* Any operand [linear, linear + n). A load reads the bytes outside the
+ * window first (user memory, permission checked), then the window part.
+ * Part 13 (review r1 finding 6): a store checks that its ordinary part is
+ * writable, makes the window part, then writes the ordinary part, so a
+ * store the processor would fault on outside the window writes nothing.
+ * The window part's accesses fit the call's budget or none is made. */
 static int operand_bytes(struct run *x, uint32_t linear, uint8_t *b, unsigned n, int store, bool whole)
 {
     if (!n) return 0;
     if (linear > USER_TOP - n) return -1;
     uint32_t lo = x->w->base, hi = x->w->base + x->w->bytes;
     uint32_t a = linear < lo ? lo : linear, e = linear + n > hi ? hi : linear + n;
-    if (a >= e) {
-        note(x, linear, n, store != 0);
-        return store ? (ua_user_write(x->u, linear, b, n) ? -1 : 0) : (ua_user_read(x->u, b, linear, n) ? -1 : 0);
+    if (a >= e) return ordinary(x, linear, b, n, store != 0);
+    bool one = whole && a == linear && e == linear + n;
+    if (x->budget && x->window_ops + pieces(a, e - a, one) > x->left) { x->spent = true; return -1; }
+    unsigned head = a - linear, tail = linear + n - e;
+    uint8_t *t = b + (e - linear);
+    if (store) {
+        if ((head || tail) && x->burst) { x->spent = true; return -1; }
+        if (head && !ua_range(x->u, linear, head, PROT_READ | PROT_WRITE)) return ordinary(x, linear, b, head, true);
+        if (tail && !ua_range(x->u, e, tail, PROT_READ | PROT_WRITE)) return ordinary(x, e, t, tail, true);
+        if (window_bytes(x, a, b + head, e - a, store, one)) return -1;
+        return ordinary(x, linear, b, head, true) || ordinary(x, e, t, tail, true) ? -1 : 0;
     }
-    if (a > linear) {
-        unsigned k = a - linear;
-        note(x, linear, k, store != 0);
-        if (store ? ua_user_write(x->u, linear, b, k) : ua_user_read(x->u, b, linear, k)) return -1;
-    }
-    if (e < linear + n) {
-        unsigned k = linear + n - e;
-        uint8_t *t = b + (e - linear);
-        note(x, e, k, store != 0);
-        if (store ? ua_user_write(x->u, e, t, k) : ua_user_read(x->u, t, e, k)) return -1;
-    }
-    return window_bytes(x, a, b + (a - linear), e - a, store, whole && a == linear && e == linear + n);
+    if (ordinary(x, linear, b, head, false) || ordinary(x, e, t, tail, false)) return -1;
+    return window_bytes(x, a, b + head, e - a, store, one);
 }
 static int bus_operand(void *c, uint32_t linear, unsigned size, int write, uint32_t *value)
 {
@@ -206,7 +263,8 @@ static int bus_operand(void *c, uint32_t linear, unsigned size, int write, uint3
     if (x->ac && size > 1u && (linear & (size - 1u))) { x->misaligned = true; return -1; }
     uint32_t last = linear + size - 1u;
     if (last < linear) return 0;
-    if (!inside(x, linear) && !inside(x, last) && !(linear < x->w->base && last >= x->w->base)) return 0;
+    /* Part 13 (review r1 finding 6): an ordinary operand is one transfer
+     * too, never the emulator's byte-wise stores. */
     uint8_t b[4];
     put(b, write ? *value : 0u, size);
     if (operand_bytes(x, linear, b, size, write, true)) return -1;
@@ -836,7 +894,12 @@ __attribute__((noinline)) static int group_ae(struct run *x, struct trap_frame *
     return X_DONE;
 }
 /* A segment register load (MOV Sreg, LDS/LES/LSS/LFS/LGS): SDM Vol. 2 MOV,
- * "Operation" for protected mode. */
+ * "Operation" for protected mode, at CPL 3. Part 13 (review r1 finding 8):
+ * SS needs RPL 3 (RPL = CPL) and a writable data segment, a data register
+ * a data or readable code segment of DPL 3 whatever its RPL (max(CPL, RPL)
+ * <= DPL, Vol. 3A 5.7), else #GP(selector); a descriptor that passes those
+ * checks but is not present raises #SS(selector) for SS and
+ * #NP(selector) otherwise. */
 static int load_segment(struct trap_frame *tf, unsigned s, uint16_t sel)
 {
     uint32_t base, limit;
@@ -844,10 +907,12 @@ static int load_segment(struct trap_frame *tf, unsigned s, uint16_t sel)
     if (!(sel & 0xfffcu)) {
         if (s == CVX_SS) return raise(tf, 13, 0);
     } else {
-        bool ok = arch_user_segment(sel, &base, &limit, &type) == 0;
-        bool data = ok && !(type & 8u), code = ok && (type & 8u);
-        if (s == CVX_SS ? !(data && (type & 2u)) : !(data || (code && (type & 2u))))
+        int e = arch_user_segment(sel, &base, &limit, &type);
+        bool known = e == 0 || e == -2;
+        bool data = known && !(type & 8u), code = known && (type & 8u);
+        if (s == CVX_SS ? (sel & 3u) != 3u || !(data && (type & 2u)) : !(data || (code && (type & 2u))))
             return raise(tf, 13, sel & 0xfffcu);
+        if (e) return raise(tf, s == CVX_SS ? 12u : 11u, sel & 0xfffcu);
     }
     switch (s) {
     case CVX_ES: tf->es = sel; break;
@@ -1048,8 +1113,7 @@ __attribute__((noinline)) static int integer(struct run *x, struct trap_frame *t
         if (d->reg) return X_REFUSE;
         uint32_t sp = stack_linear(tf, tf->user_esp, n, &ok);
         if (ok && x->ac && (sp & (n - 1u))) return raise(tf, 17, 0);        /* Part 12: the stack word */
-        note(x, sp, n, false);
-        if (!ok || ua_user_read(x->u, b, sp, n)) return X_FAULT;
+        if (!ok || ordinary(x, sp, b, n, false)) return X_FAULT;
         if (mem(x, tf, d, ea(d, tf, n), b, n, 1)) return X_FAULT;
         tf->user_esp += n;
         return X_DONE;
@@ -1068,8 +1132,7 @@ __attribute__((noinline)) static int integer(struct run *x, struct trap_frame *t
         }
         uint32_t sp = stack_linear(tf, tf->user_esp - n, n, &ok);
         if (ok && x->ac && (sp & (n - 1u))) return raise(tf, 17, 0);        /* Part 12: the stack word */
-        note(x, sp, n, true);
-        if (!ok || ua_user_write(x->u, sp, b, n)) return X_FAULT;
+        if (!ok || ordinary(x, sp, b, n, true)) return X_FAULT;
         tf->user_esp -= n;
         if (d->reg == 2u) tf->eip = v;
         return X_DONE;
@@ -1545,17 +1608,38 @@ void user_trap_step_show(struct trap_frame *tf)
     } else s->armed = 0;               /* the frame changed: the instruction runs again from its own fault */
 }
 
+/* The fault's own instruction did not execute: deliver the page fault, at
+ * the ordinary access that failed when one did (Part 13, review r1 finding
+ * 8c), else the window fault as it came. */
+static bool unexecuted(const struct run *x, struct trap_frame *tf)
+{
+    if (x->fault && !x->error) {
+        x->r->cr2 = x->fault_at;
+        tf->err = x->fault_err;
+    }
+    return false;
+}
+void user_trap_step_drop(struct trap_frame *tf)
+{
+    struct user_trap_step *s = arch_user_step(false);
+    if (!s || !s->armed || !tf) return;
+    s->armed = 0;
+    s->hidden = 0;
+    tf->eflags = (tf->eflags & ~F_TF) | (s->frame.eflags & F_TF);
+}
+
 bool user_trap_execute(const struct uaddr *u, struct trap_frame *tf, uint32_t address,
                        const struct user_trap_window *w, struct user_trap_result *r)
 {
     struct user_trap_result none;
     if (!r) r = &none;
     *r = (struct user_trap_result){0};
+    r->cr2 = address;
     if (!u || !tf || !w || !w->operand || !w->bytes || w->base + w->bytes < w->base || address - w->base >= w->bytes ||
         (tf->cs & 3u) != 3u || (tf->eflags & 0x20000u)) return false;
     uint32_t base, limit;
     if (segment((uint16_t)tf->cs, &base, &limit) || base) return false;      /* flat 32-bit code only */
-    struct run x = {.u = u, .w = w, .r = r};
+    struct run x = {.u = u, .w = w, .r = r, .left = USER_TRAP_ELEMENTS};
     /* Part 12: alignment checks and data breakpoints are the processor's
      * for the instruction it faulted on; while either is active the burst
      * is that instruction alone, and a string retires one element per
@@ -1566,27 +1650,37 @@ bool user_trap_execute(const struct uaddr *u, struct trap_frame *tf, uint32_t ad
     const cvx_bus bus = {.read = bus_read, .write = bus_write, .fetch = bus_fetch, .context = &x,
                          .segment_base = bus_base, .validate = bus_validate, .operand = bus_operand};
     unsigned idle = 0;
-    for (uint32_t n = 0; n < USER_TRAP_BURST; n++) {
+    for (uint32_t n = 0; n < USER_TRAP_BURST && x.left; n++) {
         cvx_cpu c;
         cvx_result res = {0};
         load(&c, tf);
         x.window_ops = 0;
         x.hits = 0;
         x.misaligned = false;
-        int status = cvx_execute(&c, &bus, x.dr7 ? 1u : USER_TRAP_ELEMENTS, &res);
+        x.fault = 0;
+        x.spent = false;
+        x.burst = n != 0;
+        x.budget = true;                       /* a string element makes at most 4 operands */
+        int status = cvx_execute(&c, &bus, x.dr7 ? 1u : x.left, &res);
         r->status = status;
+        if (status == CVX_BUS_FAULT && x.spent && res.elements && string_opcode(&res)) status = CVX_PARTIAL;
         if (status == CVX_DONE) {
             store(tf, &c, true);
             r->instructions++;
             r->operands += x.window_ops;
         } else if (status == CVX_PARTIAL) {
-            store(tf, &c, false);              /* EIP stays: the REP resumes natively */
+            /* over the element or operand budget: EIP stays, the REP resumes natively */
+            store(tf, &c, false);
             r->elements += res.elements;
             r->operands += x.window_ops;
             if (x.hits) break;                 /* the element's data breakpoint: #DB below */
             return true;
         } else if (status == CVX_UNSUPPORTED) {
             struct trap_frame t = *tf;
+            x.window_ops = 0;
+            x.fault = 0;
+            x.spent = false;
+            x.budget = n != 0;                 /* the fault's own instruction is indivisible */
             int e = extended(&x, &t, n == 0);
             if (e == X_REFUSE && n == 0) {
                 /* Part 12: the processor executes a copy of the instruction */
@@ -1610,7 +1704,8 @@ bool user_trap_execute(const struct uaddr *u, struct trap_frame *tf, uint32_t ad
                 tf->vector = t.vector;
                 tf->err = t.err;
                 return false;
-            } else return r->instructions != 0;
+            } else if (n == 0) return unexecuted(&x, tf);
+            else return true;
         } else {
             if (status == CVX_DIVIDE_ERROR && n == 0) {
                 tf->vector = 0;
@@ -1632,8 +1727,11 @@ bool user_trap_execute(const struct uaddr *u, struct trap_frame *tf, uint32_t ad
                 tf->err = 0;
                 return false;
             }
-            return r->instructions != 0;
+            return n == 0 ? unexecuted(&x, tf) : true;
         }
+        /* Part 13: the budget the instruction used, at least one */
+        uint32_t used = x.window_ops > res.elements ? x.window_ops : res.elements;
+        x.left = used >= x.left ? 0u : x.left - (used ? used : 1u);
         if (x.error && !r->error) r->error = x.error;
         if ((tf->eflags & F_TF) || x.hits) {
             /* The single step the processor would have taken, or a data

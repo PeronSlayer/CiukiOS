@@ -1,5 +1,34 @@
 # Kernel compilation views of pinned Glide h5
 
+## fx-tdfxfin Parts 11/12: inherited SLI/AA adoption caller (2026-12-21)
+
+Pin, generated views (`gen/napalm_upstream.c`, `gen/napalm_pack_upstream.c`)
+and the 106-function original inventory are unchanged; no original body was
+edited for this record.
+
+- New production caller of the original disable branch: the tdfx display
+  driver's `board_adopt` (`src/kernel/drivers/video/tdfx/driver.c`) runs the
+  complete original `hwcSetSLIAAMode` (`h5/minihwc/lin_mode.c:629`) with
+  sliEnable = aaEnable = 0, whose `else` branch (`lin_mode.c:1514-1549`)
+  clears every die's snoop, SLI/AA LFB, misc and video controls and kills
+  the slaves' DAC and video processor. It runs inside
+  `tdfx_port_napalm_begin`'s capture/rollback (`napalm.c`), through the
+  driver's checked board I/O, before the DDX reads the master. Every failure
+  before commit restores the inherited configuration exactly.
+- Device-free evaluation of the same branch: `tdfx_port_napalm_mode` runs
+  over `baseline_io`, whose configuration reads and writes are the captured
+  firmware configuration and whose register and port accesses read zero and
+  drop writes. The result is the configuration that the driver's handback
+  restores after commit: the board as Glide's `hwcRestoreVideo` leaves it.
+- Part 13 (review r1 findings 1, 9, 10, 11): the DOS native-mode provider
+  requires a normalized board; a slave whose FIFO is not idle before
+  `mapSlavePhysical` relocation refuses adoption without mutation; the die
+  check covers every field the disable branch and X's `TDFXDisableSLI`
+  write; probe fills a caller-owned topology that start snapshots once.
+
+Rejected alternatives and sources are in docs/design/tdfx-ddx-port.md and
+the family contract (docs/design/f7-family-3dfx-voodoo.md).
+
 ## fx-tdfxfin Part 11: returned-pointer LFB trap (2026-12-21)
 
 Pin, generated views and the 106-function original inventory are unchanged.
@@ -38,6 +67,9 @@ functions from sezero/glide 2f226f0f9225ce8ee83e6a4a7042981e719d19ee.
   applies to every added use of these original commands. The actual FIFO
   base and mapper spacing are checked before client admission. The nine-bit
   spacing field is bounded before the original register write.
+- Lead decision (docs/directives/fx-tdfxfin.md Part 13, item 9): the
+  third-colour clear and three-slot memOffset above stay as recorded
+  CiukiOS glue, not upstream logic.
 - The copied read boundary executes the original CVG third-color tile
   workaround for front/back reads. It retains original AllocBuffers(3,0)
   and restore when a CVG auxiliary is allocated; tile inversion is applied

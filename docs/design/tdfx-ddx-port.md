@@ -1166,3 +1166,45 @@ frame. #AC and DR0-DR3 data breakpoints behave as on the bare page. The
 XSAVE family raises #UD (CR4.OSXSAVE clear). Sources, decisions and the
 remaining refusals are in the
 [family contract](f7-family-3dfx-voodoo.md#fx-tdfxfin-part-12-the-remaining-trapped-window-instruction-forms).
+
+## fx-tdfxfin Part 13: review r1 board findings
+
+Lead decisions of `docs/directives/fx-tdfxfin.md` Part 13 for the tdfx
+findings of review r1 (`build/codex/evidence/tdfxfin-review-r1.md`):
+
+- **DOS native mode (finding 1).** `mode_adapter`, `single_adapter` and
+  `enter` require a normalized board (`probe_normalized`). An inherited
+  SLI/AA board that the desktop has not adopted keeps the firmware VBE
+  path for DOS, as before this lane; after a committed adoption the board
+  reads back normalized and DOS native mode is admitted again.
+- **Rollback failure (finding 2).** When the DDX refuses a mode or the
+  adoption fails, a failed `board_unadopt`/`board_release`/`release` keeps
+  the claims and mappings, sets `blocked`, `engine.touched` and
+  `cpu_safe = false`, and records `fault("board_rollback_failed")`.
+- **Enabled slave command FIFO (finding 9).** Before the original
+  `mapSlavePhysical` relocation, `board_acquire` reads each slave's
+  `cmdBaseSize0`/`cmdBaseSize1` (BAR0 + 0x80024/0x80054, enable bit 8)
+  read-only through the firmware BAR0. An enabled ring refuses adoption
+  with no mutation: `[tdfx] board refused reason=slave_ring
+  at=bb:dd.f value=size0/size1 fallback=firmware`, and the board keeps the
+  firmware path. A slave that does not answer (all ones) gives no proof
+  and is not refused; that residual stays unverified on hardware.
+- **Inherited-state predicate (finding 10).** `die_state` tests every
+  field that the original disable branch (`lin_mode.c:1514-1549`) and X's
+  `TDFXDisableSLI` (`tdfx_sli.c:17-75`) write on the board's own dies:
+  the cfgInitEnable bits the branch clears (mask `0x4ffff800`: snoop,
+  swap, quick sampling, init-register snoop), every bit of cfgVideoCtrl0
+  (a slave may keep the HSYNC/VSYNC tristate the branch writes there),
+  cfgSliLfbCtrl, cfgAALfbCtrl, cfgVideoCtrl1 (0x84), cfgVideoCtrl2 (0x88),
+  cfgAADepthBufferAperture (0x90) and cfgSliAAMisc (0xac). A normalized
+  board is the branch's fixed point, which a committed adoption leaves.
+- **Topology snapshot (finding 11).** `probe` fills a caller-owned
+  `struct topology` (`probe_board`); only `adopt` sets the driver's
+  `board`, and `start` uses that one snapshot through adoption.
+
+Host evidence: `tests/host/test_tdfx.py` scenarios `inherited_release`,
+`inherited_primitive`, `board_slave_ring` and the topology field table;
+the Part 13 reverted-fix check makes `topology` fail without the finding 1
+gate and `inherited_release` fail without the finding 2 record. The
+adoption record of the original disable branch is in
+`third_party/glide3x/ciuki/PATCHES.md` (Parts 11/12).

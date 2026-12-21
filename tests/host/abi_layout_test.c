@@ -14,6 +14,7 @@ _Static_assert(__builtin_offsetof(struct cm_voodoo_lfb_access, bytes) == 4u, "pr
 _Static_assert(__builtin_offsetof(struct cm_voodoo_lfb_access, operation) == 8u, "private LFB operation");
 _Static_assert(__builtin_offsetof(struct cm_voodoo_lfb_access, value) == 12u, "private LFB value/reply");
 _Static_assert(CM_VOODOO_LFB_TRAP == 0x64u, "private trapped LFB range command");
+_Static_assert(CM_VOODOO_LFB_CHECK == 0x65u, "private trapped LFB retirement check (fx-tdfxfin Part 13, no record)");
 _Static_assert(CM_VOODOO_LFB_TRAP_BYTES == 0x400000u, "trapped LFB range: the 4 MiB aperture");
 _Static_assert(sizeof(struct cm_voodoo_lfb_trap) == 12u, "trapped LFB range record size");
 _Static_assert(__builtin_offsetof(struct cm_voodoo_lfb_trap, address) == 0u, "trapped range user address");

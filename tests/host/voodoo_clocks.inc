@@ -2,7 +2,9 @@
  * PLL parameters of the 3dfx Glide3x init library for every clock the
  * owner programs (fx-voodoo12 round 2): the integers that Glide's
  * floating-point searches compute, as facts with their citation (f7-28
- * rule); no Glide code is in the kernel. Generated and re-checked by
+ * rule). A host test fixture (fx-tdfxfin Part 13): the kernel runs the
+ * original searches at run time; the host tests compare its results with
+ * this table (tests/host/voodoo_clocks.h). Generated and re-checked by
  * tests/host/test_voodoo.py (--write-clocks), which compiles the routines
  * verbatim from the vendored, hash-checked files with x87 arithmetic, as
  * every shipped x86 Glide build (an SSE single-precision run differs only

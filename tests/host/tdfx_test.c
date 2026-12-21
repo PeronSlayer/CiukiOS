@@ -65,6 +65,9 @@ static uint8_t slave_fb_windows[3][16];
 static unsigned slave_fb_reserves;
 static unsigned slave_reserves, config_writes, fail_config_write, fail_config_offset;
 static bool fail_slave_claim, fail_slave_map, fail_config_persistent;
+/* fx-tdfxfin Part 13: board_release's first store on a slave (decode off)
+ * fails its verification (finding 2); the activation probe fails. */
+static bool fail_decode_off, fail_accel_probe;
 static struct tdfx_engine *mesa_engine;
 static bool mesa_held, hang_mesa;
 static uint32_t mesa_first;
@@ -167,6 +170,7 @@ unsigned fbdev_native_capabilities(void) { return 0; }
 int fbdev_accel_probe(const struct fb_device *f, int (*probe)(void *), void *ctx)
 {
     CHECK(f == &fb && marker_durable && !in_probe);
+    if (fail_accel_probe) return -EIO;
     probes++; in_probe = true;
     int e = probe(ctx);
     in_probe = false;
@@ -230,6 +234,7 @@ int tdfx_host_config_write(const struct pci_func *p, unsigned off, uint32_t valu
     CHECK(mmio_claims >= (chip.die_mask ? 5u : 3u));
     /* fx-tdfxfin Part 11: one failed write to a given register, not applied */
     if (fail_config_offset && off == fail_config_offset) { fail_config_offset = 0; config_writes++; return -EIO; }
+    if (fail_decode_off && p->fn && off == 4 && !(value & 3u)) { config_writes++; return -EIO; }
     uint32_t *config = p->fn ? chip.die_config[p->fn] : chip.config;
     uint32_t mask = off == 4 ? 0xffffu : off == 0x40 ? 0x7fffff00u :
         (off == 0x10 || off == 0x14) ? ~15u : off == 0x18 ? ~3u : UINT32_MAX;
@@ -726,7 +731,22 @@ static void test_board_failure(const char *name)
     fail_slave_map = !strcmp(name, "board_map");
     if (!strncmp(name, "board_write", 11)) fail_config_write = (unsigned)atoi(name + 11);
     fail_config_persistent = !strcmp(name, "board_rollback");
+    /* Part 13 (finding 9): the firmware left a slave's command FIFO enabled */
+    bool ring = !strcmp(name, "board_slave_ring");
+    if (ring) { uint32_t v = 0x100u; memcpy(slave_windows[0] + 0x80054u, &v, 4); }
     const struct accel_ops *ops = activate();
+    if (ring) {
+        /* refused before mapSlavePhysical: nothing written, every lease and
+         * mapping given back, the slave's firmware decode untouched */
+        CHECK(!ops && !config_writes && !live_claims() && !mapped_windows);
+        CHECK(!memcmp(master, chip.config, sizeof(master)) && !memcmp(slave, chip.die_config[1], sizeof(slave)));
+        CHECK(strstr(board_klog, "reason=slave_ring at=00:01.1 value=00000000/00000100"));
+        bool ready = true, used; const char *why = 0;
+        tdfx_driver.summary(&ready, &used, &why);
+        CHECK(!ready && why && !strcmp(why, "board_resources_refused"));
+        chip_display(&chip, &after); CHECK(!memcmp(&before, &after, sizeof(after)));
+        return;
+    }
     if (!strncmp(name, "board_stop_write", 16)) {
         CHECK(ops && live_claims() == 8);
         fail_config_write = config_writes + (unsigned)atoi(name + 16);
@@ -814,6 +834,42 @@ static void test_topology(void)
     board_setup(9, 1, false); pci[0].header_type = 0x80; refused("reason=multifunction", "at=00:01.0 value=00000080");
     /* a single-die master left snooping: adopted as well (Part 11) */
     board_setup(9, 1, false); chip.config[16] |= 0x00001000u; adoptable();
+    /* Part 13 (finding 10): every other field the original disable branch
+     * writes makes a die inherited (adopted, no DOS native mode) */
+    static const struct { unsigned die, word; uint32_t value; } fields[] = {
+        {1, 16, 0x40000000u},   /* CFG_SNOOP_FBIINIT_WR_EN */
+        {0, 16, 0x04000000u},   /* CFG_SWAP_MASTER */
+        {1, 16, 0x02000000u},   /* CFG_SWAP_ALGORITHM */
+        {1, 16, 0x08000000u},   /* CFG_SWAP_QUICK */
+        {1, 16, 0x00128000u},   /* CFG_SNOOP_MEMBASE0 */
+        {0, 32, 0x00000004u},   /* cfgVideoCtrl0, other than enhanced video */
+        {1, 32, 0x03000010u},   /* a slave's cfgVideoCtrl0 beyond the sync tristates */
+        {1, 33, 0x00100000u},   /* cfgVideoCtrl1 */
+        {0, 34, 0x000000ffu},   /* cfgVideoCtrl2 */
+        {1, 35, 0x00000040u},   /* cfgSliLfbCtrl masks without the enables */
+        {0, 36, 0x00ff0080u},   /* cfgAADepthBufferAperture */
+        {1, 37, 0x00000123u},   /* cfgAALfbCtrl without the enables */
+        {1, 43, 0x00000005u},   /* cfgSliAAMisc */
+    };
+    for (unsigned i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
+        board_setup(9, 2, true);
+        (fields[i].die ? chip.die_config[1] : chip.config)[fields[i].word] |= fields[i].value;
+        adoptable();
+        CHECK(!tdfx_driver.mode_adapter(&pci[0]));
+    }
+    /* normalized: a slave's sync tristates (lin_mode.c) or none (TDFXDisableSLI) */
+    board_setup(9, 2, true); chip.die_config[1][32] = 0x03000000u;
+    CHECK(tdfx_driver.probe(&pci[0]) && tdfx_driver.mode_adapter(&pci[0]));
+    board_setup(9, 2, true);
+    CHECK(tdfx_driver.probe(&pci[0]) && tdfx_driver.mode_adapter(&pci[0]));
+    /* a separate VSA-100 adapter is refused only for snooping or SLI/AA
+     * enables, not for the other fields (it is not adopted) */
+    board_setup(9, 1, false);
+    pci[1] = pci[0]; pci[1].dev = 2; functions = 2;
+    memcpy(other_config, chip.config, sizeof(other_config));
+    other_config[33] = 0x00100000u; other_config[43] = 5u;
+    CHECK(tdfx_driver.probe(&pci[0]));
+    functions = 1;
     /* accepted: a single-function device answering every function number
      * with function 0 has no slave; two dies found by direct reads only */
     board_setup(9, 1, false); chip.alias_functions = true;
@@ -866,10 +922,14 @@ static void test_inherited(const char *name)
     scenario = name;
     bool one = !strcmp(name, "inherited_1"), four = !strcmp(name, "inherited_4");
     bool write = !strcmp(name, "inherited_write"), ddx_fail = !strcmp(name, "inherited_ddx");
+    /* Part 13 (finding 2): the DDX refuses the frame, or the activation
+     * probe fails, and board_release's first decode store does not verify */
+    bool release_fail = !strcmp(name, "inherited_release"), primitive = !strcmp(name, "inherited_primitive");
     unsigned dies = four ? 4 : one ? 1 : 2;
     board_setup(9, dies, !one);
     inherit_board(dies);
-    if (ddx_fail) chip.io[R_VIDPROCCFG / 4] |= 1u << 3; /* the DDX refuses the kept frame */
+    if (ddx_fail || release_fail) chip.io[R_VIDPROCCFG / 4] |= 1u << 3; /* the DDX refuses the kept frame */
+    fail_accel_probe = primitive;
     uint32_t master[64], slaves[4][64], dac[4] = {0}, proc[4] = {0};
     memcpy(master, chip.config, sizeof(master));
     memcpy(slaves, chip.die_config, sizeof(slaves));
@@ -878,7 +938,12 @@ static void test_inherited(const char *name)
     chip_display(&chip, &firmware);
     memcpy(reference, chip.vram, fb.size);
     CHECK(tdfx_driver.probe(&pci[0]) && !board_klogs && !config_writes);
+    /* Part 13 (finding 1): loaded, not adopted: the DOS native-mode
+     * provider is not offered for an inherited board (firmware VBE) */
+    CHECK(tdfx_driver.modes && !tdfx_driver.mode_adapter(&pci[0]) && !tdfx_driver.modes->supported(&fb, 0x111));
+    CHECK(!config_writes && !live_claims() && !mapped_windows);
     if (write) fail_config_offset = 0x8c; /* cfgSliLfbCtrl: first written by the disable branch */
+    fail_decode_off = release_fail || primitive;
     const struct accel_ops *ops = activate();
     CHECK(board_klogs == 1 && strstr(board_klog, "[tdfx] board adopted result="));
     char want[64];
@@ -886,6 +951,20 @@ static void test_inherited(const char *name)
     CHECK(strstr(board_klog, "reason=die_video at=00:01.0 value=00000001"));
     snprintf(want, sizeof(want), "dies=%u inherited=%x", dies, (1u << dies) - 1u);
     CHECK(strstr(board_klog, want));
+    if (release_fail || primitive) {
+        /* the decode rollback failed: recorded, blocked, nothing released,
+         * the guard keeps CPU access off */
+        CHECK(!ops && strstr(board_klog, "result=0 "));
+        bool ready = true, used; const char *why = 0;
+        tdfx_driver.summary(&ready, &used, &why);
+        CHECK(!ready && why && !strcmp(why, "board_rollback_failed"));
+        CHECK(live_claims() == 6 + 2*(dies-1) && mapped_windows);
+        const struct accel_ops *guard = tdfx_driver.fallback();
+        CHECK(guard && !guard->cpu_ready(guard->ctx) && guard->stop(guard->ctx));
+        CHECK(live_claims() == 6 + 2*(dies-1));
+        CHECK(!tdfx_driver.mode_adapter(&pci[0]) && !tdfx_driver.modes->supported(&fb, 0x111));
+        return;
+    }
     if (write || ddx_fail) {
         CHECK(!ops && strstr(board_klog, write ? "result=-5 " : "result=0 "));
         CHECK(live_claims() == 0 && !mapped_windows);
@@ -897,6 +976,8 @@ static void test_inherited(const char *name)
         bool ready = true, used; const char *why = 0;
         tdfx_driver.summary(&ready, &used, &why);
         CHECK(!ready && why && !strcmp(why, write ? "board_adoption_refused" : "overlay_bits"));
+        /* refused or rolled-back adoption: still inherited, still firmware VBE for DOS */
+        CHECK(!tdfx_driver.mode_adapter(&pci[0]) && !tdfx_driver.modes->supported(&fb, 0x111));
         CHECK(!chip.bad_access && !chip.out_of_bounds);
         return;
     }
@@ -912,6 +993,8 @@ static void test_inherited(const char *name)
         if (fn) CHECK(slave_reg(fn, SLAVE_DACMODE) == 0xau && slave_reg(fn, SLAVE_VIDPROCCFG) == 0x80u);
     }
     CHECK(tdfx_driver.probe(&pci[0]) && board_klogs == 1); /* nothing left to adopt */
+    /* the committed adoption reads back normalized: DOS native mode again */
+    CHECK(tdfx_driver.mode_adapter(&pci[0]) && tdfx_driver.modes->supported(&fb, 0x111));
     /* 2D on the master die against swdib */
     struct fb_device ref = fb; ref.mapped = reference;
     struct fb_rect r = {64, 32, 200, 120};
@@ -933,6 +1016,7 @@ static void test_inherited(const char *name)
         CHECK(!memcmp(slaves[fn], chip.die_config[fn], sizeof(slaves[fn])));
         CHECK(slave_reg(fn, SLAVE_DACMODE) == 0xau && slave_reg(fn, SLAVE_VIDPROCCFG) == 0x80u);
     }
+    CHECK(tdfx_driver.mode_adapter(&pci[0]) && tdfx_driver.modes->supported(&fb, 0x111));
     CHECK(!chip.bad_access && !chip.out_of_bounds);
     tdfx_module_exit();
 }

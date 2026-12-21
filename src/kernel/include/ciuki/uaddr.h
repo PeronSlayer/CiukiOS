@@ -75,6 +75,9 @@ struct uaddr {
     struct uaddr *spare_space_next;
     bool spare_listed;
     uint32_t spares_trimmed;
+    /* fx-tdfxfin Part 13 (review r1 finding 5): a display add-in's trapped
+     * window (ciuki/user_trap.h, ua_trap_set), 0 bytes when none. */
+    uint32_t trap_base, trap_bytes;
 };
 #define UA_SPARE_PAGES 64u
 /* fx-hlplay round 4: the memory manager's low-water notification (the
@@ -199,4 +202,22 @@ uint32_t ua_sample_export_page(struct uaddr *u, uint32_t va);
 int ua_user_write(const struct uaddr *u, uint32_t dst, const void *src, uint32_t bytes);
 int copy_from_user(void *dst, uint32_t src, uint32_t bytes);
 int copy_to_user(uint32_t dst, const void *src, uint32_t bytes);
+/* fx-tdfxfin Part 13 (review r1 finding 5). A display add-in that hands a
+ * process a pointer to device memory it does not map (Glide's grLfbLock
+ * pointer, ciuki/user_trap.h) records that window here: page aligned,
+ * inside the user range (0 or -EINVAL; 0 bytes clears it). The page faults
+ * of the process's own instructions there reach the add-in's user_fault
+ * hook; kernel copies of syscall buffers (transfer: ua_read/ua_write/
+ * ua_user_read/ua_user_write, copy_from_user/copy_to_user, and ua_pin,
+ * which skips those pages) give every page of the window the process
+ * cannot access to the add-in's user_access hook
+ * (display_addin_user_access, ciuki/display_addin.h) instead of failing
+ * with -EFAULT, as the processor's own access would reach the device on
+ * Windows 98. The record is advisory: the add-in checks its own session
+ * on every access, so a stale record only refuses (-EFAULT). */
+CKM_EXPORT int ua_trap_set(struct uaddr *u, uint32_t base, uint32_t bytes);
+/* The same copies reporting progress: *done is the bytes copied before an
+ * error (a window that went away mid-copy: a short count). */
+int copy_from_user_part(void *dst, uint32_t src, uint32_t bytes, uint32_t *done);
+int copy_to_user_part(uint32_t dst, const void *src, uint32_t bytes, uint32_t *done);
 #endif

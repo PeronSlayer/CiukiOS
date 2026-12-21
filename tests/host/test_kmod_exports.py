@@ -412,7 +412,7 @@ class RealTree(unittest.TestCase):
         self.assertEqual(root["name"], "display_addin")
         fields = {f["name"]: f for f in root["fields"]}
         for name in ("bind", "query", "stop", "call", "process_exit", "display_event", "power_down", "user_fault",
-                     "user_step"):
+                     "user_step", "user_access"):
             self.assertEqual(fields[name]["kind"], K.FIELD_CODE, name)
         self.assertEqual(fields["matches"]["kind"], K.FIELD_ARRAY)
         self.assertEqual(fields["matches"]["elem"], 6)

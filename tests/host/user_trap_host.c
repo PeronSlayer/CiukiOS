@@ -47,6 +47,8 @@
 struct uaddr;
 int ua_user_read(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes);
 int ua_user_write(const struct uaddr *u, uint32_t dst, const void *src, uint32_t bytes);
+bool ua_range(const struct uaddr *u, uint32_t address, uint32_t bytes, uint32_t prot);
+int ua_user_read_resident(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes);
 void user_trap_host_fpu(uint8_t *fsave, uint8_t *fx, uint8_t *xsave_header);
 
 struct user_trap_host_stats user_trap_host_stats;
@@ -69,6 +71,33 @@ int ua_user_write(const struct uaddr *u, uint32_t dst, const void *src, uint32_t
     struct iovec local = {(void *)src, bytes}, remote = {(void *)(uintptr_t)dst, bytes};
     return process_vm_writev(getpid(), &local, 1, &remote, 1, 0) == (ssize_t)bytes ? 0 : -1;
 }
+/* Part 13: a resident page's bytes (the kernel reads only frames already
+ * paged in; here mincore's residency, then the process's permissions). */
+int ua_user_read_resident(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes)
+{
+    if (bytes > 256u) return -1;
+    for (uint32_t page = src & ~4095u; bytes && page <= src + bytes - 1u; page += 4096u) {
+        unsigned char in = 0;
+        if (mincore((void *)(uintptr_t)page, 4096, &in) || !(in & 1u)) return -1;
+        if (page + 4096u < page) break;
+    }
+    return ua_user_read(u, dst, src, bytes);
+}
+/* Part 13: the kernel's extent permission check, here the process's own
+ * page permissions: readable when process_vm_readv reads the range,
+ * writable when process_vm_writev writes the bytes it read back unchanged
+ * (the test processes are single-threaded while the executor runs). */
+bool ua_range(const struct uaddr *u, uint32_t address, uint32_t bytes, uint32_t prot)
+{
+    uint8_t chunk[256];
+    for (uint32_t done = 0; done < bytes;) {
+        uint32_t n = bytes - done > sizeof(chunk) ? (uint32_t)sizeof(chunk) : bytes - done;
+        if (ua_user_read(u, chunk, address + done, n)) return false;
+        if ((prot & 2u) && ua_user_write(u, address + done, chunk, n)) return false;
+        done += n;
+    }
+    return true;
+}
 
 static uint16_t sel_of(const char *which)
 {
@@ -78,21 +107,27 @@ static uint16_t sel_of(const char *which)
     else if (which[0] == 'g') __asm__ volatile("movw %%gs, %0" : "=r"(s));
     return s;
 }
+/* Part 13 (review r1 finding 8): the descriptor, whatever the selector's
+ * RPL; -2 for user_trap_host_absent, a DPL3 data descriptor reported not
+ * present (Linux has none to test #NP/#SS with). */
+uint16_t user_trap_host_absent;
 int arch_user_segment(uint16_t selector, uint32_t *base, uint32_t *limit, uint8_t *type)
 {
-    if (!(selector & ~3u) || (selector & 4u) || (selector & 3u) != 3u) return -1;
+    if (!(selector & ~3u) || (selector & 4u)) return -1;
     uint8_t t;
     uint32_t b = 0;
-    if (selector == sel_of("cs")) t = 0xb;                  /* execute/read, accessed */
-    else if (selector == sel_of("ds")) t = 0x3;             /* read/write, accessed */
-    else if (selector == sel_of("gs")) {
+    uint16_t index = selector & 0xfff8u;
+    if (index == (sel_of("cs") & 0xfff8u)) t = 0xb;           /* execute/read, accessed */
+    else if (index == (sel_of("ds") & 0xfff8u)) t = 0x3;      /* read/write, accessed */
+    else if (index == (sel_of("gs") & 0xfff8u)) {
         __asm__ volatile("movl %%gs:0, %0" : "=r"(b));      /* glibc i386 TCB self pointer */
         t = 0x3;
-    } else return -1;
+    } else if (user_trap_host_absent && index == (user_trap_host_absent & 0xfff8u)) t = 0x3;
+    else return -1;
     if (base) *base = b;
     if (limit) *limit = 0xffffffffu;
     if (type) *type = t;
-    return 0;
+    return user_trap_host_absent && index == (user_trap_host_absent & 0xfff8u) ? -2 : 0;
 }
 int arch_user_system(unsigned which, bool operand16, uint8_t out[6])
 {
@@ -201,6 +236,10 @@ static void give_up(const char *why, const ucontext_t *uc, uint32_t address, int
     user_trap_host_stats.fault_eip = (uint32_t)g[REG_EIP];
     user_trap_host_stats.fault_esp = (uint32_t)g[REG_ESP];
     user_trap_host_stats.fault_address = address;
+    user_trap_host_stats.fault_err = (uint32_t)g[REG_ERR];
+    user_trap_host_stats.fault_ecx = (uint32_t)g[REG_ECX];
+    user_trap_host_stats.fault_esi = (uint32_t)g[REG_ESI];
+    user_trap_host_stats.fault_edi = (uint32_t)g[REG_EDI];
     if (ua_user_read(NULL, &user_trap_host_stats.fault_stack, (uint32_t)g[REG_ESP], 4))
         user_trap_host_stats.fault_stack = 0;
     if (user_trap_host_fallback) user_trap_host_fallback(vector);
@@ -292,6 +331,7 @@ static void handler_c(int sig, siginfo_t *si, void *ctx)
     bool done = user_trap_execute((const struct uaddr *)(const void *)&process_memory, &tf, address, &w, &r);
     user_trap_host_stats.instructions += r.instructions;
     user_trap_host_stats.operands += r.operands;
+    if (r.operands > user_trap_host_stats.max_operands) user_trap_host_stats.max_operands = r.operands;
     user_trap_host_stats.extended += r.extended;
     user_trap_host_stats.stepped += r.stepped == 1;
     user_trap_host_stats.last_vector = (int)tf.vector;
@@ -299,7 +339,14 @@ static void handler_c(int sig, siginfo_t *si, void *ctx)
     user_trap_host_stats.last_error = r.error;
     user_trap_host_fpu(NULL, NULL, NULL);
     if (!done && tf.vector == 1 && deliver_debug(g, &tf, r.dr6)) return;
-    if (!done) { give_up(tf.vector == 14 ? "not executed" : "exception raised", uc, address, (int)tf.vector); return; }
+    if (!done) {
+        /* Part 13: the page fault names the access that faulted (r.cr2,
+         * tf.err); a REP's retired elements stay retired */
+        if (tf.vector == 14) { frame_out(g, &tf); g[REG_ERR] = tf.err; }
+        give_up(tf.vector == 14 ? "not executed" : "exception raised", uc, tf.vector == 14 ? r.cr2 : address,
+                (int)tf.vector);
+        return;
+    }
     if (!r.instructions && !r.elements && !r.stepped) {   /* resumed without retiring anything: it would fault forever */
         give_up("no progress", uc, address, 14);
         return;

@@ -2842,3 +2842,125 @@ hide/show, a non-flat LDT DS, the copy's own #GP and #XM; unit checks of the
 and five allocator mutants are each detected. Not established on this
 host: a differential run of 3DNow! (needs an AMD K6-2/Athlon class
 processor) and of MOVDIRI.
+
+## fx-tdfxfin Part 13: review r1 findings
+
+Part 13 closes every finding of the lane's review r1
+(`build/codex/evidence/tdfxfin-review-r1.md`) with the lead decisions of
+`docs/directives/fx-tdfxfin.md` Part 13.
+
+Sources: Intel 64 and IA-32 Architectures Software Developer's Manual
+(<https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html>):
+Vol. 3A 4.7 (page-fault error code: P is 0 for a non-present page and 1
+for a protection violation, W/R the access, U/S the privilege; CR2 the
+linear address of the access that faulted), Vol. 3A 5.7 (a data-segment
+load needs max(CPL, RPL) <= DPL), Vol. 2 MOV and LDS/LES/LFS/LGS/LSS
+(<https://www.felixcloutier.com/x86/mov>, <https://www.felixcloutier.com/x86/lds:les:lfs:lgs:lss>:
+SS needs RPL = CPL and a writable data segment, a null SS is #GP(0), the
+type and privilege checks come before presence, a descriptor that is not
+present is #SS(selector) for SS and #NP(selector) otherwise), Vol. 2 REP
+(an interrupted REP string reports its progress in ECX/ESI/EDI), Vol. 3A
+6.5 (a fault leaves no state). POSIX `read`/`write`
+(<https://pubs.opengroup.org/onlinepubs/9799919799/functions/read.html>,
+<https://pubs.opengroup.org/onlinepubs/9799919799/functions/write.html>):
+a partial transfer returns the bytes transferred. Glide 3.0 Reference
+Manual, `grLfbLock`/`grLfbUnlock` (the pointer is valid until the unlock).
+Pinned upstream code: CVG Glide3 `glfb.c:788,927,1024,1211`
+(`fifoLfbP` brackets Glide's own region locks), SST-1 Glide3 `glfb.c:613-760`
+(`grLfbWriteRegion` locks internally and stores through `GR_SET`), SST-1
+`initvg/sst1init.c:674-760` (`sst1InitShutdown`), h5 `minihwc/lin_mode.c:1514-1549`
+(the disable branch of `hwcSetSLIAAMode`).
+
+Decisions and their implementation:
+
+- **DOS native mode on an inherited board (finding 1).** `mode_adapter`,
+  `single_adapter` and `enter` require a normalized board: an inherited
+  SLI/AA board the desktop has not adopted keeps the firmware VBE path for
+  DOS; after a committed adoption the board reads back normalized and DOS
+  native mode is admitted again.
+- **Rollback failure (finding 2).** A failed decode rollback after a
+  refused DDX mode keeps claims and mappings, blocks the driver, keeps CPU
+  access off (`engine.touched`, `cpu_safe` false) and records
+  `board_rollback_failed`; nothing is swallowed.
+- **One operand budget per fault (finding 3).** `user_trap_execute` makes
+  at most `USER_TRAP_ELEMENTS` (15) window operands per call over the whole
+  burst; a later instruction whose operands do not fit is not executed, a
+  REP string retires the elements that fit and resumes as an interrupted
+  REP. The bound comes from the PCI cycles of one window operand: 66 on a
+  Voodoo2 SLI pair (`ciuki/user_trap.h` gives the arithmetic; the binding
+  host test counts every configuration, register and LFB transaction:
+  CVG SLI store 58 measured + 8 for the paths not taken, load 10 + 6; SST-1
+  SLI store 17 (34 crossing a doubleword), load 35 + 1), so 15 x 66 =
+  990 us at 1 us per uncached PCI read. Only the fault's own instruction
+  may exceed the budget (an extended-executor form is indivisible:
+  FXSAVE/FXRSTOR 72-128 operands, about 5-8 ms; FNSAVE/FRSTOR 27). No
+  preemption point is taken with the Voodoo mutex held.
+- **Ordinary memory beside the window (finding 6).** A later instruction of
+  a burst never stores to ordinary memory: the burst ends there and the
+  processor executes that instruction natively (so XCHG and other
+  read-modify-write forms on ordinary memory stay the processor's). The
+  fault's own instruction transfers each ordinary operand piece whole
+  (`transfer()` checks the whole range first), and a store straddling the
+  window checks its ordinary part (`ua_range`, read and write) before the
+  window part: no byte is written before a page fault the processor would
+  raise first.
+- **Windows 98 retirement rule (finding 4).** On Windows 98 the LFB is
+  plain memory and the program keeps running. An operand the owner refuses
+  (-EINVAL: policy or layout, for example a store past the screen's
+  width), cannot reach (-EOPNOTSUPP) or whose session is lost (-EPIPE)
+  retires: a store is dropped, a load reads 0, `stats.lfb_retired` counts
+  it, and the first error is kept for the session. The fault is delivered
+  only for -ENODEV and -EACCES (no board, not this session's window). The
+  Glide glue asks `CM_VOODOO_LFB_CHECK` (0x65) at `grLfbUnlock`, so the
+  session reports the retired operand at the unlock. The kernel logs
+  `[voodoo] lfb trap` and `[voodoo] lfb retired` once per session.
+- **Kernel copies through the trapped range (finding 5).** The session's
+  trapped range is registered on the address space (`ua_trap_set`);
+  `copy_from_user`/`copy_to_user` and `ua_pin` route its non-accessible
+  pages through the display add-in's `user_access` hook, which executes
+  aligned doubleword operands (byte or word at the edges) under the driver
+  lock, at most `USER_TRAP_ELEMENTS` per hold with a preemption point
+  between holds, refuses re-entry from the trap path (-EDEADLK), and
+  applies the finding 4 rule. `read(2)`/`write(2)` return a short count
+  only when the window goes (-ENODEV/-EACCES) after some bytes moved.
+  Remaining difference: Win32 `ReadFile`/`WriteFile` through
+  `proc/files.c` use the same routing but copy all or nothing, so a window
+  lost mid-copy is an error rather than a short count.
+- **Exact fault reports (findings 7, 8).** A fault the executor raises on
+  ordinary memory reports that access's CR2 and error code (P from
+  residency, as the processor does), also for a later REP element and for
+  the other operand of MOVS. Segment loads follow the SDM order: RPL is not
+  checked for data segments (only SS needs RPL 3), and a descriptor that
+  is not present raises #NP/#SS with its selector
+  (`arch_user_segment` answers -2). A thread that enters a system call
+  inside an armed single-step copy drops the step state first.
+- **Other low findings.** The tdfx findings 9-11 are recorded in
+  [tdfx-ddx-port.md](tdfx-ddx-port.md#fx-tdfxfin-part-13-review-r1-board-findings).
+  SST-1 `lfb_store` reserves one PCI FIFO entry per doubleword the store
+  covers (finding 12). The add-in dispatch reads `user_fault`/`user_step`
+  after `kmod_enter` (finding 13). `generate_pack.py` raises instead of
+  asserting (finding 16). Each H1 SLI session compares its own replicated
+  textures (finding 17). The trap log flags are per session, and the
+  operand contract lists -EOPNOTSUPP (finding 18).
+- **SST-1 write region (finding 18).** `grLfbWriteRegion`'s own lock is
+  marked as CVG's `fifoLfbP` marks its region paths (patches 0003/0007):
+  its stores stay buffered as records in program order instead of one
+  RECORDS call per store (about 150k for a full-screen region before),
+  and go out once at the region's end while an application lock is held.
+- **Original bodies (finding 15).** The host-computed PLL table is a test
+  fixture (`tests/host/voodoo_clocks.inc`, `voodoo_clocks.h`); the kernel
+  runs the original searches at run time. The SST-1 video close runs the
+  original `sst1InitShutdown` (Voodoo Graphics has no video-only
+  shutdown). The Part 9 SST-1 third-colour clear and three-slot memOffset
+  stay as recorded CiukiOS glue (lead decision, `ciuki/PATCHES.md` Part 9).
+
+Evidence (host, Part 13 report): the reverted-fix check makes the focused
+test fail for each of findings 1-5; `test_user_trap.py` (279 i386 cases,
+the budget rows at 15 operands per call), `files_test` (a 565 image
+through `write(2)`/`read(2)` into and out of the window, straddling
+buffers, short counts), `voodoo_binding_test` (operand cycles, user_access
+holds, retirement and `CM_VOODOO_LFB_CHECK`), `voodoo_glide_test` (a store
+past the width retires and reports at unlock; the write region's single
+flush), `tdfx_test` (inherited release/primitive, slave ring refusal) and
+`mesa_tdfx_wgl_test --sli` (each H1 session compares its own replicated
+textures).

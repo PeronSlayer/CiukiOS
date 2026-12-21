@@ -131,7 +131,7 @@ static bool try_expected(struct trap_frame *tf)
     return true;
 }
 
-bool display_addin_user_fault(struct proc_thread *, struct trap_frame *, uint32_t) __attribute__((weak)); /* ciuki/display_addin.h */
+bool display_addin_user_fault(struct proc_thread *, struct trap_frame *, uint32_t *) __attribute__((weak)); /* ciuki/display_addin.h */
 int display_addin_user_step(struct proc_thread *, struct trap_frame *, uint32_t *) __attribute__((weak));
 void trap_dispatch(struct trap_frame *tf)
 {
@@ -246,6 +246,10 @@ native:
         if (from_user) user_return(tf);
         return;
     } else if (tf->vector == 0x80) {
+        /* fx-tdfxfin Part 13 (review r1 finding 7): a system call from an
+         * armed single-step copy (its code was rewritten) drops the step
+         * and gives the program its own EFLAGS.TF back. */
+        if (user_trap_step_window()) user_trap_step_drop(tf);
         sti();                          /* frame saved: interrupts may resume */
         if (!proc_signal_syscall(tf))
             syscall_dispatch(tf);
@@ -285,7 +289,7 @@ native:
             } else if (tf->vector==14) page=ua_fault(thread->process->memory,cr2,tf->err);
             /* fx-tdfxfin Part 11: a 3D add-in board's trapped window
              * (ciuki/user_trap.h) executes the instruction instead. */
-            if (addin && page && tf->vector==14 && display_addin_user_fault && display_addin_user_fault(thread,tf,cr2)) page=0;
+            if (addin && page && tf->vector==14 && display_addin_user_fault && display_addin_user_fault(thread,tf,&cr2)) page=0;
             thread->in_syscall=saved_syscall;
             if (thread->process->state==PROC_STOPPING) task_exit(thread->process->raw_exit);
             if (page && (!w32_fault || !w32_fault(tf, cr2))) proc_signal_fault(tf, cr2);

@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "voodoo_model.h"
+#include "voodoo_clocks.h" /* fx-tdfxfin Part 13: host clock reference */
 #include "../../src/kernel/drivers/video/voodoo/voodoo_owner.h"
 
 static int failures;
@@ -872,6 +873,15 @@ static void test_lfb_access(void)
         writes = m.lfb_writes;
         CHECK(voodoo_owner_control(&owner, 91, CM_VOODOO_LFB_ACCESS, &a, sizeof(a)) == 0 && m.lfb_writes == writes + 1);
         CHECK(m.last_lfb_at == VD_LFB_ADDR + 1u && m.last_lfb_bytes == 1u);
+        /* fx-tdfxfin Part 13 (review r1 finding 12): FIFO room for each
+         * doubleword a store covers (a crossing store is two data phases) */
+        owner.fifo_free = 5;
+        a = (struct cm_voodoo_lfb_access){2, 4, CM_VOODOO_LFB_STORE, 0x9abcdef0};
+        CHECK(voodoo_owner_control(&owner, 91, CM_VOODOO_LFB_ACCESS, &a, sizeof(a)) == 0 && owner.fifo_free == 3u);
+        a = (struct cm_voodoo_lfb_access){3, 2, CM_VOODOO_LFB_STORE, 0x1357};
+        CHECK(voodoo_owner_control(&owner, 91, CM_VOODOO_LFB_ACCESS, &a, sizeof(a)) == 0 && owner.fifo_free == 1u);
+        a = (struct cm_voodoo_lfb_access){4, 4, CM_VOODOO_LFB_STORE, 0x2468ace0};
+        CHECK(voodoo_owner_control(&owner, 91, CM_VOODOO_LFB_ACCESS, &a, sizeof(a)) == 0 && owner.fifo_free == 0u);
         /* Every refusal precedes register, memory or selector I/O. */
         static const uint32_t bad[][3] = {
             {0, 0, 0}, {0, 3, 0}, {0, 8, 0}, {0x3fffff, 2, 0}, {0x3ffffe, 4, 1},

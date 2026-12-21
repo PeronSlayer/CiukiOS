@@ -18,6 +18,9 @@ struct user_trap_host_stats {
     /* the frame of the last fault given up (fallback or default action):
      * EIP, ESP, the dword at ESP and the fault address */
     uint32_t fault_eip, fault_esp, fault_stack, fault_address;
+    /* Part 13: the most window operands one executor call made; the given
+     * up frame's error code and string registers */
+    uint32_t max_operands, fault_err, fault_ecx, fault_esi, fault_edi;
     int last_vector, last_status, last_error;
 };
 extern struct user_trap_host_stats user_trap_host_stats;
@@ -48,16 +51,20 @@ extern void (*user_trap_host_debug)(struct trap_frame *tf, uint32_t dr6);
 extern void (*user_trap_host_return)(struct trap_frame *tf);
 extern uint32_t user_trap_host_dr7, user_trap_host_dr[4];
 extern int user_trap_host_osxsave;
+/* Part 13: a selector whose descriptor arch_user_segment reports not
+ * present (0: none). */
+extern uint16_t user_trap_host_absent;
 uint32_t user_trap_host_scratch(void);
 void user_trap_host_chain_trap(void (*fn)(int, siginfo_t *, void *));
 
 #ifdef CIUKI_VOODOO_OWNER_H
-/* drivers/video/voodoo/driver.c voodoo_user_fault and trap_operand. */
+/* drivers/video/voodoo/driver.c voodoo_user_fault and trap_operand (Part
+ * 13: the retiring operand, voodoo_owner_trap_operand). */
 struct user_trap_host_voodoo { struct voodoo_owner *o; uint32_t session; };
 static inline int user_trap_host_voodoo_operand(void *ctx, uint32_t offset, unsigned bytes, bool store, uint32_t *value)
 {
     struct user_trap_host_voodoo *t = ctx;
-    return voodoo_owner_lfb_operand(t->o, t->session, offset, bytes, store, value);
+    return voodoo_owner_trap_operand(t->o, t->session, offset, bytes, store, value);
 }
 static inline bool user_trap_host_voodoo_resolve(void *ctx, uint32_t address, struct user_trap_window *w)
 {

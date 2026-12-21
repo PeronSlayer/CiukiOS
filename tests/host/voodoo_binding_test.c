@@ -44,10 +44,20 @@ static int failures;
 static struct vm model, peer_model;
 static bool pair_mode;
 static unsigned pair_failure;
-uint32_t voodoo_host_cfg_read(unsigned endpoint, uint32_t offset) { return vm_cfg_read(endpoint ? &peer_model : &model, offset); }
-void voodoo_host_cfg_write(unsigned endpoint, uint32_t offset, uint32_t value) { vm_cfg_write(endpoint ? &peer_model : &model, offset, value); }
+/* fx-tdfxfin Part 13: PCI transactions the binding makes (each call of
+ * these bus hooks is one configuration, register or LFB cycle). */
+static uint64_t bus_cycles;
+static bool bus_trace;
+static void bus_cycle(const char *kind, unsigned endpoint, uint32_t offset)
+{
+    bus_cycles++;
+    if (bus_trace) fprintf(stderr, "      %s %u %06x\n", kind, endpoint, offset);
+}
+uint32_t voodoo_host_cfg_read(unsigned endpoint, uint32_t offset) { bus_cycle("cfg-r", endpoint, offset); return vm_cfg_read(endpoint ? &peer_model : &model, offset); }
+void voodoo_host_cfg_write(unsigned endpoint, uint32_t offset, uint32_t value) { bus_cycle("cfg-w", endpoint, offset); vm_cfg_write(endpoint ? &peer_model : &model, offset, value); }
 uint32_t voodoo_host_read(unsigned endpoint, uint32_t offset)
 {
+    bus_cycle("rd", endpoint, offset);
     if (pair_mode && !model.cvg && peer_model.cfg[4] == model.cfg[4]) {
         CHECK(!endpoint);
         endpoint = (vm_enable(&model) >> 10) & 1u;
@@ -56,6 +66,7 @@ uint32_t voodoo_host_read(unsigned endpoint, uint32_t offset)
 }
 uint32_t voodoo_host_lfb(unsigned endpoint, uint32_t offset, uint32_t bytes, uint32_t store, uint32_t value)
 {
+    bus_cycle(store ? "lfb-w" : "lfb-r", endpoint, offset);
     if (pair_mode) {
         struct vm_pair_endpoint p={&model,&peer_model,endpoint};
         if (!store && !model.cvg && peer_model.cfg[4] == model.cfg[4]) CHECK(!endpoint);
@@ -65,6 +76,7 @@ uint32_t voodoo_host_lfb(unsigned endpoint, uint32_t offset, uint32_t bytes, uin
 }
 static void bus_write(unsigned endpoint, uint32_t offset, uint32_t value, bool half)
 {
+    bus_cycle("wr", endpoint, offset);
     if (pair_mode) {
         struct vm_pair_endpoint p={&model,&peer_model,endpoint};
         vm_pair_store(&p,offset,value,half);
@@ -193,6 +205,20 @@ int ua_write(const struct uaddr *u, uint32_t dst, const void *src, uint32_t byte
     return 0;
 }
 
+/* fx-tdfxfin Part 13 (review r1 finding 5): the space record of the
+ * trapped window (proc/uaddr.c ua_trap_set), the scheduler's preemption
+ * point (never with the board lock held) and the current task. */
+static struct { unsigned calls; const struct uaddr *u; uint32_t base, bytes; } trap_set;
+int ua_trap_set(struct uaddr *u, uint32_t base, uint32_t bytes)
+{
+    trap_set.calls++; trap_set.u = u; trap_set.base = base; trap_set.bytes = bytes;
+    return 0;
+}
+static unsigned preempt_points;
+void kpreempt_point(void) { CHECK(!lock_held); preempt_points++; }
+static struct task current_task;
+struct task *g_current = &current_task;         /* ciuki/task.h task_current() on hosted builds */
+
 static bool dos_fullscreen, lease_active;
 static uint32_t lease_holder;
 bool display_dos_fullscreen_active(void) { return dos_fullscreen; }
@@ -207,14 +233,22 @@ bool display_present_holder(uint32_t pid) { return lease_active && pid && pid ==
  * module resolved and, as the executor does for one 16-bit store, sends one
  * operand through the window's callback. */
 #include <ciuki/user_trap.h>
-static struct { unsigned calls; uint32_t base, bytes, address; int operand_result; bool resume; } executor;
+static struct { unsigned calls; uint32_t base, bytes, address, cr2; int operand_result; bool resume;
+                struct uaddr *reenter; int reenter_result; } executor;
 bool user_trap_execute(const struct uaddr *u, struct trap_frame *tf, uint32_t address, const struct user_trap_window *w,
                        struct user_trap_result *r)
 {
     (void)u;
     executor.calls++;
+    if (executor.reenter) {                     /* Part 13: a kernel copy from inside the trap path */
+        uint8_t b[4] = {0};
+        uint32_t done = 7;
+        executor.reenter_result = display_addin_user_access(executor.reenter, address, b, 4, true, &done);
+        CHECK(!done);
+    }
     executor.base = w->base; executor.bytes = w->bytes; executor.address = address;
     *r = (struct user_trap_result){0};
+    r->cr2 = executor.cr2 ? executor.cr2 : address;   /* Part 13: the access the delivered fault names */
     uint32_t value = 0x07e0u;
     executor.operand_result = w->operand(w->ctx, address - w->base, 2u, true, &value);
     if (!executor.resume || executor.operand_result) { r->error = executor.operand_result; return false; }
@@ -447,6 +481,43 @@ static int paired_binding(bool cvg,unsigned failure,const char *name)
     CHECK(vm_phys(slave,1,4,1,&at) && vm_fb_load16(slave,at)==0x1001);
     CHECK(vm_phys(master,1,4,2,&at) && vm_fb_load16(master,at)==0x1002);
     CHECK(vm_phys(slave,1,4,3,&at) && vm_fb_load16(slave,at)==0x1003);
+    {
+        /* fx-tdfxfin Part 13 (review r1 finding 3): the PCI cycles of one
+         * window operand on this pair (every register, LFB and
+         * configuration access of both boards) against the bound that
+         * ciuki/user_trap.h computes from the code: a halfword, an aligned
+         * doubleword, a doubleword crossing two and a byte, on master and
+         * slave scanlines, stored and loaded through the owner's operand
+         * path. An operand crossing a 2048-byte scanline lies past x 1023,
+         * beyond this 640-pixel mode: it is refused before any PCI cycle. */
+        static const struct {uint32_t offset,bytes; int refused;} ops[]={{40u*VD_LFB_STRIDE+8u,2,0},
+            {41u*VD_LFB_STRIDE+12u,4,0},{42u*VD_LFB_STRIDE+14u,4,0},{43u*VD_LFB_STRIDE+3u,1,0},
+            {43u*VD_LFB_STRIDE+14u,4,0},{44u*VD_LFB_STRIDE+2046u,4,1},{45u*VD_LFB_STRIDE+2045u,4,1},
+            {46u*VD_LFB_STRIDE+2047u,2,1}};
+        uint64_t worst[2]={0,0};
+        for (unsigned i=0;i<sizeof(ops)/sizeof(ops[0]);i++) for (unsigned store=0;store<2;store++) {
+            struct cm_voodoo_lfb_access op={ops[i].offset,ops[i].bytes,store ? CM_VOODOO_LFB_STORE : CM_VOODOO_LFB_LOAD,0x5a6b7c8du};
+            bus_trace=getenv("VOODOO_CYCLES")!=NULL;
+            uint64_t before=bus_cycles;
+            int e=call(&thread_a,CM_VOODOO_LFB_ACCESS,&op,sizeof(op),&op);
+            uint64_t used=bus_cycles-before;
+            CHECK(ops[i].refused ? e==-22 && !used : !e);
+            bus_trace=false;
+            if (used>worst[store]) worst[store]=used;
+            if (getenv("VOODOO_CYCLES")) fprintf(stderr,"    op %u %s offset=%x bytes=%u: %llu cycles\n",i,store?"store":"load",
+                ops[i].offset,ops[i].bytes,(unsigned long long)used);
+        }
+        /* The paths this run does not take (ciuki/user_trap.h): a ring
+         * wrap 5, a second room poll 2 (Voodoo Graphics SLI: 16 with its
+         * owner switches) and a second data phase 1; a load's wrap 5 and
+         * second die's phase 1. */
+        uint64_t store_bound=worst[1]+(cvg ? 5u+2u+1u : 16u+1u),load_bound=worst[0]+(cvg ? 5u : 0u)+1u;
+        CHECK(worst[1] && worst[0] && store_bound<=USER_TRAP_OPERAND_CYCLES && load_bound<=USER_TRAP_OPERAND_CYCLES);
+        if (cvg && connected) CHECK(store_bound==USER_TRAP_OPERAND_CYCLES); /* the arithmetic of user_trap.h */
+        fprintf(stderr,"  %s: window operand PCI cycles: store %llu (worst %llu) load %llu (worst %llu), bound %u\n",name,
+            (unsigned long long)worst[1],(unsigned long long)store_bound,(unsigned long long)worst[0],
+            (unsigned long long)load_bound,USER_TRAP_OPERAND_CYCLES);
+    }
     stream.words=2; stream.data[0]=VD_TEX_ADDR; stream.data[1]=0x12345678u;
     CHECK(!call(&thread_a,CM_VOODOO_RECORDS,&stream,16,NULL));
     CHECK(model.tex[0][0]==0x78 && peer_model.tex[0][0]==0x78);
@@ -515,6 +586,8 @@ int main(int argc, char **argv)
     if (argc > 1 && !strcmp(argv[1], "nopat")) return no_pat(false);
     if (argc > 1 && !strcmp(argv[1], "nopat-refused")) return no_pat(true);
     proc_a.pid = 41; proc_b.pid = 42;
+    static struct uaddr space_a, space_b;               /* Part 13: compared, never walked */
+    proc_a.memory = &space_a; proc_b.memory = &space_b;
     thread_a.process = &proc_a; thread_b.process = &proc_b;
     struct cm_voodoo_info info = {0};
 
@@ -669,7 +742,7 @@ int main(int argc, char **argv)
         CHECK(call(&thread_b, CM_VOODOO_LFB_TRAP, &trap, sizeof(trap), NULL) == -13);   /* not the session */
         struct trap_frame tf = {.vector = 14, .err = 7, .eip = 0x00401000u, .cs = 0x1b};
         memset(&executor, 0, sizeof(executor));
-        CHECK(!display_addin_user_fault(&thread_a, &tf, 0x10000040u) && executor.calls == 0);   /* nothing registered */
+        CHECK(!display_addin_user_fault(&thread_a, &tf, &(uint32_t){0x10000040u}) && executor.calls == 0);   /* nothing registered */
         CHECK(call(&thread_a, CM_VOODOO_LFB_TRAP, &trap, sizeof(trap), NULL) == 0);
         uint32_t mode = (1u << VD_LFB_WRITEBUF_SHIFT);                     /* raw 565 into the back buffer */
         uint32_t lw[4] = {2, 0, PKT1(VR_LFBMODE, 1, 0), mode};
@@ -677,20 +750,24 @@ int main(int argc, char **argv)
         uint64_t operands = model.lfb_operands;
         executor.resume = true;
         uint32_t at = 0x10000000u + 30u * 2048u + 2u * 40u;                 /* pixel (40, 30) */
-        CHECK(display_addin_user_fault(&thread_a, &tf, at));
+        CHECK(display_addin_user_fault(&thread_a, &tf, &(uint32_t){at}));
         CHECK(executor.calls == 1 && executor.base == 0x10000000u && executor.bytes == CM_VOODOO_LFB_TRAP_BYTES &&
               executor.address == at && executor.operand_result == 0 && tf.eip == 0x00401003u);
         CHECK(model.lfb_operands == operands + 1 && model.last_lfb_at == VD_LFB_ADDR + 30u * 2048u + 80u &&
               model.last_lfb_bytes == 2u);
         uint32_t phys;
         CHECK(vm_phys(&model, 1, 40, 30, &phys) && vm_fb_load16(&model, phys) == 0x07e0u);
-        CHECK(!display_addin_user_fault(&thread_b, &tf, at) && executor.calls == 1);           /* another process */
-        CHECK(!display_addin_user_fault(&thread_a, &tf, 0x10400000u) && executor.calls == 1);  /* past the range */
+        CHECK(!display_addin_user_fault(&thread_b, &tf, &(uint32_t){at}) && executor.calls == 1);           /* another process */
+        CHECK(!display_addin_user_fault(&thread_a, &tf, &(uint32_t){0x10400000u}) && executor.calls == 1);  /* past the range */
         tf.vector = 13;
-        CHECK(!display_addin_user_fault(&thread_a, &tf, at) && executor.calls == 1);           /* not a page fault */
+        CHECK(!display_addin_user_fault(&thread_a, &tf, &(uint32_t){at}) && executor.calls == 1);           /* not a page fault */
         tf.vector = 14;
         executor.resume = false;                                            /* not executed: the fault stands */
-        CHECK(!display_addin_user_fault(&thread_a, &tf, at) && executor.calls == 2 && tf.vector == 14);
+        uint32_t cr2 = at;
+        executor.cr2 = 0x00500ffcu;                                         /* Part 13: an ordinary operand faulted */
+        CHECK(!display_addin_user_fault(&thread_a, &tf, &cr2) && executor.calls == 2 && tf.vector == 14 &&
+              cr2 == 0x00500ffcu);
+        executor.cr2 = 0;
         CHECK(logged("[voodoo] lfb trap pid=41 eip=00401003 address=1000f050 status=0 error=0"));
         /* Part 12: the single-step #DB of a copy armed on this window */
         {
@@ -716,9 +793,55 @@ int main(int argc, char **argv)
             CHECK(display_addin_user_step(&thread_a, &db, &cr2) == 2 && stepper.calls == 2 && db.vector == 14);
             stepper.window = 0;
         }
+        /* Part 13 (review r1 finding 5): a syscall buffer in the window,
+         * as read(2)/ReadFile copy it: aligned doubleword operands (a word
+         * at the unaligned edge), USER_TRAP_ELEMENTS per hold of the board
+         * lock, a preemption point between holds */
+        {
+            CHECK(trap_set.calls && trap_set.u == proc_a.memory && trap_set.base == 0x10000000u &&
+                  trap_set.bytes == CM_VOODOO_LFB_TRAP_BYTES);
+            uint8_t pixels[70], back[70];
+            for (unsigned i = 0; i < sizeof(pixels); i++) pixels[i] = (uint8_t)(0x31 + i);
+            uint32_t done = 0;
+            unsigned points = preempt_points;
+            operands = model.lfb_operands;
+            CHECK(display_addin_user_access(proc_a.memory, at + 2u, pixels, sizeof(pixels), true, &done) == 0 &&
+                  done == sizeof(pixels));
+            CHECK(model.lfb_operands == operands + 18u && preempt_points == points + 1u && !lock_held);
+            CHECK(vm_phys(&model, 1, 41, 30, &phys) && vm_fb_load16(&model, phys) == 0x3231u);
+            uint32_t mode2 = (1u << VD_LFB_WRITEBUF_SHIFT) | (1u << VD_LFB_READBUF_SHIFT);
+            uint32_t rw[4] = {2, 0, PKT1(VR_LFBMODE, 1, 0), mode2};
+            CHECK(call(&thread_a, CM_VOODOO_PACKETS, rw, sizeof(rw), NULL) == 0);
+            CHECK(display_addin_user_access(proc_a.memory, at + 2u, back, sizeof(back), false, &done) == 0 &&
+                  done == sizeof(back) && !memcmp(back, pixels, sizeof(back)));
+            CHECK(call(&thread_a, CM_VOODOO_PACKETS, lw, sizeof(lw), NULL) == 0);
+            /* another space, or past the window: not this board's (-EFAULT) */
+            static struct uaddr other;
+            CHECK(display_addin_user_access(&other, at, pixels, 4, true, &done) == -EFAULT && !done);
+            CHECK(display_addin_user_access(proc_a.memory, 0x10000000u + CM_VOODOO_LFB_TRAP_BYTES - 2u, pixels, 4,
+                                            true, &done) == -EFAULT && !done);
+            /* from the trap path itself (the lock is held): refused */
+            executor.reenter = proc_a.memory;
+            executor.resume = true;
+            CHECK(display_addin_user_fault(&thread_a, &tf, &(uint32_t){at}) && executor.reenter_result == -EDEADLK);
+            executor.reenter = NULL;
+            executor.resume = false;
+            tf.eip = 0x00401000u;
+            /* finding 4: an operand the board refuses (x = 700 is past the
+             * 640-pixel width) is retired, counted, logged once and reported
+             * by CM_VOODOO_LFB_CHECK (then cleared) */
+            uint8_t beyond[2] = {0x55, 0x66};
+            operands = model.lfb_operands;
+            CHECK(display_addin_user_access(proc_a.memory, 0x10000000u + 30u * 2048u + 1400u, beyond, 2, true, &done) == 0 &&
+                  done == 2 && model.lfb_operands == operands);
+            CHECK(logged("[voodoo] lfb retired pid=41 error=-22 retired=1"));
+            CHECK(call(&thread_a, CM_VOODOO_LFB_CHECK, NULL, 0, NULL) == -22);
+            CHECK(call(&thread_a, CM_VOODOO_LFB_CHECK, NULL, 0, NULL) == 0);
+        }
         trap.enable = 0;
         CHECK(call(&thread_a, CM_VOODOO_LFB_TRAP, &trap, sizeof(trap), NULL) == 0);
-        CHECK(!display_addin_user_fault(&thread_a, &tf, at) && executor.calls == 2);
+        CHECK(trap_set.u == proc_a.memory && !trap_set.base && !trap_set.bytes);
+        CHECK(!display_addin_user_fault(&thread_a, &tf, &(uint32_t){at}) && executor.calls == 3);
         uint32_t back[4] = {2, 0, PKT1(VR_LFBMODE, 1, 0), 0};
         CHECK(call(&thread_a, CM_VOODOO_PACKETS, back, sizeof(back), NULL) == 0);
     }

@@ -39,11 +39,20 @@ void ciuki_glide_set_float(volatile void *address, float value);
  * program order (ciuki/user_trap.h, CM_VOODOO_LFB_TRAP). The glue first
  * sends everything Glide produced (records and ring), then sends each of
  * Glide's own stores at once while a lock is held, so both streams reach the
- * board in the order the program made them. A lock of the command-FIFO
- * path (fifo_path: cvg grLfbWriteRegion/grLfbReadRegion) is Glide's own
- * and stores packets; it is counted like any other. `info` is the call's
+ * board in the order the program made them. A lock of Glide's own region
+ * paths (fifo_path: cvg fifoLfbP in grLfbWriteRegion/grLfbReadRegion; sst1
+ * grLfbWriteRegion through ciuki_glide_lfb_in_region) never hands its
+ * pointer to the application and is not counted. `info` is the call's
  * GrLfbInfo_t. */
 void ciuki_glide_lfb_locked(int ok, int type, int buffer, unsigned int lfb_mode, void *info, int fifo_path);
 /* grLfbUnlock: the lock ends. */
 void ciuki_glide_lfb_unlock(int type, int buffer, int fifo_path);
+/* fx-tdfxfin Part 13 (review r1 finding 18, patches 0003/0007): sst1
+ * grLfbWriteRegion brackets its own lock with begin 1 and 0, as cvg sets
+ * fifoLfbP. Inside, Glide's stores stay buffered in program order instead
+ * of going out one by one; at the end they go out once while an
+ * application lock is held. ciuki_glide_lfb_in_region tells the lock hooks
+ * that the lock is the region's. */
+void ciuki_glide_lfb_region(int begin);
+int ciuki_glide_lfb_in_region(void);
 #endif

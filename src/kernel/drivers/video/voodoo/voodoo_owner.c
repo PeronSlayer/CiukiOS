@@ -471,6 +471,7 @@ int voodoo_owner_open(struct voodoo_owner *o, uint32_t session, const struct cm_
     voodoo_verify_init(&o->verifier, &l);
     o->state = VOODOO_SESSION; o->session = session; o->ring_at = 0; o->fifo_free = 0; o->lost_reason = 0;
     o->trap_on = false; o->trap_base = 0;
+    o->trap_retired = 0; o->trap_logged = o->retire_logged = false;
     o->stats.opens++;
     /* Round 2 point 9: a refused relay (the desktop keeps the monitor: mode
      * change, DOS full screen, another owner) opens the session windowed,
@@ -580,7 +581,9 @@ static int lfb_store(struct voodoo_owner *o, uint32_t offset, uint32_t bytes, ui
         e = ring_idle(o);
         if (!e) e = voodoo_lfb_lock(&o->board);
     }
-    if (!e) e = room(o);
+    /* Part 13 (review r1 finding 12): one PCI FIFO entry per doubleword
+     * the store covers (a dword-crossing store is two data phases). */
+    for (uint32_t k = 0; !e && k < n; k += 2u) e = room(o);
     if (!e) (void)o->io.lfb(o->io.ctx, VD_LFB_ADDR + offset, bytes, 1u, value);
     if (!e && o->board.cmdfifo) e = voodoo_lfb_unlock(&o->board);
     if (e) return lost(o, "replay_timeout");
@@ -663,10 +666,21 @@ int voodoo_owner_lfb_operand(struct voodoo_owner *o, uint32_t session, uint32_t 
         return -EINVAL_;
     return store ? lfb_store(o, offset, bytes, *value) : lfb_load(o, offset, bytes, value);
 }
+int voodoo_owner_trap_operand(struct voodoo_owner *o, uint32_t session, uint32_t offset, uint32_t bytes, bool store,
+                              uint32_t *value)
+{
+    int e = voodoo_owner_lfb_operand(o, session, offset, bytes, store, value);
+    if (e != -EINVAL_ && e != -EOPNOTSUPP_ && e != -EPIPE_) return e;
+    if (!store && value) *value = 0;
+    o->stats.lfb_retired++;
+    if (!o->trap_retired) o->trap_retired = e;
+    return 0;
+}
 bool voodoo_owner_trap_window(const struct voodoo_owner *o, uint32_t session, uint32_t address, uint32_t *base)
 {
-    if (!o || o->state != VOODOO_SESSION || o->session != session || !session || !o->trap_on ||
-        address - o->trap_base >= CM_VOODOO_LFB_TRAP_BYTES) return false;
+    /* A lost session keeps its range until CLOSE: its operands retire. */
+    if (!o || (o->state != VOODOO_SESSION && o->state != VOODOO_LOST) || o->session != session || !session ||
+        !o->trap_on || address - o->trap_base >= CM_VOODOO_LFB_TRAP_BYTES) return false;
     *base = o->trap_base;
     return true;
 }
@@ -752,6 +766,7 @@ int voodoo_owner_close(struct voodoo_owner *o, uint32_t session)
     o->video = NULL; o->board.video = NULL; o->peer_board.video = NULL;
     o->state = VOODOO_IDLE; o->session = 0; o->ring_at = 0; o->fifo_free = 0;
     o->trap_on = false; o->trap_base = 0;
+    o->trap_retired = 0; o->trap_logged = o->retire_logged = false;
     o->stats.closes++;
     return 0;
 }
@@ -907,6 +922,13 @@ int voodoo_owner_control(struct voodoo_owner *o, uint32_t session, unsigned comm
         return voodoo_gamma(&o->board, g->red, g->green, g->blue) ? lost(o, "gamma") : 0;
     }
     case CM_VOODOO_IDLE: return voodoo_owner_idle(o, session);
+    case CM_VOODOO_LFB_CHECK: {        /* fx-tdfxfin Part 13: no record */
+        int e = live(o, session);
+        if (e) return e;
+        e = o->trap_retired;
+        o->trap_retired = 0;
+        return e;
+    }
     case CM_VOODOO_CLOSE: return voodoo_owner_close(o, session);
     default: return -EINVAL_;
     }

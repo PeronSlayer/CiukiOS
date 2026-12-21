@@ -69,7 +69,17 @@ struct uaddr;
 /* The user linear range [base, base + bytes). operand: one access of 1, 2 or
  * 4 bytes at `offset` from base (never crossing the window's end); a store
  * passes *value, a load returns it there. 0 or a negative errno; an error
- * stops the instruction and the fault is delivered. */
+ * stops the instruction and the fault is delivered.
+ * fx-tdfxfin Part 13 (review r1 finding 4): the Windows 98 model of a
+ * returned device pointer is plain board memory, whose accesses never
+ * fault while the program holds it. An operand callback therefore returns
+ * an error only when the window itself is gone (no session or no device:
+ * -ENODEV, -EACCES); an access the driver refuses by policy (outside the
+ * buffer, an unsupported form: -EINVAL, -EOPNOTSUPP) or makes on a lost
+ * session (-EPIPE) is retired by the callback (a store dropped, a load
+ * reading 0), counted and reported by the driver's own status (Glide:
+ * grLfbUnlock, drivers/video/voodoo/voodoo_owner.h
+ * voodoo_owner_trap_operand). */
 struct user_trap_window {
     uint32_t base, bytes;
     void *ctx;
@@ -84,28 +94,79 @@ struct user_trap_result {
     uint32_t dr6;                    /* Part 12: DR6 of a raised #DB (B0-B3, BS) */
     int status;                      /* CVX_* of the last emulator attempt */
     int error;                       /* first operand callback error, or 0 */
+    /* Part 13 (review r1 finding 8c): when false with tf->vector 14, the
+     * page fault's linear address: the window address, or the ordinary
+     * access of the instruction that faulted (tf->err then its error
+     * code), as the processor reports a fault on a later element of a
+     * REP string or on the other operand. */
+    uint32_t cr2;
 };
 /* The instruction at tf->eip faulted at `address` inside w. Executes it and
  * then a bounded burst of the following instructions while they keep using
  * the window (at most USER_TRAP_BURST instructions, and the burst ends after
  * USER_TRAP_IDLE consecutive instructions without a window operand, at a
- * single-step flag, or at the first instruction no executor implements). A
- * REP string instruction retires at most USER_TRAP_ELEMENTS elements per
- * call and otherwise resumes as an interrupted REP.
+ * single-step flag, or at the first instruction no executor implements).
+ * Part 13 (review r1 finding 3): the whole call makes at most
+ * USER_TRAP_ELEMENTS window operands. Each instruction uses its window
+ * operands, at least one (a string: at least its elements); a later
+ * instruction whose operands do not fit is not executed and the burst
+ * ends there (the processor executes it natively and faults again); a REP
+ * string retires the elements that fit and resumes as an interrupted REP.
+ * Only the fault's own instruction may exceed the budget, by its own
+ * operands: an extended-executor form is indivisible (FXSAVE/FXRSTOR
+ * 72-128 doubleword operands, FNSAVE/FRSTOR 27, FSTENV/FLDENV 7,
+ * MOVDQU/CMPXCHG8B 4; the emulator's forms make at most 4). A later
+ * instruction never stores to ordinary memory (review r1 finding 6).
+ * Every access runs with the board's lock held and the kernel does not
+ * preempt it, so no voluntary preemption point is taken inside a call
+ * (docs/design/execution-abi.md: one point per 1 ms, 5 ms limit).
  * true: tf now describes the state after the retired instructions; resume
  * the thread. false: deliver the exception tf names. That is the original
  * page fault when nothing retired (tf unchanged except the count/index
  * registers of string elements already retired, as the processor reports a
  * fault inside a REP), or the exception the executed instruction raised
  * instead, as the processor raises it: tf->vector 0 (#DE), 1 (#DB after a
- * single-stepped instruction, tf past it), 5 (#BR), 6 (#UD), 13 (#GP,
+ * single-stepped instruction, tf past it), 5 (#BR), 6 (#UD), 11 (#NP) and
+ * 12 (#SS) of a segment load (Part 13, tf->err the selector), 13 (#GP,
  * tf->err the selector), 16 (#MF, a pending x87 exception), 17 (#AC, Part
  * 12) or 19 (#XM). Part 12: true with result->stepped 1 when the thread
  * resumes in an armed copy (user_trap_step_finish completes it). A segment
  * base plus offset wraps at 4 GiB as the processor's linear address does. */
 #define USER_TRAP_BURST 64u
 #define USER_TRAP_IDLE 8u
-#define USER_TRAP_ELEMENTS 1024u
+/* The bound (Part 13, review r1 finding 3). A window operand of a Voodoo
+ * board costs at most USER_TRAP_OPERAND_CYCLES uncached PCI cycles
+ * (configuration, register and LFB), counted from drivers/video/voodoo/
+ * voodoo_owner.c with every status poll answered at its earliest sample
+ * (sst1InitIdle: three idle reads per die). The worst case is a Voodoo2
+ * SLI pair; tests/host/voodoo_binding_test.c paired_binding counts each
+ * PCI transaction of the binding on the chip model, which reports busy for
+ * a few reads after every command (so its idle rounds are no shorter):
+ *   store (lfb_store), measured 58: ring_idle 15 (NOP packet write 1,
+ *     both CMDFIFO read pointers 2, sst1InitIdleNoNOP 6 per round on the
+ *     two dies, two rounds), voodoo_lfb_lock 12 (per die fbiInit7 read,
+ *     read, write and sst1InitIdle 3), room 2 (both dies' FIFO free),
+ *     one LFB data phase 1, voodoo_lfb_unlock 28; plus the paths that
+ *     run did not take: a ring wrap 5 (two pointer polls and the JMP
+ *     write), a second room poll 2 and a second data phase 1 (an operand
+ *     crossing a doubleword): 58 + 5 + 2 + 1 = 66;
+ *   load (lfb_load): Voodoo2 SLI measured 10 (ring_idle 9, data 1) + wrap
+ *     5 + a second die's data phase 1 = 16; Voodoo Graphics SLI measured
+ *     35 on a slave scanline (sst1InitIdle with two PCI-owner switches of
+ *     4 configuration cycles 20, the owner switch around the data phase
+ *     15) + the master's data phase of a scanline-crossing operand 1 = 36;
+ *   a Voodoo Graphics SLI store measured 17 (room with two owner
+ *     switches 16, data 1), 34 crossing a doubleword.
+ * A poll that waits for the board is bounded by VOODOO_WAIT_US instead
+ * (the board is still drawing; Glide waits there without bound). A refused
+ * operand retires before any PCI cycle (0). At 1 us per uncached PCI read
+ * (the 1998 desktop baseline's 33 MHz PCI with target latency),
+ * USER_TRAP_ELEMENTS * USER_TRAP_OPERAND_CYCLES = 15 * 66 = 990 us <=
+ * 1 ms per call, and 15 <= 256 operands. */
+#define USER_TRAP_OPERAND_CYCLES 66u
+#define USER_TRAP_ELEMENTS 15u
+_Static_assert(USER_TRAP_ELEMENTS * USER_TRAP_OPERAND_CYCLES <= 1000u && USER_TRAP_ELEMENTS <= 256u,
+               "one trapped-window call stays within 1 ms of PCI cycles");
 CKM_EXPORT bool user_trap_execute(const struct uaddr *u, struct trap_frame *tf, uint32_t address,
                                   const struct user_trap_window *w, struct user_trap_result *result);
 
@@ -160,13 +221,22 @@ bool user_trap_step_cancel(struct trap_frame *tf, uint32_t *cr2);
  * runs again later, from its own fault). */
 bool user_trap_step_hide(struct trap_frame *tf);
 void user_trap_step_show(struct trap_frame *tf);
+/* Part 13 (review r1 finding 7): arch/trap.c, a system call (int 0x80) of
+ * a thread whose step is armed (the copy was rewritten into one): the step
+ * is dropped unfinished and the frame's EFLAGS.TF becomes the program's
+ * own, so no single step is left set after the call. */
+void user_trap_step_drop(struct trap_frame *tf);
 
 /* Platform services of user_trap.c (arch/desc.c, core/fpu.c), for the
  * current task; the host tests supply their own. */
 /* A user selector's base and byte limit as the processor would apply them:
- * GDT DPL3 present segments only (flat code/data, the native TLS and Win32
- * TEB segments), and its descriptor type (access bits 0-3) when type is
- * not NULL. Expand-down and LDT selectors are refused (-1). */
+ * GDT DPL3 segments only (flat code/data, the native TLS and Win32 TEB
+ * segments), and its descriptor type (access bits 0-3) when type is not
+ * NULL. Expand-down and LDT selectors are refused (-1). Part 13 (review r1
+ * finding 8): the selector's RPL is the caller's check (a data segment
+ * accepts any RPL at CPL 3, SS only RPL 3: Intel SDM Vol. 3A 5.7, Vol. 2
+ * MOV); a descriptor that is not present answers -2 with its base, limit
+ * and type filled (#NP, #SS for SS). */
 int arch_user_segment(uint16_t selector, uint32_t *base, uint32_t *limit, uint8_t *type);
 /* SLDT, STR, SGDT, SIDT, SMSW (which 0-4) as CPL3 would store them on this
  * CPU (operand16: the instruction's 66 prefix); 0 when CPL3 would fault
