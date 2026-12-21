@@ -188,9 +188,14 @@ void ldrm_record(const char *fmt, ...)
     emit(line);
 }
 
+/* One record line: long enough for the longest single-line diagnostics of
+ * the ported modules (chrome9's ~420-character engine teardown counters);
+ * Linux 6.1.100 keeps LOG_LINE_MAX = CONSOLE_LOG_MAX (1024) - PREFIX_MAX
+ * (32 or 48) bytes per record (kernel/printk/printk.c). */
+#define LDRM_LINE 512
 int ldrm_vprintk(const char *fmt, va_list ap)
 {
-    char line[256];
+    char line[LDRM_LINE];
     /* KERN_<LEVEL> prefixes are SOH + one character (linux/kern_levels.h). */
     while (fmt[0] == '\001' && fmt[1]) fmt += 2;
     int n = ldrm_vsnprintf(line, sizeof(line), fmt, ap);
@@ -211,13 +216,18 @@ int ldrm_printk(const char *fmt, ...)
 
 void ldrm_dev_printk(const struct device *d, const char *level, const char *fmt, ...)
 {
-    char body[200];
+    /* "name: body" formatted into the one line buffer (no second frame) */
+    char line[LDRM_LINE];
     va_list ap;
-    va_start(ap, fmt);
-    ldrm_vsnprintf(body, sizeof(body), fmt, ap);
-    va_end(ap);
     (void)level;
-    ldrm_printk("%s: %s", dev_name(d), body);
+    int n = ldrm_snprintf(line, sizeof(line), "%s: ", dev_name(d));
+    if (n < 0 || n >= (int)sizeof(line)) n = (int)sizeof(line) - 1;
+    va_start(ap, fmt);
+    ldrm_vsnprintf(line + n, sizeof(line) - (size_t)n, fmt, ap);
+    va_end(ap);
+    size_t len = strlen(line);
+    while (len && line[len - 1] == '\n') line[--len] = 0;
+    if (len) emit(line);
 }
 
 /* ---- vsnprintf (lib/vsprintf.c subset: the conversions DRM code uses) ---- */
@@ -320,7 +330,39 @@ static void format(struct out *o, const char *fmt, va_list ap)
                 fmt++;
                 break;
             }
-            /* %p, %px and the symbolic extensions (%ps, %pS, %pa, ...): the
+            if (fmt[1] == 'a') {             /* %pa, %pap, %pad: vsprintf.c address_val */
+                unsigned long long v;
+                int digits;
+                fmt++;
+                if (fmt[1] == 'd') {
+                    v = *(const dma_addr_t *)p;
+                    digits = (int)(2 * sizeof(dma_addr_t));
+                    fmt++;
+                } else {
+                    if (fmt[1] == 'p') fmt++;
+                    v = *(const phys_addr_t *)p;
+                    digits = (int)(2 * sizeof(phys_addr_t));
+                }
+                put(o, '0');
+                put(o, 'x');
+                put_num(o, v, 0, 16, 0, digits, -1, 0, 1, 0, 0, 0);
+                break;
+            }
+            if (fmt[1] == 'h') {             /* %*ph[CDN]: vsprintf.c hex_string */
+                const unsigned char *b = p;
+                char sep = fmt[2] == 'C' ? ':' : fmt[2] == 'D' ? '-' : fmt[2] == 'N' ? 0 : ' ';
+                int len = width > 0 ? (width < 64 ? width : 64) : 1;
+                fmt += (fmt[2] == 'C' || fmt[2] == 'D' || fmt[2] == 'N') ? 2 : 1;
+                if (width == 0) break;
+                if (!b) { put_str(o, "(null)", -1, -1, 0); break; }
+                for (int i = 0; i < len; i++) {
+                    put(o, "0123456789abcdef"[b[i] >> 4]);
+                    put(o, "0123456789abcdef"[b[i] & 15]);
+                    if (sep && i != len - 1) put(o, sep);
+                }
+                break;
+            }
+            /* %p, %px and the symbolic extensions (%ps, %pS, ...): the
              * value in hex; the extension letters are consumed. */
             while (fmt[1] && ((fmt[1] >= 'a' && fmt[1] <= 'z') || (fmt[1] >= 'A' && fmt[1] <= 'Z'))) fmt++;
             put_num(o, (uintptr_t)p, 0, 16, 0, (int)(2 * sizeof(void *)), -1, 0, 1, 0, 0, 0);
@@ -459,10 +501,38 @@ void *ldrm_kmalloc(size_t n, gfp_t flags)
     }
     h->bytes = n;
     h->magic = LDRM_MAGIC;
+    h->pad = 0;
     ldrm.stats.allocations_live++;
     ldrm.stats.bytes_live += n;
     if (flags & __GFP_ZERO) memset(h + 1, 0, n);
     return h + 1;
+}
+
+/* vmalloc/vzalloc/vmalloc_array/vcalloc (mm/vmalloc.c
+ * __vmalloc_node_range): page-aligned memory, as Linux maps whole pages;
+ * callers rely on it (fx-chromeh6: chrome9_engine.c aligns its command
+ * headers to 16 bytes of the vzalloc'd run staging buffer it copies into
+ * the 128-byte aligned ring). The ldrm_alloc header sits right below the
+ * aligned address and its pad holds the distance back to the platform
+ * allocation, so kfree/vfree/kvfree, ksize and krealloc treat the block as
+ * any layer allocation. vmalloc(0) is NULL, as in Linux. */
+void *ldrm_vmalloc(size_t n, gfp_t flags)
+{
+    if (!n || !ldrm.platform || n > (size_t)-1 - sizeof(struct ldrm_alloc) - PAGE_SIZE) return NULL;
+    char *base = ldrm.platform->alloc(ldrm.platform->ctx, sizeof(struct ldrm_alloc) + n + PAGE_SIZE - 1);
+    if (!base) {
+        ldrm.stats.allocation_failures++;
+        return NULL;
+    }
+    char *aligned = (char *)(((uintptr_t)base + sizeof(struct ldrm_alloc) + PAGE_SIZE - 1) & ~(uintptr_t)(PAGE_SIZE - 1));
+    struct ldrm_alloc *h = (struct ldrm_alloc *)aligned - 1;
+    h->bytes = n;
+    h->magic = LDRM_MAGIC;
+    h->pad = (uint64_t)((char *)h - base);
+    ldrm.stats.allocations_live++;
+    ldrm.stats.bytes_live += n;
+    if (flags & __GFP_ZERO) memset(aligned, 0, n);
+    return aligned;
 }
 
 static struct ldrm_alloc *header(const void *p)
@@ -479,7 +549,7 @@ void ldrm_kfree(const void *p)
     ldrm.stats.allocations_live--;
     ldrm.stats.bytes_live -= h->bytes;
     h->magic = 0;
-    ldrm.platform->free(ldrm.platform->ctx, h);
+    ldrm.platform->free(ldrm.platform->ctx, (char *)h - (size_t)h->pad);   /* pad: ldrm_vmalloc */
 }
 
 size_t ldrm_ksize(const void *p)
@@ -1501,18 +1571,34 @@ void ldrm_unmap_mapping_range(struct address_space *m, loff_t begin, loff_t len,
  * fx-nv30 round 4 (amendment 14 of gpu-platform-complete.md): TTM modules
  * that create their GEM objects with drm_gem_object_init (nouveau_gem.c
  * nouveau_gem_new; drm_gem.c drm_gem_object_init calls shmem_file_setup)
- * get a backing file that never holds a page: their memory is TTM's, the
- * file is only obj->filp until drm_gem_object_release's fput. A page of it
- * is refused (shmem_read_mapping_page below: the shmem-helper path,
- * drm_gem_get_pages, is no TTM module's), as is TTM's swap-out to shmem
- * (doc 12.2). Each file is one allocation of the layer, counted by its
- * allocation statistics. */
+ * get a backing file; their memory is TTM's, the file is only obj->filp
+ * until drm_gem_object_release's fput. TTM's swap-out to shmem stays
+ * refused (doc 12.2). Each file is one allocation of the layer, counted by
+ * its allocation statistics.
+ *
+ * fx-chromeh6 part 2 (listed layer change; docs/validation/fx-chromeh6.md):
+ * a shmem-helper module (chrome9: drm_gem_shmem_helper.c ->
+ * drm_gem.c drm_gem_get_pages) reads the file's pages. The file is then
+ * the page cache of mm/shmem.c for its object: shmem_read_mapping_page
+ * gives page `i` of the file, allocated zeroed from the layer's page
+ * service on first use (shmem_get_folio_gfp, SGP_CACHE; an index at or
+ * beyond i_size is -EINVAL), the same page on every later read until the
+ * range is truncated (shmem_truncate_range) or the file is released.
+ * Each read takes a reference (the page cache's get), put_page drops it;
+ * a page leaves the cache at truncate/release and returns to the page
+ * service at its last reference, as a truncated page does in Linux. There
+ * is no swap (doc 12.2): pages are pinned until truncated. The pages count
+ * against the owner's RAM budget like every page of the layer. */
 #define LDRM_SHMEM_MAGIC 0x73686d65u
+#define LDRM_PAGE_SHMEM 0x1UL           /* struct page flags: a page of a shmem file */
+#define LDRM_PAGE_CACHED 0x2UL          /* ... still in its file's cache */
 struct ldrm_shmem_file {
     struct file file;
     struct inode inode;
     struct address_space mapping;
     u32 magic;
+    pgoff_t npages;                     /* i_size in pages (shmem_file_setup's size) */
+    struct page **pages;                /* the cache, npages slots, allocated at the first read */
 };
 
 struct file *ldrm_shmem_file_setup(const char *name, loff_t size, unsigned long flags)
@@ -1524,6 +1610,7 @@ struct file *ldrm_shmem_file_setup(const char *name, loff_t size, unsigned long 
     if (!s) return ERR_PTR(-ENOMEM);
     memset(s, 0, sizeof(*s));
     s->magic = LDRM_SHMEM_MAGIC;
+    s->npages = (pgoff_t)(((u64)size + PAGE_SIZE - 1) >> PAGE_SHIFT);
     s->mapping.host = &s->inode;
     s->inode.i_mapping = &s->mapping;
     s->file.f_inode = &s->inode;
@@ -1533,15 +1620,92 @@ struct file *ldrm_shmem_file_setup(const char *name, loff_t size, unsigned long 
     return &s->file;
 }
 
-struct page *ldrm_shmem_read_mapping_page(struct address_space *m, pgoff_t i)
+static struct ldrm_shmem_file *shmem_of_inode(struct inode *inode)
 {
-    (void)m; (void)i;
-    return ERR_PTR(-EOPNOTSUPP);
+    struct ldrm_shmem_file *s = container_of(inode, struct ldrm_shmem_file, inode);
+    return WARN_ON(s->magic != LDRM_SHMEM_MAGIC) ? NULL : s;
 }
 
-void ldrm_pagevec_release(struct pagevec *pv) { WARN_ON(pv->nr); pv->nr = 0; }
+struct page *ldrm_shmem_read_mapping_page(struct address_space *m, pgoff_t i)
+{
+    struct ldrm_shmem_file *s = m && m->host ? shmem_of_inode(m->host) : NULL;
+    struct page *p;
+    if (!s) return ERR_PTR(-EINVAL);
+    if (i >= s->npages) return ERR_PTR(-EINVAL);
+    if (!s->pages) {
+        if (s->npages > SIZE_MAX_CIUKI / sizeof(*s->pages)) return ERR_PTR(-ENOMEM);
+        s->pages = ldrm_kmalloc(s->npages * sizeof(*s->pages), GFP_KERNEL | __GFP_ZERO);
+        if (!s->pages) return ERR_PTR(-ENOMEM);
+    }
+    p = s->pages[i];
+    if (!p) {
+        p = ldrm_alloc_pages(GFP_KERNEL | __GFP_ZERO, 0);
+        if (!p) return ERR_PTR(-ENOMEM);
+        memset(page_address(p), 0, PAGE_SIZE);     /* shmem_alloc_and_add_folio + clear_highpage */
+        p->flags = LDRM_PAGE_SHMEM | LDRM_PAGE_CACHED;
+        p->private = 0;
+        s->pages[i] = p;
+    }
+    p->private++;                                  /* the reader's reference */
+    return p;
+}
+
+static void shmem_page_drop(struct page *p)
+{
+    p->flags = 0;
+    p->private = 0;
+    ldrm_free_pages(p, 0);
+}
+
+/* mm/shmem.c shmem_truncate_range: pages [lstart, lend] leave the cache
+ * (lend -1: to the end); a page still referenced is freed at its last
+ * put_page. */
+void ldrm_shmem_truncate_range(struct inode *inode, loff_t lstart, loff_t lend)
+{
+    struct ldrm_shmem_file *s = inode ? shmem_of_inode(inode) : NULL;
+    if (!s || !s->pages || lstart < 0) return;
+    pgoff_t first = (pgoff_t)(((u64)lstart + PAGE_SIZE - 1) >> PAGE_SHIFT);
+    pgoff_t last = lend < 0 ? s->npages : (pgoff_t)min_t(u64, ((u64)lend + 1) >> PAGE_SHIFT, s->npages);
+    for (pgoff_t i = first; i < last; i++) {
+        struct page *p = s->pages[i];
+        if (!p) continue;
+        s->pages[i] = NULL;
+        p->flags &= ~LDRM_PAGE_CACHED;
+        if (!p->private) shmem_page_drop(p);
+    }
+}
+
+/* mm/truncate.c invalidate_mapping_pages: the clean, unmapped pages of the
+ * range. A shmem page is never clean (it has no backing store), so after
+ * shmem_truncate_range (drm_gem_shmem_purge_locked's order) nothing is
+ * left; the count of pages invalidated is 0. */
+unsigned long ldrm_invalidate_mapping_pages(struct address_space *m, pgoff_t start, pgoff_t end)
+{
+    (void)m; (void)start; (void)end;
+    return 0;
+}
+
+static void shmem_release_pages(struct ldrm_shmem_file *s)
+{
+    if (!s->pages) return;
+    ldrm_shmem_truncate_range(&s->inode, 0, -1);
+    ldrm_kfree(s->pages);
+    s->pages = NULL;
+}
+
+void ldrm_pagevec_release(struct pagevec *pv)
+{
+    /* mm/swap.c __pagevec_release: put each page of the vector. */
+    for (unsigned i = 0; i < pv->nr; i++) ldrm_put_page(pv->pages[i]);
+    pv->nr = 0;
+}
 void ldrm_put_page(struct page *p)
 {
+    if (p && (p->flags & LDRM_PAGE_SHMEM)) {
+        if (WARN_ON(!p->private)) return;
+        if (!--p->private && !(p->flags & LDRM_PAGE_CACHED)) shmem_page_drop(p);
+        return;
+    }
     if (p && !p->run_ciuki && p->private) ldrm_unpin_user_pages(&p, 1);
     else WARN_ON(p);
 }
@@ -1591,6 +1755,7 @@ void ldrm_fput(struct file *f)
     case LDRM_FILE_SHMEM: {
         struct ldrm_shmem_file *s = container_of(f, struct ldrm_shmem_file, file);
         if (WARN_ON(s->magic != LDRM_SHMEM_MAGIC)) return;
+        shmem_release_pages(s);                 /* shmem_evict_inode: the cache goes with the file */
         s->magic = 0;
         ldrm_kfree(s);
         return;

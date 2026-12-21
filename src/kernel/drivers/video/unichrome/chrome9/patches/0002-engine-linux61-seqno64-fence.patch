@@ -1,0 +1,19 @@
+--- a/linux/drivers/gpu/drm/chrome9/chrome9_engine.c
++++ b/linux/drivers/gpu/drm/chrome9/chrome9_engine.c
+@@ -1343,6 +1343,7 @@
+ 	.get_driver_name = chrome9_fence_get_driver_name,
+ 	.get_timeline_name = chrome9_fence_get_timeline_name,
+ 	.release = chrome9_fence_release,
++	.use_64bit_seqno = true,
+ };
+ 
+ /* Seqnos follow ring order: fences are initialized under submit_lock. */
+@@ -1351,7 +1352,7 @@
+ {
+ 	lockdep_assert_held(&engine->submit_lock);
+ 	spin_lock_init(&job->fence.lock);
+-	dma_fence_init64(&job->fence.base, &chrome9_fence_ops,
++	dma_fence_init(&job->fence.base, &chrome9_fence_ops,
+ 			 &job->fence.lock, engine->fence_context,
+ 			 atomic64_inc_return(&engine->fence_seqno));
+ }

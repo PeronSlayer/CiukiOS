@@ -7,7 +7,7 @@
     "linux": "7.2",
     "mesa": "26.2.2"
   },
-  "scope": "Complete upstream linux/, mesa/, patches/ trees and README. Source import and host qualification; runtime port incomplete.",
+  "scope": "Complete upstream linux/, mesa/, patches/ trees and README; six docs/research notes the host VX900 model cites (fx-chromeh6 part 2). Source import, CiukiOS kernel-module port and host qualification; Gallium/presentation integration incomplete.",
   "files": [
     {
       "path": "README.md",
@@ -15,6 +15,48 @@
       "bytes": 3655,
       "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/README.md",
       "sha256": "b8c214e809db249d5849c47f569c3ab6be2edb4f0afc8fcd7ca207fa12ebbf82"
+    },
+    {
+      "path": "docs/research/chrome9-fence-irq-re.md",
+      "git_blob": "3b3a61e999b4b277de7beec27c8a69ef7b5407db",
+      "bytes": 12501,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/docs/research/chrome9-fence-irq-re.md",
+      "sha256": "dbcf268c5e0e23c9d2e9470e184bee7f9e70b7ace0211e6ffaca71a320998c07"
+    },
+    {
+      "path": "docs/research/chrome9-gart-flush-timeout.md",
+      "git_blob": "371e47714a4e3b7782091409b5216c2152044e0f",
+      "bytes": 15062,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/docs/research/chrome9-gart-flush-timeout.md",
+      "sha256": "2e14e8a4d81f6cbb33d0cd63f2b7b0e6e14aba48b8a93d065e423e482b10bc51"
+    },
+    {
+      "path": "docs/research/chrome9-hd-hardware.md",
+      "git_blob": "b1d18ef81e9aa485448448ebdee20115f1a1e787",
+      "bytes": 12641,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/docs/research/chrome9-hd-hardware.md",
+      "sha256": "3266722bf52d4ee4c73cf495ae859ae30fcdaccdcce63df65711f216c8cd6d78"
+    },
+    {
+      "path": "docs/research/cr-pause-stop-lifecycle.md",
+      "git_blob": "3b07120cabc2843d62f78a1acbe764d5a97cfd98",
+      "bytes": 13850,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/docs/research/cr-pause-stop-lifecycle.md",
+      "sha256": "546a4d9a8440eb3a45bcf3fae3f9c2b66cc77030abbce77b517cab93cf055b44"
+    },
+    {
+      "path": "docs/research/fe33-persistent-ring-production.md",
+      "git_blob": "6e9c24de1d9440ca4249c8274fb12ef3a37d3498",
+      "bytes": 15030,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/docs/research/fe33-persistent-ring-production.md",
+      "sha256": "d18afd15d3e60063f74068652881b524893a7c0d5e42ee9a6090bccf6049a227"
+    },
+    {
+      "path": "docs/research/monotonic-command-ring.md",
+      "git_blob": "6a8f64335f7aece3b7e163948ce56dd1bcfef5db",
+      "bytes": 23936,
+      "url": "https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/docs/research/monotonic-command-ring.md",
+      "sha256": "278669ef648a1db120251d295ff15fc390ea30957d4a3dc9f9927214a50f68d8"
     },
     {
       "path": "linux/drivers/gpu/drm/chrome9/.gitignore",
@@ -657,5 +699,21 @@
       "https://docs.kernel.org/6.1/gpu/drm-uapi.html#primary-nodes-drm-master-and-authentication",
       "https://docs.kernel.org/6.1/gpu/drm-internals.html#managing-ownership-of-the-framebuffer-aperture"
     ]
+  },
+  "chromeh6_part2_2026_12_21": {
+    "status": "Whole kernel module ported to the Linux 6.1.100 layer with CiukiOS glue; host qualification on an independent VX900 model; Gallium driver, presentation and kernel owner wiring incomplete",
+    "research_notes": [
+      "docs/research/chrome9-fence-irq-re.md",
+      "docs/research/chrome9-gart-flush-timeout.md",
+      "docs/research/chrome9-hd-hardware.md",
+      "docs/research/cr-pause-stop-lifecycle.md",
+      "docs/research/fe33-persistent-ring-production.md",
+      "docs/research/monotonic-command-ring.md"
+    ],
+    "module_recipe": "src/kernel/drivers/video/unichrome/chrome9/build.py",
+    "patches": "src/kernel/drivers/video/unichrome/chrome9/patches/0001-0004 (PATCHES.md \"fx-chromeh6 part 2\")",
+    "support_sources": "third_party/linux-chrome9-support (UPSTREAM.json there)",
+    "host_test": "tests/host/test_chrome9_port.py",
+    "validation": "docs/validation/fx-chromeh6.md"
   }
 }

@@ -918,10 +918,12 @@ size_t ldrm_ksize(const void *);
 #define kvfree(p) kfree(p)
 #define kvfree_sensitive(p, l) kfree(p)
 #define kvrealloc(p, o, n, f) krealloc(p, n, f)
-#define vmalloc(s) kmalloc(s, GFP_KERNEL)
-#define vzalloc(s) kzalloc(s, GFP_KERNEL)
-#define vmalloc_array(n, s) kmalloc_array(n, s, GFP_KERNEL)
-#define vcalloc(n, s) kcalloc(n, s, GFP_KERNEL)
+/* vmalloc family: page-aligned (port.c ldrm_vmalloc; fx-chromeh6). */
+void *ldrm_vmalloc(size_t, gfp_t);
+#define vmalloc(s) ldrm_vmalloc((s), GFP_KERNEL)
+#define vzalloc(s) ldrm_vmalloc((s), GFP_KERNEL | __GFP_ZERO)
+#define vmalloc_array(n, s) vmalloc(size_mul((n), (s)))
+#define vcalloc(n, s) vzalloc(size_mul((n), (s)))
 #define vfree(p) kfree(p)
 #define is_vmalloc_addr(p) false
 #define kmemleak_update_trace(p) do { } while (0)
@@ -1671,9 +1673,11 @@ enum dma_data_direction { DMA_BIDIRECTIONAL = 0, DMA_TO_DEVICE = 1, DMA_FROM_DEV
  * Declarations the GEM core compiles against. fx-nv30 round 4 (amendment 14
  * of gpu-platform-complete.md): shmem_file_setup gives drm_gem_object_init's
  * backing file to TTM modules that create their GEM objects with it
- * (nouveau); the file never holds a page (shmem_read_mapping_page refuses,
- * drm_gem_get_pages is no TTM module's path), so the page helpers below are
- * never reached with a page. */
+ * (nouveau). fx-chromeh6 part 2 (listed layer change): the file is also
+ * the page cache of a shmem-helper module's object (drm_gem_get_pages ->
+ * shmem_read_mapping_page; port.c "shmem backing files"): pages from the
+ * page service, held until shmem_truncate_range or the file's release;
+ * put_page/pagevec_release drop a reader's reference. */
 #define VM_NONE 0x00000000UL
 #define VM_READ 0x00000001UL
 #define VM_WRITE 0x00000002UL
@@ -1755,6 +1759,10 @@ struct page *ldrm_shmem_read_mapping_page(struct address_space *, pgoff_t);
 #define shmem_file_setup(n, s, f) ldrm_shmem_file_setup((n), (s), (f))
 #define shmem_read_mapping_page(m, i) ldrm_shmem_read_mapping_page((m), (i))
 #define shmem_read_mapping_page_gfp(m, i, g) ldrm_shmem_read_mapping_page((m), (i))
+void ldrm_shmem_truncate_range(struct inode *, loff_t lstart, loff_t lend);
+unsigned long ldrm_invalidate_mapping_pages(struct address_space *, pgoff_t start, pgoff_t end);
+#define shmem_truncate_range(i, s, e) ldrm_shmem_truncate_range((i), (s), (e))
+#define invalidate_mapping_pages(m, s, e) ldrm_invalidate_mapping_pages((m), (s), (e))
 struct notifier_block { int (*notifier_call)(struct notifier_block *, unsigned long, void *); struct notifier_block *next; int priority; };
 struct device_node;
 struct fwnode_handle;

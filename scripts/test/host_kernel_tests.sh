@@ -482,6 +482,10 @@ host_h1 python3 -B "$root/tests/host/test_vmwaresvga3d_h1.py"
 # execbuf verifier, clients through vmw_ioctls[]) against the SVGA II model.
 python3 -B "$root/tests/host/test_vmwgfx_port.py"
 host_h1 python3 -B "$root/tests/host/test_vmwgfx_port.py" --m32
+# fx-chromeh6 part 2: the whole VIA Chrome9 module (rxrbln/via-chrome9 f27a5925) on the Linux 6.1.100
+# layer against the VX900 model: sources, parameters, patches, i686 objects, ring/marker/IRQ scenarios.
+python3 -B "$root/tests/host/test_chrome9_port.py"
+host_h1 python3 -B "$root/tests/host/test_chrome9_port.py" --m32
 # fx-svga round 2: xf86-video-vmware 13.4.0 legacy path on xddx against the SVGA II 2D model;
 # round 3: the 2D owner glue (vmwaresvga/ddx.c) on it and the owner measurement (test_owner_glue).
 nice -n 19 python3 -B "$root/tests/host/test_vmware_ddx.py"

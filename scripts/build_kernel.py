@@ -718,6 +718,83 @@ def stage_i915(obj_dir: Path, library, kernel_objects=None, pool_map=map) -> dic
           f"{'linked into INTEL.CKM' if I915_LINK else 'not linked (I915_LINK)'} (fx-kmod K2: never into VMM.ELF)")
     return {"objects": objects, "module": module, "platform": platform, "staged": staged, "undefined": undefined,
             "exported": exported, "sizes": [int(x) for x in sizes]}
+
+
+# fx-chromeh6 part 2: the VIA Chrome9 HD (VX900, PCI 1106:7122) whole module
+# (rxrbln/via-chrome9 f27a5925, src/kernel/drivers/video/unichrome/chrome9,
+# docs/validation/fx-chromeh6.md "Part 2"). stage_chrome9 always compiles its
+# units with the kernel CFLAGS, combines them against the shared layer
+# library and dry-runs the link (exports, imports, large statics, no
+# FPU/SIMD). CHROME9_LINK says whether UNICHROM.CKM carries the object: it
+# stays False while no kernel owner binds the module (chrome9_port_create
+# with the owner's accessors, lease and DMA platform), so the object would
+# have no caller in the image.
+CHROME9_LINK = False
+# Upstream data the module keeps in .data/.bss at or above the boot-statics
+# limit (tests/host/test_kernel_boot_statics.py): none so far.
+CHROME9_LARGE_STATICS = set()
+
+
+def stage_chrome9(obj_dir: Path, library) -> dict:
+    """fx-chromeh6 part 2: the module object of the Chrome9 port
+    (unichrome/chrome9/build.py: the twelve upstream units, four of them
+    patched copies, the verified Linux helper units, glue.c and the seam
+    device.c), compiled with the kernel CFLAGS and the recipe's flags and
+    combined by scripts/linuxdrm_combine.py combine_module against the
+    shared layer's library=(path, renamed names): only chrome9_port_* stays
+    global, and it imports only the layer's renamed names, the layer's seam
+    (linuxdrm_*) and the kernel libc. tests/host/test_chrome9_port.py runs
+    the same recipe on the host model."""
+    obj_dir.mkdir(parents=True, exist_ok=True)
+    recipe = runpy.run_path(str(SRC / "drivers/video/unichrome/chrome9/build.py"))
+    combine = runpy.run_path(str(ROOT / "scripts/linuxdrm_combine.py"))
+
+    def sh(cmd):
+        return run([str(c) for c in cmd])
+
+    def nm(path, *flags):
+        return subprocess.check_output(["llvm-nm", *flags, str(path)], text=True).splitlines()
+
+    lib, names = library
+    objects = []
+    for c in recipe["sources"]():
+        o = obj_dir / ("chrome9_" + recipe["unit_name"](c) + ".o")
+        sh(["clang", *CFLAGS, *recipe["flags"](c), *recipe["includes"](), "-c", c, "-o", o])
+        objects.append(o)
+    module = recipe["combine"](sh, objects, obj_dir / "chrome9_port.o", list(names))
+    namespaced = {combine["NAMESPACE"] + n for n in names}
+    undefined = {line.split()[-1] for line in nm(module, "-u")}
+    leftover = undefined - KERNEL_LIBC - namespaced
+    leftover -= {n for n in leftover if n.startswith("linuxdrm_") and not n.startswith("linuxdrm__")}
+    if leftover:
+        raise SystemExit(f"chrome9 module object: undefined {sorted(leftover)}")
+    exported = sorted(line.split()[-1] for line in nm(module, "-g", "--defined-only"))
+    foreign = [n for n in exported if not n.startswith("chrome9_port_")]
+    if not exported or foreign:
+        raise SystemExit(f"chrome9 module object: exports beyond chrome9_port_* {foreign[:12]}")
+    large = []
+    for line in nm(module, "-S", "--defined-only"):
+        f = line.split()
+        if len(f) == 4 and f[2] in "bBdD" and int(f[1], 16) >= BOOT_STATICS_LIMIT:
+            large.append((f[3], int(f[1], 16)))
+    unexpected = sorted(n for n, _ in large if n not in CHROME9_LARGE_STATICS)
+    if unexpected:
+        raise SystemExit(f"chrome9 module object: static objects of {BOOT_STATICS_LIMIT} bytes or more {unexpected}")
+    sizes = subprocess.check_output(["llvm-size", str(module)], text=True).splitlines()[-1].split()[:3]
+    dis = subprocess.run(["llvm-objdump", "-d", "--no-show-raw-insn", str(module)],
+                         capture_output=True, text=True, check=True).stdout
+    bad = audit_disassembly(dis, {})
+    if bad:
+        raise SystemExit("chrome9 module object: FPU/SIMD instructions:\n" + "\n".join(bad[:20]))
+    print(f"[build-kernel] staged {module.relative_to(ROOT) if module.is_relative_to(ROOT) else module}: "
+          f"chrome9 {len(objects)} units against the shared layer library, exports {len(exported)} chrome9_port_*, "
+          f"text/data/bss {'/'.join(sizes)}, no FPU/SIMD, "
+          f"{'linked into UNICHROM.CKM' if CHROME9_LINK else 'not linked (CHROME9_LINK: no kernel owner yet)'} "
+          f"(fx-kmod K2: never into VMM.ELF)")
+    return {"objects": objects, "module": module, "undefined": undefined, "exported": exported,
+            "sizes": [int(x) for x in sizes], "large": large}
+
+
 # fx-kmod K1 (docs/design/kernel-modules.md KM14): loadable kernel driver modules.
 # Each module is an ld -r link of its family's objects, checked and packaged by
 # scripts/kmod_build.py into build/f0/modules/<NAME>.CKM (and <NAME>.dbg), and
@@ -799,7 +876,8 @@ MODULES = [
     {"name": "UNICHROM.CKM", "class": "display",
      "sources": ["drivers/video/unichrome/engine.c", "drivers/video/unichrome/driver.c", "drivers/video/unichrome/ddx.c", "drivers/video/unichrome/unichrome3d.c", "drivers/video/unichrome/unichrome3d_state.c", "drivers/video/unichrome/unichrome3d_backend.c", "drivers/video/unichrome/unichrome3d_probe.c", "drivers/video/unichrome/unichrome3d_owner.c", "drivers/video/unichrome/mesa_drm.c", "drivers/video/unichrome/mesa_owner.c", "drivers/video/unichrome/via_platform.c", "drivers/video/unichrome/module.c"],
      "recipes": ["drivers/video/unichrome/build.py"],
-     "prebuilt": ["via_drm", "via_ddx"]},
+     # fx-chromeh6 part 2: the Chrome9 module only with CHROME9_LINK.
+     "prebuilt": ["via_drm", "via_ddx", *(["chrome9"] if CHROME9_LINK else [])]},
     {"name": "TDFX.CKM", "class": "display",
      "sources": ["drivers/video/tdfx/driver.c", "drivers/video/tdfx/ddx.c", "drivers/video/tdfx/tdfx3d.c", "drivers/video/tdfx/tdfx3d_experiment.c", "drivers/video/tdfx/tdfx3d_backend.c", "drivers/video/tdfx/tdfx3d_owner.c", "drivers/video/tdfx/tdfx3d_probe.c", "drivers/video/tdfx/mesa_drm.c", "drivers/video/tdfx/mesa_owner.c", "drivers/video/tdfx/mesa_transport.c", "drivers/video/tdfx/mesa_platform.c", "drivers/video/tdfx/module.c"],
      "recipes": ["drivers/video/tdfx/build.py"],
@@ -1020,7 +1098,8 @@ def build_family_objects(obj: Path, linuxdrm: tuple[Path, list]) -> dict:
     checks are the ones the kernel link used before K2; the stage_* dry runs
     no longer check against the kernel objects (the module's imports are
     checked against the export table instead, KM14). Returns name -> object
-    (nouveau61 only when NOUVEAU61_LINK, i915 only when I915_LINK)."""
+    (nouveau61 only when NOUVEAU61_LINK, i915 only when I915_LINK, chrome9 only
+    when CHROME9_LINK)."""
     out = {}
     historical = runpy.run_path(str(SRC / "drivers/video/historical/module_build.py"))
     for family in ("s3v", "trident"):
@@ -1070,6 +1149,11 @@ def build_family_objects(obj: Path, linuxdrm: tuple[Path, list]) -> dict:
     staged_nv61 = stage_nouveau61(obj / "nouveau61", linuxdrm)["staged"]
     if NOUVEAU61_LINK:
         out["nouveau61"] = staged_nv61
+    # fx-chromeh6 part 2: the VIA Chrome9 module, always staged (dry run),
+    # in UNICHROM.CKM only with CHROME9_LINK.
+    staged_chrome9 = stage_chrome9(obj / "chrome9", linuxdrm)["module"]
+    if CHROME9_LINK:
+        out["chrome9"] = staged_chrome9
     return out
 
 
