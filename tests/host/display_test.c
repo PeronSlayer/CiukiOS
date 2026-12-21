@@ -356,7 +356,9 @@ static char native_leave_record[256], native_dpms_record[256];   /* fx-m64true r
 /* fx-followups8 (m64true review R4): the driver's own monitor power-off, an accelerator's dpms hook that fbdev.c's
  * display_monitor_power_native reaches (it answers -EBUSY while a change or a 2D operation is in flight). */
 static int native_dpms_result, native_dpms_calls, native_dpms_mode;
+static unsigned abandon_records;
 void klog(const char *fmt, ...) {
+    if(strstr(fmt,"fullscreen_abandon policy=")) abandon_records++;
     if (!strncmp(fmt,"[kmod] ",7)) {
         va_list ap;va_start(ap,fmt);
         vsnprintf(kmod_records[kmod_record_count++%8],sizeof(kmod_records[0]),fmt,ap);va_end(ap);

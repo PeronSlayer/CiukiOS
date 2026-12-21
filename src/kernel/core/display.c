@@ -98,8 +98,10 @@ static bool fullscreen_log_failed;
 static bool fullscreen_recovering;
 static bool fullscreen_rollback;
 static unsigned fullscreen_return_failures;
+static unsigned fullscreen_abandon_failures;
 static uint64_t fullscreen_return_retry;
 #define FULLSCREEN_RETURN_ATTEMPTS 3u
+#define FULLSCREEN_ABANDON_ATTEMPTS 3u
 static uint64_t fullscreen_return_tick;
 /* T23 a79f840c: 156307 us registers, 1180 ms complete return with durable
  * checkpoints/capture. See the f3-36 amendment; recovery must never abort. */
@@ -985,6 +987,8 @@ void display_watchdog_poll(void)
     /* A VM relinquishes its owner after its first return attempt. The
      * worker must finish that retained transaction without another VM call. */
     if (fullscreen_display && fbdev_session_retained() && !switching &&
+        (fullscreen_return_failures || fullscreen_rollback) &&
+        fullscreen_abandon_failures<FULLSCREEN_ABANDON_ATTEMPTS &&
         (!dosvm_fullscreen_owner_active || !dosvm_fullscreen_owner_active()) &&
         deadline_passed(fullscreen_return_retry)) (void)display_fullscreen_end();
     if (display_present_active && display_present_active()) return;
@@ -2859,7 +2863,7 @@ int display_fullscreen_begin(uint16_t mode)
              * excluded and roll the same generation back through EnterVT. */
             fullscreen_display=fullscreen_rollback=true;
             fullscreen_native=false;fullscreen_provider=NULL;
-            fullscreen_return_failures=0;fullscreen_return_retry=g_ticks;
+            fullscreen_return_failures=fullscreen_abandon_failures=0;fullscreen_return_retry=g_ticks;
             switching=false;
             int restored=display_fullscreen_end();
             return restored ? restored : fullscreen_windowed(e);
@@ -2898,7 +2902,7 @@ int display_fullscreen_begin(uint16_t mode)
     }
     fullscreen_display=true; /* also brackets rollback of a partially set mode */
     fullscreen_rollback=false;
-    fullscreen_return_failures=0;fullscreen_return_retry=g_ticks;
+    fullscreen_return_failures=fullscreen_abandon_failures=0;
     if (display_addin_display_event) display_addin_display_event(0,"dos"); /* fx-voodoo12: DOS full screen shows the VGA */
     screen_inhibition_changed();   /* fx-idlework2 */
     fullscreen_last_provider=native ? 1u : 2u;
@@ -3090,7 +3094,19 @@ int display_fullscreen_end(void)
         fullscreen_return_failures++;
         if (fullscreen_return_failures<FULLSCREEN_RETURN_ATTEMPTS) { switching=false; return e; }
         int abandoned=fbdev_session_abandon();
-        if (abandoned) { switching=false; return abandoned; }
+        if (abandoned) {
+            if (fullscreen_abandon_failures<FULLSCREEN_ABANDON_ATTEMPTS &&
+                ++fullscreen_abandon_failures==FULLSCREEN_ABANDON_ATTEMPTS) {
+                /* Unknown writers retain their authority and backing. Stop
+                 * automatic retries, record the terminal policy durably, and
+                 * permit an explicit return/recovery request to try again. */
+                recovery_record(CIUKI_DISPLAY_RECOVERY_BLOCKED,previous.mode_id,abandoned);
+                klog("[display] fullscreen_abandon policy=blocked-quarantine attempts=%u error=%d",
+                     fullscreen_abandon_failures,abandoned);
+                (void)bootlog_try_sync();
+            }
+            switching=false; return abandoned;
+        }
         /* A committed, verified frame can now be drawn by the CPU. Earlier
          * firmware/layout failures instead take the ordinary restore ladder. */
         if (fbdev_get()->present) e=0;
@@ -3134,7 +3150,7 @@ int display_fullscreen_end(void)
     }
     bool native=fullscreen_native;
     fullscreen_display=false;
-    fullscreen_rollback=false;fullscreen_return_failures=0;fullscreen_return_retry=0;
+    fullscreen_rollback=false;fullscreen_return_failures=fullscreen_abandon_failures=0;fullscreen_return_retry=0;
     screen_inhibition_changed();   /* fx-idlework2 */
     fullscreen_native=false;
     fullscreen_provider=0;

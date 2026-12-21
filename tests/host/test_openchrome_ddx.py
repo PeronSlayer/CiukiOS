@@ -366,9 +366,11 @@ class OpenChromeDdxTests(unittest.TestCase):
                         client_objects.append(obj)
                 else:
                     obj=Path(tmp)/'mesa-client.o'
-                    run(['clang','-std=c17','-O1','-g',*SANITIZE,
-                        *[a for p in [ROOT/'sdk/mesa',ROOT/'src/kernel/include',ROOT,*mesa.includes()] for a in ('-I',p)],
-                        '-c',ROOT/'tests/host/openchrome_dri_mesa_client.c','-o',obj])
+                    # The LOCK_HARDWARE oracle reads real Mesa private records.
+                    # Use its production feature/thread defines for that layout.
+                    cc,client_flags,client_env=mesa.compile_flags(sanitize='address,undefined')
+                    run([cc,*client_flags,'-std=c17','-I',ROOT/'src/kernel/include','-I',ROOT,
+                        '-c',ROOT/'tests/host/openchrome_dri_mesa_client.c','-o',obj],env=client_env)
                     client_objects.append(obj)
                 # The native Mesa module and kernel server have independent
                 # libdrm personalities, as in production's separate images.
@@ -438,7 +440,7 @@ class OpenChromeDdxTests(unittest.TestCase):
             main_object=Path(tmp)/'model-main.o'
             run(['clang', '-std=gnu99', '-O1', '-g', *SANITIZE, *RECIPE['includes'](False),
                  *(['-DHAVE_DRI','-DCHROME_DRI_KERNEL','-I',ROOT,'-I',ROOT/'sdk/mesa'] if dri else []),
-                 *(['-ffunction-sections','-fdata-sections','-I',ROOT/'tests/host',
+                 *(['-DCHROME_WGL_CLIENT','-ffunction-sections','-fdata-sections','-I',ROOT/'tests/host',
                     '-DCHROME_DRI_MODEL_SOURCE="'+str(fixture)+'"'] if wgl else []),
                  *(['-DCHROME_DOS_BROKER'] if dos else []),
                  '-I', ROOT / 'src/kernel/include',

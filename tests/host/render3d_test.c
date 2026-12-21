@@ -385,6 +385,7 @@ static void recovery(void)
         assert(!render3d_recovery_begin(&service) && service.drm_exclusive);
         assert(render3d_step(&service)==-EAGAIN && render3d_close(&service)==-EBUSY && hardware_writes==writes);
         assert(!render3d_recovery_end(&service,false) && service.quarantined && !service.admission && r->references);
+        assert(service.recovery_failed && render3d_step(&service)==-EIO);
         stuck=false;
         assert(!render3d_recovery_begin(&service));
         assert(!render3d_recovery_end(&service,true)); /* fake device's positive owner certificate */

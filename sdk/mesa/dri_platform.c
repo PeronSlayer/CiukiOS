@@ -6,6 +6,10 @@
 #include "dri_util.h"
 #include "vblank.h"
 #include <stdlib.h>
+#include <time.h>
+#ifdef _MSVCR_VER
+#include <sched.h>
+#endif
 static struct cm_dri_device *devices[16];
 static struct cm_dri_device *lookup(int fd) {
     unsigned i=(unsigned)fd-0x4300u;return i<16?devices[i]:NULL;
@@ -27,13 +31,36 @@ int drmCommandWriteRead(int fd,unsigned long command,void *data,unsigned long si
     return drmCommandWrite(fd,command,data,size);
 }
 int drmGetLock(int fd,drm_context_t context,drmLockFlags flags) {
-    (void)flags;struct cm_dri_device *d=lookup(fd);
+    struct cm_dri_device *d=lookup(fd);
     if(!d || !d->lock) return -ENODEV;
+    if(d->kernel_lock) {
+        drm_lock_t request={.context=(int)context,.flags=(drm_lock_flags_t)flags};
+        int e;
+        do {
+            e=d->display->ioctl(d->display->opaque,DRM_IOCTL_LOCK,&request,sizeof(request));
+            if(e==-EAGAIN || e==-EBUSY) {
+#ifdef _MSVCR_VER
+                (void)sched_yield();
+#else
+                struct timespec pause={.tv_nsec=1000000};
+                (void)nanosleep(&pause,NULL);
+#endif
+            }
+        } while(e==-EAGAIN || e==-EBUSY);
+        /* Classic viaGetLock ignores the return value. Match fire_buffer's
+         * terminal-error policy rather than execute with somebody else's lock. */
+        if(e) abort();
+        return 0;
+    }
     *d->lock=DRM_LOCK_HELD|context;return 0;
 }
 int drmUnlock(int fd,drm_context_t context) {
-    (void)context;struct cm_dri_device *d=lookup(fd);
+    struct cm_dri_device *d=lookup(fd);
     if(!d || !d->lock) return -ENODEV;
+    if(d->kernel_lock) {
+        drm_lock_t request={.context=(int)context};
+        return d->display->ioctl(d->display->opaque,DRM_IOCTL_UNLOCK,&request,sizeof(request));
+    }
     *d->lock=0;return 0;
 }
 int drmMap(int fd,drm_handle_t handle,drmSize size,drmAddressPtr address) {

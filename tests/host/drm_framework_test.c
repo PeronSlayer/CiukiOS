@@ -739,11 +739,15 @@ int main(void) {
     a.context=0; assert(!drm_dispatch(u,10,&a,&info,sizeof(info),&fb,true) && u->drm);
     during_close=observe; seen_live=99;
     u->recovery_pending=true;
+    assert(drm_dispatch(u,10,&uc,NULL,0,&fb,true)==-EAGAIN); /* pending before attempt */
     u->recovery_attempting=true;
+    assert(drm_dispatch(u,10,&uc,NULL,0,&fb,true)==-EAGAIN);
     drm_reap(u,gone);assert(u->drm); /* an executing attempt owns exclusion */
-    u->recovery_attempting=false;
+    u->recovery_attempting=false;u->recovery_failed=true;
+    assert(drm_dispatch(u,10,&uc,NULL,0,&fb,true)==-EIO);
+    assert(drm_wait_vblank(u,10,&uc,&(struct ciuki_drm_wait_vblank){0},NULL,NULL)==-EIO);
     drm_reap(u,gone); assert(!u->drm && seen_live==1 && !drm_transactions(NULL));
-    u->recovery_pending=false;
+    u->recovery_pending=u->recovery_failed=false;
     a.context=0; assert(!drm_dispatch(u,10,&a,&info,sizeof(info),&fb,true) && u->drm);
     during_close=observe; seen_live=99;
     assert(!drm_close_service(u) && !u->drm && seen_live==1 && !drm_transactions(NULL));

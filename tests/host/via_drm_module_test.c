@@ -1309,6 +1309,9 @@ static void test_failed_recovery_close(void)
     assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_START));
     assert(!uc_via_recovery(r.master,UC_VIA_RECOVERY_ABORT));
     assert(r.d->lost && r.d->clients_paused && !r.d->recovering && !priv(r.d)->ring.virtual_start);
+    assert(uc_via_ioctl(r.client,DRM_VIA_CMDBUFFER,&(drm_via_cmdbuffer_t){0})==-EIO);
+    assert(wire(&r,DRM_VIA_CMDBUFFER,NULL,0)==-EIO);
+    assert(uc_via_wait_vblank(r.client,(uint32_t[4]){0})==-EIO);
     unsigned context=r.client->ctx.handle;
     r.d->master.lock.hw_lock->lock=_DRM_LOCK_HELD|context; /* dying userspace CAS owner */
     assert(!uc_via_close(r.client));r.client=NULL;
@@ -1327,11 +1330,34 @@ static void test_parked_master_retirement(void)
     assert(!uc_via_native_ioctl(r.master,DRM_IOCTL_VIA_FREEMEM,&mem,sizeof(mem)));
     mem=(drm_via_mem_t){.type=VIA_MEM_VIDEO,.size=4096};
     assert(uc_via_native_ioctl(r.master,DRM_IOCTL_VIA_ALLOCMEM,&mem,sizeof(mem))==-EAGAIN);
-    assert(uc_via_ioctl(r.client,DRM_VIA_FLUSH,NULL)==-EAGAIN);
+    assert(uc_via_ioctl(r.client,DRM_VIA_FLUSH,NULL)==-EIO);
     assert(!uc_via_close(r.client));r.client=NULL;
     assert(!uc_via_abandon(r.master) && r.d->lost);
     tear_down(&r);
     puts("r1 finding 6: permanent parked master's original CPU FREEMEM runs, allocation/commands remain paused, ordinary close/unbind completes PASS");
+}
+static void test_client_lock_wire(void)
+{
+    model_reset();struct rig r;bring_up(&r,0x3118,true);
+    uint32_t query[2]={0};
+    assert(!uc_via_wire(r.client,CORE_ADD_CTX,query,8,0,0,NULL));
+    assert(query[0]==(uint32_t)r.client->ctx.handle && query[0]!=(uint32_t)r.master->ctx.handle);
+    assert(uc_via_reply_bytes(CORE_ADD_CTX,8)==8);
+    assert(uc_via_wire(r.client,CORE_ADD_CTX,query,4,0,0,NULL)==-EINVAL);
+    uint32_t lock[2]={query[0],0};
+    unsigned master=uc_via_native_context(r.master);
+    assert(!uc_via_native_lock(r.master,master,0));
+    unsigned held=r.d->master.lock.hw_lock->lock;
+    assert(uc_via_wire(r.client,CORE_LOCK,lock,8,0,0,NULL)==-EAGAIN);
+    assert(r.d->master.lock.hw_lock->lock==held);
+    assert(uc_via_wire(r.client,CORE_UNLOCK,(uint32_t[2]){master,0},8,0,0,NULL)==-EINVAL);
+    assert(!uc_via_native_unlock(r.master,master));
+    assert(!uc_via_wire(r.client,CORE_LOCK,lock,8,0,0,NULL));
+    assert(!uc_via_close(r.client));r.client=NULL;
+    assert(!(r.d->master.lock.hw_lock->lock&_DRM_LOCK_HELD));
+    assert(!uc_via_native_lock(r.master,master,0) && !uc_via_native_unlock(r.master,master));
+    tear_down(&r);
+    puts("r2 finding 3: copied DRM context identity, authenticated slow lock, contention cannot steal server lock, close releases client holder PASS");
 }
 static void test_native_lock_policy(void)
 {
@@ -1382,6 +1408,7 @@ int main(void)
     test_failed_recovery_close();
     test_parked_master_retirement();
     test_native_lock_policy();
+    test_client_lock_wire();
     free(expected); free(H.exec);
     puts("VIA DRM module: all host tests PASS");
     return 0;

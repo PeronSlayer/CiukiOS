@@ -747,8 +747,14 @@ int xddx_recover(struct xddx *p,bool verified_vt_return)
         e=p->sv->dri1_vt(p->sv->drm_ctx,XDDX_DRI1_RECOVER_VERIFY);
     if (!e && !p->fault) e=XDDX_HOOK(recover_commit)(s->scrn);
     if (p->fault && !e) e=result(p);
+    if (!e) e=xddx_dri1_recover_unlock_ready(p);
+    if (!e && p->sv->dri1_vt) e=p->sv->dri1_vt(p->sv->drm_ctx,XDDX_DRI1_RECOVER_COMMIT);
     if (e) {
         if (p->sv->dri1_vt) (void)p->sv->dri1_vt(p->sv->drm_ctx,XDDX_DRI1_RECOVER_ABORT);
+        /* Admission is closed by the provider's lost/paused state. The
+         * server lock must not survive ABORT, including a failed DOS return. */
+        const char *fault=p->fault;p->fault=NULL;
+        xddx_dri1_recover_abort_unlock(p);p->fault=fault;
         if (!p->fault) p->fault=p->recovery_fault ? p->recovery_fault : "xddx_recovery_failed";
         p->recovering=false;
         p->state=previous_state;s->scrn->vtSema=previous_vt;
@@ -756,14 +762,9 @@ int xddx_recover(struct xddx *p,bool verified_vt_return)
     }
     /* Positive certificate: device tests and the provider's final DMA/IRQ
      * obligations all passed. Native publication below never yields. */
-    if (p->sv->dri1_vt) e=p->sv->dri1_vt(p->sv->drm_ctx,XDDX_DRI1_RECOVER_COMMIT);
-    if (!e) e=xddx_dri1_recover_unlock(p);
-    if (e) {
-        p->fault="xddx_recovery_commit_failed";
-        p->recovering=false;
-        p->state=previous_state;s->scrn->vtSema=previous_vt;
-        return e;
-    }
+    /* No callback or yield lies between the preflight, COMMIT and unlock.
+     * The original void DRIUnlock consumes the already checked references. */
+    (void)xddx_dri1_recover_unlock(p);
     s->exa_sync_failed=false;
     s->dri1_vt_retained=false;
     p->fault=NULL;

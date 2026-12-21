@@ -481,14 +481,23 @@ static int stop_owned(struct uc_engine *s)
     if(!e){s->touched=false;stopped=true;}
     return e?result(s,e):0;
 }
-int uc_ddx_stop(struct uc_engine *s)
-{
-    if (!transition_begin()) return -EBUSY;
-    int e=stop_owned(s);transition_end();return e;
-}
 static int stop(void *ctx) { return uc_ddx_stop(ctx); }
 static int recover_owned(struct uc_engine *,bool);
 #include "ddx_session.inc"
+int uc_ddx_stop(struct uc_engine *s)
+{
+    if (!transition_begin()) return -EBUSY;
+    /* ENTER_COMMIT reopened the clients. A failed native postcondition is
+     * now an ordinary live stop, not the paused parked-lifetime destructor. */
+    bool entered=s==owner && s->session_away && retained.entered && !s->quarantined;
+    if (entered) s->session_away=false;
+    int e=stop_owned(s);
+    if (entered) {
+        if (e) s->session_away=true;
+        else session_discard();
+    }
+    transition_end();return e;
+}
 
 /* Ordinary stop also owns a parked or permanently failed lifetime. It may
  * destroy CPU records only after idle and every client close; no successful

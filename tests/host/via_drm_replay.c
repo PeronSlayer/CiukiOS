@@ -48,6 +48,8 @@ int uc_replay_command(unsigned command,void *data,size_t bytes)
     uint32_t wire_record[4]={0};void *record=wire_record;uint32_t n=0,address=0,data_n=0;
     uint32_t prologue[2048];int pn=0;
     switch(command) {
+    case 0xc0086420u: case 0x4008642au: case 0x4008642bu:
+        return uc_via_wire(replay.client,command,data,(uint32_t)bytes,0,0,NULL);
     case CIUKI_DRM_IOCTL_MAP: {
         assert(bytes==sizeof(struct ciuki_drm_map) && !mapped);
         struct ciuki_drm_map *m=data;assert(!m->offset && m->bytes==8192 && m->prot==3);

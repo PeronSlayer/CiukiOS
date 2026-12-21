@@ -193,12 +193,16 @@ static struct uc_via_file *file_open(struct uc_via_device *d, bool master, struc
 struct uc_via_file *uc_via_open_master(struct uc_via_device *d) { return file_open(d, true, NULL); }
 struct uc_via_file *uc_via_open(struct uc_via_device *d, struct uc_mesa_drm *pio) { return pio ? file_open(d, false, pio) : NULL; }
 uint32_t uc_via_native_context(struct uc_via_file *f)
-{ return f && f->f.is_master ? f->ctx.handle : 0; }
+{ return f ? f->ctx.handle : 0; }
 int uc_via_native_lock(struct uc_via_file *f, uint32_t context, unsigned flags)
 {
-    if (!f || !f->f.is_master || context != (uint32_t)f->ctx.handle ||
+    if (!f || context != (uint32_t)f->ctx.handle ||
         (flags & ~0x3fu) || !maps_ready(f->d)) return -EINVAL;
     struct uc_via_device *d=f->d;
+    if (!f->f.is_master && d->lost && !d->recovering) return -EIO;
+    if (!f->f.is_master && d->clients_paused) return -EAGAIN;
+    if (__atomic_load_n(&d->master.lock.hw_lock->lock,__ATOMIC_ACQUIRE)&_DRM_LOCK_HELD)
+        return -EAGAIN;
     /* drmGetLock owns the shared lock, not the command engine. In
      * particular the server must acquire it before recovering a hung ring. */
     int e=(flags&0x02u) ? uc_via_engine_claim(d) : acquire(d,UC_VIA_RING_BUDGET_US); /* _DRM_LOCK_QUIESCENT */
@@ -214,7 +218,7 @@ int uc_via_native_lock(struct uc_via_file *f, uint32_t context, unsigned flags)
 }
 int uc_via_native_unlock(struct uc_via_file *f, uint32_t context)
 {
-    if (!f || !f->f.is_master || context!=(uint32_t)f->ctx.handle || !maps_ready(f->d)) return -EINVAL;
+    if (!f || context!=(uint32_t)f->ctx.handle || !maps_ready(f->d)) return -EINVAL;
     volatile unsigned *word=&f->d->master.lock.hw_lock->lock;
     unsigned old=__atomic_load_n(word,__ATOMIC_ACQUIRE);
     if ((old & ~_DRM_LOCK_CONT)!=(_DRM_LOCK_HELD|context)) return -EINVAL;
@@ -366,7 +370,8 @@ static int call(struct uc_via_file *f, unsigned nr, void *data)
      * Only the master's original CPU-only FREEMEM destructor may cross
      * this pause; commands and ordinary client admission remain closed. */
     bool retiring=f->f.is_master && nr==DRM_VIA_FREEMEM && stopped_for_close(f->d);
-    int e = f->d->clients_paused && !f->f.is_master ? -EAGAIN :
+    int e = !f->f.is_master && f->d->clients_paused && f->d->lost && !f->d->recovering ? -EIO :
+        f->d->clients_paused && !f->f.is_master ? -EAGAIN :
         f->d->parked && !retiring ? -EAGAIN : call_locked(f, nr, data);
     release(f->d);
     return e;
@@ -424,6 +429,7 @@ int uc_via_wait_vblank(struct uc_via_file *f, uint32_t w[4])
 {
     if (!f || !w) return -EINVAL;
     struct uc_via_device *d = f->d;
+    if (!f->f.is_master && d->clients_paused && d->lost && !d->recovering) return -EIO;
     if (d->clients_paused) return -EAGAIN;
     union drm_wait_vblank v = { .request = { .type = (enum drm_vblank_seq_type)w[0], .sequence = w[1], .signal = w[2] } };
     /* DRM_IOCTL_WAIT_VBLANK is DRM_UNLOCKED: the shared transport holds a
@@ -821,9 +827,15 @@ static int client_blit(struct uc_via_file *f, uint32_t *w, const struct uc_mesa_
 #define WIRE_MAP_INIT 20u
 #define WIRE_VBLANK 16u
 #define CORE_WAIT_VBLANK 0x3au     /* DRM_IOCTL_NR(DRM_IOCTL_WAIT_VBLANK) */
+/* Fixed-width original DRM UAPI, copied through the existing control wire.
+ * One context is allocated at file open; ADD_CTX returns that same identity. */
+#define CORE_ADD_CTX 0xc0086420u
+#define CORE_LOCK 0x4008642au
+#define CORE_UNLOCK 0x4008642bu
 uint32_t uc_via_reply_bytes(unsigned command, uint32_t bytes)
 {
     switch (command) {   /* descriptors with IOC_OUT in via_drm.h / drm.h */
+    case CORE_ADD_CTX: return bytes==8u ? bytes : 0u;
     case DRM_VIA_ALLOCMEM: return bytes == 16u ? 16u : 0u;
     case DRM_VIA_DMA_INIT: return bytes == WIRE_DMA_INIT ? bytes : 0u;
     case DRM_VIA_CMDBUF_SIZE: return bytes == WIRE_CMDBUF_SIZE ? bytes : 0u;
@@ -839,6 +851,7 @@ static int wire_entry(struct uc_via_file *f, unsigned command, void *record, uin
 {
     if (!f || (bytes && !record)) return -EINVAL;
     struct uc_via_device *d = f->d;
+    if (!f->f.is_master && d->clients_paused && d->lost && !d->recovering) return -EIO;
     if (d->clients_paused) return -EAGAIN;
     uint32_t *w = record;
     switch (command) {
@@ -913,10 +926,20 @@ int uc_via_wire(struct uc_via_file *f, unsigned command, void *record, uint32_t 
 {
     if (!f) return -EINVAL;
     struct uc_via_device *d=f->d;
+    if (command==CORE_ADD_CTX || command==CORE_LOCK || command==CORE_UNLOCK) {
+        if (!record || bytes!=8 || data_bytes || data_address) return -EINVAL;
+        uint32_t *w=record;
+        if (command==CORE_ADD_CTX) {
+            if (w[1]) return -EINVAL;
+            w[0]=uc_via_native_context(f);return 0;
+        }
+        return command==CORE_LOCK ? uc_via_native_lock(f,w[0],w[1]) :
+            w[1] ? -EINVAL : uc_via_native_unlock(f,w[0]);
+    }
     /* A copied payload/provider may yield before it takes the hardware
      * lock. Keep the whole entry visible to VT preparation, including PIO
      * allocations and final copy-out, not just its individual ioctls. */
-    if (!client_enter(d)) return -EAGAIN;
+    if (!client_enter(d)) return d->lost && !d->recovering ? -EIO : -EAGAIN;
     int e=wire_entry(f,command,record,bytes,data_address,data_bytes,user);
     client_leave(d);
     return e;

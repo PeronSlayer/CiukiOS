@@ -1181,3 +1181,10 @@ detached provider context, including a partial final access retirement.
 Source provenance and native adaptation inventory are in UPSTREAM.json
 `fx_chromerec_part4_2026_12_21`; evidence is in
 `docs/validation/fx-chromerec.md` and the Part 4 implementer report.
+
+
+## fx-chromerec Part 5 — 2026-12-21 (review r2)
+
+Native stop treats completed EnterVT followed by a failed postcondition as a live ordinary stop, since ENTER_COMMIT reopened clients. The retained snapshot is discarded on successful stop. Earlier lane JSON bytes restored to 431094a7f; Part 4 and Part 5 remain independent appended records. No pristine source or device sequence changed.
+
+Primary source and host evidence: `docs/validation/fx-chromerec.md`.

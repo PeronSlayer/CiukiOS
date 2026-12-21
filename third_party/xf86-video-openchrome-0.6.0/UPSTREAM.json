@@ -46,16 +46,7 @@
     "commit": "5e158c76eb3a0fb0db207229697139f8da2faaae",
     "source": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaXvMC.c",
     "sha256": "f82e5da01084d2781b1464dae89dd6060c6ca2a13b356054e97500b379a8c8c3",
-    "functions": [
-      "XvMCSetSubpicturePalette",
-      "XvMCBlendSubpicture",
-      "XvMCBlendSubpicture2",
-      "XvMCPutSurface",
-      "XvMCHideSurface",
-      "XvMCSetAttribute",
-      "XvMCGetAttribute",
-      "XvMCQueryAttributes"
-    ],
+    "functions": ["XvMCSetSubpicturePalette", "XvMCBlendSubpicture", "XvMCBlendSubpicture2", "XvMCPutSurface", "XvMCHideSurface", "XvMCSetAttribute", "XvMCGetAttribute", "XvMCQueryAttributes"],
     "adaptations": "PATCHES 44: existing complete original client functions unchanged. Native palette/association/presentation/attribute metadata is staged until final typed mixed-child/context authority, client, fault and active-VT checks pass, then copied under resource exclusion. No device algorithm, source pin, raw map or public ABI changes.",
     "scope": "Native frontend CPU publication only. Complete application/Xlib/DRI/drawable transport, remaining low-level services, MPEG decoded pixels, rotation, hang recovery, positive H6 and live-context DOS remain required."
   },
@@ -88,39 +79,17 @@
       {
         "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaXvMC.c",
         "sha256": "f82e5da01084d2781b1464dae89dd6060c6ca2a13b356054e97500b379a8c8c3",
-        "functions": [
-          "updateXVOverlay",
-          "XvMCPutSurface",
-          "XvMCHideSurface",
-          "XvMCQueryAttributes",
-          "XvMCSetAttribute",
-          "XvMCGetAttribute",
-          "setupAttribDesc",
-          "releaseAttribDesc",
-          "XvMCLoadQMatrix"
-        ]
+        "functions": ["updateXVOverlay", "XvMCPutSurface", "XvMCHideSurface", "XvMCQueryAttributes", "XvMCSetAttribute", "XvMCGetAttribute", "setupAttribDesc", "releaseAttribDesc", "XvMCLoadQMatrix"]
       },
       {
         "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevel.c",
         "sha256": "c10859c7d25e02aeff42d957e834c57b0b0936c7f35eda3b900bd5790e1ea3d0",
-        "functions": [
-          "viaVideoSetSWFLipLocked",
-          "viaVideoSWFlipLocked"
-        ]
+        "functions": ["viaVideoSetSWFLipLocked", "viaVideoSWFlipLocked"]
       },
       {
         "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevelPro.c",
         "sha256": "c7b1760014dea1b78667147d630976e5c8c16ac436a7316f9c44940fa493a937",
-        "functions": [
-          "viaVideoSetSWFLipLocked",
-          "viaVideoSWFlipLocked",
-          "initHQVShadow",
-          "setHQVDeblocking",
-          "setHQVStartAddress",
-          "setHQVDeinterlacing",
-          "setHQVTripleBuffer",
-          "uploadHQVShadow"
-        ]
+        "functions": ["viaVideoSetSWFLipLocked", "viaVideoSWFlipLocked", "initHQVShadow", "setHQVDeblocking", "setHQVStartAddress", "setHQVDeinterlacing", "setHQVTripleBuffer", "uploadHQVShadow"]
       },
       {
         "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_xvmc.c",
@@ -138,38 +107,17 @@
       {
         "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaXvMC.c",
         "sha256": "f82e5da01084d2781b1464dae89dd6060c6ca2a13b356054e97500b379a8c8c3",
-        "functions": [
-          "XvMCSetSubpicturePalette",
-          "XvMCBlendSubpicture",
-          "XvMCBlendSubpicture2",
-          "XvMCSyncSurface",
-          "XvMCSyncSubpicture",
-          "XvMCFlushSubpicture",
-          "XvMCGetSurfaceStatus",
-          "XvMCGetSubpictureStatus",
-          "yOffs",
-          "uOffs",
-          "vOffs"
-        ]
+        "functions": ["XvMCSetSubpicturePalette", "XvMCBlendSubpicture", "XvMCBlendSubpicture2", "XvMCSyncSurface", "XvMCSyncSubpicture", "XvMCFlushSubpicture", "XvMCGetSurfaceStatus", "XvMCGetSubpictureStatus", "yOffs", "uOffs", "vOffs"]
       },
       {
         "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevel.c",
         "sha256": "c10859c7d25e02aeff42d957e834c57b0b0936c7f35eda3b900bd5790e1ea3d0",
-        "functions": [
-          "viaVideoSubPictureLocked",
-          "viaVideoSubPictureOffLocked",
-          "pciCommand",
-          "viaBlit"
-        ]
+        "functions": ["viaVideoSubPictureLocked", "viaVideoSubPictureOffLocked", "pciCommand", "viaBlit"]
       },
       {
         "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevelPro.c",
         "sha256": "c7b1760014dea1b78667147d630976e5c8c16ac436a7316f9c44940fa493a937",
-        "functions": [
-          "viaVideoSubPictureLocked",
-          "viaVideoSubPictureOffLocked",
-          "viaBlit"
-        ]
+        "functions": ["viaVideoSubPictureLocked", "viaVideoSubPictureOffLocked", "viaBlit"]
       }
     ],
     "adaptations": "PATCHES 41: whole original functions, typed common-parent DIX guard, original BO planes, synchronous existing-master packets/fences/MPEG/HQV waits, YUV palette storage and DIX-name association retirement. Unsigned palette shifts and original BlendSubpicture2 target-height comparison correction. No raw client map or new public ABI.",
@@ -181,36 +129,24 @@
       {
         "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaXvMC.c",
         "sha256": "f82e5da01084d2781b1464dae89dd6060c6ca2a13b356054e97500b379a8c8c3",
-        "functions": [
-          "findOverlap",
-          "XvMCClearSubpicture",
-          "XvMCCompositeSubpicture"
-        ]
+        "functions": ["findOverlap", "XvMCClearSubpicture", "XvMCCompositeSubpicture"]
       },
       {
         "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevel.c",
         "sha256": "c10859c7d25e02aeff42d957e834c57b0b0936c7f35eda3b900bd5790e1ea3d0",
-        "functions": [
-          "viaBlit"
-        ]
+        "functions": ["viaBlit"]
       },
       {
         "url": "https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/xvmc/viaLowLevelPro.c",
         "sha256": "c7b1760014dea1b78667147d630976e5c8c16ac436a7316f9c44940fa493a937",
-        "functions": [
-          "viaBlit"
-        ]
+        "functions": ["viaBlit"]
       }
     ],
     "adaptations": "Whole functions; private BO/resource/identity and staged-image bounds, checked original waits/copied transport/WC barrier, signed clipping and ROP/dummy-coordinate UB corrections. PATCHES item 40.",
     "evidence": "Canonical K8M800 PCI / PM800 Pro AGP model at 16/32 desktop bpp, exact clipped IA44/AI44 clear/composite pixels and lifetime failures. Not a complete application frontend, MPEG decoder, rotation/reset implementation or positive H6 qualification."
   },
   "chromefin_native_resident": {
-    "upstream_paths": [
-      "src/via_driver.c:VIAAdjustFrame",
-      "src/via_display.c:viaIGA1SetFBStartingAddress",
-      "src/via_exa.c:viaInitExa maxY/memorySize registration"
-    ],
+    "upstream_paths": ["src/via_driver.c:VIAAdjustFrame", "src/via_display.c:viaIGA1SetFBStartingAddress", "src/via_exa.c:viaInitExa maxY/memorySize registration"],
     "platform_only": "Native chrome_port forwards the existing shared resident-row, AdjustFrame and retrace services and projects registered linear EXA row/memory bounds into the kernel's resident planner. Kernel source/destination bands exclude DDX BOs; home/retrace precedes claim retirement. The existing master binds once before PreInit. No generated view or pristine source bytes change.",
     "evidence": "tests/host/openchrome_kernel_test.c through test_openchrome_ddx.py: bidirectional guarded copies, gap/refused-row checks, literal viewport registers, retrace and revocation. Full 27-test suite and target pre-collection nm/no-FPU audit."
   },
@@ -851,7 +787,7 @@
     ],
     "adaptations": "Native wrappers call complete original 2D/VQ/command-regulator and 3D initialization bodies without allocation or a mode change; original video reset/restore and normal/Pro MPEG reset encoders and HQV/MPEG waits. Readiness bypass is confined to the common retained recovery scope; new faults still abort. Keep command-DMA selection, all clients/BOs, saved probe pixels, original EXA MarkSync/WaitMarker round trip, private SAREA and failed VT snapshots. Common owner publishes restored storage only after pixel, marker, decoder and pending-DMA proofs; failure retains containment. No pristine bytes or device ID changes.",
     "evidence": "docs/validation/fx-chromerec.md",
-    "source_names": "Engine sequence: umsAccelInit ScreenInit (via_ums.c:653-657), without BO allocation, plus viaInitExa viaInit3DState (via_exa.c:924). EnterVT supplies viaRestoreVideo, viaDRIOffscreenRestore and DRIUnlock; kickVblank omitted because live recovery never uninstalls IRQ. Corrects Part 3 directive attribution to EnterVT."
+    "source_names": "0.6.0 places engine initialization in via_ums.c, not via_accel.c. via_3d.c supplies original CPU command-state initialization."
   },
   "fx_chromerec_part4_2026_12_21": {
     "version": "xf86-video-openchrome 0.6.0",
@@ -871,6 +807,16 @@
       "ciuki/gen/via_dri.c",
       "ciuki/gen/via_xvmc.c",
       "src/kernel/drivers/video/unichrome/engine.h"
+    ],
+    "evidence": "docs/validation/fx-chromerec.md"
+  },
+  "fx_chromerec_part5_2026_12_21": {
+    "version": "OpenChrome 0.6.0, commit 5e158c76eb3a0fb0db207229697139f8da2faaae",
+    "review": "build/codex/evidence/chromerec-review-r2.md",
+    "engine_provenance": "Whole engine initializers are called by umsAccelInit at ScreenInit (src/via_ums.c:634-661), plus viaInit3DState from EXA initialization (src/via_exa.c:912-929). EnterVT contributes video/offscreen restoration and DRIUnlock; it is not their original call site. This dated correction supersedes the earlier Part 3 wording while preserving earlier lane bytes.",
+    "adaptations": "Native stop treats completed EnterVT followed by a failed postcondition as a live ordinary stop, since ENTER_COMMIT reopened clients. The retained snapshot is discarded on successful stop. Earlier lane JSON bytes restored to 431094a7f; Part 4 and Part 5 remain independent appended records. No pristine source or device sequence changed.",
+    "native_files": [
+      "src/kernel/drivers/video/unichrome/ddx.c"
     ],
     "evidence": "docs/validation/fx-chromerec.md"
   }

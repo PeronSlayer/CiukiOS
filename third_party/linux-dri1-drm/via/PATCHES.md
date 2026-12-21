@@ -183,3 +183,14 @@ snapshots only after all client files close and an independent idle proof,
 then permits ordinary master stop/unbind with loss still latched. New
 native entry points are private and introduce no ioctl, UAPI or PCI ID.
 See UPSTREAM.json `fx_chromerec_part4_2026_12_21` and Part 4 evidence.
+
+
+## fx-chromerec Part 5 — 2026-12-21 (review r2)
+
+Native file context query and lock/unlock accept authenticated client files as well as master through original fixed-width DRM ADD_CTX/LOCK/UNLOCK records over the existing copied transport. Context ownership is checked; contended locks never overwritten. After ABORT, lost paused clients receive terminal EIO on direct, wire and vblank entry, while active recovery remains EAGAIN. Unlock and CPU-only close remain available for the dying owner. SDK UniChrome uses the assigned file context and the kernel slow lock service, yielding while contended and terminating on a terminal lock failure because upstream viaGetLock ignores return values. No VIA upstream body changed.
+
+Primary source and host evidence: `docs/validation/fx-chromerec.md`.
+
+The production UniChrome wire encoder carries ADD_CTX/LOCK/UNLOCK as the original two-word records in both inline host and copied i686 controls. Transient EAGAIN/EBUSY is not cached in the SDK, so a subsequent failed attempt reaches terminal EIO in the original Mesa submission loop.
+
+Logical GL contexts may share a file identity. The native loader marks all emitted state dirty on a logical context switch, preserving the original lost-context protocol without inventing another hardware-context namespace.

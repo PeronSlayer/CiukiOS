@@ -79,7 +79,7 @@ static int unichrome_command(void *ctx,unsigned command,void *data,size_t size) 
             unsigned at=t->offset,n=t->size;
             if(c->display.upload && (!t->copy || memcmp(t->copy,c->display.framebuffer+at,n))) {
                 int e=c->display.upload(c->display.opaque,at,c->display.framebuffer+at,n);
-                if(e) { c->cost.error=e;return e; }
+                if(e) { if(e!=-EAGAIN && e!=-EBUSY)c->cost.error=e;return e; }
                 if(!t->copy) t->copy=malloc(n);
                 if(!t->copy) { c->cost.error=-12;return -12; }
                 memcpy(t->copy,c->display.framebuffer+at,n);c->cost.upload_bytes+=n;
@@ -87,7 +87,7 @@ static int unichrome_command(void *ctx,unsigned command,void *data,size_t size) 
         }
     }
     int e=c->display.ioctl(c->display.opaque,(unsigned)command,data,size);
-    if (e) c->cost.error=e;
+    if (e && e!=-EAGAIN && e!=-EBUSY) c->cost.error=e;
     if(!e && (command==DRM_VIA_PCICMD || command==DRM_VIA_CMDBUFFER) && size==sizeof(drm_via_cmdbuffer_t)) {
         const drm_via_cmdbuffer_t *b=data;
         c->cost.submissions++;c->cost.command_bytes+=b->size;
@@ -149,6 +149,11 @@ static struct unichrome_loader_context *unichrome_loader_create(const struct cm_
             c->screen.pSAREA=c->mapped_sarea;
             c->device.sarea_priv_offset=sizeof(drm_sarea_t);
             c->platform.lock=&((drm_sarea_t *)c->mapped_sarea)->lock.lock;
+            drm_ctx_t kernel_context={0};
+            if(d->ioctl(d->opaque,DRM_IOCTL_ADD_CTX,&kernel_context,sizeof(kernel_context)) ||
+                !kernel_context.handle || kernel_context.handle>=DRM_LOCK_HELD) goto fail;
+            c->context.hHWContext=kernel_context.handle;
+            c->platform.kernel_lock=1;
         }
         else if(mapped!=-EOPNOTSUPP && mapped!=-ENOTTY && mapped!=-EINVAL) goto fail;
         if(d->wait_vblank) {
@@ -168,7 +173,8 @@ static struct unichrome_loader_context *unichrome_loader_create(const struct cm_
         .blueBits=d->color_bits==16?5:8,.alphaBits=d->alpha_bits,
         .rgbBits=d->color_bits,.depthBits=d->depth_bits,.stencilBits=d->stencil_bits,
         .haveDepthBuffer=GL_TRUE,.haveStencilBuffer=d->stencil_bits?GL_TRUE:GL_FALSE};
-    c->context.driScreenPriv=&c->screen; c->context.hHWContext=slot+1;
+    c->context.driScreenPriv=&c->screen;
+    if(!c->platform.kernel_lock) c->context.hHWContext=slot+1;
     if (!driDriverAPI.CreateContext(API_OPENGL,&visual,&c->context,share?share->context.driverPrivate:NULL)) goto fail;
     c->context_live=1;
     ((struct via_context *)c->context.driverPrivate)->allowPageFlip=0;
@@ -188,6 +194,10 @@ fail:
 static int unichrome_loader_make_current(struct unichrome_loader_context *c) {
     if (!c) return _mesa_make_current(NULL,NULL,NULL);
     if(_mesa_get_current_context()==((struct via_context *)c->context.driverPrivate)->glCtx) return 1;
+    /* Logical GL contexts can share a client file's hardware identity.
+     * Switching them still loses cached device state, exactly as ctxOwner
+     * loss does in viaGetLock. Keep the kernel identity for lock ownership. */
+    ((struct via_context *)c->context.driverPrivate)->newEmitState=~0u;
     c->context.driDrawablePriv=&c->drawable; c->context.driReadablePriv=&c->drawable;
     int result=driDriverAPI.MakeCurrent(&c->context,&c->drawable,&c->drawable);
     /* viaMakeCurrent attaches its embedded renderbuffers after the initial

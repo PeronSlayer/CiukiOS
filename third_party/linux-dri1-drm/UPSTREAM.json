@@ -108,5 +108,19 @@
       "src/kernel/drivers/video/unichrome/via_drm/uc_via_drm.h"
     ],
     "evidence": "docs/validation/fx-chromerec.md"
+  },
+  "fx_chromerec_part5_2026_12_21": {
+    "version": "Linux v6.1.100 VIA DRI1",
+    "review": "build/codex/evidence/chromerec-review-r2.md",
+    "adaptations": "Native file context query and lock/unlock accept authenticated client files as well as master through original fixed-width DRM ADD_CTX/LOCK/UNLOCK records over the existing copied transport. Context ownership is checked; contended locks never overwritten. After ABORT, lost paused clients receive terminal EIO on direct, wire and vblank entry, while active recovery remains EAGAIN. Unlock and CPU-only close remain available for the dying owner. SDK UniChrome copies the original fixed-width core controls through its production wire encoder, does not cache transient submission errors, uses the assigned file context and the kernel slow lock service, yielding while contended and terminating on a terminal lock failure because upstream viaGetLock ignores return values. A logical GL context switch invalidates cached emitted state while keeping the file hardware identity. No VIA upstream body changed.",
+    "native_files": [
+      "src/kernel/drivers/video/unichrome/via_drm/module.c",
+      "src/kernel/drivers/video/unichrome/mesa_owner.c",
+      "sdk/mesa/dri_platform.c",
+      "sdk/mesa/dri_platform.h",
+      "sdk/mesa/drivers/unichrome/unichrome.c",
+      "sdk/mesa/drivers/unichrome/unichrome_wire.c"
+    ],
+    "evidence": "docs/validation/fx-chromerec.md"
   }
 }

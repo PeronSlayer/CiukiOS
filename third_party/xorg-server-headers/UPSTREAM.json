@@ -386,5 +386,16 @@
       "src/kernel/drivers/video/xddx/include/xddx.h"
     ],
     "evidence": "docs/validation/fx-chromerec.md"
+  },
+  "fx_chromerec_part5_2026_12_21": {
+    "version": "X.Org server 1.7.7",
+    "review": "build/codex/evidence/chromerec-review-r2.md",
+    "adaptations": "Native recovery invokes original DRIUnlock after provider ABORT with hardware admission closed by lost and clients_paused. The lock is not retained on a failed recovery. Unlock count (1..2), locking context and actual SAREA holder are checked before COMMIT. COMMIT failure takes ABORT/unlock too; the checked successful commit and unlock have no intervening yield or callbacks. On ABORT a failed reference-count preflight discards only the verified server holder nesting, then invokes original DRIUnlock; a foreign lock is never released. No original function or generated body is modified.",
+    "native_files": [
+      "src/kernel/drivers/video/xddx/server.c",
+      "src/kernel/drivers/video/xddx/dri.c",
+      "src/kernel/drivers/video/xddx/include/xddx_dri.h"
+    ],
+    "evidence": "docs/validation/fx-chromerec.md"
   }
 }

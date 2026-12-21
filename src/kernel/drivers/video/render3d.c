@@ -672,7 +672,7 @@ static void rotate(struct render3d_service *s)
 }
 int render3d_step(struct render3d_service *s)
 {
-    if (s->recovery_pending) return -EAGAIN;
+    if (s->recovery_pending) return s->recovery_failed && !s->recovery_attempting ? -EIO : -EAGAIN;
     if (s->busy) return -EBUSY;
     /* fx-glperf2: retire a retained submission claim (backend-owned). */
     if (s->backend && s->backend->maintain && !s->quarantined) {
@@ -969,6 +969,7 @@ int render3d_recovery_begin(struct render3d_service *s)
     if (!s->recovery_pending) s->recovery_admission=s->admission;
     s->recovery_pending=true;
     s->recovery_attempting=true;
+    s->recovery_failed=false;
     s->admission=false;
     render3d_device_lost(s);
     /* Cancel queued requests with failed receipts. Their references remain
@@ -1002,7 +1003,7 @@ int render3d_recovery_begin(struct render3d_service *s)
         while (r && r->first!=c->recovery_failed_first) r=r->next;
         if (!r) {
             r=allocate(s,sizeof(*r));
-            if (!r) { s->recovery_attempting=false;render3d_drm_unexclude(s); return -ENOMEM; }
+            if (!r) { s->recovery_failed=true;s->recovery_attempting=false;render3d_drm_unexclude(s); return -ENOMEM; }
             *r=(struct render3d_failed_receipt){.next=c->recovery_receipts,
                 .first=c->recovery_failed_first,.result=c->recovery_failed_error};
             c->recovery_receipts=r;
@@ -1029,6 +1030,7 @@ int render3d_recovery_end(struct render3d_service *s,bool certified)
         s->admission=s->recovery_admission;
         s->recovery_pending=false;
     }
+    s->recovery_failed=!certified;
     s->recovery_attempting=false;
     render3d_drm_unexclude(s);
     return 0;

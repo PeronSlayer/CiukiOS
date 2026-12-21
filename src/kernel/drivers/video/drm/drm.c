@@ -454,7 +454,7 @@ static int render_dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_
 }
 static int dispatch(struct render3d_service *s,uint32_t pid,struct ciuki_w32_render3d_args *a,
                     void *data,uint32_t bytes,const struct fb_device *fb,bool lease_verified,bool lease) {
-    if (s && s->recovery_pending) return -EAGAIN;
+    if (s && s->recovery_pending) return s->recovery_failed && !s->recovery_attempting ? -EIO : -EAGAIN;
     /* QUERY is metadata only. The nominated owner's QUERY branch plans a
      * layout without opening a client or reserving/clearing its heap. It is
      * valid while another process owns the display and grants no authority. */
@@ -613,7 +613,7 @@ static int client_request(struct render3d_service *s,struct drm_client *c,struct
 int drm_wait_vblank(struct render3d_service *s,uint32_t pid,const struct ciuki_w32_render3d_args *a,
                     struct ciuki_drm_wait_vblank *w,void (*unlocked)(void *),void *ctx)
 {
-    if (s && s->recovery_pending) return -EAGAIN;
+    if (s && s->recovery_pending) return s->recovery_failed && !s->recovery_attempting ? -EIO : -EAGAIN;
     int e=0;
     bool used=false;
     const struct drm_driver *d=0;
@@ -639,7 +639,7 @@ int drm_wait_vblank(struct render3d_service *s,uint32_t pid,const struct ciuki_w
  * writeback read, never a wait. */
 int drm_ages(struct render3d_service *s,uint32_t pid,const struct ciuki_w32_render3d_args *a,struct ciuki_drm_ages *g)
 {
-    if (s && s->recovery_pending) return -EAGAIN;
+    if (s && s->recovery_pending) return s->recovery_failed && !s->recovery_attempting ? -EIO : -EAGAIN;
     if(!g) return -EINVAL;
     *g=(struct ciuki_drm_ages){0};
     if(!s || !a || !pid || !a->token || a->token==CIUKI_DRM_DESKTOP_TOKEN || !s->backend || !s->backend->drm ||

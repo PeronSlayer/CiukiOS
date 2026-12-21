@@ -1,5 +1,49 @@
 # VIA recovery and retained-client handback
 
+## Part 5 research contract (review r2)
+
+Checked the pinned primary sources online before implementation:
+[Linux 6.1.100 drm_lock.c](https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/drm_lock.c)
+uses compare/exchange, preserves a contended holder and releases a dying file's
+lock. The SDK slow path must use that kernel ownership boundary and the
+file's assigned context, rather than a process-local slot number.
+[Mesa 7.11.2 fire_buffer](https://github.com/notaz/mesa/blob/mesa-7.11.2/src/mesa/drivers/dri/unichrome/via_ioctl.c#L675-L720)
+retries EAGAIN indefinitely but unlocks and terminates on EIO;
+[viaGetLock](https://github.com/notaz/mesa/blob/mesa-7.11.2/src/mesa/drivers/dri/unichrome/via_context.c#L895-L922)
+expects a blocking lock service. Pending/active recovery remains retryable;
+an uncertified finished attempt is terminal for clients.
+[X.Org 1.7.7 DRIUnlock](https://github.com/freedesktop-unofficial-mirror/xorg__xserver/blob/xorg-server-1.7.7/hw/xfree86/dri/dri.c#L2192-L2240)
+decrements server references before unlocking. Per the Part 5 lead decision,
+ABORT releases the server lock with admission closed; COMMIT is preceded by
+validation of its unlock preconditions. The complete original callbacks stay.
+[OpenChrome 0.6.0 VT callbacks](https://github.com/X11Libre/xf86-video-openchrome/blob/5e158c76eb3a0fb0db207229697139f8da2faaae/src/via_driver.c#L303-L400)
+hold the lock through restore. A completed EnterVT followed by a failed native
+postcondition uses ordinary stop, since ENTER_COMMIT has resumed clients.
+
+The read-only Resource Kit wrkc24_3.htm:202–212 and wrkc26_5.htm:12–30
+describe generic VGA and CPU DIB fallback. Unknown device writers do not
+authorize CPU access or firmware. Automatic retained-return attempts will be
+bounded and durably recorded; if stop cannot prove safety, preserve the
+quarantine and authority fence with a terminal BLOCKED record, requiring an
+explicit retry or restart. Never issue unsafe firmware I/O just to clear a fence.
+The watchdog also requires a failed return or partial rollback, and the DOS
+owner predicate includes its entry/leave transaction.
+
+The SDK's existing transient-error cache is also corrected: EAGAIN/EBUSY
+must reach the kernel again, or a later EIO can never reach fire_buffer.
+The original two-word ADD_CTX/LOCK/UNLOCK records cross both production
+wire encodings; these are existing upstream DRM UAPI records, not new Ciuki
+public records. The new SDK lock-personality flag is private.
+
+Rechecked [Linux VIA STOP/idle](https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/via/via_dri1.c#L3464-L3468),
+[the VIA/Chrome9 candidate retirement](https://github.com/rxrbln/via-chrome9/blob/f27a5925a27d3420b7ffac73e6ec3d6c28ba1543/linux/drivers/gpu/drm/chrome9/chrome9_engine.c#L14540-L14595),
+and [the older OpenChrome KMS command path](https://github.com/freedesktop-unofficial-mirror/openchrome__drm-openchrome/blob/d4911867a1f9374d49619d0910b21c28969d0d96/drivers/gpu/drm/via/via_h1_cmdbuf.c).
+The [VIA Chrome9 patch submitted for upstream review in May 2008](https://lkml.iu.edu/0805.3/2636.html) was also rechecked: it supplies a separate Chrome9 PCI table and engine initialization, not a change to this Part 5 ownership/error boundary. No candidate code is imported here.
+The first and third ignore idle failure in reset; the candidate explicitly
+retains unsafe backing for restart. Part 5 therefore changes ownership,
+errors and teardown glue without inventing a device reset or freeing unknown
+writers. No pristine upstream body or generated device sequence changes.
+
 ## Part 4 research contract (review r1)
 
 Clock read before this entry: `2026-12-21T17:40:55+01:00`.
@@ -32,7 +76,8 @@ certificate keeps device quarantine and must restore the common fallback.
 The common DOS transaction must preflight framebuffer quiescence before
 parking, cancel that reservation on a pre-LeaveVT refusal, and retain an
 explicit partial park after LeaveVT. Its production watchdog retries only
-after the DOS owner leaves, then uses ordinary owner stop and fallback
+after a failed return or partial rollback, with both DOS ownership and its
+entry/leave transaction absent, then uses ordinary owner stop and fallback
 when return cannot finish. No new device register sequence is introduced.
 
 Failed-lifetime CloseScreen also traverses LeaveVT's offscreen save. The
@@ -558,3 +603,41 @@ physical functional qualification remain. Host register/packet models do
 not establish physical decoded pixels or hardware hang recovery; no hardware
 admission/evidence was promoted. No image, QEMU, systemd scope, Git mutation
 or development-diary edit was performed.
+
+## Part 5 final verification
+
+Clock read with date before this entry: `2026-12-21T22:30:22+01:00`. Base HEAD: `8709e610268247c11b6814eb1e6c8963dba1fb88`.
+
+All 37 selected host/compiler/generator/audit commands pass with ASan/UBSan
+where supported; sandbox runs use the owner's external `ASAN_OPTIONS=detect_leaks=0`,
+`CIUKI_SKIP_H1=1`, `CIUKI_SKIP_I386=1` and `CIUKI_DISPLAY_ASAN=1`.
+Commands are serial under `nice -n 19 timeout 900`. The full OpenChrome and
+shared xddx suites, Mesa/WGL, VIA module/replay and nm collision audits,
+UniChrome 2D/3D, shared DRM/render3d, selected kmod groups, common presenter,
+real DOS ownership paths, ABI, schema/API generation, and hardware-report
+checks pass. Three changed SDK client units also compile with canonical
+i686 PE flags. No public SDK/UAPI record changed. The generated schema adds
+two patterns (4842 to 4844) and one key (11644 to 11645); packed-array
+index shifts explain its large generated diff. Schema --check and hwreport pass.
+
+Withholding the watchdog predicate, terminal error, SDK slow lock or kernel
+context assignment causes the expected assertion failures. All four source
+mutations restore their original bytes. The SDK oracle explicitly enables
+assertions with production layout defines and invokes actual LOCK_HARDWARE;
+it waits through PREPARE/START, verifies state re-emission after unlock, and
+tests close while the SDK lock is held plus server reacquisition.
+
+Canonical failure injection adds excess references through original DRILock;
+COMMIT is refused, ABORT invokes original DRIUnlock and releases the actual
+shared server lock. A native resident-row refusal after ENTER_COMMIT exercises
+ordinary stop. The common watchdog test caps abandon refusals at three,
+queues one hardware-log policy record and requests durable commit, then
+performs no automatic work over another 200 polls; explicit retry succeeds.
+
+Exact commands, results, log paths and lead reruns are in
+`build/codex/chromerec-report.md`, Part 5. Default LSan and native i386/H1
+execution, lead review/integration and physical functional qualification
+remain outside this sandbox. No image, QEMU, systemd scope, git add/commit/merge or
+dev_diary change was performed. No admission tier was promoted.
+
+Source/test/import diff SHA-256 (excluding this validation document): `24261df22610c2e4981c5bfe2e4a437c0d49be0879aee968ae4e27071235ed52`.

@@ -1744,3 +1744,12 @@ step. Provider-preparation failure releases a newly acquired ordinary
 server lock; a retained VT keeps its existing lock. No whole userspace
 SAREA restore is part of recovery. Source identity, native adaptation and
 regression evidence are in UPSTREAM.json `fx_chromerec_part4_2026_12_21`.
+
+
+## fx-chromerec Part 5 — 2026-12-21 (review r2)
+
+Native recovery invokes original DRIUnlock after provider ABORT with hardware admission closed by lost and clients_paused. The lock is not retained on a failed recovery. Unlock count (1..2), locking context and actual SAREA holder are checked before COMMIT. COMMIT failure takes ABORT/unlock too; the checked successful commit and unlock have no intervening yield or callbacks. No original function or generated body is modified.
+
+Primary source and host evidence: `docs/validation/fx-chromerec.md`.
+
+If the preflight itself fails on nesting, ABORT normalizes the verified server holder to one reference and calls original DRIUnlock. It never unlocks a foreign holder. Host tests inject excess references through original DRILock, require no provider COMMIT, and check the actual shared lock is released after ABORT.

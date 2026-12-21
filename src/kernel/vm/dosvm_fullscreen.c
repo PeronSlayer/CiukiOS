@@ -16,8 +16,10 @@
 #include "../arch/vga_io.h"
 #include <ciuki/audio.h>
 static struct dosvm *fullscreen_owner;
+static bool fullscreen_busy;
 bool dosvm_fullscreen_owner_active(void)
-{ return __atomic_load_n(&fullscreen_owner,__ATOMIC_ACQUIRE)!=NULL; }
+{ return __atomic_load_n(&fullscreen_busy,__ATOMIC_ACQUIRE) ||
+    __atomic_load_n(&fullscreen_owner,__ATOMIC_ACQUIRE)!=NULL; }
 /* fx-t30-dosvga (T23 img30 18cc885e, Duke Nukem 3D: 125096 vga_io exits
  * and 971 ms per 5 s window in a VGA full screen, 3C4h 117176 of them):
  * the owner of a VGA full screen behind the firmware provider holds the
@@ -71,7 +73,7 @@ static bool fs_sr_armed;
 /* Register-only firmware calls retain the guard's recovery snapshot. */
 static bool fs_sr_firmware;
 static uint8_t fs_sr_guest_lock, fs_sr_guest_index;
-static bool fullscreen_busy, fullscreen_return;
+static bool fullscreen_return;
 /* Power owns this inhibition until reversible rollback/resume completes;
  * a terminal quiesce retains it for the rest of the boot. */
 static bool fullscreen_power;

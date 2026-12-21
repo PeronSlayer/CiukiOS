@@ -47,6 +47,11 @@ static void session_fixture(void)
 static void watchdog_return(void)
 {
     session_fixture();assert(!display_fullscreen_begin(0x13));
+    unsigned entering=session_returns;
+    for(unsigned i=0;i<8;i++) { g_ticks+=5000;display_watchdog_poll(); }
+    assert(fullscreen_display && fbdev_session_retained() && session_returns==entering);
+    assert(!display_fullscreen_end());
+    session_fixture();assert(!display_fullscreen_begin(0x13));
     session_return_error=-ENOMEM;
     assert(display_fullscreen_end()==-ENOMEM);
     dos_owner=true;
@@ -88,6 +93,26 @@ static void quiesce_before_park(void)
     assert(!display_fullscreen_begin(0x13) && !display_fullscreen_end());
     puts("r1 finding 4: busy console refuses before park; the front and presentation remain live and retry succeeds PASS");
 }
+static int refused_stop(void *ctx)
+{ assert(ctx==&accel_ports_owned);accel_stops++;return -EBUSY; }
+static void bounded_abandon(void)
+{
+    session_fixture();struct accel_ops unsafe=session_ops;unsafe.stop=refused_stop;
+    acceleration=&unsafe;
+    assert(!display_fullscreen_begin(0x13));session_return_error=-EIO;accel_safe=false;
+    unsigned records=abandon_records,logs=log_requests;
+    assert(display_fullscreen_end()==-EIO);
+    for(unsigned i=0;i<200;i++) { g_ticks+=5000;display_watchdog_poll(); }
+    assert(fullscreen_display && fbdev_session_retained() && changing && suspended);
+    assert(accel_stops==FULLSCREEN_ABANDON_ATTEMPTS && abandon_records==records+1 && log_requests>logs);
+    assert(recovery.state==CIUKI_DISPLAY_RECOVERY_BLOCKED && recovery.error==-EBUSY);
+    unsigned returns=session_returns;
+    for(unsigned i=0;i<200;i++) { g_ticks+=5000;display_watchdog_poll(); }
+    assert(accel_stops==FULLSCREEN_ABANDON_ATTEMPTS && session_returns==returns && abandon_records==records+1);
+    accel_safe=true;session_return_error=0;
+    assert(!display_fullscreen_end() && !fullscreen_display && !fbdev_session_retained());
+    puts("r2 finding 4: abandon refusals capped, durable BLOCKED quarantine record, explicit retry succeeds PASS");
+}
 static int failed_live(void *ctx) { assert(ctx==&accel_ports_owned);return -EIO; }
 static void failed_recovery_cpu(void)
 {
@@ -116,9 +141,11 @@ int main(int argc,char **argv)
         else if(!strcmp(argv[1],"partial"))partial_park();
         else if(!strcmp(argv[1],"quiesce"))quiesce_before_park();
         else if(!strcmp(argv[1],"cpu"))failed_recovery_cpu();
+        else if(!strcmp(argv[1],"bounded"))bounded_abandon();
         else assert(0);
         free(aperture);free(window);free(firmware_window);return 0;
     }
+    bounded_abandon();
     session_fixture();session_leave_error=-ENOMEM;
     assert(display_fullscreen_begin(0x13)!=0 && !changing && !fullscreen_display && !suspended);
     assert(session_leaves==1 && !session_returns && !accel_stops && accel_ports_owned && !switches);

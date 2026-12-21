@@ -91,7 +91,7 @@ int xddx_dri1_recover_lock(struct xddx *server)
     ScreenPtr screen=&server->current->screen;
     DRIScreenPrivPtr dri=DRI_SCREEN_PRIV(screen);
     if (!dri) return 0;
-    if (!dri_native_authorized(screen) || !dri->pLockRefCount || *dri->pLockRefCount>2) return -5;
+    if (!dri_native_authorized(screen) || !dri->pLockRefCount || *dri->pLockRefCount<0 || *dri->pLockRefCount>2) return -5;
     const char *fault=server->fault;
     server->fault=NULL;
     int before=*dri->pLockRefCount;
@@ -107,18 +107,43 @@ int xddx_dri1_recover_lock(struct xddx *server)
     server->fault=fault;
     return held ? 0 : -16;
 }
-int xddx_dri1_recover_unlock(struct xddx *server)
+int xddx_dri1_recover_unlock_ready(struct xddx *server)
 {
     if (!server || server!=xddx_current || !server->current) return -22;
     ScreenPtr screen=&server->current->screen;
     DRIScreenPrivPtr dri=DRI_SCREEN_PRIV(screen);
     if (!dri) return 0;
-    if (!dri->pLockRefCount || !*dri->pLockRefCount || *dri->pLockRefCount>2) return -5;
+    if (!dri->pLockRefCount || *dri->pLockRefCount<1 || *dri->pLockRefCount>2) return -5;
+    if (!dri->pLockingContext || (drm_context_t)*dri->pLockingContext!=dri->myContext || !dri->pLSAREA ||
+        (__atomic_load_n(&dri->pLSAREA->lock.lock,__ATOMIC_ACQUIRE)&~_DRM_LOCK_CONT)!=(_DRM_LOCK_HELD|dri->myContext)) return -5;
+    return 0;
+}
+int xddx_dri1_recover_unlock(struct xddx *server)
+{
+    int e=xddx_dri1_recover_unlock_ready(server);
+    if (e) return e;
+    ScreenPtr screen=&server->current->screen;
+    DRIScreenPrivPtr dri=DRI_SCREEN_PRIV(screen);
+    if (!dri) return 0;
     /* Match LeaveVT's retained lock and its native request's wakeup. No
      * client may CAS the lock between prepare and the final certificate. */
     DRIUnlock(screen);
     if (*dri->pLockRefCount) DRIDoBlockHandler(screen->myNum,NULL,NULL,NULL);
-    return server->fault || *dri->pLockRefCount ? -5 : 0;
+    return *dri->pLockRefCount ? -5 : 0;
+}
+void xddx_dri1_recover_abort_unlock(struct xddx *server)
+{
+    if (!server || server!=xddx_current || !server->current) return;
+    ScreenPtr screen=&server->current->screen;
+    DRIScreenPrivPtr dri=DRI_SCREEN_PRIV(screen);
+    if (!dri || !dri->pLockRefCount || !dri->pLockingContext || !dri->pLSAREA) return;
+    if ((drm_context_t)*dri->pLockingContext!=dri->myContext ||
+        (__atomic_load_n(&dri->pLSAREA->lock.lock,__ATOMIC_ACQUIRE)&~_DRM_LOCK_CONT)!=(_DRM_LOCK_HELD|dri->myContext)) return;
+    /* A failed preflight may itself be a bad reference count. Admission is
+     * now closed and the screen failed: discard its native nesting, then
+     * release only the verified server holder through original DRIUnlock. */
+    *dri->pLockRefCount=1;
+    DRIUnlock(screen);
 }
 
 Bool DRIOpenDRMMaster(ScrnInfoPtr scrn, unsigned long size, const char *bus, const char *name)

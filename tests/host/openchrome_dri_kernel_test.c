@@ -25,12 +25,28 @@ static int decoder_error;
 static bool palette_after_submit_error;
 static bool probe_recovery_lock;
 static unsigned recovery_lock_checks;
+static bool probe_sdk_lock;
+static bool corrupt_unlock_count;
+static unsigned recovery_commits;
+#ifndef CHROME_WGL_CLIENT
+void chrome_mesa_lock_start(void);
+void chrome_mesa_lock_pending(void);
+void chrome_mesa_lock_finish(void);
+#endif
 static unsigned park_obstruction;
 static int checked_vt(void *ctx,unsigned event)
 {
     unsigned obstruction=event==XDDX_DRI1_LEAVE_COMMIT ? park_obstruction : 0;
     if (obstruction) {park_obstruction=0;uc_replay_park_obstruction(obstruction);}
     int error=uc_via_master_ddx_vt(ctx,event);
+    if(!error && event==XDDX_DRI1_RECOVER_COMMIT) {
+        recovery_commits++;
+        assert(((drm_via_sarea_t *)DRIGetSAREAPrivate(xddx_current->current->scrn->pScreen))->ctxOwner==~0u);
+    }
+    if(!error && event==XDDX_DRI1_RECOVER_VERIFY && corrupt_unlock_count) {
+        for(unsigned i=0;i<3;i++) DRILock(xddx_current->current->scrn->pScreen,0);
+        corrupt_unlock_count=false;
+    }
     if (obstruction) {
         if(error!=-EBUSY)fprintf(stderr,"park obstruction=%u result=%d\n",obstruction,error);
         assert(error==-EBUSY);uc_replay_park_obstruction(0);
@@ -45,9 +61,15 @@ static int checked_vt(void *ctx,unsigned event)
         /* Mesa's LOCK_HARDWARE fast CAS cannot acquire during either gap. */
         assert(!__atomic_compare_exchange_n(word,&expected,expected|_DRM_LOCK_HELD,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE));
         if (event==XDDX_DRI1_RECOVER_PREPARE) {
+#ifndef CHROME_WGL_CLIENT
+            if(probe_sdk_lock) chrome_mesa_lock_start();
+#endif
             shared->drawableTable[0].stamp=0x5a123456;
             ((unsigned char *)shared)[8191]=0x71;
         } else {
+#ifndef CHROME_WGL_CLIENT
+            if(probe_sdk_lock) chrome_mesa_lock_pending();
+#endif
             assert(shared->drawableTable[0].stamp==0x5a123456 && ((unsigned char *)shared)[8191]==0x71);
         }
         recovery_lock_checks++;
@@ -142,10 +164,15 @@ static void recovery_live(struct uc_engine *e,bool during_handback)
     /* A corrupt read-back and a missing actual command-DMA marker each
      * retain the same files/BOs/snapshots. No generic fault clear repairs it. */
     probe_recovery_lock=true;unsigned checks=recovery_lock_checks;
-    for (unsigned failure=0;failure<2;failure++) {
+    for (unsigned failure=0;failure<3;failure++) {
         recovery_skip_copy=!failure;
-        uc_replay_recovery_drop_marker(failure!=0);
+        uc_replay_recovery_drop_marker(failure==1);
+        corrupt_unlock_count=failure==2;
+        unsigned commits=recovery_commits;
         assert(uc_ddx_recover(e)<0 && e->quarantined && !e->active);
+        assert(!corrupt_unlock_count && recovery_commits==commits);
+        assert(!(((XF86DRISAREAPtr)uc_via_sarea(e->drm))->lock.lock&_DRM_LOCK_HELD));
+        assert(xddx_dri1_recover_unlock_ready(server)==-EIO);
         uc_via_stats_get(e->drm,&after);
         assert(after.lost && after.clients_paused && !after.recovering && after.open_files==before.open_files);
         assert(e->cpu_safe && !e->ops.sync(e));
@@ -156,15 +183,21 @@ static void recovery_live(struct uc_engine *e,bool during_handback)
         xddx_fault_clear(server);assert(server->fault && server->recovery_failed);
     }
     recovery_skip_copy=false;uc_replay_recovery_drop_marker(false);
+#ifndef CHROME_WGL_CLIENT
+    probe_sdk_lock=true;
+#endif
     int error=uc_ddx_recover(e);
+#ifndef CHROME_WGL_CLIENT
+    if(probe_sdk_lock) chrome_mesa_lock_finish();
+#endif
+    probe_sdk_lock=false;
     if (error) fprintf(stderr,"recovery error=%d fault=%s\n",error,server->fault?server->fault:"none");
     assert(!error && e->active && !e->quarantined && e->cpu_safe);
     uc_via_stats_get(e->drm,&after);
     assert(!after.lost && !after.clients_paused && after.ring_up && after.open_files==before.open_files);
-    assert(DRIGetSAREAPrivate(scrn->pScreen) &&
-        ((drm_via_sarea_t *)DRIGetSAREAPrivate(scrn->pScreen))->ctxOwner==~0u);
+    assert(DRIGetSAREAPrivate(scrn->pScreen)); /* the resumed client may now own ctxOwner */
     assert(server==xddx_current && front==via->drmmode.front_bo && active_claims()==claims_before);
-    assert(recovery_lock_checks==checks+6);probe_recovery_lock=false;
+    assert(recovery_lock_checks==checks+8);probe_recovery_lock=false;
     xvmc_storage_model=false;
     puts("Canonical live Mesa recovery: original STOP/init, PIO blit read-back, actual DMA marker, decoder reset/idle, failed-test quarantine, unchanged mode/client/BO IDs PASS");
 }
@@ -1243,9 +1276,20 @@ int main(int argc,char **argv)
         retained_vt_enter();
         assert(uc_via_ring_ready(e.drm) && !via->driOffScreenSave);
         chrome_mesa_draw();chrome_mesa_end();
+        assert(!xddx_dri1_recover_lock(xddx_current) && !xddx_dri1_recover_unlock(xddx_current));
         assert(!uc_via_master_ddx_retire(binding) && !e.drm_stop(&e) && e.drm);
         claims[heap].state=RS_QUIESCING;assert(!registry_release(heap,claims[heap].generation));
+        /* EnterVT can commit before a later native postcondition refuses.
+         * Its clients are already resumed, so this must use ordinary stop. */
+        assert(!e.ops.session(&e,NULL) && e.session_away);
+        e.resident_end=~0u;
+        assert(e.ops.session(&e,&fb)==-EOPNOTSUPP && e.session_away && !e.quarantined);
+        struct uc_via_stats resumed;uc_via_stats_get(e.drm,&resumed);
+        assert(!resumed.clients_paused && !resumed.parked);
+        e.resident_end=0;
         error=uc_ddx_stop(&e);
+        assert(!error);
+        puts("r2 finding 4: EnterVT committed before a failed native postcondition; ordinary stop retires the resumed owner PASS");
         if(error)fprintf(stderr,"canonical close error=%d reason=%s fault=%s\n",error,e.reason,
             xddx_current && xddx_current->fault?xddx_current->fault:"none");
         if(error && e.drm) {
