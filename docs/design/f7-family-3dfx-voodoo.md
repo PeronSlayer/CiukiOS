@@ -3153,8 +3153,14 @@ Decisions and their implementation:
   the instructions that make more than one store, FXSAVE without
   CR4.OSFXSR (two parts) and MASKMOVQ/MASKMOVDQU (one store per run of
   selected bytes), check every part's ordinary bytes before the first part
-  reaches the window. Every other executor form makes at most one store,
-  after its loads; a retry repeats only loads.
+  reaches the window, and run only as the fault's own instruction: as a
+  later burst instruction they end the burst (X_REFUSE) and the processor
+  faults on them again, so the burst budget can never stop them between two
+  stores (review r4 finding 1, lead fix of 2026-12-22; host rows "burst:
+  maskmovdqu after a store" and "burst: fxsave (no OSFXSR) after a store",
+  one window store each, nine and seven with the refusal reverted). Every
+  other executor form makes at most one store, after its loads; a retry
+  repeats only loads.
 
 Evidence (host, Part 15 report `build/codex/tdfxfin-report.md`):
 `test_user_trap.py` (295 i386 cases, ASan/UBSan/LSan) adds the review's

@@ -881,8 +881,10 @@ __attribute__((noinline)) static int maskmov(struct run *x, struct trap_frame *t
     if (!linear_of(tf, s, off, n, d->a16, &linear)) return X_FAULT;
     /* Part 15 (review r3 finding 2, the same class): one instruction, one
      * store per run of selected bytes; every run's ordinary part is ready
-     * before the first run reaches the window (pass 0), so a retry repeats
-     * no window store */
+     * before the first run reaches the window (pass 0), and the form runs
+     * only as the fault's own instruction (no burst budget can stop it
+     * between runs, review r4 finding 1), so a retry repeats no window
+     * store */
     for (unsigned pass = 0; pass < 2u; pass++)
         for (unsigned i = 0; i < n;) {
             if (!(k[i] & 0x80u)) { i++; continue; }
@@ -1254,6 +1256,12 @@ static int extended(struct run *x, struct trap_frame *tf, bool first)
         uint32_t edi = d.a16 ? tf->edi & 0xffffu : tf->edi, linear;
         unsigned s = d.seg >= 0 ? (unsigned)d.seg : CVX_DS;
         if (d.lock) return raise(tf, 6, 0);
+        /* review r4 finding 1 (lead, 2026-12-22): one store per run of
+         * selected bytes. A later burst instruction could spend the budget
+         * after its first runs reached the window and the native
+         * re-execution would store them again; it ends the burst instead
+         * and runs as its own fault, indivisible. */
+        if (!first) return X_REFUSE;
         if (!linear_of(tf, s, edi, d.o16 ? 16u : 8u, d.a16, &linear)) return X_REFUSE;
         if (!(linear - x->w->base < x->w->bytes || (linear < x->w->base && linear + (d.o16 ? 16u : 8u) > x->w->base)))
             return X_REFUSE;
@@ -1303,7 +1311,13 @@ static int extended(struct run *x, struct trap_frame *tf, bool first)
     if (d.op >= 0xd8 && d.op <= 0xdf) {
         if (d.rep) return X_REFUSE;
         e = x87(x, tf, &d);
-    } else if (d.op == 0x1ae) e = group_ae(x, tf, &d);
+    } else if (d.op == 0x1ae) {
+        /* review r4 finding 1: FXSAVE without CR4.OSFXSR is two stores of
+         * one instruction (bytes 0-23, 32-159); as MASKMOVQ above, only as
+         * the fault's own instruction */
+        if (!first && d.reg == 0u && !d.rep && !d.o16 && !(arch_user_simd() & 1u)) return X_REFUSE;
+        e = group_ae(x, tf, &d);
+    }
     else {
         struct simd s;
         e = simd_form(&d, &s) ? simd_move(x, tf, &d, &s) : integer(x, tf, &d);

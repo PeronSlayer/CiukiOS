@@ -163,7 +163,10 @@ struct user_trap_result {
  * USER_TRAP_ELEMENTS window operands. Each instruction uses its window
  * operands, at least one (a string: at least its elements); a later
  * instruction whose operands do not fit is not executed and the burst
- * ends there (the processor executes it natively and faults again); a REP
+ * ends there (the processor executes it natively and faults again); the
+ * multi-store forms MASKMOVQ/MASKMOVDQU (at most 9 window operands) and
+ * FXSAVE without CR4.OSFXSR never run as a later instruction, so no budget
+ * check can stop them between two stores (review r4 finding 1); a REP
  * string retires the elements that fit and resumes as an interrupted REP.
  * Only the fault's own instruction may exceed the budget, by its own
  * operands: an extended-executor form is indivisible. Part 14 (review r2

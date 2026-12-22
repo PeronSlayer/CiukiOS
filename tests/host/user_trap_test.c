@@ -1499,6 +1499,54 @@ static void part15_tests(void)
     }
 }
 
+/* Review r4 finding 1 (lead, 2026-12-22): a multi-store form after a window
+ * store in the same burst (the reviewer's probes M1 and F1). It ends the
+ * burst and runs as its own fault, so no budget check can stop it between
+ * two stores and no window store is repeated: the call retires the first
+ * instruction only (EIP at the second, one window store). Revert control:
+ * without the refusal the burst executes the form (EIP past it, more than
+ * one window store). */
+static void part16_tests(void)
+{
+    uint8_t *win = edge + AREA;
+    const uint32_t w = (uint32_t)(uintptr_t)win;
+    const struct user_trap_window tw = {w, AREA, NULL, operand};
+    uint8_t fsave[108], fx[512] __attribute__((aligned(16)));
+    __asm__ volatile("fxsave %0\n\tfnsave %1\n\tfrstor %1" : "=m"(*(uint8_t(*)[512])fx), "=m"(*(uint8_t(*)[108])fsave));
+    for (unsigned i = 0; i < 16; i++) fx[176 + i] = (uint8_t)(i & 1 ? 0x80 : 0);   /* XMM1: the mask */
+    static const uint8_t mask_code[] = {0x89, 0x46, 0x10, 0x66, 0x0f, 0xf7, 0xd1};  /* mov [esi+16], eax; maskmovdqu xmm2, xmm1 */
+    static const uint8_t fx_code[] = {0x89, 0x46, 0x10, 0x0f, 0xae, 0x06};          /* mov [esi+16], eax; fxsave [esi] */
+    for (unsigned form = 0; form < 2u; form++) {
+        if (!form && !(features & (1u << SSE2))) continue;   /* the host has SSE2 on every supported build machine */
+        cases++;
+        struct trap_frame tf;
+        struct user_trap_result r;
+        bool ok = !mprotect(win, AREA, PROT_NONE);
+        fill(device);
+        user_trap_host_osfxsr = form ? 0 : 1;
+        user_trap_host_fpu(fsave, fx, NULL);
+        const uint8_t *code = form ? fx_code : mask_code;
+        unsigned n = form ? sizeof(fx_code) : sizeof(mask_code);
+        memset(unit_code, 0x90, sizeof(unit_code));
+        memcpy(unit_code, code, n);
+        uint16_t cs, ds, es, fs, gs, ss;
+        __asm__ volatile("movw %%cs, %0\n\tmovw %%ds, %1\n\tmovw %%es, %2\n\tmovw %%fs, %3\n\tmovw %%gs, %4\n\tmovw %%ss, %5"
+                         : "=r"(cs), "=r"(ds), "=r"(es), "=r"(fs), "=r"(gs), "=r"(ss));
+        tf = (struct trap_frame){.gs = gs, .fs = fs, .es = es, .ds = ds, .esi = w, .edi = w + 0x100u, .eax = 0xaabbccddu,
+                                 .vector = 14, .err = 6, .eip = (uint32_t)(uintptr_t)unit_code, .cs = cs, .eflags = 0x202u,
+                                 .user_esp = (uint32_t)(uintptr_t)&unit_memory, .user_ss = ss};
+        nops = 0;
+        ok = ok && user_trap_execute((const struct uaddr *)(const void *)&unit_memory, &tf, w + 0x10u, &tw, &r) &&
+             tf.eip == (uint32_t)(uintptr_t)unit_code + 3u && window_stores() == 1u && !memcmp(device + 0x10, "\xdd\xcc\xbb\xaa", 4);
+        user_trap_host_fpu(NULL, NULL, NULL);
+        user_trap_host_osfxsr = 1;
+        if (!ok) failures++;
+        fprintf(stderr, "  %-34s %s eip=+%u window_stores=%u\n", form ? "burst: fxsave (no OSFXSR) after a store"
+                : "burst: maskmovdqu after a store", ok ? "ok" : "MISMATCH",
+                (unsigned)(tf.eip - (uint32_t)(uintptr_t)unit_code), window_stores());
+    }
+}
+
 int main(int argc, char **argv)
 {
     const char *only = argc > 1 ? argv[1] : NULL;
@@ -1652,6 +1700,7 @@ int main(int argc, char **argv)
         part13_tests();
         part14_tests();
         part15_tests();
+        part16_tests();
     }
     user_trap_host_remove();
     fprintf(stderr, "user-trap: %d cases (%u resumed through the executor, %u through the single-step executor, "
