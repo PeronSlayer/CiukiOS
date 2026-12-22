@@ -91,6 +91,7 @@ static struct {
      * pager_shutdown waits for it before the backing file is closed. */
     bool growing, shrinking;
     bool trim_pending;
+    uint32_t trim_extents; /* while trim_pending: the file may hold up to this many extents */
     uint64_t trim_after;
     bool grow_more; /* one follow-up to a successful urgent growth */
     struct pager_stats stats;
@@ -590,6 +591,15 @@ static int space_sample(uint64_t *free, uint64_t *capacity, uint32_t *unit)
  * leave a tail beyond the published extents. Trim again at the published
  * count (pagefile.c pf_shrink changes nothing when the file holds no
  * more); a failure re-arms the backoff from completion. */
+/* review r1 finding 1 (lead, 2026-12-22): arm the retry with the most the
+ * file can hold after the failed call; while a retry is pending the bound
+ * only grows, so a later, shorter failure does not lower it. */
+static void arm_trim(uint32_t held)
+{
+    if (!pager.trim_pending || pager.trim_extents < held) pager.trim_extents = held;
+    pager.trim_pending = true;
+    pager.trim_after = now_ms() + GROW_RETRY_MS;
+}
 static void retry_trim(void)
 {
     if (!pager.backend->shrink) { pager.trim_pending = false; return; }
@@ -659,15 +669,18 @@ static int grow_for(const char *reason, uint32_t count)
      * admission (which counts every extent it adds as new clusters) sees the
      * disk as it is. A quiesced store keeps the tail for the resumed store to
      * map (above); the next open adopts its whole extents and trims a part. */
-    /* fx-hllows: a published growth adopted any tail a failed trim kept. A
-     * release that fails keeps a tail of its own: arm retry_trim (idle step
-     * or next growth) from completion, as shrink_one does. */
-    if (added) pager.trim_pending = false;
+    /* fx-hllows: a published growth clears the retry only when it reaches
+     * trim_extents, the most the file can hold after the failed call (the
+     * retired extent for a trim, first + fit for a release); one that adopts
+     * part of a longer tail leaves it armed (review r1 finding 1). A release
+     * that fails keeps a tail of its own: arm retry_trim (idle step or next
+     * growth) from completion, as shrink_one does. */
+    if (added && pager.extents >= pager.trim_extents) pager.trim_pending = false;
     int release = 0;
     if (e && allocated && pager.state == PAGER_ACTIVE && pager.backend->shrink) {
         release = pager.backend->shrink(pager.ctx, pager.extents);
-        pager.trim_pending = release != 0;
-        if (release) pager.trim_after = now_ms() + GROW_RETRY_MS;
+        if (release) arm_trim(first + fit);
+        else pager.trim_pending = false;
     }
     pager.growing = false;
     uint32_t ms = (uint32_t)(now_ms() - begin);
@@ -768,8 +781,7 @@ static bool shrink_one(uint64_t now)
      * can establish ownership and publish a new map for this index. */
     if (e) {
         pager.stats.shrink_failures++;
-        pager.trim_pending = true;
-        pager.trim_after = now_ms() + GROW_RETRY_MS;
+        arm_trim(pager.extents + 1);
     } else {
         pager.stats.shrinks++;
         pager.trim_pending = false;

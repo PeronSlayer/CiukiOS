@@ -505,7 +505,9 @@ Windows 95 DDK's `PageFile_Grow_File` grows by the pages its caller asks for.
   growth's space sample. The growth admission counts every extent as new
   clusters, but `pf_grow` adopts a kept tail, so without the retry a
   regrowth on a nearly full disk was refused while the file held the space.
-  A growth that publishes extents adopts the tail and clears the retry.
+  A growth clears the retry only when its published extents reach the most
+  the file can hold after the failed call; one that adopts part of a longer
+  tail leaves it armed (review r1 finding 1).
   Host evidence: `idle_trim_retry`, `release_trim_retry` and
   `demand_trim_retry` in `pager_test.c` (`docs/validation/fx-hllows.md`).
 - **Host evidence.** `pager_test.c` `hl_load_growth` (a 192 MiB load,

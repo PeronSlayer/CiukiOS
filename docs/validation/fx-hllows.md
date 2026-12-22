@@ -116,7 +116,9 @@ As the directive states:
 * `shrink_one` arms them on failure (`trim_after` measured from completion);
 * the manager step retries under the idle, `!inflight` and `!reclaim_writeback_waiting()` gate,
   with `shrinking` set, then samples space and reports progress;
-* a published growth clears the flag, and so does a successful release.
+* a published growth clears the flag only when it reaches `trim_extents`, the most the file can hold
+  after the failed call (lead fix of review r1 finding 1, `partial_release_retry` in `pager_test.c`),
+  and a successful release clears it.
 
 Two additions of the same class, separable and each covered by its own test and mutant; the lead
 kept both in round 2 (decision 1):

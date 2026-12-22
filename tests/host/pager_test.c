@@ -63,6 +63,10 @@ static struct {
      * = reserve + 1 MiB). map_fail: the map_fail-th map from now fails. */
     uint32_t reserve_keep, map_fail, max_reserve;
     bool reserve_fill;
+    /* review r1 finding 1: shrink_keep fails a shrink before its first
+     * step (tail unchanged); reserve_eagain makes reserve_keep's failure
+     * -PAGER_EAGAIN instead of -PAGER_ENOSPC */
+    bool shrink_keep, reserve_eagain;
     unsigned shrink_calls, releases;
     /* fx-pagergrow round 2: runs inside a growth of a new extent (what other
      * tasks do while the manager waits for the disk); a refused growth then
@@ -142,7 +146,7 @@ static int d_reserve(void *ctx, uint32_t extents)
         g_ticks += reserve_ms(keep);
         disk.free_bytes -= (uint64_t)keep * PAGER_EXTENT_BYTES; disk.extents += keep;
         if (disk.reserve_fill) disk.free_bytes = disk_reserve(disk.capacity) + (1u << 20);
-        return -PAGER_ENOSPC;
+        return disk.reserve_eagain ? -PAGER_EAGAIN : -PAGER_ENOSPC;
     }
     uint64_t bytes = (uint64_t)(extents - disk.extents) * PAGER_EXTENT_BYTES;
     CHECK(extents <= PAGER_MAX_EXTENTS && disk.free_bytes >= bytes);
@@ -156,6 +160,7 @@ static int d_shrink(void *ctx, uint32_t extents)
     disk.shrink_calls++;
     if (disk.shrink_hook) disk.shrink_hook();
     if (!d_transaction()) return -PAGER_ENOMEM;
+    if (disk.shrink_keep) return -PAGER_EIO;
     if (disk.shrink_error) {
         CHECK(extents + 1 == disk.extents);
         if (!disk.released_tail) {
@@ -1863,6 +1868,31 @@ static void release_trim_retry(void)
  * volume. The admission charges a whole extent although the growth would
  * adopt the kept tail; without a retry before it every growth is refused
  * and the idle retry never runs while demand lasts. */
+/* review r1 finding 1 (lead, 2026-12-22): a failed multi-extent reservation
+ * and a failed release leave three held extents; an urgent growth adopts
+ * one of them and must keep the retry armed, so the rest is trimmed or
+ * adopted later instead of staying held until the next boot */
+static void partial_release_retry(void)
+{
+    start(512, 61440, 59187, false);
+    uint32_t charged = (uint32_t)(ledger_commit_headroom() + 5 * PAGER_EXTENT_SLOTS - 100);
+    CHECK(ledger_commit(MM_USER_SHARED, charged)); first_extent();
+    disk.free_bytes = disk_reserve(disk.capacity) + 8ull * PAGER_EXTENT_BYTES;
+    uint32_t extents = pager.extents;
+    disk.reserve_keep = 3; disk.reserve_eagain = disk.shrink_keep = true;
+    g_ticks += 1000; manager();
+    CHECK(pager.extents == extents && disk.extents == extents + 3 && pager.trim_pending);
+    disk.reserve_eagain = disk.shrink_keep = false;
+    ledger_promise(MM_USER_SHARED, 0, -(int32_t)charged);
+    fill_slots(); g_ticks += 1000; manager();
+    CHECK(pager.extents == extents + 1 && disk.extents == extents + 3 && pager.trim_pending);
+    disk.free_bytes = disk_reserve(disk.capacity) + 2ull * PAGER_SHRINK_STEP; /* another writer fills the volume */
+    unsigned shrinks = disk.shrink_calls; pager.space_at = 0;
+    for (unsigned i = 0; i < 4 * GROW_RETRY_MS / 1000; i++) { fill_slots(); g_ticks += 1000; manager(); }
+    CHECK(disk.shrink_calls == shrinks + 1 && pager.extents == extents + 3 && disk.extents == pager.extents);
+    CHECK(!pager.trim_pending);
+    empty_slots(); CHECK(ledger_reconcile());
+}
 static void demand_trim_retry(void)
 {
     start(128, 4096, 2048, false);
@@ -1907,7 +1937,7 @@ int main(void)
     keep_maxima(); commit_batch(); boot187_shape(); commit_ceiling(); commit_growable(); commit_growable_counting();
     hl_load_growth(); multi_extent_rules(); partial_reservation(); bound_sample_one_extent();
     large_deficit(); exhausted_zones(); reservation_race(); backend_retry(); committed_fault_wait();
-    idle_prewrite_margin(); idle_shrink_admission(); idle_trim_retry(); release_trim_retry(); demand_trim_retry();
+    idle_prewrite_margin(); idle_shrink_admission(); idle_trim_retry(); release_trim_retry(); demand_trim_retry(); partial_release_retry();
     shutdown_during_growth();
     CHECK(worst_out_us < 1000 && worst_in_us < 1000 && worst_slice_us < 1000);
     printf("PASS M4 pager checks=%u max_out_step_us=%u max_in_us=%u max_prewrite_slice_us=%u (host ASan CPU, I/O wait excluded)\n",
