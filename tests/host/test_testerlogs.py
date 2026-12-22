@@ -400,7 +400,7 @@ class TesterLogs(unittest.TestCase):
             "has_alpha=1 key=0 blend=0 test=1 rt_alpha=0 hr=8876081e applied=2100",
             "[win32] texture-created pid=62 ms=1000 d3dformat=00000015 count=16 bytes=22369600",
             "[3d] textures ms=1000 textured=384 untextured=0 lru=9 mru=99 nonalloc=6 parameters=6",
-            "[3d] texture-heap heap=0 size=13037568 used=12589056 largest=448512",
+            "[3d] texture-heap heap=0 size=13037568 used=12589056 largest=448512 placeholder=0",
         ]
         parent = ROOT / "build/host"
         parent.mkdir(parents=True, exist_ok=True)
@@ -421,6 +421,28 @@ class TesterLogs(unittest.TestCase):
         parent = ROOT / "build/host"
         parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="testerlogs-hlslow-", dir=parent) as temp:
+            binary = Path(temp) / "review4"
+            build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
+            result = subprocess.run([str(binary), "--filter"], input="\n".join(lines) + "\n", capture_output=True,
+                                    text=True, env={**os.environ, "TMPDIR": temp}, check=True)
+        self.assertEqual(result.stdout.split("\n")[:len(lines)], lines)
+
+    def test_hllight_stage_records_survive_the_filter(self):
+        """fx-hllight: the GPU-ordered upload records (per second and at close; Part 2: the fold's
+        folded/flushed/dropped and the waits by cause), the client's staging ring in the heaps record, and
+        the AGP heap's evictable placeholder apart from used."""
+        lines = [
+            "[3d] driver-stage pid=77 staged=31 staged_bytes=158720 folded=30 flushed=1 ring_bytes=524288 ring_live=3",
+            "[3d] driver-stage-wait pid=77 stage_full=0 stage_skip=1 stage_unaligned=0",
+            "[3d] mesa stage state=close ring_bytes=524288 staged=9120 staged_bytes=46694400 full=2 skip=3 unaligned=0",
+            "[3d] mesa stage-fold state=close folded=9101 flushed=19 dropped=0 retired=9117",
+            "[3d] mesa heaps width=1024 height=768 color=16 depth=16 card_bytes=7340032 agp_bytes=16777216 "
+            "agp_texture=e0000000 agp=on agp_switch=1 present_overlap=1 stage_bytes=524288",
+            "[3d] texture-heap heap=1 size=16777216 used=0 largest=0 placeholder=16777216",
+        ]
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="testerlogs-hllight-", dir=parent) as temp:
             binary = Path(temp) / "review4"
             build(temp, ROOT / "tests/host/testerlogs_review4_test.c", binary)
             result = subprocess.run([str(binary), "--filter"], input="\n".join(lines) + "\n", capture_output=True,

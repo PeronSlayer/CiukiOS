@@ -6,11 +6,12 @@
 #include <ciuki/kernel.h>
 #include "../../src/kernel/drivers/video/s3savage/savage3d.h"
 #include "../../src/kernel/drivers/video/s3savage/mesa_drm.h"
+#include "../../src/kernel/drivers/video/s3savage/texture_stage.h"   /* fx-hllight: the client's ring */
 #include "../../src/kernel/drivers/video/drm/frame_perf.h"
 #include "../../src/kernel/drivers/video/xddx/include/dri1.h"
 static uint64_t clock_us;
-static unsigned records,upload_records;
-static char upload_line[256];
+static unsigned records,upload_records,stage_records,stage_wait_records;
+static char upload_line[256],stage_line[256],stage_wait_line[256];
 static char lines[80][256];
 static unsigned split_calls;
 static uint64_t split_now;
@@ -25,6 +26,20 @@ void klog_periodic(const char *format,...)
         va_list args;va_start(args,format);
         int n=vsnprintf(upload_line,sizeof(upload_line),format,args);va_end(args);
         assert(n>0 && n<255);upload_records++;return;
+    }
+    /* fx-hllight: the GPU-ordered part of the uploads, a second bounded
+     * continuation of [3d] driver beside driver-upload. */
+    if(strstr(format,"[3d] driver-stage ")) {
+        va_list args;va_start(args,format);
+        int n=vsnprintf(stage_line,sizeof(stage_line),format,args);va_end(args);
+        assert(n>0 && n<255);stage_records++;return;
+    }
+    /* fx-hllight Part 2 (review r1 finding 3): the uploads that waited
+     * instead, by cause, a third continuation. */
+    if(strstr(format,"[3d] driver-stage-wait ")) {
+        va_list args;va_start(args,format);
+        int n=vsnprintf(stage_wait_line,sizeof(stage_wait_line),format,args);va_end(args);
+        assert(n>0 && n<255);stage_wait_records++;return;
     }
     assert(records<80);va_list args;va_start(args,format);
     int n=vsnprintf(lines[records++],256,format,args);va_end(args);
@@ -74,12 +89,23 @@ int main(void)
     assert(!mesa_upload_wait(&m,6) && m.upload_waits==2 && m.upload_tail_waits==1 && m.upload_wait_us==34);
     engine.drm_done=4;
     m.texture_upload_bytes=65536;m.texture_uploads=19;
+    /* fx-hllight: 3 staged copies of 12 KiB (Part 2: 2 folded in front of
+     * a control, 1 flushed alone), uploads that waited instead: 1 ring
+     * full, 2 skipped, 3 unaligned; a 512 KiB ring with two live copies
+     * (texture_stage.h). */
+    m.upload_staged=3;m.upload_staged_bytes=12288;m.upload_stage_full=1;
+    m.upload_folded=2;m.upload_flushed=1;m.upload_stage_skip=2;m.upload_stage_unaligned=3;
+    m.stage.bytes=524288;m.stage.count=2;
     engine.gpu_busy_us=851000; engine.gpu_pending_us=932000;
     clock_us=100;mesa_perf_emit(&m);assert(!records && !split_calls);
     drm_frame_perf_present(&m.perf,1000);drm_frame_perf_present(&m.perf,21000);drm_frame_perf_present(&m.perf,51000);
     clock_us=1000100;mesa_perf_emit(&m);assert(records==8 && split_calls==1 && split_now==1000100);
     assert(upload_records==1 && strstr(upload_line,"upload_waits=2 upload_tail_waits=1 upload_wait_us=34 texture_upload_bytes=65536 texture_uploads=19"));
     assert(!m.upload_waits && !m.upload_tail_waits && !m.upload_wait_us && !m.texture_upload_bytes && !m.texture_uploads);
+    assert(stage_records==1 && !strcmp(stage_line,"[3d] driver-stage pid=77 staged=3 staged_bytes=12288 folded=2 flushed=1 ring_bytes=524288 ring_live=2"));
+    assert(stage_wait_records==1 && !strcmp(stage_wait_line,"[3d] driver-stage-wait pid=77 stage_full=1 stage_skip=2 stage_unaligned=3"));
+    assert(!m.upload_staged && !m.upload_staged_bytes && !m.upload_stage_full && m.stage.bytes==524288 && m.stage.count==2);
+    assert(!m.upload_folded && !m.upload_flushed && !m.upload_stage_skip && !m.upload_stage_unaligned);
     assert(strstr(lines[0],"frames=3 intervals=2 avg_us=25000 max_us=30000 gap_us=949100"));
     assert(strstr(lines[1],"control_us=10000 submit_us=5000 transfer_us=2000 present_us=3000 fence_poll_us=200 fifo_wait_us=100"));
     /* fx-savage16: control_us = PIO submission + EVENT_WAIT + verifier. */
@@ -107,6 +133,8 @@ int main(void)
     assert(!engine.fifo_samples && !engine.fifo_used_sum && engine.drm_high_water==2);
     clock_us=2000100;mesa_perf_emit(&m);assert(records==16 && split_calls==2);
     assert(upload_records==2 && strstr(upload_line,"upload_waits=0 upload_tail_waits=0 upload_wait_us=0 texture_upload_bytes=0 texture_uploads=0"));
+    assert(stage_records==2 && strstr(stage_line,"staged=0 staged_bytes=0 folded=0 flushed=0 ring_bytes=524288 ring_live=2"));
+    assert(stage_wait_records==2 && strstr(stage_wait_line,"stage_full=0 stage_skip=0 stage_unaligned=0"));
     assert(strstr(lines[8],"frames=0 intervals=0 avg_us=0 max_us=0 gap_us=1949100"));
     assert(strstr(lines[9],"control_us=0 submit_us=0 transfer_us=0 present_us=0 fence_poll_us=0 fifo_wait_us=0"));
     assert(strstr(lines[10],"controls=0 control_us=0 submit_us=0 event_wait_us=0 verify_us=0"));
@@ -118,7 +146,11 @@ int main(void)
     /* Busy below 80% but the CPU waited 30% of the second for the GPU. */
     engine.gpu_busy_us+=500000; engine.gpu_pending_us+=700000; engine.poll_us+=300000;
     m.upload_waits=m.upload_tail_waits=m.upload_wait_us=m.texture_upload_bytes=m.texture_uploads=UINT64_MAX;
-    clock_us=3000100;mesa_perf_emit(&m);assert(records==24);
+    m.upload_staged=m.upload_staged_bytes=m.upload_stage_full=UINT64_MAX;   /* fx-hllight: worst-case length */
+    m.upload_folded=m.upload_flushed=m.upload_stage_skip=m.upload_stage_unaligned=UINT64_MAX;
+    m.stage.bytes=UINT32_MAX;m.stage.count=UINT32_MAX;
+    clock_us=3000100;mesa_perf_emit(&m);assert(records==24 && stage_records==3 && stage_wait_records==3);
+    m.stage.bytes=524288;m.stage.count=2;
     assert(strstr(lines[20],"[3d] gpu busy_us=500000 pending_us=700000 window_us=1000000") && strstr(lines[20],"bound=mixed"));
     /* fx-savageagp: sleeps that left the engine idle and empty for 60 ms
      * of the second (>= 5 %) name the transport, whatever the busy share. */

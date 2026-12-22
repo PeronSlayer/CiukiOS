@@ -2343,6 +2343,7 @@ void savage3d_boot_diagnostic(struct savage2d *engine,const struct fb_device *fb
 /* Complete Mesa driver device-control adapter. The framework supplies the
  * existing qualified owner and authenticates a live display lease per call. */
 #include "mesa_drm.h"
+#include "texture_stage.h"
 #include "../xddx/include/dri1.h"
 #include "../drm/drm.h"
 #include "../drm/frame_perf.h"
@@ -2385,6 +2386,22 @@ struct savage_mesa_client {
     /* Per-second ordered texture uploads, both card and AGP heaps. */
     uint64_t upload_waits,upload_tail_waits,upload_wait_us;
     uint64_t texture_upload_bytes,texture_uploads;
+    /* fx-hllight (owner decision 2026-12-22, texture_stage.h): the client's
+     * staging ring in card memory (after its card texture heap's guard
+     * page; none for the CIUKI_DRM_DESKTOP_TOKEN client) and, per second,
+     * the uploads it took as GPU-ordered copies (no wait), their bytes,
+     * and the uploads with a reader in flight that waited as before: no
+     * room (stage_full), no claim, a lost engine or stale pages
+     * (stage_skip), a range the copy cannot take (stage_unaligned).
+     * Part 2 (the fold): copies emitted in front of a control's words
+     * (folded) and as their own batch (flushed); stage_emitted: this
+     * control's first submission carried the pending prefix (aged at the
+     * control's end); stream_open: the control's last submission was
+     * unfenced. */
+    struct savage_stage stage;
+    uint64_t upload_staged,upload_staged_bytes,upload_stage_full;
+    uint64_t upload_stage_skip,upload_stage_unaligned,upload_folded,upload_flushed;
+    bool stage_emitted,stream_open;
     uint64_t submit_base,transfer_base,present_base,poll_base,fifo_base,stall_base;
     /* fx-savage16: control_us split (event waits inside controls, number of
      * controls) and the engine's GPU busy bases for the [3d] gpu record. */
@@ -2517,6 +2534,73 @@ static uint32_t *mesa_dma_buffer(void *ctx)
     struct savage_mesa_client *m=ctx;
     return m->defer_storage && savage2d_drm_defer_buffer ? savage2d_drm_defer_buffer(m->device->engine,m->defer_storage) : 0;
 }
+/* fx-hllight Part 2 (review r1 section 6; Mesa 7.11.2 i915
+ * intel_tex_subimage.c 66-176, intel_blit.c 140-207): the client's staged
+ * copies (texture_stage.h) are a pending prefix until the engine gets them:
+ * in front of the client's next control's first submission (the fold, as
+ * intelEmitCopyBlit writes the blit first into the batch after
+ * intel_flush), or as their own fenced batch when something needs them
+ * before a control comes (mesa_stage_flush). Once emitted at `ticket`, the
+ * pages they write age to it (mesa_drm_texture_written), as a verified
+ * reader's do: a later CPU write of those pages waits for the copy or is
+ * staged behind it, never stored under it. A failed transport leaves the
+ * client refused (mesa_drm failed), so a refused age changes nothing. */
+static void mesa_stage_emitted(struct savage_mesa_client *m,uint64_t ticket,bool folded)
+{
+    struct savage_stage *s=&m->stage;
+    for(unsigned i=0;i<s->pending;i++)
+        (void)mesa_drm_texture_written(m->drm,false,s->range[i].at,s->range[i].bytes,ticket);
+    unsigned n=savage_stage_emit(s,ticket);
+    if(folded) { s->folded+=n; m->upload_folded+=n; } else { s->flushed+=n; m->upload_flushed+=n; }
+}
+/* The pending copies as their own fenced batch (steps 6a-6f): their words
+ * are the owner's (savage_stage_words: the ring and the client's own heap),
+ * the leading BCI_CMD_WAIT|WAIT_2D|WAIT_3D orders them after every reader,
+ * and the batch's fence after them. A lost or quarantined engine, or a
+ * refused submission, drops them (step 6g): nothing executes them, and the
+ * ring's memory stays the client's. */
+static int mesa_stage_flush(struct savage_mesa_client *m)
+{
+    struct savage_stage *s=&m->stage;
+    if(!s->pending) return 0;
+    struct savage3d_device *d=m->device;
+    if(d->lost || d->engine->quarantined || !m->async_ready) { savage_stage_drop(s); return -EIO; }
+    uint64_t ticket=0;
+    unsigned n=savage_stage_prefix(s,false);
+    int e=n ? savage3d_mesa_queue_prefixed(d,&m->config,0,0,s->prefix,n,true,&ticket) : -EIO;
+    if(e) { savage_stage_drop(s); return e; }
+    mesa_stage_emitted(m,ticket,false);
+    return 0;
+}
+/* Close (step 6f): on the retained claim the copies are sent (the close's
+ * sync then proves them done); without one (given back at a sync or the
+ * hold, or never taken) a new claim is not entered for a closing client:
+ * they are dropped, as on a lost engine. Nothing reads the heap after the
+ * client: its pages are zeroed before their next owner's first use. */
+static void mesa_stage_close(struct savage_mesa_client *m)
+{
+    if(!m->stage.pending) return;
+    if(m->device->mesa_active && m->async_ready) (void)mesa_stage_flush(m);
+    else (void)savage_stage_drop(&m->stage);
+}
+/* The pending prefix for this control's first submission, if any (step 4):
+ * fed in front of its words under the same claim; *pre stays 0 otherwise. */
+static unsigned mesa_stage_prefix(struct savage_mesa_client *m,const uint32_t **pre)
+{
+    *pre=0;
+    if(!m->async_ready || m->stage_emitted || !m->stage.pending) return 0;
+    unsigned n=savage_stage_prefix(&m->stage,true);
+    if(n) *pre=m->stage.prefix;
+    return n;
+}
+/* After that submission: the prefix is on the ring (aged at the control's
+ * end, mesa_control_run), or the submission failed and it never will be. */
+static void mesa_stage_fed(struct savage_mesa_client *m,unsigned np,int e)
+{
+    if(!np) return;
+    if(!e) m->stage_emitted=true;
+    else (void)savage_stage_drop(&m->stage);
+}
 static int mesa_submit(void *ctx,const uint32_t *words,unsigned count)
 {
     struct savage_mesa_client *m=ctx;
@@ -2525,9 +2609,12 @@ static int mesa_submit(void *ctx,const uint32_t *words,unsigned count)
     /* fx-q3scanout: a flush that holds a swap to the scanout is the
      * engine's visible batch and the presentation's ticket. */
     bool visible=m->scanout_dirty && m->async_ready;
-    int e=visible ? savage3d_mesa_queue_scanout(m->device,&m->config,words,count,true) :
-        m->async_ready ? savage3d_mesa_queue(m->device,&m->config,words,count) :
+    const uint32_t *pre; unsigned np=mesa_stage_prefix(m,&pre);
+    int e=visible ? savage3d_mesa_queue_scanout_prefixed(m->device,&m->config,pre,np,words,count,true) :
+        m->async_ready ? savage3d_mesa_queue_prefixed(m->device,&m->config,pre,np,words,count,true,0) :
         savage3d_mesa_submit(m->device,&m->config,words,count);
+    mesa_stage_fed(m,np,e);
+    if(!e) m->stream_open=false;
     if(visible && !e) m->scanout_dirty=false;
     m->submit_us+=mesa_clock(m)-start;return e;
 }
@@ -2541,9 +2628,12 @@ static int mesa_submit_more(void *ctx,const uint32_t *words,unsigned count)
     /* fx-q3scanout: unfenced words that write the scanout; the control's
      * fence (mesa_submit) covers them and takes the flag. */
     bool visible=m->scanout_dirty && m->async_ready;
-    int e=visible ? savage3d_mesa_queue_scanout(m->device,&m->config,words,count,false) :
-        m->async_ready ? savage3d_mesa_queue_more(m->device,&m->config,words,count) :
+    const uint32_t *pre; unsigned np=mesa_stage_prefix(m,&pre);
+    int e=visible ? savage3d_mesa_queue_scanout_prefixed(m->device,&m->config,pre,np,words,count,false) :
+        m->async_ready ? savage3d_mesa_queue_prefixed(m->device,&m->config,pre,np,words,count,false,0) :
         savage3d_mesa_submit(m->device,&m->config,words,count);
+    mesa_stage_fed(m,np,e);
+    if(!e && m->async_ready) m->stream_open=true;
     m->submit_us+=mesa_clock(m)-start;return e;
 }
 static uint64_t mesa_tail(void *ctx)
@@ -2579,6 +2669,18 @@ static void mesa_perf_emit(struct savage_mesa_client *m)
     /* A separate bounded continuation of [3d] driver (254-byte records). */
     klog_periodic("[3d] driver-upload pid=%u upload_waits=%llu upload_tail_waits=%llu upload_wait_us=%llu texture_upload_bytes=%llu texture_uploads=%llu",
         pid,m->upload_waits,m->upload_tail_waits,m->upload_wait_us,m->texture_upload_bytes,m->texture_uploads);
+    /* fx-hllight: the GPU-ordered part of those uploads (a second bounded
+     * continuation): staged copies stored without a wait, their bytes, and
+     * (Part 2, the fold) the copies emitted in front of a control's words
+     * and as their own fenced batch; the ring's size and live slots. */
+    klog_periodic("[3d] driver-stage pid=%u staged=%llu staged_bytes=%llu folded=%llu flushed=%llu ring_bytes=%u ring_live=%u",
+        pid,m->upload_staged,m->upload_staged_bytes,m->upload_folded,m->upload_flushed,m->stage.bytes,m->stage.count);
+    /* Part 2 (review r1 finding 3): the uploads with a reader in flight (or
+     * a pending copy) that waited instead, by cause (each counted in
+     * upload_waits too when the reader had not finished): no ring room or
+     * slot, no claim/lost engine/stale pages, a range the copy cannot take. */
+    klog_periodic("[3d] driver-stage-wait pid=%u stage_full=%llu stage_skip=%llu stage_unaligned=%llu",
+        pid,m->upload_stage_full,m->upload_stage_skip,m->upload_stage_unaligned);
     if(w32_render3d_drm_report) w32_render3d_drm_report(pid);
     uint64_t own=m->control_submit_us+m->event_wait_us;
     klog_periodic("[3d] control pid=%u controls=%llu control_us=%llu submit_us=%llu event_wait_us=%llu verify_us=%llu",
@@ -2750,6 +2852,8 @@ static void mesa_perf_emit(struct savage_mesa_client *m)
     m->control_us=m->upload_bytes=m->read_bytes=0;
     m->upload_waits=m->upload_tail_waits=m->upload_wait_us=0;
     m->texture_upload_bytes=m->texture_uploads=0;
+    m->upload_staged=m->upload_staged_bytes=m->upload_stage_full=0;
+    m->upload_stage_skip=m->upload_stage_unaligned=m->upload_folded=m->upload_flushed=0;
     m->agp_upload_base=m->agp_upload_bytes;
     m->controls=m->control_submit_us=m->event_wait_us=0;
     m->submit_base=m->submit_us; m->transfer_base=m->transfer_us; m->present_base=m->present_us;
@@ -2759,7 +2863,11 @@ static void mesa_perf_emit(struct savage_mesa_client *m)
 static int mesa_poll(void *ctx)
 {
     struct savage_mesa_client *m=ctx;
-    int e=savage3d_mesa_poll(m->device);
+    /* fx-hllight Part 2 (review r1 section 6 step 6e): at the claim's hold
+     * expiry the pending staged copies go out first (their batch starts a
+     * new hold), instead of the claim being given back with them unsent. */
+    int e=savage3d_mesa_poll_held(m->device,m->stage.pending!=0);
+    if(e==1) e=mesa_stage_flush(m);
     mesa_perf_emit(m); return e;
 }
 /* fx-q3submit: drm.h drm_driver drain. */
@@ -2855,6 +2963,19 @@ static int lazy_use(struct savage_mesa_client *m,uint32_t at,uint32_t bytes,bool
     if(at<c->texture || end>heap_end) return -EINVAL;
     if(!m->stale_pages[3]) return 0;
     return lazy_range(m,at,end,covered ? at : 0,covered ? end : 0);
+}
+/* fx-hllight: no page of [at, at + bytes) of the card texture heap waits
+ * for its first use, so lazy_use would write nothing. A GPU-ordered upload
+ * needs that: a stale page with a reader in flight (only after a failed
+ * upload, lazy_stale) must be retired before the CPU zeroes it. */
+static bool lazy_clean(const struct savage_mesa_client *m,uint32_t at,uint32_t bytes)
+{
+    const struct mesa_drm_config *c=&m->config;
+    if(!m->lazy || !bytes || !m->stale_pages[3]) return true;
+    if(at<c->texture || (uint64_t)at+bytes>(uint64_t)c->texture+c->texture_bytes) return false;
+    for(uint32_t page=(at-c->heap_first)/4096u;(uint64_t)c->heap_first+(uint64_t)page*4096u<(uint64_t)at+bytes;page++)
+        if(m->stale[page/32u]&(1u<<(page%32u))) return false;
+    return true;
 }
 /* An upload that failed after lazy_use: its pages are stale again (the
  * covered part was never written); a later use zeroes them whole. */
@@ -3684,6 +3805,18 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
     if(!c->texture_bytes || c->texture_bytes<SAVAGE3D_TEXTURE_MIN) {
         s->host.free(s->host.ctx,m); return -ENOMEM;
     }
+    /* fx-hllight (owner decision 2026-12-22, texture_stage.h): an
+     * application client's staging ring for GPU-ordered texture uploads is
+     * the end of what its planes leave: [texture heap][guard page][ring]
+     * [the heap's last page]. The ring is never in the client's heaps (the
+     * verifier bounds every texture footprint and upload to [texture,
+     * texture + texture_bytes)), so only the owner's copies read it. An
+     * eighth of the card heap, at most 512 KiB, only while the heap keeps
+     * SAVAGE3D_TEXTURE_MIN; the animation client (CIUKI_DRM_DESKTOP_TOKEN)
+     * keeps its whole heap (it uploads only at window changes). */
+    uint32_t stage_bytes=a->token==CIUKI_DRM_DESKTOP_TOKEN ? 0 : savage_stage_size(c->texture_bytes,SAVAGE3D_TEXTURE_MIN);
+    if(stage_bytes) c->texture_bytes-=stage_bytes+4096u;
+    savage_stage_init(&m->stage,c->texture+c->texture_bytes+4096u,stage_bytes);
     *info=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=1,.chipset=c->chipset,.generation=s->generation,
         .width=c->width,.height=c->height,.color_bits=c->color_bits,.depth_bits=c->depth_bits,
         .heap_first=c->heap_first,.heap_bytes=c->heap_bytes,.front=c->front,.back=c->back,.depth=c->depth,
@@ -3842,9 +3975,9 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
         m->lazy ? 1u : 0u,c->texture_bytes,m->lazy ? 1u : 0u);
     /* fx-agpport: the texture heaps Mesa gets at this mode (savage_xmesa.c
      * textureSize[SAVAGE_CARD_HEAP] and [SAVAGE_AGP_HEAP]). */
-    klog("[3d] mesa heaps width=%u height=%u color=%u depth=%u card_bytes=%u agp_bytes=%u agp_texture=%08x agp=%s agp_switch=%u present_overlap=%u",
+    klog("[3d] mesa heaps width=%u height=%u color=%u depth=%u card_bytes=%u agp_bytes=%u agp_texture=%08x agp=%s agp_switch=%u present_overlap=%u stage_bytes=%u",
         c->width,c->height,c->color_bits,c->depth_bits,c->texture_bytes,c->agp_texture_bytes,c->agp_texture,
-        m->agp_reason ? m->agp_reason : "off",system_agp_switch() ? 1u : 0u,d->present_overlap ? 1u : 0u);
+        m->agp_reason ? m->agp_reason : "off",system_agp_switch() ? 1u : 0u,d->present_overlap ? 1u : 0u,m->stage.bytes);
     /* fx-q3scanout: whether this client's front buffer may be the scanout
      * (it becomes so at its first swap of the whole drawable). */
     klog("[3d] mesa scanout-front state=open admitted=%u route=%u width=%u height=%u color=%u",
@@ -3883,6 +4016,15 @@ static void mesa_totals(const struct savage_mesa_client *m,const char *state,int
     klog("[3d] mesa texture wc_bytes=%llu uc_bytes=%llu lazy_zeroed_bytes=%llu lazy=%u plane_zeroed_bytes=%llu vertex_bytes=%llu vertex_skipped=%llu",
         m->device->texture_wc_bytes-m->wc_at_open,m->device->texture_uc_bytes-m->uc_at_open,m->lazy_zeroed,m->lazy ? 1u : 0u,
         m->plane_zeroed,t.vertex_bytes,t.vertex_skipped);
+    /* fx-hllight: the client's GPU-ordered uploads (texture_stage.h): copies
+     * stored, their bytes, and the uploads that waited instead by cause (no
+     * room, skipped, a range the copy cannot take; review r1 finding 3). */
+    klog("[3d] mesa stage state=%s ring_bytes=%u staged=%llu staged_bytes=%llu full=%llu skip=%llu unaligned=%llu",
+        state,m->stage.bytes,m->stage.staged,m->stage.staged_bytes,m->stage.full,m->stage.skip,m->stage.unaligned);
+    /* Part 2 (the fold): copies emitted in front of a control's words,
+     * as their own batch, never (dropped), and slots retired. */
+    klog("[3d] mesa stage-fold state=%s folded=%llu flushed=%llu dropped=%llu retired=%llu",
+        state,m->stage.folded,m->stage.flushed,m->stage.dropped,m->stage.retired);
 }
 static int mesa_close(void *ctx)
 {
@@ -3891,6 +4033,9 @@ static int mesa_close(void *ctx)
     if(m->service->busy || m->service->queued) return -EBUSY;
     if (m->capture_data) klog("[3d] capture result=incomplete frames=%u requested=%u",m->capture_frames,m->capture_target);
     capture_discard(m);
+    /* fx-hllight Part 2 (review r1 section 6 step 6f): the pending staged
+     * copies go out before the sync below proves the engine idle. */
+    mesa_stage_close(m);
     /* A lost file closes once, independently of GPU health. Its verifier
      * and DRI1 screen are CPU objects, never command/DMA targets. The owner
      * keeps the lost device's VRAM claims, and any bound AGP heap stays
@@ -4001,6 +4146,23 @@ static int mesa_control_run(struct savage_mesa_client *m,struct ciuki_w32_render
     if(!e && ref) e=mesa_drm_wire_control_ref(m->drm,a->resource,a->format,a->bytes ? &ref->ref : NULL,
                                               mesa_user_read,(void *)ref->user,&a->sequence_lo);
     else if(!e) e=mesa_drm_wire_control(m->drm,a->resource,a->format,data,bytes,&a->sequence_lo);
+    /* fx-hllight Part 2 (review r1 section 6 step 5): the staged copies this
+     * control's first submission carried take its final ticket, the value
+     * the verifier gives its readers' pages (mesa_drm.c, the ioctl's end).
+     * A control whose stream stayed unfenced (a refused draw after an
+     * unfenced flush, review r1 finding 5) is closed first by a fenced
+     * BCI_CMD_WAIT|WAIT_2D|WAIT_3D, so the copy has a ticket of its own. */
+    if(m->stage_emitted) {
+        m->stage_emitted=false;
+        static const uint32_t close_words[]={SAVAGE_STAGE_WAIT};
+        uint64_t ticket=m->device->engine->drm_tail;
+        int closed=m->stream_open ? savage3d_mesa_queue_prefixed(m->device,&m->config,0,0,close_words,1,true,&ticket) : 0;
+        if(!closed) { m->stream_open=false; mesa_stage_emitted(m,ticket,true); }
+        else {
+            (void)savage_stage_drop(&m->stage);
+            if(!e) e=closed;
+        }
+    }
     m->control_us+=mesa_clock(m)-start;
     m->control_submit_us+=m->submit_us-submitted; m->controls++;
     if(e) {
@@ -4036,6 +4198,24 @@ static int mesa_control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,u
 { return mesa_control_run(ctx,a,data,bytes,NULL); }
 static int mesa_control_ref(void *ctx,struct ciuki_w32_render3d_args *a,const struct drm_control_ref *ref)
 { return mesa_control_run(ctx,a,NULL,a->bytes,ref); }
+/* fx-hllight Part 2 (review r1 section 6 step 6c, finding 4): staging that
+ * finds the prefix full, or no ring room or slot after its own poll, sends
+ * the pending copies as their own batch and retries once (the retry polls
+ * and retires again); still no room: -EAGAIN and stage_full, the caller
+ * waits. Per-second skip/unaligned follow the ring's own counts. */
+static int mesa_stage_upload(struct savage_mesa_client *m,uint32_t at,const void *data,uint32_t bytes)
+{
+    struct savage_stage *s=&m->stage;
+    uint64_t skip=s->skip,unaligned=s->unaligned;
+    int e=savage3d_mesa_stage_upload(m->device,&m->config,s,at,data,bytes);
+    if(e==-ENOSPC && s->pending) {
+        e=mesa_stage_flush(m);
+        if(!e) e=savage3d_mesa_stage_upload(m->device,&m->config,s,at,data,bytes);
+    }
+    if(e==-ENOSPC) { s->full++; m->upload_stage_full++; e=-EAGAIN; }
+    m->upload_stage_skip+=s->skip-skip; m->upload_stage_unaligned+=s->unaligned-unaligned;
+    return e;
+}
 /* Snapshot dependency before the wait can advance done/tail. No status read
  * or extra barrier for accounting. Duration is wall time nested in transfer_us. */
 static int mesa_upload_wait(struct savage_mesa_client *m,uint64_t ticket)
@@ -4062,7 +4242,10 @@ static int mesa_transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_
         if(!m->agp_handle || !bytes || bytes>262144u) e=-EINVAL;
         else {
             uint64_t ticket=0;
-            e=write ? mesa_drm_texture_ticket(m->drm,true,at,bytes,&ticket) : 0;
+            /* fx-hllight Part 2 (review r1 section 6 step 6b): the client's
+             * pending staged copies go out first. */
+            e=mesa_stage_flush(m);
+            if(!e) e=write ? mesa_drm_texture_ticket(m->drm,true,at,bytes,&ticket) : 0;
             if(!e) e=write ? mesa_upload_wait(m,ticket) : savage3d_mesa_sync(m->device);
             if(!e) e=write ? ciuki_agp_write(m->agp_handle,at,data,bytes) : ciuki_agp_read(m->agp_handle,at,data,bytes);
         }
@@ -4073,8 +4256,43 @@ static int mesa_transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_
          * it reads, before the transfer (lazy_use). */
         bool texture=plane==CIUKI_DRM_TEXTURE;
         uint64_t ticket=0;
-        e=texture && (at>m->config.texture_bytes || bytes>m->config.texture_bytes-at || ((at|bytes)&3u)) ? -EINVAL :
-            texture && write ? mesa_drm_texture_ticket(m->drm,false,at,bytes,&ticket) : 0;
+        e=texture && (at>m->config.texture_bytes || bytes>m->config.texture_bytes-at || ((at|bytes)&3u)) ? -EINVAL : 0;
+        /* fx-hllight Part 2 (review r1 section 6 step 6b): every transfer but
+         * a card texture upload (a read of any plane or of the texture heap,
+         * a plane upload) sends the client's pending staged copies first. */
+        if(!e && !(texture && write)) e=mesa_stage_flush(m);
+        if(!e && texture && write) e=mesa_drm_texture_ticket(m->drm,false,at,bytes,&ticket);
+        /* fx-hllight (owner decision 2026-12-22, texture_stage.h): a reader
+         * of these pages is still in flight, or (Part 2, step 6a) a pending
+         * staged copy writes them. Instead of waiting for the reader, the
+         * bytes go to the staging ring and the 2D copy into the texture
+         * joins the pending prefix, behind any earlier copy of the same
+         * pages; the pages age to the ticket of the batch that carries it
+         * (mesa_stage_emitted). Only pages already in use (none stale:
+         * nothing for lazy_use to zero). Otherwise the reader-ticket wait
+         * below, after the pending copies were sent if one writes these
+         * pages (so the direct store follows it). */
+        if(!e && texture && write && m->stage.bytes && m->async_ready) {
+            bool overlap=savage_stage_overlaps(&m->stage,at,bytes);
+            if(ticket>m->device->engine->drm_done || overlap) {
+                int staged=-EAGAIN;
+                if(!lazy_clean(m,m->config.texture+at,bytes)) { m->stage.skip++; m->upload_stage_skip++; }
+                else staged=mesa_stage_upload(m,at,data,bytes);
+                if(!staged) {
+                    m->upload_staged++; m->upload_staged_bytes+=bytes;
+                    m->upload_bytes+=bytes; m->texture_upload_bytes+=bytes; m->texture_uploads++;
+                    m->transfer_us+=mesa_clock(m)-start; return 0;
+                }
+                if(staged!=-EAGAIN) { m->transfer_us+=mesa_clock(m)-start; return staged; }
+                if(savage_stage_overlaps(&m->stage,at,bytes)) e=mesa_stage_flush(m);
+                /* fx-hllight Part 3 (review r2 finding 1): a flush here or
+                 * in mesa_stage_upload (6c, prefix cap or ring full) aged
+                 * these pages to its batch: wait for that ticket, not the
+                 * one read before staging, or the flushed copy overwrites
+                 * the direct store below. */
+                if(!e) e=mesa_drm_texture_ticket(m->drm,false,at,bytes,&ticket);
+            }
+        }
         /* Retire the whole touched page before lazy_use can zero its
          * unwritten bytes, including retry after a failed partial upload. */
         if(!e && texture && write) e=mesa_upload_wait(m,ticket);
@@ -4124,6 +4342,11 @@ static int mesa_present_source(void *ctx,const struct fb_device *fb,uint32_t pla
                                const struct render3d_window *w)
 {
     struct savage_mesa_client *m=ctx;
+    /* fx-hllight Part 2 (review r1 section 6 step 6d): the client's pending
+     * staged copies go out before the presentation (bounds their latency;
+     * the presented planes never depend on them). */
+    int flushed=mesa_stage_flush(m);
+    if(flushed) return flushed;
     /* fx-anim3d round 3: the desktop's finish (no box, render3d.h
      * R3D_WINDOW_FINISH) is no frame. */
     if(w && !w->count) return savage3d_mesa_present_window(m->device,&m->config,fb,plane,w);
