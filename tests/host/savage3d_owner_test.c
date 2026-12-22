@@ -2329,7 +2329,7 @@ static struct savage_stage geom100;   /* the ring's geometry, for savage_stage_w
 static uint8_t *tex100(uint32_t at) { return heap_host3+(info100.texture+at-heap_first100); }
 static bool live100(uint32_t pid,uint32_t token,uint32_t generation) { (void)pid;(void)token;(void)generation; return true; }
 static void pass100(uint64_t ticket) { assert(ticket<=engine3.drm_tail); engine3.drm_done=ticket; run100(ticket); }
-static void open100(struct render3d_service *client,struct ciuki_w32_render3d_args *a,uint32_t token)
+static void open100(struct render3d_service *client,struct ciuki_w32_render3d_args *a,uint32_t token,bool report)
 {
     const bool desktop=token==CIUKI_DRM_DESKTOP_TOKEN;
     *a=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.kind=CIUKI_DRM_OPEN,.token=token,
@@ -2349,7 +2349,7 @@ static void open100(struct render3d_service *client,struct ciuki_w32_render3d_ar
     /* Review r1 finding 7 / decision 1 (ring accepted): Mesa's card heap
      * against the owner encoder's texture budget at this mode
      * (fx-savage16, variant 73), recorded in docs/validation/fx-hllight.md. */
-    printf("HLLIGHT_BUDGET mode=%ux%ux%u mesa_card_heap=%u ring=%u encoder_budget=%u below=%s by=%lld\n",fb3.width,fb3.height,fb3.bpp,
+    if (report) printf("HLLIGHT_BUDGET mode=%ux%ux%u mesa_card_heap=%u ring=%u encoder_budget=%u below=%s by=%lld\n",fb3.width,fb3.height,fb3.bpp,
            info100.texture_bytes,ring,observed3->texture_bytes,info100.texture_bytes<observed3->texture_bytes ? "yes" : "no",
            (long long)observed3->texture_bytes-(long long)info100.texture_bytes);
     savage_stage_init(&geom100,ring100,ring);
@@ -2405,12 +2405,158 @@ static unsigned u100(const char *line,const char *key)
 {
     const char *p=strstr(line,key); assert(p); return (unsigned)strtoul(p+strlen(key),NULL,10);
 }
+/* Part 3: upload number n's bytes, distinct in every dword for every n. */
+static void fill100(uint8_t *p,unsigned n,unsigned bytes)
+{
+    for (unsigned j=0;j<bytes/4u;j++) { uint32_t v=(n+1u)*0x01000193u^j*0x9e3779b9u; memcpy(p+4u*j,&v,4); }
+}
+/* fx-hllight Part 3 (review r2): a fresh client (the records of cases 1-10
+ * above stay theirs). 11: the owner's 6c flush and retry, and the ticket it
+ * re-reads afterwards; 12: the presentation's flush (6d); 13: the drop for a
+ * quarantined or lost engine (6g). Each fails with its fix reverted: the flush and
+ * retry in mesa_stage_upload (M6c, 11a), the re-read in mesa_transfer after
+ * a staging attempt that did not store (11b), the flush in
+ * mesa_present_source (M6d, 12), the lost/quarantined drop in
+ * mesa_stage_flush (M6g, 13). */
+static void hllight100_part3(struct render3d_service *client)
+{
+    static uint8_t up[4096],back[4096],kept[4096];
+    struct ciuki_w32_render3d_args a;
+    char want[160];
+    open100(client,&a,11,false);
+    const uint32_t T=0x2000;
+    /* 11a (6c, the prefix cap). A reader of T in flight, then 17 uploads of
+     * 2 KiB into T: the first 16 stage without a wait or a batch (the
+     * prefix holds 16); the 17th finds the prefix full, sends the 16 as one
+     * fenced batch (head and 16 copies, no closing wait), still without a
+     * wait, and is stored behind them: pending. */
+    assert(!reader100(client,&a,T));
+    const uint64_t r=engine3.drm_tail,done=engine3.drm_done;
+    assert(r>done);
+    unsigned mark=logged92;
+    for (unsigned n=0;n<16;n++) {
+        fill100(up,n,2048);
+        assert(!upload100(client,&a,T,up,2048));
+        assert(engine3.drm_tail==r && engine3.drm_done==done && logged92==mark);
+    }
+    fill100(up,16,2048);
+    assert(!upload100(client,&a,T,up,2048));
+    assert(engine3.drm_done==done && engine3.drm_tail==r+1);
+    unsigned k=mark+staged100(mark,true,T,2048);
+    assert(log92[mark+6]==ring100);
+    for (unsigned n=1;n<16;n++) { assert(log92[k+3]==ring100+n*2048u); k+=staged100(k,false,T,2048); }
+    assert(logged92==k && batch_end100[(r+1)%4096].ticket==r+1 && batch_end100[(r+1)%4096].end==k);
+    for (unsigned i=0;i<2048;i++) assert(heap_host3[ring100-heap_first100+16u*2048u+i]==up[i]);
+    now3+=1000000; drm_reap(client,live100);
+    assert(engine3.drm_done==done && engine3.drm_tail==r+1 && observed3->mesa_active);
+    snprintf(want,sizeof(want),"[3d] driver-stage pid=7 staged=17 staged_bytes=34816 folded=0 flushed=16 ring_bytes=%u ring_live=17",ring_bytes100);
+    assert(!strcmp(second100[1],want));
+    assert(!strcmp(second100[2],"[3d] driver-stage-wait pid=7 stage_full=0 stage_skip=0 stage_unaligned=0"));
+    assert(strstr(second100[0],"[3d] driver-upload pid=7 upload_waits=0 upload_tail_waits=0 upload_wait_us=0 "));
+    /* 11b (6a after 6c, the ring full). Distinct 4 KiB uploads into T, each
+     * staged behind the pending copy, until the ring has no room (the host
+     * engine passes nothing on a poll): the owner sends the pending copies
+     * as their own batch, its retry finds no room, and the upload waits.
+     * The wait must reach that batch (it holds a copy into T), so the
+     * direct store follows it and the last upload wins. */
+    unsigned n=17,staged=0;
+    for (;;) {
+        assert(n<17u+1024u);
+        const uint64_t before=engine3.drm_done;
+        fill100(up,n++,4096);
+        assert(!upload100(client,&a,T,up,4096));
+        if (engine3.drm_done!=before) break;
+        staged++;
+    }
+    assert(staged>=7 && engine3.drm_done==engine3.drm_tail);
+    assert(!memcmp(tex100(T),up,4096));
+    assert(!transfer100(client,&a,CIUKI_DRM_READ,CIUKI_DRM_TEXTURE,T,back,4096) && !memcmp(back,up,4096));
+    assert(!memcmp(tex100(T),up,4096));
+    memcpy(kept,up,4096);
+    /* 12 (6d). A reader in flight, a staged upload, then the presentation:
+     * the pending copy goes first as a fenced batch of its own (head and
+     * copy, no closing wait), before any word of the presentation; once
+     * that ticket passes, T holds the new bytes. */
+    assert(!reader100(client,&a,T));
+    const uint64_t r12=engine3.drm_tail;
+    assert(r12>engine3.drm_done);
+    fill100(up,n++,4096);
+    assert(!upload100(client,&a,T,up,4096));
+    assert(engine3.drm_tail==r12 && !memcmp(tex100(T),kept,4096));
+    {
+        /* The framebuffer as fbdev describes it to the presentation (as
+         * mesa_planes76). */
+        const unsigned cpp=fb3.bpp/8;
+        struct fb_device shown=fb3;
+        shown.red_size=cpp==2 ? 5 : 8; shown.green_size=cpp==2 ? 6 : 8; shown.blue_size=cpp==2 ? 5 : 8;
+        shown.red_pos=cpp==2 ? 11 : 16; shown.green_pos=cpp==2 ? 5 : 8; shown.blue_pos=0;
+        const struct fb_device *engine_fb=engine3.fb; engine3.fb=&shown;
+        struct ciuki_w32_render3d_args p=a; p.kind=CIUKI_DRM_PRESENT; p.bytes=0; p.format=0; p.resource=0;
+        mark=logged92;
+        const int e=drm_dispatch(client,7,&p,0,0,&shown,true);
+        engine3.fb=engine_fb;
+        if (e) fprintf(stderr,"variant 100 %ux%ux%u PRESENT=%d\n",fb3.width,fb3.height,fb3.bpp,e);
+        assert(!e);
+    }
+    k=mark+staged100(mark,true,T,4096);
+    assert(engine3.drm_tail>=r12+1 && batch_end100[(r12+1)%4096].ticket==r12+1 && batch_end100[(r12+1)%4096].end==k);
+    if (engine3.drm_done<r12+1) pass100(r12+1);
+    assert(!memcmp(tex100(T),up,4096));
+    memcpy(kept,up,4096);
+    /* 13 (6g, a quarantined (a) or lost (b) engine). A staged upload; the
+     * engine passes everything, then is quarantined or lost before the
+     * claim's hold expires. A client request no longer reaches the owner
+     * (drm.c dispatch refuses it while the backend is not
+     * qualified, drm_backend_qualified: -EACCES, nothing queued). The display worker's poll at the
+     * hold expiry sends the pending copy (step 6e) and finds the engine
+     * gone: the copy is dropped, nothing queued, and the poll's error marks
+     * the service faulted (drm_reap). With the engine and the service's
+     * admission restored by the fixture, a READ finds the bytes of 12: the
+     * dropped copy never ran (fails if the drop is removed: the READ then
+     * sends and runs it). */
+    for (unsigned lost=0;lost<2;lost++) {
+        assert(!reader100(client,&a,T));
+        assert(engine3.drm_tail>engine3.drm_done);
+        fill100(up,n++,4096);
+        assert(!upload100(client,&a,T,up,4096));
+        engine3.drm_done=engine3.drm_tail; engine3.drm_count=0; engine3.event_pending=false; engine3.cpu_safe=true; run100(engine3.drm_tail);
+        const uint64_t tail=engine3.drm_tail; mark=logged92;
+        const bool admission=client->admission,quarantined=client->quarantined,faulted=client->faulted;
+        assert(admission && !quarantined && !faulted);
+        if (lost) observed3->lost=true; else engine3.quarantined=true;
+        assert(transfer100(client,&a,CIUKI_DRM_READ,CIUKI_DRM_TEXTURE,T,back,4096)==-EACCES);
+        assert(engine3.drm_tail==tail && logged92==mark);
+        now3+=SAVAGE3D_MESA_HOLD_US+1000; drm_reap(client,live100);
+        observed3->lost=false; engine3.quarantined=false;
+        assert(engine3.drm_tail==tail && logged92==mark && observed3->mesa_active);
+        assert(client->faulted && client->quarantined && !client->admission);
+        client->admission=admission; client->quarantined=quarantined; client->faulted=faulted;
+        assert(!transfer100(client,&a,CIUKI_DRM_READ,CIUKI_DRM_TEXTURE,T,back,4096) && !memcmp(back,kept,4096));
+        assert(engine3.drm_tail==tail && logged92==mark && !memcmp(tex100(T),kept,4096));
+    }
+    /* Close: nothing pending. Copies stored: 17 (11a), the staged ones of
+     * 11b, 12, 13a and 13b; one waited (11b's last, stage_full); folded none
+     * (no control followed a staged copy), dropped two (13), flushed the
+     * rest. */
+    mark=logged92;
+    mesa_teardown3=true; assert(!drm_close_service(client) && !client->drm); mesa_teardown3=false;
+    assert(logged92==mark);
+    snprintf(want,sizeof(want),"[3d] mesa stage state=close ring_bytes=%u staged=%u staged_bytes=%u full=1 skip=0 unaligned=0",
+             ring_bytes100,17u+staged+3u,34816u+(staged+3u)*4096u);
+    assert(!strcmp(stage100[0],want));
+    snprintf(want,sizeof(want),"[3d] mesa stage-fold state=close folded=0 flushed=%u dropped=2 retired=",17u+staged+1u);
+    assert(strstr(stage100[1],want)==stage100[1]);
+    mesa_client3=false;
+    printf("fx-hllight Part 3 mode %ux%ux%u: the prefix cap sends 16 copies without a wait, a full ring's fallback waits for "
+           "the flushed copies (%u staged before it, the last upload wins), the presentation sends the pending copy first, "
+           "a quarantined or lost engine drops it at the hold expiry PASS\n",fb3.width,fb3.height,fb3.bpp,staged);
+}
 static void hllight100(struct render3d_service *client)
 {
     static uint8_t data[12][4096],back[4096];
     for (unsigned k=0;k<12;k++) for (unsigned i=0;i<4096;i++) data[k][i]=(uint8_t)(k*37u+i*13u+1u);
     struct ciuki_w32_render3d_args a;
-    open100(client,&a,11);
+    open100(client,&a,11,true);
     const uint32_t T=0x2000,T2=0x10000;   /* reader footprints: pages 2-7, 16-21 */
     /* 1 (finding 1 case 1). A reader in flight; a 4 KiB upload into it:
      * no wait, nothing queued, the old texels stay, the new bytes in the
@@ -2533,7 +2679,7 @@ static void hllight100(struct render3d_service *client)
     /* 9 (finding 1 case 5): the desktop's client has no ring: a reader in
      * flight takes the wait and the store. */
     if (fb3.bpp==32) {
-        open100(client,&a,CIUKI_DRM_DESKTOP_TOKEN);
+        open100(client,&a,CIUKI_DRM_DESKTOP_TOKEN,false);
         assert(!reader100(client,&a,T)); r=engine3.drm_tail;
         assert(r>engine3.drm_done);
         assert(!upload100(client,&a,T,data[4],4096));
@@ -2545,6 +2691,8 @@ static void hllight100(struct render3d_service *client)
     printf("fx-hllight Part 2 mode %ux%ux%u: staged upload under a reader without a wait, the copy in front of the next control, page aging, stale page waits, "
            "liveness -EIO, overlapping uploads ordered, READ/hold/close flush, a refused flush drops%s PASS\n",fb3.width,fb3.height,fb3.bpp,
            fb3.bpp==32 ? ", the desktop's client (no ring) waits" : "");
+    /* 11-13 (Part 3, review r2): on a fresh client. */
+    hllight100_part3(client);
 }
 static void mesa_mode73(struct render3d_service *client)
 {

@@ -284,6 +284,15 @@ batch of its own; a lost or quarantined engine, a generation change (the claim's
 resume refused) or a refused submission drops it. No Mesa unit changes. Tests:
 `tests/host/savage3d_async.inc hllight_staged3d`, `savage3d_owner_test.c` variant
 100, the `fold` policy of `tests/host/mesa_hllight.inc` (validation, section 2).
+Part 3 (review r2 finding 1): an upload that still waits after the prefix was
+sent for it (prefix or ring full) waits for that batch, not for the ticket read
+before staging: the owner reads the pages' ticket again after any staging attempt
+that did not store, so the direct store follows the flushed copy. i915's CPU path
+orders the same way: `intel_miptree_image_map` (`intel_mipmap_tree.c` 347/357)
+calls `intel_region_map` (`intel_regions.c` 111-125), which submits the batch
+(`intel_flush`) and then maps the buffer (`drm_intel_bo_map` or
+`drm_intel_gem_bo_map_gtt`), a GEM set-domain that waits for every batch that
+references the buffer, an earlier blit into it included.
 
 CiukiOS glue only, also fx-hllight: `sdk/mesa/drivers/savage/savage.c
 texture_stats` reports the bytes of evictable placeholders (`texmem.c

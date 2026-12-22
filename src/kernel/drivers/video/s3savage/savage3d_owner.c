@@ -4284,10 +4284,13 @@ static int mesa_transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_
                     m->transfer_us+=mesa_clock(m)-start; return 0;
                 }
                 if(staged!=-EAGAIN) { m->transfer_us+=mesa_clock(m)-start; return staged; }
-                if(savage_stage_overlaps(&m->stage,at,bytes)) {
-                    e=mesa_stage_flush(m);
-                    if(!e) e=mesa_drm_texture_ticket(m->drm,false,at,bytes,&ticket);
-                }
+                if(savage_stage_overlaps(&m->stage,at,bytes)) e=mesa_stage_flush(m);
+                /* fx-hllight Part 3 (review r2 finding 1): a flush here or
+                 * in mesa_stage_upload (6c, prefix cap or ring full) aged
+                 * these pages to its batch: wait for that ticket, not the
+                 * one read before staging, or the flushed copy overwrites
+                 * the direct store below. */
+                if(!e) e=mesa_drm_texture_ticket(m->drm,false,at,bytes,&ticket);
             }
         }
         /* Retire the whole touched page before lazy_use can zero its

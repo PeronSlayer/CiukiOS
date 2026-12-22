@@ -92,9 +92,9 @@ into the batch after `intel_flush`. No ABI change; patch 0021's pre-upload flush
 | 1-3 | `savage3d.c savage3d_mesa_stage_upload`, `texture_stage.h savage_stage_prefix_add` | store into the ring, append the copy (and its destination range) to the pending prefix, slot ticket 0 |
 | 4 | `savage3d_owner.c mesa_submit`/`mesa_submit_more` -> `mesa_stage_prefix`, `savage3d_mesa_queue_prefixed` (`_scanout_prefixed`) | the closed prefix (head, copies, `0xc0030000`) is fed in front of the first submission of the client's next control, under the same resume; a control that submits nothing leaves it pending; a failed submission drops it |
 | 5 | `mesa_control_run` -> `mesa_stage_emitted` | at the control's end, if its stream is still open, a fenced one-word `0xc0030000` closes it; the copies' slots and pages age to `drm_tail`, the control's final ticket (`savage3d.c mesa_queue` reads the tail before `mesa_park`, Low 6) |
-| 6a | `mesa_transfer` | an upload overlapping a pending copy is staged behind it even with no reader in flight; if it cannot be staged, the prefix goes first as its own fenced batch, then the reader/copy-ticket wait and the direct store |
+| 6a | `mesa_transfer` | an upload overlapping a pending copy is staged behind it even with no reader in flight; if it cannot be staged, the prefix goes first as its own fenced batch, then the reader/copy-ticket wait and the direct store. Part 3 (review r2 finding 1): after any staging attempt that did not store, the pages' ticket is read again, because a flush here or inside `mesa_stage_upload` (6c) aged them to its batch; the wait reaches that batch and the store follows the flushed copy |
 | 6b | `mesa_transfer` | any other transfer of the client (READ of any plane, plane UPLOAD, AGP upload) sends the prefix first |
-| 6c | `mesa_stage_upload` | a full prefix (16 copies), ring or slot table: send the prefix, poll, retire, retry once, then count `stage_full` |
+| 6c | `mesa_stage_upload` | a full prefix (16 copies), ring or slot table: send the prefix, poll, retire, retry once, then count `stage_full` (the upload then waits for the re-read ticket, 6a) |
 | 6d | `mesa_present_source` | a presentation sends the prefix first |
 | 6e | `mesa_poll` (`savage3d_mesa_poll_held(d,keep)`) | the claim's hold expiry sends the prefix as its own batch and keeps the claim |
 | 6f | `mesa_close` -> `mesa_stage_close` | close sends the prefix before the close's sync; without a retained claim a closing client drops it (no new claim is entered for it) |
@@ -189,6 +189,24 @@ stored copy costs its bytes plus 10 us of owner work, `HL_CPU_FOLD`, and no batc
   (generation change) at the flush drops it, nothing queued, the old texels stay; (8) close
   sends it, close records exact (`staged=10 staged_bytes=40960 full=0 skip=1 unaligned=1`,
   `folded=5 flushed=4 dropped=1`); (9, 32 bpp) the desktop's client has no ring and waits.
+- `savage3d_owner_test.c` variant 100, Part 3 (review r2; `hllight100_part3`, a fresh client
+  after cases 1-10 so their close records stay, at all eight modes): (11a, 6c prefix cap) a
+  reader of T in flight, 17 uploads of 2 KiB into T: the first 16 neither wait nor queue; the
+  17th sends the 16 as one fenced batch (head and 16 copies from consecutive ring slots, no
+  closing wait, nothing else in it), still without a wait, and stays pending; per-second records
+  `staged=17 staged_bytes=34816 folded=0 flushed=16 ring_live=17`, `stage_full=0`,
+  `upload_waits=0`; (11b, 6a after 6c, ring full) distinct 4 KiB uploads into T stage behind the
+  pending copy until the ring has no room (119 staged at a 512 KiB ring, 103 at 448 KiB): the
+  owner sends the pending copies, its retry finds no room, and the upload waits; the wait reaches
+  `drm_tail` (the flushed batch), the heap and a READ hold the last upload; (12, 6d) a staged
+  upload under a reader, then `CIUKI_DRM_PRESENT`: the first batch after it is exactly head and
+  copy (no closing wait), and T holds the new bytes once its ticket passes; (13, 6g) a staged
+  upload, the engine quarantined (13a) or lost (13b) before the claim's hold expires: a READ gets
+  `-EACCES` from `drm.c` (the backend is no longer qualified, nothing reaches the owner), the
+  display worker's poll at the hold expiry sends the prefix and finds the engine gone: dropped,
+  nothing queued, the service marked faulted; with engine and admission restored by the fixture
+  a READ returns the bytes of 12 (the dropped copy never ran); close records exact
+  (`staged=17+n+3`, `full=1`, `folded=0 flushed=17+n+1 dropped=2`, n the copies 11b staged).
 - `mesa_texture_age.inc`: `mesa_drm_texture_written` ages exactly the range's pages, never
   lowers an age, refuses bad arguments.
 - `savage3d_owner_test.c` variant 73: the heap answer is the rest less the ring and its guard,
@@ -201,7 +219,8 @@ stored copy costs its bytes plus 10 us of owner work, `HL_CPU_FOLD`, and no batc
   (`apps/hwreport/log_schema.inc` regenerated).
 
 Revert checks (each fix reverted alone, its test run, the source restored and compared with
-a copy; all 17 fail at the named place, 2026-12-22):
+a copy; all 17 fail at the named place, 2026-12-22; Part 3's four, and M4b again on the Part 3 text, built from a mutated
+copy of `savage3d_owner.c` beside the original and run as owner variant 100):
 
 | # | Reverted | Fails at |
 | --- | --- | --- |
@@ -219,6 +238,21 @@ a copy; all 17 fail at the named place, 2026-12-22):
 | M12 | one poll/retire/retry inside the store (Low 4) | `savage3d_async.inc` |
 | M13 | unemitted slots never retire | `savage3d_async.inc` |
 | M14 | the drop of a refused flush | owner case 10 |
+| M6c (Part 3) | the owner's flush and retry after `-ENOSPC` (`mesa_stage_upload`) | owner case 11a (`drm_done` moved: the 17th upload waited) |
+| re-read (Part 3) | the ticket re-read after a staging attempt that did not store (the Part 2 text: re-read only after `mesa_transfer`'s own flush) | owner case 11b (the fallback's wait stops one batch short of the flushed copy, `drm_done != drm_tail`) |
+| M6d (Part 3) | the flush before a presentation (`mesa_present_source`) | owner `staged100` called from case 12 (the first batch after the PRESENT is not the copy) |
+| M6g (Part 3) | the drop for a lost or quarantined engine (`mesa_stage_flush` returns `-EIO` and keeps the copy) | owner case 13a (the READ after the restore sends and runs the copy: the new bytes instead of 12's) |
+| M4b (Part 3 text) | the flush of an overlap that cannot be staged | owner `staged100` called from case 5 |
+
+Not distinguishable by design (Part 3): removing the lost/quarantined condition from
+`mesa_stage_flush` altogether (`M6g_path`) passes. The flush then reaches `mesa_queue`, whose
+`mesa_qualified` check refuses a lost or quarantined engine (`-ENODEV`) before any word is fed,
+and the error path drops the prefix the same way. The condition only saves that call.
+
+Model (`mesa_hllight.inc`): `hl_upload` mirrors the Part 3 re-read (the ticket is read again
+after a failed `hl_fold_stage`). The Half-Life workload never reaches that fallback
+(`stage_full=0` in every run, asserted), so the model cannot catch its revert; owner case 11b
+does.
 
 Low 6 (the ticket read before `mesa_park`) has no host-observable revert: the host's engine
 does not advance `drm_tail` between the feed and the park; it is kept for the target, where

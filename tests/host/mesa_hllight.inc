@@ -327,11 +327,13 @@ static int hl_upload(void *ctx,uint32_t offset,const void *data,uint32_t bytes)
                 return 0;
             }
             h->n.stage_full++;
-            if (savage_stage_overlaps(&h->stage,at,bytes)) {
-                hl_fold_flush(h);
-                assert(!mesa_drm_texture_ticket(h->f.m.drm,false,at,bytes,&ticket));
-                pending=ticket>h->done;
-            }
+            if (savage_stage_overlaps(&h->stage,at,bytes)) hl_fold_flush(h);
+            /* Part 3 (review r2 finding 1, as savage3d_owner.c
+             * mesa_transfer): a flush here or inside hl_fold_stage (6c,
+             * prefix cap or ring full) aged these pages to its batch; the
+             * ticket read before staging is stale. */
+            assert(!mesa_drm_texture_ticket(h->f.m.drm,false,at,bytes,&ticket));
+            pending=ticket>h->done;
         }
     }
     if (pending && h->policy==HL_EARLY) h->unordered++;
