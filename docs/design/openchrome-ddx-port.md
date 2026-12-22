@@ -2455,8 +2455,10 @@ the hooks once (UniChrome and i810 tests, each of the three errors).
 Kernel side: `via_mem_free` frees only a block on the caller's own owner list
 (`third_party/linux-dri1-drm/via/PATCHES.md`). Linux records the owner but
 never checks it (v6.1.100 `via_dri1.c`, v5.19 and v2.6.39 `via_mm.c`). The
-check is a CiukiOS fix: through the whole module, a file's FREEMEM of another
-file's block answers EINVAL (`via_drm_module_test.c`). The PIO port's
+check is a CiukiOS security-model addition (kernel-enforced isolation
+between clients, lead decision 2026-12-22); Linux via_mm.c has none
+(v2.6.39, v5.19, v6.1.100). Through the whole module, a file's FREEMEM of
+another file's block answers EINVAL (`via_drm_module_test.c`). The PIO port's
 `uc_mesa_destroy` now passes its own file. Client ALLOCMEM/FREEMEM go to each
 client's private manager (`mesa_drm.c`, through `via_drm/module.c`
 `pio_wire`), so a client's stale index after a reopen could only name its
@@ -2483,3 +2485,64 @@ the module's SAREA, the queued UNMAP, and records and views back to baseline
 (a record's zero pages are freed with it; LeakSanitizer is on). A view whose
 device stays lost and whose process never opens another client is freed at
 exit, as before.
+
+## Part 17: review r8 (2026-12-22)
+
+A kept SAREA UNMAP and a reused address (finding 1). The kernel can run an
+UNMAP and still answer EACCES: `display_present_drm_control` dispatches the
+request (for UniChrome `drm_shared_map_control` -> `ua_munmap`) and then
+checks the lease again (`display_present.c:2177`; another task can end the
+lease while `remove_range` yields every 128 extent visits). The device takes
+that answer as "not delivered" and the loader keeps the address, but the view
+is gone, and `uaddr.c` `first_fit` gives the address to the next view of the
+process: the next context's SAREA. Sending the kept UNMAP then would match
+the new record's own view (`shared_map.c`, first branch) and remove it. The
+loader now drops a kept entry whose address a live area of the process maps
+(`sdk/mesa/drivers/unichrome/unichrome.c` `sarea_mapped`), without a request.
+The host model places views first fit in one reserved 32-bit window
+(`tests/host/drm_shared_map_host_mem.c`), as `uaddr.c` does; the UniChrome
+test's case C runs the race through the production `shared_map.c`.
+
+FREEMEMs set aside (finding 2). While a lease composes, or after a
+lease-bound request answered EAGAIN/EBUSY, `sdk/mesa/device.c` `exchange`
+answers 0 without reaching the kernel, and Mesa forgets the block
+(`via_fb.c` `via_do_free_texture`). On a resume the device keeps its client,
+whose private manager still holds the block: before this part it leaked until
+the client closed (each delete in a pause, and every texture `viaSwapOutWork`
+evicted in a composed period, which then allocated it again). The loader now
+keeps each such FREEMEM per area (`struct cm_sarea` `deferred`) and sends it
+again at Mesa's next entry into the loader once the device serves
+(`uc_deferred_flush`, from `cm_uc_memory` and from `unichrome_command` for
+PCICMD, CMDBUFFER and FLUSH: never inside `exchange`, so never nested in a
+resume). The list is dropped on a reopen (the indices were the old client's,
+whose blocks went with it in `via_reclaim_buffers_locked`) and when the area
+goes with its device (the device's CLOSE reclaims the client's blocks).
+Tests: a texture deleted while its FREEMEM answers EAGAIN (the client holds
+its pre-texture blocks again after the resume, the FREEMEM served once), a
+composed period in which three textures are evicted (one block per texture in
+use afterwards, the kept texture's index unchanged), and a FREEMEM set aside
+before a recovery stop (nothing sent to the new client for the old index).
+
+Upstream use-after-free (finding 3). Mesa 7.11.2 `viaSwapOutWork` read
+`s->size` after `viaMoveTexBuffers` had freed `s`. The size is now saved
+before the move (`via_tex.c:388`, `:397`), recorded in
+`docs/validation/fx-mesaunichrome.md` and
+`third_party/mesa-7.11.2/UNICHROME-PATCHES.md` as a memory-safety fix of
+upstream code: the driver left Mesa after 7.11, so no upstream fix exists.
+
+Lead decisions on the Part 16 report (2026-12-22), recorded:
+
+1. The `via_mem_free` owner check stays: a CiukiOS security-model addition
+   (kernel-enforced isolation between clients); Linux via_mm.c has none
+   (v2.6.39, v5.19, v6.1.100). Records: `via/PATCHES.md`,
+   `third_party/linux-dri1-drm/UPSTREAM.json`, `via-drm-complete.md`, the
+   comment in `via_dri1.c`.
+2. Review r7's shared-id premise: recorded, no change. Review r8 ("Checks
+   that passed", item 2) verified that every caller passes its own file
+   (client ALLOCMEM/FREEMEM through each client's PIO manager, the device
+   manager only through the master file), so the check refuses no
+   legitimate free.
+3. i810 and SiS 315 have no `reopened` (review r8 records it as lead
+   decision 3); their pause cases guard the resume path.
+4. `via_reclaim_buffers_locked` keeps upstream's stale `object_idr` entries
+   (kept as upstream; `via/PATCHES.md`).

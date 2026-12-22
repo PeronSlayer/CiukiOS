@@ -29,12 +29,19 @@
 extern const struct __DriverAPIRec cm_unichrome_api;
 #define driDriverAPI cm_unichrome_api
 struct cm_uc_texture { struct cm_uc_texture *next; unsigned index,offset,size; unsigned char *copy; };
+/* fx-chromefin part 17 (review r8 finding 2): a FREEMEM the device discarded
+ * or set aside (sdk/mesa/device.c exchange answers 0 while paused, or for an
+ * EAGAIN/EBUSY answer to a lease-bound request), Mesa's record as it sent it.
+ * Mesa has forgotten the block (via_fb.c via_do_free_texture); the client the
+ * device keeps on a resume still holds it. */
+struct cm_uc_free { struct cm_uc_free *next; drm_via_mem_t mem; };
 struct cm_sarea {
     unsigned refs;
     drm_sarea_t common;
     drm_via_sarea_t driver;
     struct cm_uc_texture *textures;
     void *mapped_sarea;
+    struct cm_uc_free *deferred;   /* fx-chromefin part 17: resent after the resume */
 };
 struct unichrome_loader_context {
     struct cm_display display;
@@ -71,6 +78,21 @@ struct cm_uc_unmap {
     int (*lost)(void *);
 };
 static struct cm_uc_unmap *pending_unmaps;
+/* WGL serializes entry. Native callers serialize creation and binding as
+ * they do GL context ownership; fd slots never designate a host device. */
+static struct unichrome_loader_context *slots[16];
+/* fx-chromefin part 17 (review r8 finding 1): an address a live area of this
+ * process maps now is no longer the dead view. The kernel can run an UNMAP
+ * and still answer EACCES (display_present.c display_present_drm_control
+ * checks the lease again after the dispatch), so a kept UNMAP may already
+ * have run; uaddr.c first_fit then gives the same address to the next view
+ * (the next context's SAREA). Sending the kept UNMAP would remove that live
+ * view (drm/shared_map.c takes it as the record's own). */
+static int sarea_mapped(uintptr_t address) {
+    for(unsigned i=0;i<16;i++)
+        if(slots[i] && slots[i]->area && (uintptr_t)slots[i]->area->mapped_sarea==address) return 1;
+    return 0;
+}
 /* One UNMAP of an 8 KiB SAREA view. 1: the kernel answered it (unmapped,
  * or refused for good: that view is not this process's to remove), 0: it
  * did not reach the kernel (the device discarded or set it aside; device.c
@@ -87,22 +109,47 @@ static void sarea_unmap_later(uintptr_t address,int (*ioctl)(void *,unsigned,voi
     pending_unmaps=n;
 }
 /* The kept UNMAPs through the device opaque (a sdk/mesa/device.c device:
- * every kept entry came from one). Stops at the first not delivered. */
+ * every kept entry came from one). Stops at the first not delivered. An
+ * entry whose address a live area maps now is dropped without a request
+ * (part 17, sarea_mapped). */
 static void sarea_unmap_pending(void *opaque) {
     for(struct cm_uc_unmap **p=&pending_unmaps;*p;) {
-        if(!sarea_unmap(opaque,(*p)->ioctl,(*p)->lost,(*p)->address)) return;
+        if(!sarea_mapped((*p)->address) && !sarea_unmap(opaque,(*p)->ioctl,(*p)->lost,(*p)->address)) return;
         struct cm_uc_unmap *n=*p;*p=n->next;free(n);
     }
 }
-/* WGL serializes entry. Native callers serialize creation and binding as
- * they do GL context ownership; fd slots never designate a host device. */
-static struct unichrome_loader_context *slots[16];
 static int64_t get_ust_value(void) { struct timeval t;gettimeofday(&t,NULL);return (int64_t)t.tv_sec*1000000+t.tv_usec; }
 static int get_ust(int64_t *out) { *out=get_ust_value();return 0; }
 static const __DRIsystemTimeExtension system_time={.base={__DRI_SYSTEM_TIME,1},.getUST=get_ust};
 static struct unichrome_loader_context *by_fd(int fd) {
     for(unsigned i=0;i<16;i++) if(slots[i] && slots[i]->screen.fd==fd) return slots[i];
     return NULL;
+}
+/* fx-chromefin part 17 (review r8 finding 2): 1 while the device discards or
+ * sets aside lease-bound requests (its client retired, or the lease paused). */
+static int uc_lost(const struct unichrome_loader_context *c)
+{ return c->display.lost && c->display.lost(c->display.opaque); }
+/* The FREEMEMs set aside, sent again once the device serves requests (after
+ * a resume on the same client). Called only from Mesa's entries into the
+ * loader (cm_uc_memory, unichrome_command), never inside sdk/mesa/device.c
+ * exchange, so it never nests in a resume. An entry set aside again stays
+ * and the flush stops; an answer, 0 or an error, ends the entry. */
+static void uc_deferred_flush(struct unichrome_loader_context *c) {
+    struct cm_sarea *a=c->area;
+    while(a->deferred && !uc_lost(c)) {
+        struct cm_uc_free *n=a->deferred;
+        drm_via_mem_t m=n->mem;
+        (void)c->display.ioctl(c->display.opaque,DRM_VIA_FREEMEM,&m,sizeof(m));
+        if(uc_lost(c)) return;
+        a->deferred=n->next; free(n);
+    }
+}
+/* The list without requests: on a reopen (the indices were the old client's,
+ * its blocks went with it, Linux via_reclaim_buffers_locked) and when the
+ * area goes with its device (the device's CLOSE reclaims the client's
+ * blocks). */
+static void uc_deferred_drop(struct cm_sarea *a) {
+    while(a->deferred) { struct cm_uc_free *n=a->deferred; a->deferred=n->next; free(n); }
 }
 static int unichrome_command(void *ctx,unsigned command,void *data,size_t size) {
     struct unichrome_loader_context *c=ctx;
@@ -111,6 +158,8 @@ static int unichrome_command(void *ctx,unsigned command,void *data,size_t size) 
      * locally. It has no drawable rendering authority or hardware client. */
     if(c->display.read_only && (command==DRM_VIA_PCICMD || command==DRM_VIA_CMDBUFFER || command==DRM_VIA_FLUSH)) return 0;
     if(c->cost.error) return c->cost.error;
+    /* fx-chromefin part 17: the frees set aside during a pause go first. */
+    if(command==DRM_VIA_PCICMD || command==DRM_VIA_CMDBUFFER || command==DRM_VIA_FLUSH) uc_deferred_flush(c);
     /* fx-viadrm: via_fb.c asks VIA_DMA_INITIALIZED once to choose the AGP
      * ring (useAgp). A kernel without the complete module, or with the ring
      * down, refuses it: Mesa then uses PCICMD, and the refusal is an answer,
@@ -304,6 +353,7 @@ static void unichrome_loader_destroy(struct unichrome_loader_context *c) {
             struct cm_uc_texture *t=c->area->textures;c->area->textures=t->next;
             free(t->copy);free(t);
         }
+        uc_deferred_drop(c->area);   /* fx-chromefin part 17: the device's CLOSE reclaims them */
         free(c->area);
     }
     free(c);
@@ -330,7 +380,19 @@ int cm_uc_memory(int fd,unsigned long command,void *data)
     unsigned op=command==DRM_IOCTL_VIA_ALLOCMEM?DRM_VIA_ALLOCMEM:
                 command==DRM_IOCTL_VIA_FREEMEM?DRM_VIA_FREEMEM:~0u;
     if(op==~0u || m->type!=VIA_MEM_VIDEO) return -95;
+    uc_deferred_flush(c);   /* fx-chromefin part 17 */
     int e=c->display.ioctl(c->display.opaque,op,m,sizeof(*m));if(e) return e;
+    /* fx-chromefin part 17 (review r8 finding 2): a FREEMEM answered 0 while
+     * the device discards or sets aside requests did not reach the kernel
+     * (device.c exchange: paused, or EAGAIN/EBUSY before the dispatch).
+     * Mesa forgets the block either way; the request goes again after the
+     * resume (uc_deferred_flush), or is dropped with its client on a reopen
+     * (unichrome_reopened) and with the device (unichrome_loader_destroy). */
+    if(op==DRM_VIA_FREEMEM && uc_lost(c)) {
+        struct cm_uc_free *n=malloc(sizeof(*n));
+        if(n) { n->mem=*m; n->next=c->area->deferred; c->area->deferred=n; }
+        /* no memory: the block stays the client's until its CLOSE, as before */
+    }
     if(op==DRM_VIA_ALLOCMEM) {
         struct cm_uc_texture *t=calloc(1,sizeof(*t));
         if(!t || m->offset<c->display.texture || m->size>c->display.texture_bytes ||
@@ -468,6 +530,9 @@ static void unichrome_reopened(void *device) {
         struct cm_uc_texture *t=area->textures;area->textures=t->next;
         free(t->copy);free(t);
     }
+    /* fx-chromefin part 17: frees set aside for the old client name its
+     * indices; its blocks went with it. */
+    if(area) uc_deferred_drop(area);
     sarea_unmap_pending(device);   /* fx-chromefin part 16: through the new client */
 }
 /* fx-chromefin part 16 (review r7 finding 1): the device is admitted again on
@@ -476,8 +541,10 @@ static void unichrome_reopened(void *device) {
  * hardware state (unichrome_command clears ctxOwner), breadcrumbs are
  * synchronous (via_ioctl.c viaCheckBreadcrumb), the client's ALLOCMEM ranges
  * stay valid on a resume and the replay has written back the texels the
- * kernel's memory lost while covered. Non-NULL: the capability flag of the
- * lost-device path. */
+ * kernel's memory lost while covered. The FREEMEMs set aside while paused go
+ * at Mesa's next entry into the loader (part 17, uc_deferred_flush), not
+ * here: this hook runs inside device.c exchange. Non-NULL: the capability
+ * flag of the lost-device path. */
 static void unichrome_rebound(void *device) { (void)device; }
 /* fx-chromefin part 16: the device's final close (sdk/mesa/device.c
  * cm_device_close, before its CLOSE): kept views go through it while its

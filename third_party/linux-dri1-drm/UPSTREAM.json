@@ -113,8 +113,8 @@
         "use": "via_mem_free calls drm_sman_free_key(&dev_priv->sman, mem->index): keyed by index only"
       }
     ],
-    "source_changes": "One CIUKI_VIA_FIXES hunk in via_mem_free (new lines 2807-2829): a block not on the caller's own obj_list answers -EINVAL, as an unknown index. The directive cited a file check in Linux via_mm.c; none of the three releases above has one (they record the owner, never check it), so this is a CiukiOS fix, not an upstream copy. src/kernel/drivers/video/unichrome/mesa_drm.c uc_mesa_destroy passes its own drm_file instead of NULL. See via/PATCHES.md.",
+    "source_changes": "One CIUKI_VIA_FIXES hunk in via_mem_free (new lines 2807-2829): a block not on the caller's own obj_list answers -EINVAL, as an unknown index. The directive cited a file check in Linux via_mm.c; none of the three releases above has one (they record the owner, never check it): the check is a CiukiOS security-model addition (kernel-enforced isolation between clients, lead decision 2026-12-22); Linux via_mm.c has none (v2.6.39, v5.19, v6.1.100). src/kernel/drivers/video/unichrome/mesa_drm.c uc_mesa_destroy passes its own drm_file instead of NULL. See via/PATCHES.md.",
     "test": "tests/host/via_drm_module_test.c test_master_sequence (a client file's FREEMEM of the master's index refused, the master's own free, the reused id); tests/host/test_mesa_unichrome.py (uc_mesa_destroy frees through the owner)",
-    "scope": "No change to via_reclaim_buffers_locked (recorded in via/PATCHES.md as a decision for the lead)"
+    "scope": "No change to via_reclaim_buffers_locked: its stale object_idr entries are kept as upstream (lead decision 2026-12-22, via/PATCHES.md)"
   }
 }

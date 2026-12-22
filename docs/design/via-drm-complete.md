@@ -400,9 +400,15 @@ Since Part 16 the UNMAP of a context destroyed while its device was lost is
 queued by the loader and sent through the process's next live client (the
 next context's device, a reopen, or a device's final close while its client
 lives); a process that opens no other client keeps those views (8 KiB each,
-one per such destroy) until it exits. `via_mem_free` (both builds) frees
-only a block on the caller's own owner list; Linux records that list but
-never checks it. Details: `openchrome-ddx-port.md`, Parts 14 to 16.
+one per such destroy) until it exits. Since Part 17 a kept UNMAP is never
+sent for an address a live view of the process maps again: the kernel can
+run an UNMAP and still answer EACCES (`display_present_drm_control` checks
+the lease again after the dispatch), and `uaddr.c` `first_fit` gives the
+released address to the next view. A FREEMEM the device sets aside during a
+pause or a composed period is sent again after the resume on the same
+client, and dropped with its client on a reopen and with the device.
+`via_mem_free` (both builds) frees only a block on the caller's own owner
+list: a CiukiOS security-model addition (kernel-enforced isolation between clients, lead decision 2026-12-22); Linux via_mm.c has none (v2.6.39, v5.19, v6.1.100). Details: `openchrome-ddx-port.md`, Parts 14 to 17.
 
 The mapped DRI hardware-lock word spans several Mesa ioctls. The copied
 ioctl entry saves and restores that word while enforcing its own file and

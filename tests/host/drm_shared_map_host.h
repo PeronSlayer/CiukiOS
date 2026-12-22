@@ -18,7 +18,9 @@ unsigned char *shm_host_frame(uint32_t frame);
 /* The frame page() answers now for page index of the view at base. */
 int shm_host_view_frame(uint32_t base, uint32_t index, uint32_t *frame);
 /* drm_shared_map_host_mem.c (no kernel headers): the memfd frames, a
- * 32-bit view range, one frame mapped at a view page, a range removed. */
+ * 32-bit view range (part 17: first fit, the lowest free range, as uaddr.c
+ * first_fit), one frame mapped at a view page, a range removed (its
+ * addresses free again). */
 void shm_mem_init(void);
 uint32_t shm_mem_reserve(uint32_t bytes);
 void shm_mem_install(uint32_t address, uint32_t frame);

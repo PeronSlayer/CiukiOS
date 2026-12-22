@@ -2806,10 +2806,10 @@ static int via_mem_free(struct drm_device *dev, void *data, struct drm_file *fil
 	}
 #ifdef CIUKI_VIA_FIXES
 	/* fx-chromefin part 16: only a block on the caller's own owner list
-	 * (via_mem_alloc's list_add to file->driver_priv obj_list) is freed;
-	 * another file's index answers as an unknown one. Upstream frees any
-	 * index (idr_alloc hands out the lowest free id again), so a stale
-	 * index could free another client's block. */
+	 * (via_mem_alloc's obj_list) is freed; another file's index answers as
+	 * an unknown one. A CiukiOS security-model addition (kernel-enforced
+	 * isolation between clients, lead decision 2026-12-22); Linux via_mm.c
+	 * has none (v2.6.39, v5.19, v6.1.100) and frees any index. */
 	{
 		struct via_file_private *owner = file_priv ? file_priv->driver_priv : NULL;
 		struct list_head *pos;
