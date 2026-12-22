@@ -1934,10 +1934,15 @@ static __attribute__((noinline)) int reparse_step(struct vfs_table *t, const cha
     int e = vfs_admit(t->vfs, vfs_drive_mask(d), t->request); if (e) return e;
     struct fs_ro_volume *ro = t->vfs->ro_volumes[d];
     unsigned drive; struct fs_ro_node node;
-    if (!ro || path_normalize(cur, d, t->cwd[d], &drive, full) || vfs_ro_check_locked(t->vfs, d) ||
-        VFS_IO(t->vfs, ro->ops->root(ro, &node))) { vfs_unlock(t->vfs); return 0; }
+    if (!ro || path_normalize(cur, d, t->cwd[d], &drive, full)) { vfs_unlock(t->vfs); return 0; }
+    /* No link walk on ISO and other providers without reparse points.
+     * Leave expiry to the operation that can report it. Keep relative
+     * path joining below, including after a cross-volume hop. */
+    bool walk=ro->ops->reparse!=0;
+    if (walk && (vfs_ro_check_locked(t->vfs, d) ||
+        VFS_IO(t->vfs, ro->ops->root(ro, &node)))) { vfs_unlock(t->vfs); return 0; }
     const char *p = full + 1; char name[FS_NAME_BYTES]; size_t parent_end = 1, link_end = 0;
-    while (*p) {
+    while (walk && *p) {
         const char *start = p; unsigned n = 0;
         while (*p && *p != '/') { if (n + 1 >= sizeof(name)) { vfs_unlock(t->vfs); return 0; } name[n++] = *p++; }
         name[n] = 0;

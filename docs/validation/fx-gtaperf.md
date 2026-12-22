@@ -144,7 +144,10 @@ or the 33–50 ms frame budget on the T23.
 
 ## CRT caller sampler coverage (lead, at integration)
 
-The `[prof-hot] crt` caller sampler decodes the non-SSE2 `memmove`/`memcpy`/`memcmp` routines of the pinned msvcrt
-only. On the trial machine (Pentium III, no SSE2) that is the path the CRT takes. On an SSE2 processor `memmove`
-branches to a separate xmm routine outside the decoder's ranges, so its time is not attributed; add that range before
-profiling an SSE2 target. A lease with no `crt` line means either an unrecognised CRT or no sampled hit.
+The original sampler covered the Pentium III's scalar path. For fx-gtaload
+also follow Wine 10.0 [string.c](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/msvcrt/string.c)
+and the i386 PE. The relative branch at 4d057 leads to sse2_memmove,
+48218 through 48406. ESI and EDI are saved without an EBP frame.
+Both returns (482f4 and 48406) pop EDI then ESI. Check both sequences
+and report a failed CRT probe once per lease. A recognized CRT with zero
+samples has its own nonzero base and hits=0.

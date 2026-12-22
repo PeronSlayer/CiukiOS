@@ -69,7 +69,8 @@ void w32_thread_cleanup(struct proc_thread *t)
     w32_thread_objects_cleanup(t);
     while (t->w32_delivery) {
         struct w32_delivery *d = t->w32_delivery;
-        t->w32_delivery = d->next; kfree(d);
+        t->w32_delivery = d->next;
+        if (d != &t->first_delivery) kfree(d);
     }
 }
 

@@ -29,6 +29,7 @@ struct task *__wrap_task_create_kernel(const char *name,void (*fn)(void *),void 
 }
 uint64_t deadline_after_ms(uint32_t ms) { return fs_now_ms()+ms; }
 static unsigned physical_checks,physical_ejects;
+int atapi_poll_ready(struct ata_device *d) { CHECK(d); physical_checks++; return 0; }
 int atapi_ready(struct ata_device *d) { CHECK(d); physical_checks++; return 0; }
 int atapi_eject(struct ata_device *d) { CHECK(d); physical_ejects++; return 0; }
 static unsigned request_copies;

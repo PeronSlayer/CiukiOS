@@ -1935,17 +1935,26 @@ int cache_peek_fat(struct block_cache *c, struct blkdev *d, uint64_t lba, uint64
     unsigned offset=(unsigned)pos%512, left=bytes;
     int e=0;
     fs_lock_take(&c->lock);
-    if (stream) stream_begin_locked(c,stream,d,pos);
+    struct cache_block *used[CACHE_PEEK_BYTES/512+1];
+    unsigned count=0;
     for (unsigned i=0;left;i++) {
         struct cache_block *b=find(c,d,lba+i);
         if (!b || (b->busy && !b->dirty) || b->invalid) {
             *miss=i; e=-FS_EAGAIN; break;
         }
         unsigned n=512-offset; if (n>left) n=left;
+        if (stream) used[count++]=b;
         memcpy(dst,b->data+offset,n);
         dst+=n; left-=n; offset=0;
     }
-    if (stream) *window=stream_end_locked(stream,pos,bytes-left,!e);
+    /* A failed probe is retried by the blocking path. It neither cancelled
+     * the stream nor consumed the prefix. Credit a complete hit just once,
+     * including speculative tags, so the writer can refill the window. */
+    if (stream && !e) {
+        stream_begin_locked(c,stream,d,pos);
+        for (unsigned i=0;i<count;i++) prefetch_finish(c,used[i],true);
+        *window=stream_end_locked(stream,pos,bytes,true);
+    }
     fs_lock_drop(&c->lock); return e;
 }
 int cache_reservation_wait(struct cache_reservation *r) {

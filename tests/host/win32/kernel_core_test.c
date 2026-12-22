@@ -5,6 +5,9 @@
 #include <ciuki/kheap_limits.h>
 #include <strings.h>
 #include <stdarg.h>
+#include <time.h>
+static const double host_clock_scale=CLOCKS_PER_SEC;
+#undef CLOCKS_PER_SEC
 #define kmalloc fixture_kmalloc
 #define kzalloc fixture_kzalloc
 #define kfree fixture_kfree
@@ -232,7 +235,14 @@ static int counted_section_bind(struct uaddr *u,uint32_t va,uint32_t phys,uint32
 #undef ksnprintf
 #undef w32_log
 #include "../../../src/kernel/proc/win32/context.c"
+static unsigned dispatch_checks, dispatch_reads, dispatch_allocs;
+#define ua_range(...) (dispatch_checks++, ua_range(__VA_ARGS__))
+#define ua_read(...) (dispatch_reads++, ua_read(__VA_ARGS__))
+#define kzalloc(...) (dispatch_allocs++, kzalloc(__VA_ARGS__))
 #include "../../../src/kernel/proc/win32/exception.c"
+#undef kzalloc
+#undef ua_read
+#undef ua_range
 #include "../../../src/kernel/proc/win32/pe.c"
 /* This unity seam includes process.c first, so loader.c's weak declaration
  * of proc_update_image_used (fx-updateux) follows its definition. Both
@@ -2104,6 +2114,106 @@ static void test_safedisc_r9_unmap_races(struct proc_thread *t)
          "ends; the writer answers 299 at once for a view being unmapped or shared, waits for another "
          "task's pin holding no pin of the range (an unmap meanwhile ends), and stops waiting for a process stop");
 }
+static uint64_t fixture_cpu;
+uint64_t cpu_path_clock(void) { return fixture_cpu; }
+static unsigned window_lines;
+static char cpu_text[4096];
+static void capture_window(const char *line)
+{
+    if (!strstr(line,"[win32] cpu-window ")) return;
+    CHECK((host_flags & 0x200u) && strlen(line)<240);
+    CHECK(strlen(cpu_text)+strlen(line)+1<sizeof(cpu_text));
+    strcat(cpu_text,line);
+    window_lines++;
+}
+static void test_cpu_window(struct proc_thread *t, struct trap_frame tf)
+{
+    struct w32_cpu_window *w=&t->process->w32->cpu;
+    CHECK(w->fixed[W32_CPU_SEH].count==5*4096);
+    w32_cpu_drain(t->process->w32,0);
+    uint64_t saved_ticks=g_ticks, saved_start=t->task->syscall_cpu;
+    uint32_t saved_flags=t->task->w32_call_words[3];
+    struct proc_thread peer={.process=t->process,.task=t->task,.tid=t->tid+1};
+    /* No lease or previous thread activity required. The fixture trap
+     * dispatcher just returns, as for a resolved page fault. */
+    fixture_cpu=17;
+    tf.vector=14;
+    proc_trap_dispatch(&tf);
+    tf.cs=0x08;
+    proc_trap_dispatch(&tf);
+    CHECK(w->fixed[W32_CPU_PF].count==1);
+    w32_cpu_trap(t,1,16);w32_cpu_trap(&peer,1,15);
+    w32_cpu_trap(t,3,14);w32_cpu_trap(t,6,14);w32_cpu_trap(t,13,14);
+    CHECK(w->fixed[W32_CPU_DB].count==2 && w->fixed[W32_CPU_DB].cycles==3);
+    const uint8_t rd[]={0x66,0x0f,0x21,0xc0},wr[]={0x0f,0x23,0xc0};
+    CHECK(w32_debug_move(rd,sizeof(rd))==1 && w32_debug_move(wr,sizeof(wr))==2 &&
+          !w32_debug_move(rd,3));
+    for (unsigned i=0;i<2;i++) {
+        /* MOV DR on a normal page and at its very end. Both still deliver
+         * the privileged-instruction fault at the original address. */
+        struct trap_frame gp=tf;
+        gp.cs=0x1b; gp.vector=13; gp.eip=t->teb+(i ? PAGE_SIZE-sizeof(wr) : 2048);
+        CHECK(!ua_write(t->process->memory,gp.eip,i ? wr : rd,i ? sizeof(wr) : sizeof(rd)));
+        uint32_t pc=gp.eip;
+        struct w32_frame frame;
+        dispatch_reads=0;
+        CHECK(w32_fault(&gp,0) && t->w32_delivery && gp.eip==t->process->w32_dispatcher);
+        CHECK(i ? dispatch_reads>=3 : dispatch_reads==1);
+        CHECK(!ua_read(t->process->memory,&frame,gp.user_esp,sizeof(frame)));
+        CHECK(frame.exception.code==W32_EXCEPTION_PRIVILEGED && frame.exception.address==pc);
+        CHECK(w32_continue(t,&gp,&frame.context) && gp.eip==pc && !t->w32_delivery);
+    }
+    CHECK(w->fixed[W32_CPU_DR_READ].count==1 && w->fixed[W32_CPU_DR_WRITE].count==1);
+    t->task->syscall_cpu=15;t->task->w32_call_words[3]=0x10010;
+    w32_cpu_call(t,W32_CONTEXT,W32_CTX_GET);w32_cpu_call(&peer,W32_CONTEXT,W32_CTX_SET);
+    w32_cpu_call(t,W32_VM_PROTECT,0);w32_cpu_call(t,W32_VM_QUERY,0);
+    w32_cpu_call(t,W32_DIAGNOSTIC,5);w32_cpu_call(&peer,W32_NATIVE_DIAGNOSTIC,CIUKI_SYS_DEVCTL);
+    CHECK(w->fixed[W32_CPU_GET_DR].cycles==2 && w->fixed[W32_CPU_SET_DR].count==1);
+    for(unsigned i=0;i<32;i++) w32_cpu_call(t,W32_SYSTEM,i);
+    CHECK(w->used==32 && w->fixed[W32_CPU_OTHER].count==2);
+    void (*saved)(const char *)=on_klog_line;
+    on_klog_line=capture_window;
+    g_ticks+=1000;
+    w32_cpu_poll();
+    CHECK(window_lines && strstr(cpu_text,"DB.0.0 count=2 us=3000") && strstr(cpu_text,"PF.0.0 count=1 us=0") &&
+          strstr(cpu_text,"VirtualProtect.0.0 count=1 us=2000") && strstr(cpu_text,"VirtualQuery.0.0 count=1 us=2000") &&
+          strstr(cpu_text,"Diagnostic.11.5 count=1 us=2000") && strstr(cpu_text,"DeviceControl.") &&
+          strstr(cpu_text,"Other.0.0 count=2 us=4000"));
+    unsigned first=window_lines;
+    w32_cpu_poll(); CHECK(window_lines==first && !w->active);
+    w32_cpu_call(t,W32_DIAGNOSTIC,5);
+    g_ticks+=1000; w32_cpu_poll();
+    CHECK(window_lines==first && !w->active && !w->used);
+    /* One tick per ms here. Neither a fixed class nor the call reaches
+     * 50 ms alone. The quiet window must also reset the counters. */
+    fixture_cpu=50;
+    for (unsigned ms=49;ms<=50;ms++) {
+        w32_cpu_event(t,W32_CPU_QUERY,30);
+        t->task->syscall_cpu=70-ms;
+        w32_cpu_call(t,W32_DIAGNOSTIC,5);
+        g_ticks+=1000; w32_cpu_poll();
+        CHECK(window_lines==first+(ms==50));
+    }
+    CHECK(strstr(cpu_text,"VirtualQuery.0.0 count=1 us=20000") &&
+          strstr(cpu_text,"Diagnostic.11.5 count=1 us=30000"));
+    for (unsigned key=W32_CPU_DB; key<=W32_CPU_SEH; key++) {
+        first=window_lines;
+        for (unsigned n=999;n<=1000;n++) {
+            for (unsigned i=0;i<n;i++) w32_cpu_event(t,key,fixture_cpu);
+            g_ticks+=1000; w32_cpu_poll();
+            CHECK(window_lines==first+(n==1000));
+        }
+    }
+    first=window_lines;
+    for (unsigned i=0;i<1000;i++) w32_cpu_event(t,W32_CPU_DR_READ,fixture_cpu);
+    g_ticks+=1000; w32_cpu_poll(); CHECK(window_lines==first);
+    w32_cpu_trap(t,1,49);
+    w32_cpu_drain(t->process->w32,0); /* exit retains even a cheap event */
+    CHECK(window_lines==first+1 && strstr(cpu_text,"DB.0.0 count=1 us=1000"));
+    on_klog_line=saved;
+    t->task->w32_call_words[3]=saved_flags;t->task->syscall_cpu=saved_start;
+    fixture_cpu=0;g_ticks=saved_ticks;w->start=(uint32_t)g_ticks;
+}
 static void test_spawn_exceptions(void)
 {
     proc_init();make_pe(pe_data,false);make_pe(loader_data,true);
@@ -2168,6 +2278,28 @@ static void test_spawn_exceptions(void)
     struct trap_frame tf={.vector=6,.gs=0x23,.fs=0x4b,.es=0x23,.ds=0x23,.cs=0x1b,.user_ss=0x23,.eip=0x401000,.user_esp=t->stack_base+t->stack_bytes-32,.eflags=0x202};
     struct ciuki_w32_context ctx;w32_context_capture(&ctx,&tf);fpu_w32_export(t->task,&ctx);
     struct ciuki_w32_exception exc={.code=W32_EXCEPTION_ILLEGAL,.address=tf.eip};
+    /* Same resident instruction, stack and saved state for each round trip.
+     * The host clock is evidence only. Check the work and the restored frame. */
+    const unsigned vectors[] = {1, 3, 6, 13, 14};
+    for (unsigned v=0; v<ARRAY_SIZE(vectors); v++) {
+        struct trap_frame trial=tf;
+        trial.vector=vectors[v];
+        dispatch_checks=dispatch_reads=dispatch_allocs=0;
+        const unsigned runs=4096;
+        clock_t begin=clock();
+        for (unsigned i=0; i<runs; i++) {
+            CHECK(w32_fault(&trial,0) && trial.eip==p->w32_dispatcher && t->w32_delivery);
+            CHECK(w32_continue(t,&trial,&ctx) && !t->w32_delivery &&
+                  trial.eip==tf.eip && trial.user_esp==tf.user_esp);
+        }
+        clock_t elapsed=clock()-begin;
+        CHECK(!dispatch_allocs && dispatch_checks==runs*(trial.vector==13?3:2) &&
+              dispatch_reads==(trial.vector==13?runs:0));
+        printf("dispatch vector=%u runs=%u checks=%u reads=%u allocs=%u ns=%.1f\n",
+               trial.vector,runs,dispatch_checks/runs,dispatch_reads/runs,dispatch_allocs/runs,
+               elapsed*1e9/host_clock_scale/runs);
+    }
+    test_cpu_window(t,tf);
     w32_deliver(t,&tf,&exc,&ctx);CHECK(t->w32_delivery&&!t->in_handler&&tf.eip==p->w32_dispatcher);
     w32_deliver(t,&tf,&exc,&ctx);CHECK(t->w32_delivery->next);
     CHECK(w32_continue(t,&tf,&ctx)&&t->w32_delivery);CHECK(w32_continue(t,&tf,&ctx)&&!t->w32_delivery&&tf.eip==0x401000);
@@ -2187,6 +2319,29 @@ static void test_spawn_exceptions(void)
     CHECK(t->w32_delivery&&!t->w32_delivery->emergency&&tf.user_esp>=guard&&tf.user_esp<guard+4096);
     CHECK(t->stack_guard==guard-4096&&t->stack_limit==guard);
     CHECK(w32_continue(t,&tf,&ctx)&&!t->w32_delivery);
+    /* Clearing this guard succeeds, but committing its successor cannot.
+     * The new frame fits on the now writable page. Keep emergency space
+     * available for a nested stack exception. */
+    {
+        guard=t->stack_guard;
+        tf.user_esp=guard+PAGE_SIZE+64;
+        uint32_t sp=(tf.user_esp-sizeof(struct w32_frame))&~15u;
+        unsigned waits=commit_waits;
+        CHECK(commit_limit<0 && !commit_swap && !commit_growable);
+        ua_spare_trim(); /* Spare pages already carry their own commit credit. */
+        CHECK(!p->memory->spares);
+        commit_limit=commit_total();
+        dispatch_checks=0;
+        w32_deliver(t,&tf,&exc,&ctx);
+        commit_limit=-1;
+        CHECK(commit_waits>waits && t->stack_guard==guard);
+        CHECK(ua_find(p->memory,guard-PAGE_SIZE)->w32_state==W32_MEM_RESERVE);
+        CHECK(t->w32_delivery && !t->w32_delivery->emergency && tf.user_esp==sp);
+        CHECK(dispatch_checks==3);
+        CHECK(w32_continue(t,&tf,&ctx) && !t->w32_delivery);
+        CHECK(!ua_w32_change(p->memory,guard,PAGE_SIZE,W32_VM_PROTECT,
+                             W32_PAGE_READWRITE|W32_PAGE_GUARD,0,true));
+    }
     /* fx-safedisc round 7: w32_fault on int 2Dh/2Eh, delivered through the
      * dispatcher frame; an NT-version process only. */
     {

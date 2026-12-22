@@ -20,6 +20,7 @@ struct w32_object *w32_objects;
 static struct w32_object *thread_objects;
 struct kwait w32_changed;
 static struct w32_process *w32_processes;
+#include "cpu_window.inc"
 #pragma weak w32_status_process
 #pragma weak w32_status_forget
 #pragma weak w32_status_unmap
@@ -181,6 +182,7 @@ int w32_process_init(struct process *p)
     s->identity->u.process.info->creation_time = w32_system_time();
     s->owner = p;
     s->priority_class=0x20;
+    s->cpu.start = (uint32_t)g_ticks;
     s->next = w32_processes;
     w32_processes = s;
     p->w32 = s;
@@ -974,6 +976,7 @@ void w32_process_cleanup(struct process *p)
             w32_free(p->w32->chunks[c], 64 * sizeof(struct w32_handle_entry));
         }
     if (w32_file_load_exit) w32_file_load_exit(p);
+    w32_cpu_drain(p->w32, 0);
     if (w32_status_unmap) w32_status_unmap(p);   /* fx-q3msg */
     struct w32_process **at = &w32_processes;
     while (*at && *at != p->w32)

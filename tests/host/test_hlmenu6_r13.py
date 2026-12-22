@@ -24,10 +24,11 @@ def page_source(source):
     # caller lies past the prelude, so the unit references it here, in the
     # revisions that have it (-Wunneeded-internal-declaration under -Werror).
     keep = '(void)wine_text_match;' if 'static bool wine_text_match(' in helpers else ''
+    paint = section('void __attribute__((weak)) w32_paint_blocked(', 'void w32_diagnostic_record(')
     return (section('struct w32_profile_modules {', 'struct w32_diagnostic_state {') +
             helpers +
             section('static void profile_refresh(', 'static void demand_lost(') +
-            section('void __attribute__((weak)) w32_paint_blocked(', 'void w32_diagnostic_record(') +
+            paint.partition('static void texture_record(')[0] +
             prefix + '    (void)p;(void)diag_token;' + keep + '\n}\n')
 
 

@@ -12,7 +12,7 @@ struct lease_cpu_window {
     uint64_t calls,wall_ms,faults,barriers,barrier_us;
     uint32_t user_ms,kernel_ms;
     uint32_t crt_base;
-    bool crt_checked;
+    bool crt_checked, crt_failed, crt_reported;
     uint32_t reads,writes,seeks,flushes,action,flags;
     char leaf[48];
 };
@@ -234,9 +234,17 @@ static __attribute__((unused)) void lease_crt_sample(const struct task *t,uint32
     if (!lease_cpu.active || !lease_cpu.crt_base || !t->process || t->process->pid!=lease_cpu.pid) return;
     uint32_t rva=pc-lease_cpu.crt_base,delta=0;
     bool copy=rva>=0x4c180 && rva<0x4c18b;
-    bool move=rva>=0x4d050 && rva<=0x4d2b3;
+    bool sse2=rva>=0x48218 && rva<=0x48406;
+    bool move=sse2 || (rva>=0x4d050 && rva<=0x4d2b3);
     if (copy) {
         if (rva>=0x4c183 && rva<0x4c186) delta=4;
+    } else if (sse2) {
+        /* Wine 10 string.c, sse2_memmove. Both copy directions have
+         * their own pop edi / pop esi / ret. The second body starts
+         * just after the first ret, with both registers still saved. */
+        uint32_t ret=rva<=0x482f4 ? 0x482f4 : 0x48406;
+        if (rva<0x4821a) delta=4*(rva-0x48218);
+        else delta=rva>=ret-2 ? 4*(ret-rva) : 8;
     } else {
         if (!move && (rva<0x4ced0 || rva>0x4d043)) return;
         uint32_t push=move ? 0x4d05d : 0x4ced2,ret=move ? 0x4d2b3 : 0x4d043;
@@ -363,7 +371,12 @@ void lease_perf_syscall(uint32_t pid,uint64_t elapsed,uint32_t operation,uint32_
     if (probe) {
         uint32_t base=w32_profile_crt(pid);
         f=irq_save();
-        if (lease_cpu.active && lease_cpu.pid==pid && lease_cpu.token==probe) lease_cpu.crt_base=base;
+        if (lease_cpu.active && lease_cpu.pid==pid && lease_cpu.token==probe) {
+            lease_cpu.crt_base=base;
+            /* A poll can fall inside the probe. Publish failure only when
+             * the probe returns, and keep retrying on later windows. */
+            lease_cpu.crt_failed=!base;
+        }
         irq_restore(f);
     }
     /* fx-hlfps: the hot list's names, in this process's own context. */
@@ -672,7 +685,7 @@ static void lease_prof_report(uint32_t pid,struct lease_prof_window *p)
 }
 static void lease_crt_report(const struct lease_cpu_window *w,struct lease_prof_window *p,uint64_t end)
 {
-    if (!w->crt_base && !p->crt_hits && !p->crt_missed) return;
+    if (!w->crt_base && !p->crt_hits && !p->crt_missed && (!w->crt_failed || w->crt_reported)) return;
     klog_periodic("[prof-hot] pid=%u crt=%08x window_ms=%llu hits=%u missed=%u",
         w->pid,w->crt_base,end-w->start,p->crt_hits,p->crt_missed);
     for (unsigned rank=1;rank<=8;rank++) {
@@ -697,7 +710,8 @@ static void lease_perf_poll(void)
     cpu_account();
     struct lease_cpu_window w=lease_cpu;
     lease_cpu=(struct lease_cpu_window){.pid=w.pid,.desktop=w.desktop,.token=w.token,
-        .generation=w.generation,.active=w.active,.start=end,.crt_base=w.crt_base};
+        .generation=w.generation,.active=w.active,.start=end,.crt_base=w.crt_base,
+        .crt_reported=w.crt_reported || w.crt_failed};
     static struct lease_prof_window prof;
     prof=lease_prof;
     memset(&lease_prof,0,sizeof(lease_prof));   /* in place: the window holds the 8 KiB region table */

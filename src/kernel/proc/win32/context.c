@@ -139,6 +139,13 @@ static unsigned skip_prefix(const uint8_t *code, unsigned bytes)
         code[i] == 0x26 || code[i] == 0x64 || code[i] == 0x65)) i++;
     return i;
 }
+/* Only classify the attempted instruction. Never read or change DR state. */
+unsigned w32_debug_move(const uint8_t *code, unsigned bytes)
+{
+    unsigned i = skip_prefix(code, bytes);
+    if (i + 2 >= bytes || code[i] != 0x0f) return 0;
+    return code[i+1] == 0x21 ? 1 : code[i+1] == 0x23 ? 2 : 0;
+}
 bool w32_sysenter(const uint8_t *code, unsigned bytes)
 {
     unsigned i = skip_prefix(code, bytes);

@@ -23,6 +23,7 @@ struct disk {
     uint64_t commands, sectors, writes, speculative;
     uint64_t last_lba, data_commands; uint32_t last_count;
     uint8_t *fat;
+    unsigned fat_commands, fat_fetches[32];
     _Atomic(bool) hold, entered;
     bool fail_write, replace_media;
     /* fx-ataerr round 2: a bad sector (the prefix before it is reported as
@@ -43,6 +44,7 @@ static int disk_read(struct blkdev *d,uint64_t lba,uint32_t n,void *buf) {
     }
     atomic_store(&m->entered,true);
     while (atomic_load(&m->hold)) { struct timespec t={0,100000}; nanosleep(&t,0); }
+    if (m->fat && lba>=1 && lba<33) m->fat_commands++;
     if (m->fat && lba>=33) m->data_commands++;
     if (blk_request_failfast && blk_request_failfast()) m->failfast_reads++;
     if (m->bad_set && m->bad>=lba && m->bad-lba<n) {
@@ -52,7 +54,10 @@ static int disk_read(struct blkdev *d,uint64_t lba,uint32_t n,void *buf) {
         return -FS_EIO;
     }
     for (unsigned i=0;i<n;i++) {
-        if (m->fat && lba+i>=1 && lba+i<33) memcpy((uint8_t *)buf+i*512,m->fat+(lba+i-1)*512,512);
+        if (m->fat && lba+i>=1 && lba+i<33) {
+            m->fat_fetches[lba+i-1]++;
+            memcpy((uint8_t *)buf+i*512,m->fat+(lba+i-1)*512,512);
+        }
         else memset((uint8_t *)buf+i*512,pattern(lba+i),512);
     }
     if (m->replace_media) { m->replace_media=false; d->media_generation++; }
@@ -214,6 +219,53 @@ static void fat_sequential(unsigned bytes) {
     printf("TRACE C4 FAT sequential read_bytes=%u baseline_commands=%llu commands=%llu factor=%.3f data_commands=%llu/%llu EOF_bytes=%u\n",
         bytes,(unsigned long long)commands[0],(unsigned long long)commands[1],(double)commands[0]/commands[1],
         (unsigned long long)data_commands[0],(unsigned long long)data_commands[1],MIB);
+}
+/* fx-gtaload: one verified FAT sector maps 128 consecutive 4 KiB reads. */
+static void long_chain(void) {
+    struct block_cache c; struct disk m; struct cache_stream s={0}; init_disk(&m);
+    m.fat=calloc(32,512); CHECK(m.fat);
+    enum { first=128, clusters=10*MIB/4096 };
+    for (unsigned i=0;i<clusters;i++)
+        fs_wr32(m.fat+(first+i)*4,i+1==clusters ? 0x0fffffffu : first+i+1);
+    CHECK(!cache_init(&c,8*MIB) && !cache_adaptive_enable(&c,28672));
+    struct fat_volume v={.cache=&c,.dev=&m.dev,.sectors=m.dev.capacity,.reserved=1,
+        .fat_sectors=32,.data_sector=33,.clusters=4094,.type=32,.spc=8,.fats=1,.mounted=true};
+    struct fat_entry file={.first=first,.size=10*MIB,.chain_generation=1};
+    uint8_t buf[4096]; size_t done; struct fat_cursor cursor={0};
+    struct fs_read_evidence ev={0}; struct vfs_request req={.read_evidence=&ev,.deadline=UINT64_MAX};
+    struct fs_request_scope scope; fs_request_enter(&scope,&req);
+    unsigned cached=0;
+    for (unsigned off=0;off<file.size;off+=sizeof(buf)) {
+        /* Native reads try the namespace-only probe before the blocking
+         * path. A miss must leave the pending stream intact. */
+        struct fat_volume peek=v; peek.cache_only=true; peek.cache_work=FAT_CACHED_BUDGET; peek.cache_progress=true;
+        struct fat_cursor saved=cursor;
+        int e=fat_read_stream(&peek,&file,off,buf,sizeof(buf),&done,&s,&cursor);
+        if (e) {
+            CHECK(e==-FS_EAGAIN); cursor=saved;
+            CHECK(!fat_read_stream(&v,&file,off,buf,sizeof(buf),&done,&s,&cursor));
+        } else cached++;
+        CHECK(done==sizeof(buf));
+        for (unsigned i=0;i<done;i++) CHECK(buf[i]==pattern(33+(first-2)*8+(off+i)/512));
+        while (cache_prefetch_tick(&c)) { }
+    }
+    fs_request_leave(&scope);
+    printf("FAT32 10 MiB links=%u fat_reads=%u fat_commands=%u data_commands=%llu speculative=%llu cached=%u window=%u useful=%llu\n",
+        ev.chain_steps,ev.fat_reads,m.fat_commands,(unsigned long long)m.data_commands,(unsigned long long)m.speculative,
+        cached,s.window_bytes,(unsigned long long)s.useful);
+    for (unsigned i=first/128;i<(first+clusters)/128;i++) CHECK(m.fat_fetches[i]==1);
+    CHECK(m.fat_commands<=2);
+    CHECK(ev.fat_reads==clusters/128 && s.window_bytes==65536 && s.useful && m.speculative && m.data_commands<clusters/4);
+    uint64_t before=m.speculative;
+    for (unsigned i=0;i<128;i++) {
+        unsigned off=((i*479u)%clusters)*4096;
+        CHECK(!fat_read_stream(&v,&file,off,buf,sizeof(buf),&done,&s,&cursor) && done==sizeof(buf));
+        CHECK(!s.pending && !s.window_bytes && !cache_prefetch_tick(&c));
+        CHECK(buf[0]==pattern(33+(first-2)*8+off/512));
+    }
+    CHECK(m.speculative==before);
+    cache_stream_close(&s); cache_destroy(&c); free(m.fat); end_disk(&m);
+    puts("PASS FAT32 128 scattered reads, no speculative command");
 }
 /* A ZIP directory uses many tiny reads. When data is warm, no speculative
  * tags remain, but the planner must still advance a window at a time.
@@ -666,8 +718,10 @@ static void prefetch_partial(void) {
     puts("PASS fx-ataerr round 2 prefetch: speculative reads are failfast; the blocks before a bad sector stay cached, the bad one is read on demand");
 }
 int main(int argc,char **argv) {
+    setvbuf(stdout,0,_IONBF,0);
     if (argc==2 && !strcmp(argv[1],"--warm-archive")) { warm_archive(); return 0; }
-    CHECK(argc==2); setvbuf(stdout,0,_IONBF,0);
+    CHECK(argc==2);
+    long_chain();
     performance_settings(); global_reclaim_hook(); profiles(); dirty_prefetch_hit(); policy_edges(); speculative_cap(); sequential(4096); sequential(16384); fat_sequential(4096); fat_sequential(16384); warm_archive(); same_stream_join(); cancellation(); random_reads(); prefetch_partial(); vfs_eof(argv[1]); vfs_close_retirement(argv[1]);
     puts("PASS C4 adaptive cache and stream read-ahead");
     return 0;

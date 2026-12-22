@@ -46,6 +46,7 @@ bool w32_profile_symbol(uint32_t pid, uint32_t address, char module[64], uint32_
     if (!strcmp(m, "user32.dll")) { strcpy(function, "u32_root"); *offset = address - 0x76012000u; }
     return true; /* hl.exe: known module, no table */
 }
+static unsigned missing_crt;
 void klog_periodic(const char *format, ...)
 {
     assert(!in_irq);
@@ -55,6 +56,7 @@ void klog_periodic(const char *format, ...)
     va_end(ap);
     assert(n > 0 && n < 240);
     if (strncmp(line, "[prof-hot] ", 11)) return;
+    if (strstr(line,"crt=00000000")) { missing_crt++; return; }
     assert(hot < 64);
     strcpy(lines[hot++], line);
     puts(line);
@@ -110,6 +112,7 @@ int main(void)
     lease_perf_charge(&a, 1000);
     /* Nothing before ten seconds; no name is asked in the IRQ or the worker. */
     for (unsigned s = 0; s < 9; s++) { second(0); call(62); }
+    assert(missing_crt==1);
     assert(!hot && !symbols && lease_hot.state == LEASE_HOT_IDLE);
     second(0);
     assert(!hot && lease_hot.state == LEASE_HOT_PENDING && lease_hot.tid == 109 && lease_hot.n == 3);
@@ -160,6 +163,7 @@ int main(void)
     g_ticks += 20000;
     lease_perf_poll();
     assert(hot == 21);
+    assert(missing_crt==1);
     /* A second lease. The pinned CRT is relocated, and memcpy tail jumps
      * to memmove. Each interruption has the same entry ESP. */
     crt=0x74000000;
@@ -203,7 +207,27 @@ int main(void)
     in_irq=0;
     second(0);
     assert(hot==40 && strstr(lines[31],"hits=128 missed=3"));
+    in_irq=1;
+    return_pc=0x00412345;
+    unsigned sse2_before=reads;
+    const uint32_t sse2[][2]={{0x48218,0},{0x48219,4},{0x4821a,8},{0x482f2,8},
+        {0x482f3,4},{0x482f4,0},{0x482f5,8},{0x48304,8},{0x48404,8},{0x48405,4},{0x48406,0}};
+    for(unsigned i=0;i<sizeof(sse2)/sizeof(sse2[0]);i++)
+        lease_crt_sample(&a,crt+sse2[i][0],stack_word-sse2[i][1],0);
+    lease_crt_sample(&a,crt+0x48217,stack_word,0);
+    lease_crt_sample(&a,crt+0x48407,stack_word,0);
+    in_irq=0;
+    assert(reads==sse2_before+11);
+    second(0);
+    assert(strstr(lines[40],"hits=11 missed=0") && strstr(lines[41],"memmove=11"));
     lease_perf_end(2);
+    crt=0;
+    lease_perf_begin(62,9,3,1);
+    second(0);
+    assert(missing_crt==1); /* no probe yet */
+    call(62);second(0);call(62);second(0);
+    assert(missing_crt==2);
+    lease_perf_end(3);
     puts("PASS per-second CRT top eight, exact caller PCs, frame offsets and refused reads");
     puts("PASS fx-hlfps 10-second hot list: busiest thread, names in the process's own call, 2 s fallback, bounded, lease end");
     return 0;

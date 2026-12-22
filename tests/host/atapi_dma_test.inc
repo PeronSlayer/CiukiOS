@@ -107,6 +107,7 @@ static struct ata_device *pdma_fresh(struct packet_fake *f, bool enabled)
     d->eh.xfer.udma_mask=enabled ? 0x07 : 0; d->eh.xfer.dma=enabled;
     return d;
 }
+static void unexpected_dma_sleep(void) { CHECK(!"fixed sleep during READ(10)"); }
 static void test_atapi_dma_reads(void)
 {
     struct packet_fake f; static uint8_t data[65536+32]; uint32_t done;
@@ -117,7 +118,11 @@ static void test_atapi_dma_reads(void)
         uint8_t p[12]={0x28,0,0,0,0,7,0,0,(uint8_t)blocks};
         memset(data,0xa5,sizeof(data)); uint64_t start=g_ticks;
         unsigned sleeps=schedules;
+        uint32_t edges=d->channel->irq_sequence;
+        on_sleep=unexpected_dma_sleep;
         CHECK(!atapi_packet(d,p,sizeof(p),data,blocks*2048,&done));
+        on_sleep=0;
+        CHECK(d->channel->irq_sequence==edges+1);
         CHECK(done==blocks*2048 && data[blocks*2048]==0xa5);
         for (unsigned i=0;i<blocks*2048;i++) if (data[i]!=packet_data_byte(i)) { CHECK(data[i]==packet_data_byte(i)); break; }
         CHECK(f.dma_starts==1 && f.dma_transfers==1 && f.cdb_complete_at_start && !f.data_words);

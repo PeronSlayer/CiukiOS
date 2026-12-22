@@ -206,6 +206,7 @@ struct fs_ro_volume {
     struct blkdev *dev;
     uint64_t start, sectors;
     uint32_t mount_generation, view_count, names_omitted;
+    uint32_t view_builds, lookups, lookup_ticks; /* cumulative since mount */
     uint64_t volume_identity; /* ISO PVD identity, not the mount generation */
     uint32_t volume_serial;   /* Windows 9x ISO checksum; zero is valid. */
     bool volume_serial_valid;

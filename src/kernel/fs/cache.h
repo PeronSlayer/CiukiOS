@@ -335,7 +335,7 @@ uint32_t cache_pending_frees(struct block_cache *, struct blkdev *, uint64_t, ui
 int cache_reservation_wait(struct cache_reservation *);
 int cache_peek(struct block_cache *, struct blkdev *, uint64_t lba, void *sector);
 /* A private FAT relay only. On miss discard the relay, including any prefix. */
-#define CACHE_PEEK_BYTES 2048u
+#define CACHE_PEEK_BYTES 4096u
 int cache_peek_fat(struct block_cache *, struct blkdev *, uint64_t lba, uint64_t pos,
                    void *relay, unsigned bytes, unsigned *miss, struct cache_stream *, uint32_t *window);
 void cache_release(struct cache_reservation *);

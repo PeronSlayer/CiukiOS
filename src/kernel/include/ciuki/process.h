@@ -39,7 +39,11 @@ bool proc_priority_nice_step(int nice_value, int *step);
 bool proc_priority_step_nice(int relative, int *nice_value);
 enum task_prio proc_priority_kind(uint32_t priority_class, int relative);
 struct security_subject;
-struct w32_delivery;
+struct w32_delivery {
+    struct w32_delivery *next;
+    uint32_t flags;
+    bool emergency;
+};
 struct w32_process;
 struct w32_thread;
 struct w32_object;
@@ -112,6 +116,7 @@ struct proc_thread {
     uint32_t tid, slot, value, tls, stack_base, stack_bytes;
     uint32_t teb, emergency, stack_limit, stack_guard, w32_reserve;
     struct w32_delivery *w32_delivery;
+    struct w32_delivery first_delivery;
     struct w32_thread *w32;
     struct process *process;
     struct process *launch_loading; /* provisional child for this thread's spawn I/O */

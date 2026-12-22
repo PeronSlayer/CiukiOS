@@ -8,6 +8,7 @@
 #include <stdarg.h>
 #include <string.h>
 #include "../../../src/kernel/proc/win32/latency.h"
+void w32_cpu_call(struct proc_thread *t,uint32_t op,uint32_t a) { (void)t;(void)op;(void)a; }
 struct task *g_current;
 volatile uint64_t g_ticks;
 static struct proc_thread thread;

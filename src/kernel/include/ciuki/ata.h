@@ -142,6 +142,12 @@ struct ata_device {
     uint8_t last_sense_bytes;
     uint32_t passthrough_refused[8];
     uint32_t passthrough_admin[8];
+    /* fx-gtaload review r3: a process disabled media change notification
+     * on this unit (IOCTL_STORAGE_MCN_CONTROL, media_cd.c, written under
+     * cd_removal_mutex). The optical poll then skips the slot, so a mount
+     * check probes the unit again (TEST UNIT READY) instead of trusting the
+     * published state, as NT CDFS CdVerifyVcb does on every create. */
+    volatile bool mcn_off;
 };
 
 /* Pinned until reboot/quiescence; no allocation or work in the IRQ handler.
@@ -183,6 +189,8 @@ struct ata_channel {
     gen_t request_generation;
     volatile gen_t irq_generation;
     volatile uint32_t irq_sequence;
+    uint32_t media_polls, poll_deferred, poll_forced, packet_wait_ms;
+    bool polling;
     volatile uint8_t irq_status;
     uint64_t commands;
     int claims[3];
@@ -271,6 +279,7 @@ uint64_t ata_command_count(void);   /* real devices only */
 int atapi_packet(struct ata_device *, const uint8_t *packet, unsigned packet_length,
                  void *buffer, uint32_t capacity, uint32_t *done);
 int atapi_ready(struct ata_device *); /* new transaction, never retry a read */
+int atapi_poll_ready(struct ata_device *); /* -FS_EBUSY defers a background poll */
 int atapi_eject(struct ata_device *);
 int atapi_start(struct ata_device *);
 /* f5-12B2 CD-audio packet paths (src/kernel/drivers/optical_cd.c), MMC-3

@@ -145,8 +145,14 @@ struct cd_file_control {
     uint32_t slot, secure, mcn;
 };
 static struct cd_file_control *cd_files;
+/* Mirror the slot's MCN count into the unit for atapi_check_block, which
+ * runs under VFS holds and must not take cd_removal_mutex. Callers hold it. */
+static void cd_mcn_publish(unsigned slot){
+    if(cd_removal[slot].device)cd_removal[slot].device->mcn_off=cd_removal[slot].mcn!=0;
+}
 static void cd_lock_device(unsigned slot,struct ata_device *d){
     if(cd_removal[slot].device!=d){
+        if(cd_removal[slot].device&&cd_removal[slot].mcn)cd_removal[slot].device->mcn_off=false;
         memset(&cd_removal[slot],0,sizeof(cd_removal[slot]));cd_removal[slot].device=d;
     }
 }
@@ -203,7 +209,7 @@ int media_cd_file_devctl(struct file_description *file,struct storage *s,uint32_
     uint32_t next=*total;
     if(r.action)next++;else if(own&&*own)next--;
     if(op==MEDIA_CD_EJECTION)e=cd_prevent(r.slot,d,next || cd_removal[r.slot].count);
-    if(!e){*total=next;if(own){if(r.action)(*own)++;else if(*own)(*own)--;}}
+    if(!e){*total=next;if(own){if(r.action)(*own)++;else if(*own)(*own)--;}cd_mcn_publish(r.slot);}
 end:kmutex_unlock(&cd_removal_mutex);return e;
 }
 /* Final native-description release covers process exit and dup/inheritance.
@@ -217,7 +223,7 @@ void media_cd_description_close(struct file_description *file){
         if(f->file!=file){at=&f->next;continue;}
         *at=f->next;unsigned slot=f->slot;
         if(cd_removal[slot].device==f->device){
-            cd_removal[slot].secure-=f->secure;cd_removal[slot].mcn-=f->mcn;
+            cd_removal[slot].secure-=f->secure;cd_removal[slot].mcn-=f->mcn;cd_mcn_publish(slot);
             int e=cd_prevent(slot,f->device,cd_removal[slot].secure || cd_removal[slot].count);
             if(e)klog("[optical] class-unlock slot=%u result=%d",slot,e);
         }

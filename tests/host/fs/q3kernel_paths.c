@@ -175,7 +175,9 @@ static void bounds(void) {
     for (unsigned i = 0; i < sizeof(none) / sizeof(none[0]); i++) CHECK(!costs[none[i]].max_runs);
     CHECK(costs[K_READ].max_runs == 1 && costs[K_WRITE].max_runs == 1);         /* the relay only */
     static const enum kind named[] = {K_MKDIR, K_PROBE, K_OPEN, K_ATTR};
-    for (unsigned i = 0; i < sizeof(named) / sizeof(named[0]); i++) CHECK(costs[named[i]].max_runs == 1); /* names */
+    /* fx-hlperf4 split the per-call name buffers (input, pair, second pair)
+     * below KHEAP_MAX_REQUEST: a named call takes no contiguous run. */
+    for (unsigned i = 0; i < sizeof(named) / sizeof(named[0]); i++) CHECK(!costs[named[i]].max_runs);
     /* Ordinary metadata is cache acceptance; only an explicit flush drains it. */
     static const enum kind clean[] = {K_MKDIR, K_PROBE, K_SEEK, K_READ, K_READ_SMALL, K_CLOSE};
     for (unsigned i = 0; i < sizeof(clean) / sizeof(clean[0]); i++) CHECK(!costs[clean[i]].max_barriers);

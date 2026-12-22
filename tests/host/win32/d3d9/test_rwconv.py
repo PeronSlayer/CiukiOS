@@ -15,7 +15,9 @@ SPDX-License-Identifier: MIT
 """
 import re
 import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 
 from scripts.win32 import wine9_d3d
 
@@ -57,12 +59,16 @@ class RenderWareConversionTests(unittest.TestCase):
         warnings = re.findall(r'^d3d-texenv (.*)$', out, re.M)
         self.assertEqual(len(warnings), 14)  # seven formats, test and blend
         self.assertEqual(len(set(warnings)), len(warnings))
+        formats = (22, 21, 23, 25, 0x31545844, 0x33545844, 0x35545844)
+        seen = set()
         for warning in warnings:
             fields = [int(x, 16) for x in warning.split(':')]
             self.assertEqual(len(fields), 14)
             self.assertEqual(fields[:7], [0, 4, 2, 1, 2, 2, 1])
             self.assertIn(fields[9:13], ([0, 1, 0, 0], [0, 0, 1, 0]))
+            seen.add((fields[7], fields[10]))
             self.assertEqual(fields[13], 0x8876081b)
+        self.assertEqual(seen, {(fmt, blend) for fmt in formats for blend in (0, 1)})
         # A8R8G8B8 and DXT1 include the small mip levels and row padding.
         self.assertIn('d3d-created 000003e8:00000015:00000008:000aab00:00000000', out)
         self.assertIn('d3d-created 000003e8:31545844:00000008:00015600:00000000', out)
@@ -83,6 +89,25 @@ class RenderWareConversionTests(unittest.TestCase):
                 self.assertGreater(int(re.search(r'transfer=(\d+)', out)[1]), 15532032 + grant)
                 self.assertEqual(int(re.search(r'agp_heap uploads=(\d+)', out)[1]) > 0, bool(grant))
                 self.assertIn('PASS fx-gtamenu2 D3D8 dictionary', out)
+
+
+@unittest.skipUnless(wine9_prepared(), 'Wine 9 source not prepared')
+class PublicationTests(unittest.TestCase):
+    def test_preempted_writer(self):
+        """Stop the first producer after reservation. A second must finish
+        without reading the first row or waiting for it to be published."""
+        state = (wine9_d3d.OUTPUT / 'source/dlls/wined3d/state.c').read_text()
+        start = state.index('static void legacy_rejection(')
+        func = state[start:state.index('\n}', start) + 2]
+        with tempfile.TemporaryDirectory(dir=wine9_d3d.OUTPUT) as temp:
+            path = Path(temp)
+            (path / 'rejection.inc').write_text(func)
+            binary = path / 'publication'
+            subprocess.run(['clang', '-std=c17', '-Wall', '-Wextra', '-Werror',
+                            '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                            '-I', temp, str(Path(__file__).with_name('texenv_publication.c')),
+                            '-o', str(binary)], check=True)
+            subprocess.run([binary], check=True, timeout=5)
 
 
 if __name__ == '__main__':

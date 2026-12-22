@@ -31648,6 +31648,7 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["78f4f741a8a506a25748d73da5fd298bed2b07142d0d232b2a941c6342bccd65", [1717]],
          ["0806cbeca413c04c248f4615624acc5d46efd053f5bac9c3f8df18a505b397ee", [1892]],
          ["0e2f564d09106e7997d3e2c6d297854d661637897b2fd54dded88a860b1f0cb4", [1198]],
          ["1193cc55f4e5659aaed9f3ebc94f8be45975ef5d10c0c3ed11cdf6ee7216eab8", [496]],
@@ -34417,6 +34418,7 @@
     "src/kernel/fs/iso9660.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["51e556af43607e59677f8d41338bb5cbdbc4d9c26e2f52c29e3da25f6134c530", [44]],
          ["e921b5d5d9d4924fff57a4fab2e3bab5438ebe1eee5144c490cbd8c66225ebc7", [103]]
        ]}
     ],
@@ -44995,6 +44997,12 @@
        "reason": "Comment or documentation text naming a component (desktop, system, command), not a CiukiOS location; preserve semantics.", "hits": [
          ["975a2fe7f5d42f54439650e1c34bf8a577aa9e6cc99703264089884b6679afaf", [228]],
          ["fe79f18aab0718d81560444a5ccd775ce1c73f1d7973f5012b423337faa29798", [209]]
+       ]}
+    ],
+    "src/kernel/proc/win32/latency.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Comment or documentation text naming a component (desktop, system, command), not a CiukiOS location; preserve semantics.", "hits": [
+         ["5eedbb7227a0d3d0bffbe213f0e2a27501a3345e8b511e74d0f910d64f3e99a1", [117]]
        ]}
     ]
   }

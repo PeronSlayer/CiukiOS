@@ -4,6 +4,7 @@
 #include <ciuki/cpu.h>
 #include <ciuki/w32_objects.h>
 #include <ciuki/signal.h>
+#include <ciuki/cpustat.h>
 struct w32_frame {
     uint32_t return_address, exception_address, context_address;
     struct ciuki_w32_exception exception;
@@ -25,6 +26,7 @@ void w32_deliver(struct proc_thread *t, struct trap_frame *tf, const struct ciuk
                  const struct ciuki_w32_context *ctx)
 {
     struct process *p = t->process;
+    uint64_t start = cpu_path_clock ? cpu_path_clock() : 0;
     if(p->w32&&p->w32->secdrv)w32_trace_trap(t,exc,ctx);
     if (!p->w32_dispatcher || !ua_range(p->memory, p->w32_dispatcher, 1, PROT_READ | PROT_EXEC))
         crash(t, tf, exc->code);
@@ -35,14 +37,17 @@ void w32_deliver(struct proc_thread *t, struct trap_frame *tf, const struct ciuk
      * old test (sp <= guard) sent every such delivery to the emergency stack,
      * where the next nested exception was fatal. Windows grows the stack for
      * the exception frame (the guard page is committed and moved down). */
-    while (!ua_range(p->memory, sp, sizeof(struct w32_frame), PROT_READ | PROT_WRITE) &&
+    bool writable;
+    while (!(writable = ua_range(p->memory, sp, sizeof(struct w32_frame), PROT_READ | PROT_WRITE)) &&
            t->stack_guard && sp >= t->stack_base + 2 * PAGE_SIZE && sp < t->stack_guard + PAGE_SIZE &&
            tf->user_esp <= t->stack_base + t->stack_bytes) {
         bool retry;
         if (w32_guard_fault(t, t->stack_guard, &retry) || !retry) break;
     }
-    bool emergency = exc->code == W32_EXCEPTION_STACK ||
-        !ua_range(p->memory, sp, sizeof(struct w32_frame), PROT_READ | PROT_WRITE);
+    /* A failed next-guard commit can leave this page writable. */
+    if (!writable)
+        writable = ua_range(p->memory, sp, sizeof(struct w32_frame), PROT_READ | PROT_WRITE);
+    bool emergency = exc->code == W32_EXCEPTION_STACK || !writable;
     if (emergency) {
         for (struct w32_delivery *d = t->w32_delivery; d; d = d->next)
             if (d->emergency) crash(t, tf, W32_EXCEPTION_STACK);
@@ -54,10 +59,13 @@ void w32_deliver(struct proc_thread *t, struct trap_frame *tf, const struct ciuk
     frame.exception = *exc; frame.context = *ctx;
     frame.exception_address = sp + offsetof(struct w32_frame, exception);
     frame.context_address = sp + offsetof(struct w32_frame, context);
-    struct w32_delivery *d = kzalloc(sizeof(*d));
+    struct w32_delivery *d = t->w32_delivery ? kzalloc(sizeof(*d)) : &t->first_delivery;
     if (!d) crash(t, tf, W32_STATUS_NO_MEMORY);
     d->flags = exc->flags; d->emergency = emergency; d->next = t->w32_delivery;
-    if (ua_write(p->memory, sp, &frame, sizeof(frame))) { kfree(d); crash(t, tf, W32_EXCEPTION_STACK); }
+    if (ua_write(p->memory, sp, &frame, sizeof(frame))) {
+        if (d != &t->first_delivery) kfree(d);
+        crash(t, tf, W32_EXCEPTION_STACK);
+    }
     t->w32_delivery = d;
     /* Remove pending x87/SIMD faults before running the dispatcher. The saved
      * context retains them for the handler to inspect/repair before continue. */
@@ -65,6 +73,7 @@ void w32_deliver(struct proc_thread *t, struct trap_frame *tf, const struct ciuk
     tf->eip = p->w32_dispatcher; tf->user_esp = sp;
     tf->eflags = 0x202; tf->fs = CIUKI_W32_FS_SELECTOR;
     tf->gs = tf->ds = tf->es = SEL_UDATA;
+    w32_cpu_event(t, W32_CPU_SEH, start);
 }
 
 /* w32crash: NtRaiseException takes the CONTEXT's named parts over the live
@@ -92,7 +101,10 @@ bool w32_continue(struct proc_thread *t, struct trap_frame *tf, struct ciuki_w32
     w32_context_capture(&state, tf); fpu_w32_export(t->task, &state);
     uint32_t zero_fcw = w32_context_apply(&state, c, g_cpu_fxsr, fpu_mxcsr_mask());
     if (zero_fcw) w32_fpu_context_note(t, 0, zero_fcw, state.eip); /* fx-hlnew round 2 */
-    if(d){t->w32_delivery = d->next; kfree(d);}
+    if (d) {
+        t->w32_delivery = d->next;
+        if (d != &t->first_delivery) kfree(d);
+    }
     fpu_w32_import(t->task, &state);
     w32_context_restore(tf, &state);
     return true;
@@ -124,6 +136,8 @@ bool w32_fault(struct trap_frame *tf, uint32_t address)
         if (error != -EFAULT && w32_view_paged(t->process->memory, address))
             in_page = error == -ENXIO ? 0xC000000Eu : error == -ENOMEM ? 0xC000009Au : 0xC0000185u;
     }
+    uint64_t gp_start = tf->vector == 13 && cpu_path_clock ? cpu_path_clock() : 0;
+    unsigned debug_move = 0;
     struct ciuki_w32_context ctx;
     w32_context_capture(&ctx, tf); fpu_w32_export(t->task, &ctx);
     bool privileged = false, sysenter = false;
@@ -131,9 +145,18 @@ bool w32_fault(struct trap_frame *tf, uint32_t address)
     struct ciuki_w32_exception breakpoint = {0};
     if (tf->vector == 13) {
         uint8_t code[15]; unsigned n = 0;
-        while (n < sizeof(code) && tf->eip + n >= tf->eip &&
-            ua_range(t->process->memory, tf->eip + n, 1, PROT_READ) &&
-            !ua_read(t->process->memory, &code[n], tf->eip + n, 1)) n++;
+        /* One checked fetch on a resident page. At a boundary keep the
+         * exact readable prefix, including the wraparound test. */
+        const struct ua_extent *mapping = ua_find(t->process->memory, tf->eip);
+        if (mapping && mapping->kind != UA_SHARED &&
+            (tf->eip & (PAGE_SIZE-1)) <= PAGE_SIZE-sizeof(code) &&
+            ua_range(t->process->memory, tf->eip, sizeof(code), PROT_READ)) {
+            /* A failed resolution already failed at the first byte. Do
+             * not retry it. Keep driver-owned mappings bytewise. */
+            if (!ua_read(t->process->memory, code, tf->eip, sizeof(code))) n = sizeof(code);
+        } else while (n < sizeof(code) && tf->eip + n >= tf->eip &&
+                    ua_range(t->process->memory, tf->eip + n, 1, PROT_READ) &&
+                    !ua_read(t->process->memory, &code[n], tf->eip + n, 1)) n++;
         if(w32_io_emulate(t,tf,code,n))return true;
         /* fx-safedisc round 7: NT's int 2Dh/2Eh (context.c w32_nt_gate). */
         uint32_t at = tf->eip;
@@ -144,6 +167,7 @@ bool w32_fault(struct trap_frame *tf, uint32_t address)
         }
         privileged = w32_privileged(code, n);
         sysenter = w32_sysenter(code, n);
+        debug_move = w32_debug_move(code, n);
     }
     uint32_t mxcsr = 0;
     if (g_cpu_fxsr) memcpy(&mxcsr, ctx.extended + 24, 4);
@@ -194,5 +218,6 @@ bool w32_fault(struct trap_frame *tf, uint32_t address)
     }
     w32_protect_fault(t, tf->vector, tf->err, exc.code, exc.address); /* fx-safedisc round 6 */
     w32_deliver(t, tf, &exc, &ctx);
+    if (debug_move) w32_cpu_event(t, debug_move == 1 ? W32_CPU_DR_READ : W32_CPU_DR_WRITE, gp_start);
     return true;
 }

@@ -337,6 +337,11 @@ static void wine_text_records(void){
     CHECK(!ua_write(p->memory,0x1004d03c,"\x83\xc4\x20\x5e\x5f\x5b\x5d\xc3",8));
     CHECK(!ua_write(p->memory,0x1004d05d,"\x55\x89\xe5\x53\x57\x56\x83\xec\x1c",9));
     CHECK(!ua_write(p->memory,0x1004d2ac,"\x83\xc4\x1c\x5e\x5f\x5b\x5d\xc3",8));
+    /* fx-gtaload: the four CRT rows diagnostics.c added (review r1 of fx-gtatexenv, Low 4). */
+    CHECK(!ua_write(p->memory,0x10048218,"\x56\x57\x8b\x7c\x24\x0c\x8b\x74\x24\x10",10));
+    CHECK(!ua_write(p->memory,0x100482ee,"\x8b\x44\x24\x0c\x5f\x5e\xc3",7));
+    CHECK(!ua_write(p->memory,0x10048400,"\x8b\x44\x24\x0c\x5f\x5e\xc3",7));
+    CHECK(!ua_write(p->memory,0x1004d057,"\x0f\x85\xbb\xb1\xff\xff",6));
     CHECK(w32_profile_crt(p->pid)==0x10000000 && !w32_profile_crt(p->pid+1));
     uint32_t word=0,caller=0x00400123;
     CHECK(!ua_write(p->memory,0x400ffc,&caller,4));
@@ -356,7 +361,7 @@ static void wine_text_records(void){
                          "31545844:00000001:00000000:00000000:00000001:00000000:8876081e module=wined3d.dll";
     strcpy((char *)a.payload,rejected);
     for(unsigned i=0;i<34;i++) w32_diagnostic_record(t,&a);
-    CHECK(log_count("class=warn stage=0 color=4:2:1 alpha=2:2:1 format=31545844 has_alpha=1 key=0 blend=0 test=1 rt_alpha=0 hr=8876081e")==32);
+    CHECK(log_count("class=warn stage=0 color=4:2:1 alpha=2:2:1 d3dformat=31545844 has_alpha=1 key=0 blend=0 test=1 rt_alpha=0 hr=8876081e")==32);
     diagnostic_log[0]=0;
     const char *created="d3d-created check=000003e8:00000015:00000010:00000004:00000001 module=wined3d.dll";
     strcpy((char *)a.payload,created);

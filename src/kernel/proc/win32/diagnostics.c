@@ -547,6 +547,10 @@ uint32_t w32_profile_crt(uint32_t pid) {
     irq_restore(f);
     if(!base || base>CIUKI_MAIN_STACK_LIMIT-0x4d2b4u) return 0;
     static const struct {uint32_t rva,n;uint8_t code[11];} checks[]={
+        {0x48218,10,{0x56,0x57,0x8b,0x7c,0x24,0x0c,0x8b,0x74,0x24,0x10}},
+        {0x482ee,7,{0x8b,0x44,0x24,0x0c,0x5f,0x5e,0xc3}},
+        {0x48400,7,{0x8b,0x44,0x24,0x0c,0x5f,0x5e,0xc3}},
+        {0x4d057,6,{0x0f,0x85,0xbb,0xb1,0xff,0xff}},
         {0x4c180,11,{0x66,0x90,0x55,0x89,0xe5,0x5d,0xe9,0xc5,0x0e,0,0}},
         {0x4ced0,11,{0x66,0x90,0x55,0x89,0xe5,0x53,0x57,0x56,0x83,0xec,0x20}},
         {0x4d03c,8,{0x83,0xc4,0x20,0x5e,0x5f,0x5b,0x5d,0xc3}},
@@ -1315,6 +1319,12 @@ void w32_protect_note(struct proc_thread *t,bool fault,const char *site,const ch
  * address, never the bytes there. */
 void w32_protect_fault(struct proc_thread *t,uint32_t vector,uint32_t error,uint32_t code,uint32_t address){
     if(!w32_protect_traced(t->process))return;
+    /* Once the category's suppression line is out, formatting every
+     * subsequent exception is dead work. Leave the boundary itself to
+     * protect_note, including the first suppression and both budgets. */
+    struct w32_diagnostic_state *s=t->process->w32->diagnostics;
+    bool access=vector==14 || (vector==UINT32_MAX && (code==0xC0000005u || code==0x80000001u));
+    if(!s || (access ? s->protect_access>W32_PROTECT_ACCESS : s->protect_faults>W32_PROTECT_FAULTS))return;
     char detail[96];
     if(vector==14){
         ksnprintf(detail,sizeof(detail),"vector-14:error-%x:code-%08x:eip-%08x:address-%08x",error,code,address,t->task->fault_cr2);
@@ -1330,7 +1340,7 @@ void w32_protect_fault(struct proc_thread *t,uint32_t vector,uint32_t error,uint
     }else if(vector==7||vector==16||vector==19)return;
     else if(vector==13&&(error&2))ksnprintf(detail,sizeof(detail),"vector-13:int-%02x:code-%08x:eip-%08x",(error>>3)&255,code,address);
     else ksnprintf(detail,sizeof(detail),"vector-%u:error-%x:code-%08x:eip-%08x",vector,error,code,address);
-    protect_note(t,vector==UINT32_MAX&&(code==0xC0000005u||code==0x80000001u)?PROTECT_ACCESS:PROTECT_FAULT,"exception",detail);
+    protect_note(t,access?PROTECT_ACCESS:PROTECT_FAULT,"exception",detail);
 }
 /* A traced process's CreateProcess (process.c w32_process_call): the
  * creation flags (DEBUG_PROCESS 1 and DEBUG_ONLY_THIS_PROCESS 2 are not
@@ -1766,7 +1776,7 @@ static void texture_record(struct proc_thread *t,struct w32_diagnostic_state *s,
         if(v[0]>=8 || v[8]>1 || v[9]>1 || v[10]>1 || v[11]>1 || v[12]>1 ||
            !(v[13]&0x80000000u) || s->texenv>=32) return;
         s->texenv++;
-        klog("[win32] texenv pid=%u class=warn stage=%u color=%x:%x:%x alpha=%x:%x:%x format=%x has_alpha=%u key=%u blend=%u test=%u rt_alpha=%u hr=%08x",
+        klog("[win32] texenv pid=%u class=warn stage=%u color=%x:%x:%x alpha=%x:%x:%x d3dformat=%x has_alpha=%u key=%u blend=%u test=%u rt_alpha=%u hr=%08x",
              t->process->pid,v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7],v[8],v[9],v[10],v[11],v[12],v[13]);
     } else {
         if(v[0]<1000) return;

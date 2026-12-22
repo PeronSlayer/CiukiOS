@@ -55,6 +55,27 @@ struct w32_handle_entry {
     uint32_t access;
     bool inherit;
 };
+/* Inclusive task CPU. Reserved classes survive a full syscall table. */
+enum w32_cpu_class {
+    W32_CPU_DB, W32_CPU_BP, W32_CPU_UD, W32_CPU_GP, W32_CPU_PF, W32_CPU_SEH,
+    W32_CPU_DR_READ, W32_CPU_DR_WRITE, W32_CPU_GET_DR, W32_CPU_SET_DR,
+    W32_CPU_GET, W32_CPU_SET, W32_CPU_PROTECT, W32_CPU_QUERY, W32_CPU_OTHER,
+    W32_CPU_CLASSES
+};
+struct w32_cpu_cost { uint64_t cycles; uint32_t count; };
+struct w32_cpu_window {
+    uint32_t start, used;
+    bool active;
+    struct w32_cpu_cost fixed[W32_CPU_CLASSES];
+    struct w32_cpu_call_cost {
+        uint64_t cycles;
+        uint32_t count;
+        uint16_t op, action;
+    } calls[32];
+};
+void w32_cpu_event(struct proc_thread *, enum w32_cpu_class, uint64_t);
+void w32_cpu_call(struct proc_thread *, uint32_t, uint32_t);
+void w32_cpu_poll(void);
 struct w32_process {
     bool desktop_ready;
     char native_image[260]; /* resolved executable, assigned before publication */
@@ -121,6 +142,7 @@ struct w32_process {
     struct w16_group *w16_group;
     struct w16_host *w16_host;
     bool w16_attached;
+    struct w32_cpu_window cpu;
 };
 /* f5-19b P1: one LDT per Win16 host, 16-bit descriptors only. */
 struct w16_host {

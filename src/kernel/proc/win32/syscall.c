@@ -225,6 +225,7 @@ static void w32_latency_record(struct task *task, struct proc_thread *thread,
     uint64_t start, uint64_t end, uint64_t blocked, uint32_t operation, uint32_t action)
 {
     uint64_t elapsed=end-start;
+    w32_cpu_call(thread,operation,action);
     extern void w32_paint_blocked(struct proc_thread *,uint32_t,uint32_t,uint64_t) __attribute__((weak));
     if (w32_paint_blocked) w32_paint_blocked(thread,operation,action,task->blocked_ticks-blocked);
     if (lease_perf_syscall) lease_perf_syscall(thread->process->pid,elapsed,operation,action);
@@ -273,6 +274,13 @@ int32_t w32_syscall(struct trap_frame *tf)
     if(tf->edx==W32_DIAGNOSTIC){
         uint32_t operation=0,action=0;
         int32_t result=w32_dispatch_record(tf,thread,&operation,&action);
+        /* The resident paint endpoint intentionally leaves the latency
+         * key empty. Attribute it only in the process CPU window. */
+        if (tf->esi==CIUKI_W32_DIAG_PAINT) {
+            operation=W32_DIAGNOSTIC;
+            action=CIUKI_W32_DIAG_PAINT;
+        }
+        w32_cpu_call(thread,operation,action);
         task->w32_in_call=false;
         return result;
     }
@@ -338,6 +346,7 @@ void w32_activity_tick(struct task *task)
 }
 void w32_activity_poll(void)
 {
+    w32_cpu_poll();
     extern void w32_file_load_poll(void) __attribute__((weak));
     if (w32_file_load_poll) w32_file_load_poll();
     for (unsigned n=0;n<W32_ACTIVITY_CAPACITY;n++) {
