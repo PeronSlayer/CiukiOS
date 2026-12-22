@@ -42,6 +42,7 @@ static struct {
     struct i740_3d_client client;
     const struct i740_3d_client *scope;
     int marker, in_section, lost;
+    unsigned pause_kind;   /* fx-chromefin part 16 */
     uint32_t kick[2];
     unsigned fifo_words;
     uint32_t words[I740_3D_MAX_DWORDS + 64u];
@@ -322,6 +323,13 @@ int i740_wgl_exchange(struct ciuki_w32_render3d_args *a, void *data)
         return copied(a, data, 1);
     }
     if (a->token == I740_WGL_LEASE_TOKEN && a->generation == GEN) {
+        /* fx-chromefin part 16: the lease composes (display_present.c admission answers EAGAIN) */
+        if (g.pause_kind && a->kind == g.pause_kind) { g.pause_kind = 0; g.n.pauses++; return -EAGAIN; }
+        /* an AGES outside a composed lease: drm_ages itself (core/render3d_transport.c direct_ages) */
+        if (a->kind == CIUKI_DRM_AGES) {
+            g.n.ages++;
+            return a->bytes != sizeof(struct ciuki_drm_ages) ? -EINVAL : drm_ages(&g.svc, PID, a, data);
+        }
         if (a->kind == CIUKI_DRM_PRESENT) g.n.presents++;
         if (a->kind == CIUKI_DRM_PRESENT_PLANE) g.n.plane_presents++;
         return copied(a, data, 0);
@@ -341,6 +349,15 @@ void i740_wgl_fill_screen(uint16_t value)
     for (unsigned i = 0; i < W * H; ++i) memcpy(g.local + i * 2u, &value, 2);
 }
 int i740_wgl_session(void) { return g.owner.state != I740_3D_OPEN ? 0 : g.owner.layout.windowed ? 2 : 1; }
+void i740_wgl_pause(unsigned kind) { g.pause_kind = kind; }
+uint8_t *i740_wgl_agp(void) { return g.agp; }
+unsigned i740_wgl_agp_bytes(void) { return AGP_BYTES; }
+int i740_wgl_recovery_stop(void)
+{
+    int e = drm_close_service(&g.svc);
+    if (!e) { memset(g.agp, 0xa5, AGP_BYTES); i740_wgl_fill_screen(0xa5a5u); }
+    return e;
+}
 const struct i740_wgl_counters *i740_wgl_counters(void)
 {
     g.n.violations = g.chip.violations; g.n.screen_writes = g.chip.screen_writes;

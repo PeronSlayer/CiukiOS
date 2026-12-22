@@ -321,6 +321,10 @@ struct render3d_backend {
      * family's verifier enforces them for that request; an error refuses it. Absent: the family's CONTROL
      * is not clip-bound. */
     int (*drm_window_clip)(void *, const struct render3d_window *);
+    /* fx-chromefin part 9, optional: the requests drm_window_clip binds. NULL: every CONTROL/CONTROL_REF
+     * (the families above); otherwise only a request it accepts runs under the drawable lock with a clip
+     * (UniChrome: the XvMC CONTROL_REF, whose PRESENT is clip-bound; its Mesa stream is not). */
+    bool (*drm_window_clip_wanted)(const struct ciuki_w32_render3d_args *);
     /* fx-gpuhist round 24, optional: the family's 16-bit DRM window client renders X1R5G5B5 (Riva 128, ViRGE);
      * false: R5G6B5 (every other family). Its present copies without conversion; on a 16 bpp desktop of the other
      * layout the family's copy converts the frame (round 26, drm.h drm_convert_copy). */
@@ -379,6 +383,9 @@ struct render3d_service {
      * family lays out a client whose screen writes are bounded by the
      * desktop's boxes (drm_driver window_clip). false otherwise. */
     bool window_open;
+    /* Transient OPEN hint, like window_open: a copied media application
+     * needs the display/module lifetime but no Mesa framebuffer heap. */
+    bool media_open;
     uint64_t sequence;
     bool admission, quarantined, busy;
     /* fx-q3exit: the DRM lifetime exclusion and the client's users.

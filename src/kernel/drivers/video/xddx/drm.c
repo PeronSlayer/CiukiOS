@@ -291,6 +291,13 @@ int drmPrimeHandleToFD(int fd, uint32_t handle, uint32_t flags, int *prime)
     int e = drmIoctl(fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, &p); if (!e && prime) *prime = p.fd; return e;
 }
 int drmWaitVBlank(int fd, drmVBlankPtr v) { return drmIoctl(fd, DRM_IOCTL_WAIT_VBLANK, v); }
+/* Complete libdrm 2.4.110 xf86drmMode.c:318-321 wrapper. A legacy provider
+ * refuses this real ioctl; a successful missing-KMS callback is never used. */
+int drmModeRmFB(int fd, uint32_t bufferId)
+{
+    int ret=drmIoctl(fd,DRM_IOCTL_MODE_RMFB,&bufferId);
+    return ret<0 ? -*xddx_errno_location() : ret;
+}
 int drmCheckModesettingSupported(const char *busid)
 {
     int fd = drmOpen(NULL, busid);

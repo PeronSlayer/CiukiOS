@@ -378,6 +378,12 @@ class RealTree(unittest.TestCase):
         # audited scheduling boundary, without importing mutable CPU data.
         self.assertEqual(self.res["exports"]["fbdev_hw_wait_point"]["kind"], "code")
         self.assertNotIn("g_tsc_per_ms", self.res["exports"])
+
+    def test_presenter_stop_authority_is_exported(self):
+        for name in ("fbdev_stop_task", "fbdev_change_stopping"):
+            self.assertEqual(self.res["exports"][name]["kind"], "code")
+            self.assertIsNone(self.res["exports"][name]["retains"])
+
     def test_registry_aperture_services_are_exported_without_retained_callbacks(self):
         for name in ("registry_replace_mmio", "registry_mmio_view_open",
                      "registry_mmio_view_valid", "registry_mmio_view_close",

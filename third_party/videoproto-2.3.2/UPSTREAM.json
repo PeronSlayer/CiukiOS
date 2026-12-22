@@ -1,0 +1,31 @@
+{
+  "name": "videoproto",
+  "version": "2.3.2",
+  "url": "https://github.com/freedesktop-unofficial-mirror/xorg__proto__videoproto/tree/videoproto-2.3.2",
+  "license": "MIT/X11; notices in Xv.h and Xvproto.h",
+  "import": "complete unmodified protocol headers",
+  "files": {
+    "Xv.h": "3652d45f33760a59a7174d8c0005d69be6142d38682efc8fb41d0d715e91d691",
+    "XvMC.h": "aa0c708ce394aedb18f72f6382ff7bd08734e25eace1a52f778cec5cf6aa5420",
+    "XvMCproto.h": "6b440531884724104d886ee8c3012d3e957ffb46ad579fb4535d576f84485ee1",
+    "Xvproto.h": "11c69d9b32994e1f5e9bfd084d9fbdb051a3d9f6c97237b7ffa8b223fc0165a3"
+  },
+  "sources": {
+    "Xv.h": {
+      "url": "https://github.com/freedesktop-unofficial-mirror/xorg__proto__videoproto/blob/videoproto-2.3.2/Xv.h",
+      "git_blob": "ef3f7862be243420cebe16e6167d9c201b3bad84"
+    },
+    "XvMC.h": {
+      "url": "https://github.com/freedesktop-unofficial-mirror/xorg__proto__videoproto/blob/videoproto-2.3.2/XvMC.h",
+      "git_blob": "47cc6dbbc3274ad420458a74cd3038fbd7bab344"
+    },
+    "Xvproto.h": {
+      "url": "https://github.com/freedesktop-unofficial-mirror/xorg__proto__videoproto/blob/videoproto-2.3.2/Xvproto.h",
+      "git_blob": "94bd9cc669c20f54193a85a7063b8bbac867093c"
+    },
+    "XvMCproto.h": {
+      "url": "https://github.com/freedesktop-unofficial-mirror/xorg__proto__videoproto/blob/videoproto-2.3.2/XvMCproto.h",
+      "git_blob": "43ec688b9eb565a1fc0b9e264015fe80b1bd0bf0"
+    }
+  }
+}

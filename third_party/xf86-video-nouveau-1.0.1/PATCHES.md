@@ -202,3 +202,9 @@ retained-mapping list. Legacy void callers remain supported.
     object other than dri.c's that references one of the four DRI1 master
     names; the kernel module build itself does not run the check. No
     upstream line changes.
+
+The shared native libdrm core now owns `drmModeRmFB` as well. Rename only
+the original included unit's unused definition to
+`nouveau_ddx_unused_rmfb`; DDX callers bind the shared upstream wrapper.
+The included pristine libdrm 2.4.110 source and all device behavior stay
+unchanged. Pre-collection nm checks must detect any other shared definition.

@@ -331,3 +331,69 @@ libdrm's `drmClose` does (xf86drm.c 1688-1700). The `DRIOpenDRMMaster` and
 `DRIMasterFD` of the DRI1 screens are `dri.c`'s now; the KMS master open
 the nouveau DDX used is `xddx_kms_open_master` (xf86-video-nouveau
 PATCHES.md item 18).
+
+# fx-chromeops shared legacy DRI wrappers
+
+Pristine source bytes remain unchanged. The shared xddx generator selects
+30 whole `xf86drm.c` 2.4.110 functions (map/AGP/IRQ/context/lock) into
+`xddx/gen/drm_legacy.c.inc`; there is one native core, not a VIA-private
+libdrm. `xddx/drm_legacy.c` binds errno, mmap and munmap to that core.
+View LD1 adds null/overflow checks, native 4096-byte page rounding (also
+on munmap), and makes drmGetLock propagate the core's bounded retry/error
+instead of restarting its transaction forever. Missing provider ioctls
+remain errors. Whole wrapper fixtures check exact records and retained
+mappings; full DRI1 screen registration remains a separate requirement.
+ATI's former compiled legacy view is removed. Its whole AddBufs/MapBufs/
+UnmapBufs/DMA/scatter-gather wrappers and existing checked allocation/unmap
+adaptations are included here too, with their original fixture. There are
+30 functions in the shared union and no private native-core duplicate.
+
+# fx-chromefin Part 8 drawable hash
+
+Extract complete xf86drmHash.c/.h and xf86drmRandom.c/.h byte-for-byte from
+the existing authenticated 2.4.110 archive. UPSTREAM and SHA256SUMS record
+all four files. The OpenChrome private generator removes includes, binds
+the existing server allocator and prefixes Hash/Random symbols with NXD_.
+HashHash propagates scatter-state allocation refusal through HashFind and
+HashInsert, instead of dereferencing NULL or publishing an unstable hash.
+HashFirst starts its next-bucket cursor at one because p1 already names
+bucket zero; otherwise that bucket is visited twice during clip destruction.
+HashNext also drains its queued last-bucket entries when the next-bucket
+cursor reaches HASH_SIZE. Deterministic first/last bucket and last-bucket
+collision fixtures check one visit per payload and balanced retirement.
+The original hash, collision lists, iteration and PRNG remain whole. No
+shared libdrm ioctl/device policy changes. The complete sources included in
+the drawable unit are checked by nm against both client libraries, the
+shared server and actual Mesa/master compositions before collection.
+
+## fx-vialand: one legacy libdrm view after the chromefin merge
+
+fx-intelops and fx-chromefin each moved ATI's former private legacy view into
+the shared server; the integration keeps one implementation. The kept
+generator is `xddx/drm_legacy_generate.py` (fx-intelops, view
+`xddx/gen/libdrm_legacy.c.inc`, 56 whole `xf86drm.c` functions plus
+`xf86drmHash.c`/`xf86drmRandom.c`), which is a superset of the 36 functions
+of fx-chromefin's `xddx/generate.py` LD1 view (`xddx/gen/drm_legacy.c.inc`,
+retired with its generator function). LD1's adaptations that fx-intelops did
+not have are now patches of the kept generator, with the same effect:
+
+- `drmUnmap` rejects a zero or overflowing size and passes the native page
+  rounding of `drmMap` to munmap (`(size + 4095) & ~4095`).
+- `drmCreateContext` and `drmGetContextFlags` reject a NULL output pointer
+  before the ioctl (LD1; `drmAgpAlloc`/`drmScatterGatherAlloc` were common).
+- `drmGetReservedContextList` also bounds the first-pass count at 4096
+  contexts (LD1), besides the kept INT_MAX allocation bounds and the
+  `*count = 0` initialization.
+
+fx-chromefin's `tests/host/xddx_drm_legacy_test.c` is kept as
+`tests/host/xddx_drm_legacy_core_test.c` (fx-intelops has a test of that
+name); its early refused `drmClose` of a mapped file is replaced by the
+close(2) semantics check at its end (descriptor gone at once, file released
+at the last unmap, a refused unmap keeps both).
+
+The X context tags stay in libdrm's hash table (fx-intelops round 5):
+fx-chromefin's per-descriptor tag list in `xddx/drm.c` is not kept, and
+`drmClose` drops the descriptor's tag entry as upstream does instead of
+refusing a descriptor with live tags. The OpenChrome drawable-hash unit of
+fx-chromefin Part 8 above is a separate, NXD_-prefixed private copy and is
+unchanged.

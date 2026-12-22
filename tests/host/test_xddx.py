@@ -423,6 +423,28 @@ const unsigned crtc_layout[] __attribute__((section(".xddx_crtc_layout"))) = {
                    ROOT / 'tests/host/xddx_leave_fault_test.c', *objects, '-Wl,--gc-sections', '-o', binary])
             print(quiet([binary], timeout=60).stdout.strip())
 
+    def test_dri1_drawable_lock_budget(self):
+        # fx-chromefin part 9: the generated DRISpinLockTimeout (dri_generate.py)
+        # cut from the native DRI view, run on a controlled clock. No native X
+        # window reaches DRIClipNotify/DRILockTree on this platform, so the
+        # production text is compiled alone.
+        # fx-vialand: the one dri.c view (generate.py L23), on a lent master and
+        # on the server's own one.
+        text = (VIDEO / 'xddx/gen/dri.c.inc').read_text()
+        start = text.index('\nstatic void\nDRIGetSecs(')
+        end = text.index('\nstatic void\nDRILockTree(')
+        with tempfile.TemporaryDirectory(prefix='xddx-dri-lock-', dir=self.folder) as temp:
+            out = Path(temp)
+            (out / 'dri_lock_slice.inc').write_text(text[start:end])
+            binary = out / 'test'
+            libdrm = ROOT / 'third_party/libdrm-2.4.110'
+            quiet(['clang', '-std=gnu99', '-O1', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                   '-fno-omit-frame-pointer', '-Wall', '-Wextra', '-Werror', '-I', out, '-I', libdrm,
+                   '-I', libdrm / 'include/drm', ROOT / 'tests/host/xddx_dri_lock_test.c', '-o', binary])
+            result = quiet([binary], timeout=300).stdout
+            print(result.strip())
+            self.assertIn('xddx DRI1 drawable lock budget PASS', result)
+
     def test_patch_ids_name_one_change(self):
         """f7-family-radeon-r300 21.22: a patch ID names the changes of one
         file in its namespace (the generator's PATCHES list and the PATCHES.md

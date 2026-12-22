@@ -920,9 +920,13 @@ LIBRARY_REVIEWED_DATA = {
     # fbseg.c, fbbits.c) and xf86configptr (common/xf86Globals.c:153, read by
     # intel_module.c 421 get_accel_method). Scalars and server-owned tables:
     # the module keeps no pointer into them past a call.
+    # fx-vialand: OpenChrome's XvMC drawable/present code in UNICHROM.CKM
+    # (fx-chromefin) tests REGION_NAR (regionstr.h 75: the address of
+    # mi/miregion.c's miBrokenData sentinel, as miEmptyData's); the module
+    # compares and stores that address, never writes the record.
     "xserver": {"ConfiguredMonitor", "FlushCallback", "serverClient", "inputInfo", "miEmptyBox", "miEmptyData", "noPanoramiXExtension", "screenInfo",
                 "serverGeneration", "xddx_current", "xf86CrtcConfigPrivateIndex", "xf86ScreenKey", "xf86Screens",
-                "WindowTable", "clientErrorValue", "miZeroLineScreenKey", "xf86configptr"},
+                "WindowTable", "clientErrorValue", "miZeroLineScreenKey", "xf86configptr", "miBrokenData"},
     # Linux v6.1.100 EXPORT_SYMBOL data the whole modules use: the system
     # workqueues (kernel/workqueue.c), __drm_debug (drm_print.c),
     # reservation_ww_class (dma-resv.c), ttm_glob (ttm_device.c) and the agp

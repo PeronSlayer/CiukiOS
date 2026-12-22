@@ -9,7 +9,12 @@ struct drm_shared_map;
  * caller until close succeeds. The service never maps a device BAR. */
 CKM_EXPORT struct drm_shared_map *drm_shared_map_create(void *backing, uint32_t bytes);
 CKM_EXPORT int drm_shared_map_control(struct drm_shared_map *, uint32_t pid, uint32_t command, void *, uint32_t bytes);
-/* Unmaps the original area. Inherited aliases keep close busy until their
- * VM references end; no callback in a loadable module outlives its client. */
+/* Ends the original area: a view the client's live process still holds alone
+ * is revoked to private zero pages and keeps the record until its last
+ * reference (fx-chromefin part 14: a lost device's library reads it without
+ * a fault; its process's UNMAP through a later record of the same service
+ * removes it); otherwise it is unmapped. Inherited aliases keep close busy
+ * until their VM references end; no callback in a loadable module outlives
+ * its client. */
 CKM_EXPORT int drm_shared_map_close(struct drm_shared_map *);
 #endif

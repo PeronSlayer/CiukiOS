@@ -212,6 +212,7 @@ typedef void (*WindowExposuresProcPtr)(WindowPtr, struct _Region *, struct _Regi
 typedef int (*ValidateTreeProcPtr)(WindowPtr, WindowPtr, VTKind);
 typedef void (*PostValidateTreeProcPtr)(WindowPtr, WindowPtr, VTKind);
 typedef void (*ClipNotifyProcPtr)(WindowPtr, int, int);
+typedef Bool (*DestroyWindowProcPtr)(WindowPtr);
 /* xproto X11/Xdefs.h (the X server's OSTimePtr and handler types):
  * "typedef struct timeval **OSTimePtr;" and
  * "typedef void (*BlockHandlerProcPtr)(pointer, OSTimePtr, pointer);".
@@ -271,7 +272,7 @@ typedef struct _CursorStub {
     int refcnt;
 } CursorRec, *CursorPtr;
 typedef struct _PictureStub *PicturePtr;
-typedef struct _XvPort *XvPortPtr;
+typedef struct _XvPortRec *XvPortPtr;
 typedef struct _XvAdaptor *XvAdaptorPtr;
 typedef struct _XvImage *XvImagePtr;
 pointer exaGetPixmapDriverPrivate(PixmapPtr);
@@ -618,7 +619,10 @@ typedef struct _Screen {
      * 489), wrapped by hw/xfree86/dri/dri.c DRIDestroyWindow. Last member. */
     Bool (*DestroyWindow)(WindowPtr);
 } ScreenRec;
-typedef Bool (*DestroyWindowProcPtr)(WindowPtr);
+/* fx-vialand: DestroyWindowProcPtr (fx-intelops round 4 item 3 placed its
+ * typedef here) is declared once, above with the other DRI1 callback types
+ * (fx-chromefin); a repeated typedef is a C11 feature and gnu99 DDX units
+ * (SiS) reject it. */
 typedef struct { ScreenPtr screens[MAXSCREENS]; int numScreens; } ScreenInfo;
 typedef struct { unsigned short red, green, blue; } LOCO;
 typedef struct { CARD8 depth, bitsPerPixel, scanlinePad; } PixmapFormatRec, *PixmapFormatPtr;
@@ -795,6 +799,7 @@ Bool xf86getBoolValue(Bool *val, const char *str);
 int xddx_rand(void);
 void xddx_qsort(void *data, size_t n, size_t size, int (*compare)(const void *, const void *));
 Atom MakeAtom(const char *string, unsigned length, Bool makeit);
+const char *NameForAtom(Atom atom);
 void NoopDDA(void); /* dix.h */
 void UpdateCurrentTime(void); /* dix.h */
 PixmapPtr GetScratchPixmapHeader(ScreenPtr,int,int,int,int,int,void *);

@@ -64,6 +64,9 @@ int32_t w32_user_gl_window(DWORD dc, DWORD action, DWORD *out)
 }
 void test_gl_diagnostic(const char *line)
 {
+#ifdef WINDOW_MODEL_DIAG_HOOK
+    WINDOW_MODEL_DIAG_HOOK(line); /* fx-chromefin part 14: the includer's own records */
+#endif
     if (!window_model.on) return;
     if (!strncmp(line, "[gl] provider=software reason=", 30)) {
         assert(strlen(line) < sizeof(window_model.provider));

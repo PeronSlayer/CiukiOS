@@ -7,6 +7,8 @@
 #include "../../src/kernel/drivers/video/unichrome/via_drm/master.h"
 #include "../../src/kernel/drivers/video/drm/dri1_irq_kernel.h"
 #include "../../src/kernel/drivers/video/drm/shared_map.h"
+#include "../../src/kernel/drivers/video/xddx/include/xddx_services.h"
+#include "../../src/kernel/drivers/video/xddx/include/xddx_drm.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,6 +18,8 @@ static _Alignas(4096) uint8_t pool[4u<<20], mmio[UC_MMIO_BYTES];
 static unsigned cursor=1, pages_live, pins, irq_claimed, attached, released, handler_calls, windows;
 static int pin_error, unpin_error, stop_error, quiesce_error, detach_error;
 static bool lease_valid=true;
+static struct uc_via_stats device_stats;
+static unsigned master_stops;
 static struct uc_via_master_config config;
 static struct uc_engine engine;
 static struct fb_device fb={.phys=0xd0000000,.generation=42};
@@ -34,6 +38,18 @@ int mm_unpin(struct mm_pin *p,uint32_t generation)
 { assert(p->generation==generation && p->ticket);if(unpin_error) return unpin_error;pins-=p->pages;p->ticket=0;return 0; }
 void klog(const char *fmt,...) { (void)fmt; }
 int kvsnprintf(char *s,size_t n,const char *fmt,va_list ap) { return vsnprintf(s,n,fmt,ap); }
+int ksnprintf(char *s,size_t n,const char *fmt,...) { va_list ap;va_start(ap,fmt);int result=vsnprintf(s,n,fmt,ap);va_end(ap);return result; }
+static unsigned borrowed;
+static bool (*borrow_valid)(void *,uint64_t);
+static void *borrow_ctx;
+const struct xddx_drm_ops uc_via_master_drm_ops={0};
+int uc_via_master_transport_bind(struct uc_via_master *m,void *ctx,uint64_t epoch,
+    bool (*valid)(void *,uint64_t),const char *bus,struct uc_via_master_transport **out)
+{ assert(m==(void *)1 && epoch==42 && !borrowed && valid(ctx,epoch) && !strcmp(bus,"pci:0000:01:00.0"));borrow_valid=valid;borrow_ctx=ctx;borrowed=1;*out=(void *)4;return 0; }
+int uc_via_master_transport_unbind(struct uc_via_master_transport *t)
+{ assert(t==(void *)4 && borrowed);if(!borrow_valid(borrow_ctx,42))return -ESTALE;borrowed=0;return 0; }
+int uc_via_master_ddx_attach(void *t,void *r,size_t n) { (void)t;(void)r;(void)n;return -ENODEV; }
+int uc_via_master_ddx_retire(void *t) { assert(t==(void *)4);return device_stats.open_files>1?-EBUSY:0; }
 void task_sleep_ms(uint32_t ms) { assert(ms); }
 void *vmm_reserve_mmio(uint32_t bytes) { windows++;return bytes==2u<<20 ? (void *)0xa0000000 : (void *)0xa1000000; }
 void *vmm_replace_mmio(void *window,uint32_t capacity,uint32_t physical,uint32_t bytes)
@@ -45,12 +61,12 @@ static bool valid(void *ctx) { (void)ctx;return lease_valid; }
 static uint64_t clock_us(void *ctx) { (void)ctx;return 10000; }
 void uc_engine_quarantine(struct uc_engine *e,const char *reason) { e->quarantined=true;e->reason=reason; }
 struct uc_via_master *uc_via_master_start(const struct uc_via_master_config *c) { config=*c;return (void *)1; }
-int uc_via_master_stop(struct uc_via_master *m) { assert(m==(void *)1);return stop_error; }
+int uc_via_master_stop(struct uc_via_master *m) { assert(m==(void *)1);master_stops++;return stop_error; }
 struct uc_via_device *uc_via_master_device(struct uc_via_master *m) { return m ? (void *)2 : NULL; }
 int uc_via_engine_claim(struct uc_via_device *d) { assert(d==(void *)2);return quiesce_error; }
 void uc_via_engine_release(struct uc_via_device *d) { assert(d==(void *)2); }
 void uc_via_stats_get(const struct uc_via_device *d,struct uc_via_stats *s)
-{ assert(d==(void *)2);memset(s,0,sizeof(*s));s->maps_ready=true; }
+{ assert(d==(void *)2);*s=device_stats;s->maps_ready=true; }
 int uc_via_irq_handler(struct uc_via_device *d) { assert(d==(void *)2);handler_calls++;return 1; }
 static uint32_t lock(void *ctx) { (void)ctx;return 0; }
 static void unlock(void *ctx,uint32_t f) { (void)ctx;assert(!f); }
@@ -99,6 +115,28 @@ int main(void)
     assert(!p->virt_to_bus(NULL,mmio) && p->pin(NULL,mmio)==-EFAULT && !p->pin(NULL,allocation));
     unpin_error=-EBUSY;p->free(NULL,allocation);assert(pins && pages_live);unpin_error=0;p->free(NULL,allocation);assert(!pins && !pages_live);
     void *page=p->page_alloc(NULL);assert(page && p->virt_to_bus(NULL,page));p->page_free(NULL,page);assert(!pins && !pages_live);
+    assert(!uc_via_kernel_dma_alloc(&engine,41,9000));
+    lease_valid=false;assert(!uc_via_kernel_dma_alloc(&engine,42,9000));lease_valid=true;
+    device_stats.lost=true;assert(!uc_via_kernel_dma_alloc(&engine,42,9000));device_stats.lost=false;
+    assert(!uc_via_kernel_dma_alloc(&engine,42,0) && !uc_via_kernel_dma_alloc(&engine,42,SIZE_MAX));
+    pin_error=-ENOMEM;assert(!uc_via_kernel_dma_alloc(&engine,42,9000) && !pins && !pages_live);pin_error=0;
+    allocation=uc_via_kernel_dma_alloc(&engine,42,9000);
+    assert(allocation && pins==pages_live && p->virt_to_bus(NULL,(char *)allocation+8999));
+    unsigned retained_pages=pages_live;p->free(NULL,allocation);assert(pages_live==retained_pages);
+    assert(!p->pin(NULL,allocation) && !p->pin(NULL,(char *)allocation+8192));
+    unsigned stops=master_stops;
+    assert(engine.drm_stop(&engine)==-EBUSY && master_stops==stops && engine.drm);
+    assert(uc_via_kernel_dma_free(&engine,41,allocation,9000)==-ESTALE);
+    engine.generation++;assert(uc_via_kernel_dma_free(&engine,42,allocation,9000)==-ESTALE);engine.generation--;
+    fb.generation++;assert(uc_via_kernel_dma_free(&engine,42,allocation,9000)==-ESTALE);fb.generation--;
+    assert(uc_via_kernel_dma_free(&engine,42,(char *)allocation+16,9000)==-EINVAL);
+    assert(uc_via_kernel_dma_free(&engine,42,allocation,8999)==-EINVAL);
+    device_stats.pinned_pages=1;assert(uc_via_kernel_dma_free(&engine,42,allocation,9000)==-EBUSY);device_stats.pinned_pages=0;
+    device_stats.staging_buffers=1;assert(uc_via_kernel_dma_free(&engine,42,allocation,9000)==-EBUSY);device_stats.staging_buffers=0;
+    device_stats.lost=true;assert(uc_via_kernel_dma_free(&engine,42,allocation,9000)==-EIO);device_stats.lost=false;
+    unpin_error=-EBUSY;assert(uc_via_kernel_dma_free(&engine,42,allocation,9000)==-EBUSY && pins && pages_live);unpin_error=0;
+    assert(!uc_via_kernel_dma_free(&engine,42,allocation,9000) && !pins && !pages_live);
+    assert(uc_via_kernel_dma_free(&engine,42,allocation,9000)==-EINVAL);
     const struct uc_via_agp *a=&config.agp;
     agp_mode=0;assert(a->acquire(a->ctx)==-ENODEV && !agp_state);agp_mode=2;
     assert(!a->acquire(a->ctx));
@@ -117,6 +155,19 @@ int main(void)
     stop_error=-EBUSY;assert(engine.drm_stop(&engine)==-EBUSY && engine.drm);stop_error=0;
     quiesce_error=-EBUSY;assert(engine.drm_quiesce(&engine)==-EBUSY);quiesce_error=0;assert(!engine.drm_quiesce(&engine));
     assert(!engine.drm_stop(&engine));
+    engine.quarantined=false;fb.size=640*480*4;
+    struct xddx_services services={0};
+    assert(!uc_via_kernel_ddx_bind(&engine,&services));
+    assert(borrowed && services.drm==&uc_via_master_drm_ops &&
+        services.dri1_attach && services.dri1_retire && !services.dri1_authorize(&engine));
+    assert(config.heap_first==fb.size && config.heap_bytes==(16u<<20)-fb.size);
+    stops=master_stops;
+    assert(!engine.drm_stop(&engine) && engine.drm && master_stops==stops);
+    lease_valid=false;
+    assert(services.dri1_authorize(&engine)==-ESTALE && engine.drm_stop(&engine)==-ESTALE &&
+        uc_via_kernel_ddx_unbind(&engine)==-ESTALE && borrowed);
+    lease_valid=true;
+    assert(!uc_via_kernel_ddx_unbind(&engine) && !borrowed && !engine.drm && master_stops==stops+1);
     puts("VIA kernel platform: checked MMIO lease, pinned page runs and DMA addresses, allocator rollback/retention, AGP master and aperture ranges, shared IRQ deferred detach and stop refusal PASS");
     return 0;
 }

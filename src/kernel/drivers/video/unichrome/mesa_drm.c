@@ -187,8 +187,12 @@ struct uc_mesa_drm *uc_mesa_create(const struct uc_mesa_host *h,const struct uc_
 }
 void uc_mesa_destroy(struct uc_mesa_drm *m) {
     if(!m) return;
+    /* fx-chromefin part 16: as the client's file (via_mem_free frees only
+     * the caller's own blocks; every block here is this file's). */
+    struct drm_file f={&m->file};
     while(m->upstream.object_idr.first) {
-        drm_via_mem_t mem={.index=m->upstream.object_idr.first->key};(void)via_mem_free(&m->device,&mem,NULL);
+        drm_via_mem_t mem={.index=m->upstream.object_idr.first->key};
+        if(via_mem_free(&m->device,&mem,&f)) break;
     }
     m->host.free(m->host.ctx,m->output);m->host.free(m->host.ctx,m);
 }

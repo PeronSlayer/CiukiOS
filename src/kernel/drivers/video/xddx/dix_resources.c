@@ -193,15 +193,20 @@ pointer LookupIDByType(XID id, RESTYPE type)
  * resource from inside it ("workaround func freeing the type as DRI1
  * does"). A creation's pending ticket is not a resource yet. fx-intelops
  * round 5. */
+/* fx-vialand: fx-chromefin defined the same whole upstream loop over the
+ * native database's single bucket (saving next and value before the
+ * callback: DRI deletes the current type), refusing an unregistered
+ * client; this one definition keeps that check. */
 pointer LookupClientResourceComplex(ClientPtr client, RESTYPE type, FindComplexResType func, pointer cdata)
 {
     struct xddx_resource_db *db = database(FALSE);
     if (!client) client = serverClient;
-    if (!db || !client || !func || client->index < 0 || client->index >= (int)NATIVE_CLIENTS) return NULL;
+    unsigned index = client ? (unsigned)client->index : 0;   /* NULL: the server's own (fx-chromefin) */
+    if (!db || !func || index >= NATIVE_CLIENTS || (index && !xddx_client_active(client))) return NULL;
     struct resource_entry *next;
     for (struct resource_entry *r = db->head; r; r = next) {
         next = r->next;
-        if (r->pending || CLIENT_ID(r->id) != (unsigned)client->index || (type && r->type != type)) continue;
+        if (r->pending || CLIENT_ID(r->id) != index || (type && r->type != type)) continue;
         pointer value = r->value;
         if (func(value, r->id, cdata)) return value;
     }

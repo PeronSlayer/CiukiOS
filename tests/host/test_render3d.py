@@ -629,6 +629,14 @@ class RenderTests(unittest.TestCase):
                 # with the same stack bound as the production recipe.
                 recipe=runpy.run_path(str(VIDEO/'xddx/build.py'))
                 extra=[*recipe['server_flags'](env['KERNEL_FRAME_LIMIT']),*recipe['server_includes']()]
+            elif rel.startswith('src/kernel/drivers/video/unichrome/via_drm/'):
+                # The complete VIA module and its OpenChrome master use
+                # different canonical header/configuration recipes. Compile
+                # changed units with those recipes; keep this audit's
+                # object, stack, symbol and no-FPU checks active.
+                recipe=runpy.run_path(str(VIDEO/'unichrome/via_drm'/
+                    ('ddx_build.py' if rel.endswith('/ddx.c') else 'build.py')))
+                extra=[*recipe['flags'](),*recipe['includes']()]
             if rel == 'src/kernel/drivers/video/intelddx/uxa_port.c':
                 # The native UXA adapter shares the original DDX's private
                 # header view, just as the canonical INTEL.CKM recipe does.

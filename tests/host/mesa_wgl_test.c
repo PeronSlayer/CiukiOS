@@ -82,6 +82,7 @@ static struct {
     int layout_change; /* q3vid: the next DRM_OPEN answers another layout */
     unsigned open_busy,pauses; /* fx-q3native */
     unsigned eagain; /* fx-r300 c23: device requests answered EAGAIN (a kept client's device away) */
+    unsigned last_emit,last_wait,event_waits; /* fx-chromefin part 16: the events the kernel answered */
     unsigned open_format,open_levels; /* q3gl16: the DRM drawable opened */
     HDC dc;
     unsigned char *texture;
@@ -168,12 +169,19 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
     model.opens++; *p=&model.gpu;return 0;
 }
 static int close_device(void *p) { struct mock *m=p;mesa_drm_destroy(m->drm);m->drm=0;model.closes++;return 0; }
+/* fx-chromefin part 16: the event count travels in sequence_lo (savage_wire.c). */
+static void note_event(const struct ciuki_w32_render3d_args *a,int e) {
+    if(e) return;
+    if(a->resource==DRM_SAVAGE_BCI_EVENT_EMIT) model.last_emit=a->sequence_lo;
+    if(a->resource==DRM_SAVAGE_BCI_EVENT_WAIT) { model.last_wait=a->sequence_lo; model.event_waits++; }
+}
 static int command(void *p,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes) {
     if(a->resource==DRM_SAVAGE_BCI_EVENT_EMIT) model.events++;
     if(a->resource==DRM_SAVAGE_BCI_EVENT_WAIT) model.waits++;
     uint64_t start=cpu_ns();
     struct mock *m=p;int e=mesa_drm_wire_control(m->drm,a->resource,a->format,data,bytes,&a->sequence_lo);
     model.inline_controls++;
+    note_event(a,e);
     control_cpu_ns+=cpu_ns()-start;return e;
 }
 /* fx-q3cpu round 3: CONTROL_REF, as savage3d_owner.c mesa_control_ref with
@@ -191,6 +199,7 @@ static int command_ref(void *p,struct ciuki_w32_render3d_args *a,const struct dr
     uint64_t start=cpu_ns();
     struct mock *m=p;
     int e=mesa_drm_wire_control_ref(m->drm,a->resource,a->format,a->bytes ? &r->ref : NULL,ref_read,(void *)r->user,&a->sequence_lo);
+    note_event(a,e);
     model.ref_controls++;
     control_cpu_ns+=cpu_ns()-start;return e;
 }
@@ -245,8 +254,12 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
         if(a->bytes) { assert(a->bytes==sizeof(ref.ref)); memcpy(&ref.ref,data,sizeof(ref.ref)); }
         data=&ref;
     }
+    /* fx-chromefin part 16: an AGES outside a composed lease goes to drm_ages
+     * itself, as core/render3d_transport.c direct_ages (drm_dispatch has no
+     * AGES and answers EINVAL). */
     int e=presenter_live && a->kind!=CIUKI_DRM_QUERY ?
         mesa_presenter_control(model.service,a,data,presenter_dispatch) :
+        a->kind==CIUKI_DRM_AGES ? (a->bytes!=sizeof(struct ciuki_drm_ages) ? -EINVAL : drm_ages(model.service,10,a,data)) :
         drm_dispatch(model.service,10,a,data,a->bytes,&fb,lease);
     if(resume_after_emit && e==-11 &&
        (a->kind==CIUKI_DRM_CONTROL || a->kind==CIUKI_DRM_CONTROL_REF) && a->resource==DRM_SAVAGE_BCI_EVENT_EMIT) {
@@ -901,6 +914,8 @@ int main(int argc,char **argv) {
     }
     savage_window16(); /* fx-gpuhist round 22: a window context on a 16 bpp desktop */
     q3vid(); /* q3vid: vid_restart with the lease revoked and granted again */
+    q3vid_recovery(); /* fx-chromefin part 15: the same-lease reopen after a recovery stop */
+    q3vid_pause(); /* fx-chromefin part 16: a paused lease resumed on its own client */
     {   /* fx-gtad3d: both of the Savage's depths (the T23 trial's GTA III ran at 32 bpp, Half-Life's mode was 16) */
         unsigned bpp=display_bpp;
         display_bpp=32;caps_extent_case_flags("Savage",32,model.service,CAPS_EXTENT_RACE); /* round 2: the mode-change race */

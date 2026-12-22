@@ -345,6 +345,10 @@ void *cm_device_staging(void *opaque,size_t bytes) {
 }
 static int control_exchange(void *opaque,struct ciuki_w32_render3d_args *a,void *data)
 { return exchange(opaque,a,data); }
+/* fx-chromefin part 16 (ciuki_mesa.h lost): exchange() answers 0 for a
+ * lease-bound request it discarded (lost) or set aside (paused). */
+static int device_lost(void *opaque)
+{ const struct cm_device *d=opaque; return d && (d->lost || d->paused); }
 /* fx-legacydrm: DRM_IOCTL_WAIT_VBLANK of the client (drmWaitVBlank). */
 static int wait_vblank(void *opaque,struct ciuki_drm_wait_vblank *w)
 {
@@ -481,7 +485,8 @@ static struct cm_device *device_open(cm_exchange call,void *opaque,const struct 
         .wait_vblank=probe?NULL:wait_vblank,.ages=probe?NULL:ages,
         .agp_texture=i->agp_texture,.agp_texture_bytes=i->agp_texture_bytes,
         .page_flip=!probe && (i->flags&CIUKI_DRM_INFO_PAGE_FLIP),   /* fx-legacydrm round 5 */
-        .render=(uint32_t)d->render};   /* fx-drmrender */
+        .render=(uint32_t)d->render,   /* fx-drmrender */
+        .lost=probe?NULL:device_lost};   /* fx-chromefin part 16 */
     if(d->lazy) {
         d->framebuffer_map=(size_t)end; d->aperture_map=(size_t)alias;
         d->display.framebuffer=image_map((size_t)end,i->texture);
@@ -671,12 +676,29 @@ int cm_device_follow(struct cm_device *d,const struct ciuki_w32_render3d_args *a
        d->request.levels!=a->levels) return -1;
     if(d->request.token==a->token && d->request.generation==a->generation) {
         int e=resume(d); if(e) { d->last_follow_error=e; return 0; }
-        return d->lost?0:1;
+        if(!d->lost) return 1;
+        /* fx-chromefin part 16 (review r7 finding 3): its own tuple answered
+         * another layout once (below); not opened again, as another lease's. */
+        if(d->refused_token==a->token && d->refused_generation==a->generation) return -1;
+        /* fx-chromefin part 14: the kernel retired this device's client on
+         * the lease it still holds (an accelerator recovery or mode stop
+         * closes every DRM client, drm_close_excluded; the next request
+         * answers EACCES). The lease is the program's: open it again, as
+         * another lease of the same layout below. The old handle is closed
+         * first (gone: EACCES; a client the kernel kept, for example on a
+         * quarantined service, ends here); a transient refusal keeps the
+         * device lost and the next present asks again. */
+        struct ciuki_w32_render3d_args c=d->request;
+        c.header=(struct ciuki_w32_header){1,sizeof(c),W32_RENDER3D,0};
+        c.action=CIUKI_R3D_DRM; c.kind=CIUKI_DRM_CLOSE; c.bytes=0;
+        e=d->exchange(d->opaque,&c,NULL);
+        if(e==-11 || e==-16) { d->last_follow_error=e; return 0; }
     }
-    if(d->refused_token==a->token && d->refused_generation==a->generation) return -1;
-    /* Another lease of the same layout: open it (DRM_OPEN on the new
-     * tuple). Until that succeeds the device keeps its own lease; an
-     * operation the kernel refuses for it marks it lost (exchange). */
+    else if(d->refused_token==a->token && d->refused_generation==a->generation) return -1;
+    /* Another lease of the same layout (or the device's own, above): open
+     * it (DRM_OPEN on the tuple). Until that succeeds the device keeps its
+     * own lease; an operation the kernel refuses for it marks it lost
+     * (exchange). */
     struct ciuki_drm_info info={0};
     struct ciuki_w32_render3d_args o=*a;
     o.header=(struct ciuki_w32_header){1,sizeof(o),W32_RENDER3D,0};
@@ -692,10 +714,18 @@ int cm_device_follow(struct cm_device *d,const struct ciuki_w32_render3d_args *a
     }
     d->request.token=a->token; d->request.generation=a->generation; d->request.context=o.context;
     d->info.generation=info.generation;
-    d->lost=0; d->paused=0; d->rebinds++;
+    d->lost=0; d->paused=0;
     e=replay(d);
-    if(e) { d->last_follow_error=e; return 0; }
-    if(d->driver->rebound) d->driver->rebound(d);
+    /* fx-chromefin part 16 (review r7 finding 2): the new client holds only
+     * what the replay wrote. A replay the kernel refused (its CPU transfer
+     * deadline, an engine fault, a dropped qualification: ETIMEDOUT, EIO,
+     * EINVAL) or that found the client retired again (EACCES, exchange set
+     * lost) leaves the device lost: nothing reaches the half-restored client,
+     * the family is not told, and the next present closes it and reopens. */
+    if(e || d->lost) { d->last_follow_error=e?e:-13; d->lost=1; return 0; }
+    d->rebinds++;
+    if(d->driver->reopened) d->driver->reopened(d);   /* a new kernel client */
+    d->driver->rebound(d);
     return 2;
 }
 int cm_device_can_follow(const struct cm_device *d) { return d && !d->probe && d->driver && d->driver->rebound; }

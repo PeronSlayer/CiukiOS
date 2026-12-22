@@ -26,5 +26,113 @@
     "changes": "i810/PATCHES.md",
     "fx-intelops": "2026-12-19: whole module in src/kernel/drivers/video/i810/i810_drm (docs/design/i810-drm-complete.md)"
   },
-  "intelops_round8": "Native offscreen i810 allocation/target scopes, full-capacity chunked texture staging, checked CPU publication and private GLX file transport; original Linux GPU modules unchanged. All deviations listed in i810/PATCHES.md Round 8."
+  "intelops_round8": "Native offscreen i810 allocation/target scopes, full-capacity chunked texture staging, checked CPU publication and private GLX file transport; original Linux GPU modules unchanged. All deviations listed in i810/PATCHES.md Round 8.",
+  "fx-chromeops-native-transport": {
+    "upstream_paths": [
+      "via_ioctls[]",
+      "struct drm_driver driver",
+      "via_dma_init",
+      "via_dmablit",
+      "via_dma_blit_sync"
+    ],
+    "platform_glue": "src/kernel/drivers/video/unichrome/via_drm/module.c:uc_via_native_ioctl validates the native kernel-only command against the actual upstream descriptor; the existing master lends its file to the shared libdrm core.",
+    "source_changes": "No additional upstream VIA device-source hunk; Part 9 reimplements DRM core services in platform glue, recorded below and in via/PATCHES.md.",
+    "scope": "Host-tested existing-master native transport; Part 9 adds connection/context DRM core rules below. The shared DRI1/XvMC screen is provided by X.Org/OpenChrome, not this transport; rotation is unsupported by owner decision, H6/recovery/live-DOS belong to other lanes."
+  },
+  "fx-chromeops-descriptor-bounds": {
+    "upstream": "Linux stable v6.1.100 drivers/gpu/drm/via/via_dri1.c",
+    "url": "https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/via/via_dri1.c",
+    "sha256_original": "a771a2993492494c09bf611a286711efd4df5111d9b1d1096202f4f7f78271c1",
+    "source_changes": "Guarded descriptor-page bounds and last-descriptor indexing in whole via_map_blit_for_device/via_unmap_blit_from_device; original branches preserved. See via/PATCHES.md.",
+    "test": "tests/host/via_drm_module_test.c:test_dma_descriptor_boundaries; actual canonical DDX multi-page DMA snapshots",
+    "scope": "No new DMA register sequence or GPU recovery algorithm"
+  },
+  "fx-chromeops-irq-boundary": {
+    "version": "Linux stable v6.1.100",
+    "sources": [
+      {
+        "url": "https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/drm_pci.c",
+        "git_blob": "39d35fc3a43bcfaeb89ab55b6df67d79e666088e",
+        "function": "drm_legacy_pci_irq_by_busid"
+      },
+      {
+        "url": "https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/drm_irq.c",
+        "git_blob": "d327638e15ee74b7eda309608a1630ffd0f9c9d8",
+        "function": "drm_legacy_irq_install"
+      }
+    ],
+    "glue": "Existing-master transport matches domain/BDF and returns existing routed/polled IRQ token; negative IRQ installation refuses before platform. Retirement preflight runs existing bounded upstream module poll/work to retire completed DMA pins before taking its stats snapshot.",
+    "tests": [
+      "tests/host/openchrome_master_transport_test.c",
+      "tests/host/via_drm_module_test.c",
+      "tests/host/openchrome_dri_kernel_test.c"
+    ],
+    "source_changes": "No new hunk to via_dri1.c or PCI tables; no new source runtime pin. See via/PATCHES.md."
+  },
+  "fx-chromefin-part9-core-rules": {
+    "version": "Linux stable v6.1.100",
+    "sources": [
+      {
+        "file": "drivers/gpu/drm/drm_auth.c",
+        "url": "https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/drm_auth.c",
+        "sha256": "eb58d23d1a7e74a2156fcbb55cd93c27ec9cbc696ca1f30450cc039658841290",
+        "use": "drm_master_open/drm_new_set_master, drm_getmagic/drm_authmagic"
+      },
+      {
+        "file": "drivers/gpu/drm/drm_ioctl.c",
+        "url": "https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/drm_ioctl.c",
+        "sha256": "c3a364783bb600fd3a5da71bf1f303ebd38be072cffd8876ecf7b653c0a61038",
+        "use": "drm_ioctl_permit and drm_ioctls[] flags"
+      },
+      {
+        "file": "drivers/gpu/drm/drm_file.c",
+        "url": "https://github.com/gregkh/linux/blob/v6.1.100/drivers/gpu/drm/drm_file.c",
+        "sha256": "095a4bc699c8bc02785382c7fbd824dfa00bca66e794612d180d160cfb137bb5",
+        "use": "drm_file_free: drm_legacy_ctxbitmap_flush before drm_master_release"
+      },
+      {
+        "file": "Linux v6.1.100 drivers/gpu/drm/drm_context.c",
+        "url": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/gpu/drm/drm_context.c?h=v6.1.100",
+        "sha256": "c228bdbd5a72ee5f2795bb13f059986abf02c3338f61aecb3ab009766d4ac521",
+        "use": "ADD_CTX/RM_CTX semantics of the VIA master transport (further contexts, owner context)"
+      },
+      {
+        "file": "Linux v6.1.100 drivers/gpu/drm/drm_vm.c",
+        "url": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/gpu/drm/drm_vm.c?h=v6.1.100",
+        "sha256": "2d47b769f28b63a0fda526c6988aecc715c54d45fe6a9a84fdd4da69b8f9529b",
+        "use": "no user mapping is granted to the in-kernel connection"
+      }
+    ],
+    "glue": "via_drm/ddx.c reimplements first-master authentication, lowest-free single-use magic kept until close, drm_ioctl_permit/core-table flags, per-file further contexts, close-time context flush/master release and authenticated mappings. module.c uc_via_ioctl_permit checks actual via_ioctls[]. No new VIA device algorithm or source hunk; see via/PATCHES.md Part 9.",
+    "tests": [
+      "tests/host/openchrome_master_transport_test.c",
+      "tests/host/openchrome_platform_test.c"
+    ]
+  },
+  "fx-chromefin-part16-mem-free-owner": {
+    "upstream": "Linux stable v6.1.100 drivers/gpu/drm/via/via_dri1.c via_mem_alloc/via_mem_free/via_reclaim_buffers_locked",
+    "sources": [
+      {
+        "file": "drivers/gpu/drm/via/via_dri1.c (v6.1.100)",
+        "url": "https://raw.githubusercontent.com/gregkh/linux/v6.1.100/drivers/gpu/drm/via/via_dri1.c",
+        "sha256": "a771a2993492494c09bf611a286711efd4df5111d9b1d1096202f4f7f78271c1",
+        "use": "via_mem_alloc (list_add of the block to file_priv->driver_priv obj_list), via_mem_free lines 2714-2736 (idr_find, idr_remove, list_del, drm_mm_remove_node, kfree: no owner check), via_reclaim_buffers_locked 2739-2771 (no idr_remove); via_mem_alloc 2644, its list_add 2690"
+      },
+      {
+        "file": "drivers/gpu/drm/via/via_mm.c (v5.19)",
+        "url": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/gpu/drm/via/via_mm.c?h=v5.19",
+        "sha256": "f772ba72e321634963a5fadd3d4de30e52a5748d6176e733cb039e26f7adb12c",
+        "use": "via_mem_free lines 184-206: the same code, no owner check"
+      },
+      {
+        "file": "drivers/gpu/drm/via/via_mm.c (v2.6.39, drm_sman era)",
+        "url": "https://raw.githubusercontent.com/torvalds/linux/v2.6.39/drivers/gpu/drm/via/via_mm.c",
+        "sha256": "d63742c48ac5e38db45516ce9b96a9d9060c6139c13d289cb400b2c8fe8c68f3",
+        "use": "via_mem_free calls drm_sman_free_key(&dev_priv->sman, mem->index): keyed by index only"
+      }
+    ],
+    "source_changes": "One CIUKI_VIA_FIXES hunk in via_mem_free (new lines 2807-2829): a block not on the caller's own obj_list answers -EINVAL, as an unknown index. The directive cited a file check in Linux via_mm.c; none of the three releases above has one (they record the owner, never check it): the check is a CiukiOS security-model addition (kernel-enforced isolation between clients, lead decision 2026-12-22); Linux via_mm.c has none (v2.6.39, v5.19, v6.1.100). src/kernel/drivers/video/unichrome/mesa_drm.c uc_mesa_destroy passes its own drm_file instead of NULL. See via/PATCHES.md.",
+    "test": "tests/host/via_drm_module_test.c test_master_sequence (a client file's FREEMEM of the master's index refused, the master's own free, the reused id); tests/host/test_mesa_unichrome.py (uc_mesa_destroy frees through the owner)",
+    "scope": "No change to via_reclaim_buffers_locked: its stale object_idr entries are kept as upstream (lead decision 2026-12-22, via/PATCHES.md)"
+  }
 }

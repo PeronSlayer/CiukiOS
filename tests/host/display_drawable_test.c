@@ -98,9 +98,10 @@ static unsigned clip_calls, clip_queries;
 static int clip_result;
 static struct render3d_window clip_window;
 static struct ciuki_w32_render3d_args clip_args;
-bool drm_window_clip_wanted(const struct render3d_service *s)
+bool drm_window_clip_wanted(const struct render3d_service *s,const struct ciuki_w32_render3d_args *a)
 {
-    assert(locked && s==(void *)0x5000); clip_queries++; return clip_wanted;
+    assert(locked && s==(void *)0x5000 && a && (a->kind==CIUKI_DRM_CONTROL || a->kind==CIUKI_DRM_CONTROL_REF));
+    clip_queries++; return clip_wanted;
 }
 int drm_window_clip(struct render3d_service *s,uint32_t pid,const struct ciuki_w32_render3d_args *a,const struct render3d_window *w)
 {

@@ -62,6 +62,9 @@ struct xddx_screen {
     ModifyPixmapHeaderProcPtr exa_modify_pixmap;
     struct exa_storage *exa_pixmaps;
     struct xddx_dri2 *dri2;
+    bool dri1_quarantined; /* partial failed close; generic fault clear is insufficient */
+    bool dri1_live; /* permits cleanup checks without following arena DIX pointers */
+    struct xddx_xvmc_screen *xvmc;
     struct _PictureScreen *picture; /* render.c: the Render private (picturestr.h SetPictureScreen) */
     xf86CursorInfoPtr cursor;
     DPMSSetProcPtr dpms;
@@ -228,6 +231,8 @@ struct xddx_hooks {
     bool (*single_configuration)(void);
     /* Native GLX provider table admission belongs to the family descriptor. */
     bool (*glx_configs_valid)(const void *, unsigned);
+    /* Whole pinned output probe/validation policy, qualified per port. */
+    bool (*driver_probe_modes)(void);
 };
 /* fb/fbscreen.c fbSetupScreen 106-134: the screen functions the fb GC layer
  * serves. The kernel links one server and a module's composition keeps its
@@ -305,6 +310,7 @@ bool xddx_3d_supported(void);
 int xddx_resume_2d(ScrnInfoPtr);
 int xddx_idle_2d(ScrnInfoPtr);
 struct xddx {
+    struct xddx_xvmc_server *xvmc;
     struct xddx_resource_db *resource_db;
     struct xddx_legacy *legacy_dix;
     struct xddx_file *files[8]; /* optional read-only native streams */

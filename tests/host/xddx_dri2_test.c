@@ -175,6 +175,8 @@ static void page_flip2(int fd,unsigned sequence,unsigned sec,unsigned usec,unsig
 static void sequence_event(int fd,uint64_t sequence,uint64_t ns,uint64_t data)
 { assert(fd>=32 && sequence==99 && ns==12345 && data==0x4567);seqs++; }
 static unsigned xv_calls,xv_stops;
+static int xv_reply;
+static bool xv_fault;
 static int image_size(ScrnInfoPtr p,int id,unsigned short *w,unsigned short *h,int *pitch,int *offset)
 { (void)p;assert(id==0x32595559);pitch[0]=*w*2;offset[0]=0;return *w * *h * 2; }
 static int put_image(ScrnInfoPtr p,short sx,short sy,short dx,short dy,short sw,short sh,short dw,short dh,
@@ -182,7 +184,9 @@ static int put_image(ScrnInfoPtr p,short sx,short sy,short dx,short dy,short sw,
 {
     (void)p;assert(!sx && !sy && !dx && !dy && sw==8 && sh==2 && dw==8 && dh==2);
     assert(id==0x32595559 && data[0]==1 && w==8 && h==2 && sync && port==&xv_calls && draw);
-    xv_calls++;REGION_TRANSLATE(draw->pScreen,clip,1,1);return Success;
+    xv_calls++;REGION_TRANSLATE(draw->pScreen,clip,1,1);
+    if(xv_fault)xddx_current->fault="xv_callback_fault";
+    return xv_reply;
 }
 static void stop_video(ScrnInfoPtr p,pointer port,Bool exit)
 { (void)p;assert(port==&xv_calls && exit);xv_stops++; }
@@ -366,6 +370,15 @@ int main(void)
     RegionRec video_clip;BoxRec video_box={0,0,8,2};REGION_INIT(&s->screen,&video_clip,&video_box,1);
     request.bytes--;assert(xddx_xv_put_image(b,&request,&video_clip)==-22 && !xv_calls);request.bytes++;
     assert(!xddx_xv_put_image(b,&request,&video_clip) && xv_calls==1 && REGION_EXTENTS(&s->screen,&video_clip)->x1==0);
+    int status=777;request.bytes--;
+    assert(xddx_xv_put_image_status(b,&request,&video_clip,&status)==-22 && status==777 && xv_calls==1);request.bytes++;
+    assert(xddx_xv_put_image_status(b,&request,&video_clip,NULL)==-22 && xv_calls==1);
+    assert(!xddx_xv_put_image_status(b,&request,&video_clip,&status) && !status && xv_calls==2);
+    xv_reply=1;assert(xddx_xv_put_image_status(b,&request,&video_clip,&status)==-95 && status==1);
+    xv_reply=BadAlloc;assert(xddx_xv_put_image_status(b,&request,&video_clip,&status)==-12 && status==BadAlloc);
+    xv_reply=0;xv_fault=true;
+    assert(xddx_xv_put_image_status(b,&request,&video_clip,&status)==-5 && status==0 && owner.fault);
+    owner.fault=NULL;xv_fault=false;
     assert(!xddx_xv_stop(&s->screen,0,0) && xv_stops==1);REGION_UNINIT(&s->screen,&video_clip);
     xfree(s->adaptors);s->adaptors=NULL;s->adaptor_count=0;
     const char *names_stack[]={"nouveau","nouveau"};

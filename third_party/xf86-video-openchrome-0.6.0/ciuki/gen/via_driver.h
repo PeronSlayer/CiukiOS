@@ -147,6 +147,8 @@ enum dri_type {
 
 #ifdef HAVE_DRI
 
+#include "via_xvmc.h"
+#include "via_xvmc_packets.h"
 #define VIA_XVMC_MAX_BUFFERS 2
 #define VIA_XVMC_MAX_CONTEXTS 4
 #define VIA_XVMC_MAX_SURFACES 20
@@ -154,10 +156,25 @@ enum dri_type {
 typedef struct {
     struct buffer_object *memory_ref;
     unsigned long offsets[VIA_XVMC_MAX_BUFFERS];
+    void *native_client_child;
+    Bool native_child_pro;
+    CARD32 native_palette[16];
+    XID native_subpicture;
+    Bool native_progressive;
 } ViaXvMCSurfacePriv;
 
 typedef struct {
     drm_context_t drmCtx;
+    Bool native_use_agp;
+    struct chrome_xvmc_matrices native_matrices;
+    ViaXvMCAttrHolder native_attributes;
+    Bool native_attributes_changed;
+    Bool native_have_xv;
+    struct chrome_xvmc_drawables *native_drawables;
+    struct chrome_xvmc_connection *native_connection;
+    Bool native_client_pro;
+    unsigned native_last_displayed;
+    int native_source[4], native_destination[4];
 } ViaXvMCContextPriv;
 
 typedef struct {
@@ -305,10 +322,22 @@ typedef struct _VIA {
     Bool                SAMM;
 
     drmmode_rec         drmmode;
+    struct via_mono_cursor *native_mono;
+    Bool native_vt_saved;
+    Bool native_aborting;
+    struct buffer_object *native_dri_snapshot_bo;
+    unsigned long native_dri_snapshot_bytes;
+    unsigned long native_dri_snapshot_offset;
+    Bool native_dri_snapshot_dma;
+    Bool native_dri_borrowed;
+    unsigned long native_dri_snapshot_allocation;
     struct buffer_object *resize_retained_bo; /* failed native scanout restore */
     Bool xv_surface_quarantined;
     Bool accel_quarantined;
     Bool video_regs_valid;
+    Bool native_vt_entering; /* scoped to the actual owned EnterVT call */
+    Bool native_vt_failed; /* survives clearing the transport fault */
+    unsigned native_bo_frees; /* actual drm_bo_free releases; retention proof */
     XF86VideoAdaptorPtr xv_adaptors[1];
     XF86VideoAdaptorPtr *xv_all_adaptors;
     enum dri_type       directRenderingType;

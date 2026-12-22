@@ -781,7 +781,9 @@ viaSetupAdaptors(ScreenPtr pScreen, XF86VideoAdaptorPtr ** adaptors)
         usedPorts += j;
 
 #ifdef HAVE_DRI
-        viaXvMCInitXv(pScrn, pVia->xv_adaptors[i]);
+        if (viaXvMCInitXv(pScrn, pVia->xv_adaptors[i]) != Success) {
+            viaFreeAdaptors(pScrn); return 0;
+        }
 #endif
 
     } /* End of for */
