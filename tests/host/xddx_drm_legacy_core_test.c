@@ -143,7 +143,25 @@ int main(void)
     old=calls;assert(drmGetLock(fd,8,lock_flags)==-9 && calls==old);
     unmap_refusal=-16;assert(drmUnmap(ptr,4097)==-1 && closes==1 && server.drm_files);
     unmap_refusal=0;assert(!drmUnmap(ptr,4097) && unmaps==4 && closes==2 && !server.drm_files);
+    /* fx-vialand (review r1 finding 4): libdrm keys the context-tag entry by
+     * the device (drmGetKeyFromFd), so every descriptor of the device shares
+     * it; only the descriptor that created it (entry->fd) drops it at close.
+     * VIA's in-kernel XvMC client opens and closes its own descriptor in this
+     * libdrm (via_xvmc_client_impl.h CX_drmOpen/CX_drmClose): its close keeps
+     * the X server's tags. */
+    int server_fd=drmOpen("via","PCI:1:0:0"),tag=0;assert(server_fd>=32);
+    assert(!drmAddContextTag(server_fd,8,&tag) && drmGetContextTag(server_fd,8)==&tag);
+    int client_fd=drmOpen("via","PCI:1:0:0");assert(client_fd>=32 && client_fd!=server_fd);
+    assert(drmGetContextTag(client_fd,8)==&tag);
+    assert(!drmClose(client_fd) && closes==3);
+    assert(drmGetContextTag(server_fd,8)==&tag);
+    unsigned long key=0;void *value=NULL;
+    assert(drmHashFirst(server.drm_hash_table,&key,&value)==1 && ((drmHashEntry *)value)->fd==server_fd);
+    assert(!drmClose(server_fd) && closes==4);
+    assert(!drmHashFirst(server.drm_hash_table,&key,&value));   /* the creator's close dropped the entry and its tags */
+    fd=drmOpen("via","PCI:1:0:0");assert(fd>=32 && !drmGetContextTag(fd,8));
+    assert(!drmClose(fd) && closes==5 && !drmHashFirst(server.drm_hash_table,&key,&value));
     xddx_free_all();assert(!live);xddx_current=NULL;
-    puts("shared libdrm 2.4.110 legacy: 24 whole wrappers, exact ioctl records, mapping lifetime, errno and bounded hardware-lock refusal PASS");
+    puts("shared libdrm 2.4.110 legacy: 24 whole wrappers, exact ioctl records, mapping lifetime, errno, bounded hardware-lock refusal and creator-only tag entry drop PASS");
     return 0;
 }

@@ -791,7 +791,7 @@ once; CRTC, regions, DDC, EXA and pixmap implementations are not duplicated.
 | L20 | dri.c | fx-vialand (DRI-N1): `DRIFinishScreenInit` and `DRIGetDeviceInfo` refuse a screen outside the tables, an absent record (upstream dereferences it) and, for device information, any NULL output before writing one; fault `dri1_screen_absent`. |
 | L21 | dri.c | fx-vialand (DRI-N1): `DRICloseScreen` ignores a screen outside the tables or without a record; a record without screen/authority, or quarantined by an earlier partial close, faults `dri1_close_authority` and keeps everything; the lower `DestroyWindow` is restored even when NULL. On a lent master a refused context destroy, unlock, SAREA unmap or file close faults (`dri1_close_*`, quarantine) and stops the close; the X server's own master keeps upstream's best effort. The screen's `dri1_live` flag ends with the record. |
 | L22 | dri.c | fx-vialand (DRI-N1): context creation needs a lent master's authority; the context record's size is bounded by the allocation's integer limit; a refused `drmAddContextTag` frees the record and, as L11, destroys a newly created non-reserved context (one destroy: `DRICreateContextPriv` adds none). |
-| L23 | dri.c | fx-vialand (fx-chromefin Part 9): `DRISpinLockTimeout` ends after 500 ms (`XDDX_ENGINE_BUDGET_US`) or 256 attempts without clock progress, with bounded spin growth and a nonnegative elapsed-time check. A lent master faults `dri1_drawable_lock_timeout` without stealing the lock and `DRILockTree`/`DRIClipNotify` stop; the X server's own master takes the lock as upstream does after its 10 s. |
+| L23 | dri.c | fx-vialand (fx-chromefin Part 9): `DRISpinLockTimeout` ends after 500 ms (`XDDX_ENGINE_BUDGET_US`) or 256 attempts without clock progress, with bounded spin growth and a nonnegative elapsed-time check. A lent master faults `dri1_drawable_lock_timeout` without stealing the lock and `DRILockTree`/`DRIClipNotify` stop; the X server's own master then takes the lock (`DRM_SPINLOCK_TAKE`), as upstream does when its 10 s budget ends; the budget is 500 ms on every screen. |
 | L24 | dri.c | fx-vialand (DRI-N1): `DRILock`/`DRIUnlock` ignore a screen outside the tables. A lent master needs the platform's authority (`dri1_lock_authority`, `dri1_unlock_authority`) and locks through the kernel's ioctls (`drmGetLock`/`drmUnlock`); a refusal faults (`dri1_lock_failed`, `dri1_unlock_failed`, which keeps the count). The X server's own master keeps `DRM_LOCK`/`DRM_UNLOCK`. |
 | L25 | dri.c | fx-vialand (DRI-N1): `DRIGetSAREAPrivate`/`DRIGetContext` answer NULL/0 for a screen outside the tables or a lent master without authority. |
 | L26 | dri.c | fx-vialand (fx-chromefin Part 10): `DRIExtensionInit` registers the select loop's block/wakeup pass only for the X server's own master; a lent master's owner brackets its requests (`xddx_dri1_lent_resume`/`lent_pause`). |
@@ -1900,7 +1900,9 @@ screen. Differences from the sections above:
   free.
 - Context tags are libdrm's hash table (`drmAddContextTag`, fx-intelops round
   5), and `drmClose` follows close(2) (fx-intelops round 4): a closed file
-  with live maps is released at its last unmap, its tags dropped at close.
+  with live maps is released at its last unmap, its tags dropped at close
+  (since review r1, only by the descriptor that created the device's tag
+  entry: libdrm PATCHES.md, fx-vialand).
   DRI-N1's per-descriptor tag list that refused a close is retired.
 - The Linux SIGIO entry points are 1.7.7's (`drmInstallSIGIOHandler` in the
   view, `xf86InstallSIGIOHandler` in `xddx/events.c`); a lent master is
@@ -1923,3 +1925,19 @@ screen. Differences from the sections above:
   link (the same on fx-chromefin alone). An audit of every name both the
   server objects and the kernel objects define found only that one besides
   `strcmp`/`strncmp`.
+- `xddx/dri.c` compiles the view with `#define dixLookupPrivate
+  xddx_lookup_private` (native_privates.c, DRI-N1): on every screen a
+  `DRI_SCREEN_PRIV`/`DRI_SCREEN_PRIV_FROM_INDEX`/`DRI_DRAWABLE_PRIV_FROM_*`
+  read (dristruct.h 41-44, 64-69) of a record without a private array
+  answers NULL without 1.7.7's first-lookup allocation (dix/privates.c
+  158-167); `dixSetPrivate` still allocates. `DRI_ENT_PRIV` reads the entity
+  private (`xf86GetEntityPrivate`) and is unchanged. fx-chromefin applied it
+  to the VIA view only; since fx-vialand it applies to i810, Radeon and SiS
+  too (`radeon_dri1_test.c` no_screen_tests pins it).
+- A lent DRI1 server (`xddx_dri1_available`, the VIA platform's existing
+  master) answers `xf86LoaderCheckSymbol` for `DRIQueryVersion`,
+  `DRICreatePCIBusID`, `drmAvailable` and `GlxSetVisualConfigs` without the
+  start-time dri module load (`xserver.c` `xf86LoaderCheckSymbol`), as
+  fx-chromefin, where they were always built in; a server with its own
+  master keeps R6-4 and fx-intelops round 7's rule (only after
+  `xddx_dri_module_load`, never `GlxSetVisualConfigs`).

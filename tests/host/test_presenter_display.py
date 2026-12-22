@@ -352,7 +352,8 @@ class PresenterTests(unittest.TestCase):
                 ):
                     current=dict(run_env)
                     if name=='user':current['ASAN_OPTIONS']+=':detect_stack_use_after_return=0'
-                    result=subprocess.run([str(binary),*args],capture_output=True,text=True,env=current,timeout=120)
+                    # fx-vialand decision 12: 300 s per binary (sis315 exceeded 120 s under load on both sides).
+                    result=subprocess.run([str(binary),*args],capture_output=True,text=True,env=current,timeout=300)
                     (out/(family+'-'+name+'.log')).write_text(result.stdout+result.stderr)
                     self.assertEqual(result.returncode,0,result.stdout+result.stderr)
                     for marker in markers:self.assertIn(marker,result.stdout)

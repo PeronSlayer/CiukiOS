@@ -121,7 +121,15 @@ static void record_tests(void)
     int major = 0, minor = 0, patch = -1;
     DRIQueryVersion(&major, &minor, &patch);
     assert(major == 5 && minor == 4 && patch == 0);
+    /* fx-intelops round 7 (c41133163): the dri module's record utilities
+     * resolve once the server loaded the module (xddx_dri_module_load sets
+     * dri_module_loaded, server.c xddx_open). */
+    assert(!instance.dri_module_loaded);
+    assert(!xf86LoaderCheckSymbol("DRIQueryVersion") && !xf86LoaderCheckSymbol("DRICreatePCIBusID"));
+    instance.dri_module_loaded = true;
     assert(xf86LoaderCheckSymbol("DRIQueryVersion") && xf86LoaderCheckSymbol("DRICreatePCIBusID"));
+    assert(!xf86LoaderCheckSymbol("GlxSetVisualConfigs") && !xf86LoaderCheckSymbol("drmAvailable"));
+    instance.dri_module_loaded = false;
     assert(!xf86LoaderCheckSymbol("GlxSetVisualConfigs") && !xf86LoaderCheckSymbol("drmAvailable"));
     for (unsigned n = 1; n <= 2; n++) {
         attempts = 0; refuse = n;
@@ -267,10 +275,10 @@ static void no_screen_tests(void)
     unsigned calls = visual_calls, before = live;
     for (int round = 0; round < 3; round++) {
         assert(__real_DRIGetContext(&screen) == 0);
-        /* fx-intelops round 6: 1.7.7 dix/privates.c 173-178 allocates the
-         * screen's private array on its first lookup (DRI_SCREEN_PRIV); that
-         * array, released with the server, is the only allocation. */
-        if (!round) { assert(live == before + 1); before = live; }
+        /* fx-vialand (decision 7): the DRI view reads privates through
+         * xddx_lookup_private, which allocates nothing for a screen without a
+         * private array (1.7.7 dix/privates.c 158-167 would allocate it). */
+        assert(live == before);
         assert(!__real_DRIGetSAREAPrivate(&screen));
         __real_DRILock(&screen, 0); __real_DRILock(&screen, 1); __real_DRIUnlock(&screen);
         __real_DRIUnlock(&screen); __real_DRICloseScreen(&screen);

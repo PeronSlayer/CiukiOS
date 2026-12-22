@@ -1505,7 +1505,7 @@ int main(void)
             engine.offscreen_ok=true; if (engine.write_state<=0) engine.write_state=1;
         }
         uint32_t first=0,end=acceleration->offscreen(acceleration->ctx,&first),page=(first+31u)&~31u;
-        q.rect.dst_y=(int32_t)device.height+1; CHECK(fbdev_accel_request(&q)==-EINVAL);
+        q.rect.dst_y=(int32_t)device.height+1; q.background=video_cache_epoch; CHECK(fbdev_accel_request(&q)==-EINVAL);
         q.rect.dst_y=0; q.rect.height=device.height-1; CHECK(fbdev_accel_request(&q)==-EINVAL);
         q.rect.height=device.height;
         if (end>=page+device.height) {

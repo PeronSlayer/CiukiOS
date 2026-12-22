@@ -397,3 +397,17 @@ fx-chromefin's per-descriptor tag list in `xddx/drm.c` is not kept, and
 refusing a descriptor with live tags. The OpenChrome drawable-hash unit of
 fx-chromefin Part 8 above is a separate, NXD_-prefixed private copy and is
 unchanged.
+
+fx-vialand review r1 (finding 4): `drmClose` (`xddx/drm.c` `drop_tag_entry`)
+drops the device's tag entry only when the closing descriptor is the one
+that created it (`entry->fd`, which `drmGetEntry` sets, xf86drm.c 643-661);
+libdrm's `drmClose` (xf86drm.c 1688-1700) drops it for any descriptor of the
+device. Reason: upstream the XvMC client (libviaXvMC, openchrome 0.6.0
+`src/xvmc/viaXvMC.c` 414 `drmOpen`, 229 `drmClose`) is a separate process
+with its own libdrm and table, whereas VIA's in-kernel XvMC client
+(`via_xvmc_client_impl.h` `CX_drmOpen`/`CX_drmClose`) shares the X server's
+libdrm instance; without the check its session end destroyed the server's
+tags, and `DRICloseScreen` no longer found the reserved context's tag
+(`drmGetContextTag`, xorg-server 1.7.7 dri.c 718). The creator's close still
+drops the entry and its tag table, and `xddx_drm_fini` destroys the whole
+table. `tests/host/xddx_drm_legacy_core_test.c` pins both cases.

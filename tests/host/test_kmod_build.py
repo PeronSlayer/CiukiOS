@@ -992,8 +992,46 @@ class KernelBuildWiring(unittest.TestCase):
             BK["check_weak_resolved"](bad, [user, hidden], {"scan"})
         self.assertIn("scan", str(c.exception))
         text = (ROOT / "scripts/build_kernel.py").read_text()
-        self.assertIn("(kernel_undefined(objs) - kernel_defined_symbols(objs)) & xddx_recipe[\"server_globals\"](server_objects)", text)
+        # fx-vialand (review r1 finding 6): one llvm-nm pass feeds the guard and the kept set.
+        self.assertIn("server_defined = xddx_recipe[\"server_globals\"](server_objects)", text)
+        self.assertIn("kernel_defined = kernel_defined_symbols(objs)", text)
+        self.assertIn("(kernel_undefined(objs) - kernel_defined) & server_defined", text)
         self.assertLess(text.index("server_keep = set("), text.index("kmod_build.check_weak_references(kernel_weak_undefined(objs)"))
+
+    def test_a_name_defined_by_the_kernel_and_the_server_fails(self):
+        """fx-vialand (review r1 finding 6): link_server keeps the kernel's global and localizes the server's
+        copy, so a name both define binds two definitions (xddx_dri1_resume did). Only the reviewed
+        strcmp/strncmp pair may be defined twice, and DRI's weak provider check must bind to xddx/drm.c."""
+        self.assertEqual(BK["SERVER_KERNEL_SHARED"], frozenset({"strcmp", "strncmp"}))
+        self.assertEqual(BK["SERVER_DRM_PROVIDER"], ("xddx_drm_available", "xddxsrv_xddx_drm.o"))
+        kernel = cc("int strcmp(const char *a, const char *b) { return a != b; }\n"
+                    "int twice(int x) { return x + 1; }\n", "guard_kernel")
+        drm = cc("int xddx_drm_available(void) { return 1; }\n"
+                 "int strcmp(const char *a, const char *b) { return a == b; }\n", "xddxsrv_xddx_drm")
+        server = cc("int twice(int x) { return x + 2; }\n", "guard_server_twice")
+        other = cc("int xddx_drm_available(void) { return 0; }\n", "guard_server_provider")
+        user = cc("extern int xddx_drm_available(void) __attribute__((weak));\n"
+                  "int provider(void) { return xddx_drm_available ? xddx_drm_available() : 0; }\n", "guard_server_user")
+        check, glob = BK["check_server_link_names"], BK["kernel_defined_symbols"]
+        check(glob([kernel]) - {"twice"}, glob([drm, user]), [drm, user])   # strcmp twice: the reviewed pair
+        with self.assertRaises(SystemExit) as c:
+            check(glob([kernel]), glob([drm, user, server]), [drm, user, server])
+        self.assertIn("twice", str(c.exception))
+        for objects in ([user], [user, other], [drm, user, other]):   # absent, elsewhere, defined twice
+            with self.assertRaises(SystemExit) as c:
+                check(set(), glob(objects), objects)
+            self.assertIn("xddx_drm_available", str(c.exception))
+        linked, unlinked = OUT / "src/guard_linked.o", OUT / "src/guard_unlinked.o"
+        sh("ld.lld", "-m", "elf_i386", "-r", "-o", linked, user, drm)
+        sh("ld.lld", "-m", "elf_i386", "-r", "-o", unlinked, user)
+        BK["check_server_provider_linked"](linked)
+        with self.assertRaises(SystemExit) as c:
+            BK["check_server_provider_linked"](unlinked)
+        self.assertIn("xddx_drm_available", str(c.exception))
+        text = (ROOT / "scripts/build_kernel.py").read_text()
+        self.assertLess(text.index("check_server_link_names(kernel_defined, server_defined, server_objects)"),
+                        text.index("server_keep = set("))
+        self.assertLess(text.index("check_server_provider_linked(server_obj)"), text.index("objs.append(server_obj)"))
 
     def test_private_output_directory_option(self):
         help_text = sh(sys.executable, "-B", ROOT / "scripts/build_kernel.py", "--help").stdout
