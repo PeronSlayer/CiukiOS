@@ -334,15 +334,6 @@ static void ataerr_partial_cache(void) {
     p.bad = 83; p.report = true; p.failfast_calls = p.demand_calls = 0;
     CHECK(!cache_read_ahead(&c, &p.m.dev, 80, 8, sector) && p.failfast_calls == 1 && !p.demand_calls);
     CHECK(partial_hit(&c, &p, 80) && partial_hit(&c, &p, 82));
-    /* A failed read-around prefix must retry the demand, never the first
-     * speculative sector. A warm demand leaves cold neighbours alone. */
-    p.bad = 113; p.failfast_calls = p.demand_calls = 0;
-    CHECK(!cache_read_around(&c, &p.m.dev, 116, 4, 4, sector));
-    CHECK(p.failfast_calls == 1 && p.demand_calls == 1 && partial_hit(&c, &p, 116));
-    CHECK(!memcmp(sector, p.m.bytes + 116 * 512, 512));
-    CHECK(!cache_read_around(&c, &p.m.dev, 116, 4, 4, sector));
-    CHECK(p.failfast_calls == 1 && p.demand_calls == 1);
-    CHECK(cache_read_around(&c, &p.m.dev, 1, 4, 2, sector) == -FS_EINVAL);
     /* A run whose medium changes while it fails is not read again. */
     p.bad = 96; p.report = false; p.failfast_only = false; p.change_medium = true; p.failfast_calls = p.demand_calls = 0;
     CHECK(cache_read_ahead(&c, &p.m.dev, 96, 8, sector) == -FS_EIO && p.failfast_calls == 1 && !p.demand_calls);

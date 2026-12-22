@@ -76,10 +76,12 @@ void optical_service(struct storage *s, uint64_t now)
          * only to expire or publish a mount. Before, the 1 s poll held the
          * whole letter across the packet (T23 run d040c98b: 661 ms). */
         /* A busy master must not starve a slave's media checks. Once a
-         * full interval overdue, join the channel's normal FIFO turn. */
+         * full interval overdue, join the channel's normal FIFO turn.
+         * next_poll 0 means never polled: that first check is not an
+         * overdue turn, so it does not count as forced. */
         int e;
         if (now - b->next_poll >= OPTICAL_POLL_MS) {
-            d->channel->poll_forced++;
+            if (b->next_poll) d->channel->poll_forced++;
             e = atapi_ready(d);
         } else {
             e = atapi_poll_ready(d);

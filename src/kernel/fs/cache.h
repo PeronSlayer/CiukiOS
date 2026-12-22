@@ -289,10 +289,6 @@ int cache_read_run(struct block_cache *, struct blkdev *, uint64_t lba, uint32_t
  * round 2: the run is a failfast read-ahead (Linux REQ_RAHEAD); after a
  * device error the demanded sector is read alone, with retries. */
 int cache_read_ahead(struct block_cache *, struct blkdev *, uint64_t, uint32_t, void *);
-/* As above, with up to 'before' sectors preceding the demand LBA.
- * The forward count includes the demand. Both share one transfer cap. */
-int cache_read_around(struct block_cache *, struct blkdev *, uint64_t lba,
-                      uint32_t count, uint32_t before, void *sector);
 int cache_write(struct block_cache *, struct blkdev *, uint64_t lba, const void *sector);
 /* One bounded set per transaction. Reserve/release/wait are OUTSIDE the
  * logical publication guard. No nested reservations by the same caller.

@@ -894,10 +894,10 @@ static void iso_both32(uint8_t *p, uint32_t n)
 {
     fs_wr32(p,n); packet_be32_put(p+4,n);
 }
-static unsigned iso_entry(uint8_t *p, unsigned lba, const char *name, unsigned n)
+static unsigned iso_entry(uint8_t *p, unsigned lba, const char *name, unsigned n, unsigned bytes)
 {
     unsigned len=33+n+!(n&1);
-    p[0]=len; iso_both32(p+2,lba); iso_both32(p+10,n==1 ? 4096 : 65536);
+    p[0]=len; iso_both32(p+2,lba); iso_both32(p+10,bytes);
     p[25]=n==1 ? 2 : 0; p[28]=p[31]=1; p[32]=n; memcpy(p+33,name,n);
     return len;
 }
@@ -909,17 +909,24 @@ static void test_optical_headers(void)
     struct ata_device *d=&f.disk.channel.devices[1];
     static uint8_t iso[4][2048];
     uint8_t *p=iso[0];
-    f.responses=true; f.synthetic_blocks=4096; f.iso_headers=iso;
+    f.responses=true; f.synthetic_blocks=5120; f.iso_headers=iso;
     p[0]=1; memcpy(p+1,"CD001",5); p[6]=p[881]=1;
     iso_both32(p+80,f.synthetic_blocks); p[120]=p[123]=p[124]=p[127]=1;
-    p[129]=p[130]=8; iso_entry(p+156,18,"\0",1);
+    p[129]=p[130]=8; iso_entry(p+156,18,"\0",1,4096);
     iso[1][0]=255; memcpy(iso[1]+1,"CD001",5); iso[1][6]=1;
-    unsigned at=iso_entry(iso[2],18,"\0",1);
-    at+=iso_entry(iso[2]+at,18,"\1",1);
+    unsigned at=iso_entry(iso[2],18,"\0",1,4096);
+    at+=iso_entry(iso[2]+at,18,"\1",1,4096);
     for (unsigned i=0;i<70;i++) {
         char name[16]; snprintf(name,sizeof(name),"F%02u.WAV;1",i);
         if (i==35) at=0;
-        at+=iso_entry(iso[2+i/35]+at,32+48*i,name,9); CHECK(at<=2048);
+        at+=iso_entry(iso[2+i/35]+at,32+48*i,name,9,65536); CHECK(at<=2048);
+    }
+    /* Disjoint 1 MiB extents give each access pattern a cold start. */
+    enum { seq_lba=3456, scatter_lba=seq_lba+512, map_lba=scatter_lba+512 };
+    const char *files[]={"SEQ.BIN;1","RND.BIN;1","MAP.BIN;1"};
+    for (unsigned i=0;i<ARRAY_SIZE(files);i++) {
+        at+=iso_entry(iso[3]+at,seq_lba+512*i,files[i],9,1u<<20);
+        CHECK(at<=2048);
     }
     CHECK(!storage_setup(&optical_store,2u<<20));
     CHECK(!optical_bind(&optical_store,1,d)); optical_service(&optical_store,0);
@@ -986,19 +993,57 @@ static void test_optical_headers(void)
     CHECK(!vfs_seek(&optical_handles,h,24*2048,VFS_SEEK_SET,&pos));
     CHECK(!vfs_read(&optical_handles,h,sector,4,&done) && done==4 && packet_be32(sector)==56);
     CHECK(f.data_blocks==before+1 && !vfs_close(&optical_handles,h));
-    /* Page fault at the middle of a 32-sector file. Its first sector
-     * is already cached. The remaining 31 should arrive in one packet. */
-    h=vfs_open(&optical_handles,"D:/F02.WAV",VFS_READ,VFS_DENY_NONE,0);
+    /* A 4 KiB header is also the first read of a sequential stream. */
+    h=vfs_open(&optical_handles,"D:/SEQ.BIN",VFS_READ,VFS_DENY_NONE,0);
     CHECK(h>=0);
-    issued=f.packets; before=f.data_blocks;
-    for (unsigned i=0;i<2;i++) {
-        CHECK(!vfs_seek(&optical_handles,h,8*PAGE_SIZE,VFS_SEEK_SET,&pos));
+    issued=f.data_reads; before=f.data_blocks;
+    for (unsigned i=0;i<256;i++) {
         CHECK(!vfs_read(&optical_handles,h,sector,PAGE_SIZE,&done) && done==PAGE_SIZE);
-        CHECK(packet_be32(sector)==144 && packet_be32(sector+2048)==145);
-        CHECK(f.packets==issued+1 && f.data_blocks==before+31);
+        CHECK(packet_be32(sector)==seq_lba+2*i && packet_be32(sector+2048)==seq_lba+2*i+1);
+        if (!i) {
+            printf("optical 4 KiB header: commands=%u blocks=%u\n",f.data_reads-issued,f.data_blocks-before);
+            CHECK(f.data_reads==issued+1 && f.data_blocks==before+2);
+        }
     }
-    CHECK(!cache_peek(optical_store.optical[1].cache,&d->block,129,sector) && packet_be32(sector)==129);
-    CHECK(!cache_peek(optical_store.optical[1].cache,&d->block,159,sector) && packet_be32(sector)==159);
+    printf("optical 1 MiB sequential: commands=%u blocks=%u\n",f.data_reads-issued,f.data_blocks-before);
+    CHECK(f.data_reads-issued<=19 && f.data_blocks-before==512);
+    CHECK(!vfs_close(&optical_handles,h));
+    h=vfs_open(&optical_handles,"D:/RND.BIN",VFS_READ,VFS_DENY_NONE,0);
+    CHECK(h>=0);
+    issued=f.data_reads; before=f.data_blocks;
+    unsigned largest=0;
+    for (unsigned i=0;i<64;i++) {
+        unsigned page=(17+73*i)%256, start=f.data_blocks;
+        CHECK(!vfs_seek(&optical_handles,h,page*PAGE_SIZE,VFS_SEEK_SET,&pos));
+        CHECK(!vfs_read(&optical_handles,h,sector,PAGE_SIZE,&done) && done==PAGE_SIZE);
+        CHECK(packet_be32(sector)==scatter_lba+2*page && packet_be32(sector+2048)==scatter_lba+2*page+1);
+        if (f.data_blocks-start>largest) largest=f.data_blocks-start;
+    }
+    printf("optical scattered: commands=%u blocks=%u max_blocks=%u\n",f.data_reads-issued,f.data_blocks-before,largest);
+    CHECK(largest<=2 && f.data_blocks-before==128); /* 64 distinct pages */
+    CHECK(!vfs_close(&optical_handles,h));
+    /* backing_window refills a 64 KiB-aligned run. Test it cold and
+     * after a separate page read immediately before the final window.
+     * EOF prevents extra read-ahead from hiding a shifted transfer. */
+    static uint8_t window[BLKDEV_READ_BYTES];
+    h=vfs_open(&optical_handles,"D:/MAP.BIN",VFS_READ,VFS_DENY_NONE,0);
+    CHECK(h>=0);
+    for (unsigned i=0;i<2;i++) {
+        unsigned offset=i ? (1u<<20)-sizeof(window) : sizeof(window);
+        if (i) {
+            CHECK(!vfs_seek(&optical_handles,h,offset-PAGE_SIZE,VFS_SEEK_SET,&pos));
+            CHECK(!vfs_read(&optical_handles,h,sector,PAGE_SIZE,&done) && done==PAGE_SIZE);
+            CHECK(packet_be32(sector)==map_lba+offset/2048-2);
+        }
+        CHECK(!vfs_seek(&optical_handles,h,offset,VFS_SEEK_SET,&pos));
+        issued=f.data_reads; before=f.data_blocks;
+        CHECK(!vfs_read(&optical_handles,h,window,sizeof(window),&done) && done==sizeof(window));
+        for (unsigned j=0;j<32;j++) CHECK(packet_be32(window+j*2048)==map_lba+offset/2048+j);
+        printf("optical 64 KiB offset=%u: commands=%u blocks=%u lba=%u\n",
+               offset,f.data_reads-issued,f.data_blocks-before,packet_be32(f.cdb+2));
+        CHECK(f.data_reads==issued+1 && f.data_blocks==before+32 &&
+              f.cdb[0]==0x28 && packet_be32(f.cdb+2)==map_lba+offset/2048);
+    }
     CHECK(!vfs_close(&optical_handles,h));
     /* Refresh reader 0 on a cache hit, then introduce reader 4. Reader
      * 1 alone loses its prediction and must grow again from two blocks. */
@@ -1016,6 +1061,14 @@ static void test_optical_headers(void)
     }
     for (unsigned i=0;i<5;i++) CHECK(!vfs_close(&optical_handles,streams[i]));
     vfs_table_destroy(&optical_handles); storage_destroy(&optical_store);
+    /* A fresh binding on this channel inherits no overdue poll. */
+    CHECK(!storage_setup(&optical_store,2u<<20));
+    CHECK(!optical_bind(&optical_store,1,d));
+    unsigned forced=d->channel->poll_forced, tur=tur_checked;
+    optical_service(&optical_store,5000);
+    CHECK(tur_checked==tur+1 && optical_store.optical_bindings[1].next_poll==6000);
+    CHECK(d->channel->poll_forced==forced);
+    storage_destroy(&optical_store);
 }
 static void check_eject_unmounted(void)
 {

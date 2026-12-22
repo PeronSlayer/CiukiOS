@@ -2,7 +2,6 @@
  * No persistent block buffer: all media bytes use the shared cache.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/fs_ro.h>
-#include <ciuki/memory_limits.h>
 #ifdef FS_HOST
 #include <stdio.h>
 #define iso_log(...) do { fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } while (0)
@@ -128,15 +127,14 @@ static int section_failure(struct fs_ro_volume *v, uint64_t id, const struct iso
  * cache (Windows 98 Resource Kit, chapter 10 "VCACHE and CDFS Supplemental
  * Cache"; chapter 26, the CD-ROM access pattern). On QEMU (image c02b6731)
  * the Half-Life menu's 1.3 MB took about 45 s. */
-static int block_run(struct fs_ro_volume *v, uint64_t lba, uint32_t run, uint32_t before, uint8_t *buf)
+static int block_run(struct fs_ro_volume *v, uint64_t lba, uint32_t run, uint8_t *buf)
 {
     struct iso_state *s = v->state;
     uint64_t end = s->blocks ? s->blocks : v->start + v->sectors;
     if (end > v->start + v->sectors) end = v->start + v->sectors;
     if (lba < end && run > end - lba) run = (uint32_t)(end - lba);
     if (run > BLKDEV_READ_BYTES / ISO_BLOCK) run = BLKDEV_READ_BYTES / ISO_BLOCK;
-    int e = lba >= end ? -FS_EIO : before ? cache_read_around(v->cache, v->dev, lba, run, before, buf) :
-            run > 1 ? cache_read_ahead(v->cache, v->dev, lba, run, buf) :
+    int e = lba >= end ? -FS_EIO : run > 1 ? cache_read_ahead(v->cache, v->dev, lba, run, buf) :
             cache_read(v->cache, v->dev, lba, buf);
     if (e) return values(v, lba, "set", ISO_READ, e, 0, lba, 0, 0,
                          s->blocks ? s->blocks - 1 : v->start + v->sectors - 1, 1, v->start + v->sectors);
@@ -473,13 +471,12 @@ static struct iso_hint *stream_hint(struct iso_state *s, uint64_t id)
         if (s->hints[i].stream_id==id || !s->hints[i].window) return &s->hints[i];
     return &s->hints[ISO_HINTS-1];
 }
-static __attribute__((noinline)) int copy_data(struct fs_ro_volume *v, uint64_t lba, uint32_t run,
-                                              uint32_t before, unsigned off,
+static __attribute__((noinline)) int copy_data(struct fs_ro_volume *v, uint64_t lba, uint32_t run, unsigned off,
                                               void *out, size_t n, struct iso_read_span *span)
 {
     uint8_t data[ISO_BLOCK];
     uint32_t start=fs_now_ms();
-    int e=block_run(v,lba,run,before,data);
+    int e=block_run(v,lba,run,data);
     uint32_t ready=fs_now_ms();
     span->block_ticks+=ready-start;
     if (!e) memcpy(out,data+off,n);
@@ -505,12 +502,8 @@ static int read_file_span(struct fs_ro_volume *v, uint64_t id, uint64_t position
     uint64_t demand=(position%ISO_BLOCK+bytes+ISO_BLOCK-1)/ISO_BLOCK;
     uint32_t window=demand>max ? max : (uint32_t)demand;
     if (bytes>=ISO_BLOCK && window<2) window=2;
-    /* Linux v6.12 filemap_fault: on a miss, read around a fault-sized
-     * request. The cache always checks the demanded sector first. */
-    bool page=bytes==PAGE_SIZE && !(position%PAGE_SIZE);
     const struct iso_hint *hint=stream_hint(s,id);
-    if (page) window=max;
-    else if (hint->window && hint->stream_id==id && hint->next_byte==position) {
+    if (hint->window && hint->stream_id==id && hint->next_byte==position) {
         uint32_t grow=hint->window;
         if (position/ISO_BLOCK!=(position+bytes)/ISO_BLOCK)
             grow=grow<max/2 ? grow*2 : max;
@@ -536,10 +529,9 @@ static int read_file_span(struct fs_ro_volume *v, uint64_t id, uint64_t position
         uint64_t left = ((uint64_t)off + (r.bytes - position) + ISO_BLOCK - 1) / ISO_BLOCK;
         uint32_t run = r.unit ? 1 : left > UINT32_MAX ? UINT32_MAX : (uint32_t)left;
         if (run>window) run=window;
-        uint32_t before=page && !r.unit ? (index<max/2 ? (uint32_t)index : max/2) : 0;
         if (!span->steps) span->first=lba;
         span->last=lba;span->steps++;
-        e=copy_data(v,lba,run,before,off,(uint8_t *)buf+*done,n,span); if (e) return e;
+        e=copy_data(v,lba,run,off,(uint8_t *)buf+*done,n,span); if (e) return e;
         *done += n; position += n; bytes -= n;
         fs_service();
     }

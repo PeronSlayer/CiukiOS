@@ -688,9 +688,6 @@ static void performance_settings(void)
         CHECK(!cache_init(&c,2*MIB));
         uint8_t data[512]; CHECK(!cache_read_ahead(&c,&m.dev,4000,128,data));
         CHECK(m.last_count==(ahead ? (16u<<ahead) : 1));
-        CHECK(!cache_read_around(&c,&m.dev,5000,128,64,data));
-        CHECK(m.last_count==(ahead ? (16u<<ahead) : 1));
-        CHECK(m.last_lba==5000-m.last_count/2 && data[0]==pattern(5000));
         stream_read(&c,&m,&stream,0,4096); stream_read(&c,&m,&stream,4096,4096);
         CHECK(ahead ? stream.window_bytes && stream.window_bytes<=(8192u<<ahead) : !stream.window_bytes && !stream.pending);
         cache_stream_close(&stream); cache_destroy(&c); end_disk(&m);

@@ -21,7 +21,9 @@ Give queued I/O priority for one poll interval. A permanently busy peer
 on the same channel could otherwise suppress change detection indefinitely.
 Like Linux's [disk event worker at 2687c848e578](https://github.com/torvalds/linux/blob/2687c848e578/block/disk-events.c),
 allow the check to take its turn. Once it is 1,000 ms overdue, use the
-normal blocking readiness path outside the drive reservation. Completion
+normal blocking readiness path outside the drive reservation. A fresh
+binding has no deadline yet. Its first readiness check can take the same
+path at late boot but must leave `poll_forced` unchanged. Completion
 still depends on the channel and device. Cached bytes can reflect the last
 observed medium until a change is detected. There is no periodic GET EVENT
 STATUS NOTIFICATION.
@@ -37,21 +39,41 @@ with a small initial request and growth only across sequential accesses.
 Bound the window by media, section, interleave, policy and cache space.
 Linux keeps file-specific history. The ISO provider receives a record ID
 and offset, so retain four recent file predictions per mount in LRU order.
-Two handles on the same record still share a prediction. A full, aligned
-page is also the image pager's request shape. On a miss use the maximum
-window around that page, following Linux v6.12
-[filemap_fault and do_sync_mmap_readahead](https://github.com/torvalds/linux/blob/v6.12/mm/filemap.c#L2952-L3010).
-Include up to half a window before the demand within the same section.
-Hits require no speculative transfer. The provider cannot distinguish an
-ordinary aligned page read from a fault. Short headers keep demand sizing.
+Two handles on the same record still share a prediction.
+
+Review r1 finding 4 assumed the PE pager sent individual pages to ISO.
+In fact, `paged_fill` calls `file_image_backing_read`, which copies from
+the window in `src/kernel/proc/fdtable.c`. On a miss, `backing_window`
+aligns down to 64 KiB and reads up to 64 KiB, clipped at EOF.
+Linux v6.12 confines [read-around to mmap faults](https://github.com/torvalds/linux/blob/v6.12/mm/filemap.c#L3142-L3204).
+Its [buffered read path](https://github.com/torvalds/linux/blob/v6.12/mm/readahead.c#L538-L609)
+distinguishes sequential access from isolated random demand. Keep forward
+read-ahead for ordinary ISO reads regardless of page alignment. A cold
+4 KiB header needs two sectors. A full pager window already demands 32.
 
 The host packet fixture opens 70 files with two directory sectors, 70
 data sectors and zero packets on warm repeats. Two alternating readers
 each fetch 2, 0 and 8 new sectors on consecutive 2 KiB reads. A fifth
-reader evicts the least recently used prediction. An aligned middle page
-in a 32-sector file with its first sector resident fills the 31 remaining
-sectors in one packet. With the channel queue continuously occupied, the
-polls at 1,000 and 1,900 ms defer and the turn at 2,000 ms issues one TUR.
+reader evicts the least recently used prediction. With the channel queue
+continuously occupied, the polls at 1,000 and 1,900 ms defer and the turn
+at 2,000 ms issues one TUR. A new binding serviced first at 5,000 ms
+issues one TUR without increasing the channel's forced count.
+
+The same fixture measures READ(10) on three separate 1 MiB extents.
+Counts below are commands / 2 KiB blocks.
+
+| Access pattern | Round 2 | Forward read-ahead |
+|---|---:|---:|
+| Cold 4 KiB header at offset zero | 1 / 32 | 1 / 2 |
+| Sequential 4 KiB reads including that header | 31 / 512 | 19 / 512 |
+| 64 distinct scattered 4 KiB reads | 64 / 2,048 | 64 / 128 |
+| Cold aligned 64 KiB window | 1 / 32 | 1 / 32 |
+| Final aligned 64 KiB window after the preceding 4 KiB page | 1 / 18 | 1 / 32 |
+
+The last row counts only the refill. Round 2 had already fetched its
+first 14 sectors while reading the preceding page. The command started
+at LBA 4974 instead of 4960. Testing at EOF prevents a shifted command
+from fetching past the end of the window and concealing that difference.
 
 The file-backed ISO replacement test exposed another lookup. reparse_step
 attempted an NTFS link walk even on providers without a reparse operation.
